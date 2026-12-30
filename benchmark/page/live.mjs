@@ -149,7 +149,7 @@ function summary(connected){
   stages.hidden=!live
 }
 function refresh(state,connected){
-  const stamp=JSON.stringify([connected,state&&{...state,rows:[...state.rows].map(([k,v])=>[k,[...v]]),started:[...state.started]}])
+  const stamp=JSON.stringify([connected,state&&{...state,rows:[...state.rows].map(([k,v])=>[k,[...v]]),started:[...state.started],behind:[...state.behind]}])
   if(last===stamp)return
   const first=!live
   last=stamp
@@ -161,7 +161,8 @@ function refresh(state,connected){
   for (const [i,r] of roles.entries()) {
     const h=headers.get(r)
     h.toggleAttribute('data-pending',!enabled[i])
-    h.title=enabled[i]?'Runs done out of ten, then mean FPS':live?'Not started yet':'No numbers yet'
+    h.toggleAttribute('data-behind',!!live?.behind.has(r))
+    h.title=live?.behind.has(r)?'Mean FPS on the version before. The new one is not measured yet':enabled[i]?'Runs done out of ten, then mean FPS':live?'Not started yet':'No numbers yet'
   }
   for(const scene of list) {
     const entry=rowElements.get(scene.id), n=films(scene.id).length

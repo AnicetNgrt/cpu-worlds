@@ -17,8 +17,8 @@ export function project(data, list) {
     const row = new Map()
     for (const role of roles) {
       const [done, wanted] = f.runs?.[role] ?? [0, 0]
-      if (wanted) started.add(role)
-      if (!wanted && !f.video?.[role]) continue
+      if (wanted || f.fps[role] > 0) started.add(role)
+      if (!wanted && !f.video?.[role] && !(f.fps[role] > 0)) continue
       const c = {completed: Math.min(done, RUNS), video: f.video?.[role]}
       if (f.fps[role] > 0) c.score = {fps: f.fps[role], code: f.code?.[role], uncertainty_pct: f.unsure?.[role] ?? 0}
       row.set(role, c)
@@ -33,9 +33,9 @@ export function project(data, list) {
   const title = new Map(list.map(s => [s.id, s.title]))
   const drawing = (data.drawing ?? []).map(d => {
     const [id, role] = d.split(' in ')
-    return (title.get(id) ?? id) + ' in ' + (names[role] ?? role)
+    return (title.get(id) ?? id) + ' in ' + (names[role] ?? 'C++')  // a check of the next version is C++ too
   })
-  return {rows, started, completed, points, all, drawing, vms: data.vms, running: data.running, rate: data.rate, waiting: Math.max(0, data.runs - data.done - (data.running ?? 0)), stages: {
+  return {rows, started, behind: new Set(data.behind), completed, points, all, drawing, vms: data.vms, running: data.running, rate: data.rate, waiting: Math.max(0, data.runs - data.done - (data.running ?? 0)), stages: {
     'Setup': {done: started.size, total: roles.length},
     'Game inputs': {done: data.known, total: list.length},
     'Reference': {done: filmed, total: list.length},

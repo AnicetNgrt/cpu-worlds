@@ -90,7 +90,7 @@ td progress::-moz-progress-bar{background:var(--sand)}
 .full td small,thead small{display:block;color:var(--dim);margin:0;font:10px/1.2 system-ui,sans-serif}
 thead small{color:var(--aqua)}
 .full td{vertical-align:middle}
-thead th[data-pending]{color:var(--dim)}
+thead th[data-pending],thead th[data-behind]{color:var(--dim)}
 td[data-result=pending]{color:#888f96}
 @media(max-width:780px){
  #phases{font-size:11px;padding-top:.7rem}
