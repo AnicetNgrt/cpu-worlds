@@ -5,7 +5,7 @@ What gives the live game's nature away, worst first. Seen at full size on 30 Dec
 | # | Seen in | What gives it away | Topic |
 | --- | --- | --- | --- |
 | 1 | waterfall-3km, snow-3km, rivers-down | Rivers are dark grooves of one width. They start and stop at nothing, also on snow, sand and hilltops. No valley leads to them | rivers |
-| 2 | continent-dunes, continent-lakes | Lakes of one size everywhere, also in deserts | rivers, climate |
+| 2 | continent-dunes, dune-field-60km | Dry lakes leave no trace: no pale clay, no salt | climate, materials |
 | 3 | continent-dunes | Yellow and orange squares on green land | wind, climate |
 | 4 | space-pelagos | Continents with ruler-straight sides, snow as one straight white bar | crust, ice |
 | 5 | space-aurelia | Orange and white herringbone cloth in place of bands | gas |
