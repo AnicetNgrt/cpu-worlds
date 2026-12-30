@@ -150,6 +150,8 @@ Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of
 
 **The shore zone at every distance**, [`refine/shore.hpp`](../refine/shore.hpp). The simulation stores the distance to the water line, how high waves wash, the share of sand, and the height of the cliff. From these one profile runs from deep water to the soil. Every level draws it averaged over its own cells, so no edge appears or jumps while you come closer.
 
+The water line itself is found again in the ground of every level, so coarse land gets a shore too. Coarser than 50 m it is taken as it is; finer, it moves only half way to the measured place, so it stays a smooth curve and never takes the shape of the cells. Nothing here reaches more than 600 m from the line, and islands of one or two cells stay bare until they are larger (both chosen). Streams and rock ledges do not cut loose sand.
+
 | What | Rule | Source |
 | --- | --- | --- |
 | Sea floor of sand | depth = 0.115 · distance^⅔, with a bar where storm waves break and one where usual waves break | Dean 1977; the bars are chosen |
@@ -223,8 +225,6 @@ Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the seas
 - **Woods:** each tree holds a circle that grows with its height. Where circles overlap, the taller takes the light, weighted by how dark its crown is. Under its limit of light a tree most likely dies. Field of neighbourhood and zone of influence models: Berger and Hildenbrandt 2000, Weiner and others 2001. Light-loving birch comes first and spruce replaces it, without a rule that says so. Crown widths, life spans and limits of light in [`stands.def`](../plants/stands.def) are chosen from common forestry knowledge, not fitted.
 - **Seeds** come from mothers up to 30 m away, so two kinds of wood mix where they meet.
 - **Check:** open-grown trees of 50 to 70 years come out 17 to 19 m tall with trunks of 40 to 68 cm and 2.5 to 6.8 layers of leaves. These have been compared with photos by eye, not yet with measured tables.
-
-**Not yet:** rivers' sand and river mouths, tides and inlets, currents that swing past headlands, reefs. Between 24 cm and 16 m sand is bare of ripples, cusps and shells. Edges of rock types still show the 60 m cells of the simulation.
 
 ## Ice
 

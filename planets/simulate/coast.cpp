@@ -310,7 +310,7 @@ int main(int argc, char** argv) {
   for (int y = 0; y < ny; y++) {
     shore::height(row(y * nx, nx), float(cell), &plain[y * nx], &dune[y * nx]);
     for (int i = y * nx; i < (y + 1) * nx; i++) {
-      plain[i] -= dune[i]; rest[i] = (float(c.ground(i)) - plain[i]) * (c.shore[i] > 0 ? 1 - shore::ramp(c.shore[i], 500, 1400) : 1 - shore::ramp(-c.shore[i], 150, 500));
+      const float near = shore::fade(c.shore[i]); dune[i] *= near; plain[i] = plain[i] * near - dune[i]; rest[i] = (float(c.ground(i)) - plain[i]) * (c.shore[i] > 0 ? 1 - shore::ramp(c.shore[i], 200, shore::REACH) : 1 - shore::ramp(-c.shore[i], 150, 500));
       blown += dune[i]; if (c.shore[i] > 100) open_sand += std::min(c.sand[i], 1.f);
     }
   }

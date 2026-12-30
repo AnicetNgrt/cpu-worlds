@@ -1,5 +1,6 @@
 // The strip between deep water and the soil, as one profile: bars, trough, beach face, crest, dune and grass on sand; platform and cliff on rock.
-// It is a function of the distance to the still water line, which the simulation in simulate/coast.cpp stores as a smooth layer.
+// It is a function of the distance to the still water line. refine() finds that line in the ground of every level; how high waves wash and
+// where sand gathers come from simulate/coast.cpp.
 // Every level draws the same profile averaged over its own cells, so a child adds only what its parent was too coarse to show.
 // All of it works on 16 cells at once; rows are multiples of 16 long. Rules and sources: rules/pelagos.md, "Coasts and water".
 #pragma once
@@ -10,7 +11,7 @@
 #include "../state/tile.hpp"
 namespace cw::shore {
 using namespace material; using namespace material::detail;
-inline constexpr float REACH = 1500;  // m from the water line; beyond it nothing here applies
+inline constexpr float REACH = 600;   // m from the water line; beyond it nothing here applies
 
 // What the rule reads: the layers of these names.
 inline constexpr int FIELDS = 6;
@@ -28,10 +29,10 @@ struct Beach {
   F wash, bar, crest, foot, dune;  // reach of the waves, m; distances from the water line in m: outer bar; on land beach crest, dune foot, dune top
   CW_IN explicit Beach(F reach) { wash = hi(reach, f(0.3f)); F q = 0.9f / A * wash; bar = q * root(q); crest = wash / FACE; foot = crest + 12 + 5 * wash; dune = foot + 6 * wash; }
   CW_IN F dune_height(F x) const { const F d = x - dune; return 1.3f * wash * hill(d / (wash * (d < 0 ? f(3.3f) : f(9)))) * ramp(x, crest, dune); }  // steep toward the sea, gentle behind; it ends in the land
-  CW_IN F height(F s) const {
+  CW_IN F height(F s, bool dunes = true) const {
     const F q = s / bar, x = -s, rise = FACE * x, flat = wash - 0.012f * lo(hi(x - crest, f(0)), foot - crest);
     const F sea = START - A * exp2(log2(hi(s, f(0)) + FROM) * (2 / 3.f)) + wash * (0.20f * hill((q - 1) * 6.25f) - 0.12f * hill((q - 0.70f) * 6.25f) + 0.10f * hill((q - 0.32f) * 17.4f) - 0.07f * hill((q - 0.198f) * 17.4f));
-    return s > 0 ? sea : 0.5f * (rise + flat - root((rise - flat) * (rise - flat) + 0.02f)) + dune_height(x);  // round crest
+    return s > 0 ? sea : 0.5f * (rise + flat - root((rise - flat) * (rise - flat) + 0.02f)) + (dunes ? dune_height(x) : f(0));  // round crest
   }
 };
 
@@ -45,21 +46,58 @@ struct Cliff {
   }
 };
 
-inline int samples(float width) { return width > 2 ? 4 : 1; }  // below 2 m a cell is finer than anything in the profile
+// Sand and rock together. On low land the beach and its dunes run on into the soil. In front of a cliff higher than the waves reach there is a beach as wide as its share of sand, or none.
+struct Shore {
+  Beach b; Cliff c; F sand, high, width;  // 0-1; 0-1, a real cliff; m, of the beach in front of it
+  CW_IN Shore(const Row& r, int i) : b(at(r.wash, i)), c(at(r.cliff, i), at(r.tide, i), at(r.hardness, i)), sand(clamp(at(r.beach, i), 0, 1)), high(ramp(c.top, b.wash, 3 * b.wash)), width(sand * b.foot) {}
+  CW_IN F height(F s) const {
+    F low{}, tall{}; const F shelf = hi(b.height(s, false), f(-40));
+    if (any(high < 1)) low = sand * (shelf + b.dune_height(-s)) + (1 - sand) * c.height(s);
+    if (any(high > 0)) tall = s > 0 ? sand * shelf + (1 - sand) * c.height(s) : hi(width > 1 ? shelf : f(-40), c.height(s + width));
+    return high >= 1 ? tall : high > 0 ? mix(low, tall, high) : low;  // never touches a side that was not computed: the result must not depend on the cells beside it
+  }
+  CW_IN F sandy(F s) const {  // 0-1, how much of the ground here is sand of the beach. Soil takes over behind the dune
+    const F x = -s; return s > 0 ? sand * (1 - step(s, 0.5f * REACH, REACH)) : mix(sand * (1 - ramp(x, b.dune, b.dune + 25 + 12 * b.wash)), 1 - ramp(x, width - 2, width), high);
+  }
+};
+inline float fade(float distance) { return 1 - ramp(std::fabs(distance), 0.6f * REACH, REACH); }
 
-// Height of the profile above still water, averaged over a cell `width` metres wide. `dune` gets the share of the dune in it: sand from the wind, which a simulation of waves does not know.
+inline constexpr float WIDEST = 250;  // m, cells wider than this cannot show a shore
+inline int samples(float width) { return width > 100 ? 8 : width > 2 ? 4 : 1; }  // below 2 m a cell is finer than anything in the profile
+
+// Height of the profile above still water, averaged over a cell `width` metres wide. It holds within REACH and must be faded out there. `dune` gets the share of the dune in it: sand from the wind, which a simulation of waves does not know.
 inline void height(const Row& r, float width, float* out, float* dune = nullptr) {
   const int N = samples(width); const float part = 1.f / float(N);
   for (int i = 0; i < r.n; i += LANES) {
-    const F s0 = at(r.distance, i), near = 1 - step(size(s0), 0.6f * REACH, REACH), sand = clamp(at(r.beach, i), 0, 1), rock = 1 - sand; F sum{}, blown{};
-    if (any(near > 0)) for (int n = 0; n < N; n++) {
-      const F s = s0 + width * ((float(n) + 0.5f) * part - 0.5f);
-      if (any(sand > 0)) { const Beach b(at(r.wash, i)); sum += sand * hi(b.height(s), f(-40)); if (dune) blown += sand * b.dune_height(-s); }
-      if (any(rock > 0)) sum += rock * Cliff(at(r.cliff, i), at(r.tide, i), at(r.hardness, i)).height(s);
-    }
-    put(out, i, sum * part * near); if (dune) put(dune, i, blown * part * near);
+    const F s0 = at(r.distance, i); F sum{}, blown{};
+    if (any(size(s0) < REACH + 6 * width)) { const Shore v(r, i); for (int n = 0; n < N; n++) { const F s = s0 + width * ((float(n) + 0.5f) * part - 0.5f); sum += v.height(s); if (dune) blown += v.sand * (1 - v.high) * v.b.dune_height(-s); } }
+    put(out, i, size(s0) < REACH + 6 * width ? sum * part : f(0)); if (dune) put(dune, i, blown * part);
   }
 }
+inline void sandy(const Row& r, float* out) { for (int i = 0; i < r.n; i += LANES) put(out, i, Shore(r, i).sandy(at(r.distance, i))); }
+
+// Distance to the line where `z` changes its sign, in cells, for a square of P x P cells: exact up to 2, never more. Same sign as -z: positive at sea.
+// The line is straight inside each square between four middles. Cells closer than 2 to the edge stay unset.
+template <int P> void trace(const float* z, float* out) {
+  static thread_local std::vector<float> ends(P * P * 8); constexpr float FAR = 1e3f; const auto part = [&](int k) { return &ends[size_t(k * P * P)]; };
+  for (int y = 0; y < P - 1; y++) for (int x = 0; x < P - 1; x++) {
+    const int i = y * P + x; const float a = z[i], b = z[i + 1], c = z[i + P], d = z[i + P + 1]; float px[4], py[4]; int n = 0;
+    auto cross = [&](float from, float to, float x0, float y0, float x1, float y1) { if ((from < 0) != (to < 0)) { const float t = from / (from - to); px[n] = x0 + (x1 - x0) * t, py[n++] = y0 + (y1 - y0) * t; } };
+    cross(a, b, 0, 0, 1, 0); cross(b, d, 1, 0, 1, 1); cross(d, c, 1, 1, 0, 1); cross(c, a, 0, 1, 0, 0);
+    for (int k = 0; k < 2; k++) { const bool line = 2 * k < n; part(4 * k)[i] = line ? px[2 * k] : FAR; part(4 * k + 1)[i] = line ? py[2 * k] : FAR; part(4 * k + 2)[i] = line ? px[2 * k + 1] : FAR; part(4 * k + 3)[i] = line ? py[2 * k + 1] : FAR; }
+  }
+  for (int y = 2; y < P - 2; y++) for (int x = 2; x < P - 2; x += LANES) {
+    const int first = std::min(x, P - 2 - LANES), i = y * P + first; F best = f(4);  // squared
+    for (int v = -2; v < 2; v++) for (int u = -2; u < 2; u++) for (int k = 0; k < 2; k++) {
+      const int j = i + v * P + u; const F ax = at(part(4 * k), j) + float(u), ay = at(part(4 * k + 1), j) + float(v), bx = at(part(4 * k + 2), j) + float(u) - ax, by = at(part(4 * k + 3), j) + float(v) - ay;
+      const F t = clamp(-(ax * bx + ay * by) / (bx * bx + by * by + 1e-12f), 0, 1), ex = ax + bx * t, ey = ay + by * t; best = lo(best, ex * ex + ey * ey);
+    }
+    const F here = at(z, i), away = root(best); put(out, i, here < 0 ? away : -away);
+  }
+}
+
+// How far waves have cut into the land since the sea stands here, m: 6,000 years, slower as the platform in front grows wide.
+inline float cut_back(float wave, float period, float hardness) { const float power = 0.6f * wave * wave * period; return 300 * (1 - std::exp(-2 * power * std::pow(10.f, -3 * hardness))); }  // power in kW/m
 
 template <class T> struct Sixteen { typedef T type __attribute__((vector_size(LANES * sizeof(T)))); };
 // Changes one row of a layer: change(cell, value) gives the new value.
@@ -83,18 +121,21 @@ inline void dress(Tile& t, int start, const Row& r, float width, bool finer) {
   float *share = v.data(), *wet = share + n, *grain = wet + n, *loose = grain + n, *plants = loose + n, *soil = plants + n, *kept = soil + n, *height = kept + n; const float* ground = t.raw<float>(L::ground) + start;
   bool touched = false;
   for (int i = 0; i < n; i += LANES) {
-    const Beach b(at(r.wash, i)); const Cliff c(at(r.cliff, i), at(r.tide, i), at(r.hardness, i)); const F here = at(ground, i) + base, sand = clamp(at(r.beach, i), 0, 1), high = 0.5f * at(r.tide, i), behind = b.dune + 25 + 12 * b.wash, rocky = hi(c.top / c.steep, 6 * b.wash);
-    F sum[6] = {}; put(height, i, here); touched |= any(size(at(r.distance, i)) < REACH);
+    const Shore v(r, i); const Beach& b = v.b; const F here = at(ground, i) + base, sand = v.sand, flood = 0.5f * at(r.tide, i), behind = b.dune + 25 + 12 * b.wash, rocky = hi(v.c.top / v.c.steep, 6 * b.wash);
+    const auto inside = size(at(r.distance, i)) < REACH; F sum[6] = {}; put(height, i, here); touched |= any(inside);
     for (int k = 0; k < N; k++) {
-      const F s = at(r.distance, i) + width * ((float(k) + 0.5f) * part - 0.5f), x = -s, z = N > 1 ? b.height(s) : here, old = ramp(x, b.dune, behind);
-      sum[0] += sand * (s > 0 ? 1 - step(s, 0.5f * REACH, REACH) : 1 - old);  // soil takes over behind the dune
-      sum[1] += s > 0 ? f(1) : 0.04f + 0.96f * (1 - ramp(z, high * 0.6f, high + 0.55f * b.wash)) * (1 - ramp(x, 0.7f * b.crest, b.foot));  // no wave gets past the crest
+      const F s = at(r.distance, i) + width * ((float(k) + 0.5f) * part - 0.5f), x = -s, z = N > 1 ? b.height(s, false) : here, old = ramp(x, b.dune, behind);
+      sum[0] += v.sandy(s);
+      sum[1] += s > 0 ? f(1) : 0.04f + 0.96f * (1 - ramp(z, flood * 0.6f, flood + 0.55f * b.wash)) * (1 - ramp(x, 0.7f * b.crest, b.foot));  // no wave gets past the crest
       sum[2] += -1.7f + 1.2f * hill(s / (0.4f * b.crest)) - 0.6f * ramp(x, b.crest, b.foot) - 1.6f * ramp(s, b.bar, 6 * b.bar);  // coarse where waves break on the beach, fine in dunes and deep water
       sum[3] += 2 + 1.3f * b.wash * ramp(x, b.crest, b.dune); sum[4] += 0.75f * ramp(x, b.foot - 3, b.dune + 8); sum[5] += 0.12f * old;
     }
-    for (int k = 0; k < 6; k++) put(share + k * n, i, sum[k] * part);
-    auto covered = [&](float wide) { F all{}; for (int k = 0; k < 4; k++) { const F s = at(r.distance, i) + wide * (float(k) * 0.25f - 0.375f); all += 0.25f * (s > 0 ? step(s, 60, 400) : ramp(-s, rocky * 0.8f, rocky * 1.3f + 1)); } return 1 - (1 - sand) * (1 - all); };
-    const F now = covered(width); put(kept, i, finer ? lo(now / hi(covered(2 * width), f(0.02f)), f(4)) : now);
+    sum[0] = inside ? sum[0] : f(0); for (int k = 0; k < 6; k++) put(share + k * n, i, sum[k] * part);
+    auto covered = [&](float wide) {  // share of the ground that is not bare rock
+      F all{}; for (int k = 0; k < 4; k++) { const F s = at(r.distance, i) + wide * (float(k) * 0.25f - 0.375f), x = -s, back = ramp(x - v.width, rocky * 0.8f, rocky * 1.3f + 1); all += 0.25f * (s > 0 ? 1 - (1 - sand) * (1 - step(s, 60, 400)) : mix(1 - (1 - sand) * (1 - back), x < v.width ? f(1) : back, v.high)); }
+      return all;
+    };
+    const F now = covered(width); put(kept, i, !inside ? f(1) : finer ? lo(now / hi(covered(2 * width), f(0.02f)), f(4)) : now);
   }
   if (!touched) return;
   auto give = [&](L l, const float* to) { each(t, l, start, n, [=](int i, F now) { return mix(now, at(to, i), at(share, i)); }); };

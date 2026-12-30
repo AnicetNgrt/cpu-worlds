@@ -207,19 +207,54 @@ void flood(const float* ground, const float* water, const float* fine, float* ou
     out[y * SIDE + x] = all > 0 ? std::max(0.0f, top[i] + sum / all - fine[y * SIDE + x]) : 0;
   }
 }
-shore::Row shore_row(const F& all, int y, int x, int n) { const float* a = &all[size_t(y) * C + x]; return {a, a + CC, a + 2 * CC, a + 3 * CC, a + 4 * CC, a + 5 * CC, n}; }
-// The profile of the shore at the width of the child's cells. Its average over each parent cell is taken off again with that of the valleys.
-// `all` keeps what it was made from. False: no shore is near.
-bool add_shore(const Tile& parent, int x0, int y0, float cell, F& all, float* change) {
-  constexpr L LAYER[shore::FIELDS] = {L::shore, L::wash, L::beach, L::cliff, L::tide, L::hardness};
-  static thread_local F p(PP), row(C); if (!parent.has(L::shore)) return false;
-  load(parent, L::shore, x0, y0, p.data()); bool near = false; for (float v : p) near |= std::fabs(v) < shore::REACH; if (!near) return false;
-  for (int f = 0; f < shore::FIELDS; f++) {
-    if (parent.has(LAYER[f])) load(parent, LAYER[f], x0, y0, p.data()); else std::fill(p.begin(), p.end(), 0.0f);
-    spread(p.data(), &all[size_t(f) * CC], 2, P - 2, 0x1p-20f);
+// A parent cell that lies whole on one side of the water line has all its children there: the shape inside it shrinks until none crosses sea level.
+void keep_dry(const F& shores, const float* ground, const float* water, float base, float unit, float* fine) {
+  for (int y = 0; y < SIDE; y += 2) for (int x = 0; x < SIDE; x += 2) {
+    const int k = y * SIDE + x, c = (y + BORDER) * C + x + BORDER, i = (y + BORDER) / 2 * P + (x + BORDER) / 2, four[4] = {k, k + 1, k + SIDE, k + SIDE + 1}; const float mean = ground[i] + base, *d = &shores[c];
+    if (std::fabs(d[0]) >= shore::REACH || (mean < 0 && !(water[i] > 0))) continue;
+    const float side = mean < 0 ? -1.0f : 1.0f; if (d[0] * side > 0 || d[1] * side > 0 || d[C] * side > 0 || d[C + 1] * side > 0) continue;
+    float least = 1e30f; for (int j : four) least = std::min(least, side * (fine[j] + base)); const float all = side * mean, floor = 0.25f * all; if (least >= floor) continue;
+    const float share = (all - floor) / (all - least); float sum = 0;
+    for (int n = 0; n < 3; n++) { fine[four[n]] = ground[i] + round_to((fine[four[n]] - ground[i]) * share, unit); sum += fine[four[n]] - ground[i]; }
+    fine[four[3]] = ground[i] - sum;
   }
-  for (int y = 6; y < C - 6; y++) { shore::height(shore_row(all, y, 0, C), cell, row.data()); for (int x = 6; x < C - 6; x++) change[y * C + x] += row[x]; }
-  return true;
+}
+shore::Row shore_row(const F& all, int y, int x, int n) { const float* a = &all[size_t(y) * C + x]; return {a, a + CC, a + 2 * CC, a + 3 * CC, a + 4 * CC, a + 5 * CC, n}; }
+// Finds the line between land and sea in the parent's ground and carries what waves do there to the child: `all` gets the layers that shore.hpp reads.
+// Close to the line the distance is measured anew at every level, farther away it is the one of the coarser levels. Below 50 m the line only moves half
+// way to the measured place, so that it stays a smooth curve and never takes the shape of the cells. False: no shore is near.
+bool find_shore(const Tile& parent, int x0, int y0, float cell, const float* ground, const float* water, F& all, F& room, Tile& child) {
+  if (!parent.has(L::wash)) return false;
+  static thread_local F z(PP), d(PP), p(PP), q(PP); const float base = float(parent.base); int wet = 0;
+  for (int i = 0; i < PP; i++) { const float g = ground[i] + base; const bool sea = water[i] > 0 && std::fabs(g + water[i]) < 0.5f; wet += sea; z[i] = sea ? std::min(g, -0.01f) : std::max(g, 0.01f); }
+  auto carry = [&](const F& from, int field) { bend<1>(SMALL_PLATE, from.data(), &all[size_t(field) * CC], 3, P - 3, 0x1p-20f); };
+  if (parent.has(L::shore)) load(parent, L::shore, x0, y0, p.data()); else for (int i = 0; i < PP; i++) p[i] = z[i] < 0 ? 4 * cell : -4 * cell;  // two cells or more
+  bool near = false; if (wet && wet < PP) shore::trace<P>(z.data(), d.data()); else for (int i = 0; i < PP; i++) d[i] = wet ? 2 : -2;
+  for (int y = 2; y < P - 2; y++) for (int x = 2; x < P - 2; x++) { const int i = y * P + x; const float anew = (cell > 50 ? 1 : 0.5f) * (1 - shore::ramp(std::fabs(d[i]), 1, 2)); p[i] += (2 * cell * d[i] - p[i]) * anew; near |= std::fabs(p[i]) < shore::REACH; }
+  static thread_local F far(PP); far = p; carry(p, 0);
+  for (int y = 3; y < P - 3; y++) for (int x = 3; x < P - 3; x++) if (const float v = p[y * P + x]; std::fabs(v) >= shore::REACH) {  // out of reach together with its parent, so that every tile agrees where the shore ends
+    float* a = &all[size_t(2 * y) * C + 2 * x]; for (int k : {0, 1, C, C + 1}) a[k] = std::copysign(std::max(std::fabs(a[k]), shore::REACH), v);
+  }
+  store(child, L::shore, all.data(), false);
+  if (cell > shore::WIDEST ? !wet || wet == PP : !near) return false;
+  auto take = [&](L l, F& into) { if (parent.has(l)) load(parent, l, x0, y0, into.data()); else std::fill(into.begin(), into.end(), 0.0f); };
+  static thread_local F sand(PP), cliff(PP); take(L::beach, sand); take(L::cliff, cliff);
+  if (cell > 50) {  // bays keep their sand and headlands lose it, at every size
+    for (int y = 2; y < P - 2; y++) for (int x = 2; x < P - 2; x++) { int land = 0; for (int v = -2; v <= 2; v++) for (int u = -2; u <= 2; u++) land += z[(y + v) * P + x + u] > 0; q[y * P + x] = clamp(sand[y * P + x] + 1.2f * (land / 25.0f - 0.5f) * (1 - shore::ramp(std::fabs(d[y * P + x]), 1, 2)), 0, 1); }
+    sand.swap(q);
+  }
+  take(L::wash, p); carry(p, 1);
+  if (cell <= shore::WIDEST && 2 * cell > shore::WIDEST) {  // the waves have cut a step into the hillside: as high as the hill was where they stand now. The beach covers a low one
+    take(L::hardness, q); static thread_local F wave(PP), period(PP); take(L::wave_height, wave); take(L::wave_period, period);
+    for (int y = 2; y < P - 2; y++) for (int x = 2; x < P - 2; x++) {
+      const int i = y * P + x; cliff[i] = shore::cut_back(wave[i], period[i], q[i]) * std::hypot(z[i + 2] - z[i - 2], z[i + 2 * P] - z[i - 2 * P]) / (8 * cell); sand[i] = 1 - (1 - sand[i]) * shore::ramp(cliff[i], 0.5f * p[i], p[i]);
+    }
+  }
+  carry(sand, 2); store(child, L::beach, &all[2 * size_t(CC)], true); carry(cliff, 3); store(child, L::cliff, &all[3 * size_t(CC)], true);
+  if (cell > shore::WIDEST) return false;
+  take(L::tide, p); carry(p, 4); take(L::hardness, p); carry(p, 5);
+  for (int y = 2; y < P - 2; y++) for (int x = 2; x < P - 2; x++) { int same = 0; for (int v = -1; v <= 1; v++) for (int u = -1; u <= 1; u++) same += (z[(y + v) * P + x + u] < 0) == (z[y * P + x] < 0); room[y * P + x] = shore::fade(far[y * P + x]) * clamp((same - 2) / 3.0f, 0, 1); }  // islands and pools of one or two cells have no room for a whole shore yet
+  return near;
 }
 }  // namespace
 
@@ -245,7 +280,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
       continue;
     }
     load(parent, l, x0, y0, p.data());
-    spread(p.data(), c.data(), 4, P - 4, 0x1p-20f);
+    if (l == L::shore) bend<1>(SMALL_PLATE, p.data(), c.data(), 4, P - 4, 0x1p-20f); else spread(p.data(), c.data(), 4, P - 4, 0x1p-20f);
     bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::flow_e && l != L::flow_n && l != L::bed_height && l != L::shore && l != L::lava_e && l != L::lava_n;
     store(child, l, c.data(), amount);
   }
@@ -260,6 +295,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
     r.to[i] = int(to[i]); r.ground[i] = round_to(r.ground[i], unit); r.height[i] = known ? round_to(r.height[i], unit) : r.ground[i]; r.area[i] = std::exp2(r.area[i]);
     float s = size[int(hardness[i] * 255 + 0.5f)]; r.start[i] = water[i] > 0 ? 1e30f : s * s;  // under water nothing is cut
   }
+  static thread_local F shores(size_t(CC) * shore::FIELDS), room(PP); const bool coast = find_shore(parent, x0, y0, cell, r.ground.data(), water.data(), shores, room, child);
   for (int y = 1; y < P - 1; y++) for (int x = 1; x < P - 1; x++) {  // a V-shaped valley holds a quarter of its width times the slope of its sides
     int i = y * P + x; const float *g = &r.ground[i], tx = (g[1] - g[-1]) * 0.5f, ty = (g[P] - g[-P]) * 0.5f, tilt = (tx * tx + ty * ty) / (4 * cell * cell);
     // Tilt and sides together stay under the slope the ground can hold. A small stream cuts a side valley about half as steep across as the land is
@@ -274,7 +310,12 @@ Tile refine(const Tile& parent, int qx, int qy) {
   const float wet = float(river::width(0.4 / river::YEAR, 11.7)) / cell * 0.5f;  // half width of the bed in cells for 1 m2 with 0.4 m of runoff
   for (int i = 0; i < CC; i++) lines.floor[i] = std::min(std::max(std::sqrt(lines.area[i]) * wet, FLOOR), 1.4f);
   carve(lines, smooth.data(), c.data(), cell, change.data(), hold.data());
-  static thread_local F shores(size_t(CC) * shore::FIELDS); const bool coast = add_shore(parent, x0, y0, cell, shores, change.data());
+  static thread_local F firm(CC), strip(CC);  // firm: 1 on rock and soil. In sand rain sinks away, so no stream cuts it, and it has no hard layers
+  if (coast) {  // the profile of the shore at the width of these cells, less its average over each parent cell
+    for (int y = 4; y < C - 4; y++) { const shore::Row v = shore_row(shores, y, 0, C); shore::height(v, cell, &strip[y * C]); shore::sandy(v, &firm[y * C]); }
+    keep_average<1>(SMALL_PLATE, strip, nullptr, unit);
+    for (int y = 6; y < C - 6; y++) for (int x = 6; x < C - 6; x++) { const int i = y * C + x; firm[i] = std::fabs(shores[i]) < shore::REACH ? 1 - firm[i] : 1; change[i] *= firm[i]; }
+  }
   static thread_local F bed(CC), won(CC), ledges(CC), thick(CC); const bool layered = parent.has(L::bed_height) && parent.has(L::bed_thickness);
   if (layered) {  // steep in hard layers, gentle in soft ones
     static thread_local F q(PP); load(parent, L::bed_height, x0, y0, p.data()); read(L::ledge, q, 0); for (int i = 0; i < PP; i++) p[i] = round_to(p[i], unit), q[i] = round_to(q[i], unit);
@@ -294,17 +335,24 @@ Tile refine(const Tile& parent, int qx, int qy) {
   static thread_local F raw(CC); raw = change; if (layered) for (int i = 0; i < CC; i++) raw[i] += ledges[i];  // for the plants: before the average is taken out it is right within 2 cells of the child
   keep_average<1>(SMALL_PLATE, change, &hold, unit);
   if (layered) keep_average<2>(PLATE, ledges, nullptr, unit);
+  if (coast) for (int y = 8; y < C - 8; y += 2) for (int x = 8; x < C - 8; x += 2) {  // one weight for all four children, and what rounding leaves goes to the last
+    const int four[4] = {y * C + x, y * C + x + 1, y * C + C + x, y * C + C + x + 1}; const float w = room[y / 2 * P + x / 2], rock = (firm[four[0]] + firm[four[1]] + firm[four[2]] + firm[four[3]]) * 0.25f;
+    auto part = [&](const F& of, float weight, int n) { return n < 3 ? round_to(of[four[n]] * weight, unit) : -(round_to(of[four[0]] * weight, unit) + round_to(of[four[1]] * weight, unit) + round_to(of[four[2]] * weight, unit)); };
+    if (w > 0) for (int n = 0; n < 4; n++) change[four[n]] += part(strip, w, n);
+    if (layered && rock < 1) { const float last = part(ledges, rock, 3); for (int n = 0; n < 3; n++) ledges[four[n]] = part(ledges, rock, n); ledges[four[3]] = last; }  // sand has no hard layers
+  }
   float* ground = child.raw<float>(L::ground);
   for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; ground[y * SIDE + x] = smooth[i] + change[i] + (layered ? ledges[i] : 0); won[i] += ledges[i]; }
+  if (coast) keep_dry(shores, r.ground.data(), water.data(), float(child.base), unit, ground);
   if (layered) { float* to = child.raw<float>(L::bed_height); for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; to[y * SIDE + x] = bed[i] + (ground[y * SIDE + x] - smooth[i]); }
     store(child, L::ledge, won.data(), false); }
   if (parent.has(L::water)) flood(r.ground.data(), water.data(), ground, child.raw<float>(L::water));
-  if (coast) for (int y = 0; y < SIDE; y++) shore::dress(child, y * SIDE, shore_row(shores, y + BORDER, BORDER, SIDE), cell, true);
   if (known) for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
     int i = (y + BORDER) * C + x + BORDER, j = y * SIDE + x, d = lines.to[i] - i, to = 0; while (DY[to] * C + DX[to] != d) to++;
     child.set(L::drains_to, j, to); child.set(L::river_x, j, lines.x[i]); child.set(L::river_y, j, lines.y[i]); child.set(L::river_height, j, lines.height[i]); child.set(L::catchment, j, std::log2(double(lines.area[i])));
   }
   green::refine_plants(parent, qx, qy, child, smooth.data(), raw.data(), lines.area.data());
+  if (coast) for (int y = 0; y < SIDE; y++) shore::dress(child, y * SIDE, shore_row(shores, y + BORDER, BORDER, SIDE), cell, 2 * cell <= shore::WIDEST);
   return child;
 }
 }  // namespace cw
