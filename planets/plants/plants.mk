@@ -6,3 +6,4 @@ $(OUT)/plants-draw: plants/draw.cpp $(PLANTS) $(PLANTS_USE); mkdir -p $(OUT) && 
 $(OUT)/plants-check: plants/check.cpp $(PLANTS) $(PLANTS_USE); mkdir -p $(OUT) && $(CXX) $(FLAGS) plants/check.cpp $(PLANTS) -o $@
 $(OUT)/earth: plants/earth.cpp simulate/plants.hpp plants/kinds.def state/world.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) plants/earth.cpp -o $@
 $(OUT)/plants: simulate/plants.cpp simulate/plants.hpp plants/kinds.def state/plants.def state/world.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) simulate/plants.cpp -o $@
+$(OUT)/plants-land: plants/land.cpp refine/refine.cpp refine/plants.hpp $(PLANTS) $(PLANTS_USE) $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) plants/land.cpp refine/refine.cpp plants/stand.cpp plants/tree.cpp -o $@

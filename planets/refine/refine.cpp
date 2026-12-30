@@ -4,6 +4,7 @@
 // tile, and heights are whole numbers of steps, so their differences do not depend on the base of the tile.
 #include "refine.hpp"
 #include "craters.hpp"
+#include "plants.hpp"
 #include "shore.hpp"
 #include <limits>
 #include <type_traits>
@@ -299,6 +300,8 @@ Tile refine(const Tile& parent, int qx, int qy) {
     int i = (y + BORDER) * C + x + BORDER, j = y * SIDE + x, d = lines.to[i] - i, to = 0; while (DY[to] * C + DX[to] != d) to++;
     child.set(L::drains_to, j, to); child.set(L::river_x, j, lines.x[i]); child.set(L::river_y, j, lines.y[i]); child.set(L::river_height, j, lines.height[i]); child.set(L::catchment, j, std::log2(double(lines.area[i])));
   }
+  if (layered) for (int i = 0; i < CC; i++) change[i] += ledges[i];
+  green::refine_plants(parent, qx, qy, child, smooth.data(), change.data(), lines.area.data());
   return child;
 }
 }  // namespace cw

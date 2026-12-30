@@ -177,6 +177,10 @@ int main(int argc, char** argv) {
   for (size_t i = 0; i < m.m.part.size(); i++) if (m.m.part[i] == LEAF || m.m.part[i] == NEEDLE) { leaves++; F3 a = m.m.at[m.m.index[3 * i]]; leaf_area += 0.5 * length(cross(m.m.at[m.m.index[3 * i + 1]] - a, m.m.at[m.m.index[3 * i + 2]] - a)); }
   printf("%s: %d years, %.1f m tall, %.1f m wide, trunk %.0f cm, %zu wood pieces, %zu leaf triangles, %.0f m2 of leaves (%.1f layers), %zu bytes as wood, %zu as %zu triangles; %.1f ms to grow, %.1f ms to shape (%.0f ns per triangle)\n", k->name, age, top, 2 * wide, trunk * 200, t.wood.size(), leaves, leaf_area, leaf_area / (3.1416 * wide * wide), t.wood.size() * sizeof(Node), m.m.bytes(), m.m.part.size(), (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t2 - t1) * 1e9 / m.m.part.size());
   fflush(stdout); m.ready(); s.places.push_back({&m, {0, 0, 0}});
+  s.tree.build({}); s.ready(); double seen_sky[4][2] = {}; Chance dice{seed + 77};  // is `sky` right? Compared with rays, for leaves in four groups from dark to open
+  for (int i = 0; i < 4000; i++) { size_t q = size_t(dice() * m.m.part.size()); if (m.m.part[q] == BARK) continue; uint32_t v = m.m.index[3 * q]; int open = 0; for (int r = 0; r < 24; r++) { Hit h; F3 way = around({0, 0, 1}, dice); open += !trace(s, m.m.at[v] + way * 0.02f, way, h, true); }
+    int g = m.m.sky[v] / 64; seen_sky[g][0] += open / 24.; seen_sky[g][1]++; }
+  printf("sky given and seen by rays:"); for (int g = 0; g < 4; g++) printf(" %.2f %.2f (%.0f leaves),", 0.125 + 0.25 * g, seen_sky[g][0] / std::max(1., seen_sky[g][1]), seen_sky[g][1]); puts("");
   Model* patch[8]; for (auto& p : patch) p = &s.add();
 #pragma omp parallel for schedule(dynamic, 1)
   for (int i = 0; i < 8; i++) patch[i]->m = shape(grass(seed, 0, 32 * i, 0, 32, lawn), 0.15f, 3), patch[i]->ready();

@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
     t.set(L::warmth, i, warm); t.set(L::warmth_swing, i, 9); t.set(L::rain, i, RAIN * 1000); t.set(L::wind_n, i, 8); t.set(L::sunlight, i, 160);
     t.set(L::snow, i, std::max(0.0, (277 - warm) * 0.25) * (1 - steep)); t.set(L::snow_density, i, 300);
     bool tree = warm > 276 && steep < 0.8 && sea == 0; t.set(L::plant, i, sea > 0 ? 0 : tree ? 2 : warm > 273 ? 12 : 0);
-    t.set(L::cover, i, sea > 0 ? 0 : tree ? 0.8 * (1 - steep) : warm > 273 ? 0.6 * (1 - steep) : 0); t.set(L::plant_height, i, tree ? 4 : -3); t.set(L::plant_health, i, 0.8);
+    t.set(L::cover, i, sea > 0 ? 0 : tree ? 0.8 * (1 - steep) : warm > 273 ? 0.6 * (1 - steep) : 0); t.set(L::tree_cover, i, sea == 0 && tree ? 0.8 * (1 - steep) : 0); t.set(L::plant_height, i, tree ? 4 : -3); t.set(L::plant_health, i, 0.8);
     t.set(L::cause, i, sea > 0 ? 15 : laid[i] > 1 ? 5 : flow > 1 ? 4 : slide[i] > 30 ? 6 : 7); t.set(L::cause2, i, 1); t.set(L::cause_share, i, 0.7);
   }
   for (int i = 0; i < AREA; i++) {  // the simulated height is that of the stream; the average ground stands higher by the depth of its valley

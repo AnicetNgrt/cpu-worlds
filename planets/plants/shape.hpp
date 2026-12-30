@@ -19,10 +19,11 @@ inline F3 turn(F3 v, F3 axis, float angle) { float c = std::cos(angle), s = std:
 // What a triangle is made of. The materials function turns it, with `amount`, into colour and light behaviour.
 enum Part : uint8_t { BARK, LEAF, NEEDLE, BLADE, STRAW, EAR };  // amount: BARK radius in mm, others 0-255 from old and dry to fresh
 struct Mesh {
-  std::vector<F3> at, normal; std::vector<uint32_t> index; std::vector<Part> part; std::vector<uint8_t> amount;  // one part and amount per triangle
-  uint32_t point(F3 p, F3 n) { at.push_back(p); normal.push_back(n); return uint32_t(at.size() - 1); }
+  std::vector<F3> at, normal; std::vector<uint32_t> index; std::vector<Part> part; std::vector<uint8_t> amount, sky;  // one part and amount per triangle. sky: share of open sky at each point, 0-255, for light from all around
+  uint8_t open = 255;  // sky of the points that come next
+  uint32_t point(F3 p, F3 n) { at.push_back(p); normal.push_back(n); sky.push_back(open); return uint32_t(at.size() - 1); }
   void triangle(uint32_t a, uint32_t b, uint32_t c, Part p, uint8_t v) { index.insert(index.end(), {a, b, c}); part.push_back(p); amount.push_back(v); }
-  size_t bytes() const { return at.size() * 24 + index.size() * 4 + part.size() * 2; }
+  size_t bytes() const { return at.size() * 25 + index.size() * 4 + part.size() * 2; }
 };
 // Which of many equal things a coarser version keeps: a fixed order, so that finer versions only add.
 inline float rank(uint64_t a, uint64_t b) { return float(mix(a * 0x9e3779b97f4a7c15ull ^ b) >> 40) * 0x1p-24f; }

@@ -202,6 +202,14 @@ Test on Earth, `plants/earth.py`: the real climate goes in (WorldClim, 18 km), a
 
 Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the season of the rain, savannas lose ground to forest (found 42% instead of 47%) and dry shrub is found less (26% instead of 33%).
 
+**Plants when the land gets finer.** Code: [`refine/plants.hpp`](../refine/plants.hpp). At each step a share v becomes v + v(1 − v) × w. w is above 0 where the finer land suits plants better than the mean of the parent cell, so the mean stays.
+
+- Dry places gain in hollows and along streams: wetness index ln(area / (width × slope)), Beven and Kirkby 1979. Wet hollows lose trees.
+- Cold places gain on lower ground (6.5 K per km) and on slopes that face the noon sun (up to 5.6 K, chosen).
+- No plants on rock steeper than 40 to 60 degrees, or under water. This is the only step that changes the mean.
+- Soil gathers in hollows. Beside rivers floods keep the plants young. Where two communities meet, each place goes to the one it suits, with seeds from the four nearest cells.
+- 37 ms for a whole tile together with its land. Neighbours agree bit for bit (`make check`).
+
 **Single trees and grass**
 
 - **Shoots:** growth in a year = light × speed, in whole units. Light = exp(−0.5 × leaf layers above), from shade that widens downward. After Palubicki and others, "Self-organizing tree models" (2009). Each branch lives from its own leaves: Sprugel and others, "The theory and practice of branch autonomy" (1991).

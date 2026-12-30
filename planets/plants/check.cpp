@@ -5,6 +5,7 @@
 #include <cstring>
 #include "grass.hpp"
 #include "stand.hpp"
+#include "wind.hpp"
 using namespace cw::plants;
 int bad = 0;
 #define EXPECT(ok, ...) do { if (!(ok)) { bad++; printf("WRONG: " __VA_ARGS__); puts(""); } } while (0)
@@ -53,5 +54,9 @@ int main() {
   double slope_ = (points * sxy - sx * sy) / (points * sxx - sx * sx); printf(" slope %.2f (nature -1.5)\n", slope_); EXPECT(slope_ < -1.2 && slope_ > -1.9, "self-thinning slope %.2f", slope_);
   for (uint8_t community : {uint8_t(2), uint8_t(3), uint8_t(7), uint8_t(8)}) { double s0 = seconds(); size_t n = 0; for (int r = 0; r < 4; r++) n += stand(r, 0, 0, 6400, 2 * GROUP, [&](int64_t, int64_t) { return Land{community, community == 7 ? 0.2f : 0.85f, 24, 200, 0.4f}; }).size(); double t = seconds() - s0;
     printf("  community %d: %.1f ms per hectare, %.1f us per tree\n", community, t * 1e3 / (4 * std::pow(2 * GROUP * PLACE, 2) / 1e4), t * 1e6 / double(n)); }
+  double all_gusts = 0, square_gusts = 0, together = 0, alone = 0; constexpr int G = 200000; double w0 = seconds();
+  for (int i = 0; i < G; i++) { double x = rank(i, 5) * 1024, y = rank(i, 6) * 1024, t = rank(i, 7) * 3600; float a = gust(x, y, t, 6, 2); all_gusts += a; square_gusts += (a - 1) * (a - 1); together += (a - 1) * (gust(x + 12, y + 4, t + 2, 6, 2) - 1); alone += (a - 1) * (gust(x, y, t + 2, 6, 2) - 1); }
+  double w1 = seconds(); EXPECT(std::fabs(gust(5, 7, 33, 6, 2) - gust(5 + 1024, 7 - 2048, 33, 6, 2)) < 1e-5f, "wind does not join itself"); EXPECT(together / square_gusts > 0.85, "gusts do not travel with the wind");
+  printf("wind: mean %.3f, spread %.2f, %.2f alike after 2 s when moving along, %.2f in place; %.0f ns each\n", all_gusts / G, std::sqrt(square_gusts / G), together / square_gusts, alone / square_gusts, (w1 - w0) * 1e9 / (3 * G));
   printf("%d problems\n", bad); return bad > 0;
 }

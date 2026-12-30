@@ -33,6 +33,7 @@ int main(int argc, char** argv) {
     high = refine(high, 0, 0); low = refine(low, 0, 0); double far = 0, shift = 0;  // neighbours from two parents, and the same land counted from another base
     for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < BORDER; x++) far = std::max(far, std::fabs(e.height(Tile::at(CELLS + x, y)) - f.height(Tile::at(x, y))));
     for (int i = 0; i < AREA; i++) shift = std::max(shift, std::fabs(low.height(i) - high.height(i)));
+    for (L l : {L::plant, L::cover, L::tree_cover, L::soil, L::wetness}) if (e.has(l)) { int other = 0; for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < BORDER; x++) other += e.get(l, Tile::at(CELLS + x, y)) != f.get(l, Tile::at(x, y)); EXPECT(!other, "%s: %s differs in %d cells between neighbours from two parents", name.c_str(), info(l).name, other); }
     EXPECT(far == 0, "%s: neighbours from two parents differ by %g m", name.c_str(), far); EXPECT(shift == 0, "%s: another base moves the land by %g m", name.c_str(), shift);
     if (t.has(L::drains_to)) {  // the river tree
       static const int DX[9] = {1, 1, 0, -1, -1, -1, 0, 1, 0}, DY[9] = {0, 1, 1, 1, 0, -1, -1, -1, 0}; int up = 0, lost = 0; double miss = 0;

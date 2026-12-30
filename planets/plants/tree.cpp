@@ -26,7 +26,7 @@ struct Shadow {
 Tree grow(const Species& k, uint64_t seed, int years, Site site) {
   Tree t{&k, years, seed, {}}; auto& w = t.wood;
   uint64_t count = 0; auto small = [&] { return float(disturbance(seed, 0, int64_t(count++), 7)); };
-  w.push_back({{0, 0, 0}, 0, -1, 0, 0, true});
+  w.push_back({{0, 0, 0}, 0, -1, 0, 0, 1, 255});
   std::vector<Bud> buds, next;
   for (int i = 0; i < k.stems; i++) { float out = i ? 0.75f * std::sqrt(float(i) / k.stems) : 0, round = i * GOLDEN + 0.5f * small(); buds.push_back({0, unit({out * std::cos(round) + 0.04f * small(), out * std::sin(round) + 0.04f * small(), 1}), uint8_t(i > 0), true, 0, 0}); }
   std::vector<float> gained, kept(1, 0.f); std::vector<int> leafy, size, place; Shadow shadow(site.tallest);
@@ -61,7 +61,7 @@ Tree grow(const Species& k, uint64_t seed, int years, Site site) {
         F3 p = w[node].at; dir = unit(dir + shadow.lighter(p) * k.turn + F3{0, 0, k.up[std::min<int>(d.order, 2)]} + F3{small(), small(), small()} * (d.order ? k.wander : 0.6f * k.wander));
         if (d.order && dir.z > 0) dir = unit({dir.x, dir.y, dir.z * (1 - k.roof * std::clamp(8 * p.z / site.tallest - 6.6f, 0.f, 1.f))});
         p = p + dir * k.step; if (d.order && p.z < k.eaten * (1.2f + 0.6f * small())) { units = 0; break; }
-        w.push_back({p, 0, node, uint16_t(year), d.order, u || d.awake}); kept.push_back(0); node = int(w.size()) - 1; top = std::max(top, p.z);
+        w.push_back({p, 0, node, uint16_t(year), d.order, uint8_t(u || d.awake), 255}); kept.push_back(0); node = int(w.size()) - 1; top = std::max(top, p.z);
         bool end = u == units - 1; int sides = k.whorl ? (end ? (d.order ? 2 : k.whorl) : 2) : 1; F3 a = aside(dir), c = cross(dir, a);
         for (int b = 0; b < sides; b++) {
           float round = k.whorl && end ? 6.2831853f * b / sides + year * GOLDEN : (node + b) * GOLDEN; F3 out = a * std::cos(round) + c * std::sin(round);
@@ -73,6 +73,9 @@ Tree grow(const Species& k, uint64_t seed, int years, Site site) {
     }
     buds.swap(next);
   }
+  std::fill(shadow.s.begin(), shadow.s.end(), 0.f); for (auto& n : w) if (years - n.born < k.leaf_years) shadow.add(n.at, k.shade);
+  // 166 of 255: rays from the leaves of five kinds of trees see 0.65 of what this shade alone would leave open.
+  for (auto& n : w) n.open = uint8_t(166 * std::exp(-0.5f * std::max(0.f, shadow.at(n.at) - k.shade) - site.crowd * std::max(0.f, top - n.at.z) * 0.06f));
   // Thickness from the pipe model: a branch is as thick as all the twigs it feeds or ever fed.
   size_t n = w.size(); float tip = std::pow(k.tip, k.pipe); std::vector<float> area(kept.begin(), kept.end()), mass(n, 0.f); std::vector<F3> centre(n);
   std::vector<uint8_t> child(n, 0); for (size_t i = 1; i < n; i++) child[w[i].parent] = 1;
@@ -103,6 +106,7 @@ Mesh shape(const Tree& t, float keep, float thinnest) {
   for (size_t i = 1; i < w.size(); i++) {
     const Node &b = w[i], &a = w[b.parent]; F3 dir = unit(b.at - a.at), side = across[b.parent]; side = side - dir * dot(side, dir); side = length(side) > 0.1f ? unit(side) : aside(dir); across[i] = side;
     if (b.radius < thinnest) continue;
+    m.open = b.open;
     int n = b.radius > 0.08f ? 14 : b.radius > 0.03f ? 8 : b.radius > 0.008f ? 5 : 3; uint32_t low;
     if (b.main && b.parent && sides[b.parent] == n) low = ring[b.parent];
     else low = circle(a.at, dir, side, b.parent ? std::min(a.radius, b.radius * 1.25f) : b.radius * 1.5f, n);  // a trunk is wider at its foot, where the roots begin
@@ -112,9 +116,10 @@ Mesh shape(const Tree& t, float keep, float thinnest) {
   float grown = 1 / std::sqrt(keep);  // fewer but larger leaves: the same area
   for (size_t i = 1; i < w.size(); i++) {
     if (t.years - w[i].born >= k.leaf_years) continue;
-    F3 a = w[w[i].parent].at, along = w[i].at - a, dir = unit(along), side = across[i], up = cross(dir, side);
-    for (int l = 0; l < k.leaves; l++) {
-      if (rank(t.seed ^ i, l) >= keep) continue;
+    F3 a = w[w[i].parent].at, along = w[i].at - a, dir = unit(along), side = across[i], up = cross(dir, side); m.open = w[i].open;
+    const int count = int(k.leaves * keep + rank(t.seed, i)), first = int(rank(t.seed ^ i, 0) * k.leaves);  // a coarser tree keeps the first of a fixed order, spread along the shoot
+    for (int j = 0; j < count; j++) {
+      const int l = (first + j * 1009) % k.leaves;
       float f = (l + 0.5f) / k.leaves, round = (i * 5 + l) * GOLDEN, some = rank(t.seed + i, l + 1000); F3 out = side * std::cos(round) + up * std::sin(round);
       if (k.leaf == NEEDLES) {  // needles stand around the shoot and its short side shoots, turned upward and forward
         int row = l % 7; F3 base = a + along * f, n = dir;

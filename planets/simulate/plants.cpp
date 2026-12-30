@@ -10,6 +10,14 @@ void plants(World& w, int years) {
   auto maybe = [&](const char* name) { return w.has(name) ? w.field(name) : std::span<float>{}; };
   auto at = [](std::span<float> f, int64_t i, float other) { return f.empty() ? other : f[i]; };
   auto ground = w.field("ground"), warmth = w.field("warmth"), swing = w.field("warmth_swing"), rain = w.field("rain"), rain_swing = maybe("rain_swing"), sunlight = maybe("sunlight"), water = maybe("water"), ice = maybe("ice"), loose = maybe("loose"), up = maybe("catchment");
+  std::vector<std::span<float>> months[2];
+  if (rain_swing.empty()) for (int m = 1; m <= 12; m++) for (int k = 0; k < 2; k++) if (std::string f = (k ? "rain_" : "warmth_") + std::to_string(m); w.has(f)) months[k].push_back(w.field(f));
+  auto season = [&](int64_t i) {  // the wave of a year in the rain, along the wave in the warmth
+    if (!rain_swing.empty()) return rain_swing[i];
+    if (months[0].size() < 12 || months[1].size() < 12) return 0.f;
+    float mean = 1e-6f, wave[2][2] = {}; for (int m = 0; m < 12; m++) { mean += months[1][m][i] / 12; for (int k = 0; k < 2; k++) wave[k][0] += months[k][m][i] * std::cos(0.5235988f * m) / 6, wave[k][1] += months[k][m][i] * std::sin(0.5235988f * m) / 6; }
+    return std::clamp((wave[0][0] * wave[1][0] + wave[0][1] * wave[1][1]) / (std::hypot(wave[0][0], wave[0][1]) + 1e-6f) / mean, -1.f, 1.f);
+  };
   std::vector<Place> place(n); std::vector<Climate> climate(n); std::vector<Stand> stand(n); std::vector<float> fuel(n), age(n, 0.f); std::vector<uint8_t> burning(n), next(n);
   auto dry_land = [&](int64_t i) { return at(water, i, ground[i] < 0 ? 1.f : 0.f) < 0.3f && at(ice, i, 0) < 1; };
 #pragma omp parallel for schedule(dynamic, 4096)
@@ -17,7 +25,7 @@ void plants(World& w, int years) {
     if (!dry_land(i)) continue;
     float steep = 0; bool shore = false; for (int k = 0; k < 8; k += 2) { int64_t j = g.neighbour(i, k); steep = std::max(steep, std::fabs(ground[j] - ground[i]) / cell); shore |= !dry_land(j) && ground[j] < 0; }
     float lat = float(Grid::latitude(g.middle(i))), valley = up.empty() ? 0 : step(0.1f * (std::log(2.f) * up[i] - std::log(cell * std::max(steep, 1e-4f))) - 0.5f, 0.2f, 1);  // water gathers where much land drains through gentle ground (Beven and Kirkby 1979)
-    place[i] = {warmth[i], swing[i], rain[i], at(sunlight, i, 340 * std::cos(lat) * 0.55f), lat, at(loose, i, 1), steep, valley, shore && ground[i] < 2 ? 1.f : 0.f, at(rain_swing, i, 0)};
+    place[i] = {warmth[i], swing[i], rain[i], at(sunlight, i, 340 * std::cos(lat) * 0.55f), lat, at(loose, i, 1), steep, valley, shore && ground[i] < 2 ? 1.f : 0.f, season(i)};
     climate[i] = year(place[i], sun); for (float& s : stand[i].share) s = 0.02f;
   }
   // Weather is chaotic: a tiny difference at the start decides, years later, where lightning strikes. One chaotic map for each place.

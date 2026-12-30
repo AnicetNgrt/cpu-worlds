@@ -15,7 +15,7 @@ inline constexpr Species TREES[] = {
 #undef TREE
 };
 struct Site { float tallest = 20, crowd = 0; };  // greatest height the water and soil allow, m. crowd: 0 alone, 1 in a closed wood
-struct Node { F3 at; float radius; int parent; uint16_t born; uint8_t order; bool main; };  // a piece of wood from the parent's point to this one; parents come first
+struct Node { F3 at; float radius; int parent; uint16_t born; uint8_t order : 7, main : 1; uint8_t open; };  // open: light from the sky among the leaves, 0-255. A piece of wood from the parent's point to this one; parents come first
 struct Tree { const Species* kind; int years; uint64_t seed; std::vector<Node> wood; };
 Tree grow(const Species&, uint64_t seed, int years, Site);
 // keep: share of leaves kept. Those that stay grow so that the leaf area stays the same. thinnest: wood under this radius is left out, m.

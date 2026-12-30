@@ -64,11 +64,12 @@ void ear(Mesh& m, const Curve& line, const Blade& b, uint64_t id) {  // seeds on
 }  // namespace
 Mesh shape(const std::vector<Blade>& blades, float keep, int parts) {
   Mesh m; float wider = 1 / keep; size_t n = size_t(blades.size() * keep); m.at.reserve(n * (2 * parts + 6)); m.normal.reserve(n * (2 * parts + 6)); m.index.reserve(n * (6 * parts + 12)); m.part.reserve(n * (2 * parts + 4)); m.amount.reserve(n * (2 * parts + 4));
+  float top = 0.01f; for (auto& b : blades) top += b.length / float(blades.size());
   for (size_t i = 0; i < blades.size(); i++) {
     const Blade& b = blades[i]; if (rank(i, 5) >= keep) continue;
     const Curve line(b); F3 wide{-std::sin(b.round), std::cos(b.round), 0}, dir, p; float half = b.width * 0.5f * wider; uint32_t last = 0;
     for (int s = 0; s <= parts; s++) {
-      float f = float(s) / parts; p = line.at(f, &dir); F3 face = cross(dir, wide);
+      float f = float(s) / parts; p = line.at(f, &dir); F3 face = cross(dir, wide); m.open = uint8_t(255 * std::exp(-1.5f * std::max(0.f, 1 - p.z / top)));
       uint32_t v;
       if (s < parts) { F3 w = wide * (half * (b.stalk ? 1 : std::sqrt(1 - f * f * 0.9f))); v = m.point(p - w, unit(face - wide * 0.45f)); m.point(p + w, unit(face + wide * 0.45f)); }
       else v = m.point(p, face);
