@@ -7,6 +7,10 @@
 // that needs one gets the same numbers, and nobody computes one it does not need.
 namespace airbank {
 constexpr int lanes=16,side=4;
+// A lane without a hit may bring any distance or direction, also one that is no number. Whatever comes, a place in
+// memory stays inside: it is held there as a whole number, after the last sum with fractions.
+inline I inside(I i,int last){return _mm512_max_epi32(_mm512_min_epi32(i,ivec(last)),ivec(0));}
+inline F inside(F row,int last){return toF(inside(toI(row),last));}
 // Distances of the stored rows: the first, then each a fixed share further.
 template<int count> struct Reach {
     float at[count+1],inverse,scale;
@@ -15,17 +19,18 @@ template<int count> struct Reach {
         at[0]=0;for(int i=0;i<count;i++)at[i+1]=float(first*std::pow(ratio,i));
         inverse=float(1./first);scale=float(1./std::log2(ratio));
     }
-    // Row below a distance, and the share of the way to the next.
+    // Row below a distance, and the share of the way to the next. What lies behind the eye has the first row.
     inline void find(F s,F& row,F& share)const{
+        s=hi(s,0.f);
         const F q=s*inverse;
         const F e=_mm512_getexp_ps(hi(q,1.f).v),m=_mm512_getmant_ps(hi(q,1.f).v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero);
         const F u=(m-1.f)/(m+1.f),w=u*u;
         const F log=e+u*(2.8853900818f+w*(.9617966939f+w*(.5770780164f+w*.4121985831f)));
-        row=lo(float(count-1),floorF(sel(q<1.f,F(0),1.f+log*scale)));
+        row=inside(floorF(sel(q<1.f,F(0),1.f+log*scale)),count-1);
         F a=read(row),b=read(row+1.f);
         // The logarithm may miss a knot by a rounding error.
         const Mask early=s<a,late=(s>b)&(row<float(count)-1.5f);
-        row=row+sel(late,F(1),F(0))-sel(early,F(1),F(0));
+        row=inside(row+sel(late,F(1),F(0))-sel(early,F(1),F(0)),count-1);
         a=read(row);b=read(row+1.f);
         share=sat((s-a)/(b-a));
     }
@@ -53,8 +58,8 @@ struct Spot {
     Spot(const Camera& c,V d){
         const float half=c.tanHalf/c.h;
         const F k=(.5f/half)/hi(1.e-6f,dot(d,V(c.forward)));
-        x=hi(0.f,lo(float(c.w-1),dot(d,V(c.right))*k+.5f*float(c.w-1)));
-        y=hi(0.f,lo(float(c.h-1),.5f*float(c.h-1)-dot(d,V(c.up))*k));
+        x=hi(lo(float(c.w-1),dot(d,V(c.right))*k+.5f*float(c.w-1)),0.f);
+        y=hi(lo(float(c.h-1),.5f*float(c.h-1)-dot(d,V(c.up))*k),0.f);
     }
 };
 // Rows of `fields` numbers for 16 rays. Blocks lie in one piece of address
@@ -108,7 +113,7 @@ template<int step_,int fields_,int count_> struct Sheet {
         Corners q;
         const F x=s.x*(1.f/step),y=s.y*(1.f/step),i=floorF(x),j=floorF(y);
         q.u=x-i;q.v=y-j;
-        const I a=toI(i),b=toI(j);
+        const I a=inside(toI(i),nx*side-2),b=inside(toI(j),ny*side-2);
         auto node=[&](I x,I y){
             const I block=addi(muli(shr(y,2),nx),shr(x,2));
             const I lane=addi(_mm512_slli_epi32(_mm512_and_si512(y,ivec(3)),2),_mm512_and_si512(x,ivec(3)));
@@ -151,7 +156,7 @@ struct Fall {
     inline void find(F height,F& row,F& share)const{
         F q=sat((height-low)*(1.f/(top-low)));if(curved)q=sqrtF(q);
         const F x=float(count)*(1.f-q);
-        row=lo(float(count-1),floorF(x));
+        row=inside(floorF(x),count-1);
         const F a=1.f-row*(1.f/count),b=a-1.f/count;
         share=curved?sat((sq(a)-sq(q))/(sq(a)-sq(b))):sat(x-row);
     }
