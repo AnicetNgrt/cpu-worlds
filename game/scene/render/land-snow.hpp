@@ -67,6 +67,8 @@ template<bool grad> inline Detail snowed(const Spot& at,Detail out){      // out
             if(k<2)packed=packed*mix(F(1.f),mix(F(.6f),smooth(-.5f,.6f,w.value),seen),there);      // between wide drifts the snow is calm
             if(k==2)crest=mix(F(.5f),smooth(-.1f,.8f,w.value),seen);
         }
+        const F least=.6f*hi(deep,.01f),dug=lo(top-deep,0.f)*(1.f/least),held=1.f/(1.f+dug*dug);      // where troughs of several sizes meet they would dig deeper than the snow is, and bare the ground in rows of dashes: some of it always stays
+        top=sel(top<deep,deep+least*dug*sqrtF(held),top);if constexpr(grad)lean=lean*(held*sqrtF(held));
         F left(1.f);
         for(int k=0;k<4;k++){      // only where they can reach through
             const Form& f=LUMPS[k];const F high=tall*f.share,seen=smooth(.5f*f.length,.25f*f.length,at.footprint)*mask(F(1.f),absF(top-ground)<tall*left+.1f);left=left-f.share;
