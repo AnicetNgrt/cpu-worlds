@@ -17,11 +17,12 @@ struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f,sand=0
 //     template<bool grad> inline void add(const Spot& at,Detail& out);      // grad: slope and rough are asked for as well; the height must be the same to the bit without it
 // The first line of each one leaves at once where no ray can see it, by footprint, or where the cell has nothing of it.
 }
+#include "land-rock.hpp"
 #include "land-shore.hpp"
 #include "land-sand.hpp"
 #include "land-snow.hpp"
 namespace peri::landsheet {
-template<bool grad> inline Detail detail(const Spot& at){Detail out;strand<grad>(at,out);ripples<grad>(at,out);return snowed<grad>(at,out);}
+template<bool grad> inline Detail detail(const Spot& at){Detail out;cliffs::add<grad>(at,out);strand<grad>(at,out);ripples<grad>(at,out);return snowed<grad>(at,out);}
 template<bool grad> inline Detail detail(const Here& here,const Eye& eye,V p,V up,F footprint,V slope,F height){
     const V level=slope-up*dot(up,slope);const F steep=sqrtF(dot(level,level));
     return detail<grad>(Spot{here,eye,p,up,footprint,level,height,steep,level*(-1.f/hi(steep,1.e-6f))});

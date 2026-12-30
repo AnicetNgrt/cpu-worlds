@@ -19,10 +19,10 @@ constexpr Def DEFS[] = {
 };
 constexpr int number(std::string_view name) { for (const Def& d : DEFS) if (d.name == name) return d.number; return -1; }
 #define SAME(name) static_assert(number(#name) == sheet::name, "land-sheet.hpp and layers.def disagree");
-SAME(ground) SAME(water) SAME(ice) SAME(lake) SAME(lake_level) SAME(known) SAME(rock) SAME(hardness) SAME(bed_e) SAME(bed_n) SAME(bed_thickness) SAME(bed_height) SAME(crack_direction) SAME(crack_spacing) SAME(surface_age) SAME(loose) SAME(grain) SAME(sorting) SAME(roundness) SAME(soil) SAME(dust)
+SAME(ground) SAME(water) SAME(ice) SAME(lake) SAME(lake_level) SAME(known) SAME(bed_start) SAME(rock) SAME(hardness) SAME(bed_e) SAME(bed_n) SAME(bed_thickness) SAME(bed_height) SAME(crack_direction) SAME(crack_spacing) SAME(surface_age) SAME(loose) SAME(grain) SAME(sorting) SAME(roundness) SAME(soil) SAME(dust)
 SAME(flow_e) SAME(flow_n) SAME(catchment) SAME(wetness) SAME(wave_height) SAME(tide) SAME(snow) SAME(snow_density) SAME(snow_age) SAME(snow_drift) SAME(ice_flow_e) SAME(ice_flow_n) SAME(crevasse) SAME(crevasse_direction) SAME(warmth) SAME(warmth_swing) SAME(rain) SAME(wind_e) SAME(wind_n) SAME(wind_turn) SAME(sunlight)
 SAME(plant) SAME(cover) SAME(plant_height) SAME(plant_health) SAME(lichen) SAME(tree_cover) SAME(needle_share) SAME(shrub_share) SAME(sand) SAME(sand_grass) SAME(shore) SAME(wash) SAME(beach) SAME(cliff) SAME(red) SAME(green) SAME(blue)
-constexpr int CARRIED[] = {1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 36, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55, 56, 58, 60, 61, 62, 63, 65, 66, 67, 68, 69, 91, 93, 94, 95, 96, 97, 98};
+constexpr int CARRIED[] = {1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 36, 40, 41, 42, 43, 44, 46, 47, 48, 50, 51, 52, 53, 54, 55, 56, 58, 60, 61, 62, 63, 65, 66, 67, 68, 69, 91, 93, 94, 95, 96, 97, 98};
 
 template <class T> std::vector<T> load(const std::string& path) {
   FILE* f = fopen(path.c_str(), "rb"); if (!f) throw std::runtime_error("cannot read " + path);
@@ -201,6 +201,7 @@ int main(int argc, char** argv) try {
     const Def& d = def(number); const bool kind = d.unit == "id"; const Mean how = kind ? KIND : number == sheet::lake_level ? LEVEL : MEAN; Layers all;
     if (number == sheet::ground) all.swap(ground); else if (number == sheet::water) all.swap(water); else if (number == sheet::lake) all.swap(share); else if (number == sheet::lake_level) all.swap(level);
     else if (number == sheet::known) { all.resize(list.size()); if (!widest.empty()) all[0] = known(widest, list[0].n, list[0].cell, std::min(list[0].n, 256)); }
+    else if (number == sheet::bed_start) { all = read(sheet::bed_height); for (auto& v : all) if (v.size() == widest.size()) for (size_t i = 0; i < v.size(); i++) v[i] = widest[i] - v[i]; else v.clear(); }  // smooth where the ground is rough, so it holds between the cells
     else all = read(number);
     for (int k = 0; k < squares; k++) {
       std::vector<float>& v = all[size_t(k)]; if (v.empty()) continue;
