@@ -121,12 +121,12 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
     w1 = wx * g.ax + wy * g.ay + wz * g.az; w2 = wx * g.bx + wy * g.by + wz * g.bz; dl = 1 / root(w1 * w1 + w2 * w2 + 1e-6f); w1 *= dl; w2 *= dl;
   }
   // The broken surface, from small faces to large. broken[n]: all sizes below 2^(n + FINEST) m.
-  constexpr int FINEST = -10, FACES = 10; Rough broken[FACES + 1]; broken[0] = {zero, zero, zero, zero, zero}; F faint = zero, faint_small = zero, spots = f(1e-12f), small_spots = spots, bumps_size = f(1e-9f), grit = zero;
+  constexpr int FINEST = -10, FACES = 10; Rough broken[FACES + 1]; broken[0] = {zero, zero, zero, zero, zero}; F faint = zero, faint_small = zero, spots = f(1e-12f), small_spots = spots, bumps_size = f(1e-9f), grit = zero, fine_grit = zero;
   const F solid = 1 - ground_share, worn = mix(one, f(0.7f), rind) * (s.cause == 9 ? f(0.35f) : one);
   for (int n = 0; n < FACES; n++) {
     const int k = n + FINEST; const float c = cell_size(k), steep = std::exp2(-0.2f * float(k + 5)) * 0.28f; const F v = step(c * per_m, 1.5f, 3.5f); Rough& r = broken[n + 1]; r = broken[n];
     if (near && any(v > 0)) { Rough h = facets(g, k, r); F a = v * steep, ac = a * c; r.s1 += h.s1 * a; r.s2 += h.s2 * a; r.height += h.height * ac; r.p1 += h.p1 * (v * c * 0.45f); r.p2 += h.p2 * (v * c * 0.45f); grit += h.height * v; }
-    faint += steep * steep * FACET_SLOPE * (1 - v * v); if (k <= SMALL_FACES) faint_small = faint; spots += v * v * (c * c * 0.0101f); if (k <= -3) small_spots = spots;
+    faint += steep * steep * FACET_SLOPE * (1 - v * v); if (k <= SMALL_FACES) { faint_small = faint; fine_grit = grit; } spots += v * v * (c * c * 0.0101f); if (k <= -3) small_spots = spots;
     if (k >= -5) bumps_size += v * v * (steep * steep * c * c * 0.05f);
   }
   const Rough& all_faces = broken[FACES]; const Rough& small_faces = broken[SMALL_FACES - FINEST + 1];
@@ -198,7 +198,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
       left *= 1 - covers; crowd += crowd_left * share[i] * v * (0.24f * c); crowd_left *= 1 - share[i] * v;
       hidden = mix(hidden, stone_rough, share[i] * ground_share * (1 - v * v));
     }
-    add(between * (1 + 0.12f * grit), left);
+    { const F mixed = mix(f(0.30f), f(0.10f), s.sorting) * fine_grit; add({between.r * (1 + 1.2f * mixed), between.g * (1 + mixed), between.b * (1 + 0.7f * mixed)}, left); }  // grains of many rocks and sizes
     F keep_ground = mix(one, bare_left, loose_here); s1 = s1 * keep_ground + t1; s2 = s2 * keep_ground + t2; height = height * keep_ground + th;
     F seen_stones = 1 - crowd_left; crowd = hi(crowd, f(1e-5f));
     F reach = lo(height / crowd, f(2)); open = mix(open, clamp(0.5f + 0.4f * reach, 0, 1), loose_here * seen_stones) * (1 - 0.5f * seams); sunlit = 1 - 0.6f * seams;
