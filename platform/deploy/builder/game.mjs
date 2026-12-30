@@ -3,6 +3,7 @@
 //   game.mjs keys              keys for all machines in ~/cpuw/machines.json, and what the live game's list needs
 //   game.mjs feeds             the receivers of the running world on all machines
 //   game.mjs bank ADDRESS...    takes new VMs of the private network in: keys, feeds, data, and the baked heads that every version shares
+//   game.mjs drop ADDRESS...    forgets VMs, before they are deleted. The next new one takes the free number
 //   game.mjs data              every machine gets the files of game/data.json that it lacks
 //   game.mjs build             the programs of the version this file belongs to
 //   game.mjs start SLOT BANK...   the version this file belongs to, beside what runs. SLOT 0 or 1, BANK an address that draws for it
@@ -21,7 +22,7 @@ import {HOME, SSH, run, on} from './remote.mjs';
 const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
 const json = f => JSON.parse(readFileSync(f, 'utf8')), book = json(HOME + '/machines.json');
 const {front, workers, shared, feed, live} = book;
-const machines = [front, ...workers]; // machine N is node-N of the game, the front is node-1, as in the live game
+const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
 const tell = (address, script, input, seconds = 600) => new Promise((yes, no) => {
   const p = execFile('ssh', [...SSH, 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
@@ -54,6 +55,7 @@ async function keys() {
   for (const a of ['nodes', 'feeds', 'guest']) authority(a);
   const members = {};
   for (const [i, address] of machines.entries()) {
+    if (!address) continue;
     const n = i + 1, node = identity('m' + n, 'nodes', 'node-' + n, 'worker'), reader = identity(`m${n}/feed`, 'feeds', 'node-' + (100 + n), 'worker');
     members[100 + n] = print(reader);
     writeFileSync(`${KEYS}/m${n}/ca.crt`, cat(KEYS + '/nodes.crt'));
@@ -65,7 +67,7 @@ async function keys() {
   writeFileSync(KEYS + '/m1/live/ca.crt', cat(KEYS + '/live-ca.crt'));
   writeFileSync(KEYS + '/m1/feeds.crt', cat(KEYS + '/feeds.crt'));
   writeFileSync(KEYS + '/m1/helpers.json', JSON.stringify({base: 29, from: 30, to: 500, authorities: ['keys/feeds.crt'], members}));
-  await Promise.all(machines.map((a, i) => sync(`${KEYS}/m${i + 1}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600')));
+  await Promise.all(machines.map((a, i) => a && sync(`${KEYS}/m${i + 1}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600')));
   console.log(JSON.stringify({member: live.member, fingerprint: print(guest)}));
 }
 
@@ -77,7 +79,7 @@ const unit = async (address, name, text) => {
 const quiet = 'CPUWeight=20\nMemoryMax=3G'; // the old game's feeds on the same VM come first
 
 async function feeds(...only) {
-  const which = only.length ? only : machines;
+  const which = only.length ? only : alive();
   if (which.includes(feed)) { // only this VM may reach the live feeds. It passes the bytes on unread; the key for them is on the front
     await sync(import.meta.dirname + '/../game/line.mjs', feed, THERE);
     await unit(feed, 'cpuw-line', `ExecStart=${NODE} ${FULL}/line.mjs ${feed} ${live.feeds} 9460 9469\n${quiet}`);
@@ -102,7 +104,7 @@ const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
 async function data(...only) {
   const files = json(GAME + '/data.json'), begun = Date.now();
   const sent = {};
-  await Promise.all((only.length ? only : machines).map(async address => {
+  await Promise.all((only.length ? only : alive()).map(async address => {
     const mine = files.filter(f => f[3].includes(address === front ? 'gateway' : 'worker'));
     const lacks = (await tell(address, `mkdir -p ${DATA_THERE}/maps ${THERE}; ln -sfnT ../data/maps ${THERE}/maps; cd ${DATA_THERE}; while read -r size path; do [ "$(stat -Lc %s "$path" 2>/dev/null)" = "$size" ] || echo "$path"; done`, mine.map(f => `${f[1]} ${f[0]}\n`).join(''))).split('\n').filter(Boolean);
     sent[address] = lacks.length;
@@ -117,7 +119,8 @@ async function data(...only) {
 }
 
 async function bank(...added) {
-  for (const a of added) if (!machines.includes(a)) { workers.push(a); machines.push(a); }
+  for (const a of added) if (!workers.includes(a)) workers[workers.includes(null) ? workers.indexOf(null) : workers.length] = a;
+  machines.splice(1, Infinity, ...workers);
   writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
   await keys();
   await Promise.all(added.map(async a => {
@@ -128,21 +131,25 @@ async function bank(...added) {
   await Promise.all([data(...added), feeds(...added)]);
 }
 
+function drop(...gone) {
+  for (const [i, a] of workers.entries()) if (gone.includes(a)) workers[i] = null;
+  writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
+}
+
 // ---- one version
 const BUILT = HOME + '/built'; // gateway, workers and joiner of one commit belong together. Objects that did not change are taken from earlier builds
 async function build() {
   const begun = Date.now();
   mkdirSync(BUILT, {recursive: true});
   if (!existsSync(BUILT + '/objects')) symlinkSync(HOME + '/../cpuw-build/objects', BUILT + '/objects');
-  // One build at a time: cpuw-pairs builds every landing too, and the second one finds the objects of the first
-  await run(1500, 'env', 'CPUW_BUILD=' + BUILT, 'flock', HOME + '/pairs/building', 'nice', '-n', '5', 'python3', GAME + '/build.py');
+  await run(1500, 'env', 'CPUW_BUILD=' + BUILT, 'nice', '-n', '2', 'python3', GAME + '/build.py');
   console.log(JSON.stringify({built: (Date.now() - begun) / 1000}));
 }
 
 const settings = (kind, extra) => Object.entries({...json(`${GAME}/settings/${kind}.json`), ...extra})
   .map(([k, v]) => `${k}="${String(v).replaceAll('{game}', FULL).replaceAll('{cache}', FULL + '/cache').replace(/["\\$`]/g, '\\$&')}"\n`).join('');
 
-const stop = (slot, at = machines) => Promise.all(at.map(a => on(a, `sudo systemctl disable -q --now cpuw-${a === front ? 'gateway' : 'worker'}${slot} 2>/dev/null; true`)));
+const stop = (slot, at = alive()) => Promise.all(at.map(a => on(a, `sudo systemctl disable -q --now cpuw-${a === front ? 'gateway' : 'worker'}${slot} 2>/dev/null; true`)));
 
 async function start(slot, ...banks) {
   const s = 100 * slot, at = `${THERE}/slot${slot}`, linked = `cd ${FULL}/slot${slot}; for f in keys aircache flux; do ln -sfn ../$f $f; done`;
@@ -236,5 +243,5 @@ async function turn(slot, link = 'link') {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, data, build} ? {keys, feeds, bank, data, build}[what](...args) : {start, ready, places, turn, trial, players, stop: s => stop(s)}[what](+args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, data, build} ? {keys, feeds, bank, drop, data, build}[what](...args) : {start, ready, places, turn, trial, players, stop: s => stop(s)}[what](+args[0], ...args.slice(1)));
 }
