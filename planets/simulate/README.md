@@ -17,7 +17,7 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 
 | Field | Unit | Written by | Meaning |
 | --- | --- | --- | --- |
-| `uplift` | m/year | crust | speed at which the rock rises or sinks |
+| `uplift` | m/year | crust | speed at which plates and cooling alone lift or sink the ground. Without the floating up that follows wear: rivers works that out from what it really takes away |
 | `crust` | m | crust | thickness of the crust |
 | `continent` | 0-1 | crust | share of light continental rock |
 | `crust_age` | years | crust | time since this piece of crust formed |
