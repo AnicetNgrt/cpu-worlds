@@ -1,6 +1,7 @@
 // The live game's own worker with another way in: draws pictures from camera files instead of a gateway's orders.
-// draw CAMERAS THREADS [primed]   reads lines "NAME REPEATS [OUT.ppm [TILES.bin]] [wide=64 high=32 rows=8 share=0/1]" and answers one JSON line per picture.
-// wide, high: a tile, what one thread takes at a time. rows: of one call of the renderer. share=K/N: only the K-th of N equal parts, as one of N machines would draw. Working folder holds flux/ and aircache/.
+// draw CAMERAS THREADS [primed]   reads lines "NAME REPEATS [OUT.ppm [TILES.bin]] [wide=64 high=32 rows=8 share=0/1 move=0 turn=0 at=0 pace=24]" and answers one JSON line per picture.
+// wide, high: a tile, what one thread takes at a time. rows: of one call of the renderer. share=K/N: only the K-th of N equal parts, as one of N machines would draw. move, turn: metres and degrees a second of a camera that
+// flies ahead and turns to the right, pace pictures a second, from picture number `at` on. A player who moves never sees a view twice. Working folder holds flux/ and aircache/.
 #define main worker_main
 #include "main.cpp"
 #undef main
@@ -72,6 +73,28 @@ static bool draw(const Camera& c, uint8_t* rgb, int threads, const Way& way, flo
     const double end = *std::max_element(done.begin(), done.end()); spent.idle = 0; for (double t : done) spent.idle += end - t;
     return !bad;
 }
+// Beside the rings everything goes round with them, 7 km a second, and the camera's clock is a float: the eye goes to where its place is at that rounded second, as ringLocal in server/flight.mjs does for a player.
+static Camera carried(Camera c) {
+    if (c.nearBody != 1) return c;
+    const double l = std::sqrt(.28 * .28 + .94 * .94 + .2 * .2), n[3] = {-.28 / l, .94 / l, .2 / l}; double* e = c.nearEye; const double h = e[0] * n[0] + e[1] * n[1] + e[2] * n[2];
+    double q = 0; for (int i = 0; i < 3; ++i) q += (e[i] - h * n[i]) * (e[i] - h * n[i]); const double r = std::sqrt(q); if (r < 17.7 || r > 37) return c;
+    const auto smooth = [](double x) { x = std::clamp(x, 0., 1.); return x * x * (3 - 2 * x); };
+    const double a = smooth(1 - std::max({0., 19 - r, r - 35}) / .37) * smooth((.62 - std::abs(h)) / .56) * std::sqrt(.001145 / (r * r * r)) * (double(c.time) - c.preciseTime()), x = std::cos(a), y = std::sin(a);
+    const double v[3] = {e[0], e[1], e[2]}, side[3] = {n[1] * v[2] - n[2] * v[1], n[2] * v[0] - n[0] * v[2], n[0] * v[1] - n[1] * v[0]};
+    for (int i = 0; i < 3; ++i) { const double to = v[i] * x + side[i] * y + n[i] * h * (1 - x), by = to - v[i]; e[i] = to; (i ? i == 1 ? c.pos.y : c.pos.z : c.pos.x) += float(by); }
+    return c;
+}
+// The camera of picture k of a flight that starts at c.
+static Camera flown(const Camera& c, double move, double turn, double k) {
+    if (move == 0 && turn == 0) return c;
+    Camera q = c; const double s = k / 24., a = turn * s * M_PI / 180, on = c.preciseTime() + s, ahead = a == 0 ? s : std::sin(a) * s / a, aside = a == 0 ? 0 : (1 - std::cos(a)) * s / a;
+    const auto mix = [](Vec x, double m, Vec y, double n) { return Vec{float(x.x * m + y.x * n), float(x.y * m + y.y * n), float(x.z * m + y.z * n)}; };
+    const Vec way = mix(c.forward, move * ahead, c.right, move * aside);
+    q.forward = mix(c.forward, std::cos(a), c.right, std::sin(a)); q.right = mix(c.right, std::cos(a), c.forward, -std::sin(a));
+    q.nearEye[0] += way.x * 1e-6; q.nearEye[1] += way.y * 1e-6; q.nearEye[2] += way.z * 1e-6; q.pos = {float(c.pos.x + way.x * 1e-6), float(c.pos.y + way.y * 1e-6), float(c.pos.z + way.z * 1e-6)};
+    q.time = float(on); auto& tag = q.ships[15]; tag.id = 0x31544f4d; tag.pos = mix(q.forward, move, q.right, 0); tag.forward = {float(on - double(q.time)), 0, 0};
+    return carried(q);
+}
 static bool start(int threads, bool primed) {
     omp_set_num_threads(threads); omp_set_dynamic(0);
     int fd = peri_live_sky(); char atlas[64]{}; if (fd >= 0) std::snprintf(atlas, sizeof atlas, "/proc/self/fd/%d", fd);
@@ -96,15 +119,15 @@ int main(int argc, char** argv) {
     printf("{\"ready_s\":%.1f,\"cameras\":%zu}\n", seconds(CLOCK_MONOTONIC) - t0, entries.size()); fflush(stdout);
     std::vector<uint8_t> rgb; std::vector<float> cost; char line[1024];
     while (fgets(line, sizeof line, stdin)) {
-        std::vector<std::string> word; Way way; { std::istringstream in(line); for (std::string w; in >> w;) if (sscanf(w.c_str(), "wide=%d", &way.wide) + sscanf(w.c_str(), "high=%d", &way.high) + sscanf(w.c_str(), "rows=%d", &way.rows) + sscanf(w.c_str(), "share=%d/%d", &way.part, &way.parts) <= 0) word.push_back(w); }
+        std::vector<std::string> word; Way way; double move = 0, turn = 0, pace = 24; int at = 0; { std::istringstream in(line); for (std::string w; in >> w;) if (sscanf(w.c_str(), "wide=%d", &way.wide) + sscanf(w.c_str(), "high=%d", &way.high) + sscanf(w.c_str(), "rows=%d", &way.rows) + sscanf(w.c_str(), "share=%d/%d", &way.part, &way.parts) + sscanf(w.c_str(), "move=%lf", &move) + sscanf(w.c_str(), "turn=%lf", &turn) + sscanf(w.c_str(), "at=%d", &at) + sscanf(w.c_str(), "pace=%lf", &pace) <= 0) word.push_back(w); }
         if (word.empty()) continue;
         const std::string name = word[0], out = word.size() > 2 ? word[2] : "", tiles = word.size() > 3 ? word[3] : ""; const int repeats = word.size() > 1 ? atoi(word[1].c_str()) : 1;
-        if (way.wide < 16 || way.wide % 16 || way.high < 1 || way.rows < 1 || way.parts < 1 || way.part < 0 || way.part >= way.parts) { printf("{\"error\":\"no such tiles\"}\n"); fflush(stdout); continue; }
+        if (way.wide < 16 || way.wide % 16 || way.high < 1 || way.rows < 1 || way.parts < 1 || way.part < 0 || way.part >= way.parts || !(pace > 0)) { printf("{\"error\":\"no such tiles\"}\n"); fflush(stdout); continue; }
         const Entry* e = nullptr; for (auto& x : entries) if (name == x.name) e = &x;
         if (!e) { printf("{\"error\":\"no camera %s\"}\n", name.c_str()); fflush(stdout); continue; }
-        const Camera& c = e->camera; state(c.preciseTime()); rgb.assign(size_t(c.w) * c.h * 3, 0); const size_t n = size_t((c.w + way.wide - 1) / way.wide) * size_t((c.h + way.high - 1) / way.high);
+        Camera c = e->camera; state(c.preciseTime()); rgb.assign(size_t(c.w) * c.h * 3, 0); const size_t n = size_t((c.w + way.wide - 1) / way.wide) * size_t((c.h + way.high - 1) / way.high);
         for (int r = 0; r < repeats; ++r) {
-            cost.assign(n, 0); Spent spent; rusage u0, u1; getrusage(RUSAGE_SELF, &u0);
+            c = flown(e->camera, move, turn, (at + r) * 24 / pace); cost.assign(n, 0); Spent spent; rusage u0, u1; getrusage(RUSAGE_SELF, &u0);
             const double w = seconds(CLOCK_MONOTONIC), p = seconds(CLOCK_PROCESS_CPUTIME_ID); const bool ok = draw(c, rgb.data(), threads, way, cost.data(), spent);
             const double wall = seconds(CLOCK_MONOTONIC) - w, cpu = seconds(CLOCK_PROCESS_CPUTIME_ID) - p; getrusage(RUSAGE_SELF, &u1); double sum = 0; float most = 0; for (float x : cost) sum += x, most = std::max(most, x);
             const double sys = double(u1.ru_stime.tv_sec - u0.ru_stime.tv_sec) + double(u1.ru_stime.tv_usec - u0.ru_stime.tv_usec) * 1e-6;
