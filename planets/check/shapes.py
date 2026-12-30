@@ -1,5 +1,6 @@
 """Bare grey land, ours beside a real range, to be judged blind by its shape alone. Needs numpy, rasterio, Pillow. Runs on a VM.
 shapes.py OURS.f32 SIDE CELL WIDTH OUT KEY [COUNT]    OURS: a square of heights in metres, CELL metres a cell. WIDTH: metres across each picture
+shapes.py numbers OURS.f32 SIDE CELL WIDTH    the numbers alone, over all such places of ours, beside those of 24 real places. Ends with 1 if ours are outside what real land has
 Both have the same cells, light and size, are turned and mirrored by chance, and are alike in relief and in their share of flat ground, so that neither gives the answer away. Slopes are not matched, only printed.
 Real land, see docs/THIRD-PARTY.md: Copernicus GLO-30 for cells of 60 m and more, the USGS 10 m land for finer ones."""
 import json, math, os, pathlib, random, sys
@@ -71,7 +72,7 @@ def pair(job):
     for h, is_real in ((a, False), (b, True)):
         sheet.paste(picture(turned(h), cell), (0 if is_real == left else SHOWN + 16, 0))
     sheet.save(out / f'{i:02d}.jpg', quality=93)
-    row = {who: {'relief m': round(nature(h, cell)[0]), 'flat': round(nature(h, cell)[1], 2), 'mean slope': round(float(slopes(h, cell).mean()), 1), 'steepest twentieth': round(float(np.percentile(slopes(h, cell), 95)), 1)} for who, h in (('ours', a), ('real', b))}
+    row = {who: {'relief m': round(nature(h, cell)[0]), 'flat': round(nature(h, cell)[1], 2), **{k: round(v, 3) for k, v in numbers(h, cell).items()}} for who, h in (('ours', a), ('real', b))}
     print(i, name, row, flush=True)
     return f'{i:02d}', {'real': 'left' if left else 'right', 'ours from cell': [int(x), int(y)], 'range': f'{name} {lat},{lon}', **row}
 
@@ -90,17 +91,42 @@ def picture(h, cell):
     return Image.fromarray((255 * np.clip(.06 + .88 * np.clip(lit, 0, 1), 0, 1) ** (1 / 1.8)).astype('u1'))
 
 
+def numbers(h, cell):
+    s, inner = slopes(h, cell), h[1:-1, 1:-1]
+    off = inner - (h[:-2, 1:-1] + h[2:, 1:-1] + h[1:-1, :-2] + h[1:-1, 2:]) / 4
+    return {'mean slope': float(s.mean()), 'steepest twentieth': float(np.percentile(s, 95)), 'share of 40 to 46 degrees': float(((s > 40) & (s < 46)).mean()), 'share over 50 degrees': float((s > 50).mean()),
+            'rough from cell to cell': float(np.abs(off).mean() / cell / np.tan(np.radians(s)).mean())}  # height of a cell against its four neighbours, as a share of the slope
+
+
+def compare(places):
+    def one(_):
+        while True:
+            s, t, w, e = RANGES[chance.choice(list(RANGES))]
+            if nature(h := real(chance.uniform(s, t), chance.uniform(w, e), n, cell), cell): return numbers(h, cell)
+    with ThreadPoolExecutor(8) as pool: there = list(pool.map(one, range(24)))
+    here, wrong = [numbers(np.array(ours[y:y + n, x:x + n]), cell) for y, x in places], 0
+    print(f'{len(here)} places of ours, {len(there)} real ones, {WIDTH / 1000:g} km wide, {cell:g} m a cell')
+    for k in here[0]:
+        a, b = np.array([v[k] for v in here]), np.array([v[k] for v in there]); lo, hi = np.percentile(b, (5, 95)); bad = not lo <= np.median(a) <= hi; wrong += bad
+        print(f"{'BROKEN' if bad else 'fine':8}{k:28}ours {np.median(a):7.3f}   real {np.median(b):7.3f}, nine in ten from {lo:.3f} to {hi:.3f}")
+    return wrong > 0
+
+
 def turned(h):
     h = np.rot90(h, chance.randrange(4))
     return h[:, ::-1] if chance.random() < .5 else h
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 7: sys.exit(__doc__)
-    ours, side, cell, WIDTH, out, key = np.memmap(sys.argv[1], '<f4', 'r'), int(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4]), pathlib.Path(sys.argv[5]), pathlib.Path(sys.argv[6])
-    ours, n, count, RANGES = ours.reshape(side, side), round(WIDTH / cell), int(sys.argv[7]) if len(sys.argv) > 7 else 12, WIDE if cell >= 60 else FINE
-    out.mkdir(parents=True, exist_ok=True)
+    alone = sys.argv[1:2] == ['numbers']
+    if len(sys.argv) < (6 if alone else 7): sys.exit(__doc__)
+    path, side, cell, WIDTH = sys.argv[1 + alone:5 + alone]
+    side, cell, WIDTH = int(side), float(cell), float(WIDTH)
+    ours, n, RANGES = np.memmap(path, '<f4', 'r').reshape(side, side), round(WIDTH / cell), WIDE if cell >= 60 else FINE
     spots = [(y, x) for y in range(n // 4, side - n - n // 4 + 1, n // 2) for x in range(n // 4, side - n - n // 4 + 1, n // 2) if nature(np.array(ours[y:y + n, x:x + n]), cell)]
+    if alone: sys.exit(compare(spots))
+    out, key, count = pathlib.Path(sys.argv[5]), pathlib.Path(sys.argv[6]), int(sys.argv[7]) if len(sys.argv) > 7 else 12
+    out.mkdir(parents=True, exist_ok=True)
     chance.shuffle(spots)
     apart = []
     for y, x in spots:
