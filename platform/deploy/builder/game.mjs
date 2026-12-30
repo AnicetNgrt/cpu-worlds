@@ -147,13 +147,14 @@ function drop(...gone) {
   writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
 }
 
+const off = units => `for u in ${units}; do sudo systemctl disable -q --now $u 2>/dev/null; done; true`; // one by one: a single name that is not there would keep all the others running
 async function spare(address) {
   drop(address);
   book.spare = address;
   writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
   const kept = HOME + '/front', from = async (path, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), `user@${front}:${path}/`, `${kept}/${path.split('/').at(-1)}/`);
   mkdirSync(kept, {recursive: true, mode: 0o700});
-  await on(address, `sudo systemctl disable -q --now cpuw-air cpuw-world ${SLOTS.map(s => 'cpuw-worker' + s).join(' ')} 2>/dev/null; mkdir -p ${DATA_THERE}/server ${THERE}/live; ln -sfnT ../data/maps ${THERE}/maps`);
+  await on(address, `${off('cpuw-air cpuw-world ' + SLOTS.map(s => 'cpuw-worker' + s).join(' '))}; mkdir -p ${DATA_THERE}/server ${THERE}/live; ln -sfnT ../data/maps ${THERE}/maps`);
   await Promise.all([data(address), from(THERE, '--delete', '--exclude=/worker'), from(DATA_THERE + '/server'), from('/etc/systemd/system', '--include=cpuw-air.service', '--include=cpuw-world.service', '--include=cpuw-orbits.service', '--include=cpuw-gateway?.service', '--exclude=*')]);
   await Promise.all([sync(kept + '/game/', address, THERE), sync(kept + '/server/', address, DATA_THERE + '/server'), sync(kept + '/system/', address, 'cpuw/units')]);
   await on(address, 'sudo cp cpuw/units/*.service /etc/systemd/system/ && sudo systemctl daemon-reload');
@@ -163,17 +164,29 @@ async function spare(address) {
 async function swap() {
   const there = book.spare, begun = Date.now(), all = ['cpuw-air', 'cpuw-world', 'cpuw-orbits', ...SLOTS.map(s => 'cpuw-gateway' + s)].join(' ');
   if (!there) throw Error('No spare stands ready');
-  const [is, was, running] = await Promise.all([on(front, 'cat cpuw/net.json'), on(there, 'cat cpuw/net.json'), on(front, `for u in ${all}; do systemctl is-active -q $u && echo $u; done; true`)]);
+  const [is, was, active] = await Promise.all([on(front, 'cat cpuw/net.json'), on(there, 'cat cpuw/net.json'), on(front, `for u in ${all}; do systemctl is-active -q $u && echo $u; done; true`)]), running = active.split('\n');
+  await run(120, 'ssh', ...SSH, 'user@' + there, `cat $(find -L ${THERE}/slot* ${DATA_THERE} -type f) > /dev/null; true`); // from memory a gateway starts in 20 s, from the disk in 40
+  // The old game does not know where our players are. So for this time no link names it as the second choice, and the pages try again until our gateway is back
+  const links = [];
+  for (const name of Object.keys(LINKS)) if (await serving(name) !== 'live') links.push([name, await LINKS[name].read()]);
+  const lines = text => text.split('\n').map(l => l.trim()).filter(Boolean);
+  for (const [name, text] of links) await LINKS[name].write(lines(text).filter(l => l.startsWith('page ') || ours.includes(l)).join('\n') + '\n');
+  try { await swapped(there, all, is, was, running); } finally { for (const [name, text] of links) await LINKS[name].write(text); }
+  console.log(JSON.stringify({swapped: (Date.now() - begun) / 1000, running}));
+}
+async function swapped(there, all, is, was, running) {
   await Promise.all([put(there, 'cpuw/net.next', is, '600'), put(front, 'cpuw/net.next', was, '600')]);
   const become = (a, then) => on(a, `(sudo setsid nohup sh -c 'sleep 1; mv /home/user/cpuw/net.next /home/user/cpuw/net.json; systemctl restart cpuw-net; ${then}' >/dev/null 2>&1 &)`);
-  await on(front, `sudo systemctl disable -q --now ${all} 2>/dev/null; true`);
+  await on(front, off(all));
   // The places of all players come along
   for (const s of SLOTS) for (const f of ['.kept-flights-v1.bin', '.daylight-v1.json']) await run(20, 'sh', '-c', `ssh ${SSH.join(' ')} user@${front} 'cat ${THERE}/slot${s}/${f} 2>/dev/null || exit 9' > ${HOME}/front/moved && ssh ${SSH.join(' ')} user@${there} 'umask 077; cat > ${THERE}/slot${s}/${f}' < ${HOME}/front/moved || true`);
-  await Promise.all([become(front, ':'), become(there, `sleep 1; systemctl enable -q --now ${running.split('\n').join(' ')}`)]);
+  await Promise.all([become(front, ':'), become(there, `sleep 1; systemctl enable -q ${running.join(' ')}; systemctl restart ${running.join(' ')}`)]);
   for (const a of [front, there]) await run(5, 'ssh-keygen', '-R', a).catch(() => {}); // the same addresses, the other machines
   delete book.spare; // the VM that was the front is not good enough to be the spare
   writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
-  console.log(JSON.stringify({swapped: (Date.now() - begun) / 1000, running: running.split('\n')}));
+  // Until every slot that ran has half of its drawing VMs back, at most 40 s
+  for (const end = Date.now() + 40000; Date.now() < end; await sleep(500)) if ((await Promise.all(SLOTS.filter(s => running.includes('cpuw-gateway' + s)).map(async s => drawing(await health(s).catch(() => ({connected: []}))) >= read(s).banks.length / 2))).every(Boolean)) return;
+  throw Error('The gateway did not come back');
 }
 
 // ---- one version
@@ -307,7 +320,7 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
   await LINKS[link].write([...others.filter(l => l.startsWith('page ')), ...(slot === 'live' ? [] : [ours[slot]]), ...others.filter(l => !l.startsWith('page '))].join('\n') + '\n');
   appendFileSync(`${HOME}/turns-${link}.jsonl`, JSON.stringify({slot, version: slot === 'live' ? null : json(`${HOME}/slot${slot}.json`).version, since: new Date().toISOString().slice(0, 19) + 'Z', before: turns(link).at(-1)?.version ?? null, why, by_itself}) + '\n');
   await sleep(150);
-  if (old !== slot && old !== 'live') await on(front, `systemctl is-active -q cpuw-gateway${old} && sudo systemctl kill -s USR2 --kill-whom=main cpuw-gateway${old}; true`);
+  if (old !== slot && old !== 'live') await on(front, `curl -s -m 2 -o /dev/null http://${front}:${8101 + old}/health && sudo systemctl kill -s USR2 --kill-whom=main cpuw-gateway${old}; true`);
   console.log(JSON.stringify({turned: slot, from: old, link, why}));
 }
 
