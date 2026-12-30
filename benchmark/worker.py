@@ -4,13 +4,14 @@
 worker.py fetch LIST PROGRAM...   only brings this VM's files up to date and starts each program once, for the VM image.
 CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
-import concurrent.futures, hashlib, http.client, json, os, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
+import concurrent.futures, hashlib, http.client, json, os, resource, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
 
 LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
 COOKIE = os.environ['CPUW_COOKIE']
 KEEP = os.path.expanduser('~/kept')
 DATA = os.path.expanduser('~/bench-data')  # from the VM image: data/ is the game's maps, world/ the recorded world, cache/ what the game derives from them
 MOST = 3  # players that fit in the memory at once
+STACK = 32 << 20  # bytes for each thread, as the game's worker gets from its service, see platform/deploy/builder/game.mjs
 PATIENCE = 600  # seconds without a sensible answer of the queue until this VM gives up
 VM = socket.gethostname()
 CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
@@ -78,6 +79,8 @@ def same(path, sha):
     return h.hexdigest() == sha
 
 
+sure = set()  # maps that were compared already
+few = threading.Semaphore(2)  # maps fetched at once: 380 VMs with 32 each brought the queue's link from 190 to 8 MB/s
 checks = {}  # {list: the check of its maps, which goes on beside the first start}
 
 
@@ -89,14 +92,18 @@ def files(list):
 def maps(list):
     """Makes this VM's maps those of the list, compared byte for byte. True if one was not right."""
     def one(path, size, sha):
-        if os.path.exists(path) and same(path, sha):
+        if (path, sha) in sure or os.path.exists(path) and same(path, sha):
+            sure.add((path, sha))
             return False
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        data = ask(f'/data/{sha}', sense=whole(sha))
+        with few:
+            data = ask(f'/data/{sha}', sense=whole(sha))
         if data is None:
             raise RuntimeError(f'{path} is not the map that the game uses')
-        with open(path, 'wb') as f:
+        with open(path + '.new', 'wb') as f:
             f.write(data)
+        os.rename(path + '.new', path)
+        sure.add((path, sha))
         return True
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
         return any([*pool.map(lambda row: one(*row), files(list))])
@@ -124,6 +131,7 @@ class Player:
         settings['PERI_CIV_PLACES'] = f'{os.path.dirname(index)}/some-{sha[:8]}.txt'
         open(settings['PERI_CIV_PLACES'], 'w').writelines(l for l in open(index) if l.split()[0] != 'place' or l.split()[1] in towns)
         self.it = subprocess.Popen([f'{folder}/player', f'{DATA}/world'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.errors, 'w'), text=True,
+                                   preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_STACK, (STACK, resource.getrlimit(resource.RLIMIT_STACK)[1])),
                                    env={**os.environ, **settings, 'LC_ALL': 'C', 'PERI_SKY_CACHE': f'{DATA}/cache', 'PERI_PLACE_FOLDER': f'{DATA}/world'})
         Player.all[sha] = self
 

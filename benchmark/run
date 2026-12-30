@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""benchmark/run keep                          keeps the benchmark going, for ever
-benchmark/run hand LANGUAGE                   hands in the program of ports/LANGUAGE as it is in this checkout
-benchmark/run FLIGHTS LANGUAGES [RUNS] [now]  queues what is missing for this checkout: the drawing code, the queue and the programs
+"""benchmark/run keep   keeps the benchmark going, for ever
 
-"keep" runs on one computer all the time and starts again after any error. It starts VMs as long as work waits, puts new ones in the
-place of those that end, and starts the next round when one is done and main has new drawing code. New ports/ on main are handed in at once.
-A round of runs belongs to one state of the drawing code. A new program of one language makes only that language's runs new.
-FLIGHTS and LANGUAGES are "all" or a,b,c, and FLIGHTS may be "sample10" for a fixed mix of 10. 10 runs each, and those that make the video.
-"now" ends a round that is not done. CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are there go on until no run
-is left, and end by their time limit in any case.
+It runs on one computer all the time and starts again after any error. contracts/release.md says what it does: a version of the game
+is flown once before players get it, and the round of runs belongs to the version that players have. Every language is built for that
+version from ports/ of main. It starts VMs as long as work waits and puts new ones in the place of those that end.
+CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are there go on until no run is left, and end by their time
+limit in any case.
 """
-import base64, hashlib, json, os, shlex, subprocess, sys, tarfile, tempfile, threading, time, traceback, urllib.parse
+import base64, json, os, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -19,7 +16,7 @@ MOST = int(os.environ.get('CPUW_VMS', 400))  # VMs
 STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
-DRAWN = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker')), 'ports/cpp']  # the same as for C++ in line.py
+DRAWN = ['game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # what a picture is made of. line.py has the same for each program
 IMAGE = 'cpuw-bench-new'  # Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
 GAME = ('GAME_VM', 'GAME_BACKEND_VM', 'GALLERY_VM', 'DASHBOARD_VM', 'BUILDER_VM', 'FRONT_VMS', 'BENCH_VM')  # no benchmark on a host of these
 START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\nsudo poweroff\n'  # whatever happens, this VM ends
@@ -32,8 +29,8 @@ def boat(*args, **more):
     return r.stdout
 
 
-def git(*args):
-    return subprocess.run(['git', '-C', TOP, *args], check=True, capture_output=True, text=True).stdout
+def git(*args, text=True):
+    return subprocess.run(['git', '-C', TOP, *args], check=True, capture_output=True, text=text).stdout
 
 
 def settings():
@@ -42,35 +39,39 @@ def settings():
         return dict(w.split('=', 1) for l in f for w in shlex.split(l, comments=True) if '=' in w)
 
 
-def send(vm, *folders, to='bench/source'):
-    """Brings these folders of `to` on the VM up to this checkout. Only files that differ travel."""
-    names = [n for n in git('ls-files', '-co', '--exclude-standard', '-z', *folders).split('\0') if n and os.path.isfile(f'{TOP}/{n}')]
-    mine = {n: hashlib.sha256(open(f'{TOP}/{n}', 'rb').read()).hexdigest() for n in names}
-    there = dict(reversed(l.split('  ', 1)) for l in boat('ssh', vm, f'mkdir -p {to} && cd {to} && find ' + ' '.join(folders) + ' -type f -not -name "*.pyc" -print0 2>/dev/null | xargs -0r sha256sum').splitlines() if '  ' in l)
-    new, old = [n for n in names if there.get(n) != mine[n]], sorted(set(there) - set(mine))
+def send(vm, commit, folders, to):
+    """Brings these folders of `to` on the VM to their state in this commit. Only files that differ travel."""
+    mine = {path: row.split()[2] for row, path in (l.split('\t', 1) for l in git('ls-tree', '-r', commit, '--', *folders).splitlines())}
+    said = boat('ssh', vm, f"if [ ! -d {to} ]; then mkdir -p {to}; one=$(ls -dt {os.path.dirname(to)}/*/ | sed -n 2p); [ -z $one ] || cp -a $one. {to}; fi; cd {to} && find {' '.join(folders)} -type f -not -path '*/__pycache__/*' 2>/dev/null | sort > ../names; git hash-object --no-filters --stdin-paths < ../names | paste - ../names")
+    there = {path: sha for sha, path in (l.split('\t', 1) for l in said.splitlines() if '\t' in l)}
+    new, old = [p for p in mine if there.get(p) != mine[p]], sorted(set(there) - set(mine))
     if old:
         boat('ssh', vm, f"cd {to} && xargs -d '\\n' rm -f", input='\n'.join(old))
     if new:
-        with tempfile.TemporaryDirectory() as d:
-            with tarfile.open(f'{d}/new.tar.gz', 'w:gz') as t:
-                for n in new:
-                    t.add(f'{TOP}/{n}', n)
-            boat('scp', f'{d}/new.tar.gz', f'{vm}:{to}.tar.gz')
+        with tempfile.NamedTemporaryFile(suffix='.tar.gz') as f:
+            f.write(git('archive', '--format=tar.gz', commit, '--', *new, text=False))
+            f.flush()
+            boat('scp', f.name, f'{vm}:{to}.tar.gz')
         boat('ssh', vm, f'tar xzf {to}.tar.gz -C {to} && rm {to}.tar.gz')
 
 
-def maps(queue, builder):
-    """Copies the maps that the queue lacks from the builder VM, which has all that the live game uses."""
-    names = boat('ssh', queue, 'python3 bench/source/benchmark/line.py lacks /home/user/bench/source').split()
-    if not names:
-        return
-    print(f'{len(names)} maps are new', flush=True)
-    key = ' '.join(boat('ssh', builder, 'cat ~/.ssh/cpuw.pub').split()[:2]) + ' cpuw-maps'
-    address = boat('ssh', queue, f"mkdir -p bench/data ~/.ssh && echo '{key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && ip -6 -o addr show scope global | awk '{{split($4,a,\"/\"); print a[1]; exit}}'").strip()
-    try:
-        boat('ssh', builder, f"rsync -aL --files-from=- -e 'ssh -i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/game-data/ 'user@[{address}]:bench/data/'", input='\n'.join(names))
-    finally:
-        boat('ssh', queue, "sed -i '/ cpuw-maps$/d' ~/.ssh/authorized_keys")
+def address(vm):
+    return boat('ssh', vm, "ip -6 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}'").strip()
+
+
+def maps(private, commit):
+    """The version's maps: [path, size, sha256]. The queue gets those that it lacks from the builder VM, which has all that the live game uses."""
+    queue, builder = private['BENCH_VM'], private['BUILDER_VM']
+    all_ = [[path, size, sha] for path, size, sha, who in json.loads(git('show', f'{commit}:game/data.json')) if 'worker' in who]
+    if names := boat('ssh', queue, 'python3 bench/source/benchmark/line.py lacks', input=json.dumps(all_)).split():
+        print(f'{len(names)} maps are new', flush=True)
+        key = ' '.join(boat('ssh', builder, 'cat ~/.ssh/cpuw.pub').split()[:2]) + ' cpuw-maps'
+        boat('ssh', queue, f"mkdir -p bench/data ~/.ssh && echo '{key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
+        try:
+            boat('ssh', builder, f"nice rsync -aL --files-from=- -e 'ssh -i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/game-data/ 'user@[{address(queue)}]:bench/data/'", input='\n'.join(names))
+        finally:
+            boat('ssh', queue, "sed -i '/ cpuw-maps$/d' ~/.ssh/authorized_keys")
+    return all_
 
 
 def host(vm):
@@ -97,43 +98,31 @@ def door(private):
     return link.hostname, '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
 
 
-def line(private, *args):
-    """What the queue says to a command of line.py."""
-    return json.loads(boat('ssh', private['BENCH_VM'], 'python3 bench/source/benchmark/line.py ' + shlex.join(args)).strip().splitlines()[-1])
+def line(private, *args, **said):
+    """What the queue says to a command of line.py. `said` goes there as JSON."""
+    return json.loads(boat('ssh', private['BENCH_VM'], 'python3 bench/source/benchmark/line.py ' + shlex.join(args), input=json.dumps(said)).strip().splitlines()[-1])
 
 
-def drawn(at='HEAD'):
-    return git('log', '-1', '--abbrev=7', '--format=%h %ct', at, '--', *DRAWN).split()
+def code(commit):
+    """The drawing code of a commit: two with the same draw the same pictures."""
+    return ' '.join(git('rev-parse', *(f'{commit}:{path}' for path in DRAWN)).split())
 
 
-def program(private, language, source):
-    """Builds a language's program on the build VM from this folder there, and puts it on the queue's VM."""
-    vm, queue = private['BENCH_BUILD_VM'], private['BENCH_VM']
-    made = json.loads(boat('ssh', vm, f'python3 bench/source/benchmark/line.py make /home/user/{source} {language}').strip().splitlines()[-1])
-    address = boat('ssh', queue, "ip -6 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}'").strip()
-    boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{made['program']} 'user@[{address}]:bench/programs/'")
-    line(private, 'made', language, made['source'], made['program'])
+def port(language):
+    """The newest commit of a language's own code on main."""
+    with open(f'{TOP}/ports/{language}/' + ('build.py' if os.path.exists(f'{TOP}/ports/{language}/build.py') else 'build.sh')) as f:
+        shared = ['ports/translate'] if 'translate' in f.read() else []
+    return git('log', '-1', '--abbrev=7', '--format=%h', '--', f'ports/{language}', *shared).strip()
 
 
-def queue(private, flights, languages, runs, now=''):
-    """Sends this checkout and queues what is missing for it."""
-    have = [f.split('/')[1] for f in git('ls-files', 'ports/*/build.sh').split()]
-    chosen = have if languages == 'all' else languages.split(',')
-    send(private['BENCH_BUILD_VM'], 'benchmark', 'game', 'ports', to='bench/next')
-    for language in dict.fromkeys(['cpp', *chosen]):
-        program(private, language, 'bench/next')
-    boat('ssh', private['BENCH_BUILD_VM'], 'rsync -a --delete bench/next/ bench/source/')  # from here on languages are handed in for this code
-    send(private['BENCH_VM'], 'benchmark', 'game', 'ports')
-    maps(private['BENCH_VM'], private['BUILDER_VM'])
-    return line(private, 'want', '/home/user/bench/source', ','.join(chosen), flights, str(runs), *drawn(), *([now] if now else []))
-
-
-def hand(private, language):
-    """Queues the runs of this checkout's program in one language, for the drawing code of the round that runs."""
-    send(private['BENCH_BUILD_VM'], f'ports/{language}')
-    program(private, language, 'bench/source')
-    send(private['BENCH_VM'], f'ports/{language}')
-    return line(private, 'want', '/home/user/bench/source', language, 'all', '10', *line(private, 'state')['commit'])
+def program(private, language, commit):
+    """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. C++ has a build VM of its own, so a check never waits for another language."""
+    vm, at = private['BENCH_CHECK_VM' if language == 'cpp' else 'BENCH_BUILD_VM'], f'bench/at/{language}'
+    send(vm, commit, ['game'], at)
+    send(vm, 'HEAD', ['benchmark', 'ports'], at)
+    sha = json.loads(boat('ssh', vm, f'python3 {at}/benchmark/line.py make /home/user/{at} {language}').strip().splitlines()[-1])['program']
+    boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{sha} 'user@[{address(private['BENCH_VM'])}]:bench/programs/'")
+    return sha
 
 
 def new(count, private):
@@ -160,56 +149,137 @@ def stolen(private):
     return max(sum(v) / len(v) if v else 0 for v in lost)
 
 
+class Releases:
+    """Checks the versions that Deployment asks about, and keeps the round on the version that players have. contracts/release.md is the agreement."""
+
+    def __init__(self):
+        self.jobs, self.told, self.bad, self.checked, self.sent = {}, {}, {}, 0, None  # jobs: threads by name; bad: {what did not build: why}
+        self.ready, self.took = set(), {}  # what is built, and the seconds that a language's build took
+
+    def begin(self, name, do, *args):
+        """One thread for each name. False if the last one still works."""
+        if name in self.jobs and self.jobs[name].is_alive():
+            return False
+        self.jobs[name] = threading.Thread(target=self.safe, args=(name, do, *args), daemon=True)
+        self.jobs[name].start()
+        return True
+
+    def safe(self, name, do, *args):
+        try:
+            do(*args)
+        except Exception as why:
+            print(f'{name}: {why}', flush=True)
+            if 'does not build' in str(why):  # not tried again until something in it is new
+                self.bad[args[1:]] = str(why)
+
+    def main(self, private):
+        """Goes with main. The queue's VM always has benchmark/ of main."""
+        if time.time() - self.checked < 20:
+            return
+        self.checked = time.time()
+        old = git('rev-parse', 'HEAD').strip()
+        if git('status', '--porcelain'):
+            raise RuntimeError(f'{TOP} has changes, "keep" needs a worktree of its own')
+        git('checkout', '-q', '--detach', 'main')
+        if git('diff', '--name-only', old, 'HEAD', '--', 'benchmark/run'):
+            os.execv(sys.executable, [sys.executable, '-u', *sys.argv])
+        if self.sent != (tree := git('rev-parse', 'HEAD:benchmark').strip()):
+            send(private['BENCH_VM'], 'HEAD', ['benchmark'], 'bench/source')
+            line(private, 'worker')
+            self.sent = tree
+
+    def turn(self):
+        private = settings()
+        self.main(private)
+        said = boat('ssh', private['BUILDER_VM'], "cd ~/cpuw && mkdir -p checks && (tail -qn 1 turns-link.jsonl 2>/dev/null || true) && echo && cd checks && stat -c '%Y %n' * 2>/dev/null || true")
+        lines = said.splitlines()
+        live = next((json.loads(l).get('version') for l in lines if l.startswith('{')), None)
+        files = dict(reversed(l.split(' ', 1)) for l in lines if l[:1].isdigit())
+        checks = line(private, 'checks')
+        known = {c['commit']: c for c in checks}
+        for file, at in sorted(files.items(), key=lambda f: -int(f[1])):  # the newest first
+            commit, _, kind = file.partition('.')
+            if kind == 'ask' and commit not in known and f'{commit}.json' not in files:
+                if why := self.bad.get((commit, int(at))):
+                    self.answer(private, commit, 'json', {'commit': commit, 'passed': False, 'flown': 0, 'died': [], 'asked': int(at), 'answered': time.time(), 'why': why[-1500:]})
+                else:
+                    self.begin('check', self.check, private, commit, int(at))
+                break
+        for c in checks:
+            if f"{c['commit']}.ask" in files:
+                self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'died', 'asked')}, 'answered': c['answered'] or (time.time() if c['died'] else None)}, files)
+        now = line(private, 'state')['round']
+        target = live if live and self.ours(live) else next((c['commit'] for c in checks if c['passed']), None)
+        if target and code(target) != now['code']:
+            if (target,) not in self.bad:
+                self.begin('round', self.round, private, target)
+            return
+        newer = []  # versions after that of the round, the newest first: languages are built for the next round before it begins
+        for c in checks:
+            if c['code'] == now['code']:
+                break
+            newer += [c['commit']] if c['passed'] is not False else []
+        commit = (newer or [now['commit']])[0]
+        for l in sorted((d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()), key=lambda l: self.took.get(l, 0)):  # the quick ones first
+            at = port(l)
+            if l != 'cpp' and (l, commit, at) not in self.bad and ((l, commit, at) not in self.ready or commit == now['commit'] and now['ports'].get(l) != at):
+                self.begin('languages', self.join, private, l, commit, at)
+                break
+
+    def ours(self, commit):
+        """Whether players have a version of this repository, and not the old game."""
+        return subprocess.run(['git', '-C', TOP, 'cat-file', '-e', f'{commit}:game/data.json'], capture_output=True).returncode == 0
+
+    def answer(self, private, commit, kind, what, files=()):
+        """Writes what the check has found so far, if that is new."""
+        if self.told.get(commit) == (kind, what['flown'], len(what['died'])):
+            return
+        there = f'~/cpuw/checks/{commit}'
+        boat('ssh', private['BUILDER_VM'], f'cat > {there}.new && mv {there}.new {there}.{kind}', input=json.dumps(what))
+        self.told[commit] = kind, what['flown'], len(what['died'])
+
+    def check(self, private, commit, asked):
+        print(f'{commit}: its check begins, {time.time() - asked:.0f} s after it was asked for', flush=True)
+        sha = program(private, 'cpp', commit)
+        line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked)
+        print(f'{commit} is built and queued, {time.time() - asked:.0f} s after it was asked for', flush=True)
+
+    def want(self, private, commit, programs, ports):
+        line(private, 'want', commit=git('rev-parse', '--short=7', commit).strip(), committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), programs=programs, ports=ports, maps=maps(private, commit))
+
+    def round(self, private, commit):
+        """The round goes over to this version at once. Its languages join it one by one, see turn()."""
+        sha = program(private, 'cpp', commit)  # the check has built it already
+        self.want(private, commit, {'cpp': sha}, {})
+        print(f'The round is on {commit} now', flush=True)
+
+    def join(self, private, language, commit, at):
+        """Builds a language for a version. It joins the round if that is on it. An error goes to its agent, into the private folder."""
+        os.makedirs(f'{PRIVATE}/build-errors', exist_ok=True)
+        said, began = f'{PRIVATE}/build-errors/{language}.txt', time.time()
+        try:
+            sha = program(private, language, commit)
+        except Exception as why:
+            with open(said, 'w') as f:
+                f.write(f'ports/{language} at {at} with the game at {commit}, {time.strftime("%H:%M:%S", time.gmtime())} UTC\n\n{why}\n')
+            raise
+        if os.path.exists(said):
+            os.remove(said)
+        self.ready.add((language, commit, at))
+        self.took[language] = max(self.took.get(language, 0), time.time() - began)
+        now = line(private, 'state')['round']
+        joins = now['commit'] == commit
+        if joins:
+            self.want(private, commit, {'cpp': now['program'], language: sha}, {language: at})
+        print(f'{language} {at} {"flies" if joins else "is built for"} {commit}, {time.time() - began:.0f} s', flush=True)
+
+
 class Keeper:
     """Keeps as many VMs at work as the work needs."""
 
     def __init__(self):
         self.step, self.since, self.quiet, self.low, self.told = None, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
-        self.busy = threading.Thread()  # builds and queues
-        self.made, self.away, self.hosts, self.checked, self.bad = [], {}, set(), 0, {}  # bad: {language: its commit that did not build or came already}
-
-    def follow(self, private, now):
-        """Goes with main. Starts the next round, or hands in the programs that are new there."""
-        if time.time() - self.checked < 60 or self.busy.is_alive():
-            return
-        self.checked = time.time()
-        old = git('rev-parse', 'HEAD')
-        if git('status', '--porcelain'):
-            raise RuntimeError(f'{TOP} has changes, "keep" needs a worktree of its own')
-        git('checkout', '-q', '--detach', 'main')
-        if git('diff', '--name-only', old.strip(), 'HEAD', '--', 'benchmark/run'):
-            os.execv(sys.executable, [sys.executable, '-u', *sys.argv])
-        commit = drawn()
-        ports = {l: git('log', '-1', '--abbrev=7', '--format=%h', '--', f'ports/{l}').strip() for l in sorted(d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()) if l != 'cpp'}
-        if commit[0] != now['commit'][0] and self.bad.get('') != commit[0] and not now['waiting'] + now['running']:
-            jobs = {'': commit[0]}
-        else:
-            jobs = {l: at for l, at in ports.items() if at not in (now['ports'].get(l), self.bad.get(l))}
-        if jobs:
-            self.busy = threading.Thread(target=self.bring, args=(private, jobs, ports), daemon=True)
-            self.busy.start()
-
-    def bring(self, private, jobs, ports):
-        for language, commit in jobs.items():
-            try:
-                print(f"{language or 'The drawing code'} {commit} is new on main", flush=True)
-                if language:
-                    hand(private, language)
-                    line(private, 'port', language, commit)
-                else:
-                    self.round(private, ports)
-                print(f'{commit} is queued', flush=True)
-            except Exception as why:
-                print(why, flush=True)
-                if 'does not build' in str(why):  # not tried again until main has another one
-                    self.bad[language] = commit
-
-    def round(self, private, ports):
-        """The next round: C++, and every language whose program builds with the new drawing code."""
-        queue(private, 'all', 'cpp', 10)
-        self.bad = {}
-        for language in ports:
-            line(private, 'port', language, '')  # follow() hands them in, one by one
+        self.made, self.away, self.hosts = [], {}, set()
 
     def turn(self):
         private = settings()
@@ -228,7 +298,7 @@ class Keeper:
         self.hosts |= placed
         if self.step is None:  # this process has just begun: it goes on with the VMs that are there
             self.step = next((i for i, n in enumerate(STEPS) if n >= 0.9 * len(stay)), len(STEPS) - 1)
-        most = min(STEPS[self.step], now['waiting'] + now['running'], max(20, int(now['work_s'] / 120)))  # for 2 minutes of work no VM is started
+        most = min(STEPS[self.step], now['ahead'] + now['waiting'] + now['running'], max(20, now['ahead'], int(now['work_s'] / 120)))  # for 2 minutes of work no VM is started
         self.made = [m for m in self.made if m[0] > time.time() - 300]
         lately, back = sum(n for _, n in self.made), sum(t > time.time() - 300 for t in self.away.values())
         need = max(0, min(most - len(stay), 3 * most - lately))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
@@ -239,9 +309,8 @@ class Keeper:
         if need:
             self.made.append((time.time(), need))
             new(need, private)
-        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['failed']} failed, {now['rate']} a minute, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
+        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['failed']} failed, {now['rate']} a minute, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
               f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {need} asked for", flush=True)
-        self.follow(private, now)
         self.pace(private, now, most)
         return most
 
@@ -269,24 +338,17 @@ class Keeper:
             print('Alarm: ' + (why or 'over'), flush=True)
 
 
-def main():
-    do, *rest = sys.argv[1:] or ['-h']
-    if do == 'keep':
-        keeper = Keeper()
-        while True:
-            try:
-                time.sleep(15 if keeper.turn() else 60)
-            except Exception:  # the link, Boat or the queue: the next turn may go well
-                traceback.print_exc()
-                time.sleep(15)
-    elif do == 'hand' and rest:
-        print({k: v for k, v in hand(settings(), rest[0]).items() if k in ('added', 'waiting', 'running', 'done')})
-    elif rest:
-        early = 'now' if rest[-1] == 'now' else ''
-        runs = [int(w) for w in rest if w.isdigit()] or [10]
-        print({k: v for k, v in queue(settings(), do, rest[0], runs[0], early).items() if k in ('added', 'waiting', 'running', 'done')})
-    else:
-        raise SystemExit(__doc__)
+def forever(turn, pause):
+    while True:
+        try:
+            time.sleep(pause if turn() else pause * 4)
+        except Exception:  # the link, Boat or the queue: the next turn may go well
+            traceback.print_exc()
+            time.sleep(pause)
 
 
-main()
+if sys.argv[1:] != ['keep']:
+    raise SystemExit(__doc__)
+threading.Thread(target=forever, args=(Keeper().turn, 15), daemon=True).start()
+releases = Releases()
+forever(lambda: releases.turn() or True, 5)

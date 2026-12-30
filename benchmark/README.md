@@ -2,17 +2,18 @@
 
 The renderer that players get, timed on recorded flights, in C++, FTLC, Odin, Rattle and Blood.
 
-```
-benchmark/run hand LANGUAGE     # hands in the program of ports/LANGUAGE as it is in your checkout
-```
+Nobody hands anything in. `benchmark/run keep` does all of this by itself, see [`contracts/release.md`](../contracts/release.md):
 
-That is all a language needs. A build VM builds it for the drawing code of the round that runs, and only this language's runs become new. The first run of each flight is the check: if its pictures are right the other nine follow, else the page says how far they are off. A new `ports/LANGUAGE` on main is handed in without this command.
+1. **Check.** Deployment asks for a version of the game with a file on the builder VM. Its C++ is built at once on a build VM that does nothing else, and every flight is flown once, ahead of all other work: 30 times three pictures. A flight that ends the player makes the answer no at once. A VM that goes away does not, and a fault of `worker.py` does not: those flights are flown again.
+2. **Round.** The runs belong to the version that players have. When they get one with other drawing code the round changes to it at once. What the check has flown is run 1 of C++. While players have the old game the round is on the newest version that passed.
+3. **Languages.** Each is built from `ports/` of main for the newest version that is being checked or has passed, and joins the round when players have it. If it does not build, its last scores stay, the page's data name it in `behind`, and the error is in `build-errors/LANGUAGE.txt` in the private folder. A new `ports/LANGUAGE` on main makes only this language's runs new. The first run of each flight is the check of a language: if its pictures are right the other nine follow, else the page's data say how far they are off.
+4. **Order.** Run 1 of every flight in C++ and every language that is ready, then run 2, up to 10. Films last. A VM goes up to two runs ahead before it changes to other towns, which takes minutes.
 
-`benchmark/run keep` runs all the time on one computer, as the launchd agent `cpu-worlds.benchmark` in a worktree of its own that follows main. It keeps the VMs at work and starts the next round when one is done and main has new drawing code. It writes to `benchmark.log` in the private folder.
+`run keep` is the launchd agent `cpu-worlds.benchmark` on the laptop, in a worktree of its own that follows main, and writes to `benchmark.log` in the private folder. While the laptop sleeps the VMs go on with what is queued and each ends 3 hours after its start. No VM is replaced, no VM beside the game is taken away, no check begins or is answered, and the round does not follow the game. It could run on a VM if that VM had a copy of the repository. Only starting, listing and deleting VMs needs Boat's login. That part would have to stay on the laptop, or the VM would have to be trusted with the whole account.
 
 | File | What |
 | --- | --- |
-| `run` | Sends code to the queue's VM and queues what is missing. `run keep` starts VMs, replaces lost ones and begins new rounds |
+| `run` | Builds and queues checks, rounds and languages, starts VMs and replaces lost ones |
 | `line.py`, `line.service` | The queue: hands out runs, keeps numbers and videos, serves the page. Listens on its own VM only. Workers come in through Boat's private HTTPS link |
 | `worker.py` | Runs on every benchmark VM. Takes runs until none are left, then switches the VM off |
 | `build.py` | Links the game's own objects with `player.cpp` instead of the worker's network side |
@@ -25,6 +26,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 `ports/<language>/build.sh OUT` puts a program `player` and the settings `worker.json` into OUT. The program behaves like `player.cpp`:
 
 - `player WORLD` starts with the settings of `worker.json` as its environment. `PERI_CIV_PLACES` names the list of towns to get ready. The queue shortens that list to the towns of the flight's worlds, so nothing may count on a town that is not in it.
+- Its threads get 32 MB of stack, as the game's worker does. `worker.py` sets that, for all languages alike.
 - When it is ready it writes a line with `PLAYER ready` to its error output. A VM holds up to three players, C++ and two other languages, and only one of them draws or gets ready at a time.
 - It then reads flights from its input, one per line, and answers each with one line of JSON. It lives until its input ends. Lines that do not start with `{"pictures"` or `{"error"` are skipped.
 - `TRACK 30 FILE` times 30 pictures, spread over the flight, with 2 untimed ones before each, and afterwards writes the 30 into FILE: three bytes for each pixel, one picture after the other. `TRACK 0-120 FILE.mp4` draws those pictures of the flight into a film and times nothing.
@@ -35,7 +37,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 
 - 30 of a flight's 720 pictures are timed, spread evenly. Two untimed pictures come before each, because the renderer keeps work from one picture to the next. 10 groups of 3 would need a third less drawing but gave 4.0 and 4.4 pictures per second where all 720 gave 4.7 and 5.4: ten places are too few.
 - A VM flies one flight in C++ and in the other languages that it holds, one after the other, in random order. The speed of another language is the C++ speed of that flight times the mean ratio of such pairs. C++ runs that are only there for a pair add to the C++ mean.
-- A round belongs to one state of the code. A flight's old speed stays until the new round has flown it.
+- A round belongs to one state of the code. A flight's old speed stays in each language until the new round has one. `totals` compares only flights where all languages have a speed with the same C++ program, and never two versions.
 - A run belongs to the C++ program, its language's program and the flight. If none of them changed, it is never done again. New drawing code makes everything run again.
 - The first C++ run of a flight on each model of processor makes the 30 right pictures for that model. They are kept without loss on the queue's VM, and all other runs on that model, in every language, are compared with them. Two models round a few colours differently.
 - All runs of a flight have exactly the same towns ready: those of the worlds that its camera visits. One town more can change a few pixels: far lights of towns on other worlds are missing from the benchmark's pictures, 1 to 60 pixels in 64 of 250 flights, in all languages alike. Getting towns ready takes minutes, so a VM stays with the flights of its towns until none waits, and then goes where most work waits for each VM.
@@ -47,8 +49,9 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 - The benchmark never shares a host with the live game. `run keep` looks every 15 seconds where all VMs of the account stand, by the first half of their address, and deletes each of its own that stands beside one of the game's or of others who must not be disturbed, also when that one comes later. Their names are in the private `env`. The run goes back to the queue at once and this does not count as a try. When most new VMs come to such hosts it asks for only 10 at a time: the hosts free of the game are the true limit.
 - A VM whose `worker.py` is older than the queue's gets the new one after its run and goes on with it.
 - When the queue does not answer, or something else answers in its place, a VM asks again for 10 minutes before it switches off. No run counts as lost while no VM at all can be heard.
-- When 20 runs in a row fail, the queue hands out nothing more until new runs are queued.
-- Among the flights of its towns a VM takes runs at random, first those that it has not flown. A VM that says nothing for 60 s loses its run to another.
+- When 20 runs in a row fail, the queue hands out nothing more until new runs are queued. Flights that die in a check do not count for this.
+- New maps come with the VM image. A VM fetches only what is missing there, two files at once: when 380 VMs fetched 1.3 GB each with 32 connections, the queue's link gave 8 MB/s in place of 190.
+- Among the flights of its towns a VM takes the lowest runs first, and of those the flights that it has not flown. A VM that says nothing for 60 s loses its run to another.
 - New results replace those of older code. Repeats are averaged. No run is dropped for its speed. One whose host took more than a quarter of the cores is taken again, but the third counts as it is. The page says how many were.
 - Pieces of 120 pictures, drawn by different VMs, make one video per flight and language. They are not timed.
 
@@ -76,6 +79,8 @@ The queue serves the files of `page/` at `/page/`, with `data.json` and `videos/
 | `flights[]` | `id`, `fps` `{language: speed}`, `unsure` `{language: ± percent, from 2 runs on}`, `runs` `{language: [done, wanted]}`, `first` (speed of the first C++ on this flight), `video` `{language: file in videos/}` |
 | `totals` | `{language: [speed, ± percent]}` over the `shared` flights that all languages with a result have flown |
 | `done`, `runs`, `rate`, `running`, `vms` | Runs done, runs wanted, runs per minute over the last 10 minutes, runs being drawn, VMs heard in the last 60 s |
+| `flights[].code` | `{language: the C++ program that this speed belongs to}`. Two speeds may only be compared if it is the same |
+| `behind` | Languages that are not built for this round's version. Their scores are of an older one |
 | `flights[].why` | `{language: why it has no speed}` |
 | `repeated` | Runs done again because the host took too much, and C++ runs that only served a pair |
 | `left_s` | Seconds until all is done with the VMs that are there |

@@ -15,11 +15,13 @@ const comparison=comparisonPlayer(closed), single=singlePlayer(closed)
 // Every language that has a video of this scenario, the fastest first.
 function films(id){
   const row=live?.rows.get(id)
-  return roles.filter(r=>row?.get(r)?.video).map(r=>({language:r,url:'videos/'+row.get(r).video,fps:row.get(r).score?.fps}))
+  return roles.filter(r=>row?.get(r)?.video).map(r=>({language:r,url:'videos/'+row.get(r).video,fps:row.get(r).score?.fps,code:row.get(r).score?.code}))
 }
 function filmFromHash(){
   const id=/^#scene=play-([a-z0-9][a-z0-9_-]{0,127})$/.exec(location.hash)?.[1]
-  const found=id&&registry.has(id)?films(id):[], timed=found.filter(f=>f.fps).sort((a,b)=>b.fps-a.fps)
+  // Speeds are only compared when they belong to the same version of the game.
+  const found=id&&registry.has(id)?films(id):[], same=found.filter(f=>f.fps).map((f,_,all)=>all.filter(g=>g.code===f.code)).sort((a,b)=>b.length-a.length)[0]??[]
+  const timed=same.sort((a,b)=>b.fps-a.fps)
   locked=true
   comparison.stop();single.stop()
   if(timed.length>1)comparison.open(registry.get(id),timed)
@@ -65,7 +67,7 @@ function cellText(td,c,enabled,role){
   } else if(c?.score){
     td.dataset.result='final'
     td.textContent=fmt(c.score.fps)
-    td.title='Mean FPS of ten runs · '+fmt(c.score.uncertainty_pct)+'% uncertainty'
+    td.title='Mean FPS · '+fmt(c.score.uncertainty_pct)+'% uncertainty'
   } else {
     td.dataset.result=count?'partial':'empty'
     td.textContent=count+' / '+RUNS
