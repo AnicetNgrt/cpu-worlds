@@ -4,11 +4,12 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Engine
 
-- Landed: triangles and voxels both draw all ten test flights: ground, grass, forest, sea, clouds, city by day and night. Exposure adapts like an eye.
-- Measured on one 8-core VM, triangles, six views standing still: 0.75 to 1.42 CPU-seconds per picture (city by day 0.75, dive 1.02, night city 1.42). The goal is 2. Moving flights are being measured.
-- Voxels at the grass view: 4.2 CPU-seconds, triangles 1.4 to 1.8.
-- Weak: clouds look like popcorn, day shadows are too black, grass blades look plastic up close.
-- Next: many VMs drawing together on the live link, then the choice between the two.
+- The separate test world is stopped. All work is in the live game's renderer, in its real places.
+- The real renderer draws all 101 views (51 places, day and night) on our VMs, without a gateway.
+- **CPU-seconds for one 1920 x 1080 picture, 30 December, one VM with 16 cores:** Gorge city at night 62 to 86, Wheel city at night 57 to 67, Garden town 39, Gorge city 37, Wheel city 35, Ocean capital 31, Hanging city 27, Birch wood 19, waterfall 16, volcano 14, canyon rim 14, pack ice 11, dunes 9. The goal is 6 everywhere, then 4, then 2.
+- **Where it goes:** in nature 45 to 60% is haze and clouds, 13 to 24% ground. In cities it is spread evenly over finding walls, thin layers, light from the sky, suns and lamps, wall materials and plants: no function takes more than 7%, so parts must be replaced, not tuned.
+- **Being replaced now, side by side:** haze and clouds; one shared core that finds every town's walls (today 34 versions); light and materials kept on the walls; plants; ground and water; splitting over VMs; a scene that compiles in under a minute (today 8).
+- **Next:** first gains on the live link.
 
 ## Planets
 

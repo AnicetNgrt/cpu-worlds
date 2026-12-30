@@ -2864,11 +2864,27 @@ struct Beam {
     struct Block { int key;Transfer result,prefix[Medium::cells+1]; };
     static constexpr int columns=4096/(nx*lanes)+3;
     struct Rows {
-        Block cache[2][columns]{};
+        Block cache[2][columns];
         // Private row caches test their keys without a generation word.
         Rows(){for(auto& row:cache)for(auto& b:row)b.key=-1;}
+        void forget(){for(auto& row:cache)for(auto& b:row)b.key=-1;}
     };
-    std::unique_ptr<Rows> rows;
+    // One block a thread, kept for its next beam: a fresh one for each piece of a picture costs more than a tenth of a picture in calls for memory.
+    template<class T> struct Kept {
+        static inline thread_local std::unique_ptr<T> spare;
+        std::unique_ptr<T> mine;
+        Kept()=default;
+        Kept(const Kept&)=delete;
+        Kept& operator=(const Kept&)=delete;
+        ~Kept(){if(mine)spare=std::move(mine);}
+        explicit operator bool() const {return bool(mine);}
+        T* operator->() const {return mine.get();}
+        void take(){
+            if(!spare){mine.reset(new T);return;}
+            mine=std::move(spare);mine->forget();
+        }
+    };
+    Kept<Rows> rows;
     // Per-worker immutable angular samples for the direct rendering
     // request. Adjacent strip jobs, submitted in any order, can request
     // the same integrated pressure prefix. A packet has at most one
@@ -3443,7 +3459,7 @@ struct Beam {
                 last=shared->following.get()+index;
             }
         }
-        if(!rows)rows=std::make_unique<Rows>();
+        if(!rows)rows.take();
         auto& slot=rows->cache[ky&1][kx];
         if(shared)local[ky&1][kx]=&slot;
         if(slot.key==ky)return slot;
@@ -3799,6 +3815,7 @@ struct Beam {
             }
         };
         Line buffer[2][4096/block+2];
+        void forget(){for(auto& row:buffer)for(auto& line:row)line.key=-1;}
         static inline F stride(F i){
             return sel(i<1.f,F(one),sel(i<2.f,F(two),sel(i<spread,F(step),F(coarse))));
         }
@@ -3866,14 +3883,14 @@ struct Beam {
             return {energy,mix(s0,s1,w),hi(0,channel(4)-adjustment)};
         }
     };
-    std::unique_ptr<ShortPath> near;
+    Kept<ShortPath> near;
     inline void resolve(const Medium& air,const Camera& c,int x,int y,V d,F pixel,
         F start,F finish,F center,F lower,F chord,F impact,F depth,V& clouds,F& clear,F& range){
         if(c.nearBody==0&&air.volume.fresh&&c.w<=4096){
             F amount=mask(smooth(ShortPath::last,ShortPath::last*0.800000f,depth),
                     (finish>start)&(start<F(.0000001f)));
             if(any(amount>0.f)){
-                if(!near)near.reset(new ShortPath);
+                if(!near)near.take();
                 auto q=near->cut(air,c,x,y,sel(amount>0.f,depth,F(0)));
                 if(any((amount<1.f)&(finish>start)))
                     transport(air,c,x,y,d,pixel,start,finish,center,lower,chord,impact,depth,clouds,clear,range);
