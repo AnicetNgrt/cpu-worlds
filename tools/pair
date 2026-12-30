@@ -25,10 +25,10 @@ if [ "$2" = camera ]; then
 fi
 echo "$view" > "$box/in/view"
 cp "$here/platform/pairs/draw.py" "$here/platform/pairs/keep.py" "$box/in/"; cp -r "$here/game/draw" "$box/in/draw"
-if COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$box/in" . | "$boat" ssh "$BUILDER_VM" "d=\$(mktemp -d /dev/shm/pair-XXXXXX) && trap 'rm -r \$d' EXIT && tar -xf - -C \$d && sed -i \"s#CAMERA#\$d/camera.json#\" \$d/view && python3 \$d/draw.py \$d/out$commits < \$d/view > \$d/out/numbers && tar -cf - -C \$d/out before.png after.png numbers" 2> "$box/errors" > "$box/out.tar"
+if COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$box/in" . | "$boat" ssh "$BUILDER_VM" "d=\$(mktemp -d /dev/shm/pair-XXXXXX) && trap 'rm -r \$d' EXIT && tar -xf - -C \$d && mkdir \$d/out && sed -i \"s#CAMERA#\$d/camera.json#\" \$d/view && python3 \$d/draw.py \$d/out$commits < \$d/view > \$d/out/numbers && tar -cf - -C \$d/out before/view.png after/view.png numbers" 2> "$box/errors" > "$box/out.tar"
 then tar -xf "$box/out.tar" -C "$box/out"
 else grep -v '^{"error":"ssh command exited' "$box/errors" >&2; exit 1
 fi
 cat "$box/out/numbers"
 labels=$(python3 -c 'import json, sys; a, b = json.load(open(sys.argv[1]))["cpu_s"]; print(f"Before · {a:.1f} CPU-s|After · {b:.1f} CPU-s")' "$box/out/numbers")
-"$here/tools/show" --pair --game --labels "${labels%|*}" "${labels#*|}" "$note" "$box/out/before.png" "$box/out/after.png"
+"$here/tools/show" --pair --game --labels "${labels%|*}" "${labels#*|}" "$note" "$box/out/before/view.png" "$box/out/after/view.png"

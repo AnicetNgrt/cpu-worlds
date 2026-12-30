@@ -1,11 +1,13 @@
 """Runs on the builder VM, started by tools/pair: draws one view with the programs of two commits.
 usage: draw.py OUT_DIR BEFORE AFTER < one line for game/draw/views.mjs
-Prints one JSON line with the CPU-seconds of both. The pictures are OUT_DIR/before.png and after.png.
+Prints one JSON line with the CPU-seconds of both. The pictures are OUT_DIR/before/view.png and OUT_DIR/after/view.png.
 Both get the same camera and the same drawing script, the caller's own from draw/ beside this file. Settings and gateway code are the commit's."""
-import fcntl, json, os, shutil, subprocess, sys, tempfile, time
+import fcntl, json, os, subprocess, sys, tempfile, time
 
-THREADS = 8  # the builder also builds releases
+THREADS = 4  # for each of the two, the builder also builds releases
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE + '/draw')
+from draw import Renderer
 
 
 def ready(commit):
@@ -19,27 +21,22 @@ def main():
     out, commits, line = sys.argv[1], sys.argv[2:4], sys.stdin.read().strip()
     began = time.time()
     both = [ready(c) for c in commits]
-    built, runs = time.time() - began, []
+    built = time.time() - began
+    os.nice(10)
     os.makedirs(out, exist_ok=True)
-    with open('/tmp/cpuw-pairs.lock', 'w') as lock:
+    with open('/tmp/cpuw-pairs.lock', 'w') as lock, tempfile.TemporaryDirectory() as work:
         fcntl.flock(lock, fcntl.LOCK_EX)  # two pairs at once would disturb each other's numbers
         waited = time.time() - began - built
-        with tempfile.TemporaryDirectory() as work:
-            for name, (folder, program) in zip(('before', 'after'), both):
-                with open(work + '/views', 'w') as f:
-                    f.write(f'{name} {line.split(None, 1)[1]}\n')
-                game = f'{work}/{name}/game'
-                shutil.copytree(HERE + '/draw', game + '/draw')
-                for n in ('server', 'settings', 'config.json'):
-                    os.symlink(f'{folder}/game/{n}', f'{game}/{n}')
-                r = subprocess.run(['nice', 'python3', game + '/draw/draw.py', work + '/views', out, '--program', program, '--threads', str(THREADS), '--repeat', '2'],
-                                   capture_output=True, text=True)
-                rows = [json.loads(l) for l in r.stdout.splitlines() if l.startswith('{"name"')]
-                if r.returncode or not rows or not os.path.exists(f'{out}/{name}.png'):
-                    why = open(out + '/errors.txt').read()[-600:] if os.path.exists(out + '/errors.txt') else ''
-                    sys.exit(f'The {name} program did not draw. {r.stderr[-600:]}\n{why}')
-                runs.append(min(x['cpu_s'] for x in rows))
-    print(json.dumps({'cpu_s': runs, 'built_s': round(built), 'waited_s': round(waited), 'drawn_s': round(time.time() - began - built - waited)}))
+        with open(work + '/views', 'w') as f:
+            f.write(f'view {line.split(None, 1)[1]}\n')
+        # Both prepare at the same time, then they draw one after the other.
+        sides = [Renderer(work + '/views', f'{out}/{name}', THREADS, program, folder + '/game') for name, (folder, program) in zip(('before', 'after'), both)]
+        prepared = max(s.ready() for s in sides)
+        runs = [min(row['cpu_s'] for row in s.draw('view', repeat=2)) for s in sides]
+        for s in sides:
+            s.close()
+    print(json.dumps({'cpu_s': runs, 'built_s': round(built), 'waited_s': round(waited), 'prepared_s': round(prepared),
+                      'drawn_s': round(time.time() - began - built - waited)}))
 
 
 main()
