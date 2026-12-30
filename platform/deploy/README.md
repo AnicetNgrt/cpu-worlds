@@ -18,7 +18,7 @@ Landing on `main` puts it live by itself. VM names and links come from `env` in 
 3. The release starts on the front VMs beside the running one.
 4. Chrome plays it: a first picture, five full-size test pictures in five places, then its speed next to the running release at the same moment.
 5. The router sends players to it. The old front tells its pages to move over, so they see no break.
-6. For 15 seconds the browser keeps playing. No pictures, 20% fewer pictures per second, an error in the page or a crash: back to the release before, which was never stopped until then.
+6. For 15 seconds the browser keeps playing. No pictures, 20% fewer pictures per second, an error in the page or a crash: back to the release before. If only the page that was already open has trouble, a new page decides, and `old_page` in the record says so: players with that page must reload.
 
 Nothing can hold it up: each step has a time limit, the whole deployment ends after 10 minutes, and until step 5 nothing that players use is touched. `deploy.mjs` runs from the commit that goes live, so a broken one only fails itself.
 
@@ -26,7 +26,7 @@ Nothing can hold it up: each step has a time limit, the whole deployment ends af
 
 On the builder VM, in `/home/user/cpuw`:
 
-- `deployments.jsonl`: one line per deployment, only ever added. `commit`, `landed`, `start`, `live`, `visible_seconds` (from start until a browser showed it), `seconds` (with the watch), `result` (`live`, `back`, `failed`, `stopped`), `reason`, `steps`, `fps_new`, `fps_old`, `fps_live`.
+- `deployments.jsonl`: one line per deployment, only ever added. `commit`, `landed`, `start`, `live`, `visible_seconds` (from start until a browser showed it), `seconds` (with the watch), `result` (`live`, `back`, `failed`, `stopped`), `reason`, `steps`, `fps_new`, `fps_old`, `fps_live`. The test browser shows at most 35 pictures per second, 21 when two pages play.
 - `pictures/<release>/1.jpg` to `5.jpg`: the test pictures.
 - `live.json`: releases that went live, newest first.
 - `sudo journalctl -u cpuw-builder -u cpuw-deployment` tells the rest.

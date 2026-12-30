@@ -1,4 +1,5 @@
-// A real Chrome that plays the game, for the builder. Each player gets a window of its own.
+// A real Chrome that plays the game, for the builder. Each player gets a window of its own. Without a graphics card
+// Chrome shows 12 pictures per second in a 1920 x 1080 window and 35 in a small one. The video is full size in both.
 import {spawn} from 'node:child_process';
 import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
 
@@ -23,7 +24,7 @@ export async function browser() {
   const call = (method, params = {}, sessionId) => within(20000, method, new Promise((yes, no) => { open.set(++last, [yes, no]); ws.send(JSON.stringify({id: last, method, params, sessionId})); }));
 
   async function player(url) {
-    const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow: true, width: 1920, height: 1080});
+    const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow: true, width: 640, height: 360});
     const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true}), wrong = [];
     errors.set(sessionId, wrong);
     const ask = async expression => {
@@ -32,13 +33,14 @@ export async function browser() {
       return r.result.value;
     };
     await call('Runtime.enable', {}, sessionId);
-    await call('Emulation.setDeviceMetricsOverride', {width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false}, sessionId);
+    await call('Emulation.setDeviceMetricsOverride', {width: 640, height: 360, deviceScaleFactor: 1, mobile: false}, sessionId);
     await call('Page.navigate', {url}, sessionId);
     const until = async (ms, what, expression) => {
       for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await ask(expression).catch(() => false)) return;
       throw Error(`${what}: not after ${ms / 1000} s${wrong.length ? '. Page: ' + wrong[0].slice(0, 200) : ''}`);
     };
     return {
+      ask,
       errors: wrong,
       close: () => call('Target.closeTarget', {targetId}),
       firstPicture: () => until(20000, 'First picture in the browser', 'window.cpuw?.stats().displayed > 0'),

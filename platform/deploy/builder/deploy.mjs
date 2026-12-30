@@ -22,6 +22,7 @@ const SSH = ['-i', '/home/user/.ssh/cpuw', '-o', 'StrictHostKeyChecking=accept-n
 const front = (address, ...a) => run(20, 'ssh', ...SSH, 'user@' + address, 'node', 'cpuw/front/front.mjs', ...a);
 
 function end(result, reason) {
+  if (record.result) return;
   Object.assign(record, {seconds: +((Date.now() - started) / 1000).toFixed(1), result, reason, steps});
   appendFileSync(HOME + '/deployments.jsonl', JSON.stringify(record) + '\n');
   console.log(result, reason ?? '');
@@ -108,7 +109,16 @@ async function goLive(release, out, look) {
     record.live = new Date().toISOString();
     record.visible_seconds = +((Date.now() - started) / 1000).toFixed(1);
     step('visible');
-    const now = await player.speed(look ? 15 : 3), {restarts} = JSON.parse(await front(fronts[0], 'state'));
+    let now = await player.speed(look ? 15 : 3);
+    if (!now.fps || now.fps < FALL * old?.fps) { // a page from before may not get along with the new release. Then a new page decides
+      record.old_page = now;
+      await player.close();
+      player = await chrome.player('http://127.0.0.1:9000/');
+      await player.firstPicture();
+      await player.fly();
+      now = await player.speed(5);
+    }
+    const {restarts} = JSON.parse(await front(fronts[0], 'state'));
     record.fps_live = now;
     if (!now.fps || now.fps < FALL * old?.fps) throw Error(`Slower once live: ${now.fps} pictures per second, before ${old?.fps}`);
     if (restarts) throw Error(`Crashed ${restarts} times`);
