@@ -50,6 +50,7 @@ HEAVY = 15  # and only one when the flights need so many towns, see worker.py
 RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
+SIGNALS = (-4, -6, -7, -8, -11)  # how it ends when the fault is its own: a crash
 LONG = 240  # seconds after which a flight of a check is also given to another VM
 CHECKERS = 50  # VMs that fly a check. Its 250 flights take about 20,000 seconds, and getting towns ready takes up to 200: that is 8 to 10 minutes, with 25 it would be 15
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
@@ -228,19 +229,30 @@ def check(job):
     tools(ahead={'at': time.time(), 'due': time.time(), **tools().get('ahead', {}), 'commit': job['commit'], 'data': data, 'program': job['program']})
 
 
+def deaths(db, id):
+    """Every flight of a check on which the program ended itself, with the VMs where it did, and whether that makes the answer no: one
+    flight on two VMs, or a signal of the program's own on two VMs, whatever the flights. A rare crash seldom comes back on the same flight."""
+    died, struck = {}, set()
+    for r in db.execute("select flight, vm, json_extract(numbers, '$.error') as why from unused where language='check' and n=? and how='died' order by at", (id,)):
+        died.setdefault(r['flight'], []).append((r['vm'], r['why']))
+        if int(re.match(r'the player ended with (-?\d+):', r['why'])[1]) in SIGNALS:
+            struck.add(r['vm'])
+    out = [{'flight': f, 'picture': int((re.findall(r'PLAYER picture (\d+)', v[-1][1]) or [0])[-1]), 'why': v[-1][1], 'vms': len({vm for vm, _ in v})} for f, v in died.items()]  # picture: the last one that was drawn
+    return out, len(struck) > 1 or any(d['vms'] > 1 for d in out)
+
+
 def checks(db):
     """The last versions, the newest first, with what the check of each has found."""
     out = []
     for v in db.execute('select * from version order by asked desc').fetchall():
-        runs = db.execute("select flight, key, state, why from run where language='check' and n=? order by heard", (v['id'],)).fetchall()
-        died = [{'flight': r['flight'], 'picture': int((re.findall(r'PLAYER picture (\d+)', r['why']) or [0])[-1]), 'why': r['why'], 'vms': db.execute("select count(distinct vm) from unused where flight=? and key=? and language='check' and how='died'", (r['flight'], r['key'])).fetchone()[0]} for r in runs if r['state'] == 'failed']  # picture: the last one that was drawn
-        if not runs:
+        states = [s for s, in db.execute("select state from run where language='check' and n=?", (v['id'],))]
+        if not states:
             continue
-        flown = sum(r['state'] in ('done', 'failed') for r in runs)
-        answered = v['answered'] or (time.time() if died or flown == len(runs) else None)
+        flown, (died, no) = sum(s in ('done', 'failed') for s in states), deaths(db, v['id'])
+        answered = v['answered'] or (time.time() if no or flown == len(states) else None)
         if answered != v['answered']:
             db.execute('update version set answered=? where id=?', (answered, v['id']))
-        out.append({'commit': v['name'], 'passed': False if died else True if flown == len(runs) else None, 'flown': flown, 'of': len(runs), 'died': died, 'asked': v['asked'], 'began': v['began'],
+        out.append({'commit': v['name'], 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died, 'asked': v['asked'], 'began': v['began'],
                     'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed']})
     return out
 
@@ -554,7 +566,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         checker = self.checker(db, vm, now)
         said = self.ahead(db, vm, checker, now) if say.get('code') == tools()['worker'] else {}  # an older worker.py may not know how to fetch it
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
-            going = [run['language'] == 'check' or self.mine(db, run, vm) for run in say['runs']]
+            going = [run['language'] == 'check' or run['n'] >= BESIDE and run['program'] == tools()['round']['program'] or self.mine(db, run, vm) for run in say['runs']]
             for run in (r for r in going if r and r is not True):
                 db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, run['flight'], run['language'], run['n']))
             return {'go': any(going), **said}
@@ -633,7 +645,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
         me = db.execute('select * from vm where name=?', (vm,)).fetchone()
         if me['ahead'] != next_['commit']:
             states = [r['state'] for r in db.execute("select distinct state from run where language='check' and n=(select id from version where name=?)", (next_['commit'],))]
-            if 'failed' in states:
+            tried = db.execute('select id from version where name=?', (next_['commit'],)).fetchone()
+            if tried and deaths(db, tried['id'])[1]:
                 return {}
             if states != ['done']:
                 slow = (me['cores'] or 0) < 0.9 or ' family 26 ' not in (me['cpu'] or '')  # these only when nobody better came for a minute
