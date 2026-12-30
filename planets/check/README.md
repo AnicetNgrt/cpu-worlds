@@ -9,6 +9,7 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | `shapes.py` | Bare grey land, ours beside a real range alike in relief, to be judged blind by its shape alone. With the keys of earlier tests it takes the same real places. `shapes.py numbers`: slopes, relief by size, streams, crests, valley floors and grid directions of a height grid beside 48 real places, in 20 s; ends with 1 if ours are outside |
 | `grain.py` | Is it a soup of grain? Inside patches of one material: how the contrast is shared out between shapes of 1-3, 3-10, 10-30 and 30-100 pixels, how unevenly the grain lies and how far shapes join into lines. `grain.py flicker`: what else changes when the camera turns a little. The same for photographs. 10 s for 50 pictures |
 | `specks.py` | Single specks of land or water, under 4 pixels, in pictures from high up. For every change to a coast, before and after, in the `space-`, `continent-` and `high-` views |
+| `edge.py` | Do feet and picture agree where a sheet of new land fades into the old? Finds the edge along 24 lines and compares 20,000 pairs of points in up to 48 squares, in 3 minutes. For every new sheet; ends with 1 above 1 m |
 | `sheet.py` | Puts pictures side by side |
 | `laws.py` | Checks what must hold: water, balance, slopes, rivers, grid directions, repeats, level against level. The allowed ranges are measured from real land by the same code: [`ranges.json`](ranges.json) |
 | `spots.py` | Picks places to judge by what lies there, and five by lot |
