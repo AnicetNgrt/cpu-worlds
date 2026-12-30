@@ -1,5 +1,5 @@
 // Draws sky, clouds, a flat sea and a plain sphere of ground from the ten flights' cameras, and measures each part of engine/air.
-// bench-air [--flight NAME] [--at SECONDS] [--fps 1] [--png FOLDER] [--planet N] [--hour H] [--threads N]
+// bench-air [--flight NAME] [--at SECONDS] [--fps 1] [--png FOLDER] [--planet N] [--hour H] [--threads N] [--bright TIMES]
 #include <memory>
 #include "../test/flights.hpp"
 #include "air.hpp"
@@ -8,10 +8,10 @@ using namespace cw;
 enum Timed { BEYOND, BETWEEN, WATER, LIGHT_, HIDDEN, PARTS };
 constexpr const char* PART[PARTS] = {"beyond", "between", "water", "sun+sky", "hidden"};
 int main(int argc, char** argv) try {
-  std::string only, png; double at = -1, fps = 1, hour_set = -1; int planet = PELAGOS, threads = int(std::thread::hardware_concurrency());
+  std::string only, png; double at = -1, fps = 1, hour_set = -1, bright = 1; int planet = PELAGOS, threads = int(std::thread::hardware_concurrency());
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i]; auto next = [&] { if (++i >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[i]); };
-    if (a == "--flight") only = next(); else if (a == "--at") at = std::stod(next()); else if (a == "--fps") fps = std::stod(next()); else if (a == "--png") png = next(); else if (a == "--planet") planet = std::stoi(next()); else if (a == "--hour") hour_set = std::stod(next()); else if (a == "--threads") threads = std::stoi(next()); else throw std::runtime_error("unknown " + a);
+    if (a == "--flight") only = next(); else if (a == "--at") at = std::stod(next()); else if (a == "--fps") fps = std::stod(next()); else if (a == "--png") png = next(); else if (a == "--planet") planet = std::stoi(next()); else if (a == "--hour") hour_set = std::stod(next()); else if (a == "--bright") bright = std::stod(next()); else if (a == "--threads") threads = std::stoi(next()); else throw std::runtime_error("unknown " + a);
   }
   Pool pool(threads); tick_seconds(); Standin world; Air air; auto now = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; };
   double w = now(); air.open(planet, pool); fprintf(stderr, "open %.0f ms\n", (now() - w) * 1000); pool.take_seconds(); Picture out;
@@ -23,7 +23,7 @@ int main(int argc, char** argv) try {
     for (double t = at >= 0 ? at : 0; t <= f.keys.back().t + 1e-9; t += 1 / fps) {
       View v; double hour; v.camera = camera_at(f, t, world, hour); if (hour_set >= 0) hour = hour_set; v.camera.planet = planet; v.hour = float(hour); v.sun = sun_direction(hour); const double R = RADIUS[planet];
       double high = length(v.camera.at) - RADIUS[PELAGOS]; v.camera.at = unit(v.camera.at) * (R + high);
-      double lift = dot(v.sun, unit(v.camera.at)), day = std::clamp((lift + 0.12) / 0.32, 0.0, 1.0); v.exposure = float(0.18 / (0.35 * std::pow(9000 / 0.35, day)));
+      double lift = dot(v.sun, unit(v.camera.at)), day = std::clamp((lift + 0.12) / 0.32, 0.0, 1.0); v.exposure = float(0.18 / (0.35 * std::pow(9000 / 0.35, day)) * bright);
       double best = 1e9, first = 0, part[PARTS] = {}, share[PARTS] = {};
       for (int k = 0; k < (at >= 0 ? 5 : 1); k++) {
         for (auto& q : ticks) q = {}; air.begin(v, pool); double begin = pool.take_seconds()[AIR]; F3 up = narrow(unit(v.camera.at)); float r = float(length(v.camera.at)), c = float((length(v.camera.at) - R) * (length(v.camera.at) + R));

@@ -14,7 +14,7 @@ struct Clouds {
   std::vector<uint32_t> bumps;   // a block of round bumps that repeats, evenly spread over 0..1
   std::vector<uint32_t> map;     // weather on the six faces of a cube
   // for one picture
-  double turn = 0; F3 up, toward; float axes[3][3], shift[SCALES][3], scale[SCALES], co = 1, si = 0, h = 0, r = 1;
+  double turn = 0; F3 up, toward, tall; float axes[3][3], shift[SCALES][3], scale[SCALES], co = 1, si = 0, h = 0, r = 1;
   Grid grids[2]; std::vector<std::atomic<uint8_t>> cell_done; std::vector<float> cells, fronts;
   void open(int planet, Pool& pool);
   void begin(const AirState& s);

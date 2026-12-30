@@ -70,8 +70,9 @@ void Clouds::begin(const AirState& s) {
   if (!any) return;
   turn = std::fmod(s.camera.time * kind.wind / R, 2 * M_PI); V3 at = turn_z(s.camera.at, turn); h = s.h; r = s.r; up = s.up; toward = s.sun;
   V3 a[3]; for (int i = 0; i < 3; i++) { V3 e{i == 0 ? 1. : 0., i == 1 ? 1. : 0., i == 2 ? 1. : 0.}; a[i] = turn_z(e, turn); F3 n = noise_axes(a[i]); for (int k = 0; k < 3; k++) axes[k][i] = k == 0 ? n.x : k == 1 ? n.y : n.z; }
+  { V3 u = turn_z(unit(s.camera.at), turn); tall = noise_axes(u) * 0.45f; }
   co = float(std::cos(turn)); si = float(std::sin(turn));
-  for (int k = 0; k < SCALES; k++) { double tile = double(LUMP[k]) * kind.size * 4; scale[k] = float(SIDE3 / tile); for (int i = 0; i < 3; i++) { double q = dot(AXES[i], at) / tile + 0.37 * k; shift[k][i] = float((q - std::floor(q)) * SIDE3); } }
+  for (int k = 0; k < SCALES; k++) { double tile = double(LUMP[k]) * kind.size * 4; scale[k] = float(SIDE3 / tile); V3 a = at; if (k == 0 || k == 4) a.z *= kind.streak; for (int i = 0; i < 3; i++) { double q = dot(AXES[k == 4 ? (i + 1) % 3 : i], a) / tile + 0.37 * k; shift[k][i] = float((q - std::floor(q)) * SIDE3); } }
   for (auto& g : grids) for (auto& d : g.done) d.store(0, std::memory_order_relaxed); for (auto& d : cell_done) d.store(0, std::memory_order_relaxed);
 }
 
@@ -88,12 +89,12 @@ Weather wide_weather(const Clouds& c, V16 p) {
 }
 Weather weather_at(const Clouds& c, V16 p, F16 width) {
   Weather w = wide_weather(c, p); if (!(w.cover > 0.f)) return w;
-  V16 q = to_noise(c, p); F16 wide = bump(c, 0, q, width) * 0.8f + bump(c, 4, {q.y, q.z, q.x}, width) * 0.7f - 0.75f;
+  V16 q = to_noise(c, {p.x, p.y, p.z * c.kind.streak}); F16 wide = bump(c, 0, q, width) * 0.8f + bump(c, 4, {q.y, q.z, q.x}, width) * 0.7f - 0.75f;
   F16 full = clamp(w.cover + wide * min(w.cover * 3.f, 1.f), 0.f, 1.f); w.cover = full * min(full * 3.f, 1.f); return w;  // no crumbs where hardly any cloud is left
 }
-// Above 0 inside a cloud. `level` is the height between base and top. `most`: the same without the quick rise at the base, for safe steps.
+// Above 0 inside a cloud. The bumps are drawn out upward, so clouds stand as towers rather than float as balls. `level` is the height between base and top. `most`: the same without the quick rise at the base, for safe steps.
 F16 shape(const Clouds& c, const Weather& w, V16 q, F16 height, F16 width, F16& level, F16* most = nullptr) {
-  level = clamp((height - w.base) / (w.top - w.base), 0.f, 1.f); F16 round = bump(c, 1, q, width) - 1.f, grow = w.cover * (F16(1.f) - level * level); if (most) *most = round + grow; return round + grow * min(level * 14.f, 1.f);
+  level = clamp((height - w.base) / (w.top - w.base), 0.f, 1.f); F16 round = bump(c, 1, {q.x - height * c.tall.x, q.y - height * c.tall.y, q.z - height * c.tall.z}, width) - 1.f, grow = w.cover * (F16(1.f) - level * level); if (most) *most = round + grow; return round + grow * min(level * 14.f, 1.f);
 }
 // How dense the cloud is, 0 to 1. Clouds smaller than `width` become a veil that lets through as much light as the gaps between them would.
 F16 dense(const Clouds& c, const Weather& w, F16 edge, F16 level, F16 width) {
