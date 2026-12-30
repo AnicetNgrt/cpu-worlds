@@ -34,4 +34,4 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | WorldClim 2.1, rain and warmth by month | [WorldClim](https://worldclim.org/data/worldclim21.html), Fick and Hijmans 2017 | Free for research and other use that does not pass the data on | Same: only compared with, never in the game or in Git |
 | GPCP rain, NCEP/NCAR winds and warmth, 1991-2020 | [NOAA PSL](https://psl.noaa.gov/) | Free with credit | Same |
 | Ecoregions 2017 | [RESOLVE](https://ecoregions.appspot.com/) | CC BY 4.0 | `planets/plants/earth.py`, with WorldClim: test of the plant rule on a VM, not in Git |
-| 3DEP elevation, 1 m and 10 m | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | `planets/check/refined.cpp`, downloaded on a VM to compare refined land with, not in Git |
+| 3DEP elevation, 1 m and 10 m | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | `planets/check/refined.cpp`, `planets/check/shapes.py`, downloaded on VMs to compare our land with, not in Git |
