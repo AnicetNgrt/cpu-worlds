@@ -19,11 +19,12 @@ constexpr Def DEFS[] = {
 };
 constexpr int number(std::string_view name) { for (const Def& d : DEFS) if (d.name == name) return d.number; return -1; }
 #define SAME(name) static_assert(number(#name) == sheet::name, "land-sheet.hpp and layers.def disagree");
-SAME(ground) SAME(water) SAME(ice) SAME(lake) SAME(lake_level) SAME(known) SAME(bed_start) SAME(rock) SAME(hardness) SAME(bed_e) SAME(bed_n) SAME(bed_thickness) SAME(bed_height) SAME(crack_direction) SAME(crack_spacing) SAME(surface_age) SAME(loose) SAME(grain) SAME(sorting) SAME(roundness) SAME(soil) SAME(dust)
-SAME(flow_e) SAME(flow_n) SAME(catchment) SAME(wetness) SAME(wave_height) SAME(tide) SAME(snow) SAME(snow_density) SAME(snow_age) SAME(snow_drift) SAME(ice_flow_e) SAME(ice_flow_n) SAME(crevasse) SAME(crevasse_direction) SAME(warmth) SAME(warmth_swing) SAME(rain) SAME(wind_e) SAME(wind_n) SAME(wind_turn) SAME(sunlight)
+SAME(ground) SAME(water) SAME(ice) SAME(lake) SAME(lake_level) SAME(known) SAME(bed_start) SAME(rock) SAME(hardness) SAME(bed_e) SAME(bed_n) SAME(bed_thickness) SAME(bed_height) SAME(crack_direction) SAME(crack_spacing) SAME(loose) SAME(grain) SAME(sorting) SAME(roundness) SAME(soil) SAME(dust)
+SAME(catchment) SAME(wetness) SAME(tide) SAME(snow) SAME(snow_density) SAME(snow_age) SAME(snow_drift) SAME(warmth) SAME(warmth_swing) SAME(rain) SAME(wind_e) SAME(wind_n)
 SAME(plant) SAME(cover) SAME(plant_height) SAME(plant_health) SAME(lichen) SAME(tree_cover) SAME(needle_share) SAME(shrub_share) SAME(sand) SAME(sand_grass) SAME(shore) SAME(wash) SAME(beach) SAME(cliff) SAME(red) SAME(green) SAME(blue)
 // bed_start (8) is left out until the rock faces are good: without it land-rock.hpp draws none. To work on them, put it back.
-constexpr int CARRIED[] = {1, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 32, 33, 36, 40, 41, 42, 50, 51, 52, 53, 54, 58, 60, 61, 63, 65, 66, 67, 68, 69, 91, 93, 94, 95, 96, 97, 98};
+constexpr int CARRIED[] = {1, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 32, 33, 36, 40, 41, 42, 50, 51, 52, 53, 54, 58, 60, 61, 63, 65, 66, 67, 68, 69, 91, 93, 94, 95, 96, 97, 98};  // a layer comes in with the first line of the game that reads it
+constexpr int SLOW[] = {12, 13, 17, 36, 41, 42, 50, 51, 52, 53, 54, 93, 94, 95};  // these change little from cell to cell: half as many cells each way
 
 template <class T> std::vector<T> load(const std::string& path) {
   FILE* f = fopen(path.c_str(), "rb"); if (!f) throw std::runtime_error("cannot read " + path);
@@ -126,28 +127,36 @@ River river(const Square& s, const std::string& folder, const std::vector<float>
   const auto wide = [&](size_t i) { return 4.5 * std::sqrt(std::max(0.f, flow[i])); };  // m, of a river at its mean flow
   const auto next = [&](size_t i) -> int64_t { const int k = int(way[i]); if (k < 0 || k > 7) return -1; const int x = int(i % n) + X[k], y = int(i / n) + Y[k]; return x < 0 || y < 0 || x >= n || y >= n ? -1 : int64_t(y) * n + x; };
   const auto lake = [&](size_t i) { return !share.empty() && share[i] > 0; }; const double least = std::max(.6, s.cell / 40);
+  const auto inner = [&](size_t i) { const int x = int(i % n), y = int(i / n); return (std::min({x, y, n - 1 - x, n - 1 - y}) + .5) / n; };
   std::vector<uint8_t> runs(all), donors(all); std::vector<float> high(all, 1e9f); std::vector<size_t> order;
 #pragma omp parallel for
-  for (size_t i = 0; i < all; i++) runs[i] = wide(i) >= least && ground[i] > -20;
+  for (size_t i = 0; i < all; i++) runs[i] = inner(i) >= sheet::OWN && wide(i) >= least && ground[i] > -20;
   for (size_t i = 0; i < all; i++) if (runs[i]) if (const auto k = next(i); k >= 0 && runs[size_t(k)]) donors[size_t(k)]++;
   for (size_t i = 0; i < all; i++) if (runs[i] && !donors[i]) order.push_back(i);
   std::vector<std::vector<uint32_t>> list(size_t(n / 2) * (n / 2)); std::vector<std::array<double, sheet::PIECE>> pieces; std::vector<uint8_t> left = donors;
-  for (size_t at = 0; at < order.size(); at++) {  // from the springs down: every donor comes before the cell it drains to
-    const size_t i = order[at]; const double deep = .3 * std::pow(double(flow[i]), .36), top = (bed.empty() ? ground[i] - .3 - deep : bed[i]) + deep;
-    high[i] = std::max(0.f, lake(i) ? std::min(high[i], level[i]) : std::min(high[i], float(top))); const auto k = next(i); if (k < 0 || !runs[size_t(k)]) continue;
-    high[size_t(k)] = std::min(high[size_t(k)], high[i]); if (!--left[size_t(k)]) order.push_back(size_t(k));
-  }
+  for (size_t at = 0; at < order.size(); at++) if (const auto k = next(order[at]); k >= 0 && runs[size_t(k)] && !--left[size_t(k)]) order.push_back(size_t(k));  // from the springs down: every donor comes before the cell it drains to
   std::vector<std::array<float, 2>> spot(all); std::vector<int32_t> main(all, -1);  // in cells from the corner; the donor that brings the most water
   for (const size_t i : order) { spot[i] = {float(i % n) + .5f + (dx.empty() ? 0 : dx[i]), float(i / n) + .5f + (dy.empty() ? 0 : dy[i])}; if (const auto k = next(i); k >= 0) if (auto& m = main[size_t(k)]; m < 0 || flow[i] > flow[size_t(m)]) m = int32_t(i); }
-  for (int pass = 0; pass < 4; pass++) {  // the way from cell to cell is a stair: water runs in bends
+  const auto under = [&](double x, double y) { return between(ground, n, x - .5, y - .5); };
+  for (int pass = 0; pass < 10; pass++) {  // the way from cell to cell is a stair: water runs in bends, along the lowest ground there; the last passes only smooth
     const auto was = spot;
-    for (const size_t i : order) if (const auto k = next(i); k >= 0 && runs[size_t(k)] && main[i] >= 0) for (size_t d = 0; d < 2; d++) spot[i][d] = .5f * was[i][d] + .25f * (was[size_t(k)][d] + was[size_t(main[i])][d]);
+#pragma omp parallel for
+    for (size_t at = 0; at < order.size(); at++) if (const size_t i = order[at]; main[i] >= 0) if (const auto k = next(i); k >= 0 && runs[size_t(k)]) {
+      const auto &a = was[size_t(main[i])], &c = was[size_t(k)]; const double x = .5 * was[i][0] + .25 * (a[0] + c[0]), y = .5 * was[i][1] + .25 * (a[1] + c[1]), ax = c[1] - a[1], ay = a[0] - c[0], w = .3 / std::max(1e-3, std::hypot(ax, ay));
+      const double low = under(x - ax * w, y - ay * w), here = under(x, y), high = under(x + ax * w, y + ay * w), step = pass > 6 || (here <= low && here <= high) ? 0 : low < high ? -w : w;
+      const double bx = i % n + .5, by = double(i / n) + .5; spot[i] = {float(std::clamp(x + ax * step, bx - 1, bx + 1)), float(std::clamp(y + ay * step, by - 1, by + 1))};
+    }
+  }
+  for (const size_t i : order) {  // the water: never over the ground that it runs on, and never up
+    const double deep = .3 * std::pow(double(flow[i]), .36); const float top = float(under(spot[i][0], spot[i][1]) - .3); high[i] = std::max(0.f, std::min(high[i], lake(i) ? level[i] : bed.empty() || inner(i) < .1 ? top : std::min(top, float(bed[i] + deep))));
+    if (const auto k = next(i); k >= 0 && runs[size_t(k)]) high[size_t(k)] = std::min(high[size_t(k)], high[i]);
   }
   const auto point = [&](size_t i, double* p) { p[0] = spot[i][0], p[1] = spot[i][1]; };
   const auto piece = [&](int64_t from, size_t i, int64_t to) {
     double p[2], a[2], c[2]; point(i, p), point(from < 0 ? i : size_t(from), a), point(to < 0 || !runs[size_t(to)] ? i : size_t(to), c); const auto h = [&](int64_t j) { return double(high[j < 0 || high[size_t(j)] > 1e8f ? i : size_t(j)]); };  // a cell without a river of its own: level from here on
     const double w = wide(i), deep = .3 * std::pow(double(flow[i]), .36), reach = .375 * 2 + w / s.cell / 2; std::array<double, sheet::PIECE> q{}; for (int d = 0; d < 2; d++) q[size_t(d)] = (a[d] + p[d]) / 2, q[size_t(2 + d)] = p[d], q[size_t(4 + d)] = (c[d] + p[d]) / 2;
-    q[6] = (h(from) + h(int64_t(i))) / 2, q[7] = h(int64_t(i)), q[8] = (h(to) + h(int64_t(i))) / 2, q[9] = w / 2, q[10] = deep;
+    const auto joint = [&](double x, double y, double above, double below) { return std::max(below, std::min((above + below) / 2, under(x, y) - .1)); };  // not over the ground between two cells either
+    q[6] = joint(q[0], q[1], h(from), h(int64_t(i))), q[7] = h(int64_t(i)), q[8] = joint(q[4], q[5], h(int64_t(i)), h(to)), q[9] = w / 2, q[10] = deep;
     const auto over = [&](double x, double y, double water) { return between(ground, n, x - .5, y - .5) - water - .1 - .15 * deep; }; q[11] = over(q[0], q[1], q[6]), q[13] = over(q[4], q[5], q[8]);  // how far the ground on the line stands over its bank
     q[12] = 2 * over((q[0] + 2 * q[2] + q[4]) / 4, (q[1] + 2 * q[3] + q[5]) / 4, (q[6] + 2 * q[7] + q[8]) / 4) - (q[11] + q[13]) / 2; const auto id = uint32_t(pieces.size()); pieces.push_back(q);
     out.kilometres += (std::hypot(q[2] - q[0], q[3] - q[1]) + std::hypot(q[4] - q[2], q[5] - q[3])) * s.cell / 1000;
@@ -165,7 +174,8 @@ River river(const Square& s, const std::string& folder, const std::vector<float>
     out.tiles[t] = uint32_t(out.pieces.size() / sheet::PIECE) << 5 | uint32_t(l.size()); const double mx = double(t % size_t(n / 2)) * 2 + 1, my = double(t / size_t(n / 2)) * 2 + 1;
     for (const uint32_t id : l) for (int k = 0; k < sheet::PIECE; k++) { const double v = pieces[id][size_t(k)]; out.pieces.push_back(float(k < 6 ? (v - (k & 1 ? my : mx)) * s.cell : v)); }
   }
-  printf("%s: %.0f km of rivers in %zu pieces, at most %zu in a tile\n", folder.c_str(), out.kilometres, pieces.size(), most); return out;
+  const auto cut = std::ranges::count_if(pieces, [](const auto& q) { return std::max(q[11], q[13]) > 5; }), over = std::ranges::count_if(pieces, [](const auto& q) { return std::min(q[11], q[13]) < -2; });
+  printf("%s: %.0f km of rivers in %zu pieces, at most %zu in a tile. %.2f%% cut more than 5 m into the ground, %.2f%% stand more than 2 m over it\n", folder.c_str(), out.kilometres, pieces.size(), most, 100. * cut / pieces.size(), 100. * over / pieces.size()); return out;
 }
 int main(int argc, char** argv) try {
   if (argc < 7 || (argc - 2) % 5) return fprintf(stderr, "usage: sheet <out> <latitude> <longitude> <cells> <cell in m> <folder> [...]\n"), 2;
@@ -200,12 +210,13 @@ int main(int argc, char** argv) try {
   const std::vector<float> widest = ground[0];
   for (const int number : CARRIED) {
     const Def& d = def(number); const bool kind = d.unit == "id"; const Mean how = kind ? KIND : number == sheet::lake_level ? LEVEL : MEAN; Layers all;
-    if (number == sheet::ground) all.swap(ground); else if (number == sheet::water) all.swap(water); else if (number == sheet::lake) all.swap(share); else if (number == sheet::lake_level) all.swap(level);
+    if (number == sheet::ground) all.swap(ground); else if (number == sheet::lake) all.swap(share); else if (number == sheet::lake_level) all.swap(level);
     else if (number == sheet::known) { all.resize(list.size()); if (!widest.empty()) all[0] = known(widest, list[0].n, list[0].cell, std::min(list[0].n, 256)); }
     else if (number == sheet::bed_start) { all = read(sheet::bed_height); for (auto& v : all) if (v.size() == widest.size()) for (size_t i = 0; i < v.size(); i++) v[i] = widest[i] - v[i]; else v.clear(); }  // smooth where the ground is rough, so it holds between the cells
     else all = read(number);
     for (int k = 0; k < squares; k++) {
       std::vector<float>& v = all[size_t(k)]; if (v.empty()) continue;
+      if (std::ranges::count(SLOW, number)) v = halved(v, side(v), how);
       const std::string name = file(k, d); const int n = side(v); const auto [least, most] = std::minmax_element(v.begin(), v.end()); const float low = *least, high = *most;
       sheet::Row r{}; r.layer = uint32_t(number), r.n = uint32_t(n), r.scale = float(d.scale), r.offset = float(d.offset); r.type = number == 1 ? sheet::F32 : d.type == "u8" ? sheet::U8 : d.type == "i8" ? sheet::I8 : d.type == "u16" ? sheet::U16 : sheet::I16;
       if (kind) r.type = sheet::U8, r.scale = 1, r.offset = 0;

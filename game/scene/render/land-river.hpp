@@ -13,8 +13,8 @@ template<bool grad> inline Reach rivers(const Here& here,F& ground,V& slope){
     Reach out;const Eye& eye=*here.eye;const float low=float(eye.own);F open(1.f),cut(1.e9f);V lean(0.f),pull(0.f);F dig(0.f),hold(1.f);
     for(int k=0;k<here.count;k++){
         const Here::Part& at=here.part[k];const Square& q=active.list[at.square];const Row* r=q.of[river_lines];if(!r)continue;
-        const auto over=at.weight>.5f;const F mine=mask(open,over);open=sel(over,F(0.f),open);if(!any((mine>0.f)&(here.footprint<r->offset)))continue;
-        const Eye::Local& a=eye.local[at.square];const int z=shift(q,*r),n=int(r->n);const float wide=r->scale,reach=.375f*wide;
+        const Eye::Local& a=eye.local[at.square];const auto over=hi(absF(at.du+a.u),absF(at.dv+a.v))<float((1.-2.*OWN)*q.half);const F mine=mask(open,over);open=sel(over,F(0.f),open);if(!any((mine>0.f)&(here.footprint<r->offset)))continue;
+        const int z=shift(q,*r),n=int(r->n);const float wide=r->scale,reach=.375f*wide;
         const F x=at.du*a.inv[z]+a.part[0][z]+.5f,y=at.dv*a.inv[z]+a.part[1][z]+.5f,i=floorF(x),j=floorF(y),u=(x-i-.5f)*wide,v=(y-j-.5f)*wide;
         const I tile=addi(muli(toI(hi(0.f,lo(float(n-1),j+a.whole[1][z]))),n),toI(hi(0.f,lo(float(n-1),i+a.whole[0][z])))),word=load(q.data(*r,0),tile,4),first=shr(word,5);
         const F count=mask(toF(_mm512_and_si512(word,ivec(31))),mine>0.f);if(!any(count>0.f))continue;

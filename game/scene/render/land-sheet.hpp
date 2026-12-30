@@ -14,9 +14,9 @@
 //
 // A layer that a square does not have comes from the wider square round it, else it is 0. here.has(layer) asks for the eye's surroundings.
 namespace peri::landsheet {
-enum Layer:int {ground=1,water=2,ice=3,lake=4,lake_level=5,known=6,river_lines=7,bed_start=8,rock=10,hardness=11,bed_e=12,bed_n=13,bed_thickness=14,bed_height=15,crack_direction=16,crack_spacing=17,surface_age=19,
-    loose=20,grain=21,sorting=22,roundness=23,soil=24,dust=25,flow_e=30,flow_n=31,catchment=32,wetness=33,wave_height=34,tide=36,
-    snow=40,snow_density=41,snow_age=42,ice_flow_e=43,ice_flow_n=44,snow_drift=46,crevasse=47,crevasse_direction=48,warmth=50,warmth_swing=51,rain=52,wind_e=53,wind_n=54,wind_turn=55,sunlight=56,sand_grass=58,
+enum Layer:int {ground=1,water=2,ice=3,lake=4,lake_level=5,known=6,river_lines=7,bed_start=8,rock=10,hardness=11,bed_e=12,bed_n=13,bed_thickness=14,bed_height=15,crack_direction=16,crack_spacing=17,
+    loose=20,grain=21,sorting=22,roundness=23,soil=24,dust=25,catchment=32,wetness=33,tide=36,
+    snow=40,snow_density=41,snow_age=42,snow_drift=46,warmth=50,warmth_swing=51,rain=52,wind_e=53,wind_n=54,sand_grass=58,
     plant=60,cover=61,plant_height=62,plant_health=63,lichen=65,tree_cover=66,needle_share=67,shrub_share=68,sand=69,shore=91,wash=93,beach=94,cliff=95,red=96,green=97,blue=98};
 constexpr int LAYERS=100,LEVELS=14,SQUARES=8;
 constexpr uint32_t MAGIC=0x444e414c,VERSION=1;      // "LAND"
@@ -56,6 +56,7 @@ inline const Map active(std::getenv("PERI_LAND"));
 inline bool on(){return active.count>0;}
 constexpr float CORE=.66f;      // the layer `known` is 1 up to here, in parts of the way from the middle of a square to its edge, along a square with round corners
 constexpr float INNER=.58f;     // the largest square with sharp corners that lies inside it: there nobody needs to read the layer
+constexpr float OWN=.066f;       // from here on, in parts of its width from the edge, the ground of a square is more its own than that of the wider one: from here on its rivers count
 // How far a point of a square counts: 0 on its edge, 1 from a 32nd of its width inside.
 template<class T> inline T ramp(const Square& q,T u,T v){
     const float width=float(q.half/16);

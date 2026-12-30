@@ -42,6 +42,18 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 - Inside, the sheet's ground replaces every older band of relief, for rays, feet and server alike. Built places keep their own ground, to 9 km round them. Shapes finer than a cell go into `detail()` in [`land-detail.hpp`](../../game/scene/render/land-detail.hpp).
 - In the game every frame has `frame.landSheet`: `const auto here=frame.landSheet.at(p,footprint);` then `here.inside`, `here(landsheet::snow)`, `here.id(landsheet::rock)`, `here.colour()`.
 
+## What drawing reads: ready tiles
+
+`ready` works out the finished ground of a square, once, with the game's own rules: height, lowest and highest point, slopes and their spread, colour without snow, water, snow, plants, seen sky. The format is [`ready-tiles.md`](../../contracts/ready-tiles.md); the layers are 100 to 116 in [`layers.def`](../state/layers.def).
+
+    make ready
+    PERI_LAND=out.land build/ready FOLDER LATITUDE LONGITUDE CELLS CELL_M [FINEST_LEVEL]
+    PERI_LAND=out.land build/ready check FOLDER
+
+- It needs the game's data files in the environment, as `heights` does. 65 km at level 12 (15 m cells) with all coarser levels: 2 minutes 18 seconds on 16 cores.
+- Each cell is worked out at 4 x 4 points, then averaged. A coarser cell is the mean of its four; its lowest and highest are theirs, its spread is theirs and that between their slopes.
+- `check` reads the tiles back: borders of neighbours equal to the bit, coarser cells the mean of the finer ones, the game's ground between lowest and highest.
+
 ## Valleys of the whole planet
 
 `valleys` makes the file `PERI_VALLEYS` ([`valley-file.hpp`](../../game/scene/render/valley-file.hpp)), `valley_check` compares the game's fast reader with the plain one.
