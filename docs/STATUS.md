@@ -14,7 +14,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-**One topic since 20:00 CET:** land, snow, shores, detail at every distance and natural textures, made new. All 13 specialists work on one region of Pelagos first: the Dune Gulf, 524 km wide, with Dune field, a coastal plain and a snowy range up to 6,500 m beside the sea.
+**One topic since 20:00 CET:** land, snow, shores, detail at every distance and natural textures, made new. All 13 specialists work on one region of Pelagos first: the Dune Gulf, 524 km wide, with a coastal plain for new dunes and a snowy range up to 6,700 m beside the sea. Dune field itself lies outside, 460 km from its middle.
 **How:** one land, built in nature's order: rock, climate, rivers, ice, coast, wind, plants. Every distance reads that land; in the region the old separate patterns are switched off. Nothing of it is drawn yet.
 **Targets:** first rough flight in the real game 21:30, full flight from space to 30 cm beside photographs 23:00. After that the rest of Pelagos, then Glacia, Cinder and Vesper.
 **Live for players:** nothing yet, it waits for our own version of the game.
