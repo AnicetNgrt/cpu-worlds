@@ -1594,7 +1594,7 @@ struct Frame {
         if(erosion::on()&&id==0){
             gullies.init(x*scale,y*scale,z*scale);
             V guide(valley.tilt);for(int k=2;k<=6;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
-            V tilt(0.f);F cut=erosion::cut(gullies,V(0.f),guide,V(up),F(0.f),F(float(built-range-7790.-pool.head)),F(float(ranges::inside(0,x*scale,y*scale,z*scale))),V(0.f),tilt);
+            V tilt(0.f);F cut=erosion::cut(gullies,V(0.f),guide,V(up),F(0.f),erosion::View{},F(float(built-range-7790.-pool.head)),F(float(ranges::inside(0,x*scale,y*scale,z*scale))),V(0.f),tilt);
             alignas(64) float own[sizeof(F)/4];__builtin_memcpy(own,&cut.v,sizeof(F));
             erosionDry=built-range-7790.-pool.head;gullies.own=own[0];built+=own[0];ground+=own[0];solvedRise+=own[0];
         }
@@ -2307,15 +2307,17 @@ inline bool wallRock(){static const bool on=[]{const char* q="1";return q&&*q=='
 // radius r. Its transverse component gives the sine of the incidence
 // angle at the receiver. This is available to the pressure solver,
 // paired profiles and material pass alike, before any normal is known.
+inline F incidence(const Frame& frame,V p,F range){
+    const float inv=1.f/frame.r,ratio=frame.eye*inv;
+    const F chord2=dot(p,p);
+    const F transverse2=chord2*(1.f-chord2*(.25f*inv*inv));
+    return sqrtF(1.f-sat(transverse2*(ratio*ratio)/hi(1.e-12f,sq(range))));
+}
 inline F projectedPitch(const Frame& frame,V p,F range,F footprint){
     // Fixed world surveys already give their ground pitch. Their range
     // is a tile coordinate, with no view direction at its origin.
     if(!(frame.projection>0.f))return footprint;
-    const float inv=1.f/frame.r,ratio=frame.eye*inv;
-    const F chord2=dot(p,p);
-    const F transverse2=chord2*(1.f-chord2*(.25f*inv*inv));
-    const F cosine=sqrtF(1.f-sat(transverse2*(ratio*ratio)/hi(1.e-12f,sq(range))));
-    return footprint*(1.f+.83f*smooth(.65f,.129f,cosine));
+    return footprint*(1.f+.83f*smooth(.65f,.129f,incidence(frame,p,range)));
 }
 // For a wave, mean squared slope divided by height variance is its
 // squared angular frequency. Difference the measured suffix moments to
@@ -3066,8 +3068,9 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     // steps and exposed joints all read it before or after changing layer.
     const F rangeCover=tilted?frame.solved.inside(p):F(0.f);
     if(carve&&::peri::erosion::on()){
+        ::peri::erosion::View view;if(frame.projection>0.f)view={distance,distance*incidence(frame,p,distance)};
         V tilt(0.f);F over=((layer-datum.low)-frame.solvedRise)-ground.pool.head; // the land here without the eye's own rise
-        layer=layer+(::peri::erosion::cut<shading>(frame.gullies,p,carveGuide,surfaceAxis,footprint,over,rangeCover,g,tilt)-frame.gullies.own);
+        layer=layer+(::peri::erosion::cut<shading>(frame.gullies,p,carveGuide,surfaceAxis,footprint,view,over,rangeCover,g,tilt)-frame.gullies.own);
         if constexpr(shading){g=g+tilt;bedGradient=bedGradient+tilt;}
     }
     if(stepsHere||(id==0&&frame.steps.own!=0.f)){

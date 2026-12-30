@@ -9,13 +9,14 @@
 // bank can fall below its river. It fades to zero towards the level of the
 // nearest lake or the sea, on flat land and round every place. Direction and
 // strength follow the slope of the bands from 94 km to 1.7 km: no map, one rule
-// for every hill, a function of the point alone. A gully narrower than a pixel
-// leaves its mean height. Inside a solved range (ranges.hpp) it stays out:
+// for every hill, a function of the point alone. A gully narrower than three
+// pixels leaves its mean height. Inside a solved range (ranges.hpp) it stays out:
 // there the real solution stands already.
 namespace peri::erosion {
 inline bool on(){static const bool v=[]{const char* q="1";return q&&*q=='1';}();return v;}
 constexpr int GULLIES=5;
 constexpr float WIDTH[GULLIES]={1150.f,480.f,195.f,81.f,34.f},DEPTH[GULLIES]={.105f,.095f,.085f,.070f,.055f};
+constexpr float NONE=.275f,WHOLE=.085f;      // pixels in one cell of gullies: from 3 pixels for a gully on they come in, from 10 on they are whole
 struct Cut {F value;V grad;};
 // One size of gullies: in every cell a set of parallel furrows across side,
 // blended with those of the neighbouring cells.
@@ -55,21 +56,30 @@ template<bool gradient=true> inline Cut furrows(const double* xyz,V p,V side,flo
     }
     return {sum,grad*inv};
 }
-template<bool shading=true> inline F cut(const Origin& o,V p,V guide,V n,F footprint,F dry,F solved,V land,V& slope){   // dry: metres above the nearest standing water
+// How a ray meets the ground: its length, and how much of that goes down towards the middle of the planet, metres. Without a camera both are 0.
+struct View {
+    F range=F(0.f),drop=F(0.f);
+    // The pixel on a hillside of slope g: as wide as it is, and longer the flatter the ray runs along it. The mean of both.
+    F pixel(F footprint,V p,V g)const{
+        const F facing=absF(drop+dot(p,g))/sqrtF((1.f+dot(g,g))*hi(1.e-12f,sq(range)));
+        return sel(range>0.f,footprint*lo(4.f,1.f/sqrtF(hi(facing,1.e-3f))),footprint);
+    }
+};
+template<bool shading=true> inline F cut(const Origin& o,V p,V guide,V n,F footprint,const View& view,F dry,F solved,V land,V& slope){   // dry: metres above the nearest standing water
     V g=guide-n*dot(n,guide);
     F foot=sat((dry-3.f)*(1.f/87.f)),shore=ease(foot);
     F S=sqrtF(dot(g,g)+1.e-8f),steep=lo(S*1.6f,F(1.15f))*smooth(.06f,.34f,S)*o.free(p)*shore*(1.f-solved);
     F h(0.f);slope=V(0.f);
     if(!any(steep>0.f))return h;
-    V run=g;
+    V run=g;const F pixel=view.pixel(footprint,p,g);
     for(int k=0;k<GULLIES;k++){
-        F a=steep*(WIDTH[k]*DEPTH[k]),seen=smooth(WIDTH[k]*.55f,WIDTH[k]*.17f,footprint);
+        F a=steep*(WIDTH[k]*DEPTH[k]),seen=smooth(WIDTH[k]*NONE,WIDTH[k]*WHOLE,pixel);
         if(any(seen>0.f)){
             V side(n.y*run.z-n.z*run.y,n.z*run.x-n.x*run.z,n.x*run.y-n.y*run.x);
             side=side*(1.f/sqrtF(dot(side,side)+.0004f));
             // Once all finer channels are below resolution, no later
             // furrow reads this derivative. Keep the mean lifts in order.
-            if constexpr(!shading)if(k==GULLIES-1||!any(footprint<WIDTH[k+1]*.55f)){
+            if constexpr(!shading)if(k==GULLIES-1||!any(pixel<WIDTH[k+1]*NONE)){
                 Cut q=furrows<false>(o.xyz,p,side,WIDTH[k],70+k);
                 h=h+a*(q.value*seen+1.f);
                 continue;
@@ -89,7 +99,7 @@ inline double height(double x,double y,double z,const double* guide,double dry){
     const double r=1/std::sqrt(x*x+y*y+z*z);
     Origin o;o.init(x,y,z);
     V tilt(0.f),up(F(float(x*r)),F(float(y*r)),F(float(z*r)));
-    F h=cut(o,V(0.f),V(F(float(guide[0])),F(float(guide[1])),F(float(guide[2]))),up,F(0.f),F(float(dry)),F(float(ranges::inside(0,x,y,z))),V(0.f),tilt);
+    F h=cut(o,V(0.f),V(F(float(guide[0])),F(float(guide[1])),F(float(guide[2]))),up,F(0.f),View{},F(float(dry)),F(float(ranges::inside(0,x,y,z))),V(0.f),tilt);
     alignas(64) float s[sizeof(F)/4];__builtin_memcpy(s,&h.v,sizeof(F));return s[0];
 }
 }
