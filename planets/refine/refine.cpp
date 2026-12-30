@@ -81,11 +81,11 @@ void store(Tile& t, L l, const float* in, bool amount) {
 
 // Takes the average of each parent cell out of a change, smoothly, and keeps away from river beds: the land beside them makes up for it.
 // What is left can be added to the land without moving any average.
-void keep_average(F& change, const F* hold, float step) {
+template <int R> void keep_average(const float (&plate)[2 * R + 1][2 * R + 1], F& change, const F* hold, float step) {
   static thread_local F mean(PP), low(CC), part(PP); auto weight = [&](int i) { return hold ? 1 - KEEP * (*hold)[i] : 1.0f; };
   auto average = [&](int y, int x) { const float* a = &change[2 * y * C + 2 * x]; return (a[0] + a[1] + a[C] + a[C + 1]) * 0.25f; };
-  for (int y = 3; y < P - 3; y++) for (int x = 3; x < P - 3; x++) { int i = 2 * y * C + 2 * x; part[y * P + x] = (weight(i) + weight(i + 1) + weight(i + C) + weight(i + C + 1)) * 0.25f; mean[y * P + x] = average(y, x) / part[y * P + x]; }
-  bend<1>(SMALL_PLATE, mean.data(), low.data(), 4, P - 4, 0x1p-20f);
+  for (int y = 4 - R; y < P - 4 + R; y++) for (int x = 4 - R; x < P - 4 + R; x++) { int i = 2 * y * C + 2 * x; part[y * P + x] = (weight(i) + weight(i + 1) + weight(i + C) + weight(i + C + 1)) * 0.25f; mean[y * P + x] = average(y, x) / part[y * P + x]; }
+  bend<R>(plate, mean.data(), low.data(), 4, P - 4, 0x1p-20f);
   for (int y = 8; y < C - 8; y++) for (int x = 8; x < C - 8; x++) change[y * C + x] -= low[y * C + x] * weight(y * C + x);
   for (int y = 4; y < P - 4; y++) for (int x = 4; x < P - 4; x++) {  // the little that is left
     int i = 2 * y * C + 2 * x; float rest = average(y, x) / part[y * P + x]; for (int k : {i, i + 1, i + C, i + C + 1}) change[k] = round_to(change[k] - rest * weight(k), step);
@@ -281,14 +281,14 @@ Tile refine(const Tile& parent, int qx, int qy) {
       tilt[y * P + x] = std::sqrt(dx * dx + dy * dy) / (16 * cell);
     }
     spread(tilt.data(), steep.data(), 2, P - 2, 0x1p-20f);
-    read(L::bed_thickness, p, 0); spread(p.data(), thick.data(), 3, P - 3, 0x1p-20f); spread(loose.data(), covered.data(), 3, P - 3, 0x1p-20f);
-    for (int y = 6; y < C - 6; y++) for (int x = 6; x < C - 6; x++) {
+    read(L::bed_thickness, p, 0); spread(p.data(), thick.data(), 2, P - 2, 0x1p-20f); spread(loose.data(), covered.data(), 2, P - 2, 0x1p-20f);
+    for (int y = 4; y < C - 4; y++) for (int x = 4; x < C - 4; x++) {
       int i = y * C + x;
       ledges[i] = rock::ledge(bed[i] - won[i], thick[i], std::max(steep[i], 0.0f), cell, covered[i]) - won[i];
     }
   }
-  keep_average(change, &hold, unit);
-  if (layered) keep_average(ledges, nullptr, unit);
+  keep_average<1>(SMALL_PLATE, change, &hold, unit);
+  if (layered) keep_average<2>(PLATE, ledges, nullptr, unit);
   float* ground = child.raw<float>(L::ground);
   for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; ground[y * SIDE + x] = smooth[i] + change[i] + (layered ? ledges[i] : 0); won[i] += ledges[i]; }
   if (layered) { float* to = child.raw<float>(L::bed_height); for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; to[y * SIDE + x] = bed[i] + (ground[y * SIDE + x] - smooth[i]); }
