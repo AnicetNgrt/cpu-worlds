@@ -10,7 +10,7 @@ main=$(git worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} /^bran
 for try in 1 2 3; do
   git rebase -q main || { git rebase --abort; echo "Conflict with main. Run 'git rebase main', solve it, then land again." >&2; exit 1; }
   tools/check
-  tools/check-secrets --all
+  tools/check-secrets main..HEAD  # what is on main was checked when it landed
   if git -C "$main" merge -q --ff-only "$mine"; then
     echo "Landed $(git rev-parse --short HEAD) on main."
     tools/share || { echo "Landed, but the builder did not get it. Run: tools/share" >&2; exit 1; }

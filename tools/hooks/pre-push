@@ -5,4 +5,8 @@ case "$2" in
   *:cpuw/main.git) ;;
   *) echo "Refused: only tools/share may push, to the builder VM." >&2; exit 1 ;;
 esac
-tools/check && exec tools/check-secrets --all
+tools/check || exit 1
+while read -r _ here _ there; do # only what the other side does not have yet
+  case "$there" in *[!0]*) range=$there..$here ;; *) range=--all ;; esac
+  tools/check-secrets "$range" || exit 1
+done

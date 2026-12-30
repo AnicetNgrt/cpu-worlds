@@ -4,7 +4,7 @@
 | --- | --- |
 | `tools/setup` | Turns on the safety checks and a private commit address. Run once per clone |
 | `tools/check` | Data files, links between documents, scripts, file sizes |
-| `tools/check-secrets` | Looks for keys, private links, VM ids and personal data. `--staged`, `--all` (whole history) |
+| `tools/check-secrets` | Looks for keys, private links, VM ids and personal data. `--staged`, `A..B` (those commits, what `tools/land` does), `--all` (whole history) |
 | `tools/land` | From an agent's worktree: rebase on `main`, run all checks, move `main` forward, share it. The builder then makes it live |
 | `tools/share` | Sends `main` to its private repository on the builder VM. Nothing goes to GitHub, `hooks/pre-push` refuses it |
 | `tools/show "what to look at" file...` | Puts each picture or film in the gallery with one plain sentence. `--check` only tests access |
