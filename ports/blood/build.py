@@ -44,6 +44,8 @@ class Unit:
             self.globals[g['base']][g['index']] = g['symbol']
 
         self.order = list(self.signatures.values())
+        # Those that give the address of a variable that each thread has for itself.
+        self.steady = {l.split('\t')[0] for l in open(f'{self.dir}/services.tsv') if l.split('\t')[2] == 'constant'}
 
     def packages(self):
         """(where in the stream, march) one after another. The lists follow the stream, so nothing has to be unpacked here."""
@@ -127,6 +129,8 @@ def machine(text, own, foreign):
             if helped:
                 out.append(helped)
                 continue
+        elif line.startswith('declare') and (m := re.search(r'@(pxc\d+)\(', line)) and m[1] in own['steady']:  # once per function is enough
+            line = re.sub(r'( #\d+)?$', r' nounwind willreturn memory(none)\1', line, count=1)
         if 'fastcc' in line:
             for n in set(re.findall(r'@(px[ef]\d+)\(', line)):
                 if n in own['exports'] or n in foreign and foreign[n]:
@@ -229,7 +233,7 @@ def compile_one(unit, where, march):
         run([BLOOD, 'build', f'{name}.main', '--release', '--emit', 'ir', '-o', f'{d}/ir'], f'{d}/{name}',
             env={**os.environ, 'BLOOD_TOOLCHAIN': 'local', 'BLOOD_DB': f'{d}/db', 'XDG_CACHE_HOME': d, 'BLOOD_CPU': march, 'BLOOD_JOBS': '1'})
         blood = time.time()
-        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
+        own = {'forms': p.forms, 'steady': u.steady, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
         foreign = {n: u.signatures[n]['export'] for n in stubs}
         # As one module, so that LLVM can put every function where it is called.
         run(['llvm-link-18', '-S', '-o', f'{d}/raw.ll', *(f'{d}/ir/{f}' for f in sorted(os.listdir(f'{d}/ir')) if re.fullmatch(r'\d+-shard_\d+\.ll', f))], d)

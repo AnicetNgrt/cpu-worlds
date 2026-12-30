@@ -4,6 +4,7 @@
   ports/blood/ops.py              results that differ, and the ops that need more instructions than LLVM's
   ports/blood/ops.py floor        only these
   ports/blood/ops.py --v3 fptosi          these for a processor without AVX-512
+  ports/blood/ops.py --constant   with numbers that stand in the source
   ports/blood/ops.py --long       with everything as Blood compiles it, without the short forms of lanes.py
 
 An op is a kind for each combination of types, and for `shuffle` each mask."""
@@ -14,6 +15,7 @@ from lanes import ll, plain
 
 WORK = f'{blood.OUT}/ops'
 MARCH = 'x86-64-v3' if '--v3' in sys.argv else 'x86-64-v4'
+CONSTANT = '--constant' in sys.argv
 WHOLE = ('fptosi', 'fptoui', 'fptosi.x86')  # g++ says what is right, because LLVM does not define a number that does not fit
 C = {'f32': 'float', 'f64': 'double'}
 
@@ -73,6 +75,14 @@ def fill(kind, t):
 MEMORY = ('load', 'store', 'mload', 'mstore', 'gather', 'scatter', 'mload.expand', 'mstore.compress')
 
 
+def constant(i, k, kind):
+    """Argument k of test i, if it stands in the source: the same bits every time."""
+    op, d, ts, *_ = kind
+    random.seed(8 * i + k)
+    data, w = fill(given(op, k, ts[k], d), ts[k]), max(1, BITS[element(ts[k])] // 8)
+    return data, ['k', ts[k], (lambda v: v if lanes(ts[k]) > 1 else v[0])([str(int.from_bytes(data[j:j + w], 'little')) for j in range(0, len(data), w)])]
+
+
 def stream(i, kind):
     """The kind as a function of a stream: loads its arguments from a0, a1, ..., and stores the result to the last."""
     op, d, ts, align, mask = kind
@@ -94,6 +104,8 @@ def stream(i, kind):
             args.append(add('ptradd', t, [add('splat', t, [['r', 0]]), x]))
         elif op == 'extract' and k == 1 or op == 'insert' and k == 2:
             args.append(['k', 'i64', str(i % lanes(ts[0]))])
+        elif CONSTANT:
+            args.append(constant(i, k, kind)[1])
         else:
             args.append(add('load', t, [['r', k]], align=64))
     more = ({'align': align} if align else {}) | ({'mask': list(mask)} if mask else {})
@@ -144,7 +156,7 @@ def compile_some(kinds, first, short):
     blood.SHORT = short
     fs, ss = zip(*(stream(first + i, x) for i, x in enumerate(kinds)))
     u = type('Ops', (), {})()
-    u.signatures, u.imports, u.globals = {s['name']: s for s in ss}, {}, collections.defaultdict(dict)
+    u.signatures, u.imports, u.globals, u.steady = {s['name']: s for s in ss}, {}, collections.defaultdict(dict), set()
     u.functions = lambda where: list(fs)
     blood.opened = lambda name: u
     return blood.compile_one('ops', None, MARCH)[0]
@@ -154,7 +166,7 @@ def main():
     blood.ready()
     os.makedirs(WORK, exist_ok=True)
     random.seed(1)
-    only, short = set(sys.argv[1:]) - {'--long', '--v3'}, '--long' not in sys.argv
+    only, short = set(sys.argv[1:]) - {'--long', '--v3', '--constant'}, '--long' not in sys.argv
     names = sorted(os.listdir(blood.STREAMS))
     now = [os.path.realpath(f'{blood.STREAMS}/{n}') for n in names]
     found = f'{WORK}/kinds.json'
@@ -193,11 +205,13 @@ def main():
     # A small program calls both with the same numbers, many times.
     T, rounds = [], 40
     with open(f'{WORK}/numbers', 'wb') as f:
-        for (op, d, ts, align, mask), _ in tested:
+        for i, ((op, d, ts, align, mask), _) in enumerate(tested):
             for _ in range(rounds):
                 for k, t in enumerate(ts):
                     memory = op in MEMORY and k == 0
                     data = fill('any', 'v64i64') if memory and lanes(t) > 1 else fill(*(('bool' if element(d if d != 'v' else ts[1]) == 'i1' else 'any'), d if d != 'v' else 'v64i64') if memory else (given(op, k, t, d), t))
+                    if CONSTANT and not memory:
+                        data = constant(i, k, (op, d, ts))[0]
                     f.write(data.ljust(512, b'\1'))
     with open(f'{WORK}/check.c', 'w') as f:
         f.write('#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n#include <math.h>\ntypedef unsigned long long u;\n')
