@@ -3,7 +3,7 @@
 
   ports/blood/ops.py              results that differ, and the ops that need more instructions than LLVM's
   ports/blood/ops.py floor        only these
-  ports/blood/ops.py --v3 fptosi fptoui   these for a processor without AVX-512
+  ports/blood/ops.py --v3 fptosi          these for a processor without AVX-512
   ports/blood/ops.py --long       with everything as Blood compiles it, without the short forms of lanes.py
 
 An op is a kind for each combination of types, and for `shuffle` each mask."""
@@ -45,6 +45,8 @@ def given(op, i, t, d):
         return 'divisor'
     if op in ('extract', 'insert') and t == 'i64' and i == (1 if op == 'extract' else 2):
         return 'lane'
+    if op == 'scalef' and i == 1:
+        return 'power'
     return 'bool' if e == 'i1' else 'float' if e[0] == 'f' else 'any'
 
 
@@ -57,7 +59,7 @@ def fill(kind, t):
     import struct
     if e[0] == 'f':
         special = [0.0, -0.0, 1.0, -1.0, 0.5, 2.5, -2.5, 3.5, 1e9, -3e9, 1e19, 1e30, float('inf'), -float('inf'), float('nan'), 1e-40]
-        x = [(special[random.randrange(16)] if r() < .3 else (r() - .5) * 10 ** random.randrange(-3, 21)) for _ in range(n)]
+        x = [(r() - .5) * 320 if kind == 'power' else (special[random.randrange(16)] if r() < .3 else (r() - .5) * 10 ** random.randrange(-3, 21)) for _ in range(n)]
         return struct.pack(f'<{n}{"f" if w == 4 else "d"}', *x)
     if kind == 'count':
         return b''.join(random.randrange(8 * w).to_bytes(w, 'little') for _ in range(n))
@@ -68,7 +70,7 @@ def fill(kind, t):
     return b''.join((random.getrandbits(8 * w) if r() < .7 else random.randrange(4)).to_bytes(w, 'little') for _ in range(n))
 
 
-MEMORY = {'load': 0, 'store': 0, 'mload': 0, 'mstore': 0, 'gather': 0, 'scatter': 0}
+MEMORY = ('load', 'store', 'mload', 'mstore', 'gather', 'scatter', 'mload.expand', 'mstore.compress')
 
 
 def stream(i, kind):

@@ -127,6 +127,16 @@ def plain(op, d, ts, align, mask, v, declared):
         return [f'%q = inttoptr {a[0]} to <{n} x ptr>', f'%x = {call(f"llvm.masked.gather.{name(d)}.v{n}p0", D, f"<{n} x ptr> %q", f"i32 {align}", a[1], a[2])}']
     if op == 'scatter':
         return [f'%q = inttoptr {a[0]} to <{n} x ptr>', call(f'llvm.masked.scatter.{name(ts[2])}.v{n}p0', 'void', a[2], f'<{n} x ptr> %q', f'i32 {align}', a[1])]
+    if op in ('compress', 'expand') and BITS[element(d)] >= 32 and n >= 8:
+        return [f'%x = {call(f"llvm.x86.avx512.mask.{op}.{name(d)}", D, a[0], a[2], a[1])}']
+    if op == 'mload.expand' and BITS[element(d)] >= 32:
+        return [f'%q = inttoptr {a[0]} to ptr', f'%x = {call(f"llvm.masked.expandload.{name(d)}", D, "ptr %q", a[1], a[2])}']
+    if op == 'mstore.compress' and BITS[element(ts[2])] >= 32:
+        return [f'%q = inttoptr {a[0]} to ptr', call(f'llvm.masked.compressstore.{name(ts[2])}', 'void', a[2], 'ptr %q', a[1])]
+    if op == 'permute.bytes':
+        return [f'%x = {call("llvm.x86." + {16: "ssse3.pshuf.b.128", 32: "avx2.pshuf.b", 64: "avx512.pshuf.b.512"}[lanes(d)], D, *a)}']
+    if op == 'scalef' and d in ('v16f32', 'v8f64'):
+        return [f'%x = {call("llvm.x86.avx512.mask.scalef." + ("ps" if d == "v16f32" else "pd") + ".512", D, *a, f"{D} zeroinitializer", f"i{lanes(d)} -1", "i32 4")}']
     return None
 
 

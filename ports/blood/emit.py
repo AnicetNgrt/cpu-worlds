@@ -226,20 +226,16 @@ class Package:
         return x if A == B else f'{x}.to_{B}()'
 
     def whole(self, k, a, b, x):
-        """A float as a whole number, towards zero. C++ does not say what becomes of one that does not fit, and the game has such
-        numbers (a negative time as an unsigned one), so this is what the processor does, with the instructions that g++ and clang take."""
-        A, B, w, form = SCALAR[a], SCALAR[b], BITS[b], (k + '.v4' * self.v4, b, (a,), 0, ())
+        """A float as a whole number, towards zero. One that does not fit becomes what the processor's instruction gives:
+        the smallest number, or without a sign the largest."""
+        A, B, w = SCALAR[a], SCALAR[b], BITS[b]
         if w < 32:  # cut off a longer one
             return f'{self.whole("fptosi", a, "i32", x)}.to_{B}()'
-        if k != 'fptoui':
-            f = self.helper(f'x86_{a}_{b}', f'x: {A}', B, f'if x >= -{1 << w - 1}.0 && x < {1 << w - 1}.0 {{ x.to_i{w}().to_{B}() }} else {{ {1 << w - 1}{B} }}', form)
-        elif self.v4:
-            f = self.helper(f'x86u_{a}_{b}', f'x: {A}', B, f'if x > -1.0 && x < {1 << w}.0 {{ x.to_{B}() }} else {{ {(1 << w) - 1}{B} }}', form)
-        elif w == 32:
-            return f'{self.whole("fptosi", a, "i64", x)}.to_u32()'
+        if k == 'fptoui':
+            body = f'if x > -1.0 && x < {1 << w}.0 {{ x.to_{B}() }} else {{ {(1 << w) - 1}{B} }}'
         else:
-            f = self.helper(f'x86u_{a}_{b}', f'x: {A}', B, lambda: f'if x >= {1 << 63}.0 {{ {self.whole("fptosi", a, b, f"(x - {1 << 63}.0)")} ^ {1 << 63}u64 }} else {{ {self.whole("fptosi", a, b, "x")} }}')
-        return f'{f}({x})'
+            body = f'if x >= -{1 << w - 1}.0 && x < {1 << w - 1}.0 {{ x.to_i{w}().to_{B}() }} else {{ {1 << w - 1}{B} }}'
+        return self.helper(f'whole_{k[4]}_{a}_{b}', f'x: {A}', B, body, (k + '.v4' * self.v4, b, (a,), 0, ())) + f'({x})'
 
     def convert(self, k, a, b, x):
         n = lanes(b)
@@ -548,17 +544,17 @@ class Function:
             i = max(0, o['mask'][0])
             x = self.lane(t, (a, b)[i // lanes(t)], i % lanes(t))
         elif k in ('compress', 'expand'):
-            x = self.squeeze(k, out, t, v, None)
+            x = self.squeeze(k, out, v, None)
         elif k == 'mload.expand':
-            x = self.squeeze('expand', out, t, v, min(o['align'], BITS[element(out)] // 8) if 'align' in o else 1)
+            x = self.squeeze('expand', out, v, min(o['align'], BITS[element(out)] // 8) if 'align' in o else 1)
         elif k == 'mstore.compress':
-            return [self.squeeze('compress', self.tp(o['args'][2]), t, v, min(o['align'], BITS[element(self.tp(o['args'][2]))] // 8) if 'align' in o else 1)]
+            return [self.squeeze('compress', self.tp(o['args'][2]), v, min(o['align'], BITS[element(self.tp(o['args'][2]))] // 8) if 'align' in o else 1)]
         elif k == 'permute.bytes':
-            f = K.each('permute_bytes_' + out, [out, out], out, lambda i, p, q: f'if {q} >= 128u8 {{ 0u8 }} else {{ as[{i // 16 * 16}u64 + ({q} & 15u8).to_u64()] }}')
+            f = K.each('permute_bytes_' + out, [out, out], out, lambda i, p, q: f'if {q} >= 128u8 {{ 0u8 }} else {{ as[{i // 16 * 16}u64 + ({q} & 15u8).to_u64()] }}', (k, out, (out, out), 0, ()))
             x = f'{f}({a}, {b})'
         elif k == 'scalef':
             f = K.extern('ldexpf' if element(out) == 'f32' else 'ldexp', [element(out), 'i32'], element(out))
-            x = K.each(f'scalef_{out}', [out] * 2, out, lambda i, p, q: f'Native.{f}({p}, {q}.floor().to_i32().to_u32())') + f'({a}, {b})'
+            x = K.each(f'scalef_{out}', [out] * 2, out, lambda i, p, q: f'Native.{f}({p}, {q}.floor().to_i32().to_u32())', (k, out, (out, out), 0, ())) + f'({a}, {b})'
         elif k in BINARY:
             if element(out) == 'i1' and n == 1:
                 x = {'and': f'{a} && {b}', 'or': f'{a} || {b}', 'xor': f'{a} != {b}', 'add': f'{a} != {b}', 'sub': f'{a} != {b}', 'mul': f'{a} && {b}'}[k]
@@ -811,7 +807,7 @@ class Function:
         f = K.helper(f'{k}_{out}_{align}{"_every" if every else ""}', f'p: {ty(at)}, m: {ty(mt)}, x: {ty(out)}', ty(out), body, (k, out, (at, mt, out), align, ()))
         return f'{f}({", ".join(v)})'
 
-    def squeeze(self, k, t, first, v, align):
+    def squeeze(self, k, t, v, align):
         """compress and expand. With `align`, one side is memory."""
         K, n, e = self.k, lanes(t), element(t)
         store = align and k == 'compress'
@@ -828,14 +824,13 @@ class Function:
                 s += [f'if on[{i}] {{', *('    ' + l for l in move), '    k = k + 1u64', '}']
             if store:
                 return '\n    '.join(s)
-            # what is not filled keeps y, lane by lane
             return '\n    '.join(s + [K.vec('to', t)])
         if store:  # p, m, x
-            f = K.helper(f'store_compress_{t}_{align}', f'p: u64, m: simd<bool, {n}>, x: {ty(t)}', '', body)
+            f = K.helper(f'store_compress_{t}_{align}', f'p: u64, m: simd<bool, {n}>, x: {ty(t)}', '', body, ('mstore.compress', 'v', ('p', f'v{n}i1', t), align, ()))
         elif align:  # p, m, y
-            f = K.helper(f'load_expand_{t}_{align}', f'p: u64, m: simd<bool, {n}>, y: {ty(t)}', ty(t), body)
+            f = K.helper(f'load_expand_{t}_{align}', f'p: u64, m: simd<bool, {n}>, y: {ty(t)}', ty(t), body, ('mload.expand', t, ('p', f'v{n}i1', t), align, ()))
         else:  # x, m, y
-            f = K.helper(f'{k}_{t}', f'x: {ty(t)}, m: simd<bool, {n}>, y: {ty(t)}', ty(t), body)
+            f = K.helper(f'{k}_{t}', f'x: {ty(t)}, m: simd<bool, {n}>, y: {ty(t)}', ty(t), body, (k, t, (t, f'v{n}i1', t), 0, ()))
         return f'{f}({", ".join(v)})'
 
     def masked_store(self, k, o, v):
