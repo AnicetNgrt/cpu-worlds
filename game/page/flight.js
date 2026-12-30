@@ -261,11 +261,12 @@ const trackView=bench&&args.has('trackView');
 // comparison, as does direct software conversion of each decoded crop.
 const composition=args.get('compose')==='layers'?'layers':args.get('compose')==='rgba'?'rgba':'canvas';
 const aimLevel=0,aim=null;      // Present only the camera supplied by the renderer.
+const player=window.VideoDecoder&&window.EncodedVideoChunk?window.periVideo(view):null;
 // Binoculars. Idle until the gateway sends a magnification with its frames.
 const zoom=window.periZoom?.create({window,document,scene,
   // The regional player mounts its current picture beside #view. Reused
   // fronts can differ from the packet's newly decoded staging canvas.
-  surface:()=>videoSurface?.el||(retireRegion&&scene.querySelector('[data-peri-tiles]'))||view,
+  surface:()=>player?.canvas.isConnected?player.canvas:videoSurface?.el||(retireRegion&&scene.querySelector('[data-peri-tiles]'))||view,
   menu:()=>!!panel,
   calm:matchMedia('(prefers-reduced-motion:reduce)').matches,
   send:()=>control(),
@@ -434,6 +435,8 @@ if(args.get('banks')!=='0')capabilities.cameraBanks=2;
 if(args.get('egress')==='1'&&capabilities.regionMux)capabilities.toWorker=1;
 if(window.periMeta?.version===1&&args.get('metadata')!=='0')capabilities.metadata=1;
 let metadataErrors=0;
+// The gateway joins the strips itself and sends whole pictures (video.js). The older one sends every strip on its own (tiles.js).
+const isWhole=f=>f?.config!==undefined;
 const isAVC=f=>f?.codec==='h264'||/^avc1\./i.test(f?.codec);
 const codecLabel=f=>isAVC(f)?'H.264':f?.delta?'JPEG · delta':f?.merged?'JPEG · merged':'JPEG · strips';
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(x,hi));
@@ -486,7 +489,7 @@ const stats=()=>{
     mode:data?.mode, name:data?.name, me:data?.me, pilotCount:data?data.peers.length+1:0,
     ack,shown,ping,refreshMs:refresh,sourceMs:s?.sourceMs,holdTime:s?.holdTime,pace:flags.pace,flags,blit,blitFallbacks,rawPointer,shortPulse,
     native:data?.native===true,convertTime:s?.convertTime,reconnects:Math.max(0,connections-1),paths:data?.paths||1,acceleration:hw||'default',
-    connected:ws?.readyState===1,bench,tiles:tileStats(),regions:regionStats(),avcReason,...streamStatus(),
+    connected:ws?.readyState===1,bench,tiles:tileStats(),video:player?.stats(),regions:regionStats(),avcReason,...streamStatus(),
     allocation:data?.elastic?{...data.elastic}:null,...(aim?{aim:aim.stats()}:{}),...(wantVideo?{video:{...videoStats}}:{})
   };
 };
@@ -880,6 +883,23 @@ function connect(){
   const current=(packet,instance)=>channels[packet.frame.path||0].video===instance;
   let lastReady=0,sourceMs=1000/60,previousTime=null,jitter=0,assembly=null,baseDelay=null;
   const ready=[], sourceDeltas=[];
+  let shownAtFault=-1;
+  player?.use({
+    key:requestKey,
+    // One fault costs a key picture. Only a decoder that shows nothing in between is given up.
+    failed(reason){
+      const {shown}=player.stats();
+      if(shown===shownAtFault)return fallback(reason);
+      shownAtFault=shown;player.restart();requestKey();
+    },
+    decoded(packet,time){
+      decoded++;
+      period.decode.push(time-packet.started);period.codecs.push(packet.codecMs);period.compositions.push(0);
+      media=rounded(time-packet.receivedAt);pageOwn=media;
+      if(lastReady)jitter=.87*jitter+.13*Math.min(45,Math.abs(time-lastReady-sourceMs));
+      lastReady=time;
+    }
+  });
   let lastEcho=0,wave={run:null,frame:0,seen:new Set(),whole:0,at:0};
   let regionRun=null,regionLinks=0,regionBands=0,firstRegion=0,regionDeadline=0,regionBurst=0,regionSince=0;
   const region={phase:'off',attempts:0,retries:0,linkRetries:0,opened:0,reason:null,confirmed:false};
@@ -1161,6 +1181,7 @@ function connect(){
       'Using one video link. Retry regions in the cluster panel.');
   }
   function checkRegions(){
+    if(kind==='video')return;
     // A throttled animation clock is not evidence of a failed AVC link.
     // Give a complete pending camera one last chance before a media reset.
     if(ready.length&&performance.now()-lastDisplay>2000)presentReady.watch?.(performance.now());
@@ -1200,6 +1221,7 @@ function connect(){
     if(hw==='prefer-software'||!canAVC||!window.VideoDecoder||!window.EncodedVideoChunk)return false;
     hw='prefer-software';
     tiles?.setAcceleration?.(hw);
+    player?.accelerate(hw);
     regionEvent('software',{reason});
     return true;
   }
@@ -1515,6 +1537,7 @@ function connect(){
   function invalidate(){
     epoch++;
     tiles?.reset();
+    player?.restart();
     stopSink();
     if(blit==='video')blit='direct';
     pending=jpegSource=null;
@@ -1610,7 +1633,8 @@ function connect(){
       }
       const stale=channel=>performance.now()-channel.waiting.values().next().value?.receivedAt>2200;
       if(stale(channels[1])) closeSide();
-      if(stale(channels[0])) fallback('stalled');
+      if(kind==='video'){if(performance.now()-player.oldest()>2200)fallback('stalled')}
+      else if(stale(channels[0])) fallback('stalled');
       else if(!opening&&!(regionalWait&&tileCount&&regionDeadline)&&
               performance.now()-lastDisplay>(regionalWait&&region.confirmed?regionLimit(performance.now()):2600))requestKey();
     },250);
@@ -1870,13 +1894,14 @@ function connect(){
           regionEvent('firstPacket',{index:bandIndex,frame:frame.frame});
         }
       }else if(bandIndex||firstRegion&&frame.frame<firstRegion)return;
-      const codec=frame.shard?'bands':isAVC(frame)?'h264':'jpeg';
+      const codec=frame.shard?'bands':isWhole(frame)?'video':isAVC(frame)?'h264':'jpeg';
       if(path&&codec!=='h264')return closeSide();
       if(codec==='jpeg'&&side&&kind==='h264'){
         if(frame.frame<=done){acknowledge(frame.frame);return}
         closeSide();
       }
       if(kind!==codec){
+        if(codec==='video'){if(decoderFailure)return;regionPhase('off');detachBands();regionReturn=null}
         invalidate();
         kind=codec;
         if(allowVideo&&kind==='h264')blit='video';
@@ -1903,6 +1928,7 @@ function connect(){
         return;
       }
       const payload=new Uint8Array(bytes,4+n);
+      if(codec==='video')return player.push(packet,payload);
       if(frame.shard){
         packet.started=performance.now();
         if(staged&&repair){
@@ -2015,6 +2041,12 @@ function connect(){
     if(screenClock==='ready')nextRefresh(true);
   }
   presentReady=(stamp,now)=>{
+    const next=kind==='video'?player.show():null;
+    if(next){
+      regionalFront(null);showSurface(null);
+      complete({packet:next.packet,time:next.time,images:[]},now,performance.now());
+      acknowledge(next.packet.id);
+    }
     if(!ready.length) return;
     const newest=ready.at(-1),n=newest.packet;
     // The tile assembler verified coverage before staging this complete camera.
@@ -2056,7 +2088,7 @@ function connect(){
     }
     paint(ready.shift());
   };
-  presentReady.hasMore=()=>ready.length>0;
+  presentReady.hasMore=()=>ready.length>0||kind==='video'&&player.waiting()>0;
   presentReady.watch=(now)=>{
     if(!ready.length||document.hidden||blit==='video'||guardClock==='0'||screenClock!=='display')return;
     // Animation callbacks can stop while socket events and timers continue.
@@ -2081,6 +2113,7 @@ function connect(){
         if(images[0].show(view)===false)return;
         regionalFront(tiles.hide);
         showSurface(null);
+        player?.hide();
         if(pressure&&!attemptedSoftware)trySoftware(packet);
         if(region.phase!=='active'){
           if(fresh?.active){
@@ -2146,6 +2179,7 @@ function connect(){
     }finally{dispose(item)}
     regionalFront(null);
     showSurface(null);
+    player?.hide();
     complete(item,drawStart,performance.now());
   }
   function complete({packet,time,images},drawStart,now,extra){
@@ -2161,8 +2195,8 @@ function connect(){
     shownView=frame;
     // A whole-stream frame follows the same decoded packet, including the
     // media track's actual presentation callback. JPEG has no light data.
-    if(!frame.shard)tiles?.showLight?.(packet,videoSurface?.el||view);
-    copyBands=frame.shard?tiles.copyShown:tiles?.copyLight;
+    if(!frame.shard&&!isWhole(frame))tiles?.showLight?.(packet,videoSurface?.el||view);
+    copyBands=isWhole(frame)?player.copy:frame.shard?tiles.copyShown:tiles?.copyLight;
     zoom?.display(frame);
     aim?.display(frame,images?.[0]?.layer,dx,dy);
     {const age=clockAge(frame.seq,now);between?.see(frame,packet.captureMs,age===null?NaN:now-age)}
@@ -2921,7 +2955,7 @@ async function saveView(){
     const out=document.createElement('canvas');
     out.width=pose.w;out.height=pose.h;
     const dest=out.getContext('2d',{alpha:false});
-    if(shownView.shard)copyBands(dest,pose.w,pose.h);
+    if(shownView.shard||isWhole(shownView))copyBands(dest,pose.w,pose.h);
     else{
       dest.drawImage(videoSurface?.el||view,0,0,pose.w,pose.h);
       copyBands?.(dest,pose.w,pose.h);
