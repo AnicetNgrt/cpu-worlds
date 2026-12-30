@@ -25,7 +25,7 @@ async function start(what, commit = '') {
   await finished();
   doing = {commit, started: Date.now()};
   const program = what === 'back' ? `exec node ${HOME}/good/builder/deploy.mjs back ${doing.started}`
-    : `cd ${HOME}/source && timeout 60 git fetch -q origin ${commit} && git checkout -qf ${commit} && git clean -ffdxq && exec node platform/deploy/builder/deploy.mjs deploy ${commit} ${doing.started}`;
+    : `cd ${HOME}/source && { git cat-file -e ${commit} 2>/dev/null || timeout 60 git fetch -q origin ${commit}; } && git checkout -qf ${commit} && git clean -ffdxq && exec node platform/deploy/builder/deploy.mjs deploy ${commit} ${doing.started}`;
   await run(20, 'sudo', 'systemd-run', '--quiet', '--collect', '--unit', UNIT, '-p', 'User=user', '-p', `RuntimeMaxSec=${LIMIT}`, '-p', 'KillMode=mixed', '-p', 'TimeoutStopSec=60',
     '-E', 'HOME=/home/user', 'bash', '-c', program);
 }

@@ -43,7 +43,11 @@ function change(r) {
   writeFileSync(HOME + '/route.new', `tcp 127.0.0.1 ${port(r)}\n`);
   renameSync(HOME + '/route.new', HOME + '/route');
   utimesSync(`${RELEASES}/${r}`, new Date, new Date);
-  if (before) run('sudo', 'systemctl', 'stop', '--no-block', `cpuw-front@${before}`);
+  run('sudo', 'systemctl', 'enable', '-q', `cpuw-front@${r}`); // it comes back by itself after a reboot
+  if (before) {
+    run('sudo', 'systemctl', 'disable', '-q', `cpuw-front@${before}`);
+    run('sudo', 'systemctl', 'stop', '--no-block', `cpuw-front@${before}`);
+  }
   const all = readdirSync(RELEASES).filter(x => x !== r && x !== before).sort((a, b) => statSync(`${RELEASES}/${b}`).mtimeMs - statSync(`${RELEASES}/${a}`).mtimeMs);
   for (const old of all.slice(KEEP - 2)) rmSync(`${RELEASES}/${old}`, {recursive: true, force: true});
   const kept = new Set(readdirSync(RELEASES).map(x => 'cpuw-' + x));

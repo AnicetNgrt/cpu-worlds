@@ -11,3 +11,5 @@ Restart=always
 RestartSec=0.2
 TimeoutStopSec=20
 Nice=-5
+[Install]
+WantedBy=multi-user.target
