@@ -126,6 +126,7 @@ try {
     const release = commit.slice(0, 10);
     record.landed = await run(5, 'git', '-C', SOURCE, 'show', '-s', '--format=%cI', commit);
     const out = await build(release);
+    rmSync(HOME + '/building', {force: true});
     step('build');
     await goLive(release, out, true);
     if (record.result) process.exitCode = 0;

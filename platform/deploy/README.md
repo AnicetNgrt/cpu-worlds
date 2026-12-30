@@ -13,7 +13,7 @@ Landing on `main` puts it live by itself. VM names and links come from `env` in 
 
 ## What happens to a landing
 
-1. The builder VM asks GitHub every 3 seconds. A new commit starts a deployment and stops one that is still building.
+1. The builder VM asks GitHub every 3 seconds. A new commit starts a deployment. It replaces one that is still building, but only once in a row, so frequent landings cannot block each other. Otherwise the newest waits less than a minute.
 2. Every `<area>/build.sh` runs at the same time, with ccache and without network.
 3. The release starts on the front VMs beside the running one.
 4. Chrome plays it: a first picture, five full-size test pictures in five places, then its speed next to the running release at the same moment.
