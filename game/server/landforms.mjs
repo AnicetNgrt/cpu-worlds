@@ -22,6 +22,8 @@ export function soaked(x,y,z){if(!jointed)return 1;place(0,x,y,z);native.brook(p
 export function gathered(x,y,z){if(!jointed)return 1;place(0,x,y,z);native.brook(p);return p[5]}
 // Metres of sand on the land so far. land: metres above the water
 export function sand(body,x,y,z,land,lake=0,margin=1e6,cover=0){if(!dry)return 0;place(body,x,y,z);p[6]=land;p[8]=lake;p[9]=margin;p[10]=cover;native.sand(p);return p[7]}
+// How bare the yearly climate leaves the ground of Pelagos, 0 to 1
+export function dryness(x,y,z){place(0,x,y,z);native.dryness(p);return p[4]}
 // Does this point of Pelagos lie on land that was solved anew?
 export function solvedLand(x,y,z){if(!solved)return false;const r=rise(0,x,y,z);return r!==0||inside>0}
 

@@ -3,8 +3,7 @@ import {occupied,shoreCover,groundSupply,availableStem} from "./cover.mjs"
 import {life} from "./life-store.mjs"
 import {surfaceHeight,rooting,lithosphere} from "./surface.mjs"
 import {solvedLand} from "./landforms.mjs"
-import {bareOf} from "./dune-roots.mjs"
-import {sandyOf} from "./sand-roots.mjs"
+import {bareOf,sandyOf} from "./bare-ground.mjs"
 import {settle,growStem} from "./succession.mjs"
 import {clearedCoast} from "./habitat-coast.mjs"
 import {forestDistrict,reclaimed} from "./settlements.mjs"
@@ -181,7 +180,7 @@ function trunkField(eye,range,seed,time,live,track=null){
       if(!(probability>0)||acceptance>probability*ceiling)continue
       if(town&&reclaimed(town,unit,h))continue
       if(civClosed&&civClosed(0,unit,h))continue
-      if(sandyOf(unit,id,field,surfaceHeight))continue
+      if(sandyOf(unit,field,surfaceHeight))continue
       const base=unit.map(v=>v*(radius+h))
       const roll=dice(),age=dice()
       const {type:born,stature,stout,survival}=growStem(stand,latitude,h,roll,age)

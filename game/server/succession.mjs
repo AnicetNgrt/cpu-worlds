@@ -1,5 +1,6 @@
 import {life} from './life-store.mjs'
 import {assemble} from './alluvial.mjs'
+import {dryness} from './landforms.mjs'
 // The canopy model lives in planetary material coordinates. Four dry
 // matter pools occupy each site. Decomposition releases minerals into
 // the soil. Every unit consumed by new wood comes out of that reserve.
@@ -150,11 +151,7 @@ export function settle(reserve,x,y,z,opening,bank,isle){
   const pine=field(0),broad=field(8),pioneer=field(16),litter=field(24)
   const timber=pine+broad+pioneer
   const mature=ramp((timber-122)/91)
-  // Match the latitude of the descending dry belt in rainfall.hpp.
-  // Pockets above productive alluvium retain a dispersed savanna.
-  const x0=x*1e-7,y0=y*1e-7,z0=z*1e-7
-  const belt=abs(y0+.074*x0-.053*z0+.147*x0*z0+.068*y0*(x0*x0-z0*z0))
-  const dry=ramp((.241-abs(belt-.456))/.188)*ramp((.988-soil)/.437)
+  const dry=dryness(x,y,z)*ramp((.988-soil)/.437)
   const roots=clamp(.24*opening+.816*ramp((.687*opening+.653*mature+.476*soil-.502)/.82))
   const amount=blend(opening,roots*(1-.872*dry),wild)
   return {amount,wild,mature,pine,broad,pioneer,soil,litter,dry}
