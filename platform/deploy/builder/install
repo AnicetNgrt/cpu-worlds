@@ -31,4 +31,17 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo systemctl daemon-reload; sudo systemctl enable -q cpuw-builder; sudo systemctl restart cpuw-builder; sleep 1; systemctl is-active cpuw-builder'
+sudo tee /etc/systemd/system/cpuw-pool.service >/dev/null <<UNIT
+[Unit]
+Description=CPU Worlds pool of engine workers
+After=cpuw-net.service
+StartLimitIntervalSec=0
+[Service]
+User=user
+ExecStart=/usr/local/bin/node /home/user/cpuw/good/pool/pool.mjs service
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload; sudo systemctl enable -q --now cpuw-pool; sudo systemctl enable -q cpuw-builder; sudo systemctl restart cpuw-builder; sleep 1; systemctl is-active cpuw-builder'

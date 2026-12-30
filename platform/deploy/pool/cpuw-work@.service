@@ -1,0 +1,11 @@
+[Unit]
+Description=CPU Worlds engine worker, release %i
+StartLimitIntervalSec=0
+[Service]
+User=user
+EnvironmentFile=/home/user/cpuw/releases/%i/env
+WorkingDirectory=/home/user/cpuw/releases/%i
+ExecStart=/home/user/cpuw/releases/%i/engine/engine work --listen ${CPUW_LISTEN}
+Restart=always
+RestartSec=0.2
+TimeoutStopSec=5

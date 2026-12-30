@@ -1,0 +1,15 @@
+#!/bin/sh
+# From the laptop: the engine's worker VMs.
+#   pool                 the numbers, and who is there
+#   pool want N          this many workers, within the limits
+#   pool limits MIN MAX
+#   pool image           save a new image for workers, from a fresh VM. Needed after changing net.mjs or this file
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+private=${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}; . "$private/env"
+boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
+if [ "${1:-}" != image ]; then exec $boat ssh "$BUILDER_VM" "node cpuw/good/pool/pool.mjs $*"; fi
+vm=$($boat new --type xlarge --ttl 3600 --label project=cpu-worlds --label area=platform --name cpuw-worker-image --json | grep -oE 'bx_[a-z0-9]+' | head -1)
+trap '$boat delete "$vm" --yes >/dev/null' EXIT
+"$here/net/net" prepare "$vm" >/dev/null
+$boat snapshot "$vm" cpuw-worker

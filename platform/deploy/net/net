@@ -35,6 +35,9 @@ case "${1:-}" in
       k=$(node -p "JSON.parse(fs.readFileSync(os.homedir()+\"/cpuw/net.json\")).ssh"); grep -qF "$k" ~/.ssh/authorized_keys || echo "from=\"10.88.0.1\" $k" >> ~/.ssh/authorized_keys'
     install "$2" member
     $boat ssh "$2" 'for i in $(seq 30); do ping -qc1 -W1 10.88.0.1 >/dev/null && exec node -p "JSON.parse(fs.readFileSync(os.homedir()+\"/cpuw/net.json\")).address"; sleep .25; done; echo "The hub does not answer" >&2; exit 1' ;;
+  prepare) # everything but a name and keys, for a saved image. The VM joins once ~/cpuw/net.json appears
+    $boat ssh "$BUILDER_VM" 'cat ~/.ssh/cpuw.pub' | $boat ssh "$2" 'umask 077; mkdir -p ~/cpuw/releases ~/.ssh; echo "from=\"10.88.0.1\" $(cat)" >> ~/.ssh/authorized_keys'
+    install "$2" member ;;
   remove) $boat ssh "$BUILDER_VM" "sudo node cpuw/net.mjs remove '$2'" ;;
   list|near|speed) $boat ssh "$BUILDER_VM" "node cpuw/net.mjs $*" ;;
   *) sed -n '3,5p' "$0"; exit 1 ;;
