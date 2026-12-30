@@ -25,7 +25,7 @@ import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, rmSy
 import {execFile, execFileSync} from 'node:child_process';
 import {basename} from 'node:path';
 import {measure} from './measure.mjs';
-import {HOME, SSH, run, on} from './remote.mjs';
+import {HOME, SSH, run, on, knock} from './remote.mjs';
 
 const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
@@ -35,11 +35,11 @@ const relays = book.relays ?? []; // take the running world from the front once 
 const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
-const tell = (address, script, input, seconds = 600) => new Promise((yes, no) => {
+const tell = (address, script, input, seconds = 600) => knock(() => new Promise((yes, no) => {
   const p = execFile('ssh', [...SSH, 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
   p.stdin.on('error', () => {}); // the answer says what went wrong
   p.stdin.end(input);
-});
+}));
 const put = (address, path, text, mode = '644') => tell(address, `mkdir -p $(dirname ${path}) && cat > ${path}.new && chmod ${mode} ${path}.new && mv ${path}.new ${path}`, text, 20);
 
 // ---- keys
