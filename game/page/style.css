@@ -365,6 +365,7 @@ p,.touch-help{font-size:14px;color:var(--muted);line-height:1.5;margin:16px 0 6p
 #touch{display:none}
 #unhide{position:absolute;right:var(--edge);top:var(--top);opacity:0}
 #unhide:hover,#unhide:focus-visible,#unhide.active{opacity:1}
+@media (max-width:1280px){#hint .rise{display:none}}
 @media (max-width:1080px){#heading{width:160px}#hint{gap:14px}#hint span:last-child{display:none}.near #hint{display:none}}
 @media (max-width:860px){#heading{display:none}#hint{display:none}:is(#panel,#inspector){top:calc(var(--top) + 54px)}.brand{font-size:14px;gap:8px}.brand img{width:34px;height:34px}}
 @media (max-width:620px){:root{--edge:14px}.brand{font-size:12px;letter-spacing:.16em}.wide{display:none}nav,#routes{gap:6px}nav button,nav .crew,nav [data-panel=cluster]{min-width:36px;height:36px;padding:0 8px;gap:6px}.link{margin:0;width:5px;height:5px}nav svg{width:17px}#routes button{padding:0 11px!important;height:39px!important;font-size:14px!important}#descend span,#go kbd{display:none}#mode{font-size:10px}#throttle{width:105px}#velocity{font-size:25px}:is(#panel,#inspector){padding:16px}#toast{width:max-content;max-width:85%}}
