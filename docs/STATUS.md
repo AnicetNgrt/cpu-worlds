@@ -20,17 +20,16 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-**One topic:** land, snow, shores, clouds, plant cover and natural textures, made new, from space to 30 cm. One land, built in nature's order: rock, climate, rivers, ice, coast, wind, plants. Every distance reads it.
-**On main for the 01:00 version:** the first new land of Pelagos, 524 km wide, for all players, with two new places in the menu: Snow range and Long beach. Snowy range, wooded valleys, rivers that keep to their ground, a beach with lagoons, dunes with slip faces. The 51 places stay as they are: 31 on Pelagos checked, 0 pixels different.
-**Against today's game, same spots, 25 distances:** better in 16, same in 1, worse in 5; four of these were dunes under 40 m and are repaired since, the peak from 4.5 km is not judged again yet. A picture costs 58% more there on average, because forest and beach stand where bare hills and open sea were: 5 to 26 CPU-seconds, Birch wood takes 17. Dunes cost half of before.
-**Repaired tonight:** a wall of 82 m at the corner of the new land is gone; feet and picture agree within 1 m at its edge (before 13 m); lattice, loops and round holes in near snow; brooks cut deeper than 5 m into their ground from 23 to 5%; snow is white, no longer cream; thin snow on plains lies in patches; no spray of buried old rivers in the air.
-**Pixel noise:** streams narrower than a pixel now give only their share of colour. Birch wood from 3 km 43.5 to 33.3%, snow from 3 km 33.8 to 24.5%, with gullies faded the same way. What is left is single trees.
-**Clouds:** weather simulated for the whole planet is better than today's from 3,000 and 120 km; a year of it will be stored and played. Single clouds simulated in cells of 240 m look like a satellite picture from above, still too smooth from near. Neither is in the game yet.
-**Plant cover from space:** our climate and rule, tried on Earth, explain 79, 73 and 65% of the colour differences in a satellite picture. Pelagos is next.
-**Next:** river banks, rock walls with beds and cracks, real sand near the eye, leaves that fall in winter, forest at lower cost, then the rest of Pelagos.
-**Dropped:** valleys for the whole planet in cells of 3.8 km: nobody can see them. They come back at 1 km or finer.
-**Paused:** Aurelia, rings, and the new Vesper, Glacia and Cinder.
-**Known faults:** a dark blue line at the foot of the long wall at the Pass town; straight-edged snow bar and sand patches near the land bridge; a star at Vesper's pole; cliffs like wax; near grass greener than far grass behind Long beach.
+**One topic, widened by the user on 31 December: every kind of land, on every world, by one set of laws, and towns that follow their land.** The work list with the state of each kind: [`KINDS.md`](../planets/KINDS.md). Points chosen by chance judge it from now on, not chosen views.
+**For all players from 00:00 UTC:** the first land made in nature's order, 524 km wide, with two places in the menu, Snow range and Long beach. It was the proof. No more work that helps only there.
+**On main for 01:00 UTC:** snow slopes without rows of dark dashes; streams narrower than a pixel give only their share of colour; river stones lie as a river lays them; borders between rocks wind and mix; waves break with the energy of the open sea; lakes and trees of the new land are there for the feet too.
+**Cost:** the new land is 58% dearer over 24 views, because forest and beach stand where bare hills and open sea were. 160 views from points chosen by chance drew without a crash.
+**Pelagos, targets in UTC:** all of it at 1.9 km through all laws at 04:00, at 960 m at 09:00, all land at 240 m in the evening, live continent by continent, because only the sea hides a border. Before that, steps that act on the whole globe at once: plant cover, rock and soil colours, snow, sand, beaches.
+**Other worlds, not paused any more:** Vesper's lava flows, Aurelia's bands and storms, Glacia's ice between the cracks, Cinder's craters. Each comes when it is better at points chosen by chance, first ones from 02:00.
+**Size:** with a version only a coarse globe, all worlds under 2 GB. Finer land comes as tiles from a shared store, see [ready tiles](../contracts/ready-tiles.md).
+**Towns:** one rule seats all 51. First Rim city, Tropic harbour town, Sledge town.
+**Clouds:** weather simulated for the whole planet and single heaps in cells of 120 m look right from 4 km up; from near the large ones are still like clay, and the picture costs 20% more. Not in the game yet.
+**Known faults:** far woods are grey smudges on snow; sand ends in a white saw edge; grass near the eye differs from grass far away; far cliffs like wax; a dark blue line at the foot of the long wall at the Pass town.
 **Must not get worse:** the Fjord, Canyon rim as a whole, the lagoon at Palm island, pack ice near the ground, the first dune at Dune field.
 
 ## Platform
