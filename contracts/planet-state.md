@@ -1,6 +1,6 @@
-# Planet state, draft 0
+# Planet state, version 1
 
-Owner: planets. Fix the open points and publish a sample in the first 30 minutes.
+Owner: planets. Settled 30 December 2026. New layers may be added at any time; nothing else changes without a new version number.
 
 ## Units and planets
 
@@ -16,28 +16,63 @@ Metres, kilograms, seconds, kelvin. Positions are 64-bit, relative to the planet
 
 ## Tiles
 
-The surface is a cube pushed onto a sphere. A tile is `(planet, face, level, x, y)`. Level 0 is one whole face, and each level halves the size. A tile holds 256 × 256 cells plus a border, so neighbours match exactly. On Pelagos, level 0 cells are about 60 km wide and level 18 cells about 25 cm.
+The surface is a cube pushed onto a sphere. A tile is `(planet, face, level, x, y)`. Level 0 is one whole face, and each level halves the size. A tile holds 256 × 256 cells plus a border of 8 cells on every side, so 272 × 272.
 
-- **Stored levels** come from the big simulations and lie on VMs.
-- **Refined levels** are computed when needed: `refine(parent tile, planet rules) -> child tile`. Same input, same output, on every machine. A child averages back to its parent.
-- Caves, arches and overhangs are extra volume blocks attached to a tile.
+| Level | Cell on Pelagos | Tile on Pelagos | | Level | Cell on Pelagos | Tile on Pelagos |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 61 km | 15,700 km | | 12 | 15 m | 3.8 km |
+| 4 | 3.8 km | 980 km | | 15 | 1.9 m | 480 m |
+| 8 | 240 m | 61 km | | 18 | 24 cm | 61 m |
+
+Exact definitions, in code: [`planets/state/sphere.hpp`](../planets/state/sphere.hpp).
+
+- **Faces** 0 to 5 are +X, −X, +Y, −Y, +Z, −Z. The planet turns around Z, and north is +Z. x and y of a tile grow with the face's U and V, and U × V points out of the planet.
+- **Position:** with a and b from −1 to 1 across the face, direction = normalise(N + U·tan(a·π/4) + V·tan(b·π/4)). Position = direction × (radius + height).
+- **Cells** are areas, not corners. A value is the average over its cell and sits at the cell's middle.
+- **Borders:** next to another tile of the same face, the border equals the neighbour's cells bit for bit. Across a cube edge, take the neighbour's cells with `wrap()`.
+- **East and north:** layers ending in `_e` and `_n` point to true east and north, not along x and y.
+
+**Where tiles come from**
+
+- **Stored levels** come from the big simulations and lie on VMs, named `planet-face-level-x-y.tile`.
+- **Refined levels** are computed when needed: [`refine(parent, quarter_x, quarter_y) → child`](../planets/refine/refine.hpp). Same input, same output, on every machine. The ground of four children averages back to their parent within 2 mm.
+- Always refine from the finest stored tile, one level at a time. Never start from another place in the chain.
+- Caves, arches and overhangs will be extra volume blocks attached to a tile. Not in version 1.
 
 ## What a cell knows
 
-| Group | Values |
-| --- | --- |
-| Shape | Height of the ground, height of water or ice on top |
-| Rock | Type, hardness, direction and thickness of layers, direction and spacing of cracks, age |
-| Loose material | Depth and grain size of rubble, sand, silt, soil, dust, ash |
-| Water | Amount and direction of flow, depth, wetness, waves |
-| Cold | Depth, age and density of snow, ice flow |
-| Air | Temperature over the year, wind, rain, sunlight |
-| Life | Which plants, how dense, how tall, how healthy |
-| Cause | Which processes shaped it, for the "why" tool |
+Every layer, its unit and its number: [`planets/state/layers.def`](../planets/state/layers.def). Rock types: [`rocks.def`](../planets/state/rocks.def). Plant communities: [`plants.def`](../planets/state/plants.def). Processes: [`causes.def`](../planets/state/causes.def). A tile holds only the layers it needs. A missing layer means 0.
 
-Colour, roughness and small bumps are computed from these values by one shared function. No separate texture is painted on top.
+Colour, roughness and small bumps are computed from these values by one shared function in `planets/materials/`. No separate texture is painted on top.
 
-Clouds, haze and storms use the same tiles with height layers, at coarser levels, and change over time.
+Clouds, haze and storms use the same tiles with height layers, at coarser levels, and change over time. Not in version 1.
+
+## File
+
+Little-endian. A head of 40 bytes, then 32 bytes for each layer, then the layers, each starting at a multiple of 64 bytes.
+
+| Head | Type | Layer entry | Type |
+| --- | --- | --- | --- |
+| `CWTILE01` | 8 bytes | number | u16 |
+| planet, face, level, 0 | 4 × u8 | stored as: 0 f32, 1 u8, 2 i8, 3 u16, 4 i16 | u8 |
+| x, y | 2 × u32 | zeros | 5 bytes |
+| 256, 8 | 2 × u16 | scale, offset: value = stored × scale + offset | 2 × f64 |
+| base height in metres, added to `ground` | f64 | start of the data in the file | u64 |
+| number of layers, start of the first | 2 × u32 | | |
+
+Rows go from small y to large y and include the border. Planets are numbered in the order of the table above, from 0.
+
+## Read one
+
+```sh
+cd planets && make sample     # 6 seconds: 61 km of simulated mountains and coast, then refined tiles down to 24 cm
+python3 state/tile.py build/tiles/pelagos-0-8-140-190.tile
+make check                    # reads them back and checks the promises above
+```
+
+C++: `#include "planets/state/tile.hpp"`, then `cw::Tile::read(path)`, `tile.height(cell)`, `tile.get(cw::L::snow, cell)` or `tile.raw<float>(cw::L::ground)` for the bare array. Python: [`tile.py`](../planets/state/tile.py).
+
+The sample settles the format, not the look. `refine` keeps its shape and today only smooths; detail arrives behind the same call.
 
 ## Cost
 
