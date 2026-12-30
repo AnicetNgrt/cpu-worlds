@@ -268,6 +268,11 @@ template<class Color,class T> inline Color culm(T moisture,T age,
                     .350f+moisture*(.165f-.350f)};
     return straw(raw,moisture,age,grass,tundra,scrub,sedges);
 }
+// Thirst past 1 is sleep: the green has gone back into the roots, whatever the kind, the age and the wax of the leaf, and straw is left.
+template<class Color,class T> inline Color sleeping(Color living,T stress){
+    const T gone=unit((stress-1.f)*2.f);
+    return {living.x+gone*(.49f-living.x),living.y+gone*(.40f-living.y),living.z+gone*(.27f-living.z)};
+}
 // Share of whole blades that have cured on the stalk in dry ground. Three
 // in four are straw, the rest grey-green. The filtered stand and the far
 // ground carry the mean of the same blades.

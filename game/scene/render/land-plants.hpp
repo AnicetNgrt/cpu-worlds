@@ -35,39 +35,33 @@ inline Cover cover(V n,F footprint=0.f){
     o.scrub=open*shrubs*(1.f-cold);o.tundra=open*cold;o.sedges=blades*(1.f-cold)*wet;o.grass=blades*(1.f-cold)*(1.f-wet);
     o.frost=sat(here(snow)*(1.f/.12f));o.rock=(1.f-open)*(here.has(loose)?smooth(.5f,.05f,here(loose)):F(.2f));return o;
 }
-// The day of the year, from -1 in midwinter to 1 in midsummer for the northern half, as the air feels it: it lags the sun by three weeks. New leaves take three weeks more. The planet leans by 41 degrees.
-struct Yearly {float air,leaf;};
+// The day of the year, from -1 in midwinter to 1 in midsummer for the northern half, as the air feels it: it lags the sun by three weeks. The planet leans by 41 degrees.
 inline std::atomic<double> date{0.};      // of the newest picture. Threads that grow trees ahead have no clock of their own
-inline Yearly yearly(double solar){
+inline float yearly(double solar){
     using namespace ephemeris;
     static const double year=tau*std::sqrt(std::pow(sea.a*au,3.)/totalMu)/fast,weeks=year*(3./55.);      // seconds of the game's clock. A year is 55 weeks
-    static thread_local struct {double at=-1.;Yearly value{};} last;
+    static thread_local struct {double at=-1.;float value=0.f;} last;
     const auto side=[](double t){return float(sampleSolar(0,t).key.dot(polar)/.656);};
-    if(last.at!=solar)last={solar,{side(solar-weeks),side(solar-2.*weeks)}};
+    if(last.at!=solar)last={solar,side(solar-weeks)};
     return last.value;
 }
-// Roots and buds wake with the warmth of these weeks, each at a share of what its own summer brings, and earlier over ground water. In the heat the water that falls is soon gone, and grass turns to straw.
-inline void today(F warm,F swing,F rain,F wet,F side,F& green,F& leaves){
-    const F mean=warm-273.15f,t=mean+swing*side,best=mean+swing,wakes=lo(7.f,hi(1.f,.3f*best)),grown=lo(15.f,hi(4.f,.85f*best)),fed=smooth(.6f,.9f,wet);
-    const F thirst=rain*(1.f/12.f)/hi(4.f,5.6f*t);      // mm in a month against what the air of that month drinks
-    const F awake=(t-wakes)/(grown-wakes);
-    green=ease(sat(awake+.5f*fed))*hi(fed,smooth(.15f,.75f,thirst));leaves=ease(sat(awake-.12f));
-}
-// How much of the low plants is alive this day, how much of the leaves is on the broad trees, how much ground is white and how much snow the crowns hold.
+// How much of the low plants is green, how much of the leaves is on the broad trees, how much ground is white and how much snow the crowns hold.
+// The green share is the one of in_season() in materials/material.hpp. The colour of the land from far away is made with it once and knows one season, late winter:
+// blades that followed the clock stood green in brown land.
 struct Day {
     F inside=0.f,green=1.f,leaves=1.f,white=0.f,held=0.f;
     template<class Column> void dress(Column& c)const{c.bare=inside*(1.f-leaves);c.white=inside*white;c.held=inside*held;}
 };
 inline Day day(V n,F footprint=0.f){
     using namespace landsheet;Day o;if(!on())return o;const Here here=at(n,footprint);o.inside=here.inside;if(!any(o.inside>0.f))return o;
-    const Yearly side=yearly(date.load(std::memory_order_relaxed));const F north=n.x*float(ephemeris::polar.x)+n.y*float(ephemeris::polar.y)+n.z*float(ephemeris::polar.z);
+    const float air=yearly(date.load(std::memory_order_relaxed));const F north=n.x*float(ephemeris::polar.x)+n.y*float(ephemeris::polar.y)+n.z*float(ephemeris::polar.z);
     const F half=2.f*smooth(-.05f,.05f,north)-1.f,mean=here(warmth),swing=here(warmth_swing);
-    today(mean,swing,here(landsheet::rain),here(wetness),half*side.leaf,o.green,o.leaves);o.white=sat(here(snow)*(1.f/.12f));
+    o.green=hi(here(plant_health)*(.15f+.85f*smooth(277.f,289.f,mean-swing)),.5f*smooth(.6f,.9f,here(wetness))*smooth(270.f,276.f,mean-swing));o.white=sat(here(snow)*(1.f/.12f));
     o.leaves=F(1.f);      // the crowns of the game cannot drop a leaf yet, they only paint it brown, and a wood in winter then looks dead: broad trees stay evergreen until they can
-    o.held=o.white*smooth(274.f,266.f,mean+swing*half*side.air);return o;      // it falls off when the air thaws
+    o.held=o.white*smooth(274.f,266.f,mean+swing*half*air);return o;      // it falls off when the air thaws
 }
-// Grass that sleeps this day looks as grass that thirsts.
-inline F asleep(V n,F dry){if(!landsheet::on())return dry;const Day d=day(n);return hi(dry,d.inside*(1.f-d.green));}
+// Grass that sleeps this day looks as grass that thirsts, and past 1 nothing in the ground wakes it: community::sleeping().
+inline F asleep(V n,F dry){if(!landsheet::on())return dry;const Day d=day(n);return hi(dry,d.inside*lo(1.5f,1.7f*(1.f-d.green)));}
 inline float asleep(Vec up,float dry){return landsheet::on()?asleep(V(up),F(dry)).v[0]:dry;}
 // One blade. The old maps make grass lusher near the sea and in patches of living turf: here it is never less thirsty than its land.
 inline float asleep(Vec up,float dry,float land){return landsheet::on()?asleep(up,std::max(dry,land*inside(V(up)).v[0])):dry;}

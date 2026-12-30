@@ -20,7 +20,7 @@ inline F ground(V n,F& walls){
 // and moss, olive and brown, patch by patch. Shade of the wood stays in it (the ratio to the blade it was mixed from is not touched much).
 inline V sward(V herb,const Frame& f,const Intersection& hit,V n,F h,F footprint){
     if(shelter.lands.empty())return herb;
-    F walls;const F in=ground(n,walls);
+    F walls;const F in=ground(n,walls)*(1.f-landplants::inside(n));      // where the sheet knows the plants, their own colour stays
     if(!any(in>0.f))return herb;
     const F level=h-7790.f;const V solid=hit.dp+hit.up*(hit.field.raw-f.low);
     auto band=[&](int k){return brook::cell(f,k,solid,0x51ed27u)*smooth(.9f,.25f,footprint/float(wavelength[k]));};

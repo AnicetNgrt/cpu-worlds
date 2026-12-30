@@ -16,7 +16,7 @@ inline F coastTurf(const Frame& f,const Intersection& hit,const terrestrial::Col
     const F latitude2=sq(biosphere::latitude(hit.up)),above=h-7790.f;
     const F air=mask(community::seaAir(latitude2,above),(hit.field.islet<1.f)&(h>7776.f));
     if(!any(air>0.f))return F(0.f);
-    const F lush=air*community::coastal(sat(c.grass+c.trees*cover::undergrowth))*community::unsalted(above,hit.field.riverCover)*
+    const F lush=(1.f-landplants::inside(hit.up))*air*community::coastal(sat(c.grass+c.trees*cover::undergrowth))*community::unsalted(above,hit.field.riverCover)*
         (1.f-community::parched(biosphere::seasonal()?ecology::drought(c.guilds):c.dry));
     return community::ramp(lush*1.25f)*community::turfed(community::sandy(latitude2,above,hit.field.riverCover),community::lump(f.crust.xyz,hit.dp,width));
 }

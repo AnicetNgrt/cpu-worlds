@@ -330,7 +330,7 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     const F crop=community::shootAge(leaf.vigor(),moist,richness,patch);
     const V spectrum=community::culm<V>(moist,crop,255.f*g.grass,255.f*g.tundra,
                                           255.f*g.scrub,255.f*g.sedges);
-    const V blades=community::tipAverage(tint.apply(spectrum),moist);
+    const V blades=community::tipAverage(community::sleeping(tint.apply(spectrum),stress),moist);
     const auto growth=community::meadow(c.sward,wood,c.dry);
     // Mean intercepted power. The bright distal blade and its shaded
     // lower half share the same light as the actual upright clumps.

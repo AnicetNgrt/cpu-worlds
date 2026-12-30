@@ -121,6 +121,7 @@ inline V receive(const Frame& frame,V input,V site,V ray,V normal,F height,F cau
         donor=sel(dryLand,donor+(leaves.power-donor)*(leaves.mass/hi(.0000001f,weight)),donor);
         optical=sel(dryLand,weight,optical);
     }
+    if(landsheet::on()){const V slept=community::sleeping(terrestrial::rootPower(donor),landplants::asleep(site,F(0.f)));donor=slept*slept;}
     F occupancy=terrestrial::unionArea(optical);
     V bed=linear+(donor-linear)*occupancy;
     return sel(active,terrestrial::rootPower(bed),input);

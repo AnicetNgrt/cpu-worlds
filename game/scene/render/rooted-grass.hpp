@@ -487,7 +487,7 @@ static GrassPigment grassPigment(const Root& bed){
     const float yield=community::shootAge(bed.zone,water,grass,patchiness);
     const Vec tissue=community::culm<Vec>(water,yield,float(p.grass),float(p.tundra),
                                           float(p.scrub),float(p.sedges));
-    const Vec living=heath::unpack(bed.pigment).apply(tissue);
+    const Vec living=community::sleeping(heath::unpack(bed.pigment).apply(tissue),bed.aridity);
     return {living,water,yield};
 }
 

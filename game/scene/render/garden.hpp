@@ -3580,7 +3580,7 @@ struct Garden {
         float fed=layer>=3&&salt>0.f?place*salt*
             community::fed(census*(1.f-.70f*strand),float(guilds.tree()),dry*(1.f-.25f*(island?0.f:damp))):0.f;
         // The turf closes. Straw stands between the green blades, it is not half of them.
-        const float lush=!island&&warm?place*salt*community::seaAir(warmth*warmth,above)*community::coastal(census)*(1.f-community::parched(drySeason)):0.f;
+        const float lush=!island&&warm?(1.f-landplants::inside(dir))*place*salt*community::seaAir(warmth*warmth,above)*community::coastal(census)*(1.f-community::parched(drySeason)):0.f;
         if(layer>=3)fed=std::max(fed,lush);
         const float under=layer>=3?place*salt*community::underwood(std::max(woodland*(1.f/cover::runnerCover),float(guilds.tree())),drySeason):0.f;
         fed=std::max(fed,under);
@@ -3986,7 +3986,7 @@ struct Garden {
     static float shootSize(Dice& dice,float zone,float stress,int layer){
         float micro=.95f+.24f*float(mixBits(dice.h^0xd30815u)>>8)*(1.f/16777216.f);
         float size=micro*(layer==0?.201f+.249f*dice():layer==1?.323f+.406f*dice():.661f+.786f*dice())*(.63f+.73f*zone);
-        return std::min(size,layer==2?1.91f:1.127f)*(1.f-(layer>=3?.30f:.243f)*stress);
+        return std::min(size,layer==2?1.91f:1.127f)*(1.f-(layer>=3?.30f:.243f)*std::min(1.f,stress));
     }
 
     FixedView planting;
@@ -4207,6 +4207,7 @@ struct Garden {
                     const Vec local=blend(Vec{.510f,.445f,.350f},Vec{.235f,.360f,.165f},water);
                     stalk=blend(stalk,pigment.apply(site.pasture.straw(local,water,zone)),q.mat);
                 }
+                stalk=community::sleeping(stalk,dry);
                 q.ink={stalk,blend(stalk,Vec{.631f,.518f,.309f},.39f),patch,
                     smooth1(water)*(.33f+.30f*patch)};
                 q.field=layer!=1&&layer!=2;
@@ -5492,7 +5493,7 @@ struct Garden {
         stress=dormancy=body==0?climate::annual().drought(frame.up):0.f;
         if(body==0&&ecology::ready()){
             auto g=ecology::region(frame.up.x,frame.up.y,frame.up.z);
-            stress=dormancy=landplants::asleep(frame.up,biosphere::seasonal()?float(ecology::drought(g)):.329f*dormancy+.671f*float(ecology::drought(g)));
+            stress=dormancy=std::min(1.f,landplants::asleep(frame.up,biosphere::seasonal()?float(ecology::drought(g)):.329f*dormancy+.671f*float(ecology::drought(g))));
         }
         // Distant crowns need the same projection, meteorology and root
         // seed as a grove. They write disjoint storage. Give the worker

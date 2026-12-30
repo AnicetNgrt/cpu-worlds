@@ -145,6 +145,7 @@ IN_GARDEN void litter(Vec root,Vec up,Vec east,Vec north,Vec breeze,float zone,f
     float moisture=limit(.614f*marsh+.46f*live-.379f*stress+.135f);
     Vec green=climate.herb(dye.apply(pasture.straw(blend({.259f,.429f,.109f},{.543f,.752f,.193f},dice()),moisture,live)));
     Vec mint=climate.herb(dye.apply(blend({.086f,.292f,.133f},{.216f,.437f,.203f},dice())));
+    green=community::sleeping(green,stress);mint=community::sleeping(mint,stress);
     if(fieldGrass){green=scale(fieldInk.body,1.12f);mint=scale(fieldInk.body,.94f);dry=blend(fieldInk.body,fieldInk.tip,.45f);}
     Vec tip=blend(blend(green,mint,.61f*live),dry,stale);
     Vec low=blend({.061f,.081f,.024f},{.126f,.091f,.048f},stale);
@@ -248,7 +249,7 @@ IN_GARDEN void litter(Vec root,Vec up,Vec east,Vec north,Vec breeze,float zone,f
             curvedPatch(p,end,side,width,width,scale(mint,.331f),tipColor,
                         fade,mark,3,0,1,add(chord,bow),diff(chord,bow),coarse,fine,0.f,24);
         }
-        if(species<.238f){
+        if(species<.238f&&stress<=1.f){      // nothing blooms on grass that sleeps
             Vec out=tangent(normal,radial(phase+.27f));
             Vec side=cross3(normal,out);
             Vec apex=step(step(p,vertical,size*1.73f),out,size*.43f);
@@ -960,7 +961,7 @@ void tussock(Vec root,Vec up,float zone,float fade,Dice dice,float distance,floa
     float angle=bearing-grass.heading;
     Vec east=step(scale(tangent,std::cos(angle)),cross3(axis,tangent),std::sin(angle));
     Vec north=cross3(axis,east);
-    Vec ink=climate.herb(dye.apply(pasture.straw(Sward::pigment(tone),limit(.243f+wet-.513f*stress),tone)));
+    Vec ink=community::sleeping(climate.herb(dye.apply(pasture.straw(Sward::pigment(tone),limit(.243f+wet-.513f*stress),tone))),stress);
     float summer=smooth1((stress-.274f)*2.381f);
     Vec thatch=blend({.583f,.426f,.197f},{.285f,.289f,.114f},limit(marsh+.674f*wet));
     ink=blend(ink,thatch,.237f*(1.f-tuft)+summer*(.19f+.359f*(.5f-vitality)));
