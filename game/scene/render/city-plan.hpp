@@ -239,7 +239,7 @@ struct Plan {
                     if(cost<best){best=cost;i=s;j=w;}
                 }
                 auto site=sites[i];sites.erase(sites.begin()+i);
-                auto [p,source]=built[j];
+                const Point p=built[j].first;const auto source=built[j].second;
                 Point e=site.p-p;
                 double r=e.length();
                 e=e*(1./r);

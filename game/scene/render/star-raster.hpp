@@ -141,7 +141,7 @@ struct StarRaster {
         const float f=camera.focal;
         if(!(f>=256.f&&f<500000.f))return false;
         box=bounds;
-        const auto [left,right,top,bottom,w,h]=bounds;
+        const int left=bounds.left,right=bounds.right,top=bounds.top,bottom=bounds.bottom,w=bounds.width,h=bounds.height;
         if(left%lanes||right%lanes||left<0||right>w||top<0||bottom>h||right<=left||bottom<=top||w>4096||h>4096)return false;
         auto get=[](V v){return D{v.x.v[0],v.y.v[0],v.z.v[0]};};
         D r=get(camera.side),u=get(camera.up),d=get(camera.forward);

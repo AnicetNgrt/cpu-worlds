@@ -12,12 +12,13 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-**On main, 30 December, 16:25 UTC:** the [planet state format](../contracts/planet-state.md); climate from a solve of the moving air; rivers and slopes over a whole planet; glaciers and a snow rule; dune fields; shores and a water surface; lava; the moon Cinder from 129,000 impacts; first rings, jets and clouds of Aurelia; birch, oak, spruce and grass as geometry; one [materials function](../planets/materials/README.md); refining down to 24 cm; a renderer, laws and the "why" tool.
-**Live for players:** nothing yet. The engine does not call any of it so far.
-**Numbers:** rivers take 100 s for the whole planet in 15 km cells. Materials take 23 to 32 ns per pixel at 3 m and up to 181 at 0.3 mm (goal 60). Colour stays within 6% and brightness within 25% between distances (goal 5%).
-**Still fake:** refined hills look like melted clay with nothing new nearer than 16 m; rock colours are bland; dunes and volcanoes too even. Full list, worst first: [findings](../planets/check/FINDINGS.md).
-**First whole Pelagos** from plates to rivers in 15 km cells, 5 minutes after the crust, in grey. Plates, ridges and arcs read as real. Coasts and old ridges still have saw teeth, and most land is one high rough table without great plains.
-**Next:** the same at 3.8 km, then one region at all 24 distances.
+**Direction:** all work goes into the live game's own renderer in [`game/scene`](../game/README.md). The simulations in `planets/` now fill its data files and replace its noise, one part at a time.
+**Live for players:** nothing yet.
+**Works since 18:45 CET:** 13 specialists each build and draw the real game with its live data, without towns: compile 4.6 min, link 6 s, start 20 to 28 s, then about 1 s per picture on 16 cores.
+**Worst in the live game,** seen by eye: rivers and lakes ignore the rain, so deserts are full of lakes of one size; sand shows as yellow squares from space; dunes have no wind direction; cliffs look like wax; Aurelia looks like woven cloth from far; Cinder's ground has a fish-scale pattern.
+**Found:** the live game's rain belts turn around an axis 37 degrees away from the one its seasons use.
+**First in line:** Aurelia from space, Cinder's ground, Vesper's map, then rain, lakes and sand on Pelagos.
+**Must not get worse:** pack ice near the ground, Canyon rim as a whole, light and water in the Fjord, the lagoon at Palm island, the first dune at Dune field.
 
 ## Platform
 

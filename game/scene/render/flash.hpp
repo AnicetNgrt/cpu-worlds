@@ -16,9 +16,9 @@ struct Arc {
             F x=lo(n-2,floorF(u));
             return std::pair<I,F>(toI(x),u-x);
         };
-        auto [x,a]=axis(local.x);
-        auto [y,b]=axis(local.y);
-        auto [z,c]=axis(local.z);
+        const auto u=axis(local.x),v=axis(local.y),w=axis(local.z);
+        const I x=u.first,y=v.first,z=w.first;
+        const F a=u.second,b=v.second,c=w.second;
         const I address=addi(x,addi(muli(y,n),muli(z,n*n)));
         auto row=[&](int offset){
             const I k=addi(address,ivec(offset));

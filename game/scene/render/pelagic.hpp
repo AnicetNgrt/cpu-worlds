@@ -2063,7 +2063,7 @@ struct Medium {
     }
 
     inline V sourceBright(const Lamps& lamp,V d,V n,F height,const Parcel& v)const{
-        const auto& [companion,whitePower,orangePower,phase,secondary,support]=lamp;
+        const V& companion=lamp.companion;const F& whitePower=lamp.whitePower;const F& orangePower=lamp.orangePower;const F& phase=lamp.phase;const F& secondary=lamp.secondary;
         F solar=dot(n,light),amberSun=dot(n,companion);
         // Illumination follows the two incident stellar discs at
         // the pressure-sample time. Both paths use the same
