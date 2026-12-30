@@ -85,6 +85,9 @@ class History {
   }
   double height(double dry_height) const { double h = dry_height - sea; return h > 0 ? h : h * R.mantle / (R.mantle - R.sea); }  // water presses the floor down
 
+  struct Job { size_t p, b; };                 // one block of one plate
+  std::vector<Job> jobs() const { std::vector<Job> v; for (size_t p = 0; p < plates.size(); p++) for (size_t b = 0; b < plates[p].blocks.size(); b++) if (plates[p].blocks[b]) v.push_back({p, b}); return v; }
+  std::vector<std::vector<char>> reach() const;  // for each plate, the blocks that hold rock or lie beside one that does
   void look();                 // refreshes top, dry, light, strength and the sea
   void inner_flags();
   std::vector<std::vector<float>> regional() const;  // mean floating height of each plate within some 300 km, on the coarse sheet
@@ -107,10 +110,18 @@ class History {
   void load(const std::string& path);
 };
 
-void History::inner_flags() {
+std::vector<std::vector<char>> History::reach() const {
+  const int64_t m = n / B; std::vector<std::vector<char>> out(plates.size());
 #pragma omp parallel for schedule(dynamic)
-  for (size_t p = 0; p < plates.size(); p++) for (size_t b = 0; b < plates[p].blocks.size(); b++) if (auto& block = plates[p].blocks[b]) for (int k = 0; k < B * B; k++) {
-    bool in = block->rock[k].crust > 0; int64_t i = cell_of(int64_t(b), k);
+  for (size_t p = 0; p < plates.size(); p++) { out[p].resize(plates[p].blocks.size()); for (size_t b = 0; b < out[p].size(); b++) if (plates[p].blocks[b]) { int64_t i = int64_t(b); out[p][b] = 1; for (int e = 0; e < 8; e++) { Cell c = wrap(m, {int(i / (m * m)), i % m + Grid::DX[e], i / m % m + Grid::DY[e]}); out[p][size_t((c.face * m + c.y) * m + c.x)] = 1; } } }
+  return out;
+}
+
+void History::inner_flags() {
+  const auto all = jobs();
+#pragma omp parallel for schedule(dynamic, 16)
+  for (size_t j = 0; j < all.size(); j++) for (int k = 0; k < B * B; k++) {
+    auto [p, b] = all[j]; Block* block = plates[p].blocks[b].get(); bool in = block->rock[k].crust > 0; int64_t i = cell_of(int64_t(b), k);
     for (int e = 0; in && e < 8; e++) in = find(plates[p], beside(i, e)) != nullptr;
     block->inner[k] = in;
   }
@@ -192,14 +203,16 @@ double History::plough(Plate& p, V3 from, V3 way, double start, double volume, b
 }
 
 void History::meet(double years) {
-  inner_flags(); const size_t P = plates.size(), blocks = plates.empty() ? 0 : plates[0].blocks.size(); std::vector<std::vector<Event>> found(P * blocks); const auto mean = regional();
+  inner_flags(); const size_t P = plates.size(); const auto all = jobs(); const auto touch = reach(); std::vector<std::vector<Event>> found(all.size()); const auto mean = regional();
   std::vector<const float*> rule(P * P, nullptr); for (size_t p = 0; p < P; p++) for (size_t q = 0; q < P; q++) if (auto it = ruling.find(std::minmax(plates[p].id, plates[q].id)); it != ruling.end()) rule[p * P + q] = it->second.data();
 #pragma omp parallel for schedule(dynamic, 16)
-    for (size_t j = 0; j < P * blocks; j++) {
-      size_t p = j / blocks, b = j % blocks; Block* block = plates[p].blocks[b].get(); if (!block) continue;
+    for (size_t j = 0; j < all.size(); j++) {
+      auto [p, b] = all[j]; Block* block = plates[p].blocks[b].get(); const V3 centre = plates[p].frame * middle(cell_of(int64_t(b), B * B / 2 + B / 2)); std::vector<size_t> others; const int64_t m = n / B;
+      for (size_t q = 0; q < P; q++) if (q != p) { int64_t o = where(plates[q], centre); if (touch[q][size_t((o / (n * n) * m + o / n % n / B) * m + o % n / B)]) others.push_back(q); }
+      if (others.empty()) continue;
       for (int k = 0; k < B * B; k++) if (const Rock& r = block->rock[k]; r.crust > 0) {
         V3 d = plates[p].frame * middle(cell_of(int64_t(b), k)); int place = -1;
-        for (size_t q = 0; q < P; q++) if (q != p) {
+        for (size_t q : others) {
           int64_t o = where(plates[q], d); const Rock* s = find(plates[q], o); if (!s || !(block->inner[k] || inner(plates[q], o))) continue;
           if (place < 0) place = coarse_cell(d);
           double lead = mean[p][size_t(place)] - mean[q][size_t(place)]; if (auto* l = rule[p * P + q]) lead += 1500 * l[place] * (plates[p].id < plates[q].id ? 1 : -1);  // a slab that hangs down keeps the side
@@ -238,10 +251,10 @@ void History::meet(double years) {
 }
 
 void History::open() {
-  const size_t P = plates.size(), blocks = plates[0].blocks.size(); struct Edge { size_t p; int64_t cell; }; std::vector<Edge> edge; std::vector<std::vector<Edge>> parts(P * blocks);
+  const size_t P = plates.size(); const auto all = jobs(); struct Edge { size_t p; int64_t cell; }; std::vector<Edge> edge; std::vector<std::vector<Edge>> parts(all.size());
 #pragma omp parallel for schedule(dynamic, 16)
-  for (size_t j = 0; j < P * blocks; j++) if (const Block* block = plates[j / blocks].blocks[j % blocks].get()) for (int k = 0; k < B * B; k++) if (block->rock[size_t(k)].crust > 0) {
-    int64_t i = cell_of(int64_t(j % blocks), k); for (int e = 0; e < 8; e += 2) if (!find(plates[j / blocks], beside(i, e))) { parts[j].push_back({j / blocks, i}); break; } }
+  for (size_t j = 0; j < all.size(); j++) for (int k = 0; k < B * B; k++) if (auto [p, b] = all[j]; plates[p].blocks[b]->rock[size_t(k)].crust > 0) {
+    int64_t i = cell_of(int64_t(b), k); for (int e = 0; e < 8; e += 2) if (!find(plates[p], beside(i, e))) { parts[j].push_back({p, i}); break; } }
   for (auto& v : parts) edge.insert(edge.end(), v.begin(), v.end());
   while (!edge.empty()) {  // every plate grows one cell at a time, so new floor is shared evenly
     std::vector<std::array<char, 4>> grow(edge.size()); std::vector<Edge> next;
@@ -279,18 +292,18 @@ void History::wear(double years) {
   for (size_t i = 0; i < c; i++) if (z[i] < -1000) laid[i] += float(far / std::max(wet, 1.0) + 2e-6 * years);  // the finest mud and shells settle everywhere, 2 m per million years
   auto at = [&](V3 d) { FacePoint q = locate(d); double x = (q.a + 1) / 2 * m - 0.5, y = (q.b + 1) / 2 * m - 0.5; int64_t x0 = int64_t(std::floor(x)), y0 = int64_t(std::floor(y)); double u = x - double(x0), v = y - double(y0);
     auto v1 = [&](int64_t a, int64_t b) { return double(laid[size_t(id(wrap(m, {q.face, a, b})))]); }; return (1 - v) * ((1 - u) * v1(x0, y0) + u * v1(x0 + 1, y0)) + v * ((1 - u) * v1(x0, y0 + 1) + u * v1(x0 + 1, y0 + 1)); };
-  const size_t P = plates.size(), blocks = plates[0].blocks.size(); std::vector<std::array<float, 3 * B * B>> flow(P * blocks);
+  const auto all = jobs(); std::vector<std::array<float, 3 * B * B>> flow(all.size());
   const double thick = thickest();
 #pragma omp parallel for schedule(dynamic, 16)
-  for (size_t j = 0; j < P * blocks; j++) {  // deep crust creeps from thick to thin places, the faster the thicker and hotter it is
-    size_t p = j / blocks, b = j % blocks; const Block* block = plates[p].blocks[b].get(); if (!block) continue;
+  for (size_t j = 0; j < all.size(); j++) {  // deep crust creeps from thick to thin places, the faster the thicker and hotter it is
+    auto [p, b] = all[j]; const Block* block = plates[p].blocks[b].get();
     for (int k = 0; k < B * B; k++) { flow[j][size_t(3 * k)] = flow[j][size_t(3 * k + 1)] = flow[j][size_t(3 * k + 2)] = 0; const Rock& r = block->rock[k]; if (r.crust <= 0) continue; int64_t i = cell_of(int64_t(b), k);
       for (int e = 0; e < 8; e++) if (const Rock* o = find(plates[p], beside(i, e))) { double h = 0.5 * (r.crust + o->crust) / thick, q = std::min(0.1, 1.0e-3 * 1e6 * std::pow(h, 6) * years / (cell * cell)) * (e % 2 ? 0.5 : 1) * 0.66, dh = q * (o->crust - r.crust);
         flow[j][size_t(3 * k)] += float(dh); if (dh > 0) flow[j][size_t(3 * k + 1)] += float(dh * o->light), flow[j][size_t(3 * k + 2)] += float(dh); else flow[j][size_t(3 * k + 1)] += float(dh * r.light), flow[j][size_t(3 * k + 2)] += float(dh); } }
   }
 #pragma omp parallel for schedule(dynamic, 16)
-  for (size_t j = 0; j < P * blocks; j++) {
-    size_t p = j / blocks, b = j % blocks; Block* block = plates[p].blocks[b].get(); if (!block) continue;
+  for (size_t j = 0; j < all.size(); j++) {
+    auto [p, b] = all[j]; Block* block = plates[p].blocks[b].get();
     for (int k = 0; k < B * B; k++) { Rock& r = block->rock[k]; if (r.crust <= 0) continue;
       float before = r.crust; r.crust = std::max(500.f, r.crust + flow[j][size_t(3 * k)]); r.light = std::clamp((r.light * before + flow[j][size_t(3 * k + 1)]) / r.crust, 0.f, 1.f); r.lift *= 0.7f;
       double h = height(floating(r));
@@ -375,6 +388,7 @@ void History::part() {
 
 void History::rearrange() {
   const double rub = 3e20 / YEAR / 300e3;  // stickiness of the soft layer under the plates over its thickness, Pa year/m
+  for (auto [p, b] : jobs()) if (std::all_of(plates[p].blocks[b]->rock.begin(), plates[p].blocks[b]->rock.end(), [](const Rock& r) { return r.crust <= 0; })) plates[p].blocks[b].reset();
   look(); part(); auto wild = mantle.free_flow(); std::vector<V3> flow(fine.size());
 #pragma omp parallel for
   for (size_t i = 0; i < fine.size(); i++) {  // smooth reading of the flow between its grid points
