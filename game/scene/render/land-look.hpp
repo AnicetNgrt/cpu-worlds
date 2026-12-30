@@ -33,7 +33,9 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
         V no;s.bed_height=s.bed_height+(high-float(f.landSheet.own)-here.height<false>(no)).v;      // the beds stay level where the relief inside a cell cuts through them
         s.warmth=warmth.v;{const auto rock=here.id(Layer::rock);s.rock=rules::I(rock.kind);s.next_rock=rules::I(rock.next);s.beside=rock.beside.v;}s.plant=rules::I(here.id(Layer::plant).kind);s.plants_drawn=hi(drawn,stony*smooth(.10f,.03f,width)).v;s.stones_drawn=madeof::lanes(.45f);
         s.nx=face.x.v;s.ny=face.y.v;s.nz=face.z.v;s.ux=up.x.v;s.uy=up.y.v;s.uz=up.z.v;rules::in_season(s,swing.v);if(here.has(Layer::sand))rules::sanded(s,here(Layer::sand).v,here(Layer::sand_grass).v);
-        const madeof::Bare own=madeof::ask(s,f.crust.xyz,p,up,face,width,sun);
+        s.cover=s.cover*(1.f-out.dune*smooth(.3f,.03f,width)).v;      // the few plants of open sand stand on it as shapes: near by none is painted on the ground
+        madeof::Bare own=madeof::ask(s,f.crust.xyz,p,up,face,width,sun);
+        if(any(out.dune>0.f)){V lies;(void)here.height<true>(lies);own.colour=own.colour*mix(V(1.f,1.f,1.f),V(.74f,.70f,.70f),out.dune*landsheet::heavy(here,f.landSheet,p,up,lies-up*dot(up,lies),width));}
         bare={mix(bare.colour,own.colour,near),own.tilt*near,mix(F(1.f),own.sunlit,near),mix(F(1.f),own.open,near),own.rough*near};
     }
     if(any(white>0.f)){

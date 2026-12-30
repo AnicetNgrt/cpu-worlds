@@ -489,13 +489,14 @@ inline void look(const Spot& s, Look& out) {
   Look b; detail::look_on(s, b, true); const F t = clamp(sure * 3 - 1 + clamp((out.height - b.height) * 20, -1, 1), 0, 1);
   F *to = &out.red, *from = &b.red; for (size_t n = 0; n < sizeof(Look) / sizeof(F); n++) to[n] = mix(from[n], to[n], t);
 }
-// Sand that the wind laid, m deep: grains of one size, a quarter of a millimetre, from the rocks of a whole country, so a dune has its own pale colour and not that of the rock below.
+// Sand that the wind laid, m deep: grains of nearly one size, a quarter to half a millimetre, from the rocks of a whole country, so a dune has its own pale colour and not that of the rock below.
 CW_IN void sanded(Spot& s, F depth, F grass) {  // grass: 0-1, share of it that plants hide
   const F w = detail::covered(depth, 0.8f);  // a mean over a wide cell: thin sand lies in patches
-  s.loose = detail::mix(s.loose, depth + 3, w); s.grain = detail::mix(s.grain, detail::f(-2), w); s.sorting = detail::mix(s.sorting, detail::f(0.9f), w);
+  const F high = detail::step(depth, 1, 12);  // fine pale sand climbs the dunes, coarser sand with more dark grains stays between them
+  s.loose = detail::mix(s.loose, depth + 3, w); s.grain = detail::mix(s.grain, -1.2f - 0.9f * high, w); s.sorting = detail::mix(s.sorting, detail::f(0.9f), w);
   s.roundness = detail::mix(s.roundness, detail::f(0.75f), w); s.soil *= 1 - w;
   const F stands = 1 - w * (1 - grass); s.cover *= stands; s.trees *= stands; s.shrubs *= 1 - w; s.lichen *= 1 - w;
-  s.worn = w;
+  s.worn = w * (0.7f + 0.3f * high);
   s.surface_age = detail::mix(s.surface_age, detail::f(9), w);  // grains go round in a dune for centuries and get a thin coat of iron, on its flat parts as on its steep ones
 }
 // What a sheet of a region does not say, from what it says: how old the surface is, and how the plants stand in the season that the game shows.
