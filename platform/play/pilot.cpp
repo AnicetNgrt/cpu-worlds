@@ -141,7 +141,7 @@ void Pilot::walk(double dt, double now, const Air& air, double gravity) {
   if (up_held > 0 && up_held <= dt * 1.5 && (grounded || was)) rise = swimming ? 3 : 4.5;  // jump
   if (up_held > 0.4) { mode = FLY; return fly(dt, now, air); }                                  // keep holding: fly
 
-  double speed = (fast ? 8 : slow ? 1 : 3) * (swimming ? 0.5 : 1) * std::clamp(legs / TALL, 0.4, 1.);
+  double speed = (fast ? 8 : slow ? 1 : 3) * (swimming ? 0.6 : std::clamp(legs / TALL, 0.4, 1.));
   // Standing still is perfectly still, or a zoomed picture would shake.
   bool still = length(want) == 0 && held.move[1] == 0 && f.found && f.ball->kind != 4 && std::fabs(f.depth - legs) < (resting ? 0.03 : 0.004) && std::fabs(rise) < 0.02 && length(flat) < 0.02 && length(carry) < 0.02;
   if (still) for (const Ball& b : air.all()) if (b.closing > 0 && b.height(pos, now) < SOFT) still = false;
@@ -151,23 +151,27 @@ void Pilot::walk(double dt, double now, const Air& air, double gravity) {
   flat += (want * speed - flat) * ease(dt, grounded ? 0.08 : 0.6);
   if (f.found && dot(f.ball->n, u) < FLAT && grounded) flat += without(f.ball->n, u) * (gravity * dt);  // too steep: slide down
   // The legs are a damped spring that can push, and pull no harder than gravity.
-  double w = swimming ? 5 : 15, pull = f.depth == INFINITY ? -gravity : w * w * (legs - f.depth) - 2 * w * (rise - dot(under, u) + dot(carry, u));
-  if (!f.found && f.depth != INFINITY) pull = std::max(pull, -2 * w * rise);  // floor not known yet: do not sink into it
-  rise = std::min(rise + std::clamp(pull, -gravity, 300.) * dt, std::max(rise, dot(under - carry, u) + 5));
+  // Where the floor is not known yet, it only stops falling.
+  double w = swimming ? 5 : 15, against = rise + dot(carry - under, u);
+  double pull = f.depth == INFINITY ? -gravity : (f.found ? w * w * (legs - f.depth) : 0) - 2 * w * against;
+  rise = std::min(rise + std::clamp(pull, -gravity, against < -1 ? 300. : 60.) * dt, std::max(rise, dot(under - carry, u) + 5));
   if (grounded) carry += (under - carry) * ease(dt, 0.03); else carry = carry * (1 - ease(dt, 2));
 
-  // Low walls that the legs meet and the eye does not.
+  // Pushing against something up to chest high climbs it. Other low walls stop the legs, though the eye would pass.
+  Floor front = length(want) > 0 && f.found ? floor_below(air, pos + unit(want) * 0.35, u, reach, now) : f;
+  double ledge = f.depth - front.depth; bool push = front.found && ledge > STEP && ledge < CLIMB && front.depth > LOW;
+  pushing = push ? std::min(pushing + dt, 0.6) : std::max(0., pushing - dt); bool climbing = pushing > 0.25;
   double knee = std::min(f.depth, legs) - STEP - 0.05;
-  for (double k = 0.35; k < knee + 0.35; k += 0.35) flat = without(keep_off(flat + carry, pos - u * std::min(k, knee), air, now, 0.2, 6, -FLAT, FLAT) - carry, u);
+  if (!climbing) for (double k = 0.35; k < knee + 0.35; k += 0.35) flat = without(keep_off(flat + carry, pos - u * std::min(k, knee), air, now, 0.12, 6, -FLAT, FLAT) - carry, u);
   Vec v = keep_off(flat + u * rise + carry, pos, air, now, SOFT, 6, -1, 1);
 
-  // Never up more than one step at once. Pushing against something chest high climbs it.
-  Vec side = without(v, u); double run = length(side); bool blocked = false;
+  // Never up more than one step at once.
+  Vec side = without(v, u); double run = length(side);
   if (run > 1e-4 && f.depth != INFINITY) {
     for (int turn = 0; turn < 2; turn++) {
       Vec there = pos + side * (dt + 0.01); Floor g = floor_below(air, there, u, reach, now);
-      double up = f.depth - g.depth; blocked = up > STEP && !(pushing > 0.25 && up < CLIMB && g.depth > LOW);
-      if (!blocked) break;
+      double up = f.depth - g.depth;
+      if (up <= STEP || (climbing && up < CLIMB && g.depth > LOW)) break;
       Vec n = g.ball ? without(g.ball->n, u) : Vec{};
       if (length(n) < 0.05) { const Ball* b = air.nearest(there - u * g.depth, now); if (b) n = without(b->n, u); }
       n = length(n) < 1e-6 ? unit(side) * -1. : unit(n);
@@ -176,7 +180,6 @@ void Pilot::walk(double dt, double now, const Air& air, double gravity) {
     }
     v = side + u * dot(v, u);
   }
-  pushing = blocked && length(want) > 0 ? pushing + dt : std::max(0., pushing - dt * (pushing > 0.25 ? 0.3 : 2));
   vel = go(pos, v, dt, now, air) - carry;
   if (f.found && grounded && f.ball->spin != 0) rot = unit(about(u, f.ball->spin * dt) * rot);
 }

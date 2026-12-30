@@ -20,7 +20,7 @@ struct Ball {
 struct Air {
   std::array<Ball, 96> balls; size_t next = 0, count = 0;
   void add(const Ball& b) {  // where nothing moves, in place of an older answer from almost the same spot. Else of the oldest
-    if (b.closing == 0 && length(b.speed) == 0) for (Ball& o : std::span(balls.data(), count)) if (Vec c = o.p - b.p; dot(c, c) < 0.01 * o.d * o.d && o.t <= b.t && o.closing == 0) { o = b; return; }
+    if (b.closing == 0 && length(b.speed) == 0) for (Ball& o : std::span(balls.data(), count)) if (Vec c = o.p - b.p; dot(c, c) < 1e-4 * o.d * o.d && o.t <= b.t && o.closing == 0) { o = b; return; }
     balls[next] = b; next = (next + 1) % balls.size(); if (count < balls.size()) count++;
   }
   void clear() { next = count = 0; }

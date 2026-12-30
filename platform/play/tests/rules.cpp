@@ -3,7 +3,7 @@
 #include <deque>
 #include <filesystem>
 #include <random>
-#include "../vec.h"
+#include "worlds.h"
 using namespace play;
 static int bad = 0;
 static void check(bool ok, const char* format, auto... v) { if (!ok) bad++; printf(ok ? "ok    " : "WRONG "); printf(format, v...); puts(""); }
@@ -19,7 +19,7 @@ static CpuwAnswer world(const CpuwAsk& q) {
 }
 
 struct Table {  // a game, an engine that answers late, and a clock
-  Game game; uint64_t now = 5'000'000'000; double late = 0.01; bool silent = false; std::deque<std::pair<uint64_t, CpuwAnswer>> post; std::vector<Mover> movers; CpuwCamera c{}; double flat = NAN;
+  Game game; uint64_t now = 5'000'000'000; double late = 0.01; bool silent = false; std::deque<std::pair<uint64_t, CpuwAnswer>> post; std::vector<Mover> movers; CpuwCamera c{}; const World* small = nullptr;
   explicit Table(std::vector<Place> places) : game(all, std::move(places), 0) {}
   Vec eye(uint32_t who) { game.camera(who, now, c); return vec(c.pos); }
   void step() {
@@ -30,6 +30,7 @@ struct Table {  // a game, an engine that answers late, and a clock
         Vec p = vec(q[i].pos), u = unit(p); double h = length(p) - all[q[i].planet].radius - 20; a = {q[i].id, 4, std::fabs(h), {u.x, u.y, u.z}};
         if (h < 0) for (double& v : a.normal) v = -v;
       }
+      if (small) { Hit h = small->ask(vec(q[i].pos), 0); a = {q[i].id, h.kind, h.d, {h.n.x, h.n.y, h.n.z}}; }
       post.emplace_back(now + uint64_t(late * 1e9), a);
     }
     now += 1'000'000'000 / 120 + 1; while (!post.empty() && post.front().first <= now) game.answers({&post.front().second, 1}, now), post.pop_front();
@@ -79,6 +80,19 @@ int main() {
   {  // standing still is still, at 1000 times
     Table t({spot(0, 0.2, 1, 1.7, 0)}); uint32_t me = t.game.join("a", t.now); t.game.go(me, "p"); t.run(3); CpuwIntent i = keys(0, 0, 0); i.zoom = 10; send(t, me, i); t.run(0.5); Vec p = t.eye(me); double most = 0; for (int n = 0; n < 600; n++) { t.step(); most = std::max(most, length(t.eye(me) - p)); }
     check(t.game.status(me).walking && most == 0 && std::fabs(t.game.status(me).zoom - 1000) < 0.01, "standing for 5 s at %.0f times: the eye moves %g m", t.game.status(me).zoom, most);
+  }
+  for (double late : {0.005, 0.05}) {  // on foot, always straight ahead
+    std::mt19937_64 g(3); World w(World::WATER, 0, all[0].radius, g); struct Course { const char* name; double run; double rise; double want; }; 
+    for (Course c : {Course{"stairs of 18 cm", 0.30, 0.18, 1}, {"stairs of 40 cm", 0.40, 0.40, 1}, {"a block of 1.2 m", 9, 1.2, 1}, {"a wall of 2.5 m", 9, 2.5, 0}, {"open water", 0, 0, 0}}) {
+      w.boxes.clear(); w.kind = c.run ? World::STAIRS : World::WATER; int n = c.rise > 1 ? 1 : 10;
+      for (int i = 0; i < n; i++) w.boxes.push_back({{0, c.rise * (i + 1) / 2, -3 - c.run * i - (i + 1 == n ? 10 : c.run / 2)}, {3, c.rise * (i + 1) / 2, i + 1 == n ? 10 : c.run / 2}, {}});
+      if (!c.run) w.boxes.clear();
+      Table t({spot(0, 0.2, 1, 1.7, 0)}); t.small = &w; t.late = late; Vec p = w.place({0, 1.7, 0}); Quat q = looking(unit(p), 0, 0); char s[300]; snprintf(s, sizeof s, "\"a\" 0 %.17g %.17g %.17g %.17g %.17g %.17g %.17g 0 1", p.x, p.y, p.z, q.x, q.y, q.z, q.w);
+      t.game.restore(s); uint32_t me = t.game.join("a", t.now); t.run(0.3); send(t, me, keys(0, 0, 1)); double bump = 0, was = 0, speed = 0;
+      for (int i = 0; i < 840; i++) { t.step(); double y = w.local(t.eye(me)).y; if (i > 1) bump = std::max(bump, std::fabs((y - was) * 120 - speed)); speed = i ? (y - was) * 120 : 0; was = y; }
+      Vec l = w.local(t.eye(me)); double want = c.run ? c.want * c.rise * n + 1.7 : 0.45;
+      check(std::fabs(l.y - want) < 0.08, "walking into %s for 7 s, answers %.0f ms late: %.2f m on, eye %.2f m up, height changes speed by at most %.2f m/s in a step", c.name, late * 1000, -l.z, l.y, bump);
+    }
   }
   {  // a gliding floor under the feet
     Table t({spot(0, 0, 0, 21.7, 0)}); uint32_t me = t.game.join("a", t.now); Vec start = t.eye(me); double r = all[0].radius + 20; auto at = [&] { return double(t.now - 5'000'000'000) * 1e-9; };
