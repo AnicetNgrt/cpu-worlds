@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Runs on a VM. Builds the dumper of one old city: compile OLD_TREE SLOT WORK_FOLDER [--check]. Prints the city's name.
+--check only tries whether it compiles, which takes seconds."""
+import json, os, shutil, subprocess, sys
+old, slot, work = sys.argv[1], int(sys.argv[2]), os.path.abspath(sys.argv[3])
+here = os.path.dirname(os.path.abspath(__file__))
+spec = json.load(open(f'{old}/engines/cpp/places/slots/{slot:02d}.json'))
+source = f'{work}/source/{slot}'
+if not os.path.isdir(source):
+    os.makedirs(f'{work}/source', exist_ok=True)
+    subprocess.run([sys.executable, '-ISB', 'tools/places.py', '--slot', str(slot), '--prepare', source], cwd=old, check=True, stdout=subprocess.DEVNULL)
+if 'paired' in spec:  # two versions of one town: the one with the market is the newer
+    role = os.path.dirname(spec['unit']) + '/market/source'
+    unit, roots = role + '/tree/render/civ-city.cpp', [r for r in spec['paired']['include_roots'] if r.startswith((role, 'external'))]
+    order = ['tree/render', 'kit/civ/structure', 'kit/civ/history/shared6', 'kit/civ/worlds/engine', 'kit/civ/fleet/engine', 'kit']
+    roots = [f'{role}/{r}' for r in order] + [r for r in roots if r.startswith('external')]
+else:
+    unit, roots = spec['unit'], [f[2:] for f in spec['flags'] if f.startswith('-I')]
+flags = ['-std=c++17', '-ffp-contract=off', '-fno-fast-math', '-fno-math-errno', '-march=x86-64-v3', '-w', '-O1', '-pthread', '-ferror-limit=8']
+os.makedirs(f'{work}/bin', exist_ok=True)
+out = f'{work}/bin/{spec["name"]}'
+r = subprocess.run([spec['compiler'], *flags, *('-I' + r for r in roots), '-I.', f'-DCITY="{unit}"', f'{here}/dump.cpp', *(['-fsyntax-only'] if '--check' in sys.argv else ['-o', out])], cwd=source, capture_output=True, text=True)
+if r.returncode:
+    sys.exit(f'{spec["name"]}: ' + r.stderr[-3000:])
+print(spec['name'])
