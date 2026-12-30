@@ -1,4 +1,4 @@
-// Draws plants with a small path tracer, to judge their shape and to measure them. Not the engine, and its colours are a stand-in for planets/materials.
+// Draws plants with a small path tracer, to judge their shape and to measure them. Not the engine.
 // Values of species.def can be tried without building again.
 // draw <what> <seed> <out.ppm> [rays per pixel] [age] [crowd] [picture height] [name=value ...]     what: a tree of species.def, or grass, or grass_wide
 #include <algorithm>
@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <string_view>
+#include "../materials/table.hpp"
 #include "grass.hpp"
 #include "tree.hpp"
 using namespace cw::plants;
@@ -65,14 +66,16 @@ bool trace(const Scene& s, F3 at, F3 way, Hit& h, bool any) {
     return any && found; });
   return found;
 }
-struct Look { F3 back, through; };  // share of light sent back and let through, linear sRGB. Leaves: rounded from leaf spectra in the ECOSTRESS and LOPEX style, about half as much through as back.
+struct Look { F3 back, through; };  // share of light sent back and let through, linear Rec.709. Measured leaves are in materials/table.hpp; that they let through as much as they send back, and yellower, is a stand-in
+F3 seen(cw::material::detail::Stuff s) { const float* c = cw::material::detail::STUFF_COLOUR[s]; return {c[0], c[1], c[2]}; }
 Look look(Part p, uint8_t amount, const char* kind) {
   float f = amount / 255.f; auto mixed = [&](F3 a, F3 b) { return a * (1 - f) + b * f; };
+  namespace m = cw::material::detail;
   switch (p) {
     case BARK: if (!strcmp(kind, "birch")) return {amount > 14 ? F3{0.52f, 0.49f, 0.44f} : F3{0.075f, 0.045f, 0.032f}, {}}; if (!strcmp(kind, "spruce")) return {{0.12f, 0.085f, 0.065f}, {}}; return {{0.13f, 0.115f, 0.095f}, {}};
-    case LEAF: return {mixed({0.16f, 0.15f, 0.03f}, {0.045f, 0.095f, 0.022f}), mixed({0.12f, 0.13f, 0.02f}, {0.055f, 0.125f, 0.012f})};
-    case NEEDLE: return {mixed({0.09f, 0.08f, 0.035f}, {0.028f, 0.055f, 0.022f}), mixed({0.02f, 0.02f, 0.01f}, {0.010f, 0.024f, 0.005f})};
-    case BLADE: return {mixed({0.40f, 0.31f, 0.15f}, {0.055f, 0.115f, 0.022f}), mixed({0.18f, 0.14f, 0.05f}, {0.05f, 0.115f, 0.010f})};
+    case LEAF: { F3 c = mixed(seen(m::dry_grass), seen(m::leaf)); return {c, {c.x, c.y * 1.25f, c.z * 0.3f}}; }
+    case NEEDLE: { F3 c = mixed(seen(m::dry_grass), seen(m::needle)); return {c * 0.8f, {c.x * 0.2f, c.y * 0.25f, c.z * 0.06f}}; }
+    case BLADE: { F3 c = mixed(seen(m::dry_grass), seen(m::grass)); return {c, {c.x * 0.9f, c.y * 1.1f, c.z * 0.3f}}; }
     case STRAW: return {{0.22f, 0.21f, 0.08f}, {0.05f, 0.05f, 0.01f}};
     case EAR: return {mixed({0.36f, 0.24f, 0.13f}, {0.17f, 0.17f, 0.07f}), {0.09f, 0.07f, 0.03f}};
   }

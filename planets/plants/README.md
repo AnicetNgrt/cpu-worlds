@@ -8,7 +8,7 @@ Trees and grass as real geometry, grown from rules. Triangles come with a part (
 
 ## Cost, one core of a 16-core AMD EPYC VM
 
-`make build/plants-check && build/plants-check` repeats this and checks the promises.
+`make plants` repeats this and checks the promises.
 
 | 50 years old | Stored | Time to grow | Finest triangles | Time for each | At 1% of the leaves |
 | --- | --- | --- | --- | --- | --- |
@@ -24,4 +24,4 @@ Grass: 7,600 blades per m², 36 bytes and 65 ns each to grow, 429 ns each to sha
 
 ## See them
 
-`make build/draw && build/draw oak 3 oak.ppm 8 70`. A small path tracer for judging shape. Its colours are a stand-in until `materials/` has plants.
+`make build/plants-draw && build/plants-draw oak 3 oak.ppm 8 70`. A small path tracer for judging shape. Leaf colours come from `materials/table.hpp`. Bark and light passing through leaves are still a stand-in.
