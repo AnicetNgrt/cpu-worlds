@@ -533,6 +533,7 @@ p,.touch-help{font-size:14px;color:var(--muted);line-height:1.5;margin:16px 0 6p
 #newPlaces .planets button[aria-pressed=true]{color:#ffb691;background:#ff906224;box-shadow:inset 0 0 0 1px #ff906255}
 #newPlaces .places{display:grid;grid-template-columns:1fr 1fr;gap:0 6px;color:var(--muted);font-size:13px}
 #newPlaces .places button{display:block;min-width:0;min-height:36px;padding:3px 6px;border-radius:6px;color:var(--white);font-size:13px;line-height:1.2;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#newPlaces small::first-letter{text-transform:uppercase}
 #newPlaces button[hidden]{display:none}
 #newPlaces button:hover{background:#7db2db2a}
 @media(pointer:coarse){#newPlaces .places button{min-height:44px}#newPlaces .planets button{min-height:44px}#newPlaces input{height:44px;font-size:16px}}

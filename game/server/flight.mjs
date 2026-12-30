@@ -1328,11 +1328,14 @@ function sideStep(p,n,others=[]){
   const lane=sideLane(n,p.slot,exit),way=freeSide?openSide(p,n,lane,others):lane
   return way?{t:0,origin:p.pos,offset:way}:highSide(p,n,lane)
 }
+// Seconds for the 72 m out of somebody else's column, and back onto the own spot on arrival. In .48 s it was a jerk of 225 m/s.
+const ASIDE=1.2
 function leaveSide(p,exit,dt){
-  exit.t=Math.min(.48,exit.t+dt)
-  p.pos=exit.up?along(along(exit.origin,exit.up,smooth(clamp(exit.t/.24))),sub(exit.offset,exit.up),smooth(clamp(exit.t/.24-1))):
-    along(exit.origin,exit.offset,smooth(exit.t/.48))
-  return exit.t>=.48
+  exit.t=Math.min(ASIDE,exit.t+dt)
+  const half=ASIDE/2
+  p.pos=exit.up?along(along(exit.origin,exit.up,smooth(clamp(exit.t/half))),sub(exit.offset,exit.up),smooth(clamp(exit.t/half-1))):
+    along(exit.origin,exit.offset,smooth(exit.t/ASIDE))
+  return exit.t>=ASIDE
 }
 function leaveColumn(p,others){
   if(p.plan||p.ride||p.passenger||p.platform||p.mode!=='habitat')return
@@ -1368,14 +1371,14 @@ function curveBeside(p,c,others,before,sector,dt,arrived){
     c.column=!town.beside&&others.some(q=>q!==p&&q.slot>p.slot&&(q.landedSite===town.site||q.town?.site===town.site||q.plan?.town?.site===town.site))?sideLane(town.up,p.slot,sub(town.eye,town.aim)):null
   if(!c.column||!last)return arrived
   if(arrived)c.settle=(c.settle??0)+dt
-  const width=share*smooth((.003-h)/.0019)*(1-smooth((c.settle??0)/.48))
+  const width=share*smooth((.003-h)/.0019)*(1-smooth((c.settle??0)/ASIDE))
   if(width>0){
     const eye=p.pos;p.pos=along(eye,c.column,width)
     const ideal=sub(town.aim,eye),shifted=sub(town.aim,p.pos),n=cross(ideal,shifted),s=length(n)
     if(s>1.e-16){const axis=mul(n,1/s),angle=Math.atan2(s,dot(ideal,shifted));orient(p,spin(p.forward,axis,angle),spin(p.up,axis,angle))}
   }
   if(p.sector===sector&&dt>0){p.motion=mul(sub(p.pos,before),1/dt);p.shutter=mul(p.motion,1e6);p.speed=length(p.motion)}
-  return arrived&&c.settle>=.48
+  return arrived&&c.settle>=ASIDE
 }
 // Whoever is moved aside for others stays over the ground there: as high as the curve itself is over its own ground, 5 m are enough.
 function curveAbove(p,own){
@@ -1908,7 +1911,7 @@ function approachTerminal(p,key,body,dt,a=p.plan,others=[]){
   if(a.column){
     const h=dot(sub(eye,target.eye),target.up)
     const lane=along(target.eye,target.up,h)
-    const stage=(a.time-a.duration)/.48
+    const stage=(a.time-a.duration)/ASIDE
     const width=1-smooth(stage)
     p.pos=mix(eye,along(lane,a.column,width),smooth((.003-h)/.0019))
     if(stage<1){
