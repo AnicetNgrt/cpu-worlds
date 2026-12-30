@@ -21,6 +21,6 @@
 
 - First a line with its identity, then a line with the place it was at. That place comes from the server several times a second, so a player goes on in the same spot after a new release or a crash.
 - `CpuwIntent` of [game.h](../play/game.h) for each input, and 16 bytes for each picture shown.
-- Words: `place ID` from [places.json](../play/places.json), `flight ID` from [flights](../play/flights), `go PLANET HEIGHT`, `heatmap 0|1`, `vms MIN MAX`, `key` for a new key picture.
+- Words: `place ID` from [places.json](../play/places.json), `flight ID` from [flights](../play/flights), `go PLANET HEIGHT`, `heatmap 0|1`, `vms MIN MAX`, `rate 30` for at most that many pictures per second, `key` for a new key picture.
 
 Tests use `window.cpuw`: `stats()`, `samples(since)` with one entry per picture shown, and `send(words)`.

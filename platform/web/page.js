@@ -74,7 +74,7 @@ export function start(keep, again) {
           version = m.hello;
           if (version !== MINE) return lost(); // the release changed in between: load the new program first
           const config = {codec: m.codec, description: Uint8Array.from(m.avcc.match(/../g), h => parseInt(h, 16))};
-          const events = {display, decoded: () => keep.decoded++, dropped: n => keep.dropped += n, key: () => send('key'), failed: lost};
+          const events = {display, decoded: () => keep.decoded++, dropped: n => keep.dropped += n, send, failed: lost};
           video = webcodecs(config, events) ?? media(config, events);
           if (!video) lost();
         } else if (m.move) again();

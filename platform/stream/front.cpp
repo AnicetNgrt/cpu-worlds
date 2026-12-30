@@ -127,6 +127,7 @@ class Player {
   CpuwCamera next{};
   std::deque<std::pair<uint64_t, double>> inputs; // when each input arrived, and the page's clock when it was sent
   double input_at = 0;
+  uint32_t every = 1, beat = 0; // of 60 pictures per second
 
   std::mutex m; // everything below
   std::condition_variable more;
@@ -284,6 +285,7 @@ class Player {
     }
     std::lock_guard g(game_lock);
     if (what == "heatmap") s >> next.heatmap;
+    if (uint32_t rate; what == "rate" && s >> rate) every = 60 / std::clamp(rate, 1u, 60u);
     if (what == "vms") s >> next.min_vms >> next.max_vms;
     if (what == "place" && s >> name) game->go(id, name);
     if (what == "go") { // go PLANET HEIGHT: by day, looking down from space or along the ground
@@ -355,6 +357,7 @@ public:
   }
 
   void tick() { // under game_lock
+    if (++beat % every) return;
     const uint64_t now = now_ns();
     {
       std::lock_guard g(m);

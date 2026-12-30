@@ -37,7 +37,7 @@ export function webcodecs({codec, description}, on) {
         inside.clear();
         needKey = true;
         open();
-        on.key();
+        on.send('key');
       },
     });
     decoder.configure({codec, description, codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true});
@@ -98,6 +98,8 @@ const fragment = (sequence, time, duration, p) => {
   return bytes(moof(moof(0).length + 8), p.data.length + 8, 'mdat', p.data);
 };
 
+const REFRESH = 1000 / 30; // a video element skips pictures that last less than two refreshes of the screen
+
 export function media({codec, description}, on) {
   const Source = window.ManagedMediaSource ?? window.MediaSource;
   if (!Source?.isTypeSupported(`video/mp4; codecs="${codec}"`)) return;
@@ -105,7 +107,7 @@ export function media({codec, description}, on) {
   element.muted = element.playsInline = element.disableRemotePlayback = true;
   element.style.cssText = fill;
   const source = new Source(), queue = [header(description)], under = []; // under way to the screen
-  let buffer, time = 0, sequence = 0, needKey = true, lastKey = 0, ended = false, before = 0;
+  let buffer, time = 0, sequence = 0, needKey = true, lastKey = 0, ended = false, before = 0, each = REFRESH; // each: ms per picture, smoothed
   const feed = () => {
     if (ended || !buffer || buffer.updating) return;
     try {
@@ -120,8 +122,6 @@ export function media({codec, description}, on) {
       feed();
       const b = element.buffered;
       if (!b.length) return;
-      const behind = b.end(b.length - 1) - element.currentTime; // never jump over pictures: play a little faster instead
-      element.playbackRate = behind > .3 ? 1.5 : behind > .1 ? 1.1 : 1;
       if (element.paused) element.play().catch(() => {});
     });
     feed();
@@ -135,11 +135,13 @@ export function media({codec, description}, on) {
     for (const u of under.splice(0, n).slice(-1)) {
       on.dropped(n - 1);
       on.decoded();
-      on.display(u.picture, 0);
+      const ahead = (time / SCALE - meta.mediaTime) * 1000 / each; // pictures in the buffer. The front makes fewer while there are more than three
+      on.display(u.picture, Math.max(0, Math.floor(ahead) - 3));
     }
   };
   element.requestVideoFrameCallback(presented);
   document.body.prepend(element);
+  on.send('rate 30');
   return {
     name: Source === window.MediaSource ? 'mediasource' : 'managedmediasource',
     element,
@@ -147,9 +149,11 @@ export function media({codec, description}, on) {
       if (needKey && !p.key) return on.dropped(1);
       needKey = false;
       if (p.key) lastKey = p.received;
-      else if (p.received - lastKey > 5000) { lastKey = p.received; on.key(); } // old pictures can only be forgotten up to a key picture
-      const duration = Math.round(Math.min(Math.max(before ? p.received - before : 33, 8), 250) * SCALE / 1000);
+      else if (p.received - lastKey > 5000) { lastKey = p.received; on.send('key'); } // old pictures can only be forgotten up to a key picture
+      if (before) each += (Math.min(p.received - before, 250) - each) * .05;
       before = p.received;
+      each = Math.max(each, REFRESH);
+      const duration = Math.round(each * SCALE / 1000);
       under.push({time, picture: p});
       queue.push(fragment(++sequence, time, duration, p));
       time += duration;
