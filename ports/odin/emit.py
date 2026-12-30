@@ -623,7 +623,7 @@ class Function:
                 break
             self.meet(before, after)
         out = ['pick: u32 = ---'] if self.picks else []
-        for what, i, *_ in events:
+        for at, (what, i, *_) in enumerate(events):
             if what == 'block':
                 out += self.block(i)
             elif what == 'end':
@@ -632,9 +632,29 @@ class Function:
             else:
                 self.scopes[i] = what
                 out.append(f'l{i}: for {{' if what == 'loop' else f'b{i}: {{')
+                if what == 'loop' and self.wraps(events, at):
+                    out.append(f'{self.llvm("var.annotation.p0.p0", ["rawptr", "rawptr", "rawptr", "u32", "rawptr"], "")}(nil, nil, nil, 0, nil)')
         if events[-1][0] == 'end':
             out.append('intrinsics.trap()')
         return out
+
+    def wraps(self, events, at):
+        """Whether an index in this loop may wrap within a few bits, `(x + 1) & 127`. LLVM 20 reads several numbers from there at
+        once, as if it did not. It leaves a loop alone that has a call it does not know, and this one makes no machine code."""
+        deep, found = 0, False
+        for what, i, *_ in events[at:]:
+            deep += (what in ('path', 'loop')) - (what == 'end')
+            if not deep:
+                return found
+            for ins in self.blocks[i]['ops'] if what == 'block' else []:
+                t = self.types[ins['dst']] if ins['dst'] >= 0 else self.type(ins['args'][-1]) if ins['args'] else 'i64'
+                if t[0] == 'v':
+                    return False  # nor does it touch loops that have lanes already
+                if ins['op'] == 'and':
+                    k = ins['args'][1]
+                    found |= t != 'i1' and k[0] == 'k' and int(k[2]) & int(k[2]) + 1 == 0
+                else:
+                    found |= ins['op'] == 'trunc' and t in ('i8', 'i16') or ins['op'] == 'call' and ins['name'][:3] == 'pxf'  # it may come here
 
     def head(self):
         """The name and signature, without a body."""

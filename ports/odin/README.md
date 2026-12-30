@@ -25,3 +25,4 @@ The whole renderer runs in Odin, also the part that is written in Rattle for the
 - The parser ends at 100 levels. A labelled block takes 2, a labelled loop 3. The game has jumps that nest up to 82 blocks deep, so `emit.py` lets half of them meet in one `switch`. One `switch` for the whole function would also work, but LLVM then takes minutes.
 - `transmute` gives no constant. Write `f32(0h3f800000)`.
 - LLVM's own functions can be called with `@(link_name="llvm.sqrt.v16f32")` in a `foreign` block with the calling convention `none`.
+- LLVM 20 vectorizes loops wrongly whose index wraps within a few bits, as `row[(x + 1) & 127]`: it reads several numbers from there at once, also past the end. `emit.py` puts a call into such loops that keeps the vectorizer away and makes no machine code.
