@@ -14,18 +14,19 @@ inline double age_of(double u) {  // thousand million years
   return lo;
 }
 
-inline double years_of(float since) {  // log2 of years, from log2 of u; a table, because every cell asks
+inline float years_of(float since) {  // log2 of years, from log2 of u; a table, because every cell asks
   static const std::vector<float> table = [] { std::vector<float> t(513); for (int i = 0; i < 513; i++) t[i] = float(std::log2(std::max(1.0, 1e9 * age_of(std::exp2(i / 16.0 - 32))))); return t; }();
   float x = std::clamp((since + 32) * 16, 0.f, 511.f); int i = int(x); return table[i] + (table[i + 1] - table[i]) * (x - i);
 }
 
-struct Impact { V3 at; float d, u, depth; uint64_t id; };  // where, width in m, when, depth against a normal fresh crater
+// Where on which face (a, b: tangents across the face), width in m, when, wear so far (s), depth against a normal fresh crater.
+struct Impact { int face; double a, b, ta, tb; float d, u, worn, depth; uint64_t id; V3 at() const { return unit(FACE_N[face] + FACE_U[face] * ta + FACE_V[face] * tb); } };
 
 class ImpactLaws {
  public:
   static constexpr int FIRST = -4, LAST = 20;  // sizes from 2^-4 m to 2^21 m in steps of a factor of two
   static constexpr double G = 1.31, MOON_G = 1.62, CRUST = 0.24, GONE = 0.72;
-  static constexpr int REACH = 5, STEPS = 64, WIDTH = REACH * STEPS + 2, ROWS = 24;  // a crater ends at 5 radii
+  static constexpr int REACH = 4, STEPS = 64, WIDTH = REACH * STEPS + 2, ROWS = 24;  // a crater ends at 4 radii
   using Profile = std::array<float, WIDTH>;  // height / radius at r = i / 64 radii
   static const ImpactLaws& get() { static const ImpactLaws laws; return laws; }
 
@@ -40,17 +41,16 @@ class ImpactLaws {
   // Every impact of size step `o` that can still be seen, inside bucket (x, y) of a face.
   int64_t buckets(int o) const { return std::max(int64_t(1), int64_t(RADIUS[CINDER] * 1.5707963267948966 / (8 * std::ldexp(1.0, o)))); }
   template <class F> void bucket(int o, int face, int64_t x, int64_t y, F&& give) const {
-    double small = std::ldexp(1.0, o), n = double(buckets(o)), w = RADIUS[CINDER] * 1.5707963267948966 / n, newest = life(2 * small);
-    double some = made(small), more = made(2 * small), b = std::log2(some / more); uint64_t h = mix(mix(mix(mix(0xC1DE5 + uint64_t(o + 64)) ^ uint64_t(face)) ^ uint64_t(x)) ^ uint64_t(y) * 0x9e3779b97f4a7c15ull);
+    const Size& z = sizes[o - FIRST]; const double n = double(buckets(o)), mean = z.count / (n * n);
+    uint64_t h = mix(mix(mix(mix(0xC1DE5 + uint64_t(o + 64)) ^ uint64_t(face)) ^ uint64_t(x)) ^ uint64_t(y) * 0x9e3779b97f4a7c15ull);
     auto chance = [&] { h += 0x9e3779b97f4a7c15ull; return double(mix(h) >> 11) * 0x1p-53; };
-    for (double t = -std::log(1 - chance()), mean = (some - more) * w * w * newest; t < mean; t -= std::log(1 - chance())) {  // a Poisson process
+    for (double t = -std::log(1 - chance()); t < mean; t -= std::log(1 - chance())) {  // a Poisson process
       double fa = chance(), fb = chance(), q = chance(), when = chance(), keep = chance(), speed = chance(); uint64_t id = mix(h);
-      double a = 2 * (x + fa) / n - 1, c = 2 * (y + fb) / n - 1, ta = std::tan(a * 0.78539816339744830962), tc = std::tan(c * 0.78539816339744830962);
-      if (keep > (1 + ta * ta) * (1 + tc * tc) / std::pow(1 + ta * ta + tc * tc, 1.5)) continue;  // cells of a face differ in area
-      double d = small * std::pow(1 - q * (1 - more / some), -1 / b), u = when * newest;
-      if (u > life(d)) continue;
-      bool second = d < 600 && speed < 0.5;  // thrown rock lands slowly and digs a shallower hole
-      give(Impact{direction(face, a, c), float(d), float(u), second ? 0.6f : 1.0f, id});
+      double wide = -std::log2(1 - q * z.share) / z.slope, k = z.wear * std::exp2(z.wear_slope * wide), d = z.d * std::exp2(wide), u = when * z.newest, worn = 4 * k * u / (d * d);
+      if (worn > GONE) continue;
+      double a = 2 * (x + fa) / n - 1, b = 2 * (y + fb) / n - 1, ta = std::tan(a * 0.78539816339744830962), tb = std::tan(b * 0.78539816339744830962), l = 1 + ta * ta + tb * tb;
+      if (keep * l * std::sqrt(l) > (1 + ta * ta) * (1 + tb * tb)) continue;  // cells of a face differ in area
+      give(Impact{face, a, b, ta, tb, float(d), float(u), float(worn), d < 600 && speed < 0.5 ? 0.6f : 1.0f, id});  // thrown rock lands slowly and digs a shallower hole
     }
   }
 
@@ -72,15 +72,16 @@ class ImpactLaws {
   static double blanket(double r, double steep) { double e = std::clamp((REACH - r) / 2, 0.0, 1.0); return std::pow(r, -steep) * e * e * (3 - 2 * e); }
 
   // Small bowls after wear s = k u / R2; s also holds the averaging over a cell. Falling blocks round even a new rim, over 5% of its radius.
-  void worn(double s, Profile& out) const {
-    s += 1.2e-3;
-    double x = std::clamp((std::log2(s) - S0) * 2, 0.0, ROWS - 1.001); int i = int(x); float f = float(x - i);
-    for (int j = 0; j < WIDTH; j++) out[j] = bowl[i][j] + (bowl[i + 1][j] - bowl[i][j]) * f;
+  struct Worn { const float *a, *b; float f; };  // two rows of the table and the share of the second
+  Worn worn(double s) const {
+    double x = std::clamp((std::log2(s + 1.2e-3) - S0) * 2, 0.0, ROWS - 1.001); int i = int(x); return {bowl[i].data(), bowl[i + 1].data(), float(x - i)};
   }
 
  private:
   static constexpr double WIDER = 1.048, LIMIT = 2.477121254719662, S0 = -10;
   static constexpr double A[12] = {0, -3.557528, 0.781027, 1.021521, -0.156012, -0.444058, 0.019977, 0.086850, -0.005874, -0.006809, 8.25e-4, 5.54e-5};
+  struct Size { double d, count, share, slope, wear, wear_slope, newest; };  // one step of sizes: impacts on a whole face, how sizes and wear change inside it
+  std::vector<Size> sizes;
   static constexpr int FINE = 8, SIZES = (LAST + 6 - FIRST) * FINE;
   std::array<double, SIZES> k; std::vector<Profile> bowl;
   static double slope(double x) { double v = 0; for (int i = 11; i > 0; i--) v = v * x + i * A[i]; return v; }
@@ -95,6 +96,10 @@ class ImpactLaws {
       v = sum;
     }
     double c = 5.5e-6 * 3e9 / impacts_since(3) / at(k, 1000); for (double& v : k) v *= c;
+    for (int o = FIRST; o <= LAST; o++) {
+      double d = std::ldexp(1.0, o), some = made(d), more = made(2 * d), w = RADIUS[CINDER] * 1.5707963267948966, newest = life(2 * d);
+      sizes.push_back({d, (some - more) * w * w * newest, 1 - more / some, std::log2(some / more), wear(d), std::log2(wear(2 * d) / wear(d)), newest});
+    }
     // Wear of a bowl: diffusion on rings, in units of its radius.
     std::vector<double> h(WIDTH); Profile p = fresh(1000); std::copy(p.begin(), p.end(), h.begin()); double s = 0; const double dx = 1.0 / STEPS, dt = 0.2 * dx * dx;
     for (int row = 0; row < ROWS; row++) {
@@ -112,5 +117,5 @@ class ImpactLaws {
 // The history of the moon: every impact too large for refinement, oldest first, with wear and lava between them.
 struct Flood { double age, level; };  // thousand million years, metres above the planet's radius
 struct ImpactRules { std::vector<Flood> floods; };
-void impacts(World&, const ImpactRules&);  // writes ground, impacts, surface_age, rock
+void impacts(World&, const ImpactRules&);  // writes ground, impacts, dust_age, surface_age, rock, loose, grain, sorting, roundness
 }  // namespace cw
