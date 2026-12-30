@@ -378,7 +378,7 @@ def do(job):
         wanted = {run['program']: run for run in runs}
         for sha, player in list(Player.all.items()):
             most = 2 if any(len(towns) >= HEAVY for towns in [run['towns'] for run in runs] + [p.towns for p in Player.all.values()]) else MOST
-            if sha in wanted and wanted[sha]['towns'] != player.towns or sha not in wanted and len({*Player.all, *wanted}) > most:
+            if player.it.poll() is not None or sha in wanted and wanted[sha]['towns'] != player.towns or sha not in wanted and len({*Player.all, *wanted}) > most:
                 player.stop()
         while True:
             for sha, run in wanted.items():
