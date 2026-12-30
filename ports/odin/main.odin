@@ -81,7 +81,7 @@ serve :: proc() -> int {
 		if shared != nil {break}
 		time.sleep(time.Millisecond)
 	}
-	frame.width, frame.height, frame.slots, frame.version, frame.magic = WIDTH, HEIGHT, SLOTS, 1, 0x43505546
+	frame.width, frame.height, frame.slots, frame.version, frame.magic = WIDTH, HEIGHT, SLOTS, VERSION, 0x43505546
 	cam := new(Camera)
 	seen: u32
 	limit := linux.Time_Spec{time_nsec = 100e6}

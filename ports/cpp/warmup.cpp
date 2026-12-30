@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
   while (!(shared = map<const CpuwCamera>(folder + "camera", false))) usleep(1000);
   if (!frame) return 1;
   *(uint32_t *)frame->slot = 0;
-  frame->width = CPUW_WIDTH, frame->height = CPUW_HEIGHT, frame->slots = CPUW_SLOTS, frame->version = 1, frame->magic = 'CPUF';
+  frame->width = CPUW_WIDTH, frame->height = CPUW_HEIGHT, frame->slots = CPUW_SLOTS, frame->version = CPUW_FRAME_VERSION, frame->magic = 'CPUF';
   uint32_t seen = 0;
   for (uint64_t number = 1;;) {
     uint32_t lock = __atomic_load_n(&shared->lock, __ATOMIC_ACQUIRE);

@@ -4,7 +4,7 @@ namespace {
 constexpr double WIDE = 60 * DEG, MOST_ZOOM = 9.965784284662087;  // log2(1000)
 constexpr double HARD = 0.10;   // the eye is never closer to a surface than this
 constexpr double SOFT = 0.25;   // and is slowed and led along the surface before it gets this close
-constexpr double LEG = 0.05, STEP = 0.5, CLIMB = 1.4, TALL = 1.7, LOW = 0.35, SWIM = 0.45;
+constexpr double LEG = 0.05, STEP = 0.5, CLIMB = 1.4, TALL = 1.7, LOW = 0.35, HEAD = 0.15;  // HEAD: above the eye
 constexpr double GENTLE = 0.06; // seconds over which it stops when nothing is known ahead
 constexpr double FLAT = 0.6;    // walkable: up to 53 degrees
 
@@ -13,6 +13,7 @@ Vec keep_off(Vec v, Vec at, const Air& air, double now, double room, double hurr
   std::array<const Ball*, 24> wall; size_t n = 0; Vec up = unit(at);
   for (const Ball& b : air.all()) {
     if (n == wall.size()) break;
+    if (b.kind == 2) continue;
     double h = b.height(at, now), tilt = dot(b.n, up);
     if (!air.tells(b, at, now) || tilt < least_up || tilt > most_up || std::fabs(now - b.t) > 0.5) continue;
     if (dot(v - b.speed, b.n) < -hurry * (h - room)) wall[n++] = &b;
@@ -34,7 +35,7 @@ Vec go(Vec& pos, Vec v, double dt, double now, const Air& air) {
     Air::Way w = air.way(pos, dir, want, HARD, now);
     double s = std::min(speed * left, w.length < want ? w.length * ease(left, GENTLE) : want);
     pos += dir * s; left -= s / speed;
-    if (!w.last || dot(w.last->n, dir) >= 0) break;
+    if (!w.last || w.last->kind == 2 || dot(w.last->n, dir) >= 0) break;
     v = without(v, w.last->n);
   }
   return (pos - start) * (1 / dt);
@@ -43,15 +44,23 @@ Vec go(Vec& pos, Vec v, double dt, double now, const Air& air) {
 
 Floor floor_below(const Air& air, Vec eye, Vec up, double reach, double now) {
   Air::Way w = air.way(eye, -up, reach, LEG, now, false);
-  if (!w.inside) return {0, false, nullptr};
-  if (w.length >= reach) return {INFINITY, false, nullptr};
-  Vec end = eye - up * w.length; const Ball* by = nullptr; double least = 0.25;
-  for (const Ball& b : air.all()) {
+  if (!w.inside) return {0, false, nullptr, up};
+  Vec end = eye - up * w.length; const Ball* by = nullptr; double least = 0.25, down = 0;
+  if (w.length < reach) for (const Ball& b : air.all()) {
+    if (b.kind == 2) continue;
     double tilt = dot(b.n, up); if (tilt < 0.2 || length(end - b.centre(now)) > b.d + 0.02) continue;
-    double h = b.height(end, now) / tilt; if (h < least && h > -0.05) least = h, by = &b;
+    double h = b.height(end, now) / tilt, old = length(b.speed) > 0 ? 0.2 * std::fabs(now - b.t) : 0;  // of what moves, the latest news
+    if (h + old < least && h > -0.05) least = h + old, down = h, by = &b;
   }
-  if (by) return {w.length + least, true, by};
-  return {w.length + LEG, false, nullptr};
+  if (by) return {w.length + down, true, by, by->n};
+  // Under water, down to where the engine says the bed is. That needs no empty balls: they end at the surface of a puddle.
+  const Ball* wet = air.water(end, now, false);
+  if (wet && wet->bed > 0 && length(without(end - wet->p, up)) < 0.5) {
+    double bed = length(eye) - length(wet->p) + wet->bed, top = wet->level > 0 ? length(eye) - wet->level : bed - 0.3;
+    if (w.length > top - 0.3 && bed > w.length - 0.3) return bed < reach ? Floor{bed, true, wet, up} : Floor{INFINITY, false, nullptr, up};
+  }
+  if (w.length >= reach) return {INFINITY, false, nullptr, up};
+  return {w.length + LEG, false, nullptr, up};
 }
 
 double Pilot::fov() const { return 2 * std::atan(std::tan(WIDE / 2) / std::exp2(zoom)); }
@@ -65,8 +74,8 @@ void Pilot::take(const CpuwIntent& in) {
   if (std::isfinite(in.look[0]) && std::isfinite(in.look[1])) turn(in.look[0] * fov(), in.look[1] * fov(), 0);
   if (std::isfinite(in.zoom)) zoom = std::clamp(zoom + in.zoom, 0., MOST_ZOOM);
   if (pressed & CPUW_LAND) {
-    if (mode == WALK) vel += unit(pos) * 2;
-    mode = mode == FLY ? LAND : FLY;
+    if (mode == WALK && !(sea > 0 && length(pos) < sea)) vel += unit(pos) * 2, mode = FLY;
+    else if (mode != WALK) mode = mode == FLY ? LAND : FLY;
   }
 }
 
@@ -109,7 +118,8 @@ Vec Pilot::wish() const {
 }
 
 void Pilot::fly(double dt, double now, const Air& air) {
-  Vec u = unit(pos); const Ball* b = air.nearest(pos, now); double d = b ? std::max(b->height(pos, now), 0.) : 0;
+  Vec u = unit(pos); double d = air.room(pos, now);
+  if (sea > 0) d = std::min(d, std::max(std::fabs(length(pos) - sea), 2.));  // low over water, its surface sets the speed
   double scale = std::log(1.5 * d + 6 * d / (d + 1.5) + 0.1);
   pace += (scale - pace) * ease(dt, scale > pace ? 0.25 : 0.12);
   bool fast = held.buttons & CPUW_FAST, slow = held.buttons & CPUW_SLOW;
@@ -120,9 +130,18 @@ void Pilot::fly(double dt, double now, const Air& air) {
   vel = go(pos, vel + carry, dt, now, air) - carry;
   grounded = swimming = false;
   bool down = mode == LAND || held.move[1] < -0.5;
-  Floor f = down ? floor_below(air, pos, u, 3, now) : Floor{INFINITY, false, nullptr};
+  Floor f = down ? floor_below(air, pos, u, 3, now) : Floor{INFINITY, false, nullptr, u};
   floor = f.depth;
-  if (f.found && f.depth < (mode == LAND ? 2.5 : 1.75)) mode = WALK, legs = f.depth, up_held = 0, pushing = 0;
+  bool in = sea > 0 && length(pos) < sea + (mode == LAND ? 1 : -0.1);  // into the water
+  if (in) mode = WALK, legs = TALL, up_held = held.move[1] > 0.5 ? -INFINITY : 0, pushing = 0;
+  else if (f.found && f.depth < (mode == LAND ? 2.5 : 1.75)) mode = WALK, legs = f.depth, up_held = 0, pushing = 0;
+}
+
+// Where the water's surface is here. Swimming up from a place where it was never seen, it is still unknown.
+void Pilot::look_for_water(double dt, double now, const Air& air) {
+  const Ball* b = air.water(pos, now, false); wet = b && b->bed > 0;
+  if (!wet) { sea = 0; return; }
+  if (const Ball* s = air.water(pos, now, true)) sea = sea == 0 || std::fabs(sea - s->level) > 0.5 ? s->level : sea + (s->level - sea) * ease(dt, 0.05), flow = without(s->flow, unit(pos));
 }
 
 void Pilot::walk(double dt, double now, const Air& air, double gravity) {
@@ -130,32 +149,66 @@ void Pilot::walk(double dt, double now, const Air& air, double gravity) {
   double down_speed = std::max(0., -dot(vel, u)), reach = TALL + STEP + down_speed * 0.15;
   Floor f = floor_below(air, pos, u, reach, now);
   if (legs == 0) { if (!f.found && f.depth != INFINITY) return; legs = std::min(f.depth, TALL); }
-  bool was = grounded; grounded = f.depth < legs + 0.12; swimming = f.found && f.ball->kind == 2 && f.depth < TALL + 0.3;
-  floor = f.depth;
-  Vec under = f.found ? f.ball->speed : carry;
-  double target = swimming ? SWIM : held.move[1] < 0 ? TALL + (TALL - LOW) * held.move[1] : TALL;
-  legs += (target - legs) * ease(dt, swimming ? 0.3 : 0.12);
+  bool was = grounded; grounded = f.depth < legs + 0.12; floor = f.depth;
 
-  double rise = dot(vel, u); Vec flat = without(vel, u), want = wish();
-  up_held = held.move[1] > 0.5 ? up_held + dt : 0;
-  if (up_held > 0 && up_held <= dt * 1.5 && (grounded || was)) rise = swimming ? 3 : 4.5;  // jump
-  if (up_held > 0.4) { mode = FLY; return fly(dt, now, air); }                                  // keep holding: fly
+  // Water: carried by what is under it, slowed by its drag. Air in the lungs gets smaller with depth, so a diver
+  // floats at the surface, hangs still at about 3 m, and below that sinks slowly to the bed.
+  double deep = sea > 0 ? sea - length(pos) : wet ? 10 : -INFINITY;  // of the eye
+  double soaked = std::clamp((deep + std::min(f.depth, TALL)) / (TALL + HEAD), 0., 1.), lungs = std::max(deep, 0.);
+  double lift = soaked * (1.05 - 0.13 * (1 - 1 / (1 + lungs / 4)) + 0.14 * std::exp(-lungs / 0.4));
+  bool under = deep > 0; swimming = soaked > 0.6;
+  Vec want = wish(), stroke; double weight = gravity * (1 - lift);
+  if (swimming) {
+    Vec x = rotate(rot, {1, 0, 0}), ahead = rotate(rot, {0, 0, -1}); stroke = x * held.move[0] + ahead * held.move[2] + u * held.move[1];
+    if (double l = length(stroke); l > 1) stroke = stroke * (1 / l);
+    if (double out = dot(stroke, u); !under && out > 0) stroke += u * (-0.7 * out);  // arms cannot lift the chest out
+    if (grounded && dot(stroke, u) < 0.45) stroke = {}; else want = {};  // on the bed: walk, until going up
+  }
 
-  double speed = (fast ? 8 : slow ? 1 : 3) * (swimming ? 0.6 : std::clamp(legs / TALL, 0.4, 1.));
-  // Standing still is perfectly still, or a zoomed picture would shake.
-  bool still = length(want) == 0 && held.move[1] == 0 && f.found && f.ball->kind != 4 && std::fabs(f.depth - legs) < (resting ? 0.03 : 0.004) && std::fabs(rise) < 0.02 && length(flat) < 0.02 && length(carry) < 0.02;
-  if (still) for (const Ball& b : air.all()) if (b.closing > 0 && b.height(pos, now) < SOFT) still = false;
+  // A floor that turns: its speed at one spot against a spot a hand's width beside, at the same moment.
+  bool rides = f.found && f.ball->kind != 2 && length(f.ball->speed) > 0; Vec spot = rides ? f.ball->centre(now) - f.ball->n * f.ball->d : Vec{};
+  if (!rides) spin = 0; else for (const Ball& b : air.all()) {
+    Vec c = b.centre(now) - b.n * b.d - spot; double wide = dot(c, c);
+    if (b.kind != f.ball->kind || b.t != f.ball->t || wide < 0.04 || wide > 0.5 || std::fabs(dot(c, b.n)) > 0.01 || dot(b.n, f.ball->n) < 0.99) continue;
+    Vec more = b.speed - f.ball->speed; double w = dot(u, cross(c, more)) / wide;
+    spin = length(more - cross(u, c) * w) < 0.1 * length(more) ? w : 0; break;  // else it is another floor
+  }
+  Vec below = rides ? f.ball->speed + cross(u, pos - u * f.depth - spot) * spin : f.found && f.ball->kind != 2 ? Vec{} : swimming || !grounded ? carry : Vec{};
+  double target = held.move[1] < 0 && !(swimming && !grounded) ? TALL + (TALL - LOW) * held.move[1] : TALL;
+  legs += (target - legs) * ease(dt, 0.12);
+
+  double rise = dot(vel, u); Vec flat = without(vel, u);
+  if (held.move[1] <= 0.5) up_held = 0; else up_held = deep > 0.3 ? -INFINITY : up_held + dt;  // coming up from a dive does not take off
+  if (up_held > 0 && up_held <= dt * 1.5 && (grounded || was) && !swimming) rise = 4.5;  // jump
+  if (up_held > 0.4) { mode = FLY; return fly(dt, now, air); }                         // keep holding: fly
+
+  // Standing or floating still is perfectly still, or a zoomed picture would shake.
+  bool calm = length(want) == 0 && length(stroke) == 0 && held.move[1] == 0 && length(carry) < 0.02 && (!swimming || length(flow) < 0.01);
+  bool stands = f.found && f.ball->kind != 4 && length(f.ball->speed) == 0 && std::fabs(f.depth - legs) < (resting ? 0.03 : 0.004) && weight > 0 && std::fabs(rise) < 0.02 && length(flat) < 0.02;
+  bool floats = swimming && !under && std::fabs(weight) < (resting ? 0.3 : 0.03) && std::fabs(rise) < 0.01 && length(flat) < 0.01;
+  bool still = calm && (stands || floats);
+  if (still) for (const Ball& b : air.all()) if (b.closing > 0 && b.kind != 2 && b.height(pos, now) < SOFT) still = false;
   if (still) { resting = true; vel = carry = {}; return; }
   resting = false;
 
-  flat += (want * speed - flat) * ease(dt, grounded ? 0.08 : 0.6);
-  if (f.found && dot(f.ball->n, u) < FLAT && grounded) flat += without(f.ball->n, u) * (gravity * dt);  // too steep: slide down
-  // The legs are a damped spring that can push, and pull no harder than gravity.
+  double speed = (fast ? 8 : slow ? 1 : 3) * std::clamp(legs / TALL, 0.4, 1.) * (1 - 0.55 * soaked);
+  if (!swimming || grounded) flat += (want * speed - flat) * ease(dt, grounded ? 0.08 + 0.2 * soaked : 0.6);
+  if (f.found && dot(f.n, u) < FLAT && grounded) flat += without(f.n, u) * (gravity * dt);  // too steep: slide down
+  // The legs are a damped spring that can push, and pull no harder than the weight.
   // Where the floor is not known yet, it only stops falling.
-  double w = swimming ? 5 : 15, against = rise + dot(carry - under, u);
-  double pull = f.depth == INFINITY ? -gravity : (f.found ? w * w * (legs - f.depth) : 0) - 2 * w * against;
-  rise = std::min(rise + std::clamp(pull, -gravity, against < -1 ? 300. : 60.) * dt, std::max(rise, dot(under - carry, u) + 5));
-  if (grounded) carry += (under - carry) * ease(dt, 0.03); else carry = carry * (1 - ease(dt, 2));
+  double w = 15, against = rise + dot(carry - below, u);
+  double pull = f.depth == INFINITY ? -weight : (f.found ? w * w * (legs - f.depth) : 0) - 2 * w * against;
+  pull = std::max(-weight, std::min(pull, against < -1 ? 300. : 60.));
+  rise = std::min(rise + pull * dt, std::max(rise, dot(below - carry, u) + 5));
+  if (soaked > 0) {
+    // Arms and legs push as hard as the drag at the speed they can keep. The fast key follows the distance, like flying.
+    double open = std::min(air.room(pos, now), std::max(deep, 0.));
+    double keep = fast ? 4.5 + open : slow ? 0.6 : 1.8, thick = 3.4 / std::max(keep, 1.8);
+    Vec go = flat + u * rise - (flow - without(carry, u)) + stroke * (thick * keep * keep * soaked * dt); double s = length(go), k = thick * soaked * dt;
+    Vec slowed = go * ((std::sqrt(1 + 4 * k * s) - 1) / std::max(2 * k * s, 1e-12) * (1 - ease(dt, 0.5) * soaked));
+    if (s > 1e-9) { rise = dot(slowed, u); if (!grounded || swimming) flat = length(want) > 0 || (grounded && length(stroke) == 0) ? flat : without(slowed, u) + flow - without(carry, u); }
+  }
+  if (grounded) carry += (below - carry) * ease(dt, 0.03); else carry = carry * (1 - ease(dt, 2 - 1.7 * soaked));
 
   // Pushing against something up to chest high climbs it. Other low walls stop the legs, though the eye would pass.
   Floor front = length(want) > 0 && f.found ? floor_below(air, pos + unit(want) * 0.35, u, reach, now) : f;
@@ -181,7 +234,26 @@ void Pilot::walk(double dt, double now, const Air& air, double gravity) {
     v = side + u * dot(v, u);
   }
   vel = go(pos, v, dt, now, air) - carry;
-  if (f.found && grounded && f.ball->spin != 0) rot = unit(about(u, f.ball->spin * dt) * rot);
+  if (grounded && spin != 0) rot = unit(about(u, spin * dt) * rot);
+}
+
+// Something moved into us, or the world changed. Out the short way, in small steps, and never into what stands still.
+void Pilot::get_out(double dt, double now, const Air& air, const Ball& in, double room) {
+  trapped += dt; Vec push = in.n * (HARD + 0.02 - room); bool moves = in.kind == 4 || length(in.speed) > 0;
+  if (moves && trapped >= 0.1) {  // squeezed: wait for a spot with room that touches the surface we are in
+    push = {};
+    for (const Ball& w : air.all()) {
+      Vec way = w.centre(now) - pos; double far = length(way);
+      if (std::fabs(now - w.t) < 0.1 && w.d >= HARD && far < 1 && dot(way, in.n) > 0.9 * far && w.d >= far + room - 0.03) { push = way; break; }
+    }
+    if (length(push) == 0) return;
+  }
+  if (double l = length(push), most = 5 * dt; l > most) push = push * (most / l);
+  push += in.speed * dt;
+  if (moves) for (const Ball& w : air.all())
+    if (w.kind != 4 && w.kind != 2 && air.tells(w, pos, now) && w.height(pos + push, now) < HARD && dot(push, w.n) < 0) push = without(push, w.n);
+  pos += push;
+  if (!moves && trapped > 0.5 && length(safe) > 0) pos = safe, safe = vel = carry = {};
 }
 
 void Pilot::step(double dt, double now, const Air& air, const Planets& all) {
@@ -193,16 +265,9 @@ void Pilot::step(double dt, double now, const Air& air, const Planets& all) {
   zoom = std::clamp(zoom + held.zooming * 2.5 * dt, 0., MOST_ZOOM);
   Vec before = unit(pos);
   const Ball* b = air.tightest(pos, now); double room = b ? b->height(pos, now) : INFINITY;
-  if (room < HARD) {  // something moved into us, or the world changed: out, the short way, but never into what stands still
-    trapped += dt; Vec push = b->speed * dt + b->n * std::min(HARD + 0.02 - room, 8 * dt);
-    if (b->kind == 4) for (const Ball& w : air.all())
-      if (w.kind != 4 && air.tells(w, pos, now) && w.height(pos + push, now) < HARD && dot(push, w.n) < 0) push = without(push, w.n);
-    if (b->kind != 4 || trapped < 0.1) pos += push;
-    else for (const Ball& w : air.all()) {  // squeezed: wait for a spot with room that touches the surface we are in
-      Vec there = w.centre(now); double far = length(there - pos);
-      if (std::fabs(now - w.t) < 0.1 && w.d >= HARD && far < 1 && dot(there - pos, b->n) > 0.9 * far && w.d >= far + room - 0.03) { pos = there; break; }
-    }
-    if (trapped > 0.5 && length(safe) > 0) pos = safe, safe = vel = carry = {};
+  look_for_water(dt, now, air);
+  if (room < HARD) {
+    get_out(dt, now, air, *b, room);
   } else {
     trapped = 0;
     if (mode == WALK) walk(dt, now, air, all[planet].gravity); else fly(dt, now, air);
@@ -212,22 +277,29 @@ void Pilot::step(double dt, double now, const Air& air, const Planets& all) {
 }
 
 // Where to ask for the nearest surface, for answers that arrive `ahead` seconds from now.
-size_t Pilot::questions(double now, double ahead, const Air& air, std::array<Vec, 8>& out) const {
+size_t Pilot::questions(double now, double ahead, const Air& air, std::array<Vec, MOST_QUESTIONS>& out) const {
   size_t n = 0; Vec u = unit(pos), w = wish(), here = pos + (vel + carry) * ahead; double then = now + ahead;
   out[n++] = here;
   const Ball* b = air.nearest(here, then); if (const Ball* in = air.tightest(here, then); in && in->height(here, then) < HARD) b = in;
   if (!b) return n;
-  double room = b->height(here, then); Vec dir = length(w) > 0 ? unit(w) : length(vel) > 0.01 ? unit(vel) : Vec{};
+  double room = b->height(here, then); Vec dir = swimming && length(vel) > 0.1 ? unit(vel) : length(w) > 0 ? unit(w) : length(vel) > 0.01 ? unit(vel) : Vec{};
   bool moving = length(dir) > 0;
-  if (moving) out[n++] = here + dir * std::max(0.6 * room, 0.12);
+  if (moving) out[n++] = here + dir * std::max(0.6 * (b->kind == 2 ? air.room(here, then) : room), 0.12);
   if (room < 0.5) out[n++] = here + b->n * std::max(0.2, 0.12 - room);
+  if (wet && sea == 0) out[n++] = here + u * std::exp2(std::fmod(std::floor(now * 60), 13));  // where is the surface?
+  if (double high = length(here) - sea; sea > 0 && std::fabs(high) < 3 + length(vel) * 0.2) {  // the surface, and just below it, to get through
+    const Ball* w = air.water(here, then, false); double under = std::clamp(0.1 * (w->bed - length(w->p) + sea), 0.02, 0.2);  // the shallower, the closer to the surface
+    out[n++] = here + u * (0.5 - high); out[n++] = here - u * (under + high);
+    if (moving) out[n++] = here + without(dir, u) * 0.35 - u * (under + high);
+  }
   bool near_floor = mode == WALK || mode == LAND || held.move[1] < 0;
   if (!near_floor || room > 60) return n;
+  bool rides = grounded && length(carry) > 0;
   double reach = TALL + STEP + std::max(0., -dot(vel, u)) * 0.3;
-  for (int i = 0; i < (moving ? 2 : 1); i++) {
-    Vec at = i ? here + without(dir, u) * 0.35 : here; Floor f = floor_below(air, at, u, reach, then);
+  for (int i = 0; i < (moving || rides ? 2 : 1); i++) {
+    Vec at = i ? here + (moving ? without(dir, u) : without(rotate(rot, {1, 0, 0}), u)) * 0.35 : here; Floor f = floor_below(air, at, u, reach, then);
     double end = std::min(f.depth, reach) - 0.15;
-    out[n++] = at - u * std::max(end, 0.1);
+    if (n < out.size()) out[n++] = at - u * std::max(end, 0.1);
     if (n < out.size()) out[n++] = at - u * std::max(0.3, std::min(floor, TALL) - STEP - 0.1);
   }
   return n;

@@ -68,7 +68,7 @@ std::vector<Place> load_places(const std::string& path) {
 void smooth(const Planets& all, std::span<const CpuwAsk> q, std::span<CpuwAnswer> a) {
   for (size_t i = 0; i < q.size(); i++) {
     Vec p{q[i].pos[0], q[i].pos[1], q[i].pos[2]}, n = unit(p);
-    a[i] = {q[i].id, 1, length(p) - all[q[i].planet].radius, {n.x, n.y, n.z}};
+    a[i] = {q[i].id, 1, length(p) - all[q[i].planet].radius, {n.x, n.y, n.z}, {}, 0};
   }
 }
 

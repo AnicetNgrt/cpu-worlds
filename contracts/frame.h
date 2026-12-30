@@ -10,11 +10,11 @@
 #define CPUW_MOVERS 256
 #define CPUW_PIXEL_BYTES (CPUW_WIDTH * CPUW_HEIGHT * 3 / 2) // I420, BT.709, limited range, Y then U then V, no padding
 
-// Both sides take these from here. Raise a version when its layout changes
+// Both sides take these from here. Raise a version when its layout changes, and both when CpuwAsk or CpuwAnswer do, which carry none
 #define CPUW_CAMERA_MAGIC 0x43505557u // 'CPUW'
 #define CPUW_FRAME_MAGIC 0x43505546u  // 'CPUF'
-#define CPUW_CAMERA_VERSION 1u
-#define CPUW_FRAME_VERSION 1u
+#define CPUW_CAMERA_VERSION 2u
+#define CPUW_FRAME_VERSION 2u
 
 enum { CPUW_PELAGOS, CPUW_AURELIA, CPUW_CINDER, CPUW_VESPER, CPUW_GLACIA, CPUW_PLANETS };
 
@@ -23,8 +23,9 @@ typedef struct {
   double pos[3];  // metres from the planet's centre
   float rot[4];   // x y z w
   float vel[3];   // metres per second
-  uint32_t flags;
+  uint32_t flags; // CPUW_NOT_SOLID ...
 } CpuwMover;
+enum { CPUW_NOT_SOLID = 1 }; // surface answers leave this mover out. Players are such movers, or they would bump into themselves
 
 // Written by the platform. Read it with the sequence lock: odd means being written; read again if `lock` changed.
 typedef struct {
@@ -65,10 +66,13 @@ typedef struct {
 } CpuwFrame;
 
 // Nearest surface. SOCK_SEQPACKET at /dev/shm/cpuw/surface. Up to 64 questions per packet, answers in the same order.
+// Water is a surface only from above. A question from under water gets the nearest solid, so that players can dive.
 typedef struct { uint32_t planet, id; double time, pos[3]; } CpuwAsk;
 typedef struct {
   uint32_t id;
   uint32_t kind;     // 0 unknown yet, 1 ground, 2 water, 3 built, 4 mover
   double distance;   // metres to the nearest surface, negative inside
   double normal[3];  // unit, away from that surface
+  float velocity[3]; // metres per second of the surface at that spot, in the planet's frame. Of water: its current
+  float bed;         // metres from the asked point straight down to the solid ground below water, 0 when there is no water
 } CpuwAnswer;

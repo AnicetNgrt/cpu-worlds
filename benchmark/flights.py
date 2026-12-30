@@ -175,7 +175,7 @@ def tracks(program, ids=None, more=()):
             data = b''
             for line in text.splitlines():
                 number, time, planet, *rest = line.split()
-                data += struct.pack('<4IQQd8d6I', 0x43505557, 1, 0, int(planet), 0, 0, float(time), *map(float, rest), 0, 0, 1, 1, 0, 0)
+                data += struct.pack('<4IQQd8d6I', 0x43505557, 2, 0, int(planet), 0, 0, float(time), *map(float, rest), 0, 0, 1, 1, 0, 0)
             return r['id'], data
         yield from pool.map(fly, [r for r in routes(more) if ids is None or r['id'] in ids])
 

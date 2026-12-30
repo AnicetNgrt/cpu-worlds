@@ -1,4 +1,4 @@
-# Frame, version 1
+# Frame, version 2
 
 Owner: engine. Accepted 30 December 2026 with the memory layout platform proposed.
 
@@ -10,7 +10,9 @@ Picture number, game time, 64-bit camera position, rotation, field of view, list
 
 One finished 1920 × 1080 picture in shared memory on one VM, as YUV 4:2:0, with its picture number. The engine splits the work between VMs and joins the parts. The platform turns it into video and sends it.
 
-The engine also answers `distance and direction to the nearest surface at this point`, so players can walk, land and collide.
+The engine also answers `distance and direction to the nearest surface at this point`, how fast that surface moves, and how deep the ground lies under water, so players can walk, ride, land, collide and dive. Water is a surface only from above. Movers with the flag `CPUW_NOT_SOLID` are never in an answer.
+
+Version 2, proposed by platform on 30 December 2026: `velocity` and `bed` in the answer, `CPUW_NOT_SOLID` in this file. The camera and the picture did not change.
 
 Byte layout of both sides: [`frame.h`](frame.h). A stand-in engine that follows it is `platform/stream/standin`.
 

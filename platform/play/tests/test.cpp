@@ -1,5 +1,5 @@
 // A million random dives, walks and wall runs, with answers that arrive 0 to 50 ms late and some that never do.
-// test [runs] [seed] [number of one world, or -] [v: name every bad run]. 20,000 runs take seconds, a million a few minutes.
+// test [runs] [seed] [number of one world, or -] [v: name every bad run]. The default 14,000 take less than 10 s on 4 cores, a million 7 minutes.
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -36,15 +36,15 @@ struct Trial {
     for (size_t i = 0; i < n; i++) {
       if (r(0, 1) < 0.01) continue;  // lost
       Hit h = w.ask({q[i].pos[0], q[i].pos[1], q[i].pos[2]}, q[i].time - 1000 + 1);
-      late.push_back({now + uint64_t(r(0, 0.05) * 1e9), {q[i].id, h.kind, h.d, {h.n.x, h.n.y, h.n.z}}});
+      late.push_back({now + uint64_t(r(0, 0.05) * 1e9), h.answer(q[i].id)});
     }
     now += uint64_t(STEP * 1e9) + 1;
     bool guessed = check && t.steps % 4 == 0; Vec expected; if (guessed) expected = eye(guess);
     for (size_t i = 0; i < late.size();) if (late[i].at <= now) game.answers({&late[i].a, 1}, now), late[i] = late.back(), late.pop_back(); else i++;
     game.advance(now); Vec p = eye(c); t.steps++;
-    double real = w.ask(p, clock()).d; Vec move = p - before; double far = length(move);
+    double real = w.ask(p, clock(), false).d; Vec move = p - before; double far = length(move);
     // Anything solid on the way from the last step to this one?
-    if (w.kind != World::MOVING) for (double s = 0; s < far;) { double d = w.ask(before + move * (s / far), clock()).d; if (d <= 0) { t.through++; break; } s += std::max(d, 1e-4); }
+    if (w.kind != World::MOVING) for (double s = 0; s < far;) { double d = w.ask(before + move * (s / far), clock(), false).d; if (d <= 0) { t.through++; break; } s += std::max(d, 1e-4); }
     if (real <= 0 && w.kind != World::MOVING) t.through++;
     if (w.kind == World::MOVING && real <= 0) {  // two things that close to less than 25 cm leave no room at all: not a fall
       Vec l = w.local(p); double first = l.y, second = INFINITY;
@@ -77,11 +77,12 @@ Tally trial(const Planets& all, World::Kind kind, Rng& g) {
   int style = int(r(0, 3)); Vec start = w.start;
   if (style == 0 && kind != World::CAVES) start.y = 8 + std::exp(r(0, std::log(1e6)));
   Trial t(all, w, start, style == 1, g);
-  if (t.w.hit(start, 1).d < 0.3) return {};
+  if (t.w.hit(start, 1, false).d < 0.3) return {};
   for (int part = 0; part < 3; part++) {
     t.in = {}; if (r(0, 1) < .5) t.in.buttons = CPUW_FAST;
     if (style == 0) t.in.look[1] = float(r(-3, -.3)), t.in.move[2] = 1;                                        // dive
-    if (style == 1) t.in.look[0] = float(r(-3, 3)), t.in.move[2] = 1, t.in.move[0] = float(r(-1, 1)), t.in.move[1] = r(0, 1) < .1 ? 1.f : r(0, 1) < .1 ? -1.f : 0.f;  // walk
+    if (kind == World::WATER && style && r(0, 1) < .4) t.in.look[1] = float(r(-1, 1)), t.in.move[1] = r(0, 1) < .5 ? -1.f : float(r(-1, 1));  // swim up and down
+    if (style == 1) t.in.look[0] = float(r(-3, 3)), t.in.move[2] = 1, t.in.move[0] = float(r(-1, 1)), t.in.move[1] = r(0, 1) < .1 ? 1.f : r(0, 1) < .1 ? -1.f : t.in.move[1];  // walk
     if (style == 2) t.in.look[0] = float(r(-3, 3)), t.in.look[1] = float(r(-.5, .5)), t.in.move[2] = 1, t.in.move[0] = float(r(-1, 1));  // along walls
     t.send(); t.hold(0.1); if (style == 1 && t.in.move[1] > 0) t.in.move[1] = 0, t.send();
     t.in.turn[0] = float(r(-1, 1)) * (r(0, 1) < .5); t.send(); t.hold(r(0.1, 0.5));
@@ -93,7 +94,7 @@ Tally trial(const Planets& all, World::Kind kind, Rng& g) {
 }
 
 int main(int argc, char** argv) {
-  long runs = argc > 1 ? atol(argv[1]) : 20'000; uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1; int only = argc > 3 && argv[3][0] != '-' ? atoi(argv[3]) : -1; Planets all = load_planets("planets.json");
+  long runs = argc > 1 ? atol(argv[1]) : 14'000; uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1; int only = argc > 3 && argv[3][0] != '-' ? atoi(argv[3]) : -1; Planets all = load_planets("planets.json");
   auto t0 = std::chrono::steady_clock::now(); std::array<Tally, World::KINDS> sum; std::mutex lock; std::atomic<long> next = 0; std::vector<std::thread> pool;
   for (unsigned i = 0; i < std::thread::hardware_concurrency(); i++) pool.emplace_back([&] {
     std::array<Tally, World::KINDS> mine;

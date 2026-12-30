@@ -224,7 +224,7 @@ void answer_surface(const std::string &path) {
         const size_t count = size_t(n) / sizeof *ask;
         for (size_t i = 0; i < count; i++) {
           const double *p = ask[i].pos, len = std::max(1e-9, sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]));
-          out[i] = {ask[i].id, 1, len - RADIUS[ask[i].planet < CPUW_PLANETS ? ask[i].planet : 0], {p[0] / len, p[1] / len, p[2] / len}};
+          out[i] = {ask[i].id, 1, len - RADIUS[ask[i].planet < CPUW_PLANETS ? ask[i].planet : 0], {p[0] / len, p[1] / len, p[2] / len}, {}, 0}; // solid, still, dry
         }
         if (send(fd, out, count * sizeof *out, MSG_NOSIGNAL) < 0) break;
       }
@@ -255,7 +255,7 @@ int main(int argc, char **argv) {
         auto p = std::make_unique<Player>();
         if (!p->camera.open(d.path() / "camera", false) || !p->frame.open(d.path() / "frame", true)) continue;
         CpuwFrame &f = *p->frame;
-        f.version = 1, f.width = W, f.height = H, f.slots = CPUW_SLOTS;
+        f.version = CPUW_FRAME_VERSION, f.width = W, f.height = H, f.slots = CPUW_SLOTS;
         p->number = f.newest;
         atom(f.magic).store(CPUW_FRAME_MAGIC, std::memory_order_release);
         players[id] = std::move(p);

@@ -87,12 +87,11 @@ class Flight {
 Flight load_flight(const std::string& path, const Planets&);
 
 struct Mover { CpuwMover body; float spin[3]; float radius; int planet; };  // spin: radians per second. radius: a ball around all of it
-// Kinds and flags for the players that a camera lists. Surface answers must leave out movers with CPUW_NOT_SOLID.
-enum { CPUW_PERSON = 1, CPUW_SHIP = 2, CPUW_NOT_SOLID = 1 };
+enum { CPUW_PERSON = 1, CPUW_SHIP = 2 };  // kinds of the players that a camera lists. All have CPUW_NOT_SOLID
 struct Body { uint32_t planet, pad; CpuwMover body; };  // one player in a snapshot
 
 struct Status {
-  bool walking, landing, swimming, arriving, flying_route;
+  bool walking, landing, swimming, under_water, arriving, flying_route;
   int planet;
   double height, speed, zoom, distance;  // metres above the ground's radius, m/s, times, metres to the nearest surface
   double answer_delay;                   // seconds

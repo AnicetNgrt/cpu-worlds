@@ -1,6 +1,7 @@
 package engine
 
 // contracts/frame.h, byte for byte. The sizes are checked while compiling.
+VERSION :: 2
 WIDTH :: 1920
 HEIGHT :: 1080
 SLOTS :: 4

@@ -63,7 +63,7 @@ fn serve(folder: str) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails
     defer std.sys.Fs.close_quiet(move frame)
     std.sys.Fs.truncate(frame, 32 + SLOTS * SLOT_BYTES)?
     let head = std.bytes.Bytes.new()
-    for v in [0x43505546u32, 1, 1920, 1080, 4, 0] { head.push_u32_le(v) }
+    for v in [0x43505546u32, 2, 1920, 1080, 4, 0] { head.push_u32_le(v) }
     head.push_u64_le(0)
     let _ = std.sys.Fs.write_at(frame, 0, head.view_of())?
     while !std.sys.Fs.exists("${folder}/bench/camera")? { std.time.sleep(std.time.millis(1)) }

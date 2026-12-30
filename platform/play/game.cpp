@@ -70,29 +70,24 @@ struct Game::State {
       Hop h = hop(planets, q.planet, i, t); Vec there = h.point(q.pos);
       if (length(there) - planets[i].radius > 0.8 * own) continue;
       Vec drift = hop(planets, q.planet, i, t + 1).point(q.pos) - there;
-      q.vel = rotate(h.rot, q.vel + q.carry) + drift; q.carry = q.safe = {}; q.pos = there; q.rot = unit(h.rot * q.rot); q.planet = i;
-      for (Ball& b : p.air.balls) b.p = h.point(b.p), b.n = rotate(h.rot, b.n), b.speed = rotate(h.rot, b.speed), b.d *= 0.99;
+      q.vel = rotate(h.rot, q.vel + q.carry) + drift; q.carry = q.safe = {}; q.sea = q.spin = 0; q.pos = there; q.rot = unit(h.rot * q.rot); q.planet = i;
+      for (Ball& b : p.air.balls) b.p = h.point(b.p), b.n = rotate(h.rot, b.n), b.speed = rotate(h.rot, b.speed), b.d *= 0.99, b.bed = b.level = 0;
       return;
     }
   }
 
   Ball ball(const Question& q, const CpuwAnswer& a) const {
-    Ball b; b.p = q.p; b.n = unit(vec(a.normal)); b.d = a.distance; b.t = q.t; b.kind = a.kind;
+    Ball b; b.p = q.p; b.n = unit(vec(a.normal)); b.d = a.distance; b.t = q.t; b.kind = a.kind; b.bed = std::isfinite(a.bed) ? std::max(a.bed, 0.f) : 0;
+    Vec v = Vec{a.velocity[0], a.velocity[1], a.velocity[2]} * rate; if (!std::isfinite(length(v))) v = {};
+    if (b.kind != 2) b.speed = v; else if (b.bed > 0) b.level = length(b.p) - b.d, b.flow = v;
     if (b.d > 1e6)  // other planets, which the engine may not count
       for (int i = 0; i < int(planets.size()); i++) if (i != q.planet)
         b.d = std::min(b.d, 0.99 * (length(q.p - hop(planets, q.planet, i, time0 + (q.t - seconds(ns0)) * rate).shift_back()) - planets[i].radius - planets[i].top));
-    const Mover* owner = nullptr; double least = INFINITY; Vec touch = q.p - b.n * b.d;
-    for (const Mover& m : movers) {
+    b.closing = length(b.speed);
+    for (const Mover& m : movers) {  // could something that is not the nearest get here within a second?
       if (m.planet != q.planet) continue;
       double top = (length(Vec{m.body.vel[0], m.body.vel[1], m.body.vel[2]}) + length(Vec{m.spin[0], m.spin[1], m.spin[2]}) * m.radius) * rate;
-      Vec at = mover_at(m, q.t); if (length(q.p - at) - m.radius < b.d + top) b.closing = std::max(b.closing, top);
-      if (a.kind != 4) continue;
-      double off = length(touch - at) - m.radius, rank = off < 0 ? m.radius : 1e9 + off;  // the smallest thing that contains the spot
-      if (rank < least) least = rank, owner = &m;
-    }
-    if (owner) {
-      Vec spin{owner->spin[0], owner->spin[1], owner->spin[2]};
-      b.speed = (Vec{owner->body.vel[0], owner->body.vel[1], owner->body.vel[2]} + cross(spin, touch - mover_at(*owner, q.t))) * rate; b.spin = dot(spin, unit(q.p)) * rate;
+      if (length(q.p - mover_at(m, q.t)) - m.radius < b.d + top) b.closing = std::max(b.closing, top);
     }
     return b;
   }
@@ -159,7 +154,7 @@ void Game::advance(uint64_t now) {
       s->run(p, p.pilot, s->last, to); s->change_planet(p, s->time(to));
       for (const Queued& i : p.inputs) if (i.when <= to) p.newest = i.arrived;
       std::erase_if(p.inputs, [&](const Queued& i) { return i.when <= to; });
-      if (p.pilot.trapped > 1.5 && p.arrival.place < 0) {  // buried, for instance by a new version of the world: up to the surface
+      if (p.pilot.trapped > 4 && p.arrival.place < 0) {  // buried, for instance by a new version of the world: up to the surface
         Vec u = unit(p.pilot.pos); s->travel(p, p.pilot.planet, std::asin(u.z), std::atan2(u.y, u.x), 2, 0, 0, 1);
       }
     }
@@ -179,7 +174,7 @@ size_t Game::asks(uint64_t now, std::span<CpuwAsk> out) {
     if (Arrival& a = p.arrival; a.place >= 0 && (!a.waiting || t - a.asked > 0.25))
       if (ask(p, a.planet, a.up * (s->planets[a.planet].radius + a.height), true)) a.waiting = true, a.asked = t;
     if (p.route || t - p.asked < (p.pilot.resting && s->movers.empty() ? ASK_AT_REST : ASK_EVERY) * 0.99) continue;
-    std::array<Vec, 8> q; size_t k = p.pilot.questions(t, s->delay, p.air, q);
+    std::array<Vec, Pilot::MOST_QUESTIONS> q; size_t k = p.pilot.questions(t, s->delay, p.air, q);
     for (size_t i = 0; i < k; i++) if (ask(p, p.pilot.planet, q[i], false)) p.asked = t;
   }
   return n;
@@ -240,7 +235,7 @@ bool Game::camera(uint32_t id, uint64_t now, CpuwCamera& c) const {
 Status Game::status(uint32_t id) const {
   Player* p = s->find(id); if (!p) return {};
   const Pilot& q = p->pilot; const Ball* b = p->air.nearest(q.pos, seconds(s->last));
-  return {q.mode == Pilot::WALK, q.mode == Pilot::LAND, q.swimming, p->arrival.place >= 0, p->route != nullptr, q.planet, length(q.pos) - s->planets[q.planet].radius,
+  return {q.mode == Pilot::WALK, q.mode == Pilot::LAND, q.swimming, q.sea > 0 && length(q.pos) < q.sea, p->arrival.place >= 0, p->route != nullptr, q.planet, length(q.pos) - s->planets[q.planet].radius,
           length(q.vel + q.carry), std::exp2(q.zoom), b ? b->height(q.pos, seconds(s->last)) : 0, s->delay};
 }
 std::vector<Body> Game::snapshot() const {

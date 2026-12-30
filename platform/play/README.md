@@ -28,20 +28,22 @@ The game itself: players, one clock, movement, places, fixed flights. A C++20 li
 ## Moving
 
 - **Every answer from the engine is an empty ball**: "the nearest surface is 40 m away" means 40 m of nothing around that spot. A player only ever moves inside such balls. Late or missing answers can stop it, never let it through.
-- **Questions go ahead.** They ask about where the player will be when the answer arrives, up to 8 questions 60 times a second, and one every 0.1 s for a player who stands still.
+- **Questions go ahead.** They ask about where the player will be when the answer arrives, up to 12 questions 60 times a second, and one every 0.1 s for a player who stands still.
 - **Speed in flight** is about 1.5 times the distance to the nearest surface each second, 4 times that with the fast key. The same rule holds from 30 cm to other planets.
 - **Up** turns towards the planet between 2 radii and 0.15 radii above it. Far out there is no up.
 - **Changing planet** happens when another one is closer by a fifth. Position, speed and view are converted at the same moment.
-- **On foot** the eye rests on a damped spring above the floor: 1.7 m, 0.35 m when crouching, 0.45 m in water. Steps up to 50 cm are walked, up to 1.4 m climbed. Steeper than 53 degrees slides.
-- **Land key**: goes straight down to the ground and stands, from any height. Again, or holding up: flies.
+- **On foot** the eye rests on a damped spring above the floor: 1.7 m, 0.35 m when crouching. Steps up to 50 cm are walked, up to 1.4 m climbed. Steeper than 53 degrees slides.
+- **Moving floors** carry and turn whoever stands on them, by the speed in the answers. Someone they squeeze is pushed out at 5 m/s at most, towards a spot known to be free.
+- **In water** the player floats with the eye 15 cm above the surface. Holding down, or looking down and going ahead, dives. Buoyancy shrinks with depth: near the surface it lifts, at about 3 m it holds, below that the diver sinks slowly to the bed and walks there. Drag grows with the square of the speed. 1.8 m/s, or with the fast key faster the more room there is. Holding up swims back up. Only pressing up again at the surface flies.
+- **Land key**: goes straight down to the ground and stands, or into the water, from any height. Again, or holding up: flies.
 - The camera is the player's state carried on to the exact moment of the picture, with every input so far. Nothing is smoothed over time to hide a delay.
 
 ## What the engine must do
 
-- Leave movers with flag 1 (`CPUW_NOT_SOLID`) out of surface answers: those are players, and a player would bump into itself.
+- Fill in `velocity` and `bed`, and leave out movers with `CPUW_NOT_SOLID`, as [`contracts/frame.h`](../../contracts/frame.h) says.
+- Answer a question from under water with the nearest solid, never with the water's surface.
 - Answer for the time in the question, which lies a few milliseconds ahead.
-- Until the answers carry the speed of the surface, `play` guesses which mover it stands on: the smallest ball in `Mover::radius` around the spot.
 
 ## Test
 
-`make -j4 test` on a VM. `build/rules` checks one promise after another. `build/test 1000000` does a million random dives, walks and wall runs in eight small worlds, with answers 0 to 50 ms late and 1% lost.
+`make -j4 test` on a VM. `build/rules` checks one promise after another. `build/test 1000000` does a million random dives, walks, swims and wall runs in eight small worlds, with answers 0 to 50 ms late and 1% lost.
