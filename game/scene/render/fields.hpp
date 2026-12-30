@@ -1835,7 +1835,8 @@ struct Frame {
             surface=std::clamp(std::max(floor,stage),sea,17800.);bedOffset=float(std::min(0.,floor-surface));sheetShift=float(former-surface);
             riverWet*=float(keep);riverCover*=float(keep);riverDepth*=float(keep);riverRise*=float(keep);plunge*=float(keep);riverJet*=float(keep);desertRise*=float(keep);
             lakeStage=landSheet.water>0.f&&w>.5?float(surface-7790.):lakeStage*float(keep);
-            if(keep<=0.){riverMargin=riverEdge=1.e6f;riverSlope=riverCourse={};trunkImmersion=0.f;}
+            if(keep<=0.){desert.rise=desert.over=0.f;desert.close=false;riverMargin=riverEdge=1.e6f;riverSlope=riverCourse={};trunkImmersion=0.f;}
+            if(landSheet.water>0.f&&w>.5){riverWet=riverCover=1.f;riverDepth=landSheet.water;riverMargin=riverEdge=landSheet.river<0.f?std::min(landSheet.river,bedOffset):bedOffset;if(landSheet.river<0.f)lakeStage=0.f;}
         }
         scalarHeight=surface*1.e-6;
         if(id==4){const double q=(radius+surface)/len;iceSpot[0]=x*q;iceSpot[1]=y*q;iceSpot[2]=z*q;iceSpot[3]=surface;}
@@ -2428,17 +2429,26 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         V none;F fresh;const F z=frame.land.height<false>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,none,fresh);
         return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
     }
-    landsheet::Here known;F knownGround(0.f),knownLake(0.f),knownRough(0.f),knownSnow(0.f),knownSand(0.f),knownWet(0.f);V knownSlope(0.f);
+    landsheet::Here known;landsheet::Reach river;F knownGround(0.f),knownLake(0.f),knownRough(0.f),knownSnow(0.f),knownSand(0.f),knownWet(0.f);V knownSlope(0.f);
     if constexpr(fixedId==0)if(landsheet::on()){
         known=frame.landSheet.at(p,footprint);
         if(any(known.inside>0.f)){
             knownGround=known.template height<true>(knownSlope);knownLake=known.lakes();
             const auto fine=landsheet::detail<shading>(known,frame.landSheet,p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,knownSlope,knownGround+float(frame.landSheet.own)-knownLake);
-            knownGround=knownGround+(fine.height-frame.landSheet.fine)+frame.landSheet.low(frame.level);knownSlope=knownSlope+fine.slope;knownRough=fine.rough;knownSnow=fine.snow;knownSand=fine.sand;knownWet=fine.wet;
+            knownGround=knownGround+fine.height;knownSlope=knownSlope+fine.slope;knownRough=fine.rough;knownSnow=fine.snow;knownSand=fine.sand;knownWet=fine.wet;river=landsheet::rivers<shading>(known,knownGround,knownSlope);
+            knownGround=knownGround-frame.landSheet.fine+frame.landSheet.low(frame.level);
             if(all(known.inside>.9999f)){       // none of the older bands
-                const Bed at{knownGround,lo(hi(knownGround,frame.low+hi(knownLake,0.f)),frame.high),knownLake};
+                const Mask flows=river.flows(knownLake);const F water=sel(flows,river.level,knownLake);
+                const Bed at{knownGround,lo(hi(knownGround,frame.low+hi(water,0.f)),frame.high),sel(flows,F(0.f),knownLake)};
                 if constexpr(!shading)return at;
-                else{Surface out=at;out.normal=out.bedGradient=out.rangeGradient=out.divideGradient=knownSlope;out.margin=1.e6f;out.slopeVariance=knownRough;out.snow=knownSnow;out.coral=knownSand;out.washed=mask(F(1.f),knownSand>0.f);out.seaWet=knownWet;return out;}
+                else{
+                    Surface out=at;out.normal=out.bedGradient=out.rangeGradient=out.divideGradient=knownSlope;out.margin=1.e6f;out.slopeVariance=knownRough;out.snow=knownSnow;out.coral=knownSand;out.washed=mask(F(1.f),knownSand>0.f);out.seaWet=knownWet;
+                    if(any(flows)){      // moving water, as brook.hpp draws it: white where it is fast for its depth
+                        out.margin=sel(flows,river.away,out.margin);out.riverWet=out.riverCover=mask(sat(.5f-river.away/hi(.02f,footprint)),flows);const Mask wet=flows&(at.bed>at.raw);
+                        out.riverDepth=mask(at.bed-at.raw,wet);out.stream=mask(river.along*river.speed(),wet);out.normal=sel(wet,river.along*(0.f-river.fall),out.normal);out.snow=sel(wet,F(0.f),out.snow);
+                    }
+                    return out;
+                }
             }
         }
     }
@@ -3574,7 +3584,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     if constexpr(fixedId==0){
         layer=layer+frame.sheetShift;
         if(any(known.inside>0.f)){
-            const F w=known.inside,rest=1.f-w;layer=layer*rest+knownGround*w;ground.pool.head=sel(w>.5f,knownLake,ground.pool.head*rest);
+            const F w=known.inside,rest=1.f-w;layer=layer*rest+knownGround*w;ground.pool.head=sel(w>.5f,sel(river.flows(knownLake),river.level,knownLake),ground.pool.head*rest);
             submerged=submerged*rest;
             if constexpr(shading){
                 g=mix(g,knownSlope,w);bedGradient=mix(bedGradient,knownSlope,w);rangeGradient=mix(rangeGradient,knownSlope,w);divideGradient=mix(divideGradient,knownSlope,w);

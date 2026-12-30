@@ -14,13 +14,15 @@
 //
 // A layer that a square does not have comes from the wider square round it, else it is 0. here.has(layer) asks for the eye's surroundings.
 namespace peri::landsheet {
-enum Layer:int {ground=1,water=2,ice=3,lake=4,lake_level=5,known=6,rock=10,hardness=11,bed_e=12,bed_n=13,bed_thickness=14,bed_height=15,crack_direction=16,crack_spacing=17,surface_age=19,
+enum Layer:int {ground=1,water=2,ice=3,lake=4,lake_level=5,known=6,river_lines=7,rock=10,hardness=11,bed_e=12,bed_n=13,bed_thickness=14,bed_height=15,crack_direction=16,crack_spacing=17,surface_age=19,
     loose=20,grain=21,sorting=22,roundness=23,soil=24,dust=25,flow_e=30,flow_n=31,catchment=32,wetness=33,wave_height=34,tide=36,
     snow=40,snow_density=41,snow_age=42,ice_flow_e=43,ice_flow_n=44,snow_drift=46,crevasse=47,crevasse_direction=48,warmth=50,warmth_swing=51,rain=52,wind_e=53,wind_n=54,wind_turn=55,sunlight=56,
     plant=60,cover=61,plant_height=62,plant_health=63,lichen=65,tree_cover=66,needle_share=67,shrub_share=68,sand=69,shore=91,wash=93,beach=94,cliff=95,red=96,green=97,blue=98};
 constexpr int LAYERS=100,LEVELS=14,SQUARES=8;
 constexpr uint32_t MAGIC=0x444e414c,VERSION=1;      // "LAND"
-enum Type:uint32_t {U8=1,I8=2,U16=3,I16=4,F32=5};     // F32 only for ground: coefficients of a cubic B-spline, metres over the sea
+enum Type:uint32_t {U8=1,I8=2,U16=3,I16=4,F32=5,LINES=6};     // F32 only for ground: coefficients of a cubic B-spline, metres over the sea. LINES only for rivers
+constexpr int PIECE=14;      // numbers in one piece of a river: start, control point and end of its curve (x, y, metres from the middle of the tile), height of the water at these three over the sea, half its width, its depth, how far the ground there stands over the bank (three as well)
+// Rivers: n x n tiles of `scale` metres, 32 bits each: first piece * 32 + number of pieces; at start[1] the pieces, up to start[2]. `offset`: the widest ray that looks for them.
 // File, little-endian: 16 words {MAGIC, VERSION, squares, rows, ...}; then 32 words for each square, the widest first: {cells along a side, first row, rows, 0, double cell, c[3], e[3], f[3]};
 // then a Row for each layer of each square; then the data: the cells row by row, then the means of 2 x 2, 4 x 4 ... (for kinds the most common one). x runs along e, y along f, as in ranges.hpp.
 struct Row {uint32_t layer,type,n,levels;float scale,offset;uint64_t at;uint64_t start[LEVELS];};      // at: byte in the file; start: byte of each level after that. value = stored * scale + offset
@@ -40,8 +42,8 @@ struct Map {
             q.cell=d[0];for(int j=0;j<3;j++)q.c[j]=d[1+j],q.e[j]=d[4+j],q.f[j]=d[7+j];q.half=.5*q.n*q.cell;
             if(q.n<64||q.n>8192||(q.n&(q.n-1))||w[1]+w[2]>h[3]||!(q.cell>0))wrong();
             for(uint32_t r=w[1];r<w[1]+w[2];r++){
-                const Row& a=rows[r];if(a.layer>=LAYERS||a.type<U8||a.type>F32||(a.type==F32)!=(a.layer==ground)||a.levels<1||a.levels>LEVELS||a.n<4||a.n>uint32_t(q.n)||(a.n&(a.n-1))||(a.n>>(a.levels-1))<4)wrong();
-                const size_t side=a.n>>(a.levels-1),one=a.type==F32?4:a.type>=U16?2:1;if(a.at+a.start[a.levels-1]+side*side*one>bytes)wrong();
+                const Row& a=rows[r];if(a.layer>=LAYERS||a.type<U8||a.type>LINES||(a.type==F32)!=(a.layer==ground)||(a.type==LINES)!=(a.layer==river_lines)||a.levels<1||a.levels>LEVELS||a.n<4||a.n>uint32_t(q.n)||(a.n&(a.n-1))||(a.n>>(a.levels-1))<4)wrong();
+                const size_t side=a.n>>(a.levels-1),one=a.type>=F32?4:a.type>=U16?2:1;if(a.at+a.start[a.levels-1]+side*side*one>bytes||(a.type==LINES&&(a.start[1]>a.start[2]||a.at+a.start[2]>bytes)))wrong();
                 q.of[a.layer]=&a;
             }
         }
@@ -96,11 +98,11 @@ struct Here {
 // One eye and the packets of rays around it.
 struct Eye {
     struct Local {float whole[2][LEVELS],part[2][LEVELS],inv[LEVELS],u,v;Vec e,f;bool near=false;} local[SQUARES];
-    erosion::Origin places{};int count=0;double inside=0,own=0;float water=0.f,fine=0.f;      // at the eye's foot: the sheet's ground in metres over the sea, the depth of a lake on it, and what land-detail.hpp adds
+    erosion::Origin places{};int count=0;double inside=0,own=0;float water=0.f,fine=0.f,river=1.e6f;      // at the eye's foot: the sheet's ground in metres over the sea, the depth of the water on it, what land-detail.hpp adds, and the way to the bank if that water is a river (negative, else 1e6)
     double ground()const{return own+double(fine);}
     F low(float level)const{return F(float(7790.+ground()-double(level)));}      // from the ground here to the datum of a frame at this level
     void init(double x,double y,double z){      // metres from the middle of the planet, on its datum
-        count=0;inside=own=0;water=fine=0.f;if(!on())return;
+        count=0;inside=own=0;water=fine=0.f;river=1.e6f;if(!on())return;
         places.init(x,y,z);own=height(x,y,z,inside);
         for(int k=0;k<active.count;k++){
             const Square& q=active.list[k];Local& a=local[k];a.near=x*q.c[0]+y*q.c[1]+z*q.c[2]>0;if(!a.near)continue;count=k+1;
@@ -219,7 +221,7 @@ template<bool grad> inline F Here::height(V& slope)const{
         const F w=part[k].weight,more=value-sum;sum=sum+w*more;
         if constexpr(grad){      // and the seam between the two leans too
             const F u=part[k].du+a.u,v=part[k].dv+a.v,x=absF(u),y=absF(v),t=sat((float(q.half)-hi(x,y))*float(16/q.half)),lean=more*t*(1.f-t)*float(-96/q.half);const auto along=x>y;
-            tilt=mix(tilt,mine,w)+V(a.e)*mask(sel(u>0.f,lean,0.f-lean),along)+V(a.f)*mask(sel(v>0.f,lean,0.f-lean),!along);
+            tilt=mix(tilt,mine,w)+V(a.e)*mask(sel(u>0.f,lean,0.f-lean),along)+V(a.f)*mask(sel(v>0.f,lean,0.f-lean),Mask(~along));
         }
     }
     if constexpr(grad)slope=tilt;return sum;

@@ -393,6 +393,7 @@ struct Horizon {
         // Pelagos reflects through broad() with the primary radial rank.
         // Magnification can refine azimuth but must keep that rank's pitch.
         bool close=certify&&(f.id==0||!key.lens.grid)&&f.clearance*.059f<24.f;
+        const bool known=f.id==0&&f.landSheet.inside>0.;      // the crests of the sheet are steeper than those of the older land
         auto countAt=[&](int octave){
             // From one eighth to sixteen metres keep at least 128
             // pressure chords per doubling. At the maximum Glacia
@@ -400,7 +401,7 @@ struct Horizon {
             if(close&&octave>=-3&&octave<=3)return 128;
             if((f.id==0||f.id==3)&&dunes::enabled(f.id)&&f.desert.close)return octave<4?32:octave<13?256:128;
             return f.id==4?(octave<6?32:octave<13?256:128):
-                   f.id==2?(octave<6?32:octave<13?128:64):
+                   f.id==2||known?(octave<6?32:octave<13?128:64):
                    f.id==3?(octave<6?32:64):
                            (octave<6?16:octave<13?32:64);
         };
@@ -484,7 +485,7 @@ struct Horizon {
         firstSample=place->firstSample;lastSample=place->lastSample;ridgeEnd=place->ridgeEnd;
         samples=place->samples;offsetAt=place->offsetAt;
         if(ephemeris::enabled()&&f.id==0&&!relief)relief=std::make_shared<Relief>(lastSample-firstSample+2);
-        if(relief&&lastSample-firstSample+1<=(dunes::enabled()&&f.desert.close?255:128)*lightRows){
+        if(relief&&lastSample-firstSample+1<=((dunes::enabled()&&f.desert.close)||known?255:128)*lightRows){
             bands=std::make_unique<Bands[]>(groups);
             boundary.open(size_t(spokes)*2*((lastSample-firstSample)/lightRows+1));
             // The row before the first is always lit. The other suns are

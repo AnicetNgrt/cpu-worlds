@@ -1,5 +1,5 @@
 #pragma once
-#include "land-sheet.hpp"
+#include "land-river.hpp"
 #include "erosion.hpp"
 // Shapes finer than the cells of the sheet, down to 30 cm. They follow from the cell they stand in: its slope, its rock and beds, its loose ground, its plants, its water. No pattern that knows nothing of the land, and
 // nothing wider than a cell: that is in the sheet. Every shape averages to nothing over its own width, so the cell keeps its height and a wide ray sees the cell. What a ray is too wide to see stays as roughness.
@@ -25,10 +25,11 @@ template<bool grad> inline Detail detail(const Here& here,const Eye& eye,V p,V u
     const V level=slope-up*dot(up,slope);const F steep=sqrtF(dot(level,level));
     return detail<grad>(Spot{here,eye,p,up,footprint,level,height,steep,level*(-1.f/hi(steep,1.e-6f))});
 }
-// The eye stands on the fine shapes too, and on the water of a lake.
+// The eye stands on the fine shapes too, and on the water of a lake or river.
 inline void settle(Eye& eye,Vec up){
     if(eye.inside<=0)return;
-    const auto here=eye.at(V(0.f),F(0.f));V land(0.f);here.height<true>(land);const F stage=here.lakes(),h=detail<false>(here,eye,V(0.f),V(up),F(0.f),land,F(float(eye.own))-stage).height;
-    alignas(64) float t[sizeof(F)/4];std::memcpy(t,&h,sizeof t);eye.fine=t[0];std::memcpy(t,&stage,sizeof t);eye.water=t[0]>0.f?std::max(0.f,float(double(t[0])-eye.ground())):0.f;
+    const auto here=eye.at(V(0.f),F(0.f));V land(0.f);const F base=here.height<true>(land),lake=here.lakes();F all=base+detail<false>(here,eye,V(0.f),V(up),F(0.f),land,F(float(eye.own))-lake).height;
+    const Reach river=rivers<false>(here,all,land);const Mask flows=river.flows(lake);const auto one=[](F v){return _mm512_cvtss_f32(v.v);};
+    eye.fine=one(all-base);const float stage=one(sel(flows,river.level,lake));eye.water=stage>0.f?std::max(0.f,float(double(stage)-eye.ground())):0.f;eye.river=(flows&1)&&eye.water>0.f?one(river.away):1.e6f;
 }
 }
