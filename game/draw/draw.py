@@ -52,7 +52,7 @@ def main():
         for n in os.listdir(f'{DATA}/server'):
             os.symlink(f'{DATA}/server/{n}', f'{work}/server/{n}')
         subprocess.run(['node', f'{HERE}/views.mjs', f'{work}/cameras', now, os.path.abspath(a.views)], check=True, cwd=DATA, stdout=sys.stderr,
-                       env={**base, **settings('gateway', cache), 'GAME_SERVER': f'{work}/server'})
+                       env={**base, **settings('gateway', cache), 'PERI_SITES': settings('worker', cache)['PERI_SITES'], 'GAME_SERVER': f'{work}/server'})
         env = {**base, **settings('worker', cache), 'PERI_PLACE_FOLDER': work, 'PERI_SKY_CACHE': cache}
         with open(f'{out}/errors.txt', 'w') as errors:
             r = subprocess.run([program, f'{work}/cameras', str(a.threads)], cwd=work, env=env, stderr=errors,
