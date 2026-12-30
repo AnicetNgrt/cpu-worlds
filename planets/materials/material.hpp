@@ -1,18 +1,10 @@
 // The state of a spot -> colour, roughness, small shape, light let through, glow. 16 spots at a time, no libraries.
 // Same input, same output, on every machine (compile with -ffp-contract=off). How it works and where the numbers come from: README.md.
 #pragma once
-#include <cstdint>
-#if defined(__AVX512F__)
-#include <immintrin.h>
-#else
 #include <cmath>
-#endif
+#include "shapes.hpp"
+#include "table.hpp"
 namespace cw::material {
-#define CW_IN inline __attribute__((always_inline))
-inline constexpr int LANES = 16;
-typedef float F __attribute__((vector_size(64)));
-typedef int32_t I __attribute__((vector_size(64)));
-
 // Give every layer in the unit of layers.def (already times scale plus offset). What a tile does not have is 0. {} fills all with 0.
 struct Spot {
   F pixel;                    // width of the pixel on the surface, m
@@ -22,7 +14,9 @@ struct Spot {
   I rock, plant, cause;       // take the nearest cell, do not blend
   F surface_age, loose, grain, sorting, roundness, soil, dust, wetness, snow, snow_density, snow_age, ice, warmth, rain;
   F cover, plant_health, lichen, heat, sulphur, melt;
+  F bed_e, bed_n, bed_thickness, bed_height, crack_direction, crack_spacing;
   F plants_drawn;             // 0-1, share of the plants that the engine draws as geometry; the rest is mixed into the ground
+  F sx, sy, sz;               // direction to the main light, for the shadows of stones; 0 0 0 for none
 };
 struct Look {
   F red, green, blue;                         // share of light sent back, linear Rec.709, without the mirror part
@@ -33,84 +27,28 @@ struct Look {
   F slope_variance;                           // mean of the squared slope of shapes smaller than the pixel
   F glow_red, glow_green, glow_blue;          // light sent out, cd/m2, linear Rec.709
   F nx, ny, nz, height;                       // normal with small shapes; their height above the ground, m
+  F sunlit, open;                             // 0-1: main light and sky that get past the small shapes
 };
 
 namespace detail {
-CW_IN F f(float v) { return F{} + v; }
-CW_IN F lo(F a, F b) { return a < b ? a : b; }
-CW_IN F hi(F a, F b) { return a > b ? a : b; }
-CW_IN F clamp(F v, float a, float b) { return lo(hi(v, f(a)), f(b)); }
-CW_IN F mix(F a, F b, F t) { return a + (b - a) * t; }
-CW_IN F step(F v, float a, float b) { F t = clamp((v - a) * (1 / (b - a)), 0, 1); return t * t * (3 - 2 * t); }
-#if defined(__AVX512F__)
-CW_IN F root(F v) { return _mm512_sqrt_ps(v); }
-CW_IN F pick(const float* table, I i) { return _mm512_permutex2var_ps(_mm512_loadu_ps(table), (__m512i)i, _mm512_loadu_ps(table + 16)); }  // 32 entries
-#else
-CW_IN F root(F v) { for (int i = 0; i < LANES; i++) v[i] = std::sqrt(v[i]); return v; }
-CW_IN F pick(const float* table, I i) { F r; for (int k = 0; k < LANES; k++) r[k] = table[i[k] & 31]; return r; }
-#endif
-CW_IN F whole(F v) { F t = __builtin_convertvector(__builtin_convertvector(v, I), F); return t > v ? t - 1 : t; }  // floor
-CW_IN F exp2(F v) {  // error under 2e-5
-  v = clamp(v, -120, 120); F w = whole(v), t = v - w;
-  F p = 1 + t * (0.693147f + t * (0.2402265f + t * (0.0554953f + t * (0.0096757f + t * 0.0014555f))));
-  return p * (F)((__builtin_convertvector(w, I) + 127) << 23);
-}
-CW_IN F exp(F v) { return exp2(v * 1.44269504f); }
-CW_IN F log2(F v) {  // v > 0, error under 2e-4
-  I b = (I)v; F e = __builtin_convertvector((b >> 23) - 127, F), m = (F)((b & 0x7fffff) | 0x3f800000) - 1;
-  return e + m * (1.4419735f + m * (-0.7097334f + m * (0.4159837f + m * (-0.1935711f + m * 0.0453474f))));
-}
 CW_IN F covered(F depth, float full) { return 1 - exp(depth * (-1 / full)); }  // share hidden under a layer; 63% at `full`
-
-struct C { F r, g, b; };
-CW_IN C mix(C a, C b, F t) { return {mix(a.r, b.r, t), mix(a.g, b.g, t), mix(a.b, b.b, t)}; }
-CW_IN C operator*(C a, F s) { return {a.r * s, a.g * s, a.b * s}; }
-CW_IN C operator+(C a, C b) { return {a.r + b.r, a.g + b.g, a.b + b.b}; }
 
 // Kubelka and Munk: k = absorption / scattering. Powders, soils, rock, snow and ice all live in k, where mixing is adding.
 constexpr float k_of(float r) { return (1 - r) * (1 - r) / (2 * r); }
 CW_IN F back(F k) { return 1 + k - root(k * k + 2 * k); }  // reflectance
 CW_IN C back(C k) { return {back(k.r), back(k.g), back(k.b)}; }
 
-enum Stuff {
-#define ROCK_COLOUR(...)
-#define GLOW(...)
-#define STUFF(name, ...) name,
-#include "table.def"
-#undef STUFF
-  STUFFS
-};
-inline constexpr float STUFF_K[][3] = {
-#define STUFF(name, r, g, b) {k_of(r), k_of(g), k_of(b)},
-#include "table.def"
-#undef STUFF
-};
-#undef GLOW
-#define STUFF(...)
-#define GLOW(...) {__VA_ARGS__}
-#undef ROCK_COLOUR
-#define ROCK_COLOUR(...)
-inline constexpr float HOT[6] =
-#include "table.def"
-;
-#undef GLOW
-#define GLOW(...)
-#undef ROCK_COLOUR
 struct RockTable { float k[9][32]; };  // fresh, weathered, sand; r, g, b of each
 constexpr RockTable make_rocks() {
-  RockTable t{}; int n = 0;
-#define ROCK_COLOUR(name, ...) { const float r[9] = {__VA_ARGS__}; for (int i = 0; i < 9; i++) t.k[i][n] = k_of(r[i]); n++; }
-#include "table.def"
-#undef ROCK_COLOUR
-  for (; n < 32; n++) for (int i = 0; i < 9; i++) t.k[i][n] = t.k[i][0];
+  RockTable t{}; const int count = sizeof ROCK_COLOUR / sizeof ROCK_COLOUR[0];
+  for (int n = 0; n < 32; n++) for (int i = 0; i < 9; i++) t.k[i][n] = k_of(ROCK_COLOUR[n < count ? n : 0][i]);
   return t;
 }
-#undef STUFF
-#undef GLOW
 inline constexpr RockTable ROCKS = make_rocks();
 inline constexpr int FIRST_ICE = 18, LAST_ICE = 19;  // water_ice, salty_ice in rocks.def
 
-CW_IN C stuff(Stuff s) { return {f(STUFF_K[s][0]), f(STUFF_K[s][1]), f(STUFF_K[s][2])}; }
+CW_IN C stuff(Stuff s) { const float* c = STUFF_COLOUR[s]; return {f(k_of(c[0])), f(k_of(c[1])), f(k_of(c[2]))}; }
+CW_IN C pigment(const float* p, F percent) { return {percent * p[0], percent * p[1], percent * p[2]}; }
 CW_IN C seen(Stuff s) { return back(stuff(s)); }
 CW_IN C rock(int state, I id) { return {pick(ROCKS.k[state * 3], id), pick(ROCKS.k[state * 3 + 1], id), pick(ROCKS.k[state * 3 + 2], id)}; }
 
@@ -122,6 +60,14 @@ CW_IN C snow_k(F size, F dirt) {
   auto one = [&](int c) { return 6.5f * size * (ICE_ABSORBS[c] + dirt * (917 * dust[c])); };
   return {one(0), one(1), one(2)};
 }
+// Shares of the ground hidden by the stones of one class when `filled` of its cells hold one. Measured by check.cpp.
+CW_IN F packing(F roundness) { return mix(f(0.36f), f(0.44f), roundness); }
+inline constexpr int SMALLEST = -10, LARGEST = 1, CLASSES = LARGEST - SMALLEST + 1;       // classes of stones: 1 mm to 2 m
+inline constexpr float CLODS[CLASSES] = {0.26f, 0.37f, 0.42f, 0.37f, 0.26f, 0.14f, 0.06f, 0.02f, 0, 0, 0, 0};  // usual share of each size in crumbly soil
+inline constexpr float STONE_SLOPE = 0.75f, LEDGE_SLOPE = 0.06f, FACET_SLOPE = 0.35f;  // mean squared slopes, measured by check.cpp
+
+// Share of a pixel `wide` at `from` metres from the middle of a crack that the crack fills, `half` on each side.
+CW_IN F cut_by(F from, F half, F wide) { return clamp((lo(from + 0.5f * wide, half) - hi(from - 0.5f * wide, -half)) / wide, 0, 1); }
 }  // namespace detail
 
 inline void look(const Spot& s, Look& out) {
@@ -130,78 +76,210 @@ inline void look(const Spot& s, Look& out) {
   // Rock: a rind grows with time, faster where it is warm and wet. Dry old rock gets a dark varnish.
   const F damp = clamp(s.rain * (1 / 1000.f), 0, 1), warm = step(kelvin, 255, 300);
   const F rind = step(s.surface_age + 3 * damp * warm, 7, 15), varnish = step(s.surface_age, 11, 17) * step(s.rain, 400, 60) * step(kelvin, 265, 285) * 0.7f;
+  const I icy = (s.rock >= FIRST_ICE) & (s.rock <= LAST_ICE);
   C rock_k = mix(rock(0, s.rock), rock(1, s.rock), rind);
   // Loose material: stones look like their rock, sand and finer brighten as grains shrink (k grows with size^0.6, USGS size series).
   const F spread = 0.35f + 3.2f * (1 - s.sorting);  // of log2 size
-  const F middle = s.grain, stones = 1 / (1 + exp2((1 - middle) * 2.4f / spread));  // area share of grains over 2 mm
-  const F fine = lo(middle, one), size_k = exp2((clamp(fine, -7, 1) + 2) * 0.6f);
-  // Iron from weathering coats grains: red hematite where it is warm, yellow goethite where it is cool.
-  const F iron = rind * (0.25f + 0.75f * damp) * step(kelvin, 262, 296) * 0.05f, red = step(kelvin, 283, 300) * 0.35f;
-  C fines_k = rock(2, s.rock) * size_k + (stuff(goethite) * (1 - red) + stuff(hematite) * red) * iron;
-  const F humus_share = 0.30f * covered(s.soil, 0.35f);
-  fines_k = fines_k + stuff(humus) * humus_share;
+  const F middle = s.grain, stony = 1 / (1 + exp2((1 - middle) * 2.4f / spread));  // area share of grains over 2 mm
+  const F size_k = exp2((clamp(middle, -4, 1) + 2) * 0.6f);
+  // Iron from weathering coats grains: red hematite where it is warm, yellow goethite where it is cool. Up to 5% in old warm wet ground.
+  const F iron = rind * (0.35f + 0.65f * damp) * step(kelvin, 250, 298) * 5, red = 0.12f + step(kelvin, 285, 300) * 0.6f;
+  C fines_k = rock(2, s.rock) * size_k + pigment(GOETHITE, iron * (1 - red)) + pigment(HEMATITE, iron * red) + stuff(humus) * (0.30f * covered(s.soil, 0.35f));
+  // Without air the sun's wind darkens old dust (nanometre iron).
+  const F airless = s.rain + s.wetness > 0 ? zero : one, tanned = airless * step(s.surface_age, 15, 28);
+  fines_k = fines_k + C{f(0.9f), f(1.0f), f(1.15f)} * (tanned * 1.6f);
+  rock_k = rock_k + pigment(GOETHITE, iron * 0.35f * (1 - red)) + pigment(HEMATITE, iron * 0.35f * red);
   // Water in the pores: light is thrown forward and swallowed more (Twomey 1986).
-  const F wet = s.wetness * s.wetness * (3 - 2 * s.wetness);
-  auto wetter = [&](C k, F share, float more) { return k * (1 + share * more); };
-  C bare = back(wetter(rock_k, wet, 0.8f));
-  bare = mix(bare, seen(detail::varnish), varnish * (1 - s.lichen));
-  C lichens = mix(mix(seen(lichen_dark), seen(lichen_grey), step(s.rain, 1500, 300)), seen(moss), step(s.rain, 800, 1800));
-  bare = mix(bare, lichens, s.lichen);
-  C fines = back(wetter(fines_k, wet, 2.2f));
-  C loose = mix(fines, bare, stones);
+  const F wet = s.wetness * s.wetness * (3 - 2 * s.wetness), film = step(s.wetness, 0.85f, 1);
+  auto wetter = [&](C k, float more) { return k * (1 + wet * more); };
+  C bare = mix(back(wetter(rock_k, 0.8f)), seen(detail::varnish), varnish);
+  // Round stones have travelled, so they come from several rocks: quartzite, basalt, sandstone.
+  const F foreign = s.roundness * 0.5f; const I others[3] = {I{} + 10, I{} + 2, I{} + 6}; C guest[3]; for (int i = 0; i < 3; i++) guest[i] = back(wetter(rock(1, others[i]), 0.8f));
+  const C pebble = mix(bare, (guest[0] + guest[1] + guest[2]) * f(1 / 3.f), foreign);
+  const C fines = back(wetter(fines_k, 2.2f)), loose = mix(fines, pebble, stony);
   const F grain_m = exp2(middle) * 0.001f, loose_share = 1 - exp(s.loose / (-0.02f - grain_m)), ground_share = hi(loose_share, covered(s.soil, 0.03f));
-  C c = mix(bare, loose, ground_share);
-  // Film of water: a flat mirror. Porous ground shows it only when full.
-  const F film = step(s.wetness, 0.85f, 1);
-  F slope = mix(f(0.16f), mix(f(0.05f), f(0.20f), stones), ground_share), rough = f(0.85f), mirror = f(0.04f);
-  slope = mix(slope, slope * 0.35f, film * (1 - stones)); rough = mix(rough, f(0.25f), film * 0.6f); mirror = mix(mirror, f(0.022f), film);
+
+  // ---- Small shapes. Each class of things fades from single things to its average as pixels grow, so the average never changes.
+  F s1 = zero, s2 = zero, hidden = zero, height = zero, sunlit = one, open = one, rank = f(0.5f), stones_left = one;  // slopes; slope variance too small to see; place in the order from low to high, 0-1; ground without drawn stones
+  Frame g{}; const bool near = any(s.pixel < 1.7f);
+  if (near) g = make_frame(s.x, s.y, s.z, s.fx, s.fy, s.fz, V{s.nx, s.ny, s.nz}, V{s.ux, s.uy, s.uz});
+  // Broken rock: ledges and faces at every size, following the main cracks where the rock has any. Weathering and ice wear them down.
+  F d1 = one, d2 = zero; const F square = s.crack_spacing != 0 ? f(0.8f) : zero;
+  if (near) {  // east, turned by the crack direction toward north, laid flat on the ground
+    F el = 1 / root(s.ux * s.ux + s.uy * s.uy + 1e-9f), ex = -s.uy * el, ey = s.ux * el, nx = -s.uz * ey, ny = s.uz * ex, nz = s.ux * ey - s.uy * ex, turn = s.crack_direction * (1 / 360.f);
+    auto wave = [&](F t) { t = t - whole(t + 0.5f); F y = t * (8 - 16 * size(t)); return y * (0.775f + 0.225f * size(y)); };  // sine of whole turns
+    F si = wave(turn), co = wave(turn + 0.25f), wx = ex * co + nx * si, wy = ey * co + ny * si, wz = nz * si;
+    d1 = wx * g.ax + wy * g.ay + wz * g.az; d2 = wx * g.bx + wy * g.by + wz * g.bz; F dl = 1 / root(d1 * d1 + d2 * d2 + 1e-6f); d1 *= dl; d2 *= dl;
+  }
+  F bumps = zero, bumps_size = f(1e-9f), rock_tone = one, stain = zero;
+  const F solid = 1 - ground_share, worn = mix(one, f(0.7f), rind) * (s.cause == 9 ? f(0.35f) : one), rugged = worn * solid;
+  for (int k = 0; k >= -3; k -= 3) {
+    const float c = cell_size(k); const F v = visible(f(c), s.pixel) * step(solid, 0, 0.1f);
+    if (any(v > 0)) {
+      Ledges h = ledges(g, k, square, d1, d2, worn); s1 += h.slope1 * v; s2 += h.slope2 * v; height += h.height * v * c; bumps += h.height * v * c * 0.3f; bumps_size += v * (c * c * 0.0009f);
+      rock_tone *= 1 + h.tone * v * 0.09f; stain += h.stain * v * 0.35f;
+    }
+    hidden += rugged * rugged * (LEDGE_SLOPE * (1 - v * v));
+  }
+  // Small faces on rock; loose ground has them too, but lower.
+  const F uneven_rock = rugged * 0.42f, uneven_loose = ground_share * mix(f(0.10f), f(0.22f), covered(s.soil, 0.1f)) * step(s.wetness, 1.1f, 0.5f) + ground_share * airless * 0.12f;  // (the ground itself carries larger shapes)
+  F fine1 = zero, fine2 = zero;
+  for (int k = -1; k >= -10; k--) {
+    const float c = cell_size(k), steep = std::exp2(-0.2f * float(k + 5)); const F v = visible(f(c), s.pixel), uneven = uneven_rock + uneven_loose * (k > -3 ? 0.f : k == -3 ? 0.6f : 1.f);
+    if (any(v > 0)) {
+      Facets h = facets(g, k); F a = uneven * v * steep; (k > -5 ? s1 : fine1) += h.slope1 * a; (k > -5 ? s2 : fine2) += h.slope2 * a; height += h.height * a * c;
+      if (k >= -6) { bumps += h.height * a * c; bumps_size += a * a * (c * c * 0.05f); rock_tone *= 1 + h.height * v * 0.16f; stain += h.height * v * 0.5f; }
+    }
+    hidden += uneven * uneven * (steep * steep * FACET_SLOPE * (1 - v * v));
+  }
+  bumps_size = root(bumps_size);
+  rank = 1 / (1 + exp(bumps / bumps_size * -1.7f)); open = clamp(0.94f + 0.06f * bumps / bumps_size, 0.6f, 1);
+  // Low places fill with loose material first.
+  const F sharp = clamp(0.02f / s.pixel, 0, 6), loose_here = mix(ground_share, clamp((ground_share - rank) * (1 + sharp) + ground_share + (0.5f - ground_share) * clamp(sharp, 0, 1), 0, 1), clamp(sharp, 0, 1) * step(ground_share, 0, 0.05f) * step(ground_share, 1, 0.95f));
+  // Stones, by size. Soil sticks together in crumbs and clods, which are drawn the same way but have the colour of the soil.
+  const F crumbs = hi(covered(s.soil, 0.08f) * step(s.wetness, 1, 0.4f), airless * 0.12f) * (1 - stony);
+  F full[CLASSES], share[CLASSES], earth[CLASSES], all = one; C drawn = {zero, zero, zero}, between = loose;
+  const F narrow = 1 / spread, pack = packing(s.roundness) * (near ? g.lean : one), most = 1 - exp(-pack);
+  for (int i = 0; i < CLASSES; i++) {  // a bell curve of sizes, with a longer tail of small stones that fill the gaps
+    F x = (float(i + SMALLEST) + 9.65f - middle) * narrow, t = hi(1 - x * x * (x < 0 ? f(1 / 24.f) : f(1 / 12.f)), zero), t3 = t * t * t;
+    full[i] = lo(t3 * t3 * (0.4f * narrow), f(0.5f)); if (i > 0) all *= 1 - full[i];
+  }
+  const F keep = lo(one, 0.95f * stony / hi(1 - all, f(1e-4f)));  // never more stones than there are
+  for (int i = 0; i < CLASSES; i++) {
+    F want = full[i] * (i > 0 ? keep : 1 - stony), clod = crumbs * CLODS[i]; earth[i] = i > 0 ? clod / (clod + want + 1e-6f) : one;
+    share[i] = lo(want + clod, most); stones_left *= 1 - share[i];
+    if (near) { F w = share[i]; full[i] = lo(w * (1 + w * (0.5f + w * (0.333f + w * 0.4f))) / pack, one); drawn = mix(drawn, mix(pebble, fines, earth[i]), w); }
+  }
+  if (near) { F rest = 1 / stones_left; between = {hi((loose.r - drawn.r) * rest, fines.r * 0.2f), hi((loose.g - drawn.g) * rest, fines.g * 0.2f), hi((loose.b - drawn.b) * rest, fines.b * 0.2f)}; }
+  C on_loose = between; Shadow shadows[CLASSES]; I own_class = I{} - 99; bool shown[CLASSES];
+  F lx = zero, ly = zero; const bool sun = any((s.sx != 0) | (s.sy != 0) | (s.sz != 0));
+  if (near && sun) { F up = 1 / hi(s.sx * s.nx + s.sy * s.ny + s.sz * s.nz, f(0.08f)); lx = (s.sx * g.ax + s.sy * g.ay + s.sz * g.az) * up; ly = (s.sx * g.bx + s.sy * g.by + s.sz * g.bz) * up; }
+  F crowd = zero, smooth = zero;  // usual height of the stones around
+  for (int k = SMALLEST; k <= LARGEST; k++) {
+    int i = k - SMALLEST; const float c = cell_size(k); C colour = mix(pebble, fines, earth[i]);
+    const F v = visible(f(c * 0.7f), s.pixel); shown[i] = near && any((v > 0) & (share[i] > 0.002f) & (loose_here > 0));
+    if (shown[i]) {
+      Stones t = stones(g, k, full[i], s.roundness, s.pixel, lx, ly, shadows[i]);
+      // Which rock it is: its own, or one of three others. Then lighter or darker, warmer or cooler, with a mean of 1.
+      F m = t.mask * v, tone = 1 + t.tone * mix(f(0.42f), f(0.12f), earth[i]), hue = t.hue * mix(f(0.10f), f(0.02f), earth[i]), lot = t.lot * 3 / hi(foreign, f(1e-3f));
+      C one_stone = bare; one_stone = mix(one_stone, guest[0], lot < 1 ? one : zero); one_stone = mix(one_stone, guest[1], (lot >= 1) & (lot < 2) ? one : zero); one_stone = mix(one_stone, guest[2], (lot >= 2) & (lot < 3) ? one : zero);
+      one_stone = mix(one_stone, fines, earth[i]);
+      on_loose = mix(mix(on_loose, colour, share[i]), mix(on_loose, {one_stone.r * tone * (1 + hue), one_stone.g * tone, one_stone.b * tone * (1 - hue)}, t.mask), v);
+      m *= loose_here; s1 = mix(s1, t.slope1, m); s2 = mix(s2, t.slope2, m); height = mix(height, t.height, m);
+      own_class = m > 0.5f ? I{} + k : own_class;
+      crowd = mix(crowd, f(0.24f * c), share[i] * v); smooth = mix(smooth, 0.4f + 0.55f * s.roundness, m);
+    } else if (near) on_loose = mix(on_loose, colour, share[i]);
+    hidden = mix(hidden, f(STONE_SLOPE), share[i] * ground_share * (1 - v * v));
+  }
+  if (near) {
+    s1 += fine1 * (1 - smooth); s2 += fine2 * (1 - smooth);
+    F seen_stones = 1 - stones_left; crowd = hi(crowd, f(1e-5f));
+    F reach = lo(height / crowd, f(2)); open = mix(open, clamp(0.5f + 0.4f * reach, 0, 1), loose_here * seen_stones);
+    rank = mix(rank * stones_left, stones_left + seen_stones * clamp(reach * 0.6f, 0, 1), loose_here);
+    if (sun) for (int k = SMALLEST; k <= LARGEST; k++) if (shown[k - SMALLEST]) {
+      F v = visible(f(cell_size(k)), s.pixel) * loose_here; sunlit *= mix(one, past_stones(shadows[k - SMALLEST], k, hi(height, zero), own_class == k), v);
+    }
+  }
+  // Solid rock: crystals, layers, blocks between cracks.
+  C on_rock = bare;
+  if (near && any(ground_share < 0.98f)) {
+    const float SPECK[32] = {0, 4, 0, 3, 2, 0, .5f, 0, 0, 8, .7f, 1, 3, 2, 0, 0, 4, 6};   // crystals, mm
+    const float DARK[32] = {0, .16f, 0, .24f, .3f, 0, .1f, 0, 0, .3f, .1f, .3f, .4f, .2f, 0, 0, .08f, .35f};  // share of dark ones
+    F speck = pick(SPECK, s.rock) * 0.001f, dark = pick(DARK, s.rock);
+    for (int k = -11; k <= -7; k++) {
+      F c = f(1 / float(1 << -k)), here = clamp(1 - size(log2(hi(speck, f(1e-5f))) - float(k)), 0, 1) * visible(c, s.pixel) * (1 - 0.6f * rind) * (1 - ground_share);
+      if (!any(here > 0.01f)) continue;
+      Plates t = plates(g, k, zero, one, zero, 77); F tone = (t.a < dark ? f(0.35f) : (1 - 0.35f * dark) / hi(1 - dark, f(0.1f)));
+      on_rock = on_rock * mix(one, tone, here);
+    }
+    // Layers: every bed has its own tone. Seen where the ground cuts them.
+    const I layered = (s.rock >= 4) & (s.rock <= 8);
+    F bed = exp2(s.bed_thickness), index = whole(s.bed_height / bed);
+    if (any(layered & (s.bed_height != 0))) {
+      F tone = byte(name_of(__builtin_convertvector(index, I), s.rock, 5), 0) - 0.5f, fine = byte(name_of(__builtin_convertvector(whole(s.bed_height / bed * 7), I), s.rock, 9), 1) - 0.5f;
+      F here = layered & (s.bed_height != 0) ? visible(bed, s.pixel) : zero; on_rock = on_rock * (1 + here * (0.35f * tone + 0.2f * fine * visible(bed * 0.14f, s.pixel)));
+    }
+    const F gap = exp2(s.crack_spacing); const I cracked = (s.crack_spacing != 0) & (gap > s.pixel * 2) & (ground_share < 0.98f);
+    for (int k = -6; k <= 4; k++) {
+      I mine = cracked & (whole(s.crack_spacing + 0.5f) == float(k)); if (!any(mine)) continue;
+      F here = mine ? (1 - loose_here) * visible(gap, s.pixel) : zero; Plates t = plates(g, k, square, d1, d2, 47);
+      F width = gap * (0.002f + 0.009f * t.other * t.other * t.other), cut = cut_by(t.edge * cell_size(k), width, s.pixel) * here;
+      open *= 1 - 0.8f * cut; sunlit *= 1 - 0.9f * cut; s1 += (t.b - 0.5f) * 0.2f * here; s2 += (t.c - 0.5f) * 0.2f * here; rock_tone *= 1 + 0.2f * (t.a - 0.5f) * here;
+    }
+  }
+  on_rock = {on_rock.r * rock_tone * (1 + 0.08f * stain), on_rock.g * rock_tone, on_rock.b * rock_tone * (1 - 0.2f * stain)};
+  C lichens = mix(mix(seen(lichen_dark), seen(lichen_grey), step(s.rain, 1500, 300)), seen(moss), step(s.rain, 800, 1800));
+  on_rock = mix(on_rock, lichens, s.lichen);
+  C c = mix(on_rock, on_loose, loose_here);
+  // Dried mud splits into plates.
+  const F mud = step(middle, -3.5f, -5) * step(s.wetness, 0.5f, 0.2f) * step(s.loose, 0.02f, 0.1f) * step(s.soil, 0.1f, 0) * step(s.cover, 0.3f, 0) * (s.cause == 5 ? one : zero);
+  if (near && any(mud > 0)) {
+    F c_tone = one;
+    F wide = clamp(s.loose * 0.4f, 0.04f, 0.4f), plate = whole(log2(wide) + 0.5f);
+    for (int k = -5; k <= -1; k++) {
+      F here = plate == float(k) ? mud * visible(wide, s.pixel) : zero; if (!any(here > 0.01f)) continue;
+      Plates t = plates(g, k, zero, one, zero, 53), small = plates(g, k - 2, zero, one, zero, 59); const float c = cell_size(k);
+      F cut = cut_by(t.edge * c, c * (0.010f + 0.05f * t.other), s.pixel), fine_cut = cut_by(small.edge * c * 0.25f, c * 0.012f * step(small.other, 0.6f, 1), s.pixel);
+      cut = hi(cut, fine_cut * 0.7f) * here; F curl = step(t.edge, 0.13f, 0.03f) * 0.35f * here * (1 - cut);  // edges dry first and curl up
+      s1 += curl * t.to1 + (t.b - 0.5f) * 0.1f * here; s2 += curl * t.to2 + (t.c - 0.5f) * 0.1f * here;
+      open *= 1 - 0.85f * cut; sunlit *= 1 - 0.95f * cut; c_tone = c_tone * (1 + 0.12f * (t.a - 0.5f) * here);
+    }
+    c = c * c_tone;
+  }
+
+  // ---- What lies on top. Low places fill first: a layer that hides `share` of the ground hides the lowest `share` of it.
+  const F crisp = clamp(0.01f / s.pixel, 0, 1);
+  auto lies = [&](F part) { return mix(part, clamp((part - rank) * 8 + 0.5f, 0, 1), crisp * step(part, 0, 0.08f) * step(part, 1, 0.92f)); };
+  F flat = zero, rough = f(0.85f), mirror = f(0.04f), base = mix(f(0.06f), f(0.03f), ground_share);
+  auto cover_with = [&](C colour, F part, float slope, F roughness, float reflect) {
+    c = mix(c, colour, part); flat = mix(flat, one, part); base = mix(base, f(slope), part); rough = mix(rough, roughness, part); mirror = mix(mirror, f(reflect), part);
+  };
   // Glass on young lava.
   const F glass = s.melt * (1 - rind);
-  c = mix(c, back(wetter(stuff(lava_glass), zero, 0)), glass); rough = mix(rough, f(0.45f), glass);
+  c = mix(c, seen(lava_glass), glass); rough = mix(rough, f(0.45f), glass);
+  // Film of water: a flat mirror. Porous ground shows it only when full.
+  const F puddle = lies(film * 0.5f); rough = mix(rough, f(0.2f), puddle); mirror = mix(mirror, f(0.022f), film); flat = mix(flat, one, puddle);
   // Sulphur or salt.
-  const I icy = (s.rock >= FIRST_ICE) & (s.rock <= LAST_ICE);
   C crust = mix(seen(sulphur_crust), seen(salt_crust), (icy | ((s.cause != 2) & (s.heat <= 0) & (kelvin < 320))) ? one : zero);
-  c = mix(c, crust, s.sulphur);
+  c = mix(c, crust, lies(s.sulphur));
   // Dust, ash or frost. What it is follows from what made the place.
-  const I frost = s.cause == 20;
-  const F airless = s.rain + s.wetness > 0 ? zero : one;
   C powder_k = mix(stuff(detail::dust), stuff(ash), s.cause == 2 ? one : zero);
   powder_k = mix(powder_k, stuff(moon_dust), s.cause == 3 ? airless : zero);
-  C powder = back(wetter(powder_k, wet, 2.2f));
-  const C frost_c = back(snow_k(f(0.0001f), f(2e-6f)));
-  const F powder_share = covered(s.dust, 0.0008f);
-  c = mix(c, mix(powder, frost_c, frost ? one : zero), powder_share); slope = mix(slope, f(0.03f), powder_share); rough = mix(rough, f(0.95f), powder_share);
+  C powder = mix(back(wetter(powder_k, 2.2f)), back(snow_k(f(0.0001f), f(2e-6f))), s.cause == 20 ? one : zero);
+  cover_with(powder, lies(covered(s.dust, 0.0008f)), 0.03f, f(0.95f), 0.04f);
   // Plants too small or too far to be drawn as shapes. A closed canopy is darker than its leaves: light is lost between them.
   const I needles = (s.plant == 2), woods = needles | (s.plant == 3) | (s.plant == 4) | (s.plant == 8) | (s.plant == 13), mossy = (s.plant == 1) | (s.plant == 15);
   C green = mix(mix(seen(grass), seen(moss), mossy ? one : zero), seen(leaf), woods ? one : zero);
   green = mix(green, seen(needle), needles ? one : zero);
   C plants = mix(seen(dry_grass), green, s.plant_health) * (woods ? f(0.42f) : f(0.8f));
-  const F leaves = s.cover * (1 - s.plants_drawn), litter_share = s.cover * s.plants_drawn * (woods ? f(0.85f) : f(0.5f));
-  c = mix(c, back(wetter(stuff(litter), wet, 2.2f)), litter_share);
-  c = mix(c, plants, leaves); slope = mix(slope, f(0.35f), leaves); rough = mix(rough, f(0.6f), leaves);
-  C through = {c.r * 0, c.g * 0, c.b * 0};
-  through = mix(through, green * f(0.9f), leaves * s.plant_health);
+  const F leaves = s.cover * (1 - s.plants_drawn);
+  c = mix(c, back(wetter(stuff(litter), 2.2f)), lies(s.cover * s.plants_drawn * (woods ? f(0.85f) : f(0.5f))));
+  cover_with(plants, leaves, 0.35f, f(0.6f), 0.04f);
+  C through = {zero, zero, zero}; through = mix(through, green * f(0.9f), leaves * s.plant_health);
   F reach = leaves * 0.0002f;
-  // Glacier ice: bubbles 2 cm apart near the surface, further apart in old deep ice, which is blue. Dirt from the ground around.
+  // Glacier ice: bubbles close together near the surface, further apart in old deep ice, which is blue.
   const F ice_share = hi(step(s.ice, 0.005f, 0.05f), icy ? one - loose_share : zero), cold_ice = step(s.surface_age, 2, 12);
   const F gap = mix(f(0.006f), f(0.09f), cold_ice * step(s.ice, 1, 60));
   C ice_c = back(snow_k(gap, f(3e-7f)));
-  c = mix(c, ice_c, ice_share); slope = mix(slope, f(0.06f), ice_share); rough = mix(rough, mix(f(0.45f), f(0.12f), film), ice_share); mirror = mix(mirror, f(0.018f), ice_share);
+  cover_with(ice_c, ice_share, 0.05f, mix(f(0.45f), f(0.12f), film), 0.018f);
   through = mix(through, ice_c, ice_share); reach = mix(reach, gap * 4, ice_share);
   // Snow: grains grow with age, much faster near melting (Warren and Wiscombe 1980; Flanner and Zender 2006), and gather dust.
   const F melting = step(kelvin, 262, 274), snow_grain = 0.00018f + (0.0004f + 0.0012f * melting) * covered(s.snow_age, 25) + (s.snow_density > 350 ? f(0.0005f) : zero);
-  const F relief = 0.015f + 0.4f * grain_m * stones * loose_share, snow_share = 1 - exp(-s.snow / relief);
+  const F snow_share = lies(1 - exp(-s.snow / (0.015f + 0.4f * grain_m * stony * loose_share)));
   C snow_c = back(snow_k(snow_grain, 1e-6f + 4e-7f * s.snow_age));
-  c = mix(c, snow_c, snow_share); slope = mix(slope, f(0.02f), snow_share); rough = mix(rough, f(0.7f), snow_share); mirror = mix(mirror, f(0.018f), snow_share);
+  cover_with(snow_c, snow_share, 0.02f, f(0.7f), 0.018f);
   through = mix(through, snow_c, snow_share); reach = mix(reach, snow_grain * 12, snow_share);
   // Heat. Below 750 K nothing can be seen.
   const F hot = clamp(s.heat, 700, 1900), lit = step(s.heat, 700, 760) * (1 - glass * 0.05f);
   const F glow = lit * exp(HOT[0] + HOT[1] / hot + HOT[2] * hot), kilo = hot * 0.001f;
 
-  out.red = c.r; out.green = c.g; out.blue = c.b;
-  out.slope_variance = slope; out.roughness = lo(root(rough * rough + 2 * slope), one); out.mirror = mirror;
+  const F left = 1 - flat; s1 *= left; s2 *= left;
+  out.red = lo(c.r, one); out.green = lo(c.g, one); out.blue = lo(c.b, one);
+  out.slope_variance = base + hidden * left; out.roughness = lo(root(rough * rough + 2 * out.slope_variance), one); out.mirror = mirror;
   out.through_red = through.r; out.through_green = through.g; out.through_blue = through.b; out.spread = reach;
   out.glow_red = glow; out.glow_green = glow * hi(HOT[3] + kilo * (HOT[4] + kilo * HOT[5]), zero); out.glow_blue = zero;
-  out.nx = s.nx; out.ny = s.ny; out.nz = s.nz; out.height = zero;
+  F nx = s.nx - s1 * g.ax - s2 * g.bx, ny = s.ny - s1 * g.ay - s2 * g.by, nz = s.nz - s1 * g.az - s2 * g.bz, nl = 1 / root(nx * nx + ny * ny + nz * nz);
+  out.nx = nx * nl; out.ny = ny * nl; out.nz = nz * nl; out.height = height * left;
+  out.sunlit = mix(sunlit, one, flat); out.open = mix(open, one, flat);
 }
 }  // namespace cw::material

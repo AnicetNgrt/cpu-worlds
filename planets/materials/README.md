@@ -8,8 +8,26 @@
 - `pixel` is the width of the pixel on the surface in metres. `x y z` is the place in planet axes in 1/64 m, plus the rest from 0 to 1. This is exact to 1/1000 mm anywhere on every planet.
 - `plants_drawn` is the share of plants you draw as geometry. The rest is mixed into the ground colour, so nothing changes when geometry takes over.
 - `roughness` already includes `slope_variance`. Do not add it twice.
+- `sx sy sz` is the direction to the main light. `sunlit` is the share of it that gets past the small stones around the pixel, `open` the share of the sky. Multiply your light by them.
+- `nx ny nz` is the normal with small shapes. `height` is how far they stand out, for the edge of a silhouette.
+- Every small shape fades into its average before it gets smaller than about one pixel. So use the true pixel width, and no extra smoothing.
 - Glow is in cd/m². Water deeper than a film is not part of this: the `water` layer is drawn by its own rule.
 - Compile with `-ffp-contract=off` for the same bits everywhere.
+
+## Small shapes
+
+Nothing is painted. Each stone, clod, crystal, ledge, crack and mud plate is one thing with a place, size and turn that follow from its place on the planet ([`shapes.hpp`](shapes.hpp)).
+
+| What | Where it comes from |
+| --- | --- |
+| Stones and grains, 1 mm to 2 m | Bell curve around `grain`, as wide as `sorting` says. `roundness` goes from broken faces to pebbles. Round stones have travelled, so they come from several rocks |
+| Clods | Soil with humus, dry enough to crumble |
+| Broken rock | Flat faces of every size. Height grows with size^0.8, as measured on real breaks (Bouchaud 1997), and ledges between plates |
+| Cracks | `crack_spacing` and `crack_direction` |
+| Dried mud | Fine river mud without plants. Plates as wide as 0.4 times the depth, edges curl up |
+| Snow, dust, litter, puddles | Fill the lowest places first |
+
+`build/patch <ground> <pixel in m> <side> out.f32` draws one of the grounds of [`grounds.hpp`](grounds.hpp) and prints its mean colour beside the coarse colour. `sheet.py` puts it beside a scan of real ground.
 
 ## Rules
 

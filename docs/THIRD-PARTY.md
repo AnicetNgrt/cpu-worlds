@@ -4,7 +4,7 @@ Add a line before you commit anything that is not ours, or publish pictures made
 
 | What | Where from | Licence | Used in |
 | --- | --- | --- | --- |
-| Reflectance of rocks, minerals, sands, snow, lichens and leaves; only derived colours are kept here | [USGS Spectral Library 7](https://doi.org/10.5066/F7RR1WDJ), Kokaly and others 2017 | Public domain (US government) | `planets/materials/table.def` |
+| Reflectance of rocks, minerals, sands, snow, lichens and leaves; only derived colours are kept here | [USGS Spectral Library 7](https://doi.org/10.5066/F7RR1WDJ), Kokaly and others 2017 | Public domain (US government) | `planets/materials/table.hpp` |
 | How much light ice absorbs, three numbers | Warren and Brandt 2008, Journal of Geophysical Research 113 | Published facts | `planets/materials/material.hpp` |
 | x264, H.264 encoder | Ubuntu 24.04 package `libx264-dev` 0.164, https://www.videolan.org/developers/x264.html | GPL 2 or later. Linked, not copied here | `platform/stream` |
 | Terrain Tiles (elevation and sea floor of Earth) | [Registry of Open Data](https://registry.opendata.aws/terrain-tiles/) | [Many open sources, credit asked](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) | `planets/check`, downloaded on VMs, not in Git |
@@ -15,3 +15,5 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | swissALTI3D, ground at 2 m | [swisstopo](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) | Open data, name the source: "© swisstopo" | Snow check; not in the repository |
 | Sentinel-2 pictures | [AWS open data](https://registry.opendata.aws/sentinel-2-l2a-cogs/) | Free, name the source: "Contains modified Copernicus Sentinel data" | Snow check; not in the repository |
 | Manifold 3.2.1 | https://github.com/elalish/manifold | Apache-2.0 | `platform/cities/mesh.cpp`, only on the VM that exports cities. Not copied here |
+| Scanned grounds to compare our pictures with. Not in the repository | [Poly Haven](https://polyhaven.com/license) | CC0 | Pictures of `planets/materials` |
+| How rough broken surfaces are at each size, one number | Bouchaud 1997, Journal of Physics: Condensed Matter 9 | Published fact | `planets/materials/shapes.hpp` |

@@ -9,8 +9,7 @@ check: $(OUT)/tiles-check sample; $< $(OUT)/tiles
 $(OUT)/sample: state/sample.cpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) state/sample.cpp refine/refine.cpp -o $@
 $(OUT)/pack: state/pack.cpp state/world.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) state/pack.cpp -o $@
 $(OUT)/tiles-check: check/tiles.cpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) check/tiles.cpp refine/refine.cpp -o $@
-materials: $(OUT)/materials-speed; $<
-$(OUT)/materials-speed: materials/speed.cpp materials/material.hpp materials/table.def; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+include materials/materials.mk
 include check/check.mk
 include refine/sand.mk
 include simulate/coast.mk
