@@ -6190,7 +6190,7 @@ struct Garden {
             cap(axis*.545f+east*.576f-north*.61f,(b.length*.36f+b.radius*.467f)*worn);
             // Water rolls a stone round: an ellipsoid takes its corners off, all of them on a river pebble.
             if(body==0&&b.seed>=4.f*(1+stones::OWN)){
-                const float s=1.55f-.62f*std::min(1.f,b.drought);const V in(1.f/(b.radius*.942f*s),1.f/(b.radius*a*s),1.f/(b.length*.94f*s));
+                const float s=1.55f-.62f*std::min(1.f,1.3f*b.drought);const V in(1.f/(b.radius*.942f*s),1.f/(b.radius*a*s),1.f/(b.length*.94f*s));
                 const V o=V(dot(center,east),dot(center,north),dot(center,axis))*in*-1.f,v=V(dot(d,east),dot(d,north),dot(d,axis))*in;
                 const F A=dot(v,v),B=dot(o,v),D=B*B-A*(dot(o,o)-1.f),root=sqrtF(hi(D,0.f)),near=(-B-root)/A,far=(-B+root)/A;
                 const V q=o+v*near;const auto front=(near>low)&(D>0.f);V n=(east*(q.x*in.x)+north*(q.y*in.y)+axis*(q.z*in.z));n=n*(1.f/sqrtF(hi(1.e-12f,dot(n,n))));
@@ -6358,7 +6358,7 @@ struct Garden {
                     Shingle fabric(b.rind,b.radius,b.kind==16);
                     mat=fabric.albedo(granite,texture,tip,sky,lumps,chips,feldspar,rind,
                                       ridge,crack,crystals,saturation);
-                    if(b.seed>=4.f*(1+stones::OWN)){const Vec skin=stones::colour(int(b.seed*.25f)-1-stones::OWN);mat=V(std::sqrt(skin.x),std::sqrt(skin.y),std::sqrt(skin.z))*(.80f+.30f*seed_+.16f*texture);}
+                    if(b.seed>=4.f*(1+stones::OWN)){const Vec skin=stones::colour(int(b.seed*.25f)-1-stones::OWN);mat=V(std::sqrt(skin.x),std::sqrt(skin.y),std::sqrt(skin.z))*((.82f+.30f*seed_+.18f*texture+.05f*feldspar)*(1.f-.13f*rind));}      // mineral grains and stains of the weather
                     else if(b.seed>=4.f){V own=::peri::geo::canyonstrata::colour(int(b.seed*.25f)-1);F light_=mat.x*.3f+mat.y*.6f+mat.z*.1f;mat=mix(mat,own*(.55f+1.05f*light_),.88f);}
                 }
                 if(body==0&&b.seed>=2.f&&!(volcano::enabled()&&b.seed>=3.f))mat=mix(V(.86f,.83f,.77f),V(.87f,.66f,.60f),b.seed-2.f)*(.86f+.14f*texture)*(1.f-.22f*saturation);
