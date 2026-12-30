@@ -27,6 +27,16 @@ pub fn shift(to: u64, from: u64, n: u64) { unsafe { core::ptr::copy(from as usiz
 #[inline(always)]
 pub fn fill(to: u64, v: u8, n: u64) { unsafe { core::ptr::write_bytes(to as usize as *mut u8, v, n as usize) } }
 
+// ---- The place of this thread's variables of C++. Asked for once in each thread, since C++ is 50 cycles away.
+unsafe extern "C" { fn px_thread() -> u64; }
+#[thread_local]
+static OWN: Table<1>;
+#[cold]
+#[inline(never)]
+fn ask() -> u64 { unsafe { let own = px_thread(); st::<u64>(&raw const OWN as usize as u64, own); own } }
+#[inline]
+pub fn thread() -> u64 { let own = unsafe { ld::<u64>(&raw const OWN as usize as u64) }; if own != 0u64 { own } else { ask() } }
+
 // ---- Lanes. A mask is as wide as what it was compared from, and changes its width where it meets another.
 #[inline(always)]
 pub fn sp<T: Lanes<N>, const N: usize>(v: T) -> Simd<T, N> where LaneCount<N>: SupportedLaneCount { Simd::splat(v) }
@@ -40,6 +50,13 @@ pub fn ins<T: Lanes<N>, const N: usize>(v: Simd<T, N>, x: T, i: usize) -> Simd<T
     a[i & (N - 1)] = x;
     Simd::from_array(a)
 }
+// Vectors of 16 lanes are two of 8, and whole only where something needs all lanes at once.
+#[inline(always)]
+pub fn lo<T: Lanes<8> + Lanes<16>>(v: Simd<T, 16>) -> Simd<T, 8> { v.swizzle([0usize, 1usize, 2usize, 3usize, 4usize, 5usize, 6usize, 7usize]) }
+#[inline(always)]
+pub fn hi<T: Lanes<8> + Lanes<16>>(v: Simd<T, 16>) -> Simd<T, 8> { v.swizzle([8usize, 9usize, 10usize, 11usize, 12usize, 13usize, 14usize, 15usize]) }
+#[inline(always)]
+pub fn cat<T: Lanes<8> + Lanes<16>>(a: Simd<T, 8>, b: Simd<T, 8>) -> Simd<T, 16> { a.shuffle(b, [0usize, 1usize, 2usize, 3usize, 4usize, 5usize, 6usize, 7usize, 8usize, 9usize, 10usize, 11usize, 12usize, 13usize, 14usize, 15usize]) }
 // Lanes of two vectors by indices known only as the program runs.
 #[inline(always)]
 pub fn pick<T: Lanes<N>, const N: usize>(a: Simd<T, N>, b: Simd<T, N>, i: [u32; N]) -> Simd<T, N> where LaneCount<N>: SupportedLaneCount {
@@ -65,22 +82,23 @@ pub fn pick1<T: Lanes<N>, const N: usize>(a: Simd<T, N>, i: [u32; N]) -> Simd<T,
 pub fn i2f<const N: usize>(x: Simd<i32, N>) -> Simd<f32, N> where LaneCount<N>: SupportedLaneCount {
     let hi: Simd<f32, N> = bc((x >> Simd::splat(16)) + Simd::splat(0x4B400000));
     let lo: Simd<f32, N> = bc((x & Simd::splat(0xffff)) | Simd::splat(0x4B000000));
-    (hi - Simd::splat(12582912.0f32)) * Simd::splat(65536.0f32) + (lo - Simd::splat(8388608.0f32))
+    (hi - Simd::splat(12583040.0f32)).mul_add(Simd::splat(65536.0f32), lo)
 }
 #[inline(always)]
 pub fn u2f<const N: usize>(x: Simd<u32, N>) -> Simd<f32, N> where LaneCount<N>: SupportedLaneCount {
     let hi: Simd<f32, N> = bc((x >> Simd::splat(16)) | Simd::splat(0x4B000000u32));
     let lo: Simd<f32, N> = bc((x & Simd::splat(0xffffu32)) | Simd::splat(0x4B000000u32));
-    (hi - Simd::splat(8388608.0f32)) * Simd::splat(65536.0f32) + (lo - Simd::splat(8388608.0f32))
+    (hi - Simd::splat(8388736.0f32)).mul_add(Simd::splat(65536.0f32), lo)
 }
 #[inline(always)]
-pub fn f2i<const N: usize>(x: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount {
-    let t = x.trunc();
+pub fn f2i<const N: usize>(x: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount { whole2i(x.trunc()) }
+#[inline(always)]
+pub fn whole2i<const N: usize>(t: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount {
     let hi = (t * Simd::splat(0.0000152587890625f32)).floor();
-    let lo = t - hi * Simd::splat(65536.0f32);
-    let a: Simd<u32, N> = bc(hi + Simd::splat(12582912.0f32));
+    let lo = hi.mul_add(Simd::splat(-65536.0f32), t);
+    let a: Simd<u32, N> = bc(hi + Simd::splat(12582912.0f32)); // the shift drops what this adds
     let b: Simd<u32, N> = bc(lo + Simd::splat(8388608.0f32));
-    ((a - Simd::splat(0x4B400000u32)) << Simd::splat(16u32)) + (b - Simd::splat(0x4B000000u32))
+    (a << Simd::splat(16u32)) + (b - Simd::splat(0x4B000000u32))
 }
 macro_rules! by_lane {
     ($name:ident, $A:ident => $B:ident, $a:ident => $e:expr) => {
@@ -103,17 +121,20 @@ by_lane!(ul2d, u64 => f64, a => a as f64);
 by_lane!(l2f, i64 => f32, a => a as f32);
 by_lane!(ul2f, u64 => f32, a => a as f32);
 by_lane!(d2i, f64 => u32, a => x86_f64_i32(a));
-// To 64 bits without a sign. C++ leaves negative numbers undefined here, but the game has some, so this gives what an x86-64-v3 processor gives: they wrap.
-#[inline(always)]
-pub fn wrap64(a: f64) -> u64 {
-    if a < 9223372036854775808.0f64 { a as i64 as u64 } else { x86_f64_i64(a - 9223372036854775808.0f64) | 0x8000000000000000u64 }
+// To unsigned numbers. What does not fit, as a negative one, becomes the largest, as with AVX-512. C++ promises nothing, but pictures show it.
+macro_rules! top {
+    ($one:ident $all:ident $F:ident $U:ident) => {
+        #[inline(always)]
+        pub fn $one(a: $F) -> $U { if a > -1.0 { a as $U } else { $U::MAX } }
+        by_lane!($all, $F => $U, a => $one(a));
+    };
 }
-by_lane!(d2ul, f64 => u64, a => wrap64(a));
-by_lane!(f2ul, f32 => u64, a => wrap64(a as f64));
+top!(top_f64_i64 d2ul f64 u64);
+top!(top_f32_i64 f2ul f32 u64);
+top!(top_f64_i32 d2u f64 u32);
+top!(top_f32_i32 f2u f32 u32);
 by_lane!(d2l, f64 => u64, a => x86_f64_i64(a));
 by_lane!(f2l, f32 => u64, a => x86_f32_i64(a));
-by_lane!(f2u, f32 => u32, a => x86_f32_i64(a) as u32);
-by_lane!(d2u, f64 => u32, a => x86_f64_i64(a) as u32);
 
 // ---- Rounding to the nearest, halves to even
 #[inline(always)]
@@ -175,6 +196,24 @@ pub fn storem<T: Lanes<N>, const N: usize>(p: u64, on: u64, v: Simd<T, N>) where
     let size = core::mem::size_of::<T>() as u64;
     let mut k = 0usize;
     while k < N { if (on >> k) & 1u64 != 0u64 { st::<T>(p.wrapping_add(k as u64 * size), from[k]); } k += 1; }
+}
+
+// The same where each lane has an index: reads at p + size * index, as the bits of what lies there.
+#[inline(always)]
+fn near(w: u64, size: u64) -> u64 { (w as u32 as i32 as i64 as u64).wrapping_mul(size) }
+#[inline(always)]
+fn next(w: u64, size: u64) -> u64 { ((w as i64) >> 32u32).wrapping_mul(size as i64) as u64 }
+#[inline(always)]
+pub fn gather32(p: u64, i: Simd<u32, 8>, size: u64) -> Simd<u64, 4> {
+    let w: [u64; 4] = bc(i);
+    let two = |w: u64| ld::<u32>(p.wrapping_add(near(w, size))) as u64 | ((ld::<u32>(p.wrapping_add(next(w, size))) as u64) << 32u32);
+    av([two(w[0]), two(w[1]), two(w[2]), two(w[3])])
+}
+#[inline(always)]
+pub fn gather64(p: u64, i: Simd<u32, 8>, size: u64) -> Simd<u64, 8> {
+    let w: [u64; 4] = bc(i);
+    let one = |at: u64| ld::<u64>(p.wrapping_add(at));
+    av([one(near(w[0], size)), one(next(w[0], size)), one(near(w[1], size)), one(next(w[1], size)), one(near(w[2], size)), one(next(w[2], size)), one(near(w[3], size)), one(next(w[3], size))])
 }
 
 // The lanes that are on move together to the front, or from there to their places.
@@ -272,9 +311,11 @@ x86!(x86_f64_i32 x86_f64_i32s f64 i32 u32 2147483648.0);
 x86!(x86_f32_i64 x86_f32_i64s f32 i64 u64 9223372036854775808.0);
 x86!(x86_f64_i64 x86_f64_i64s f64 i64 u64 9223372036854775808.0);
 #[inline(always)]
-pub fn x86_f32_i32s<const N: usize>(v: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount {
-    let fits: Mask<i32, N> = bc(v.simd_ge(Simd::splat(-2147483648.0f32)) & v.simd_lt(Simd::splat(2147483648.0f32)));
-    fits.select(f2i(v), Simd::splat(0x80000000u32))
+pub fn x86_f32_i32s<const N: usize>(v: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount { x86_whole(v.trunc()) }
+#[inline(always)]
+pub fn x86_whole<const N: usize>(v: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount {
+    let fits: Mask<i32, N> = bc(v.abs().simd_lt(Simd::splat(2147483648.0f32)));
+    fits.select(whole2i(v), Simd::splat(0x80000000u32))
 }
 // And Rust's: what does not fit becomes the nearest that does, what is no number 0
 #[inline(always)]

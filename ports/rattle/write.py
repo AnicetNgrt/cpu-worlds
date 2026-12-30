@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
 """write.py OUT [UNIT...]   turns the streams of ports/translate into Rattle source.
 
-Each function becomes one Rattle function with real loops and blocks, and vectors stay vectors. A unit becomes the crate
-UNIT_d, with what its parts share, and parts UNIT_0, UNIT_1... that compile independently. See README.md."""
-import collections, functools, json, multiprocessing, os, re, subprocess, sys, threading
+Each function becomes one Rattle function with real loops and blocks, and vectors stay vectors. Functions that are the same
+in several units are written once. A unit becomes the crate UNIT_d, with what its parts share, and parts UNIT_0, UNIT_1...
+that compile independently. See README.md."""
+import collections, concurrent.futures, functools, hashlib, itertools, json, multiprocessing, os, re, struct, subprocess, sys, threading
+
+sys.path.append(f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/translate')
+import by_hand
 
 UNITS = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate')) + '/units'
+WHOLE = 'floor', 'ceil', 'ftrunc', 'rint', 'round'
 CASTS = {'trunc', 'zext', 'sext', 'fptrunc', 'fpext', 'uitofp', 'sitofp', 'fptoui', 'fptosi', 'ptrtoint', 'inttoptr', 'bitcast', 'fptosi.x86', 'fptosi.sat', 'fptoui.sat', 'mask'}
 INT = {'i8': 'u8', 'i16': 'u16', 'i32': 'u32', 'i64': 'u64', 'p': 'u64'}
 BITS = {'i1': 1, 'i8': 8, 'i16': 16, 'i32': 32, 'i64': 64, 'p': 64, 'f32': 32, 'f64': 64}
+# What works on each lane alone. Vectors of 16 lanes are two of 8 here, so these are done for each half.
+EACH = CASTS - {'bitcast', 'mask'} | {
+    'add', 'sub', 'mul', 'and', 'or', 'xor', 'shl', 'lshr', 'ashr', 'udiv', 'urem', 'sdiv', 'srem', 'fadd', 'fsub', 'fmul', 'fdiv', 'frem', 'fneg', 'fabs', 'sqrt', 'fma', 'floor', 'ceil', 'ftrunc',
+    'rint', 'round', 'copysign', 'minnum', 'maxnum', 'smin', 'smax', 'umin', 'umax', 'uadd.sat', 'usub.sat', 'sadd.sat', 'ssub.sat', 'ctlz', 'cttz', 'ctpop', 'bswap', 'bitreverse', 'fshl', 'fshr',
+    'select', 'splat', 'copy', 'load', 'store', 'mload', 'mstore', 'gather', 'lookup', 'scatter', 'scalef', 'ptradd'}
 PART = 12000  # operations in one crate: about 15 s of compiling
 
 
@@ -49,11 +59,13 @@ class Function:
         self.blocks = {b['id']: b for b in f['blocks']}
         self.first = f['blocks'][0]['id']
         self.base = self.name[3:-5]
-        self.calls, self.out = set(), []
+        self.out, self.half = [], None  # half: 0 or 1 while the text for one half of 16 lanes is made
         for b in f['blocks']:
             for op in b['ops']:
                 op['to'] = op.pop('dsts', None) or ([op['dst']] if op.get('dst', -1) >= 0 else [])
         self.graph()
+        self.chains()
+        self.lookups()
         self.masks()
         self.where()
 
@@ -136,6 +148,50 @@ class Function:
         return ([end['edge']] if end['op'] == 'br' else [end['yes'], end['no']] if end['op'] == 'cbr'
                 else [e for _, e in end['cases']] + [end['default']] if end['op'] == 'switch' else [])
 
+    def chains(self):
+        """Lanes that are inserted one after the other into the same vector become one step."""
+        reads = collections.Counter()
+        for b in self.blocks.values():
+            end = b['term']
+            for a in [a for op in b['ops'] for a in op['args']] + end.get('args', []) + ([end['cond']] if 'cond' in end else []) + [a for e in self.edges(end) for _, a in e['copies']]:
+                if a[0] == 'r':
+                    reads[a[1]] += 1
+        for b in self.blocks.values():
+            made = {}
+            for op in b['ops']:
+                if op['op'] == 'insert' and op['args'][2][0] == 'k' and 'i1' not in self.types[op['to'][0]]:
+                    base, x, i = op['args']
+                    n = parts(self.types[op['to'][0]])[0] or 1
+                    before = made.get(base[1]) if base[0] == 'r' and reads[base[1]] == 1 else None
+                    op.update(op='lanes', args=[base, x], of=n, lanes={int(i[2]) % n: x})
+                    if before:
+                        op['lanes'] = {**before['lanes'], **op['lanes']}
+                        op['args'] = [before['args'][0], *op['lanes'].values()]
+                        before['op'] = 'gone'
+                    made[op['to'][0]] = op
+            b['ops'] = [op for op in b['ops'] if op['op'] != 'gone']
+
+    def lookups(self):
+        """A read at base + size * index in each lane keeps its index of 32 bits: addresses in lanes are four times as wide."""
+        made = {op['to'][0]: op for b in self.blocks.values() for op in b['ops'] if len(op['to']) == 1}
+        by = lambda a, *names: made[a[1]] if a[0] == 'r' and a[1] in made and made[a[1]]['op'] in names else None
+        self.whole = {r for r, op in made.items() if (op if op['op'] != 'copy' else by(op['args'][0], *WHOLE) or op)['op'] in WHOLE}
+        for op in made.values():
+            if op['op'] != 'gather' or op['args'][1][0] != 'k' or not all(int(b) & 1 for b in many(op['args'][1])):
+                continue
+            n, e = parts(self.types[op['to'][0]])
+            at = by(op['args'][0], 'ptradd')
+            base, off = (by(at['args'][0], 'splat'), at['args'][1]) if at else (None, None)
+            if not base or n not in (8, 16) or BITS[e] < 32:
+                continue
+            size, scaled = 1, by(off, 'mul', 'shl')
+            if scaled and scaled['args'][1][0] == 'k' and len(set(many(scaled['args'][1]))) == 1:
+                k = int(many(scaled['args'][1])[0])
+                size, off = k if scaled['op'] == 'mul' else 1 << k, scaled['args'][0]
+            index = by(off, 'sext')
+            if index and parts(self.types[index['args'][0][1]] if index['args'][0][0] == 'r' else '')[1:] == ('i32',):
+                op.update(op='lookup', args=[base['args'][0], index['args'][0]], size=size % (1 << 64))
+
     # ---- How wide the lanes of each mask are
     def masks(self):
         self.wide = {}
@@ -164,14 +220,14 @@ class Function:
 
     # ---- Which values are used only in the block that makes them
     def where(self):
-        home, outside, self.used, self.deep = {r: self.first for r in range(self.nargs)}, set(), set(), set()
+        home, outside, self.used, self.deep = {r: self.first for r in range(self.nargs)}, set(), {}, set()
 
         def read(a, b):
             if a[0] == 'r':
                 if home.get(a[1], b) != b or a[1] not in home:
                     outside.add(a[1])
             elif a[0] == 'g':
-                self.used.add(a[1])
+                self.used.setdefault(a[1], len(self.used))
                 if b in self.inloop:
                     self.deep.add(a[1])
         for b in self.order:
@@ -195,10 +251,14 @@ class Function:
             self.outside = {r for r in range(self.nargs, len(self.types)) if r in home or r in outside}
 
     def kind(self, a):
-        return self.types[a[1]] if a[0] == 'r' else 'p' if a[0] == 'g' else a[1]
+        t = self.types[a[1]] if a[0] == 'r' else 'p' if a[0] == 'g' else a[1]
+        return t if self.half is None or t[:3] != 'v16' else 'v8' + t[3:]
 
     def type(self, r):
-        return rust(self.types[r], self.wide.get(r))
+        return rust(self.kind(['r', r]), self.wide.get(r))
+
+    def halved(self, r):
+        return self.types[r][:3] == 'v16'
 
     # ---- Values
     @staticmethod
@@ -212,13 +272,25 @@ class Function:
     def value(self, a, wide=None):
         """The text of an operand. wide: how wide a mask's lanes have to be."""
         if a[0] == 'g':
-            return f'g{a[1]}' if a[1] in self.top else f'at{self.base}({a[1]})'
+            return f'g{self.used[a[1]]}' if a[1] in self.top else f'@d{a[1]}@'
         n, e = parts(self.kind(a))
         if a[0] == 'r':
+            if not self.halved(a[1]):
+                r = f'r{a[1]}'
+            elif self.half is not None:
+                r = f'r{a[1]}{"ab"[self.half]}'
+            elif e == 'i1':
+                r = f'bc::<_, Mask<i{self.wide[a[1]]}, 16>>(cat(r{a[1]}a.to_simd(), r{a[1]}b.to_simd()))'
+            else:
+                r = f'cat(r{a[1]}a, r{a[1]}b)'
             if n and e == 'i1' and wide and self.wide[a[1]] != wide:
-                return f'bc::<_, Mask<i{wide}, {n}>>(r{a[1]}.to_simd().cast::<i{wide}>())'
-            return f'r{a[1]}'
+                return f'bc::<_, Mask<i{wide}, {n}>>({r}.to_simd().cast::<i{wide}>())'
+            return r
         bits = many(a)
+        if self.half is not None and len(bits) == 16:
+            bits = bits[8 * self.half:][:8]
+            if len(set(bits)) == 1:
+                bits = bits[:1]
         if not n:
             return self.number(e, bits[0])
         if e == 'i1':
@@ -241,11 +313,15 @@ class Function:
         """The text of what an operation gives."""
         c, args = op['op'], op['args']
         d = op['to'][0] if op['to'] else None
-        t = self.types[d] if d is not None else None
+        t = self.kind(['r', d]) if d is not None else None
         n, e = parts(t) if t else (0, '')
         w = self.wide.get(d)
         v = lambda i: self.value(args[i], w if parts(self.kind(args[i]))[1] == 'i1' else None)
         u = INT.get(e, e)
+        if self.half == 1 and c in ('load', 'store', 'mload', 'mstore'):  # further by 8 lanes
+            m, f = parts(t or self.kind(args[-1]))
+            at = f'{self.value(args[0])}.wrapping_add({8 * max(8, BITS[f]) // 8}u64)'
+            v = lambda i, v=v: v(i) if i else at
         if c == 'load':
             if e == 'i1' and n:  # in memory each lane is a byte
                 return f'bc::<_, Mask<i{w}, {n}>>(ld::<Simd<u8, {n}>>({v(0)}).cast::<i{w}>().simd_ne(sp(0)))'
@@ -258,14 +334,15 @@ class Function:
         if c == 'copy':
             return v(0)
         if c in ('call', 'calli'):
-            self.calls.add(op['name'])
-            return op['name'] + '(' + ', '.join(self.value(a, usual(m) if m and f == 'i1' else None) for a in args for m, f in [parts(self.kind(a))]) + ')'
+            return f"@c{op['name']}@(" + ', '.join(self.value(a, usual(m) if m and f == 'i1' else None) for a in args for m, f in [parts(self.kind(a))]) + ')'
         if c == 'ptradd':
             return f'({v(0)} + {v(1)})' if n else f'{v(0)}.wrapping_add({v(1)})'
         if e == 'i1' and c in ('add', 'sub', 'mul', 'and', 'or', 'xor'):
             if c == 'xor' and args[1][0] == 'k' and all(int(x) & 1 for x in many(args[1])):
                 return f'!{v(0)}'
             return f'({v(0)} {dict(add="^", sub="^", mul="&", xor="^").get(c, "&" if c == "and" else "|")} {v(1)})'
+        if c == 'mul' and n and e == 'i64' and args[1][0] == 'k' and len(set(many(args[1]))) == 1 and bin(int(many(args[1])[0])).count('1') == 1:
+            return f'({v(0)} << sp({int(many(args[1])[0]).bit_length() - 1}u64))'
         if c in ('add', 'sub', 'mul'):
             return f'({v(0)} {dict(add="+", sub="-", mul="*")[c]} {v(1)})' if n else f'{v(0)}.wrapping_{c}({v(1)})'
         if c in ('and', 'or', 'xor'):
@@ -301,16 +378,24 @@ class Function:
             m, _ = parts(self.kind(args[0]))
             if not m:  # one lane is no vector
                 return v(0)
+            if m == 16 and args[1][0] == 'k':
+                i = int(args[1][2]) % 16
+                self.half = i // 8
+                text = self.operation({**op, 'args': [args[0], ['k', 'i64', str(i % 8)]]})
+                self.half = None
+                return text
             at = f'{int(args[1][2]) % m}usize' if args[1][0] == 'k' else f'{self.value(args[1])} as usize'
             x = self.value(args[0])
             return f'(({x}.to_bitmask() >> (({at}) & {m - 1}usize)) & 1u64 != 0u64)' if e == 'i1' else f'ex({x}, {at})'
-        if c == 'insert' and not n:
-            return self.value(args[1])
+        if c == 'lanes':
+            return self.lanes(op, n, 0) if n else self.value(op['lanes'][0])
         if c == 'insert':
             at = f'{int(args[2][2]) % n}usize' if args[2][0] == 'k' else f'{self.value(args[2])} as usize'
             if e == 'i1':
                 return f'{{ let k = (({at}) & {n - 1}usize) as u32; Mask::<i{w}, {n}>::from_bitmask(({v(0)}.to_bitmask() & !(1u64 << k)) | (({self.value(args[1])} as u64) << k)) }}'
             return f'ins({v(0)}, {self.value(args[1])}, {at})'
+        if c == 'shuffle' and 16 in (n, parts(self.kind(args[0]))[0]):
+            return self.mixed(op, w, op['mask'])
         if c == 'shuffle':
             m, _ = parts(self.kind(args[0]))
             if not m or not n:
@@ -330,6 +415,60 @@ class Function:
         if c in CASTS:
             return self.cast(c, args, t, n, e, w)
         return self.other(op, c, args, t, n, e, w)
+
+    def lanes(self, op, n, first):
+        """A vector of which some lanes are set one by one. Setting them in registers one after the other would go through memory."""
+        new, base = {i - first: a for i, a in op['lanes'].items() if first <= i < first + n}, op['args'][0]
+        if not new:
+            return self.value(base)
+        u, e = (lambda e: (INT.get(e, e), e))(parts(self.kind(base))[1])
+        if base[0] == 'k':
+            half, self.half = self.half, None
+            bits = (many(base) * op['of'] if len(many(base)) == 1 else many(base))[first:first + n]
+            new = {i: new.get(i, ['k', e, bits[i]]) for i in range(n)}
+            self.half = half
+        if len(new) == 1 and n > 1:
+            text = f'sp::<{u}, {n}>({self.value(*new.values())})'
+        else:
+            text = f'av::<{u}, {n}>([' + ', '.join(self.value(new.get(i, ['k', e, '0'])) for i in range(n)) + '])'
+        return text if len(new) == n else f'{self.value(base)}.shuffle({text}, [' + ', '.join(f'{i + n * (i in new)}usize' for i in range(n)) + '])'
+
+    def mixed(self, op, w, mask):
+        """Lanes from up to four halves"""
+        m, e = parts(self.kind(op['args'][0]))
+        size, sources = m or 1, op['args']
+        if m == 16:
+            size, sources = 8, [(a, h) for a in op['args'] for h in (0, 1)]
+        else:
+            sources = [(a, None) for a in op['args']]
+
+        def one(a, h):
+            self.half = h
+            text = self.value(a, w if e == 'i1' else None)
+            self.half = None
+            return f'{text}.to_simd()' if e == 'i1' and m else f'sp::<i{w}, 2>(-({text} as i{w}))' if e == 'i1' else text if m else f'sp::<{INT.get(e, e)}, 2>({text})'
+        size = size if m else 2
+        lanes = [None if i < 0 else (i // (m or 1) * (2 if m == 16 else 1) + (i % 16 // 8 if m == 16 else 0), i % (8 if m == 16 else m or 1)) for i in mask]
+        used = sorted({l[0] for l in lanes if l})
+
+        def some(which, lanes):
+            """The text for lanes that come from at most two of the sources, the others anything"""
+            last, order = -1, []
+            for l in lanes:
+                last = which.index(l[0]) * size + l[1] if l and l[0] in which else (last + 1) % (len(which) * size)
+                order.append(last)
+            order = '[' + ', '.join(f'{i}usize' for i in order) + ']'
+            first = one(*sources[which[0]])
+            return f'{first}.swizzle({order})' if len(which) == 1 else f'{first}.shuffle({one(*sources[which[1]])}, {order})'
+        if not used:
+            text = some([0], lanes)
+        elif len(used) <= 2:
+            text = some(used, lanes)
+        else:
+            n = len(lanes)
+            order = ', '.join(f'{k + n * (l is not None and l[0] in used[2:])}usize' for k, l in enumerate(lanes))
+            text = f'{some(used[:2], lanes)}.shuffle({some(used[2:], lanes)}, [{order}])'
+        return f'bc::<_, Mask<i{w}, {len(mask)}>>({text})' if e == 'i1' else text
 
     def compare(self, c, args, w):
         how, t = c[5:], self.kind(args[0])
@@ -386,9 +525,15 @@ class Function:
         if c in ('fptosi.sat', 'fptoui.sat'):
             i = ('i' if c == 'fptosi.sat' else 'u') + str(BITS[e])
             return f'sat_f32_i32({x})' if (f, i) == ('f32', 'i32') and n else f'bc::<_, {rust(t)}>({x}.cast::<{i}>())' if n else f'({x} as {i} as {u})'
+        if n and f == 'f32' and (c in ('fptosi', 'fptosi.x86') and BITS[e] <= 32 or c == 'fptoui' and BITS[e] < 32):  # what does not fit becomes 0x80000000, then the lowest bits count
+            text = f'{"x86_whole" if a[0] == "r" and a[1] in self.whole else "x86_f32_i32s"}({x})'
+            return text if BITS[e] == 32 else f'{text}.cast::<{u}>()'
         if c == 'fptosi.x86':
             return f'x86_{f}_{e}{"s" if n else ""}({x})'
         if c == 'bitcast':
+            if f == 'i1' and m == 16 and not n:
+                a, b = self.each(lambda: self.value(args[0]))
+                return f'(({a}.to_bitmask() | ({b}.to_bitmask() << 8u32)) as {u})'
             if f == 'i1' and m:
                 return f'({x}.to_bitmask() as {u})' if not n else f'bc::<_, {rust(t)}>({x}.to_bitmask() as u{m})'
             if e == 'i1' and n:
@@ -402,16 +547,15 @@ class Function:
                     return f'({x} as {u})'
                 if c == 'sext':
                     return f'({x} as {u}).wrapping_neg()'
-                return f'({x} as u8 as {u})' if c == 'uitofp' else f'(-({x} as u8 as {u}))'
+                return f'({x} as u8 as {u})' if c == 'uitofp' else f'(if {x} {{ -1.0{u} }} else {{ 0.0{u} }})'
             if e == 'i1':
                 return f'({x} & 1{INT[f]} != 0{INT[f]})' if c == 'trunc' else f'({x} != 0.0)'
             if c == 'sext' or c == 'sitofp':
                 return f'({self.signed(a)} as {"i" + str(BITS[e]) + " as " if c == "sext" else ""}{u})'
             if c in ('fptosi', 'fptoui'):
-                if c == 'fptoui' and e == 'i64':
-                    return f'wrap64({x})' if f == 'f64' else f'wrap64({x} as f64)'
-                i = 'i64' if e == 'i64' or c == 'fptoui' and e == 'i32' else 'i32'
-                return f'(x86_{f}_{i}({x}) as {u})'
+                if c == 'fptoui' and BITS[e] >= 32:
+                    return f'top_{f}_{e}({x})'
+                return f'(x86_{f}_{"i64" if e == "i64" else "i32"}({x}) as {u})'
             return f'({x} as {u})'
         if f == 'i1':
             if c == 'zext':
@@ -448,6 +592,8 @@ class Function:
     def other(self, op, c, args, t, n, e, w):
         x = [self.value(a) for a in args]
         u = INT.get(e, e)
+        if self.half == 1 and c in ('mload', 'mstore'):
+            x[0] += f'.wrapping_add({BITS[parts(self.kind(args[2]))[1]]}u64)'
         lanes = lambda text: '{ ' + ' '.join(f'let a{i} = {y}.to_array();' for i, y in enumerate(x)) + ' av([' + ', '.join(re.sub(r'\$(\d)', lambda m: f'a{m[1]}[{j}]', text) for j in range(n)) + ']) }'
         if c in ('memcpy', 'memmove', 'memset'):
             return {'memcpy': 'copy', 'memmove': 'shift', 'memset': 'fill'}[c] + f'({x[0]}, {x[1]}, {x[2]} as u64)'
@@ -464,7 +610,7 @@ class Function:
             top = 1 << BITS[e] - 1
             return f'bc::<_, {rust(t)}>((bc::<_, Simd<{b}, {n}>>({x[0]}) & sp({top - 1}{b})) | (bc::<_, Simd<{b}, {n}>>({x[1]}) & sp({top}{b})))'
         if c in ('minnum', 'maxnum'):
-            return f'{x[0]}.{"simd_" if n else ""}{c[:3]}({x[1]})'
+            return f'{x[n > 0]}.{"simd_" if n else ""}{c[:3]}({x[n == 0]})'  # of 0 and -0 the first
         if c in ('smin', 'smax', 'umin', 'umax'):
             a, b = (self.signed(y) for y in args) if c[0] == 's' else x
             text = f'{a}.{"simd_" if n else ""}{c[1:]}({b})'
@@ -508,6 +654,8 @@ class Function:
             if c == 'gather' and always:
                 return f'gather::<{u}, {n}>({x[0]})'
             return f'{"loadm" if c == "mload" else "gatherm"}::<{u}, {n}>({x[0]}, {on}, {x[2]})'
+        if c == 'lookup':
+            return f'bc::<_, {rust(t)}>(gather{BITS[e]}({x[0]}, {x[1]}, {op["size"]}u64))'
         if c in ('mstore', 'scatter'):
             m, f = parts(self.kind(args[2]))
             return f'{"storem" if c == "mstore" else "scatter"}::<{INT.get(f, f)}, {m}>({x[0]}, {on}, {x[2]})'
@@ -549,31 +697,74 @@ class Function:
     def say(self, text):
         self.out.append(text)
 
+    def each(self, make):
+        """What make() gives for the two halves"""
+        out = []
+        for self.half in (0, 1):
+            out.append(make())
+        self.half = None
+        return out
+
+    def put(self, name, kind, text):
+        self.say(f'{name} = {text};' if int(re.match(r'r(\d+)', name)[1]) in self.outside else f'let {name}: {kind} = {text};')
+
     def assign(self, op):
-        if op['op'] == 'frame':
+        c, to = op['op'], op['to']
+        if c == 'frame':
             return
-        text, to = self.operation(op), op['to']
+        wide = [r for r in to if self.halved(r)]
+        by_half = c in EACH or c[:5] in ('icmp.', 'fcmp.') or c == 'bitcast' and wide and 16 == parts(self.kind(op['args'][0]))[0] and 'i1' not in (self.types[to[0]][3:], self.kind(op['args'][0])[3:])
+        if by_half and (wide or not to and parts(self.kind(op['args'][-1]))[0] == 16):
+            one, two = self.each(lambda: (self.type(to[0]) if to else '', self.operation(op)))
+            for half, (kind, text) in zip('ab', (one, two)):
+                if to:
+                    self.put(f'r{to[0]}{half}', kind, text)
+                else:
+                    self.say(text + ';')
+            return
+        if wide and len(to) == 1:
+            r = to[0]
+            if c == 'shuffle':
+                for h, half in enumerate('ab'):
+                    self.put(f'r{r}{half}', self.each(lambda: self.type(r))[0], self.mixed(op, self.wide.get(r), op['mask'][8 * h:][:8]))
+                return
+            if c == 'lanes':
+                for half, (kind, text) in zip('ab', self.each(lambda: (self.type(r), self.lanes(op, 8, 8 * self.half)))):
+                    self.put(f'r{r}{half}', kind, text)
+                return
+        text = self.operation(op)
         if not to:
             self.say(text + ';')
-        elif len(to) == 1:
+        elif len(to) == 1 and not wide:
             r = to[0]
-            if op['op'] == 'call' and r in self.wide and self.wide[r] != usual(parts(self.types[r])[0]):
+            if c == 'call' and r in self.wide and self.wide[r] != usual(parts(self.types[r])[0]):
                 raise ValueError('a mask of another width')
-            self.say(f'{"" if r in self.outside else "let "}r{r}{"" if r in self.outside else ": " + self.type(r)} = {text};')
+            self.put(f'r{r}', self.type(r), text)
         else:
-            self.say('let (' + ', '.join(f't{k}' for k in range(len(to))) + f') = {text};')
-            for k, r in enumerate(to):
-                self.say(f'{"" if r in self.outside else "let "}r{r} = t{k};')
+            names = [f't{to[0]}_{k}' for k in range(len(to))]
+            self.say(f'let ({", ".join(names)}) = {text};' if len(to) > 1 else f'let {names[0]}: {self.type(to[0])} = {text};')
+            for r, name in zip(to, names):
+                self.parted(r, name)
+
+    def parted(self, r, name):
+        """A register from a value that is whole"""
+        if not self.halved(r):
+            return self.put(f'r{r}', self.type(r), name)
+        for half, kind, part in zip('ab', self.each(lambda: self.type(r)), ('lo', 'hi')):
+            self.put(f'r{r}{half}', kind, f'bc::<_, {kind}>({part}({name}.to_simd()))' if self.types[r][3:] == 'i1' else f'{part}({name})')
 
     def copies(self, edge):
         pairs = edge['copies']
         to = {d for d, _ in pairs}
         crossed = any(a[0] == 'r' and a[1] in to for _, a in pairs)
+        after = []
         for k, (d, a) in enumerate(pairs):
-            self.say(f'let c{k}: {self.type(d)} = {self.value(a, self.wide.get(d))};' if crossed else f'r{d} = {self.value(a, self.wide.get(d))};')
+            make = lambda: (self.type(d), self.value(a, self.wide.get(d)))
+            for half, (kind, text) in zip('ab', self.each(make)) if self.halved(d) else [('', make())]:
+                self.say(f'let c{k}{half}: {kind} = {text};' if crossed else f'r{d}{half} = {text};')
+                after.append(f'r{d}{half} = c{k}{half};')
         if crossed:
-            for k, (d, _) in enumerate(pairs):
-                self.say(f'r{d} = c{k};')
+            self.out += after
 
     def jump(self, b, edge):
         t = edge['to']
@@ -588,8 +779,10 @@ class Function:
             self.tree(t)
 
     def body(self, b):
+        before, self.out = self.out, []
         for op in self.blocks[b]['ops']:
             self.assign(op)
+        self.out = before + later(self.out)
         end = self.blocks[b]['term']
         if end['op'] == 'ret':
             args = [self.value(a, usual(m) if m and f == 'i1' else None) for a in end['args'] for m, f in [parts(self.kind(a))]]
@@ -642,9 +835,10 @@ class Function:
         self.top = set(self.used if self.tangled else self.deep)
         if f.get('noinline') or f.get('cold'):
             self.say('#[inline(never)]')
-        self.say(f'{head(self.name, self.types[:self.nargs], f["rets"], "r")} {{')
-        for k in sorted(self.top):
-            self.say(f'let g{k}: u64 = at{self.base}({k});')
+        self.say(head('@n@', self.types[:self.nargs], f['rets'], 'r') + ' {')
+        for k, i in self.used.items():
+            if k in self.top:
+                self.say(f'let g{i}: u64 = @d{k}@;')
         frames = [op for b in self.order for op in self.blocks[b]['ops'] if op['op'] == 'frame']
         for op in frames:  # here, because what is declared in a block ends with it
             r, n, align = op['to'][0], op['bytes'], op['align']
@@ -654,7 +848,12 @@ class Function:
             self.say(f'let r{r}: u64 = ' + (f'(({at}).wrapping_add({align - 1}u64) & !{align - 1}u64);' if more else at + ';'))
             self.outside.discard(r)
         for r in sorted(self.outside):
-            self.say(f'let mut r{r}: {self.type(r)} = {self.value(["k", self.types[r], "0"], self.wide.get(r))};')  # without a value, the compiler follows each through all branches: minutes
+            make = lambda: (self.type(r), self.value(['k', self.types[r], '0'], self.wide.get(r)))
+            for half, (kind, text) in zip('ab', self.each(make)) if self.halved(r) else [('', make())]:
+                self.say(f'let mut r{r}{half}: {kind} = {text};')  # without a value, the compiler follows each through all branches: minutes
+        for r in range(self.nargs):
+            if self.halved(r):
+                self.parted(r, f'r{r}')
         self.labels = set()
         if self.tangled:
             self.say(f'let mut at = {self.first}u32;')
@@ -667,9 +866,40 @@ class Function:
         else:
             self.tree(self.first)
         self.say('}')
-        if f['export']:
-            self.say(way_in(self.name, self.types[:self.nargs], f['rets']))
         return '\n'.join(self.out) + '\n'
+
+
+WRITES = re.compile(r'\b(st|stb|storem|storec|scatter|copy|shift|fill)(::<[^(]*>)?\(|Atomic|atomic|@c|stop\(')
+
+
+def later(lines):
+    """Puts off what the second halves of vectors compute until something needs it. So the first halves are done with, and
+    their registers free, before the second ones need some. There are only 16 registers of 8 lanes, and with both halves side
+    by side most of them went to the stack and back."""
+    out, waiting = [], {}  # name: (text, what it reads, whether from memory)
+
+    def give(name):
+        text, reads, _ = waiting.pop(name)
+        for r in reads:
+            if r in waiting:
+                give(r)
+        out.append(text)
+    for line in lines:
+        m = re.match(r'(?:let )?(r\d+b)\b[^=]*= ', line)
+        text = line[m.end():] if m else line
+        reads = list(dict.fromkeys(re.findall(r'\br\d+b\b', text)))
+        if m and not WRITES.search(text):
+            waiting[m[1]] = line, reads, 'ld' in text or 'gather' in text or 'load' in text
+            continue
+        if WRITES.search(line):
+            reads += [name for name, w in waiting.items() if w[2]]
+        for r in reads:
+            if r in waiting:
+                give(r)
+        out.append(line)
+    while waiting:
+        give(next(iter(waiting)))
+    return out
 
 
 def head(name, args, rets, letter='a'):
@@ -683,15 +913,16 @@ def across(name, args, rets):
     return f'fn {name}(' + ', '.join(f'a{i}: {c(t)}' for i, t in enumerate(args)) + ')' + (f' -> {c(rets[0])}' if rets else '')
 
 
-def way_in(name, args, rets):
-    call = f'{name}(' + ', '.join(f'a{i} & 1u8 != 0u8' if t == 'i1' else f'a{i}' for i, t in enumerate(args)) + ')'
-    return f'#[unsafe(export_name = "{name}")]\npub extern "C" {across("x" + name, args, rets)} {{ {call}{" as u8" if rets == ["i1"] else "" if rets else ";"} }}'
+def way_in(name, target, first, args, rets):
+    call = f'{target}({first}' + ', '.join(f'a{i} & 1u8 != 0u8' if t == 'i1' else f'a{i}' for i, t in enumerate(args)) + ')'
+    return f'#[unsafe(export_name = "{name}")]\npub extern "C" {across("x" + name, args, rets)} {{ {call}{" as u8" if rets == ["i1"] else "" if rets else ";"} }}\n'
 
 
-def way_out(s):
-    rets = [] if s['ret'] == 'v' else [s['ret']]
-    call = f'unsafe {{ c::{s["name"]}(' + ', '.join(f'a{i} as u8' if t == 'i1' else f'a{i}' for i, t in enumerate(s['args'])) + ') }'
-    return f'#[inline]\npub {head(s["name"], s["args"], rets)} {{ {f"({call} & 1u8) != 0u8" if rets == ["i1"] else call if rets else call + ";"} }}'
+def out_of(name, args, rets, first, before, target):
+    """A function that calls C."""
+    call = f'{target}(' + ', '.join(f'a{i} as u8' if t == 'i1' else f'a{i}' for i, t in enumerate(args)) + ')'
+    call = f'({call} & 1u8) != 0u8' if rets == ['i1'] else call if rets else call + ';'
+    return f'#[inline]\npub {head(name, args, rets).replace("(", "(" + first, 1)} {{ unsafe {{ {before}{call} }} }}'
 
 
 def lines(path):
@@ -700,7 +931,8 @@ def lines(path):
 
 
 def piece(job):
-    """The functions of one piece of a stream: (name, operations, whom it calls, text)"""
+    """The functions of one piece of a stream: (name, operations, without clean loops, its text, what the text refers to). The
+    text has @0@, @1@... where it refers to data (d) or calls (c), in the order in which they turn up, and @n@ for its name."""
     path, offset, length = job
     with open(path, 'rb') as f:
         f.seek(offset)
@@ -711,7 +943,9 @@ def piece(job):
         for line in stream.splitlines():
             f = Function(json.loads(line))
             try:
-                out.append((f.name, sum(len(b['ops']) for b in f.f['blocks']), f.calls, f.tangled, f.text()))
+                refs = {}
+                text = re.sub('@([dc][^@]+)@', lambda m: f'@{refs.setdefault(m[1], len(refs))}@', f.text())
+                out.append((f.name, sum(len(b['ops']) for b in f.f['blocks']), f.tangled, text, list(refs)))
             except Exception as e:
                 failed.append(f"{f.name} {f.f['original']}: {type(e).__name__} {e}")
     sys.setrecursionlimit(1000000)
@@ -724,91 +958,264 @@ def piece(job):
     return out
 
 
-def save(path, text):
+def short(unit):
+    """What the bridge functions do that need no call, read from their machine code: the address of a variable that each thread
+    has for itself ('own'), a number, or their argument as it is ('same')."""
+    code = subprocess.run(['objdump', '-dr', '--no-show-raw-insn', f'{UNITS}/{unit}/bridge.o'], stdout=subprocess.PIPE, text=True, check=True).stdout
+    found = {}
+    for name, text in re.findall(r'^\w+ <(pxc\d+)>:\n((?:.+\n)+)', code, re.M):
+        text = ' '.join(re.sub(r'^\s*\w+:|0x', '', line).strip() for line in text.splitlines()[:5])
+        if re.match(r'mov\s+%fs:0,%rax lea\s+\w+\(%rax\),%rax R_X86_64_TPOFF32\s+\S+ ret\b', text):
+            found[name] = 'own'
+        elif re.match(r'mov\s+%rdi,%rax ret\b', text):
+            found[name] = 'same'
+        elif m := re.match(r'mov\s+\$(\w+),%[er]ax ret\b', text):
+            found[name] = int(m[1], 16)
+    return found
+
+
+def save(path, data):
     """Leaves a file alone that would not change."""
+    data = data.encode() if isinstance(data, str) else data
     try:
-        with open(path) as f:
-            if f.read() == text:
+        with open(path, 'rb') as f:
+            if f.read() == data:
                 return
     except FileNotFoundError:
         pass
-    with open(path, 'w') as f:
-        f.write(text)
+    with open(path, 'wb') as f:
+        f.write(data)
 
 
 TOP = '#![dialect(Rust)]\n#![targets("x86_64-linux")]\n#![allow(warnings)]\nuse px::*;\nuse core::mem::MaybeUninit;\nuse core::simd::*;\nuse core::simd::prelude::*;\nuse core::sync::atomic::Ordering;\n'
+F = collections.namedtuple('F', 'name unit ops tangled shape refs')
 
 
-def unit(name, out, functions):
-    """Writes the crates of a unit. Only what C++ calls, and what that calls."""
-    folder, crate = f'{UNITS}/{name}', name.replace('-', '_')
-    known = {f[0]: f for f in functions}
-    signatures = {s['name']: s for s in lines(f'{folder}/signatures.jsonl')}
-    todo = [n for n, s in signatures.items() if s['export']]
-    seen = set(todo)
-    while todo:
-        new = {n for n in known[todo.pop()][2] if n in known} - seen
-        seen |= new
-        todo += new
-    crates, room = [], 0
-    for f in functions:
-        if f[0] in seen:
-            if not crates or room + f[1] > PART:
-                crates.append([])
-                room = 0
-            crates[-1].append(f)
-            room += f[1] + 20
-    where = {f[0]: k for k, c in enumerate(crates) for f in c}
-    far = {n for f in functions if f[0] in seen for n in f[2] if n in where and where[n] != where[f[0]]}
-    used = set().union(*(f[2] for f in functions if f[0] in seen)) - set(known)
-    services = [s for s in lines(f'{folder}/imports.jsonl') if s['name'] in used]
-    tables = collections.Counter(g['base'] for g in lines(f'{folder}/globals.jsonl'))
-    bases = sorted({n[3:-5] for n in known})
-    text = [TOP]
-    for b in bases:
-        n = max(1, tables[b])
-        text.append(f'static T{b}: Table<{n}> = Table(UnsafeCell::new([0u64; {n}]));\n#[inline(always)]\npub fn at{b}(i: usize) -> u64 {{ unsafe {{ (T{b}.0.get() as *const u64).add(i).read() }} }}\n'
-                    f'#[unsafe(export_name = "pxs{b}")]\npub extern "C" fn set{b}(from: u64) {{ copy(T{b}.0.get() as usize as u64, from, {8 * tables[b]}u64); }}')
-    text.append('mod c { unsafe extern "C" {')
-    text += ['pub ' + across(s['name'], s['args'], [] if s['ret'] == 'v' else [s['ret']]) + ';' for s in services]
-    text += ['} }', *map(way_out, services), 'unsafe extern "Rattle" {']
-    text += ['pub safe ' + head(n, signatures[n]['args'], signatures[n]['rets']) + ';' for n in sorted(far)]
-    os.makedirs(f'{out}/{name}', exist_ok=True)
-    names = [f'{crate}_d']
-    save(f'{out}/{name}/{names[0]}.rt', '\n'.join(text) + '\n}\n')
-    for k, c in enumerate(crates):
-        names.append(f'{crate}_{k}')
-        text = [TOP, f'use {crate}_d::*;\n']
-        for f in c:
-            text.append(f[4])
-            if f[0] in far:
-                s = signatures[f[0]]
-                text.append(f'#[unsafe(defines({crate}_d::{f[0]}))]\n{head("d" + f[0], s["args"], s["rets"])} {{ {f[0]}(' + ', '.join(f'a{i}' for i in range(len(s['args']))) + ') }\n')
-        save(f'{out}/{name}/{names[-1]}.rt', ''.join(text))
-    for f in os.listdir(f'{out}/{name}'):
-        if f.endswith('.rt') and f[:-3] not in names:
-            os.remove(f'{out}/{name}/{f}')
-    save(f'{out}/{name}/unit.json', json.dumps({'crates': names, 'bases': [b for b in bases if tables[b]]}))
-    print(f'{name}: {len(seen)} of {len(known)} functions, {sum(known[n][1] for n in seen)} operations, {len(crates)} parts, {len(far)} called across them, '
-          f'{len(services)} ways out, {sum(known[n][3] for n in seen)} without clean loops', flush=True)
+class Program:
+    """All functions that C++ can reach, and which of them are the same."""
 
+    def __init__(self, names):
+        jobs, self.units, self.text, self.all = [], names, {}, {}
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            self.short = {f: what for found in pool.map(short, names) for f, what in found.items()}
+        self.signature, self.service, self.data = {}, {}, collections.defaultdict(dict)
+        exports = []
+        for n in names:
+            with open(f'{UNITS}/{n}/parts.tsv') as f:
+                jobs += [(n, (f'{UNITS}/{n}/functions.jsonl.zst', int(r[2]), int(r[3]))) for r in map(lambda l: l.split('\t'), f.read().splitlines()[1:])]
+            for s in lines(f'{UNITS}/{n}/signatures.jsonl'):
+                self.signature[s['name']] = s['args'], s['rets']
+                if s['export']:
+                    exports.append(s['name'])
+            for s in lines(f'{UNITS}/{n}/imports.jsonl'):
+                self.signature[s['name']] = s['args'], [] if s['ret'] == 'v' else [s['ret']]
+                if (s['args'], s['ret']) != (['p'] if self.short.get(s['name']) == 'same' else [], 'p'):
+                    self.short.pop(s['name'], None)
+                self.service[s['name']] = s.get('symbol')
+            for g in lines(f'{UNITS}/{n}/globals.jsonl'):
+                self.data[n][g['base']] = self.data[n].get(g['base'], 0) + 1
+        with multiprocessing.Pool(maxtasksperchild=8) as pool:
+            for (n, _), got in zip(jobs, pool.imap(piece, [j for _, j in jobs])):
+                for name, ops, tangled, text, refs in got:
+                    shape = hashlib.sha256(text.encode()).digest()
+                    self.text.setdefault(shape, text)
+                    self.all[name] = F(name, n, ops, tangled, shape, refs)
+        self.by_hand(names)
+        self.exports, seen = exports, set(exports)
+        todo = list(seen)
+        while todo:
+            new = {r[1:] for r in self.all[todo.pop()].refs if r[1:] in self.all} - seen
+            seen |= new
+            todo += new
+        self.all = {n: f for n, f in self.all.items() if n in seen}
+        self.classes()
+        self.slots()
 
-def main():
-    out, names = sys.argv[1], sys.argv[2:] or sorted(os.listdir(UNITS))
-    jobs = []
-    for n in names:
-        with open(f'{UNITS}/{n}/parts.tsv') as f:
-            rows = [r.split('\t') for r in f.read().splitlines()[1:]]
-        jobs += [(n, (f'{UNITS}/{n}/functions.jsonl.zst', int(r[2]), int(r[3]))) for r in rows]
-    with multiprocessing.Pool(maxtasksperchild=8) as pool:
-        pieces = pool.imap(piece, [j for _, j in jobs])
-        done = []
-        for (n, _), got, after in zip(jobs, pieces, [j[0] for j in jobs[1:]] + [None]):
-            done += got
-            if n != after:
-                unit(n, out, done)
-                done = []
+    def by_hand(self, names):
+        """A function that by-hand/ has becomes one call into that crate. In parts.tsv the C++ names of data may follow the part's
+        name. Their addresses come after the arguments."""
+        for unit, found in by_hand.parts('rattle', names).items():
+            with open(f'{UNITS}/{unit}/globals.jsonl') as f:
+                index = {(g['base'], g.get('name')): g['index'] for g in map(json.loads, f)}
+            for name, (part, *data) in ((n, p.split()) for n, p in found.items()):
+                args, rets = self.signature[name]
+                given = [f'a{i}' for i in range(len(args))] + [f'@{i}@' for i in range(len(data))]
+                text = f'{head("@n@", args, rets)} {{ by_hand::{part}({", ".join(given)}) }}\n'
+                shape = hashlib.sha256(text.encode()).digest()
+                self.text[shape] = text
+                self.all[name] = F(name, unit, 1, 0, shape, [f'd{index[name[3:-5], d]}' for d in data])
+
+    def classes(self):
+        """Two functions are the same if their text is, and what they call is the same or a C function with the same arguments.
+        They may use other data and other C functions. Then they get a table of their unit's addresses as an argument, so one
+        unit can have only one of them."""
+        kind = lambda r: 'd' if r[0] == 'd' else 'f' if r[1:] in self.all else self.short[r[1:]] if r[1:] in self.short else self.service[r[1:]] or self.signature[r[1:]]
+        group = lambda keys: (lambda ids: {n: ids.setdefault(k, len(ids)) for n, k in keys})({})
+        calls = {n: [r[1:] for r in f.refs if r[1:] in self.all] for n, f in self.all.items()}
+        same = group((n, (f.shape, str([kind(r) for r in f.refs]))) for n, f in self.all.items())
+        own = {n: any(self.listed(r) for r in f.refs) for n, f in self.all.items()}
+        while True:
+            count = 0
+            while count != (count := len(set(same.values()))):
+                same = group((n, (same[n], *(same[c] for c in calls[n]))) for n in self.all)
+            members = collections.defaultdict(list)
+            for n in self.all:
+                members[same[n]].append(n)
+            needs = {k for k, m in members.items() if len(m) > 1 and any(own[n] for n in m)}
+            callers = collections.defaultdict(set)
+            for k, m in members.items():
+                if len(m) > 1:
+                    for c in calls[m[0]]:
+                        callers[same[c]].add(k)
+            todo = list(needs)
+            while todo:
+                new = callers[todo.pop()] - needs
+                needs |= new
+                todo += new
+            turn = {}
+            for k in needs:
+                for unit, m in itertools.groupby(members[k], key=lambda n: self.all[n].unit):  # members come unit by unit
+                    turn.update((n, i) for i, n in enumerate(m))
+            if not any(turn.values()):
+                break
+            same = group((n, (same[n], turn.get(n, 0))) for n in self.all)
+        self.members = {m[0]: m for m in members.values()}
+        self.one = {n: members[k][0] for n, k in same.items()}
+        self.needs = {members[k][0] for k in needs}
+
+    def listed(self, r):
+        """Whether functions that several units share find this in a table: data, the bridge's functions and variables of a thread."""
+        return r[0] == 'd' or (self.short[r[1:]] == 'own' if r[1:] in self.short else r[1:] in self.service and not self.service[r[1:]])
+
+    def slots(self):
+        """Where each address stands in the tables: the same place in every unit that has the function."""
+        self.slot, self.fill, places = {}, collections.defaultdict(list), {}
+        for one in self.members:
+            m = [self.all[n] for n in self.members[one]]
+            for i, r in enumerate(m[0].refs):
+                if self.listed(r) if one in self.needs else self.short.get(r[1:]) == 'own':
+                    what = tuple((f.unit, f.name[3:-5] if r[0] == 'd' else '', f.refs[i][1:]) for f in m)
+                    if what not in places:
+                        places[what] = len(places)
+                        for unit, base, k in what:
+                            self.fill[unit].append((base, k, places[what]))
+                    self.slot[one, i] = 8 * places[what]
+        self.places = max(1, len(places))
+
+    def write(self, out):
+        os.makedirs(out, exist_ok=True)
+        crate = lambda unit: unit.replace('-', '_')
+        packed, home = [], {}  # (crate, unit, functions)
+        for one in self.members:
+            f = self.all[one]
+            if not packed or packed[-1][1] != f.unit or packed[-1][3] + f.ops > PART:
+                packed.append([f'{crate(f.unit)}_{sum(p[1] == f.unit for p in packed)}', f.unit, [], 0])
+            packed[-1][2].append(one)
+            packed[-1][3] += f.ops + 20
+            home[one] = packed[-1][0]
+        far, services, calls, crates = collections.defaultdict(set), collections.defaultdict(set), collections.defaultdict(dict), []
+
+        def call(name, unit, here, below):
+            """How crate `here` calls a function of the stream."""
+            one = self.one[name]
+            owner = self.all[one].unit
+            if home[one] != here:
+                far[owner].add(one)
+            if owner != unit:
+                below.add(crate(owner) + '_d')
+                return f'{crate(owner)}_d::{one}'
+            return one
+        for here, unit, ones, _ in packed:
+            below, text = {f'{crate(unit)}_d'}, [TOP, f'use {crate(unit)}_d::*;\n']
+            for one in ones:
+                f, shared = self.all[one], one in self.needs
+                table = 'u, ' if shared else 'tab(), '
+
+                def refer(m):
+                    if m[1] == 'n':
+                        return one + ('(u: u64, ' if shared else '(')
+                    i, open = int(m[1]), m[2] or ''
+                    kind, name = f.refs[i][0], f.refs[i][1:]
+                    if kind == 'd':
+                        return (f'ld::<u64>(u.wrapping_add({self.slot[one, i]}u64))' if shared else f'at{one[3:-5]}({name})') + open
+                    if name in self.all:
+                        return call(name, unit, here, below) + '(' + (table if self.one[name] in self.needs else '')
+                    what = self.short.get(name)
+                    if what == 'own':
+                        return f'(own.wrapping_add(ld::<u64>({"u" if shared else "tab()"}.wrapping_add({self.slot[one, i]}u64)))'
+                    if what is not None:
+                        return '(' if what == 'same' else f'({what}u64'
+                    if (one, i) in self.slot:
+                        args, rets = self.signature[name]
+                        way = 'by_' + ''.join([*args, '_', *rets])
+                        calls[unit][way] = args, rets
+                        return f'{way}(ld::<u64>(u.wrapping_add({self.slot[one, i]}u64)), '
+                    services[unit].add(name)
+                    return name + '('
+                body = self.text[f.shape]
+                if any(self.short.get(r[1:]) == 'own' for r in f.refs):
+                    body = body.replace('{\n', '{\nlet own = thread();\n', 1)
+                if 'by_hand::' in body:
+                    below.add('by_hand')
+                text.append(re.sub(r'@(\w+)@(\(?)', refer, body))
+            crates.append((here, unit, ones, below, text))
+        doors = collections.defaultdict(list)
+        for n in self.exports:
+            doors[home[n] if self.one[n] == n else crate(self.all[n].unit) + '_doors'].append(n)
+        crates += [(crate(u) + '_doors', u, [], {f'{crate(u)}_d'}, [TOP, f'use {crate(u)}_d::*;\n']) for u in self.units if crate(u) + '_doors' in doors]
+        for here, unit, ones, below, text in crates:
+            for n in doors[here]:
+                text.append(way_in(n, call(n, unit, here, below), 'tab(), ' if self.one[n] in self.needs else '', *self.signature[n]))
+        table = lambda one: 'u: u64, ' if one in self.needs else ''
+        for here, unit, ones, below, text in crates:
+            for one in ones:
+                if one in far[unit]:
+                    args, rets = self.signature[one]
+                    text.append(f'#[unsafe(defines({crate(unit)}_d::{one}))]\n{head("d" + one, args, rets).replace("(", "(" + table(one), 1)} {{ {one}({"u, " if one in self.needs else ""}' + ', '.join(f'a{i}' for i in range(len(args))) + ') }\n')
+            save(f'{out}/{here}.rt', ''.join(text))
+        for unit in self.units:
+            text = [TOP]
+            for b, n in self.data[unit].items():
+                text.append(f'static T{b}: Table<{n}> = Table(UnsafeCell::new([0u64; {n}]));\n#[inline(always)]\npub fn at{b}(i: usize) -> u64 {{ unsafe {{ (T{b}.0.get() as *const u64).add(i).read() }} }}\n'
+                            f'#[unsafe(export_name = "pxs{b}")]\npub extern "C" fn set{b}(from: u64) {{ copy(T{b}.0.get() as usize as u64, from, {8 * n}u64); }}')
+            if self.fill[unit]:
+                text.append(f'static U: Table<{self.places}> = Table(UnsafeCell::new([0u64; {self.places}]));\n#[inline(always)]\npub fn tab() -> u64 {{ U.0.get() as usize as u64 }}\n'
+                            f'#[unsafe(export_name = "pxt_{crate(unit)}")]\npub extern "C" fn table() -> u64 {{ tab() }}')
+            text.append('mod c { unsafe extern "C" {')
+            text += ['pub ' + across(s, *self.signature[s]) + ';' for s in sorted(services[unit])]
+            text.append('} }')
+            text += [out_of(s, *self.signature[s], '', '', f'c::{s}') for s in sorted(services[unit])]
+            for way, (args, rets) in sorted(calls[unit].items()):
+                kind = across('', args, rets).replace('fn ', 'unsafe extern "C" fn', 1)
+                text.append(out_of(way, args, rets, 'to: u64, ', f'let f: {kind} = core::mem::transmute(to as usize as *const u8); ', 'f'))
+            text.append('unsafe extern "Rattle" {')
+            text += ['pub safe ' + head(n, *self.signature[n]).replace('(', '(' + table(n), 1) + ';' for n in sorted(far[unit])]
+            save(f'{out}/{crate(unit)}_d.rt', '\n'.join(text) + '\n}\n')
+        names = [(f'{crate(u)}_d', []) for u in self.units] + [(c[0], sorted(c[3])) for c in crates]
+        for f in os.listdir(out):
+            if f.endswith('.rt') and f[:-3] not in dict(names):
+                os.remove(f'{out}/{f}')
+        # For start.cpp: B a file of C++ and its table, D entries of a unit's table that come from one of those, S one that is
+        # a function, O one that is the place of a thread's variable
+        text, places = [f'B({b})' for u in self.units for b in self.data[u]], []
+        for u in self.units:
+            if self.fill[u]:
+                text.append(f'U({crate(u)})')
+                for b, some in itertools.groupby(sorted(self.fill[u]), key=lambda r: r[0]):
+                    some = list(some)
+                    if b:
+                        text.append(f'D({crate(u)}, {b}, {len(places)}, {len(some)})')
+                        places += [struct.pack('<II', int(k), slot) for _, k, slot in some]
+                    else:
+                        text += [f'{"O" if self.short.get(k) == "own" else "S"}({crate(u)}, {k}, {slot})' for _, k, slot in some]
+        save(f'{out}/start.inc', '\n'.join(text) + '\n')
+        save(f'{out}/places.bin', b''.join(places))
+        save(f'{out}/crates.json', json.dumps(names))
+        known = self.all.values()
+        print(f'{len(known)} functions with {sum(f.ops for f in known)} operations, {len(self.members)} different ones with {sum(self.all[n].ops for n in self.members)}, '
+              f'{len(self.needs)} of them get their unit\'s addresses from tables of {self.places}, {len(crates)} parts, {sum(map(len, far.values()))} functions called across them, '
+              f'{sum(self.all[n].tangled for n in self.members)} without clean loops')
 
 
 if __name__ == '__main__':
-    main()
+    Program(sys.argv[2:] or [n for n in sorted(os.listdir(UNITS)) if n != 'core']).write(sys.argv[1])

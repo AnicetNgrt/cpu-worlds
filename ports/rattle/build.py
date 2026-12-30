@@ -3,7 +3,7 @@
 
 OUT gets the program and the settings that players have. With units, only these are Rattle and all others the game's
 own C++, to find out which one draws something wrong. What did not change is not compiled again."""
-import collections, concurrent.futures as cf, hashlib, json, os, shutil, subprocess, sys, tempfile, time
+import collections, concurrent.futures as cf, glob, hashlib, json, os, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
@@ -68,20 +68,29 @@ class Compiler:
             self.step('object', name, '--threads', 4, '-O3', '--output', f'{d}/x.rto', source, *others)
         return self.keep(digest(self.version, name), ['rtg', 'rto'], make)
 
-    def crate(self, c, made, shared=False, threads=1):
-        """made: the files of the crates below it. shared: other crates are checked against this one."""
+    def key(self, c, made):
         with open(c.source, 'rb') as f:
-            key = digest(self.version, c.name, f.read(), *(made[b]['key'] for b in c.below), shared)
+            beside = [file_digest(p) for p in sorted(glob.glob(f'{HERE}/by-hand/**/*.rt', recursive=True))] if c.name == 'by_hand' else []
+            return digest(self.version, c.name, f.read(), *beside, *(made[b]['key'] for b in c.below))
+
+    def bodies(self, c, made, d, *more):
         see = [w for n in ('core', 'std') for w in ('--interface', f'{RATTLE}/stage3/{n}.interface', '--codegen-interface', f'{RATTLE}/stage3/{n}.codegen-interface')]
         see += [w for b in c.below for w in ('--interface', made[b]['rti'], '--codegen-interface', made[b]['rtc'])]
+        if more:
+            self.step('interface', c.name, '--threads', 1, '--output', f'{d}/x.rti', '--codegen-output', f'{d}/x.rtc', *see, c.source)
+        self.step('bodies', c.name, '--threads', 1, '--untracked', '--output', f'{d}/x.rtb', *more, *see, c.source)
 
+    def shared(self, c, made):
+        """What other crates need of this one. made: the files of the crates below it."""
+        key, names = self.key(c, made), ['rti', 'rtc', 'rtg', 'rtb']
+        return dict(zip(names, self.keep(key, names, lambda d: self.bodies(c, made, d, '--export-output', f'{d}/x.rtg'))), key=key)
+
+    def object(self, c, made, threads=1):
         def make(d):
-            if shared:
-                self.step('interface', c.name, '--threads', 1, '--output', f'{d}/x.rti', '--codegen-output', f'{d}/x.rtc', *see, c.source)
-            self.step('bodies', c.name, '--threads', 1, '--untracked', '--output', f'{d}/x.rtb', '--export-output', f'{d}/x.rtg', *see, c.source)
-            self.step('object', c.name, '--threads', threads, '-O3', '--output', f'{d}/x.rto', f'{d}/x.rtb', *(made[b]['rtg'] for b in (*c.below, *LIBS)))
-        names = ['rto', 'rti', 'rtc', 'rtg'] if shared else ['rto']
-        return dict(zip(names, self.keep(key, names, make)), key=key)
+            if c.name not in made:
+                self.bodies(c, made, d)
+            self.step('object', c.name, '--threads', threads, '-O3', '--output', f'{d}/x.rto', made[c.name]['rtb'] if c.name in made else f'{d}/x.rtb', *(made[b]['rtg'] for b in (*c.below, *LIBS)))
+        return self.keep(self.key(c, made), ['rto'], make)[0]
 
 
 def main():
@@ -94,26 +103,25 @@ def main():
     said('translated')
     print(run([sys.executable, f'{HERE}/write.py', f'{OUT}/source', *units]), end='')
     said('written')
-    about = {}
-    for n in units:
-        with open(f'{OUT}/source/{n}/unit.json') as f:
-            about[n] = json.load(f)
+    with open(f'{OUT}/source/crates.json') as f:
+        crates = [Crate(n, f'{OUT}/source/{n}.rt', ['px', *below]) for n, below in json.load(f)]
     compiler, made = Compiler(), {}
     with cf.ThreadPoolExecutor(CORES) as pool:
         for n, (rtg, rto) in zip(LIBS, pool.map(compiler.library, LIBS)):
             made[n] = {'rtg': rtg, 'rto': rto}
-        made['px'] = compiler.crate(Crate('px', f'{HERE}/px.rt', []), made, True)
-        crates = {n: [Crate(c, f'{OUT}/source/{n}/{c}.rt', ['px'] if k == 0 else ['px', about[n]['crates'][0]]) for k, c in enumerate(about[n]['crates'])] for n in units}
-        first = [c[0] for c in crates.values()]
-        for c, files in zip(first, pool.map(lambda c: compiler.crate(c, made, True), first)):
-            made[c.name] = files
-        core = pool.submit(compiler.crate, Crate('worker', f'{TOP}/game/core/src/main.rt', []), made, threads=CORES)
-        rest = sorted((c for v in crates.values() for c in v[1:]), key=lambda c: -os.path.getsize(c.source))
-        jobs = {pool.submit(compiler.crate, c, made): c for c in rest}
-        failed = 0
+        px = Crate('px', f'{HERE}/px.rt', [])
+        made['px'] = compiler.shared(px, made)
+        by_hand = [Crate('by_hand', f'{HERE}/by-hand/lib.rt', ['px'])] if any('by_hand' in c.below for c in crates) else []
+        made.update((c.name, compiler.shared(c, made)) for c in by_hand)
+        first = crates[:len(units)]
+        made.update(zip([c.name for c in first], pool.map(lambda c: compiler.shared(c, made), first)))
+        said('shared parts read')
+        rest = [Crate('worker', f'{TOP}/game/core/src/main.rt', []), px, *by_hand, *first, *sorted(crates[len(units):], key=lambda c: -os.path.getsize(c.source))]  # what takes longest comes first
+        jobs = {pool.submit(compiler.object, c, made, CORES if c.name == 'worker' else 1): c for c in rest}
+        objects, failed = {n: made[n]['rto'] for n in LIBS}, 0
         for k, job in enumerate(cf.as_completed(jobs), 1):
             try:
-                made[jobs[job].name] = job.result()
+                objects[jobs[job].name] = job.result()
             except Exception as e:
                 failed += 1
                 print(f'FAILED  {jobs[job].name}: {e}', file=sys.stderr, flush=True)
@@ -121,13 +129,12 @@ def main():
                 said(f'{k} of {len(jobs)} parts')
         if failed:
             sys.exit(f'{failed} of {len(jobs)} parts failed')
-        made['worker'] = core.result()
     said(f'{len(rest)} parts compiled')
-    link(out, [made[n]['rto'] for n in made], units, [b for n in units for b in about[n]['bases']], order)
+    link(out, [objects[n] for n in (*LIBS, 'px', *(c.name for c in (*by_hand, *crates)), 'worker')], units, order)
     said(f'linked: {out}/player')
 
 
-def link(out, rto, units, bases, order):
+def link(out, rto, units, order):
     """All bridges, start.cpp and the core's imports as one C++ program, and then all Rattle code into it."""
     os.makedirs(out, exist_ok=True)
     objects = {n: f'{UNITS}/{n}/bridge.o' for n in units}
@@ -140,9 +147,8 @@ def link(out, rto, units, bases, order):
         with cf.ThreadPoolExecutor(max(1, CORES // 2)) as pool:
             objects.update((n, path) for n, path, _ in pool.map(lambda n: game.build(n, steps[n]), missing))
     with tempfile.TemporaryDirectory(dir=OUT) as d:
-        with open(f'{d}/bases.inc', 'w') as f:
-            f.write(''.join(f'X({b})\n' for b in bases))
-        shutil.copy(f'{HERE}/start.cpp', d)
+        for f in (f'{HERE}/start.cpp', f'{OUT}/source/start.inc', f'{OUT}/source/places.bin'):
+            shutil.copy(f, d)
         run([TOOL, 'imports', '--crate-name', 'worker', '--library-crates', ','.join(LIBS), '--threads', 1, '--output', f'{d}/imports.o', *rto])
         run([*game.HOST, '-pie', '-Wl,--no-relax', '-Wl,-z,noexecstack', '-Wl,--build-id=none', 'start.cpp',
              *(objects[n] for n in ('player', 'scene', *order, 'cable', 'traffic')), 'imports.o', '-pthread', '-lssl', '-lcrypto', '-lyuv', '-ljpeg', '-lx264', '-o', 'image'], d)
