@@ -10,7 +10,7 @@ struct Haul { F16 light[3], left, front, back; };  // light of the clouds with t
 struct Grid { int step, nx, ny; std::vector<std::atomic<uint8_t>> done; std::vector<float> nodes; };  // rays every `step` pixels, computed 4 x 4 at once
 struct Clouds {
   CloudKind kind{}; float R = 1; bool any = false;
-  std::vector<uint16_t> bumps;   // a block of round bumps that repeats, evenly spread over 0..1
+  std::vector<uint32_t> bumps;   // a block of round bumps that repeats, evenly spread over 0..1
   std::vector<uint32_t> map;     // weather on the six faces of a cube
   // for one picture
   double turn = 0; F3 up, toward; float axes[3][3], shift[SCALES][3], scale[SCALES], co = 1, si = 0, h = 0, r = 1;

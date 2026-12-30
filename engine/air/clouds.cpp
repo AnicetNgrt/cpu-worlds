@@ -2,15 +2,15 @@
 #include "inside.hpp"
 namespace cw {
 namespace {
-constexpr int SIDE3 = 64, ROW = SIDE3 + 2, MAP = 768, MAP_ROW = MAP + 2;
+constexpr int SIDE3 = 64, MAP = 768, MAP_ROW = MAP + 2;
 constexpr float LUMP[SCALES] = {9.f, 1.f, 0.19f, 0.033f, 37.f};  // widths of the sizes of bumps, as a share of CloudKind::size
 const V3 AXES[3] = {{0.36, 0.48, -0.8}, {-0.8, 0.6, 0}, {0.48, 0.64, 0.6}};  // the noise is turned so its grid never lines up with a face of the planet
 F3 noise_axes(V3 v) { return {float(dot(AXES[0], v)), float(dot(AXES[1], v)), float(dot(AXES[2], v))}; }
 V3 turn_z(V3 v, double a) { double c = std::cos(a), s = std::sin(a); return {c * v.x + s * v.y, c * v.y - s * v.x, v.z}; }
-F16 read_bumps(const uint16_t* p, F16 x, F16 y, F16 z) {
-  F16 ix = floor(x), iy = floor(y), iz = floor(z), fx = x - ix, fy = y - iy, fz = z - iz; I16 m = SIDE3 - 1, X = to_int(ix) & m, Y = to_int(iy) & m, Z = to_int(iz) & m, Y1 = (Y + 1) & m, Z1 = (Z + 1) & m;
-  auto row = [&](I16 b, I16 c) { I16 v = _mm512_i32gather_epi32((X + I16(ROW) * (b + (c << 6))).v, p, 2); F16 lo = to_float(v & I16(0xffff)), hi = to_float(v >> 16); return mix(lo, hi, fx); };
-  return mix(mix(row(Y, Z), row(Y1, Z), fy), mix(row(Y, Z1), row(Y1, Z1), fy), fz) * (1 / 65535.f);
+F16 read_bumps(const uint32_t* p, F16 x, F16 y, F16 z) {  // each number holds four neighbours along x and y, 8 bits each
+  F16 ix = floor(x), iy = floor(y), iz = floor(z), fx = x - ix, fy = y - iy, fz = z - iz; I16 m = SIDE3 - 1, X = to_int(ix) & m, Y = to_int(iy) & m, Z = to_int(iz) & m, at = X + (Y << 6), low = I16(255);
+  auto sheet = [&](I16 c) { I16 v = gather(reinterpret_cast<const int*>(p), at + (c << 12)); return mix(mix(to_float(v & low), to_float((v >> 8) & low), fx), mix(to_float((v >> 16) & low), to_float(v >> 24), fx), fy); };
+  return mix(sheet(Z), sheet((Z + 1) & m), fz) * (1 / 255.f);
 }
 Weather read_weather(const uint32_t* map, V16 d) {
   F16 ax = abs(d.x), ay = abs(d.y), az = abs(d.z); M16 mx = (ax >= ay) & (ax >= az), my = ~mx & (ay >= az); F16 n = pick(mx, d.x, pick(my, d.y, d.z)), k = F16(1.f) / abs(n), a = pick(mx, d.y, d.x) * k, b = pick(M16(mx | my), d.z, d.y) * k;
@@ -42,10 +42,11 @@ void Clouds::open(int planet, Pool& pool) {
     }
   });
   std::vector<float> sorted(raw); std::sort(sorted.begin(), sorted.end()); std::vector<float> step(1025); for (int i = 0; i <= 1024; i++) step[i] = sorted[std::min(sorted.size() - 1, sorted.size() * i / 1024)];
-  bumps.assign(size_t(N) * N * ROW + 32, 0);
-  pool.run(N, AIR, [&](int z, int, Costs&) { for (int y = 0; y < N; y++) for (int x = 0; x < ROW; x++) {  // evenly spread, so a share of cover is a threshold
-    float v = raw[(size_t(z) * N + y) * N + x % N]; int i = int(std::upper_bound(step.begin(), step.end(), v) - step.begin()) - 1; i = std::clamp(i, 0, 1023); float w = step[i + 1] > step[i] ? (v - step[i]) / (step[i + 1] - step[i]) : 0; bumps[(size_t(z) * N + y) * ROW + x] = uint16_t(std::clamp((i + w) / 1024, 0.f, 1.f) * 65535);
+  std::vector<uint8_t> even(raw.size()); bumps.resize(raw.size());
+  pool.run(N, AIR, [&](int z, int, Costs&) { for (int i = z * N * N; i < (z + 1) * N * N; i++) {  // evenly spread, so a share of cover is a threshold
+    int k = std::clamp(int(std::upper_bound(step.begin(), step.end(), raw[i]) - step.begin()) - 1, 0, 1023); float w = step[k + 1] > step[k] ? (raw[i] - step[k]) / (step[k + 1] - step[k]) : 0; even[i] = uint8_t(std::clamp((k + w) / 1024, 0.f, 1.f) * 255 + 0.5f);
   } });
+  for (int i = 0; i < N * N * N; i++) { int right = (i & ~(N - 1)) | ((i + 1) & (N - 1)), up = N * N - 1, a = (i & ~up) | ((i + N) & up), b = (right & ~up) | ((right + N) & up); bumps[i] = even[i] | even[right] << 8 | even[a] << 16 | uint32_t(even[b]) << 24; }
   map.assign(size_t(6) * MAP_ROW * MAP_ROW + 16, 0);
   pool.run(6 * MAP_ROW, AIR, [&](int j, int, Costs&) {
     int f = j / MAP_ROW, y = j % MAP_ROW; float sign = f & 1 ? -1.f : 1.f, b = (y - 0.5f) * 2 / MAP - 1;
@@ -120,7 +121,7 @@ Haul Clouds::march(const AirState& s, V16 d, F16 from, F16 until, float width) c
     M16 gap = on & (H < kind.low) & under; if (h > kind.low && gap) { t = pick(gap, max(again, t + 1.f), t); before = pick(gap, F16(-1.f), before); last = pick(gap, t, last); inside &= ~gap; on &= t < end; continue; }
     F16 blur = max(wide, least * 0.35f);
     if (M16 past = on & (t >= next_at)) {  // stations stand at the same places for every march along a ray
-      F16 u = max(t - start, 0.f), gap_at = F16(size) * exp2(max(floor(log2(max(u, 1.f) * (1 / (32 * size)))) + 1.f, 0.f)), a = floor(u / gap_at) * gap_at + start; M16 step = past & (abs(a - next_at) < 1.f), jump = past & ~step;
+      F16 u = max(t - start, 0.f), gap_at = F16(size * 1.5f) * exp2(max(floor(log2(max(u, 1.f) * (1 / (48 * size)))) + 1.f, 0.f)), a = floor(u / gap_at) * gap_at + start; M16 step = past & (abs(a - next_at) < 1.f), jump = past & ~step;
       auto put = [](M16 m, Weather& to, const Weather& w) { to = {pick(m, w.cover, to.cover), pick(m, w.base, to.base), pick(m, w.top, to.top)}; };
       put(step, here, next); if (jump) put(jump, here, weather_at(*this, d * a, max(a * width, least * 0.35f)));
       here_at = pick(past, a, here_at); next_at = pick(past, a + gap_at, next_at); put(past, next, weather_at(*this, d * (a + gap_at), max((a + gap_at) * width, least * 0.35f)));
@@ -144,8 +145,8 @@ Haul Clouds::march(const AirState& s, V16 d, F16 from, F16 until, float width) c
     if (lit) {
       F16 mean = (thick + thick_before) * 0.5f, gone = F16(1.f) - exp(mean * part * -kind.thick), take = pick(lit, out.left * gone, 0.f);
       if (M16 ask = lit & (out.left - take < asked * 0.45f)) {  // how much cloud lies toward the sun; asked again when the cloud in front has halved what is seen
-        const float reach[4] = {0.035f, 0.08f, 0.2f, 0.5f}; F16 at = 0.f, up_sun = (dot(p, sun) + r * s.sun_up) / far, sum = 0.f;
-        for (int i = 0; i < 4; i++) {
+        const float reach[3] = {0.05f, 0.17f, 0.55f}; F16 at = 0.f, up_sun = (dot(p, sun) + r * s.sun_up) / far, sum = 0.f;
+        for (int i = 0; i < 3; i++) {
           float step = reach[i] * size; at = at + step * 0.5f; F16 l2, b2 = max(blur, step * 0.3f); V16 qq = qp + qs * at;
           F16 g = shape(*this, w, qq, H + at * up_sun, b2, l2) - (i == 0 ? (F16(1.f) - bump(*this, 2, qq, b2)) * 0.2f : F16(0.1f)) - 0.02f; sum = sum + dense(*this, w, g, l2, b2) * step; at = at + step * 0.5f;
         }
@@ -155,13 +156,14 @@ Haul Clouds::march(const AirState& s, V16 d, F16 from, F16 until, float width) c
       sum_sun = mad(take, bright, sum_sun); sum_sky = mad(take, mad(level, 0.7f, 0.35f), sum_sky); sum_ground = mad(take, (F16(1.f) - level) * 0.5f, sum_ground); depth = mad(take, t, depth); out.left = out.left - take;
       out.front = pick(lit & ~met, min(last, out.front), out.front); out.back = pick(lit, t, out.back); met |= lit;
     }
-    F16 skip = pick(near, max(least, -edge * size * 0.25f), max(least, -f * size * 0.5f)), dive = max(least, F16(size * 0.02f)) * (F16(1.f) + (F16(1.f) - out.left) * 2.f);
+    F16 skip = pick(near, max(least, -edge * size * 0.25f), max(least, -f * size * 0.5f)), dive = max(least, F16(size * 0.022f)) * (F16(1.f) + (F16(1.f) - out.left) * 3.f);
     M16 clear = on & (max(here.cover, next.cover) < 0.03f) & (blur < size * 0.4f), over = on & (H > w.top), below = on & (H < w.base);  // nothing before the next station, or before the ray gets down to the tops or up to the bases
     skip = pick(M16(clear | over | below), max(skip, min(pick(clear, F16(1e30f), pick(over, (H - w.top) / max(-rise, 1e-3f), (w.base - H) / max(rise, 1e-3f))), next_at - t + 1.f)), skip);
-    M16 go = on & ~enter; last = pick(go, t, last); before = pick(go, pick(in, F16(1.f), min(edge, -1e-3f)), before); thick_before = pick(go, thick, thick_before); inside = (inside & enter) | (in & ~enter); t = pick(go, t + pick(in, dive, skip), t); on &= (t < end) & (out.left > 0.012f);
+    M16 go = on & ~enter; last = pick(go, t, last); before = pick(go, pick(in, F16(1.f), min(edge, -1e-3f)), before); thick_before = pick(go, thick, thick_before); inside = (inside & enter) | (in & ~enter); t = pick(go, t + pick(in, dive, skip), t); on &= (t < end) & (out.left > 0.03f);
   }
   if (!met) return out;
-  F16 share = F16(1.f) - out.left, k = F16(1.f) / max(share, 1e-6f), mid = depth * k, row[16], light[16], air[16]; V16 p = d * mid; Spot spot = s.spot(p.x, p.y, p.z); s.sun_row(spot.sun, spot.h, row); s.light_row(spot.sun, spot.h, light); s.air_row(d.x, d.y, d.z, mid, air);
+  F16 rest = F16(1.f) + clamp((F16(0.06f) - out.left) * (1 / 0.03f), 0.f, 1.f) * out.left / max(F16(1.f) - out.left, 1e-6f), share = (F16(1.f) - out.left) * rest; sum_sun = sum_sun * rest; sum_sky = sum_sky * rest; sum_ground = sum_ground * rest; depth = depth * rest; out.left = F16(1.f) - share;  // nearly closed counts as closed
+  F16 k = F16(1.f) / max(share, 1e-6f), mid = depth * k, row[16], light[16], air[16]; V16 p = d * mid; Spot spot = s.spot(p.x, p.y, p.z); s.sun_row(spot.sun, spot.h, row); s.light_row(spot.sun, spot.h, light); s.air_row(d.x, d.y, d.z, mid, air);
   F16 phase = haze_phase(cosine, s.gas.haze_forward);
   for (int c = 0; c < 3; c++) {
     F16 direct = row[c] * SUNLIGHT[c] * s.gas.sun, sky = (light[c] + light[6 + c] * 0.6f) * 0.3183f + NIGHT[c], floor = (direct * max(spot.sun, 0.f) + light[c] + light[6 + c]) * s.gas.ground[c] * 0.3183f;
