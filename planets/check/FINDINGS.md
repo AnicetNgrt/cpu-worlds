@@ -1,37 +1,40 @@
 # Findings
 
-The critic's list, worst first. Made by looking at full size beside real land with the same light, and by `laws.py`. Solved lines are removed.
+What gives the live game's nature away, worst first. Seen at full size on 30 December in the 53 views of [`live-views.txt`](live-views.txt) and at the 24 distances of `live.py distances`, beside NASA photos. One judge so far, no blind test yet. Solved lines are removed.
 
-Round 2, 30 December, 17:15 UTC. Seen: Pelagos whole, 30 km cells, crust of 400 million years, then climate and rivers four times, with half the time step in the climate; Cinder whole again after its dust; Glacia whole, 38 km cells; refinement on real land and on Earth cut down to 20 km cells. Not whole on `main` yet: Vesper. Aurelia: next round.
+| # | Seen in | What gives it away | Topic |
+| --- | --- | --- | --- |
+| 1 | waterfall-3km, snow-3km, rivers-down | Rivers are dark grooves of one width. They start and stop at nothing, also on snow, sand and hilltops. No valley leads to them | rivers |
+| 2 | continent-dunes, continent-lakes | Lakes of one size everywhere, also in deserts | rivers, climate |
+| 3 | continent-dunes | Yellow and orange squares on green land | wind, climate |
+| 4 | space-pelagos | Continents with ruler-straight sides, snow as one straight white bar | crust, ice |
+| 5 | space-aurelia | Orange and white herringbone cloth in place of bands | gas |
+| 6 | vesper-pole, vesper-60km | A star of rays at the pole. Two-coloured cow spots from 50 to 1,200 km | volcanoes |
+| 7 | space-pelagos, space-glacia | Clouds are torn flakes, no fronts and no spirals | climate |
+| 8 | waterfall-own | Waterfalls are flat strips with square ends, in tubes of wax | coasts, materials |
+| 9 | canyon-rim-own, volcano-own | Rock like melted wax: no joints, no blocks, no scree | materials, refinement |
+| 10 | cinder-ground, cinder-down, space-cinder | Fish scales on the ground, craters cut out with a sharp edge and no rim. Camouflage from space | impacts, materials |
+| 11 | snow-3km, snow-ground | Snow in soft random spots, not by height, slope and wind | ice |
+| 12 | glacia-15, glacia-16, vesper-15, vesper-16 | A weave of squares along the grid, at 22 and 50 km. On Glacia also at 180 m | ice, volcanoes |
+| 13 | waterfall-3km, palm-island-1km | Rings and stripes like contour lines | refinement, coasts |
+| 14 | vesper-3km, vesper-08 to 13 | Glowing worm cracks, equally dense everywhere | volcanoes |
+| 15 | dunes-down, dune-field-60km | A net of equal waves, no single wind | wind |
+| 16 | canyon-rim-60km, birch-wood-60km | No valleys at all between 1 and 50 km, only speckled colour | refinement, plants |
+| 17 | lake-08 to 12 | Rows of worm marks on dark water. Flat brown polygons for stones | coasts, materials |
+| 18 | palm-island-1km | Black comb teeth along the reef | coasts |
+| 19 | birch-wood-own, palm-island-own | Heavy dark leaves, no bushes, all palms alike | plants |
+| 20 | pack-ice-60km | Floes of one size like confetti, not one broken sheet | ice |
 
-| # | Where | What gives it away | Rule likely behind it | Topic |
+Good, must not get worse: fjord-3km, fjord-own, volcano-1km, glacia-ground, lake-shore-own, vesper-cone-own, cinder-60km, dune-field-own, the canyon as a whole view.
+
+## State by distance
+
+One mark for each of the 24 widths of ground, 30 cm to 30,000 km: `+` holds, `~` weak, `-` gives it away, `?` not seen, `.` nothing there. The worse of two places counts.
+
+| Planet | 30 cm to 37 m | 82 m to 10 km | 22 km to 1,200 km | 2,700 to 30,000 km |
 | --- | --- | --- | --- | --- |
-| 1 | Pelagos, 50 to 2,700 km | Wrinkled everywhere like an orange skin, plains too. Earth from there is flat, with rough belts in the mountains only. Steepest 1% at 1.9 km cells: 0.61 to 0.71, real 0.05 to 0.24 in all 12 places | Rivers doubles the unevenness from cell to cell (middle 55 m, its crust 26 m, Earth 25 m at like cells); refinement then cuts valleys everywhere, see 3 | Rivers, refinement |
-| 2 | Pelagos, whole | Land stands 2.5 km high on average after rivers, Earth 0.66 km. No low plains, no wide river lands | Crust gives 3.6 km. Continents float too high or too little is worn away | Crust, rivers |
-| 3 | Refinement of real land, 4 to 110 km | The same bumps cover all land alike, flat valley floors too. Appalachians at 38 m cells: middle slope 0.40, real 0.13; roughness 0.18, real 0.05; 49 holes per 1000 cells at 150 m, real 14 | Valley spacing is a number of cells (`RIDGE`, `VALLEY_START`), so every level cuts valleys everywhere. It must follow from relief, rain, rock and creep in metres | Refinement |
-| 4 | Pelagos, 200 m to 2 km | Hills in even steps like a contour map or rice terraces, every bed the same height, all around every hill | Rock layers of one thickness stand out everywhere. Real beds differ in thickness and strength, and soil hides most of them | Refinement, crust |
-| 5 | Pelagos, 7 m to 1 km | Rows of equal pits like stitches along each stream; lines at right angles across smooth slopes | Bed height differs from cell to cell along the river line; tile or cell edges show | Refinement |
-| 6 | Pelagos, 10 to 50 km | Squares of dense right-angle ridges with straight sides, one parent cell wide, beside smooth land | A property of the parent (rock or `loose`) changes at the cell edge and switches the valley rule | Refinement |
-| 7 | Pelagos, 50 to 1,200 km, colour | Rocks change along stairs of square cells. Strips and stairs of beads follow every coast | Kinds are taken from the nearest parent cell; the coast of the parent shows. Borders must be refined like heights | Refinement |
-| 8 | Pelagos, 2 to 30 m | Loose ground steeper than it can lie: up to 0.58 of it, real under 0.01. Slopes of 1.8 to 5.4 (steepest 1% at 7.5 m), real up to 1.15 | Sliding does not act on the finest levels | Refinement |
-| 9 | Climate, 21 waves | The air blows up in the first quarter year over high steep land. 42 waves, or half the step, hold | Time step | Climate |
-| 10 | Glacia, all distances | White and flat. A million cracks are in the state (`line_*`) and none is seen. Only faint squares at 110 km | Nothing turns the lines into ridges, bands and colour | Ice, refinement |
-| 11 | Refinement, 16 m and nearer | One even slope from 37 m down to 30 cm | Nothing makes shape under the smallest hill | Refinement, materials |
-| 12 | Cinder, 50 to 550 km | Crater walls are staircases of even rings, all alike. The rings also show through old worn craters | Terraces are evenly spaced rings. Real walls slump in broken pieces, few and uneven | Impacts |
-| 13 | Cinder, 110 to 245 km | Young craters wear a star of straight spokes in the ground itself | Rays may be bright, but are not ridges. Real blankets are hummocks near the rim, then chains of small craters | Impacts |
-| 14 | Cinder, 4 to 250 km | Ground between craters is smooth as wax; round Apollo 16 it is hummocky everywhere. Hollows at 2.2 km cells 0.062 to 0.076 deep, Moon 0.009 to 0.039 | Old craters are not filled by the throw-out of later ones | Impacts |
-| 15 | Cinder, 3 to 16 m, colour | A maze of short marks in two directions at right angles covers the dust | A small shape drawn finer than the pixel, or on a square lattice | Materials |
-| 16 | Cinder, 30 cm to 1.5 m, colour | Better: dust instead of cracked rock. Still too rough and too dark in the hollows; real dust is soft | Roughness of dust as strong as that of rubble | Materials |
-
-Solved: Cinder's shattered rock near the ground; straight valleys of the sample tile (whole Pelagos: grid numbers 0.018 and 0.024). Water is kept: rain to rivers equals rivers to sea and basins.
-
-## State of the 24 distances
-
-`ok` stands beside real land, `weak` shows its rule, `no` gives it away at once, `-` nothing to see yet.
-
-| | 0.3-1.5 m | 3-16 m | 37-180 m | 0.4-2 km | 4.5-22 km | 50-245 km | 550-2,700 km | 6,000 km and more |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Pelagos | no | no | no | no | no | no | no | weak |
-| Cinder | weak | weak | ok | ok | weak | no | weak | ok |
-| Glacia | weak | no | no | no | no | no | no | no |
-| Vesper, Aurelia | - | - | - | - | - | - | - | - |
+| Pelagos | `~~+++~~` | `-------` | `~~----` | `---~` |
+| Cinder | `???????` | `-------` | `~~+++~` | `-...` |
+| Vesper | `~~~~~~~` | `------~` | `------` | `-~--` |
+| Glacia | `++++~~~` | `~-~~~~~` | `--~---` | `---~` |
+| Aurelia | `.......` | `.......` | `..??~+` | `+~--` |
