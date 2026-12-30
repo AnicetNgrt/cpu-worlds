@@ -112,6 +112,23 @@ async function feeds(...only) {
 // ---- data: files are only ever added, so a version that runs keeps its own
 const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
 const NETWORK = 30000; // KB/s that leave this VM for copies. At full speed (120 MB/s) the gateway and the commands from here got no answer for 30 s
+// One copy at a time leaves this VM. A drawing VM that has just got its copy offers it to the next ones, on its address in the private network, until all have it.
+// SEND(to) from here, TAKE(address of an offer, to) between them, GOOD(to, waiting) checks a copy and says whether it is all that the others wait for
+async function relay(waiting, folder, send, take, good) {
+  const offers = [], PORT = 8999;
+  const pass = async from => {
+    const further = [];
+    for (let to; (to = waiting.shift());) {
+      await (from ? take(`http://${from}:${PORT}`, to) : send(to));
+      if (!await good(to, waiting) || !waiting.length) continue;
+      offers.push(to);
+      await on(to, `(setsid timeout 3600 python3 -m http.server ${PORT} --bind ${to} -d ${folder} >/dev/null 2>&1 &); sleep 1`);
+      further.push(pass(to));
+    }
+    await Promise.all(further);
+  };
+  try { await pass(null); } finally { await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${PORT}'; true`))); }
+}
 async function data(...only) {
   const files = json(GAME + '/data.json'), begun = Date.now(), sent = {}, lacks = new Map;
   await Promise.all((only.length ? only : [...alive(), book.spare].filter(Boolean)).map(async address => {
@@ -120,23 +137,14 @@ async function data(...only) {
     sent[address] = names.size;
     if (names.size) lacks.set(address, mine.filter(f => names.has(f[0])));
   }));
-  // One copy at a time leaves this VM. A drawing VM that has just got its files offers them to the next ones, on its address in the private network, until all have them
-  const waiting = [...lacks.keys()], offers = [], PORT = 8999;
-  const pass = async from => {
-    const further = [];
-    for (let to; (to = waiting.shift());) {
-      const mine = lacks.get(to), list = mine.map(f => f[0] + '\n').join('');
-      if (from) await tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -P 4 -I {} curl -sf --create-dirs -o {} http://${from}:${PORT}/{}`, list, 1800);
-      else { writeFileSync('/tmp/cpuw-data-list', list); await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + NETWORK, '--files-from=/tmp/cpuw-data-list', '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${to}:${DATA_THERE}/`); }
-      await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, mine.map(f => `${f[2]}  ${f[0]}\n`).join(''));
-      if (!waiting.length || !waiting.every(a => lacks.get(a).every(f => mine.includes(f)))) continue;
-      offers.push(to);
-      await on(to, `(setsid timeout 3600 python3 -m http.server ${PORT} --bind ${to} -d ${DATA_THERE} >/dev/null 2>&1 &); sleep 1`);
-      further.push(pass(to));
-    }
-    await Promise.all(further);
-  };
-  try { await pass(null); } finally { await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${PORT}'; true`))); }
+  const list = to => lacks.get(to).map(f => f[0] + '\n').join('');
+  await relay([...lacks.keys()], DATA_THERE, async to => {
+    writeFileSync('/tmp/cpuw-data-list', list(to));
+    await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + NETWORK, '--files-from=/tmp/cpuw-data-list', '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${to}:${DATA_THERE}/`);
+  }, (from, to) => tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -P 4 -I {} curl -sf --create-dirs -o {} ${from}/{}`, list(to), 1800), async (to, waiting) => {
+    await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, lacks.get(to).map(f => `${f[2]}  ${f[0]}\n`).join(''));
+    return waiting.every(a => lacks.get(a).every(f => lacks.get(to).includes(f)));
+  });
   console.log(JSON.stringify({data: sent, seconds: (Date.now() - begun) / 1000}));
 }
 
@@ -247,8 +255,11 @@ async function draw(slot, s, at, banks) {
     if (there) writeFileSync(`${HOME}/slot${other}.json`, JSON.stringify({...there, banks: there.banks.filter(b => !banks.includes(b))}));
     await stop(other, banks);
   }
+  const sum = (await run(60, 'sha256sum', BUILT + '/worker')).slice(0, 64), same = async a => await on(a, `sha256sum ${at}/worker 2>/dev/null | cut -c1-64`) === sum;
+  const lacks = (await Promise.all(banks.map(async a => await same(a) ? null : a))).filter(Boolean);
+  await relay(lacks, at, a => sync(BUILT + '/worker', a, at), (from, a) => tell(a, `mkdir -p ${at} && curl -sf -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300),
+    async a => { if (!await same(a)) throw Error(`${a}: the program is not the same after the copy`); return true; });
   await Promise.all(banks.map(async a => {
-    await sync(BUILT + '/worker', a, at);
     // A bank of our own has room for all places in memory. Otherwise they go to its disk, and its worker waits for that
     await put(a, at + '/env', settings('worker', shared.includes(a) ? {} : {PERI_PLACE_LIMIT: 24500}));
     // The live game's own services on a shared bank come first
