@@ -14,4 +14,4 @@ Draws the same view with the programs of two commits, on the builder VM, and put
 | --- | --- |
 | `keep.py`, `install` | The service `cpuw-pairs` on the builder VM: builds the draw program of every commit that lands. `install` puts a changed `keep.py` there |
 | `draw.py` | Sent along by `tools/pair`, draws both sides |
-| `live.mjs` | Flies to places on the live link and saves the picture players see, with its exact camera. `tools/pair` and `game/draw/draw.py` take that camera: `gorge camera gorge.json` |
+| `live.mjs` | Flies to places in a running game, like a player, and saves the picture players see, with its exact camera. Give it the link of a test game, never the players' own link. `tools/pair` and `game/draw/draw.py` take that camera: `gorge camera gorge.json` |
