@@ -20,7 +20,7 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
     const F near=here.has(Layer::red)?smooth(cell*1.5f,cell*.5f,width)*hand:F(0.f),swing=here(Layer::warmth_swing),warmth=here(Layer::warmth);
     // Crowns stand above the snow, and needles hide what lies under them.
     const F woods=here(Layer::tree_cover)*(1.f-standing),white=snowy*(1.f-woods*mix(F(.3f),F(.8f),here(Layer::needle_share)));
-    out.shape=here.inside*hi(hi(smooth(.5f,2.f,width),stony),hand*white);      // until the rules draw grass and stones as well as the game does, they stay the game's own up to a metre wide, but not on snow
+    out.shape=here.inside*hi(hi(smooth(.5f,2.f,width),stony),white);      // until the rules draw grass and stones as well as the game does, they stay the game's own up to a metre wide. Snow is ours however near: nothing of the ground below it shows through
     if(any(near<1.f)){
         const V far=here.colour();bare.colour=V(hi(far.x,0.f),hi(far.y,0.f),hi(far.z,0.f));
     }
