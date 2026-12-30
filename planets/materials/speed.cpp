@@ -20,7 +20,7 @@ int main() {
         spots[k] = s;
       }
       double best = 1e9;
-      for (int round = 0; round < 12; round++) {
+      for (int round = 0; round < 40; round++) {
         auto t = std::chrono::steady_clock::now();
         for (int i = 0; i < N; i++) { look(spots[i], looks[i]); asm volatile("" : : "r"(looks.get()) : "memory"); }
         best = std::min(best, std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t).count() / (N * LANES));
