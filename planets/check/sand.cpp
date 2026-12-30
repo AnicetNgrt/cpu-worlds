@@ -1,4 +1,5 @@
-// Grows dune fields for comparison with real ones. Usage: sand <case> <out folder> [cells] [steps]. Writes <case>.f32 (height), <case>.depth.f32 and prints the balance.
+// Grows dune fields for comparison with real ones. Usage: sand <case> <out folder> [cells] [first steps] [later steps]. Writes <case>.f32 (height), <case>.depth.f32 and prints the balance.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -7,28 +8,34 @@
 #include "../refine/sand.hpp"
 #include "../state/sphere.hpp"
 using namespace cw;
-struct Case { const char* name; double cell, depth, grain, grain_density, speed; int steps, turn; std::vector<Wind> year; };
+struct Case { const char* name; double cell, depth, grain, grain_density, speed; std::vector<Wind> year; };
 int main(int argc, char** argv) {
   if (argc < 3) return fprintf(stderr, "usage: sand <case> <folder> [cells] [steps]\n"), 2;
-  const double V = 1.6;  // friction speed over the threshold on sand-moving days
-  auto spread = [&](double d) { return std::vector<Wind>{{d - 15, 0.25, V}, {d, 0.5, V}, {d + 15, 0.25, V}}; };
-  const Case cases[] = {  // name, cell, mean depth, grain, grain density, wind, steps, steps per year of winds, winds. Directions as in the real field beside it
-    {"crescent", 2, 4, 0.0004, 2310, V, 5000, 60, spread(20)},                       // White Sands
-    {"parabolic", 2, 1.5, 0.0004, 2310, V, 5000, 60, spread(20)},
-    {"barchan", 30, 8, 0.0002, 2650, V, 4000, 60, spread(-110)},                     // south-east Rub al Khali
-    {"ridges", 30, 60, 0.0002, 2650, V, 4000, 60, spread(-70)},                      // Liwa
-    {"linear", 30, 35, 0.0002, 2650, V, 4000, 80, {{-30, 0.5, V}, {90, 0.5, V}}},    // Rub al Khali; sand goes toward 30 degrees
-    {"star", 30, 40, 0.0002, 2650, V, 4000, 120, {{10, 0.4, V}, {130, 0.3, V}, {250, 0.3, V}}}};  // Grand Erg Oriental
+  const double V = 1.4;  // friction speed over the threshold on sand-moving days
+  auto spread = [&](double d) { return std::vector<Wind>{{d - 25, 9, V}, {d, 9, V}, {d + 25, 9, V}}; };
+  auto second = [&](double d, double turn) { auto y = spread(d); y.push_back({d + turn, 6, V}); return y; };  // and a weaker season from elsewhere
+  const Case cases[] = {  // name, cell, mean depth, grain, grain density, wind, winds. Directions as in the real field beside it
+    {"crescent", 2, 2.1, 0.0004, 2310, V, second(20, -110)},                 // White Sands: south-west, and north in winter
+    {"barchan", 30, 12, 0.0002, 2650, V, spread(-110)},                     // south-east Rub al Khali
+    {"ridges", 30, 50, 0.0002, 2650, V, second(-70, 140)},                 // Liwa: north-west, and south in summer
+    {"linear", 30, 31, 0.0002, 2650, V, {{-50, 7, V}, {-20, 7, V}, {80, 7, V}, {110, 7, V}}},    // Rub al Khali; sand goes toward 30 degrees
+    {"star", 30, 40, 0.0002, 2650, V, {{10, 12, V}, {130, 9, V}, {250, 9, V}}}};  // Grand Erg Oriental
   for (const Case& c : cases) if (argv[1] == std::string(c.name)) {
     Sand s; s.grain = c.grain; s.grain_density = c.grain_density;
-    int n = argc > 3 ? atoi(argv[3]) : 1024, steps = argc > 4 ? atoi(argv[4]) : c.steps; SandPatch p(n, c.cell, s);
-    for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) p.depth[size_t(y) * n + x] = float(c.depth + 0.05 * disturbance(7, 0, x, y));
-    double before = p.total(); auto t = std::chrono::steady_clock::now(); p.run(c.year, steps, c.turn);
-    double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); p.settle(200);
+    int n = argc > 3 ? atoi(argv[3]) : 512, first = argc > 4 ? atoi(argv[4]) : 1000, later = argc > 5 ? atoi(argv[5]) : 200, start = n;
+    while (start > 32 && c.cell * n / start < 2 * c.depth) start /= 2;  // the first cells are a twentieth of the spacing that this much sand can reach
+    double yearly = 0, years = 0; for (auto& w : c.year) yearly += w.moves;
+    SandPatch p(start, c.cell * n / start, s, c.year);
+    std::fill(p.depth.begin(), p.depth.end(), float(c.depth));
+    auto disturb = [&] { for (int y = 0; y < p.n; y++) for (int x = 0; x < p.n; x++) p.depth[size_t(y) * p.n + x] *= float(1 + 0.02 * std::min(1.0, p.cell / c.depth) * disturbance(uint64_t(p.n), 0, x, y)); };
+    disturb();
+    double before = p.total(); auto t = std::chrono::steady_clock::now(); p.run(first); years += first * p.step_sand() / yearly;
+    while (p.n < n) p = p.finer(), disturb(), p.run(later), years += later * p.step_sand() / yearly;
+    double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); p.settle(60);
     float low = 1e9, high = -1e9; for (float d : p.depth) low = std::min(low, d), high = std::max(high, d);
-    printf("%s: %d cells of %g m, %d steps, %.0f years, lag %.2f m, depth %.2f to %.2f m, sand changed by %.2g of all, %.1f ns per cell and step\n", c.name, n, c.cell, steps,
-           steps * p.step_sand() / s.flux(c.speed * s.threshold()) / 3.156e7, s.lag(), low, high, p.total() / before - 1, took * 1e9 / steps / n / n);
-    for (auto [end, field] : {std::pair{".depth.f32", &p.depth}}) { FILE* f = fopen((argv[2] + ("/" + std::string(c.name)) + end).c_str(), "wb"); if (!f) return 1; fwrite(field->data(), 4, field->size(), f); fclose(f); }
+    printf("%s: cells from %g to %g m, %.0f years, lag %.2f m, depth %.2f to %.2f m, sand changed by %.2g of all, %.1f s\n", c.name, c.cell * n / start, c.cell, years, s.lag(), low, high, p.total() / before - 1, took);
+    FILE* f = fopen((argv[2] + ("/" + std::string(c.name)) + ".depth.f32").c_str(), "wb"); if (!f) return 1;
+    fwrite(p.depth.data(), 4, p.depth.size(), f); fclose(f);
     return 0;
   }
   return fprintf(stderr, "unknown case\n"), 2;

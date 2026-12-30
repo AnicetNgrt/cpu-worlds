@@ -14,29 +14,35 @@ struct Sand {  // what the planet gives
   double lag() const;        // distance the sand flux needs to follow the wind, m
   double flux(double friction_speed) const;  // sand moved by a steady wind over flat sand, m2/s of settled sand
 };
-struct Wind { double toward, share, speed; };  // degrees from +x toward +y; share of the sand it moves; friction speed over the threshold
+struct Wind { double toward, moves, speed; };  // degrees from +x toward +y; sand it moves in a year, m2; friction speed over the threshold
 
+// One thread for each patch: many patches at once are far faster than many threads on one.
 class SandPatch {  // n x n cells, n a power of two; its edges are joined, which does not matter beyond the reach of the steps
  public:
   int n; double cell; Sand sand;
   std::vector<float> rock, depth;  // height of the hard floor and depth of sand on it, m; (y * n + x)
-  std::vector<float> air;          // sand in motion, 1 = as much as the wind carries over flat sand
-  SandPatch(int n, double cell, Sand sand);
-  void step(const Wind& w);  // one bed step
-  void run(const std::vector<Wind>& year, int steps, int turn);  // the winds of the year in turn, `turn` steps for a whole year
+  std::vector<Wind> year;                // the winds that take turns
+  std::vector<std::vector<float>> load;  // how full of sand each of them was when it last blew, 1 = as over flat sand
+  SandPatch(int n, double cell, Sand sand, std::vector<Wind> year);
+  void run(int steps);       // the winds change as often as a year of them moves the sand of a step
+  SandPatch finer() const;   // the same land on cells half as wide, with the same sand in every old cell
   void settle(int passes);   // slides only
   double step_sand() const { return carried * cell; }  // m2 of sand that crosses a line during one step at full flux
-  double total() const;      // m3, sand on the ground and in motion
+  double total() const;      // m3
  private:
   static constexpr int EDGE = 2, PASSES = 3;
   static constexpr double HOP = 0.45;
   double unit_depth, carried; int stride;
   struct Plane { int n, stride; std::vector<float> v; float* row(int y) { return v.data() + (y + EDGE) * stride + EDGE; } void join(); };
-  Plane height, cover, press, next, goal, vx, vy, fx, fy;
+  Plane height, cover, press, next;
+  std::vector<float> new_depth, new_load;
+  double clock = 0;                      // part of the year
   std::vector<Plane> small, sum;
   Plane plane(int size) const;
+  void lift();                         // height = rock + sand
   void shelter(double ux, double uy);
   void pressure();
-  void slide();
+  void step(int wind);
+  void move(int wind);                 // sand in motion, then slides; -1: only slides
 };
 }  // namespace cw
