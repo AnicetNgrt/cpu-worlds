@@ -149,12 +149,12 @@ Test on Earth, `plants/earth.py`: the real climate goes in (WorldClim, 18 km), a
 | | Result |
 | --- | --- |
 | Same zone | 68% of the land, kappa 0.62 (0 is luck, 1 perfect) |
-| Best zones | boreal forest and desert, both 83% |
-| Worst zones | dry shrub 31%, grassland 45%, savanna 46%, mostly taken for the neighbouring zone |
+| Best zones | boreal forest 83%, desert 82% |
+| Worst zones | dry shrub 33%, grassland 45%, savanna 47%, mostly taken for the neighbouring zone |
 | Fitting | 28 numbers moved by up to 30% to fit the western half. The eastern half, never shown, went from 0.633 to 0.642 |
 | Land burnt in a year | 2.1 to 2.7%, about 3% on Earth by satellite |
 
-Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the season of the rain, savannas lose ground to forest (found 44% instead of 50%).
+Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the season of the rain, savannas lose ground to forest (found 42% instead of 47%) and dry shrub is found less (26% instead of 33%).
 
 **Single trees and grass**
 
