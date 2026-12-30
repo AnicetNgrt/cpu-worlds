@@ -104,7 +104,7 @@ class Player {
         continue;
       }
       if (!video || video->width != p->width || video->height != p->height) {
-        video = std::make_unique<Video>(p->width, p->height, 4, float(p->quality) / 10);
+        video = std::make_unique<Video>(p->width, p->height, 8, float(p->quality) / 10);
         fresh = true;
       } else if (quality != p->quality) video->quality(float(p->quality) / 10);
       quality = p->quality;
