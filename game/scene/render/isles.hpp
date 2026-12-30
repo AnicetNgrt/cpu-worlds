@@ -145,8 +145,8 @@ inline Ground ground(const Isle& s,F u,F v,F width,bool centre=false){
     // the packet. Its two derivative taps still need the exact heights
     // just outside the island when their centre is inside.
     if(centre&&!any(e<500.f+.8f*s.R+1500.f))return {};
-    const F edge=s.R*s.core*(1.f+.42f*hill)+.6f*s.shift*(n(700.f,3)+.5f*n(230.f,4)),d=s.core>0.f?edge-mr:F(-1.e6f);      // metres inside the mountain's shore
-    F mountain=0;
+    const F edge=s.R*s.core*(1.f+.42f*hill)+.6f*s.shift*(n(700.f,3)+.5f*n(230.f,4)+.10f*n(90.f,34)),d=s.core>0.f?edge-mr:F(-1.e6f);      // metres inside the mountain's shore
+    F mountain=0,creek=0;
     F rib=0;                                                                                                     // 1 on the crests between the valleys, 0 on their floors
     if(s.core>0.f&&any(d>0.f)){
         const F in_=hi(0.f,d),up=sat((in_/hi(1.f,edge)-.10f)*(1.f/.90f)),bow=.35f*n(700.f,3);
@@ -157,35 +157,52 @@ inline Ground ground(const Isle& s,F u,F v,F width,bool centre=false){
         const F peak=1.45f*s.H*dome*(.20f+.42f*r1+.22f*r2+.10f*r3+.045f*r4+.16f*(spur-.5f)*out);
         rib=mask(sat(.46f*r1+.30f*sat(r2*1.4f)+.24f*sat(r3*1.6f)+.16f*spur*out),d>0.f);
         const F rough=1.3f*n(60.f,12)*smooth(60.f,200.f,in_)+.22f*n(14.f,13)*smooth(20.f,80.f,in_);
-        const float fan=3.6f;const F line=absF(2.f*grain(mc*fan+.6f*bow+53.f,mt*fan+.6f*bow+53.f,s.seed+61u))*mr*(1.f/(2.f*fan));      // about the metres to the nearest creek
-        const F vale=ease(sat((30.f+.22f*in_-line)/(25.f+.17f*in_)))*smooth(.80f,.45f,up),creek=smooth(9.f,3.5f,line)*smooth(260.f,90.f,in_);
-        const F land_=2.4f*share(in_*(1.f/22.f))+.012f*lo(in_,400.f)+peak+rough,cut=land_-.62f*vale*hi(0.f,land_-1.6f-.02f*in_);
-        rib=rib*(1.f-.8f*vale);mountain=mix(cut,lo(cut,F(-.45f)),creek);
+        // Streams wind on their way to the sea, and their mouths open where the waves work at them.
+        const float fan=3.6f;const F wind=(34.f*n(170.f,31)+13.f*n(61.f,32))/mr,cc=mc-mt*wind,ct=mt+mc*wind;
+        const F line=absF(2.f*grain(cc*fan+.6f*bow+53.f,ct*fan+.6f*bow+53.f,s.seed+61u))*mr*(1.f/(2.f*fan));      // about the metres to the nearest creek
+        const F vale=ease(sat((30.f+.22f*in_-line)/(25.f+.17f*in_)))*smooth(.80f,.45f,up),mouth=1.f+1.6f*sq(sat(1.f-in_*(1.f/45.f)));
+        creek=ease(sat((9.f*mouth-line)/(5.5f*mouth)))*smooth(260.f,90.f,in_);
+        const F land_=2.4f*share(in_/(25.f+16.f*n(260.f,33)))+.012f*lo(in_,400.f)+peak+rough,cut=land_-.62f*vale*hi(0.f,land_-1.6f-.02f*in_);
+        rib=rib*(1.f-.8f*vale);mountain=cut;
     }
     const F w=smooth(500.f+.8f*s.R+1500.f,500.f,e);
     // Above the sand line, an inland packet sees only the mountain.
     // Shore crossings still need both the lagoon and the valley forms.
-    if(all((d>0.f)&(mountain>5.6f)))return {mountain,w,0,rib};
+    if(all((d>0.f)&(mountain>5.6f)))return {mix(mountain,F(-.45f),creek),w,0,rib};
     const F throat=s.pass*(1.f+1.1f*sat(absF(e+.55f*s.width)*(1.f/(.8f*s.width))));
     F open=0;for(int k=0;k<3;++k)open=hi(open,mask(ease(sat((throat-absF((c*s.py[k]-t*s.px[k])*r+70.f*bend))/(.85f*throat))),c*s.px[k]+t*s.py[k]>0.f));      // a winding channel, wider at both ends
     const F inner=hi(0.f,-e-s.width+48.f*n(190.f,25)+17.f*n(55.f,26)),away=hi(0.f,-d),in=share(sq(inner*(1.f/(26.f*s.sink)))),off=share(sq(away*(1.f/(20.f*s.sink)))),quiet=share(inner*(1.f/(10.f*s.sink)));      // wide bright shallows first, then the basin
     F h=-.8f*sat(away*(1.f/30.f))-s.sink*in*off;                                                                    // flat and lagoon
     // Sandbars where the currents leave the sand, reef heads that grow up to the light.
     const F calm=quiet*sat(away*.02f)*sat(inner*.01f);
-    const F bar=smooth(.40f,.66f,grain((u*s.wx+v*s.wy+260.f*bend)*(1.f/1150.f),(v*s.wx-u*s.wy+420.f*bend)*(1.f/330.f),s.seed+77u)*smooth(1.2f,.3f,width*(1.f/330.f))+.17f*n(120.f,23)+.08f*n(37.f,24))*sat(calm*3.f);
-    h=mix(h,.80f+.5f*n(90.f,5),bar);
-    const F heads=lo(.9f,sat(calm*2.f)*(1.3f*smooth(.2f,.95f,n(38.f,6))*smooth(-.1f,.55f,n(260.f,17))+.7f*smooth(.2f,.9f,n(15.f,18))*smooth(-.05f,.6f,n(170.f,19))));
+    const F bar=smooth(.40f,.66f,grain((u*s.wx+v*s.wy+260.f*bend)*(1.f/1150.f),(v*s.wx-u*s.wy+420.f*bend)*(1.f/330.f),s.seed+77u)*smooth(1.2f,.3f,width*(1.f/330.f))+.17f*n(120.f,23)+.08f*n(37.f,24))*sat(quiet*3.f*sat(inner*.01f));
+    h=mix(h,.80f+.5f*n(90.f,5),bar);const F shoal=h;      // a sandbar joins the beach it leans on
+    F heads=0;
+    if(any(calm>0.f)){
+        // Two lattices at an angle to each other: one alone grows square heads.
+        const F a=.8f*u+.6f*v,b=.8f*v-.6f*u;const auto round=[&](float size,uint32_t k){const uint32_t salt=s.seed*2654435761u+k*0x3c6ef372u;return .74f*(grain(u*(1.f/size),v*(1.f/size),salt)+grain(a*(1.f/size),b*(1.f/size),salt+77u))*smooth(1.2f,.3f,width*(1.f/size));};
+        heads=lo(.9f,sat(calm*2.f)*(1.3f*smooth(.2f,.95f,round(38.f,6))*smooth(-.1f,.55f,n(260.f,17))+.7f*smooth(.2f,.9f,round(15.f,18))*smooth(-.05f,.6f,n(170.f,19))));
+    }
     h=h+hi(0.f,-1.1f-h)*heads;                                                                                      // coral heads in gardens, steep but round, darker than the sand
     const F over=hi(0.f,e-70.f),fall=-.8f-.06f*hi(0.f,e)-.75f*over*over/(over+60.f)+.5f*n(26.f,7)*sat(e*.05f);
     h=sel(e>0.f,fall,h);
-    const float comb=s.R*(1.f/27.f);const F groove=smooth(.50f,.95f,1.f-absF(2.4f*grain(c*comb+31.f,t*comb+31.f,s.seed+91u)))*smooth(1.2f,.3f,width*(1.f/27.f))*smooth(-34.f,10.f,e)*smooth(150.f,70.f,e);
-    h=h-2.3f*groove;                                                                                                // spurs and grooves on the slope to the open sea
+    // Spurs and grooves on the slope to the open sea. Breakers wash sand back down the reef and cut the grooves; coral grows on the spurs between them.
+    // So they are deepest where the weather comes from, they bend, and each ends where it ends.
+    F cut=0,living=0;
+    if(any((e>-90.f)&(e<220.f))){
+        const float comb=s.R*(1.f/31.f);const F end=n(130.f,29),wind=(15.f*n(83.f,27)+6.f*n(29.f,28))/r,cc=c-t*wind,ct=t+c*wind;
+        const F force=.25f+.75f*smooth(-.6f,.7f,c*s.wx+t*s.wy+.7f*n(420.f,30)),zone=smooth(-44.f,14.f,e+34.f*end)*smooth(165.f,70.f,e+60.f*end);
+        const F wide=smooth(.25f,1.f,1.f-absF(2.2f*grain(cc*comb+31.f,ct*comb+31.f,s.seed+91u)))*smooth(1.2f,.3f,width*(1.f/31.f));
+        const F fine=smooth(.25f,1.f,1.f-absF(2.2f*grain(cc*comb*2.7f+11.f,ct*comb*2.7f+11.f,s.seed+92u)))*smooth(1.2f,.3f,width*(1.f/11.5f));
+        cut=zone*force*sat(wide+.45f*fine);living=smooth(-70.f,0.f,e+20.f*end)*smooth(190.f,110.f,e)*(1.f-cut);
+        h=h-2.1f*cut;
+    }
     h=h+.35f*sq(sat(1.f-sq((e+18.f)*(1.f/26.f))));                                                               // the living rim stands highest
     const F q=(-e-.6f*s.width)*(1.f/(.42f*s.width)),land=smooth(-.16f,.16f,n(1400.f,8)+.45f*n(420.f,9));
     h=h+5.4f*sq(sat(1.f-q*q))*land;                                                                              // islets of sand on the ring
     const F gate=open*smooth(-s.width-420.f,-s.width-20.f,e)*smooth(160.f,40.f,e);h=mix(h,lo(h,-3.f-.7f*s.sink),gate);
-    h=sel(d>0.f,mountain,h);
-    return {h,w,w*smooth(5.6f,3.f,h)*(1.f-.8f*smooth(.12f,.5f,heads)*(1.f-bar)),rib};
+    if(any(d>0.f)){const F beach=hi(mountain,shoal);h=sel(d>0.f,mix(beach,lo(beach,F(-.45f)),creek),h);}
+    return {h,w,w*smooth(5.6f,3.f,h)*(1.f-.8f*smooth(.12f,.5f,heads)*(1.f-bar))*(1.f-.6f*living),rib};
 }
 // An island of the cool sea: no reef grows, so the waves cut the rock itself. Cliffs on the weather side, bays where valleys drown, ledges of old lava flows, skerries and stacks before the shore.
 inline Ground crag(const Isle& s,F u,F v,F width,bool centre=false){

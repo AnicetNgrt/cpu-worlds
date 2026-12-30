@@ -352,6 +352,18 @@ inline Pulse surge(const Frame& f,V p,V v){
     auto swell=band(11,clock.swell,.0317f),chop=band(12,clock.chop,.0095f);
     return {swell.h+chop.h,swell.g+chop.g};
 }
+// 1 where a stream runs down a face too steep for gravel and pools.
+inline F steepness(const Surface& s,V n){return smooth(.55f,1.5f,len(s.bedGradient-n*dot(n,s.bedGradient)))*mask(F(1.f),(s.bankSpan>0.f)&(s.lake<.00001f));}
+// Fast water on a steep face is thin and covers only part of its bed. Bumps of the rock decide where: ragged edges, ribs that stand dry.
+// Water that has left the rock is not asked: it tears by itself (nappe.hpp).
+inline void thin(const Frame& frame,V dp,V n,F footprint,Surface& s){
+    // The short ledges between two steps count too: water shoots over them as it came.
+    const F steep=hi(steepness(s,n),smooth(.4f,2.f,s.jet+s.plunge)*mask(F(1.f),(s.bankSpan>0.f)&(s.lake<.00001f)))*(1.f-smooth(.30f,1.32f,len(s.bedGradient-n*dot(n,s.bedGradient)))*smooth(.28f,2.95f,s.jet));
+    if(!any(steep*s.riverWet>0.f))return;
+    const F half=hi(.4f,s.bankSpan),rock=.55f*littoral::froth(frame,9,dp,footprint)+.75f*littoral::froth(frame,10,dp,footprint)+.45f*littoral::froth(frame,11,dp,footprint);
+    const F covered=ease(sat(.5f+(-s.margin/half-.30f-.55f*rock)/(.30f+1.2f*footprint/half)));
+    s.riverWet=s.riverWet*(1.f-steep*(1.f-covered));
+}
 inline F displace(const Frame& frame,V dp,V d,V n,F distance,Surface& s){
     V g=s.normal-n*dot(n,s.normal);
     F contact=dot(g-n,d);
@@ -472,7 +484,9 @@ inline V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pi
         bar=gravel*foliage::display(incident->bank(ng));
     }
     F dune=smooth(2.4f,.08f,s.margin-.64f*cobble-.23f*fine-1.6f*sediment);
-    F fringe=moisture*(.077f+.84f*dune);
+    // No gravel stays on a steep face: there the bed is the rock of the wall.
+    const F sheer=steepness(s,n)*mask(F(1.f),routed<-.5f);
+    F fringe=moisture*(.077f+.84f*dune)*(1.f-sheer);
     // A channel-centred ray may still put active gravel into the
     // pixel. Only the original dry fraction has land material. The
     // remaining bank is the eroded reach sampled above.
@@ -567,7 +581,7 @@ inline V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pi
     {
         // Spray keeps the rock beside a fall wet: darker, and wider the
         // faster the water comes down.
-        F soaked=smooth(1.2f,7.f,s.jet+.5f*s.plunge)*smooth(1.f,.25f,(s.margin-.2f)/(1.8f+.55f*(s.jet+s.plunge)));
+        F soaked=hi(smooth(1.2f,7.f,s.jet+.5f*s.plunge),.8f*sheer*channel)*smooth(1.f,.25f,(s.margin-.2f)/(1.8f+.55f*(s.jet+s.plunge)));
         bank=bank*(V(1.f)-V(.34f,.31f,.27f)*soaked);
     }
     if(ranges::enabled()&&!newland::shelter.lands.empty()&&any(s.trunk<.00001f)){

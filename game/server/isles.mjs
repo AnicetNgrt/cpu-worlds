@@ -17,20 +17,23 @@ export function ground(s,u,v){
   const mu=u-s.ox,mv=v-s.oy,mr=sqrt(mu*mu+mv*mv+1),mc=mu/mr,mt=mv/mr;x=mc;y=mt;let hill=mc*s.c[0]+mt*s.d[0]
   for(let k=0;k<5;k++){const a=x*mc-y*mt;y=x*mt+y*mc;x=a;hill+=x*s.c[k+1]+y*s.d[k+1]}
   const bend=n(900,1)+.5*n(310,2)
-  const e=r-(s.R*(1+.42*ring)+s.shift*bend),edge=s.R*s.core*(1+.42*hill)+.6*s.shift*(n(700,3)+.5*n(230,4)),d=s.core>0?edge-mr:-1e6
+  const e=r-(s.R*(1+.42*ring)+s.shift*bend),edge=s.R*s.core*(1+.42*hill)+.6*s.shift*(n(700,3)+.5*n(230,4)+.10*n(90,34)),d=s.core>0?edge-mr:-1e6
   const throat=s.pass*(1+1.1*sat(abs(e+.55*s.width)/(.8*s.width)));let open=0;for(let k=0;k<3;k++)if(c*s.px[k]+t*s.py[k]>0)open=max(open,smooth(throat,.15*throat,abs((c*s.py[k]-t*s.px[k])*r+70*bend)))
   const inner=max(0,-e-s.width+48*n(190,25)+17*n(55,26)),away=max(0,-d),in_=share(sq(inner/(26*s.sink))),off=share(sq(away/(20*s.sink))),quiet=share(inner/(10*s.sink))
   let h=-.8*sat(away/30)-s.sink*in_*off
-  const calm=quiet*sat(away*.02)*sat(inner*.01),bar=smooth(.40,.66,grain((u*s.wx+v*s.wy+260*bend)/1150,(v*s.wx-u*s.wy+420*bend)/330,(s.seed+77)|0)+.17*n(120,23)+.08*n(37,24))*sat(calm*3)
-  h=mix(h,.80+.5*n(90,5),bar);h+=max(0,-1.1-h)*min(.9,sat(calm*2)*(1.3*smooth(.2,.95,n(38,6))*smooth(-.1,.55,n(260,17))+.7*smooth(.2,.9,n(15,18))*smooth(-.05,.6,n(170,19))))
+  const calm=quiet*sat(away*.02)*sat(inner*.01),bar=smooth(.40,.66,grain((u*s.wx+v*s.wy+260*bend)/1150,(v*s.wx-u*s.wy+420*bend)/330,(s.seed+77)|0)+.17*n(120,23)+.08*n(37,24))*sat(quiet*3*sat(inner*.01))
+  h=mix(h,.80+.5*n(90,5),bar);const shoal=h
+  if(calm>0){const a=.8*u+.6*v,b=.8*v-.6*u,round=(size,k)=>{const salt=(imul(s.seed,2654435761)+imul(k,0x3c6ef372))|0;return .74*(grain(u/size,v/size,salt)+grain(a/size,b/size,(salt+77)|0))}
+    h+=max(0,-1.1-h)*min(.9,sat(calm*2)*(1.3*smooth(.2,.95,round(38,6))*smooth(-.1,.55,n(260,17))+.7*smooth(.2,.9,round(15,18))*smooth(-.05,.6,n(170,19))))}
   const over=max(0,e-70);if(e>0)h=-.8-.06*e-.75*over*over/(over+60)+.5*n(26,7)*sat(e*.05)
-  const comb=s.R/27;h-=2.3*smooth(.50,.95,1-abs(2.4*grain(c*comb+31,t*comb+31,(s.seed+91)|0)))*smooth(-34,10,e)*smooth(150,70,e)
+  if(e>-90&&e<220){const comb=s.R/31,end=n(130,29),wind=(15*n(83,27)+6*n(29,28))/r,cc=c-t*wind,ct=t+c*wind,force=.25+.75*smooth(-.6,.7,c*s.wx+t*s.wy+.7*n(420,30))
+    const zone=smooth(-44,14,e+34*end)*smooth(165,70,e+60*end),cut=(k,o,q)=>smooth(.25,1,1-abs(2.2*grain(cc*comb*k+o,ct*comb*k+o,(s.seed+q)|0)));h-=2.1*zone*force*sat(cut(1,31,91)+.45*cut(2.7,11,92))}
   h+=.35*sq(sat(1-sq((e+18)/26)))
   const q=(-e-.6*s.width)/(.42*s.width);h+=5.4*sq(sat(1-q*q))*smooth(-.16,.16,n(1400,8)+.45*n(420,9))
   const gate=open*smooth(-s.width-420,-s.width-20,e)*smooth(160,40,e);h=mix(h,min(h,-3-.7*s.sink),gate)
   if(d>0){const up=sat((d/max(1,edge)-.10)/.90),dome=.7*ease(up)+.3*up*(2-up),bow=.35*n(700,3),K=s.seed%2?3.1:4.3,spur=1-abs(2*grain(mc*K+bow+17,mt*K+bow+9,(s.seed+5)|0)),out=smooth(.10,.45,mr/max(1,edge)),big=s.R*s.core,r1=sq(1-abs(1.5*n(.62*big,10)+.4*bow)),r2=sq(1-abs(1.6*n(.27*big,11)))*sat(r1*1.5),r3=sq(1-abs(1.6*n(.115*big,14)))*sat(r2*1.6),r4=(1-abs(1.6*n(.05*big,15)))*sat(r3*1.6)
-    const fan=3.6,line=abs(2*grain(mc*fan+.6*bow+53,mt*fan+.6*bow+53,(s.seed+61)|0))*mr/(2*fan),vale=smooth(30+.22*d,5+.05*d,line)*smooth(.80,.45,up),creek=smooth(9,3.5,line)*smooth(260,90,d)
-    const land_=2.4*share(d/22)+.012*min(d,400)+1.45*s.H*dome*(.20+.42*r1+.22*r2+.10*r3+.045*r4+.16*(spur-.5)*out)+1.3*n(60,12)*smooth(60,200,d)+.22*n(14,13)*smooth(20,80,d),cut=land_-.62*vale*max(0,land_-1.6-.02*d);h=mix(cut,min(cut,-.45),creek)}
+    const fan=3.6,wind=(34*n(170,31)+13*n(61,32))/mr,cc=mc-mt*wind,ct=mt+mc*wind,line=abs(2*grain(cc*fan+.6*bow+53,ct*fan+.6*bow+53,(s.seed+61)|0))*mr/(2*fan),vale=smooth(30+.22*d,5+.05*d,line)*smooth(.80,.45,up),mouth=1+1.6*sq(sat(1-d/45)),creek=smooth(9*mouth,3.5*mouth,line)*smooth(260,90,d)
+    const land_=2.4*share(d/(25+16*n(260,33)))+.012*min(d,400)+1.45*s.H*dome*(.20+.42*r1+.22*r2+.10*r3+.045*r4+.16*(spur-.5)*out)+1.3*n(60,12)*smooth(60,200,d)+.22*n(14,13)*smooth(20,80,d),beach=max(land_-.62*vale*max(0,land_-1.6-.02*d),shoal);h=mix(beach,min(beach,-.45),creek)}
   return {h,w:smooth(500+.8*s.R+1500,500,e)}}
 let all=[];const cells=new Map(),key=(x,y,z)=>`${floor(x*200)},${floor(y*200)},${floor(z*200)}`
 export function loadIsles(path){all=[];cells.clear();for(const l of readFileSync(path,'utf8').split('\n')){const q=l.trim().split(/\s+/).map(Number);if(l[0]==='#'||q.length<7||!q.every(Number.isFinite))continue;const s=make(q);all.push(s)

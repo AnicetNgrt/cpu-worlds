@@ -428,6 +428,7 @@ inline Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixel,F
     Surface field=evaluate<true>(frame,p.dp,x,footprint,1+.83f*smooth(.65f,.129f,absF(ray.cosine)));
     ray.settle(x,p,footprint,field);
     V radial=norm(ray.up+p.dp*(1/frame.r));
+    if(frame.id==0&&any(field.riverWet>0.f))brook::thin(frame,p.dp,radial,footprint,field);
     if(still)*still=x;
     else if(frame.id==0&&any((field.riverWet>0)&(x<126.f))){
         auto shift=brook::displace(frame,p.dp,d,radial,x,field);
