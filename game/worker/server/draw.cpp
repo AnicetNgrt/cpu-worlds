@@ -59,6 +59,7 @@ static bool start(int threads, bool primed) {
     return true;
 }
 }
+#ifndef CPUW_PLAYER // benchmark/player.cpp brings its own
 int main(int argc, char** argv) {
     using namespace bench;
     if (argc < 3) return 2;
@@ -83,3 +84,4 @@ int main(int argc, char** argv) {
     }
     fflush(stdout); peri_civ_shutdown(); _exit(0);
 }
+#endif

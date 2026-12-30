@@ -9,18 +9,19 @@ line.py report SECONDS              how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import hashlib, http.server, json, os, random, sqlite3, subprocess, sys, threading, time, urllib.parse
-from concurrent.futures import ThreadPoolExecutor
+import hashlib, http.server, json, os, random, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
+GAME = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]
 LANGUAGES = {  # what each program is made of; every one starts again when C++ changes
-    'cpp': ['contracts', 'engine', 'ports/cpp'],
-    'ftlc': ['contracts', 'engine', 'ports/cpp', 'ports/ftlc'],
-    'odin': ['contracts', 'ports/odin'],
-    'rattle': ['contracts', 'ports/rattle'],
-    'blood': ['contracts', 'ports/blood'],
+    'cpp': [*GAME, 'ports/cpp'],
+    'ftlc': [*GAME, 'ports/ftlc'],
+    'odin': [*GAME, 'ports/odin'],
+    'rattle': [*GAME, 'ports/rattle'],
+    'blood': [*GAME, 'ports/blood'],
 }
+PICTURES = 30  # timed in each run, spread over the flight's 720
 SILENT = 20  # seconds without a word until a run counts as lost
 TRIES = 3    # a run that fails this often stays failed until its code changes
 
@@ -31,7 +32,7 @@ def database():
     db.executescript('''
         pragma journal_mode=wal; pragma synchronous=normal;
         create table if not exists program(source text primary key, sha text);
-        create table if not exists run(flight text, language text, n int, key text, program text, track text, pictures int,
+        create table if not exists run(flight text, language text, n int, key text, program text, track text,
             state text default 'waiting', vm text, heard real, tries int default 0, primary key(flight, language, n));
         create index if not exists run_state on run(state);
         create table if not exists result(at real, flight text, language text, n int, key text, vm text, took real, sent int, numbers text);
@@ -56,6 +57,8 @@ def put(path, kind):
 def source_of(top, folders):
     h = hashlib.sha256()
     for folder in folders:
+        if os.path.isfile(f'{top}/{folder}'):
+            h.update(folder.encode() + b'\0' + open(f'{top}/{folder}', 'rb').read() + b'\0')
         for at, inside, files in os.walk(f'{top}/{folder}'):
             inside.sort()
             for f in sorted(files):
@@ -73,61 +76,52 @@ def build(top, language):
         return known['sha']
     out = f'{HOME}/build/{language}'
     subprocess.run(['rm', '-rf', out], check=True)
-    made = subprocess.run([f'{top}/ports/{language}/build.sh', out], capture_output=True, text=True, timeout=600)
+    made = subprocess.run([f'{top}/ports/{language}/build.sh', out], capture_output=True, text=True, timeout=3600)
     if made.returncode:
         raise SystemExit(f'{language} does not build:\n{made.stdout[-3000:]}{made.stderr[-3000:]}')
-    pack = f'{out}.tar.gz'
-    subprocess.run(['tar', 'cf', pack, '-I', 'gzip -n', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True)
+    pack = f'{out}.tar.zst'
+    subprocess.run(['tar', 'cf', pack, '-I', 'zstd -T0 -3', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True)
     sha = put(pack, 'programs')
     db.execute('insert or replace into program values(?,?)', (language + source, sha))
     return sha
 
 
 def want(top, languages, flights, runs):
-    sys.path.insert(0, f'{top}/benchmark')
-    import flights as maker
     have = [l for l in LANGUAGES if os.path.exists(f'{top}/ports/{l}/build.sh')]
     chosen = have if languages == 'all' else languages.split(',')
     if missing := [l for l in chosen if l not in have]:
         raise SystemExit(f'No program yet for {", ".join(missing)}')
-    subprocess.run(['/opt/cpuw/llvm/bin/clang++', '-std=c++20', '-O3', '-march=x86-64-v3', '-static-libstdc++', f'-I{top}/contracts',
-                    f'{top}/benchmark/player.cpp', '-o', f'{HOME}/player'], check=True)
-    player = put(f'{HOME}/player', 'programs')
-    subprocess.run(['make', '-s', '-j', '-C', f'{top}/platform/play', 'build/flight'], check=True)
+    known = sorted(os.listdir(f'{HOME}/flights'), key=lambda n: hashlib.sha256(n.encode()).digest())  # sampleN: always the same mixed N
+    names = known if flights == 'all' else known[:int(flights[6:])] if flights.startswith('sample') else flights.split(',')
+    if missing := set(names) - set(known):
+        raise SystemExit(f'No flight {", ".join(missing)}')
     worker = put(f'{top}/benchmark/worker.py', 'programs')
-    with ThreadPoolExecutor() as pool:
-        programs = dict(zip(have, pool.map(lambda l: build(top, l), have)))
-    tracks = {}
-    os.makedirs(f'{HOME}/tracks', exist_ok=True)
-    hidden = [f'{HOME}/hidden/{f}' for f in sorted(os.listdir(f'{HOME}/hidden'))]
-    for name, data in maker.tracks(f'{top}/platform/play/build/flight', None if flights == 'all' else flights.split(','), hidden):
-        open(f'{HOME}/track', 'wb').write(data)
-        tracks[name] = put(f'{HOME}/track', 'tracks'), len(data) // maker.RECORD
+    programs = {l: build(top, l) for l in dict.fromkeys(['cpp', *chosen])}
+    tracks = {n: put(f'{HOME}/flights/{n}', 'tracks') for n in names}
     db = database()
     db.execute('begin immediate')
     added = 0
-    for name, (track, pictures) in tracks.items():
+    for name, track in tracks.items():
         for language in chosen:
-            key = ''.join(s[:12] for s in (programs['cpp'], programs[language], player, track))
-            for n in range(runs):
+            key = f'{PICTURES}-' + ''.join(s[:12] for s in (programs['cpp'], programs[language], track))
+            for n in range(-1, runs):  # -1 is the video: every picture, not timed
                 old = db.execute('select key from run where flight=? and language=? and n=?', (name, language, n)).fetchone()
                 if not old or old['key'] != key:
-                    db.execute('insert or replace into run(flight, language, n, key, program, track, pictures) values(?,?,?,?,?,?,?)',
-                               (name, language, n, key, programs[language], track, pictures))
+                    db.execute('insert or replace into run(flight, language, n, key, program, track) values(?,?,?,?,?,?)',
+                               (name, language, n, key, programs[language], track))
                     added += 1
-    if flights == 'all':  # a flight that is gone from the list is gone from the benchmark
-        db.execute(f'delete from run where flight not in ({",".join("?" * len(tracks))})', list(tracks))
+    db.execute(f'delete from run where flight not in ({",".join("?" * len(known))})', known)  # a flight that is gone is gone from the benchmark
     db.execute('commit')
-    json.dump({'player': player, 'worker': worker}, open(f'{HOME}/tools.new', 'w'))
+    json.dump({'worker': worker}, open(f'{HOME}/tools.new', 'w'))
     os.rename(f'{HOME}/tools.new', f'{HOME}/tools.json')
     print(json.dumps({'added': added, **state(db)}))
 
 
 def state(db):
     s = dict(db.execute("select state, count(*) from run group by state").fetchall())
-    # What a run is expected to take: the newest results of its language, by picture. 2 CPU-seconds on 16 cores before any.
-    pace = {l: t for l, t in db.execute('select language, avg(took / json_extract(numbers, "$.pictures")) from (select * from result order by at desc limit 500) group by language')}
-    left = sum(p * pace.get(l, 0.125) for l, p in db.execute("select language, sum(pictures) from run where state in ('waiting','running') group by language"))
+    # What a run is expected to take: as long as the newest of its language, 5 minutes before any.
+    pace = {(l, film): t for l, film, t in db.execute('select language, n < 0, avg(took) from (select * from result order by at desc limit 500) group by 1, 2')}
+    left = sum(c * pace.get((l, film), 300) for l, film, c in db.execute("select language, n < 0, count(*) from run where state in ('waiting','running') group by 1, 2"))
     vms = db.execute('select count(*) from vm where left is null and heard > ?', (time.time() - SILENT,)).fetchone()[0]
     return {'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left)}
 
@@ -143,7 +137,7 @@ def page():
             means = [sum(v) / len(v) for (f, m), (_, v) in now.items() if m == l]
             if means and len(means) >= 0.9 * len(flights):
                 series[l].append([round(at), round(sum(means) / len(means), 2)])
-    for at, f, l, key, fps in db.execute('select at, flight, language, key, json_extract(numbers, "$.fps") from result order by at'):
+    for at, f, l, key, fps in db.execute('select at, flight, language, key, json_extract(numbers, "$.fps") from result where n >= 0 order by at'):
         if before and at - before > 600:
             point(before)
         before = at
@@ -165,7 +159,7 @@ def page():
         films = {l: f'{f}-{l}.mp4?{now[f, l][0]}' for l in fps}
         if first:
             films['first'] = f'{f}-first-{track}.mp4'
-        out.append({'id': f, 'fps': fps, 'first': first and round(sum(first) / len(first), 2) or None, 'video': None if f.startswith('hidden') else films})
+        out.append({'id': f, 'fps': fps, 'first': first and round(sum(first) / len(first), 2) or None, 'video': films})
     left = db.execute("select count(*) from run where state in ('waiting','running')").fetchone()[0]
     db.close()
     return {'languages': list(LANGUAGES), 'flights': out, 'series': series, 'left': left}
@@ -194,7 +188,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if path == '/worker':
             folder, name = 'programs', json.load(open(f'{HOME}/tools.json'))['worker']
         if folder in ('programs', 'tracks') and name.isalnum() and os.path.exists(f'{HOME}/{folder}/{name}'):
-            return self.answer(open(f'{HOME}/{folder}/{name}', 'rb').read(), kind='application/octet-stream')
+            with open(f'{HOME}/{folder}/{name}', 'rb') as f:
+                self.send_response(200)
+                self.send_header('Content-Length', str(os.fstat(f.fileno()).st_size))
+                self.end_headers()
+                return shutil.copyfileobj(f, self.wfile, 1 << 20)
         if path == '/page/':
             return self.answer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'page.html'), 'rb').read(), kind='text/html; charset=utf-8')
         if path == '/page/data.json':
@@ -253,12 +251,12 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {}
         db.execute("update run set state='waiting', vm=null where state='running' and heard < ?", (now - SILENT,))
-        # The few long flights go first, so none is left alone at the end. Otherwise any run, so languages mix on every VM.
-        row = db.execute("select * from run where state='waiting' order by pictures > 2000 desc, random() limit 1").fetchone()
+        # Numbers first, then videos. Otherwise any run, so languages mix on every VM.
+        row = db.execute("select * from run where state='waiting' order by n < 0, random() limit 1").fetchone()
         if row:
             who = (row['flight'], row['language'], row['n'])
             db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, *who))
-            return {'run': {k: row[k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, 'video': row['n'] == 0 and not row['flight'].startswith('hidden'), 'player': json.load(open(f'{HOME}/tools.json'))['player']}
+            return {'run': {k: row[k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, 'pictures': PICTURES}
         # Nothing waits. A few VMs stay in case a run is lost, the others go.
         running = db.execute("select count(*) from run where state='running'").fetchone()[0]
         idle = db.execute("select count(*) from vm where left is null and heard > ? and name not in (select vm from run where state='running')", (now - SILENT,)).fetchone()[0]
@@ -274,7 +272,7 @@ def report(seconds):
     vms = db.execute('select * from vm where first > ?', (since,)).fetchall()
     if not done:
         raise SystemExit('Nothing was done.')
-    work = sum(json.loads(r['numbers'])['seconds'] for r in done)
+    work = sum(json.loads(r['numbers'])['drawing_s'] for r in done)
     alive = sum((v['left'] or v['heard']) - v['first'] for v in vms)
     whole = sum((v['left'] or v['heard']) - (v['started'] or v['first']) for v in vms)
     ends = [r['at'] for r in done]
@@ -288,7 +286,6 @@ def report(seconds):
 
 
 if __name__ == '__main__':
-    os.makedirs(f'{HOME}/hidden', exist_ok=True)
     do, *rest = sys.argv[1:] or ['']
     if do == 'serve':
         random.seed()

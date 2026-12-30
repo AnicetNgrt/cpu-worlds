@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """benchmark/run FLIGHT LANGUAGE [RUNS]   or   benchmark/run all [LANGUAGE] [RUNS]
 
-Queues what is missing for this checkout and starts VMs for it. FLIGHT and LANGUAGE may be "all" or a,b,c. 10 runs each.
+Queues what is missing for this checkout and starts VMs for it. FLIGHT and LANGUAGE may be "all" or a,b,c, and
+FLIGHT may be "sample10" for a fixed mix of 10. 10 runs each, and one more that makes the video.
 Once it prints "running" this computer is no longer needed. VMs switch themselves off when nothing is left, and end by
 their time limit in any case. CPUW_VMS sets the most VMs, 40 if not set.
 """
@@ -28,10 +29,12 @@ def main():
     queue = private['BENCH_VM']
 
     began = time.time()
-    boat('push', queue, TOP, '--to', '/home/user/bench/source')
-    if os.path.isdir(f'{PRIVATE}/hidden-flights'):
-        boat('push', queue, f'{PRIVATE}/hidden-flights', '--to', '/home/user/bench/hidden')
-    said = boat('ssh', queue, f'python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs}')
+    # Git sends only what changed. So a run is always of a commit.
+    if subprocess.run(['git', '-C', TOP, 'status', '--porcelain'], capture_output=True, text=True).stdout:
+        raise SystemExit('Commit your changes first.')
+    subprocess.run(['git', '-C', TOP, 'push', '-qf', f'{queue}:bench/source.git', 'HEAD:refs/heads/run'], check=True,
+                   env={**os.environ, 'GIT_SSH': f'{TOP}/tools/boat-ssh', 'GIT_SSH_VARIANT': 'simple'})
+    said = boat('ssh', queue, f'git --git-dir=bench/source.git --work-tree=bench/source checkout -qf run && python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs}')
     now = json.loads(said.strip().splitlines()[-1])
     print(now, flush=True)
 
@@ -45,7 +48,7 @@ def main():
         cookie = '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
         path = f'/tmp/cpuw-worker-{os.getpid()}.sh'
         open(path, 'w').write(START)
-        boat('new', '--json', '--count', str(need), '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', str(limit),
+        boat('new', '--json', '--count', str(need), '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', str(limit),
              '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
              '-e', f'CPUW_QUEUE=https://{link.hostname}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}',
              '--setup-file', path)

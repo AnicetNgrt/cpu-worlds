@@ -153,7 +153,8 @@ def make_core(d):
         shutil.copy(f'{RATTLE}/stage3/{n}.bodies', f'{d}/{n}.rtb')
     run([r, 'bodies', '--crate-name', 'worker', '--threads', '1', '--output', 'worker.rtb', '--interface', 'core.rti', '--interface', 'std.rti',
          '--codegen-interface', 'core.rtc', '--codegen-interface', 'std.rtc', '--export-output', 'worker.rtg', 'src/main.rt'], d)
-    run([r, 'object', '--crate-name', 'worker', '--threads', '1', '--output', 'out.rto', 'worker.rtb', *(f'{n}.rtb' for n in libs), '-O3', '--whole-program'], d)
+    # Any number of threads gives the same bytes: 10 minutes on one, 70 s on 16.
+    run([r, 'object', '--crate-name', 'worker', '--threads', os.cpu_count() or 1, '--output', 'out.rto', 'worker.rtb', *(f'{n}.rtb' for n in libs), '-O3', '--whole-program'], d)
     run([r, 'imports', '--crate-name', 'worker', '--threads', '1', '--output', 'out.o', 'out.rto'], d)
 
 

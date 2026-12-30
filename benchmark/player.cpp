@@ -1,188 +1,149 @@
-// Plays the platform's side of contracts/frame.h for one flight, as fast as the engine can draw it, on one VM.
-//   player ENGINE FLIGHT [VIDEO]   FLIGHT holds one CpuwCamera after another, without movers
-// Shows a camera, waits for its picture, shows the next. Only that wait counts. Prints one line of JSON.
-// "fps" is what 16 cores of our own would give: hosts are shared, and a VM often gets half of its cores' time or less.
-// The clock that the engine's threads really got (cycles / seconds on a core) is set right to CLOCK. "raw_fps" is by the wall.
-// VIDEO gets a quarter of the size in both directions, made after the last picture so it costs no speed.
-#include "frame.h"
-#include <algorithm>
-#include <cstddef>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <fcntl.h>
-#include <filesystem>
-#include <linux/futex.h>
+// Flies one flight with the live game's own renderer, as fast as it can draw it, on one VM.
+//   player TRACK WORLD PICTURES [VIDEO]
+// TRACK    one Camera after another, 24 for each second. The first LEAD only warm up.
+// WORLD    31 recorded seconds of weather, sea, trains, people and stones. "events" says when each one arrives, counted from
+//          the start, so one recording serves every flight at the flight's own hour.
+// PICTURES how many are timed, spread evenly. The renderer keeps work from one picture to the next, so the WARM before each
+//          are drawn too, but not timed. "all" times every picture.
+// VIDEO    draws every picture and times none.
+// Prints one line of JSON. "fps" is what 16 cores of our own would give: hosts are shared, and a VM often gets half of its
+// cores' time or less. The clock that the threads really got (cycles / seconds on a core) is set right to CLOCK. "raw_fps" is by the wall.
+#define CPUW_PLAYER
+#include "draw.cpp"
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
-#include <signal.h>
-#include <string>
-#include <sys/mman.h>
-#include <sys/resource.h>
 #include <sys/syscall.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
-#include <vector>
+#include <cinttypes>
 
-constexpr size_t RECORD = offsetof(CpuwCamera, movers);
-constexpr int W = CPUW_WIDTH / 4, H = CPUW_HEIGHT / 4 / 2 * 2, SMALL = W * H * 3 / 2, RATE = 24;
-constexpr double CLOCK = 3.83e9;  // cycles per second of a busy core on a host that nobody else uses
+constexpr int LEAD = 8, RATE = 24, WARM = 2;
+constexpr double CLOCK = 3.83e9; // cycles per second of a busy core on a host that nobody else uses
 
-static double now() {
-  timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return t.tv_sec + t.tv_nsec * 1e-9;
+struct Event { int tick; char kind; unsigned channel, seq, session, size, crc, reset; double at, length; };
+
+[[noreturn]] static void quit(const char* why) {
+    if (why) printf("{\"error\":\"%s\"}\n", why);
+    fflush(stdout);
+    _exit(why ? 1 : 0);
 }
 
-static std::string folder;
-static pid_t engine;
-[[noreturn]] static void quit(const char *why) {
-  if (engine > 0) kill(-engine, SIGKILL);
-  std::error_code e;
-  if (!folder.empty()) std::filesystem::remove_all(folder, e);
-  if (why) printf("{\"error\":\"%s\"}\n", why);
-  fflush(stdout);
-  _exit(why ? 1 : 0);
+static bool take(const std::string& name, void* to, size_t size) {
+    std::FILE* f = std::fopen(name.c_str(), "rb");
+    const bool ok = f && std::fread(to, 1, size, f) == size;
+    if (f) std::fclose(f);
+    return ok;
 }
 
-template <class T> static T *map(const std::string &path, bool make) {
-  int f = open(path.c_str(), make ? O_RDWR | O_CREAT : O_RDONLY, 0600);
-  if (f < 0) return nullptr;
-  if (make ? ftruncate(f, sizeof(T)) != 0 : lseek(f, 0, SEEK_END) < (off_t)sizeof(T)) { close(f); return nullptr; }
-  void *p = mmap(nullptr, sizeof(T), make ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED, f, 0);
-  close(f);
-  return p == MAP_FAILED ? nullptr : (T *)p;
-}
-
-static void shrink(const uint8_t *from, int width, int height, uint8_t *to) {
-  for (int y = 0; y + 4 <= height; y += 4)
-    for (int x = 0; x < width; x += 4) {
-      unsigned sum = 8;
-      for (int j = 0; j < 4; j++)
-        for (int i = 0; i < 4; i++) sum += from[(y + j) * width + x + i];
-      *to++ = (uint8_t)(sum / 16);
+// What the gateway's messages do in the live worker. from: the flight's first second.
+static bool arrive(const Event& e, double from) {
+    const double at = from + e.at;
+    if (e.kind == 'a') return atmosphere::fields[e.channel].load(int(e.channel), e.seq, float(at), float(e.length), e.reset, field_ahead::read);
+    if (e.kind == 'm') return worker_models::apply(e.channel, e.seq, {e.session, e.size, at, e.reset, e.crc});
+    if (e.kind == 's') {
+        static kestrel::Record r;
+        r.start = at;
+        return take("stones/" + std::to_string(e.seq), &r.data, sizeof r.data) && kestrel::timeline.insert(r);
     }
+    static std::vector<uint8_t> ice(e.size);
+    if (!take("ice/" + std::to_string(e.seq), ice.data(), e.size)) return false;
+    for (unsigned k = 0, part = e.size / 12; k < 12; ++k) {
+        void* to = braid::timeline.prepare(e.seq, k * part, part);
+        if (!to) return false;
+        std::memcpy(to, ice.data() + k * part, part);
+    }
+    return braid::timeline.activate(e.seq, at);
 }
 
-// Counts something in the engine and all its threads, from its start. -1 if this VM has no counters.
-static int count_in(pid_t who, uint64_t what) {
-  perf_event_attr a = {};
-  a.size = sizeof a, a.type = PERF_TYPE_HARDWARE, a.config = what, a.inherit = 1, a.exclude_kernel = 1, a.exclude_hv = 1;
-  return (int)syscall(SYS_perf_event_open, &a, who, -1, -1, 0);
-}
-static double read_count(int f) {
-  uint64_t n = 0;
-  return f >= 0 && read(f, &n, sizeof n) == sizeof n ? (double)n : 0;
+static uint64_t cycles() {
+    static const int f = [] {
+        perf_event_attr a = {};
+        a.size = sizeof a, a.type = PERF_TYPE_HARDWARE, a.config = PERF_COUNT_HW_CPU_CYCLES, a.inherit = 1, a.exclude_kernel = 1, a.exclude_hv = 1;
+        return int(syscall(SYS_perf_event_open, &a, 0, -1, -1, 0));
+    }();
+    uint64_t n = 0;
+    return f >= 0 && read(f, &n, sizeof n) == sizeof n ? n : 0;
 }
 
 // Seconds that the host took from this VM's cores, all together.
 static double stolen() {
-  long long v[8] = {};
-  if (FILE *f = fopen("/proc/stat", "r")) {
-    if (fscanf(f, "cpu %lld %lld %lld %lld %lld %lld %lld %lld", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) != 8) v[7] = 0;
-    fclose(f);
-  }
-  return (double)v[7] / sysconf(_SC_CLK_TCK);
+    long long v[8] = {};
+    if (std::FILE* f = std::fopen("/proc/stat", "r")) {
+        if (fscanf(f, "cpu %lld %lld %lld %lld %lld %lld %lld %lld", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) != 8) v[7] = 0;
+        std::fclose(f);
+    }
+    return double(v[7]) / sysconf(_SC_CLK_TCK);
 }
 
-int main(int argc, char **argv) {
-  if (argc < 3) return 2;
-  FILE *in = fopen(argv[2], "rb");
-  std::vector<char> track;
-  for (char part[65536]; size_t n = in ? fread(part, 1, sizeof part, in) : 0;) track.insert(track.end(), part, part + n);
-  const size_t count = track.size() / RECORD;
-  if (count < 2) quit("no flight");
-
-  folder = "/dev/shm/cpuw-" + std::to_string(getpid());
-  std::filesystem::create_directories(folder + "/bench");
-  CpuwCamera *camera = map<CpuwCamera>(folder + "/bench/camera", true);
-  if (!camera) quit("no shared memory");
-  const double start = now();
-  int go[2];
-  if (pipe(go)) quit("no pipe");
-  if (!(engine = fork())) {
-    char c;
-    close(go[1]);
-    if (read(go[0], &c, 1) != 1) _exit(127);
-    close(go[0]);
-    setpgid(0, 0);
-    setenv("CPUW_SHM", folder.c_str(), 1);
-    dup2(2, 1);
-    execl(argv[1], argv[1], "serve", "--workers", "/dev/null", nullptr);
-    _exit(127);
-  }
-  setpgid(engine, engine);
-  const int cycles = count_in(engine, PERF_COUNT_HW_CPU_CYCLES), instructions = count_in(engine, PERF_COUNT_HW_INSTRUCTIONS);
-  if (write(go[1], "", 1) != 1) quit("no engine");
-  close(go[0]), close(go[1]);
-  const double stolen_before = stolen();
-
-  std::vector<uint8_t> small(argc > 3 ? count * SMALL : 0);
-  std::vector<double> waits;
-  const CpuwFrame *frame = nullptr;
-  double first = 0;
-  for (size_t i = 0; i < count; i++) {
-    const double shown = now();
-    __atomic_fetch_add(&camera->lock, 1, __ATOMIC_ACQ_REL);
-    CpuwCamera next = *camera;
-    memcpy(&next, track.data() + i * RECORD, RECORD);
-    next.lock = camera->lock, next.number = i + 1, next.input_ns = (uint64_t)(shown * 1e9);
-    *camera = next;
-    __atomic_fetch_add(&camera->lock, 1, __ATOMIC_RELEASE);
-    syscall(SYS_futex, &camera->lock, FUTEX_WAKE, 1 << 30, nullptr, nullptr, 0);
-    const CpuwSlot *slot = nullptr;
-    for (int turn = 0; !slot; turn++) {
-      if (!frame) frame = map<CpuwFrame>(folder + "/bench/frame", false);
-      if (uint64_t n = frame ? __atomic_load_n(&frame->newest, __ATOMIC_ACQUIRE) : 0)
-        if (auto &s = frame->slot[n % CPUW_SLOTS]; __atomic_load_n(&s.number, __ATOMIC_ACQUIRE) == n && s.camera == i + 1) slot = &s;
-      if (slot) break;
-      usleep(50);
-      if (turn % 1000 == 999) {
-        if (waitpid(engine, nullptr, WNOHANG)) engine = 0, quit("the engine ended");
-        if (now() - shown > (i ? 60 : 300)) quit("no picture");
-      }
+int main(int argc, char** argv) {
+    if (argc < 4) return 2;
+    cycles(); // before the first thread, so that all are counted
+    const double began = bench::seconds(CLOCK_MONOTONIC);
+    const int threads = int(sysconf(_SC_NPROCESSORS_ONLN));
+    std::vector<Camera> track;
+    if (std::FILE* f = std::fopen(argv[1], "rb")) {
+        for (Camera c; std::fread((void*)&c, sizeof c, 1, f) == 1;) track.push_back(c);
+        std::fclose(f);
     }
-    const double wait = now() - shown;
-    if (i) waits.push_back(wait);
-    else first = now() - start;
-    if (!small.empty()) {
-      uint8_t *to = &small[i * SMALL];
-      const uint8_t *from = slot->pixels;
-      shrink(from, CPUW_WIDTH, CPUW_HEIGHT, to);
-      from += CPUW_WIDTH * CPUW_HEIGHT;
-      shrink(from, CPUW_WIDTH / 2, CPUW_HEIGHT / 2, to + W * H);
-      shrink(from + CPUW_WIDTH * CPUW_HEIGHT / 4, CPUW_WIDTH / 2, CPUW_HEIGHT / 2, to + W * H * 5 / 4);
+    const int count = int(track.size()) - LEAD, wanted = strcmp(argv[3], "all") ? atoi(argv[3]) : count;
+    if (count < 2 || wanted < 1 || wanted > count) quit("no flight");
+    if (chdir(argv[2])) quit("no world");
+    std::vector<Event> events;
+    if (std::FILE* f = std::fopen("events", "r")) {
+        for (Event e; fscanf(f, "%d %c %u %u %u %u %u %u %lf %lf", &e.tick, &e.kind, &e.channel, &e.seq, &e.session, &e.size, &e.crc, &e.reset, &e.at, &e.length) == 10;) events.push_back(e);
+        std::fclose(f);
     }
-  }
-  const double lost = stolen() - stolen_before;
-  kill(-engine, SIGKILL);
-  rusage used = {};
-  wait4(engine, nullptr, 0, &used);
-  engine = 0;
-  const double cpu = used.ru_utime.tv_sec + used.ru_stime.tv_sec + (used.ru_utime.tv_usec + used.ru_stime.tv_usec) * 1e-6;
+    if (events.empty()) quit("no world");
+    if (!bench::start(threads, false)) quit("the renderer did not start");
+    const double ready = bench::seconds(CLOCK_MONOTONIC) - began, from = std::floor(track[0].preciseTime());
 
-  const double drawn = now();
-  if (!small.empty()) {
-    signal(SIGPIPE, SIG_IGN);
-    std::string command = "ffmpeg -v error -y -f rawvideo -pix_fmt yuv420p -s " + std::to_string(W) + "x" + std::to_string(H) + " -r " + std::to_string(RATE) +
-                          " -i - -c:v libx264 -preset veryfast -crf 27 -color_range tv -colorspace bt709 -movflags +faststart '" + argv[3] + "' >&2";
-    FILE *out = popen(command.c_str(), "w");
-    if (!out || fwrite(small.data(), 1, small.size(), out) != small.size() || pclose(out)) quit("no video");
-  }
+    const Camera& first = track[0];
+    std::vector<uint8_t> rgb(size_t(first.w) * first.h * 3);
+    std::vector<float> cost(4096);
+    std::FILE* film = nullptr;
+    if (argc > 4) {
+        signal(SIGPIPE, SIG_IGN);
+        const std::string command = "ffmpeg -v error -y -f rawvideo -pix_fmt rgb24 -s " + std::to_string(first.w) + "x" + std::to_string(first.h) + " -r " + std::to_string(RATE) +
+            " -i - -vf scale=640:-2:flags=area -pix_fmt yuv420p -c:v libx264 -preset slow -crf 27 -movflags +faststart '" + argv[4] + "' >&2";
+        if (!(film = popen(command.c_str(), "w"))) quit("no video");
+    }
+    // The k-th timed picture lies in the k-th equal part of the flight, each time at another place in it, so that nothing that
+    // comes at a steady beat, like the weather, is always met or always missed.
+    std::vector<char> timed(count), drawn(count + LEAD);
+    if (!film) for (int k = 0; k < wanted; ++k) {
+        const int a = int(int64_t(k) * count / wanted), b = int(int64_t(k + 1) * count / wanted);
+        timed[a + k * 7 % (b - a)] = 1;
+    }
+    for (int i = 0; i < count; ++i) if (timed[i] || film) for (int j = film ? 0 : -WARM; j <= 0; ++j) drawn[LEAD + i + j] = 1;
 
-  double sum = 0;
-  for (double w : waits) sum += w;
-  const double cycled = read_count(cycles), scale = cycled > 0 && cpu > 0 ? cycled / cpu / CLOCK : 1;
-  for (double &w : waits) w *= scale;
-  printf("{\"pictures\":%zu,\"seconds\":%.4f,\"fps\":%.3f,\"raw_fps\":%.3f,\"first_s\":%.3f,\"cpu_s\":%.4f,\"video_s\":%.3f,\"stolen_s\":%.2f,\"cycles\":%.5g,\"instructions\":%.5g,\"each_s\":[", waits.size(), sum, waits.size() / sum / scale, waits.size() / sum, first, cpu / count, now() - drawn, lost, cycled / count, read_count(instructions) / count);
-  for (size_t i = 0; i < waits.size(); i += RATE) { // pictures per second in each second of the flight
-    double part = 0;
-    size_t n = std::min<size_t>(RATE, waits.size() - i);
-    for (size_t j = 0; j < n; j++) part += waits[i + j];
-    printf("%s%.1f", i ? "," : "", n / part);
-  }
-  std::sort(waits.begin(), waits.end());
-  printf("],\"middle_ms\":%.2f,\"worst_ms\":%.2f}\n", waits[waits.size() / 2] * 1e3, waits.back() * 1e3);
-  quit(nullptr);
+    size_t next = 0;
+    double seconds = 0, right = 0, cpu = 0;
+    uint64_t spent = 0;
+    uint32_t mark = 2166136261u;
+    std::vector<double> each;
+    const double lost = stolen(), start = bench::seconds(CLOCK_MONOTONIC);
+    for (int i = 0; i < count + LEAD; ++i) {
+        for (; next < events.size() && events[next].tick <= i; ++next)
+            if (!arrive(events[next], from)) quit("the world did not arrive");
+        if (!drawn[i]) continue;
+        const uint64_t c = cycles();
+        const double w = bench::seconds(CLOCK_MONOTONIC), p = bench::seconds(CLOCK_PROCESS_CPUTIME_ID);
+        if (!bench::draw(track[i], rgb.data(), threads, cost.data())) quit("a picture failed");
+        const double wall = bench::seconds(CLOCK_MONOTONIC) - w, used = bench::seconds(CLOCK_PROCESS_CPUTIME_ID) - p;
+        const uint64_t went = cycles() - c;
+        if (film && i >= LEAD && std::fwrite(rgb.data(), 1, rgb.size(), film) != rgb.size()) quit("no video");
+        if (i < LEAD || !timed[i - LEAD]) continue;
+        const double scale = went ? went / used / CLOCK : 1;
+        seconds += wall, right += wall * scale, cpu += used, spent += went;
+        each.push_back(wall * scale);
+        for (size_t b = 0; b + 4 <= rgb.size(); b += 4) { uint32_t v; std::memcpy(&v, &rgb[b], 4); mark = (mark ^ v) * 16777619u; }
+    }
+    const double whole = bench::seconds(CLOCK_MONOTONIC) - start;
+    if (film && pclose(film)) quit("no video");
+    printf("{\"pictures\":%zu,\"of\":%d,\"ready_s\":%.2f,\"drawing_s\":%.2f,\"stolen_s\":%.1f", each.size(), count, ready, whole, stolen() - lost);
+    if (!each.empty()) {
+        printf(",\"seconds\":%.4f,\"fps\":%.4f,\"raw_fps\":%.4f,\"cpu_s\":%.3f,\"cycles\":%.5g,\"mark\":\"%08" PRIx32 "\",\"each_ms\":[", seconds, each.size() / right, each.size() / seconds, cpu / each.size(), double(spent) / each.size(), mark);
+        for (size_t i = 0; i < each.size(); ++i) printf("%s%.0f", i ? "," : "", each[i] * 1e3);
+        printf("]");
+    }
+    printf("}\n");
+    quit(nullptr);
 }
