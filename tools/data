@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Gives the live game a new data file, such as a planet's map, straight from the VM that made it.
+
+    tools/data VM FILE SETTING [SETTING...]     e.g.  tools/data VM /home/user/out/cinder.pga PERI_CINDER
+
+The file goes from that VM to the builder VM, without passing through the laptop. Its name holds its SHA-256, so an old
+file is never overwritten. The settings then point to it, and game/data.json lists it. Look at the change with git diff,
+commit it and land it: deployment puts the file on every machine that needs it before it switches."""
+import json, os, pathlib, re, shlex, subprocess, sys
+
+if len(sys.argv) < 4: sys.exit(__doc__)
+vm, file, names = sys.argv[1], sys.argv[2], sys.argv[3:]
+top = pathlib.Path(__file__).resolve().parent.parent
+private = pathlib.Path(os.environ.get('CPU_WORLDS_PRIVATE') or pathlib.Path.home() / 'cpu-worlds-private')
+builder = re.search(r'''^(?:export )?BUILDER_VM=["']?([\w-]+)''', (private / 'env').read_text(), re.M)[1]
+
+def on(machine, script):
+    r = subprocess.run([top / 'tools/boat-ssh', machine, script], capture_output=True, text=True)
+    if r.returncode: sys.exit(f'{r.stdout}{r.stderr}'.strip())
+    return r.stdout.strip()
+
+settings = {p: p.read_text() for p in (top / 'game/settings/gateway.json', top / 'game/settings/worker.json')}
+users = {n: [p.stem for p, t in settings.items() if n in json.loads(t)] for n in names}
+unknown = [n for n, u in users.items() if not u]
+if unknown: sys.exit(f'No such setting in game/settings: {", ".join(unknown)}. A new one goes in there first, with an empty value.')
+
+key = on(builder, 'cat ~/.ssh/cpuw.pub')
+kind, body = key.split()[:2]
+f = shlex.quote(file)
+size, sha, address = on(vm, f'''set -e; test -s {f} || {{ echo No such file, or it is empty: {f} >&2; exit 1; }}; stat -Lc %s {f}; sha256sum < {f} | cut -d" " -f1
+ip -6 -o addr show scope global | awk '{{split($4,a,"/"); print a[1]; exit}}' ''').split()
+path = f'maps/{sha[:16]}-{re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(file))}'
+try:   # the builder may read from that VM only while it copies
+    on(vm, f'mkdir -p ~/.ssh && echo {shlex.quote(f"{kind} {body} cpuw-data")} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys')
+    ssh = 'ssh -i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes -o LogLevel=ERROR'
+    on(builder, f'''set -e; to=~/game-data/{path}; mkdir -p ~/game-data/maps
+[ -f $to ] || {{ rsync -L -e {shlex.quote(ssh)} {shlex.quote(f"user@[{address}]:{file}")} $to.new
+  [ "$(sha256sum < $to.new | cut -d' ' -f1)" = {sha} ] || {{ rm $to.new; echo "The copy is not the same as the file." >&2; exit 1; }}
+  chmod 644 $to.new; mv $to.new $to; }}''')
+finally:
+    on(vm, "sed -i '/ cpuw-data$/d' ~/.ssh/authorized_keys")
+
+old = {json.loads(t)[n].removeprefix('{game}/') for t in settings.values() for n in names if n in json.loads(t)}
+for p, text in settings.items():
+    for n in names: text = re.sub(rf'^(\s*"{n}": )"[^"]*"', lambda m: f'{m[1]}"{{game}}/{path}"', text, flags=re.M)
+    settings[p] = text
+    p.write_text(text)
+who = sorted({u for n in names for u in users[n]})
+unused = {o for o in old if not any(o in t for t in settings.values())} | {path}
+data = [r for r in json.loads((top / 'game/data.json').read_text()) if r[0] not in unused] + [[path, int(size), sha, who]]
+(top / 'game/data.json').write_text('[\n' + ',\n'.join(json.dumps(r) for r in sorted(data)) + '\n]\n')
+print(f'{path}, {int(size) / 1e6:.1f} MB, for {" and ".join(who)}. Now: git diff, commit, tools/land')

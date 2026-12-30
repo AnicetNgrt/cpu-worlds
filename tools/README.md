@@ -10,6 +10,7 @@
 | `tools/share` | Sends `main` to the builder VM, then to the public GitHub repository. `hooks/pre-push` checks it and refuses any other place |
 | `tools/show "what to look at" file...` | Puts each picture or film in the gallery with one plain sentence. `--check` only tests access |
 | `tools/show --pair "what to look at" before after` | One item with a slider: two pictures of the same camera, time and size. Two films play side by side in step. Warns when they look the same |
+| `tools/data VM FILE SETTING...` | A new data file for the live game, such as a planet's map: copies it from that VM to the builder, points the settings to it and lists it in `game/data.json`. Then commit and land |
 | `tools/fly.mjs` | Flies the live game in Chrome on a VM and prints pictures per second and gaps |
 
 Send PNG to `tools/show`, because small differences matter. Films: at most 5 minutes. A 1080p pair takes about 5 seconds, most of it upload.
