@@ -12,7 +12,7 @@ inline thread_local Costs* meter = nullptr;  // of this thread, so that waiting 
 template <class T> struct Cache {
   struct Entry { std::unique_ptr<T> value; std::atomic<bool> ready{false}; std::atomic<uint32_t> used{0}; };
   struct Shard { std::mutex m; std::condition_variable c; std::unordered_map<uint64_t, std::unique_ptr<Entry>> map; };
-  Shard shards[64]; static uint32_t next() { static std::atomic<uint32_t> n{1}; return n++; } std::atomic<uint32_t> now{next()}; std::atomic<int> made{0};
+  Shard shards[64]; static uint32_t next() { static std::atomic<uint32_t> n{1}; return n++; } std::atomic<uint32_t> now{next()};
   template <class Make> const T* get(uint64_t key, Make&& make) {  // a thread remembers what it asked for lately in this picture
     struct Memo { uint64_t key; uint32_t now; const T* value; }; static thread_local Memo memo[256] = {}; Memo& q = memo[(key ^ key >> 29 ^ key >> 47) & 255]; const uint32_t t = now.load(std::memory_order_relaxed);
     if (q.key == key && q.now == t) return q.value; const T* v = find(key, make); q = {key, t, v}; return v;
@@ -21,14 +21,14 @@ template <class T> struct Cache {
     Shard& s = shards[mix(key) & 63]; Entry* e; bool mine = false;
     { std::lock_guard l(s.m); auto& p = s.map[key]; if (!p) p = std::make_unique<Entry>(), mine = true; e = p.get(); }
     if (e->used.load(std::memory_order_relaxed) != now) e->used = now.load();
-    if (mine) { e->value = make(); made++; { std::lock_guard l(s.m); e->ready = true; } s.c.notify_all(); }
+    if (mine) { e->value = make(); { std::lock_guard l(s.m); e->ready = true; } s.c.notify_all(); }
     else if (!e->ready.load(std::memory_order_acquire)) { int stage = meter ? meter->now : -1; if (meter) meter->enter(-1); { std::unique_lock l(s.m); s.c.wait(l, [&] { return e->ready.load(); }); } if (meter) meter->enter(stage); }
     return e->value.get();
   }
   void clear() { now = next(); for (auto& s : shards) s.map.clear(); }
   size_t count() { size_t n = 0; for (auto& s : shards) n += s.map.size(); return n; }
   void trim(size_t most) {  // between pictures: forget what was not used for longest
-    now = next(); made = 0; size_t n = count(); if (n <= most) return;
+    now = next(); size_t n = count(); if (n <= most) return;
     std::vector<uint32_t> ages; for (auto& s : shards) for (auto& [k, e] : s.map) ages.push_back(e->used);
     size_t drop = n - most * 7 / 8; std::nth_element(ages.begin(), ages.begin() + drop, ages.end()); uint32_t limit = std::min(ages[drop], now - 1);
     for (auto& s : shards) std::erase_if(s.map, [&](auto& p) { return p.second->used < limit; });
@@ -44,7 +44,6 @@ struct Skin {
   Bound bound[CHUNKS * CHUNKS];
   size_t bytes() const { return sizeof *this + (x.size() * 4 + color.size() * 3) * 4; }
 };
-inline F3 from_srgbish(float r, float g, float b) { return {r, g, b}; }
 struct Look { F3 color; float rough; };
 inline Look rock_look(int rock) {
   static const F3 c[24] = {{.30f,.29f,.27f},{.36f,.33f,.30f},{.12f,.12f,.125f},{.32f,.30f,.28f},{.22f,.22f,.21f},{.14f,.15f,.17f},{.45f,.32f,.20f},{.20f,.18f,.17f},{.50f,.48f,.42f},{.36f,.31f,.26f},{.55f,.52f,.48f},{.24f,.22f,.21f},
@@ -59,7 +58,6 @@ inline F16 bumps(__m512d xa, __m512d xb, __m512d ya, __m512d yb, __m512d za, __m
   auto at = [&](int a, int b, int c) { I16 h = (cx + I16(a)) * I16(0x8da6b343) ^ (cy + I16(b)) * I16(0xd8163841) ^ (cz + I16(c)) * I16(0xcb1ab31f) ^ I16(seed * 0x9e3779b9); h = (h ^ (h >> 15)) * I16(0x2c1b3c6d); h = h ^ (h >> 13); return mad(to_float(h & I16(0xffff)), 2 / 65535.f, -1.f); };
   return mix(mix(mix(at(0, 0, 0), at(1, 0, 0), fx), mix(at(0, 1, 0), at(1, 1, 0), fx), fy), mix(mix(at(0, 0, 1), at(1, 0, 1), fx), mix(at(0, 1, 1), at(1, 1, 1), fx), fy), fz);
 }
-inline V3 face_direction(int face, double a, double b) { return direction(face, a, b); }
 inline std::unique_ptr<Skin> make_skin(Standin& world, TileId id) {
   auto tile = world.tile(id); const Tile& t = *tile; auto s = std::make_unique<Skin>(); s->id = id; const double R = RADIUS[id.planet], n = 256.0 * double(1u << id.level), q = 0.78539816339744830962; s->cell = float(id.cell_size());
   const float *ground = t.raw<float>(L::ground), *water = t.raw<float>(L::water); std::vector<float> top(AREA); for (int i = 0; i < AREA; i++) top[i] = ground[i] + (water ? std::max(water[i], 0.f) : 0.f);
@@ -88,7 +86,7 @@ inline std::unique_ptr<Skin> make_skin(Standin& world, TileId id) {
     b.radius = std::sqrt(b.radius); b.error = bend * 0.45f + bow; b.grass = uint8_t(g); b.canopy = uint8_t(w); b.water = uint8_t(d);
   }
   s->color.resize(AREA + 16); s->normal.resize(AREA + 16); s->more.resize(AREA + 16);
-  static const float WAVES[4] = {2.3f, 13, 71, 900}; const V3 east0 = unit(cross(V3{0, 0, 1}, mid + V3{1e-9, 0, 0})), north0 = cross(mid, east0); (void)north0; (void)east0;
+  static const float WAVES[4] = {2.3f, 13, 71, 900};
   for (int j = 0; j < SIDE; j++) {
     alignas(64) double X[SIDE + 16] = {}, Y[SIDE + 16] = {}, Z[SIDE + 16] = {}; alignas(64) float v[4][SIDE + 16] = {};
     for (int i = 0; i < SIDE; i++) { double x = fn.x + fu.x * ca[i] + fv.x * cb[j], y = fn.y + fu.y * ca[i] + fv.y * cb[j], z = fn.z + fu.z * ca[i] + fv.z * cb[j], l = 1 / std::sqrt(x * x + y * y + z * z); X[i] = x * l; Y[i] = y * l; Z[i] = z * l; }

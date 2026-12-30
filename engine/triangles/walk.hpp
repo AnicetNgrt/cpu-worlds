@@ -39,7 +39,6 @@ struct Look3 { F3 row[3]; F3 move; };  // model axes to view space
 struct Walk {
   Square square; Arena arena; std::vector<Drawn> drawn; World* world = nullptr; Eye eye; float reach = 1, tree_range = 0, tree_fade = 0, grass_range = 0, grass_fade = 0, limit = 0.7f; double time = 0; float px0 = 0, py0 = 0; Costs* costs = nullptr; int stage = VISIBLE; std::vector<int> tris;
   struct Item { float w; int kind; const void* a; int b, c, d; }; std::vector<Item> heap; std::vector<Look3> looks;
-  struct Tally { uint64_t chunks = 0, clusters = 0, triangles = 0, blades = 0, items = 0, trees = 0; } tally;
   void push(Item i) { heap.push_back(i); std::push_heap(heap.begin(), heap.end(), [](const Item& a, const Item& b) { return a.w < b.w; }); }
   // Is any part of this ball inside the square and not hidden? Gives its nearest w.
   float lx, ly, hx, hy, ln, lm, hn, hm;  // side planes
@@ -66,7 +65,7 @@ struct Walk {
     for (auto& r : world->roots) { F3 c = view(r.at); float w; if (!sunk(r.at, r.r) && sees(c, r.r, w)) push({w, 0, nullptr, 0, r.face << 28 | r.cx, r.cy}); }
     for (auto& b : world->built) { F3 c = view(b.at + V3{dot(b.row[0], b.model->at), dot(b.row[1], b.model->at), dot(b.row[2], b.model->at)}); float w, r = b.model->radius * b.scale; if (sees(c, r, w)) plant(b, w); }
     while (!heap.empty()) {
-      std::pop_heap(heap.begin(), heap.end(), [](const Item& a, const Item& b) { return a.w < b.w; }); Item i = heap.back(); heap.pop_back(); tally.items++;
+      std::pop_heap(heap.begin(), heap.end(), [](const Item& a, const Item& b) { return a.w < b.w; }); Item i = heap.back(); heap.pop_back();
       if (i.kind == 0) ground(i); else if (i.kind == 1) node(i); else if (i.kind == 2) cluster(i); else grove(i);
     }
   }
@@ -96,7 +95,6 @@ struct Walk {
       mad(X, l.row[0].x, mad(Y, l.row[0].y, mad(Z, l.row[0].z, mad(h, bend.x, l.move.x)))).store(&arena.x[first + i]); mad(X, l.row[1].x, mad(Y, l.row[1].y, mad(Z, l.row[1].z, mad(h, bend.y, l.move.y)))).store(&arena.y[first + i]);
       mad(X, l.row[2].x, mad(Y, l.row[2].y, mad(Z, l.row[2].z, mad(h, bend.z, l.move.z)))).store(&arena.z[first + i]);
     }
-    tally.clusters++; tally.triangles += c.tris;
     if (square.draw(arena, first, c.verts, &n.model->corners[c.t0], c.tris, uint32_t(drawn.size()) << 8, c.two_sided)) { arena.used += (c.verts + 15) & ~15; drawn.push_back({n.place < 0 ? LEAF : BUILT, uint8_t(n.place < 0 ? 255 : n.place), first, nullptr, &c, n.model, &n, 0}); }
   }
   void grove(const Item& it) {
@@ -104,7 +102,7 @@ struct Walk {
     const auto& p = g.parts[it.b]; if (!sees(view(g.center) + eye.turn(p.at), p.radius, w)) return;
     for (int i = p.from; i < p.to; i++) {
       const Instance& n = g.trees[i]; F3 c = view(n.at) + eye.turn(F3{dot(n.row[0], n.model->at), dot(n.row[1], n.model->at), dot(n.row[2], n.model->at)}); float d = tree_distance(n.at); if (d > tree_range - tree_fade * n.turn) continue;
-      if (sees(c, (n.model->radius + 0.3f) * n.scale, w)) tally.trees++, plant(n, w);
+      if (sees(c, (n.model->radius + 0.3f) * n.scale, w)) plant(n, w);
     }
   }
   F3 breeze{};  // where the wind bends grass, in view space
@@ -132,7 +130,7 @@ struct Walk {
     bool under = false; for (auto& m : world->built) { V3 q = s->center + V3{b.at.x, b.at.y, b.at.z} - m.at; under |= length(q) < m.model->radius * m.scale * 1.1 + b.radius; }
     if (under) for (int i = 0; i < 81; i++) { float t = 0.04f + b.error; X[i] -= up.x * t; Y[i] -= up.y * t; Z[i] -= up.z * t; }  // the ground gives way under built things that lie on it
     float drop = b.error * 3 + (eye.parallel ? 1 / eye.scale : away / eye.scale) * 2 + (raise ? 3 : 0); for (int i = 0; i < 36; i++) { int a = SHAPE.edge[i], t = 81 + i; X[t] = X[a] - up.x * drop; Y[t] = Y[a] - up.y * drop; Z[t] = Z[a] - up.z * drop; U[t] = U[a]; V[t] = V[a]; }
-    tally.chunks++; tally.triangles += 192; bool any = square.draw(arena, first, 117, SHAPE.corners, 192, uint32_t(drawn.size()) << 8, false); if (any || blades) { arena.used += 128; if (any) drawn.push_back({GROUND, 255, first, s, nullptr, nullptr, nullptr, 0}); }
+    bool any = square.draw(arena, first, 117, SHAPE.corners, 192, uint32_t(drawn.size()) << 8, false); if (any || blades) { arena.used += 128; if (any) drawn.push_back({GROUND, 255, first, s, nullptr, nullptr, nullptr, 0}); }
     if (blades) grass(s, first, L, cx, cy, ix * CHUNK, iy * CHUNK, 0, 0, 8.f, up);
   }
   // Blades of grass stand on the corners just drawn. Every blade has a fixed place and rank; far away only low ranks remain, wider, so the cover stays the same.
@@ -168,7 +166,7 @@ struct Walk {
       F16 E = (to_float(I16(int(uint32_t(gx)) & 0xffffff) + col) + 0.5f) * float(s->cell * step), Nn = (to_float(I16(int(uint32_t(gy)) & 0xffffff) + row) + 0.5f) * float(s->cell * step); float t = float(std::fmod(time, 4096.0));
       auto wave = [](F16 x) { F16 f = x * 0.15915494f; f = f - floor(f) - 0.5f; F16 q = f * (F16(8.f) - abs(f) * 16.f); return -q; };  // a parabola close to a sine
       F16 gust = wave(E * 0.105f - Nn * 0.04f - t * 0.55f * 3 + wave(Nn * 0.065f) * 1.3f) * wave(Nn * 0.085f + E * 0.03f - t * 0.69f), flutter = wave(F16(t * 7.1f) + bits(g, 4) * 40.f) * 0.10f, push = mad(gust, 0.30f, 0.34f) + flutter * (gust + 1.2f);
-      F16 lean = mad(bits(h, 5), 0.45f, 0.12f), le = cs * lean + push * 0.93f, ln_ = sn * lean + push * 0.36f, l2 = le * le + ln_ * ln_, rise = F16(1.f) / sqrt(l2 + 1.f);  // horizontal way of the tip for each metre up
+      F16 bow = bits(g, 7), lean = mad(bits(h, 5), 0.45f, 0.12f) + bow * bow * bow * bow * 1.5f, le = cs * lean + push * 0.93f, ln_ = sn * lean + push * 0.36f, l2 = le * le + ln_ * ln_, rise = F16(1.f) / sqrt(l2 + 1.f);  // horizontal way of the tip for each metre up
       F16 tipx = (F16(up.x) + le * e.x + ln_ * no.x) * rise * tall, tipy = (F16(up.y) + le * e.y + ln_ * no.y) * rise * tall, tipz = (F16(up.z) + le * e.z + ln_ * no.z) * rise * tall;
       F16 sx = F16(e.x) * -sn + F16(no.x) * cs, sy = F16(e.y) * -sn + F16(no.y) * cs, sz = F16(e.z) * -sn + F16(no.z) * cs;  // across the blade
       { F16 cxx = tipy * z - tipz * y, cyy = tipz * x - tipx * z, czz = tipx * y - tipy * x, len = F16(1.f) / max(sqrt(cxx * cxx + cyy * cyy + czz * czz), 1e-9f), f = clamp((d - 2.f) * (0.10f / reach), 0.f, 0.75f); cxx = cxx * len; cyy = cyy * len; czz = czz * len; F16 same = pick((cxx * sx + cyy * sy + czz * sz) < 0.f, F16(-1.f), F16(1.f)); sx = mix(sx, cxx * same, f); sy = mix(sy, cyy * same, f); sz = mix(sz, czz * same, f); }
@@ -177,18 +175,18 @@ struct Walk {
         on &= ~(off((x - z * lx) * ln, (x1 - z1 * lx) * ln, (x2 - z2 * lx) * ln) | off((z * hx - x) * hn, (z1 * hx - x1) * hn, (z2 * hx - x2) * hn) | off((y - z * ly) * lm, (y1 - z1 * ly) * lm, (y2 - z2 * ly) * lm) | off((z * hy - y) * hm, (z1 * hy - y1) * hm, (z2 * hy - y2) * hm)); if (!on) continue;
       }
       F16 hw = wide * 0.5f; int parts = square_blade_parts(d, on); int per = parts * 2 + 1;  // rings of two corners, then the tip
-      arena.need(16 * 8 + 32); const int f0 = arena.used; F16 mark = floor(bits(g, 15) * 255.f) + dry * 0.99f;  // corners lie ring by ring, 16 blades side by side
+      arena.need(16 * 10 + 32); const int f0 = arena.used; F16 mark = floor(bits(g, 15) * 255.f) + dry * 0.99f;  // corners lie ring by ring, 16 blades side by side
       auto ring = [&](int r, float t1, F16 half, bool two) {
         F16 k1 = tall * (2 * t1 * (1 - t1) * 0.62f), bx = mad(tipx, t1 * t1, F16(up.x) * k1), by = mad(tipy, t1 * t1, F16(up.y) * k1), bz = mad(tipz, t1 * t1, F16(up.z) * k1);
         for (int side = 0; side < (two ? 2 : 1); side++) { F16 o = two ? (side ? half : -half) : F16(0.f); int q = f0 + (r * 2 + side) * 16; (x + bx + sx * o).store(&arena.x[q]); (y + by + sy * o).store(&arena.y[q]); (z + bz + sz * o).store(&arena.z[q]); F16(t1).store(&arena.u[q]); mark.store(&arena.v[q]); }
       };
-      if (parts == 1) ring(0, 0, hw, true), ring(1, 1, hw, false); else if (parts == 2) ring(0, 0, hw, true), ring(1, 0.55f, hw * 0.8f, true), ring(2, 1, hw, false); else ring(0, 0, hw * 0.9f, true), ring(1, 0.36f, hw, true), ring(2, 0.72f, hw * 0.68f, true), ring(3, 1, hw, false);
-      uint32_t corners[96]; int count = 0, name = int(drawn.size());
+      if (parts == 1) ring(0, 0, hw, true), ring(1, 1, hw, false); else if (parts == 2) ring(0, 0, hw, true), ring(1, 0.55f, hw * 0.8f, true), ring(2, 1, hw, false); else if (parts == 3) ring(0, 0, hw * 0.9f, true), ring(1, 0.36f, hw, true), ring(2, 0.72f, hw * 0.68f, true), ring(3, 1, hw, false); else ring(0, 0, hw * 0.8f, true), ring(1, 0.26f, hw, true), ring(2, 0.54f, hw * 0.9f, true), ring(3, 0.80f, hw * 0.55f, true), ring(4, 1, hw, false);
+      uint32_t corners[128]; int count = 0, name = int(drawn.size());
       for (M16 m = on; m; m &= m - 1) { int l = __builtin_ctz(m); auto at = [&](int r, int side) { return uint32_t((r * 2 + side) * 16 + l); }; for (int r = 0; r + 1 < parts; r++) corners[count++] = at(r, 0) | at(r, 1) << 8 | at(r + 1, 1) << 16, corners[count++] = at(r, 0) | at(r + 1, 1) << 8 | at(r + 1, 0) << 16; corners[count++] = at(parts - 1, 0) | at(parts - 1, 1) << 8 | at(parts, 0) << 16; }
-      tally.blades += __builtin_popcount(on); tally.triangles += count; int kept = int(tris.size()); int real = count; while (count % 16) corners[count++] = 0;
+      int kept = int(tris.size()); int real = count; while (count % 16) corners[count++] = 0;
       if (square.draw(arena, f0, per * 16, corners, real, uint32_t(name) << 8, true)) { tris.insert(tris.end(), reinterpret_cast<int*>(corners), reinterpret_cast<int*>(corners) + count); arena.used += (per * 16 + 15) & ~15; drawn.push_back({BLADE, 255, f0, s, nullptr, nullptr, nullptr, kept}); }
     }
   }
-  int square_blade_parts(F16 d, M16 on) const { float near = _mm512_mask_reduce_min_ps(on, d.v) * 1000 / eye.scale; return near < 4.5f ? 3 : near < 16 ? 2 : 1; }
+  int square_blade_parts(F16 d, M16 on) const { float near = _mm512_mask_reduce_min_ps(on, d.v) * 1000 / eye.scale; return near < 3 ? 4 : near < 6 ? 3 : near < 16 ? 2 : 1; }
 };
 }  // namespace cw::tri

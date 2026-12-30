@@ -12,7 +12,7 @@ struct TriInfo { uint32_t normal[3], color, emit, light[3], glow[3], extra; };  
 struct Cluster { uint32_t v0, t0; uint16_t verts, tris; uint32_t two_sided; F3 at; float radius; F3 own_at; float own_radius, own_error; F3 up_at; float up_radius, up_error; };
 struct Wide { float x[16], y[16], z[16], r[16], ex[16], ey[16], ez[16], er[16], error[16]; int child[16]; int count, pad[15]; };  // e*: ball and error of the coarser level; child < 0: cluster ~child
 struct Model {
-  std::vector<float> x, y, z; std::vector<uint32_t> corners; std::vector<TriInfo> info; std::vector<Cluster> clusters; std::vector<Wide> nodes; F3 at; float radius = 0; std::vector<Lamp> lamps;
+  std::vector<float> x, y, z; std::vector<uint32_t> corners; std::vector<TriInfo> info; std::vector<Cluster> clusters; std::vector<Wide> nodes; F3 at; float radius = 0; std::vector<Lamp> lamps; F3 lo, hi;  // lo, hi: its box, found at open()
   size_t bytes() const { return (x.size() * 3 + corners.size()) * 4 + info.size() * sizeof(TriInfo) + clusters.size() * sizeof(Cluster) + nodes.size() * sizeof(Wide); }
   template <class F> void each(F f) { f(x); f(y); f(z); f(corners); f(info); f(clusters); f(nodes); f(lamps); }
   void save(const std::string& path) { std::string part = path + ".part"; FILE* o = fopen(part.c_str(), "wb"); if (!o) return; fwrite(&at, 16, 1, o); each([&](auto& v) { uint64_t n = v.size(); fwrite(&n, 8, 1, o); fwrite(v.data(), sizeof v[0], n, o); }); bool ok = !ferror(o); if (fclose(o) == 0 && ok) rename(part.c_str(), path.c_str()); }
@@ -135,12 +135,12 @@ class Builder {
 };
 // Fewer triangles for a group: corners within one cube of side s become one corner, except fixed ones. Color, light and emission go to what remains.
 inline std::vector<Face> merge_corners(const std::vector<const Face*>& old, float s, const std::unordered_map<PointKey, int, PointHash>& fixed, float& moved) {
-  struct Spot { F3 sum{}; float n = 0; bool fixed = false; F3 at; }; std::unordered_map<PointKey, int, PointHash> cells, of; std::vector<Spot> spots; std::vector<F3> from;
+  struct Spot { F3 sum{}; float n = 0; bool fixed = false; F3 at; }; std::unordered_map<PointKey, int, PointHash> cells, of; std::vector<Spot> spots;
   auto spot = [&](F3 p) {
     PointKey k = key_of(p); if (auto i = of.find(k); i != of.end()) return i->second;
     int id; if (auto f = fixed.find(k); f != fixed.end() && f->second < 0) { id = int(spots.size()); spots.push_back({p, 1, true, p}); }
     else { auto [i, fresh] = cells.try_emplace(PointKey{int(std::floor(p.x / s)), int(std::floor(p.y / s)), int(std::floor(p.z / s))}, int(spots.size())); id = i->second; if (fresh) spots.push_back({}); spots[id].sum = spots[id].sum + p; spots[id].n++; }
-    of[k] = id; from.push_back(p); return id;
+    of[k] = id; return id;
   };
   std::vector<std::array<int, 3>> tri(old.size()); for (size_t i = 0; i < old.size(); i++) for (int k = 0; k < 3; k++) tri[i][k] = spot(old[i]->p[k]);
   for (auto& q : spots) if (!q.fixed) { q.at = q.sum * (1 / q.n); q.at = {std::round(q.at.x * 1024) / 1024, std::round(q.at.y * 1024) / 1024, std::round(q.at.z * 1024) / 1024}; }
@@ -148,6 +148,7 @@ inline std::vector<Face> merge_corners(const std::vector<const Face*>& old, floa
   std::vector<Face> out; std::vector<int> goes(old.size(), -1); std::vector<std::array<int, 3>> made; std::unordered_map<PointKey, int, PointHash> same;
   for (size_t i = 0; i < old.size(); i++) {
     auto t = tri[i]; if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2] || old[i]->open <= 0) continue;
+    if (const Face& f = *old[i]; dot(cross(f.p[1] - f.p[0], f.p[2] - f.p[0]), cross(spots[t[1]].at - spots[t[0]].at, spots[t[2]].at - spots[t[0]].at)) < 0) continue;  // folded over: its neighbours cover the place
     while (t[0] > t[1] || t[0] > t[2]) t = {t[1], t[2], t[0]};
     F3 c = cross(spots[t[1]].at - spots[t[0]].at, spots[t[2]].at - spots[t[0]].at); if (dot(c, c) < 1e-9f) continue;
     auto [k, fresh] = same.try_emplace(PointKey{t[0], t[1], t[2]}, int(out.size())); goes[i] = k->second;
@@ -208,20 +209,20 @@ inline Model build_object(const Object& o, Pool& pool) {
   // Light that never changes: how much sky each corner sees, what glowing surfaces give it, and which share of the lamps reaches it.
   { Rays rays(faces); struct Light { F3 glow; float sky, lamp, open; }; std::unordered_map<uint64_t, int> known; std::vector<std::pair<F3, F3>> points; std::vector<int> which(faces.size() * 3);
     for (size_t i = 0; i < faces.size(); i++) for (int k = 0; k < 3; k++) { F3 p = faces[i].p[k] * 0.97f + middle(faces[i]) * 0.03f, n = faces[i].n[k]; uint64_t key = mix(PointHash()(key_of(faces[i].p[k])) ^ pack_unit(n)); auto [j, fresh] = known.try_emplace(key, int(points.size())); if (fresh) points.push_back({p, n}); which[i * 3 + k] = j->second; }
-    std::vector<Light> light(points.size()); const int STEP = 256, COUNT = 96;
+    std::vector<Light> light(points.size()); const int STEP = 256, COUNT = 256;
     pool.run(int((points.size() + STEP - 1) / STEP), LIGHT, [&](int job, int, Costs&) {
       for (size_t i = size_t(job) * STEP; i < std::min(points.size(), size_t(job + 1) * STEP); i++) {
         auto [p, n] = points[i]; F3 a = unit(cross(n, std::fabs(n.y) < 0.9f ? F3{0, 1, 0} : F3{1, 0, 0})), b = cross(n, a); p = p + n * 0.004f; F3 glow{}; float up = 0, sky = 0, open = 0; uint64_t h = mix(i + 77);
         for (int r = 0; r < COUNT; r++) {
           float u = (r + float(h >> (r % 4 * 12) & 4095) / 4096) / COUNT, turn = 6.2831853f * (r * 0.61803399f + float(h >> 40 & 4095) / 4096), c = std::sqrt(1 - u), s = std::sqrt(u); F3 d = n * c + a * (s * std::cos(turn)) + b * (s * std::sin(turn)); float far = 300; int f = rays.hit(p, d, far, false);
-          if (d.y > 0) up++; if (f < 0) { open++; if (d.y > 0) sky++; } else { const Face& q = faces[f]; open += far > 3 ? 1 : far * 0.25f; if (dot(q.n[0], d) < 0) { float top = std::max({q.emit.x, q.emit.y, q.emit.z}); if (top > 0) glow = glow + q.emit * (std::min(top, 700.f) / top * 3.14159f / COUNT); } }
+          if (d.y > 0) up++; if (f < 0) { open++; if (d.y > 0) sky++; } else { const Face& q = faces[f]; if (dot(q.n[0], d) < 0) open += far > 3 ? 1 : far * 0.25f;  /* a back side means we are inside something solid */ if (dot(q.n[0], d) < 0) { float top = std::max({q.emit.x, q.emit.y, q.emit.z}); if (top > 0) glow = glow + q.emit * (std::min(top, 700.f) / top * 3.14159f / COUNT); } }
         }
         float all = 0, seen = 0; for (auto& l : o.lamps) { F3 d = l.at - p; float r2 = dot(d, d); if (r2 > 60 * 60) continue; float r = std::sqrt(r2), c = dot(d, n) / r; if (c <= 0) continue; float e = l.lumens * c / r2; if (dot(l.aim, l.aim) > 0) { float q = -dot(d, l.aim) / r; e *= std::clamp((q - l.cos_outer) / std::max(l.cos_inner - l.cos_outer, 1e-3f), 0.f, 1.f); } if (e < 0.05f) continue; all += e; float far = r - 0.05f; if (rays.hit(p, d * (1 / r), far, true) < 0) seen += e; }
         light[i] = {glow, up > 0 ? sky / up : 0.5f, all > 0 ? seen / all : 1, open / COUNT};
       }
     });
     // Few rays per corner leave noise: light from far surfaces is evened out with neighbours that face the same way.
-    { std::unordered_map<PointKey, std::vector<int>, PointHash> cells; const float R = 2.4f; auto cell = [&](F3 p) { return PointKey{int(std::floor(p.x / R)), int(std::floor(p.y / R)), int(std::floor(p.z / R))}; }; for (size_t i = 0; i < points.size(); i++) cells[cell(points[i].first)].push_back(int(i));
+    { std::unordered_map<PointKey, std::vector<int>, PointHash> cells; const float R = 4; auto cell = [&](F3 p) { return PointKey{int(std::floor(p.x / R)), int(std::floor(p.y / R)), int(std::floor(p.z / R))}; }; for (size_t i = 0; i < points.size(); i++) cells[cell(points[i].first)].push_back(int(i));
       std::vector<F3> even(points.size()); pool.run(int((points.size() + STEP - 1) / STEP), LIGHT, [&](int job, int, Costs&) { for (size_t i = size_t(job) * STEP; i < std::min(points.size(), size_t(job + 1) * STEP); i++) { auto [p, n] = points[i]; PointKey c = cell(p); F3 sum{}; float w = 0;
         for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { auto it = cells.find({c.x + x, c.y + y, c.z + z}); if (it == cells.end()) continue; for (int j : it->second) { F3 d = points[j].first - p; float r = dot(d, d), off = dot(d, n); if (r > R * R || off * off > 0.01f || dot(points[j].second, n) < 0.95f) continue; float q = 1 - r / (R * R); sum = sum + light[j].glow * q; w += q; } }
         even[i] = sum * (1 / std::max(w, 1e-6f)); } }); for (size_t i = 0; i < points.size(); i++) light[i].glow = even[i]; }

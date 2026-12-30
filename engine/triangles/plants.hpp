@@ -53,9 +53,9 @@ inline Model grow(int kind, int variant, Pool& pool) {
     for (size_t i = 0; i < now.size(); i += 2) {
       Bunch u; std::vector<Leaf> both = now[i].leaves; std::vector<Ball> balls{now[i].w.own, now[i].w.ball}; float error = now[i].w.error; if (!one && i + 1 < now.size()) { auto& o = now[i + 1]; both.insert(both.end(), o.leaves.begin(), o.leaves.end()); balls.push_back(o.w.own); balls.push_back(o.w.ball); error = std::max(error, o.w.error); }
       Dice pickr{mix(i * 7919 + both.size() + size_t(error * 1e6f))}; for (size_t k = 0; k + 1 < both.size(); k += 2) { size_t c = k + (both[k + 1].sky + pickr(-.3f, .3f) > both[k].sky); Leaf l = both[c], o = both[c ^ 1]; l.sky = (l.sky + o.sky) * 0.5f; l.color = (l.color + o.color) * 0.5f; l.normal = unit(l.normal + o.normal); l.out = unit(l.out + o.out);
-        // Far leaves become scales that lie on the crown and close it: broader, turned outward, with less area lost behind each other.
-        float slim = std::min(l.slim * 1.15f, 0.7f); l.size = std::sqrt((l.size * l.size * l.slim + o.size * o.size * o.slim) * 0.93f / slim); l.slim = slim; F3 along = unit(l.along - l.out * (dot(l.along, l.out) * 0.15f)); l.side = l.side - l.out * (dot(l.side, l.out) * 0.15f); l.side = unit(l.side - along * dot(l.side, along)); l.along = along; u.leaves.push_back(l); }
-      float size = 0; for (auto& l : u.leaves) size = std::max(size, l.size); Ball ball = around(balls); error = std::max(error * 1.05f, size * 0.26f); b.replaced_by(now[i].w, ball, error); if (!one && i + 1 < now.size()) b.replaced_by(now[i + 1].w, ball, error); u.w.own = ball; u.w.error = error; add(u, false); next.push_back(std::move(u));
+        // Far leaves become scales that lie on the crown and close it: broader, turned outward, half of them on the far side and skipped.
+        float slim = std::min(l.slim * 1.15f, 0.7f); l.size = std::sqrt((l.size * l.size * l.slim + o.size * o.size * o.slim) / slim); l.slim = slim; F3 along = unit(l.along - l.out * (dot(l.along, l.out) * 0.12f)); l.side = l.side - l.out * (dot(l.side, l.out) * 0.12f); l.side = unit(l.side - along * dot(l.side, along)); l.along = along; u.leaves.push_back(l); }
+      float size = 0; for (auto& l : u.leaves) size = std::max(size, l.size); Ball ball = around(balls); error = std::max(error * 1.05f, size * 0.32f); b.replaced_by(now[i].w, ball, error); if (!one && i + 1 < now.size()) b.replaced_by(now[i + 1].w, ball, error); u.w.own = ball; u.w.error = error; add(u, false); next.push_back(std::move(u));
     }
     now = std::move(next);
   }

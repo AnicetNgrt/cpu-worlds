@@ -21,9 +21,9 @@ struct Arena {  // vertices of everything drawn into one square, in view space, 
 struct Square {
   alignas(64) float depth[N * N][16]; alignas(64) uint32_t id[N * N][16];
   float far[64]; uint64_t dirty = 0; F16 fx, fy; I16 ix, iy; int lo = 0, hi = 0;  // samples in pixels and in 1/256 pixel
-  float cx = 0, cy = 0; const Eye* eye = nullptr; uint64_t drawn = 0;             // cx, cy: where the view axis hits, from this square's corner
+  float cx = 0, cy = 0; const Eye* eye = nullptr; uint64_t drawn = 0; float firm = 1;             // cx, cy: where the view axis hits, from this square's corner. firm: what lies in the same plane does not flicker through
   void start(const Eye& e, float axis_x, float axis_y) {
-    eye = &e; cx = axis_x; cy = axis_y; drawn = 0; dirty = 0; F16 none = NOTHING; for (auto& d : depth) none.store(d); for (float& f : far) f = NOTHING;
+    eye = &e; firm = e.parallel ? 1 : 1.000004f; cx = axis_x; cy = axis_y; drawn = 0; dirty = 0; F16 none = NOTHING; for (auto& d : depth) none.store(d); for (float& f : far) f = NOTHING;
     if (e.parallel) { ix = ((STEPS & I16(3)) << 6) + I16(32); iy = ((STEPS >> 2) << 6) + I16(32); lo = 32; hi = 224; }
     else { ix = _mm512_setr_epi32(136, 104, 72, 168, 40, 200, 88, 232, 120, 56, 184, 24, 216, 8, 152, 248); iy = (STEPS << 4) + I16(8); lo = 8; hi = 248; }
     fx = to_float(ix) * (1 / 256.f); fy = to_float(iy) * (1 / 256.f);
@@ -81,7 +81,7 @@ inline void Square::large(V3 p0, V3 p1, V3 p2, uint32_t name, bool two_sided) {
       int k = (by * 8 + j) * N + bx * 8 + i; M16 in = 0xffff;
       if (!full) { for (int e = 0; e < 3; e++) in &= (s[e] + float(A[e] * i + B[e] * j)) >= 0.f; if (!in) continue; }
       F16 w = min(max(dw + float(w0 + gx * i + gy * j), wlo), whi);
-      M16 m = _mm512_mask_cmp_ps_mask(in, w.v, _mm512_load_ps(depth[k]), _CMP_GT_OQ); if (!m) continue;
+      M16 m = _mm512_mask_cmp_ps_mask(in, w.v, (F16::load(depth[k]) * firm).v, _CMP_GT_OQ); if (!m) continue;
       _mm512_mask_store_ps(depth[k], m, w.v); _mm512_mask_store_epi32(id[k], m, me.v); wrote++;
     }
     if (wrote) dirty |= 1ull << b, drawn += wrote;
@@ -89,7 +89,7 @@ inline void Square::large(V3 p0, V3 p1, V3 p2, uint32_t name, bool two_sided) {
 }
 inline bool Square::draw(const Arena& a, int first, int verts, const uint32_t* corners, int count, uint32_t id0, bool two_sided) {
   alignas(64) int sx[272], sy[272]; alignas(64) float sw[272]; const float *X = a.x.data() + first, *Y = a.y.data() + first, *Z = a.z.data() + first; uint64_t before = drawn;
-  const F16 limit = 1e6f; float k = eye->scale * 256;
+  const F16 limit = 1e6f, bias = firm; float k = eye->scale * 256;
   for (int i = 0; i < verts; i += 16) {
     F16 x = F16::load(X + i), y = F16::load(Y + i), z = F16::load(Z + i), w = -z; M16 behind = 0;
     if (!eye->parallel) { behind = z < NEAR; w = F16(1.f) / max(z, NEAR); x = x * w; y = y * w; }
@@ -141,7 +141,7 @@ inline bool Square::draw(const Arena& a, int first, int verts, const uint32_t* c
         for (int x = from; x <= to; x++) {
           M16 out = _mm512_movepi32_mask((f0 | f1 | f2).v);
           if (out != 0xffff) {
-            int p = y * N + x; F16 d = min(max(v, lo), hi); M16 in = _mm512_mask_cmp_ps_mask(M16(~out), d.v, _mm512_load_ps(depth[p]), _CMP_GT_OQ);
+            int p = y * N + x; F16 d = min(max(v, lo), hi); M16 in = _mm512_mask_cmp_ps_mask(M16(~out), d.v, (F16::load(depth[p]) * bias).v, _CMP_GT_OQ);
             if (in) { _mm512_mask_store_ps(depth[p], in, d.v); _mm512_mask_store_epi32(id[p], in, me.v); dirty |= 1ull << ((y >> 3) * 8 + (x >> 3)); drawn++; }
           }
           f0 = f0 + a0; f1 = f1 + a1; f2 = f2 + a2; v = v + wx;
