@@ -124,8 +124,9 @@ def core(d):
     run(['objcopy', '-w', *(f'--keep-global-symbol={n}' for n in (*EXPORTS, *VISIBLE)), 'all.o', 'out.o'], d)
 
 
-def more(name):  # clang takes the lanes' instruction sets for the whole file, where GNU C++ reads them from a pragma
-    return ['-mavx512f', '-mavx512bw', '-mavx512vl', '-mavx512dq', '-mavx512vbmi', '-mavx512vbmi2', '-mavx512vnni', '-mpopcnt'] if name == 'player' else []
+# clang takes the lanes' instruction sets for the whole file, where GNU C++ reads them from a pragma. The scene has part of the
+# sky twice, as assembly and as C++. Assembly is no other language's work, so this takes the C++.
+MORE = {'player': ['-mavx512f', '-mavx512bw', '-mavx512vl', '-mavx512dq', '-mavx512vbmi', '-mavx512vbmi2', '-mavx512vnni', '-mpopcnt'], 'scene': ['-DPERI_SKY_ASM_OFF']}
 
 
 def join(unit, to):
@@ -165,7 +166,7 @@ def translate(name, step, made, slots):
         work = f'{OUT}/work/{name}'
         shutil.rmtree(work, ignore_errors=True)
         os.makedirs(f'{work}/source')
-        now.unit, now.tools = {'first': FIRST.get(name) or 10 + slots[name], 'parts': [], 'work': work, 'more': more(name)}, made
+        now.unit, now.tools = {'first': FIRST.get(name) or 10 + slots[name], 'parts': [], 'work': work, 'more': MORE.get(name, [])}, made
         try:
             for k, v in files.items():
                 os.makedirs(os.path.dirname(f'{work}/source/{k}'), exist_ok=True)

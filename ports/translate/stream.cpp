@@ -544,6 +544,7 @@ bool Procedure::intrinsic(IntrinsicInst& I) {
         {Intrinsic::copysign, {"copysign", 2}}, {Intrinsic::minnum, {"minnum", 2}}, {Intrinsic::maxnum, {"maxnum", 2}},
         {Intrinsic::smin, {"smin", 2}}, {Intrinsic::smax, {"smax", 2}}, {Intrinsic::umin, {"umin", 2}}, {Intrinsic::umax, {"umax", 2}},
         {Intrinsic::uadd_sat, {"uadd.sat", 2}}, {Intrinsic::usub_sat, {"usub.sat", 2}}, {Intrinsic::sadd_sat, {"sadd.sat", 2}}, {Intrinsic::ssub_sat, {"ssub.sat", 2}},
+        {Intrinsic::fptosi_sat, {"fptosi.sat", 1}}, {Intrinsic::fptoui_sat, {"fptoui.sat", 1}},
         {Intrinsic::fma, {"fma", 3}}, {Intrinsic::fshl, {"fshl", 3}}, {Intrinsic::fshr, {"fshr", 3}},
         {Intrinsic::x86_avx512_sqrt_ps_512, {"sqrt", 1}}, {Intrinsic::x86_avx512_sqrt_pd_512, {"sqrt", 1}},
     };

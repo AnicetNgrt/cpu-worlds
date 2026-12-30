@@ -55,6 +55,7 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `select` cond, a, b | cond is one `i1` for all, or lanes |
 | `trunc zext sext fptrunc fpext uitofp sitofp fptoui fptosi ptrtoint inttoptr bitcast copy` | `bitcast` keeps the bits, also between `v16i1` and `i16`: lane 0 is the lowest bit |
 | `fptosi.x86` | To `i32` or `i64` towards zero, and what does not fit becomes the smallest number |
+| `fptosi.sat fptoui.sat` | Towards zero, and what does not fit becomes the nearest number there is. No number becomes 0 |
 | `mask` | `v8i1` to the lowest bits of a wider whole number, the rest 0 |
 | `splat` x, `extract` v, i, `insert` v, x, i | i is an `i64` |
 | `shuffle` a, b, with `mask` | Lane k is lane `mask[k]` of a followed by b, -1 any. The result can have another number of lanes |
@@ -72,6 +73,8 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `trap` | Ends the program |
 
 `dst` is -1 where there is no result. Calls into the bridge and into exported functions follow the C calling convention of Linux and have no lanes: those go through memory, which the stream shows. A function with `"export": false` is only called from the same unit, in whatever way the language likes. If a function is split off into another object, it needs a name there.
+
+The scene has the stars and part of the sky twice, as assembly and as C++. The stream has the C++, so that no language gets this work for nothing.
 
 C++ exceptions end the program. Vectors are the source's own: clang's vectorizer and unroller are off, that is the language's work.
 
