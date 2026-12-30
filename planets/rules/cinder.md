@@ -1,0 +1,103 @@
+# Cinder
+
+A moon of rock with no air and no water. Only impacts, old lava and gravity shape it. Numbers marked "chosen" are ours. Everything else follows from them. Code: `simulate/impacts.hpp` (the laws), `simulate/impacts.cpp` (the history), `refine/craters.hpp` (small sizes on demand).
+
+## The moon
+
+| | Value | Why |
+| --- | --- | --- |
+| Radius | 1,420 km | chosen, from the previous game |
+| Mean density | 3,300 kg/m³ | chosen: rock, core under 2% of the mass, as our Moon |
+| Gravity | 1.31 m/s² | 4/3 · π · G · density · radius; 0.81 of our Moon |
+| Mass | 3.96 × 10²² kg | density × volume |
+| Escape speed | 1.93 km/s | √(2 g R). Gas at 390 K leaves within a geological moment, so there is no air |
+| Day, noon to noon | 21 Earth days | chosen. It always shows Pelagos the same side |
+| Tilt | 2° | chosen. Deep polar craters never see the sun |
+| Sunlight | 1,340 W/m² | same distance from the sun as Pelagos |
+| Ground temperature | 385 K at noon, about 100 K before dawn | (sunlight × 0.88 / σ)^¼ at noon; dust holds almost no heat |
+| Crust | anorthosite, 2,750 kg/m³, 40 km | light crystals floated up in the first melted shell |
+| Mantle | peridotite, 3,350 kg/m³ | the rest of that melt |
+| Lava | basalt, 2,950 kg/m³ | mantle melted by radioactive heat, between 3.9 and 2.8 thousand million years ago |
+| Age of the hard crust | 4.2 thousand million years | chosen. Older craters are lost |
+
+No air means: no wind, no dunes, no rivers, no haze, a black sky, and shadows lit only by nearby ground and by Pelagos. Dust thrown up by impacts flies on clean arcs and never drifts.
+
+## Time is counted in impacts
+
+The number of craters over 1 km made per km² since time T (thousand million years ago), from dated Apollo samples (Neukum, Ivanov and Hartmann 2001):
+
+`u(T) = 5.44e-14 · (exp(6.93 T) − 1) + 8.38e-4 · T`
+
+Craters form evenly in `u`, so `u` is the clock of the whole simulation. u = 0.00084 for 1 thousand million years, 0.0026 for 3, 0.063 for 4, 0.24 for 4.2.
+
+## Sizes
+
+The Neukum production function: log₁₀ N(>D) is a polynomial of degree 11 in log₁₀ D (km), valid from 10 m to 300 km. We continue it with its slope at both ends. Cinder has less gravity than our Moon, so the same rock makes a crater (1.62 / 1.31)^0.22 = 1.05 times wider (Holsapple 1993, gravity regime).
+
+Chance chooses only when, where, how big, at which angle and how fast. `impact()` makes the list for any place and size range from the place alone, so every machine gets the same craters.
+
+## Shape of a fresh crater
+
+With De = D × 1.31 / 1.62, the lunar size that behaves alike (collapse starts when weight beats strength, so sizes scale with 1/g). Kilometres.
+
+| | Formula | Source |
+| --- | --- | --- |
+| Depth / width | 0.196, and 1.044 · De^−0.699 when that is less (from D = 13.5 km) | Pike 1977 |
+| Rim height / width | 0.036, and 0.236 · De^−0.601 when that is less | Pike 1977 |
+| Flat floor / width | 0.187 · De^0.249, at most 0.75 | Pike 1977 |
+| Central peak height | 0.032 · De^0.9, from D = 25 km | Hale and Grieve 1982 |
+| Peak ring width | 0.14 · De^1.21, from D = 250 km | Baker and others 2011 |
+| Blanket outside | rim height × (r/R)^−p. p is solved so that what was dug out equals what lies outside, about 3 to 4 | McGetchin 1973 gives 3 |
+| Terraces | the wall of craters over 20 km slides in 2 to 5 steps | Pike 1980 |
+
+## Wear
+
+Every small impact pushes dust downhill a little. Many of them act like slow diffusion (Soderblom 1970). A crater of width D' moves ground in proportion to D'⁴, and only craters smaller than D wear D evenly. So
+
+`k(D) = C · ∫₀ᴰ D'⁴ dN(D')`, and a crater of radius R with age u is worn by `s = k(D) · u / R²`.
+
+C is set by one measurement: 5.5 m² per million years for craters near 1 km on our maria over 3 thousand million years (Fassett and Thomson 2014). It gives k from 0.02 m²/My at 1 m to 1 at 100 m and 30 at 10 km.
+
+**Check, nothing tuned:** a bowl is gone (depth under 2% of width) at s = 0.72. Counting craters not yet gone gives 1.04 to 1.10 times the number seen on our Moon where the ground is full of craters, 0.079 · D^−2 per m² (Trask 1966), for all sizes from 1 to 30 m. Young ground fills up to a size that grows with its age: 100 to 200 m on lava of 3.5 thousand million years.
+
+A cell of the map is an average. Averaging over a cell of size c equals wear by c²/24, so the same formula also draws craters smaller than two cells correctly.
+
+## Overlap
+
+Large craters (over 4 km) are simulated one by one, oldest first: each digs out what stood there and lays its blanket on its neighbours. Lava rises inside basins, where the crust is broken, to one level for the whole moon, and runs into all lower ground it can reach. It came 3.8, 3.5 and 3.1 thousand million years ago (chosen).
+
+Smaller craters are made on demand, also oldest first. Each one wipes out the smaller detail under it and then adds its own shape. The result depends only on the place, so all levels agree.
+
+## Checked against our Moon
+
+Middle slope between two points, from 6 highland and 6 lava places picked by chance, one tile of each level. Real values: Rosenburg 2011 for 17 m.
+
+| | 17 m, Cinder | 17 m, Moon |
+| --- | --- | --- |
+| Highlands | 7.8° | 7.5° |
+| Lava plains | 1.6° | 2.0° |
+
+Still missing: groups of craters made by thrown rock, rays, single rocks, wrinkles and cracks in the lava. Highlands are too smooth over 200 m to 1 km.
+
+## What each of the 24 distances shows
+
+| From | You see | Made by |
+| --- | --- | --- |
+| 30,000 to 6,000 km | grey disc, dark plains, bright young craters | basins, lava in the lowest ground, rays of fresh rock |
+| 2,700 and 1,200 km | basin rings, chains of large craters | the first 400 million years of impacts, ring collapse |
+| 550 and 245 km | craters with terraces, peaks and flat floors; ghosts under lava | collapse under gravity; flooding |
+| 110 to 22 km | bowls overlapping by age; soft old rims, sharp young ones | production function and wear |
+| 10 to 2 km | sharp bowls, ground full of worn hollows | craters of 50 m to 1 km near balance with wear |
+| 900 to 180 m | gentle hollows everywhere, a few fresh ones with blocks | balance between new and worn craters |
+| 82 to 16 m | hollows of 1 to 10 m, rocks around fresh craters | the same balance; rock dug up from under the dust layer |
+| 7.4 to 1.5 m | small pits, single rocks half buried in dust | craters under 1 m, rocks worn by small impacts |
+| 67 and 30 cm | grains, clods, tiny pits | dust with a middle grain of 0.06 mm that sticks because it is sharp; drawn by the materials |
+
+## Sources
+
+- Neukum, Ivanov, Hartmann 2001, Cratering records in the inner solar system. Space Science Reviews 96.
+- Pike 1977, Size dependence in the shape of fresh impact craters on the Moon.
+- Holsapple 1993, The scaling of impact processes in planetary sciences. Melosh 1989, Impact cratering.
+- Fassett and Thomson 2014, [Crater degradation on the lunar maria](https://ui.adsabs.harvard.edu/abs/2014JGRE..119.2255F). Minton and others 2019, [The equilibrium size-frequency distribution of small craters](https://arxiv.org/abs/1902.07746).
+- Baker and others 2011, [The transition from complex crater to peak-ring basin on the Moon](https://ui.adsabs.harvard.edu/abs/2011Icar..214..377B).
+- Rosenburg and others 2011, Global surface slopes and roughness of the Moon: middle slope over 17 m is 7.5° in highlands and 2.0° in maria.

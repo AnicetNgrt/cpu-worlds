@@ -1,5 +1,6 @@
 // First version: carries every value down smoothly and keeps the average of each parent cell. It adds no detail yet.
 #include "refine.hpp"
+#include "craters.hpp"
 namespace cw {
 namespace {
 constexpr int HALF = SIDE / 2 + 4, FROM = 2;  // parent cells used: the quarter, its border of 4, and 2 more on each side
@@ -33,6 +34,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
     bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::ground && l != L::flow_e && l != L::flow_n && l != L::bed_height;
     for (int i = 0; i < AREA; i++) child.set(l, i, amount && c[i] < 0 ? 0 : c[i]);
   }
+  if (child.id.planet == CINDER) craters(parent, qx, qy, child);
   return child;
 }
 }  // namespace cw

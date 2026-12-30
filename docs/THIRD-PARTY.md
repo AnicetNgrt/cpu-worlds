@@ -18,3 +18,5 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | Scanned grounds to compare our pictures with. Not in the repository | [Poly Haven](https://polyhaven.com/license) | CC0 | Pictures of `planets/materials` |
 | How rough broken surfaces are at each size, one number | Bouchaud 1997, Journal of Physics: Condensed Matter 9 | Published fact | `planets/materials/shapes.hpp` |
 | Photos of a birch, an oak, a spruce and oat grass, by AnRo0002 | Wikimedia Commons: 20160816Betula pendula1, 20250806Quercus robur, 20130816Picea abies, 20170609Arrhenatherum elatius | CC0 | Comparison pictures in the gallery. Not in this repository |
+| Coefficients of the lunar crater production function and chronology | Neukum, Ivanov and Hartmann 2001 | Published facts, cited | `planets/simulate/impacts.hpp` |
+| Lunar elevation: LOLA `LDEM_16`, SLDEM2015, LROC narrow-angle models of Apollo 11 and 16 | NASA Planetary Data System, MIT, Arizona State University | Public domain, credit asked: NASA/GSFC/MIT/Arizona State University | Only to compare with. Not in the repository |
