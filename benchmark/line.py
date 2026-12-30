@@ -9,7 +9,7 @@ line.py report SECONDS              how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import hashlib, http.server, json, os, random, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse
+import hashlib, http.server, json, math, os, random, re, shutil, sqlite3, subprocess, sys, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
@@ -23,6 +23,7 @@ LANGUAGES = {  # what each program is made of; every one starts again when C++ c
 }
 PICTURES = 30  # timed in each run, spread over the flight's 720
 SILENT = 20  # seconds without a word until a run counts as lost
+KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 TRIES = 3    # a run that fails this often stays failed until its code changes
 
 
@@ -126,21 +127,31 @@ def state(db):
     return {'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left)}
 
 
+def speed(runs):
+    """Mean pictures per second over the flights that every language has flown, and how uncertain it is in percent: twice the
+    standard error, from how far runs of one flight lie apart. runs: {(flight, language): [fps]}"""
+    flown = {l: {f for f, m in runs if m == l} for l in LANGUAGES}
+    shared = set.intersection(*(v for v in flown.values() if v)) if runs else set()
+    out = {}
+    for l in LANGUAGES if shared else ():
+        v = [runs[f, l] for f in shared if (f, l) in runs]
+        if not v:
+            continue
+        means = [sum(x) / len(x) for x in v]
+        free = sum(len(x) - 1 for x in v)
+        spread = math.sqrt(sum((y / m - 1) ** 2 for x, m in zip(v, means) for y in x) / free) if free else None  # of one run, relative
+        mean = sum(means) / len(means)
+        unsure = spread and 200 * math.sqrt(sum((m * spread) ** 2 / len(x) for x, m in zip(v, means))) / len(v) / mean
+        out[l] = [round(mean, 3), unsure and round(unsure, 2)]
+    return out, len(shared)
+
+
 def page():
-    """What page.html shows. A language's speed on a flight is the mean of all runs of its newest code there."""
+    """What the page shows. A language's speed on a flight is the mean of all runs of its newest code there."""
     db = database()
     flights = [r[0] for r in db.execute('select flight from run group by flight order by min(rowid)')]
-    now, old, series, before = {}, {}, {l: [] for l in LANGUAGES}, None
-
-    def point(at):  # the mean over all flights, once nearly every flight has been flown
-        for l in LANGUAGES:
-            means = [sum(v) / len(v) for (f, m), (_, v) in now.items() if m == l]
-            if means and len(means) >= 0.9 * len(flights):
-                series[l].append([round(at), round(sum(means) / len(means), 2)])
+    now, old = {}, {}
     for at, f, l, key, fps in db.execute('select at, flight, language, key, json_extract(numbers, "$.fps") from result where n >= 0 order by at'):
-        if before and at - before > 600:
-            point(before)
-        before = at
         if f in flights:
             if now.get((f, l), ('',))[0] != key:
                 now[f, l] = key, []
@@ -149,20 +160,29 @@ def page():
                 old.setdefault((f, key[-12:]), (key, []))
                 if old[f, key[-12:]][0] == key:
                     old[f, key[-12:]][1].append(fps)
-    if before:
-        point(before)
+    totals, shared = speed({k: v for k, (_, v) in now.items()})
+    runs = {(f, l): [d or 0, n] for f, l, d, n in db.execute("select flight, language, sum(state='done'), count(*) from run where n >= 0 group by 1, 2")}
+    alike = [(x, sum(x) / len(x)) for _, x in now.values()]
+    free = sum(len(x) - 1 for x, _ in alike)
+    spread = math.sqrt(sum((y / m - 1) ** 2 for x, m in alike for y in x) / free) if free else 0  # of one run, relative
     out = []
     for f in flights:
-        fps = {l: round(sum(v) / len(v), 2) for l in LANGUAGES for _, v in [now.get((f, l), (0, []))] if v}
+        fps = {l: round(sum(v) / len(v), 3) for l in LANGUAGES for _, v in [now.get((f, l), (0, []))] if v}
         track = now[f, 'cpp'][0][-12:] if (f, 'cpp') in now else ''
         first = old.get((f, track), (0, []))[1]
         films = {l: f'{f}-{l}.mp4?{now[f, l][0]}' for l in fps}
         if first:
             films['first'] = f'{f}-first-{track}.mp4'
-        out.append({'id': f, 'fps': fps, 'first': first and round(sum(first) / len(first), 2) or None, 'video': films})
-    left = db.execute("select count(*) from run where state in ('waiting','running')").fetchone()[0]
+        out.append({'id': f, 'fps': fps, 'runs': {l: runs[f, l] for l in LANGUAGES if (f, l) in runs}, 'first': first and round(sum(first) / len(first), 3) or None, 'video': films,
+                    'unsure': {l: round(200 * spread / math.sqrt(len(now[f, l][1])), 2) for l in fps if len(now[f, l][1]) > 1}})
+    done, all_ = db.execute("select sum(state='done'), count(*) from run where n >= 0").fetchone()
+    running = db.execute("select count(*) from run where state='running'").fetchone()[0]
+    vms = db.execute('select count(*) from vm where left is null and heard > ?', (time.time() - SILENT,)).fetchone()[0]
+    drawing = [f'{f} in {l}' for f, l in db.execute("select flight, language from run where state='running' order by n < 0 limit 3")]
+    rate = db.execute('select count(*) from result where n >= 0 and at > ?', (time.time() - 600,)).fetchone()[0] / 10
     db.close()
-    return {'languages': list(LANGUAGES), 'flights': out, 'series': series, 'left': left}
+    known = len(os.listdir(f'{HOME}/flights'))
+    return {'languages': list(LANGUAGES), 'flights': out, 'totals': totals, 'shared': shared, 'done': done or 0, 'runs': all_, 'rate': rate, 'running': running, 'vms': vms, 'drawing': drawing, 'known': known, 'timed': PICTURES}
 
 
 class Queue(http.server.BaseHTTPRequestHandler):
@@ -182,6 +202,26 @@ class Queue(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def film(self, data):
+        """Safari plays a video only from a server that can send a part of it."""
+        part = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', ''))
+        a, b = 0, len(data)
+        if part and any(part.groups()):
+            a, b = (int(part[1]), min(b, int(part[2] or b - 1) + 1)) if part[1] else (max(0, b - int(part[2])), b)
+            if a >= b:
+                self.send_response(416)
+                self.send_header('Content-Range', f'bytes */{len(data)}')
+                self.send_header('Content-Length', '0')
+                return self.end_headers()
+        self.send_response(206 if part else 200)
+        self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Accept-Ranges', 'bytes')
+        if part:
+            self.send_header('Content-Range', f'bytes {a}-{b - 1}/{len(data)}')
+        self.send_header('Content-Length', str(b - a))
+        self.end_headers()
+        self.wfile.write(data[a:b])
+
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         folder, _, name = path.strip('/').partition('/')
@@ -193,13 +233,15 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(os.fstat(f.fileno()).st_size))
                 self.end_headers()
                 return shutil.copyfileobj(f, self.wfile, 1 << 20)
-        if path == '/page/':
-            return self.answer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'page.html'), 'rb').read(), kind='text/html; charset=utf-8')
         if path == '/page/data.json':
             return self.answer(page())
+        folder, _, name = path.strip('/').partition('/')
+        file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'page', name or 'index.html')
+        if folder == 'page' and os.path.dirname(name) == '' and not name.startswith('.') and os.path.isfile(file):
+            return self.answer(open(file, 'rb').read(), kind=KINDS.get(os.path.splitext(file)[1], 'application/octet-stream'))
         name = os.path.basename(path)
         if path == f'/page/videos/{name}' and name.endswith('.mp4') and os.path.exists(f'{HOME}/videos/{name}'):
-            return self.answer(open(f'{HOME}/videos/{name}', 'rb').read(), kind='video/mp4')
+            return self.film(open(f'{HOME}/videos/{name}', 'rb').read())
         self.answer({'error': 'nothing here'}, 404)
 
     def do_POST(self):
@@ -251,8 +293,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {}
         db.execute("update run set state='waiting', vm=null where state='running' and heard < ?", (now - SILENT,))
-        # Numbers first, then videos. Otherwise any run, so languages mix on every VM.
-        row = db.execute("select * from run where state='waiting' order by n < 0, random() limit 1").fetchone()
+        # Any run, but first one for the program that is ready on this VM: starting another takes minutes. Numbers before videos.
+        row = db.execute("select * from run where state='waiting' order by program != ?, n < 0, random() limit 1", (say.get('program') or '',)).fetchone()
         if row:
             who = (row['flight'], row['language'], row['n'])
             db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, *who))

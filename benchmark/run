@@ -6,7 +6,7 @@ FLIGHT may be "sample10" for a fixed mix of 10. 10 runs each, and one more that 
 Once it prints "running" this computer is no longer needed. VMs switch themselves off when nothing is left, and end by
 their time limit in any case. CPUW_VMS sets the most VMs, 40 if not set.
 """
-import base64, json, math, os, subprocess, sys, time, urllib.parse
+import base64, hashlib, json, math, os, subprocess, sys, tarfile, tempfile, time, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -16,6 +16,23 @@ START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "
 
 def boat(*args, **more):
     return subprocess.run([BOAT, *args], check=True, capture_output=True, text=True, **more).stdout
+
+
+def send(vm):
+    """Brings bench/source on the VM up to this checkout. Only files that differ travel."""
+    names = [n for n in subprocess.run(['git', '-C', TOP, 'ls-files', '-co', '--exclude-standard', '-z', 'benchmark', 'game', 'ports'], check=True, capture_output=True, text=True).stdout.split('\0') if n and os.path.isfile(f'{TOP}/{n}')]
+    mine = {n: hashlib.sha256(open(f'{TOP}/{n}', 'rb').read()).hexdigest() for n in names}
+    there = dict(reversed(l.split('  ', 1)) for l in boat('ssh', vm, 'mkdir -p bench/source && cd bench/source && find benchmark game ports -type f -not -name "*.pyc" -print0 2>/dev/null | xargs -0r sha256sum').splitlines() if '  ' in l)
+    new, old = [n for n in names if there.get(n) != mine[n]], sorted(set(there) - set(mine))
+    if old:
+        boat('ssh', vm, "cd bench/source && xargs -d '\\n' rm -f", input='\n'.join(old))
+    if new:
+        with tempfile.TemporaryDirectory() as d:
+            with tarfile.open(f'{d}/new.tar.gz', 'w:gz') as t:
+                for n in new:
+                    t.add(f'{TOP}/{n}', n)
+            boat('scp', f'{d}/new.tar.gz', f'{vm}:bench/new.tar.gz')
+        boat('ssh', vm, 'tar xzf bench/new.tar.gz -C bench/source && rm bench/new.tar.gz')
 
 
 def main():
@@ -29,12 +46,8 @@ def main():
     queue = private['BENCH_VM']
 
     began = time.time()
-    # Git sends only what changed. So a run is always of a commit.
-    if subprocess.run(['git', '-C', TOP, 'status', '--porcelain'], capture_output=True, text=True).stdout:
-        raise SystemExit('Commit your changes first.')
-    subprocess.run(['git', '-C', TOP, 'push', '-qf', f'{queue}:bench/source.git', 'HEAD:refs/heads/run'], check=True,
-                   env={**os.environ, 'GIT_SSH': f'{TOP}/tools/boat-ssh', 'GIT_SSH_VARIANT': 'simple'})
-    said = boat('ssh', queue, f'git --git-dir=bench/source.git --work-tree=bench/source checkout -qf run && python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs}')
+    send(queue)
+    said = boat('ssh', queue, f'python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs}')
     now = json.loads(said.strip().splitlines()[-1])
     print(now, flush=True)
 
@@ -42,7 +55,7 @@ def main():
     most = int(os.environ.get('CPUW_VMS', 40))
     need = min(most, now['waiting'], max(40, math.ceil(now['work_s'] / 2400))) - now['vms']
     if need > 0:
-        limit = 900 + int(1.5 * now['work_s'] / (need + now['vms']))
+        limit = 1800 + int(1.5 * now['work_s'] / (need + now['vms']))
         link = urllib.parse.urlparse(private['BENCH_URL'])
         # What Boat's page would set after opening the private link once.
         cookie = '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))

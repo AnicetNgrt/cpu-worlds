@@ -60,28 +60,52 @@ def keep(kind, sha, unpack=False):
     return path
 
 
+class Player:
+    """The program of one language. Getting ready takes it minutes, so it stays and flies every flight that comes for it."""
+    now = None
+
+    def __init__(self, sha, folder):
+        settings = {k: v.replace('{game}', f'{DATA}/data').replace('{cache}', f'{DATA}/cache') for k, v in json.load(open(f'{folder}/worker.json')).items()}
+        self.sha = sha
+        self.it = subprocess.Popen([f'{folder}/player', f'{DATA}/world'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(f'{KEEP}/errors', 'w'), text=True,
+                                   env={**os.environ, **settings, 'LC_ALL': 'C', 'PERI_SKY_CACHE': f'{DATA}/cache', 'PERI_PLACE_FOLDER': f'{DATA}/world'})
+
+    def fly(self, line):
+        try:
+            self.it.stdin.write(line + '\n')
+            self.it.stdin.flush()
+            return json.loads(self.it.stdout.readline())
+        except (OSError, ValueError):
+            self.stop()
+            return {'error': f'the player ended with {self.it.returncode}: ' + open(f'{KEEP}/errors', errors='replace').read()[-300:]}
+
+    def stop(self):
+        self.it.kill()
+        self.it.wait()
+        Player.now = None
+
+
 def fly(job):
     run, video, film = job['run'], f'{KEEP}/video.mp4', job['run']['n'] < 0
-    program, track = keep('programs', run['program'], True), keep('tracks', run['track'])
-    if not (program and track):
+    track = keep('tracks', run['track'])
+    if track and not (Player.now and Player.now.sha == run['program']):
+        if Player.now:
+            Player.now.stop()  # two of them do not fit in the memory
+        folder = keep('programs', run['program'], True)
+        Player.now = Player(run['program'], folder) if folder else None
+    it = Player.now
+    if not (track and it):
         return None, b''
-    settings = {k: v.replace('{game}', f'{DATA}/data').replace('{cache}', f'{DATA}/cache') for k, v in json.load(open(f'{program}/worker.json')).items()}
-    it = subprocess.Popen([f'{program}/player', track, f'{DATA}/world', str(job['pictures'])] + ([video] if film else []), stdout=subprocess.PIPE,
-                          stderr=open(f'{KEEP}/errors', 'w'), text=True, env={**os.environ, **settings, 'LC_ALL': 'C', 'PERI_SKY_CACHE': f'{DATA}/cache', 'PERI_PLACE_FOLDER': f'{DATA}/world'})
     over = threading.Event()
 
     def still():  # tells the queue that this run lives, and stops it when its code is out of date
         while not over.wait(5):
-            if not say('/still', run=run).get('go'):
-                it.terminate()
+            if not say('/still', run=run).get('go') and not over.is_set():
+                it.it.kill()
                 return
     threading.Thread(target=still, daemon=True).start()
-    out = it.communicate()[0]
+    numbers = it.fly(f"{track} {job['pictures']}" + (f' {video}' if film else ''))
     over.set()
-    try:
-        numbers = json.loads(out)
-    except ValueError:
-        numbers = {'error': f'the player ended with {it.returncode}: ' + open(f'{KEEP}/errors', errors='replace').read()[-300:]}
     return numbers, open(video, 'rb').read() if film and 'error' not in numbers else b''
 
 
@@ -93,11 +117,11 @@ job = say('/next', started=float(os.environ.get('CPUW_STARTED') or 0) or None, c
 while job.get('run') or job.get('wait'):
     if job.get('wait'):
         time.sleep(job['wait'])
-        job = say('/next')
+        job = say('/next', program=Player.now and Player.now.sha)
         continue
     start = time.time()
     numbers, video = fly(job)
     if numbers is None:
         break
-    job = say('/next', video, run=job['run'], numbers=numbers, took=time.time() - start)
+    job = say('/next', video, program=Player.now and Player.now.sha, run=job['run'], numbers=numbers, took=time.time() - start)
 say('/next', leaving=True)
