@@ -17,6 +17,7 @@ WORK = f'{blood.OUT}/ops'
 MARCH = 'x86-64-v3' if '--v3' in sys.argv else 'x86-64-v4'
 CONSTANT = '--constant' in sys.argv
 WHOLE = ('fptosi', 'fptoui', 'fptosi.x86')  # g++ says what is right, because LLVM does not define a number that does not fit
+EITHER_ZERO = ('minnum', 'maxnum')  # LLVM allows 0 or -0 for the smaller of the two
 C = {'f32': 'float', 'f64': 'double'}
 
 
@@ -218,19 +219,19 @@ def main():
         for i, ((op, d, ts, *_), _) in enumerate(tested):
             p = ', '.join(['u'] * (len(ts) + 1))
             f.write(f'void pxf99{i:06d}({p}); void ref{i}({p});\n')
-        f.write('static struct { void *a, *b; int args, out, lane; u any; int wide; } t[] = {\n')
+        f.write('static struct { void *a, *b; int args, out, lane; u any; int wide, zero; } t[] = {\n')
         for i, ((op, d, ts, _, mask), _) in enumerate(tested):
             any_ = sum(1 << k for k, m in enumerate(mask) if m < 0)
-            f.write(f'{{pxf99{i:06d}, ref{i}, {len(ts)}, {max(size(d), 1) if d != "v" else 0}, {BITS[element(d)] if d != "v" and element(d)[0] == "f" else 0}, {any_}ull, {BITS[element(d)] // 8 if d != "v" else 1}}},\n')
+            f.write(f'{{pxf99{i:06d}, ref{i}, {len(ts)}, {max(size(d), 1) if d != "v" else 0}, {BITS[element(d)] if d != "v" and element(d)[0] == "f" else 0}, {any_}ull, {BITS[element(d)] // 8 if d != "v" else 1}, {int(op in EITHER_ZERO)}}},\n')
         f.write('''};
 static _Alignas(64) unsigned char in[8][512], A[8][512], B[8][512], oa[512], ob[512];
-static int same(const unsigned char *a, const unsigned char *b, int n, int lane, unsigned long long any, int wide) {
+static int same(const unsigned char *a, const unsigned char *b, int n, int lane, unsigned long long any, int wide, int zero) {  // zero: with either sign
     unsigned char c[512];
     if (any) { memcpy(c, a, n); for (int i = 0; i < n; ++i) if (any >> i / wide & 1) c[i] = b[i]; a = c; }
     if (!memcmp(a, b, n)) return 1;
     for (int i = 0; i < n; i += lane ? lane / 8 : n) {
-        if (lane == 32) { float x, y; memcpy(&x, a + i, 4), memcpy(&y, b + i, 4); if (memcmp(a + i, b + i, lane / 8) && !(isnan(x) && isnan(y))) return 0; }
-        else if (lane == 64) { double x, y; memcpy(&x, a + i, 8), memcpy(&y, b + i, 8); if (memcmp(a + i, b + i, lane / 8) && !(isnan(x) && isnan(y))) return 0; }
+        if (lane == 32) { float x, y; memcpy(&x, a + i, 4), memcpy(&y, b + i, 4); if (memcmp(a + i, b + i, lane / 8) && !(isnan(x) && isnan(y)) && !(zero && x == 0 && y == 0)) return 0; }
+        else if (lane == 64) { double x, y; memcpy(&x, a + i, 8), memcpy(&y, b + i, 8); if (memcmp(a + i, b + i, lane / 8) && !(isnan(x) && isnan(y)) && !(zero && x == 0 && y == 0)) return 0; }
         else return 0;
     }
     return 1;
@@ -245,7 +246,7 @@ int main(int c, char **v) {
         if (fread(in, 512, t[i].args, f) != (size_t)t[i].args) return 2;
         memcpy(A, in, sizeof in), memcpy(B, in, sizeof in), memset(oa, 7, 512), memset(ob, 7, 512);
         go(t[i].a, t[i].args, A, oa), go(t[i].b, t[i].args, B, ob);
-        if (!told && (!same(oa, ob, t[i].out, t[i].lane, t[i].any, t[i].wide) || memcmp(A, B, sizeof A))) {
+        if (!told && (!same(oa, ob, t[i].out, t[i].lane, t[i].any, t[i].wide, t[i].zero) || memcmp(A, B, sizeof A))) {
             told = 1, printf("%u", i);
             for (int k = 0; k < 16; ++k) printf(" %02x%02x%02x%02x/%02x%02x%02x%02x", oa[4*k+3], oa[4*k+2], oa[4*k+1], oa[4*k], ob[4*k+3], ob[4*k+2], ob[4*k+1], ob[4*k]);
             puts("");
