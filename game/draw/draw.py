@@ -98,10 +98,10 @@ class Renderer:
             return {k: v.replace('{game}', DATA).replace('{cache}', self.cache) for k, v in json.load(f).items()}
 
     def answer(self):
-        line = self.program.stdout.readline()
-        if not line:
-            sys.exit(f'The renderer stopped with {self.program.wait()}, see {self.out}/errors.txt')
-        return json.loads(line)
+        for line in self.program.stdout:
+            if line.startswith('{'):  # some places print a line about themselves while they are prepared
+                return json.loads(line)
+        sys.exit(f'The renderer stopped with {self.program.wait()}, see {self.out}/errors.txt')
 
     def ready(self):
         """Waits until all is prepared. Returns the seconds that took."""
