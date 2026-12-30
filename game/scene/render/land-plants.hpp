@@ -63,6 +63,7 @@ inline Day day(V n,F footprint=0.f){
     const Yearly side=yearly(date.load(std::memory_order_relaxed));const F north=n.x*float(ephemeris::polar.x)+n.y*float(ephemeris::polar.y)+n.z*float(ephemeris::polar.z);
     const F half=2.f*smooth(-.05f,.05f,north)-1.f,mean=here(warmth),swing=here(warmth_swing);
     today(mean,swing,here(landsheet::rain),here(wetness),half*side.leaf,o.green,o.leaves);o.white=sat(here(snow)*(1.f/.12f));
+    o.leaves=F(1.f);      // the crowns of the game cannot drop a leaf yet, they only paint it brown, and a wood in winter then looks dead: broad trees stay evergreen until they can
     o.held=o.white*smooth(274.f,266.f,mean+swing*half*side.air);return o;      // it falls off when the air thaws
 }
 // Grass that sleeps this day looks as grass that thirsts.
