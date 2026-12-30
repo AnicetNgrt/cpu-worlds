@@ -75,8 +75,8 @@ class Regions {
   static float gap(const Site& s, const Rect& r) { float x = float(r.x0 + r.x1) / 2 - s.x, y = float(r.y0 + r.y1) / 2 - s.y; return x * x + y * y - s.weight; }
   void add(int vm, const std::vector<Tiled>& tiles) {  // a new VM starts on the costliest spot of the VM that has most to do
     std::vector<double> load; for (auto& t : tiles) { int o = owner[size_t(t.at.y0 / CELL * ACROSS + t.at.x0 / CELL)]; if (o < 0) continue; if (size_t(o) >= load.size()) load.resize(size_t(o) + 1); load[size_t(o)] += t.cost; }
-    int busy = load.empty() ? -1 : int(std::max_element(load.begin(), load.end()) - load.begin()); double x = 0, y = 0, sum = 0; Rect top{0, 0, WIDTH, HEIGHT}; float most = -1;
-    for (auto& t : tiles) if (busy < 0 || owner[size_t(t.at.y0 / CELL * ACROSS + t.at.x0 / CELL)] == busy) { x += t.cost * t.at.x0; y += t.cost * t.at.y0; sum += t.cost; if (t.cost > most) most = t.cost, top = t.at; }
+    int busy = load.empty() ? -1 : int(std::max_element(load.begin(), load.end()) - load.begin()); Rect top{0, 0, WIDTH, HEIGHT}; float most = -1;
+    for (auto& t : tiles) if (busy < 0 || owner[size_t(t.at.y0 / CELL * ACROSS + t.at.x0 / CELL)] == busy) if (t.cost > most) most = t.cost, top = t.at;
     float weight = 0; for (auto& s : sites) if (s.vm == busy) weight = s.weight;
     sites.push_back({vm, float(top.x0 + top.x1) / 2, float(top.y0 + top.y1) / 2, weight}); int other = busy;
     if (other >= 0) for (auto& t : tiles) { const Site* old = nullptr; for (auto& s : sites) if (s.vm == other) old = &s; if (old && gap(sites.back(), t.at) < gap(*old, t.at)) each_cell(t.at, [&](int c) { if (owner[size_t(c)] == other) owner[size_t(c)] = vm; }); }

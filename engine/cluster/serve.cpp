@@ -43,7 +43,7 @@ struct Player {
   std::string name; std::unique_ptr<Watched> watched; CpuwFrame* frame = nullptr; Regions regions; std::deque<std::shared_ptr<Shot>> flying; std::vector<std::vector<uint8_t>> spare;
   Cells cost = Cells(GRID, 1.f / GRID), shown = Cells(GRID, 0.f), tint_u = Cells(GRID, 128.f), tint_v = Cells(GRID, 128.f); Camera seen_by; uint64_t learned = 0, next = 1, camera = 0; int lessons = 0; float brightest = 0;
   double arrived = 0, interval = 1 / 60.0, few_since = 0, last_done = 0; int vms = 1; double cpu_s[STAGES] = {};
-  int pictures = 0, extra = 0, lost = 0; double gap = 0, useful = 0, spent = 0, delay = 0;  // since the last report
+  int pictures = 0, extra = 0, lost = 0; double off = 0, off2 = 0; int offs = 0; double gap = 0, useful = 0, spent = 0, delay = 0;  // since the last report
   ~Player() { if (frame) munmap(frame, sizeof(CpuwFrame)); }
 };
 
@@ -74,7 +74,7 @@ struct Server {
   bool hear(size_t i, uint32_t type, const uint8_t* data, size_t size) {  // false: this makes no sense, drop the connection
     Remote& v = *vms[i];
     if (type == HELLO) { Hello h; if (v.ready || size != sizeof h || !take(h, data, size) || h.version != WIRE_VERSION || h.build != build_number() || h.cores < 1 || h.cores > 1024) return false; v.cores = int(h.cores); v.ready = true; v.speed = 1; v.busy = 0.8; v.free_at = now; ping(i); return true; }
-    if (!v.ready) return false; Mark mark; if (type == PONG) { if (size != sizeof mark || !take(mark, data, size)) return false; double t = now_s() - double(mark.value) * 1e-9; v.trip = std::clamp(std::min(v.trip * 1.01, t), 1e-5, 1.0); return true; }
+    if (!v.ready) return false; Mark mark; if (type == PONG) { if (size != sizeof mark || !take(mark, data, size)) return false; double t = now_s() - double(mark.value) * 1e-9; v.trip = std::clamp(std::min(v.trip * 1.0005, t), 1e-5, 1.0); return true; }
     Drawn d; if (!take(d, data, size)) return false; auto b = std::find_if(v.batches.begin(), v.batches.end(), [&](const Batch& x) { return x.id == d.batch; }); if (b == v.batches.end()) return d.batch <= batches;  // its player has left
     if (type == TILE) {
       if (d.index >= b->tiles.size() || b->got[d.index]) return false; b->got[d.index] = 1; Shot& s = *b->shot; size_t t = size_t(b->tiles[d.index]); if (s.have[t]) return true;
@@ -87,6 +87,7 @@ struct Server {
   void learn(Remote& v, Batch& b, const Done& e, const std::vector<float>& cost) {
     Player& p = *players[size_t(b.player)]; Shot& s = *b.shot; double raw = 0, expected = 0; for (int i = 0; i < STAGES; i++) p.cpu_s[i] += e.cpu_s[i], p.spent += e.cpu_s[i];
     for (size_t i = 0; i < cost.size(); i++) { raw += cost[i]; expected += s.tiles[size_t(b.tiles[i])].cost; if (b.used[i]) p.useful += cost[i]; }
+    if (!b.extra) { double o = now - b.due; p.off += o; p.off2 += o * o; p.offs++; }
     if (!b.extra && raw > 1e-6) { v.busy += (std::clamp(raw / (v.cores * std::max(1e-6, double(e.draw_s))), 0.1, 1.0) - v.busy) * 0.1; if (p.lessons > 3) v.speed *= std::pow(std::clamp(expected / raw / v.speed, 0.3, 3.0), 0.05); }
     if (s.number < p.learned) return; if (s.number > p.learned) { p.cost = turn(p.cost, p.seen_by, s.view); p.shown = turn(p.shown, p.seen_by, s.view); p.seen_by = s.view; p.lessons++; }
     for (size_t i = 0; i < cost.size(); i++) {
@@ -115,6 +116,11 @@ struct Server {
     struct stat s; int f = open(path.c_str(), O_RDWR | O_CLOEXEC); if (f >= 0) { if (!fstat(f, &s) && s.st_size == off_t(sizeof(CpuwFrame))) { CpuwFrame* m = map(f); if (m && m->magic == 0x46555043 && m->version == 1) return m; if (m) munmap(m, sizeof(CpuwFrame)); } else close(f); }
     std::string fresh = path + ".new"; f = open(fresh.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0660); if (f < 0) return nullptr; if (ftruncate(f, sizeof(CpuwFrame))) { close(f); return nullptr; }
     CpuwFrame* m = map(f); if (m) { m->version = 1; m->width = WIDTH; m->height = HEIGHT; m->slots = CPUW_SLOTS; atom(m->magic).store(0x46555043); rename(fresh.c_str(), path.c_str()); } return m;
+  }
+  // Speeds are relative: their middle is 1, and the remembered costs follow, so neither can drift.
+  void settle_speeds() {
+    double sum = 0; int n = 0; for (auto& v : vms) if (v && v->ready) sum += std::log(v->speed), n++; if (!n) return; double middle = std::exp(sum / n);
+    for (auto& v : vms) if (v && v->ready) v->speed /= middle; for (auto& p : players) if (p) for (auto& c : p->cost) c /= float(middle);
   }
   // How many VMs each player gets: enough to draw in half the time between two cameras, within the player's minimum and maximum, the nearest first.
   void share_out() {
@@ -211,7 +217,7 @@ struct Server {
   void report(double seconds) {
     int ready = 0; for (auto& v : vms) ready += v && v->ready;
     for (auto& p : players) if (p) {
-      double total = std::accumulate(p->cost.begin(), p->cost.end(), 0.0), power = 0, cores = 0; for (auto& v : vms) if (v && v->ready && v->player >= 0 && players[size_t(v->player)] == p) power += v->power(), cores += v->cores; if (p->pictures) printf("{\"player\":\"%s\",\"fps\":%.1f,\"gap_ms\":%.1f,\"draw_ms\":%.1f,\"vms\":%d,\"ready\":%d,\"picture_cpu_s\":%.3f,\"cpu_s\":%.2f,\"useful_cpu_s\":%.2f,\"of_all_cores\":%.3f,\"twice\":%d,\"lost\":%d,\"busy\":%.2f}\n", p->name.c_str(), p->pictures / seconds, p->gap * 1000, p->delay / p->pictures * 1000, p->vms, ready, total, p->spent / seconds, p->useful / seconds, cores > 0 ? p->useful / seconds / cores : 0, p->extra, p->lost, cores > 0 ? power / cores : 0);
+      double total = std::accumulate(p->cost.begin(), p->cost.end(), 0.0), power = 0, cores = 0; for (auto& v : vms) if (v && v->ready && v->player >= 0 && players[size_t(v->player)] == p) power += v->power(), cores += v->cores; if (p->pictures) printf("{\"player\":\"%s\",\"fps\":%.1f,\"gap_ms\":%.1f,\"draw_ms\":%.1f,\"vms\":%d,\"ready\":%d,\"picture_cpu_s\":%.3f,\"cpu_s\":%.2f,\"useful_cpu_s\":%.2f,\"of_all_cores\":%.3f,\"twice\":%d,\"lost\":%d,\"busy\":%.2f,\"off_ms\":%.2f,\"off_spread\":%.2f}\n", p->name.c_str(), p->pictures / seconds, p->gap * 1000, p->delay / p->pictures * 1000, p->vms, ready, total, p->spent / seconds, p->useful / seconds, cores > 0 ? p->useful / seconds / cores : 0, p->extra, p->lost, cores > 0 ? power / cores : 0, p->off / p->offs * 1000, std::sqrt(p->off2 / p->offs - p->off * p->off / p->offs / p->offs) * 1000); p->off = p->off2 = 0; p->offs = 0;
       p->pictures = p->extra = p->lost = 0; p->gap = p->useful = p->spent = p->delay = 0;
     }
     fflush(stdout);
@@ -226,7 +232,7 @@ struct Server {
         if (what & (EPOLLIN | EPOLLHUP | EPOLLERR)) { v.heard = now; if (!v.link.hear([&](uint32_t type, const uint8_t* d, size_t s) { return hear(i, type, d, s); })) fall(i, "closed or broken"); }
       }
       now = now_s();
-      if (now - pinged > 0.1) { pinged = now; for (size_t i = 0; i < vms.size(); i++) if (vms[i]) { Remote& v = *vms[i]; if (v.ready) ping(i); if (v.link.fd >= 0 && now - v.heard > 0.6) fall(i, "silent"); if (!v.wanted) { fall(i, "left the list"); vms[i].reset(); } else if (v.link.fd < 0 && now > v.retry) connect_to(i); } share_out(); }
+      if (now - pinged > 0.1) { pinged = now; for (size_t i = 0; i < vms.size(); i++) if (vms[i]) { Remote& v = *vms[i]; if (v.ready) ping(i); if (v.link.fd >= 0 && now - v.heard > 0.6) fall(i, "silent"); if (!v.wanted) { fall(i, "left the list"); vms[i].reset(); } else if (v.link.fd < 0 && now > v.retry) connect_to(i); } settle_speeds(); share_out(); }
       if (now - slow > 0.5) { slow = now; read_list(); find_players(); share_out(); }
       if (now - second > 1) { report(now - second); second = now; }
       for (size_t k = 0; k < players.size(); k++) if (players[k]) { finish(k); begin(k); catch_up(k); }
