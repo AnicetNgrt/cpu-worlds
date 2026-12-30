@@ -130,8 +130,8 @@ export function crossThreshold(field,p,body,from,dt,others,space){
     }
   }
   // A doorstep is climbed no faster than he walks: straight up first, then on, with his speed kept.
-  const pace=Math.max(run,.5*dt),climbing=y>Math.max(rise,0)+pace
-  if(climbing)motion=mul(up,Math.max(rise,0)+pace)
+  const pace=Math.max(run,.5*dt),climb=Math.max(rise,pace),climbing=y>climb
+  if(climbing)motion=mul(up,climb)
   const candidate=add(from,motion,1e-6)
   for(const other of others)if(other!==p){
     const gap=space(other)

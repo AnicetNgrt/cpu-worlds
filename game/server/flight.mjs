@@ -2131,14 +2131,14 @@ function brakeDive(p,body,from,dt,fast){
   const radial=sub(from,body.pos),move=sub(p.pos,from)
   let normal=unit(radial),sink=-dot(move,normal)
   if(sink<=0)return
-  const gap=Math.max(0,p.agl-eyeClearance)
+  const solid=body.descent==='ground',gap=Math.max(0,solid?p.agl-eyeClearance:p.alt-stormFloor)      // over the clouds the storm floor holds him
   const fraction=-Math.expm1(-(fast?11.2:5.7)*dt)
   const floor=(fast?16e-6:3.7e-6)*dt
   let allowed=gap*fraction+floor
   // On a long tick the ground can be hundreds of metres higher at the
   // other end of the move. Resolve only the component closing against
   // that slope. A tangential pass or retreat never pays for a field probe.
-  if(p.autoLevel!==false&&gap>6e-6&&gap<.048){
+  if(solid&&p.autoLevel!==false&&gap>6e-6&&gap<.048){
     const side=along(move,normal,sink),run=length(side)
     if(sink>.005*run&&run>Math.max(.4e-6,gap*.06)){
       const end=add(radial,move),base=length(radial)-body.radius-p.agl
@@ -2382,7 +2382,7 @@ function manual(p,dt,x,y,z,fast,guide) {
   const vehicles=detailed&&approachVehicles(p,target,dt,fast)
   accelerate(p,vehicles?.target??target,rate,dt,detailed&&p.autoLevel!==false&&direction)
   transport(p,guide,before)
-  if(terrain&&!cloud&&bodies[p.near].descent==='ground')
+  if(terrain)
     brakeDive(p,bodies[p.near],before,dt,fast)
   if(ring?.weight>0){
     // Flight controls stay relative to the moving particles in a low pass.
