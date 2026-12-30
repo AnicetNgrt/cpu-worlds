@@ -215,8 +215,8 @@ static int same(const unsigned char *a, const unsigned char *b, int n, int lane,
     if (any) { memcpy(c, a, n); for (int i = 0; i < n; ++i) if (any >> i / wide & 1) c[i] = b[i]; a = c; }
     if (!memcmp(a, b, n)) return 1;
     for (int i = 0; i < n; i += lane ? lane / 8 : n) {
-        if (lane == 32) { float x, y; memcpy(&x, a + i, 4), memcpy(&y, b + i, 4); if (!(x == y || (isnan(x) && isnan(y)))) return 0; }
-        else if (lane == 64) { double x, y; memcpy(&x, a + i, 8), memcpy(&y, b + i, 8); if (!(x == y || (isnan(x) && isnan(y)))) return 0; }
+        if (lane == 32) { float x, y; memcpy(&x, a + i, 4), memcpy(&y, b + i, 4); if (memcmp(a + i, b + i, lane / 8) && !(isnan(x) && isnan(y))) return 0; }
+        else if (lane == 64) { double x, y; memcpy(&x, a + i, 8), memcpy(&y, b + i, 8); if (memcmp(a + i, b + i, lane / 8) && !(isnan(x) && isnan(y))) return 0; }
         else return 0;
     }
     return 1;

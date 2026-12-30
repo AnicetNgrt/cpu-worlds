@@ -355,6 +355,52 @@ class Frame:
         self.on, self.out, self.row, self.through = on, out, row, set()
 
 
+def flat(lines):
+    """`if a { A } else { b  if c { C } else { ... } }` many times over becomes `loop { if a { A break } b  if c { C break } ... break }`.
+    It does the same, and Blood runs out of nesting after about 60 of the first. Where a `break` follows anyway, the loop around it serves."""
+    inside = lambda l: (len(l) - len(l.lstrip())) // 4
+
+    def close(i, end):
+        """The line after i that is as far in."""
+        return next((n for n in range(i + 1, end) if inside(lines[n]) == inside(lines[i])), end)
+
+    def split(i, end):
+        """Where the `else` of the `if` at i is, if the whole of it ends just before `end`."""
+        j = close(i, end) if re.match(r' *if .*\{$', lines[i]) else end
+        return j if j < end and lines[j].strip() == '} else {' and close(j, end) == end - 1 else None
+    out, i = [], 0
+    while i < len(lines):
+        k, links, at = inside(lines[i]), [], i
+        j = close(i, len(lines)) if re.match(r' *if .*\{$', lines[i]) else None
+        e = end = (close(j, len(lines)) if j and j < len(lines) and lines[j].strip() == '} else {' else j or i) + 1
+        serves = e < len(lines) and lines[e] == '    ' * k + 'break'
+        free = lambda part: any(re.search(r'\bcontinue\b' if serves else r'\b(break|continue)\b', l) for l in part)  # also of loops within: only a chance missed
+        while (j := split(at, end)) and not free(lines[at + 1:j]):
+            links.append((at, j))
+            end, k = end - 1, k + 1
+            last = max((n for n in range(j + 1, end) if inside(lines[n]) == k and lines[n].lstrip().startswith('if ')), default=None)
+            if last is None or not split(last, end) or free(lines[j + 1:last]):
+                break
+            at = last
+        if len(links) < 8 or free(lines[links[-1][1] + 1:end]):
+            out.append(lines[i])
+            i += 1
+            continue
+        base = inside(lines[i]) + (not serves)
+        put = lambda part, by: out.extend('    ' * (by + inside(l) - inside(part[0])) + l.lstrip() for l in part)
+        if not serves:
+            out.append('    ' * (base - 1) + 'loop {')
+        for n, (at, j) in enumerate(links):
+            put(lines[at:at + 1], base)
+            put(flat(lines[at + 1:j]), base + 1)
+            out += ['    ' * (base + 1) + 'break', '    ' * base + '}']
+            put(flat(lines[j + 1:links[n + 1][0] if n + 1 < len(links) else end]), base)
+        if not serves:
+            out += ['    ' * base + 'break', '    ' * (base - 1) + '}']
+        i = e
+    return out
+
+
 class Function:
     def __init__(self, package, f):
         self.k, self.f, self.types, self.blocks = package, f, f['types'], f['blocks']
@@ -1126,7 +1172,7 @@ class Function:
             body.append('let go = 0u32')
         if falls or (code and code[-1] == '}'):  # never reached, but the compiler wants a value here
             code = code + [self.never()] + self.nothing()
-        shape, lines = self.shelf(body + code)
+        shape, lines = self.shelf(body + flat(code))
         return shape + out + ['    ' + l for l in lines] + ['}', '']
 
     def shelf(self, lines):
