@@ -2,12 +2,15 @@
 // Directions and positions are in the planet's axes. `x, y, z` of a pixel are metres from the camera, 32-bit.
 // Everything computed in begin() depends on the view alone, so every VM gets the same values.
 #pragma once
+#include <memory>
 #include "../shared/core.hpp"
 #include "../shared/method.hpp"
 #include "../shared/simd.hpp"
 namespace cw {
 struct Rgb16 { F16 r, g, b; };
+struct AirState;
 struct Air {
+  std::shared_ptr<AirState> state;
   void open(int planet, Pool& pool);            // tables that depend on the planet only
   void begin(const View& view, Pool& pool);     // once per picture, before any pixel
   // Sunlight on a surface facing the sun, after air and cloud shadow, in lux. The method multiplies by its own shadow and the angle.
