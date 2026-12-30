@@ -101,6 +101,7 @@ async function goLive(release, out, look) {
     step('speed');
   }
 
+  const from = await player?.now();
   switched = true;
   await Promise.all([front(fronts[0], 'switch', release), others(a => front(a, 'switch', release))]);
   try {
@@ -110,6 +111,7 @@ async function goLive(release, out, look) {
     record.visible_seconds = +((Date.now() - started) / 1000).toFixed(1);
     step('visible');
     let now = await player.speed(look ? 15 : 3);
+    if (from) record.switch_gap_ms = await player.longestGap(from);
     if (!now.fps || now.fps < FALL * old?.fps) { // a page from before may not get along with the new release. Then a new page decides
       record.old_page = now;
       await player.close();

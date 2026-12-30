@@ -26,7 +26,7 @@ Nothing can hold it up: each step has a time limit, the whole deployment ends af
 
 On the builder VM, in `/home/user/cpuw`:
 
-- `deployments.jsonl`: one line per deployment, only ever added. `commit`, `landed`, `start`, `live`, `visible_seconds` (from start until a browser showed it), `seconds` (with the watch), `result` (`live`, `back`, `failed`, `stopped`), `reason`, `steps`, `fps_new`, `fps_old`, `fps_live`. The test browser shows at most 35 pictures per second, 21 when two pages play.
+- `deployments.jsonl`: one line per deployment, only ever added. `commit`, `landed`, `start`, `live`, `visible_seconds` (from start until a browser showed it), `seconds` (with the watch), `result` (`live`, `back`, `failed`, `stopped`), `reason`, `steps`, `fps_new`, `fps_old`, `fps_live`, `switch_gap_ms` (longest wait for a picture in a page that was open during the switch). The test browser shows at most 35 pictures per second, 21 when two pages play.
 - `pictures/<release>/1.jpg` to `5.jpg`: the test pictures.
 - `live.json`: releases that went live, newest first.
 - `sudo journalctl -u cpuw-builder -u cpuw-deployment` tells the rest.

@@ -46,6 +46,8 @@ export async function browser() {
       firstPicture: () => until(20000, 'First picture in the browser', 'window.cpuw?.stats().displayed > 0'),
       shows: release => until(15000, 'Pictures of the new release', `cpuw.stats().version === '${release}'`),
       fly: () => ask('cpuw.send("go 0 300")').then(() => call('Input.dispatchKeyEvent', {type: 'keyDown', code: 'KeyW', key: 'w', windowsVirtualKeyCode: 87}, sessionId)),
+      now: () => ask('performance.now()'),
+      longestGap: from => ask(`(() => { let g = 0; [${from}, ...cpuw.samples(${from}).map(s => s.at)].reduce((a, b) => (g = Math.max(g, b - a), b)); return Math.round(g); })()`),
       // Pictures that reached the screen, not pictures sent
       speed: seconds => ask(`(async () => {
         const from = performance.now(); await new Promise(r => setTimeout(r, ${seconds * 1000}));
