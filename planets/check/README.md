@@ -6,7 +6,7 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | --- | --- |
 | `build/draw` | Draws a spot from the 24 distances, straight down and at a slant, in grey and in colour. 1 to 3 s a picture on 16 cores |
 | [`live-views.txt`](live-views.txt), `live.py` | The live game: 53 fixed views, the 24 distances, and a comparison of two drawings of the same views with their CPU-seconds |
-| `shapes.py` | Bare grey land, ours beside a real range alike in relief, to be judged blind by its shape alone. `shapes.py numbers`: slopes and roughness of a height grid beside 24 real places, in 10 s; ends with 1 if ours are outside |
+| `shapes.py` | Bare grey land, ours beside a real range alike in relief, to be judged blind by its shape alone. `shapes.py numbers`: slopes, roughness, valley floors and valley length of a height grid beside 24 real places, in 10 s; ends with 1 if ours are outside |
 | `sheet.py` | Puts pictures side by side |
 | `laws.py` | Checks what must hold: water, balance, slopes, rivers, grid directions, repeats, level against level. The allowed ranges are measured from real land by the same code: [`ranges.json`](ranges.json) |
 | `spots.py` | Picks places to judge by what lies there, and five by lot |

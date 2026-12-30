@@ -1,9 +1,9 @@
-"""Bare grey land, ours beside a real range, to be judged blind by its shape alone. Needs numpy, rasterio, Pillow. Runs on a VM.
+"""Bare grey land, ours beside a real range, to be judged blind by its shape alone. Needs numpy, scipy, rasterio, Pillow. Runs on a VM.
 shapes.py OURS.f32 SIDE CELL WIDTH OUT KEY [COUNT]    OURS: a square of heights in metres, CELL metres a cell. WIDTH: metres across each picture
-shapes.py numbers OURS.f32 SIDE CELL WIDTH    the numbers alone, over all such places of ours, beside those of 24 real places. Ends with 1 if ours are outside what real land has
-Both have the same cells, light and size, are turned and mirrored by chance, and are alike in relief and in their share of flat ground, so that neither gives the answer away. Slopes are not matched, only printed.
+shapes.py numbers OURS.f32 SIDE CELL WIDTH    the numbers alone, for 24 such places of ours and 24 real ones. Ends with 1 if ours are outside what real land has
+Both have the same cells, light and size, are turned and mirrored by chance, and are alike in relief and in their share of flat ground, so that neither gives the answer away. Shapes under four cells are taken out of both, so that sharpness and the faint grid of the maps do not either. Slopes are not matched, only printed, from the land before smoothing. KEY says on which side ours is.
 Real land, see docs/THIRD-PARTY.md: Copernicus GLO-30 for cells of 60 m and more, the USGS 10 m land for finer ones."""
-import json, math, os, pathlib, random, sys
+import heapq, json, math, os, pathlib, random, sys
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import rasterio
@@ -11,14 +11,15 @@ from PIL import Image
 from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
+from scipy.ndimage import gaussian_filter
 
 os.environ.update(GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR', AWS_NO_SIGN_REQUEST='YES', GDAL_HTTP_MAX_RETRY='4', GDAL_HTTP_TIMEOUT='60')
 WIDE = {  # south, north, west, east: dry or young ranges, as beside the gulf
     'Andes of Mendoza': (-34, -31, -70.6, -69.2), 'Andes of Copiapo': (-29.5, -27, -70, -69), 'Southern Alps': (-44.4, -43, 169.2, 171.4),
     'Hajar': (22.9, 23.6, 56.8, 58.6), 'High Atlas': (30.8, 31.8, -8.6, -6), 'Alborz': (35.9, 36.5, 50.6, 53), 'Tian Shan': (41.4, 42.6, 77, 80), 'Hindu Kush': (35, 36.5, 69.5, 72.5)}
-FINE = {
-    'Sierra Nevada': (36, 38, -118.9, -118), 'Panamint and Amargosa': (35.9, 37, -117.3, -116.6), 'San Gabriel': (34.2, 34.45, -118.3, -117.6), 'Wasatch': (40.2, 41, -111.9, -111.4),
-    'Sangre de Cristo': (37.4, 38.3, -105.8, -105.2), 'North Cascades': (48, 48.9, -121.6, -120.4), 'Teton and Wind River': (42.7, 43.9, -110.9, -109.3), 'Ruby': (40.3, 40.9, -115.6, -115.2)}
+FINE = {  # wild land, so without roads, mines and dams
+    'Sierra Nevada': (36.4, 37.2, -118.7, -118.35), 'Panamint': (36, 36.6, -117.2, -117), 'Sangre de Cristo': (37.75, 38.2, -105.7, -105.45), 'North Cascades': (48.5, 48.95, -121.5, -120.9), 'Wind River': (42.8, 43.4, -109.8, -109.4),
+    'Teton': (43.6, 43.95, -110.9, -110.75), 'Olympic': (47.6, 47.9, -123.7, -123.25), 'San Juan': (37.45, 37.7, -107.7, -107.1), 'Salmon River': (44.6, 45.4, -115.2, -114.7), 'Ruby': (40.45, 40.75, -115.5, -115.3)}
 SHOWN = 960
 chance = random.SystemRandom()
 
@@ -57,7 +58,7 @@ def alike(a, b):
 
 
 def pair(job):
-    i, (y, x) = job
+    i, (y, x), ours_left = job
     a = np.array(ours[y:y + n, x:x + n])
     rough, whole = nature(a[::4, ::4], 4 * cell), nature(a, cell)
     for _ in range(300):
@@ -67,14 +68,13 @@ def pair(job):
         if (not rough or alike(rough, nature(real(lat, lon, n // 4, 4 * cell), 4 * cell))) and alike(whole, nature(b := real(lat, lon, n, cell), cell)): break
     else:
         return print(i, 'nothing real is like it', whole, flush=True)
-    left = chance.random() < .5
     sheet = Image.new('L', (2 * SHOWN + 16, SHOWN), 255)
-    for h, is_real in ((a, False), (b, True)):
-        sheet.paste(picture(turned(h), cell), (0 if is_real == left else SHOWN + 16, 0))
+    for h, left in ((a, ours_left), (b, not ours_left)):
+        sheet.paste(picture(turned(h), cell), (0 if left else SHOWN + 16, 0))
     sheet.save(out / f'{i:02d}.jpg', quality=93)
     row = {who: {'relief m': round(nature(h, cell)[0]), 'flat': round(nature(h, cell)[1], 2), **{k: round(v, 3) for k, v in numbers(h, cell).items()}} for who, h in (('ours', a), ('real', b))}
     print(i, name, row, flush=True)
-    return f'{i:02d}', {'real': 'left' if left else 'right', 'ours from cell': [int(x), int(y)], 'range': f'{name} {lat},{lon}', **row}
+    return f'{i:02d}', {'ours': 'left' if ours_left else 'right', 'ours from cell': [int(x), int(y)], 'range': f'{name} {lat},{lon}', 'numbers': row}
 
 
 def slopes(h, cell):
@@ -83,7 +83,7 @@ def slopes(h, cell):
 
 
 def picture(h, cell):
-    k = SHOWN / len(h)
+    k, h = SHOWN / len(h), gaussian_filter(h, 1.5)
     h = np.asarray(Image.fromarray(h.astype('f4')).resize((SHOWN, SHOWN), Image.BICUBIC))
     y, x = np.gradient(h, cell / k)
     sun = (-.61, -.61, .5)  # low light from the upper left
@@ -91,10 +91,31 @@ def picture(h, cell):
     return Image.fromarray((255 * np.clip(.06 + .88 * np.clip(lit, 0, 1), 0, 1) ** (1 / 1.8)).astype('u1'))
 
 
+def longest_valley(h, cell):
+    """Km of the longest way of water that no hollow deeper than a fiftieth of the relief breaks. Counted where at least a thousandth of the square drains."""
+    m = len(h) // 2; h = h.reshape(m, 2, m, 2).mean((1, 3)); limit = np.ptp(np.percentile(h, (5, 95))) / 50
+    low, full, into, order = h.ravel().tolist(), [None] * (m * m), [-1] * (m * m), []
+    todo = [(low[i], i) for i in range(m * m) if i % m in (0, m - 1) or i // m in (0, m - 1)]
+    for z, i in todo: full[i] = z
+    heapq.heapify(todo)
+    while todo:  # water rises from the edge inwards: every cell learns where it runs out
+        z, i = heapq.heappop(todo); order.append(i)
+        if i % m in (0, m - 1) or i // m in (0, m - 1): around = [j for j in (i - 1, i + 1, i - m, i + m) if 0 <= j < m * m and full[j] is None]
+        else: around = [j for j in (i - 1, i + 1, i - m, i + m, i - m - 1, i - m + 1, i + m - 1, i + m + 1) if full[j] is None]
+        for j in around: full[j] = max(low[j], z); into[j] = i; heapq.heappush(todo, (full[j], j))
+    drains, way = [1] * (m * m), [0.] * (m * m)
+    for i in reversed(order):
+        if into[i] >= 0: drains[into[i]] += drains[i]
+    for i in order:
+        if into[i] >= 0 and full[i] - low[i] <= limit: way[i] = way[into[i]] + (1 if abs(i - into[i]) in (1, m) else math.sqrt(2))
+    return max(w for w, d in zip(way, drains) if d >= m * m / 1000) * 2 * cell / 1000
+
+
 def numbers(h, cell):
     s, inner = slopes(h, cell), h[1:-1, 1:-1]
     off = inner - (h[:-2, 1:-1] + h[2:, 1:-1] + h[1:-1, :-2] + h[1:-1, 2:]) / 4
-    return {'mean slope': float(s.mean()), 'steepest twentieth': float(np.percentile(s, 95)), 'share of 40 to 46 degrees': float(((s > 40) & (s < 46)).mean()), 'share over 50 degrees': float((s > 50).mean()),
+    floor = (s < 5) & (h < gaussian_filter(h, len(h) / 16))  # nearly flat and lower than the land around it
+    return {'share of flat valley floor': float(floor.mean()), 'longest unbroken valley, km': longest_valley(h, cell), 'mean slope': float(s.mean()), 'steepest twentieth': float(np.percentile(s, 95)), 'share of 40 to 46 degrees': float(((s > 40) & (s < 46)).mean()), 'share over 50 degrees': float((s > 50).mean()),
             'rough from cell to cell': float(np.abs(off).mean() / cell / np.tan(np.radians(s)).mean())}  # height of a cell against its four neighbours, as a share of the slope
 
 
@@ -104,7 +125,7 @@ def compare(places):
             s, t, w, e = RANGES[chance.choice(list(RANGES))]
             if nature(h := real(chance.uniform(s, t), chance.uniform(w, e), n, cell), cell): return numbers(h, cell)
     with ThreadPoolExecutor(8) as pool: there = list(pool.map(one, range(24)))
-    here, wrong = [numbers(np.array(ours[y:y + n, x:x + n]), cell) for y, x in places], 0
+    here, wrong = [numbers(np.array(ours[y:y + n, x:x + n]), cell) for y, x in chance.sample(places, min(len(places), 24))], 0
     print(f'{len(here)} places of ours, {len(there)} real ones, {WIDTH / 1000:g} km wide, {cell:g} m a cell')
     for k in here[0]:
         a, b = np.array([v[k] for v in here]), np.array([v[k] for v in there]); lo, hi = np.percentile(b, (5, 95)); bad = not lo <= np.median(a) <= hi; wrong += bad
@@ -131,6 +152,6 @@ if __name__ == '__main__':
     apart = []
     for y, x in spots:
         if all(abs(y - a) >= n or abs(x - b) >= n for a, b in apart): apart.append((y, x))
-    with ThreadPoolExecutor(8) as pool: found = dict(filter(None, pool.map(pair, zip(range(1, count + 1), apart))))
+    with ThreadPoolExecutor(8) as pool: found = dict(filter(None, pool.map(pair, zip(range(1, count + 1), apart, chance.sample(([True, False] * count)[:count], count)))))
     key.write_text(json.dumps(found, indent=1))
     print(f'{len(found)} sheets of {WIDTH / 1000:g} km, from {len(spots)} places of ours')
