@@ -22,7 +22,7 @@
   "regions": true,
   "terrain": true,
   "regionPad": 0,
-  "videoCrf": 10,
+  "videoCrf": 8.8,
   "regionDepth": 1,
   "elastic": true,
   "elasticStart": 12,
