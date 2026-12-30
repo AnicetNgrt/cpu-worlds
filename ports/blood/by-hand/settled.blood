@@ -1,0 +1,121 @@
+// How far the ground under each of 16 rays belongs to a town: turf::settled(). A town is a direction from the planet's middle, three
+// f64, and a radius in metres. C++ asks every town for every ray. Here eight towns at once are held against the box around all 16
+// directions, and only those that can reach into it are asked, with the sums of C++ in their order: the same number to the last bit.
+
+// Eight rays and one town.
+fn share(x: f64x8, y: f64x8, z: f64x8, town: u64) -> f64x8 {
+    let r = splat_f64x8(10000000.0)
+    let a = (x - splat_f64x8(load_f64(town))) * r
+    let b = (y - splat_f64x8(load_f64(town + 8u64))) * r
+    let c = (z - splat_f64x8(load_f64(town + 16u64))) * r
+    let d = sqrt_f64x8(a * a + b * b + c * c)
+    let zero = splat_f64x8(0.0)
+    let one = splat_f64x8(1.0)
+    let t = one - (d - splat_f64x8(load_f64(town + 24u64))) / splat_f64x8(48.0)
+    let low = select_f64x8(t < zero, zero, t)
+    let s = select_f64x8(low > one, one, low)
+    s * s * (splat_f64x8(3.0) - s * splat_f64x8(2.0))
+}
+
+// Metres along one axis between the box and eight towns.
+fn away(town: f64x8, from: f32, to: f32) -> f64x8 {
+    let a = splat_f64x8(from.to_f64()) - town
+    let b = town - splat_f64x8(to.to_f64())
+    let c = select_f64x8(a > b, a, b)
+    select_f64x8(c > splat_f64x8(0.0), c, splat_f64x8(0.0)) * splat_f64x8(10000000.0)
+}
+
+pub fn settled(towns: u64, end: u64, up: u64, out: u64) {
+    let x = load_f32x16(up)
+    let y = load_f32x16(up + 64u64)
+    let z = load_f32x16(up + 128u64)
+    let square = x * x + y * y + z * z
+    let live = square > splat_f32x16(0.24)       // the others met no ground
+    let far = splat_f32x16(9.0)
+    let x0 = least_f32x16(select_f32x16(live, x, far))
+    let x1 = most_f32x16(select_f32x16(live, x, -far))
+    let y0 = least_f32x16(select_f32x16(live, y, far))
+    let y1 = most_f32x16(select_f32x16(live, y, -far))
+    let z0 = least_f32x16(select_f32x16(live, z, far))
+    let z1 = most_f32x16(select_f32x16(live, z, -far))
+    // The directions are of length 1 up to 2e-5, or no town is left out: 150 m and the 48 m of the soft edge.
+    let odd = bits_f32x16(live & (fabs_f32x16(square - splat_f32x16(1.0)) > splat_f32x16(0.00002)))
+    let edge = splat_f64x8(if odd == 0u32 { 200.0 } else { 100000000.0 })
+
+    let ready = false
+    let ax = splat_f64x8(0.0)
+    let ay = ax
+    let az = ax
+    let bx = ax
+    let by = ax
+    let bz = ax
+    let a = ax
+    let b = ax
+    let p = towns
+    while p < end {
+        let u = load_f64x8(p)
+        let v = u
+        let w = u
+        let q = u
+        let left = (end - p) >> 5u64
+        let some = 255u32
+        if left >= 8u64 {
+            v = load_f64x8(p + 64u64)
+            w = load_f64x8(p + 128u64)
+            q = load_f64x8(p + 192u64)
+        } else {      // the last few: lanes without a town ask the first of them again
+            some = (1u32 << left.to_u32()) - 1u32
+            let one = join_f64x4_f64x8(load_f64x4(p), load_f64x4(p))
+            u = one
+            v = one
+            w = one
+            q = one
+            if left > 1u64 { u = join_f64x4_f64x8(load_f64x4(p), load_f64x4(p + 32u64)) }
+            if left > 2u64 { v = join_f64x4_f64x8(load_f64x4(p + 64u64), load_f64x4(p)) }
+            if left > 3u64 { v = load_f64x8(p + 64u64) }
+            if left > 4u64 { w = join_f64x4_f64x8(load_f64x4(p + 128u64), load_f64x4(p)) }
+            if left > 5u64 { w = load_f64x8(p + 128u64) }
+            if left > 6u64 { q = join_f64x4_f64x8(load_f64x4(p + 192u64), load_f64x4(p)) }
+        }
+        let uv0 = mix_f64x8[0, 4, 8, 12, 1, 5, 9, 13](u, v)
+        let wq0 = mix_f64x8[0, 4, 8, 12, 1, 5, 9, 13](w, q)
+        let uv1 = mix_f64x8[2, 6, 10, 14, 3, 7, 11, 15](u, v)
+        let wq1 = mix_f64x8[2, 6, 10, 14, 3, 7, 11, 15](w, q)
+        let dx = away(mix_f64x8[0, 1, 2, 3, 8, 9, 10, 11](uv0, wq0), x0, x1)
+        let dy = away(mix_f64x8[4, 5, 6, 7, 12, 13, 14, 15](uv0, wq0), y0, y1)
+        let dz = away(mix_f64x8[0, 1, 2, 3, 8, 9, 10, 11](uv1, wq1), z0, z1)
+        let r = mix_f64x8[4, 5, 6, 7, 12, 13, 14, 15](uv1, wq1) + edge
+        let near = bits_f64x8(dx * dx + dy * dy + dz * dz < r * r) & some
+        while near != 0u32 {
+            if !ready {
+                ready = true
+                ax = wide_f32x8_f64x8(low_f32x16_f32x8(x))
+                ay = wide_f32x8_f64x8(low_f32x16_f32x8(y))
+                az = wide_f32x8_f64x8(low_f32x16_f32x8(z))
+                bx = wide_f32x8_f64x8(high_f32x16_f32x8(x))
+                by = wide_f32x8_f64x8(high_f32x16_f32x8(y))
+                bz = wide_f32x8_f64x8(high_f32x16_f32x8(z))
+                let al = sqrt_f64x8(ax * ax + ay * ay + az * az)
+                let bl = sqrt_f64x8(bx * bx + by * by + bz * bz)
+                // A ray without ground is put at the planet's middle, far from every town.
+                let half = splat_f64x8(0.5)
+                let none = splat_f64x8(0.0)
+                ax = select_f64x8(al > half, ax / al, none)
+                ay = select_f64x8(al > half, ay / al, none)
+                az = select_f64x8(al > half, az / al, none)
+                bx = select_f64x8(bl > half, bx / bl, none)
+                by = select_f64x8(bl > half, by / bl, none)
+                bz = select_f64x8(bl > half, bz / bl, none)
+            }
+            let town = p + near.trailing_zeros().to_u64() * 32u64
+            near = near & (near - 1u32)
+            let s = share(ax, ay, az, town)
+            let t = share(bx, by, bz, town)
+            a = select_f64x8(a < s, s, a)
+            b = select_f64x8(b < t, t, b)
+        }
+        p = p + 256u64
+    }
+    store_f32x8(out, narrow_f64x8_f32x8(a))
+    store_f32x8(out + 32u64, narrow_f64x8_f32x8(b))
+}

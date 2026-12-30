@@ -1,0 +1,710 @@
+// The snow that lies on roofs and in drifts round the cold towns (SnowCover::trace of places/sledge-town, civ/rock/snowcover.hpp): a thousand
+// pieces, each a small map of depths over its own ground. C++ asks one node of the tree after another and looks the map up anew at each step.
+// Here two nodes are asked at once, and a ray keeps the four corners of its square for as long as its steps stay in it: most of them do.
+// The steps themselves are those of C++, one by one, because where the last one ends decides what is seen.
+// `cover` is the SnowCover after its ready(): pieces at 24 (360 bytes each), the tree of all pieces at 56, that of those that throw shadow at 128.
+
+struct Own { ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, ix: f64, iy: f64, iz: f64 }      // the ray, counted from a piece's middle along its axes; i: one over its direction
+struct Map { nx: u64, inv: f64, ia: f64, ib: f64, iu: f64, iw: f64, maxa: f64, maxb: f64, base: u64, deep: u64 }      // places are counted in squares of the map
+struct Square { i: f64, j: f64, h: f64, a: f64, b: f64, c: f64 }      // which one, its first corner's height and how it rises along both sides
+struct Span { ok: bool, from: f64, to: f64 }
+struct Found { ok: bool, t: f64, s: f64, deep: f64, lie: f64 }
+
+fn less(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+fn more(a: f64, b: f64) -> f64 { if a < b { b } else { a } }
+fn hold(x: f64, low: f64, high: f64) -> f64 { less(more(x, low), high) }
+fn f(x: f32) -> f32x16 { splat_f32x16(x) }
+fn low(a: f32x16, b: f32x16) -> f32x16 { select_f32x16(a < b, a, b) }
+fn high(a: f32x16, b: f32x16) -> f32x16 { select_f32x16(a > b, a, b) }
+fn dot3(p: u64, x: f64, y: f64, z: f64) -> f64 { x * load_f64(p) + y * load_f64(p + 8u64) + z * load_f64(p + 16u64) }
+fn round(p: u64) -> bool { load_u8(p) != 0u8 }
+fn field(p: u64) -> bool { load_u8(p + 1u64) != 0u8 }
+
+// ---- The maps
+// Two pairs of neighbours, from two rows.
+fn four(table: u64, q: u64, nx: u64) -> f64x4 {
+    wide_f32x4_f64x4(same_f64x2_f32x4(from_f64x2([load_f64(table + q * 4u64), load_f64(table + (q + nx) * 4u64)])))
+}
+
+fn between(v: f64x4, s: f64, t: f64) -> f64 {
+    let h = list_f64x4(v)
+    (h[0] * (1.0 - s) + h[1] * s) * (1.0 - t) + (h[2] * (1.0 - s) + h[3] * s) * t
+}
+
+fn looked(table: u64, nx: u64, nz: u64, x: f64, z: f64) -> f64 {
+    let a = hold(x, 0.0, nx.to_f64() - 1.001)
+    let b = hold(z, 0.0, nz.to_f64() - 1.001)
+    let i = floor_f64(a)
+    let j = floor_f64(b)
+    between(four(table, cut_f64_u64(j) * nx + cut_f64_u64(i), nx), a - i, b - j)
+}
+
+// Smooth over three points each way.
+fn soft(table: u64, nx: u64, nz: u64, x: f64, z: f64) -> f64 {
+    let a = hold(x, 1.0, nx.to_f64() - 2.001)
+    let b = hold(z, 1.0, nz.to_f64() - 2.001)
+    let i = floor_f64(a + 0.5)
+    let j = floor_f64(b + 0.5)
+    let s = a - i
+    let t = b - j
+    let w = from_f64x4([0.5 * (0.5 - s) * (0.5 - s), 0.75 - s * s, 0.5 * (0.5 + s) * (0.5 + s), 0.0])
+    let q = table + ((cut_f64_u64(j) - 1u64) * nx + cut_f64_u64(i) - 1u64) * 4u64
+    let r = list_f64x4(wide_f32x4_f64x4(load_f32x4(q)) * w * splat_f64x4(0.5 * (0.5 - t) * (0.5 - t))
+        + wide_f32x4_f64x4(load_f32x4(q + nx * 4u64)) * w * splat_f64x4(0.75 - t * t)
+        + wide_f32x4_f64x4(load_f32x4(q + nx * 8u64)) * w * splat_f64x4(0.5 * (0.5 + t) * (0.5 + t)))
+    r[0] + r[1] + r[2]
+}
+
+// The angle to a hundred thousandth.
+fn angle(y: f64, x: f64) -> f64 {
+    let a = x.abs()
+    let b = y.abs()
+    let big = more(a, b)
+    if big < 1.0e-300 { return 0.0 }
+    let q = less(a, b) / big
+    let s = q * q
+    let r = q * (0.99997726 + s * (-0.33262347 + s * (0.19354346 + s * (-0.11643287 + s * (0.05265332 - s * 0.01172120)))))
+    if b > a { r = 1.5707963267948966 - r }
+    if x < 0.0 { r = 3.141592653589793 - r }
+    if y < 0.0 { -r } else { r }
+}
+
+// Height above the snow of a roof, about in metres; negative inside.
+fn over_roof(p: u64, x: f64, y: f64, z: f64) -> f64 {
+    let iz = 1.0 / load_f64(p + 104u64)
+    let ir = 1.0 / load_f64(p + 112u64)
+    let a = z * iz
+    let b = y * ir
+    let c = a * iz
+    let e = b * ir
+    let r = (a * a + b * b).sqrt()
+    let g = (c * c + e * e).sqrt()
+    if r < 0.000001 { return -1.0f64 }
+    (r - 1.0) * r / more(0.000001, g) - looked(load_u64(p + 168u64), load_u32(p + 160u64).to_u64(), load_u32(p + 164u64).to_u64(), (x - load_f64(p + 120u64)) / load_f64(p + 136u64), (angle(a, b) - load_f64(p + 144u64)) / load_f64(p + 152u64))
+}
+
+// The same over the glacier's own field, whose depths are smooth.
+fn over_field(p: u64, x: f64, y: f64, z: f64) -> f64 {
+    let a = (x - load_f64(p + 120u64)) / load_f64(p + 136u64)
+    let b = (z - load_f64(p + 128u64)) / load_f64(p + 136u64)
+    let nx = load_u32(p + 160u64).to_u64()
+    let nz = load_u32(p + 164u64).to_u64()
+    y - looked(load_u64(p + 192u64), nx, nz, a, b) - soft(load_u64(p + 168u64), nx, nz, a, b)
+}
+
+fn depth(p: u64, x: f64, y: f64, z: f64) -> f64 {
+    let nx = load_u32(p + 160u64).to_u64()
+    let nz = load_u32(p + 164u64).to_u64()
+    let a = (x - load_f64(p + 120u64)) / load_f64(p + 136u64)
+    if round(p) { return looked(load_u64(p + 168u64), nx, nz, a, (Native.atan2(z / load_f64(p + 104u64), y / load_f64(p + 112u64)) - load_f64(p + 144u64)) / load_f64(p + 152u64)) }
+    let b = (z - load_f64(p + 128u64)) / load_f64(p + 136u64)
+    if field(p) { return soft(load_u64(p + 168u64), nx, nz, a, b) - 0.05 }
+    looked(load_u64(p + 168u64), nx, nz, a, b)
+}
+
+fn map(p: u64, o: Own) -> Map {
+    let inv = 1.0 / load_f64(p + 136u64)
+    let nx = load_u32(p + 160u64).to_u64()
+    Map { nx: nx, inv: inv, ia: (o.ax - load_f64(p + 120u64)) * inv, ib: (o.az - load_f64(p + 128u64)) * inv, iu: o.bx * inv, iw: o.bz * inv,
+        maxa: nx.to_f64() - 1.001, maxb: load_u32(p + 164u64).to_f64() - 1.001, base: load_u64(p + 192u64), deep: load_u64(p + 168u64) }
+}
+
+fn nowhere() -> Square { Square { i: -9.0f64, j: -9.0f64, h: 0.0, a: 0.0, b: 0.0, c: 0.0 } }
+
+// The square of the ground at a, b: the one at hand if it is still that.
+fn square(m: Map, was: Square, a: f64, b: f64) -> Square {
+    let s = a - was.i
+    let t = b - was.j
+    if s >= 0.0 && s < 1.0 && t >= 0.0 && t < 1.0 { return was }
+    let i = floor_f64(a)
+    let j = floor_f64(b)
+    let q = cut_f64_u64(j) * m.nx + cut_f64_u64(i)
+    let h = list_f64x4(four(m.base, q, m.nx) + four(m.deep, q, m.nx))
+    let up = h[1] - h[0]
+    Square { i: i, j: j, h: h[0], a: up, b: h[2] - h[0], c: h[3] - h[2] - up }
+}
+
+fn above_square(c: Square, a: f64, b: f64, y: f64) -> f64 {
+    let s = a - c.i
+    y - fma_f64(b - c.j, fma_f64(c.c, s, c.b), fma_f64(c.a, s, c.h))
+}
+
+// ---- Which part of a ray can meet a piece at all
+fn inside(p: u64, o: Own, from: f64, far: f64) -> Span {
+    let a = from_f64x4([o.ax, o.ay, o.az, 0.0])
+    let b = from_f64x4([o.bx, o.by, o.bz, 1.0])
+    let lo = load_f64x4(p + 240u64)
+    let hi = load_f64x4(p + 264u64)
+    let side = from_f64x4([1.0, 1.0, 1.0, 0.0]) > splat_f64x4(0.5)
+    let flat = (fabs_f64x4(b) < splat_f64x4(0.000000000001)) & side
+    if (bits_f64x4(flat & ((a < lo) | (a > hi))) & 7u32) != 0u32 { return Span { ok: false, from: 0.0, to: 0.0 } }
+    let goes = side & (fabs_f64x4(b) >= splat_f64x4(0.000000000001))
+    let inv = from_f64x4([o.ix, o.iy, o.iz, 1.0])
+    let e = (lo - a) * inv
+    let g = (hi - a) * inv
+    let t0 = most_f64x4(select_f64x4(goes, select_f64x4(e < g, e, g), splat_f64x4(from)))
+    let t1 = least_f64x4(select_f64x4(goes, select_f64x4(e < g, g, e), splat_f64x4(far)))
+    t0 = more(from, t0)
+    t1 = less(far, t1)
+    if t0 > t1 { return Span { ok: false, from: 0.0, to: 0.0 } }
+    if round(p) {      // the thickest snow lies inside this ellipse
+        let iz = 1.0 / load_f64(p + 104u64)
+        let ir = 1.0 / load_f64(p + 112u64)
+        let az = o.az * iz
+        let ay = o.ay * ir
+        let bz = o.bz * iz
+        let by = o.by * ir
+        let outer = load_f64(p + 288u64)
+        let k = bz * bz + by * by
+        let c = az * az + ay * ay - outer * outer
+        if k < 0.000000000001 { return Span { ok: c <= 0.0, from: t0, to: t1 } }
+        let h = az * bz + ay * by
+        let q = h * h - k * c
+        if q <= 0.0 { return Span { ok: false, from: 0.0, to: 0.0 } }
+        let root = q.sqrt()
+        t0 = more(t0, (-h - root) / k)
+        t1 = less(t1, (-h + root) / k)
+    }
+    Span { ok: t0 <= t1, from: t0, to: t1 }
+}
+
+fn share(px: f64, of: f64) -> f64 { hold(1.6 - px / of, 0.0, 1.0) }
+
+// Snow this thin is not drawn, whatever the noise says; a pixel measures between p0 and p1.
+fn bare(deep: f64, p0: f64, p1: f64) -> bool {
+    let t = hold((deep + 0.12 * (0.6 * share(p0, 0.35) + 0.4 * share(p0, 0.10)) - 0.004) / 0.36, 0.0, 1.0)
+    let l = t * t * (3.0 - 2.0 * t)
+    l < 0.42 && 0.42 + (l - 0.42) * (1.0 + 5.0 * hold(1.4 - p1 / 0.12, 0.0, 1.0)) < 0.0399
+}
+
+fn shoulder(v: f64, last: f64) -> u64 { cut_f64_u64(hold(v, 0.0, last)) >> 3u64 }
+
+// The squares under a ray, one after another. left: under 0 once the ray has left the map, which happens only where it ends, by rounding.
+struct Walk { i: f64, j: f64, k: u64, tx: f64, tz: f64, gx: f64, gz: f64, sx: f64, sz: f64, kx: u64, kz: u64, lasti: f64, lastj: f64, left: f64 }
+
+fn walk(ax: f64, az: f64, ux: f64, uz: f64, gx: f64, gz: f64, t0: f64, lasti: f64, lastj: f64, row: u64) -> Walk {
+    let i = floor_f64(hold(ax + ux * t0, 0.0, lasti))
+    let j = floor_f64(hold(az + uz * t0, 0.0, lastj))
+    Walk { i: i, j: j, k: cut_f64_u64(j) * row + cut_f64_u64(i),
+        tx: if ux >= 0.0 { (i + 1.0 - ax) * gx } else { (ax - i) * gx }, tz: if uz >= 0.0 { (j + 1.0 - az) * gz } else { (az - j) * gz }, gx: gx, gz: gz,
+        sx: if ux < 0.0 { -1.0f64 } else { 1.0 }, sz: if uz < 0.0 { -1.0f64 } else { 1.0 }, kx: if ux < 0.0 { 0u64 - 1u64 } else { 1u64 }, kz: if uz < 0.0 { 0u64 - row } else { row },
+        lasti: lasti, lastj: lastj, left: 0.0 }
+}
+
+// To the next square, without a branch: which side the ray leaves by is anybody's guess.
+fn next(w: Walk) -> Walk {
+    let x = w.tx <= w.tz
+    let i = w.i + select_f64(x, w.sx, 0.0)
+    let j = w.j + select_f64(x, 0.0, w.sz)
+    Walk { i: i, j: j, k: w.k + select_u64(x, w.kx, w.kz), tx: w.tx + select_f64(x, w.gx, 0.0), tz: w.tz + select_f64(x, 0.0, w.gz), gx: w.gx, gz: w.gz, sx: w.sx, sz: w.sz, kx: w.kx, kz: w.kz,
+        lasti: w.lasti, lastj: w.lastj, left: less(less(i, j), less(w.lasti - i, w.lastj - j)) }
+}
+
+// No step between t0 and t1 can end in the snow of this roof.
+fn clear_roof(p: u64, o: Own, t0: f64, t1: f64) -> bool {
+    let iz = 1.0 / load_f64(p + 104u64)
+    let ir = 1.0 / load_f64(p + 112u64)
+    let az = (o.az + o.bz * t0) * iz
+    let ay = (o.ay + o.by * t0) * ir
+    let bz = o.bz * iz
+    let by = o.by * ir
+    let l = t1 - t0
+    let k = bz * bz + by * by
+    let s = if k > 1.0e-24 { hold(-(az * bz + ay * by) / k, 0.0, l) } else { 0.0 }
+    let cz = az + bz * s
+    let cy = ay + by * s
+    let r2 = cz * cz + cy * cy
+    if !(r2 > 1.0) { return false }
+    let g0 = angle(az, ay)
+    let g1 = angle(az + bz * l, ay + by * l)
+    if (g0 - g1).abs() > 3.131592653589793 { return false }
+    let x0 = load_f64(p + 120u64)
+    let step = 1.0 / load_f64(p + 136u64)
+    let turn0 = load_f64(p + 144u64)
+    let turn = 1.0 / load_f64(p + 152u64)
+    let xa = (o.ax + o.bx * t0 - x0) * step
+    let xb = (o.ax + o.bx * t1 - x0) * step
+    let lastx = load_u32(p + 160u64).to_f64() - 2.0
+    let lastz = load_u32(p + 164u64).to_f64() - 2.0
+    let i0 = shoulder(less(xa, xb), lastx)
+    let i1 = shoulder(more(xa, xb), lastx)
+    let j = shoulder((less(g0, g1) - turn0) * turn, lastz)
+    let j1 = shoulder((more(g0, g1) - turn0) * turn, lastz)
+    let most = load_u64(p + 320u64)
+    let nb = load_u32(p + 344u64).to_u64()
+    let m = 0.0f32
+    while j <= j1 {
+        let i = i0
+        while i <= i1 {
+            let v = load_f32(most + (j * nb + i) * 4u64)
+            if v > m { m = v }
+            i = i + 1u64
+        }
+        j = j + 1u64
+    }
+    let lim = 1.0 + m.to_f64() * more(iz, ir) + 0.000001
+    r2 > lim * lim
+}
+
+// The same for a piece on the ground, by squares of eight by eight. thin: ground where the snow is too thin to be drawn counts as none.
+fn clear_ground(p: u64, o: Own, t0: f64, t1: f64, pixel: f64, thin: bool) -> bool {
+    let step = 8.0 * load_f64(p + 136u64)
+    let size = 1.0 / step
+    let nb = load_u32(p + 344u64).to_u64()
+    let w = walk((o.ax - load_f64(p + 120u64)) * size, (o.az - load_f64(p + 128u64)) * size, o.bx * size, o.bz * size, (o.ix * step).abs(), (o.iz * step).abs(), t0, (nb - 1u64).to_f64(), load_u32(p + 348u64).to_f64() - 1.0, nb)
+    let cap = load_u64(p + 296u64)
+    let most = load_u64(p + 320u64)
+    let t = t0
+    while w.left >= 0.0 {
+        let e = more(t, less(less(w.tx, w.tz), t1))
+        let y = less(o.ay + o.by * t, o.ay + o.by * e)
+        if y <= load_f32(cap + w.k * 4u64).to_f64() {
+            if !thin { return false }
+            if !bare(load_f32(most + w.k * 4u64).to_f64(), pixel * t, pixel * e) { return false }
+        }
+        if e >= t1 { return true }
+        w = next(w)
+        t = e
+    }
+    false
+}
+
+// Every point between t0 and t1 lies above the snow, asked square by square: there its height is a parabola, and the lowest point is known.
+fn above_cells(m: Map, o: Own, step: f64, t0: f64, t1: f64) -> bool {
+    let w = walk(m.ia, m.ib, m.iu, m.iw, (o.ix * step).abs(), (o.iz * step).abs(), t0, floor_f64(m.maxa), floor_f64(m.maxb), m.nx)
+    let t = t0
+    while w.left >= 0.0 {
+        let e = more(t, less(less(w.tx, w.tz), t1))
+        let v = four(m.base, w.k, m.nx) + four(m.deep, w.k, m.nx)
+        let y = o.ay + o.by * t
+        let l = e - t
+        if less(y, y + o.by * l) <= most_f64x4(v) + 0.000001 {
+            if w.i >= floor_f64(m.maxa) || w.j >= floor_f64(m.maxb) { return false }      // the last thousandth of the last square holds still
+            let h = list_f64x4(v)
+            let s = m.ia + m.iu * t - w.i
+            let r = m.ib + m.iw * t - w.j
+            let a = h[1] - h[0]
+            let b = h[2] - h[0]
+            let c = h[3] - h[2] - a
+            let g = y - h[0] - a * s - b * r - c * s * r
+            let k = o.by - a * m.iu - b * m.iw - c * (s * m.iw + r * m.iu)
+            let u = -c * m.iu * m.iw
+            let least = less(g, g + l * (k + l * u))
+            if u > 0.0 && k < 0.0 && -k < 2.0 * u * l { least = g - k * k / (4.0 * u) }
+            if least <= 0.000001 { return false }
+        }
+        if e >= t1 { return true }
+        w = next(w)
+        t = e
+    }
+    false
+}
+
+// The noise of the rock towns, as in noise.blood, for two places at once.
+fn hashed(q: u64x8) -> f64x8 {
+    let a = (q ^ (q >> splat_u64x8(31u64))) * splat_u64x8(0xbf58476d1ce4e5b9u64)
+    let b = (a ^ (a >> splat_u64x8(29u64))) * splat_u64x8(0x94d049bb133111ebu64)
+    count_u64x8_f64x8((b ^ (b >> splat_u64x8(32u64))) >> splat_u64x8(11u64)) * splat_f64x8(0.00000000000000011102230246251565)
+}
+
+fn curve(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+
+fn noise(x: f64, y: f64, z: f64, seed: u64) -> f64 {
+    let fx = floor_f64(x)
+    let fy = floor_f64(y)
+    let fz = floor_f64(z)
+    let a = 0x9e3779b97f4a7c15u64
+    let b = 0xc2b2ae3d27d4eb4fu64
+    let c = 0x165667b19e3779f9u64
+    let i = splat_u64x8(cut_f64_u64(fx) * a) + from_u64x8([0u64, a, 0u64, a, 0u64, a, 0u64, a])
+    let j = splat_u64x8(cut_f64_u64(fy) * b) + from_u64x8([0u64, 0u64, b, b, 0u64, 0u64, b, b])
+    let k = splat_u64x8(cut_f64_u64(fz) * c) + from_u64x8([0u64, 0u64, 0u64, 0u64, c, c, c, c])
+    let h = hashed(i ^ j ^ k ^ splat_u64x8(seed * 0x27d4eb2f165667c5u64))
+    let p = low_f64x8_f64x4(mix_f64x8[0, 2, 4, 6, 1, 3, 5, 7](h, h))
+    let q = high_f64x8_f64x4(mix_f64x8[0, 2, 4, 6, 1, 3, 5, 7](h, h))
+    let e = list_f64x4(p + (q - p) * splat_f64x4(curve(x - fx)))
+    let v = curve(y - fy)
+    let near = e[0] + (e[1] - e[0]) * v
+    let far = e[2] + (e[3] - e[2]) * v
+    near + (far - near) * curve(z - fz)
+}
+
+// How much of the ice a drift hides, 0 to 1: thin snow lies in streaks along the wind. a and b: along the wind and across it.
+fn lying(deep: f64, a: f64, b: f64, px: f64) -> f64 {
+    let k1 = share(px, 0.10)
+    let k2 = share(px, 0.35)
+    let n = 0.0
+    if k2 > 0.0 { n = 0.6 * k2 * (noise(a / 2.1, 11.5, b / 0.34, 85u64) - 0.5) }
+    if k1 > 0.0 { n = n + 0.4 * k1 * (noise(a / 0.55, 12.5, b / 0.10, 86u64) - 0.5) }
+    let t = hold((deep + 0.24 * n - 0.004) / 0.36, 0.0, 1.0)
+    let l = t * t * (3.0 - 2.0 * t)
+    hold(0.42 + (l - 0.42) * (1.0 + 5.0 * hold(1.4 - px / 0.12, 0.0, 1.0)), 0.0, 1.0)
+}
+
+// ---- One piece
+// The steps of C++ through one piece, from t0 to t1. kind: 0 ground, 1 roof, 2 field; known where it is called, so each has its own loop.
+fn steps(p: u64, o: Own, t0: f64, t1: f64, from: f64, pixel: f64, lim: f64, seen: bool, kind: u32) -> Found {
+    let none = Found { ok: false, t: 0.0, s: 0.0, deep: 0.0, lie: 1.0 }
+    let m = map(p, o)
+    let c = nowhere()
+    let t = t0
+    let v = 0.0
+    let a = 0.0
+    let b = 0.0
+    if kind == 0u32 {
+        a = hold(fma_f64(m.iu, t, m.ia), 0.0, m.maxa)
+        b = hold(fma_f64(m.iw, t, m.ib), 0.0, m.maxb)
+        c = square(m, c, a, b)
+        v = above_square(c, a, b, fma_f64(o.by, t, o.ay))
+    } else { v = other(p, o, t, kind) }
+    if v <= 0.0 {      // begins in the snow: at the piece's border that counts as met, on the snow itself the ray leaves it
+        if t0 > from + 0.000000001 {
+            if !seen { return Found { ok: true, t: t, s: t, deep: 0.0, lie: 1.0 } }
+        } else {
+            t = t + 0.02
+            if kind == 0u32 {
+                a = hold(fma_f64(m.iu, t, m.ia), 0.0, m.maxa)
+                b = hold(fma_f64(m.iw, t, m.ib), 0.0, m.maxb)
+                c = square(m, c, a, b)
+                v = above_square(c, a, b, fma_f64(o.by, t, o.ay))
+            } else { v = other(p, o, t, kind) }
+            if v <= 0.0 { return none }
+        }
+    }
+    if !seen && kind == 0u32 && above_cells(m, o, load_f64(p + 136u64), t, t1) { return none }
+    let was = t0
+    let before = v
+    let n = 0u32
+    let grow = 0.5 * pixel
+    while n < 96u32 && v > 0.0 {
+        was = t
+        if was > lim { return none }
+        before = v
+        t = t + more(v * 0.62, 0.004 + grow * t)
+        if t > t1 { return none }
+        if kind == 0u32 {
+            a = hold(fma_f64(m.iu, t, m.ia), 0.0, m.maxa)
+            b = hold(fma_f64(m.iw, t, m.ib), 0.0, m.maxb)
+            c = square(m, c, a, b)
+            v = above_square(c, a, b, fma_f64(o.by, t, o.ay))
+        } else { v = other(p, o, t, kind) }
+        n = n + 1u32
+    }
+    if v > 0.0 { return none }
+    let s = t
+    if !seen { return Found { ok: true, t: t, s: s, deep: 0.0, lie: 1.0 } }
+    n = 0u32
+    while n < 5u32 {
+        let mid = was + (t - was) * hold(before / more(0.000000000001, before - v), 0.08, 0.92)
+        let y = 0.0
+        if kind == 0u32 {
+            a = hold(fma_f64(m.iu, mid, m.ia), 0.0, m.maxa)
+            b = hold(fma_f64(m.iw, mid, m.ib), 0.0, m.maxb)
+            c = square(m, c, a, b)
+            y = above_square(c, a, b, fma_f64(o.by, mid, o.ay))
+        } else { y = other(p, o, mid, kind) }
+        if y > 0.0 {
+            was = mid
+            before = y
+        } else {
+            t = mid
+            v = y
+        }
+        n = if y.abs() < 0.0002 { 5u32 } else { n + 1u32 }
+    }
+    let x = o.ax + o.bx * t
+    let y = o.ay + o.by * t
+    let z = o.az + o.bz * t
+    let deep = depth(p, x, y, z)
+    let lie = 1.0
+    if kind == 0u32 {
+        let px = pixel * t
+        if bare(deep, px, px) { return none }
+        lie = lying(deep, x + load_f64(p + 8u64), z + load_f64(p + 24u64), px)
+        if lie < 0.04 { return none }
+    }
+    Found { ok: true, t: t, s: s, deep: deep, lie: lie }
+}
+
+fn other(p: u64, o: Own, t: f64, kind: u32) -> f64 {
+    if kind == 1u32 { over_roof(p, o.ax + o.bx * t, o.ay + o.by * t, o.az + o.bz * t) } else { over_field(p, o.ax + o.bx * t, o.ay + o.by * t, o.az + o.bz * t) }
+}
+
+// Snow in one piece. What can only lie behind lim is not looked for.
+fn find(p: u64, o: Own, from: f64, far: f64, pixel: f64, lim: f64, seen: bool) -> Found {
+    let none = Found { ok: false, t: 0.0, s: 0.0, deep: 0.0, lie: 1.0 }
+    let i = inside(p, o, from, far)
+    if !i.ok || i.from > lim { return none }
+    if round(p) {
+        if clear_roof(p, o, i.from, i.to) { return none }
+        return steps(p, o, i.from, i.to, from, pixel, lim, seen, 1u32)
+    }
+    let wide = field(p)
+    if clear_ground(p, o, i.from, i.to, pixel, seen && !wide) { return none }
+    if wide { steps(p, o, i.from, i.to, from, pixel, lim, seen, 2u32) } else { steps(p, o, i.from, i.to, from, pixel, lim, seen, 0u32) }
+}
+
+// was: the ray in the axes of the piece before; same: this one has the same.
+fn own(p: u64, eye: u64, dir: u64, was: Own, same: bool) -> Own {
+    let ax = dot3(p + 32u64, load_f64(eye), load_f64(eye + 8u64), load_f64(eye + 16u64)) - load_f64(p + 8u64)
+    let ay = dot3(p + 56u64, load_f64(eye), load_f64(eye + 8u64), load_f64(eye + 16u64)) - load_f64(p + 16u64)
+    let az = dot3(p + 80u64, load_f64(eye), load_f64(eye + 8u64), load_f64(eye + 16u64)) - load_f64(p + 24u64)
+    if same { return Own { ax: ax, ay: ay, az: az, bx: was.bx, by: was.by, bz: was.bz, ix: was.ix, iy: was.iy, iz: was.iz } }
+    let bx = dot3(p + 32u64, load_f64(dir), load_f64(dir + 8u64), load_f64(dir + 16u64))
+    let by = dot3(p + 56u64, load_f64(dir), load_f64(dir + 8u64), load_f64(dir + 16u64))
+    let bz = dot3(p + 80u64, load_f64(dir), load_f64(dir + 8u64), load_f64(dir + 16u64))
+    let i = list_f64x4(splat_f64x4(1.0) / from_f64x4([bx, by, bz, 1.0]))
+    Own { ax: ax, ay: ay, az: az, bx: bx, by: by, bz: bz, ix: i[0], iy: i[1], iz: i[2] }
+}
+
+fn still() -> Own { Own { ax: 0.0, ay: 0.0, az: 0.0, bx: 0.0, by: 0.0, bz: 0.0, ix: 0.0, iy: 0.0, iz: 0.0 } }
+
+// What is said about a place that is seen: Hit {t, at, normal, deep, dirt, lie, field, ground, roof}.
+fn tell(p: u64, o: Own, eye: u64, dir: u64, pixel: f64, q: Found, hit: u64) {
+    let x = o.ax + o.bx * q.t
+    let y = o.ay + o.by * q.t
+    let z = o.az + o.bz * q.t
+    let e = more(0.035, 0.8 * pixel * q.t)
+    let gx = 0.0
+    let gy = 2.0 * e
+    let gz = 0.0
+    let ground = false
+    if round(p) {
+        gx = over_roof(p, x + e, y, z) - over_roof(p, x - e, y, z)
+        gy = over_roof(p, x, y + e, z) - over_roof(p, x, y - e, z)
+        gz = over_roof(p, x, y, z + e) - over_roof(p, x, y, z - e)
+    } else {
+        if field(p) {
+            gx = over_field(p, x + e, y, z) - over_field(p, x - e, y, z)
+            gz = over_field(p, x, y, z + e) - over_field(p, x, y, z - e)
+        } else {
+            ground = true
+            let m = map(p, o)
+            let x0 = load_f64(p + 120u64)
+            let z0 = load_f64(p + 128u64)
+            let a = hold((x - x0) * m.inv, 0.0, m.maxa)
+            let b = hold((z - z0) * m.inv, 0.0, m.maxb)
+            let a0 = hold((x - e - x0) * m.inv, 0.0, m.maxa)
+            let a1 = hold((x + e - x0) * m.inv, 0.0, m.maxa)
+            let b0 = hold((z - e - z0) * m.inv, 0.0, m.maxb)
+            let b1 = hold((z + e - z0) * m.inv, 0.0, m.maxb)
+            let c = square(m, nowhere(), a, b)
+            gx = above_square(square(m, c, a1, b), a1, b, 0.0) - above_square(square(m, c, a0, b), a0, b, 0.0)
+            gz = above_square(square(m, c, a, b1), a, b1, 0.0) - above_square(square(m, c, a, b0), a, b0, 0.0)
+        }
+    }
+    let size = (gx * gx + gy * gy + gz * gz).sqrt()
+    let inv = 1.0 / size
+    gx = gx * inv
+    gy = gy * inv
+    gz = gz * inv
+    let k = 0u64
+    while k < 3u64 {
+        store_f64(hit + 8u64 + k * 8u64, load_f64(eye + k * 8u64) + load_f64(dir + k * 8u64) * q.t)
+        store_f64(hit + 32u64 + k * 8u64, load_f64(p + 32u64 + k * 8u64) * gx + load_f64(p + 56u64 + k * 8u64) * gy + load_f64(p + 80u64 + k * 8u64) * gz)
+        k = k + 1u64
+    }
+    store_f64(hit, q.t)
+    store_f64(hit + 56u64, q.deep)
+    store_f64(hit + 64u64, dirt(p, x, z))
+    store_f64(hit + 72u64, q.lie)
+    store_u8(hit + 80u64, load_u8(p + 1u64))
+    store_u8(hit + 81u64, if ground { 1u8 } else { 0u8 })
+    store_u8(hit + 82u64, load_u8(p))
+}
+
+fn dirt(p: u64, x: f64, z: f64) -> f64 {
+    let g = load_u64(p + 216u64)
+    if g == load_u64(p + 224u64) { return 0.0 }
+    let nx = load_u32(p + 160u64).to_u64()
+    let a = hold((x - load_f64(p + 120u64)) / load_f64(p + 136u64), 0.0, nx.to_f64() - 1.001)
+    let b = hold((z - load_f64(p + 128u64)) / load_f64(p + 136u64), 0.0, load_u32(p + 164u64).to_f64() - 1.001)
+    let i = floor_f64(a)
+    let j = floor_f64(b)
+    let q = g + cut_f64_u64(j) * nx + cut_f64_u64(i)
+    between(from_f64x4([load_u8(q).to_f64(), load_u8(q + 1u64).to_f64(), load_u8(q + nx).to_f64(), load_u8(q + nx + 1u64).to_f64()]), a - i, b - j) / 255.0
+}
+
+// ---- The tree
+fn turned(v: f64) -> f64 { 1.0 / (if v.abs() < 0.000000000001 { if v < 0.0 { -0.000000000001f64 } else { 0.000000000001 } } else { v }) }
+
+// Where the ray enters a box of doubles; 1e30: nowhere.
+fn enters(n: u64, eye: u64, ix: f64, iy: f64, iz: f64, from: f64, far: f64) -> f64 {
+    let x = load_f64(eye)
+    let y = load_f64(eye + 8u64)
+    let z = load_f64(eye + 16u64)
+    let ax = (load_f64(n) - x) * ix
+    let bx = (load_f64(n + 24u64) - x) * ix
+    let ay = (load_f64(n + 8u64) - y) * iy
+    let by = (load_f64(n + 32u64) - y) * iy
+    let az = (load_f64(n + 16u64) - z) * iz
+    let bz = (load_f64(n + 40u64) - z) * iz
+    let a = more(more(less(ax, bx), less(ay, by)), more(less(az, bz), from))
+    let b = less(less(more(ax, bx), more(ay, by)), less(more(az, bz), far))
+    if a <= b { a } else { 1.0e30 }
+}
+
+fn two(a: u64, b: u64) -> f32x16 { join_f32x8_f32x16(load_f32x8(a), load_f32x8(b)) }
+fn counted() -> u32x16 { from_u32x16([0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 10u32, 11u32, 12u32, 13u32, 14u32, 15u32]) }
+
+// Room for more nodes: those that wait move to the front.
+@inline(never)
+fn moved(nodes: u64, head: u64, tail: u64) -> u64 {
+    let i = head
+    while i < tail {
+        store_u32x16(nodes + (i - head) * 4u64, load_u32x16(nodes + i * 4u64))
+        i = i + 16u64
+    }
+    store_u32x16(nodes + (tail - head) * 4u64, splat_u32x16(0u32))
+    if tail - head < 1000u64 { tail - head } else { 1000u64 }
+}
+
+// The nearest snow on a ray, or for light whether there is any. hit: 0 for light.
+pub fn snow(cover: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, hit: u64) -> u32 {
+    let seen = hit != 0u64
+    let g = cover + (if seen { 56u64 } else { 128u64 })
+    let root = load_u64(g)
+    if root == load_u64(g + 8u64) { return 0u32 }
+    let ix = turned(load_f64(dir))
+    let iy = turned(load_f64(dir + 8u64))
+    let iz = turned(load_f64(dir + 16u64))
+    let s0 = enters(root, eye, ix, iy, iz, from, far)
+    if s0 > 1.0e29 { return 0u32 }
+    // Floats count from where the ray enters the box of all snow.
+    let ox = f((load_f64(eye) + load_f64(dir) * s0).to_f32())
+    let oy = f((load_f64(eye + 8u64) + load_f64(dir + 8u64) * s0).to_f32())
+    let oz = f((load_f64(eye + 16u64) + load_f64(dir + 16u64) * s0).to_f32())
+    let wx = f(ix.to_f32())
+    let wy = f(iy.to_f32())
+    let wz = f(iz.to_f32())
+    let nx = if ix < 0.0 { 96u64 } else { 0u64 }
+    let ny = if iy < 0.0 { 96u64 } else { 0u64 }
+    let nz = if iz < 0.0 { 96u64 } else { 0u64 }
+    let reach = less(far - s0, 1.0e29).to_f32() * 1.000001f32 + 0.001f32
+    let tree = load_u64(g + 48u64)
+    let pieces = load_u64(cover + 24u64)
+    let nodes = room(8192)
+    let list = room(4096)
+    let near = room(4096)
+    store_u32x16(nodes, splat_u32x16(0u32))
+    let head = 0u64
+    let tail = 1u64
+    let n = 0u64
+    while head < tail && n < 900u64 {
+        let a = tree + load_u32(nodes + head * 4u64).to_u64() * 224u64
+        let b = tree + load_u32(nodes + head * 4u64 + 4u64).to_u64() * 224u64
+        let t0 = high(high(f(0.0f32), (two(a + nx, b + nx) - ox) * wx), high((two(a + 32u64 + ny, b + 32u64 + ny) - oy) * wy, (two(a + 64u64 + nz, b + 64u64 + nz) - oz) * wz))
+        let t1 = low(low(f(reach), (two(a + 96u64 - nx, b + 96u64 - nx) - ox) * wx), low((two(a + 128u64 - ny, b + 128u64 - ny) - oy) * wy, (two(a + 160u64 - nz, b + 160u64 - nz) - oz) * wz))
+        let kid = join_u32x8_u32x16(load_u32x8(a + 192u64), load_u32x8(b + 192u64))
+        let in = (t0 <= t1) & (counted() < splat_u32x16(((tail - head) * 8u64).to_u32()))
+        let inner = in & (kid < splat_u32x16(0x80000000u32))
+        let leaf = in & (kid >= splat_u32x16(0x80000000u32))
+        head = head + 2u64
+        // Where only one waited, its neighbour's place stays empty.
+        if tail < head { tail = head }
+        store_u32x16(nodes + tail * 4u64, compress_u32x16(kid, inner, splat_u32x16(0u32)))
+        store_u32x16(list + n * 4u64, compress_u32x16(kid ^ splat_u32x16(0xffffffffu32), leaf, splat_u32x16(0u32)))
+        store_f32x16(near + n * 4u64, compress_f32x16(t0, leaf, f(0.0f32)))
+        tail = tail + bits_f32x16(inner).popcount().to_u64()
+        n = n + bits_f32x16(leaf).popcount().to_u64()
+        if tail > 2000u64 && head < tail {
+            tail = moved(nodes, head, tail)
+            head = 0u64
+        }
+    }
+    let lim = 1.0e300
+    let best = Found { ok: false, t: 0.0, s: 0.0, deep: 0.0, lie: 1.0 }
+    let who = 0u64
+    let mine = still()
+    let whose = still()
+    let frame = 0xffffffffu32
+    while n > 0u64 {
+        // The nearest box first: snow in it hides what lies behind.
+        let k = 0u64
+        let i = 1u64
+        let t = load_f32(near)
+        while i < n {
+            let e = load_f32(near + i * 4u64)
+            if e < t {
+                t = e
+                k = i
+            }
+            i = i + 1u64
+        }
+        if t > reach { n = 0u64 } else {
+            let p = pieces + load_u32(list + k * 4u64).to_u64() * 360u64
+            n = n - 1u64
+            store_u32(list + k * 4u64, load_u32(list + n * 4u64))
+            store_f32(near + k * 4u64, load_f32(near + n * 4u64))
+            mine = own(p, eye, dir, mine, load_u32(p + 352u64) == frame)
+            frame = load_u32(p + 352u64)
+            let q = find(p, mine, from, far, pixel, lim, seen)
+            if q.ok {
+                if !seen { return 1u32 }
+                if !best.ok || q.s < best.t {
+                    best = q
+                    who = p
+                    whose = mine
+                    lim = q.s
+                    let e = (q.s - s0).to_f32() * 1.000001f32 + 0.001f32
+                    if e < reach { reach = e }
+                } else {
+                    if !(best.s < q.t) { return asked(cover, eye, dir, ix, iy, iz, from, far, pixel, hit) }
+                }
+            }
+        }
+    }
+    if !best.ok { return 0u32 }
+    tell(who, whose, eye, dir, pixel, best, hit)
+    1u32
+}
+
+// Two pieces of snow run into each other at this place: then the order of the older tree of two boxes a node decides, piece after piece.
+@inline(never)
+fn asked(cover: u64, eye: u64, dir: u64, ix: f64, iy: f64, iz: f64, from: f64, end: f64, pixel: f64, hit: u64) -> u32 {
+    let far = end
+    let node = load_u64(cover + 56u64)
+    let order = load_u64(cover + 80u64)
+    let pieces = load_u64(cover + 24u64)
+    let st = room(256)
+    let n = 1u64
+    let any = 0u32
+    store_u32(st, 0u32)
+    while n > 0u64 {
+        n = n - 1u64
+        let q = node + load_u32(st + n * 4u64).to_u64() * 64u64
+        if enters(q, eye, ix, iy, iz, from, far) <= 1.0e29 {
+            let left = load_u32(q + 56u64)
+            let right = load_u32(q + 60u64)
+            if left >= 0x80000000u32 {
+                let k = load_u32(q + 48u64).to_u64()
+                while k < load_u32(q + 52u64).to_u64() {
+                    let p = pieces + load_u32(order + k * 4u64).to_u64() * 360u64
+                    let o = own(p, eye, dir, still(), false)
+                    let e = find(p, o, from, far, pixel, 1.0e300, true)
+                    if e.ok {
+                        far = e.t
+                        tell(p, o, eye, dir, pixel, e, hit)
+                        any = 1u32
+                    }
+                    k = k + 1u64
+                }
+            } else {
+                let a = enters(node + left.to_u64() * 64u64, eye, ix, iy, iz, from, far)
+                let b = enters(node + right.to_u64() * 64u64, eye, ix, iy, iz, from, far)
+                let first = a <= b
+                let other = if first { b } else { a }
+                let nearer = if first { a } else { b }
+                if other < 1.0e29 {
+                    store_u32(st + n * 4u64, if first { right } else { left })
+                    n = n + 1u64
+                }
+                if nearer < 1.0e29 {
+                    store_u32(st + n * 4u64, if first { left } else { right })
+                    n = n + 1u64
+                }
+            }
+        }
+    }
+    any
+}

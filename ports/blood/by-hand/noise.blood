@@ -1,0 +1,30 @@
+// The smooth noise of the rock towns (noise3 of civ/rock/crust.hpp): eight hashed corners of a cube and what lies between them.
+// C++ hashes one corner after another, here the eight stand side by side. The same steps in the same order, so the same number to the last bit.
+
+fn hashed(q: u64x8) -> f64x8 {
+    let a = (q ^ (q >> splat_u64x8(31u64))) * splat_u64x8(0xbf58476d1ce4e5b9u64)
+    let b = (a ^ (a >> splat_u64x8(29u64))) * splat_u64x8(0x94d049bb133111ebu64)
+    count_u64x8_f64x8((b ^ (b >> splat_u64x8(32u64))) >> splat_u64x8(11u64)) * splat_f64x8(0.00000000000000011102230246251565)
+}
+
+fn soft(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+
+pub fn noise3(x: f64, y: f64, z: f64, seed: u32) -> f64 {
+    let fx = floor_f64(x)
+    let fy = floor_f64(y)
+    let fz = floor_f64(z)
+    let a = 0x9e3779b97f4a7c15u64
+    let b = 0xc2b2ae3d27d4eb4fu64
+    let c = 0x165667b19e3779f9u64
+    let i = splat_u64x8(cut_f64_u64(fx) * a) + from_u64x8([0u64, a, 0u64, a, 0u64, a, 0u64, a])
+    let j = splat_u64x8(cut_f64_u64(fy) * b) + from_u64x8([0u64, 0u64, b, b, 0u64, 0u64, b, b])
+    let k = splat_u64x8((cut_f64_u64(fz) * c)) + from_u64x8([0u64, 0u64, 0u64, 0u64, c, c, c, c])
+    let h = hashed(i ^ j ^ k ^ splat_u64x8(seed.to_u64() * 0x27d4eb2f165667c5u64))
+    let p = low_f64x8_f64x4(mix_f64x8[0, 2, 4, 6, 1, 3, 5, 7](h, h))
+    let q = high_f64x8_f64x4(mix_f64x8[0, 2, 4, 6, 1, 3, 5, 7](h, h))
+    let e = list_f64x4(p + (q - p) * splat_f64x4(soft(x - fx)))
+    let v = soft(y - fy)
+    let near = e[0] + (e[1] - e[0]) * v
+    let far = e[2] + (e[3] - e[2]) * v
+    near + (far - near) * soft(z - fz)
+}
