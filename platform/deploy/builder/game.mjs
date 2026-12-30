@@ -372,11 +372,13 @@ const ours = SLOTS.map(s => `tcp ${front} ${8101 + s}`);
 // Where players fly now: a slot, or 'live' for the old game, which every route names last
 const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.trim()).reduce((at, l) => at ?? (ours.includes(l) ? ours.indexOf(l) : l && !/^(page|some) /.test(l) ? 'live' : null), null);
 // Whoever flies on a version of ours that the link named until now is let go, also from a trial. Who flies in the old game stays there until they leave.
-// On the players' link a version needs the benchmark's yes in ~/cpuw/checks, unless players had it before or it is the emergency version (book.safe): the way back is always open.
+// On the players' link a version needs the benchmark's yes in ~/cpuw/checks and no ~/cpuw/trains/VERSION/no, unless players had it before or it is the emergency version (book.safe): the way back is always open.
 async function turn(slot, link = 'link', why = 'a new version was put in', by_itself = false) {
   const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
   const known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
   if (link === 'link' && version && !known && answer(`${HOME}/checks/${version}.json`).passed !== true) throw Error(`${version} has not passed the benchmark's flights`);
+  const no = `${HOME}/trains/${version}/no`;
+  if (link === 'link' && version && !known && existsSync(no)) throw Error(`${version} stays away from the players: ${readFileSync(no, 'utf8').trim()}`);
   const real = link === 'link' ? null : await serving('link'), old = SLOTS.filter(s => s !== slot && s !== real /* a test lets no real player go */ && lines.some(l => l.endsWith(ours[s]))), others = lines.filter(l => !ours.includes(l) && !l.startsWith('some '));
   await LINKS[link].write([...others.filter(l => l.startsWith('page ')), ...(slot === 'live' ? [] : [ours[slot]]), ...others.filter(l => !l.startsWith('page '))].join('\n') + '\n');
   appendFileSync(`${HOME}/turns-${link}.jsonl`, JSON.stringify({slot, version, since: new Date().toISOString().slice(0, 19) + 'Z', before: turns(link).at(-1)?.version ?? null, why, by_itself}) + '\n');
@@ -390,13 +392,14 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
 const LOW = 3000, STOLEN = 10, LATE = 20;
 // Every picture waits for its slowest VM. One that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later than the middle one of its version,
+// or does not draw at all because the running world reaches it too late,
 // makes way for one from ~/cpuw/waiting.json (addresses of VMs that `bank` took in and that have nothing to do). Only in versions that the link leads to, one at a time, also while
 // somebody flies: it goes on drawing until the new one draws, and the others take over what it had begun. What was found and done is in ~/cpuw/exchanges.jsonl
 const lately = new Map;
 let change = null;
 async function exchange(rows) {
   const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
-  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), {stolen: r.stolen, late: r.late}].slice(-3)); else lately.delete(r.address);
+  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), {stolen: r.stolen, late: r.late, away: r.away}].slice(-3)); else lately.delete(r.address);
   const list = HOME + '/waiting.json', number = a => machines.indexOf(a) + 1;
   if (change) {
     const {slot, old, next, until} = change, h = await health(slot);
@@ -411,10 +414,10 @@ async function exchange(rows) {
     return;
   }
   const at = await serving('link'), long = (r, what, over) => { const v = lately.get(r.address); return v.length === 3 && v.every(x => x[what] > over); };
-  const noisy = rows.filter(r => r.role === 'drawing' && r.slot === at && (long(r, 'stolen', STOLEN) || long(r, 'late', LATE))).sort((a, b) => b.stolen - a.stolen || b.late - a.late)[0];
+  const noisy = rows.filter(r => r.role === 'drawing' && r.slot === at && (long(r, 'away', 0) || long(r, 'stolen', STOLEN) || long(r, 'late', LATE))).sort((a, b) => b.away - a.away || b.stolen - a.stolen || b.late - a.late)[0];
   if (!noisy) return;
   const {pilots} = await health(noisy.slot), waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [], next = waiting[0];
-  say({slot: noisy.slot, machine: noisy.machine, lost: noisy.stolen, late: noisy.late, players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
+  say({slot: noisy.slot, machine: noisy.machine, lost: noisy.stolen, late: noisy.late, away: noisy.away, players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
   lately.delete(noisy.address); // said again after three more minutes
   if (!next) return;
   writeFileSync(list, JSON.stringify(waiting.slice(1)));
@@ -438,7 +441,10 @@ async function guard() {
     // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
     for (const s of SLOTS) {
       const h = await health(s).catch(() => null), delays = h?.pilots ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
-      for (const r of rows) if (r.role === 'drawing' && r.slot === s && delays.length) r.late = (h.nodes.find(n => n.id === r.machine)?.delayMs ?? 0) - delays[delays.length >> 1];
+      for (const r of rows) if (h && r.role === 'drawing' && r.slot === s) {
+        r.away = h.connected.some(c => c.id === r.machine && !c.syncing) ? 0 : 1;
+        if (delays.length) r.late = (h.nodes.find(n => n.id === r.machine)?.delayMs ?? 0) - delays[delays.length >> 1];
+      }
     }
     appendFileSync(HOME + '/machines.jsonl', rows.map(({address, ...r}) => JSON.stringify(r) + '\n').join(''));
     writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
