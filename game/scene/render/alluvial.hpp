@@ -72,6 +72,7 @@ template<class T> inline Site<T> reach(T bed,T z,T margin,T overlap,T pool,T wet
     return {storage*aerated*(T(1)-loss),loss,reed};
 }
 inline Site<double> at(const Frame& f){
+    if(f.landSheet.inside>.5)return {};      // the older rivers do not run on land that was worked out step by step
     float longTerm=aquifer::storage(f.chart,f.bedOffset-f.low-f.steps.own);
     if(!(f.riverCover>0.f||f.lakeStage>0.f||longTerm>0.f))return {};
     auto s=riparian::at(f);

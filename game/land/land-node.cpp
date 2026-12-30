@@ -46,7 +46,7 @@ static napi_value brook(napi_env e,napi_callback_info i){double* p=asked(e,i);if
 // sides of a cut. The frame stores distance in game units. Bootstrapping
 // the river table never calls the complete surface via this entry.
 static napi_value footing(napi_env e,napi_callback_info i){
-    double* p=asked(e,i,11); if(!p)return nullptr;
+    double* p=asked(e,i,12); if(!p)return nullptr;
     using namespace peri;
     if(p[0]!=0||!plates::pelagos().bed){p[4]=NAN;return nullptr;}
     const double r=std::hypot(p[1],p[2],p[3]);
@@ -58,7 +58,7 @@ static napi_value footing(napi_env e,napi_callback_info i){
     p[5]=p[4]-h->desertRise+h->bedOffset;
     p[6]=h->steps.own;
     p[7]=h->desertRise;
-    p[8]=h->riverCover;p[9]=h->riverDepth;p[10]=h->riverWet;
+    p[8]=h->riverCover;p[9]=h->riverDepth;p[10]=h->riverWet;p[11]=h->lakeStage;      // of the still water here, metres over the sea; 0: none
     return nullptr;
 }
 // The ground under one tree, with the picture's own functions in the order of stands.hpp.

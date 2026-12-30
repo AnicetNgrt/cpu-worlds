@@ -1835,7 +1835,8 @@ struct Frame {
             surface=std::clamp(std::max(floor,stage),sea,17800.);bedOffset=float(std::min(0.,floor-surface));sheetShift=float(former-surface);
             riverWet*=float(keep);riverCover*=float(keep);riverDepth*=float(keep);riverRise*=float(keep);plunge*=float(keep);riverJet*=float(keep);desertRise*=float(keep);
             lakeStage=landSheet.water>0.f&&w>.5?float(surface-7790.):lakeStage*float(keep);
-            if(keep<=0.){desert.rise=desert.over=0.f;desert.close=false;riverMargin=riverEdge=1.e6f;riverSlope=riverCourse={};trunkImmersion=0.f;}
+            if(keep<=0.){riverMargin=riverEdge=1.e6f;riverSlope=riverCourse={};trunkImmersion=0.f;}
+            desert.rise=desertRise;desert.over=dunes::curve(desertRise/1.5f);desert.close=desertRise>.02f;
             if(landSheet.water>0.f&&w>.5){riverWet=riverCover=1.f;riverDepth=landSheet.water;riverMargin=riverEdge=landSheet.river<0.f?std::min(landSheet.river,bedOffset):bedOffset;if(landSheet.river<0.f)lakeStage=0.f;}
         }
         scalarHeight=surface*1.e-6;

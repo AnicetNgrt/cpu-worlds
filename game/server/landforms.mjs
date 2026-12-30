@@ -10,7 +10,7 @@ const native=createRequire(import.meta.url)('./land.node')
 export const landforms=native.state()
 // PERI_RANGES_BROOKS=1 only together with a picture that has the brook rule for new land (a3639's brooks-patch): new islands get brooks of their own, and brooks on new land cut less deep
 export const brooks=landforms.squares>0&&true
-const solved=landforms.squares>0,valleys=landforms.valleys>0,pits=landforms.craters>0,dry=landforms.deserts>0,p=new Float64Array(11),RADIUS=[1e7,1.6e7,1.42e6,1.4e7,1.1e7]
+const solved=landforms.squares>0,valleys=landforms.valleys>0,pits=landforms.craters>0,dry=landforms.deserts>0,p=new Float64Array(12),RADIUS=[1e7,1.6e7,1.42e6,1.4e7,1.1e7]
 function place(body,x,y,z){const k=RADIUS[body]/Math.sqrt(x*x+y*y+z*z);p[0]=body;p[1]=x*k;p[2]=y*k;p[3]=z*k}
 // Metres of solved land at this direction; `inside` afterwards: 0 outside, 1 well inside a solved square, where other rules of relief stay out
 export let inside=0

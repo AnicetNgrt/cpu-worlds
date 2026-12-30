@@ -889,10 +889,8 @@ export function surfaceHeight(id,nx,ny,nz,info,range){
       sum=hit[4]
       info.alt=sum; info.bed=hit[5]; info.sand=hit[7]
       info.weight=hit[8]; info.riverDepth=hit[9]; info.wet=hit[10]
-      if(lake?.head>0){
-        info.lakeShelf=hit[5]
-        info.lakeDepth=Math.max(0,7790+lake.head-hit[5])
-      }
+      info.lakeShelf=hit[5]
+      info.lakeDepth=hit[11]>0?Math.max(0,7790+hit[11]-hit[5]):0
     }
   }
   // ice lies on the sea and on the lowest shore, after everything else
