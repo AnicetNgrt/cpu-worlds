@@ -455,7 +455,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and vm.heard < ? and ? > ?', (now - SILENT, now - SILENT, Queue.since)).fetchall():
             db.execute("update handed set ended=?, how='lost' where job=? and flight=? and language=? and n=?", (now, *tuple(r)[:4]))
             if db.execute("select 1 from run where flight=? and language=? and n=? and vm=? and state='running'", tuple(r)[1:]).fetchone():
-                again(db, tuple(r)[1:4], 'its VM went silent')
+                again(db, tuple(r)[1:4], 'its VM went silent', 2 * AGAIN)  # mostly the VM's fault, but a run may also end its VM
             alone(db, r['job'])
         if Queue.since < now - 180:  # who says nothing for so long while others do is switched off or broken: `run` deletes it
             db.execute('update vm set left=? where left is null and heard < ?', (now, now - 180))

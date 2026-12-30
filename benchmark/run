@@ -164,7 +164,7 @@ class Keeper:
     """Keeps as many VMs at work as the work needs."""
 
     def __init__(self):
-        self.step, self.since, self.quiet, self.low, self.told = 0, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
+        self.step, self.since, self.quiet, self.low, self.told = None, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
         self.busy = threading.Thread()  # builds and queues
         self.made, self.away, self.hosts, self.checked, self.bad = [], {}, set(), 0, {}  # bad: {language: its commit that did not build or came already}
 
@@ -226,6 +226,8 @@ class Keeper:
         stay = [v for v in there if v['id'] not in self.away and v not in over]
         placed = {host(v) for v in stay if v['ip']}
         self.hosts |= placed
+        if self.step is None:  # this process has just begun: it goes on with the VMs that are there
+            self.step = next((i for i, n in enumerate(STEPS) if n >= 0.9 * len(stay)), len(STEPS) - 1)
         most = min(STEPS[self.step], now['waiting'] + now['running'], max(20, int(now['work_s'] / 120)))  # for 2 minutes of work no VM is started
         self.made = [m for m in self.made if m[0] > time.time() - 300]
         lately, back = sum(n for _, n in self.made), sum(t > time.time() - 300 for t in self.away.values())
