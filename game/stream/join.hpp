@@ -2,6 +2,7 @@
 // and a native program can use Player itself. All numbers are little endian.
 #pragma once
 #include "../worker/server/strip.hpp"
+#include "still.hpp"
 #include "video.hpp"
 #include <atomic>
 #include <chrono>
@@ -23,10 +24,10 @@ inline uint32_t us(Clock::time_point a, Clock::time_point b) { return uint32_t(s
 struct Head { // in front of every message to the program
   uint32_t size; // of all that follows this number
   uint16_t kind;
-  uint16_t quality; // begin: tenths of an x264 CRF step
+  uint16_t quality; // begin: tenths of an x264 CRF step, or the quality of a JPEG
   uint32_t player, picture;
   uint16_t x, y, w, h; // piece: its place in the picture. begin: w and h of the picture
-  uint16_t left, top;  // piece: where that place begins in what the worker drew
+  uint16_t left, top;  // piece: where that place begins in what the worker drew. begin: left 1 = every picture a JPEG that stands alone, without its lights
 };
 static_assert(sizeof(Head) == 28);
 enum Kind { Piece = 1, Leave, Key, Begin, Drop }; // Key: the next picture must stand alone. Drop: this picture will not be finished
@@ -45,6 +46,7 @@ using Give = std::function<void(const Bytes &)>;
 struct Picture {
   uint32_t number = 0;
   int width = 0, height = 0, quality = 0;
+  bool still = false;
   size_t covered = 0; // pixels that are there
   std::set<uint32_t> taken; // places of the pieces that came. The first answer counts
   std::vector<Head> held; // pieces that came empty: they keep what the player saw last
@@ -91,6 +93,16 @@ class Player {
         fresh = key;
         key = false;
       }
+      if (p->still) {
+        Bytes out(sizeof(Coded));
+        still(p->planes.data(), unsigned(p->width), unsigned(p->height), p->quality, out);
+        const Coded head{uint32_t(out.size() - 4), id, p->number, 1, us(p->first, p->last), us(p->last, Clock::now()), 0, 0};
+        std::memcpy(out.data(), &head, sizeof head);
+        give(out);
+        std::lock_guard l(gate);
+        spare.push_back(std::move(p->planes));
+        continue;
+      }
       if (!video || video->width != p->width || video->height != p->height) {
         video = std::make_unique<Video>(p->width, p->height, 4, float(p->quality) / 10);
         fresh = true;
@@ -129,6 +141,7 @@ public:
     p->width = h.w;
     p->height = h.h;
     p->quality = h.quality;
+    p->still = h.left == 1;
     std::lock_guard l(gate);
     if (!spare.empty()) { p->planes = std::move(spare.back()); spare.pop_back(); }
     p->planes.resize(size_t(h.w) * h.h * 3 / 2);

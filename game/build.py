@@ -118,8 +118,10 @@ def steps():
     s['entry'] = tree('worker'), entry, lambda d: run(entry, d)
     draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
     s['draw'] = tree('worker'), draw, lambda d: run(draw, d)
-    join = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-pthread']
+    join = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
     s['join'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, join, lambda d: run(join, d)
+    deal = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', '-Wextra', 'stream/deal.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
+    s['deal'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, deal, lambda d: run(deal, d)
     # The scene's own ground, so that players stand on what the picture shows. -I/usr/include/node: the headers of the system's Node.
     land = ['g++', '-std=c++20', '-I/usr/include/node', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS',
             *EXACT, '-O1', '-fPIC', '-fvisibility=hidden', '-fvisibility-inlines-hidden', '-fno-gnu-unique', '-Wl,-Bsymbolic-functions', '-w',
@@ -227,7 +229,7 @@ def main():
                 print(f'FAILED  {e}', file=sys.stderr, flush=True)
     if failed:
         sys.exit(f'{failed} objects failed')
-    for name, target in (('join', 'join'), ('land', 'land.node')):
+    for name, target in (('join', 'join'), ('deal', 'deal'), ('land', 'land.node')):
         if name in objects: # a new file each time: the old one may be in use
             shutil.copy(objects[name], f'{OUT}/{target}.new')
             os.replace(f'{OUT}/{target}.new', f'{OUT}/{target}')
