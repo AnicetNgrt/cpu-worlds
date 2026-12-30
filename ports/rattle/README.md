@@ -14,7 +14,7 @@ Commit [`3237c14`](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d
 
 The part of the game that is written in Rattle, `game/core`, is used as it is, not translated.
 
-**State:** `traffic` and `cable` run in Rattle inside the C++ player, and its pictures of one flight are the same as those of C++. The whole program does not run yet, so there is no `build.sh` and Rattle is not in the benchmark.
+**State:** `scene`, `player`, `cable`, `traffic`, the town of the aqueduct and four sets of places run in Rattle, linked with C++ for the other towns. `traffic` alone in Rattle draws four pictures of one flight equal to C++ in every pixel. All towns are not built yet, so there is no `build.sh` and Rattle is not in the benchmark.
 
 ## Limits and traps
 
@@ -29,3 +29,4 @@ The part of the game that is written in Rattle, `game/core`, is used as it is, n
 - The library's atomics have no `from_ptr`.
 - A variable declared without a value makes the front end follow it through all branches. The largest function took 190 s that way and takes 15 s with a value.
 - What is declared in a block ends with it, also a buffer whose address went elsewhere. All frames stand at the top of their function.
+- `traffic` turns negative numbers into unsigned 64-bit ones. C++ does not define that and its x86-64-v3 code wraps them. Rattle's `as u64` gives 0, which moved up to 28 pixels per picture. `wrap64` in `px.rt` does what the processor does.

@@ -103,6 +103,15 @@ by_lane!(ul2d, u64 => f64, a => a as f64);
 by_lane!(l2f, i64 => f32, a => a as f32);
 by_lane!(ul2f, u64 => f32, a => a as f32);
 by_lane!(d2i, f64 => u32, a => unsafe { a.to_int_unchecked::<i32>() } as u32);
+// To 64 bits without a sign. C++ leaves negative numbers undefined here, but the game has some, so this gives what an x86-64-v3 processor gives: they wrap.
+#[inline(always)]
+pub fn wrap64(a: f64) -> u64 {
+    let low = unsafe { a.to_int_unchecked::<i64>() };
+    let high = unsafe { (a - 9223372036854775808.0f64).to_int_unchecked::<i64>() };
+    (low | (high & (low >> 63u32))) as u64
+}
+by_lane!(d2ul, f64 => u64, a => wrap64(a));
+by_lane!(f2ul, f32 => u64, a => wrap64(a as f64));
 by_lane!(d2l, f64 => u64, a => unsafe { a.to_int_unchecked::<i64>() } as u64);
 by_lane!(f2l, f32 => u64, a => unsafe { a.to_int_unchecked::<i64>() } as u64);
 by_lane!(f2u, f32 => u32, a => unsafe { a.to_int_unchecked::<i64>() } as u32);

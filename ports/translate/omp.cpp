@@ -84,7 +84,7 @@ template<class T,class S>int nextDispatch(int*last,T*lower,T*upper,S*stride){
  return 1;
 }
 }
-thread_local unsigned wanted; // threads of the next team, 0 if the program did not say
+static thread_local unsigned wanted; // threads of the next team, 0 if the program did not say
 extern "C" void __kmpc_push_num_threads(void*,int,int count){wanted=unsigned(count);}
 extern "C" void __kmpc_fork_call(void*,int count,void(*fn)(),...){
  if(count<0||unsigned(count)>capacity)std::abort();

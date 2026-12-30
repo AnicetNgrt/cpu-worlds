@@ -409,7 +409,7 @@ class Function:
                 return f'({self.signed(a)} as {"i" + str(BITS[e]) + " as " if c == "sext" else ""}{u})'
             if c in ('fptosi', 'fptoui'):
                 if c == 'fptoui' and e == 'i64':
-                    return f'({x} as {u})'
+                    return f'wrap64({x})' if f == 'f64' else f'wrap64({x} as f64)'
                 i = 'i64' if c == 'fptoui' and e == 'i32' else 'i32' if BITS[e] < 32 else f'i{BITS[e]}'
                 return f'(unsafe {{ {x}.to_int_unchecked::<{i}>() }} as {u})'
             return f'({x} as {u})'
@@ -440,7 +440,7 @@ class Function:
             return f'{("l" if long else "i") if c == "sitofp" or small else "ul" if long else "u"}2{"f" if e == "f32" else "d"}({x})'
         if c in ('fptosi', 'fptoui'):
             long = e == 'i64'
-            text = f'{"f" if f == "f32" else "d"}2{"l" if long else "i" if c == "fptosi" or BITS[e] < 32 else "u"}({x})'
+            text = f'{"f" if f == "f32" else "d"}2{("l" if c == "fptosi" else "ul") if long else "i" if c == "fptosi" or BITS[e] < 32 else "u"}({x})'
             return f'{text}.cast::<{u}>()' if BITS[e] < 32 else text
         raise ValueError((c, s, t))
 
