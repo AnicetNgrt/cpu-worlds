@@ -5,7 +5,7 @@
 
 VIEWS has one view a line, see views.mjs:   dunes 0 dune-field 3000 20 0 25
 Each picture becomes OUT_DIR/NAME.png, and one line of numbers is printed: time, CPU-seconds, slowest tile.
-$CPUW_DATA (~/cpuw-data) holds maps/ from data.json, and world/ with a saved moment: air, sea, trains, people."""
+$CPUW_DATA (~/cpuw-data) holds maps/ and server/ from data.json, and world/ with a saved moment: air, sea, trains, people."""
 import argparse, json, os, shutil, struct, subprocess, sys, tempfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,8 +47,12 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         for folder in ('flux', 'aircache'):
             os.symlink(f'{DATA}/world/{folder}', f'{work}/{folder}')
+        # The gateway's compiled parts and tables are data, and it wants them beside its code.
+        shutil.copytree(f'{HERE}/../server', f'{work}/server')
+        for n in os.listdir(f'{DATA}/server'):
+            os.symlink(f'{DATA}/server/{n}', f'{work}/server/{n}')
         subprocess.run(['node', f'{HERE}/views.mjs', f'{work}/cameras', now, os.path.abspath(a.views)], check=True, cwd=DATA, stdout=sys.stderr,
-                       env={**base, **settings('gateway', cache)})
+                       env={**base, **settings('gateway', cache), 'GAME_SERVER': f'{work}/server'})
         env = {**base, **settings('worker', cache), 'PERI_PLACE_FOLDER': work, 'PERI_SKY_CACHE': cache}
         with open(f'{out}/errors.txt', 'w') as errors:
             r = subprocess.run([program, f'{work}/cameras', str(a.threads)], cwd=work, env=env, stderr=errors,

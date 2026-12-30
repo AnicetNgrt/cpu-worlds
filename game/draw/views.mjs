@@ -5,7 +5,7 @@
 //   SUN    height of the sun in degrees, the nearest hour that has it
 import {writeFileSync,readFileSync} from 'node:fs'
 const [out,now,list]=[process.argv[2],Number(process.argv[3]),process.argv[4]]
-const S=new URL('../server',import.meta.url).pathname
+const S=process.env.GAME_SERVER
 const sites=await import(S+'/sites.mjs'),{position,directions}=await import(S+'/ephemeris.mjs'),{surfaceHeight}=await import(S+'/surface.mjs')
 const bodies=[[-17,-10,36,10],[24,6,69,16],[-5,3,24,1.42],[55,-22,-48,14],[-68,24,-24,11]].map((b,id)=>({id,pos:b.slice(0,3),radius:b[3]}))
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],mul=(a,s)=>a.map(v=>v*s),add=(a,b)=>a.map((v,i)=>v+b[i]),sub=(a,b)=>a.map((v,i)=>v-b[i])
