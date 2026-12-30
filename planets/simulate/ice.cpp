@@ -85,11 +85,11 @@ void Sheet::flow() {
 }
 
 // One row of the solver below, 16 cells at once. A black cell reads only white ones, which keep their value.
-static void relax(int n, int W, int white, float push, float* s, const float* x, const float* y, const float* known, const float* one, const float* floor) {
+static void relax(int n, int W, int white, float push, float edge, float* s, const float* x, const float* y, const float* known, const float* one, const float* floor) {
   const float *up = s - W, *down = s + W, *y2 = y + W;
 #pragma GCC ivdep
   for (int i = 0; i < n; i++) {
-    const float want = (known[i] + x[i] * s[i - 1] + x[i + 1] * s[i + 1] + y[i] * up[i] + y2[i] * down[i]) * one[i], next = s[i] + push * (want - s[i]), top = next > floor[i] ? next : floor[i];
+    const float want = (known[i] + x[i] * s[i - 1] + x[i + 1] * s[i + 1] + y[i] * up[i] + y2[i] * down[i]) * one[i], next = s[i] + (i == 0 || i == n - 1 ? edge : push) * (want - s[i]), top = next > floor[i] ? next : floor[i];
     s[i] = (i & 1) == white ? top : s[i];
   }
 }
@@ -106,7 +106,8 @@ void Sheet::settle_surface(float dt) {
 #pragma omp parallel for schedule(static)
     for (int r = 0; r < faces * n; r++) {
       const int row = at(r / n, 0, r % n), white = (r % n + sweep) % 2;
-      relax(n, W, white, push, &surface[row], &kx[row], &ky[row], &dropped[row], &give[row], &bed[row]);
+      const float edge = planet ? 1 : push;  // across a cube edge the chessboard does not continue, so there the step is not overshot
+      relax(n, W, white, r % n == 0 || r % n == n - 1 ? edge : push, edge, &surface[row], &kx[row], &ky[row], &dropped[row], &give[row], &bed[row]);
     }
     if (planet) copy_rim(surface);
   }
