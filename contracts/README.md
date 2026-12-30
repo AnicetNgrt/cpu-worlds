@@ -6,6 +6,7 @@ What one part gives another. These are first drafts, meant to be improved quickl
 | --- | --- | --- |
 | [`planet-state.md`](planet-state.md): what the planet is at any spot and scale | Planets | Engine, platform |
 | [`ready-tiles.md`](ready-tiles.md): land and air worked out ahead by background VMs, draft | Planets and engine | Drawing VMs |
+| [`town-seat.md`](town-seat.md): how each town stands in its land: heights, foundations, streets, and what it does to the ground, draft | Planets | Engine, platform |
 | [`scene.md`](scene.md): cities, ships, moving things, lights | Engine | Platform |
 | [`frame.md`](frame.md): camera in, finished picture out, and its cost | Engine | Platform |
 | [`release.md`](release.md): how an area hands over what goes live | Platform | Everyone |

@@ -1,0 +1,76 @@
+# Town seat: how a town stands in its land, draft 1
+
+Owner: planets. Readers: engine (bricks, exact shapes, tiles), platform (feet). Draft of 31 December 2026, open to changes until the first town is live.
+
+**One file for each town, `NAME.seat`**, written by one program from the town's plan and the causes round it. Nobody edits it. All that depends on the ground is made from it in one run: written towns, stored ground, walls for flyers, floors, cuts, people's ways, garden beds, berths, start points of trips. So they cannot disagree.
+
+## Rules
+
+1. **Plan, form and character stay.** Every part keeps its place in the plan and its turn. Only heights, foundations, streets, stairs and walls change. All parts stand upright.
+2. **The lift is a function of the place on the ground**, `lift(x, z)`, never a list by hand. It reads the ground averaged over 16 m, so finer land with the same averages gives the same file. Buildings, squares, pads and gardens take it at their anchor and round it to **whole steps of 25 cm**. What stands on or beside a part (lamp, wall, bed, person) takes the lift of that part.
+3. **Same input, same bytes**, on every VM: whole numbers in the file, no clock, no threads in the result.
+4. **One state number for land and town.** It is the SHA-256 of the seat file. The land files round the town name the seat they were made with. If the two differ, the town is drawn with the seat and the land of the state before, both. Never half and half, and the feet follow the same number.
+5. No name of a town in any rule: it reads the **kind** and the land.
+
+## Kinds
+
+| Kind | What the rule does |
+| --- | --- |
+| `ground` | Streets follow the slope, terraces between them, foundations to the rock |
+| `wall` | Terraces on a crater or canyon wall: decks on arches on piers, feet on the slope |
+| `ice` | Nothing is founded. Runners, piles and stairs on the measured ice |
+| `shore` | Quays and piers along the real shore line, their heads where boats float |
+| `span` | Bridge, dam, aqueduct: ends on rock, over a real gap or water |
+| `cave` | Hall in the rock: roof thickness, mouth and way out follow the land |
+| `sea`, `hang` | Only anchors and feet |
+
+## What the rule keeps to
+
+| What | Limit |
+| --- | --- |
+| Street for carts, for people | at most 1 in 8, 1 in 6. Steeper: stairs of 17 x 29 cm, at most 1 in 1.7. Steeper still: the street is held by walls |
+| Terrace | level across a building, at most 6 m of cut or fill behind one wall, then a second wall |
+| Door | 0 to 2 steps over its street, never under it |
+| Foundation | to 0.5 m under the lowest ground at its feet, or to rock if that lies less deep. Over 4 m, or on mud, sand or ice: piles |
+| Quay | top 1 m over the highest water with waves; at its face as deep as its boats need |
+| Bridge | only where the ground below lies 3 m lower, or water runs |
+| Water | brooks and gutters go round or under parts in drains, never through a building |
+| Pad, square | level; its ramp at most 1 in 8 |
+
+## The file
+
+Text first, one line each, then tables. Little-endian. Table offsets count from the byte after the line `end`.
+
+```
+seat 1
+town NAME KIND BODY
+origin X Y Z            metres from the planet's centre
+axes EX EY EZ UX UY UZ NX NY NZ    x along E, y up, z along N, as in place.txt
+from SHA RULE           sum of all causes and of the plan it read, version of the rule
+moved DX DY DZ TURN     from the plan's old frame to this one, 0 0 0 0 if it stays
+table NAME TYPE COLUMNS ROWS OFFSET
+end
+```
+
+| Table | Type | Columns |
+| --- | --- | --- |
+| `grid` | i32 | x0 z0 cell (cm), nx nz: the square grid of the next three, x fastest |
+| `lift` | i32 | cm, before rounding |
+| `ground` | i32 | cm in the frame: the finished ground under and round the town |
+| `made` | i16 x 2 | cm that people added (+) or took away (-), and how: 0 wild, 1 levelled, 2 cut, 3 fill, 4 dam, 5 street, 6 drain, 7 dug water. Runs out to 0 before the edge |
+| `part` | i32 | id, kind, stone, x z (cm), turn (1/65536), half length, half width (cm), y (25 cm), lift (25 cm), foot (cm under y), y at the far end of a slope (cm) |
+| `line` | i32 | part it belongs to, x y z (cm): outline of quays, course of drains |
+| `start` | i32 | x y z (cm), turn: where people arrive |
+
+**Part kinds:** 1 building, 2 street, 3 stair, 4 wall, 5 square, 6 pad, 7 quay, 8 pier, 9 bridge, 10 drain, 11 garden. **`id`** is the number of the line in the town's plan, or the maker's own count, and stays the same as long as the plan does. **Stone** is the number that the places already use for materials; what it looks like belongs to "stone and weather of the place".
+
+## Who reads what
+
+- **Bricks:** a building whose row changed only in `y` and `lift` is moved by whole steps. Changed `foot`: only its foundation is made again. Streets, stairs and walls are made again when their row changes.
+- **Exact shapes:** the town's own files, written from the seat in the same run.
+- **Ground tiles:** land without the town, plus `made`. The rule for finished tiles adds it; the causes stay as nature left them.
+- **Feet:** `ground`, then the floors, cuts and walls written from the seat.
+
+## Check, for anybody
+
+`game/places/seat/check.py [NAME...]` prints for each town, in a few minutes for all: largest gap under a building, deepest burial of a door, steepest street, largest step at the edge of the kept land, people above or below their floor. The first column is the game before the seats.
