@@ -12,7 +12,8 @@ class Iris {
     if (v.empty()) return value(at);
     std::sort(v.begin(), v.end());  // the middle of the picture's light: a few lamps, or a black sky, do not decide
     size_t a = v.size() * 3 / 10, b = std::max(a + 1, v.size() * 19 / 20); double sum = 0; for (size_t i = a; i < b; i++) sum += v[i];
-    double want = std::clamp(sum / double(b - a), -5.0, 17.0), gap = want - at;
+    double bright = v[v.size() * 97 / 100];  // but a planet before black space must not burn out
+    double want = std::clamp(std::max(sum / double(b - a), bright - 2.2), -5.0, 17.0), gap = want - at;
     if (seconds < 0) at = want;
     else { double still = 0.25, move = gap > still ? gap - still : gap < -still ? gap + still : 0; at += move * (1 - std::exp(-seconds / (move > 0 ? 0.6 : 1.8))); }  // small changes are left alone; bright is faster than dark
     return value(at);
