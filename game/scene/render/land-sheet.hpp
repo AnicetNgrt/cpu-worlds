@@ -87,7 +87,7 @@ inline double height(double x,double y,double z,double& inside){
     const Square& q=active.list[0];const double r=1.e7/std::sqrt(x*x+y*y+z*z);inside=(1-rest)*counts(q,x*q.e[0]+y*q.e[1]+z*q.e[2],x*q.f[0]+y*q.f[1]+z*q.f[2]);if(inside>0)inside*=erosion::free(x*r,y*r,z*r);return sum;
 }
 struct Eye;
-struct Kind {I kind;F share;};
+struct Kind {I kind;F share;I next;F beside;};      // next: the kind that holds the second most, and how much
 struct Here {
     const Eye* eye=nullptr;F inside=0.f,footprint=0.f;int count=0;
     struct Part {int square;F du,dv,weight;} part[SQUARES];      // the finest square first
@@ -184,20 +184,37 @@ inline F Here::lakes()const{
     }
     return out;
 }
-// The kind that holds most of a spot: the four cells round it vote with their nearness, so borders are lines and no steps.
+// Shifts a place between four cells by up to half a cell, never past them. A border between two kinds then winds as a real one does, where the cells alone would give stairs. x, y: the place in cells, less `u` and `v`; wide: of the ray, in cells.
+inline void wander(float u,float v,F x,F y,F wide,F& t,F& s){
+    F a(0.f),b(0.f);
+    for(const float often:{.5f,1.f,2.f,4.f,8.f}){
+        const F seen=.42f/(often+.5f)*smooth(.5f,.25f,wide*often);if(!any(seen>0.f))break;      // no bend narrower than two pixels
+        const F p=x*often+(u*often-std::floor(u*often)),q=y*often+(v*often-std::floor(v*often)),i=floorF(p),j=floorF(q),e=ease(p-i),f=ease(q-j);F to[2][4];
+        for(int n=0;n<4;n++){
+            const I h=hash(addi(addi(muli(addi(toI(i),ivec(int(std::floor(u*often))+(n&1))),0x2c1b3c6d),muli(addi(toI(j),ivec(int(std::floor(v*often))+(n>>1))),0x297a2d39)),ivec(int(often*2.f)*0x3d4d51cb)));
+            for(int d=0;d<2;d++)to[d][n]=toF(_mm512_and_si512(shr(h,8*d),ivec(255)))*(2.f/255.f)-1.f;
+        }
+        a=a+seen*mix(mix(to[0][0],to[0][1],e),mix(to[0][2],to[0][3],e),f);b=b+seen*mix(mix(to[1][0],to[1][1],e),mix(to[1][2],to[1][3],e),f);
+    }
+    t=sat(t+a*4.f*t*(1.f-t));s=sat(s+b*4.f*s*(1.f-s));
+}
+// The kind that holds most of a spot: the four cells round it vote with their nearness.
 inline Kind Here::id(Layer layer)const{
-    Kind out{_mm512_setzero_si512(),F(0.f)};F open(1.f);
+    Kind out{_mm512_setzero_si512(),F(0.f),_mm512_setzero_si512(),F(0.f)};F open(1.f);
     for(int k=0;k<count;k++){
         const Square& q=active.list[part[k].square];const Row* r=q.of[layer];if(!r)continue;
         const Eye::Local& a=eye->local[part[k].square];const int s=shift(q,*r);
         levels(footprint,q,*r,[&](int l,F share){
             const F here=mask(open,(part[k].weight>.5f)&(share>.4999f));if(!any(here>0.f))return;
             const int n=int(r->n>>l),z=l+s;const char* data=q.data(*r,l);
-            const F x=part[k].du*a.inv[z]+a.part[0][z],y=part[k].dv*a.inv[z]+a.part[1][z],i=floorF(x),j=floorF(y),t=x-i,v=y-j;
+            const F x=part[k].du*a.inv[z]+a.part[0][z],y=part[k].dv*a.inv[z]+a.part[1][z],i=floorF(x),j=floorF(y);F t=x-i,v=y-j;
             const I at=addi(muli(toI(hi(0.f,lo(float(n-2),j+a.whole[1][z]))),n),toI(hi(0.f,lo(float(n-2),i+a.whole[0][z])))),low=load(data,at,1),high=load(data,addi(at,ivec(n)),1);
-            const F c[4]={pick(low,U8,0),pick(low,U8,1),pick(high,U8,0),pick(high,U8,1)},w[4]={(1.f-t)*(1.f-v),t*(1.f-v),(1.f-t)*v,t*v};F best(-1.f),kind(0.f);
-            for(int m=0;m<4;m++){F all(0.f);for(int o=0;o<4;o++)all=all+mask(w[o],absF(c[o]-c[m])<.5f);const auto more=all>best;kind=sel(more,c[m],kind);best=sel(more,all,best);}
-            const auto mine=here>0.f;out.kind=toI(sel(mine,kind,toF(out.kind)));out.share=sel(mine,best,out.share);open=sel(mine,F(0.f),open);
+            const F c[4]={pick(low,U8,0),pick(low,U8,1),pick(high,U8,0),pick(high,U8,1)};F all[4],best(-1.f),kind(0.f),beside(0.f),next(0.f);
+            if(any(absF(c[0]-c[1])+absF(c[0]-c[2])+absF(c[0]-c[3])>.5f))wander(a.whole[0][z],a.whole[1][z],x,y,footprint*a.inv[z],t,v);
+            const F w[4]={(1.f-t)*(1.f-v),t*(1.f-v),(1.f-t)*v,t*v};
+            for(int m=0;m<4;m++){all[m]=F(0.f);for(int o=0;o<4;o++)all[m]=all[m]+mask(w[o],absF(c[o]-c[m])<.5f);const auto more=all[m]>best;kind=sel(more,c[m],kind);best=sel(more,all[m],best);}
+            for(int m=0;m<4;m++){const auto more=(all[m]>beside)&(absF(c[m]-kind)>.5f);next=sel(more,c[m],next);beside=sel(more,all[m],beside);}
+            const auto mine=here>0.f;out.kind=toI(sel(mine,kind,toF(out.kind)));out.share=sel(mine,best,out.share);out.next=toI(sel(mine,next,toF(out.next)));out.beside=sel(mine,beside,out.beside);open=sel(mine,F(0.f),open);
         });
     }
     return out;

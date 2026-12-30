@@ -13,6 +13,7 @@ struct Spot {
   F fx, fy, fz;               // the rest, 0-1 of 1/64 m. Only used when small shapes can be seen
   F nx, ny, nz, ux, uy, uz;   // normal of the ground without small shapes; direction up
   I rock, plant, cause;       // take the nearest cell, do not blend
+  I next_rock; F beside;      // the rock across a border close by and its share here, 0-0.5: soil and sand of both mix, bare rock does not
   F surface_age, loose, grain, sorting, roundness, soil, dust, wetness, snow, snow_density, snow_age, ice, water, warmth, swing, rain;  // swing: K from the mean of the year down to the time that is shown, for snow. ice under 12 m thick with water below it is sea ice
   F cover, plant_health, lichen, heat, sulphur, melt;
   F wind_e, wind_n;           // strongest usual wind, m/s
@@ -127,8 +128,10 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   const F size_k = exp2((clamp(middle - 3 * (1 - s.sorting), -3, 1) + 2) * 0.6f);  // in mixed ground the fine grains lie between the coarse ones and give the colour
   // Iron from weathering coats grains: red hematite where it is warm, yellow goethite where it is cool. Up to 26% in old warm wet ground.
   const F carried = covered(s.loose, 0.5f);  // deep loose ground was brought here from many rocks. Where it stays full of water the iron dissolves and the ground turns grey
-  const F iron = rind * (0.25f + 0.95f * damp * damp) * step(kelvin, 255, 300) * (20 * mix(pick(RUSTS, s.rock), f(0.45f), carried)) * mix(one, f(0.12f), step(s.wetness, 0.55f, 0.95f)), red = 0.03f + step(kelvin, 287, 303) * 0.5f;
-  C fines_k = mix(mix(rock(2, s.rock), rock(2, I{}), carried), rock(0, I{} + QUARTZITE), s.worn) * size_k + pigment(GOETHITE, iron * (1 - red)) + pigment(HEMATITE, iron * red) + stuff(humus) * (covered(s.soil, 0.35f) * mix(f(0.75f), f(0.25f), step(kelvin, 283, 300)) * mix(f(0.25f), one, step(s.rain, 300, 1300)));  // humus rots fast where it is warm, and little grows where it is dry
+  F rusts = pick(RUSTS, s.rock), own_iron = pick(IRON, s.rock), soil_iron = own_iron; C ground_down = rock(2, s.rock); const bool border = any(s.beside > 0);
+  if (border) { rusts = mix(rusts, pick(RUSTS, s.next_rock), s.beside); soil_iron = mix(own_iron, pick(IRON, s.next_rock), s.beside); ground_down = mix(ground_down, rock(2, s.next_rock), s.beside); }
+  const F iron = rind * (0.25f + 0.95f * damp * damp) * step(kelvin, 255, 300) * (20 * mix(rusts, f(0.45f), carried)) * mix(one, f(0.12f), step(s.wetness, 0.55f, 0.95f)), red = 0.03f + step(kelvin, 287, 303) * 0.5f;
+  C fines_k = mix(mix(ground_down, rock(2, I{}), carried), rock(0, I{} + QUARTZITE), s.worn) * size_k + pigment(GOETHITE, iron * (1 - red)) + pigment(HEMATITE, iron * red) + stuff(humus) * (covered(s.soil, 0.35f) * mix(f(0.75f), f(0.25f), step(kelvin, 283, 300)) * mix(f(0.25f), one, step(s.rain, 300, 1300)));  // humus rots fast where it is warm, and little grows where it is dry
   // Without air the sun's wind darkens old dust (nanometre iron).
   const F airless = s.rain + s.wetness > 0 ? zero : one, tanned = airless * step(s.surface_age, 15, 28);
   fines_k = fines_k + C{f(0.9f), f(1.0f), f(1.15f)} * (tanned * 1.6f);
@@ -217,19 +220,24 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   // ---- Colour. Water in the pores: light is thrown forward and swallowed more (Twomey 1986).
   const F wet = s.wetness * s.wetness * (3 - 2 * s.wetness), film = step(s.wetness, 0.85f, 1);
   auto wetter = [&](C k, float more) { return k * (1 + wet * more); };
-  C bare = back(wetter(rock_k, 0.8f));
+  C bare = back(wetter(rock_k, 0.8f)), scree = bare;  // solid rock; stones that broke from it
   // Layered rock has the iron of the time when it was laid down. It is pale, yellow, orange or red, by formation: a stack of 16 layers.
-  if (const F own_iron = pick(IRON, s.rock); any(own_iron > 0)) {
+  if (any(own_iron + soil_iron > 0)) {
     const F known = layered ? step(s.pixel / bed, 32, 8) : zero; const I kind = (I)(shuffle(key_of(__builtin_convertvector(whole(in_stack / (bed * 16)), I), s.rock, 21)) >> 30);
     auto stained = [&](F goethite, F hematite) { return back(wetter(rock_k + pigment(GOETHITE, goethite * own_iron) + pigment(HEMATITE, hematite * own_iron), 0.8f)); };
-    const F g = pick(KIND_GOETHITE, kind), h = pick(KIND_HEMATITE, kind); bare = stained(g, h);
-    if (any(known < 1)) { C mean = {zero, zero, zero}; for (int n = 0; n < 4; n++) mean = mean + stained(f(KIND_GOETHITE[n]), f(KIND_HEMATITE[n])) * f(0.25f); bare = mix(mean, bare, known); }
-    fines_k = fines_k + pigment(GOETHITE, mix(f(13.5f), g, known) * own_iron * 0.06f) + pigment(HEMATITE, mix(f(2), h, known) * own_iron * 0.06f);  // moving grains rub it off
+    const F g = pick(KIND_GOETHITE, kind), h = pick(KIND_HEMATITE, kind), fresh = known * exp(s.soil * -4) * (1 - 2 * s.beside);  // thin soil has the colour of the layer below it. Deep soil has crept in from many layers, and near a border from both rocks
+    const C one_layer = stained(g, h); bare = scree = one_layer;
+    if (any(fresh < 1)) { C mean = {zero, zero, zero}; for (int n = 0; n < 4; n++) mean = mean + stained(f(KIND_GOETHITE[n]), f(KIND_HEMATITE[n])) * f(0.25f); bare = mix(mean, one_layer, known); scree = mix(mean, one_layer, fresh); }
+    fines_k = fines_k + pigment(GOETHITE, mix(f(13.5f), g, fresh) * soil_iron * 0.06f) + pigment(HEMATITE, mix(f(2), h, fresh) * soil_iron * 0.06f);  // moving grains rub it off
   }
-  bare = mix(bare, seen(detail::varnish), varnish);
+  if (border) {
+    const F iron2 = pick(IRON, s.next_rock); const C across = mix(rock(0, s.next_rock), rock(1, s.next_rock), rind) + pigment(GOETHITE, iron * 0.15f * (1 - red) + 13.5f * iron2) + pigment(HEMATITE, iron * 0.15f * red + 2 * iron2);
+    scree = mix(scree, back(wetter(across, 0.8f)), s.beside);
+  }
+  bare = mix(bare, seen(detail::varnish), varnish); scree = mix(scree, seen(detail::varnish), varnish);
   // Round stones have travelled, so they come from several rocks: quartzite, basalt, sandstone.
-  const F foreign = hi(s.roundness * 0.5f, 0.85f * carried); const I others[3] = {I{} + 10, I{} + 2, I{} + 6}; C guest[3] = {bare, bare, bare}, pebble = bare;
-  if (any((foreign > 0) & (s.loose > 0))) { for (int i = 0; i < 3; i++) guest[i] = back(wetter(rock(1, others[i]), 0.8f)); pebble = mix(bare, (guest[0] + guest[1] + guest[2]) * f(1 / 3.f), foreign); }
+  const F foreign = hi(s.roundness * 0.5f, 0.85f * carried); const I others[3] = {I{} + 10, I{} + 2, I{} + 6}; C guest[3] = {scree, scree, scree}, pebble = scree;
+  if (any((foreign > 0) & (s.loose > 0))) { for (int i = 0; i < 3; i++) guest[i] = back(wetter(rock(1, others[i]), 0.8f)); pebble = mix(scree, (guest[0] + guest[1] + guest[2]) * f(1 / 3.f), foreign); }
   const C fines = back(wetter(fines_k, 1.5f)), loose = mix(fines, pebble, stony);
   bumps_size = root(bumps_size);
   rank = 1 / (1 + exp(bumps / bumps_size * -1.7f)); open = clamp(0.94f + 0.06f * bumps / bumps_size, 0.6f, 1);
@@ -284,7 +292,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
         const Rough& skin = broken[std::max(0, std::min(k - 1 - FINEST, FACES))];
         // Which rock it is: its own, or one of three others. Then lighter or darker, warmer or cooler, with a mean of 1.
         F m = t.mask * v, tone = (1 + t.tone * mix(f(0.42f), f(0.12f), earth[i])) * (1 + 0.10f * grit), hue = t.hue * mix(f(0.10f), f(0.02f), earth[i]), lot = t.lot * 3 / hi(foreign, f(1e-3f));
-        C one_stone = bare; one_stone = mix(one_stone, guest[0], lot < 1 ? one : zero); one_stone = mix(one_stone, guest[1], (lot >= 1) & (lot < 2) ? one : zero); one_stone = mix(one_stone, guest[2], (lot >= 2) & (lot < 3) ? one : zero);
+        C one_stone = scree; one_stone = mix(one_stone, guest[0], lot < 1 ? one : zero); one_stone = mix(one_stone, guest[1], (lot >= 1) & (lot < 2) ? one : zero); one_stone = mix(one_stone, guest[2], (lot >= 2) & (lot < 3) ? one : zero);
         one_stone = mix(one_stone, fines, earth[i]);
         add({one_stone.r * tone * (1 + hue), one_stone.g * tone, one_stone.b * tone * (1 - hue)}, left * m); covers += m;
         F w = bare_left * m * loose_here; t1 += (t.slope1 + skin.s1 * coarse_skin) * w; t2 += (t.slope2 + skin.s2 * coarse_skin) * w; th += t.height * w; seams += t.seam * w;
