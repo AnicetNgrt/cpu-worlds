@@ -22,11 +22,13 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Platform
 
-**One game:** the old, live game is edited in place. Its complete source (0.76.202) is in [`game/`](../game/README.md): page, gateway, worker, renderer, core, 42 places, simulation, settings.
-**Proof so far:** `game/build.py` builds the whole program. Scene, core, ring and traffic are byte for byte the live ones, and so are the two places tried with their original texts. The other places differ by the folder names we took out. Bow city lost its recorded profile and is built plainly. Twenty views against the live link are next.
-**Live on the user's link, 30 December 18:29 CET:** the line at the bottom says how to go up and down. It took 15 s from landing to link, and 3 s to go back. Only the page goes live by itself so far, the gateway and renderer do not.
-**To beat, live game, 17:05 UTC:** 0.25 to 1.9 pictures per second at the first five places, longest gap 8.1 s. One of the later flights failed.
-**Build times:** a place 2 minutes, the scene 7.5 minutes in one file, the link 4 s. The scene breaks the 5 minute goal until it is split.
-**Benchmark:** at today's speed all flights in C++, Odin, FTLC and Blood would take about 28 hours on 400 VMs. Rattle has never finished one. So 30 of 720 pictures per flight get timed first, starting with C++.
-**Wrong now:** 47 VMs are connected, the goal is 20. The certificates of the drawing VMs end on 3 January, new ones are planned before that.
-**Next:** a second gateway beside the live one, so that renderer changes go live by themselves; one video stream instead of 12 strips; movement test over all places.
+**One game:** the old, live game is edited in place. Its complete source (0.76.202) is in [`game/`](../game/README.md), and `game/build.py` builds it.
+**Proof so far:** the program built here drew 21 views on all five planets, all right by eye. The comparison with the live link, view by view, runs now.
+**Cost of a full HD picture, first measurement of the real renderer** (one 16-core VM, busy with other work, second drawing of the same view, CPU-seconds): from space 0.4 to 4, Vesper from 5 km 2.5, dunes 4.3, waterfall 6, birch wood 16, garden town 16, lava bridge 26, gorge city 37, moon capital 39. For 24 per second with 14 VMs a picture may cost 9, if no time is lost.
+**Lost on the way to the player:** at the dunes 14 VMs could give about 50 pictures per second, live gave 1.3. Known so far: strangers' VMs on the same machines take up to 10 of 16 cores from some drawing VMs, and a picture waits for its slowest strip.
+**Start of the renderer:** 10 minutes without a cache, 90% of it people's heads. They never change with the program, so they are now a ready folder of 3.3 GB.
+**Live for players:** the page goes live by itself in 15 s, and back in 3 s. The gateway and renderer do not yet: a second version stands beside the live one and gets the running world, but has not drawn a picture yet.
+**New data files** reach the live game with one command, `tools/data`: 200 MB in 13 s.
+**Benchmark:** its page shows under `/compiler-race`. The first C++ flight of the real game is being drawn, no score yet.
+**Wrong now:** 47 VMs are connected, the goal is 20. The drawing VMs' certificates end on 3 January.
+**Next:** first picture of the second version, one video stream in place of 12 strips, drawing VMs that never wait for each other, C++ through 10 runs.
