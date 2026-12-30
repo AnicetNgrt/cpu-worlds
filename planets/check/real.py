@@ -220,9 +220,14 @@ def world(planet, level, data):
 
 
 if __name__ == '__main__':
-    places = json.loads((HERE / 'places.json').read_text()) if (HERE / 'places.json').exists() else {}
-    match sys.argv[1:]:
-        case ['world', planet, level, data]: world(planet, int(level), data)
-        case ['tiles', name, out]: tiles(places[name], out)
-        case ['list']: print('\n'.join(f"{k:24} {v['planet']:6} {v['kind']:22} {v['at'][0]:9.4f} {v['at'][1]:9.4f}  {', '.join(str(s['metres']) + ' m' for s in v.get('fine', []))}" for k, v in places.items()))
-        case _: sys.exit(__doc__)
+    places = json.loads((HERE / 'places.json').read_text())
+    what, *rest = sys.argv[1:] or ['']
+    if what == 'world' and len(rest) == 3:
+        world(rest[0], int(rest[1]), rest[2])
+    elif what == 'tiles' and len(rest) == 2:
+        tiles(places[rest[0]], rest[1])
+    elif what == 'list':
+        for k, v in places.items():
+            print(f"{k:24} {v['planet']:6} {v['kind']:22} {v['at'][0]:9.4f} {v['at'][1]:9.4f}")
+    else:
+        sys.exit(__doc__)
