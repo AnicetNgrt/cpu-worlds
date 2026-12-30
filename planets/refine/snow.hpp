@@ -15,7 +15,7 @@ inline constexpr int REACH = 3;            // cells of ground needed around a ce
 inline constexpr int STEPS = 16;           // steps in a year
 inline float& date() { static float day = 0.44f; return day; }  // the day shown, as a share of the year since midwinter in the north: early June. Set before first use
 inline constexpr float PACKED = 350;       // kg/m3, winter snow after wind and weight
-inline constexpr float GRAVITY[PLANETS] = {11.7f, 0, 0, 0, 0};  // m/s2; only where snow falls
+inline constexpr float GRAVITY[PLANETS] = {11.7f, 0, 0, 0, 11.1f};  // m/s2; only where snow falls
 inline constexpr float GRIP = 1480, REST = 0.577f;  // Pa and tan 30 degrees: with these a slope holds what Bernhardt and Schulz (2010) measured
 
 // How one step along x and y of the window runs over the ground, in metres.
