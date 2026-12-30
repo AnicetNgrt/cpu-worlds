@@ -4,6 +4,7 @@ import {appendFile,rename,stat} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
 import {nearest} from './sites.mjs'
 const FILE='visits.jsonl',MOST=20e6,EVERY=10000,BACK=60000
+const WHY=['age95','lateR','lateL','lateD','lateP','lag95','decode95']      // from the page's own last report: how old the pictures are, and how many came late because of drawing, the way, decoding, the page
 const ended=new Map()      // whose page closed in the last minute, in memory only: a page that comes back soon was loaded again or had lost its connection
 let writing=Promise.resolve(),told=false
 function write(line){
@@ -31,7 +32,7 @@ export function hidden(c){if(c.visit)c.visit.last=null}
 function note(c,now,bodies,since){
   const v=c.visit,p=c.p,body=bodies[p.near],open=v.last===null?0:now-v.last
   const line={at:at(),visit:v.name,seconds:Math.round((now-v.begun)/1000),place:nearest(p.pos,body),body:body?.name??p.near,metres:Math.round(p.agl*1e6),moves:p.mode,
-    pictures:Math.round(v.shown/Math.max(.001,since/1000)*100)/100,gapMs:Math.round(Math.max(v.gap,open)),firstMs:v.first===null?null:Math.round(v.first),hidden:!!c.pause}
+    pictures:Math.round(v.shown/Math.max(.001,since/1000)*100)/100,gapMs:Math.round(Math.max(v.gap,open)),firstMs:v.first===null?null:Math.round(v.first),hidden:!!c.pause,...Object.fromEntries(WHY.filter(k=>c.client?.[k]!==undefined).map(k=>[k,c.client[k]]))}
   v.shown=0;v.gap=0
   return line
 }

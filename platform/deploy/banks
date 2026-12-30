@@ -3,12 +3,16 @@
 
   platform/deploy/banks COUNT [HOURS]     prints their private addresses. HOURS: how long they live, 3 if not given
 
-Each VM starts from the saved image with the game's data. For one minute all its processors work, and /proc/stat says how
-much of that its host gave to others. A VM that loses more than 4% is deleted at once and replaced, up to 4 rounds.
+Each VM starts from the saved image with the game's data. Four things are asked of it, and a VM that lacks one is deleted at once and
+replaced, up to 6 rounds:
+- near: less than 2 ms to the gateway and back. Every picture waits for its slowest VM, and other data centres are 9 to 45 ms away.
+- fast: processor family 26 model 2. Measured on 150 VMs it draws 1.15 times as fast as the mean and loses 1.7% to its host, the common 26/68 17.5%.
+- alone: no other VM of this project on its host.
+- quiet: at most 4% of the time lost to its host during a minute in which all its processors work.
 The quiet ones join the private network and get keys, feeds and data. `builder/game.mjs start` then gives them a version."""
 import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, time
 
-MOST, HELD = 4, 20  # percent of processor time lost, and VMs at the same time
+MOST, WAY, MODEL, HELD = 4, 2.0, '26/2', 40  # percent of processor time lost, ms, family/model, and VMs at the same time
 if len(sys.argv) not in (2, 3): sys.exit(__doc__)
 count, hours = int(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) == 3 else 3
 here = pathlib.Path(__file__).resolve().parent
@@ -32,25 +36,48 @@ for i in $(seq $(nproc)); do timeout 60 sh -c 'while :; do :; done' & done; slee
 echo "$a
 $b" | awk '{for (i = 2; i <= 9; i++) t[NR] += $i; s[NR] = $9} END {printf "%.1f\\n", 100 * (s[2] - s[1]) / (t[2] - t[1])}' ''', limit=110).split()[-1])
 
+def model(vm):
+    for _ in range(40):
+        try: return '/'.join(re.findall(r'(?m)^(?:cpu family|model)\s*:\s*(\d+)', run(BOAT, 'ssh', vm, 'grep -m2 "^cpu family\\|^model[[:space:]]*:" /proc/cpuinfo', limit=20)))
+        except Exception: time.sleep(3)
+
+def ways(vms):
+    """ms to the gateway and back, on the addresses the VMs have before they join the private network."""
+    ask = ' '.join(f'(echo {vm} $(ping -c 5 -i 0.3 -W 1 -q {known[vm]["ip"]} | sed -n "s/^rtt.*= [0-9.]*\\/\\([0-9.]*\\).*/\\1/p")) &' for vm in vms) + ' wait'
+    front = json.loads(run(BOAT, 'ssh', builder, 'cat ~/cpuw/machines.json'))['front']
+    told = run(BOAT, 'ssh', builder, f"ssh -i ~/.ssh/cpuw -o BatchMode=yes user@{front} '{ask}'")
+    return {l.split()[0]: float(l.split()[1]) for l in told.splitlines() if len(l.split()) == 2}
+
+def vms():
+    def walk(x):
+        if isinstance(x, dict) and str(x.get('id', '')).startswith('bx_'): yield x
+        elif isinstance(x, (dict, list)):
+            for v in (x.values() if isinstance(x, dict) else x): yield from walk(v)
+    return {v['id']: v for v in walk(json.loads(run(BOAT, 'list', '--json')))}
+
 def drop(vm): run(BOAT, 'delete', vm, '--yes')
 
-quiet, began, everyone = [], time.time(), cf.ThreadPoolExecutor(HELD)
+quiet, known, began, everyone = [], {}, time.time(), cf.ThreadPoolExecutor(HELD)
 say = lambda *a: print(f'{time.time() - began:4.0f} s ', *a, flush=True)
-for _ in range(4):
-    need = min(count - len(quiet), HELD - len(quiet))
-    if need <= 0: break
-    made = re.findall(r'\bbx_\w+', run(BOAT, 'new', '--json', '--count', need, '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots',
+host = lambda vm: (known[vm].get('sshEndpoint') or vm).split(':')[0]
+for _ in range(6):
+    if len(quiet) >= count: break
+    made = re.findall(r'\bbx_\w+', run(BOAT, 'new', '--json', '--count', HELD, '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots',
                                        '--no-monitoring', '--ttl', int(hours * 3600), '--name', 'cpuw-platform-deploy-bank', *LABELS))
     made = list(dict.fromkeys(made))
-    say(len(made), 'VMs made')
-    jobs = {everyone.submit(stolen, vm): vm for vm in made}
-    for job in cf.as_completed(jobs):
-        try: lost = job.result()
-        except Exception as e: lost = f'no answer, {e}'
-        good = isinstance(lost, float) and lost <= MOST
-        say(jobs[job], f'{lost}% lost' if isinstance(lost, float) else lost, '' if good else '-> deleted')
-        if good: quiet.append(jobs[job])
-        else: drop(jobs[job])
+    models = dict(zip(made, everyone.map(model, made)))  # answers as soon as the VM does
+    known = vms()
+    far, taken = ways(made), {host(vm) for vm in known if vm not in made}
+    fit = []
+    for vm in made:
+        if far.get(vm, 99) < WAY and models[vm] == MODEL and host(vm) not in taken: fit.append(vm); taken.add(host(vm))
+    say(len(made), 'made,', sum(far.get(vm, 99) < WAY for vm in made), 'near,', sum(m == MODEL for m in models.values()), 'fast,', len(fit), 'near, fast and alone')
+    list(everyone.map(drop, [vm for vm in made if vm not in fit]))
+    for vm, lost in zip(fit, everyone.map(lambda vm: stolen(vm), fit)):
+        good = lost <= MOST and len(quiet) < count
+        say(vm, f'{lost}% lost, {far[vm]} ms', '' if good else '-> deleted')
+        if good: quiet.append(vm)
+        else: drop(vm)
 
 def join(vm):
     for last in (False, True):
