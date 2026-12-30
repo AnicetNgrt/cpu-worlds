@@ -19,7 +19,7 @@ MOST = int(os.environ.get('CPUW_VMS', 400))  # VMs
 STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
-DRAWN = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # the same as GAME in line.py
+DRAWN = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker')), 'ports/cpp']  # the same as for C++ in line.py
 IMAGE = 'cpuw-bench-new'  # Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
 GAME = ('GAME_VM', 'GAME_BACKEND_VM', 'GALLERY_VM', 'DASHBOARD_VM', 'BUILDER_VM', 'FRONT_VMS', 'BENCH_VM')  # no benchmark on a host of these
 START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\nsudo poweroff\n'  # whatever happens, this VM ends
@@ -163,12 +163,11 @@ class Keeper:
         if git('diff', '--name-only', old.strip(), 'HEAD', '--', 'benchmark/run'):
             os.execv(sys.executable, [sys.executable, '-u', *sys.argv])
         commit = drawn()
-        ports = {l: git('log', '-1', '--abbrev=7', '--format=%h', '--', f'ports/{l}').strip() for l in sorted(d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split())}
-        if commit[0] != now['commit'][0]:
-            jobs = {'': commit[0]} if not now['waiting'] + now['running'] else {}
+        ports = {l: git('log', '-1', '--abbrev=7', '--format=%h', '--', f'ports/{l}').strip() for l in sorted(d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()) if l != 'cpp'}
+        if commit[0] != now['commit'][0] and self.bad.get('') != commit[0] and not now['waiting'] + now['running']:
+            jobs = {'': commit[0]}
         else:
-            jobs = {l: port for l, port in ports.items() if port != now['ports'].get(l)}
-        jobs = {l: at for l, at in jobs.items() if self.bad.get(l) != at}
+            jobs = {l: at for l, at in ports.items() if at not in (now['ports'].get(l), self.bad.get(l))}
         if jobs:
             self.busy = threading.Thread(target=self.bring, args=(private, jobs, ports), daemon=True)
             self.busy.start()
@@ -191,8 +190,9 @@ class Keeper:
     def round(self, private, ports):
         """The next round: C++, and every language whose program builds with the new drawing code."""
         queue(private, 'all', 'cpp', 10)
-        for language, port in ports.items():
-            line(private, 'port', language, '' if language != 'cpp' else port)  # follow() hands the others in, one by one
+        self.bad = {}
+        for language in ports:
+            line(private, 'port', language, '')  # follow() hands them in, one by one
 
     def turn(self):
         private = settings()
