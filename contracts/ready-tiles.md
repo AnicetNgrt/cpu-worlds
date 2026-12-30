@@ -17,9 +17,15 @@ Finished values, not causes. A pixel must not mix rock, soil, rain and wind agai
 | Height | Shape and first hit |
 | Lowest and highest height inside the cell | Skipping empty space along a ray |
 | Mean slope, east and north, and how much slopes vary inside the cell (3 numbers) | Light on shapes smaller than a cell: far land keeps its roughness instead of going smooth or noisy |
-| Colour as share of light sent back (3), roughness, wet share, snow share | Material |
+| Colour as share of light sent back, without snow (3), roughness, wet share | Material |
 | Depth of water; plant cover and kind | Water and plants, which are still drawn by themselves |
 | Share of the sky that is seen, its main direction | Sky light in valleys and hollows |
+
+**Snow tile:** depth and share, on the same grid, by itself. One real day is 40 days of season, so snow tiles are renewed often and land tiles almost never.
+
+**Causes for the patch maker:** rock kind, grain, cracks and wind at 16 m, about 6 bytes for each cell. No pixel reads them.
+
+**How fine:** stored down to 16 m, and 4 m where a simulation really made it. From 16 m to 25 cm the drawing VM makes the shape once for each patch, by one rule ([`land-detail.hpp`](../game/scene/render/land-detail.hpp)), and keeps it as a tile of the same kind. Finer than 25 cm: grass and stones are things, grains are only roughness.
 
 **Air tile:** `CWAIR003`, plus the means of 2 × 2 × 2 cells, 4 × 4 × 4 and so on, and the highest value in each block for skipping. **Cloud shadow tile:** share of sunlight that reaches the ground and three heights above it, on the ground grid, one for each moment.
 
@@ -45,9 +51,8 @@ Finished values, not causes. A pixel must not mix rock, soil, rain and wind agai
 
 - **Planets:** the programs that fill the tiles, from their simulations; colour and looks; how small shapes inside a cell vary.
 - **Engine:** list, state number, road, memory, the walk of a ray through the tiles, light on them.
-- **First test:** one square of land and one hour of its clouds, real data, one drawing VM. Whole picture against main in five nature views. Under 1.5 times for land and air together: stop and change the method.
+- **First test:** square B1 of the Dune Gulf, 65 km wide with 16 m cells, and one moment of clouds from [`clouds.cpp`](../planets/simulate/clouds.cpp), one drawing VM. Whole picture against main in five nature views. Under 1.5 times for land and air together: stop and change the method.
 
 ## Open
 
 - Overhangs, caves and arches: today's own shapes stay until volume blocks exist.
-- How fine tiles must be near the eye. A cell of 24 cm is more than 50 pixels wide at 5 m, so the last levels need shape made from the values inside a cell, the same on every VM.
