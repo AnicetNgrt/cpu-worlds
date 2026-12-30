@@ -9,7 +9,7 @@ struct Triangles : Method {
   World world; Sky air; Shadows shadows; Lamps lamps; struct Desk { Walk walk, pages; std::vector<Shader::Piece> pieces[4]; }; std::vector<std::unique_ptr<Desk>> desks; bool talk = getenv("TRI_TALK") != nullptr;
   void open(Standin& planet, const Scene& scene, const std::string& cache, Pool& pool) override {
     mallopt(M_MMAP_THRESHOLD, 1 << 30); mallopt(M_TRIM_THRESHOLD, 2147483647); mallopt(M_TOP_PAD, 64 << 20);  // tiles come and go all the time: keep their memory instead of asking the system for zeroed pages again
-    world.planet = &planet; world.models.resize(scene.objects.size()); auto name = [&](uint64_t key) { char b[40]; snprintf(b, sizeof b, "/tri-%s-%016llx", key < 5000 ? "tree6" : "city6", (unsigned long long)key); return cache + b; };
+    world.planet = &planet; world.models.resize(scene.objects.size()); auto name = [&](uint64_t key) { char b[40]; snprintf(b, sizeof b, "/tri-%s-%016llx", key < 5000 ? "tree8" : "city6", (unsigned long long)key); return cache + b; };
     for (size_t i = 0; i < scene.objects.size(); i++) {
       const Object& o = scene.objects[i]; uint64_t key = 5; auto add = [&](const void* p, size_t n) { const unsigned char* b = static_cast<const unsigned char*>(p); for (; n >= 8; n -= 8, b += 8) { uint64_t v; memcpy(&v, b, 8); key = mix(key ^ v) + 1; } for (; n; n--) key = mix(key ^ *b++) + 1; };
       for (auto& m : o.meshes) add(m.at.data(), m.at.size() * 12), add(m.normal.data(), m.normal.size() * 12), add(m.index.data(), m.index.size() * 4), add(m.material.data(), m.material.size() * 2);

@@ -13,10 +13,10 @@ inline void tube(std::vector<Face>& out, F3 a, F3 b, float ra, float rb, int sid
     F3 a0 = a + n0 * ra, a1 = a + n1 * ra, b0 = b + n0 * rb, b1 = b + n1 * rb; put(a0, a1, b1, n0, n1, n1); put(a0, b1, b0, n0, n1, n0);
   }
 }
-struct Leaf { F3 at, along, side, normal, color; float size, sky; };
-inline void put_leaf(std::vector<Face>& out, const Leaf& l, float slim) {
-  F3 a = l.at - l.along * l.size, c = l.at + l.along * l.size, b = l.at + l.side * (l.size * slim), d = l.at - l.side * (l.size * slim); Face f{}; f.color = l.color; f.rough = 0.55f; f.open = 1; f.leaf = 1; for (int k = 0; k < 3; k++) f.n[k] = l.normal, f.sky[k] = l.sky, f.lamp[k] = 1;
-  if (l.size > 0.3f) { F3 low = l.at - l.along * (l.size * 0.67f); f.p[0] = l.at + l.along * (l.size * 1.33f); f.p[1] = low - l.side * (l.size * slim); f.p[2] = low + l.side * (l.size * slim); out.push_back(f); return; }  // far leaves: one triangle of the same area
+struct Leaf { F3 at, along, side, normal, color; float size, sky, slim; F3 out; };  // out: away from the crown's inside
+inline void put_leaf(std::vector<Face>& out, const Leaf& l) {
+  const float slim = l.slim; F3 a = l.at - l.along * l.size, c = l.at + l.along * l.size, b = l.at + l.side * (l.size * slim), d = l.at - l.side * (l.size * slim); Face f{}; f.color = l.color; f.rough = 0.55f; f.open = 1; f.leaf = 1; for (int k = 0; k < 3; k++) f.n[k] = l.normal, f.sky[k] = l.sky, f.lamp[k] = 1;
+  if (l.size > 0.3f) { F3 low = l.at - l.along * (l.size * 0.67f); f.p[0] = l.at + l.along * (l.size * 1.33f); f.p[1] = low - l.side * (l.size * slim); f.p[2] = low + l.side * (l.size * slim); if (dot(cross(f.p[1] - f.p[0], f.p[2] - f.p[0]), l.out) < 0) std::swap(f.p[1], f.p[2]); out.push_back(f); return; }  // far leaves: one triangle of the same area
   f.p[0] = a; f.p[1] = b; f.p[2] = c; out.push_back(f); f.p[1] = c; f.p[2] = d; out.push_back(f);
 }
 inline Model grow(int kind, int variant, Pool& pool) {
@@ -32,7 +32,7 @@ inline Model grow(int kind, int variant, Pool& pool) {
     for (int i = 0; i < COUNT; i++) {
       auto& p = puffs[size_t(r() * puffs.size()) % puffs.size()]; F3 d = unit(F3{r(-1, 1), r(-.8f, 1), r(-1, 1)}); float k = std::pow(r(), 0.45f); F3 at = p.at + d * (p.r * k), out = at - mid; out.y *= 0.8f; float deep = std::clamp(std::sqrt(dot(out, out)) / 3.9f, 0.f, 1.f);
       F3 along = unit(d + F3{r(-1, 1), r(-1.2f, .5f), r(-1, 1)}), side = unit(cross(along, unit(F3{r(-1, 1), r(-1, 1), r(-1, 1)}))); F3 n = unit(unit(out) * 0.8f + d * 0.9f + F3{r(-.5f, .5f), r(-.2f, .8f), r(-.5f, .5f)}); float tone = r(.75f, 1.2f), warm = r(.8f, 1.25f);
-      leaves.push_back({at, along, side, n, F3{.085f * warm, .150f, .034f} * tone, r(.055f, .085f), std::clamp((0.16f + 0.84f * deep * deep) * (0.62f + 0.38f * k) * (0.75f + 0.25f * d.y), 0.05f, 1.f)});
+      leaves.push_back({at, along, side, n, F3{.085f * warm, .150f, .034f} * tone, r(.055f, .085f), std::clamp((0.16f + 0.84f * deep * deep) * (0.62f + 0.38f * k) * (0.75f + 0.25f * d.y), 0.05f, 1.f), 0.62f, unit(unit(out) + d * 0.5f)});
     }
   } else {
     const int RINGS = 26; for (int i = 0; i < RINGS; i++) { float t = 0.10f + 0.88f * i / RINGS, wide = 2.3f * std::pow(1 - t, 0.85f) + 0.12f; int n = 5 + int(r() * 3); for (int k = 0; k < n; k++) {
@@ -41,18 +41,20 @@ inline Model grow(int kind, int variant, Pool& pool) {
     for (int i = 0; i < COUNT; i++) {
       size_t q = std::lower_bound(sum.begin(), sum.end(), r() * all) - sum.begin(); q = std::min(q, sum.size() - 1); F3 a = puffs[q * 2].at, b = puffs[q * 2 + 1].at, d = b - a; float w = puffs[q * 2 + 1].r, k = std::sqrt(r(.02f, 1.f)); F3 flat = unit(cross(d, F3{0, 1, 0})); float off = r(-1, 1) * 0.30f * w * (1.15f - k); F3 at = a + d * k + flat * off + F3{0, -std::fabs(off) * 0.35f + r(-.06f, .05f), 0};
       F3 along = unit(d * (1 / w) + flat * (off > 0 ? .8f : -.8f) + F3{0, r(-.45f, .15f), 0}), side = unit(cross(along, unit(F3{r(-.6f, .6f), 1, r(-.6f, .6f)}))); F3 n = unit(F3{at.x, 0, at.z} * 0.45f + F3{r(-.4f, .4f), r(.4f, 1.f), r(-.4f, .4f)}); float tone = r(.7f, 1.2f);
-      leaves.push_back({at, along, side, n, F3{.038f, .075f, .030f} * tone, r(.07f, .11f), std::clamp(0.12f + 0.88f * k * k, 0.05f, 1.f)});
+      leaves.push_back({at, along, side, n, F3{.038f, .075f, .030f} * tone, r(.07f, .11f), std::clamp(0.12f + 0.88f * k * k, 0.05f, 1.f), 0.30f, unit(unit(F3{at.x, 0, at.z}) + F3{0, 0.5f, 0})});
     }
   }
   Builder b; simplify_all(b, std::move(wood), pool); for (auto& c : b.model.clusters) c.up_error = std::min(c.up_error, 0.3f), c.up_radius = std::min(c.up_radius, 12.f);  // wood thinner than a pixel is left out
-  const float slim = kind ? 0.30f : 0.62f; std::vector<int> items(leaves.size()); for (size_t i = 0; i < items.size(); i++) items[i] = int(i); std::vector<std::pair<int, int>> runs; divide(items, 0, COUNT, 64, 0.5f, [&](int i) { return leaves[i].at; }, runs);
-  struct Bunch { std::vector<Leaf> leaves; Builder::Work w; }; auto add = [&](Bunch& u, bool first) { u.w.faces.clear(); for (auto& l : u.leaves) put_leaf(u.w.faces, l, slim); u.w.ball = Builder::ball_of(u.w.faces); if (first) u.w.own = u.w.ball, u.w.error = 0; b.add(u.w, true); };
+  std::vector<int> items(leaves.size()); for (size_t i = 0; i < items.size(); i++) items[i] = int(i); std::vector<std::pair<int, int>> runs; divide(items, 0, COUNT, 64, 0.5f, [&](int i) { return leaves[i].at; }, runs);
+  struct Bunch { std::vector<Leaf> leaves; Builder::Work w; }; auto add = [&](Bunch& u, bool first) { u.w.faces.clear(); for (auto& l : u.leaves) put_leaf(u.w.faces, l); float least = 1e9f; for (auto& l : u.leaves) least = std::min(least, l.size); u.w.ball = Builder::ball_of(u.w.faces); if (first) u.w.own = u.w.ball, u.w.error = 0; b.add(u.w, least < 0.5f); };
   std::vector<Bunch> now; for (auto [p, q] : runs) { Bunch u; for (int i = p; i < q; i++) u.leaves.push_back(leaves[items[i]]); add(u, true); now.push_back(std::move(u)); }
-  while (now.size() > 1 || now[0].leaves.size() > 12) {  // divide() keeps neighbours next to each other, so pairs are near
+  while (now.size() > 1 || now[0].leaves.size() > 28) {  // divide() keeps neighbours next to each other, so pairs are near
     std::vector<Bunch> next; bool one = now.size() == 1;
     for (size_t i = 0; i < now.size(); i += 2) {
       Bunch u; std::vector<Leaf> both = now[i].leaves; std::vector<Ball> balls{now[i].w.own, now[i].w.ball}; float error = now[i].w.error; if (!one && i + 1 < now.size()) { auto& o = now[i + 1]; both.insert(both.end(), o.leaves.begin(), o.leaves.end()); balls.push_back(o.w.own); balls.push_back(o.w.ball); error = std::max(error, o.w.error); }
-      Dice pickr{mix(i * 7919 + both.size() + size_t(error * 1e6f))}; for (size_t k = 0; k + 1 < both.size(); k += 2) { size_t c = k + (pickr() < 0.5f); Leaf l = both[c], o = both[c ^ 1]; l.size = std::sqrt(l.size * l.size + o.size * o.size); l.color = (l.color + o.color) * 0.5f; l.sky = (l.sky + o.sky) * 0.5f; l.normal = unit(l.normal + o.normal); u.leaves.push_back(l); }
+      Dice pickr{mix(i * 7919 + both.size() + size_t(error * 1e6f))}; for (size_t k = 0; k + 1 < both.size(); k += 2) { size_t c = k + (both[k + 1].sky + pickr(-.3f, .3f) > both[k].sky); Leaf l = both[c], o = both[c ^ 1]; l.sky = (l.sky + o.sky) * 0.5f; l.color = (l.color + o.color) * 0.5f; l.normal = unit(l.normal + o.normal); l.out = unit(l.out + o.out);
+        // Far leaves become scales that lie on the crown and close it: broader, turned outward, with less area lost behind each other.
+        float slim = std::min(l.slim * 1.15f, 0.7f); l.size = std::sqrt((l.size * l.size * l.slim + o.size * o.size * o.slim) * 0.93f / slim); l.slim = slim; F3 along = unit(l.along - l.out * (dot(l.along, l.out) * 0.15f)); l.side = l.side - l.out * (dot(l.side, l.out) * 0.15f); l.side = unit(l.side - along * dot(l.side, along)); l.along = along; u.leaves.push_back(l); }
       float size = 0; for (auto& l : u.leaves) size = std::max(size, l.size); Ball ball = around(balls); error = std::max(error * 1.05f, size * 0.26f); b.replaced_by(now[i].w, ball, error); if (!one && i + 1 < now.size()) b.replaced_by(now[i + 1].w, ball, error); u.w.own = ball; u.w.error = error; add(u, false); next.push_back(std::move(u));
     }
     now = std::move(next);
