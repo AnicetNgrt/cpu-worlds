@@ -6,11 +6,13 @@
 namespace cw::material::detail {
 // Two flat directions on the ground and a lattice of whole numbers laid on it. The lattice is a turned copy of the planet axes with whole
 // coefficients (1/32), so its cells are exact and have no seams between tiles. It is the same for about 1,000 km, then turns with the planet.
-// On cliffs it stands upright and faces one of 8 compass directions.
+// On cliffs it stands upright and faces one of 8 compass directions. Close to a switch `sure` falls from 1 to 0.5: there look() draws the ground
+// on both lattices (other = the second one) and lets the higher shape win.
 struct Frame {
   I u, v; F fu, fv;            // place on the lattice: 1/2048 m and rest
   F uu, vu, vv;                // true metres on the ground = (uu * du, vu * du + vv * dv)
   F lean;                      // lattice area for each true area
+  F sure;                      // see above
   F ax, ay, az, bx, by, bz;    // the two flat directions, in planet axes
 };
 struct V { F x, y, z; };
@@ -21,14 +23,20 @@ CW_IN V plus(V a, V b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 CW_IN V unit(V a) { return sized(a, 1 / root(along(a, a) + 1e-12f)); }
 CW_IN V choose(I c, V a, V b) { return {c ? a.x : b.x, c ? a.y : b.y, c ? a.z : b.z}; }
 CW_IN F nearest(F v) { return whole(v + 0.5f); }
-CW_IN Frame make_frame(I x, I y, I z, F fx, F fy, F fz, V n, V up) {
+CW_IN Frame make_frame(I x, I y, I z, F fx, F fy, F fz, V n, V up, bool other) {
   up = unit({nearest(up.x * 8), nearest(up.y * 8), nearest(up.z * 8)});
   V a = unit(choose(size(up.z) > 0.95f, V{f(0), f(1), f(0)}, V{-up.y, up.x, f(0)})), b = turned(up, a);
   F steep = along(n, up), ha = along(n, a), hb = along(n, b), hl = 1 / root(ha * ha + hb * hb + 1e-9f); I cliff = steep < 0.6f;
-  V face = plus(sized(a, nearest(ha * hl * 1.2f)), sized(b, nearest(hb * hl * 1.2f)));
+  ha *= hl; hb *= hl; F qa = nearest(ha * 1.2f), qb = nearest(hb * 1.2f);
+  F to_cliff = size(steep - 0.6f) * 25, to_a = cliff ? size(size(ha) - 0.41667f) * 20 : f(9), to_b = cliff ? size(size(hb) - 0.41667f) * 20 : f(9), closest = lo(to_cliff, lo(to_a, to_b));
+  if (other) {
+    I flip = to_cliff <= closest, flip_a = ~flip & (to_a <= closest), flip_b = ~flip & ~flip_a; cliff ^= flip;
+    qa = flip_a ? (qa != 0 ? f(0) : ha < 0 ? f(-1) : f(1)) : qa; qb = flip_b ? (qb != 0 ? f(0) : hb < 0 ? f(-1) : f(1)) : qb;
+  }
+  V face = plus(sized(a, qa), sized(b, qb));
   a = choose(cliff, unit(turned(up, face)), a); b = choose(cliff, up, b);
   a = sized(a, f(32)); b = sized(b, f(32)); a = {nearest(a.x), nearest(a.y), nearest(a.z)}; b = {nearest(b.x), nearest(b.y), nearest(b.z)};
-  Frame g; auto to_int = [](F v) { return __builtin_convertvector(v, I); }; V rest{fx, fy, fz};
+  Frame g; g.sure = lo(0.5f + 0.5f * closest, f(1)); auto to_int = [](F v) { return __builtin_convertvector(v, I); }; V rest{fx, fy, fz};
   F ru = along(a, rest), rv = along(b, rest), wu = whole(ru), wv = whole(rv); g.fu = ru - wu; g.fv = rv - wv;
   g.u = (I)((U)x * (U)to_int(a.x) + (U)y * (U)to_int(a.y) + (U)z * (U)to_int(a.z) + (U)to_int(wu)); g.v = (I)((U)x * (U)to_int(b.x) + (U)y * (U)to_int(b.y) + (U)z * (U)to_int(b.z) + (U)to_int(wv));
   a = sized(a, f(1 / 32.f)); b = sized(b, f(1 / 32.f));

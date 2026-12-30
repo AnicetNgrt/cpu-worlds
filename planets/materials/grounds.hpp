@@ -3,7 +3,7 @@
 #include <cstring>
 #include "material.hpp"
 namespace cw::material {
-inline constexpr const char* GROUNDS[] = {"river_pebbles", "gravel", "scree", "beach_sand", "gravelly_sand", "red_sand", "mud", "farm_soil", "granite", "granite_snow", "basalt", "sandstone", "snow", "moon"};
+inline constexpr const char* GROUNDS[] = {"river_pebbles", "gravel", "scree", "beach_sand", "gravelly_sand", "red_sand", "mud", "farm_soil", "granite", "granite_snow", "basalt", "sandstone", "snow", "moon", "wet_sand", "shale_beds", "desert_rock", "old_ice", "young_ice", "sulphur", "warm_lava", "new_lava", "meadow", "mossy_rock"};
 inline bool ground(const char* name, Spot& s) {
   auto is = [&](const char* n) { return !strcmp(name, n); };
   auto set = [](auto& to, float v) { to = to * 0 + v; };
@@ -22,6 +22,16 @@ inline bool ground(const char* name, Spot& s) {
   else if (is("sandstone")) { s.rock = I{} + 6; set(s.surface_age, 12); set(s.crack_spacing, 1); }
   else if (is("snow")) { s.rock = I{} + 1; set(s.snow, 1); set(s.warmth, 262); set(s.snow_age, 5); }
   else if (is("moon")) { loose(17, 0.07f, 0.1f, 0.1f); set(s.warmth, 250); set(s.rain, 0); set(s.surface_age, 29); s.cause = I{} + 3; }
+  else if (is("wet_sand")) { loose(6, 0.4f, 0.9f, 0.8f); set(s.wetness, 1); }
+  else if (is("shale_beds")) { s.rock = I{} + 7; set(s.surface_age, 9); set(s.crack_spacing, -1); set(s.bed_thickness, -3); set(s.bed_height, 100); }
+  else if (is("desert_rock")) { s.rock = I{} + 11; set(s.surface_age, 17); set(s.rain, 40); set(s.warmth, 297); set(s.crack_spacing, 0.4f); }
+  else if (is("old_ice")) { s.rock = I{} + 1; set(s.ice, 80); set(s.surface_age, 12); set(s.warmth, 265); }
+  else if (is("young_ice")) { s.rock = I{} + 1; set(s.ice, 3); set(s.surface_age, 1); set(s.warmth, 265); }
+  else if (is("sulphur")) { s.rock = I{} + 2; set(s.surface_age, 5); set(s.sulphur, 0.6f); set(s.heat, 350); s.cause = I{} + 2; }
+  else if (is("warm_lava")) { s.rock = I{} + 2; set(s.surface_age, 0); set(s.melt, 0.8f); set(s.heat, 900); s.cause = I{} + 2; }
+  else if (is("new_lava")) { s.rock = I{} + 2; set(s.surface_age, 0); set(s.melt, 1); set(s.heat, 1450); s.cause = I{} + 2; }
+  else if (is("meadow")) { loose(7, 0.05f, 0.3f, 0.3f); set(s.soil, 0.4f); set(s.cover, 0.8f); set(s.plant_health, 0.8f); s.plant = I{} + 5; }
+  else if (is("mossy_rock")) { s.rock = I{} + 1; set(s.surface_age, 12); set(s.rain, 2000); set(s.lichen, 0.5f); set(s.crack_spacing, 0.5f); set(s.wetness, 0.6f); }
   else return false;
   return true;
 }

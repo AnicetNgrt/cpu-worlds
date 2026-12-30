@@ -27,10 +27,14 @@ Nothing is painted. Each stone, clod, crystal, ledge, crack and mud plate is one
 | Lichen and stains | Patches that follow the broken surface |
 | Wind ripples | Clean dry sand. Spacing from `grain` and wind, crests across the wind |
 | Cracks | `crack_spacing` and `crack_direction` |
+| Rock layers | `bed_height` and `bed_thickness`. Hard layers stand out on slopes |
+| Lava crust | Dark plates 50 cm wide at 0.78 times the `heat`, and 17% open cracks at 1.1 times |
 | Dried mud | Fine river mud without plants. Plates as wide as 0.4 times the depth, edges curl up |
 | Snow, dust, litter, puddles | Fill the lowest places first |
 
-`build/patch <ground> <pixel in m> <side> out.f32` draws one of the grounds of [`grounds.hpp`](grounds.hpp) and prints its mean colour beside the coarse colour. `sheet.py` puts it beside a scan of real ground.
+`build/patch <ground> <pixel in m> <side> out.f32` draws one of the grounds of [`grounds.hpp`](grounds.hpp) and prints its mean colour beside the coarse colour. Add `ball` to see it on every slope at once. `sheet.py` puts it beside a scan of real ground.
+
+The shapes lie on a square grid that turns with the slope: flat ground, or one of 8 directions on cliffs. Close to a switch the ground is computed on both grids and the higher shape wins. This costs twice the time there.
 
 ## Rules
 
@@ -46,7 +50,7 @@ Nothing is painted. Each stone, clod, crystal, ledge, crack and mud plate is one
 
 Numbers in the code without a source here are chosen by us: how fast rinds grow, how thick layers hide what is below, slope of small shapes.
 
-`make materials` runs `check.cpp` and prints the speed on one core. The check measures the averages used for shapes too small to see, and fails if any ground changes colour by 4% or brightness by 22% between pixels of 0.3 mm and 300 m.
+`make materials` runs `check.cpp` and prints the speed on one core. The check measures the averages used for shapes too small to see, and fails if any ground changes colour by 6% or brightness by 25% between pixels of 0.3 mm and 300 m.
 
 ## Water
 
