@@ -14,7 +14,7 @@ import hashlib, http.server, json, math, os, random, re, shutil, sqlite3, struct
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
-GAME = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]
+GAME = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]
 LANGUAGES = {  # what each program is made of; every one starts again when C++ changes
     'cpp': [*GAME, 'ports/cpp'],
     'ftlc': [*GAME, 'ports/ftlc'],

@@ -1,4 +1,5 @@
 #include "../core.h"
+#include "maps.hpp"
 #ifdef PERI_CIVIC
 #include "solver-cache.hpp"
 #endif

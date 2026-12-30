@@ -1,3 +1,4 @@
+import './maps.mjs' // first of all: it ends a gateway that lacks a map
 import {startGateway} from './bank-runtime.mjs'
 import {statesFor,drawsSame,drawnBus} from './solverbus.mjs'
 import {helpers as bankHelpers} from './helpers.mjs'

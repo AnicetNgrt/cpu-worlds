@@ -134,8 +134,7 @@ def link(out, rto, units, bases, order):
     missing = [n for n in ('player', 'scene', *order, 'cable', 'traffic') if n not in objects]
     if missing:
         steps = game.steps()
-        player = [*game.HOST[:1], *game.WORLD, *game.HOST[1:], '-w', '-c', 'server/player.cpp', '-o', 'out.o']
-        steps['player'] = {**game.tree('worker'), 'server/player.cpp': '../benchmark/player.cpp'}, player, lambda d: game.run(player, d)
+        steps['player'] = game.player()
         for sub in ('objects', 'work'):
             os.makedirs(f'{game.OUT}/{sub}', exist_ok=True)
         with cf.ThreadPoolExecutor(max(1, CORES // 2)) as pool:

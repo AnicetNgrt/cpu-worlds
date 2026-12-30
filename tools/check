@@ -25,6 +25,13 @@ for f in files:
             bad.append(f'{f}: {e}')
     if f.endswith('.mjs') and shutil.which('node') and subprocess.run(['node', '--check', f], capture_output=True).returncode:
         bad.append(f'{f}: not valid JavaScript')
+listed = json.load(open('game/data.json', encoding='utf-8'))
+for who in ('worker', 'gateway'):   # a program does not start without its maps, so the list must name them all
+    have = {'/'.join(path.split('/')[:n]) for path, _, _, users in listed if who in users for n in range(1, path.count('/') + 2)}
+    for name, value in json.load(open(f'game/settings/{who}.json', encoding='utf-8')).items():
+        for path in re.findall(r'\{game\}/(maps/[^:@]*)', value):
+            if path.rstrip('/') not in have:
+                bad.append(f'game/data.json does not list {path} for the {who}, which needs it for {name}')
 ids = [x['id'] for x in json.load(open('content/places.json', encoding='utf-8'))]
 if len(ids) != len(set(ids)):
     bad.append('content/places.json: an id appears twice')

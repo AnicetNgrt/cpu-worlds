@@ -14,7 +14,7 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 | [`land/`](land/) | The ground for the gateway, compiled from the scene's own files, so that players stand on what they see |
 | [`sim/`](sim/) | Weather, ice, tides, ships and people, running all the time on their own VM |
 | [`settings/`](settings/), [`config.json`](config.json) | Every setting that runs live. `{game}` is the game's folder, `{cache}` the worker's cache |
-| [`data.json`](data.json) | Data files with size and SHA-256. They stay on the VMs, 5 GB |
+| [`data.json`](data.json) | The maps and other data files that this version needs, with size and SHA-256. They stay on the VMs, 5 GB. The gateway and every program that draws end with `MAP MISSING` when one of them is not there or has another size. `tools/check` refuses a setting that leads to a map not listed here |
 
 ## Build
 

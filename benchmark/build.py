@@ -13,8 +13,7 @@ def main(out):
     for d in ('objects', 'work'):
         os.makedirs(f'{game.OUT}/{d}', exist_ok=True)
     s = {n: v for n, v in game.steps().items() if n not in ('entry', 'draw')}
-    command = [*game.HOST[:1], *game.WORLD, *game.HOST[1:], '-w', '-c', 'server/player.cpp', '-o', 'out.o']
-    s['player'] = {**game.tree('worker'), 'server/player.cpp': '../benchmark/player.cpp'}, command, lambda d: game.run(command, d)
+    s['player'] = game.player()
     jobs = min(os.cpu_count(), int(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2.5e9))
     with cf.ThreadPoolExecutor(jobs) as pool:
         objects = {name: path for name, path, _ in pool.map(lambda n: game.build(n, s[n]), sorted(s, key=lambda n: n not in ('scene', 'core')))}

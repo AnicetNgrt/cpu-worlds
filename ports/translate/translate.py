@@ -107,8 +107,7 @@ game.run = instead
 
 def steps():
     s = {n: v for n, v in game.steps().items() if n not in ('entry', 'draw', 'join', 'land', 'core')}
-    player = [*game.HOST[:1], *game.WORLD, *game.HOST[1:], '-w', '-c', 'server/player.cpp', '-o', 'out.o']
-    s['player'] = {**game.tree('worker'), 'server/player.cpp': '../benchmark/player.cpp'}, player, lambda d: game.run(player, d)
+    s['player'] = game.player()
     s['core'] = game.tree('core'), ['core', open(f'{HERE}/core.py').read()], core
     return s
 

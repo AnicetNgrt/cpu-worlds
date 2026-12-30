@@ -225,7 +225,8 @@ async function draw(slot, s, at, banks) {
 const gateway = (slot, s, at) => Promise.all([front, book.spare].filter(Boolean).map(a => gatewayOn(a, slot, s, at)));
 async function gatewayOn(a, slot, s, at) {
   for (const f of ['server', 'page']) await sync(`${GAME}/${f}/`, a, `${at}/${f}`, '--delete', '--exclude=*.node', '--exclude=strands.bin');
-  await sync(GAME + '/package.json', a, at);
+  for (const f of ['package.json', 'data.json']) await sync(`${GAME}/${f}`, a, at);
+  await sync(GAME + '/settings', a, at, '--delete');
   await sync(BUILT + '/join', a, at);
   await sync(GAME + '/config.json', a, at);
   await put(a, at + '/env', settings('gateway', {PERI_BANK_DIRECTORY: '', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));

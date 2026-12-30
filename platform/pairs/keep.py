@@ -8,7 +8,7 @@ import fcntl, hashlib, os, shutil, subprocess, sys, time
 HOME = os.path.expanduser('~/cpuw/pairs')
 GIT = os.path.expanduser('~/cpuw/main.git')
 KEEP, JOBS = 20, 8
-BUILT_FROM = ('build.py', 'scene', 'core', 'worker', 'places', 'traffic', 'cable')
+BUILT_FROM = ('build.py', 'data.json', 'settings/worker.json', 'scene', 'core', 'worker', 'places', 'traffic', 'cable')
 
 
 def git(*a, **k):

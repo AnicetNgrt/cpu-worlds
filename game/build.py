@@ -43,6 +43,31 @@ def tree(folder, into=''):
     return out
 
 
+def maps_inc():
+    """The maps that this version needs, for worker/server/maps.hpp. Returns the file's name as seen from game/."""
+    needs = [(path, size) for path, size, _, who in load('data.json') if 'worker' in who]
+    names = [n for n, v in load('settings/worker.json').items() if '{game}/maps/' in v]
+    text = ('static const struct { const char* name; long long size; } mapFiles[] = {\n' + ''.join(f'{{"{p}", {n}}},\n' for p, n in needs) + '};\n'
+            'static const char* const mapSettings[] = {\n' + ''.join(f'"{n}",\n' for n in names) + '};\n')
+    path = f'{OUT}/maps/{hashlib.sha256(text.encode()).hexdigest()[:24]}.inc'
+    if not os.path.exists(path):
+        os.makedirs(f'{OUT}/maps', exist_ok=True)
+        with open(f'{path}.{os.getpid()}', 'w') as f:
+            f.write(text)
+        os.replace(f'{path}.{os.getpid()}', path)
+    return os.path.relpath(os.path.realpath(path), os.path.realpath(GAME))
+
+
+def worker():
+    return {**tree('worker'), 'server/maps.inc': maps_inc()}
+
+
+def player():
+    """The benchmark's way into the renderer, a step like those of steps()."""
+    command = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/player.cpp', '-o', 'out.o']
+    return {**worker(), 'server/player.cpp': '../benchmark/player.cpp'}, command, lambda d: run(command, d)
+
+
 def globals_of(obj, cwd):
     return [p[-1] for p in map(str.split, run(['nm', '--defined-only', '-g', obj], cwd).splitlines()) if len(p) == 3 and p[1] == 'T']
 
@@ -115,9 +140,9 @@ def steps():
              '-march=x86-64-v4', '-w', '-c', 'render/scene.cpp', '-o', 'raw.o']
     s['scene'] = tree('scene'), scene, lambda d: (run(scene, d), run(['objcopy', '--redefine-syms=scene.names', 'raw.o', 'out.o'], d))
     entry = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/main.cpp', '-o', 'out.o']
-    s['entry'] = tree('worker'), entry, lambda d: run(entry, d)
+    s['entry'] = worker(), entry, lambda d: run(entry, d)
     draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
-    s['draw'] = tree('worker'), draw, lambda d: run(draw, d)
+    s['draw'] = worker(), draw, lambda d: run(draw, d)
     join = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
     s['join'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, join, lambda d: run(join, d)
     deal = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', '-Wextra', 'stream/deal.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
