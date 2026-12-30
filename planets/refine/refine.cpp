@@ -288,6 +288,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
       ledges[i] = rock::ledge(bed[i] - won[i], thick[i], std::max(steep[i], 0.0f), cell, covered[i]) - won[i];
     }
   }
+  static thread_local F raw(CC); raw = change; if (layered) for (int i = 0; i < CC; i++) raw[i] += ledges[i];  // for the plants: before the average is taken out it is right within 2 cells of the child
   keep_average<1>(SMALL_PLATE, change, &hold, unit);
   if (layered) keep_average<2>(PLATE, ledges, nullptr, unit);
   float* ground = child.raw<float>(L::ground);
@@ -300,8 +301,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
     int i = (y + BORDER) * C + x + BORDER, j = y * SIDE + x, d = lines.to[i] - i, to = 0; while (DY[to] * C + DX[to] != d) to++;
     child.set(L::drains_to, j, to); child.set(L::river_x, j, lines.x[i]); child.set(L::river_y, j, lines.y[i]); child.set(L::river_height, j, lines.height[i]); child.set(L::catchment, j, std::log2(double(lines.area[i])));
   }
-  if (layered) for (int i = 0; i < CC; i++) change[i] += ledges[i];
-  green::refine_plants(parent, qx, qy, child, smooth.data(), change.data(), lines.area.data());
+  green::refine_plants(parent, qx, qy, child, smooth.data(), raw.data(), lines.area.data());
   return child;
 }
 }  // namespace cw

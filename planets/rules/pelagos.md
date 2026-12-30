@@ -208,7 +208,7 @@ Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the seas
 - Cold places gain on lower ground (6.5 K per km) and on slopes that face the noon sun (up to 5.6 K, chosen).
 - No plants on rock steeper than 40 to 60 degrees, or under water. This is the only step that changes the mean.
 - Soil gathers in hollows. Beside rivers floods keep the plants young. Where two communities meet, each place goes to the one it suits, with seeds from the four nearest cells.
-- 37 ms for a whole tile together with its land. Neighbours agree bit for bit (`make check`).
+- 43 ms for a whole tile together with its land. Neighbours agree bit for bit (`make check`).
 
 **Single trees and grass**
 

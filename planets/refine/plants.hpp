@@ -38,7 +38,7 @@ inline void refine_plants(const Tile& parent, int qx, int qy, Tile& child, const
       const int at = y * W + x, i = x / GAP; const float s = float(x % GAP) / GAP, *g = smooth + at, dx = (g[1] - g[-1]) / (2 * cell), dy = (g[W] - g[-W]) / (2 * cell);
       const float sx = (sun_x[j][i] * (1 - s) + sun_x[j][i + 1] * s) * (1 - t) + (sun_x[j + 1][i] * (1 - s) + sun_x[j + 1][i + 1] * s) * t, sy = (sun_y[j][i] * (1 - s) + sun_y[j][i + 1] * s) * (1 - t) + (sun_y[j + 1][i] * (1 - s) + sun_y[j + 1][i + 1] * s) * t;
       const float round = (g[1] + g[-1] + g[W] + g[-W]) * 0.25f - g[0]; steep[at] = std::sqrt(dx * dx + dy * dy);
-      index[at] = std::log(area[at] / (cell * std::max(steep[at], 0.01f))) - std::clamp((change[at] - round) / (0.1f * cell), -3.f, 3.f);  // wetness index of Beven and Kirkby 1979; bumps are drier
+      index[at] = std::log(area[at] / (cell * std::max(steep[at], 0.01f))) - std::clamp((change[at] - round) / (0.1f * cell), -6.f, 6.f);  // wetness index of Beven and Kirkby 1979; bumps are drier
       warmer[at] = -0.0065f * (g[0] + change[at]) + 8 * std::clamp(-dx * sx - dy * sy, -0.7f, 0.7f);  // K. Slopes that face the sun live like places a few degrees warmer
     }
   }
