@@ -14,7 +14,7 @@ TOP = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [f'{TOP}/game']
 import build as game
 sys.path.insert(0, HERE)
-import emit
+import emit, lanes
 
 BLOOD = os.environ.get('BLOOD', '/opt/cpuw/blood/blood')
 STREAMS = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate')) + '/units'
@@ -83,14 +83,21 @@ def machine(text, own, foreign):
         names[m[1]] = 1
         return '@' + m[1]
     text = re.sub(r'@"?blood\$[\w.]+?\.(px[ef]\d+)\$[0-9a-f]{32}"?', plain, text)
-    out, drop = [], False
+    out, drop, extra = [], False, set()
     for line in text.split('\n'):
         if drop:
             drop = line != '}'
             continue
         if line.startswith('define'):
-            if short := same_bits(line):
-                out += short
+            m = re.search(r'\.(\w+)\$[0-9a-f]{32}"?\(', line)
+            if SHORT and m and m[1] in own['forms']:
+                code, declared = lanes.short(line, own['forms'][m[1]])
+                out += code
+                extra |= declared
+                drop = True
+                continue
+            if code := same_bits(line):
+                out += code
                 drop = True
                 continue
             m = re.search(r'@(px[ef]\d+)\(', line)
@@ -138,6 +145,7 @@ def machine(text, own, foreign):
                 if '@llvm.lifetime.' in out[j] and re.search(r'(%[\w.]+)\)', out[j])[1] in roomy:
                     out[j] = ''
     text = '\n'.join(out)
+    text += ''.join(f'\n{d}' for d in sorted(extra) if f'{d.split("(")[0]}(' not in text) + '\n'
     if '@llvm.assume(' in text and 'declare void @llvm.assume' not in text:
         text += '\ndeclare void @llvm.assume(i1 noundef)\n'
     for t in ('start', 'end'):
@@ -203,7 +211,7 @@ def compile_one(unit, where, march):
     name = functions[0]['name'][1:]
     p = emit.Package(name, functions, u.signatures, u.imports, u.globals)
     package, source, stubs = p.source()
-    h = hashlib.sha256('\0'.join([package, source, march, *CC, VERSION]).encode()).hexdigest()[:24]
+    h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *CC, VERSION]).encode()).hexdigest()[:24]
     target = f'{OUT}/kept/{h}.o'
     if os.path.exists(target):
         os.utime(target)
@@ -221,7 +229,7 @@ def compile_one(unit, where, march):
         run([BLOOD, 'build', f'{name}.main', '--release', '--emit', 'ir', '-o', f'{d}/ir'], f'{d}/{name}',
             env={**os.environ, 'BLOOD_TOOLCHAIN': 'local', 'BLOOD_DB': f'{d}/db', 'XDG_CACHE_HOME': d, 'BLOOD_CPU': march, 'BLOOD_JOBS': '1'})
         blood = time.time()
-        own = {'noinline': {f['name'] for f in functions if f.get('noinline')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
+        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
         foreign = {n: u.signatures[n]['export'] for n in stubs}
         # As one module, so that LLVM can put every function where it is called.
         run(['llvm-link-18', '-S', '-o', f'{d}/raw.ll', *(f'{d}/ir/{f}' for f in sorted(os.listdir(f'{d}/ir')) if re.fullmatch(r'\d+-shard_\d+\.ll', f))], d)
@@ -235,6 +243,7 @@ def compile_one(unit, where, march):
     return target, (sum(u.signatures[f['name']]['ops'] for f in functions), wrote - began, blood - wrote, time.time() - blood)
 
 
+SHORT = True  # whether lanes.py says how the small functions of lanes are written
 VERSION = ''  # of what turns Blood source into objects
 
 
@@ -242,7 +251,7 @@ def ready():
     global VERSION
     for d in ('kept', 'work', 'units'):
         os.makedirs(f'{OUT}/{d}', exist_ok=True)
-    VERSION = ''.join(map(inspect.getsource, (machine, same_bits, service))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
+    VERSION = ''.join(map(inspect.getsource, (machine, same_bits, service, lanes.short, lanes.plain, lanes.ll))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
 
 
 def compile_units(names, jobs):

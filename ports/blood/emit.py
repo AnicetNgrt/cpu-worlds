@@ -17,6 +17,7 @@ UNARY = {'sqrt': 'sqrt', 'floor': 'floor', 'ceil': 'ceil', 'ftrunc': 'trunc', 'r
 COUNT = {'ctlz': 'leading_zeros', 'cttz': 'trailing_zeros', 'ctpop': 'popcount', 'bswap': 'swap_bytes', 'bitreverse': 'reverse_bits'}
 # Functions of the C library that are the same for everybody. All others are called through the bridge: a town can have its own.
 MATH = {n + f for n in ('sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sinh', 'cosh', 'tanh', 'exp', 'exp2', 'expm1', 'log', 'log2', 'log10', 'log1p', 'pow', 'cbrt', 'hypot') for f in ('', 'f')}
+PERMUTES = {('permute', 'v16f32'), ('permute', 'v16i32'), ('permute', 'v8f32'), ('permute', 'v8i32'), ('permute2', 'v16f32'), ('permute2', 'v16i32')}  # one instruction each
 IMPURE = ('store', 'mstore', 'scatter', 'mem', 'atomic', 'fence', 'call', 'trap', 'frame')
 FFI = ' needs { Native, std.Unsafe }'
 
@@ -71,11 +72,14 @@ class Package:
     def __init__(self, name, functions, signatures, imports, globals_):
         self.name, self.functions, self.signatures, self.imports, self.globals = name, functions, signatures, imports, globals_
         self.own = {f['name'] for f in functions}
-        self.helpers, self.externs, self.stubs, self.rooms, self.addresses = {}, {}, set(), set(), set()
+        self.helpers, self.externs, self.stubs, self.rooms, self.addresses, self.forms = {}, {}, set(), set(), set(), {}
 
     # Small functions, each written once.
-    def helper(self, name, params, ret, body):
+    def helper(self, name, params, ret, body, form=None):
+        """`form`: the op that it is, for lanes.py."""
         if name not in self.helpers:
+            if form:
+                self.forms[name] = form
             self.helpers[name] = None  # helpers may need others: keep the order in which they were asked for
             lines = body() if callable(body) else body
             self.helpers[name] = f'@inline(always)\n@overflow(wrap)\npriv fn {name}({params}){" -> " + ret if ret else ""}{FFI} {{\n    {lines}\n}}\n'
@@ -105,7 +109,7 @@ class Package:
     def vec(self, x, t):  # array to vector
         return f'{std(t)}.from_array({x})' if known(t) else f'{self.cast(array(t), ty(t), size(t))}({x})'
 
-    def each(self, name, types, out, one):
+    def each(self, name, types, out, one, form=None):
         """A helper that works lane by lane: one(i, 'a[i]', 'b[i]', ...) gives lane i of the result."""
         n = lanes(out)
 
@@ -114,7 +118,7 @@ class Package:
             args = lambda i: [f'{v}s[{i}]' if lanes(t) > 1 else f'{v}s' for v, t in zip('abcd', types)]
             s.append(self.vec('[' + ', '.join(one(i, *args(i)) for i in range(n)) + ']', out))
             return '\n    '.join(s)
-        return self.helper(name, ', '.join(f'{v}: {ty(t)}' for v, t in zip('abcd', types)), ty(out), body)
+        return self.helper(name, ', '.join(f'{v}: {ty(t)}' for v, t in zip('abcd', types)), ty(out), body, form)
 
     def splat(self, t, x):
         e = element(t)
@@ -190,7 +194,7 @@ class Package:
         if k == 'fabs':
             w = word(t)
             return self.bitcast(f'({self.bitcast(x, t, w)} & {self.constant(["k", w, (1 << BITS[e] - 1) - 1])})', w, t)
-        return f"{self.each(f'{k}_{t}', [t], t, lambda i, a: f'{a}.{UNARY[k]}()')}({x})"
+        return f"{self.each(f'{k}_{t}', [t], t, lambda i, a: f'{a}.{UNARY[k]}()', (k, t, (t,), 0, ()))}({x})"
 
     def extreme(self, k, t, a, b):  # smin smax umin umax minnum maxnum
         less = 'lt' if 'min' in k else 'gt'
@@ -227,6 +231,8 @@ class Package:
     def convert(self, k, a, b, x):
         n = lanes(b)
         if n == 1:
+            if k in ('fptosi', 'fptoui') and b != 'i1':
+                return f"{self.helper(f'{k}_{a}_{b}', f'x: {ty(a)}', ty(b), lambda: self.one(k, a, b, 'x'), (k, b, (a,), 0, ()))}({x})"
             return self.one(k, a, b, x)
         ea, eb = element(a), element(b)
         if ea == 'i1' and k in ('zext', 'sext', 'uitofp', 'sitofp'):
@@ -236,13 +242,16 @@ class Package:
             return f'({x} & {self.constant(["k", a, 1])}) != {self.constant(["k", a, 0])}'
         if ty(a) == ty(b):
             return x
-        return f"{self.each(f'{k.replace(chr(46), chr(95))}_{a}_{b}', [a], b, lambda i, v: self.one(k, ea, eb, v))}({x})"
+        return f"{self.each(f'{k.replace(chr(46), chr(95))}_{a}_{b}', [a], b, lambda i, v: self.one(k, ea, eb, v), (k, b, (a,), 0, ()))}({x})"
 
     def bits(self, a, b, x):
         """bitcast. A lane of i1 is one bit there, but one byte in Blood."""
         ea, eb = element(a), element(b)
         if a == b:
             return x
+        if 'i1' in (ea, eb) and lanes(a) > 1 and lanes(b) > 1:  # by way of one number
+            whole = f'i{lanes(a) * (1 if ea == "i1" else BITS[ea])}'
+            return self.bits(whole, b, self.bits(a, whole, x))
         if ea == 'i1' and lanes(a) > 1:
             n = lanes(a)
             if n < 8 or lanes(b) > 1:
@@ -516,12 +525,29 @@ class Function:
             return []
         out = self.types[d] if d >= 0 else 'v'
         t = self.tp(o['args'][0]) if o['args'] else 'v'
-        if k == 'insert':
+        if k == 'insert' and lanes(out) > 1:
             return self.insert(o, out)
         v = [self.value(a) for a in o['args']]
         n = lanes(out) if out != 'v' else 1
         a, b, c = (v + [None] * 3)[:3]
-        if k in BINARY:
+        if k in ('extract', 'insert', 'shuffle') and lanes(t) == 1:  # one lane is a plain value
+            x = b if k == 'insert' else a if k == 'extract' or n == 1 else K.splat(out, a)
+        elif k == 'shuffle' and n == 1:
+            i = max(0, o['mask'][0])
+            x = self.lane(t, (a, b)[i // lanes(t)], i % lanes(t))
+        elif k in ('compress', 'expand'):
+            x = self.squeeze(k, out, t, v, None)
+        elif k == 'mload.expand':
+            x = self.squeeze('expand', out, t, v, min(o['align'], BITS[element(out)] // 8) if 'align' in o else 1)
+        elif k == 'mstore.compress':
+            return [self.squeeze('compress', self.tp(o['args'][2]), t, v, min(o['align'], BITS[element(self.tp(o['args'][2]))] // 8) if 'align' in o else 1)]
+        elif k == 'permute.bytes':
+            f = K.each('permute_bytes_' + out, [out, out], out, lambda i, p, q: f'if {q} >= 128u8 {{ 0u8 }} else {{ as[{i // 16 * 16}u64 + ({q} & 15u8).to_u64()] }}')
+            x = f'{f}({a}, {b})'
+        elif k == 'scalef':
+            f = K.extern('ldexpf' if element(out) == 'f32' else 'ldexp', [element(out), 'i32'], element(out))
+            x = K.each(f'scalef_{out}', [out] * 2, out, lambda i, p, q: f'Native.{f}({p}, {q}.floor().to_i32().to_u32())') + f'({a}, {b})'
+        elif k in BINARY:
             if element(out) == 'i1' and n == 1:
                 x = {'and': f'{a} && {b}', 'or': f'{a} || {b}', 'xor': f'{a} != {b}', 'add': f'{a} != {b}', 'sub': f'{a} != {b}', 'mul': f'{a} && {b}'}[k]
             else:
@@ -537,7 +563,7 @@ class Function:
         elif k in ('minnum', 'maxnum', 'smin', 'smax', 'umin', 'umax'):
             x = K.extreme(k, out, a, b)
         elif k == 'fma':
-            f = f'std.{element(out)}.fma' if n == 1 else f'{std(out)}.fma' if known(out) else K.each(f'fma_{out}', [out] * 3, out, lambda i, *q: f'std.{element(out)}.fma({", ".join(q)})')
+            f = f'std.{element(out)}.fma' if n == 1 else f'{std(out)}.fma' if known(out) else K.each(f'fma_{out}', [out] * 3, out, lambda i, *q: f'std.{element(out)}.fma({", ".join(q)})', ('fma', out, (out,) * 3, 0, ()))
             x = f'{f}({a}, {b}, {c})'
         elif k == 'frem':
             f = K.extern('fmodf' if element(out) == 'f32' else 'fmod', [element(out)] * 2, element(out))
@@ -593,7 +619,7 @@ class Function:
                 s = [f'let s = {K.arr("a", t)}', f'let i = {K.arr("i", idx)}'] + ([f'let z = {K.arr("b", t)}'] if k == 'permute2' else [])
                 s.append(K.vec('[' + ', '.join(f's[i[{j}] & {m - 1}{u}]' if k == 'permute' else f'if i[{j}] & {m}{u} == 0{u} {{ s[i[{j}] & {m - 1}{u}] }} else {{ z[i[{j}] & {m - 1}{u}] }}' for j in range(m)).replace('] & ', '].to_u64() & ').replace(f'{m - 1}{u}', f'{m - 1}u64').replace(f'{m}{u} == 0{u}', f'{m}u64 == 0u64') + ']', out))
                 return '\n    '.join(s)
-            f = K.helper(f'{k}_{t}', f'a: {ty(t)}, ' + (f'b: {ty(t)}, ' if k == 'permute2' else '') + f'i: {ty(idx)}', ty(out), body)
+            f = K.helper(f'{k}_{t}', f'a: {ty(t)}, ' + (f'b: {ty(t)}, ' if k == 'permute2' else '') + f'i: {ty(idx)}', ty(out), body, (k, out, (t,) * (2 if k == 'permute2' else 1) + (idx,), 0, ()) if (k, out) in PERMUTES else None)
             x = f'{f}({", ".join(v)})'
         elif k.startswith('reduce.'):
             x = self.reduce(k[7:], o, out, v)
@@ -652,7 +678,7 @@ class Function:
         """Several of them in a row, each used only by the next, are one array."""
         v, x, i = o['args']
         if i[0] != 'k':
-            f = self.k.helper(f'put_{t}', f'v: {ty(t)}, x: {SCALAR[element(t)]}, i: u64', ty(t), lambda: f'let s = {self.k.arr("v", t)}\n    s[i & {lanes(t) - 1}u64] = x\n    {self.k.vec("s", t)}')
+            f = self.put(t)
             return [f'let r{o["dst"]} = {f}({", ".join(map(self.value, o["args"]))})']
         if o.get('inner'):
             return []
@@ -669,9 +695,18 @@ class Function:
         if base[0] == 'k':
             bits = base[2] if isinstance(base[2], list) else [base[2]] * n
             return [f'let r{o["dst"]} = ' + self.k.vec('[' + ', '.join(at[j] if j in at else number(element(t), bits[j]) for j in range(n)) + ']', t)]
+        if len(at) < 5:
+            f, x = self.put(t), self.value(base)
+            for j, y in sorted(at.items()):
+                x = f'{f}({x}, {y}, {j}u64)'
+            return [f'let r{o["dst"]} = {x}']
         self.temp += 1
         s = f's{self.temp}'
         return [f'let {s} = {self.k.arr(self.value(base), t)}', *(f'{s}[{j}] = {x}' for j, x in sorted(at.items())), f'let r{o["dst"]} = {self.k.vec(s, t)}']
+
+    def put(self, t):
+        return self.k.helper(f'put_{t}', f'v: {ty(t)}, x: {SCALAR[element(t)]}, i: u64', ty(t), lambda: f'let s = {self.k.arr("v", t)}\n    s[i & {lanes(t) - 1}u64] = x\n    {self.k.vec("s", t)}',
+                             ('insert', t, (t, element(t), 'i64'), 0, ()))
 
     def chains(self):
         """Marks an insert that only the next insert of the same block reads."""
@@ -695,11 +730,12 @@ class Function:
             return f'if {q} == 0{u} {{ 0{u} }} else {{ {x} }}' if not sign else f'if {q} == 0{u} {{ 0{u} }} else {{ if {q} == {(1 << BITS[e]) - 1}{u} {{ {"0" + u + " - " + p if how == "/" else "0" + u} }} else {{ {x} }} }}'
         q = args[1]
         fixed = q[0] == 'k' and all(int(z) not in (0, (1 << BITS[e]) - 1) for z in (q[2] if isinstance(q[2], list) else [q[2]]))
+        form = (k, t, (t, t), 0, ()) if sign else None  # C++ promises a divisor that works, except in overflow checks, which are unsigned
         if n == 1:
-            return one(f'{a}', b, fixed)
+            return one(f'{a}', b, True) if fixed else f"{K.helper(f'{k}_{t}', f'a: {ty(t)}, b: {ty(t)}', ty(t), lambda: one('a', 'b', False), form)}({a}, {b})"
         if fixed and not sign:
             return f'{a} {how} {b}'
-        return K.each(f'{k}_{t}{"k" if fixed else ""}', [t, t], t, lambda i, p, q: one(p, q, fixed)) + f'({a}, {b})'
+        return K.each(f'{k}_{t}{"k" if fixed else ""}', [t, t], t, lambda i, p, q: one(p, q, fixed), form) + f'({a}, {b})'
 
     def shuffle(self, mask, t, out, a, b, second):
         K, n, m = self.k, lanes(t), lanes(out)
@@ -715,7 +751,7 @@ class Function:
             pick = lambda i: f's[{i}]' if i < n else f'z[{i - n}]'
             s.append(K.vec('[' + ', '.join(pick(i if i >= 0 else fill) for i in mask) + ']', out))
             return '\n    '.join(s)
-        f = K.helper(name, f'a: {ty(t)}' + (f', b: {ty(t)}' if two else ''), ty(out), body)
+        f = K.helper(name, f'a: {ty(t)}' + (f', b: {ty(t)}' if two else ''), ty(out), body, ('shuffle', out, (t,) * (1 + two), 0, tuple(mask)))
         return f'{f}({a}, {b})' if two else f'{f}({a})'
 
     def reduce(self, k, o, out, v):
@@ -760,7 +796,34 @@ class Function:
             get = lambda i: K.load(e, f'q[{i}]' if k == 'gather' else f'p + {i * w}u64', align)
             s.append(K.vec('[' + ', '.join(get(i) if every else f'if on[{i}] {{ {get(i)} }} else {{ z[{i}] }}' for i in range(n)) + ']', out))
             return '\n    '.join(s)
-        f = K.helper(f'{k}_{out}_{align}{"_every" if every else ""}', f'p: {ty(at)}, m: {ty(mt)}, x: {ty(out)}', ty(out), body)
+        f = K.helper(f'{k}_{out}_{align}{"_every" if every else ""}', f'p: {ty(at)}, m: {ty(mt)}, x: {ty(out)}', ty(out), body, (k, out, (at, mt, out), align, ()))
+        return f'{f}({", ".join(v)})'
+
+    def squeeze(self, k, t, first, v, align):
+        """compress and expand. With `align`, one side is memory."""
+        K, n, e = self.k, lanes(t), element(t)
+        store = align and k == 'compress'
+
+        def body():
+            s = [f'let on = {K.arr("m", f"v{n}i1")}', 'let k = 0u64']
+            if not (align and k == 'expand'):
+                s.append(f'let from = {K.arr("x", t)}')
+            if not store:
+                s.append(f'let to = {K.arr("y", t)}')
+            at = f'p + k * {BITS[e] // 8}u64'
+            for i in range(n):
+                move = [K.store(e, at, f'from[{i}]', align)] if store else [f'to[k & {n - 1}u64] = from[{i}]'] if k == 'compress' else [f'to[{i}] = ' + (K.load(e, at, align) if align else f'from[k & {n - 1}u64]')]
+                s += [f'if on[{i}] {{', *('    ' + l for l in move), '    k = k + 1u64', '}']
+            if store:
+                return '\n    '.join(s)
+            # what is not filled keeps y, lane by lane
+            return '\n    '.join(s + [K.vec('to', t)])
+        if store:  # p, m, x
+            f = K.helper(f'store_compress_{t}_{align}', f'p: u64, m: simd<bool, {n}>, x: {ty(t)}', '', body)
+        elif align:  # p, m, y
+            f = K.helper(f'load_expand_{t}_{align}', f'p: u64, m: simd<bool, {n}>, y: {ty(t)}', ty(t), body)
+        else:  # x, m, y
+            f = K.helper(f'{k}_{t}', f'x: {ty(t)}, m: simd<bool, {n}>, y: {ty(t)}', ty(t), body)
         return f'{f}({", ".join(v)})'
 
     def masked_store(self, k, o, v):
@@ -776,7 +839,7 @@ class Function:
             s = ([f'let q = {K.arr("p", at)}'] if k == 'scatter' else []) + [f'let on = {K.arr("m", mt)}', f'let z = {K.arr("x", t)}']
             s += [f'if on[{i}] {{ {K.store(e, f"q[{i}]" if k == "scatter" else f"p + {i * w}u64", f"z[{i}]", align)} }}' for i in range(n)]
             return '\n    '.join(s)
-        return [f"{K.helper(f'{k}_{t}_{align}', f'p: {ty(at)}, m: {ty(mt)}, x: {ty(t)}', '', body)}({', '.join(v)})"]
+        return [f"{K.helper(f'{k}_{t}_{align}', f'p: {ty(at)}, m: {ty(mt)}, x: {ty(t)}', '', body, (k, 'v', (at, mt, t), align, ()))}({', '.join(v)})"]
 
     def atomic(self, k, o, d, v):
         """Blood's own atomics work on its own variables only, not on an address."""
