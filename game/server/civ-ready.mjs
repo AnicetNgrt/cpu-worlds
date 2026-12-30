@@ -31,10 +31,10 @@ export async function settleCharts(){
     if(performance.now()>=until)throw Error('Waiting for '+pending+' collision charts timed out')
     await delay(8)
   }
-  // A first native bank query also initializes the fixed geological maps.
+  // A first native query also initializes the fixed geological maps.
   // Read only stationary survey bearings, before releasing the portal.
   if(prime?.some(p=>p.id===0)){
-    const {groundSupply}=await import('./cover.mjs')
-    if(groundSupply)for(const p of prime)if(p.id===0)groundSupply(...p.way)
+    const {rootGround}=await import('./landforms.mjs')
+    for(const p of prime)if(p.id===0)rootGround(...p.way)
   }
 }

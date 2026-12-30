@@ -1,8 +1,8 @@
 import {civClosed} from './civ-land.mjs'
-import {occupied,shoreCover,groundSupply,availableStem} from "./cover.mjs"
+import {occupied,shoreCover,availableStem} from "./cover.mjs"
 import {life} from "./life-store.mjs"
 import {surfaceHeight,rooting,lithosphere} from "./surface.mjs"
-import {solvedLand} from "./landforms.mjs"
+import {solvedLand,rootGround} from "./landforms.mjs"
 import {bareOf,sandyOf} from "./bare-ground.mjs"
 import {settle,growStem} from "./succession.mjs"
 import {clearedCoast} from "./habitat-coast.mjs"
@@ -159,7 +159,7 @@ function trunkField(eye,range,seed,time,live,track=null){
       let presence=(isle?min(.858,max(0,(isle.green*(.20+.42*min(1,max(0,(isle.head-3)*.12)))*(1-.6*isle.near)+.5*isle.in)*1.146*(1+.569*(opening-.437)))):occupied(unit,opening,amount))*collar
       const connected=shoreCover&&Boolean(life)&&!isle
       if(!(presence>0)||(!connected&&acceptance>presence))continue
-      const field=connected?groundSupply(...unit):{}
+      const field=connected?rootGround(...unit).slice():{}
       const h=connected?field[0]:surfaceHeight(0,...unit,field)*1e6
       if(!isle&&(connected?field[1]:field.wet)>.15)continue
       const rooted=isle?smooth((1.30-Math.hypot(...climb))/.55):connected?field[2]:rooting(...unit,h)

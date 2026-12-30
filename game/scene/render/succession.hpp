@@ -150,9 +150,7 @@ inline Site settle(double x,double y,double z,double opening,const alluvial::Sit
     double pine=field(0),broad=field(8),pioneer=field(16),litter=field(24);
     double timber=pine+broad+pioneer;
     double mature=ramp((timber-122.)/91.);
-    double x0=x*1.e-7,y0=y*1.e-7,z0=z*1.e-7;
-    double belt=std::abs(y0+.074*x0-.053*z0+.147*x0*z0+.068*y0*(x0*x0-z0*z0));
-    double dry=ramp((.241-std::abs(belt-.456))/.188)*ramp((.988-soil)/.437);
+    double dry=rain::yearly(x*1.e-7,y*1.e-7,z*1.e-7).dryness*ramp((.988-soil)/.437);
     double roots=std::clamp(.24*opening+.816*ramp((.687*opening+.653*mature+.476*soil-.502)/.82),0.,1.);
     double amount=blend(opening,roots*(1.-.872*dry),wild);
     return {amount,wild,mature,pine,broad,pioneer,soil,litter,dry};

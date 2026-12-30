@@ -61,6 +61,29 @@ static napi_value footing(napi_env e,napi_callback_info i){
     p[8]=h->riverCover;p[9]=h->riverDepth;p[10]=h->riverWet;
     return nullptr;
 }
+// The ground under one tree, with the picture's own functions in the order of stands.hpp.
+//   roots(p)  In: p[1..3] the point. Out: p[0] height, m, p[1] wet, p[2] footing, p[3..5] what the river gives and takes: room, loss, reed, p[6..7] share and age of gaps
+static napi_value roots(napi_env e,napi_callback_info i){
+    double* p=asked(e,i); if(!p)return nullptr;
+    using namespace peri;using namespace peri::geo;
+    const double k=1/std::hypot(p[1],p[2],p[3]),d[3]={p[1]*k,p[2]*k,p[3]*k};constexpr double R=planets[0][0]*1.e6;
+    static thread_local auto site=std::make_unique<Frame>();
+    site->init<true>(0,d[0],d[1],d[2]);
+    p[0]=site->scalarHeight*1.e6;p[1]=site->riverWet;
+    const float footing=alluvial::rooting(*site)*newland::stand(*site,d);
+    p[2]=footing;p[3]=p[4]=p[5]=p[6]=p[7]=0;
+    alluvial::Site<double> ward{};
+    if(cover::active.roots&&alluvial::active()){
+        auto supply=alluvial::at(*site);
+        alluvial::substrate(supply,double(footing),p[0]);
+        if(supply.change()>0.){p[3]=supply.available;p[4]=supply.loss;p[5]=supply.reed;auto guilds=ecology::region(d[0]*R,d[1]*R,d[2]*R);ward=alluvial::establish(guilds,supply);}
+    }
+    if(cover::active.roots&&regrowth::active()){
+        const auto stand=succession::settle(d[0]*R,d[1]*R,d[2]*R,.5,ward.change()>0.?&ward:nullptr);
+        const auto gaps=regrowth::sample(*site,float(stand.dry),float(ward.available));p[6]=gaps.share;p[7]=gaps.gap;
+    }
+    return nullptr;
+}
 static napi_value state(napi_env e,napi_callback_info){napi_value o,v;napi_create_object(e,&o);napi_create_uint32(e,uint32_t(peri::ranges::active.list.size()),&v);napi_set_named_property(e,o,"squares",v);
     napi_create_uint32(e,peri::valleys::on(),&v);napi_set_named_property(e,o,"valleys",v);
 #ifdef WITH_DUNES
@@ -76,4 +99,4 @@ static napi_value state(napi_env e,napi_callback_info){napi_value o,v;napi_creat
     napi_create_uint32(e,0,&v);
 #endif
     napi_set_named_property(e,o,"craters",v);return o;}
-NAPI_MODULE_INIT(){napi_value f;napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"dryness",7,dryness,nullptr,&f);napi_set_named_property(env,exports,"dryness",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}
+NAPI_MODULE_INIT(){napi_value f;napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"dryness",7,dryness,nullptr,&f);napi_set_named_property(env,exports,"dryness",f);napi_create_function(env,"roots",5,roots,nullptr,&f);napi_set_named_property(env,exports,"roots",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}

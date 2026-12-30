@@ -117,6 +117,8 @@ export function settle(reserve,x,y,z,opening,bank,isle){
     }
     let conifer=read(trees,0),deciduous=read(trees,8),humid=read(trees,16),savanna=read(trees,24)
     let grass=read(herbs,0),tundra=read(herbs,8),scrub=read(herbs,16),sedges=read(herbs,24)
+    const kept=1-.97*dryness(x,y,z)      // dry ground carries fewer plants, as in ecology.hpp
+    conifer*=kept;deciduous*=kept;humid*=kept;savanna*=kept;grass*=kept;tundra*=kept;scrub*=kept;sedges*=kept
     if(isle){      // plants of the wet tropics instead of the empty sea floor of the plant map, as isles::settle
       const {green,share}=isle,put=(v,want)=>v+(green/Math.max(1e-6,share)*want-v)*share
       conifer=put(conifer,0);deciduous=put(deciduous,.06);humid=put(humid,.76);savanna=put(savanna,.05);grass=put(grass,.10);tundra=put(tundra,0);scrub=put(scrub,.02);sedges=put(sedges,.06)
