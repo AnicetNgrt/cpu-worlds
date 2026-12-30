@@ -49,6 +49,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 - The benchmark never shares a host with the live game. `run keep` looks every 15 seconds where all VMs of the account stand, by the first half of their address, and deletes each of its own that stands beside one of the game's or of others who must not be disturbed, also when that one comes later. Their names are in the private `env`. The run goes back to the queue at once and this does not count as a try. When most new VMs come to such hosts it asks for only 10 at a time: the hosts free of the game are the true limit.
 - A VM whose `worker.py` is older than the queue's gets the new one after its run and goes on with it.
 - When the queue does not answer, or something else answers in its place, a VM asks again for 10 minutes before it switches off. No run counts as lost while no VM at all can be heard.
+- `player.cpp` belongs to every language. Before it changes, compile it once in each one that is in the round.
 - When the program crashes, `player.cpp` writes the stack of the thread that died and those of all others, and the queue puts the names of the functions in. They stay with the run, in `unused`.
 - A VM on which the program crashed in two flights that went well elsewhere is broken: it gets no more work, and what it brought in the last hour is flown again. Its crashes stay written down and count in a check.
 - Every hour a copy of `queue.db` goes to the build VM for checks. The last 24 stay there.

@@ -216,8 +216,9 @@ class Releases:
         now = line(private, 'state')['round']
         target = live if live and self.ours(live) else next((c['commit'] for c in checks if c['passed']), None)
         if target and code(target) != now['code']:
-            if (target,) not in self.bad:
-                self.begin('round', self.round, private, target)
+            checked = next((c['program'] for c in checks if c['commit'] == target), None)
+            if (target, checked) not in self.bad:
+                self.begin('round', self.round, private, target, checked)
             return
         newer = []  # versions after that of the round, the newest first: languages are built for the next round before it begins
         for c in checks:
@@ -276,9 +277,9 @@ class Releases:
     def want(self, private, commit, programs, ports):
         line(private, 'want', commit=git('rev-parse', '--short=7', commit).strip(), committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), programs=programs, ports=ports, maps=maps(private, commit))
 
-    def round(self, private, commit):
+    def round(self, private, commit, checked):
         """The round goes over to this version at once. Its languages join it one by one, see turn()."""
-        sha = program(private, 'cpp', commit)  # the check has built it already
+        sha = checked or program(private, 'cpp', commit)  # the very program that the check has flown, whatever has changed in benchmark/ since
         self.want(private, commit, {'cpp': sha}, {})
         print(f'The round is on {commit} now', flush=True)
 
