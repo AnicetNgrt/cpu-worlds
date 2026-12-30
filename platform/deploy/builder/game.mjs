@@ -33,8 +33,8 @@ const {front, workers, shared, feed, live} = book; // book.spare: the VM that ca
 const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
-const tell = (address, script, input, seconds = 600) => new Promise((yes, no) => {
-  const p = execFile('ssh', [...SSH, 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
+const tell = (address, script, input, seconds = 600, {forward} = {}) => new Promise((yes, no) => { // forward: lets that VM reach the others with the key of this one, for as long as the script runs
+  const p = execFile('ssh', [...SSH, ...(forward ? ['-A'] : []), 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26, ...(forward ? {env: {...process.env, SSH_AUTH_SOCK: forward}} : {})}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
   p.stdin.on('error', () => {}); // the answer says what went wrong
   p.stdin.end(input);
 });
@@ -110,21 +110,30 @@ async function feeds(...only) {
 
 // ---- data: files are only ever added, so a version that runs keeps its own
 const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
-const NETWORK = 30000; // KB/s for all copies together. At full speed (120 MB/s) the gateway and the commands from here got no answer for 30 s
+const NETWORK = 30000; // KB/s that leave this VM for copies. At full speed (120 MB/s) the gateway and the commands from here got no answer for 30 s
 async function data(...only) {
-  const files = json(GAME + '/data.json'), begun = Date.now();
-  const sent = {}, to = only.length ? only : [...alive(), book.spare].filter(Boolean), most = to.length;
-  await Promise.all(to.map(async address => {
+  const files = json(GAME + '/data.json'), begun = Date.now(), sent = {}, lacks = new Map;
+  await Promise.all((only.length ? only : [...alive(), book.spare].filter(Boolean)).map(async address => {
     const mine = files.filter(f => f[3].includes([front, book.spare].includes(address) ? 'gateway' : 'worker'));
-    const lacks = (await tell(address, `mkdir -p ${DATA_THERE}/maps ${THERE}; ln -sfnT ../data/maps ${THERE}/maps; cd ${DATA_THERE}; while read -r size path; do [ "$(stat -Lc %s "$path" 2>/dev/null)" = "$size" ] || echo "$path"; done`, mine.map(f => `${f[1]} ${f[0]}\n`).join(''))).split('\n').filter(Boolean);
-    sent[address] = lacks.length;
-    if (!lacks.length) return;
-    const list = `/tmp/cpuw-data-${address}`, wanted = new Set(lacks);
-    writeFileSync(list, lacks.join('\n') + '\n');
-    await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + Math.ceil(NETWORK / most), '--files-from=' + list, '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${address}:${DATA_THERE}/`);
-    const sums = mine.filter(f => wanted.has(f[0])).map(f => `${f[2]}  ${f[0]}\n`).join('');
-    await tell(address, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, sums);
+    const names = new Set((await tell(address, `mkdir -p ${DATA_THERE}/maps ${THERE}; ln -sfnT ../data/maps ${THERE}/maps; cd ${DATA_THERE}; while read -r size path; do [ "$(stat -Lc %s "$path" 2>/dev/null)" = "$size" ] || echo "$path"; done`, mine.map(f => `${f[1]} ${f[0]}\n`).join(''))).split('\n').filter(Boolean));
+    sent[address] = names.size;
+    if (names.size) lacks.set(address, mine.filter(f => names.has(f[0])));
   }));
+  // One copy at a time leaves this VM. A drawing VM that has just got its files passes them on to the next, over the private network
+  const waiting = [...lacks.keys()], agent = lacks.size > 1 ? execFileSync('ssh-agent', ['-s'], {encoding: 'utf8'}).match(/SSH_AUTH_SOCK=([^;]+);[^]*SSH_AGENT_PID=(\d+)/) : null;
+  if (agent) execFileSync('ssh-add', ['-q', SSH[1]], {env: {...process.env, SSH_AUTH_SOCK: agent[1]}, stdio: 'pipe'});
+  const pass = async from => {
+    const further = [];
+    for (let to; (to = waiting.shift());) {
+      const mine = lacks.get(to), list = mine.map(f => f[0] + '\n').join(''), ssh = ['ssh', ...SSH.slice(2)].join(' ');
+      if (from) await tell(from, `cd ${DATA_THERE} && rsync -aL --partial --files-from=- -e '${ssh}' ./ user@${to}:${DATA_THERE}/`, list, 1800, {forward: agent[1]});
+      else { writeFileSync('/tmp/cpuw-data-list', list); await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + NETWORK, '--files-from=/tmp/cpuw-data-list', '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${to}:${DATA_THERE}/`); }
+      await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, mine.map(f => `${f[2]}  ${f[0]}\n`).join(''));
+      if (waiting.length && waiting.every(a => lacks.get(a).every(f => mine.includes(f)))) further.push(pass(to));
+    }
+    await Promise.all(further);
+  };
+  try { await pass(null); } finally { if (agent) process.kill(+agent[2]); }
   console.log(JSON.stringify({data: sent, seconds: (Date.now() - begun) / 1000}));
 }
 
@@ -136,7 +145,7 @@ async function bank(...added) {
   await Promise.all(added.map(async a => {
     // The saved image of the benchmark's workers brings most files along
     await on(a, `mkdir -p ${DATA_THERE} ${THERE}/cache/heads; cd ~/bench-data 2>/dev/null || exit 0; [ -e ../${DATA_THERE}/maps ] || mv data/maps ../${DATA_THERE}/; [ ! -d cache/heads ] || find cache/heads -type f -name '*.head' -exec mv -n -t ../${THERE}/cache/heads {} +`);
-    await run(900, 'rsync', '-a', '--ignore-existing', '-e', 'ssh ' + SSH.join(' '), DATA + '/heads/', `user@${a}:${THERE}/cache/heads/`);
+    await run(900, 'rsync', '-a', '--ignore-existing', '--bwlimit=' + Math.ceil(NETWORK / added.length), '-e', 'ssh ' + SSH.join(' '), DATA + '/heads/', `user@${a}:${THERE}/cache/heads/`);
   }));
   await Promise.all([data(...added), feeds(...added)]);
 }
