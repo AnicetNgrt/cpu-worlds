@@ -18,18 +18,15 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-**One topic:** land, snow, shores, detail at every distance and natural textures, made new; since 22:40 also clouds and plant cover from space and air. All 13 specialists. One region of Pelagos first: the Dune Gulf, 524 km wide, coast, plain, dunes and a snowy range up to 6,700 m. Dune field itself lies outside.
-**How:** one land, built in nature's order: rock, climate, rivers, ice, coast, wind, plants. Every distance reads it; in the region the old separate patterns are off. All its code is on main; without the land's file not one pixel changes, so players see nothing of it yet.
-**New first job, all planets:** no pattern finer than a pixel. What is finer goes into mean colour, roughness and slope. It is what makes snow, ground and far land look like noise today. Being measured in the five worst views beside photographs.
-**Clouds:** one simulated weather for the planet, on one background machine, read by all drawing machines. First map tonight. Engine draws it.
-**Second flight** over the region is drawn from 23:00, today's game beside it, then judged beside photographs. Already seen in test pictures: a snow valley at 900 m without the dark web lines, rivers as one falling line, dunes from their wind. Still weak: the ground below 40 m, soft peaks, gullies that all look alike.
-**Blind test of the bare shapes** against real elevation data: 20 of 20 recognised at 8 km, 25 of 25 before. Shapes of 100 m to 1 km are missing and grooves do not join. The new rule lets water cut every slope from the start: first picture beside the Wasatch reads as real land; not tested blind.
-**Live for players:** nothing yet. Engine takes `8218b7c` to them next; its walking test passed in 51 of 51 places.
-**On main for that version:** dark water without green marks; lakes only where rain beats evaporation; one simulated rain map; snow by warmth; Glacia's long cracks; the high waterfall in strands, its rock warm brown and without worm lines; soil colours by water, warmth and age; a smooth map of sand; no ring marks on sand and hills; dunes with dark lee sides; the server's trees stand exactly where the picture draws them (637 of 637). For the version after it: the new look of water (`13b63b0`).
-**Taken back:** the new coastline (`8218b7c`): from 2,500 km its shores broke into specks, 1,576 against 707 in one view. It returns when it has no more than the old one.
-**Kept out:** the new Cinder (better on the ground, worse from space, branch `cinder-from-impacts`), the first Vesper.
+**One topic:** land, snow, shores, clouds, plant cover and natural textures, made new, from space to 30 cm. One land, built in nature's order: rock, climate, rivers, ice, coast, wind, plants. Every distance reads it.
+**On main for the next version:** a crash over the dune field is repaired: a shadow page asked for up to 26 coarser ones inside each other and filled the thread's stack. Three flights that ended in it now pass, 72 of 72 pictures each, the pictures bit for bit the same. Dune field leads to dunes again: spots without sand are left out. New coastline of Pelagos: specks on the shores from 2,500 km 674, 414 and 680, before 3,459, 1,898 and 904. Dark water without green marks; lakes only where rain beats evaporation; snow by warmth; soil colours by water, warmth and age; the high waterfall in strands; dunes with dark lee sides.
+**Next, planned for tonight:** the new land of the Dune Gulf, 524 km wide, for all players: snowy range, river valley, plain and coast. Film of 1,753 pictures beside today's game: 4.79 CPU-seconds a picture against 4.78, worst 10.4 against 13.6. Still to repair before it goes: moss and one brown floor among its dunes, dents in rows in near snow, the season of its trees.
+**Pixel noise:** the filter of the height bands is not the cause (flicker 32.5 to 32.4%). Thin stream cuts and gullies are: without gullies snow at 3 km falls from 32.5 to 26.4%, the waterfall from 22.2 to 18.9%. Fading both by the width of a pixel is in work.
+**Clouds:** simulated weather for the whole planet, 5 s of work for one hour of air. Fronts, spirals, clear deserts and bands are right, edges still look painted and warm seas are empty. Not in the game yet.
+**Plant cover from space:** our climate and rule, tried on Earth, explain 79, 73 and 65% of the colour differences in a satellite picture. Pelagos is next.
+**Shapes of the land:** sizes of 400 to 800 m are still too weak (12% of the slope, real 19 to 23%). A rule for steep small gullies is being tried.
 **Dropped:** valleys for the whole planet in cells of 3.8 km: nobody can see them. They come back at 1 km or finer.
-**Paused:** Aurelia and rings (branch `t3/planets-aurelia-gas-and-rings`: better from 30,000 to 5,000 km by its maker's eye, 39% dearer at 200 km), and the new Vesper, Glacia and Cinder.
+**Paused:** Aurelia, rings, and the new Vesper, Glacia and Cinder.
 **Known faults:** a dark blue line at the foot of the long wall at the Pass town; straight-edged snow bar and sand patches near the land bridge; a star at Vesper's pole; cliffs like wax.
 **Must not get worse:** the Fjord, Canyon rim as a whole, the lagoon at Palm island, pack ice near the ground, the first dune at Dune field.
 
