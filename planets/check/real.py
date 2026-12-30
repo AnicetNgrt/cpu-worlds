@@ -167,6 +167,9 @@ def tiles(place, out):
         q = 'https://tnmaccess.nationalmap.gov/api/v1/products?max=40&datasets=' + urllib.parse.quote('Digital Elevation Model (DEM) 1 meter') + '&bbox=' + ','.join(map(str, b))
         found = json.loads(fetch(q, RAW / 'usgs' / ('%.3f_%.3f.json' % tuple(place['at']))).read_text())['items']
         place['fine'] = [{'url': '/vsicurl/' + i['downloadURL'], 'metres': 1} for i in found if place['usgs'] in i['downloadURL']]
+    for s in place.get('fine', []):  # one download, not thousands of small reads
+        if s['url'].startswith('https://'):
+            s['url'] = str(fetch(s['url'], RAW / 'fine' / s['url'].rsplit('/', 1)[1]))
     finest = min([s['metres'] for s in place.get('fine', [])] + [{'earth': 28, 'moon': 118, 'mars': 463}[planet]])
     jobs = []
     for level in range(5, 19):

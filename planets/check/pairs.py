@@ -9,7 +9,7 @@ from sheet import NAMES
 LIKE = {  # which real places stand beside which of ours
     'pelagos': {'mountains': ['alps', 'himalaya', 'zagros', 'norway'], 'hills': ['appalachians', 'loess', 'bigsur'], 'plain': ['siberia', 'amazon'], 'coast': ['bigsur', 'brittany', 'carolina', 'norway'],
                 'river': ['amazon', 'canyon', 'appalachians'], 'dunes': ['namib', 'arabia'], 'ice': ['alaska'], 'snow': ['alaska', 'alps'], 'volcano': ['hawaii'], 'dry': ['zagros', 'canyon'], 'wet': ['amazon', 'bigsur']},
-    'cinder': {'mountains': ['highlands', 'tycho'], 'hills': ['highlands', 'marsland'], 'plain': ['imbrium'], 'volcano': ['imbrium']},
+    'cinder': {'mountains': ['highlands', 'tycho'], 'hills': ['highlands', 'apollo16'], 'plain': ['imbrium', 'apollo11'], 'volcano': ['imbrium', 'apollo11']},
     'vesper': {'volcano': ['hawaii'], 'mountains': ['hawaii'], 'hills': ['hawaii'], 'plain': ['hawaii']},
     'glacia': {'ice': ['alaska'], 'mountains': ['alaska'], 'hills': ['alaska'], 'plain': ['siberia']}}
 METRES = [0.3, 0.67, 1.5, 3.3, 7.4, 16, 37, 82, 180, 405, 900, 2e3, 4.5e3, 1e4, 2.2e4, 5e4, 1.1e5, 2.45e5, 5.5e5, 1.2e6, 2.7e6, 6e6, 1.35e7, 3e7]

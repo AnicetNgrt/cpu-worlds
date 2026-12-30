@@ -28,7 +28,7 @@ def size_of(cell):
 
 
 def ranges(data, tiles):
-    places = json.loads((HERE / 'places.json').read_text()); rows = []
+    places = {k: v for k, v in json.loads((HERE / 'places.json').read_text()).items() if (pathlib.Path(tiles) / k).is_dir()}; rows = []
 
     def one(item):
         name, p = item; folder = pathlib.Path(tiles) / name; have = {int(f.name.split('-')[2]) for f in folder.glob('*.tile')}
@@ -41,16 +41,16 @@ def ranges(data, tiles):
         seen = {}
         for name, p, r in rows:
             for k in {**ANYWHERE, **RIVERS, **CRATERS}:
-                if (v := r.get(k, -999)) != -999 and (k not in RIVERS or p.get('rivers')) and (k not in CRATERS or p['planet'] != 'earth'):
-                    seen.setdefault('earth' if p['planet'] == 'earth' else 'moon', {}).setdefault(str(size_of(r['cell'])), {}).setdefault(k, []).append((abs(v) if k in SAME_SIGN else v, name))
+                if (v := r.get(k, -999)) != -999 and (k not in RIVERS or p.get('rivers')) and (k not in CRATERS or p['planet'] == 'moon'):
+                    seen.setdefault(p['planet'], {}).setdefault(str(size_of(r['cell'])), {}).setdefault(k, []).append((abs(v) if k in SAME_SIGN else v, name))
         return {w: {s: {k: edges(v) for k, v in ks.items()} for s, ks in d.items()} for w, d in seen.items()}
     known = gather(rows); text = re.sub(r'\[\s+([^\]]*?)\s+\]', lambda m: '[' + ' '.join(m[1].split()) + ']', json.dumps(known, indent=1))
     (HERE / 'ranges.json').write_text(text + '\n')
     false, asked = {}, {}  # how often the laws are wrong: every real place against the ranges of all others
     for name in places:
         others = gather([r for r in rows if r[0] != name])
-        for _, p, r in (r for r in rows if r[0] == name and r[1]['planet'] == 'earth'):
-            for k, *_, ok in judge(others['earth'], r, p.get('rivers')): asked[k] = asked.get(k, 0) + 1; false[k] = false.get(k, 0) + (not ok)
+        for _, p, r in (r for r in rows if r[0] == name and r[1]['planet'] != 'mars'):
+            for k, *_, ok in judge(others[p['planet']], r, p.get('rivers')): asked[k] = asked.get(k, 0) + 1; false[k] = false.get(k, 0) + (not ok)
     print(f'{len(places)} places. Real land called broken: {sum(false.values())} of {sum(asked.values())} times'); print(', '.join(f'{k} {false[k]}/{asked[k]}' for k in asked))
 
 
@@ -108,7 +108,10 @@ def check(planet, data, level, tiles, *at):
         law(f"level {r['level']}", 'rivers_lost', r.get('rivers_lost', 0), 'under 0.05: a river must go on in the next level', r.get('rivers_lost', 0) < 0.05)
         for k, v in r.items():
             if k.endswith('_kept'): law(f"level {r['level']}", k, v, '0.99 to 1.01: amounts must survive', 0.99 < v < 1.01)
-    for b in broken: print(f'BROKEN  {b[0]:22} {b[1]:22} {b[2]:10.4g}   real {b[3]}')
+    groups = {}
+    for b in broken: groups.setdefault((b[1], b[0].split(' ', 1)[-1] if b[0].split(' ')[-1] == 'm' else ''), []).append(b)
+    for (law_, size), g in sorted(groups.items(), key=lambda q: -len(q[1])):
+        print(f"BROKEN  {law_:24}{size:12} {', '.join(f'{b[2]:.3g}' for b in g[:4]):36} real {g[0][3]}   ({', '.join(b[0].split(' ')[0] if size else b[0] for b in g)})")
     print(f'{planet}: {len(broken)} broken laws in {len(places)} places'); return bool(broken)
 
 

@@ -11,7 +11,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / 'state')]
 from pairs import METRES
 from real import opened, raster
 W, H = 960, 540
-GROUND = {'young mountains': ['lichen_rock', 'rocks_ground_08', 'aerial_rocks_02', 'rocky_terrain_02'], 'dry mountains': ['dry_ground_rocks', 'rocks_ground_05', 'aerial_rocks_01', 'rocky_terrain_03'], 'dunes': ['sand_01', 'sand_03', 'aerial_sand', 'coast_sand_05'],
+GROUND = {'young mountains': ['lichen_rock', 'rocks_ground_08', 'aerial_rocks_02', 'rocky_terrain_02'], 'dry mountains': ['dry_ground_rocks', 'rocks_ground_05', 'aerial_rocks_01', 'rocky_terrain_03'], 'dunes': ['sand_01', 'sand_03', 'coast_sand_05'],
           'sandy coast': ['damp_sand', 'shell_floor_01', 'aerial_beach_01', 'coast_sand_01'], 'rocky coast': ['seaside_rock', 'low_tide_rocks', 'coast_land_rocks_01', 'coast_sand_rocks_02'], 'glaciers': ['snow_02', 'snow_04', 'snow_field_aerial'],
           'hills': ['forest_ground_04', 'forest_leaves_02', 'aerial_grass_rock', 'grass_path_2'], 'lowland river': ['ganges_river_pebbles', 'river_small_rocks', 'aerial_mud_1'], 'shield volcano': ['dark_rock', 'dark_rock_02', 'aerial_ground_rock'],
           'canyon': ['red_sand', 'sandstone_cracks', 'dry_ground_01', 'rocky_terrain'], 'old cratered land': ['moon_01', 'moon_03', 'moon_dusted_04', 'moon_flat_macro_01'], 'soft hills': ['dry_mud_field_001', 'brown_mud_dry', 'dirt_aerial_02']}
