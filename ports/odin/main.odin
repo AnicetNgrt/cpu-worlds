@@ -84,12 +84,14 @@ serve :: proc() -> int {
 	frame.width, frame.height, frame.slots, frame.version, frame.magic = WIDTH, HEIGHT, SLOTS, 1, 0x43505546
 	cam := new(Camera)
 	seen: u32
+	limit := linux.Time_Spec{time_nsec = 100e6}
 	number := u64(1)
 	for {
 		lock := sync.atomic_load(&shared.lock)
 		if lock & 1 == 1 {continue}
 		if lock == seen {
-			sync.futex_wait_with_timeout((^sync.Futex)(&shared.lock), lock, 100 * time.Millisecond)
+			// Not core:sync: its futexes are private to one process, and the camera comes from another.
+			linux.futex((^linux.Futex)(&shared.lock), linux.FUTEX_WAIT, {}, lock, &limit)
 			continue
 		}
 		cam^ = shared^
@@ -105,7 +107,7 @@ serve :: proc() -> int {
 		sync.atomic_store(&frame.newest, number)
 		number += 1
 		sync.atomic_add(&frame.wake, 1)
-		sync.futex_broadcast((^sync.Futex)(&frame.wake))
+		linux.futex((^linux.Futex)(&frame.wake), linux.FUTEX_WAKE, {}, max(i32))
 	}
 }
 
