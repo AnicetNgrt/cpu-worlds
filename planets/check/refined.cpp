@@ -1,6 +1,6 @@
 // Real land, made coarse and refined again, to compare with itself.
 // refined coarse <heights.f32> <side> <level> <coarse level> <out folder>   once for a place: writes coarse.tile, and the real land as real.f32
-// refined refine <level> <folder>                                            writes the middle of coarse.tile, refined back to <level>, as made.f32
+// refined refine <level> <folder> [m]                                        writes the middle of coarse.tile, refined back to <level>, as made.f32; m: thickness of its flat layers
 // The input is a square of <side> x <side> floats, row 0 in the south, with the cells of <level>. Its river tree is made coarse with it.
 // Both results are the middle half of the tile, the same place.
 #include <chrono>
@@ -14,8 +14,10 @@
 using namespace cw;
 namespace {
 void save(const std::string& path, const std::vector<float>& v) { FILE* o = fopen(path.c_str(), "wb"); if (!o || fwrite(v.data(), 4, v.size(), o) != v.size() || fclose(o)) throw std::runtime_error("cannot write " + path); }
-int refined(int level, const std::string& folder) {
-  std::vector<Tile> tiles{Tile::read(folder + "/coarse.tile")}; const TileId top = tiles[0].id; double seconds = 0; int count = 0;
+int refined(int level, const std::string& folder, double beds) {
+  std::vector<Tile> tiles{Tile::read(folder + "/coarse.tile")};
+  if (beds > 0) for (int i = 0; i < AREA; i++) { tiles[0].set(L::bed_height, i, tiles[0].height(i)); tiles[0].set(L::bed_thickness, i, std::log2(beds)); }
+  const TileId top = tiles[0].id; double seconds = 0; int count = 0;
   for (int l = top.level; l < level; l++) {
     std::vector<std::pair<int, int>> want; const int k = l + 1 - top.level, side = 1 << k;  // only what lies in the middle half
     for (int i = 0; i < int(tiles.size()); i++) for (int q = 0; q < 4; q++) {
@@ -34,8 +36,8 @@ int refined(int level, const std::string& folder) {
 }
 }  // namespace
 int main(int argc, char** argv) {
-  if (argc == 4 && std::string(argv[1]) == "refine") return refined(atoi(argv[2]), argv[3]);
-  if (argc != 7 || std::string(argv[1]) != "coarse") return fprintf(stderr, "usage: refined coarse <heights.f32> <side> <level> <coarse level> <out>   or   refined refine <level> <out>\n"), 2;
+  if (argc >= 4 && std::string(argv[1]) == "refine") return refined(atoi(argv[2]), argv[3], argc > 4 ? atof(argv[4]) : 0);
+  if (argc != 7 || std::string(argv[1]) != "coarse") return fprintf(stderr, "usage: refined coarse <heights.f32> <side> <level> <coarse level> <out>   or   refined refine <level> <out> [thickness of flat layers, m]\n"), 2;
   argv++; const int n = atoi(argv[2]), level = atoi(argv[3]), low = atoi(argv[4]), f = 1 << (level - low), m = n / f; const std::string out = argv[5];
   std::filesystem::create_directories(out); std::vector<float> z(size_t(n) * n);
   FILE* in = fopen(argv[1], "rb"); if (!in || fread(z.data(), 4, z.size(), in) != z.size()) return fprintf(stderr, "cannot read %s\n", argv[1]), 1; fclose(in);

@@ -7,6 +7,7 @@
 #include <limits>
 #include <type_traits>
 #include "../simulate/river_rules.hpp"
+#include "rock.hpp"
 namespace cw {
 namespace {
 constexpr int P = CELLS / 2 + 2 * BORDER, C = 2 * P, PP = P * P, CC = C * C;  // side of the parent's part used, and of the child with its margin
@@ -23,11 +24,36 @@ float step(int level) { return level < 10 ? 0x1p-10f : 0x1p-12f; }  // m, smalle
 float round_to(float v, float step) { return std::nearbyint(v / step) * step; }
 bool whole(L l) { return l == L::rock || l == L::plant || l == L::cause || l == L::cause2 || l == L::crack_direction; }
 
-// Interpolation that keeps the average of every parent cell exactly: the averages of a smooth curve through 6 points (R = 2) or 4 (R = 1).
-template <int R> void spread(const float* p, float* c, int lo, int hi, float step) {
-  auto half_change = [step](const float* q, int k) { return round_to((R == 2 ? 22 * (q[k] - q[-k]) - 3 * (q[2 * k] - q[-2 * k]) : 16 * (q[k] - q[-k])) * (1 / 128.0f), step); };
+// The least bent surface with the same averages: a stiff plate that also follows curved slopes exactly. It treats all directions alike; a
+// product of two curves along x and y leaves stairs on diagonal slopes. Share of each neighbour in the child at the corner of low x and
+// low y; the other children are mirrored. Reach 2. Every parent cell keeps its average exactly.
+constexpr float PLATE[5][5] = {
+  {0.0158859f, -0.0168425f, -0.0547048f, 0.0300999f, -0.0062387f},
+  {-0.0168425f, 0.0426452f, 0.2132831f, -0.0501007f, -0.0003846f},
+  {-0.0547048f, 0.2132831f, 0, -0.2132831f, 0.0547048f},
+  {0.0300999f, -0.0501007f, -0.2132831f, 0.0575561f, -0.0128728f},
+  {-0.0062387f, -0.0003846f, 0.0547048f, -0.0128728f, -0.0034084f}};
+constexpr float SMALL_PLATE[3][3] = {{-0.0297987f, 0.1797545f, -0.0249558f}, {0.1797545f, 0, -0.1797545f}, {-0.0249558f, -0.1797545f, 0.0797103f}};  // reach 1
+template <int R> void bend(const float (&w)[2 * R + 1][2 * R + 1], const float* p, float* c, int lo, int hi, float step) {
+  float d[3][P];
+  for (int y = lo; y < hi; y++) {
+    const float* q = p + y * P; for (auto& row : d) std::fill(row, row + P, 0.0f);
+    for (int v = -R; v <= R; v++) for (int u = -R; u <= R; u++) if (u || v) {
+      const float *n = q + v * P + u, a = w[R + v][R + u], b = w[R + v][R - u], e = w[R - v][R + u];
+      for (int x = lo; x < hi; x++) { float f = n[x] - q[x]; d[0][x] += a * f; d[1][x] += b * f; d[2][x] += e * f; }
+    }
+    float *top = c + 2 * y * C, *low = top + C;
+    for (int x = lo; x < hi; x++) {
+      float f = round_to(d[0][x], step), g = round_to(d[1][x], step), h = round_to(d[2][x], step);
+      top[2 * x] = q[x] + f; top[2 * x + 1] = q[x] + g; low[2 * x] = q[x] + h; low[2 * x + 1] = q[x] - (f + g + h);
+    }
+  }
+}
+// A quicker one for everything that is not a height: a curve through 4 points along x, then along y. Reach 1.
+void spread(const float* p, float* c, int lo, int hi, float step) {
+  auto half_change = [step](const float* q, int k) { return round_to((q[k] - q[-k]) * 0.125f, step); };
   static thread_local F half(P * C);
-  for (int y = lo - R; y < hi + R; y++) for (int x = lo; x < hi; x++) { const float* q = p + y * P + x; float d = half_change(q, 1); half[y * C + 2 * x] = *q - d; half[y * C + 2 * x + 1] = *q + d; }
+  for (int y = lo - 1; y < hi + 1; y++) for (int x = lo; x < hi; x++) { const float* q = p + y * P + x; float d = half_change(q, 1); half[y * C + 2 * x] = *q - d; half[y * C + 2 * x + 1] = *q + d; }
   for (int y = lo; y < hi; y++) for (int x = 2 * lo; x < 2 * hi; x++) { const float* q = &half[y * C + x]; float d = half_change(q, C); c[2 * y * C + x] = *q - d; c[(2 * y + 1) * C + x] = *q + d; }
 }
 
@@ -45,6 +71,14 @@ void store(Tile& t, L l, const float* in, bool amount) {
     using T = decltype(kind); T* out = t.raw<T>(l); float lo = -1e30f, hi = 1e30f; if constexpr (!std::is_same_v<T, float>) lo = std::numeric_limits<T>::min(), hi = std::numeric_limits<T>::max();
     for (int y = 0; y < SIDE; y++) { const float* a = in + (y + BORDER) * C + BORDER; T* b = out + y * SIDE; for (int x = 0; x < SIDE; x++) { float v = (std::max(a[x], low) - offset) * scale; if constexpr (!std::is_same_v<T, float>) v = std::nearbyint(v); b[x] = T(std::min(std::max(v, lo), hi)); } }
   });
+}
+
+// Takes the average of each parent cell out of a change, smoothly. What is left can be added to the land without moving any average.
+void keep_average(F& change, float step) {
+  static thread_local F mean(PP), low(CC);
+  for (int y = 3; y < P - 3; y++) for (int x = 3; x < P - 3; x++) { const float* a = &change[2 * y * C + 2 * x]; mean[y * P + x] = (a[0] + a[1] + a[C] + a[C + 1]) * 0.25f; }
+  bend<1>(SMALL_PLATE, mean.data(), low.data(), 4, P - 4, 0x1p-20f);
+  for (int y = 8; y < C - 8; y++) for (int x = 8; x < C - 8; x++) change[y * C + x] = round_to(change[y * C + x] - low[y * C + x], step);
 }
 
 struct Lines {  // one for each child cell: where its water line starts, measured from the middle of the cell in child cells, and where it goes
@@ -156,18 +190,18 @@ Tile refine(const Tile& parent, int qx, int qy) {
   const float cell = float(child.id.cell_size()); const int x0 = qx * CELLS / 2, y0 = qy * CELLS / 2;
   static thread_local F p(PP), c(CC);
   for (L l : parent.layers()) {
-    if (l == L::ground || l == L::drains_to || l == L::river_x || l == L::river_y || l == L::river_height || l == L::catchment) continue;
+    if (l == L::ground || l == L::drains_to || l == L::river_x || l == L::river_y || l == L::river_height || l == L::catchment || l == L::bed_height || l == L::ledge) continue;
     if (whole(l)) {
       const uint8_t* a = parent.raw<uint8_t>(l); uint8_t* b = child.raw<uint8_t>(l);
       for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) b[y * SIDE + x] = a[(y0 + (y + BORDER) / 2) * SIDE + x0 + (x + BORDER) / 2];
       continue;
     }
     load(parent, l, x0, y0, p.data());
-    spread<1>(p.data(), c.data(), 4, P - 4, 0x1p-20f);
+    spread(p.data(), c.data(), 4, P - 4, 0x1p-20f);
     bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::flow_e && l != L::flow_n && l != L::bed_height;
     store(child, l, c.data(), amount);
   }
-  static thread_local Parent r; static thread_local Lines lines; static thread_local F smooth(CC), change(CC), mean(PP); const float unit = step(child.id.level);
+  static thread_local Parent r; static thread_local Lines lines; static thread_local F smooth(CC), change(CC); const float unit = step(child.id.level);
   static thread_local F hardness(PP), to(PP); const bool known = parent.has(L::drains_to);
   auto read = [&](L l, F& into, float missing) { if (parent.has(l)) load(parent, l, x0, y0, into.data()); else std::fill(into.begin(), into.end(), missing); };
   read(L::ground, r.ground, 0); read(L::catchment, r.area, 0); read(L::river_x, r.x, 0); read(L::river_y, r.y, 0); read(L::river_height, r.height, 0); read(L::hardness, hardness, 0.5f); read(L::drains_to, to, END); read(L::water, p, 0);
@@ -180,17 +214,32 @@ Tile refine(const Tile& parent, int qx, int qy) {
     int i = y * P + x; const float *g = &r.ground[i], tx = (g[1] - g[-1]) * 0.5f, ty = (g[P] - g[-P]) * 0.5f, tilt = (tx * tx + ty * ty) / (4 * cell * cell);
     r.side[i] = clamp(2 / cell * (*g - r.height[i] + tx * r.x[i] + ty * r.y[i]), 0.0f, std::sqrt(std::max(REST * REST - tilt, 0.01f)));  // tilt and sides together stay under the resting angle
   }
-  spread<2>(r.ground.data(), smooth.data(), 2, P - 2, unit);
+  bend<2>(PLATE, r.ground.data(), smooth.data(), 2, P - 2, unit);
   grow(r, smooth.data(), cell, unit, int64_t(child.id.x) * CELLS - 2 * BORDER, int64_t(child.id.y) * CELLS - 2 * BORDER, child.id.level, lines);
-  spread<1>(r.side.data(), c.data(), 3, P - 3, 0x1p-20f);
+  spread(r.side.data(), c.data(), 3, P - 3, 0x1p-20f);
   carve(lines, smooth.data(), c.data(), cell, change.data());
-  for (int y = 3; y < P - 3; y++) for (int x = 3; x < P - 3; x++) {
-    int i = 2 * y * C + 2 * x;
-    mean[y * P + x] = (change[i] + change[i + 1] + change[i + C] + change[i + C + 1]) * 0.25f;
+  static thread_local F bed(CC), won(CC), ledges(CC), thick(CC), loose(CC); const bool layered = parent.has(L::bed_height) && parent.has(L::bed_thickness);
+  if (layered) {  // steep in hard layers, gentle in soft ones
+    static thread_local F q(PP); load(parent, L::bed_height, x0, y0, p.data()); read(L::ledge, q, 0); for (int i = 0; i < PP; i++) p[i] = round_to(p[i], unit), q[i] = round_to(q[i], unit);
+    bend<2>(PLATE, p.data(), bed.data(), 2, P - 2, unit); bend<2>(PLATE, q.data(), won.data(), 2, P - 2, unit);
+    static thread_local F tilt(PP), steep(CC); for (int i = 0; i < PP; i++) q[i] = p[i] - q[i];  // slope of the plain hillside, measured over 3 cells
+    for (int y = 1; y < P - 1; y++) for (int x = 1; x < P - 1; x++) {
+      const float* a = &q[y * P + x]; float dx = 2 * (a[1] - a[-1]) + (a[P + 1] - a[P - 1]) + (a[-P + 1] - a[-P - 1]), dy = 2 * (a[P] - a[-P]) + (a[P + 1] - a[-P + 1]) + (a[P - 1] - a[-P - 1]);
+      tilt[y * P + x] = std::sqrt(dx * dx + dy * dy) / (16 * cell);
+    }
+    spread(tilt.data(), steep.data(), 2, P - 2, 0x1p-20f);
+    read(L::bed_thickness, p, 0); spread(p.data(), thick.data(), 3, P - 3, 0x1p-20f); read(L::loose, p, 0); spread(p.data(), loose.data(), 3, P - 3, 0x1p-20f);
+    for (int y = 6; y < C - 6; y++) for (int x = 6; x < C - 6; x++) {
+      int i = y * C + x;
+      ledges[i] = rock::ledge(bed[i] - won[i], std::exp2(thick[i]), std::max(steep[i], 0.0f), cell, loose[i]) - won[i];
+    }
   }
-  spread<1>(mean.data(), c.data(), 4, P - 4, unit);
+  keep_average(change, unit);
+  if (layered) keep_average(ledges, unit);
   float* ground = child.raw<float>(L::ground);
-  for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; ground[y * SIDE + x] = smooth[i] + round_to(change[i] - c[i], unit); }
+  for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; ground[y * SIDE + x] = smooth[i] + change[i] + (layered ? ledges[i] : 0); won[i] += ledges[i]; }
+  if (layered) { float* to = child.raw<float>(L::bed_height); for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; to[y * SIDE + x] = bed[i] + (ground[y * SIDE + x] - smooth[i]); }
+    store(child, L::ledge, won.data(), false); }
   if (known) for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
     int i = (y + BORDER) * C + x + BORDER, j = y * SIDE + x, d = lines.to[i] - i, to = 0; while (DY[to] * C + DX[to] != d) to++;
     child.set(L::drains_to, j, to); child.set(L::river_x, j, lines.x[i]); child.set(L::river_y, j, lines.y[i]); child.set(L::river_height, j, lines.height[i]); child.set(L::catchment, j, std::log2(double(lines.area[i])));
