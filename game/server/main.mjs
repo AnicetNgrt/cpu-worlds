@@ -365,7 +365,9 @@ function send(c,v,images){
   len.writeUInt32LE(meta.length)
   // Bytes already waiting on this socket, before this picture joins them.
   if(output.bufferedAmount>c.sendPeaks[0])c.sendPeaks[0]=output.bufferedAmount
-  output.send(Buffer.concat([len,meta,...images]),{binary:true,compress:false})
+  // One message in several parts: a copy of every picture to join them kept the memory clean-up of a gateway with six players busy, 1.3 cores instead of .5.
+  const parts=[Buffer.concat([len,meta]),...images].filter(b=>b.length)
+  parts.forEach((b,k)=>output.send(b,{binary:true,compress:false,fin:k===parts.length-1}))
   duet.observe(c,v,t)
   if(v.frame<=c.sent)return
   c.outstanding.push({id:v.frame,time:t})
@@ -452,7 +454,10 @@ function capture(views,groups,workers,ms,counts){
     else fleet={at:Date.now(),frames}
   }
 }
-let sim=now()
+// The flight moves in equal steps on one time grid, so every step's moment is known beforehand and two pictures lie a whole number of steps apart.
+// 1/120 s: 60, 40, 30, 24 and 20 pictures a second are whole numbers of steps.
+const STEP=1000/120
+let step=Math.floor(now()/STEP)
 let wakePending=false
 function wake(){
   if(wakePending)return
@@ -470,31 +475,28 @@ function opening(c,time){
   return false
 }
 function schedule(){
-  if(transfer?.frozen){sim=now();return}
+  if(transfer?.frozen){step=Math.floor(now()/STEP);return}
   const time=now(),actors=residents(),clients=actors.filter(c=>!c.pause&&pilots.has(c)&&c.socket.readyState===1)
-  let dt=Math.min(.1,(time-sim)/1000)
-  if(dt>=1/120||(dt>=.001&&time-lastStart>=1000/cfg.fps-.4)){
-    sim=time
+  const reached=Math.floor(time/STEP)
+  if(reached>step){
+    step=Math.max(step,reached-12)      // after a stop of more than 0.1 s the flight goes on where it was
     const players=actors.map(c=>c.p)
-    const end=worldSecond(sim*.001)
     // Only a proved, live return and a silent primary may shorten a stale
     // held key. This does not pause, replace or detach a pilot or route.
     if(cfg.releaseStaleInput===true&&people.checking)for(const c of clients){
       if(c.p.keys?.size&&time-c.lastInput>=Math.max(200,Math.min(1400,1.8*(c.ackDelay||0)))&&
          people.returning(c))control(c.p,{keys:[]})
     }
-    while(dt>1e-8){
-      const sub=Math.min(dt,1/90)
+    while(step<reached){
       // Physics and all cameras on this step share the same world pose.
-      const instant=end-(dt-sub)
+      const instant=worldSecond(++step*STEP*.001)
       for(const c of actors){
         // Make the first replacement view at the saved camera, even if a
         // worker channel takes several ticks to admit this pilot.
         if(c.showSavedPose&&!c.frame&&!c.pause)continue
         const p=c.p
-        tick(p,sub,players.filter(q=>q!==p),instant)
+        tick(p,STEP/1000,players.filter(q=>q!==p),instant)
       }
-      dt-=sub
     }
     for(const c of clients){
       c.appliedSeq=c.seq
@@ -538,7 +540,7 @@ function schedule(){
   const split=active.filter(c=>c.tiles)
   if(split.length){
     active=active.filter(c=>!c.tiles)
-    dispatchRegions(split,c=>seen(c,view(c,actors,sim*.001),()=>cfg,bodies[c.p.near]),cfg,{...video,start:time,onReady:cfg.regionQueue?.wake&&cfg.asynchronous?wake:null})
+    dispatchRegions(split,c=>seen(c,view(c,actors,step*STEP*.001),()=>cfg,bodies[c.p.near]),cfg,{...video,start:time,onReady:cfg.regionQueue?.wake&&cfg.asynchronous?wake:null})
     if(!active.length)return
   }
   // Do not start a backlog of full JPEG cohorts. Nothing here captured a pose or view ID yet.
@@ -561,7 +563,7 @@ function schedule(){
   }
   let pending=teams.size
   for(const {team,pilots} of teams.values()){
-    const views=pilots.map(c=>view(c,actors,sim*.001))
+    const views=pilots.map(c=>view(c,actors,step*STEP*.001))
     const rev=pilots.map(c=>c.elasticJPEG?.rev)
     renderBatch(batch,views,team,settings).then(({groups,workers})=>{
       const ms=now()-time

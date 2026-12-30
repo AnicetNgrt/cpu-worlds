@@ -48,7 +48,7 @@ if (args[0] !== '--one') {
 
 console.log = (...a) => console.error(...a)
 const F = await import('../server/flight.mjs'), {find} = await import('../server/sites.mjs')
-const say = s => process.stdout.write(s + '\n'), dt = 1 / 90
+const say = s => process.stdout.write(s + '\n'), rate = 120, dt = 1 / rate // the game's own step, STEP in server/main.mjs
 let faults = [], numbers = []
 const sub = (a, b) => a.map((v, i) => v - b[i]), len = a => Math.hypot(...a), dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0)
 const unit = a => { const l = len(a); return a.map(v => v / l) }, cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
@@ -71,7 +71,7 @@ function step(keys, look = {}) {
   return {h, v: moved}
 }
 const settle = (ms = 300) => new Promise(done => setTimeout(done, ms)) // the data of a town arrives from other threads: let it in
-const hold = (seconds, keys, each) => { for (let i = 0; i < seconds * 90; i++) { const r = step(keys); if (each?.(r, i)) return i / 90 } return null }
+const hold = (seconds, keys, each) => { for (let i = 0; i < seconds * rate; i++) { const r = step(keys); if (each?.(r, i)) return i / rate } return null }
 const turnTo = (heading, pitch = 0) => { p.dx = p.dy = 0; step([], {dx: heading, dy: pitch}) }
 let logged = -1
 const log = () => { if (trace && Math.floor(time * 2) !== logged) { logged = Math.floor(time * 2); say(part + ' ' + place()) } }
@@ -127,7 +127,7 @@ for await (const id of createInterface(process.stdin)) {
     Object.assign(p, {pos: up.map((v, i) => body.pos[i] + v * high), near: site.body, sector, forward, right, up: cross(forward, right), mode: 'manual', velocity: [0, 0, 0], speed: 0})
     last = null; hold(.2, []); await settle()
     let since = 0
-    const t = hold(60, keys, (r, i) => { log(); since = r.v < .5 ? since + 1 : 0; return i > 90 && (r.h < (site.body === 1 ? 3010 : 3) || since > 180) })
+    const t = hold(60, keys, (r, i) => { log(); since = r.v < .5 ? since + 1 : 0; return i > rate && (r.h < (site.body === 1 ? 3010 : 3) || since > 2 * rate) })
     numbers.push(`${name} ${t === null ? '>60' : t.toFixed(1)} s to ${height().toFixed(0)} m`)
     if (t === null) fault('slow', '60 s were not enough, ' + place())
     if (name === 'fast dive') continue
