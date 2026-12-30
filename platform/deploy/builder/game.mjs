@@ -36,7 +36,7 @@ const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
 const tell = (address, script, input, seconds = 600) => knock(() => new Promise((yes, no) => {
-  const p = execFile('ssh', [...SSH, 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
+  const p = execFile('ssh', [...SSH, 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26}, (e, out, err) => e ? no(Object.assign(Error(`${address}: ${(err || e.message).trim()}`), {code: e.code})) : yes(out.trim()));
   p.stdin.on('error', () => {}); // the answer says what went wrong
   p.stdin.end(input);
 }));
