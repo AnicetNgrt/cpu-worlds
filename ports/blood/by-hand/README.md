@@ -11,6 +11,8 @@ What stands in place of translated functions, because the same picture can be ha
 | [`snow.blood`](snow.blood) | `SnowCover::trace` of the cold towns, after its `ready()` | Two nodes of the tree at a time. A ray keeps the corners of its square as long as its steps stay in it. The same steps, because where the last one ends is seen |
 | [`noise.blood`](noise.blood) | `noise3` of the rock towns | The eight corners of a cube side by side. The same number to the last bit |
 
+The Blood player does not link them yet. They were measured inside the C++ game, in place of its own functions.
+
 A part has the arguments of the C++ function, so that it can be linked in its place. What it needs beside them comes last.
 
 `build.py OUT.o` compiles all of them to one object in a few seconds. Its head says which short forms the files may use.
@@ -18,6 +20,15 @@ A part has the arguments of the C++ function, so that it can be linked in its pl
 ## The same picture
 
 Nearly right is not enough: a surface that moves by a hair turns the colour of a few per cent of the pixels by one, and that many may not differ. What has worked: search in lanes of floats, then ask again in doubles, by the formulas of C++, wherever the answer is near its border. Search by the same steps as C++, because the place where the last step ends is the one that is seen.
+
+Four things have each spoiled a picture, although the numbers looked the same to nine places:
+
+- A ray is asked a second time with the first answer as its end. Then the last bit decides whether anything is hit, so the doubles follow C++ operation by operation, in its order.
+- A room added at the borders of boxes changed which of two boxes that touch came first. The room belongs to the question whether, not to the order.
+- Where a formula jumps, a float can be on the other side of the jump, however near it is. Such lanes are no number, and are asked again in doubles.
+- `unit()` of C++ leaves a direction of length zero at zero. One over the root made it no number, and one such pixel spoils the 25 around it.
+
+So compare bits, with `memcmp`. A greatest difference does not see what is no number.
 
 Test a part with rays of the game, not made-up ones: a copy of the C++ game that asks both and writes down where they differ finds in one flight what a hundred thousand made-up rays do not.
 

@@ -185,6 +185,7 @@ fn cracked(r: Rock, x: f32x16, y: f32x16, z: f32x16) -> f32x16 {
 }
 
 // The height of the rock over x, z as it is seen from height y: its beds stand out or are worn back.
+// Where that begins the height jumps, and a hair decides on which side of the jump a place lies: there the answer is no number.
 @inline(never)
 fn base(r: Rock, x: f32x16, y: f32x16, z: f32x16) -> f32x16 {
     if r.loose == 0u64 || bits(y >= f(3.0)) == 0u32 {
@@ -206,7 +207,8 @@ fn base(r: Rock, x: f32x16, y: f32x16, z: f32x16) -> f32x16 {
     let wave = mix(mix(p.b, q.c, s), mix(v.b, w.c, s), t)
     let step = mix(mix(p.c, q.d, s), mix(v.c, w.d, s), t)
     let moves = (much >= f(0.01)) & (y >= f(3.0))
-    if bits(moves) == 0u32 {
+    let jump = (fabs_f32x16(much - f(0.01)) < f(0.0005)) & (y > f(2.99))
+    if bits(moves | jump) == 0u32 {
         return grid(r, x, z)
     }
     let bed = clamp((y - f(r.dipx) * x - f(r.dipz) * z + wave - f(r.jut0)) * f(4.0), 0.0, r.last)
@@ -218,7 +220,7 @@ fn base(r: Rock, x: f32x16, y: f32x16, z: f32x16) -> f32x16 {
     }
     out = clamp(out, -3.4, 3.4) * min(f(1.0), (y - f(3.0)) * f(0.1))
     let m = f(1.0) - select_f32x16(moves, out, f(0.0)) / max(f(20.0), sqrt_f32x16(x * x + z * z))
-    grid(r, x * m, z * m)
+    select_f32x16(jump, same_u32x16_f32x16(u(0x7fc00000u32)), grid(r, x * m, z * m))
 }
 
 // Blocks and cracks smaller than the map. Each size goes once it is finer than the pixel. y: height over the map, or 0 for the whole
@@ -277,14 +279,19 @@ fn scramble8(x: u32x8) -> u32x8 {
     b ^ (b >> splat_u32x8(16u32))
 }
 
-// Between the eight hashed corners of the cube at i, j, k. at: these three, t: how far on, 0 to 1.
-fn cube(at: u32x4, t: f64x4, seed: u32) -> f64 {
+// The eight hashed corners of the cube at i, j, k: four at i, then four at i + 1.
+fn corners(at: u32x4, seed: u32) -> f64x8 {
     let one = from_u32x4([0x9e3779b1u32, 0x85ebca6bu32, 0xc2b2ae35u32, 0u32])
     let low = at * one
     let v = join_u32x4_u32x8(low, low + one)
     let k = scramble8(mix_u32x8[2, 2, 6, 6, 2, 2, 6, 6](v, v) ^ splat_u32x8(seed))
     let j = scramble8(mix_u32x8[1, 5, 1, 5, 1, 5, 1, 5](v, v) ^ k)
-    let g = count_u32x8_f64x8(scramble8(mix_u32x8[0, 0, 0, 0, 4, 4, 4, 4](v, v) ^ j)) * splat_f64x8(0.00000000023283064365386963)
+    count_u32x8_f64x8(scramble8(mix_u32x8[0, 0, 0, 0, 4, 4, 4, 4](v, v) ^ j)) * splat_f64x8(0.00000000023283064365386963)
+}
+
+// Between them. at: i, j, k, t: how far on, 0 to 1.
+fn cube(at: u32x4, t: f64x4, seed: u32) -> f64 {
+    let g = corners(at, seed)
     let part = list_f64x4(t)
     let e = list_f64x4(low_f64x8_f64x4(g) * splat_f64x4(1.0 - part[0]) + high_f64x8_f64x4(g) * splat_f64x4(part[0]))
     (e[0] * (1.0 - part[1]) + e[1] * part[1]) * (1.0 - part[2]) + (e[2] * (1.0 - part[1]) + e[3] * part[1]) * part[2]
@@ -307,7 +314,12 @@ fn ledged1(c: u64, x: f64, y: f64, z: f64, size: f64, k: u32) -> f64 {
     let a = floor_f64x4(p)
     let t = (p - a - splat_f64x4(0.93)) / splat_f64x4(0.07)
     let u = select_f64x4(t < splat_f64x4(0.0), splat_f64x4(0.0), select_f64x4(t > splat_f64x4(1.0), splat_f64x4(1.0), t))
-    cube(cut_f64x4_u32x4(a) + from_u32x4([0u32, k * 31u32, 0u32, 0u32]), u * u * (splat_f64x4(3.0) - splat_f64x4(2.0) * u), seed) - 0.5
+    let f = u * u * (splat_f64x4(3.0) - splat_f64x4(2.0) * u)
+    let g = corners(cut_f64x4_u32x4(a) + from_u32x4([0u32, k * 31u32, 0u32, 0u32]), seed)
+    // C++ adds the corners one after another here, each times its share.
+    let e = join_f64x4_f64x8(splat_f64x4(1.0) - f, f)
+    let s = list_f64x8(mix_f64x8[0, 4, 0, 4, 0, 4, 0, 4](e, e) * mix_f64x8[1, 1, 5, 5, 1, 1, 5, 5](e, e) * mix_f64x8[2, 2, 2, 2, 6, 6, 6, 6](e, e) * mix_f64x8[0, 4, 1, 5, 2, 6, 3, 7](g, g))
+    s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7] - 0.5
 }
 
 fn cracked1(c: u64, x: f64, y: f64, z: f64) -> f64 {
@@ -336,25 +348,34 @@ fn added(v: f64x4) -> f64 {
     a[0] + a[1] + a[2] + a[3]
 }
 
+fn along4(p: f64x8, q: f64x8, by: f64x4) -> f64x4 {
+    let w = list_f64x4(by)
+    low_f64x8_f64x4(p) * splat_f64x4(w[0]) + high_f64x8_f64x4(p) * splat_f64x4(w[1]) + low_f64x8_f64x4(q) * splat_f64x4(w[2]) + high_f64x8_f64x4(q) * splat_f64x4(w[3])
+}
+
 // The height map and its slope.
 fn grid1(c: u64, x: f64, z: f64) -> Slope {
     let cell = load_f64(c)
-    let a = hold(x / cell + 512.0, 1.0, 1021.999)
-    let b = hold(z / cell + 512.0, 1.0, 1021.999)
+    let a = hold(x / cell + 512.0, 1.0, 1024.0 - 2.001)
+    let b = hold(z / cell + 512.0, 1.0, 1024.0 - 2.001)
     let i = a.to_u64()
     let j = b.to_u64()
     let u = bend(a - i.to_f64())
     let v = bend(b - j.to_f64())
     let h = load_u64(c + 56u64) + ((j - 1u64) * 1024u64 + i - 1u64) * 4u64
-    let r0 = wide_f32x4_f64x4(load_f32x4(h))
-    let r1 = wide_f32x4_f64x4(load_f32x4(h + 4096u64))
-    let r2 = wide_f32x4_f64x4(load_f32x4(h + 8192u64))
-    let r3 = wide_f32x4_f64x4(load_f32x4(h + 12288u64))
-    let w = list_f64x4(v.a)
-    let g = list_f64x4(v.b)
-    let row = r0 * splat_f64x4(w[0]) + r1 * splat_f64x4(w[1]) + r2 * splat_f64x4(w[2]) + r3 * splat_f64x4(w[3])
-    let rise = r0 * splat_f64x4(g[0]) + r1 * splat_f64x4(g[1]) + r2 * splat_f64x4(g[2]) + r3 * splat_f64x4(g[3])
-    Slope { y: added(row * u.a), x: added(row * u.b) / cell, z: added(rise * u.a) / cell }
+    // First along the rows, then across them, in the order of C++: four columns, so that the four rows are added side by side.
+    let r = join_f32x4_f32x8(load_f32x4(h), load_f32x4(h + 4096u64))
+    let s = join_f32x4_f32x8(load_f32x4(h + 8192u64), load_f32x4(h + 12288u64))
+    let p = wide_f32x8_f64x8(mix_f32x8[0, 4, 8, 12, 1, 5, 9, 13](r, s))
+    let q = wide_f32x8_f64x8(mix_f32x8[2, 6, 10, 14, 3, 7, 11, 15](r, s))
+    let row = along4(p, q, u.a)
+    Slope { y: added(row * v.a), x: added(along4(p, q, u.b) * v.a) / cell, z: added(row * v.b) / cell }
+}
+
+// Three numbers of a square and the three of the next, u on the way between them.
+fn beside(q: u64, u: f64) -> f64x4 {
+    let next = wide_f32x4_f64x4(load_f32x4(q + 8u64))
+    wide_f32x4_f64x4(load_f32x4(q)) * splat_f64x4(1.0 - u) + mix_f64x4[1, 2, 3, 3](next, next) * splat_f64x4(u)
 }
 
 @inline(never)
@@ -362,28 +383,26 @@ fn base1(c: u64, x: f64, y: f64, z: f64) -> f64 {
     let loose = load_u64(c + 360u64)
     if loose == 0u64 || y < 3.0 { return grid1(c, x, z).y }
     let cell = load_f64(c)
-    let a = hold(x / cell + 512.0, 0.0, 1022.999)
-    let b = hold(z / cell + 512.0, 0.0, 1022.999)
+    let a = hold(x / cell + 512.0, 0.0, 1024.0 - 1.001)
+    let b = hold(z / cell + 512.0, 0.0, 1024.0 - 1.001)
     let i = a.to_u64()
     let j = b.to_u64()
     let u = a - i.to_f64()
-    let v = splat_f64x4(b - j.to_f64())
-    let rest = splat_f64x4(1.0) - v
+    let v = b - j.to_f64()
     let q = loose + (j * 1024u64 + i) * 12u64
-    let p = list_f64x4(wide_f32x4_f64x4(load_f32x4(q)) * rest + wide_f32x4_f64x4(load_f32x4(q + 12288u64)) * v)
-    let n = list_f64x4(wide_f32x4_f64x4(load_f32x4(q + 8u64)) * rest + wide_f32x4_f64x4(load_f32x4(q + 12296u64)) * v)
-    let much = p[0] * (1.0 - u) + p[3] * u
+    let p = list_f64x4(beside(q, u) * splat_f64x4(1.0 - v) + beside(q + 12288u64, u) * splat_f64x4(v))
+    let much = p[0]
     if much < 0.01 { return grid1(c, x, z).y }
-    let wave = p[1] * (1.0 - u) + n[2] * u
-    let step = p[2] * (1.0 - u) + n[3] * u
+    let wave = p[1]
+    let step = p[2]
     let jut = load_u64(c + 384u64)
     let bed = hold((y - load_f64(c + 32u64) * x - load_f64(c + 40u64) * z + wave - load_f64(c + 408u64)) / 0.25, 0.0, ((load_u64(c + 392u64) - jut) >> 2u64).to_f64() - 1.001)
     let k = bed.to_u64()
-    let from = load_f32(jut + k * 4u64).to_f64()
-    let out = (from + (load_f32(jut + k * 4u64 + 4u64).to_f64() - from) * (bed - k.to_f64())) * much
+    let from = load_f32(jut + k * 4u64)
+    let out = (from.to_f64() + (load_f32(jut + k * 4u64 + 4u64) - from).to_f64() * (bed - k.to_f64())) * much
     if step > 0.000001 { out = out + cracked1(c, x, y, z) * step }
     out = hold(out, -3.4, 3.4) * least(1.0, (y - 3.0) / 10.0)
-    let m = 1.0 - out / most(20.0, (x * x + z * z).sqrt())
+    let m = 1.0 - out / most(20.0, Native.hypot(x, z))
     grid1(c, x * m, z * m).y
 }
 
@@ -415,8 +434,8 @@ fn over1(c: u64, q: Ray, t: f64, px: f64) -> f64 {
     if over.abs() > 1.3 { over } else { over - rough1(c, x, y, z, px) }
 }
 
-// Sums in f32 are off by less than this, in metres.
-fn unsure() -> f32 { 0.002 }
+// Sums in f32 are off by less than this, in metres: far less in most places, but a joint of the rock is steep.
+fn unsure() -> f32 { 0.05 }
 
 // Between a place in the air and one in the rock: the surface, by the same steps as C++.
 @inline(never)
@@ -521,7 +540,7 @@ fn leave(b: Boxes, q: Ray, from: f64) -> Way {
             h = h + 120u64
         }
         if far < 0.0 { return out }
-        out.t = out.t + 0.002 + far
+        out.t = out.t + (0.002 + far)
         turn = turn + 1u32
     }
     out
@@ -581,11 +600,15 @@ fn enter(c: u64, r: Rock, b: Boxes, q: Ray, from: f64, far: f64, pixel: f64, abo
     let column = from_f32x16([0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0])
     let line = from_f32x16([0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0])
     let pad = f(0.0005)
+    let roomx = pad * fabs_f32x16(jx)
+    let roomy = pad * fabs_f32x16(jy)
+    let roomz = pad * fabs_f32x16(jz)
 
     // Places that wait for the surface: the first of a square, or the next of one.
     let ts = [0.0f64; 64]
     let ps = [0.0f64; 64]
-    // The next square may see the same place with another pixel. Where the rock is close, that can turn the answer, see `turned`.
+    // Where the next square begins at the end of this one: its first place and its pixel. Both can differ by a hair from those of this square.
+    let heads = [0.0f64; 64]
     let next = [0.0f64; 64]
     let ends = [0.0f64; 64]
     let close = false
@@ -624,7 +647,8 @@ fn enter(c: u64, r: Rock, b: Boxes, q: Ray, from: f64, far: f64, pixel: f64, abo
                 let a = max(max(min(xa, xb), min(za, zb)), max(min(ya, yb), f(0.0)))
                 let c = min(min(max(xa, xb), max(za, zb)), min(max(ya, yb), reach))
                 let met = bits(a <= c)
-                let away = list_f32x16(a)
+                // The room at the borders must not change the order of two squares that touch.
+                let away = list_f32x16(max(max(min(xa, xb) + roomx, min(za, zb) + roomz), max(min(ya, yb) + roomy, f(0.0))))
                 let first = n
                 while met != 0u32 {
                     let k = met.trailing_zeros()
@@ -649,12 +673,15 @@ fn enter(c: u64, r: Rock, b: Boxes, q: Ray, from: f64, far: f64, pixel: f64, abo
                     let known = last >= 0.0 && (e.a - last).abs() <= 0.000001 && (px - fine).abs() < 0.003
                     fine = px
                     if known && m > 0u64 {
+                        heads[(m - 1u64) & 63u64] = e.a
                         next[(m - 1u64) & 63u64] = px
                         joins = joins | (1u64 << (m - 1u64))
                     }
+                    if known && m == 0u64 { was = e.a }
                     if !known || (m == 0u64 && (close || was_under)) {
                         starts = starts | (1u64 << m)
                         ts[(m) & 63u64] = e.a
+                        heads[(m) & 63u64] = e.a
                         ps[(m) & 63u64] = px
                         next[(m) & 63u64] = px
                         ends[(m) & 63u64] = e.b
@@ -662,7 +689,9 @@ fn enter(c: u64, r: Rock, b: Boxes, q: Ray, from: f64, far: f64, pixel: f64, abo
                     }
                     let k = 1u32
                     while k <= steps {
-                        ts[(m) & 63u64] = e.a + (e.b - e.a) * k.to_f64() / steps.to_f64()
+                        let t = e.a + (e.b - e.a) * k.to_f64() / steps.to_f64()
+                        ts[(m) & 63u64] = t
+                        heads[(m) & 63u64] = t
                         ps[(m) & 63u64] = px
                         next[(m) & 63u64] = px
                         ends[(m) & 63u64] = e.b
@@ -685,49 +714,55 @@ fn enter(c: u64, r: Rock, b: Boxes, q: Ray, from: f64, far: f64, pixel: f64, abo
             join_f32x8_f32x16(narrow_f64x8_f32x8(from_f64x8([ps[0], ps[1], ps[2], ps[3], ps[4], ps[5], ps[6], ps[7]])), narrow_f64x8_f32x8(from_f64x8([ps[8], ps[9], ps[10], ps[11], ps[12], ps[13], ps[14], ps[15]]))), true)
         let under = bits(g <= f(0.0))
         let some = (1u32 << here.to_u32()) - 1u32
-        let near = bits(fabs_f32x16(g) < f(unsure()))
+        let near = bits(fabs_f32x16(g) >= f(unsure())) ^ 0xffffu32      // no number: not sure either
         let ask = near & some
-        let turned = 0u32
+        let met = joins.to_u32() & some
+        let ahead = under          // the same, as the next square sees it
         while ask != 0u32 {
             let e = ask.trailing_zeros()
             let bit = 1u32 << e
             ask = ask & (ask - 1u32)
             let i = e.to_u64() & 63u64
             under = if over1(c, q, ts[i], ps[i]) <= 0.0 { under | bit } else { under & (bit ^ 0xffffffffu32) }
-            if (under & bit) == 0u32 && next[i] != ps[i] && over1(c, q, ts[i], next[i]) <= 0.0 { turned = turned | bit }
+            let there = if (met & bit) != 0u32 { over1(c, q, heads[i], next[i]) <= 0.0 } else { (under & bit) != 0u32 }
+            ahead = if there { ahead | bit } else { ahead & (bit ^ 0xffffffffu32) }
         }
         let begins = starts.to_u32() & some
-        // Into the rock from one place to the next of a square, or a square that begins in it: the ray came in between two squares.
-        let before = (under << 1u32) | (if was_under { 1u32 } else { 0u32 })
-        turned = turned | (under & before & some & joins.to_u32() & (begins ^ 0xffffffffu32))
-        if !above { turned = 0u32 }
-        let events = turned | under & some & (((before ^ 0xffffffffu32) & (begins ^ 0xffffffffu32)) | (if above { begins } else { 0u32 }))
+        let before = (ahead << 1u32) | (if was_under { 1u32 } else { 0u32 })
+        // In the air before, now in the rock. Or a square begins in the rock: the ray came in between two squares.
+        let crossed = under & some & (before ^ 0xffffffffu32) & (begins ^ 0xffffffffu32)
+        let turned = if above { met & ahead & (crossed ^ 0xffffffffu32) } else { 0u32 }
+        let events = crossed | turned | (if above { begins & under } else { 0u32 })
         while events != 0u32 {
             let e = events.trailing_zeros().to_u64()
             events = events & (events - 1u32)
             let t = ts[(e) & 63u64]
-            if ((turned >> e.to_u32()) & 1u32) != 0u32 { ps[(e) & 63u64] = next[(e) & 63u64] }
+            if ((turned >> e.to_u32()) & 1u32) != 0u32 {
+                t = heads[(e) & 63u64]
+                ps[(e) & 63u64] = next[(e) & 63u64]
+            }
             if (((begins | turned) >> e.to_u32()) & 1u32) != 0u32 {
                 if t > from + 0.000001 {
                     return End { t: t, px: ps[(e) & 63u64], to: ends[(e) & 63u64], hit: true, open: open(b, q.ox + q.dx * t, q.oy + q.dy * t, q.oz + q.dz * t) }
                 }
             } else {
-                let p = if e > 0u64 { ts[(e - 1u64) & 63u64] } else { was }
+                let p = if e > 0u64 { heads[(e - 1u64) & 63u64] } else { was }
                 // Without halls a shadow needs no place.
                 if !seen && b.holes >= b.end { return End { t: t, px: 0.0, to: 0.0, hit: true, open: false } }
                 let s = refine(c, q, p, t, ps[(e) & 63u64], if seen { 7u32 } else { 2u32 })
                 return End { t: s, px: ps[(e) & 63u64], to: ends[(e) & 63u64], hit: true, open: open(b, q.ox + q.dx * s, q.oy + q.dy * s, q.oz + q.dz * s) }
             }
         }
-        was = ts[(here - 1u64) & 63u64]
+        was = heads[(here - 1u64) & 63u64]
         close = ((near >> (here.to_u32() - 1u32)) & 1u32) != 0u32
-        was_under = ((under >> (here.to_u32() - 1u32)) & 1u32) != 0u32
+        was_under = ((ahead >> (here.to_u32() - 1u32)) & 1u32) != 0u32
         starts = starts >> here
         joins = joins >> here
         k = here
         while k < m {
             ts[(k - here) & 63u64] = ts[(k) & 63u64]
             ps[(k - here) & 63u64] = ps[(k) & 63u64]
+            heads[(k - here) & 63u64] = heads[(k) & 63u64]
             next[(k - here) & 63u64] = next[(k) & 63u64]
             ends[(k - here) & 63u64] = ends[(k) & 63u64]
             k = k + 1u64
@@ -840,6 +875,9 @@ fn hold(x: f64, low: f64, high: f64) -> f64 {
     least(most(x, low), high)
 }
 
+// Where a wall faces. No direction is a true zero: light rays are made from it, and those turn round at a zero with a minus.
+fn facing(axis: u64, side: f64) -> f64 { if side == 0.0 { 0.0 } else { load_f64(axis) * side } }
+
 // What is seen there: slope, roughness, snow, bed, ice. wall: the axis of a hall's wall, hewn and without snow, or 0.
 @inline(never)
 fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64, out: u64, place: bool) {
@@ -860,15 +898,15 @@ fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64
         gz = (base1(c, ax, ay, az + w) - h) / w
         gy = (base1(c, ax, ay + w, az) - h) / w
     }
-    let fl = 1.0 / (gx * gx + (1.0 - gy) * (1.0 - gy) + gz * gz).sqrt()
+    let fl = 1.0 / most(0.000000000000000001, (gx * gx + (1.0 - gy) * (1.0 - gy) + gz * gz).sqrt())
     let fx = -gx * fl
     let fy = (1.0 - gy) * fl
     let fz = -gz * fl
     if place {
         if wall != 0u64 {
-            fx = load_f64(wall) * side
-            fy = load_f64(wall + 8u64) * side
-            fz = load_f64(wall + 16u64) * side
+            fx = facing(wall, side)
+            fy = facing(wall + 8u64, side)
+            fz = facing(wall + 16u64, side)
         }
         store_f64(out, t)
         store_f64(out + 8u64, fx)
@@ -891,7 +929,7 @@ fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64
     let nx = -gx - rx
     let ny = 1.0 - gy - ry
     let nz = -gz - rz
-    let nl = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt()
+    let nl = 1.0 / most(0.000000000000000001, (nx * nx + ny * ny + nz * nz).sqrt())
     nx = nx * nl
     ny = ny * nl
     nz = nz * nl
@@ -937,9 +975,9 @@ fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64
     let hollow = hold((grid1(c, ax + 6.0, az).y + grid1(c, ax - 6.0, az).y + grid1(c, ax, az + 6.0).y + grid1(c, ax, az - 6.0).y - 4.0 * grid1(c, ax, az).y) / 14.0, -0.3, 1.0) * 0.30
     let snow = hold((lie - 0.60 + lee + hollow + 0.16 * (noise1(ax / 7.0, 2.0, az / 7.0, r.seed) - 0.5) + 0.10 * (noise1(ax / 0.9, 5.0, az / 0.9, r.seed) - 0.5) * hold(1.5 - px / 0.5, 0.0, 1.0)) / (0.10 + 0.10 * hold(px / 0.4, 0.0, 1.0)), 0.0, 1.0)
     if wall != 0u64 {
-        let ux = load_f64(wall) * side
-        let uy = load_f64(wall + 8u64) * side
-        let uz = load_f64(wall + 16u64) * side
+        let ux = facing(wall, side)
+        let uy = facing(wall + 8u64, side)
+        let uz = facing(wall + 16u64, side)
         let d = rx * ux + ry * uy + rz * uz
         fx = ux
         fy = uy
@@ -947,7 +985,7 @@ fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64
         nx = ux - (rx - ux * d) * 0.7
         ny = uy - (ry - uy * d) * 0.7
         nz = uz - (rz - uz * d) * 0.7
-        let l = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt()
+        let l = 1.0 / most(0.000000000000000001, (nx * nx + ny * ny + nz * nz).sqrt())      // a wall without direction stays without
         nx = nx * l
         ny = ny * l
         nz = nz * l
