@@ -7,7 +7,6 @@ Check the licence of anything you copy, and list it in [THIRD-PARTY.md](THIRD-PA
 | What | Where |
 | --- | --- |
 | The 51 places of the previous game, with planet and kind | [`content/places.json`](../content/places.json) |
-| The benchmark's 257 flights: 252 of 30 s, 5 of 5 minutes | [`benchmark/flights.py`](../benchmark/flights.py) |
 | Flies the live game in Chrome and measures shown pictures and gaps | [`tools/fly.mjs`](../tools/fly.mjs) |
 | Puts a picture in the gallery | [`tools/show`](../tools/README.md) |
 | Planet sizes, units and the 24 distances | [`contracts/planet-state.md`](../contracts/planet-state.md) |
