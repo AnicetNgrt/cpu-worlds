@@ -14,7 +14,12 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavi
 <script type="module">
 // Loads the page's program in the version that the server has now. The program calls `again` to be replaced
 // by a fresh start, which takes the screen over only once it shows a picture. `keep` lives as long as the tab.
-const keep = {shown: [], displayed: 0, decoded: 0, received: 0, dropped: 0, gaps: 0, delay: 0, ticket: ''};
+const keep = {shown: [], displayed: 0, decoded: 0, received: 0, dropped: 0, gaps: 0, delay: 0};
+// The same tab is the same player. A new tab begins where the last one ended.
+const store = (box, key, value) => { try { return value === undefined ? window[box].getItem(key) : window[box].setItem(key, value); } catch {} };
+keep.identity = store('sessionStorage', 'player') || Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+keep.place = store('sessionStorage', 'place') || store('localStorage', 'place') || '';
+addEventListener('pagehide', () => { store('sessionStorage', 'player', keep.identity); for (const box of ['sessionStorage', 'localStorage']) store(box, 'place', keep.place); });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let last;
 async function again() {

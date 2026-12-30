@@ -41,7 +41,7 @@ export function screen(keep, status, send, element) {
     my.planet = planet;
     planets.replaceChildren(...PLANETS.map((name, i) => make('button', {textContent: name, className: i === planet ? 'on' : '', onclick: () => show(i)})));
     const go = (name, command) => make('button', {textContent: name, onclick: () => { send(command); menu.hidden = true; element.focus(); }});
-    places.replaceChildren(go('Space', `go ${planet} 2e7`), go('Clouds', `go ${planet} 8000`), go('Ground', `go ${planet} 2`), ...list.filter(p => p.planet === PLANETS[planet]).map(p => go(p.name, `place ${p.id}`)));
+    places.replaceChildren(...list.filter(p => p.planet === PLANETS[planet]).map(p => go(p.name, `place ${p.id}`)));
   };
   show(my.planet);
   fetch('places.json').then(r => r.json()).then(l => { list = l; show(my.planet); }).catch(() => {});
@@ -64,7 +64,7 @@ export function screen(keep, status, send, element) {
       const now = performance.now();
       let fps = 0;
       for (let i = keep.shown.length - 1; i >= 0 && now - keep.shown[i].at < 1000; i--) fps++;
-      line.textContent = `${PLANETS[status.planet] ?? ''}  ${metres(status.height ?? 0)}  ×${(status.zoom ?? 1).toFixed(status.zoom < 10 ? 1 : 0)}  ${fps} fps`;
+      line.textContent = `${PLANETS[status.planet] ?? ''}  ${metres(Math.max(0, status.height ?? 0))}  ${metres(status.speed ?? 0)}/s  ×${(status.zoom ?? 1).toFixed(status.zoom < 10 ? 1 : 0)}  ${fps} fps`;
     },
     stop() { root.remove(); },
   };

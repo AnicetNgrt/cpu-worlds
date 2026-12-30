@@ -63,7 +63,7 @@ export function start(keep, again) {
       resolve({stop});
     };
 
-    socket.onopen = () => send(keep.ticket);
+    socket.onopen = () => send(`${keep.identity}\n${keep.place}`);
     socket.onclose = socket.onerror = lost;
     socket.onmessage = async ({data}) => {
       if (typeof data === 'string') {
@@ -76,7 +76,7 @@ export function start(keep, again) {
           if (!video) lost();
         } else if (m.move) again();
         else {
-          if (m.ticket) keep.ticket = m.ticket;
+          keep.place = m.place;
           Object.assign(status, m);
           ui?.update();
         }

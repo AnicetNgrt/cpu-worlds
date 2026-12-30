@@ -1,9 +1,11 @@
 // The front: web server, game loop and one video stream per player.
-//   camera thread   60 times a second: step the game, publish a camera to each player whose network keeps up
+//   game loop       120 times a second: advance the game, ask the engine for nearest surfaces; 60 times a second: publish a camera
+//                   to each player whose network keeps up
+//   surface thread  brings the engine's answers back to the game
 //   per player      socket thread reads input; `collect` copies finished pictures out of shared memory; `stream` encodes and sends them
 // Every finished picture is encoded and sent, in order, at full quality. When a network is too slow, the front asks the engine
 // for fewer pictures instead of dropping or squeezing them.
-#include "fly.h"
+#include "../play/vec.h"
 #include "http.h"
 #include "shm.h"
 #include "video.h"
@@ -12,16 +14,22 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <sstream>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <utility>
 #include <vector>
 
 namespace {
 namespace fs = std::filesystem;
 constexpr uint64_t MS = 1000000;
-constexpr double RATE = 60;            // most pictures per second asked of the engine
+constexpr uint64_t STEP = 1000000000 / 120; // of the game. Every second step may ask the engine for a picture
 constexpr uint64_t SLACK = 80 * MS;    // a network may lag this much behind its best before fewer pictures are asked for
 constexpr int ENCODER_THREADS = 4;
 
@@ -43,8 +51,9 @@ struct Shown { // from the page, for each picture it shows. Its only other binar
   uint32_t waiting, pad; // decoded pictures that still wait for the screen
 };
 
+fs::path here; // the folder this program is in
 std::mutex game_lock;
-Game game;
+std::optional<play::Game> game;
 std::string version;
 std::atomic<bool> moving{false};
 
@@ -55,19 +64,68 @@ std::string hex(const std::vector<uint8_t> &v) {
   return s;
 }
 
+// A connection to the engine that answers where the nearest surface is
+class Surface {
+  int fd = -1;
+
+public:
+  ~Surface() { drop(); }
+  void drop() {
+    if (fd >= 0) close(fd);
+    fd = -1;
+  }
+  bool connect() {
+    if (fd >= 0) return true;
+    sockaddr_un at{};
+    at.sun_family = AF_UNIX;
+    strncpy(at.sun_path, (shm_folder() + "/surface").c_str(), sizeof at.sun_path - 1);
+    fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&at), sizeof at) == 0) return true;
+    drop();
+    return false;
+  }
+  bool ask(std::span<const CpuwAsk> q, int flags) { return fd >= 0 && send(fd, q.data(), q.size_bytes(), MSG_NOSIGNAL | flags) > 0; }
+  size_t answers(std::span<CpuwAnswer> a) { // 0 once the engine is gone
+    ssize_t n = fd >= 0 ? recv(fd, a.data(), a.size_bytes(), 0) : 0;
+    return n > 0 ? size_t(n) / sizeof(CpuwAnswer) : 0;
+  }
+};
+
+std::mutex surface_lock;
+Surface surface; // the game's own. The loop asks, the surface thread reads
+
+void surfaces() {
+  CpuwAnswer a[64];
+  for (;;) {
+    {
+      std::lock_guard g(surface_lock);
+      surface.drop();
+    }
+    for (;; usleep(100000)) {
+      std::lock_guard g(surface_lock);
+      if (surface.connect()) break;
+    }
+    while (size_t n = surface.answers(a)) {
+      std::lock_guard g(game_lock);
+      game->answers({a, n}, now_ns());
+    }
+  }
+}
+
 class Player {
   static constexpr size_t RING = 1024;
-  const uint32_t id;
   const std::shared_ptr<Socket> socket;
+  const std::string identity; // random, made by the page
   const std::string folder;
   Mapped<CpuwCamera> camera;
   Mapped<CpuwFrame> frame;
   std::atomic<bool> gone{false}, key{false};
 
   // Under game_lock
+  uint32_t id = 0; // in the game
   CpuwCamera next{};
+  std::deque<std::pair<uint64_t, double>> inputs; // when each input arrived, and the page's clock when it was sent
   double input_at = 0;
-  uint64_t input_ns = 0;
 
   std::mutex m; // everything below
   std::condition_variable more;
@@ -154,7 +212,7 @@ class Player {
         std::string s;
         {
           std::lock_guard g(game_lock);
-          s = "{" + game.status(id) + ",\"players\":" + std::to_string(game.count()) + ",\"ticket\":\"" + game.ticket(id) + "\"";
+          s = "{" + status();
         }
         {
           std::lock_guard g(m);
@@ -180,15 +238,83 @@ class Player {
     if (now - waiting_since > 250 * MS) skip = waited * 2 > reports, waited = reports = 0, waiting_since = now;
   }
 
+  // Under game_lock
+  std::string status() {
+    const play::Status t = game->status(id);
+    std::ostringstream s;
+    s << "\"planet\":" << t.planet << ",\"height\":" << t.height << ",\"distance\":" << t.distance << ",\"speed\":" << t.speed << ",\"zoom\":" << t.zoom
+      << ",\"walking\":" << t.walking << ",\"players\":" << game->snapshot().size() << ",\"place\":\"" << place() << '"';
+    return s.str();
+  }
+  std::string place() { // this player's line of Game::save, without the identity
+    std::istringstream all(game->save());
+    std::string name, rest, mine;
+    while (all >> std::quoted(name) && std::getline(all, rest))
+      if (name == identity) mine = rest;
+    return mine;
+  }
+  void put(const std::string &place) {
+    if (place.empty() || place.size() > 400 || place.find_first_not_of("0123456789.+-e ") != place.npos) return;
+    std::ostringstream line;
+    line << std::quoted(identity) << ' ' << place;
+    if (id) game->leave(id);
+    game->restore(line.str());
+    id = game->join(identity, now_ns());
+  }
+
+  void command(const std::string &text) {
+    std::istringstream s(text);
+    std::string what, name;
+    s >> what;
+    if (what == "key") key = true;
+    if (what == "flight" && s >> name && name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == name.npos) { // one of platform/play/flights
+      const fs::path file = here / "play/flights" / (name + ".json");
+      Surface own;
+      if (!fs::exists(file) || !own.connect()) return;
+      play::Flight f = play::load_flight(file, game->planets());
+      f.settle(game->planets(), [&](std::span<const CpuwAsk> q, std::span<CpuwAnswer> a) {
+        for (size_t at = 0; at < q.size(); at += 64) {
+          const size_t n = std::min<size_t>(64, q.size() - at);
+          if (!own.ask(q.subspan(at, n), 0) || own.answers(a.subspan(at, n)) != n) throw std::runtime_error("the engine left");
+        }
+      });
+      std::lock_guard g(game_lock);
+      game->fly(id, f, now_ns());
+    }
+    std::lock_guard g(game_lock);
+    if (what == "heatmap") s >> next.heatmap;
+    if (what == "vms") s >> next.min_vms >> next.max_vms;
+    if (what == "place" && s >> name) game->go(id, name);
+    if (what == "go") { // go PLANET HEIGHT: by day, looking down from space or along the ground
+      uint32_t planet = 0;
+      double height = 0;
+      const auto &all = game->planets();
+      if (!(s >> planet >> height) || planet >= all.size() || !(height > 0 && height < 1e12)) return;
+      const play::Vec sun = all.sun(int(planet), game->time(now_ns())), up = play::unit(sun + play::east_of(sun) * -0.6), pos = up * (all[planet].radius + height);
+      const play::Quat q = play::looking(up, 1, height > 1e6 ? -play::PI / 2 : -0.12);
+      std::ostringstream line;
+      line << std::setprecision(17) << planet;
+      for (double v : {pos.x, pos.y, pos.z, q.x, q.y, q.z, q.w, 0.0}) line << ' ' << v;
+      put(line.str() + " 0");
+    }
+  }
+
 public:
-  Player(uint32_t id, std::shared_ptr<Socket> s, std::string f) : id(id), socket(std::move(s)), folder(std::move(f)) {
+  Player(std::shared_ptr<Socket> s, std::string who, std::string f) : socket(std::move(s)), identity(std::move(who)), folder(std::move(f)) {
     fs::create_directories(folder);
     if (!camera.open(folder + "/camera", true)) throw std::runtime_error("no shared memory in " + folder);
+    next.world = 1, next.min_vms = 1, next.max_vms = 20;
   }
   ~Player() {
     std::error_code e;
     fs::remove_all(folder, e);
   }
+
+  void join(const std::string &place) { // under game_lock
+    id = game->join(identity, now_ns());
+    put(place);
+  }
+  void leave() { game->leave(id); }
 
   void run() { // until the player leaves
     std::thread a([this] { collect(); }), b([this] {
@@ -198,10 +324,10 @@ public:
     std::string text;
     for (bool is_text; socket->receive(text, is_text);) {
       if (is_text) {
-        if (text == "key") key = true;
-        else {
-          std::lock_guard g(game_lock);
-          game.command(id, text);
+        try {
+          command(text);
+        } catch (const std::exception &e) {
+          std::cerr << text << ": " << e.what() << std::endl;
         }
         continue;
       }
@@ -213,8 +339,9 @@ public:
         CpuwIntent v;
         memcpy(&v, text.data(), sizeof v);
         std::lock_guard g(game_lock);
-        input_at = v.at, input_ns = now_ns();
-        game.input(id, v);
+        const uint64_t now = now_ns();
+        inputs.emplace_back(now, v.at);
+        game->input(id, v, now);
       }
     }
     {
@@ -226,7 +353,7 @@ public:
     b.join();
   }
 
-  void tick() { // under game_lock, 60 times a second
+  void tick() { // under game_lock
     const uint64_t now = now_ns();
     {
       std::lock_guard g(m);
@@ -234,8 +361,9 @@ public:
       if (made > shown && now - done[(shown + 1) % RING] > (best ? best : 500 * MS) + SLACK) return;
       if (made > shown + RING / 2) return;
     }
-    game.camera(id, next);
-    next.input_ns = input_ns;
+    if (!game->camera(id, now, next)) return;
+    next.number++;
+    for (; !inputs.empty() && inputs.front().first <= next.input_ns; inputs.pop_front()) input_at = inputs.front().second;
     {
       std::lock_guard g(m);
       cameras[next.number % RING] = {now, input_at};
@@ -247,38 +375,45 @@ public:
 
 std::vector<Player *> players; // under game_lock
 
-void play(const std::shared_ptr<Socket> &socket) {
-  static std::atomic<uint32_t> ids{0};
-  std::string ticket;
+void welcome(const std::shared_ptr<Socket> &socket) {
+  static std::atomic<uint32_t> count{0};
+  std::string hello, place;
   bool text;
-  if (!socket->receive(ticket, text) || !text) return; // where the player was before, or nothing
-  const uint32_t id = ++ids;
-  Player p(id, socket, shm_folder() + "/" + std::to_string(getpid()) + "-" + std::to_string(id));
+  if (!socket->receive(hello, text) || !text) return; // a line with the identity, a line with the place it was at, or nothing
+  const size_t line = std::min(hello.find('\n'), hello.size());
+  if (line < hello.size()) place = hello.substr(line + 1);
+  Player p(socket, hello.substr(0, std::min<size_t>(line, 64)), shm_folder() + "/" + std::to_string(getpid()) + "-" + std::to_string(++count));
   {
     std::lock_guard g(game_lock);
-    game.join(id, ticket);
+    p.join(place);
     players.push_back(&p);
   }
   if (moving) p.tell_to_move();
   p.run();
   std::lock_guard g(game_lock);
   std::erase(players, &p);
-  game.leave(id);
+  p.leave();
 }
 
 void loop() {
-  uint64_t before = now_ns();
-  const uint64_t step = uint64_t(1e9 / RATE);
-  for (uint64_t next = before;;) {
-    next += step;
+  CpuwAsk asks[256];
+  uint64_t next = now_ns();
+  for (uint64_t round = 0;; round++) {
+    next += STEP;
     timespec t{time_t(next / 1000000000), long(next % 1000000000)};
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr);
     const uint64_t now = now_ns();
     if (now > next + 100 * MS) next = now;
-    std::lock_guard g(game_lock);
-    game.step(double(now - before) / 1e9);
-    before = now;
-    for (Player *p : players) p->tick();
+    size_t n;
+    {
+      std::lock_guard g(game_lock);
+      game->advance(now);
+      n = game->asks(now, asks);
+      if (round & 1)
+        for (Player *p : players) p->tick();
+    }
+    std::lock_guard g(surface_lock);
+    for (size_t at = 0; at < n; at += 64) surface.ask({asks + at, std::min<size_t>(64, n - at)}, MSG_DONTWAIT);
   }
 }
 
@@ -295,7 +430,8 @@ int main() {
   sigaddset(&stop, SIGINT);
   pthread_sigmask(SIG_BLOCK, &stop, nullptr);
 
-  const fs::path here = fs::read_symlink("/proc/self/exe").parent_path();
+  here = fs::read_symlink("/proc/self/exe").parent_path();
+  game.emplace(play::load_planets(here / "play/planets.json"), play::load_places(here / "play/places.json"), play::shared_time());
   std::map<std::string, Reply, std::less<>> files;
   const std::map<std::string, std::string> types = {{".html", "text/html; charset=utf-8"}, {".js", "text/javascript"}, {".json", "application/json"}, {".css", "text/css"}};
   size_t mark = std::hash<std::string>{}(read_file("/proc/self/exe"));
@@ -317,6 +453,7 @@ int main() {
     if (d.is_directory(e)) fs::remove_all(d.path(), e); // players of a front that crashed
 
   std::thread(loop).detach();
+  std::thread(surfaces).detach();
   std::thread([&stop] {
     int signal;
     sigwait(&stop, &signal);
@@ -343,6 +480,6 @@ int main() {
     r.keep = keep;
     return r;
   };
-  server.socket = play;
+  server.socket = welcome;
   server.serve(port ? atoi(port) : 8080);
 }
