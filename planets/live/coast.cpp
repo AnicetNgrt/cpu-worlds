@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
   }
   clock_.say("rivers cut the land behind the coast");
   // The sea rises; valleys that it reaches become bays. Then the shelf.
-  constexpr double RISE = 95; std::vector<float> now(CELLS), rough(CELLS), change(CELLS); std::vector<char> wet(CELLS);
+  constexpr double RISE = 95; std::vector<float> now(CELLS), change(CELLS); std::vector<char> wet(CELLS);
   { std::vector<int32_t> list; for (size_t p = 0; p < CELLS; p++) if (!land[p]) wet[p] = 1, list.push_back(int32_t(p)); for (size_t n = 0; n < list.size(); n++) for (int k = 0; k < 8; k += 2) if (size_t q = beside(size_t(list[n]), k); !wet[q] && old(q) < .5 && cut[q] < RISE) wet[q] = 1, list.push_back(int32_t(q)); }
   for (int round = 0; round < 2; round++) { std::vector<char> next = wet;  // waves close holes and take single rocks away
 #pragma omp parallel for
@@ -133,24 +133,24 @@ int main(int argc, char** argv) {
 #pragma omp parallel for
   for (size_t p = 0; p < CELLS; p++) {
     double h, c = 1;
-    if (land[p] || !wet[p]) { h = land[p] ? cut[p] - RISE : 5; if (wet[p]) h = std::clamp(.4 * h, -35., -5.); else { int shore = 0; for (int k = 0; k < 8; k++) shore += wet[beside(p, k)]; h = std::max(h, shore ? 9. : 22.); } c = land[p] ? 1 - old(p) : double(free[p]); }
-    else { double t = -big[p], narrow = 1 - .75 * step(.05, .6, closing[p]) * (1 - step(3e5, 6e5, away[p])), edge = 1300 * narrow; h = t < edge ? -5 - 133 * std::pow(t / edge, 2.2) : -138 - (t - edge) * (edge + 900 - 138) / 900; if (t > edge + 900) h = -t; c = free[p] * (1 - step(edge + 900, edge + 2200, t)); }
-    now[p] = float(h); change[p] = float(c); rough[p] = float(h > 0 ? std::clamp(.025 + h / 2300, .025, .9) : .015);
+    if (land[p] || !wet[p]) { h = land[p] ? cut[p] - RISE : 5; if (wet[p]) h = std::clamp(.4 * h, -35., -18.); else { int shore = 0; for (int k = 0; k < 8; k++) shore += wet[beside(p, k)]; h = std::max(h, shore ? 28. : 36.); } c = land[p] ? 1 - old(p) : double(free[p]); }
+    else { double t = -big[p], narrow = 1 - .75 * step(.05, .6, closing[p]) * (1 - step(3e5, 6e5, away[p])), edge = 1300 * narrow; h = t < edge ? -18 - 120 * std::pow(t / edge, 2.2) : -138 - (t - edge) * (edge + 900 - 138) / 900; if (t > edge + 900) h = -t; c = free[p] * (1 - step(edge + 900, edge + 2200, t)); }
+    now[p] = float(h); change[p] = float(c);
   }
   auto ground = [&](size_t p) { return now[p] * change[p] + was[p] * (1 - change[p]); };
   auto open_sea = [&] { std::vector<char> sea(CELLS); std::vector<int32_t> list; for (size_t p = 0; p < CELLS; p++) if (ground(p) < -2500) sea[p] = 1, list.push_back(int32_t(p)); for (size_t n = 0; n < list.size(); n++) for (int k = 0; k < 8; k++) if (size_t q = beside(size_t(list[n]), k); !sea[q] && ground(q) < 0) sea[q] = 1, list.push_back(int32_t(q)); return sea; };  // not the beds of lakes
   std::vector<char> sea = open_sea();
-  { std::vector<float> lost(count); for (int32_t k : springs) { const Piece& t = pieces[size_t(k)]; const size_t p = node(t.at); if (!sea[p] && lost[size_t(k)] <= .5f * t.flux) continue; if (t.down >= 0) lost[size_t(t.down)] += t.flux; if (now[p] > -6 && change[p] > .5) now[p] = -6, change[p] = std::max(change[p], free[p]), rough[p] = .015f; } }  // a river that has met the sea does not come out of it again
+  { std::vector<float> lost(count); for (int32_t k : springs) { const Piece& t = pieces[size_t(k)]; const size_t p = node(t.at); if (!sea[p] && lost[size_t(k)] <= .5f * t.flux) continue; if (t.down >= 0) lost[size_t(t.down)] += t.flux; if (now[p] > -12 && change[p] > .5) now[p] = -12, change[p] = std::max(change[p], free[p]); } }  // a river that has met the sea does not come out of it again
   size_t inlets = 0; for (size_t k = 0; k < count; k++) if (size_t p = node(pieces[k].at); pieces[k].down < 0 && !sea[p] && change[p] > 0 && !(net[net[0] + k * tr::words] >> 20 & 1)) {  // a coast that moved out leaves the river an inlet
       std::map<size_t, size_t> from{{p, p}}; std::vector<size_t> list{p}; size_t end = CELLS; for (size_t n = 0; n < list.size() && n < 20000 && end == CELLS; n++) for (int e = 0; e < 8; e++) if (size_t q = beside(list[n], e); from.emplace(q, list[n]).second) { list.push_back(q); if (sea[q]) { end = q; break; } }
-      if (end == CELLS) continue; inlets++; for (size_t q = from[end];; q = from[q]) { if (free[q] > .5) now[q] = std::min(now[q], -6.f), change[q] = std::max(change[q], free[q]), rough[q] = .015f; if (q == p) break; } }
+      if (end == CELLS) continue; inlets++; for (size_t q = from[end];; q = from[q]) { if (free[q] > .5) now[q] = std::min(now[q], -12.f), change[q] = std::max(change[q], free[q]); if (q == p) break; } }
   printf("%zu inlets for rivers\n", inlets);
   clock_.say("the sea rises and levels its shelf");
   // --- 5. Chains of volcanoes.
 #pragma omp parallel for schedule(dynamic, 4096)
   for (size_t p = 0; p < CELLS; p++) if (upper[p] && closing[p] > .15 && away[p] < 3.2e5 && !land[p] && big[p] < -500) {  // the ridge of old lava they stand on: here a long island, there under water
       const double s = step(-.55, .6, wander(at[p], 11, 6e5).x), wide = 32e3 + 40e3 * s, x = (away[p] - 1.75e5) / wide, h = -2300 + (1000 + 1650 * s) * std::exp(-x * x) * step(.15, .5, closing[p]); if (h < std::max(now[p], -2200.f)) continue;
-      const double c = free[p] * step(-2200, -1500, h); if (c <= 0) continue; now[p] = float(h * c + (1 - c) * (now[p] * change[p] + was[p] * (1 - change[p]))), change[p] = std::max(change[p], float(c)), rough[p] = float(std::clamp(.03 + h / 2300, .03, .9)); }
+      const double c = free[p] * step(-2200, -1500, h); if (c <= 0) continue; now[p] = float(h * c + (1 - c) * (now[p] * change[p] + was[p] * (1 - change[p]))), change[p] = std::max(change[p], float(c)); }
   struct Cone { V3 d; double wide, high; }; std::vector<Cone> cones;
 #pragma omp parallel
   { std::vector<Cone> mine;
@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
     cones.insert(cones.end(), mine.begin(), mine.end()); }
   std::sort(cones.begin(), cones.end(), [](const Cone& a, const Cone& b) { return a.d.y != b.d.y ? a.d.y > b.d.y : a.d.x > b.d.x; });
   for (const Cone& c : cones) { double i, j; spot(c.d, i, j); for (int64_t v = -30; v <= 30; v++) for (int64_t u = -30; u <= 30; u++) { size_t p = size_t(fold(int64_t(i) + u, int64_t(j) + v)); double far = length(at[p] - c.d) * RADIUS; if (far > 110e3 || land[p]) continue;
-      double foot = std::min(double(was[p]), 0.) * (1 - change[p]) + now[p] * change[p], h = std::max(foot, -1500.) + c.high * std::exp(-far / c.wide) - 21 * std::max(0., far - 5e4) / 1e3; if (h > foot && h > (change[p] > 0 ? now[p] : -1e9)) now[p] = float(h), change[p] = std::max(change[p], float(free[p] * (1 - step(60e3, 110e3, far)))), rough[p] = float(std::clamp(.03 + h / 2300, .03, .9)); } }
+      double foot = std::min(double(was[p]), 0.) * (1 - change[p]) + now[p] * change[p], h = std::max(foot, -1500.) + c.high * std::exp(-far / c.wide) - 21 * std::max(0., far - 5e4) / 1e3; if (h > foot && h > (change[p] > 0 ? now[p] : -1e9)) now[p] = float(h), change[p] = std::max(change[p], float(free[p] * (1 - step(60e3, 110e3, far)))); } }
   printf("%zu volcanoes in chains\n", cones.size());
 
   // A lake that lies mostly on old ground stays with the ground around it; the others are gone.
@@ -173,10 +173,12 @@ int main(int argc, char** argv) {
     printf("lakes near the coast: %zu stay, %zu gone\n", kept, lost); }
 
   sea = open_sea();
-  // The new crust map. h' and r' make: ground = new height + rough * (fine layers - their mean).
+  // The share of the old waves that the ground keeps. They are up to some 2.5 km high, so on low land and in shallow water they would reach through the surface and strew ponds and islets: sand and mud lie smooth there. In steps, as the map holds it.
+  auto waves = [](double h) { return float(std::floor(80 * std::clamp(std::fabs(h) / 3600, 0., h > 0 ? .9 : .0125)) / 80); };
+  // The new crust map. h and r make: ground = height + r * (old waves - their mean).
   std::vector<int> high(CELLS); std::vector<uint32_t> fresh(bed, bed + 2 * map.header->cells); std::vector<char> touched(CELLS); size_t most = 0;
 #pragma omp parallel for reduction(+ : most)
-  for (size_t p = 0; p < CELLS; p++) { const auto q = lith::read(bed[word(p)], 24); high[p] = int(q.h); if (change[p] <= 0) continue; const double c = change[p], h = q.h * (1 - c) + c * (now[p] - whole[p] + ridge[p] - rough[p] * mean), r = q.r * (1 - c) + c * rough[p];
+  for (size_t p = 0; p < CELLS; p++) { const auto q = lith::read(bed[word(p)], 24); high[p] = int(q.h); if (change[p] <= 0) continue; const double c = change[p], g = (whole[p] - ridge[p] + q.h + q.r * mean) * (1 - c) + c * now[p], r = std::round(80 * (q.r + (waves(g) - q.r) * step(0, .4, c))) / 80, h = g - whole[p] + ridge[p] - r * mean;
     if (std::fabs(h) > 8190) most++; high[p] = std::clamp(int(std::lround(h)), -8192, 8191); touched[p] = 1; fresh[word(p)] = (fresh[word(p)] & 0x80ffc000u) | uint32_t(high[p] + 8192) | uint32_t(std::clamp(int(std::lround(r * 80)), 0, 127)) << 24; }
 #pragma omp parallel for
   for (size_t p = 0; p < CELLS; p++) { if (!touched[p]) continue; const int64_t i = int64_t(p) % N, j = int64_t(p) / N; auto lean = [&](int di, int dj) { double s = .5 * (high[size_t(fold(i + di, j + dj))] - high[size_t(fold(i - di, j - dj))]); return uint32_t(std::clamp(int(std::lround(s / 24)), -15, 15) + 16); };
