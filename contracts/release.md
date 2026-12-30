@@ -17,5 +17,7 @@ The engine's `OUT` holds one program, `engine`:
 - Addresses are on the private encrypted network that platform sets up between VMs. Two releases run beside each other for a minute, so take the port and the `/dev/shm` folder from `CPUW_PORT` and `CPUW_SHM`.
 - The platform's `OUT` holds `front`, `standin` (used until there is an `engine`) and `web/`. The page gives the test browser `window.cpuw`: `stats()`, `samples()` and `send()`.
 - The builder plays every release in Chrome before players get it. It takes five test pictures through the whole chain: `go` to 20,000 km, 8 km and 300 m above Pelagos, 40,000 km above Aurelia and 2 km above Glacia.
-- A release does not go live, or goes back by itself, if a test picture is empty, if no picture reaches the browser, if a program crashes, or if pictures per second fall by more than 20% against the running release at the same moment.
+- A page that is open must be able to follow to the next release by itself. So the new front still answers what the running release's page asks for: the same first address, the same way to load the program.
+- A release does not go live if a test picture is empty, no picture reaches the browser, an open page cannot follow, a program crashes, or pictures per second fall by more than 20% against the running release at the same moment. All this is tried on a front without players.
+- A landing that builds exactly the same files switches nothing. So a build must give the same files for the same source.
 - How it works, and where the record of every deployment is: [`platform/deploy`](../platform/deploy/README.md).

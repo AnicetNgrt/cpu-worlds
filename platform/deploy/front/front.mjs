@@ -1,7 +1,7 @@
 // Runs on a front VM, called by the builder over the private network.
-//   start RELEASE    start it beside the one that players use. Prints its port once it answers
-//   switch RELEASE   send players to it. The other one tells its pages to move over, then ends
-//   state            the release players use, and how often its programs were restarted, as JSON
+//   start RELEASE PORT    start it beside the one that players use. Ends once it answers
+//   switch RELEASE        send players to it. The other one tells its pages to move over, then ends
+//   state                 the release players use, its port, and how often its programs were restarted, as JSON
 import {execFileSync} from 'node:child_process';
 import {readFileSync, writeFileSync, renameSync, readdirSync, rmSync, statSync, existsSync, mkdirSync, utimesSync} from 'node:fs';
 
@@ -16,14 +16,12 @@ const live = () => {
   return running().find(r => port(r) === to);
 };
 
-async function start(r) {
+async function start(r, p) {
   const here = import.meta.dirname, now = live();
-  if (r === now) return console.log(port(r));
+  if (r === now) return;
   run('sudo', 'cp', `${here}/cpuw-front@.service`, `${here}/cpuw-engine@.service`, '/etc/systemd/system/');
   run('sudo', 'systemctl', 'daemon-reload');
   for (const other of running()) if (other !== now) try { run('sudo', 'systemctl', 'kill', '-s', 'KILL', `cpuw-front@${other}`); } catch {} finally { run('sudo', 'systemctl', 'stop', `cpuw-front@${other}`); }
-  let p = 8101;
-  while (p === port(now)) p++;
   const shm = `/dev/shm/cpuw-${r}`;
   rmSync(shm, {recursive: true, force: true});
   mkdirSync(shm);
@@ -31,7 +29,7 @@ async function start(r) {
   if (!existsSync(HOME + '/workers')) writeFileSync(HOME + '/workers', '');
   run('sudo', 'systemctl', 'start', `cpuw-front@${r}`);
   for (let i = 0; i < 100; i++, await sleep(100)) try {
-    if (await (await fetch(`http://127.0.0.1:${p}/version`, {signal: AbortSignal.timeout(1000)})).text() === r) return console.log(p);
+    if (await (await fetch(`http://127.0.0.1:${p}/version`, {signal: AbortSignal.timeout(1000)})).text() === r) return;
   } catch {}
   throw Error('The front does not answer: ' + run('sudo', 'journalctl', '-u', `cpuw-front@${r}`, '-n', '3', '-o', 'cat'));
 }
@@ -56,9 +54,10 @@ function change(r) {
 
 function state() {
   const r = live(), n = u => r ? +run('systemctl', 'show', '-p', 'NRestarts', '--value', `${u}@${r}`) : 0;
-  console.log(JSON.stringify({live: r, restarts: n('cpuw-front') + n('cpuw-engine')}));
+  console.log(JSON.stringify({live: r, port: port(r), restarts: n('cpuw-front') + n('cpuw-engine')}));
 }
 
-const [what, r] = process.argv.slice(2);
+const [what, r, p] = process.argv.slice(2);
 if (r && !/^[0-9a-f]{10}$/.test(r)) throw Error('Not a release: ' + r);
-try { await {start, switch: change, state}[what](r); } catch (e) { console.error(e.message); process.exit(1); }
+if (what === 'start' && !(+p > 8100 && +p < 8200)) throw Error('Not a port: ' + p);
+try { await {start, switch: change, state}[what](r, p); } catch (e) { console.error(e.message); process.exit(1); }

@@ -1,8 +1,8 @@
 // The builder's side of the pool of engine workers. VMs may not make VMs, so `pool` on the laptop makes and deletes
 // them, and this does the rest. ~/cpuw/pool.jsonl gets one line for each start, with its times.
 //   place                      a name and keys for one more worker, as JSON
-//   welcome NAME VM SECONDS    it exists since SECONDS: wait until it joined, measure, give it the live release, use it
-//   leave N                    stop using workers until N are left. Prints their VMs, which can then be deleted
+//   welcome NAME VM IP SECONDS made SECONDS ago: measure, wait until it joined, give it the live release, use it
+//   leave N                    stop using the farthest workers until N are left. Prints their VMs, which can then be deleted
 //   list
 //   service                    stops using workers that went silent
 import {readFileSync, writeFileSync, appendFileSync, renameSync} from 'node:fs';
@@ -10,7 +10,7 @@ import {execFileSync} from 'node:child_process';
 import {HOME, run, on} from '../builder/remote.mjs';
 import {equip} from './workers.mjs';
 
-const NEAR = 3; // ms to the front. Boat chooses the data centre, so some are too far
+const NEAR = 8; // ms to the front and back. Boat chooses the data centre: 27% of VMs were this near, 4% within 2 ms
 const net = (...a) => run(20, 'sudo', 'node', HOME + '/net.mjs', ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const read = (f, or) => { try { return JSON.parse(readFileSync(`${HOME}/${f}`, 'utf8')); } catch { return or; } };
@@ -39,23 +39,21 @@ async function place() {
   console.log(config);
 }
 
-async function welcome(name, id, seconds) {
+async function welcome(name, id, ip, seconds) {
   const begun = Date.now() - seconds * 1000, t = {vm: +seconds}, time = what => t[what] = +((Date.now() - begun) / 1000).toFixed(1);
   const w = list().find(w => w.name === name), front = fronts()[0];
   let result = 'ready';
   try {
-    let far;
-    for (const end = Date.now() + 40000; far === undefined; await sleep(200)) {
-      if (Date.now() > end) throw Error('did not join the network');
-      far = await on(w.address, `ping -qc4 -i.2 -W1 ${front}`).then(s => +s.match(/= [\d.]+\/([\d.]+)/)[1], () => undefined);
-    }
-    time('joined');
+    const far = await on(front, `ping -6 -qc3 -i.2 -W1 ${ip}`).then(s => +s.match(/= ([\d.]+)\//)[1]);
+    time('measured');
     t.ms_to_front = far;
     if (far > NEAR) throw Error('too far');
+    for (const end = Date.now() + 40000; !await on(front, `ping -qc1 -W1 ${w.address}`).then(() => true, () => false); await sleep(200)) if (Date.now() > end) throw Error('did not join the network');
+    time('joined');
     const {live} = JSON.parse(await on(front, 'node cpuw/front/front.mjs state'));
     const port = live && +(await on(front, `sed -n s/CPUW_PORT=//p cpuw/releases/${live}/env`));
     if (port && await run(5, 'test', '-x', `${HOME}/out/${live}/engine/engine`).then(() => true, () => false)) { await equip(w, live, port); w.release = live; }
-    await change(all => all.map(x => x.name === name ? {...w, id, ready: true} : x));
+    await change(all => all.map(x => x.name === name ? {...w, id, far, ready: true} : x));
     time('ready');
   } catch (e) { result = e.message; await drop(w); }
   appendFileSync(HOME + '/pool.jsonl', JSON.stringify({at: new Date(begun).toISOString(), worker: name, result, seconds: t}) + '\n');
@@ -64,7 +62,7 @@ async function welcome(name, id, seconds) {
 }
 
 async function leave(n) {
-  const extra = list().filter(w => w.ready).slice(n);
+  const extra = list().filter(w => w.ready).sort((a, b) => a.far - b.far).slice(n);
   for (const w of extra) { await drop(w); console.log(w.id); }
 }
 
@@ -80,4 +78,4 @@ async function service() {
 }
 
 const [what, ...a] = process.argv.slice(2);
-await {place, welcome, service, leave: n => leave(Number(n)), list: () => console.log(list().map(w => [w.name, w.id ?? '-', w.address, w.ready ? 'ready' : 'starting'].join(' ')).join('\n') || 'none')}[what](...a);
+await {place, welcome, service, leave: n => leave(Number(n)), list: () => console.log(list().map(w => [w.name, w.id ?? '-', w.address, w.far ? w.far + 'ms' : '-', w.ready ? 'ready' : 'starting'].join(' ')).join('\n') || 'none')}[what](...a);

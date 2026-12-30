@@ -1,5 +1,4 @@
-// A real Chrome that plays the game, for the builder. Each player gets a window of its own. Without a graphics card
-// Chrome shows 12 pictures per second in a 1920 x 1080 window and 35 in a small one. The video is full size in both.
+// A real Chrome that plays the game, for the builder. Each player gets a window of its own.
 import {spawn} from 'node:child_process';
 import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
 
@@ -8,7 +7,7 @@ export const within = (ms, what, p) => { let t; return Promise.race([p, new Prom
 
 export async function browser() {
   const home = mkdtempSync('/tmp/cpuw-chrome-');
-  const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-first-run',
+  const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run',
     '--disable-background-networking', '--disable-component-update', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling',
     '--remote-debugging-port=0', '--user-data-dir=' + home, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
   const address = await within(20000, 'Chrome', new Promise(r => { let s = ''; chrome.stderr.on('data', d => { const m = (s += d).match(/ws:\/\/\S+/); if (m) r(m[0]); }); }));
@@ -24,7 +23,7 @@ export async function browser() {
   const call = (method, params = {}, sessionId) => within(20000, method, new Promise((yes, no) => { open.set(++last, [yes, no]); ws.send(JSON.stringify({id: last, method, params, sessionId})); }));
 
   async function player(url) {
-    const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow: true, width: 640, height: 360});
+    const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow: true, width: 1920, height: 1080});
     const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true}), wrong = [];
     errors.set(sessionId, wrong);
     const ask = async expression => {
@@ -33,7 +32,7 @@ export async function browser() {
       return r.result.value;
     };
     await call('Runtime.enable', {}, sessionId);
-    await call('Emulation.setDeviceMetricsOverride', {width: 640, height: 360, deviceScaleFactor: 1, mobile: false}, sessionId);
+    await call('Emulation.setDeviceMetricsOverride', {width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false}, sessionId);
     await call('Page.navigate', {url}, sessionId);
     const until = async (ms, what, expression) => {
       for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await ask(expression).catch(() => false)) return;

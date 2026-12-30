@@ -1,8 +1,9 @@
 // One deployment, on the builder VM. `builder.mjs` runs it from the commit that is going live, under a time limit.
-//   deploy COMMIT STARTED     build, start beside the running release, look at it in a browser, switch, watch, go back if worse
+//   deploy COMMIT STARTED     build, rehearse on the spare front, switch the players' front, go back if worse
 //   back STARTED              the release before this one
 // Until the switch nothing that players use is touched, so failing or being stopped at any point is harmless.
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, rmSync, readdirSync, existsSync, cpSync, renameSync} from 'node:fs';
 import {browser, within} from './browser.mjs';
 import {HOME, SSH, run, on, copy} from './remote.mjs';
@@ -12,7 +13,7 @@ const SOURCE = HOME + '/source', AREAS = ['engine', 'planets', 'platform'];
 const FALL = 0.8;                                  // a release slower than this part of the other goes back
 const PLACES = [[0, 2e7], [0, 8000], [0, 300], [1, 4e7], [4, 2000]]; // planet, height in metres
 const [what, ...args] = process.argv.slice(2), started = Number(args.pop());
-const commit = args[0], fronts = readFileSync(HOME + '/fronts', 'utf8').split('\n').filter(Boolean); // the first carries the players
+const commit = args[0], fronts = readFileSync(HOME + '/fronts', 'utf8').split('\n').filter(Boolean); // the first carries the players, the last is the spare
 const history = () => { try { return JSON.parse(readFileSync(HOME + '/live.json', 'utf8')); } catch { return []; } }; // newest first
 const steps = {}, record = {commit, start: new Date(started).toISOString()};
 let switched = false, tools = [], begun = Date.now();
@@ -47,94 +48,120 @@ async function build(release) {
   return out;
 }
 
-// Sends the release to a front VM and starts it there
-async function place(address, release, out) {
-  await copy(import.meta.dirname + '/../front/', address, 'front/');
-  if (out) await copy(out + '/', address, `releases/${release}/`);
-  return front(address, 'start', release);
+// Everything that decides what players run: the built files, and the programs that start them
+async function mark(out) {
+  const sums = await run(60, 'bash', '-c', `cd ${out} && find . -type f ! -path ./mark -exec sha256sum {} + | sort -k2; cd ${import.meta.dirname}/.. && sha256sum builder/* front/* pool/* | sort -k2`);
+  const m = createHash('sha256').update(sums).digest('hex');
+  writeFileSync(out + '/mark', m);
+  return m;
 }
+const markOf = release => { try { return readFileSync(`${HOME}/out/${release}/mark`, 'utf8'); } catch { return ''; } };
 
-// The other fronts only take over if the first one dies, so they never hold a deployment up
-const others = f => Promise.all(fronts.slice(1).map(a => f(a).catch(e => { record.other_fronts = e.message; })));
+const send = (address, release, out) => out && copy(out + '/', address, `releases/${release}/`);
+const state = async address => JSON.parse(await front(address, 'state'));
+const change = async (address, release, port) => { await front(address, 'start', release, port); await front(address, 'switch', release); };
 
-const tunnel = async ports => {
-  const t = spawn('ssh', [...SSH, '-N', '-o', 'ExitOnForwardFailure=yes', ...ports.flatMap(([mine, theirs]) => ['-L', `${mine}:127.0.0.1:${theirs}`]), 'user@' + fronts[0]], {stdio: 'ignore'});
+async function tunnel(address, ...ports) {
+  const t = spawn('ssh', [...SSH, '-N', '-o', 'ExitOnForwardFailure=yes', ...ports.flatMap(([mine, theirs]) => ['-L', `${mine}:127.0.0.1:${theirs}`]), 'user@' + address], {stdio: 'ignore'});
   tools.push(t);
   for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${ports[0][0]}/version`, {signal: AbortSignal.timeout(1000)}); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
-  throw Error('No tunnel to the front');
-};
+  throw Error('No tunnel to ' + address);
+}
+const slow = (now, than) => !now.fps || now.fps < FALL * than?.fps;
+const play = async (chrome, door) => { const p = await chrome.player(`http://127.0.0.1:${door}/`); await p.firstPicture(); await p.fly(); return p; };
+
+// All that can go wrong goes wrong here, on the spare front, which has the same release and router as the players' one but
+// no players. An open page goes through the same switch that players will see.
+async function rehearse(chrome, spare, release, port, before) {
+  await tunnel(spare, [9001, port], [9000, 8080]);
+  const page = before && await play(chrome, 9000), fresh = await chrome.player('http://127.0.0.1:9001/');
+  await fresh.firstPicture();
+  step('first picture');
+  mkdirSync(`${HOME}/pictures/${release}`, {recursive: true});
+  for (const [i, [planet, height]] of PLACES.entries())
+    if (await fresh.picture(planet, height, `${HOME}/pictures/${release}/${i + 1}.jpg`) < 1) throw Error(`Test picture ${i + 1} is empty`);
+  step('five pictures');
+  await fresh.fly();
+  let now, old;
+  for (let again = 0; again < 2; again++) { // both at the same moment, so whatever else slows the VM hits both
+    [now, old] = await Promise.all([fresh.speed(5), page?.speed(5)]);
+    if (!slow(now, old)) break;
+  }
+  Object.assign(record, {fps_new: now, fps_old: old});
+  if (slow(now, old)) throw Error(`Slower: ${now.fps} pictures per second, the running one ${old?.fps}`);
+  if (fresh.errors.length) throw Error('Error in the page: ' + fresh.errors[0].slice(0, 300));
+  step('speed');
+  if (page) {
+    const from = await page.now();
+    await front(spare, 'switch', release);
+    await page.shows(release).catch(() => { throw Error('A page that is already open cannot follow to this release. The front must still answer what the running page asks for'); });
+    await fresh.close();
+    const then = await page.speed(8);
+    record.rehearsal_gap_ms = await page.longestGap(from);
+    if (slow(then, old)) throw Error(`Slower after the switch: ${then.fps} pictures per second, before ${old.fps}`);
+    if (record.rehearsal_gap_ms > 2000) throw Error(`An open page waited ${record.rehearsal_gap_ms} ms for a picture during the switch`);
+    if (page.errors.length) throw Error('Error in the page: ' + page.errors[0].slice(0, 300));
+    await page.close();
+  } else await front(spare, 'switch', release);
+  const {restarts} = await state(spare);
+  if (restarts) throw Error(`Crashed ${restarts} times`);
+  step('rehearsal');
+}
 
 async function goLive(release, out, look) {
-  const before = JSON.parse(await front(fronts[0], 'state').catch(() => '{}')).live;
+  const states = await Promise.all(fronts.map(a => copy(import.meta.dirname + '/../front/', a, 'front/').then(() => state(a)).catch(e => ({error: e.message}))));
+  const [players] = fronts, spare = fronts.at(-1), at = states.map(s => s.port); // at: the port of the release before, on each front
+  if (states[0].error) throw Error('The players\' front does not answer: ' + states[0].error);
+  const before = states[0].live, free = [8101, 8102, 8103, 8104].filter(p => !at.includes(p)), port = free.shift();
   if (before === release) return end('live', 'It was already live');
-  const [port] = await Promise.all([place(fronts[0], release, out), others(a => place(a, release, out))]);
+  if (out && before && await mark(out) === markOf(before)) {
+    Object.assign(record, {live: new Date().toISOString(), visible_seconds: +((Date.now() - started) / 1000).toFixed(1), same_as: before});
+    return end('live', 'The same files as the running release, so nothing was switched');
+  }
+  let ready = false;
+  if (spare !== players) try {
+    await send(spare, release, out);
+    if (before && states.at(-1).live !== before) await change(spare, before, at[at.length - 1] = free.shift()); // it missed a release
+    await front(spare, 'start', release, port);
+    ready = true;
+  } catch (e) {
+    if (/The front does not answer/.test(e.message)) throw e; // the release's fault, not the VM's
+    record.spare = e.message; // no spare front: do without
+  }
   if (existsSync(`${HOME}/out/${release}/engine/engine`)) { // a worker that fails is left to the pool
     const all = await Promise.all(workers().map(w => equip(w, release, port, before).then(() => 1, e => { record.workers_failed = e.message; return 0; })));
     record.workers = all.filter(Boolean).length;
   }
   step('start');
-
-  await tunnel([[9001, port], [9000, 8080]]);
   const chrome = await browser();
   tools.push(chrome);
-  let player = before && await chrome.player('http://127.0.0.1:9000/'); // stays on the players' own door through the switch
-  if (player) await player.firstPicture().then(() => player.fly()).catch(e => { console.log('The running release shows nothing:', e.message); player = null; });
-  let old;
-  if (look) {
-    const fresh = await chrome.player('http://127.0.0.1:9001/');
-    await fresh.firstPicture();
-    step('first picture');
-    mkdirSync(`${HOME}/pictures/${release}`, {recursive: true});
-    for (const [i, [planet, height]] of PLACES.entries()) {
-      const varies = await fresh.picture(planet, height, `${HOME}/pictures/${release}/${i + 1}.jpg`);
-      if (varies < 1) throw Error(`Test picture ${i + 1} is empty`);
-    }
-    step('five pictures');
-    await fresh.fly();
-    let now;
-    for (let again = 0; again < 2; again++) { // both at the same moment, so whatever else slows the VM hits both
-      [now, old] = await Promise.all([fresh.speed(5), player?.speed(5)]);
-      if (now.fps > 0 && !(now.fps < FALL * old?.fps)) break;
-    }
-    Object.assign(record, {fps_new: now, fps_old: old});
-    if (!now.fps || now.fps < FALL * old?.fps) throw Error(`Slower: ${now.fps} pictures per second, the running one ${old?.fps}`);
-    if (fresh.errors.length) throw Error('Error in the page: ' + fresh.errors[0].slice(0, 300));
-    await fresh.close();
-    step('speed');
-  }
+  const goBack = address => before && change(address, before, at[fronts.indexOf(address)]).catch(e => { record.not_back = `${address}: ${e.message}`; });
+  if (look && ready) try { await rehearse(chrome, spare, release, port, before); } catch (e) { await goBack(spare); throw e; }
 
-  const from = await player?.now();
+  await send(players, release, out);
+  await front(players, 'start', release, port);
+  await tunnel(players, [9002, 8080]);
+  let page = before && await play(chrome, 9002).catch(e => { console.log('The running release shows nothing:', e.message); });
+  const old = await page?.speed(2), from = await page?.now();
+  step('start for players');
   switched = true;
-  await Promise.all([front(fronts[0], 'switch', release), others(a => front(a, 'switch', release))]);
   try {
-    const visible = () => { record.live = new Date().toISOString(); record.visible_seconds = +((Date.now() - started) / 1000).toFixed(1); step('visible'); };
-    const fresh = async () => { player = await chrome.player('http://127.0.0.1:9000/'); await player.firstPicture(); await player.fly(); await player.shows(release); };
-    let now;
-    if (player) try {
-      await player.shows(release);
-      visible();
-      now = await player.speed(look ? 15 : 3);
-      record.switch_gap_ms = await player.longestGap(from);
-      if (!now.fps || now.fps < FALL * old?.fps) throw Error(`${now.fps} pictures per second`);
-    } catch (e) { // a page from before may not get along with the new release. Then a new page decides
-      record.old_page = e.message;
-      await player.close();
-      player = null;
-    }
-    if (!player) {
-      await fresh();
-      if (!record.live) visible();
-      now = await player.speed(5);
-    }
-    const {restarts} = JSON.parse(await front(fronts[0], 'state'));
-    record.fps_live = now;
-    if (!now.fps || now.fps < FALL * old?.fps) throw Error(`Slower once live: ${now.fps} pictures per second, before ${old?.fps}`);
+    await front(players, 'switch', release);
+    page ||= await play(chrome, 9002);
+    await page.shows(release);
+    record.live = new Date().toISOString();
+    record.visible_seconds = +((Date.now() - started) / 1000).toFixed(1);
+    step('visible');
+    record.fps_live = await page.speed(5);
+    if (from) record.switch_gap_ms = await page.longestGap(from);
+    if (!(record.fps_live.fps > old?.fps / 2 || !old && record.fps_live.fps)) throw Error(`Slower once live: ${record.fps_live.fps} pictures per second, before ${old?.fps}`);
+    const {restarts} = await state(players);
     if (restarts) throw Error(`Crashed ${restarts} times`);
-    if (player.errors.length) throw Error('Error in the page: ' + player.errors[0].slice(0, 300));
+    if (!look && ready) await front(spare, 'switch', release);
     step('watch');
   } catch (e) {
     if (!before) throw e;
-    await Promise.all([front(fronts[0], 'start', before).then(() => front(fronts[0], 'switch', before)), others(a => front(a, 'start', before).then(() => front(a, 'switch', before)))]);
+    await Promise.all([goBack(players), ready && goBack(spare)]);
     throw Error(`${e.message}. Went back to ${before}`);
   }
 }

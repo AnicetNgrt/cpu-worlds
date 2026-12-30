@@ -13,20 +13,22 @@ add() {
   config=$(mktemp); from=$(date +%s)
   builder place > "$config"
   name=$(sed 's/.*"name":"\([^"]*\)".*/\1/' "$config")
-  vm=$($boat new --from cpuw-worker --type xlarge --ttl 43200 --label project=cpu-worlds --label area=engine --label role=worker --name "cpuw-$name" \
-    --file "/home/user/cpuw/net.json=$config" --json | grep -oE 'bx_[a-z0-9]+' | head -1) || true
+  made=$($boat new --from cpuw-worker --type xlarge --ttl 43200 --label project=cpu-worlds --label area=engine --label role=worker --name "cpuw-$name" \
+    --file "/home/user/cpuw/net.json=$config" --json) || true
   rm -f "$config"
+  vm=$(echo "$made" | grep -oE 'bx_[a-z0-9]+' | head -1); ip=$(echo "$made" | grep -oE '"ip":"[^"]+' | tail -1 | cut -d'"' -f4)
   if [ -z "$vm" ]; then echo "Boat made no VM"; return; fi
-  builder welcome "$name" "$vm" $(($(date +%s) - from)) || delete "$vm"
+  builder welcome "$name" "$vm" "$ip" $(($(date +%s) - from)) 2>/dev/null || delete "$vm"
 }
 case "${1:-}" in
   '') builder list ;;
   want)
     [ "$2" -ge 0 ] && [ "$2" -le 20 ]
-    for round in 1 2 3 4 5 6; do # some land in a data centre that is too far away and are deleted again
+    for round in 1 2 3 4 5 6; do # most land in a data centre that is too far away and are deleted again, so try three for each
       ready=$(builder list | grep -c ' ready$' || true); missing=$(($2 - ready))
       [ $missing -gt 0 ] || break
-      while [ $missing -gt 0 ]; do add & missing=$((missing - 1)); done
+      tries=$((missing * 3)); [ $tries -le 20 ] || tries=20
+      while [ $tries -gt 0 ]; do add & tries=$((tries - 1)); done
       wait
     done
     for vm in $(builder leave "$2"); do delete "$vm"; done
