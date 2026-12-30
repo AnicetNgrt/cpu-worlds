@@ -14,16 +14,15 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-**Direction:** all work goes into the live game's own renderer in [`game/scene`](../game/README.md). The simulations in `planets/` now fill its data files and replace its noise, one part at a time.
-**Live for players:** nothing yet, the renderer does not go live by itself so far.
-**On main, waiting for that, 20:00 CET:** Cinder's ground (craters down to 3 cm in place of a fish-scale pattern, dark lava plains, rays; 6 to 23% cheaper). Dark water without rows of green marks (3% cheaper over 13 views). Lakes stand only where rain beats evaporation: of 43,186 lakes 16,899 stay full, 5,485 are lower, 20,802 are dry; the great desert no longer looks like a sieve, but a large orange land on the far side still does. Cost about the same: 184.5 to 183.1 CPU-seconds over 53 views, the whole planet from space 3.2 to 3.5. A dry lake floor seen from 1 km costs 15 to 20% more, because dunes are drawn where there was flat water. The gain from 20.6 to 16.7, also in the message of commit 3fd90a8, was measured wrong and is withdrawn.
-**Next to land:** dunes with one wind each, Aurelia from space, land without ring marks, then valleys over all of Pelagos (their file format is on main).
-**Works since 18:55 CET:** 13 specialists each build and draw the real game with its live data, without towns: compile 3 minutes with clang, link 6 s, start 20 to 28 s, then about 1 s per picture on 16 cores. Clang and g++ pictures differ in up to 5% of the pixels, in near grass, not visible by eye.
-**Tried and kept out:** a first square of new land (too flat), dunes that form a net seen from 6 km, a Vesper with volcanoes like beads on strings, and dunes that look like corduroy from 60 km and spread square sand patches seen from space. Their speed gain, reported here earlier, was measured on a busy machine and does not count; a clean measurement is running.
-**Worst in the live game,** seen by eye: rivers are dark grooves of one width that start and stop at nothing; sand shows as yellow squares from space (now the worst thing there, climate is on it); dunes have no wind direction; cliffs look like wax; Aurelia looks like woven cloth from far.
-**Found:** the live game's rain belts turn around an axis 37 degrees away from the one its seasons use.
-**After that:** rain, lakes and sand on Pelagos, valleys over all its land, Vesper.
-**Must not get worse:** pack ice near the ground, Canyon rim as a whole, light and water in the Fjord, the lagoon at Palm island, the first dune at Dune field.
+**One topic since 20:00 CET:** land, snow, shores, detail at every distance and natural textures, made new. All 13 specialists work on one region of Pelagos first: the Dune Gulf, 524 km wide, with Dune field, a coastal plain and a snowy range up to 6,500 m beside the sea.
+**How:** one land, built in nature's order: rock, climate, rivers, ice, coast, wind, plants. Every distance reads that land; in the region the old separate patterns are switched off. Nothing of it is drawn yet.
+**Targets:** first rough flight in the real game 21:30, full flight from space to 30 cm beside photographs 23:00. After that the rest of Pelagos, then Glacia, Cinder and Vesper.
+**Live for players:** nothing yet, it waits for our own version of the game.
+**On main, waiting for that:** Cinder's ground (craters down to 3 cm in place of a fish-scale pattern). Dark water without green marks. Lakes only where rain beats evaporation (20,802 of 43,186 are dry now; cost about the same, a dry floor from 1 km 15 to 20% more; the gain from 20.6 to 16.7 in the message of commit 3fd90a8 was measured wrong and is withdrawn). One simulated rain map. Snow by warmth and Glacia's long cracks. The high waterfall in strands. No more ring marks on sand and hills.
+**Kept out:** the first new dunes (corduroy from 60 km, square sand patches from space; their reported speed gain was measured wrong), the first Vesper (volcanoes like beads on strings).
+**Paused:** Aurelia, rings, clouds, Vesper, Glacia, Cinder. What beats main lands today, the rest gets a line here.
+**Worst in the live game:** no real valleys, only noise; rivers that start and stop at nothing; yellow squares of sand from space; cliffs like wax; hot, wet land painted desert orange.
+**Must not get worse:** the Fjord, Canyon rim as a whole, the lagoon at Palm island, pack ice near the ground, the first dune at Dune field.
 
 ## Platform
 
