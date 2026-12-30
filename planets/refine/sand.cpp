@@ -45,6 +45,7 @@ double SandPatch::uneven() const { double a = 0, b = 0; for (float d : depth) a 
 void SandPatch::shelter(int season, double ux, double uy) {
   const float dip = float(cell); const int mask = n - 1, block = std::min(KNOT, n), m = n / block;
   auto each = [&](auto&& f) {  // squares of cells that share one direction
+#pragma omp parallel for schedule(static)
     for (int by = 0; by < m; by++) for (int bx = 0; bx < m; bx++) {
       double x = ux, y = uy; if (!winds.empty()) { x = y = 0; for (int c = 0; c < 4; c++) { const Knot& q = winds[season][size_t((by + (c >> 1)) % m * m + (bx + (c & 1)) % m)]; x += q.x, y += q.y; } double l = std::hypot(x, y) + 1e-9; x /= l; y /= l; }
       f(bx * block, by * block, x, y); }
@@ -79,6 +80,7 @@ void SandPatch::pressure() {
   small[0].v = cover.v; int top = int(small.size()) - 1;
   for (int j = 1; j <= top; j++) {
     Plane &f = small[j - 1], &c = small[j];
+#pragma omp parallel for schedule(static) if (c.n >= 256)
     for (int y = 0; y < c.n; y++) { const float *a = f.row(2 * y - 1), *b = f.row(2 * y), *d = f.row(2 * y + 1), *e = f.row(2 * y + 2); float* to = c.row(y);
       for (int x = 0; x < c.n; x++) { auto h = [&](const float* r) { return r[2 * x - 1] + 3 * (r[2 * x] + r[2 * x + 1]) + r[2 * x + 2]; }; to[x] = (h(a) + 3 * (h(b) + h(d)) + h(e)) * (1 / 64.f); } }
     c.join();
@@ -87,6 +89,7 @@ void SandPatch::pressure() {
     double wide = 0.5 * cell * std::sqrt(std::pow(4.0, j) * 1.75 - 1), far = 3 * wide / sand.layer;  // width of this blur, and how much of it lies above the mixed layer
     float w = float(j ? 0.7355 * wide * std::exp(-0.5 * far * far) : 0.65 * cell);                 // fitted: 0.85 to 1.07 of the exact sum from 6 cells up
     Plane &s = sum[j], &f = small[j];
+#pragma omp parallel for schedule(static) if (s.n >= 256)
     for (int y = 0; y < s.n; y++) { float* to = s.row(y); const float* own = f.row(y);
       if (j == top) { for (int x = 0; x < s.n; x++) to[x] = w * own[x]; continue; }
       const float *mid = sum[j + 1].row(y / 2), *near = sum[j + 1].row(y / 2 + (y & 1 ? 1 : -1)), *far = sum[j + 1].row(y / 2 + (y & 1 ? -1 : 1));
@@ -119,14 +122,21 @@ void SandPatch::move(int k, const Wind* wind) {
   const float creep = float(0.025 * HOP * PASSES * still * steep);  // uphill more wind is needed, downhill less: moving grains drift down the slope
   const double smear = 0.5 * cell * (std::fabs(tx0 * tx0 * tx0) + std::fabs(ty0 * ty0 * ty0));  // the lag that passing sand from cell to cell adds by itself
   const float follow = float(1 - std::exp(-HOP * cell / (std::max(sand.lag(), LAG * cell) - smear))), unit = float(unit_depth), lift = 1 / unit, calm = std::sqrt(still), full = 1 / ((1 - still) * (1 + calm));
+#pragma omp parallel for collapse(2) schedule(dynamic)
   for (int by = 0; by < n; by += block) for (int bx = 0; bx < n; bx += block) {
-    alignas(64) static thread_local float h[W * W], c[W * W], p[W * W], r[W * W], s[W * W], q[W * W], to[W * W], tx[W * W], ty[W * W], fx[W * W], fy[W * W], wx[W * W], wy[W * W], rate[W * W], grow[W * W];
+    alignas(64) static thread_local float h[W * W], c[W * W], p[W * W], r[W * W], s[W * W], q[W * W], to[W * W], tx[W * W], ty[W * W], fx[W * W], fy[W * W], wx[W * W], wy[W * W], rate[W * W], grow[W * W], bare[W * W];
     auto get = [&](float* out, auto&& line) { for (int y = 0; y < W; y++) { const float* in = line((by + y - RIM) & mask); for (int x = 0; x < W;) { int from = (bx + x - RIM) & mask, some = std::min(W - x, n - from); std::memcpy(out + y * W + x, in + from, size_t(some) * 4); x += some; } } };
     get(r, [&](int y) { return &rock[size_t(y) * n]; }); get(s, [&](int y) { return &depth[size_t(y) * n]; }); 
     if (wind) local(k, by - RIM, bx - RIM, W, float(tx0), float(ty0), wx, wy, rate, grow);
+    if (wind && !open.empty()) { get(bare, [&](int y) { return &open[size_t(y) * n]; }); for (int i = 0; i < W * W; i++) rate[i] *= bare[i]; }
     if (std::all_of(s, s + W * W, [](float d) { return d == 0; }) || (wind && std::all_of(grow, grow + W * W, [](float g) { return g == 0; }))) {  // nothing moves here
       for (int y = 0; y < block; y++) { std::memcpy(&new_depth[size_t(by + y) * n + bx], s + (y + RIM) * W + RIM, size_t(block) * 4); if (wind) std::memcpy(&new_load[size_t(by + y) * n + bx], &load[k][size_t(by + y) * n + bx], size_t(block) * 4); }
       continue;
+    }
+    if (!wind) {  // nothing steep, nothing slides
+      bool any = false; for (int i = 0; i < W * W; i++) h[i] = r[i] + s[i];
+      for (int y = 1; y < W - 1; y++) { float most = 0; for (int i = y * W + 1, end = i + W - 2; i < end; i++) { const float a = h[i] - h[i + 1], b = h[i] - h[i + W], c = 0.25f * (h[i - W] - h[i + W] + h[i - W + 1] - h[i + W + 1]), d = 0.25f * (h[i - 1] - h[i + 1] + h[i + W - 1] - h[i + W + 1]); most = std::max(most, std::max(a * a + c * c, b * b + d * d)); } any |= most > rest * rest; }
+      if (!any) { for (int y = 0; y < block; y++) std::memcpy(&new_depth[size_t(by + y) * n + bx], s + (y + RIM) * W + RIM, size_t(block) * 4); continue; }
     }
     int m = 1;  // rows and columns at the rim that are out of date
     if (wind) {
@@ -138,8 +148,8 @@ void SandPatch::move(int k, const Wind* wind) {
         float ne = c[i + W + 1] - c[i - W - 1], se = c[i - W + 1] - c[i + W - 1];
         float gx = 0.125f * per * (2 * (c[i + 1] - c[i - 1]) + ne + se), gy = 0.125f * per * (2 * (c[i + W] - c[i - W]) + ne - se), up = ux * gx + uy * gy;
         float part = std::clamp(1 + 0.25f * grow[i] * (PUSH * along + LEAD * up), 0.f, 1.5f), stress = part * part * part * part;  // small dunes disturb the wind that the big ones leave, so effects multiply
-        float open = std::max(0.f, 1 - (c[i] - h[i]) * per * 20);
-        to[i] = rate[i] * open * std::max(0.f, stress - still) * (std::sqrt(stress) + calm) * full;  // Kawamura: cube of the wind speed
+        float lee = std::max(0.f, 1 - (c[i] - h[i]) * per * 20);
+        to[i] = rate[i] * lee * std::max(0.f, stress - still) * (std::sqrt(stress) + calm) * full;  // Kawamura: cube of the wind speed
         float veer = std::clamp(PUSH * across / std::max(stress, 0.3f), -0.8f, 0.8f), len = hop / std::sqrt(1 + veer * veer);
         tx[i] = len * (ux - veer * uy); ty[i] = len * (uy + veer * ux);
       }
@@ -154,8 +164,8 @@ void SandPatch::move(int k, const Wind* wind) {
       }
     }
     for (int i = 0; i < W * W; i++) s[i] += wind ? q[i] * unit : 0, h[i] = r[i] + s[i];  // and puts it down
-    for (int pass = 0; pass < 3; pass++, m++) {  // what lies steeper than the resting angle moves down, never more than there is
-      auto fall = [&](float a, float b, float from, float into, float moving) { float g = std::sqrt(a * a + b * b), f = g > rest ? 0.22f * (1 - rest / g) * a : 0; f += wind ? std::min(creep * moving, 0.15f) * a : 0; return f > 0 ? std::min(f, 0.25f * from) : std::max(f, -0.25f * into); };
+    for (int pass = 0; pass < 3; pass++, m++) {  // what lies steeper than the resting angle moves down, never more than there is. Over 0.25 of the drop in one pass would swing back and forth
+      auto fall = [&](float a, float b, float from, float into, float moving) { float g = std::sqrt(a * a + b * b), f = std::max(g > rest ? 0.22f * (1 - rest / g) : 0, wind ? std::min(creep * moving, 0.15f) : 0) * a; return f > 0 ? std::min(f, 0.25f * from) : std::max(f, -0.25f * into); };
       for (int y = m; y < W - m - 1; y++) for (int i = y * W + m, end = i + W - 2 * m - 1; i < end; i++) {
         fx[i] = fall(h[i] - h[i + 1], 0.25f * (h[i - W] - h[i + W] + h[i - W + 1] - h[i + W + 1]), s[i], s[i + 1], q[i] + q[i + 1]);
         fy[i] = fall(h[i] - h[i + W], 0.25f * (h[i - 1] - h[i + 1] + h[i + W - 1] - h[i + W + 1]), s[i], s[i + W], q[i] + q[i + W]);

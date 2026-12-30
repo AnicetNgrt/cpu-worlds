@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     if (!c.past.empty()) p.blow(c.year), p.run(300), first += 300;
     years += first * p.step_sand() / yearly;
     while (p.n < n) p = p.finer(), disturb(), p.run(later), years += later * p.step_sand() / yearly;
-    double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); p.settle(60);
+    double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); p.settle(1500);
     float low = 1e9, high = -1e9; for (float d : p.depth) low = std::min(low, d), high = std::max(high, d);
     printf("%s: %d steps, uneven %.2f, cells from %g to %g m, %.0f years, lag %.2f m, depth %.2f to %.2f m, sand changed by %.2g of all, %.1f s\n", c.name, first, p.uneven(), c.cell * n / start, c.cell, years, s.lag(), low, high, p.total() / before - 1, took);
     FILE* f = fopen((argv[2] + ("/" + std::string(c.name)) + ".depth.f32").c_str(), "wb"); if (!f) return 1;

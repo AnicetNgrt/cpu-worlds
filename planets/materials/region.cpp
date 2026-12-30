@@ -82,18 +82,18 @@ int main(int argc, char** a) {
     &need("plant_health", [&](size_t i) { return std::min(0.9f, 0.12f + 0.7f * ramp(rain[i], 300, 1300) + 0.5f * wetness[i]); }), &need("lichen", [&](size_t i) { return 0.45f * ramp(rain[i], 150, 900) * ramp(warmth[i], 262, 272); }), &need("tree_cover", none), &need("needle_share", none)};
   F Spot::*const real_to[] = {&Spot::water, &Spot::warmth, &Spot::rain, &Spot::wetness, &Spot::soil, &Spot::cover, &Spot::bed_e, &Spot::bed_n, &Spot::bed_thickness, &Spot::bed_height, &Spot::crack_spacing, &Spot::loose, &Spot::grain,
     &Spot::sorting, &Spot::roundness, &Spot::dust, &Spot::plant_health, &Spot::lichen, &Spot::trees, &Spot::needles};
-  const Field& dunes = need("sand", none);
+  const Field &dunes = need("sand", none), &grass = need("sand_grass", none);
   const Field &rock = need("rock", none), &plant = need("plant", [&](size_t i) { return cover[i] < 0.02f ? 0.f : warmth[i] < 276 ? 12.f : rain[i] > 900 ? 5.f : 6.f; });
   Field out[3]; for (auto& o : out) o.resize(cells); std::vector<unsigned char> picture(cells * 3);
 #pragma omp parallel for schedule(dynamic, 8)
   for (int y = 0; y < n; y++) for (int x = 0; x < n; x += 16) {
-    const size_t i = size_t(y) * n + x; Spot s{}; F half, sand;
+    const size_t i = size_t(y) * n + x; Spot s{}; F half, sand, green;
     for (int k = 0; k < 16; k++) {
       for (size_t f = 0; f < std::size(fields); f++) (s.*real_to[f])[k] = (*fields[f])[i + k];
       s.rock[k] = int(rock[i + k]); s.plant[k] = int(plant[i + k]); s.pixel[k] = cell; s.water[k] = 0;      // the water has its own look; under it the sheet keeps the bed
-      const float up = 1 / std::sqrt(1 + steep[i + k] * steep[i + k]); s.nx[k] = -east[i + k] * up; s.ny[k] = -north[i + k] * up; s.nz[k] = up; s.uz[k] = 1; half[k] = swing[i + k]; sand[k] = dunes[i + k];
+      const float up = 1 / std::sqrt(1 + steep[i + k] * steep[i + k]); s.nx[k] = -east[i + k] * up; s.ny[k] = -north[i + k] * up; s.nz[k] = up; s.uz[k] = 1; half[k] = swing[i + k]; sand[k] = dunes[i + k]; green[k] = grass[i + k];
     }
-    Look l; sanded(s, sand); in_season(s, half); look(s, l);
+    Look l; sanded(s, sand, green); in_season(s, half); look(s, l);
     for (int k = 0; k < 16; k++) {
       const float c[3] = {l.red[k], l.green[k], l.blue[k]}; for (int o = 0; o < 3; o++) out[o][i + k] = std::round(std::min(1.f, c[o]) * 2048) / 2048;      // finer than the eye, and the files pack to a fifth
       const float sun = std::max(0.f, -0.61f * s.nx[k] + 0.61f * s.ny[k] + 0.5f * s.nz[k]) * 1.7f, deep = std::min(1.f, water[i + k] / 12), sea[3] = {0.01f, 0.035f, 0.06f}, sky[3] = {0.12f, 0.16f, 0.24f};

@@ -27,7 +27,7 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
         put(s.bed_e,Layer::bed_e);put(s.bed_n,Layer::bed_n);put(s.bed_thickness,Layer::bed_thickness);put(s.bed_height,Layer::bed_height);put(s.crack_spacing,Layer::crack_spacing);
         V no;s.bed_height=s.bed_height+(high-float(f.landSheet.own)-here.height<false>(no)).v;      // the beds stay level where the relief inside a cell cuts through them
         s.warmth=warmth.v;s.rock=rules::I(here.id(Layer::rock).kind);s.plant=rules::I(here.id(Layer::plant).kind);s.plants_drawn=drawn.v;s.stones_drawn=madeof::lanes(.08f);
-        s.nx=face.x.v;s.ny=face.y.v;s.nz=face.z.v;s.ux=up.x.v;s.uy=up.y.v;s.uz=up.z.v;if(here.has(Layer::sand))rules::sanded(s,here(Layer::sand).v);rules::in_season(s,swing.v);
+        s.nx=face.x.v;s.ny=face.y.v;s.nz=face.z.v;s.ux=up.x.v;s.uy=up.y.v;s.uz=up.z.v;if(here.has(Layer::sand))rules::sanded(s,here(Layer::sand).v,here(Layer::sand_grass).v);rules::in_season(s,swing.v);
         const madeof::Bare own=madeof::ask(s,f.crust.xyz,p,up,face,width,sun);
         bare={mix(bare.colour,own.colour,near),own.tilt*near,mix(F(1.f),own.sunlit,near),mix(F(1.f),own.open,near),own.rough*near};
     }

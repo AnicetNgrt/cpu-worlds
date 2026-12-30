@@ -277,6 +277,30 @@ Checked on real river-cut mountains without old ice (middle of Taiwan, 61 km, ce
 
 The solver loses 2.6% of the snow at the coldest, under 0.2% in a mild climate. Known faults: troughs are still a little too V-shaped, and high ground between the ice streams changes too little.
 
+## Sand and dunes
+
+Code: [`simulate/dunes.cpp`](../simulate/dunes.cpp) with the moving sand of [`refine/sand.hpp`](../refine/sand.hpp). `make dunes`, then `build/dunes <years> <latitude> <longitude> <cells> <cell in m> <folder> [the same five for each wider square]`. No dune is placed. Sand comes from rivers and waves, the wind carries it, rain grows grass on it.
+
+| What | Rule | Source |
+| --- | --- | --- |
+| Sand to start with | what rivers laid down, 25% (coarse) to 70% (fine) of its upper 20 m is dune sand | chosen |
+| Sand that comes | 5 m³ a year for each metre of beach; 0.03% of a stream's water on banks of sand | chosen |
+| Wind that moves it | mean of each month, spread by 2.6 m/s from day to day; flow of sand after Kawamura, from 5 m/s on | Kawamura 1951; roughness 0.3 mm chosen |
+| Thin sand | travels up to three times as fast over hard ground, so sand gathers on sand | Bagnold 1941; the factor is chosen |
+| Bare or held | 100 · hours of strong wind / (rain / evaporation): under 50 held, over 200 bare, between them only the crests move | Lancaster 1988 |
+| Grass on dunes | stands 0.3 m of sand a year laid down or dug out, less where it is dry | after Durán and Herrmann 2006; chosen by the shape of the dunes |
+| Dry age | 85% of the time had half of today's rain and a quarter more wind; then today's climate | Stokes, Thomas and Washington 1997; the numbers are chosen |
+| Rivers and sea | from 1 m³/s on, water carries off the sand that dunes push into it | chosen |
+| Stony floor | where the wind took the sand, gravel of 6 mm stays and covers the ground | chosen |
+| Steep side | slides to 34° after each step, so no face stands steeper | [`refine/sand.hpp`](../refine/sand.hpp) |
+| Ripples | 12 cm from crest to crest, 0.7 cm high, across the wind; the slope turns them, behind a crest they are lower and closer | Howard 1977; the size is chosen |
+
+Wide cells (over 40 m) get only the mean depth of the sand and its way. Finer cells get the dunes. Where sand is thin only small dunes rise, and they need cells no wider than about ten times its depth: 0.9 m of sand stays flat on cells of 16 m and grows crescents up to 27 m high on cells of 4 m.
+
+What follows, without being put in: ridges across the wind that join and end; ridges between two winds that blow against each other; bare floor between them; small dunes on large ones; a ridge behind the beach with hollows blown out of it, and dunes shaped like a U with grassy arms.
+
+**Not yet:** dunes do not change the wind of the next valley, floods between dunes, grains sorted by size along a dune.
+
 ## Climate
 
 Code: [`climate.cpp`](../simulate/climate.cpp) (columns of air, ground and sea), [`climate_flow.hpp`](../simulate/climate_flow.hpp) (moving air). Input: ground, water, ice and the numbers at the top of this page. No belt, wind cell, desert or monsoon is written anywhere: they come out.

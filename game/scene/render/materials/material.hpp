@@ -473,10 +473,11 @@ inline void look(const Spot& s, Look& out) {
   F *to = &out.red, *from = &b.red; for (size_t n = 0; n < sizeof(Look) / sizeof(F); n++) to[n] = mix(from[n], to[n], t);
 }
 // Sand that the wind laid, m deep: grains of one size, a quarter of a millimetre, from the rocks of a whole country, so a dune has its own pale colour and not that of the rock below.
-CW_IN void sanded(Spot& s, F depth) {
+CW_IN void sanded(Spot& s, F depth, F grass) {  // grass: 0-1, share of it that plants hide
   const F w = detail::covered(depth, 0.8f);  // a mean over a wide cell: thin sand lies in patches
   s.loose = detail::mix(s.loose, depth + 3, w); s.grain = detail::mix(s.grain, detail::f(-2), w); s.sorting = detail::mix(s.sorting, detail::f(0.9f), w);
   s.roundness = detail::mix(s.roundness, detail::f(0.75f), w); s.soil *= 1 - w;
+  const F stands = 1 - w * (1 - grass); s.cover *= stands; s.trees *= stands; s.lichen *= 1 - w;
 }
 // What a sheet of a region does not say, from what it says: how old the surface is, and how the plants stand in the season that the game shows.
 // swing: half the difference between the warmest and the coldest month, K. The game shows late winter: where it is cold then, grass is straw and broad leaves are off.

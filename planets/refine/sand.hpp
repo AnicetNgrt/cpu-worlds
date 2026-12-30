@@ -18,13 +18,14 @@ struct Sand {  // what the planet gives
 Sand planet_sand(int planet);
 struct Wind { double toward, moves, speed, swing = 25; };  // a season. Degrees from +x toward +y; sand it moves in a year, m2; friction speed over the threshold; spread of the direction from day to day, degrees
 
-// One thread for each patch: many patches at once are far faster than many threads on one.
+// Many small patches at once are faster than many threads on one, so do that in a parallel loop of your own; a single large patch uses all threads.
 class SandPatch {  // n x n cells, n a power of two; its edges are joined, which does not matter beyond the reach of the steps
  public:
   int n; double cell; Sand sand;
   std::vector<float> rock, depth;  // height of the hard floor and depth of sand on it, m; (y * n + x)
   std::vector<Wind> year;                // the winds that take turns
   std::vector<std::vector<float>> load;  // how full of sand each of them was when it last blew, 1 = as over flat sand
+  std::vector<float> open;               // for each cell, 0: plants, damp or water hold the sand, 1: free; empty: 1
   SandPatch(int n, double cell, Sand sand, const std::vector<Wind>& seasons);
   // Winds that differ from place to place: one for each knot, 64 cells apart, rows of n / 64 knots, joined at the edges like the patch.
   struct Knot { float x, y, rate; };         // direction, and how much it moves against the wind of `year`
