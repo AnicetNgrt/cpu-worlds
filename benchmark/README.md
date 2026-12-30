@@ -33,3 +33,25 @@ A VM with 16 cores often gets half of them or less: other VMs share the host. Th
 | By the cycles it got | 13% | 0.78 |
 
 So the mean of 10 runs is within about 4%. What is left comes from neighbours on the same physical cores.
+
+## The queue, measured
+
+30 December 2026, with the [warm-up programs](../ports/README.md), 16 cores per VM.
+
+| | |
+| --- | --- |
+| From the command until 90% of 40 VMs were drawing | 8 s |
+| Share of paid time that VMs spent drawing | 92% |
+| Runs per minute, 40 VMs | 46 to 62 |
+| Sent back per run | 0.7 KB, and about 0.1 MB more for the one run in ten with a video |
+| 5 of 40 VMs deleted in the middle | All 100 runs done, none failed |
+| Queue off for 30 s | All runs kept, VMs went on |
+| Queue gone for good | The VMs switched themselves off within 5.5 minutes |
+
+**A full benchmark** is 257 flights × 5 languages × 10 runs = 12,850 runs and 10.9 million pictures. 400 VMs need 20 minutes and about 30 dollars at the 23 pictures per second by the wall clock that the warm-ups gave. To stay under an hour the engine has to give 8 on average.
+
+**The largest loss** is not in the queue. Hosts took 38% of the paid processor time in the middle case, up to 73%. With 8 busy threads instead of 16 it was 4%, for 70% of the work.
+
+## The page
+
+The queue serves it at `/page/`, with `data.json` and `videos/` beside it, all by relative links. The dashboard passes `/compiler-race/` on to it once the engine's first real results exist.
