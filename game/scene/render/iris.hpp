@@ -1112,7 +1112,7 @@ struct Iris {
         F y=power.x*.2126f+power.y*.7152f+power.z*.0722f;
         // Rods take over below about a tenth of a candela per square metre: colour goes, red goes first, and
         // what is left looks bluish. By day they are blind, so deep shade keeps its colour.
-        const float dark=1.f-daylight,night=dark*dark;
+        const float dark=1.f-daylight,night=dark*dark*dark*dark;
         F rods(0.f);
         if(dark>0.f){
             const F u=y*(1.f/9.e-4f);
