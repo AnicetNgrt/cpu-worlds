@@ -19,6 +19,8 @@ DROP = {'-fopenmp', '-pthread', '-fno-crash-diagnostics', '-fno-caret-diagnostic
 OWN = ('civ', 'civcity', 'peri', 'craft', 'ephemeris', 'building', 'fair', 'lit_opening', 'fleet', 'moonsoil', 'moonfield', 'peri_fine', 'building_', 'civtree', 'carved',
        'Camera', 'FarLand', 'LandShade')
 FASTER = {'nanite.cpp': 'city/kit/civ/structure/steps.hpp', 'lazy_share.cpp': 'city/render/civ-farlazy.hpp'}
+# The controls and the traffic read this one from the settings, the scene has it fixed. All units are one program here, and of equal names FTLC takes the first.
+SCREEN = '-Dscreen=screen_{}'
 WRAP = f"""
 #include "{HERE}/erase.hpp"
 #define FTL_OUT(NAME,F) extern "C" void* const NAME=(void*)&ftl_erase::As<F>::go;
@@ -190,7 +192,7 @@ void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i]
             text = calls(text.replace('extern const CivCopy civCopies[]', 'extern CivCopy civCopies[]'))
         return adapt.city(name, re.sub(r'\bEVP_', 'ftl_EVP_', text.replace('#include <openssl/evp.h>', f'#include "{HERE}/evp.hpp"')))
     put(f'{WORK}/controls', files, change)
-    return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', c['flags'], c['source']) for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')]
+    return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', [*c['flags'], SCREEN.format('controls')], c['source']) for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')]
 
 
 def main(out):
@@ -201,7 +203,7 @@ def main(out):
     jobs = {p['name']: (town, p, p.get('flags', t['flags'])) for p in t['places']}
     jobs['controls'] = (controls,)
     jobs['scene'] = part, 'scene', steps['scene'][0], adapt.adapt, [*flags_of(steps['scene'][1]), '-DPERI_SKY_ASM_OFF'], 'render/scene.cpp'
-    jobs['traffic'] = part, 'traffic', steps['traffic'][0], adapt.city, flags_of(steps['traffic'][1]), 'render/traffic-draw.cpp', ('civ', 'craft')
+    jobs['traffic'] = part, 'traffic', steps['traffic'][0], adapt.city, [*flags_of(steps['traffic'][1]), SCREEN.format('traffic')], 'render/traffic-draw.cpp', ('civ', 'craft')
     jobs['cable'] = part, 'cable', steps['cable'][0], adapt.city, ['-O2', '-std=c++17', *game.EXACT, '-march=x86-64-v3', '-w', '-Isrc', '-Ikit/civ/structure', '-Ikit/civ/history/shared6',
                      '-Ikit/civ/worlds/engine', '-Ikit/civ/fleet/engine', '-Ikit'], 'src/civ-cable.cpp', ('civ', 'craft', 'peri_fine', 'civtree', 'wheelstore')
     jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{libraries()}'], 'server/player.cpp'
@@ -219,7 +221,8 @@ def main(out):
     if failed:
         sys.exit(f'{failed} parts failed')
     # The controls first: a town asks for its settings while the program starts, and that needs the table of all towns.
-    first = ['controls', *(p['name'] for p in t['places']), 'cable', 'traffic', 'core', 'scene', 'player']
+    # The scene before the traffic, as in the C++ link: they share headers, and the scene's are the ones that count.
+    first = ['controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
         objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')] if n == 'controls' else [f'{WORK}/{n}.o'])
     os.makedirs(out, exist_ok=True)
