@@ -63,10 +63,10 @@ CW_IN Place place(const Frame& g, int k) {
   const Turned& t = g.turned[(k + 20) % 5]; const int s = k + 16, mask = (1 << s) - 1; const float m = 1 / float(1 << s);
   return {t.u >> s, t.v >> s, (real(t.u & mask) + t.fu) * m, (real(t.v & mask) + t.fv) * m, t.m11, t.m12, t.m21, t.m22, t.back};
 }
-// Straight along the frame, and 8 times as tall where `tall`: columns on a cliff.
-CW_IN Place upright(const Frame& g, int k, I tall) {
-  const int s = k + 11; I sv = I{} + s + (tall & 3), mask = ((I{} + 1) << sv) - 1; const float m = 1 / float(1 << s);
-  return {g.u >> s, g.v >> sv, (real(g.u & ((1 << s) - 1)) + g.fu) * m, (real(g.v & mask) + g.fv) * (tall ? f(m / 8) : f(m)), g.uu, f(0), g.vu, g.vv, f(0)};
+// Straight along the frame, and 2^more times as tall where `tall`: columns on a cliff, ridges of bark.
+CW_IN Place upright(const Frame& g, int k, I tall, int more = 3) {
+  const int s = k + 11; I sv = I{} + s + (tall & more), mask = ((I{} + 1) << sv) - 1; const float m = 1 / float(1 << s);
+  return {g.u >> s, g.v >> sv, (real(g.u & ((1 << s) - 1)) + g.fu) * m, (real(g.v & mask) + g.fv) * (tall ? f(m / float(1 << more)) : f(m)), g.uu, f(0), g.vu, g.vv, f(0)};
 }
 CW_IN U shuffle(U h) { h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; return h ^ (h >> 15); }
 inline constexpr uint32_t STEP_U = 0x9e3779b1u, STEP_V = 0x85ebca77u;  // the name of the cell (u + a, v + b) is shuffle(key + a * STEP_U + b * STEP_V)
@@ -157,34 +157,35 @@ CW_IN F past_stones(const Shadow& s, int k, F height, I own, F tall) {
 }
 
 // Plates of a broken surface: the pieces of rock between joints and old breaks, mud between drying cracks, crystals.
-// square: 1 blocks along the main crack direction (d1, d2), 0 any direction.
+// Pieces of any form, or with BLOCKS as square (0-1) as asked, along the main crack direction (d1, d2).
 struct Plates {
   F edge;               // to the nearest border, in cells
   F to1, to2;           // direction toward the neighbour
   F a, b, c, other;     // four numbers of this plate, 0-1; the first number of the neighbour
 };
-CW_IN Plates plates(Place at, int k, F square, F d1, F d2, int salt, const Rough& ragged) {
+template <bool BLOCKS> CW_IN Plates pieces(Place at, int k, F square, F d1, F d2, int salt, const Rough& ragged) {
   const uint32_t seed = (uint32_t(k) * 0x6c8e9cf5u + salt);
   Place q = bent(at, k, 0.22f, seed, ragged); F m1 = f(1e9f), m2 = f(1e9f), x1 = f(0), y1 = f(0), x2 = f(0), y2 = f(0); U n1{}, n2{};
   U key = key_of(q.u, q.v, seed);
   for (int n = 0; n < 9; n++) {
     U h = shuffle(key + uint32_t(n % 3 - 1) * STEP_U + uint32_t(n / 3 - 1) * STEP_V);
     F du = q.du - float(n % 3 - 1) - byte(h, 0), dv = q.dv - float(n / 3 - 1) - byte(h, 1);
-    F p1 = mad(q.m11, du, q.m12 * dv), p2 = mad(q.m21, du, q.m22 * dv), X = mad(p1, d1, p2 * d2), Y = mad(p2, d1, -p1 * d2) * 1.35f; X = X * X; Y = Y * Y;
-    F m = mix(mad(p1, p1, p2 * p2), hi(X, Y), square);  // squared distance
+    F p1 = mad(q.m11, du, q.m12 * dv), p2 = mad(q.m21, du, q.m22 * dv), m = mad(p1, p1, p2 * p2);  // squared distance
+    if constexpr (BLOCKS) { F X = mad(p1, d1, p2 * d2), Y = mad(p2, d1, -p1 * d2) * 1.35f; m = mix(m, hi(X * X, Y * Y), square); }
     I in = m < m1, closer = m < m2;
     m2 = in ? m1 : closer ? m : m2; x2 = in ? x1 : closer ? p1 : x2; y2 = in ? y1 : closer ? p2 : y2; n2 = in ? n1 : closer ? h : n2;
     m1 = in ? m : m1; x1 = in ? p1 : x1; y1 = in ? p2 : y1; n1 = in ? h : n1;
   }
   // Distance to the border: how much further the second middle is, by how fast that changes.
-  auto pull = [&](F x, F y, F& gx, F& gy) {
+  [[maybe_unused]] auto pull = [&](F x, F y, F& gx, F& gy) {
     F X = mad(x, d1, y * d2), Y = mad(y, d1, -x * d2) * (1.35f * 1.35f); I along_x = size(X) * 1.35f > size(Y);
     gx = mix(x, along_x ? X * d1 : -Y * d2, square); gy = mix(y, along_x ? X * d2 : Y * d1, square);
   };
-  F gx, gy, hx, hy; pull(x1, y1, gx, gy); pull(x2, y2, hx, hy); gx -= hx; gy -= hy;
+  F gx = x1 - x2, gy = y1 - y2; if constexpr (BLOCKS) { F hx, hy; pull(x1, y1, gx, gy); pull(x2, y2, hx, hy); gx -= hx; gy -= hy; }
   Plates r; F il = 1 / root(gx * gx + gy * gy + 1e-4f); r.to1 = gx * il; r.to2 = gy * il; r.edge = (m2 - m1) * 0.5f * il; r.a = byte(n1, 2); r.b = byte(n1, 3); r.c = byte(next(n1), 3); r.other = byte(n2, 2);
   return r;
 }
+CW_IN Plates plates(Place at, int k, int salt, const Rough& ragged) { return pieces<false>(at, k, F{}, F{}, F{}, salt, ragged); }
 // Facets: a broken surface is made of small faces of every size. Real breaks are rough at all scales with the same law
 // (height grows with size^0.8, Bouchaud 1997), so slopes grow slowly toward small sizes. Height, slope and push for a cell of 1.
 CW_IN Rough facets(const Frame& g, int k, const Rough& finer) {

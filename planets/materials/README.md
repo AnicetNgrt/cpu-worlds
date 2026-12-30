@@ -13,7 +13,7 @@
 7. Light from the sun = colour × sun × max(0, new normal · sun) × `sunlit`. Light from the sky = colour × sky × `open`. Use both at every pixel size: they hold the shade between shapes too small to see, so brightness stays the same while zooming.
 8. Shine: GGX with alpha = `roughness` and F0 = `mirror`. `roughness` already holds `slope_variance`; do not add it twice. `through_*` and `spread` (m) are light let through leaves, snow and ice.
 9. `height`: how far small shapes stand out, m, for silhouettes. `glow_*`: cd/m², add it as it is.
-10. Water deeper than a film is not in here: see Water below.
+10. Water deeper than a film is not in here: see Water below. Sea ice is: where `water` and `ice` are both there and the ice is under 12 m, draw this and not the sea. Bark of trees you draw as shapes: `bark()` in [`bark.hpp`](bark.hpp).
 
 ## Small shapes
 
@@ -31,6 +31,9 @@ Nothing is painted. Each stone, clod, crystal, block, layer, gas hole, lichen, c
 | Lichen and moss | Lichens grow outward as round patches, each of one kind, until they meet. Moss fills wet lows |
 | Wind ripples | Clean dry sand. Spacing from `grain` and wind, crests across the wind |
 | Lava crust | Dark plates 50 cm wide at 0.78 times the `heat`, and 17% open cracks at 1.1 times |
+| Sea ice | Floes 64 m wide with open leads, finer cracks every 16 m, blocks piled up where floes were pressed together, broken pieces in the leads. Thin ice is dark because the sea shines through |
+| Snow crystals, drops | Single crystals that flash like small mirrors; drops of 1 to 5 mm on damp rock. From 1 mm pixels on |
+| Bark | Tears as the stem grows. Furrowed ridges, scales or smooth with pores; `build/bark oak 0.001 512 out.f32` draws a trunk |
 | Dried mud | Fine river mud without plants. Plates as wide as 0.4 times the depth, edges curl up |
 | Snow, dust, litter, puddles | Fill the lowest places first |
 

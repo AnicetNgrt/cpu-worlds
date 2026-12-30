@@ -3,7 +3,7 @@
 #include <cstring>
 #include "material.hpp"
 namespace cw::material {
-inline constexpr const char* GROUNDS[] = {"river_pebbles", "gravel", "scree", "beach_sand", "gravelly_sand", "red_sand", "mud", "farm_soil", "granite", "granite_snow", "basalt", "sandstone", "snow", "moon", "wet_sand", "shale_beds", "desert_rock", "old_ice", "young_ice", "sulphur", "warm_lava", "new_lava", "meadow", "mossy_rock", "pale_sandstone", "yellow_sandstone", "orange_sandstone", "red_sandstone", "slate", "schist", "marble", "forest_soil", "laterite", "old_snow"};
+inline constexpr const char* GROUNDS[] = {"river_pebbles", "gravel", "scree", "beach_sand", "gravelly_sand", "red_sand", "mud", "farm_soil", "granite", "granite_snow", "basalt", "sandstone", "snow", "moon", "wet_sand", "shale_beds", "desert_rock", "old_ice", "young_ice", "sulphur", "warm_lava", "new_lava", "meadow", "mossy_rock", "pale_sandstone", "yellow_sandstone", "orange_sandstone", "red_sandstone", "slate", "schist", "marble", "forest_soil", "laterite", "old_snow", "pack_ice", "thin_ice", "wet_rock"};
 inline constexpr float PALE = 4, YELLOW = 28, ORANGE = 60, RED = 12;  // heights in the stack of layers where sandstone has that colour, see KIND
 inline bool ground(const char* name, Spot& s) {
   auto is = [&](const char* n) { return !strcmp(name, n); };
@@ -42,6 +42,9 @@ inline bool ground(const char* name, Spot& s) {
   else if (is("forest_soil")) { loose(7, 0.05f, 0.3f, 0.3f); set(s.soil, 0.6f); set(s.surface_age, 13); set(s.warmth, 280); set(s.rain, 900); }
   else if (is("laterite")) { loose(7, 0.03f, 0.4f, 0.3f); set(s.soil, 0.2f); set(s.surface_age, 19); set(s.warmth, 299); set(s.rain, 1800); }
   else if (is("old_snow")) { s.rock = I{} + 1; set(s.snow, 1); set(s.warmth, 273); set(s.snow_age, 40); set(s.snow_density, 450); }
+  else if (is("pack_ice")) { set(s.water, 900); set(s.ice, 1.8f); set(s.warmth, 262); set(s.snow, 0.05f); set(s.snow_age, 12); }
+  else if (is("wet_rock")) { s.rock = I{} + 12; set(s.surface_age, 6); set(s.wetness, 0.8f); set(s.crack_spacing, 0); }
+  else if (is("thin_ice")) { set(s.water, 900); set(s.ice, 0.25f); set(s.warmth, 267); }
   else return false;
   return true;
 }

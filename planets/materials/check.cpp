@@ -46,7 +46,7 @@ int main() {
     const Rough r = facets(g, -4, none); const Ripples w = ripples(g, -1, f(1), f(0), f(0.2f));
     Shadow shadow; Stones s[2]; for (int n = 0; n < 2; n++) s[n] = stones(g, -4, f(1), f(float(n)), pixel, f(0), f(0), none, shadow);
     const Stones few = stones(g, -4, f(0.5f), f(0.5f), pixel, f(0), f(0), none, shadow);
-    const F seam = 1 - step(plates(place(g, -1), -1, f(0), f(1), f(0), 61, none).edge, 0, 0.09f);
+    const F seam = 1 - step(plates(place(g, -1), -1, 61, none).edge, 0, 0.09f);
     for (int i = 0; i < LANES; i++) {
       half += few.mask[i]; lava += seam[i];
       face += r.s1[i] * r.s1[i] + r.s2[i] * r.s2[i]; ripple += w.slope[i] * w.slope[i];
