@@ -46,3 +46,18 @@ export function patience(server){
     }
   }
 }
+// Several machines hand on the same streams. A program takes all of them from one, and goes to the next when that one is silent, refuses or breaks off:
+// then all its streams start again there together. With a single machine it is simply asked again.
+export function providers(list){
+  const users=new Set();let at=0,since=-Infinity
+  return {
+    get host(){return list[at%list.length]},
+    /** This socket brings a stream from HOST. */
+    use(s,host){users.add(s);s.on('close',()=>{users.delete(s);this.failed(host)})},
+    failed(host){
+      if(list.length<2||host!==this.host||Date.now()-since<3000)return
+      at++;since=Date.now();console.warn('Streams come from',this.host,'now,',host,'was silent or broke off')
+      for(const s of users)s.destroy()
+    }
+  }
+}

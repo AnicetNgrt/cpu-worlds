@@ -1,35 +1,37 @@
 // One low-priority receiver per rendering VM. The CPU worker never
 // decompresses or copies network chunks while servicing flight commands.
 import tls from 'node:tls'
-import {Tee,hand,patience} from './tee.mjs'
+import {Tee,hand,patience,providers} from './tee.mjs'
 import {encode} from './frames.mjs'
 import {readFileSync as file,mkdirSync,writeFileSync,renameSync,unlinkSync,readdirSync} from 'node:fs'
 import {performance} from 'node:perf_hooks'
 import {check,decode,key,headerSize,lagWindow,catchUp} from './frames.mjs'
-const [master,...sources]=process.argv.slice(2)
+// Whose gateway this is for, then those who hand the volumes on, the first one first
+const [master,...from]=process.argv.slice(2),upstream=providers(from)
 // The gateways on that machine: normally one, two while a new version starts beside the old one
 const ports=(process.env.PERI_FLOW_TO||'9445').split(',').map(Number)
-if(!master||sources.length!==2)throw Error('Invalid field endpoints')
+if(!master||!from.length)throw Error('Invalid field endpoints')
 mkdirSync('aircache',{recursive:true,mode:0o700})
 const old=readdirSync('aircache').filter(n=>/^air-[01]-\d+\.bin$/.test(n)).map(n=>'aircache/'+n)
 const reports=[[],[]]
 const joined=[0,1].map(()=>catchUp(()=>performance.now()))
 const links=[null,null]
 const controls=new Set()
-function connect(host,port,path,open,retry,name='gateway'){
-  const next=patience(host+' '+port),socket=tls.connect({host,port,servername:name,
+function connect(from,port,path,open,retry,name='gateway'){
+  const host=from.host,next=patience(host+' '+port),socket=tls.connect({host,port,servername:name,
     key:file(path+'/worker.key'),cert:file(path+'/worker.crt'),ca:file(path+'/ca.crt'),
     minVersion:'TLSv1.3',rejectUnauthorized:true},()=>{
-    next.opened()
+    next.opened();clearTimeout(slow)
     socket.setNoDelay(true)
     socket.setKeepAlive(true,6000)
     open(socket)
-  })
+  }),slow=setTimeout(()=>socket.destroy(),5000) // a machine that is gone does not even refuse
+  from.use?.(socket,host)
   socket.on('error',()=>socket.destroy())
-  socket.on('close',()=>{controls.delete(socket);setTimeout(retry,next.wait(1600))})
+  socket.on('close',()=>{clearTimeout(slow);controls.delete(socket);setTimeout(retry,next.wait(1600))})
 }
 function report(port){
-  connect(master,port,'keys',s=>{
+  connect({host:master},port,'keys',s=>{
     controls.add(s)
     // Echo a 48-byte path sample over the control socket. Serializing
     // complete messages also protects reports when TLS splits a probe.
@@ -79,11 +81,11 @@ const outlets=process.env.PERI_TEE!=='1'?[]:[0,1].map(i=>{
   const tee=new Tee({id:h=>h.readUInt32LE(8),base:h=>h.readUInt32LE(36),whole:(h,raw)=>encode(h,raw,h.readUInt32LE(8),null)}),k=process.env.PERI_TEE_KEYS
   hand(tee,9460+i,{key:file(k+'.key'),cert:file(k+'.crt'),dir:process.env.PERI_TEE_AT||'::'});return tee
 })
-const up=JSON.parse(process.env.PERI_FLOW_FROM||'{}')   // helpers: {"port":9460,"dir":"keys/from-relay","name":"relay"}
+const up=JSON.parse(process.env.PERI_FLOW_FROM)   // {"port":9460,"dir":"keys/feed","name":"gateway"}
 const guards=[0,1].map(()=>lagWindow(()=>performance.now()))
 function attach(i){
-  connect(sources[i],up.port?up.port+i:9446,up.dir??'source-'+i,s=>{
-    s.setTimeout(30000,()=>s.destroy())
+  connect(upstream,up.port+i,up.dir,s=>{
+    s.setTimeout(10000,()=>s.destroy())
     links[i]=s
     const guard=guards[i]
     let deadline

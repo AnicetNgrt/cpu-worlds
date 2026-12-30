@@ -20,7 +20,7 @@
 //   game.mjs players SLOT LINK   how it goes for each player on trial, without names
 //   game.mjs stop SLOT
 // ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game, "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game,
-//  "relay": ADDRESS of the near VM that hands the running world on, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
+//  "relays": the near VMs that hand the running world on, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, rmSync} from 'node:fs';
 import {execFile, execFileSync} from 'node:child_process';
 import {basename} from 'node:path';
@@ -31,7 +31,7 @@ const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KE
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
 const json = f => JSON.parse(readFileSync(f, 'utf8')), book = json(HOME + '/machines.json');
 const {front, workers, shared, feed, live} = book; // book.spare: the VM that can take the place of the front
-const relayed = book.relay; // takes the running world from the front once and hands it to all others: 2 MB/s each, with 49 VMs that filled the line of the front, and pictures came late
+const relays = book.relays ?? []; // take the running world from the front once and hand it to all others: 2 MB/s each, with 49 VMs that filled the line of the front, and pictures came late
 const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
@@ -75,7 +75,7 @@ async function keys() {
   // What the live game must let in: one member of an authority that has no other
   const guest = identity('m1/live', 'guest', 'node-' + live.member, 'worker');
   writeFileSync(KEYS + '/m1/live/ca.crt', cat(KEYS + '/live-ca.crt'));
-  for (const a of [front, relayed].filter(Boolean)) { // those who hand the running world on, and to whom
+  for (const a of [front, ...relays]) { // those who hand the running world on, and to whom
     const m = 'm' + (machines.indexOf(a) + 1);
     identity(m, 'nodes', 'gateway');
     writeFileSync(`${KEYS}/${m}/feeds.crt`, cat(KEYS + '/feeds.crt'));
@@ -98,16 +98,19 @@ async function feeds(...only) {
     await sync(import.meta.dirname + '/../game/line.mjs', feed, THERE);
     await unit(feed, 'cpuw-line', `ExecStart=${NODE} ${FULL}/line.mjs ${feed} ${live.feeds} 9460 9469\n${quiet}`);
   }
-  await Promise.all(which.map(async a => {
-    const i = machines.indexOf(a), from = !i ? feed : a === relayed || !relayed ? front : relayed, dir = i ? 'keys/feed' : 'keys/live', tee = i && a !== relayed ? '' : 'Environment=PERI_TEE=1 PERI_HELPERS=1 PERI_TEE_KEYS=keys/gateway\n';
+  // A drawing VM drops out for a few seconds when its feeds start again. All 16 of a version at once sent its players away, so three at a time, and those that draw for nobody together
+  const drawn = SLOTS.map(s => which.filter(a => read(s)?.banks.includes(a))), others = which.filter(a => !drawn.flat().includes(a));
+  const start = async a => {
+    const i = machines.indexOf(a), from = !i ? [feed] : relays.includes(a) ? [front] : [...relays.slice(i % relays.length), ...relays.slice(0, i % relays.length), front] /* each VM starts with another one, and goes to the next by itself */, dir = i ? 'keys/feed' : 'keys/live', tee = i && !relays.includes(a) ? '' : 'Environment=PERI_TEE=1 PERI_HELPERS=1 PERI_TEE_KEYS=keys/gateway\n';
     await sync(GAME + '/feed', a, THERE + '/code', '--delete');
     await sync(GAME + '/server/helpers.mjs', a, THERE + '/code/server');
     await sync(GAME + '/server/meshwire.mjs', a, THERE + '/code/server');
-    await put(a, THERE + '/subscriptions.json', JSON.stringify({master: front, ports: SLOTS.map(s => 9450 + 100 * s), sources: [2, 3, 4, 5, 6, 7, 8, 9].map(c => ({channel: c, host: from, port: 9460 + c, dir, name: 'gateway'}))}));
+    await put(a, THERE + '/subscriptions.json', JSON.stringify({master: front, ports: SLOTS.map(s => 9450 + 100 * s), from, sources: [2, 3, 4, 5, 6, 7, 8, 9].map(c => ({channel: c, port: 9460 + c, dir, name: 'gateway'}))}));
     const shared = `WorkingDirectory=${FULL}\nExecStartPre=/bin/sh -c 'for f in aircache flux; do mkdir -p -m 700 /dev/shm/cpuw-game/$f; ln -sfn /dev/shm/cpuw-game/$f $f; done'\n${quiet}\n${tee}`;
-    await unit(a, 'cpuw-air', `${shared}Environment=PERI_FLOW_TO=${SLOTS.map(s => 9445 + 100 * s)} 'PERI_FLOW_FROM={"port":9460,"dir":"${dir}","name":"gateway"}'\nExecStart=${NODE} code/feed/flow.mjs ${front} ${from} ${from}\nNice=10`);
+    await unit(a, 'cpuw-air', `${shared}Environment=PERI_FLOW_TO=${SLOTS.map(s => 9445 + 100 * s)} 'PERI_FLOW_FROM={"port":9460,"dir":"${dir}","name":"gateway"}'\nExecStart=${NODE} code/feed/flow.mjs ${front} ${from.join(' ')}\nNice=10`);
     await unit(a, 'cpuw-world', `${shared}Environment=PERI_MODEL_HOLD=1\nExecStart=${NODE} code/feed/receive-world.mjs\nNice=8`);
-  }));
+  };
+  await Promise.all([Promise.all(others.map(start)), ...drawn.map(async l => { for (let i = 0; i < l.length; i += 3) { await Promise.all(l.slice(i, i + 3).map(start)); if (i + 3 < l.length) await sleep(4000); } })]);
   if (!which.includes(front)) return;
   await sync(import.meta.dirname + '/../game/orbits.mjs', front, THERE);
   await unit(front, 'cpuw-orbits', `WorkingDirectory=${FULL}\nExecStart=${NODE} orbits.mjs ${live.http}\n${quiet}`);
