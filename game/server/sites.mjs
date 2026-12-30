@@ -24,9 +24,21 @@ const want=(releasePlaces??(process.env.PERI_SITES||'').split(',')).map(s=>s.tri
 // a line with the id of an older row takes that row's place. A line that is wrong stops the start, it never vanishes silently.
 // PERI_MENU_ANOTHER=1: a line with a long list ("more") leads to another of its spots at each click.
 // "far" holds the spots on the long island list; they count only while PERI_ISLES names that list, otherwise they would lie over open sea.
+// "needs" of a line, asked from the game's own ground at the start: sand under the spot, trees within 30 m of it. A spot in "more" that has lost
+// them is left out, with its numbers in the lists beside it, so a new map of sand or plants sends nobody to the wrong land.
+function fitting(r){
+  if(!r.needs)return r
+  const good=r.more.map(([eye])=>{
+    const l=Math.hypot(...eye),up=eye.map(v=>v/l),known={},ground=1e7+surfaceHeight(r.body,...up,known)*1e6
+    return (r.needs.sand===undefined||r.needs.sand===known.sand>.3)&&(r.needs.trees===undefined||r.needs.trees===trunksNear(up.map(v=>v*ground),30).length>0)
+  }),keep=list=>list.filter((_,i)=>good[i]),lost=good.flatMap((g,i)=>g?[]:[i])
+  if(lost.length===good.length)throw Error(r.id+': no spot has what it needs')
+  if(lost.length)console.error(r.id+': spots that no longer fit, left out:',lost.join(' '))
+  return {...r,more:keep(r.more),...(r.facets?{facets:keep(r.facets),sand:keep(r.sand)}:null)}
+}
 const another=process.env.PERI_MENU_ANOTHER==='1'
 const more=(process.env.PERI_MENU_MORE||'').split(',').map(s=>s.trim()).filter(s=>s&&!want.includes(s)),moreRows=!more.length?[]:
-  JSON.parse(readFileSync(new URL('./more-places.json',import.meta.url),'utf8')).filter(r=>more.includes(r.id)).map(r=>another&&r.more?{...r,days:(r.far&&(process.env.PERI_ISLES||'').includes(r.farWith)?[...r.more,...r.far]:r.more).map(([eye,aim])=>({eye,aim})),text:r.say,many:true}:r)
+  JSON.parse(readFileSync(new URL('./more-places.json',import.meta.url),'utf8')).filter(r=>more.includes(r.id)).map(fitting).map(r=>another&&r.more?{...r,days:(r.far&&(process.env.PERI_ISLES||'').includes(r.farWith)?[...r.more,...r.far]:r.more).map(([eye,aim])=>({eye,aim})),text:r.say,many:true}:r)
 for(const id of more)if(!want.length||moreRows.filter(r=>r.id===id).length!==1)throw Error('PERI_MENU_MORE: no single line for '+id)
 want.push(...more)
 let rows=[]
