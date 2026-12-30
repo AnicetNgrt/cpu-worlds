@@ -26,13 +26,12 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Platform
 
-**One game:** the old, live game is edited in place. Its complete source (0.76.202) is in [`game/`](../game/README.md), and `game/build.py` builds it.
-**Proof so far:** the program built here drew 21 views on all five planets, all right by eye. The comparison with the live link, view by view, runs now.
-**Cost of a full HD picture, first measurement of the real renderer** (one 16-core VM, busy with other work, second drawing of the same view, CPU-seconds): from space 0.4 to 4, Vesper from 5 km 2.5, dunes 4.3, waterfall 6, birch wood 16, garden town 16, lava bridge 26, gorge city 37, moon capital 39. For 24 per second with 14 VMs a picture may cost 9, if no time is lost.
-**Lost on the way to the player,** live flight at 18:05 UTC with 6 players connected: the 14 drawing VMs used about 50 of 224 cores, strangers' VMs took 28 more, the rest waited for the slowest strip. And a picture costs far more than its drawing while the camera moves: dunes 69 CPU-seconds in place of 4.3, waterfall 39 in place of 6. A new way to hand out the drawing is being built: small pieces, pulled by whoever is free.
-**Start of the renderer:** 10 minutes without a cache, 90% of it people's heads. They never change with the program, so they are now a ready folder of 3.3 GB.
-**Live for players:** the page goes live by itself in 15 s, and back in 3 s. The gateway and renderer do not yet. A second version stands beside the live one, fed by the live world, and drew its first picture at 18:04 UTC. The switch for players is being built.
-**New data files** reach the live game with one command, `tools/data`: 200 MB in 13 s.
-**Benchmark:** the page the user knows is back under `/compiler-race`, fed by the new queue. The first 10 C++ runs of the real game are under way on 11 VMs, no score yet.
-**Wrong now:** 47 VMs are connected, the goal is 20. The drawing VMs' certificates end on 3 January.
-**Next:** test players on the second version, then 16 quiet VMs for it; one video stream in place of 12 strips, drawing VMs that never wait for each other, C++ through 10 runs.
+**One game:** the old, live game is edited in place. Its source is in [`game/`](../game/README.md), and `game/build.py` builds it: 21 views on all five planets, all right by eye.
+**Live for players:** the page, by itself 15 s after a landing, back in 3 s. New today: a short menu of all 51 places with a search and a tab per planet, and H hides everything.
+**Wrong now:** since 18:10 UTC the live game draws with an older renderer, 0.76.112. It switched back by itself with 6 players connected, because whole pictures came too late. The dashboard shows which one draws.
+**The way out is our own version** of gateway and renderer beside the live one. Two test players moved over and back on 30 December: same place, reconnected in under half a second. The first new picture took 8 s or more on three slow VMs, which is too long. 16 better drawing VMs are being made for it, with test players only.
+**Waits for that version,** on `main`: one H.264 stream in place of 12 strips (no picture lost in a small copy of the game, before 78 of 451); smooth trips (51 of 51 places passed in the last test without pictures); the ground under the players built from the same source as the picture; Cinder's new ground.
+**Cost of a full HD picture** (one 16-core VM, second drawing, CPU-seconds): from space 0.4 to 4, dunes 4.3, waterfall 6, birch wood 16, gorge city 37, moon capital 39. In a live flight at 18:05 UTC it was far more while the camera moved: dunes 69, waterfall 39. A new way to hand out the drawing is being built: small pieces, pulled by whoever is free.
+**Benchmark:** first ten C++ runs of the real game, one flight, 11 VMs: 0.86 pictures per second, 0.57 to 1.16, all with the same pictures. Too uneven, because other people's VMs take processor time: noisy runs will be repeated. Then 25, 100 and 400 VMs.
+**New data files** reach the game with one command, `tools/data`: 200 MB in 13 s.
+**Also open:** the drawing VMs' certificates end on 3 January; the old game holds more VMs than the goal of 20.
