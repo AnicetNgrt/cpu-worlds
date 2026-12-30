@@ -267,7 +267,9 @@ struct Program {
         IRBuilder<> b(BasicBlock::Create(c, "", f));
         finish(b, f, d, k);
         what[d.name] = "constant\t" + k->getName().str();
-        if (auto* g = dyn_cast<GlobalVariable>(k); g && g->isThreadLocal()) d.thread = number("pxv", next - 1), threads.push_back({d.thread, g});
+        auto* g = dyn_cast<GlobalVariable>(k);
+        // Those of the C++ library lie elsewhere for each program, so they stay behind the call.
+        if (g && g->isThreadLocal() && !(g->isDeclaration() && (!g->getName().starts_with("_Z") || g->getName().starts_with("_ZSt") || g->getName().starts_with("_ZNSt")))) d.thread = number("pxv", next - 1), threads.push_back({d.thread, g});
         return constants.emplace(k, d).first->second;
     }
     const Door& service(Instruction& I, std::vector<Value*>& vals) {
