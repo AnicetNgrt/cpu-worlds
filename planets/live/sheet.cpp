@@ -20,8 +20,8 @@ constexpr int number(std::string_view name) { for (const Def& d : DEFS) if (d.na
 #define SAME(name) static_assert(number(#name) == sheet::name, "land-sheet.hpp and layers.def disagree");
 SAME(ground) SAME(water) SAME(ice) SAME(rock) SAME(hardness) SAME(bed_e) SAME(bed_n) SAME(bed_thickness) SAME(bed_height) SAME(crack_direction) SAME(crack_spacing) SAME(loose) SAME(grain) SAME(sorting) SAME(roundness) SAME(soil) SAME(dust)
 SAME(flow_e) SAME(flow_n) SAME(catchment) SAME(wetness) SAME(wave_height) SAME(tide) SAME(snow) SAME(snow_age) SAME(ice_flow_e) SAME(ice_flow_n) SAME(crevasse) SAME(crevasse_direction) SAME(warmth) SAME(warmth_swing) SAME(rain) SAME(wind_e) SAME(wind_n) SAME(wind_turn) SAME(sunlight)
-SAME(plant) SAME(cover) SAME(plant_height) SAME(plant_health) SAME(lichen) SAME(tree_cover) SAME(shore) SAME(wash) SAME(beach) SAME(cliff) SAME(red) SAME(green) SAME(blue)
-constexpr int CARRIED[] = {1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 36, 40, 42, 43, 44, 47, 48, 50, 51, 52, 53, 54, 55, 56, 60, 61, 62, 63, 65, 66, 91, 93, 94, 95, 96, 97, 98};
+SAME(plant) SAME(cover) SAME(plant_height) SAME(plant_health) SAME(lichen) SAME(tree_cover) SAME(needle_share) SAME(shrub_share) SAME(shore) SAME(wash) SAME(beach) SAME(cliff) SAME(red) SAME(green) SAME(blue)
+constexpr int CARRIED[] = {1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34, 36, 40, 42, 43, 44, 47, 48, 50, 51, 52, 53, 54, 55, 56, 60, 61, 62, 63, 65, 66, 67, 68, 91, 93, 94, 95, 96, 97, 98};
 
 template <class T> std::vector<T> load(const std::string& path) {
   FILE* f = fopen(path.c_str(), "rb"); if (!f) throw std::runtime_error("cannot read " + path);

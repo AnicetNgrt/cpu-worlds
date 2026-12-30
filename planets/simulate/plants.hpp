@@ -16,8 +16,8 @@ static_assert(sizeof KIND_LIST / sizeof KIND_LIST[0] == KINDS);
 enum Community { BARE, TUNDRA, NEEDLE_FOREST, BROADLEAF_FOREST, BIRCH_WOOD, GRASSLAND, STEPPE, SAVANNA, RAINFOREST, DRY_SHRUB, DESERT_PLANTS, MARSH, ALPINE_MEADOW, MANGROVE, DUNE_GRASS, MOSS_HEATH };  // plants.def
 
 struct Sun { float tilt = 0.4189f, year_days = 380, pressure = 1.2e5f; };  // radians, Earth days, Pa
-struct Place { float warmth, swing, rain, sunlight, latitude, depth, slope, wetness, salt, rain_swing; };  // K, K, mm/year, W/m2 yearly mean, radians, m of loose ground, m/m, 0-1 from ground water, 0-1 washed by the sea, -1 all rain in the cold half of the year to 1 all in the warm half
-struct Climate { float used, warm_sum, coldest, warmest, growth[KINDS], dry_season, spare; };  // used: water used / wanted. growth: 0-1. dry_season: 0-1, how long and hard. spare: water left for rivers, mm/year
+struct Place { float warmth, swing, rain, sunlight, latitude, depth, slope, wetness, salt, rain_swing, supply = 1e9f; };  // K, K, mm/year, W/m2 yearly mean, radians, m of loose ground, m/m, 0-1 from ground water, 0-1 washed by the sea, -1 all rain in the cold half of the year to 1 all in the warm half, mm/year that rivers and hollows bring here
+struct Climate { float used, warm_sum, coldest, warmest, growth[KINDS], dry_season, spare, wet; };  // wet: 0-1, as wetness, where water enough comes to keep the ground full. used: water used / wanted. growth: 0-1. dry_season: 0-1, how long and hard. spare: water left for rivers, mm/year
 
 inline float step(float x, float a, float b) { x = std::clamp((x - a) / (b - a), 0.f, 1.f); return x * x * (3 - 2 * x); }
 
@@ -38,18 +38,18 @@ inline Climate year(const Place& p, const Sun& sun) {
       float net = std::max(0.f, 0.83f * s - (0.2f + 0.8f * clear) * (107 - t)), rise = 2.503e6f * std::exp(17.27f * t / (t + 237.3f)) / ((t + 237.3f) * (t + 237.3f)), gamma = 66 * sun.pressure / 1.013e5f;  // Priestley and Taylor 1972
       float want = t > -5 ? 1.26f * rise / (rise + gamma) * net * 86400 * days / 2.45e6f : 0, fall = p.rain / 12 * (1 - p.rain_swing * std::cos(6.2831853f * (m - 0.7f) / 12)), melt = std::min(snow, std::max(0.f, t) * 3 * days);
       if (t < -1) snow += fall, fall = 0; else snow -= melt, fall += melt;
-      fall += p.wetness * std::max(0.f, want - fall);  // roots in a wet valley floor reach ground water
+      fall += std::min(p.supply / 12, p.wetness * std::max(0.f, want - fall));  // roots in a wet valley floor reach ground water
       float use; if (fall >= want) { use = want; water += fall - want; } else { float draw = water * (1 - std::exp(-(want - fall) / hold)); water -= draw; use = fall + draw; }
       if (water > hold) c.spare += water - hold, water = hold;
       ratio[m] = want > 1 ? use / want : 1; used += use; wanted += want; if (t > 8) c.dry_season += step(0.55f - ratio[m], 0, 0.45f) / 12;
     }
   }
-  c.used = wanted > 1 ? used / wanted : 1;
+  c.used = wanted > 1 ? used / wanted : 1; c.wet = p.wetness * std::min(1.f, (p.rain + p.supply) / std::max(1.f, wanted));
   for (int m = 0; m < 12; m++) c.warm_sum += std::max(0.f, warm[m] - 5) * days;
   for (int k = 0; k < KINDS; k++) {
     const Kind& q = KIND_LIST[k];
     float g = step(c.used, q.dry, q.moist) * step(c.warm_sum, q.warm_sum * 0.75f, q.warm_sum * 1.35f + 30) * step(c.warmest, q.warmest - 1.5f, q.warmest + 1.5f) * step(c.coldest, q.coldest - 2, q.coldest + 2) * (1 - step(c.coldest, q.chill - 2, q.chill + 3));
-    g *= 1 - (1 - q.logged) * step(p.wetness, 0.6f, 0.95f); if (q.tallest > 5) g *= step(p.depth, 0.03f, 0.4f); g *= 1 - 0.8f * step(p.slope, 0.6f, 1.3f); g *= 1 - p.salt;
+    g *= 1 - (1 - q.logged) * step(c.wet, 0.6f, 0.95f); if (q.tallest > 5) g *= step(p.depth, 0.03f, 0.4f); g *= 1 - 0.8f * step(p.slope, 0.6f, 1.3f); g *= 1 - p.salt;
     c.growth[k] = g;
   }
   return c;
@@ -80,7 +80,7 @@ inline Community name(const Stand& s, const Climate& c, const Place& p) {
   float tree = s.share[needle] + s.share[birch] + s.share[broad] + s.share[evergreen] + s.share[dry_tree], grass = s.share[cool_grass] + s.share[hot_grass], low = grass + s.share[hard_shrub] + s.share[cold_shrub] + s.share[moss] + s.share[desert_bush];
   if (p.salt > 0.5f && c.coldest > 16 && c.warmest > 20) return MANGROVE;
   if (tree + low < 0.03f) return BARE;
-  if (p.wetness > 0.9f && tree < 0.4f && c.warm_sum > 300) return MARSH;
+  if (c.wet > 0.9f && tree < 0.4f && c.warm_sum > 300) return MARSH;
   float hot = s.share[evergreen] + s.share[dry_tree];
   if (hot > 0.08f && hot >= 0.5f * tree) return s.share[evergreen] > 0.4f ? RAINFOREST : SAVANNA;
   if (tree > 0.39f) return s.share[needle] >= s.share[birch] && s.share[needle] >= s.share[broad] ? NEEDLE_FOREST : s.share[broad] >= s.share[birch] ? BROADLEAF_FOREST : BIRCH_WOOD;
@@ -96,14 +96,14 @@ inline Stand settled(const Climate& c) { Stand s; for (float& x : s.share) x = 0
 struct Seen { float cover, height, health, trees; };  // 0-1, m, 0-1, 0-1
 inline Seen seen(const Stand& s, const Climate& c, float age) {
   Seen r{0, 0, 0, 0}; float all = 1e-6f;
-  for (int k = 0; k < KINDS; k++) { const Kind& q = KIND_LIST[k]; r.cover += s.share[k]; float w = s.share[k] * q.tallest * q.tallest; if (q.tallest > 1.5f) r.trees += s.share[k] * (k == dry_tree ? 0.45f : k == hard_shrub ? 0.8f : 1.f);  // roots in dry ground reach wider than crowns. The height is that of the tall ones
+  for (int k = 0; k < KINDS; k++) { const Kind& q = KIND_LIST[k]; r.cover += s.share[k]; float w = s.share[k] * q.tallest * q.tallest; if (q.tallest > 5) r.trees += s.share[k] * (k == dry_tree ? 0.45f : 1.f);  // roots in dry ground reach wider than crowns. The height is that of the tall ones
     all += w; r.height += w * q.tallest * std::sqrt(c.growth[k]) * (1 - std::exp(-2.5f * std::max(age, 1.f) / q.grown)); }
   r.cover = std::min(r.cover, room(c)); r.trees = std::min(r.trees, r.cover); r.height /= all; r.health = std::clamp(0.25f + 0.75f * step(c.used, 0.1f, 0.75f) - 0.25f * c.dry_season, 0.f, 1.f); return r;
 }
 // Humus: litter falls, warmth and water rot it (twice as fast for each 10 K), steep ground loses it. Grass roots bury it deep. m, after `age` undisturbed years.
 inline float humus(const Stand& s, const Climate& c, const Place& p, float age) {
   float litter = 0; for (int k = 0; k < KINDS; k++) litter += s.share[k] * c.growth[k] * (k == cool_grass || k == hot_grass ? 1.8f : k == cold_shrub || k == moss ? 0.5f : 1.f);
-  float rot = std::exp2((p.warmth - 283) / 10) * (0.3f + 0.7f * c.used) * (1 - 0.8f * step(p.wetness, 0.7f, 1)), full = 0.35f * litter / std::max(rot, 0.12f);
+  float rot = std::exp2((p.warmth - 283) / 10) * (0.3f + 0.7f * c.used) * (1 - 0.8f * step(c.wet, 0.7f, 1)), full = 0.35f * litter / std::max(rot, 0.12f);
   return std::min({full * (1 - std::exp(-(age + 200) * 0.004f * std::max(rot, 0.12f))) * std::exp(-2 * p.slope), p.depth, 2.5f});
 }
 }  // namespace cw::life
