@@ -24,7 +24,7 @@ Every unit becomes two things: a **stream**, all its functions in a form that is
 | `input*.bc` | The LLVM code that all this was made from, one for each C++ file of the unit |
 | `coverage.tsv`, `services.tsv` | Each function's C++ name and size. What each bridge function does, and how many places in the code call it |
 
-Names: `pxf` functions, `pxe` a way in from C++ for a `pxf` whose own signature C++ cannot call, `pxc` bridge functions, `pxd` data. After it comes the base, two or three digits for each C++ file, and a five-digit number. All names are different, so all units link into one program.
+Names: `pxf` functions, `pxe` a way in from C++ for a `pxf` whose own signature C++ cannot call, `pxc` bridge functions, `pxd` data, `pxv` distances of a thread's own data. After it comes the base, two or three digits for each C++ file, and a five-digit number. All names are different, so all units link into one program.
 
 ## A function
 
@@ -73,7 +73,7 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `gather` ps, mask, other; `scatter` ps, mask, x | The same with an address for each lane |
 | `memcpy memmove` to, from, n; `memset` to, byte, n | |
 | `atomic.load store add sub and or xor xchg cmpxchg`, `fence` | `order`. `cmpxchg` p, old, new gives what was there |
-| `call` | `name` of a function here or in the bridge. Several results go to `dsts`. If `imports.jsonl` has a `symbol` for that name, this plain C function can be called instead, with the same arguments |
+| `call` | `name` of a function here or in the bridge. Several results go to `dsts`. If `imports.jsonl` has a `symbol` for that name, this plain C function can be called instead, with the same arguments. With `thread`, the call only asks where a variable of this thread lies. That is the thread's address (`%fs:0`) plus the signed 32-bit number at the symbol `thread`, which is much cheaper than the call |
 | `calli` | Calls the C function whose address is the last argument. Or call the bridge function `name` with all arguments |
 | `trap` | Ends the program |
 

@@ -485,6 +485,9 @@ return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread},
         name, ret = ins['name'], ins['dst']
         r = 'v' if ret < 0 else self.types[ret]
         inner = name[:3] == 'pxf' and not self.signatures[name]['export']
+        if 'thread' in ins:  # where a variable of this thread lies
+            self.data.add(ins['thread'])
+            return f'rawptr(uintptr({self.llvm("thread.pointer", [], "rawptr")}()) + uintptr(int((^i32)(&{ins["thread"]})^)))'
         self.calls.add(name) if name[:3] in ('pxf', 'pxe') else None
         if inner:
             return f'{name}({", ".join(args)})'

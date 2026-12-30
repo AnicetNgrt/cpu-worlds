@@ -78,7 +78,7 @@ static Type* field(Type* t, unsigned i) {
 struct Slot { S type; U offset; };
 using Layout = std::vector<Slot>;
 // A function reached through the C calling convention. Vectors go by address, and so do several results: "p" first.
-struct Door { S name; Types args; S ret = "v"; Layout result; U size = 0; std::vector<char> address; S symbol; };
+struct Door { S name; Types args; S ret = "v"; Layout result; U size = 0; std::vector<char> address; S symbol, thread; };
 struct Native { S name, door; Types args, rets; bool outside = false; };
 
 struct Atom { int kind; int r = -1; S type; std::vector<U> bits; }; // kind: 0 register, 1 constant, 2 address of a global
@@ -149,6 +149,7 @@ struct Program {
     std::map<S, S> what;
     MapVector<Constant*, unsigned> globals;
     std::unordered_map<Constant*, Door> constants;
+    std::vector<std::pair<S, GlobalVariable*>> threads;
 
     Program(Module& m, S dir, S base) : m(m), c(m.getContext()), dl(m.getDataLayout()), dir(dir + "/"), base(base) {}
     S number(const char* kind, U n) { S s = str(n); return kind + base + S(s.size() < 5 ? 5 - s.size() : 0, '0') + s; }
@@ -266,6 +267,7 @@ struct Program {
         IRBuilder<> b(BasicBlock::Create(c, "", f));
         finish(b, f, d, k);
         what[d.name] = "constant\t" + k->getName().str();
+        if (auto* g = dyn_cast<GlobalVariable>(k); g && g->isThreadLocal()) d.thread = number("pxv", next - 1), threads.push_back({d.thread, g});
         return constants.emplace(k, d).first->second;
     }
     const Door& service(Instruction& I, std::vector<Value*>& vals) {
@@ -398,6 +400,7 @@ struct Procedure {
         room = std::max(room, at);
         S more = ",\"name\":\"" + d.name + "\"";
         if (!d.symbol.empty()) more += ",\"symbol\":" + quote(d.symbol);
+        if (!d.thread.empty()) more += ",\"thread\":\"" + d.thread + "\"";
         ++p.used[d.name];
         emit(op, d.ret == "v" ? -1 : result.at(0).r, in, more);
         if (d.size) for (unsigned i = 0; i < result.size(); ++i) emit("load", result[i].r, {offset(area(), d.result[i].offset)}, al(Program::aligned(d.result[i])));
@@ -437,8 +440,10 @@ struct Procedure {
         } else if (t->isPointerTy()) {
             APInt delta(64, 0);
             auto* at = k->stripAndAccumulateConstantOffsets(p.dl, delta, true);
-            if (isa<GlobalValue>(at) && !(isa<GlobalVariable>(at) && cast<GlobalVariable>(at)->isThreadLocal())) {
-                Atom a{2, int(p.global(cast<Constant>(at))), "p", {}};
+            auto* own = dyn_cast<GlobalVariable>(at);
+            const bool thread = own && own->isThreadLocal();
+            if (isa<GlobalValue>(at) && !(thread && at == k)) {
+                Atom a = thread ? one(at) : Atom{2, int(p.global(cast<Constant>(at))), "p", {}};
                 const bool old = pre; pre = true;
                 a = offset(a, delta.getZExtValue());
                 pre = old;
@@ -602,7 +607,7 @@ bool Procedure::intrinsic(IntrinsicInst& I) {
     case Intrinsic::lifetime_start: case Intrinsic::lifetime_end: case Intrinsic::assume: case Intrinsic::experimental_noalias_scope_decl: case Intrinsic::prefetch:
     case Intrinsic::dbg_declare: case Intrinsic::dbg_value: case Intrinsic::dbg_assign: case Intrinsic::dbg_label: case Intrinsic::invariant_start: case Intrinsic::invariant_end:
         return true;
-    case Intrinsic::expect: case Intrinsic::expect_with_probability: case Intrinsic::launder_invariant_group: case Intrinsic::strip_invariant_group: case Intrinsic::ssa_copy:
+    case Intrinsic::expect: case Intrinsic::expect_with_probability: case Intrinsic::launder_invariant_group: case Intrinsic::strip_invariant_group: case Intrinsic::ssa_copy: case Intrinsic::threadlocal_address:
         copy(get(&I), get(args[0])); return true;
     case Intrinsic::abs: {
         const S t = name(args[0]->getType());
@@ -1096,6 +1101,15 @@ void Program::run() {
         t->setVisibility(GlobalValue::HiddenVisibility);
         auto* f = Function::Create(FunctionType::get(PointerType::getUnqual(c), false), GlobalValue::ExternalLinkage, "pxa" + base, m);
         IRBuilder<>(BasicBlock::Create(c, "", f)).CreateRet(t);
+    }
+    {
+        // How far a thread's own data lies from the thread's address, so that nobody has to call for it.
+        S text;
+        for (auto& [n, g] : threads) {
+            if (g->hasPrivateLinkage()) g->setLinkage(GlobalValue::InternalLinkage);
+            text += ".globl " + n + "\n.hidden " + n + "\n" + n + ": .long \"" + g->getName().str() + "\"@tpoff\n";
+        }
+        if (!text.empty()) m.setModuleInlineAsm(".section .rodata\n.balign 4\n" + text + ".text\n");
     }
     if (verifyModule(m, &errs())) fatal("the bridge is not valid");
     std::error_code ec;
