@@ -1,5 +1,6 @@
 #pragma once
 #include "land-sheet.hpp"
+#include "erosion.hpp"
 // Shapes finer than the cells of the sheet, down to 30 cm. They follow from the cell they stand in: its slope, its rock and beds, its loose ground, its plants, its water. No pattern that knows nothing of the land, and
 // nothing wider than a cell: that is in the sheet. Every shape averages to nothing over its own width, so the cell keeps its height and a wide ray sees the cell. What a ray is too wide to see stays as roughness.
 namespace peri::landsheet {
@@ -11,11 +12,14 @@ struct Spot {
     F steep;V fall;          // the size of that slope and the level direction straight downhill, of length 1 (0 on level ground)
     const double* origin()const{return eye.places.xyz;}      // the eye's foot from the middle of the planet, metres: for grids that stand still while the eye moves
 };
-struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f;};      // metres, metres for a metre, and the mean square of the slopes that are too fine to draw
+struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f;};      // metres, metres for a metre, the mean square of the slopes that are too fine to draw; how much of the ray meets snow, and how deep that is, metres (both only with grad)
 // All fine shapes together. One function for each kind, in a file of its own, called here in the order in which nature makes them: rock faces, stones, sand, and snow over all.
 //     template<bool grad> inline void add(const Spot& at,Detail& out);      // grad: slope and rough are asked for as well; the height must be the same to the bit without it
 // The first line of each one leaves at once where no ray can see it, by footprint, or where the cell has nothing of it.
-template<bool grad> inline Detail detail(const Spot& at){Detail out;return out;}
+}
+#include "land-snow.hpp"
+namespace peri::landsheet {
+template<bool grad> inline Detail detail(const Spot& at){Detail out;return snowed<grad>(at,out);}
 template<bool grad> inline Detail detail(const Here& here,const Eye& eye,V p,V up,F footprint,V slope,F height){
     const V level=slope-up*dot(up,slope);const F steep=sqrtF(dot(level,level));
     return detail<grad>(Spot{here,eye,p,up,footprint,level,height,steep,level*(-1.f/hi(steep,1.e-6f))});

@@ -66,8 +66,7 @@ inline Mask lay(terrestrial::Column& c,const Frame& f,const Surface& s,V n,F h,V
     if(any(land&(degrees>-4.f)&(degrees<8.f)))q.bend=BEND*curve(f,p,pixel)+s.hollow;
     c.frost=sel(land,mix(cover(q,degrees),old,map),old);
     if(any(here.inside>0.f)){      // the sheet says how deep it lies in the cell: a thin fall leaves gaps, and it slides off steep ground
-        const F steep=sqrtF(dot(q.slope,q.slope)+q.tilts),lies=sat(here(landsheet::snow)*(1.f/.12f))*smooth(1.45f,.8f,steep);
-        c.frost=mix(c.frost,mask(lies,h>7790.f),here.inside);
+        c.frost=mix(c.frost,mask(s.snow,h>7790.f),here.inside);
     }
     const F open=(1.f-c.frost)/hi(.04f,1.f-old),steep=smooth(.5f,1.f,len(q.slope));
     c.trees=c.trees*open;c.grass=c.grass*open;c.sward=c.sward*open;c.crowns=lo(1.f,c.crowns*open);c.rock=c.rock*open;c.cover=c.trees+c.grass;

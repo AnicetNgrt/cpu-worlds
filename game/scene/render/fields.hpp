@@ -2215,6 +2215,7 @@ struct Surface {
     F hollow=0;                                                      // hollows of 100 m to 2 km, in degrees that they are colder (snow.hpp)
     F standing=0;                                                    // height of a standing block, in parts of 1.18 m, level faces too
     V foldWorn=V(0);                                                 // foldWide of the same blocks with worn folds and split faces, for the light only
+    F snow=0;                                                        // share of the ray that meets snow, where the sheet knows the land (land-snow.hpp)
     F crack=0;                                                       // share of the sky that the blocks of a jointed wall hide here (ranges.hpp)
 };
 // Root solvers need only three vectors. Returning a full material
@@ -2403,17 +2404,17 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
         V none;F fresh;const F z=frame.land.height<false>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,none,fresh);
         return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
     }
-    landsheet::Here known;F knownGround(0.f),knownLake(0.f),knownRough(0.f);V knownSlope(0.f);
+    landsheet::Here known;F knownGround(0.f),knownLake(0.f),knownRough(0.f),knownSnow(0.f);V knownSlope(0.f);
     if constexpr(fixedId==0)if(landsheet::on()){
         known=frame.landSheet.at(p,footprint);
         if(any(known.inside>0.f)){
             knownGround=known.template height<true>(knownSlope);knownLake=known.lakes();
             const auto fine=landsheet::detail<shading>(known,frame.landSheet,p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,knownSlope,knownGround+float(frame.landSheet.own)-knownLake);
-            knownGround=knownGround+(fine.height-frame.landSheet.fine)+frame.landSheet.low(frame.level);knownSlope=knownSlope+fine.slope;knownRough=fine.rough;
+            knownGround=knownGround+(fine.height-frame.landSheet.fine)+frame.landSheet.low(frame.level);knownSlope=knownSlope+fine.slope;knownRough=fine.rough;knownSnow=fine.snow;
             if(all(known.inside>.9999f)){       // none of the older bands
                 const Bed at{knownGround,lo(hi(knownGround,frame.low+hi(knownLake,0.f)),frame.high),knownLake};
                 if constexpr(!shading)return at;
-                else{Surface out=at;out.normal=out.bedGradient=out.rangeGradient=out.divideGradient=knownSlope;out.margin=1.e6f;out.slopeVariance=knownRough;return out;}
+                else{Surface out=at;out.normal=out.bedGradient=out.rangeGradient=out.divideGradient=knownSlope;out.margin=1.e6f;out.slopeVariance=knownRough;out.snow=knownSnow;return out;}
             }
         }
     }
@@ -3594,7 +3595,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     rock=rock+(1-rock)*missing.rock;
     if constexpr(!shading)return Bed{layer,h,ground.pool.head};
     else {Surface out{g,layer-submerged,h,rock,grain,crust,ridges,dune,vein,sediment,fine,
-            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.coral=coral;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
+            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.coral=coral;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;out.snow=knownSnow;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
 }
 template<int id> __attribute__((noinline)) inline void pressurePair(
         const Frame& frame,const PressureRay& a,const PressureRay& b,F& x,F& y){
