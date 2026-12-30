@@ -113,15 +113,17 @@ async function rehearse(chrome, spare, release, port, before) {
   if (fresh.errors.length) throw Error('Error in the page: ' + fresh.errors[0].slice(0, 300));
   step('speed');
   if (page) {
-    await Promise.all([fresh.close(), page.rest()]);
+    await Promise.all([fresh.rest(), page.rest()]);
     await new Promise(r => setTimeout(r, 2000));
-    const calm = await page.speed(4), from = await page.now();
+    const [alone, calm] = await Promise.all([fresh.speed(4), page.speed(4)]);
+    await fresh.close();
+    const from = await page.now();
     await front(spare, 'switch', release);
     await page.shows(release).catch(() => { throw Error('A page that is already open cannot follow to this release. The front must still answer what the running page asks for'); });
     await page.speed(4);
     const then = await page.speed(4);
     record.rehearsal_gap_ms = await page.longestGap(from);
-    if (slow(then, calm)) throw Error(`Slower after the switch: ${then.fps} pictures per second, before ${calm.fps}`);
+    if (slow(then, alone)) throw Error(`Slower for a page that came from the running release: ${then.fps} pictures per second, ${alone.fps} for a new page`);
     if (record.rehearsal_gap_ms > 1000 + calm.longest_gap_ms) throw Error(`An open page waited ${record.rehearsal_gap_ms} ms for a picture during the switch`);
     if (page.errors.length) throw Error('Error in the page: ' + page.errors[0].slice(0, 300));
     await page.close();
