@@ -23,7 +23,7 @@ Nothing is painted. Each stone, clod, crystal, block, layer, gas hole, lichen, c
 | --- | --- |
 | Stones and grains, 1 mm to 2 m | Bell curve around `grain`, as wide as `sorting` says. `roundness` goes from broken faces to pebbles. Round stones have travelled, so they come from several rocks |
 | Clods | Soil with humus, dry enough to crumble |
-| Broken surface | Faces of every size from 1 mm to 50 cm. Height grows with size^0.8, as measured on real breaks (Bouchaud 1997). Every larger thing is drawn on top of it, so stones, blocks and cracks have ragged edges |
+| Broken surface | Faces of every size from 1 mm to 50 cm. Height grows with size^0.8, as measured on real breaks (Bouchaud 1997). The faces are triangles, so no right angles show. Dust of an airless world slopes 17 degrees; close-up pictures of the Moon's gave 16 to 25 at 0.1 to 85 mm (Helfenstein and Shepard 1999, numbers taken from a later review). Every larger thing is drawn on top of it, so stones, blocks and cracks have ragged edges |
 | Blocks and columns | `crack_spacing` and `crack_direction`. Granite, gneiss and layered rock break into square blocks, lava into many-sided columns, tall on cliffs. The table is `SQUARE` |
 | Rock layers | `bed_height`, `bed_thickness` and tilt; thin sheets inside them in slate, shale and schist (`SPLIT`, `LEAF`). Flat ground is a stair of layers, cliffs are ribbed |
 | Colour of layers | Iron from the time each formation of 16 layers was laid down: pale, yellow, orange or red |

@@ -80,7 +80,7 @@ inline constexpr int SMALLEST = -10, LARGEST = 1, CLASSES = LARGEST - SMALLEST +
 inline constexpr int SMALL_FACES = -4;  // the largest faces of loose ground, 2^k m
 inline constexpr int FINEST = -10, FACES = 10;  // sizes of broken faces: 1 mm to 0.5 m
 inline constexpr float STEEP[FACES] = {.5600f, .4875f, .4244f, .3695f, .3216f, .2800f, .2437f, .2122f, .1847f, .1608f};  // how steep each is: 0.28 * 2^(-0.2 (k + 5))
-inline constexpr float FACET_SLOPE = 0.35f;
+inline constexpr float FACET_SLOPE = 0.2915f;
 constexpr float slopes_up_to(int k) { float s = 0; for (int n = 0; n <= k - FINEST; n++) s += STEEP[n] * STEEP[n]; return s * FACET_SLOPE; }
 inline constexpr float ALL_FACES = slopes_up_to(FINEST + FACES - 1), LOOSE_FACES = slopes_up_to(SMALL_FACES);
 inline constexpr float CLODS[CLASSES] = {0.26f, 0.37f, 0.42f, 0.37f, 0.26f, 0.14f, 0.06f, 0.02f, 0, 0, 0, 0};  // usual share of each size in crumbly soil
@@ -147,8 +147,8 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   else for (int n = 0; n < FACES; n++) {
     const int k = n + FINEST; const float c = cell_size(k), steep = STEEP[n]; const F v = step(c * per_m, 1.5f, 3.5f); Rough& r = broken[n + 1]; r = broken[n];
     if ((k <= SMALL_FACES || rocky) && any(v > 0)) { Rough h = facets(g, k, r); F a = v * steep, ac = a * c; r.s1 += h.s1 * a; r.s2 += h.s2 * a; r.height += h.height * ac; r.p1 += h.p1 * (v * c * 0.45f); r.p2 += h.p2 * (v * c * 0.45f); grit += h.height * v * (k < -3 ? 1.f : 0.4f); }
-    clear_faces += steep * steep * FACET_SLOPE * v * v; if (k <= SMALL_FACES) { clear_small = clear_faces; fine_grit = grit; } spots += v * v * (c * c * 0.0101f); if (k <= -3) small_spots = spots;
-    if (k >= -5) bumps_size += v * v * (steep * steep * c * c * 0.05f);
+    clear_faces += steep * steep * FACET_SLOPE * v * v; if (k <= SMALL_FACES) { clear_small = clear_faces; fine_grit = grit; } spots += v * v * (c * c * 0.0084f); if (k <= -3) small_spots = spots;
+    if (k >= -5) bumps_size += v * v * (steep * steep * c * c * 0.0416f);
   }
   const Rough& all_faces = broken[FACES]; const Rough& small_faces = broken[SMALL_FACES - FINEST + 1];
   // Stains and lichen grow in patches. Two numbers that follow the same breaks as the surface but are free of its height, mean 0, usual size 1.
@@ -222,7 +222,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   // Low places fill with loose material first.
   const F sharp = clamp(0.02f / s.pixel, 0, 6), loose_here = mix(ground_share, clamp((ground_share - rank) * (1 + sharp) + ground_share + (0.5f - ground_share) * clamp(sharp, 0, 1), 0, 1), clamp(sharp, 0, 1) * step(ground_share, 0, 0.05f) * step(ground_share, 1, 0.95f));
   // Loose ground is lower and finer: crumbs of soil, dust shaken by impacts. Clean sand is smooth but for its ripples.
-  const F uneven = mix(f(0.06f), f(0.7f), hi(covered(s.soil, 0.1f), step(s.sorting, 0.85f, 0.5f))) * step(s.wetness, 1.1f, 0.5f) + airless * 0.35f;
+  const F uneven = mix(mix(f(0.06f), f(0.7f), hi(covered(s.soil, 0.1f), step(s.sorting, 0.85f, 0.5f))) * step(s.wetness, 1.1f, 0.5f), f(0.54f), airless);  // dust of the Moon: 17 degrees from 1 mm to 6 cm
   if (near) { s1 = mix(s1, small_faces.s1 * uneven, loose_here); s2 = mix(s2, small_faces.s2 * uneven, loose_here); height = mix(height, small_faces.height * uneven, loose_here); }
   F loose_all = LOOSE_FACES * uneven * uneven, loose_seen = clear_small * uneven * uneven;
   // Wind ripples, in clean dry sand: 300 grains apart, further where the wind is strong.

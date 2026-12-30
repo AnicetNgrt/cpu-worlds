@@ -188,18 +188,14 @@ template <bool BLOCKS> CW_IN Plates pieces(Place at, int k, F square, F d1, F d2
 CW_IN Plates plates(Place at, int k, int salt, const Rough& ragged) { return pieces<false>(at, k, F{}, F{}, F{}, salt, ragged); }
 // Facets: a broken surface is made of small faces of every size. Real breaks are rough at all scales with the same law
 // (height grows with size^0.8, Bouchaud 1997), so slopes grow slowly toward small sizes. Height, slope and push for a cell of 1.
+// The faces are triangles with nearly equal sides: the lattice with every second column moved by half a cell. Squares would show their right angles.
 CW_IN Rough facets(const Frame& g, int k, const Rough& finer) {
-  const uint32_t seed = (uint32_t(k) * 0x6c8e9cf5u + 0x2f1b); const float per = 1 / cell_size(k); Place q = place(g, k); q.du += finer.p1 * per; q.dv += finer.p2 * per; settle(q);
-  U key = key_of(q.u, q.v, seed), n00 = shuffle(key), n10 = shuffle(key + STEP_U), n01 = shuffle(key + STEP_V), n11 = shuffle(key + STEP_U + STEP_V);
-  F h00 = byte(n00, 2), h10 = byte(n10, 2), h01 = byte(n01, 2), h11 = byte(n11, 2);
-  // Two triangles, split along the flatter diagonal.
-  I one = size(h00 - h11) < size(h10 - h01), low = one ? q.du > q.dv : q.du + q.dv > 1, by_u = one ? low : ~low;
-  auto at = [&](F c00, F c10, F c01, F c11, F& hu, F& hv) {
-    hu = by_u ? c10 - c00 : c11 - c01; hv = low ? c11 - c10 : c01 - c00;
-    return one ? c00 + hu * q.du + hv * q.dv : low ? c11 + hu * (q.du - 1) + hv * (q.dv - 1) : c00 + hu * q.du + hv * q.dv;
-  };
-  Rough r; F hu, hv, u, v; r.height = at(h00, h10, h01, h11, hu, hv) - 0.5f; r.s1 = (hu * q.m22 - hv * q.m21) * q.back; r.s2 = (hv * q.m11 - hu * q.m12) * q.back;
-  r.p1 = at(byte(n00, 1), byte(n10, 1), byte(n01, 1), byte(n11, 1), u, v) - 0.5f; r.p2 = r.height; return r;
+  const uint32_t seed = (uint32_t(k) * 0x6c8e9cf5u + 0x2f1b); const float per = 1 / cell_size(k); Place q = place(g, k); q.dv += 0.5f * (q.du + real(q.u & 1)); q.v += q.u >> 1;
+  q.du += finer.p1 * per; q.dv += finer.p2 * per; settle(q);
+  const I low = q.du > q.dv; const U key = key_of(q.u, q.v, seed), n0 = shuffle(key), n1 = shuffle(key + (low ? U{} + STEP_U : U{} + STEP_V)), n2 = shuffle(key + STEP_U + STEP_V);  // corners: one shared, one of this triangle, the far one
+  auto at = [&](F c0, F c1, F c2, F& hu, F& hv) { hu = low ? c1 - c0 : c2 - c1; hv = low ? c2 - c1 : c1 - c0; return c0 + hu * q.du + hv * q.dv; };
+  Rough r; F hu, hv, u, v; r.height = at(byte(n0, 2), byte(n1, 2), byte(n2, 2), hu, hv) - 0.5f; hu += 0.5f * hv; r.s1 = (hu * q.m22 - hv * q.m21) * q.back; r.s2 = (hv * q.m11 - hu * q.m12) * q.back;
+  r.p1 = at(byte(n0, 1), byte(n1, 1), byte(n2, 1), u, v) - 0.5f; r.p2 = r.height; return r;
 }
 // One round thing in each cell, too far apart to touch: gas holes, lichens, drops, sparkling crystals. Cheap: one cell is enough.
 struct Round { F far, x, y, chance, kind; U name; };  // far: 0 middle, 1 border, more outside; x, y: place inside it; chance and kind: two numbers of the thing, 0-1
