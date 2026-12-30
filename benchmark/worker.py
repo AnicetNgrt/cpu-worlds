@@ -106,6 +106,7 @@ def check(list):
     """Begins the check of the maps, once for each list. The disk of a new VM comes over the network when it is read, so the check
     also brings the maps while the players get ready."""
     if list not in checks:
+        files(list)  # here, so that two threads never fetch the list at once
         checks[list] = concurrent.futures.ThreadPoolExecutor(1).submit(maps, list)
     return checks[list]
 
