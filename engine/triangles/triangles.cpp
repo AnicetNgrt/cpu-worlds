@@ -53,7 +53,7 @@ struct Triangles : Method {
         }
         for (int k = 0; k < count; k++) desk.pieces[w.drawn[some[k].name >> 8].kind].push_back(some[k]);
       }
-      Shader s{}; s.world = &world; s.view = &v; s.air = &air; s.shadows = &shadows; s.lamps = &lamps; s.pages = &desk.pages; s.eye = eye; s.costs = &costs; s.night = night; s.sunny = true;
+      Shader s{}; s.world = &world; s.air = &air; s.shadows = &shadows; s.lamps = &lamps; s.pages = &desk.pages; s.eye = eye; s.costs = &costs; s.night = night;
       for (auto& p : desk.pieces) { pieces += p.size(); for (size_t i = 0; i < p.size(); i += 16) s.shade(w, &p[i], int(std::min<size_t>(16, p.size() - i)), float(x0), float(y0), cx, cy, light[0]); }
       costs.enter(AIR);
       for (int i = 0; i < holes; i += 16) {

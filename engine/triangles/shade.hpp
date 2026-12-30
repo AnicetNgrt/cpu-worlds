@@ -22,7 +22,7 @@ struct Batch {  // 16 surfaces ready for light. Directions and positions in the 
   F16 x, y, z, px, py, nx, ny, nz, r, g, b, rough, metal, er, eg, eb, sky, lamp, gr, gg, gb, leaf, width; alignas(64) int place[16]; M16 on;
 };
 struct Shader {
-  World* world; const View* view; Sky* air; Shadows* shadows; Lamps* lamps; Walk* pages; Eye eye; Costs* costs; bool sunny = false; float night = 0; std::vector<uint8_t> lit; uint64_t* lookups;
+  World* world; Sky* air; Shadows* shadows; Lamps* lamps; Walk* pages; Eye eye; Costs* costs; float night = 0;
   struct Piece { int at; uint32_t name; float weight, px, py; };
   static void flip(I16* m) {  // 16 rows of 16 become 16 columns
     I16 a[16]; for (int i = 0; i < 16; i += 2) a[i] = _mm512_unpacklo_epi32(m[i].v, m[i + 1].v), a[i + 1] = _mm512_unpackhi_epi32(m[i].v, m[i + 1].v);
@@ -77,7 +77,7 @@ struct Shader {
   // Adds all light on 16 surfaces and the air in front of them.
   Rgb16 light(Batch& s, F16 water, F16 depth, F16 hidden_sun, F16 loose) {  // loose: how far this surface may lie from the one the shadow pages know
     costs->enter(LIGHT); F16 sx = shadows->ahead.x * -1, sy = shadows->ahead.y * -1, sz = shadows->ahead.z * -1; F16 nl = s.nx * sx + s.ny * sy + s.nz * sz, thin = s.leaf, front = max(nl, 0.f), back = max(-nl, 0.f), sun = 0.f; M16 wet = water > 0.f;
-    if (sunny) { M16 want = s.on & ((nl > 0.f) | (thin > 0.f) | wet); if (want) sun = sunlight(s, want, pick(thin > 0.f, 0.7f, abs(nl)), loose) * hidden_sun; }
+    { M16 want = s.on & ((nl > 0.f) | (thin > 0.f) | wet); if (want) sun = sunlight(s, want, pick(thin > 0.f, 0.7f, abs(nl)), loose) * hidden_sun; }
     F16 lr, lg, lb; lamplight(s, s.on, lr, lg, lb); lr = lr + s.gr * night; lg = lg + s.gg * night; lb = lb + s.gb * night;
     Rgb16 S = air->sun(s.x, s.y, s.z), K = air->sky(s.x, s.y, s.z, s.nx, s.ny, s.nz); F16 d = F16(1.f) / max(sqrt(s.x * s.x + s.y * s.y + s.z * s.z), 1e-6f), vx = s.x * d, vy = s.y * d, vz = s.z * d;
     // Light from surfaces around: what hides the sky is itself lit by sky and sun.
@@ -116,7 +116,7 @@ struct Shader {
   void shade(const Walk& w, const Piece* p, int n, float ox, float oy, float cx, float cy, float* out) {
     costs->enter(MATERIALS); Batch s; s.on = M16((1u << n) - 1); alignas(64) int I[3][16], T[16]; alignas(64) float PX[16], PY[16]; const Arena& A = w.arena; Kind kind = w.drawn[p[0].name >> 8].kind;
     for (int i = 0; i < 16; i++) {
-      const Piece& q = p[i < n ? i : 0]; const Drawn& d = w.drawn[q.name >> 8]; int t = q.name & 255; uint32_t c = d.kind == GROUND ? SHAPE.corners[t] : d.kind == BLADE ? uint32_t(w.tris[d.cx + t]) : d.model->corners[d.cluster->t0 + t];
+      const Piece& q = p[i < n ? i : 0]; const Drawn& d = w.drawn[q.name >> 8]; int t = q.name & 255; uint32_t c = d.kind == GROUND ? SHAPE.corners[t] : d.kind == BLADE ? uint32_t(w.tris[d.tris + t]) : d.model->corners[d.cluster->t0 + t];
       for (int k = 0; k < 3; k++) I[k][i] = d.first + int(c >> (8 * k) & 255); T[i] = d.kind == BLADE || d.kind == GROUND ? 0 : int(d.cluster->t0) + t; PX[i] = q.px; PY[i] = q.py; s.place[i] = d.place == 255 ? -1 : d.place;
     }
     I16 i0 = I16::load(I[0]), i1 = I16::load(I[1]), i2 = I16::load(I[2]); auto get = [&](const std::vector<float>& a, I16 i) { return gather(a.data(), i); };
@@ -135,8 +135,8 @@ struct Shader {
         F16 late = stagger(along(GX, u), along(GY, v)), in = clamp((part - late) * 4.f, 0.f, 1.f); M16 more = same & (in > 0.f); finer = pick(same, in, finer); if (more) soil(more, u, v, GX, GY, LV[i], FC[i], WANT[i] + 1, b); }
       auto two = [&](F16 q, F16 r) { return mix(q, r, finer); }; s.r = two(a.r, b.r); s.g = two(a.g, b.g); s.b = two(a.b, b.b); s.rough = two(a.rough, b.rough); s.nx = two(a.nx, b.nx); s.ny = two(a.ny, b.ny); s.nz = two(a.nz, b.nz); F16 grass = two(a.grass, b.grass), trees = two(a.trees, b.trees), dry = two(a.dry, b.dry); depth = max(two(a.depth, b.depth), 0.f); water = pick(depth > 0.f, F16(1.f), F16(0.f));
       // Seen from near, grass is blades and the ground between them is dark; from afar the blades' mean color takes over as they shrink.
-      F16 blades = clamp((F16((GRASS_RANGE * w.reach)) - far) * (1 / (GRASS_FADE * w.reach)), 0.f, 1.f), gr = mad(dry, 0.055f, GRASS.x), gg = mad(dry, 0.030f, GRASS.y), gb = mad(dry, 0.012f, GRASS.z), under = mix(1.f, 0.42f, blades), k = grass * mad(blades, -0.25f, 1.f); s.r = mix(s.r, gr * under, k); s.g = mix(s.g, gg * under, k); s.b = mix(s.b, gb * under, k); s.sky = mad(grass * blades, -0.45f, 1.f); s.rough = mix(s.rough, 0.95f, grass);
-      F16 crown = clamp((far - ((TREE_RANGE * w.reach) - (TREE_FADE * w.reach))) * (1 / (TREE_FADE * w.reach)), 0.f, 1.f) * trees; F16 tone = mad(dry, 0.7f, 0.55f); s.r = mix(s.r, tone * WOOD.x, crown); s.g = mix(s.g, tone * WOOD.y, crown); s.b = mix(s.b, tone * WOOD.z, crown); s.sky = s.sky * mad(crown, -0.25f, 1.f) * mad(trees * (F16(1.f) - crown), -0.35f, 1.f);
+      F16 blades = clamp((F16(w.grass_range) - far) * (1 / w.grass_fade), 0.f, 1.f), gr = mad(dry, 0.055f, GRASS.x), gg = mad(dry, 0.030f, GRASS.y), gb = mad(dry, 0.012f, GRASS.z), under = mix(1.f, 0.42f, blades), k = grass * mad(blades, -0.25f, 1.f); s.r = mix(s.r, gr * under, k); s.g = mix(s.g, gg * under, k); s.b = mix(s.b, gb * under, k); s.sky = mad(grass * blades, -0.45f, 1.f); s.rough = mix(s.rough, 0.95f, grass);
+      F16 crown = clamp((far - (w.tree_range - w.tree_fade)) * (1 / w.tree_fade), 0.f, 1.f) * trees; F16 tone = mad(dry, 0.7f, 0.55f); s.r = mix(s.r, tone * WOOD.x, crown); s.g = mix(s.g, tone * WOOD.y, crown); s.b = mix(s.b, tone * WOOD.z, crown); s.sky = s.sky * mad(crown, -0.25f, 1.f) * mad(trees * (F16(1.f) - crown), -0.35f, 1.f);
       loose = s.width * 2.f + crown * 6.f; M16 sea = water > 0.f; s.r = pick(sea, SAND.x * 0.8f, s.r); s.g = pick(sea, SAND.y * 0.8f, s.g); s.b = pick(sea, SAND.z * 0.8f, s.b); { F16 vx = s.x + float(eye.at.x), vy = s.y + float(eye.at.y), vz = s.z + float(eye.at.z), l = F16(1.f) / sqrt(vx * vx + vy * vy + vz * vz); s.nx = pick(sea, vx * l, s.nx); s.ny = pick(sea, vy * l, s.ny); s.nz = pick(sea, vz * l, s.nz); }
     } else if (kind == BLADE) {
       F16 h = get(A.u, i0) * w0 + get(A.u, i1) * w1 + get(A.u, i2) * w2, mark = get(A.v, i0), id = floor(mark), dry = (mark - id) * 1.0101f, tone = mad(id, 0.55f / 255, 0.78f); F16 l = F16(1.f) / sqrt(m2); F16 fx = mx * l, fy = my * l, fz = mz * l; F16 flip = pick((fx * rx + fy * ry + fz) > 0.f, F16(-1.f), F16(1.f)); turn(fx * flip, fy * flip, fz * flip, s.nx, s.ny, s.nz);
