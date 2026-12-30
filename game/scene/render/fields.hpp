@@ -3154,8 +3154,9 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         const F receiverBed=(layer-datum.lowResidual)-datum.low;
         const bool settled=id==0&&basin::lakeShore&&any(ground.pool.flat>0.f);
         const F oldBed=settled?receiverBed+ground.pool.worn:receiverBed;
-        auto flow=regional?hydro::regional::solve<shading>(frame.chart,p,riverRange,oldBed,banks,footprint,stepsRise):
-                           hydro::query<shading>(frame.chart,p,riverRange,oldBed,banks,stepsRise);
+        const F blur=sq(1.5f*hi(0.f,pitch-.3f));
+        auto flow=regional?hydro::regional::solve<shading>(frame.chart,p,riverRange,oldBed,banks,footprint,stepsRise,blur):
+                           hydro::query<shading>(frame.chart,p,riverRange,oldBed,banks,stepsRise,blur);
         if(settled){
             const auto there=(ground.pool.flat>0.f)&(absF(flow.delta)>1.f/1024.f);
             F lower=basin::lowered<F>(ground.pool.flat,oldBed-ground.pool.stage,flow.delta);

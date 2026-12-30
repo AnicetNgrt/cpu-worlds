@@ -369,7 +369,7 @@ lookup(const Chart& c,V p,F bed,F amplitude,F aperture=0.f){
     return r;
 }
 template<bool material> __attribute__((noinline)) inline Contact<F>
-solve(const Chart& c,V p,F range,F bed,F banks,F footprint,F lift=F(0.f)){
+solve(const Chart& c,V p,F range,F bed,F banks,F footprint,F lift=F(0.f),F blur=F(0.f)){
     F far=smooth(5800.f,10300.f,range);
     F beta=far;
     trunks::Sample<F> s;
@@ -390,7 +390,7 @@ solve(const Chart& c,V p,F range,F bed,F banks,F footprint,F lift=F(0.f)){
     // different ray crossing a distant basin or a chart edge. Only a
     // surviving section may change how this lane attenuates local flow.
     auto active=(solid>0.f)&(s.cover>0.f);
-    if(!any(active))return query<material>(c,p,range,bed,banks,lift);
+    if(!any(active))return query<material>(c,p,range,bed,banks,lift,blur);
     beta=mask(beta,active);
     solid=mask(solid,active);
     F near=1.f-beta;
@@ -399,7 +399,7 @@ solve(const Chart& c,V p,F range,F bed,F banks,F footprint,F lift=F(0.f)){
         // A confluence must be solved at full local pressure first.
         // An ordinary uncharted bank keeps its true metric margin.
         F local=sel(active&(range<10300.f),F(0),range);
-        flow=query<material>(c,p,local,bed,banks,lift);
+        flow=query<material>(c,p,local,bed,banks,lift,blur);
     }
     flow.delta=flow.delta*near+s.delta*solid;
     if constexpr(!material)flow.cover=flow.cover*near+s.cover*solid;

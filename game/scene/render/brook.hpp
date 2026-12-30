@@ -446,10 +446,13 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
     const V k=key(),n=hit.up;
     F channel=smooth(.04f,1.82f,s.raw+(frame.level-7790.f));
     F runoff=sel(routed>-.5f,routed,s.riverWet*channel);
-    F bankReceiver=0.f,shoulder=0.f;
+    F bankReceiver=0.f,shoulder=0.f,span=0.f;
+    auto within=[](F t){t=sat(t);return t*t*(3.f-2.f*t);};
+    // Share of a strip along the water, from its middle line to `out` metres beyond the bank, with an edge `soft` metres wide. In a wide pixel it is the area the strip covers there.
+    auto strip=[&](F at,F out,F soft){const F w=hi(soft,span);return within(.5f+(out-at)/w)-mask(within(.5f-(out+at+2.f*s.bankSpan)/w),span>0.f);};
     if(any(pixel>.46f)){
         auto eligible=(s.riverCover>0.f)&(s.bankSpan>0.f)&(routed<-.5f)&(s.trunk<.00001f)
-                     &(s.lake<.00001f)&(s.jet<.00001f)&(s.plunge<.00001f)
+                     &(s.lake<.00001f)&(((s.jet<.00001f)&(s.plunge<.00001f))|(pixel>.5f*s.bankSpan))
                      &(channel>.99999f)&(pixel>.46f);
         if(any(eligible)){
             // Use the physical margin of the channel where it crosses
@@ -460,19 +463,22 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
             F lateral=pixel*sqrtF(1.f+lo(8.f,slope));
             // A cubic edge has variance 1/20 against a box's 1/12.
             // Matching second moments multiplies its span by sqrt(5/3).
-            F span=hi(.46f,lo(32.f,lateral))*1.29099445f;
+            // A channel under two pixels wide is spread over two, so that it
+            // stays the same line when the eye turns by half a pixel.
+            const F wide=hi(.46f,lo(32.f,lateral))*(1.29099445f+.9f*smooth(2.f,1.f,s.bankSpan/hi(.01f,lateral)));
             // Integrate both banks of the same reach. Even when the
             // entire channel is smaller than the pixel it still carries
             // its own hydraulic opening, and no more.
             F farEdge=s.margin+2.f*s.bankSpan;
-            auto edge=[](F t){t=sat(t);return t*t*(3.f-2.f*t);};
-            F wider=s.riverCover*(edge(.5f-s.margin/span)-edge(.5f-farEdge/span));
+            F wider=s.riverCover*(within(.5f-s.margin/wide)-within(.5f-farEdge/wide));
+            span=mask(wide,eligible);
             // Preserve the difference between the centreline aperture
             // and the admitted water at a partial or overlapping reach.
-            F base=edge((.22f-s.margin)*(1.f/.46f))-edge((.22f-farEdge)*(1.f/.46f));
+            F base=within((.22f-s.margin)*(1.f/.46f))-within((.22f-farEdge)*(1.f/.46f));
             F transport=sat(runoff+(1.f-base));
             wider=sel(base>runoff,wider*transport,hi(wider,runoff-base));
-            F local=runoff+smooth(.46f,1.27f,pixel)*(wider-runoff);
+            // Falling water counts by its area too once its channel is no wider than two pixels.
+            F local=runoff+smooth(.46f,1.27f,pixel)*sel((s.jet<.00001f)&(s.plunge<.00001f),F(1.f),smooth(.5f,1.f,pixel/hi(.01f,s.bankSpan)))*(wider-runoff);
             bankReceiver=mask(sat((local-runoff)/hi(.00001f,local)),eligible);
             shoulder=mask(sat((runoff-local)/hi(1.e-12f,1.f-local)),eligible);
             runoff=sel(eligible,local,runoff);
@@ -491,7 +497,7 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
         V gravel=mix(V(.145f,.141f,.138f),V(.744f,.617f,.431f),dirt)*(1.f-.312f*sq(moisture));
         bar=gravel*foliage::display(incident->bank(ng));
     }
-    F dune=smooth(2.4f,.08f,s.margin-.64f*cobble-.23f*fine-1.6f*sediment);
+    F dune=strip(s.margin-.64f*cobble-.23f*fine,1.24f+1.6f*sediment,F(2.32f));
     // No gravel stays on a steep face: there the bed is the rock of the wall.
     const F sheer=steepness(s,n)*mask(F(1.f),routed<-.5f);
     F fringe=moisture*(.077f+.84f*dune)*(1.f-sheer);
@@ -501,7 +507,7 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
     fringe=fringe+(1.f-fringe)*shoulder;
     V bank=incident?foliage::display(mix(ground*ground,bar*bar,fringe)):mix(ground,bar,fringe);
     bank=sel(shoulder>.99999994f,bar,bank);
-    bank=bank*(1.f-.31f*moisture*smooth(.87f,.11f,s.margin));
+    bank=bank*(1.f-.31f*moisture*strip(s.margin,F(.49f),F(.76f)));
     if(incident&&basin&&columnMode()){
         // Moisture follows stage oscillation over the observed local
         // bank slope. Include both capillary storage and the kinetic
@@ -589,7 +595,8 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
     {
         // Spray keeps the rock beside a fall wet: darker, and wider the
         // faster the water comes down.
-        F soaked=hi(smooth(1.2f,7.f,s.jet+.5f*s.plunge),.8f*sheer*channel)*smooth(1.f,.25f,(s.margin-.2f)/(1.8f+.55f*(s.jet+s.plunge)));
+        const F splashed=1.8f+.55f*(s.jet+s.plunge);
+        F soaked=hi(smooth(1.2f,7.f,s.jet+.5f*s.plunge),.8f*sheer*channel)*strip(s.margin,.2f+.625f*splashed,.75f*splashed);
         bank=bank*(V(1.f)-V(.34f,.31f,.27f)*soaked);
     }
     if(ranges::enabled()&&!newland::shelter.lands.empty()&&any(s.trunk<.00001f)){

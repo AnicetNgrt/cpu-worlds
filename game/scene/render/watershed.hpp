@@ -2578,7 +2578,7 @@ template<class T> struct Hydraulic {
 template<bool material,class T,bool pressure>
 using PathContact=std::conditional_t<!pressure||material||!std::is_same_v<T,F>,Contact<T>,Hydraulic<T>>;
 template<bool material,class T,bool pressure=false>
-inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& bin,T x,T y,T landBed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest={},T* drop=nullptr,T* drySlope=nullptr,T lift=T(0)){
+inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& bin,T x,T y,T landBed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest={},T* drop=nullptr,T* drySlope=nullptr,T lift=T(0),T blur=T(0)){
     if(bin.first==bin.last)return {};
     T z=0,mass=0,dry=1,wet=0,fx=0,fy=0,fz=0,deposit=0,margin=0;
     T available=0,current=0,shock=0,flight=0,ox=0,oy=0,oz=0,column=0,discharge=0,transit=0,bankSpan=0,filmInset=0;
@@ -2606,8 +2606,10 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
         // still covers its own section but yields to a tributary that
         // already descends past the junction.
         T r2=4.f*along*along+across*across;
-        if(!inside(r2))continue;
-        T distance=root(.01f+r2);
+        if(!inside(r2+blur))continue;
+        // A pixel cannot show the sharp foot of a narrow cut: round it by the pixel (blur, square metres). A cut narrower than the pixel is gone and costs nothing.
+        // How far the water is stays exact, its share of the pixel is counted from it.
+        T distance=root(.01f+blur+r2),reached=root(.01f+r2);
         T q=arc.flow+arc.df*t;
         if(!humid(q))continue;
         // A small brook has not sawn through the hard beds: it runs over the steps with the land. The more water, the deeper its own bed lies below them.
@@ -2914,15 +2916,15 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
                 dryZ=dryZ*(1.f-amount)-dry*az;
                 // Integrate both margins while the spring is still narrower
                 // than the shoreline filter. A dry section has zero area.
-                pond=opening*(ramp((radius+.22f-distance)*(1.f/.46f))-
-                              ramp((.22f-radius-distance)*(1.f/.46f)));
+                pond=opening*(ramp((radius+.22f-reached)*(1.f/.46f))-
+                              ramp((.22f-radius-reached)*(1.f/.46f)));
             }
         }
         if(tile.channel){
             // Preserve the actual plunge between this section and the
             // gauge. Only incidental bank pressure needs limiting.
             available=available+w*nonnegative(water-(arc.level+arc.dz));
-            if constexpr(!material)margin=margin+w*(distance-radius);
+            if constexpr(!material)margin=margin+w*(reached-radius);
         }
         if constexpr(material){
             // Coincident endcaps intersect the same bank filter. Its
@@ -2934,7 +2936,7 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
             crossing=trunks::peak(crossing,wet*pond);
             datum=datum+w*(water-bed);
             wet=trunks::peak(wet,pond);
-            cleared=trunks::peak(cleared,(radius-distance)*opening);
+            cleared=trunks::peak(cleared,(radius-reached)*opening);
             bankSpan=bankSpan+w*(radius*opening);
             if(positive(diverted.lip)){
                 T inset=nonnegative(diverted.lip*(radius-distance)-diverted.clearance);
@@ -2942,7 +2944,7 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
                 else if(diverted.orientation<0.f)inset=-inset;
                 filmInset=filmInset+w*inset;
             }
-            margin=margin+w*(distance-radius);
+            margin=margin+w*(reached-radius);
             T yaw=derivative*arc.inv;
             // Integrate the lateral shape over the section. Its mean
             // is one and the curvature term is odd. Faster outer-bank
@@ -3112,10 +3114,10 @@ inline float value(F a){float x;__builtin_memcpy(&x,&a.v,sizeof x);return x;}
 inline float component(F a,int lane){return a.v[lane];}
 inline void put(F& a,int lane,float x){a.v[lane]=x;}
 template<bool material,class T,bool pressure=false> inline PathContact<material,T,pressure>
-shapeAt(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest,T regional,float ix,float iy,T lift){
+shapeAt(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest,T regional,float ix,float iy,T lift,T blur){
     T available=0;
     T drySlope[4]={0,0,0,0};
-    auto local=localShape<material,T,pressure>(tile,bin,x,y,bed,alpha,banks,origin,px,py,pz,rest,&available,drySlope,lift);
+    auto local=localShape<material,T,pressure>(tile,bin,x,y,bed,alpha,banks,origin,px,py,pz,rest,&available,drySlope,lift,blur);
     if(!tile.channel)return local;
     const auto& c=*tile.channel;
     auto subset=c.bins.at(ix,iy);
@@ -3222,18 +3224,18 @@ shapeAt(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin
     return local;
 }
 template<bool material,class T,bool pressure=false> inline PathContact<material,T,pressure>
-shape(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest,T regional,T lift){
+shape(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest,T regional,T lift,T blur){
     auto first=[](T v){
         if constexpr(std::is_same_v<T,F>)return value(v);
         else return v;
     };
-    return shapeAt<material,T,pressure>(tile,bin,x,y,bed,alpha,banks,origin,px,py,pz,rest,regional,first(x),first(y),lift);
+    return shapeAt<material,T,pressure>(tile,bin,x,y,bed,alpha,banks,origin,px,py,pz,rest,regional,first(x),first(y),lift,blur);
 }
 template<bool material,class T,bool pressure=false> inline PathContact<material,T,pressure>
 shape(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest={}){
-    return shape<material,T,pressure>(tile,bin,x,y,bed,alpha,banks,origin,px,py,pz,rest,alpha,T(0));
+    return shape<material,T,pressure>(tile,bin,x,y,bed,alpha,banks,origin,px,py,pz,rest,alpha,T(0),T(0));
 }
-template<bool material> inline Contact<float> scalarPoint(const Chart& c,float x,float y,float bed,float alpha,float banks=0.f,Vec move={},float regional=-1.f,float lift=0.f){
+template<bool material> inline Contact<float> scalarPoint(const Chart& c,float x,float y,float bed,float alpha,float banks=0.f,Vec move={},float regional=-1.f,float lift=0.f,float blur=0.f){
     // Local flood histories have incomplete stencils near a three-face
     // corner. The stitched graph has every contributing section there.
     if(regional<0.f)regional=trunks::atlas.data?1.f:alpha;
@@ -3242,10 +3244,10 @@ template<bool material> inline Contact<float> scalarPoint(const Chart& c,float x
     float a=x-i*width,b=y-j*width;
     if(!(alpha>0.f)&&!trunks::present({c.face,c.i+i,c.j+j}))return {};
     const Tile& tile=fetch({c.face,c.i+i,c.j+j});
-    return shape<material>(tile,tile.local.at(a,b),a,b,bed,alpha,banks,c.base,move.x,move.y,move.z,c.rest,regional,lift);
+    return shape<material>(tile,tile.local.at(a,b),a,b,bed,alpha,banks,c.base,move.x,move.y,move.z,c.rest,regional,lift,blur);
 }
 template<bool material> __attribute__((noinline)) inline PathContact<material,F,true>
-walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift){
+walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift,F blur){
     if(!c.active||!any(range<10300.f))return {};
     // The local flood solver has a finite marine support. A mapped
     // river carries its own pressure and may cross lower bedrock.
@@ -3269,7 +3271,7 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift){
             return u*(m.a+m.c*u+m.d*z)+z*(m.b+m.e*z);
         };
         F x=c.x+project(c.ax,s),y=c.y+project(c.ay,t);
-        return shape<material,F,true>(tile,bin,x,y,bed,alpha,banks,c.base,p.x,p.y,p.z,c.rest,regional,lift);
+        return shape<material,F,true>(tile,bin,x,y,bed,alpha,banks,c.base,p.x,p.y,p.z,c.rest,regional,lift,blur);
     }
     F x=c.x+c.ax.move(s,z),y=c.y+c.ay.move(t,z);
     const auto valid=regional>0;
@@ -3300,7 +3302,7 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift){
         const Tile& tile=fetch({c.face,c.i+i,c.j+j});
         const float u=px-float(i*width),v=py-float(j*width);
         const Bin& bin=any(valid&(extent>30.f))?tile.wide.at(u,v):tile.local.at(u,v);
-        auto out=shapeAt<material,F,true>(tile,bin,a,b,bed,alpha,banks,c.base,p.x,p.y,p.z,c.rest,regional,u,v,lift);
+        auto out=shapeAt<material,F,true>(tile,bin,a,b,bed,alpha,banks,c.base,p.x,p.y,p.z,c.rest,regional,u,v,lift,blur);
         if constexpr(!material)if(shifted)return {out.delta,out.cover};
         return out;
     }
@@ -3359,7 +3361,7 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift){
                         // a hydraulic branch or perturb a pointwise sum.
                         auto copy=[&](F q){return sel(take,q,F(component(q,lane)));};
                         auto q=shape<material,F,true>(zone,bin,a,b,copy(bed),copy(alpha),copy(banks),c.base,
-                            copy(p.x),copy(p.y),copy(p.z),c.rest,copy(regional),copy(lift));
+                            copy(p.x),copy(p.y),copy(p.z),c.rest,copy(regional),copy(lift),copy(blur));
                         auto keep=[&](F& out,F in){out=sel(take,in,out);};
                         keep(r.delta,q.delta);keep(r.cover,q.cover);
                         if constexpr(material){
@@ -3391,7 +3393,7 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift){
         }
         Vec shift={component(p.x,lane),component(p.y,lane),component(p.z,lane)};
         auto q=scalarPoint<material>(face>=0?other:c,u,v,component(bed,lane),component(alpha,lane),
-            component(banks,lane),shift,component(regional,lane),component(lift,lane));
+            component(banks,lane),shift,component(regional,lane),component(lift,lane),component(blur,lane));
         put(r.delta,lane,q.delta);put(r.cover,lane,q.cover);
         if constexpr(material){
             put(r.db,lane,q.db);put(r.bedD,lane,q.bedD);
@@ -3409,8 +3411,8 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift){
     return r;
 }
 template<bool material> inline Contact<F>
-query(const Chart& c,V p,F range,F bed,F banks,F lift=F(0.f)){
-    return walkBasin<material>(c,p,range,bed,banks,lift);
+query(const Chart& c,V p,F range,F bed,F banks,F lift=F(0.f),F blur=F(0.f)){
+    return walkBasin<material>(c,p,range,bed,banks,lift,blur);
 }
 
 }
