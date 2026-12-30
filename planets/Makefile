@@ -11,3 +11,4 @@ $(OUT)/pack: state/pack.cpp state/world.hpp $(STATE); mkdir -p $(OUT) && $(CXX) 
 $(OUT)/tiles-check: check/tiles.cpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) check/tiles.cpp refine/refine.cpp -o $@
 materials: $(OUT)/materials-speed; $<
 $(OUT)/materials-speed: materials/speed.cpp materials/material.hpp materials/table.def; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+include check/check.mk

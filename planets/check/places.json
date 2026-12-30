@@ -1,0 +1,22 @@
+{
+  "alps": {"planet": "earth", "kind": "young mountains", "at": [46.02, 7.75]},
+  "himalaya": {"planet": "earth", "kind": "young mountains", "at": [27.95, 86.9]},
+  "zagros": {"planet": "earth", "kind": "folded mountains", "at": [28.4, 53.6]},
+  "appalachians": {"planet": "earth", "kind": "old folded mountains", "at": [40.55, -77.6], "usgs": "PA_South"},
+  "amazon": {"planet": "earth", "kind": "lowland river", "at": [-7.2, -73.0]},
+  "loess": {"planet": "earth", "kind": "soft hills", "at": [37.1, 109.6]},
+  "canyon": {"planet": "earth", "kind": "canyon", "at": [36.1, -112.1], "usgs": "GrandCanyonNP_2019"},
+  "namib": {"planet": "earth", "kind": "dunes", "at": [-24.73, 15.3]},
+  "arabia": {"planet": "earth", "kind": "dunes", "at": [20.6, 54.2]},
+  "norway": {"planet": "earth", "kind": "fjords", "at": [62.1, 7.1]},
+  "brittany": {"planet": "earth", "kind": "rocky coast", "at": [48.3, -4.55]},
+  "bigsur": {"planet": "earth", "kind": "steep coast", "at": [36.25, -121.78], "usgs": "1m"},
+  "carolina": {"planet": "earth", "kind": "sandy coast", "at": [35.25, -75.55], "usgs": "Florence"},
+  "hawaii": {"planet": "earth", "kind": "shield volcano", "at": [19.42, -155.29], "usgs": "NOAA_2017"},
+  "alaska": {"planet": "earth", "kind": "glaciers", "at": [61.0, -141.2]},
+  "siberia": {"planet": "earth", "kind": "plain", "at": [61.0, 71.0]},
+  "highlands": {"planet": "moon", "kind": "old cratered land", "at": [-20.0, 170.0]},
+  "tycho": {"planet": "moon", "kind": "young large crater", "at": [-43.3, -11.4]},
+  "imbrium": {"planet": "moon", "kind": "lava plain", "at": [33.0, -18.0]},
+  "marsland": {"planet": "mars", "kind": "old cratered land", "at": [-20.0, 10.0]}
+}

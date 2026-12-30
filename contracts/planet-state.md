@@ -60,7 +60,7 @@ Little-endian. A head of 40 bytes, then 32 bytes for each layer, then the layers
 | base height in metres, added to `ground` | f64 | start of the data in the file | u64 |
 | number of layers, start of the first | 2 × u32 | | |
 
-Rows go from small y to large y and include the border. Planets are numbered in the order of the table above, from 0.
+Rows go from small y to large y and include the border. Planets are numbered in the order of the table above, from 0. Numbers 5, 6 and 7 are Earth, the Moon and Mars: measured land in the same format, only to compare with.
 
 ## Read one
 

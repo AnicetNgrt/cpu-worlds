@@ -12,9 +12,9 @@ inline V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b
 inline double length(V3 a) { return std::sqrt(dot(a, a)); }
 inline V3 unit(V3 a) { return a * (1 / length(a)); }
 
-enum Planet : uint8_t { PELAGOS, AURELIA, CINDER, VESPER, GLACIA, PLANETS };
-inline constexpr double RADIUS[PLANETS] = {10'000'000, 16'000'000, 1'420'000, 14'000'000, 11'000'000};
-inline constexpr const char* NAME[PLANETS] = {"pelagos", "aurelia", "cinder", "vesper", "glacia"};
+enum Planet : uint8_t { PELAGOS, AURELIA, CINDER, VESPER, GLACIA, EARTH, MOON, MARS, PLANETS };  // the last three hold measured land, to compare with
+inline constexpr double RADIUS[PLANETS] = {10'000'000, 16'000'000, 1'420'000, 14'000'000, 11'000'000, 6'371'000, 1'737'400, 3'389'500};
+inline constexpr const char* NAME[PLANETS] = {"pelagos", "aurelia", "cinder", "vesper", "glacia", "earth", "moon", "mars"};
 
 // Faces: 0 +X, 1 -X, 2 +Y, 3 -Y, 4 +Z (north), 5 -Z. The planet turns around Z. U grows with x, V with y, U × V points out.
 inline constexpr V3 FACE_N[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};

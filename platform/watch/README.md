@@ -9,7 +9,7 @@ Ten test flights on the live link every hour, a check every minute, and the dash
 | `up.py`, `up.service`, `up.timer` | Asks the live link for its page every minute, adds a line to `~/watch-data/up.jsonl` |
 | `page.html`, `compiler-race.html` | The dashboard and the benchmark page |
 | `page.py` | Puts pages and records together |
-| `relay.py`, `dashboard.service` | Installed as `cpuw-dashboard.service`. Runs on the VM that holds the dashboard's link. Every minute it sends the list of running VMs to the watch VM and gets the page back, over ssh |
+| `relay.py`, `dashboard.service` | Runs on the VM that holds the dashboard's link. Every minute it sends the list of running VMs to the watch VM and gets the page back, over ssh |
 
 Everything but the relay runs on the watch VM. Data only moves over ssh. No port is open.
 
@@ -17,4 +17,4 @@ The dashboard says so in red when no flight was recorded for 80 minutes, when no
 
 Private files, `~/watch-private/env`: `GAME_URL=...` on the watch VM, `WATCH_VM=...` on the dashboard's VM.
 
-After landing a change, run `boat push <watch VM> . --to /home/user/cpu-worlds`. For the relay, copy `relay.py` to `~/watch-relay/` and restart `cpuw-dashboard.service`.
+After landing a change, run `boat push <watch VM> . --to /home/user/cpu-worlds`. For the relay, copy `relay.py` to `~/watch-relay/` and restart `dashboard.service`.

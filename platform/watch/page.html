@@ -9,20 +9,20 @@ a{color:inherit}h2{font-size:15px;font-weight:600;margin:0 0 8px}.soft{color:var
 .tile{grid-column:span 3}.tile b{display:block;font-size:30px;font-weight:600;line-height:1.2;letter-spacing:-.01em}.tile i{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:8px}
 .wide{grid-column:1/-1}.old .ages{opacity:.35}
 svg{display:block;width:100%;height:220px;overflow:visible;touch-action:pan-y}svg text{fill:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{font-weight:400;white-space:nowrap;color:var(--soft);text-align:right;padding:4px 0 4px 8px}td{text-align:right;padding:6px 0 6px 8px;border-top:1px solid var(--grid)}th:first-child,td:first-child{text-align:left;padding-left:0}td{white-space:nowrap}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{font-weight:400;color:var(--soft);text-align:right;padding:4px 0 4px 8px}td{text-align:right;padding:6px 0 6px 8px;border-top:1px solid var(--grid)}th:first-child,td:first-child{text-align:left;padding-left:0}
 #tip{position:fixed;pointer-events:none;background:var(--card);box-shadow:0 0 0 1px var(--ring),0 6px 20px rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;font-size:13px;z-index:2}#tip td{border:0;padding:1px 0 1px 12px}#tip td:first-child{padding-left:0}
 @media(max-width:720px){.card{grid-column:1/-1}.tile{grid-column:span 6}.tile b{font-size:25px}th,td{font-size:13px;padding-left:4px}}
 </style>
 <div id="alarm" role="alert"></div><main class="grid" id="main"></main><div id="tip" hidden></div>
 <script>
-const $ = id => document.getElementById(id), PARTS = [['arrive', 'Arrive'], ['walk', 'Walk'], ['zoom', 'Zoom'], ['rest', 'Rest']];
+const $ = id => document.getElementById(id), PARTS = [['arrive', 'Arriving'], ['walk', 'Walking'], ['zoom', 'Zooming'], ['rest', 'Standing']];
 const LATE = 80 * 60; // a run starts every hour and takes 7 minutes
 const parts = f => PARTS.map(([p]) => f?.[p]).filter(p => p && p.fps !== null);
 const middle = a => { a = a.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null; };
 const mean = f => { const p = parts(f); return p.length ? p.reduce((s, x) => s + x.fps * x.seconds, 0) / p.reduce((s, x) => s + x.seconds, 0) : null; };
 const gap = f => { const p = parts(f); return p.length ? Math.max(...p.map(x => x.longest_gap_ms)) / 1000 : null; };
 const cost = f => middle(parts(f).map(x => x.cpu_s_typical ?? NaN));
-const num = v => v === null ? '–' : v < 1 && v > 0 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('en');
+const num = v => v === null ? '–' : v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('en');
 const sec = v => v === null ? '–' : (v < 1 ? v.toFixed(2) : v.toFixed(1)) + ' s';
 const clock = t => new Date(t).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
 const ago = s => s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' days';
@@ -35,12 +35,12 @@ function chart(box, runs, flights, value, show, top, goals, log) {
   const y = v => T + (H - T - B) * (1 - (log ? Math.log(Math.max(v, low) / low) / Math.log(top / low) : Math.min(v, top) / top));
   const lines = flights.map(([id]) => runs.map(r => value(r.flights[id]))), mid = runs.map((_, i) => middle(lines.map(l => l[i] ?? NaN)));
   const path = l => { let d = '', pen = 'M'; l.forEach((v, i) => { if (v === null) pen = 'M'; else { d += pen + x(times[i]).toFixed(1) + ' ' + y(v).toFixed(1); pen = 'L'; } }); return d; };
-  const dots = (l, r, c) => l.map((v, i) => v === null || (runs.length > 12 && i < l.length - 1) ? '' : `<circle cx="${x(times[i])}" cy="${y(v)}" r="${r}" fill="var(${c})" stroke="var(--card)" stroke-width="${r < 4 ? 0 : 2}"/>`).join('');
+  const dots = (l, r, c) => l.map((v, i) => v === null || (r < 4 && runs.length > 30) ? '' : `<circle cx="${x(times[i])}" cy="${y(v)}" r="${r}" fill="var(${c})" stroke="var(--card)" stroke-width="${r < 4 ? 0 : 2}"/>`).join('');
   let s = (log ? [.1, 1, 10] : [0]).map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
   s += goals.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--soft)" stroke-width="1" stroke-dasharray="6 4"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
   for (let k = 0, n = W < 420 ? 2 : 4; k <= n; k++) { const t = from + span * k / n; s += `<text x="${x(t)}" y="${H - 4}" text-anchor="${k ? k === n ? 'end' : 'middle' : 'start'}">${span > 36 * 36e5 ? new Date(t).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'}) : new Date(t).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'})}</text>`; }
   s += lines.map(l => `<path d="${path(l)}" fill="none" stroke="var(--one)" stroke-width="1.5"/>` + dots(l, 2.5, '--one')).join('');
-  s += `<path d="${path(mid)}" fill="none" stroke="var(--middle)" stroke-width="2" stroke-linejoin="round"/>` + dots(mid, 4, '--middle') + '<line class="cross" stroke="var(--axis)" visibility="hidden"/>';
+  s += `<path d="${path(mid)}" fill="none" stroke="var(--middle)" stroke-width="2" stroke-linejoin="round"/>` + dots(runs.length > 30 ? mid.map((v, i) => i === mid.length - 1 ? v : null) : mid, 4, '--middle') + '<line class="cross" stroke="var(--axis)" visibility="hidden"/>';
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${safe(box.dataset.name)}">${s}</svg>`;
   const svg = box.firstChild, cross = svg.querySelector('.cross');
   svg.onpointermove = e => {
@@ -75,10 +75,10 @@ function draw(d) {
     tile('Machines', d.vms ? sum('count').toLocaleString('en') : '–', d.vms ? `$${sum('dollars').toFixed(2)} per hour${old ? ', ' + clock(d.vms.at * 1000) : ''}` : 'unknown') +
     (last ? `<section class="card ages"><h2>Pictures per second</h2><div id="fps" data-name="Pictures per second"></div></section><section class="card ages"><h2>Longest gap, seconds</h2><div id="gap" data-name="Longest gap"></div></section>` : '') +
     (measured ? '<section class="card wide ages"><h2>CPU-seconds per picture</h2><div id="cpu" data-name="CPU-seconds per picture"></div></section>' : '') +
-    (last ? `<section class="card wide ages"><h2>${clock(last.at)}</h2><table><tr><th><th>${PARTS.map(p => p[1]).join('<th>')}<th>Gap, s` + d.flights.map(([id, n]) => { const f = last.flights[id];
-      return `<tr><td>${safe(n)}` + PARTS.map(([p]) => `<td>${num(f?.[p]?.fps ?? null)}`).join('') + `<td>${num(gap(f))}`; }).join('') + '</table></section>' : '') +
+    (last ? `<section class="card wide ages"><h2>${clock(last.at)}</h2><table><tr><th><th>${PARTS.map(p => p[1]).join('<th>')}<th>Gap` + d.flights.map(([id, n]) => { const f = last.flights[id];
+      return `<tr><td>${safe(n)}` + PARTS.map(([p]) => `<td>${num(f?.[p]?.fps ?? null)}`).join('') + `<td>${sec(gap(f))}`; }).join('') + '</table></section>' : '') +
     `<section class="card"><h2>Machines</h2><table><tr><th><th>Running<th>$ per hour` + vms.map(r => `<tr><td>${safe(r.who)}<td>${r.count}<td>${r.dollars.toFixed(2)}`).join('') + '</table></section>' +
-    '<section class="card"><h2>Deployments</h2><span class="soft">None recorded yet</span><h2 style="margin-top:24px">Benchmark</h2><a href="compiler-race">369 of 1,270</a></section>';
+    '<section class="card"><h2>Benchmark</h2><a href="compiler-race">369 of 1,270</a></section>';
   if (last) { chart($('fps'), runs, d.flights, mean, num, 64, [24, 60]); chart($('gap'), runs, d.flights, gap, sec, 30, [.25], true); }
   if (measured) chart($('cpu'), runs, d.flights, cost, num, 16, [2]);
 }

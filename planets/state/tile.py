@@ -4,7 +4,8 @@ import numpy as np
 
 CELLS, BORDER, SIDE = 256, 8, 272
 TYPES = [np.dtype(t) for t in ('<f4', 'u1', 'i1', '<u2', '<i2')]
-PLANETS = {'pelagos': 10_000_000, 'aurelia': 16_000_000, 'cinder': 1_420_000, 'vesper': 14_000_000, 'glacia': 11_000_000}
+PLANETS = {'pelagos': 10_000_000, 'aurelia': 16_000_000, 'cinder': 1_420_000, 'vesper': 14_000_000, 'glacia': 11_000_000,
+           'earth': 6_371_000, 'moon': 1_737_400, 'mars': 3_389_500}
 _line = re.compile(r'^LAYER\((\d+), (\w+), (\w+), ([^,]+), ([^,]+), ([^,]+), (.*)\)$')
 LAYERS = {int(m[1]): {'name': m[2], 'unit': m[6], 'meaning': m[7]}
           for m in map(_line.match, (pathlib.Path(__file__).parent / 'layers.def').read_text().splitlines()) if m}
