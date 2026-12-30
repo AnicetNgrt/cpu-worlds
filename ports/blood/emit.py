@@ -1158,7 +1158,12 @@ class Function:
         put = sorted({int(m[2][1:]) for m, i in zip(made, inside) if m and re.match(r'r\d', m[2]) and i <= deep})
         fields = {f'r{r}' for r in put}
         name = 'Shelf' + self.f['name'][3:]
-        change = lambda l: re.sub(r'\br\d+\b', lambda m: 'z.' + m[0] if m[0] in fields else m[0], re.sub(r'^( *)let (r\d+) = ', lambda m: f'{m[1]}{m[2]} = ' if m[2] in fields else m[0], l))
+
+        def own(m):  # lanes go to other functions by address. One into `z` would keep all of it in memory
+            t = self.types[int(m[1])]
+            return m[0] if lanes(t) == 1 else f"{self.k.helper(f'own_{t}', f'v: {ty(t)}', ty(t), 'v')}({m[0]})"
+        move = lambda l: re.sub(r'\br\d+\b', lambda m: 'z.' + m[0] if m[0] in fields else m[0], re.sub(r'^( *)let (r\d+) = ', lambda m: f'{m[1]}{m[2]} = ' if m[2] in fields else m[0], l))
+        change = lambda l: re.sub(r'\bz\.r(\d+)\b(?! = )', own, move(l)) if re.search(r'\bpx[fc]\d+\(', l) else move(l)
         shape = [f'pub struct {name} {{ ' + ', '.join(f'r{r}: {ty(self.types[r])}' for r in put) + ' }']
         return shape, [f'let z = {name} {{ ' + ', '.join(f'r{r}: {self.zero(self.types[r])}' for r in put) + ' }'] + [change(l) for l in lines]
 
