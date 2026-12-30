@@ -28,16 +28,15 @@ canyon-rim-60km 0 canyon-rim 60000 40 0 30
 canyon-rim-3km 0 canyon-rim 3000 20 0 30
 canyon-rim-own 0 canyon-rim own 0 0 30
 lake-shore-60km 0 lake-shore 60000 40 0 30
-lake-shore-3km 0 lake-shore 3000 20 0 30
+lake-shore-1km 0 lake-shore 1000 15 0 30
 lake-shore-own 0 lake-shore own 0 0 30
 volcano-60km 0 volcano 60000 40 0 30
-volcano-3km 0 volcano 3000 20 0 30
+volcano-1km 0 volcano 1000 5 0 30
 volcano-own 0 volcano own 0 0 30
 pack-ice-60km 0 pack-ice 60000 40 0 15
 pack-ice-3km 0 pack-ice 3000 20 0 15
 pack-ice-own 0 pack-ice own 0 0 15
-palm-island-60km 0 palm-island 60000 40 0 30
-palm-island-3km 0 palm-island 3000 20 0 30
+palm-island-1km 0 palm-island 1000 25 0 30
 palm-island-own 0 palm-island own 0 0 30
 
 # A snowy range, and the other solid planets
