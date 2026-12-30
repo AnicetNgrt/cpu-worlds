@@ -7,7 +7,8 @@ sys.path[:0] = [str(HERE.parent / 'state'), str(HERE)]
 from globe import N, U, V
 
 
-def spots(data, planet, level):
+def spots(data, planet, level, many=1):
+    """With `many` above 1: a list of that many places for each name."""
     n = 256 << int(level); folder = pathlib.Path(data) / planet / str(level); k = max(4, n // 512); m = n // k
 
     def blocks(name, how=np.mean):  # one number for each k x k cells
@@ -29,8 +30,11 @@ def spots(data, planet, level):
     def pick(name, score, where, part=0.995):  # high on the scale, but not the record
         if score is None or where.sum() < 20:
             return
-        s = np.where(where, score, -np.inf); order = np.argsort(s, axis=None); count = int(where.sum()); i = order[-1 - int((1 - part) * count)]
-        found[name] = place(i)
+        s = np.where(where, score, -np.inf); order = np.argsort(s, axis=None); count = int(where.sum())
+        if many == 1:
+            found[name] = place(order[-1 - int((1 - part) * count)])
+        else:  # by lot around that mark, which lies in the middle of the ranks drawn from
+            found[name] = [place(i) for i in np.random.default_rng(len(found)).choice(order[-1 - min(count - 1, int(2 * (1 - part) * count) + many):], many, replace=False)]
 
     def place(i):
         f, y, x = np.unravel_index(int(i), z.shape); a, b = (np.tan(((2 * v + 1) / m - 1) * np.pi / 4) for v in (x, y))
@@ -50,7 +54,7 @@ def spots(data, planet, level):
     if f is not None:
         pick('volcano', f * rough, land & (f > 0.3), 0.9)
     lot = np.random.default_rng(7).permutation(np.flatnonzero(land))[:5]
-    return found | {f'lot{i + 1}': place(c) for i, c in enumerate(lot)}
+    return found if many > 1 else found | {f'lot{i + 1}': place(c) for i, c in enumerate(lot)}
 
 
 if __name__ == '__main__':

@@ -6,12 +6,14 @@ from PIL import Image, ImageDraw
 HERE = pathlib.Path(__file__).parent
 sys.path[:0] = [str(HERE), str(HERE.parent / 'state')]
 from sheet import NAMES
-LIKE = {  # which real places stand beside which of ours
-    'pelagos': {'mountains': ['alps', 'himalaya', 'zagros', 'norway'], 'hills': ['appalachians', 'loess', 'bigsur'], 'plain': ['siberia', 'amazon'], 'coast': ['bigsur', 'brittany', 'carolina', 'norway'],
-                'river': ['amazon', 'canyon', 'appalachians'], 'dunes': ['namib', 'arabia'], 'ice': ['alaska'], 'snow': ['alaska', 'alps'], 'volcano': ['hawaii'], 'dry': ['zagros', 'canyon'], 'wet': ['amazon', 'bigsur']},
-    'cinder': {'mountains': ['highlands', 'tycho'], 'hills': ['highlands', 'apollo16'], 'plain': ['imbrium', 'apollo11'], 'volcano': ['imbrium', 'apollo11']},
-    'vesper': {'volcano': ['hawaii'], 'mountains': ['hawaii'], 'hills': ['hawaii'], 'plain': ['hawaii']},
-    'glacia': {'ice': ['alaska'], 'mountains': ['alaska'], 'hills': ['alaska'], 'plain': ['siberia']}}
+from tile import PLANETS
+MOUNTAINS, HILLS, PLAINS = ['young mountains', 'dry mountains', 'folded mountains', 'fjords'], ['hills', 'soft hills', 'old folded mountains', 'old mountains'], ['plain', 'lowland river']
+LIKE = {  # which kinds of real places (places.json) stand beside which of our spots (spots.py)
+    'pelagos': {'mountains': MOUNTAINS, 'hills': HILLS, 'plain': PLAINS, 'coast': ['steep coast', 'rocky coast', 'sandy coast', 'fjords'], 'river': ['lowland river', 'canyon', 'old folded mountains'], 'dunes': ['dunes'], 'ice': ['glaciers'],
+                'snow': ['glaciers', 'young mountains'], 'volcano': ['shield volcano'], 'dry': ['folded mountains', 'canyon', 'dry mountains'], 'wet': ['hills', 'lowland river']},
+    'cinder': {'mountains': ['old cratered land', 'young large crater'], 'hills': ['old cratered land'], 'plain': ['lava plain']},
+    'vesper': {'volcano': ['shield volcano'], 'mountains': ['shield volcano'], 'plain': ['shield volcano']},
+    'glacia': {'ice': ['glaciers'], 'mountains': ['glaciers'], 'plain': ['glaciers']}}
 METRES = [0.3, 0.67, 1.5, 3.3, 7.4, 16, 37, 82, 180, 405, 900, 2e3, 4.5e3, 1e4, 2.2e4, 5e4, 1.1e5, 2.45e5, 5.5e5, 1.2e6, 2.7e6, 6e6, 1.35e7, 3e7]
 
 
@@ -23,16 +25,17 @@ def draw(planet, data, level, tiles, spot, at, view, sun, heading):
 
 def make(planet, data, level, tiles, real_data, real_tiles, out, key):
     from spots import spots
-    ours = spots(data, planet, level); places = json.loads((HERE / 'places.json').read_text()); like = {k: [n for n in v if any((pathlib.Path(real_tiles) / n).glob('*.tile'))] for k, v in LIKE[planet].items()}; seed = secrets.randbits(64); lot = random.Random(seed)
+    ours = spots(data, planet, level, 10); places = {k: v for k, v in json.loads((HERE / 'places.json').read_text()).items() if any((pathlib.Path(real_tiles) / k).glob('*.tile'))}
+    like = {k: [n for n, p in places.items() if p['kind'] in v and p['planet'] != 'mars'] for k, v in LIKE[planet].items()}; seed = secrets.randbits(64); lot = random.Random(seed)
     kinds = [k for k in like if k in ours and like[k]]; pairs = []
     for i in range(50):
         kind = kinds[i % len(kinds)]; name = lot.choice(like[kind]); p = places[name]
-        finest = {int(f.name.split('-')[2]) for f in (pathlib.Path(real_tiles) / name).glob('*.tile')}; cell = {'earth': 6371000, 'moon': 1737400, 'mars': 3389500}[p['planet']] * math.pi / 512 / 2 ** max(finest)
-        far = [j for j, d in enumerate(METRES, 1) if d * 0.83 / 500 > cell * 0.7 and d < 3e6]  # where the real map is as fine as a pixel
-        pairs.append(dict(kind=kind, real=name, at=lot.choice(far), view=lot.choice(['down', 'slant']), sun=f'{lot.choice([300, 315, 330])},{lot.choice([25, 35, 45])}', heading=lot.randrange(0, 360, 45), ours=lot.choice(['left', 'right'])))
+        finest = {int(f.name.split('-')[2]) for f in (pathlib.Path(real_tiles) / name).glob('*.tile')}; cell = PLANETS[p['planet']] * math.pi / 512 / 2 ** max(finest)
+        far = [j for j, d in enumerate(METRES, 1) if d * 0.83 / 500 > cell * 0.7 and d < 0.3 * min(PLANETS[planet], PLANETS[p['planet']])]  # from where the map is as fine as a pixel to where the curve of the planet would tell
+        pairs.append(dict(kind=kind, spot=ours[kind][i // len(kinds) % 10], real=name, at=lot.choice(far), view=lot.choice(['down', 'slant']), sun=f'{lot.choice([300, 315, 330])},{lot.choice([15, 25, 35])}', heading=lot.randrange(0, 360, 45), ours=lot.choice(['left', 'right'])))
 
     def one(q):
-        p = places[q['real']]; a = draw(planet, data, level, tiles, ours[q['kind']], q['at'], q['view'], q['sun'], q['heading'])
+        p = places[q['real']]; a = draw(planet, data, level, tiles, q['spot'], q['at'], q['view'], q['sun'], q['heading'])
         b = draw(p['planet'], real_data, 3 if p['planet'] == 'mars' else 4, f"{real_tiles}/{q['real']}", p['at'], q['at'], q['view'], q['sun'], q['heading'])
         return (a, b) if q['ours'] == 'left' else (b, a)
     out = pathlib.Path(out); out.mkdir(parents=True, exist_ok=True)

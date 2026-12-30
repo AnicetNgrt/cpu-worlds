@@ -31,4 +31,11 @@ python3 check/pairs.py make pelagos ~/data 4 - ~/data ~/tiles ~/pairs ~/key.json
 
 How sure are the laws? Each of 39 places on Earth, judged by the ranges of all the others, is called broken in 58 of 1726 checks: 3.4% false alarms.
 
+The hardest test of refinement: forget all but the 600 m cells of a real place, let `refine()` grow the rest, and look at both.
+
+```sh
+build/laws coarse earth ~/data 4 ~/tiles/canyon 36.1 -112.1 6 ~/coarse/canyon
+build/draw earth ~/data 4 ~/coarse/canyon grown 36.1 -112.1 at=13,15,17 && build/draw earth ~/data 4 ~/tiles/canyon true 36.1 -112.1 at=13,15,17
+```
+
 Real data stops at 1 m (laser scans) or 30 m (all of Earth). Closer than that it looks smooth, so compare with photos there.
