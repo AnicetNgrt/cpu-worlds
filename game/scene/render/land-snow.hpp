@@ -1,34 +1,87 @@
 #pragma once
 // Snow on shapes finer than the cells of the sheet: the last of the fine shapes, over rock, stones and sand (land-detail.hpp). The sheet says how deep it lies in a cell, by planets/refine/snow.hpp.
-// Here it fills small hollows level and thins over what stands up, the wind lays it in drifts across its way, walls shed it, and where it is thin the ground looks through.
+// Here it lies level over small hollows and thins over what stands up. Bare spots are where the ground's own lumps reach through thin snow, and ribs and walls of more than some 50 degrees, so their edge is ragged and sharp.
+// Wind shapes the rest: it lays banks behind the lumps and drifts with the short side behind the crest, and cuts sastrugi along its way into what it has packed hard, most on the crests of the drifts. Where more was
+// dropped than fell, the snow is soft and smooth. On warm slopes that face the sun melt water draws runnels downhill.
 namespace peri::landsheet {
-constexpr int DRIFTS=3;
-constexpr float DRIFT[DRIFTS]={14.f,3.6f,.9f},DRIFT_TALL[DRIFTS]={.045f,.04f,.03f};      // width of the drifts, and their height for each metre of width. The wind sets their direction, but half as strictly as water sets that of furrows
-template<bool grad> inline Detail snowed(const Spot& at,Detail out){      // out: the bare ground, with rock, stones and sand
-    const bool near=any(at.footprint<DRIFT[0]*.4f);
-    if constexpr(!grad)if(!near&&!any(absF(out.height)>0.f))return out;
-    const F lies=at.here(Layer::snow);if(!any(lies>.002f))return out;
-    const F deep=lo(hi(lies,0.f),4.f),h=out.height,under=1.f/sqrtF(h*h+deep*deep+1.e-4f);
-    F depth=deep*(1.f-h*under);V lean=out.slope*(-deep*(deep*deep+1.e-4f)*under*under*under);      // level where the shapes are lower than the snow is deep, bare on top of taller ones
-    F unseen(0.f),blur(0.f);
-    if(near||grad){
-        const F e=at.here(Layer::wind_e),n=at.here(Layer::wind_n),speed=sqrtF(e*e+n*n+.01f);
-        const V across=(V(at.eye.local[0].e)*e+V(at.eye.local[0].f)*n)*(.5f/speed);const F blown=sat(speed*(1.f/9.f));
-        for(int k=0;k<DRIFTS;k++){
-            const F tall=lo(.3f*depth,F(DRIFT[k]*DRIFT_TALL[k]))*blown,seen=smooth(DRIFT[k]*.4f,DRIFT[k]*.14f,at.footprint);
-            if constexpr(grad){const F gone=1.f-seen*seen;unseen=unseen+.35f*tall*tall*gone;blur=blur+sq(tall*(3.f/DRIFT[k]))*gone;}
-            if(!any(seen*tall>0.f))continue;
-            const erosion::Cut q=erosion::furrows<grad>(at.eye.places.xyz,at.p,across,DRIFT[k],230+k);
-            depth=depth+tall*seen*q.value;if constexpr(grad)lean=lean+(q.grad-at.up*dot(at.up,q.grad))*(tall*seen);
-        }
+constexpr float BARE=.045f;      // metres: thinner snow shows the ground
+struct Wave {F value;V slope;};      // -1 to 1, and its slope for one metre of height
+// Waves whose crests lie square to `flow`, `often` in each metre. Knots every `knots`th part of the widest cell each have a phase of their own, so crests join and end after about one such step.
+// steep: 0 is the same on both sides, 1 is long on the side that `flow` comes from and short behind. sharp: 0 is round, 1 has narrow crests and wide floors.
+template<bool grad> inline Wave waves(const Spot& at,float knots,V flow,F often,F steep,F sharp,int salt){
+    const Eye::Local& wide=at.eye.local[0];const F du=dot(V(wide.e),at.p)*(wide.inv[0]*knots)+wide.part[0][0]*knots,dv=dot(V(wide.f),at.p)*(wide.inv[0]*knots)+wide.part[1][0]*knots,i=floorF(du),j=floorF(dv),s=du-i,t=dv-j;
+    const F left=sel(s<.5f,F(-1.f),F(0.f)),low=sel(t<.5f,F(-1.f),F(0.f));const I x=addi(toI(i+left),ivec(int(wide.whole[0][0])*int(knots))),y=addi(toI(j+low),ivec(int(wide.whole[1][0])*int(knots)));
+    const F step=often*(float(active.list[0].cell)/knots),fu=dot(V(wide.e),flow)*step,fv=dot(V(wide.f),flow)*step;F co(0.f),si(0.f);
+    for(int n=0;n<4;n++){
+        const I h=hash(addi(addi(muli(addi(x,ivec(n&1)),0x2c1b3c6d),muli(addi(y,ivec(n>>1)),0x297a2d39)),ivec(salt*0x3d4d51cb)));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(1.f/256);};
+        const F u=s-left-float(n&1)-.4f-.2f*part(0),v=t-low-float(n>>1)-.4f-.2f*part(1),lean=(part(3)-.5f)*.4f,phase=((u*(fu-lean*fv)+v*(fv+lean*fu))+part(2))*6.2831853f,nigh=sq(hi(0.f,1.f-1.23f*(u*u+v*v)));
+        co=co+nigh*sine(phase+1.5707963f);si=si+nigh*sine(phase);
     }
-    out.height=h+depth-deep;
+    const F strong=sqrtF(co*co+si*si)+1.e-3f,there=smooth(0.f,.35f,strong);co=co*(1.f/strong);si=si*(1.f/strong);
+    Wave out;out.value=there*(co+.5f*steep*si*co+.5f*sharp*(co*co-.5f));out.slope=V(0.f);      // both additions have the mean 0
+    if constexpr(grad)out.slope=flow*(there*often*6.2831853f*(.5f*steep*(co*co-si*si)-si-sharp*co*si));
+    return out;
+}
+// Lumps of ground, -1 to 1, `knots` along the widest cell; `from` metres away from here.
+template<bool grad> inline Wave lumps(const Spot& at,V from,float knots,int salt){
+    const Eye::Local& wide=at.eye.local[0];const V p=at.p+from;const F du=dot(V(wide.e),p)*(wide.inv[0]*knots)+wide.part[0][0]*knots,dv=dot(V(wide.f),p)*(wide.inv[0]*knots)+wide.part[1][0]*knots,i=floorF(du),j=floorF(dv),s=du-i,t=dv-j,a=ease(s),b=ease(t);
+    const I x=addi(toI(i),ivec(int(wide.whole[0][0])*int(knots))),y=addi(toI(j),ivec(int(wide.whole[1][0])*int(knots)));F v[4],u[4],w[4];
+    for(int n=0;n<4;n++){
+        const I h=hash(addi(addi(muli(addi(x,ivec(n&1)),0x2c1b3c6d),muli(addi(y,ivec(n>>1)),0x297a2d39)),ivec(salt*0x3d4d51cb)));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(2.f/255.f)-1.f;};
+        u[n]=part(0)*1.4f;w[n]=part(1)*1.4f;v[n]=part(2)*.6f+u[n]*(s-float(n&1))+w[n]*(t-float(n>>1));
+    }
+    const F low=mix(v[0],v[1],a),high=mix(v[2],v[3],a);Wave out{mix(low,high,b),V(0.f)};
+    if constexpr(grad){const F du1=mix(mix(u[0],u[1],a),mix(u[2],u[3],a),b)+mix(v[1]-v[0],v[3]-v[2],b)*6.f*s*(1.f-s),dv1=mix(mix(w[0],w[1],a),mix(w[2],w[3],a),b)+(high-low)*6.f*t*(1.f-t);out.slope=(V(wide.e)*du1+V(wide.f)*dv1)*(wide.inv[0]*knots);}
+    return out;
+}
+struct Form {float knots,length,share,most;};      // knots along 512 m; metres from crest to crest; height as a share of the depth, and at most, metres
+constexpr Form FORMS[]={{4.f,64.f,.5f,.9f},{8.f,31.f,.5f,.6f},{32.f,12.f,.45f,.26f},{64.f,3.8f,.35f,.07f},{128.f,1.25f,.3f,.05f}};      // two for wide cells; drifts; ribs; sastrugi or runnels
+constexpr Form LUMPS[]={{52.f,9.8f,.46f},{171.f,3.f,.29f},{560.f,.92f,.17f},{1830.f,.28f,.08f}};      // knots, metres, share of the height
+constexpr Form LANES[]={{13.f,22.f,0.f,.20f},{37.f,7.5f,0.f,.14f}};      // most: shifts the steepness that sheds its snow
+template<bool grad> inline Detail snowed(const Spot& at,Detail out){      // out: the bare ground, with rock, stones and sand
+    const F cell=at.here.cell();const bool near=any(at.footprint<cell*.5f);
+    if constexpr(!grad)if(!near)return out;
+    const F lies=at.here(Layer::snow);if(!any(lies>.002f))return out;
+    F wall=at.steep+.35f*sqrtF(out.rough),unseen(0.f);const F h=out.height;
+    if(const F cut=smooth(.7f,1.f,wall)*smooth(2.f,1.6f,wall);any(cut>0.f))for(const Form& f:LANES){      // slides and falling stones have cut lanes down steep ground: snow lies in them and the ribs between are bare
+        const F seen=smooth(.5f*f.length,.25f*f.length,at.footprint);if constexpr(grad)unseen=unseen+2.f*sq(f.most*cut)*(1.f-seen*seen);
+        if(any(seen*cut>0.f))wall=wall+f.most*cut*seen*waves<false>(at,f.knots,cross(at.up,at.fall),F(1.f/f.length),F(0.f),F(0.f),220+int(f.knots)).value;
+    }
+    const F deep=hi(lo(lo(lies,F(4.f)),(1.2f-wall)*2.f),-.8f);      // the steeper, the less can lie
+    const F rocky=hi(smooth(.6f,.1f,at.here(Layer::loose)),smooth(.5f,.9f,at.steep)),tall=(.07f+.38f*rocky)*smooth(0.f,.03f,lies);      // height of the lumps, metres
+    F top=deep,ground=h,blur(0.f);V lean(0.f),bare=out.slope;
+    if(near){
+        const Eye::Local& wide=at.eye.local[0];const V blows=V(wide.e)*at.here(Layer::wind_e)+V(wide.f)*at.here(Layer::wind_n),level=blows-at.up*dot(at.up,blows);const F speed=len(level);const V wind=level*(1.f/hi(speed,.1f)),beside=cross(at.up,wind);
+        const V north=V(0.f,1.f,0.f)-at.up*at.up.y;const F shines=sel(at.up.y<0.f,F(1.f),F(-1.f))*at.steep*dot(at.fall,north);      // above 0 where the ground leans to the equator
+        F packed=smooth(1.15f,.6f,at.here(Layer::snow_drift))*smooth(3.f,8.f,speed);const F melts=smooth(.12f,.35f,shines)*smooth(266.f,271.f,at.here(Layer::warmth)-at.here(Layer::warmth_swing));
+        F crest(1.f);
+        for(int k=0;k<5;k++){
+            const Form& f=FORMS[k];const F there=k<2?smooth(.35f*f.length,1.4f*f.length,cell):k==2?.2f+.8f*packed:k==3?packed*crest:hi(packed,melts)*crest;
+            const F high=lo(f.share*hi(deep,0.f)+(k<2?F(.07f):.02f*packed),F(f.most))*there*smooth(0.f,.03f,lies),seen=smooth(.5f*f.length,.25f*f.length,at.footprint);
+            if constexpr(grad){const F gone=1.f-seen*seen;unseen=unseen+.5f*high*high*gone;blur=blur+sq(high*(4.4f/f.length))*gone;}
+            if(!any(seen*high>1.e-4f)){if(k<2)packed=packed*mix(F(1.f),F(.6f),there);continue;}
+            V flow=k==2?wind:beside;if(k==4&&any(melts>0.f)){const V down=cross(at.up,at.fall);flow=flow+(down-flow)*melts;}
+            const Wave w=waves<grad>(at,f.knots,flow,F(1.f/f.length),F(k==2?1.f:0.f),F(k>2?1.f:0.f),230+k);
+            top=top+high*seen*w.value;if constexpr(grad)lean=lean+w.slope*(high*seen);
+            if(k<2)packed=packed*mix(F(1.f),mix(F(.6f),smooth(-.5f,.6f,w.value),seen),there);      // between wide drifts the snow is calm
+            if(k==2)crest=mix(F(.5f),smooth(-.1f,.8f,w.value),seen);
+        }
+        F left(1.f);
+        for(int k=0;k<4;k++){      // only where they can reach through
+            const Form& f=LUMPS[k];const F high=tall*f.share,seen=smooth(.5f*f.length,.25f*f.length,at.footprint)*mask(F(1.f),absF(top-ground)<tall*left+.1f);left=left-f.share;
+            if constexpr(grad)unseen=unseen+.12f*high*high*(1.f-seen*seen);
+            if(!any(seen>0.f))continue;
+            const Wave w=lumps<grad>(at,V(0.f),f.knots,260+k);ground=ground+high*seen*w.value;if constexpr(grad)bare=bare+w.slope*(high*seen);
+            if(k==1){const Wave b=lumps<grad>(at,wind*(-.45f*f.length),f.knots,260+k);const F on=mask(high*seen*smooth(2.f,6.f,speed),b.value>0.f);top=top+on*b.value;if constexpr(grad)lean=lean+b.slope*on;}      // the bank behind a lump
+        }
+        out.height=h+hi(top,ground-h)-hi(deep,0.f);
+    }
     if constexpr(grad){
-        // White or not. A narrow ray sees the edge itself, a wide one the share measured on the 16 m snow of a mountain inside cells of 128 m. Walls over some 50 degrees hold nothing.
-        const V wall=at.slope+out.slope;const F steep=sqrtF(dot(wall,wall)+.5f*out.rough),holds=1.f-ease(sat((steep-1.2f)/(.35f+1.4f*sqrtF(out.rough))+.5f));
-        const F close=smooth(3.f,.4f,at.footprint),x=depth*(1.f/.07f),wide=1.f-1.f/(1.f+x*sqrtF(x)*(.75f+x)),edge=.02f+sqrtF(unseen);
-        out.depth=depth*holds;out.snow=holds*mix(wide,sat((depth-.035f)*(.5f/edge)+.5f),close);
-        out.slope=out.slope+lean*holds;const F grain=.04f+.08f*at.footprint;out.rough=mix(out.rough,out.rough*sq(grain/(grain+depth))+blur,out.snow);
+        // White or not: is the snow here deeper than BARE? A ray sees the edge itself, as sharp as the shapes it is too wide for allow. One wider than a cell sees the share measured on the 16 m snow of a mountain inside cells of 128 m.
+        const F depth=hi(top-(ground-h),0.f),x=depth*(1.f/.07f),far=1.f-1.f/(1.f+x*sqrtF(x)*(.75f+x)),edge=ease(sat((top-(ground-h)-BARE)/(.03f+3.2f*sqrtF(unseen))+.5f));
+        out.depth=depth;out.snow=mix(edge,far,ease(sat(at.footprint/cell*1.2f-.3f)));
+        out.slope=bare+(lean+out.slope*sat(1.f-4.f*depth)-bare)*out.snow;      // what stands lower than the snow is deep is level
+        const F grain=.04f+.08f*at.footprint;out.rough=mix(out.rough,out.rough*sq(grain/(grain+depth))+blur,out.snow);
     }
     return out;
 }
