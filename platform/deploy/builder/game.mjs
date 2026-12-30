@@ -98,7 +98,7 @@ async function feeds(...only) {
     await sync(import.meta.dirname + '/../game/line.mjs', feed, THERE);
     await unit(feed, 'cpuw-line', `ExecStart=${NODE} ${FULL}/line.mjs ${feed} ${live.feeds} 9460 9469\n${quiet}`);
   }
-  // A drawing VM drops out for a few seconds when its feeds start again. All 16 of a version at once sent its players away, so three at a time, and those that draw for nobody together
+  // A drawing VM drops out for a few seconds when its feeds start again. All 16 of a version at once sent its players away, so three at a time, one at a time while somebody flies, and those that draw for nobody together
   const drawn = SLOTS.map(s => which.filter(a => read(s)?.banks.includes(a))), others = which.filter(a => !drawn.flat().includes(a));
   const start = async a => {
     const i = machines.indexOf(a), from = !i ? [feed] : relays.includes(a) ? [front] : [...relays.slice(i % relays.length), ...relays.slice(0, i % relays.length), front] /* each VM starts with another one, and goes to the next by itself */, dir = i ? 'keys/feed' : 'keys/live', tee = i && !relays.includes(a) ? '' : 'Environment=PERI_TEE=1 PERI_HELPERS=1 PERI_TEE_KEYS=keys/gateway\n';
@@ -110,7 +110,13 @@ async function feeds(...only) {
     await unit(a, 'cpuw-air', `${shared}Environment=PERI_FLOW_TO=${SLOTS.map(s => 9445 + 100 * s)} 'PERI_FLOW_FROM={"port":9460,"dir":"${dir}","name":"gateway"}'\nExecStart=${NODE} code/feed/flow.mjs ${front} ${from.join(' ')}\nNice=10`);
     await unit(a, 'cpuw-world', `${shared}Environment=PERI_MODEL_HOLD=1\nExecStart=${NODE} code/feed/receive-world.mjs\nNice=8`);
   };
-  await Promise.all([Promise.all(others.map(start)), ...drawn.map(async l => { for (let i = 0; i < l.length; i += 3) { await Promise.all(l.slice(i, i + 3).map(start)); if (i + 3 < l.length) await sleep(4000); } })]);
+  await Promise.all([Promise.all(others.map(start)), ...drawn.map(async (l, s) => {
+    for (let i = 0, n; i < l.length; i += n) {
+      n = (await health(s).catch(() => null))?.pilots ? 1 : 3;
+      await Promise.all(l.slice(i, i + n).map(start));
+      if (i + n < l.length) await sleep(4000);
+    }
+  })]);
   if (!which.includes(front)) return;
   await sync(import.meta.dirname + '/../game/orbits.mjs', front, THERE);
   await unit(front, 'cpuw-orbits', `WorkingDirectory=${FULL}\nExecStart=${NODE} orbits.mjs ${live.http}\n${quiet}`);
@@ -367,19 +373,19 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
 // A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
-const LOW = 3000, STOLEN = 10;
-// A drawing VM that lost more than STOLEN % to its host over five minutes makes way for one from ~/cpuw/waiting.json (addresses of VMs that `bank` took in and that have nothing to do).
-// Only in versions that the link leads to, only while nobody flies there, and it goes on drawing until the new one draws. What was found and done is in ~/cpuw/exchanges.jsonl
+const LOW = 3000, STOLEN = 10, LATE = 20;
+// Every picture waits for its slowest VM. One that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later than the middle one of its version,
+// makes way for one from ~/cpuw/waiting.json (addresses of VMs that `bank` took in and that have nothing to do). Only in versions that the link leads to, one at a time, also while
+// somebody flies: it goes on drawing until the new one draws, and the others take over what it had begun. What was found and done is in ~/cpuw/exchanges.jsonl
 const lately = new Map;
 let change = null;
 async function exchange(rows) {
   const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
-  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), r.stolen].slice(-5)); else lately.delete(r.address);
+  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), {stolen: r.stolen, late: r.late}].slice(-3)); else lately.delete(r.address);
   const list = HOME + '/waiting.json', number = a => machines.indexOf(a) + 1;
   if (change) {
     const {slot, old, next, until} = change, h = await health(slot);
     if (h.connected.some(c => c.id === number(next) && !c.syncing)) {
-      if (h.pilots) return;
       await stop(slot, [old]);
       const now = read(slot);
       writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => a !== old)}));
@@ -389,12 +395,12 @@ async function exchange(rows) {
     change = null;
     return;
   }
-  const route = await LINKS.link.read(), lost = r => lately.get(r.address).reduce((x, v) => x + v, 0) / 5;
-  const noisy = rows.filter(r => r.role === 'drawing' && route.includes(ours[r.slot]) && lately.get(r.address).length === 5 && lost(r) > STOLEN).sort((a, b) => lost(b) - lost(a))[0];
+  const at = await serving('link'), long = (r, what, over) => { const v = lately.get(r.address); return v.length === 3 && v.every(x => x[what] > over); };
+  const noisy = rows.filter(r => r.role === 'drawing' && r.slot === at && (long(r, 'stolen', STOLEN) || long(r, 'late', LATE))).sort((a, b) => b.stolen - a.stolen || b.late - a.late)[0];
   if (!noisy) return;
-  const {pilots} = await health(noisy.slot), waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [], next = pilots ? null : waiting[0];
-  say({slot: noisy.slot, machine: noisy.machine, lost: +lost(noisy).toFixed(1), players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
-  lately.delete(noisy.address); // said again after five more minutes
+  const {pilots} = await health(noisy.slot), waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [], next = waiting[0];
+  say({slot: noisy.slot, machine: noisy.machine, lost: noisy.stolen, late: noisy.late, players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
+  lately.delete(noisy.address); // said again after three more minutes
   if (!next) return;
   writeFileSync(list, JSON.stringify(waiting.slice(1)));
   change = {slot: noisy.slot, old: noisy.address, next, until: Date.now() + 1500000};
@@ -414,6 +420,11 @@ async function guard() {
         return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
+    // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
+    for (const s of SLOTS) {
+      const h = await health(s).catch(() => null), delays = h?.pilots ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
+      for (const r of rows) if (r.role === 'drawing' && r.slot === s && delays.length) r.late = (h.nodes.find(n => n.id === r.machine)?.delayMs ?? 0) - delays[delays.length >> 1];
+    }
     appendFileSync(HOME + '/machines.jsonl', rows.map(({address, ...r}) => JSON.stringify(r) + '\n').join(''));
     writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
     await exchange(rows);
