@@ -42,21 +42,21 @@ def settings():
         return dict(w.split('=', 1) for l in f for w in shlex.split(l, comments=True) if '=' in w)
 
 
-def send(vm, *folders):
-    """Brings these folders of bench/source on the VM up to this checkout. Only files that differ travel."""
+def send(vm, *folders, to='bench/source'):
+    """Brings these folders of `to` on the VM up to this checkout. Only files that differ travel."""
     names = [n for n in git('ls-files', '-co', '--exclude-standard', '-z', *folders).split('\0') if n and os.path.isfile(f'{TOP}/{n}')]
     mine = {n: hashlib.sha256(open(f'{TOP}/{n}', 'rb').read()).hexdigest() for n in names}
-    there = dict(reversed(l.split('  ', 1)) for l in boat('ssh', vm, 'mkdir -p bench/source && cd bench/source && find ' + ' '.join(folders) + ' -type f -not -name "*.pyc" -print0 2>/dev/null | xargs -0r sha256sum').splitlines() if '  ' in l)
+    there = dict(reversed(l.split('  ', 1)) for l in boat('ssh', vm, f'mkdir -p {to} && cd {to} && find ' + ' '.join(folders) + ' -type f -not -name "*.pyc" -print0 2>/dev/null | xargs -0r sha256sum').splitlines() if '  ' in l)
     new, old = [n for n in names if there.get(n) != mine[n]], sorted(set(there) - set(mine))
     if old:
-        boat('ssh', vm, "cd bench/source && xargs -d '\\n' rm -f", input='\n'.join(old))
+        boat('ssh', vm, f"cd {to} && xargs -d '\\n' rm -f", input='\n'.join(old))
     if new:
         with tempfile.TemporaryDirectory() as d:
             with tarfile.open(f'{d}/new.tar.gz', 'w:gz') as t:
                 for n in new:
                     t.add(f'{TOP}/{n}', n)
-            boat('scp', f'{d}/new.tar.gz', f'{vm}:bench/new.tar.gz')
-        boat('ssh', vm, 'tar xzf bench/new.tar.gz -C bench/source && rm bench/new.tar.gz')
+            boat('scp', f'{d}/new.tar.gz', f'{vm}:{to}.tar.gz')
+        boat('ssh', vm, f'tar xzf {to}.tar.gz -C {to} && rm {to}.tar.gz')
 
 
 def maps(queue, builder):
@@ -106,15 +106,32 @@ def drawn(at='HEAD'):
     return git('log', '-1', '--abbrev=7', '--format=%h %ct', at, '--', *DRAWN).split()
 
 
+def program(private, language, source):
+    """Builds a language's program on the build VM from this folder there, and puts it on the queue's VM."""
+    vm, queue = private['BENCH_BUILD_VM'], private['BENCH_VM']
+    made = json.loads(boat('ssh', vm, f'python3 bench/source/benchmark/line.py make /home/user/{source} {language}').strip().splitlines()[-1])
+    address = boat('ssh', queue, "ip -6 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}'").strip()
+    boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{made['program']} 'user@[{address}]:bench/programs/'")
+    line(private, 'made', language, made['source'], made['program'])
+
+
 def queue(private, flights, languages, runs, now=''):
     """Sends this checkout and queues what is missing for it."""
+    have = [f.split('/')[1] for f in git('ls-files', 'ports/*/build.sh').split()]
+    chosen = have if languages == 'all' else languages.split(',')
+    send(private['BENCH_BUILD_VM'], 'benchmark', 'game', 'ports', to='bench/next')
+    for language in dict.fromkeys(['cpp', *chosen]):
+        program(private, language, 'bench/next')
+    boat('ssh', private['BENCH_BUILD_VM'], 'rsync -a --delete bench/next/ bench/source/')  # from here on languages are handed in for this code
     send(private['BENCH_VM'], 'benchmark', 'game', 'ports')
     maps(private['BENCH_VM'], private['BUILDER_VM'])
-    return line(private, 'want', '/home/user/bench/source', languages, flights, str(runs), *drawn(), *([now] if now else []))
+    return line(private, 'want', '/home/user/bench/source', ','.join(chosen), flights, str(runs), *drawn(), *([now] if now else []))
 
 
 def hand(private, language):
     """Queues the runs of this checkout's program in one language, for the drawing code of the round that runs."""
+    send(private['BENCH_BUILD_VM'], f'ports/{language}')
+    program(private, language, 'bench/source')
     send(private['BENCH_VM'], f'ports/{language}')
     return line(private, 'want', '/home/user/bench/source', language, 'all', '10', *line(private, 'state')['commit'])
 
@@ -139,7 +156,7 @@ def stolen(private):
     """The share of its time that the game's mean drawing VM or gateway lost to its host in the last 3 minutes, the larger of both, in percent."""
     rows = [json.loads(l) for l in boat('ssh', private['BUILDER_VM'], 'tail -n 2000 ~/cpuw/machines.jsonl').splitlines() if l.startswith('{')]
     late = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 180))
-    lost = [[r['stolen'] for r in rows if r['at'] > late and r['role'] == role] for role in ('drawing', 'gateway')]
+    lost = [[r['stolen'] for r in rows if r['at'] > late and r['role'] == role and r.get('stolen') is not None] for role in ('drawing', 'gateway')]
     return max(sum(v) / len(v) if v else 0 for v in lost)
 
 
@@ -153,7 +170,7 @@ class Keeper:
 
     def follow(self, private, now):
         """Goes with main. Starts the next round, or hands in the programs that are new there."""
-        if time.time() - self.checked < 60 or self.busy.is_alive() or now['building']:
+        if time.time() - self.checked < 60 or self.busy.is_alive():
             return
         self.checked = time.time()
         old = git('rev-parse', 'HEAD')
@@ -210,8 +227,6 @@ class Keeper:
         placed = {host(v) for v in stay if v['ip']}
         self.hosts |= placed
         most = min(STEPS[self.step], now['waiting'] + now['running'], max(20, int(now['work_s'] / 120)))  # for 2 minutes of work no VM is started
-        if now['building']:
-            most = max(most, STEPS[0])  # they get the maps ready meanwhile
         self.made = [m for m in self.made if m[0] > time.time() - 300]
         lately, back = sum(n for _, n in self.made), sum(t > time.time() - 300 for t in self.away.values())
         need = max(0, min(most - len(stay), 3 * most - lately))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back

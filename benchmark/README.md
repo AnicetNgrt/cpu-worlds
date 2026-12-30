@@ -6,14 +6,14 @@ The renderer that players get, timed on recorded flights, in C++, FTLC, Odin, Ra
 benchmark/run hand LANGUAGE     # hands in the program of ports/LANGUAGE as it is in your checkout
 ```
 
-That is all a language needs. The queue's VM builds it for the drawing code of the round that runs, and only this language's runs become new. The first run of each flight is the check: if its pictures are right the other nine follow, else the page says how far they are off. A new `ports/LANGUAGE` on main is handed in without this command.
+That is all a language needs. A build VM builds it for the drawing code of the round that runs, and only this language's runs become new. The first run of each flight is the check: if its pictures are right the other nine follow, else the page says how far they are off. A new `ports/LANGUAGE` on main is handed in without this command.
 
 `benchmark/run keep` runs all the time on one computer, as the launchd agent `cpu-worlds.benchmark` in a worktree of its own that follows main. It keeps the VMs at work and starts the next round when one is done and main has new drawing code. It writes to `benchmark.log` in the private folder.
 
 | File | What |
 | --- | --- |
 | `run` | Sends code to the queue's VM and queues what is missing. `run keep` starts VMs, replaces lost ones and begins new rounds |
-| `line.py`, `line.service` | The queue: builds the programs, hands out runs, keeps numbers and videos, serves the page. Listens on its own VM only. Workers come in through Boat's private HTTPS link |
+| `line.py`, `line.service` | The queue: hands out runs, keeps numbers and videos, serves the page. Listens on its own VM only. Workers come in through Boat's private HTTPS link |
 | `worker.py` | Runs on every benchmark VM. Takes runs until none are left, then switches the VM off |
 | `build.py` | Links the game's own objects with `player.cpp` instead of the worker's network side |
 | `player.cpp` | Gets the renderer ready once, then flies flight after flight |
@@ -43,7 +43,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 - A flight that C++ does not draw twice within that rule has no speed in any language, until the cause is repaired. `unsteady` names it.
 - No run is taken again more than twice, whatever the reason. Then it stays failed, and the page's data say why.
 - A VM draws only with the maps that `game/data.json` names. `run` brings new ones from the builder to the queue's VM and into the VM image, and a VM compares all of them with their SHA-256 while its first players get ready, before they draw, and fetches what differs. A new VM's disk comes over the network when it is read, so this also brings the maps. The program itself does not start without all of them.
-- A new VM first works for 6 seconds on all cores. If its host gives it less than 70% of them, or already has four of our VMs, it goes back before it prepares anything and another one comes. At most twice as many go back as stay. One that finds one to three of ours there goes back too, but at most half as many as stay: one VM on each host is best, many at work are better. Later nobody leaves for a busy host. In a round with 97 VMs 24 stood on two hosts, and those were not ready after 20 minutes. A VM that lost much time early lost much later too (correlation 0.85).
+- A new VM first works for 6 seconds on all cores. If its host gives it less than 70% of them, or already has four of our VMs, it goes back before it prepares anything and another one comes. At most twice as many go back as stay. One that finds one to three of ours there goes back too, but at most half as many as stay: one VM on each host is best, many at work are better. Later a VM leaves when its host took more than a quarter of the cores from two of its runs in a row, one in twenty within 5 minutes at most. In a round with 97 VMs 24 stood on two hosts, and those were not ready after 20 minutes. A VM that lost much time early lost much later too (correlation 0.85).
 - The benchmark never shares a host with the live game. `run keep` looks every 15 seconds where all VMs of the account stand, by the first half of their address, and deletes each of its own that stands beside one of the game's or of others who must not be disturbed, also when that one comes later. Their names are in the private `env`. The run goes back to the queue at once and this does not count as a try. When most new VMs come to such hosts it asks for only 10 at a time: the hosts free of the game are the true limit.
 - A VM whose `worker.py` is older than the queue's gets the new one after its run and goes on with it.
 - When the queue does not answer, or something else answers in its place, a VM asks again for 10 minutes before it switches off. No run counts as lost while no VM at all can be heard.

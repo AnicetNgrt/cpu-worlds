@@ -312,8 +312,6 @@ born = {'host': host(), 'cores': cores()}
 while True:
     job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, **born)
     if job.get('wait'):
-        if 'data' in job:
-            check(job['data'])
         time.sleep(job['wait'])
     elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
         code = ask('/worker', sense=whole(job['renew']))
