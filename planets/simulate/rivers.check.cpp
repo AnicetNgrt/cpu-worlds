@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     if (j != i) uphill += z[i] + water[i] < z[j] + (sea(j) ? -z[j] : water[j]) - 0.01;
     for (int k = 0; k < 8; k++) {
       int64_t n = g.neighbour(i, k); found |= n == j; if (n == i) continue;
-      double s = (z[i] - std::max(sea(n) ? 0.f : z[n], z[n])) / (g.radius * length(g.point(n) - a)); worst = std::max(worst, s); steep += s > 1.02 * river::rest_slope(hard[i], loose[i]);
+      double run = g.radius * length(g.point(n) - a), s = (z[i] - z[n]) / run; if (sea(n)) s = z[i] / run; worst = std::max(worst, s); steep += s > 1.02 * river::rest_slope(hard[i], loose[i], run);
     }
     not_near += !found;
   }

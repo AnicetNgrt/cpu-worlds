@@ -279,7 +279,7 @@ struct Land {
     Order::span(0, m, [&](size_t p) {
       I i = order.cell[p]; old[p] = now[p] = z[i]; water[p] = sea[i] ? 0 : lake[i]; in[p] = float(load[i] * years);
       run[p] = order.parent[p] == NONE ? 1 : float(s.run(i, order.cell[order.parent[p]]));
-      speed[p] = float(wear_covered(hard[i], loose[i], gravity)); rest[p] = float(rest_slope(hard[i], loose[i]));
+      speed[p] = float(wear_covered(hard[i], loose[i], gravity)); rest[p] = float(rest_slope(hard[i], loose[i], run[p]));
     });
     for (int round = 0; round < 2; round++) {
       order.down([&](size_t p) {
@@ -307,6 +307,24 @@ struct Land {
     books.worn += worn, books.on_land += laid;
   }
 
+  bool exposed(I i) const { I nb[8]; s.near(i, nb); int dry = 0; for (I j : nb) dry += j != NONE && !sea[j]; return dry <= 1; }  // a lone bank in open water
+  // Few neighbours under water: no waves get in.
+  bool sheltered(I i) const { I nb[8]; s.near(i, nb); int open = 0; for (I j : nb) open += j != NONE && sea[j]; return open <= 3; }
+  // A river stronger than the waves lays its sand down at its mouth, cell after cell outward, until the water is too deep.
+  void build_deltas(double years) {
+    std::vector<I> mouths; for (I i = 0; i < cells(); i++) if (sea[i]) { if (load[i] > WAVES) mouths.push_back(i); else load[i] = 0; }
+    std::sort(mouths.begin(), mouths.end(), [&](I a, I b) { return std::tie(load[b], a) < std::tie(load[a], b); });
+    for (I m : mouths) {
+      double sand = std::min(waiting[m], DELTA * (double(load[m]) - WAVES) * years), all = sand; load[m] = 0;
+      std::vector<I> seen{m}; std::priority_queue<std::pair<float, I>, std::vector<std::pair<float, I>>, std::greater<>> open; open.push({0, m});
+      while (sand > 0 && !open.empty() && seen.size() < 4000) {
+        auto [far, i] = open.top(); open.pop(); if (z[i] < -2 * SHELF_EDGE) continue;
+        double h = std::min(std::max(0.0, 1.0 - z[i]), sand / s.area[i]); z[i] += float(h), loose[i] += float(h), laid_[i] += float(h), sand -= h * s.area[i];
+        I nb[8]; s.near(i, nb); for (I j : nb) if (j != NONE && sea[j] && std::find(seen.end() - std::min<size_t>(seen.size(), 200), seen.end(), j) == seen.end()) seen.push_back(j), open.push({far + float(s.run(i, j)), j});
+      }
+      waiting[m] -= all - sand; books.in_sea += all - sand;
+    }
+  }
   // The sea takes the load: a strong river first builds land at its mouth, the rest spreads as a cloud and settles where there is
   // room. The cloud is worked out on the grid of `plate`, what settles where on the fine one.
   void fill_sea(double years, const Shape& plate) {
@@ -336,13 +354,13 @@ struct Land {
       for (size_t k = 0; k < next.size(); k++) off[next[k]] = d[k];
       ring.swap(next);
     }
+    build_deltas(years);
     s.each([&](I i) {
       if (!sea[i]) return;
-      double a = s.area[i], v = waiting[i], pile = std::clamp(std::min(v, (double(load[i]) - WAVES) * years), 0.0, std::max(0.0, 1.0 - z[i]) * a);  // only what a river brings now
-      load[i] = 0;
-      z[i] += float(pile / a), loose[i] += float(pile / a), laid_[i] += float(pile / a), waiting[i] = 0;
-      under[i] = 1, poured[i] = float((v - pile) / a), room[i] = float(std::max(0.0, shelf_height(off[i]) - z[i])); bool full = room[i] <= 0; if (full) room[i] = std::max(0.f, float(-CALM) - z[i]);
-      take[i] = room[i] / (room[i] + 300) * (full ? 0.05f : z[i] > -2 * SHELF_EDGE ? 1 : float(SHELF_RUN * SHELF_RUN / (DEEP_RUN * DEEP_RUN))); before[i] = float(pile);
+      double a = s.area[i], v = waiting[i]; waiting[i] = 0;
+      under[i] = 1, poured[i] = float(v / a), room[i] = float(std::max(0.0, shelf_height(off[i]) - z[i])); bool full = room[i] <= 0; if (full) room[i] = std::max(0.f, float(-CALM) - z[i]);
+      take[i] = room[i] / (room[i] + 300) * (full ? 0.05f : z[i] > -2 * SHELF_EDGE ? 1 : float(SHELF_RUN * SHELF_RUN / (DEEP_RUN * DEEP_RUN)));
+      if (sheltered(i)) room[i] = std::max(0.f, 1 - z[i]), take[i] = 1;  // no waves: mud fills it up to the tide
     });
     Floats load = poured, sum = take, wet = under;
     for (int l = s.g.level; l > plate.g.level; l--) { Grid g(s.g.planet, l); load = coarser(g, load), sum = coarser(g, sum), wet = coarser(g, wet); }
@@ -351,7 +369,7 @@ struct Land {
     s.each([&](I i) {  // shares of one coarse cell go to its fine cells that take load; what finds no room waits where it is
       if (!sea[i]) return;
       size_t c = over(i); double here = double(settled[c]) / few * (sum[c] > 0 ? take[i] / sum[c] : 1 / wet[c]), h = std::min(here / s.area[i], double(room[i]));
-      z[i] += float(h), loose[i] += float(h), laid_[i] += float(h); waiting[i] = here - h * s.area[i]; before[i] += float(h * s.area[i]);
+      z[i] += float(h), loose[i] += float(h), laid_[i] += float(h); waiting[i] = here - h * s.area[i]; before[i] = float(h * s.area[i]);
     });
     books.in_sea += s.total([&](I i) { double v = sea[i] ? before[i] : 0; before[i] = 0; return v; });
   }
@@ -360,24 +378,24 @@ struct Land {
   void plane(double years) {
     Floats planed(cells());
     s.each([&](I i) {
-      if (!sea[i]) { before[i] = 0; return; }
-      double high = z[i] - std::max(shelf_height(off[i]), -CALM), d = std::clamp(high, 0.0, loose[i] + PLANE * years);
+      before[i] = 0; bool spit = !sea[i] && z[i] < 5 && loose[i] > 5 && exposed(i); if (sea[i] ? z[i] > 0 : !spit) return;  // land that a river has just built stays
+      double high = spit ? z[i] + 3 : sheltered(i) ? 0 : z[i] - std::max(shelf_height(off[i]), -CALM), d = std::clamp(high, 0.0, loose[i] + PLANE * years);
       z[i] -= float(d), waiting[i] += d * s.area[i]; before[i] = float(std::max(0.0, d - loose[i]) * s.area[i]); planed[i] = float(d * s.area[i]); loose[i] = std::max(0.f, loose[i] - float(d));
     });
-    double rock = s.total([&](I i) { return double(before[i]); }), all = s.total([&](I i) { return sea[i] ? double(planed[i]) : 0; }); books.worn += rock, books.in_sea -= all - rock;
+    double rock = s.total([&](I i) { return double(before[i]); }), all = s.total([&](I i) { return double(planed[i]); }); books.worn += rock, books.in_sea -= all - rock;
     s.each([&](I i) { before[i] = 0; });
   }
 
   // Too steep ground slides, and waves and slumps smooth the loose sea floor. What leaves one cell enters its neighbour.
   void slide(double years, int passes) {
-    Floats was(cells()); double close = 0.1 * s.g.radius * 1.57 / s.g.n, flat = REST * close, still_water = SEA_REST * close;  // no pair of points is closer than a tenth of a cell
+    Floats was(cells()); double close = 0.1 * s.g.radius * 1.57 / s.g.n, flat = MASSIF * close, still_water = SEA_REST * close;  // no pair of points is closer than a tenth of a cell
     for (int k = 0; k < passes; k++) {
       s.each([&](I i) { was[i] = z[i]; });
       auto give = [&](I i, I j) {  // m3 from i to j, i the higher one
         double h = double(was[i]) - was[j]; if (sea[i] ? loose[i] <= 0 || (was[i] < -60 && h < still_water) : h < flat) return 0.0;
         double r = s.run(i, j), a = std::min(s.area[i], s.area[j]), v = 0;
         if (sea[i]) { v = std::max(0.0, h - SEA_REST * r) * 0.1 * a; if (was[i] > -60) v += h * a * std::min(0.05, 300 * years / passes / (r * r)); return std::min(v, loose[i] * a / 8); }
-        return std::max(0.0, h - rest_slope(hard[i], loose[i]) * r) * 0.1 * a;
+        return std::max(0.0, h - rest_slope(hard[i], loose[i], r) * r) * 0.1 * a;
       };
       s.each([&](I i) {
         I nb[8]; s.near(i, nb); double v = 0;
@@ -390,15 +408,24 @@ struct Land {
   }
 };
 
+// Values where they are known, elsewhere those of the nearest known places, smoothly.
+Floats spread(const Grid& g, Floats v, Floats known) {
+  if (g.level == 0) { double sum = 0, all = 1e-9; for (size_t i = 0; i < v.size(); i++) if (known[i] > 0) sum += v[i], all++; for (size_t i = 0; i < v.size(); i++) if (known[i] <= 0) v[i] = float(sum / all); return v; }
+  Floats part = v; for (size_t i = 0; i < v.size(); i++) part[i] *= known[i] = known[i] > 0;
+  Floats share = coarser(g, known); part = coarser(g, part); for (size_t i = 0; i < part.size(); i++) if (share[i] > 0) part[i] /= share[i];
+  Grid c(g.planet, g.level - 1); Floats wide = finer(c, spread(c, std::move(part), std::move(share)));
+  for (size_t i = 0; i < v.size(); i++) if (known[i] <= 0) v[i] = wide[i];
+  return v;
+}
 struct Input { Grid g; Floats start, uplift, lift, hard, runoff, thirst; };
 // Metres that plates have lifted a cell by the time `left` years remain, out of `lift` in all. Ground that rises fast is young: it
 // started only as long ago as it needs to reach today's height at this speed.
-double lifted(double lift, double uplift, double left, double years) { return lift > 0 ? std::max(0.0, lift - uplift * left) : lift * (1 - left / years); }
+double lifted(double lift, double uplift, double left) { return lift > 0 ? std::max(0.0, lift - uplift * left) : 0; }
 
-void settle(Land& land, const Shape& plate, const Floats& lift, double all, double left, double years, int steps) {  // all: years of the whole history. left: years still to go
+void settle(Land& land, const Shape& plate, const Floats& lift, double left, double years, int steps) {  // left: years still to go
   const Shape& s = land.s; double dt = years / steps; const int every = 5;
   for (int k = 1; k <= steps; k++) {
-    s.each([&](I i) { double u = land.uplift[i], was = std::max(0.0, left - (k - 1) * dt); float d = float(lifted(lift[i], u, std::max(0.0, was - dt), all) - lifted(lift[i], u, was, all)); land.z[i] += d, land.still[i] += d; });
+    s.each([&](I i) { double u = land.uplift[i], was = std::max(0.0, left - (k - 1) * dt); float d = float(lifted(lift[i], u, std::max(0.0, was - dt)) - lifted(lift[i], u, was)); land.z[i] += d, land.still[i] += d; });
     land.flood_sea(false); land.drain(); land.gather_flow(); land.wear_down(dt); land.fill_bowls(); land.slide(dt, 2);
     if (k % every && k < steps) continue;
     for (int pass = 0; pass < 2; pass++) land.fill_sea(dt * (k % every ? k % every : every), plate);  // what found no room spreads once more
@@ -413,9 +440,11 @@ void settle(Land& land, const Shape& plate, const Floats& lift, double all, doub
 }
 
 void write(World& world, Land& land, double years) {
-  land.slide(1, 30); land.flood_sea(false); land.drain(); land.gather_flow();
+  land.s.each([&](I i) { if (!land.sea[i]) land.loose[i] = std::max(land.loose[i], float(soil_depth(land.cut_[i] / years))); });
+  land.slide(1, 100); land.flood_sea(false); land.drain(); land.gather_flow();
   const Shape& s = land.s; const Order& o = land.order; size_t m = o.size(); double cell = 1.5707963 * s.g.radius / s.g.n;
   auto out = [&](const char* name) { return world.field(name); };
+  auto runoff = out("runoff"); s.each([&](I i) { if (!land.sea[i]) runoff[i] = land.runoff[i]; });  // land that was sea for the climate
   auto ground = out("ground"), water = out("water"), receiver = out("receiver"), discharge = out("discharge"), catchment = out("catchment"), fe = out("flow_e"), fn = out("flow_n"),
        loose = out("loose"), grain = out("grain"), round = out("roundness"), sorting = out("sorting"), sediment = out("sediment"), wet = out("wetness"), age = out("surface_age"),
        cause = out("cause"), cause2 = out("cause2"), share = out("cause_share");
@@ -438,8 +467,6 @@ void write(World& world, Land& land, double years) {
       I j = o.cell[o.parent[p]]; receiver[i] = std::bit_cast<float>(j); double r = s.run(i, j); slope = std::max(0.0, std::max(double(land.z[i]), double(land.lake[i])) - std::max(land.top(j), double(land.lake[j]))) / r;
       V3 a{s.px[i], s.py[i], s.pz[i]}, b{s.px[j], s.py[j], s.pz[j]}, t = unit(b - a); fe[i] = float(q / std::max(cell, w) * dot(t, Grid::east(a))), fn[i] = float(q / std::max(cell, w) * dot(t, Grid::north(a)));
     }
-    double speed = land.cut_[i] / years;
-    loose[i] = float(std::max(double(land.loose[i]), soil_depth(speed)));
     double stone = std::min(moved_stone(d, slope), 0.3 * stone_left(h, way[p]));
     grain[i] = float(std::log2(1000 * (water[i] > 0 ? 1e-5 : std::max(stone, 2e-4)))); round[i] = float(roundness(h, way[p]));
     sorting[i] = float(0.2 + 0.7 * (1 - std::exp(-way[p] / 2e5)));
@@ -462,9 +489,12 @@ void rivers(World& world, const RiverRules& rules) {
   { auto take = [&](const char* f) { if (!world.has(f)) throw std::runtime_error(std::string("rivers needs ") + f); auto v = world.field(f); return Floats(v.begin(), v.end()); };
     in.push_back({g, take("ground_start"), take("uplift"), Floats(size_t(g.cells)), take("hardness"), take("runoff"), {}});
 #pragma omp parallel for
-    for (int64_t i = 0; i < g.cells; i++) {  // the crust gives today's height: go back to the ground before the last rise. The sea floor stays as it is
-      float& z = in[0].start[i]; double u = in[0].uplift[i]; in[0].lift[i] = z <= 0 ? 0 : float(std::min(u * rules.years, double(z))), z -= in[0].lift[i];
+    for (int64_t i = 0; i < g.cells; i++) {  // the crust gives today's height: go back to the ground before the last rise. Sea floor and sinking ground stay as they are
+      float& z = in[0].start[i]; double u = in[0].uplift[i]; in[0].lift[i] = z <= 0 || u <= 0 ? 0 : float(std::min(u * rules.years, double(z))), z -= in[0].lift[i];
     }
+    { Floats known(size_t(g.cells), 1); auto start = world.field("ground_start"); auto water = world.has("water") ? world.field("water") : std::span<float>{};  // the climate has no runoff for sea and lakes, but they may fall dry
+      for (size_t i = 0; i < known.size(); i++) known[i] = in[0].runoff[i] > 0 || (start[i] > 0 && (water.empty() || water[i] <= 0));
+      in[0].runoff = spread(g, in[0].runoff, known); }
     if (world.has("warmth") && world.has("sunlight") && world.has("rain")) {
       auto warm = world.field("warmth"), sun = world.field("sunlight"), rain = world.field("rain"); Floats& t = in[0].thirst; t.resize(warm.size());
 #pragma omp parallel for
@@ -491,7 +521,7 @@ void rivers(World& world, const RiverRules& rules) {
     double rain = land->s.total([&](I i) { return land->sea[i] ? 0.0 : double(land->runoff[i]) * land->s.area[i]; }), dry = land->s.total([&](I i) { return land->sea[i] ? 0.0 : double(land->s.area[i]); });
     land->runoff_mean = dry > 0 ? rain / dry : 1;
     if (now.g.level <= 1) plate = std::make_unique<Shape>(now.g);
-    settle(*land, *plate, now.lift, rules.years, left, years, steps); left -= years;
+    settle(*land, *plate, now.lift, left, years, steps); left -= years;
     double high = 0; for (float z : land->z) high = std::max(high, double(z));
     const Books& b = land->books; double way = land->s.total([&](I i) { return land->waiting[i]; }); printf("level %d: %.1f million years in %d steps, %.0f s so far. Highest %.0f m. Worn %.4g m3, laid down on land %.4g, in the sea %.4g, still on the way %.4g, lost %.2g of it\n", now.g.level, years / 1e6, steps, clock(), high, b.worn, b.on_land, b.in_sea, way, (b.worn - b.on_land - b.in_sea - way) / std::max(1.0, b.worn));
     fflush(stdout);

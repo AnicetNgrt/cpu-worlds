@@ -37,7 +37,12 @@ inline double cut(double height, double below, double run, double wear, double f
 inline double drop_share(double area, double flow, double runoff) { return std::min(1.0, LAY * area * runoff / flow); }
 
 // Steepest slope a hillside keeps. Solid rock stands steeper than its own rubble; under loose cover the rubble decides.
-inline double rest_slope(double hardness, double loose) { double rock = REST + 0.7 * hardness; return REST + (rock - REST) * std::exp(-loose / 2); }
+// run: metres over which the slope is measured. A mountain side of kilometres is cracked and wet inside and gives way at 20 degrees.
+inline constexpr double MASSIF = 0.36;       // tangent of 20 degrees
+inline double rest_slope(double hardness, double loose, double run = 0) {
+  double rock = REST + 0.7 * hardness, near = REST + (rock - REST) * std::exp(-loose / 2);
+  return MASSIF + (near - MASSIF) * std::exp(-run / 2000);
+}
 // Highest upright cliff of cracked rock, m. strength: MPa of an unbroken piece (rocks.def); cracks leave about 5% of it.
 inline double cliff_height(double strength, double density, double gravity) { return 4 * (0.05 * strength * 1e6 / 4) / (density * gravity); }
 // Soil moved downhill, m2/year for each metre of width. Rises without limit toward the resting angle.
@@ -68,6 +73,7 @@ inline double evaporation(double warmth, double sunlight) {
 
 // The sea takes the load. It spreads from the river mouths as a cloud and settles where waves do not lift it again: on the
 // shelf below its profile, and more slowly in deep water, where it runs far.
+inline constexpr double DELTA = 0.4;         // share of the load, its sand, that stays at the mouth when the river is stronger than the waves
 inline constexpr double WAVES = 5e5;         // m3/year, load that waves carry away from one river mouth. Only more than this builds a delta
 inline constexpr double SHELF_SLOPE = 0.0015, SHELF_EDGE = 130, CALM = 10, SEA_REST = 0.06;  // m/m, m deep, m deep where storms still let some mud rest, m/m
 inline constexpr double PLANE = 1e-4;        // m/year, rock that waves take off a shoal
