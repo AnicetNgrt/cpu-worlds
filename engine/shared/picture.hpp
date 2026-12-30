@@ -7,6 +7,7 @@
 namespace cw {
 struct Picture {
   std::vector<uint8_t> bytes = std::vector<uint8_t>(WIDTH * HEIGHT * 3 / 2);
+  std::function<void(Rect)> done;  // called by finish() from any thread, so a tile can travel while others are still drawn
   uint8_t* y() { return bytes.data(); }
   uint8_t* u() { return y() + WIDTH * HEIGHT; }
   uint8_t* v() { return u() + WIDTH * HEIGHT / 4; }
@@ -44,6 +45,7 @@ inline void finish(Picture& out, Rect t, const float* r, const float* g, const f
       put(out.u(), cb); put(out.v(), cr);
     }
   }
+  if (out.done) out.done(t);
 }
 inline void write_png(const std::string& path, Picture& p) {  // stored without compression; big but simple
   std::vector<uint8_t> raw; raw.reserve((WIDTH * 3 + 1) * HEIGHT);

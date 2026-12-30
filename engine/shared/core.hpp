@@ -72,6 +72,7 @@ class Pool {
     wake.notify_all(); done.wait(l, [&] { return busy == 0; });
   }
   std::vector<Costs> costs;
+  std::vector<uint64_t> per_tile;  // set its size to the number of tiles before drawing: every run() with that many indexes adds the ticks of each. Splitting needs it
   std::vector<double> take_seconds() {  // per stage, summed over threads, then reset
     std::vector<double> s(STAGES); for (auto& c : costs) { for (int i = 0; i < STAGES; i++) s[i] += c.ticks[i] * tick_seconds(); c = {}; } return s;
   }
@@ -80,7 +81,10 @@ class Pool {
     uint64_t seen = 0;
     for (;;) {
       { std::unique_lock l(m); wake.wait(l, [&] { return round != seen; }); seen = round; if (stop) return; }
-      for (int i; (i = next.fetch_add(1)) < total;) { costs[t].enter(job_stage); (*job)(i, t, costs[t]); }
+      for (int i; (i = next.fetch_add(1)) < total;) {
+        costs[t].enter(job_stage); uint64_t from = costs[t].since; (*job)(i, t, costs[t]);
+        if (per_tile.size() == size_t(total)) per_tile[size_t(i)] += __rdtsc() - from;
+      }
       costs[t].enter(-1);
       { std::lock_guard l(m); if (--busy == 0) done.notify_one(); }
     }
