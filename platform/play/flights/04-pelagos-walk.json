@@ -1,0 +1,10 @@
+{"id": "04-pelagos-walk", "name": "A walk on Pelagos", "planet": "Pelagos", "hour": 11, "keys": [
+ {"t": 0, "lat": 46, "lon": 95, "height": 1.7, "heading": 140, "pitch": -2},
+ {"t": 6, "lat": 45.99995, "lon": 95.00006, "height": 1.7, "heading": 130, "pitch": -12},
+ {"t": 10, "lat": 45.99991, "lon": 95.0001, "height": 1.6, "heading": 120, "pitch": -35},
+ {"t": 13, "lat": 45.9999, "lon": 95.00011, "height": 0.5, "heading": 118, "pitch": -55},
+ {"t": 17, "lat": 45.9999, "lon": 95.00011, "height": 0.35, "heading": 122, "pitch": -60},
+ {"t": 21, "lat": 45.9999, "lon": 95.00012, "height": 1.7, "heading": 150, "pitch": -5},
+ {"t": 26, "lat": 45.99985, "lon": 95.00015, "height": 1.7, "heading": 215, "pitch": 4},
+ {"t": 30, "lat": 45.9998, "lon": 95.00017, "height": 1.7, "heading": 250, "pitch": 2}
+]}

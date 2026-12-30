@@ -1,0 +1,21 @@
+[
+ {"id": "pelagos-space", "name": "Pelagos from space", "planet": "Pelagos", "lat": 18, "height": 16000000, "hour": 10, "pitch": -90},
+ {"id": "pelagos-orbit", "name": "Pelagos, low orbit", "planet": "Pelagos", "lat": 35, "height": 300000, "hour": 9.5, "heading": 70, "pitch": -14},
+ {"id": "pelagos-equator", "name": "Pelagos, equator", "planet": "Pelagos", "lat": 1, "lon": 20, "height": 1.7},
+ {"id": "pelagos-north", "name": "Pelagos, northern middle", "planet": "Pelagos", "lat": 46, "lon": 95, "height": 1.7, "heading": 140},
+ {"id": "pelagos-south", "name": "Pelagos, southern middle", "planet": "Pelagos", "lat": -41, "lon": 170, "height": 1.7, "heading": 30},
+ {"id": "pelagos-dry", "name": "Pelagos, dry belt", "planet": "Pelagos", "lat": 26, "lon": -120, "height": 1.7, "heading": 250},
+ {"id": "pelagos-high-north", "name": "Pelagos, far north", "planet": "Pelagos", "lat": 71, "lon": -50, "height": 1.7, "heading": 200},
+ {"id": "pelagos-air", "name": "Pelagos, among the clouds", "planet": "Pelagos", "lat": 12, "height": 6000, "hour": 11, "heading": 300, "pitch": -8},
+ {"id": "cinder-space", "name": "Cinder from space", "planet": "Cinder", "lat": 10, "height": 2400000, "hour": 9, "pitch": -90},
+ {"id": "cinder-ground", "name": "Cinder, Pelagos on the horizon", "planet": "Cinder", "lat": 14, "lon": 72, "height": 1.7, "heading": 265, "pitch": 8},
+ {"id": "cinder-pole", "name": "Cinder, south pole", "planet": "Cinder", "lat": -86, "lon": 10, "height": 1.7},
+ {"id": "aurelia-space", "name": "Aurelia and its rings", "planet": "Aurelia", "lat": 22, "height": 42000000, "hour": 10, "pitch": -90},
+ {"id": "aurelia-clouds", "name": "Aurelia, above the clouds", "planet": "Aurelia", "lat": 8, "height": 120000, "hour": 10, "heading": 80, "pitch": -10},
+ {"id": "vesper-space", "name": "Vesper from space", "planet": "Vesper", "lat": -12, "height": 20000000, "hour": 10, "pitch": -90},
+ {"id": "vesper-ground", "name": "Vesper, lava plains", "planet": "Vesper", "lat": 9, "lon": 40, "height": 1.7, "heading": 100},
+ {"id": "vesper-air", "name": "Vesper, low flight", "planet": "Vesper", "lat": -21, "height": 2500, "hour": 15, "heading": 40, "pitch": -12},
+ {"id": "glacia-space", "name": "Glacia from space", "planet": "Glacia", "lat": 28, "height": 17000000, "hour": 10, "pitch": -90},
+ {"id": "glacia-ground", "name": "Glacia, ice plains", "planet": "Glacia", "lat": 33, "lon": -70, "height": 1.7, "heading": 20},
+ {"id": "glacia-air", "name": "Glacia, over the ice", "planet": "Glacia", "lat": 58, "height": 1800, "hour": 12, "heading": 170, "pitch": -10}
+]

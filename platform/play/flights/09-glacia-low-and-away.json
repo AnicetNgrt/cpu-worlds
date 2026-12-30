@@ -1,0 +1,8 @@
+{"id": "09-glacia-low-and-away", "name": "Low over the ice of Glacia, then away", "planet": "Glacia", "hour": 11, "keys": [
+ {"t": 0, "lat": 33, "lon": -70, "height": 25, "heading": 20, "pitch": -4},
+ {"t": 6, "lat": 33.006, "lon": -69.997, "height": 90, "heading": 24, "pitch": -6},
+ {"t": 12, "lat": 33.03, "lon": -69.985, "height": 500, "heading": 35, "pitch": -12},
+ {"t": 18, "lat": 33.12, "lon": -69.9, "height": 8000, "heading": 50, "pitch": -25},
+ {"t": 24, "lat": 34, "lon": -69, "height": 300000, "heading": 60, "pitch": -45},
+ {"t": 30, "lat": 36, "lon": -66, "height": 7000000, "heading": 62, "pitch": -72}
+]}

@@ -1,0 +1,7 @@
+{"id": "03-pelagos-orbit", "name": "Around Pelagos in low orbit", "planet": "Pelagos", "hour": 8, "keys": [
+ {"t": 0, "lat": -12, "lon": 0, "height": 420000, "heading": 75, "pitch": -18},
+ {"t": 8, "lat": -6, "lon": 20, "height": 360000, "heading": 70, "pitch": -24},
+ {"t": 16, "lat": 2, "lon": 42, "height": 300000, "heading": 66, "pitch": -45},
+ {"t": 23, "lat": 9, "lon": 60, "height": 260000, "heading": 68, "pitch": -28},
+ {"t": 30, "lat": 15, "lon": 79, "height": 240000, "heading": 74, "pitch": -15}
+]}

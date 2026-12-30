@@ -1,0 +1,115 @@
+// One check for each promise of the game, each with its number. rules: runs all, in a few seconds.
+#include <cstdio>
+#include <deque>
+#include <filesystem>
+#include <random>
+#include "../vec.h"
+using namespace play;
+static int bad = 0;
+static void check(bool ok, const char* format, auto... v) { if (!ok) bad++; printf(ok ? "ok    " : "WRONG "); printf(format, v...); puts(""); }
+static Vec vec(const double* p) { return {p[0], p[1], p[2]}; }
+
+// A whole world with mountains, 3 km high at 100 km and 40 m at 1 km.
+static const Planets all = load_planets("planets.json");
+static double hill(Vec u) { return 1500 * (std::sin(u.x * 97) * std::sin(u.y * 113) + std::sin(u.z * 131)) + 20 * (std::sin(u.x * 9100) + std::sin(u.y * 8300) * std::sin(u.z * 9700)); }
+static CpuwAnswer world(const CpuwAsk& q) {
+  Vec p = vec(q.pos), u = unit(p); double r = all[q.planet].radius, h = length(p) - r, e = 1e-7, y = hill(u); Vec a = east_of(u), b = cross(u, a);
+  Vec n = unit(u - a * ((hill(unit(u + a * e)) - y) / (e * r)) - b * ((hill(unit(u + b * e)) - y) / (e * r)));
+  double d = (h - y) * (h - y < 50 ? dot(n, u) : 0.9); return {q.id, 1, d, {n.x, n.y, n.z}};
+}
+
+struct Table {  // a game, an engine that answers late, and a clock
+  Game game; uint64_t now = 5'000'000'000; double late = 0.01; bool silent = false; std::deque<std::pair<uint64_t, CpuwAnswer>> post; std::vector<Mover> movers; CpuwCamera c{}; double flat = NAN;
+  explicit Table(std::vector<Place> places) : game(all, std::move(places), 0) {}
+  Vec eye(uint32_t who) { game.camera(who, now, c); return vec(c.pos); }
+  void step() {
+    std::array<CpuwAsk, 256> q; size_t n = game.asks(now, q);
+    for (size_t i = 0; i < n && !silent; i++) {
+      CpuwAnswer a = world(q[i]);
+      if (!movers.empty()) {  // a wide floor that glides, 20 m up, over flat ground
+        Vec p = vec(q[i].pos), u = unit(p); double h = length(p) - all[q[i].planet].radius - 20; a = {q[i].id, 4, std::fabs(h), {u.x, u.y, u.z}};
+        if (h < 0) for (double& v : a.normal) v = -v;
+      }
+      post.emplace_back(now + uint64_t(late * 1e9), a);
+    }
+    now += 1'000'000'000 / 120 + 1; while (!post.empty() && post.front().first <= now) game.answers({&post.front().second, 1}, now), post.pop_front();
+    game.advance(now);
+  }
+  void run(double s) { for (double t = 0; t < s; t += 1. / 120) step(); }
+};
+static uint32_t number = 0;
+static CpuwIntent keys(double right, double up, double ahead, uint32_t buttons = 0) { CpuwIntent i{}; i.number = ++number; i.move[0] = float(right); i.move[1] = float(up); i.move[2] = float(ahead); i.buttons = buttons; return i; }
+static void send(Table& t, uint32_t who, CpuwIntent i) { i.at = double(t.now) * 1e-9 + 77; t.game.input(who, i, t.now); }
+static Place spot(int planet, double lat, double lon, double height, double pitch) { return {"p", "p", planet, lat, lon, height, 0, pitch, 1, NAN}; }
+static double turned(const double* a, const double* b) { return 2 * std::acos(std::min(1., std::fabs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]))); }
+
+int main() {
+  for (int i = 0; i < CPUW_PLANETS; i++) printf("      %-8s gravity %5.2f m/s2, turn %6.1f h, year %7.1f days\n", all[i].name.c_str(), all[i].gravity, all[i].turn / 3600, all[i].year / 86400);
+  for (uint32_t buttons : {0u, uint32_t(CPUW_FAST)}) for (int planet = 0; planet < CPUW_PLANETS; planet++) {  // space to ground by one key
+    Table t({spot(planet, 0.4, 1, 3e7, -PI / 2)}); uint32_t me = t.game.join("a", t.now); t.run(0.3); send(t, me, keys(0, 0, 0, CPUW_LAND | buttons)); double s = 0, leap = 0, most = 0; Vec was = t.eye(me); double rot[4];
+    for (; s < 60 && !(t.game.status(me).walking && t.game.status(me).speed < 0.01); s += 1. / 120) {
+      std::copy(t.c.rot, t.c.rot + 4, rot); t.step(); Vec p = t.eye(me); CpuwAsk q{uint32_t(planet), 0, 0, {p.x, p.y, p.z}}; leap = std::max(leap, length(p - was) / std::max(world(q).distance, 0.3)); most = std::max(most, turned(rot, t.c.rot)); was = p;
+    }
+    double h = length(was) - all[planet].radius - hill(unit(was));
+    check(s < 60 && std::fabs(h - 1.7) < 0.05 && leap < 0.1, "30,000 km to standing on %s%s: %.1f s, eye %.2f m above the ground, largest step %.3f of the distance, largest turn %.3f deg", all[planet].name.c_str(), buttons ? ", fast" : "", s, h, leap, most / DEG);
+  }
+  for (int to : {CPUW_CINDER, CPUW_AURELIA, CPUW_GLACIA}) {  // from planet to planet
+    Table t({spot(0, 0.2, 1, 3e7, 0)}); uint32_t me = t.game.join("a", t.now); t.run(0.3); double s = 0, sway = 0, jump = 0; int hops = 0;
+    for (; s < 90; s += 1. / 120) {
+      Vec p = t.eye(me); int at = int(t.c.planet); double time = t.c.time; Hop h = hop(all, at, to, time); Vec there = h.point(p); if (at == to && length(there) < all[to].radius * 1.5) break;
+      Quat q{t.c.rot[0], t.c.rot[1], t.c.rot[2], t.c.rot[3]}; Vec aim = rotate(inverse(q), unit(rotate(inverse(h.rot), -there)));  // where it stands in the picture
+      CpuwIntent i = keys(0, 0, 1); i.look[0] = float(std::clamp(aim.x / (PI / 3), -.02, .02)); i.look[1] = float(std::clamp(aim.y / (PI / 3), -.02, .02)); if (aim.z > 0) i.look[0] = .02f; send(t, me, i);
+      // Same moment before and after the change of planet: the star must not move in the picture, nor the place in space.
+      Frame f = all.frame(at, time); Vec space = rotate(f.rot, p); Vec star = rotate(inverse(q), unit(rotate(inverse(f.rot), -f.centre) - p)); double speed = t.game.status(me).speed;
+      t.step(); Vec p2 = t.eye(me); int now_at = int(t.c.planet);
+      if (now_at != at) { hops++; Frame g = all.frame(now_at, t.c.time); Vec moved = rotate(g.rot, p2) - space - all.between(now_at, at, t.c.time); Quat q2{t.c.rot[0], t.c.rot[1], t.c.rot[2], t.c.rot[3]};
+        Vec star2 = rotate(inverse(q2), unit(rotate(inverse(g.rot), -g.centre) - p2)); sway = std::max(sway, length(star2 - star)); jump = std::max(jump, std::fabs(length(moved) - speed / 120) / (speed / 120)); }
+    }
+    check(s < 90 && hops > 0, "Pelagos to %s: %.1f s, %d change of planet, there the star moves %.4f deg in one step and the step is off by %.2f%%", all[to].name.c_str(), s, hops, sway / DEG, jump * 100);
+  }
+  {  // an input shows in the very next picture, without a step in between
+    Table t({spot(0, 0.2, 1, 6000, 0)}); uint32_t me = t.game.join("a", t.now); t.run(1); t.eye(me); CpuwCamera a = t.c; CpuwIntent i = keys(0, 0, 1); i.look[0] = 0.1f; i.zoom = 1; t.now += 1'000'000; send(t, me, i); t.eye(me);
+    check(turned(a.rot, t.c.rot) > 0.09 * PI / 3 && t.c.fov_y < 0.6 * a.fov_y && t.c.input_ns == t.now, "look and zoom are in the picture asked for 0 ms later: %.2f deg, field of view %.1f to %.1f deg", turned(a.rot, t.c.rot) / DEG, a.fov_y / DEG, t.c.fov_y / DEG);
+  }
+  {  // the engine falls silent
+    Table t({spot(0, 0.2, 1, 2000, -1)}); uint32_t me = t.game.join("a", t.now); t.run(1); send(t, me, keys(0, 0, 1, CPUW_FAST)); t.run(0.3); Vec p = t.eye(me); t.silent = true; t.post.clear(); double worst = 0, was = t.game.status(me).speed;
+    for (int i = 0; i < 1200; i++) { t.step(); double v = t.game.status(me).speed; worst = std::max(worst, was - v); was = v; }
+    Vec e = t.eye(me); double h = length(e) - all[0].radius - hill(unit(e)); check(was < 0.5 && h > 0, "no answers for 10 s in a fast dive: stops after %.0f m, still %.0f m above the ground", length(e - p), h);
+  }
+  {  // standing still is still, at 1000 times
+    Table t({spot(0, 0.2, 1, 1.7, 0)}); uint32_t me = t.game.join("a", t.now); t.game.go(me, "p"); t.run(3); CpuwIntent i = keys(0, 0, 0); i.zoom = 10; send(t, me, i); t.run(0.5); Vec p = t.eye(me); double most = 0; for (int n = 0; n < 600; n++) { t.step(); most = std::max(most, length(t.eye(me) - p)); }
+    check(t.game.status(me).walking && most == 0 && std::fabs(t.game.status(me).zoom - 1000) < 0.01, "standing for 5 s at %.0f times: the eye moves %g m", t.game.status(me).zoom, most);
+  }
+  {  // a gliding floor under the feet
+    Table t({spot(0, 0, 0, 21.7, 0)}); uint32_t me = t.game.join("a", t.now); Vec start = t.eye(me); double r = all[0].radius + 20; auto at = [&] { return double(t.now - 5'000'000'000) * 1e-9; };
+    auto floor = [&] { double a = 10 * at() / r; Mover m{}; m.body = {900, 9, {r * std::cos(a), r * std::sin(a), 0}, {0, 0, 0, 1}, {float(-10 * std::sin(a)), float(10 * std::cos(a)), 0}, 0}; m.radius = 50; return m; };
+    t.movers = {floor()}; t.game.movers(t.movers, t.now); send(t, me, keys(0, 0, 0, CPUW_LAND)); t.late = 0.05; double slip = 0; Vec rel;
+    for (int n = 0; n < 1200; n++) { t.step(); t.movers = {floor()}; t.game.movers(t.movers, t.now); Vec o = t.eye(me) - vec(t.movers[0].body.pos); if (n == 300) rel = o; if (n > 300) slip = std::max(slip, length(o - rel)); }
+    check(t.game.status(me).walking && slip < 0.1, "standing on a floor that glides at 10 m/s, answers 50 ms late: moved %.0f m, slipped %.3f m in 7.5 s", length(t.eye(me) - start), slip);
+  }
+  {  // several players, leaving and coming back, and a new process
+    Table t({spot(0, 0.2, 1, 5000, 0)}); uint32_t a = t.game.join("a", t.now), b = t.game.join("b", t.now); t.run(0.3); send(t, b, keys(0, 0, 1)); t.run(1); t.eye(a); check(t.c.mover_count == 1 && t.c.movers[0].id == b && t.game.snapshot().size() == 2, "two players see each other, %zu bytes each in a snapshot", sizeof(Body));
+    Vec p = t.eye(b); t.game.leave(b); t.eye(a); bool gone = t.c.mover_count == 0; t.run(1); uint32_t again = t.game.join("b", t.now); check(gone && again == b && length(t.eye(b) - p) < 0.01, "leaves, disappears, comes back to the same spot within %g m", length(t.eye(b) - p));
+    Table n({spot(0, 0.2, 1, 5000, 0)}); n.game.restore(t.game.save()); uint32_t c = n.game.join("b", n.now); check(length(n.eye(c) - p) < 0.01, "a new process puts it back within %g m", length(n.eye(c) - p));
+  }
+  {  // every place
+    Table t(load_places("places.json")); uint32_t me = t.game.join("a", t.now); t.late = 0.02; double longest = 0, lowest = INFINITY; size_t n = 0;
+    for (const Place& p : t.game.places()) { t.game.go(me, p.id); double s = 0; for (; s < 10 && t.game.status(me).arriving; s += 1. / 120) t.step(); longest = std::max(longest, s); Vec e = t.eye(me); double h = length(e) - all[p.planet].radius - hill(unit(e)); lowest = std::min(lowest, h / p.height); if (s < 10 && t.game.status(me).planet == p.planet) n++; t.run(0.5); }
+    check(n == t.game.places().size() && lowest > 0.5, "%zu of %zu places reached, longest wait %.2f s with answers 20 ms late, lowest arrival %.2f of the height asked for", n, t.game.places().size(), longest, lowest);
+  }
+  std::vector<std::filesystem::path> files; for (auto& f : std::filesystem::directory_iterator("flights")) files.push_back(f.path());
+  std::sort(files.begin(), files.end());
+  for (auto& path : files) {
+    Flight f = load_flight(path, all); f.settle(all, [](std::span<const CpuwAsk> q, std::span<CpuwAnswer> a) { for (size_t i = 0; i < q.size(); i++) a[i] = world(q[i]); });
+    double low = INFINITY, sun = 90, turn = 0, jerk = 0, moon = -90; View was = f.at(0); Vec speed;
+    for (int i = 0; i <= int(f.seconds * 120); i++) {
+      View v = f.at(i / 120.); Vec u = unit(v.pos); double h = length(v.pos) - all[f.planet].radius - hill(u); low = std::min(low, h); sun = std::min(sun, std::asin(dot(u, all.sun(f.planet, v.time))) / DEG);
+      for (auto& k : f.keys) if (k.at_planet >= 0 && std::fabs(k.t - i / 120.) < 0.01) moon = std::max(moon, std::asin(dot(u, rotate(v.rot, {0, 0, -1}))) / DEG);
+      double a[4] = {v.rot.x, v.rot.y, v.rot.z, v.rot.w}, b[4] = {was.rot.x, was.rot.y, was.rot.z, was.rot.w}; turn = std::max(turn, turned(a, b) * 120 / DEG * v.zoom);
+      Vec s = v.pos - was.pos; if (i > 1) jerk = std::max(jerk, length(s - speed) / std::max(h, 0.3)); speed = s; was = v;
+    }
+    char at[60] = ""; if (moon > -90) snprintf(at, sizeof at, ", planet it looks at stands %.0f deg high", moon);
+    check(low > 0.2 && sun > 8 && jerk < 0.01 && turn < 120 && (moon == -90 || moon > 5), "%s: %.0f s, never below %.2f m, sun at least %.0f deg up, turns at most %.0f deg/s (times zoom), largest change of step %.4f of the height%s", f.id.c_str(), f.seconds, low, sun, turn, jerk, at);
+  }
+  printf("%d wrong\n", bad); return bad != 0;
+}

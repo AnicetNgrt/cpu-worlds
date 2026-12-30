@@ -1,0 +1,8 @@
+{"id": "07-aurelia-dive", "name": "Past the rings and down to the clouds of Aurelia", "planet": "Aurelia", "hour": 10, "keys": [
+ {"t": 0, "lat": 24, "lon": 0, "height": 44000000, "at": {"lat": 5, "lon": 20}},
+ {"t": 7, "lat": 14, "lon": 10, "height": 24000000, "at": {"lat": 5, "lon": 24}},
+ {"t": 14, "lat": 8, "lon": 20, "height": 5000000, "heading": 80, "pitch": -50},
+ {"t": 20, "lat": 6, "lon": 26, "height": 700000, "heading": 82, "pitch": -28},
+ {"t": 25, "lat": 5.5, "lon": 28, "height": 200000, "heading": 84, "pitch": -12},
+ {"t": 30, "lat": 5.3, "lon": 28.8, "height": 90000, "heading": 95, "pitch": -6}
+]}

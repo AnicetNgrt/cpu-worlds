@@ -1,0 +1,10 @@
+{"id": "05-pelagos-far-zoom", "name": "Zoom from the air on far land", "planet": "Pelagos", "hour": 14, "keys": [
+ {"t": 0, "lat": -41, "lon": 170, "height": 9000, "heading": 30, "pitch": -9},
+ {"t": 4, "lat": -40.99, "lon": 170.005, "height": 9000, "heading": 34, "pitch": -6},
+ {"t": 8, "lat": -40.985, "lon": 170.007, "height": 9000, "heading": 34.5, "pitch": -5.2, "zoom": 12},
+ {"t": 13, "lat": -40.98, "lon": 170.009, "height": 9000, "heading": 34.6, "pitch": -5.1, "zoom": 150},
+ {"t": 17, "lat": -40.975, "lon": 170.011, "height": 9000, "heading": 34.9, "pitch": -5.1, "zoom": 150},
+ {"t": 22, "lat": -40.97, "lon": 170.013, "height": 9000, "heading": 36, "pitch": -6, "zoom": 8},
+ {"t": 26, "lat": -40.96, "lon": 170.02, "height": 8600, "heading": 50, "pitch": -10},
+ {"t": 30, "lat": -40.94, "lon": 170.03, "height": 8000, "heading": 65, "pitch": -12}
+]}

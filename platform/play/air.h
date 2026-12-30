@@ -1,0 +1,60 @@
+// What we know about empty space. Every answer "the nearest surface is d metres from p" means: the ball of radius d
+// around p is empty. A player may only be inside such balls, so late or missing answers can stop it, never let it through.
+#pragma once
+#include <array>
+#include "vec.h"
+namespace play {
+struct Ball {
+  Vec p, n;          // the asked point, and the way out from the nearest surface
+  double d = 0, t = 0;
+  double closing = 0;  // m/s: how fast something that moves could shrink it
+  Vec speed;         // of the surface, when it moves: the ball goes with it
+  double spin = 0;   // of the surface about the local up
+  uint32_t kind = 0; // as in CpuwAnswer
+  Vec centre(double now) const { return p + speed * (now - t); }
+  double free(double now) const { return d - closing * std::fabs(now - t); }
+  double height(Vec q, double now) const {  // distance from q to the nearest surface, taken as flat
+    Vec c = q - centre(now); double l = length(c); return std::clamp(d + dot(n, c), d - l, d + l);
+  }
+};
+struct Air {
+  std::array<Ball, 96> balls; size_t next = 0, count = 0;
+  void add(const Ball& b) { balls[next] = b; next = (next + 1) % balls.size(); if (count < balls.size()) count++; }
+  void clear() { next = count = 0; }
+  std::span<const Ball> all() const { return {balls.data(), count}; }
+
+  struct Way { double length; const Ball* last; bool inside; };
+  // How far a ball of radius r can go from `from` along `dir` through space known to be empty, at most `want`.
+  // Not strict: do not count what moving things could have done since the answer.
+  Way way(Vec from, Vec dir, double want, double r, double now, bool strict = true) const {
+    struct Near { Vec c; double r2; const Ball* b; }; std::array<Near, 96> near; size_t n = 0;
+    for (const Ball& b : all()) {
+      double f = (strict ? b.free(now) : b.d) - r; if (f <= 0) continue;
+      Vec c = from - b.centre(now); double reach = f + want;
+      if (dot(c, c) < reach * reach) near[n++] = {c, f * f * (1 + 1e-9), &b};
+    }
+    Way w{0, nullptr, false};
+    for (int step = 0; step < 64; step++) {
+      double best = w.length; const Ball* by = nullptr;
+      for (size_t i = 0; i < n; i++) {
+        Vec c = near[i].c + dir * w.length; double cc = dot(c, c); if (cc > near[i].r2) continue;
+        w.inside = true;
+        double along = dot(c, dir), out = w.length - along + std::sqrt(along * along + near[i].r2 - cc);
+        if (out > best) best = out, by = near[i].b;
+      }
+      if (by) w.last = by;
+      if (best >= want) { w.length = want; return w; }
+      if (best - w.length < 1e-5 + 1e-4 * want) { w.length = best; return w; }
+      w.length = best * (1 - 1e-12);
+    }
+    return w;
+  }
+  const Ball* nearest(Vec q, double now) const {  // the answer that says most about q
+    const Ball* best = nullptr; double least = INFINITY;
+    for (const Ball& b : all()) {
+      double c = length(q - b.centre(now)) / (std::fabs(b.d) + 0.05) + 0.2 * std::fabs(now - b.t); if (c < least) least = c, best = &b;
+    }
+    return best;
+  }
+};
+}  // namespace play

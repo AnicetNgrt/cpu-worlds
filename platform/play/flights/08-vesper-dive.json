@@ -1,0 +1,8 @@
+{"id": "08-vesper-dive", "name": "Dive over the lava of Vesper", "planet": "Vesper", "hour": 14, "keys": [
+ {"t": 0, "lat": -16, "lon": 30, "height": 900000, "heading": 60, "pitch": -50},
+ {"t": 6, "lat": -14.5, "lon": 33, "height": 120000, "heading": 62, "pitch": -32},
+ {"t": 12, "lat": -14, "lon": 34, "height": 9000, "heading": 64, "pitch": -16},
+ {"t": 18, "lat": -13.98, "lon": 34.05, "height": 600, "heading": 75, "pitch": -9},
+ {"t": 24, "lat": -13.97, "lon": 34.08, "height": 150, "heading": 100, "pitch": -6},
+ {"t": 30, "lat": -13.972, "lon": 34.1, "height": 40, "heading": 120, "pitch": -8}
+]}

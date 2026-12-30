@@ -78,7 +78,7 @@ class Flight {
   double seconds, start;  // length, and the game time at which it begins
   View at(double t) const;
   void settle(const Planets&, const Surface&);
-  struct Key { double t, lat, lon, height, heading, pitch, zoom; bool target; double at_lat, at_lon, at_height; int at_planet; };
+  struct Key { double t, lat, lon, height, heading, pitch, zoom; bool target; double at_lat, at_lon, at_height, at_ground; int at_planet; };
   int planet;
   std::vector<Key> keys;
   std::vector<double> ground;  // metres above the radius, every 1/8 s

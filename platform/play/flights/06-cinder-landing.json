@@ -1,0 +1,10 @@
+{"id": "06-cinder-landing", "name": "Land on Cinder and look back at Pelagos", "planet": "Cinder", "hour": 9, "keys": [
+ {"t": 0, "lat": 4, "lon": 58, "height": 3000000, "at": {"lat": 14, "lon": 72}},
+ {"t": 7, "lat": 8, "lon": 63, "height": 700000, "at": {"lat": 14, "lon": 72}},
+ {"t": 13, "lat": 12.5, "lon": 70, "height": 60000, "heading": 60, "pitch": -35},
+ {"t": 18, "lat": 13.9, "lon": 71.85, "height": 4000, "heading": 60, "pitch": -20},
+ {"t": 22, "lat": 13.99, "lon": 71.98, "height": 80, "heading": 30, "pitch": -10},
+ {"t": 25, "lat": 14, "lon": 72, "height": 2, "heading": -40, "pitch": 0},
+ {"t": 28, "lat": 14, "lon": 72, "height": 1.7, "at": {"planet": "Pelagos"}},
+ {"t": 30, "lat": 14, "lon": 72, "height": 1.7, "at": {"planet": "Pelagos"}}
+]}

@@ -1,0 +1,10 @@
+{"id": "10-pelagos-look-at-cinder", "name": "From the ground of Pelagos to the craters of Cinder", "planet": "Pelagos", "hour": 16, "keys": [
+ {"t": 0, "lat": 26, "lon": 30, "height": 1.7, "heading": 60, "pitch": 2},
+ {"t": 5, "lat": 26, "lon": 30.00003, "height": 1.7, "heading": 75, "pitch": 10},
+ {"t": 9, "lat": 26, "lon": 30.00003, "height": 1.7, "at": {"planet": "Cinder"}},
+ {"t": 14, "lat": 26, "lon": 30.00003, "height": 1.7, "zoom": 30, "at": {"planet": "Cinder"}},
+ {"t": 19, "lat": 26, "lon": 30.00003, "height": 1.7, "zoom": 700, "at": {"planet": "Cinder"}},
+ {"t": 22, "lat": 26, "lon": 30.00003, "height": 1.7, "zoom": 700, "at": {"planet": "Cinder"}},
+ {"t": 26, "lat": 26, "lon": 30.00003, "height": 1.7, "zoom": 1, "at": {"planet": "Cinder"}},
+ {"t": 30, "lat": 26, "lon": 30.00004, "height": 1.7, "heading": 160, "pitch": -4}
+]}
