@@ -38,14 +38,15 @@ export async function browser() {
       for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await ask(expression).catch(() => false)) return;
       throw Error(`${what}: not after ${ms / 1000} s${wrong.length ? '. Page: ' + wrong[0].slice(0, 200) : ''}`);
     };
+    const key = type => call('Input.dispatchKeyEvent', {type, code: 'KeyW', key: 'w', windowsVirtualKeyCode: 87}, sessionId);
     return {
       ask,
       errors: wrong,
       close: () => call('Target.closeTarget', {targetId}),
       firstPicture: () => until(20000, 'First picture in the browser', 'window.cpuw?.stats().displayed > 0'),
       shows: release => until(15000, 'Pictures of the new release', `cpuw.stats().version === '${release}'`),
-      fly: () => ask('cpuw.send("go 0 300")').then(() => call('Input.dispatchKeyEvent', {type: 'keyDown', code: 'KeyW', key: 'w', windowsVirtualKeyCode: 87}, sessionId)),
-      rest: () => ask('cpuw.send("go 0 2e7")'), // the cheapest view
+      fly: () => ask('cpuw.send("go 0 300")').then(() => key('keyDown')),
+      rest: () => key('keyUp').then(() => ask('cpuw.send("go 0 2e7")')), // the cheapest view
       now: () => ask('performance.now()'),
       longestGap: from => ask(`(() => { let g = 0; [${from}, ...cpuw.samples(${from}).map(s => s.at)].reduce((a, b) => (g = Math.max(g, b - a), b)); return Math.round(g); })()`),
       // Pictures that reached the screen, not pictures sent
