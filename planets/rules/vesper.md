@@ -75,6 +75,24 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 - Sulphuric rain falls on slopes that make air rise, eats glass first and leaves white silica and salts. Lava dries it off for years. Mean time between two flows at one place is thickness / rate = about 1,000 years, so active land is black and sharp, and only quiet land has valleys.
 - Heavy gas (carbon dioxide and sulphur dioxide) gathers in closed hollows on calm nights: the gas plains.
 
+## The whole planet
+
+[`vesper.cpp`](../simulate/vesper.cpp) simulates 600,000 years, in 12 eras of 150 m of lava each. Every step feeds the next.
+
+| Step | Rule | What comes out |
+| --- | --- | --- |
+| Hot rock rises | a layer heats until it is full, and rising rock draws the hot layer beside it in. Above a strength of 4 it breaks up into plumes and walls that wander, meet and die (equations of Keller and Segel 1970, used here for heat). A wide pattern of 2,500 km feeds a finer one of 450 km | provinces that are active, and quiet plains between them |
+| The crust is dragged | away from rising rock, toward sinking rock, at a twentieth of the speed below. It thins and thickens on the way, and floats | swells and basins |
+| The crust breaks | at 0.6% of stretch, and at 2.5 times that when squeezed, because rock is stronger under pressure. A break runs on while the crust ahead is strained, moves by 0.4% of its length, takes the strain off its neighbourhood, and breaks again more easily | rifts, ridges, and rings around plumes, like the coronae of Venus |
+| Melt gathers | streams on their way up pull each other in by melt / distance², and join. Streams under 0.03 km³ a year freeze on the way | 80,000 volcanoes. Middle 0.06 km³ a year, 1 in 100 over 0.5 |
+| Volcano or flood | above 0.3 km³ a year (chosen) a feeder stays warm: small eruptions, often, from one place. A weaker stream finds its way frozen, waits, and comes out as one flood from anywhere within 100 km | shields over the hot places, smooth flood plains elsewhere |
+| Lava runs | cell by cell downhill, as thick as its strength holds on the slope. Hollows fill | slopes, dammed plains |
+| The crust sinks | under each new layer, spread over the bending length | |
+
+## From the stored cells down to 33 cm
+
+[`refine/lava.hpp`](../refine/lava.hpp). Flows 0.7 to 5.6 km wide run down the slope of the land (layers `lava_e`, `lava_n`). Each is built of lobes 3.5 times narrower that run in its direction and spread toward its edges, those of smaller lobes again, down to toes. Newer lies on older and fills its hollows. Thickness = 0.2 × √width in metres, less on steep ground. The edge of every lobe is a row of round fronts, and theirs again. Flows on slopes keep an empty channel between two banks. The newest flow in a place is up to 11 times younger than its oldest, so they differ in darkness.
+
 ## What makes each of the 24 distances
 
 | Distance | What you see | Why |
@@ -108,10 +126,12 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 - `make lava-check` pours the same lava on slopes turned to six angles. It must run straight down (at most 2.8° off), equally far (within 2%, with cells of 125 m or 250 m), and no lava may get lost (under 0.01%).
 - Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). With cells of 250 m, directions of the fine texture against the grid are 0.90 to 1.15 of the mean, on the Galápagos 0.92 to 1.13. Roughness at 750 m is 4.8 m, on the Galápagos 8.2 m, where gravity is half as strong.
-- For the large scale: Io and Venus. Not done yet.
+- For the large scale: by eye against Venus and Io. Nothing measured yet.
 
 ## What is simulated now
 
 [`lava.cpp`](../simulate/lava.cpp) grows several volcanoes together on 160 km of ground that starts flat within half a metre: first in cells of 1 km, then each finer layer of lava in cells half as wide. Run it with `make volcano`, then `build/volcano <folder> 160000 1000 3000 2500 1200`: 2,100 eruptions in 16 seconds.
 
-Still missing: the whole planet, ash, sulphur, frost, rain, gas plains, and the step from 125 m to 24 cm.
+The whole planet: `build/vesper <data> 3`, cells of 11 km, 8 minutes on 16 cores. No lava is lost: less than 0.0001 of it runs too far. Refining takes 65 to 160 ms for a tile on one core.
+
+Still missing: ash, frost, rain, gas plains, valleys on old volcanoes. Sulphur is only the time since the last eruption. The whole planet and the volcano region are not joined: near a volcano, refined flows come from the rule, not from its own vents.

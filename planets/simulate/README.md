@@ -38,3 +38,5 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `gas_x` `gas_y` `gas_z` | m/s | gas | wind as a vector in space, not east and north |
 | `gas_ice`, `gas_haze` | 0-1 | gas | ammonia ice of the white deck; brown haze made by sunlight |
 | `gas_fuel` | 1 | gas | warm damp air waiting below; near 1 a storm breaks out |
+| `born`, `vent` | year | vesper | when the lava on top came out; when a vent last opened here. Counted from the start of the simulation |
+| `supply` | 1 | vesper | how strongly hot rock rises below |

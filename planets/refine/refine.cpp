@@ -4,6 +4,7 @@
 // tile, and heights are whole numbers of steps, so their differences do not depend on the base of the tile.
 #include "refine.hpp"
 #include "craters.hpp"
+#include "lava.hpp"
 #include "plants.hpp"
 #include "shore.hpp"
 #include <limits>
@@ -237,6 +238,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
   for (L l : parent.layers()) {
     if (l == L::ground || l == L::water || l == L::drains_to || l == L::river_x || l == L::river_y || l == L::river_height || l == L::catchment || l == L::bed_height || l == L::ledge) continue;
     if (child.id.planet == CINDER && made_here(l)) continue;
+    if (child.id.planet == VESPER && lava_makes(l)) continue;
     if (whole(l)) {
       const uint8_t* a = parent.raw<uint8_t>(l); uint8_t* b = child.raw<uint8_t>(l);
       for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) b[y * SIDE + x] = a[(y0 + (y + BORDER) / 2) * SIDE + x0 + (x + BORDER) / 2];
@@ -244,10 +246,11 @@ Tile refine(const Tile& parent, int qx, int qy) {
     }
     load(parent, l, x0, y0, p.data());
     spread(p.data(), c.data(), 4, P - 4, 0x1p-20f);
-    bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::flow_e && l != L::flow_n && l != L::bed_height && l != L::shore;
+    bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::flow_e && l != L::flow_n && l != L::bed_height && l != L::shore && l != L::lava_e && l != L::lava_n;
     store(child, l, c.data(), amount);
   }
   if (child.id.planet == CINDER) { craters(parent, qx, qy, child); return child; }  // no water: the impacts make the shape
+  if (child.id.planet == VESPER) { lava(parent, qx, qy, child); return child; }  // flow on flow
   static thread_local Parent r; static thread_local Lines lines; static thread_local F smooth(CC), change(CC), hold(CC); const float unit = step(child.id.level);
   static thread_local F hardness(PP), to(PP), loose(PP), water(PP), covered(CC); const bool known = parent.has(L::drains_to);
   auto read = [&](L l, F& into, float missing) { if (parent.has(l)) load(parent, l, x0, y0, into.data()); else std::fill(into.begin(), into.end(), missing); };

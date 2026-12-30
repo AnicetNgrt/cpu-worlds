@@ -35,7 +35,7 @@ Exact definitions, in code: [`planets/state/sphere.hpp`](../planets/state/sphere
 **Where tiles come from**
 
 - **Stored levels** come from the big simulations and lie on VMs, named `planet-face-level-x-y.tile`.
-- **Refined levels** are computed when needed: [`refine(parent, quarter_x, quarter_y) → child`](../planets/refine/refine.hpp). Same input, same output, on every machine. The ground of four children averages back to their parent within 2 mm.
+- **Refined levels** are computed when needed: [`refine(parent, quarter_x, quarter_y) → child`](../planets/refine/refine.hpp). Same input, same output, on every machine. The ground of four children averages back to their parent within 2 mm. On Vesper 99 of 100 cells stay within the thickness of a lava front, 1.2 × √(cell width) in metres, or a tenth of a cell if that is more: every level lays its lava flows anew, so no coarse edge stays behind under a sharp one.
 - Streams and valleys go on in the child when the parent has `drains_to`, `catchment`, `river_x`, `river_y` and `river_height`. The program that makes a stored tile writes them, see [`refine.hpp`](../planets/refine/refine.hpp) and `sample.cpp`. Without them the child is only smooth.
 - Always refine from the finest stored tile, one level at a time. Never start from another place in the chain.
 - Caves, arches and overhangs will be extra volume blocks attached to a tile. Not in version 1.
