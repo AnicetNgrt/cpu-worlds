@@ -172,3 +172,37 @@ Checked on real river-cut mountains without old ice (middle of Taiwan, 61 km, ce
 | Half width 100 m above the floor | 240 m | 300 m | |
 
 The solver loses 2.6% of the snow at the coldest, under 0.2% in a mild climate. Known faults: troughs are still a little too V-shaped, and high ground between the ice streams changes too little.
+
+## Climate
+
+Code: [`climate.cpp`](../simulate/climate.cpp) (columns of air, ground and sea), [`climate_flow.hpp`](../simulate/climate_flow.hpp) (moving air). Input: ground, water, ice and the numbers at the top of this page. No belt, wind cell, desert or monsoon is written anywhere: they come out.
+
+| Part | Rule | Source |
+| --- | --- | --- |
+| Moving air | Primitive equations in 10 layers that follow the ground, solved with spherical harmonics, half-implicit steps | Hoskins and Simmons 1975; Simmons and Burridge 1981 |
+| Sunlight | Daily mean by latitude and date from tilt, year and distance; absorbed by vapour, sent back by cloud, snow, ice, dry ground | Geometry |
+| Heat to space | Grey air whose thickness grows with its vapour, so warm wet air holds more heat | Byrne and O'Gorman 2013 |
+| Showers | A column that a rising wet parcel can overturn leans toward the parcel's warmth within 2 hours; what no longer fits rains out | Frierson 2007 |
+| Steady rain | Air over 100% rains | Clausius and Clapeyron |
+| Mixing near the ground | Grows with shear and with air warmed from below | Louis 1979 |
+| Vapour | Read where the air came from; one factor for the planet keeps the total exact | Staniforth and Côté 1991 |
+| Ground | Holds 150 mm of water. The fuller it is, the more rain runs off. Snow whitens it and melts into it | Manabe 1969 |
+| Sea | 40 m follow the seasons. Wind turns great gyres, with a narrow warm current on their west side; wind along a coast pushes the top layer away and cold water rises | Stommel 1948; Ekman 1905 |
+| Sea ice | Grows by the heat that leaks through it, whitens the sea | Semtner 1976 |
+| Rain on single mountains | Wet wind that climbs makes drops; they need about 1,000 s to form and 1,000 s to fall, so rain lands past the slope and the far side stays dry | Smith and Barstad 2004 |
+
+What follows for Pelagos: the turning at the ground is 1.17 times slower than on Earth and the planet 1.57 times larger, so storms are smaller against the globe. Gravity is higher, so dry air cools by 11.7 K for each km it rises, against 9.8 K on Earth.
+
+Six numbers are not from first principles: how much heat and how much sunlight dry air and vapour hold back, how white clouds are, and how much heat they hold. They are set once on the real Earth, where the answer is known, and then used unchanged.
+
+**Check.** [`check/climate.py`](../check/climate.py) puts the real heights of Earth in, and compares with WorldClim 2.1 on land and NOAA everywhere. First version, 21 waves, fourth year from rest, cells of 20 km, weighted by area:
+
+| | Ours | Measured | Correlation |
+| --- | --- | --- | --- |
+| Warmth on land | 16.5 °C | 13.1 °C | 0.98 |
+| Half swing of the year on land | 11.6 K | 9.7 K | 0.88 |
+| Rain on land | 755 mm/year | 795 mm/year | 0.55; 0.68 for its square root |
+| Rain everywhere | 943 mm/year | 983 mm/year | 0.29 |
+| Wind to the east over sea, January and July | | | 0.47 and 0.59 |
+
+Known faults: the tropics are too warm, the rain belt over the sea sits on the equator instead of 5° to 8° north of it, and dry seas west of continents are not dry enough.

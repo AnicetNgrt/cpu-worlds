@@ -30,3 +30,6 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | Odin dev-2026-12a | https://github.com/odin-lang/Odin | zlib | `ports/odin`, same |
 | Blood 0.0.28 | https://github.com/anomalyco/blood | MIT | `ports/blood`, same |
 | Rattle | https://github.com/anthropics/rattle | Apache-2.0 | `ports/rattle`, built on a VM, not copied here |
+| ETOPO 2022, heights of Earth at 60 s | [NOAA NCEI](https://www.ncei.noaa.gov/products/etopo-global-relief-model) | Public domain | `planets/check/climate.py`, downloaded on VMs, not in Git |
+| WorldClim 2.1, rain and warmth by month | [WorldClim](https://worldclim.org/data/worldclim21.html), Fick and Hijmans 2017 | Free for research and other use that does not pass the data on | Same: only compared with, never in the game or in Git |
+| GPCP rain, NCEP/NCAR winds and warmth, 1991-2020 | [NOAA PSL](https://psl.noaa.gov/) | Free with credit | Same |
