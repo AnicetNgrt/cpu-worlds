@@ -5,7 +5,7 @@ Both get the same camera and the same drawing script, the caller's own from draw
 import fcntl, json, os, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
-THREADS = 4  # for each of the two, the builder also builds releases
+THREADS = 8  # one side draws at a time, the builder also builds releases
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE + '/draw')
 from draw import Renderer
@@ -23,7 +23,7 @@ def main():
     began = time.time()
     both = [ready(c) for c in commits]
     built = time.time() - began
-    os.nice(10)
+    os.nice(19)
     os.makedirs(out, exist_ok=True)
     with open('/tmp/cpuw-pairs.lock', 'w') as lock, tempfile.TemporaryDirectory() as work:
         fcntl.flock(lock, fcntl.LOCK_EX)  # two pairs at once would disturb each other's numbers
