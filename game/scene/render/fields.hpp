@@ -1025,7 +1025,7 @@ struct Stratum {
         // finest slope used by a trunk is the 30 m carrier (index 9).
         if constexpr(rooting){
             origin=float(s.h);
-            if(k==11||k==12)originTint=float(pigment);
+            if(k==8||k==11||k==12)originTint=float(pigment);      // the bands whose steps are taken out again
             wavelengthMeters=float(w);
             if(k>=10){gradient={};return s.h;}
         }

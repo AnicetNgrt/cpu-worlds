@@ -16,7 +16,7 @@ struct Sample{D h,u,v,w;};
 struct Roots{
     // The snow seal in jointbed::anchors also consumes the local chip
     // height at k=13, including when a full seed batch supplies the bed.
-    Float dx[10],dy[10],dz[10],origin[octaves],base[2];
+    Float dx[10],dy[10],dz[10],origin[octaves],base[3];      // base: the smooth value of bands 11, 12 and 8, without their steps
     D bed,plate,ridge,summit,apron,weathering;
 
     // The local unit cube is small enough for 32-bit lattice arithmetic
@@ -65,7 +65,7 @@ struct Roots{
         }
         return {h,(du-v*gx)*scale,(dv-v*gy)*scale,(dw-v*gz)*scale};
     }
-    static Sample slopeField(Q seed,D x,D y,D z,int k){
+    static Sample slopeField(Q seed,D x,D y,D z,int k,Float* tint=nullptr){
         if(k==2||types[0][k]==5)return ridgeField(seed,x,y,z,k==2);
         D a=Grid::hash(seed),b=Grid::hash(seed+pitchX),c=Grid::hash(seed+pitchY),d=Grid::hash(seed+pitchX+pitchY);
         seed+=pitchZ;
@@ -74,6 +74,7 @@ struct Roots{
         D p0=a+(b-a)*u,q0=c+(d-c)*u,p1=e+(f-e)*u,q1=g+(h-g)*u;
         D h0=p0+(q0-p0)*v,h1=p1+(q1-p1)*v;
         D val=h0+(h1-h0)*w;
+        if(tint)*tint=narrow(val);
         D a0=(b-a)+(d-c-(b-a))*v,a1=(f-e)+(h-g-(f-e))*v;
         D du=6.*x*(1.-x)*(a0+(a1-a0)*w);
         D dv=6.*y*(1.-y)*((q0-p0)+(q1-p1-(q0-p0))*w);
@@ -140,7 +141,7 @@ struct Roots{
             Q seed=code(i,k)*pitchX+code(j,k)*pitchY+code(m,k)*pitchZ+
                    uint32_t(int(planets[0][3])+k*231)*0x29184e6du;
             if(k<10){
-                Sample s=slopeField(seed,u-i,v-j,l-m,k);
+                Sample s=slopeField(seed,u-i,v-j,l-m,k,k==8?base+2:nullptr);
                 warp=s.h;
                 auto slope=[&](int a){return narrow((b[a]*s.u+b[a+3]*s.v+b[a+6]*s.w)*height[k]/w);};
                 Float coupling=narrow((s.u*.391-s.v*.277+s.w*.197)*height[k]);
@@ -165,7 +166,7 @@ struct Roots{
     void restore(int lane,Stratum* layers)const{
         for(int k=0;k<10;k++)layers[k].gradient={dx[k][lane],dy[k][lane],dz[k][lane]};
         for(int k=6;k<(jointbed::landForms?octaves:14);k++)layers[k].origin=origin[k][lane];
-        layers[11].originTint=base[0][lane];layers[12].originTint=base[1][lane];
+        layers[11].originTint=base[0][lane];layers[12].originTint=base[1][lane];layers[8].originTint=base[2][lane];
     }
 };
 static_assert([](){
