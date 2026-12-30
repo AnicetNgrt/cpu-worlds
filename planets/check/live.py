@@ -14,7 +14,7 @@ def distances(places):
     for name, planet, place, radius in places:
         for i, w in enumerate(WIDTHS, 1):
             if w < radius * 3.2 and (planet != 1 or w > 1e5):  # Aurelia has no ground
-                print(f'{name}-{i:02d} {planet} {place} {max(w / 1.956, .4):.2f} 90 0 {40 if w > 2e6 else 28} 960 540')
+                print(f'{name}-{i:02d} {planet} {place} {max(w / 1.956, .4):.2f} 90 0 30 960 540')
 
 
 def costs(folder):  # the last drawing of each view: the first one also fills memory

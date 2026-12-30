@@ -6,17 +6,17 @@ What gives the live game's nature away, worst first. Seen at full size on 30 Dec
 | --- | --- | --- | --- |
 | 1 | waterfall-3km, snow-3km, rivers-down | Rivers are dark grooves of one width. They start and stop at nothing, also on snow, sand and hilltops. No valley leads to them | rivers |
 | 2 | space-pelagos-far-side, continent-dunes | Orange land that looks dry is full of lakes. Lakes that did dry out leave no pale clay, no salt | rivers, climate, materials |
-| 3 | continent-dunes | Yellow and orange squares on green land | wind, climate |
+| 3 | continent-dunes | About 12 pale squares near the land bridge, an orange chequerboard at the right edge | wind, climate |
 | 4 | space-pelagos | Continents with ruler-straight sides, snow as one straight white bar | crust, ice |
 | 5 | space-aurelia | Orange and white herringbone cloth in place of bands | gas |
 | 6 | vesper-pole, vesper-60km | A star of rays at the pole. Two-coloured cow spots from 50 to 1,200 km | volcanoes |
 | 7 | space-pelagos, space-glacia | Clouds are torn flakes, no fronts and no spirals | climate |
-| 8 | waterfall-own | Waterfalls are flat strips with square ends, in tubes of wax | coasts, materials |
+| 8 | waterfall-own | Low waterfalls are stacked tiles with square ends, in tubes of wax. The high one holds | coasts, materials |
 | 9 | canyon-rim-own, volcano-own | Rock like melted wax: no joints, no blocks, no scree | materials, refinement |
 | 10 | cinder-ground, cinder-down, space-cinder | Smooth clay without dust. Small craters all one bowl, like bubbles from above. Large ones without terraces or thrown-out rock | impacts, materials |
 | 11 | waterfall-3km, snow-ground | Snow is a thin film: no depth, no drifts, dark web lines show through | ice, materials |
 | 12 | glacia-15, glacia-16, vesper-15, vesper-16 | A weave of squares along the grid, at 22 and 50 km. On Glacia also at 180 m | ice, volcanoes |
-| 13 | waterfall-3km, palm-island-1km | Rings and stripes like contour lines | refinement, coasts |
+| 13 | palm-island-1km | Stripes like contour lines | refinement, coasts |
 | 14 | vesper-3km, vesper-08 to 13 | Glowing worm cracks, equally dense everywhere | volcanoes |
 | 15 | dunes-down, dune-field-60km | A net of equal waves, no single wind | wind |
 | 16 | canyon-rim-60km, birch-wood-60km | No valleys at all between 1 and 50 km, only speckled colour | refinement, plants |
@@ -25,7 +25,7 @@ What gives the live game's nature away, worst first. Seen at full size on 30 Dec
 | 19 | birch-wood-own, palm-island-own | Heavy dark leaves, no bushes, all palms alike | plants |
 | 20 | pack-ice-60km | Floes of one size like confetti, not one broken sheet | ice |
 
-From 1 km up, all views are milky since the new light curve (c37e74f): dark parts are lifted, bright ones are not (engine). Good, must not get worse: fjord-3km, fjord-own, volcano-1km, glacia-ground, lake-shore-own, vesper-cone-own, cinder-60km, dune-field-own, the canyon as a whole view.
+Good, must not get worse: fjord-3km, fjord-own, volcano-1km, glacia-ground, lake-shore-own, vesper-cone-own, cinder-60km, dune-field-own, fjord-3km with a low sun, lava and moonlight at night, the canyon as a whole view.
 
 ## State by distance
 
