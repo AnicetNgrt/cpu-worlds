@@ -207,7 +207,7 @@ class Releases:
                 break
         for c in checks:
             if f"{c['commit']}.ask" in files:
-                self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'died', 'asked')}, 'answered': c['answered'] or (time.time() if c['died'] else None)}, files)
+                self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {k: c[k] for k in ('commit', 'passed', 'flown', 'died', 'asked', 'answered')}, files)
         now = line(private, 'state')['round']
         target = live if live and self.ours(live) else next((c['commit'] for c in checks if c['passed']), None)
         if target and code(target) != now['code']:

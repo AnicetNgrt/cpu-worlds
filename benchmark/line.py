@@ -229,10 +229,11 @@ def checks(db):
         if not runs:
             continue
         flown = sum(r['state'] in ('done', 'failed') for r in runs)
-        if flown == len(runs) and not v['answered']:
-            db.execute('update version set answered=? where id=?', (time.time(), v['id']))
+        answered = v['answered'] or (time.time() if died or flown == len(runs) else None)
+        if answered != v['answered']:
+            db.execute('update version set answered=? where id=?', (answered, v['id']))
         out.append({'commit': v['name'], 'passed': False if died else True if flown == len(runs) else None, 'flown': flown, 'of': len(runs), 'died': died, 'asked': v['asked'], 'began': v['began'],
-                    'answered': v['answered'], 'program': v['program'], 'code': v['code'], 'committed': v['committed']})
+                    'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed']})
     return out
 
 
