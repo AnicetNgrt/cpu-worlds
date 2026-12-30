@@ -31,6 +31,9 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `receiver` | cell number, as the bits of a uint32 | rivers | the neighbour this cell drains into; itself at the end |
 | `sand` | m | wind | depth of loose sand |
 | `ice_slide` | m/year | ice | speed of the ice over its bed; 0 where it is frozen on |
+| `gain` | m/year | glacia | snow minus loss to the dry air, as ice |
+| `line_height`, `line_width` | m | glacia | height and full width of the greatest ridge or band that crosses the cell; `line_e`, `line_n` (m) lead from the middle of the cell to its crack, `crack_direction` is its run |
+| `chaos` | 0-1 | glacia | share of the shell that broke up over a hot vent and froze again |
 | `rain_swing` | -1 to 1 | nobody yet; `plants` then takes it from `rain_1..12` and `warmth_1..12` | season of the rain: rain of a month = mean × (1 + swing × cosine), 1 when it all falls in the warm half of the year, -1 in the cold half |
 | `ground_start` | m | crust | ground before rain, ice and wind worked on it |
 | `gas_thick` | 1 | gas | thickness of the cloud layer, against its mean |

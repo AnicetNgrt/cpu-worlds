@@ -28,7 +28,7 @@ An ocean under a moving shell of ice, with a few rock islands that stand in its 
 1. It formed far out, where ice is solid, and kept its water.
 2. The star was 25% dimmer. Glacia froze over within its first hundred million years and never thawed.
 3. Rime moved out until month and day were equal. Since then the bulge under Rime stands still and only breathes.
-4. Hot spots under the rock floor built volcanoes. Most drown in the ocean. A few hundred reach the shell, and about a tenth break through it.
+4. Hot spots under the rock floor built volcanoes. Most drown in the ocean. About a thousand reach the shell, and some twenty break through it.
 5. Radioactive heat fades, so the shell thickens by about 1 m in a million years and stays under tension. Cracks heal and open again.
 
 ## The shell
@@ -37,11 +37,11 @@ An ocean under a moving shell of ice, with a few rock islands that stand in its 
 | --- | --- | --- | --- |
 | Heat from the rock | 3 × 10⁻¹² W/kg (chosen, half of Earth's) | 28 mW/m² | |
 | Heat of the tide | stretching, squared, × stiffness × rate, in the warm lower half where the ice relaxes about once a day | 10 mW/m² on average, 4 under Rime, 16 at the poles | Tobie and others 2003; Ojakangas and Stevenson 1989 |
-| Thickness | 567 / heat × ln(262 K / surface). Cold ice carries heat better | 3.6 km at the equator, 5 on average, up to 9 where the floor is cold | Klinger 1980 |
-| Height above the water | 11.5% of the thickness | 570 m on average. 100 m of relief needs 870 m of thickness | floating |
-| Turning over | Rayleigh number = density · g · 1.6 × 10⁻⁴ · 70 K · thickness³ / (1.3 × 10⁻⁶ · viscosity) | passes 10⁶ only where the shell is thicker than 7 km. There warm ice rises in columns 15 to 20 km apart | Solomatov 1995 |
-| Snow and loss | vapour over ice × wind. 0.3 Pa at 204 K, 0.001 Pa at 172 K | the tropics lose 5 mm a year, high latitudes gain 1 to 3 mm | Warren and others 2002 on sea glaciers |
-| Flow | the shell spreads from where it gains toward where it loses | 1 to 5 m a year toward the equator. No ice is older than about 3 million years | Goodman and Pierrehumbert 2003 |
+| Thickness | 567 / heat × ln(262 K / surface). Cold ice carries heat better | 4.5 km on average, thinnest at the equator, a few hundred metres over hot vents | Klinger 1980 |
+| Height above the water | 11.5% of the thickness | 520 m on average. 100 m of relief needs 870 m of thickness | floating |
+| Turning over | Rayleigh number = density · g · 1.6 × 10⁻⁴ · 70 K · thickness³ / (1.3 × 10⁻⁶ · viscosity) | passes 10⁶ only where the shell is thicker than 7 km. It is nowhere that thick, so no warm columns rise | Solomatov 1995 |
+| Snow and loss | vapour over ice × wind. 0.3 Pa at 204 K, 0.001 Pa at 172 K | the tropics lose 2 to 6 mm a year, high latitudes gain 1 to 3 mm. Low warm vents lose up to 13 | Warren and others 2002 on sea glaciers |
+| Flow | the shell spreads from where it gains toward where it loses | 1 to 2 m a year toward the equator, up to 8 where rock is in the way | Goodman and Pierrehumbert 2003 |
 | Refreezing | what the tropics lose at the top freezes on at the bottom | after a million years the ice at the surface is sea ice: clear, blue, with salt | same |
 
 ## Cracks
@@ -60,7 +60,7 @@ Tension comes from three causes, and they work together: the thickening shell (s
 
 ## Rock islands and grounded ice
 
-The ice cannot push through rock. Upstream it is squeezed and thrown up in ridges, at the sides it shears and breaks, and downstream it pulls apart and leaves a wake of open water that freezes to thin, flat, dark ice, tens of km long. Stones fall on the ice from the cliffs and travel in lines for hundreds of km. Where the floor is less than about 4 km deep the shell rests on it, drags, and flows slower than its surroundings.
+The ice cannot push through rock. Upstream it is squeezed and thrown up in ridges, at the sides it shears and breaks, and downstream it pulls apart and leaves a wake of open water that freezes to thin, flat, dark ice, tens of km long. Stones fall on the ice from the cliffs and travel in lines for hundreds of km. Where the floor is less than about 4 km deep the shell rests on it, drags, and flows slower than its surroundings. Its foot holds 1 bar, so its top rises as the root of the way to open water: 1 km after 50 km.
 
 ## Surface
 
@@ -99,3 +99,13 @@ Width of the picture and size of a pixel: as in [pelagos.md](pelagos.md).
 | 6,000 km | long cracks round the point under Rime, chains of islands over hot spots |
 | 13,500 km | pale poles, blue and brown tropics |
 | 30,000 km | a pale world with a darker belt and fine lines |
+
+## Simulated
+
+`make build/glacia`, then `glacia <data> <level>`. Every level has the same volcanoes. Cracks grow on level 2 cells and are drawn on finer ones, so from level 2 on they are nearly the same. Level 3 (8.4 km cells, 25 million) takes 4 to 5 minutes and 9 GB on a busy VM with 16 cores.
+
+- **Order:** floor (900 million years of hot columns under a turning crust), then air, shell and flow three times in turn, then cracks (20 times 5,000 years while the shell slips under the bulge), then the surface.
+- **Solver:** on a smooth field with a known answer the mean error is 0.03% at levels 1 and 2, with nothing to see at the cube edges.
+- **Balance:** snow and loss cancel to under 0.001 mm a year over the planet.
+- **Cracks:** 287,000, together 58 million km, the longest 7,200 km. In 2% of the cells the flow has pulled a band wider than 3 km open.
+- **Not simulated yet:** single plates in chaos, lines shifted along younger ones, wear of the rock islands by ice, wind-cut snow. Ground finer than the cells only gets smoothed.
