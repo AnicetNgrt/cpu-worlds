@@ -51,25 +51,31 @@ static std::atomic<long long> counted[2]; // instructions and cache misses of th
 static peri_glow::Grid lights; // of the last picture
 static bool draw(const Camera& c, uint8_t* rgb, int threads, const Way& way, float* cost, Spent& spent) {
     const int nx = (c.w + way.wide - 1) / way.wide, ny = (c.h + way.high - 1) / way.high, n = nx * ny;
-    std::atomic<int> next{int(int64_t(n) * way.part / way.parts)}; const int last = int(int64_t(n) * (way.part + 1) / way.parts);
+    const int first = int(int64_t(n) * way.part / way.parts), last = int(int64_t(n) * (way.part + 1) / way.parts);
+    std::atomic<int> next{first}; std::vector<std::atomic<int>> rows(static_cast<size_t>(n)); // of each tile: how many of its rows are taken
+    std::vector<std::atomic<long long>> spentOn(static_cast<size_t>(n)); // nanoseconds, by all who drew at the tile
     std::atomic<bool> bad{false}; std::vector<double> done(static_cast<size_t>(threads));
     const double from = seconds(CLOCK_MONOTONIC); renderBeamBegin(&c, 1); spent.begin = seconds(CLOCK_MONOTONIC) - from;
     counted[0] = counted[1] = 0; lights.reset(0, 0, c.w, c.h);
     #pragma omp parallel num_threads(threads)
     {
         const peri_glow::Scope shine(lights); const Counter count; const long long before[2] = {count(0), count(1)};
-        for (int j; (j = next++) < last;) {
+        const auto draw = [&](int j) {
             const int x0 = j % nx * way.wide, y0 = j / nx * way.high, x1 = std::min(c.w, x0 + way.wide), y1 = std::min(c.h, y0 + way.high);
+            int y = rows[size_t(j)].fetch_add(way.rows); if (y0 + y >= y1) return;
             const double a = seconds(CLOCK_THREAD_CPUTIME_ID);
             peri::colonies::Aperture all{}; all.include({0, c.w, 0, c.h}); peri::colonies::workerFrame = all;
             peri::geo::gardenPieces = {}; peri::geo::gardenBand = {0, c.h, 0, c.w};
-            try { for (int y = y0; y < y1; y += way.rows) renderStrided(c, x0, x1, y, std::min(y1, y + way.rows), rgb + 3 * (size_t(y) * c.w + x0), c.w); } catch (...) { bad = true; }
+            try { for (; (y += y0) < y1; y = rows[size_t(j)].fetch_add(way.rows)) renderStrided(c, x0, x1, y, std::min(y1, y + way.rows), rgb + 3 * (size_t(y) * c.w + x0), c.w); } catch (...) { bad = true; }
             peri::geo::gardenPieces = {}; peri::geo::gardenBand = {}; peri::colonies::workerFrame = {};
-            cost[j] = float(seconds(CLOCK_THREAD_CPUTIME_ID) - a);
-        }
+            spentOn[size_t(j)] += (long long)((seconds(CLOCK_THREAD_CPUTIME_ID) - a) * 1e9);
+        };
+        for (int j; (j = next++) < last;) draw(j);
+        for (int j = last; j-- > first;) draw(j); // no tile left: help with the rows that others have not begun
         done[size_t(omp_get_thread_num())] = seconds(CLOCK_MONOTONIC);
         for (int i = 0; i < 2; ++i) counted[i] += count(i) - before[i];
     }
+    for (int j = first; j < last; ++j) cost[j] = float(double(spentOn[size_t(j)]) * 1e-9);
     const double end = *std::max_element(done.begin(), done.end()); spent.idle = 0; for (double t : done) spent.idle += end - t;
     return !bad;
 }
