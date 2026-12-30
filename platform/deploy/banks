@@ -52,8 +52,12 @@ for _ in range(4):
         if good: quiet.append(jobs[job])
         else: drop(jobs[job])
 
-def join(vm): return run(here / 'net/net', 'join', vm, vm.replace('_', '-'), limit=200).split()[-1]
-addresses = list(everyone.map(join, quiet))
+def join(vm):
+    for last in (False, True):
+        address = run(here / 'net/net', 'join', vm, vm.replace('_', '-'), limit=200).split()[-1]
+        if address.startswith('10.88.'): return address
+        if last: raise RuntimeError(f'{vm} got no address: {address}')
+addresses = list(cf.ThreadPoolExecutor(4).map(join, quiet))  # the builder refuses many logins at the same time
 say(len(addresses), 'in the private network')
 print(run(BOAT, 'ssh', builder, f'node ~/cpuw/source/platform/deploy/builder/game.mjs bank {" ".join(addresses)}', limit=1500))
 say('ready for a version:', ' '.join(addresses))
