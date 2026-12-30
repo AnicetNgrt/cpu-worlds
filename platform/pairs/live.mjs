@@ -1,6 +1,7 @@
 // Flies to places on the live link in Chrome, like a player, and saves the finished picture with its exact camera. Run on a VM with Chrome:
 //   node live.mjs OUT PLACE... < LINK      PLACE: an id of game/places. Makes OUT/PLACE.png and OUT/PLACE.json, a camera for game/draw and tools/pair
 // The picture and its pose come from the game's own "Save view" (F8), the date in the sky from the picture's header.
+import {spawn} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 const [out, ...places] = process.argv.slice(2), url = readFileSync(0, 'utf8').trim(), sleep = ms => new Promise(r => setTimeout(r, ms));
 mkdirSync(out, {recursive: true});

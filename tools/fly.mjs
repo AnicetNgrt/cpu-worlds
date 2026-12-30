@@ -107,9 +107,10 @@ async function fly(flight) {
     if (part === 'walk') { await key('keyUp'); await sleep(800); }
     if (!r) return record(flight, part, seconds, {error: why('the page was replaced or reloaded')});
     record(flight, part, seconds, r);
+    if (part !== 'arrive') continue; // before it moves, so that every run has the same view
+    const shot = await cdp('Page.captureScreenshot', {format: 'jpeg', quality: 88});
+    if (shot?.data) writeFileSync(`${out}/${flight}.jpg`, Buffer.from(shot.data, 'base64'));
   }
-  const shot = await cdp('Page.captureScreenshot', {format: 'jpeg', quality: 88});
-  if (shot?.data) writeFileSync(`${out}/${flight}.jpg`, Buffer.from(shot.data, 'base64'));
 }
 
 function end(code, error) {
