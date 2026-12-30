@@ -1821,7 +1821,6 @@ struct Frame {
                 desertRise-=mobile*std::clamp(stone,-spare,spare);
                 if(desert.openSquare<=0.f)
             desertRise=dunes::setback::constrain<false>(id,desert.eye,desertRise).depth;
-            if(id==0)desertRise*=float(1.-landSheet.inside);      // the sheet knows its own sand
         desert.rise=desertRise;
                 desert.over=dunes::curve(desertRise/1.5f);
                 desert.close=desertRise>.02f;
