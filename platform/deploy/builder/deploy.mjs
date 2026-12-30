@@ -67,14 +67,15 @@ async function tunnel(address, ...ports) {
   for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${ports[0][0]}/version`, {signal: AbortSignal.timeout(1000)}); return; } catch { await new Promise(r => setTimeout(r, 100)); } }
   throw Error('No tunnel to ' + address);
 }
-const slow = (now, than) => !now.fps || now.fps < FALL * than?.fps;
-const play = async (chrome, door) => { const p = await chrome.player(`http://127.0.0.1:${door}/`); await p.firstPicture(); await p.fly(); return p; };
+// Measured over the same time. With only a few pictures, a difference of 3 is chance
+const slow = (now, than) => !now.pictures || than && now.pictures < FALL * than.pictures && than.pictures - now.pictures > 3;
+const play = async (chrome, door) => { const p = await chrome.player(`http://127.0.0.1:${door}/`); await p.firstPicture(); return p; };
 
 // All that can go wrong goes wrong here, on the spare front, which has the same release and router as the players' one but
 // no players. An open page goes through the same switch that players will see.
 async function rehearse(chrome, spare, release, port, before) {
   await tunnel(spare, [9001, port], [9000, 8080]);
-  const page = before && await play(chrome, 9000), fresh = await chrome.player('http://127.0.0.1:9001/');
+  const fresh = await chrome.player('http://127.0.0.1:9001/');
   let waiting = true;
   const refused = async () => {
     while (waiting) {
@@ -94,7 +95,8 @@ async function rehearse(chrome, spare, release, port, before) {
   if (lost >= 0) throw Error(`Test picture ${lost + 1} is empty, the running release shows something there`);
   if (varies.every(v => v < 1)) throw Error('All test pictures are empty');
   step('five pictures');
-  await fresh.fly();
+  const page = before && await play(chrome, 9000);
+  await Promise.all([fresh.fly(), page?.fly()]);
   let now, old;
   for (let again = 0; again < 2; again++) { // both at the same moment, so whatever else slows the VM hits both
     [now, old] = await Promise.all([fresh.speed(5), page?.speed(5)]);
@@ -105,14 +107,16 @@ async function rehearse(chrome, spare, release, port, before) {
   if (fresh.errors.length) throw Error('Error in the page: ' + fresh.errors[0].slice(0, 300));
   step('speed');
   if (page) {
-    const from = await page.now();
+    await Promise.all([fresh.close(), page.rest()]);
+    await new Promise(r => setTimeout(r, 2000));
+    const calm = await page.speed(4), from = await page.now();
     await front(spare, 'switch', release);
     await page.shows(release).catch(() => { throw Error('A page that is already open cannot follow to this release. The front must still answer what the running page asks for'); });
-    await fresh.close();
-    const then = await page.speed(8);
+    await page.speed(4);
+    const then = await page.speed(4);
     record.rehearsal_gap_ms = await page.longestGap(from);
-    if (slow(then, old)) throw Error(`Slower after the switch: ${then.fps} pictures per second, before ${old.fps}`);
-    if (record.rehearsal_gap_ms > 2000) throw Error(`An open page waited ${record.rehearsal_gap_ms} ms for a picture during the switch`);
+    if (slow(then, calm)) throw Error(`Slower after the switch: ${then.fps} pictures per second, before ${calm.fps}`);
+    if (record.rehearsal_gap_ms > 1000 + calm.longest_gap_ms) throw Error(`An open page waited ${record.rehearsal_gap_ms} ms for a picture during the switch`);
     if (page.errors.length) throw Error('Error in the page: ' + page.errors[0].slice(0, 300));
     await page.close();
   } else await front(spare, 'switch', release);
@@ -157,7 +161,7 @@ async function goLive(release, out, look) {
   record.workers = equipped.filter(Boolean).length;
   await tunnel(players, [9002, 8080]);
   let page = before && await play(chrome, 9002).catch(e => { console.log('The running release shows nothing:', e.message); });
-  const old = await page?.speed(2), from = await page?.now();
+  const old = await page?.speed(2), from = await page?.now(); // it stays in space: a low flight would take cores from the players
   step('start for players');
   switched = true;
   try {

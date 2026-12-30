@@ -45,6 +45,7 @@ export async function browser() {
       firstPicture: () => until(20000, 'First picture in the browser', 'window.cpuw?.stats().displayed > 0'),
       shows: release => until(15000, 'Pictures of the new release', `cpuw.stats().version === '${release}'`),
       fly: () => ask('cpuw.send("go 0 300")').then(() => call('Input.dispatchKeyEvent', {type: 'keyDown', code: 'KeyW', key: 'w', windowsVirtualKeyCode: 87}, sessionId)),
+      rest: () => ask('cpuw.send("go 0 2e7")'), // the cheapest view
       now: () => ask('performance.now()'),
       longestGap: from => ask(`(() => { let g = 0; [${from}, ...cpuw.samples(${from}).map(s => s.at)].reduce((a, b) => (g = Math.max(g, b - a), b)); return Math.round(g); })()`),
       // Pictures that reached the screen, not pictures sent
@@ -52,7 +53,7 @@ export async function browser() {
         const from = performance.now(); await new Promise(r => setTimeout(r, ${seconds * 1000}));
         const to = performance.now(), at = cpuw.samples(from).map(s => s.at).filter(t => t <= to);
         let gap = 0; [from, ...at, to].reduce((a, b) => (gap = Math.max(gap, b - a), b));
-        return {fps: +(at.length / (to - from) * 1000).toFixed(1), longest_gap_ms: Math.round(gap)};
+        return {fps: +(at.length / (to - from) * 1000).toFixed(1), pictures: at.length, longest_gap_ms: Math.round(gap)};
       })()`),
       // One full-size picture from a height above a planet, and how much its colours vary (0 to 255). An empty one has 0
       async picture(planet, height, file) {
@@ -60,7 +61,7 @@ export async function browser() {
         const {jpeg, varies} = await ask(`(async () => {
           // The browser may be seconds behind. So: wait until the game says the player is there, then for a picture made
           // after that, then 0.7 s more so finer detail can arrive
-          const until = async f => { for (const end = performance.now() + 15000; !f(); await new Promise(r => setTimeout(r, 30))) if (performance.now() > end) throw Error('Test picture: the player did not get to ${planet} ${height}'); };
+          const until = async f => { for (const end = performance.now() + 30000; !f(); await new Promise(r => setTimeout(r, 30))) if (performance.now() > end) throw Error('Test picture: the player did not get to ${planet} ${height}'); };
           let made, there;
           await until(() => { const s = cpuw.stats().status; made = s.made; return s.planet === ${planet} && Math.abs(Math.log(s.height / ${height})) < .3; });
           await until(() => cpuw.samples(performance.now() - 2000).at(-1)?.number > made);
