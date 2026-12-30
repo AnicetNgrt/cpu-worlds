@@ -1,0 +1,9 @@
+[Unit]
+Description=CPU Worlds, is the game up, every minute
+
+[Timer]
+OnCalendar=*:*:30
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
