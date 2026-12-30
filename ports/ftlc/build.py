@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """build.py OUT   the benchmark's player from the game's own source, compiled and linked by FTLC.
+ONLY=scene,gorge build.py OUT   compiles only these again, to try a change. FTLC_LINK holds more options for the link.
 
 FTLC links only what FTLC compiled, and puts all units together before it makes machine code. So what game/build.py does with
 objects is done here with names: each town gets its own namespaces, and a table of its functions under the number of its slot.
@@ -219,8 +220,10 @@ def main(out):
         sys.exit(f'{failed} parts failed')
     # The controls first: a town asks for its settings while the program starts, and that needs the table of all towns.
     first = ['controls', *(p['name'] for p in t['places']), 'cable', 'traffic', 'core', 'scene', 'player']
+    for n in jobs if only else ():  # the other parts as the last build left them
+        objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')] if n == 'controls' else [f'{WORK}/{n}.o'])
     os.makedirs(out, exist_ok=True)
-    r = subprocess.run([FTLC, '-O3', '-ferror-limit=400', *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
+    r = subprocess.run([FTLC, '-O3', '-ferror-limit=400', *os.environ.get('FTLC_LINK', '').split(), *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-60000:])
     shutil.copy(f'{TOP}/game/settings/worker.json', out)

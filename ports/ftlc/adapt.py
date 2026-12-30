@@ -4,6 +4,10 @@ import hashlib,re,workshare,json
 
 SORTS=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue)\b')  # see same.hpp
 
+# FTLC stops inlining into a function whose frame passes 64 KB, unless it must. The scene's large functions pass that with their
+# first few hundred vectors, and then every sum of 16 lanes was a call that takes and gives its numbers through memory.
+SMALL=re.compile(r'^((?:template<[^<>]*> *)?)inline (?=(?:F|V|I|Mask|bool) \w+)',re.M)
+
 def replace_once(text,before,after):
     if text.count(before)!=1:
         raise ValueError('review changed production expression '+repr(before[:110]))
@@ -22,6 +26,7 @@ def world_state(text):
 
 def adapt(name,text):
     text=SORTS.sub(r'ftl_same::\1',text)
+    if name=='simd.hpp':text=SMALL.sub(r'\1inline __attribute__((always_inline)) ',text)
     if name=='world-state.hpp':text=world_state(text)
     if name=='civ-trim.hpp':
         text=replace_once(text,'#include <malloc.h>','''#include <malloc.h>
