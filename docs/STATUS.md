@@ -28,12 +28,12 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 ## Platform
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine now has our own version of the game, its deployment and its drawing VMs.
-**C++:** 151 of the first sample's 160 runs done, 16 flights, 25 VMs. 2.05 pictures per second over all 16, from 0.46 (Wheel city) to 5.8 (Vesper's ground). All runs of 15 flights gave the same pictures to the byte. Carved town did not: C++ does not draw it the same way twice, cause unknown.
+**C++:** the first scores (16 flights, 2.05 pictures per second) are withdrawn: the benchmark's VMs had old maps, without the newest lakes, rain and ice cracks. A new round runs since 19:45 UTC on up to 100 VMs with today's code: one run for each of the 250 recorded flights, then the films. Every VM now checks its maps before it draws. Found on the way: C++ does not draw Carved town the same way twice, cause unknown.
 **FTLC** draws the game: one flight with 27 of 30 pictures equal to C++, at the volcano the lava fountains are missing. No score until that is right.
 **Odin, Rattle, Blood:** one translation of the whole game for all three, [`ports/translate`](../ports/translate/README.md). First parts compile, no picture yet.
 **Speed of the queue:** up to 384 runs per hour on 25 VMs. All 12,700 runs would take 2 to 3 hours on 370 VMs today; the goal is one. A run spends 160 s on start and warm-up for 31 s of timed drawing.
 **Rules:** a score only with right pictures; languages are compared by their ratio on the same VM, because other people's VMs take processor time.
-**Next:** 100 VMs with one C++ run of every flight, FTLC beside C++, then 370 VMs.
+**Next:** a first score for every flight, FTLC beside C++, then 370 VMs.
 
 **Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery with `tools/pair`.
 
