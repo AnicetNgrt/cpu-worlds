@@ -1,9 +1,10 @@
 # Plants
 
-Trees and grass as real geometry, grown from rules. Triangles come with a part (bark, leaf, needle, blade, straw, ear) and an amount; `planets/materials/` turns those into colour and light.
+Trees, woods and grass as real geometry, grown from rules. Triangles come with a part (bark, leaf, needle, blade, straw, ear) and an amount; `planets/materials/` turns those into colour and light.
 
 - **Trees** ([`tree.cpp`](tree.cpp), values in [`species.def`](species.def)): year by year, every bud saves up growth from the light it gets, then makes new wood. Leaves shade what is below them. A branch whose leaves get too little light dies. Thickness follows the pipe model, and branches bend under their own weight.
 - **Grass** ([`grass.cpp`](grass.cpp)): tufts start every 12 cm and fight for ground during 8 rounds. Winners spread, losers vanish, and that makes the clumps. Blades come out in a golden-angle spiral and bend by their length.
+- **Woods** ([`stand.cpp`](stand.cpp), values in [`stands.def`](stands.def)): seeds fall, trees grow, the taller take the light of the shorter, the shaded die. Seven steps of 25 years, only as far back as the last fire. A list comes out: place, kind, height, crown, trunk, age, how crowded; also dead standing trees and fallen logs.
 - **Coarser versions:** `keep` leaves out leaves or blades in a fixed order and enlarges the rest, so the leaf area stays the same and a finer version only adds.
 
 ## Cost, one core of a 16-core AMD EPYC VM
@@ -18,10 +19,22 @@ Trees and grass as real geometry, grown from rules. Triangles come with a part (
 
 Grass: 7,600 blades per m², 36 bytes and 65 ns each to grow, 429 ns each to shape. That is 80,000 triangles and 3.7 ms per m².
 
+Woods, 85% covered: 8 to 13 ms per hectare, 7 to 11 µs and 36 bytes for each tree. Savanna: 0.7 ms per hectare.
+
+- Neighbouring squares of wood hold the same trees, bit for bit, and the crowns cover as much ground as `tree_cover` asks: within 0.002 for spruce woods, within 0.012 for savanna.
+- A wood thins itself out from 740 to 390 trees per hectare between 30 and 150 years. Mean volume goes with number to the power −1.76; −1.5 is the known law (Yoda and others 1963).
 - Coarser trees keep 98.5 to 101.7% of the leaf area, coarser grass 92 to 95%.
 - Neighbouring squares of grass agree bit for bit.
 - Too slow today: grass near the camera, and coarse spruce, which visits every needle before leaving it out.
 
+## For the engine
+
+1. `stand(seed, face, x0, y0, n, land)` for a square of 64, 128, ... places of level 15 (1.87 m). `land` reads the layers `plant`, `tree_cover`, `plant_height`, `plant_age`, `wetness`.
+2. A few shapes for each kind and size: `grow(TREES[kind], seed, years, site)`, then `shape(tree, keep, thinnest)` for each distance. Turn and stretch them to the `height` and `crown` of the stem.
+3. `grass(...)` for squares of level 19 cells near the eye. Trees come first; grass grows where `cover` is left.
+
+`wood()` in [`draw.cpp`](draw.cpp) does all three.
+
 ## See them
 
-`make build/plants-draw && build/plants-draw oak 3 oak.ppm 8 70`. A small path tracer for judging shape. Leaf colours come from `materials/table.hpp`. Bark and light passing through leaves are still a stand-in.
+`make build/plants-draw && build/plants-draw oak 3 oak.ppm 8 70`. `build/plants-draw wood 3 wood.ppm 14 150 2 360 tall=24 trees=.8` draws a wood of community 2, 150 years old. A small path tracer for judging shape. Leaf colours come from `materials/table.hpp`. Bark and light passing through leaves are still a stand-in.

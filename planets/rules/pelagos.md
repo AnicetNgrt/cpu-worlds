@@ -198,7 +198,7 @@ Test on Earth, `plants/earth.py`: the real climate goes in (WorldClim, 18 km), a
 | Best zones | boreal forest 83%, desert 82% |
 | Worst zones | dry shrub 33%, grassland 45%, savanna 47%, mostly taken for the neighbouring zone |
 | Fitting | 28 numbers moved by up to 30% to fit the western half. The eastern half, never shown, went from 0.633 to 0.642 |
-| Land burnt in a year | 2.1 to 2.7%, about 3% on Earth by satellite |
+| Land burnt in a year | 1.6% with cells of 15 km, 2.1% with 7.7 km. About 3% on Earth by satellite, from memory |
 
 Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the season of the rain, savannas lose ground to forest (found 42% instead of 47%) and dry shrub is found less (26% instead of 33%).
 
@@ -209,6 +209,8 @@ Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the seas
 - **Thickness:** radius^p = sum of the radii^p it feeds, p = 2.2 to 2.3, including lost branches. Pipe model, Shinozaki and others (1964).
 - **Bending:** moment × length / (stiffness × π/4 × radius⁴), green wood of 9 GPa and 900 kg/m³, gravity 11.7 m/s². Divided by 2.5 (chosen), because new wood sets in the bent shape.
 - **Grass:** each tuft has a circle of influence; where two overlap, the larger takes most. Zone of influence model, Weiner and others (2001).
+- **Woods:** each tree holds a circle that grows with its height. Where circles overlap, the taller takes the light, weighted by how dark its crown is. Under its limit of light a tree most likely dies. Field of neighbourhood and zone of influence models: Berger and Hildenbrandt 2000, Weiner and others 2001. Light-loving birch comes first and spruce replaces it, without a rule that says so. Crown widths, life spans and limits of light in [`stands.def`](../plants/stands.def) are chosen from common forestry knowledge, not fitted.
+- **Seeds** come from mothers up to 30 m away, so two kinds of wood mix where they meet.
 - **Check:** open-grown trees of 50 to 70 years come out 17 to 19 m tall with trunks of 40 to 68 cm and 2.5 to 6.8 layers of leaves. These have been compared with photos by eye, not yet with measured tables.
 
 **Not yet:** rivers' sand and river mouths, tides and inlets, currents that swing past headlands, reefs. Between 24 cm and 16 m sand is bare of ripples, cusps and shells. Edges of rock types still show the 60 m cells of the simulation.

@@ -9,7 +9,7 @@ void plants(World& w, int years) {
   const float reach = REACH / cell, fire = std::max(1.f, 1.1f * reach * reach); const bool single = reach > 1.2f;  // cells one fire takes. In larger cells fires are smaller than a cell: each burns its share every year
   auto maybe = [&](const char* name) { return w.has(name) ? w.field(name) : std::span<float>{}; };
   auto at = [](std::span<float> f, int64_t i, float other) { return f.empty() ? other : f[i]; };
-  auto ground = w.field("ground"), warmth = w.field("warmth"), swing = w.field("warmth_swing"), rain = w.field("rain"), rain_swing = maybe("rain_swing"), sunlight = maybe("sunlight"), water = maybe("water"), ice = maybe("ice"), loose = maybe("loose"), wet_in = maybe("wetness"), up = maybe("catchment");
+  auto ground = w.field("ground"), warmth = w.field("warmth"), swing = w.field("warmth_swing"), rain = w.field("rain"), rain_swing = maybe("rain_swing"), sunlight = maybe("sunlight"), water = maybe("water"), ice = maybe("ice"), loose = maybe("loose"), up = maybe("catchment");
   std::vector<Place> place(n); std::vector<Climate> climate(n); std::vector<Stand> stand(n); std::vector<float> fuel(n), age(n, 0.f); std::vector<uint8_t> burning(n), next(n);
   auto dry_land = [&](int64_t i) { return at(water, i, ground[i] < 0 ? 1.f : 0.f) < 0.3f && at(ice, i, 0) < 1; };
 #pragma omp parallel for schedule(dynamic, 4096)
@@ -17,7 +17,7 @@ void plants(World& w, int years) {
     if (!dry_land(i)) continue;
     float steep = 0; bool shore = false; for (int k = 0; k < 8; k += 2) { int64_t j = g.neighbour(i, k); steep = std::max(steep, std::fabs(ground[j] - ground[i]) / cell); shore |= !dry_land(j) && ground[j] < 0; }
     float lat = float(Grid::latitude(g.middle(i))), valley = up.empty() ? 0 : step(0.1f * (std::log(2.f) * up[i] - std::log(cell * std::max(steep, 1e-4f))) - 0.5f, 0.2f, 1);  // water gathers where much land drains through gentle ground (Beven and Kirkby 1979)
-    place[i] = {warmth[i], swing[i], rain[i], at(sunlight, i, 340 * std::cos(lat) * 0.55f), lat, at(loose, i, 1), steep, std::max(at(wet_in, i, 0), valley), shore && ground[i] < 2 ? 1.f : 0.f, at(rain_swing, i, 0)};
+    place[i] = {warmth[i], swing[i], rain[i], at(sunlight, i, 340 * std::cos(lat) * 0.55f), lat, at(loose, i, 1), steep, valley, shore && ground[i] < 2 ? 1.f : 0.f, at(rain_swing, i, 0)};
     climate[i] = year(place[i], sun); for (float& s : stand[i].share) s = 0.02f;
   }
   // Weather is chaotic: a tiny difference at the start decides, years later, where lightning strikes. One chaotic map for each place.
@@ -49,13 +49,13 @@ void plants(World& w, int years) {
     for (int64_t i = 0; i < n; i++) if (burning[i]) { for (int k = 0; k < KINDS; k++) stand[i].share[k] *= 1 - KIND_LIST[k].burns; age[i] = fuel[i] = 0; burning[i] = 0; if (y >= years / 2) area += g.area(i); }
     burnt += area;
   }
-  const char* names[] = {"plant", "cover", "plant_height", "plant_health", "plant_age", "soil", "lichen", "wetness"}; std::span<float> out[8]; for (int k = 0; k < 8; k++) out[k] = w.field(names[k]);
+  const char* names[] = {"plant", "cover", "plant_height", "plant_health", "plant_age", "soil", "lichen", "wetness", "tree_cover"}; std::span<float> out[9]; for (int k = 0; k < 9; k++) out[k] = w.field(names[k]);
   double land = 0, area[16] = {};
 #pragma omp parallel for schedule(static) reduction(+ : land, area[:16])
   for (int64_t i = 0; i < n; i++) {
-    if (climate[i].used <= 0) { for (int k = 0; k < 7; k++) out[k][i] = k == 2 ? -6.f : 0.f; continue; }
+    if (climate[i].used <= 0) { for (int k = 0; k < 9; k++) if (k != 7) out[k][i] = k == 2 ? -6.f : 0.f; continue; }
     const Climate& c = climate[i]; const Place& p = place[i]; Seen s = seen(stand[i], c, age[i]); Community id = name(stand[i], c, p); double a = g.area(i); land += a; area[id] += a;
-    out[0][i] = float(id); out[1][i] = s.cover; out[2][i] = std::log2(std::max(s.height, 0.016f)); out[3][i] = s.health; out[4][i] = std::log2(std::max(age[i], 1.f)); out[5][i] = humus(stand[i], c, p, age[i]);
+    out[0][i] = float(id); out[1][i] = s.cover; out[8][i] = s.trees; out[2][i] = std::log2(std::max(s.height, 0.016f)); out[3][i] = s.health; out[4][i] = std::log2(std::max(age[i], 1.f)); out[5][i] = humus(stand[i], c, p, age[i]);
     out[6][i] = step(c.used, 0.15f, 0.7f) * (1 - std::exp(-age[i] / 120)) * step(p.warmth, 250, 262);  // crusts on rock grow a millimetre a year or less and need damp air
     out[7][i] = std::max(p.wetness, std::clamp(0.08f + 0.6f * c.used * step(c.spare, -200, 900), 0.f, 1.f));
   }

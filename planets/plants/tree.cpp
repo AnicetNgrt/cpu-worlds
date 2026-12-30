@@ -27,7 +27,8 @@ Tree grow(const Species& k, uint64_t seed, int years, Site site) {
   Tree t{&k, years, seed, {}}; auto& w = t.wood;
   uint64_t count = 0; auto small = [&] { return float(disturbance(seed, 0, int64_t(count++), 7)); };
   w.push_back({{0, 0, 0}, 0, -1, 0, 0, true});
-  std::vector<Bud> buds{{0, unit({0.04f * small(), 0.04f * small(), 1}), 0, true, 0, 0}}, next;
+  std::vector<Bud> buds, next;
+  for (int i = 0; i < k.stems; i++) { float out = i ? 0.75f * std::sqrt(float(i) / k.stems) : 0, round = i * GOLDEN + 0.5f * small(); buds.push_back({0, unit({out * std::cos(round) + 0.04f * small(), out * std::sin(round) + 0.04f * small(), 1}), uint8_t(i > 0), true, 0, 0}); }
   std::vector<float> gained, kept(1, 0.f); std::vector<int> leafy, size, place; Shadow shadow(site.tallest);
   float top = 0;
   for (int year = 1; year <= years; year++) {
@@ -57,7 +58,8 @@ Tree grow(const Species& k, uint64_t seed, int years, Site site) {
       if (units < 1) { if (d.awake || (d.age < 8 && lit > k.shed)) next.push_back(d); continue; }
       d.saved -= units; int node = d.node; F3 dir = d.dir;
       for (int u = 0; u < units; u++) {
-        F3 p = w[node].at; dir = unit(dir + shadow.lighter(p) * k.turn + F3{0, 0, k.up[std::min<int>(d.order, 2)]} + F3{small(), small(), small()} * k.wander);
+        F3 p = w[node].at; dir = unit(dir + shadow.lighter(p) * k.turn + F3{0, 0, k.up[std::min<int>(d.order, 2)]} + F3{small(), small(), small()} * (d.order ? k.wander : 0.6f * k.wander));
+        if (d.order && dir.z > 0) dir = unit({dir.x, dir.y, dir.z * (1 - k.roof * std::clamp(8 * p.z / site.tallest - 6.6f, 0.f, 1.f))});
         p = p + dir * k.step; if (d.order && p.z < k.eaten * (1.2f + 0.6f * small())) { units = 0; break; }
         w.push_back({p, 0, node, uint16_t(year), d.order, u || d.awake}); kept.push_back(0); node = int(w.size()) - 1; top = std::max(top, p.z);
         bool end = u == units - 1; int sides = k.whorl ? (end ? (d.order ? 2 : k.whorl) : 2) : 1; F3 a = aside(dir), c = cross(dir, a);

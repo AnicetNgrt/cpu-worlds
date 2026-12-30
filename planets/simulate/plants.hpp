@@ -93,11 +93,12 @@ inline Community name(const Stand& s, const Climate& c, const Place& p) {
 // The settled mix without a map: seeds of every kind, 600 years, fire as a steady chance.
 inline Stand settled(const Climate& c) { Stand s; for (float& x : s.share) x = 0.02f; for (int i = 0; i < 120; i++) live(s, c, 5, fire_rate(s, c)); return s; }
 // What the layers need from a stand. age: years since the last fire.
-struct Seen { float cover, height, health; };  // 0-1, m, 0-1
+struct Seen { float cover, height, health, trees; };  // 0-1, m, 0-1, 0-1
 inline Seen seen(const Stand& s, const Climate& c, float age) {
-  Seen r{0, 0, 0}; float all = 1e-6f;
-  for (int k = 0; k < KINDS; k++) { const Kind& q = KIND_LIST[k]; r.cover += s.share[k]; float w = s.share[k] * std::sqrt(q.tallest); all += w; r.height += w * q.tallest * std::sqrt(c.growth[k]) * (1 - std::exp(-2.5f * std::max(age, 1.f) / q.grown)); }
-  r.cover = std::min(r.cover, room(c)); r.height /= all; r.health = std::clamp(0.25f + 0.75f * step(c.used, 0.1f, 0.75f) - 0.25f * c.dry_season, 0.f, 1.f); return r;
+  Seen r{0, 0, 0, 0}; float all = 1e-6f;
+  for (int k = 0; k < KINDS; k++) { const Kind& q = KIND_LIST[k]; r.cover += s.share[k]; float w = s.share[k] * q.tallest * q.tallest; if (q.tallest > 1.5f) r.trees += s.share[k] * (k == dry_tree ? 0.45f : k == hard_shrub ? 0.8f : 1.f);  // roots in dry ground reach wider than crowns. The height is that of the tall ones
+    all += w; r.height += w * q.tallest * std::sqrt(c.growth[k]) * (1 - std::exp(-2.5f * std::max(age, 1.f) / q.grown)); }
+  r.cover = std::min(r.cover, room(c)); r.trees = std::min(r.trees, r.cover); r.height /= all; r.health = std::clamp(0.25f + 0.75f * step(c.used, 0.1f, 0.75f) - 0.25f * c.dry_season, 0.f, 1.f); return r;
 }
 // Humus: litter falls, warmth and water rot it (twice as fast for each 10 K), steep ground loses it. Grass roots bury it deep. m, after `age` undisturbed years.
 inline float humus(const Stand& s, const Climate& c, const Place& p, float age) {
@@ -108,7 +109,7 @@ inline float humus(const Stand& s, const Climate& c, const Place& p, float age) 
 }  // namespace cw::life
 
 namespace cw {
-// Reads ground, warmth, warmth_swing, rain; and if present rain_swing, sunlight, water, ice, loose, wetness, catchment, rock.
-// Writes plant, cover, plant_height, plant_health, plant_age, soil, lichen, wetness. Runs `years` of growth and fire.
+// Reads ground, warmth, warmth_swing, rain; and if present rain_swing, sunlight, water, ice, loose, catchment.
+// Writes plant, cover, tree_cover, plant_height, plant_health, plant_age, soil, lichen, wetness. Runs `years` of growth and fire.
 void plants(World& w, int years);
 }

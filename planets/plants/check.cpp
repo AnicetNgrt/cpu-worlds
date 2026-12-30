@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include "grass.hpp"
-#include "tree.hpp"
+#include "stand.hpp"
 using namespace cw::plants;
 int bad = 0;
 #define EXPECT(ok, ...) do { if (!(ok)) { bad++; printf("WRONG: " __VA_ARGS__); puts(""); } } while (0)
@@ -34,5 +34,24 @@ int main() {
     printf("%s, 50 years: %zu wood pieces, %zu bytes, %.0f ms to grow; %zu triangles, %.0f ns each to shape; %.0f m2 of leaves\n", k.name, t.wood.size(), t.wood.size() * sizeof(Node), (g1 - g0) * 1e3, m.part.size(), (s1 - s0) * 1e9 / m.part.size(), full);
     for (float keep : {0.3f, 0.1f, 0.03f, 0.01f}) { s0 = seconds(); Mesh c = shape(t, most * keep, 0.002f / std::sqrt(keep)); s1 = seconds(); double a = leaf_area(c) / full; printf("  %.0f%% of the leaves: %zu triangles, %.1f ms, %.1f%% of the area\n", keep * 100, c.part.size(), (s1 - s0) * 1e3, a * 100); EXPECT(a > 0.95 && a < 1.05, "%s changes its leaf area", k.name); }
   }
+  Land mixed_land; auto land = [&](int64_t x, int64_t y) { Land l = mixed_land; l.community = x + y / 2 > 1100 ? 3 : 2; l.trees = 0.2f + 0.7f * float(y & 255) / 256; l.age = float(20 + (x & 255)); return l; };
+  auto large = stand(7, 1, 960, 1024, 4 * GROUP, land); size_t alike = 0, all = 0;
+  for (int q = 0; q < 16; q++) for (auto& t : stand(7, 1, 960 + q % 4 * GROUP, 1024 + q / 4 * GROUP, GROUP, land)) {
+    all++; for (auto& o : large) if (o.seed == t.seed && o.life == t.life && o.years == t.years) { alike += o.height == t.height && o.trunk == t.trunk && o.crown == t.crown && o.crowd == t.crowd && o.kind == t.kind && std::fabs(o.x - q % 4 * GROUP - t.x) < 1e-4f && std::fabs(o.y - q / 4 * GROUP - t.y) < 1e-4f; break; }
+  }
+  EXPECT(all == large.size() && alike == all, "stand: %zu of %zu trees agree between squares, the large square has %zu", alike, all, large.size());
+  printf("stand: %zu trees, each %zu bytes, the same in 16 small squares as in a large one\n", all, sizeof(Stem));
+  printf("  tree cover asked and found, 6 hectares each:");
+  for (float want : {0.05f, 0.2f, 0.4f, 0.6f, 0.8f, 0.95f}) for (uint8_t community : {uint8_t(2), uint8_t(7)}) {
+    constexpr int M = 2 * GROUP, FINE = 4; std::vector<bool> hidden(M * FINE * M * FINE); size_t have = 0; for (auto& t : stand(3, 0, 6400, 6400, M, [&](int64_t, int64_t) { return Land{community, want, 18, 150, 0.4f}; })) if (t.life == ALIVE) {
+      float r = t.crown / PLACE * FINE, cx = t.x * FINE, cy = t.y * FINE; for (int y = int(std::ceil(cy - r)); y <= cy + r; y++) for (int x = int(std::ceil(cx - r)); x <= cx + r; x++) if ((x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r) { auto c = hidden[size_t((y + M * FINE) % (M * FINE)) * M * FINE + size_t((x + M * FINE) % (M * FINE))]; have += !c; c = true; } }
+    float found = float(have) / float(hidden.size()); printf(" %.2f %.3f", want, found); EXPECT(std::fabs(found - want) < 0.03f, "tree cover %.3f instead of %.2f", found, want); }
+  // A dense young wood thins itself out: mean volume goes with number^-1.5 (Yoda and others 1963).
+  printf("\n  self-thinning, trees per hectare and mean m3:"); double sx = 0, sy = 0, sxx = 0, sxy = 0; int points = 0;
+  for (float age : {30.f, 45.f, 60.f, 80.f, 110.f, 150.f}) { double count = 0, volume = 0; for (auto& t : stand(3, 0, 6400, 6400, 2 * GROUP, [&](int64_t, int64_t) { return Land{2, 0.9f, 30 * (1 - std::exp(-age / 38)), age, 0.4f}; })) if (t.life == ALIVE && t.height > 1.3f) count++, volume += 0.45 * 3.1416 * t.trunk * t.trunk * t.height;
+    double ha = std::pow(2 * GROUP * PLACE, 2) / 1e4, x = std::log(count / ha), y = std::log(volume / count); printf(" %.0f %.3f,", count / ha, volume / count); sx += x; sy += y; sxx += x * x; sxy += x * y; points++; }
+  double slope_ = (points * sxy - sx * sy) / (points * sxx - sx * sx); printf(" slope %.2f (nature -1.5)\n", slope_); EXPECT(slope_ < -1.2 && slope_ > -1.9, "self-thinning slope %.2f", slope_);
+  for (uint8_t community : {uint8_t(2), uint8_t(3), uint8_t(7), uint8_t(8)}) { double s0 = seconds(); size_t n = 0; for (int r = 0; r < 4; r++) n += stand(r, 0, 0, 6400, 2 * GROUP, [&](int64_t, int64_t) { return Land{community, community == 7 ? 0.2f : 0.85f, 24, 200, 0.4f}; }).size(); double t = seconds() - s0;
+    printf("  community %d: %.1f ms per hectare, %.1f us per tree\n", community, t * 1e3 / (4 * std::pow(2 * GROUP * PLACE, 2) / 1e4), t * 1e6 / double(n)); }
   printf("%d problems\n", bad); return bad > 0;
 }

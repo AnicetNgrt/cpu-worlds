@@ -1,0 +1,13 @@
+// How trees live together. LIVES(species, ...) in the order of species.def.
+//   tallest: m.  crown: radius of the crown against the height of a free tree.  slow: years to 63% of the full height.  old: years a tree usually reaches.
+//   shade: how dark it is under the crown, 0-1.  needs: light under which it dies, 0-1.  early: share of seeds that fly in at once.  wet: how well it stands in wet ground, 0-1.
+//   homes: how common it is in each community of plants.def, 0 to 15.
+//    species  tallest crown  slow  old  shade  needs  early wet   0 tundra needle broad birch grass steppe savanna rain  dry   desert marsh alpine mangrove dune heath
+LIVES(birch,   26,     0.21f, 22,  110, 0.60f, 0.42f, 1.0f, 0.7f, {0, 1,     1.5f,  1,    8,    1,    0,     0,      0,    0,    0,     5,    1,     0,       0,   1})
+LIVES(oak,     36,     0.40f, 45,  500, 0.80f, 0.30f, 0.3f, 0.4f, {0, 0,     0,     4,    0.5f, 1,    1,     0,      0,    2,    0,     0,    0,     0,       0,   0})
+LIVES(spruce,  48,     0.17f, 38,  300, 0.95f, 0.10f, 0.3f, 0.6f, {0, 1,     6,     0.3f, 1,    0,    0,     0,      0,    0,    0,     1,    1,     0,       0,   1})
+LIVES(pine,    42,     0.19f, 32,  350, 0.65f, 0.38f, 0.8f, 0.7f, {0, 1,     3,     0.3f, 1,    0.3f, 1,     0,      0,    1,    0,     1,    1,     0,       1,   1})
+LIVES(beech,   44,     0.33f, 45,  300, 0.97f, 0.08f, 0.1f, 0.1f, {0, 0,     0,     5,    0,    0,    0,     0,      0,    0,    0,     0,    0,     0,       0,   0})
+LIVES(acacia,  16,     0.52f, 25,  120, 0.50f, 0.45f, 0.7f, 0.2f, {0, 0,     0,     0,    0,    0,    0,     8,      0,    1,    1,     0,    0,     0,       0,   0})
+LIVES(kapok,   60,     0.24f, 35,  250, 0.90f, 0.12f, 0.4f, 0.6f, {0, 0,     0,     0,    0,    0,    0,     0,      8,    0,    0,     0,    0,     8,       0,   0})
+LIVES(shrub,    3,     0.55f, 8,   60,  0.50f, 0.15f, 0.8f, 0.7f, {0, 5,     0.6f,  1,    1,    1,    2,     1,      0.5f, 9,    8,     3,    3,     0,       4,   5})
