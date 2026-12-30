@@ -2,7 +2,8 @@
 //   start RELEASE PORT    start it beside the one that players use. Ends once it answers
 //   switch RELEASE        send players to it. The other one tells its pages to move over, then ends
 //   said RELEASE          the last lines its programs wrote
-//   state                 the release players use, its port, and how often its programs were restarted, as JSON
+//   state                 the release players use, its port, how often its programs were restarted, and the pictures per
+//                         second of each player in the last 3 seconds, as JSON
 import {execFileSync} from 'node:child_process';
 import {readFileSync, writeFileSync, renameSync, readdirSync, rmSync, statSync, existsSync, mkdirSync, utimesSync} from 'node:fs';
 
@@ -61,7 +62,12 @@ function state() {
   // The engine starts its own process again after a crash, and says so
   const since = r && run('systemctl', 'show', '-p', 'ActiveEnterTimestamp', '--value', '--timestamp=unix', `cpuw-front@${r}`);
   const again = since ? run('sudo', 'journalctl', '-q', '-o', 'cat', '--since', since, ...['engine', 'work'].map(u => `_SYSTEMD_UNIT=cpuw-${u}@${r}.service`)).split('starting again').length - 1 : 0;
-  console.log(JSON.stringify({live: r, port: port(r), restarts: n('cpuw-front') + n('cpuw-engine') + n('cpuw-work') + again}));
+  const players = {};
+  if (r) for (const line of run('sudo', 'journalctl', '-q', '-o', 'cat', '--since', '-3s', `_SYSTEMD_UNIT=cpuw-engine@${r}.service`).split('\n')) try {
+    const {player, fps} = JSON.parse(line);
+    if (existsSync(`/dev/shm/cpuw-${r}/${player}`)) players[player] = fps;
+  } catch {}
+  console.log(JSON.stringify({live: r, port: port(r), players: Object.values(players), restarts: n('cpuw-front') + n('cpuw-engine') + n('cpuw-work') + again}));
 }
 
 // The engine also reports its speed every second, as JSON: those lines are left out

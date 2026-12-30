@@ -167,21 +167,35 @@ async function goLive(release, out, look) {
   const [, ...equipped] = await Promise.all([front(players, 'start', release, port), // a worker that fails is left to the pool
     ...workers().map(w => equip(w, release, port, before).then(() => 1, e => { record.workers_failed = e.message; return 0; }))]);
   record.workers = equipped.filter(Boolean).length;
+  // Whoever plays right now is the measure. A page of ours would be one more player and take a VM from them, so it only
+  // comes when nobody plays, and stays in space
+  const those = async () => (await state(players)).players.filter(Boolean);
+  const had = await those();
   await tunnel(players, [9002, 8080]);
-  let page = before && await play(chrome, 9002).catch(e => { console.log('The running release shows nothing:', e.message); });
-  const old = await page?.speed(2), from = await page?.now(); // it stays in space: a low flight would take cores from the players
+  let page = before && !had.length && await play(chrome, 9002).catch(e => { console.log('The running release shows nothing:', e.message); });
+  const old = page && await page.speed(2), from = page && await page.now();
+  record.players = had.length;
   step('start for players');
   switched = true;
   try {
     await front(players, 'switch', release);
-    page ||= await play(chrome, 9002);
-    await page.shows(release);
+    let here = [];
+    for (const end = Date.now() + 10000; had.length && !here.length && Date.now() < end;) here = await those();
+    if (!here.length) { // nobody plays, or they all left
+      page ||= await play(chrome, 9002);
+      await page.shows(release);
+    }
     record.live = new Date().toISOString();
     record.visible_seconds = +((Date.now() - started) / 1000).toFixed(1);
     step('visible');
-    record.fps_live = await page.speed(5);
+    if (page) record.fps_live = await page.speed(5);
+    else {
+      await new Promise(r => setTimeout(r, 5000));
+      record.players_fps = await those(); // not compared: near the ground is many times slower than in space, and players move
+      if (!record.players_fps.length) await play(chrome, 9002);
+    }
     if (from) record.switch_gap_ms = await page.longestGap(from);
-    if (!(record.fps_live.fps > old?.fps / 2 || !old && record.fps_live.fps)) throw Error(`Slower once live: ${record.fps_live.fps} pictures per second, before ${old?.fps}`);
+    if (page && !(record.fps_live.fps > old?.fps / 2 || !old && record.fps_live.fps)) throw Error(`Slower once live: ${record.fps_live.fps} pictures per second, before ${old?.fps}`);
     const {restarts} = await state(players);
     if (restarts) throw Error(`Crashed ${restarts} times`);
     if (!look && ready) await front(spare, 'switch', release);
