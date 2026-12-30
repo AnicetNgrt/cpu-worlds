@@ -2580,7 +2580,7 @@ function toggle(name){
 }
 function hud(){
   setPanel();
-  $('hud').hidden=!$('hud').hidden;
+  if(!window.periLoadMap?.hide())$('hud').hidden=!$('hud').hidden;
   $('unhide').hidden=!$('hud').hidden;
   if($('hud').hidden) showEye();
 }
@@ -2611,7 +2611,7 @@ nearestSettlement.onclick=()=>{
   toast(body.name+' · Nearest settlement');
 };
 $('targets').before(nearestSettlement);
-const refreshSites=window.periSites?.({$,text,control,toast,releaseAll,icon,setPanel,setDestination:v=>destination=v,bodies:()=>data?.bodies});
+const refreshSites=window.periSites?.({$,text,control,toast,releaseAll,setPanel,setDestination:v=>destination=v,bodies:()=>data?.bodies,near:()=>data?.near});
 const cableStops=[
   ['estuary','Aster','Ocean city',0],
   ['gantry','Ocean gantry','Transfer ring',0],

@@ -146,6 +146,8 @@ window.periLoadMap=(()=>{
   return {
     bind(f){send=f;if(on)send({loadMap:1})},
     next,
+    // H: the map goes too, and nothing comes back
+    hide(){if(!on)return false;close(false);eye.hidden=false;return true},
     receive(m){
       if(!on||!m||typeof m!=='object')return
       if(m.heat)field(m.heat)
