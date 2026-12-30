@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""benchmark/run FLIGHT LANGUAGE [RUNS]   or   benchmark/run all [LANGUAGE] [RUNS]   or   benchmark/run more
+"""benchmark/run keep                          keeps the benchmark going, for ever
+benchmark/run hand LANGUAGE                   hands in the program of ports/LANGUAGE as it is in this checkout
+benchmark/run FLIGHTS LANGUAGES [RUNS] [now]  queues what is missing for this checkout: the drawing code, the queue and the programs
 
-Queues what is missing for this checkout and starts VMs for it. FLIGHT and LANGUAGE may be "all" or a,b,c, and
-FLIGHT may be "sample10" for a fixed mix of 10. 10 runs each, and one more that makes the video.
-It stays until all is done and puts new VMs in the place of lost ones. Without this computer the VMs that are there go on.
-VMs switch themselves off when nothing is left, and end by their time limit in any case. "more" queues nothing and only
-starts VMs for what waits. A round of runs belongs to one state of the code. The next one starts when it is done, or at once with "now" at the end. CPUW_VMS sets the most VMs, 25 if not set.
+"keep" runs on one computer all the time and starts again after any error. It starts VMs as long as work waits, puts new ones in the
+place of those that end, and starts the next round when one is done and main has new drawing code. New ports/ on main are handed in at once.
+A round of runs belongs to one state of the drawing code. A new program of one language makes only that language's runs new.
+FLIGHTS and LANGUAGES are "all" or a,b,c, and FLIGHTS may be "sample10" for a fixed mix of 10. 10 runs each, and those that make the video.
+"now" ends a round that is not done. CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are there go on until no run
+is left, and end by their time limit in any case.
 """
-import base64, hashlib, json, math, os, shlex, subprocess, sys, tarfile, tempfile, time, urllib.parse
+import base64, hashlib, json, os, shlex, subprocess, sys, tarfile, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
 BOAT = os.path.expanduser('~/.ascii/bin/boat')
-STEP = 25  # VMs started at once
-ACCOUNT = 520  # VMs of the whole account, also those of others
-DOLLARS = 225  # for one round
+MOST = int(os.environ.get('CPUW_VMS', 400))  # VMs
+STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
+LATE = 300  # seconds that too few VMs may work until the page shows an alarm
+HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
+DRAWN = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # the same as GAME in line.py
+IMAGE = 'cpuw-bench-new'  # Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
 GAME = ('GAME_VM', 'GAME_BACKEND_VM', 'GALLERY_VM', 'DASHBOARD_VM', 'BUILDER_VM', 'FRONT_VMS', 'BENCH_VM')  # no benchmark on a host of these
 START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\nsudo poweroff\n'  # whatever happens, this VM ends
 
@@ -26,11 +32,21 @@ def boat(*args, **more):
     return r.stdout
 
 
-def send(vm):
-    """Brings bench/source on the VM up to this checkout. Only files that differ travel."""
-    names = [n for n in subprocess.run(['git', '-C', TOP, 'ls-files', '-co', '--exclude-standard', '-z', 'benchmark', 'game', 'ports'], check=True, capture_output=True, text=True).stdout.split('\0') if n and os.path.isfile(f'{TOP}/{n}')]
+def git(*args):
+    return subprocess.run(['git', '-C', TOP, *args], check=True, capture_output=True, text=True).stdout
+
+
+def settings():
+    """The private folder's env. It is read again in every turn, so what others write there holds at once."""
+    with open(f'{PRIVATE}/env') as f:
+        return dict(w.split('=', 1) for l in f for w in shlex.split(l, comments=True) if '=' in w)
+
+
+def send(vm, *folders):
+    """Brings these folders of bench/source on the VM up to this checkout. Only files that differ travel."""
+    names = [n for n in git('ls-files', '-co', '--exclude-standard', '-z', *folders).split('\0') if n and os.path.isfile(f'{TOP}/{n}')]
     mine = {n: hashlib.sha256(open(f'{TOP}/{n}', 'rb').read()).hexdigest() for n in names}
-    there = dict(reversed(l.split('  ', 1)) for l in boat('ssh', vm, 'mkdir -p bench/source && cd bench/source && find benchmark game ports -type f -not -name "*.pyc" -print0 2>/dev/null | xargs -0r sha256sum').splitlines() if '  ' in l)
+    there = dict(reversed(l.split('  ', 1)) for l in boat('ssh', vm, 'mkdir -p bench/source && cd bench/source && find ' + ' '.join(folders) + ' -type f -not -name "*.pyc" -print0 2>/dev/null | xargs -0r sha256sum').splitlines() if '  ' in l)
     new, old = [n for n in names if there.get(n) != mine[n]], sorted(set(there) - set(mine))
     if old:
         boat('ssh', vm, "cd bench/source && xargs -d '\\n' rm -f", input='\n'.join(old))
@@ -69,102 +85,191 @@ def guarded(vms, private):
     off = ids - {v['id'] for v in vms}
     if off:
         print(f'{len(off)} of the {len(ids)} VMs of the game are not on', flush=True)
-    return {host(v) for v in vms if v['ip'] and v['labels'].get('job') != 'bench-worker'
+    return set(private.get('BENCH_AWAY_HOSTS', '').split()) | {host(v) for v in vms if v['ip'] and v['labels'].get('job') != 'bench-worker'
             and (v['id'] in ids or v['name'].startswith(names) or any(v['labels'].get(k) == x for k, x in labels))}
 
 
-def image(needs, private, link, cookie):
-    """Puts the maps, the programs and what those make when they get ready into the VM image, so that hundreds of VMs need not."""
-    for _ in range(10):
-        vm = json.loads(boat('new', '--json', '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-monitoring', '--ttl', '1800',
-                             '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-image').strip().splitlines()[-1])
-        vm = vm.get('id') or vm['sandbox']['id']
-        try:
-            everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
-            if any(v['id'] == vm and v['ip'] and host(v) in guarded(everyone, private) for v in everyone):
-                continue
-            boat('ssh', vm, 'bash -s', input='set -e\nsudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-numpy\n'
-                 f"cd; rm -rf kept bench-data/cache/heads; export CPUW_QUEUE=https://{link} CPUW_COOKIE='{cookie}'; curl -fsS -b \"$CPUW_COOKIE\" $CPUW_QUEUE/worker -o /tmp/worker.py; python3 /tmp/worker.py fetch {' '.join(needs)}; sync\n")
-            return boat('snapshot', vm, 'cpuw-bench')
-        finally:
-            boat('delete', vm, '--yes')
-    raise SystemExit('Ten VMs in a row stood on hosts of the game. There is no image.')
-
-
-def main():
-    args = sys.argv[1:]
-    if not args or args[0] in ('-h', '--help'):
-        raise SystemExit(__doc__)
-    early = 'now' if args[-1] == 'now' else ''
-    args = args[:len(args) - bool(early)]
-    flight = args[0]
-    language = args[1] if len(args) > 1 and not args[1].isdigit() else 'all'
-    runs = int(args[-1]) if args[-1].isdigit() else 10
-    with open(f'{PRIVATE}/env') as f:
-        private = dict(w.split('=', 1) for l in f for w in shlex.split(l, comments=True) if '=' in w)
-    queue = private['BENCH_VM']
-
-    began = time.time()
-    if flight == 'more':
-        said = boat('ssh', queue, 'python3 bench/source/benchmark/line.py state')
-    else:
-        send(queue)
-        maps(queue, private['BUILDER_VM'])
-        commit, committed = subprocess.run(['git', '-C', TOP, 'log', '-1', '--format=%h %ct', '--', 'game'], check=True, capture_output=True, text=True).stdout.split()
-        said = boat('ssh', queue, f'python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs} {commit} {committed} {early}')
-    now = json.loads(said.strip().splitlines()[-1])
-    print({k: v for k, v in now.items() if k not in ('gone', 'needs', 'image', 'brake')}, flush=True)
+def door(private):
+    """The queue's link, and the cookie that Boat's page would set after opening the private link once."""
     link = urllib.parse.urlparse(private['BENCH_URL'])
     if not link.hostname:
         raise SystemExit('BENCH_URL is not a link')
-    # What Boat's page would set after opening the private link once.
-    cookie = '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
-    if now['waiting'] and not set(now['needs']) <= set(now['image']):
-        image(now['needs'], private, link.hostname, cookie)
-        boat('ssh', queue, 'cat > bench/image.json', input=json.dumps(now['needs']))
-        print(f'{time.time() - began:.0f} s: the image holds the programs', flush=True)
-    most, made, away, hosts = int(os.environ.get('CPUW_VMS', 25)), [], {}, set()
-    while now['waiting'] + now['running'] + now['vms']:  # until the last VM has left: none may stand beside the game
-        there = json.loads(boat('list', '--json', '--label', 'job=bench-worker'))['sandboxes']
-        over = [v['id'] for v in there if v['subdomain'] in now['gone'] or v['state'] == 'error']
-        for id in over:  # switched off already, but they count until they are deleted
-            subprocess.Popen([BOAT, 'delete', id, '--yes'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return link.hostname, '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
+
+
+def line(private, *args):
+    """What the queue says to a command of line.py."""
+    return json.loads(boat('ssh', private['BENCH_VM'], 'python3 bench/source/benchmark/line.py ' + shlex.join(args)).strip().splitlines()[-1])
+
+
+def drawn(at='HEAD'):
+    return git('log', '-1', '--abbrev=7', '--format=%h %ct', at, '--', *DRAWN).split()
+
+
+def queue(private, flights, languages, runs, now=''):
+    """Sends this checkout and queues what is missing for it."""
+    send(private['BENCH_VM'], 'benchmark', 'game', 'ports')
+    maps(private['BENCH_VM'], private['BUILDER_VM'])
+    return line(private, 'want', '/home/user/bench/source', languages, flights, str(runs), *drawn(), *([now] if now else []))
+
+
+def hand(private, language):
+    """Queues the runs of this checkout's program in one language, for the drawing code of the round that runs."""
+    send(private['BENCH_VM'], f'ports/{language}')
+    return line(private, 'want', '/home/user/bench/source', language, 'all', '10', *line(private, 'state')['commit'])
+
+
+def new(count, private):
+    """Starts VMs. Each asks the queue for work when it is up."""
+    link, cookie = door(private)
+    with tempfile.NamedTemporaryFile('w', suffix='.sh') as f:
+        f.write(START)
+        f.flush()
+        boat('new', '--json', '--count', str(count), '--from', IMAGE, '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '10800',
+             '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
+             '-e', f'CPUW_QUEUE=https://{link}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
+
+
+def delete(vms):
+    for v in vms:
+        subprocess.Popen([BOAT, 'delete', v['id'], '--yes'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stolen(private):
+    """The share of its time that the game's mean drawing VM or gateway lost to its host in the last 3 minutes, the larger of both, in percent."""
+    rows = [json.loads(l) for l in boat('ssh', private['BUILDER_VM'], 'tail -n 2000 ~/cpuw/machines.jsonl').splitlines() if l.startswith('{')]
+    late = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 180))
+    lost = [[r['stolen'] for r in rows if r['at'] > late and r['role'] == role] for role in ('drawing', 'gateway')]
+    return max(sum(v) / len(v) if v else 0 for v in lost)
+
+
+class Keeper:
+    """Keeps as many VMs at work as the work needs."""
+
+    def __init__(self):
+        self.step, self.since, self.quiet, self.low, self.told = 0, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
+        self.busy = threading.Thread()  # builds and queues
+        self.made, self.away, self.hosts, self.checked, self.bad = [], {}, set(), 0, {}  # bad: {language: its commit that did not build or came already}
+
+    def follow(self, private, now):
+        """Goes with main. Starts the next round, or hands in the programs that are new there."""
+        if time.time() - self.checked < 60 or self.busy.is_alive():
+            return
+        self.checked = time.time()
+        old = git('rev-parse', 'HEAD')
+        if git('status', '--porcelain'):
+            raise RuntimeError(f'{TOP} has changes, "keep" needs a worktree of its own')
+        git('checkout', '-q', '--detach', 'main')
+        if git('diff', '--name-only', old.strip(), 'HEAD', '--', 'benchmark/run'):
+            os.execv(sys.executable, [sys.executable, '-u', *sys.argv])
+        commit = drawn()
+        ports = {l: git('log', '-1', '--abbrev=7', '--format=%h', '--', f'ports/{l}').strip() for l in sorted(d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split())}
+        if commit[0] != now['commit'][0]:
+            jobs = {'': commit[0]} if not now['waiting'] + now['running'] else {}
+        else:
+            jobs = {l: port for l, port in ports.items() if port != now['ports'].get(l)}
+        jobs = {l: at for l, at in jobs.items() if self.bad.get(l) != at}
+        if jobs:
+            self.busy = threading.Thread(target=self.bring, args=(private, jobs, ports), daemon=True)
+            self.busy.start()
+
+    def bring(self, private, jobs, ports):
+        for language, commit in jobs.items():
+            try:
+                print(f"{language or 'The drawing code'} {commit} is new on main", flush=True)
+                if language:
+                    hand(private, language)
+                    line(private, 'port', language, commit)
+                else:
+                    self.round(private, ports)
+                print(f'{commit} is queued', flush=True)
+            except Exception as why:
+                print(why, flush=True)
+                if 'does not build' in str(why):  # not tried again until main has another one
+                    self.bad[language] = commit
+
+    def round(self, private, ports):
+        """The next round: C++, and every language whose program builds with the new drawing code."""
+        queue(private, 'all', 'cpp', 10)
+        for language, port in ports.items():
+            line(private, 'port', language, '' if language != 'cpp' else port)  # follow() hands the others in, one by one
+
+    def turn(self):
+        private = settings()
+        now = line(private, 'state')
         everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
+        there = [v for v in everyone if v['labels'].get('job') == 'bench-worker']
+        over = [v for v in there if v['subdomain'] in now['gone'] or v['state'] == 'error']  # switched off already, but they stay until they are deleted
         apart = guarded(everyone, private)
-        near = [v for v in there if v['ip'] and host(v) in apart and v['id'] not in away]
+        near = [v for v in there if v['ip'] and host(v) in apart and v['id'] not in self.away]
         if near:
-            for v in near:
-                away[v['id']] = time.time()
-                subprocess.Popen([BOAT, 'delete', v['id'], '--yes'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            boat('ssh', queue, 'python3 bench/source/benchmark/line.py back ' + ' '.join(v['subdomain'] for v in near))
-        stay = [v for v in there if v['ip'] and v['id'] not in away and v['id'] not in over]
-        hosts |= {host(v) for v in stay}
-        # Each VM gets a few minutes of work at least: it needs one or two to get ready.
+            line(private, 'back', *(v['subdomain'] for v in near))
+        self.away.update({v['id']: time.time() for v in near})
+        delete(over + near)
+        stay = [v for v in there if v['id'] not in self.away and v not in over]
+        placed = {host(v) for v in stay if v['ip']}
+        self.hosts |= placed
+        most = min(STEPS[self.step], now['waiting'] + now['running'], max(20, int(now['work_s'] / 120)))  # for 2 minutes of work no VM is started
+        if now['building']:
+            most = max(most, STEPS[0])  # they get the maps ready meanwhile
+        self.made = [m for m in self.made if m[0] > time.time() - 300]
+        lately, back = sum(n for _, n in self.made), sum(t > time.time() - 300 for t in self.away.values())
+        need = max(0, min(most - len(stay), 3 * most - lately))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
+        if back * 4 > lately * 3:  # Boat has few free hosts: only a few are tried at once
+            need = min(need, 10)
         if now['brake']:
-            raise SystemExit(now['brake'])
-        need = min(most, now['waiting'] + now['running'], math.ceil(now['work_s'] / 300)) - len(there)
-        made = [m for m in made if m[0] > time.time() - 300]
-        new, lately = sum(m[1] for m in made), sum(t > time.time() - 300 for t in away.values())
-        need = min(need, STEP, 2 * most - new)  # in 5 minutes each is replaced once at most. The queue sends VMs with a bad place back
-        if lately * 2 > new:  # most come to hosts of the game: Boat has few others, so only a few are tried, once a minute
-            need = min(need, 5) if not made or made[-1][0] < time.time() - 60 else 0
-        if need > 0 and len(everyone) + need > ACCOUNT:
-            print(f'The account would pass {ACCOUNT} VMs, no more are started', flush=True)
             need = 0
-        if now['dollars'] > DOLLARS:
-            print(f'This round has cost {DOLLARS} dollars, no more VMs are started', flush=True)
-            need = 0
-        if need > 0 and now['waiting']:
-            made.append((time.time(), need))
-            with tempfile.NamedTemporaryFile('w', suffix='.sh') as f:
-                f.write(START)
-                f.flush()
-                boat('new', '--json', '--count', str(need), '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '10800',
-                     '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
-                     '-e', f'CPUW_QUEUE=https://{link.hostname}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
-        print(f"{time.time() - began:.0f} s: {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['failed']} failed, handed out and ended {now['handed']}, {now['dollars']} dollars, {now['vms']} VMs at work of {len(stay)} on {len({host(v) for v in stay})} hosts, {len(hosts)} hosts so far, {len(away)} deleted from hosts of the game, {max(need, 0)} asked for", flush=True)
-        time.sleep(15)
-        now = json.loads(boat('ssh', queue, 'python3 bench/source/benchmark/line.py state'))
+        if need:
+            self.made.append((time.time(), need))
+            new(need, private)
+        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['failed']} failed, {now['rate']} a minute, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
+              f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {need} asked for", flush=True)
+        self.follow(private, now)
+        self.pace(private, now, most)
+        return most
+
+    def pace(self, private, now, most):
+        """Goes a step up when most VMs work and a step down when the game suffers. Says it on the page when too few work."""
+        lost, t = stolen(private), time.time()
+        if self.quiet is None or not now['vms']:  # without us
+            self.quiet = lost
+        why = now['brake'] or ''
+        if lost > self.quiet + HARM and self.step and t - self.since > 180:
+            self.step, self.since = self.step - 1, t
+            print(f'The game loses {lost:.1f}% to its hosts, {self.quiet:.1f}% before: one step down to {STEPS[self.step]} VMs', flush=True)
+        if now['vms'] < 0.8 * most:
+            self.low, self.since = self.low or t, t
+            if t - self.low > LATE:
+                why = why or f"Only {now['vms']} of {most} VMs work."
+        else:
+            self.low, self.since = 0, self.since or t
+            if t - self.since > 180 and self.step + 1 < len(STEPS) and most == STEPS[self.step] and lost <= self.quiet + HARM:
+                print(f"{now['vms']} VMs do {now['rate']} runs a minute, the game loses {lost:.1f}%, {self.quiet:.1f}% before. Next step: {STEPS[self.step + 1]} VMs", flush=True)
+                self.step, self.since = self.step + 1, t
+        if why != self.told:
+            line(private, 'alarm', why)
+            self.told = why
+            print('Alarm: ' + (why or 'over'), flush=True)
+
+
+def main():
+    do, *rest = sys.argv[1:] or ['-h']
+    if do == 'keep':
+        keeper = Keeper()
+        while True:
+            try:
+                time.sleep(15 if keeper.turn() else 60)
+            except Exception:  # the link, Boat or the queue: the next turn may go well
+                traceback.print_exc()
+                time.sleep(15)
+    elif do == 'hand' and rest:
+        print({k: v for k, v in hand(settings(), rest[0]).items() if k in ('added', 'waiting', 'running', 'done')})
+    elif rest:
+        early = 'now' if rest[-1] == 'now' else ''
+        runs = [int(w) for w in rest if w.isdigit()] or [10]
+        print({k: v for k, v in queue(settings(), do, rest[0], runs[0], early).items() if k in ('added', 'waiting', 'running', 'done')})
+    else:
+        raise SystemExit(__doc__)
 
 
 main()

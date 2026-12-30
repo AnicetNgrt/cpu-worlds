@@ -99,11 +99,9 @@ def maps(list):
 
 def check(list):
     """Begins the check of the maps, once for each list. The disk of a new VM comes over the network when it is read, so the check
-    also brings the maps while the players get ready. They start beside it only if every map is there with its right size."""
+    also brings the maps while the players get ready."""
     if list not in checks:
         checks[list] = concurrent.futures.ThreadPoolExecutor(1).submit(maps, list)
-        if not all(os.path.exists(path) and os.path.getsize(path) == size for path, size, _ in files(list)):
-            checks[list].result()
     return checks[list]
 
 
@@ -190,18 +188,21 @@ def differ(ours, right, size):
 
 
 def compare(numbers, shown, job, run):
-    """Sets numbers['off'], see differ(). The first run of C++ makes the right pictures: returns them, packed without loss."""
-    raw = ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '{}x{}'.format(*numbers['size'])]
-    if run['n'] == 0 and run['language'] == 'cpp':
+    """Sets numbers['off'], see differ(). Without right pictures for this VM's processor model a run of C++ makes them: returns them, packed without loss."""
+    raw, right, there = ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '{}x{}'.format(*numbers['size'])], job['right'], shown + '.right'
+    if not right and run['language'] == 'cpp':
         subprocess.run(['ffmpeg', '-v', 'error', '-y', *raw, '-i', shown, '-c:v', 'libx264rgb', '-qp', '0', '-preset', 'fast', shown + '.mkv'], check=True, stdin=subprocess.DEVNULL)
+        os.rename(shown, there)  # for the other languages of this job
+        job['right'] = {'marks': numbers['marks'], 'kept': None}
         with open(shown + '.mkv', 'rb') as f:
             return f.read()
-    if numbers['marks'] == job['right']['marks']:
+    if right and numbers['marks'] == right['marks']:
         numbers['off'] = [[0, 0, 0, 0]] * len(numbers['marks'])
-    elif packed := keep('right', job['right']['kept']):
-        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', packed, *raw[:4], shown + '.right'], check=True, stdin=subprocess.DEVNULL)
-        numbers['off'] = differ(shown, shown + '.right', numbers['size'])
-        os.remove(packed)
+    elif right:
+        if right['kept'] and (packed := keep('right', right['kept'])):
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', packed, *raw[:4], there], check=True, stdin=subprocess.DEVNULL)
+            os.remove(packed)
+        numbers['off'] = differ(shown, there, numbers['size'])
     return b''
 
 
@@ -221,6 +222,8 @@ def do(job):
     threading.Thread(target=still, daemon=True).start()
     try:
         right = check(job['data'])
+        if not all(os.path.exists(path) and os.path.getsize(path) == size for path, size, _ in files(job['data'])):
+            right.result()  # players start beside the check only if every map is there with its right size
         beside = not right.done()
         track = keep('tracks', runs[0]['track'])
         wanted = {run['program']: run for run in runs}
@@ -247,6 +250,7 @@ def do(job):
             numbers = player.fly(f"{track} {job['pictures']} {shown if timed else film}") if player else {'error': 'its player ended before'}
             numbers['noise'] = round(numbers.get('stolen_s', 0) / max(0.1, numbers.get('drawing_s', 0)) / os.cpu_count(), 4)
             numbers['towns'] = len(player.towns) if player else 0
+            numbers['cpu'] = cpu
             if 'error' not in numbers:
                 sent = compare(numbers, shown, job, run) if timed else open(film, 'rb').read()
             say('/result', sent, job=job['job'], run=run, numbers=numbers, took=time.time() - start)
@@ -295,11 +299,14 @@ if sys.argv[1:2] == ['fetch']:
         player.stop()
     sys.exit(0)
 subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets the player count the engine's cycles
-cpu = next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '')
+cpu = dict(map(str.strip, l.split(':', 1)) for l in open('/proc/cpuinfo') if ':' in l)
+cpu = f"{cpu.get('model name')} family {cpu.get('cpu family')} model {cpu.get('model')} stepping {cpu.get('stepping')} x{os.cpu_count()}"
 born = {'host': host(), 'cores': cores()}
 while True:
-    job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=f'{cpu} x{os.cpu_count()}', **born)
+    job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, **born)
     if job.get('wait'):
+        if 'data' in job:
+            check(job['data'])
         time.sleep(job['wait'])
     elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
         code = ask('/worker', sense=lambda data: data if hashlib.sha256(data).hexdigest() == job['renew'] else None)
