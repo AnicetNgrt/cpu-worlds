@@ -33,7 +33,7 @@ On the builder VM, in `/home/user/cpuw`:
 
 ## Router
 
-`router/router.mjs` holds port 8080 behind a link and pipes every connection to the place in `~/cpuw/route`. It runs on the link VM and on every front. systemd holds the port, so it stays open while the router restarts. `router/install VM` installs it.
+`router/router.mjs` holds `127.0.0.1:8080` behind a link, and port 8088 on the private network, and pipes every connection to the place in `~/cpuw/route`. It runs on the link VM and on every front. systemd holds the port, so it stays open while the router restarts. `router/install VM` installs it.
 
 ## Private network between VMs
 

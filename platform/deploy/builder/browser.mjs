@@ -55,8 +55,14 @@ export async function browser() {
       async picture(planet, height, file) {
         await ask(`cpuw.send('go ${planet} ${height}')`);
         const {jpeg, varies} = await ask(`(async () => {
-          const from = performance.now();
-          while (performance.now() < from + 1200 || cpuw.samples(from + 700).length < 3) { if (performance.now() > from + 15000) throw Error('no pictures'); await new Promise(r => setTimeout(r, 50)); }
+          // The browser may be seconds behind. So: wait until the game says the player is there, then for a picture made
+          // after that, then 0.7 s more so finer detail can arrive
+          const until = async f => { for (const end = performance.now() + 15000; !f(); await new Promise(r => setTimeout(r, 30))) if (performance.now() > end) throw Error('Test picture: the player did not get to ${planet} ${height}'); };
+          let made, there;
+          await until(() => { const s = cpuw.stats().status; made = s.made; return s.planet === ${planet} && Math.abs(Math.log(s.height / ${height})) < .3; });
+          await until(() => cpuw.samples(performance.now() - 2000).at(-1)?.number > made);
+          there = performance.now();
+          await until(() => performance.now() > there + 700 && cpuw.samples(there + 500).length);
           const game = [...document.querySelectorAll('canvas, video')].at(-1), c = Object.assign(document.createElement('canvas'), {width: 1920, height: 1080}), g = c.getContext('2d');
           g.drawImage(game, 0, 0, 1920, 1080);
           const small = new OffscreenCanvas(96, 54).getContext('2d'); small.drawImage(c, 0, 0, 96, 54);
