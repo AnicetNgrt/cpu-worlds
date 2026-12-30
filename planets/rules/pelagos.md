@@ -104,6 +104,8 @@ Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the
 
 **How long the plates push.** `ground_start` is today's height if nothing had worn it down, `uplift` today's speed without the floating up that follows wear. A plate moves thousands of kilometres in 30 million years, so ground that rises fast is young: it starts to rise only as long ago as it needs to reach `ground_start` at that speed. Rivers cut it all the while, and what they take off lets the crust float up.
 
+**Valleys on land that exists already.** `build/valleys` ([`valleys.main.cpp`](../simulate/valleys.main.cpp)) runs the same rules on a square of the live game's land, 480 m cells. The country stays: the plates push wherever the land, averaged over 40 km, has fallen below its old height. Sea and marked cells, such as cities and big rivers, keep their height. It writes stored tiles that `refine()` goes on with.
+
 **How it is checked.** `build/rivers-check` fails when water does not arrive, runs uphill or jumps a cell, when rain and river mouths differ by 0.1%, or when a slope is steeper than its material allows. The run prints the balance of moved rock. `rivers.statistics.py` compares the network with real basins.
 
 ## Snow
