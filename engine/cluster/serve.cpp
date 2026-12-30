@@ -63,7 +63,7 @@ struct Server {
   }
   void listen_to(size_t i) { Remote& v = *vms[i]; uint32_t e = EPOLLIN | (v.connecting || !v.link.out.empty() ? uint32_t(EPOLLOUT) : 0); if (e == v.events) return; epoll_event ev{e, {.u64 = i + 1}}; epoll_ctl(poll, v.events ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, v.link.fd, &ev); v.events = e; }
   void fall(size_t i, const char* why) {  // the connection is gone; its tiles are given to others by catch_up
-    Remote& v = *vms[i]; if (v.ready) { fprintf(stderr, "engine: lost %s: %s\n", v.host.c_str(), why); if (v.player >= 0 && players[size_t(v.player)]) players[size_t(v.player)]->lost++; v.falls = std::min(v.falls + 1, 6); }
+    Remote& v = *vms[i]; if (v.ready) { fprintf(stderr, "engine: lost %s: %s\n", v.host.c_str(), why); if (v.player >= 0 && players[size_t(v.player)]) players[size_t(v.player)]->lost++; v.falls = std::min(v.falls + 1, 4); }
     v.link.close(); v.events = 0; v.ready = v.connecting = false; v.batches.clear(); v.retry = now + 0.1 * (1 << v.falls); v.player = -1;
   }
   void connect_to(size_t i) {
@@ -189,8 +189,8 @@ struct Server {
       }
       for (auto& h : help) if (!h.tiles.empty()) { p.extra += int(h.tiles.size()); give(h.vm, k, s, std::move(h.tiles), true); }
     }
-    auto stuck = [&](auto& v) { return v && !v->batches.empty() && v->player == int(k) && now - v->batches.front().due > std::max(0.1, 2 * v->batches.front().work); };
-    if (std::count_if(vms.begin(), vms.end(), stuck) * 3 < p.vms) for (auto& v : vms) if (stuck(v)) { v->falls = std::min(v->falls + 1, 6); v->rest_until = now + 0.25 * (1 << v->falls); v->player = -1; }  // rest it, longer each time. When many are late, the picture is just harder than expected
+    auto stuck = [&](auto& v) { return v && !v->batches.empty() && v->player == int(k) && now - v->batches.front().due > std::max(0.25, 3 * v->batches.front().work); };
+    if (std::count_if(vms.begin(), vms.end(), stuck) * 3 < p.vms) for (auto& v : vms) if (stuck(v)) { v->falls = std::min(v->falls + 1, 4); v->rest_until = now + 0.25 * (1 << v->falls); v->player = -1; }  // rest it, longer each time. When many are late, the picture is just harder than expected
   }
   void finish(size_t k) {
     Player& p = *players[k];
@@ -241,7 +241,7 @@ struct Server {
         if (what & (EPOLLIN | EPOLLHUP | EPOLLERR)) { v.heard = now; if (!v.link.hear([&](uint32_t type, const uint8_t* d, size_t s) { return hear(i, type, d, s); })) fall(i, "closed or broken"); }
       }
       now = now_s();
-      if (now - pinged > 0.1) { pinged = now; for (size_t i = 0; i < vms.size(); i++) if (vms[i]) { Remote& v = *vms[i]; if (v.ready) ping(i); if (v.link.fd >= 0 && now - v.heard > 0.6) fall(i, "silent"); if (!v.wanted) { fall(i, "left the list"); vms[i].reset(); } else if (v.link.fd < 0 && now > v.retry) connect_to(i); } settle_speeds(); share_out(); }
+      if (now - pinged > 0.1) { pinged = now; for (size_t i = 0; i < vms.size(); i++) if (vms[i]) { Remote& v = *vms[i]; if (v.ready) ping(i); if (v.link.fd >= 0 && now - v.heard > 1.5) fall(i, "silent"); if (!v.wanted) { fall(i, "left the list"); vms[i].reset(); } else if (v.link.fd < 0 && now > v.retry) connect_to(i); } settle_speeds(); share_out(); }
       if (now - slow > 0.5) { slow = now; read_list(); find_players(); share_out(); }
       if (now - second > 1) { report(now - second); second = now; }
       for (size_t k = 0; k < players.size(); k++) if (players[k]) { finish(k); begin(k); catch_up(k); }
