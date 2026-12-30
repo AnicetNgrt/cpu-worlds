@@ -36,9 +36,10 @@ int main(int argc, char** argv) {
     if (argv[stage] == std::string("in")) {
       if (stage + 2 >= argc) return puts("in <width m> <km3>"), 1;
       int before = g.n, m = int(atof(argv[stage + 1]) / g.cell), x = std::clamp(int(volcanoes[0].x0 / g.cell) - m / 2, 0, before - m), y = std::clamp(int(volcanoes[0].y0 / g.cell) - m / 2, 0, before - m);
-      while (volcanoes.size() > 1) volcanoes.pop_back(); g.crop(x, y, m); volcanoes[0].crop(before, x, y); whole = false; stage += 2;
+      while (volcanoes.size() > 1) volcanoes.pop_back();
+      g.crop(x, y, m); volcanoes[0].crop(before, x, y); whole = false; stage += 2;
     }
-    if (stage > 4) { g.refine(); for (auto& v : volcanoes) v.refine(); }
+  if (stage > 4) { g.refine(); for (auto& v : volcanoes) v.refine(); }
     for (total += atof(argv[stage]) * 1e9; lava < total;) {
       size_t next = 0; for (size_t k = 1; k < volcanoes.size(); k++) if (volcanoes[k].erupted / share[k] < volcanoes[next].erupted / share[next]) next = k;  // the one with most magma waiting
       Eruption e = volcanoes[next].erupt(++count); lava += e.volume; if (whole && count % 20 == 0) crust.sink();

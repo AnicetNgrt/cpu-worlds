@@ -15,6 +15,7 @@ struct LavaRules {
   double strength = 10, crust_strength = 3e4;           // Pa
   double crusting = 1.69e-6;                            // m2/s: crust = sqrt(crusting * time)
   double conduct = 2.0, heat = 2500;                    // W/m/K; J/kg/K with the heat of freezing spread over the cooling
+  double mixing = 0.25;                                 // share of a stream that mixes with the stream beside it over one cell
   double spacing = 45e3, late = 0.25;                   // m from which one store gathers melt; share of the first store's melt below which no other opens
   // magma store. Pressure is counted in metres of magma
   double swell = 2e7, tear = 120;                      // m3 per metre; metres to open new rock
@@ -59,7 +60,7 @@ class Volcano {
  private:
   void size();
   Ground& g; LavaRules r; double pressure; int count = 0;
-  std::vector<float> stress, hot, loss, h, temp, crust, h2, temp2, crust2, qx, qy, qp, qq; std::vector<int> next_a, next_b;
+  std::vector<float> stress, hot, loss, h, temp, crust, h2, temp2, crust2, qx, qy, qp, qq, moving, most; std::vector<int> next_a, next_b;
   double flow(const std::vector<int>& crack, int vent, double volume);
   double warmth(int i) const { return hot[i] / (hot[i] + 2.0); }  // 0 cold, 1 always hot
   void warm(double x, double y);

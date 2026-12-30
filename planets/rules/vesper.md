@@ -103,10 +103,12 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 ## How it is checked
 
-Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). Numbers compared: slope at each height, roughness against distance, thickness of flows against slope, length against width, number of vents against direction. For the large scale: Io and Venus.
+- `make lava-check` pours the same lava on slopes turned to six angles. It must run straight down (now at most 0.9° off, was 8.0°), equally far (lengths differ by at most 15%, was 22%), and no lava may get lost (now under 0.05%).
+- Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). Directions of the fine texture against the grid: 0.94 to 1.09 of the mean with cells of 500 m, 0.92 to 1.13 on the Galápagos. Roughness at 750 m: 3.6 m, on the Galápagos 8.2 m, so ours is still too smooth.
+- For the large scale: Io and Venus. Not done yet.
 
 ## What is simulated now
 
-[`lava.cpp`](../simulate/lava.cpp) grows several volcanoes together on 160 km of ground that starts flat within half a metre: first in cells of 1 km, then each finer layer of lava in cells half as wide. Run it with `make vesper`, then `build/vesper <folder> 160000 1000 6000 1000 300`.
+[`lava.cpp`](../simulate/lava.cpp) grows several volcanoes together on 160 km of ground that starts flat within half a metre: first in cells of 1 km, then each finer layer of lava in cells half as wide. Run it with `make vesper`, then `build/vesper <folder> 160000 1000 3000 2500 1200`.
 
 Still missing: the whole planet, ash, sulphur, frost, rain, gas plains, and the step from 125 m to 24 cm.

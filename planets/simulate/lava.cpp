@@ -77,7 +77,7 @@ void Crust::sink() {
 
 void Volcano::size() {
   next_a.assign(g.n, 0); next_b = next_a;
-  for (auto* f : {&loss, &h, &temp, &crust, &h2, &temp2, &crust2, &qx, &qy, &qp, &qq}) f->assign(size_t(g.n) * g.n, 0);
+  for (auto* f : {&loss, &h, &temp, &crust, &h2, &temp2, &crust2, &qx, &qy, &qp, &qq, &moving, &most}) f->assign(size_t(g.n) * g.n, 0);
 }
 void Volcano::refine() { int n = g.n / 2; stress = doubled(stress, n, true); hot = doubled(hot, n, true); size(); }
 
@@ -164,14 +164,14 @@ double Volcano::flow(const std::vector<int>& crack, int vent, double volume) {
   auto wake = [&](int i) { int x = i % n, y = i / n; y1 = std::min(y1, y); y2 = std::max(y2, y + 1); a[y] = std::min(a[y], x); b[y] = std::max(b[y], x + 1); };
   for (int i : crack) wake(i);
   wake(vent);
-  const float *z = g.height.data(); float *X = qx.data(), *Y = qy.data(), *P = qp.data(), *Q = qq.data();
+  const float *z = g.height.data(); float *X = qx.data(), *Y = qy.data(), *P = qp.data(), *Q = qq.data(), *M = moving.data(), *D = most.data();
   const float weight = float(r.rock * r.gravity), per = float(1 / g.cell);
-  const float melted = float(r.hot), solid = float(r.solid), air = float(r.air), stiff = float(r.stiffening), runny = float(3 * r.viscosity), strong = float(r.strength), skin = float(r.crust_strength), conduct = float(r.conduct);
+  const float r_mix = float(r.mixing), melted = float(r.hot), solid = float(r.solid), air = float(r.air), stiff = float(r.stiffening), runny = float(3 * r.viscosity), strong = float(r.strength), skin = float(r.crust_strength), conduct = float(r.conduct);
   double time = 0, dt = 0;
-  for (bool moving = true; moving; time += dt) {
+  for (bool runs = true; runs; time += dt) {
     double rate = volume / r.outflow * std::exp(-time / r.outflow);  // m3/s. Weak flows need fewer steps
     dt = 0.0024 * area * std::clamp(600 / rate, 1.0, 5.0);
-    const float cool = float(dt / (r.rock * r.heat)), grow = float(r.crusting * dt), turn = float(dt / g.cell), cap = float(0.13 * area / dt), all = float(0.2 * g.cell / dt);
+    const float cool = float(dt / (r.rock * r.heat)), grow = float(r.crusting * dt), turn = float(dt / g.cell), cap = float(0.13 * area / dt), all = float(0.2 * area / dt);
     float *H = h.data(), *T = temp.data(), *C = crust.data(), *H2 = h2.data(), *T2 = temp2.data(), *C2 = crust2.data();
     if (time < end) {
       double add = volume / area * (std::exp(-time / r.outflow) - std::exp(-(time + dt) / r.outflow)) / (1 - std::exp(-end / r.outflow)), open = std::max(0.0, 1 - time / (2 * day));
@@ -180,25 +180,31 @@ double Volcano::flow(const std::vector<int>& crack, int vent, double volume) {
       pour(vent, float(add * (1 - open)));
     }
     y1 = std::max(2, y1 - 1); y2 = std::min(n - 2, y2 + 1); bool wide = y2 - y1 > 150;
-    auto push = [=](float H, float T, float C, float down, float side) {  // m2/s across one side of a cell
-      float depth = H - C, e = exp_fast(stiff * (melted - T)), slope = std::sqrt(down * down + side * side) + 1e-9f, y = std::min(1.f, (strong * e + skin * C / (H + 1e-6f)) / (weight * (H + 1e-6f) * slope));
-      float q = std::min(weight * depth * depth * depth / (runny * e) * (1 - 1.5f * y + 0.5f * y * y * y), cap) * down, most = all * depth;
-      return depth > 0.02f ? std::clamp(q, -most, most) : 0.f; };
+#pragma omp parallel for schedule(static) if (wide)
+    for (int y = y1 - 1; y < y2 + 1; y++) {  // how easily each cell lets lava go: m2/s for a slope of 1
+      int from = std::max(1, a[y] - 1), to = std::min(n - 1, b[y] + 1);
+#pragma omp simd
+      for (int x = from; x < to; x++) {
+        int i = y * n + x; auto s = [&](int k) { return z[k] + H[k]; };
+        float ue = s(i + n + 1), uw = s(i + n - 1), de = s(i - n + 1), dw = s(i - n - 1), sx = (2 * (s(i + 1) - s(i - 1)) + ue - uw + de - dw) * per * 0.125f, sy = (2 * (s(i + n) - s(i - n)) + ue - de + uw - dw) * per * 0.125f;
+        float depth = H[i] - C[i], e = exp_fast(stiff * (melted - T[i])), slope = std::sqrt(sx * sx + sy * sy) + 1e-9f, thick = H[i] + 1e-6f, y = std::min(1.f, (strong * e + skin * C[i] / thick) / (weight * thick * slope));
+        float k = std::min(weight * depth * depth * depth / (runny * e) * (1 - 1.5f * y + 0.5f * y * y * y), cap);
+        M[i] = depth > 0.02f ? k : 0.f; D[i] = all * std::max(depth, 0.f);
+      }
+    }
 #pragma omp parallel for schedule(static) if (wide)
     for (int y = y1 - 1; y < y2; y++) {
       int from = std::max(1, std::min({a[y], a[y + 1]}) - 2), to = std::min(n - 2, std::max({b[y], b[y + 1]}) + 2);
 #pragma omp simd
       for (int x = from; x < to; x++) {
         // Eight ways out, weighted so that a round heap spreads round: 2/3 through the sides, 1/6 over the corners.
-        int i = y * n + x; auto s = [&](int k) { return z[k] + H[k]; };
-        auto go = [&](int to, float down, float side, float share) { bool out = down > 0; return share * push(out ? H[i] : H[to], out ? T[i] : T[to], out ? C[i] : C[to], down, side); };
-        float o = s(i), e = s(i + 1), u = s(i + n), ue = s(i + n + 1), w = s(i - 1), d = s(i - n), uw = s(i + n - 1), de = s(i - n + 1), slant = per * 0.70710678f;
-        X[i] = go(i + 1, (o - e) * per, (u - d + ue - de) * per * 0.25f, 0.6666667f);
-        Y[i] = go(i + n, (o - u) * per, (e - w + ue - uw) * per * 0.25f, 0.6666667f);
-        P[i] = go(i + n + 1, (o - ue) * slant, (e - u) * slant, 0.2357023f);
-        Q[i] = go(i + n - 1, (o - uw) * slant, (w - u) * slant, 0.2357023f);
+        int i = y * n + x; float here = z[i] + H[i];
+        auto go = [&](int to, float share) { float d = here - z[to] - H[to]; return share * (d > 0 ? std::min(M[i] * d, D[i]) : std::max(M[to] * d, -D[to])); };
+        X[i] = go(i + 1, 0.6666667f * per); Y[i] = go(i + n, 0.6666667f * per); P[i] = go(i + n + 1, 0.1666667f * per); Q[i] = go(i + n - 1, 0.1666667f * per);
       }
     }
+#pragma omp parallel for schedule(static) if (wide)
+    for (int y = y1 - 1; y < y2 + 1; y++) for (int x = std::max(1, a[y] - 3), to = std::min(n - 2, b[y] + 3); x < to; x++) { int i = y * n + x; M[i] = std::fabs(X[i]) + std::fabs(Y[i]) + std::fabs(P[i]) + std::fabs(Q[i]); }
     float fastest = 0;
 #pragma omp parallel for schedule(static) reduction(max : fastest) if (wide)
     for (int y = y1; y < y2; y++) {
@@ -210,6 +216,7 @@ double Volcano::flow(const std::vector<int>& crack, int vent, double volume) {
         float leave = 0, in = 0, warm = 0, c = 0;
 #pragma GCC unroll 8
         for (int k = 0; k < 8; k++) { float a = std::max(gain[k], 0.f) * turn; int j = from8[k]; leave += a - gain[k] * turn; in += a; warm += a * T[j]; c += a * C[j] / (H[j] + 1e-6f); }
+        for (int k = 0; k < 4; k++) { int j = from8[k]; float a = r_mix * std::min(M[i], M[j]) * turn; warm += a * (T[j] - T[i]); c += a * (C[j] / (H[j] + 1e-6f) - C[i] / (H[i] + 1e-6f)); }  // streams side by side mix
         float left = H[i] - leave, now = left + in; warm += left * T[i]; c += left * C[i] / (H[i] + 1e-6f);
         bool lava = now > 1e-4f; float t = lava ? warm / now : 0.f, speed = leave / turn / (now + 0.1f), torn = 0.1f * speed / (speed + 1);  // fast lava tears its skin
         c = std::min(std::sqrt(c * c + grow), now);
@@ -228,13 +235,13 @@ double Volcano::flow(const std::vector<int>& crack, int vent, double volume) {
     for (int y = y1; y < y2; y++) { a[y] = next_a[y], b[y] = next_b[y]; if (b[y]) first = std::min(first, y), last = y + 1; }
     y1 = first; y2 = last;
     h.swap(h2); temp.swap(temp2); crust.swap(crust2);
-    moving = time < end || (fastest > 1e-5f * dt && time < end + 60 * day);
+    runs = time < end || (fastest > 1e-5f * dt && time < end + 60 * day);
   }
   double covered = 0;
   for (int y = std::max(0, y1 - 2); y < std::min(n, y2 + 2); y++) for (int x = 0; x < n; x++) {
     int i = y * n + x; float d = h[i];
     if (d > 0.05f) { g.height[i] += d; g.thick[i] = d; g.born[i] = float(count); g.cause[i] = 2; g.loose[i] = 0; covered += area; }
-    h[i] = temp[i] = crust[i] = h2[i] = temp2[i] = crust2[i] = 0; X[i] = Y[i] = P[i] = Q[i] = 0;
+    h[i] = temp[i] = crust[i] = h2[i] = temp2[i] = crust2[i] = 0; X[i] = Y[i] = P[i] = Q[i] = M[i] = D[i] = 0;
   }
   return covered;
 }
