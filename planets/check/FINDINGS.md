@@ -5,7 +5,7 @@ What gives the live game's nature away, worst first. Seen at full size on 30 Dec
 | # | Seen in | What gives it away | Topic |
 | --- | --- | --- | --- |
 | 1 | waterfall-3km, snow-3km, rivers-down | Rivers are dark grooves of one width. They start and stop at nothing, also on snow, sand and hilltops. No valley leads to them | rivers |
-| 2 | continent-dunes, dune-field-60km | Dry lakes leave no trace: no pale clay, no salt | climate, materials |
+| 2 | space-pelagos-far-side, continent-dunes | Orange land that looks dry is full of lakes. Lakes that did dry out leave no pale clay, no salt | rivers, climate, materials |
 | 3 | continent-dunes | Yellow and orange squares on green land | wind, climate |
 | 4 | space-pelagos | Continents with ruler-straight sides, snow as one straight white bar | crust, ice |
 | 5 | space-aurelia | Orange and white herringbone cloth in place of bands | gas |
@@ -25,7 +25,7 @@ What gives the live game's nature away, worst first. Seen at full size on 30 Dec
 | 19 | birch-wood-own, palm-island-own | Heavy dark leaves, no bushes, all palms alike | plants |
 | 20 | pack-ice-60km | Floes of one size like confetti, not one broken sheet | ice |
 
-Good, must not get worse: fjord-3km, fjord-own, volcano-1km, glacia-ground, lake-shore-own, vesper-cone-own, cinder-60km, dune-field-own, the canyon as a whole view.
+From 1 km up, all views are milky since the new light curve (c37e74f): dark parts are lifted, bright ones are not (engine). Good, must not get worse: fjord-3km, fjord-own, volcano-1km, glacia-ground, lake-shore-own, vesper-cone-own, cinder-60km, dune-field-own, the canyon as a whole view.
 
 ## State by distance
 
