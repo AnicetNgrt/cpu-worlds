@@ -8,6 +8,7 @@ Turns the cities of the old game into `.glb` objects and a placement list, as [`
 | `dump.cpp` | Loads the city as the old game did and writes its solids, copies, windows and lamps to one raw file, with the colour of each as the old game showed it by day, in the evening and late at night |
 | `mesh.cpp` | Raw file to `.glb` and `places.json`. Prints the numbers as JSON |
 | `check.cpp` | Reads the result with the engine's reader. Fails on an open edge, a body turned inside out, a normal on the wrong side of its triangle or a mirrored part |
+| `look.cpp` | Draws the result with a small ray caster, for comparing with the old game |
 
 ```
 compile OLD_TREE 3 work                                    # 3 is the city's number in the old tree
@@ -23,11 +24,12 @@ clang++ -std=c++20 -O2 -march=x86-64-v3 check.cpp -o check && check FOLDER/place
 - A part used many times is stored once and placed by nodes. What stands only once is grouped in squares of 32 m.
 - Colours are measured with rays on each solid in the old engine, then alike ones are joined. A solid no ray met gets the mean colour of its stuff.
 - Windows are boxes that shine in cd/m². Those that go dark before morning are three objects of their own, `NAME-evening-1` to `-3`, because hours belong to a placement. Which windows are lit is as in the old game; the hour each goes dark is new.
+- `look.cpp` draws the result with a small ray caster, by day, by night, or with every triangle in its own colour. A back side seen from outside shows bright pink. This is for comparing with the old game's own picture from the same camera: only that shows a city that is mirrored or has a part missing.
 - Lamps are glTF lights in candela. The body of a lamp shines too: its material has `"extras": {"light_in_lamps": true}`, so that its light is not counted twice.
 
 ## The raw file
 
-Little endian, no gaps. Lengths in metres, x east, y up, z north, which is left-handed; `mesh.cpp` turns z around.
+Little endian, no gaps. Lengths in metres, y up, right-handed as drawn, so the same axes as glTF. The old game calls x east and z north, but it draws east on the left of north.
 
 - `CITYRAW2`, then place on the old planet: origin, east, up, north (3 f64 each).
 - Number of shapes (u32). Each: part (i32), solids (u32), children (u32), uses (f64). Shape 0 is the city itself.
