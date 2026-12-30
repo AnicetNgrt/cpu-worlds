@@ -5,10 +5,11 @@ What stands in place of translated functions, because the same picture can be ha
 | File | In place of | What it does another way |
 | --- | --- | --- |
 | [`settled.blood`](settled.blood) | `turf::settled` | Eight towns at once against the box around 16 rays. Only towns in reach are worked out |
+| [`ropes.blood`](ropes.blood) | `RopeForm::veils` of the rock towns | Eight ropes at once as flat triangles, seen along the ray. The nearest place of the few that are left by a slope, not by 70 tries |
+| [`crag.blood`](crag.blood) | `Crag::trace`, `Crag::blocks` | The tree of heights 16 boxes at a time. Points of several squares wait until there are 16, then all noise is worked out for them together |
+| [`cords.blood`](cords.blood) | `CordForm::veils`, `blocks` and the search in `trace` | Two nodes of the tree at a time in the order they were found, so that the processor works on several at once. Rope pieces wait until there are eight |
 | [`snow.blood`](snow.blood) | `SnowCover::trace` of the cold towns, after its `ready()` | Two nodes of the tree at a time. A ray keeps the corners of its square as long as its steps stay in it. The same steps, because where the last one ends is seen |
 | [`noise.blood`](noise.blood) | `noise3` of the rock towns | The eight corners of a cube side by side. The same number to the last bit |
-
-The Blood player does not link them yet. They were measured inside the C++ game, in place of its own functions.
 
 A part has the arguments of the C++ function, so that it can be linked in its place. What it needs beside them comes last.
 

@@ -1,0 +1,516 @@
+// The cords of the bell city: ropes, nets and hoops, tens of thousands of thin straight pieces in a tree of eight boxes a node
+// (CordForm of places/ice-city, civ/structure/glacia-lines.hpp). C++ asks one node after another and one piece after another.
+// Here two nodes are asked at once and pieces wait until there are eight. Few rays meet a cord, so nothing is gained by taking the near ones first.
+// `form` is the CordForm, at 56 the address of its lists as C++ keeps it: Line {a, b, r, ice} in 64 bytes, Piece {line, from, to} in 24, a node in 384.
+
+struct Way { ox: f32x16, oy: f32x16, oz: f32x16, ix: f32x16, iy: f32x16, iz: f32x16, wx: f32x16, wy: f32x16, wz: f32x16, nx: u64, ny: u64, nz: u64 }
+struct Ray { ox: f64x8, oy: f64x8, oz: f64x8, dx: f64x8, dy: f64x8, dz: f64x8 }
+struct Cord { ax: f64x8, ay: f64x8, az: f64x8, bx: f64x8, by: f64x8, bz: f64x8, r: f64x8 }
+struct Met { ok: boolx8, t: f64x8, s: f64x8 }
+
+fn f(x: f32) -> f32x16 { splat_f32x16(x) }
+fn d(x: f64) -> f64x8 { splat_f64x8(x) }
+fn min8(a: f64x8, b: f64x8) -> f64x8 { select_f64x8(a < b, a, b) }
+fn max8(a: f64x8, b: f64x8) -> f64x8 { select_f64x8(a > b, a, b) }
+fn clamp8(x: f64x8, low: f64, high: f64) -> f64x8 { min8(max8(x, d(low)), d(high)) }
+fn clamp(x: f64, low: f64, high: f64) -> f64 { if x < low { low } else { if x > high { high } else { x } } }
+fn even(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[0, 8, 2, 10, 4, 12, 6, 14](a, b) }
+fn odd(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[1, 9, 3, 11, 5, 13, 7, 15](a, b) }
+fn pairs(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[0, 1, 8, 9, 4, 5, 12, 13](a, b) }
+fn other(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[2, 3, 10, 11, 6, 7, 14, 15](a, b) }
+fn front(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[0, 1, 2, 3, 8, 9, 10, 11](a, b) }
+fn back(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[4, 5, 6, 7, 12, 13, 14, 15](a, b) }
+fn two(a: u64, b: u64) -> f32x16 { join_f32x8_f32x16(load_f32x8(a), load_f32x8(b)) }
+fn counted8() -> u32x8 { from_u32x8([0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32]) }
+
+// One over a direction, as the tree takes it.
+fn turned(v: f64) -> f64 {
+    1.0 / (if v.abs() < 0.00000000000001 { 0.00000000000001 } else { v })
+}
+
+fn way(eye: u64, dir: u64) -> Way {
+    let ix = turned(load_f64(dir))
+    let iy = turned(load_f64(dir + 8u64))
+    let iz = turned(load_f64(dir + 16u64))
+    Way {
+        ox: f(load_f64(eye).to_f32()), oy: f(load_f64(eye + 8u64).to_f32()), oz: f(load_f64(eye + 16u64).to_f32()),
+        ix: f(ix.to_f32()), iy: f(iy.to_f32()), iz: f(iz.to_f32()), wx: f(ix.abs().to_f32()), wy: f(iy.abs().to_f32()), wz: f(iz.abs().to_f32()),
+        nx: if ix > 0.0 { 0u64 } else { 96u64 }, ny: if iy > 0.0 { 0u64 } else { 96u64 }, nz: if iz > 0.0 { 0u64 } else { 96u64 },
+    }
+}
+
+fn eight(eye: u64, dir: u64) -> Ray {
+    Ray { ox: d(load_f64(eye)), oy: d(load_f64(eye + 8u64)), oz: d(load_f64(eye + 16u64)), dx: d(load_f64(dir)), dy: d(load_f64(dir + 8u64)), dz: d(load_f64(dir + 16u64)) }
+}
+
+fn low(a: f32x16, b: f32x16) -> f32x16 { select_f32x16(a < b, a, b) }
+fn high(a: f32x16, b: f32x16) -> f32x16 { select_f32x16(a > b, a, b) }
+
+// Which of the sixteen boxes of two nodes the ray meets. pixel > 0: boxes grow by `spread` pixels, and those whose thickest body covers less than `least` are left out.
+fn boxes(a: u64, b: u64, w: Way, start: f32x16, end: f32x16, thin: f32x16, wide: f32x16, sized: bool) -> boolx16 {
+    let grow = f(0.0f32)
+    let thick = start == start
+    if sized {
+        let x = two(a + 192u64, b + 192u64) - w.ox
+        let y = two(a + 224u64, b + 224u64) - w.oy
+        let z = two(a + 256u64, b + 256u64) - w.oz
+        let r = sqrt_f32x16(x * x + y * y + z * z)
+        let half = two(a + 288u64, b + 288u64)
+        thick = two(a + 320u64, b + 320u64) >= thin * (r * f(0.99999f32) - half)
+        grow = wide * (r * f(1.00001f32) + half)
+    }
+    let t0 = high(high(start, (two(a + w.nx, b + w.nx) - w.ox) * w.ix - grow * w.wx),
+        high((two(a + 32u64 + w.ny, b + 32u64 + w.ny) - w.oy) * w.iy - grow * w.wy, (two(a + 64u64 + w.nz, b + 64u64 + w.nz) - w.oz) * w.iz - grow * w.wz))
+    let t1 = low(low(end, (two(a + 96u64 - w.nx, b + 96u64 - w.nx) - w.ox) * w.ix + grow * w.wx),
+        low((two(a + 128u64 - w.ny, b + 128u64 - w.ny) - w.oy) * w.iy + grow * w.wy, (two(a + 160u64 - w.nz, b + 160u64 - w.nz) - w.oz) * w.iz + grow * w.wz))
+    thick & (t0 * f(0.99999f32) - f(0.002f32) <= t1 * f(1.00001f32) + f(0.002f32))
+}
+
+// Eight pieces' lines, a row for each number.
+fn cords(lines: u64, i: [u32; 8]) -> Cord {
+    let r0 = load_f64x8(lines + i[0].to_u64() * 64u64)
+    let r1 = load_f64x8(lines + i[1].to_u64() * 64u64)
+    let r2 = load_f64x8(lines + i[2].to_u64() * 64u64)
+    let r3 = load_f64x8(lines + i[3].to_u64() * 64u64)
+    let r4 = load_f64x8(lines + i[4].to_u64() * 64u64)
+    let r5 = load_f64x8(lines + i[5].to_u64() * 64u64)
+    let r6 = load_f64x8(lines + i[6].to_u64() * 64u64)
+    let r7 = load_f64x8(lines + i[7].to_u64() * 64u64)
+    let l0 = even(r0, r1)
+    let h0 = odd(r0, r1)
+    let l1 = even(r2, r3)
+    let h1 = odd(r2, r3)
+    let l2 = even(r4, r5)
+    let h2 = odd(r4, r5)
+    let l3 = even(r6, r7)
+    let h3 = odd(r6, r7)
+    let m0 = pairs(l0, l1)
+    let m1 = pairs(l2, l3)
+    let n0 = pairs(h0, h1)
+    let n1 = pairs(h2, h3)
+    let o0 = other(l0, l1)
+    let o1 = other(l2, l3)
+    Cord { ax: front(m0, m1), by: back(m0, m1), ay: front(n0, n1), bz: back(n0, n1), az: front(o0, o1), r: back(o0, o1), bx: front(other(h0, h1), other(h2, h3)), }
+}
+
+// Where the ray enters the round body of a line.
+fn meet(c: Cord, q: Ray, from: f64, far: f64) -> Met {
+    let ux = c.bx - c.ax
+    let uy = c.by - c.ay
+    let uz = c.bz - c.az
+    let wx = q.ox - c.ax
+    let wy = q.oy - c.ay
+    let wz = q.oz - c.az
+    let uu = d(1.0) / (ux * ux + uy * uy + uz * uz)
+    let ud = ux * q.dx + uy * q.dy + uz * q.dz
+    let uw = ux * wx + uy * wy + uz * wz
+    let a = d(1.0) - ud * ud * uu
+    let b = wx * q.dx + wy * q.dy + wz * q.dz - uw * ud * uu
+    let g = wx * wx + wy * wy + wz * wz - uw * uw * uu - c.r * c.r
+    let root = b * b - a * g
+    let t = (-b - sqrt_f64x8(max8(root, d(0.0)))) / a
+    let s = (uw + t * ud) * uu
+    Met { ok: (a >= d(0.000000001)) & (root >= d(0.0)) & (t > d(from)) & (t < d(far)) & (s >= d(0.0)) & (s <= d(1.0)), t: t, s: s }
+}
+
+// Which part of a tent of width 2 lies below s.
+fn tent(x: f64x8) -> f64x8 {
+    let s = clamp8(x, -1.0, 1.0)
+    let up = d(1.0) + s
+    let down = d(1.0) - s
+    select_f64x8(s < d(0.0), d(0.5) * up * up, d(1.0) - d(0.5) * down * down)
+}
+
+// The pieces that wait at `list`, at most eight; places beyond `some` repeat the first and do not count.
+fn waiting(list: u64, some: u64) -> [u32; 8] {
+    let v = load_u32x8(list)
+    list_u32x8(select_u32x8(counted8() < splat_u32x8(some.to_u32()), v, splat_u32x8(load_u32(list))))
+}
+
+fn line(pieces: u64, i: u32) -> u32 {
+    load_u32(pieces + i.to_u64() * 24u64)
+}
+
+fn lines_of(pieces: u64, i: [u32; 8]) -> [u32; 8] {
+    [line(pieces, i[0]), line(pieces, i[1]), line(pieces, i[2]), line(pieces, i[3]), line(pieces, i[4]), line(pieces, i[5]), line(pieces, i[6]), line(pieces, i[7])]
+}
+
+fn number(pieces: u64, i: u32, at: u64) -> f64 {
+    load_f64(pieces + i.to_u64() * 24u64 + at)
+}
+
+fn numbers(pieces: u64, i: [u32; 8], at: u64) -> f64x8 {
+    from_f64x8([number(pieces, i[0], at), number(pieces, i[1], at), number(pieces, i[2], at), number(pieces, i[3], at), number(pieces, i[4], at), number(pieces, i[5], at), number(pieces, i[6], at), number(pieces, i[7], at)])
+}
+
+// Asks the boxes of the first two nodes that wait, from `head` on. The nodes behind the boxes that were met come to the end, so the next two
+// are known long before this answer is: the processor works on several steps at once. Pieces go to the end of their own list.
+// Returns both new ends, pieces above. Behind the end stand zeros, so the second node exists even where none waits.
+fn step(tree: u64, nodes: u64, head: u64, tail: u64, list: u64, n: u64, w: Way, start: f32x16, finish: f32x16, thin: f32x16, wide: f32x16, sized: bool) -> u64 {
+    let a = tree + load_u32(nodes + head * 4u64).to_u64() * 384u64
+    let b = tree + load_u32(nodes + head * 4u64 + 4u64).to_u64() * 384u64
+    let kid = join_u32x8_u32x16(load_u32x8(a + 352u64), load_u32x8(b + 352u64))
+    let in = boxes(a, b, w, start, finish, thin, wide, sized) & (counted() < splat_u32x16(((tail - head) * 8u64).to_u32()))
+    // Where only one waited, its neighbour's place stays empty.
+    let end = if tail < head + 2u64 { head + 2u64 } else { tail }
+    let inner = in & (kid < splat_u32x16(0x80000000u32))
+    let leaf = in & (kid >= splat_u32x16(0x80000000u32))
+    let none = splat_u32x16(0u32)
+    store_u32x16(nodes + end * 4u64, compress_u32x16(kid, inner, none))
+    store_u32x16(list + n * 4u64, compress_u32x16(kid ^ splat_u32x16(0xffffffffu32), leaf, none))
+    (end + bits_f32x16(inner).popcount().to_u64()) | ((n + bits_f32x16(leaf).popcount().to_u64()) << 32u64)
+}
+
+fn counted() -> u32x16 { from_u32x16([0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 10u32, 11u32, 12u32, 13u32, 14u32, 15u32]) }
+
+// Room for more nodes: those that wait move to the front.
+@inline(never)
+fn moved(nodes: u64, head: u64, tail: u64) -> u64 {
+    let i = head
+    while i < tail {
+        store_u32x16(nodes + (i - head) * 4u64, load_u32x16(nodes + i * 4u64))
+        i = i + 16u64
+    }
+    store_u32x16(nodes + (tail - head) * 4u64, splat_u32x16(0u32))
+    if tail - head < 1000u64 { tail - head } else { 1000u64 }
+}
+
+fn start(from: f64) -> f32x16 { f(from.to_f32() * 0.99999f32 - 0.002f32) }
+fn finish(far: f64) -> f32x16 { f((if far < 1000000000000000000000000000000.0f64 { far } else { 1000000000000000000000000000000.0f64 }).to_f32()) }
+
+// Does a rope of over 15 cm stand between from and far?
+pub fn cords_blocks(form: u64, eye: u64, dir: u64, from: f64, far: f64) -> u32 {
+    let lines = load_u64(form + 56u64)
+    let tree = load_u64(lines + 168u64)
+    if tree == load_u64(lines + 176u64) { return 0u32 }
+    let nodes = room(8192)
+    let list = room(1024)
+    let w = way(eye, dir)
+    let q = eight(eye, dir)
+    store_u32x16(nodes, splat_u32x16(0u32))
+    let head = 0u64
+    let tail = 1u64
+    let n = 0u64
+    while head < tail || n > 0u64 {
+        while head < tail && n < 240u64 {
+            let both = step(tree, nodes, head, tail, list, n, w, start(from), finish(far), f(0.0f32), f(0.0f32), false)
+            head = head + 2u64
+            tail = both & 0xffffffffu64
+            n = both >> 32u64
+            if tail > 2000u64 && head < tail {
+                tail = moved(nodes, head, tail)
+                head = 0u64
+            }
+        }
+        while n > 0u64 {
+            let some = if n < 8u64 { n } else { 8u64 }
+            n = n - some
+            let m = meet(cords(load_u64(lines), lines_of(load_u64(lines + 24u64), waiting(list + n * 4u64, some))), q, from, far)
+            if bits_f64x8(m.ok) != 0u32 { return 1u32 }
+        }
+    }
+    0u32
+}
+
+// The nearest rope that is wide enough for a body, as its number and 1; 0: none. Writes how far it is and which share of the rope lies before that place.
+pub fn cords_near(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64) -> u32 {
+    let lines = load_u64(form + 56u64)
+    let tree = load_u64(lines + 144u64)
+    if tree == load_u64(lines + 152u64) { return 0u32 }
+    let nodes = room(8192)
+    let list = room(1024)
+    let w = way(eye, dir)
+    let q = eight(eye, dir)
+    let thin = f((2.0 * pixel * 0.9999).to_f32())
+    let best = far
+    let found = 0u32
+    store_u32x16(nodes, splat_u32x16(0u32))
+    let head = 0u64
+    let tail = 1u64
+    let n = 0u64
+    while head < tail || n > 0u64 {
+        while head < tail && n < 240u64 {
+            let both = step(tree, nodes, head, tail, list, n, w, start(from), finish(best), thin, f(0.0f32), true)
+            head = head + 2u64
+            tail = both & 0xffffffffu64
+            n = both >> 32u64
+            if tail > 2000u64 && head < tail {
+                tail = moved(nodes, head, tail)
+                head = 0u64
+            }
+        }
+        while n > 0u64 {
+            let some = if n < 8u64 { n } else { 8u64 }
+            n = n - some
+            let of = lines_of(load_u64(lines + 24u64), waiting(list + n * 4u64, some))
+            let c = cords(load_u64(lines), of)
+            let m = meet(c, q, from, best)
+            let ok = m.ok & (c.r >= d(2.0 * pixel) * m.t)
+            if bits_f64x8(ok) != 0u32 {
+                let t = select_f64x8(ok, m.t, d(best))
+                best = least_f64x8(t)
+                let k = bits_f64x8(t == d(best)).trailing_zeros().to_u64() & 7u64
+                found = of[k] + 1u32
+                store_f64(out, best)
+                store_f64(out + 8u64, list_f64x8(m.s)[k])
+            }
+        }
+    }
+    found
+}
+
+// The gap between a layer and the next one, as a share of its distance.
+fn gap(t: u64, i: u64, next: u64) -> f64 {
+    (load_f64(t + next * 8u64) - load_f64(t + i * 8u64)) / load_f64(t + i * 8u64)
+}
+
+// Ropes too thin for a body: which share of the pixel each covers, at most four layers, the nearest first.
+pub fn cords_veils(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64, most: u32, wind: u64) -> u32 {
+    let lines = load_u64(form + 56u64)
+    let tree = load_u64(lines + 120u64)
+    if tree == load_u64(lines + 128u64) || most < 1u32 { return 0u32 }
+    let nodes = room(8192)
+    let list = room(1024)
+    // What was found, unsorted: place, share, face, line, piece.
+    let ts = room(512)
+    let shares = room(512)
+    let xs = room(512)
+    let ys = room(512)
+    let zs = room(512)
+    let whose = room(256)
+    let piece = room(256)
+    let count = 0u64
+    let w = way(eye, dir)
+    let q = eight(eye, dir)
+    let thin = f((0.03 * pixel * 0.9999).to_f32())
+    let wide = f((pixel * 1.0001).to_f32())
+    let one = d(1.0)
+    store_u32x16(nodes, splat_u32x16(0u32))
+    let head = 0u64
+    let tail = 1u64
+    let n = 0u64
+    while head < tail || n > 0u64 {
+        while head < tail && n < 240u64 {
+            let both = step(tree, nodes, head, tail, list, n, w, start(from), finish(far), thin, wide, true)
+            head = head + 2u64
+            tail = both & 0xffffffffu64
+            n = both >> 32u64
+            if tail > 2000u64 && head < tail {
+                tail = moved(nodes, head, tail)
+                head = 0u64
+            }
+        }
+        while n > 0u64 {
+            let some = if n < 8u64 { n } else { 8u64 }
+            n = n - some
+            let who = waiting(list + n * 4u64, some)
+            let pieces = load_u64(lines + 24u64)
+            let of = lines_of(pieces, who)
+            let c = cords(load_u64(lines), of)
+            let ux = c.bx - c.ax
+            let uy = c.by - c.ay
+            let uz = c.bz - c.az
+            let wx = c.ax - q.ox
+            let wy = c.ay - q.oy
+            let wz = c.az - q.oz
+            let uu = ux * ux + uy * uy + uz * uz
+            let ud = ux * q.dx + uy * q.dy + uz * q.dz
+            let uw = ux * wx + uy * wy + uz * wz
+            let dw = q.dx * wx + q.dy * wy + q.dz * wz
+            let below = uu - ud * ud
+            let s = clamp8(select_f64x8(below > d(0.000000001) * uu, (dw * ud - uw) / below, d(0.0)), 0.0, 1.0)
+            let ex = wx + ux * s
+            let ey = wy + uy * s
+            let ez = wz + uz * s
+            let t = ex * q.dx + ey * q.dy + ez * q.dz
+            let x = ex - q.dx * t
+            let y = ey - q.dy * t
+            let z = ez - q.dz * t
+            // Ropes tied in one knot lie equally far, and then the last bit decides which layers become one. So these are the sums of C++, division for division.
+            let foot = max8(d(0.000001), d(pixel) * t)
+            let off = sqrt_f64x8(x * x + y * y + z * z) / foot
+            let half = c.r / foot
+            let share = (tent(half - off) - tent(-half - off)) * clamp8((half - d(0.03)) / d(0.03), 0.0, 1.0)
+            let to = numbers(pieces, who, 16u64)
+            let ok = (s >= numbers(pieces, who, 8u64)) & ((s < to) | (to >= one)) & (t > d(from)) & (t < d(far)) & (half >= d(0.03)) & ((c.r < d(0.03)) | (half < d(2.0))) & (share >= d(0.004))
+                & (float_u32x8_f64x8(counted8()) < d(some.to_f64()))
+            let more = bits_f64x8(ok).popcount().to_u64()
+            if more > 0u64 {
+                let along = ud / uu
+                let fx = ux * along - q.dx
+                let fy = uy * along - q.dy
+                let fz = uz * along - q.dz
+                let ff = fx * fx + fy * fy + fz * fz
+                let flat = ff < d(0.000000001)
+                let fl = one / sqrt_f64x8(ff)
+                let at = count * 8u64
+                store_f64x8(ts + at, compress_f64x8(t, ok, t))
+                store_f64x8(shares + at, compress_f64x8(min8(share, one), ok, t))
+                store_f64x8(xs + at, compress_f64x8(select_f64x8(flat, d(0.0), fx * fl), ok, t))
+                store_f64x8(ys + at, compress_f64x8(select_f64x8(flat, one, fy * fl), ok, t))
+                store_f64x8(zs + at, compress_f64x8(select_f64x8(flat, d(0.0), fz * fl), ok, t))
+                let v = from_u32x8(of)
+                store_u32x8(whose + count * 4u64, compress_u32x8(v, ok, v))
+                v = from_u32x8(who)
+                store_u32x8(piece + count * 4u64, compress_u32x8(v, ok, v))
+                count = count + more
+                // More than 48: the thinnest go, of equals the piece with the highest number.
+                while count > 48u64 {
+                    let least = 0u64
+                    let j = 1u64
+                    while j < count {
+                        let a = load_f64(shares + j * 8u64)
+                        let b = load_f64(shares + least * 8u64)
+                        if a < b || (a == b && load_u32(piece + j * 4u64) > load_u32(piece + least * 4u64)) { least = j }
+                        j = j + 1u64
+                    }
+                    count = count - 1u64
+                    store_f64(ts + least * 8u64, load_f64(ts + count * 8u64))
+                    store_f64(shares + least * 8u64, load_f64(shares + count * 8u64))
+                    store_f64(xs + least * 8u64, load_f64(xs + count * 8u64))
+                    store_f64(ys + least * 8u64, load_f64(ys + count * 8u64))
+                    store_f64(zs + least * 8u64, load_f64(zs + count * 8u64))
+                    store_u32(whose + least * 4u64, load_u32(whose + count * 4u64))
+                    store_u32(piece + least * 4u64, load_u32(piece + count * 4u64))
+                }
+            }
+        }
+    }
+    if count == 0u64 { return 0u32 }
+    layers(lines, wind, ts, shares, xs, ys, zs, whose, piece, count, out, if most < 4u32 { most.to_u64() } else { 4u64 })
+}
+
+// Sorts what was found, joins the layers that lie closest until `keep` are left, and writes them out.
+@inline(never)
+fn layers(lines: u64, wind: u64, ts: u64, shares: u64, xs: u64, ys: u64, zs: u64, whose: u64, piece: u64, count: u64, out: u64, keep: u64) -> u32 {
+    let order = room(256)
+    let i = 0u64
+    while i < count {
+        let t = load_f64(ts + i * 8u64)
+        let p = load_u32(piece + i * 4u64)
+        let j = i
+        while j > 0u64 {
+            let k = load_u32(order + (j - 1u64) * 4u64)
+            let u = load_f64(ts + k.to_u64() * 8u64)
+            if u < t || (u == t && load_u32(piece + k.to_u64() * 4u64) <= p) { break }
+            store_u32(order + j * 4u64, k)
+            j = j - 1u64
+        }
+        store_u32(order + j * 4u64, i.to_u32())
+        i = i + 1u64
+    }
+    // By place in the row: where it lies, how much it hides, its face, the gap behind it, its neighbours that are left.
+    let t = room(576)
+    let share = room(512)
+    let x = room(512)
+    let y = room(512)
+    let z = room(512)
+    let gaps = room(512)
+    let next = room(512)
+    let last = room(512)
+    i = 0u64
+    while i < count {
+        let k = load_u32(order + i * 4u64).to_u64() * 8u64
+        store_f64(t + i * 8u64, load_f64(ts + k))
+        store_f64(share + i * 8u64, load_f64(shares + k))
+        store_f64(x + i * 8u64, load_f64(xs + k))
+        store_f64(y + i * 8u64, load_f64(ys + k))
+        store_f64(z + i * 8u64, load_f64(zs + k))
+        store_u64(next + i * 8u64, i + 1u64)
+        store_u64(last + i * 8u64, i - 1u64)
+        i = i + 1u64
+    }
+    let none = 1000000000000000000000000000000.0f64
+    let left = count
+    if left > keep {
+        i = 0u64
+        while i < count {
+            store_f64x8(gaps + i * 8u64, (load_f64x8(t + i * 8u64 + 8u64) - load_f64x8(t + i * 8u64)) / load_f64x8(t + i * 8u64))
+            i = i + 8u64
+        }
+        i = count - 1u64
+        while i < ((count + 7u64) & 0xfffffffffffffff8u64) {
+            store_f64(gaps + i * 8u64, none)
+            i = i + 1u64
+        }
+    }
+    while left > keep {
+        let best = none
+        let at = 0u64
+        i = 0u64
+        while i < count {
+            let v = load_f64x8(gaps + i * 8u64)
+            let least = least_f64x8(v)
+            if least < best {
+                best = least
+                at = i + bits_f64x8(v == d(least)).trailing_zeros().to_u64()
+            }
+            i = i + 8u64
+        }
+        let b = load_u64(next + at * 8u64)
+        let sa = load_f64(share + at * 8u64)
+        let sb = load_f64(share + b * 8u64)
+        let pa = sa / (sa + sb)
+        let pb = sb / (sa + sb)
+        let fx = load_f64(x + at * 8u64) * pa + load_f64(x + b * 8u64) * pb
+        let fy = load_f64(y + at * 8u64) * pa + load_f64(y + b * 8u64) * pb
+        let fz = load_f64(z + at * 8u64) * pa + load_f64(z + b * 8u64) * pb
+        let fl = 1.0 / (fx * fx + fy * fy + fz * fz).sqrt()
+        store_f64(x + at * 8u64, fx * fl)
+        store_f64(y + at * 8u64, fy * fl)
+        store_f64(z + at * 8u64, fz * fl)
+        store_f64(t + at * 8u64, (load_f64(t + at * 8u64) * sa + load_f64(t + b * 8u64) * sb) / (sa + sb))
+        store_f64(share + at * 8u64, 1.0 - (1.0 - sa) * (1.0 - sb))
+        let after = load_u64(next + b * 8u64)
+        store_u64(next + at * 8u64, after)
+        store_f64(gaps + b * 8u64, none)
+        if after < count {
+            store_u64(last + after * 8u64, at)
+            store_f64(gaps + at * 8u64, gap(t, at, after))
+        } else {
+            store_f64(gaps + at * 8u64, none)
+        }
+        if at > 0u64 {
+            let before = load_u64(last + at * 8u64)
+            store_f64(gaps + before * 8u64, gap(t, before, at))
+        }
+        left = left - 1u64
+    }
+    let a = 0u64
+    let to = out
+    while a < count {
+        let k = load_u32(order + a * 4u64).to_u64()
+        store_f64(to, load_f64(t + a * 8u64))
+        store_f64(to + 8u64, load_f64(share + a * 8u64))
+        store_f64(to + 16u64, load_f64(x + a * 8u64))
+        store_f64(to + 24u64, load_f64(y + a * 8u64))
+        store_f64(to + 32u64, load_f64(z + a * 8u64))
+        tint(load_f64(xs + k * 8u64), load_f64(ys + k * 8u64), load_f64(zs + k * 8u64), 0.7 * load_f64(load_u64(lines) + load_u32(whose + k * 4u64).to_u64() * 64u64 + 56u64), wind, to + 40u64)
+        store_f64(to + 64u64, 0.0)
+        store_f64(to + 72u64, 0.0)
+        store_f64(to + 80u64, 0.0)
+        store_f64(to + 88u64, 0.8)
+        store_f64(to + 96u64, 0.0)
+        to = to + 104u64
+        a = load_u64(next + a * 8u64)
+    }
+    left.to_u32()
+}
+
+// The colour of a rope with its face to x, y, z: rime to windward, ice where water ran over it.
+fn tint(x: f64, y: f64, z: f64, ice: f64, wind: u64, to: u64) {
+    let up = clamp(0.5 + 0.5 * y, 0.0, 1.0)
+    if ice >= 1.2 {
+        let poured = ice >= 2.05
+        let k = if poured { (0.82 + 0.24 * up) * 1.024 } else { 0.80 + 0.30 * up }
+        store_f64(to, (if poured { 0.70 } else { 0.50 }) * k)
+        store_f64(to + 8u64, (if poured { 0.79 } else { 0.61 }) * k)
+        store_f64(to + 16u64, (if poured { 0.86 } else { 0.70 }) * k)
+        return
+    }
+    let into = -(x * load_f64(wind) + y * load_f64(wind + 8u64) + z * load_f64(wind + 16u64))
+    let k = clamp(clamp((into - 0.05) * 1.1 + 0.25 * y - 0.12, 0.0, 1.0) * 0.62 + ice * clamp(0.55 + 0.9 * y, 0.15, 1.0), 0.0, 0.95)
+    store_f64(to, 0.115 * (1.0 - k) + 0.74 * k)
+    store_f64(to + 8u64, 0.098 * (1.0 - k) + 0.79 * k)
+    store_f64(to + 16u64, 0.076 * (1.0 - k) + 0.84 * k)
+}

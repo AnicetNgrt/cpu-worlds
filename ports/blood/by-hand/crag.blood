@@ -1,0 +1,974 @@
+// The rock of a town (civ/rock/crag.hpp): Crag::trace() and Crag::blocks(). C++ walks a ray through the squares of a height map and asks
+// the surface at one point after another. One answer needs up to nine lattices of hashed corners, and 32 numbers of the maps.
+// Here the points of several squares wait until there are 16, and the surface is asked for all of them at once. Points are f32, in metres
+// from the rock's middle. Places along the ray stay f64.
+
+struct Rock {
+    h: u64, loose: u64, jut: u64, last: f32, jut0: f32, inv: f32, seed: u32, dipx: f32, dipz: f32, lie: u64,
+}
+struct Four { a: f32x16, b: f32x16, c: f32x16, d: f32x16 }
+
+fn f(x: f32) -> f32x16 {
+    splat_f32x16(x)
+}
+
+fn u(x: u32) -> u32x16 {
+    splat_u32x16(x)
+}
+
+fn min(a: f32x16, b: f32x16) -> f32x16 {
+    select_f32x16(a < b, a, b)
+}
+
+fn max(a: f32x16, b: f32x16) -> f32x16 {
+    select_f32x16(a > b, a, b)
+}
+
+fn clamp(x: f32x16, low: f32, high: f32) -> f32x16 {
+    min(max(x, f(low)), f(high))
+}
+
+fn mix(from: f32x16, to: f32x16, part: f32x16) -> f32x16 {
+    fma_f32x16(to - from, part, from)
+}
+
+fn bits(m: boolx16) -> u32 {
+    bits_f32x16(m)
+}
+
+fn scramble(x: u32x16) -> u32x16 {
+    let a = (x ^ (x >> u(16u32))) * u(0x7feb352du32)
+    let b = (a ^ (a >> u(15u32))) * u(0x846ca68bu32)
+    b ^ (b >> u(16u32))
+}
+
+fn scramble1(x: u32) -> u32 {
+    let a = (x ^ (x >> 16u32)) * 0x7feb352du32
+    let b = (a ^ (a >> 15u32)) * 0x846ca68bu32
+    b ^ (b >> 16u32)
+}
+
+fn chance(i: u32, j: u32, k: u32, seed: u32) -> f64 {
+    scramble1((i * 0x9e3779b1u32) ^ scramble1((j * 0x85ebca6bu32) ^ scramble1((k * 0xc2b2ae35u32) ^ seed))).to_f64() / 4294967296.0
+}
+
+fn unit(x: u32x16) -> f32x16 {
+    count_u32x16_f32x16(x) * f(0.00000000023283064365386963)
+}
+
+// Between the eight hashed corners of a cube.
+fn lattice(i: u32x16, j: u32x16, k: u32x16, x: f32x16, y: f32x16, z: f32x16, seed: u32) -> f32x16 {
+    let i0 = i * u(0x9e3779b1u32)
+    let j0 = j * u(0x85ebca6bu32)
+    let k0 = k * u(0xc2b2ae35u32)
+    let i1 = i0 + u(0x9e3779b1u32)
+    let j1 = j0 + u(0x85ebca6bu32)
+    let low = scramble(k0 ^ u(seed))
+    let high = scramble((k0 + u(0xc2b2ae35u32)) ^ u(seed))
+    let a = scramble(j0 ^ low)
+    let b = scramble(j1 ^ low)
+    let c = scramble(j0 ^ high)
+    let d = scramble(j1 ^ high)
+    let e = mix(unit(scramble(i0 ^ a)), unit(scramble(i1 ^ a)), x)
+    let g = mix(unit(scramble(i0 ^ b)), unit(scramble(i1 ^ b)), x)
+    let h = mix(unit(scramble(i0 ^ c)), unit(scramble(i1 ^ c)), x)
+    let l = mix(unit(scramble(i0 ^ d)), unit(scramble(i1 ^ d)), x)
+    mix(mix(e, g, y), mix(h, l, y), z)
+}
+
+fn soft(t: f32x16) -> f32x16 {
+    t * t * t * (t * (t * f(6.0) - f(15.0)) + f(10.0))
+}
+
+fn noise(x: f32x16, y: f32x16, z: f32x16, seed: u32) -> f32x16 {
+    let a = floor_f32x16(x)
+    let b = floor_f32x16(y)
+    let c = floor_f32x16(z)
+    lattice(cut_f32x16_u32x16(a), cut_f32x16_u32x16(b), cut_f32x16_u32x16(c), soft(x - a), soft(y - b), soft(z - c), seed)
+}
+
+// Four numbers in a row for each lane.
+fn four(table: u64, at: u32x16) -> Four {
+    let o = list_u32x16(at)
+    let p = join_f32x8_f32x16(join_f32x4_f32x8(row(table, o[0]), row(table, o[1])), join_f32x4_f32x8(row(table, o[2]), row(table, o[3])))
+    let q = join_f32x8_f32x16(join_f32x4_f32x8(row(table, o[4]), row(table, o[5])), join_f32x4_f32x8(row(table, o[6]), row(table, o[7])))
+    let r = join_f32x8_f32x16(join_f32x4_f32x8(row(table, o[8]), row(table, o[9])), join_f32x4_f32x8(row(table, o[10]), row(table, o[11])))
+    let s = join_f32x8_f32x16(join_f32x4_f32x8(row(table, o[12]), row(table, o[13])), join_f32x4_f32x8(row(table, o[14]), row(table, o[15])))
+    let ab = mix_f32x16[0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29](p, q)
+    let cd = mix_f32x16[2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31](p, q)
+    let ef = mix_f32x16[0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29](r, s)
+    let gh = mix_f32x16[2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31](r, s)
+    Four { a: front(ab, ef), b: back(ab, ef), c: front(cd, gh), d: back(cd, gh) }
+}
+
+fn row(table: u64, at: u32) -> f32x4 {
+    load_f32x4(table + at.to_u64() * 4u64)
+}
+
+fn front(a: f32x16, b: f32x16) -> f32x16 {
+    mix_f32x16[0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23](a, b)
+}
+
+fn back(a: f32x16, b: f32x16) -> f32x16 {
+    mix_f32x16[8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31](a, b)
+}
+
+// The height map, smooth through its points (Catmull-Rom).
+fn grid(r: Rock, x: f32x16, z: f32x16) -> f32x16 {
+    let a = clamp(fma_f32x16(x, f(r.inv), f(512.0)), 1.0, 1021.999)
+    let b = clamp(fma_f32x16(z, f(r.inv), f(512.0)), 1.0, 1021.999)
+    let i = floor_f32x16(a)
+    let j = floor_f32x16(b)
+    let s = a - i
+    let t = b - j
+    let at = cut_f32x16_u32x16(j) * u(1024u32) + cut_f32x16_u32x16(i) - u(1025u32)
+    let half = f(0.5)
+    let two = f(2.0)
+    let one = f(1.0)
+    let w0 = ((two - s) * s - one) * s * half
+    let w1 = ((f(3.0) * s - f(5.0)) * s * s + two) * half
+    let w2 = ((f(4.0) - f(3.0) * s) * s + one) * s * half
+    let w3 = (s - one) * s * s * half
+    let v0 = ((two - t) * t - one) * t * half
+    let v1 = ((f(3.0) * t - f(5.0)) * t * t + two) * half
+    let v2 = ((f(4.0) - f(3.0) * t) * t + one) * t * half
+    let v3 = (t - one) * t * t * half
+    let p = four(r.h, at)
+    let y = (p.a * w0 + p.b * w1 + p.c * w2 + p.d * w3) * v0
+    p = four(r.h, at + u(1024u32))
+    y = y + (p.a * w0 + p.b * w1 + p.c * w2 + p.d * w3) * v1
+    p = four(r.h, at + u(2048u32))
+    y = y + (p.a * w0 + p.b * w1 + p.c * w2 + p.d * w3) * v2
+    p = four(r.h, at + u(3072u32))
+    y + (p.a * w0 + p.b * w1 + p.c * w2 + p.d * w3) * v3
+}
+
+// Blocks between three sets of joints, each a little out or back. The step from one to the next runs over a fifteenth of a block.
+fn ledged(r: Rock, x: f32x16, y: f32x16, z: f32x16, size: f32, k: u32) -> f32x16 {
+    let lie = r.lie + (k - 7u32).to_u64() * 32u64
+    let ca = f(load_f64(lie).to_f32())
+    let sa = f(load_f64(lie + 8u64).to_f32())
+    let cb = f(load_f64(lie + 16u64).to_f32())
+    let sb = f(load_f64(lie + 24u64).to_f32())
+    let i3 = f(1.0 / (3.0 * size))
+    let w = (noise(x * i3, y * i3 + f(k.to_f32()), z * i3, r.seed) - f(0.5)) * f(0.7)
+    let a = (x * ca + z * sa + f(0.45) * y) * f(1.0 / size) + w
+    let b = (x * cb + z * sb - f(0.65) * y) * f(1.0 / (1.35 * size)) - w
+    let c = (y + f(0.5) * (x * sa - z * ca)) * f(1.0 / (0.8 * size)) + w
+    let i = floor_f32x16(a)
+    let j = floor_f32x16(b)
+    let l = floor_f32x16(c)
+    lattice(cut_f32x16_u32x16(i), cut_f32x16_u32x16(j) + u(k * 31u32), cut_f32x16_u32x16(l), joint(a - i), joint(b - j), joint(c - l), r.seed) - f(0.5)
+}
+
+fn joint(x: f32x16) -> f32x16 {
+    let t = clamp((x - f(0.93)) * f(14.285714), 0.0, 1.0)
+    t * t * (f(3.0) - f(2.0) * t)
+}
+
+fn cracked(r: Rock, x: f32x16, y: f32x16, z: f32x16) -> f32x16 {
+    let half = f(0.5)
+    let a = f(9.0) * (noise(x * f(0.032258064), y * f(0.037037037) + f(7.0), z * f(0.032258064), r.seed) - half)
+    let b = f(9.0) * (noise(x * f(0.034482758) + f(5.0), y * f(0.030303031), z * f(0.034482758), r.seed) - half)
+    let some = noise(x * f(0.041666668), y * f(0.052631579), z * f(0.041666668), r.seed)
+    let p = x + a
+    let q = y + f(0.6) * b
+    let s = z + b
+    let out = f(3.6) * ledged(r, p, q, s, 23.0, 7u32)
+    if bits(some > f(0.35)) != 0u32 {
+        out = out + f(2.2) * clamp((some - f(0.35)) * f(4.0), 0.0, 1.0) * ledged(r, p, q, s, 9.0, 8u32)
+    }
+    if bits(some > f(0.52)) != 0u32 {
+        out = out + clamp((some - f(0.52)) * f(5.0), 0.0, 1.0) * ledged(r, p, q, s, 3.4, 9u32)
+    }
+    out
+}
+
+// The height of the rock over x, z as it is seen from height y: its beds stand out or are worn back.
+@inline(never)
+fn base(r: Rock, x: f32x16, y: f32x16, z: f32x16) -> f32x16 {
+    if r.loose == 0u64 || bits(y >= f(3.0)) == 0u32 {
+        return grid(r, x, z)
+    }
+    let a = clamp(fma_f32x16(x, f(r.inv), f(512.0)), 0.0, 1022.999)
+    let b = clamp(fma_f32x16(z, f(r.inv), f(512.0)), 0.0, 1022.999)
+    let i = floor_f32x16(a)
+    let j = floor_f32x16(b)
+    let s = a - i
+    let t = b - j
+    // How much, wave, step of a point, and of the next one behind it.
+    let at = (cut_f32x16_u32x16(j) * u(1024u32) + cut_f32x16_u32x16(i)) * u(3u32)
+    let p = four(r.loose, at)
+    let q = four(r.loose, at + u(2u32))
+    let v = four(r.loose, at + u(3072u32))
+    let w = four(r.loose, at + u(3074u32))
+    let much = mix(mix(p.a, p.d, s), mix(v.a, v.d, s), t)
+    let wave = mix(mix(p.b, q.c, s), mix(v.b, w.c, s), t)
+    let step = mix(mix(p.c, q.d, s), mix(v.c, w.d, s), t)
+    let moves = (much >= f(0.01)) & (y >= f(3.0))
+    if bits(moves) == 0u32 {
+        return grid(r, x, z)
+    }
+    let bed = clamp((y - f(r.dipx) * x - f(r.dipz) * z + wave - f(r.jut0)) * f(4.0), 0.0, r.last)
+    let k = floor_f32x16(bed)
+    let n = cut_f32x16_u32x16(k)
+    let out = mix(gather_f32x16(r.jut, n), gather_f32x16(r.jut + 4u64, n), bed - k) * much
+    if bits(moves & (step > f(0.000001))) != 0u32 {
+        out = out + cracked(r, x, y, z) * select_f32x16(step > f(0.000001), step, f(0.0))
+    }
+    out = clamp(out, -3.4, 3.4) * min(f(1.0), (y - f(3.0)) * f(0.1))
+    let m = f(1.0) - select_f32x16(moves, out, f(0.0)) / max(f(20.0), sqrt_f32x16(x * x + z * z))
+    grid(r, x * m, z * m)
+}
+
+// Blocks and cracks smaller than the map. Each size goes once it is finer than the pixel. y: height over the map, or 0 for the whole
+// roughness. Where it is given, only the points that the sizes still missing could turn round are asked further.
+@inline(never)
+fn rough(r: Rock, x: f32x16, y: f32x16, z: f32x16, px: f32x16, over: f32x16, sign: bool) -> f32x16 {
+    let sum = f(0.0)
+    let size = 2.6
+    let part = 0.62
+    let i = 0u32
+    let rest = 0.5704
+    while i < 6u32 {
+        let keep = clamp(f(1.6) - px * f(2.2 / size), 0.0, 1.0)
+        let ask = keep > f(0.0)
+        if sign { ask = ask & (fabs_f32x16(over - sum) <= f(rest)) }
+        if bits(ask) == 0u32 { return sum }
+        let inv = 1.0 / size
+        let n = noise(x * f(inv) + f(i.to_f32() * 13.7), y * f(inv / 0.62), z * f(inv), r.seed)
+        let v = if i < 3u32 { f(0.5) - fabs_f32x16(n + n - f(1.0)) } else { n - f(0.5) }
+        sum = sum + keep * f(part) * v
+        rest = rest - part * 0.5
+        size = size * 0.44
+        part = part * 0.46
+        i = i + 1u32
+    }
+    sum
+}
+
+// How far 16 points lie over the rock.
+fn gap(r: Rock, x: f32x16, y: f32x16, z: f32x16, px: f32x16, sign: bool) -> f32x16 {
+    let over = y - base(r, x, y, z)
+    let near = fabs_f32x16(over) <= f(1.3)
+    if bits(near) == 0u32 { return over }
+    select_f32x16(near, over - rough(r, x, y, z, px, select_f32x16(near, over, f(9.0)), sign), over)
+}
+
+struct Ray { ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64 }
+
+// The same for 16 places along the ray.
+fn along(r: Rock, q: Ray, t: f64x8, s: f64x8, px: f32x16, sign: bool) -> f32x16 {
+    gap(r, place(q.ox, q.dx, t, s), place(q.oy, q.dy, t, s), place(q.oz, q.dz, t, s), px, sign)
+}
+
+fn place(o: f64, d: f64, t: f64x8, s: f64x8) -> f32x16 {
+    join_f32x8_f32x16(narrow_f64x8_f32x8(splat_f64x8(o) + splat_f64x8(d) * t), narrow_f64x8_f32x8(splat_f64x8(o) + splat_f64x8(d) * s))
+}
+
+// The same surface for one place in f64, by the steps of C++. The 16 lanes above find out where to look. Wherever they are not sure, and for
+// everything that a picture shows, this one decides, so that the picture is the one of C++.
+struct Slope { y: f64, x: f64, z: f64 }
+struct Bent { a: f64x4, b: f64x4 }
+
+fn scramble8(x: u32x8) -> u32x8 {
+    let a = (x ^ (x >> splat_u32x8(16u32))) * splat_u32x8(0x7feb352du32)
+    let b = (a ^ (a >> splat_u32x8(15u32))) * splat_u32x8(0x846ca68bu32)
+    b ^ (b >> splat_u32x8(16u32))
+}
+
+// Between the eight hashed corners of the cube at i, j, k. at: these three, t: how far on, 0 to 1.
+fn cube(at: u32x4, t: f64x4, seed: u32) -> f64 {
+    let one = from_u32x4([0x9e3779b1u32, 0x85ebca6bu32, 0xc2b2ae35u32, 0u32])
+    let low = at * one
+    let v = join_u32x4_u32x8(low, low + one)
+    let k = scramble8(mix_u32x8[2, 2, 6, 6, 2, 2, 6, 6](v, v) ^ splat_u32x8(seed))
+    let j = scramble8(mix_u32x8[1, 5, 1, 5, 1, 5, 1, 5](v, v) ^ k)
+    let g = count_u32x8_f64x8(scramble8(mix_u32x8[0, 0, 0, 0, 4, 4, 4, 4](v, v) ^ j)) * splat_f64x8(0.00000000023283064365386963)
+    let part = list_f64x4(t)
+    let e = list_f64x4(low_f64x8_f64x4(g) * splat_f64x4(1.0 - part[0]) + high_f64x8_f64x4(g) * splat_f64x4(part[0]))
+    (e[0] * (1.0 - part[1]) + e[1] * part[1]) * (1.0 - part[2]) + (e[2] * (1.0 - part[1]) + e[3] * part[1]) * part[2]
+}
+
+fn noise1(x: f64, y: f64, z: f64, seed: u32) -> f64 {
+    let p = from_f64x4([x, y, z, 0.0])
+    let a = floor_f64x4(p)
+    let t = p - a
+    cube(cut_f64x4_u32x4(a), t * t * t * (t * (t * splat_f64x4(6.0) - splat_f64x4(15.0)) + splat_f64x4(10.0)), seed)
+}
+
+fn ledged1(c: u64, x: f64, y: f64, z: f64, size: f64, k: u32) -> f64 {
+    let lie = c + 416u64 + (k - 7u32).to_u64() * 32u64
+    let ca = load_f64(lie)
+    let sa = load_f64(lie + 8u64)
+    let seed = load_u32(c + 48u64)
+    let w = 0.35 * (noise1(x / (3.0 * size), y / (3.0 * size) + k.to_f64(), z / (3.0 * size), seed) - 0.5) * 2.0
+    let p = from_f64x4([(x * ca + z * sa + 0.45 * y) / size + w, (x * load_f64(lie + 16u64) + z * load_f64(lie + 24u64) - 0.65 * y) / (1.35 * size) - w, (y + 0.5 * (x * sa - z * ca)) / (0.8 * size) + w, 0.0])
+    let a = floor_f64x4(p)
+    let t = (p - a - splat_f64x4(0.93)) / splat_f64x4(0.07)
+    let u = select_f64x4(t < splat_f64x4(0.0), splat_f64x4(0.0), select_f64x4(t > splat_f64x4(1.0), splat_f64x4(1.0), t))
+    cube(cut_f64x4_u32x4(a) + from_u32x4([0u32, k * 31u32, 0u32, 0u32]), u * u * (splat_f64x4(3.0) - splat_f64x4(2.0) * u), seed) - 0.5
+}
+
+fn cracked1(c: u64, x: f64, y: f64, z: f64) -> f64 {
+    let seed = load_u32(c + 48u64)
+    let a = 9.0 * (noise1(x / 31.0, y / 27.0 + 7.0, z / 31.0, seed) - 0.5)
+    let b = 9.0 * (noise1(x / 29.0 + 5.0, y / 33.0, z / 29.0, seed) - 0.5)
+    let some = noise1(x / 24.0, y / 19.0, z / 24.0, seed)
+    let p = x + a
+    let q = y + 0.6 * b
+    let s = z + b
+    let out = 3.6 * ledged1(c, p, q, s, 23.0, 7u32)
+    if some > 0.35 { out = out + 2.2 * hold((some - 0.35) * 4.0, 0.0, 1.0) * ledged1(c, p, q, s, 9.0, 8u32) }
+    if some > 0.52 { out = out + hold((some - 0.52) * 5.0, 0.0, 1.0) * ledged1(c, p, q, s, 3.4, 9u32) }
+    out
+}
+
+fn bend(t: f64) -> Bent {
+    Bent {
+        a: from_f64x4([((2.0 - t) * t - 1.0) * t / 2.0, ((3.0 * t - 5.0) * t * t + 2.0) / 2.0, ((4.0 - 3.0 * t) * t + 1.0) * t / 2.0, (t - 1.0) * t * t / 2.0]),
+        b: from_f64x4([(4.0 * t - 3.0 * t * t - 1.0) / 2.0, (9.0 * t * t - 10.0 * t) / 2.0, (8.0 * t - 9.0 * t * t + 1.0) / 2.0, (3.0 * t * t - 2.0 * t) / 2.0]),
+    }
+}
+
+fn added(v: f64x4) -> f64 {
+    let a = list_f64x4(v)
+    a[0] + a[1] + a[2] + a[3]
+}
+
+// The height map and its slope.
+fn grid1(c: u64, x: f64, z: f64) -> Slope {
+    let cell = load_f64(c)
+    let a = hold(x / cell + 512.0, 1.0, 1021.999)
+    let b = hold(z / cell + 512.0, 1.0, 1021.999)
+    let i = a.to_u64()
+    let j = b.to_u64()
+    let u = bend(a - i.to_f64())
+    let v = bend(b - j.to_f64())
+    let h = load_u64(c + 56u64) + ((j - 1u64) * 1024u64 + i - 1u64) * 4u64
+    let r0 = wide_f32x4_f64x4(load_f32x4(h))
+    let r1 = wide_f32x4_f64x4(load_f32x4(h + 4096u64))
+    let r2 = wide_f32x4_f64x4(load_f32x4(h + 8192u64))
+    let r3 = wide_f32x4_f64x4(load_f32x4(h + 12288u64))
+    let w = list_f64x4(v.a)
+    let g = list_f64x4(v.b)
+    let row = r0 * splat_f64x4(w[0]) + r1 * splat_f64x4(w[1]) + r2 * splat_f64x4(w[2]) + r3 * splat_f64x4(w[3])
+    let rise = r0 * splat_f64x4(g[0]) + r1 * splat_f64x4(g[1]) + r2 * splat_f64x4(g[2]) + r3 * splat_f64x4(g[3])
+    Slope { y: added(row * u.a), x: added(row * u.b) / cell, z: added(rise * u.a) / cell }
+}
+
+@inline(never)
+fn base1(c: u64, x: f64, y: f64, z: f64) -> f64 {
+    let loose = load_u64(c + 360u64)
+    if loose == 0u64 || y < 3.0 { return grid1(c, x, z).y }
+    let cell = load_f64(c)
+    let a = hold(x / cell + 512.0, 0.0, 1022.999)
+    let b = hold(z / cell + 512.0, 0.0, 1022.999)
+    let i = a.to_u64()
+    let j = b.to_u64()
+    let u = a - i.to_f64()
+    let v = splat_f64x4(b - j.to_f64())
+    let rest = splat_f64x4(1.0) - v
+    let q = loose + (j * 1024u64 + i) * 12u64
+    let p = list_f64x4(wide_f32x4_f64x4(load_f32x4(q)) * rest + wide_f32x4_f64x4(load_f32x4(q + 12288u64)) * v)
+    let n = list_f64x4(wide_f32x4_f64x4(load_f32x4(q + 8u64)) * rest + wide_f32x4_f64x4(load_f32x4(q + 12296u64)) * v)
+    let much = p[0] * (1.0 - u) + p[3] * u
+    if much < 0.01 { return grid1(c, x, z).y }
+    let wave = p[1] * (1.0 - u) + n[2] * u
+    let step = p[2] * (1.0 - u) + n[3] * u
+    let jut = load_u64(c + 384u64)
+    let bed = hold((y - load_f64(c + 32u64) * x - load_f64(c + 40u64) * z + wave - load_f64(c + 408u64)) / 0.25, 0.0, ((load_u64(c + 392u64) - jut) >> 2u64).to_f64() - 1.001)
+    let k = bed.to_u64()
+    let from = load_f32(jut + k * 4u64).to_f64()
+    let out = (from + (load_f32(jut + k * 4u64 + 4u64).to_f64() - from) * (bed - k.to_f64())) * much
+    if step > 0.000001 { out = out + cracked1(c, x, y, z) * step }
+    out = hold(out, -3.4, 3.4) * least(1.0, (y - 3.0) / 10.0)
+    let m = 1.0 - out / most(20.0, (x * x + z * z).sqrt())
+    grid1(c, x * m, z * m).y
+}
+
+@inline(never)
+fn rough1(c: u64, x: f64, y: f64, z: f64, px: f64) -> f64 {
+    let seed = load_u32(c + 48u64)
+    let sum = 0.0
+    let size = 2.6
+    let part = 0.62
+    let i = 0u32
+    while i < 6u32 {
+        let keep = hold(1.6 - 2.2 * px / size, 0.0, 1.0)
+        if keep <= 0.0 { return sum }
+        let n = noise1(x / size + i.to_f64() * 13.7, y / (size * 0.62), z / size, seed)
+        sum = sum + keep * part * (if i < 3u32 { 0.5 - (2.0 * n - 1.0).abs() } else { n - 0.5 })
+        size = size * 0.44
+        part = part * 0.46
+        i = i + 1u32
+    }
+    sum
+}
+
+// How far the place t of the ray lies over the rock.
+fn over1(c: u64, q: Ray, t: f64, px: f64) -> f64 {
+    let x = q.ox + q.dx * t
+    let y = q.oy + q.dy * t
+    let z = q.oz + q.dz * t
+    let over = y - base1(c, x, y, z)
+    if over.abs() > 1.3 { over } else { over - rough1(c, x, y, z, px) }
+}
+
+// Sums in f32 are off by less than this, in metres.
+fn unsure() -> f32 { 0.002 }
+
+// Between a place in the air and one in the rock: the surface, by the same steps as C++.
+@inline(never)
+fn refine(c: u64, q: Ray, from: f64, to: f64, px: f64, steps: u32) -> f64 {
+    let p = from
+    let r = to
+    let gp = over1(c, q, p, px)
+    let gr = over1(c, q, r, px)
+    let m = 0u32
+    while m < steps {
+        let t = p + (r - p) * hold(gp / (gp - gr), 0.08, 0.92)
+        let g = over1(c, q, t, px)
+        if g > 0.0 {
+            p = t
+            gp = g
+        } else {
+            r = t
+            gr = g
+        }
+        m = m + 1u32
+    }
+    r
+}
+
+struct Boxes { level: u64, cell: f64, half: f64, holes: u64, end: u64 }
+
+fn tilted(x: f64) -> f64 {
+    if x.abs() < 0.000000000001 { if x < 0.0 { -0.000000000001 } else { 0.000000000001 } } else { x }
+}
+
+fn inverse(x: f64) -> f64 {
+    1.0 / tilted(x)
+}
+
+fn least(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+fn most(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+fn dot3(p: u64, x: f64, y: f64, z: f64) -> f64 {
+    load_f64(p) * x + load_f64(p + 8u64) * y + load_f64(p + 16u64) * z
+}
+
+// Is this place in a street or hall that is cut out of the rock? A hole is its middle, three axes and half its size.
+fn open(b: Boxes, x: f64, y: f64, z: f64) -> bool {
+    let h = b.holes
+    while h < b.end {
+        let ex = x - load_f64(h)
+        let ey = y - load_f64(h + 8u64)
+        let ez = z - load_f64(h + 16u64)
+        if dot3(h + 24u64, ex, ey, ez).abs() < load_f64(h + 96u64) && dot3(h + 48u64, ex, ey, ez).abs() < load_f64(h + 104u64) && dot3(h + 72u64, ex, ey, ez).abs() < load_f64(h + 112u64) {
+            return true
+        }
+        h = h + 120u64
+    }
+    false
+}
+
+struct Way { t: f64, wall: u64, side: f64 }
+
+// From a place inside such a hole: where the ray leaves the last of them, and through which wall.
+@inline(never)
+fn leave(b: Boxes, q: Ray, from: f64) -> Way {
+    let out = Way { t: from, wall: b.holes + 24u64, side: 0.0 }      // C++ gives a place at the very edge of a hole no direction
+    let turn = 0u32
+    while turn < 64u32 {
+        let t = out.t + 0.002
+        let far = -1.0
+        let h = b.holes
+        while h < b.end {
+            let ex = q.ox + q.dx * t - load_f64(h)
+            let ey = q.oy + q.dy * t - load_f64(h + 8u64)
+            let ez = q.oz + q.dz * t - load_f64(h + 16u64)
+            let inside = true
+            let way = 1000000000000000000000000000000.0
+            let wall = 0u64
+            let side = 1.0f64
+            let k = 0u64
+            while k < 3u64 {
+                let a = dot3(h + 24u64 + k * 24u64, ex, ey, ez)
+                let v = dot3(h + 24u64 + k * 24u64, q.dx, q.dy, q.dz)
+                let s = load_f64(h + 96u64 + k * 8u64)
+                if a.abs() >= s { inside = false }
+                if v.abs() > 0.000000000001 {
+                    let x = ((if v > 0.0 { s } else { -s }) - a) / v
+                    if x < way {
+                        way = x
+                        wall = h + 24u64 + k * 24u64
+                        side = if v > 0.0 { -1.0f64 } else { 1.0f64 }
+                    }
+                }
+                k = k + 1u64
+            }
+            if inside && way > far {
+                far = way
+                out.wall = wall
+                out.side = side
+            }
+            h = h + 120u64
+        }
+        if far < 0.0 { return out }
+        out.t = out.t + 0.002 + far
+        turn = turn + 1u32
+    }
+    out
+}
+
+struct Part { a: f64, b: f64 }
+
+// Where the ray is inside the box over one square of the map. a > b: nowhere.
+fn inside(b: Boxes, q: Ray, i: u32, j: u32, from: f64, far: f64) -> Part {
+    let at = load_u64(b.level) + (j.to_u64() * 1024u64 + i.to_u64()) * 8u64
+    // Divided, not times the inverse: the same place as in C++ to the last bit.
+    let vx = tilted(q.dx)
+    let vy = tilted(q.dy)
+    let vz = tilted(q.dz)
+    let x0 = (i.to_f64() * b.cell - b.half - q.ox) / vx
+    let x1 = ((i + 1u32).to_f64() * b.cell - b.half - q.ox) / vx
+    let z0 = (j.to_f64() * b.cell - b.half - q.oz) / vz
+    let z1 = ((j + 1u32).to_f64() * b.cell - b.half - q.oz) / vz
+    let y0 = (load_f32(at).to_f64() - q.oy) / vy
+    let y1 = (load_f32(at + 4u64).to_f64() - q.oy) / vy
+    Part { a: most(most(least(x0, x1), least(z0, z1)), most(least(y0, y1), from)), b: least(least(most(x0, x1), most(z0, z1)), least(most(y0, y1), far)) }
+}
+
+// to: where the ray leaves the square with the hit.
+struct End { t: f64, px: f64, to: f64, hit: bool, open: bool }
+
+// The first place behind `from` where the ray enters the rock, in a square that it reaches at `after` or later. seen: for the eye, with fine steps near by; or a light ray, coarse.
+@inline(never)
+fn enter(c: u64, r: Rock, b: Boxes, q: Ray, from: f64, far: f64, pixel: f64, above: bool, seen: bool, after: f64) -> End {
+    let ix = inverse(q.dx)
+    let iy = inverse(q.dy)
+    let iz = inverse(q.dz)
+    let none = End { t: 0.0, px: 0.0, to: 0.0, hit: false, open: false }
+    // Squares that wait, the nearest on top: how far, and level, row and column in one number.
+    let when = [0.0f32; 128]
+    let what = [0u32; 128]
+    let n = 1u64
+    what[0] = 10u32 << 24u32
+    // Numbers of the search count from where the ray enters the box of the whole rock.
+    let top = load_u64(b.level + 240u64)
+    let x0 = (-b.half - q.ox) * ix
+    let x1 = (b.half - q.ox) * ix
+    let z0 = (-b.half - q.oz) * iz
+    let z1 = (b.half - q.oz) * iz
+    let y0 = (load_f32(top).to_f64() - q.oy) * iy
+    let y1 = (load_f32(top + 4u64).to_f64() - q.oy) * iy
+    let zero = most(most(least(x0, x1), least(z0, z1)), most(least(y0, y1), from))
+    let end = least(least(most(x0, x1), most(z0, z1)), least(most(y0, y1), far))
+    if zero > end { return none }
+    let sx = f((q.ox + q.dx * zero + b.half).to_f32())
+    let sy = f((q.oy + q.dy * zero).to_f32())
+    let sz = f((q.oz + q.dz * zero + b.half).to_f32())
+    let jx = f(ix.to_f32())
+    let jy = f(iy.to_f32())
+    let jz = f(iz.to_f32())
+    let reach = f((end - zero).to_f32() * 1.000001 + 0.0005)
+    let column = from_f32x16([0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0])
+    let line = from_f32x16([0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0])
+    let pad = f(0.0005)
+
+    // Places that wait for the surface: the first of a square, or the next of one.
+    let ts = [0.0f64; 64]
+    let ps = [0.0f64; 64]
+    // The next square may see the same place with another pixel. Where the rock is close, that can turn the answer, see `turned`.
+    let next = [0.0f64; 64]
+    let ends = [0.0f64; 64]
+    let close = false
+    let starts = 0u64
+    let joins = 0u64           // where another square begins at once
+    let m = 0u64
+    let last = -1.0f64         // the end of the square before
+    let fine = 0.0f64          // and its pixel
+    let was = 0.0f64           // the place before the first one that waits,
+    let was_under = true    // and whether it is in the rock
+    while true {
+        // Fill up to 16 places.
+        while m < 16u64 && n > 0u64 {
+            n = n - 1u64
+            let item = what[(n) & 127u64]
+            let l = item >> 24u32
+            let j = (item >> 12u32) & 4095u32
+            let i = item & 4095u32
+            if l > 0u32 {
+                let s = l - 2u32
+                let width = 1024u64 >> s.to_u64()
+                let at = load_u64(b.level + s.to_u64() * 24u64) + (j.to_u64() * 4u64 * width + i.to_u64() * 4u64) * 8u64
+                let p = join_f32x8_f32x16(load_f32x8(at), load_f32x8(at + width * 8u64))
+                let w = join_f32x8_f32x16(load_f32x8(at + width * 16u64), load_f32x8(at + width * 24u64))
+                let low = mix_f32x16[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30](p, w)
+                let high = mix_f32x16[1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31](p, w)
+                let size = (b.cell * (1u32 << s).to_f64()).to_f32()
+                let left = (f((i * 4u32).to_f32()) + column) * f(size) - sx
+                let front = (f((j * 4u32).to_f32()) + line) * f(size) - sz
+                let xa = (left - pad) * jx
+                let xb = (left + f(size) + pad) * jx
+                let za = (front - pad) * jz
+                let zb = (front + f(size) + pad) * jz
+                let ya = (low - sy - pad) * jy
+                let yb = (high - sy + pad) * jy
+                let a = max(max(min(xa, xb), min(za, zb)), max(min(ya, yb), f(0.0)))
+                let c = min(min(max(xa, xb), max(za, zb)), min(max(ya, yb), reach))
+                let met = bits(a <= c)
+                let away = list_f32x16(a)
+                let first = n
+                while met != 0u32 {
+                    let k = met.trailing_zeros()
+                    met = met & (met - 1u32)
+                    let t = away[(k & 15u32).to_u64()]
+                    let to = n
+                    while to > first && when[(to - 1u64) & 127u64] < t {
+                        when[(to) & 127u64] = when[(to - 1u64) & 127u64]
+                        what[(to) & 127u64] = what[(to - 1u64) & 127u64]
+                        to = to - 1u64
+                    }
+                    when[(to) & 127u64] = t
+                    what[(to) & 127u64] = (s << 24u32) | ((j * 4u32 + (k >> 2u32)) << 12u32) | (i * 4u32 + (k & 3u32))
+                    n = n + 1u64
+                }
+            } else {
+                let e = inside(b, q, i, j, from, far)
+                if e.a <= e.b && e.a >= after - 0.000000001 {
+                    let px = most(if seen { 0.002 } else { 0.16 }, pixel * e.a)
+                    let steps = if !seen { 5u32 } else { if px > 0.6 { 3u32 } else { if px > 0.12 { 6u32 } else { 14u32 } } }
+                    // Where the last square ended the answer is known, unless a pixel is so wide that the rock looks different from one square to the next.
+                    let known = last >= 0.0 && (e.a - last).abs() <= 0.000001 && (px - fine).abs() < 0.003
+                    fine = px
+                    if known && m > 0u64 {
+                        next[(m - 1u64) & 63u64] = px
+                        joins = joins | (1u64 << (m - 1u64))
+                    }
+                    if !known || (m == 0u64 && (close || was_under)) {
+                        starts = starts | (1u64 << m)
+                        ts[(m) & 63u64] = e.a
+                        ps[(m) & 63u64] = px
+                        next[(m) & 63u64] = px
+                        ends[(m) & 63u64] = e.b
+                        m = m + 1u64
+                    }
+                    let k = 1u32
+                    while k <= steps {
+                        ts[(m) & 63u64] = e.a + (e.b - e.a) * k.to_f64() / steps.to_f64()
+                        ps[(m) & 63u64] = px
+                        next[(m) & 63u64] = px
+                        ends[(m) & 63u64] = e.b
+                        m = m + 1u64
+                        k = k + 1u32
+                    }
+                    last = e.b
+                }
+            }
+        }
+        if m == 0u64 { return none }
+        let here = if m < 16u64 { m } else { 16u64 }
+        let k = here
+        while k < 16u64 {
+            ts[(k) & 63u64] = ts[0]
+            ps[(k) & 63u64] = ps[0]
+            k = k + 1u64
+        }
+        let g = along(r, q, from_f64x8([ts[0], ts[1], ts[2], ts[3], ts[4], ts[5], ts[6], ts[7]]), from_f64x8([ts[8], ts[9], ts[10], ts[11], ts[12], ts[13], ts[14], ts[15]]),
+            join_f32x8_f32x16(narrow_f64x8_f32x8(from_f64x8([ps[0], ps[1], ps[2], ps[3], ps[4], ps[5], ps[6], ps[7]])), narrow_f64x8_f32x8(from_f64x8([ps[8], ps[9], ps[10], ps[11], ps[12], ps[13], ps[14], ps[15]]))), true)
+        let under = bits(g <= f(0.0))
+        let some = (1u32 << here.to_u32()) - 1u32
+        let near = bits(fabs_f32x16(g) < f(unsure()))
+        let ask = near & some
+        let turned = 0u32
+        while ask != 0u32 {
+            let e = ask.trailing_zeros()
+            let bit = 1u32 << e
+            ask = ask & (ask - 1u32)
+            let i = e.to_u64() & 63u64
+            under = if over1(c, q, ts[i], ps[i]) <= 0.0 { under | bit } else { under & (bit ^ 0xffffffffu32) }
+            if (under & bit) == 0u32 && next[i] != ps[i] && over1(c, q, ts[i], next[i]) <= 0.0 { turned = turned | bit }
+        }
+        let begins = starts.to_u32() & some
+        // Into the rock from one place to the next of a square, or a square that begins in it: the ray came in between two squares.
+        let before = (under << 1u32) | (if was_under { 1u32 } else { 0u32 })
+        turned = turned | (under & before & some & joins.to_u32() & (begins ^ 0xffffffffu32))
+        if !above { turned = 0u32 }
+        let events = turned | under & some & (((before ^ 0xffffffffu32) & (begins ^ 0xffffffffu32)) | (if above { begins } else { 0u32 }))
+        while events != 0u32 {
+            let e = events.trailing_zeros().to_u64()
+            events = events & (events - 1u32)
+            let t = ts[(e) & 63u64]
+            if ((turned >> e.to_u32()) & 1u32) != 0u32 { ps[(e) & 63u64] = next[(e) & 63u64] }
+            if (((begins | turned) >> e.to_u32()) & 1u32) != 0u32 {
+                if t > from + 0.000001 {
+                    return End { t: t, px: ps[(e) & 63u64], to: ends[(e) & 63u64], hit: true, open: open(b, q.ox + q.dx * t, q.oy + q.dy * t, q.oz + q.dz * t) }
+                }
+            } else {
+                let p = if e > 0u64 { ts[(e - 1u64) & 63u64] } else { was }
+                // Without halls a shadow needs no place.
+                if !seen && b.holes >= b.end { return End { t: t, px: 0.0, to: 0.0, hit: true, open: false } }
+                let s = refine(c, q, p, t, ps[(e) & 63u64], if seen { 7u32 } else { 2u32 })
+                return End { t: s, px: ps[(e) & 63u64], to: ends[(e) & 63u64], hit: true, open: open(b, q.ox + q.dx * s, q.oy + q.dy * s, q.oz + q.dz * s) }
+            }
+        }
+        was = ts[(here - 1u64) & 63u64]
+        close = ((near >> (here.to_u32() - 1u32)) & 1u32) != 0u32
+        was_under = ((under >> (here.to_u32() - 1u32)) & 1u32) != 0u32
+        starts = starts >> here
+        joins = joins >> here
+        k = here
+        while k < m {
+            ts[(k - here) & 63u64] = ts[(k) & 63u64]
+            ps[(k - here) & 63u64] = ps[(k) & 63u64]
+            next[(k - here) & 63u64] = next[(k) & 63u64]
+            ends[(k - here) & 63u64] = ends[(k) & 63u64]
+            k = k + 1u64
+        }
+        m = m - here
+    }
+    none
+}
+
+fn rock(c: u64) -> Rock {
+    Rock { h: load_u64(c + 56u64), loose: load_u64(c + 360u64), jut: load_u64(c + 384u64), last: ((load_u64(c + 392u64) - load_u64(c + 384u64)) >> 2u64).to_f32() - 1.001, jut0: load_f64(c + 408u64).to_f32(),
+        inv: (1.0 / load_f64(c)).to_f32(), seed: load_u32(c + 48u64), dipx: load_f64(c + 32u64).to_f32(), dipz: load_f64(c + 40u64).to_f32(), lie: c + 416u64 }
+}
+
+fn boxes(c: u64) -> Boxes {
+    Boxes { level: load_u64(c + 104u64), cell: load_f64(c), half: load_f64(c + 8u64), holes: load_u64(c + 176u64), end: load_u64(c + 184u64) }
+}
+
+fn ray(eye: u64, dir: u64) -> Ray {
+    Ray { ox: load_f64(eye), oy: load_f64(eye + 8u64), oz: load_f64(eye + 16u64), dx: load_f64(dir), dy: load_f64(dir + 8u64), dz: load_f64(dir + 16u64) }
+}
+
+// Is this place in the rock? The boxes know it nearly everywhere: solid below them, air above.
+fn deep(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64) -> bool {
+    let x = q.ox + q.dx * t
+    let y = q.oy + q.dy * t
+    let z = q.oz + q.dz * t
+    if x.abs() < b.half - 4.0 && z.abs() < b.half - 4.0 {
+        let i = ((x + b.half) / b.cell).to_u64()
+        let j = ((z + b.half) / b.cell).to_u64()
+        let at = load_u64(b.level) + (j * 1024u64 + i) * 8u64
+        if y > load_f32(at + 4u64).to_f64() { return false }
+        if y < load_f32(at).to_f64() { return true }
+    }
+    over1(c, q, t, px) <= 0.0
+}
+
+// Does the rock shut out this light?
+pub fn crag_blocks(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64) -> u32 {
+    let r = rock(c)
+    let b = boxes(c)
+    let q = ray(eye, dir)
+    let start = from
+    let above = !deep(c, r, b, q, start, pixel * start)
+    let turn = 0u32
+    while turn < 64u32 {
+        let cut = start
+        let halls = b.holes < b.end
+        if above || !halls || !open(b, q.ox + q.dx * start, q.oy + q.dy * start, q.oz + q.dz * start) {
+            // Where it comes in through a street or hall, the rock behind may still shut it out. Only if none does, the way goes on from there.
+            let way = -1.0f64
+            let after = -1.0f64
+            while true {
+                let e = enter(c, r, b, q, start, far, pixel, above, false, after)
+                if !e.hit { break }
+                if !e.open { return 1u32 }
+                if way < 0.0 { way = e.t }
+                after = e.to
+            }
+            if way < 0.0 { return 0u32 }
+            cut = way
+        }
+        let w = leave(b, q, cut)
+        if w.t >= far { return 0u32 }
+        if deep(c, r, b, q, w.t, most(0.16, pixel * w.t)) { return 1u32 }
+        start = w.t + 0.001
+        above = !deep(c, r, b, q, start, pixel * start)
+        turn = turn + 1u32
+    }
+    0u32
+}
+
+// The nearest rock for the eye, with all that its colour is made of.
+// place: only where it is and which way the rock faces there.
+pub fn crag_trace(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64, place: u32) -> u32 {
+    let r = rock(c)
+    let b = boxes(c)
+    let q = ray(eye, dir)
+    let start = from
+    let above = !deep(c, r, b, q, start, pixel * start)
+    let turn = 0u32
+    while turn < 64u32 {
+        let cut = start
+        let halls = b.holes < b.end
+        let within = (q.ox + q.dx * start).abs() < b.half && (q.oz + q.dz * start).abs() < b.half
+        if above || !halls || !within || !open(b, q.ox + q.dx * start, q.oy + q.dy * start, q.oz + q.dz * start) {
+            let e = enter(c, r, b, q, start, far, pixel, above, true, -1.0)
+            if !e.hit { return 0u32 }
+            if !e.open {
+                fill(c, r, b, q, e.t, e.px, 0u64, 1.0, out, place != 0u32)
+                return 1u32
+            }
+            cut = e.t
+        }
+        let w = leave(b, q, cut)
+        if w.t >= far { return 0u32 }
+        let px = most(0.002, pixel * w.t)
+        if deep(c, r, b, q, w.t, px) {
+            fill(c, r, b, q, w.t, px, w.wall, w.side, out, place != 0u32)
+            return 1u32
+        }
+        start = w.t + 0.001
+        above = !deep(c, r, b, q, start, pixel * start)
+        turn = turn + 1u32
+    }
+    0u32
+}
+
+fn hold(x: f64, low: f64, high: f64) -> f64 {
+    least(most(x, low), high)
+}
+
+// What is seen there: slope, roughness, snow, bed, ice. wall: the axis of a hall's wall, hewn and without snow, or 0.
+@inline(never)
+fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64, out: u64, place: bool) {
+    let ax = q.ox + q.dx * t
+    let ay = q.oy + q.dy * t
+    let az = q.oz + q.dz * t
+    let gx = 0.0
+    let gy = 0.0
+    let gz = 0.0
+    if r.loose == 0u64 {
+        let g = grid1(c, ax, az)
+        gx = g.x
+        gz = g.z
+    } else {
+        let w = most(0.12, px * 0.7)
+        let h = base1(c, ax, ay, az)
+        gx = (base1(c, ax + w, ay, az) - h) / w
+        gz = (base1(c, ax, ay, az + w) - h) / w
+        gy = (base1(c, ax, ay + w, az) - h) / w
+    }
+    let fl = 1.0 / (gx * gx + (1.0 - gy) * (1.0 - gy) + gz * gz).sqrt()
+    let fx = -gx * fl
+    let fy = (1.0 - gy) * fl
+    let fz = -gz * fl
+    if place {
+        if wall != 0u64 {
+            fx = load_f64(wall) * side
+            fy = load_f64(wall + 8u64) * side
+            fz = load_f64(wall + 16u64) * side
+        }
+        store_f64(out, t)
+        store_f64(out + 8u64, fx)
+        store_f64(out + 16u64, fy)
+        store_f64(out + 24u64, fz)
+        store_f64(out + 32u64, fx)
+        store_f64(out + 40u64, fy)
+        store_f64(out + 48u64, fz)
+        store_f64(out + 56u64, ax)
+        store_f64(out + 64u64, ay)
+        store_f64(out + 72u64, az)
+        return
+    }
+    // The fine relief.
+    let e = most(if wall == 0u64 { 0.012 } else { 0.02 }, px * 0.6)
+    let s = rough1(c, ax, ay, az, px)
+    let rx = (rough1(c, ax + e, ay, az, px) - s) / e
+    let ry = (rough1(c, ax, ay + e, az, px) - s) / e
+    let rz = (rough1(c, ax, ay, az + e, px) - s) / e
+    let nx = -gx - rx
+    let ny = 1.0 - gy - ry
+    let nz = -gz - rz
+    let nl = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt()
+    nx = nx * nl
+    ny = ny * nl
+    nz = nz * nl
+    // The bed: hard or soft, and its joint with the next.
+    let height = ay - load_f64(c + 32u64) * ax - load_f64(c + 40u64) * az + 7.0 * (noise1(ax / 90.0, 3.0, az / 90.0, r.seed) - 0.5) + 4.0 * (noise1(ax / 17.0, 29.0, az / 17.0, r.seed) - 0.5)
+        + 5.0 * (noise1(ax / 19.0, ay / 19.0, az / 19.0, r.seed) - 0.5) + 1.6 * (noise1(ax / 4.3, ay / 4.3, az / 4.3, r.seed) - 0.5)
+    let bed = load_u64(c + 128u64)
+    let beds = (load_u64(c + 136u64) - bed) >> 3u64
+    let hard = load_u64(c + 152u64)
+    let n = 1u64
+    while n < beds - 1u64 && load_f64(bed + n * 8u64) <= height { n = n + 1u64 }
+    let below = load_f64(bed + n * 8u64 - 8u64)
+    let over = load_f64(bed + n * 8u64)
+    let low = height - below
+    let high = over - height
+    let edge = least(low, high)
+    let blur = least(3.0, 0.3 * (over - below))
+    let hards = (load_u64(c + 160u64) - hard) >> 3u64
+    let by = if low < high { if n >= 2u64 { n - 2u64 } else { n - 1u64 } } else { if n < hards - 1u64 { n } else { hards - 1u64 } }
+    let m = 0.5 * hold(1.0 - edge / blur, 0.0, 1.0)
+    let tone = (1.0 - m) * load_f64(hard + n * 8u64 - 8u64) + m * load_f64(hard + by * 8u64)
+    let hue = (1.0 - m) * chance((n - 1u64).to_u32(), 91u32, 1u32, r.seed) + m * chance(by.to_u32(), 91u32, 1u32, r.seed)
+    let crack = hold(1.0 - edge / most(0.18, px), 0.0, 1.0) * hold(1.2 - px / 0.5, 0.0, 1.0)
+    // Ice and loose stones.
+    let i = hold(ax / b.cell + 512.5, 0.0, 1023.0).to_u64()
+    let j = hold(az / b.cell + 512.5, 0.0, 1023.0).to_u64()
+    let cover = load_f32(load_u64(c + 80u64) + (j * 1024u64 + i) * 4u64).to_f64()
+    let ice = most(0.0, cover)
+    let rubble = most(0.0, -cover)
+    let rest = load_u64(c + 336u64)
+    if rest != 0u64 { rubble = most(rubble, hold(load_f32(rest + (j * 1024u64 + i) * 4u64).to_f64() / 0.8, 0.0, 1.0)) }
+    // Snow lies where the ground is flat enough over a metre and a half, and out of the wind.
+    let level = fy
+    if r.loose != 0u64 {
+        let ga = (base1(c, ax + 1.5, ay, az) - base1(c, ax - 1.5, ay, az)) / 3.0
+        let gb = (base1(c, ax, ay, az + 1.5) - base1(c, ax, ay, az - 1.5)) / 3.0
+        level = least(level, 1.0 / (1.0 + ga * ga + gb * gb).sqrt() + 0.06)
+    }
+    let fine = 0.45 * hold(1.3 - px / 0.25, 0.0, 1.0)
+    let lie = level * (1.0 - fine) + least(ny, level + 0.1) * fine
+    let flow = load_f64(c + 24u64)
+    let lee = 0.16 * hold(-(fx * Native.cos(flow) + fz * Native.sin(flow)), -0.3, 1.0)
+    let hollow = hold((grid1(c, ax + 6.0, az).y + grid1(c, ax - 6.0, az).y + grid1(c, ax, az + 6.0).y + grid1(c, ax, az - 6.0).y - 4.0 * grid1(c, ax, az).y) / 14.0, -0.3, 1.0) * 0.30
+    let snow = hold((lie - 0.60 + lee + hollow + 0.16 * (noise1(ax / 7.0, 2.0, az / 7.0, r.seed) - 0.5) + 0.10 * (noise1(ax / 0.9, 5.0, az / 0.9, r.seed) - 0.5) * hold(1.5 - px / 0.5, 0.0, 1.0)) / (0.10 + 0.10 * hold(px / 0.4, 0.0, 1.0)), 0.0, 1.0)
+    if wall != 0u64 {
+        let ux = load_f64(wall) * side
+        let uy = load_f64(wall + 8u64) * side
+        let uz = load_f64(wall + 16u64) * side
+        let d = rx * ux + ry * uy + rz * uz
+        fx = ux
+        fy = uy
+        fz = uz
+        nx = ux - (rx - ux * d) * 0.7
+        ny = uy - (ry - uy * d) * 0.7
+        nz = uz - (rz - uz * d) * 0.7
+        let l = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt()
+        nx = nx * l
+        ny = ny * l
+        nz = nz * l
+        snow = 0.0
+        ice = 0.0
+        rubble = 0.0
+    }
+    store_f64(out, t)
+    store_f64(out + 8u64, fx)
+    store_f64(out + 16u64, fy)
+    store_f64(out + 24u64, fz)
+    store_f64(out + 32u64, nx)
+    store_f64(out + 40u64, ny)
+    store_f64(out + 48u64, nz)
+    store_f64(out + 56u64, ax)
+    store_f64(out + 64u64, ay)
+    store_f64(out + 72u64, az)
+    store_f64(out + 80u64, snow)
+    store_f64(out + 88u64, crack)
+    store_f64(out + 96u64, tone)
+    store_f64(out + 104u64, ice)
+    store_f64(out + 112u64, rubble)
+    store_f64(out + 120u64, hue)
+}

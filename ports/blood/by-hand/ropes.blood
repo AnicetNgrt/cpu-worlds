@@ -1,0 +1,327 @@
+// The ropes of a town that one ray passes, each with the share of the pixel it covers, the nearest first: RopeForm::veils().
+// A rope is a parabola with the control points a, b, c, and its radius: ten f64. C++ takes one rope after another and looks for the
+// place nearest to the ray with about 70 distances. Here eight ropes at once are seen along the ray, where each lies in a flat triangle:
+// nearly all are beside the ray. For the few others eight places are tried at a time.
+
+fn dot(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> f64 {
+    ax * bx + ay * by + az * bz
+}
+
+fn min(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+fn even(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[0, 8, 2, 10, 4, 12, 6, 14](a, b) }
+fn odd(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[1, 9, 3, 11, 5, 13, 7, 15](a, b) }
+fn pairs(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[0, 1, 8, 9, 4, 5, 12, 13](a, b) }
+fn other(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[2, 3, 10, 11, 6, 7, 14, 15](a, b) }
+fn front(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[0, 1, 2, 3, 8, 9, 10, 11](a, b) }
+fn back(a: f64x8, b: f64x8) -> f64x8 { mix_f64x8[4, 5, 6, 7, 12, 13, 14, 15](a, b) }
+
+fn least3(a: f64x8, b: f64x8, c: f64x8) -> f64x8 {
+    let d = select_f64x8(a < b, a, b)
+    select_f64x8(c < d, c, d)
+}
+
+fn most3(a: f64x8, b: f64x8, c: f64x8) -> f64x8 {
+    let d = select_f64x8(a > b, a, b)
+    select_f64x8(c > d, c, d)
+}
+
+// Do all three lie on one side, farther than r from the ray?
+fn beside(a: f64x8, b: f64x8, c: f64x8, r: f64x8) -> boolx8 {
+    (least3(a, b, c) > r) | (most3(a, b, c) < -r)
+}
+
+// Which part of a tent of width 2 lies below s.
+fn tent(x: f64) -> f64 {
+    let s = if x < -1.0 { -1.0 } else { if x > 1.0 { 1.0 } else { x } }
+    if s < 0.0 { 0.5 * (1.0 + s) * (1.0 + s) } else { 1.0 - 0.5 * (1.0 - s) * (1.0 - s) }
+}
+
+// The first lane that has the least value.
+fn first_least(v: f64x8) -> u32 {
+    bits_f64x8(v == splat_f64x8(least_f64x8(v))).trailing_zeros()
+}
+
+// `form` is the RopeForm: at 56 the address of the rock, there at 200 and 208 where its ropes begin and end.
+pub fn ropes(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64, most: u32) -> u32 {
+    let ox = load_f64(eye)
+    let oy = load_f64(eye + 8u64)
+    let oz = load_f64(eye + 16u64)
+    let dx = load_f64(dir)
+    let dy = load_f64(dir + 8u64)
+    let dz = load_f64(dir + 16u64)
+    // Two directions across the ray.
+    let steep = dy.abs() > 0.7
+    let ux = if steep { 0.0 } else { dz }
+    let uy = if steep { -dz } else { 0.0 }
+    let uz = if steep { dy } else { -dx }
+    let ul = 1.0 / dot(ux, uy, uz, ux, uy, uz).sqrt()
+    ux = ux * ul
+    uy = uy * ul
+    uz = uz * ul
+    let vx = dy * uz - dz * uy
+    let vy = dz * ux - dx * uz
+    let vz = dx * uy - dy * ux
+
+    let n = 0u32
+    let p = load_u64(load_u64(form + 56u64) + 200u64)
+    let end = load_u64(load_u64(form + 56u64) + 208u64)
+    while p < end {
+        let left = (end - p) / 80u64
+        let some = if left >= 8u64 { 255u32 } else { (1u32 << left.to_u32()) - 1u32 }
+        let last = if left >= 8u64 { 7u64 } else { left - 1u64 }
+        // Eight rows of ten numbers become ten rows of eight.
+        let p1 = p + 80u64 * min(1u64, last)
+        let p2 = p + 80u64 * min(2u64, last)
+        let p3 = p + 80u64 * min(3u64, last)
+        let p4 = p + 80u64 * min(4u64, last)
+        let p5 = p + 80u64 * min(5u64, last)
+        let p6 = p + 80u64 * min(6u64, last)
+        let p7 = p + 80u64 * min(7u64, last)
+        let r0 = load_f64x8(p)
+        let r1 = load_f64x8(p1)
+        let r2 = load_f64x8(p2)
+        let r3 = load_f64x8(p3)
+        let r4 = load_f64x8(p4)
+        let r5 = load_f64x8(p5)
+        let r6 = load_f64x8(p6)
+        let r7 = load_f64x8(p7)
+        let l0 = even(r0, r1)
+        let h0 = odd(r0, r1)
+        let l1 = even(r2, r3)
+        let h1 = odd(r2, r3)
+        let l2 = even(r4, r5)
+        let h2 = odd(r4, r5)
+        let l3 = even(r6, r7)
+        let h3 = odd(r6, r7)
+        let x = splat_f64x8(ox)
+        let y = splat_f64x8(oy)
+        let z = splat_f64x8(oz)
+        let m0 = pairs(l0, l1)
+        let m1 = pairs(l2, l3)
+        let ax = front(m0, m1) - x
+        let by = back(m0, m1) - y
+        m0 = pairs(h0, h1)
+        m1 = pairs(h2, h3)
+        let ay = front(m0, m1) - y
+        let bz = back(m0, m1) - z
+        m0 = other(l0, l1)
+        m1 = other(l2, l3)
+        let az = front(m0, m1) - z
+        let cx = back(m0, m1) - x
+        m0 = other(h0, h1)
+        m1 = other(h2, h3)
+        let bx = front(m0, m1) - x
+        let cy = back(m0, m1) - y
+        let s0 = join_f64x4_f64x8(join_f64x2_f64x4(load_f64x2(p + 64u64), load_f64x2(p1 + 64u64)), join_f64x2_f64x4(load_f64x2(p2 + 64u64), load_f64x2(p3 + 64u64)))
+        let s1 = join_f64x4_f64x8(join_f64x2_f64x4(load_f64x2(p4 + 64u64), load_f64x2(p5 + 64u64)), join_f64x2_f64x4(load_f64x2(p6 + 64u64), load_f64x2(p7 + 64u64)))
+        let cz = mix_f64x8[0, 2, 4, 6, 8, 10, 12, 14](s0, s1) - z
+        let r = mix_f64x8[1, 3, 5, 7, 9, 11, 13, 15](s0, s1)
+        // No place of the rope is farther away than this, so no pixel there is wider than `wide`.
+        let reach = fabs_f64x8(bx) + fabs_f64x8(by) + fabs_f64x8(bz) + fabs_f64x8(ax - cx) + fabs_f64x8(ay - cy) + fabs_f64x8(az - cz)
+        let wide = r + splat_f64x8(2.0 * pixel) * reach + splat_f64x8(0.001)
+        let u1 = splat_f64x8(ux)
+        let u2 = splat_f64x8(uy)
+        let u3 = splat_f64x8(uz)
+        let v1 = splat_f64x8(vx)
+        let v2 = splat_f64x8(vy)
+        let v3 = splat_f64x8(vz)
+        let d1 = splat_f64x8(dx)
+        let d2 = splat_f64x8(dy)
+        let d3 = splat_f64x8(dz)
+        let au = ax * u1 + ay * u2 + az * u3
+        let av = ax * v1 + ay * v2 + az * v3
+        let bu = bx * u1 + by * u2 + bz * u3
+        let bv = bx * v1 + by * v2 + bz * v3
+        let cu = cx * u1 + cy * u2 + cz * u3
+        let cv = cx * v1 + cy * v2 + cz * v3
+        let at = ax * d1 + ay * d2 + az * d3
+        let bt = bx * d1 + by * d2 + bz * d3
+        let ct = cx * d1 + cy * d2 + cz * d3
+        // Across the line from end to end, and along it.
+        let lu = cu - au
+        let lv = cv - av
+        let l = sqrt_f64x8(lu * lu + lv * lv)
+        let w = wide * l
+        let gone = beside(au * lv - av * lu, bu * lv - bv * lu, cu * lv - cv * lu, w)
+            | beside(au * lu + av * lv, bu * lu + bv * lv, cu * lu + cv * lv, w)
+            | (most3(at, bt, ct) < splat_f64x8(from)) | (least3(at, bt, ct) > splat_f64x8(far))
+        let todo = some & (bits_f64x8(gone) ^ 255u32)
+        while todo != 0u32 {
+            let i = todo.trailing_zeros()
+            todo = todo & (todo - 1u32)
+            if n < most {
+                n = n + one(p + i.to_u64() * 80u64, eye, dir, from, far, pixel, out, n)
+            }
+        }
+        p = p + 640u64
+    }
+    n
+}
+
+fn to_steps() -> u32x8 {
+    from_u32x8([0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32])
+}
+
+// One rope. Writes its share behind the n that are there, if it has one, and moves it to its place among them.
+@inline(never)
+fn one(q: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64, n: u32) -> u32 {
+    let ox = load_f64(eye)
+    let oy = load_f64(eye + 8u64)
+    let oz = load_f64(eye + 16u64)
+    let dx = load_f64(dir)
+    let dy = load_f64(dir + 8u64)
+    let dz = load_f64(dir + 16u64)
+    // The rope is a + b s + c s s, seen from the ray's beginning.
+    let ax = load_f64(q) - ox
+    let ay = load_f64(q + 8u64) - oy
+    let az = load_f64(q + 16u64) - oz
+    let bx = 2.0 * (load_f64(q + 24u64) - load_f64(q))
+    let by = 2.0 * (load_f64(q + 32u64) - load_f64(q + 8u64))
+    let bz = 2.0 * (load_f64(q + 40u64) - load_f64(q + 16u64))
+    let cx = load_f64(q + 48u64) - load_f64(q) - bx
+    let cy = load_f64(q + 56u64) - load_f64(q + 8u64) - by
+    let cz = load_f64(q + 64u64) - load_f64(q + 16u64) - bz
+    let r = load_f64(q + 72u64)
+    let at = dot(ax, ay, az, dx, dy, dz)
+    let bt = dot(bx, by, bz, dx, dy, dz)
+    let ct = dot(cx, cy, cz, dx, dy, dz)
+    // Its distance from the ray, as a vector across it: no difference of large numbers is squared.
+    let eax = ax - dx * at
+    let eay = ay - dy * at
+    let eaz = az - dz * at
+    let ebx = bx - dx * bt
+    let eby = by - dy * bt
+    let ebz = bz - dz * bt
+    let ecx = cx - dx * ct
+    let ecy = cy - dy * ct
+    let ecz = cz - dz * ct
+    // Squared: a polynomial of the fourth degree.
+    let a0 = dot(eax, eay, eaz, eax, eay, eaz)
+    let a1 = 2.0 * dot(eax, eay, eaz, ebx, eby, ebz)
+    let a2 = dot(ebx, eby, ebz, ebx, eby, ebz) + 2.0 * dot(eax, eay, eaz, ecx, ecy, ecz)
+    let a3 = 2.0 * dot(ebx, eby, ebz, ecx, ecy, ecz)
+    let a4 = dot(ecx, ecy, ecz, ecx, ecy, ecz)
+    let q0 = splat_f64x8(a0)
+    let q1 = splat_f64x8(a1)
+    let q2 = splat_f64x8(a2)
+    let q3 = splat_f64x8(a3)
+    let q4 = splat_f64x8(a4)
+    let t0 = splat_f64x8(at)
+    let t1 = splat_f64x8(bt)
+    let t2 = splat_f64x8(ct)
+    // Which of 17 places is nearest, as an angle. Then between its neighbours, in nine pieces, and once more.
+    let sixteenth = splat_f64x8(0.0625)
+    let count = float_u32x8_f64x8(to_steps())
+    let e = away(count * sixteenth, q0, q1, q2, q3, q4, t0, t1, t2)
+    let g = away((count + splat_f64x8(8.0)) * sixteenth, q0, q1, q2, q3, q4, t0, t1, t2)
+    let i = first_least(e)
+    let best = least_f64x8(e)
+    let s = i.to_f64() * 0.0625
+    if least_f64x8(g) < best {
+        best = least_f64x8(g)
+        s = (first_least(g) + 8u32).to_f64() * 0.0625
+    }
+    let ends = at + bt + ct
+    let end_away = (a0 + a1 + a2 + a3 + a4) / (if ends * ends > 1.0 { ends * ends } else { 1.0 })
+    if end_away < best { s = 1.0 }
+    let low = if s > 0.0625 { s - 0.0625 } else { 0.0 }
+    let high = if s < 0.9375 { s + 0.0625 } else { 1.0 }
+    let round = 0u32
+    while round < 8u32 {
+        let piece = (high - low) * 0.1111111111111111
+        let v = away(splat_f64x8(low + piece) + count * splat_f64x8(piece), q0, q1, q2, q3, q4, t0, t1, t2)
+        let least = least_f64x8(v)
+        let j = first_least(v).to_f64()
+        low = low + piece * j
+        high = low + piece * 2.0
+        s = low + piece
+        round = round + 1u32
+        if round == 2u32 {
+            // So near, the slope leads there: where N / T T is least, N' T = 2 N T'. Unless the rope is at the eye, or that is no better.
+            let k = 0u32
+            let x = s
+            while k < 3u32 {
+                let n0 = square(x, a0, a1, a2, a3, a4)
+                let n1 = a1 + x * (2.0 * a2 + x * (3.0 * a3 + x * 4.0 * a4))
+                let n2 = 2.0 * a2 + x * (6.0 * a3 + x * 12.0 * a4)
+                let u0 = at + x * (bt + x * ct)
+                let u1 = bt + 2.0 * x * ct
+                let next = x - (n1 * u0 - 2.0 * n0 * u1) / (n2 * u0 - n1 * u1 - 4.0 * n0 * ct)
+                x = if next > low { if next < high { next } else { high } } else { low }
+                k = k + 1u32
+            }
+            let u = at + x * (bt + x * ct)
+            if u > 1.0 && square(x, a0, a1, a2, a3, a4) <= least * u * u {
+                s = x
+                round = 8u32
+            }
+        }
+    }
+
+    let t = at + s * (bt + s * ct)
+    if t <= from || t >= far { return 0u32 }
+    let foot = if pixel * t > 0.000001 { pixel * t } else { 0.000001 }
+    let ex = eax + s * (ebx + s * ecx)
+    let ey = eay + s * (eby + s * ecy)
+    let ez = eaz + s * (ebz + s * ecz)
+    let off = dot(ex, ey, ez, ex, ey, ez).sqrt() / foot
+    let half = r / foot
+    let share = tent(half - off) - tent(-half - off)
+    if share < 0.004 { return 0u32 }
+    // Turned to the eye, across the rope.
+    let lx = 0.5 * bx + s * cx
+    let ly = 0.5 * by + s * cy
+    let lz = 0.5 * bz + s * cz
+    let ll = 1.0 / dot(lx, ly, lz, lx, ly, lz).sqrt()
+    let along = dot(dx, dy, dz, lx, ly, lz) * ll * ll
+    let fx = lx * along - dx
+    let fy = ly * along - dy
+    let fz = lz * along - dz
+    let ff = dot(fx, fy, fz, fx, fy, fz)
+    if ff < 0.000000001 {
+        fx = 0.0
+        fy = 1.0
+        fz = 0.0
+        ff = 1.0
+    }
+    let fl = 1.0 / ff.sqrt()
+    let k = n
+    let to = out + n.to_u64() * 104u64
+    while k > 0u32 && load_f64(to - 104u64) > t {
+        store_f64x8(to, load_f64x8(to - 104u64))
+        store_f64x4(to + 64u64, load_f64x4(to - 40u64))
+        store_f64(to + 96u64, load_f64(to - 8u64))
+        to = to - 104u64
+        k = k - 1u32
+    }
+    store_f64(to, t)
+    store_f64(to + 8u64, if share < 1.0 { share } else { 1.0 })
+    store_f64(to + 16u64, fx * fl)
+    store_f64(to + 24u64, fy * fl)
+    store_f64(to + 32u64, fz * fl)
+    store_f64(to + 40u64, 0.055)
+    store_f64(to + 48u64, 0.053)
+    store_f64(to + 56u64, 0.050)
+    store_f64(to + 64u64, 0.0)
+    store_f64(to + 72u64, 0.0)
+    store_f64(to + 80u64, 0.0)
+    store_f64(to + 88u64, 0.55)
+    store_f64(to + 96u64, 0.0)
+    1u32
+}
+
+fn square(x: f64, a0: f64, a1: f64, a2: f64, a3: f64, a4: f64) -> f64 {
+    a0 + x * (a1 + x * (a2 + x * (a3 + x * a4)))
+}
+
+// The angle between the ray and the rope at eight places, squared.
+fn away(s: f64x8, q0: f64x8, q1: f64x8, q2: f64x8, q3: f64x8, q4: f64x8, t0: f64x8, t1: f64x8, t2: f64x8) -> f64x8 {
+    let e = fma_f64x8(fma_f64x8(fma_f64x8(fma_f64x8(q4, s, q3), s, q2), s, q1), s, q0)
+    let t = fma_f64x8(fma_f64x8(t2, s, t1), s, t0)
+    let u = t * t
+    let one = splat_f64x8(1.0)
+    e / select_f64x8(u > one, u, one)
+}
