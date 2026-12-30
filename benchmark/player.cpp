@@ -13,7 +13,6 @@
 #define CPUW_PLAYER
 #include "draw.cpp"
 #include <dirent.h>
-#include <execinfo.h>
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -26,6 +25,7 @@ constexpr double CLOCK = 3.83e9; // cycles per second of a busy core on a host t
 // A crash says where it was: the stack of the thread that died, then those of all others, one line each. +0x... are addresses in this program, which
 // line.py turns into names. place-store.cpp catches SIGSEGV and SIGBUS for its own pages and hands all others on to the handler that was there before: this one.
 extern "C" char __executable_start, etext;
+extern "C" int backtrace(void**, int); // as in execinfo.h, which the compiler of FTLC does not have
 
 static void stack(const char* what, int number, const void* at) {
     void* frames[24];
