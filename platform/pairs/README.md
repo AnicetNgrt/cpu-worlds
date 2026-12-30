@@ -9,6 +9,8 @@ Draws the same view with the programs of two commits, on the builder VM, and put
 - Both sides get the same camera, hour, weather, sea, trains and people. Settings and gateway code are those of each commit.
 - Each side is drawn twice with 8 threads and the cheaper run counts. Only the places that the camera can see are prepared, which changes no pixel. One pair is drawn at a time, others wait.
 - A commit that has not landed works too. Its program is built first, which takes minutes. The builder keeps the programs of the last 20 commits on `main`.
+- It prints the numbers and then `in the gallery`. That can take 2 to 3 minutes, and 10 more for every program that still has to be built. Leave it running.
+- `cpuw-pairs` starts by itself with the VM. To look at it on the builder: `systemctl status cpuw-pairs`, `journalctl -u cpuw-pairs -n 20`.
 
 | File | What |
 | --- | --- |

@@ -15,6 +15,14 @@ One page on its own VM. The front is **The game**: pairs drawn by the live game'
 - `tools/pair` puts its pairs on the front. `tools/show --pair --game` does the same for two pictures drawn by the game elsewhere. `--group` puts pairs under one heading, `--labels` names the two sides.
 - `index.jsonl` on the VM only ever grows. Never rewrite it, and never delete from `m/`.
 
+Show pictures, films and pairs from any checkout. Nobody has to look after the gallery, `gallery.service` starts by itself with its VM:
+
+```sh
+tools/show "What to look at" picture.png film.mp4
+tools/show --pair "What changed" before.png after.png
+tools/show --check                      # does the gallery answer?
+```
+
 To test a change, mount a copy whose lower layer is the live folder, so nothing in it can change. Start `server.py` with `GALLERY_ROOT` and `GALLERY_PORT` set, and run `tools/show` with the same two:
 
 ```sh

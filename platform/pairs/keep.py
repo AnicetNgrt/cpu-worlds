@@ -1,7 +1,8 @@
 """Runs for ever on the builder VM, as cpuw-pairs. Keeps the draw program of the last 20 commits on main, so that tools/pair has them at once.
 Commits with the same renderer share one program. Its name is a hash of the folders it is built from.
 usage: keep.py            watch main
-       keep.py COMMIT     print the folder of this commit, build it first if it is not there"""
+       keep.py COMMIT     print the folder of this commit, build it first if it is not there
+Builds go one at a time. One that somebody waits for goes before those of main."""
 import fcntl, hashlib, os, shutil, subprocess, sys, time
 
 HOME = os.path.expanduser('~/cpuw/pairs')
@@ -33,14 +34,16 @@ def unpack(commit, to, *paths):
     os.rename(tmp, to)
 
 
-def ready(commit):
+def ready(commit, waited_for=True):
     """The commit's own settings and camera code, and its program. Builds what is missing."""
     k = key(commit)
     if not k:
         sys.exit(f'{commit[:8]} has no game/worker/server/draw.cpp, so it cannot draw')
     program, folder = f'{HOME}/programs/{k}', f'{HOME}/commits/{commit}'
     if not os.path.exists(program):
-        with open(HOME + '/building', 'w') as lock:
+        with open(HOME + '/waiting', 'w') as waiting, open(HOME + '/building', 'w') as lock:
+            if waited_for:
+                fcntl.flock(waiting, fcntl.LOCK_SH)
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not os.path.exists(program):
                 build(commit, k, program)
@@ -78,17 +81,26 @@ def prune(commits):
                 shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
 
 
+def somebody_waits():
+    with open(HOME + '/waiting', 'w') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def watch():
     done, broken = None, set()
     while True:
         try:
             main = commit_of('refs/heads/main')
-            if main != done:
+            if main != done and not somebody_waits():
                 commits = git('rev-list', '--first-parent', '-n', str(KEEP), main).decode().split()
                 for c in commits:  # the newest first: it is what everyone compares with
                     k = key(c)
                     if k and k not in broken and not os.path.exists(f'{HOME}/programs/{k}'):
-                        if subprocess.run([sys.executable, __file__, c], stdout=subprocess.DEVNULL).returncode:
+                        if subprocess.run([sys.executable, __file__, c, 'later'], stdout=subprocess.DEVNULL).returncode:
                             broken.add(k)
                         break
                 else:
@@ -104,6 +116,6 @@ def watch():
 for d in ('programs', 'commits'):
     os.makedirs(f'{HOME}/{d}', exist_ok=True)
 if len(sys.argv) > 1:
-    print(*ready(commit_of(sys.argv[1])))
+    print(*ready(commit_of(sys.argv[1]), sys.argv[2:] != ['later']))
 else:
     watch()
