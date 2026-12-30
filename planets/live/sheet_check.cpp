@@ -21,6 +21,11 @@ int main(int argc, char** argv) {
     }
     printf("rays to %.0f m from the eye: ground off by %.4f m, slope by %.5f, share of the sheet by %.5f\n", reach, off, slope, share); good &= off < .1 && slope < .05 && share < .01;
   }
+  // The new land fades into the old one over kilometres. A sudden change of its share is a wall in the ground.
+  double jump = 0, where[2] = {}; for (int line = 0; line < 24; line++) { const double turn = (line + any(dice)) * M_PI / 12, far = s.n * .5 * 1.42, step = 5 / s.cell; double before = 1;
+    for (double r = 0; r < far; r += step) { const double x = s.n * .5 + r * std::cos(turn), y = s.n * .5 + r * std::sin(turn); if (std::max(std::fabs(x - s.n * .5), std::fabs(y - s.n * .5)) > s.n * .5) break;
+      double p[3], in; s.point(x, y, p); landsheet::height(p[0], p[1], p[2], in); const double free = erosion::free(p[0], p[1], p[2]); if (free > .999 && std::fabs(in - before) > jump) jump = std::fabs(in - before), where[0] = x, where[1] = y; if (free > .999) before = in; } }
+  printf("24 lines from the middle to the edge: the share of the sheet changes by %.5f in 5 m at most, at cell %.0f %.0f\n", jump, where[0], where[1]); good &= jump < .01;
   const double c[3] = {s.c[0] * 1e7, s.c[1] * 1e7, s.c[2] * 1e7}; landsheet::Eye eye; eye.init(c[0], c[1], c[2]);
   for (float wide : {0.f, 100.f, 1000.f, 10000.f, 100000.f}) { const auto here = eye.at(V(0.f), F(wide)); printf("middle, %.0f m wide:", wide); for (int l = 1; l < landsheet::LAYERS; l++) if (here.has(landsheet::Layer(l))) { if (l == landsheet::rock || l == landsheet::plant) printf(" %d=kind %d (%.2f)", l, _mm_cvtsi128_si32(_mm512_castsi512_si128(here.id(landsheet::Layer(l)).kind)), one(here.id(landsheet::Layer(l)).share)); else if (l == 1) { V g(0.f); printf(" ground=%.2f", eye.own + one(here.height<false>(g))); } else printf(" %d=%.4g", l, one(here(landsheet::Layer(l)))); } puts(""); }
   return puts(good ? "good" : "BAD"), !good;

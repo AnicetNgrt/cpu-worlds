@@ -47,12 +47,15 @@ struct Map {
                 q.of[a.layer]=&a;
             }
         }
+        // All of it is read before the first picture: a flight over this land must not wait for the disk. The pages belong to the system, every program shares them.
+        char* all=reinterpret_cast<char*>(const_cast<uint32_t*>(h));::madvise(all,bytes,MADV_WILLNEED);::madvise(all,bytes,MADV_POPULATE_READ);
         count=int(h[2]);
     }
 };
 inline const Map active(std::getenv("PERI_LAND"));
 inline bool on(){return active.count>0;}
-constexpr float CORE=.66f;      // the layer `known` is 1 up to here, in parts of the way from the middle of a square to its edge
+constexpr float CORE=.66f;      // the layer `known` is 1 up to here, in parts of the way from the middle of a square to its edge, along a square with round corners
+constexpr float INNER=.58f;     // the largest square with sharp corners that lies inside it: there nobody needs to read the layer
 // How far a point of a square counts: 0 on its edge, 1 from a 32nd of its width inside.
 template<class T> inline T ramp(const Square& q,T u,T v){
     const float width=float(q.half/16);
@@ -63,7 +66,7 @@ template<class T> inline T ramp(const Square& q,T u,T v){
 inline double counts(const Square& q,double u,double v){
     const Row* r=q.of[known];if(!r)return 1;
     if(std::max(std::abs(u),std::abs(v))>=q.half)return 0;
-    if(std::max(std::abs(u),std::abs(v))<q.half*CORE)return 1;
+    if(std::max(std::abs(u),std::abs(v))<q.half*INNER)return 1;
     const int n=int(r->n);const double s=n/(2*q.half),a=(u+q.half)*s,b=(v+q.half)*s,i=std::floor(a),j=std::floor(b),t=a-i-.5,w=b-j-.5,wx[3]={.5*(.5-t)*(.5-t),.75-t*t,.5*(.5+t)*(.5+t)},wy[3]={.5*(.5-w)*(.5-w),.75-w*w,.5*(.5+w)*(.5+w)};
     const uint16_t* p=reinterpret_cast<const uint16_t*>(q.data(*r,0));const int x=std::clamp(int(i),1,n-2)-1,y=std::clamp(int(j),1,n-2)-1;double sum=0;for(int m=0;m<3;m++)for(int l=0;l<3;l++)sum+=wx[l]*wy[m]*p[size_t(y+m)*n+x+l];
     return std::clamp(sum*double(r->scale),0.,1.);
@@ -152,8 +155,8 @@ inline F spline(const Eye::Local& a,const Square& q,const Row& r,int l,F du,F dv
 }
 inline F Eye::counts(F du,F dv)const{
     const Square& q=active.list[0];const Row* r=q.of[known];const Local& a=local[0];if(!r)return F(1.f);
-    const F far=hi(absF(du+a.u),absF(dv+a.v));if(all(far<float(q.half)*CORE))return F(1.f);
-    return sel(far<float(q.half)*CORE,F(1.f),mask(sat(spline(a,q,*r,0,du,dv)*r->scale),far<float(q.half)));
+    const F far=hi(absF(du+a.u),absF(dv+a.v));if(all(far<float(q.half)*INNER))return F(1.f);
+    return sel(far<float(q.half)*INNER,F(1.f),mask(sat(spline(a,q,*r,0,du,dv)*r->scale),far<float(q.half)));
 }
 inline F Here::operator()(Layer layer)const{
     F rest(1.f),sum(0.f);
