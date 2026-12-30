@@ -37,9 +37,9 @@ struct Picture {
     while (t < end) {
       V3 p = from + d * t; double r = length(p), size = width + grow * t; int level = land.level_for(size);
       V3 u = p * (1 / r); double gap = r - R;
-      if (gap > 9000) level = land.level_for(std::max(size, 2000.0));
+      if (gap > 0.6 * HIGH) level = land.level_for(std::max(size, 2000.0));
       gap -= land.top(u, level);
-      if (gap > 40 * size && level) { int rough = land.level_for(gap * 0.05); if (rough < level) gap = r - R - land.top(u, level = rough); }
+      if (gap > 40 * size && level) { int rough = land.level_for(gap * 0.05); if (rough < level) gap = std::clamp(r - R - land.top(u, rough), size, gap); }  // only the fine land can stop a ray
       if (gap <= 0) {
         level = land.level_for(size);
         for (int k = 0; k < 12; k++) { double m = (before + t) / 2; V3 s = from + d * m; double l = length(s); (l - R < land.top(s * (1 / l), level) ? t : before) = m; }
