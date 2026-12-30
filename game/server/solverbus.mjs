@@ -146,7 +146,7 @@ export class Sequence {
     ;(worker.trail??=[])[index]=[...row_,active.id].slice(-5)
     return true
   }
-  stats(rows,t,expected=0){
+  stats(rows,t){
     const a=this.active
     const out={channels:this.channels,seq:a?.seq??0,period:this.period,ageMs:a?Math.round(Date.now()-a.parts[0].at):null,
       aheadMs:a?Math.round((a.at-t)*1000):null,gaps:this.gaps,freezes:this.freezes,
@@ -155,15 +155,14 @@ export class Sequence {
     for(const row of rows.values())if(this.owns(row,a))++out.receivers
     // Expose pool indices and lag only. This distinguishes a dead
     // reporter from a single missing source without logging a peer.
-    if(a&&out.receivers<expected){
+    if(a&&out.receivers<rows.size){
       out.late=[]
-      for(let id=1;id<=expected;++id){
-        const row=rows.get(id)
+      for(const [id,row] of rows){
         if(this.owns(row,a))continue
-        const part=a.parts.find(h=>!row?.get(h.c)?.some(q=>same(q,h)))
-        const seen=row?.get(part.c)?.at(-1)
+        const part=a.parts.find(h=>!row.get(h.c)?.some(q=>same(q,h)))
+        const seen=row.get(part.c)?.at(-1)
         out.late.push({id,channel:part.c,lag:seen?.session===part.session?part.seq-seen.seq:null,
-          reason:!row?'reporter':!seen?'missing':seen.session!==part.session?'generation':
+          reason:!seen?'missing':seen.session!==part.session?'generation':
             seen.seq<part.seq?'behind':'absent'})
       }
     }
@@ -246,7 +245,7 @@ export function attachSolvers(nodes,plan,port){
   const groups=plan.groups.map(ch=>new Sequence(ch))
   coupled=groups.map(g=>g.channels);setUndrawn(wanted)
   const channels=new Set(groups.flatMap(g=>g.channels))
-  if(channels.size!==plan.groups.flat().length||!Number.isInteger(plan.nodes)||plan.nodes<1)throw Error('Invalid simulation plan')
+  if(channels.size!==plan.groups.flat().length)throw Error('Invalid simulation plan')
   const rows=new Map(),clients=new Map()
   const extra=new Map(),rowOf=id=>rows.get(id)??extra.get(id)   // helpers follow the world, they do not vote
   function refresh(node){
@@ -256,7 +255,7 @@ export function attachSolvers(nodes,plan,port){
   }
   controller={states:(n,t)=>groups.map((g,i)=>{const now_=n.bus?.[i],l=n.trail?.[i],a=g.active,b=g.before
     return {now:now_,before:l?.at(-2),span:!g.channels.some(c=>c===3||c===4)&&!!a&&!!b&&a.id===now_&&l?.at(-1)===now_&&l.at(-2)===b.id&&Number.isFinite(t)&&t>b.at+.05&&t<a.at-.05}}),refresh,street:c=>groups.find(g=>g.channels[0]===c)?.active?.parts[0],
-    report:()=>groups.map(g=>g.stats(rows,now(),plan.nodes)),align(t){
+    report:()=>groups.map(g=>g.stats(rows,now())),align(t){
     if(t>=deadline)advance(t)
   }}
   // Who votes on the next step: the machines that draw. A machine without one full state has no vote yet. If fewer than five, or
@@ -280,7 +279,7 @@ export function attachSolvers(nodes,plan,port){
     lookUndrawn()
     for(const [i,g] of groups.entries()){
       const vote=roll(g,i,t)
-      g.step(vote??rows,t,vote?.size??plan.nodes,!!vote)
+      g.step(vote??rows,t,vote?.size??rows.size,!!vote)
       if(g.channels[0]===5&&g.active)cable(g.active.parts[0],g.active.at,g.before)
       if((g.channels[0]===8||g.channels[0]===9)&&g.active)train(g.active.parts[0],g.active.at,g.before)
     }
@@ -293,7 +292,7 @@ export function attachSolvers(nodes,plan,port){
     requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',handshakeTimeout:4200
   },function(s){
     const who=known(s,this,/^node-[1-9]\d*$/)
-    if(!who||!who.helper&&who.id>plan.nodes)return s.destroy()
+    if(!who)return s.destroy()
     const id=who.id,into=who.helper?extra:rows
     clients.get(id)?.destroy()
     const row=new Map()

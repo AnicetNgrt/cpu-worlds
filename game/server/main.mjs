@@ -87,9 +87,9 @@ const people=presence(pilots,join,now,{
   check:()=>cfg.returnLiveness===true,
   blocked:()=>!!transfer?.busy,
   file:resolve('.kept-flights-v1.bin'),world:()=>flightWorld(),
-  // The folder of the version that ran before, or that runs beside this one
-  beside:process.env.PERI_BESIDE&&resolve(process.env.PERI_BESIDE,'.kept-flights-v1.bin'),
-  found:group=>{daylight.takeOver(resolve(process.env.PERI_BESIDE,'.daylight-v1.json'));if(group.length)restoreFlights(group)}
+  // The folders of the versions that ran before, or that run beside this one
+  beside:process.env.PERI_BESIDE?.split(':').map(f=>resolve(f,'.kept-flights-v1.bin')),
+  found:(group,file)=>{if(group.length){daylight.takeOver(resolve(file,'../.daylight-v1.json'));restoreFlights(group)}}
 })
 let fleet=null
 const duet=duetFeed()
@@ -113,7 +113,7 @@ const transfer=handoff({dir:process.env.PERI_HANDOFF_DIR||(existsSync('.flight/e
   world:flightWorld,
   ready:()=>{
     // A worker can render several regions. Count members independently.
-    const needed=Number(process.env.PERI_HANDOFF_WORKERS||cfg.solvers?.nodes||1)
+    const needed=Number(process.env.PERI_HANDOFF_WORKERS||1)
     const weather=cfg.world&&worldReport(),models=cfg.solvers&&solverStats()
     return Number.isSafeInteger(needed)&&needed>0&&available().filter(n=>!n.solving).length>=needed&&
       (!cfg.world||weather?.length===2&&weather.every(w=>w.online&&w.age!=null))&&

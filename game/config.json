@@ -116,7 +116,6 @@
   "crust": "7846ee3fab95a487621b1ef215628ce6f0a0f518a6ae755e6831409c606be08e",
   "biome": "41ae5e8934b6d2477627f0f13fd815fcfeaf1be95efefbf2c294d603f47dac9e",
   "solvers": {
-    "nodes": 29,
     "groups": [
       [
         2

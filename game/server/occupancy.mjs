@@ -155,7 +155,8 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
   const codes=new Map(),active=new WeakMap(),away=new Set()
   // Places without a seat, by the hash of their key. The file holds no key.
   const kept=new Map()
-  let writing=false,again=false,told=false,gone=false,readAt=0
+  let writing=false,again=false,told=false,gone=false
+  const readAt=new Map()
   function put(proof,seat){
     kept.delete(proof)
     kept.set(proof,seat)
@@ -225,16 +226,18 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
     for(const a of away)forget(a)
     for(const c of pilots){codes.delete(active.get(c));active.delete(c)}
   }
-  // The places of the gateway that ran before, or runs beside this one, as they are now.
+  // The places of the gateways that ran before, or run beside this one, as they are now.
   function takeOver(){
-    try{
-      const at=lstatSync(policy.beside).mtimeMs
-      if(at===readAt)return
-      readAt=at
-    }catch{return}
-    const found=restore(policy.beside)
-    gone=false
-    policy.found?.(found)
+    for(const file of policy.beside){
+      try{
+        const at=lstatSync(file).mtimeMs
+        if(at===readAt.get(file))continue
+        readAt.set(file,at)
+      }catch{continue}
+      const found=restore(file)
+      gone=false
+      policy.found?.(found,file)
+    }
   }
   // A file of another world stays untouched until this process has a place
   // of its own to write: the version it belongs to may be started again.
