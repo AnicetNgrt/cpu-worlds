@@ -390,16 +390,16 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
 // A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
-const LOW = 3000, STOLEN = 10, LATE = 20;
+const LOW = 3000, STOLEN = 10, LATE = 20, LOST = 3;
 // Every picture waits for its slowest VM. One that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later than the middle one of its version,
-// or does not draw at all because the running world reaches it too late,
+// or loses more than LOST % of the packets on its way to the gateway, or does not draw at all because the running world reaches it too late,
 // makes way for one from ~/cpuw/waiting.json (addresses of VMs that `bank` took in and that have nothing to do). Only in versions that the link leads to, one at a time, also while
 // somebody flies: it goes on drawing until the new one draws, and the others take over what it had begun. What was found and done is in ~/cpuw/exchanges.jsonl
 const lately = new Map;
 let change = null;
 async function exchange(rows) {
   const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
-  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), {stolen: r.stolen, late: r.late, away: r.away}].slice(-3)); else lately.delete(r.address);
+  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), {stolen: r.stolen, late: r.late, away: r.away, packets: r.packets_lost}].slice(-3)); else lately.delete(r.address);
   const list = HOME + '/waiting.json', number = a => machines.indexOf(a) + 1;
   if (change) {
     const {slot, old, next, until} = change, h = await health(slot);
@@ -414,10 +414,10 @@ async function exchange(rows) {
     return;
   }
   const at = await serving('link'), long = (r, what, over) => { const v = lately.get(r.address); return v.length === 3 && v.every(x => x[what] > over); };
-  const noisy = rows.filter(r => r.role === 'drawing' && r.slot === at && (long(r, 'away', 0) || long(r, 'stolen', STOLEN) || long(r, 'late', LATE))).sort((a, b) => b.away - a.away || b.stolen - a.stolen || b.late - a.late)[0];
+  const noisy = rows.filter(r => r.role === 'drawing' && r.slot === at && (long(r, 'away', 0) || long(r, 'packets', LOST) || long(r, 'stolen', STOLEN) || long(r, 'late', LATE))).sort((a, b) => b.away - a.away || b.packets_lost - a.packets_lost || b.stolen - a.stolen || b.late - a.late)[0];
   if (!noisy) return;
   const {pilots} = await health(noisy.slot), waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [], next = waiting[0];
-  say({slot: noisy.slot, machine: noisy.machine, lost: noisy.stolen, late: noisy.late, away: noisy.away, players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
+  say({slot: noisy.slot, machine: noisy.machine, lost: noisy.stolen, late: noisy.late, away: noisy.away, packets_lost: noisy.packets_lost, players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
   lately.delete(noisy.address); // said again after three more minutes
   if (!next) return;
   writeFileSync(list, JSON.stringify(waiting.slice(1)));
@@ -438,6 +438,9 @@ async function guard() {
         return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
+    // The gateway asks every drawing VM a hundred times in ten seconds
+    const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), ways = await on(front, `for a in ${drawn.map(r => r.address).join(' ')}; do (echo $a $(ping -c 100 -i .1 -s 1200 -q $a | grep -oE '[0-9.]+% packet loss')) & done; wait`).catch(() => '');
+    for (const [a, lost] of ways.split('\n').map(l => l.split(' '))) { const r = drawn.find(r => r.address === a); if (r && lost) r.packets_lost = parseFloat(lost); }
     // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
     for (const s of SLOTS) {
       const h = await health(s).catch(() => null), delays = h?.pilots ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
