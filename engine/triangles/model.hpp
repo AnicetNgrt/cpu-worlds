@@ -220,6 +220,11 @@ inline Model build_object(const Object& o, Pool& pool) {
         light[i] = {glow, up > 0 ? sky / up : 0.5f, all > 0 ? seen / all : 1, open / COUNT};
       }
     });
+    // Few rays per corner leave noise: light from far surfaces is evened out with neighbours that face the same way.
+    { std::unordered_map<PointKey, std::vector<int>, PointHash> cells; const float R = 2.4f; auto cell = [&](F3 p) { return PointKey{int(std::floor(p.x / R)), int(std::floor(p.y / R)), int(std::floor(p.z / R))}; }; for (size_t i = 0; i < points.size(); i++) cells[cell(points[i].first)].push_back(int(i));
+      std::vector<F3> even(points.size()); pool.run(int((points.size() + STEP - 1) / STEP), LIGHT, [&](int job, int, Costs&) { for (size_t i = size_t(job) * STEP; i < std::min(points.size(), size_t(job + 1) * STEP); i++) { auto [p, n] = points[i]; PointKey c = cell(p); F3 sum{}; float w = 0;
+        for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { auto it = cells.find({c.x + x, c.y + y, c.z + z}); if (it == cells.end()) continue; for (int j : it->second) { F3 d = points[j].first - p; float r = dot(d, d), off = dot(d, n); if (r > R * R || off * off > 0.01f || dot(points[j].second, n) < 0.95f) continue; float q = 1 - r / (R * R); sum = sum + light[j].glow * q; w += q; } }
+        even[i] = sum * (1 / std::max(w, 1e-6f)); } }); for (size_t i = 0; i < points.size(); i++) light[i].glow = even[i]; }
     for (size_t i = 0; i < faces.size(); i++) { float w = 0; for (int k = 0; k < 3; k++) { auto& l = light[which[i * 3 + k]]; faces[i].glow[k] = l.glow; faces[i].sky[k] = l.sky; faces[i].lamp[k] = l.lamp; w += l.open / 3; } faces[i].open = w; }
   }
   Builder b; b.model.lamps = o.lamps;

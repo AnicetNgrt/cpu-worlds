@@ -7,23 +7,28 @@
 #include "../test/standin.hpp"
 #include "raster.hpp"
 namespace cw::tri {
+inline thread_local Costs* meter = nullptr;  // of this thread, so that waiting is never counted as work
 // Things that are pure functions of their key, made by whoever needs them first. Others wait, so nothing is made twice.
 template <class T> struct Cache {
   struct Entry { std::unique_ptr<T> value; std::atomic<bool> ready{false}; std::atomic<uint32_t> used{0}; };
   struct Shard { std::mutex m; std::condition_variable c; std::unordered_map<uint64_t, std::unique_ptr<Entry>> map; };
-  Shard shards[64]; std::atomic<uint32_t> now{1}; std::atomic<int> made{0};
-  template <class Make> const T* get(uint64_t key, Make&& make) {
+  Shard shards[64]; static uint32_t next() { static std::atomic<uint32_t> n{1}; return n++; } std::atomic<uint32_t> now{next()}; std::atomic<int> made{0};
+  template <class Make> const T* get(uint64_t key, Make&& make) {  // a thread remembers what it asked for lately in this picture
+    struct Memo { uint64_t key; uint32_t now; const T* value; }; static thread_local Memo memo[256] = {}; Memo& q = memo[(key ^ key >> 29 ^ key >> 47) & 255]; const uint32_t t = now.load(std::memory_order_relaxed);
+    if (q.key == key && q.now == t) return q.value; const T* v = find(key, make); q = {key, t, v}; return v;
+  }
+  template <class Make> const T* find(uint64_t key, Make&& make) {
     Shard& s = shards[mix(key) & 63]; Entry* e; bool mine = false;
     { std::lock_guard l(s.m); auto& p = s.map[key]; if (!p) p = std::make_unique<Entry>(), mine = true; e = p.get(); }
     if (e->used.load(std::memory_order_relaxed) != now) e->used = now.load();
     if (mine) { e->value = make(); made++; { std::lock_guard l(s.m); e->ready = true; } s.c.notify_all(); }
-    else if (!e->ready.load(std::memory_order_acquire)) { std::unique_lock l(s.m); s.c.wait(l, [&] { return e->ready.load(); }); }
+    else if (!e->ready.load(std::memory_order_acquire)) { int stage = meter ? meter->now : -1; if (meter) meter->enter(-1); { std::unique_lock l(s.m); s.c.wait(l, [&] { return e->ready.load(); }); } if (meter) meter->enter(stage); }
     return e->value.get();
   }
-  bool has(uint64_t key) { Shard& s = shards[mix(key) & 63]; std::lock_guard l(s.m); return s.map.count(key); }
+  void clear() { now = next(); for (auto& s : shards) s.map.clear(); }
   size_t count() { size_t n = 0; for (auto& s : shards) n += s.map.size(); return n; }
   void trim(size_t most) {  // between pictures: forget what was not used for longest
-    now++; made = 0; size_t n = count(); if (n <= most) return;
+    now = next(); made = 0; size_t n = count(); if (n <= most) return;
     std::vector<uint32_t> ages; for (auto& s : shards) for (auto& [k, e] : s.map) ages.push_back(e->used);
     size_t drop = n - most * 7 / 8; std::nth_element(ages.begin(), ages.begin() + drop, ages.end()); uint32_t limit = std::min(ages[drop], now - 1);
     for (auto& s : shards) std::erase_if(s.map, [&](auto& p) { return p.second->used < limit; });

@@ -57,7 +57,7 @@ struct Walk {
   float on_screen(float size, F3 c, float r) const { return eye.parallel ? size * eye.scale : size * eye.scale / std::max(std::sqrt(dot(c, c)) - r, NEAR); }
   F3 view(V3 p) const { return eye.turn(narrow(p - eye.at)); }
   void start(World& w, const Eye& e, float axis_x, float axis_y, float allowed, double t, Costs& c, int s) {
-    world = &w; eye = e; limit = allowed; time = t; costs = &c; stage = s; square.start(eye, axis_x, axis_y); arena.used = 0; drawn.clear(); heap.clear(); looks.clear(); looks.reserve(65536);
+    world = &w; eye = e; limit = allowed; time = t; costs = &c; stage = s; square.start(eye, axis_x, axis_y); arena.used = 0; drawn.clear(); { V3 up = unit(e.at + V3{1e-9, 0, 0}), east = unit(cross(V3{0, 0, 1}, up)); breeze = eye.turn(narrow(east * 0.93 + cross(up, east) * 0.36)); } heap.clear(); looks.clear(); looks.reserve(65536);
     lx = -axis_x / e.scale; hx = (N - axis_x) / e.scale; ly = -axis_y / e.scale; hy = (N - axis_y) / e.scale; ln = 1 / std::sqrt(1 + lx * lx); hn = 1 / std::sqrt(1 + hx * hx); lm = 1 / std::sqrt(1 + ly * ly); hm = 1 / std::sqrt(1 + hy * hy);
   }
   // A place is below the horizon when the smooth ball of the planet covers it.
@@ -107,7 +107,7 @@ struct Walk {
       if (sees(c, (n.model->radius + 0.3f) * n.scale, w)) tally.trees++, plant(n, w);
     }
   }
-  V3 anchor{};  // the camera, also while shadows are drawn: which trees exist depends on it alone
+  F3 breeze{};  // where the wind bends grass, in view space
   float tree_distance(V3 p) const { return eye.parallel ? 0 : float(length(p - eye.at)); }
   void ground(const Item& it) {
     int L = it.b, face = it.c >> 28 & 7, cx = it.c & 0xfffffff, cy = it.d; TileId id{uint8_t(world->body), uint8_t(face), uint8_t(L), uint32_t(cx) / CHUNKS, uint32_t(cy) / CHUNKS}; const Skin* s = world->skin(id, *costs, stage);
@@ -140,19 +140,18 @@ struct Walk {
   static constexpr int GRIDS = 5, BLADE_LEVEL = FINEST + 3;
   void grass(const Skin* s, int first, int L, int cx, int cy, int ix, int iy, float u0, float v0, float size, F3 up) {
     auto foot = [&](float u, float v) { int i = std::min(int(u), 7), j = std::min(int(v), 7), a = first + j * 9 + i; float p = u - i, q = v - j; auto m = [&](const float* k) { return (k[a] * (1 - p) + k[a + 1] * p) * (1 - q) + (k[a + 9] * (1 - p) + k[a + 10] * p) * q; }; return F3{m(arena.x.data()), m(arena.y.data()), m(arena.z.data())}; };
-    float side = size * s->cell; F3 mid = foot(u0 + size / 2, v0 + size / 2) + up * 0.2f; float w; if (!sees(mid, side * 0.75f + 0.5f, w)) return; float away = std::max(std::sqrt(dot(mid, mid)) - side * 0.75f, 0.05f); if (away > GRASS_RANGE) return;
-    float share = std::min(1.f, 3.2f / away * std::min(1.f, 1000 / eye.scale * 1.f)); int J = 0; while (J < GRIDS - 1 && share < std::pow(0.25f, float(J + 1))) J++;  // grids finer than J hold no blade here
+    float side = size * s->cell; F3 root = foot(u0 + size / 2, v0 + size / 2), mid = root + up * 0.24f + breeze * 0.12f; float w, h = side * 0.72f + 0.26f; if (!sees(mid, std::sqrt(h * h + 0.09f), w)) return; float away = std::max(std::sqrt(dot(root, root)) - side * 0.72f, 0.05f); if (away > GRASS_RANGE) return;
+    float share = std::min(0.7f, 1.9f / away); int J = 0; while (J < GRIDS - 1 && share < std::pow(0.25f, float(J + 1))) J++;  // grids finer than J hold no blade here
     float cells = std::ldexp(size, BLADE_LEVEL - L - J); if (cells > 8.5f) { size *= 0.5f; float du[4] = {0, size, 0, size}, dv[4] = {0, 0, size, size}; int order[4] = {0, 1, 2, 3}; float z[4]; for (int i = 0; i < 4; i++) { F3 p = foot(u0 + du[i] + size / 2, v0 + dv[i] + size / 2); z[i] = dot(p, p); } std::sort(order, order + 4, [&](int a, int b) { return z[a] < z[b]; }); for (int i : order) grass(s, first, L, cx, cy, ix, iy, u0 + du[i], v0 + dv[i], size, up); return; }
     // The corners of this patch in units of the finest grid.
     for (int j = J; j < GRIDS; j++) {
       float span = std::ldexp(size, BLADE_LEVEL - L - j); int n = std::max(1, int(span + 0.5f)); int64_t gx = int64_t(std::floor(std::ldexp(double(cx) * CHUNK + u0, BLADE_LEVEL - L - j) + 1e-6)), gy = int64_t(std::floor(std::ldexp(double(cy) * CHUNK + v0, BLADE_LEVEL - L - j) + 1e-6));
-      float part = 1; if (span < 0.9f) { part = span; uint64_t h = mix(uint64_t(gx) * 0x9e3779b97f4a7c15ull ^ uint64_t(gy) ^ uint64_t(j) << 58); int m = int(1 / span + 0.5f); double fx = std::ldexp(double(cx) * CHUNK + u0, BLADE_LEVEL - L - j) - double(gx), fy = std::ldexp(double(cy) * CHUNK + v0, BLADE_LEVEL - L - j) - double(gy); if (int(fx * m + 0.5) != int(h % m) || int(fy * m + 0.5) != int(h / 64 % m)) continue; }
-      (void)part; blades(s, first, u0, v0, size / n, n, gx, gy, j, ix, iy, up);
+      if (span < 0.9f) { uint64_t h = mix(uint64_t(gx) * 0x9e3779b97f4a7c15ull ^ uint64_t(gy) ^ uint64_t(j) << 58); int m = int(1 / span + 0.5f); double fx = std::ldexp(double(cx) * CHUNK + u0, BLADE_LEVEL - L - j) - double(gx), fy = std::ldexp(double(cy) * CHUNK + v0, BLADE_LEVEL - L - j) - double(gy); if (int(fx * m + 0.5) != int(h % m) || int(fy * m + 0.5) != int(h / 64 % m)) continue; }
+      blades(s, first, u0, v0, size / n, n, gx, gy, j, ix, iy, up);
     }
   }
   void blades(const Skin* s, int first, float u0, float v0, float step, int n, int64_t gx, int64_t gy, int grid, int ix, int iy, F3 up) {
-    F3 wind_at = narrow(s->center - V3{RADIUS[world->body], 0, 0}); (void)wind_at; int total = n * n;
-    F3 e = eye.turn(narrow(unit(cross(V3{0, 0, 1}, V3{s->up.x + 1e-9, s->up.y, s->up.z})))), no = cross(up, e); float dot_check = 0; (void)dot_check; { F3 q = eye.turn(narrow(cross(V3{s->up.x, s->up.y, s->up.z}, unit(cross(V3{0, 0, 1}, V3{s->up.x + 1e-9, s->up.y, s->up.z}))))); no = q; }
+    int total = n * n; V3 top{s->up.x + 1e-9, s->up.y, s->up.z}, east = unit(cross(V3{0, 0, 1}, top)); F3 e = eye.turn(narrow(east)), no = eye.turn(narrow(cross(top, east)));
     for (int b = 0; b < total; b += 16) {
       I16 k = STEPS + I16(b); M16 on = _mm512_cmplt_epi32_mask(k.v, _mm512_set1_epi32(total)); I16 row = _mm512_cvttps_epi32((to_float(k) * (1.f / n) + 1e-4f).v), col = k - row * I16(n);
       I16 h = (col + I16(int(uint32_t(gx)))) * I16(0x8da6b343) ^ (row + I16(int(uint32_t(gy)))) * I16(0xd8163841) ^ I16(int((grid + 1) * 0x9e3779b9u)); h = (h ^ (h >> 15)) * I16(0x2c1b3c6d); h = (h ^ (h >> 12)) * I16(0x297a2d39); h = h ^ (h >> 15); I16 g = (h ^ I16(0x5bd1e995)) * I16(0x2c1b3c6d); g = g ^ (g >> 14);
@@ -161,7 +160,7 @@ struct Walk {
       I16 i = _mm512_min_epi32(to_int(max(u, 0.f)).v, _mm512_set1_epi32(7)), j = _mm512_min_epi32(to_int(max(v, 0.f)).v, _mm512_set1_epi32(7)), a = I16(first) + j * I16(9) + i; F16 p = u - to_float(i), q = v - to_float(j);
       auto lerp = [&](const float* f) { F16 f0 = gather(f, a), f1 = gather(f + 1, a), f2 = gather(f + 9, a), f3 = gather(f + 10, a); return mix(mix(f0, f1, p), mix(f2, f3, p), q); }; F16 x = lerp(arena.x.data()), y = lerp(arena.y.data()), z = lerp(arena.z.data());
       I16 tex = (I16(iy + BORDER) + j) * I16(SIDE) + I16(ix + BORDER) + i, more = gather(reinterpret_cast<const int*>(s->more.data()), tex); F16 cover = to_float(more & I16(0xf8)) * (1 / 248.f), dry = to_float(more & I16(7)) * (1 / 7.f);
-      F16 d = sqrt(x * x + y * y + z * z), share = min(F16(3.2f) / max(d, 0.1f), 1.f), full = std::pow(0.25f, float(grid)), finer = grid ? 0.f : 0.f; (void)finer;
+      F16 d = sqrt(x * x + y * y + z * z), share = min(F16(1.9f) / max(d, 0.1f), 0.7f), full = std::pow(0.25f, float(grid));
       // Grids coarser than this one hold a third as many blades together; this grid gives what is missing.
       F16 have = full * (1 / 3.f), want = max(share * (4 / 3.f) - have * (grid == GRIDS - 1 ? 0.f : 1.f), 0.f) / full; F16 grown = clamp((want - rank) * 6.f, 0.f, 1.f); on &= grown > 0.02f; F16 chance = bits(g, 0); on &= chance < cover * 1.05f; on &= d < GRASS_RANGE; if (!on) continue;
       F16 fade = clamp((F16(GRASS_RANGE) - d) * (1 / GRASS_FADE), 0.f, 1.f), tall = (mad(bits(g, 10), 0.24f, 0.24f) + dry * 0.10f) * mix(0.45f, 1.f, cover) * fade * mix(0.35f, 1.f, grown), wide = min(F16(0.0042f) / share, 0.16f) * mix(0.4f, 1.f, grown);
@@ -173,19 +172,23 @@ struct Walk {
       F16 tipx = (F16(up.x) + le * e.x + ln_ * no.x) * rise * tall, tipy = (F16(up.y) + le * e.y + ln_ * no.y) * rise * tall, tipz = (F16(up.z) + le * e.z + ln_ * no.z) * rise * tall;
       F16 sx = F16(e.x) * -sn + F16(no.x) * cs, sy = F16(e.y) * -sn + F16(no.y) * cs, sz = F16(e.z) * -sn + F16(no.z) * cs;  // across the blade
       { F16 cxx = tipy * z - tipz * y, cyy = tipz * x - tipx * z, czz = tipx * y - tipy * x, len = F16(1.f) / max(sqrt(cxx * cxx + cyy * cyy + czz * czz), 1e-9f), f = clamp((d - 2.f) * 0.10f, 0.f, 0.75f); cxx = cxx * len; cyy = cyy * len; czz = czz * len; F16 same = pick((cxx * sx + cyy * sy + czz * sz) < 0.f, F16(-1.f), F16(1.f)); sx = mix(sx, cxx * same, f); sy = mix(sy, cyy * same, f); sz = mix(sz, czz * same, f); }
+      if (!eye.parallel) {  // blades that miss the square go before they become triangles
+        F16 x1 = x + tipx * 1.0f, y1 = y + tipy, z1 = z + tipz, x2 = x + F16(up.x) * tall, y2 = y + F16(up.y) * tall, z2 = z + F16(up.z) * tall, pad = wide + 0.01f; auto off = [&](F16 a, F16 b, F16 c) { return M16((a < -pad) & (b < -pad) & (c < -pad)); };
+        on &= ~(off((x - z * lx) * ln, (x1 - z1 * lx) * ln, (x2 - z2 * lx) * ln) | off((z * hx - x) * hn, (z1 * hx - x1) * hn, (z2 * hx - x2) * hn) | off((y - z * ly) * lm, (y1 - z1 * ly) * lm, (y2 - z2 * ly) * lm) | off((z * hy - y) * hm, (z1 * hy - y1) * hm, (z2 * hy - y2) * hm)); if (!on) continue;
+      }
       F16 hw = wide * 0.5f; int parts = square_blade_parts(d, on); int per = parts * 2 + 1;  // rings of two corners, then the tip
-      arena.need(16 * 8 + 32); int f0 = arena.used; alignas(64) float P[5][16]; auto ring = [&](int r, float t1, F16 half, bool two) {
-        F16 up1 = 2 * t1 * (1 - t1) * 0.62f + t1 * t1, k1 = tall * (2 * t1 * (1 - t1) * 0.62f); F16 bx = mad(tipx, t1 * t1, F16(up.x) * k1), by = mad(tipy, t1 * t1, F16(up.y) * k1), bz = mad(tipz, t1 * t1, F16(up.z) * k1); (void)up1; x.store(P[0]);
-        for (int side = 0; side < (two ? 2 : 1); side++) { F16 o = two ? (side ? half : -half) : F16(0.f); F16 vx = x + bx + sx * o, vy = y + by + sy * o, vz = z + bz + sz * o; alignas(64) float A[3][16]; vx.store(A[0]); vy.store(A[1]); vz.store(A[2]); for (int l = 0; l < 16; l++) { int q = f0 + l * per + r * 2 + side; arena.x[q] = A[0][l]; arena.y[q] = A[1][l]; arena.z[q] = A[2][l]; arena.u[q] = t1; } }
+      arena.need(16 * 8 + 32); const int f0 = arena.used; F16 mark = floor(bits(g, 15) * 255.f) + dry * 0.99f;  // corners lie ring by ring, 16 blades side by side
+      auto ring = [&](int r, float t1, F16 half, bool two) {
+        F16 k1 = tall * (2 * t1 * (1 - t1) * 0.62f), bx = mad(tipx, t1 * t1, F16(up.x) * k1), by = mad(tipy, t1 * t1, F16(up.y) * k1), bz = mad(tipz, t1 * t1, F16(up.z) * k1);
+        for (int side = 0; side < (two ? 2 : 1); side++) { F16 o = two ? (side ? half : -half) : F16(0.f); int q = f0 + (r * 2 + side) * 16; (x + bx + sx * o).store(&arena.x[q]); (y + by + sy * o).store(&arena.y[q]); (z + bz + sz * o).store(&arena.z[q]); F16(t1).store(&arena.u[q]); mark.store(&arena.v[q]); }
       };
       if (parts == 1) ring(0, 0, hw, true), ring(1, 1, hw, false); else if (parts == 2) ring(0, 0, hw, true), ring(1, 0.55f, hw * 0.8f, true), ring(2, 1, hw, false); else ring(0, 0, hw * 0.9f, true), ring(1, 0.36f, hw, true), ring(2, 0.72f, hw * 0.68f, true), ring(3, 1, hw, false);
-      F16 mark = floor(bits(g, 15) * 255.f) + dry * 0.99f; mark.store(P[1]); d.store(P[2]); cover.store(P[3]); for (int l = 0; l < 16; l++) for (int c = 0; c < per; c++) arena.v[f0 + l * per + c] = P[1][l];
-      uint32_t corners[96]; int count = 0; int name = int(drawn.size());
-      for (M16 m = on; m; m &= m - 1) { int l = __builtin_ctz(m), o = l * per; for (int r = 0; r + 1 < parts; r++) corners[count++] = uint32_t((o + r * 2) | (o + r * 2 + 1) << 8 | (o + r * 2 + 3) << 16), corners[count++] = uint32_t((o + r * 2) | (o + r * 2 + 3) << 8 | (o + r * 2 + 2) << 16); int r = (parts - 1) * 2; corners[count++] = uint32_t((o + r) | (o + r + 1) << 8 | (o + r + 2) << 16); }
+      uint32_t corners[96]; int count = 0, name = int(drawn.size());
+      for (M16 m = on; m; m &= m - 1) { int l = __builtin_ctz(m); auto at = [&](int r, int side) { return uint32_t((r * 2 + side) * 16 + l); }; for (int r = 0; r + 1 < parts; r++) corners[count++] = at(r, 0) | at(r, 1) << 8 | at(r + 1, 1) << 16, corners[count++] = at(r, 0) | at(r + 1, 1) << 8 | at(r + 1, 0) << 16; corners[count++] = at(parts - 1, 0) | at(parts - 1, 1) << 8 | at(parts, 0) << 16; }
       tally.blades += __builtin_popcount(on); tally.triangles += count; int kept = int(tris.size()); int real = count; while (count % 16) corners[count++] = 0;
       if (square.draw(arena, f0, per * 16, corners, real, uint32_t(name) << 8, true)) { tris.insert(tris.end(), reinterpret_cast<int*>(corners), reinterpret_cast<int*>(corners) + count); arena.used += (per * 16 + 15) & ~15; drawn.push_back({BLADE, 255, f0, s, nullptr, nullptr, nullptr, kept, 0}); }
     }
   }
-  int square_blade_parts(F16 d, M16 on) const { float near = _mm512_mask_reduce_min_ps(on, d.v) * 1000 / eye.scale; return near < 7 ? 3 : near < 28 ? 2 : 1; }
+  int square_blade_parts(F16 d, M16 on) const { float near = _mm512_mask_reduce_min_ps(on, d.v) * 1000 / eye.scale; return near < 4.5f ? 3 : near < 16 ? 2 : 1; }
 };
 }  // namespace cw::tri

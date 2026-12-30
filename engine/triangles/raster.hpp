@@ -115,11 +115,13 @@ inline bool Square::draw(const Arena& a, int first, int verts, const uint32_t* c
     M16 back = area < I16(0); F16 w0 = gather(sw, i0), w1 = gather(sw, i1), w2 = gather(sw, i2);
     if (two_sided) { auto swap = [&](auto& p, auto& q) { auto o = p; p = pick(back, q, p); q = pick(back, o, q); }; swap(x1, x2); swap(y1, y2); swap(dx1, dx2); swap(dy1, dy2); swap(w1, w2); area = I16(_mm512_abs_epi32(area.v)); } else live &= ~back;
     live &= ~(area == I16(0)); if (!live) continue;
+    { I16 b0 = ((py0 >> 3) << 3) + (px0 >> 3), b1 = ((py1 >> 3) << 3) + (px1 >> 3); M16 one = live & (b0 == b1); F16 known = _mm512_mask_i32gather_ps(_mm512_set1_ps(NOTHING), one, b0.v, far, 4); live &= ~(one & (max(w0, max(w1, w2)) <= known)); if (!live) continue; }
     F16 inv = F16(1.f) / to_float(area), d1 = w1 - w0, d2 = w2 - w0, fx1 = to_float(dx1), fy1 = to_float(dy1), fx2 = to_float(dx2), fy2 = to_float(dy2), gx = (d1 * fy2 - d2 * fy1) * inv, gy = (d2 * fx1 - d1 * fx2) * inv;
-    alignas(64) int A[3][16], B[3][16], C[3][16], X0[16], X1[16], Y0[16], Y1[16]; alignas(64) float GX[16], GY[16], G0[16], WL[16], WH[16];
+    alignas(64) int A[3][16], B[3][16], C[3][16], X0[16], X1[16], Y0[16], Y1[16]; alignas(64) float GX[16], GY[16], G0[16], WL[16], WH[16], EM[3][16], IA[3][16];
     auto edge = [&](int e, I16 ax, I16 ay, I16 bx, I16 by) {
       I16 p = ay - by, q = bx - ax, r = I16(0) - (p * ax + q * ay); M16 owner = (I16(0) < p) | ((p == I16(0)) & (I16(0) < q)); r = r - pick(owner, I16(0), I16(1));
-      p.store(A[e]); q.store(B[e]); (r + ((p * px0 + q * py0) << 8)).store(C[e]);
+      p.store(A[e]); q.store(B[e]); r = r + ((p * px0 + q * py0) << 8); r.store(C[e]);
+      to_float(r + I16(_mm512_max_epi32((p * I16(lo)).v, (p * I16(hi)).v)) + I16(_mm512_max_epi32((q * I16(lo)).v, (q * I16(hi)).v))).store(EM[e]); (F16(-1 / 256.f) / to_float(p)).store(IA[e]);
     };
     edge(0, x0, y0, x1, y1); edge(1, x1, y1, x2, y2); edge(2, x2, y2, x0, y0);
     px0.store(X0); px1.store(X1); py0.store(Y0); py1.store(Y1); gx.store(GX); gy.store(GY); mad(gx, to_float((px0 << 8) - x0), mad(gy, to_float((py0 << 8) - y0), w0)).store(G0);
@@ -128,9 +130,15 @@ inline bool Square::draw(const Arena& a, int first, int verts, const uint32_t* c
       int i = __builtin_ctz(m); I16 e0 = ix * I16(A[0][i]) + iy * I16(B[0][i]) + I16(C[0][i]), e1 = ix * I16(A[1][i]) + iy * I16(B[1][i]) + I16(C[1][i]), e2 = ix * I16(A[2][i]) + iy * I16(B[2][i]) + I16(C[2][i]);
       F16 w = mad(to_float(ix), GX[i], mad(to_float(iy), GY[i], G0[i])), lo = WL[i], hi = WH[i], wx = GX[i] * 256, wy = GY[i] * 256; I16 me = int(id0 + t + i);
       I16 a0 = A[0][i] * 256, a1 = A[1][i] * 256, a2 = A[2][i] * 256, b0 = B[0][i] * 256, b1 = B[1][i] * 256, b2 = B[2][i] * 256;
+      const bool wide = X1[i] - X0[i] >= 3; float reach[3] = {EM[0][i], EM[1][i], EM[2][i]};
       for (int y = Y0[i]; y <= Y1[i]; y++) {
-        I16 f0 = e0, f1 = e1, f2 = e2; F16 v = w;
-        for (int x = X0[i]; x <= X1[i]; x++) {
+        int from = X0[i], to = X1[i];
+        if (wide) {  // only the pixels of this row that all three edges can touch; long thin blades fill little of their box
+          float a = 0, b = float(to - from); for (int e = 0; e < 3; e++) { float t = reach[e] * IA[e][i]; if (A[e][i] > 0) a = std::max(a, t - 0.01f); else if (A[e][i] < 0) b = std::min(b, t + 0.01f); else if (reach[e] < 0) b = -1; reach[e] += float(B[e][i]) * 256; }
+          to = b < a ? from - 1 : from + int(b); from += int(std::ceil(a));
+        }
+        const int skip = from - X0[i]; I16 f0 = e0 + a0 * I16(skip), f1 = e1 + a1 * I16(skip), f2 = e2 + a2 * I16(skip); F16 v = mad(wx, float(skip), w);
+        for (int x = from; x <= to; x++) {
           M16 out = _mm512_movepi32_mask((f0 | f1 | f2).v);
           if (out != 0xffff) {
             int p = y * N + x; F16 d = min(max(v, lo), hi); M16 in = _mm512_mask_cmp_ps_mask(M16(~out), d.v, _mm512_load_ps(depth[p]), _CMP_GT_OQ);

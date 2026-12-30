@@ -1,12 +1,13 @@
 // Method A: triangles. Every square of 64 x 64 pixels is drawn alone: walk the detail trees, keep the nearest surface per sample, shade each surface once.
 #include <cstdlib>
+#include <numeric>
 #include "shade.hpp"
 namespace cw {
 using namespace tri;
 struct Triangles : Method {
   World world; Sky air; Shadows shadows; Lamps lamps; struct Desk { Walk walk, pages; std::vector<Shader::Piece> pieces[4]; }; std::vector<std::unique_ptr<Desk>> desks; bool talk = getenv("TRI_TALK") != nullptr;
   void open(Standin& planet, const Scene& scene, const std::string& cache, Pool& pool) override {
-    world.planet = &planet; world.models.resize(scene.objects.size()); auto name = [&](uint64_t key) { char b[40]; snprintf(b, sizeof b, "/tri-%s-%016llx", key < 5000 ? "tree4" : "city5", (unsigned long long)key); return cache + b; };
+    world.planet = &planet; world.models.resize(scene.objects.size()); auto name = [&](uint64_t key) { char b[40]; snprintf(b, sizeof b, "/tri-%s-%016llx", key < 5000 ? "tree4" : "city6", (unsigned long long)key); return cache + b; };
     for (size_t i = 0; i < scene.objects.size(); i++) {
       const Object& o = scene.objects[i]; uint64_t key = 5; auto add = [&](const void* p, size_t n) { const unsigned char* b = static_cast<const unsigned char*>(p); for (; n >= 8; n -= 8, b += 8) { uint64_t v; memcpy(&v, b, 8); key = mix(key ^ v) + 1; } for (; n; n--) key = mix(key ^ *b++) + 1; };
       for (auto& m : o.meshes) add(m.at.data(), m.at.size() * 12), add(m.normal.data(), m.normal.size() * 12), add(m.index.data(), m.index.size() * 4), add(m.material.data(), m.material.size() * 2);
@@ -23,23 +24,32 @@ struct Triangles : Method {
   std::vector<std::pair<float, float>> hours;
   size_t memory() const override { auto* m = const_cast<Triangles*>(this); size_t b = m->world.skins.count() * (sizeof(Skin) + (CORNERS * CORNERS * 4 + AREA * 3) * 4) + m->shadows.pages.count() * sizeof(Page) + desks.size() * 2 * sizeof(Walk); for (auto& o : world.models) b += o.bytes(); for (auto& o : world.trees) b += o.bytes(); return b; }
   void draw(const View& v, const std::vector<Rect>& tiles, Picture& out, Pool& pool) override {
-    world.skins.trim(1200); world.groves.trim(1200); shadows.pages.trim(1500); lamps.cells.trim(60000); air.begin(v, pool); shadows.begin(v.sun, v.camera.at);
+    world.skins.trim(900); world.groves.trim(1200); shadows.pages.trim(1500); lamps.cells.trim(60000); air.begin(v, pool); shadows.begin(v.sun, v.camera.at);
     Eye eye; eye.at = v.camera.at; eye.right = narrow(v.camera.right); eye.down = narrow(v.camera.up * -1); eye.ahead = narrow(v.camera.back * -1); eye.scale = float(1 / v.camera.pixel()); float night = 0; for (auto [a, b] : hours) { bool on = a <= b ? v.hour >= a && v.hour < b : v.hour >= a || v.hour < b; night = std::max(night, on ? 1.f : 0.f); }
     // The eye settles between daylight and the lamps around it. Depends on the view alone.
     float around = 0; if (night > 0 && !lamps.tops.empty()) { auto near = lamps.list(v.camera.at, 8); for (int k = 0; k < near->count; k++) { float d2 = near->x[k] * near->x[k] + near->y[k] * near->y[k] + near->z[k] * near->z[k] + near->soft[k] + 25; around += near->g[k] / d2; } }
-    const float exposure = 0.18f / (0.18f / v.exposure * (0.18f / v.exposure > 100 ? 0.55f : 1) + around * 0.12f);
+    const float exposure = 0.18f / (0.18f / v.exposure * (0.18f / v.exposure > 100 ? 0.55f : 2) + around * 0.035f);
     std::vector<int> squares; for (auto& t : tiles) for (int y = t.y0 / N; y * N < t.y1; y++) for (int x = t.x0 / N; x * N < t.x1; x++) squares.push_back(y << 16 | x); std::sort(squares.begin(), squares.end()); squares.erase(std::unique(squares.begin(), squares.end()), squares.end());
+    { std::vector<int> spread; size_t n = squares.size(), step = std::max<size_t>(1, n * 0.381966); while (std::gcd(step, n) != 1) step++; for (size_t i = 0; i < n; i++) spread.push_back(squares[i * step % n]); squares = std::move(spread); }  // far apart, so that threads rarely want the same new tile at once
     std::atomic<uint64_t> pieces{0}; for (auto& d : desks) d->walk.tally = {}, d->pages.tally = {};
     static const int loops = getenv("TRI_LOOP") ? atoi(getenv("TRI_LOOP")) : 1;
     for (int loop = 0; loop < loops; loop++) pool.run(int(squares.size()), VISIBLE, [&](int k, int thread, Costs& costs) {
-      Desk& desk = *desks[thread]; Walk& w = desk.walk; int x0 = (squares[k] & 0xffff) * N, y0 = (squares[k] >> 16) * N; float cx = WIDTH / 2.f - x0, cy = HEIGHT / 2.f - y0; w.tris.clear(); w.start(world, eye, cx, cy, 0.8f, v.camera.time, costs, VISIBLE); w.run();
+      meter = &costs; Desk& desk = *desks[thread]; Walk& w = desk.walk; int x0 = (squares[k] & 0xffff) * N, y0 = (squares[k] >> 16) * N; float cx = WIDTH / 2.f - x0, cy = HEIGHT / 2.f - y0; w.tris.clear(); w.start(world, eye, cx, cy, 0.8f, v.camera.time, costs, VISIBLE); w.run();
       for (auto& p : desk.pieces) p.clear(); alignas(64) float light[3][N * N + 16] = {}; alignas(64) int empty[N * N]; int holes = 0; alignas(64) float sx[16], sy[16]; w.square.fx.store(sx); w.square.fy.store(sy); int rows = std::min(N, HEIGHT - y0);
       for (int i = 0; i < rows * N; i++) {
         I16 id = I16::load(w.square.id[i]); M16 left = F16::load(w.square.depth[i]) > NOTHING; if (left != 0xffff) empty[holes++] = i;
+        Shader::Piece some[16]; int count = 0;
         while (left) {
           uint32_t name = w.square.id[i][__builtin_ctz(left)]; M16 m = left & (id == I16(int(name))); left &= ~m; int n = __builtin_popcount(m); float px = 0.5f, py = 0.5f; if (m != 0xffff) { px = _mm512_mask_reduce_add_ps(m, w.square.fx.v) / n; py = _mm512_mask_reduce_add_ps(m, w.square.fy.v) / n; }
-          desk.pieces[w.drawn[name >> 8].kind].push_back({i, name, n / 16.f, (i & 63) + px, (i >> 6) + py});
+          some[count++] = {i, name, n / 16.f, (i & 63) + px, (i >> 6) + py};
         }
+        // A pixel full of leaves or blades: the three largest stand for all of them, with the same total weight.
+        if (count > 3) {
+          std::sort(some, some + count, [](const Shader::Piece& a, const Shader::Piece& b) { return a.weight > b.weight || (a.weight == b.weight && a.name < b.name); }); int kept = 0, small = 0; float all = 0, taken = 0;
+          for (int k = 0; k < count; k++) if (w.drawn[some[k].name >> 8].kind >= LEAF) { all += some[k].weight; if (++small <= 3) taken += some[k].weight; }
+          small = 0; for (int k = 0; k < count; k++) { bool leaf = w.drawn[some[k].name >> 8].kind >= LEAF; if (leaf && ++small > 3) continue; some[kept] = some[k]; if (leaf) some[kept].weight *= all / taken; kept++; } count = kept;
+        }
+        for (int k = 0; k < count; k++) desk.pieces[w.drawn[some[k].name >> 8].kind].push_back(some[k]);
       }
       Shader s{}; s.world = &world; s.view = &v; s.air = &air; s.shadows = &shadows; s.lamps = &lamps; s.pages = &desk.pages; s.eye = eye; s.costs = &costs; s.night = night; s.sunny = true;
       for (auto& p : desk.pieces) { pieces += p.size(); for (size_t i = 0; i < p.size(); i += 16) s.shade(w, &p[i], int(std::min<size_t>(16, p.size() - i)), float(x0), float(y0), cx, cy, light[0]); }
