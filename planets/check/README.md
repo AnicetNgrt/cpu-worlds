@@ -6,17 +6,24 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | --- | --- |
 | `build/draw` | Draws a spot from the 24 distances, straight down and at a slant, in grey and in colour. 1 to 3 s a picture on 16 cores |
 | `sheet.py` | Puts pictures side by side |
+| `laws.py` | Checks what must hold: water, balance, slopes, rivers, grid directions, repeats, level against level. The allowed ranges are measured from real land by the same code: [`ranges.json`](ranges.json) |
+| `spots.py` | Picks places to judge by what lies there, and five by lot |
+| `why.py` | Makes a page: click a spot, read its rock, age, flows and what made it, at every level |
+| `pairs.py` | Blind test: 50 shuffled pairs of ours and real land, with the key apart. Also counts the answers |
 | `real.py` | Turns measured land into our tiles. The places are in [`places.json`](places.json) |
 | `globe.py`, `shade.py` | Quick grey looks at a World field or a single tile |
 | `tiles.cpp` | `make check`: promises of the format |
 
 ```sh
-cd planets && make build/draw sample
+cd planets && make build/draw build/laws build/why sample
 build/draw pelagos - 0 build/tiles out 21.875 4.486 colour=1         # stored tiles alone
 build/draw pelagos ~/data 4 - out 10 20 at=16,20,24                  # a World alone, refined on demand
 python3 check/real.py world earth 4 ~/data && python3 check/real.py tiles alps ~/tiles/alps
 build/draw earth ~/data 4 ~/tiles/alps real 46.02 7.75
 python3 check/sheet.py sheet.jpg 2 out real
+python3 check/laws.py check pelagos ~/data 4 -                       # ends with 1 if a law is broken
+python3 check/why.py pelagos ~/data 4 - 10 20 why.html at=12,16,20
+python3 check/pairs.py make pelagos ~/data 4 - ~/data ~/tiles ~/pairs ~/key.json
 ```
 
 Real data stops at 1 m (laser scans) or 30 m (all of Earth). Closer than that it looks smooth, so compare with photos there.

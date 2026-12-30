@@ -3,7 +3,7 @@
 //   at=all or 1,2,...24   distances of contracts/planet-state.md, 1 is 30 cm     view=both, down or slant
 //   size=960x540   heading=0 (degrees from north, slant only)   sun=315,35 (from north toward east, above the horizon)   air=1 or 0
 //   colour=0 or 1   1 also writes NN-down-colour.ppm, painted by materials/ from the layers of the tiles
-// Writes NN-down.ppm and NN-slant.ppm in bare grey, and beside each a .spots file that says which place every fourth pixel shows.
+// Writes NN-down.ppm and NN-slant.ppm in bare grey, and beside each a .spots file that says which place every eighth pixel shows.
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
   for (int i : list) for (bool slant : {false, true}) {
     if ((slant && view == "down") || (!slant && view == "slant")) continue;
     auto began = std::chrono::steady_clock::now(); Picture p{land, sun, air, w, h}; p.pixel = FOV / h; place_eye(p, spot, DISTANCE[i - 1], slant, atof(opt("heading", "0").c_str()));
-    std::vector<unsigned char> rgb(size_t(w) * h * 3), paint(colour ? rgb.size() : 0); struct Place { double x, y, z; float height; int32_t level; }; std::vector<Place> places(size_t(w / 4) * (h / 4));
+    std::vector<unsigned char> rgb(size_t(w) * h * 3), paint(colour ? rgb.size() : 0); struct Place { double x, y, z; float height; int32_t level; }; std::vector<Place> places(size_t(w / 8) * (h / 8));
 #pragma omp parallel for schedule(dynamic, 1) collapse(2)
     for (int ty = 0; ty < (h + 31) / 32; ty++) for (int tx = 0; tx < (w + 31) / 32; tx++)
       for (int y = ty * 32; y < std::min(h, ty * 32 + 32); y++) for (int x = tx * 32; x < std::min(w, tx * 32 + 32); x++) {
@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
         double grey = 0.3 * c.r + 0.5 * c.g + 0.2 * c.b; auto tone = [](double v) { return (unsigned char)(255 * std::pow(std::min(1.0, 1 - std::exp(-2 * v)), 1 / 2.2) + 0.5); };
         for (int k = 0; k < 3; k++) rgb[(size_t(y) * w + x) * 3 + k] = tone(grey);
         if (colour) { const double v[3] = {full.r, full.g, full.b}; for (int k = 0; k < 3; k++) paint[(size_t(y) * w + x) * 3 + k] = tone(1.6 * v[k]); }
-        if (x % 4 == 2 && y % 4 == 2 && x / 4 < w / 4 && y / 4 < h / 4) places[size_t(y / 4) * (w / 4) + x / 4] = {hit.dir.x, hit.dir.y, hit.dir.z, float(hit.height), hit.land ? hit.level : -1};
+        if (x % 8 == 4 && y % 8 == 4 && x / 8 < w / 8 && y / 8 < h / 8) places[size_t(y / 8) * (w / 8) + x / 8] = {hit.dir.x, hit.dir.y, hit.dir.z, float(hit.height), hit.land ? hit.level : -1};
       }
     char name[32]; snprintf(name, sizeof name, "/%02d-%s", i, slant ? "slant" : "down");
     auto save = [&](const char* kind, const std::vector<unsigned char>& pic) { FILE* f = fopen((out + name + kind + ".ppm").c_str(), "wb"); if (!f) throw std::runtime_error("cannot write in " + out); fprintf(f, "P6\n%d %d\n255\n", w, h); fwrite(pic.data(), 1, pic.size(), f); fclose(f); };

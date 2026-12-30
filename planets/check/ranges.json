@@ -1,0 +1,112 @@
+{
+ "earth": {
+  "2400": {
+   "grid4": [0.0096, 0.0893, "himalaya", "carolina"],
+   "grid8": [0.0032, 0.0171, "alps", "carolina"],
+   "repeat": [0.0233, 0.0602, "alaska", "carolina"],
+   "spectrum_bump": [0.4702, 0.996, "alaska", "himalaya"],
+   "pits_per_1000": [9.9587, 31.288, "namib", "norway"],
+   "detail": [0.0068, 0.0301, "carolina", "himalaya"],
+   "slope_steepest_1pc": [0.0609, 0.2121, "carolina", "amazon"],
+   "spectrum": [2.5381, 3.1064, "brittany", "amazon"],
+   "valley_ridge_skew": [-0.1124, 0.0102, "canyon", "appalachians"],
+   "hack": [0.5176, 0.5514, "bigsur", "himalaya"],
+   "branching": [4.2977, 4.833, "zagros", "appalachians"],
+   "concavity": [0.3805, 0.5173, "appalachians", "alps"],
+   "streams_along_axes": [0.4539, 0.518, "zagros", "himalaya"],
+   "fill": [0.1471, 0.4123, "amazon", "himalaya"]
+  },
+  "300": {
+   "grid4": [0.008, 0.1186, "canyon", "bigsur"],
+   "grid8": [0.0006, 0.0411, "loess", "arabia"],
+   "repeat": [0.0149, 0.1061, "amazon", "carolina"],
+   "spectrum_bump": [0.351, 0.9791, "loess", "carolina"],
+   "pits_per_1000": [5.058, 45.259, "brittany", "amazon"],
+   "detail": [0.0062, 0.0983, "carolina", "alps"],
+   "slope_steepest_1pc": [0.0914, 0.7982, "amazon", "alps"],
+   "spectrum": [2.2891, 4.2729, "loess", "hawaii"],
+   "valley_ridge_skew": [-0.1085, 0.0086, "alaska", "carolina"],
+   "hack": [0.5029, 0.5412, "canyon", "norway"],
+   "branching": [4.1344, 4.5058, "alps", "loess"],
+   "concavity": [0.2991, 0.4574, "zagros", "appalachians"],
+   "streams_along_axes": [0.5044, 0.556, "bigsur", "himalaya"],
+   "fill": [0.3549, 0.5913, "amazon", "bigsur"]
+  },
+  "38": {
+   "grid4": [0.0017, 0.186, "canyon", "carolina"],
+   "grid8": [0.0007, 0.0374, "canyon", "brittany"],
+   "repeat": [0.0175, 0.2076, "alaska", "appalachians"],
+   "spectrum_bump": [0.4101, 1.2035, "canyon", "zagros"],
+   "pits_per_1000": [1.2858, 53.005, "carolina", "siberia"],
+   "detail": [0.0263, 0.1482, "brittany", "loess"],
+   "slope_steepest_1pc": [0.1869, 1.8299, "siberia", "canyon"],
+   "spectrum": [2.7033, 4.3033, "siberia", "alps"],
+   "valley_ridge_skew": [-0.0866, 0.0158, "alps", "bigsur"],
+   "hack": [0.4427, 0.541, "alps", "loess"],
+   "branching": [3.9018, 4.555, "zagros", "loess"],
+   "concavity": [0.2924, 0.5816, "himalaya", "norway"],
+   "streams_along_axes": [0.4451, 0.5749, "amazon", "loess"],
+   "fill": [0.3283, 0.5377, "appalachians", "bigsur"]
+  },
+  "9.5": {
+   "grid4": [0.0156, 0.3731, "canyon", "appalachians"],
+   "grid8": [0.0009, 0.1113, "appalachians", "carolina"],
+   "repeat": [0.0194, 0.1633, "canyon", "carolina"],
+   "spectrum_bump": [0.4239, 1.6331, "canyon", "appalachians"],
+   "pits_per_1000": [0.6041, 7.5013, "bigsur", "carolina"],
+   "detail": [0.0183, 0.229, "carolina", "canyon"],
+   "slope_steepest_1pc": [0.1252, 3.6145, "carolina", "canyon"],
+   "spectrum": [2.5539, 4.8613, "carolina", "appalachians"],
+   "valley_ridge_skew": [0.0012, 0.093, "canyon", "bigsur"],
+   "hack": [0.3533, 0.4512, "bigsur", "canyon"],
+   "branching": [4.6587, 5.0547, "canyon", "bigsur"],
+   "concavity": [0.4322, 0.6422, "bigsur", "appalachians"],
+   "streams_along_axes": [0.2588, 0.5881, "bigsur", "canyon"],
+   "fill": [0.3069, 0.4448, "appalachians", "bigsur"]
+  },
+  "2.4": {
+   "grid4": [0.0109, 0.2865, "canyon", "appalachians"],
+   "grid8": [0.0032, 0.1177, "hawaii", "appalachians"],
+   "repeat": [0.0253, 0.1093, "bigsur", "hawaii"],
+   "spectrum_bump": [0.1724, 1.5243, "canyon", "hawaii"],
+   "pits_per_1000": [0.4079, 15.858, "canyon", "carolina"],
+   "detail": [0.0234, 0.256, "carolina", "canyon"],
+   "slope_steepest_1pc": [0.3016, 3.9503, "carolina", "canyon"],
+   "spectrum": [3.4346, 5.7169, "carolina", "hawaii"],
+   "valley_ridge_skew": [-0.0857, 0.1303, "carolina", "bigsur"],
+   "hack": [0.3571, 0.453, "appalachians", "bigsur"],
+   "branching": [3.7911, 4.5443, "appalachians", "bigsur"],
+   "concavity": [0.5436, 0.5925, "bigsur", "canyon"],
+   "streams_along_axes": [0.3759, 0.5903, "appalachians", "bigsur"],
+   "fill": [0.2639, 0.4441, "bigsur", "canyon"]
+  }
+ },
+ "moon": {
+  "2400": {
+   "grid4": [0.0121, 0.0187, "marsland", "highlands"],
+   "grid8": [0.0044, 0.0141, "highlands", "tycho"],
+   "repeat": [0.0187, 0.0338, "imbrium", "marsland"],
+   "spectrum_bump": [0.5112, 0.8873, "imbrium", "highlands"],
+   "pits_per_1000": [17.904, 24.769, "marsland", "tycho"],
+   "detail": [0.0151, 0.0547, "marsland", "highlands"],
+   "slope_steepest_1pc": [0.166, 0.3792, "marsland", "highlands"],
+   "spectrum": [2.6763, 2.8823, "imbrium", "highlands"],
+   "valley_ridge_skew": [-0.0871, -0.0776, "imbrium", "marsland"],
+   "hollow_sizes": [-1.8856, -1.7697, "imbrium", "highlands"],
+   "hollow_depth": [0.0073, 0.0391, "marsland", "highlands"]
+  },
+  "300": {
+   "grid4": [0.0014, 0.0569, "tycho", "imbrium"],
+   "grid8": [0.0002, 0.0186, "marsland", "imbrium"],
+   "repeat": [0.0188, 0.113, "highlands", "imbrium"],
+   "spectrum_bump": [0.3391, 1.2486, "highlands", "imbrium"],
+   "pits_per_1000": [3.484, 28.911, "marsland", "imbrium"],
+   "detail": [0.0105, 0.0365, "imbrium", "tycho"],
+   "slope_steepest_1pc": [0.0904, 0.5029, "imbrium", "highlands"],
+   "spectrum": [2.9136, 4.5453, "imbrium", "marsland"],
+   "valley_ridge_skew": [-0.022, -0.0093, "marsland", "highlands"],
+   "hollow_sizes": [-1.5703, -1.2145, "highlands", "tycho"],
+   "hollow_depth": [0.0052, 0.033, "marsland", "tycho"]
+  }
+ }
+}
