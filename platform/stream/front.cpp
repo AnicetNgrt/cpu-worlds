@@ -30,7 +30,7 @@ namespace {
 namespace fs = std::filesystem;
 constexpr uint64_t MS = 1000000;
 constexpr uint64_t STEP = 1000000000 / 120; // of the game. Every second step may ask the engine for a picture
-constexpr uint64_t SLACK = 80 * MS;    // a network may lag this much behind its best before fewer pictures are asked for
+constexpr double SPARE = 3;                 // pictures that may be under way beyond what the network carries at its best
 constexpr int ENCODER_THREADS = 4;
 
 struct Picture {
@@ -136,6 +136,7 @@ class Player {
   uint64_t done[RING]{}; // when each picture was finished
   bool alone[RING]{};    // it was the only one under way, so its delay is the network's own
   uint64_t made = 0, missed = 0, shown = 0, best = 0;
+  std::deque<uint64_t> shows; // when the page confirmed pictures, last second only
   uint32_t waited = 0, reports = 0;
   uint64_t waiting_since = 0;
   bool skip = false;
@@ -234,6 +235,8 @@ class Player {
       shown = number;
       const uint64_t took = now - done[number % RING];
       if (!best || took < best || alone[number % RING]) best = took;
+      shows.push_back(now);
+      while (now - shows.front() > 1000 * MS) shows.pop_front();
     }
     // The page shows one picture per screen refresh. One that usually waits there is pure delay: leave one out before it is drawn
     waited += waiting, reports++;
@@ -362,8 +365,8 @@ public:
     {
       std::lock_guard g(m);
       if (std::exchange(skip, false)) return;
-      if (made > shown && now - done[(shown + 1) % RING] > (best ? best : 500 * MS) + SLACK) return;
-      if (made > shown + RING / 2) return;
+      // What the network delivers in a second, times its shortest delay, is what fits on the way. More would only wait in a queue
+      if (double(made - shown) > std::max<double>(double(shows.size()), 10) * double(best ? best : 500 * MS) / 1e9 + SPARE) return;
     }
     if (!game->camera(id, now, next)) return;
     next.number++;

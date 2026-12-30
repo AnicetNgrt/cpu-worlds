@@ -14,7 +14,7 @@
 `front` reads `CPUW_PORT` (8080), `CPUW_SHM` (`/dev/shm/cpuw`) and `CPUW_VERSION` (otherwise a mark of its own files). It serves `web/` from beside itself.
 
 - Every finished picture is encoded and sent, in order. Nothing is dropped, and quality never changes.
-- The page confirms each picture it shows. If one is confirmed more than 80 ms later than the network's best, the front asks the engine for fewer pictures until the page has caught up.
+- The page confirms each picture it shows. The front keeps only as many under way as the network delivers in its shortest delay, plus three. Beyond that it asks the engine for fewer pictures, so a slow network gives fewer pictures per second and not a growing delay.
 - On `SIGTERM` the front tells its pages to move, and waits up to 15 seconds for them. A page opens the new connection, shows its first picture, and only then leaves the old one.
 
 ## What a page sends
