@@ -6,7 +6,7 @@
 namespace cw {
 // Open sea as a sum of waves with random directions, from 200 m to 5 cm long. Each wave belongs to a field of the planet and fades out at its border.
 struct Waves {
-  static constexpr int COUNT = 80;
+  static constexpr int COUNT = 72;
   struct Wave { float k, share, turn; F3 way; float phase, strength, east, north; } wave[COUNT]; F3 east, north;  // 1/m; its share of ln k; direction; now at the camera; 0..1
   void open(int planet);
   void begin(const AirState& s);

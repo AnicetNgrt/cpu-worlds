@@ -31,11 +31,11 @@ Rgb16 Air::water(F16 x, F16 y, F16 z, F16 depth, F16 wind_y, F16 wind_z, F16 wid
   F16 ve = x * e.x + y * e.y + z * e.z, vn = x * n.x + y * n.y + z * n.z, flat = F16(1.f) / sqrt(max(ve * ve + vn * vn, 1e-6f)), stretch = min(F16(1.f) / (nv * nv), 1e5f) - 1.f; ve = ve * flat; vn = vn * flat;
   // Cox and Munk 1954: spread of slopes from the wind, laid out evenly over ln k from the longest wave this wind can raise.
   F16 all = mad(wind, 0.00512f, 0.003f), peak = F16(6.9f) / (wind * wind), even = all / max(log2(F16(500.f) / min(peak, 60.f)) * 0.693147f, 1.f), wet = max(depth, 0.02f);
-  F16 se = 0.f, sn = 0.f, seen = 0.f, crest = 0.f, high = 0.f, bend = 0.f, crest_all = 0.f; float finest = _mm512_reduce_min_ps(width.v);
+  F16 se = 0.f, sn = 0.f, seen = 0.f, crest = 0.f, high = 0.f, bend = 0.f, crest_all = 0.f, widest = width * width * 4.f; float finest = _mm512_reduce_min_ps(width.v);
   for (const Waves::Wave& w : s.waves.wave) {
     float length = 6.2831853f / w.k; if (length < 2 * finest) break;
-    F16 along = ve * w.east + vn * w.north, foot = width * sqrt(mad(along * along, stretch, 1.f)), keep = clamp(F16(length * 0.5f) / foot - 1.f, 0.f, 1.f); if (!(keep > 0.f)) continue;
-    F16 head = max(mad(ex * w.east + ey * w.north, 0.5f, 0.5f), 0.f), q = peak / w.k, part = even * exp2(q * q * -1.8f) * (head * head * head * 3.2f * w.share) * clamp(wet * w.k, 0.f, 1.f) * w.strength, now = part * keep * keep, steep = sqrt(now * 2.f), si, co;
+    F16 head = max(mad(ex * w.east + ey * w.north, 0.5f, 0.5f), 0.f), along = ve * w.east + vn * w.north, foot = widest * mad(along * along, stretch, 1.f); if (!((head > 0.42f) & (foot < length * length))) continue;
+    F16 keep = clamp(mad(F16(length * length) / foot, 0.35f, -0.35f), 0.f, 1.f), q = peak / w.k, part = even * exp2(q * q * -1.8f) * (head * head * head * 3.3f * w.share) * clamp(wet * w.k, 0.f, 1.f) * w.strength, now = part * keep * keep, steep = sqrt(now * 2.f), si, co;
     sine(mad(x, w.k * w.way.x * 0.15915494f, mad(y, w.k * w.way.y * 0.15915494f, mad(z, w.k * w.way.z * 0.15915494f, w.phase))), si, co);
     F16 slope = steep * co * mad(steep, -si * 2.f, 1.f); se = mad(slope, w.east, se); sn = mad(slope, w.north, sn); seen = seen + now; high = mad(steep * (1 / w.k), si, high);  // crests sharper than troughs (Stokes)
     if (length > 0.4f) bend = mad(steep * w.k * exp(depth * (w.k * -0.7f)), si, bend); if (length > 1.5f) crest = mad(steep, si, crest), crest_all = crest_all + now;
