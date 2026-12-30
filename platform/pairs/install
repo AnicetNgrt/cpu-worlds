@@ -1,0 +1,21 @@
+#!/bin/sh
+# From the laptop: platform/pairs/install   Sets up cpuw-pairs on the builder VM, or updates it. Only needed after changing keep.py.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+. "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
+"$(command -v boat || echo "$HOME/.ascii/bin/boat")" ssh "$BUILDER_VM" 'set -e
+mkdir -p ~/cpuw/pairs; cat > ~/cpuw/pairs/keep.py
+sudo tee /etc/systemd/system/cpuw-pairs.service >/dev/null <<UNIT
+[Unit]
+Description=CPU Worlds: keeps the draw program of the last 20 commits on main
+StartLimitIntervalSec=0
+[Service]
+User=user
+Nice=10
+ExecStart=/usr/bin/python3 /home/user/cpuw/pairs/keep.py
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload; sudo systemctl enable -q cpuw-pairs; sudo systemctl restart cpuw-pairs; sleep 1; systemctl is-active cpuw-pairs' < "$here/keep.py"

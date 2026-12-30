@@ -1,5 +1,5 @@
 """The gallery, runs on its own VM. Reads are gated by the private link, writes also need the key in the file "key".
-Holds the pictures of the game before CPU Worlds ("old") and those of CPU Worlds ("new", sent by post.py)."""
+Three sections: "game", pairs drawn by the live game's own program; "trials", all else sent by tools/show; "old", the 134,000 from before."""
 import bisect, http.server, json, os, re, threading, time, mimetypes, hmac
 from urllib.parse import urlsplit, parse_qs
 ROOT = os.path.expanduser(os.environ.get('GALLERY_ROOT') or '~/gallery'); M = ROOT + '/m'; DB = ROOT + '/index.jsonl'
@@ -12,8 +12,9 @@ if os.path.exists(DB):
         except ValueError: pass
 def newest(i): return -i['t'], i['id']
 def is_new(i): return i['p'].startswith('cpu-worlds/')
-order = {'new': [], 'old': []}
-for i in sorted(items.values(), key=newest): order['new' if is_new(i) else 'old'].append(i)
+def section(i): return 'old' if not is_new(i) else 'game' if i.get('game') else 'trials'
+order = {'game': [], 'trials': [], 'old': []}
+for i in sorted(items.values(), key=newest): order[section(i)].append(i)
 TRAILER = re.compile(r'trailer_[0-9]{3,9}\.mp4')
 cuts = {}
 def index_cut(item):
@@ -49,7 +50,7 @@ def publish(i):
     with lock:
         with open(DB, 'a', encoding='utf-8') as f: f.write(json.dumps(i) + '\n')
         index_cut(i)
-        s = 'new' if is_new(i) else 'old'
+        s = section(i)
         l = [o for o in order[s] if o['id'] != i['id']]
         bisect.insort(l, i, key=newest)
         items[i['id']] = i; order[s] = l
@@ -123,15 +124,15 @@ FILES = {'webp': ('webp',), 'pair': ('a.webp', 'b.webp'), 'mp4': ('mp4',), 'film
 PAIRS = {'pair', 'films'}; MOVES = {'mp4', 'films'}
 PAGE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'page.html'), encoding='utf-8').read()
 def listing(q):
-    '''One page of 60 items, newest first. s: new or old, v: films, pr: pairs, f: shown to the user, tr: trailers, q: words'''
+    '''One page of 60 items, newest first. s: section, v: films, pr: pairs, f: shown to the user, tr: trailers, q: words'''
     w = q.get('q', '').lower().split(); v = q.get('v') == '1'; pr = q.get('pr') == '1'
     with lock:
-        if q.get('s') == 'new': o = order['new']
+        if q.get('s') in ('game', 'trials'): o = order[q['s']]
         elif q.get('tr') == '1': o = sorted(cuts.values(), key=newest)
         elif q.get('f') == '1': o = sorted(({**items[i], 't': x['at'], 'n': x['n'], 'by': x['by']} for i, x in shows.items() if i in items), key=newest)
         else: o = order['old']
     if w or v or pr:
-        o = [i for i in o if (not v or i['k'] in MOVES) and (not pr or i['k'] in PAIRS) and all(x in (i['p'] + ' ' + i.get('n', '')).lower() for x in w)]
+        o = [i for i in o if (not v or i['k'] in MOVES) and (not pr or i['k'] in PAIRS) and all(x in (i['p'] + ' ' + i.get('n', '') + ' ' + i.get('g', '')).lower() for x in w)]
     a = bisect.bisect_right(o, (-float(q['before']), q.get('bid', '')), key=newest) if 'before' in q else 0
     return {'total': len(o), 'items': o[a:a + 60]}
 
@@ -146,7 +147,7 @@ class H(http.server.BaseHTTPRequestHandler):
         s = urlsplit(self.path); q = {k: v[0] for k, v in parse_qs(s.query).items()}
         if s.path == '/':
             # The first pictures come with the page, which saves a trip.
-            start = 'new' if order['new'] else 'old'
+            start = next(s for s in order if order[s])
             first = json.dumps({'s': start, **listing({'s': start})}).replace('<', '\\u003c')
             return self.out(200, PAGE.replace('/*FIRST*/null', first).encode(), 'text/html; charset=utf-8', Cache_Control='no-store', Referrer_Policy='no-referrer')
         if s.path == '/api': return self.out(200, json.dumps(listing(q)).encode(), 'application/json', Cache_Control='no-store')
@@ -189,7 +190,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if not hmac.compare_digest(self.headers.get('X-Upload-Key', ''), KEY): return self.out(403)
         s = urlsplit(self.path)
         if s.path == '/publish':  # post.py has already put the finished files in m
-            j = json.loads(body); i = {k: j[k] for k in ('id', 'k', 'w', 'h', 'n', 'p')}
+            j = json.loads(body); i = {k: j[k] for k in ('id', 'k', 'w', 'h', 'n', 'p')} | {k: j[k] for k in ('g', 'l', 'game') if j.get(k)}  # group, two labels, from the game itself
             if not re.fullmatch(r'[a-f0-9]{16}', i['id']) or not is_new(i) or i['k'] not in FILES: return self.out(400)
             if not all(os.path.exists(f"{M}/{i['id']}.{e}") for e in FILES[i['k']] + ('t.webp',)): return self.out(409)
             if i['id'] not in items: publish({**i, 't': time.time(), 'by': 'CPU Worlds'})

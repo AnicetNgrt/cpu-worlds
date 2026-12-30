@@ -1,6 +1,6 @@
 """Runs on the gallery VM, started by tools/show. Prepares pictures and films, then tells the gallery server.
 usage: post.py FOLDER   or   post.py --check
-FOLDER holds "note", "kind" (each or pair) and the files, named 1-name, 2-name, ..."""
+FOLDER holds "note", "kind" (each or pair), the files, named 1-name, 2-name, ..., and for a pair maybe "group", "labels" (two lines) and "game"."""
 import fcntl, hashlib, json, os, shutil, subprocess, sys, urllib.request
 from fractions import Fraction
 from PIL import Image, ImageChops
@@ -106,9 +106,9 @@ def encode(sources, dst):
                 *end, dst)
 
 
-def post(folder, note, sources):
+def post(folder, note, sources, more={}):
     pair, film = len(sources) == 2, sources[0].film
-    h = hashlib.sha256(json.dumps(['cpu-worlds', note, pair]).encode())
+    h = hashlib.sha256(json.dumps(['cpu-worlds', note, pair, more] if more else ['cpu-worlds', note, pair]).encode())
     for s in sources:
         h.update(open(s.path, 'rb').read())
     pid = h.hexdigest()[:16]
@@ -137,14 +137,14 @@ def post(folder, note, sources):
             os.unlink(part)
     kind = ('films' if pair else 'mp4') if film else ('pair' if pair else 'webp')
     w, h = sources[0].size
-    call('/publish', json.dumps({'id': pid, 'k': kind, 'w': w, 'h': h, 'n': note,
+    call('/publish', json.dumps({**more, 'id': pid, 'k': kind, 'w': w, 'h': h, 'n': note,
                                  'p': 'cpu-worlds/' + ' | '.join(s.name for s in sources)}).encode())
     print('in the gallery:', ' | '.join(s.name for s in sources))
 
 
 def main():
     if sys.argv[1] == '--check':
-        print('gallery answers, %d new and %d old items' % tuple(json.loads(call('/api?s=' + s))['total'] for s in ('new', 'old')))
+        print('gallery answers, %d pairs from the game, %d trials and %d older items' % tuple(json.loads(call('/api?s=' + s))['total'] for s in ('game', 'trials', 'old')))
         return
     folder = sys.argv[1]
     if shutil.disk_usage(ROOT).free < 3 << 30:
@@ -164,7 +164,9 @@ def main():
     if a.film and abs(a.seconds - b.seconds) > .2:
         print(f'WARNING: the films last {a.seconds:.1f} and {b.seconds:.1f} seconds. The shorter one holds its last picture.')
     d = difference(a.picture, b.picture)
-    post(folder, note, sources)
+    read = lambda name: open(f'{folder}/{name}', encoding='utf-8').read().strip() if os.path.exists(f'{folder}/{name}') else ''
+    more = {'g': read('group'), 'l': read('labels').split('\n') if read('labels') else None, 'game': os.path.exists(folder + '/game')}
+    post(folder, note, sources, {k: v for k, v in more.items() if v})
     print(f'{d:.1f}% of the picture visibly differs' + (' (middle of the films)' if a.film else ''))
     if d < 5:
         print('WARNING: these two look nearly the same. The user cannot tell such pairs apart. Show a bolder change or a closer view.')

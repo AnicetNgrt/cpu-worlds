@@ -3,20 +3,29 @@
 set -eu
 usage() {
   echo 'usage: tools/show "what to look at" file...
-       tools/show --pair "what to look at" before after
+       tools/show --pair [--game] [--group NAME] [--labels LEFT RIGHT] "what to look at" before after
        tools/show --check' >&2; exit 2
 }
 here=$(cd "$(dirname "$0")/.." && pwd)
 . "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
 boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
 kind=each
-case "${1:-}" in
-  --check) [ $# -eq 1 ] || usage; kind=check ;;
-  --pair) [ $# -eq 4 ] || usage; kind=pair; shift ;;
-  ''|-*) usage ;;
-  *) [ $# -ge 2 ] || usage ;;
-esac
 box=$(mktemp -d "${TMPDIR:-/tmp}/show-XXXXXX"); trap 'rm -r "$box"' EXIT; mkdir "$box/in"
+while :; do
+  case "${1:-}" in
+    --check) [ $# -eq 1 ] || usage; kind=check; break ;;
+    --pair) kind=pair; shift ;;
+    --game) touch "$box/in/game"; shift ;; # both sides were drawn by the live game's own program
+    --group) [ $# -gt 1 ] || usage; printf '%s' "$2" > "$box/in/group"; shift 2 ;;
+    --labels) [ $# -gt 2 ] || usage; printf '%s\n%s' "$2" "$3" > "$box/in/labels"; shift 3 ;;
+    ''|-*) usage ;;
+    *) break ;;
+  esac
+done
+case $kind in
+  pair) [ $# -eq 3 ] || usage ;;
+  each) [ $# -ge 2 ] || usage; [ -z "$(ls "$box/in")" ] || { echo "--game, --group and --labels are for --pair" >&2; exit 2; } ;;
+esac
 cp "$here/platform/gallery/post.py" "$box/in/"
 what=--check
 if [ $kind != check ]; then

@@ -4,9 +4,9 @@ body{margin:0;background:#111;color:#ccc;font:13px system-ui}
 header{position:sticky;top:0;background:#111e;padding:8px;display:flex;gap:6px;align-items:center;z-index:2}
 button,input[type=search]{background:#222;color:#eee;border:1px solid #444;border-radius:6px;padding:9px 10px;font:15px system-ui;white-space:nowrap}
 input[type=search]{flex:1;min-width:0}button.on{background:#07c;border-color:#07c}
-#new,#old{font-weight:600}#more{display:flex;gap:6px;padding-left:6px;border-left:1px solid #444}
+#game,#trials,#old{font-weight:600}h2{grid-column:1/-1;margin:14px 8px 2px;font-size:17px;color:#fff;cursor:pointer}#more[hidden]{display:none}#more{display:flex;gap:6px;padding-left:6px;border-left:1px solid #444}
 #g{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));grid-auto-flow:dense;gap:4px}
-.big#g{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+#g.game{grid-auto-flow:row}.big#g{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
 .c{position:relative;cursor:pointer}.c img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#222}
 .c.two{grid-column:span 2}.c.two img{aspect-ratio:32/9}
 .c p{margin:4px 6px 10px;overflow-wrap:anywhere;font-size:12px;line-height:1.35}
@@ -32,29 +32,33 @@ input[type=search]{flex:1;min-width:0}button.on{background:#07c;border-color:#07
 @media(max-width:620px){header{flex-wrap:wrap}#q{flex:1 1 60%;order:1}#n{order:1}button{padding:9px 8px;font-size:14px}
 .big#g{grid-template-columns:1fr 1fr}.big .c{grid-column:span 2}#b{flex-wrap:wrap}#b span{order:-1;flex:1 1 100%}#b button{flex:1}}
 </style>
-<header><button id=new>New game</button><button id=old>Old game</button><div id=more></div><input id=q type=search placeholder=Search aria-label=Search><span id=n></span></header>
+<header><button id=game>The game</button><button id=trials>Trials</button><button id=old>Older</button><div id=more></div><input id=q type=search placeholder=Search aria-label=Search><span id=n></span></header>
 <div id=g></div><div id=e style="height:200px"></div>
 <div id=v><div id=s></div><div id=b><button id=p aria-label=Previous>&larr;</button><span id=i></span><a id=save hidden>Save MP4</a><button id=flip>Flip</button><button id=one>1:1</button><button id=x>Close</button><button id=f aria-label=Next>&rarr;</button></div></div>
 <script>
 const $=i=>document.getElementById(i),first=/*FIRST*/null;
 const el=(t,c,...k)=>{const e=document.createElement(t);if(c)e.className=c;e.append(...k);return e};
 let L=[],cur=-1,busy=0,end=0,gen=0,sec=first.s,on='',view=null;
-// The buttons beside the two sections, and what each asks the server for.
-const MORE={new:[['Pairs','pr=1'],['Films','v=1']],old:[['Shown to me','f=1'],['Movies','v=1'],['Trailers','tr=1']]};
+// The buttons beside the sections, and what each asks the server for.
+const MORE={game:[],trials:[['Pairs','pr=1'],['Films','v=1']],old:[['Shown to me','f=1'],['Movies','v=1'],['Trailers','tr=1']]};
 const ago=t=>{const s=Date.now()/1e3-t;return s<60?'now':s<3600?(s/60|0)+' min ago':s<86400?(s/3600|0)+' h ago':new Date(t*1e3).toLocaleString()};
 const ask=async x=>(await fetch('api?s='+sec+'&'+on+'&q='+encodeURIComponent($('q').value)+x)).json();
 const two=o=>o.k=='pair'||o.k=='films',film=o=>o.k=='mp4'||o.k=='films';
 
+const label=(o,i)=>o.l?.[i]??['Before','After'][i];
 function card(o){
   const m=el('img');m.loading='lazy';m.decoding='async';m.src='m/'+o.id+'.t.webp';
   const b=el('b','',ago(o.t));b.dataset.t=o.t;
   const p=el('p');if(o.trailer)p.append(el('strong','cut',o.trailer));
   p.append(b,' '+(o.w?o.n:o.n?o.by+': '+o.n.slice(0,140):o.trailer?'':o.p));
   const d=el('div','c'+(two(o)?' two':''),m,p);
-  if(two(o))d.append(el('div','tag a','Before'),el('div','tag b','After'));
+  if(two(o))d.append(el('div','tag a',label(o,0)),el('div','tag b',label(o,1)));
   if(film(o))d.append(el('div','tag v','\u25B6'));
-  d.onclick=()=>show(L.indexOf(o));return d}
-function add(r){end=r.items.length<60;L.push(...r.items);$('g').append(...r.items.map(card));$('n').textContent=r.total}
+  d.onclick=()=>show(L.indexOf(o));o.card=d;return d}
+// Items sent as one group stand under its name. A click on the name shows only them.
+function heads(){document.querySelectorAll('h2').forEach(h=>h.remove());
+  L.forEach((o,k)=>{if(o.g&&o.g!=L[k-1]?.g){const h=el('h2','',o.g);h.onclick=()=>{$('q').value=o.g;scrollTo(0,0);reset()};$('g').insertBefore(h,o.card)}else if(!o.g&&L[k-1]?.g)$('g').insertBefore(el('h2'),o.card)})}
+function add(r){end=r.items.length<60;L.push(...r.items);$('g').append(...r.items.map(card));heads();$('n').textContent=r.total}
 async function more(){
   if(busy||end)return;busy=1;const g=gen;
   try{const l=L[L.length-1],r=await ask(l?'&before='+l.t+'&bid='+l.id:'');if(g==gen)add(r)}catch(e){}
@@ -64,7 +68,7 @@ async function live(){
   if(!document.hidden&&!busy){const g=gen;try{const r=await ask('');if(g==gen&&!busy){
     const h=new Set(L.map(o=>o.id));let a=r.items.filter(o=>!h.has(o.id));$('n').textContent=r.total;
     if(a.length>=60)reset();else if(a.length){const last=L[L.length-1],c=L[cur];
-      for(const o of a.filter(o=>!last||o.t>=last.t).reverse()){let k=L.findIndex(y=>y.t<=o.t);if(k<0)k=L.length;$('g').insertBefore(card(o),$('g').children[k]||null);L.splice(k,0,o)}
+      for(const o of a.filter(o=>!last||o.t>=last.t).reverse()){let k=L.findIndex(y=>y.t<=o.t);if(k<0)k=L.length;$('g').insertBefore(card(o),L[k]?.card||null);L.splice(k,0,o)}heads();
       if(c)cur=L.indexOf(c)}}}catch(e){}}
   document.querySelectorAll('b[data-t]').forEach(b=>b.textContent=ago(+b.dataset.t));setTimeout(live,5000)}
 
@@ -78,7 +82,7 @@ function movie(o){
   m.src='m/'+(o.trailer||o.id+'.mp4');$('s').append(m);return{}}
 function pair(o){
   // Both pictures lie on top of each other. The line is placed on the screen, the pictures move under it.
-  const a=el('img'),b=el('img'),knob=el('div','knob','\u2194'),line=el('div','line',knob),ta=el('div','tag','Before'),tb=el('div','tag','After'),box=el('div','pair',a,b,line,ta,tb);
+  const a=el('img'),b=el('img'),knob=el('div','knob','\u2194'),line=el('div','line',knob),ta=el('div','tag',label(o,0)),tb=el('div','tag',label(o,1)),box=el('div','pair',a,b,line,ta,tb);
   let at=null,only='',z=0,px=0,py=0,down=null;
   a.src='m/'+o.id+'.a.webp';b.src='m/'+o.id+'.b.webp';$('s').append(box);
   function draw(){
@@ -111,7 +115,7 @@ function films(o){
   // One film holds both halves, so they are always on the same picture. Each half is drawn on its own canvas.
   const m=el('video'),ca=el('canvas'),cb=el('canvas'),play=el('button','','\u275A\u275A'),seek=el('input');
   m.muted=m.loop=m.playsInline=m.autoplay=true;m.preload='auto';seek.type='range';seek.min=0;seek.max=1;seek.step='any';seek.value=0;play.ariaLabel='Play or pause';
-  const row=el('div','two',el('div','',ca,el('div','tag','Before')),el('div','',cb,el('div','tag','After')));
+  const row=el('div','two',el('div','',ca,el('div','tag',label(o,0))),el('div','',cb,el('div','tag',label(o,1))));
   const box=el('div','step',m,row,el('div','bar',play,seek));$('s').append(box);
   let go=1,held=0;
   const paint=()=>{const w=m.videoWidth/2,h=m.videoHeight;if(!w)return;
@@ -144,9 +148,9 @@ onkeydown=e=>{if(cur<0||e.ctrlKey||e.metaKey||e.altKey)return;
   if(f){e.preventDefault();f()}};
 
 function head(){
-  for(const s of['new','old'])$(s).className=s==sec?'on':'';$('g').className=sec=='new'?'big':'';
+  for(const s in MORE)$(s).className=s==sec?'on':'';$('g').className=sec=='old'?'':'big '+sec;$('more').hidden=!MORE[sec].length;
   $('more').replaceChildren(...MORE[sec].map(([t,k])=>{const b=el('button',on==k?'on':'',t);b.onclick=()=>{on=on==k?'':k;head();scrollTo(0,0);reset()};return b}))}
-for(const s of['new','old'])$(s).onclick=()=>{sec=s;on='';$('q').value='';head();scrollTo(0,0);reset()};
+for(const s in MORE)$(s).onclick=()=>{sec=s;on='';$('q').value='';head();scrollTo(0,0);reset()};
 let to;$('q').oninput=()=>{clearTimeout(to);to=setTimeout(reset,300)};
 onscroll=()=>{if($('e').getBoundingClientRect().top<innerHeight+1200)more()};
 head();add(first);setTimeout(live,5000);
