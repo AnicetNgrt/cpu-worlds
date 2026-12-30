@@ -6,6 +6,7 @@
 #include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/Transforms/Utils/Local.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/Module.h"
@@ -1102,6 +1103,85 @@ void Program::run() {
     WriteBitcodeToFile(m, os);
 }
 
+// Where LLVM takes parts out of a bundle of lanes, it often makes one whole number of 128 to 512 bits of it and shifts that.
+// No language has such numbers. Here they become lanes of i32 again.
+struct Wide {
+    std::map<Value*, Value*> done;
+    std::map<Value*, bool> sure;
+    static unsigned parts(Type* t) { return t->isIntegerTy(128) ? 4 : t->isIntegerTy(256) ? 8 : t->isIntegerTy(512) ? 16 : 0; }
+    static bool whole32(Value* v) { auto* k = dyn_cast<ConstantInt>(v); return k && k->getValue().ult(512) && k->getZExtValue() % 32 == 0; }
+    bool can(Value* v) {
+        if (auto it = sure.find(v); it != sure.end()) return it->second;
+        sure[v] = true; // a loop of phis asks for itself
+        bool ok = false;
+        if (isa<ConstantInt>(v) || isa<UndefValue>(v)) ok = true;
+        else if (auto* b = dyn_cast<BitCastInst>(v)) ok = b->getSrcTy()->isVectorTy();
+        else if (auto* t = dyn_cast<TruncInst>(v)) ok = parts(t->getSrcTy()) && can(t->getOperand(0));
+        else if (auto* l = dyn_cast<LoadInst>(v)) ok = l->isSimple();
+        else if (auto* o = dyn_cast<BinaryOperator>(v)) {
+            const auto c = o->getOpcode();
+            if (c == Instruction::LShr || c == Instruction::Shl) ok = whole32(o->getOperand(1)) && can(o->getOperand(0));
+            else if (c == Instruction::And || c == Instruction::Or || c == Instruction::Xor) ok = can(o->getOperand(0)) && can(o->getOperand(1));
+        } else if (auto* f = dyn_cast<PHINode>(v)) { ok = true; for (auto& i : f->incoming_values()) ok = ok && can(i); }
+        return sure[v] = ok;
+    }
+    Value* lanesOf(Value* v) {
+        if (auto it = done.find(v); it != done.end()) return it->second;
+        const unsigned n = parts(v->getType());
+        auto* t = FixedVectorType::get(Type::getInt32Ty(v->getContext()), n);
+        if (isa<UndefValue>(v)) return Constant::getNullValue(t);
+        if (auto* k = dyn_cast<ConstantInt>(v)) {
+            SmallVector<uint32_t> bits;
+            for (unsigned i = 0; i < n; ++i) bits.push_back(uint32_t(k->getValue().extractBitsAsZExtValue(32, i * 32)));
+            return ConstantDataVector::get(v->getContext(), bits);
+        }
+        auto* I = cast<Instruction>(v);
+        if (auto* f = dyn_cast<PHINode>(I)) {
+            auto* p = PHINode::Create(t, f->getNumIncomingValues(), "", f);
+            done[v] = p;
+            for (unsigned i = 0; i < f->getNumIncomingValues(); ++i) p->addIncoming(lanesOf(f->getIncomingValue(i)), f->getIncomingBlock(i));
+            return p;
+        }
+        IRBuilder<> at(I);
+        auto pick = [&](Value* x, int by, unsigned from) { // lane i is lane i + by, and 0 beyond either end
+            SmallVector<int> m;
+            for (int i = 0; i < int(n); ++i) m.push_back(i + by >= 0 && i + by < int(from) ? i + by : int(from));
+            return at.CreateShuffleVector(x, Constant::getNullValue(x->getType()), m);
+        };
+        Value* r;
+        if (isa<BitCastInst>(I)) r = at.CreateBitCast(I->getOperand(0), t);
+        else if (isa<TruncInst>(I)) r = pick(lanesOf(I->getOperand(0)), 0, parts(I->getOperand(0)->getType()));
+        else if (auto* l = dyn_cast<LoadInst>(I)) r = at.CreateAlignedLoad(t, l->getPointerOperand(), l->getAlign());
+        else if (I->getOpcode() == Instruction::LShr || I->getOpcode() == Instruction::Shl) {
+            const int by = int(cast<ConstantInt>(I->getOperand(1))->getZExtValue() / 32);
+            r = pick(lanesOf(I->getOperand(0)), I->getOpcode() == Instruction::LShr ? by : -by, n);
+        } else r = at.CreateBinOp(cast<BinaryOperator>(I)->getOpcode(), lanesOf(I->getOperand(0)), lanesOf(I->getOperand(1)));
+        return done[v] = r;
+    }
+    void run(Function& F) {
+        std::vector<Instruction*> ends;
+        for (auto& I : instructions(F)) {
+            const unsigned n = I.getNumOperands() ? parts(I.getOperand(0)->getType()) : 0;
+            if (n && !isa<Constant>(I.getOperand(0)) && ((isa<TruncInst>(I) && I.getType()->getIntegerBitWidth() <= 64) || (isa<BitCastInst>(I) && I.getType()->isVectorTy()) || (isa<StoreInst>(I) && cast<StoreInst>(I).isSimple())) && can(I.getOperand(0))) ends.push_back(&I);
+        }
+        std::vector<WeakVH> gone(ends.begin(), ends.end()); // a tracking one would follow to the new value
+        for (auto* I : ends) {
+            IRBuilder<> at(I);
+            Value* x = lanesOf(I->getOperand(0));
+            if (auto* o = dyn_cast<StoreInst>(I)) at.CreateAlignedStore(x, o->getPointerOperand(), o->getAlign());
+            else if (isa<BitCastInst>(I)) I->replaceAllUsesWith(at.CreateBitCast(x, I->getType()));
+            else {
+                const unsigned w = I->getType()->getIntegerBitWidth();
+                Value* r = w > 32 ? at.CreateBitCast(at.CreateShuffleVector(x, ArrayRef<int>{0, 1}), at.getInt64Ty()) : at.CreateExtractElement(x, uint64_t(0));
+                I->replaceAllUsesWith(at.CreateTrunc(r, I->getType()));
+            }
+        }
+        for (auto& end : gone) if (Value* v = end) {
+            if (isa<StoreInst>(v)) cast<Instruction>(v)->eraseFromParent(); else RecursivelyDeleteTriviallyDeadInstructions(v);
+        }
+    }
+};
+
 int main(int argc, char** argv) {
     if (argc != 4) return errs() << "stream input.bc OUT BASE\n", 2;
     LLVMContext ctx;
@@ -1110,5 +1190,6 @@ int main(int argc, char** argv) {
     if (!m) return e.print(argv[0], errs()), 2;
     if (auto ec = sys::fs::create_directories(argv[2])) fatal(ec.message());
     if (m->getDataLayout().isBigEndian() || m->getDataLayout().getPointerSize() != 8) fatal("not a 64-bit machine");
+    for (auto& F : *m) Wide().run(F);
     Program(*m, argv[2], argv[3]).run();
 }

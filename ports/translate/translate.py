@@ -105,8 +105,13 @@ def instead(command, cwd):
 game.run = instead
 
 
+def slots():
+    t = game.load('places/places.json')
+    return {p['name']: p['slot'] for p in t['places']} | {'places-' + c['source'][:-4]: c['slot'] for c in t['controls']}
+
+
 def steps():
-    s = {n: v for n, v in game.steps().items() if n not in ('entry', 'draw', 'join', 'deal', 'land', 'core')}
+    s = {n: v for n, v in game.steps().items() if n in {*FIRST, *slots()}}  # the rest are other programs
     s['player'] = game.player()
     s['core'] = game.tree('core'), ['core', *(open(f'{HERE}/{n}').read() for n in ('core.py', 'memory.c'))], core
     return s
@@ -169,7 +174,7 @@ def reachable(d):
             f.write(json.dumps(c, separators=(',', ':')) + '\n')
 
 
-def translate(name, step, made, slots):
+def translate(name, step, made):
     files, command, make = step
     h = hashlib.sha256(json.dumps([command, sorted(made.values())], sort_keys=True).encode() + open(__file__, 'rb').read())
     for k in sorted(files):
@@ -180,7 +185,7 @@ def translate(name, step, made, slots):
         work = f'{OUT}/work/{name}'
         shutil.rmtree(work, ignore_errors=True)
         os.makedirs(f'{work}/source')
-        now.unit, now.tools = {'first': FIRST.get(name) or 10 + slots[name], 'parts': [], 'work': work, 'more': MORE.get(name, [])}, made
+        now.unit, now.tools = {'first': FIRST.get(name) or 10 + slots()[name], 'parts': [], 'work': work, 'more': MORE.get(name, [])}, made
         try:
             for k, v in files.items():
                 os.makedirs(os.path.dirname(f'{work}/source/{k}'), exist_ok=True)
@@ -214,12 +219,10 @@ def main():
         return print('\n'.join(s))
     if unknown := set(a.names) - set(s):
         sys.exit(f"Unknown: {', '.join(sorted(unknown))}. See --list")
-    t = game.load('places/places.json')
-    slots = {p['name']: p['slot'] for p in t['places']} | {'places-' + c['source'][:-4]: c['slot'] for c in t['controls']}
     made, began, failed = tools(), time.time(), 0
     wanted = sorted(a.names or s, key=lambda n: (n not in ('scene', 'player', 'core'), -len(s[n][0])))
     with cf.ThreadPoolExecutor(a.jobs) as pool:
-        for job in cf.as_completed([pool.submit(translate, n, s[n], made, slots) for n in wanted]):
+        for job in cf.as_completed([pool.submit(translate, n, s[n], made) for n in wanted]):
             try:
                 name, took = job.result()
                 if took > 1:
