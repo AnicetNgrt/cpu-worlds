@@ -1,18 +1,21 @@
 // Turns the raw file of dump.cpp into .glb objects and a placement list as contracts/scene.md asks.
 // The old cities are made of ten kinds of exact solids, so nearly everything becomes an exact mesh: flat faces stay flat, edges stay sharp,
 // and round things get as many sides as the error limit needs. Shells, groins and flares are cut with the Manifold library.
-// Usage: mesh RAW FOLDER NAME [error = 0.01]     error: share of a radius a flat side may be off, between 0.5 and 4 mm
+// Usage: mesh RAW FOLDER NAME [error = 0.01]     error: share of a radius a flat side may be off, between 1 and 4 mm
 #include <manifold/manifold.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 using std::vector;
 struct V { double x = 0, y = 0, z = 0; };
@@ -45,7 +48,7 @@ struct Pane { M m; Look look; };                                                
 struct Tri { V p[3], n[3]; };
 using Mesh = vector<Tri>;
 static double share = .01;
-static int sides(double r) { double e = std::clamp(share * r, .0005, .004); return r <= e ? 6 : std::clamp(int(std::ceil(M_PI / std::acos(1 - e / r))), 6, 256); }
+static int sides(double r) { double e = std::clamp(share * r, .001, .004); return r <= e ? 6 : std::clamp(int(std::ceil(M_PI / std::acos(1 - e / r))), 6, 256); }
 static void quad(Mesh& m, V a, V b, V c, V d, V na, V nb, V nc, V nd) { m.push_back({{a, b, c}, {na, nb, nc}}); m.push_back({{a, c, d}, {na, nc, nd}}); }
 
 // Convex body from planes n.p <= d
@@ -104,7 +107,7 @@ static Mesh curve(const double* k, V h) {
   auto radius = [&](double y) { return std::sqrt(std::max(0., square(y))); }; vector<double> y{from};
   std::function<void(double, double, int)> split = [&](double a, double b, int depth) {
     double ra = (a == from && low) ? 0 : radius(a), rb = (b == to && high) ? 0 : radius(b), worst = 0; for (double t : {.25, .5, .75}) { double yy = a + (b - a) * t, line = ra + (rb - ra) * t; double slope = std::hypot((rb - ra) * big, (b - a) * h.y); worst = std::max(worst, std::fabs(radius(yy) - line) * big * (b - a) * h.y / std::max(1e-12, slope)); }
-    double e = std::clamp(share * big * radius(in), .0005, .004); if (worst > e && depth < 9) { double m = (a + b) / 2; if (ra == 0) m = a + (b - a) * .25; else if (rb == 0) m = b - (b - a) * .25; split(a, m, depth + 1); split(m, b, depth + 1); } else y.push_back(b);
+    double e = std::clamp(share * big * radius(in), .001, .004); if (worst > e && depth < 9) { double m = (a + b) / 2; if (ra == 0) m = a + (b - a) * .25; else if (rb == 0) m = b - (b - a) * .25; split(a, m, depth + 1); split(m, b, depth + 1); } else y.push_back(b);
   };
   if (in > from + 1e-9 && in < to - 1e-9) { split(from, in, 0); split(in, to, 0); } else split(from, to, 0);
   double most = 0; for (double q : y) most = std::max(most, radius(q)); vector<std::array<V, 3>> r;
@@ -153,7 +156,7 @@ static Mesh arch(const double* k, V h) {
 static Mesh tube(const double* k, V h) {   // metres from the middle, brought into the unit box
   const double R = k[6]; int n = sides(R); auto point = [&](double t) { double s = 1 - t; return V{s * s * k[0] + 2 * s * t * k[2] + t * t * k[4], s * s * k[1] + 2 * s * t * k[3] + t * t * k[5], 0}; };
   auto way = [&](double t) { return unit({(1 - t) * (k[2] - k[0]) + t * (k[4] - k[2]), (1 - t) * (k[3] - k[1]) + t * (k[5] - k[3]), 0}); };
-  double bend = std::hypot(k[0] - 2 * k[2] + k[4], k[1] - 2 * k[3] + k[5]) / 4; int steps = std::clamp(int(std::ceil(std::sqrt(bend / std::clamp(share * R, .0005, .004)))), 1, 64), cap = std::max(2, n / 4);
+  double bend = std::hypot(k[0] - 2 * k[2] + k[4], k[1] - 2 * k[3] + k[5]) / 4; int steps = std::clamp(int(std::ceil(std::sqrt(bend / std::clamp(share * R, .001, .004)))), 1, 64), cap = std::max(2, n / 4);
   vector<std::pair<V, std::pair<V, double>>> ring;   // middle, side direction, radius
   for (int i = 0; i <= cap; i++) { double a = M_PI / 2 * i / cap; V d = way(0); ring.push_back({point(0) - d * (R * std::cos(a)), {V{-d.y, d.x, 0}, i ? R * std::sin(a) : 0}}); }
   for (int i = 1; i < steps; i++) { V d = way(double(i) / steps); ring.push_back({point(double(i) / steps), {V{-d.y, d.x, 0}, R}}); }
@@ -267,6 +270,18 @@ struct Glb {
   }
 };
 
+// Turns solids into triangles of an object and keeps count.
+struct Count {
+  double worst[Kinds] = {}; size_t kind[Kinds] = {}; std::map<std::string, size_t> failed;
+  void join(const Count& o) { for (int i = 0; i < Kinds; i++) worst[i] = std::max(worst[i], o.worst[i]), kind[i] += o.kind[i]; for (auto& [w, n] : o.failed) failed[w] += n; }
+  void add(Glb& g, std::map<int, Glb::Out>& by, const Solid& s, double scale, V move) {
+    Mesh m; try { m = mesh_of(s, scale); } catch (const std::exception& e) { failed[e.what()]++; return; } if (m.empty()) { failed["empty " + std::string(KIND[s.kind])]++; return; }
+    worst[s.kind] = std::max(worst[s.kind], off(s, m, scale)); kind[s.kind]++; Glb::Out& o = by[g.material_of(s.look, s.mat, s.look.evening, s.mat == 20)];
+    const M place{s.u * s.h.x, s.v * s.h.y, s.w * s.h.z, s.c - move}, turn{s.u * (1 / s.h.x), s.v * (1 / s.h.y), s.w * (1 / s.h.z), {}}; const bool swap = det(place) < 0;
+    for (Tri& t : m) { int k[3] = {0, swap ? 2 : 1, swap ? 1 : 2}; V p[3], N[3]; for (int i = 0; i < 3; i++) p[i] = at(place, t.p[k[i]]), N[i] = unit(dir(turn, t.n[k[i]])); const V face = cross(p[1] - p[0], p[2] - p[0]); for (V& n : N) if (!(dot(n, face) > 0)) n = unit(face); std::array<float, 3> r[3]; for (int i = 0; i < 3; i++) r[i] = {float(p[i].x), float(p[i].y), float(p[i].z)}; if (r[0] == r[1] || r[1] == r[2] || r[0] == r[2]) continue; for (int i = 0; i < 3; i++) Glb::corner(o, p[i], N[i]); }
+  }
+};
+
 int main(int argc, char** arg) try {
   if (argc < 4) return fprintf(stderr, "usage: mesh RAW FOLDER NAME [error]\n"), 2; if (argc > 4) share = atof(arg[4]);
   FILE* f = fopen(arg[1], "rb"); if (!f) throw std::runtime_error("cannot read " + std::string(arg[1])); auto get = [&](auto& v) { if (fread(&v, sizeof v, 1, f) != 1) throw std::runtime_error("the raw file ends early"); }; char magic[8]; get(magic); if (memcmp(magic, "CITYRAW2", 8)) throw std::runtime_error("not a raw city of this version");
@@ -276,45 +291,71 @@ int main(int argc, char** arg) try {
 
   { vector<std::pair<int, Look*>> all; for (Shape& q : shape) for (Solid& o : q.solid) all.push_back({o.mat, &o.look}); for (Pane& p : pane) all.push_back({8, &p.look}); tidy(all); }
 
-  // The object's own middle: the middle of its ground plan, at the level where most of its lamps and copies stand.
-  V lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30}; vector<double> level; auto grow = [&](V p) { lo = {std::min(lo.x, p.x), 0, std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), 0, std::max(hi.z, p.z)}; level.push_back(p.y); };
-  for (Solid& s : shape[0].solid) if (s.mat == 35 || s.mat == 11) grow(s.c); if (level.empty()) for (Solid& s : shape[0].solid) grow(s.c); for (Child& c : shape[0].child) { if (level.empty()) grow(c.m.t); lo = {std::min(lo.x, c.m.t.x), 0, std::min(lo.z, c.m.t.z)}; hi = {std::max(hi.x, c.m.t.x), 0, std::max(hi.z, c.m.t.z)}; }
-  std::nth_element(level.begin(), level.begin() + level.size() / 2, level.end()); const V middle{(lo.x + hi.x) / 2, level[level.size() / 2], (lo.z + hi.z) / 2};
+  // The city is cut into squares of 256 m. Each is an object with its own middle: the middle of the square, at the level where most of its paving lies.
+  const double SIDE = 256; auto paved = [](const Solid& s) { return s.mat == 35 || s.mat == 11; }; auto median = [](vector<double>& v) { if (v.empty()) return 0.; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
+  V lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30}; vector<double> level; auto grow = [&](V p) { lo = {std::min(lo.x, p.x), 0, std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), 0, std::max(hi.z, p.z)}; };
+  for (Solid& s : shape[0].solid) { grow(s.c); if (paved(s)) level.push_back(s.c.y); } for (Child& c : shape[0].child) { grow(c.m.t); if (level.empty()) level.push_back(c.m.t.y); } if (level.empty()) for (Solid& s : shape[0].solid) level.push_back(s.c.y); const V middle{(lo.x + hi.x) / 2, median(level), (lo.z + hi.z) / 2};
+  struct Cell { vector<const Solid*> solid; vector<const Child*> child; vector<const Lamp*> lamp; vector<std::pair<const Pane*, bool>> pane; }; std::map<std::array<int, 2>, Cell> cells; auto cell = [&](V p) -> Cell& { return cells[{int(std::floor((p.x - middle.x) / SIDE + .5)), int(std::floor((p.z - middle.z) / SIDE + .5))}]; };
+  for (Solid& s : shape[0].solid) cell(s.c).solid.push_back(&s); for (Child& c : shape[0].child) cell(c.m.t).child.push_back(&c); for (Lamp& l : lamp) cell({l.at[0], l.at[1], l.at[2]}).lamp.push_back(&l);
 
   // The largest size at which each shape stands anywhere decides how finely it is rounded.
   vector<int> order; vector<char> seen(shape.size()); std::function<void(int)> walk = [&](int i) { if (seen[i]) return; seen[i] = 1; for (Child& c : shape[i].child) walk(c.to); order.push_back(i); }; walk(0); shape[0].scale = 1;
   for (size_t i = order.size(); i-- > 0;) for (Child& c : shape[order[i]].child) shape[c.to].scale = std::max(shape[c.to].scale, shape[order[i]].scale * std::max({len(c.m.u), len(c.m.v), len(c.m.w)}));
 
-  Glb g; double worst[Kinds] = {}, most_error = 0; size_t by_kind[Kinds] = {}; std::map<std::string, size_t> failed; vector<int> mesh(shape.size(), -1); vector<size_t> triangles(shape.size());
-  auto add = [&](std::map<int, Glb::Out>& by, const Solid& s, double scale, V move) {
-    if (s.mat == 8 || s.mat == 21 || s.mat == 22) return;      // windows stand on their own, see below
-    Mesh m; try { m = mesh_of(s, scale); } catch (const std::exception& e) { failed[e.what()]++; return; } if (m.empty()) { failed["empty " + std::string(KIND[s.kind])]++; return; }
-    double e = off(s, m, scale); worst[s.kind] = std::max(worst[s.kind], e); most_error = std::max(most_error, e); by_kind[s.kind]++;
-    const bool lamp_body = s.mat == 20; Glb::Out& o = by[g.material_of(s.look, s.mat, s.look.evening, lamp_body)]; const M place{s.u * s.h.x, s.v * s.h.y, s.w * s.h.z, s.c - move}, turn{s.u * (1 / s.h.x), s.v * (1 / s.h.y), s.w * (1 / s.h.z), {}}; const bool swap = det(place) < 0;
-    for (Tri& t : m) { int k[3] = {0, swap ? 2 : 1, swap ? 1 : 2}; V p[3], N[3]; for (int i = 0; i < 3; i++) p[i] = at(place, t.p[k[i]]), N[i] = unit(dir(turn, t.n[k[i]])); std::array<float, 3> r[3]; for (int i = 0; i < 3; i++) r[i] = {float(p[i].x), float(p[i].y), float(p[i].z)}; if (r[0] == r[1] || r[1] == r[2] || r[0] == r[2]) continue; for (int i = 0; i < 3; i++) Glb::corner(o, p[i], N[i]); } };
-  for (size_t i = 1; i < shape.size(); i++) { std::map<int, Glb::Out> by; for (Solid& s : shape[i].solid) add(by, s, shape[i].scale, {}); if (!by.empty()) mesh[i] = g.add_mesh(by, triangles[i]); }
-  { std::map<std::array<int, 2>, vector<const Solid*>> cell; for (Solid& s : shape[0].solid) cell[{int(std::floor((s.c.x - middle.x) / 32)), int(std::floor((s.c.z - middle.z) / 32))}].push_back(&s);       // paving, walls and all else that is there once
-    for (auto& [c, l] : cell) { V move{middle.x + c[0] * 32 + 16, middle.y, middle.z + c[1] * 32 + 16}; std::map<int, Glb::Out> by; for (auto* s : l) add(by, *s, 1, move); size_t t; int id = g.add_mesh(by, t); if (id < 0) continue; g.drawn += t; V d = (move - middle); g.top.push_back(g.add_node("\"mesh\":" + std::to_string(id) + ",\"translation\":" + Glb::list({d.x, d.y, d.z}))); } }
-  vector<double> use(shape.size()); std::function<int(int, const M&)> put = [&](int i, const M& m) { std::string kids; for (Child& c : shape[i].child) { int k = put(c.to, c.m); if (k >= 0) Glb::join(kids, std::to_string(k)); } if (mesh[i] < 0 && kids.empty()) return -1; use[i]++; std::string s = Glb::matrix(m); if (mesh[i] >= 0) s += ",\"mesh\":" + std::to_string(mesh[i]); if (!kids.empty()) s += ",\"children\":[" + kids + "]"; return g.add_node(s); };
-  for (Child& c : shape[0].child) { M m = c.m; m.t = m.t - middle; int k = put(c.to, m); if (k >= 0) g.top.push_back(k); }
-  for (size_t i = 1; i < shape.size(); i++) { g.drawn += size_t(use[i]) * triangles[i]; if (use[i] > 1) g.shared += size_t(use[i]) * triangles[i]; }
-  // Lamps: just outside the body that shines
-  double lumens = 0; for (Lamp& l : lamp) { V p{l.at[0], l.at[1], l.at[2]}, aim{l.aim[0], l.aim[1], l.aim[2]}; const bool spot = l.edge > -.99; V out = spot && len(aim) > 0 ? unit(aim) : V{0, -1, 0}; g.lamp((p + out * (l.size * 1.05 + .01) - middle), aim, l.power, l.edge, l.full); double y = .2126 * l.power[0] + .7152 * l.power[1] + .0722 * l.power[2], o = std::clamp(double(l.edge), 0., .999), q = std::clamp(double(l.full), .001, 1.); lumens += 250 * y * 4 * M_PI * (spot ? (1 - .5 * (o + q)) / 2 : 1); }
-
   // Windows: one box for each kind of light, placed as often as needed. Those that go dark before morning are objects of their own, because hours belong to a placement.
-  const double off_at[3] = {22.5, 23.75, 25.25}; vector<Glb> evening(3); size_t lit[4] = {}, dark = 0; double window_lumens = 0; auto hash = [](V p) { uint64_t h = 0; for (double e : {p.x, p.y, p.z}) h = (h ^ uint64_t(int64_t(std::floor(e * 1000 + .5)))) * 0x9e3779b97f4a7c15ull, h ^= h >> 29; return h; };
-  vector<std::map<int, int>> pane_mesh(4); const Mesh unit_box = box();
-  for (Pane& p : pane) { const float* e = p.look.evening; auto bright = [](const float* q) { return .2126 * q[0] + .7152 * q[1] + .0722 * q[2]; }; const bool on = bright(e) > .5, stays = bright(p.look.late) > .3 * bright(e); int where = !on || stays ? 3 : int(hash(p.m.t) >> 7) % 3; if (where < 0) where += 3; (on ? lit[where] : dark)++; Glb& o = where == 3 ? g : evening[where];
-    V h{len(p.m.u), len(p.m.v), len(p.m.w)}; window_lumens += on ? M_PI * bright(e) * 4 * std::max({h.x * h.y, h.y * h.z, h.x * h.z}) : 0; int m = o.material_of(p.look, 8, on ? e : nullptr, false); auto q = pane_mesh[where].find(m); if (q == pane_mesh[where].end()) { std::map<int, Glb::Out> by; for (const Tri& t : unit_box) for (int i = 0; i < 3; i++) Glb::corner(by[m], t.p[i], t.n[i]); size_t t; q = pane_mesh[where].insert({m, o.add_mesh(by, t)}).first; }
-    M k = p.m; k.t = k.t - middle; if (det(k) < 0) k.w = k.w * -1; o.drawn += 12; o.shared += 12; o.top.push_back(o.add_node(Glb::matrix(k) + ",\"mesh\":" + std::to_string(q->second))); }
+  const double off_at[3] = {22.5, 23.75, 25.25}; const Mesh unit_box = box(); size_t lit = 0, all_night = 0, dark = 0; double window_lumens = 0; auto bright = [](const float* q) { return .2126 * q[0] + .7152 * q[1] + .0722 * q[2]; };
+  auto put_pane = [&](Glb& o, std::map<int, int>& known, const Pane& p, bool on, V from) {
+    const int m = o.material_of(p.look, 8, on ? p.look.evening : nullptr, false); auto q = known.find(m); if (q == known.end()) { std::map<int, Glb::Out> by; for (const Tri& t : unit_box) for (int i = 0; i < 3; i++) Glb::corner(by[m], t.p[i], t.n[i]); size_t t; q = known.insert({m, o.add_mesh(by, t)}).first; }
+    M k = p.m; k.t = k.t - from; if (det(k) < 0) k.w = k.w * -1; o.drawn += 12; o.shared += 12; o.top.push_back(o.add_node(Glb::matrix(k) + ",\"mesh\":" + std::to_string(q->second))); };
+  vector<Glb> evening(3); vector<std::map<int, int>> evening_known(3);
+  for (Pane& p : pane) { const float* e = p.look.evening; const bool on = bright(e) > .5, stays = on && bright(p.look.late) > .3 * bright(e); uint64_t h = 0; for (double v : {p.m.t.x, p.m.t.y, p.m.t.z}) h = (h ^ uint64_t(int64_t(std::floor(v * 1000 + .5)))) * 0x9e3779b97f4a7c15ull, h ^= h >> 29;
+    if (on) { lit++; all_night += stays; const double a = len(p.m.u), b = len(p.m.v), c = len(p.m.w); window_lumens += M_PI * bright(e) * 4 * std::max({a * b, b * c, a * c}); } else dark++;
+    if (on && !stays) put_pane(evening[(h >> 7) % 3], evening_known[(h >> 7) % 3], p, true, middle); else cell(p.m.t).pane.push_back({&p, on}); }
 
-  const std::string folder = std::string(arg[2]) + "/", name = arg[3]; std::string places; size_t bytes = 0, drawn = 0, stored = 0, shared = 0;
-  // Until planets give each city its ground: the engine's test site, in the middle of face 0. Up is +X, east +Y, north +Z.
-  const double R = 1e7, e = 620, no = -260; auto place = [&](Glb& o, const std::string& id, double until) { if (!o.node) return; bytes += o.write(folder + id + ".glb"); drawn += o.drawn; stored += o.stored; shared += o.shared; char b[512]; snprintf(b, sizeof b, "%s  {\"id\": \"%s\", \"object\": \"%s.glb\", \"planet\": \"pelagos\", \"position\": [%.4f, %g, %g], \"rotation\": [0.7071067811865476, 0.7071067811865476, 0, 0], \"lamps_on\": [18, %g]}", places.empty() ? "" : ",\n", id.c_str(), id.c_str(), std::sqrt(R * R - e * e - no * no) + 14, e, no, until); places += b; };
-  place(g, name, 6); for (int i = 0; i < 3; i++) place(evening[i], name + "-evening-" + std::to_string(i + 1), std::fmod(off_at[i], 24));
-  FILE* out = fopen((folder + "places.json").c_str(), "w"); if (!out) throw std::runtime_error("cannot write places.json"); fprintf(out, "{\"version\": 1, \"places\": [\n%s\n]}\n", places.c_str()); fclose(out);
-  V home = frame[0] + frame[1] * middle.x + frame[2] * middle.y + frame[3] * middle.z;
-  printf("{\"name\": \"%s\", \"old_position\": [%.3f, %.3f, %.3f], \"old_middle\": [%.6f, %.6f, %.6f], \"triangles_drawn\": %zu, \"triangles_stored\": %zu, \"share_repeated\": %.3f, \"largest_error_mm\": %.2f, \"lamps\": %zu, \"lamp_lumens\": %.0f, \"windows_lit_evening\": %zu, \"windows_lit_all_night\": %zu, \"windows_dark\": %zu, \"window_lumens\": %.0f, \"materials\": %d, \"megabytes\": %.1f,\n \"solids\": {", name.c_str(), home.x, home.y, home.z, middle.x, middle.y, middle.z, drawn, stored, double(shared) / std::max<size_t>(1, drawn), most_error * 1000, lamp.size(), lumens, lit[0] + lit[1] + lit[2] + lit[3], lit[3], dark, window_lumens, g.material, bytes / 1e6);
-  bool first = true; for (int i = 0; i < Kinds; i++) if (by_kind[i]) printf("%s\"%s\": [%zu, %.2f]", first ? "" : ", ", KIND[i], by_kind[i], worst[i] * 1000), first = false; printf("}, \"failed\": {"); first = true; for (auto& [w, c] : failed) printf("%s\"%s\": %zu", first ? "" : ", ", w.c_str(), c), first = false; printf("}}\n");
-  return failed.empty() ? 0 : 1;
+  // Until planets give each city its ground: the engine's test site, in the middle of face 0. Up is +X, x is +Y, z is -Z.
+  const std::string folder = std::string(arg[2]) + "/", name = arg[3]; std::map<std::string, std::string> places; std::mutex lock; Count sum; size_t bytes = 0, drawn = 0, stored = 0, shared = 0, materials = 0; const double R = 1e7, east = 620, north = -260;
+  auto place = [&](Glb& o, const std::string& id, V from, double until) {
+    if (!o.node) return; const size_t n = o.write(folder + id + ".glb"); const V d = from - middle; char b[512];
+    snprintf(b, sizeof b, "  {\"id\": \"%s\", \"object\": \"%s.glb\", \"planet\": \"pelagos\", \"position\": [%.4f, %.4f, %.4f], \"rotation\": [0.7071067811865476, 0.7071067811865476, 0, 0], \"lamps_on\": [18, %g]}", id.c_str(), id.c_str(), std::sqrt(R * R - east * east - north * north) + 14 + d.y, east + d.x, north - d.z, until);
+    std::lock_guard l(lock); places[id] = b; bytes += n; drawn += o.drawn; stored += o.stored; shared += o.shared; materials += o.material; };
+  for (int i = 0; i < 3; i++) place(evening[i], name + "-evening-" + std::to_string(i + 1), middle, std::fmod(off_at[i], 24));
+
+  auto make = [&](const std::array<int, 2>& key, const Cell& c) {
+    vector<double> level; for (auto* s : c.solid) if (paved(*s)) level.push_back(s->c.y); if (level.empty()) for (auto* q : c.child) level.push_back(q->m.t.y); if (level.empty()) for (auto* s : c.solid) level.push_back(s->c.y); if (level.empty()) for (auto& p : c.pane) level.push_back(p.first->m.t.y); if (level.empty()) for (auto* l : c.lamp) level.push_back(l->at[1]);
+    const V from{middle.x + key[0] * SIDE, median(level), middle.z + key[1] * SIDE}; Glb g; Count count;
+    auto window = [](const Solid& s) { return s.mat == 8 || s.mat == 21 || s.mat == 22; };
+    // Round shapes of many triangles that differ only in size, like lamp shades and fruit, are stored once in a box of size 1 and stretched where they stand.
+    struct Stored { int mesh = -1; size_t triangles = 0, times = 0; }; std::map<std::array<int64_t, 12>, Stored> round;
+    auto stretch = [&](const Solid& s, double scale) { const double most = std::max({s.h.x, s.h.y, s.h.z}) * scale; return s.kind != Box && s.kind != Loft && s.kind != Cylinder && s.kind != Tube && most > .02; };
+    auto put_round = [&](const Solid& s, double scale, V move, size_t times) {
+      const int64_t size = int64_t(std::ceil(std::log(std::max({s.h.x, s.h.y, s.h.z}) * scale) * 4)); const double side = det({s.u, s.v, s.w, {}}) < 0 ? -1 : 1; std::array<int64_t, 12> key{s.kind, int64_t(side), g.material_of(s.look, s.mat, s.look.evening, s.mat == 20), size}; for (int i = 0; i < 8; i++) key[4 + i] = std::llround(s.k[i] * 1e5);
+      auto [q, fresh] = round.insert({key, {}}); if (fresh) { Solid one = s; one.h = {1, 1, 1}; one.c = {}; one.u = {1, 0, 0}; one.v = {0, 1, 0}; one.w = {0, 0, side}; std::map<int, Glb::Out> by; count.add(g, by, one, std::exp(size / 4.), {}); q->second.mesh = g.add_mesh(by, q->second.triangles); }
+      if (q->second.mesh < 0) return -1; q->second.times += times; return g.add_node(Glb::matrix({s.u * s.h.x, s.v * s.h.y, s.w * (side * s.h.z), s.c - move}) + ",\"mesh\":" + std::to_string(q->second.mesh)); };
+    // Things that stand only once are grouped in squares of 32 m.
+    std::map<std::array<int, 2>, vector<const Solid*>> group;
+    for (auto* s : c.solid) if (!window(*s)) { if (stretch(*s, 1)) { const int id = put_round(*s, 1, from, 1); if (id >= 0) g.top.push_back(id); } else group[{int(std::floor((s->c.x - from.x) / 32)), int(std::floor((s->c.z - from.z) / 32))}].push_back(s); }
+    for (auto& [at, l] : group) { const V move{from.x + at[0] * 32 + 16, from.y, from.z + at[1] * 32 + 16}; std::map<int, Glb::Out> by; for (auto* s : l) count.add(g, by, *s, 1, move); size_t t; const int id = g.add_mesh(by, t); if (id < 0) continue; g.drawn += t; const V d = move - from; g.top.push_back(g.add_node("\"mesh\":" + std::to_string(id) + ",\"translation\":" + Glb::list({d.x, d.y, d.z}))); }
+    // Copies
+    std::map<int, Stored> used; std::function<void(int)> tally = [&](int i) { used[i].times++; for (const Child& k : shape[i].child) tally(k.to); }; for (auto* q : c.child) tally(q->to);
+    std::map<int, char> made; std::function<int(int, const M&)> put = [&](int i, const M& m) {
+      Stored& u = used[i]; const double scale = shape[i].scale; const bool apart = u.times < 4;      // in a house that stands here more often, its round things are part of its mesh
+      if (made.insert({i, 1}).second) { std::map<int, Glb::Out> by; for (const Solid& s : shape[i].solid) if (!window(s) && !(apart && stretch(s, scale))) count.add(g, by, s, scale, {}); if (!by.empty()) u.mesh = g.add_mesh(by, u.triangles); }
+      std::string kids; auto kid = [&](int id) { if (id >= 0) Glb::join(kids, std::to_string(id)); }; for (const Child& k : shape[i].child) kid(put(k.to, k.m)); if (apart) for (const Solid& s : shape[i].solid) if (!window(s) && stretch(s, scale)) kid(put_round(s, scale, {}, 1));
+      if (u.mesh < 0 && kids.empty()) return -1; std::string s = Glb::matrix(m); if (u.mesh >= 0) s += ",\"mesh\":" + std::to_string(u.mesh); if (!kids.empty()) s += ",\"children\":[" + kids + "]"; return g.add_node(s); };
+    for (auto* q : c.child) { M m = q->m; m.t = m.t - from; const int id = put(q->to, m); if (id >= 0) g.top.push_back(id); }
+    auto tell = [&](const Stored& u) { g.drawn += u.times * u.triangles; if (u.times > 1) g.shared += u.times * u.triangles; }; for (auto& [i, u] : used) tell(u); for (auto& [k, u] : round) tell(u);
+    // Lamps: just outside the body that shines
+    for (auto* l : c.lamp) { const V p{l->at[0], l->at[1], l->at[2]}, aim{l->aim[0], l->aim[1], l->aim[2]}; const bool spot = l->edge > -.99; const V out = spot && len(aim) > 0 ? unit(aim) : V{0, -1, 0}; g.lamp(p + out * (l->size * 1.05 + .01) - from, aim, l->power, l->edge, l->full); }
+    std::map<int, int> known; for (auto& [p, on] : c.pane) put_pane(g, known, *p, on, from);
+    char id[32]; snprintf(id, sizeof id, "-%+d%+d", key[0], key[1]); place(g, cells.size() == 1 ? name : name + id, from, 6); std::lock_guard l(lock); sum.join(count); };
+  vector<std::pair<std::array<int, 2>, const Cell*>> job; for (auto& [k, c] : cells) job.push_back({k, &c}); std::sort(job.begin(), job.end(), [](auto& a, auto& b) { return a.second->solid.size() + a.second->child.size() * 20 > b.second->solid.size() + b.second->child.size() * 20; });
+  std::atomic<size_t> next{0}; std::string wrong; vector<std::thread> pool; for (unsigned i = 0; i < std::max(1u, std::thread::hardware_concurrency()); i++) pool.emplace_back([&] { for (size_t j; (j = next++) < job.size();) try { make(job[j].first, *job[j].second); } catch (const std::exception& e) { std::lock_guard l(lock); wrong = e.what(); } }); for (auto& t : pool) t.join(); if (!wrong.empty()) throw std::runtime_error(wrong);
+
+  FILE* out = fopen((folder + "places.json").c_str(), "w"); if (!out) throw std::runtime_error("cannot write places.json"); fputs("{\"version\": 1, \"places\": [\n", out); bool first = true; for (auto& [id, line] : places) { fprintf(out, "%s%s", first ? "" : ",\n", line.c_str()); first = false; } fputs("\n]}\n", out); if (fclose(out)) throw std::runtime_error("cannot write places.json");
+  double lumens = 0; for (Lamp& l : lamp) { const double a = std::clamp(double(l.edge), 0., .999), b = std::clamp(double(l.full), .001, 1.); lumens += 250 * bright(l.power) * 4 * M_PI * (l.edge > -.99 ? (1 - .5 * (a + b)) / 2 : 1); }
+  const V home = frame[0] + frame[1] * middle.x + frame[2] * middle.y + frame[3] * middle.z;
+  printf("{\"name\": \"%s\", \"old_position\": [%.3f, %.3f, %.3f], \"old_middle\": [%.6f, %.6f, %.6f], \"objects\": %zu, \"triangles_drawn\": %zu, \"triangles_stored\": %zu, \"share_repeated\": %.3f, \"largest_error_mm\": %.2f, \"lamps\": %zu, \"lamp_lumens\": %.0f, \"windows_lit_evening\": %zu, \"windows_lit_all_night\": %zu, \"windows_dark\": %zu, \"window_lumens\": %.0f, \"materials\": %zu, \"megabytes\": %.1f,\n \"solids\": {",
+    name.c_str(), home.x, home.y, home.z, middle.x, middle.y, middle.z, places.size(), drawn, stored, double(shared) / std::max<size_t>(1, drawn), *std::max_element(sum.worst, sum.worst + Kinds) * 1000, lamp.size(), lumens, lit, all_night, dark, window_lumens, materials, bytes / 1e6);
+  first = true; for (int i = 0; i < Kinds; i++) if (sum.kind[i]) printf("%s\"%s\": [%zu, %.2f]", first ? "" : ", ", KIND[i], sum.kind[i], sum.worst[i] * 1000), first = false; printf("}, \"failed\": {"); first = true; for (auto& [w, c] : sum.failed) printf("%s\"%s\": %zu", first ? "" : ", ", w.c_str(), c), first = false; printf("}}\n");
+  return sum.failed.empty() ? 0 : 1;
 } catch (const std::exception& e) { fprintf(stderr, "%s\n", e.what()); return 1; }
