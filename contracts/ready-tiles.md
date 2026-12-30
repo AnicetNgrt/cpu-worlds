@@ -77,6 +77,13 @@ Other worlds the same: in the version down to cells of 4 km, in the store down t
 
 **The store** is a folder of files on several VMs in the private network, every tile on two of them. Finest tiles that nobody read for 30 days may be deleted, they can be made again.
 
+**Planets' answers, 31 December.** Numbers marked * are guesses until the first piece has run.
+- **Causes a finished tile reads:** ground, water, lake; rock, crack spacing, bed thickness, bed height; loose, grain, roundness, soil, dust, wetness; sand, share of it under grass; plant kind, cover, height, health, tree cover, needle share, lichen; distance to the shore, wash, beach; on worlds with lava heat, sulphur, melt, age. Snow depth and drift go into the snow tile. Warmth, its swing, rain and wind change slowly and stay at 3.8 km, read smoothly. About 30 bytes a cell, about 14 packed*. The open sea has only ground: about 500 of the 1,260 million cells at 1 km carry the rest, 7 GB*.
+- **Work:** about 8 CPU hours for 4096 x 4096 cells through all laws*, so 200 for all land at 1 km, 8 for a region of 65 km at 16 m, 3,500 for all land at 240 m. Measured numbers by 02:30 UTC.
+- **From 1 km to 1 m:** no rule does this well enough today. [`land-detail.hpp`](../game/scene/render/land-detail.hpp) is made for 16 m and finer. Between, slopes must be cut by their own water, and ground made by averages of 1 km looks like crumpled foil. So planets simulates all land down to 240 m ahead, and 15 m round players' usual ways and the 51 places. From 240 to 15 m the finished-tile rule calls [`refine()`](../planets/refine/refine.hpp): it lays the streams of the coarse cell and cuts their slopes, reads only the parent and its border, and is being made better. Points chosen by chance judge it, see [`KINDS.md`](../planets/KINDS.md).
+- **Worlds:** Pelagos 10,000 km, land in part from causes, the rest old rules; Glacia 11,000 km and Vesper 14,000 km, whole maps from causes, near ground old; Cinder 1,420 km, old, causes on a branch; Aurelia 16,000 km has no ground. A piece that is not there yet keeps today's ground, whole continents at a time.
+- **First set for the road:** square B1 with its wider levels, as cause tiles, 02:00 UTC*, from planets' world machine.
+
 **Until drawing from tiles is live**, the old file `PERI_LAND` stays, at 4 GB at most for all regions together, because every drawing VM holds it in memory. New regions go into the store as causes and wait there.
 
 ## Open
