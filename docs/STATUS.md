@@ -16,8 +16,8 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **Live for players:** nothing yet. The engine does not call any of it so far.
 **Numbers:** rivers take 100 s for the whole planet in 15 km cells. Materials take 23 to 32 ns per pixel at 3 m and up to 181 at 0.3 mm (goal 60). Colour stays within 6% and brightness within 25% between distances (goal 5%).
 **Still fake:** refined hills look like melted clay with nothing new nearer than 16 m; rock colours are bland; dunes and volcanoes too even. Full list, worst first: [findings](../planets/check/FINDINGS.md).
-**Late:** the crust of Pelagos, so whole Pelagos waits.
-**Next:** whole Pelagos in grey, then one region at all 24 distances.
+**First whole Pelagos** from plates to rivers in 15 km cells, 5 minutes after the crust, in grey. Plates, ridges and arcs read as real. Coasts and old ridges still have saw teeth, and most land is one high rough table without great plains.
+**Next:** the same at 3.8 km, then one region at all 24 distances.
 
 ## Platform
 
