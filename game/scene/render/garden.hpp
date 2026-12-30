@@ -4178,7 +4178,7 @@ struct Garden {
                 const float water=std::clamp(1.f-dry+.35f*marsh+.26f*patch,0.f,1.f);
                 Vec stalk=pigment.apply(blend(Vec{.529f,.432f,.212f},Vec{.278f,.452f,.156f},water));
                 if(q.mat>0.f){
-                    const Vec local=blend(Vec{.565f,.412f,.182f},Vec{.195f,.391f,.092f},water);
+                    const Vec local=blend(Vec{.510f,.445f,.350f},Vec{.235f,.360f,.165f},water);
                     stalk=blend(stalk,pigment.apply(site.pasture.straw(local,water,zone)),q.mat);
                 }
                 q.ink={stalk,blend(stalk,Vec{.631f,.518f,.309f},.39f),patch,

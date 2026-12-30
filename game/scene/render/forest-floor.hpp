@@ -474,7 +474,7 @@ inline void meadow(const Frame& f,const Intersection& hit,V d,const terrestrial:
         const F lift_=1.f+open*airy*living*((1.f-.49f*wood)/(1.f-.49f*shade)-1.f);
         // The colour of the ground is a mean of live blades and of the straw and soil at their feet. Seen from the side the
         // blades hide both. So the far tussocks wear the colour of the live blades alone, taken back out of that mean.
-        const V straw=V(.537f,.445f,.241f),spent=mix(c.soil*c.soil,straw*straw,.47f+.36f*c.dry),herb=c.herb*c.herb;
+        const V straw=V(.520f,.455f,.345f),spent=mix(c.soil*c.soil,straw*straw,.47f+.36f*c.dry),herb=c.herb*c.herb;
         const V raw=(herb-spent*(1.f-living))*(1.f/hi(.25f,living));
         const V blades(hi(.45f*herb.x,lo(herb.x,raw.x)),hi(.8f*herb.y,lo(1.1f*herb.y,raw.y)),hi(.3f*herb.z,lo(herb.z,raw.z)));
         const F upright=.9f*open*herbs*smooth(.25f,.65f,living)*(1.f-.4f*over);

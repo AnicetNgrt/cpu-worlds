@@ -446,7 +446,10 @@ __attribute__((flatten)) inline V shade(const Frame& f,const Intersection& hit,V
         }
         // The individual stems or the filtered crown layer will be
         // illuminated separately above this exposed receiver.
-        sample->gain=mix(V(1),tone(divide(local,soil+rock+herb+snow)),transition);
+        // Gullies and crests keep their light and dark. The hue is that of the soil, rock and plants of the place, so only a quarter of the shift stays.
+        const V under=soil+rock+herb+snow,ratio=divide(local,under);const F even=dot(local,photopic)/hi(.00001f,dot(under,photopic));
+        // Beyond a pixel of 60 m these marks are smaller than what the relief itself shows, and fade to their mean.
+        sample->gain=mix(V(1),tone(mix(V(even,even,even),ratio,.25f)),transition*(1.f-.8f*smooth(60.f,300.f,width)));
         const Mask exposed=bare>0.f;
         if(any(exposed)){
             const F share=transition*bare*(.68f+.32f*broken);

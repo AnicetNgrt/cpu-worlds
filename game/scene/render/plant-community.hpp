@@ -168,8 +168,8 @@ template<class T> inline T tussocks(T metres,T faced){return ramp((metres-18.f)*
 template<class T> inline T bank(T cover,T margin){return ramp(2.f*cover*ramp((4.8f-margin)*.259f));}
 // The part of the red in heath::colony() that comes from dry scrub. Water in the ground takes it away.
 template<class T,class Pools> inline T scrubRed(const Pools& p,T latitude2){
-    const T cold=ramp((latitude2-.213f)*2.31f),scrub=.683f*T(p.scrub)*(1.f-cold);
-    return scrub/(scrub+.93f*T(p.tundra)+.79f*cold*T(p.sedges)+1.e-6f);
+    const T cold=ramp((latitude2-.213f)*2.31f),scrub=.20f*T(p.scrub)*(1.f-cold);
+    return scrub/(scrub+.34f*T(p.tundra)+.26f*cold*T(p.sedges)+1.e-6f);
 }
 // How far this air reaches: over the whole low land of the warm belt, beside rivers and lagoons as well.
 template<class T> inline T seaAir(T latitude2,T above){
@@ -239,9 +239,9 @@ template<class T> inline T standing(T herbs,T woodland,T dry,T grant){
 template<class Color,class T> inline Color straw(Color local,T moisture,T age,
         T grass,T tundra,T scrub,T sedges){
     const T total=grass+tundra+scrub+sedges;
-    const Color donor{.547f*grass+.419f*tundra+.567f*scrub+.175f*sedges,
-                      .509f*grass+.395f*tundra+.387f*scrub+.383f*sedges,
-                      .208f*grass+.271f*tundra+.208f*scrub+.187f*sedges};
+    const Color donor{.420f*grass+.345f*tundra+.405f*scrub+.245f*sedges,
+                      .430f*grass+.345f*tundra+.380f*scrub+.345f*sedges,
+                      .265f*grass+.245f*tundra+.275f*scrub+.195f*sedges};
     constexpr float deposit=.072f*255.f;
     const T inv=1.f/(total+deposit);
     const T fresh=unit(age+.16f*moisture);
@@ -251,9 +251,9 @@ template<class Color,class T> inline Color straw(Color local,T moisture,T age,
         const T mature=((mass+deposit*tissue)*inv)*response;
         return in+f*(mature-in);
     };
-    return {channel(local.x,donor.x,.557f,.164f,1.106f-.315f*fresh),
-            channel(local.y,donor.y,.426f,.299f,.874f+.346f*fresh),
-            channel(local.z,donor.z,.227f,.091f,.911f+.18f*moisture)};
+    return {channel(local.x,donor.x,.500f,.235f,1.106f-.315f*fresh),
+            channel(local.y,donor.y,.430f,.290f,.874f+.346f*fresh),
+            channel(local.z,donor.z,.300f,.165f,.911f+.18f*moisture)};
 }
 // Same tissue response for single shoots and unresolved colonies.
 template<class T> inline T shootWater(T stress,T marsh,T patch){
@@ -264,8 +264,8 @@ template<class T> inline T shootAge(T zone,T water,T grass,T patch){
 }
 template<class Color,class T> inline Color culm(T moisture,T age,
         T grass,T tundra,T scrub,T sedges){
-    const Color raw{.565f+moisture*(.195f-.565f),.412f+moisture*(.391f-.412f),
-                    .182f+moisture*(.092f-.182f)};
+    const Color raw{.510f+moisture*(.235f-.510f),.445f+moisture*(.360f-.445f),
+                    .350f+moisture*(.165f-.350f)};
     return straw(raw,moisture,age,grass,tundra,scrub,sedges);
 }
 // Share of whole blades that have cured on the stalk in dry ground. Three
@@ -282,7 +282,7 @@ template<class Color,class T> inline Color tipAverage(Color living,T water){
         const T mid=(c+cure*(dead-c))*.975f;
         return mid+f*(spent-mid);
     };
-    return {channel(living.x,.567f,.515f),channel(living.y,.471f,.451f),channel(living.z,.241f,.238f)};
+    return {channel(living.x,.560f,.515f),channel(living.y,.480f,.451f),channel(living.z,.350f,.340f)};
 }
 template<class T> struct Site {
     T green,straw,wax,bud,shade;

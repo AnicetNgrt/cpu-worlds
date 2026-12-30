@@ -19,8 +19,8 @@ template<class T> inline Dye<T> colony(const ecology::Pools<T>& p,T latitude){
     T meadow=p.shrubs();
     T open=T(1)-ecology::ease1((p.tree()-T(.078))*T(3.21));
     T cover=open*ecology::ease1((meadow-T(.024))*T(5.43))/(T(.072)+meadow);
-    T red=T(.93)*p.tundra+T(.683)*p.scrub*(T(1)-cold)+T(.79)*cold*p.sedges;
-    T wax=T(.91)*p.grass*(T(.19)+T(.81)*summer)+T(.83)*(T(1)-cold)*p.sedges+T(.59)*cold*p.scrub;
+    T red=T(.34)*p.tundra+T(.20)*p.scrub*(T(1)-cold)+T(.26)*cold*p.sedges;
+    T wax=T(.26)*p.grass*(T(.19)+T(.81)*summer)+T(.10)*(T(1)-cold)*p.sedges+T(.20)*cold*p.scrub;
     return {cover*red,cover*wax};
 }
 // Store both fractions in the existing four-byte alignment gap of

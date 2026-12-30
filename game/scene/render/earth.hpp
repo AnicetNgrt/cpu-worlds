@@ -27,17 +27,18 @@ enum Province {GRANITE,CHALK,RED_SANDSTONE,BASALT,OCHRE_CLAY,SLATE,YELLOW_LOESS,
 struct Rock {
     const char* name;
     float rock[3],rock2[3],soil[3],sand[3];   // face, second bed or vein, dry mineral soil, sand and silt: linear reflectance
+                                               // soil is half of the place, half of all others: rivers and wind mix it
     float bedded,bedMetres;                    // 0 massive .. 1 in layers, and how thick one layer is
     float blockMetres,stones,joints,soft;      // size of fallen blocks, stones per ground 0..1, open joints 0..1, rounded 0..1
 };
 inline constexpr Rock ROCK[PROVINCES]={
-    {"grey granite",  {.300f,.277f,.214f},{.385f,.317f,.221f},{.196f,.168f,.114f},{.455f,.415f,.345f},.05f,9.f, 3.0f,.55f,.70f,.25f},
-    {"white chalk",   {.620f,.600f,.535f},{.470f,.440f,.365f},{.400f,.360f,.280f},{.640f,.610f,.530f},.75f,1.6f, .50f,.40f,.35f,.45f},
-    {"red sandstone", {.330f,.170f,.108f},{.455f,.335f,.196f},{.330f,.185f,.115f},{.450f,.250f,.145f},1.0f,4.0f,1.40f,.35f,.45f,.30f},
-    {"black basalt",  {.102f,.102f,.088f},{.152f,.126f,.086f},{.212f,.158f,.100f},{.114f,.112f,.099f},.45f,7.0f, .70f,.85f,.90f,.10f},
-    {"ochre clay",    {.390f,.265f,.125f},{.275f,.150f,.082f},{.350f,.225f,.105f},{.480f,.340f,.175f},.35f,2.2f, .15f,.08f,.10f,.95f},
-    {"blue slate",    {.222f,.230f,.234f},{.295f,.280f,.240f},{.232f,.206f,.154f},{.275f,.275f,.268f},.95f, .4f, .35f,.75f,.60f,.05f},
-    {"yellow loess",  {.480f,.395f,.255f},{.355f,.280f,.170f},{.410f,.330f,.205f},{.530f,.440f,.285f},.20f,3.0f, .10f,.05f,.05f,1.0f},
+    {"grey granite",  {.300f,.277f,.214f},{.385f,.317f,.221f},{.250f,.201f,.134f},{.455f,.415f,.345f},.05f,9.f, 3.0f,.55f,.70f,.25f},
+    {"white chalk",   {.620f,.600f,.535f},{.470f,.440f,.365f},{.352f,.297f,.217f},{.640f,.610f,.530f},.75f,1.6f, .50f,.40f,.35f,.45f},
+    {"red sandstone", {.330f,.170f,.108f},{.455f,.335f,.196f},{.317f,.209f,.134f},{.450f,.250f,.145f},1.0f,4.0f,1.40f,.35f,.45f,.30f},
+    {"black basalt",  {.102f,.102f,.088f},{.152f,.126f,.086f},{.258f,.196f,.127f},{.114f,.112f,.099f},.45f,7.0f, .70f,.85f,.90f,.10f},
+    {"ochre clay",    {.360f,.283f,.190f},{.262f,.188f,.128f},{.318f,.253f,.182f},{.460f,.372f,.262f},.35f,2.2f, .15f,.08f,.10f,.95f},
+    {"blue slate",    {.222f,.230f,.234f},{.295f,.280f,.240f},{.268f,.220f,.154f},{.275f,.275f,.268f},.95f, .4f, .35f,.75f,.60f,.05f},
+    {"yellow loess",  {.480f,.395f,.255f},{.355f,.280f,.170f},{.357f,.282f,.179f},{.530f,.440f,.285f},.20f,3.0f, .10f,.05f,.05f,1.0f},
 };
 // What the caller knows about the spot. Defaults: a dry, level, temperate plain.
 template<class T> struct Spot {
@@ -168,10 +169,10 @@ template<class T> inline Ground<T> ground(T nx,T ny,T nz,const Spot<T>& s,T span
     soil=blend(soil,c[0],sat(steep*.75f+smooth(0.f,-1.f,s.hollow)*.35f));
     static constexpr float IRON[PROVINCES]={.50f,.42f,0.f,1.f,.55f,.60f,.35f};
     T iron(0.f);for(int k=0;k<PROVINCES;k++)iron=iron+g.weight[k]*IRON[k];
-    const T laterite=iron*smooth(13.f,22.f,s.celsius)*smooth(.10f,.34f,damp)*(T(1.f)-smooth(.80f,.98f,damp)*.6f);
-    const Rgb<T> red{T(.590f),T(.375f),T(.255f)};
-    const T early=g.weight[BASALT]*smooth(13.f,22.f,s.celsius)*smooth(.02f,.26f,damp)*(T(1.f)-smooth(.80f,.98f,damp)*.6f);
-    soil=blend(soil,red,hi(laterite*.80f,early*.60f));c[0]=blend(c[0],red,laterite*.34f);c[1]=blend(c[1],red,laterite*.45f);c[3]=blend(c[3],red*T(1.08f),laterite*.45f);
+    const T laterite=iron*smooth(13.f,22.f,s.celsius)*smooth(.35f,.70f,damp)*(T(1.f)-smooth(.80f,.98f,damp)*.6f);
+    const Rgb<T> red{T(.490f),T(.370f),T(.280f)};
+    const T early=g.weight[BASALT]*smooth(13.f,22.f,s.celsius)*smooth(.28f,.60f,damp)*(T(1.f)-smooth(.80f,.98f,damp)*.6f);
+    soil=blend(soil,red,hi(laterite*.45f,early*.35f));c[0]=blend(c[0],red,laterite*.34f);c[1]=blend(c[1],red,laterite*.45f);c[3]=blend(c[3],red*T(1.08f),laterite*.45f);
     g.scree=blend(blend(c[0],c[1],T(.25f)),c[2],T(.22f));
     g.scree=g.scree*T(1.05f);                                 // fresh breaks are paler than old faces
     g.rock=wetted(c[0],s.wet);g.rock2=wetted(c[1],s.wet);g.soil=wetted(soil,s.wet);g.sand=wetted(c[3],s.wet);g.scree=wetted(g.scree,s.wet);

@@ -87,7 +87,7 @@ template<class Emit,class Miss=EveryBlade> static void runners(Vec center,Vec up
     const float cure=community::cured(water);
     Vec cured=living,faded=living;
     if(cure>0.f){
-        cured=blend(living,Vec{.567f,.471f,.241f},.85f);
+        cured=blend(living,Vec{.560f,.480f,.350f},.85f);
         faded=blend(living,Vec{.36f,.39f,.23f},.85f);
     }
     // The draws of sixteen blades, then one look at where they all stand.
@@ -161,7 +161,7 @@ template<class Emit,class Miss=EveryBlade> static void runners(Vec center,Vec up
         const float lot=41.f*turn-std::floor(41.f*turn);
         const Vec pigment0=scale(lot<cure?lot<.25f*cure?faded:cured:living,tone);
         const float cut=far.foot>0.f?FarBlades::turn(far.foot,.618034f*k+.159155f*startAngle+.37f):0.f;
-        const Vec pigment1=scale(blend(pigment0,Vec{.567f,.471f,.241f},dry),1.234f);      // with the foot below the mean of community::tipAverage()
+        const Vec pigment1=scale(blend(pigment0,Vec{.560f,.480f,.350f},dry),1.234f);      // with the foot below the mean of community::tipAverage()
         // Advance the local tangent by equal angles. Integrate the
         // loaded directions at constant arclength, with a clamped root.
         constexpr int spans=3;

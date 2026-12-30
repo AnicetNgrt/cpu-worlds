@@ -333,7 +333,7 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     const F filled=sat(growth.live/hi(.001f,c.sward));
     const F shelter=sat(.12f+.38f*c.sward+.25f*wood);
     const V livePower=blades*blades*(1.f-.49f*shelter);
-    const V litter=V(.537f,.445f,.241f);
+    const V litter=V(.520f,.455f,.345f);
     const V spent=mix(c.soil*c.soil,litter*litter,.47f+.36f*c.dry);
     const V population=terrestrial::rootPower(mix(spent,livePower,filled));
     c.herb=newland::sward(population,frame,hit,n,h,support);
@@ -1028,7 +1028,9 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
                         const F sorted=sat(.5f*s.desertPan+.5f*s.desertRock);
                         const F armor=(1.f-sat(s.desertSand))*(1.f-sorted);
                         const V floorPower=mix(power(geo.rock),power(geo.scree),sat(1.f-slope));
-                        const V residue=mix(power(geo.soil),floorPower,sat(.16f+.57f*slope+.25f*armor));
+                        const F ledge=sat(.16f+.57f*slope+.25f*armor);
+                        // Water, warmth and age make the soil; the rock under it adds a fifth of the colour, more where the ground is bare and steep.
+                        const V residue=mix(mix(power(column.soil),power(geo.soil),.20f),mix(power(column.bedrock),floorPower,.30f+.45f*sat(1.6f*slope)),ledge);
                         const V grains=mix(power(geo.sand),power(geo.scree),armor*.66f);
                         exposed=mineralFloor(column,exposed,residue,grains,bareSand,dryLand);
                         recruitment=recruitment*(1.f-bareSand);

@@ -121,12 +121,12 @@ inline constexpr Vec chlorophyll[8]={
 };
 inline constexpr Vec ecotypes[families+1]={
     {1.f,1.f,1.f},            // resident
-    {.964f,1.029f,1.327f},    // wax bloom
+    {.964f,1.000f,1.160f},    // wax bloom
     {.839f,.957f,1.063f},     // shade
     {1.139f,1.006f,.843f},    // carotenoid
     {1.207f,.943f,.872f},     // persistent dry sheath
-    {1.438f,.716f,.881f},     // scarlet
-    {1.011f,.842f,1.543f},    // indigo
+    {1.200f,.880f,.900f},     // red-brown
+    {.960f,.930f,1.080f},     // grey bloom
     {1.180f,1.125f,.790f}     // birch, see birch.hpp
 };
 template<class T> inline Pool<T> niche(const Pool<T>& p,int form,T exposure){

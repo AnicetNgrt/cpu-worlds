@@ -151,32 +151,30 @@ inline Column sample(V n,const climate::Air& air,const ecology::Field& g,const p
     c.grass=(floor-c.rock)*herb;
     c.soilCover=hi(0.f,floor-c.rock-c.grass);
     c.cover=c.grass+c.trees;
-    // Oxide, humus, pale salt-rich grit and weathered grey substrate
-    // share the same water supply and loading as the plant succession.
-    F weather=sat(.271f+.347f*air.sediment+.184f*air.convergence+.217f*young);
-    F oxide=sat(.252f+.411f*c.dry+.358f*air.sediment-.268f*c.moisture);
-    V sand=mix(V(.631f,.473f,.311f),V(.914f,.833f,.677f),weather);
-    V red=mix(V(.489f,.299f,.177f),V(.741f,.532f,.293f),weather);
-    V pale=mix(sand,red,oxide);
-    V humus=mix(V(.164f,.126f,.071f),V(.387f,.273f,.151f),weather);
-    c.bedrock=mix(V(.231f,.229f,.237f),V(.681f,.612f,.499f),weather);
-    c.bedrock=mix(c.bedrock,red,oxide*(1.f-.73f*young));
-    c.soil=mix(pale,humus,smooth(.20f,.753f,c.moisture));
-    c.soil=mix(c.soil,sand,smooth(147.f,0.f,c.elevation)*(1.f-.72f*reserve));
-    V herbs=V(.547f,.509f,.208f)*g.grass+V(.419f,.395f,.271f)*g.tundra+
-            V(.567f,.387f,.208f)*g.scrub+V(.175f,.383f,.187f)*g.sedges;
-    V litter=mix(V(.557f,.426f,.227f),V(.164f,.299f,.091f),c.moisture);
+    // Soil by its water, warmth and age. Linear reflectance, from the greyer half of real soils: the step to the screen adds a third to
+    // every colour. Iron reddens old, warm land that is sometimes wet; young slopes stay grey; humus darkens what stays damp and cool; under rain forest the red clay shows through.
+    F warmth=smooth(8.f,23.f,c.temperature),old=1.f-young;
+    F iron=warmth*(.30f+.70f*old)*(.35f+.65f*smooth(.05f,.35f,c.moisture));
+    V dust=mix(V(.300f,.262f,.208f),V(.290f,.226f,.164f),iron),brown=mix(V(.168f,.142f,.108f),V(.176f,.134f,.095f),iron);
+    V humus=mix(V(.064f,.055f,.042f),V(.112f,.084f,.060f),iron);
+    F parched=smooth(.45f,.90f,c.dry),damp=smooth(.30f,.70f,c.moisture)*(1.f-parched);
+    c.soil=rootPower(mix(mix(brown,dust,parched),humus,damp));
+    // Bare rock: grey where it breaks fresh, under a brown crust of iron and manganese where it has lain dry.
+    c.bedrock=rootPower(mix(V(.205f,.192f,.170f),mix(V(.222f,.186f,.144f),V(.200f,.154f,.114f),iron),parched*(.35f+.65f*old)));
+    V herbs=V(.420f,.430f,.265f)*g.grass+V(.345f,.345f,.245f)*g.tundra+
+            V(.405f,.380f,.275f)*g.scrub+V(.245f,.345f,.195f)*g.sedges;
+    V litter=mix(V(.500f,.430f,.300f),V(.235f,.290f,.165f),c.moisture);
     c.herb=(herbs+litter*.072f)*(1.f/(.072f+meadow));
     // Productive woodland returns dark litter to the mineral floor.
     // The understorey retains chlorophyll where a humid rooting column
     // shelters it from the summer drought of an open grassland.
     F woodland=smooth(.049f,.428f,c.trees)*smooth(.755f,.107f,c.dry)*smooth(.196f,.505f,c.moisture);
     c.soil=c.soil*mix(V(1),V(.63f,.741f,.814f),woodland);
-    c.herb=c.herb*mix(V(1),V(.439f,.712f,.851f),woodland);
+    c.herb=c.herb*mix(V(1),V(.640f,.780f,.760f),woodland);
     // Shaded woodland keeps its sheltered litter. Open living blades
     // and their projected material inherit one community response.
     if(rebuild||cover::active.heath())c.herb=heath::colony(g,latitude).apply(c.herb);
-    c.snow=mix(V(.682f,.773f,.839f),V(.938f,.962f,.996f),sat(.41f+.627f*deposit-.237f*oxide));
+    c.snow=mix(V(.682f,.773f,.839f),V(.938f,.962f,.996f),sat(.30f+.627f*deposit));
     if(!defer||!cover::active.roots){
         F h=7790.f+c.elevation;
         auto forest=stand(c,n,h,rebuild||cover::active.regional(),rebuild||cover::active.grouped());
