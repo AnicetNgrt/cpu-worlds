@@ -6,10 +6,10 @@ namespace cw::vox {
 struct City { std::vector<std::shared_ptr<Tree>> meshes; Tree tree; size_t bytes() const { size_t n = tree.bytes(); for (auto& m : meshes) if (m) n += m->bytes(); return n; } };
 inline float length3(F3 a) { return std::sqrt(dot(a, a)); }
 // The mesh as flat pieces after a turn and stretch. Two triangles in one plane that share an edge become one piece.
-inline std::vector<Flat> flats(const Mesh& m, const F3* row) {
+inline std::vector<Flat> flats(const Mesh& m, const std::vector<bool>& sides, const F3* row) {
   std::vector<Flat> r; auto turn = [&](F3 p) { return row ? F3{dot(row[0], p), dot(row[1], p), dot(row[2], p)} : p; }; auto same = [](F3 a, F3 b) { return dot(a - b, a - b) < 1e-10f; };
   for (size_t i = 0; i + 2 < m.index.size(); i += 3) {
-    Flat f; for (int k = 0; k < 3; k++) f.v[k] = turn(m.at[m.index[i + k]]); f.v[3] = f.v[2]; f.normal = unit(cross(f.v[1] - f.v[0], f.v[2] - f.v[0])); f.material = m.material[i / 3]; if (dot(f.normal, f.normal) < 0.5f) continue;
+    Flat f; for (int k = 0; k < 3; k++) f.v[k] = turn(m.at[m.index[i + k]]); f.v[3] = f.v[2]; f.normal = unit(cross(f.v[1] - f.v[0], f.v[2] - f.v[0])); f.material = m.material[i / 3]; f.leaf = sides[f.material]; if (dot(f.normal, f.normal) < 0.5f) continue;
     if (i + 5 < m.index.size() && m.material[i / 3 + 1] == f.material) {
       F3 o[3]; for (int k = 0; k < 3; k++) o[k] = turn(m.at[m.index[i + 3 + k]]); bool done = false;
       for (int a = 0; a < 3 && !done; a++) for (int b = 0; b < 3 && !done; b++) if (same(f.v[a], o[(b + 1) % 3]) && same(f.v[(a + 1) % 3], o[b])) {  // the edge a, a+1 with the new corner behind it
@@ -22,20 +22,20 @@ inline std::vector<Flat> flats(const Mesh& m, const F3* row) {
   return r;
 }
 inline std::shared_ptr<City> make_city(const Object& o, Pool& pool) {
-  auto c = std::make_shared<City>(); std::vector<Look> looks; bool open_sided = false;
-  for (auto& m : o.materials) { Look l = surface(m.base, m.rough); l.v[METAL] = m.metal; l.v[EMIT] = m.emit.x; l.v[EMIT + 1] = m.emit.y; l.v[EMIT + 2] = m.emit.z; looks.push_back(l); open_sided |= m.two_sided; }
+  auto c = std::make_shared<City>(); std::vector<Look> looks; std::vector<bool> sides;
+  for (auto& m : o.materials) { Look l = surface(m.base, m.rough); l.v[METAL] = m.metal; l.v[EMIT] = m.emit.x; l.v[EMIT + 1] = m.emit.y; l.v[EMIT + 2] = m.emit.z; looks.push_back(l); sides.push_back(m.two_sided); }
   // One set of pieces per mesh; a part stretched unevenly gets its own.
   struct Set { std::vector<Flat> t; std::vector<int> parts; }; std::vector<Set> sets(o.meshes.size()); std::vector<Instance> parts; std::vector<int> set_of;
-  for (size_t i = 0; i < o.meshes.size(); i++) sets[i].t = flats(o.meshes[i], nullptr);
+  for (size_t i = 0; i < o.meshes.size(); i++) sets[i].t = flats(o.meshes[i], sides, nullptr);
   for (auto& p : o.parts) {
     F3 col[3] = {{p.row[0].x, p.row[1].x, p.row[2].x}, {p.row[0].y, p.row[1].y, p.row[2].y}, {p.row[0].z, p.row[1].z, p.row[2].z}}; float a = length3(col[0]), b = length3(col[1]), d = length3(col[2]); Instance in{}; in.tint[0] = in.tint[1] = in.tint[2] = 1; int s = p.mesh;
-    if (std::max({a, b, d}) > 1.001f * std::min({a, b, d})) { s = int(sets.size()); sets.push_back({flats(o.meshes[p.mesh], p.row), {}}); in.scale = 1; in.m[0] = in.m[5] = in.m[10] = 1; }
+    if (std::max({a, b, d}) > 1.001f * std::min({a, b, d})) { s = int(sets.size()); sets.push_back({flats(o.meshes[p.mesh], sides, p.row), {}}); in.scale = 1; in.m[0] = in.m[5] = in.m[10] = 1; }
     else { in.scale = a; for (int k = 0; k < 3; k++) in.m[k * 4] = p.row[k].x, in.m[k * 4 + 1] = p.row[k].y, in.m[k * 4 + 2] = p.row[k].z; }
     in.m[3] = p.move.x; in.m[7] = p.move.y; in.m[11] = p.move.z; sets[s].parts.push_back(int(parts.size())); set_of.push_back(s); parts.push_back(in);
   }
   c->meshes.resize(sets.size());
   auto assemble = [&] {
-    pool.run(int(sets.size()), VISIBLE, [&](int i, int, Costs&) { if (!sets[i].parts.empty()) c->meshes[i] = tree_of(sets[i].t, looks, open_sided); });
+    pool.run(int(sets.size()), VISIBLE, [&](int i, int, Costs&) { if (!sets[i].parts.empty()) c->meshes[i] = tree_of(sets[i].t, looks); });
     c->tree = Tree{}; for (size_t i = 0; i < parts.size(); i++) parts[i].tree = c->meshes[set_of[i]].get(); c->tree.instances = parts; grow_instances(c->tree);
   };
   assemble();

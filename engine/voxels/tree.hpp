@@ -27,7 +27,7 @@ struct alignas(64) Node {
 struct alignas(64) Polygons {  // up to 16 flat pieces with four corners, one for each child of a node that is one
   float v[4][3][16];           // corner, axis
   float normal[3][16], open[16];
-  uint16_t look[16]; bool two_sided;
+  uint16_t look[16], two_sided;     // two_sided: one bit each
 };
 struct Tree;
 struct Instance { float m[12]; const Tree* tree; float scale; float tint[3]; };  // m: rows of the step from the instance's axes to the tree's axes
@@ -46,11 +46,11 @@ struct Tree {
   std::vector<Polygons> polygons;
   std::vector<Look> materials;   // for polygons
   std::vector<Instance> instances;
-  Look look; Box box; float cover[3] = {}, size = 0; bool solid = false;  // the whole tree seen as one brick
+  Look look; Box box; float cover[3] = {}, size = 0, soft = 1; bool solid = false;  // the whole tree seen as one brick. soft: how much larger than usual its filtered bricks may be
   const Ground* ground = nullptr;
   size_t bytes() const { return nodes.size() * sizeof(Node) + looks.size() * sizeof(Look) + polygons.size() * sizeof(Polygons) + instances.size() * sizeof(Instance); }
 };
-struct Flat { F3 v[4]; F3 normal; float open = 1; uint16_t material = 0; };  // a triangle repeats its last corner
+struct Flat { F3 v[4]; F3 normal; float open = 1; uint16_t material = 0; bool leaf = false; };  // a triangle repeats its last corner. leaf: seen from both sides, may lie at random
 
 // One brick while a tree is being built.
 struct Brick { Box box; Look look; float area[3] = {}; float weight = 0; float size = 0; uint32_t child = 0; int material = -1; };
@@ -134,19 +134,19 @@ inline void cut(const Flat& f, std::vector<Flat>& out, int depth = 0) {
   Flat a = f, b = f; if (u > v) { F3 m = (f.v[0] + f.v[1]) * 0.5f, n = (f.v[2] + f.v[3]) * 0.5f; a.v[1] = m; a.v[2] = n; b.v[0] = m; b.v[3] = n; } else { F3 m = (f.v[1] + f.v[2]) * 0.5f, n = (f.v[3] + f.v[0]) * 0.5f; a.v[2] = m; a.v[3] = n; b.v[1] = m; b.v[0] = n; }
   cut(a, out, depth + 1); cut(b, out, depth + 1);
 }
-inline std::shared_ptr<Tree> tree_of(const std::vector<Flat>& given, const std::vector<Look>& materials, bool two_sided) {
+inline std::shared_ptr<Tree> tree_of(const std::vector<Flat>& given, const std::vector<Look>& materials) {
   auto t = std::make_shared<Tree>(); t->materials = materials; std::vector<Flat> all; all.reserve(given.size());
-  if (two_sided) all = given; else for (auto& g : given) cut(g, all);
+  for (auto& g : given) if (g.leaf) all.push_back(g); else cut(g, all);
   std::vector<Box> boxes(all.size()); for (size_t i = 0; i < all.size(); i++) for (F3 p : all[i].v) boxes[i].add(p);
   grow(*t, boxes, 1, [&](const std::vector<int>& order, int from, int) {
     const Flat& q = all[order[from]]; Brick b; b.box = boxes[order[from]]; b.material = q.material; b.look = materials[q.material]; float* l = b.look.v; l[NORMAL] = q.normal.x; l[NORMAL + 1] = q.normal.y; l[NORMAL + 2] = q.normal.z; l[OPEN] = q.open;
     F3 n = cross(q.v[2] - q.v[0], q.v[3] - q.v[1]) * 0.5f; if (dot(q.v[3] - q.v[2], q.v[3] - q.v[2]) == 0) n = cross(q.v[1] - q.v[0], q.v[2] - q.v[0]) * 0.5f; b.weight = std::sqrt(dot(n, n)); b.area[0] = std::fabs(n.x); b.area[1] = std::fabs(n.y); b.area[2] = std::fabs(n.z);
-    F3 d = b.box.hi - b.box.lo; float side[3] = {d.x, d.y, d.z}; std::sort(side, side + 3); b.size = two_sided ? side[2] : side[1]; b.child = child_of(POLYGONS, order[from], !two_sided); return b;
+    F3 d = b.box.hi - b.box.lo; float side[3] = {d.x, d.y, d.z}; std::sort(side, side + 3); b.size = q.leaf ? side[2] : side[1]; b.child = child_of(POLYGONS, order[from], !q.leaf); return b;
   });
   for (Node& n : t->nodes) {
     int block = -1; for (int i = 0; i < 16; i++) if (n.child[i] >> 29 == POLYGONS) {
-      if (block < 0) { block = int(t->polygons.size()); t->polygons.emplace_back(); memset(&t->polygons.back(), 0, sizeof(Polygons)); t->polygons.back().two_sided = two_sided; }
-      const Flat& q = all[n.child[i] & NUMBER]; Polygons& p = t->polygons[block]; for (int k = 0; k < 4; k++) p.v[k][0][i] = q.v[k].x, p.v[k][1][i] = q.v[k].y, p.v[k][2][i] = q.v[k].z; p.normal[0][i] = q.normal.x; p.normal[1][i] = q.normal.y; p.normal[2][i] = q.normal.z; p.open[i] = q.open; p.look[i] = q.material; n.child[i] = child_of(POLYGONS, block, !two_sided);
+      if (block < 0) { block = int(t->polygons.size()); t->polygons.emplace_back(); memset(&t->polygons.back(), 0, sizeof(Polygons)); }
+      const Flat& q = all[n.child[i] & NUMBER]; Polygons& p = t->polygons[block]; for (int k = 0; k < 4; k++) p.v[k][0][i] = q.v[k].x, p.v[k][1][i] = q.v[k].y, p.v[k][2][i] = q.v[k].z; p.normal[0][i] = q.normal.x; p.normal[1][i] = q.normal.y; p.normal[2][i] = q.normal.z; p.open[i] = q.open; p.look[i] = q.material; p.two_sided |= uint16_t(q.leaf << i); n.child[i] = child_of(POLYGONS, block, !q.leaf);
     }
   }
   return t;

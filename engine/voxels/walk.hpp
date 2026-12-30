@@ -35,13 +35,13 @@ template <bool SUN> struct Walk {
   float pixel = 1, limit = 1;                 // camera: size of a pixel at distance 1. sun: size of a point's footprint. limit: bricks below this many pixels are filtered
   float hx = 8, hy = 8; F16 cx, cy, wx, wy;   // the block's half size; each packet's middle and half size
   // Camera: 4 x 4 packets of 4 x 4 pixels. All arrays are packet by packet.
-  alignas(64) float near[4][256]; int who[4][256]; float left[256], first[256], deep[256]; __m512 sum[2][256]; F16 covered; int many[256];  // covered: 1 / distance behind which a packet sees nothing
+  alignas(64) float near[4][256]; int who[4][256]; float left[256], first[256], deep[256], bar[256]; __m512 sum[2][256]; F16 covered; int many[256];  // bar, covered: 1 / distance behind which a pixel, a packet sees nothing
   __m512 seen[SEEN]; Dots dot[256]; int seen_count = 0;           // looks of what was drawn; many: dots of each pixel
   // Sun: up to 16 packets of 16 points.
   F16 px[16], py[16], start[16], open[16]; M16 blocked[4][16], want[16]; F16 begin; float begins = 0, stop = 1e30f; M16 alive = 0xffff;
 
   void camera_begin() {
-    memset(near, 0, sizeof near); memset(who, -1, sizeof who); memset(sum, 0, sizeof sum); for (int i = 0; i < 256; i += 16) F16(1.f).store(left + i), F16(1e30f).store(first + i), F16(0.f).store(deep + i); memset(many, 0, sizeof many); covered = 0.f; seen_count = frame_count = depth = 0; hx = hy = 8; alive = 0xffff;
+    memset(near, 0, sizeof near); memset(who, -1, sizeof who); memset(sum, 0, sizeof sum); for (int i = 0; i < 256; i += 16) F16(1.f).store(left + i), F16(1e30f).store(first + i), F16(0.f).store(deep + i), F16(0.f).store(bar + i); memset(many, 0, sizeof many); covered = 0.f; seen_count = frame_count = depth = 0; hx = hy = 8; alive = 0xffff;
     cx = PX * 4.f; cy = PY * 4.f; wx = wy = 2.f;
   }
   // Points are in packets [0, count): px, py, start and want are set. Finds the bounds.
@@ -58,7 +58,7 @@ template <bool SUN> struct Walk {
   }
   void settle(int s) {  // after packet s changed
     if constexpr (SUN) { if (M16((open[s] < FULL) | (blocked[0][s] & blocked[1][s] & blocked[2][s] & blocked[3][s])) == 0xffff) alive &= ~(1u << s); }
-    else { int o = s * 16; F16 b = min(min(F16::load(near[0] + o), F16::load(near[1] + o)), min(F16::load(near[2] + o), F16::load(near[3] + o))); float c = _mm512_reduce_min_ps(pick(F16::load(left + o) < FULL, max(b, F16::load(deep + o)), b).v); covered = _mm512_mask_mov_ps(covered.v, M16(1u << s), _mm512_set1_ps(c)); }
+    else { int o = s * 16; F16 b = min(min(F16::load(near[0] + o), F16::load(near[1] + o)), min(F16::load(near[2] + o), F16::load(near[3] + o))); b = pick(F16::load(left + o) < FULL, max(b, F16::load(deep + o)), b); b.store(bar + o); float c = _mm512_reduce_min_ps(b.v); covered = _mm512_mask_mov_ps(covered.v, M16(1u << s), _mm512_set1_ps(c)); }
   }
   void run() {
     while (depth && alive) {
@@ -84,7 +84,7 @@ template <bool SUN> struct Walk {
     F16 X = middle(0), Y = middle(4), T = middle(8), EX = half(0), EY = half(4), ET = half(8), far = T + ET, close = max(T - ET, 0.f); I16 child = I16::load(n.child); M16 in = _mm512_test_epi32_mask(child.v, child.v);
     if constexpr (SUN) in &= (abs(X) <= EX + hx) & (abs(Y) <= EY + hy) & (far > begins) & (close < stop); else in &= (abs(X) <= mad(far, hx, EX)) & (abs(Y) <= mad(far, hy, EY)) & (far > 0.f);
     if (!in) return;
-    const F16 most = pick(_mm512_test_epi32_mask(child.v, _mm512_set1_epi32(SOLID)), F16(limit), F16(limit * 2.5f)) * (pixel / f.scale);  // leaves may be blurred more than walls
+    const F16 most = limit * f.tree->soft * pixel / f.scale;
     M16 small = in & (SUN ? F16::load(n.size) < most : F16::load(n.size) < most * close);
     if (small) filter(f, n, index, small, from, X, Y, T, EX, EY, close, r);
     in &= ~small; if (!in) return;
@@ -114,24 +114,26 @@ template <bool SUN> struct Walk {
       }
     } else {
       alignas(64) float t[16]; close.store(t); for (M16 m = small; m; m &= m - 1) { int i = __builtin_ctz(m); uint32_t b; memcpy(&b, &t[i], 4); uint64_t k = uint64_t(b) << 32 | uint32_t(i); int j = count++; while (j > 0 && key[j - 1] > k) key[j] = key[j - 1], j--; key[j] = k; }
-      uint32_t touched = 0;
+      uint32_t touched = 0; alignas(64) float cov[16]; covered.store(cov);
       for (int k = 0; k < count; k++) {
-        int i = int(key[k] & 15), ax = std::max(0, int(std::floor(x0[i] + 8))), bx = std::min(15, int(std::floor(x1[i] + 8))), ay = std::max(0, int(std::floor(y0[i] + 8))), by = std::min(15, int(std::floor(y1[i] + 8))), look = -1; const float z = 1 / qt[i]; const bool solid = n.child[i] & SOLID;
-        for (int b = ay; b <= by; b++) { float high = std::min(y1[i] + 8, b + 1.f) - std::max(y0[i] + 8, float(b)); for (int a = ax; a <= bx; a++) {
-          float share = high * (std::min(x1[i] + 8, a + 1.f) - std::max(x0[i] + 8, float(a))) * qf[i]; if (share < 0.002f) continue;
-          const int p = PLACE[b * 16 + a]; if (hidden(p, z)) continue;
-          if (look < 0) { if (seen_count == SEEN) { lost++; seen_count--; } look = seen_count++; seen[look] = shown(f, &f.tree->looks[index * 16 + i].v[0]); }
-          cover(p, qt[i], z, share, look, solid, touched);
-        } }
+        int i = int(key[k] & 15), ax = std::max(0, int(x0[i] + 8)), bx = std::min(15, int(std::floor(x1[i] + 8))), ay = std::max(0, int(y0[i] + 8)), by = std::min(15, int(std::floor(y1[i] + 8))), look = -1; const float z = 1 / qt[i]; const bool solid = n.child[i] & SOLID;
+        if (ax > bx || ay > by || z <= std::min({cov[ay / 4 * 4 + ax / 4], cov[ay / 4 * 4 + bx / 4], cov[by / 4 * 4 + ax / 4], cov[by / 4 * 4 + bx / 4]})) continue;
+        for (int v = ay / 4; v <= by / 4; v++) for (int u = ax / 4; u <= bx / 4; u++) {  // the packets it touches
+          const int q = v * 4 + u, c0 = std::max(ax - u * 4, 0), c1 = std::min(bx - u * 4, 3), r0 = std::max(ay - v * 4, 0), r1 = std::min(by - v * 4, 3);
+          for (M16 m = M16(((2u << c1) - (1u << c0)) * 0x1111) & M16((16u << r1 * 4) - (1u << r0 * 4)) & (F16::load(bar + q * 16) < z); m; m &= m - 1) {
+            const int l = __builtin_ctz(m), p = q * 16 + l; const float a = float(u * 4 + l % 4 - 8), b = float(v * 4 + l / 4 - 8), share = (std::min(y1[i], b + 1) - std::max(y0[i], b)) * (std::min(x1[i], a + 1) - std::max(x0[i], a)) * qf[i]; if (share < 0.002f) continue;
+            if (look < 0) { if (seen_count == SEEN) { lost++; seen_count--; } look = seen_count++; seen[look] = shown(f, &f.tree->looks[index * 16 + i].v[0]); }
+            cover(p, qt[i], z, share, look, solid, touched);
+          }
+        }
       }
       for (; touched; touched &= touched - 1) settle(__builtin_ctz(touched));
     }
   }
   static inline const std::vector<uint8_t> PLACE = [] { std::vector<uint8_t> v(256); for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) v[y * 16 + x] = uint8_t((y / 4 * 4 + x / 4) * 16 + y % 4 * 4 + x % 4); return v; }();
-  bool hidden(int p, float z) const { return (z <= near[0][p] && z <= near[1][p] && z <= near[2][p] && z <= near[3][p]) || (left[p] < FULL && z <= deep[p]); }
   // Something filtered covers a share of pixel p. Kept until everything is known; what covers all of the pixel counts as a surface.
   void cover(int p, float t, float z, float share, int look, bool solid, uint32_t& touched) {
-    dots++; touched |= 1u << (p >> 4); if (share > 0.97f) { for (int q = 0; q < 4; q++) if (near[q][p] < z) near[q][p] = z, who[q][p] = look; return; }
+    dots++; touched |= 1u << (p >> 4); if (share > 0.97f) { for (int q = 0; q < 4; q++) if (near[q][p] < z) near[q][p] = z, who[q][p] = look; bar[p] = std::max(bar[p], z); return; }
     Dots& d = dot[p]; int n = many[p], look2 = solid ? ~look : look; const __m512 ts = _mm512_load_ps(d.t); const M16 have = M16((1u << n) - 1); const int at = __builtin_popcount(have & _mm512_cmp_ps_mask(ts, _mm512_set1_ps(t), _CMP_LE_OQ));
     if (at == 16) { d.share[15] = 1 - (1 - d.share[15]) * (1 - share); at_end(p, 15, 16); return; }
     if (n == 16) { d.share[14] = 1 - (1 - d.share[14]) * (1 - d.share[15]); n = 15; }
@@ -139,7 +141,7 @@ template <bool SUN> struct Walk {
     at_end(p, at, n + 1);
   }
   void at_end(int p, int from, int n) {  // dots from `from` on changed: what is open behind them, and where the pixel is full
-    Dots& d = dot[p]; float open = from ? d.open[from - 1] : 1; for (int k = from; k < n; k++) { open = d.look[k] < 0 ? std::max(0.f, open - d.share[k]) : open * (1 - d.share[k]); d.open[k] = open; if (open < FULL) { n = k + 1; deep[p] = 1 / d.t[k]; } }
+    Dots& d = dot[p]; float open = from ? d.open[from - 1] : 1; for (int k = from; k < n; k++) { open = d.look[k] < 0 ? std::max(0.f, open - d.share[k]) : open * (1 - d.share[k]); d.open[k] = open; if (open < FULL) { n = k + 1; deep[p] = 1 / d.t[k]; bar[p] = std::max(bar[p], deep[p]); } }
     many[p] = n; left[p] = open;
   }
   // Joins what covers a pixel, nearest first.
@@ -168,10 +170,10 @@ template <bool SUN> struct Walk {
     alignas(64) float r[16]; _mm512_store_ps(r, f.rows); for (int k = 0; k < 4; k++) { F16 x = F16::load(p.v[k][0]), y = F16::load(p.v[k][1]), z = F16::load(p.v[k][2]); for (int a = 0; a < 3; a++) v[k][a] = mad(x, r[a * 4], mad(y, r[a * 4 + 1], mad(z, r[a * 4 + 2], r[a * 4 + 3]))); }
   }
   // 16 flat pieces of E corners, given in X, Y, T, against every sample of the packets that care.
-  template <int E> void polygons(const F16 (&v)[E][3], M16 m, bool two_sided, const Polygons* from, int frame, M16 care) {
+  template <int E> void polygons(const F16 (&v)[E][3], M16 m, M16 two_sided, const Polygons* from, int frame, M16 care) {
     sets++; F16 a[E + 1], b[E + 1], c[E + 1], u[3], w[3], n[3]; for (int k = 0; k < 3; k++) u[k] = v[1][k] - v[0][k], w[k] = v[2][k] - v[0][k];
     for (int k = 0; k < 3; k++) n[k] = u[(k + 1) % 3] * w[(k + 2) % 3] - u[(k + 2) % 3] * w[(k + 1) % 3];
-    const F16 plane = mad(n[0], v[0][0], mad(n[1], v[0][1], n[2] * v[0][2])), face = SUN ? n[2] : plane; m &= SUN || two_sided ? M16(face < 0.f) | M16(face > 0.f) : M16(face < 0.f); if (!m) return;
+    const F16 plane = mad(n[0], v[0][0], mad(n[1], v[0][1], n[2] * v[0][2])), face = SUN ? n[2] : plane; m &= (face < 0.f) | ((SUN ? M16(0xffff) : two_sided) & (face > 0.f)); if (!m) return;
     const __m512 flip = _mm512_and_ps(face.v, _mm512_set1_ps(-0.f)); const F16 inv = F16(1.f) / face;
     for (int i = 0; i < E; i++) {
       const F16 *p = v[i], *q = v[(i + 1) % E]; a[i] = SUN ? p[1] - q[1] : p[1] * q[2] - q[1] * p[2]; b[i] = SUN ? q[0] - p[0] : p[2] * q[0] - q[2] * p[0]; c[i] = p[0] * q[1] - q[0] * p[1];
@@ -205,7 +207,7 @@ template <bool SUN> struct Walk {
     F16 x0 = F16::load(c.v[0]), x1 = F16::load(c.v[0] + 16), y0 = F16::load(c.v[1]), y1 = F16::load(c.v[1] + 16), z0 = F16::load(c.v[2]), z1 = F16::load(c.v[2] + 16);
     for (int a = 0; a < 3; a++) lo[a] = mad(x0, r[a * 4], mad(y0, r[a * 4 + 1], mad(z0, r[a * 4 + 2], r[a * 4 + 3]))), hi[a] = mad(x1, r[a * 4], mad(y1, r[a * 4 + 1], mad(z1, r[a * 4 + 2], r[a * 4 + 3])));
     struct Order { I16 at[2][3]; Order() { alignas(64) int q[2][3][16]; for (int s = 0; s < 16; s++) { int o = s / 4 * 5 + s % 4, t[6] = {o, o + 1, o + 6, o, o + 6, o + 5}; for (int k = 0; k < 6; k++) q[k / 3][k % 3][s] = t[k]; } for (int h = 0; h < 2; h++) for (int k = 0; k < 3; k++) at[h][k] = I16::load(q[h][k]); } }; static const Order order;
-    for (int h = 0; h < 2; h++) { F16 v[3][3]; for (int k = 0; k < 3; k++) for (int a = 0; a < 3; a++) v[k][a] = _mm512_permutex2var_ps(lo[a].v, order.at[h][k].v, hi[a].v); polygons<3>(v, 0xffff, false, nullptr, frame, care); }
+    for (int h = 0; h < 2; h++) { F16 v[3][3]; for (int k = 0; k < 3; k++) for (int a = 0; a < 3; a++) v[k][a] = _mm512_permutex2var_ps(lo[a].v, order.at[h][k].v, hi[a].v); polygons<3>(v, 0xffff, 0, nullptr, frame, care); }
     if (SUN || !g.grassy || g.grass[number] <= 8 || !(care & alive)) return;
     // A square of meadow stands on this brick: leaned by the wind, laid along the slope, lower far away until the ground's own colour takes over.
     auto at = [&](int i) { return F3{c.v[0][i], c.v[1][i], c.v[2][i]}; }; F3 m = (at(0) + at(4) + at(20) + at(24)) * 0.25f, u = (at(4) - at(0) + at(24) - at(20)) * (0.5f / GRASS_SIDE), w = (at(20) - at(0) + at(24) - at(4)) * (0.5f / GRASS_SIDE);
@@ -236,7 +238,7 @@ template <bool SUN> struct Walk {
             const float a = std::max(top, float(row)), b = std::min(end, row + 1.f), y = (a + b) * 0.5f - 8, along = (y - y0) / d, q = (k + along) / parts, z = qz[k][i] + (qz[k + 1][i] - qz[k][i]) * along, w = qh[i] * z * stretch * (1 - q * q * 0.95f), x = x0 + slope * (y - y0) + 8;
             const int l = std::max(0, int(std::floor(x - w))), h = std::min(15, int(std::floor(x + w))); if (l > h) continue; int id = -1;
             for (int c = l; c <= h; c++) {
-              const int p = PLACE[wide ? c * 16 + row : row * 16 + c]; const float share = (std::min(x + w, c + 1.f) - std::max(x - w, float(c))) * (b - a); if (!(care >> (p >> 4) & 1) || share < 0.01f || hidden(p, z)) continue;
+              const int p = PLACE[wide ? c * 16 + row : row * 16 + c]; const float share = (std::min(x + w, c + 1.f) - std::max(x - w, float(c))) * (b - a); if (!(care >> (p >> 4) & 1) || share < 0.01f || z <= bar[p]) continue;
               if (id < 0) { if (seen_count == SEEN) { lost++; seen_count--; } id = seen_count++; seen[id] = _mm512_mask_mul_ps(look, 1 << OPEN | 1 << SUNNY, look, _mm512_set1_ps(0.12f + 0.88f * q * std::sqrt(q))); }
               cover(p, 1 / z, z, share, id, false, touched);
             }

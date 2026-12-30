@@ -54,7 +54,7 @@ inline std::shared_ptr<Ground> make_ground(const Tile& t, const Cover& cover) {
   // Skirts close the cracks between tiles of different levels.
   const float drop = cell * 3; tr.materials.push_back(Look{});
   for (int s = 0; s < 4; s++) {
-    Brick strip[16]; Polygons p; memset(&p, 0, sizeof p); p.two_sided = true;
+    Brick strip[16]; Polygons p; memset(&p, 0, sizeof p); p.two_sided = 0xffff;
     for (int m = 0; m < 16; m++) {
       auto at = [&](int k) { int o = s == 0 ? k : s == 1 ? (G - 1) * G + k : s == 2 ? k * G : k * G + G - 1; return F3{X[o], Y[o], Z[o]}; }; float dip = 0; F3 a = at(m * 8), b = at(m * 8 + 8), d{0, 0, -drop};  // one piece for eight squares: its top edge stays below them
       for (int k = 1; k < 8; k++) dip = std::min(dip, at(m * 8 + k).z - a.z - (b.z - a.z) * k / 8); a.z += dip; b.z += dip; F3 q[4] = {a, b, b + d, a + d}; for (int k = 0; k < 4; k++) p.v[k][0][m] = q[k].x, p.v[k][1][m] = q[k].y, p.v[k][2][m] = q[k].z, strip[m].box.add(q[k]);
@@ -97,7 +97,7 @@ inline std::shared_ptr<Woods> make_woods(const Standin& world, TileId id, const 
     V3 p = t.at - w->middle, o{dot(p, w->axis[0]), dot(p, w->axis[1]), dot(p, w->axis[2])}; int k = int(t.turn * 100) % Plants::KINDS; const Tree* tree = (t.kind ? plants.needle : plants.broad)[k].get(); float s = t.height / (t.kind ? NEEDLE_HEIGHT : BROAD_HEIGHT), c = std::cos(t.turn) * s, d = std::sin(t.turn) * s, v = std::fmod(t.turn * 37, 1.f);
     w->tree.instances.push_back({{c, -d, 0, float(o.x), d, c, 0, float(o.y), 0, 0, s, float(o.z)}, tree, s, {0.8f + 0.45f * v, 0.85f + 0.3f * v, 0.8f + 0.3f * (1 - v)}});
   }
-  if (!list.empty()) grow_instances(w->tree);
+  w->tree.soft = plants.broad[0]->soft; if (!list.empty()) grow_instances(w->tree);
   return w;
 }
 }  // namespace cw::vox
