@@ -1112,11 +1112,11 @@ struct Iris {
         F y=power.x*.2126f+power.y*.7152f+power.z*.0722f;
         // Rods take over below about a tenth of a candela per square metre: colour goes, red goes first, and
         // what is left looks bluish. By day they are blind, so deep shade keeps its colour.
-        const float dark=1.f-daylight;
+        const float dark=1.f-daylight,night=dark*dark;
         F rods(0.f);
         if(dark>0.f){
             const F u=y*(1.f/9.e-4f);
-            rods=(dark*dark)/(1.f+sq(u)*sqrtF(u));
+            rods=night/(1.f+sq(u)*sqrtF(u));
             const F v=power.x*.02f+power.y*.55f+power.z*.43f;
             power=mix(power,V(v*.80f,v*.99f,v*1.42f),rods*.92f);
             y=power.x*.2126f+power.y*.7152f+power.z*.0722f;
@@ -1124,13 +1124,13 @@ struct Iris {
         // Foot, middle and shoulder. By night the middle lifts what lamps light, while land without lamps stays
         // dark on the foot, and the shoulder is long: a lit square, the lamp above it and its wall all keep their shape.
         // By day the foot is long and deep, so haze, far hills and deep water keep their contrast, and only deep shade is lifted.
-        auto between=[&](float night,float day){return night+(day-night)*daylight;};
+        auto between=[&](float byNight,float byDay){return byDay+(byNight-byDay)*night;};
         const float lift=between(3.f,1.f),foot=between(.010f,2.28f),start=between(.36f,.135f)*foot,shoulder=between(2.4f,1.85f);
         const F exposure=gain*gain*compensation*between(1.f,3.14f)*lift,seen=y*exposure;
         F bend=(seen+start*lift)/(seen+foot*lift),light=seen*bend;
         if(dark>0.f){
             // Where it is bright at night the eye there closes: lava fields and lit halls keep their colour.
-            const F v=1.f+light*(dark*(1.f/.15f)),root=sqrtF(v),held=1.f/(root*sqrtF(sqrtF(root)));      // v to the power -5/8
+            const F v=1.f+light*(night*night*(1.f/.15f)),root=sqrtF(v),held=1.f/(root*sqrtF(sqrtF(root)));      // v to the power -5/8
             bend=bend*held;light=light*held;
         }
         const Mask bright=light>1.f;
