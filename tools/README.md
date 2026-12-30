@@ -6,8 +6,11 @@
 | `tools/check` | Data files, links between documents, scripts, file sizes |
 | `tools/check-secrets` | Looks for keys, private links, VM ids and personal data. `--staged`, `--all` (whole history) |
 | `tools/land` | From an agent's worktree: rebase on `main`, run all checks, move `main` forward, push `main`. The builder then makes it live |
-| `tools/show "note" file...` | Puts pictures or films in the gallery with a note. `--check` only tests access |
+| `tools/show "what to look at" file...` | Puts each picture or film in the gallery with one plain sentence. `--check` only tests access |
+| `tools/show --pair "what to look at" before after` | One item with a slider: two pictures of the same camera, time and size. Two films play side by side in step. Warns when they look the same |
 | `tools/fly.mjs` | Flies the live game in Chrome on a VM and prints pictures per second and gaps |
+
+Send PNG to `tools/show`, because small differences matter. Films: at most 5 minutes. A 1080p pair takes about 5 seconds, most of it upload.
 
 `tools/show` reads VM names from `env` in the private folder: `$CPU_WORLDS_PRIVATE`, or `~/cpu-worlds-private`.
 

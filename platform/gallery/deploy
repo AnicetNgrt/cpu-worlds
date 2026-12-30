@@ -1,0 +1,18 @@
+#!/bin/sh
+# Puts server.py and page.html on the gallery VM and restarts it. Goes back by itself if the gallery then shows fewer pictures.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+. "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
+boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$here" server.py page.html | "$boat" ssh "$GALLERY_VM" '
+set -eu; cd ~/gallery; new=$(mktemp -d); trap "rm -r $new" EXIT; tar -xf - -C "$new"; python3 -m py_compile "$new/server.py"
+count() { curl -sf "localhost:8080/api?s=old" | python3 -c "import json,sys; print(json.load(sys.stdin)[\"total\"])" 2>/dev/null || echo 0; }
+ms() { echo $(($(date +%s%N) / 1000000)); }
+restart() { a=$(ms); sudo systemctl restart gallery; until curl -s -o /dev/null localhost:8080/ || [ $(($(ms) - a)) -gt 20000 ]; do sleep .02; done; echo "restarted in $(($(ms) - a)) ms"; }
+was=$(count); old=before-$(date +%Y%m%d-%H%M%S)
+for f in server.py page.html; do [ ! -e $f ] || cp -p $f $f.$old; cp "$new/$f" .$f.new; mv .$f.new $f; done
+restart; now=$(count); echo "old pictures: $was before, $now after"
+[ "$now" -ge "$was" ] && [ "$now" -gt 0 ] && exit 0
+echo "worse than before, going back" >&2
+for f in server.py page.html; do [ ! -e $f.$old ] || cp -p $f.$old $f; done
+restart; exit 1'

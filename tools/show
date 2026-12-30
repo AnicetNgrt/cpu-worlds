@@ -1,20 +1,38 @@
 #!/bin/sh
 # Puts pictures or films in the gallery. The gallery's key never leaves its VM.
 set -eu
+usage() {
+  echo 'usage: tools/show "what to look at" file...
+       tools/show --pair "what to look at" before after
+       tools/show --check' >&2; exit 2
+}
 here=$(cd "$(dirname "$0")/.." && pwd)
 . "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
 boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
-dir=/dev/shm/show-$$
-[ $# -ge 1 ] || { echo 'usage: tools/show "note" file...   or   tools/show --check' >&2; exit 2; }
-"$boat" ssh "$GALLERY_VM" "mkdir -p $dir" >/dev/null
-trap '"$boat" ssh "$GALLERY_VM" "rm -r $dir" >/dev/null' EXIT
-"$boat" scp "$here/platform/gallery/post.py" "$GALLERY_VM:$dir/post.py" >/dev/null
-if [ "$1" = --check ]; then "$boat" ssh "$GALLERY_VM" "python3 -I $dir/post.py --check"; exit; fi
-note=$1; shift
-printf '%s' "$note" > "${TMPDIR:-/tmp}/show-note-$$"
-"$boat" scp "${TMPDIR:-/tmp}/show-note-$$" "$GALLERY_VM:$dir/note" >/dev/null; rm "${TMPDIR:-/tmp}/show-note-$$"
-for f in "$@"; do
-  name=$(basename "$f" | tr -c 'A-Za-z0-9._\n-' '-')
-  "$boat" scp "$f" "$GALLERY_VM:$dir/$name" >/dev/null
-  "$boat" ssh "$GALLERY_VM" "python3 -I $dir/post.py $dir/note $dir/$name"
-done
+kind=each
+case "${1:-}" in
+  --check) [ $# -eq 1 ] || usage; kind=check ;;
+  --pair) [ $# -eq 4 ] || usage; kind=pair; shift ;;
+  ''|-*) usage ;;
+  *) [ $# -ge 2 ] || usage ;;
+esac
+box=$(mktemp -d "${TMPDIR:-/tmp}/show-XXXXXX"); trap 'rm -r "$box"' EXIT; mkdir "$box/in"
+cp "$here/platform/gallery/post.py" "$box/in/"
+what=--check
+if [ $kind != check ]; then
+  what='$d'
+  [ -n "$1" ] || { echo "The note is empty. Say in one plain sentence what to look at." >&2; exit 2; }
+  [ ! -f "$1" ] || { echo "The first argument is the note, not a file: $1" >&2; exit 2; }
+  printf '%s' "$1" > "$box/in/note"; echo $kind > "$box/in/kind"; shift
+  n=0
+  for f in "$@"; do
+    [ -f "$f" ] && [ -r "$f" ] && [ -s "$f" ] || { echo "No such file, or it is empty: $f" >&2; exit 2; }
+    n=$((n + 1))
+    ln -s "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")" "$box/in/$n-$(basename "$f" | tr -c 'A-Za-z0-9._\n-' '-')"
+  done
+fi
+# GALLERY_ROOT and GALLERY_PORT point at a test copy of the gallery, see platform/gallery/README.md.
+if COPYFILE_DISABLE=1 tar --no-xattrs -chf - -C "$box/in" . | "$boat" ssh "$GALLERY_VM" "d=\$(mktemp -d /var/tmp/show-XXXXXX) && trap 'rm -r \$d' EXIT && tar -xf - -C \$d && GALLERY_ROOT='${GALLERY_ROOT:-}' GALLERY_PORT='${GALLERY_PORT:-}' python3 -I \$d/post.py $what" > "$box/out" 2>&1
+then cat "$box/out"
+else grep -v '^{"error":"ssh command exited' "$box/out" >&2 || true; echo "Not everything was shown." >&2; exit 1
+fi
