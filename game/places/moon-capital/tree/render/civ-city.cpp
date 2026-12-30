@@ -530,10 +530,11 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
 #endif
     std::shared_ptr<void> user;      // PERI_CIV_LETGO: this strip counts among the users of `kept` until its view goes
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
-static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best){
+// place: only where it is and how it faces are wanted, not its light.
+static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false){
     bool any=false;
     v.forms->walk(o,d,from,far,[&](const Posed& q){
-        const P a=q.into(o-q.at),b=q.into(d);FormHit h;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};if(civ::farmean::shades())h.suns=suns_;
+        const P a=q.into(o-q.at),b=q.into(d);FormHit h;const P suns_[2]={q.into(v.sun[0]),q.into(v.sun[1])};if(!place&&civ::farmean::shades())h.suns=suns_;
         if(q.near(a,b,from,far)&&q.form->trace(a,b,from,far,pixel,h)&&h.t<far){far=h.t;best=h;best.suns=nullptr;best.flat=q.back(h.flat);best.normal=q.back(h.normal);best.paneN=q.back(h.paneN);any=true;}
         return false;
     });
@@ -886,7 +887,7 @@ static Gathered evened(const View& v,P d,P p,P flat){
         if(none==2)return entry;
         if(none==0&&state.compare_exchange_strong(none,1,std::memory_order_acq_rel,std::memory_order_acquire)){
             const P way=(v.ahead+v.right*((i+.5-v.w*.5)/v.scale)+v.over*((j+.5-v.h*.5)/v.scale)).unit();Found h;h.t=longest();FormHit form;bool found=v.at.kit.lib.f.trace(v.at.root,v.eye,way,.02,h);P n=h.n;double t=h.t;
-            if(!v.forms->empty()&&(Kept::once()?meetEyed(v,i,j,way,found?h.t:longest(),way.dot(v.ahead)/v.scale,form):meet(v,v.eye,way,.02,found?h.t:longest(),(evenWidth()?way.dot(v.ahead):1.)/v.scale,form))){found=true;n=form.flat;t=form.t;}
+            if(!v.forms->empty()&&(Kept::once()?meetEyed(v,i,j,way,found?h.t:longest(),way.dot(v.ahead)/v.scale,form):meet(v,v.eye,way,.02,found?h.t:longest(),(evenWidth()?way.dot(v.ahead):1.)/v.scale,form,true))){found=true;n=form.flat;t=form.t;}
             if(found){if(n.dot(way)>0)n=n*-1.;entry=gather(v,v.eye+way*t,n,(i&3)|(j&3)<<2);}
             state.store(2,std::memory_order_release);
         }else while(state.load(std::memory_order_acquire)!=2)std::this_thread::yield();      // the maker never waits for anybody
