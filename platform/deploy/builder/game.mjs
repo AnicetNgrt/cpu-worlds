@@ -33,8 +33,8 @@ const {front, workers, shared, feed, live} = book; // book.spare: the VM that ca
 const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
-const tell = (address, script, input, seconds = 600, {forward} = {}) => new Promise((yes, no) => { // forward: lets that VM reach the others with the key of this one, for as long as the script runs
-  const p = execFile('ssh', [...SSH, ...(forward ? ['-A'] : []), 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26, ...(forward ? {env: {...process.env, SSH_AUTH_SOCK: forward}} : {})}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
+const tell = (address, script, input, seconds = 600) => new Promise((yes, no) => {
+  const p = execFile('ssh', [...SSH, 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
   p.stdin.on('error', () => {}); // the answer says what went wrong
   p.stdin.end(input);
 });
@@ -119,21 +119,23 @@ async function data(...only) {
     sent[address] = names.size;
     if (names.size) lacks.set(address, mine.filter(f => names.has(f[0])));
   }));
-  // One copy at a time leaves this VM. A drawing VM that has just got its files passes them on to the next, over the private network
-  const waiting = [...lacks.keys()], agent = lacks.size > 1 ? execFileSync('ssh-agent', ['-s'], {encoding: 'utf8'}).match(/SSH_AUTH_SOCK=([^;]+);[^]*SSH_AGENT_PID=(\d+)/) : null;
-  if (agent) execFileSync('ssh-add', ['-q', SSH[1]], {env: {...process.env, SSH_AUTH_SOCK: agent[1]}, stdio: 'pipe'});
+  // One copy at a time leaves this VM. A drawing VM that has just got its files offers them to the next ones, on its address in the private network, until all have them
+  const waiting = [...lacks.keys()], offers = [], PORT = 8999;
   const pass = async from => {
     const further = [];
     for (let to; (to = waiting.shift());) {
-      const mine = lacks.get(to), list = mine.map(f => f[0] + '\n').join(''), ssh = ['ssh', ...SSH.slice(2)].join(' ');
-      if (from) await tell(from, `cd ${DATA_THERE} && rsync -aL --partial --files-from=- -e '${ssh}' ./ user@${to}:${DATA_THERE}/`, list, 1800, {forward: agent[1]});
+      const mine = lacks.get(to), list = mine.map(f => f[0] + '\n').join('');
+      if (from) await tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -P 4 -I {} curl -sf --create-dirs -o {} http://${from}:${PORT}/{}`, list, 1800);
       else { writeFileSync('/tmp/cpuw-data-list', list); await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + NETWORK, '--files-from=/tmp/cpuw-data-list', '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${to}:${DATA_THERE}/`); }
       await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, mine.map(f => `${f[2]}  ${f[0]}\n`).join(''));
-      if (waiting.length && waiting.every(a => lacks.get(a).every(f => mine.includes(f)))) further.push(pass(to));
+      if (!waiting.length || !waiting.every(a => lacks.get(a).every(f => mine.includes(f)))) continue;
+      offers.push(to);
+      await on(to, `(setsid timeout 3600 python3 -m http.server ${PORT} --bind ${to} -d ${DATA_THERE} >/dev/null 2>&1 &); sleep 1`);
+      further.push(pass(to));
     }
     await Promise.all(further);
   };
-  try { await pass(null); } finally { if (agent) process.kill(+agent[2]); }
+  try { await pass(null); } finally { await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${PORT}'; true`))); }
   console.log(JSON.stringify({data: sent, seconds: (Date.now() - begun) / 1000}));
 }
 
