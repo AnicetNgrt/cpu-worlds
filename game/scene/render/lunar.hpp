@@ -112,7 +112,7 @@ inline F reflectDisk(F single,F back,F width,F shadowWidth,F mu,F day,F cosine){
     F b=1+g2+2*width*cosine;
     F scatter=(1-g2)*(back/(a*sqrtF(a))+(1-back)/(b*sqrtF(b)));
     F half=sqrtF(hi(0,(1-cosine)/hi(.00001f,1+cosine)));
-    F opposition=1+.912f*shadowWidth/(shadowWidth+half);
+    F opposition=1+1.8f*shadowWidth/(shadowWidth+half);      // grains hide their own shadows when the sun stands behind the eye: measured on the Moon, 1.6 to 2.2
     F m=2*sqrtF(1-single);
     F multi=((1+2*mu)*(1+2*day))/((1+m*mu)*(1+m*day))-1;
     return .25f*single*(scatter*opposition+multi)*day/hi(.022f,mu+day);
@@ -278,6 +278,8 @@ inline V secondary(const Frame& frame,const Intersection& hit,const Horizon* hor
     }
     return ambient*chroma*chroma*(.614f+.386f*ao);
 }
+// The ground without air is dark. The camera opens this much wider for it, for rocks and dust alike.
+inline constexpr float OPEN=1.8f;
 // Rocks, ejecta and terrain share one transfer into the camera.
 inline V response(V energy){return iceflow::display(energy);}
 }
@@ -317,8 +319,8 @@ IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     V landEdge;const F older=1.f-frame.land.share<false>(hit.dp,landEdge);
     const V away=k-surface*dot(k,surface);
     const F flat=sqrtF(hi(1.e-6f,dot(away,away)));
-    const cinder::Sun low{away*(1.f/flat),dot(k,surface)/flat};
-    const auto pits=frame.land.craters<true>(hit.dp,n,foot,F(1.f),cinder::PAINT,cinder::ALL,&low);
+    const cinder::Sun low{away*(1.f/flat),dot(k,surface)/flat,older};
+    const auto pits=frame.land.craters<true>(hit.dp,n,foot,F(1.f),any(older>0.f)?cinder::PAINT:cinder::SIZES,cinder::ALL,&low);
     const F wild=1.f-grade;
     ng=norm(ng-(pits.slope-n*dot(n,pits.slope))*wild);
     visibility=visibility*(1.f-pits.shadow*wild);
@@ -357,8 +359,6 @@ IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     F solarExposure=visibility*lightSide;
     if(frame.ashShadow&&any(solarExposure>0.f))
         solarExposure=solarExposure*sq(frame.ashShadow->integrate<3>(d,range));
-    if(frame.emitters&&!frame.emitters->exposure.dust.empty()&&any(solarExposure>0.f))
-        solarExposure=solarExposure*beacons::eclipse(frame.emitters->exposure,d*range,range,width);
     F occult=irradiance.open;
     // Solar-chart occlusion is resolved on the same planet-fixed tiles
     // as direct lighting, at scales from local grit to broad basins.
@@ -374,9 +374,9 @@ IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     if(any(older>0.f)){rays=excavation::fan(frame.up,n,width,F(0.f),F(0.f));rays=(sqrtF(rays)*.86f+.36f*rays)*older;}
     F ejected=1.f-(1.f-.5f*smooth(.021f,.569f,bed.fresh))*(1.f-.45f*sat(rays))*(1.f-.45f*sat(s.vein))*(1.f-.30f*steep)*(1.f-.25f*pits.fresh*wild);
     const F glass=sat(.5f*bed.glass+.2f*ejected);
-    V stone=mix(mix(V(.575f,.566f,.552f),V(.310f,.306f,.306f),mare),V(.860f,.855f,.845f),ejected);
+    V stone=mix(mix(V(.585f,.580f,.572f),V(.310f,.306f,.306f),mare),V(.860f,.855f,.845f),ejected);
     // Sun and small impacts darken and redden the oldest dust.
-    stone=stone*mix(V(1.f),V(.900f,.882f,.862f),sat(bed.age*bed.soil)*(1.f-ejected));
+    stone=stone*mix(V(1.f),V(.910f,.899f,.886f),sat(bed.age*bed.soil)*(1.f-ejected));
     // Hapke-style local particulate scattering. Bright, young material
     // exposes cleaner grains, older iron-rich mare suppresses the diffuse
     // return. Dustier particles hide short shadows near opposition. The
@@ -384,9 +384,6 @@ IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     V brecciaDust=stone*(.473f*grains.cover+.617f*grains.fresh)+
                     V(.122f,.117f,.112f)*(grains.cover+.381f*grains.fresh);
     stone=(stone*(1-grains.cover)+brecciaDust)*hi(.83f,1-.136f*grains.shadow);
-    V melt(0);
-    if(frame.emitters&&!frame.emitters->exposure.marks.empty())
-        melt=beacons::blanket(frame.emitters->exposure,d*range,width,F(0.f),stone,ejected);
     F lum=sat(dot(stone,V(.242f,.637f,.121f)));
     F single=.091f+.277f*lum+.306f*sq(lum);
     F back=sat(.726f+.087f*ejected-.163f*mare);
@@ -426,17 +423,14 @@ IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     // Reflected planetlight, intrinsic emission and nearby artificial
     // sources remain separate from the primary stellar path.
     V through=lunarpass::transmission(n,h);
-    V energy=(local*local+stone*stone*wall*ao)*shadeworld::watts()*through+reflected+melt+
+    V energy=(local*local+stone*stone*wall*ao)*shadeworld::watts()*through+reflected+
              V(1.031f,1.012f,.991f)*interface*shadeworld::watts()*through;
-    if(frame.emitters&&!frame.emitters->lights.empty()){
-        F grainRoughness=.46f+.26f*sat(rough+grains.cover);
-        energy=energy+beacons::illuminate(frame,-d,ng,range,width,stone*stone,grainRoughness);
-    }
     if(metropolis::worldLamps(2)){
+        energy=energy*regolith::OPEN;
         V extra=mineralLight::stone(d,range,ng,.46f+.26f*sat(rough+grains.cover),stone*stone);
         return mineralLight::retain(hit.t,regolith::response(energy),regolith::response(energy+extra));
     }
-    return regolith::response(energy);
+    return regolith::response(energy*regolith::OPEN);
 }
 #else
 ;

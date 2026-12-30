@@ -7,6 +7,7 @@ namespace peri::geo::paleo {
 struct Archive {
     const uint32_t *geometry=nullptr,*texture=nullptr,*state=nullptr;
     unsigned n=0,stride=0,checksum=0;
+    unsigned m=0,across=0;      // cells on a side of the two sheets of colour, which may be coarser than the ground; and their stride
     explicit Archive(int body,int series,unsigned radius,const char* key,const char* regular){
 #ifdef PERI_EROSION_BAKE
         return;
@@ -31,13 +32,13 @@ struct Archive {
         void* p=mmap(nullptr,bytes,PROT_READ,MAP_PRIVATE,fd,0);
         close(fd);
         if(p==MAP_FAILED)throw std::runtime_error("planetary atlas mapping failed");
-        auto h=static_cast<const uint32_t*>(p);n=h[4];stride=h[5];
+        auto h=static_cast<const uint32_t*>(p);n=h[4];stride=h[5];m=h[11]?h[11]:n;across=m+2;
         bool ok=h[0]==0x31414750u&&h[1]==1&&h[2]==unsigned(series)&&h[3]==unsigned(body)&&
            n>=128&&n<=8192&&!(n&(n-1))&&stride==n+2&&h[6]==radius&&
            h[7]==3&&h[8]>0&&h[8]<=4096&&size_t(h[9])*4==bytes&&
-           bytes==128+size_t(stride)*stride*12&&plates::check(h+32,bytes/4-32)==h[10];
+           m>=128&&m<=n&&!(m&(m-1))&&bytes==128+(size_t(stride)*stride+2*size_t(across)*across)*4&&plates::check(h+32,bytes/4-32)==h[10];
         if(!ok){munmap(p,bytes);throw std::runtime_error("incompatible planetary atlas");}
-        geometry=h+32;texture=geometry+stride*stride;state=texture+stride*stride;
+        geometry=h+32;texture=geometry+stride*stride;state=texture+across*across;
         checksum=h[10];
     }
 };

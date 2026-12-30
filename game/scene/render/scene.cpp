@@ -714,7 +714,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     caverns::View openings;openings.init(c,left,rightEdge,y0,y1);
     auto eruptions=here(c.nearBody==0?0:3)?geo::igneous::Eruptions::get(c):nullptr;
     if(eruptions)frames[eruptions->body()].ashShadow=&eruptions->shadow;
-    auto lofted=nearFrameReady&&c.nearBody>=2&&c.nearBody<=4?geo::loft::Air::get(c,frames[c.nearBody]):nullptr;
+    auto lofted=nearFrameReady&&c.nearBody>=3&&c.nearBody<=4?geo::loft::Air::get(c,frames[c.nearBody]):nullptr;
     if(lofted&&c.nearBody==4&&(!lofted->iceShadow.nodes.empty()||!lofted->iceShadow.marks.empty()))frames[4].ashShadow=&lofted->iceShadow;
     auto haze=(c.nearBody==0&&horizons[0])?geo::valley::Bank::get(c,frames[0]):nullptr;
     const geo::banquise::View seaIce(c);
@@ -1276,7 +1276,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             const bool boxed=!enclosed&&!sealed&&!hull&&trunk&&!(orbit&&!orbit->list(x,y).empty())&&trunk.boxed(d,width);
             if(boxed){trunk.draw(d,width,color,depth);enclosed=true;}
             if(!enclosed){
-                if(lofted&&c.nearBody<=3)frames[c.nearBody].emitters=lofted->grid.lookup(x,y);
+                if(lofted&&c.nearBody==3)frames[c.nearBody].emitters=lofted->grid.lookup(x,y);
                 for(int i=0;i<n;i++)if(touches(i)){
                     if(active[i].id==1)continue;
                     const int body=active[i].id;

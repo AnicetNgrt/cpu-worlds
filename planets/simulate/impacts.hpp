@@ -4,7 +4,7 @@
 #include <array>
 #include <cmath>
 #include <vector>
-#include "../state/sphere.hpp"
+#include "../world/facts.hpp"
 namespace cw {
 class World;
 // Time is counted as u: craters over 1 km made per km2 since then.
@@ -25,18 +25,21 @@ struct Impact { int face; double a, b, ta, tb; float d, u, worn, depth; uint64_t
 class ImpactLaws {
  public:
   static constexpr int FIRST = -4, LAST = 20;  // sizes from 2^-4 m to 2^21 m in steps of a factor of two
-  static constexpr double G = 1.31, MOON_G = 1.62, CRUST = 0.24, GONE = 0.72;
+  static constexpr double MOON_G = 1.62, CRUST = 0.24, GONE = 0.72;
   static constexpr int REACH = 4, STEPS = 64, WIDTH = REACH * STEPS + 2, ROWS = 24;  // a crater ends at 4 radii
   using Profile = std::array<float, WIDTH>;  // height / radius at r = i / 64 radii
   static const ImpactLaws& get() { static const ImpactLaws laws; return laws; }
 
-  static double lunar_size(double d) { return d / 1000 * G / MOON_G; }  // km
+  static double lunar_size(double d) { static const double heavy = facts(CINDER).gravity / MOON_G; return d / 1000 * heavy; }  // km
   double made(double d) const {  // craters wider than d metres, per m2 and u
     double x = std::log10(d / 1000 / WIDER), q = std::clamp(x, -2.0, LIMIT), v = 0; for (int i = 11; i > 0; i--) v = (v + A[i]) * q;
     return std::pow(10.0, v + slope(q) * (x - q)) * 1e-6;
   }
   double wear(double d) const { return at(k, d); }           // m2 per u
   double life(double d) const { return std::min(CRUST, GONE * d * d / 4 / wear(d)); }  // u until it is gone
+
+  // A crater dug through the dust into rock keeps its shape longer: the same wear, but less of it gets into the walls. All of it below 30 m, 0.4 from 200 m on (chosen, by the slopes of the Moon).
+  static double hold(double d) { double x = std::clamp(std::log(d / 30) / std::log(200.0 / 30), 0.0, 1.0); return 1 - 0.6 * x * x * (3 - 2 * x); }
 
   // Every impact of size step `o` that can still be seen, inside bucket (x, y) of a face.
   int64_t buckets(int o) const { return std::max(int64_t(1), int64_t(RADIUS[CINDER] * 1.5707963267948966 / (8 * std::ldexp(1.0, o)))); }
@@ -48,6 +51,7 @@ class ImpactLaws {
       double fa = chance(), fb = chance(), q = chance(), when = chance(), keep = chance(), speed = chance(); uint64_t id = mix(h);
       double wide = -std::log2(1 - q * z.share) / z.slope, k = z.wear * std::exp2(z.wear_slope * wide), d = z.d * std::exp2(wide), u = when * z.newest, worn = 4 * k * u / (d * d);
       if (worn > GONE) continue;
+      worn *= hold(d);
       double a = 2 * (x + fa) / n - 1, b = 2 * (y + fb) / n - 1, ta = std::tan(a * 0.78539816339744830962), tb = std::tan(b * 0.78539816339744830962), l = 1 + ta * ta + tb * tb;
       if (keep * l * std::sqrt(l) > (1 + ta * ta) * (1 + tb * tb)) continue;  // cells of a face differ in area
       give(Impact{face, a, b, ta, tb, float(d), float(u), float(worn), d < 600 && speed < 0.5 ? 0.6f : 1.0f, id});  // thrown rock lands slowly and digs a shallower hole
@@ -116,6 +120,6 @@ class ImpactLaws {
 
 // The history of the moon: every impact too large for refinement, oldest first, with wear and lava between them.
 struct Flood { double age, level; };  // thousand million years, metres above the planet's radius
-struct ImpactRules { std::vector<Flood> floods; };
+struct ImpactRules { std::vector<Flood> floods; V3 faces; };  // faces: towards its planet, which stands still in its sky
 void impacts(World&, const ImpactRules&);  // writes ground, impacts, dust_age, surface_age, rock, loose, grain, sorting, roundness
 }  // namespace cw

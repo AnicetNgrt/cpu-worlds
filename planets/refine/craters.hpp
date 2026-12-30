@@ -42,7 +42,7 @@ template <class F> void thrown(const Impact& p, V3 at, double half, double small
     const double mean = 59 * std::pow(chance(), 4.0) * std::exp(-0.35 * ring);  // most patches are poor, a few are crowded; 2,800 in all, 5 of them of the largest size
     for (double t = -std::log(1 - chance()); t < mean; t -= std::log(1 - chance())) {
       double d = most / 8 / std::cbrt(1 - chance() * (1 - 1 / 512.0)), along = 0.13 * (chance() + chance() - 1), side = 0.035 * (chance() + chance() - 1); uint64_t id = mix(h); if (d < small || d >= large) continue;
-      double worn = laws.wear(d) * p.u * 4 / (d * d); FacePoint f = locate(place(away * (1 + along), angle + side)); const double q = PI / 4;
+      double worn = laws.hold(d) * laws.wear(d) * p.u * 4 / (d * d); FacePoint f = locate(place(away * (1 + along), angle + side)); const double q = PI / 4;
       made(Impact{f.face, f.a, f.b, std::tan(q * f.a), std::tan(q * f.b), float(d), p.u * (1 - 0x1p-20f), float(worn), 0.55f, id});
     }
   }
@@ -95,11 +95,11 @@ inline void add_blocks(Ground& g, const std::vector<Quarry>& from) {
 }
 }  // namespace crater
 
-// Adds craters from 2^small to 2^(large+1) m wide.
-inline void add_craters(Ground& g, int small, int large) {
+// Adds craters from 2^small to 2^(large+1) m wide. own: from this size on also those of single impacts, not only of thrown rock.
+inline void add_craters(Ground& g, int small, int large, int own) {
   constexpr float STEPS = ImpactLaws::STEPS, END = ImpactLaws::WIDTH - 2;
   const ImpactLaws& laws = ImpactLaws::get(); const double cell = RADIUS[CINDER] * 1.5707963267948966 / double(g.n); const size_t area = size_t(g.w) * g.h;
-  std::vector<Impact> list; for (int size = small; size < STORED_CRATERS; size++) crater::gather(g, size, list);
+  std::vector<Impact> list; for (int size = own; size < STORED_CRATERS; size++) crater::gather(g, size, list);
   crater::gather_thrown(g, cell, list);
   std::sort(list.begin(), list.end(), [](const Impact& a, const Impact& b) { return a.u != b.u ? a.u > b.u : a.id < b.id; });  // oldest first
   std::vector<float> layer(area * (large - small + 1));  // heights by size: a crater wipes out what is smaller than itself, not the hills it stands on
@@ -206,7 +206,7 @@ inline void craters(const Tile& parent, int qx, int qy, Tile& child) {
   };
   bring(parent.raw<uint16_t>(L::impacts), 0.0005f, -32, since); bring(parent.raw<uint8_t>(L::dust_age), 0.125f, 0, dust_age);
   Ground g{child.id.face, n, int64_t(child.id.x) * CELLS - BORDER - OUT - 1, int64_t(child.id.y) * CELLS - BORDER - OUT - 1, M, M, height.data(), since.data(), dust_age.data(), rocky.data(), solid.data()};
-  add_craters(g, small, large);
+  add_craters(g, small, large, small);
   uint8_t *age = child.raw<uint8_t>(L::surface_age), *grain = child.raw<uint8_t>(L::grain); float* loose = child.raw<float>(L::loose);
   for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
     int i = (y + OUT + 1) * M + x + OUT + 1, c = y * SIDE + x;

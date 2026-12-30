@@ -3,9 +3,10 @@ import {terraceWeight} from "./terrace.mjs"
 // Distances inside this module are metres, relative to the body centre.
 import {surfaceHeight} from './surface.mjs'
 import {civHall} from './civ-land.mjs'
+import {thrown} from './landforms.mjs'
 const spacing=[8.25,36.75,171.25,802.5,3.22,.921,.281]
 const lithicSeed=[0,0,2081,9973,7621]
-const chance=[[],[],[.6,.1,0,0,.64,.64,.64],[.126,.083,.061,.048,.314,.446,.575],[.111,.087,.068,.054,.116,.169,.241]]
+const chance=[[],[],[.64,.45,.35,0,.64,.64,.64],[.126,.083,.061,.048,.314,.446,.575],[.111,.087,.068,.054,.116,.169,.241]]
 const pitchX=501125321,pitchY=1136930381,pitchZ=1720413743
 const imul=Math.imul
 const sample01=s=>{
@@ -46,23 +47,8 @@ function province(id,n,r){
     vein:at(state,id===2?0:24),scar:at(state,16),flow:at(state,8)
   }
 }
-// How much of the ground here a young crater of Cinder threw out, 0 to 1: `fresh` of craters.hpp.
-function young(n,r){
-  let most=0
-  for(const m of [17000,6400,2400,900,340,128,48]){
-    const at=n.map(v=>v*r/m-.5),cell=at.map(Math.floor),f=at.map((v,a)=>v-cell[a])
-    const key=imul(cell[0]&0xfffffff,0x1f123bb5)+imul(cell[1]&0xfffffff,0x5a3b9c71)+imul(cell[2]&0xfffffff,0x2c8f1d49)+0x7fffffff
-    for(let c=0;c<8;c++){
-      const corner=[c&1,c>>1&1,c>>2]
-      let h=(key+imul(corner[0],0x1f123bb5)+imul(corner[1],0x5a3b9c71)+imul(corner[2],0x2c8f1d49))|0
-      const roll=()=>{h=imul(h+(h>>>15),0x5bd1e995);h=imul(h+(h>>>13),0x2545f491);return (h>>>12)/1048575}
-      const d=corner.map((v,a)=>f[a]-v-(roll()-.5)*.36),wide=.13+.29*roll()**2,age=roll()
-      const off=dot(d,n),x=Math.sqrt(Math.max(0,dot(d,d)-off*off))/wide
-      most=Math.max(most,ease(sat((.5-Math.abs(off))/.1))*ease(sat((age-.8)/.18))*ease(sat((1.75-x)/1.05)))
-    }
-  }
-  return most
-}
+// Cinder: the smallest crater, in metres, that throws blocks of each size, as in joint.hpp.
+const source=[30,270,770,0,5,1,0]
 function site(id,k,i,j,z,r){
   const hash=(imul(i,pitchX)+imul(j,pitchY)+imul(z,pitchZ)+imul(lithicSeed[id]+k*17,0x4ab127dd))>>>0
   const draw=sample01(hash),rate=chance[id][k]
@@ -85,8 +71,8 @@ function site(id,k,i,j,z,r){
   const m=1/length,up=[x*m,y*m,depth*m]
   const p=province(id,up,r)
   const damage=sat(.58*p.rupture+.19*p.ridge+.14*p.vein+.09*p.scar)
-  const fresh=id===2?young(up,r):0
-  let density=id===2?.015+1.5*fresh:
+  const fresh=id===2?thrown(up[0]*r,up[1]*r,up[2]*r,source[k]):0
+  let density=id===2?(k===1||k===2?0:.015)+1.5*fresh:
                 id===3?.275+1.163*damage+.43*p.flow+.41*p.vein:
                 (.166+2.099*stress)*(.72+.75*damage+.46*p.vein)
   if(id===3){
@@ -97,7 +83,7 @@ function site(id,k,i,j,z,r){
   }
   if(draw>rate*density||terraceWeight(id,...up,.83*cell+9)>.96)return
   const q=sample01(hash+5)
-  const radius=cell*(k<4?.068+.151*q:.044+.211*q*q)
+  const radius=cell*(id===2&&k===2?.04+.05*q:k<4?.068+.151*q:.044+.211*q*q)
   const plate=k===3?6910:k>=4?103.2:951
   const factor=r/plate
   const fabric=ease(sat(.5+.952*value(up[0]*factor,up[1]*factor,up[2]*factor)))

@@ -112,7 +112,7 @@ struct Particle {
     Vec beam;
     struct VentLight {Vec origin,irradiance;float radius;};
     struct IceFacet {Vec normal,arm;float radius;};
-    union {VentLight lamp{};IceFacet facet;unsigned tube;};
+    union {VentLight lamp{};IceFacet facet;};
     void finish(){
         float aspect=radius/extent;
         shift=aspect-1.f;
@@ -133,7 +133,7 @@ struct Particle {
 struct Air {
     static constexpr int binWidth=64,binHeight=32;
     static constexpr double cells[5][5]={{},{},
-        {2.838,13.43,74.59,361.69,1934.72},
+        {},
         {1.381,5.51,25.44,142.58,734.8},
         {1.476,6.42,37.28,183.17,812.83}};
     Camera view{};
@@ -241,7 +241,7 @@ struct Air {
     void partition(){
         size_t end=width*((view.h+binHeight-1)/binHeight)+1;
         bins.offset.resize(end);ejecta.offset.resize(end);
-        if(view.nearBody==4||view.nearBody==2)rubble.offset.resize(end);
+        if(view.nearBody==4)rubble.offset.resize(end);
         auto visit=[&](const Particle& p,auto emit){
             auto& target=p.drift< -2.5f?rubble:p.drift<0?ejecta:bins;
             int first=std::max(0,p.left-15)/binWidth;
@@ -278,9 +278,6 @@ struct Air {
         double original=std::sqrt(radius*radius+v.scalar(v)*.000009);
         add(p,velocity,radius,streak,mass*original/streak,albedo,emission,sun,0,0,0);
     }
-#include "pellet.hpp"
-#include "impact.hpp"
-#include "breccia.hpp"
     // Entrained incandescent fines radiate as small opaque spheres.
     // Divide Stefan-Boltzmann loss by mass times specific heat, then
     // integrate dT/dt = -3 epsilon sigma T^4/(rho cp radius). Ignore
@@ -510,21 +507,14 @@ struct Air {
                 int grid[3];grid[axis]=h;grid[a]=i;grid[b]=j;
                 unsigned seed=unsigned(grid[0])*pitchX+unsigned(grid[1])*pitchY+
                     unsigned(grid[2])*pitchZ+unsigned(3+17*level+id*173)*0xabbc5911u;
-                if(sample01(seed)>(id==2?.751:id==3?.94:.431))continue;
-                // Most potential sites on Cinder are between impacts.
-                // Discard those epochs before touching terrain pages.
-                Strike strike;
-                if(id==2){
-                    if(!strike.advance(seed,view.preciseTime(),cell))continue;
-                    seed=strike.key;
-                }
+                if(sample01(seed)>(id==3?.94:.431))continue;
                 auto location=[&](int c){return (grid[c]+.128+.744*sample01(seed+1+c))*cell;};
                 D raw{location(0),location(1),location(2)};
                 double l=length(raw);
                 if(std::abs(l-r)>.343*cell)continue;
                 D normal=raw*(1./l);
                 if(seen?cloudcells::face(raw)!=axis:length(normal*r-ground)>8.64*cell)continue;
-                double bound=cell*(id==2?2.94:id==3?3.77:2.949);
+                double bound=cell*(id==3?3.77:2.949);
                 struct Cache {D at;Source data;};
                 struct Pair {
                     Cache sites[2];
@@ -557,8 +547,7 @@ struct Air {
                 if(std::abs(point(view.up).scalar(origin))>d*view.tanHalf+bound*(1+view.tanHalf))continue;
                 double half=view.tanHalf*double(view.w)/view.h;
                 if(std::abs(point(view.right).scalar(origin))>d*half+bound*(1+half))continue;
-                if(id==2)eject(s,origin,cell,fade,strike);
-                else if(id==4){
+                if(id==4){
                     size_t first=parcels.size();
                     spindrift(s,origin,cell,fade);
                     icefall(s,origin,cell,fade);
@@ -588,14 +577,6 @@ struct Air {
     // threads, queue, frame barrier or dependence on the OpenMP width.
     // The results are always concatenated in physical source order.
     static constexpr int thermalJobs=10;
-    static int ejectaRows(){
-        static const int size=[]{
-            const char* p=std::getenv("PERI_LUNAR_ROWS");
-            int n=p?std::atoi(p):21;
-            return n==2||n==3||n==7||n==21?n:0;
-        }();
-        return size;
-    }
     static int driftRows(){
         static const int size=[]{
             const char* p="21";
@@ -624,9 +605,8 @@ struct Air {
     }
     void assist(){
         if(complete.load(std::memory_order_acquire))return;
-        const bool crater=view.nearBody==2;
         const bool ice=view.nearBody==4;
-        const int strips=crater?ejectaRows():ice?driftRows():2;
+        const int strips=ice?driftRows():2;
         // Precipitation and fissures jointly own the leading particles,
         // marks and cast shadows. A separate range of rows owns each
         // subsequent group of drifting snow and calving ice.
@@ -650,7 +630,7 @@ struct Air {
                 piece->configure();
                 if(!visible&&length(piece->eye)>r+17800+8.38*cells[id][k])return;
                 if(ice)piece->snow=snow;
-                if(!crater)piece->parcels.reserve(420);
+                piece->parcels.reserve(420);
                 piece->emit(k,r,-10+row*21/strips,-11+(row+1)*21/strips,row,strips,visible);
             });
         };
@@ -666,45 +646,27 @@ struct Air {
         // Every call_once that may still be running has a unique owner.
         for(int i=0;i<jobs;i++)work(i);
         if(ice)fronts();
-        std::call_once(prepared,[this,jobs,crater,ice]{
+        std::call_once(prepared,[this,jobs,ice]{
             // All strips have joined. Empty strips allocated no Air.
             for(auto& level:survey)std::vector<Column>().swap(level.columns);
             if(!ice)configure();
             size_t particles=parcels.size(),lights=0,faces=0,sections=0,heat=0;
-            size_t sheets=0,casts=0,scars=0;
             for(int i=0;i<jobs;++i){
                 auto& q=slice[i];
                 if(!q)continue;
                 particles+=q->parcels.size();lights+=q->sources.size();
-                sheets+=q->ejectaField.size();
-                casts+=q->grid.ejecta.shadows.size();scars+=q->grid.ejecta.scars.size();
                 faces+=q->current.faces.size();sections+=q->current.sections.size();
                 heat+=q->grid.heat.list.size();
             }
             parcels.reserve(particles);sources.reserve(lights);
-            if(crater&&deferSun())projectedSuns.reserve(particles);
             current.faces.reserve(faces);current.sections.reserve(sections);
             grid.heat.list.reserve(heat);
             auto add=[](auto& out,const auto& part){
                 out.insert(out.end(),part.begin(),part.end());
             };
-            ejectaField.reserve(sheets);
-            grid.ejecta.shadows.reserve(casts);grid.ejecta.scars.reserve(scars);
             for(int i=0;i<jobs;++i){
                 auto& q=slice[i];
                 if(!q)continue;
-                if(crater){
-                    // Translate only the active excavation-sheet handles.
-                    // Bright grains and compact solid fragments use other
-                    // members of the union. Retain the launch order.
-                    unsigned base=unsigned(ejectaField.size());
-                    if(base)for(auto& part:q->parcels)if(part.drift== -2.f)part.tube+=base;
-                    for(auto& ray:q->projectedSuns)ray.index+=parcels.size();
-                    add(projectedSuns,q->projectedSuns);
-                    add(ejectaField,q->ejectaField);
-                    add(grid.ejecta.shadows,q->grid.ejecta.shadows);
-                    add(grid.ejecta.scars,q->grid.ejecta.scars);
-                }
                 if(ice){
                     falls+=q->falls;
                     for(auto ray:q->rays){
@@ -736,7 +698,7 @@ struct Air {
         }
         const double r=planets[id][0]*1.e6;
         configure();
-        parcels.reserve(id==3?2560:id==4?2875:896);
+        parcels.reserve(id==3?2560:2875);
         if(id==4){
             snowfall();
             if(glaciology::valid())curtains(r);
@@ -761,16 +723,12 @@ struct Air {
             for(unsigned i=0;i<rays.size();++i)
                 std::fill(membership.begin()+rays[i].first,membership.begin()+rays[i].last,i+1);
         }
-        if(!projectedSuns.empty()){
-            resolved=std::make_unique<Signal[]>(parcels.size());
-            for(auto& ray:projectedSuns)resolved[ray.index].ray=&ray;
-        }
-        if(id==2||id==3)grid.prepare(view,sources);
+        if(id==3)grid.prepare(view,sources);
     }
     IN_LOFT static std::shared_ptr<const Air> get(const Camera& c,const Frame& f)
 #ifdef PART_LOFT
     {
-        if(c.nearBody<2||c.nearBody>4)return nullptr;
+        if(c.nearBody<3||c.nearBody>4)return nullptr;
         bool sheet=c.nearBody==4&&glaciology::valid();
         if(!cloudcells::on()&&f.altitude>17800.f+(c.nearBody==3?4.*wavelength[2]:sheet?5.*wavelength[4]:8.38*cells[c.nearBody][4]))return nullptr;
         struct Slot {std::shared_ptr<Air> p;uint64_t used=0;};
@@ -794,7 +752,7 @@ struct Air {
             next->used=++clock;
             item=next->p;
         }
-        if(c.nearBody==3||(c.nearBody==2&&ejectaRows()))item->assist();
+        if(c.nearBody==3)item->assist();
         else if(c.nearBody==4&&driftRows()){
             std::call_once(item->snowLight,[&]{
                 item->snow.init(f);
@@ -822,11 +780,10 @@ struct Air {
         F maskIce=0;
         if(!rubble.empty()){
             F z=depth;
-            maskIce=view.nearBody==2?breccia(x,y,d,widthPixel,color,z):shards(x,y,d,widthPixel,color,z);
+            maskIce=shards(x,y,d,widthPixel,color,z);
             blocker=sel(maskIce>0,z,blocker);
         }
         cloud(x,y,d,widthPixel,color,depth,blocker,maskIce);
-        if(view.nearBody==2&&!ejecta.empty())fallout(x,y,d,widthPixel,color,depth,blocker,maskIce);
         if(view.nearBody==4)snowflakes(x,y,d,widthPixel,color,depth,blocker,maskIce);
     }
     IN_LOFT void cloud(int x,int y,V d,F widthPixel,V& color,F depth,F blocker,F ice)const
@@ -838,7 +795,7 @@ struct Air {
         F extinction=0;
         V sun=key();
         F mu=dot(d,sun);
-        float forward=view.nearBody==4?.671f:view.nearBody==3?.518f:.211f;
+        float forward=view.nearBody==4?.671f:.518f;
         F response=.769f*phase(mu,forward)+.231f*phase(mu,-.273f);
         F far=depth*1.e6f;
         for(unsigned id:group){

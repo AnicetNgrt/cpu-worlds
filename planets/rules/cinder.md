@@ -48,9 +48,10 @@ With De = D × 2.716 / 1.62, the lunar size that behaves alike (collapse starts 
 | Central peak height | 0.032 · De^0.9, from D = 12 km | Hale and Grieve 1982 |
 | Peak ring width | 0.14 · De^1.21, from D = 120 km | Baker and others 2011 |
 | Blanket outside | rim height × (r/R)^−p. p is solved so that what was dug out equals what lies outside, about 3 to 4 | McGetchin 1973 gives 3 |
-| Terraces | from 7 km the wall slides down in 30 to 80 slices, each at its own place, width and height, with a level top. Over 100 km there are no slices but mountains of broken crust along the rim | seen on SLDEM2015: Aristarchus, Jackson, Petavius |
+| Terraces | from 7 km the wall slides down in 18 to 34 slices, some 3 to 5 above each other, each at its own place, width and height, with a level top. Over 100 km there are no slices but mountains of broken crust along the rim | seen on SLDEM2015: Aristarchus, Jackson, Petavius |
 | Outline | the rim breaks away in bites, which leaves corners | same |
-| Lumps and streaks | the blanket lands in clumps: round near the rim, long further out, a few jets reach 12 radii. Larger impacts break rock into relatively smaller pieces | Oberbeck 1975, Singer 2020 |
+| Falls at a low angle | below 15°, one in 15, the hole is longer along the fall, twice as long as wide at 5° | Bottke and others 2000 |
+| Lumps and streaks | the blanket lands in clumps: round near the rim, long further out, 30 to 60 jets, a few of them wide, reach 12 radii. Larger impacts break rock into relatively smaller pieces | Oberbeck 1975, Singer 2020 |
 
 ## Wear
 
@@ -66,9 +67,15 @@ Two limits, found by looking at old craters beside ours: only craters narrower t
 
 A cell of the map is an average. Averaging over a cell of size c equals wear by c²/24, so the same formula also draws craters smaller than two cells correctly.
 
+And a crater that dug through the dust into rock keeps its shape longer: `hold(D)` of the wear gets into its walls, all of it below 30 m, 0.4 from 200 m on (chosen, by the slopes of the Moon below 1 km).
+
+## The first crust
+
+It was not even. Pelagos kept one side warmer while it froze, so there the crust is some 10 km thinner. Floating on the mantle that side lies 1.9 km lower, and slow currents below left swells of some hundred metres. Our Moon has the same: 1.9 km between the middle of its shape and of its mass. This decides where lava comes up.
+
 ## Overlap
 
-Large craters (over 4 km) are simulated one by one, oldest first: each digs out what stood there and lays its blanket on its neighbours. Landing debris makes a layer as thick as the blanket run downhill until it lies at 1 degree, so floors of older craters fill up flat and high ground keeps its edges. Lava rises inside basins, where the crust is broken, to one level for the whole moon, and runs into all lower ground it can reach. It came 3.8, 3.5 and 3.1 thousand million years ago (chosen).
+Large craters (over 4 km) are simulated one by one, oldest first: each digs out what stood there and lays its blanket on its neighbours. Landing debris makes a layer as thick as the blanket run downhill until it lies at 1 degree, so floors of older craters fill up flat and high ground keeps its edges. Lava rises where an impact broke the crust: 250 km wide on middle ground, half as wide for every 1,000 m the first crust lies lower, because there it is thinner. It stands at one level for the whole moon and runs into all lower ground it can reach. On the low side it joins basins to wide plains with ragged shores, 16% of the moon in all (our Moon 17%). On the high side it hardly comes out. It came 3.8, 3.5 and 3.1 thousand million years ago (chosen).
 
 Smaller craters are made on demand, also oldest first. Each one wipes out the smaller detail under it and then adds its own shape. The result depends only on the place, so all levels agree.
 
@@ -76,7 +83,10 @@ Smaller craters are made on demand, also oldest first. Each one wipes out the sm
 
 - Small impacts turned the top into dust: 5 m deep on lava of 3.5 thousand million years, 16 m in the highlands (McKay 1991 gives 4 to 5 and 10 to 14). Middle grain 0.06 mm.
 - A crater deeper than the dust reaches rock and throws blocks out, 0.25 to 16 m wide. Half of them are gone after 60 million years, nearly all after 300 (Basilevsky and others 2013: 40 to 80, and 150 to 300). The largest is 0.25 · D^⅔ m (Moore 1971, from memory, not checked).
-- Fresh ground is bright and darkens with age (`dust_age`). Rays reach 12 radii and are gone after a thousand million years.
+- Fresh ground is bright and darkens by e in 500 million years (chosen, so that rays are gone after about a thousand million: Copernicus is 800 million years old and still has them). Rays reach 12 radii. Clean and old dust mix by lightness, not by age. In the live game a small crater loses its light dust as soon as its rim is worn.
+- Seen with the sun behind the eye the dust is brightest, because grains hide their own shadows: up to 2.8 times (Sato and others 2014 measured 1.6 to 2.2 for the extra part; ours is 1.8).
+- Lava and highland dust mix over the edge of a plain, within about 4 km (Li and Mustard 2000).
+- Craters under 500 m in the live game: most were dug by thrown rock at a slant, so they are 0.4 to 1 times as deep and up to a third longer than wide. In loose dust over firm ground the floor is flat (Quaide and Oberbeck 1968).
 - Rock thrown from a crater over 16 km wide digs about 2,800 craters of its own, in clusters 1.7 to 7 radii away. The largest are 5% as wide as the first one (Singer and others 2020: 4 to 6%). 58,000 of them are over 4 km wide, from basins, and are part of the history.
 
 ## Checked against our Moon
@@ -123,5 +133,6 @@ Still missing: wrinkles and cracks in the lava, pools of melt, cracked floors.
 - Baker and others 2011, [The transition from complex crater to peak-ring basin on the Moon](https://ui.adsabs.harvard.edu/abs/2011Icar..214..377B).
 - Singer, Jolliff and McKinnon 2020, [Lunar secondary craters and estimated ejecta block sizes](https://arxiv.org/abs/2008.10132).
 - Basilevsky, Head, Horz and Ramsley 2013, [Survival times of meter-sized rock boulders on the surface of the Moon](https://ui.adsabs.harvard.edu/abs/2013P%26SS...89..118B). McKay and others 1991, The lunar regolith, in Lunar Sourcebook.
+- Sato and others 2014, Resolved Hapke parameter maps of the Moon. Li and Mustard 2000, Compositional gradients across mare-highland contacts. Quaide and Oberbeck 1968, Thickness determinations of the lunar surface layer from lunar impact craters.
 - SLDEM2015: Barker and others 2016, a map of the Moon from LOLA and Kaguya.
 - Rosenburg and others 2011, Global surface slopes and roughness of the Moon: middle slope over 17 m is 7.5° in highlands and 2.0° in maria.

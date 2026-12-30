@@ -1,7 +1,7 @@
 import {paleoterrain,records as paleoRecords} from "./paleo.mjs"
 import {riftBed} from './vault.mjs'
 import {clearedBoulder} from './boulder-sites.mjs'
-import {rise,sand,brooks,terrainContact} from './landforms.mjs'
+import {rise,sand,brooks,cinder,terrainContact} from './landforms.mjs'
 import {seaIce,iceOn} from './banquise.mjs'
 import * as ice from './ice-plates.mjs'
 import {terraceHeight,terraces} from "./terrace.mjs"
@@ -751,6 +751,7 @@ export function surfaceHeight(id,nx,ny,nz,info,range){
   }
   const detail=id===0?{fringe:0}:null
   let sum=substrate(id,nx,ny,nz,height.length,detail)+rise(id,nx,ny,nz)
+  if(id===2)sum=cinder(nx,ny,nz,sum)
   const lake=detail&&(lakeShore?detail.lake:poolAt(nx,ny,nz,detail.gain)),worn=lakeShore&&lake?.worn||0
   if(lake)sum=backfill(lake,sum,detail.ledge,detail.summit)
   let submerged=0,inlet=0,carry=0,coverage=0,sandMargin=1e6

@@ -36,12 +36,13 @@ PERI_IMPACT_INLINE void impact(Hit& o,F seen,const V& n,float metres,F dx,F dy,F
     F dv=sel(x<1.f,(deep+rim)*(2.5f*x-x*x*x),rim*-4.f*outer*outer);
     F scale=r*metres*there;
     // Falling blocks and small impacts have rounded the rims of the old ones. Only the light sees it: the height stays.
-    dv=dv*ease(sat(absF(x-1.f)/(.03f+.40f*(1.f-age))));
+    dv=dv*ease(sat(absF(x-1.f)/(.06f+.85f*(1.f-age))));
     v=mask(v,x<1.75f);dv=mask(dv,x<1.75f);
     o.height=o.height+v*scale;
     F weight=dv*there/q;
     o.grad.x=o.grad.x+tx*weight;o.grad.y=o.grad.y+ty*weight;o.grad.z=o.grad.z+tz*weight;
-    o.fresh=hi(o.fresh,there*smooth(.80f,.98f,age)*smooth(1.75f,.7f,x));
+    // Clean dust lies on the few young ones only, most of it on the rim.
+    o.fresh=hi(o.fresh,there*sq(smooth(.86f,1.f,age))*smooth(1.75f,1.f,x)*(.45f+.55f*smooth(.45f,0.f,absF(x-1.f))));
 }
 // Corner identities depend only on the integer seed. Cache the eight independent tuples at once.
 struct Corners {
@@ -155,7 +156,7 @@ PERI_IMPACT_INLINE void grouped(Hit& o,F seen,const V& n,float m,F x,F y,F z,I k
     }
     spread(o,seen,n,m,x,y,z,keys);
 }
-IN_FRAME Hit evaluate(const double* xyz,const V& p,const V& n,F footprint)
+IN_FRAME Hit evaluate(const double* xyz,const V& p,const V& n,F footprint,int sizes)
 #ifdef PART_FRAME
 {
     static thread_local Grid grid{};
@@ -167,7 +168,7 @@ IN_FRAME Hit evaluate(const double* xyz,const V& p,const V& n,F footprint)
     const float angle=8.f*_mm512_reduce_max_ps(tilt.v)+.0001f;
     F norm2=n.x*n.x+n.y*n.y+n.z*n.z;
     bool sure=all((norm2>.98f)&(norm2<1.02f)&(hi(absF(p.x),hi(absF(p.y),absF(p.z)))<4194304.f));
-    for(int s=0;s<SIZES;s++){
+    for(int s=0;s<sizes;s++){
         const float m=CELL[s];F seen=smooth(m*.22f,m*.06f,footprint);
         if(!any(seen>0.f))continue;
         auto& g=grid.bands[s];
@@ -198,5 +199,6 @@ IN_FRAME Hit evaluate(const double* xyz,const V& p,const V& n,F footprint)
 #endif
 #undef PERI_IMPACT_INLINE
 } // namespace impact99
-inline Hit field(const double* xyz,V p,V n,F footprint){return impact99::evaluate(xyz,p,n,footprint);}
+// sizes: only this many of them, the largest first.
+inline Hit field(const double* xyz,V p,V n,F footprint,int sizes=SIZES){return impact99::evaluate(xyz,p,n,footprint,sizes);}
 }

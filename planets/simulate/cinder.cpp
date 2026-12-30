@@ -9,7 +9,7 @@ using namespace cw;
 int main(int argc, char** argv) {
   if (argc != 3 && argc != 6) return fprintf(stderr, "usage: cinder <data> <level> [<lon> <lat> <folder>]\n"), 2;
   World world(argv[1], CINDER, atoi(argv[2])); const Grid& g = world.grid;
-  if (argc == 3) { impacts(world, {{{3.8, -2300}, {3.5, -1900}, {3.1, -1850}}}); return 0; }
+  if (argc == 3) { impacts(world, {{{3.8, -1500}, {3.5, -900}, {3.1, -700}}, unit(V3{12, -12, -13})}); return 0; }
   double lon = atof(argv[3]) * M_PI / 180, lat = atof(argv[4]) * M_PI / 180; FacePoint p = locate({std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)});
   double fx = (p.a + 1) / 2, fy = (p.b + 1) / 2; Tile t; t.id = {CINDER, uint8_t(p.face), uint8_t(g.level), uint32_t(fx * (1 << g.level)), uint32_t(fy * (1 << g.level))};
   t.base = std::floor(double(world.field("ground")[g.index({p.face, int64_t(t.id.x) * CELLS + CELLS / 2, int64_t(t.id.y) * CELLS + CELLS / 2})]));

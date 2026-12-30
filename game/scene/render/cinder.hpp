@@ -11,34 +11,45 @@ constexpr double MEAN=planets[2][1];       // heights in the file count from her
 constexpr float CLOCK_LOW=-17.f,CLOCK_SPAN=15.f;
 // One size step, 8/3 wide. A crater wider than `small` metres lives for life*(1+grow*(d/small-1)), then small impacts have worn it flat.
 // The cell is 3.28 times the smallest crater: that gives 0.073 craters per d2 and doubling, the count at which as many go as come.
-struct Size {float cell,life,grow,keep;};
+// hold: how much of the wear gets into its walls. Craters that reached through the dust into rock keep their shape longer (simulate/impacts.hpp).
+struct Size {float cell,life,grow,keep,hold=1.f;};
 constexpr float SMALL=1.f/3.28f;
-constexpr Size SIZE[]={{5044.f,.05358f,1.912f,.611f},{1892.f,.01278f,1.915f,.670f},{709.3f,.003734f,1.454f,.924f},
-    {266.f,.00122f,1.236f,1.f},{99.75f,4.099e-4f,1.186f,1.f},{37.41f,1.36e-4f,1.208f,1.f},
+constexpr Size SIZE[]={{5044.f,.05358f,1.912f,.611f,.4f},{1892.f,.01278f,1.915f,.670f,.4f},{709.3f,.003734f,1.454f,.924f,.4f},
+    {266.f,.00122f,1.236f,1.f,.6f},{99.75f,4.099e-4f,1.186f,1.f,.9f},{37.41f,1.36e-4f,1.208f,1.f},
     {14.03f,4.376e-5f,1.265f,1.f},{5.26f,1.409e-5f,1.264f,1.f},{1.973f,4.539e-6f,1.263f,1.f},
-    {.74f,1.464e-6f,1.263f,1.f},{.2775f,4.72e-7f,1.263f,1.f},{.104f,1.52e-7f,1.263f,1.f}};
+    {.74f,1.464e-6f,1.263f,1.f},{.2775f,4.72e-7f,1.263f,1.f},{.104f,1.52e-7f,1.263f,1.f},{.039f,4.9e-8f,1.263f,1.f},{.0146f,1.58e-8f,1.263f,1.f}};
 constexpr int ALL=int(sizeof(SIZE)/sizeof(SIZE[0]));
-constexpr int SIZES=9;         // these shape the ground; the last ones, 0.6 m to 3 cm, only turn the light
+constexpr int SIZES=9;         // these shape the ground; the last ones, 0.6 m to 4 mm, only turn the light
 constexpr int PAINT=5;         // the older land has its own craters over 12 m; here begin the ones that only turn the light on it
+
+constexpr int CLODS=12;        // from here on half of the sites are lumps of dust, thrown out by the others
 
 inline F power2(F x){          // 2^x
     const F i=floorF(x+.5f),f=x-i;
     const F p=1.f+f*(.693147181f+f*(.240226507f+f*(.0555041087f+f*(.00961812911f+f*(.00133335581f+f*.000154035304f)))));
     return F(_mm512_scalef_ps(p.v,i.v));
 }
-// What chance decides about the crater of one site: place in the cell, size, age, wear. The key is all it needs, so every ray and machine agrees.
+// What chance decides about the crater of one site: place in the cell, size, age, depth, direction it is longest across, how flat its floor is.
+// The key is all it needs, so every ray and machine agrees.
 struct Site {
-    F x,y,z,wide,r,when,gain;
-    void roll(I h,const Size& size,bool small){
+    F x,y,z,wide,r,when,gain,ex,ey,ez,plain;
+    static constexpr int WORDS=11;
+    void roll(I h,const Size& size,int s){
         auto dice=[&]{h=muli(addi(h,shr(h,15)),0x5bd1e995);h=muli(addi(h,shr(h,13)),0x2545f491);return toF(shr(h,12))*(1.f/1048575.f);};
         x=(dice()-.5f)*.5f;y=(dice()-.5f)*.5f;z=(dice()-.5f)*.5f;
         const F q=sq(dice());wide=1.f+1.6667f*q*(.62f+.38f*q);r=(.5f*SMALL)*wide;      // as many of each size as survive: d^-2
         when=dice();const F lot=dice();
-        gain=sel(lot<size.keep,small?sel(lot<.5f,F(.6f),F(1.f)):F(1.f),F(0.f));       // half of the small ones were dug by thrown rock, which lands slowly
+        // Small ones were mostly dug by thrown rock, which lands slowly and at a slant: shallow and long. In loose dust over
+        // firm ground the floor stays flat. The large ones are made by fast impacts: round deep bowls.
+        const F slow=dice();
+        gain=sel(lot<size.keep,s>1?F(1.f-.6f*slow):F(1.f),F(0.f));
+        if(s>=CLODS)gain=sel(lot<.5f,F(-.8f),gain);
+        const F longer=s>1?F(.5f+.9f*slow):F(.5f);
+        ex=(dice()-.5f)*longer;ey=(dice()-.5f)*longer;ez=(dice()-.5f)*longer;plain=s>1?sq(dice()):F(0.f);
     }
 };
 struct Pits {F height=F(0.f),fresh=F(0.f),shadow=F(0.f);V slope=V(0.f);};
-struct Sun {V to;F rise;};      // direction along the ground, and height over it as a slope
+struct Sun {V to;F rise,flat;};      // direction along the ground, height over it as a slope, and the share of the ground that has no such craters in its shape
 struct Land {
     static constexpr uint32_t A=0x1f123bb5u,B=0x5a3b9c71u,D=0x2c8f1d49u;
     struct Phase {float x,y,z;uint32_t key;};
@@ -99,7 +110,7 @@ struct Land {
     // The eight sites round one cell. Rays side by side ask for the same cells again and again.
     struct Corners {Site site;F far2;uint32_t key=0;bool known=false;};
     // A new crater has a sharp rim, which such a curve cannot have. Falling blocks and small impacts round it soon, so only fresh ones are drawn
-    // with this shape: (D + R) t (1.25 - t / 4) - D inside, R (1 - (t - 1) / 8)^4 outside.
+    // with this shape: (D + R) t (1.25 - t / 4) - D inside, or t^2 (1.5 - t / 2) where the floor is flat; outside the blanket falls as R / r^3.
     static constexpr float DEEP=.322f,RIM=.066f,CRISP=.05f;
     // born: the age of the ground in u. A larger crater wipes out what is smaller and older inside its rim: `wiped` of it, since `young`.
     template<bool grad> Pits craters(V p,V n,F footprint,F born,int from=0,int to=SIZES,const Sun* sun=nullptr)const{
@@ -117,9 +128,9 @@ struct Land {
             const F x=qx-i,y=qy-j,h=qz-k,blur=sq(footprint*inv)*(1.f/6.f);
             const I key=addi(addi(muli(toI(i),int(A)),muli(toI(j),int(B))),addi(muli(toI(k),int(D)),ivec(int(at[s].key))));
             F younger=young,wipes=wiped,score=sq(wiped)/young;
-            auto add=[&](F dx,F dy,F dz,F wide,F r,F when,F gain){
-                const F off=dx*n.x+dy*n.y+dz*n.z,tx=dx-n.x*off,ty=dy-n.y*off,tz=dz-n.z*off,q2=tx*tx+ty*ty+tz*tz;
-                const F r2=r*r,t=q2/r2,wear=.72f*when+blur*(.25f/r2),more=4.f*(wear+ROUND),iw=1.f/(WIDE+more),deep=t*iw*1.44269504f;
+            auto add=[&](F dx,F dy,F dz,F wide,F r,F when,F gain,F ex,F ey,F ez,F plain){
+                const F off=dx*n.x+dy*n.y+dz*n.z,tx=dx-n.x*off,ty=dy-n.y*off,tz=dz-n.z*off,side=tx*ex+ty*ey+tz*ez,q2=tx*tx+ty*ty+tz*tz+sq(side);
+                const F r2=r*r,t=q2/r2,wear=.72f*z.hold*when+blur*(.25f/r2),more=4.f*(wear+ROUND),iw=1.f/(WIDE+more),deep=t*iw*1.44269504f;
                 const F u=when*z.life*(1.f+z.grow*(wide-1.f));
                 const F alive=mask(sat(8.f*(1.f-u/born))*(1.f-wiped*sat(4.f*(1.f-young/u))),(q2<REACH2)&(absF(off)<.5f)&(deep<END));
                 if(!any(alive>0.f))return;
@@ -127,27 +138,34 @@ struct Land {
                 const F bend=C1*w*iw*iw,flat=C0*w+C1*more*iw*iw,body=flat+bend*t,f=power2(-deep);
                 F h=body*f,dh=(bend-body*iw)*f;
                 if(any((wear<CRISP)&(alive>0.f))){
-                    const F fresh=smooth(CRISP,.2f*CRISP,wear),out=sat(1.125f-.125f*t),out3=out*out*out;const Mask in=t<1.f;
-                    h=mix(h,sel(in,(DEEP+RIM)*t*(1.25f-.25f*t)-DEEP,RIM*out3*out),fresh);
-                    if constexpr(grad)dh=mix(dh,sel(in,(DEEP+RIM)*(1.25f-.5f*t),(-.5f*RIM)*out3),fresh);
+                    const F fresh=smooth(CRISP,.2f*CRISP,wear),out=sat(1.125f-.125f*t),far=hi(t,1.f),fall=RIM/(far*sqrtF(far));const Mask in=t<1.f;
+                    h=mix(h,sel(in,(DEEP+RIM)*t*mix(1.25f-.25f*t,t*(1.5f-.5f*t),plain)-DEEP,fall*out),fresh);
+                    // Falling blocks have rounded the rim. Only the light sees it.
+                    if constexpr(grad)dh=mix(dh,sel(in,(DEEP+RIM)*mix(1.25f-.5f*t,t*(3.f-1.5f*t),plain),fall*(-1.5f*out/far-.125f))*ease(sat(absF(t-1.f)/(.10f+8.f*wear))),fresh);
                 }
                 const F edge=1.f-q2*(1.f/REACH2),end=edge*edge;
                 o.height=o.height+h*end*(r*m)*amount;
                 if constexpr(grad){
                     const F dt=(dh*end-h*edge*r2*(2.f/REACH2))*amount*2.f/r;
-                    o.slope=o.slope+V(tx,ty,tz)*dt;
+                    const V down=V(tx,ty,tz)+(V(ex,ey,ez)-n*(ex*n.x+ey*n.y+ez*n.z))*side;
+                    o.slope=o.slope+down*(sun&&s<SIZES?dt*sun->flat:dt);
                     if(sun){          // inside the bowl: does the rim stand before the sun
-                        const Mask in=(t<1.f)&(alive>0.f);
+                        const Mask in=(t<1.f)&(alive>0.f)&(gain>0.f);
                         if(any(in)){
                             F rim=(flat+bend)*power2(-1.44269504f*iw);rim=mix(rim,F(RIM),smooth(CRISP,.2f*CRISP,wear));
-                            const F a=(tx*sun->to.x+ty*sun->to.y+tz*sun->to.z)/r,path=sqrtF(hi(0.f,1.f-t+a*a))-a;
+                            const F bent=ex*sun->to.x+ey*sun->to.y+ez*sun->to.z,c=1.f+sq(bent);
+                            const F a=(tx*sun->to.x+ty*sun->to.y+tz*sun->to.z+side*bent)/r,path=(sqrtF(hi(0.f,c*(1.f-t)+a*a))-a)/c;
                             const F needs=(rim-h)*amount/hi(.05f,path),soft=.012f+sqrtF(blur)/r*.5f;
                             o.shadow=hi(o.shadow,mask(amount*smooth(-1.f,1.f,(needs-sun->rise)/soft),in));
                         }
                     }
-                    // A crater under 8 m only turns over old dust. Larger ones lay out fresh rock that darkens in a thousand million years.
+                    // A new crater lays out clean dust, most if it reaches rock, 8 m wide or more. Small impacts mix it away while they
+                    // wear the rim, and the sun darkens what is left within a thousand million years.
                     const float d=m*SMALL;
-                    if(d*2.67f>8.f)o.fresh=hi(o.fresh,amount*sat((wide*d-8.f)*(1.f/40.f))*sq(sat(1.f-u*(1.f/8.4e-4f)))*sq(sat((4.f-sqrtF(t))*(1.f/3.f))));
+                    if(d>.3f){
+                        const F clean=(.6f*sat(wide*d*.5f)+.4f*sat((wide*d-8.f)*(1.f/40.f)))*sq(sat(1.f-7.f*wear)*sat(1.f-u*(1.f/8.4e-4f)));
+                        const F x=sqrtF(t);o.fresh=hi(o.fresh,absF(amount)*clean*sq(sat((4.f-x)*(1.f/3.f)))*(.6f+.4f*smooth(.45f,0.f,absF(x-1.f))));
+                    }
                 }
                 const F cover=smooth(2.4f,1.f,t)*sat(4.f*amount),mine=sq(cover)/u;const Mask wins=mine>score;
                 score=sel(wins,mine,score);younger=sel(wins,u,younger);wipes=sel(wins,cover,wipes);
@@ -156,23 +174,23 @@ struct Land {
             if(_mm512_cmpeq_epi32_mask(key,ivec(int(one)))==0xffff){
                 Corners& q=kept[s];
                 if(!q.known||q.key!=one){
-                    q.site.roll(addi(key,step),z,s>1);q.known=true;q.key=one;
-                    q.far2=lo(REACH2,sq(q.site.r)*(WIDE+4.f*(.72f*q.site.when+ROUND))*(END/1.44269504f));
+                    q.site.roll(addi(key,step),z,s);q.known=true;q.key=one;
+                    q.far2=lo(REACH2,sq(q.site.r)*(WIDE+4.f*(.72f*z.hold*q.site.when+ROUND))*(END/1.44269504f));
                 }
                 // Which of them can reach a ray of this packet.
                 const F dx=F(first(x))-cx-q.site.x,dy=F(first(y))-cy-q.site.y,dz=F(first(h))-cz-q.site.z;
                 const F off=dx*n0.x+dy*n0.y+dz*n0.z,q2=dx*dx+dy*dy+dz*dz-off*off,slack(spread*inv+tilt),far=sqrtF(q.far2+4.f*(END/1.44269504f)*.25f*F(_mm512_reduce_max_ps(blur.v)))+slack;
-                unsigned todo=unsigned((q2<sq(lo(far,.74f+slack)))&(absF(off)<.5f+slack)&(q.site.gain>0.f))&255u;
-                alignas(64) float a[7][16];
-                if(todo){const F* v=&q.site.x;for(int e=0;e<7;e++)_mm512_store_ps(a[e],v[e].v);}
+                unsigned todo=unsigned((q2<sq(lo(far,.74f+slack)))&(absF(off)<.5f+slack)&(absF(q.site.gain)>0.f))&255u;
+                alignas(64) float a[Site::WORDS][16];
+                if(todo){const F* v=&q.site.x;for(int e=0;e<Site::WORDS;e++)_mm512_store_ps(a[e],v[e].v);}
                 for(;todo;todo&=todo-1){
                     const int c=__builtin_ctz(todo);
-                    add(x-float(c&1)-a[0][c],y-float(c>>1&1)-a[1][c],h-float(c>>2)-a[2][c],a[3][c],a[4][c],a[5][c],a[6][c]);
+                    add(x-float(c&1)-a[0][c],y-float(c>>1&1)-a[1][c],h-float(c>>2)-a[2][c],a[3][c],a[4][c],a[5][c],a[6][c],a[7][c],a[8][c],a[9][c],a[10][c]);
                 }
             }else for(int c=0;c<8;c++){
                 const int a=c&1,b=c>>1&1,e=c>>2;
-                Site g;g.roll(addi(key,ivec(int(uint32_t(a)*A+uint32_t(b)*B+uint32_t(e)*D))),z,s>1);
-                add(x-float(a)-g.x,y-float(b)-g.y,h-float(e)-g.z,g.wide,g.r,g.when,g.gain);
+                Site g;g.roll(addi(key,ivec(int(uint32_t(a)*A+uint32_t(b)*B+uint32_t(e)*D))),z,s);
+                add(x-float(a)-g.x,y-float(b)-g.y,h-float(e)-g.z,g.wide,g.r,g.when,g.gain,g.ex,g.ey,g.ez,g.plain);
             }
             young=younger;wiped=wipes;
         }
@@ -186,6 +204,25 @@ struct Land {
         if constexpr(grad)slope=ex*hu+ez*hv+o.slope;
         fresh=o.fresh;
         return rise+o.height+base;
+    }
+    // How much of the ground at this point, metres from the middle, was thrown out by young craters at least `least` metres wide: 0 to 1.
+    static double thrown(double x,double y,double z,double least){
+        static thread_local auto land=std::make_unique<Land>();
+        land->init(x,y,z,0.);
+        const double r=1./std::sqrt(x*x+y*y+z*z),at[3]={x,y,z};
+        const V axis(Vec{float(x*r),float(y*r),float(z*r)});V turn;
+        const float now=first(land->share<false>(V(0.f),turn));
+        F fresh(0.f);int sizes=0;
+        if(now<1.f){
+            while(sizes<::peri::craters::SIZES&&.84f*::peri::craters::CELL[sizes]>=least)sizes++;
+            fresh=::peri::craters::field(at,V(0.f),axis,F(0.f),sizes).fresh*(1.f-now);
+        }
+        if(now>0.f){
+            for(sizes=0;sizes<SIZES&&2.6667f*SMALL*SIZE[sizes].cell>=least;)sizes++;
+            const F own=land->craters<true>(V(0.f),axis,F(0.f),clock(land->map.startRatio),0,sizes).fresh;
+            fresh=fresh+hi(own,paleo::sample(atlas,axis).ridge)*now;
+        }
+        return first(fresh);
     }
     // Slopes finer than the footprint, mean square: 0.1 at 1 m on the Moon, most of it between 1 and 100 m.
     static F rough(F footprint){return .006f+.016f*smooth(.5f,300.f,footprint);}
