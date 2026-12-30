@@ -1,0 +1,264 @@
+#include "coast.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <numbers>
+#include <string>
+namespace cw {
+namespace {
+constexpr double PI = std::numbers::pi, SEA = 1025, GRAIN = 2650, PORES = 0.4, YEAR = 3.156e7;  // kg/m3, kg/m3, share, s
+constexpr int DIRS = 32, STEPS = 512;                                                           // wave directions, a power of two; rows of the depth table
+constexpr double DEEPEST = 200, SHALLOW = 0.15;                                                 // m
+float wear(float hardness) { return std::pow(10.f, -3 * hardness); }                            // shale 0.35, sandstone 0.03, granite 0.003
+
+// Speeds of a wave of one period, by depth. Rows are even in the square root of the depth, so shallow water is resolved.
+struct Speeds {
+  float c[STEPS + 1], cg[STEPS + 1], friction[STEPS + 1];  // m/s, m/s, power lost to the bed per unit of power carried, 1/m
+  Speeds(double period, double g) {
+    double w = 2 * PI / period;
+    for (int i = 0; i <= STEPS; i++) {
+      double h = std::max(1e-3, DEEPEST * i * i / double(STEPS * STEPS)), k = w * w / g / std::sqrt(std::tanh(w * w * h / g));
+      for (int n = 0; n < 20; n++) { double t = std::tanh(k * h), f = g * k * t - w * w, d = g * (t + k * h * (1 - t * t)); k -= f / d; }
+      double kh = k * h; c[i] = float(w / k); cg[i] = float(w / k * 0.5 * (1 + (kh > 40 ? 0 : 2 * kh / std::sinh(2 * kh))));
+      friction[i] = kh > 40 ? 0 : float(0.067 * w * w / (g * g * std::pow(std::sinh(kh), 2)) / cg[i]);  // JONSWAP bed friction, 0.067 m2/s3
+    }
+  }
+  static int row(float h) { return std::min(STEPS, int(std::sqrt(std::max(h, 0.f) / float(DEEPEST)) * STEPS + 0.5f)); }
+};
+}  // namespace
+
+Coast::Coast(int nx, int ny, double cell) : nx(nx), ny(ny), cell(cell), gravity(11.7), tide(1.5) {
+  for (auto* f : {&rock, &mud, &sand, &hardness, &wave_height, &power, &drift_x, &drift_y, &grain, &notch, &hit, &reach, &swash}) f->assign(size_t(nx) * ny, 0.f);
+  std::fill(grain.begin(), grain.end(), 0.3f);
+}
+
+std::vector<SeaState> sea_climate(double wind_x, double wind_y, double turn, double fetch, double tide, double g) {
+  double u = std::hypot(wind_x, wind_y), from = std::atan2(-wind_y, -wind_x);
+  std::vector<SeaState> r;
+  const double strength[3] = {0.45, 0.75, 1.15}, share[3] = {0.62, 0.32, 0.06}, level[3] = {-0.3, 0.2, 0.5};  // calm, windy, storm with its surge
+  for (int d = -2; d <= 2; d++) for (int s = 0; s < 3; s++) {
+    double weight = std::exp(-0.5 * d * d); WindSea w = wind_sea(u * strength[s], fetch, g);
+    r.push_back({from + d * (0.2 + 0.7 * turn) * 0.6, w.height, w.period, level[s] * tide + 0.1 * w.height, share[s] * weight / 2.4837});
+  }
+  return r;
+}
+
+// Follows wave power along rays. Without losses, energy × speed × group speed stays the same for each direction along a ray (Longuet-Higgins 1957),
+// so shoaling and bending need no further terms. Each cell looks back to the line between two cells upwind of it.
+void Coast::waves() {
+  const int cells = nx * ny; const float rho_g = float(SEA * gravity);
+  for (auto* f : {&wave_height, &power, &drift_x, &drift_y, &hit}) std::fill(f->begin(), f->end(), 0.f);
+  std::fill(swash.begin(), swash.end(), float(-1e3));
+  std::vector<float> z(cells); for (int i = 0; i < cells; i++) z[i] = float(ground(i));
+  constexpr int Q = DIRS / 4;  // a quarter of the directions; each quarter has its own block of memory, because each is visited on its own
+  auto at = [cells](int i, int d) { return (d / Q * cells + i) * Q + d % Q; };
+  float co[DIRS], si[DIRS], len[DIRS], lean[DIRS]; int wide[DIRS];  // direction; cells travelled per step; share of the corner cell; whether x is the long side
+  for (int d = 0; d < DIRS; d++) {
+    co[d] = float(std::cos((d + 0.5) * 2 * PI / DIRS)), si[d] = float(std::sin((d + 0.5) * 2 * PI / DIRS));
+    float ax = std::fabs(co[d]), ay = std::fabs(si[d]); wide[d] = ax > ay; len[d] = 1 / std::max(ax, ay); lean[d] = std::min(ax, ay) * len[d];
+  }
+  const bool fresh = seas.size() != climate.size(); if (fresh) seas.assign(climate.size(), {});
+  #pragma omp parallel for schedule(dynamic, 1)
+  for (size_t s = 0; s < climate.size(); s++) {
+    const SeaState& w = climate[s]; const Speeds v(w.period, gravity);
+    auto& [flux, total, high, out_p, out_x, out_y, out_hit, out_swash] = seas[s];  // the last field is a good first guess for the next
+    if (fresh) { flux.assign(size_t(cells) * DIRS, 0.f); for (auto* f : {&total, &high, &out_p, &out_x, &out_y, &out_hit, &out_swash}) f->assign(cells, 0.f); }
+    std::vector<float> depth(cells), next(cells); std::vector<short> row(cells);
+    for (int i = 0; i < cells; i++) depth[i] = float(w.level) - z[i], row[i] = short(Speeds::row(depth[i]));
+    float sea[DIRS], sum = 0;  // the open sea: energy spread as cos^4 of the angle to the wind
+    for (int d = 0; d < DIRS; d++) { float a = -(co[d] * float(std::cos(w.from)) + si[d] * float(std::sin(w.from))); sea[d] = a > 0 ? a * a * a * a : 0; sum += sea[d]; }
+    const float deep = float(w.height * w.height / 16) * v.c[STEPS] * v.cg[STEPS];  // m2 * m2/s2
+    for (float& e : sea) e *= deep / sum;
+    auto edge = [&](int x, int y) { return x == 0 || y == 0 || x == nx - 1 || y == ny - 1; };
+    for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) if (int i = y * nx + x; edge(x, y) && depth[i] > 8) for (int d = 0; d < DIRS; d++) flux[at(i, d)] = sea[d];
+    for (int round = 0; round < (fresh ? 3 : 1); round++) {
+      std::fill(out_p.begin(), out_p.end(), 0.f); std::fill(out_x.begin(), out_x.end(), 0.f); std::fill(out_y.begin(), out_y.end(), 0.f); std::fill(out_hit.begin(), out_hit.end(), 0.f);
+      std::fill(next.begin(), next.end(), 0.f);
+      for (int q = 0; q < 4; q++) {  // directions that travel toward the same corner share one order of visiting
+        const int sx = q == 0 || q == 3 ? 1 : -1, sy = q < 2 ? 1 : -1, first = q * Q;
+        for (int yy = 1; yy < ny - 1; yy++) for (int xx = 1; xx < nx - 1; xx++) {
+          const int x = sx > 0 ? xx : nx - 1 - xx, y = sy > 0 ? yy : ny - 1 - yy, i = y * nx + x, ix = i - sx, iy = i - sy * nx, id = i - sy * nx - sx;
+          const bool land = depth[i] < SHALLOW;
+          if (land && depth[ix] < SHALLOW && depth[iy] < SHALLOW && depth[id] < SHALLOW) { memset(&flux[at(i, first)], 0, sizeof(float) * Q); continue; }
+          const int r = row[i]; const float c = v.c[r], cg = v.cg[r], to_height2 = 16 / (c * cg);
+          float bend_x = 0, bend_y = 0, keep = 1;
+          if (!land) {
+            auto speed = [&](int j) { return depth[j] < SHALLOW ? c : v.c[row[j]]; };
+            bend_x = (speed(i + 1) - speed(i - 1)) / (2 * c); bend_y = (speed(i + nx) - speed(i - nx)) / (2 * c);  // per cell
+            // breaking: Thornton and Guza 1983, for waves of many heights
+            float h = depth[i], rms = std::sqrt(total[i] * to_height2 / 2), over = rms / (0.42f * h), q5 = 1 + over * over;
+            float lost = 1.33f * 8 * float(std::sqrt(PI)) * 3 / 16 * rms * rms * rms / (float(w.period) * 0.42f * 0.42f * h * h * h) * (1 - 1 / (q5 * q5 * std::sqrt(q5))) / cg + v.friction[r];
+            keep = 1 / (1 + lost * float(cell));
+          }
+          float in[Q], hits[Q]; const float* f0 = flux.data();
+          #pragma omp simd
+          for (int n = 0; n < Q; n++) {
+            float turn = std::clamp((bend_x * si[first + n] - bend_y * co[first + n]) * len[first + n], -0.6f, 0.6f) * float(DIRS / (2 * PI));  // how far the ray turned, in directions
+            float from = float(first + n + DIRS) - turn; int whole = int(from), d0 = whole & (DIRS - 1), d1 = (whole + 1) & (DIRS - 1); float f = from - float(whole), t = lean[first + n]; const int side = wide[first + n] ? ix : iy;
+            float near = (1 - t) * ((1 - f) * f0[at(side, d0)] + f * f0[at(side, d1)]), far = t * ((1 - f) * f0[at(id, d0)] + f * f0[at(id, d1)]);
+            in[n] = near + far;
+          }
+          if (land) {
+            const float to_power = rho_g / v.c[std::max({row[ix], row[iy], row[id]})]; const bool open_x = depth[ix] >= SHALLOW, open_y = depth[iy] >= SHALLOW;
+            for (int n = 0; n < Q; n++) {
+              const int d = first + n; hits[n] = in[n] * to_power * ((open_x ? std::fabs(co[d]) : 0) + (open_y ? std::fabs(si[d]) : 0));  // W/m that runs into the shore
+              out_hit[i] += hits[n]; out_p[i] += hits[n] / float(cell); out_x[i] += hits[n] / float(cell) * co[d]; out_y[i] += hits[n] / float(cell) * si[d];
+            }
+            memset(&flux[at(i, first)], 0, sizeof(float) * Q); continue;
+          }
+          const float to_loss = (1 - keep) * rho_g / (c * float(cell)); float left = 0, p = 0, px = 0, py = 0; float* own = &flux[at(i, first)];
+          #pragma omp simd reduction(+ : left, p, px, py)
+          for (int n = 0; n < Q; n++) {
+            float e = in[n] * to_loss / len[first + n]; own[n] = in[n] * keep; left += own[n]; p += e; px += e * co[first + n]; py += e * si[first + n];
+          }
+          next[i] += left; out_p[i] += p; out_x[i] += px; out_y[i] += py;
+        }
+      }
+      total.swap(next);
+    }
+    // highest wash on a beach face of slope 0.08 (Stockdon and others 2006), from the waves of the open sea
+    const float l0 = float(gravity * w.period * w.period / (2 * PI)), b = 0.08f, root = std::sqrt(float(w.height) * l0), wash = 1.1f * (0.35f * b * root + 0.5f * root * std::sqrt(0.563f * b * b + 0.004f));
+    const float open = 0.3f * rho_g / 16 * float(w.height * w.height) * v.cg[STEPS] / float(cell);
+    for (int i = 0; i < cells; i++) high[i] = 4 * std::sqrt(total[i] / (v.c[row[i]] * v.cg[row[i]])), out_swash[i] = out_p[i] > 0 ? float(w.level) + wash * std::sqrt(std::min(1.f, out_p[i] / open)) : -1e3f;
+  }
+  #pragma omp parallel for
+  for (int i = 0; i < cells; i++) for (size_t s = 0; s < seas.size(); s++) {
+    const Sea& o = seas[s]; const float share = float(climate[s].share);
+    wave_height[i] += share * o.high[i]; power[i] += share * o.p[i]; drift_x[i] += share * o.x[i]; drift_y[i] += share * o.y[i]; hit[i] += share * o.hit[i]; swash[i] = std::max(swash[i], o.swash[i]);
+  }
+}
+
+// Waves undercut the rock they reach. The cliff falls, part of it stays as sand and shields the foot until it is carried away. Under water the bed is worn down slowly.
+void Coast::cut(double years) {
+  const float low = float(-0.4 * tide), area = float(cell * cell); double cut = 0, made = 0, washed = 0;
+  #pragma omp parallel for reduction(+ : cut, made, washed)
+  for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) {
+    int i = y * nx + x; if (power[i] <= 0) continue;
+    float before = rock[i], w = wear(hardness[i]);
+    if (rock[i] > low + 0.05f) {
+      float rate = 1.0f * hit[i] / 10'000 * w * std::exp(-sand[i] / 1.5f);  // m/year: 1 m for the softest clay under 10 kW per metre of shore
+      notch[i] = std::min(1.f, notch[i] + rate * float(years / cell)); rock[i] = top[i] + (low - top[i]) * notch[i];
+    } else rock[i] -= 3.4e-4f * power[i] * w * std::exp(-(sand[i] + mud[i]) / 0.5f) * float(years);
+    if (mud[i] > 0) { float m = std::min(mud[i], 2e-3f * power[i] * std::exp(-sand[i] / 0.3f) * float(years)); mud[i] -= m; washed += m * area; }
+    float gone = before - rock[i], sandy = 0.15f + 0.45f * std::min(1.f, hardness[i] * 1.5f);  // clay rocks leave little sand
+    sand[i] += gone * sandy; cut += gone * area; made += gone * sandy * area;
+  }
+  moved.cut += cut; moved.to_sand += made; moved.to_mud += cut - made; moved.washed_out += washed;
+}
+
+// Sand moves with the power that breaking waves lose. Along the shore this is the CERC rule (Komar and Inman 1970): underwater weight carried = 0.77 × the push along the shore.
+// Across the shore, waves push sand up and its weight pulls it back, so that a beach settles into Dean's shape: depth = A × distance^(2/3).
+void Coast::carry(double years) {
+  const int cells = nx * ny; const float per_push = float(0.77 * YEAR / ((GRAIN - SEA) * gravity * (1 - PORES)));  // m2/year of sand for each W/m2
+  const double dt = 0.02; const float settle_speed = float(0.2 * cell * cell / dt);
+  std::vector<float> z(cells), smooth(cells), other(cells), lx(cells), ly(cells), nx_(cells), ny_(cells), k(cells), fx(cells), fy(cells);
+  for (int i = 0; i < cells; i++) z[i] = smooth[i] = float(ground(i));
+  auto blur = [&](std::vector<float>& f, int times) {
+    for (int n = 0; n < times; n++) {
+      #pragma omp parallel for
+      for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) { int i = y * nx + x; other[i] = 0.25f * f[i] + 0.125f * (f[i - 1] + f[i + 1] + f[i - nx] + f[i + nx]) + 0.0625f * (f[i - nx - 1] + f[i - nx + 1] + f[i + nx - 1] + f[i + nx + 1]); }
+      for (int y = 1; y < ny - 1; y++) memcpy(&f[y * nx + 1], &other[y * nx + 1], sizeof(float) * (nx - 2));
+    }
+  };
+  for (float& h : smooth) h = std::min(h, 3.f);  // the shape of the shore, not of the hills behind it
+  blur(smooth, 4);
+  std::vector<float> px = drift_x, py = drift_y, p = power; blur(px, 2); blur(py, 2); blur(p, 2);  // sand and currents need some way to stop
+  #pragma omp parallel for
+  for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) {
+    int i = y * nx + x; if (p[i] < 0.3f) continue;
+    float gx = smooth[i + 1] - smooth[i - 1], gy = smooth[i + nx] - smooth[i - nx], g = std::sqrt(gx * gx + gy * gy) + 1e-6f; gx /= g; gy /= g;
+    float across = px[i] * gx + py[i] * gy; k[i] = settle_speed * p[i] / (p[i] + 1);
+    lx[i] = per_push * (px[i] - across * gx); ly[i] = per_push * (py[i] - across * gy);
+    float d = grain[i] * 1e-3f, fall = 1.65f * float(gravity) * d * d / (18e-6f + std::sqrt(0.75f * 0.4f * 1.65f * float(gravity) * d * d * d));  // m/s, Ferguson and Church 2004
+    float a = 0.067f * std::pow(100 * fall, 0.44f), h = std::max(0.3f, 0.5f - z[i]), steep = std::min(0.09f, 0.667f * a * std::sqrt(a) / std::sqrt(h));
+    float push = across / p[i]; nx_[i] = k[i] * steep * push * gx; ny_[i] = k[i] * steep * push * gy;
+  }
+  blur(k, 1);
+  for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) if (x < 3 || y < 3 || x > nx - 4 || y > ny - 4) k[y * nx + x] = 0;  // nothing passes the edge of the map
+  struct Run { int y, from, to; }; std::vector<Run> runs;  // the stretches of each row where waves reach the bed
+  for (int y = 1; y < ny - 2; y++) for (int x = 1; x < nx - 2; x++) {
+    auto active = [&](int x) { int i = y * nx + x; return k[i] + k[i + 1] + k[i + nx] + k[i - 1] + k[i - nx] > 0; };
+    if (!active(x)) continue;
+    int from = x; while (x < nx - 2 && active(x) && x - from < 128) x++;
+    runs.push_back({y, from, x}); x--;
+  }
+  const int steps = int(std::ceil(years / dt)), count = int(runs.size()); const float move = float(years / steps / cell), per_cell = 1 / float(cell);
+  auto face = [&](int i, int j, float along, float across) {  // m2/year of sand from cell i to cell j
+    float ki = k[i] > 0 && k[j] > 0 ? 0.5f * (k[i] + k[j]) : 0, q = along + across - ki * (z[j] - z[i]) * per_cell;
+    bool on = q > 0; float have = on ? sand[i] : sand[j], from = on ? z[i] : z[j], to = on ? z[j] : z[i];
+    float room = to < from - 0.01f ? 1.f : std::clamp((std::max(swash[i], swash[j]) - to) * 1.5f, 0.f, 1.f), most = 0.2f * have / move;
+    return ki > 0 ? std::clamp(q * std::min(1.f, have * 2) * room, -most, most) : 0.f;
+  };
+  #pragma omp parallel
+  for (int n = 0; n < steps; n++) {
+    #pragma omp for schedule(static)
+    for (int r = 0; r < count; r++) {
+      #pragma omp simd
+      for (int x = runs[r].from; x < runs[r].to; x++) {
+        const int i = runs[r].y * nx + x;
+        fx[i] = face(i, i + 1, 0.5f * (lx[i] + lx[i + 1]), 0.5f * (nx_[i] + nx_[i + 1])); fy[i] = face(i, i + nx, 0.5f * (ly[i] + ly[i + nx]), 0.5f * (ny_[i] + ny_[i + nx]));
+      }
+    }
+    #pragma omp for schedule(static)
+    for (int r = 0; r < count; r++) {
+      #pragma omp simd
+      for (int x = runs[r].from; x < runs[r].to; x++) {
+        const int i = runs[r].y * nx + x; float dz = (fx[i - 1] - fx[i] + fy[i - nx] - fy[i]) * move; sand[i] += dz; z[i] += dz;
+      }
+    }
+  }
+}
+
+// Mud settles where the water is calm and builds flats up to high water, where salt plants hold it. Rivers and falling cliffs bring it.
+void Coast::settle(double years) {
+  const float high = float(0.45 * tide); const int cells = nx * ny;
+  #pragma omp parallel for
+  for (int i = 0; i < cells; i++) {
+    float h = high - float(ground(i)); if (h <= 0 || h > 60) continue;
+    mud[i] += std::min(h, 2.5e-3f * float(years) * std::exp(-wave_height[i] / 0.08f) * std::min(1.f, h / 2));
+  }
+}
+
+// Ground steeper than its rock can bear slides: 27 degrees for clay, 75 for the hardest rock.
+void Coast::slide() {
+  const float area = float(cell * cell);
+  for (int pass = 0; pass < 4; pass++) for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) {
+    int i = y * nx + x; if (rock[i] < 1) continue;
+    float steep = 0.5f + 3.2f * hardness[i] * hardness[i];
+    for (int j : {i - 1, i + 1, i - nx, i + nx}) {
+      float over = float(ground(i) - ground(j)) - steep * float(cell); if (over <= 0) continue;
+      float m = std::min(over * 0.25f, rock[i]), keep = 0.15f + 0.45f * std::min(1.f, hardness[i] * 1.5f);
+      rock[i] -= m; top[i] = notch[i] < 0.99f ? (rock[i] + float(0.4 * tide) * notch[i]) / (1 - notch[i]) : rock[i]; sand[j] += m * keep;
+      moved.cut += m * area; moved.to_sand += m * keep * area; moved.to_mud += m * (1 - keep) * area;
+    }
+  }
+}
+
+void Coast::run(double years) {
+  const double step = 10; top = rock; std::fill(notch.begin(), notch.end(), 0.f);
+  for (double t = 0; t < years; t += step) { waves(); cut(step); slide(); carry(step); settle(step); }
+  waves();
+}
+}  // namespace cw
+
+#ifdef COAST_MAIN
+// coast <folder> <nx> <ny> <cell m> <years> <wind_x> <wind_y> <wind turn 0-1> <fetch m> <tide m>
+// Reads rock.f32, sand.f32, hardness.f32 and writes them back with mud, wave_height, power.
+int main(int argc, char** argv) {
+  if (argc != 11) return fprintf(stderr, "usage: see the end of coast.cpp\n"), 2;
+  std::string dir = std::string(argv[1]) + "/"; cw::Coast c(atoi(argv[2]), atoi(argv[3]), atof(argv[4])); c.tide = atof(argv[10]);
+  c.climate = cw::sea_climate(atof(argv[6]), atof(argv[7]), atof(argv[8]), atof(argv[9]), c.tide, c.gravity);
+  auto file = [&](const char* name, std::vector<float>& f, bool write) {
+    FILE* p = fopen((dir + name + ".f32").c_str(), write ? "wb" : "rb"); if (!p) return fprintf(stderr, "no %s\n", name), exit(1);
+    size_t n = write ? fwrite(f.data(), 4, f.size(), p) : fread(f.data(), 4, f.size(), p); fclose(p); if (n != f.size()) fprintf(stderr, "%s has the wrong size\n", name), exit(1);
+  };
+  file("rock", c.rock, false); file("sand", c.sand, false); file("hardness", c.hardness, false);
+  double before = 0, after = 0; for (float s : c.sand) before += s;
+  for (auto& s : c.climate) if (s.share > 0.1) printf("waves %.1f m, %.1f s, level %+.1f m, %.0f%% of the year\n", s.height, s.period, s.level, 100 * s.share);
+  c.run(atof(argv[5]));
+  for (float s : c.sand) after += s;
+  const double a = c.cell * c.cell * 1e-6;
+  printf("cut %.1f, became sand %.1f, mud %.1f; sand on the map %.1f -> %.1f (million m3)\n", c.moved.cut * 1e-6, c.moved.to_sand * 1e-6, c.moved.to_mud * 1e-6, before * a, after * a);
+  file("rock_after", c.rock, true); file("sand_after", c.sand, true); file("mud_after", c.mud, true); file("wave_height", c.wave_height, true); file("power", c.power, true);
+}
+#endif

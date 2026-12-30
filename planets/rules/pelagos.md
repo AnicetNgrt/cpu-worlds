@@ -92,3 +92,28 @@ Checked by `make snow` (neighbours equal, nothing lost) and `check/snow_real.py`
 | Alps, 61 km, cells of 30 m | 45, 33, 15% | 60, 27, 12% | 82, 87, 91% | 0.23, 0.27, 0.35 |
 
 "Same cells" flatters any rule: a height line fitted to each picture reaches 82 to 94%. "Pattern" is the correlation inside height bands of 100 m, where a height line has 0. Known faults: mountains do not yet shade each other, and slides stop too early below big faces.
+
+## Coasts and water
+
+Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of coast with cells of 30 to 60 m, on top of land made by crust and rivers. The sea has stood near its present level for about 6,000 years, as after an ice age. Before that rivers cut valleys below it, so a new shore starts as flooded hills.
+
+| What | Rule | Source |
+| --- | --- | --- |
+| Waves from wind | height = 0.0016 · √x · u²/g, period = 0.286 · x^⅓ · u/g, x = g · fetch / u². Never above 0.243 · u²/g and 8.13 · u/g | JONSWAP, Hasselmann 1973; Pierson and Moskowitz 1964 |
+| What gravity 11.7 does | the same wind makes full waves 16% lower and shorter in time than on Earth | the line above |
+| Bending and shoaling | energy × speed × group speed stays the same along a ray. Rays turn toward slower, shallower water. 32 directions | Longuet-Higgins 1957 |
+| Breaking | loss grows with height³ / depth³, waves stay below about 0.42 of the depth | Thornton and Guza 1983 |
+| Bed friction | 0.067 m²/s³ | JONSWAP |
+| Sand along the shore | underwater weight carried = 0.77 × push of the breaking waves along the shore | CERC; Komar and Inman 1970 |
+| Sand across the shore | settles into depth = A · distance^⅔, A from the falling speed of the grain | Dean 1977; Ferguson and Church 2004 |
+| Highest wash, and so the beach crest | from wave height, length and beach slope | Stockdon and others 2006 |
+| Cliffs | retreat = 1 m/year × power / 10 kW per metre × 10^(−3 · hardness), less under sand | shape after Sunamura 1992; the speed is fitted to clay 0.3 and granite 0.003 m/year |
+| Rock under water | worn in proportion to the power lost there, less under sand and mud | shape after Trenhaile 2000; the speed is fitted |
+| Rubble | 15% of clay rocks and up to 60% of hard rocks stays as sand, the rest drifts off as mud | chosen |
+| Mud | up to 2.5 mm/year in calm water, up to the high tide line | salt marsh cores, 1 to 10 mm/year |
+
+What follows, without being put in: headlands take more power than bays, bays fill with curved beaches, valleys are cut off by sand bars and silt up, islands wear to stacks and shoals.
+
+**Checks.** Sand on the map changes only by what cliffs give. The wiggliness of the shore, [`check/shore.py`](../check/shore.py), is compared with real coasts.
+
+**Not yet:** rivers' sand and river mouths, tides and inlets, currents that swing past headlands, dunes, reefs.
