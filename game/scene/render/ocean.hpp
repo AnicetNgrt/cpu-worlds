@@ -1628,9 +1628,10 @@ inline LakeArea lakeArea(V n,V d,F pixel,float radius,F head,F bed,F span,F stre
         basin::Section q;
         basin::gather<false>(q,at,x-i,y-j,1.f,V(0),V(0),V(0));
         const F part=smooth(0.f,.30f,q.cover);
-        const auto wet=(part>0.f)&(q.stage>0.f);
-        conflict=hi(conflict,mask(F(1.f),wet&(stage>0.f)&(absF(stage-q.stage)>.125f)));
-        stage=sel(wet,q.stage,stage);
+        const auto wet=(part>0.f)&(q.level>0.f);
+        // A lake below its brim does not fill its chart: the ray itself decides there.
+        conflict=hi(conflict,mask(F(1.f),wet&((q.level<q.stage-.125f)|((stage>0.f)&(absF(stage-q.level)>.125f)))));
+        stage=sel(wet,q.level,stage);
         area=area+mask(part,wet);
     };
     tap(V(0));

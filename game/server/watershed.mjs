@@ -886,7 +886,7 @@ export function catchment(sample) {
     const flooded=receiving||(stage>0&&raw<limit)
     const natural=stage>0?max(raw,limit+4.5):raw
     const h=sideHead>0?max(natural,sideHead):natural
-    const tie=receiving?-1:stage>0&&h<=limit+4.5?(pool?.head>0?pool.rim:1):0
+    const tie=receiving?-1:stage>0&&h<=limit+4.5?(pool?.brim>0?pool.rim:1):0
     // The trade winds dry the subsiding belts. Polar ocean fronts and
     // equatorial convergence replenish soil water. High windward slopes
     // recover a fraction of this potential water through forced lift.

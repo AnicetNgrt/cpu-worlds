@@ -13,3 +13,4 @@ $(OUT)/live_cover: live/cover.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 .PHONY: cinder-map
 cinder-map: $(OUT)/cinder-map
 $(OUT)/cinder-map: live/cinder-map.cpp $(STATE) state/world.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/cinder-map.cpp -o $@
+$(OUT)/live_lakes: live/lakes.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@

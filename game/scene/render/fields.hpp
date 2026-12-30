@@ -2951,8 +2951,8 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
             divideGradient=divideGradient*kept+tilt;
         }
     }
-    if(id==0&&fan::incision::drainage&&any(ground.pool.head>257.f)){
-        F reserve=hi(0.f,ground.pool.head-257.f);
+    if(id==0&&fan::incision::drainage&&any(ground.pool.brim>257.f)){
+        F reserve=hi(0.f,ground.pool.brim-257.f);
         F q=mask(sat((layer+(datum.headroom-frame.solvedRise))/hi(reserve,1.e-6f)),reserve>0);
         F scale=reserve*float(fan::incision::subsidence)*ease(q);
         layer=layer-scale*(1-ground.pool.rim);

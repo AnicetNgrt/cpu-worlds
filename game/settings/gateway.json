@@ -183,6 +183,7 @@
  "PERI_JOINTED_BED": "1",
  "PERI_KESTREL_EYE": "1",
  "PERI_LAKE_SHORE": "1",
+ "PERI_LAKES": "{game}/maps/48b21f1a1d0056b7-pelagos.lakes",
  "PERI_LAND_LIGHT": "1",
  "PERI_LAND_REACH": "1",
  "PERI_LAUNCH": "1",

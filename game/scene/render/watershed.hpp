@@ -289,7 +289,7 @@ struct Node {
         if(dryHead>0.)h=std::max(h,dryHead);
         // A flat impounded reach drains toward its submerged side.
         // Only break equal-head ties. The free surface stays level.
-        tie=stage>0.&&h<=limit+4.5?(pool.head>0?pool.rim:1.):0.;
+        tie=stage>0.&&h<=limit+4.5?(pool.brim>0?pool.rim:1.):0.;
         // Same climate anomaly and runoff budget as the pilot's surface.
         const double cx=x/R,cy=y/R,cz=z/R;
         const double latitude=std::abs(cy+.074*cx-.053*cz+.147*cx*cz+.068*cy*(cx*cx-cz*cz));

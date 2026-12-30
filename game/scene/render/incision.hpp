@@ -401,7 +401,7 @@ struct Unresolved {
 // retain both value and slope. The strongest bed derivative is below one.
 inline constexpr double subsidence=0.364;
 inline double scour(double bed,const basin::Pool& p){
-    const double reserve=p.head-257.;
+    const double reserve=p.brim-257.;
     if(reserve<=0.||bed<=8047.)return 0.;
     const double t=std::min(1.,(bed-8047.)/reserve);
     return subsidence*reserve*(1.-p.rim)*(t*t*(3.-2.*t));

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <stdexcept>
 #include "shore-keep.hpp"
 #include <vector>
 
@@ -85,6 +87,24 @@ struct Stages {
         return true;
     }
 };
+// PERI_LAKES (made by planets/live/lakes.cpp): how far the water of a lake stands below the brim of its hollow, because the
+// land gives it less water than the air takes. One line per wet corner of the map: the corner, then the step, 511 is a dry
+// hollow. Steps are 1 m down to 255 m, then 8 m.
+// The ground of the hollow does not change. Its shape hangs on the brim (`stage`), everything wet on the water (`level`, `head`).
+constexpr int empty=511,even=255;
+inline double fall(int step){return step<=even?step:even+8.*(step-even);}
+inline std::vector<uint16_t> drops(const plates::Map& chart){
+    std::vector<uint16_t> drop(chart.header->cells);
+    const char* path=std::getenv("PERI_LAKES");
+    if(!path||!*path)return drop;
+    std::ifstream f(path,std::ios::binary);
+    uint32_t head[8]{};f.read(reinterpret_cast<char*>(head),sizeof head);
+    std::vector<uint32_t> list;
+    if(f&&head[0]==0x314b414cu&&head[1]==1&&head[2]==chart.header->check&&head[3]<=chart.header->cells){list.resize(size_t(head[3])*2);f.read(reinterpret_cast<char*>(list.data()),std::streamsize(list.size()*4));}
+    if(!f||list.empty()||plates::check(list.data(),list.size())!=head[4])throw std::runtime_error("PERI_LAKES does not fit PERI_CRUST");
+    for(size_t i=0;i<list.size();i+=2)if(list[i]<drop.size())drop[list[i]]=uint16_t(std::min(list[i+1],uint32_t(empty)));
+    return drop;
+}
 struct Levels{
     Stages wet;
     int n=0,width=0;
@@ -94,14 +114,16 @@ struct Levels{
         n=chart.header->n;width=n+2;
         wet.resize(chart.header->cells);
         const auto* data=chart.channels;
+        const auto drop=drops(chart);
         for(int j=0;j<=n;j++)for(int i=0;i<=n;i++){
             int k=j*width+i;
             auto a=data[k],b=data[k+1],c=data[k+width],d=data[k+width+1];
             if(!((a|b|c|d)&mark))continue;
-            uint32_t stage=(a&mark?a:b&mark?b:c&mark?c:d)&32767;
+            const int corner=a&mark?k:b&mark?k+1:c&mark?k+width:k+width+1;
+            uint32_t stage=data[corner]&32767;
             uint32_t near=0;
             if(lakeShore)near=uint32_t(kept(i,j,n))<<19|uint32_t(kept(i+1,j,n))<<20|uint32_t(kept(i,j+1,n))<<21|uint32_t(kept(i+1,j+1,n))<<22;
-            wet.assign(k,stage|((a&mark)>>3)|((b&mark)>>2)|((c&mark)>>1)|(d&mark)|near);
+            wet.assign(k,stage|((a&mark)>>3)|((b&mark)>>2)|((c&mark)>>1)|(d&mark)|near|uint32_t(drop[corner])<<23);
         }
     }
 };
@@ -114,7 +136,7 @@ inline const Levels& levels(){static Levels atlas;return atlas;}
 constexpr double bankDepth=48.,bankScale=.97,bankDatum=.089;
 constexpr double ridgeScale=.00049,ridgeDatum=180.;
 struct Pool {
-    double stage=0,coverage=0,rim=0,head=0,worn=0,flat=0,open=1;
+    double stage=0,coverage=0,rim=0,head=0,worn=0,flat=0,open=1,level=0,brim=0;   // head: the water here. brim: where it would stand in a full hollow
     double floor(double bed,double ledge,double summit)const{
         double h=std::max(0.,stage+sill-bed);
         double t=std::clamp(.5+(ledge-bankDatum)*bankScale+
@@ -145,9 +167,10 @@ inline Pool get(double a,double b,double c,double weight=1.){
     double coverage=((1-sy)*low+sy*high)*weight,stage=(code&32767)/3.;
     double rim=ramp(coverage/.15)*(1-ramp((coverage-.15)/.48));
     double open=1.;
-    if(const int near=mask>>4)
+    if(const int near=mask>>4&15)
         open=1.-((1-sy)*((near&1)*(1-sx)+((near>>1)&1)*sx)+sy*(((near>>2)&1)*(1-sx)+((near>>3)&1)*sx));
-    return {stage,coverage,rim,coverage>=.15?stage:0.,0.,0.,open};
+    const int drop=code>>23;const double level=drop==empty?0.:stage-fall(drop);
+    return {stage,coverage,rim,coverage>=.15?level:0.,0.,0.,open,level,coverage>=.15?stage:0.};
 }
 
 // over: undug ground over the lake level. ledge: the 1.7 km band in its own units.
@@ -158,7 +181,7 @@ inline double settle(Pool& p,double over,double ledge){
     const double worn=p.worn=p.flat*(over-plainTop*over/(over+plainReach));
     p.coverage=std::max(0.,p.coverage-p.open*(1.-p.coverage)*(shoreRise*ramp(over/shoreFall)+shoreLedge*ramp(over/shoreGate)*ramp(.5+shoreGrain*ledge)));
     p.rim=ramp(p.coverage/.15)*(1-ramp((p.coverage-.15)/.48));
-    p.head=p.coverage>=.15?p.stage:0.;
+    p.head=p.coverage>=.15?p.level:0.;p.brim=p.coverage>=.15?p.stage:0.;
     return worn;
 }
 // The brooks were solved on the ground before it was worn down. Their water and banks go down with it by the same law, so
@@ -216,7 +239,7 @@ inline double boundary(double a,double b,double c,double authority){
     return std::ceil(stage*256.)/768.;
 }
 struct Section{
-    F head=0,rim=0,stage=0,cover=0,worn=0,flat=0,open=1.f;
+    F head=0,rim=0,stage=0,cover=0,worn=0,flat=0,open=1.f,level=0,brim=0;
     V rise=V(0),lean=V(0),opening=V(0);
 };
 template<bool shading>
@@ -241,11 +264,14 @@ inline void gather(Section &out,I index,F x,F y,F weight,V du,V dv,V dm){
     // Match get() and the quiet survey interior on mixed packets.
     // At zero support this lane has no assigned reservoir.
     out.stage=mask(toF(shr(muli(q,1<<17),17))*(1.f/3),weight>0.f);
-    out.head=sel(density<.15f,0.f,out.stage);
+    const F drop=toF(shr(q,23));
+    out.level=mask(out.stage-(drop+7.f*hi(0.f,drop-float(even))),(weight>0.f)&(drop<float(empty)));
+    out.head=sel(density<.15f,0.f,out.level);
+    out.brim=sel(density<.15f,0.f,out.stage);
     out.rim=ease(t)*(1-ease(u));
     if(lakeShore){
         out.cover=density;
-        const I near=shr(q,19);
+        const I near=shr(muli(q,512),28);
         if(any(toF(near)>0.f)){
             F ka=toF(shr(muli(q,4096),31)),kb=toF(shr(muli(q,2048),31)),kc=toF(shr(muli(q,1024),31)),kd=toF(shr(muli(q,512),31));
             F down=mix(ka,kb,sx),over=mix(kc,kd,sx);
@@ -282,7 +308,8 @@ inline F settle(Section& s,F over,F ledge,V slope,V ledgeSlope,F& kept,V& tilt){
         V turned=d*mask(6*t*(1-t)*((1-ease(q))*(1.f/.15f))-6*q*(1-q)*(ease(t)*(1.f/.48f)),held);
         s.rise=V(sel(high,turned.x,s.rise.x),sel(high,turned.y,s.rise.y),sel(high,turned.z,s.rise.z));
     }
-    s.head=sel(high,sel(density<.15f,F(0.f),s.stage),s.head);
+    s.head=sel(high,sel(density<.15f,F(0.f),s.level),s.head);
+    s.brim=sel(high,sel(density<.15f,F(0.f),s.stage),s.brim);
     s.rim=sel(high,ease(t)*(1-ease(q)),s.rim);
     return worn;
 }

@@ -671,8 +671,8 @@ function substrate(id,nx,ny,nz,count=height.length,detail=null,under=false){
       if(shore)sum-=settle(shore,sum-7790-shore.stage,(ridge-summit)/height[6])
       if(incision?.model===22001&&sum>8047){
         const lake=shore===undefined?poolAt(x,y,z,gain):shore
-        if(lake?.head>257){
-          const reserve=lake.head-257,t=Math.min(1,(sum-8047)/reserve)
+        if(lake?.brim>257){
+          const reserve=lake.brim-257,t=Math.min(1,(sum-8047)/reserve)
           sum-=0.364*reserve*(1-lake.rim)*(t*t*(3-2*t))
         }
       }

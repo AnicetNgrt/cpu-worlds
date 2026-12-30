@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs'
 import {solid} from './plate-store.mjs'
 
 // A packed column supplies the free surface at its downstream spill.
@@ -7,6 +8,15 @@ import {solid} from './plate-store.mjs'
 // would tilt an entire lake toward the adjacent hillside.
 const mark=1<<18
 const ramp=x=>x<=0?0:x>=1?1:x*x*(3-2*x)
+// PERI_LAKES, as basin::drops of the picture: steps from the brim of a hollow down to its water, by wet corner of the map. 1 m each down to 255 m, then 8 m. 511 is dry.
+const drops=(path=>{
+  const drop=new Map();if(!solid||!path)return drop
+  const b=readFileSync(path),s=new Uint32Array(b.buffer.slice(b.byteOffset,b.byteOffset+(b.byteLength&~3)))
+  let h=0x811c9dc5;for(let i=8;i<s.length;i++)h=Math.imul(h^s[i],0x01000193)
+  if(s[0]!==0x314b414c||s[1]!==1||s[2]!==solid.check||!s[3]||s.length!==8+2*s[3]||(h>>>0)!==s[4])throw new Error('PERI_LAKES does not fit PERI_CRUST')
+  for(let i=8;i<s.length;i+=2)drop.set(s[i],Math.min(511,s[i+1]))
+  return drop
+})(process.env.PERI_LAKES)
 export const sill=1.625
 // Keep the dry spill tied to the same folded rock as the renderer.
 // The stage and the pressure support remain those of the priority flood.
@@ -32,11 +42,11 @@ export function poolAt(a,b,c,authorization=1){
   const low=(A&mark)*(1-x)+(B&mark)*x,high=(C&mark)*(1-x)+(D&mark)*x
   const coverage=((1-y)*low+y*high)/mark*authorization
   if(!(coverage>0))return null
-  const word=A&mark?A:B&mark?B:C&mark?C:D
-  const stage=(word&32767)/3
+  const corner=A&mark?k:B&mark?k+1:C&mark?k+solid.width:k+solid.width+1
+  const stage=(map[corner]&32767)/3,drop=drops.get(corner)||0,level=drop===511?0:stage-drop-7*Math.max(0,drop-255)      // stage: the brim of the hollow, level: its water
   const rim=ramp(coverage/.15)*(1-ramp((coverage-.15)/.48))
-  if(lakeShore)return {stage,coverage,rim,head:coverage>=.15?stage:0,open:1-((1-y)*(kept(i,j,n)*(1-x)+kept(i+1,j,n)*x)+y*(kept(i,j+1,n)*(1-x)+kept(i+1,j+1,n)*x))}
-  return {stage,coverage,rim,head:coverage>=.15?stage:0}
+  if(lakeShore)return {stage,level,coverage,rim,head:coverage>=.15?level:0,brim:coverage>=.15?stage:0,open:1-((1-y)*(kept(i,j,n)*(1-x)+kept(i+1,j,n)*x)+y*(kept(i,j+1,n)*(1-x)+kept(i+1,j+1,n)*x))}
+  return {stage,level,coverage,rim,head:coverage>=.15?level:0,brim:coverage>=.15?stage:0}
 }
 // The shore follows the ground: basin::settle and basin::lowered of the picture. over: undug ground over the lake's level; ledge: the 1.7 km band in its own units.
 export const lakeShore=true
@@ -75,7 +85,7 @@ export function settle(p,over,ledge){
   p.worn=p.flat*(over-10*over/(over+70))
   p.coverage=Math.max(0,p.coverage-p.open*(1-p.coverage)*(ramp(over/700)+.7*ramp(over/45)*ramp(.5+.9*ledge)))
   p.rim=ramp(p.coverage/.15)*(1-ramp((p.coverage-.15)/.48))
-  p.head=p.coverage>=.15?p.stage:0
+  p.head=p.coverage>=.15?p.level:0;p.brim=p.coverage>=.15?p.stage:0
   return p.worn
 }
 export function lowered(flat,over,change){
