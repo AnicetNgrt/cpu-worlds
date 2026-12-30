@@ -44,7 +44,7 @@ async function build(release) {
       '-p', `WorkingDirectory=${SOURCE}/${area}`, '-E', 'CCACHE_DIR=/home/user/.cache/ccache', '-E', 'HOME=/home/user', 'sh', 'build.sh', `${out}/${area}`)
       .catch(e => { throw Error(`${area}/build.sh: ${e.message}`); });
   }));
-  if (!existsSync(out + '/platform/front')) throw Error('platform/build.sh made no front');
+  for (const f of ['platform/front', 'engine/engine']) if (!existsSync(`${out}/${f}`)) throw Error(`No ${f} was built`);
   return out;
 }
 
@@ -128,10 +128,6 @@ async function goLive(release, out, look) {
     if (/The front does not answer/.test(e.message)) throw e; // the release's fault, not the VM's
     record.spare = e.message; // no spare front: do without
   }
-  if (existsSync(`${HOME}/out/${release}/engine/engine`)) { // a worker that fails is left to the pool
-    const all = await Promise.all(workers().map(w => equip(w, release, port, before).then(() => 1, e => { record.workers_failed = e.message; return 0; })));
-    record.workers = all.filter(Boolean).length;
-  }
   step('start');
   const chrome = await browser();
   tools.push(chrome);
@@ -139,7 +135,9 @@ async function goLive(release, out, look) {
   if (look && ready) try { await rehearse(chrome, spare, release, port, before); } catch (e) { await goBack(spare); throw e; }
 
   await send(players, release, out);
-  await front(players, 'start', release, port);
+  const [, ...equipped] = await Promise.all([front(players, 'start', release, port), // a worker that fails is left to the pool
+    ...workers().map(w => equip(w, release, port, before).then(() => 1, e => { record.workers_failed = e.message; return 0; }))]);
+  record.workers = equipped.filter(Boolean).length;
   await tunnel(players, [9002, 8080]);
   let page = before && await play(chrome, 9002).catch(e => { console.log('The running release shows nothing:', e.message); });
   const old = await page?.speed(2), from = await page?.now();

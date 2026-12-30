@@ -27,8 +27,10 @@ async function change(f) {
     writeFileSync(file + '.new', JSON.stringify(all));
     renameSync(file + '.new', file);
   } finally { execFileSync('rm', ['-rf', lock]); }
-  const addresses = all.filter(w => w.ready).map(w => w.address + '\\n').join('');
-  await Promise.all(fronts().map(a => on(a, `printf '${addresses}' > cpuw/workers.new && mv cpuw/workers.new cpuw/workers`).catch(e => console.error(e.message))));
+  // Only the players' front. It draws by itself while there is no worker, and the spare always does, so a rehearsal
+  // takes nothing from the players
+  const [front] = fronts(), addresses = all.filter(w => w.ready).map(w => w.address);
+  await on(front, `printf '%s\\n' ${(addresses.length ? addresses : [front]).join(' ')} > cpuw/workers.new && mv cpuw/workers.new cpuw/workers`).catch(e => console.error(e.message));
 }
 const drop = w => change(all => all.filter(x => x.name !== w.name)).then(() => net('remove', w.name)).catch(e => console.error(e.message));
 

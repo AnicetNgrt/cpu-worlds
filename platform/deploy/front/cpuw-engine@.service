@@ -1,12 +1,13 @@
 [Unit]
 Description=CPU Worlds engine, release %i
+Wants=cpuw-work@%i.service
 StopWhenUnneeded=yes
 StartLimitIntervalSec=0
 [Service]
 User=user
 EnvironmentFile=/home/user/cpuw/releases/%i/env
 WorkingDirectory=/home/user/cpuw/releases/%i
-ExecStart=/bin/sh -c 'if [ -x engine/engine ]; then exec engine/engine serve --workers /home/user/cpuw/workers; else exec platform/standin; fi'
+ExecStart=/home/user/cpuw/releases/%i/engine/engine serve --workers /home/user/cpuw/workers
 Restart=always
 RestartSec=0.2
 TimeoutStopSec=5

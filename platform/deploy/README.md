@@ -38,7 +38,7 @@ On the builder VM, in `/home/user/cpuw`:
 
 ## Engine workers
 
-`pool/pool want 8` makes or deletes VMs until there are eight. A worker starts from a saved image, joins the private network, and is only kept if it is within 8 ms of the front. Boat picks the data centre, and about one in four is that near, so it starts three for each one missing and keeps the nearest. Then it gets the live release's `engine`, and its address goes into the file that `engine serve --workers` reads. A worker that goes silent is taken out of that file within 40 seconds. `pool/pool image` saves a new image.
+`pool/pool want 8` makes or deletes VMs until there are eight. A worker starts from a saved image, joins the private network, and is only kept if it is within 8 ms of the front. Boat picks the data centre, and about one in four is that near, so it starts three for each one missing and keeps the nearest. Then it gets the live release's `engine`, and its address goes into the file that `engine serve --workers` reads. A worker that goes silent is taken out of that file within 40 seconds. While there is no worker, the players' front draws by itself. The spare front always does, so a rehearsal takes nothing from the players. `pool/pool image` saves a new image.
 
 It runs from the laptop, because Boat does not let a VM make VMs. Growing and shrinking without a laptop needs a Boat key on the builder that may create and delete VMs.
 

@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync, writeFileSync, renameSync, readdirSync, rmSync, statSync, existsSync, mkdirSync, utimesSync} from 'node:fs';
 
 const HOME = '/home/user/cpuw', RELEASES = HOME + '/releases', KEEP = 6;
+const me = JSON.parse(readFileSync(HOME + '/net.json', 'utf8')).address;
 const run = (...a) => execFileSync(a[0], a.slice(1), {encoding: 'utf8', timeout: 30000}).trim();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const port = r => { try { return +readFileSync(`${RELEASES}/${r}/env`, 'utf8').match(/CPUW_PORT=(\d+)/)[1]; } catch { return 0; } };
@@ -19,14 +20,14 @@ const live = () => {
 async function start(r, p) {
   const here = import.meta.dirname, now = live();
   if (r === now) return;
-  run('sudo', 'cp', `${here}/cpuw-front@.service`, `${here}/cpuw-engine@.service`, '/etc/systemd/system/');
+  run('sudo', 'cp', `${here}/cpuw-front@.service`, `${here}/cpuw-engine@.service`, `${here}/cpuw-work@.service`, '/etc/systemd/system/');
   run('sudo', 'systemctl', 'daemon-reload');
   for (const other of running()) if (other !== now) try { run('sudo', 'systemctl', 'kill', '-s', 'KILL', `cpuw-front@${other}`); } catch {} finally { run('sudo', 'systemctl', 'stop', `cpuw-front@${other}`); }
   const shm = `/dev/shm/cpuw-${r}`;
   rmSync(shm, {recursive: true, force: true});
   mkdirSync(shm);
-  writeFileSync(`${RELEASES}/${r}/env`, `CPUW_PORT=${p}\nCPUW_SHM=${shm}\nCPUW_VERSION=${r}\n`);
-  if (!existsSync(HOME + '/workers')) writeFileSync(HOME + '/workers', '');
+  writeFileSync(`${RELEASES}/${r}/env`, `CPUW_PORT=${p}\nCPUW_SHM=${shm}\nCPUW_VERSION=${r}\nCPUW_LISTEN=${me}\n`);
+  if (!existsSync(HOME + '/workers') || !readFileSync(HOME + '/workers', 'utf8').trim()) writeFileSync(HOME + '/workers', me + '\n'); // without workers a front draws by itself
   run('sudo', 'systemctl', 'start', `cpuw-front@${r}`);
   for (let i = 0; i < 100; i++, await sleep(100)) try {
     if (await (await fetch(`http://127.0.0.1:${p}/version`, {signal: AbortSignal.timeout(1000)})).text() === r) return;
@@ -54,7 +55,7 @@ function change(r) {
 
 function state() {
   const r = live(), n = u => r ? +run('systemctl', 'show', '-p', 'NRestarts', '--value', `${u}@${r}`) : 0;
-  console.log(JSON.stringify({live: r, port: port(r), restarts: n('cpuw-front') + n('cpuw-engine')}));
+  console.log(JSON.stringify({live: r, port: port(r), restarts: n('cpuw-front') + n('cpuw-engine') + n('cpuw-work')}));
 }
 
 const [what, r, p] = process.argv.slice(2);
