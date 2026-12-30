@@ -9,7 +9,7 @@ a{color:inherit}h2{font-size:15px;font-weight:600;margin:0 0 8px}.soft{color:var
 .tile{grid-column:span 3}.tile b{display:block;font-size:30px;font-weight:600;line-height:1.2;letter-spacing:-.01em}.tile i{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:8px}
 .wide{grid-column:1/-1}.old .ages{opacity:.35}
 svg{display:block;width:100%;height:220px;overflow:visible;touch-action:pan-y}svg text{fill:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{font-weight:400;white-space:nowrap;color:var(--soft);text-align:right;padding:4px 0 4px 8px}td{text-align:right;padding:6px 0 6px 8px;border-top:1px solid var(--grid)}th:first-child,td:first-child{text-align:left;padding-left:0}td{white-space:nowrap}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{font-weight:400;white-space:nowrap;color:var(--soft);text-align:right;padding:4px 0 4px 8px}td{text-align:right;padding:6px 0 6px 8px;border-top:1px solid var(--grid)}th:first-child,td:first-child{text-align:left;padding-left:0}td+td{white-space:nowrap}
 #tip{position:fixed;pointer-events:none;background:var(--card);box-shadow:0 0 0 1px var(--ring),0 6px 20px rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;font-size:13px;z-index:2}#tip td{border:0;padding:1px 0 1px 12px}#tip td:first-child{padding-left:0}
 @media(max-width:720px){.card{grid-column:1/-1}.tile{grid-column:span 6}.tile b{font-size:25px}th,td{font-size:13px;padding-left:4px}}
 </style>
@@ -67,12 +67,12 @@ function draw(d) {
   const state = checked > 300 ? ['--soft', 'Unknown'] : !d.up.up ? ['--bad', 'Down'] : !picture ? ['--bad', 'No picture'] : ['--good', 'Up'];
   const flights = Object.entries(d.names), shown = flights.filter(([id]) => last?.flights[id]), all = shown.map(([id]) => last.flights[id]), cpu = middle(all.map(f => cost(f) ?? NaN));
   const vms = d.vms?.rows.sort((a, b) => b.dollars - a.dollars) ?? [], sum = k => vms.reduce((s, r) => s + r[k], 0), old = d.vms && now / 1000 - d.vms.at > 300;
-  const flew = PARTS.filter(([p]) => all.some(f => f[p])), counted = all.some(f => lost(f) !== null);
+  const flew = PARTS.filter(([p]) => all.some(f => f[p])), counted = all.some(f => lost(f) !== null), failed = all.filter(f => !parts(f).length).length;
   const measured = runs.some(r => Object.values(r.flights).some(f => cost(f) !== null));
   const tile = (name, value, small, cls = '') => `<section class="card tile ${cls}"><span class="soft">${name}</span><b>${value}</b><span class="soft">${small}</span></section>`;
   $('main').innerHTML =
     tile('Game', `<i style="background:var(${state[0]})"></i>${state[1]}`, d.up ? 'since ' + clock(d.up.since) : '') +
-    tile('Pictures per second', num(middle(all.map(f => mean(f) ?? NaN))), 'middle of ten flights', 'ages') +
+    tile('Pictures per second', num(middle(all.map(f => mean(f) ?? NaN))), `middle of ${all.length - failed} flights${failed ? `, ${failed} failed` : ''}`, 'ages') +
     tile('CPU-seconds per picture', cpu === null ? '–' : num(cpu), cpu === null ? 'not measured yet' : 'goal 2', 'ages') +
     tile('Machines', d.vms ? sum('count').toLocaleString('en') : '–', d.vms ? `$${sum('dollars').toFixed(2)} per hour${old ? ', ' + clock(d.vms.at * 1000) : ''}` : 'unknown') +
     (last ? `<section class="card ages"><h2>Pictures per second</h2><div id="fps" data-name="Pictures per second"></div></section><section class="card ages"><h2>Longest gap, seconds</h2><div id="gap" data-name="Longest gap"></div></section>` : '') +
