@@ -7,6 +7,7 @@ What one part gives another. These are first drafts, meant to be improved quickl
 | [`planet-state.md`](planet-state.md): what the planet is at any spot and scale | Planets | Engine, platform |
 | [`scene.md`](scene.md): cities, ships, moving things, lights | Engine | Platform |
 | [`frame.md`](frame.md): camera in, finished picture out, and its cost | Engine | Platform |
+| [`release.md`](release.md): how an area hands over what goes live | Platform | Everyone |
 | [`metrics.md`](metrics.md): how we record speed | Platform | Everyone |
 
 - Only the owner changes a contract. Others propose the change on `main` in one commit. The owner answers within the hour.
