@@ -144,3 +144,31 @@ What is computed so far: single trees and grass. Zones, stands and soil follow.
 - **Bending:** moment × length / (stiffness × π/4 × radius⁴), green wood of 9 GPa and 900 kg/m³, gravity 11.7 m/s². Divided by 2.5 (chosen), because new wood sets in the bent shape.
 - **Grass:** each tuft has a circle of influence; where two overlap, the larger takes most. Zone of influence model, Weiner and others (2001).
 - **Check:** open-grown trees of 50 to 70 years come out 17 to 19 m tall with trunks of 40 to 68 cm and 2.5 to 6.8 layers of leaves. These have been compared with photos by eye, not yet with measured tables.
+
+**Not yet:** rivers' sand and river mouths, tides and inlets, currents that swing past headlands, dunes, reefs.
+
+## Ice
+
+Code: [`simulate/ice.cpp`](../simulate/ice.cpp), for the whole planet or for one mountain region with cells of 100 to 200 m.
+
+| Step | Rule | Source |
+| --- | --- | --- |
+| Gain and loss | The snow rule over a year: what does not melt becomes ice. Wind and slides feed the hollows under ridges. Bare ice melts 1.4 times faster than snow | above |
+| Flow | Glen: speed goes with the 3rd power of the pull on the bed, ρ g × depth × slope, and with depth. A = 2.4 × 10⁻²⁴ Pa⁻³ s⁻¹ at melting, a tenth when cold | Cuffey and Paterson 2010 |
+| Sliding | 2.7 × 10⁻⁹ m/year for each Pa² of pull, only where the bed is thawed. Ground heat adds 2.4 K for each 100 m of ice | |
+| Walls | The pull shrinks by 1 + depth × curvature of the bed across the valley | Nye 1965, after his table for parabolas |
+| Wear | 2.7 × 10⁻⁷ × sliding², m/year. Loose stones 10 times faster, hard rock slower | Herman and others 2015 |
+| Walls fall | Rock cut steeper than it can stand falls on the ice | [`river_rules.hpp`](../simulate/river_rules.hpp) |
+| Moraines | The ice carries the stones and drops them where it melts. A quarter stays, the meltwater takes the rest | |
+| Crevasses | Where the surface is stretched beyond 1 bar. Depth 2 × tension / (ρ g), square to the stretch | Nye 1955 |
+
+The surface is solved for the end of each step, never below the bed, so a step is half a year at 120 m. Rock may wear faster than the clock (`hurry`): ice settles in 1,000 years, valleys take 100,000.
+
+Checked on real river-cut mountains without old ice (middle of Taiwan, 61 km, cells of 120 m), 9 K colder, 500,000 years of wear, then today's climate again, 44 s on 4 cores. [`check/valleys.py`](../check/valleys.py), same 400 lines across the valleys before and after:
+
+| | Before | After | Real troughs |
+| --- | --- | --- | --- |
+| Exponent of the valley side, V = 1, U = 2 | 1.27 | 1.44 | 1.5 to 2.5 |
+| Half width 100 m above the floor | 240 m | 300 m | |
+
+The solver loses 2.6% of the snow at the coldest, under 0.2% in a mild climate. Known faults: troughs are still a little too V-shaped, and high ground between the ice streams changes too little.
