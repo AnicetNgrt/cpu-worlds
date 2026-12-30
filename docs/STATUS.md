@@ -12,6 +12,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **Bets, none proven in the game:** a quarter of the points drawn, the full picture rebuilt from the last ones. Haze and clouds once per picture (45 to 60% of nature views today). Light kept on the walls of towns. Drawing VMs that never wait for each other: 7 VMs stand idle 30 to 56% of the time with one player, 21 to 25% with six, so at most about 2 times for one player in nature and 1.2 times for six; one comparison in the real game decides.
 **Repaired:** the new eye laid a veil over views from the air by day and washed out lava places at night.
 **Stopped, with nothing on main:** ground kept in patches fixed to the planet (branch `t3/engine-ground-shores-and-water-surface`, for Planets, final state never drawn), plants (at most 1.14 times), triangles for towns, smaller tile shapes and huge memory pages (1 to 5%).
+**Not on main:** the scene compiled in 23 parts side by side, 115 s in place of 441 s on the same VM (branch `t3/engine-scene-compiles-in-under-a-minute`). Drawn with one thread, 3 of 8 views are the same as main to the byte, 5 are not: four by at most 0.25% of the bytes, Waterfall by 16%. Main itself reads values that were never set (parts trees, garden and leaves), and with 16 threads it did not repeat its own picture in 3 of 8 views. That may be the cause, not proven: set them first, then compare again.
 
 ## Planets
 
