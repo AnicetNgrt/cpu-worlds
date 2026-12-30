@@ -8,10 +8,10 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | How much light ice absorbs, three numbers | Warren and Brandt 2008, Journal of Geophysical Research 113 | Published facts | `planets/materials/material.hpp` |
 | x264, H.264 encoder | Ubuntu 24.04 package `libx264-dev` 0.164, https://www.videolan.org/developers/x264.html | GPL 2 or later. Linked, not copied here | `platform/stream` |
 | Terrain Tiles (elevation and sea floor of Earth) | [Registry of Open Data](https://registry.opendata.aws/terrain-tiles/) | [Many open sources, credit asked](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) | `planets/check`, downloaded on VMs, not in Git |
-| Copernicus DEM GLO-30 | [Registry of Open Data](https://registry.opendata.aws/copernicus-dem/) | Free with credit: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA | same |
-| USGS 3DEP, 1 m laser scans | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | same |
-| Moon height map, LRO LOLA, 118 m | [USGS Astrogeology](https://astrogeology.usgs.gov/search/map/moon_lro_lola_dem_118m) | Public domain | same |
-| Mars height map, MGS MOLA, 463 m | [USGS Astrogeology](https://astrogeology.usgs.gov/search/map/mars_mgs_mola_dem_463m) | Public domain | same |
+| Copernicus DEM GLO-30 | [Registry of Open Data](https://registry.opendata.aws/copernicus-dem/) | Free with credit: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA | `planets/check`, downloaded on VMs, not in Git |
+| USGS 3DEP, 1 m laser scans | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | `planets/check`, downloaded on VMs, not in Git |
+| Moon height map, LRO LOLA, 118 m | [USGS Astrogeology](https://astrogeology.usgs.gov/search/map/moon_lro_lola_dem_118m) | Public domain | `planets/check`, downloaded on VMs, not in Git |
+| Mars height map, MGS MOLA, 463 m | [USGS Astrogeology](https://astrogeology.usgs.gov/search/map/mars_mgs_mola_dem_463m) | Public domain | `planets/check`, downloaded on VMs, not in Git |
 | swissALTI3D, ground at 2 m | [swisstopo](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) | Open data, name the source: "© swisstopo" | Snow check; not in the repository |
 | Sentinel-2 pictures | [AWS open data](https://registry.opendata.aws/sentinel-2-l2a-cogs/) | Free, name the source: "Contains modified Copernicus Sentinel data" | Snow check; not in the repository |
 | Manifold 3.2.1 | https://github.com/elalish/manifold | Apache-2.0 | `platform/cities/mesh.cpp`, only on the VM that exports cities. Not copied here |
@@ -20,3 +20,7 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | Photos of a birch, an oak, a spruce and oat grass, by AnRo0002 | Wikimedia Commons: 20160816Betula pendula1, 20250806Quercus robur, 20130816Picea abies, 20170609Arrhenatherum elatius | CC0 | Comparison pictures in the gallery. Not in this repository |
 | Coefficients of the lunar crater production function and chronology | Neukum, Ivanov and Hartmann 2001 | Published facts, cited | `planets/simulate/impacts.hpp` |
 | Lunar elevation: LOLA `LDEM_16`, SLDEM2015, LROC narrow-angle models of Apollo 11 and 16 | NASA Planetary Data System, MIT, Arizona State University | Public domain, credit asked: NASA/GSFC/MIT/Arizona State University | Only to compare with. Not in the repository |
+| Ground photos of known size | [Poly Haven](https://polyhaven.com/license) | CC0 | `planets/check/photos.py`, downloaded on VMs to compare with, not in Git |
+| NAIP air photos | [USGS](https://www.usgs.gov/centers/eros/science/usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip) | Public domain | `planets/check`, downloaded on VMs, not in Git |
+| Sentinel-2 pictures, 10 m | [Copernicus](https://sentinels.copernicus.eu/web/sentinel/terms-conditions) | Free with credit: contains modified Copernicus Sentinel data | `planets/check`, downloaded on VMs, not in Git |
+| Blue Marble | [NASA](https://earthobservatory.nasa.gov/features/BlueMarble) | Public domain | `planets/check`, downloaded on VMs, not in Git |

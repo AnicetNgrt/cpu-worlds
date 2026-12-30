@@ -11,6 +11,8 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | `why.py` | Makes a page: click a spot, read its rock, age, flows and what made it, at every level |
 | `pairs.py` | Blind test: 50 shuffled pairs of ours and real land, with the key apart. Also counts the answers |
 | `real.py` | Turns measured land into our tiles. The places are in [`places.json`](places.json) |
+| `noise_hunt.py` | Grows a planet twice from different starting disturbances. History must change, texture must not |
+| `photos.py` | Real photos of a place with the same width of ground as our pictures |
 | `globe.py`, `shade.py` | Quick grey looks at a World field or a single tile |
 | `tiles.cpp` | `make check`: promises of the format |
 
@@ -25,5 +27,7 @@ python3 check/laws.py check pelagos ~/data 4 -                       # ends with
 python3 check/why.py pelagos ~/data 4 - 10 20 why.html at=12,16,20
 python3 check/pairs.py make pelagos ~/data 4 - ~/data ~/tiles ~/pairs ~/key.json
 ```
+
+How sure are the laws? Each of 39 places on Earth, judged by the ranges of all the others, is called broken in 58 of 1726 checks: 3.4% false alarms.
 
 Real data stops at 1 m (laser scans) or 30 m (all of Earth). Closer than that it looks smooth, so compare with photos there.

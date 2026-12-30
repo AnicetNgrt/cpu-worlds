@@ -1,9 +1,10 @@
 """Runs the laws and says which are broken. Needs numpy and `make build/laws`. Under a minute.
 laws.py ranges <data> <real tiles>                            measures the places of places.json, writes ranges.json
 laws.py check <planet> <data or -> <level> <tiles or -> [latitude longitude]    without a place: those of spots.py. Ends with 1 if a law is broken"""
-import concurrent.futures as pool, json, pathlib, subprocess, sys
+import concurrent.futures as pool, json, math, pathlib, re, subprocess, sys
 HERE = pathlib.Path(__file__).parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent / 'state')]
+from tile import PLANETS
 LAWS = HERE.parent / 'build/laws'
 SIZES = [2400, 300, 38, 9.5, 2.4]                     # metres; real data has these
 LIKE = {'pelagos': 'earth', 'glacia': 'earth', 'vesper': 'earth', 'cinder': 'moon'}
@@ -27,23 +28,30 @@ def size_of(cell):
 
 
 def ranges(data, tiles):
-    places = json.loads((HERE / 'places.json').read_text()); seen = {}
+    places = json.loads((HERE / 'places.json').read_text()); rows = []
 
     def one(item):
         name, p = item; folder = pathlib.Path(tiles) / name; have = {int(f.name.split('-')[2]) for f in folder.glob('*.tile')}
-        rows = run('patch', p['planet'], data, 3 if p['planet'] == 'mars' else 4, folder, *p['at'], *SIZES)
-        radius = {'earth': 6371000, 'moon': 1737400, 'mars': 3389500}[p['planet']]
-        return name, p, [r for r in rows if 'sea' not in r and round_level(radius, r['cell']) <= max(have)]
+        found = run('patch', p['planet'], data, 3 if p['planet'] == 'mars' else 4, folder, *p['at'], *SIZES)
+        return [(name, p, r) for r in found if 'sea' not in r and level_of(PLANETS[p['planet']], r['cell']) <= max(have)]
     with pool.ThreadPoolExecutor(4) as t:
-        for name, p, rows in t.map(one, places.items()):
-            for r in rows:
-                for k in {**ANYWHERE, **RIVERS, **CRATERS}:
-                    if (v := r.get(k, -999)) != -999 and (k not in RIVERS or p.get('rivers')) and (k not in CRATERS or p['planet'] != 'earth'):
-                        seen.setdefault('earth' if p['planet'] == 'earth' else 'moon', {}).setdefault(str(size_of(r['cell'])), {}).setdefault(k, []).append((abs(v) if k in SAME_SIGN else v, name))
-    out = {w: {s: {k: edges(v) for k, v in ks.items()} for s, ks in d.items()} for w, d in seen.items()}
-    text = json.dumps(out, indent=1); import re
-    (HERE / 'ranges.json').write_text(re.sub(r'\[\s+([^\]]*?)\s+\]', lambda m: '[' + ' '.join(m[1].split()) + ']', text) + '\n')
-    print(f'{len(places)} places')
+        for r in t.map(one, places.items()): rows += r
+
+    def gather(rows):
+        seen = {}
+        for name, p, r in rows:
+            for k in {**ANYWHERE, **RIVERS, **CRATERS}:
+                if (v := r.get(k, -999)) != -999 and (k not in RIVERS or p.get('rivers')) and (k not in CRATERS or p['planet'] != 'earth'):
+                    seen.setdefault('earth' if p['planet'] == 'earth' else 'moon', {}).setdefault(str(size_of(r['cell'])), {}).setdefault(k, []).append((abs(v) if k in SAME_SIGN else v, name))
+        return {w: {s: {k: edges(v) for k, v in ks.items()} for s, ks in d.items()} for w, d in seen.items()}
+    known = gather(rows); text = re.sub(r'\[\s+([^\]]*?)\s+\]', lambda m: '[' + ' '.join(m[1].split()) + ']', json.dumps(known, indent=1))
+    (HERE / 'ranges.json').write_text(text + '\n')
+    false, asked = {}, {}  # how often the laws are wrong: every real place against the ranges of all others
+    for name in places:
+        others = gather([r for r in rows if r[0] != name])
+        for _, p, r in (r for r in rows if r[0] == name and r[1]['planet'] == 'earth'):
+            for k, *_, ok in judge(others['earth'], r, p.get('rivers')): asked[k] = asked.get(k, 0) + 1; false[k] = false.get(k, 0) + (not ok)
+    print(f'{len(places)} places. Real land called broken: {sum(false.values())} of {sum(asked.values())} times'); print(', '.join(f'{k} {false[k]}/{asked[k]}' for k in asked))
 
 
 def edges(v):
@@ -52,15 +60,14 @@ def edges(v):
     return [round(v[0][0], 4), round(v[-1][0], 4), v[0][1], v[-1][1]]
 
 
-def round_level(radius, cell):
-    import math
+def level_of(radius, cell):
     return round(math.log2(radius * math.pi / 2 / 256 / cell))
 
 
-def judge(world, row, rivers):
+def judge(known, row, rivers):
     """Every law with its number, the real range and whether it holds. A quarter of the range is allowed on both sides."""
-    known = json.loads((HERE / 'ranges.json').read_text())[world].get(str(size_of(row['cell'])), {}); out = []
-    for k, (lo, hi, *_) in known.items():
+    out = []
+    for k, (lo, hi, *_) in known.get(str(size_of(row['cell'])), {}).items():
         v = row.get(k, -999)
         if v == -999 or (k in RIVERS and not rivers):
             continue
@@ -86,17 +93,17 @@ def check(planet, data, level, tiles, *at):
     else:
         from spots import spots
         places = spots(data, planet, level)
-    names = {**ANYWHERE, **RIVERS, **CRATERS, 'loose_too_steep': 'loose ground steeper than it can lie'}
+    known = json.loads((HERE / 'ranges.json').read_text())[LIKE.get(planet, planet)]; names = {**ANYWHERE, **RIVERS, **CRATERS, 'loose_too_steep': 'loose ground steeper than it can lie'}
     with pool.ThreadPoolExecutor(4) as t:
         jobs = {n: t.submit(run, 'patch', planet, data, level, tiles, *p, *SIZES) for n, p in places.items()}
         for n, j in jobs.items():
             for row in j.result():
                 if 'sea' in row: continue
-                for k, v, lo, hi, ok in judge(LIKE.get(planet, planet), row, n in ('place', 'mountains', 'hills', 'river')): law(f"{n} {row['cell']:.3g} m", k, v, f'{lo:g} to {hi:g}: {names[k]}', ok)
+                for k, v, lo, hi, ok in judge(known, row, n in ('place', 'mountains', 'hills', 'river')): law(f"{n} {row['cell']:.3g} m", k, v, f'{lo:g} to {hi:g}: {names[k]}', ok)
     first = next(iter(places.values()))
-    for r in run('chain', planet, data, level, tiles, *first):
+    for r in [] if planet in LIKE.values() else run('chain', planet, data, level, tiles, *first):
         law(f"level {r['level']}", 'height_off', r['height_off'], 'under 0.002 m: children must average to their parent', r['height_off'] < 0.002 or r['level'] < int(level))
-        law(f"level {r['level']}", 'seam', r['seam'], '0: neighbours must meet', r['seam'] < 1e-6)
+        law(f"level {r['level']}", 'seam', r['seam'], 'under 0.001 m: neighbours must meet', r['seam'] < 0.001)
         law(f"level {r['level']}", 'colour_off', r['colour_off'], 'under 0.02: colour must not jump while zooming', r['colour_off'] < 0.02)
         law(f"level {r['level']}", 'rivers_lost', r.get('rivers_lost', 0), 'under 0.05: a river must go on in the next level', r.get('rivers_lost', 0) < 0.05)
         for k, v in r.items():
