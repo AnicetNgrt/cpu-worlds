@@ -16,7 +16,12 @@ constexpr int END = 8;                                                      // r
 constexpr int DX[9] = {1, 1, 0, -1, -1, -1, 0, 1, 0}, DY[9] = {0, 1, 1, 1, 0, -1, -1, -1, 0};
 constexpr float REST = float(river::REST);
 constexpr float VALLEY_START = 4;      // hill sizes, side of the square of ground that must gather before water cuts a valley (creep fills smaller ones)
+constexpr float GULLY = 0.5f;           // slope across the sides of a small new valley, as a share of the tilt of the land
+constexpr float TRUNK = 4;             // parent cells of ground, from which on the depth of a stream tells the slope of its valley sides
+constexpr float PULL = 0.25f;          // how far the land beside a stream may move to its known height, as a share of the fall over a cell of its sides
+constexpr float KEEP = 0.35f;          // how much less of the correction to the average goes to a stream bed than to the land beside it
 constexpr float RIDGE = 1.25f;         // child cells from a line to the ridge beside it, when all lines cut
+constexpr float FLOOR = 0.6f;           // child cells, half width of the flat floor of a small stream. Narrower ones show as rows of beads
 constexpr float WANDER = 0.1f;         // child cells, disturbance of a line
 using F = std::vector<float>; using I = std::vector<int>;
 
@@ -74,17 +79,22 @@ void store(Tile& t, L l, const float* in, bool amount) {
   });
 }
 
-// Takes the average of each parent cell out of a change, smoothly. What is left can be added to the land without moving any average.
-void keep_average(F& change, float step) {
-  static thread_local F mean(PP), low(CC);
-  for (int y = 3; y < P - 3; y++) for (int x = 3; x < P - 3; x++) { const float* a = &change[2 * y * C + 2 * x]; mean[y * P + x] = (a[0] + a[1] + a[C] + a[C + 1]) * 0.25f; }
+// Takes the average of each parent cell out of a change, smoothly, and keeps away from river beds: the land beside them makes up for it.
+// What is left can be added to the land without moving any average.
+void keep_average(F& change, const F* hold, float step) {
+  static thread_local F mean(PP), low(CC), part(PP); auto weight = [&](int i) { return hold ? 1 - KEEP * (*hold)[i] : 1.0f; };
+  auto average = [&](int y, int x) { const float* a = &change[2 * y * C + 2 * x]; return (a[0] + a[1] + a[C] + a[C + 1]) * 0.25f; };
+  for (int y = 3; y < P - 3; y++) for (int x = 3; x < P - 3; x++) { int i = 2 * y * C + 2 * x; part[y * P + x] = (weight(i) + weight(i + 1) + weight(i + C) + weight(i + C + 1)) * 0.25f; mean[y * P + x] = average(y, x) / part[y * P + x]; }
   bend<1>(SMALL_PLATE, mean.data(), low.data(), 4, P - 4, 0x1p-20f);
-  for (int y = 8; y < C - 8; y++) for (int x = 8; x < C - 8; x++) change[y * C + x] = round_to(change[y * C + x] - low[y * C + x], step);
+  for (int y = 8; y < C - 8; y++) for (int x = 8; x < C - 8; x++) change[y * C + x] -= low[y * C + x] * weight(y * C + x);
+  for (int y = 4; y < P - 4; y++) for (int x = 4; x < P - 4; x++) {  // the little that is left
+    int i = 2 * y * C + 2 * x; float rest = average(y, x) / part[y * P + x]; for (int k : {i, i + 1, i + C, i + C + 1}) change[k] = round_to(change[k] - rest * weight(k), step);
+  }
 }
 
 struct Lines {  // one for each child cell: where its water line starts, measured from the middle of the cell in child cells, and where it goes
-  F x, y, height, area, start; I to;
-  Lines() : x(CC), y(CC), height(CC), area(CC), start(CC), to(CC) {}
+  F x, y, height, area, start, floor; I to;
+  Lines() : x(CC), y(CC), height(CC), area(CC), start(CC), floor(CC), to(CC) {}
 };
 struct Parent {
   F ground, x, y, height, area, side, start; I to;  // side: slope of the valley sides. start: ground that must gather before water cuts a valley, m2
@@ -150,30 +160,33 @@ void grow(const Parent& p, const float* ground, float cell, float step, int64_t 
   }
 }
 
-// Change of the land beside the lines. From each line the land rises to both sides until two valleys meet in a ridge, half a parent cell
-// away on average. side: slope of the valley sides around the cell.
-void carve(const Lines& c, const float* ground, const float* side, float cell, float* out) {
+// Change of the land beside the lines. Along a line lies the flat floor of the river at the height of the line; from its edge the land rises to
+// both sides until two valleys meet in a ridge. side: slope of the valley sides around the cell. hold: how much a place belongs to a river
+// bed, 0 to 1; there the height is known and must not be moved later.
+void carve(const Lines& c, const float* ground, const float* side, float cell, float* out, float* hold) {
   static thread_local F vx(CC), vy(CC), per(CC), fall(CC), share(CC), grows(CC);
   const int lo = BORDER - 2, hi = C - BORDER + 2;
   for (int y = lo - 3; y < hi + 3; y++) for (int x = lo - 3; x < hi + 3; x++) {
     int i = y * C + x, j = c.to[i], dx = j % C - x, dy = j / C - y;
     vx[i] = dx + c.x[j] - c.x[i]; vy[i] = dy + c.y[j] - c.y[i]; per[i] = 1 / std::max(vx[i] * vx[i] + vy[i] * vy[i], 1e-6f); fall[i] = c.height[j] - c.height[i];
-    float r = c.area[i] / c.start[i], t = clamp((r - 0.5f) / (r + 0.5f) * 1.5f, 0.0f, 1.0f); share[i] = t * t * (3 - 2 * t);  // 0 up to half the start of a valley, 1 from 2.5 times
+    float r = c.area[i] / c.start[i], t = clamp((r - 0.5f) / (r + 0.5f) * 1.5f, 0.0f, 1.0f); // 0 up to half the start of a valley, 1 from 2.5 times
+    share[i] = t * t * (3 - 2 * t);
   }
   for (int y = lo - 2; y < hi + 2; y++) for (int x = lo - 2; x < hi + 2; x++) { int i = y * C + x; grows[i] = share[c.to[i]] - share[i]; }  // a valley begins shallow
   for (int y = lo; y < hi; y++) {
-    float* o = out + y * C; const float* g = ground + y * C; float deep[C], fill[C];
-    for (int x = lo; x < hi; x++) deep[x] = fill[x] = 0;
+    float* o = out + y * C; const float *g = ground + y * C, *s = side + y * C; float deep[C], bed[C], sum[C], h[C];
+    for (int x = lo; x < hi; x++) deep[x] = bed[x] = sum[x] = h[x] = 0;
     for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
-      const int d = (y + dy) * C + dx; const float *px = &c.x[d], *py = &c.y[d], *ph = &c.height[d], *ux = &vx[d], *uy = &vy[d], *pp = &per[d], *pf = &fall[d], *ps = &share[d], *pg = &grows[d];
+      const int d = (y + dy) * C + dx; const float *px = &c.x[d], *py = &c.y[d], *ph = &c.height[d], *pw = &c.floor[d], *ux = &vx[d], *uy = &vy[d], *pp = &per[d], *pf = &fall[d], *ps = &share[d], *pg = &grows[d];
       for (int x = lo; x < hi; x++) {
         float ax = -dx - px[x], ay = -dy - py[x], t = (ax * ux[x] + ay * uy[x]) * pp[x]; t = t < 0 ? 0 : t; t = t > 1 ? 1 : t;
-        float ex = ax - ux[x] * t, ey = ay - uy[x] * t, q = ex * ex + ey * ey, r = std::sqrt(q + 0.0625f), cut = ps[x] + pg[x] * t, v = cut * (r - RIDGE);
-        deep[x] = v < deep[x] ? v : deep[x];
-        float close = 1 - q; close = close < 0 ? 0 : close; float up = cut * close * close * ((ph[x] - g[x]) + pf[x] * t); fill[x] = up > fill[x] ? up : fill[x];  // no water line hangs in the air
+        float ex = ax - ux[x] * t, ey = ay - uy[x] * t, q = ex * ex + ey * ey, cut = ps[x] + pg[x] * t, r = std::sqrt(q) - pw[x]; r = r < 0 ? 0 : r;
+        float v = cut * (r - RIDGE); deep[x] = v < deep[x] ? v : deep[x];
+        float close = 1 - r; close = close < 0 ? 0 : close; float k = cut * close * close;
+        bed[x] += k * k * ((ph[x] - g[x]) + pf[x] * t + s[x] * cell * r); sum[x] += k * k; h[x] = k > h[x] ? k : h[x];
       }
     }
-    for (int x = lo; x < hi; x++) o[x] = deep[x] * side[y * C + x] * cell + fill[x];
+    for (int x = lo; x < hi; x++) { float v = deep[x] * s[x] * cell, far = PULL * s[x] * cell, b = clamp(bed[x] / (sum[x] + 1e-12f), v - far, v + far); o[x] = v + h[x] * (b - v); hold[y * C + x] = h[x]; }
   }
 }
 // Water of the child. Its surface is smooth, not its depth: lakes and the sea stay flat, and the finer ground decides where they end.
@@ -234,10 +247,10 @@ Tile refine(const Tile& parent, int qx, int qy) {
     store(child, l, c.data(), amount);
   }
   if (child.id.planet == CINDER) { craters(parent, qx, qy, child); return child; }  // no water: the impacts make the shape
-  static thread_local Parent r; static thread_local Lines lines; static thread_local F smooth(CC), change(CC); const float unit = step(child.id.level);
-  static thread_local F hardness(PP), to(PP), water(PP); const bool known = parent.has(L::drains_to);
+  static thread_local Parent r; static thread_local Lines lines; static thread_local F smooth(CC), change(CC), hold(CC); const float unit = step(child.id.level);
+  static thread_local F hardness(PP), to(PP), loose(PP), water(PP), covered(CC); const bool known = parent.has(L::drains_to);
   auto read = [&](L l, F& into, float missing) { if (parent.has(l)) load(parent, l, x0, y0, into.data()); else std::fill(into.begin(), into.end(), missing); };
-  read(L::ground, r.ground, 0); read(L::catchment, r.area, 0); read(L::river_x, r.x, 0); read(L::river_y, r.y, 0); read(L::river_height, r.height, 0); read(L::hardness, hardness, 0.5f); read(L::drains_to, to, END); read(L::water, water, 0);
+  read(L::ground, r.ground, 0); read(L::catchment, r.area, 0); read(L::river_x, r.x, 0); read(L::river_y, r.y, 0); read(L::river_height, r.height, 0); read(L::hardness, hardness, 0.5f); read(L::drains_to, to, END); read(L::water, water, 0); read(L::loose, loose, 0);
   float size[256]; for (int h = 0; h < 256; h++) size[h] = VALLEY_START * float(river::hill_size(river::wear(h / 255.0, 9.81), 1));
   for (int i = 0; i < PP; i++) {
     r.to[i] = int(to[i]); r.ground[i] = round_to(r.ground[i], unit); r.height[i] = known ? round_to(r.height[i], unit) : r.ground[i]; r.area[i] = std::exp2(r.area[i]);
@@ -245,14 +258,20 @@ Tile refine(const Tile& parent, int qx, int qy) {
   }
   for (int y = 1; y < P - 1; y++) for (int x = 1; x < P - 1; x++) {  // a V-shaped valley holds a quarter of its width times the slope of its sides
     int i = y * P + x; const float *g = &r.ground[i], tx = (g[1] - g[-1]) * 0.5f, ty = (g[P] - g[-P]) * 0.5f, tilt = (tx * tx + ty * ty) / (4 * cell * cell);
-    r.side[i] = clamp(2 / cell * (*g - r.height[i] + tx * r.x[i] + ty * r.y[i]), 0.0f, std::sqrt(std::max(REST * REST - tilt, 0.01f)));  // tilt and sides together stay under the resting angle
+    // Tilt and sides together stay under the slope the ground can hold. A small stream cuts a side valley about half as steep across as the land is
+    // tilted, so flat land stays flat; the walls of a large one can be anything its depth asks for.
+    const float slope = std::sqrt(tilt), holds = REST + 0.7f * hardness[i] * std::exp(-0.5f * loose[i]), most = std::sqrt(std::max(holds * holds - tilt, 0.25f * tilt)), big = clamp((r.area[i] / (4 * cell * cell) - 1) / TRUNK, 0.0f, 1.0f);
+    r.side[i] = clamp(2 / cell * (*g - r.height[i] + tx * r.x[i] + ty * r.y[i]), GULLY * slope, slope + big * std::max(most - slope, 0.0f)); r.side[i] = std::min(r.side[i], most);
+    r.start[i] *= clamp(0.1225f / (tilt + 1e-6f), 1.0f, 4.0f);  // steeper water cuts with less of it: area times slope squared decides (Montgomery and Dietrich 1992)
   }
   bend<2>(PLATE, r.ground.data(), smooth.data(), 2, P - 2, unit);
   grow(r, smooth.data(), cell, unit, int64_t(child.id.x) * CELLS - 2 * BORDER, int64_t(child.id.y) * CELLS - 2 * BORDER, child.id.level, lines);
   spread(r.side.data(), c.data(), 3, P - 3, 0x1p-20f);
-  carve(lines, smooth.data(), c.data(), cell, change.data());
+  const float wet = float(river::width(0.4 / river::YEAR, 11.7)) / cell * 0.5f;  // half width of the bed in cells for 1 m2 with 0.4 m of runoff
+  for (int i = 0; i < CC; i++) lines.floor[i] = std::min(std::max(std::sqrt(lines.area[i]) * wet, FLOOR), 1.4f);
+  carve(lines, smooth.data(), c.data(), cell, change.data(), hold.data());
   static thread_local F shores(size_t(CC) * shore::FIELDS); const bool coast = add_shore(parent, x0, y0, cell, shores, change.data());
-  static thread_local F bed(CC), won(CC), ledges(CC), thick(CC), loose(CC); const bool layered = parent.has(L::bed_height) && parent.has(L::bed_thickness);
+  static thread_local F bed(CC), won(CC), ledges(CC), thick(CC); const bool layered = parent.has(L::bed_height) && parent.has(L::bed_thickness);
   if (layered) {  // steep in hard layers, gentle in soft ones
     static thread_local F q(PP); load(parent, L::bed_height, x0, y0, p.data()); read(L::ledge, q, 0); for (int i = 0; i < PP; i++) p[i] = round_to(p[i], unit), q[i] = round_to(q[i], unit);
     bend<2>(PLATE, p.data(), bed.data(), 2, P - 2, unit); bend<2>(PLATE, q.data(), won.data(), 2, P - 2, unit);
@@ -262,14 +281,14 @@ Tile refine(const Tile& parent, int qx, int qy) {
       tilt[y * P + x] = std::sqrt(dx * dx + dy * dy) / (16 * cell);
     }
     spread(tilt.data(), steep.data(), 2, P - 2, 0x1p-20f);
-    read(L::bed_thickness, p, 0); spread(p.data(), thick.data(), 3, P - 3, 0x1p-20f); read(L::loose, p, 0); spread(p.data(), loose.data(), 3, P - 3, 0x1p-20f);
+    read(L::bed_thickness, p, 0); spread(p.data(), thick.data(), 3, P - 3, 0x1p-20f); spread(loose.data(), covered.data(), 3, P - 3, 0x1p-20f);
     for (int y = 6; y < C - 6; y++) for (int x = 6; x < C - 6; x++) {
       int i = y * C + x;
-      ledges[i] = rock::ledge(bed[i] - won[i], std::exp2(thick[i]), std::max(steep[i], 0.0f), cell, loose[i]) - won[i];
+      ledges[i] = rock::ledge(bed[i] - won[i], thick[i], std::max(steep[i], 0.0f), cell, covered[i]) - won[i];
     }
   }
-  keep_average(change, unit);
-  if (layered) keep_average(ledges, unit);
+  keep_average(change, &hold, unit);
+  if (layered) keep_average(ledges, nullptr, unit);
   float* ground = child.raw<float>(L::ground);
   for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; ground[y * SIDE + x] = smooth[i] + change[i] + (layered ? ledges[i] : 0); won[i] += ledges[i]; }
   if (layered) { float* to = child.raw<float>(L::bed_height); for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; to[y * SIDE + x] = bed[i] + (ground[y * SIDE + x] - smooth[i]); }

@@ -3,6 +3,7 @@
 // refined refine <level> <folder> [m]                                        writes the middle of coarse.tile, refined back to <level>, as made.f32; m: thickness of its flat layers
 // The input is a square of <side> x <side> floats, row 0 in the south, with the cells of <level>. Its river tree is made coarse with it.
 // Both results are the middle half of the tile, the same place.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -15,9 +16,13 @@ using namespace cw;
 namespace {
 void save(const std::string& path, const std::vector<float>& v) { FILE* o = fopen(path.c_str(), "wb"); if (!o || fwrite(v.data(), 4, v.size(), o) != v.size() || fclose(o)) throw std::runtime_error("cannot write " + path); }
 int refined(int level, const std::string& folder, double beds) {
-  std::vector<Tile> tiles{Tile::read(folder + "/coarse.tile")};
-  if (beds > 0) for (int i = 0; i < AREA; i++) { tiles[0].set(L::bed_height, i, tiles[0].height(i)); tiles[0].set(L::bed_thickness, i, std::log2(beds)); }
-  const TileId top = tiles[0].id; double seconds = 0; int count = 0;
+  std::vector<Tile> tiles{Tile::read(folder + "/coarse.tile")}; const TileId top = tiles[0].id;
+  for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {  // soil on gentle ground, bare rock on steep ground
+    Tile& t = tiles[0]; auto h = [&](int u, int v) { return t.height(std::clamp(v, 0, SIDE - 1) * SIDE + std::clamp(u, 0, SIDE - 1)); }; const int i = y * SIDE + x;
+    t.set(L::loose, i, std::clamp(4 - 5 * std::hypot(h(x + 1, y) - h(x - 1, y), h(x, y + 1) - h(x, y - 1)) / (2 * top.cell_size()), 0.0, 1.5));
+    if (beds > 0) t.set(L::bed_height, i, t.height(i)), t.set(L::bed_thickness, i, std::log2(beds));
+  }
+  double seconds = 0; int count = 0;
   for (int l = top.level; l < level; l++) {
     std::vector<std::pair<int, int>> want; const int k = l + 1 - top.level, side = 1 << k;  // only what lies in the middle half
     for (int i = 0; i < int(tiles.size()); i++) for (int q = 0; q < 4; q++) {
@@ -31,7 +36,7 @@ int refined(int level, const std::string& folder, double beds) {
   }
   const int f = 1 << (level - top.level), s = CELLS * f / 2; std::vector<float> made(size_t(s) * s);
   for (Tile& c : tiles) { int ox = int(c.id.x - top.x * f) * CELLS - s / 2, oy = int(c.id.y - top.y * f) * CELLS - s / 2;
-    for (int y = 0; y < CELLS; y++) for (int x = 0; x < CELLS; x++) made[size_t(oy + y) * s + ox + x] = float(c.height(Tile::at(x, y))); }
+    for (int y = std::max(0, -oy); y < std::min(CELLS, s - oy); y++) for (int x = std::max(0, -ox); x < std::min(CELLS, s - ox); x++) made[size_t(oy + y) * s + ox + x] = float(c.height(Tile::at(x, y))); }
   save(folder + "/made.f32", made); printf("%d tiles in %.2f s on all cores\n", count, seconds); return 0;
 }
 }  // namespace

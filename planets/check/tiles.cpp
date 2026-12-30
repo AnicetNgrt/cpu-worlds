@@ -17,6 +17,9 @@ int main(int argc, char** argv) {
   for (auto& e : std::filesystem::directory_iterator(argc > 1 ? argv[1] : ".")) if (e.path().extension() == ".tile") {
     Tile t = Tile::read(e.path()); count++; std::string name = e.path().filename();
     for (L l : t.layers()) for (int i = 0; i < AREA; i++) if (!std::isfinite(t.get(l, i))) { EXPECT(false, "%s: %s is not a number", name.c_str(), info(l).name); break; }
+    int cliffs = 0; const double wall = 8 * t.id.cell_size();  // land that falls apart into steps shows as walls everywhere
+    for (int y = 0; y < CELLS; y++) for (int x = 0; x < CELLS; x++) { int i = Tile::at(x, y); cliffs += std::hypot(t.height(i + 1) - t.height(i), t.height(i + SIDE) - t.height(i)) > wall; }
+    EXPECT(cliffs < CELLS * CELLS / 100, "%s: %.1f%% of the land is steeper than 83 degrees", name.c_str(), 100.0 * cliffs / (CELLS * CELLS));
     if (t.id.level >= 22) continue;
     Tile a = refine(t, 0, 0), b = refine(t, 1, 0), c = refine(t, 0, 1); double worst = 0, seam = 0;
     for (int y = 0; y < CELLS; y += 2) for (int x = 0; x < CELLS; x += 2) {

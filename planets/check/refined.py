@@ -6,6 +6,14 @@ from PIL import Image
 from shade import shade
 
 
+def added(z):
+    """What the last halving of the cells added: the size of it in m, and how much of it sits in few places (3 is spread evenly, like noise)."""
+    n = z.shape[0] // 4 * 4; z = z[:n, :n]; half = lambda a: (a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2]) / 4
+    p = half(z); d = [np.roll(p, -k, a) - np.roll(p, k, a) for a in (0, 1) for k in (1,)]; smooth = np.repeat(np.repeat(p, 2, 0), 2, 1); sign = np.tile([-0.125, 0.125], n // 2)
+    smooth += np.repeat(np.repeat(d[0], 2, 0), 2, 1) * sign[:, None] + np.repeat(np.repeat(d[1], 2, 0), 2, 1) * sign; new = (z - smooth)[8:-8, 8:-8]
+    return new.std(), ((new / new.std()) ** 4).mean(), p
+
+
 def numbers(z, cell):
     gy, gx = np.gradient(z, cell); slope = np.hypot(gx, gy); out = {}
     for q in (10, 50, 90, 99): out[f'slope {q}%'] = np.percentile(slope, q)
@@ -14,6 +22,8 @@ def numbers(z, cell):
     n = z.shape[0]; w = np.hanning(n); f = np.abs(np.fft.fftshift(np.fft.fft2((z - z.mean()) * w * w[:, None]))) ** 2
     k = np.arange(n) - n // 2; r = np.hypot(k, k[:, None])
     for waves in (32, 16, 8, 4): on = (r > n / waves / 1.41) & (r < n / waves * 1.41); out[f'waves of {waves} cells, m'] = np.sqrt(f[on].sum()) / n / n / 0.375
+    p = z
+    for k in range(4): size, few, q = added(p); out[f'added at {cell * 2 ** k:.3g} m cells, m'] = size; out[f'in few places at {cell * 2 ** k:.3g} m'] = few; p = q
     # Share of the ground whose slope faces along the grid (within 11 degrees of x, y or a diagonal), against 1 for no preference
     turn = np.arctan2(gy, gx)[slope > np.percentile(slope, 30)]; off = np.abs((turn * 4 / np.pi + 0.5) % 1 - 0.5)
     out['along the grid'] = (off < 0.25).mean() / 0.5
