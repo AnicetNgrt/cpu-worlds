@@ -1,0 +1,104 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Benchmark</title>
+<style>
+:root{color-scheme:light dark;--page:#f9f9f9;--card:#fff;--ink:#191919;--soft:#666;--grid:#e7e7e7;--axis:#c2c2c2;--tint:37,125,224;--cpp:#257de0;--ftlc:#f47230;--odin:#00b894;--rattle:#f2a600;--blood:#ee7fac;--ring:rgba(11,11,11,.1)}
+@media(prefers-color-scheme:dark){:root{--page:#0b0b0b;--card:#191919;--ink:#efefef;--soft:#9c9c9c;--grid:#303030;--axis:#474747;--tint:51,140,237;--cpp:#338ced;--ftlc:#e76624;--odin:#00a888;--rattle:#d28e05;--blood:#e24d8b;--ring:rgba(255,255,255,.1)}}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:13px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+.key{display:flex;flex-wrap:wrap;gap:4px 20px;padding:14px 16px 0;font-size:15px}.key b{font-weight:600}.key i{display:inline-block;width:16px;height:3px;border-radius:2px;vertical-align:4px;margin-right:7px}.key small{margin-left:auto;font-size:13px;color:var(--soft)}
+svg{display:block;width:100%;height:260px;touch-action:pan-y}svg text{fill:var(--soft);font-size:12px}
+#grid{columns:290px;column-gap:20px;padding:12px 16px 20px}#grid a{display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--n),38px);color:inherit;text-decoration:none;break-inside:avoid;line-height:19px}
+#grid span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:6px}#grid u{text-decoration:none;text-align:right;padding-right:5px;border:1px solid var(--page);border-width:0 0 1px 1px}#grid .best{font-weight:700}#grid .head{color:var(--soft);font-size:11px}#grid a:hover span{text-decoration:underline}
+.row{display:grid;grid-template-columns:repeat(var(--all),1fr);background:#000}.row div{position:relative;aspect-ratio:16/9}video{display:block;width:100%;height:100%}
+.row p{position:absolute;left:6px;bottom:4px;margin:0;color:#fff;font-size:12px;text-shadow:0 0 3px #000,0 1px 2px #000}
+#tip{position:fixed;pointer-events:none;background:var(--card);box-shadow:0 0 0 1px var(--ring),0 6px 20px rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;z-index:2}#tip td{padding:1px 0 1px 10px;text-align:right}#tip td:first-child{padding-left:0;text-align:left;color:var(--soft)}#tip i{display:inline-block;width:12px;height:3px;border-radius:2px;vertical-align:3px;margin-right:6px}
+@media(max-width:720px){.row{grid-template-columns:repeat(3,1fr)}}
+</style>
+<div class="key" id="key"></div><div id="graph"></div><div id="grid"></div><div id="films"></div><div id="tip" hidden></div>
+<script>
+const $ = id => document.getElementById(id), NAMES = {cpp: 'C++', ftlc: 'FTLC', odin: 'Odin', rattle: 'Rattle', blood: 'Blood', first: 'First C++'};
+const num = v => v == null ? '–' : v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('en');
+const make = (tag, text, more) => Object.assign(document.createElement(tag), {textContent: text ?? ''}, more);
+const swatch = l => { const i = make('i'); i.style.background = `var(--${l})`; return i; };
+let data, shown;
+
+function graph() {
+  const W = innerWidth, H = 260, L = 38, R = 16, T = 14, B = 24, all = data.languages.flatMap(l => data.series[l] ?? []);
+  if (!all.length) return $('graph').replaceChildren();
+  const from = Math.min(...all.map(p => p[0])), span = Math.max(Math.max(...all.map(p => p[0])) - from, 3600), most = Math.max(...all.map(p => p[1]), 24) * 1.08;
+  const x = t => L + (W - L - R) * (t - from) / span, y = v => T + (H - T - B) * (1 - v / most);
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500].find(s => most / s <= 5) ?? 1000, day = t => new Date(t * 1000).toLocaleString('en-GB', span > 2 * 86400 ? {day: 'numeric', month: 'short'} : {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+  let s = '';
+  for (let v = 0; v <= most; v += step) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  for (let k = 0, n = W < 600 ? 1 : 4; k <= n; k++) s += `<text x="${x(from + span * k / n)}" y="${H - 5}" text-anchor="${k ? k === n ? 'end' : 'middle' : 'start'}">${day(from + span * k / n)}</text>`;
+  for (const l of data.languages) {
+    const p = data.series[l] ?? [];
+    s += `<path d="${p.map(([t, v], i) => (i ? 'L' : 'M') + x(t).toFixed(1) + ' ' + y(v).toFixed(1)).join('')}" fill="none" stroke="var(--${l})" stroke-width="2" stroke-linejoin="round"/>`;
+    s += p.slice(p.length > 30 ? -1 : 0).map(([t, v]) => `<circle cx="${x(t)}" cy="${y(v)}" r="4" fill="var(--${l})" stroke="var(--page)" stroke-width="2"/>`).join('');
+  }
+  $('graph').innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Pictures per second over time">${s}<line id="cross" y1="${T}" y2="${H - B}" stroke="var(--axis)" visibility="hidden"/></svg>`;
+  const svg = $('graph').firstChild, times = [...new Set(all.map(p => p[0]))];
+  svg.onpointermove = e => {
+    const t = times.reduce((a, b) => Math.abs(x(b) - e.clientX) < Math.abs(x(a) - e.clientX) ? b : a), table = make('table');
+    for (const l of data.languages) {
+      const p = (data.series[l] ?? []).filter(q => q[0] <= t).at(-1), tr = table.insertRow(), name = tr.insertCell();
+      name.append(swatch(l), NAMES[l]); tr.insertCell().append(make('b', num(p?.[1])));
+    }
+    $('cross').setAttribute('x1', x(t)); $('cross').setAttribute('x2', x(t)); $('cross').setAttribute('visibility', 'visible');
+    $('tip').replaceChildren(make('div', new Date(t * 1000).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'})), table); $('tip').hidden = false;
+    const w = $('tip').offsetWidth; $('tip').style.left = Math.max(8, Math.min(innerWidth - w - 8, e.clientX + 14)) + 'px'; $('tip').style.top = e.clientY + 14 + 'px';
+  };
+  svg.onpointerleave = () => { $('tip').hidden = true; $('cross').setAttribute('visibility', 'hidden'); };
+}
+
+function numbers() {
+  document.body.style.setProperty('--n', data.languages.length); document.body.style.setProperty('--all', data.languages.length + 1);
+  $('key').replaceChildren(...data.languages.map(l => {
+    const s = make('span'), v = data.flights.map(f => f.fps[l]).filter(Boolean);
+    s.append(swatch(l), NAMES[l] + ' ', make('b', num(v.length ? v.reduce((a, b) => a + b) / v.length : null))); return s;
+  }), make('small', data.left ? `pictures per second · ${data.left.toLocaleString('en')} runs left` : 'pictures per second'));
+  const most = Math.max(...data.flights.flatMap(f => Object.values(f.fps)), 1);
+  $('grid').replaceChildren(...[null, ...data.flights].map(f => {
+    const a = make('a'); a.append(make('span', f ? f.id.replaceAll('-', ' ') : '')); if (!f) a.className = 'head'; else if (f.video) a.href = '#' + f.id;
+    const best = f && Math.max(...Object.values(f.fps));
+    for (const l of data.languages) {
+      const u = make('u', f ? num(f.fps[l]) : NAMES[l]);
+      if (f?.fps[l]) { u.style.background = `rgba(var(--tint),${(.5 * f.fps[l] / most).toFixed(2)})`; if (f.fps[l] === best) u.className = 'best'; }
+      a.append(u);
+    }
+    return a;
+  }));
+}
+
+// The fastest of a row plays at the flight's own speed, the others slower by as much as they are slower. Only rows on screen are loaded.
+const seen = new IntersectionObserver(all => all.forEach(async e => {
+  const films = [...e.target.querySelectorAll('video')];
+  if (!e.isIntersecting) return films.forEach(v => { if (v.src) { URL.revokeObjectURL(v.src); v.removeAttribute('src'); v.load(); } });
+  await Promise.all(films.map(async v => { const r = await fetch(v.dataset.src); if (r.ok) v.src = URL.createObjectURL(await r.blob()); }));
+  films.forEach(v => { v.playbackRate = v.defaultPlaybackRate = Math.max(.0625, +v.dataset.rate); if (v.src) v.play().catch(() => {}); });
+}), {rootMargin: '200px'});
+
+function films() {
+  seen.disconnect();
+  $('films').replaceChildren(...data.flights.filter(f => f.video).map(f => {
+    const row = make('div', '', {className: 'row', id: f.id, title: f.id.replaceAll('-', ' ')}), best = Math.max(...Object.values(f.fps));
+    for (const [l, fps] of [['first', f.first], ...data.languages.map(l => [l, f.fps[l]])]) {
+      const cell = make('div');
+      if (fps && f.video[l]) {
+        const v = make('video', '', {muted: true, loop: true, playsInline: true});
+        v.dataset.src = 'videos/' + f.video[l]; v.dataset.rate = Math.min(1, fps / best); cell.append(v);
+      }
+      cell.append(make('p', `${NAMES[l]} ${num(fps)}`)); row.append(cell);
+    }
+    seen.observe(row); return row;
+  }));
+}
+
+async function load() {
+  try {
+    const next = await (await fetch('data.json')).json(), was = shown; shown = JSON.stringify(next.flights);
+    data = next; graph(); numbers(); if (shown !== was) films();
+  } catch (e) { console.error(e); }
+  setTimeout(load, 60000);
+}
+addEventListener('resize', () => data && graph());
+load();
+</script></html>

@@ -132,6 +132,45 @@ def state(db):
     return {'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left)}
 
 
+def page():
+    """What page.html shows. A language's speed on a flight is the mean of all runs of its newest code there."""
+    db = database()
+    flights = [r[0] for r in db.execute('select flight from run group by flight order by min(rowid)')]
+    now, old, series, before = {}, {}, {l: [] for l in LANGUAGES}, None
+
+    def point(at):  # the mean over all flights, once nearly every flight has been flown
+        for l in LANGUAGES:
+            means = [sum(v) / len(v) for (f, m), (_, v) in now.items() if m == l]
+            if means and len(means) >= 0.9 * len(flights):
+                series[l].append([round(at), round(sum(means) / len(means), 2)])
+    for at, f, l, key, fps in db.execute('select at, flight, language, key, json_extract(numbers, "$.fps") from result order by at'):
+        if before and at - before > 600:
+            point(before)
+        before = at
+        if f in flights:
+            if now.get((f, l), ('',))[0] != key:
+                now[f, l] = key, []
+            now[f, l][1].append(fps)
+            if l == 'cpp':  # the first C++ that flew this same track is the one to compare with
+                old.setdefault((f, key[-12:]), (key, []))
+                if old[f, key[-12:]][0] == key:
+                    old[f, key[-12:]][1].append(fps)
+    if before:
+        point(before)
+    out = []
+    for f in flights:
+        fps = {l: round(sum(v) / len(v), 2) for l in LANGUAGES for _, v in [now.get((f, l), (0, []))] if v}
+        track = now[f, 'cpp'][0][-12:] if (f, 'cpp') in now else ''
+        first = old.get((f, track), (0, []))[1]
+        films = {l: f'{f}-{l}.mp4?{now[f, l][0]}' for l in fps}
+        if first:
+            films['first'] = f'{f}-first-{track}.mp4'
+        out.append({'id': f, 'fps': fps, 'first': first and round(sum(first) / len(first), 2) or None, 'video': None if f.startswith('hidden') else films})
+    left = db.execute("select count(*) from run where state in ('waiting','running')").fetchone()[0]
+    db.close()
+    return {'languages': list(LANGUAGES), 'flights': out, 'series': series, 'left': left}
+
+
 class Queue(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     lock = threading.Lock()
@@ -156,6 +195,13 @@ class Queue(http.server.BaseHTTPRequestHandler):
             folder, name = 'programs', json.load(open(f'{HOME}/tools.json'))['worker']
         if folder in ('programs', 'tracks') and name.isalnum() and os.path.exists(f'{HOME}/{folder}/{name}'):
             return self.answer(open(f'{HOME}/{folder}/{name}', 'rb').read(), kind='application/octet-stream')
+        if path == '/page/':
+            return self.answer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'page.html'), 'rb').read(), kind='text/html; charset=utf-8')
+        if path == '/page/data.json':
+            return self.answer(page())
+        name = os.path.basename(path)
+        if path == f'/page/videos/{name}' and name.endswith('.mp4') and os.path.exists(f'{HOME}/videos/{name}'):
+            return self.answer(open(f'{HOME}/videos/{name}', 'rb').read(), kind='video/mp4')
         self.answer({'error': 'nothing here'}, 404)
 
     def do_POST(self):
@@ -200,6 +246,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
                     path = f"{HOME}/videos/{run['flight']}-{run['language']}.mp4"
                     open(path + '.new', 'wb').write(video)
                     os.rename(path + '.new', path)
+                    first = f"{HOME}/videos/{run['flight']}-first-{run['key'][-12:]}.mp4"
+                    if run['language'] == 'cpp' and not os.path.exists(first):
+                        os.link(path, first)
         if say.get('leaving'):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {}
@@ -209,7 +258,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if row:
             who = (row['flight'], row['language'], row['n'])
             db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, *who))
-            return {'run': {k: row[k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, 'video': row['n'] == 0, 'player': json.load(open(f'{HOME}/tools.json'))['player']}
+            return {'run': {k: row[k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, 'video': row['n'] == 0 and not row['flight'].startswith('hidden'), 'player': json.load(open(f'{HOME}/tools.json'))['player']}
         # Nothing waits. A few VMs stay in case a run is lost, the others go.
         running = db.execute("select count(*) from run where state='running'").fetchone()[0]
         idle = db.execute("select count(*) from vm where left is null and heard > ? and name not in (select vm from run where state='running')", (now - SILENT,)).fetchone()[0]

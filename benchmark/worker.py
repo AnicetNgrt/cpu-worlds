@@ -11,12 +11,14 @@ KEEP = os.path.expanduser('~/kept')
 PATIENCE = 300  # seconds without the queue until this VM gives up
 VM = socket.gethostname()
 near = threading.local()  # one open connection per thread
+gone = False  # the queue did not answer for PATIENCE seconds
 
 
 def ask(path, body=None):
     """GET or POST, tried again for PATIENCE seconds. None if the queue is gone."""
+    global gone
     until, pause = time.time() + PATIENCE, 0.2
-    while True:
+    while not gone:
         try:
             if not getattr(near, 'line', None):
                 near.line = http.client.HTTPSConnection(LINK.hostname, timeout=30, context=ssl.create_default_context())
@@ -28,8 +30,7 @@ def ask(path, body=None):
             raise OSError(answer.status)
         except (OSError, http.client.HTTPException):
             near.line = None
-            if time.time() > until:
-                return None
+            gone = time.time() > until
             time.sleep(pause)
             pause = min(pause * 2, 10)
 
