@@ -2,11 +2,11 @@
 //   player WORLD
 // WORLD    31 recorded seconds of weather, sea, trains, people and stones. "events" says when each one arrives, counted from
 //          the start, so one recording serves every flight at the flight's own hour.
-// Getting ready takes minutes, so one player flies many flights. Each line it reads is one: TRACK PICTURES [VIDEO]
+// Getting ready takes minutes, so one player flies many flights. Each line it reads is one: TRACK PICTURES [FILE]
 // TRACK    one Camera after another, 24 for each second. The first LEAD only warm up.
 // PICTURES how many are timed, spread evenly. The renderer keeps work from one picture to the next, so the WARM before each
-//          are drawn too, but not timed. "all" times every picture.
-// VIDEO    draws every picture and times none.
+//          are drawn too, but not timed. FROM-TO instead makes a film of that part of the flight, and nothing is timed.
+// FILE     where to put the film, or the timed pictures: three bytes for each pixel, one picture after the other.
 // Answers each with one line of JSON. "fps" is what 16 cores of our own would give: hosts are shared, and a VM often gets half
 // of its cores' time or less. The clock that the threads really got (cycles / seconds on a core) is set right to CLOCK.
 // "raw_fps" is by the wall.
@@ -88,32 +88,34 @@ static const std::vector<Event>& events() {
 }
 
 // Why the flight ended early, or nullptr.
-static const char* fly(const char* path, const char* pictures, const char* video, int threads, double ready) {
+static const char* fly(const char* path, const char* pictures, const char* file, int threads, double ready) {
     std::vector<Camera> track;
     if (std::FILE* f = std::fopen(path, "rb")) {
         for (Camera c; std::fread((void*)&c, sizeof c, 1, f) == 1;) track.push_back(c);
         std::fclose(f);
     }
-    const int count = int(track.size()) - LEAD, wanted = strcmp(pictures, "all") ? atoi(pictures) : count;
-    if (count < 2 || wanted < 1 || wanted > count) return "no flight";
+    const int count = int(track.size()) - LEAD, wanted = atoi(pictures);
+    const char* until = strchr(pictures, '-');
+    const int begin = until ? wanted : 0, end = until ? atoi(until + 1) : count; // of the film
+    if (count < 2 || (until ? !*file || begin < 0 || begin >= end || end > count : wanted < 1 || wanted > count)) return "no flight";
     const Camera& first = track[0];
     const double from = std::floor(first.preciseTime());
-    std::vector<uint8_t> rgb(size_t(first.w) * first.h * 3);
+    std::vector<uint8_t> rgb(size_t(first.w) * first.h * 3), shown;
     std::vector<float> cost(4096);
     std::FILE* film = nullptr;
-    if (*video) {
+    if (until) {
         const std::string command = "ffmpeg -v error -y -f rawvideo -pix_fmt rgb24 -s " + std::to_string(first.w) + "x" + std::to_string(first.h) + " -r " + std::to_string(RATE) +
-            " -i - -vf scale=640:-2:flags=area -pix_fmt yuv420p -c:v libx264 -preset slow -crf 27 -movflags +faststart '" + video + "' >&2";
+            " -i - -vf scale=640:-2:flags=area -pix_fmt yuv420p -c:v libx264 -preset slow -crf 27 -movflags +faststart '" + file + "' >&2";
         if (!(film = popen(command.c_str(), "w"))) return "no video";
     }
-    // The k-th timed picture lies in the k-th equal part of the flight, each time at another place in it, so that nothing that
+    // The k-th picture lies in the k-th equal part of the flight, each time at another place in it, so that nothing that
     // comes at a steady beat, like the weather, is always met or always missed.
     std::vector<char> timed(count), drawn(count + LEAD);
     if (!film) for (int k = 0; k < wanted; ++k) {
         const int a = int(int64_t(k) * count / wanted), b = int(int64_t(k + 1) * count / wanted);
         timed[a + k * 7 % (b - a)] = 1;
     }
-    for (int i = 0; i < count; ++i) if (timed[i] || film) for (int j = film ? 0 : -WARM; j <= 0; ++j) drawn[LEAD + i + j] = 1;
+    for (int i = 0; i < count; ++i) if (film ? i >= begin && i < end : timed[i]) for (int j = -WARM; j <= 0; ++j) drawn[LEAD + i + j] = 1;
 
     kestrel::timeline.used = 0, worker_models::clear(), braid::timeline.reset(); // nothing of the flight before stays
     size_t next = 0;
@@ -133,7 +135,7 @@ static const char* fly(const char* path, const char* pictures, const char* video
         const double wall = bench::seconds(CLOCK_MONOTONIC) - w, used = bench::seconds(CLOCK_PROCESS_CPUTIME_ID) - p;
         const uint64_t went = cycles() - c;
         fprintf(stderr, "PLAYER picture %d: %.2f s, %.1f CPU-seconds%s\n", i, wall, used, i >= LEAD && timed[i - LEAD] ? ", timed" : "");
-        if (film && i >= LEAD && std::fwrite(rgb.data(), 1, rgb.size(), film) != rgb.size()) return "no video";
+        if (film && i >= LEAD + begin && std::fwrite(rgb.data(), 1, rgb.size(), film) != rgb.size()) return "no video";
         if (i < LEAD || !timed[i - LEAD]) continue;
         const double scale = went ? went / used / CLOCK : 1;
         seconds += wall, right += wall * scale, cpu += used, spent += went;
@@ -143,10 +145,16 @@ static const char* fly(const char* path, const char* pictures, const char* video
         char hex[16];
         std::snprintf(hex, sizeof hex, "%s\"%08" PRIx32 "\"", marks.empty() ? "" : ",", mark);
         marks += hex;
+        if (*file) shown.insert(shown.end(), rgb.begin(), rgb.end());
     }
     const double whole = bench::seconds(CLOCK_MONOTONIC) - start;
     if (film && pclose(film)) return "no video";
-    printf("{\"pictures\":%zu,\"of\":%d,\"ready_s\":%.2f,\"drawing_s\":%.2f,\"stolen_s\":%.1f", each.size(), count, ready, whole, stolen() - lost);
+    if (!shown.empty()) {
+        std::FILE* f = std::fopen(file, "wb");
+        const bool ok = f && std::fwrite(shown.data(), 1, shown.size(), f) == shown.size();
+        if (!f || std::fclose(f) || !ok) return "no file";
+    }
+    printf("{\"pictures\":%zu,\"of\":%d,\"size\":[%d,%d],\"ready_s\":%.2f,\"drawing_s\":%.2f,\"stolen_s\":%.1f", each.size(), count, int(first.w), int(first.h), ready, whole, stolen() - lost);
     if (!each.empty()) {
         printf(",\"seconds\":%.4f,\"fps\":%.4f,\"raw_fps\":%.4f,\"cpu_s\":%.3f,\"cycles\":%.5g,\"marks\":[%s],\"each_ms\":[", seconds, each.size() / right, each.size() / seconds, cpu / each.size(), double(spent) / each.size(), marks.c_str());
         for (size_t i = 0; i < each.size(); ++i) printf("%s%.0f", i ? "," : "", each[i] * 1e3);
@@ -167,10 +175,16 @@ int main(int argc, char** argv) {
     if (!bench::start(threads, false)) quit("the renderer did not start");
     const double ready = bench::seconds(CLOCK_MONOTONIC) - began;
     fprintf(stderr, "PLAYER ready after %.0f s\n", ready);
+    // Where the towns are, for the queue: benchmark/line.py knows from this which ones a flight needs.
+    for (int i = 0, body; ; ++i) {
+        double m[3], half;
+        if (!civcity::placeAt(i, body, m, half)) break;
+        fprintf(stderr, "TOWN %s %d %.3f %.3f %.3f %.3f\n", civcity::placeName(i), body, m[0], m[1], m[2], half);
+    }
     for (char line[1200]; std::fgets(line, sizeof line, stdin);) {
-        char track[400] = {}, pictures[16] = {}, video[400] = {};
-        if (sscanf(line, "%399s %15s %399s", track, pictures, video) < 2) quit("not a flight");
-        if (const char* why = fly(track, pictures, video, threads, ready)) quit(why);
+        char track[400] = {}, pictures[16] = {}, file[400] = {};
+        if (sscanf(line, "%399s %15s %399s", track, pictures, file) < 2) quit("not a flight");
+        if (const char* why = fly(track, pictures, file, threads, ready)) quit(why);
     }
     quit(nullptr);
 }

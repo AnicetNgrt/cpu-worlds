@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""benchmark/run FLIGHT LANGUAGE [RUNS]   or   benchmark/run all [LANGUAGE] [RUNS]
+"""benchmark/run FLIGHT LANGUAGE [RUNS]   or   benchmark/run all [LANGUAGE] [RUNS]   or   benchmark/run more
 
 Queues what is missing for this checkout and starts VMs for it. FLIGHT and LANGUAGE may be "all" or a,b,c, and
 FLIGHT may be "sample10" for a fixed mix of 10. 10 runs each, and one more that makes the video.
-Once it prints "running" this computer is no longer needed. VMs switch themselves off when nothing is left, and end by
-their time limit in any case. CPUW_VMS sets the most VMs, 40 if not set.
+It stays until all is done and puts new VMs in the place of lost ones. Without this computer the VMs that are there go on.
+VMs switch themselves off when nothing is left, and end by their time limit in any case. "more" queues nothing and only
+starts VMs for what waits. A round of runs belongs to one state of the code. The next one starts when it is done, or at once with "now" at the end. CPUW_VMS sets the most VMs, 25 if not set.
 """
 import base64, hashlib, json, math, os, subprocess, sys, tarfile, tempfile, time, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
 BOAT = os.path.expanduser('~/.ascii/bin/boat')
-START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\npoweroff\n'  # whatever happens, this VM ends
+STEP = 25  # VMs started at once
+ACCOUNT = 520  # VMs of the whole account, also those of others
+DOLLARS = 225  # for one round
+START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\nsudo poweroff\n'  # whatever happens, this VM ends
 
 
 def boat(*args, **more):
@@ -35,38 +39,94 @@ def send(vm):
         boat('ssh', vm, 'tar xzf bench/new.tar.gz -C bench/source && rm bench/new.tar.gz')
 
 
+def maps(queue, builder):
+    """Copies the maps that the queue lacks from the builder VM, which has all that the live game uses."""
+    names = boat('ssh', queue, 'python3 bench/source/benchmark/line.py lacks /home/user/bench/source').split()
+    if not names:
+        return
+    print(f'{len(names)} maps are new', flush=True)
+    key = ' '.join(boat('ssh', builder, 'cat ~/.ssh/cpuw.pub').split()[:2]) + ' cpuw-maps'
+    address = boat('ssh', queue, f"mkdir -p bench/data ~/.ssh && echo '{key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && ip -6 -o addr show scope global | awk '{{split($4,a,\"/\"); print a[1]; exit}}'").strip()
+    try:
+        boat('ssh', builder, f"rsync -aL --files-from=- -e 'ssh -i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/game-data/ 'user@[{address}]:bench/data/'", input='\n'.join(names))
+    finally:
+        boat('ssh', queue, "sed -i '/ cpuw-maps$/d' ~/.ssh/authorized_keys")
+
+
+def image(needs, host, cookie):
+    """Puts the maps and programs into the VM image, so that hundreds of VMs need not fetch them from the queue at once."""
+    vm = json.loads(boat('new', '--json', '--from', 'cpuw-bench', '--type', 'default', '--no-env', '--no-monitoring', '--ttl', '1200',
+                         '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-image').strip().splitlines()[-1])
+    vm = vm.get('id') or vm['sandbox']['id']
+    try:
+        boat('ssh', vm, 'bash -s', input='set -e\nsudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-numpy\n'
+             f"cd; rm -rf kept; export CPUW_QUEUE=https://{host} CPUW_COOKIE='{cookie}'; curl -fsS -b \"$CPUW_COOKIE\" $CPUW_QUEUE/worker -o /tmp/worker.py; python3 /tmp/worker.py fetch {' '.join(needs)}; sync\n")
+        boat('snapshot', vm, 'cpuw-bench')
+    finally:
+        boat('delete', vm, '--yes')
+
+
 def main():
     args = sys.argv[1:]
     if not args or args[0] in ('-h', '--help'):
         raise SystemExit(__doc__)
+    early = 'now' if args[-1] == 'now' else ''
+    args = args[:len(args) - bool(early)]
     flight = args[0]
     language = args[1] if len(args) > 1 and not args[1].isdigit() else 'all'
     runs = int(args[-1]) if args[-1].isdigit() else 10
-    private = dict(l.strip().split('=', 1) for l in open(f'{PRIVATE}/env') if '=' in l and not l.startswith('#'))
+    with open(f'{PRIVATE}/env') as f:
+        private = {k: v.strip('"\'') for k, v in (l.strip().split('=', 1) for l in f if '=' in l and not l.startswith('#'))}
     queue = private['BENCH_VM']
 
     began = time.time()
-    send(queue)
-    said = boat('ssh', queue, f'python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs}')
+    if flight == 'more':
+        said = boat('ssh', queue, 'python3 bench/source/benchmark/line.py state')
+    else:
+        send(queue)
+        maps(queue, private['BUILDER_VM'])
+        commit, committed = subprocess.run(['git', '-C', TOP, 'log', '-1', '--format=%h %ct', '--', 'game'], check=True, capture_output=True, text=True).stdout.split()
+        said = boat('ssh', queue, f'python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs} {commit} {committed} {early}')
     now = json.loads(said.strip().splitlines()[-1])
-    print(now, flush=True)
-
-    # Enough VMs to finish in about 40 minutes, but always enough to start everything small at once.
-    most = int(os.environ.get('CPUW_VMS', 40))
-    need = min(most, now['waiting'], max(40, math.ceil(now['work_s'] / 2400))) - now['vms']
-    if need > 0:
-        limit = 1800 + int(1.5 * now['work_s'] / (need + now['vms']))
-        link = urllib.parse.urlparse(private['BENCH_URL'])
-        # What Boat's page would set after opening the private link once.
-        cookie = '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
-        path = f'/tmp/cpuw-worker-{os.getpid()}.sh'
-        open(path, 'w').write(START)
-        boat('new', '--json', '--count', str(need), '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', str(limit),
-             '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
-             '-e', f'CPUW_QUEUE=https://{link.hostname}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}',
-             '--setup-file', path)
-        os.unlink(path)
-    print(f'running on {max(need, 0) + now["vms"]} VMs, {time.time() - began:.0f} s after the command', flush=True)
+    print({k: v for k, v in now.items() if k not in ('gone', 'needs', 'image', 'brake')}, flush=True)
+    link = urllib.parse.urlparse(private['BENCH_URL'])
+    if not link.hostname:
+        raise SystemExit('BENCH_URL is not a link')
+    # What Boat's page would set after opening the private link once.
+    cookie = '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
+    if now['waiting'] and not set(now['needs']) <= set(now['image']):
+        image(now['needs'], link.hostname, cookie)
+        boat('ssh', queue, 'cat > bench/image.json', input=json.dumps(now['needs']))
+        print(f'{time.time() - began:.0f} s: the image holds the programs', flush=True)
+    most, made = int(os.environ.get('CPUW_VMS', 25)), []
+    while now['waiting'] + now['running']:
+        there = json.loads(boat('list', '--json', '--label', 'job=bench-worker'))['sandboxes']
+        over = [v['id'] for v in there if v['subdomain'] in now['gone'] or v['state'] == 'error']
+        for id in over:  # switched off already, but they count until they are deleted
+            subprocess.Popen([BOAT, 'delete', id, '--yes'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Each VM gets a few minutes of work at least: it needs one or two to get ready.
+        if now['brake']:
+            raise SystemExit(now['brake'])
+        need = min(most, now['waiting'] + now['running'], math.ceil(now['work_s'] / 300)) - len(there)
+        made = [m for m in made if m[0] > time.time() - 300]
+        need = min(need, STEP, most - sum(m[1] for m in made))  # in 5 minutes never more than one new VM for each
+        if need > 0 and len(json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']) + need > ACCOUNT:
+            print(f'The account would pass {ACCOUNT} VMs, no more are started', flush=True)
+            need = 0
+        if now['dollars'] > DOLLARS:
+            print(f'This round has cost {DOLLARS} dollars, no more VMs are started', flush=True)
+            need = 0
+        if need > 0 and now['waiting']:
+            made.append((time.time(), need))
+            with tempfile.NamedTemporaryFile('w', suffix='.sh') as f:
+                f.write(START)
+                f.flush()
+                boat('new', '--json', '--count', str(need), '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '3600',
+                     '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
+                     '-e', f'CPUW_QUEUE=https://{link.hostname}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
+        print(f"{time.time() - began:.0f} s: {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['failed']} failed, handed out and ended {now['handed']}, {now['dollars']} dollars, {now['vms']} VMs at work of {len(there) - len(over)}, {max(need, 0)} asked for", flush=True)
+        time.sleep(15)
+        now = json.loads(boat('ssh', queue, 'python3 bench/source/benchmark/line.py state'))
 
 
 main()
