@@ -2100,8 +2100,8 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
     auto foam=offshoreAir(frame,sea,coastal::on()||seaCaps()?F(3.f):spread,depth,s.lake);
     F foamLight=1;
     if(coastal::on()){
-        // One look of foam for rivers, lakes and the sea; the waves only say how much there is, how old it is and which way it runs.
-        const V q=sea.parcel+sea.gradient*.12f,east=norm(cross(n,sea.shoreRun+d*.001f)),run=cross(east,n)*.25f;
+        // One look of foam for rivers, lakes and the sea; the waves only say how much there is, how old it is and which way it runs. Behind a breaker the water flows back out, and takes the foam along.
+        const V q=sea.parcel+sea.gradient*.12f+sea.shoreRun*(.35f*sea.shoreAge),east=norm(cross(n,sea.shoreRun+d*.001f)),run=cross(east,n)*.25f;
         // White caps on the open water: on the highest crests, in patches, more of them the higher the sea. The old ones came from a sum of short waves
         // with twelve fixed courses, cut at a threshold: a honeycomb that looked the same everywhere.
         const F close=smooth(12.4f,1.08f,spread);

@@ -49,7 +49,8 @@ template<bool Foam=true,bool Run=false> inline CoastWave coastWave(const Frame& 
         for(int j=0;j<3;++j){const double r=rate[j]/P,t=f.sea.epoch*r+seed[b][j];const F x=frac(F(float(t-std::floor(t)))+(at.time[b]-ago)*float(r)+shift[0]*skew[b][j]+shift[1]*bend_[b][j]+.5f)-.5f;re=re+sinus(.25f-absF(x))*share[j];im=im+sinus(x)*share[j];}
         const F group=sqrtF(sq(re)+sq(im)+1.e-6f),x=turn(im,re);
         // The three together have the energy of the open sea: a root mean square height of .71 of the significant one. As high as the water under it carries, and no higher.
-        const F H=lo(at.limit,tall*group*.707f*hi(.35f,1.f+.55f*shift[1])),ratio=H/(.62f*deep),broken=smooth(.68f,1.f,ratio),high=H/sqrtF(sqrtF(1.f+sq(sq(ratio))));
+        // It breaks where the bottom takes height from it just now: it came higher than what is left, and what is left is more than the .4 of the depth at which a broken wave forms anew, as in the trough behind a bar.
+        const F came=tall*group*.707f*hi(.35f,1.f+.55f*shift[1]),H=lo(at.limit,came),ratio=H/(.62f*deep),broken=hi(smooth(.76f,1.f,ratio),smooth(.95f,1.25f,came/hi(.05f,at.limit))*smooth(.645f,.72f,at.limit/(.62f*deep))),high=H/sqrtF(sqrtF(1.f+sq(sq(ratio))));
         if constexpr(!Run){const F steep=lo(1.f,.25f*ratio+.55f*broken);
         // Sharp crest, long trough, and the front steeper than the back.
         const F lean=x+steep*.075f*sinus(x),l=frac(lean+.5f)-.5f,c1=sinus(.25f-absF(l)),s1=sinus(l),two=frac(2.f*l+.5f)-.5f,c2=sinus(.25f-absF(two)),s2=sinus(two);
@@ -59,18 +60,18 @@ template<bool Foam=true,bool Run=false> inline CoastWave coastWave(const Frame& 
         const F half=.5f*high*seen;
         out.height=out.height+half*shape;out.slope=out.slope+k*(6.283185307f*half*bend);out.rate=out.rate+half*bend*(6.283185307f/P);
         const F size_=size*(6.283185307f/P);out.tilt=out.tilt+size_*half*shape;out.previous=out.previous+size_*half*(c1*.78f+s1*.62f);out.drift=out.drift-k*(half*s1/hi(.0001f,size*(1.f/P)));
-        if constexpr(Foam){if(any(broken>0.f)){if(!asked){asked=true;torn=froth(f,9,p,pixel)*.8f+froth(f,10,p,pixel)*1.1f+froth(f,11,p,pixel)*.6f;}
+        if constexpr(Foam){const F lace=smooth(.05f,.6f,1.f-at.limit/hi(.05f,tall))*smooth(.41f,.455f,at.limit/hi(.05f,deep))*smooth(.05f,.35f,deep);if(any((broken>0.f)|(lace>0.f))){if(!asked){asked=true;torn=froth(f,9,p,pixel)*.8f+froth(f,10,p,pixel)*1.1f+froth(f,11,p,pixel)*.6f;}
         // Foam: the roller on the front, then the sheet it leaves behind, thinner every second. How wide it is follows from the speed of the wave.
         const F front=frac(x+1.f+torn*(.45f/P)),after=front*P,before=(1.f-front)*P;
         const F edge=.35f+lo(.2f*P,2.f*P*sqrtF(span)),rise=ease(sat(after/edge));
-        const F lost=lo(2.f,hi(0.f,H-high)),life=(b?1.9f:3.1f)*(1.f+.9f*lost),left=.46f+.20f*lost;      // the more height it loses, the deeper and longer the water stays white
+        const F lost=lo(2.f,hi(0.f,H-high)),life=(b?3.2f:7.f)*(1.f+.5f*lost),left=.50f+.20f*lost;      // the more height it loses, the deeper and longer the water stays white
         const F rate=lo(3.2f,hi(.35f,1.f+1.7f*torn))/life;
         auto tail=[](F t){return 1.f/(1.f+t*(1.f+t*(.5f+t*(.16666667f+.0416667f*t))));};
         // The last sheet drains while its successor forms. At a crest
         // both sides carry exactly tail(P*rate) of the previous sheet.
         const F prior=(1.f-rise)*tail((after+P)*rate);
         const F sheet=prior+rise*tail(after*rate);
-        const F leading=sat((.55f-before)*2.f),trailing=smooth(.9f,.0f,after);
+        const F leading=sat((.55f-before)*2.f),lasts=.9f+.9f*broken,trailing=smooth(1.f,0.f,after*(1.f/lasts));
         const F roller=ease(leading)+trailing;
         // First moment of entrainment during the leading smoothstep.
         // After the crest the same bubbles age as the roller subsides.
@@ -87,13 +88,14 @@ template<bool Foam=true,bool Run=false> inline CoastWave coastWave(const Frame& 
         // the same roller and exponential lifetime over one period.
         const F decay=tail(P/life);
         const F meanSheet=life*(1.f-decay);
-        constexpr float meanRollAge=(.15f*(.50f*.50f+.90f*.90f)+.05f*.275f+.30f*.45f)/.75f;
-        const F average=work*((.80f*.72f+left*meanSheet)*(1.f/P));
-        const F averageMoment=work*((.80f*.72f*meanRollAge+left*life*(meanSheet-P*decay))*(1.f/P));
+        const F rolls=.768f*(.30f+.5f*lasts),rollMoment=.768f*(.15f*(.25f+sq(lasts))+.01375f+.15f*lasts);
+        const F average=work*((rolls+left*meanSheet)*(1.f/P));
+        const F averageMoment=work*((rollMoment+left*life*(meanSheet-P*decay))*(1.f/P));
         const F sharp=smooth(.30f,.03f,span);
-        const F covered=mix(average,now,sharp);
+        // What earlier breakers left lies all over the surf: torn threads, half a minute old. It ends where the waves have come down to what the depth holds and break no more: behind a reef or on a flat the water lies clear.
+        const F threads=lace*sat(.24f+.30f*torn),covered=1.f-(1.f-mix(average,now,sharp))*(1.f-threads);
         weight_=weight_+covered;
-        out.age=out.age+mix(averageMoment,now*age,sharp);
+        out.age=out.age+mix(averageMoment,now*age,sharp)+threads*9.f;
         const F born=broken*smooth(.12f,.5f,high)*sat(roller);out.tall=sel(born>out.fresh,high,out.tall);out.fresh=hi(out.fresh,born);
         clear=clear*(1.f-covered);
         }}}
