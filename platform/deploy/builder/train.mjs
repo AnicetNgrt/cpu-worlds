@@ -1,15 +1,15 @@
 // The hourly train: the newest commit of main goes to all players when it has passed. The systemd timer cpuw-train starts it every hour, one at a time.
 //   train.mjs prepare    at 12 past: the version players have is put on the free VMs too, so that old and new are measured on the same ones
 //   train.mjs go [COMMIT]   at half past: build, load, four checks, sheet, and at the full hour the players. COMMIT instead of main leaves a bad one out
-// Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks); ten places with at least LEAST of the
-// pictures per second that players have now; a test player who keeps the place through the move. Then a sheet of all places, old beside new, in ~/cpuw/trains/COMMIT/sheet.jpg.
+// Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks); ten places under the same sun with together at least LEAST of the
+// pictures per second that players have now, where one place under SLOW is measured once more and is a no if it stays there and takes DEARER times the processor time; a test player who keeps the place through the move. Then a sheet of all places, old beside new, in ~/cpuw/trains/COMMIT/sheet.jpg.
 // ~/cpuw/trains/COMMIT/no stops it: a text with the reason. Without one for LOOK minutes the answer is yes.
 // Every step is a line in ~/cpuw/trains.jsonl, the last one says `live` or `stays`. The version before stays loaded, follow.mjs goes back to it by itself.
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync} from 'node:fs';
 import {HOME, run} from './remote.mjs';
 import {browser} from './browser.mjs';
 
-const LEAST = .9, LOOK = 15, [what, asked] = process.argv.slice(2), GIT = ['git', '-C', HOME + '/main.git'];
+const LEAST = .9, SLOW = .75, DEARER = 1.25, LOOK = 15, SUN = Math.round(Date.now() / 1000) + 7200, [what, asked] = process.argv.slice(2), GIT = ['git', '-C', HOME + '/main.git'];
 const json = f => JSON.parse(readFileSync(f, 'utf8')), sleep = ms => new Promise(r => setTimeout(r, ms)), slots = [0, 1, 2];
 const {front, safe} = json(HOME + '/machines.json'), read = s => json(`${HOME}/slot${s}.json`);
 // What players have and where they go back to: the last turn says it, also after a way back
@@ -28,10 +28,9 @@ async function fetched(version) {
   const to = `${HOME}/versions/${version}`;
   if (!existsSync(to + '/game')) { mkdirSync(to, {recursive: true}); await run(120, 'sh', '-c', `${GIT.join(' ')} archive ${version} | tar -x -C ${to}`); }
 }
-async function measured(version) {
-  const name = `trains/${version}`;
+async function measured(version, name = `trains/${version}`) {
   mkdirSync(`${HOME}/pictures/trains`, {recursive: true});
-  await game(version, 900, 'places', free, name);
+  await game(version, 900, 'places', free, name, SUN);
   return json(`${HOME}/pictures/${name}.json`);
 }
 // A test player stands somewhere in the version that players could go back to, moves over, and must be at the same place with a picture within 5 s
@@ -95,6 +94,12 @@ try {
       cpu_s_per_picture: Object.fromEntries(same.map(p => [p, [before[p].cpu_s_per_picture, after[p].cpu_s_per_picture]]))});
     const looked = Date.now() + LOOK * 60000;
     if (share < LEAST) throw Error(`${Math.round(100 * share)}% of the pictures per second of ${players}`);
+    const low = m => same.filter(p => m[p].pictures_per_second < SLOW * before[p].pictures_per_second);
+    if (low(after).length) {
+      const again = await measured(commit, `trains/${commit}-again`), dear = low(after).filter(p => low(again).includes(p) && again[p].cpu_s_per_picture >= DEARER * before[p].cpu_s_per_picture);
+      say('slow places measured again', {were: low(after), still: low(again), dearer: dear});
+      if (dear.length) throw Error(`Under ${100 * SLOW}% twice, with ${DEARER} times the processor time: ${dear.join(', ')}`);
+    }
     say('the test player moved', await moved());
     const wrong = await flights;
     if (wrong) throw wrong;

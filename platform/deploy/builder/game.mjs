@@ -11,7 +11,7 @@
 //   game.mjs start SLOT BANK...   the version this file belongs to, beside what runs. SLOT 0, 1 or 2, BANK an address that draws for it
 //   game.mjs add SLOT BANK...  more banks for the version that runs there. It must be the version this file belongs to
 //   game.mjs ready SLOT        waits until all its banks draw
-//   game.mjs places SLOT       flies to ten places on it in Chrome: a picture of each and what it costs, in ~/cpuw/pictures
+//   game.mjs places SLOT [NAME [SUN]]  flies to ten places on it in Chrome: a picture of each and what it costs, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. The way back: the other slot, or `live` for the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
 //                              and a VM that loses too much time to its host is exchanged while nobody flies
@@ -312,9 +312,22 @@ async function ready(slot, limit = 900) {
 
 // ---- ten places, as a player sees them
 const PLACES = ['sledge-town', 'garden-town', 'moon-capital', 'ocean-capital', 'monolith-street', 'canyon-rim', 'gorge', 'pass-town', 'cloud-ring', 'rock-island'];
-async function places(slot, name = `places-${slot}`) {
+// SUN, in seconds since 1970, says when the sun stands as it does in these pictures. A later moment than now. Light changes the cost, so two versions get the same SUN.
+async function places(slot, name = `places-${slot}`, sun) {
   const {banks} = read(slot), out = `${HOME}/pictures/${name}`;
+  if (sun) await sunlit(slot, +sun);
   writeFileSync(out + '.json', JSON.stringify(await measure(url(slot), banks, PLACES, out, {stop: () => spared(slot)})));
+}
+async function sunlit(slot, sun) {
+  if (await serving('link') === slot) throw Error('The sun of the players stays as it is');
+  const file = `${THERE}/slot${slot}/.daylight-v1.json`, offset = Math.round(sun - Date.now() / 1000), unit = 'cpuw-gateway' + slot;
+  if (!(offset >= 0)) throw Error('The sun only goes forward');
+  await on(front, `sudo systemctl stop ${unit}`);
+  const day = JSON.parse(await on(front, 'cat ' + file));
+  await put(front, file, JSON.stringify({...day, revision: day.revision + 1, offset}), '600');
+  await on(front, `sudo systemctl start ${unit}`);
+  for (const end = Date.now() + 120000; Date.now() < end; await sleep(1000)) if (await health(slot).then(h => drawing(h) >= read(slot).banks.length, () => false)) return;
+  throw Error('The drawing VMs did not come back to the gateway');
 }
 // Tests on the front may not cost the players anything: more than half busy, or 10% fewer pictures for those who fly on the version of the link than a minute before
 let usual;
