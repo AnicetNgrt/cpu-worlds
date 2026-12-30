@@ -591,12 +591,9 @@ inline int observing(const Camera& c){
     return which;
 }
 }
-#include "sensor81.inc"
-#include "clear57.inc"
 #include "psky84.hpp"
 static const peri::Maps& peri_host_maps(){static const peri::Maps saved;return saved;}
 extern "C" int peri_live_sky(){return peri_share_sky(peri_host_maps().sky,peri::stellar::field());}
-extern "C" int peri_live_tile(const uint8_t*,int,int,int,int,uint8_t*,int);
 void render(const Camera& c,int y0,int y1,uint8_t* rgb){const civtrim::Scope atWork;
     renderWindow(c,0,c.w,y0,y1,rgb);
 }
@@ -891,9 +888,6 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             shade=std::max(shade,civcitydraw::eyeShade(city,c,frames[c.nearBody],weather[0].eclipse));
         if(shade>0.f)iris.gain*=std::sqrt(1.f+shade);
     }
-    alignas(64) uint8_t rt908[908];
-    peri::rt57::sensor(c,y0,y1,iris,orbitmap::observer.sources,rt908);
-    if(peri_live_tile(rt908,left,rightEdge,y0,y1,rgb,stride)==1){reuse.publish();return;}
     geo::Frame floating;geo::Garden* green=nullptr;
     if(const auto* s=city&&city.gas&&c.nearBody==1?::peri::civ::ring::shift():nullptr){
         double far=0;for(int k=0;k<3;k++){const double q=stationEye.nearEye[k]*1.e6-s->middle[k];far+=q*q;}
@@ -1148,11 +1142,8 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 uint8_t* pixels=rgb+((y-y0)*stride+x-left)*3;
                 if(cached.tags && cached.tags[first]==4)std::memcpy(pixels,cached.slot(first),48*span);
                 else{
-                    // RT57 returns developed bytes. Keep calibrated sky in
-                    // linear light through the same iris as occupied spans.
-                    if(iris.neutral||!peri::rt57::drawClear(rt908,x,y,pixels))
-                        unobstructed(maps,row,forward,right,lanes,x,c.w,pixel,pixels,iris,
-                                     survey.get(orbitmap::observer.detector),y);
+                    unobstructed(maps,row,forward,right,lanes,x,c.w,pixel,pixels,iris,
+                                 survey.get(orbitmap::observer.detector),y);
                     if(cached.tags){
                         std::memcpy(static_cast<void*>(cached.slot(first)),pixels,48*span);
                         cached.tags[first]=4;

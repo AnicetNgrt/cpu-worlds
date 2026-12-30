@@ -855,7 +855,6 @@ struct SkyMeter {
     // both clear beams and the exposed fraction of each disk.
     struct Aperture {
         float key=0,rim=0,first=0,second=0;
-        float darkDisk=0.f;
         bool divided()const{return key>0.f||rim>0.f;}
     };
     static double field(const Camera& c,int from,D local,double& surround,Aperture& aperture){
@@ -894,11 +893,6 @@ struct SkyMeter {
                               +.105*sun.amberFlux*phase(a.s,a.q,sun.amber.dot(n));
             const double weight=.18+.82*(a.q+(1.-a.q)*soft(-a.n.dot(forward)));
             reflected+=weight*open*albedo[i]*direct;
-            // A sun visible over the limb may still leave the ground dark.
-            // Use this visible cap's integrated brightness and solid angle,
-            // not the beam crossing the eye. Distant stars get no change.
-            const double near=soft((open-.15)/.45);
-            aperture.darkDisk=std::max(aperture.darkDisk,float(near*soft(1.-albedo[i]*direct/vacuum)));
         }
         auto direct=[&](D d,double flux){
             return flux*soft((d.dot(forward)-.35)/.48);
@@ -910,7 +904,6 @@ struct SkyMeter {
             limb(i,image[i],key,amber,pair.mainAngle,pair.amberAngle,a,b);
         surround=a.surround;
         // Air already has its own dark-adaptation response.
-        aperture.darkDisk*=float(soft(1.-surround));
         const double ambient=reflected+.948*pair.mainFlux*a.diffuse+.105*pair.amberFlux*b.diffuse;
         const double A=.05*.948*pair.mainFlux*direct(key,a.beam);
         const double B=.05*.105*pair.amberFlux*direct(amber,b.beam);
@@ -958,7 +951,7 @@ struct Iris {
     float gain=1,response=0,sensitivity=1,latitude=0,starlight=1,incident=0;
     bool neutral=false;
     float forest=0.f;
-    float mesopic=0,surround=0;
+    float surround=0;
     float daylight=0.f,compensation=1.f;
     SkyMeter::Aperture aperture{};
     static double soft(double x){
@@ -981,7 +974,7 @@ struct Iris {
         // Reduce dark-adapted catalogue sensitivity with field light.
         // Preserve the original daylight calibration when disabled.
         const float shutter=1.f/(1.f+light/.0075f);
-        starlight=(shutter*shutter)/(1.f+.17f*(ceiling*ceiling-1.f));
+        starlight=.4f*(shutter*shutter)/(1.f+.17f*(ceiling*ceiling-1.f));
         if(mesopicEnabled()){
             // The dark pupil would add A L in field power. Cap it by
             // the remaining daylight allowance U, with zero slope at
@@ -999,7 +992,6 @@ struct Iris {
                 return norm>0.f?1.f+A*U/norm:1.f;
             };
             const float next=power(ceiling);
-            mesopic=1.f;
             gain=std::sqrt(next);
             // Match the catalogue slope at black. Keep this correction
             // at the calibrated ceiling when an override opens the pupil
@@ -1108,69 +1100,45 @@ struct Iris {
                        t*(.06372526f+t*(-.06639326f+t*.06914416f)))));
         return sel(x>.0031308f,high,12.92f*x);
     }
+    // What the eye makes of the light, for all worlds and hours. Everything here follows from the light at the
+    // pixel and from the one adaptation of the whole picture, so any machine draws the same.
     inline V developNeutral(V color,int x,int py,int count,const F* area)const{
         // Bound only beyond display white, before squaring hot stellar rays.
         auto safe=[](F q){return lo(hi(q,0.f),4096.f);};
-        V exposed(safe(color.x),safe(color.y),safe(color.z));
-        V power=exposed*exposed;
-        // Base response limits added energy in the brightest channel.
-        // Adaptation is n/d = 1 + B*(gain^2-1)/(B+peak*(gain^2-1)).
-        // A common binary rescaling gives very hot suns extra headroom.
-        constexpr float B=.012f;
-        const float k=(gain*gain-1.f)*(1.f/4096.f);
-        const F peak=maxComp(power);
-        F d=(B/4096.f)+peak*k;
-        F n=d+B*k;
+        const V exposed(safe(color.x),safe(color.y),safe(color.z));
         // Daylight white is the main star, preserving its luminance.
         constexpr float keyY=.2126f+.944f*.7152f+.843f*.0722f;
-        power=power*V(keyY,keyY/.944f,keyY/.843f);
+        V power=exposed*exposed*V(keyY,keyY/.944f,keyY/.843f);
         F y=power.x*.2126f+power.y*.7152f+power.z*.0722f;
-        if(mesopic>0&&gain>1){
-            // In the dark, limiting each colour by the brightest channel
-            // flattens midtones, especially in strongly coloured haze.
-            // Let the eye adapt to luminance Y with a finite shoulder.
-            // Blend two exposure ratios before the film curve, keeping
-            // their black slopes and the bright-source response identical.
-            // For fixed chromaticity each adds monotone power in [0,H].
-            // The crossover subtracts at most 2H/T from the unit slope.
-            constexpr float H=.155f,T=.44f;
-            const F u=sq(sat(1.f-y*(1.f/T)))*mesopic;
-            const F a=sel(y<T,H+y*(gain*gain-1.f),F(1));
-            const F extra=(peak*H-y*B)*(k*(gain*gain-1.f));
-            n=n*a+u*extra;
-            d=d*a;
+        // Rods take over below about a tenth of a candela per square metre: colour goes, red goes first, and
+        // what is left looks bluish. By day they are blind, so deep shade keeps its colour.
+        const float dark=1.f-daylight;
+        F rods(0.f);
+        if(dark>0.f){
+            const F u=y*(1.f/9.e-4f);
+            rods=(dark*dark)/(1.f+sq(u)*sqrtF(u));
+            const F v=power.x*.02f+power.y*.55f+power.z*.43f;
+            power=mix(power,V(v*.80f,v*.99f,v*1.42f),rods*.92f);
+            y=power.x*.2126f+power.y*.7152f+power.z*.0722f;
         }
-        // One luminance curve from black to a white asymptote. At night
-        // retain the faint-star response through the linear sRGB segment.
-        // In daylight a steeper middle separates haze, shade and lit ground.
-        const float a=4.32f+2.08f*daylight,b=.262f-.087f*daylight;
-        const float c=1.34f+.86f*daylight,toe=.0492f-.04f*daylight;
-        const F exposure=(n*compensation)/d,light=y*exposure;
+        // Foot, middle and shoulder. By night the middle lifts what lamps light, while land without lamps stays
+        // dark on the foot, and the shoulder is long: a lit square, the lamp above it and its wall all keep their shape.
+        auto between=[&](float night,float day){return night+(day-night)*daylight;};
+        const float lift=between(3.f,1.f),foot=between(.010f,.02f),start=between(.36f,.6f)*foot,shoulder=between(2.76f,1.f);
+        const F exposure=gain*gain*compensation*between(1.f,1.28f)*lift,seen=y*exposure;
+        const F bend=(seen+start*lift)/(seen+foot*lift),light=seen*bend;
         const Mask bright=light>1.f;
         if(__builtin_expect(any(bright),0))
-            peri_glow::collect(power,exposure,light,bright,x,py,count,area);
-        const F root=sqrtF(hi(light,1.e-12f));
-        F scale=exposure*(toe+root*(b+a*light))/(root*(1.f+light*(c+a*light)));
-        if(aperture.darkDisk>0.f&&gain>1.f){
-            // Preserve a black input, the catalogue response at zero and the
-            // white endpoint. Give real low-light detail room above the first
-            // two sRGB codes, with the same highlight budget as the pupil.
-            // Y' = Y + k (1-Y) (Y/(Y+p))^2 H/(H+Y). The slope is at least
-            // 1 - k(1+1/H) > .91. One multiplier preserves chromaticity.
-            constexpr float p=2.f/(255.f*12.92f),H=.155f;
-            const float k=B*aperture.darkDisk*float(soft(1.f-1.f/(gain*gain)));
-            const F Y=y*scale;
-            scale=scale*(1.f+(k*H)*Y*(1.f-Y)/(sq(Y+p)*(H+Y)));
-        }
+            peri_glow::collect(power,exposure*bend,light,bright,x,py,count,area);
+        const F scale=exposure*bend*(light+1.f)/(light*(light+shoulder)+1.f);
         V result=power*scale;
-        F grey=y*scale,room=hi(0,1-grey);
+        const F grey=y*scale,room=hi(0,1-grey);
         // Develop colour along the original hue at constant photopic Y.
         // Fade before the weakest channel would cross zero. The same
         // shoulder below still gathers the brightest colours into white.
-        const F dark=lo(result.x,lo(result.y,result.z));
-        const F floorFraction=sat(dark/hi(grey,.00025f));
-        const F headroom=room*(1.f-.34f*grey);
-        const F boost=.32f*headroom*(floorFraction*(2.f-floorFraction));
+        const F least=lo(result.x,lo(result.y,result.z));
+        const F floorFraction=sat(least/hi(grey,.00025f));
+        const F boost=.32f*room*(1.f-.34f*grey)*(floorFraction*(2.f-floorFraction))*(1.f-rods);
         const V axis(grey,grey,grey);
         result=result+(result-axis)*boost;
         const F delta=hi(0,maxComp(result)-grey);
@@ -1179,7 +1147,7 @@ struct Iris {
             // Limit chroma along a line of constant luminance. Even
             // strongly saturated daylight never clips an individual hue.
             const F white=sq(knee)/hi(1.e-12f,delta*(knee+.37f*room));
-            result=mix(result,V(grey,grey,grey),white);
+            result=mix(result,axis,white);
         }
         return V(sqrtF(sat(result.x)),sqrtF(sat(result.y)),sqrtF(sat(result.z)));
     }
