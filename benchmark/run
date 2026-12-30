@@ -5,12 +5,12 @@ Queues what is missing for this checkout and starts VMs for it. FLIGHT and LANGU
 Once it prints "running" this computer is no longer needed. VMs switch themselves off when nothing is left, and end by
 their time limit in any case. CPUW_VMS sets the most VMs, 40 if not set.
 """
-import json, math, os, subprocess, sys, time
+import base64, json, math, os, subprocess, sys, time, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
 BOAT = os.path.expanduser('~/.ascii/bin/boat')
-START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_WORKER" -o /tmp/worker.py && exec sudo -u user --preserve-env=CPUW_QUEUE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\n'
+START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && exec sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\n'
 
 
 def boat(*args, **more):
@@ -25,11 +25,11 @@ def main():
     language = args[1] if len(args) > 1 and not args[1].isdigit() else 'all'
     runs = int(args[-1]) if args[-1].isdigit() else 10
     private = dict(l.strip().split('=', 1) for l in open(f'{PRIVATE}/env') if '=' in l and not l.startswith('#'))
-    queue, link = private['BENCH_VM'], private['BENCH_URL']
+    queue = private['BENCH_VM']
 
     began = time.time()
     boat('push', queue, TOP, '--to', '/home/user/bench/source')
-    said = boat('ssh', queue, f'python3 bench/source/benchmark/queue.py want bench/source {language} {flight} {runs}')
+    said = boat('ssh', queue, f'python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs}')
     now = json.loads(said.strip().splitlines()[-1])
     print(now, flush=True)
 
@@ -38,15 +38,14 @@ def main():
     need = min(most, now['waiting'], max(40, math.ceil(now['work_s'] / 2400))) - now['vms']
     if need > 0:
         limit = 900 + int(1.5 * now['work_s'] / (need + now['vms']))
-        import base64, urllib.parse
-        at = urllib.parse.urlparse(link)
-        token = urllib.parse.parse_qs(at.query)['_token'][0]
-        cookie = '_port_auth=' + base64.urlsafe_b64encode(f'1.{token}'.encode()).decode().rstrip('=')
+        link = urllib.parse.urlparse(private['BENCH_URL'])
+        # What Boat's page would set after opening the private link once.
+        cookie = '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
         path = f'/tmp/cpuw-worker-{os.getpid()}.sh'
         open(path, 'w').write(START)
         boat('new', '--json', '--count', str(need), '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', str(limit),
              '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
-             '-e', f'CPUW_QUEUE={link}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_WORKER=https://{at.hostname}/worker', '-e', f'CPUW_STARTED={time.time():.0f}',
+             '-e', f'CPUW_QUEUE=https://{link.hostname}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}',
              '--setup-file', path)
         os.unlink(path)
     print(f'running on {max(need, 0) + now["vms"]} VMs, {time.time() - began:.0f} s after the command', flush=True)

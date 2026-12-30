@@ -11,6 +11,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <linux/futex.h>
+#include <linux/perf_event.h>
+#include <sys/ioctl.h>
 #include <signal.h>
 #include <string>
 #include <sys/mman.h>
@@ -60,6 +62,27 @@ static void shrink(const uint8_t *from, int width, int height, uint8_t *to) {
     }
 }
 
+// Counts something in the engine and all its threads, from its start. -1 if this VM has no counters.
+static int count_in(pid_t who, uint64_t what) {
+  perf_event_attr a = {};
+  a.size = sizeof a, a.type = PERF_TYPE_HARDWARE, a.config = what, a.inherit = 1, a.exclude_kernel = 1, a.exclude_hv = 1;
+  return (int)syscall(SYS_perf_event_open, &a, who, -1, -1, 0);
+}
+static double read_count(int f) {
+  uint64_t n = 0;
+  return f >= 0 && read(f, &n, sizeof n) == sizeof n ? (double)n : 0;
+}
+
+// Seconds that the host took from this VM's cores, all together.
+static double stolen() {
+  long long v[8] = {};
+  if (FILE *f = fopen("/proc/stat", "r")) {
+    if (fscanf(f, "cpu %lld %lld %lld %lld %lld %lld %lld %lld", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) != 8) v[7] = 0;
+    fclose(f);
+  }
+  return (double)v[7] / sysconf(_SC_CLK_TCK);
+}
+
 int main(int argc, char **argv) {
   if (argc < 3) return 2;
   FILE *in = fopen(argv[2], "rb");
@@ -73,7 +96,13 @@ int main(int argc, char **argv) {
   CpuwCamera *camera = map<CpuwCamera>(folder + "/bench/camera", true);
   if (!camera) quit("no shared memory");
   const double start = now();
+  int go[2];
+  if (pipe(go)) quit("no pipe");
   if (!(engine = fork())) {
+    char c;
+    close(go[1]);
+    if (read(go[0], &c, 1) != 1) _exit(127);
+    close(go[0]);
     setpgid(0, 0);
     setenv("CPUW_SHM", folder.c_str(), 1);
     dup2(2, 1);
@@ -81,6 +110,10 @@ int main(int argc, char **argv) {
     _exit(127);
   }
   setpgid(engine, engine);
+  const int cycles = count_in(engine, PERF_COUNT_HW_CPU_CYCLES), instructions = count_in(engine, PERF_COUNT_HW_INSTRUCTIONS);
+  if (write(go[1], "", 1) != 1) quit("no engine");
+  close(go[0]), close(go[1]);
+  const double stolen_before = stolen();
 
   std::vector<uint8_t> small(argc > 3 ? count * SMALL : 0);
   std::vector<double> waits;
@@ -119,6 +152,7 @@ int main(int argc, char **argv) {
       shrink(from + CPUW_WIDTH * CPUW_HEIGHT / 4, CPUW_WIDTH / 2, CPUW_HEIGHT / 2, to + W * H * 5 / 4);
     }
   }
+  const double lost = stolen() - stolen_before;
   kill(-engine, SIGKILL);
   rusage used = {};
   wait4(engine, nullptr, 0, &used);
@@ -136,7 +170,7 @@ int main(int argc, char **argv) {
 
   double sum = 0;
   for (double w : waits) sum += w;
-  printf("{\"pictures\":%zu,\"seconds\":%.4f,\"fps\":%.3f,\"first_s\":%.3f,\"cpu_s\":%.4f,\"video_s\":%.3f,\"each_s\":[", waits.size(), sum, waits.size() / sum, first, cpu / count, now() - drawn);
+  printf("{\"pictures\":%zu,\"seconds\":%.4f,\"fps\":%.3f,\"first_s\":%.3f,\"cpu_s\":%.4f,\"video_s\":%.3f,\"stolen_s\":%.2f,\"cycles\":%.5g,\"instructions\":%.5g,\"each_s\":[", waits.size(), sum, waits.size() / sum, first, cpu / count, now() - drawn, lost, read_count(cycles) / count, read_count(instructions) / count);
   for (size_t i = 0; i < waits.size(); i += RATE) { // pictures per second in each second of the flight
     double part = 0;
     size_t n = std::min<size_t>(RATE, waits.size() - i);

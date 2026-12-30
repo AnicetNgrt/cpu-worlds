@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """The benchmark's queue. Runs on one VM, listens on 127.0.0.1 only; VMs reach it through Boat's private HTTPS link.
 
-queue.py serve                       the service
-queue.py want SOURCE LANGUAGES FLIGHTS RUNS   build what changed in SOURCE and queue what is missing ("all" for every one)
-queue.py state                       one line of JSON: runs waiting, running and done, VMs, seconds of work left
-queue.py report SECONDS              how well the last SECONDS went
+line.py serve                       the service
+line.py want SOURCE LANGUAGES FLIGHTS RUNS   build what changed in SOURCE and queue what is missing ("all" for every one)
+line.py state                       one line of JSON: runs waiting, running and done, VMs, seconds of work left
+line.py report SECONDS              how well the last SECONDS went
 
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
@@ -77,7 +77,7 @@ def build(top, language):
     if made.returncode:
         raise SystemExit(f'{language} does not build:\n{made.stdout[-3000:]}{made.stderr[-3000:]}')
     pack = f'{out}.tar.gz'
-    subprocess.run(['tar', 'czf', pack, '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True, env={**os.environ, 'GZIP': '-n'})
+    subprocess.run(['tar', 'cf', pack, '-I', 'gzip -n', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True)
     sha = put(pack, 'programs')
     db.execute('insert or replace into program values(?,?)', (language + source, sha))
     return sha
@@ -219,7 +219,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
 def report(seconds):
     db, since = database(), time.time() - seconds
     done = db.execute('select * from result where at > ? order by at', (since,)).fetchall()
-    vms = db.execute('select * from vm where heard > ?', (since,)).fetchall()
+    vms = db.execute('select * from vm where first > ?', (since,)).fetchall()
     if not done:
         raise SystemExit('Nothing was done.')
     work = sum(json.loads(r['numbers'])['seconds'] for r in done)
@@ -232,7 +232,7 @@ def report(seconds):
         'drawing_share_from_first_word': round(work / alive, 3), 'drawing_share_from_start_of_vm': round(work / whole, 3),
         'seconds_per_run': round(sum(r['took'] for r in done) / len(done), 2), 'of_these_drawing': round(work / len(done), 2),
         'bytes_sent_per_run': round(sum(r['sent'] for r in done) / len(done)), 'bytes_without_video': min(r['sent'] for r in done),
-        'cpus': dict(db.execute('select cpu, count(*) from vm where heard > ? group by cpu', (since,)).fetchall())}))
+        'cpus': dict(db.execute('select cpu, count(*) from vm where first > ? group by cpu', (since,)).fetchall())}))
 
 
 if __name__ == '__main__':

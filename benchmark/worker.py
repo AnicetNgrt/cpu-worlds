@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """One benchmark VM: takes a run, does it, sends the numbers and gets the next one in the same answer. Then switches itself off.
 
-CPUW_QUEUE is the queue's private link, CPUW_STARTED the time its VM was asked for.
+CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
-import http.client, json, os, socket, ssl, subprocess, tarfile, threading, time, urllib.parse, base64
+import http.client, json, os, socket, ssl, subprocess, tarfile, threading, time, urllib.parse
 
 LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
-TOKEN = urllib.parse.parse_qs(LINK.query)['_token'][0]
-COOKIE = '_port_auth=' + base64.urlsafe_b64encode(f'1.{TOKEN}'.encode()).decode().rstrip('=')
+COOKIE = os.environ['CPUW_COOKIE']
 KEEP = os.path.expanduser('~/kept')
 PATIENCE = 300  # seconds without the queue until this VM gives up
 VM = socket.gethostname()
@@ -84,6 +83,7 @@ def fly(job):
 
 
 os.makedirs(KEEP, exist_ok=True)
+subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets the player count the engine's cycles
 cpu = next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '')
 job = say('/next', started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=f'{cpu} x{os.cpu_count()}')
 while job.get('run') or job.get('wait'):
