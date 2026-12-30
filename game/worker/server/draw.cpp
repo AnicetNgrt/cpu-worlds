@@ -1,6 +1,6 @@
 // The live game's own worker with another way in: draws pictures from camera files instead of a gateway's orders.
 // draw CAMERAS THREADS [primed]   reads lines "NAME REPEATS [OUT.ppm [TILES.bin]] [wide=64 high=32 rows=8 share=0/1 move=0 turn=0 at=0 pace=24]" and answers one JSON line per picture.
-// wide, high: a tile, what one thread takes at a time. rows: of one call of the renderer. share=K/N: only the K-th of N equal parts, as one of N machines would draw. move, turn: metres and degrees a second of a camera that
+// wide, high: a tile, what one thread takes at a time. rows: of one call of the renderer when fewer tiles than threads are left; before, a thread draws its tile in one call, for each call prepares for the whole picture. share=K/N: only the K-th of N equal parts, as one of N machines would draw. move, turn: metres and degrees a second of a camera that
 // flies ahead and turns to the right, pace pictures a second, from picture number `at` on. A player who moves never sees a view twice. Working folder holds flux/ and aircache/.
 #define main worker_main
 #include "main.cpp"
@@ -62,11 +62,12 @@ static bool draw(const Camera& c, uint8_t* rgb, int threads, const Way& way, flo
         const peri_glow::Scope shine(lights); const Counter count; const long long before[2] = {count(0), count(1)};
         const auto draw = [&](int j) {
             const int x0 = j % nx * way.wide, y0 = j / nx * way.high, x1 = std::min(c.w, x0 + way.wide), y1 = std::min(c.h, y0 + way.high);
-            int y = rows[size_t(j)].fetch_add(way.rows); if (y0 + y >= y1) return;
+            int m = 0; const auto take = [&] { m = last - next.load(std::memory_order_relaxed) > threads ? way.high : way.rows; return y0 + rows[size_t(j)].fetch_add(m); };
+            int y = take(); if (y >= y1) return;
             const double a = seconds(CLOCK_THREAD_CPUTIME_ID);
             peri::colonies::Aperture all{}; all.include({0, c.w, 0, c.h}); peri::colonies::workerFrame = all;
             peri::geo::gardenPieces = {}; peri::geo::gardenBand = {0, c.h, 0, c.w};
-            try { for (; (y += y0) < y1; y = rows[size_t(j)].fetch_add(way.rows)) renderStrided(c, x0, x1, y, std::min(y1, y + way.rows), rgb + 3 * (size_t(y) * c.w + x0), c.w); } catch (...) { bad = true; }
+            try { for (; y < y1; y = take()) renderStrided(c, x0, x1, y, std::min(y1, y + m), rgb + 3 * (size_t(y) * c.w + x0), c.w); } catch (...) { bad = true; }
             peri::geo::gardenPieces = {}; peri::geo::gardenBand = {}; peri::colonies::workerFrame = {};
             spentOn[size_t(j)] += (long long)((seconds(CLOCK_THREAD_CPUTIME_ID) - a) * 1e9);
         };
