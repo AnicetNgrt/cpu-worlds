@@ -34,6 +34,10 @@ An uncompressed 1080p picture in YUV 4:2:0 is 3.1 MB. That is 0.6 Gbit/s at 24 p
 
 Measured 30 December on 8 VMs: 0.5 to 1 ms round trip inside one region, 6 to 30 ms between regions. Boat chooses the region, so make more VMs than needed, measure, and keep those within 2 ms of the joining VM. All 8 had AMD Zen 5 cores with 512-bit vectors, at 3.2 to 4.3 GHz.
 
+Throughput, same day, 3 VMs with 16 cores in one data centre: one VM sends at most 1.2 Gbit/s and receives at most 1.2 Gbit/s in total, however many VMs it talks to. Its network card has one queue and no offload, so more cores or connections do not help. Through our [encrypted network](../platform/deploy/README.md) one pair reached 0.88 Gbit/s, two pairs 1.15 together, and a round trip took 1.3 ms instead of 0.4.
+
+So uncompressed pictures fit at 24 per second and not at 60. Before 60, compress each part at least 3 to 1 on the VM that draws it, or let that VM encode its part of the video.
+
 ## Check
 
 `cd engine && make check` on a VM. The test flights are in [`engine/test/flights.hpp`](../engine/test/flights.hpp).
