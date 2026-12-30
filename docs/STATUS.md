@@ -26,5 +26,6 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **Deployment:** 84 s from landing to visible for the newest release, 20 to 48 s for smaller ones. Failed releases went back by themselves.
 **Space to ground on Pelagos**, simple grey method, one flight each: 3.1 to 4.1 pictures per second without workers, 10.5 with one, 15.2 with two, 19.6 with three. Near the ground 0.4, 1.0, 2.0 and 2.6: there one picture costs 20 to 34 CPU-seconds, the contract allows 2.
 **Video:** one stream, every picture shown (12,552 of 12,552 over ten flights with the stand-in engine), longest gap 297 ms. Not tried on a real iPhone.
-**Wrong now:** near the ground the camera can be under the terrain. Of the first exported city block the shapes and lamps are right, but bricks, paving and shop interiors are missing.
-**Next:** ten landings in a row that players do not notice, the city block with its materials, the flights again with triangles.
+**Wrong now:** near the ground the camera can be under the terrain. With more players than VMs, the extra players get no picture.
+**Cities:** the first block of Garden town is exported with bricks, paving, lamps and shops behind glass, and looks close to the previous game by day and night. Not in the game yet.
+**Next:** ten landings in a row that players do not notice, all of Garden town and Gorge city, the flights again with triangles.
