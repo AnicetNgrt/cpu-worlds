@@ -257,7 +257,7 @@ int main(int argc, char **argv) {
         CpuwFrame &f = *p->frame;
         f.version = 1, f.width = W, f.height = H, f.slots = CPUW_SLOTS;
         p->number = f.newest;
-        atom(f.magic).store(kFrameMagic, std::memory_order_release);
+        atom(f.magic).store(CPUW_FRAME_MAGIC, std::memory_order_release);
         players[id] = std::move(p);
       }
     }
@@ -265,7 +265,7 @@ int main(int argc, char **argv) {
     for (auto &[id, p] : players) {
       if (atom(p->camera->lock).load(std::memory_order_acquire) == p->seen) continue;
       p->seen = read_camera(*p->camera, camera);
-      if (camera.magic != kCameraMagic) continue;
+      if (camera.magic != CPUW_CAMERA_MAGIC) continue;
       drew = true;
       const double cpu = seconds();
       const uint64_t number = p->number + 1;

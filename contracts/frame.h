@@ -10,6 +10,12 @@
 #define CPUW_MOVERS 256
 #define CPUW_PIXEL_BYTES (CPUW_WIDTH * CPUW_HEIGHT * 3 / 2) // I420, BT.709, limited range, Y then U then V, no padding
 
+// Both sides take these from here. Raise a version when its layout changes
+#define CPUW_CAMERA_MAGIC 0x43505557u // 'CPUW'
+#define CPUW_FRAME_MAGIC 0x43505546u  // 'CPUF'
+#define CPUW_CAMERA_VERSION 1u
+#define CPUW_FRAME_VERSION 1u
+
 enum { CPUW_PELAGOS, CPUW_AURELIA, CPUW_CINDER, CPUW_VESPER, CPUW_GLACIA, CPUW_PLANETS };
 
 typedef struct {
@@ -22,7 +28,7 @@ typedef struct {
 
 // Written by the platform. Read it with the sequence lock: odd means being written; read again if `lock` changed.
 typedef struct {
-  uint32_t magic, version; // 'CPUW', 1
+  uint32_t magic, version; // CPUW_CAMERA_MAGIC, CPUW_CAMERA_VERSION
   uint32_t lock;           // atomic. Also a futex: woken on every new camera
   uint32_t planet;         // the planet that pos and movers are relative to
   uint64_t number;         // camera number, rises by at least 1
@@ -52,7 +58,7 @@ typedef struct {
 // Written by the engine. Picture n goes into slot n % CPUW_SLOTS. The engine draws the newest camera as soon as
 // it can start, and never waits for the platform. The platform encodes every picture, in order.
 typedef struct {
-  uint32_t magic, version; // 'CPUF', 1
+  uint32_t magic, version; // CPUW_FRAME_MAGIC, CPUW_FRAME_VERSION
   uint32_t width, height, slots, wake; // wake: atomic futex, +1 after each finished picture
   uint64_t newest;         // atomic. Number of the newest finished picture, set after its slot is complete
   CpuwSlot slot[CPUW_SLOTS];

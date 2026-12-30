@@ -141,16 +141,30 @@ class Player {
   uint64_t waiting_since = 0;
   bool skip = false;
 
+  bool framed() { // the engine made its frame
+    std::error_code e;
+    const auto size = fs::file_size(folder + "/frame", e);
+    if (e || !size) return false;
+    if (size != sizeof(CpuwFrame)) throw std::runtime_error(std::to_string(size) + " bytes, not " + std::to_string(sizeof(CpuwFrame)));
+    if (!frame && !frame.open(folder + "/frame", false)) throw std::runtime_error("it cannot be opened");
+    const uint32_t magic = atom(frame->magic).load(std::memory_order_acquire);
+    if (!magic) return false;
+    if (magic != CPUW_FRAME_MAGIC || frame->version != CPUW_FRAME_VERSION) {
+      std::ostringstream s;
+      s << std::hex << "magic " << magic << " version " << frame->version << ", not " << CPUW_FRAME_MAGIC << " version " << CPUW_FRAME_VERSION;
+      throw std::runtime_error(s.str());
+    }
+    return true;
+  }
+
   void collect() {
+    try {
+      while (!gone && !framed()) usleep(2000);
+    } catch (const std::exception &e) {
+      std::cerr << "The engine's frame has another layout than contracts/frame.h: " << e.what() << std::endl;
+      return;
+    }
     for (uint64_t last = 0; !gone;) {
-      if (!frame && !(frame.open(folder + "/frame", false))) {
-        usleep(2000);
-        continue;
-      }
-      if (atom(frame->magic).load(std::memory_order_acquire) != kFrameMagic) {
-        usleep(1000);
-        continue;
-      }
       const uint32_t wake = atom(frame->wake).load();
       const uint64_t newest = atom(frame->newest).load(std::memory_order_acquire);
       if (newest < last) { // the engine started again and counts from the beginning

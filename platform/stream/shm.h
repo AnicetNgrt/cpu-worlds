@@ -14,8 +14,6 @@
 #include <thread>
 #include <unistd.h>
 
-constexpr uint32_t kCameraMagic = 'CPUW', kFrameMagic = 'CPUF';
-
 template <class T> std::atomic_ref<T> atom(T &x) { return std::atomic_ref<T>(x); }
 
 inline uint64_t now_ns() {
@@ -72,8 +70,8 @@ inline void publish(CpuwCamera &to, const CpuwCamera &from) {
   const size_t skip = offsetof(CpuwCamera, planet);
   memcpy(reinterpret_cast<char *>(&to) + skip, reinterpret_cast<const char *>(&from) + skip,
          kCameraHead - skip + from.mover_count * sizeof(CpuwMover));
-  to.magic = kCameraMagic;
-  to.version = 1;
+  to.magic = CPUW_CAMERA_MAGIC;
+  to.version = CPUW_CAMERA_VERSION;
   lock.store(n + 2, std::memory_order_release);
   futex_wake(to.lock);
 }

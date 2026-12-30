@@ -54,7 +54,7 @@ export async function browser() {
         let gap = 0; [from, ...at, to].reduce((a, b) => (gap = Math.max(gap, b - a), b));
         return {fps: +(at.length / (to - from) * 1000).toFixed(1), longest_gap_ms: Math.round(gap)};
       })()`),
-      // One full-size picture from a height above a planet, and how much its brightness varies (0 to 255). An empty one has 0
+      // One full-size picture from a height above a planet, and how much its colours vary (0 to 255). An empty one has 0
       async picture(planet, height, file) {
         await ask(`cpuw.send('go ${planet} ${height}')`);
         const {jpeg, varies} = await ask(`(async () => {
@@ -69,9 +69,9 @@ export async function browser() {
           const game = [...document.querySelectorAll('canvas, video')].at(-1), c = Object.assign(document.createElement('canvas'), {width: 1920, height: 1080}), g = c.getContext('2d');
           g.drawImage(game, 0, 0, 1920, 1080);
           const small = new OffscreenCanvas(96, 54).getContext('2d'); small.drawImage(c, 0, 0, 96, 54);
-          const p = small.getImageData(0, 0, 96, 54).data, l = []; for (let i = 0; i < p.length; i += 4) l.push((p[i] + p[i + 1] + p[i + 2]) / 3);
-          const mean = l.reduce((a, b) => a + b) / l.length;
-          return {jpeg: c.toDataURL('image/jpeg', .9), varies: Math.sqrt(l.reduce((a, b) => a + (b - mean) ** 2, 0) / l.length)};
+          const p = small.getImageData(0, 0, 96, 54).data;
+          const varies = [0, 1, 2].map(c => { const l = p.filter((_, i) => i % 4 === c), mean = l.reduce((a, b) => a + b) / l.length; return Math.sqrt(l.reduce((a, b) => a + (b - mean) ** 2, 0) / l.length); });
+          return {jpeg: c.toDataURL('image/jpeg', .9), varies: Math.max(...varies)};
         })()`);
         writeFileSync(file, Buffer.from(jpeg.split(',')[1], 'base64'));
         return varies;

@@ -1,6 +1,7 @@
 // Runs on a front VM, called by the builder over the private network.
 //   start RELEASE PORT    start it beside the one that players use. Ends once it answers
 //   switch RELEASE        send players to it. The other one tells its pages to move over, then ends
+//   said RELEASE          the last lines its programs wrote
 //   state                 the release players use, its port, and how often its programs were restarted, as JSON
 import {execFileSync} from 'node:child_process';
 import {readFileSync, writeFileSync, renameSync, readdirSync, rmSync, statSync, existsSync, mkdirSync, utimesSync} from 'node:fs';
@@ -58,7 +59,11 @@ function state() {
   console.log(JSON.stringify({live: r, port: port(r), restarts: n('cpuw-front') + n('cpuw-engine') + n('cpuw-work')}));
 }
 
+// The engine also reports its speed every second, as JSON: those lines are left out
+const said = r => console.log(run('sudo', 'journalctl', '-q', '-o', 'cat', '-n', '200', ...['front', 'engine', 'work'].map(u => `_SYSTEMD_UNIT=cpuw-${u}@${r}.service`))
+  .split('\n').filter(l => !l.startsWith('{')).slice(-12).join('\n'));
+
 const [what, r, p] = process.argv.slice(2);
 if (r && !/^[0-9a-f]{10}$/.test(r)) throw Error('Not a release: ' + r);
 if (what === 'start' && !(+p > 8100 && +p < 8200)) throw Error('Not a port: ' + p);
-try { await {start, switch: change, state}[what](r, p); } catch (e) { console.error(e.message); process.exit(1); }
+try { await {start, switch: change, said, state}[what](r, p); } catch (e) { console.error(e.message); process.exit(1); }

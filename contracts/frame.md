@@ -16,7 +16,8 @@ Byte layout of both sides: [`frame.h`](frame.h). A stand-in engine that follows 
 
 Rules both sides follow:
 
-- `magic` is the C constant `'CPUW'` or `'CPUF'`, so 0x43505557 and 0x43505546. It is written last.
+- Both sides take `magic` and `version` from `frame.h`. `magic` is written last, so 0 means not ready yet.
+- A side that finds another magic, version or size writes one line with the word `layout` to its error output at once. The deployment looks for it every second and refuses the release with that line.
 - Platform makes the player's folder and `camera`. The engine makes `frame` beside it. When the player leaves, platform deletes the folder and the engine lets go.
 - One camera, at most one picture. No new camera, no new picture. This is how platform asks for fewer pictures when a player's network is slow.
 

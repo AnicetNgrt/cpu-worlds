@@ -26,7 +26,7 @@ struct Remote {
   bool usable(double now) const { return ready && now >= rest_until; }
 };
 struct Watched {  // the camera in shared memory, and a thread that wakes the loop when it changes
-  const CpuwCamera* camera; int wake; std::atomic<bool> stop{false}; std::thread thread;
+  const CpuwCamera* camera; int wake; mutable bool told = false; std::atomic<bool> stop{false}; std::thread thread;
   Watched(const CpuwCamera* c, int w) : camera(c), wake(w), thread([this] { run(); }) {}
   void run() {
     uint32_t seen = 0; auto* lock = const_cast<uint32_t*>(&camera->lock);
@@ -35,7 +35,7 @@ struct Watched {  // the camera in shared memory, and a thread that wakes the lo
   ~Watched() { stop = true; thread.join(); munmap(const_cast<CpuwCamera*>(camera), sizeof(CpuwCamera)); }
   bool read(CpuwCamera& to) const {  // everything but the movers, which no method draws yet
     auto* lock = const_cast<uint32_t*>(&camera->lock);
-    for (int i = 0; i < 100; i++) { uint32_t a = atom(*lock).load(std::memory_order_acquire); if (a & 1) continue; memcpy(&to, camera, offsetof(CpuwCamera, movers)); std::atomic_thread_fence(std::memory_order_acquire); if (atom(*lock).load() == a) return to.magic == 0x43505557 && to.version == 1; }
+    for (int i = 0; i < 100; i++) { uint32_t a = atom(*lock).load(std::memory_order_acquire); if (a & 1) continue; memcpy(&to, camera, offsetof(CpuwCamera, movers)); std::atomic_thread_fence(std::memory_order_acquire); if (atom(*lock).load() == a) { if (to.magic == CPUW_CAMERA_MAGIC && to.version == CPUW_CAMERA_VERSION) return true; if (to.magic && !told) told = true, fprintf(stderr, "engine: the camera has another layout than contracts/frame.h: magic %x version %u\n", to.magic, to.version); return false; } }
     return false;
   }
 };
@@ -115,9 +115,9 @@ struct Server {
   }
   static CpuwFrame* open_frame(const std::string& path) {  // an existing one goes on, so numbers keep rising after a restart
     auto map = [](int f) { void* m = mmap(nullptr, sizeof(CpuwFrame), PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); close(f); return m == MAP_FAILED ? nullptr : static_cast<CpuwFrame*>(m); };
-    struct stat s; int f = open(path.c_str(), O_RDWR | O_CLOEXEC); if (f >= 0) { if (!fstat(f, &s) && s.st_size == off_t(sizeof(CpuwFrame))) { CpuwFrame* m = map(f); if (m && m->magic == 0x43505546 && m->version == 1) return m; if (m) munmap(m, sizeof(CpuwFrame)); } else close(f); }
+    struct stat s; int f = open(path.c_str(), O_RDWR | O_CLOEXEC); if (f >= 0) { if (!fstat(f, &s) && s.st_size == off_t(sizeof(CpuwFrame))) { CpuwFrame* m = map(f); if (m && m->magic == CPUW_FRAME_MAGIC && m->version == CPUW_FRAME_VERSION) return m; if (m) munmap(m, sizeof(CpuwFrame)); } else close(f); }
     std::string fresh = path + ".new"; f = open(fresh.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0660); if (f < 0) return nullptr; if (ftruncate(f, sizeof(CpuwFrame))) { close(f); return nullptr; }
-    CpuwFrame* m = map(f); if (m) { m->version = 1; m->width = WIDTH; m->height = HEIGHT; m->slots = CPUW_SLOTS; atom(m->magic).store(0x43505546); rename(fresh.c_str(), path.c_str()); } return m;
+    CpuwFrame* m = map(f); if (m) { m->version = CPUW_FRAME_VERSION; m->width = WIDTH; m->height = HEIGHT; m->slots = CPUW_SLOTS; atom(m->magic).store(CPUW_FRAME_MAGIC); rename(fresh.c_str(), path.c_str()); } return m;
   }
   // Speeds are relative: their middle is 1, and the remembered costs follow, so neither can drift.
   void settle_speeds() {

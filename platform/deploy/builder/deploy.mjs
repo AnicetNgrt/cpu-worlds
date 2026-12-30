@@ -75,11 +75,24 @@ const play = async (chrome, door) => { const p = await chrome.player(`http://127
 async function rehearse(chrome, spare, release, port, before) {
   await tunnel(spare, [9001, port], [9000, 8080]);
   const page = before && await play(chrome, 9000), fresh = await chrome.player('http://127.0.0.1:9001/');
-  await fresh.firstPicture();
+  let waiting = true;
+  const refused = async () => {
+    while (waiting) {
+      const line = (await front(spare, 'said', release)).split('\n').find(l => / layout /.test(l));
+      if (line) throw Error(line);
+      await new Promise(r => setTimeout(r, 700));
+    }
+  };
+  await Promise.race([fresh.firstPicture(), refused()]).finally(() => waiting = false);
   step('first picture');
+  const shown = r => { try { return JSON.parse(readFileSync(`${HOME}/pictures/${r}/varies.json`, 'utf8')); } catch { return []; } }, varies = [];
   mkdirSync(`${HOME}/pictures/${release}`, {recursive: true});
   for (const [i, [planet, height]] of PLACES.entries())
-    if (await fresh.picture(planet, height, `${HOME}/pictures/${release}/${i + 1}.jpg`) < 1) throw Error(`Test picture ${i + 1} is empty`);
+    varies.push(+(await fresh.picture(planet, height, `${HOME}/pictures/${release}/${i + 1}.jpg`)).toFixed(1));
+  writeFileSync(`${HOME}/pictures/${release}/varies.json`, JSON.stringify(varies));
+  const lost = varies.findIndex((v, i) => v < 1 && shown(before)[i] >= 1); // an engine may not know every planet yet, but it may not forget one
+  if (lost >= 0) throw Error(`Test picture ${lost + 1} is empty, the running release shows something there`);
+  if (varies.every(v => v < 1)) throw Error('All test pictures are empty');
   step('five pictures');
   await fresh.fly();
   let now, old;
@@ -132,7 +145,11 @@ async function goLive(release, out, look) {
   const chrome = await browser();
   tools.push(chrome);
   const goBack = address => before && change(address, before, at[fronts.indexOf(address)]).catch(e => { record.not_back = `${address}: ${e.message}`; });
-  if (look && ready) try { await rehearse(chrome, spare, release, port, before); } catch (e) { await goBack(spare); throw e; }
+  if (look && ready) try { await rehearse(chrome, spare, release, port, before); } catch (e) {
+    record.said = await front(spare, 'said', release).catch(() => ''); // helps whoever has to repair it
+    await goBack(spare);
+    throw e;
+  }
 
   await send(players, release, out);
   const [, ...equipped] = await Promise.all([front(players, 'start', release, port), // a worker that fails is left to the pool
