@@ -13,14 +13,14 @@ What gives the live game's nature away, worst first. Seen at full size on 30 Dec
 | 7 | space-pelagos, space-glacia | Clouds are torn flakes, no fronts and no spirals | climate |
 | 8 | waterfall-own | Waterfalls are flat strips with square ends, in tubes of wax | coasts, materials |
 | 9 | canyon-rim-own, volcano-own | Rock like melted wax: no joints, no blocks, no scree | materials, refinement |
-| 10 | cinder-ground, cinder-down, space-cinder | Fish scales on the ground, craters cut out with a sharp edge and no rim. Camouflage from space | impacts, materials |
+| 10 | cinder-ground, cinder-down, space-cinder | Smooth clay without dust. Small craters all one bowl, like bubbles from above. Large ones without terraces or thrown-out rock | impacts, materials |
 | 11 | snow-3km, snow-ground | Snow in soft random spots, not by height, slope and wind | ice |
 | 12 | glacia-15, glacia-16, vesper-15, vesper-16 | A weave of squares along the grid, at 22 and 50 km. On Glacia also at 180 m | ice, volcanoes |
 | 13 | waterfall-3km, palm-island-1km | Rings and stripes like contour lines | refinement, coasts |
 | 14 | vesper-3km, vesper-08 to 13 | Glowing worm cracks, equally dense everywhere | volcanoes |
 | 15 | dunes-down, dune-field-60km | A net of equal waves, no single wind | wind |
 | 16 | canyon-rim-60km, birch-wood-60km | No valleys at all between 1 and 50 km, only speckled colour | refinement, plants |
-| 17 | lake-08 to 12 | Rows of worm marks on dark water. Flat brown polygons for stones | coasts, materials |
+| 17 | lake-10 to 12, lake-08 | From above a sharp-edged dark band in deep water, and a straight cut where a river meets the lake. Flat brown polygons for stones | coasts, rivers, materials |
 | 18 | palm-island-1km | Black comb teeth along the reef | coasts |
 | 19 | birch-wood-own, palm-island-own | Heavy dark leaves, no bushes, all palms alike | plants |
 | 20 | pack-ice-60km | Floes of one size like confetti, not one broken sheet | ice |
@@ -34,7 +34,7 @@ One mark for each of the 24 widths of ground, 30 cm to 30,000 km: `+` holds, `~`
 | Planet | 30 cm to 37 m | 82 m to 10 km | 22 km to 1,200 km | 2,700 to 30,000 km |
 | --- | --- | --- | --- | --- |
 | Pelagos | `~~+++~~` | `-------` | `~~----` | `---~` |
-| Cinder | `???????` | `-------` | `~~+++~` | `-...` |
+| Cinder | `???????` | `~~~~~~~` | `~++++~` | `~...` |
 | Vesper | `~~~~~~~` | `------~` | `------` | `-~--` |
 | Glacia | `++++~~~` | `~-~~~~~` | `--~---` | `---~` |
 | Aurelia | `.......` | `.......` | `..??~+` | `+~--` |
