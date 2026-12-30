@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Looks in commits for the exact tokens, links and VM names of the private folder. Never prints them."""
+import os, pathlib, re, subprocess, sys
+
+home = pathlib.Path(os.environ.get('CPU_WORLDS_PRIVATE') or pathlib.Path.home() / 'cpu-worlds-private')
+text = ''.join((home / f).read_text() for f in ('env', 'LINKS.md') if (home / f).is_file())
+known = {m.encode() for m in re.findall(r'(?<=_token=)[\w.~-]{12,}|box-node-[0-9a-f]+|bx_[a-z0-9]{8}', text)}
+if not known:
+    sys.exit(0)   # a clone without the private folder, as in CI
+log = subprocess.run(['git', 'log', '-p', '-m', '--text', '--format=%H%n%B', sys.argv[1]], capture_output=True, check=True).stdout
+found = sum(k in log for k in known)
+if found:
+    sys.exit(f'{found} private token, link or VM name of the private folder is in these commits. Remove it from the commits, not only from the files.')

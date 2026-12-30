@@ -1,7 +1,8 @@
 #!/bin/sh
-# Sends main to its private Git repository on the builder VM. Nothing goes to GitHub. `tools/land` runs this.
+# Sends main to the builder VM, which makes it live, then to the public GitHub repository. `tools/land` runs this.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
 main=$(git worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} /^branch refs\/heads\/main$/{print w}')
 GIT_SSH="$here/boat-ssh" GIT_SSH_VARIANT=simple git -C "$main" push -q "$BUILDER_VM:cpuw/main.git" main
+git -C "$main" push -q https://github.com/AnicetNgrt/cpu-worlds.git main || echo "The builder has it, GitHub does not. If a check refused it, fix that first. Else the next landing sends it." >&2

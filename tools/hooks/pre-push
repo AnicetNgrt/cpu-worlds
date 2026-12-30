@@ -1,12 +1,14 @@
 #!/bin/sh
-# main goes to the private repository on the builder VM and nowhere else, above all not to GitHub
+# main goes to two places: the repository on the builder VM, and the public one on GitHub. Nothing else is pushed.
 case "$2" in
-  *github*|http*|git://*) echo "Refused: this repository stays private. Use tools/land, it shares main through the builder VM." >&2; exit 1 ;;
-  *:cpuw/main.git) ;;
-  *) echo "Refused: only tools/share may push, to the builder VM." >&2; exit 1 ;;
+  *:cpuw/main.git) public= ;;
+  https://github.com/AnicetNgrt/cpu-worlds.git) public=1 ;;
+  *) echo "Refused: only tools/share may push, to the builder VM and to our GitHub repository." >&2; exit 1 ;;
 esac
 tools/check || exit 1
-while read -r _ here _ there; do # only what the other side does not have yet
+while read -r _ here to there; do # only what the other side does not have yet
+  [ -z "$public" ] || [ "$to" = refs/heads/main ] || { echo "Refused: only main goes to GitHub." >&2; exit 1; }
+  case "$here" in *[!0]*) ;; *) echo "Refused: this would delete $to." >&2; exit 1 ;; esac
   case "$there" in *[!0]*) range=$there..$here ;; *) range=--all ;; esac
   tools/check-secrets "$range" || exit 1
 done
