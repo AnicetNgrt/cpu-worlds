@@ -9,10 +9,15 @@ struct Client { Link link; std::mutex m; bool alive = true; };
 struct Task { std::shared_ptr<Client> to; Job job; std::vector<Rect> tiles; };
 struct Worker {
   std::mutex m; std::condition_variable more; std::deque<Task> urgent, normal; int wake = eventfd(0, EFD_NONBLOCK);
+  float taken() {  // over about the last second
+    static double then = 0, all0 = 0, gone0 = 0; static float share = 0; double now = now_s(); if (now - then < 1) return share;
+    double v[8] = {}, all = 0; if (FILE* f = fopen("/proc/stat", "r")) { if (fscanf(f, "cpu %lf %lf %lf %lf %lf %lf %lf %lf", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) < 8) v[7] = 0; fclose(f); }
+    for (double x : v) all += x; if (then > 0 && all > all0) share = float((v[7] - gone0) / (all - all0)); then = now; all0 = all; gone0 = v[7]; return share;
+  }
   void nudge() { uint64_t one = 1; if (::write(wake, &one, 8) < 0) {} }
   void send(Client& c, uint32_t type, const void* a, size_t na, const void* b, size_t nb) { std::lock_guard l(c.m); if (!c.alive) return; if (!c.link.say(type, a, na, b, nb)) c.alive = false; if (!c.alive || !c.link.out.empty()) nudge(); }
   bool hear(const std::shared_ptr<Client>& c, uint32_t type, const uint8_t* data, size_t size) {
-    Mark mark; if (type == PING) { if (!take(mark, data, size)) return false; return c->link.say(PONG, &mark, sizeof mark); }
+    Mark mark; if (type == PING) { if (!take(mark, data, size)) return false; Pong p{mark.value, taken(), 0}; return c->link.say(PONG, &p, sizeof p); }
     if (type == DROP) {
       if (!take(mark, data, size)) return false; size_t gone = 0; { std::lock_guard l(m); for (auto* q : {&urgent, &normal}) gone += std::erase_if(*q, [&](const Task& t) { return t.to == c && t.job.batch == mark.value; }); }
       Done d{}; d.batch = mark.value; return !gone || c->link.say(DONE, &d, sizeof d);  // not started: say so, with no tiles
@@ -44,7 +49,9 @@ struct Worker {
 };
 }  // namespace
 int work(const std::string& listen_on) {
-  Pool pool; tick_seconds(); World world; world.open(pool); pool.take_seconds(); Worker w;
+  // Drawing threads give way to everything else at once, or a finished tile waits milliseconds for a core before it can leave. Threads inherit this from the
+  // one that makes them, and nobody may go back, so a helper makes the pool.
+  std::unique_ptr<Pool> threads; std::thread([&] { sched_param zero{}; sched_setscheduler(0, SCHED_IDLE, &zero); threads = std::make_unique<Pool>(); }).join(); Pool& pool = *threads; tick_seconds(); World world; world.open(pool); pool.take_seconds(); Worker w;
   sockaddr_in a = address(listen_on); int door = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0), one = 1; setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   if (bind(door, reinterpret_cast<sockaddr*>(&a), sizeof a) || listen(door, 16)) throw std::runtime_error("cannot listen on " + listen_on + ": " + strerror(errno));
   std::thread([&] { w.draw_forever(world, pool); }).detach();

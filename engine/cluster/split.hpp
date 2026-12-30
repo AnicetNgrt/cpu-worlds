@@ -58,9 +58,9 @@ class Regions {
       for (size_t t = 0; t < tiles.size(); t++) { int o = owner[size_t(tiles[t].at.y0 / CELL * ACROSS + tiles[t].at.x0 / CELL)]; int p = o >= 0 && size_t(o) < place.size() ? place[size_t(o)] : -1; if (p < 0) { whole = false; break; } pick[t] = p; }
       if (whole) { weigh(); if (worst() < 1.06) { finish(tiles, pick); return; } }
     }
-    std::vector<int> best; double least = 1e30; std::vector<Site> kept;
-    for (int round = 0; round < 60; round++) {
-      nearest(tiles, pick); weigh(); double w = worst(); if (w < least) least = w, best = pick, kept = sites; if (w < 1.03) break;
+    std::vector<int> best; double least = 1e30; std::vector<Site> kept; int since = 0;
+    for (int round = 0; round < 60 && round - since < 7; round++) {
+      nearest(tiles, pick); weigh(); double w = worst(); if (w < least - 0.005) least = w, best = pick, kept = sites, since = round; if (w < 1.05) break;
       std::vector<double> cx(n), cy(n); for (size_t t = 0; t < tiles.size(); t++) { Rect r = tiles[t].at; double a = (r.x1 - r.x0) * (r.y1 - r.y0); size_t p = size_t(pick[t]); cx[p] += a * (r.x0 + r.x1) / 2; cy[p] += a * (r.y0 + r.y1) / 2; }
       for (size_t i = 0; i < n; i++) {
         if (area[i] <= 0) { size_t big = 0; for (size_t j = 0; j < n; j++) if (load[j] / want[j] > load[big] / want[big]) big = j; sites[i].x = sites[big].x + float(i % 7) * 5 - 15; sites[i].y = sites[big].y + float(i % 5) * 6 - 12; sites[i].weight = sites[big].weight; continue; }

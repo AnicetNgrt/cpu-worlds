@@ -18,7 +18,8 @@ struct Box { uint16_t x0, y0, x1, y1; };
 struct Job { uint64_t batch; Eye eye; uint32_t urgent, count; };               // then count Box
 struct Done { uint64_t batch; float cpu_s[STAGES], draw_s; uint32_t count; };  // then count float: CPU-seconds of each tile
 struct Drawn { uint64_t batch; uint32_t index, zero; };                        // then the packed tile
-struct Mark { uint64_t value; };                                               // DROP: a batch nobody needs any more. PING, PONG: a time
+struct Mark { uint64_t value; };                                               // DROP: a batch nobody needs any more. PING: a time
+struct Pong { uint64_t value; float taken, zero; };                            // the time back, and the share of its CPU time the host gave to others
 
 inline uint64_t now_ns() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return uint64_t(t.tv_sec) * 1000000000 + uint64_t(t.tv_nsec); }
 inline double now_s() { return double(now_ns()) * 1e-9; }
