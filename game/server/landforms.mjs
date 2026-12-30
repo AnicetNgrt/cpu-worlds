@@ -15,10 +15,6 @@ function place(body,x,y,z){const k=RADIUS[body]/Math.sqrt(x*x+y*y+z*z);p[0]=body
 // Metres of solved land at this direction; `inside` afterwards: 0 outside, 1 well inside a solved square, where other rules of relief stay out
 export let inside=0
 export function rise(body,x,y,z){if(!solved&&!(valleys&&body===0)&&!(pits&&body===2)){inside=0;return 0}place(body,x,y,z);native.rise(p);inside=p[5];return p[4]}
-// Metres of the ground of Cinder, from the older land there
-export function cinder(x,y,z,older){place(2,x,y,z);p[4]=older;native.cinder(p);return p[4]}
-// Cinder: how much of the ground at this point, metres from the middle, young craters at least `least` metres wide threw out, 0 to 1
-export function thrown(x,y,z,least){p[1]=x;p[2]=y;p[3]=z;p[6]=least;native.thrown(p);return p[4]}
 // Third fjord version: brooks on land cut by ice, from the picture's own ranges.hpp (land.node). Exactly 1 everywhere else and without PERI_RANGES_JOINTS=1
 export const jointed=solved&&true&&brooks
 if(jointed&&typeof native.brook!=='function')throw Error('landforms: PERI_RANGES_JOINTS=1 needs the land.node of the third fjord version')

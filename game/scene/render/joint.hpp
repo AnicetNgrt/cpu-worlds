@@ -8,7 +8,7 @@ constexpr double tau=shadeworld::tau;
 constexpr int faces=14;
 constexpr double spacing[7]={8.25,36.75,171.25,802.5,3.22,.921,.281};
 constexpr unsigned lithicSeed[5]={0,0,2081u,9973u,7621u};
-constexpr double chance[5][7]={{},{},{.64,.45,.35,0.,.64,.64,.64},{.126,.083,.061,.048,.314,.446,.575},{.111,.087,.068,.054,.116,.169,.241}};
+constexpr double chance[5][7]={{},{},{.6,.1,0.,0.,.64,.64,.64},{.126,.083,.061,.048,.314,.446,.575},{.111,.087,.068,.054,.116,.169,.241}};
 inline uint32_t mixHash(uint32_t s){
     s=(s^(s>>16))*0x7feb352du;
     s=(s^(s>>15))*0x846ca68bu;
@@ -63,8 +63,12 @@ inline double substrate(int id,D point,uint32_t key){
     }
     return e.surface;
 }
-// Cinder: the smallest crater, in metres, that throws blocks of each size. The largest block of a crater D metres wide is 0.25 D^(2/3) metres.
-constexpr double source[7]={30.,270.,770.,0.,5.,1.,0.};
+// How much of the ground here a young crater of Cinder threw out, 0 to 1.
+inline double young(D up,double r){
+    const double at[3]={up.x*r,up.y*r,up.z*r};
+    const F share=::peri::craters::field(at,V(0.f),V(Vec{float(up.x),float(up.y),float(up.z)}),F(0.f)).fresh;
+    return _mm512_cvtss_f32(share.v);
+}
 struct Site {
     uint32_t hash;
     D up,east{},north;
@@ -95,8 +99,8 @@ struct Site {
         p.read(id,up,r);
         damage=satD(.58*p.rupture+.19*p.ridge+.14*p.vein+.09*p.scar);
         // On Cinder stones lie where a young impact threw them. Small impacts have ground the older ones to dust.
-        const double fresh=id==2?cinder::Land::thrown(up.x*r,up.y*r,up.z*r,source[k]):0.;
-        double density=id==2?(k==1||k==2?0.:.015)+1.5*fresh:
+        const double fresh=id==2?young(up,r):0.;
+        double density=id==2?.015+1.5*fresh:
                        id==3?.275+1.163*damage+.43*p.flow+.41*p.vein:
                        (.166+2.099*stress)*(.72+.75*damage+.46*p.vein);
         if(id==3){
@@ -111,7 +115,7 @@ struct Site {
         }
         if(draw>rate*density||terrace::weight(id,up.x,up.y,up.z,.83*cell+9.)>.96)return false;
         const double q=sample01(hash+5);
-        radius=cell*(id==2&&k==2?.04+.05*q:k<4?.068+.151*q:.044+.211*q*q);
+        radius=cell*(k<4?.068+.151*q:.044+.211*q*q);
         bed=satD(.42*p.crust+.21*p.scar+.21*p.flow+.16*sample01(hash+18));
         // An exposure traverses an entire province. The faces of a
         // flow front or a pressure ridge share its conditions even

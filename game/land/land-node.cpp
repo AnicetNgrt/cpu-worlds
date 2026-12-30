@@ -26,10 +26,6 @@ static napi_value rise(napi_env e,napi_callback_info i){double* p=asked(e,i);if(
     if(b==2&&peri::craters::on()){const double r=1/std::sqrt(p[1]*p[1]+p[2]*p[2]+p[3]*p[3]);const auto hit=peri::craters::field(p+1,peri::V(0.f),peri::V(peri::F(float(p[1]*r)),peri::F(float(p[2]*r)),peri::F(float(p[3]*r))),peri::F(0.f));alignas(64) float own[sizeof(peri::F)/4];__builtin_memcpy(own,&hit.height.v,sizeof(peri::F));p[4]+=own[0];}
 #endif
     p[5]=peri::ranges::inside(b,p[1],p[2],p[3]);return nullptr;}
-// The new land of Cinder. In: p[0..3], p[4] metres of the older land. Out: p[4] metres of the ground, equal to p[4] around the places.
-static napi_value cinder(napi_env e,napi_callback_info i){double* p=asked(e,i);if(!p)return nullptr;static thread_local auto land=std::make_unique<peri::geo::cinder::Land>();p[4]=land->init(p[1],p[2],p[3],p[4]);return nullptr;}
-// Cinder's stones. In: p[1..3], p[6] the smallest crater in metres. Out: p[4] how much of the ground young craters threw out, 0 to 1.
-static napi_value thrown(napi_env e,napi_callback_info i){double* p=asked(e,i);if(!p)return nullptr;p[4]=peri::geo::cinder::Land::thrown(p[1],p[2],p[3],p[6]);return nullptr;}
 static napi_value sand(napi_env e,napi_callback_info i){double* p=asked(e,i,11);if(!p)return nullptr;
 #ifdef WITH_DUNES
     p[7]=peri::dunes::height(int(p[0]),p[1],p[2],p[3],p[6],p[8],p[9],p[10]);
@@ -72,4 +68,4 @@ static napi_value state(napi_env e,napi_callback_info){napi_value o,v;napi_creat
     napi_create_uint32(e,0,&v);
 #endif
     napi_set_named_property(e,o,"craters",v);return o;}
-NAPI_MODULE_INIT(){napi_value f;napi_create_function(env,"cinder",6,cinder,nullptr,&f);napi_set_named_property(env,exports,"cinder",f);napi_create_function(env,"thrown",6,thrown,nullptr,&f);napi_set_named_property(env,exports,"thrown",f);napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}
+NAPI_MODULE_INIT(){napi_value f;napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}
