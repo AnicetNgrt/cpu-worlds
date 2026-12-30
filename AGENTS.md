@@ -31,7 +31,7 @@ Private facts live in a private folder outside this repository. Tools read `env`
 
 - The laptop holds the conversation and the source. Build, simulate, test and host on VMs.
 - Label every VM `project=cpu-worlds` and `area=engine`, `planets` or `platform`. Give it a time limit. Delete it when done.
-- At most 25 VMs for engine, 25 for planets and 10 for platform in normal work, 400 for a benchmark run, 500 in total.
+- VMs: 400 for the benchmark, always busy while runs are missing. The game, its simulations and the agents take what they need on top, and say how many and what they cost. A VM without work is deleted. Keep the benchmark and heavy jobs off the hosts of the game.
 - Send code to a VM with `boat push`. It sends only files that Git does not ignore.
 - Long jobs run as services on VMs, so they survive a closed laptop.
 - Private links only. Never open a public port.
