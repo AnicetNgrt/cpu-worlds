@@ -1,0 +1,161 @@
+/// The picture of ports/cpp/warmup.cpp, eight lanes at a time: `std.simd` has no `f32x16`.
+namespace engine
+
+const WIDTH: u64 = 1920
+const HEIGHT: u64 = 1080
+/// Two rows of Y, half a row of Cb and half a row of Cr.
+const PAIR_BYTES: u64 = 5760
+
+@derive(Copy) struct Vec3 { x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8> }
+
+/// The camera in units of the planet's radius: its axes in rows, and its place.
+@derive(Copy) struct View { axis: [f32; 9], place: [f32; 3], outside: f32, step: f32 }
+
+@inline(always) fn all(a: f32) -> simd<f32, 8> { std.simd.f32x8.splat(a) }
+@inline(always) fn bits(a: u32) -> simd<u32, 8> { std.simd.u32x8.splat(a) }
+@inline(always) fn pick(m: simd<bool, 8>, a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, a, b) }
+@inline(always) fn fma(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(a, b, c) }
+@inline(always) fn dot(a: Vec3, b: Vec3) -> simd<f32, 8> { fma(a.x, b.x, fma(a.y, b.y, a.z * b.z)) }
+@inline(always) fn clamp01(a: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.min(std.simd.f32x8.max(a, all(0.0)), all(1.0)) }
+
+/// `f32x8.to_i32` goes lane by lane. Adding 1.5 * 2^23 leaves the rounded number in the low bits instead,
+/// and a store and a load through bytes read them; LLVM removes the memory.
+@inline(always) fn as_bits(a: simd<f32, 8>) -> simd<u32, 8> {
+    let b: [u8; 32] = [0; 32]
+    std.simd.f32x8.store(a, mut b, 0)
+    std.simd.u32x8.load(b, 0)
+}
+
+/// Value at a lattice corner, 0 to 1.
+@inline(always) @overflow(wrap) fn corner(x: simd<u32, 8>, y: simd<u32, 8>, z: simd<u32, 8>) -> simd<f32, 8> {
+    let h = x * bits(0x8da6b343) ^ y * bits(0xd8163841) ^ z * bits(0xcb1ab31f)
+    h = (h ^ (h >> bits(15))) * bits(0x2c1b3c6d)
+    h = h ^ (h >> bits(12))
+    // The top 23 bits become the fraction of a number from 1 to 2.
+    let b: [u8; 32] = [0; 32]
+    std.simd.u32x8.store((h >> bits(9)) | bits(0x3f800000), mut b, 0)
+    std.simd.f32x8.load(b, 0) - all(1.0)
+}
+
+@derive(Copy) struct Noise { value: simd<f32, 8>, slope: Vec3 }
+
+/// Value noise with its slope.
+@inline(always) @overflow(wrap) fn noise(px: simd<f32, 8>, py: simd<f32, 8>, pz: simd<f32, 8>) -> Noise {
+    let magic = all(12582912.0)
+    let half = all(0.5)
+    let (rx, ry, rz) = (px - half + magic, py - half + magic, pz - half + magic)
+    let (x, y, z) = (px - (rx - magic), py - (ry - magic), pz - (rz - magic))
+    let base = bits(0x4b400000)
+    let (cx, cy, cz) = (as_bits(rx) - base, as_bits(ry) - base, as_bits(rz) - base)
+    let (one, two, three, six) = (all(1.0), all(2.0), all(3.0), all(6.0))
+    let u = x * x * (three - two * x)
+    let v = y * y * (three - two * y)
+    let w = z * z * (three - two * z)
+    let (nx, ny, nz) = (cx + bits(1), cy + bits(1), cz + bits(1))
+    let (a, b, c, d) = (corner(cx, cy, cz), corner(nx, cy, cz), corner(cx, ny, cz), corner(nx, ny, cz))
+    let (e, f, g, h) = (corner(cx, cy, nz), corner(nx, cy, nz), corner(cx, ny, nz), corner(nx, ny, nz))
+    let (k1, k2, k3) = (b - a, c - a, e - a)
+    let (k4, k5, k6) = (a - b - c + d, a - c - e + g, a - b - e + f)
+    let k7 = b - a + c - d + e - f - g + h
+    let slope = Vec3 {
+        x: six * x * (one - x) * fma(k7, v * w, fma(k6, w, fma(k4, v, k1))),
+        y: six * y * (one - y) * fma(k7, w * u, fma(k4, u, fma(k5, w, k2))),
+        z: six * z * (one - z) * fma(k7, u * v, fma(k5, v, fma(k6, u, k3))),
+    }
+    let value = fma(k7, u * v * w, fma(k6, w * u, fma(k5, v * w, fma(k4, u * v, fma(k3, w, fma(k2, v, fma(k1, u, a)))))))
+    Noise { value, slope }
+}
+
+/// The colour of the ground where `hit`, `sky` elsewhere.
+@inline(always) fn surface(p: Vec3, d: Vec3, hit: simd<bool, 8>, sky: Vec3) -> Vec3 {
+    let sun = Vec3 { x: all(0.48), y: all(0.36), z: all(0.8) }
+    let zero = all(0.0)
+    let tilt = Vec3 { x: zero, y: zero, z: zero }
+    let height = zero
+    let size: f32 = 0.5
+    let often: f32 = 3.0
+    for _ in 0..8 {
+        let o = all(often)
+        let n = noise(fma(p.x, o, all(17.5)), fma(p.y, o, all(31.25)), fma(p.z, o, all(5.75)))
+        height = fma(n.value, all(size), height)
+        tilt = Vec3 { x: tilt.x + n.slope.x, y: tilt.y + n.slope.y, z: tilt.z + n.slope.z }
+        size *= 0.5
+        often *= 2.0
+    }
+    let land = height > all(0.5)
+    let rough = pick(land, all(0.09), all(0.01))
+    let n = Vec3 { x: p.x - tilt.x * rough, y: p.y - tilt.y * rough, z: p.z - tilt.z * rough }
+    let light = fma(clamp01(dot(n, sun) / std.simd.f32x8.sqrt(dot(n, n))), all(1.1), all(0.01))
+    let high = clamp01((height - all(0.5)) * all(5.0))
+    let edge = all(1.0) + dot(p, d) // 0 looking straight down, 1 at the edge
+    let air = edge * edge * clamp01(fma(dot(p, sun), all(2.0), all(0.2))) * all(0.6)
+    let r = pick(land, fma(high, all(0.55), all(0.10)), all(0.02))
+    let g = pick(land, fma(high, all(0.38), all(0.22)), all(0.07))
+    let b = pick(land, fma(high, all(0.50), all(0.05)), all(0.20))
+    Vec3 {
+        x: pick(hit, fma(r, light, air * all(0.35)), sky.x),
+        y: pick(hit, fma(g, light, air * all(0.55)), sky.y),
+        z: pick(hit, fma(b, light, air * all(0.95)), sky.z),
+    }
+}
+
+/// One sample for each of eight pixels.
+@inline(always) fn sample(view: View, px: simd<f32, 8>, py: simd<f32, 8>) -> Vec3 {
+    let a = view.axis
+    let far = Vec3 {
+        x: fma(all(a[0]), px, fma(all(a[3]), py, all(-a[6]))),
+        y: fma(all(a[1]), px, fma(all(a[4]), py, all(-a[7]))),
+        z: fma(all(a[2]), px, fma(all(a[5]), py, all(-a[8]))),
+    }
+    let inv = all(1.0) / std.simd.f32x8.sqrt(dot(far, far))
+    let d = Vec3 { x: far.x * inv, y: far.y * inv, z: far.z * inv }
+    let o = Vec3 { x: all(view.place[0]), y: all(view.place[1]), z: all(view.place[2]) }
+    let zero = all(0.0)
+    let b = dot(o, d)
+    let under = b * b - all(view.outside)
+    let ahead = b < zero
+    let hit = (under > zero) & ahead
+    let glow = clamp01(fma(under, all(6.0), all(1.0))) // the air beside the planet
+    let near = pick(ahead, glow * glow * glow, zero)
+    let sky = Vec3 { x: near * all(0.10), y: near * all(0.22), z: near * all(0.45) }
+    if std.simd.boolx8.bitmask(hit) == 0 { return sky }
+    let t = zero - b - std.simd.f32x8.sqrt(pick(hit, under, zero))
+    surface(Vec3 { x: fma(d.x, t, o.x), y: fma(d.y, t, o.y), z: fma(d.z, t, o.z) }, d, hit, sky)
+}
+
+/// Draws two rows of pixels, `2 * pair` and `2 * pair + 1`.
+pub fn draw_pair(view: View, pair: u64, mut out: [u8]) {
+    let lane = std.simd.f32x8.from_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    let red: [f32; 3840] = [0.0; 3840]
+    let green: [f32; 3840] = [0.0; 3840]
+    let blue: [f32; 3840] = [0.0; 3840]
+    let step = all(view.step)
+    for row in 0..2 {
+        for column in 0..WIDTH / 8 {
+            let left = column * 8
+            let sum = Vec3 { x: all(0.0), y: all(0.0), z: all(0.0) }
+            for s in 0..16 {
+                let across = left.to_f32() + ((s % 4).to_f32() + 0.5) * 0.25 - 960.0
+                let down = 540.0 - (pair * 2 + row).to_f32() - ((s / 4).to_f32() + 0.5) * 0.25
+                let c = sample(view, (lane + all(across)) * step, all(down) * step)
+                sum = Vec3 { x: sum.x + c.x, y: sum.y + c.y, z: sum.z + c.z }
+            }
+            let at = row * WIDTH + left
+            std.simd.f32x8.store_slice(std.simd.f32x8.sqrt(clamp01(sum.x * all(0.0625))), mut red, at)
+            std.simd.f32x8.store_slice(std.simd.f32x8.sqrt(clamp01(sum.y * all(0.0625))), mut green, at)
+            std.simd.f32x8.store_slice(std.simd.f32x8.sqrt(clamp01(sum.z * all(0.0625))), mut blue, at)
+        }
+    }
+    // BT.709, limited range.
+    for i in 0..WIDTH * 2 {
+        out[i] = (16.5 + 46.5594 * red[i] + 156.6288 * green[i] + 15.8118 * blue[i]).to_u8()
+    }
+    for x in 0..WIDTH / 2 {
+        let i = x * 2
+        let r = 0.25 * (red[i] + red[i + 1] + red[i + WIDTH] + red[i + WIDTH + 1])
+        let g = 0.25 * (green[i] + green[i + 1] + green[i + WIDTH] + green[i + WIDTH + 1])
+        let b = 0.25 * (blue[i] + blue[i + 1] + blue[i + WIDTH] + blue[i + WIDTH + 1])
+        out[WIDTH * 2 + x] = (128.5 - 25.6642 * r - 86.3358 * g + 112.0 * b).to_u8()
+        out[WIDTH * 5 / 2 + x] = (128.5 + 112.0 * r - 101.7303 * g - 10.2697 * b).to_u8()
+    }
+}
