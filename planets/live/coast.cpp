@@ -133,8 +133,8 @@ int main(int argc, char** argv) {
 #pragma omp parallel for
   for (size_t p = 0; p < CELLS; p++) {
     double h, c = 1;
-    if (land[p] || !wet[p]) { h = land[p] ? cut[p] - RISE : 5; if (wet[p]) h = std::clamp(.4 * h, -35., -18.); else { int shore = 0; for (int k = 0; k < 8; k++) shore += wet[beside(p, k)]; h = std::max(h, shore ? 28. : 36.); } c = land[p] ? 1 - old(p) : double(free[p]); }
-    else { double t = -big[p], narrow = 1 - .75 * step(.05, .6, closing[p]) * (1 - step(3e5, 6e5, away[p])), edge = 1300 * narrow; h = t < edge ? -18 - 120 * std::pow(t / edge, 2.2) : -138 - (t - edge) * (edge + 900 - 138) / 900; if (t > edge + 900) h = -t; c = free[p] * (1 - step(edge + 900, edge + 2200, t)); }
+    if (land[p] || !wet[p]) { h = land[p] ? cut[p] - RISE : 5; if (wet[p]) h = std::clamp(.6 * h, -50., -18.); else { int shore = 0; for (int k = 0; k < 8; k++) shore += wet[beside(p, k)]; h = std::max(h, shore ? 28. : 36.); } c = land[p] ? 1 - old(p) : double(free[p]); }
+    else { double t = -big[p], narrow = 1 - .75 * step(.05, .6, closing[p]) * (1 - step(3e5, 6e5, away[p])), edge = 1300 * narrow; h = t < edge ? -18 - 120 * t / edge : -138 - (t - edge) * (edge + 900 - 138) / 900; if (t > edge + 900) h = -t; c = free[p] * (1 - step(edge + 900, edge + 2200, t)); }
     now[p] = float(h); change[p] = float(c);
   }
   auto ground = [&](size_t p) { return now[p] * change[p] + was[p] * (1 - change[p]); };
@@ -148,22 +148,24 @@ int main(int argc, char** argv) {
   clock_.say("the sea rises and levels its shelf");
   // --- 5. Chains of volcanoes.
 #pragma omp parallel for schedule(dynamic, 4096)
-  for (size_t p = 0; p < CELLS; p++) if (upper[p] && closing[p] > .15 && away[p] < 3.2e5 && !land[p] && big[p] < -500) {  // the ridge of old lava they stand on: here a long island, there under water
-      const double s = step(-.55, .6, wander(at[p], 11, 6e5).x), wide = 32e3 + 40e3 * s, x = (away[p] - 1.75e5) / wide, h = -2300 + (1000 + 1650 * s) * std::exp(-x * x) * step(.15, .5, closing[p]); if (h < std::max(now[p], -2200.f)) continue;
+  for (size_t p = 0; p < CELLS; p++) if (upper[p] && closing[p] > .15 && away[p] < 3.2e5 && !land[p] && big[p] < -500) {  // the ridge of old lava they stand on, under water
+      const double s = step(-.55, .6, wander(at[p], 11, 6e5).x), wide = 32e3 + 40e3 * s, x = (away[p] - 1.75e5) / wide, h = -2300 + (1000 + 1200 * s) * std::exp(-x * x) * step(.15, .5, closing[p]); if (h < std::max(now[p], -2200.f)) continue;
       const double c = free[p] * step(-2200, -1500, h); if (c <= 0) continue; now[p] = float(h * c + (1 - c) * (now[p] * change[p] + was[p] * (1 - change[p]))), change[p] = std::max(change[p], float(c)); }
-  struct Cone { V3 d; double wide, high; }; std::vector<Cone> cones;
+  struct Cone { V3 d; double wide, high, turn, arm[3]; }; std::vector<Cone> cones;
 #pragma omp parallel
   { std::vector<Cone> mine;
 #pragma omp for schedule(static)
     for (int64_t c = 0; c < 400000; c++) {  // points spread evenly over the sphere, 56 km apart
       const double up = 1 - (2 * double(c) + 1) / 4e5, turn = double(c) * 2.399963229728653, flat = std::sqrt(1 - up * up); V3 d{flat * std::cos(turn), up, flat * std::sin(turn)}; const Border b = border(cw::unit(d + uneven(d)));
       const double size = .5 * (chance(31, c) + 1); if (b.closing < .2 || b.here > b.there || b.away < 1.3e5 || b.away > 2.1e5 || big[node(d)] > -700) continue;
-      mine.push_back({d, 12e3 + 16e3 * size * size, 700 + 3200 * size * .5 * (chance(32, c) + 1)}); }
+      mine.push_back({d, 12e3 + 16e3 * size * size, 700 + 3200 * size * .5 * (chance(32, c) + 1), M_PI * chance(33, c), {.6 + .5 * chance(34, c), .6 + .5 * chance(35, c), .6 + .5 * chance(36, c)}}); }
 #pragma omp critical
     cones.insert(cones.end(), mine.begin(), mine.end()); }
   std::sort(cones.begin(), cones.end(), [](const Cone& a, const Cone& b) { return a.d.y != b.d.y ? a.d.y > b.d.y : a.d.x > b.d.x; });
-  for (const Cone& c : cones) { double i, j; spot(c.d, i, j); for (int64_t v = -30; v <= 30; v++) for (int64_t u = -30; u <= 30; u++) { size_t p = size_t(fold(int64_t(i) + u, int64_t(j) + v)); double far = length(at[p] - c.d) * RADIUS; if (far > 110e3 || land[p]) continue;
-      double foot = std::min(double(was[p]), 0.) * (1 - change[p]) + now[p] * change[p], h = std::max(foot, -1500.) + c.high * std::exp(-far / c.wide) - 21 * std::max(0., far - 5e4) / 1e3; if (h > foot && h > (change[p] > 0 ? now[p] : -1e9)) now[p] = float(h), change[p] = std::max(change[p], float(free[p] * (1 - step(60e3, 110e3, far)))); } }
+  // Lava comes up along three cracks that run out from the top, so a volcano has three ridges and not a round foot (Fiske and Jackson 1972).
+  for (const Cone& c : cones) { double i, j; spot(c.d, i, j); const V3 east = cw::unit({c.d.z, 0, -c.d.x}), north = cw::cross(c.d, east); for (int64_t v = -30; v <= 30; v++) for (int64_t u = -30; u <= 30; u++) { size_t p = size_t(fold(int64_t(i) + u, int64_t(j) + v)); const V3 to = at[p] - c.d; const double far = length(to) * RADIUS; if (far > 110e3 || land[p]) continue;
+      double longer = 1; for (int k = 0; k < 3; k++) { const double off = std::remainder(std::atan2(cw::dot(to, north), cw::dot(to, east)) - c.turn - k * 2 * M_PI / 3, 2 * M_PI) / .4; longer += c.arm[k] * std::exp(-off * off); }
+      double foot = std::min(double(was[p]), 0.) * (1 - change[p]) + now[p] * change[p], h = std::max(foot, -1500.) + c.high * std::exp(-far / (c.wide * longer * .75)) - 21 * std::max(0., far - 5e4) / 1e3; if (h > foot && h > (change[p] > 0 ? now[p] : -1e9)) now[p] = float(h), change[p] = std::max(change[p], float(free[p] * (1 - step(60e3, 110e3, far)))); } }
   printf("%zu volcanoes in chains\n", cones.size());
 
   // A lake that lies mostly on old ground stays with the ground around it; the others are gone.
@@ -173,8 +175,8 @@ int main(int argc, char** argv) {
     printf("lakes near the coast: %zu stay, %zu gone\n", kept, lost); }
 
   sea = open_sea();
-  // The share of the old waves that the ground keeps. They are up to some 2.5 km high, so on low land and in shallow water they would reach through the surface and strew ponds and islets: sand and mud lie smooth there. In steps, as the map holds it.
-  auto waves = [](double h) { return float(std::floor(80 * std::clamp(std::fabs(h) / 3600, 0., h > 0 ? .9 : .0125)) / 80); };
+  // The share of the old waves that the ground keeps. They are up to some 2.5 km high, so on low land and in shallow water they would reach through the surface and strew ponds and islets: sand and mud lie smooth there, out to the edge of the shelf. In steps, as the map holds it.
+  auto waves = [](double h) { return float(h > 0 ? std::floor(80 * std::min(h / 3600, .9)) / 80 : h < -400 ? 1 / 80. : 0); };
   // The new crust map. h and r make: ground = height + r * (old waves - their mean).
   std::vector<int> high(CELLS); std::vector<uint32_t> fresh(bed, bed + 2 * map.header->cells); std::vector<char> touched(CELLS); size_t most = 0;
 #pragma omp parallel for reduction(+ : most)
