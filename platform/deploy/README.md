@@ -35,10 +35,11 @@ Players get the new page when they next load it. Flights go on: their connection
 - `feeds`: climate, water, air and the clock come from the live game, so both versions show the same world.
 - `data`: every machine gets the files of `game/data.json` that it lacks, from `~/game-data` on the builder. Each new file is checked by SHA-256 once. Files of a running version are never removed.
 - `build`: gateway parts, renderer and video joiner of this checkout. They belong together.
-- `start SLOT BANK...`, `ready SLOT`, `stop SLOT`: there are two slots, 0 and 1, so a new version can start while the one before still draws. BANK is the address of a VM that draws for it. `start` does `build` and `data` first. `ready` waits until all banks draw, and fails if they do not run the same program, because the strips of one picture come from many banks.
+- `start SLOT BANK...`, `add SLOT BANK...`, `ready SLOT`, `stop SLOT`: there are two slots, 0 and 1, so a new version can start while the one before still draws. BANK is the address of a VM that draws for it. `start` does `build` and `data` first, and `add` gives a running version more banks. The checkout lies in `~/cpuw/versions/COMMIT`, which gives the version its name. `ready` waits until all banks draw, and fails if they do not run the same program, because the strips of one picture come from many banks.
 - `places SLOT`: Chrome visits ten places. Pictures, and how many arrive per second.
 - `trial SLOT N link`: only N players move over. `players SLOT link` shows how it goes for each of them. `trial SLOT 0 link` sends them back, and only them.
 - `turn SLOT link`: everybody moves over. The old gateway writes down where everyone is and lets go, and the new one reads that when their pages knock, a moment later. `turn` to the other slot is the way back.
+- `status link`: which version draws for the players, since when and why.
 
 ## Records
 

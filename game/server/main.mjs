@@ -103,7 +103,7 @@ const drawing=()=>{const group=available(servingNodes(nodes));return cfg.parkFir
 const labReports=reports()
 const flightWorld=()=>({version:cfg.version,catalog:transferBodies(),clock:Number(process.env.PERI_ORIGIN_MS),
   features:JSON.stringify([cfg.w,cfg.h,cfg.meridian,cfg.terrain,cfg.solar,cfg.travel,cfg.compact,cfg.armada,
-    cfg.world,cfg.directWorld,cfg.mechanics,cfg.ice,cfg.crust,cfg.cover,cfg.solvers?.groups,globalThis.periMeta.version,
+    cfg.world,cfg.directWorld,cfg.mechanics,cfg.ice,cfg.crust,cfg.cover,cfg.solvers?.groups,1,      // 1: the header of a picture, which versions before this one also name here
     ...(retirement?[retirement.identity]:[]),
     ...['MERIDIAN','SURFACE','PERI_SOLAR','PERI_TRAVEL','PERI_COMPACT','PERI_ARMADA','PERI_SIM','PERI_DIRECT_WORLD']
       .map(k=>process.env[k]==='1')])})
@@ -188,7 +188,8 @@ function join(socket,origin,restored,pause=false,returning=false){
   const p=restored||spawn(++nextID,others)
   const c={p,socket,origin,pause,stream:++streams,coding:new Map(),frame:0,sent:0,ack:0,ackAt:now(),lastInput:now(),fps:0,samples:[],pong:now(),count:0,outstanding:[],waiting:0,codec:'auto',sendPeaks:[0,0,0]}
   if(restored&&!returning)c.showSavedPose=true
-  if(!restored){c.landAt=c.opening=now();landing.opened++}
+  c.opening=now()      // also one who comes back: a whole JPEG would keep the machines from their first real picture
+  if(!restored){c.landAt=c.opening;landing.opened++}
   pilots.add(c)
   daylight.join(c)
   socket.on('close',code=>{

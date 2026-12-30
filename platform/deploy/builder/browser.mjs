@@ -6,11 +6,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (ms, what, p) => { let t; return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(Error(`${what}: nothing after ${ms / 1000} s`)), ms))]).finally(() => clearTimeout(t)); };
 const GAME = '(window.perihelion ?? frames[0]?.perihelion)'; // the game runs inside a frame that renews it
 
-export async function browser() {
+// SECURE: pages without https that may use the video decoder all the same, such as a gateway on the private network
+export async function browser(secure) {
   const home = mkdtempSync('/tmp/cpuw-chrome-');
   const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run',
     '--disable-background-networking', '--disable-component-update', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling',
     '--ignore-certificate-errors', // the test link signs for itself
+    ...(secure ? ['--unsafely-treat-insecure-origin-as-secure=' + new URL(secure).origin] : []),
     '--remote-debugging-port=0', '--user-data-dir=' + home, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
   const address = await within(20000, 'Chrome', new Promise(r => { let s = ''; chrome.stderr.on('data', d => { const m = (s += d).match(/ws:\/\/\S+/); if (m) r(m[0]); }); }));
   const ws = new WebSocket(address);
