@@ -184,7 +184,7 @@ double History::plough(Plate& p, V3 from, V3 way, double start, double volume, b
     V3 at = unit(from + way * (s / radius)); int64_t i = where(p, at); Rock* r = find(p, i); if (!r) { misses++; continue; } misses = std::max(misses, 0);
     double a = area_of(i), room = (30e3 + (most - 30e3) * (1 - std::exp(-(s - start + cell) / scale)) - r->crust) * a, put = std::clamp(room, 0.0, left);
     if (put <= 0) continue;
-    double h = put / a; r->light = float((r->light * r->crust + h) / (r->crust + h)); r->crust += float(h); r->lift += float(h / years * 0.3); r->belt = float(now);
+    double h = put / a; r->light = float((r->light * r->crust + h) / (r->crust + h)); r->crust += float(h); r->lift += float(h / years * 0.3); r->belt += float((now - r->belt) * std::min(1.0, h / 3000));
     if (!volcanic) { V3 d = middle(i), w = back(p.frame, way); double angle = std::atan2(dot(w, Grid::north(d)), dot(w, Grid::east(d))); double q = h / r->crust; r->fold += float(q); r->fc += float(q * std::cos(2 * angle)); r->fs += float(q * std::sin(2 * angle)); }
     left -= put;
   }
@@ -219,7 +219,9 @@ void History::meet(double years) {
     V3 way = v * (1 / speed); double border = e.area / (speed * years); border = std::min(border, 3 * cell);
     if (e.rock.crust > 14e3 && e.rock.light > 0.3) {  // too light to dive: both sides crumple
       double volume = (e.rock.crust + e.rock.cover) * e.area; double held = plough(a, e.place, way * -1, cell, 0.35 * volume, false, 350e3, years); held += plough(b, e.place, way, 0, volume - held, false, 200e3, years);
-      sum.sunk += volume - held;  // no room: the root turns dense under the load and sinks into the mantle
+      if (double left = 1 - held / volume; left > 0) {  // no room: this rock slides under the other plate and stays there, as India does under Tibet
+        Rock& r = make(a, where(a, e.place)); r = e.rock; r.crust *= float(left); r.cover *= float(left); if (r.crust < 1000) sum.sunk += r.crust * e.area, r.crust = 0;
+      }
       // full plains cannot take more: they jam, and the plates must stop or go elsewhere
       auto key = std::minmax(a.id, b.id); Contact& c = seen[key]; double k = 1.2e13 * (1 + 30 * (1 - held / volume)) / (speed + 5e-3) * border * radius * radius; V3 d = e.place;
       c.length += border; c.link.a = c.link.a + V3{1 - d.x * d.x, -d.x * d.y, -d.x * d.z} * k; c.link.b = c.link.b + V3{-d.x * d.y, 1 - d.y * d.y, -d.y * d.z} * k; c.link.c = c.link.c + V3{-d.x * d.z, -d.y * d.z, 1 - d.z * d.z} * k;
@@ -227,7 +229,7 @@ void History::meet(double years) {
       double deep = 100e3 * 9.81 / R.gravity, start = 60e3 + deep;  // slabs dive at about 45 degrees after a gentle bend
       if (e.rock.cover > 0) plough(b, e.place, way, 0, 0.5 * e.rock.cover * e.area, false, 200e3, years);
       sum.dived += e.rock.crust * e.rock.light * e.area; sum.mud += 0.5 * e.rock.cover * e.area;
-      for (int k = 0; k < 3; k++) sum.arcs += plough(b, e.place, way, start + 30e3 * k, 600 * vigour() * vigour() * e.area, true, 100e3, years);
+      for (int k = 0; k < 3; k++) sum.arcs += plough(b, e.place, way, start + 30e3 * k, 300 * vigour() * e.area, true, 100e3, years);
       double old = std::max(0.0, (now - e.rock.born) / 80e6); hang.push_back({e.place, 0.3 * 2.5e12 * std::min(1.2, std::sqrt(old)) * border}); V3& t = pull[a.id]; t = t + cross(e.place, way) * (0.3 * 5e12 * std::min(1.2, std::sqrt(old)) * border * radius);
     }
   }
@@ -341,8 +343,11 @@ void History::weld(int a, int b) {  // b becomes part of a
   for (size_t k = 0; k < blocks; k++) if (q.blocks[k]) for (int c = 0; c < B * B; c += 5) { int64_t i = where(p, q.frame * middle(cell_of(int64_t(k), c))); int64_t m = n / B; want[size_t((i / (n * n) * m + i / n % n / B) * m + i % n / B)] = 1; }
   std::vector<std::unique_ptr<Block>> fresh(blocks);
 #pragma omp parallel for schedule(dynamic, 16)
-  for (size_t k = 0; k < blocks; k++) if (want[k]) { fresh[k] = std::make_unique<Block>(); bool any = false; for (int c = 0; c < B * B; c++) { int64_t i = cell_of(int64_t(k), c); if (find(p, i)) continue; if (const Rock* r = find(q, where(q, p.frame * middle(i)))) fresh[k]->rock[c] = *r, any = true; } if (!any) fresh[k].reset(); }
-  for (size_t k = 0; k < blocks; k++) if (fresh[k]) { if (!p.blocks[k]) p.blocks[k] = std::make_unique<Block>(); for (int c = 0; c < B * B; c++) if (fresh[k]->rock[c].crust > 0) p.blocks[k]->rock[c] = fresh[k]->rock[c]; }
+  for (size_t k = 0; k < blocks; k++) if (want[k]) { fresh[k] = std::make_unique<Block>(); bool any = false; for (int c = 0; c < B * B; c++) { int64_t i = cell_of(int64_t(k), c); const Rock* r = find(q, where(q, p.frame * middle(i))); if (!r || (find(p, i) && r->crust * r->light < 8000)) continue; fresh[k]->rock[c] = *r, any = true; } if (!any) fresh[k].reset(); }
+  for (size_t k = 0; k < blocks; k++) if (fresh[k]) { if (!p.blocks[k]) p.blocks[k] = std::make_unique<Block>(); for (int c = 0; c < B * B; c++) if (const Rock& r = fresh[k]->rock[c]; r.crust > 0) {
+        Rock& o = p.blocks[k]->rock[c]; if (o.crust <= 0) { o = r; continue; }
+        // continent hidden below the other one becomes its root, as far as it can carry it
+        double add = std::min(double(r.crust), std::max(0.0, thickest() - o.crust)); o.light = float((o.light * o.crust + r.light * add) / (o.crust + add)); o.crust += float(add); o.cover += r.cover; sum.sunk += (r.crust - add) * area_of(cell_of(int64_t(k), c)); } }
   plates.erase(plates.begin() + b);
 }
 
