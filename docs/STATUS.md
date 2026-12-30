@@ -27,13 +27,17 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Platform
 
-**One game:** the old, live game is edited in place. Its source is in [`game/`](../game/README.md), and `game/build.py` builds it: 21 views on all five planets, all right by eye.
-**Live for players:** the page, by itself 15 s after a landing, back in 3 s. New today: a short menu of all 51 places with a search and a tab per planet, and H hides everything.
-**Wrong now:** since 18:10 UTC the live game draws with an older renderer, 0.76.112. It switched back by itself with 6 players connected, because whole pictures came too late. The dashboard shows which one draws.
-**The way out is our own version** of gateway and renderer beside the live one. Two test players moved over and back on 30 December: same place, reconnected in under half a second. The first new picture took 8 s or more on three slow VMs, which is too long. 16 better drawing VMs are being made for it, with test players only.
-**Waits for that version,** on `main`: one H.264 stream in place of 12 strips (no picture lost in a small copy of the game, before 78 of 451); smooth trips (51 of 51 places passed in the last test without pictures); the ground under the players built from the same source as the picture; Cinder's new ground.
-**Cost of a full HD picture** (one 16-core VM, second drawing, CPU-seconds): from space 0.4 to 4, dunes 4.3, waterfall 6, birch wood 16, gorge city 37, moon capital 39. The higher figures for live flights that stood here (69 at the dunes) were wrong: they counted work for other players and other pictures several times. There is no true live figure yet.
-**Drawing VMs that wait for each other:** a new way to hand out the drawing, small pieces pulled by whoever is free, gives about twice as many pictures in first short tests on two VMs (Garden town, 0.33 to 0.50 before, 0.83 after). Not in the game yet.
-**Benchmark:** first ten C++ runs of the real game, one flight, 11 VMs: 0.86 pictures per second, 0.57 to 1.16, all with the same pictures. Too uneven, because other people's VMs take processor time: noisy runs will be repeated. Then 25, 100 and 400 VMs.
-**New data files** reach the game with one command, `tools/data`: 200 MB in 13 s.
-**Also open:** the drawing VMs' certificates end on 3 January; the old game holds more VMs than the goal of 20.
+**One topic: the benchmark,** on the live game's own code, in five languages. Engine now has our own version of the game, its deployment and its drawing VMs.
+**C++:** 151 of the first sample's 160 runs done, 16 flights, 25 VMs. 2.05 pictures per second over all 16, from 0.46 (Wheel city) to 5.8 (Vesper's ground). All runs of 15 flights gave the same pictures to the byte. Carved town did not: C++ does not draw it the same way twice, cause unknown.
+**FTLC** draws the game: one flight with 27 of 30 pictures equal to C++, at the volcano the lava fountains are missing. No score until that is right.
+**Odin, Rattle, Blood:** one translation of the whole game for all three, [`ports/translate`](../ports/translate/README.md). First parts compile, no picture yet.
+**Speed of the queue:** up to 384 runs per hour on 25 VMs. All 12,700 runs would take 2 to 3 hours on 370 VMs today; the goal is one. A run spends 160 s on start and warm-up for 31 s of timed drawing.
+**Rules:** a score only with right pictures; languages are compared by their ratio on the same VM, because other people's VMs take processor time.
+**Next:** 100 VMs with one C++ run of every flight, FTLC beside C++, then 370 VMs.
+
+**Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery with `tools/pair`.
+
+- Menu trips without the old stop-and-go route: branch `t3/controls-and-travel-in-the-live-game`. Missing: one trip flew through the moon Cinder, a dead stop in open space when a plan comes late twice, removal of the old route.
+- On `main`: at Bell city a player flying by hand goes from 242 to 45 m/s in one step. Dropping onto a deck at Rim city is not tested.
+- The dashboard's line about the renderer must be pointed to the new version when players move to it, see [metrics](../contracts/metrics.md).
+- The builder VM ends on 6 January and the VM of the hourly flights on 29 January, unless they are extended.
