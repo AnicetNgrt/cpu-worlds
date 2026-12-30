@@ -1,0 +1,1379 @@
+// Meridian and Kalyx. SI metres inside the yard, world units at the scene boundary.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Pt { pub x:f64, pub y:f64, pub z:f64 }
+#[inline(always)]
+pub fn pt(x:f64,y:f64,z:f64)->Pt { Pt{x,y,z} }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Loft {
+    pub x:f32, pub z:f32, pub dx:f32, pub dz:f32,
+    pub ox:f32, pub oz:f32, pub cut:f32, pub dc:f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Form {
+    pub mid:Pt, pub u:Pt, pub v:Pt, pub w:Pt, pub half:Pt,
+    pub kind:i32, pub skin:i32, pub section:Loft, pub origin:f32,
+}
+
+#[inline(always)]
+pub fn form(mid:Pt,u:Pt,v:Pt,w:Pt,half:Pt,kind:i32,skin:i32)->Form {
+    Form{mid,u,v,w,half,kind,skin,
+         section:Loft{x:1.0,z:1.0,dx:0.0,dz:0.0,ox:0.0,oz:0.0,cut:0.0,dc:0.0},origin:0.0}
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Point32 { pub x:f32, pub y:f32, pub z:f32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Primitive {
+    pub p:Point32, pub u:Point32, pub v:Point32, pub w:Point32, pub size:Point32,
+    pub first:f32, pub kind:i32, pub skin:i32, pub section:Loft, pub origin:f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Cell { pub index:u32, pub start:f32 }
+
+#[inline(always)]
+fn point32(p:Pt)->Point32 { Point32{x:p.x as f32,y:p.y as f32,z:p.z as f32} }
+#[inline(always)]
+fn spread(p:Point32)->V { vec3(p.x,p.y,p.z) }
+#[inline(always)]
+fn dp(a:Pt,b:Pt)->f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+#[inline(always)]
+fn times(a:Pt,b:f64)->Pt { pt(a.x*b,a.y*b,a.z*b) }
+#[inline(always)]
+fn plus(a:Pt,b:Pt)->Pt { pt(a.x+b.x,a.y+b.y,a.z+b.z) }
+#[inline(always)]
+fn minus(a:Pt,b:Pt)->Pt { pt(a.x-b.x,a.y-b.y,a.z-b.z) }
+#[inline(always)]
+fn size(a:Pt)->f64 { dp(a,a).sqrt() }
+
+pub fn primitive(s:Form,eye:Pt)->Primitive {
+    let o=minus(eye,s.mid);
+    let e=s.half;
+    let d=size(o)-size(e)-0.03;
+    Primitive {
+        p:point32(pt(dp(o,s.u)/e.x,dp(o,s.v)/e.y,dp(o,s.w)/e.z)),
+        u:point32(times(s.u,1.0/e.x)),v:point32(times(s.v,1.0/e.y)),w:point32(times(s.w,1.0/e.z)),
+        size:point32(e),first:if d>0.0 {d as f32} else {0.0},
+        kind:s.kind,skin:s.skin,section:s.section,origin:s.origin,
+    }
+}
+
+// One SIMD packet after the primary ray query, with unnormalised normals.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Surface {
+    pub t:F, pub skin:F, pub n:V, pub h:F, pub u:F, pub v:F,
+    pub bevel:F, pub curve:F, pub area:F, pub coordinates:V,
+    pub extents:V, pub normal:V, pub incident:V, pub chart_v:V,
+    pub kind:F, pub origin:F, pub exit:F,
+}
+
+#[inline(always)]
+pub fn surface(cutoff:F)->Surface {
+    let z=f(0.0);
+    Surface { t:cutoff,skin:z,n:gray(z),h:z,u:z,v:z,bevel:z,curve:z,area:z,
+              coordinates:gray(z),extents:gray(z),normal:gray(z),incident:gray(z),
+              chart_v:gray(z),kind:z,origin:z,exit:z }
+}
+
+// Preserve MAXPS/MINPS tie order, including opposite signed zeros.
+#[inline(always)]
+fn hi(a:F,b:F)->F { a.simd_gt(b).select(a,b) }
+#[inline(always)]
+fn lo(a:F,b:F)->F { a.simd_lt(b).select(a,b) }
+#[inline(always)]
+fn root(a:F)->F { hi(a,f(0.0)).sqrt() }
+#[inline(always)]
+fn av(a:V)->V { v(a.x.abs(),a.y.abs(),a.z.abs()) }
+#[inline(always)]
+fn neg(a:V)->V { v(-a.x,-a.y,-a.z) }
+#[inline(always)]
+fn rot(a:V)->V { v(a.y,a.z,a.x) }
+#[inline(always)]
+fn negative(a:F)->M {
+    let values=a.to_array();
+    let mut words=[0i32;16];
+    for i in 0..16 { words[i]=values[i].to_bits() as i32; }
+    I::from_array(words).simd_lt(I::splat(0))
+}
+#[inline(always)]
+fn sign(a:F)->F { negative(a).select(f(-1.0),f(1.0)) }
+#[inline(always)]
+fn denom(a:F,floor:f32)->F {
+    let m=hi(a.abs(),f(floor));
+    negative(a).select(-m,m)
+}
+
+#[derive(Clone, Copy)]
+struct Interval { near:F,far:F,n:V }
+#[inline(always)]
+fn miss()->Interval { Interval{near:f(1.0e17),far:f(-1.0e17),n:gray(f(0.0))} }
+
+#[inline(always)]
+fn box_interval(p:V,w:V,limit:F,epsilon:F)->Interval {
+    let one=f(1.0);
+    let inv=v(one/denom(w.x,1.0e-14),one/denom(w.y,1.0e-14),one/denom(w.z,1.0e-14));
+    let center=mul(inv,neg(p));
+    let side=av(inv);
+    let a=sub(center,side);
+    let z=add(center,side);
+    let near=hi(a.x,hi(a.y,a.z));
+    let far=lo(z.x,lo(z.y,z.z));
+    if !(near.simd_lt(limit)&far.simd_gt(hi(near,epsilon))).any() { return miss(); }
+    let m=select(near.simd_gt(f(0.0)),a,neg(z));
+    let zero=f(0.0);
+    let n=select(m.x.simd_gt(hi(m.y,m.z)),v(-sign(w.x),zero,zero),
+            select(m.y.simd_gt(m.z),v(zero,-sign(w.y),zero),v(zero,zero,-sign(w.z))));
+    Interval{near,far,n}
+}
+
+#[inline(always)]
+fn round_interval(kind:i32,p:V,w:V)->Interval {
+    let axial=kind==1;
+    let a=if axial {sq(w.x)+sq(w.z)} else {dot(w,w)};
+    let numerator=if axial {w.x*p.x+w.z*p.z} else {dot(w,p)};
+    let inv=f(1.0)/hi(f(1.0e-28),a);
+    let center=-numerator*inv;
+    let offset=add(p,scale(w,center));
+    let q=f(1.0)-if axial {sq(offset.x)+sq(offset.z)} else {dot(offset,offset)};
+    if !q.simd_gt(f(0.0)).any() { return miss(); }
+    let half=root(q*inv);
+    let mut near=center-half;
+    let mut far=center+half;
+    if axial {
+        let iv=f(1.0)/denom(w.y,1.0e-14);
+        let mid=-p.y*iv;
+        let l=mid-iv.abs();
+        let r=mid+iv.abs();
+        near=hi(near,l);
+        far=lo(far,r);
+        let front=near.simd_gt(f(0.0));
+        let cap=front.select(l-near,far-r).simd_gt(f(-0.00001));
+        let point=add(p,scale(w,front.select(near,far)));
+        let n=select(cap,v(f(0.0),-sign(w.y),f(0.0)),v(point.x,f(0.0),point.z));
+        Interval{near,far,n}
+    } else {
+        let n=add(p,scale(w,near.simd_gt(f(0.0)).select(near,far)));
+        Interval{near,far,n}
+    }
+}
+
+#[inline(always)]
+fn cambium_local(k:Loft,q:V)->V {
+    v((q.x-q.y*f(k.ox))*f(k.x),q.y,(q.z-q.y*f(k.oz))*f(k.z))
+}
+#[inline(always)]
+fn cambium_inside(k:Loft,q:V)->F {
+    f(k.cut)+q.y*(f(k.dx)-f(k.dz)*q.y)-(sq(q.x)+sq(q.z))
+}
+#[inline(always)]
+fn cambium_interval(k:Loft,start:V,velocity:V,limit:F,epsilon:F)->Interval {
+    let p=cambium_local(k,start);
+    let d=cambium_local(k,velocity);
+    let inv=f(1.0)/hi(f(1.0e-28),sq(d.x)+sq(d.z)+f(k.dz)*sq(d.y));
+    let mid=((f(0.5*k.dx)-f(k.dz)*p.y)*d.y-p.x*d.x-p.z*d.z)*inv;
+    let iv=f(1.0)/denom(d.y,1.0e-21);
+    let lower=-p.y*iv-iv.abs();
+    let upper=-p.y*iv+iv.abs();
+    let closest=lo(upper,hi(lower,mid));
+    let support=cambium_inside(k,add(p,scale(d,closest)));
+    let valid=support.simd_gt(f(0.0))&upper.simd_gt(epsilon)&lower.simd_lt(limit);
+    if !valid.any() { return miss(); }
+    let radius=root(hi(f(0.0),support)*inv+sq(mid-closest));
+    let near=valid.select(hi(lower,mid-radius),f(1.0e23));
+    let far=lo(upper,mid+radius);
+    let front=near.simd_gt(epsilon);
+    let q=add(p,scale(d,front.select(near,far)));
+    let u=q.x*f(k.x);
+    let z=q.z*f(k.z);
+    let gradient=v(u,f(k.dz)*q.y-f(k.dx*0.5)-(f(k.ox)*u+f(k.oz)*z),z);
+    let cap=front.select(lower-near,far-upper).simd_gt(f(-0.000001));
+    let n=select(cap,v(f(0.0),sign(q.y),f(0.0)),gradient);
+    Interval{near,far,n}
+}
+
+#[derive(Clone, Copy)]
+struct Planes { near:F,far:F,entry:F,leave:F }
+
+#[inline(always)]
+fn clip(r:&mut Planes,slope:F,room:F,index:f32) {
+    let meet=room/denom(slope,1.0e-15);
+    let begin=slope.simd_lt(f(0.0)).select(meet,f(-1.0e16));
+    let end=slope.simd_gt(f(0.0)).select(meet,f(1.0e16));
+    let outside=slope.abs().simd_lt(f(1.0e-37))&room.simd_lt(f(0.0));
+    let start=outside.select(f(1.0e17),begin);
+    r.entry=start.simd_gt(r.near).select(f(index),r.entry);
+    r.leave=end.simd_lt(r.far).select(f(index),r.leave);
+    r.near=hi(r.near,start);
+    r.far=lo(r.far,end);
+}
+#[inline(always)]
+fn clip_edge(r:&mut Planes,k:Loft,p:V,w:V,x:f32,z:f32) {
+    let taper=f(-k.dx-k.dz+k.dc-k.ox*x-k.oz*z);
+    clip(r,f(x)*w.x+taper*w.y+f(z)*w.z,
+         f(k.x+k.z-k.cut)-(f(x)*p.x+taper*p.y+f(z)*p.z),3.0*x+z);
+}
+#[inline(always)]
+fn hull_normal(k:Loft,index:F,cap:F)->V {
+    let x=((index+f(1.0))*f(1.0/3.0)).floor();
+    let z=index-f(3.0)*x;
+    let y=z.abs().simd_lt(f(0.5)).select(f(-k.dx)-f(k.ox)*x,
+            x.abs().simd_lt(f(0.5)).select(f(-k.dz)-f(k.oz)*z,
+                    f(-k.dx-k.dz+k.dc)-f(k.ox)*x-f(k.oz)*z));
+    v(x,index.abs().simd_lt(f(0.5)).select(cap,y),z)
+}
+
+fn hull(k:Loft,p:V,w:V,limit:F,epsilon:F,secondary:bool)->Interval {
+    let cap=denom(w.y,1.0e-15);
+    let upper=(f(1.0)-p.y)/cap;
+    let lower=(f(1.0)+p.y)/-cap;
+    let positive=w.y.simd_gt(f(0.0));
+    let negative=w.y.simd_lt(f(0.0));
+    let near=hi(f(-1.0e16),negative.select(upper,positive.select(lower,f(-1.0e16))));
+    let far=lo(f(1.0e16),positive.select(upper,negative.select(lower,f(1.0e16))));
+    let outside=w.y.abs().simd_lt(f(1.0e-37))&p.y.abs().simd_gt(f(1.0));
+    let mut r=Planes{near:outside.select(f(1.0e17),near),far,entry:f(0.0),leave:f(0.0)};
+    let ax=f(-k.dx+k.ox);
+    let az=f(-k.dz+k.oz);
+    let bx=f(-k.dx-k.ox);
+    let bz=f(-k.dz-k.oz);
+    clip(&mut r,-w.x+w.y*ax,f(k.x)-(-p.x+p.y*ax),-3.0);
+    clip(&mut r,-w.z+w.y*az,f(k.z)-(-p.z+p.y*az),-1.0);
+    clip(&mut r, w.x+w.y*bx,f(k.x)-( p.x+p.y*bx), 3.0);
+    clip(&mut r, w.z+w.y*bz,f(k.z)-( p.z+p.y*bz), 1.0);
+    if !lo(r.far,limit).simd_gt(hi(r.near,epsilon)).any() { return miss(); }
+    clip_edge(&mut r,k,p,w,-1.0,-1.0);
+    clip_edge(&mut r,k,p,w,-1.0, 1.0);
+    clip_edge(&mut r,k,p,w, 1.0,-1.0);
+    clip_edge(&mut r,k,p,w, 1.0, 1.0);
+    let front=r.near.simd_gt(epsilon);
+    let t=if secondary {r.near} else {front.select(r.near,r.far)};
+    if !(t.simd_lt(limit)&t.simd_gt(epsilon)&r.far.simd_gt(r.near)).any() { return miss(); }
+    let index=if secondary {r.entry} else {front.select(r.entry,r.leave)};
+    let cap=front.select(-sign(w.y),sign(w.y));
+    Interval{near:r.near,far:r.far,n:hull_normal(k,index,cap)}
+}
+
+#[inline(always)]
+fn axis_chart(d:V,dx:V,dy:V,dz:V)->V { v(dot(d,dx),dot(d,dy),dot(d,dz)) }
+
+// For an outside eye, only violated planes can contribute a positive
+// entry root. Use side products to reject exits, reverting to the full
+// two-sided quotients near a silhouette or a parallel ray.
+#[derive(Clone,Copy)]
+struct EntryFace { slope:F,room:f32,index:f32 }
+
+#[inline(always)]
+fn entry_corner(k:Loft,p:Point32,w:V,x:f32,z:f32)->EntryFace {
+    let taper=-k.dx-k.dz+k.dc-k.ox*x-k.oz*z;
+    EntryFace{slope:f(x)*w.x+f(taper)*w.y+f(z)*w.z,
+              room:k.x+k.z-k.cut-(x*p.x+taper*p.y+z*p.z),index:3.0*x+z}
+}
+
+fn loft_entry(b:&Primitive,w:V,limit:F)->Interval {
+    let k=b.section;
+    let p=b.p;
+    let ax=-k.dx+k.ox;
+    let az=-k.dz+k.oz;
+    let bx=-k.dx-k.ox;
+    let bz=-k.dz-k.oz;
+    let planes=[
+        EntryFace{slope:w.y,room:1.0-p.y,index:0.0},
+        EntryFace{slope:-w.y,room:1.0+p.y,index:0.0},
+        EntryFace{slope:-w.x+w.y*f(ax),room:k.x-(-p.x+p.y*ax),index:-3.0},
+        EntryFace{slope:-w.z+w.y*f(az),room:k.z-(-p.z+p.y*az),index:-1.0},
+        EntryFace{slope:w.x+w.y*f(bx),room:k.x-(p.x+p.y*bx),index:3.0},
+        EntryFace{slope:w.z+w.y*f(bz),room:k.z-(p.z+p.y*bz),index:1.0},
+        entry_corner(k,p,w,-1.0,-1.0),entry_corner(k,p,w,-1.0,1.0),
+        entry_corner(k,p,w,1.0,-1.0),entry_corner(k,p,w,1.0,1.0),
+    ];
+    let mut entering=f(0.0);
+    let mut near=f(0.0);
+    let mut parallel=f(0.0).simd_gt(f(1.0));
+    for i in 0..10 {
+        let q=planes[i];
+        if q.room>=0.0 { continue; }
+        let incline= -q.slope;
+        parallel=parallel | incline.abs().simd_lt(f(1.0e-37));
+        let t=f(-q.room)/hi(incline,f(1.0e-15));
+        let start=incline.simd_gt(f(0.0)).select(t,f(1.0e16));
+        entering=start.simd_gt(near).select(f(q.index),entering);
+        near=hi(near,start);
+    }
+    if (parallel | near.simd_lt(f(0.02+0.000001))).any() {
+        return hull(k,spread(p),w,limit,f(0.02),false);
+    }
+    let mut live=near.simd_lt(limit);
+    if !live.any() { return miss(); }
+    for i in 0..10 {
+        let q=planes[i];
+        if q.room<0.0 { continue; }
+        let offset=q.slope.simd_gt(f(0.0)).select(hi(q.slope,f(1.0e-15))*near,f(-1.0));
+        let room=f(q.room);
+        let guard=hi(f(1.0e-32),room*f(3.59e-7));
+        if (live&(offset-room).abs().simd_lt(guard)).any() {
+            return hull(k,spread(p),w,limit,f(0.02),false);
+        }
+        live=live&offset.simd_lt(room);
+    }
+    if !live.any() { return miss(); }
+    Interval{near,far:live.select(f(1.0e16),f(-1.0e16)),n:hull_normal(k,entering,-sign(w.y))}
+}
+
+#[inline(always)]
+fn spans(a:F,b:F,margin:F)->M {
+    lo(a,b).simd_lt(margin)&hi(a,b).simd_gt(-margin)
+}
+
+#[inline(always)]
+fn support(p:V,w:V,limit:F,epsilon:F)->M {
+    let magnitude=hi(p.x.abs(),hi(p.y.abs(),p.z.abs()));
+    let margin=f(1.000012)+magnitude*f(1.12e-5);
+    let velocity=av(w);
+    let areas=av(cross(p,w));
+    let pad=f(1.0e-13)*(f(1.0)+magnitude);
+    let tip=add(p,scale(w,limit));
+    limit.simd_gt(epsilon)&spans(p.x,tip.x,margin)&spans(p.y,tip.y,margin)&spans(p.z,tip.z,margin)
+        &areas.x.simd_lt(margin*(velocity.y+velocity.z)+pad)
+        &areas.y.simd_lt(margin*(velocity.z+velocity.x)+pad)
+        &areas.z.simd_lt(margin*(velocity.x+velocity.y)+pad)
+}
+
+#[inline(always)]
+fn query(b:&Primitive,p:V,w:V,t:F,epsilon:F,secondary:bool)->Interval {
+    if b.kind==0 {
+        // Exposure::draw has no grove or pane list. Glazing does not change the opaque depth.
+        if b.origin==5925374.0 || b.origin == -5925375.0 { return miss(); }
+        box_interval(p,w,t,epsilon)
+    } else if b.kind==3 {
+        if !secondary { return loft_entry(b,w,t); }
+        if !support(p,w,t,epsilon).any() { return miss(); }
+        hull(b.section,p,w,t,epsilon,true)
+    } else if b.kind==4 {
+        if secondary && !support(p,w,t,epsilon).any() { return miss(); }
+        cambium_interval(b.section,p,w,t,epsilon)
+    } else {
+        round_interval(b.kind,p,w)
+    }
+}
+
+#[inline(always)]
+fn take_mask(h:Interval,limit:F,epsilon:F,secondary:bool)->(F,M) {
+    let t=if secondary {h.near} else {h.near.simd_gt(epsilon).select(h.near,h.far)};
+    (t,t.simd_lt(limit)&t.simd_gt(epsilon)&h.far.simd_gt(h.near))
+}
+
+#[inline(always)]
+fn finish(out:&mut Surface,b:&Primitive,d:V,p:V,w:V,hit:Interval,t:F,take:M,secondary:bool) {
+    let n=hit.n;
+    let dx=spread(b.u);
+    let dy=spread(b.v);
+    let dz=spread(b.w);
+    let e=spread(b.size);
+    let q=add(p,scale(w,t));
+    let point=mul(q,e);
+    let mut world=add(add(scale(dx,n.x),scale(dy,n.y)),scale(dz,n.z));
+    if b.kind==3 && (b.size.x>31000.0 || b.size.y>31000.0 || b.size.z>31000.0) {
+        world=scale(world,f(65536.0));
+    }
+    let mut chart=point;
+    let mut extent=e;
+    let mut tangent=mul(w,e);
+    let mut normal=n;
+    let mut axis_y=dy;
+    let mut axis_z=dz;
+    let mut u0=point.x;
+    let trim:F;
+    if b.kind==0 {
+        u0=n.x.abs().simd_gt(f(0.5)).select(point.z,point.x);
+        let h=add(mul(sub(gray(f(1.0)),av(q)),e),scale(av(n),f(1.0e5)));
+        trim=lo(h.x,lo(h.y,h.z));
+    } else if b.kind==4 {
+        let k=b.section;
+        let a=cambium_local(k,q);
+        let velocity=cambium_local(k,w);
+        let radius=root(hi(f(1.0e-7),sq(a.x)+sq(a.z)));
+        let radial=sq(n.x)+sq(n.z);
+        let side=radial.simd_gt(f(1.0e-7));
+        let ext=vec3(b.size.x/k.x,b.size.y,b.size.z/k.z);
+        normal=select(side,v(a.x/radius,f(0.0),a.z/radius),n);
+        chart=select(side,mul(v(a.x/radius,a.y,a.z/radius),ext),chart);
+        tangent=select(side,mul(v(velocity.x/radius,velocity.y,velocity.z/radius),ext),tangent);
+        extent=select(side,ext,extent);
+        trim=radial.simd_lt(f(1.0e-7)).select(hi(f(0.0),cambium_inside(k,a))*(f(0.5)*lo(ext.x,ext.z)),
+                                                (f(1.0)-q.y.abs())*e.y);
+    } else if b.kind==3 {
+        if b.skin>=4194304 {
+            let label=if b.origin<0.0 {-b.origin-1.0} else {b.origin};
+            if label>=4194304.0 && label<4718592.0 && (label as i32 & 256)!=0 {
+                chart=rot(chart);
+                extent=rot(extent);
+                normal=rot(n);
+                tangent=rot(tangent);
+                axis_y=dz;
+                axis_z=dx;
+            }
+        }
+        let k=b.section;
+        let x=(q.x-f(k.ox)*q.y).abs();
+        let z=(q.z-f(k.oz)*q.y).abs();
+        let side=f(k.x)+f(k.dx)*q.y-x;
+        let roof=f(k.z)+f(k.dz)*q.y-z;
+        let corner=roof+side-f(k.cut)-f(k.dc)*q.y;
+        let lateral=n.x.abs()+n.z.abs();
+        let border=lo(side*e.x,roof*e.z);
+        let merge=lateral.simd_gt(f(1.5)).select(border,hi(f(0.0),corner)*lo(e.x,e.z));
+        trim=lateral.simd_lt(f(0.5)).select(border,lo(merge,(f(1.0)-q.y.abs())*e.y));
+    } else {
+        u0=q.x;
+        trim=n.y.abs().simd_gt(f(0.999)).select((f(1.0)-root(sq(q.x)+sq(q.z)))*e.x,(f(1.0)-q.y.abs())*e.y);
+    }
+    out.coordinates=select(take,chart,out.coordinates);
+    out.chart_v=select(take,select(normal.y.abs().simd_gt(f(0.97)),axis_z,axis_y),out.chart_v);
+    out.extents=select(take,extent,out.extents);
+    out.normal=select(take,normal,out.normal);
+    out.incident=select(take,tangent,out.incident);
+    out.kind=take.select(f(b.kind as f32),out.kind);
+    if !secondary {
+        out.exit=take.select(hit.near.simd_lt(f(0.02)).select(f(1.0),f(0.0)),out.exit);
+    }
+    out.origin=take.select(f(b.origin),out.origin);
+    out.t=take.select(t,out.t);
+    out.skin=take.select(f((b.skin+1) as f32),out.skin);
+    out.n=select(take,select(dot(world,d).simd_gt(f(0.0)),neg(world),world),out.n);
+    out.h=take.select(point.y+e.y,out.h);
+    out.u=take.select(u0,out.u);
+    out.v=take.select(if b.kind!=0 {q.z} else {point.z},out.v);
+    out.curve=take.select(if b.kind!=0 {e.x} else {f(0.0)},out.curve);
+    out.area=take.select((e.x+e.z)*e.y,out.area);
+    out.bevel=take.select(trim,out.bevel);
+}
+
+// The list has already admitted this primitive. Avoid testing the first bound twice.
+#[inline(always)]
+pub fn sample(out:&mut Surface,b:&Primitive,d:V) {
+    let p=spread(b.p);
+    let w=axis_chart(d,spread(b.u),spread(b.v),spread(b.w));
+    let epsilon=f(0.02);
+    let hit=query(b,p,w,out.t,epsilon,false);
+    let (t,take)=take_mask(hit,out.t,epsilon,false);
+    if take.any() { finish(out,b,d,p,w,hit,t,take,false); }
+}
+
+// Preserve source order on ties. The suffix flag permits terminating only
+// after every lane is blocked by an earlier contact.
+pub fn drydock(pieces:&[Primitive],cells:&[Cell],d:V,depth:F)->Surface {
+    let mut s=surface(depth*f(1.0e6));
+    for i in 0..cells.len() {
+        let c=cells[i];
+        if !s.t.simd_gt(f(c.start)).any() {
+            if (c.index & 0x80000000)!=0 { break; }
+            continue;
+        }
+        sample(&mut s,&pieces[(c.index & 0x7fffffff) as usize],d);
+    }
+    s
+}
+
+// Full-size receiver rays use world-relative primitive centres, unlike
+// primary packet projections. Shadow rays accept only new entries.
+pub fn secondary_primitive(s:Form)->Primitive {
+    let mut b=primitive(s,s.mid);
+    b.p=point32(s.mid);
+    b
+}
+#[inline(always)]
+pub fn transmit(b:&Primitive,start:V,d:V,cutoff:F)->F {
+    let epsilon=f(0.00072);
+    if !cutoff.simd_gt(epsilon).any() { return cutoff; }
+    let p=axis_chart(sub(start,spread(b.p)),spread(b.u),spread(b.v),spread(b.w));
+    let w=axis_chart(d,spread(b.u),spread(b.v),spread(b.w));
+    let hit=query(b,p,w,cutoff,epsilon,true);
+    let (_,take)=take_mask(hit,cutoff,epsilon,true);
+    take.select(f(0.0),cutoff)
+}
+#[inline(always)]
+pub fn reflect(out:&mut Surface,b:&Primitive,start:V,d:V) {
+    let epsilon=f(0.00072);
+    let p=axis_chart(sub(start,spread(b.p)),spread(b.u),spread(b.v),spread(b.w));
+    let w=axis_chart(d,spread(b.u),spread(b.v),spread(b.w));
+    let hit=query(b,p,w,out.t,epsilon,true);
+    let (t,take)=take_mask(hit,out.t,epsilon,true);
+    if take.any() { finish(out,b,d,p,w,hit,t,take,true); }
+}
+
+// Exact 16 x 8 primary projection cells. Keep full-size forms outside the
+// worker aperture for lighting. Aperture limits only the primary queue.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Aperture { pub x0:i32, pub x1:i32, pub y0:i32, pub y1:i32 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Camera {
+    pub w:i32, pub h:i32, pub tan_half:f32,
+    pub forward:Point32, pub right:Point32, pub up:Point32,
+}
+
+#[derive(Clone, Copy)]
+struct Lens {
+    w:i32,h:i32,r:Pt,u:Pt,forward:Pt,zoom:f64,norm_scale:f32,
+    radial:f64,aperture:Aperture,strategy:u32,
+}
+
+#[inline(always)]
+fn point(a:Point32)->Pt { pt(a.x as f64,a.y as f64,a.z as f64) }
+
+pub fn cover(c:Camera,a:Aperture)->Aperture {
+    if a.x1<=a.x0 || a.y1<=a.y0 || a.x0<0 || a.y0<0 || a.x1>c.w || a.y1>c.h {
+        return Aperture{x0:0,x1:c.w,y0:0,y1:c.h};
+    }
+    Aperture{x0:a.x0 & !63,x1:c.w.min((a.x1+63) & !63),y0:a.y0 & !7,y1:c.h.min((a.y1+7) & !7)}
+}
+
+#[inline(always)]
+fn gram_floor(a:Pt,b:Pt,c:Pt)->f64 { dp(a,a)-dp(a,b).abs()-dp(a,c).abs() }
+
+fn lens(c:Camera,view:Aperture,continuous:bool,strategy:u32)->Lens {
+    let r=point(c.right);
+    let u=point(c.up);
+    let forward=point(c.forward);
+    let zoom=0.5*(c.h as f64)/(c.tan_half as f64);
+    let lambda=gram_floor(forward,r,u).min(gram_floor(r,u,forward)).min(gram_floor(u,forward,r));
+    let norm_scale=(0.999985*lambda.max(0.0).sqrt()) as f32;
+    let x=(0.5*(c.w as f64)+3.0)/zoom;
+    let y=(0.5*(c.h as f64)+3.0)/zoom;
+    let radial=if continuous {1.0/(1.0+x*x+y*y).sqrt()} else {0.0};
+    Lens{w:c.w,h:c.h,r,u,forward,zoom,norm_scale,radial,aperture:cover(c,view),strategy}
+}
+
+#[inline(always)]
+fn separation(i:i32,step:f64,pixels:i32,zoom:f64)->f64 {
+    let k=(((i as f64+0.5)*step-0.5*pixels as f64).abs()-0.5*step).max(0.0)/zoom;
+    k*k
+}
+
+#[inline(always)]
+fn lens_length(l:Lens,x:i32,y:i32)->f32 {
+    let len=1.0+separation(x,16.0,l.w,l.zoom)+separation(y,8.0,l.h,l.zoom);
+    l.norm_scale*(len.sqrt() as f32)
+}
+
+#[derive(Clone, Copy)]
+struct Plane { a:f32,b:f32,base:f32 }
+#[derive(Clone, Copy)]
+struct Entry { planes:[Plane;3],active:usize }
+
+#[inline(always)]
+fn plane_add(d:&mut Entry,l:Lens,coordinate:f32,radius:f32,axis:Point32) {
+    let x=(coordinate as f64).abs();
+    let h=x-1.000015-1.42e-5*x-0.00002/(radius as f64).max(1.0e-6);
+    if h*(radius as f64)<=0.0003 { return; }
+    let v=times(point(axis),if coordinate>0.0 {-1.0/h} else {1.0/h});
+    let a=dp(v,l.r)*16.0/l.zoom;
+    let b=-dp(v,l.u)*8.0/l.zoom;
+    let offset=dp(v,l.forward)-a*(0.5*l.w as f64/16.0)-b*(0.5*l.h as f64/8.0);
+    let guard=2.0e-5*size(v)*(1.0+(l.w+l.h) as f64/l.zoom);
+    d.planes[d.active]=Plane{a:a as f32,b:b as f32,base:(offset+a.max(0.0)+b.max(0.0)+guard) as f32};
+    d.active+=1;
+}
+
+#[inline(always)]
+fn plane_at(p:Plane,x:i32,y:i32)->f32 { p.a*x as f32+(p.b*y as f32+p.base) }
+#[inline(always)]
+fn distance(d:Entry,x:i32,y:i32,scale:f32)->f32 {
+    if d.active==0 { return 0.0; }
+    let mut limit=plane_at(d.planes[0],x,y);
+    if d.active>=2 { limit=limit.min(plane_at(d.planes[1],x,y)); }
+    if d.active==3 { limit=limit.min(plane_at(d.planes[2],x,y)); }
+    if limit>0.0 {scale/limit} else {0.0}
+}
+
+#[derive(Clone, Copy)]
+struct Fence { slope:f32, offset:f32, lower:bool }
+
+#[inline(always)]
+fn fence(out:&mut Vec<Fence>,l:Lens,plane:Pt,magnitude:f64,loft:bool) {
+    let cross=dp(plane,l.r);
+    if cross.abs()<1.0e-12 { return; }
+    let slope=dp(plane,l.u)/cross;
+    let centre=0.5*l.w as f64-0.5*l.h as f64*slope-l.zoom*(dp(plane,l.forward)/cross);
+    let guard=1.75*(1.0+slope.abs())+if loft {
+        0.000014*(l.zoom+l.w as f64+l.h as f64)*magnitude/cross.abs()
+    } else {
+        0.00001*l.zoom*(size(plane)/cross.abs())
+    };
+    if centre.abs()+guard+l.h as f64*slope.abs()>=1.0e6 { return; }
+    let edge=if cross>0.0 {(slope*8.0).min(0.0)-guard} else {(slope*8.0).max(0.0)+guard};
+    out.push(Fence{slope:(slope*8.0/16.0) as f32,offset:((centre+edge)/16.0) as f32,lower:cross>0.0});
+}
+
+fn corners(out:&mut Vec<Fence>,l:Lens,a:f64,b:f64,v:Pt,w:Pt) {
+    let ra=1.000012+1.12e-5*a.abs();
+    let rb=1.000012+1.12e-5*b.abs();
+    for m in 0..4 {
+        let i=if (m&2)==0 {-ra} else {ra};
+        let j=if (m&1)==0 {-rb} else {rb};
+        if (i*a>ra*ra)==(j*b>rb*rb) { continue; }
+        let x=b-j;
+        let y=i-a;
+        let mut plane=plus(times(v,x),times(w,y));
+        if x*i+y*j>0.0 { plane=times(plane,-1.0); }
+        fence(out,l,plane,0.0,false);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Face { axis:Pt,room:f64,size:f64 }
+#[derive(Clone, Copy)]
+struct FilmBasis { x:Pt,y:Pt,z:Pt,eye:Pt,scale:Pt }
+
+#[inline(always)]
+fn face(p:FilmBasis,a:f32,b:f32,d:f32,back:f32)->Face {
+    let x=a as f64;
+    let y=b as f64;
+    let z=d as f64;
+    let base=back as f64;
+    let h=(x*p.eye.x).abs()+(y*p.eye.y).abs()+(z*p.eye.z).abs();
+    let room=base-((x*p.eye.x+y*p.eye.y)+z*p.eye.z);
+    Face{axis:plus(plus(times(p.x,x),times(p.y,y)),times(p.z,z)),
+         room:room+2.4e-5*(1.0+h+base.abs()),
+         size:p.scale.x*x.abs()+p.scale.y*y.abs()+p.scale.z*z.abs()}
+}
+
+#[inline(always)]
+fn corner(p:FilmBasis,k:Loft,a:f32,b:f32)->Face {
+    face(p,a,-k.dx-k.dz+k.dc-k.ox*a-k.oz*b,b,k.x+k.z-k.cut)
+}
+
+fn angle(out:&mut Vec<Fence>,l:Lens,first:Face,second:Face) {
+    if (first.room<0.0)==(second.room<0.0) { return; }
+    let (a,b)=if first.room<0.0 {(first,second)} else {(second,first)};
+    let v=minus(times(b.axis,a.room),times(a.axis,b.room));
+    fence(out,l,v,b.room*a.size-a.room*b.size,true);
+}
+
+fn silhouette(out:&mut Vec<Fence>,l:Lens,b:&Primitive) {
+    let eye=point(b.p);
+    let x=point(b.u);
+    let y=point(b.v);
+    let z=point(b.w);
+    if b.kind!=3 {
+        corners(out,l,eye.x,eye.y,x,y);
+        corners(out,l,eye.x,eye.z,x,z);
+        corners(out,l,eye.y,eye.z,y,z);
+        return;
+    }
+    let k=b.section;
+    let p=FilmBasis{x,y,z,eye,scale:pt(size(x),size(y),size(z))};
+    let upper=face(p,0.0,1.0,0.0,1.0);
+    let lower=face(p,0.0,-1.0,0.0,1.0);
+    let rim=[
+        face(p,1.0,-k.dx-k.ox,0.0,k.x),corner(p,k,1.0,1.0),
+        face(p,0.0,-k.dz-k.oz,1.0,k.z),corner(p,k,-1.0,1.0),
+        face(p,-1.0,-k.dx+k.ox,0.0,k.x),corner(p,k,-1.0,-1.0),
+        face(p,0.0,-k.dz+k.oz,-1.0,k.z),corner(p,k,1.0,-1.0),
+    ];
+    for i in 0..8 {
+        angle(out,l,rim[i],rim[(i+1)&7]);
+        angle(out,l,rim[i],upper);
+        angle(out,l,rim[i],lower);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Range {
+    y0:i32,y1:i32,
+    left:i32,right:i32,top:i32,bottom:i32,
+    slope:f32,a:f32,b:f32,first:usize,end:usize,near:f32,entry:Entry,
+}
+struct Setup { ranges:Vec<Range>,order:Vec<u64>,fences:Vec<Fence> }
+
+#[inline(always)]
+fn halfspan(d:Pt,a:Pt,b:Pt,c:Pt)->f64 { dp(d,a).abs()+dp(d,b).abs()+dp(d,c).abs() }
+
+#[inline(always)]
+fn bounds(zoom:f64,range:f64,dz:f64,center:f64,width:f64,extent:i32)->(i32,i32) {
+    let z1=(range-dz).max(0.01);
+    let z2=range+dz;
+    let low=0.5*extent as f64+zoom*(center-width)/if center-width>0.0 {z2} else {z1};
+    let high=0.5*extent as f64+zoom*(center+width)/if center+width>0.0 {z1} else {z2};
+    ((low-1.0).max(0.0).min(extent as f64) as i32,(high+1.0).max(-1.0).min((extent-1) as f64) as i32)
+}
+
+#[inline(always)]
+fn rim(t:f64,h:f64)->f64 { let d=(t.abs()-h).max(0.0); d*d }
+
+#[inline(always)]
+fn film_axis(l:Lens,d:Pt)->Pt { pt(dp(d,l.r),-dp(d,l.u),dp(d,l.forward)) }
+#[inline(always)]
+fn radius_term(a:Pt,slope:f64,m:f64)->f64 { (a.x+a.y*m-a.z*slope).abs() }
+#[inline(always)]
+fn span(a:Pt,b:Pt,c:Pt,guard:f64,expand:f64,slope:f64,m:f64)->f64 {
+    guard+expand*(radius_term(a,slope,m)+radius_term(b,slope,m)+radius_term(c,slope,m))
+}
+
+fn project_one(setup:&mut Setup,pieces:&mut Vec<Primitive>,l:Lens,q:Form) {
+    let origin=q.mid;
+    let range=dp(origin,l.forward);
+    let a=times(q.u,q.half.x);
+    let b=times(q.v,q.half.y);
+    let c=times(q.w,q.half.z);
+    let radius=size(q.half);
+    if range+radius<0.018 { return; }
+    if radius*l.zoom<0.237*range && (l.radial==0.0 ||
+        radius*l.zoom<0.237*(l.radial*(size(origin)-radius)-radius)) { return; }
+    let x=dp(origin,l.r);
+    let y=dp(origin,l.u);
+    let w=halfspan(l.r,a,b,c);
+    let h=halfspan(l.u,a,b,c);
+    let dz=halfspan(l.forward,a,b,c);
+    if range+dz<0.018 { return; }
+    let (xmin,xmax)=bounds(l.zoom,range,dz,x,w,l.w);
+    let (ymin,ymax)=bounds(l.zoom,range,dz,-y,h,l.h);
+    let left=xmin.max(l.aperture.x0);
+    let right=xmax.min(l.aperture.x1-1);
+    let top=ymin.max(l.aperture.y0);
+    let bottom=ymax.min(l.aperture.y1-1);
+    if left>right || top>bottom { return; }
+    let id=pieces.len();
+    let prop=primitive(q,pt(0.0,0.0,0.0));
+    let mut near=prop.first;
+    if (l.strategy&1)!=0 {
+        let d=(rim(dp(origin,q.u),q.half.x)+rim(dp(origin,q.v),q.half.y)+rim(dp(origin,q.w),q.half.z)).sqrt();
+        near=near.max((d-0.041-2.0e-5*(d+radius)) as f32);
+    }
+    let mut r=Range{y0:top,y1:bottom,left:left/16,right:right/16,top:top/8,bottom:bottom/8,slope:0.0,a:0.0,b:0.0,
+                    first:0,end:0,near,entry:Entry{active:0,planes:[Plane{a:0.0,b:0.0,base:0.0};3]}};
+    if (l.strategy&6)!=0 && range-dz>0.025 && bottom-top>6 && right-left>12 {
+        let aa=film_axis(l,a);
+        let bb=film_axis(l,b);
+        let cc=film_axis(l,c);
+        let o=pt(x,-y,range);
+        let scale=l.zoom/range;
+        let expand=l.zoom/(range-dz);
+        let guard=1.75+2.0e-6*(l.zoom+radius*expand);
+        let mid=pt(0.5*l.w as f64+o.x*scale,0.5*l.h as f64+o.y*scale,0.0);
+        if (l.strategy&2)!=0 {
+            let dx=span(aa,bb,cc,guard,expand,x/range,0.0);
+            let slope=-y/range;
+            let dy=guard+expand*((aa.y-aa.z*slope).abs()+(bb.y-bb.z*slope).abs()+(cc.y-cc.z*slope).abs());
+            if dx<1.0e7 && dy<1.0e7 && mid.x.abs()+mid.y.abs()<1.0e7 {
+                r.left=r.left.max((mid.x-dx) as i32/16);
+                r.right=r.right.min((mid.x+dx) as i32/16);
+                r.top=r.top.max((mid.y-dy) as i32/8);
+                r.bottom=r.bottom.min((mid.y+dy) as i32/8);
+            }
+        }
+        if (l.strategy&4)!=0 && r.right>r.left && r.bottom>r.top {
+            let axis=if q.half.x>q.half.z {
+                if q.half.x>q.half.y {aa} else {bb}
+            } else if q.half.z>q.half.y {cc} else {bb};
+            let facing=minus(times(axis,range),times(o,axis.z));
+            if facing.x.abs()<32.0*facing.y.abs() {
+                let m=facing.x/facing.y;
+                let radius=span(aa,bb,cc,guard,expand,(o.x-o.y*m)/range,-m)+guard*m.abs();
+                let centre=mid.x-m*mid.y;
+                if centre.abs()+radius<1.0e6 {
+                    r.slope=(m*8.0/16.0) as f32;
+                    r.a=((centre+(m*8.0).min(0.0)-radius)/16.0) as f32;
+                    r.b=((centre+(m*8.0).max(0.0)+radius)/16.0) as f32;
+                }
+            }
+        }
+    }
+    if (r.right-r.left+1)*(r.bottom-r.top+1)>=12 {
+        r.first=setup.fences.len();
+        silhouette(&mut setup.fences,l,&prop);
+        r.end=setup.fences.len();
+        plane_add(&mut r.entry,l,prop.p.x,prop.size.x,prop.u);
+        plane_add(&mut r.entry,l,prop.p.y,prop.size.y,prop.v);
+        plane_add(&mut r.entry,l,prop.p.z,prop.size.z,prop.w);
+    }
+    // first is nonnegative, finite and +0 when the eye is inside the bound.
+    // Sorting the packed pair therefore preserves every original tie.
+    setup.order.push(((prop.first.to_bits() as u64)<<32)|(id as u64));
+    setup.ranges.push(r);
+    pieces.push(prop);
+}
+
+#[inline(always)]
+fn clipped(r:Range,row:i32,fences:&[Fence])->(i32,i32) {
+    let mut left=r.left;
+    let mut right=r.right;
+    if r.slope!=0.0 {
+        left=left.max((r.slope*row as f32+r.a) as i32);
+        right=right.min((r.slope*row as f32+r.b) as i32);
+    }
+    for k in r.first..r.end {
+        let q=fences[k];
+        let x=(q.slope*row as f32+q.offset) as i32;
+        if q.lower { left=left.max(x); } else { right=right.min(x); }
+    }
+    (left,right)
+}
+
+// A CPU cluster spans eight consecutive contacts in front-to-back order.
+// The row bits select hits at full sensor resolution, including worker
+// boundaries. A mixed cluster descends to exact analytic intersections.
+// Opaque depths can retire a whole cluster before the fine pass.
+#[derive(Clone,Copy)]
+struct Cluster { rows:u64, near:f32 }
+
+#[inline(always)]
+fn interval(top:i32,bottom:i32,row:i32)->u64 {
+    let a=(top-row*8).max(0) as u32;
+    let b=(bottom-row*8+1).min(8) as u32;
+    const EACH:u64=0x0101010101010101;
+    let before=if a==0 {0} else {EACH>>(8*(8-a))};
+    let through=if b==8 {EACH} else {EACH>>(8*(8-b))};
+    through&!before
+}
+
+#[inline(always)]
+pub fn camera_hits(scene:&Projection,x:usize,y:usize,d:V,depth:F)->Surface {
+    if scene.clusters.is_empty(){return drydock(&scene.pieces,list(scene,x,y),d,depth);}
+    ordered_hits(scene,x,y,d,depth)
+}
+
+fn ordered_hits(scene:&Projection,x:usize,y:usize,d:V,depth:F)->Surface {
+    let mut out=surface(depth*f(1.0e6));
+    let cell=(y/8)*scene.nx+x/16;
+    let mut first=scene.offsets[cell];
+    let last=scene.offsets[cell+1];
+    let row=(y&7)*8;
+    while first<last {
+        let bin=first>>3;
+        let base=bin<<3;
+        let end=last.min(base+8);
+        let cluster=scene.clusters[bin];
+        let left=first-base;
+        first=end;
+        let mask=((cluster.rows>>row) as u32) & ((1u32<<(end-base))-(1u32<<left));
+        if mask==0 { continue; }
+        if !out.t.simd_gt(f(cluster.near)).any() {
+            if (scene.cells[base+left].index&0x80000000)!=0 { break; }
+            continue;
+        }
+        let mut active=mask;
+        while active!=0 {
+            let at=active.trailing_zeros() as usize;
+            active&=active-1;
+            let c=scene.cells[base+at];
+            if !out.t.simd_gt(f(c.start)).any() {
+                if c.index&0x80000000!=0 { return out; }
+                continue;
+            }
+            sample(&mut out,&scene.pieces[(c.index&0x7fffffff) as usize],d);
+        }
+    }
+    out
+}
+
+pub struct Projection {
+    clusters:Vec<Cluster>,
+    pub pieces:Vec<Primitive>,pub cells:Vec<Cell>,pub offsets:Vec<usize>,
+    pub nx:usize,pub ny:usize,
+}
+
+#[inline(always)]
+pub fn list(scene:&Projection,x:usize,y:usize)->&[Cell] {
+    let i=(y/8)*scene.nx+x/16;
+    &scene.cells[scene.offsets[i]..scene.offsets[i+1]]
+}
+
+// Count and fill a contiguous sparse row table. One prefix scan replaces
+// a dynamic list per cell. Every primitive is visited in sorted order.
+fn assign(setup:Setup,pieces:Vec<Primitive>,l:Lens)->Projection {
+    let nx=((l.w+15)/16) as usize;
+    let ny=((l.h+7)/8) as usize;
+    let n=nx*ny;
+    let mut uncovered=0usize;
+    let mut changes=vec![0i32;n+1];
+    let mut offsets=vec![0usize;n+1];
+    let mut scales=vec![0.0f32;n];
+    for j in 0..setup.ranges.len() {
+        let r=setup.ranges[j];
+        for row in r.top..r.bottom+1 {
+            let (left,right)=clipped(r,row,&setup.fences);
+            if left>right { continue; }
+            let start=row as usize*nx;
+            let spare=(r.y0-row*8).max(0)+(row*8+7-r.y1).max(0);
+            uncovered+=(spare*(right-left+1)) as usize;
+            changes[start+left as usize]+=1;
+            changes[start+right as usize+1]-=1;
+        }
+    }
+    let mut count=0i32;
+    for i in 0..n {
+        count+=changes[i];
+        if count>0 { scales[i]=lens_length(l,(i%nx) as i32,(i/nx) as i32); }
+        offsets[i+1]=offsets[i]+count as usize;
+    }
+    let mut cells=vec![Cell{index:0,start:0.0};offsets[n]];
+    // Flat packets occupy eight bytes per candidate. An eight-way
+    // filter adds sixteen bytes per group, so keep the dense layout
+    // until it saves at least two of eight fine tests on average.
+    let groups=if uncovered>2*offsets[n] {(offsets[n]+7)/8} else {0};
+    let mut clusters=vec![Cluster{rows:0,near:f32::INFINITY};groups];
+    // Use end slots as backwards cursors. Both passes visit consecutive
+    // columns, and neither allocates temporary lists for each film cell.
+    let mut cursor=offsets.clone();
+    let mut suffix=vec![1.0e30f32;n];
+    for j in 0..setup.order.len() {
+        let id=setup.order[setup.order.len()-j-1] as u32;
+        let r=setup.ranges[id as usize];
+        for row in r.top..r.bottom+1 {
+            let (left,right)=clipped(r,row,&setup.fences);
+            let vertical=interval(r.y0,r.y1,row);
+            for x in left..right+1 {
+                let i=row as usize*nx+x as usize;
+                let bound=distance(r.entry,x,row,scales[i]);
+                let start=r.near.max(bound);
+                let end=cursor[i+1];
+                let least=start<=suffix[i];
+                if least { suffix[i]=start; }
+                cursor[i+1]=end-1;
+                if groups!=0 {
+                    let group=&mut clusters[(end-1)>>3];
+                    group.rows|=vertical<<((end-1)&7);
+                    group.near=group.near.min(start);
+                }
+                cells[end-1]=Cell{index:if least {id|0x80000000} else {id},start};
+            }
+        }
+    }
+    Projection{pieces,cells,offsets,nx,ny,clusters}
+}
+
+pub fn project(forms:&[Form],c:Camera,view:Aperture,continuous:bool,strategy:u32)->Projection {
+    let l=lens(c,view,continuous,strategy);
+    let mut pieces=Vec::with_capacity(forms.len());
+    let mut setup=Setup{ranges:Vec::new(),order:Vec::new(),fences:Vec::new()};
+    for i in 0..forms.len() { project_one(&mut setup,&mut pieces,l,forms[i]); }
+    setup.order.sort_unstable();
+    assign(setup,pieces,l)
+}
+
+// Separate rotating habitat path in s9/wide/station.hpp.
+#[derive(Clone, Copy)]
+pub struct Orbit {
+    pub a:V,pub b:V,pub c:V,pub sn:F,pub cs:F,pub pulses:[F;2],pub signal:F,
+    pub light:V,pub edge:V,pub zenith:V,
+}
+
+pub fn orbit(seconds:f32,key:V,sun:V)->Orbit {
+    let up=vec3(0.0,1.0,0.0);
+    let c=norm(vec3(0.536,0.442,-0.715));
+    let a=norm(cross(c,up));
+    let b=cross(a,c);
+    let phase=seconds*0.153;
+    let t=f(seconds);
+    let left=f(0.64)+f(0.37)*sine(t*f(3.75)-f(0.923*2.0));
+    let right=f(0.64)+f(0.37)*sine(t*f(3.75)+f(0.923*2.0));
+    Orbit{a,b,c,sn:f(phase.sin()),cs:f(phase.cos()),pulses:[left,right],
+          signal:f(0.85)+f(0.16)*sine(t*f(3.1)),light:axis_chart(key,a,b,c),
+          edge:axis_chart(sun,a,b,c),zenith:axis_chart(up,a,b,c)}
+}
+
+#[inline(always)]
+fn wheel(o:&Orbit,p:V)->V { v(o.cs*p.x+o.sn*p.y,o.cs*p.y-o.sn*p.x,p.z) }
+
+#[inline(always)]
+fn bevel(a:F,b:F,k:f32)->F { hi(hi(a,b),f(0.70710678)*(a+b)+f(k)) }
+
+#[inline(always)]
+fn radius(p:V)->F { root(sq(p.x)+sq(p.y)) }
+
+#[inline(always)]
+fn sector(p:V)->(F,F,F) {
+    let u=hi(p.x.abs(),p.y.abs());
+    let z=lo(p.x.abs(),p.y.abs());
+    (hi(u,f(0.70710678)*(u+z)),lo(z,f(0.70710678)*(u-z)),radius(p))
+}
+
+#[inline(always)]
+fn habitat(p:V)->F {
+    let (x,y,r)=sector(p);
+    let z=p.z.abs();
+    let hall=bevel((r-f(0.578)).abs()-f(0.061),z-f(0.058),0.014);
+    let pod=bevel(hi((x-f(0.579)).abs()-f(0.077),y-f(0.087)),z-f(0.081),0.012);
+    let spine=hi(hi(y-f(0.012),x-f(0.57)),z-f(0.016));
+    let brace=hi(hi((y-(x-f(0.27))*f(0.274)).abs()*f(0.964)-f(0.005),x-f(0.517)),z-f(0.008));
+    let rail=hi((r-f(0.686)).abs()-f(0.012),z-f(0.021));
+    let truss=hi(hi((x-f(0.621)).abs()-f(0.065),y-f(0.028)),z-f(0.014));
+    let track=hi((r-f(0.453)).abs()-f(0.013),z-f(0.024));
+    lo(lo(hall,pod),lo(lo(lo(spine,brace),track),lo(rail,truss)))
+}
+#[inline(always)]
+fn port(p:V)->F {
+    let r=radius(p);
+    let z=p.z.abs();
+    let tower=bevel(r-f(0.091),z-f(0.61),0.014);
+    let conduit=hi(hi((p.x.abs()-f(0.092)).abs()-f(0.012),p.y.abs()-f(0.018)),z-f(0.573));
+    let bridge=bevel(r-f(0.155),z-f(0.103),0.024);
+    let decks=hi((z-f(0.17)).abs()-f(0.024),r-f(0.131));
+    let stack=bevel((z-f(0.379)).abs()-f(0.082),r-f(0.125),0.018);
+    let antenna=hi(z-f(0.923),r-f(0.015));
+    let beacon=hi((z-f(0.747)).abs()-f(0.019),r-f(0.047));
+    let docking=hi((z-f(0.575)).abs()-f(0.061),r-f(0.112));
+    let can=bevel(hi((p.y.abs()-f(0.112)).abs()-f(0.036),p.x.abs()-f(0.043)),
+                  (p.z-f(0.421)).abs()-f(0.157),0.013);
+    lo(lo(bridge,lo(tower,conduit)),lo(lo(decks,stack),lo(lo(docking,can),lo(antenna,beacon))))
+}
+
+#[inline(always)]
+fn arrays(p:V)->F {
+    let x=p.y.abs();
+    let y=p.x.abs();
+    let z=(p.z+f(0.392)).abs();
+    let col=(x-f(0.516)).abs();
+    let solar=hi(hi(hi(col-f(0.308),f(0.011)-(col-f(0.104)).abs()),(y-f(0.127)).abs()-f(0.093)),z-f(0.011));
+    let mast=hi(hi(x-f(0.85),y-f(0.021)),z-f(0.023));
+    let ends=hi(hi((x-f(0.276)).abs()-f(0.016),y-f(0.213)),z-f(0.019));
+    lo(mast,lo(solar,ends))
+}
+
+#[inline(always)]
+fn shadow_shell(p:V,o:&Orbit,enable:M)->F {
+    let mut h=habitat(wheel(o,p));
+    let q=av(p);
+    let core=hi(hi(q.x,q.y)-f(0.156),q.z-f(0.924));
+    if (enable&core.simd_lt(h)).any() { h=lo(h,port(p)); }
+    let array=hi(hi(q.x-f(0.221),q.y-f(0.851)),(p.z+f(0.392)).abs()-f(0.024));
+    if (enable&array.simd_lt(h)).any() { h=lo(h,arrays(p)); }
+    h
+}
+
+#[inline(always)]
+fn unit_zero(x:V)->V { scale(x,f(1.0)/root(hi(f(1.0e-9),dot(x,x)))) }
+#[inline(always)]
+fn fifth(x:F)->F { x*sq(sq(x)) }
+#[inline(always)]
+fn schlick(f0:V,theta:F)->V { blend(f0,gray(f(1.0)),fifth(f(1.0)-theta)) }
+#[inline(always)]
+fn above(d:F,w:F)->F { sat(f(0.5)+d/w) }
+#[inline(always)]
+fn band(x:F,a:f32,b:f32,w:F)->F { above(x-f(a),w)*above(f(b)-x,w) }
+#[inline(always)]
+fn frac(x:F)->F { x-x.floor() }
+#[inline(always)]
+fn nightline(phase:F,sharp:f32,footprint:F)->F {
+    let s=(frac(phase+f(0.5))-f(0.5)).abs();
+    let a=sat(f(0.5)+(f(sharp)-s)/hi(f(0.0001),footprint));
+    mix(a,f(sharp*2.0),smooth(0.39,0.94,footprint))
+}
+
+#[derive(Clone, Copy)]
+struct Metal { n:V,ray:V,albedo:V,f0:V,nv:F,alpha2:F,nonmetal:F }
+
+#[inline(always)]
+fn metal(n:V,ray:V,color:V,metal:F,rough:F,variance:F)->Metal {
+    let nv=hi(f(0.001),sat(-dot(n,ray)));
+    let albedo=mul(color,color);
+    let f0=blend(gray(f(0.04)),albedo,metal);
+    let alpha2=lo(f(1.0),hi(f(0.0016),sq(sq(rough))+variance));
+    Metal{n,ray,albedo,f0,nv,alpha2,nonmetal:f(1.0)-metal}
+}
+
+#[inline(always)]
+fn point_light(m:Metal,l:V)->V {
+    let nl=dot(m.n,l);
+    if !nl.simd_gt(f(0.0)).any() { return gray(f(0.0)); }
+    let h=unit_zero(sub(l,m.ray));
+    let nl=sat(nl);
+    let nh=sat(dot(m.n,h));
+    let vh=sat(dot(l,h));
+    let den=f(1.0)+sq(nh)*(m.alpha2-f(1.0));
+    let gv=sq(m.nv)*(f(1.0)-m.alpha2)+m.alpha2;
+    let gl=sq(nl)*(f(1.0)-m.alpha2)+m.alpha2;
+    let d=m.alpha2/sq(den);
+    let view=f(0.5)/hi(f(0.00001),nl*root(gv)+m.nv*root(gl));
+    let h=schlick(m.f0,vh);
+    let spec=scale(h,d*view);
+    scale(add(scale(mul(m.albedo,sub(gray(f(1.0)),h)),m.nonmetal),spec),nl)
+}
+
+#[inline(always)]
+fn ambient(m:Metal,axis:V)->V {
+    let r=add(m.ray,scale(m.n,f(2.0)*m.nv));
+    let t=sat(f(0.49)+f(0.51)*dot(r,axis));
+    let sky=blend(vec3(0.016,0.019,0.035),vec3(0.061,0.097,0.199),t);
+    let horizon=scale(vec3(0.108,0.096,0.104),pow16(f(1.0)-(f(2.0)*t-f(1.0)).abs()));
+    let fresnel=schlick(m.f0,m.nv);
+    add(mul(add(sky,horizon),fresnel),scale(mul(m.albedo,vec3(0.056,0.083,0.147)),f(0.57)+f(0.43)*m.nonmetal))
+}
+#[inline(always)]
+fn display_metal(linear:V)->V {
+    let excess=hi(f(0.0),hi(linear.x,hi(linear.y,linear.z))-f(0.51));
+    let c=scale(linear,f(1.0)/(f(1.0)+excess*f(0.87)));
+    v(root(c.x),root(c.y),root(c.z))
+}
+
+fn hull_paint(p:V,g:V,ray:V,o:&Orbit,size:F,found:M)->V {
+    let rot=wheel(o,p);
+    let (_,y,r)=sector(rot);
+    let az=p.z.abs();
+    let ax=p.y.abs();
+    let ay=p.x.abs();
+    let h=habitat(rot);
+    let core=port(p);
+    let array=arrays(p);
+    let size=size*lo(f(3.49),f(1.0)/hi(f(0.22),dot(g,ray).abs()));
+    let is_wheel=h.simd_lt(core)&h.simd_lt(array);
+    let is_array=array.simd_lt(core)&array.simd_lt(h);
+    let snow=vec3(0.731,0.772,0.82);
+    let aluminum=vec3(0.369,0.429,0.52);
+    let iron=vec3(0.093,0.123,0.173);
+    let copper=vec3(0.802,0.405,0.116);
+    let amber=vec3(1.24,0.566,0.152);
+    let teal=vec3(0.15,0.916,1.32);
+    let mut c=gray(f(0.0));
+    let mut light=gray(f(0.0));
+    let mut bands=f(0.0);
+    let mut panels=f(0.0);
+    if (found&!(is_wheel|is_array)).any() {
+        bands=nightline(az*f(27.0),0.089,size*f(26.0));
+        let barrel=nightline((p.x+p.y*f(0.41))*f(21.0),0.037,size*f(21.0));
+        let ribs=nightline(p.x*f(39.0),0.164,size*f(39.0));
+        let hull=smooth(0.08,0.116,r);
+        c=scale(blend(aluminum,snow,hull),f(1.0)-f(0.58)*bands-f(0.23)*barrel);
+        c=blend(c,add(iron,scale(aluminum,f(0.24)+f(0.61)*ribs)),band(az,0.495,0.608,size));
+        c=blend(c,scale(aluminum,f(0.4)+f(0.32)*ribs),band(az,0.218,0.298,size));
+        c=blend(c,aluminum,above(az-f(0.625),size));
+        c=blend(c,blend(copper,iron,f(0.31)+f(0.46)*bands),band(az,0.305,0.438,size));
+        let deck_lights=nightline(az*f(41.0),0.157,size*f(39.0))*smooth(0.102,0.136,r)
+            *nightline((p.x+p.y)*f(61.0),0.47,size*f(61.0));
+        light=scale(scale(teal,deck_lights),o.signal);
+        light=add(light,scale(amber,f(0.61)*bell((az-f(0.611))*f(194.0))+f(0.71)*bell((az-f(0.745))*f(219.0))));
+        light=add(light,scale(teal,nightline(p.y*f(86.0),0.21,size*f(85.0))*bell((az-f(0.29))*f(213.0))));
+        c=blend(c,gray(f(1.0)),above(az-f(0.899),size));
+    }
+    if (found&is_array).any() {
+        let grid=hi(nightline((ax-f(0.215))*f(35.0),0.047,size*f(34.0)),
+                    nightline((ay-f(0.034))*f(37.6),0.054,size*f(37.0)));
+        let dark=nightline(ax*f(9.97),0.039,size*f(10.0));
+        let bus=smooth(0.026,0.034,ay)*smooth(0.223,0.213,ay)*smooth(0.823,0.807,ax);
+        let panel=blend(vec3(0.057,0.099,0.211),vec3(0.204,0.34,0.602),
+                        sat(f(0.23)+f(0.54)*grid+ax*f(0.32)));
+        let panel=blend(panel,copper,dark*f(0.93));
+        let trim=smooth(0.03,0.024,ay);
+        let rail=blend(copper,add(iron,vec3(0.086,0.132,0.161)),trim);
+        c=select(is_array,blend(rail,panel,bus),c);
+        light=select(is_array,scale(amber,f(0.45)*dark*(f(1.0)-bus)),light);
+    }
+    if (found&is_wheel).any() {
+        panels=nightline(y*f(32.0),0.049,size*f(32.0));
+        let gasket=nightline(r*f(20.0),0.059,size*f(20.0));
+        let beams=nightline(az*f(47.0),0.137,size*f(47.0));
+        let window=nightline(y*f(67.0),0.221,size*f(67.0));
+        let labs=smooth(0.092,0.084,y);
+        let mut cladding=blend(snow,aluminum,labs);
+        cladding=blend(cladding,iron,sat(f(0.66)*panels+f(0.31)*gasket));
+        cladding=scale(cladding,f(1.0)-f(0.46)*beams*smooth(0.52,0.61,r));
+        cladding=blend(aluminum,cladding,band(r,0.503,0.648,size));
+        cladding=blend(cladding,copper,band(y,0.052,0.073,size));
+        cladding=blend(cladding,add(iron,gray(f(0.053)*panels)),labs*above(f(0.052)-az,size));
+        cladding=blend(cladding,iron,above(f(0.026)-az,size)*above(r-f(0.517),size));
+        let track=(f(0.78)*bell((r-f(0.456))*f(136.0))+f(0.54)*bell((r-f(0.69))*f(177.0)))
+            *sat(f(0.79)+f(0.51)*panels);
+        let seam=bell((az-f(0.008))*f(185.0))*smooth(0.488,0.537,r);
+        let roof=bell((r-f(0.545))*f(241.0))+f(0.43)*bell((r-f(0.608))*f(229.0));
+        let passing=pow16(sat((rot.x*f(0.86)+rot.y*f(0.51))/hi(f(0.115),r)));
+        let lamps=scale(teal,track*(f(0.76)+passing*f(0.73))+seam*(f(0.23)+f(0.71)*window)
+                        +roof*(f(0.53)+f(0.41)*panels));
+        let deck=nightline(az*f(43.0),0.259,size*f(43.2));
+        let strips=nightline(r*f(51.0),0.29,size*f(51.0));
+        let lamps=add(lamps,scale(amber,labs*window*f(0.91)*smooth(0.457,0.526,r)*mix(deck,strips,g.z.abs())));
+        c=select(is_wheel,cladding,c);
+        light=select(is_wheel,lamps,light);
+    }
+    let k=o.light;
+    let ao=sat(f(0.36)+f(0.64)*shadow_shell(add(p,scale(g,f(0.063))),o,found)/f(0.063));
+    let mut shadow=f(1.0);
+    let mut step=f(0.021);
+    let lit=found&dot(g,k).simd_gt(f(0.0));
+    for _i in 0..6 {
+        let active=lit&shadow.simd_gt(f(0.0));
+        if !active.any() { break; }
+        let gap=shadow_shell(add(add(p,scale(g,f(0.006))),scale(k,step)),o,active);
+        shadow=lo(shadow,sat(f(7.0)*gap/step));
+        step=step+hi(gap,f(0.007));
+    }
+    let specular=is_array.select(f(0.365),is_wheel.select(f(0.472),f(0.741)));
+    let roughness=is_array.select(f(0.221),is_wheel.select(f(0.419)+f(0.084)*panels,f(0.361)+f(0.14)*bands));
+    let footprint=lo(f(0.092),f(72.0)*sq(size));
+    let plate=metal(g,ray,c,specular,roughness,footprint);
+    let main=scale(mul(point_light(plate,k),vec3(1.63,1.599,1.52)),f(0.11)+f(0.89)*shadow);
+    let irradiance=add(add(ambient(plate,o.zenith),main),mul(point_light(plate,o.edge),vec3(1.27,0.579,0.19)));
+    let reflection=scale(vec3(0.002,0.021,0.046),sat(f(1.0)-(r-f(0.5)).abs()*f(3.49)));
+    let result=display_metal(add(scale(add(irradiance,reflection),ao),mul(light,light)));
+    add(result,scale(vec3(0.017,0.057,0.095),fifth(f(1.0)-plate.nv)))
+}
+
+#[inline(always)]
+fn field(p:V,o:&Orbit,part:i32)->F {
+    if part==0 { port(p) }
+    else if part==1 { habitat(wheel(o,p)) }
+    else if part==2 { arrays(p) }
+    else { lo(habitat(wheel(o,p)),lo(port(p),arrays(p))) }
+}
+
+fn refine(p:V,d:V,eps:F,o:&Orbit,part:i32)->(V,V,F) {
+    let h=field(p,o,part);
+    let next=field(add(p,scale(d,eps)),o,part);
+    let slope=hi(f(0.19),(h-next)/eps);
+    let shift=hi(f(0.0),h/slope);
+    let q=add(p,scale(d,shift));
+    let e=eps*f(0.78);
+    let distance=field(q,o,part);
+    let x=v(e,f(0.0),f(0.0));
+    let y=v(f(0.0),e,f(0.0));
+    let z=v(f(0.0),f(0.0),e);
+    let normal=v(field(add(q,x),o,part)-field(sub(q,x),o,part),
+                 field(add(q,y),o,part)-field(sub(q,y),o,part),
+                 field(add(q,z),o,part)-field(sub(q,z),o,part));
+    let gn=unit_zero(add(normal,gray(f(0.0000001))));
+    let after=field(add(q,scale(d,eps*f(2.7))),o,part);
+    let c=lo(lo(h,next),lo(distance,after));
+    let coverage=sat(f(0.5)-f(0.5)*c/eps);
+    (sub(q,scale(gn,distance)),gn,coverage)
+}
+
+#[inline(always)]
+fn trace_part(a:V,w:V,near:F,far:F,radius:f32,center:f32,extent:f32,eps:F,part:i32,closest:F)->F {
+    let mut best=closest;
+    let inv=f(1.0)/w.z.abs().simd_lt(f(1.0e-7)).select(f(1.0e-7),w.z);
+    let mid=(f(center)-a.z)*inv;
+    let span=inv.abs()*(f(extent)+eps);
+    let low=hi(near,mid-span);
+    let high=lo(lo(far,mid+span),closest);
+    if !low.simd_lt(high).any() { return best; }
+    let wd2=hi(f(0.0000001),sq(w.x)+sq(w.y));
+    let projected=-(a.x*w.x+a.y*w.y)/wd2;
+    let rad=sq(f(radius)+eps)-sq(a.x+projected*w.x)-sq(a.y+projected*w.y);
+    let reach=root(rad/wd2);
+    let mut t=hi(low,projected-reach);
+    let high=lo(high,projected+reach);
+    let mut active=t.simd_lt(high);
+    for _i in 0..48 {
+        if !active.any() { break; }
+        let p=add(a,scale(w,t));
+        let h=if part==0 {port(p)} else if part==1 {habitat(p)} else {arrays(p)};
+        best=(active&h.simd_lt(eps)).select(t,best);
+        t=t+h;
+        active=active&h.simd_gt(eps)&t.simd_lt(high);
+    }
+    best
+}
+
+pub fn station(o:&Orbit,eye:V,ray:V,pixel:F,color:V,depth:F)->(V,F) {
+    let mut rgb=color;
+    let mut z=depth;
+    let r=f(0.000941);
+    let inv=f(1.0/0.000941);
+    let p=scale(sub(eye,vec3(0.12,-1.67,7.3)),inv);
+    let t=-dot(p,ray);
+    let q=add(p,scale(ray,t));
+    let d2=dot(q,q);
+    let visible=t.simd_gt(f(0.0))&d2.simd_lt(f(1.0))&(t*r).simd_lt(depth+r);
+    if !visible.any() { return (rgb,z); }
+    let a=axis_chart(q,o.a,o.b,o.c);
+    let w=axis_chart(ray,o.a,o.b,o.c);
+    let eps=lo(f(0.012),hi(f(0.00022),pixel*t*f(0.51)));
+    let span=root(f(1.0)-d2);
+    let near=hi(-span,-t);
+    let far=lo(span,depth*inv-t);
+    let hit=trace_part(a,w,near,far,0.16,0.0,0.931,eps,0,f(2.0));
+    let hit=trace_part(wheel(o,a),wheel(o,w),near,far,0.72,0.0,0.088,eps,1,hit);
+    let hit=trace_part(a,w,near,far,0.87,-0.392,0.026,eps,2,hit);
+    let found=visible&hit.simd_lt(f(1.0));
+    if found.any() {
+        let pos=add(a,scale(w,hit));
+        let margin=eps*f(17.0)+f(0.00005);
+        let hp=port(pos);
+        let hs=arrays(pos);
+        let hw=habitat(wheel(o,pos));
+        let part=if !(found&lo(hp,hs).simd_lt(margin)).any() {1}
+            else if !(found&lo(hw,hs).simd_lt(margin)).any() {0}
+            else if !(found&lo(hw,hp).simd_lt(margin)).any() {2}
+            else {3};
+        let (position,n,alpha)=refine(pos,w,eps,o,part);
+        let paint=hull_paint(position,n,w,o,pixel*(t+hit),found);
+        rgb=select(found,blend(color,paint,alpha),color);
+        z=found.select((t+hit)*r,depth);
+    }
+    let limit=z*inv-t;
+    let plane=lo(limit,-a.z/w.z.abs().simd_lt(f(1.0e-5)).select(f(1.0e-5),w.z));
+    let disc=add(a,scale(w,plane));
+    let width=radius(disc);
+    let belt=(f(0.236)/(f(1.0)+f(148.0)*sq(width-f(0.571)))+
+              f(0.139)/(f(1.0)+f(434.0)*sq(width-f(0.453))))*bell(disc.z*f(7.0));
+    let mut glow=scale(vec3(0.079,0.691,1.23),belt);
+    for i in 0..2 {
+        let side=if i==0 {-0.923} else {0.923};
+        let delta=sub(a,vec3(0.0,0.0,side));
+        let h=lo(limit,-dot(delta,w));
+        let radial=add(delta,scale(w,h));
+        let dist2=dot(radial,radial);
+        let lamp=o.pulses[i]*(f(0.29)/(f(1.0)+f(435.0)*dist2)+f(1.62)/(f(1.0)+f(6450.0)*dist2));
+        glow=add(glow,scale(vec3(1.53,0.455,0.126),lamp));
+    }
+    (add(rgb,select(visible,scale(glow,smooth(1.0,0.83,d2)),gray(f(0.0)))),z)
+}
+
+// The scene calls these between geometry, material evaluation and media.
+// Lighting is evaluated on hits only, using the same Surface in both paths.
+#[derive(Clone, Copy)]
+pub struct Ground { pub id:i32,pub horizon:bool,pub altitude:f32,pub clearance:f32,pub high:f32 }
+
+#[inline(always)]
+pub fn close_yard(near_body:i32,hub:Pt)->bool {
+    near_body==5 && (size(hub)<1430.0 || size(plus(hub,pt(2770.0,-1185.0,2290.0)))<2040.0)
+}
+
+pub fn clear_to(allowed:bool,bodies:&[Ground])->f32 {
+    if !allowed { return 0.0; }
+    let mut bound=100000.0f32*1.0e6;
+    for i in 0..bodies.len() {
+        let g=bodies[i];
+        if g.id==1 { continue; }
+        if g.horizon && g.altitude<=105000.0 { return 0.0; }
+        bound=bound.min(0.9*(g.clearance-g.high)-8.0);
+    }
+    bound
+}
+
+#[inline(always)]
+pub fn front_query(scene:&Projection,cells:&[Cell],inside:bool,sealed:bool,shipyard:bool,clear:f32)->bool {
+    if inside || sealed || cells.is_empty() || (!shipyard && clear<=0.0) { return false; }
+    shipyard || scene.pieces[(cells[0].index & 0x7fffffff) as usize].first<clear
+}
+
+#[inline(always)]
+pub fn receivers(s:&Surface,d:V,width:F)->(V,V,F) {
+    let t=s.skin.simd_gt(f(0.0)).select(s.t,f(0.0));
+    (scale(d,t),unit_zero(s.n),width*t)
+}
+#[inline(always)]
+pub fn shade_hits(s:&Surface,lit:V,color:V,depth:F)->(V,F) {
+    let hit=s.skin.simd_gt(f(0.0));
+    (select(hit,lit,color),hit.select(s.t*f(1.0e-6),depth))
+}
+#[inline(always)]
+pub fn enclosed(depth:F,shipyard:bool,clear:f32)->bool {
+    depth.simd_lt(f(if shipyard {0.27} else {clear*1.0e-6})).all()
+}
+#[inline(always)]
+pub fn merge_front(front:V,front_depth:F,background:V,depth:F)->(V,F) {
+    (select(front_depth.simd_lt(depth),front,background),lo(front_depth,depth))
+}

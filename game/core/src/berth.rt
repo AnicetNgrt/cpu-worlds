@@ -1,0 +1,309 @@
+// Current five-planet incident field used by the Meridian flight preview.
+// All distances in the camera and reflected sky are Mm. Exposure uses m.
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use crate::math::*;
+use crate::{ship,kalyx,exposure};
+use crate::station::{Pt,pt,Point32,Camera,Aperture,Projection};
+
+fn dp(a:Pt,b:Pt)->f64 {a.x*b.x+a.y*b.y+a.z*b.z}
+fn cp(a:Pt,b:Pt)->Pt {pt(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)}
+fn times(a:Pt,b:f64)->Pt {pt(a.x*b,a.y*b,a.z*b)}
+fn plus(a:Pt,b:Pt)->Pt {pt(a.x+b.x,a.y+b.y,a.z+b.z)}
+fn unit(a:Pt)->Pt {times(a,1.0/dp(a,a).sqrt())}
+fn cast(a:Pt)->V {vec3(a.x as f32,a.y as f32,a.z as f32)}
+fn scalar(a:V)->[f32;3] {[a.x[0],a.y[0],a.z[0]]}
+fn point(a:[f32;3])->Pt {pt(a[0] as f64,a[1] as f64,a[2] as f64)}
+fn axis(a:[f32;3])->Point32 {Point32{x:a[0],y:a[1],z:a[2]}}
+fn normed(a:[f32;3])->V {norm(vec3(a[0],a[1],a[2]))}
+
+const WHITE:[f32;3]=[-0.82,0.34,-0.085];
+const AMBER:[f32;3]=[-0.39,0.20,1.0];
+const WORLD:[[f32;5];5]=[
+    [-17.0,-10.0,36.0,10.0,0.00779],[24.0,6.0,69.0,16.0,0.115],
+    [-5.0,3.0,24.0,1.42,0.007],[55.0,-22.0,-48.0,14.0,0.00772],
+    [-68.0,24.0,-24.0,11.0,0.00741],
+];
+const MEAN:[[f32;3];5]=[
+    [0.208,0.317,0.443],[0.623,0.462,0.289],[0.148,0.126,0.106],
+    [0.237,0.103,0.061],[0.53,0.662,0.725],
+];
+
+// With no interplanetary travel the source and destination charts use
+// the same inertial basis. Keep both basis products, including roundoff.
+fn basis()->[V;3] {
+    let polar=pt(0.4300017810761546,-0.793849441986747,-0.4300017810761546);
+    let x=times(unit(point(WHITE)),-1.0);
+    let z=cp(x,unit(cp(polar,x)));
+    let angle=0.35f64-0.18-0.16;
+    let c=angle.cos();
+    let s=angle.sin();
+    let spin=|a:Pt|plus(plus(times(a,c),times(cp(z,a),s)),times(z,dp(z,a)*(1.0-c)));
+    let i=spin(pt(1.0,0.0,0.0));
+    let j=spin(pt(0.0,1.0,0.0));
+    let k=spin(pt(0.0,0.0,1.0));
+    let inverse=|a:Pt|cast(pt(dp(i,a),dp(j,a),dp(k,a)));
+    [inverse(i),inverse(j),inverse(k)]
+}
+
+#[inline(always)]
+fn disk(value:F)->F {
+    let a=f(1.0)-value.abs().simd_min(f(1.0));
+    let cut=a*a.sqrt()*(f(0.6002108774)-a*(f(0.090047733)+a*(f(0.007901462)+a*
+        (f(0.001988437)-a*(f(0.0001953)-f(0.0004685453)*a)))));
+    value.simd_lt(f(0.0)).select(cut,f(1.0)-cut)
+}
+
+
+// A nearby planet's phase and its reflection use that planet's own sun.
+// Terminal passengers and inactive skies keep their original static chart.
+#[derive(Clone,Copy)]
+pub struct Epoch {pub date:f64,pub compact:bool,pub limb:bool,pub travel:bool}
+
+fn world(id:usize)->Pt {
+    let a=WORLD[id];
+    pt(a[0] as f64,a[1] as f64,a[2] as f64)
+}
+impl Epoch {
+    fn locate(&self,id:usize)->(Pt,[V;3],V,V,f32,f32) {
+        use crate::sun;
+        let origin=sun::position_solar(5,self.date,self.compact);
+        let target=if id==2 {0} else {id};
+        let destination=if self.travel {sun::position_solar(target as i32,self.date,self.compact)} else {origin};
+        let a=origin.local;
+        let b=destination.local;
+        let point=|u:sun::D|pt(u[0],u[1],u[2]);
+        let vector=|p:Pt|[p.x,p.y,p.z];
+        let mut p=world(id);
+        if self.travel {
+            let meridian=pt(0.12f32 as f64,-1.67f32 as f64,7.3f32 as f64);
+            let delta=times(plus(point(destination.center),times(point(origin.center),-1.0)),1.0e-6);
+            let arm=plus(p,times(world(target),-1.0));
+            let total=plus(delta,point(sun::forward(b,vector(arm))));
+            p=plus(meridian,point(sun::inverse(a,vector(total))));
+        }
+        let axes=[cast(point(sun::inverse(a,b[0]))),cast(point(sun::inverse(a,b[1]))),cast(point(sun::inverse(a,b[2])))];
+        let pair=sun::sample_solar(id as i32,self.date,self.compact,self.limb);
+        (p,axes,cast(point(pair.key)),cast(point(pair.amber)),pair.main_flux as f32,pair.amber_flux as f32)
+    }
+}
+
+struct Disk {
+    white:V,red:V,flux:f32,second:f32,axes:[V;3],
+    center:V,mean:V,radius:F,aim:V,threshold:F,
+}
+
+impl Disk {
+    #[inline(always)]
+    fn local(&self,n:V)->V {v(dot(n,self.axes[0]),dot(n,self.axes[1]),dot(n,self.axes[2]))}
+
+}
+
+pub(crate) struct Observatory {
+    eye:V,pub(crate) stars:ship::Stellar,disks:Vec<Disk>,
+}
+
+impl Observatory {
+    pub(crate) fn new(pos:[f32;3])->Self {Self::new_solar(pos,None)}
+    pub(crate) fn new_solar(pos:[f32;3],pair:Option<crate::sun::Light>)->Self {
+        Self::on_chart(pos,pair,None)
+    }
+    fn on_chart(pos:[f32;3],pair:Option<crate::sun::Light>,epoch:Option<Epoch>)->Self {
+        let eye=vec3(pos[0],pos[1],pos[2]);
+        let mut key=normed(WHITE);
+        let mut secondary=normed(AMBER);
+        let mut white=cast(unit(point(WHITE)));
+        let mut red=cast(unit(point(AMBER)));
+        let mut main_flux=1.0f32;
+        let mut amber_flux=1.0f32;
+        let mut first=0.0055f32;
+        let mut second=0.0029f32;
+        if let Some(l)=pair {
+            key=vec3(l.key[0] as f32,l.key[1] as f32,l.key[2] as f32);
+            secondary=vec3(l.amber[0] as f32,l.amber[1] as f32,l.amber[2] as f32);
+            white=key;
+            red=secondary;
+            main_flux=l.main_flux as f32;
+            amber_flux=l.amber_flux as f32;
+            first=l.main_angle as f32;
+            second=l.amber_angle as f32;
+        }
+        let mut main=scale(vec3(1.0,0.944,0.843),f(main_flux));
+        let mut fill=scale(vec3(1.33,0.863,0.527),f(0.112));
+        fill=scale(fill,f(amber_flux));
+        let local=basis();
+        let mut disks=Vec::with_capacity(5);
+        for id in 0..5 {
+            let item=WORLD[id];
+            let (p,axes,white,red,flux,second)=if let Some(date)=epoch {
+                date.locate(id)
+            } else {(world(id),local,white,red,1.0,1.0)};
+            let center=cast(p);
+            let delta=plus(p,times(point(pos),-1.0));
+            let d=dp(delta,delta).sqrt();
+            let radius=(item[3]+item[4]) as f64;
+            if d<radius || radius<d*2.0e-6 {continue;}
+            let edge=((radius/d).min(1.0).asin()+(0.092/d).min(1.0).asin()+0.032).cos();
+            let r=f(radius as f32);
+            let tint=MEAN[id];
+            disks.push(Disk{center,white,red,flux,second,axes,mean:vec3(tint[0],tint[1],tint[2]),radius:r,
+                            aim:cast(unit(delta)),threshold:f(edge as f32)});
+            let p=sub(center,eye);
+            let pass=|light:V,angle:f32| {
+                let t=dot(light,p);
+                let a=sub(p,scale(light,t));
+                let gap=dot(a,a).sqrt()-r;
+                t.simd_gt(f(0.0)).select(disk(gap/(t*f(angle)).simd_max(f(0.00001))),f(1.0))
+            };
+            main=scale(main,pass(key,0.0055));
+            fill=scale(fill,pass(secondary,0.0029));
+        }
+        let stars=ship::Stellar{key,secondary,primary_radius:f(first),companion_radius:f(second),
+                                main,fill,disks:gray(f(0.0)),main_flux};
+        Self{eye,stars,disks}
+    }
+
+    fn diffuse(&self,normal:V)->V {
+        let mut ambient=vec3(0.00021,0.00032,0.00057);
+        for q in &self.disks {
+            let center=sub(q.center,self.eye);
+            let d=dot(center,center).sqrt().simd_max(f(0.0001));
+            let aim=scale(center,f(1.0)/d);
+            let radius=sat(q.radius/d);
+            let mu=dot(q.local(scale(aim,f(-1.0))),q.white).simd_min(f(1.0)).simd_max(f(-1.0));
+            let phase=sq(f(0.5)+f(0.5)*mu)*(f(0.93)-f(0.226)*mu);
+            let facing=sat(dot(aim,normal)+f(0.227)*radius);
+            ambient=add(ambient,scale(q.mean,phase*sq(radius)*facing));
+        }
+        ambient
+    }
+
+    pub(crate) fn angular(&self)->ship::AngularField {
+        let mut terms=[[0.0;3];9];
+        let mut samples=vec![0.0f32;6912];
+        let spec=[0.00019,0.00034,0.00067];
+        let axes=[vec3(1.0,0.0,0.0),vec3(0.0,1.0,0.0),vec3(0.0,0.0,1.0)];
+        for i in 0..3 {
+            let p=self.diffuse(axes[i]);
+            let n=self.diffuse(scale(axes[i],f(-1.0)));
+            terms[i]=scalar(scale(sub(p,n),f(0.5)));
+            terms[i+3]=scalar(scale(add(p,n),f(0.5)));
+            samples[2304*i..2304*(i+1)].fill(spec[i]);
+        }
+        ship::angular_field(&samples,pt(0.0,0.0,0.0),0.0,false,terms,false)
+    }
+
+    fn reflected(&self,p:V,ray:V,rough:F)->V {
+        let spread=f(0.00053)+sq(rough)*f(0.342);
+        let mut output=gray(f(0.0));
+        for q in &self.disks {
+            if !dot(ray,q.aim).simd_gt(q.threshold-spread).any() {continue;}
+            let r=sub(q.center,p);
+            let d=dot(r,r).simd_max(f(1.0e-8)).sqrt();
+            let center=scale(r,f(1.0)/d);
+            let radius=sat(q.radius/d);
+            let mu=dot(center,ray);
+            let chord=(f(2.0)-f(2.0)*mu).simd_max(f(0.0)).sqrt();
+            let edge=radius*(f(2.0)/(f(1.0)+(f(1.0)-sq(radius)).simd_max(f(0.0)).sqrt())).sqrt();
+            let power=disk((edge-chord)/spread)*sq(edge)/(sq(edge)+sq(spread)*f(1.3));
+            if !power.simd_gt(f(0.0)).any() {continue;}
+            let depth=mu-(sq(mu)+sq(radius)-f(1.0)).simd_max(f(0.0)).sqrt();
+            let hit=sub(scale(ray,depth),center);
+            let n=q.local(scale(hit,f(1.0)/dot(hit,hit).simd_max(f(1.0e-14)).sqrt()));
+            let light=add(scale(vec3(1.0,0.944,0.843),f(q.flux)*sat(dot(n,q.white))),
+                          scale(vec3(1.33,0.863,0.527),f(0.112)*f(q.second)*sat(dot(n,q.red))));
+            output=add(output,scale(mul(q.mean,light),power));
+        }
+        output
+    }
+}
+
+// The v2 camera has a 24-byte precision suffix and an optional clock
+// residual in the last genuinely unused remote-pilot slot.
+fn word(q:&[u8],i:usize)->i32 {
+    i32::from_le_bytes([q[i],q[i+1],q[i+2],q[i+3]])
+}
+fn number(q:&[u8],i:usize)->f32 {f32::from_bits(word(q,i) as u32)}
+fn triple(q:&[u8],i:usize)->[f32;3] {[number(q,i),number(q,i+4),number(q,i+8)]}
+pub fn double(q:&[u8],i:usize)->f64 {
+    f64::from_bits(u64::from_le_bytes([q[i],q[i+1],q[i+2],q[i+3],q[i+4],q[i+5],q[i+6],q[i+7]]))
+}
+
+pub struct Frame {
+    owner:exposure::Exposure<Observatory>,
+    scene:Projection,
+}
+
+impl Frame {
+    pub fn new(q:&[u8])->Option<Frame> {Self::new_solar(q,None)}
+    pub fn new_solar(q:&[u8],pair:Option<crate::sun::Light>)->Option<Frame> {
+        Self::new_chart(q,pair,None)
+    }
+    pub fn new_chart(q:&[u8],pair:Option<crate::sun::Light>,epoch:Option<Epoch>)->Option<Frame> {
+        if q.len()<736 {return None;}
+        let w=word(q,0);
+        let h=word(q,4);
+        let tan=number(q,12);
+        let count=word(q,64);
+        let near_body=word(q,708);
+        if w!=1920 || h!=1080 || !(tan>0.0 && tan<=0.55) || count<0 || count>16 {return None;}
+        let pos=triple(q,16);
+        let forward=triple(q,28);
+        let right=triple(q,40);
+        let up=triple(q,52);
+        let near_eye=[double(q,712),double(q,720),double(q,728)];
+        let hub=if near_body==5 {times(pt(near_eye[0],near_eye[1],near_eye[2]),-1.0e6)}
+                else {times(plus(pt(0.12,-1.67,7.3),times(point(pos),-1.0)),1.0e6)};
+        let tag=word(q,704);
+        let seconds=number(q,8) as f64+if count<16 && (tag==0x31544f4d || tag==0x31534d54) {
+            number(q,680) as f64+number(q,684) as f64
+        } else {0.0};
+        if !seconds.is_finite() || !dp(hub,hub).is_finite() {return None;}
+        let camera=Camera{w,h,tan_half:tan,forward:axis(forward),right:axis(right),up:axis(up)};
+        let mut ships=[ship::Ship{pos:[0.0;3],forward:[0.0;3],up:[0.0;3],id:0};16];
+        for i in 0..count as usize {
+            let at=68+i*40;
+            ships[i]=ship::Ship{pos:triple(q,at),forward:triple(q,at+12),up:triple(q,at+24),id:word(q,at+36)};
+        }
+        let source=ship::Camera{w,h,time:number(q,8),tan,pos,forward,right,up,count,ships,near_body,near_eye};
+        let options=ship::Options{by_pixel:false,projected_peers:true,continuous:true,paths_active:true,portrait:false};
+        let pilots=ship::pilot_forms(&source,options);
+        let focal=0.5*h as f64/tan as f64;
+        let models=kalyx::manifest(hub,point(forward),seconds,focal,true,true,pair.is_some(),true,count>0,&pilots);
+        let range=dp(hub,hub).sqrt();
+        let paired=models.carrier && range<61000.0 && (count==0 || range<12600.0) && models.parts.len()>2048;
+        let radiance=Observatory::on_chart(pos,pair,epoch);
+        let sky=radiance.angular();
+        let (primary,companion,main_flux)=crate::berth::lamps(pair);
+        let lens=exposure::Setup{camera,primary,companion,key:radiance.stars.key,main_flux,
+                                  tower:true,drone:true,antialias:true,paired,taper:7};
+        let owner=if pair.is_some() {
+            exposure::Exposure::new(models,lens,sky,radiance)
+        } else {exposure::Exposure::static_chart(models,lens,sky,radiance)};
+        let scene=owner.crop(Aperture{x0:0,x1:w,y0:0,y1:h}).scene;
+        Some(Frame{owner,scene})
+    }
+
+    pub fn paint(&self,x:i32,y:i32,d:V,width:F,rgb:V,depth:F)->(V,F) {
+        self.owner.draw(&self.scene,x,y,d,width,rgb,depth)
+    }
+}
+
+
+impl ship::Radiance for Observatory {
+    fn sample(&self,p:V,_normal:V,reflected:V,rough:F)->ship::Stellar {
+        let disks=self.reflected(add(self.eye,scale(p,f(1.0e-6))),reflected,rough);
+        ship::Stellar{disks,..self.stars}
+    }
+}
+
+
+// A missing ephemeris preserves the static single-shadow configuration.
+pub fn lamps(pair:Option<crate::sun::Light>)->(exposure::Star,Option<exposure::Star>,f32) {
+    if let Some(l)=pair {
+        let star=|v:[f64;3],a:f64|exposure::Star{direction:pt(v[0],v[1],v[2]),radius:a};
+        (star(l.key,l.main_angle),Some(star(l.amber,l.amber_angle)),l.main_flux as f32)
+    } else {
+        (exposure::Star{direction:pt(-0.82,0.34,-0.085),radius:0.0055},None,1.0)
+    }
+}

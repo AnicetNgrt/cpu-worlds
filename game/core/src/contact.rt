@@ -1,0 +1,442 @@
+// Contact transport for rigid orbital scenes. A world-space metre bin
+// caches only the neighbouring solids. All projected areas, light and
+// directions are evaluated at the actual receiver on every query.
+use crate::math::*;
+use crate::station::{Point32,Loft};
+use crate::ship::{RayTree,ShadowMap,hull_visibility,substrate};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use std::sync::OnceLock;
+
+const REACH:f32=1.24;
+const KEYS:usize=32768;
+type P=[f32;3];
+
+#[inline(always)]
+fn keep(x:F,on:M)->F {on.select(x,f(0.0))}
+#[inline(always)]
+fn mask(x:V,on:M)->V {select(on,x,gray(f(0.0)))}
+#[inline(always)]
+fn hi(a:F,b:F)->F {a.simd_gt(b).select(a,b)}
+#[inline(always)]
+fn lo(a:F,b:F)->F {a.simd_lt(b).select(a,b)}
+#[inline(always)]
+fn root(x:F)->F {hi(x,f(0.0)).sqrt()}
+#[inline(always)]
+fn sign(x:F,y:F)->F {
+    let source=y.to_array();
+    let mut bits=[0i32;16];
+    for i in 0..16 {bits[i]=source[i].to_bits() as i32;}
+    I::from_array(bits).simd_lt(I::splat(0)).select(-x.abs(),x.abs())
+}
+#[inline(always)]
+fn abs(x:V)->V {v(x.x.abs(),x.y.abs(),x.z.abs())}
+#[inline(always)]
+fn peak(x:V)->F {hi(x.x,hi(x.y,x.z))}
+#[inline(always)]
+fn unit(x:V)->V {scale(x,f(1.0)/root(hi(f(1.0e-9),dot(x,x))))}
+#[inline(always)]
+fn point(x:P)->V {vec3(x[0],x[1],x[2])}
+#[inline(always)]
+fn axis(q:Point32,r:f32)->P {[q.x*r,q.y*r,q.z*r]}
+#[inline(always)]
+fn rotate(d:V,u:V,a:V,w:V)->V {v(dot(d,u),dot(d,a),dot(d,w))}
+
+struct Shape {
+    center:P,extent:P,radius:f32,
+    u:P,v:P,w:P,half:P,tint:P,falloff:f32,
+    kind:i32,octants:u32,profile:Loft,
+}
+
+struct Bin {key:u64,list:Vec<Shape>}
+
+pub struct NearField {
+    bins:Vec<OnceLock<Bin>>,
+    tint:[P;64],
+}
+
+#[derive(Clone,Copy)]
+pub struct Sun<'a> {
+    pub key:V,pub second:V,pub primary:V,pub companion:V,
+    pub main:[Option<&'a ShadowMap>;2],pub fill:[Option<&'a ShadowMap>;2],
+}
+
+#[derive(Clone,Copy)]
+pub struct Field {
+    pub openness:F,pub gloss:F,pub profile:F,
+    pub direction:V,pub diffuse:V,pub sunlit:V,
+}
+
+impl NearField {
+    pub fn new()->NearField {
+        let mut bins=Vec::with_capacity(KEYS);
+        for _ in 0..KEYS {bins.push(OnceLock::new());}
+        let mut tint=[[0.19;3];64];
+        for i in 0..43 {
+            let (rgb,metal,_)=substrate(f(1.0+i as f32));
+            let x=f(1.0)-metal;
+            let q=mul(scale(rgb,x),rgb);
+            tint[i]=[q.x[0],q.y[0],q.z[0]];
+        }
+        NearField{bins,tint}
+    }
+
+    fn collect(&self,tree:&RayTree,key:u64,point:P)->Bin {
+        let mut list=Vec::new();
+        let rad=REACH+0.5+0.002;
+        let mut i=0;
+        while i<tree.nodes.len() {
+            let node=tree.nodes[i];
+            let mut can_reach=true;
+            for k in 0..3 {
+                if node.bounds.high[k]<point[k]-rad || node.bounds.low[k]>point[k]+rad {
+                    can_reach=false;
+                }
+            }
+            if !can_reach {
+                i=if node.count>0 {i+1} else {node.offset as usize};
+                continue;
+            }
+            for j in 0..node.count {
+                let b=&tree.leaves[(node.offset+j) as usize];
+                let tag=if b.origin<0.0 {-1.0-b.origin} else {b.origin};
+                if tag==5925374.0 {continue;}
+                let h=b.size;
+                let area=(h.x*h.y).max((h.y*h.z).max(h.x*h.z));
+                if area<0.000021 {continue;}
+                let r=REACH.min(5.75*area.sqrt());
+                let q=[b.p.x-point[0],b.p.y-point[1],b.p.z-point[2]];
+                let (u,a,w)=(axis(b.u,h.x),axis(b.v,h.y),axis(b.w,h.z));
+                let dist=|n:P,half:f32| {
+                    let t=(q[0]*n[0]+q[1]*n[1]+q[2]*n[2]).abs();
+                    let reach=0.5*(n[0].abs()+n[1].abs()+n[2].abs());
+                    (t-half-reach-0.002).max(0.0)
+                };
+                let (x,y,z)=(dist(u,h.x),dist(a,h.y),dist(w,h.z));
+                if x*x+y*y+z*z>r*r {continue;}
+                let span=|k:usize|u[k].abs()*h.x+a[k].abs()*h.y+w[k].abs()*h.z;
+                let extent=[span(0),span(1),span(2)];
+                let half=|k:usize,high:u32| {
+                    let bound=extent[k]+r+0.0002;
+                    if q[k]>bound {high} else if q[k]< -bound {255^high} else {255}
+                };
+                let octants=half(0,0xaa)&half(1,0xcc)&half(2,0xf0);
+                list.push(Shape{center:q,extent,radius:r+0.0001,u,v:a,w,half:[h.x,h.y,h.z],
+                    tint:self.tint[(b.skin as usize)&63],falloff:1.0/(r*r),kind:b.kind,octants,profile:b.section});
+            }
+            i+=1;
+        }
+        Bin{key,list}
+    }
+
+    fn request<'a>(&'a self,tree:&RayTree,x:i32,y:i32,z:i32,center:P,scratch:&'a mut Bin)->&'a [Shape] {
+        let mask=(1u64<<20)-1;
+        let key=(((x as u64&mask)<<40)|((y as u64&mask)<<20)|(z as u64&mask))+1;
+        let at=((key^(key>>29)).wrapping_mul(0xd6e8feb86659fd93)>>49) as usize;
+        for offset in 0..12 {
+            let bin=self.bins[(at+offset)&(KEYS-1)].get_or_init(||self.collect(tree,key,center));
+            if bin.key==key {return &bin.list;}
+        }
+        *scratch=self.collect(tree,key,center);
+        &scratch.list
+    }
+}
+
+#[inline(always)]
+fn arc(s:F,c:F)->F {
+    let x=c.abs();
+    let r=lo(s,x)/hi(f(1.0e-16),hi(s,x));
+    let p=r*r;
+    let q=r*(f(0.999866)+p*(f(-0.3302995)+p*(f(0.180141)+p*(f(-0.085133)+p*f(0.0208351)))));
+    let q=s.simd_gt(x).select(f(1.570796327)-q,q);
+    c.simd_lt(f(0.0)).select(f(3.141592654)-q,q)
+}
+
+#[inline(never)]
+fn clipped(z:F,axis:V,x:F,u:V,a:F,y:F,t:V,b:F,n:V)->V {
+    let (nx,ny,nz)=(dot(n,u),dot(n,t),dot(n,axis));
+    let s=nx*x+ny*y+nz*z;
+    let c=nx*a;
+    let d=ny*b;
+    let factor=f(0.15915494309);
+    let sum=|l:F,r:F,down:F,up:F| {
+        let axial=(x+a)*r-(x-a)*l+(y+b)*up-(y-b)*down;
+        add(add(scale(u,z*(l-r)),scale(t,z*(down-up))),scale(axis,axial))
+    };
+    let area=|start:F,end:F,pos:F|{
+        let h=root(sq(pos)+sq(z));
+        arc(hi(f(0.0),end-start)*h,sq(h)+start*end)/h
+    };
+    if s.simd_gt(c.abs()+d.abs()).all() {
+        let flux=sum(area(y-b,y+b,x-a),area(y-b,y+b,x+a),area(x-a,x+a,y-b),area(x-a,x+a,y+b));
+        return scale(flux,factor);
+    }
+    let mut low=f(1.0e10);
+    let mut high=f(-1.0e10);
+    let mut edge=|coord:F,pos:F,half:F,l:F,r:F,horizontal:bool| {
+        let split=coord-half+f(2.0)*half*sat(l/sign(hi(f(0.000000001),(l-r).abs()),l-r));
+        let crosses=(l.simd_gt(f(0.0))&r.simd_lt(f(1.0e-37)))|(r.simd_gt(f(0.0))&l.simd_lt(f(1.0e-37)));
+        let distance=if horizontal {nx*pos-ny*split} else {nx*split-ny*pos};
+        low=crosses.select(lo(low,distance),low);
+        high=crosses.select(hi(high,distance),high);
+        area(l.simd_gt(f(0.0)).select(coord-half,split),r.simd_gt(f(0.0)).select(coord+half,split),pos)
+    };
+    let l=edge(y,x-a,b,s-c-d,s-c+d,false);
+    let r=edge(y,x+a,b,s+c-d,s+c+d,false);
+    let down=edge(x,y-b,a,s-c-d,s+c-d,true);
+    let up=edge(x,y+b,a,s-c+d,s+c+d,true);
+    let close=keep(arc(z*hi(f(0.0),high-low),sq(z)+low*high),high.simd_gt(low));
+    scale(add(sum(l,r,down,up),scale(n,close)),factor)
+}
+
+#[inline(always)]
+fn projected(mu:F,r2:F)->F {
+    let r=root(r2);
+    let q=sat(f(1.0)-mu.abs()/hi(f(0.00001),r));
+    let k=f(1.35619449)*root(hi(f(0.0),f(1.0)-r2));
+    let cut=f(0.5)*r*sq(q)/hi(f(0.00001),q+k);
+    r2*(hi(f(0.0),mu)+cut)
+}
+
+#[inline(always)]
+fn rectangular(b:&Shape,n:V,offset:V,side:V,h:V,chamfer:F,span:f32,bevel:F,live:M)->V {
+    let (u,t,w)=(point(b.u),point(b.v),point(b.w));
+    let zero=f(0.0);
+    let mut flux=gray(zero);
+    let mut panel=|z:F,dist:F,axis:V,x:F,a:V,r:F,y:F,e:V,s:F| {
+        let front=live&dist.simd_gt(f(0.00001));
+        if front.any() {
+        let face=scale(axis,sign(f(1.0),z));
+            let amount=clipped(hi(f(0.00001),dist),face,x,a,r,y,e,s,n);
+            flux=add(flux,mask(amount,front));
+        }
+    };
+    panel(offset.x,side.x,u,offset.y,t,h.y,offset.z,w,hi(f(0.00001),h.z-chamfer*f(b.half[2])));
+    panel(offset.y,side.y,t,offset.z,w,h.z,offset.x,u,h.x);
+    panel(offset.z,side.z,w,offset.x,u,hi(f(0.00001),h.x-chamfer*f(b.half[0])),offset.y,t,h.y);
+    if b.kind==3 && (live&bevel.simd_gt(f(0.00001))&chamfer.simd_gt(f(0.00001))).any() {
+        let x=scale(u,sign(f(1.0),offset.x));
+        let z=scale(w,sign(f(1.0),offset.z));
+        let axis=scale(add(scale(x,f(b.half[2])),scale(z,f(b.half[0]))),f(1.0/span));
+        let along=scale(sub(scale(x,f(b.half[0])),scale(z,f(b.half[2]))),f(1.0/span));
+        let diff=0.5*(b.half[0]*b.half[0]-b.half[2]*b.half[2]);
+        let centre=(side.x*f(b.half[0])-side.z*f(b.half[2])+chamfer*f(diff))/f(span);
+        panel(f(1.0),keep(bevel,chamfer.simd_gt(f(0.00001))),axis,centre,along,chamfer*f(span*0.5),offset.y,t,h.y);
+    }
+    flux
+}
+
+#[inline(always)]
+fn cylindrical(b:&Shape,offset:V)->V {
+    let radial=add(scale(point(b.u),offset.x),scale(point(b.w),offset.z));
+    let rho=hi(f(0.00001),root(dot(radial,radial)));
+    let r=(b.half[0]*b.half[2]).sqrt();
+    let (plus,minus)=(rho+f(r),rho-f(r));
+    let tangent=root(hi(f(0.0),plus*minus));
+    let (y0,y1)=(offset.y-f(b.half[1]),offset.y+f(b.half[1]));
+    let turn=arc(tangent*f(2.0*b.half[1]),sq(tangent)+y0*y1);
+    let beta=arc(tangent,f(r));
+    let mut x=keep((f(r)/rho)*turn,minus.simd_gt(f(0.0)));
+    let mut z=f(0.0);
+    let mut rim=|y:F,sign:F| {
+        let cap=(y*sign).simd_lt(f(0.0));
+        let (a,t)=(sq(minus)+sq(y),sq(plus)+sq(y));
+        let d=hi(f(0.00000001),root(a*t));
+        let angle=arc(root(hi(f(0.0),minus*t)),root(plus*a));
+        let cut=cap.select(f(3.141592654),f(0.0));
+        let m=(f(2.0)*angle-cut)/d;
+        let sum=sq(rho)+sq(y)+f(r*r);
+        let q=f(0.5)*(sum*m-(beta-cut));
+        let q=minus.simd_gt(f(0.0)).select(q,-cut*(f(2.0*r*r)*sq(rho))/hi(f(1.0e-19),d*(sum+d)));
+        x=x+sign*y*q/rho;
+        z=z+sign*(f(r*r)*m-q);
+    };
+    rim(y1,f(1.0));
+    rim(y0,f(-1.0));
+    scale(add(scale(radial,x/rho),scale(point(b.v),z)),f(0.31830988618))
+}
+
+#[inline(always)]
+fn spherical(b:&Shape,offset:V)->V {
+    let [x,y,z]=b.half;
+    let radius=hi(f(0.000001),dot(offset,offset));
+    let area=mul(offset,vec3(y*z,x*z,x*y));
+    let gradient=mul(offset,vec3(1.0/(x*x),1.0/(y*y),1.0/(z*z)));
+    let plane=root(dot(area,area)/radius);
+    let tail=radius*(f(1.0)-f(1.0)/hi(f(1.0),dot(gradient,offset)));
+    let factor=plane/hi(f(0.00000001),plane+tail);
+    let along=unit(blend(scale(offset,f(1.0)/root(radius)),unit(gradient),factor));
+    scale(add(add(scale(point(b.u),along.x),scale(point(b.v),along.y)),scale(point(b.w),along.z)),factor)
+}
+
+#[inline(always)]
+fn sunlight(b:&Shape,omega:V,side:V,a:F,p:V,extent:F,pigment:f32,light:Sun)->V {
+    let (u,t,w)=(point(b.u),point(b.v),point(b.w));
+    let ray=rotate(omega,u,t,w);
+    let length=|p:F,d:F|p/hi(f(0.00001),d.abs());
+    let q=v(length(side.x,ray.x),length(side.y,ray.y),length(side.z,ray.z));
+    let axis=select(q.x.simd_gt(q.y),select(q.x.simd_gt(q.z),u,w),select(q.y.simd_gt(q.z),t,w));
+        let normal=scale(axis,sign(f(1.0),-dot(omega,axis)));
+    let range=hi(f(0.0),peak(q));
+    let power=a*smooth(0.004,0.024,a)*smooth(2.8,1.4,range)*f(0.96);
+    let power=power*smooth(0.00053,0.002,a*f(pigment));
+    let along=keep(range,power.simd_gt(f(0.0)));
+    let from=add(p,scale(omega,along));
+    let width=extent+along*f(0.195);
+    let mut energy=gray(f(0.0));
+    let mut receive=|beam:V,radiance:V,charts:[Option<&ShadowMap>;2]| {
+        let k=power*sat(dot(normal,beam));
+        let amount=k*(f(pigment)*peak(radiance));
+        let active=amount.simd_gt(f(0.00012));
+        if !active.any() {return;}
+        let vis=hull_visibility(charts[0],charts[1],from,mask(normal,active),width);
+        let incoming=scale(radiance,keep(k*vis*smooth(0.00012,0.00053,amount),active));
+        energy=add(energy,incoming);
+    };
+    receive(light.key,light.primary,light.main);
+    receive(light.second,light.companion,light.fill);
+    mul(energy,point(b.tint))
+}
+
+impl NearField {
+    pub fn query(&self,tree:&RayTree,p:V,n:V,reflected:V,rough:F,extent:F,valid:F,light:Sun)->Field {
+        let zero=f(0.0);
+        let one=f(1.0);
+        let mut field=Field{openness:one,gloss:one,profile:zero,direction:gray(zero),diffuse:gray(zero),sunlit:gray(zero)};
+        let (mut sum,mut largest,mut diagonal,mut aperture)=(zero,zero,zero,zero);
+        let used=valid.simd_gt(f(0.0001));
+        let q=mask(p,used);
+        let error=f(0.00072)+f(2.4e-7)*peak(abs(q));
+        let blur=hi(f(0.002),sq(sq(rough))*f(2.0));
+        let glossy=used&rough.simd_lt(f(0.675));
+        let horizon=abs(n);
+        let (ix,iy,iz)=(q.x.floor(),q.y.floor(),q.z.floor());
+        let mut pending=used.to_bitmask();
+        while pending!=0 {
+            let lane=pending.trailing_zeros() as usize;
+            let (x,y,z)=(ix[lane] as i32,iy[lane] as i32,iz[lane] as i32);
+            let near=|value:F,k:i32|(value-f(k as f32)).abs().simd_lt(f(0.5));
+            let selected=used&near(ix,x)&near(iy,y)&near(iz,z);
+            pending&= !selected.to_bitmask();
+            let center=[x as f32+0.5,y as f32+0.5,z as f32+0.5];
+            let local=sub(q,point(center));
+            let mut scratch=Bin{key:0,list:Vec::new()};
+            let bin=self.request(tree,x,y,z,center,&mut scratch);
+            let mut octants=255;
+            if bin.len()>24 {
+                let active=selected.to_bitmask();
+                let half=|x:F,high:u32| {
+                    let above=x.simd_gt(zero).to_bitmask()&active;
+                    if above==0 {255^high} else if above==active {high} else {255}
+                };
+                octants=half(local.x,0xaa)&half(local.y,0xcc)&half(local.z,0xf0);
+            }
+            for b in bin {
+                if b.octants&octants==0 {continue;}
+                let mut c=sub(point(b.center),local);
+                let bounds=point(b.extent);
+                let close=selected&peak(sub(abs(c),bounds)).simd_lt(f(b.radius))&
+                    (dot(c,n)+dot(horizon,bounds)).simd_gt(f(0.00071));
+                if !close.any() {continue;}
+                let (u,t,w)=(point(b.u),point(b.v),point(b.w));
+                let mut h=point(b.half);
+                let mut offset=rotate(c,u,t,w);
+                let mut chamfer=zero;
+                let [hx,hy,hz]=b.half;
+                if b.kind==3 {
+                    let section=b.profile;
+                    let level=lo(one,hi(f(-1.0),-offset.y/f(hy)));
+                    let x=level*f(hx*section.ox);
+                    let z=level*f(hz*section.oz);
+                    c=add(add(c,scale(u,x)),scale(w,z));
+                    offset.x=offset.x+x;
+                    offset.z=offset.z+z;
+                    h.x=f(hx)*(f(section.x)+level*f(section.dx));
+                    h.z=f(hz)*(f(section.z)+level*f(section.dz));
+                    chamfer=hi(zero,f(section.cut)+level*f(section.dc));
+                }
+                let side=sub(abs(offset),h);
+                let outside=v(hi(zero,side.x),hi(zero,side.y),hi(zero,side.z));
+                let mut d2=dot(outside,outside);
+                let mut bevel=zero;
+                let mut span=1.0;
+                if b.kind==1||b.kind==2 {
+                    let inverse=vec3(1.0/hx,if b.kind==1 {0.0} else {1.0/hy},1.0/hz);
+                    let q=mul(offset,inverse);
+                    let g=mul(q,inverse);
+                    let m=root(dot(q,q));
+                    let radial=sq(hi(zero,m-one)*m)/hi(f(0.0000001),dot(g,g));
+                    d2=hi(d2,radial+if b.kind==1 {sq(outside.y)} else {zero});
+                }
+                if b.kind==3 {
+                    span=(hx*hx+hz*hz).sqrt();
+                    bevel=(side.x*f(hz)+side.z*f(hx)+chamfer*f(hx*hz))/f(span);
+                    d2=hi(d2,sq(hi(zero,bevel))+sq(outside.y));
+                }
+                let fade=one-d2*f(b.falloff);
+                let bias=error+f(2.4e-7)*peak(h);
+                let live=close&fade.simd_gt(zero)&d2.simd_gt(sq(bias));
+                if !live.any() {continue;}
+                let cosine=rotate(n,u,t,w);
+                let top=dot(c,n)+dot(abs(cosine),h);
+                let live=live&top.simd_gt(f(0.0008));
+                if !live.any() {continue;}
+                let planar=b.kind==0||b.kind==3;
+                let flux=if planar {rectangular(b,n,offset,side,h,chamfer,span,bevel,live)}
+                    else if b.kind==1||b.kind==4 {cylindrical(b,offset)}
+                    else {spherical(b,offset)};
+                let m=root(dot(flux,flux));
+                let omega=scale(flux,one/hi(f(1.0e-7),m));
+                let r2=lo(one,m);
+                let t2=d2*f(1.0/(REACH*REACH));
+                let reach=root(t2);
+                let size=hi(r2,lo(f(0.87),peak(h)*f(0.87/REACH)));
+                let window=sq(one-t2)*sat(one-(f(2.35)-reach)*reach*size)*ease(sat(f(2.0)*fade));
+                let weight=keep(window*valid*ease(sat((top-f(0.0008))/(f(0.0027)+extent*f(0.1)))),live);
+                let mu=dot(omega,n);
+                let amount=weight*sat(if planar {dot(flux,n)} else {projected(mu,r2)});
+                let mut radial=(f(2.0)-f(2.5)*r2)*sq(mu)+f(1.5)*r2-one;
+                let low=hi(zero,f(2.0)*dot(c,n)-top);
+                if b.kind!=2 {
+                    let range=sq(top)+d2;
+                    let inverse=one/hi(f(1.0e-12),top*range);
+                    let upper=sq(top)*top*inverse;
+                    let band=upper*(one-reach)-one;
+                    radial=mix(band,radial,sat(f(4.0)*low*range*inverse));
+                }
+                field.profile=field.profile+amount*radial;
+                diagonal=diagonal+amount*amount;
+                aperture=aperture+amount*r2;
+                sum=sum+amount;
+                largest=hi(largest,amount);
+                field.direction=add(field.direction,scale(omega,amount));
+                field.diffuse=add(field.diffuse,scale(point(b.tint),amount));
+                let pigment=b.tint[0].max(b.tint[1].max(b.tint[2]));
+                if b.kind==0 && (amount.simd_gt(f(0.004))&(amount*f(pigment)).simd_gt(f(0.00053))).any() {
+                    field.sunlit=add(field.sunlit,sunlight(b,omega,side,amount,p,extent,pigment,light));
+                }
+                if glossy.any() {
+                    let angle=hi(zero,f(2.0)*(one-dot(reflected,omega)));
+                    let width=blur+f(2.0)*(one-root(hi(zero,one-r2)));
+                    field.gloss=field.gloss*(one-keep(weight,glossy)*sat(r2/width)*smooth(1.6,0.4,angle/width));
+                }
+            }
+        }
+        if !sum.simd_gt(zero).any() {return field;}
+        let pairs=hi(zero,sq(sum)-diagonal);
+        let spread=hi(zero,sq(sum)-dot(field.direction,field.direction));
+        let floor=largest+lo(largest,sum-largest)*sat(spread/hi(f(0.000001),pairs));
+        let cone=lo(aperture+f(0.05)*sum,diagonal+f(8.0)*(sum*largest-diagonal+spread));
+        let area=cone*sum+f(0.8)*spread;
+        let estimate=sum*area/hi(f(1.0e-12),area+f(1.05)*pairs*sum);
+        let covered=lo(sat(sum),hi(floor,estimate));
+        let gain=covered/hi(f(0.000001),sum);
+        field.openness=one-covered;
+        let limit=covered*field.openness;
+        field.profile=lo(limit,hi(-limit,field.profile*gain));
+        field.direction=scale(field.direction,gain);
+        field.diffuse=scale(field.diffuse,gain);
+        field.sunlit=scale(field.sunlit,gain);
+        field
+    }
+}

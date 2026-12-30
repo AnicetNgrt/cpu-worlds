@@ -1,0 +1,118 @@
+// Optional local PCR and PGE publication. Both consumers borrow identical
+// archive words. Read complete little-endian records without a second copy
+// of the full file, so a 4096-square crust fits comfortably in the process.
+use crate::{height,ocean_archive};
+use std::io::Read;
+use std::sync::OnceLock;
+
+type Status<T>=Result<T,&'static str>;
+
+pub struct Charts {
+    pub life:Option<crate::surface::Life<'static>>,
+    pub crust:u32,pub incision:Option<u32>,
+    pub survey:height::Plates<'static>,
+    pub pilot:ocean_archive::Archive<'static>,
+}
+
+static ACTIVE:OnceLock<Charts>=OnceLock::new();
+
+pub fn active()->Option<&'static Charts> {ACTIVE.get()}
+
+fn words(path:&str,erosion:bool)->Status<Vec<u32>> {
+    archive(path,erosion,false)
+}
+
+fn archive(path:&str,erosion:bool,vegetation:bool)->Status<Vec<u32>> {
+    let mut file=std::fs::File::open(path).map_err(|_|"Cannot open the physical chart.")?;
+    let info=file.metadata().map_err(|_|"Cannot inspect the physical chart.")?;
+    if !info.is_file() || info.len()<128 || info.len()%4!=0 {return Err("Expected a complete chart file.");}
+    let mut buffer=[0u8;16384];
+    file.read_exact(&mut buffer[..128]).map_err(|_|"Incomplete physical chart header.")?;
+    let mut header=[0u32;32];
+    for (i,p) in buffer[..128].chunks_exact(4).enumerate() {
+        header[i]=u32::from_le_bytes([p[0],p[1],p[2],p[3]]);
+    }
+    if header[1]!=1 || header[2]!=0 || header[4]!=10000000 || header[5]!=7790 {
+        return Err("The physical chart must name Pelagos.");
+    }
+    let n=header[3] as usize;
+    let (side,planes)=if vegetation {
+        if header[0]!=0x31455650 || !(7701..=7704).contains(&header[11])
+            || !(256..=4096).contains(&n) || n%2!=0 {
+            return Err("Expected a Pelagos PVE vegetation chart.");
+        }
+        (n+2,if header[11]>=7703 {3}else{2})
+    }else if erosion {
+        if header[0]!=0x31454750 || header[11]!=22001 || height::drainage_words(n)==0 {
+            return Err("Expected a model 22001 PGE incision chart.");
+        }
+        (n+1,3)
+    } else {
+        if header[0]!=0x31534c50 || header[11]!=7302 || !(256..=8192).contains(&n) || n%2!=0 {
+            return Err("Expected a model 7302 PCR crust.");
+        }
+        (n+2,2)
+    };
+    let count=32+side*side*planes;
+    if header[6] as usize!=planes || header[7] as usize!=side*side || info.len()!=count as u64*4 {
+        return Err("The chart geometry and file size differ.");
+    }
+    let mut table=Vec::with_capacity(count);
+    table.extend_from_slice(&header);
+    while table.len()<count {
+        let bytes=((count-table.len())*4).min(buffer.len());
+        file.read_exact(&mut buffer[..bytes]).map_err(|_|"Truncated physical chart.")?;
+        for p in buffer[..bytes].chunks_exact(4) {
+            table.push(u32::from_le_bytes([p[0],p[1],p[2],p[3]]));
+        }
+    }
+    if file.read(&mut buffer[..1]).map_err(|_|"Cannot confirm chart size.")?!=0 {
+        return Err("The chart changed during loading.");
+    }
+    Ok(table)
+}
+
+fn life_path(crust:bool)->Option<String> {
+    match crate::direct::publication("PERI_BIOSPHERE").ok_or(()) {
+        Ok(path)=>if path.is_empty() {None} else {Some(path)},
+        Err(_)=>if crust && std::fs::metadata("maps/life.pve").map_or(false,|f|f.is_file()) {
+            Some(String::from("maps/life.pve"))
+        }else{None},
+    }
+}
+
+fn load_life(crust:u32)->Status<Option<crate::surface::Life<'static>>> {
+    let Some(path)=life_path(true) else {return Ok(None);};
+    let pve=archive(&path,false,true)?;
+    let table=crate::surface::Life::parse(pve.leak(),crust)
+        .ok_or("PVE chart and PCR terrain or checksum differ.")?;
+    Ok(Some(table))
+}
+
+pub fn install(crust:&Option<String>,incision:&Option<String>)->Status<()> {
+    let Some(path)=crust else {
+        if life_path(false).is_some() {return Err("Supply a PCR crust with the PVE chart.");}
+        if incision.is_some() {return Err("Supply a PCR crust with the incision chart.");}
+        return Ok(());
+    };
+    if ACTIVE.get().is_some() {return Err("The physical charts are already installed.");}
+    let raw:&'static [u32]=words(path,false)?.leak();
+    let mut survey=height::Plates::open(raw).ok_or("Invalid PCR checksum or geometry.")?;
+    let mut pilot=ocean_archive::Archive::open(raw).ok_or("The pilot cannot read this PCR chart.")?;
+    let life=load_life(raw[10])?;
+    let mut hash=None;
+    let mut scratch=vec![0i32;height::DRAINAGE_SCRATCH];
+    if let Some(path)=incision {
+        let sheet:&'static [u32]=words(path,true)?.leak();
+        hash=Some(sheet[10]);
+        let storage=vec![0u32;height::drainage_words(sheet[3] as usize)].leak();
+        let drainage=height::Drainage::prepare(sheet,storage,&mut scratch)
+            .ok_or("Invalid PGE checksum or drainage profile.")?;
+        survey=survey.with_drainage(Box::leak(Box::new(drainage)));
+        pilot=pilot.with_incision(sheet,false).ok_or("The pilot cannot read this PGE chart.")?;
+    } else {
+        let fans=vec![0u32;height::FAN_SIZE].leak();
+        survey=survey.with_terraces(fans,&mut scratch).ok_or("Cannot generate Pelagos terraces.")?;
+    }
+    ACTIVE.set(Charts{life,survey,pilot,crust:raw[10],incision:hash}).map_err(|_|"The physical charts are already installed.")
+}

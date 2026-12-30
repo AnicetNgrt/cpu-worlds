@@ -1,0 +1,64 @@
+// Per-camera controls for the embedded ring and shepherd corridors.
+// The ordinary layer already owns the spectrum and default grain bands.
+use crate::{layer,shadow};
+
+pub const CLAST: u32 = 1;
+pub const DRIFT: u32 = 2;
+pub const SURVEY: u32 = 4;
+pub const FOCUSED: u32 = 16;
+
+fn word(c: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([c[i],c[i+1],c[i+2],c[i+3]])
+}
+
+fn scalar(c: &[u8], i: usize) -> f32 { f32::from_bits(word(c,i)) }
+
+fn double(c: &[u8], i: usize) -> f64 {
+    f64::from_bits(word(c,i) as u64 | ((word(c,i+4) as u64)<<32))
+}
+
+fn axis(c: &[u8], i: usize) -> [f32;3] {
+    [scalar(c,i),scalar(c,i+4),scalar(c,i+8)]
+}
+
+// The last ship slot is available for this double residual only when the
+// packet contains fewer than 16 ordinary ship records.
+pub fn precise_time(c: &[u8]) -> f64 {
+    let t = scalar(c,8) as f64;
+    let tag = word(c,704);
+    if word(c,64)<16 && (tag==0x31544f4d || tag==0x31534d54) {
+        t+(scalar(c,680) as f64+scalar(c,684) as f64)
+    } else { t }
+}
+
+pub fn eye(c: &[u8]) -> [f64;3] {
+    if word(c,708)==1 {
+        [double(c,712),double(c,720),double(c,728)]
+    } else {
+        [scalar(c,16) as f64-24.0,scalar(c,20) as f64-6.0,scalar(c,24) as f64-69.0]
+    }
+}
+
+// Run once after layer::setup or layer::retarget and before sharing a plan.
+// A later retarget always restores the worker's default layer settings.
+pub fn prepare(c: &[u8], scene: &mut layer::Layer, flags: u32, samples: u32) -> bool {
+    if c.len()<736 || word(c,64)>16 || flags & !(CLAST|DRIFT|SURVEY|FOCUSED)!=0 { return false; }
+    if !matches!(samples,0|1|4|8|12|16) { return false; }
+    let lens = shadow::Lens {
+        width: word(c,0) as i32, height: word(c,4) as i32, tan_half: scalar(c,12),
+        forward: axis(c,28), right: axis(c,40), up: axis(c,52),
+    };
+    if lens.width<=0 || lens.height<=0 || !(lens.tan_half>0.0 && lens.tan_half.is_finite()) { return false; }
+    if flags & FOCUSED != 0 {
+        let time = precise_time(c);
+        let shift = if word(c,708)==1 { scalar(c,8) as f64-time } else { 0.0 };
+        let lights = scene.rings.ring.lights;
+        scene.rings = shadow::View::focused(eye(c),shift,time,lights,lens);
+    }
+    if flags & (CLAST|DRIFT) != 0 {
+        scene.rings.set_grains(flags&CLAST!=0,flags&DRIFT!=0);
+    }
+    if flags & SURVEY != 0 { scene.rings.survey(lens); }
+    scene.detector = scene.rings.aperture(lens,samples);
+    true
+}

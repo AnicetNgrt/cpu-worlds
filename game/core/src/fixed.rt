@@ -1,0 +1,46 @@
+// Optional owner for a render process that fixes ring controls at launch.
+// The spectrum survives retargeting. The camera, grains, detector, survey
+// and stellar pair remain specific to the current frame.
+use crate::{close,layer,orbit_fast,weather};
+
+pub struct Fixed {
+    saved: Option<layer::Layer>,
+    settings: layer::RingOptions,
+    survey: bool,
+}
+
+fn word(c: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([c[i],c[i+1],c[i+2],c[i+3]])
+}
+
+impl Fixed {
+    pub fn new(flags: u32, samples: u32) -> Option<Fixed> {
+        if flags & !(close::CLAST|close::DRIFT|close::SURVEY|close::FOCUSED)!=0
+            || !matches!(samples,0|1|4|8|12|16) { return None; }
+        let settings = layer::RingOptions {
+            samples,
+            focused: flags&close::FOCUSED!=0,
+            clast: flags&close::CLAST!=0,
+            drift: flags&close::DRIFT!=0,
+        };
+        Some(Fixed { saved: None, settings, survey: flags&close::SURVEY!=0 })
+    }
+
+    pub fn frame<'a>(&'a mut self, c: &[u8], state: &'a mut weather::Weather) -> Option<weather::Frame<'a>> {
+        self.live_frame(c,state,None)
+    }
+    pub fn live_frame<'a>(&'a mut self,c:&[u8],state:&'a mut weather::Weather,
+        field:Option<weather::Published<'a>>)->Option<weather::Frame<'a>> {
+        if c.len()<736 || word(c,64)>16 || word(c,0) as i32<=0 || word(c,4) as i32<=0 { return None; }
+        let half = f32::from_bits(word(c,12));
+        if !(half>0.0 && half.is_finite()) { return None; }
+        if let Some(scene) = self.saved.as_mut() { layer::retarget(scene,c); }
+        else { self.saved = Some(layer::setup_with(c,self.settings)); }
+        let scene = self.saved.as_mut()?;
+        if self.survey { layer::survey(scene,c); }
+        match state.published(c,scene,field) {
+            Some(p) => Some(weather::Frame::Pressure(scene,p)),
+            None => Some(weather::Frame::Orbit(orbit_fast::Plan::new(scene))),
+        }
+    }
+}

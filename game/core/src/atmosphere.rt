@@ -1,0 +1,445 @@
+// The scene adapter keeps frame state separate from immutable spectra.
+// Pair with the native math, bounds, sun, haze, shadow, giant and aurelia modules.
+use crate::math::*;
+use crate::{aurelia,bounds,haze,shadow,sun};
+use core::simd::prelude::*;
+
+pub const FAR: f32 = 100000.0;
+
+#[derive(Clone,Copy)]
+pub struct Mode {
+    pub solar: bool, pub travelling: bool, pub compact: bool, pub stellar_limb: bool, pub solar_limb: bool,
+    pub limb: u32, pub air_transit: bool, pub linear: bool,
+    pub wing: u32, pub terrain_wing: bool, pub starlight: f32,
+}
+
+pub fn fixed() -> Mode {
+    Mode { solar:false, travelling:false, compact:false, stellar_limb:false, solar_limb:false,
+        limb:0, air_transit:false, linear:false, wing:0, terrain_wing:false, starlight:1.0 }
+}
+
+#[derive(Clone, Copy)]
+pub struct Camera {
+    pub view: bounds::Camera, pub near: i32, pub eye: [f64;3], pub seconds: f64,
+    pub solar_offset: f64, pub rate: f64,
+}
+
+fn word(bytes: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([bytes[i],bytes[i+1],bytes[i+2],bytes[i+3]])
+}
+
+fn scalar(bytes: &[u8], i: usize) -> f32 { f32::from_bits(word(bytes,i)) }
+
+fn double(bytes: &[u8], i: usize) -> f64 {
+    f64::from_bits((word(bytes,i) as u64)|((word(bytes,i+4) as u64)<<32))
+}
+
+fn axis(bytes: &[u8], i: usize) -> bounds::Vec {
+    bounds::Vec { x:scalar(bytes,i), y:scalar(bytes,i+4), z:scalar(bytes,i+8) }
+}
+
+fn widen(v: bounds::Vec) -> [f64;3] { [v.x as f64,v.y as f64,v.z as f64] }
+fn wide(v: [f64;3]) -> V { vec3(v[0] as f32,v[1] as f32,v[2] as f32) }
+fn minus(a: [f64;3], b: [f64;3]) -> [f64;3] { [a[0]-b[0],a[1]-b[1],a[2]-b[2]] }
+fn times(a: [f64;3], k: f64) -> [f64;3] { [a[0]*k,a[1]*k,a[2]*k] }
+
+pub fn decode(bytes: &[u8]) -> Option<Camera> {
+    if bytes.len() < 736 { return None; }
+    let view = bounds::Camera {
+        w:word(bytes,0) as i32, h:word(bytes,4) as i32,
+        time:scalar(bytes,8), tan_half:scalar(bytes,12),
+        pos:axis(bytes,16), forward:axis(bytes,28), right:axis(bytes,40), up:axis(bytes,52),
+    };
+    let count = word(bytes,64);
+    let near = word(bytes,708) as i32;
+    if view.w <= 0 || view.h <= 0 || count > 16 || near >= 5 || near == -2 { return None; }
+    let eye = [double(bytes,712),double(bytes,720),double(bytes,728)];
+    let mut seconds = view.time as f64;
+    let mut solar_offset = 0.0;
+    let mut rate = 1.0;
+    let tag = word(bytes,704);
+    if count < 16 && (tag == 0x31544f4d || tag == 0x31534d54) {
+        seconds += scalar(bytes,680) as f64+scalar(bytes,684) as f64;
+        let speed = scalar(bytes,700);
+        let offset = scalar(bytes,692) as f64+scalar(bytes,696) as f64;
+        if scalar(bytes,688) == 42421.0 && speed >= 1.0 && speed <= 30.0
+                && offset.is_finite() && seconds.is_finite() {
+            solar_offset = offset;
+            rate = speed as f64;
+        }
+    }
+    Some(Camera { view, near, eye, seconds, solar_offset, rate })
+}
+
+impl Camera {
+    pub fn date(&self, raw: f64) -> f64 {
+        if self.rate == 1.0 {
+            if self.solar_offset == 0.0 { return raw; }
+            return raw+self.solar_offset;
+        }
+        raw+self.solar_offset+(raw-self.seconds)*(self.rate-1.0)
+    }
+
+    pub fn ray(&self, x: i32, y: i32) -> (V,F) {
+        let c = self.view;
+        let row = begin_row(c.w,c.h,c.tan_half,bounds::broadcast(c.forward),
+            bounds::broadcast(c.right),bounds::broadcast(c.up),y);
+        rays(row,x)
+    }
+}
+
+fn local(origin: sun::Pose, p: sun::D) -> sun::D {
+    times(sun::inverse(origin.local,minus(p,origin.center)),1.0e-6)
+}
+
+pub fn transit_frame(date: f64, compact: bool, limb: bool) -> haze::TransitFrame {
+    let origin = sun::position_solar(0,date,compact);
+    let stars = sun::stars_solar(date);
+    let lamps = sun::apparent(origin,stars,limb);
+    let mut key = haze::Emitter::new(wide(local(origin,stars[0])),lamps.main_angle as f32);
+    let mut rim = haze::Emitter::new(wide(local(origin,stars[1])),lamps.amber_angle as f32);
+    let mut pole = gray(f(0.0));
+    for id in 1..5 {
+        let body = sun::position_solar(id as i32,date,compact);
+        let centre = local(origin,body.center);
+        if id == 1 {
+            let unit = 1.0/(0.28f64*0.28+0.94*0.94+0.20*0.20).sqrt();
+            let axis = sun::forward(body.local,times([-0.28,0.94,0.20],unit));
+            pole = wide(sun::inverse(origin.local,axis));
+        }
+        key.include(id,centre,lamps.key);
+        rim.include(id,centre,lamps.amber);
+    }
+    haze::TransitFrame { pole, key, rim }
+}
+
+pub struct Tables {
+    pub sea: haze::Daylight, pub ice: haze::Daylight, pub remote: haze::TransitMap,
+}
+
+impl Tables {
+    pub fn new(map: &shadow::Spectrum) -> Tables {
+        Tables {
+            sea:haze::Daylight::new(false), ice:haze::Daylight::new(true),
+            remote:haze::TransitMap::new(&map.optical,&map.mineral),
+        }
+    }
+}
+
+pub fn lights(solar: sun::Light, mode: Mode) -> haze::Lamps {
+    // The legacy fixed axes use f32 normalization in maps.hpp, whereas
+    // ephemeris::legacy has f64 directions for the photosphere detector.
+    let key = if mode.solar { wide(solar.key) } else { norm(vec3(-0.82,0.34,-0.085)) };
+    let rim = if mode.solar { wide(solar.amber) } else { norm(vec3(-0.39,0.20,1.0)) };
+    let a = if mode.solar { solar.main_flux as f32 } else { 1.0 };
+    let b = if mode.solar { solar.amber_flux as f32 } else { 1.0 };
+    haze::Lamps { key, rim, primary:scale(vec3(1.0,0.944,0.843),f(a)),
+        amber:scale(scale(vec3(1.33,0.863,0.527),f(0.112)),f(b)),
+        solar:mode.solar, linear:mode.solar && mode.linear, travelling:mode.travelling,
+        transit:mode.solar && mode.stellar_limb,
+        key_angle:solar.main_angle as f32, rim_angle:solar.amber_angle as f32 }
+}
+
+pub struct Weather<'a> {
+    pub pelagos: haze::Ocean<'a>,
+    pub vesper: haze::Dynamic<'a>, pub glacia: haze::Dynamic<'a>,
+}
+
+impl<'a> Weather<'a> {
+    pub fn surface_air(&self, id: usize, time: f32) -> Option<haze::SurfaceAir<'a>> {
+        match id {
+            3 => Some(self.vesper.surface_air(time)),
+            4 => Some(self.glacia.surface_air(time)),
+            _ => None,
+        }
+    }
+}
+
+pub struct Frame {
+    pub camera: Camera, pub mode: Mode, pub observer: i32, pub charts: bounds::Family,
+    pub projected: bounds::Projected, pub stellar: [sun::Light;5], pub lamps: [haze::Lamps;5],
+    pub binary: sun::Binary, pub observatory: Option<sun::Observatory>, pub wing: Option<sun::Wing>,
+    pub transfer: Option<haze::TransitFrame>, pub pelagos: haze::Pelagos,
+    pub vesper: haze::StaticAir, pub glacia: haze::StaticAir,
+}
+
+fn eye_position(cam: Camera, charts: &bounds::Family, id: usize) -> [f64;3] {
+    if cam.near == id as i32 { return cam.eye; }
+    minus(widen(charts.views[id].pos),widen(bounds::WORLD[id].pos))
+}
+
+pub fn prepare(packet: &[u8], mode: Mode, tables: &Tables) -> Option<Frame> {
+    let camera = match decode(packet) { Some(c) => c, None => return None };
+    let cam = camera.view;
+    let observer = if mode.solar { bounds::observing(cam,camera.near,mode.travelling) } else { camera.near };
+    let date = camera.date(camera.seconds);
+    let eye = bounds::Precise { x:camera.eye[0], y:camera.eye[1], z:camera.eye[2] };
+    let charts = bounds::family(cam,observer,camera.near,eye,date,mode.travelling,mode.compact);
+    let projected = bounds::project_all(&charts.views,charts.enabled,0,cam.h);
+    let legacy = sun::legacy();
+    let mut stellar = [legacy;5];
+    let mut lamps = [lights(legacy,mode);5];
+    if mode.solar {
+        for i in 0..5 {
+            stellar[i] = sun::sample_solar(i as i32,date,mode.compact,mode.solar_limb);
+            lamps[i] = lights(stellar[i],mode);
+        }
+    }
+    let current = if !mode.solar {legacy} else if observer >= 0 && observer < 5 {
+        stellar[observer as usize]
+    } else { sun::sample_solar(observer,date,mode.compact,mode.solar_limb) };
+    let binary = sun::binary(&current);
+    let mut observatory = None;
+    let mut wing = None;
+    if mode.travelling {
+        let detector = sun::Detector { right:widen(cam.right), up:widen(cam.up),
+            forward:widen(cam.forward), pitch:0.0, width:cam.w, height:cam.h, apparent:None };
+        let rel = sun::relative_eye(observer,widen(cam.pos),camera.near,camera.eye);
+        let mut scope = sun::begin(observer,date,mode.compact,mode.solar_limb,mode.wing,rel,detector,cam.tan_half);
+        if mode.wing == 3 {
+            wing = Some(sun::apply_wing(&mut scope,observer,date,mode.compact,rel,camera.near,
+                mode.terrain_wing,&tables.remote.charts,haze::opening,haze::orbital));
+        }
+        observatory = Some(scope);
+    }
+    let mut transfer = None;
+    if mode.air_transit && mode.solar && mode.travelling {
+        let transit = transit_frame(date,mode.compact,mode.solar_limb);
+        if transit.key.count > 0 || transit.rim.count > 0 { transfer = Some(transit); }
+    }
+    let energy = if mode.limb > 1 { haze::ZENITH*mode.starlight } else { 0.0 };
+    let pelagos = haze::Pelagos::new(eye_position(camera,&charts,0),camera.seconds,lamps[0],
+        bounds::broadcast(charts.views[0].right),bounds::broadcast(charts.views[0].up),energy);
+    let vesper = haze::StaticAir::new(true,eye_position(camera,&charts,3),lamps[3].key,camera.seconds,mode.solar);
+    let glacia = haze::StaticAir::new(false,eye_position(camera,&charts,4),lamps[4].key,camera.seconds,mode.solar);
+    Some(Frame { camera, mode, observer, charts, projected, stellar, lamps, binary,
+        observatory, wing, transfer, pelagos, vesper, glacia })
+}
+
+impl Frame {
+    pub fn weather<'a>(&'a self, tables: &'a Tables, history: haze::History<'a>) -> Weather<'a> {
+        let c = self.camera;
+        let flux = [self.stellar[0].main_flux as f32,self.stellar[0].amber_flux as f32];
+        Weather {
+            pelagos:haze::Ocean::new(&self.pelagos,history,c.seconds,c.solar_offset,&tables.sea,flux),
+            vesper:haze::Dynamic::new(self.vesper,history,c.seconds,c.solar_offset,&tables.ice,self.lamps[3]),
+            glacia:haze::Dynamic::new(self.glacia,history,c.seconds,c.solar_offset,&tables.ice,self.lamps[4]),
+        }
+    }
+
+    pub fn eye(&self, id: usize) -> [f64;3] { eye_position(self.camera,&self.charts,id) }
+
+    pub fn row(&self, y: i32) -> bounds::Spans {
+        bounds::chart_row(self.camera.view,&self.charts,&self.projected,y)
+    }
+
+    pub fn sky(&self, d: V, pixel: F, linear_sky: V, x: i32, y: i32, terrain: Option<&sun::Terrain>) -> V {
+        if let Some(scope) = &self.observatory {
+            return sun::sky(scope,d,pixel,linear_sky,x,y,terrain,self.mode.starlight);
+        }
+        sun::star(d,pixel,linear_sky,&self.binary)
+    }
+
+    pub fn air(&self, tables: &Tables, body: usize, d: V, depth: F, pixel: F,
+               colour: V, celestial: F, illuminated: F) -> V {
+        self.air_with(tables,body,d,depth,pixel,colour,celestial,illuminated,None)
+    }
+
+    pub fn air_with(&self, tables: &Tables, body: usize, d: V, depth: F, pixel: F,
+                    colour: V, celestial: F, illuminated: F, weather: Option<&Weather>) -> V {
+        let ray = bounds::turn_ray(self.charts.lens[body],d);
+        if body == 0 {
+            let remote = match &self.transfer {
+                Some(frame) => Some(haze::Transit { map:&tables.remote, frame }),
+                None => None,
+            };
+            if let Some(active) = weather {
+                return active.pelagos.apply(ray,depth,pixel,colour,celestial,illuminated,remote.as_ref());
+            }
+            return self.pelagos.apply_with(&tables.sea,ray,depth,pixel,colour,celestial,
+                illuminated,remote.as_ref());
+        }
+        if let Some(active) = weather {
+            if body == 3 { return active.vesper.apply(ray,depth,pixel,colour,celestial,illuminated); }
+            if body == 4 { return active.glacia.apply(ray,depth,pixel,colour,celestial,illuminated); }
+        }
+        if body == 3 {
+            return haze::static_air(&self.vesper,ray,depth,pixel,colour,celestial,illuminated);
+        }
+        if body == 4 {
+            return haze::static_air(&self.glacia,ray,depth,pixel,colour,celestial,illuminated);
+        }
+        colour
+    }
+}
+
+fn write_axis(packet: &mut [u8], i: usize, a: bounds::Vec) {
+    packet[i..i+4].copy_from_slice(&a.x.to_bits().to_le_bytes());
+    packet[i+4..i+8].copy_from_slice(&a.y.to_bits().to_le_bytes());
+    packet[i+8..i+12].copy_from_slice(&a.z.to_bits().to_le_bytes());
+}
+
+// Keep the camera residual and solar record when changing planet charts.
+pub fn retarget(layer: &mut aurelia::Layer, packet: &[u8], frame: &Frame) {
+    if frame.charts.lens[1].rotated {
+        let q = frame.charts.views[1];
+        let mut encoded = [0u8;736];
+        encoded.copy_from_slice(&packet[..736]);
+        write_axis(&mut encoded,16,q.pos);
+        write_axis(&mut encoded,28,q.forward);
+        write_axis(&mut encoded,40,q.right);
+        write_axis(&mut encoded,52,q.up);
+        encoded[64..68].copy_from_slice(&0u32.to_le_bytes());
+        encoded[708..712].copy_from_slice(&(-17i32).to_le_bytes());
+        if word(packet,64) == 16 {
+            for i in 668..708 { encoded[i] = 0; }
+        } else if word(packet,704) == 0x31544f4d {
+            write_axis(&mut encoded,668,bounds::turn(frame.charts.lens[1],axis(packet,668)));
+        }
+        aurelia::retarget(layer,&encoded);
+    } else {
+        aurelia::retarget(layer,packet);
+    }
+    if frame.mode.solar {
+        let q = frame.stellar[1];
+        aurelia::stellar(layer,q.key,q.amber,[q.main_flux,q.amber_flux],[q.main_angle,q.amber_angle]);
+    }
+}
+
+// One terrain contact from bounds::trace and the body material stage.
+// The caller feeds scene depths after water, swell and ice displacement.
+#[derive(Clone,Copy)]
+pub struct Ground { pub rgb: V, pub coverage: F, pub depth: F, pub illuminated: F }
+
+#[derive(Clone,Copy)]
+pub struct Pixel { pub rgb: V, pub depth: F, pub trans: F, pub dust: F }
+
+pub struct Scene {
+    pub tables: Tables, pub frame: Frame, pub giant: aurelia::Layer,
+}
+
+impl Scene {
+    pub fn new(packet: &[u8], mode: Mode) -> Option<Scene> {
+        if decode(packet).is_none() { return None; }
+        let mut giant = aurelia::setup(packet);
+        let tables = Tables::new(&giant.spectrum);
+        let frame = match prepare(packet,mode,&tables) { Some(q) => q, None => return None };
+        retarget(&mut giant,packet,&frame);
+        Some(Scene { tables, frame, giant })
+    }
+
+    pub fn update(&mut self, packet: &[u8], mode: Mode) -> bool {
+        let next = match prepare(packet,mode,&self.tables) { Some(q) => q, None => return false };
+        retarget(&mut self.giant,packet,&next);
+        self.frame = next;
+        true
+    }
+
+    // Surface packets are indexed by world id. Contacts have already been
+    // clipped and shaded by their local terrain and material stages.
+    pub fn paint(&self, spans: &bounds::Spans, x: i32, y: i32, linear_sky: V,
+                 terrain: &[Option<Ground>;5], aperture: Option<&sun::Terrain>,
+                 giant_pressure: Option<&aurelia::Pressure>) -> Pixel {
+        self.paint_with(spans,x,y,linear_sky,terrain,aperture,giant_pressure,None)
+    }
+
+    pub fn paint_with(&self, spans: &bounds::Spans, x: i32, y: i32, linear_sky: V,
+                 terrain: &[Option<Ground>;5], aperture: Option<&sun::Terrain>,
+                 giant_pressure: Option<&aurelia::Pressure>, weather: Option<&Weather>) -> Pixel {
+        self.paint_from(spans,x,y,linear_sky,aperture,giant_pressure,weather,|id,_,_,_| terrain[id])
+    }
+
+    // Trace only visible bodies, in the same rotating frame used by air.
+    // The callback receives body index, turned ray, width and the current
+    // transmission. Terrain may update the packet through a captured state.
+    pub fn paint_from<G>(&self, spans: &bounds::Spans, x: i32, y: i32, linear_sky: V,
+                 aperture: Option<&sun::Terrain>, giant_pressure: Option<&aurelia::Pressure>,
+                 weather: Option<&Weather>, mut terrain: G) -> Pixel
+    where G: FnMut(usize,V,F,F) -> Option<Ground> {
+        let frame = &self.frame;
+        let (d,pixel) = frame.camera.ray(x,y);
+        let mut colour = gray(f(0.0));
+        let mut depth = f(FAR);
+        let mut trans = f(1.0);
+        let mut illuminated = f(0.0);
+        let mut gas = false;
+        for i in 0..spans.count as usize {
+            let item = spans.active[i];
+            if !bounds::packet(item,x) { continue; }
+            let id = item.id as usize;
+            if id == 1 { gas = true; continue; }
+            if !trans.simd_gt(f(0.0)).any() { continue; }
+            let ray = bounds::turn_ray(frame.charts.lens[id],d);
+            let p = bounds::broadcast(bounds::offset(frame.charts.views[id].pos,bounds::WORLD[id].pos));
+            if let Some(q) = terrain(id,ray,pixel,trans) {
+                colour = add(colour,scale(q.rgb,trans*q.coverage));
+                trans = trans*(f(1.0)-q.coverage);
+                depth = q.coverage.simd_gt(f(0.5)).select(q.depth,depth);
+                if item.id == frame.camera.near { illuminated = q.illuminated; }
+            }
+            let lamp = frame.lamps[id];
+            colour = haze::limb(id,p,ray,colour,trans,lamp.key,lamp.rim,frame.mode.limb > 0,false,weather.is_some());
+        }
+        if trans.simd_gt(f(0.0)).any() {
+            colour = add(colour,scale(frame.sky(d,pixel,linear_sky,x,y,aperture),trans));
+        }
+        let disc = bounds::row(spans.annulus,y) && bounds::packet(spans.annulus,x);
+        let mut dust = f(0.0);
+        // Atmospheres behind the ring system are resolved before the gas
+        // giant. Nearer atmospheres receive the integrated ring opacity.
+        let mut j = spans.count;
+        for pass in 0..2 {
+            let stop = if pass == 0 { spans.front } else { 0 };
+            while j > stop {
+                j -= 1;
+                let b = spans.active[j as usize];
+                if b.id == 1 || b.id == 2 || !bounds::packet(b,x) { continue; }
+                let lit = depth.simd_lt(f(FAR)).select(f(1.0),dust);
+                let accounted = if b.id == frame.camera.near { illuminated } else { f(0.0) };
+                colour = frame.air_with(&self.tables,b.id as usize,d,depth,pixel,colour,lit,accounted,weather);
+            }
+            if pass == 0 && (gas || disc) {
+                let ray = bounds::turn_ray(frame.charts.lens[1],d);
+                let q = aurelia::composite(ray,pixel,colour,depth,&self.giant,giant_pressure,gas,disc);
+                colour = q.0;
+                depth = q.1;
+                dust = q.2;
+            }
+        }
+        Pixel { rgb:colour, depth, trans, dust }
+    }
+}
+
+pub fn survey_charts(packet:&[u8],navigation:u32)->Option<bounds::Family> {
+    if packet.len()<736 {return None;}
+    let mut raw=[0u8;736];
+    raw.copy_from_slice(&packet[..736]);
+    let near=word(packet,708) as i32;
+    // The station and distant observer are not terrestrial ground charts.
+    if near==5 || near == -2 {raw[708..712].copy_from_slice(&(-1i32).to_le_bytes());}
+    let c=decode(&raw)?;
+    let eye=bounds::Precise{x:c.eye[0],y:c.eye[1],z:c.eye[2]};
+    let observer=if near==5 {5} else {bounds::observing(c.view,c.near,true)};
+    Some(bounds::family(c.view,observer,c.near,eye,c.date(c.seconds),
+                        navigation!=0 && near != -2,navigation==2))
+}
+pub fn chart_wire(packet:&[u8],family:&bounds::Family,id:usize)->[u8;736] {
+    let mut encoded=[0u8;736];
+    encoded.copy_from_slice(&packet[..736]);
+    if family.lens[id].rotated {
+        let q=family.views[id];
+        let sector=if id==2 {0} else {id as i32};
+        write_axis(&mut encoded,16,q.pos);
+        write_axis(&mut encoded,28,q.forward);
+        write_axis(&mut encoded,40,q.right);
+        write_axis(&mut encoded,52,q.up);
+        encoded[64..68].copy_from_slice(&0u32.to_le_bytes());
+        encoded[708..712].copy_from_slice(&(-16i32-sector).to_le_bytes());
+        if word(packet,64) == 16 {
+            for i in 668..708 { encoded[i] = 0; }
+        } else if word(packet,704) == 0x31544f4d {
+            write_axis(&mut encoded,668,bounds::turn(family.lens[id],axis(packet,668)));
+        }
+    }
+    encoded
+}

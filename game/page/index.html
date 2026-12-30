@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080c12">
+  <meta name="referrer" content="no-referrer">
+  <title>Perihelion · Flight deck</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="preload" href="FunnelDisplay-500.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="zoom.css">
+  <script defer src="delta.js"></script>
+  <script defer src="metadata.js"></script>
+  <script defer src="tiles.js"></script>
+  <script defer src="aim.js"></script>
+  <script defer src="zoom.js"></script>
+  <script defer src="loadmap.js"></script>
+<script defer src="flight.js"></script>
+</head>
+<body>
+  <svg aria-hidden="true" class="icons" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="planet" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M5 10c-6 5-6 10 5 5S27 4 19 6"/></symbol>
+    <symbol id="pilot" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-1a7 5 0 0 1 14 0v1M16 5a3.5 3.5 0 0 1 0 7m2 3a5 4 0 0 1 4 4v1"/></symbol>
+    <symbol id="fullscreen" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></symbol>
+    <symbol id="windowed" viewBox="0 0 24 24"><path d="M3 9h5V4m8 0v5h5M3 15h5v5m8 0v-5h5"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2"/><path d="M5 9h.2M8.5 9h.2M12 9h.2M15.5 9h.2M19 9h.2M5 12h.2M8.5 12h.2M12 12h.2M15.5 12h.2M19 12h.2M8 15h8"/></symbol>
+    <symbol id="mouse" viewBox="0 0 24 24"><rect x="5" y="1.5" width="14" height="21" rx="7"/><path d="M12 6v3"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 19 19 4M6 4h13v13"/></symbol>
+    <symbol id="up" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
+    <symbol id="boost" viewBox="0 0 24 24"><path d="m5 18 7-7 7 7M5 11l7-7 7 7"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2.5 8"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="canopy" viewBox="0 0 24 24"><path d="M12 2 6 10h3l-5 7h16l-5-7h3L12 2ZM12 17v5"/></symbol>
+    <symbol id="water" viewBox="0 0 24 24"><path d="M2 7q2 2 5 0t5 0 5 0 5 0M2 12q2 2 5 0t5 0 5 0 5 0M2 17q2 2 5 0t5 0 5 0 5 0"/></symbol>
+    <symbol id="surface" viewBox="0 0 24 24"><path d="M3 20h18M3 16l5-6 3.5 4 4.5-6 5 8M9 5l3 3 3-3M12 8V2"/></symbol>
+    <symbol id="station" viewBox="0 0 32 32"><g transform="rotate(-27 16 16)"><ellipse cx="16" cy="16" rx="14" ry="9"/><ellipse cx="16" cy="16" rx="11" ry="6" stroke-width="1"/><path d="M5 16h22M16 3v26"/><circle cx="16" cy="16" r="2" fill="#ffb571" stroke="#ffb571"/></g></symbol>
+    <symbol id="nav" viewBox="0 0 24 24"><path d="m4 20 8-17 8 17-8-4Z"/></symbol>
+    <symbol id="skyline" viewBox="0 0 24 24"><path d="M2 17h20M4 17v-6h4v6M9 17V6h5v11m2 0V9h4v8M6 20h12M11.5 6V2"/></symbol>
+    <symbol id="derrick" viewBox="0 0 24 24"><path d="M3 19h18M7 19 10 5h4l3 14M10 6l5 6M14 6 9 12M6 5h12M12 5V2M5 19v-5h14v5"/></symbol>
+  </svg>
+  <main>
+    <canvas id="view" aria-label="Live view from your spacecraft"></canvas>
+    <div id="status" role="status"><img src="mark.svg" width="54" height="54" alt=""><span>Linking to the cluster</span></div>
+    <div id="hud">
+      <div id="markers"></div>
+      <div id="flightMeter" hidden role="group" aria-label="Latest complete frame. Delivery is a minimum estimate. All times in milliseconds.">
+        <div><b id="miniRate"></b><span id="miniGap"></span></div>
+        <div id="miniBars" aria-hidden="true"><i id="miniServerBand"></i><i id="miniLinkBand"></i><i id="miniReadyBand"></i><i id="miniShowBand"></i></div>
+        <div id="miniValues">
+          <span><span id="miniServerLabel">Server</span><b id="miniServer"></b></span>
+          <span>Delivery<b id="miniLink"></b></span>
+          <span>To ready<b id="miniReady"></b></span>
+          <span>To view<b id="miniShow"></b></span>
+        </div>
+      </div>
+      <div class="reticle" aria-hidden="true"><i></i></div>
+      <header>
+        <div class="flightBrand">
+          <div class="brand"><img src="mark.svg" alt="" width="42" height="42">PERIHELION</div>
+          <div id="daylight" role="group" aria-label="Shared daylight speed" hidden>
+            <button type="button" id="dayCycle" aria-keyshortcuts="." aria-label="Cycle shared daylight speed">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.25"/><path d="M12 1.8v2.6m0 15.2v2.6M1.8 12h2.6m15.2 0h2.6M4.8 4.8l1.85 1.85m10.7 10.7 1.85 1.85m0-14.4-1.85 1.85m-10.7 10.7L4.8 19.2"/></svg>
+              <span class="dayName">Daylight<small>Shared</small></span>
+              <span id="dayRate">1×</span>
+            </button>
+            <button type="button" data-day-rate="1" aria-keyshortcuts="0" aria-label="Normal daylight speed, 1×" title="Return to normal daylight (0)">1×</button>
+            <button type="button" data-day-rate="2" aria-label="Set shared daylight to 2×">2×</button>
+            <button type="button" data-day-rate="5" aria-label="Set shared daylight to 5×">5×</button>
+            <button type="button" data-day-rate="10" aria-label="Set shared daylight to 10×">10×</button>
+            <button type="button" data-day-rate="30" aria-label="Set shared daylight to 30×">30×</button>
+            <span id="dayStatus" role="status" aria-atomic="true"></span>
+          </div>
+        </div>
+        <div id="heading" aria-label="Heading"><i></i><div id="ticks"></div><b id="degrees">000°</b></div>
+        <nav>
+          <button data-panel="crew" aria-label="Pilots in flight" title="Pilots in flight (P)" class="crew"><svg><use href="#pilot"/></svg><span id="pilots">1</span></button>
+          <button data-panel="cluster" aria-controls="inspector" aria-expanded="false" title="Cluster view (G)" aria-label="Cluster view"><svg><use href="#grid"/></svg><span class="wide">Cluster</span><i class="link"></i></button>
+          <button data-panel="help" title="Flight controls (?)" aria-label="Flight controls"><svg><use href="#key"/></svg></button>
+          <button id="full" title="Fullscreen (F)" aria-label="Fullscreen"><svg><use href="#fullscreen"/></svg></button>
+        </nav>
+      </header>
+      <div id="foot">
+        <div id="telemetry">
+          <div class="cap" id="mode">Free flight</div>
+          <div id="velocity"><span id="speed">0</span> <small id="speedUnit">km/s</small><small id="clearance" hidden></small></div>
+          <div id="throttle" aria-hidden="true"><i></i></div>
+        </div>
+        <button id="hint" data-panel="help" title="See flight controls">
+          <span><svg><use href="#mouse"/></svg>Drag to look</span>
+          <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>Fly</span>
+          <span><kbd>Shift</kbd>Boost</span>
+        </button>
+        <div id="routes">
+          <button id="dive" title="Dive through Aurelia’s rings (B)" hidden><svg><use href="#planet"/></svg><span>Rings</span></button>
+          <button id="descend" title="Fly to the nearest surface (L)" hidden><svg><use href="#surface"/></svg><span>Surface</span></button>
+          <button data-panel="destinations" id="go" title="Destinations (M)" aria-label="Destinations"><svg><use href="#planet"/></svg><span>Destinations</span><kbd>M</kbd></button>
+        </div>
+      </div>
+      <div id="touch">
+        <div id="stick" role="button" aria-label="Drag to fly"><svg><use href="#up"/></svg><i></i><svg><use href="#down"/></svg></div>
+        <div class="lift">
+          <button data-thrust="Space" aria-label="Ascend"><svg><use href="#up"/></svg></button>
+          <button data-thrust="KeyC" aria-label="Descend"><svg><use href="#down"/></svg></button>
+        </div>
+        <button data-thrust="ShiftLeft" aria-label="Boost"><svg><use href="#boost"/></svg></button>
+      </div>
+      <div id="toast" role="status" hidden></div>
+      <aside id="panel" aria-labelledby="title" hidden>
+        <div class="panel-top"><h1 id="title"></h1><button id="exit" title="Close (Esc)" aria-label="Close panel"><svg><use href="#close"/></svg></button></div>
+        <section id="destinations" hidden>
+          <div class="cap">Fly to orbit or make a low pass</div>
+          <button id="tetherMenu" aria-controls="terminals" hidden>
+            <svg viewBox="0 0 64 42" aria-hidden="true"><path d="M1 42a23 23 0 0 1 36 0M18 29 49 12M21 32 51 15M28 22l6 10m-3-12 6 10"/><circle cx="55" cy="9" r="8"/><path d="m33 23 5-3 3 6-5 3"/></svg>
+            <span>Space elevator<small>Aster to Caldera</small></span><svg><use href="#arrow"/></svg>
+          </button>
+          <div id="targets"></div>
+          <div class="passage" id="beyond" hidden>
+            <button type="button" class="jump" id="flyNadir" title="Visit Nadir, a black hole (O)">
+              <kbd>O</kbd>
+              <svg aria-hidden="true" viewBox="0 0 42 32" width="38" height="32" fill="none">
+                <g transform="rotate(-16 21 16)">
+                  <circle cx="21" cy="16" r="11" stroke="#ba7444" stroke-width="2.1"/>
+                  <circle cx="21" cy="16" r="9" stroke="#ffc783" stroke-width="1.7" fill="#060709"/>
+                  <path d="M1 17C13 17 28 16 41 16M5 18Q20 21 38 17" stroke="#ffdfa1" stroke-width="1.8"/>
+                  <path d="M31 16a10 10 0 0 0-10-10" stroke="#fff9dc" stroke-width="3"/>
+                </g>
+              </svg>
+              <div><span>Nadir</span><small id="rangeNadir">Black hole</small></div>
+              <svg><use href="#arrow"/></svg>
+            </button>
+          </div>
+          <button id="resetFlight" class="row"><svg><use href="#reset"/></svg>Return to start<kbd>R</kbd></button>
+        </section>
+        <section id="terminals" hidden aria-label="Space elevator">
+          <button class="row" id="tetherBack"><svg><use href="#arrow"/></svg>All destinations</button>
+        </section>
+        <section id="armada" hidden aria-label="Orbital fleet">
+          <button id="fleetBack" title="Back to destinations"><svg aria-hidden="true"><use href="#arrow"/></svg><i class="glyph"></i><span id="fleetWorld"></span></button>
+          <div class="cap" id="flyByLabel">Approach</div>
+          <div id="flyBy" role="group" aria-labelledby="flyByLabel">
+            <button data-site="3">Capital</button><button data-site="4" title="Ferry quay on the capital ship">Quay</button><button data-site="0" title="Lead ship">Lead</button><button data-site="1" title="Lead ship docking bay">Bay</button><button data-site="2">Escort</button>
+          </div>
+          <div id="fleetShips"></div>
+        </section>
+        <section id="crew" hidden>
+          <div class="cap">Pilots in this system</div><div id="roster"></div>
+          <p id="rendezvous">Pilots using the same private link appear here.</p>
+        </section>
+        <section id="help" hidden>
+          <div class="cap">Ship controls</div>
+          <dl id="commands">
+            <dt>Look around</dt><dd>Drag or <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd></dd>
+            <dt>Fly &amp; strafe</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dd>
+            <dt>Rise &amp; descend</dt><dd><kbd>Space</kbd><kbd>C</kbd></dd>
+            <dt>Roll</dt><dd><kbd>Q</kbd><kbd>E</kbd></dd>
+            <dt>Boost</dt><dd><kbd>Shift</kbd></dd>
+            <dt>Destinations</dt><dd><kbd>M</kbd></dd>
+<dt>Show machines and load</dt><dd><kbd>`</kbd></dd>
+            <dt>Fly to orbit</dt><dd><kbd>1</kbd> – <kbd id="lastKey">5</kbd></dd>
+            <dt>Nearest low pass</dt><dd><kbd>L</kbd></dd>
+            <dt id="landHint" hidden>Descend to ground or clouds</dt><dd id="landKey" hidden><kbd>X</kbd></dd>
+            <dt id="caveLabel" hidden>Pelagos limestone galleries</dt><dd id="caveKey" hidden><kbd>[</kbd></dd>
+            <dt id="lakeLabel" hidden>Lake Orra</dt><dd id="lakeKey" hidden><kbd>]</kbd></dd>
+            <dt id="riverLabel" hidden>Pelagos river landing</dt><dd id="riverKey" hidden><kbd>J</kbd></dd>
+            <dt id="forestLabel" hidden>Pelagos forest</dt><dd id="forestKey" hidden><kbd>V</kbd></dd>
+            <dt id="auroraLabel" hidden>Glacia aurora</dt><dd id="auroraKey" hidden><kbd>Y</kbd></dd>
+            <dt id="quayLabel" hidden>Solenne Quay</dt><dd id="quayKey" hidden><kbd>T</kbd></dd>
+            <dt id="ravelLabel" hidden>Ravel ore port</dt><dd id="ravelKey" hidden><kbd>\</kbd></dd>
+            <dt id="havenLabel" hidden>Haven Reach</dt><dd id="havenKey" hidden><kbd>I</kbd></dd>
+            <dt id="shoreLabel" hidden>Pelagos tide line</dt><dd id="shoreKey" hidden><kbd>U</kbd></dd>
+            <dt id="beltLabel" hidden>Cross Aurelia’s rings</dt><dd id="beltKey" hidden><kbd>B</kbd></dd>
+            <dt id="pairLabel" hidden>Active asteroid binary</dt><dd id="pairKey" hidden><kbd>K</kbd></dd>
+            <dt id="holeLabel" hidden>Nadir black hole</dt><dd id="holeKey" hidden><kbd>O</kbd></dd>
+            <dt>Return to start</dt><dd><kbd>R</kbd></dd>
+            <dt id="dayHint" hidden>Shared daylight · cycle / normal</dt><dd id="dayKeys" hidden><kbd>.</kbd><kbd>0</kbd></dd>
+            <dt>Pilots &amp; cluster</dt><dd><kbd>P</kbd><kbd>G</kbd></dd>
+            <dt>Hide HUD &amp; fullscreen</dt><dd><kbd>H</kbd><kbd>F</kbd></dd>
+          </dl>
+          <p>Hold thrust to build speed. Flight assist slows a direct approach and lets you skim alongside. Click a planet label to travel there. Steer to take over.</p>
+          <div class="touch-help" hidden>Drag the left stick to fly. Swipe the view to look. Tap a planet to approach it.</div>
+          <p id="dayNote" hidden>Tap the sun to speed up daylight for everyone. Choose 1× to return to normal. Flight and weather keep their usual pace.</p>
+          <button id="names" class="row" aria-pressed="true"><svg><use href="#planet"/></svg>Destination labels<kbd>N</kbd><i class="switch"></i></button>
+          <button id="level" class="row" aria-pressed="true"><svg><use href="#surface"/></svg>Flight assist &amp; auto-level<kbd>Z</kbd><i class="switch"></i></button>
+          <button id="hide" class="row"><svg><use href="#eye"/></svg>Hide HUD<kbd>H</kbd></button>
+        </section>
+      </aside>
+      <aside id="inspector" aria-labelledby="inspectorTitle" hidden>
+        <div class="panel-top"><h1 id="inspectorTitle">Cluster view</h1><span id="compactRate"></span><button id="clusterExit" title="Close cluster (G)" aria-label="Close cluster view"><svg><use href="#close"/></svg></button></div>
+        <section id="cluster" hidden>
+          <div class="cap" id="summary">Boat · CPU rendering</div>
+             <button id="loadMap" class="row" type="button">Show machines on the picture<kbd>`</kbd></button>
+          <div class="metrics">
+            <div><strong id="rate">–</strong>fps<small>Displayed</small></div>
+            <div title="Dispatch to final server result. Direct sends show the longest reported VM span."><strong id="render">–</strong>ms<small id="serverLabel">Server</small></div>
+            <div title="From the last required packet callback to a complete image. Decoding can overlap earlier arrivals."><strong id="decode">–</strong>ms<small>To ready</small></div>
+            <div><strong id="throughput">–</strong>Mb/s<small>Receive</small></div>
+          </div>
+          <div id="myPath" hidden>
+            <details id="pathHelp">
+              <summary>
+                <span>Arrival span<b id="pathSpread"></b></span>
+                <span>Callback max<b id="pathCodec"></b></span>
+                <span>Input → view<b id="pathInput"></b></span>
+              </summary>
+              <p id="pathScope"></p>
+              <p>Arrival span runs from first to last packet callback. Callback max is the longest decoder submission to output callback. It includes queues and browser scheduling. Both overlap other work.</p>
+              <p><b id="pathResponse"></b> Input → view starts at the last confirmed control event and ends at the first browser callback showing its response. The value stays fixed until a new response. Physical screen latency is unknown.</p>
+              <p id="vmScope"></p>
+              <p>Server ends at the final gateway result. Direct sends show the longest VM span. Delivery estimates the minimum extra wait until the last packet callback, including browser delays. Common travel time is unknown.</p>
+              <p>To ready runs from that callback through assembly. To view ends at the first display callback. Frame gaps also depend on when the camera moved and how much work overlapped.</p>
+              <p id="pathBalance"></p>
+              <p>FPS counts fresh images. P95 covers up to 120 recent gaps between them. The flight meter updates once a second.</p>
+            </details>
+            <div class="pathTitle"><b id="pathHint"></b><span id="pathTail"></span></div>
+            <div id="timeBars" aria-hidden="true">
+              <i id="batchBand"></i><i id="linkBand"></i><i id="finishBand"></i><i id="showBand"></i>
+              <i id="receiveBand"></i><i id="codecBand"></i>
+            </div>
+            <div id="timeNumbers">
+              <span title="Work through the last server result"><span id="pathServerLabel">Server</span><b id="pathBatch"></b></span><span title="Minimum additional wait through final packet callback">Delivery<b id="pathLink"></b></span>
+              <span title="Last packet callback to complete frame">To ready<b id="pathFinish"></b></span><span title="Ready to first browser display callback">To view<b id="pathShow"></b></span>
+            </div>
+            <div id="pathVM" hidden>
+              <div><b id="vmLast"></b><span id="vmSpan"></span></div>
+              <span id="vmStart" hidden></span>
+              <div id="vmTrip" aria-hidden="true"><i id="vmWork"></i></div>
+            </div>
+          </div>
+          <div id="allocation" hidden>
+            <div class="my-share"><span>Your workers</span><strong id="quota"></strong></div>
+            <canvas id="scaleTrack" width="320" height="52" aria-label="Recent active workers. Green marks additions and orange marks removals."></canvas>
+            <div class="scale-info"><span id="scaling"></span><span id="pressure"></span></div>
+            <div id="vmChoice" role="group" aria-label="How many machines draw your view" hidden>
+              <div class="vm-row"><label for="vmMin">Min</label><input id="vmMin" type="range" min="1" max="128" step="1" aria-describedby="vmNote"><input id="vmMinCount" type="number" inputmode="numeric" min="1" max="128" step="1" aria-label="Min machines, as a number"></div>
+              <div class="vm-row"><label for="vmMax">Max</label><input id="vmMax" type="range" min="1" max="128" step="1" aria-describedby="vmNote"><input id="vmMaxCount" type="number" inputmode="numeric" min="1" max="128" step="1" aria-label="Max machines, as a number"></div>
+              <div class="vm-foot"><span id="vmNote" role="status"></span><button type="button" id="vmAuto" title="Let the server decide again">Automatic</button></div>
+            </div>
+            <button type="button" id="reassignment" hidden title="Inspect reassigned rows"></button>
+          </div>
+          <div id="charts" role="group" aria-label="Visualization">
+            <button data-chart="strips" aria-pressed="true">Frame strips</button>
+            <button data-chart="load" aria-pressed="false">Load</button>
+            <button data-chart="mix" aria-pressed="false">Pilots</button>
+          </div>
+          <div class="chartHead"><span id="frame"></span><span id="resolution"></span></div>
+          <button id="rescues" title="Inspect a recovered frame" hidden></button>
+          <canvas id="history" width="640" height="152" aria-label="Click a column to inspect a frame. Use arrow keys to step." tabindex="0"></canvas>
+          <div id="lanes" hidden></div>
+          <div id="cameraHistory" hidden>
+            <div class="chartHead"><span id="cameraCount"></span><span id="cameraMix"></span></div>
+            <div class="cameraLanes">
+              <span>A</span><span>B</span>
+              <canvas id="cameraBars" width="600" height="112" aria-label="CPU completions for the first two active pilots, split by worker. White lines connect shared batches."></canvas>
+            </div>
+            <div class="chartKey"><span>4 seconds ago</span><span>CPU completions →</span></div>
+          </div>
+          <a id="openDuet" href="duet.html#live" title="Hiding the flight tab pauses your stream" target="_blank" rel="noopener noreferrer" hidden>Open the live CPU map ↗</a>
+          <div class="chartKey"><span id="chartHelp">Rows by worker</span><button id="live" disabled>Latest →</button></div>
+          <button id="overlay" class="row" aria-pressed="true"><svg><use href="#grid"/></svg>Live strip boundaries<i class="switch"></i></button>
+          <button id="meterToggle" type="button" class="row" aria-pressed="false" aria-controls="flightMeter" title="Keep a small timing bar when you close Cluster view"><svg><use href="#eye"/></svg>Keep timing bar in flight<i class="switch"></i></button>
+          <div id="workers"></div>
+          <details id="transport">
+            <summary>Stream details</summary>
+            <div class="codec-choice" role="group" aria-label="Stream preference">
+              <button data-codec="auto" aria-pressed="true">Auto</button>
+              <button data-codec="jpeg" aria-pressed="false">JPEG</button>
+              <button data-codec="h264" aria-pressed="false" disabled>H.264</button>
+            </div>
+            <button id="pathToggle" type="button" aria-pressed="false" hidden title="Alternate complete frames across two connections. A second connection can keep moving if one stalls."><span>Alternate full frames</span><strong>Off</strong></button>
+            <div id="regionOptions" hidden>
+              <button id="regionToggle" class="row" type="button" aria-pressed="false" aria-describedby="regionHint"><span>Split the frame across CPUs</span><i class="switch"></i></button>
+              <div class="codec-choice" id="bands" role="group" aria-label="Regions per frame">
+                <button data-bands="auto" aria-pressed="true">Auto</button>
+                <button data-bands="0" aria-pressed="false">Off</button>
+                <button data-bands="2" aria-pressed="false" aria-label="2 regions">2</button>
+                <button data-bands="3" aria-pressed="false" aria-label="3 regions">3</button>
+                <button data-bands="4" aria-pressed="false" aria-label="4 regions">4</button>
+                <button data-bands="5" aria-pressed="false" aria-label="5 regions">5</button>
+                <button data-bands="6" aria-pressed="false" aria-label="6 regions">6</button>
+                <button data-bands="7" aria-pressed="false" aria-label="7 regions">7</button>
+                <button data-bands="8" aria-pressed="false" aria-label="8 regions">8</button>
+                <button data-bands="12" aria-pressed="false" aria-label="12 regions">12</button>
+                <button data-bands="24" aria-pressed="false" aria-label="24 regions">24</button>
+              </div>
+              <p id="regionHint">Each CPU sends part of the same view. All regions appear together.</p>
+            </div>
+            <dl>
+              <dt>Codec</dt><dd id="codec"></dd>
+              <dt>Video decoder</dt><dd id="decoderState"></dd>
+              <dt>Region links</dt><dd id="regionState"></dd>
+              <dt>Server frame rate</dt><dd id="serverRate"></dd>
+              <dt>Server video conversion</dt><dd id="conversion"></dd>
+              <dt>Frame acknowledgement</dt><dd id="ackMs"></dd>
+              <dt>Packets / decoded / displayed</dt><dd id="counts"></dd>
+              <dt id="spreadLabel" hidden>First to last region</dt><dd id="regionSpread" hidden></dd>
+              <dt id="linkLabel" hidden>Link spread · p95</dt><dd id="linkSpread" hidden></dd>
+              <dt id="cpuRescueLabel" hidden>CPU wins / backup jobs</dt><dd id="cpuRescue" hidden></dd>
+              <dt id="replayLabel" hidden>Spare link traffic</dt><dd id="replayCost" hidden></dd>
+              <dt id="winsLabel" hidden>First arrivals / copies</dt><dd id="wireWins" hidden></dd>
+              <dt id="routeLabel" hidden>Rerouted / reordered</dt><dd id="routeStats" hidden></dd>
+              <dt id="returnLabel" hidden>Bundled / total reports</dt><dd id="returnStats" hidden></dd>
+              <dt id="creditLabel" hidden>Frames allowed in flight</dt><dd id="credit" hidden></dd>
+              <dt title="Independent percentiles in the latest reporting period.">Callback / compose · p95</dt><dd id="composeCost"></dd>
+              <dt id="regionWallLabel" hidden>All regions · conversion</dt><dd id="regionWall" hidden></dd>
+              <dt id="postLinkLabel" hidden>Last packet → ready · p95</dt><dd id="postLinkCost" hidden></dd>
+              <dt>Ready → view · p95</dt><dd id="presentCost"></dd>
+              <dt>Reused frames</dt><dd id="reused"></dd>
+              <dt title="Time since sending the latest control sequence in the picture, including periodic updates without player input.">Control packet age</dt><dd id="age"></dd>
+              <dt>Round trip</dt><dd id="ping"></dd>
+              <dt>Arrival interval · p95</dt><dd id="arrivals"></dd>
+              <dt>Ready → draw · p95</dt><dd id="waiting"></dd>
+              <dt>Gaps over 40 ms · last second</dt><dd id="stalls"></dd>
+              <dt>Display interval · p95</dt><dd id="p95"></dd>
+            </dl>
+            <p>Callback includes decoder queues and scheduling. Compose uses the slowest conversion plus assembly. All regions measures conversion time for this frame, counting overlaps once. The control packet may be a routine update with no new input.</p>
+            <p>Each color identifies one VM. Strip brightness tracks its load. VM times measure elapsed work. Row times sum the work across cores. Reused images update the instruments without counting as new frames.</p>
+          </details>
+          <a id="openAtlas" href="direction.html#tree" target="_blank" rel="noopener noreferrer">Research tree &amp; live cluster ↗</a>
+          <a id="openLab" href="lab.html" target="_blank" rel="noopener noreferrer">Flight lab &amp; live tests ↗</a>
+          <a id="openClimate" href="climate.html" target="_blank" rel="noopener noreferrer">Live weather cutaway ↗</a>
+          <a id="openStorm" hidden href="vapor.html" target="_blank" rel="noopener noreferrer">Aurelia · live cloud layers ↗</a>
+          <a id="openTrack" hidden href="binary.html" target="_blank" rel="noopener noreferrer">Kestrel · live gravity &amp; dust ↗</a>
+          <div id="version"></div>
+        </section>
+      </aside>
+    </div>
+    <button id="unhide" aria-label="Show HUD" title="Show HUD (H)" hidden><svg><use href="#eye"/></svg></button>
+  </main>
+</body>
+</html>

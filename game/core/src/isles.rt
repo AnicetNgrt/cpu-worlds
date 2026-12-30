@@ -1,0 +1,439 @@
+// Pelagos reef and mountain islands. A seven-column text list supplies
+// centres, dimensions and terrain seeds. The same geometry drives the
+// physical eye, shaded ray packets and coastal vegetation.
+use crate::{fields,height};
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+type D=[f64;3];
+const R:f64=1.0e7;
+const SIDE:usize=256;
+const X:u32=501125321;
+const Y:u32=1136930381;
+
+pub fn part(seed:u32,k:u32)->f32 {
+    let mut q=(seed^k.wrapping_mul(0x9e3779b9)).wrapping_mul(0x85ebca6b);
+    q=(q^(q>>13)).wrapping_mul(0xc2b2ae35);
+    ((q^(q>>16))>>8) as f32*(1.0/16777216.0)
+}
+fn norm3([x,y,z]:D)->f64 {(x*x+y*y+z*z).sqrt()}
+fn index([x,y,z]:D)->usize {
+    let p=[x,y,z];
+    let (a,b,c)=(x.abs(),y.abs(),z.abs());
+    let m=if a>b {if a>c {0} else {2}} else if b>c {1} else {2};
+    let q=1.0/p[m].abs().max(1.0e-9);
+    let cell=|v:f64|(((v*q+1.0)*0.5*SIDE as f64) as usize).min(SIDE-1);
+    ((2*m+(p[m]<0.0) as usize)*SIDE+cell(p[(m+1)%3]))*SIDE+cell(p[(m+2)%3])
+}
+
+pub struct Island {
+    pub centre:D,
+    pub radius:f32, pub mountain:f32, pub core:f32, pub seed:u32,
+    pub east:[f32;3],pub north:[f32;3],pub reach:f32,
+    sink:f32,width:f32,shift:f32,pass:f32,ox:f32,oy:f32,wx:f32,wy:f32,
+    a:[f32;6],b:[f32;6],c:[f32;6],d:[f32;6],px:[f32;3],py:[f32;3],
+}
+
+impl Island {
+    pub fn new(position:D,radius:f32,mountain:f32,core:f32,seed:u32)->Option<Self> {
+        let n=1.0/norm3(position);
+        let centre=position.map(|v|v*n);
+        let [x,y,z]=centre;
+        let e=1.0/(x*x+z*z).sqrt();
+        if !n.is_finite() || !e.is_finite() || !centre.iter().all(|v|v.is_finite()) ||
+           !radius.is_finite() || radius<=0.0 || !mountain.is_finite() || !core.is_finite() {
+            return None;
+        }
+        let ex=z*e;
+        let ez= -x*e;
+        let east=[ex as f32,0.0,ez as f32];
+        let north=[(y*ez) as f32,(z*ex-x*ez) as f32,(-y*ex) as f32];
+        let phase=|i:u32|6.2831853*part(seed,i);
+        let offset=0.30*radius*(1.0-core)*part(seed,53);
+        let mut s=Self{centre,radius,mountain,core,seed,east,north,
+            reach:2.2*radius+2400.0,sink:(2.5+0.0013*radius).clamp(3.0,11.0),
+            width:(0.075*radius).clamp(110.0,460.0),shift:(0.06*radius).min(220.0),
+            pass:60.0+90.0*part(seed,50),ox:offset*phase(51).cos(),oy:offset*phase(51).sin(),
+            wx:phase(52).cos(),wy:phase(52).sin(),a:[0.0;6],b:[0.0;6],c:[0.0;6],d:[0.0;6],
+            px:[0.0;3],py:[0.0;3]};
+        for k in 0..6 {
+            let p=phase(k as u32);
+            let q=phase(k as u32+8);
+            s.a[k]=p.cos()*0.5/(k+2) as f32;
+            s.b[k]=p.sin()*0.5/(k+2) as f32;
+            s.c[k]=q.cos()*0.5/(k+1) as f32;
+            s.d[k]=q.sin()*0.5/(k+1) as f32;
+        }
+        for k in 0..3 {
+            let p=6.2831853*(part(seed,20+k as u32)*0.7+k as f32)/3.0;
+            s.px[k]=p.cos();
+            s.py[k]=p.sin();
+        }
+        Some(s)
+    }
+    fn parse(line:&str)->Option<Self> {
+        if line.starts_with('#') {return None;}
+        let mut parts=line.split_whitespace();
+        let x=parts.next()?.parse().ok()?;
+        let y=parts.next()?.parse().ok()?;
+        let z=parts.next()?.parse().ok()?;
+        let radius=parts.next()?.parse().ok()?;
+        let mountain=parts.next()?.parse().ok()?;
+        let core=parts.next()?.parse().ok()?;
+        let seed=parts.next()?.parse::<i64>().ok()? as u32;
+        Self::new([x,y,z],radius,mountain,core,seed)
+    }
+    fn east(&self)->V {vec3(self.east[0],self.east[1],self.east[2])}
+    fn north(&self)->V {vec3(self.north[0],self.north[1],self.north[2])}
+
+    /// Radial position of an east/north chart point. A launch accepts
+    /// this direction directly and samples the actual elevation there.
+    pub fn position(&self,east_m:f64,north_m:f64)->D {
+        core::array::from_fn(|i|self.centre[i]*R+self.east[i] as f64*east_m+self.north[i] as f64*north_m)
+    }
+}
+
+#[derive(Default)]
+pub struct Chart {
+    pub islands:Vec<Island>,
+    lists:Vec<[u16;6]>,
+    cells:Vec<u16>,
+}
+impl Chart {
+    pub fn parse(text:&str)->Self {
+        let mut chart=Self::default();
+        for row in text.lines() {
+            if let Some(island)=Island::parse(row) {chart.insert(island);}
+        }
+        chart
+    }
+    pub fn empty(&self)->bool {self.islands.is_empty()}
+
+    pub fn insert(&mut self,s:Island) {
+        if self.islands.len()>=65535 {return;}
+        if self.cells.is_empty() {
+            self.cells=vec![0;6*SIDE*SIDE];
+            self.lists.push([0;6]);
+        }
+        let id=self.islands.len() as u16+1;
+        for i in -14..=14 {
+            for j in -14..=14 {
+                let u=(i as f32*s.reach) as f64/14.0/R;
+                let v=(j as f32*s.reach) as f64/14.0/R;
+                let q=core::array::from_fn(|k|s.centre[k]+s.east[k] as f64*u+s.north[k] as f64*v);
+                let cell=&mut self.cells[index(q)];
+                if *cell==0 {
+                    if self.lists.len()>65000 {continue;}
+                    *cell=self.lists.len() as u16;
+                    self.lists.push([0;6]);
+                }
+                for slot in &mut self.lists[*cell as usize] {
+                    if *slot==id {break;}
+                    if *slot==0 {*slot=id;break;}
+                }
+            }
+        }
+        self.islands.push(s);
+    }
+    pub fn near(&self,pos:D,extent:f64)->bool {
+        let q=1.0/norm3(pos);
+        self.islands.iter().any(|s| {
+            let a=pos[0]*q-s.centre[0];
+            let b=pos[1]*q-s.centre[1];
+            let c=pos[2]*q-s.centre[2];
+            let reach=(extent+s.reach as f64)*1.0e-7;
+            a*a+b*b+c*c<reach*reach
+        })
+    }
+
+    fn each(&self,point:D,p:V,mut visit:impl FnMut(&Island,F,F,M)) {
+        if self.empty() {return;}
+        let mut ids=[0_u16;12];
+        let mut count=0;
+        let mut last=usize::MAX;
+        for i in 0..16 {
+            let key=index([point[0]+p.x[i] as f64,point[1]+p.y[i] as f64,point[2]+p.z[i] as f64]);
+            if key==last {continue;}
+            last=key;
+            for &id in &self.lists[self.cells[key] as usize] {
+                if id==0 || count==12 {break;}
+                if !ids[..count].contains(&id) {ids[count]=id;count+=1;}
+            }
+        }
+        for &id in &ids[..count] {
+            let s=&self.islands[id as usize-1];
+            let origin=vec3((point[0]-s.centre[0]*R) as f32,(point[1]-s.centre[1]*R) as f32,
+                             (point[2]-s.centre[2]*R) as f32);
+            let to=add(p,origin);
+            let include=dot(to,to).simd_lt(f(s.reach*s.reach));
+            if include.any() {visit(s,dot(s.east(),to),dot(s.north(),to),include);}
+        }
+    }
+}
+
+fn grain(x:F,y:F,salt:u32)->F {
+    let i=x.floor();
+    let j=y.floor();
+    let u=ease(x-i);
+    let v=ease(y-j);
+    let p=i.cast::<i32>().cast::<u32>()*U::splat(X)+j.cast::<i32>().cast::<u32>()*U::splat(Y)+U::splat(salt);
+    let row=|code:U|mix(fields::corner(code),fields::corner(code+U::splat(X)),u);
+    mix(row(p),row(p+U::splat(Y)),v)
+}
+fn share(x:F)->F {x/(f(1.0)+x)}
+fn mask(x:F,m:M)->F {m.select(x,f(0.0))}
+#[derive(Clone,Copy)]
+pub struct Ground {pub head:F,pub weight:F,pub sand:F,pub rib:F}
+
+impl Island {
+    fn reef(&self,u:F,v:F)->(F,F,F,F) {
+        let r=(sq(u)+sq(v)+f(1.0)).sqrt();
+        let c=u/r;
+        let t=v/r;
+        let (mut x,mut y)=(c,t);
+        let mut ring=f(0.0);
+        for k in 0..5 {
+            (x,y)=(x*c-y*t,x*t+y*c);
+            ring+=x*f(self.a[k])+y*f(self.b[k]);
+        }
+        (r,c,t,ring)
+    }
+    pub fn ground(&self,u:F,v:F,width:F)->Ground {
+        let zero=f(0.0);
+        let one=f(1.0);
+        let n=|size:f32,k:u32| {
+            let salt=self.seed.wrapping_mul(2654435761).wrapping_add(k.wrapping_mul(0x3c6ef372));
+            let inv=f(1.0/size);
+            grain(u*inv,v*inv,salt)*smooth(1.2,0.3,width*inv)
+        };
+        let (r,c,t,ring)=self.reef(u,v);
+        let mu=u-f(self.ox);
+        let mv=v-f(self.oy);
+        let mr=(sq(mu)+sq(mv)+one).sqrt();
+        let mc=mu/mr;
+        let mt=mv/mr;
+        let (mut x,mut y)=(mc,mt);
+        let mut hill=mc*f(self.c[0])+mt*f(self.d[0]);
+        for k in 1..6 {
+            (x,y)=(x*mc-y*mt,x*mt+y*mc);
+            hill+=x*f(self.c[k])+y*f(self.d[k]);
+        }
+        let bend=n(900.0,1)+f(0.5)*n(310.0,2);
+        let e=r-(f(self.radius)*(one+f(0.42)*ring)+f(self.shift)*bend);
+        let edge=f(self.radius*self.core)*(one+f(0.42)*hill)+f(0.6*self.shift)*(n(700.0,3)+f(0.5)*n(230.0,4));
+        let d=if self.core>0.0 {edge-mr} else {f(-1.0e6)};
+        let throat=f(self.pass)*(one+f(1.1)*sat((e+f(0.55*self.width)).abs()*f(1.0/(0.8*self.width))));
+        let mut open=zero;
+        for k in 0..3 {
+            let px=f(self.px[k]);
+            let py=f(self.py[k]);
+            let lateral=((c*py-t*px)*r+f(70.0)*bend).abs();
+            open=open.simd_max(mask(ease(sat((throat-lateral)/(f(0.85)*throat))),(c*px+t*py).simd_gt(zero)));
+        }
+        let inner=zero.simd_max(-e-f(self.width)+f(48.0)*n(190.0,25)+f(17.0)*n(55.0,26));
+        let away=zero.simd_max(-d);
+        let inside=share(sq(inner*f(1.0/(26.0*self.sink))));
+        let off=share(sq(away*f(1.0/(20.0*self.sink))));
+        let quiet=share(inner*f(1.0/(10.0*self.sink)));
+        let mut h=f(-0.8)*sat(away*f(1.0/30.0))-f(self.sink)*inside*off;
+        let calm=quiet*sat(away*f(0.02))*sat(inner*f(0.01));
+        let streak=grain((u*f(self.wx)+v*f(self.wy)+f(260.0)*bend)*f(1.0/1150.0),
+                         (v*f(self.wx)-u*f(self.wy)+f(420.0)*bend)*f(1.0/330.0),self.seed.wrapping_add(77));
+        let bar=smooth(0.40,0.66,streak*smooth(1.2,0.3,width*f(1.0/330.0))+
+                       f(0.17)*n(120.0,23)+f(0.08)*n(37.0,24))*sat(calm*f(3.0));
+        h=mix(h,f(0.8)+f(0.5)*n(90.0,5),bar);
+        let heads=f(0.9).simd_min(sat(calm*f(2.0))*
+            (f(1.3)*smooth(0.2,0.95,n(38.0,6))*smooth(-0.1,0.55,n(260.0,17))+
+             f(0.7)*smooth(0.2,0.9,n(15.0,18))*smooth(-0.05,0.6,n(170.0,19))));
+        h+=zero.simd_max(f(-1.1)-h)*heads;
+        let over=zero.simd_max(e-f(70.0));
+        let fall=f(-0.8)-f(0.06)*zero.simd_max(e)-f(0.75)*over*over/(over+f(60.0))+
+            f(0.5)*n(26.0,7)*sat(e*f(0.05));
+        h=e.simd_gt(zero).select(fall,h);
+        let comb=f(self.radius*(1.0/27.0));
+        let groove=smooth(0.50,0.95,one-(f(2.4)*grain(c*comb+f(31.0),t*comb+f(31.0),
+            self.seed.wrapping_add(91))).abs())*smooth(1.2,0.3,width*f(1.0/27.0))*
+            smooth(-34.0,10.0,e)*smooth(150.0,70.0,e);
+        h-=f(2.3)*groove;
+        h+=f(0.35)*sq(sat(one-sq((e+f(18.0))*f(1.0/26.0))));
+        let q=(-e-f(0.6*self.width))*f(1.0/(0.42*self.width));
+        let land=smooth(-0.16,0.16,n(1400.0,8)+f(0.45)*n(420.0,9));
+        h+=f(5.4)*sq(sat(one-q*q))*land;
+        let gate=open*smooth(-self.width-420.0,-self.width-20.0,e)*smooth(160.0,40.0,e);
+        h=mix(h,h.simd_min(f(-3.0-0.7*self.sink)),gate);
+
+        let mut rib=zero;
+        if self.core>0.0 && d.simd_gt(zero).any() {
+            let inland=zero.simd_max(d);
+            let up=sat((inland/one.simd_max(edge)-f(0.10))*f(1.0/0.90));
+            let bow=f(0.35)*n(700.0,3);
+            let dome=f(0.7)*ease(up)+f(0.3)*up*(f(2.0)-up);
+            let k=f(if self.seed%2!=0 {3.1} else {4.3});
+            let spur=one-(f(2.0)*grain(mc*k+bow+f(17.0),mt*k+bow+f(9.0),self.seed.wrapping_add(5))).abs();
+            let out=smooth(0.1,0.45,mr/one.simd_max(edge));
+            let big=self.radius*self.core;
+            let r1=sq(one-(f(1.5)*n(0.62*big,10)+f(0.4)*bow).abs());
+            let r2=sq(one-(f(1.6)*n(0.27*big,11)).abs())*sat(r1*f(1.5));
+            let r3=sq(one-(f(1.6)*n(0.115*big,14)).abs())*sat(r2*f(1.6));
+            let r4=(one-(f(1.6)*n(0.05*big,15)).abs())*sat(r3*f(1.6));
+            let peak=f(1.45*self.mountain)*dome*(f(0.20)+f(0.42)*r1+f(0.22)*r2+f(0.10)*r3+
+                f(0.045)*r4+f(0.16)*(spur-f(0.5))*out);
+            rib=mask(sat(f(0.46)*r1+f(0.30)*sat(r2*f(1.4))+f(0.24)*sat(r3*f(1.6))+
+                f(0.16)*spur*out),d.simd_gt(zero));
+            let rough=f(1.3)*n(60.0,12)*smooth(60.0,200.0,inland)+
+                f(0.22)*n(14.0,13)*smooth(20.0,80.0,inland);
+            let fan=f(3.6);
+            let line=(f(2.0)*grain(mc*fan+f(0.6)*bow+f(53.0),mt*fan+f(0.6)*bow+f(53.0),
+                self.seed.wrapping_add(61))).abs()*mr*f(1.0/(2.0*3.6));
+            let vale=ease(sat((f(30.0)+f(0.22)*inland-line)/(f(25.0)+f(0.17)*inland)))*
+                smooth(0.80,0.45,up);
+            let creek=smooth(9.0,3.5,line)*smooth(260.0,90.0,inland);
+            let land=f(2.4)*share(inland*f(1.0/22.0))+f(0.012)*inland.simd_min(f(400.0))+peak+rough;
+            let cut=land-f(0.62)*vale*zero.simd_max(land-f(1.6)-f(0.02)*inland);
+            rib*=one-f(0.8)*vale;
+            h=d.simd_gt(zero).select(mix(cut,cut.simd_min(f(-0.45)),creek),h);
+        }
+        let weight=smooth(500.0+0.8*self.radius+1500.0,500.0,e);
+        let sand=weight*smooth(5.6,3.0,h)*(one-f(0.8)*smooth(0.12,0.5,heads)*(one-bar));
+        Ground{head:h,weight,sand,rib}
+    }
+}
+
+impl height::Isles for Chart {
+    fn raise(&self,point:D,p:V,width:F,head:&mut F,mut slopes:Option<&mut [V;4]>,
+             sand:&mut F,mut rib:Option<&mut F>)->F {
+        let mut weight=f(0.0);
+        self.each(point,p,|s,u,v,_| {
+            let a=s.ground(u,v,width);
+            let take=a.weight.simd_gt(f(0.0));
+            if !take.any() {return;}
+            if let Some(g)=slopes.as_deref_mut() {
+                let b=s.ground(u+f(0.4),v,width);
+                let c=s.ground(u,v+f(0.4),width);
+                let slope=|a:F,b:F,c:F| add(scale(s.east(),(b-a)*f(1.0/0.4)),
+                                               scale(s.north(),(c-a)*f(1.0/0.4)));
+                let dh=slope(a.head,b.head,c.head);
+                let dw=slope(a.weight,b.weight,c.weight);
+                for axis in g {
+                    let mixed=add(add(scale(*axis,f(1.0)-a.weight),scale(dh,a.weight)),scale(dw,a.head-*head));
+                    *axis=select(take,mixed,*axis);
+                }
+            }
+            *head=take.select(mix(*head,a.head,a.weight),*head);
+            weight=weight.simd_max(a.weight);
+            *sand=(*sand).simd_max(a.sand);
+            if let Some(r)=rib.as_deref_mut() {*r=(*r).simd_max(a.rib*a.weight);}
+        });
+        weight
+    }
+}
+
+pub fn soil(head:F)->F {smooth(2.9,4.4,head)}
+pub fn shrub(head:F)->F {smooth(1.55,3.3,head)}
+
+const GUILDS:[f32;8]=[0.0,0.06,0.76,0.05,0.10,0.0,0.02,0.06];
+
+pub fn settle(pools:&mut [F;8],green:F,share:F) {
+    for (value,want) in pools.iter_mut().zip(GUILDS) {
+        *value+=(green*f(want)-*value)*share;
+    }
+}
+
+pub fn grove(pos:D,h:f64)->(f64,f64) {
+    let k=R/norm3(pos);
+    let [x,y,z]=pos.map(|a|a*k);
+    let m=((x/13.1+y/17.3+2.1*(z/41.0).sin()).sin()+
+           (y/11.7-z/15.9+1.9*(x/53.0).sin()).sin()+
+           (z/12.3-x/19.1+2.3*(y/47.0).sin()).sin())/3.0;
+    let ease=|v:f64| {let a=v.clamp(0.0,1.0);a*a*(3.0-2.0*a)};
+    let low=ease((8.0-h)/3.0);
+    (low,low*ease((h-0.55)/0.5)*ease((m-0.12)/0.35))
+}
+
+impl Chart {
+    pub fn calm(&self,point:D,p:V)->F {
+        let mut still=f(0.0);
+        self.each(point,p,|s,u,v,include| {
+            let (r,c,t,ring)=s.reef(u,v);
+            let e=r-f(s.radius)*(f(1.0)+f(0.42)*ring);
+            let mut open=f(0.0);
+            for k in 0..3 {
+                let px=f(s.px[k]);
+                let py=f(s.py[k]);
+                let width=smooth(2.2*s.pass,0.5*s.pass,(c*py-t*px).abs()*r);
+                open=open.simd_max(mask(width,(c*px+t*py).simd_gt(f(0.0))));
+            }
+            let water=smooth(-40.0-0.25*s.width,-1.1*s.width,e)*
+                (f(1.0)-f(0.55)*open*smooth(-6.0*s.width,-s.width,e));
+            still=still.simd_max(mask(water,include));
+        });
+        still
+    }
+
+    /// The three results are the green fraction, island fraction and
+    /// altitude above sea level in metres.
+    pub fn living(&self,position:D)->[f32;3] {
+        use crate::height::Isles;
+        if self.empty() {return [0.0;3];}
+        let k=R/norm3(position);
+        if !k.is_finite() {return [0.0;3];}
+        let point=position.map(|a|a*k);
+        if self.cells[index(point)]==0 {return [0.0;3];}
+        let mut head=f(-4000.0);
+        let mut sand=f(0.0);
+        let weight=self.raise(point,gray(f(0.0)),f(0.0),&mut head,None,&mut sand,None);
+        let mut green=(weight*shrub(head))[0];
+        if weight[0]>0.0 {
+            green=green.max(weight[0]*grove(position,head[0] as f64).1 as f32);
+        }
+        [green,weight[0],head[0]]
+    }
+
+    /// Ecological point queries include palm groves along sandy beaches.
+    pub fn settle_at(&self,point:D,pools:&mut [f64;8])->bool {
+        let [cover,weight,_]=self.living(point);
+        if weight<=0.0 {return false;}
+        let green=(cover/weight.max(1.0e-6)) as f64;
+        for (value,want) in pools.iter_mut().zip(GUILDS) {
+            *value+=(green*want as f64-*value)*weight as f64;
+        }
+        true
+    }
+
+    /// Pools are conifer, deciduous, humid, savanna, grass, tundra,
+    /// scrub and sedges, in shader order.
+    pub fn settle_packet(&self,normal:V,pools:&mut [F;8]) {
+        use crate::height::Isles;
+        let mut head=f(-4000.0);
+        let mut sand=f(0.0);
+        let weight=self.raise([0.0;3],scale(normal,f(1.0e7)),f(8.0),&mut head,None,&mut sand,None);
+        if weight.simd_gt(f(0.0)).any() {settle(pools,soil(head),weight);}
+    }
+}
+
+/// Read the optional, local island list once. An unset, unreadable or
+/// empty list keeps the original unmodified static map.
+pub fn active()->Option<&'static Chart> {
+    static TABLE:std::sync::OnceLock<Option<Chart>>=std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let path=crate::direct::publication("PERI_ISLES")?;
+        if path.is_empty() {return None;}
+        let text=std::fs::read_to_string(path).ok()?;
+        let chart=Chart::parse(&text);
+        if chart.empty() {None} else {Some(chart)}
+    }).as_ref()
+}
+
+// Surface adapter. Keep raw plant weights in channel order when passing
+// through the shared vegetation shader.
+impl crate::surface::IslandChart for Chart {
+    fn calm(&self,point:D,p:V)->F {Chart::calm(self,point,p)}
+
+    fn settle(&self,n:V,g:crate::surface::Guilds)->crate::surface::Guilds {
+        let mut pools=[g.conifer,g.deciduous,g.humid,g.savanna,g.grass,g.tundra,g.scrub,g.sedges];
+        self.settle_packet(n,&mut pools);
+        let [conifer,deciduous,humid,savanna,grass,tundra,scrub,sedges]=pools;
+        crate::surface::Guilds{conifer,deciduous,humid,savanna,grass,tundra,scrub,sedges}
+    }
+}

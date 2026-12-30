@@ -1,0 +1,168 @@
+// Optional SIMD operations for the measured CLV4 path. Every grid word and
+// noise corner still contributes in the original binary32 operation order.
+use crate::giant::{addresses,GLOBE_SIZE,OPTICAL_SIZE};
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use core::simd::ToBytes;
+
+#[inline(always)]
+fn biased(x: F) -> U {
+    let a=(x+f(12582912.0)).to_array();
+    let mut bits=[0u32;16];
+    for i in 0..16 { bits[i]=a[i].to_bits(); }
+    U::from_array(bits)
+}
+
+// The normalized pressure charts and material sheets end by 2048.
+// The ring spectrum ends by 65536. All callers pass an integral floor.
+// Clamping at zero reproduces unsigned conversion at a negative pole.
+#[inline(always)]
+pub fn chart(i: F) -> U { biased(i.simd_max(f(0.0)))-U::splat(0x4b400000) }
+
+#[inline(never)]
+fn general_seed(a: F, b: F, c: F) -> U {
+    a.cast::<i32>().cast::<u32>()*U::splat(501125321)+U::splat(0x6412b95f)
+        +b.cast::<i32>().cast::<u32>()*U::splat(1136930381)
+        +c.cast::<i32>().cast::<u32>()*U::splat(1720413743)
+}
+
+// Deformation can move an inactive lane outside the physical shell.
+// Check each actual noise site before using the folded representation.
+#[inline(always)]
+pub fn seed(a: F, b: F, c: F) -> U {
+    let limit=f(4194304.0);
+    if !(a.abs().simd_le(limit)&b.abs().simd_le(limit)&c.abs().simd_le(limit)).all() {
+        return general_seed(a,b,c);
+    }
+    biased(a)*U::splat(501125321)+biased(b)*U::splat(1136930381)
+        +biased(c)*U::splat(1720413743)+U::splat(0xdbd2b95f)
+}
+
+#[inline(always)]
+pub fn load(data: &[u32], index: U) -> U {
+    let first=index.to_array()[0];
+    if index.simd_eq(U::splat(first)).all() {
+        let i=first as usize;
+        if i<data.len() { return U::splat(data[i]); }
+        return U::splat(0);
+    }
+    U::gather_or(data,addresses(index),U::splat(0))
+}
+
+// Decode little-endian wire bytes into the pending grid exactly once.
+// A publication may split any u32, including the circulation counter.
+pub fn append(dst: &mut Vec<u32>, offset: usize, body: &[u8]) {
+    let end=offset+body.len();
+    let words=(end+3)/4;
+    if dst.len()<words { dst.resize(words,0); }
+    let mut pos=0;
+    if offset&3!=0 {
+        let slot=offset/4;
+        let keep=(offset&3)*8;
+        let mut v=dst[slot]&((1u32<<keep)-1);
+        while pos<body.len() && keep+pos*8<32 {
+            v|=(body[pos] as u32)<<(keep+pos*8);
+            pos+=1;
+        }
+        dst[slot]=v;
+    }
+    let full=(body.len()-pos)/4;
+    let first=(offset+pos)/4;
+    let groups=full/16;
+    for i in 0..groups {
+        let packed=u8x64::from_slice(&body[pos+i*64..]);
+        U::from_le_bytes(packed).copy_to_slice(&mut dst[first+i*16..]);
+    }
+    for i in groups*16..full {
+        let p=pos+i*4;
+        dst[first+i]=u32::from_le_bytes([body[p],body[p+1],body[p+2],body[p+3]]);
+    }
+    pos+=4*full;
+    if pos<body.len() {
+        let mut v=0u32;
+        for i in pos..body.len() { v|=(body[i] as u32)<<(8*(i-pos)); }
+        dst[first+full]=v;
+    }
+}
+
+#[inline(always)]
+fn density(data: &[u32], at: usize) -> U {
+    U::from_slice(&data[at..]) & U::splat(255)
+}
+
+// Integrate 16 independent longitudes. Each vertical column keeps the
+// original top-down and bottom-up summation order. A scalar tail handles
+// the duplicate meridian and does not read into the next latitude.
+pub fn columns(data: &[u32], out: &mut Vec<u32>) {
+    if data.len()<OPTICAL_SIZE { out.clear(); return; }
+    out.resize(OPTICAL_SIZE,0);
+    for index in 0..2 {
+        let local=index!=0;
+        let width=if local { 192 } else { 256 };
+        let stride=width+1;
+        let depth=if local { 40 } else { 26 };
+        let offset=if local { GLOBE_SIZE } else { 0 };
+        let pitch=stride*128;
+        let dx=0.087*360.0/(((depth-1) as f32)*(255.0*255.0));
+        for j in 0..128 {
+            for pass in 0..2 {
+                let mut sums=[f(0.0);16];
+                let mut tail=0.0;
+                for level in 0..depth {
+                    let k=if pass==0 { depth-1-level } else { level };
+                    let row=offset+j*stride+k*pitch;
+                    let below=if k>0 { row-pitch } else { row };
+                    let above=if k+1<depth { row+pitch } else { row };
+                    for i in 0..width/16 {
+                        let at=row+i*16;
+                        let raw=U::from_slice(&data[at..]);
+                        let d0=raw&U::splat(255);
+                        let q=d0.cast::<f32>();
+                        let d=q*q*f(dx);
+                        let tau=sums[i]+f(0.5)*d;
+                        sums[i]=sums[i]+d;
+                        let result=if pass==0 {
+                            let t=(tau*f(0.125)).simd_min(f(1.0));
+                            let high=chart((f(255.0)*t.sqrt()+f(0.5)).floor());
+                            (raw&U::splat(0x07ff00ff))|(high<<U::splat(8))
+                        } else {
+                            let active=d0.simd_gt(U::splat(14))
+                                |density(data,below+i*16).simd_gt(U::splat(57))
+                                |density(data,above+i*16).simd_gt(U::splat(57));
+                            let t=(tau*f(0.25)).simd_min(f(1.0));
+                            let high=chart((f(1.5)+f(30.0)*t.sqrt()).floor());
+                            U::from_slice(&out[at..])|active.select(high<<U::splat(27),U::splat(0))
+                        };
+                        result.copy_to_slice(&mut out[at..]);
+                    }
+                    let at=row+width;
+                    let raw=data[at];
+                    let q=(raw&255) as f32;
+                    let d=q*q*dx;
+                    let tau=tail+0.5*d;
+                    tail+=d;
+                    if pass==0 {
+                        let high=(255.0*(tau*0.125).min(1.0).sqrt()+0.5) as u32;
+                        out[at]=(raw&0x07ff00ff)|(high<<8);
+                    } else if q>14.0 || data[below+width]&255>57 || data[above+width]&255>57 {
+                        let high=(1.5+30.0*(tau*0.25).min(1.0).sqrt()) as u32;
+                        out[at]|=high<<27;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The input is an integral floor or a cell reflected around its centre.
+// Inactive grazing lanes can extend beyond the normal cell range.
+#[inline(never)]
+fn general_cell(cell: F) -> U { cell.cast::<i32>().cast::<u32>() }
+
+#[inline(always)]
+pub fn cell(cell: F) -> U {
+    if cell.abs().simd_le(f(4194304.0)).all() {
+        biased(cell)-U::splat(0x4b400000)
+    } else { general_cell(cell) }
+}

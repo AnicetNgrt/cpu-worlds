@@ -1,0 +1,170 @@
+// Optional server terrain contacts. The default local pilot uses Ocean
+// directly. Loading a contact profile never changes the rendered layers.
+use crate::{civ,flight_caves,flight_habitat,flight_ocean,flight_sites,flight_trees,motion,physical};
+use crate::motion::{D,Terrain};
+use crate::window::Status;
+use std::io::Read;
+
+pub struct Options {
+    pub trees:bool,
+    pub life:Option<String>,
+    pub cover:Option<String>,
+    pub exclusion:Option<String>,
+    pub caves:Option<String>,
+    pub landmark:Option<(flight_sites::Place,usize)>,
+}
+
+impl Options {
+    pub fn plain()->Self {
+        Options{trees:false,life:None,cover:None,exclusion:None,caves:None,landmark:None}
+    }
+
+    pub fn option(&mut self,flag:&str,path:String)->Status<()> {
+        let field=match flag {
+            "--vegetation-contact"=>&mut self.life,
+            "--cover-contact"=>&mut self.cover,
+            "--district-exclusion"=>&mut self.exclusion,
+            "--cave-contact"=>&mut self.caves,
+            _=>return Err("Unknown contact layer."),
+        };
+        if field.is_some() {return Err("Only one archive per physical layer is supported.");}
+        *field=Some(path);
+        if flag!="--cave-contact" {self.trees=true;}
+        Ok(())
+    }
+
+    pub fn site(&mut self,name:&str,index:&str)->Status<()> {
+        if self.landmark.is_some() {return Err("Select only one Pelagos survey site.");}
+        let place=match name {
+            "shore"=>flight_sites::Place::Shore,
+            "forest"=>flight_sites::Place::Forest,
+            "lake"=>flight_sites::Place::Lake,
+            "cave"=>flight_sites::Place::Cave,
+            _=>return Err("Select shore, forest, lake or cave."),
+        };
+        let slot=index.parse::<usize>().map_err(|_|"Expected a survey slot from 0 to 15.")?;
+        if slot>=16 {return Err("Survey slots range from 0 to 15.");}
+        self.landmark=Some((place,slot));
+        Ok(())
+    }
+}
+
+fn words(path:&str)->Status<&'static [u32]> {
+    let mut file=std::fs::File::open(path).map_err(|_|"Cannot open the physical contact layer.")?;
+    let info=file.metadata().map_err(|_|"Cannot inspect the physical contact layer.")?;
+    let bytes=info.len();
+    if !info.is_file() || bytes<128 || bytes%4!=0 || bytes>1u64<<30 {
+        return Err("Invalid physical contact layer length.");
+    }
+    let count=(bytes/4) as usize;
+    let mut data=Vec::with_capacity(count);
+    let mut block=[0u8;16384];
+    while data.len()<count {
+        let n=((count-data.len())*4).min(block.len());
+        file.read_exact(&mut block[..n]).map_err(|_|"Incomplete contact layer.")?;
+        for p in block[..n].chunks_exact(4) {
+            data.push(u32::from_le_bytes([p[0],p[1],p[2],p[3]]));
+        }
+    }
+    if file.read(&mut block[..1]).map_err(|_|"Cannot check layer size.")?!=0 {
+        return Err("Contact layer changed during loading.");
+    }
+    Ok(data.leak())
+}
+
+type Ocean=flight_ocean::Ocean<'static>;
+type Forest=flight_trees::Forest<'static>;
+type Under<T>=flight_caves::World<'static,T>;
+
+enum Layers {
+    Sea(Ocean), Wood(Forest), Caves(Under<Ocean>), Combined(Under<Forest>),
+}
+
+pub struct Active { layers:Layers, pub sites:flight_sites::Schedule }
+
+impl Active {
+    // All assets are loaded at process startup. A single shared archive
+    // supplies soil exclusions as well as collisions and cave departures.
+    pub fn new(base:Ocean,options:&Options,scene:Option<&civ::Renderer>)->Status<Self> {
+        let helm_map=base.helm_profile();
+        let (crust,incision)=physical::active().map_or((0,None),|p|(p.crust,p.incision));
+        let mut sites=flight_sites::Schedule{crust:physical::active().is_some(),vegetation:false,
+            sheet:if incision.is_none() {0}else{22001},mantle:false,caves:0};
+        let caves:Option<&'static flight_caves::Atlas<'static>>=if let Some(path)=&options.caves {
+            let incision=incision.ok_or("Cave contact requires matching PCR and PGE charts.")?;
+            let atlas=flight_caves::Atlas::open(words(path)?,crust,incision)
+                .ok_or("PCV 8201 does not match the terrain.")?;
+            sites.caves=atlas.checksum;
+            Some(Box::leak(Box::new(atlas)))
+        } else {None};
+        let layers=if options.trees {
+            let mut habitat=flight_habitat::Region::new(crust);
+            if let Some(path)=&options.life {
+                if !sites.crust {return Err("Vegetation requires a matching PCR crust.");}
+                habitat=habitat.with_vegetation(words(path)?).ok_or("PVE 7701 does not match the crust.")?;
+                sites.vegetation=true;
+            }
+            if let Some(path)=&options.cover {
+                if !sites.vegetation {return Err("Cover requires a matching vegetation chart.");}
+                habitat=habitat.with_cover(words(path)?).ok_or("PCO does not match the vegetation and crust.")?;
+            }
+            if let Some(path)=&options.exclusion {
+                let city=scene.filter(|s|s.mode.body==0).ok_or("District exclusion needs a Pelagos city.")?;
+                let up=city.city.chart.up;
+                let data=std::fs::read_to_string(path).map_err(|_|"Cannot read the G1 tree exclusions.")?;
+                let district=flight_habitat::District::from_g1([up.x,up.y,up.z],data.trim())
+                    .ok_or("Invalid G1 tree exclusions.")?;
+                habitat=habitat.with_districts(vec![district].leak());
+            }
+            if let Some(atlas)=caves {
+                let soil=Box::leak(Box::new(move |d:D|atlas.soil(d)));
+                habitat=habitat.with_soil(soil);
+            }
+            let forest=Forest::new(base).with_habitat(Box::leak(Box::new(habitat)));
+            if let Some(atlas)=caves {
+                Layers::Combined(flight_caves::World{terrain:forest,caves:atlas})
+            }else{Layers::Wood(forest)}
+        }else if let Some(atlas)=caves {
+            Layers::Caves(flight_caves::World{terrain:base,caves:atlas})
+        }else{Layers::Sea(base)};
+        motion::helm_sites(sites,helm_map);
+        Ok(Active{layers,sites})
+    }
+
+    pub fn terrain(&self)->&dyn Terrain {
+        match &self.layers {
+            Layers::Sea(world)=>world, Layers::Wood(world)=>world,
+            Layers::Caves(world)=>world, Layers::Combined(world)=>world,
+        }
+    }
+}
+
+// Use the authored material bearing and look, preserving binary64 axes.
+// motion::camera produces the frame from this state on the first tick.
+pub fn start(terrain:&impl Terrain,sites:flight_sites::Schedule,order:(flight_sites::Place,usize),
+             init:&mut [u8])->Status<()> {
+    let mark=sites.at(order.0,order.1).ok_or("This site needs a matching physical map.")?;
+    let height=terrain.height(0,mark.normal,0.0,false);
+    let radius=10.0+height+mark.arrival;
+    let mut state=[0.0;32];
+    for i in 0..3 {
+        let j=(i+1)%3;
+        let k=(i+2)%3;
+        state[i]=motion::POS[0][i]+mark.normal[i]*radius;
+        state[3+i]=mark.forward[i];
+        state[6+i]=mark.axis[i];
+        state[9+i]=mark.forward[j]*mark.axis[k]-mark.forward[k]*mark.axis[j];
+    }
+    state[19]=height+mark.arrival;
+    state[20]=mark.arrival;
+    state[21]=0.0;
+    state[29]=1.0;
+    let time=crate::survey::number(init,8) as f64;
+    let camera=[1920.,1080.,time,-1.,0.,0.,0.,1.,0.55];
+    if motion::camera(&state,&camera,&mut init[..736])!=736 {return Err("Cannot aim this survey site.");}
+    for (i,p) in state.iter().enumerate() {
+        let offset=crate::window::REQUEST+i*8;
+        init[offset..offset+8].copy_from_slice(&p.to_le_bytes());
+    }
+    Ok(())
+}

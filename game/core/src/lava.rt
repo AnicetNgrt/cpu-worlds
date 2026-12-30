@@ -1,0 +1,465 @@
+// Static Vesper. Evaluate the implicit lava, clinker and vein fields for
+// each contact directly, including subpixel thermal moments.
+use crate::math::*;
+use crate::{fields,geology,haze,height,surface};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+fn hi(x:F,y:F) -> F {x.simd_gt(y).select(x,y)}
+fn root(x:F) -> F {hi(x,f(0.0)).sqrt()}
+
+// Read the elongated pores of the chilled crust. Both the line of sight
+// and the stellar ray leave through the same ellipsoidal opening.
+fn pores(frame:&height::Frame,dp:V,foot:F,d:V,base:V,n:V,flow:V,foam:F,sun:V) -> (V,F,F,F) {
+    let z=f(0.0);
+    let one=f(1.0);
+    if !foot.simd_lt(f(0.026)).any(){return (n,one,one,z);}
+    let mut normal=n;
+    let mut direct=one;
+    let mut opening=one;
+    let mut heat=z;
+    let mut touched=z;
+    let band=height::mineral(frame,dp,foot,12,0xa8317261,z).value;
+    let mu=sat(-dot(d,base));
+    let angle=dot(sun,base);
+    let flow=sub(flow,scale(base,dot(base,flow)));
+    let axis=|a:[f32;3]|vec3(a[0],a[1],a[2]);
+    for k in [13usize,14,15] {
+        let a=frame.layers[k].chart;
+        let cone=foot*f(a.scale);
+        let resolve=smooth(0.259,0.054,cone)*smooth(0.08,0.407,mu);
+        if !resolve.simd_gt(z).any(){break;}
+        let prior=(frame.layers[k-1].height as f32)*if a.kind>=9 {0.075}else{1.0};
+        let warp=band*(f(2.381)+f(0.207)*foam);
+        let x=axis(a.axes[0]);
+        let y=axis(a.axes[1]);
+        let t=axis(a.axes[2]);
+        let uvw=v(dot(x,dp)+f(a.phase[0]-0.391*prior)+f(0.713)*warp,
+            dot(y,dp)+f(a.phase[1]+0.277*prior)-f(0.847)*warp,
+            dot(t,dp)+f(a.phase[2]-0.197*prior)+f(0.317)*warp);
+        let (point,hash)=fields::lattice(uvw,U::splat(a.salt.wrapping_add(0x307435a7)));
+        let e=fields::corner(hash);
+        let b=fields::corner(hash+U::splat(1136930381));
+        let c=fields::corner(hash+U::splat(1720413743));
+        let chance=fields::corner(hash+U::splat(0x7812b393));
+        let grade=fields::corner(hash+U::splat(0xbc52713b));
+        let q=sub(point,gray(f(0.5)));
+        let point=sub(q,scale(v(e,b,c),f(0.284)));
+        let rim=hi(hi(q.x.abs(),q.y.abs()),q.z.abs());
+        let offset=scale(add(add(scale(x,point.x),scale(y,point.y)),scale(t,point.z)),f(a.wavelength));
+        let radius=f(if k==13 {0.096}else{0.155})+f(0.065)*grade+f(0.019)*foam;
+        let stretch=f(0.233)+f(0.183)*e;
+        let squeeze=f(if k==13 {0.737}else{0.157})+f(0.127)*c;
+        let map=|w:V|add(sub(w,scale(flow,stretch*dot(w,flow))),scale(base,squeeze*dot(w,base)));
+        let p=map(offset);
+        let inside=sq(radius)-dot(p,p);
+        let edge=hi(f(0.0001),cone*(f(0.16)+f(0.53)*radius));
+        let cap=smooth(-1.0,1.0,inside/edge);
+        let density=smooth(-0.273,0.417,f(1.36)*foam+f(0.57)*band-f(0.621)+chance);
+        let weight=cap*resolve*density*smooth(0.496,0.371,rim);
+        if !weight.simd_gt(z).any(){continue;}
+        let ray=map(d);
+        let inv=one/hi(f(0.001),dot(ray,ray));
+        let t=-dot(p,ray)*inv;
+        let far=hi(z,t+root(hi(z,sq(t)+inside*inv)));
+        let end=add(p,scale(ray,far));
+        let at=map(end);
+        let inward=scale(at,-one/root(hi(f(1.0e-7),dot(at,at))));
+        let depth=far*mu;
+        let projected=add(end,scale(map(sun),depth/hi(f(0.012),angle)));
+        let disk=smooth(-1.0,1.0,(sq(radius)-dot(projected,projected))/edge)*smooth(0.0,0.067,angle);
+        let escape=sq(radius)/(sq(radius)+f(1.4)*sq(depth));
+        touched=hi(touched,weight);
+        normal=blend(normal,inward,f(0.893)*weight);
+        direct=direct*mix(one,disk,f(0.783)*weight);
+        opening=opening*mix(one,f(0.386)+f(0.554)*escape,weight);
+        heat=hi(heat,weight*sat(depth*f(5.0)));
+    }
+    let evolved=scale(normal,one/root(hi(f(1.0e-6),dot(normal,normal))));
+    let at=touched.simd_gt(z);
+    (v(at.select(evolved.x,n.x),at.select(evolved.y,n.y),at.select(evolved.z,n.z)),direct,opening,heat)
+}
+
+fn cuticle(q:&height::Fracture,d:V,n:V,foot:F) -> (F,F) {
+    let local=smooth(0.093,0.016,foot)*smooth(0.008,0.314,q.amount);
+    if !local.simd_gt(f(0.0)).any(){return (f(0.0),f(0.0));}
+    let slope=sub(q.gradient,scale(n,dot(q.gradient,n)));
+    let grade=dot(slope,slope);
+    let stretch=dot(slope,d)/hi(f(0.07),-dot(d,n));
+    let variance=sq(foot)*(grade+sq(stretch))*f(1.0/12.0);
+    let stain=sq(f(0.0061))+sq(q.chip);
+    (local*q.chip/root(stain+variance),local*grade/(f(0.063)+grade)*(stain/(stain+variance)))
+}
+
+// Elliptical projection of a vein across the mineral's unresolved cone.
+fn joint(layer:&height::Mineral,offset:F,thickness:F) -> F {
+    let radius=hi(f(0.00001),thickness);
+    let width=root(sq(radius)+sq(layer.cone)*(f(0.18)+f(0.13)*dot(layer.rise,layer.rise)));
+    let seam=bell((layer.value+offset)/width)*(radius/width);
+    mix(f(1.81)*radius,seam,layer.weight)
+}
+
+fn fissure(frame:&height::Frame,dp:V,foot:F,displacement:V,moving:bool) -> F {
+    let sensor=foot*f(0.864078);
+    let mut fissure=f(0.093773);
+    if !sensor.simd_lt(f(30.0)).any(){return fissure;}
+    let sheet=height::mineral(frame,dp,sensor,9,0,f(0.0));
+    let x=sheet.value/hi(f(0.00001),sheet.weight);
+    let broad=f(0.1039751)+x*(f(0.035368)+x*(f(-0.0753081)-f(0.0262573)*x));
+    fissure=mix(fissure,broad,sheet.weight);
+    if !sensor.simd_lt(f(7.53)).any(){return fissure;}
+    let overturn=f(0.68)*sheet.value-f(0.54)*root(sq(sheet.value)+f(0.0009))+f(0.14);
+    let fold=height::mineral(frame,dp,sensor,10,0,overturn);
+    let y=fold.value/hi(f(0.00001),fold.weight);
+    let base=f(0.72)*y+f(0.23)*x;
+    let response=|z:F|smooth(0.162,0.553,f(0.42)*z+base)*smooth(-0.36,0.42,z-f(0.58)*x);
+    let mut mean=f(0.0);
+    if sensor.simd_gt(f(0.44)).any() {
+        mean=f(0.38242)*response(f(0.0))
+            +f(0.24479)*(response(f(0.377))+response(f(-0.377)))
+            +f(0.064)*(response(f(0.732))+response(f(-0.732)));
+    }
+    if sensor.simd_lt(f(1.845)).any() {
+        let phase=y*f(3.1)-(y*f(3.1)).floor();
+        let shear=y+f(0.221)*(smooth(0.281,0.73349,phase)-phase);
+        let side=|p:V| {
+            let q=height::mineral(frame,p,sensor,11,0,shear);
+            response(q.value/hi(f(0.00001),q.weight))
+        };
+        let middle=if moving {
+            f(0.5)*(side(sub(dp,displacement))+side(add(dp,displacement)))
+        }else{side(dp)};
+        mean=sensor.simd_gt(f(0.44)).select(mix(mean,middle,smooth(1.844,0.44,sensor)),middle);
+    }
+    mix(fissure,mean,fold.weight)
+}
+
+struct Tube {
+    aperture:F,heat:F,edge:F,projection:surface::Ribbon,flow:V,
+}
+
+fn current(frame:&height::Frame,dp:V,foot:F,direction:V,time:f32) -> F {
+    let u=time as f64*0.133;
+    let tick=u.floor();
+    let seed=(tick as i64 as u32).wrapping_mul(0x9e3779b9);
+    let t=f((u-tick) as f32);
+    let flow=scale(direction,f(1.713));
+    let a=height::mineral(frame,sub(dp,scale(flow,t)),foot,11,seed,f(0.0));
+    let b=height::mineral(frame,add(dp,scale(flow,f(1.0)-t)),foot,11,seed.wrapping_add(0x9e3779b9),f(0.0));
+    mix(a.value,b.value,ease(t))
+}
+
+fn tube(frame:&height::Frame,hit:&height::Hit,normal:V,foot:F,h:F,time:f32,index:usize,swept:V) -> Tube {
+    let z=f(0.0);
+    let one=f(1.0);
+    let fine=index==10;
+    let up=hit.up;
+    let rate=frame.layers[index].chart.wavelength;
+    let width=if fine {0.058f32}else{0.039};
+    let filter=smooth(1.17,0.43,foot/f(rate));
+    let mut projection=surface::Ribbon{aim:gray(z),indirect:gray(z),solid:z};
+    if !filter.simd_gt(z).any() {
+        return Tube{aperture:f(1.81*width),heat:f(0.47),edge:z,projection,flow:gray(z)};
+    }
+    let dp=hit.dp;
+    let sill=height::mineral(frame,dp,foot,index-1,0xc17e5a59,z);
+    let band=height::mineral(frame,dp,foot,index,0x68ac2dbd,f(0.38)*sill.value);
+    let crust=height::mineral(frame,dp,foot,index+1,0x1e495f7b,f(0.49)*band.value);
+    let slag=crust.value;
+    let seal=smooth(-0.41,0.476,-slag+f(0.34)*sill.value);
+    let aperture=f(width)*mix(one,f(0.217)+f(1.564)*seal,band.weight);
+    let distance=band.value+f(0.038)+f(0.179)*slag;
+    let mut blur=aperture+f(0.29)*band.cone;
+    let direct=if fine {
+        let gradient=add(scale(band.rise,f(1.0/rate)),scale(crust.rise,f(0.179*frame.layers[index+1].chart.scale)));
+        let variance=f(1.55)*sq(dot(gradient,swept));
+        let cone=sq(band.cone*f(0.693));
+        let radius=root(sq(aperture)+cone*(f(0.18)+f(0.13)*dot(band.rise,band.rise))+variance);
+        blur=root(sq(blur)+f(0.78)*variance);
+        mix(f(1.81)*aperture,bell(distance/radius)*(aperture/radius),band.weight)
+    }else{
+        joint(&band,f(0.038)+f(0.179)*slag,aperture)
+    };
+    let edge=bell((distance.abs()-f(2.0)*aperture)/(blur*f(1.28)))*(aperture/blur);
+    let slope=add(band.rise,scale(crust.rise,f(0.179*rate/frame.layers[index+1].chart.wavelength)));
+    let gradient=sub(slope,scale(up,dot(slope,up)));
+    let g2=dot(gradient,gradient);
+    let offset=scale(gradient,f(-rate)*distance/(f(0.038)+g2));
+    let w=smooth(-0.292,0.209,sill.value+f(0.281)*band.value-f(0.381)*slag);
+    let mut heat=sat(f(0.012)+f(1.34)*w*(f(0.226)+f(0.764)*seal));
+    let active=filter*smooth(8890.0,7180.0,h)*smooth(0.257,0.073,distance.abs())*smooth(0.054,0.24,g2);
+    heat=mix(f(0.47),heat,band.weight);
+    if fine && (active.simd_gt(z)&foot.simd_lt(f(1.78))).any() {
+        let direction=norm(add(cross(up,gradient),vec3(0.00017,-0.00011,0.00019)));
+        let shift=current(frame,dp,foot,direction,time);
+        heat=sat(heat+f(0.538)*shift*active*smooth(1.78,0.24,foot));
+    }
+    let light=active*heat*smooth(0.13,0.29,heat)
+        *if fine {smooth(1.32,0.14,foot)}else{smooth(21.0,2.1,foot)};
+    if light.simd_gt(z).any() {
+        let radius=hi(f(0.014),aperture*f(rate));
+        let strike=add(dp,offset);
+        let middle=add(dp,scale(offset,f(0.5)));
+        let area=hi(f(0.387)*radius,foot);
+        let reach=hi(f(0.00001),hit.t*f(1.0e6));
+        let ground=height::uniform(frame);
+        let height_at=|site:V|f(frame.surface as f32)
+            +height::bed(frame,site,hi(reach,root(dot(site,site))),area,&ground);
+        let target=height_at(strike)+radius*f(0.476);
+        let stop=height_at(middle);
+        let visible=smooth(-0.59,0.24,((h+target)*f(0.5)-stop)/radius);
+        let delta=add(offset,scale(up,target-h));
+        let length2=dot(delta,delta);
+        let aim=scale(delta,one/root(f(0.000001)+length2));
+        let angle=sat(dot(normal,aim)+f(0.159));
+        let solid=sq(radius)/(sq(radius)+length2);
+        let step=height::mineral(frame,strike,area,index,0x68ac2dbd,f(0.38)*sill.value);
+        let emitter=smooth(0.198,0.051,(step.value+f(0.038)+f(0.179)*slag).abs());
+        let fraction=angle*visible*emitter*solid*light;
+        let tint=surface::incandescent(f(1207.0)+f(223.0)*heat);
+        projection=surface::Ribbon{aim,solid,indirect:scale(tint,root(hi(z,fraction)))};
+    }
+    let flow=scale(cross(up,gradient),one/root(f(0.003)+g2));
+    Tube{aperture:direct,heat,edge:edge*filter,projection,flow}
+}
+
+fn skin(frame:&height::Frame,dp:V,foot:F,time:f32,main:&Tube,branch:&Tube,ribbon:F,supply:F) -> (V,F,F) {
+    let z=f(0.0);
+    let window=smooth(2.07,0.161,foot)*smooth(0.019,0.391,ribbon*supply);
+    if !window.simd_gt(z).any() {return (gray(z),z,z);}
+    let sill=height::mineral(frame,dp,foot,9,0x68ac2dbd,z);
+    let flow=blend(main.flow,branch.flow,sat(branch.aperture*f(1.231)));
+    let gradient=dot(sill.rise,flow);
+    let velocity=scale(flow,f(-0.412)*gradient/root(f(0.064)+sq(gradient)));
+    let time=time as f64*0.21462;
+    let epoch=time.floor();
+    let sequence=(epoch as i64 as u32).wrapping_mul(0x505377dd);
+    let phase=(time-epoch) as f32;
+    let tracer=|age:f32,seed:u32| {
+        let p=sub(dp,scale(velocity,f(age)));
+        let parcel=height::mineral(frame,p,foot,11,seed,z);
+        let plate=geology::fracture(frame,p,foot,11,0xfe79743bu32.wrapping_add(seed),f(0.16)*parcel.value,true);
+        let width=f(0.031)+f(0.044)*smooth(0.718,0.239,parcel.value);
+        let sigma=root(sq(width)+f(1.49)*sq(plate.cone));
+        let cracks=mix(f(2.785)*width,bell(plate.gap/sigma)*(width/sigma),plate.filter);
+        let edge=bell((plate.gap-f(0.104))/(f(0.039)+plate.cone))*plate.filter;
+        let strain=dot(parcel.rise,velocity);
+        let wave=sine(f(19.147)*parcel.value+f(4.41)*sill.value)*smooth(0.149,0.017,parcel.cone);
+        let ridge=wave*smooth(0.66,-0.2,strain);
+        let g=add(scale(plate.bevel,f(0.085)*edge),scale(parcel.rise,f(0.29)*ridge+f(0.071)));
+        let layer=height::mineral(frame,p,foot,12,0x681b1729u32.wrapping_add(seed),f(0.61)*parcel.value);
+        let rip=joint(&layer,f(0.247)*parcel.value,f(0.064));
+        let cracks=hi(cracks,rip*sat(f(0.39)+f(1.74)*layer.value-f(0.461)*ridge));
+        let g=add(g,scale(layer.rise,f(0.129)*layer.weight));
+        let depth=sat(f(0.56)+f(1.371)*parcel.value+f(0.431)*plate.field-f(0.866)*cracks+f(0.46)*ridge);
+        (g,cracks,depth)
+    };
+    let a=tracer(phase*4.6594,sequence);
+    let b=tracer((phase-1.0)*4.6594,sequence.wrapping_add(0x505377dd));
+    let t=ease(f(phase));
+    (scale(blend(a.0,b.0,t),window),mix(a.1,b.1,t)*window,mix(a.2,b.2,t)*window)
+}
+
+struct Cooling {
+    facets:V,opening:F,cell:F,glaze:F,scale:F,tear:F,age:F,shoulder:F,
+    chilled:F,fracture:F,polish:F,
+}
+
+fn cool(frame:&height::Frame,dp:V,foot:F,grain:F,sediment:F,source:F,displacement:V) -> Cooling {
+    let z=f(0.0);
+    let one=f(1.0);
+    let mut parent=source;
+    let mut out=Cooling{facets:gray(z),opening:z,cell:z,glaze:z,scale:z,tear:z,age:z,shoulder:z,
+                        chilled:z,fracture:z,polish:z};
+    for j in [4usize,6,8,10,12,14,16] {
+        let w=match j {4=>0.028f32,6=>0.024,8=>0.019,10|12=>0.023,_=>0.016};
+        let gain=if j<8 {0.709f32}else if j<12 {0.814}else{0.849};
+        if !foot.simd_lt(f(frame.layers[j].chart.wavelength)).any() {
+            let reach=if j>=8 {0.965f32*0.814}else{0.965};
+            out.opening+=(one-out.opening)*f(((2.785*w)*gain)*reach);
+            continue;
+        }
+        let layer=height::mineral(frame,dp,foot,j,0x4d736a23,f(0.59)*parent);
+        let crust=geology::fracture(frame,dp,foot,j,0x382abaa3,
+            f(0.459)*parent+f(0.347)*layer.value,true);
+        let shift=dot(crust.bevel,displacement)*f(frame.layers[j].chart.scale);
+        let sigma=one/root(sq(f(w))+f(1.49)*sq(crust.cone)+f(2.0)*sq(shift));
+        let r=sat(mix(f(2.785*w),bell(crust.gap*sigma)*(f(w)*sigma),crust.filter));
+        let edge=bell((crust.gap-f(0.115))/(f(0.039)+crust.cone));
+        let window=smooth(0.462,0.089,layer.cone);
+        let wrinkle=sine(f(6.51)*layer.value+f(2.17)*parent)*window*smooth(0.157,0.019,layer.cone);
+        let chunk=smooth(-0.21,0.487,f(0.94)*parent+f(0.61)*layer.value+f(0.31)*grain+f(0.183)*sediment);
+        let contact=window*(f(0.176)+f(0.824)*chunk);
+        let lip=bell((crust.gap-f(0.074))/(f(0.037)+f(0.86)*crust.cone))*contact/(one+f(11.0)*crust.cone);
+        let gouge=bell(crust.gap/(f(0.031)+f(0.74)*crust.cone))*contact/(one+f(9.0)*crust.cone);
+        out.facets=add(out.facets,scale(crust.bevel,(f(0.116)*lip+f(0.014)*contact)*window));
+        out.shoulder=hi(out.shoulder,lip);
+        out.tear=hi(out.tear,gouge*(f(0.328)+f(0.781)*sat(f(0.5)+layer.value+f(0.27)*parent)));
+        out.age+=(f(0.51)*layer.value+f(0.16)*crust.field-f(0.128)*lip)*window;
+        if j>=8 && j<=14 {
+            let flow=smooth(-0.32,0.298,f(0.61)*parent+f(0.47)*layer.value-f(0.197)*grain+f(0.11)*crust.field);
+            let viscosity=smooth(-0.331,0.51,grain+f(0.39)*parent-f(0.17)*out.cell);
+            let crumple=(f(2.18)+f(0.882)*viscosity)*layer.value+f(0.774)*parent+f(0.12)*crust.field;
+            let height=crumple+f(0.5)-(crumple+f(0.5)).floor()-f(0.5);
+            let frequency=(f(2.18)+f(0.882)*viscosity)*f(frame.layers[j].chart.scale);
+            let walk=dot(layer.rise,displacement)*frequency;
+            let sample=|dz:F| {
+                let phase=crumple+f(0.5)+dz;
+                one/(one+sq(f(5.1)*(phase-phase.floor()-f(0.5))))
+            };
+            let profile=f(0.5)*(sample(walk)+sample(-walk));
+            let ridge=height*sq(profile)*smooth(0.50,0.412,height.abs());
+            let rake=smooth(0.187,0.039,layer.cone);
+            let wave=flow*rake;
+            out.facets=add(out.facets,scale(layer.rise,ridge*wave*f(-4.61)));
+            out.facets=add(out.facets,scale(crust.bevel,
+                (f(0.163)*lip+f(0.042)*contact-f(0.054)*gouge)*((one-flow)*rake)));
+            out.chilled+=wave*(profile-f(0.468));
+            out.fracture=hi(out.fracture,(one-flow)*rake*gouge);
+            out.polish=hi(out.polish,wave*profile);
+        }
+        let flank=one-f(2.0)*sat(f(0.5)+f(4.0)*(layer.value+f(0.031)*parent));
+        out.facets=add(out.facets,scale(layer.rise,(f(0.024)*wrinkle+f(0.063)*flank)*window));
+        let broken=smooth(-0.414,0.249,layer.value+f(0.37)*parent+f(0.338)*grain+f(0.207)*crust.field);
+        let mut reach=mix(f(0.965),f(0.021)+f(1.187)*broken,crust.filter);
+        if j>=8 {reach=reach*(f(0.814)+f(0.17)*window);}
+        out.opening+=(one-out.opening)*(r*f(gain)*reach);
+        out.glaze=hi(out.glaze,edge*f(gain)*crust.filter);
+        out.scale+=(f(0.331)*wrinkle+f(0.61)*layer.value)*window;
+        out.cell+=f(if (j&2)!=0 {-0.449}else{0.49})*layer.value;
+        parent=crust.field;
+    }
+    out
+}
+
+fn thermal(h:F,missing:F,pressure:F,fault:F,vent:F,flow:F) -> (F,F,F) {
+    let one=f(1.0);
+    let supply=sat(f(0.45)+f(0.00066)*(f(8300.0)-h));
+    let basin=smooth(-1.0,1.0,pressure/root(f(204.0*204.0)+f(5.0)*missing));
+    let hydro=f(0.286)+f(0.711)*flow;
+    let first=sat(supply*(f(0.043)+basin*hydro)+f(0.36)*fault+f(0.708)*vent);
+    let third=first*sq(first);
+    if !missing.simd_gt(f(36.0)).any(){return (first,first,third);}
+    let spread=root(hi(f(0.0),missing));
+    let outer=one/root(f(204.0*204.0)+missing*f(0.9955));
+    let inner=one/root(f(204.0*204.0)+missing*f(0.39826));
+    let deep=f(0.36)*fault+f(0.708)*vent;
+    let mut m=f(0.0);
+    let mut s=f(0.0);
+    let mut q=f(0.0);
+    for (offset,weight,scale) in [(-1.5251353,0.15865525,outer),(-0.4598622,0.34134475,inner),
+                                  (0.4598622,0.34134475,inner),(1.5251353,0.15865525,outer)] {
+        let dz=f(offset)*spread;
+        let drive=sat(f(0.45)+f(0.00066)*((f(8300.0)-h)-dz));
+        let head=smooth(-1.0,1.0,(pressure-dz)*scale);
+        let x=sat(drive*(f(0.043)+head*hydro)+deep);
+        m+=x*f(weight);
+        s+=sq(x)*f(weight);
+        q+=sq(x)*x*f(weight);
+    }
+    let filtered=smooth(36.0,1458.0,missing);
+    (mix(first,m,filtered),mix(first,s/hi(f(0.00001),m),filtered),mix(third,q,filtered))
+}
+
+pub fn vesper(survey:&geology::Survey,contact:geology::Contact,shade:geology::Shading,speed:V,time:f32) -> V {
+    vesper_air(survey,contact,shade,speed,time,None)
+}
+
+pub fn vesper_air(survey:&geology::Survey,contact:geology::Contact,shade:geology::Shading,
+                  speed:V,time:f32,air:Option<&haze::SurfaceAir<'_>>) -> V {
+    vesper_daylight(survey,contact,shade,speed,time,air,f(1.0),f(1.0))
+}
+
+pub fn vesper_daylight(survey:&geology::Survey,contact:geology::Contact,shade:geology::Shading,
+                  speed:V,time:f32,air:Option<&haze::SurfaceAir<'_>>,watts:F,amber_flux:F) -> V {
+    let frame=&survey.view.frame;
+    let dp=contact.hit.dp;
+    let field=contact.hit.field.geology;
+    let m=shade.material;
+    let z=f(0.0);
+    let one=f(1.0);
+    let (bed,foot)=surface::vesper_footprint(shade.hit,m,field.bed_gradient);
+    let d=shade.hit.ray;
+    let flow_ray=scale(add(speed,scale(d,dot(speed,bed)/hi(f(0.19),-dot(d,bed)))),f(1.0/240.0));
+    let cap2=sq(foot*f(2.9773463));
+    let displacement=scale(flow_ray,f(0.289)*root(cap2/hi(f(1.0e-16),cap2+dot(flow_ray,flow_ray))));
+    let mantle=height::mineral(frame,dp,foot,0,0x4d736a23,z);
+    let graben=geology::fracture(frame,dp,foot,1,0x765ae34,f(0.75)*mantle.value,false);
+    let source=geology::fracture(frame,dp,foot,2,0x4d736a23,f(0.54)*graben.field,false);
+    let active=smooth(-0.421,0.515,mantle.value+f(0.82)*graben.field+f(0.53)*source.field+f(0.13)*m.grain);
+    let fault=graben.aperture(0.027)*(f(0.041)+f(0.911)*active);
+    let seam=source.aperture(0.022)*(f(0.183)+f(0.791)*active);
+    let split=mix(field.vein,hi(field.vein,m.vein_node),m.vein_weight);
+    let province=smooth(-0.362,0.558,f(0.41)*source.field+f(0.37)*graben.field+f(0.31)*m.grain+f(0.43)*field.ridges);
+    let moving=(speed.x.simd_ne(z)|speed.y.simd_ne(z)|speed.z.simd_ne(z)).any();
+    let crack=fissure(frame,dp,foot,displacement,moving);
+    let split=sat(split*f(0.214)+f(0.234)*province+f(0.249)*seam+f(0.824)*crack);
+    let cool=cool(frame,dp,foot,m.grain,field.sediment,source.field,displacement);
+    let pressure=f(7878.0)-m.h-f(89.0)*field.ridges+f(302.0)*fault+f(163.0)*seam+f(91.0)*mantle.value;
+    let joints=field.joints;
+    let mut grade=m.slope;
+    if joints.amount.simd_gt(z).any() {
+        let up=shade.hit.up;
+        let g=sub(contact.hit.field.gradient,joints.gradient);
+        let g=sub(g,scale(up,dot(up,g)));
+        let support=root(sq(root(dot(g,g)))+f(0.71)*field.slope_variance);
+        grade=joints.amount.simd_gt(z).select(support,grade);
+    }
+    let flow=smooth(1.045,0.106,grade);
+    let vent_heat=smooth(0.038,0.881,field.dune);
+    let apron=smooth(0.063,0.711,field.crust);
+    let (supply,thermal_mean,third)=thermal(m.h,field.height_variance,pressure,fault,vent_heat,flow);
+    let vent=split*(f(0.313)+f(0.794)*flow);
+    let main=tube(frame,&contact.hit,m.ng,foot,m.h,time,8,gray(z));
+    let branch=tube(frame,&contact.hit,m.ng,foot,m.h,time,10,displacement);
+    let ribbon=hi(main.aperture*main.heat,branch.aperture*branch.heat);
+    let margin=hi(main.edge*main.heat,branch.edge*branch.heat*f(0.577));
+    let shear=sat(f(0.59)+f(0.46)*cool.cell+f(0.31)*m.grain+f(0.37)*source.field-f(0.44)*field.rock);
+    let fresh=sat(f(0.019)+f(0.437)*cool.opening*(f(0.348)+f(1.138)*shear)+f(0.709)*vent
+        +f(0.618)*fault+f(0.347)*seam+f(0.22)*vent_heat+f(0.364)*ribbon);
+    let dark=sat(f(0.546)+f(0.143)*cool.cell+f(0.148)*m.grain+f(0.169)*m.lamina-f(0.091)*cool.scale+f(0.131)*field.fine);
+    let plates=sat((dark-f(0.18))*f(1.27)+f(0.32)*field.rock+f(0.21)*cool.glaze);
+    let spread=one/root(f(1.37)+f(2.79)*shade.hit.pigment_variance);
+    let center=f(0.49)+(fresh-f(0.307)-f(0.233)*plates)*spread;
+    let mut fracture=smooth(0.241,0.913,center);
+    let cone=foot*f(frame.layers[2].chart.scale);
+    if cone.simd_gt(f(0.024)).any() {
+        let radius=f(0.231)*spread*smooth(0.024,0.277,cone);
+        let high=smooth(0.241,0.913,center+radius);
+        let low=smooth(0.241,0.913,center-radius);
+        fracture+=(high+low-f(2.0)*fracture)*f(1.0/6.0);
+    }
+    let exposed=sat(supply*(f(0.236)*vent+f(0.815)*fracture+f(0.14)*cool.opening+f(0.157)*vent_heat)
+        +f(0.196)*third*(one-plates));
+    let film=sat((f(0.191)+f(0.909)*supply)*ribbon*(f(0.43)+f(0.817)*shear+f(0.193)*m.grain+f(0.162)*cool.glaze));
+    let exposed=hi(exposed,film*sat(f(0.79)+f(0.216)*shear+f(0.23)*m.grain));
+    let clinker=sat(f(0.391)+f(0.39)*cool.age+f(0.574)*m.grain+f(0.36)*cool.cell+f(0.19)*m.lamina);
+    let stream=sat(supply*(f(1.543)*ribbon+f(0.57)*vent+f(0.274)*fracture));
+    let (rise,crust_tear,crust_skin)=skin(frame,dp,foot,time,&main,&branch,ribbon,supply);
+    let lid=smooth(0.012,0.911,clinker+f(0.39)*crust_skin-f(0.631)*cool.tear-f(0.23)*cool.shoulder);
+    let basal=exposed*(one-f(0.492)*lid)-f(0.037)*lid+f(0.027)*margin;
+    let chilled=sat(f(0.381)-f(0.753)*crust_tear+f(1.329)*crust_skin);
+    let light=cool.tear*stream*f(0.986)+crust_tear*stream*f(0.937);
+    let exposed=sat(basal*(one-f(0.812)*crust_skin*chilled)+light);
+    let facets=add(cool.facets,scale(rise,stream));
+    let smooth_normal=norm(blend(m.ng,bed,f(0.204)+f(0.248)*sat(m.rough)));
+    let up=shade.hit.up;
+    let normal=norm(add(smooth_normal,scale(sub(scale(up,dot(up,facets)),facets),f(0.783)+f(0.314)*plates)));
+    let foam=sat(f(0.491)+f(0.17)*m.grain+f(0.337)*clinker-f(0.517)*stream+f(0.344)*cool.shoulder);
+    let flow_axis=blend(main.flow,branch.flow,branch.aperture);
+    let (normal,pore_direct,opening,pore_heat)=pores(frame,dp,foot,d,m.ng,normal,flow_axis,foam,survey.lamps.key);
+    let (cuticle_relief,cuticle_edge)=cuticle(&joints,d,m.ng,foot);
+    let melt=surface::Melt{exposed,fresh,plates,margin,lid,stream,crust_tear,thermal_mean,film,
+        liquid:z,regional_skin:z,jet:z,coat:z,tear:cool.tear,vent_glow:z,crust_skin,supply,
+        pore_heat,chilled_fold:cool.chilled,live:false,carved:false,resolved:false};
+    // Basalt::opening controls sky visibility, independently of lava cracks.
+    let rock=surface::Basalt{normal,bed_gradient:field.bed_gradient,pore_direct,opening,
+        lip:z,bowl:z,cell:cool.cell,scale:cool.scale,mantle:mantle.value,apron,clinker,clinker_age:cool.age,
+        crust_fracture:cool.fracture,cover:z,graben:graben.field,source:source.field,ridges:field.ridges,
+        active,seam,shoulder:cool.shoulder,glaze:cool.glaze,vent_heat,polish:cool.polish,cuticle_relief,cuticle_edge};
+    let cold=gray(z);
+    let lamps=surface::VesperLight{ambient:cold,environment:cold,direct:one,watts,beam:cold,diffuse:cold,gas:z,
+        amber:cold,amber_axis:survey.lamps.sunlight,amber_visibility:one,amber_open:one,amber_flux,
+        amber_occlusion:one,main:main.projection,branch:branch.projection};
+    survey.vesper_weather(shade,melt,rock,None,lamps,air)
+}

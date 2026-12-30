@@ -1,0 +1,149 @@
+// Perihelion GPU-free ray packets. All values in this file are native Rattle.
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+pub type F = f32x16;
+pub type U = u32x16;
+pub type I = i32x16;
+pub type M = mask32x16;
+
+#[derive(Clone, Copy)]
+pub struct V { pub x: F, pub y: F, pub z: F }
+
+#[inline(always)]
+pub fn f(x: f32) -> F { F::splat(x) }
+
+#[inline(always)]
+pub fn v(x: F, y: F, z: F) -> V { V { x, y, z } }
+
+#[inline(always)]
+pub fn vec3(x:f32,y:f32,z:f32) -> V { v(f(x), f(y), f(z)) }
+
+#[inline(always)]
+pub fn gray(x:F) -> V { v(x,x,x) }
+
+#[inline(always)]
+pub fn add(a:V,b:V) -> V { v(a.x+b.x,a.y+b.y,a.z+b.z) }
+
+#[inline(always)]
+pub fn sub(a:V,b:V) -> V { v(a.x-b.x,a.y-b.y,a.z-b.z) }
+
+#[inline(always)]
+pub fn scale(a:V,b:F) -> V { v(a.x*b,a.y*b,a.z*b) }
+
+#[inline(always)]
+pub fn mul(a:V,b:V) -> V { v(a.x*b.x,a.y*b.y,a.z*b.z) }
+
+#[inline(always)]
+pub fn dot(a:V,b:V) -> F { a.x*b.x+a.y*b.y+a.z*b.z }
+
+#[inline(always)]
+pub fn cross(a:V,b:V) -> V {
+    v(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x)
+}
+
+#[inline(always)]
+pub fn norm(a:V) -> V { scale(a,f(1.0)/dot(a,a).sqrt()) }
+
+#[inline(always)]
+pub fn select(m:M,a:V,b:V) -> V {
+    v(m.select(a.x,b.x), m.select(a.y,b.y), m.select(a.z,b.z))
+}
+
+#[inline(always)]
+pub fn sat(a:F) -> F { a.simd_max(f(0.0)).simd_min(f(1.0)) }
+
+#[inline(always)]
+pub fn sq(a:F) -> F { a*a }
+
+#[inline(always)]
+pub fn pow16(a:F) -> F { sq(sq(sq(sq(a)))) }
+
+#[inline(always)]
+pub fn ease(a:F) -> F { sq(a)*(f(3.0)-f(2.0)*a) }
+
+#[inline(always)]
+pub fn smooth(a:f32,b:f32,x:F) -> F { ease(sat((x-f(a))*f(1.0/(b-a)))) }
+
+#[inline(always)]
+pub fn mix(a:F,b:F,t:F) -> F { a+(b-a)*t }
+
+#[inline(always)]
+pub fn blend(a:V,b:V,t:F) -> V { add(a,scale(sub(b,a),t)) }
+
+#[inline(always)]
+pub fn bell(x:F) -> F {
+    let a = f(1.0)+f(0.2)*sq(x);
+    f(1.0)/(sq(sq(a))*a)
+}
+
+#[inline(always)]
+pub fn sine(a:F) -> F {
+    let u = a*f(0.15915494309)+f(0.5);
+    let x = u-u.floor()-f(0.5);
+    let s = x*(f(8.0)-f(16.0)*x.abs());
+    s*(f(0.775)+f(0.225)*s.abs())
+}
+
+#[inline(always)]
+fn hashed(x:U) -> F {
+    let mixed = (x^(x>>U::splat(15)))*U::splat(0x27d4eb2d);
+    mixed.cast::<i32>().cast::<f32>()
+}
+
+#[inline(always)]
+fn row(q:U,t:F) -> F { mix(hashed(q),hashed(q+U::splat(501125321)),t) }
+
+#[inline(always)]
+fn plane(q:U,u:F,vv:F) -> F {
+    mix(row(q,u),row(q+U::splat(1136930381),u),vv)
+}
+
+// Reassociate integer additions modulo 2^32. Preserve every floating point step.
+#[inline(always)]
+pub fn noise(p:V) -> F {
+    let a = p.x.floor();
+    let b = p.y.floor();
+    let c = p.z.floor();
+    let u = ease(p.x-a);
+    let vv = ease(p.y-b);
+    let w = ease(p.z-c);
+    let t = a.cast::<i32>().cast::<u32>()*U::splat(501125321)+U::splat(0x6412b95f);
+    let s = b.cast::<i32>().cast::<u32>()*U::splat(1136930381);
+    let r = c.cast::<i32>().cast::<u32>()*U::splat(1720413743);
+    let q = r+s+t;
+    mix(plane(q,u,vv),plane(q+U::splat(1720413743),u,vv),w)*f(4.656612873077393e-10)
+}
+
+#[inline(always)]
+pub fn fbm(p:V,count:usize) -> F {
+    let mut x = p;
+    let mut n = noise(p);
+    let mut g = 0.51f32;
+    for _i in 1..count {
+        x = scale(v(x.y+x.z*f(0.11), x.z-x.y*f(0.11), x.x),f(2.035));
+        n = n+noise(x)*f(g);
+        g *= 0.51;
+    }
+    n
+}
+
+#[derive(Clone, Copy)]
+pub struct Row {
+    pub base:V, pub right:V, pub forward:V, pub pixel:F, pub width:i32,
+}
+
+#[inline(always)]
+pub fn begin_row(w:i32,h:i32,tan:f32,forward:V,right:V,up:V,y:i32) -> Row {
+    let pixel = f(tan/(h as f32));
+    let sy = f((h-2*y-1) as f32)*pixel;
+    Row { base:add(forward,scale(up,sy)),right,forward,pixel,width:w }
+}
+
+#[inline(always)]
+pub fn rays(row:Row,x:i32) -> (V,F) {
+    let centers=F::from_array([1.0,3.0,5.0,7.0,9.0,11.0,13.0,15.0,17.0,19.0,21.0,23.0,25.0,27.0,29.0,31.0]);
+    let sx=(centers+f((2*x-row.width) as f32))*row.pixel;
+    let d=norm(add(row.base,scale(row.right,sx)));
+    (d, f(2.0)*row.pixel*dot(d,row.forward))
+}

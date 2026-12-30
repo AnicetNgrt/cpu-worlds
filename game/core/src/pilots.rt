@@ -1,0 +1,180 @@
+// Pilot-only visual exposure for orbit and terrain. Meridian owns its own
+// exposure with these hulls, the station and its carrier in a common tree.
+use crate::{berth,exposure,kalyx,ship};
+use crate::math::{F,V};
+use crate::station::{pt,Point32,Projection,Aperture,Camera};
+
+pub const BYTES:usize=4+16*40;
+
+fn word(q:&[u8],i:usize)->i32 {
+    i32::from_le_bytes([q[i],q[i+1],q[i+2],q[i+3]])
+}
+fn number(q:&[u8],i:usize)->f32 {f32::from_bits(word(q,i) as u32)}
+fn triple(q:&[u8],i:usize)->[f32;3] {[number(q,i),number(q,i+4),number(q,i+8)]}
+fn axis(p:[f32;3])->Point32 {Point32{x:p[0],y:p[1],z:p[2]}}
+fn finite(p:[f32;3])->bool {p[0].is_finite() && p[1].is_finite() && p[2].is_finite()}
+
+fn valid_pose(q:&[u8],i:usize)->bool {
+    let a=triple(q,i+12);
+    let b=triple(q,i+24);
+    let cross=[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+    finite(triple(q,i)) && finite(cross) &&
+        cross[0]*cross[0]+cross[1]*cross[1]+cross[2]*cross[2]>1.0e-15
+}
+
+// The 644-byte suffix contains snapshots for the shutter just produced by
+// Flight::tick. A raw offset is relative to that eye, with no second rounding.
+pub fn install(camera:&mut [u8],block:&[u8])->bool {
+    if camera.len()<736 || block.len()!=BYTES {return false;}
+    let count=word(block,0) as usize;
+    if count>16 {return false;}
+    for i in 0..count {
+        let start=4+40*i;
+        let id=word(block,start+36);
+        if id&0x10000000!=0 {
+            let mode=triple(block,start+24);
+            if id&0x40000000==0 || mode[0]<2.0 || mode[0]>9.0 || !finite(triple(block,start)) ||
+               !finite(triple(block,start+12)) || !finite(mode) {return false;}
+            let tag=2*(0.5*mode[0]) as i32;
+            if mode[0]>tag as f32+1.0 {return false;}
+        }else if !valid_pose(block,start) {return false;}
+    }
+    let bytes=4+count*40;
+    camera[64..64+bytes].copy_from_slice(&block[..bytes]);
+    // motion::camera has already set the untouched tag and shutter in slot 15.
+    if count<16 {camera[64+bytes..668].fill(0);}
+    true
+}
+
+fn read(q:&[u8])->Option<ship::Camera> {
+    if q.len()<736 {return None;}
+    let (w,h,count,tan)=(word(q,0),word(q,4),word(q,64),number(q,12));
+    if w!=1920 || h!=1080 || count<0 || count>16 || !(tan>0.0 && tan<=0.55) {return None;}
+    let (pos,forward,right,up)=(triple(q,16),triple(q,28),triple(q,40),triple(q,52));
+    if !finite(pos) || !finite(forward) || !finite(right) || !finite(up) {return None;}
+    let mut ships=[ship::Ship{pos:[0.0;3],forward:[0.0;3],up:[0.0;3],id:0};16];
+    for i in 0..16 {
+        if i>=count as usize && i!=15 {continue;}
+        let start=68+40*i;
+        let id=word(q,start+36);
+        if i<count as usize && id&0x10000000==0 && !valid_pose(q,start) {return None;}
+        ships[i]=ship::Ship{pos:triple(q,start),forward:triple(q,start+12),up:triple(q,start+24),id};
+    }
+    let near_eye=[berth::double(q,712),berth::double(q,720),berth::double(q,728)];
+    Some(ship::Camera{w,h,time:number(q,8),tan,pos,forward,right,up,count,ships,
+                      near_body:word(q,708),near_eye})
+}
+
+struct Hulls {
+    owner:exposure::Exposure<berth::Observatory>,
+    scene:Projection,
+    occupied:Vec<[u64;4]>,
+}
+
+fn hulls(c:&ship::Camera,by_pixel:bool,portrait:bool,pair:Option<crate::sun::Light>)->Option<Hulls> {
+    let options=ship::Options{by_pixel,portrait,projected_peers:true,continuous:true,paths_active:true};
+    let parts=ship::pilot_forms(c,options);
+    if parts.is_empty() {return None;}
+    let camera=Camera{w:c.w,h:c.h,tan_half:c.tan,forward:axis(c.forward),
+                      right:axis(c.right),up:axis(c.up)};
+    let p=c.pos;
+    let hub=pt((0.12-p[0] as f64)*1.0e6,(-1.67-p[1] as f64)*1.0e6,(7.3-p[2] as f64)*1.0e6);
+    let models=kalyx::Manifest{parts,hub,time:c.time as f64,station:false,carrier:false,
+                               pilots:true,ephemeris:false,continuous:true};
+    let radiance=berth::Observatory::new_solar(p,pair);
+    let (primary,companion,main_flux)=crate::berth::lamps(pair);
+    let lens=exposure::Setup{camera,primary,companion,key:radiance.stars.key,main_flux,
+                             tower:true,drone:true,antialias:true,paired:false,taper:7};
+    let owner=exposure::Exposure::static_chart(models,lens,radiance.angular(),radiance);
+    let crop=owner.crop(Aperture{x0:0,x1:c.w,y0:0,y1:c.h});
+    if crop.scene.cells.is_empty() {return None;}
+    let scene=crop.scene;
+    let occupied=crop.occupied;
+    Some(Hulls{owner,scene,occupied})
+}
+
+impl ship::Exposure for Option<Hulls> {
+    #[inline]
+    fn draw(&self,x:i32,y:i32,d:V,width:F,rgb:V,depth:F)->(V,F) {
+        if let Some(h)=self {
+            return h.owner.draw(&h.scene,x,y,d,width,rgb,depth);
+        }
+        (rgb,depth)
+    }
+}
+
+struct Builder(Option<crate::sun::Light>);
+impl ship::PortraitBuilder for Builder {
+    fn make(&self,q:&ship::Camera)->ship::Portrait {
+        ship::portrait(q,&hulls(q,true,true,self.0))
+    }
+}
+
+pub struct Frame {
+    hull:Option<Hulls>,points:ship::ReadyPoints,occupied:Vec<[u64;4]>,
+}
+
+impl Frame {
+    pub fn new(camera:&[u8])->Option<Frame> {
+        Self::prepare(camera,false,&mut ship::PortraitCache::new())
+    }
+
+    pub fn new_solar(camera:&[u8],pair:Option<crate::sun::Light>)->Option<Frame> {
+        Self::under(camera,false,&mut ship::PortraitCache::new(),pair)
+    }
+    fn prepare(camera:&[u8],by_pixel:bool,cache:&mut ship::PortraitCache)->Option<Frame> {
+        Self::under(camera,by_pixel,cache,None)
+    }
+    fn under(camera:&[u8],by_pixel:bool,cache:&mut ship::PortraitCache,pair:Option<crate::sun::Light>)->Option<Frame> {
+        let c=read(camera)?;
+        let view=ship::Window{x0:0,x1:c.w,y0:0,y1:c.h};
+        let observer=if c.near_body<0 {5} else {c.near_body};
+        let points=cache.reserve(&c,view,by_pixel,observer).resolve(&Builder(pair));
+        let mut hull=hulls(&c,by_pixel,false,pair);
+        let mut occupied=if let Some(h)=&mut hull {std::mem::take(&mut h.occupied)}
+                         else {vec![[0u64;4];(c.h as usize+7)/8]};
+        for i in 0..points.len() {
+            let item=points.point(i);
+            let low=item.bounds.y0.max(0);
+            let high=item.bounds.y1.min(c.h);
+            for row in low/8..(high+7)/8 {
+                ship::cover_points(&mut occupied[row as usize],c.w,low.max(row*8),&[item]);
+            }
+        }
+        Some(Frame{hull,points,occupied})
+    }
+
+    #[inline(always)]
+    pub fn covers(&self,x:i32,y:i32)->bool {
+        let k=x as usize/16;
+        self.occupied[y as usize/8][k>>6]&(1u64<<(k&63))!=0
+    }
+
+    #[inline]
+    pub fn paint(&self,x:i32,y:i32,d:V,width:F,rgb:V,depth:F)->(V,F) {
+        if !self.covers(x,y) {return (rgb,depth);}
+        let (rgb,z)=ship::Exposure::draw(&self.hull,x,y,d,width,rgb,depth);
+        self.points.draw(x,y,rgb,z)
+    }
+}
+
+// One immutable result per shutter. Tiles sharing the entire 736-byte camera
+// also share the same chart, indirect lighting and distant portrait prefix.
+pub struct Cache {
+    last:[u8;736],current:Option<Box<Frame>>,pictures:ship::PortraitCache,by_pixel:bool,
+}
+
+impl Cache {
+    pub fn new(by_pixel:bool)->Cache {
+        Cache{last:[0u8;736],current:None,pictures:ship::PortraitCache::new(),by_pixel}
+    }
+    pub fn frame(&mut self,camera:&[u8])->Option<&Frame> {
+        if camera.len()<736 {return None;}
+        if self.current.is_none() || self.last[..]!=camera[..736] {
+            self.current=None;
+            self.current=Some(Box::new(Frame::prepare(camera,self.by_pixel,&mut self.pictures)?));
+            self.last.copy_from_slice(&camera[..736]);
+        }
+        self.current.as_deref()
+    }
+}

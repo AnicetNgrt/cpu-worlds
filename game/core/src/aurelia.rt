@@ -1,0 +1,1081 @@
+// Static world-space Aurelia layer. Camera wire offsets follow core.h.
+// One setup owns the optical spectrum. Keep it across frames with retarget().
+use crate::giant;
+use crate::math::*;
+use crate::shadow;
+use core::simd::prelude::*;
+
+pub struct Layer {
+    pub planet: giant::Giant,
+    pub rings: shadow::View,
+    pub spectrum: shadow::Spectrum,
+    pub within_clouds: bool,
+    pub detector: shadow::Aperture,
+    settings: RingOptions,
+}
+
+#[derive(Clone, Copy)]
+pub struct RingOptions {
+    pub samples: u32, pub focused: bool, pub clast: bool, pub drift: bool,
+}
+
+fn word(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]])
+}
+
+fn scalar(b: &[u8], i: usize) -> f32 { f32::from_bits(word(b,i)) }
+
+fn point(b: &[u8], i: usize) -> [f32;3] {
+    [scalar(b,i),scalar(b,i+4),scalar(b,i+8)]
+}
+
+fn double(b: &[u8], i: usize) -> f64 {
+    f64::from_bits((word(b,i) as u64)|((word(b,i+4) as u64)<<32))
+}
+
+fn lens(c: &[u8]) -> shadow::Lens {
+    shadow::Lens {
+        width: word(c,0) as i32, height: word(c,4) as i32, tan_half: scalar(c,12),
+        forward: point(c,28), right: point(c,40), up: point(c,52),
+    }
+}
+
+// Optional per-view rejection grid for the two grain bands.
+pub fn survey(layer: &mut Layer, camera: &[u8]) {
+    layer.rings.survey(lens(camera));
+}
+
+fn frame(c: &[u8], settings: RingOptions) -> (giant::Giant,shadow::View,bool,shadow::Aperture) {
+    let time = scalar(c,8) as f64;
+    let mut precise = time;
+    if c.len() >= 708 && word(c,64) < 16 {
+        let tag = word(c,704);
+        if tag == 0x31544f4d || tag == 0x31534d54 {
+            precise = time+(scalar(c,680) as f64+scalar(c,684) as f64);
+        }
+    }
+    let near = c.len() >= 736 && word(c,708) == 1;
+    let eye = if near {
+        [double(c,712),double(c,720),double(c,728)]
+    } else {
+        [scalar(c,16) as f64-24.0,scalar(c,20) as f64-6.0,scalar(c,24) as f64-69.0]
+    };
+    let lens = lens(c);
+    let lights = shadow::Lights::legacy();
+    let shift = if near { time-precise } else { 0.0 };
+    let mut rings = if settings.focused { shadow::View::focused(eye,shift,precise,lights,lens) }
+                    else { shadow::View::new(eye,shift,precise,lights) };
+    if settings.clast || settings.drift { rings.set_grains(settings.clast,settings.drift); }
+    let detector = rings.aperture(lens,settings.samples);
+    let o = vec3(eye[0] as f32,eye[1] as f32,eye[2] as f32);
+    let planet = giant::new(o,lights.primary,precise as f32);
+    let cap = (16.0f32+0.214) as f64;
+    let within = eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2] < cap*cap;
+    (planet,rings,within,detector)
+}
+
+pub fn setup(camera: &[u8]) -> Layer {
+    setup_with(camera,RingOptions { samples: 0, focused: false, clast: false, drift: false })
+}
+
+pub fn setup_with(camera: &[u8], settings: RingOptions) -> Layer {
+    let (planet,rings,within_clouds,detector) = frame(camera,settings);
+    Layer { planet, rings, spectrum: shadow::Spectrum::new(), within_clouds, detector, settings }
+}
+
+pub fn retarget(layer: &mut Layer, camera: &[u8]) {
+    let (planet,rings,within_clouds,detector) = frame(camera,layer.settings);
+    layer.planet = planet;
+    layer.rings = rings;
+    layer.within_clouds = within_clouds;
+    layer.detector = detector;
+}
+
+#[inline]
+fn atmosphere(d: V, pixel: F, rgb: V, depth: F, layer: &Layer) -> (V,F) {
+    let g = &layer.planet;
+    let arc = giant::entry(g,d,pixel,depth);
+    if !arc.active.any() { return (rgb,depth); }
+    let angle = layer.rings.ring.lights.main_angle;
+    let shade = shadow::shadow(arc.initial,g.k,arc.footprint,angle,&layer.spectrum);
+    giant::integrate(g,d,pixel,rgb,depth,shade,arc)
+}
+
+// A grazing ray can see one arc behind the atmosphere and another in front.
+// Split at closest approach even if the gas is too thin to set depth.
+#[inline]
+fn behind(layer: &Layer, d: V, pixel: F, rgb: V, depth: F) -> (V,F,F) {
+    layer.rings.behind(d,rgb,depth,pixel,16.0-0.113,16.0+0.214,&layer.detector,&layer.spectrum)
+}
+
+#[inline]
+fn front(layer: &Layer, d: V, pixel: F, color: V, limit: F, stop: F) -> (V,F) {
+    let distant = limit.simd_lt(stop).select(limit,stop);
+    layer.rings.rings(d,color,distant,pixel,f(1.0),f(0.0),&layer.detector,&layer.spectrum)
+}
+
+#[inline]
+pub fn paint(d: V, pixel: F, rgb: V, depth: F, params: &Layer) -> (V,F) {
+    let (color,z,_) = composite(d,pixel,rgb,depth,params,None,true,true);
+    (color,z)
+}
+
+// Irradiance returned by both faces of the ring. Build once per spectrum.
+// The table spans stellar slopes, receiver heights and azimuth cosines.
+pub struct ReturnLight { pub values: Vec<f32> }
+
+#[derive(Clone, Copy)]
+struct Annulus { r: f64, depth: f64, albedo: f64, area: f64 }
+
+#[derive(Clone, Copy)]
+struct Slab { mu: f64, incident: f64, a: Annulus, above: f64, below: f64 }
+
+fn first(s: Slab, eta: f64, escape: f64, same: bool) -> f64 {
+    if same { s.mu*(1.0-s.incident*escape)/(s.mu+eta) }
+    else if (s.mu-eta).abs()>1.0e-6 { s.mu*(s.incident-escape)/(s.mu-eta) }
+    else { escape*s.a.depth/eta }
+}
+
+fn slab(a: Annulus, mu: f64) -> Slab {
+    let mut s = Slab { mu, incident: (-a.depth/mu).exp(), a, above: 0.0, below: 0.0 };
+    let mut single = 0.0;
+    let mut projected = 0.0;
+    for i in 0..64 {
+        let eta = (i as f64+0.5)/64.0;
+        let escape = (-a.depth/eta).exp();
+        let w = (2.0/64.0)*eta;
+        single += w*0.25*a.albedo*(first(s,eta,escape,true)+first(s,eta,escape,false));
+        projected += w*(1.0-escape);
+    }
+    let transfer = (-a.depth*(3.0*(1.0-a.albedo)).sqrt()).exp();
+    let extra = (a.albedo*mu*(1.0-s.incident)-single).max(0.0);
+    let survive = a.albedo*0.56/(1.0-0.44*a.albedo);
+    s.above = extra*survive/(projected.max(1.0e-9)*(1.0+transfer));
+    s.below = s.above*transfer;
+    s
+}
+
+fn flux(s: Slab, eta: f64, same: bool) -> f64 {
+    let escape = (-s.a.depth/eta).exp();
+    let extra = if same { s.above } else { s.below };
+    s.a.area*(0.25*s.a.albedo*first(s,eta,escape,same)+extra*(1.0-escape))
+}
+
+fn edge(x: f64) -> f64 {
+    let u = x.max(0.0).min(1.0);
+    u*u*(3.0-2.0*u)
+}
+
+pub fn ring_light(map: &shadow::Spectrum) -> ReturnLight {
+    let pi = 3.141592653589793f64;
+    let dr = 16.0f64/40.0;
+    let body = 16.0f64;
+    let mut disk = Vec::new();
+    for i in 0..40 {
+        let r = 19.0+(i as f64+0.5)*dr;
+        let z = shadow::zone(f(r as f32),f((dr*0.51) as f32),map);
+        disk.push(Annulus {
+            r, depth: (z.tau.to_array()[0]+z.dust.to_array()[0]) as f64,
+            albedo: 0.519+0.399*z.ice.to_array()[0] as f64, area: z.area.to_array()[0] as f64,
+        });
+    }
+    let mut az = [[[0.0f64;2];25];18];
+    let mut face = [0.0f64;18];
+    for j in 0..18 {
+        let a = (j as f64+0.5)*pi*0.36/18.0;
+        face[j] = a.cos();
+        for k in 0..25 {
+            let b = (k as f64*(2.0/24.0)-1.0).acos();
+            az[j][k][0] = (a+b).cos();
+            az[j][k][1] = (a-b).cos();
+        }
+    }
+    let mut values = Vec::new();
+    values.resize(17*65*25,0.0f32);
+    for i in 1..17 {
+        let mu = i as f64*(1.0/16.0);
+        let mut slabs = Vec::new();
+        for j in 0..40 { slabs.push(slab(disk[j],mu)); }
+        for t in 0..65 {
+            let elev = 2.0*t as f64/64.0-1.0;
+            let m = (1.0-mu*mu).sqrt();
+            let h = (1.0-elev*elev).sqrt();
+            if elev==0.0 || h<=body/35.0 { continue; }
+            let mut norm = 0.0;
+            let mut shadowed = [0.0f64;25];
+            for a in 0..40 {
+                let r = disk[a].r;
+                if r*h<body { continue; }
+                let limb = (r*r-body*body).sqrt();
+                let pen = 0.0041*r+0.5*pi*0.36/18.0*(body*body-r*r*mu*mu).max(0.0).sqrt();
+                for j in 0..18 {
+                    let along = r*h*face[j]-body;
+                    if along<=0.0 { break; }
+                    let d = (r*r-body*body-2.0*body*along).sqrt();
+                    let eta = body*elev.abs()/d;
+                    let light = flux(slabs[a],eta,elev>0.0);
+                    let omega = eta*r*(dr*0.36/18.0)/(d*d);
+                    let ray = omega*light*(0.23+0.72*along/d);
+                    if r*mu>body+pen { norm+=2.0*ray; continue; }
+                    let off = 0.5+0.5*limb/pen;
+                    let scale = 0.5*r*m/pen;
+                    for k in 0..25 {
+                        shadowed[k] += ray*(edge(off+scale*az[j][k][0])+edge(off+scale*az[j][k][1]));
+                    }
+                }
+            }
+            for k in 0..25 { values[i*1625+t*25+k] = (norm+shadowed[k]) as f32; }
+        }
+    }
+    ReturnLight { values }
+}
+
+#[inline(always)]
+fn row(table: &ReturnLight, index: U, x: F) -> F {
+    let a = F::gather_or(&table.values,giant::addresses(index),f(0.0));
+    let b = F::gather_or(&table.values,giant::addresses(index+U::splat(1)),f(0.0));
+    mix(a,b,x)
+}
+
+#[inline(always)]
+fn plane(table: &ReturnLight, index: U, x: F, y: F) -> F {
+    mix(row(table,index,x),row(table,index+U::splat(25),x),y)
+}
+
+pub fn returned(table: &ReturnLight, n: V, axis: V, lamp: V) -> F {
+    use core::simd::StdFloat;
+    let lat = dot(n,axis);
+    let slope = dot(lamp,axis);
+    let norm = ((f(1.0)-sq(slope))*(f(1.0)-sq(lat))).simd_max(f(1.0e-8)).sqrt();
+    let azimuth = (dot(n,lamp)-lat*slope)/norm;
+    let x = sat(f(0.5)+f(0.5)*azimuth)*f(24.0);
+    let y = sat(f(0.5)+f(0.5)*slope.simd_lt(f(0.0)).select(-lat,lat))*f(64.0);
+    let z = sat(slope.abs())*f(16.0);
+    let i = x.floor().simd_min(f(23.0));
+    let j = y.floor().simd_min(f(63.0));
+    let k = z.floor().simd_min(f(15.0));
+    let index = (i+j*f(25.0)+k*f(1625.0)).cast::<u32>();
+    mix(plane(table,index,x-i,y-j),plane(table,index+U::splat(1625),x-i,y-j),z-k)
+}
+
+pub fn set_lights(layer: &mut Layer, lights: shadow::Lights) {
+    layer.planet.k = lights.primary;
+    layer.rings.ring.lights = lights;
+}
+
+// Keep the binary flux ratio through occultation. Scale both stars by the
+// same square-root exposure used by Aurelia::lightAtTime.
+pub fn stellar(layer: &mut Layer, key: [f64;3], amber: [f64;3],
+               flux: [f64;2], angles: [f64;2]) -> (f32,f32) {
+    let lights = shadow::Lights {
+        primary: vec3(key[0] as f32,key[1] as f32,key[2] as f32),
+        secondary: vec3(amber[0] as f32,amber[1] as f32,amber[2] as f32),
+        main_flux: flux[0] as f32, amber_flux: flux[1] as f32,
+        main_angle: angles[0] as f32, amber_angle: angles[1] as f32,
+    };
+    set_lights(layer,lights);
+    let second = flux[1]*0.112;
+    let exposure = 1.0/(flux[0]+second).max(0.000001).sqrt();
+    ((flux[0]*exposure) as f32,(second*exposure) as f32)
+}
+
+pub struct Pressure<'a> {
+    pub(crate) knots:Vec<Knot>, pub(crate) flashes:giant::Sparks,
+    pub air: giant::Weather<'a>, pub table: &'a ReturnLight, pub options: giant::March,
+}
+
+// Direct S9 pressure charts overlap even when both chart traversals miss.
+// The weighted sum and reciprocal can move the input sky by one ULP before
+// the ring and film passes. Preserve chart order and the matching depth.
+#[inline]
+fn empty_charts(d: V, rgb: V, depth: F, p: &Pressure) -> (V,F) {
+    let x = d.x.abs();
+    let y = d.y.abs();
+    let z = d.z.abs();
+    let yz = y.simd_gt(z).select(y,z);
+    let q = x.simd_gt(yz).select(x,yz);
+    let edge = if p.air.travel.gyres && p.options.shell { 0.029 } else { 0.008 };
+    let weights = [smooth(edge,0.0,q-x),smooth(edge,0.0,q-y),smooth(edge,0.0,q-z)];
+    let present = [weights[0].simd_gt(f(0.0)).any(),weights[1].simd_gt(f(0.0)).any(),
+                   weights[2].simd_gt(f(0.0)).any()];
+    if present[0] as u32 + present[1] as u32 + present[2] as u32 == 1 { return (rgb,depth); }
+    let inv = f(1.0)/(weights[0]+weights[1]+weights[2]);
+    let mut color = gray(f(0.0));
+    let mut hit = f(0.0);
+    for k in 0..3 {
+        if present[k] {
+            color = add(color,scale(rgb,weights[k]));
+            hit = hit+depth*weights[k];
+        }
+    }
+    (scale(color,inv),hit*inv)
+}
+
+fn weather_ray<T: giant::Transit>(d: V, pixel: F, rgb: V, depth: F, layer: &Layer, p: &Pressure,
+                                  transit: &mut T) -> (V,F) {
+    let g = &layer.planet;
+    let arc = giant::pressure_entry(g,d,depth);
+    if !arc.active.any() { return empty_charts(d,rgb,depth,p); }
+    let light = entrance(layer,p,d,pixel,arc.start);
+    let (c,z,_) = giant::march_with(g,&p.air,d,pixel,rgb,depth,light,p.options,transit);
+    (c,z)
+}
+
+// Direct CLV4 path for a supplied atmosphere. Its pressure columns, map and
+// two sources persist across frames. No angular image cache is required.
+pub fn paint_weather(d: V, pixel: F, rgb: V, depth: F, layer: &Layer, p: &Pressure) -> (V,F) {
+    let (color,z,_) = composite(d,pixel,rgb,depth,layer,Some(p),true,true);
+    (color,z)
+}
+
+fn gas_ray<T: giant::Transit>(d: V, pixel: F, rgb: V, depth: F, layer: &Layer, p: Option<&Pressure>,
+                              transit: &mut T) -> (V,F) {
+    if let Some(pressure) = p {
+        if pressure.air.volume.current.len()>=giant::OPTICAL_SIZE {
+            return weather_ray(d,pixel,rgb,depth,layer,pressure,transit);
+        }
+    }
+    atmosphere(d,pixel,rgb,depth,layer)
+}
+
+// Expose the composed ring opacity to later atmosphere and fleet passes.
+pub fn composite(d: V, pixel: F, rgb: V, depth: F, layer: &Layer, p: Option<&Pressure>,
+                 gas: bool, disc: bool) -> (V,F,F) {
+    composite_with(d,pixel,rgb,depth,layer,p,gas,disc,&mut giant::Clear)
+}
+
+pub fn composite_with<T: giant::Transit>(d: V, pixel: F, rgb: V, depth: F, layer: &Layer,
+                 p: Option<&Pressure>, gas: bool, disc: bool, transit: &mut T) -> (V,F,F) {
+    let outside = gas && !layer.within_clouds;
+    let (bg,stop,rear) = if outside && disc { behind(layer,d,pixel,rgb,depth) } else { (rgb,depth,f(0.0)) };
+    let (color,z) = if outside { gas_ray(d,pixel,bg,depth,layer,p,transit) } else { (bg,depth) };
+    let (visible,near) = if disc { front(layer,d,pixel,color,z,stop) } else { (color,f(0.0)) };
+    let (color,z) = if gas && layer.within_clouds { gas_ray(d,pixel,visible,z,layer,p,transit) } else { (visible,z) };
+    (color,z,shadow::compose(near,rear))
+}
+
+fn entrance(layer:&Layer,p:&Pressure,d:V,pixel:F,start:F) -> giant::IncidentLight {
+    project_light(layer,p,&layer.planet,&p.air,layer.rings.ring.lights,d,pixel,start)
+}
+
+fn project_light(layer:&Layer,p:&Pressure,g:&giant::Giant,air:&giant::Weather,lights:shadow::Lights,
+                 d:V,pixel:F,start:F) -> giant::IncidentLight {
+    let n = norm(add(g.o,scale(d,start)));
+    let width = start*pixel*f(1.0/16.0);
+    let rings = shadow::shadow(n,g.k,width,lights.main_angle,&layer.spectrum);
+    let mut veil = f(0.0);
+    let mut primary = f(0.0);
+    let mut secondary = f(0.0);
+    if air.diurnal {
+        veil = shadow::shadow(n,air.companion,width,lights.amber_angle,&layer.spectrum);
+        primary = returned(p.table,n,g.axis,g.k);
+        secondary = returned(p.table,n,g.axis,air.companion);
+    }
+    let light = giant::incident_light(air,d,rings,veil,primary,secondary);
+    light
+}
+
+// S9's native pressure footprint, with one private four-row rolling film per
+// camera. Only source, clear fraction and first depth are retained. The sky,
+// ring arcs, hulls and occupied foreground are recomposed for the current ray.
+use core::simd::StdFloat;
+
+pub struct Film {
+    forward: V, right: V, up: V, tan: f32, ordinary: bool,
+    rows: Vec<f32>, tags: Vec<i32>,
+    lookup: Vec<u32>, values: Vec<f32>,
+    survey: bool, support: f32,
+}
+
+const STRIDE: usize = 1920 + 32;
+const CHANNELS: usize = 5;
+
+impl Film {
+    pub fn new(c: &[u8]) -> Film {
+        let basis = |at| vec3(scalar(c,at),scalar(c,at+4),scalar(c,at+8));
+        let survey=true;
+        Film { forward:basis(28), right:basis(40), up:basis(52), tan:scalar(c,12),
+               ordinary: word(c,0)==1920 && word(c,4)==1080,
+               rows:Vec::new(),tags:Vec::new(),lookup:Vec::new(),values:Vec::new(),
+               survey,support:support(c) }
+    }
+
+    pub fn paint(&mut self, frame: &crate::weather::Frame, x: i32, y: i32,
+                 d: V, pixel: F, sky: V, depth: F) -> (V,F) {
+        use crate::weather::Frame;
+        if !self.ordinary || x<0 || x>1904 || x&15!=0 || y<0 || y>=1080 {
+            return frame.paint(d,pixel,sky,depth);
+        }
+        match frame {
+            Frame::Orbit(p)=>p.paint(d,pixel,sky,depth),
+            Frame::Pressure(s,p)=>self.paint_gas(s,p,x,y,d,pixel,sky,depth,&mut giant::Clear),
+            Frame::Transit(s,p,group,mode)=>{
+                let mut ray=group.ray(*mode);
+                self.paint_gas(s,p,x,y,d,pixel,sky,depth,&mut ray)
+            }
+        }
+    }
+
+    fn paint_gas<T: giant::Transit>(&mut self, s:&Layer, p:&Pressure, x:i32,y:i32,
+             d:V,pixel:F,sky:V,depth:F,transit:&mut T) -> (V,F) {
+        if s.within_clouds {
+            let (bg,_) = front(s,d,pixel,sky,depth,depth);
+            self.integrate(s,p,x,y,d,pixel,bg,depth,transit)
+        } else {
+            let (bg,stop,_) = behind(s,d,pixel,sky,depth);
+            let (lit,z) = self.integrate(s,p,x,y,d,pixel,bg,depth,transit);
+            let (rgb,_) = front(s,d,pixel,lit,z,stop);
+            (rgb,z)
+        }
+    }
+
+    fn integrate<T: giant::Transit>(&mut self, s:&Layer,p:&Pressure,x:i32,y:i32,
+             d:V,pixel:F,bg:V,depth:F,transit:&mut T) -> (V,F) {
+        // A finite stellar core must remain visible through deep extinction.
+        let peak = bg.x.simd_max(bg.y.simd_max(bg.z));
+        if p.air.diurnal && peak.simd_gt(f(2.0)).any() {
+            let weight = smooth(2.0,6.0,peak);
+            let full = weight.simd_gt(f(0.9999999));
+            let (hot,z,_) = Self::march(s,p,d,pixel,bg,depth,true,transit);
+            if full.all() { return (hot,z); }
+            let (cold,t) = self.angular(s,p,x,y,d,pixel,bg,depth,transit);
+            let mixed = select(weight.simd_gt(f(0.0)),blend(cold,hot,weight),cold);
+            return (select(full,hot,mixed),weight.simd_gt(f(0.5)).select(z,t));
+        }
+        self.angular(s,p,x,y,d,pixel,bg,depth,transit)
+    }
+
+    fn march<T: giant::Transit>(s:&Layer,p:&Pressure,d:V,pixel:F,bg:V,depth:F,
+             stellar:bool,transit:&mut T) -> (V,F,giant::Transfer) {
+        let g = &s.planet;
+        let arc = giant::pressure_entry(g,d,depth);
+        let light = entrance(s,p,d,pixel,arc.start);
+        let mut options = p.options;
+        options.stellar = stellar;
+        giant::march_with(g,&p.air,d,pixel,bg,depth,light,options,transit)
+    }
+
+    fn available<T: giant::Transit>(s:&Layer,p:&Pressure,d:V,pixel:F,
+                                    transit:&mut T) -> [F;CHANNELS] {
+        let (_,_,t) = Self::march(s,p,d,pixel,gray(f(0.0)),f(100000.0),false,transit);
+        // S9 compresses the complete transfer before filtering. The final
+        // molecular display transform runs separately after reconstruction.
+        let rgb = giant::compress(t.source);
+        [rgb.x,rgb.y,rgb.z,t.trans,t.depth]
+    }
+
+    #[inline]
+    fn address(x:i32,y:i32,channel:usize) -> usize {
+        ((y&3) as usize*CHANNELS+channel)*STRIDE+(x+16) as usize
+    }
+
+    fn footprint<T: giant::Transit>(&mut self,s:&Layer,p:&Pressure,x:i32,y:i32,transit:&mut T) {
+        let tag = Self::address(x,y,0)/16;
+        if self.tags[tag]==y+4 { return; }
+        if !p.knots.is_empty() || x<0 || x>=1920 || y<0 || y>=1080 {
+            let row = begin_row(1920,1080,self.tan,self.forward,self.right,self.up,y);
+            let (d,pixel) = rays(row,x);
+            let t = if p.knots.is_empty() {Self::available(s,p,d,pixel,transit)}
+                    else {Self::timed(s,p,d,pixel,x,y,transit)};
+            for k in 0..CHANNELS {
+                let i = Self::address(x,y,k);
+                self.rows[i..i+16].copy_from_slice(&t[k].to_array());
+            }
+            self.tags[tag] = y+4;
+            return;
+        }
+
+        // Match S9 filmPair. Each packet holds two adjacent eight-pixel
+        // strips so the pressure stopping criterion sees the same neighbours.
+        let first = y & -2;
+        let step = f(self.tan/1080.0);
+        let columns = F::from_array([1.,3.,5.,7.,9.,11.,13.,15.,1.,3.,5.,7.,9.,11.,13.,15.]);
+        let rows = F::from_array([0.,0.,0.,0.,0.,0.,0.,0.,2.,2.,2.,2.,2.,2.,2.,2.]);
+        let row = add(self.forward,scale(self.up,(f((1079-2*first) as f32)-rows)*step));
+        for half in 0..2 {
+            let delta = columns+f((2*x+16*half-1920) as f32);
+            let d = norm(add(row,scale(self.right,delta*step)));
+            let t = Self::available(s,p,d,f(2.0)*step*dot(d,self.forward),transit);
+            for k in 0..CHANNELS {
+                let cells = t[k].to_array();
+                for j in 0..2 {
+                    let i=Self::address(x+8*half,first+j,k);
+                    let at=j as usize*8;
+                    self.rows[i..i+8].copy_from_slice(&cells[at..at+8]);
+                }
+            }
+        }
+        for j in 0..2 { self.tags[Self::address(x,first+j,0)/16] = first+j+4; }
+    }
+
+    fn angular<T: giant::Transit>(&mut self,s:&Layer,p:&Pressure,x:i32,y:i32,
+               d:V,pixel:F,bg:V,depth:F,transit:&mut T) -> (V,F) {
+        let arc = giant::pressure_entry(&s.planet,d,depth);
+        let exit = arc.center+arc.chord;
+        let active = depth.simd_gt(arc.start) & exit.simd_gt(arc.start) & arc.chord.simd_gt(f(0.0));
+        if !active.any() { return (bg,depth); }
+        let pitch = pixel*arc.start;
+        let edge = sq(f(16.0+0.214))-arc.radial2;
+        let open = active & !depth.simd_lt(exit);
+        let (range,orbital) = self.distance(s,p,d,pixel,arc,pitch,edge);
+        if (open & range.simd_lt(f(1.0))).any() {
+            let distant=open.select(range,f(1.0));
+            return self.mixed(s,p,x,y,d,pixel,bg,depth,active,open,edge,pitch,distant,orbital,transit);
+        }
+        self.dense(s,p,x,y,d,pixel,bg,depth,active,open,pitch,edge,transit)
+    }
+
+    fn dense<T: giant::Transit>(&mut self,s:&Layer,p:&Pressure,x:i32,y:i32,
+             d:V,pixel:F,bg:V,depth:F,active:M,open:M,pitch:F,edge:F,transit:&mut T) -> (V,F) {
+        let influence = smooth(0.001*1.28,0.001*1.615,pitch)*smooth(0.17,1.6,edge);
+        let raster = open & influence.simd_gt(f(0.0));
+        let exact = active & !raster;
+        let mut color = bg;
+        let mut z = depth;
+        if exact.any() {
+            let stop = exact.select(depth,f(0.0));
+            let (local,t) = weather_ray(d,pixel,bg,stop,s,p,transit);
+            color = select(exact,local,color);
+            z = exact.select(t,z);
+        }
+        if !raster.any() { return (color,z); }
+        if self.rows.is_empty() {
+            self.rows.resize(4*CHANNELS*STRIDE,0.0);
+            self.tags.resize(self.rows.len()/16,0);
+        }
+        let bits = raster.to_bitmask();
+        for row in y-1..=y+1 {
+            if bits&1!=0 { self.footprint(s,p,x-16,row,transit); }
+            self.footprint(s,p,x,row,transit);
+            if bits&32768!=0 { self.footprint(s,p,x+16,row,transit); }
+        }
+        let far = smooth(0.0052,0.0135,pitch);
+        let amount = influence*f(if p.air.travel.gyres {0.84} else {1.0});
+        let side_gain = mix(f(0.068),f(0.0799388387),far);
+        let diag_gain = mix(f(0.003),f(0.0070049791),far);
+        let load = |k:usize,col:i32,row:i32| {
+            let i=Self::address(col,row,k);
+            F::from_slice(&self.rows[i..i+16])
+        };
+        let resolve = |k:usize| {
+            let m=load(k,x,y);
+            let h=load(k,x-1,y)+load(k,x+1,y);
+            let v=load(k,x,y-1)+load(k,x,y+1);
+            let a=load(k,x-1,y-1)+load(k,x+1,y-1);
+            let b=load(k,x-1,y+1)+load(k,x+1,y+1);
+            m+amount*(((h+v)-f(4.0)*m)*side_gain+((a+b)-f(4.0)*m)*diag_gain)
+        };
+        let scatter = v(resolve(0),resolve(1),resolve(2));
+        let clear = sat(resolve(3));
+        let out = if p.air.physical { giant::display(scatter,clear,bg,true,false) }
+                  else { add(scatter,scale(bg,clear)) };
+        (select(raster,out,color),raster.select(depth.simd_min(load(4,x,y)),z))
+    }
+
+    // Native 1920x1080 detector with a world-fixed angular lattice.
+    fn density(&self,p:&Pressure,wide:bool) -> f32 {
+        let support=if self.survey && p.options.orbital_aperture {self.support} else {0.0};
+        let scale=if wide {0.705+support*(0.705*256.0/1216.0)} else {0.3329166667};
+        let limit=if !wide {544.0} else if p.options.orbital_aperture {1216.0+support*256.0} else {1152.0};
+        let usual=(1080.0*(scale/self.tan.max(0.1))).min(limit);
+        if self.tan>=0.548 || !p.air.travel.gyres {return usual;}
+        let focus=if wide {0.573} else {0.274};
+        usual.max(1080.0*(focus/self.tan.max(0.035)))
+    }
+
+    fn missed(&self,p:&Pressure,d:V,wide:bool) -> F {
+        let n=self.density(p,wide);
+        let width=self.physical_width(p,wide);
+        if n<=width {return f(0.0);}
+        let eye=[self.forward.x,self.forward.y,self.forward.z];
+        let axes=[d.x,d.y,d.z];
+        let high=d.x.abs().simd_max(d.y.abs().simd_max(d.z.abs()));
+        let mut cut=f(0.0);
+        let shoulder=if p.options.shell && p.air.travel.gyres {0.029} else {0.008};
+        let radius=0.5*self.plate_size(p,wide)-24.0;
+        for j in 0..3 {
+            let axis=axes[j].abs();
+            let cover=smooth(shoulder+0.016,shoulder,high-axis);
+            if !cover.simd_gt(f(0.0)).any(){continue;}
+            let origin=f(1.0)/eye[j].abs().simd_max(f(0.29));
+            let inv=f(1.0)/axis.simd_max(f(0.45));
+            let project=|x:F| {
+                let t=x.simd_max(f(-1.09)).simd_min(f(1.09));
+                f(0.625*n)*t/(f(1.0)+f(0.25)*t*t)
+            };
+            let delta=|k:usize| (project(axes[k]*inv)-project(eye[k]*origin)).abs();
+            let dist=delta((j+1)%3).simd_max(delta((j+2)%3));
+            cut=cut.simd_max(cover*smooth(radius-48.0,radius,dist));
+        }
+        cut
+    }
+
+    fn distance(&self,s:&Layer,p:&Pressure,d:V,pixel:F,a:giant::PressureArc,pitch:F,edge:F) -> (F,F) {
+        let envelope=16.0+0.214;
+        let survey=self.survey && p.options.orbital_aperture;
+        let range=if survey {
+            let o=s.planet.o;
+            f(self.support)*smooth(0.0053,0.00855,(dot(o,o).sqrt()-f(envelope))*f(2.0*self.tan/1080.0))
+        } else {f(0.0)};
+        let reach=(a.center.simd_max(f(0.0))*pixel*f(1.64*8.0*envelope)*(f(1.0)-f(0.38)*range)).simd_max(f(0.000002));
+        let silhouette=f(1.0)-ease(sat(edge/reach-f(0.22)));
+        let base=smooth(0.0072,0.0081,pitch);
+        let mut orbital=smooth(0.001215,0.00146,pitch);
+        if !p.air.travel.gyres { return (base.simd_max(silhouette),orbital); }
+        if !pitch.simd_lt(f(if survey {0.028} else {0.016})).any() { return (f(1.0),orbital); }
+        let mu=sat(a.chord*f(1.0/envelope));
+        let width=f(self.density(p,true))*pixel*f(0.5)*(mu*mu.sqrt()).sqrt();
+        let coverage=smooth(0.56,0.692,width);
+        let limit=mix(f(0.0072),f(0.0137),coverage);
+        let shoulder=ease(sat((pitch-limit)*f(1.0/0.0009)));
+        let mut cut=coverage.simd_gt(f(0.0)).select(shoulder,base);
+        if p.options.orbital_aperture {
+            let length=mix(f(0.0072),f(0.0139),smooth(0.025,0.14,mu));
+            cut=cut.simd_min(smooth(1.0,1.15,pitch/length));
+            cut=smooth(0.25,0.75,cut.simd_max(smooth(0.012,0.0132,pitch)));
+            if survey {
+                cut=mix(cut,smooth(0.02444,0.02704,pitch),smooth(0.02772,0.0759,mu)*range);
+            }
+        }
+        if self.tan<0.548 && cut.simd_lt(f(1.0)).any() {
+            let near=if orbital.simd_lt(f(1.0)).any() {self.missed(p,d,false)} else {f(0.0)};
+            let wide=if orbital.simd_gt(f(0.0)).any() {self.missed(p,d,true)} else {f(0.0)};
+            let gap=(f(1.0)-orbital)*near+orbital*wide;
+            if gap.simd_gt(f(0.0)).any() {
+                cut=mix(cut,f(1.0),gap);
+                let layer=sat(orbital*(f(1.0)-wide)/(f(1.0)-gap).simd_max(f(0.000001)));
+                orbital=gap.simd_gt(f(0.0)).select(layer,orbital);
+            }
+        }
+        (cut.simd_max(silhouette),orbital)
+    }
+}
+
+// The pressure volume and the ordinary film are shared by all angular knots.
+// Each knot carries its own observer, stellar state, and transport phase.
+pub(crate) struct Knot {
+    planet:giant::Giant,
+    lights:shadow::Lights,
+    tau:f32,
+    travel:giant::Transport,
+    primary:f32, amber:f32,
+}
+
+impl Knot {
+    fn air<'a>(&self,p:&Pressure<'a>)->giant::Weather<'a> {
+        let mut air=p.air;
+        air.volume.tau=self.tau;
+        air.optical.tau=self.tau;
+        air.travel=self.travel;
+        if air.diurnal { air.companion=self.lights.secondary; }
+        air.main_power=self.primary;
+        air.rim_power=self.amber;
+        air
+    }
+}
+
+pub(crate) fn knots(layer:&Layer,wire:&[u8],air:&giant::Weather,mode:u32,
+                    start:f32,inverse:f32,prior:bool)->Vec<Knot> {
+    let mut result=Vec::new();
+    if word(wire,708)!=1 || word(wire,0)!=1920 || word(wire,4)!=1080 ||
+       !air.travel.gyres || !(inverse>=0.001 && inverse<=0.5) {return result;}
+    let now=crate::close::precise_time(wire);
+    let elapsed=now-start as f64;
+    let duration=1.0/inverse as f64;
+    if !(now>=0.0 && now.is_finite()) || (air.diurnal && (elapsed<0.0 || elapsed>duration)) { return result; }
+    let position=[double(wire,712),double(wire,720),double(wire,728)];
+    let [x,y,z]=position;
+    let r=(x*x+y*y+z*z).sqrt()-(16.0f32+0.214) as f64;
+    let limit=r*(2.0*scalar(wire,12) as f64/1080.0)*0.124;
+    let tagged=word(wire,64)<16 && word(wire,704)==0x31544f4d;
+    let [a,b,c]=if tagged {point(wire,668)} else {[0.0;3]};
+    let speed2=(a as f64)*(a as f64)+(b as f64)*(b as f64)+(c as f64)*(c as f64);
+    let mut cell=0.00048828125f64;
+    if limit>1e-6 && limit<1e2 {
+        while cell>limit { cell*=0.5; }
+    }
+    let maximum=cell*72000000.0;
+    let stepped=limit>1e-6 && limit<1e2 && speed2<=maximum*maximum;
+    if !stepped && !(tagged && speed2==0.0) {return result;}
+
+    // SolarScope binds the clock shift to this camera. It does not amplify
+    // the small temporal displacement of an accelerated pressure sample.
+    let speed=scalar(wire,700) as f64;
+    let delta=scalar(wire,692) as f64+scalar(wire,696) as f64;
+    let valid=word(wire,64)<16 && (word(wire,704)==0x31544f4d || word(wire,704)==0x31534d54)
+          && scalar(wire,688)==42421.0 && speed>=1.0 && speed<=30.0 && delta.is_finite();
+    let offset=if valid {delta} else {0.0};
+    let rate=if valid && air.new_lighting==0.0 {speed} else {1.0};
+    let t=elapsed.clamp(0.0,duration);
+    for frequency in [16.0,12.0,9.0,8.0] {
+        for bin in 0..16 {
+            let phase=bin as f64/16.0;
+            let tick=(t*frequency-phase).floor();
+            let left=((tick+phase)/frequency).clamp(0.0,duration);
+            let right=((tick+1.0+phase)/frequency).clamp(0.0,duration);
+            let time=start as f64+if t>=0.5*(left+right) {right} else {left};
+            let mut planet=layer.planet;
+            planet.time=time as f32;
+            if stepped {
+                let quantize=|value:f64,index:i32| {
+                    let shift=((index&15) as f64+0.5)/16.0;
+                    (((value/cell+shift).floor()+0.5-shift)*cell) as f32
+                };
+                planet.o=vec3(quantize(x,bin*5),quantize(y,bin*11),quantize(z,bin*7));
+            }
+            let mut lights=layer.rings.ring.lights;
+            let (primary,amber)=if air.diurnal {
+                let date=if rate==1.0 {time+offset} else {time+offset+(time-now)*(rate-1.0)};
+                let pair=crate::sun::sample_solar(1,date,mode&crate::weather::COMPACT!=0,mode&crate::weather::LIMB!=0);
+                let key=pair.key;
+                let red=pair.amber;
+                planet.k=vec3(key[0] as f32,key[1] as f32,key[2] as f32);
+                lights.primary=planet.k;
+                lights.secondary=vec3(red[0] as f32,red[1] as f32,red[2] as f32);
+                lights.main_angle=pair.main_angle as f32;
+                lights.amber_angle=pair.amber_angle as f32;
+                let second=pair.amber_flux*0.112;
+                let gain=1.0/(pair.main_flux+second).max(0.000001).sqrt();
+                ((pair.main_flux*gain) as f32,(second*gain) as f32)
+            } else {(1.0,0.0)};
+            let mut column=air.volume;
+            column.tau=if column.past.is_empty() {1.0} else {((time-start as f64)*inverse as f64).clamp(0.0,1.0) as f32};
+            result.push(Knot{planet,lights,tau:column.tau,travel:giant::transport(&column,prior),primary,amber});
+        }
+    }
+    result
+}
+
+fn choose(a:giant::Transfer,b:giant::Transfer,weight:F)->giant::Transfer {
+    let saturated=weight.simd_gt(f(0.999999));
+    giant::Transfer {
+        source:select(saturated,b.source,blend(a.source,b.source,weight)),
+        trans:saturated.select(b.trans,mix(a.trans,b.trans,weight)),
+        depth:weight.simd_gt(f(0.5)).select(b.depth,a.depth),
+    }
+}
+
+fn empty_transfer()->giant::Transfer {
+    giant::Transfer {source:gray(f(0.0)),trans:f(1.0),depth:f(100000.0)}
+}
+
+impl Film {
+    fn instant<T:giant::Transit>(s:&Layer,p:&Pressure,d:V,pixel:F,transit:&mut T)->giant::Transfer {
+        let (_,_,t)=Self::march(s,p,d,pixel,gray(f(0.0)),f(100000.0),false,transit);
+        giant::Transfer{source:giant::compress(t.source),trans:t.trans,depth:t.depth}
+    }
+
+    fn timed<T:giant::Transit>(s:&Layer,p:&Pressure,d:V,pixel:F,x:i32,y:i32,
+                               transit:&mut T)->[F;CHANNELS] {
+        let bin=((x/16)*11+y*17+(y>>4)*3)&15;
+        let knot=&p.knots[48+bin as usize];
+        let g=&knot.planet;
+        let air=knot.air(p);
+        let arc=giant::pressure_entry(g,d,f(100000.0));
+        let light=project_light(s,p,g,&air,knot.lights,d,pixel,arc.start);
+        let mut options=p.options;
+        options.knot=true;
+        let (_,_,mut t)=giant::march_with(g,&air,d,pixel,gray(f(0.0)),f(100000.0),light,options,transit);
+        t.source=giant::compress(t.source);
+        let flash=p.flashes.ignition(&s.planet,d,0.0,100000.0,false);
+        if flash.simd_gt(f(0.0)).any(){ t=choose(t,Self::instant(s,p,d,pixel,transit),flash); }
+        [t.source.x,t.source.y,t.source.z,t.trans,t.depth]
+    }
+}
+
+// World-aligned 4 by 4 pressure samples. Tags hold offsets to contiguous
+// transfer packets. They are private to the view and independent of the RGB
+// output, so a change of time, pose or atmosphere cannot inherit stale rays.
+#[derive(Clone,Copy)]
+struct Grid {
+    face:usize, level:usize, wide:bool,
+    shift:[f32;2], size:f32, scale:f32,
+}
+
+impl Grid {
+    fn layout(&self)->(usize,usize) {
+        let w=392*392;
+        let h=160*160;
+        let m=84*84;
+        let (base,n)=if self.wide {(0,392)}
+            else if self.level==2 {(w,160)} else if self.level==1 {(w+h,84)}
+            else {(w+h+m,44)};
+        (base*6+self.face*n*n,n)
+    }
+
+    fn direction(&self,kx:i32,ky:i32)->V {
+        let stride=1<<(2-self.level);
+        let x=F::from_array([0.,1.,2.,3.,0.,1.,2.,3.,0.,1.,2.,3.,0.,1.,2.,3.]);
+        let y=F::from_array([0.,0.,0.,0.,1.,1.,1.,1.,2.,2.,2.,2.,3.,3.,3.,3.]);
+        let delta=if self.level==2 {
+            F::from_array([0.,0.,0.,0.,0.5,0.5,0.5,0.5,0.,0.,0.,0.,0.5,0.5,0.5,0.5])
+        } else {f(0.0)};
+        let inverse=|q:F|{
+            let g=q.simd_max(f(-1.235)).simd_min(f(1.235));
+            f(2.0)*g/(f(1.25)+(f(1.5625)-g*g).simd_max(f(0.0)).sqrt())
+        };
+        let pixel=f(2.0/self.scale);
+        let half=f(0.5*self.size);
+        let x=inverse(((f((kx*4) as f32)+x)*f(stride as f32)+delta-half+f(self.shift[0]))*pixel);
+        let y=inverse(((f((ky*4) as f32)+y)*f(stride as f32)-half+f(self.shift[1]))*pixel);
+        let a=f(if self.face&1!=0 {-1.0} else {1.0});
+        norm(if self.face<2 {v(a,x,y)} else if self.face<4 {v(y,a,x)} else {v(x,y,a)})
+    }
+}
+
+fn support(c:&[u8])->f32 {
+    let motion=if word(c,64)<16 && word(c,704)==0x31544f4d {point(c,668)} else {[0.0;3]};
+    let [x,y,z]=motion;
+    let variance=((x as f64)*(x as f64)+(y as f64)*(y as f64)+(z as f64)*(z as f64))/(12.0*110400.0*110400.0);
+    let t=((variance-1.0)/15.0).clamp(0.0,1.0) as f32;
+    1.0-t*t*(3.0-2.0*t)
+}
+
+impl Film {
+    fn grid(&self,p:&Pressure,face:usize,wide:bool)->Grid {
+        let n=self.density(p,wide);
+        let mut shift=[0.0;2];
+        if n>self.physical_width(p,wide) {
+            let axis=face/2;
+            let eye=[self.forward.x.to_array()[0],self.forward.y.to_array()[0],self.forward.z.to_array()[0]];
+            let inv=1.0/eye[axis].abs().max(0.29);
+            for j in 0..2 {
+                let t=(eye[(axis+j+1)%3]*inv).clamp(-1.09,1.09);
+                let coord=((n*0.625)*t/(1.0+0.25*t*t))/16.0;
+                let origin=coord.floor();
+                let frac=coord-origin;
+                let next=frac>0.5 || (frac==0.5 && (origin as i32)&1!=0);
+                shift[j]=16.0*(if next {origin+1.0} else {origin});
+            }
+        }
+        Grid{face,level:2,wide,shift,size:self.plate_size(p,wide),scale:n}
+    }
+
+    fn query(&self,grid:Grid,col:U,row:U)->U {
+        let (base,n)=grid.layout();
+        let tile=U::splat(base as u32)+(row>>U::splat(2))*U::splat(n as u32)+(col>>U::splat(2));
+        let word=U::gather_or(&self.lookup,giant::addresses(tile),U::splat(0));
+        word+(row&U::splat(3))*U::splat(4)+(col&U::splat(3))
+    }
+
+    #[inline]
+    fn read(&self,address:U,ch:u32)->F {
+        F::gather_or(&self.values,giant::addresses(address+U::splat(16*ch)),f(0.0))
+    }
+
+    fn prefix<T:giant::Transit>(&mut self,s:&Layer,p:&Pressure,grid:Grid,
+                      x:i32,y:i32,transit:&mut T)->giant::Transfer {
+        let low=Grid{level:grid.level-1,..grid};
+        let ix=2*x;
+        let iy=2*y;
+        for j in ((iy-1).max(0)>>2)..=((iy+3)>>2) {
+            for i in ((ix-1).max(0)>>2)..=((ix+3)>>2) {
+                self.node(s,p,low,i,j,transit);
+            }
+        }
+        let col=U::from_array([0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1])+U::splat(ix as u32);
+        let row=U::from_array([0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1])+U::splat(iy as u32);
+        let v0=F::from_array([0.,0.,0.,0.,0.5,0.5,0.5,0.5,0.,0.,0.,0.,0.5,0.5,0.5,0.5]);
+        let mut u=F::from_array([0.,0.5,0.,0.5,0.,0.5,0.,0.5,0.,0.5,0.,0.5,0.,0.5,0.,0.5]);
+        if low.level==1 { u=u+f(0.5)*v0; }
+        let cubic=|z:[F;4],t:F| {
+            let [l,a,b,r]=z;
+            let left=f(0.5)*t*sq(f(1.0)-t);
+            let right=f(0.5)*sq(t)*(f(1.0)-t);
+            let q=mix(a,b,t)+left*(f(2.0)*a-l-b)+right*(f(2.0)*b-a-r);
+            q.simd_min(a.simd_max(b).simd_max(l.simd_max(r))).simd_max(a.simd_min(b).simd_min(l.simd_min(r)))
+        };
+        let mut cells=[[U::splat(0);4];4];
+        for i in 0..4 {
+            for j in 0..4 {
+                let cx=(col+U::splat(i as u32)).simd_max(U::splat(1))-U::splat(1);
+                let cy=(row+U::splat(j as u32)).simd_max(U::splat(1))-U::splat(1);
+                cells[i][j]=self.query(low,cx,cy);
+            }
+        }
+        let resolve=|ch:u32|{
+            let mut columns=[f(0.0);4];
+            for i in 0..4 {
+                let mut samples=[f(0.0);4];
+                for j in 0..4 {samples[j]=self.read(cells[i][j],ch);}
+                columns[i]=cubic(samples,v0);
+            }
+            cubic(columns,u)
+        };
+        giant::Transfer{source:v(resolve(0),resolve(1),resolve(2)),trans:resolve(3),depth:resolve(4)}
+    }
+
+    fn node<T:giant::Transit>(&mut self,s:&Layer,p:&Pressure,grid:Grid,
+                     x:i32,y:i32,transit:&mut T) {
+        let (base,n)=grid.layout();
+        let target=base+y as usize*n+x as usize;
+        if self.lookup[target]!=0 {return;}
+        let d=grid.direction(x,y);
+        let pitch=f(1.732*self.tan/1080.0);
+        let mut span=giant::stage(grid.level as i32,0.0,p.options.shell && p.air.travel.gyres);
+        if grid.wide {
+            span.origin=0.0;
+            if self.survey && p.options.orbital_aperture {span.grade=self.support;}
+        }
+        let mut t=if span.origin>0.0 {self.prefix(s,p,grid,x,y,transit)} else {empty_transfer()};
+        if t.trans.simd_gt(f(0.002)).any() {
+            let basis=(grid.face/2) as i32;
+            let evaluate=|g:&giant::Giant,air:&giant::Weather,lights:shadow::Lights,knot:bool,
+                          prefix:giant::Transfer,transit:&mut T|{
+                let arc=giant::pressure_entry(g,d,f(100000.0));
+                let light=project_light(s,p,g,air,lights,d,pitch,arc.start);
+                let mut options=p.options;
+                options.knot=knot;
+                giant::staged_with(g,air,d,pitch,gray(f(0.0)),f(100000.0),light,options,basis,span,prefix,transit).0
+            };
+            let flash=if p.knots.is_empty() {f(1.0)} else {
+                p.flashes.ignition(&s.planet,d,span.origin,span.limit,false)
+            };
+            let before=t;
+            let immediate=flash.simd_gt(f(0.999999)).all();
+            if !immediate {
+                let ax=(x*4+((grid.shift[0] as i32)>>(2-grid.level)))>>4;
+                let ay=(y*4+((grid.shift[1] as i32)>>(2-grid.level)))>>4;
+                let extra=if grid.level==2 {0} else {(1+grid.level as i32)*5};
+                let bin=(ax*3+ay*5+grid.face as i32*3+extra)&15;
+                let knot=&p.knots[16*grid.level+bin as usize];
+                let finite=evaluate(&knot.planet,&knot.air(p),knot.lights,true,empty_transfer(),transit);
+                let live=t.trans.simd_gt(f(0.002));
+                let rest=live.select(t.trans,f(0.0));
+                t.source=add(t.source,scale(finite.source,rest));
+                t.trans=live.select(finite.trans*t.trans,t.trans);
+                t.depth=rest.simd_gt(f(0.0)).select(t.depth.simd_min(finite.depth),t.depth);
+            }
+            if flash.simd_gt(f(0.0)).any() {
+                let exact=evaluate(&s.planet,&p.air,s.rings.ring.lights,false,before,transit);
+                t=if immediate {exact} else {choose(t,exact,flash)};
+            }
+        }
+        self.lookup[target]=self.values.len() as u32;
+        for value in [t.source.x,t.source.y,t.source.z,t.trans,t.depth] {
+            self.values.extend_from_slice(&value.to_array());
+        }
+    }
+
+    fn resolve<T:giant::Transit>(&mut self,s:&Layer,p:&Pressure,grid:Grid,
+                      axis:F,u:F,vv:F,transit:&mut T)->giant::Transfer {
+        let inv=f(1.0)/axis.abs().simd_max(f(0.45));
+        let project=|x:F,k:usize| {
+            let t=(x*inv).simd_max(f(-1.09)).simd_min(f(1.09));
+            let scaled=f(0.5*grid.size)+f(0.625*grid.scale)*t/(f(1.0)+f(0.25)*t*t);
+            if self.tan<0.548 && p.air.travel.gyres {
+                (scaled-f(grid.shift[k])).simd_min(f(grid.size-12.0)).simd_max(f(12.0))
+            } else {scaled}
+        };
+        let gx=project(u,0);
+        let gy=project(vv,1);
+        let limit=|q:F|{
+            let mut low=i32::MAX;
+            let mut high=0;
+            for x in q.to_array() {
+                let v=x as i32;
+                low=low.min(v);high=high.max(v);
+            }
+            (low,high)
+        };
+        let (x0,x1)=limit(gx);
+        let (y0,y1)=limit(gy);
+        for j in ((y0-1)>>2)..=((y1+2)>>2) {
+            for i in ((x0-2)>>2)..=((x1+2)>>2) {
+                self.node(s,p,grid,i,j,transit);
+            }
+        }
+        let plate=grid.wide && p.options.orbital_aperture;
+        let blur=f(if plate {0.08} else {0.28/6.0});
+        let tension=f(if plate {0.33} else {0.36});
+        let weights=|y:F|{
+            let x=f(1.0)-y;
+            let a=if grid.wide {x*x*(tension*y-blur*x)} else {f(0.5)*x*x*y};
+            let b=if grid.wide {y*y*(tension*x-blur*y)} else {f(0.5)*x*y*y};
+            [-a,x+f(2.0)*a-b,y+f(2.0)*b-a,-b]
+        };
+        let base=gy.floor();
+        let frac=gy-base;
+        let by=weights(frac);
+        let mut sum=[f(0.0);4];
+        let mut distances=[f(0.0);2];
+        for j in 0..4 {
+            let row=(base+f(j as f32-1.0)).cast::<u32>();
+            let xx=gx-f(0.5)*(row&U::splat(1)).cast::<f32>();
+            let ix=xx.floor();
+            let delta=xx-ix;
+            let bx=weights(delta);
+            for i in 0..4 {
+                let col=(ix+f(i as f32-1.0)).cast::<u32>();
+                let addr=self.query(grid,col,row);
+                let weight=by[j]*bx[i];
+                for k in 0..4 {sum[k]=sum[k]+self.read(addr,k as u32)*weight;}
+                if j>=1 && j<=2 && i>=1 && i<=2 {
+                    let inv_depth=f(1.0)/self.read(addr,4).simd_max(f(0.0000001));
+                    let alpha=if i==1 {f(1.0)-delta} else {delta};
+                    distances[j-1]=distances[j-1]+inv_depth*alpha;
+                }
+            }
+        }
+        let depth=f(1.0)/(distances[0]*(f(1.0)-frac)+distances[1]*frac);
+        let positive=|x:F|x.simd_max(f(0.0));
+        giant::Transfer{source:v(positive(sum[0]),positive(sum[1]),positive(sum[2])),trans:sat(sum[3]),depth}
+    }
+
+    fn field<T:giant::Transit>(&mut self,s:&Layer,p:&Pressure,d:V,wide:bool,need:M,
+                              transit:&mut T)->giant::Transfer {
+        if self.lookup.is_empty() {
+            self.lookup.resize(6*(392*392+160*160+84*84+44*44),0);
+            self.values.push(0.0);
+        }
+        let axis=[d.x,d.y,d.z];
+        let high=d.x.abs().simd_max(d.y.abs().simd_max(d.z.abs()));
+        let overlap=if p.air.travel.gyres && p.options.shell {0.029} else {0.008};
+        let weight=[smooth(overlap,0.0,high-d.x.abs()),smooth(overlap,0.0,high-d.y.abs()),
+                    smooth(overlap,0.0,high-d.z.abs())];
+        let mut source=gray(f(0.0));
+        let mut trans=f(0.0);
+        let mut depth=f(0.0);
+        for i in 0..3 {
+            let mask=need & weight[i].simd_gt(f(0.0));
+            if !mask.any() {continue;}
+            let mut face=i*2;
+            if axis[i].to_array()[0]<0.0 {face+=1;}
+            let first=mask.to_bitmask().trailing_zeros() as usize;
+            let select_lane=|k:usize|mask.select(axis[k],f(axis[k].to_array()[first]));
+            let grid=self.grid(p,face,wide);
+            let q=self.resolve(s,p,grid,select_lane(i),select_lane((i+1)%3),select_lane((i+2)%3),transit);
+            source=add(source,scale(q.source,weight[i]));
+            trans=trans+q.trans*weight[i];
+            depth=depth+q.depth*weight[i];
+        }
+        let inv=f(1.0)/(weight[0]+weight[1]+weight[2]);
+        giant::Transfer{source:scale(source,inv),trans:trans*inv,depth:depth*inv}
+    }
+
+    fn mixed<T:giant::Transit>(&mut self,s:&Layer,p:&Pressure,x:i32,y:i32,d:V,pixel:F,bg:V,depth:F,
+            active:M,open:M,edge:F,pitch:F,distance:F,orbital:F,transit:&mut T)->(V,F) {
+        let needed=distance.simd_lt(f(1.0));
+        let inner=needed & orbital.simd_lt(f(1.0));
+        let outer=needed & orbital.simd_gt(f(0.0));
+        let mut bank=empty_transfer();
+        if inner.any() { bank=self.field(s,p,d,false,inner,transit); }
+        if outer.any() { bank=choose(bank,self.field(s,p,d,true,outer,transit),orbital); }
+        let decks=p.air.volume.current.len()>=giant::GYRE_OFFSET;
+        let (rgb,z)=giant::cached(&s.planet,d,bg,depth,bank,p.air.physical,decks);
+        let include=distance.simd_gt(f(0.0));
+        if !(active & include).any() {return (rgb,z);}
+        let (full,t)=self.dense(s,p,x,y,d,pixel,bg,depth,active & include,open & include,pitch,edge,transit);
+        let color=select(needed,blend(rgb,full,distance),full);
+        (select(active,color,rgb),(active & distance.simd_gt(f(0.5))).select(t,z))
+    }
+
+    fn physical_width(&self,p:&Pressure,wide:bool)->f32 {
+        if !wide {544.0} else if !p.options.orbital_aperture {1152.0}
+        else if self.survey {1472.0} else {1216.0}
+    }
+
+    fn plate_size(&self,p:&Pressure,wide:bool)->f32 {
+        if !wide {640.0} else if self.survey && p.options.orbital_aperture {1568.0} else {1312.0}
+    }
+}

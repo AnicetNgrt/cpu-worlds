@@ -1,0 +1,52 @@
+// Acceptance bridge. The game retains the sole live pilot after startup.
+// Host inputs are commands and a draw flag. A camera is only ever output.
+use std::io::{self,Read,Write};
+use std::time::Instant;
+
+pub type Status<T>=Result<T,&'static str>;
+pub const PIXELS:usize=1920*1080*3;
+
+pub trait Course {
+    fn step(&mut self,command:&[u8;56])->Status<()>;
+    fn record(&self,dst:&mut [u8])->Status<()>;
+    fn draw(&mut self,_image:&mut [u8])->Status<()> {
+        Err("This pilot-only adapter uses the external renderer.")
+    }
+}
+
+pub fn boot()->Status<[u8;1164]> {
+    let mut launch=[0u8;1164];
+    io::stdin().read_exact(&mut launch).map_err(|_|"Incomplete course boot.")?;
+    Ok(launch)
+}
+
+pub fn session<T:Course>(game:&mut T)->Status<()> {
+    let mut src=io::stdin();
+    let mut dst=io::stdout();
+    let mut command=[0u8;56];
+    let mut record=[0u8;1001];
+    let mut frame=Vec::new();
+    let mut flag=[0u8;1];
+    dst.write_all(b"COURSE01").map_err(|_|"Course handshake failed.")?;
+    dst.flush().map_err(|_|"Course handshake flush failed.")?;
+    loop {
+        if src.read(&mut flag).map_err(|_|"Course input failed.")?==0 {return Ok(());}
+        if flag[0]>1 {return Err("Unknown draw option.");}
+        src.read_exact(&mut command).map_err(|_|"Incomplete command.")?;
+        let start=Instant::now();
+        game.step(&command)?;
+        let elapsed=start.elapsed().as_nanos() as u64;
+        game.record(&mut record[8..])?;
+        record[..8].copy_from_slice(&elapsed.to_le_bytes());
+        dst.write_all(&record).map_err(|_|"Pilot output failed.")?;
+        dst.flush().map_err(|_|"Pilot output flush failed.")?;
+        if flag[0]!=0 {
+            if frame.is_empty() {frame=vec![0u8;744+PIXELS];}
+            game.draw(&mut frame)?;
+            if frame[..736]!=record[265..] {return Err("Projected a stale camera.");}
+            dst.write_all(&frame[736..]).map_err(|_|"Picture write failed.")?;
+            dst.flush().map_err(|_|"Picture flush failed.")?;
+        }
+    }
+}
+

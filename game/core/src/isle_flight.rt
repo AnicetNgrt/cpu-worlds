@@ -1,0 +1,232 @@
+// Double-precision island heights for server movement and shore queries.
+// The display uses isles.rt for filtered ray footprints and gradients.
+use crate::motion::{D,hypot3,rotation};
+use std::collections::BTreeMap;
+
+fn part(seed:u32,k:u32)->f64 {
+    let a=(seed^k.wrapping_mul(0x9e3779b9)).wrapping_mul(0x85ebca6b);
+    let b=(a^(a>>13)).wrapping_mul(0xc2b2ae35);
+    ((b^(b>>16))>>8) as f64/16777216.0
+}
+fn fade(v:f64)->f64 {let a=v.clamp(0.0,1.0);a*a*(3.0-2.0*a)}
+fn smooth(a:f64,b:f64,x:f64)->f64 {fade((x-a)/(b-a))}
+fn mix(a:f64,b:f64,t:f64)->f64 {a+(b-a)*t}
+fn square(a:f64)->f64 {a*a}
+fn share(a:f64)->f64 {a/(1.0+a)}
+fn sat(a:f64)->f64 {a.clamp(0.0,1.0)}
+
+fn grain(x:f64,y:f64,salt:u32)->f64 {
+    let x0=x.floor();
+    let y0=y.floor();
+    let u=fade(x-x0);
+    let v=fade(y-y0);
+    let hash=|q:u32|((q^(q>>15)).wrapping_mul(0x27d4eb2d) as i32) as f64/2147483648.0;
+    let p=(x0 as i64 as u32).wrapping_mul(501125321)
+        .wrapping_add((y0 as i64 as u32).wrapping_mul(1136930381))
+        .wrapping_add(salt);
+    let row=|q:u32|mix(hash(q),hash(q.wrapping_add(501125321)),u);
+    mix(row(p),row(p.wrapping_add(1136930381)),v)
+}
+
+pub struct Island {
+    pub centre:D, pub radius:f64, pub mountain:f64, pub core:f64, pub seed:u32,
+    pub east:D, pub north:D, pub reach:f64,
+    sink:f64,width:f64,shift:f64,pass:f64,ox:f64,oy:f64,wx:f64,wy:f64,
+    a:[f64;6],b:[f64;6],c:[f64;6],d:[f64;6],px:[f64;3],py:[f64;3],
+}
+impl Island {
+    pub fn new(position:D,radius:f64,mountain:f64,core:f64,seed:u32)->Option<Self> {
+        let n=1.0/hypot3(position);
+        let centre=position.map(|x|x*n);
+        let [x,y,z]=centre;
+        let e=1.0/(x*x+z*z).sqrt();
+        if !n.is_finite() || !e.is_finite() || !(radius>0.0) ||
+            !radius.is_finite() || !mountain.is_finite() || !core.is_finite() {return None;}
+        let (ex,ez)=(z*e,-x*e);
+        let east=[ex,0.0,ez];
+        let north=[y*ez,z*ex-x*ez,-y*ex];
+        let phase=|i:u32|rotation(6.2831853*part(seed,i));
+        let offset=0.30*radius*(1.0-core)*part(seed,53);
+        let (oy,ox)=phase(51);
+        let (wy,wx)=phase(52);
+        let mut s=Self{centre,radius,mountain,core,seed,east,north,
+            reach:2.2*radius+2400.0,sink:(2.5+0.0013*radius).clamp(3.0,11.0),
+            width:(0.075*radius).clamp(110.0,460.0),shift:(0.06*radius).min(220.0),
+            pass:60.0+90.0*part(seed,50),ox:offset*ox,oy:offset*oy,wx,wy,
+            a:[0.0;6],b:[0.0;6],c:[0.0;6],d:[0.0;6],px:[0.0;3],py:[0.0;3]};
+        for k in 0..6 {
+            let (sp,cp)=phase(k as u32);
+            let (sq,cq)=phase(k as u32+8);
+            s.a[k]=cp*0.5/(k+2) as f64;
+            s.b[k]=sp*0.5/(k+2) as f64;
+            s.c[k]=cq*0.5/(k+1) as f64;
+            s.d[k]=sq*0.5/(k+1) as f64;
+        }
+        for k in 0..3 {
+            let p=6.2831853*(part(seed,20+k as u32)*0.7+k as f64)/3.0;
+            (s.py[k],s.px[k])=rotation(p);
+        }
+        Some(s)
+    }
+
+    /// Return height over mean sea level and the coverage weight.
+    pub fn ground(&self,u:f64,v:f64)->(f64,f64) {
+        let n=|size:f64,k:u32|grain(u/size,v/size,
+            self.seed.wrapping_mul(2654435761).wrapping_add(k.wrapping_mul(0x3c6ef372)));
+        let r=(u*u+v*v+1.0).sqrt();
+        let c=u/r;
+        let t=v/r;
+        let (mut x,mut y)=(c,t);
+        let mut ring=0.0;
+        for i in 0..5 {
+            (x,y)=(x*c-y*t,x*t+y*c);
+            ring+=x*self.a[i]+y*self.b[i];
+        }
+        let mu=u-self.ox;
+        let mv=v-self.oy;
+        let mr=(mu*mu+mv*mv+1.0).sqrt();
+        let mc=mu/mr;
+        let mt=mv/mr;
+        (x,y)=(mc,mt);
+        let mut hill=mc*self.c[0]+mt*self.d[0];
+        for i in 1..6 {
+            (x,y)=(x*mc-y*mt,x*mt+y*mc);
+            hill+=x*self.c[i]+y*self.d[i];
+        }
+        let bend=n(900.0,1)+0.5*n(310.0,2);
+        let e=r-(self.radius*(1.0+0.42*ring)+self.shift*bend);
+        let edge=self.radius*self.core*(1.0+0.42*hill)+0.6*self.shift*(n(700.0,3)+0.5*n(230.0,4));
+        let d=if self.core>0.0 {edge-mr} else {-1.0e6};
+        let throat=self.pass*(1.0+1.1*sat((e+0.55*self.width).abs()/(0.8*self.width)));
+        let mut open=0.0_f64;
+        for k in 0..3 {
+            if c*self.px[k]+t*self.py[k]>0.0 {
+                let lateral=((c*self.py[k]-t*self.px[k])*r+70.0*bend).abs();
+                open=open.max(smooth(throat,0.15*throat,lateral));
+            }
+        }
+        let inner=(-e-self.width+48.0*n(190.0,25)+17.0*n(55.0,26)).max(0.0);
+        let away=(-d).max(0.0);
+        let inside=share(square(inner/(26.0*self.sink)));
+        let off=share(square(away/(20.0*self.sink)));
+        let quiet=share(inner/(10.0*self.sink));
+        let mut h= -0.8*sat(away/30.0)-self.sink*inside*off;
+        let calm=quiet*sat(away*0.02)*sat(inner*0.01);
+        let bars=grain((u*self.wx+v*self.wy+260.0*bend)/1150.0,
+                       (v*self.wx-u*self.wy+420.0*bend)/330.0,self.seed.wrapping_add(77));
+        let bar=smooth(0.40,0.66,bars+0.17*n(120.0,23)+0.08*n(37.0,24))*sat(calm*3.0);
+        h=mix(h,0.80+0.5*n(90.0,5),bar);
+        let heads=0.9_f64.min(sat(calm*2.0)*(1.3*smooth(0.2,0.95,n(38.0,6))*smooth(-0.1,0.55,n(260.0,17))+
+            0.7*smooth(0.2,0.9,n(15.0,18))*smooth(-0.05,0.6,n(170.0,19))));
+        h+=(-1.1-h).max(0.0)*heads;
+        let over=(e-70.0).max(0.0);
+        if e>0.0 {h= -0.8-0.06*e-0.75*over*over/(over+60.0)+0.5*n(26.0,7)*sat(e*0.05);}
+        let comb=self.radius/27.0;
+        let groove=grain(c*comb+31.0,t*comb+31.0,self.seed.wrapping_add(91));
+        h-=2.3*smooth(0.50,0.95,1.0-(2.4*groove).abs())*smooth(-34.0,10.0,e)*smooth(150.0,70.0,e);
+        h+=0.35*square(sat(1.0-square((e+18.0)/26.0)));
+        let q=(-e-0.6*self.width)/(0.42*self.width);
+        h+=5.4*square(sat(1.0-q*q))*smooth(-0.16,0.16,n(1400.0,8)+0.45*n(420.0,9));
+        let gate=open*smooth(-self.width-420.0,-self.width-20.0,e)*smooth(160.0,40.0,e);
+        h=mix(h,h.min(-3.0-0.7*self.sink),gate);
+        if d>0.0 {
+            let up=sat((d/edge.max(1.0)-0.10)/0.90);
+            let dome=0.7*fade(up)+0.3*up*(2.0-up);
+            let bow=0.35*n(700.0,3);
+            let k=if self.seed%2!=0 {3.1} else {4.3};
+            let spur=1.0-(2.0*grain(mc*k+bow+17.0,mt*k+bow+9.0,self.seed.wrapping_add(5))).abs();
+            let out=smooth(0.10,0.45,mr/edge.max(1.0));
+            let big=self.radius*self.core;
+            let r1=square(1.0-(1.5*n(0.62*big,10)+0.4*bow).abs());
+            let r2=square(1.0-(1.6*n(0.27*big,11)).abs())*sat(r1*1.5);
+            let r3=square(1.0-(1.6*n(0.115*big,14)).abs())*sat(r2*1.6);
+            let r4=(1.0-(1.6*n(0.05*big,15)).abs())*sat(r3*1.6);
+            let fan=3.6;
+            let line=(2.0*grain(mc*fan+0.6*bow+53.0,mt*fan+0.6*bow+53.0,
+                self.seed.wrapping_add(61))).abs()*mr/(2.0*fan);
+            let vale=smooth(30.0+0.22*d,5.0+0.05*d,line)*smooth(0.80,0.45,up);
+            let creek=smooth(9.0,3.5,line)*smooth(260.0,90.0,d);
+            let land=2.4*share(d/22.0)+0.012*d.min(400.0)+1.45*self.mountain*dome*
+                (0.20+0.42*r1+0.22*r2+0.10*r3+0.045*r4+0.16*(spur-0.5)*out)+
+                1.3*n(60.0,12)*smooth(60.0,200.0,d)+0.22*n(14.0,13)*smooth(20.0,80.0,d);
+            let cut=land-0.62*vale*(land-1.6-0.02*d).max(0.0);
+            h=mix(cut,cut.min(-0.45),creek);
+        }
+        (h,smooth(500.0+0.8*self.radius+1500.0,500.0,e))
+    }
+}
+
+fn cell(x:f64)->i32 {(x*200.0).floor() as i32}
+
+#[derive(Default)]
+pub struct Chart {
+    pub islands:Vec<Island>,
+    cells:BTreeMap<[i32;3],Vec<usize>>,
+    broad:bool,
+}
+impl Chart {
+    pub fn parse(text:&str)->Self {
+        let mut chart=Self::default();
+        for row in text.lines() {
+            if row.starts_with('#') {continue;}
+            let parts=row.split_whitespace().map(str::parse::<f64>).collect::<Result<Vec<_>,_>>();
+            let Ok(a)=parts else {continue;};
+            if a.len()<7 || !a.iter().all(|v|v.is_finite()) {continue;}
+            let Some(s)=Island::new([a[0],a[1],a[2]],a[3],a[4],a[5],a[6] as i64 as u32) else {continue;};
+            let m=s.reach*1.0e-7;
+            let [x,y,z]=s.centre;
+            let id=chart.islands.len();
+            // Large, custom reef records can cover many cells. Traversing
+            // their original list directly keeps the lookup bounded.
+            if m>0.02 {chart.broad=true;}
+            if !chart.broad {
+                for i in cell(x-m)..=cell(x+m) {
+                    for j in cell(y-m)..=cell(y+m) {
+                        for k in cell(z-m)..=cell(z+m) {
+                            chart.cells.entry([i,j,k]).or_default().push(id);
+                        }
+                    }
+                }
+            }
+            chart.islands.push(s);
+        }
+        chart
+    }
+
+    /// The local radial direction may have any nonzero magnitude. Head
+    /// and the first returned value are metres above the sea surface.
+    pub fn raise(&self,local:D,mut head:f64)->(f64,f64) {
+        if self.islands.is_empty() {return (head,0.0);}
+        let q=1.0/hypot3(local);
+        if !q.is_finite() {return (head,0.0);}
+        let [nx,ny,nz]=local.map(|v|v*q);
+        let mut got=0.0_f64;
+        let mut apply=|s:&Island| {
+            let a=(nx-s.centre[0])*1.0e7;
+            let b=(ny-s.centre[1])*1.0e7;
+            let c=(nz-s.centre[2])*1.0e7;
+            if a*a+b*b+c*c>=s.reach*s.reach {return;}
+            let u=s.east[0]*a+s.east[2]*c;
+            let v=s.north[0]*a+s.north[1]*b+s.north[2]*c;
+            let (h,w)=s.ground(u,v);
+            if w>0.0 {head=mix(head,h,w);got=got.max(w);}
+        };
+        if self.broad {for s in &self.islands {apply(s);}}
+        else if let Some(indices)=self.cells.get(&[cell(nx),cell(ny),cell(nz)]) {
+            for &i in indices {apply(&self.islands[i]);}
+        }
+        (head,got)
+    }
+
+    /// Apply the island after sand and before sea ice. The caller passes
+    /// the pre-clamp altitude in metres relative to Pelagos' mean radius.
+    pub fn level(&self,local:D,altitude:f64)->f64 {
+        let (h,w)=self.raise(local,altitude-7790.0);
+        if w>0.0 {7790.0+h} else {altitude}
+    }
+
+    /// Boot altitude in Mm for a clear, ice-free survey frame.
+    pub fn surface(&self,local:D,altitude:f64)->f64 {
+        self.level(local,altitude).clamp(7790.0,17800.0)*1.0e-6
+    }
+}

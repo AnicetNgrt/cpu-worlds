@@ -1,0 +1,869 @@
+// Finite stars and detector integration. Frame setup is f64. Ray packets are f32x16.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+pub type D = [f64; 3];
+pub type Binary = [f32; 21];
+
+#[derive(Clone, Copy)]
+pub struct Light {
+    pub key: D,
+    pub amber: D,
+    pub main_flux: f64,
+    pub amber_flux: f64,
+    pub main_angle: f64,
+    pub amber_angle: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Detector {
+    pub right: D,
+    pub up: D,
+    pub forward: D,
+    pub pitch: f64,
+    pub width: i32,
+    pub height: i32,
+    pub apparent: Option<Light>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Terrain {
+    pub plane: V,
+    // Use ones when the projected edge is fully active.
+    pub relief: F,
+}
+
+const TAU: f64 = 6.283185307179586476925286766559;
+const AU: f64 = 149597870700.0;
+const R1: f64 = 1.33 * 695700000.0;
+const R2: f64 = 0.81 * 695700000.0;
+const POWER: f64 = 2.13 * AU * AU;
+
+#[inline(always)]
+fn plus(a:D,b:D) -> D { [a[0]+b[0], a[1]+b[1], a[2]+b[2]] }
+
+#[inline(always)]
+fn minus(a:D,b:D) -> D { [a[0]-b[0], a[1]-b[1], a[2]-b[2]] }
+
+#[inline(always)]
+fn times(a:D,b:f64) -> D { [a[0]*b, a[1]*b, a[2]*b] }
+
+#[inline(always)]
+fn dp(a:D,b:D) -> f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
+
+#[inline(always)]
+fn unit(a:D) -> D { times(a,1.0/dp(a,a).sqrt()) }
+
+#[inline(always)]
+fn wide(a:D) -> V { vec3(a[0] as f32,a[1] as f32,a[2] as f32) }
+
+pub fn legacy() -> Light {
+    Light {
+        key:unit([-0.82f32 as f64,0.34f32 as f64,-0.085f32 as f64]),
+        amber:unit([-0.39f32 as f64,0.2f32 as f64,1.0]),
+        main_flux:1.0, amber_flux:1.0, main_angle:0.0055, amber_angle:0.0029,
+    }
+}
+
+// Build once per observer. The background source loses visible flux in an eclipse,
+// but its resolved surface keeps its unobscured brightness until composition.
+pub fn binary(light:&Light) -> Binary {
+    let a = light.main_angle;
+    let b = light.amber_angle;
+    let m = light.key;
+    let n = light.amber;
+    let a_sin = a.sin();
+    let b_sin = b.sin();
+    let r = (2.0*(0.5*a).sin()) as f32;
+    let s = (2.0*(0.5*b).sin()) as f32;
+    let area = (0.5*TAU*a_sin*a_sin) as f32;
+    let other = (0.5*TAU*b_sin*b_sin) as f32;
+    let white = light.main_flux as f32;
+    let copper = light.amber_flux as f32;
+    let delta = minus(m,n);
+    let separation = dp(delta,delta).sqrt();
+    let reach = (r.max(s)+0.025).max(0.5)+(0.5*separation) as f32+0.000001;
+    let mut params = [
+        m[0] as f32,m[1] as f32,m[2] as f32,r,area,white,white,white,
+        n[0] as f32,n[1] as f32,n[2] as f32,s,other,copper,copper,copper,
+        (m[0] as f32+n[0] as f32)*0.5,
+        (m[1] as f32+n[1] as f32)*0.5,
+        (m[2] as f32+n[2] as f32)*0.5,
+        reach*reach,1.0,
+    ];
+    if separation < a+b {
+        let da = R1/a_sin;
+        let db = R2/b_sin;
+        if da < db {
+            params[13] = (POWER/(db*db)) as f32;
+        } else {
+            params[5] = (POWER/(da*da)) as f32;
+            params[20] = 0.0;
+        }
+    }
+    params
+}
+
+// Match maxps(x,+0) including the sign of a zero operand.
+#[inline(always)]
+fn root(x:F) -> F { x.simd_gt(f(0.0)).select(x,f(0.0)).sqrt() }
+
+#[inline(always)]
+fn scatter(radius:f32, chord:F, a:f32) -> F {
+    let s = a*a+0.5*radius*radius;
+    f(0.318309886*s)/sq(f(s)+chord)
+}
+
+#[derive(Clone, Copy)]
+pub struct Image { pub direct:F, pub cover:F, pub wing:F }
+
+// Integrate one photosphere. The culls are packet-wide in the renderer.
+// In a mixed packet the broad PSF and transfer continue across all lanes.
+#[inline(always)]
+pub fn sample(d:V, pixel:F, params:&Binary, amber:bool,
+              sensor:Option<&Detector>, terrain:Option<&Terrain>, sx:i32, sy:i32) -> Image {
+    let i = if amber {8} else {0};
+    let axis = vec3(params[i],params[i+1],params[i+2]);
+    let radius = params[i+3];
+    let area = params[i+4];
+    let flux = params[i+5];
+    let visible = params[i+6];
+    let admitted = params[i+7];
+    let delta = sub(d,axis);
+    let chord = dot(delta,delta);
+    let reach = (radius+0.025).max(0.5);
+    if !chord.simd_lt(f(reach*reach)).any() {
+        return Image {direct:f(0.0),cover:f(0.0),wing:f(0.0)};
+    }
+    let fade = smooth(0.25,0.10,chord);
+    let wing = (scatter(radius,chord,0.003)*f(0.000118)
+               +scatter(radius,chord,0.012)*f(0.000280)
+               +scatter(radius,chord,0.061)*f(0.000120)
+               +scatter(radius,chord,0.155)*f(0.000024))*(f(admitted)*fade);
+    let width = f(1.0e-7).simd_max(pixel);
+    if !(chord.simd_lt(sq(f(radius)+width)) | f(radius).simd_lt(f(1.8)*width)).any() {
+        return Image {direct:f(0.0),cover:f(0.0),wing};
+    }
+    let distance = root(chord);
+    let t = smooth(0.65,1.8,f(radius)/width);
+    let s2 = chord*(f(1.0)-f(0.25)*chord)*f(3.141592654/area);
+    let mut limb = (f(0.45)+f(0.55)*root(f(1.0)-s2))*f(1.0/(1.0-0.55/3.0));
+    let mut coverage = ease(sat(f(0.5)+(f(radius)-distance)/width));
+    if let Some(plate) = sensor {
+        if ((distance-f(radius)).abs().simd_lt(width) & t.simd_gt(f(0.0))).any() {
+            let axis64 = [params[i] as f64,params[i+1] as f64,params[i+2] as f64];
+            let solved = resolve(plate,d,axis64,radius,width,distance,coverage,limb,
+                                 amber,sx,sy,terrain);
+            coverage = solved.0;
+            limb = solved.1;
+        }
+    }
+    let inv = f(1.0)/(sq(f(1.46)*width)+f(1.5*radius*radius));
+    let point = f(0.954929659)*inv*fade/sq(sq(f(1.0)+chord*inv));
+    let opaque = mix(sat(point*f(area)),coverage,t);
+    let direct = coverage*limb*t*f(0.999458*flux/area);
+    let unresolved = point*(f(1.0)-t)*f(0.999458*visible);
+    Image {direct,cover:opaque,wing:wing+unresolved}
+}
+
+#[inline(always)]
+pub fn detector_linear(d:V, pixel:F, backdrop:V, params:&Binary,
+                       sensor:Option<&Detector>, terrain:Option<&Terrain>, sx:i32, sy:i32) -> V {
+    let delta = sub(d,vec3(params[16],params[17],params[18]));
+    if !dot(delta,delta).simd_lt(f(params[19])).any() {
+        return backdrop;
+    }
+    let a = sample(d,pixel,params,false,sensor,terrain,sx,sy);
+    let b = sample(d,pixel,params,true,sensor,terrain,sx,sy);
+    let first = params[20] != 0.0;
+    let white = if first {a.direct} else {a.direct*(f(1.0)-b.cover)};
+    let copper = if first {b.direct*(f(1.0)-a.cover)} else {b.direct};
+    let base = scale(backdrop,(f(1.0)-a.cover)*(f(1.0)-b.cover));
+    let key = scale(vec3(1.0,0.944,0.843),white+a.wing);
+    let amber = scale(vec3(1.33,0.863,0.527),f(0.112)*(copper+b.wing));
+    add(add(base,key),amber)
+}
+
+#[inline(always)]
+fn encode(c:V) -> V { v(root(c.x),root(c.y),root(c.z)) }
+
+#[inline(always)]
+pub fn detector_star(d:V, pixel:F, backdrop:V, params:&Binary,
+                     sensor:&Detector, terrain:Option<&Terrain>, sx:i32, sy:i32) -> V {
+    encode(detector_linear(d,pixel,backdrop,params,Some(sensor),terrain,sx,sy))
+}
+
+#[inline(always)]
+pub fn linear(d:V, pixel:F, backdrop:V, params:&Binary) -> V {
+    detector_linear(d,pixel,backdrop,params,None,None,-1,-1)
+}
+
+#[inline(always)]
+pub fn star(d:V, pixel:F, backdrop:V, params:&Binary) -> V {
+    encode(linear(d,pixel,backdrop,params))
+}
+
+// Resolve the apparent limb in a double-precision detector plane. Integrate the
+// projected area and the power on the same aperture, including terrain clipping.
+type Point = [f64; 2];
+
+#[derive(Clone, Copy)]
+struct Integral { area:f64, light:f64 }
+
+#[inline(always)]
+fn det(a:Point,b:Point) -> f64 { a[0]*b[1]-a[1]*b[0] }
+
+#[inline(always)]
+fn dp2(a:Point,b:Point) -> f64 { a[0]*b[0]+a[1]*b[1] }
+
+#[inline(always)]
+fn along(a:Point,step:Point,j:f64) -> Point { [a[0]+j*step[0], a[1]+j*step[1]] }
+
+#[inline(always)]
+fn flux(a:Point,step:Point,u:f64,v:f64,t:f64) -> f64 {
+    let p = along(a,step,u+(v-u)*t);
+    let mu = (1.0-dp2(p,p)).max(0.0).sqrt();
+    mu+1.0/(1.0+mu)
+}
+
+fn edge(total:&mut Integral,a:Point,b:Point) {
+    let step = [b[0]-a[0],b[1]-a[1]];
+    let arc = det(a,b);
+    let square = dp2(step,step);
+    if !(square>0.0) {return;}
+    let mid = -dp2(a,step)/square;
+    let delta = (square-arc*arc).max(0.0).sqrt()/square;
+    let u = (mid-delta).clamp(0.0,1.0);
+    let v = (mid+delta).clamp(0.0,1.0);
+    let mut angle = 0.0;
+    if u>0.0 {angle += (u*arc).atan2(dp2(a,along(a,step,u)));}
+    if v<1.0 {angle += ((1.0-v)*arc).atan2(dp2(along(a,step,v),b));}
+    total.area += 0.5*(angle+arc*(v-u));
+    total.light += angle/3.0;
+    if v>u {
+        let q = flux(a,step,u,v,0.1127016653792583)+flux(a,step,u,v,0.8872983346207417);
+        total.light += arc*(v-u)*(5.0*q+8.0*flux(a,step,u,v,0.5))/54.0;
+    }
+}
+
+fn full_square(c:&[Point;4]) -> Integral {
+    let mut total = Integral {area:0.0,light:0.0};
+    edge(&mut total,c[0],c[1]);
+    edge(&mut total,c[1],c[2]);
+    edge(&mut total,c[2],c[3]);
+    edge(&mut total,c[3],c[0]);
+    total
+}
+
+fn open_square(total:&mut Integral, c:&[Point;4], dx:f64, dy:f64, z:f64) -> f64 {
+    let level = [z-0.5*(dx+dy),z+0.5*(dx-dy),z+0.5*(dx+dy),z-0.5*(dx-dy)];
+    let mut points = [[0.0;2];6];
+    let mut count = 0;
+    for j in 0..4 {
+        let k = (j+1)&3;
+        let u = level[j];
+        let v = level[k];
+        if u<=0.0 {
+            points[count] = c[j];
+            count += 1;
+        }
+        if (u<0.0 && v>0.0) || (u>0.0 && v<0.0) {
+            points[count] = along(c[j],[c[k][0]-c[j][0],c[k][1]-c[j][1]],u/(u-v));
+            count += 1;
+        }
+    }
+    if count<3 {return 0.0;}
+    let mut area = 0.0;
+    for j in 0..count {
+        let a = points[j];
+        let b = points[if j+1<count {j+1} else {0}];
+        area += det(a,b);
+        edge(total,a,b);
+    }
+    0.5*area
+}
+
+#[inline(always)]
+fn conic(c2:f64,star:D,a:D,b:D) -> f64 { c2*dp(a,b)-dp(star,a)*dp(star,b) }
+
+#[inline(always)]
+fn corner(u:f64,v:f64,w:f64,cx:f64,cy:f64,l:f64,m:f64,n:f64,s:f64) -> Point {
+    let x = u*w-cx;
+    let y = v*w-cy;
+    [(l*x+m*y)*s,n*y*s]
+}
+
+#[inline(never)]
+fn resolve(plate:&Detector,d:V,axis:D,radius:f32,width:F,distance:F,coverage:F,limb:F,
+           amber:bool,sx:i32,sy:i32,terrain:Option<&Terrain>) -> (F,F) {
+    let x = plate.right;
+    let y = plate.up;
+    let fwd = plate.forward;
+    let mut exact = false;
+    let mut star = axis;
+    let mut cosine = 1.0-0.5*(radius as f64)*(radius as f64);
+    if let Some(light) = plate.apparent {
+        if sx>=0 && sy>=0 && plate.pitch>0.0 {
+            exact = true;
+            star = if amber {light.amber} else {light.key};
+            cosine = if amber {light.amber_angle.cos()} else {light.main_angle.cos()};
+        }
+    }
+    if !exact {star = unit(star);}
+    let c2 = cosine*cosine;
+    let xx = conic(c2,star,x,x);
+    let yy = conic(c2,star,y,y);
+    let xy = conic(c2,star,x,y);
+    let determinant = xx*yy-xy*xy;
+    if !(determinant>0.0 && xx>0.0) {return (coverage,limb);}
+    let l = xx.sqrt();
+    let m = xy/l;
+    let n = (determinant/xx).sqrt();
+    let mut area = coverage.to_array();
+    let mut light = limb.to_array();
+    for i in 0..16 {
+        let step = width.to_array()[i];
+        let error = (distance.to_array()[i]-radius).abs();
+        if error>=step || radius<=0.65*step {continue;}
+        let p = if exact {
+            let tx = (2.0*(sx as f64+i as f64)+1.0-plate.width as f64)*plate.pitch;
+            let ty = (plate.height as f64-2.0*sy as f64-1.0)*plate.pitch;
+            plus(plus(fwd,times(x,tx)),times(y,ty))
+        } else {
+            [d.x.to_array()[i] as f64,d.y.to_array()[i] as f64,d.z.to_array()[i] as f64]
+        };
+        let w = if exact {2.0*plate.pitch} else {step as f64};
+        let a = conic(c2,star,x,p);
+        let b = conic(c2,star,y,p);
+        let cx = (xy*b-yy*a)/determinant;
+        let cy = (xy*a-xx*b)/determinant;
+        let k = -conic(c2,star,p,p)-cx*a-cy*b;
+        if !(k>0.0) {continue;}
+        let s = 1.0/k.sqrt();
+        let c = [corner(-0.5,-0.5,w,cx,cy,l,m,n,s),corner(0.5,-0.5,w,cx,cy,l,m,n,s),
+                 corner(0.5,0.5,w,cx,cy,l,m,n,s),corner(-0.5,0.5,w,cx,cy,l,m,n,s)];
+        let mut dx = 0.0;
+        let mut dy = 0.0;
+        let mut z = 0.0;
+        let mut weight = 1.0;
+        if let Some(t) = terrain {
+            dx = t.plane.x.to_array()[i] as f64;
+            dy = t.plane.y.to_array()[i] as f64;
+            z = t.plane.z.to_array()[i] as f64;
+            weight = t.relief.to_array()[i] as f64;
+        }
+        let mut total = Integral {area:0.0,light:0.0};
+        let fraction = if dx!=0.0 || dy!=0.0 {
+            let open = open_square(&mut total,&c,dx,dy,z);
+            if !(open>0.0) {continue;}
+            if weight<1.0 {
+                let uniform = full_square(&c);
+                let rest = (1.0-weight)*open*k/(l*n*w*w);
+                total.area = weight*total.area+rest*uniform.area;
+                total.light = weight*total.light+rest*uniform.light;
+            }
+            (total.area/open).clamp(0.0,1.0)
+        } else {
+            total = full_square(&c);
+            (total.area*k/(l*n*w*w)).clamp(0.0,1.0)
+        };
+        area[i] = fraction as f32;
+        if fraction>1.0e-9 && total.area>0.0 {
+            let mean = (total.light/total.area).clamp(0.0,1.0);
+            let t = (4.0*(1.0-error/step)).clamp(0.0,1.0);
+            let actual = ((0.45+0.55*mean)/(1.0-0.55/3.0)) as f32;
+            light[i] += t*(actual-light[i]);
+        }
+    }
+    (F::from_array(area),F::from_array(light))
+}
+
+// The remaining sky sources are already projected in the observer's chart.
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub direction:D,
+    pub power:D,
+    pub radius:f64,
+}
+
+#[inline(always)]
+fn exp_neg(a:F) -> F {
+    let y = f(20.0).simd_min(f(0.0).simd_max(a))*f(-1.0/64.0);
+    let z = f(1.0)+y*(f(1.0)+y*(f(0.5)+y*(f(0.16666667)+y*f(0.04166667))));
+    sq(sq(pow16(z)))
+}
+
+#[inline(always)]
+pub fn orbit_sky(d:V,pixel:F,backdrop:V,params:&Binary,sensor:&Detector,
+                 terrain:Option<&Terrain>,x:i32,y:i32,starlight:f32,targets:&[Target]) -> V {
+    let mut scene = scale(backdrop,f(starlight));
+    for disk in targets {
+        let delta = sub(d,wide(disk.direction));
+        let dist = dot(delta,delta);
+        let rho = f(disk.radius as f32);
+        if !dist.simd_lt(sq(rho+pixel*f(3.6))).any() {continue;}
+        let ratio = rho/f(1.0e-7).simd_max(pixel);
+        let a = dist/f(1.0e-14).simd_max(sq(pixel));
+        let spread = f(0.45)+f(0.35)*sq(ratio);
+        let blurred = f(0.5)*sq(ratio)/spread*exp_neg(f(0.5)*a/spread);
+        let resolved = ease(sat(f(0.5)+(ratio-root(a))*f(1.0/1.16)));
+        let cover = mix(sat(blurred),resolved,smooth(0.6,1.9,ratio));
+        scene = add(scale(scene,f(1.0)-cover),scale(wide(disk.power),cover));
+    }
+    detector_star(d,pixel,scene,params,sensor,terrain,x,y)
+}
+
+#[inline(always)]
+pub fn zenith(id:i32) -> V {
+    match id {
+        0 => vec3(0.175,0.403,0.735),
+        1 => vec3(0.465,0.246,0.180),
+        2 => vec3(0.015,0.018,0.04),
+        3 => vec3(0.204,0.107,0.19),
+        _ => vec3(0.17,0.453,0.543),
+    }
+}
+
+#[inline(always)]
+pub fn horizon(id:i32) -> V {
+    match id {
+        0 => vec3(0.847,0.898,0.953),
+        1 => vec3(1.047,0.718,0.45),
+        2 => vec3(0.07,0.093,0.156),
+        3 => vec3(1.094,0.461,0.247),
+        _ => vec3(0.822,0.91,0.93),
+    }
+}
+
+// key is the ephemeris axis rounded to f32, or the renderer's normalized
+// fixed source direction in legacy mode.
+#[inline(always)]
+pub fn reflection(id:i32,pos:V,outgoing:V,roughness:F,key:V) -> V {
+    let h = sat(dot(pos,outgoing));
+    let mu = sat(dot(outgoing,key));
+    let elevation = dot(pos,key);
+    let day = smooth(-0.132,0.075,elevation);
+    let sunset = smooth(0.304,0.001,elevation);
+    let width = sq(roughness);
+    let forward = f(0.012)/(f(1.014)+width-mu)+f(0.0023)/(f(1.002)+width-mu);
+    let weight = f(0.139)/(h+f(0.139));
+    let rim = blend(horizon(id),vec3(1.08,0.566,0.31),sunset*(f(0.18)+f(0.70)*mu));
+    let base = blend(scale(zenith(id),f(0.94)+f(0.147)*sq(mu)),rim,weight);
+    let sun = blend(vec3(1.03,0.942,0.813),vec3(1.48,0.593,0.192),sunset);
+    let dusk = add(vec3(0.013,0.024,0.049),scale(vec3(0.023,0.047,0.087),weight));
+    blend(dusk,add(base,scale(sun,forward)),day)
+}
+
+// Frame-rate astronomical functions. Distance vectors are in metres.
+#[inline(always)]
+fn segment(radius:f64,s:f64) -> f64 {
+    let x = (s/radius).clamp(-1.0,1.0);
+    radius*radius*(x.acos()-x*(1.0-x*x).max(0.0).sqrt())
+}
+
+pub fn uncovered(a:f64,b:f64,d:f64) -> f64 {
+    if d>=a+b {return 1.0;}
+    if d<=(a-b).abs() {
+        return if b>=a {0.0} else {1.0-(b*b)/(a*a)};
+    }
+    let x = (a*a-b*b+d*d)/(2.0*d);
+    (1.0-(segment(a,x)+segment(b,d-x))/(0.5*TAU*a*a)).clamp(0.0,1.0)
+}
+
+fn volume(s:f64) -> f64 {
+    let r = (1.0-s).max(0.0);
+    r*((1.0-0.55)+(2.0*0.55/3.0)*r.sqrt())
+}
+
+// Twelve Gauss-Legendre nodes after the angular coordinate transform in
+// ephemeris::irradiance, in the same summation order as the orbital model.
+pub fn irradiance(a:f64,b:f64,d:f64,limb:bool) -> f64 {
+    if !limb {return uncovered(a,b,d);}
+    if d>=a+b {return 1.0;}
+    if b>=d+a {return 0.0;}
+    let mean = 1.0-0.55/3.0;
+    let scale = a.sin();
+    let x = (d-b).sin()/scale;
+    let y = if d+b>=a {1.0} else {(d+b).sin()/scale};
+    let lo = x*x;
+    let hi = y*y;
+    let mut open = volume(hi)+if x>0.0 {mean-volume(lo)} else {0.0};
+    if hi>lo && d>0.0 {
+        let points = [
+            [0.0002097207286159579,0.0010730254348021407],
+            [0.0056603013001170852,0.012602145332097308],
+            [0.03230500949427717,0.044458683765500502],
+            [0.10142598485609562,0.096344183713626852],
+            [0.22691367497797715,0.15361626816916688],
+            [0.40227504935169239,0.19190569358480633],
+            [0.59772495064830766,0.19190569358480633],
+            [0.7730863250220229,0.15361626816916688],
+            [0.89857401514390434,0.09634418371362688],
+            [0.96769499050572272,0.04445868376550053],
+            [0.99433969869988292,0.012602145332097288],
+            [0.99979027927138397,0.0010730254348021529],
+        ];
+        let dd = 2.0*(0.5*(d+b)).sin()*(0.5*(d-b)).sin();
+        let cd = d.cos();
+        let sd = d.sin();
+        let mut partial = 0.0;
+        for j in 0..12 {
+            let s = (lo+(hi-lo)*points[j][0]).clamp(0.0,1.0);
+            let r2 = s*scale*scale;
+            let diff = dd+cd*r2/(1.0+(1.0-r2).sqrt());
+            let p = (-diff/(sd*r2.sqrt())).clamp(-1.0,1.0);
+            partial += points[j][1]*((1.0-0.55)+0.55*(1.0-s).sqrt())*p.acos();
+        }
+        open += ((hi-lo)*2.0/TAU)*partial;
+    }
+    (open/mean).clamp(0.0,1.0)
+}
+
+pub fn observe(a:D,b:D,limb:bool) -> Light {
+    let da = R1.max(dp(a,a).sqrt());
+    let db = R2.max(dp(b,b).sqrt());
+    let mut q = Light {
+        key:times(a,1.0/da),amber:times(b,1.0/db),
+        main_flux:POWER/(da*da),amber_flux:POWER/(db*db),
+        main_angle:(R1/da).asin(),amber_angle:(R2/db).asin(),
+    };
+    let delta = minus(q.key,q.amber);
+    let chord = dp(delta,delta).sqrt();
+    if chord<q.main_angle+q.amber_angle+1.0e-6 {
+        let angle = 2.0*(0.5*chord).asin();
+        if da>db {
+            q.main_flux *= irradiance(q.main_angle,q.amber_angle,angle,limb);
+        } else {
+            q.amber_flux *= irradiance(q.amber_angle,q.main_angle,angle,limb);
+        }
+    }
+    q
+}
+
+// The orbit and the detector share the same world-second clock. The supplied
+// date already includes the camera's solar offset and rate.
+pub type Axes = [D;3];
+
+#[derive(Clone,Copy)]
+pub struct Pose {pub center:D,pub local:Axes}
+
+#[inline(always)]
+fn cp(a:D,b:D) -> D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+
+pub fn forward(axes:Axes,d:D) -> D {
+    plus(plus(times(axes[0],d[0]),times(axes[1],d[1])),times(axes[2],d[2]))
+}
+
+pub fn inverse(axes:Axes,d:D) -> D {
+    [dp(axes[0],d),dp(axes[1],d),dp(axes[2],d)]
+}
+
+fn compose(a:Axes,b:Axes) -> Axes { [forward(a,b[0]),forward(a,b[1]),forward(a,b[2])] }
+
+fn arm(k:D,a:D,s:f64,c:f64) -> D {
+    plus(plus(times(a,c),times(cp(k,a),s)),times(k,dp(k,a)*(1.0-c)))
+}
+
+fn rotate(k:D,angle:f64) -> Axes {
+    let s = angle.sin();
+    let c = angle.cos();
+    [arm(k,[1.0,0.0,0.0],s,c),arm(k,[0.0,1.0,0.0],s,c),arm(k,[0.0,0.0,1.0],s,c)]
+}
+
+const POLAR:D = [0.4300017810761546,-0.793849441986747,-0.4300017810761546];
+const LUNAR:D = [0.5613363236699855,0.6081143506424843,-0.5613363236699855];
+const MU:f64 = 1.32712440018e20*(1.24+0.82);
+const SEPARATION:f64 = 0.142*AU;
+const MOON:f64 = 21377558.32643195;
+const TIDE_A:f64 = 9.80665*10007790.0*10007790.0;
+const TIDE_B:f64 = 2.716*1427683.174*1427683.174;
+const ARM:f64 = MOON*TIDE_B/(TIDE_A+TIDE_B);
+
+fn reference() -> Axes {
+    let x = times(legacy().key,-1.0);
+    let y = unit(cp(POLAR,x));
+    [x,y,cp(x,y)]
+}
+
+// Equivalent to IEEE remainder about the nearest even multiple of one turn.
+// Reduce by two turns first to retain the parity at the half-turn tie.
+fn reduced(angle:f64) -> f64 {
+    let r = angle.abs()%(2.0*TAU);
+    let q = if r>=1.5*TAU {r-2.0*TAU} else if r>0.5*TAU {r-TAU} else {r};
+    if angle.is_sign_negative() {-q} else {q}
+}
+
+fn phase(mu:f64,r:f64,seconds:f64) -> f64 {
+    reduced((mu/(r*r*r)).sqrt()*seconds)
+}
+
+fn eccentric(m:f64,e:f64) -> f64 {
+    let mut p = m+e*m.sin();
+    for _i in 0..4 {
+        p -= (p-e*p.sin()-m)/(1.0-e*p.cos());
+    }
+    p
+}
+
+fn satellite(i:i32,seconds:f64,r:Axes) -> D {
+    if i==1 {return [0.0;3];}
+    let (rad,anomaly,inc,asc) = match i {
+        3 => (200012532.54799312,3.54,-0.086,-1.13),
+        4 => (317500104.573508,3.514203673205104,0.034,1.56),
+        5 => (61.0e6,-1.34,-0.34,2.4),
+        _ => (126.0e6,0.45,0.18,0.45),
+    };
+    let u = anomaly+phase(3.54e15,rad,seconds)-asc;
+    let plane = compose(rotate(r[2],asc),rotate(r[0],inc));
+    times(forward(plane,plus(times(r[0],u.cos()),times(r[1],u.sin()))),rad)
+}
+
+// Semi-major axis, eccentricity, inclination, node, periapsis, mean anomaly, spin.
+fn elements(i:i32) -> ([f64;7],D) {
+    match i {
+        0 | 2 => ([1.32,0.031,-0.018,0.14,-0.38,0.22,0.00031796685304709426],POLAR),
+        1 => ([1.94,0.014,0.026,1.98,0.49,0.79,TAU/39500.0],[-0.28,0.94,0.20]),
+        3 => ([0.91,0.059,0.044,-1.23,0.92,1.28,TAU/71700.0],[0.13,-0.91,-0.36]),
+        4 => ([2.56,0.083,-0.031,2.4,0.15,2.19,TAU/54220.0],[-0.18,-0.71,-0.68]),
+        _ => ([1.555,0.012,0.008,0.35,-0.18,-0.16,0.0],[0.0,1.0,0.0]),
+    }
+}
+
+pub fn position_solar(body:i32,date:f64,compact:bool) -> Pose {
+    let i = if body>=0 && body<5 {body} else {5};
+    let (o,axis) = elements(i);
+    let seconds = 40.0*date;
+    let path = if compact {elements(0).0} else {o};
+    let r = reference();
+    let node = rotate(r[2],path[3]);
+    let plane = compose(compose(node,rotate(r[0],path[2])),rotate(r[2],path[4]));
+    let radius = path[0]*AU;
+    let e = path[1];
+    let u = eccentric(path[5]+phase(MU,radius,seconds),e);
+    let x = times(r[0],radius*(u.cos()-e));
+    let y = times(r[1],radius*(1.0-e*e).sqrt()*u.sin());
+    let mut center = forward(plane,plus(x,y));
+    if compact {center=plus(center,satellite(i,seconds,r));}
+    let spin = compose(rotate(r[2],o[3]+o[4]+o[5]),rotate(unit(axis),reduced(o[6]*seconds)));
+    if i==0 || i==2 {
+        center=plus(center,times(forward(spin,LUNAR),if i==2 {MOON-ARM} else {-ARM}));
+    }
+    Pose {center,local:spin}
+}
+
+pub fn stars_solar(date:f64) -> [D;2] {
+    let r = reference();
+    let u = 0.85+phase(MU,SEPARATION,date*40.0);
+    let link = times(plus(times(r[0],u.cos()),times(r[1],u.sin())),SEPARATION);
+    [times(link,-0.82/(1.24+0.82)),times(link,1.24/(1.24+0.82))]
+}
+
+pub fn apparent(pose:Pose,stars:[D;2],limb:bool) -> Light {
+    let a = inverse(pose.local,minus(stars[0],pose.center));
+    let b = inverse(pose.local,minus(stars[1],pose.center));
+    observe(a,b,limb)
+}
+
+pub fn sample_solar(body:i32,date:f64,compact:bool,limb:bool) -> Light {
+    apparent(position_solar(body,date,compact),stars_solar(date),limb)
+}
+
+#[derive(Clone,Copy)]
+pub struct Observatory {
+    pub eye:D,
+    pub light:Light,
+    pub params:Binary,
+    pub plate:Detector,
+    pub targets:[Target;5],
+    pub count:usize,
+}
+
+fn domain(body:i32) -> i32 {
+    if body==2 {0} else if body>=0 && body<5 {body} else {5}
+}
+
+fn anchor(body:i32) -> D {
+    match body {
+        0 => [-17.0,-10.0,36.0],
+        1 => [24.0,6.0,69.0],
+        2 => [-5.0,3.0,24.0],
+        3 => [55.0,-22.0,-48.0],
+        4 => [-68.0,24.0,-24.0],
+        _ => [0.12f32 as f64,-1.67f32 as f64,7.3f32 as f64],
+    }
+}
+
+pub fn relative_eye(observer:i32,position:D,near_body:i32,near_eye:D) -> D {
+    let origin = anchor(domain(observer));
+    if near_body>=0 && near_body<5 && near_body!=1 {
+        plus(minus(anchor(near_body),origin),near_eye)
+    } else {
+        minus(position,origin)
+    }
+}
+
+fn phase_light(cosine:f64) -> f64 {
+    let x = cosine.clamp(-1.0,1.0);
+    let angle = x.acos();
+    (angle.sin()+(0.5*TAU-angle)*x)/(0.5*TAU)
+}
+
+fn giant_open(to:D,s:f64,h:f64,d:D,a:f64) -> f32 {
+    let v = dp(to,d);
+    let margin = s*a+0.5*a*a;
+    if v<h-margin {return 1.0;}
+    if v>h+margin {return 0.0;}
+    uncovered(a,s.asin(),v.clamp(-1.0,1.0).acos()) as f32
+}
+
+// Prepare an observer from the current chart-relative eye and camera. The two
+// wing slots can also receive per-source transmissions from the atmosphere pass.
+pub fn begin(observer:i32,date:f64,compact:bool,limb:bool,wing:u32,rel:D,
+             camera:Detector,tan_half:f32) -> Observatory {
+    let id = domain(observer);
+    let origin = position_solar(id,date,compact);
+    let stars = stars_solar(date);
+    let local = origin.local;
+    let eye = plus(origin.center,times(forward(local,rel),1.0e6));
+    let light = apparent(Pose {center:eye,local},stars,limb);
+    let mut params = binary(&light);
+    let mut plate = camera;
+    plate.apparent = Some(light);
+    plate.pitch = (tan_half as f64)/(camera.height as f64);
+    if wing!=0 && (id==1 || compact) {
+        let offset = if id==1 {rel} else {
+            times(inverse(local,minus(eye,position_solar(1,date,compact).center)),1.0e-6)
+        };
+        let range = dp(offset,offset).sqrt();
+        if range>1.0e-8 {
+            let to = times(offset,-1.0/range);
+            let r = 16.0+if wing==1 {-0.113} else {0.115};
+            let s = (r/range).min(1.0);
+            let h = (1.0-s*s).sqrt();
+            params[7] *= giant_open(to,s,h,light.key,light.main_angle);
+            params[15] *= giant_open(to,s,h,light.amber,light.amber_angle);
+        }
+    }
+    let empty = Target {direction:[0.0;3],power:[0.0;3],radius:0.0};
+    let mut targets = [empty;5];
+    let mut count = 0;
+    if !compact {
+        let aspect = (plate.width as f64)/(plate.height as f64);
+        let half_angle = ((tan_half as f64)*1.0f64.hypot(aspect)).atan();
+        let radii = [10.0f32,16.0,1.42,14.0,11.0];
+        let pigments = [[0.28,0.47,0.70],[0.82,0.64,0.44],[0.31,0.295,0.25],
+                        [0.68,0.37,0.22],[0.68,0.81,0.94]];
+        for i in 0..5 {
+            if domain(i as i32)==id {continue;}
+            let body = position_solar(i as i32,date,compact);
+            let offset = minus(body.center,eye);
+            let range = dp(offset,offset).sqrt();
+            if range<1.0 {continue;}
+            let radius = (radii[i] as f64*1.0e6/range).min(0.2);
+            let n = times(offset,1.0/range);
+            let direction = inverse(local,n);
+            if dp(direction,plate.forward)<(half_angle+radius+0.035).cos() {continue;}
+            let src = apparent(body,stars,limb);
+            let a = phase_light(-dp(forward(body.local,src.key),n))*src.main_flux;
+            let b = 0.112*phase_light(-dp(forward(body.local,src.amber),n))*src.amber_flux;
+            let power = times(pigments[i],0.62*(a+b));
+            targets[count] = Target {direction,power,radius};
+            count += 1;
+        }
+    }
+    Observatory {eye,light,params,plate,targets,count}
+}
+
+#[inline(always)]
+pub fn sky(scope:&Observatory,d:V,pixel:F,backdrop:V,x:i32,y:i32,
+           terrain:Option<&Terrain>,starlight:f32) -> V {
+    orbit_sky(d,pixel,backdrop,&scope.params,&scope.plate,terrain,x,y,starlight,
+              &scope.targets[..scope.count])
+}
+
+// Optional terrain and gas admission for the instrument wings (mode 3).
+// Opening and Orbital are haze::opening and haze::orbital. Their addresses are
+// supplied by the caller so the ordinary solar path can run without atmosphere data.
+pub type Opening = fn(F,F,F,F,f32) -> F;
+pub type Orbital = fn(F,F,F,f32,&[f32;191]) -> V;
+
+#[derive(Clone,Copy)]
+pub struct Wing {
+    pub ground:bool,
+    pub planet:[f32;2],
+    pub screen:[f32;2],
+}
+
+fn admitted(i:usize,centre:D,range:f64,d:D,angle:f64,red:bool,
+            chart:&[f32;191],opening:Opening,orbital:Orbital) -> f32 {
+    let (radius,cap,hm) = match i {
+        0 => (10.00779,0.13521,0.0087),
+        2 => (1.427683174,0.0,1.0),
+        3 => (14.00772,0.13528,0.01123),
+        _ => (11.00741,0.13559,0.00928),
+    };
+    let ct = dp(centre,d);
+    let a = angle.sin();
+    if ct < -a {return 1.0;}
+    let transverse = cp(centre,d);
+    let st = dp(transverse,transverse).sqrt();
+    let reach = range*a;
+    let away = range*st;
+    if away>radius+cap+reach {return 1.0;}
+    if ct>0.0 && away+reach<radius {return 0.0;}
+    let s = (radius/range).min(1.0);
+    let geometric = opening(f(st as f32),f(ct as f32),f(s as f32),
+                            f((1.0-s*s).sqrt() as f32),a as f32);
+    if cap==0.0 || range<=radius+cap {return geometric.to_array()[0];}
+    let path = orbital(f((range-radius) as f32),f(st as f32),f(ct as f32),a as f32,chart);
+    let y = if red {
+        vec3(0.2126*1.33,0.7152*0.863,0.0722*0.527)
+    } else {
+        vec3(0.2126,0.7152*0.944,0.0722*0.843)
+    };
+    let visible = dot(path,y)/(y.x+y.y+y.z);
+    let h = ((range-radius-cap)/hm) as f32;
+    sat(mix(geometric,visible,smooth(0.0,1.0,f(h)))).to_array()[0]
+}
+
+// Run once after begin(..., wing=3, ...). Save the unmasked planetary wing
+// and per-screen transmission separately when the near terrain owns the edge.
+pub fn apply_wing(scope:&mut Observatory,observer:i32,date:f64,compact:bool,rel:D,
+                  near_body:i32,terrain:bool,charts:&[[f32;191];5],
+                  opening:Opening,orbital:Orbital) -> Wing {
+    let id = domain(observer);
+    let local = position_solar(id,date,compact).local;
+    let mut result = Wing {ground:false,planet:[0.0;2],screen:[0.0;2]};
+    let lamp = scope.light;
+    for i in 0..5 {
+        let body = i as i32;
+        if body==1 || (!compact && domain(body)!=id) {continue;}
+        let to = if body==id {times(rel,-1.0)} else {
+            let p = position_solar(body,date,compact).center;
+            times(inverse(local,minus(p,scope.eye)),1.0e-6)
+        };
+        let range = dp(to,to).sqrt();
+        if range<=1.0e-8 {continue;}
+        let centre = times(to,1.0/range);
+        let main = admitted(i,centre,range,lamp.key,lamp.main_angle,false,
+                            &charts[i],opening,orbital);
+        let amber = admitted(i,centre,range,lamp.amber,lamp.amber_angle,true,
+                             &charts[i],opening,orbital);
+        if terrain && body==near_body {
+            result.screen=[main,amber];
+            result.ground=true;
+        } else {
+            scope.params[7] *= main;
+            scope.params[15] *= amber;
+        }
+    }
+    if result.ground {
+        result.planet=[scope.params[7],scope.params[15]];
+        scope.params[7] *= result.screen[0];
+        scope.params[15] *= result.screen[1];
+    }
+    result
+}

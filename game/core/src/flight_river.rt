@@ -1,0 +1,980 @@
+// Finite-history Pelagos navigation channels. The camera's watershed
+// in channels.rt follows all upstream tributaries. Pilot reaches retain
+// exactly fifteen runoff steps and the original binary64 station levels.
+use crate::flight_ocean::{mapped,knot,Profile};
+use crate::motion::D;
+use std::collections::BTreeMap;
+
+const SEA:f64=7790.0;
+const R:f64=10000000.0;
+const CELLS:i32=55243;
+const LIMIT:f64=7071104.0;
+const SCALE:f64=LIMIT*core::f64::consts::SQRT_2;
+const STEPS:usize=15;
+const NONE:usize=usize::MAX;
+const NEIGHBOURS:[[i32;2];8]=[[-1,-1],[0,-1],[1,-1],[-1,0],[1,0],[-1,1],[0,1],[1,1]];
+const FRONTS:[[[i32;2];3];4]=[
+    [[1,-1],[1,0],[1,1]],[[-1,-1],[-1,0],[-1,1]],
+    [[-1,1],[0,1],[1,1]],[[-1,-1],[0,-1],[1,-1]],
+];
+
+#[inline] fn dot(a:D,b:D)->f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+#[inline] fn mul(a:D,t:f64)->D {[a[0]*t,a[1]*t,a[2]*t]}
+#[inline] fn sub(a:D,b:D)->D {[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+#[inline] fn length(v:D)->f64 {dot(v,v).sqrt()}
+#[inline] fn cross(a:D,b:D)->D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+#[inline] fn f(x:f64)->f64 {(x as f32) as f64}
+#[inline] fn sat(t:f64)->f64 {t.clamp(0.0,1.0)}
+#[inline] fn smooth(x:f64)->f64 {let s=sat(x);s*s*(3.0-2.0*s)}
+#[inline] fn mix(a:f64,b:f64,t:f64)->f64 {a+(b-a)*t}
+#[inline] fn noise(s:u32)->f64 {
+    let a=(s^(s>>16)).wrapping_mul(0x7feb352d);
+    let b=(a^(a>>15)).wrapping_mul(0x846ca68b);
+    ((b^(b>>16))>>8) as f64*(1.0/16777216.0)
+}
+
+#[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
+struct Cell {face:i32,i:i32,j:i32}
+impl Cell {
+    fn locate(p:D)->(Self,f64) {
+        let [a,b,c]=p.map(f64::abs);
+        let axis=if a>b {if a>c {0} else {2}} else if b>c {1} else {2};
+        let z=p[axis];
+        let face=2*axis as i32+(z<0.0) as i32;
+        let project=|v:f64|SCALE*v/(v*v+z*z).sqrt();
+        let x=project(p[(axis+1)%3]);
+        let y=project(p[(axis+2)%3]);
+        let taper=smooth((LIMIT-x.abs().min(y.abs())-4270.0)/3160.0);
+        (Self{face,i:(x/128.0).floor() as i32,j:(y/128.0).floor() as i32},taper)
+    }
+    fn next(self,[x,y]:[i32;2])->Self {Self{face:self.face,i:self.i+x,j:self.j+y}}
+    fn inside(self)->bool {(-CELLS..CELLS).contains(&self.i) && (-CELLS..CELLS).contains(&self.j)}
+    fn fold(mut self,mut front:usize)->(Self,usize) {
+        for _ in 0..2 {
+            if self.inside() {break;}
+            let first=!(-CELLS..CELLS).contains(&self.i);
+            let d=if first {self.i} else {self.j};
+            let over=if d<0 {-CELLS-1-d} else {d-CELLS};
+            let negative=self.face&1!=0;
+            let replacement=if negative {-CELLS+over} else {CELLS-1-over};
+            let flip=(negative==(d<0)) as usize;
+            self.face=2*(((self.face>>1)+if first {1} else {2})%3)+(d<0) as i32;
+            if first {
+                self.i=self.j;
+                self.j=replacement;
+                front=if front<2 {2+(front^flip)} else {front-2};
+            } else {
+                self.j=self.i;
+                self.i=replacement;
+                front=if front<2 {front+2} else {(front^flip)-2};
+            }
+        }
+        (self,front)
+    }
+    fn point(self)->(D,u32) {
+        let code=(self.i as u32).wrapping_mul(0x793f5b77)
+            .wrapping_add((self.j as u32).wrapping_mul(0x62d2cbb3))
+            .wrapping_add((self.face as u32).wrapping_mul(0x27bb2ee7));
+        let axis=(self.face>>1) as usize;
+        let ordinate=|i:i32,seed:u32| {
+            let x=(i as f64+0.5+0.552*(noise(seed)-0.5))*128.0;
+            x/(SCALE*SCALE-x*x).sqrt()
+        };
+        let u=ordinate(self.i,code);
+        let v=ordinate(self.j,code.wrapping_add(0x2da1982b));
+        let h=R/(1.0+u*u+v*v).sqrt();
+        let mut p=[0.;3];
+        p[axis]=if self.face&1!=0 {-h} else {h};
+        p[(axis+1)%3]=u*h;
+        p[(axis+2)%3]=v*h;
+        (p,code)
+    }
+}
+
+struct Node {
+    cell:Cell,
+    p:D,code:u32,
+    h:f64,rain:f64,head:f64,front:[f64;24],limit:f64,tie:f64,
+    receiver:usize,parents:Option<[usize;8]>,drop:f64,slope:f64,
+    depth:usize,runoff:[f64;16],silt:[f64;16],cut:f64,deposit:f64,water:f64,
+    reach:Option<Reach>,need:f64,depths:[f64;3],cuts:[f64;6],shaped:bool,
+    plan:Option<Box<Plan>>,
+}
+
+impl Node {
+    fn new(cell:Cell,map:Option<&dyn Profile>)->Self {
+        let (p,code)=cell.point();
+        let (raw,gain,lake)=knot(p,map);
+        let stage=map.map_or(0.0,|m|m.spill(p,gain));
+        let limit=SEA+stage;
+        let flooded=stage>0.0 && raw<limit;
+        let h=if stage>0.0 {raw.max(limit+4.5)} else {raw};
+        let tie=if stage>0.0 && h<=limit+4.5 {
+            lake.filter(|l|l.head>0.0).map_or(1.0,|l|l.rim)
+        } else {0.0};
+        let [u,v,w]=p.map(|x|x/R);
+        let latitude=(v+0.074*u-0.053*w+0.147*u*w+0.068*v*(u*u-w*w)).abs();
+        let heat=smooth((latitude-0.211)/0.172)*smooth((0.738-latitude)/0.233);
+        let equator=smooth((0.169-latitude)/0.128);
+        let temperate=smooth((latitude-0.628)/0.166)*smooth((1.03-latitude)/0.162);
+        let lift=smooth((h-SEA-571.0)/1410.0);
+        let supply=1.55+1.2*equator+1.24*temperate-heat*(1.41-0.146*lift);
+        let rain=if h<SEA || flooded {0.0} else {
+            (0.71+0.58*noise(code.wrapping_add(0x48a593d3)))*(1.15-0.7*p[1].abs()/R)*supply
+        };
+        let mut runoff=[0.;16];
+        runoff[0]=rain;
+        Self{cell,p,code,h,rain,head:f64::NAN,front:[f64::NAN;24],limit,tie,
+            receiver:NONE,parents:None,drop:0.,slope:0.,depth:0,
+            runoff,silt:[0.;16],cut:0.,deposit:0.,water:0.,reach:None,need:f64::NAN,
+            depths:[f64::NAN;3],cuts:[f64::NAN;6],shaped:false,plan:None}
+    }
+}
+
+#[derive(Default)]
+pub struct Cache<'a> {
+    map:Option<&'a dyn Profile>,
+    nodes:Vec<Node>,
+    ids:BTreeMap<Cell,usize>,
+    tiles:BTreeMap<Cell,Vec<usize>>,
+}
+
+impl<'a> Cache<'a> {
+    pub fn mapped(map:&'a dyn Profile)->Self {Self{map:Some(map),..Default::default()}}
+
+    fn point(&mut self,cell:Cell)->usize {
+        let key=if cell.inside() {cell} else {cell.fold(0).0};
+        if let Some(&id)=self.ids.get(&key) {return id;}
+        let id=self.nodes.len();
+        self.nodes.push(Node::new(key,self.map));
+        self.ids.insert(key,id);
+        id
+    }
+
+    fn escape(&mut self,id:usize,front:usize,steps:usize)->f64 {
+        let n=&self.nodes[id];
+        if steps==0 || n.h<=SEA {return n.h;}
+        let index=front*6+steps-1;
+        if !n.front[index].is_nan() {return n.front[index];}
+        let cell=n.cell;
+        let mut head=f64::INFINITY;
+        for d in FRONTS[front] {
+            let (next,f)=cell.next(d).fold(front);
+            let other=self.point(next);
+            head=head.min(self.escape(other,f,steps-1));
+        }
+        let h=self.nodes[id].h.max(head+0.28515625);
+        self.nodes[id].front[index]=h;
+        h
+    }
+
+    fn spill(&mut self,id:usize)->f64 {
+        let n=&self.nodes[id];
+        if !n.head.is_nan() {return n.head;}
+        let mut h=n.h+if n.limit>SEA && n.h<=n.limit+4.5 {0.0} else {36.0};
+        for front in 0..4 {h=h.min(self.escape(id,front,6));}
+        self.nodes[id].head=h;
+        h
+    }
+
+    fn flow(&mut self,id:usize) {
+        if self.nodes[id].receiver!=NONE {return;}
+        let head=self.spill(id);
+        let (cell,p)=(self.nodes[id].cell,self.nodes[id].p);
+        let mut best=id;
+        let mut slope=0.0;
+        if self.nodes[id].h>SEA {
+            for d in NEIGHBOURS {
+                let other=self.point(cell.next(d));
+                let step=length(sub(p,self.nodes[other].p));
+                let difference=head-self.spill(other);
+                let fall=if difference==0.0 {(self.nodes[id].tie-self.nodes[other].tie)*1e-6} else {difference};
+                let g=fall/step;
+                if g>slope {best=other;slope=g;}
+            }
+        }
+        let drop=head-self.spill(best);
+        let n=&mut self.nodes[id];
+        n.receiver=best;
+        n.slope=slope;
+        n.drop=drop;
+    }
+
+    fn feed(&mut self,id:usize)->[usize;8] {
+        if let Some(parents)=self.nodes[id].parents {return parents;}
+        let mut parents=[NONE;8];
+        let cell=self.nodes[id].cell;
+        let mut count=0;
+        for d in NEIGHBOURS {
+            let other=self.point(cell.next(d));
+            self.flow(other);
+            if self.nodes[other].receiver==id {parents[count]=other;count+=1;}
+        }
+        self.nodes[id].parents=Some(parents);
+        parents
+    }
+
+    fn transport(&mut self,id:usize,ticks:usize) {
+        if self.nodes[id].depth>=ticks {return;}
+        self.flow(id);
+        let parents=self.feed(id);
+        let end=parents.iter().position(|&n|n==NONE).unwrap_or(8);
+        for &other in &parents[..end] {self.transport(other,ticks-1);}
+        for i in self.nodes[id].depth+1..=ticks {
+            let mut supply=0.0;
+            let mut load=0.0;
+            for &other in &parents[..end] {
+                supply+=self.nodes[other].runoff[i-1];
+                load+=self.nodes[other].silt[i-1];
+            }
+            let n=&mut self.nodes[id];
+            let q=n.rain+0.979*supply;
+            let capacity=12.1*q.sqrt()*n.slope.min(1.7);
+            let cut=(capacity-load).max(0.0)*0.61;
+            let deposit=(load-capacity).max(0.0)*0.67;
+            n.runoff[i]=q;
+            n.silt[i]=load+cut-deposit;
+            if i==STEPS {
+                n.cut=cut;
+                n.deposit=deposit;
+                let loss=(0.677*n.drop).min((cut+0.46*q.sqrt()).max(
+                    (0.192*n.drop-2.7)*smooth((q-15.0)/13.0)));
+                n.water=(n.head-4.5-loss).max(n.limit);
+            }
+        }
+        self.nodes[id].depth=ticks;
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Reach {
+    origin:D,along:D,across:D,delta:D,
+    code:u32, span:f64,inv:f64, opening:f64,estuary:f64,
+    k0:f64,k1:f64,sweep:f64,curve:f64,
+    flow:f64,end_flow:f64,jet:f64,d_jet:f64,
+    source:f64,sink:f64,level:f64,end:f64,limit:f64,
+    deposit:f64,receiving:bool,rock:[f64;2],dip:[f64;2],
+}
+
+impl Reach {
+    fn point(&self,t:f64,offset:f64)->D {
+        core::array::from_fn(|i|self.origin[i]+t*self.delta[i]+offset*self.across[i])
+    }
+    fn bend(&self,t:f64)->f64 {
+        let s=t*(1.0-t);
+        s*((1.0-t)*self.k0-t*self.k1+4.0*s*(self.sweep+self.curve*(2.0*t-1.0)))
+    }
+}
+
+impl Cache<'_> {
+    fn course(&mut self,id:usize)->Option<Reach> {
+        if let Some(reach)=self.nodes[id].reach {return Some(reach);}
+        if self.nodes[id].h<SEA {return None;}
+        self.transport(id,STEPS);
+        let receiver=self.nodes[id].receiver;
+        let flow=self.nodes[id].runoff[STEPS];
+        if id==receiver || flow<11.0 {return None;}
+        self.transport(receiver,STEPS);
+        let n=&self.nodes[id];
+        let m=&self.nodes[receiver];
+        let delta=sub(m.p,n.p);
+        let span=length(delta);
+        let inv=1.0/span;
+        let along=mul(delta,inv);
+        let across=cross(n.p,along);
+        let across=mul(across,1.0/length(across));
+        let mut best=0.0;
+        let mut parent=id;
+        for other in n.parents.unwrap() {
+            if other==NONE {break;}
+            let amount=self.nodes[other].runoff[STEPS-1];
+            if amount>best {best=amount;parent=other;}
+        }
+        let turn=|p:D|span*(dot(p,across)/(length(p)+dot(p,along)).max(1.0)).clamp(-0.91,0.91);
+        let k0u=turn(sub(n.p,self.nodes[parent].p));
+        let k1u=turn(sub(self.nodes[m.receiver].p,m.p));
+        let mut opening=2.7;
+        let mut sector=|p:&Node,direction:f64| {
+            let mut c= -1.0_f64;
+            for other in p.parents.unwrap() {
+                if other==NONE {break;}
+                if other==id {continue;}
+                let v=sub(self.nodes[other].p,p.p);
+                c=c.max(direction*dot(v,along)/length(v));
+            }
+            if c<=-0.64 {return span*2.7;}
+            let cone=((1.0-c)/(1.0+c)).max(0.0).sqrt();
+            if direction<0.0 {opening=cone;}
+            (0.31+0.58*smooth((cone-0.18)/0.59))*span*cone
+        };
+        let begin=sector(n,1.0);
+        let finish=sector(m,-1.0);
+        let limit=|v:f64,d:f64|v.clamp(-d,d);
+        let k0=limit(k0u,begin.min(4.0*finish));
+        let k1=limit(k1u,(4.0*begin).min(finish));
+        let mut sweep=0.0;
+        let mut curve=0.0;
+        if begin.min(finish)>1.0 && flow>=17.0 && n.h>SEA && m.h>SEA {
+            let supply=smooth((n.deposit+0.48*m.deposit)/(1.0+0.09*flow.sqrt()));
+            let mobile=(0.59+0.41*supply)*(1.0-smooth((n.slope-0.017)/0.085));
+            let width=((0.137+0.105*mobile)*span).min((0.064+0.057*mobile)*span+
+                (0.77+0.53*mobile)*(1.43+0.936*flow.sqrt()).min(21.0));
+            let seek=|t:f64| {
+                let offset=t*(1.0-t)*((1.0-t)*k0-t*k1);
+                let height=|l:f64|knot(core::array::from_fn(|i|n.p[i]+t*delta[i]+l*across[i]),self.map).0;
+                let difference=height(offset-width)-height(offset+width);
+                (0.91+0.071*mobile)*width*difference/
+                    (0.69+(0.118-0.054*mobile)*width+difference.abs())
+            };
+            let left=seek(1.0/3.0);
+            let right=seek(2.0/3.0);
+            sweep=(left+right)*(81.0/32.0);
+            curve=(right-left)*(243.0/32.0)*(0.61+0.09*mobile);
+        }
+        let entry=0.5*k0-0.25*k1;
+        let exit=0.25*k0-0.5*k1;
+        let front=limit(entry+sweep-curve,begin.min(1.5*finish));
+        let back=limit(exit+sweep+curve,(1.5*begin).min(finish));
+        sweep=0.5*((front-entry)+(back-exit));
+        curve=0.5*((back-exit)-(front-entry));
+        let end_flow=(1.17*flow).min((0.86*flow).max(m.runoff[STEPS]));
+        let jet=1.0-0.483*smooth((n.slope-0.057)/0.303);
+        let d_jet=1.0-0.483*smooth((m.slope-0.057)/0.303)-jet;
+        let estuary=if m.h<SEA {(1.0+(SEA-m.h)/(n.head-SEA).max(5.0)).min(5.0)} else {1.0};
+        let reach=Reach{
+            origin:n.p,along,across,delta,code:n.code,span,inv,opening,estuary,k0,k1,sweep,curve,
+            flow,end_flow,jet,d_jet,source:n.h,sink:m.h.max(SEA),level:n.water,end:m.water,
+            deposit:n.deposit,receiving:m.receiver==receiver,limit:m.limit,rock:[0.;2],dip:[0.;2],
+        };
+        self.nodes[id].reach=Some(reach);
+        Some(reach)
+    }
+
+    fn need(&mut self,id:usize)->f64 {
+        if self.nodes[id].need.is_finite() {return self.nodes[id].need;}
+        let Some(mut r)=self.course(id) else {self.nodes[id].need=0.0;return 0.0;};
+        let mut loss=(r.level-r.source).max(r.end-r.sink).max(0.0);
+        for j in 0..2 {
+            let t=(j+1) as f64/3.0;
+            let turn=r.bend(t);
+            let q=mix(r.flow,r.end_flow,t);
+            let width=(r.jet+t*r.d_jet)*(1.43+0.936*q.sqrt()).min(21.0);
+            let l=sat(t*r.estuary);
+            let fraction=l+0.48*l*(1.0-l)*(2.0*l-1.0);
+            let water=mix(r.level,r.end,fraction);
+            let mut bottom=f64::INFINITY;
+            let mut rise=0.0;
+            for side in [-1.0,1.0] {
+                let height=knot(r.point(t,turn+side*(0.69*width+1.5)),self.map).0;
+                rise+=height*side;
+                bottom=bottom.min(height);
+                let shortage=water-height.max(SEA);
+                let draw=if r.end==SEA {(1.0-fraction).max(0.08)} else {1.0};
+                loss=loss.max(shortage/draw);
+            }
+            r.rock[j]=bottom;
+            r.dip[j]=f(rise);
+        }
+        let wanted=smooth((r.flow-11.0)/13.0)*(1.9+loss).min(82.0);
+        self.nodes[id].reach=Some(r);
+        self.nodes[id].need=wanted;
+        wanted
+    }
+
+    fn demand(&mut self,id:usize,depth:usize)->f64 {
+        let cached=self.nodes[id].depths[depth];
+        if cached.is_finite() {return cached;}
+        self.transport(id,STEPS);
+        let water=self.nodes[id].water;
+        let mut wanted=self.need(id).max(water-self.nodes[id].h+2.0);
+        for p in self.nodes[id].parents.unwrap() {
+            if p==NONE {break;}
+            wanted=wanted.max(self.need(p));
+            if depth>0 && self.nodes[p].runoff[STEPS]>=11.0 {
+                wanted=wanted.max(self.demand(p,depth-1)-0.68*(self.nodes[p].water-water));
+            }
+        }
+        self.nodes[id].depths[depth]=wanted;
+        wanted
+    }
+
+    fn carve(&mut self,id:usize,depth:usize)->f64 {
+        if depth==0 {return 0.0;}
+        let cached=self.nodes[id].cuts[depth-1];
+        if cached.is_finite() {return cached;}
+        self.transport(id,STEPS);
+        let receiver=self.nodes[id].receiver;
+        let water=self.nodes[id].water;
+        let limit=self.nodes[id].limit;
+        let incision=if water<=limit {0.0} else {
+            let mut want=(water-limit).min(self.demand(id,2));
+            if limit>SEA {
+                let excess=water-limit-want;
+                want+=excess*smooth((1.05-excess)/0.68);
+            }
+            if receiver==id || want==0.0 {want.min(water-SEA)} else {
+                self.transport(receiver,STEPS);
+                let margin=if limit>SEA {1.0} else {0.93};
+                let room=margin*(water-self.nodes[receiver].water);
+                if want<=room {want} else {want.min(room+self.carve(receiver,depth-1))}
+            }
+        };
+        self.nodes[id].cuts[depth-1]=incision;
+        incision
+    }
+
+    fn shape(&mut self,id:usize) {
+        if self.nodes[id].shaped {return;}
+        let receiver=self.nodes[id].receiver;
+        let level=self.nodes[id].water-self.carve(id,6);
+        let end=self.nodes[receiver].water-self.carve(receiver,6);
+        self.need(id);
+        let mut r=self.nodes[id].reach.unwrap();
+        r.level=level;
+        r.end=end;
+        if end==SEA && level>SEA {
+            let mut last=r.source;
+            for j in 1..=4 {
+                let t=j as f64/4.0;
+                let height=knot(r.point(t,r.bend(t)),self.map).0;
+                if height<=SEA {
+                    let stop=((j-1) as f64+sat((last-SEA)/(last-height).max(0.001)))/4.0;
+                    r.estuary=r.estuary.max(1.0/(stop-0.016).max(0.125));
+                    break;
+                }
+                last=height;
+            }
+        }
+        self.nodes[id].reach=Some(r);
+        self.nodes[id].shaped=true;
+    }
+
+    // Once a node has been shaped, retain its immutable section and
+    // hydraulic plan for repeated flight, clearance and slope probes.
+    fn load(&mut self,cell:Cell) {
+        if self.tiles.contains_key(&cell) {return;}
+        if self.nodes.len()>=12288 || self.tiles.len()>=4096 {
+            self.tiles.clear();
+            self.nodes.clear();
+            self.ids.clear();
+        }
+        let mut list=Vec::new();
+        for j in -3..=3 {
+            for i in -3..=3 {
+                let id=self.point(cell.next([i,j]));
+                if self.course(id).is_some() {
+                    self.shape(id);
+                    list.push(id);
+                }
+            }
+        }
+        self.tiles.insert(cell,list);
+    }
+}
+
+// Hydraulic station profiles. The relief knots are shared with S9.
+// Height evaluation uses the game's binary64 arithmetic and finite
+// runoff horizon, including the narrowing of an active spillway.
+use crate::channels::{Channel,Rim};
+
+fn cube(x:f64)->f64 {
+    // Positive normal hydraulic depths. Round the polynomial seed up
+    // before Newton's correction to retain all significant bits.
+    let mut t=f64::from_bits((((x.to_bits()>>32)/3)+715094163)<<32);
+    let r=(t*t)*(t/x);
+    let a=1.87595182427177009643+r*(-1.88497979543377169875+r*1.62142972010535446614);
+    let b=(r*r*r)*(-0.758397934778766047437+r*0.145996192886612446982);
+    t*=a+b;
+    t=f64::from_bits(((t.to_bits()>>30)+2)<<30);
+    let q=x/(t*t);
+    t+t*((q-t)/(t+t+q))
+}
+
+struct Lip {
+    key:u32, width:f64, speed:f64, front:f64, tail:f64,
+    ratio:f64, dip:f64, shape:Option<Box<Rim>>,
+}
+
+impl Lip {
+    fn rim(&mut self,drop:f64)->&Rim {
+        self.shape.get_or_insert_with(||Box::new(Rim::pilot(
+            self.key,self.width,self.speed,f(drop),self.front,self.tail,self.ratio,
+            self.dip)))
+    }
+
+    fn divisions(&mut self,drop:f64)->usize {
+        let ridge=&self.rim(drop).ridge;
+        let mut wet=false;
+        let mut count=0;
+        for i in 18..=34 {
+            let exposed=(ridge[i-1] as f64+4.0*ridge[i] as f64+ridge[i+1] as f64)/6.0<0.044;
+            if exposed && !wet {count+=1;}
+            wet=exposed;
+        }
+        count
+    }
+
+    fn sample(&mut self,drop:f64,pass:f64,across:f64)->Option<(f64,f64,f64)> {
+        let start=f(-self.front-0.37*self.front.min(0.75));
+        let end=f(1.0+self.tail+0.22*self.tail.min(0.75));
+        if pass<=start || pass>=end {return None;}
+        let rim=self.rim(drop);
+        let coord=rim.scale as f64*across;
+        let p=(9.0+coord).clamp(-16.0,17.99999+16.0);
+        let j=(p.floor()+16.0) as usize;
+        let x=p-p.floor();
+        let a=1.0-x;
+        let w0=(1.0/6.0)*a*(a*a);
+        let w3=(1.0/6.0)*x*(x*x);
+        let w2=1.0/6.0+0.5*x*(1.0+x*a);
+        let w1=1.0-w2-w0-w3;
+        let read=|g:&[f32]|w0*g[j] as f64+w1*g[j+1] as f64+w2*g[j+2] as f64+w3*g[j+3] as f64;
+        let foot=read(&rim.shift);
+        let flight=read(&rim.run);
+        let rock=read(&rim.ridge);
+        let mut spall=0.0;
+        if pass>0.0 && pass<1.0 && rock>0.178 {
+            let s=(26.0+coord).clamp(0.0,53.0-1.00001);
+            let d=(pass*12.0).clamp(0.0,12.0-0.00001);
+            let i=(d.floor() as usize)*53+s.floor() as usize;
+            let u=smooth(s-s.floor());
+            let v=smooth(d-d.floor());
+            let edge=|i:usize|mix(rim.face[i] as f64,rim.face[i+1] as f64,u);
+            spall=mix(edge(i),edge(i+53),v)*smooth((rock-0.178)*1.042);
+        }
+        let jet=sat((pass-foot+spall)/flight);
+        let contact=1.0-sat((1.0-jet)/0.50);
+        let draw=jet*jet+contact*contact*contact*(1.0-contact)*(1.0+2.75*(1.0-contact));
+        let pulse=smooth(1.0+pass/(-start))*smooth((end-pass)/(end-1.0));
+        let open=1.0-pulse*smooth((rock+0.069)*4.42);
+        Some((drop*draw,rim.relief as f64*rock.max(0.0)*pulse,open))
+    }
+}
+
+struct Step {
+    start:f64, inv:f64, drop:f64, roll:f64, adjust:f64, work:f64, lip:Option<Lip>,
+}
+
+struct Plan {
+    dock:f64, scale:f64, recover:f64, lower:f64,
+    split:f64, grades:[f64;2], pool:f64, steps:Vec<Step>,
+}
+
+impl Plan {
+    fn new(r:&Reach,map:Option<&dyn Profile>)->Self {
+        let q=f(r.flow);
+        let flow=q*(0.283+0.032*q.sqrt());
+        let width=2.0*(f(r.jet)+0.5*f(r.d_jet))*(1.43+0.936*q.sqrt()).min(21.0);
+        let critical=cube(9.81*flow/width);
+        let span=f(r.span)/f(r.estuary);
+        let head=(r.level-r.end).max(0.0);
+        let high=smooth((head/span-0.022)/0.089);
+        let leave=((0.94/f(r.opening).max(0.1)).max(0.74)*width/span).min(0.52);
+        let dock=(1.05*width/span).min(0.206)*(0.91-0.57*high);
+        let room=1.0-dock-leave;
+        let wetted=smooth((q+f(r.end_flow-r.flow).min(0.0)-14.0)/15.0)>0.94;
+        let mut out=Self{dock,scale:1.0/room,recover:f(span/(0.65*width)),
+            lower:if r.receiving || r.end==SEA || r.end==r.limit {f(1.0/leave)} else {0.0},
+            split:0.,grades:[0.;2],pool:0.,steps:Vec::new()};
+        if head<=0.0 {return out;}
+        out.split=f(1.0/(1.76+0.118*width+0.193*head.sqrt()));
+        let cut=|i:usize|sat((r.level-r.rock[i]+1.2)/head.max(0.001));
+        out.grades=[f(-0.175*head-0.52*head*cut(0)),f(-0.557*head-0.36*head*cut(1))];
+        let mut floor=[f(r.source),0.,0.,0.,0.,f(r.sink)];
+        // Retain the renderer's split origin when locating the four
+        // intermediate bed samples. Other profile geometry stays f64.
+        if head>0.0024*span*room {
+            for j in 1..=4 {
+                let t=(j as f64/5.0)/f(r.estuary);
+                let s=t*(1.0-t);
+                let side=s*((1.0-t)*f(r.k0)-t*f(r.k1)+4.0*s*(f(r.sweep)+f(r.curve)*(2.0*t-1.0)));
+                let point=core::array::from_fn(|i| {
+                    let whole=(r.origin[i]/32.0).floor()*32.0;
+                    let base=whole+f(r.origin[i]-whole);
+                    base+(t*f(r.span))*f(r.along[i])+side*f(r.across[i])
+                });
+                floor[j]=knot(point,map).0;
+            }
+        }
+        let reference=Channel{key:r.code,head,span,width,dock,leave,critical,
+            floor,sediment:f(r.deposit),level:r.level,wetted};
+        let (pool,steps)=reference.controls_with(cube);
+        out.pool=pool;
+        for [start,radius,drop,roll] in steps {
+            let run=radius*span;
+            let reach=(run*run+(1.21*width)*(1.21*width)).sqrt();
+            out.steps.push(Step{start:f(start),inv:f(1.0/radius),drop,roll,
+                adjust:f(span/reach),work:f((run/reach).min(1.0)*(0.411+0.589*roll)),lip:None});
+        }
+        if wetted && width>0.0 {
+            let steps=&mut out.steps;
+            for i in 0..steps.len() {
+                let s=&steps[i];
+                if f(s.drop)<f(0.79) || f(s.roll)<f(0.59) {continue;}
+                let prev=if i==0 {dock} else {steps[i-1].start+1.0/steps[i-1].inv};
+                let next=if i+1<steps.len() {steps[i+1].start} else {1.0-leave};
+                let front=(0.39*(s.start-prev)*s.inv).clamp(0.0,0.89);
+                let tail=(0.39*((next-s.start)*s.inv-1.0)).clamp(0.0,0.89);
+                if front<0.021 || tail<0.021 {continue;}
+                let side=smooth(3.0*s.start/f(r.estuary)-1.0);
+                let rise=r.dip[0]+side*f(r.dip[1]-r.dip[0]);
+                let dip=rise/(0.167*width+0.48+rise.abs());
+                let key=r.code.wrapping_add((i as u32).wrapping_mul(0x761db52f));
+                steps[i].lip=Some(Lip{key,width,speed:critical,front,tail,
+                    ratio:(width*s.inv/span).min(2.64),dip,shape:None});
+            }
+        }
+        out
+    }
+
+    fn width(&self,t:f64)->f64 {
+        let mut neck=0.0;
+        let mut pool=0.0;
+        for s in &self.steps {
+            let u=(t-s.start)*s.adjust+0.64*(1.0-s.adjust/s.inv);
+            neck+=(smooth(0.93+1.17*u)-smooth(1.69*u-0.91))*s.work;
+            pool+=(smooth(1.37*u-0.89)-smooth(0.67*u-0.97))*s.work;
+        }
+        let scale=smooth(t*self.recover)*smooth((1.0-t)*self.recover);
+        neck*=scale;
+        pool*=scale;
+        let mouth=if self.lower>0.0 {1.0-smooth((1.0-t)*self.lower)} else {0.0};
+        0.57+0.86*sat(0.5+0.413*pool-0.445*neck+0.37*mouth)
+    }
+
+    fn stage(&mut self,t:f64,across:f64,level:f64)->(f64,f64) {
+        let mut height=level-self.pool*smooth((t-self.dock)*self.scale);
+        let mut open=1.0;
+        for s in &mut self.steps {
+            let pass=(t-s.start)*s.inv;
+            if let Some((drop,rise,gap))=s.lip.as_mut().and_then(|lip|lip.sample(s.drop,pass,across)) {
+                height=height-drop+rise;
+                open*=gap;
+            } else {
+                let a=sat(pass);
+                let l=a*a;
+                height-=s.drop*(l*(1.0+(1.0-a)*(2.0*(1.0-s.roll)+s.roll*l*(9.0-7.0*a))));
+            }
+        }
+        (height,open)
+    }
+}
+
+impl Cache<'_> {
+    /// Project a point on Pelagos' ten million metre reference sphere
+    /// into its neighbouring river reaches. All elevations are in metres.
+    pub fn query(&mut self,point:D,bed:f64,banks:f64)->f64 {
+        self.contact(point,bed,banks).0
+    }
+    /// Also return the river's share of wet contact at the probe.
+    pub fn contact(&mut self,point:D,bed:f64,banks:f64)->(f64,f64) {
+        if bed<SEA-60.0 {return (bed,0.0);}
+        let (cell,taper)=Cell::locate(point);
+        if taper==0.0 {return (bed,0.0);}
+        self.load(cell);
+        let mut weight=0.0;
+        let mut height=0.0;
+        let mut dry=1.0;
+        let mut wet=0.0;
+        for &idx in &self.tiles[&cell] {
+            let node=&mut self.nodes[idx];
+            let r=node.reach.unwrap();
+            let delta=sub(point,r.origin);
+            let k=dot(delta,r.along);
+            let t=sat(k*r.inv);
+            let dx=k-t*r.span;
+            let dy=dot(delta,r.across)-r.bend(t);
+            let d2=4.0*dx*dx+dy*dy;
+            if d2>=67.0*67.0 {continue;}
+            let q=mix(r.flow,r.end_flow,t);
+            let strength=smooth((q-14.0)/15.0);
+            if strength==0.0 {continue;}
+            let level=sat(t*r.estuary);
+            let plan=node.plan.get_or_insert_with(||Box::new(Plan::new(&r,self.map)));
+            let width=plan.width(level);
+            let radius=(r.jet+t*r.d_jet)*((1.43+0.936*q.sqrt()).min(21.0)+1.4*banks.clamp(-2.7,2.7))*width;
+            let reach=(19.0+3.72*radius).min(66.0);
+            let distance=(0.01+d2).sqrt();
+            if distance>=reach {continue;}
+            let amount=strength*smooth((reach-distance)/(reach-radius-0.42))*
+                (1.0-0.37*smooth((distance-radius-0.38)/13.6));
+            let (station,open)=plan.stage(level,dy,r.level);
+            let side=(distance-radius).max(0.0);
+            let tide=if r.estuary>1.0 {smooth((station-SEA)/6.4)} else {1.0};
+            let marine=if r.estuary>1.0 {smooth((t*r.estuary-1.0)*4.0)} else {0.0};
+            let mut terrace=side*(0.255+0.0047*side+0.043*banks);
+            if plan.split>0.0 {
+                let a=1.0-level;
+                let v=side*plan.split;
+                let wall=level*(a*a*(3.0*plan.grades[0])+level*
+                    (a*(3.0*plan.grades[1])+level*(r.end-r.level)));
+                terrace+=(r.level-station+wall)*(v*v/(1.0+v*v));
+            }
+            let target=station+terrace*tide+marine*(bed-SEA).min(0.0);
+            let knot=sat((1.25+(radius-distance))/3.25);
+            let own=0.046875+0.953125*knot*knot*knot*(10.0+knot*(6.0*knot-15.0))*strength;
+            let base=own*own;
+            let w=amount*(base*base)/(0.0039063+d2);
+            weight+=w;
+            height+=w*(target-bed);
+            dry*=1.0-amount;
+            wet+=(1.0-wet)*open*smooth((radius+0.22-distance)/0.46)*smooth((strength-0.94)/0.057);
+        }
+        let alpha=taper*smooth((bed-SEA+60.0)/45.0);
+        let gain=(1.0-dry)*alpha/(6.25e-14+weight);
+        (bed+gain*height,wet*alpha)
+    }
+}
+
+// River survey destinations are chosen from the terrain, sun direction
+// and previously selected sites. A candidate is admitted only after a
+// full wet-footing and line-of-sight test on the pilot's physical field.
+use crate::motion;
+
+#[derive(Clone,Copy)]
+pub struct Landing {
+    pub normal:D, pub look:D, pub rise:f64, pub width:f64, pub distance:f64,
+    pub score:f64, pub light:f64, pub pitch:f64, pub id:i64,
+    pub feature:usize, pub channels:usize,
+    // Preserve the two unnormalized vectors to avoid a second rounding
+    // of the survey bearing through the standard approach API.
+    point:D, sight:D,
+}
+
+impl Landing {
+    pub fn fly(&self,pilot:&mut motion::SolarPilot)->bool {
+        motion::solar_survey(pilot,self.point,self.sight,2.43)
+    }
+}
+
+fn along(a:D,b:D,t:f64)->D {core::array::from_fn(|i|a[i]+t*b[i])}
+fn unit(a:D)->D {mul(a,1.0/length(a))}
+
+#[derive(Clone,Copy)]
+struct Site {
+    source:Reach, id:i64, rank:f64, feature:usize, drop:f64,
+    lip:f64, toe:f64, channels:usize,
+}
+
+struct Spot {n:D,p:D,stage:f64,wet:f64,depth:f64}
+
+impl Cache<'_> {
+    fn height(&mut self,p:D)->(f64,f64,f64) {
+        let c=mapped(p,self.map);
+        let (height,wet,depth)=c.contact(0.0,|q,h,b|self.contact(q,h,b));
+        (height.clamp(SEA,17800.0)*1e-6*1e6,wet,depth)
+    }
+    fn spot(&mut self,p:D,altitude:f64)->Spot {
+        let n=unit(p);
+        let (stage,wet,depth)=self.height(n);
+        Spot{n,p:mul(n,R+stage+altitude),stage,wet,depth}
+    }
+    fn visibility(&mut self,from:D,to:D,steps:usize)->f64 {
+        let delta=sub(to,from);
+        let mut clear=f64::INFINITY;
+        for i in 1..=steps {
+            let p=along(from,delta,i as f64/(steps+1) as f64);
+            clear=clear.min(length(p)-R-self.height(p).0);
+            if clear< -0.20 {break;}
+        }
+        clear
+    }
+
+    fn survey(&mut self,s:&Site,sun:D,offset:f64)->Option<Landing> {
+        let r=&s.source;
+        let width=2.0*(r.jet+s.toe*r.d_jet)*(1.43+0.936*r.flow.sqrt()).min(21.0);
+        let flat=if s.feature==0 {0.32*r.span} else {0.0};
+        let t=(s.toe+13.0_f64.max(0.68*width+1.32*s.drop).max(flat)/r.span).min(0.974);
+        let distance=r.span*(t-s.toe);
+        if distance<8.0 || distance<0.95*s.drop {return None;}
+        let channel=|t:f64,side:f64|r.point(t,r.bend(t)+side);
+        let point=channel(t,offset*width);
+        let eye=self.spot(point,2.43);
+        if eye.wet<=0.999 || eye.stage<=SEA+0.5 || eye.depth>0.0 {return None;}
+        let check=self.spot(channel(t-0.025,offset*width),0.0);
+        if (check.stage-eye.stage).abs()>0.34 || check.wet<=0.999 {return None;}
+        let crest=self.spot(channel(s.lip,0.0),0.15);
+        let pool=self.spot(channel(s.toe,0.0),0.23);
+        let min_fall=if s.feature==2 {1.5} else {0.34};
+        if s.feature>0 && crest.stage<pool.stage+min_fall {return None;}
+        let focus=along(pool.p,sub(crest.p,pool.p),0.41);
+        let sight=sub(focus,eye.p);
+        let look=unit(sight);
+        let pitch=dot(look,eye.n);
+        if pitch< -0.16 || pitch>0.435 {return None;}
+        let exposed=self.visibility(eye.p,crest.p,8);
+        if exposed<0.01 {return None;}
+        let base=self.visibility(eye.p,pool.p,7);
+        if base< -0.1 {return None;}
+        let light=self.visibility(focus,along(focus,sun,142.0),6);
+        let rise=crest.stage-pool.stage;
+        let scale=rise/length(sub(crest.p,eye.p));
+        let aspect=[0.026,0.148,0.43][s.feature];
+        let angle=1.0-sat((scale-aspect).abs()*2.12);
+        let relief=if s.feature>0 {sat((rise-3.0)/5.0)} else {sat(r.sweep.abs()/width)};
+        let bonus=if s.feature==2 {1.26*offset.abs()} else {0.0};
+        let score=1.5*angle+0.98*sat(width/distance)+0.7*sat(exposed)+0.81*sat(base+0.1)
+            +1.83*sat(1.0+0.48*light)-0.73*dot(look,sun)+0.5*relief
+            +0.51*sat(s.channels as f64-1.0)+bonus;
+        Some(Landing{normal:eye.n,look,rise,width,distance,score,light,pitch,id:s.id,
+            feature:s.feature,channels:s.channels,point,sight})
+    }
+
+    fn candidates(&mut self,cell:Cell,sun:D,preferred:usize,areas:usize)->Vec<Site> {
+        self.load(cell);
+        let mut sites=Vec::new();
+        for &idx in &self.tiles[&cell] {
+            let n=&mut self.nodes[idx];
+            let r=n.reach.unwrap();
+            if r.flow<29.5 || r.end_flow<29.5 || r.level<=SEA+0.7 || r.estuary>1.0 {continue;}
+            let base=dot(r.along,sun)+(r.flow.sqrt()*0.087).min(0.86);
+            let plan=n.plan.get_or_insert_with(||Box::new(Plan::new(&r,self.map)));
+            let id=(n.cell.face as i64*262144+n.cell.j as i64)*262144+n.cell.i as i64;
+            for step in &mut plan.steps {
+                let feature=if step.lip.is_some() {2} else {1};
+                let (lo,hi)=if feature==2 {(2.0,30.0)} else {(0.55,8.0)};
+                if (feature!=preferred && areas<8) || step.drop<lo || step.drop>hi {continue;}
+                let reach=r.span*(1.0-(step.start+1.0/step.inv)/r.estuary);
+                if reach<=(1.1*step.drop).max(11.0) {continue;}
+                let scale=if feature==2 {sat((step.drop-2.0)/6.0)*sat((28.0-step.drop)/10.0)}
+                    else {sat(step.drop*step.inv/r.span*8.0)};
+                let rank=base+2.1*scale+if feature==preferred {3.0} else {0.0};
+                let channels=step.lip.as_mut().map_or(0,|lip|lip.divisions(step.drop));
+                let lip=((step.start-0.087/step.inv)/r.estuary).max(0.0);
+                let toe=(step.start+1.08/step.inv)/r.estuary;
+                sites.push(Site{source:r,id,rank,feature,drop:step.drop,lip,toe,channels});
+            }
+            if (preferred==0 || areas>=8) && r.level-r.end<0.04*r.span {
+                let bend=r.sweep.abs()+0.42*r.curve.abs()+0.15*(r.k0-r.k1).abs();
+                let rank=base+1.97*sat(bend/(0.29*r.span))+if preferred==0 {3.0} else {0.0};
+                sites.push(Site{source:r,id,rank,feature:0,drop:0.,lip:0.105,toe:0.407,channels:0});
+            }
+        }
+        sites.sort_by(|a,b|b.rank.total_cmp(&a.rank));
+        sites.truncate(5);
+        sites
+    }
+}
+
+/// A seeded, reusable survey of currently lit channels. The initial
+/// daylight direction is in Pelagos' local frame.
+pub struct Guide<'a> {
+    sun:D, seed:u32, routes:Vec<Landing>, cache:Cache<'a>,
+    pub probes:usize, pub cells:usize, pub revisions:usize,
+    cursor:usize, next_time:f64, generation:u32,
+}
+
+impl<'a> Guide<'a> {
+    pub fn new(sun:D,seed:u32)->Self {
+        Self{sun,seed,routes:Vec::new(),cache:Cache::default(),probes:0,cells:0,
+             revisions:0,cursor:0,next_time:0.,generation:0}
+    }
+
+    pub fn fixed(seed:u32)->Self {Self::new(unit([-0.82,0.34,-0.085]),seed)}
+
+    pub fn with_profile(mut self,map:&'a dyn Profile)->Self {
+        self.seed^=map.salt();
+        self.cache=Cache::mapped(map);
+        self.routes.clear();
+        self
+    }
+
+    pub fn solar_sun(world_second:f64,compact:bool)->D {
+        let frame=motion::ephemeris([0.0,world_second+13.0,compact as u8 as f64]);
+        [frame[12],frame[13],frame[14]]
+    }
+
+    pub fn solar(world_second:f64,compact:bool,seed:u32)->Self {
+        Self::new(Self::solar_sun(world_second,compact),seed)
+    }
+
+    fn random(&mut self)->f64 {
+        self.seed=self.seed.wrapping_add(0x9e3779b9);
+        let a=(self.seed^(self.seed>>16)).wrapping_mul(0x7feb352d);
+        let b=(a^(a>>15)).wrapping_mul(0x846ca68b);
+        (b^(b>>16)) as f64/4294967296.0
+    }
+
+    fn search(&mut self)->Option<Landing> {
+        let mut demand=[0.30,0.23,0.47].map(|p|p*(self.routes.len()+1) as f64+0.09*self.random());
+        for route in &self.routes {demand[route.feature]-=1.0;}
+        let mut preferred=0;
+        for i in 1..3 {if demand[i]>demand[preferred] {preferred=i;}}
+        let mut best:Option<Landing>=None;
+        let mut areas=0;
+        for i in 0..8192 {
+            if areas>=27 {break;}
+            let y=2.0*self.random()-1.0;
+            let radius=(1.0-y*y).sqrt();
+            let (sin,cos)=motion::rotation(core::f64::consts::TAU*self.random());
+            let v=[radius*sin,y,radius*cos];
+            let light=if i<2048 {0.22} else {-0.92};
+            if dot(v,self.sun)<light {continue;}
+            let d=560000.0/R;
+            if self.routes.iter().any(|q|dot(q.normal,v)>1.0-0.5*(d*d)) {continue;}
+            let (cell,_)=Cell::locate(v);
+            let id=self.cache.point(cell);
+            let n=&self.cache.nodes[id];
+            self.probes+=1;
+            let rain=if areas<10 {1.35} else {0.8};
+            if n.h<SEA+27.0 || n.h>SEA+3800.0 || n.rain<rain || n.limit>SEA {continue;}
+            areas+=1;
+            self.cells+=1;
+            for s in self.cache.candidates(cell,self.sun,preferred,areas) {
+                let sign=if self.random()>0.5 {1.0} else {-1.0};
+                let offsets=[sign*(0.28+0.17*self.random()),-sign*(0.23+0.16*self.random()),0.0];
+                for offset in offsets {
+                    if let Some(mut q)=self.cache.survey(&s,self.sun,offset) {
+                        if q.feature!=preferred {q.score-=1.4;}
+                        if best.as_ref().map_or(true,|old|q.score>old.score) {best=Some(q);}
+                    }
+                }
+                if best.is_some_and(|q|q.score>5.27) {return best;}
+            }
+            if best.is_some_and(|q|q.score>4.66 || areas>9) {return best;}
+        }
+        best
+    }
+
+    /// Return a copy that can be held by the pilot across a lighting
+    /// update. The original controller assigns sixteen survey slots.
+    pub fn at(&mut self,slot:usize)->Option<Landing> {
+        let i=slot%16;
+        while self.routes.len()<=i {
+            let q=self.search()?;
+            self.routes.push(q);
+        }
+        Some(self.routes[i])
+    }
+
+    /// Keep confirmed bearings and free the survey's transient graph.
+    pub fn release(&mut self) {self.cache=Cache{map:self.cache.map,..Default::default()};}
+
+    /// Refresh one sunward viewpoint if a site has passed into twilight.
+    /// This bounded operation can run off the simulation thread. A failed
+    /// search leaves the previous route intact.
+    pub fn watch(&mut self,now:f64,sun:D)->Option<usize> {
+        if now<self.next_time || self.routes.is_empty() {return None;}
+        for _ in 0..self.routes.len() {
+            let slot=self.cursor%self.routes.len();
+            self.cursor=self.cursor.wrapping_add(1);
+            if dot(sun,self.routes[slot].normal)>=0.058 {continue;}
+            self.generation=self.generation.wrapping_add(1);
+            self.next_time=now+0.45;
+            let seed=self.seed^self.generation.wrapping_mul(0x2176d331);
+            let mut probe=Self::new(sun,seed);
+            if let Some(map)=self.cache.map {probe=probe.with_profile(map);}
+            probe.routes=self.routes.clone();
+            let replacement=probe.search()?;
+            self.routes[slot]=replacement;
+            self.revisions+=1;
+            return Some(slot);
+        }
+        self.next_time=now+5.0;
+        None
+    }
+}
+
+impl Landing {pub fn helm_vectors(&self)->(D,D) {(self.point,self.sight)}}

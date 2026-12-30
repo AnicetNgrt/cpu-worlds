@@ -1,0 +1,661 @@
+// Camera-relative terrain visibility. Radial rows are fixed to Cartesian
+// world planes. Each spoke keeps the highest elevation cosine seen so far.
+// The selected near/far pair seeds the existing analytic root solve.
+use crate::{bounds,height,surface};
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use std::sync::OnceLock;
+
+const SPOKES:usize=2048;
+const GROUPS:usize=SPOKES/16;
+const ROWS:usize=3840;
+
+type D=[f64;3];
+
+fn precise(v:V) -> D {[v.x[0] as f64,v.y[0] as f64,v.z[0] as f64]}
+fn cross64(a:D,b:D) -> D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+fn dot64(v:D,d:bounds::Vec) -> f64 {
+    v[0]*d.x as f64+v[1]*d.y as f64+v[2]*d.z as f64
+}
+
+fn axes(up:V) -> (V,V) {
+    let [x,y,z]=precise(up);
+    let side=x*x+y*y;
+    let k=if z>=0.0 {1.0/(1.0+z)}else if side>0.0 {(1.0-z)/side}else{0.0};
+    let xy=(-x*y*k) as f32;
+    let yy=if side==0.0 && z<0.0 {-1.0}else{(1.0-y*y*k) as f32};
+    (vec3((1.0-x*x*k) as f32,xy,-up.x[0]),vec3(xy,yy,-up.y[0]))
+}
+
+#[derive(Clone,Copy)]
+struct Line([f32;3]);
+
+impl Line {
+    fn at(self,x:F,y:f32) -> F {
+        f(self.0[0])+x*f(self.0[1])+f(self.0[2]*y)
+    }
+}
+
+// For narrow fields of view the detector spans a finer segment of the
+// same world chart. Evaluate the projected pixel polynomial in that chart
+// instead of subtracting a large absolute bearing after normalization.
+struct Arc {
+    grid:i32,base:i32,pole:i32,w:i32,h:i32,
+    tx:Line,ty:Line,negative:Line,positive:Line,lower:f32,upper:f32,
+}
+
+impl Arc {
+    fn new(c:bounds::Camera,n:V,a:V,b:V) -> Option<Arc> {
+        if !(c.tan_half>0.0 && c.tan_half<0.38 && c.w>0 && c.h>0) {return None;}
+        let normal=precise(n);
+        let u=cross64(precise(b),normal);
+        let v=cross64(normal,precise(a));
+        let x=dot64(u,c.forward);
+        let y=dot64(v,c.forward);
+        let pole=if y.abs()>x.abs() {if y<0.0 {3}else{1}}else if x<0.0 {2}else{0};
+        let axes=[u,v,u.map(|v|-v),v.map(|v|-v)];
+        let scale=c.tan_half as f64/c.h as f64;
+        let projection=|d:D| [dot64(d,c.forward),dot64(d,c.right)*scale,dot64(d,c.up)*scale];
+        let tx=projection(axes[pole]);
+        let ty=projection(axes[(pole+1)&3]);
+        let width=(c.w+32) as f64;
+        let height=(c.h+32) as f64;
+        let mut low=1.0f64;
+        let mut high= -1.0f64;
+        for i in [-width,width] {
+            for j in [-height,height] {
+                let x=tx[0]+tx[1]*i+tx[2]*j;
+                let y=ty[0]+ty[1]*i+ty[2]*j;
+                if !(x>1.0e-7) {return None;}
+                let angle=y/(x+y.abs());
+                low=low.min(angle);
+                high=high.max(angle);
+            }
+        }
+        let mut grid=512;
+        while grid<1<<21 && (high-low)*(2*grid) as f64<=if grid==512 {2016.0}else{1040.0} {
+            grid*=2;
+        }
+        if grid<1024 {return None;}
+        let stride=if (high-low)*grid as f64<=1040.0 {512}else{16};
+        let base=(0.5*(low+high)*grid as f64/stride as f64+0.5).floor() as i32*stride-1024;
+        let numerator=|sign:i32|Line(core::array::from_fn(|k|
+            (((grid-sign*base) as f64)*ty[k]-base as f64*tx[k]) as f32));
+        let reach=1.1*scale*(width*width+height*height).sqrt()+2.0e-6;
+        let center=0.5*reach*(2.0*dot64(normal,c.forward)/reach+0.5).floor();
+        Some(Arc{grid,base,pole:pole as i32,w:c.w,h:c.h,tx:Line(tx.map(|v|v as f32)),
+            ty:Line(ty.map(|v|v as f32)),negative:numerator(-1),positive:numerator(1),
+            lower:(center-1.25*reach).max(-1.0) as f32,upper:(center+1.25*reach).min(1.0) as f32})
+    }
+
+    fn direction(&self,i:usize) -> f32 {
+        ((self.pole*self.grid+self.base+i as i32)&(4*self.grid-1)) as f32/self.grid as f32
+    }
+
+    fn column(&self,az:F,x:i32,y:i32) -> F {
+        let local=if x>=0 && y>=0 {
+            let h=F::from_array(core::array::from_fn(|i|(2*(x+i as i32)+1-self.w) as f32));
+            let k=(self.h-2*y-1) as f32;
+            let u=self.tx.at(h,k);
+            let v=self.ty.at(h,k);
+            v.simd_lt(f(0.0)).select(self.negative.at(h,k),self.positive.at(h,k))/(u+v.abs())
+        }else{
+            let z=az*f(self.grid as f32/512.0)-f((self.pole*self.grid+self.base) as f32);
+            z-(f(0.5)+z*f(0.25/self.grid as f32)).floor()*f(4.0*self.grid as f32)
+        };
+        local.simd_min(f(2046.99975)).simd_max(f(0.0))
+    }
+}
+
+struct Row {
+    distance:[f32;6],phase:[f32;6],
+}
+
+// A fine detector needs each visible uphill segment, in addition to the
+// running maximum. Adjacent slopes may merge only if their shared knot
+// remains within the original optical tolerance.
+#[derive(Clone,Copy)]
+struct Mark { y0:f32,y1:f32,t0:f32,t1:f32 }
+
+struct Strip { marks:Vec<Mark>,low:f32,high:f32 }
+
+impl Strip {
+    fn save(&mut self,mark:Mark,tolerance:f32) {
+        if let Some(last)=self.marks.last_mut() {
+            if mark.t0==last.t1 && mark.y0==last.y1 {
+                let d=mark.t1-last.t0;
+                let g=mark.y1-last.y0;
+                if d>0.0 && g>=self.low*d && g<=self.high*d {
+                    last.t1=mark.t1;
+                    last.y1=mark.y1;
+                    self.low=self.low.max((g-tolerance)/d);
+                    self.high=self.high.min((g+tolerance)/d);
+                    return;
+                }
+            }
+        }
+        let d=1.0/(mark.t1-mark.t0).max(1.0e-10);
+        let g=mark.y1-mark.y0;
+        self.low=(g-tolerance)*d;
+        self.high=(g+tolerance)*d;
+        self.marks.push(mark);
+    }
+
+    fn crossing(&self,y:f32) -> Option<Mark> {
+        let mut start=0;
+        let mut end=self.marks.len();
+        while start<end {
+            let mid=(start+end)/2;
+            if self.marks[mid].y1>y {end=mid;}else{start=mid+1;}
+        }
+        self.marks.get(start).copied()
+    }
+}
+
+struct Segment {
+    edge:Vec<F>,light:Vec<F>,coast:Vec<F>,previous:F,strips:Vec<Strip>,
+}
+
+struct Group {
+    tangent:V,side:[usize;16],inverse:F,parts:Vec<OnceLock<Segment>>,
+}
+
+pub struct Horizon {
+    id:usize,up:V,key:V,a:V,b:V,arc:Option<Arc>,
+    clearance:f32,altitude:f32,level:f32,radius:f32,projection:f32,high:f32,
+    eye:f32,detail:i32,
+    first:usize,last:usize,knots:Vec<Row>,end:Vec<usize>,groups:Vec<Group>,
+    pub coast:Option<surface::Coast>,
+    broad:Option<Box<Horizon>>,
+}
+
+#[derive(Clone,Copy)]
+pub struct Interval {
+    pub range:bounds::Bracket,pub light:F,pub az:F,pub rank:F,
+}
+
+struct Refine<'a,G> {
+    h:&'a Horizon,g:&'a Group,bed:&'a G,arc:&'a Arc,strips:&'a mut [Strip],
+    start:F,end:F,cutoff:F,best:F,
+}
+
+impl<G> Refine<'_,G> where G: Fn(V,F,F) -> F {
+    fn offer(&mut self,a:F,b:F,u:F,v:F,allowed:M) {
+        let fresh=allowed&v.simd_gt(self.cutoff.simd_max(self.best));
+        if !fresh.any() {return;}
+        let active=fresh.to_bitmask();
+        let tolerance=self.h.projection*0.072;
+        for i in 0..16 {
+            if active&(1<<i)!=0 {
+                self.strips[i].save(Mark{y0:u[i],y1:v[i],t0:a[i],t1:b[i]},tolerance);
+            }
+        }
+        self.best=fresh.select(v,self.best);
+    }
+
+    fn visit(&mut self,p:i32,q:i32,a:F,b:F,u:F,v:F,allowed:M) {
+        if q-p<=4096/self.h.detail {self.offer(a,b,u,v,allowed);return;}
+        let lowest=self.cutoff.simd_max(self.best);
+        let reach=(b-a)*f(0.75)/b.simd_max(f(0.00001));
+        let mut active=allowed&(u.simd_max(v)+reach).simd_gt(lowest)&lowest.simd_lt(f(self.arc.upper));
+        if !active.any() {return;}
+        let k=(p+q)>>1;
+        let t=mix(self.end,self.start,f((4096-k) as f32*(1.0/4096.0)));
+        let dz=self.h.sag(t);
+        let dp=add(scale(self.g.tangent,t),scale(self.h.up,dz));
+        let y=((u+v)*f(0.5)).simd_max(f(self.arc.lower)).simd_min(f(self.arc.upper));
+        let delta=self.h.fine_bed(dp,t,dz,y,self.bed);
+        let jac=f(1.0)+(delta+f(self.h.level))*f(1.0/self.h.radius);
+        let gap=delta-f(self.h.clearance)+dz*jac;
+        let mid=gap/(sq(t*jac)+sq(gap)).sqrt();
+        if q-p<=256 {
+            let rising=mid.simd_gt(u)&v.simd_gt(mid);
+            let falling=mid.simd_lt(u)&v.simd_lt(mid)&u.simd_lt(lowest);
+            let smooth=active&(rising|falling)&(b-a).simd_lt(t*f(6.0*self.h.projection))&
+                (mid-(u+v)*f(0.5)).abs().simd_lt(f(self.h.projection*0.09));
+            if smooth.any() {
+                self.offer(a,b,u,v,smooth);
+                active&= !smooth;
+                if !active.any() {return;}
+            }
+        }
+        self.visit(p,k,a,t,u,mid,active);
+        self.visit(k,q,t,b,mid,v,active);
+    }
+}
+
+fn count(id:usize,octave:i32) -> usize {
+    match id {
+        4=>if octave<6 {32}else if octave<13 {256}else{128},
+        2=>if octave<6 {32}else if octave<13 {128}else{64},
+        3=>if octave<6 {32}else{64},
+        _=>if octave<6 {16}else if octave<13 {32}else{64},
+    }
+}
+
+impl Horizon {
+    pub fn new(view:&height::Camera,c:bounds::Camera,eye:D,key:V) -> Option<Horizon> {
+        if view.altitude>182000.0 || view.clearance<=0.0 {return None;}
+        let (a,b)=axes(view.up);
+        let arc=Arc::new(c,view.up,a,b);
+        let id=view.frame.id;
+        let mut detail=1;
+        if id>=2 && arc.is_some() {
+            while detail<4096 && (detail as f32)*view.projection<0.0015 {detail*=2;}
+        }
+        let r=view.radius;
+        let level=view.frame.surface as f32;
+        let scale0=r as f64/(eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2]).sqrt();
+        let coords:[f64;6]=core::array::from_fn(|i|eye[i/2]*if i&1==0 {scale0}else{-scale0});
+        let low=r as f64+level as f64+view.frame.low as f64;
+        let altitude=(view.clearance as f64-view.frame.low as f64).max(0.0);
+        let cap=view.frame.high as f64-view.frame.low as f64;
+        let outer=(altitude*(2.0*low+altitude)).sqrt()+(cap*(2.0*low+cap)).sqrt();
+        let mut first=1;
+        let mut last=usize::MAX;
+        let mut knots=Vec::with_capacity(ROWS+1);
+        knots.push(Row{distance:[0.0;6],phase:[0.0;6]});
+        let mut radius=0.03125;
+        for octave in -5..=20 {
+            let n=count(id,octave);
+            let pitch=radius/n as f64;
+            let shift=coords.map(|v|pitch*((v/pitch).ceil()-v/pitch));
+            let phase=coords.map(|v|(((v/pitch).ceil() as i64-1)&3) as f32);
+            for i in 0..n {
+                let rank=knots.len();
+                let d=radius+i as f64*pitch;
+                if d+pitch<(view.clearance*0.059) as f64 {first=rank+1;}
+                if d>outer*1.012 && last==usize::MAX {last=(rank+7)&!3;}
+                knots.push(Row{distance:shift.map(|v|(d+v) as f32),phase});
+            }
+            radius*=2.0;
+        }
+        first=1+((first-1)&!3);
+        last=last.min(knots.len()-1);
+        let mut end=Vec::with_capacity(6);
+        if id>=2 {
+            for distance in [0.49*view.clearance+0.22,2.94*view.clearance+4.0,18.0*view.clearance+72.0] {
+                let mut at=end.last().copied().unwrap_or(first-1)+32;
+                while at<last && knots[at].distance[0]<distance {at+=32;}
+                if at<last {end.push(at);}
+            }
+        }
+        end.push(last);
+        if id>=2 && first+31<end[0] {
+            if first+95<end[0] {end.insert(0,first+95);}
+            end.insert(0,first+31);
+        }
+        let mut groups=Vec::with_capacity(GROUPS);
+        for group in 0..GROUPS {
+            let coord=F::from_array(core::array::from_fn(|j|{
+                let i=group*16+j;
+                if let Some(arc)=&arc {arc.direction(i)}else{i as f32*(4.0/SPOKES as f32)}
+            }));
+            let x=(coord-f(2.0)).abs()-f(1.0);
+            let y=coord.simd_gt(f(3.0)).select(coord-f(4.0),f(1.0)-(coord-f(1.0)).abs());
+            let tangent=norm(add(scale(a,x),scale(b,y)));
+            let dominant=tangent.x.abs().simd_max(tangent.y.abs()).simd_max(tangent.z.abs());
+            let side=core::array::from_fn(|j| {
+                if tangent.x[j].abs()>=dominant[j] {(tangent.x[j]<0.0) as usize}
+                else if tangent.y[j].abs()>=dominant[j] {2+(tangent.y[j]<0.0) as usize}
+                else {4+(tangent.z[j]<0.0) as usize}
+            });
+            let mut parts=Vec::with_capacity(end.len());
+            for _ in 0..end.len() {parts.push(OnceLock::new());}
+            groups.push(Group{tangent,side,inverse:f(1.0)/dominant,parts});
+        }
+        let broad=if id==0 && arc.is_some() {
+            // Secondary reflected light covers the entire compass even
+            // when the camera detector uses a magnified angular strip.
+            let mut lens=c;
+            lens.tan_half=0.55;
+            Self::new(view,lens,eye,key).map(Box::new)
+        }else{None};
+        let coast=if id==0 && broad.is_none() {
+            Some(surface::Coast::new(first,last,view.up,view.clearance,view.frame.low,view.altitude,key))
+        }else{None};
+        Some(Horizon{id,up:view.up,key,a,b,arc,clearance:view.clearance,high:view.frame.high,coast,broad,
+            eye:view.eye,detail,
+            altitude:view.altitude,level,radius:r,projection:view.projection,first,last,knots,end,groups})
+    }
+
+    fn sag(&self,t:F) -> F {
+        -sq(t)/(f(self.radius)+(f(self.radius*self.radius)-sq(t)).sqrt())
+    }
+
+    fn displacement(&self,g:&Group,t:F) -> V {
+        add(scale(g.tangent,t),scale(self.up,self.sag(t)))
+    }
+
+    fn radial(&self,g:&Group,i:usize) -> F {
+        let row=F::from_array(core::array::from_fn(|j|self.knots[i].distance[g.side[j]]));
+        (row*g.inverse).simd_min(f(self.radius*0.923))
+    }
+
+    fn fine_bed<G>(&self,dp:V,t:F,z:F,y:F,bed:&G) -> F
+    where G: Fn(V,F,F) -> F {
+        let along=(f(1.0)-sq(y)).simd_max(f(1.0e-10)).sqrt();
+        let radius=f(self.radius);
+        let denom=along*(f(1.0)+z/radius)-y*(t/radius);
+        let x=t*(f(self.eye)/radius)/denom.simd_max(f(0.00001));
+        bed(dp,x,(x*f(self.projection)).simd_max(f(0.00001)))
+    }
+
+    fn solar<G>(&self,dp:V,height:F,range:F,high:f32,bed:&G) -> F
+    where G: Fn(V,F,F) -> F {
+        let one=f(1.0);
+        let n=add(self.up,scale(dp,f(1.0/self.radius)));
+        let mu=dot(n,self.key);
+        if !mu.simd_gt(f(-0.13)).any() {return one;}
+        let tangent=sub(self.key,scale(n,mu));
+        let c=f(0.5)*(one-sq(mu))/f(self.radius);
+        let mut visible=one;
+        for step in [1.31,4.1,12.7,33.0,79.0,183.0,462.0,1100.0,2320.0,4830.0,11100.0,27000.0] {
+            let aperture=smooth(49.0,12.0,range*f(1.0/step));
+            let curve=c*f(step*step);
+            let below=height+curve+(mu-f(0.046))*f(step);
+            if !(aperture.simd_gt(f(0.0)) & visible.simd_gt(f(0.0)) &
+                 below.simd_lt(f(high+2.0))).any() {continue;}
+            let q=sub(add(dp,scale(tangent,f(step))),scale(n,curve));
+            let sample=bed(q,dot(q,q).sqrt(),f(step*0.011).simd_max(range*f(0.007)));
+            let gap=mu+(height-sample+curve)*f(1.0/step);
+            visible=visible.simd_min(one-aperture*smooth(0.043,-0.061,gap));
+        }
+        mix(one,visible,smooth(-0.13,-0.09,mu))
+    }
+
+    fn start(&self,part:usize) -> usize {
+        if part==0 {self.first}else{self.end[part-1]+1}
+    }
+
+    // Each group owns an immutable prefix maximum. The first caller of
+    // a segment computes it once, while other strips can read older rows.
+    fn build<G>(&self,g:&Group,part:usize,bed:&G) -> Segment
+    where G: Fn(V,F,F) -> F {
+        let start=self.start(part);
+        let count=self.end[part]-start+1;
+        let mut edge=Vec::with_capacity(count);
+        let mut light=if self.id==0 {vec![f(1.0);count]}else{Vec::new()};
+        let mut coast=if self.id==0 {Vec::with_capacity(count)}else{Vec::new()};
+        let mut high=if part>0 {*g.parts[part-1].get().unwrap().edge.last().unwrap()}else{f(-1.0)};
+        let mut previous_edge=if part>0 {g.parts[part-1].get().unwrap().previous}else{high};
+        let mut start_t=self.radial(g,start-1);
+        let mut strips=Vec::new();
+        if self.detail>1 {
+            for _ in 0..16 {strips.push(Strip{marks:Vec::new(),low:0.0,high:0.0});}
+        }
+        let mut previous=f(1.0);
+        let mut shift=f(0.0);
+        let mut anchor=f(0.0);
+        let mut t0=f(0.0);
+        let mut h0=f(0.0);
+        for i in start..=self.end[part] {
+            let t=self.radial(g,i);
+            let dz=self.sag(t);
+            let dp=add(scale(g.tangent,t),scale(self.up,dz));
+            let pitch=(t*f(self.projection)).simd_max(f(0.00001));
+            let delta=if self.detail>1 {
+                let arc=self.arc.as_ref().unwrap();
+                self.fine_bed(dp,t,dz,f((arc.lower+arc.upper)*0.5),bed)
+            }else{bed(dp,t,pitch)};
+            let jac=f(1.0)+(delta+f(self.level))*f(1.0/self.radius);
+            let x=t*jac;
+            let y=delta-f(self.clearance)+dz*jac;
+            let raw=y/(sq(x)+sq(y)).sqrt();
+            if self.detail>1 {
+                let arc=self.arc.as_ref().unwrap();
+                let gate=high.simd_max(f(arc.lower));
+                let reach=(t-start_t)*f(0.75)/t.simd_max(f(0.00001));
+                if i!=self.first && !high.simd_gt(f(arc.upper)).all() &&
+                   (previous_edge.simd_max(raw)+reach).simd_gt(gate).any() {
+                    let mut cell=Refine{h:self,g,bed,arc,strips:&mut strips,start:start_t,end:t,
+                        cutoff:gate,best:f(-1.0)};
+                    cell.visit(0,4096,start_t,t,previous_edge,raw,high.simd_lt(f(arc.upper)));
+                    high=high.simd_max(cell.best);
+                }
+                previous_edge=raw;
+                start_t=t;
+            }
+            high=high.simd_max(raw);
+            edge.push(high);
+            if self.id==0 {
+                coast.push(y);
+                if i&3==1 {
+                    anchor=F::from_array(core::array::from_fn(|j|self.knots[i+3].phase[g.side[j]]));
+                }
+                let take=(anchor-f(((4-(i&3))&3) as f32)).abs().simd_lt(f(0.25));
+                t0=take.select(t,t0);
+                h0=take.select(delta,h0);
+                if i&3==0 {
+                    let sun=self.solar(self.displacement(g,t0),h0,t0,self.high,bed);
+                    let inv=f(1.0)/(f(4.0)+shift-anchor);
+                    for j in 0..=6.min(i-start) {
+                        let at=i-j-start;
+                        let fraction=(f(4.0)+shift-f(j as f32))*inv;
+                        let value=mix(previous,sun,sat(fraction));
+                        light[at]=if j>=5 {fraction.simd_lt(f(0.0)).select(light[at],value)}else{value};
+                    }
+                    shift=anchor;
+                    previous=sun;
+                }
+            }
+        }
+        Segment{edge,light,coast,previous:previous_edge,strips}
+    }
+
+    fn acquire<G>(&self,mut required:u128,part:usize,bed:&G)
+    where G: Fn(V,F,F) -> F {
+        while required!=0 {
+            let group=required.trailing_zeros() as usize;
+            required&=required-1;
+            let g=&self.groups[group];
+            for k in 0..=part {
+                g.parts[k].get_or_init(||self.build(g,k,bed));
+            }
+        }
+    }
+
+    #[inline]
+    fn at(&self,index:usize,row:usize,light:bool) -> f32 {
+        if row<self.first {return if light {1.0}else{-1.0};}
+        let mut part=0;
+        while row>self.end[part] {part+=1;}
+        let g=&self.groups[index/16];
+        let segment=g.parts[part].get().unwrap();
+        let j=row-self.start(part);
+        if light {segment.light[j][index&15]}else{segment.edge[j][index&15]}
+    }
+
+    #[inline]
+    fn radius_at(&self,index:usize,row:usize) -> f32 {
+        let g=&self.groups[index/16];
+        let j=index&15;
+        (self.knots[row].distance[g.side[j]]*g.inverse[j]).min(self.radius*0.923)
+    }
+
+    pub fn broad(&self) -> &Horizon {
+        self.broad.as_deref().unwrap_or(self)
+    }
+
+    pub fn axes(&self) -> (V,V) {(self.a,self.b)}
+
+    pub fn global_azimuth(&self,az:F) -> F {
+        let Some(arc)=&self.arc else {return az;};
+        let turns=(az+f((arc.pole*arc.grid+arc.base) as f32))*f(0.25/arc.grid as f32);
+        let spoke=(turns-turns.floor())*f(SPOKES as f32);
+        spoke.simd_lt(f(SPOKES as f32)).select(spoke,f(0.0))
+    }
+
+    // The full coast lookup has one radial segment per group. It is
+    // immutable and can be requested while sampling an adjacent sector.
+    pub fn profile<G>(&self,index:usize,bed:G) -> surface::CoastProfile
+    where G: Fn(V,F,F) -> F {
+        self.acquire(1u128<<index,self.end.len()-1,&bed);
+        let group=&self.groups[index];
+        let mut distance=Vec::with_capacity(self.last+1);
+        for i in 0..=self.last {distance.push(self.radial(group,i));}
+        let mut coast=vec![f(-self.clearance);self.first];
+        let mut sun=vec![f(1.0);self.first];
+        for segment in &group.parts {
+            let values=segment.get().unwrap();
+            coast.extend_from_slice(&values.coast);
+            sun.extend_from_slice(&values.light);
+        }
+        surface::CoastProfile{tangent:group.tangent,distance,coast,sun}
+    }
+
+    fn rise<G>(&self,index:usize,y:f32,bed:&G) -> Option<Mark>
+    where G: Fn(V,F,F) -> F {
+        let group=&self.groups[index/16];
+        for i in 0..self.end.len() {
+            if group.parts[i].get().is_none() {self.acquire(1u128<<(index/16),i,bed);}
+            let strip=&group.parts[i].get().unwrap().strips[index&15];
+            if let Some(mark)=strip.crossing(y) {return Some(mark);}
+        }
+        None
+    }
+
+    fn rim(&self,index:usize) -> Option<Mark> {
+        let group=&self.groups[index/16];
+        for i in (0..self.end.len()).rev() {
+            let strip=&group.parts[i].get().unwrap().strips[index&15];
+            if let Some(mark)=strip.marks.last() {return Some(*mark);}
+        }
+        None
+    }
+
+    fn refine<G>(&self,left:[usize;16],right:[usize;16],weight:F,y:F,tangent:F,
+                 range:&mut bounds::Bracket,scale:F,fraction:&mut F,bed:&G)
+    where G: Fn(V,F,F) -> F {
+        let mut p=f(0.0);
+        let mut q=f(0.0);
+        let mut u=f(0.0);
+        let mut v=f(0.0);
+        let mut live=f(0.0);
+        for i in 0..16 {
+            if range.alpha[i]<=0.0 || range.t0[i]<=0.0 {continue;}
+            let mut a=self.rise(left[i],y[i],bed);
+            let mut b=self.rise(right[i],y[i],bed);
+            if a.is_none() && b.is_none() {
+                a=self.rim(left[i]);b=self.rim(right[i]);
+            }
+            let Some(a)=a.or(b) else {continue;};
+            let b=b.unwrap_or(a);
+            let mut w=weight[i];
+            if (a.t0-b.t0).abs()>8.0*(a.t1-a.t0).max(b.t1-b.t0) {
+                w=if w<0.5 {0.0}else{1.0};
+            }
+            p[i]=a.t0+(b.t0-a.t0)*w;
+            q[i]=a.t1+(b.t1-a.t1)*w;
+            u[i]=a.y0+(b.y0-a.y0)*w;
+            v[i]=a.y1+(b.y1-a.y1)*w;
+            live[i]=1.0;
+        }
+        if !live.simd_gt(f(0.0)).any() {return;}
+        let radius=f(self.radius);
+        let at=|axis:F| {
+            let jac=f(1.0)+f(self.clearance+self.level)/radius;
+            let denom=tangent*(f(1.0)+self.sag(axis)/radius)-y*(axis/radius);
+            axis*jac/denom.simd_max(f(1.0e-6))
+        };
+        let x0=at(p);
+        let x1=at(q);
+        let t=sat((y-u)/(v-u).simd_max(f(1.0e-10)));
+        let drop=(v-u)*x1/(sq(tangent)*(x1-x0)).simd_max(f(1.0e-8));
+        let use_detail=live.simd_gt(f(0.0))&x1.simd_gt(x0);
+        let rank=sat((mix(p,q,t)*scale-range.t0)/(range.t1-range.t0).simd_max(f(1.0e-7)));
+        *fraction=use_detail.select(rank,*fraction);
+        range.guess=use_detail.select(mix(x0,x1,t),range.guess);
+        range.t0=use_detail.select(x0,range.t0);
+        range.t1=use_detail.select(x1,range.t1);
+        range.fall=use_detail.select(drop,range.fall);
+    }
+
+    pub fn bracket<G>(&self,d:V,pixel:F,sx:i32,sy:i32,bed:G) -> Interval
+    where G: Fn(V,F,F) -> F {
+        let zero=f(0.0);
+        let one=f(1.0);
+        let tx=dot(d,self.a);
+        let ty=dot(d,self.b);
+        let y=dot(d,self.up);
+        let u=ty.abs()/(tx.abs()+ty.abs()).simd_max(f(1.0e-8));
+        let u=tx.simd_gt(zero).select(u,f(2.0)-u);
+        let u=ty.simd_gt(zero).select(u,f(4.0)-u);
+        let mut az=(u*f(512.0)).simd_min(f(2047.99975));
+        if let Some(arc)=&self.arc {az=arc.column(az,sx,sy);}
+        let left=az.to_array().map(|x|x as usize);
+        let right=left.map(|i|(i+1)&(SPOKES-1));
+        let weight=az-az.floor();
+        let mut required=0u128;
+        for i in 0..16 {
+            required|=(1u128<<(left[i]/16))|(1u128<<(right[i]/16));
+        }
+        let tangent=(sq(tx)+sq(ty)).sqrt().simd_max(f(0.00001));
+        let floor=if self.arc.is_some() {6.0e-8}else{0.00001};
+        let support=(pixel*tangent).simd_max(f(floor));
+        let taps=|row:[usize;16],light:bool| {
+            let x=F::from_array(core::array::from_fn(|i|self.at(left[i],row[i],light)));
+            let z=F::from_array(core::array::from_fn(|i|self.at(right[i],row[i],light)));
+            mix(x,z,weight)
+        };
+        let mut part=if y.simd_lt(f(-0.03)).all() {0}else{self.end.len()-1};
+        let mut high=loop {
+            self.acquire(required,part,&bed);
+            let edge=taps([self.end[part];16],false);
+            if part+1==self.end.len() || (edge-y).simd_gt(support+f(0.00002)).all() {break edge;}
+            part+=1;
+        };
+        let alpha=sat(f(0.5)+(high-y)/support);
+        let projection=self.projection;
+        let first=self.first-1;
+        if self.altitude<=105000.0 && !alpha.simd_gt(zero).any() {
+            let range=bounds::Bracket{t0:zero,t1:zero,guess:zero,alpha:zero,fall:zero,projection};
+            return Interval{range,light:zero,az:zero,rank:f(first as f32)};
+        }
+        let mut cap=self.last;
+        let mut iterations=10+((cap-first)>1024) as u32+((cap-first)>2048) as u32;
+        let clip=self.end[part];
+        if part+1<self.end.len() {
+            while iterations>0 && (first+cap)/2>=clip {cap=(first+cap)/2;iterations-=1;}
+        }
+        iterations=iterations.min(32-((cap-first).max(1) as u32).leading_zeros());
+        let mut l=[first;16];
+        let mut r=[cap;16];
+        let mut low=f(-1.0);
+        for _ in 0..iterations {
+            let m:[usize;16]=core::array::from_fn(|i|(l[i]+r[i])/2);
+            let edge=taps(m.map(|v|v.min(clip)),false);
+            let earlier=edge.simd_gt(y);
+            low=earlier.select(low,edge);
+            high=earlier.select(edge,high);
+            let mask=earlier.to_bitmask();
+            for i in 0..16 {
+                if mask&(1<<i)!=0 {r[i]=m[i];}else{l[i]=m[i];}
+            }
+        }
+        let chord=|row:[usize;16]| {
+            let a=F::from_array(core::array::from_fn(|i|self.radius_at(left[i],row[i])));
+            let b=F::from_array(core::array::from_fn(|i|self.radius_at(right[i],row[i])));
+            mix(a,b,weight)
+        };
+        let scale=f(1.0+self.level/self.radius)/tangent;
+        let rank0=F::from_array(l.map(|x|x as f32));
+        let dummy=rank0.simd_lt(f(self.first as f32-0.5));
+        let t0=dummy.select(zero,chord(l)*scale);
+        let t1=chord(r)*scale;
+        let before=t0*(y-low*tangent/(one-sq(low)).simd_max(f(1.0e-9)).sqrt());
+        let after=t1*(high*tangent/(one-sq(high)).simd_max(f(1.0e-9)).sqrt()-y);
+        let before=dummy.select(f(self.clearance),before);
+        let span=(before+after).simd_max(f(0.0000001));
+        let mut fraction=sat(before/span);
+        let fall=span/(t1-t0).simd_max(f(0.000001));
+        let guess=dummy.select(f(self.clearance)/(-y).simd_max(f(0.001)),mix(t0,t1,fraction));
+        let mut range=bounds::Bracket{t0,t1,guess,alpha,fall,projection};
+        if self.detail>1 {self.refine(left,right,weight,y,tangent,&mut range,scale,&mut fraction,&bed);}
+        let light=if self.id==0 {mix(taps(l,true),taps(r,true),fraction)}else{one};
+        Interval{range,light,az,rank:rank0+fraction}
+    }
+}

@@ -1,0 +1,3 @@
+// Made by field-site.mjs under livemaps.py (the live moon map; checked: the capital comes out at 7666 m), 24 Dec 2026; the best 12 fields between 30 degrees south and north: latitude, longitude, zero (mean ground under the round over 1,420,000 m)
+struct WalkSite {double lat,lon,zero;};
+inline constexpr WalkSite walkSites[]={{-15.2400,-153.2400,5786.0},{-20.2800,169.3200,7270.0},{-12.6000,75.7200,6503.0},{-3.8400,89.5200,6251.0},{-5.0400,55.5600,7745.0},{21.1200,135.4800,6670.0},{25.4400,-1.0800,7798.0},{-9.9600,-11.0400,7698.0},{2.0400,-156.0000,7353.0},{29.8800,9.2400,6614.0},{27.8400,-158.1600,7539.0},{-23.1600,-132.0000,7543.0}};

@@ -1,0 +1,1526 @@
+// Walking pilots and the shared seated and standing passenger rig.
+// All modelling uses metres in the local deck or receiver frame.
+use crate::ship::{self,Axes,Kit};
+use crate::station::{Pt,pt as p,Form,Loft};
+use core::ops::{Add,Sub,Mul};
+
+const TAU:f64=6.283185307179586;
+const ZERO:Pt=Pt{x:0.,y:0.,z:0.};
+const X:Pt=Pt{x:1.,y:0.,z:0.};
+const Y:Pt=Pt{x:0.,y:1.,z:0.};
+const Z:Pt=Pt{x:0.,y:0.,z:1.};
+const HOME:Axes=Axes{base:ZERO,x:X,y:Y,z:Z};
+
+impl Add for Pt {
+    type Output=Pt;
+    fn add(self,b:Pt)->Pt {p(self.x+b.x,self.y+b.y,self.z+b.z)}
+}
+impl Sub for Pt {
+    type Output=Pt;
+    fn sub(self,b:Pt)->Pt {p(self.x-b.x,self.y-b.y,self.z-b.z)}
+}
+impl Mul<f64> for Pt {
+    type Output=Pt;
+    fn mul(self,b:f64)->Pt {p(self.x*b,self.y*b,self.z*b)}
+}
+fn dp(a:Pt,b:Pt)->f64 {a.x*b.x+a.y*b.y+a.z*b.z}
+fn cp(a:Pt,b:Pt)->Pt {p(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)}
+fn size(a:Pt)->f64 {dp(a,a).sqrt()}
+fn unit(a:Pt)->Pt {a*(1./size(a).max(1.0e-18))}
+fn offset(base:Pt)->Axes {Axes{base,..HOME}}
+fn local(a:Axes,b:Pt)->Pt {p(dp(b,a.x),dp(b,a.y),dp(b,a.z))}
+fn place(a:Axes,b:Axes)->Axes {
+    Axes{base:a.at(b.base),x:a.dir(b.x),y:a.dir(b.y),z:a.dir(b.z)}
+}
+fn transform(a:Axes,f:&mut Form) {
+    f.mid=a.at(f.mid);
+    f.u=a.dir(f.u);
+    f.v=a.dir(f.v);
+    f.w=a.dir(f.w);
+}
+fn ease(x:f64)->f64 {let x=x.max(0.).min(1.);x*x*(3.-2.*x)}
+fn frac(x:f64)->f64 {x-x.floor()}
+fn lerp(a:Pt,b:Pt,t:f64)->Pt {a+(b-a)*t}
+pub fn variant(mut k:u32)->u32 {
+    k=(k^(k>>16)).wrapping_mul(0x7feb352d);
+    k=(k^(k>>15)).wrapping_mul(0x846ca68b);
+    k^(k>>16)
+}
+fn seed(i:u32,k:u32)->i32 {
+    let a=i.wrapping_add(1).wrapping_mul(1140071481);
+    let b=k.wrapping_add(84).wrapping_mul(2654435761);
+    (variant(a.wrapping_add(b))&0x7fffffff) as i32
+}
+
+#[derive(Clone,Copy,PartialEq)]
+pub enum Action {Travel,Sit,Carry,Talk,Repair,Inspect,Direct,Wait}
+#[derive(Clone,Copy)]
+pub struct Actor {
+    pub id:u32,pub variant:u32,pub action:Action,
+    pub gait:f32,pub speed:f32,pub phase:f32,
+    pub position:Pt,pub forward:Pt,pub up:Pt,
+}
+impl Default for Actor {
+    fn default()->Self {Self{id:0,variant:0,action:Action::Travel,gait:0.,speed:0.,phase:0.,
+        position:ZERO,forward:Z,up:Y}}
+}
+impl Actor {
+    fn axes(&self)->Axes {ship::axes(self.position,self.forward,self.up)}
+}
+
+#[derive(Clone,Copy,Default)]
+pub struct Footprint {pub x:f32,pub z:f32,pub yaw:f32}
+#[derive(Clone,Copy)]
+pub struct Gesture {
+    pub contact:[Footprint;2],pub looking:f32,pub speaking:f32,
+    pub planted:bool,pub curvature:f32,pub footwell:f64,pub across:Pt,
+    pub low:f64,pub high:f64,pub guide:f64,pub narrow:f64,pub pivot:f64,pub lean:Pt,
+}
+impl Default for Gesture {
+    fn default()->Self {Self{contact:[Footprint::default();2],looking:0.,speaking:0.,planted:false,
+        curvature:0.,footwell:0.,across:ZERO,low:0.,high:0.,guide:0.,narrow:0.,pivot:0.,lean:ZERO}}
+}
+impl Gesture {
+    pub fn turn_to(&mut self,hand:f64) {
+        let x=self.across.x*hand;
+        let z=self.across.z*hand;
+        self.lean=self.across*(-hand*self.narrow*0.017);
+        self.pivot=x.atan2(z).max(-1.42).min(1.42)*ease((x.abs()+z+1.)/0.32);
+    }
+    fn clear(&self,heel:Pt,hip:Pt,bent:Pt,margin:f64)->Pt {
+        let x=dp(bent,self.across);
+        let excess=x.max(self.low+margin).min(self.high-margin)-x;
+        if excess==0. {return bent;}
+        let d=unit(hip-heel);
+        let center=heel+d*dp(d,bent-heel);
+        let radial=self.across-d*dp(d,self.across);
+        if dp(radial,radial)<1.0e-9 {return bent;}
+        let radial=unit(radial);
+        let radius=size(bent-center);
+        let v=((x+self.guide*excess-dp(center,self.across))/dp(radial,self.across)).max(-radius).min(radius);
+        let side=cp(radial,d);
+        let z=(radius*radius-v*v).max(0.).sqrt().copysign(dp(side,bent-center));
+        center+radial*v+side*z
+    }
+}
+
+// Solve the joint on the circle common to the two links. In a seat
+// the armrest clips that circle without changing either link length.
+fn hinge(base:Pt,tip:Pt,preferred:Pt,upper:f64,lower:f64,limit:f64)->Pt {
+    let d=tip-base;
+    let l=size(d).max(0.0001);
+    let project=(l*l+upper*upper-lower*lower)/(2.*l);
+    let tangent=d*(1./l);
+    let side=unit(preferred-tangent*dp(tangent,preferred));
+    let center=base+tangent*project;
+    let r=(upper*upper-project*project).max(0.).sqrt();
+    let mut joint=center+side*r;
+    if limit!=0. && (joint.x-limit)*limit>0. {
+        let across=unit(X-tangent*tangent.x);
+        if across.x>0.0001 {
+            let x=((limit-center.x)/across.x).max(-r).min(r);
+            joint=center+across*x+cp(across,tangent)*(r*r-x*x).max(0.).sqrt();
+        }
+    }
+    joint
+}
+
+#[derive(Clone,Copy)]
+struct Foot {ankle:Pt,shoe:Axes,anchor:f64}
+impl Foot {
+    fn from(shoe:Axes,anchor:f64,s:f64)->Self {Self{ankle:shoe.at(p(0.,0.087*s,0.)),shoe,anchor}}
+    fn step(side:f64,phase:f64,metres:f64,speed:f64,s:f64)->Self {
+        let t=frac(phase+if side>0. {0.5}else{0.});
+        let swing=((t-0.6)/0.4).max(0.).min(1.);
+        let lift=(swing*3.141592653589793).sin();
+        let weight=ease(speed/0.41);
+        let center=(0.268-t+ease(swing))*metres*weight;
+        let alpha=if t>0.6 {0.53-0.751*ease((swing-0.14)/0.806)}
+            else{-0.221*(1.-ease(t/0.087))+0.53*ease((t-0.413)/0.187)};
+        let alpha=alpha*weight;
+        let pivot=if alpha<0. {-0.094*s}else{0.184*s};
+        let contact=p(side*(0.092+0.015*(1.-weight))*s,0.086*lift*lift*s*weight,center+pivot);
+        let sole=offset(contact).pitch(alpha).shift(p(0.,0.,-pivot));
+        Self::from(sole,center+pivot,s)
+    }
+    fn seat(side:f64,rise:f64,s:f64,n:i32,well:f64)->Self {
+        let height=(rise-0.448).max(0.087);
+        let angle=((height/0.20353).min(1.).asin()-0.4417).max(0.).min(0.66);
+        let free=(height-0.087*angle.cos()-0.184*angle.sin()).max(0.);
+        let stance=((n%827) as f64).sin();
+        let forward=if well>0. {well+side*(0.022+0.010*stance)}else{0.434+side*(0.041+0.029*stance)};
+        let center=forward-0.184*(1.-angle.cos())-0.087*angle.sin();
+        let level=offset(p(side*0.113*s,free*s,center*s)).yaw(0.083*side);
+        let shoe=level.shift(p(0.,0.,0.184*s)).pitch(angle).shift(p(0.,0.,-0.184*s));
+        Self::from(shoe,center*s,s)
+    }
+    fn plant(&mut self,g:&Gesture,k:usize,s:f64) {
+        let pivot=if self.shoe.z.y>0. {-0.094*s}else{0.184*s};
+        let x=self.shoe.base.x;
+        let z=self.anchor-pivot;
+        let a=if g.planted {
+            let c=g.contact[k];
+            offset(p(c.x as f64,0.,c.z as f64)).yaw(c.yaw as f64)
+        }else{
+            let angle=z*g.curvature as f64;
+            let h=(0.5*angle).sin();
+            let radius=1./g.curvature as f64+x;
+            offset(p(x-2.*radius*h*h,0.,radius*angle.sin())).yaw(-angle)
+        };
+        self.shoe.base=self.shoe.base-p(x,0.,z);
+        self.shoe=place(a,self.shoe);
+        self.ankle=self.shoe.at(p(0.,0.087*s,0.));
+    }
+    fn guide(&mut self,g:&Gesture,s:f64) {
+        let a=g.across;
+        let q=&mut self.shoe;
+        let center=dp(q.at(p(0.,0.073,0.043)*s),a);
+        let extent=s*(0.082*dp(q.x,a).abs()+0.091*dp(q.y,a).abs()+0.153*dp(q.z,a).abs());
+        let delta=center.max(g.low+extent).min(g.high-extent)-center;
+        q.base=q.base+a*(g.guide*delta);
+        self.ankle=q.at(p(0.,0.087*s,0.));
+    }
+}
+
+struct Face {style:i32}
+impl Face {
+    fn new(id:u32)->Self {Self{style:seed(id,317)%23}}
+    fn jaw(&self)->f64 {0.389+0.036*(self.style%4) as f64}
+    fn depth(&self)->f64 {0.092+0.001*(self.style%5) as f64}
+    fn mouth(&self)->Pt {
+        let u=(-0.061+0.114)/(0.061+0.114);
+        let y=2.*u-1.;
+        let foot=self.jaw()*self.jaw();
+        let b=0.5*(0.927*0.927-foot);
+        let c=foot+b+0.318;
+        let peak=(0.5*b/0.318).max(-1.).min(1.);
+        let r=|q:f64|c+q*(b-0.318*q);
+        p(0.,-0.061,0.034+u*(-0.012-0.034)+self.depth()*(r(y)/r(peak)).sqrt())
+    }
+}
+
+struct Rig {
+    root:Axes,tunic:Axes,head:Axes,tablet:Axes,cup:Axes,
+    hip:[Pt;2],leg:[Pt;2],feet:[Foot;2],ankle:[Pt;2],
+    shoulder:[Pt;2],elbow:[Pt;2],wrist:[Pt;2],palm:[Pt;2],
+    scale:f64,bulk:f64,free_arms:f64,voice:f64,attention:f64,
+    seated:bool,load:bool,reader:bool,repair:bool,drink:bool,
+}
+
+fn stature(n:i32)->f64 {(1.552+0.370*((n%201) as f64/200.))/1.810}
+fn hand(k:usize)->f64 {if k==0 {-1.}else{1.}}
+impl Rig {
+    fn new(a:&Actor,t:f64,seat_height:f64,g:&Gesture,casual:bool,outline:bool)->Self {
+        let n=seed(a.id,81);
+        let trade=seed(a.variant.wrapping_add(a.id),19);
+        let root=a.axes();
+        let s=stature(n);
+        let bulk=0.921+0.174*((trade%71) as f64/70.);
+        let seated=a.action==Action::Sit;
+        let load=a.action==Action::Carry;
+        let repair=a.action==Action::Repair;
+        let reader=a.action==Action::Inspect || (seated && n%5<2);
+        let drink=casual && ((seated && n%5==2) || (a.action==Action::Wait && n%3==0));
+        let phase=a.gait as f64;
+        let angle=phase*TAU;
+        let clock=t+(n%1121) as f64*0.321;
+        let work=a.phase as f64*TAU+0.84*clock;
+        let sip=if drink {
+            let beat=frac(clock/(13.8+0.41*(n%13) as f64));
+            ease((beat-0.03).min(0.216-beat)/0.073)
+        }else{0.};
+        let speed=if seated {0.}else{a.speed.max(0.) as f64};
+        let weight=ease(speed/0.41);
+        let step=(0.57+0.57*speed).max(0.85).min(1.48);
+        let stride=weight*(speed/1.26).max(0.4).min(1.19);
+        let rest=(clock*0.58).sin()+0.49*(clock*0.281).sin();
+        let shift=(stride*0.031*angle.sin()+(if seated {0.006}else{0.019})*(1.-weight)*rest)*(1.-0.86*g.narrow);
+        let hips=0.077*stride*angle.cos();
+        let ratio=step/s;
+        let mut rise=if seated {seat_height/s+0.097}else {
+            0.975-weight*ratio*ratio*(0.0102+0.0101*(2.*angle-0.631).cos())
+        };
+        let upper=0.457*s;
+        let lower=0.433*s;
+        let mut feet=[Foot{ankle:ZERO,shoe:HOME,anchor:0.};2];
+        let mut hip=[ZERO;2];
+        let mut leg=[ZERO;2];
+        let mut ankle=[ZERO;2];
+        for k in 0..2 {
+            let side=hand(k);
+            let mut foot=if seated {Foot::seat(side,rise,s,n,g.footwell)}
+                         else{Foot::step(side,phase,step,speed,s)};
+            if !seated && (g.planted || g.curvature!=0.) {foot.plant(g,k,s);}
+            if g.guide>0. {foot.guide(g,s);}
+            feet[k]=foot;
+            ankle[k]=foot.ankle;
+            let mut joint=p((shift+side*0.107*bulk)*s,0.,-side*hips*0.302*s);
+            if g.narrow>0. {joint=offset(g.lean).yaw(g.narrow*g.pivot*0.38).at(joint);}
+            hip[k]=joint;
+            let d=joint-ankle[k];
+            let reach=upper+lower-0.0016*s;
+            rise=rise.min((ankle[k].y+(reach*reach-d.x*d.x-d.z*d.z).max(0.).sqrt())/s);
+        }
+        for k in 0..2 {
+            hip[k].y=rise*s;
+            if !outline || (seated && g.footwell>0.) {
+                leg[k]=hinge(hip[k],ankle[k],p(hand(k)*0.071,0.,1.),upper,lower,0.);
+                if g.guide>0. {leg[k]=g.clear(ankle[k],hip[k],leg[k],0.029*s);}
+            }
+        }
+        let breathing=0.004*(t*1.41+trade as f64*0.072).sin();
+        let talking=a.action==Action::Talk;
+        let free_arms=if casual && (talking || a.action==Action::Travel) {
+            1.-ease(g.narrow.max(g.guide))
+        }else{0.};
+        let voice=if !talking {0.}else if g.speaking!=0. {g.speaking.max(0.) as f64}
+                  else{ease(0.51+0.77*(clock*1.37).sin())};
+        let beat=voice*(0.61+0.28*(clock*4.11).sin()+0.11*(clock*7.23).sin());
+        let glance=ease(1.63*(0.74*clock).sin()+0.5);
+        let study=if reader {0.74+0.26*glance}else{0.};
+        let rest_lean=if seated {-0.051+0.056*rest}else{0.014+0.018*rest};
+        let mut lean=rest_lean+0.089*stride+0.132*study+(if repair {0.167+0.067*work.sin()}else{0.})+0.034*beat;
+        let roll=(-0.039*stride*angle.sin()+0.017*rest*(1.-weight))*(1.-0.78*g.narrow);
+        let mut yaw=-0.111*stride*angle.cos()+0.091*g.looking as f64+0.036*rest*(1.-weight);
+        yaw+=g.narrow*(g.pivot-0.93*yaw);
+        lean*=1.-0.86*g.narrow;
+        let tunic=offset(p(shift*s,rise*s,0.)+g.lean).yaw(yaw).roll(roll).pitch(lean);
+        let neck=tunic.shift(p(0.,(0.564+breathing)*s,0.));
+        let attention=g.looking as f64*(0.211+0.453*glance);
+        let mut turn=attention+(0.103+0.171*(1.-weight))*(1.-study)*(clock*0.717).sin()-0.58*yaw;
+        let mut bend=-0.069*weight+0.038*(clock*1.11).sin()+0.397*study+if repair {0.42}else{0.};
+        if talking {bend+=0.071*beat*(clock*4.15).sin();}
+        if seated && !reader && n%5==3 {bend+=0.091+0.18*glance;}
+        if drink {turn*=1.-0.77*sip;bend-=0.108*sip;}
+        let head=neck.yaw(turn).pitch(bend).roll(0.029*rest).shift(p(0.,0.128*s,0.016*s));
+        let mut r=Self{root,tunic,head,tablet:HOME,cup:HOME,hip,leg,feet,ankle,
+            shoulder:[ZERO;2],elbow:[ZERO;2],wrist:[ZERO;2],palm:[ZERO;2],
+            scale:s,bulk,free_arms,voice,attention,seated,load,reader,repair,drink};
+        if outline {return r;}
+        let width=(if !casual {0.204}else if seated {0.165}else{0.179})*bulk*s;
+        let tilt=0.594+0.091*(clock*0.947).sin();
+        r.tablet=tunic.shift(p(-0.012,0.258+(if seated {0.011}else{0.})+0.024*glance,0.365)*s)
+            .pitch(tilt).roll(0.056*(clock*0.581).sin());
+        if drink {
+            let mut cup=tunic.yaw(turn*sip).pitch(bend*sip).roll(0.029*rest*sip).pitch(-0.634*sip);
+            let high=head.at(Face::new(a.id).mouth()*s)-cup.dir(p(0.,0.087,-0.041)*s);
+            let low=tunic.at(p(0.107,0.237+0.036*glance,0.341)*s);
+            cup.base=lerp(low,high,sip)+tunic.z*(0.223*sip*(1.-sip)*s);
+            r.cup=cup;
+        }
+        for k in 0..2 {
+            let sign=hand(k);
+            let wave=sign*stride*(angle-0.163).cos();
+            let mut shoulder=tunic.at(p(sign*width,(if casual {0.454}else{0.493})*s,-0.003*s));
+            let swing=wave*(0.189+0.041*((trade%17) as f64/16.));
+            let relax=1.-weight;
+            let lateral=if casual {0.225}else{0.263};
+            let mut q=p(sign*(lateral*bulk+0.019*wave.abs()),-0.107+0.069*wave*wave+0.024*relax*rest,0.052+swing+0.021*rest*relax);
+            let mut aim=p(-0.007*sign,-0.076,0.016+0.044*wave);
+            if free_arms!=0. {
+                let loose=((trade>>7)&63) as f64/63.;
+                let span=((trade>>14)&63) as f64/63.;
+                let delta=sign*stride*(angle-0.163).sin();
+                let extra=(span-0.61)*0.088*wave+0.038*(loose-0.36)*delta;
+                q.z+=free_arms*(extra+0.013*(loose-0.5)*weight);
+                q.y+=free_arms*(0.018*weight*(1.-span)+0.026*wave.max(0.)*loose);
+                q.x-=sign*0.006*weight*loose*free_arms;
+                shoulder=shoulder+tunic.dir(p(0.,-0.006*wave,0.012*wave)*(s*free_arms));
+            }
+            let speaking=talking && k==((n>>7)&1) as usize;
+            if a.action==Action::Direct {
+                q=p(sign*(0.451+0.08*work.sin()),0.771+0.17*work.cos(),0.212);
+                aim=p(sign*0.01,0.128,0.071);
+            }else if speaking {
+                let f=0.18+0.82*beat;
+                q=lerp(q,p(sign*(0.176+0.061*work.cos()),0.321+0.062*(work*2.).sin(),0.337),f);
+                aim=lerp(aim,p(-0.034*sign,0.051,0.056),f);
+            }else if load {
+                q=p(sign*0.231,0.164,0.322);
+                aim=p(0.,-0.021,0.078);
+            }else if reader {
+                let d=r.tablet.at(p(sign*0.123,-0.033,-0.006)*s)-tunic.base;
+                q=p(dp(d,tunic.x)/s,dp(d,tunic.y)/s,dp(d,tunic.z)/s);
+                aim=p(-sign*0.035,0.039,0.037);
+            }else if drink && k==1 {
+                let palm=r.cup.at(p(0.043,-0.004,0.003)*s);
+                let reach=r.cup.at(p(0.069,-0.041,-0.056)*s);
+                q=local(tunic,reach-tunic.base)*(1./s);
+                aim=local(tunic,palm-reach)*(1./s);
+            }else if seated {
+                q=p(sign*(0.131+0.027*((n%681) as f64).sin()),0.125+0.018*rest,0.281+0.052*sign);
+                aim=p(-0.028*sign,-0.039,0.061);
+            }else if repair {
+                q=p(sign*0.133,0.211+0.111*k as f64+0.058*(work+k as f64).sin(),0.307+0.045*work.sin());
+                aim=p(-sign*0.037,0.036,0.057);
+            }
+            if g.narrow>0. && !load {
+                q=lerp(q,p(sign*0.177,-0.078,0.081+0.041*swing),g.narrow);
+                aim=lerp(aim,p(-sign*0.019,-0.071,0.017),g.narrow);
+            }
+            let mut wrist=tunic.at(q*s);
+            let l1=(if casual {0.319}else{0.325})*s;
+            let l2=(if casual {0.276}else{0.284})*s;
+            let d=wrist-shoulder;
+            let max=l1+l2-0.003*s;
+            if size(d)>max {wrist=shoulder+unit(d)*max;}
+            let pole=if drink && k==1 {p(0.763,-0.911,0.493)}
+                     else if seated || reader {p(sign*0.423,-0.658,-0.913)}
+                     else {p(sign*0.236,-0.173,-1.)};
+            let limit=if g.narrow>0. {sign*(0.39-0.234*g.narrow)}
+                     else if seated && casual {sign*0.207f64.min(0.211*s)}else{0.};
+            let elbow=hinge(shoulder,wrist,tunic.dir(pole),l1,l2,limit);
+            let mut reach=tunic.dir(aim*s);
+            if free_arms!=0. {
+                let m=0.69-0.15*(if speaking {beat}else{0.});
+                let length=(0.060*s).max(size(reach));
+                let line=unit(wrist-elbow)*length;
+                reach=lerp(reach,unit(lerp(reach,line,m))*length,free_arms);
+            }
+            r.shoulder[k]=shoulder;r.elbow[k]=elbow;r.wrist[k]=wrist;r.palm[k]=wrist+reach;
+        }
+        r
+    }
+}
+
+const VENT:i32=24;
+const WARM:i32=28;
+const ROUTE:i32=31;
+const COTTON:i32=40;
+const REINFORCE:i32=41;
+const REFLECT:i32=42;
+const HI:i32=43;
+const OCHER:i32=44;
+const LEG:i32=45;
+const BAND:i32=46;
+const SLEEVE:i32=47;
+const VISOR:i32=48;
+const GOLD:i32=49;
+const SEAL:i32=50;
+const HARNESS:i32=51;
+const RIM:i32=52;
+const TAG:i32=53;
+const GLOVE:i32=54;
+const BOOTS:i32=55;
+const SHELL:i32=56;
+const LACE:i32=57;
+const POLY:i32=58;
+const LAMP:i32=59;
+const STEEL:i32=60;
+const CARRY:i32=61;
+const COLLAR:i32=62;
+const PORT:i32=63;
+
+fn work(a:&Actor)->bool {
+    if a.action==Action::Sit {return false;}
+    if a.action==Action::Direct || a.action==Action::Repair {return true;}
+    let job=seed(a.id,6749);
+    job%29==0 || (a.action==Action::Carry && (job>>11)&3==0)
+}
+fn jacket(tint:i32,trade:bool,pattern:i32)->i32 {
+    if trade {[HI,OCHER,SLEEVE,HI,OCHER][((pattern>>11)%5) as usize]}
+    else{[LEG,BAND,SLEEVE,REINFORCE,COTTON,HI,OCHER,LEG,SLEEVE,HARNESS,SHELL][(tint%11) as usize]}
+}
+fn pressure(tint:i32)->i32 {match tint {0=>HI,1=>OCHER,2=>SLEEVE,_=>COTTON}}
+fn distant(out:&mut Kit,person:&Actor,seat:f64,casual:bool) {
+    let tint=seed(person.id,person.variant)%if casual {31}else{9};
+    let trade=casual && work(person);
+    let coat=if casual {jacket(tint,trade,seed(person.id,4819))}else{pressure(tint)};
+    let s=stature(seed(person.id,81));
+    let h=if person.action==Action::Sit {seat+0.932*s}else{(if casual {1.79}else{1.824})*s};
+    let w=(if casual {0.414}else{0.48})*s;
+    let previous=out.identity;
+    out.identity=17+seed(person.id,11)%127;
+    out.oval(person.axes(),coat,p(0.,0.5*h,0.),p(w,h,0.769*w));
+    if casual && !trade {out.parts.last_mut().unwrap().origin=-33017.;}
+    out.identity=previous;
+}
+
+// Keep analytic curved sections for fabric, profiles and joints.
+struct Tailor<'a> {out:&'a mut Kit,s:f64}
+impl Tailor<'_> {
+    fn last(&mut self)->&mut Form {self.out.parts.last_mut().unwrap()}
+    fn tone(&mut self,id:i32) {self.last().origin=-33000.-id as f32;}
+    fn cloth(&mut self,trade:bool) {if !trade {self.tone(17);}}
+    fn fabric(&mut self,a:Axes,m:i32,at:Pt,size:Pt) {self.out.block(a,m,at*self.s,size*self.s);}
+    fn oval(&mut self,a:Axes,m:i32,at:Pt,size:Pt) {self.out.oval(a,m,at*self.s,size*self.s);}
+    fn rod(&mut self,a:Axes,m:i32,v:Pt,w:Pt,r:f64) {self.out.shaft(a,m,v*self.s,w*self.s,self.s*r);}
+    fn clay(&mut self,a:Axes,at:Pt,size:Pt,mat:i32) {self.oval(a,COTTON,at,size);self.tone(mat);}
+    fn line(&mut self,a:Axes,v:Pt,w:Pt,r:f64,mat:i32) {self.rod(a,COTTON,v,w,r);self.tone(mat);}
+    fn profile(&mut self,a:Axes,m:i32,low:Pt,high:Pt,rx:f64,rz:f64,foot:f64,brow:f64,bulge:f64){
+        if rx.min(rz).min(high.y-low.y)<0.004 {return;}
+        let foot=foot.max(0.021).min(1.);
+        let brow=brow.max(0.021).min(1.);
+        let bulge=bulge.max(0.014).min(1.);
+        let mid=(low+high)*0.5;
+        let delta=(high-low)*0.5;
+        let hx=rx+delta.x.abs();
+        let hz=rz+delta.z.abs();
+        let b=0.5*(brow*brow-foot*foot);
+        let c=0.5*(brow*brow+foot*foot)+bulge;
+        let crest=(0.5*b/bulge).max(-1.).min(1.);
+        let peak=(c+crest*(b-bulge*crest)).sqrt();
+        let section=Loft{x:(hx/rx*peak) as f32,z:(hz/rz*peak) as f32,dx:b as f32,dz:bulge as f32,
+            ox:(delta.x/hx) as f32,oz:(delta.z/hz) as f32,cut:c as f32,dc:0.};
+        self.out.parts.push(Form{mid:a.at(mid),u:a.x,v:a.y,w:a.z,half:p(hx,delta.y,hz),
+            kind:4,skin:m+self.out.identity*64,section,origin:0.});
+    }
+    fn tailored(&mut self,a:Axes,m:i32,start:Pt,end:Pt,x:f64,z:f64,top_x:f64,top_z:f64,cut:f64){
+        let delta=end-start;
+        let y=unit(delta);
+        let mut v=cp(X,y);
+        if dp(v,v)<1.0e-9 {v=cp(Z,y);}
+        let front=unit(v);
+        let along=Axes{base:a.at(start),x:a.dir(cp(y,front)),y:a.dir(y),z:a.dir(front)};
+        let ratio=(top_x*top_z/(x*z)).sqrt();
+        self.profile(along,m,ZERO,p(0.,size(delta),0.),x.max(top_x),z.max(top_z),
+                     (1./ratio).min(1.),ratio.min(1.),0.046+0.199*cut);
+    }
+    fn sole(&mut self,a:Axes,m:i32,l:f64,h:f64,w:f64,d:f64,cut:f64,sx:f64,sz:f64,dz:f64){
+        self.out.loft(Axes{y:a.z,z:a.y,..a},m,[l,0.,0.,w*0.5,d*0.5,cut],
+                      [h,0.,0.,w*0.5*sx,d*0.5*sz,cut]);
+        let item=self.last();
+        item.mid=item.mid+a.z*dz;
+    }
+    fn stripe(&mut self,a:Axes,m:i32,v:Pt,w:Pt,low:f64,high:f64,r:f64) {
+        self.out.shaft(a,m,lerp(v,w,low),lerp(v,w,high),r*self.s);
+    }
+    fn equipment(&mut self,r:&Rig,person:&Actor,near:bool,full:bool) {
+        let s=r.scale;
+        let a=r.root;
+        let coat=place(a,r.tunic);
+        if r.load {
+            self.fabric(coat,CARRY,p(0.,0.166,0.418),p(0.42,0.288,0.308));
+            self.fabric(coat,HARNESS,p(0.,0.231,0.419),p(0.428,0.032,0.312));
+            if near {
+                for f in [-1.,1.] {self.fabric(coat,BAND,p(0.12*f,0.166,0.419),p(0.021,0.319,0.313));}
+                self.fabric(coat,TAG,p(0.021,0.13,0.573),p(0.103,0.078,0.003));
+                for j in 0..3 {self.fabric(coat,LEG,p(0.012,0.143-0.016*j as f64,0.575),p(0.069,0.006,0.003));}
+            }
+        }else if person.action==Action::Direct {
+            for k in 0..2 {
+                let v=r.palm[k];
+                let d=unit(v-r.wrist[k])*s;
+                self.out.shaft(a,SEAL,v-d*0.067,v+d*0.137,s*0.024);
+                self.out.shaft(a,WARM,v+d*0.126,v+d*0.382,s*0.031);
+            }
+        }
+        if r.reader {
+            let slate=place(a,r.tablet);
+            self.fabric(slate,RIM,ZERO,p(0.234,0.169,0.016));
+            self.fabric(slate,VISOR,p(0.,0.,-0.008),p(0.214,0.151,0.004));
+            if near {
+                self.fabric(slate,POLY,p(0.,0.,0.009),p(0.204,0.141,0.003));
+                self.fabric(slate,SLEEVE,p(0.063,0.,-0.011),p(0.074,0.133,0.002));
+                self.fabric(slate,COLLAR,p(0.,0.,0.011),p(0.059,0.019,0.002));
+                if full {
+                    for j in 0..7 {
+                        let w=if j==0 {0.104}else if j%3!=0 {0.082}else{0.057};
+                        self.fabric(slate,if j==0 {REFLECT}else{TAG},p(0.012-0.5*w,0.056-0.017*j as f64,-0.011),p(w,0.003,0.001));
+                    }
+                }
+            }
+        }else if r.drink {
+            let cup=place(a,r.cup);
+            self.profile(cup,POLY,p(0.,-0.061*s,0.),p(0.,0.077*s,0.),0.038*s,0.038*s,0.819,1.,0.017);
+            if near {
+                self.rod(cup,BOOTS,p(0.,0.073,0.),p(0.,0.087,0.),0.041);
+                self.rod(cup,OCHER,p(0.,-0.037,0.),p(0.,0.033,0.),0.038);
+                if full {self.rod(cup,SEAL,p(0.,0.072,0.),p(0.,0.077,0.),0.043);}
+            }
+        }else if r.repair {
+            let h=r.palm[1];
+            self.out.shaft(a,STEEL,h,r.palm[0],s*0.025);
+            self.out.shaft(a,SEAL,h,h+r.tunic.z*(0.116*s),s*0.034);
+            self.out.shaft(a,STEEL,h+r.tunic.z*(0.112*s),h+r.tunic.z*(0.193*s),s*0.014);
+        }
+    }
+}
+
+pub fn citizen(out:&mut Kit,person:&Actor,t:f64,eye:Pt,seat:f64,g:&Gesture) {
+    let range=size(person.position-eye);
+    let chair=person.action==Action::Sit && g.footwell>0.;
+    if range>591. && !chair {distant(out,person,seat,true);return;}
+    let r=Rig::new(person,t,seat,g,true,range>118.);
+    let previous=out.identity;
+    out.identity=17+seed(person.id,11)%127;
+    Tailor{out,s:r.scale}.citizen(person,t,&r,chair,range);
+    out.identity=previous;
+}
+impl Tailor<'_> {
+    fn citizen(&mut self,person:&Actor,t:f64,r:&Rig,chair:bool,range:f64){
+        let s=r.scale;
+        let bulk=r.bulk;
+        let a=r.root;
+        let coat=place(a,r.tunic);
+        let head=place(a,r.head);
+        let tint=seed(person.id,person.variant)%31;
+        let pattern=seed(person.id,4819);
+        let trade=work(person);
+        let street=!r.seated && !trade && !r.load;
+        let long=street && pattern&15<5;
+        let bag=street && (pattern>>4)&15<3;
+        let scarf=if r.seated {tint%6==0 || tint%7==3}else{street && (pattern>>8)&15<4};
+        let sling=street && !bag && !long && (pattern>>12)&7==0;
+        let rain=street && !long && (pattern>>15)&7==0;
+        let short=if r.seated {tint%5<2}else{street && !long && !rain && (pattern>>18)&15<6};
+        let upper=jacket(tint,trade,pattern);
+        let shirt=if trade {LEG}else if tint%2!=0 {SLEEVE}else{COTTON};
+        let lower=if tint%5<2 {HARNESS}else if tint%2==1 {LEG}else{BAND};
+        let backpack=[HI,LEG,SLEEVE][(tint%3) as usize];
+        let glasses=if r.seated {tint%4==0}else{(pattern>>22)&7<(if trade {5}else{2})};
+        let helmet=trade && (pattern>>25)&7<6;
+        let cap=if r.seated {tint%6==1}else{!helmet && (pattern>>28)&7==0};
+        let middle=range<78.;
+        let near=range<29.;
+        let full=range<11.;
+        let fine=range<4.7;
+        if range>118. {
+            if chair {self.oval(coat,upper,p(0.,0.243,0.),p(0.461*bulk,0.690,0.293));}
+            else{self.oval(coat,upper,p(0.,0.205,0.),p(0.461*bulk,0.753,0.293));}
+            self.cloth(trade);
+            self.clay(head,p(0.,0.004,0.),p(0.185,0.27,0.198),0);
+            for k in 0..2 {
+                if chair {
+                    let hip=r.hip[k]-p(hand(k)*0.022*s,0.,0.);
+                    self.out.shaft(a,lower,hip,r.leg[k],s*0.075);
+                    self.out.shaft(a,lower,r.leg[k],r.ankle[k],s*0.057);
+                    self.oval(place(a,r.feet[k].shoe),BOOTS,p(0.,0.079,0.063),p(0.137,0.142,0.239));
+                }else{self.out.shaft(a,lower,r.ankle[k],r.hip[k],0.081*s);}
+            }
+            return;
+        }
+        let length=if r.seated {0.048}else if long {0.204}else if rain {0.122}else{0.067};
+        let spread=if long {0.230}else if rain {0.216}else{0.197};
+        let waist=if r.seated {0.15}else if trade {0.169}else{0.18};
+        let hem=if long {0.013*(TAU*person.gait as f64).sin()}else{0.};
+        let advance=if r.seated {0.}else{(r.leg[0].z+r.leg[1].z)*length/(0.99*s)};
+        let mut panel=if trade {10}else{7};
+        for (low,high,w,lo,hi,bulge) in [
+            (p(hem,-length,advance),p(0.,0.173,0.003),spread,1.,waist/spread,0.025),
+            (p(0.,0.171,0.003),p(0.,0.430,0.006),0.206,waist/0.206,1.,0.058),
+            (p(0.,0.428,0.006),p(0.,0.538,-0.005),0.206,1.,0.462,0.176)] {
+            self.profile(coat,upper,low*s,high*s,w*bulk*s,w*0.656*s,lo,hi,bulge);
+            self.tone(panel);
+            panel+=1;
+        }
+        if middle {
+            let u=(length-0.013)/(length+0.172);
+            self.oval(coat,lower,p(hem*(1.-u),-0.013,advance+(0.003-advance)*u),p(0.309*bulk,0.176,0.212));
+        }
+        let face=Face::new(person.id);
+        let style=face.style;
+        let curls=style%4==1;
+        let braid=style%5==0;
+        let beard=style%7==1;
+        if !middle {
+            self.clay(head,p(0.,0.003,0.),p(0.162,0.24,0.199),0);
+            self.clay(head,p(0.,0.068,-0.024),p(0.176,0.126,0.184),1);
+            if helmet || cap {self.oval(head,if helmet {OCHER}else{lower},p(0.,0.081,0.013),p(0.213,0.114,0.251));}
+        }else{
+            self.line(coat,p(0.,0.476,0.002),p(0.,0.653,0.03),0.058,0);
+            let beat=t*(0.248+0.0019*style as f64)+0.0001*(seed(person.id,1486)%10000) as f64;
+            let blink=1.-ease((frac(beat)-0.52).abs()*42.);
+            let syllable=r.voice*(0.51+0.31*(t*16.71).sin()+0.17*(t*23.94+style as f64).sin());
+            let scan=t*1.684+(seed(person.id,327)%511) as f64;
+            let fix=ease((frac(scan)-0.81)*5.26);
+            let glance=|k:f64|{
+                let a=(scan.floor()*9.21+k).sin();
+                let b=((scan.floor()+1.)*9.21+k).sin();
+                a+(b-a)*fix
+            };
+            let gx=(0.5+0.41*r.attention+0.196*glance(0.)).max(0.).min(1.);
+            let gy=(0.57+0.174*glance(73.)-(if r.reader {0.389}else{0.})).max(0.).min(1.);
+            let code=32+(0.5+15.*blink) as i32+16*(0.5+7.*syllable) as i32
+                        +128*(0.5+15.*gx) as i32+2048*(0.5+3.*gy) as i32;
+            self.profile(head,COTTON,p(0.,-0.114,0.034)*s,p(0.,0.061,-0.012)*s,
+                          (0.074+0.0013*(style%6) as f64)*s,face.depth()*s,face.jaw(),0.927,0.318);
+            self.tone(code);
+            self.clay(head,p(0.,0.014,-0.038),p(0.155,0.187,0.142),1);
+            self.clay(head,p(0.,0.059,-0.015),p(0.16,0.13,0.186),1);
+            if helmet {
+                let color=if tint%3!=0 {OCHER}else{COTTON};
+                self.oval(head,color,p(0.,0.094,-0.008),p(0.225,0.133,0.237));
+                self.oval(head,REINFORCE,p(0.,0.066,0.015),p(0.236,0.031,0.286));
+                self.oval(head,color,p(0.,0.072,0.019),p(0.239,0.037,0.295));
+                self.fabric(head,LEG,p(0.,0.114,0.095),p(0.067,0.029,0.017));
+                if full {
+                    for x in [-0.031,0.031] {
+                        let points=[p(x,0.1447,-0.073),p(x,0.1539,-0.038),p(x,0.1561,-0.003),p(x,0.1521,0.032),p(x,0.1408,0.066)];
+                        for j in 0..4 {self.rod(head,TAG,points[j],points[j+1],0.005);}
+                    }
+                    self.fabric(head,TAG,p(0.,0.114,0.107),p(0.029,0.018,0.006));
+                }
+            }else if cap {
+                self.oval(head,lower,p(0.,0.073,-0.015),p(0.193,0.116,0.212));
+                self.oval(head,lower,p(0.,0.047,0.079),p(0.172,0.026,0.173));
+                self.fabric(head,TAG,p(0.,0.083,0.086),p(0.051,0.019,0.016));
+            }else{
+                let side=if style%2!=0 {1.}else{-1.};
+                let parted=head.roll(0.216*side);
+                self.clay(parted,p(0.002*side,0.083,-0.022),p(0.17,if curls {0.138}else{0.115},0.184),1);
+                if curls || braid {self.clay(head,p(0.,0.011,-0.078),p(0.17,0.213,0.116),1);}
+                if braid {
+                    let w=0.029*(person.gait as f64*TAU).sin();
+                    self.clay(head,p(0.,0.023,-0.113),p(0.107,0.11,0.102),1);
+                    self.line(head,p(0.,-0.018,-0.111),p(w,-0.143,-0.126),0.027,1);
+                    self.line(head,p(w,-0.143,-0.126),p(w*1.41,-0.226,-0.151),0.019,1);
+                }else if style%3==2 {self.clay(head,p(0.02*side,-0.028,-0.101),p(0.124,0.126,0.094),1);}
+                if near {
+                    self.clay(parted,p(-0.011*side,0.087,0.032),p(0.141,0.089,0.097),1);
+                    if curls {
+                        for i in 0..6 {
+                            let x=(i as f64-2.5)*0.026;
+                            self.clay(parted,p(x,0.103-0.38*x.abs(),0.019+0.013*(i as f64*6.831).cos()),p(0.059,0.073,0.082),1);
+                        }
+                    }
+                }
+            }
+            if near {
+                self.profile(head,COTTON,p(0.,-0.041,0.096)*s,p(0.,0.023,0.067)*s,0.012*s,0.027*s,0.036,0.168,0.449);
+                self.tone(0);
+                if beard {self.clay(head,p(0.,-0.084,0.033),p(0.124,0.084,0.126),1);}
+                for side in [-1.,1.] {
+                    self.clay(head,p(side*0.075,-0.011,-0.011),p(0.021,0.054,0.033),0);
+                    self.clay(head,p(side*0.073,0.041,-0.028),p(0.022,0.083,0.117),1);
+                    if glasses {
+                        let shade=head.shift(p(side*0.034*s,0.009*s,0.098*s)).yaw(side*0.239);
+                        self.oval(shade,BOOTS,ZERO,p(0.068,0.046,0.017));
+                        self.oval(shade,VISOR,p(0.,-0.001,0.005),p(0.061,0.037,0.011));
+                        self.rod(head,BOOTS,p(side*0.064,0.019,0.088),p(side*0.078,0.009,-0.017),0.0035);
+                        self.rod(head,BOOTS,p(side*0.017,0.011,0.1),p(0.,0.015,0.101),0.0028);
+                    }
+                    if full {
+                        self.clay(head,p(side*0.082,-0.012,-0.006),p(0.011,0.036,0.021),2);
+                        self.clay(head,p(side*0.008,-0.032,0.095),p(0.015,0.013,0.018),0);
+                        if !helmet && !cap && style%5==2 {
+                            self.clay(head.roll(side*0.113),p(side*0.086,-0.039,-0.04),p(0.038,0.248,0.082),1);
+                        }
+                    }
+                }
+            }
+        }
+        if middle {
+            self.oval(coat,shirt,p(0.,0.535,0.007),p(0.189,0.071,0.156));
+            if scarf {
+                self.oval(coat.roll(0.131),shirt,p(0.062,0.53,0.024),p(0.237,0.109,0.193));
+                let fold=|q:&mut Self,v:Pt,w:Pt,x:f64,end:f64|{
+                    let lap=unit(w-v)*0.01;
+                    q.tailored(coat,shirt,(v-lap)*s,(w+lap)*s,x*s,0.018*s,end*s,0.017*s,0.27);
+                };
+                fold(self,p(-0.058,0.526,0.086),p(-0.038,0.486,0.137),0.031,0.037);
+                fold(self,p(-0.038,0.486,0.137),p(0.028,0.418,0.156),0.037,0.039);
+                self.oval(coat,shirt,p(0.026,0.418,0.155),p(0.091,0.051,0.041));
+                fold(self,p(0.028,0.418,0.156),p(0.053,0.302,0.148),0.039,0.042);
+                fold(self,p(0.053,0.302,0.148),p(0.075,0.131,0.121),0.042,0.046);
+            }
+            if trade || long {
+                let belt=coat.shift(p(0.,0.132*s,0.));
+                let width=waist+if r.seated {0.016}else if long {0.012}else{0.009};
+                self.profile(belt,BAND,p(0.,-0.019*s,0.),p(0.,0.014*s,0.),width*bulk*s,(width*0.656+0.006)*s,1.,0.984,0.018);
+                self.fabric(belt,STEEL,p(0.,0.,width*0.656+0.006),p(0.067,0.038,0.011));
+            }
+            if rain {self.oval(coat,upper,p(0.,0.489,-0.091),p(0.249,0.217,0.142));}
+            if sling {
+                let strap=|x:f64,y:f64,sign:f64|{
+                    let (bottom,top,curve,lo,hi,start,end,radius,side)=if y<0.172 {
+                        (spread,waist,0.025,-length,0.173,advance,0.003,spread,hem*(0.173-y)/(0.173-(-length)))
+                    }else if y>0.429 {
+                        (0.206,0.206*0.462,0.176,0.428,0.538,0.006,-0.005,0.206,0.)
+                    }else{
+                        (waist,0.206,0.058,0.171,0.430,0.003,0.006,0.206,0.)
+                    };
+                    let t=(y-lo)/(hi-lo);
+                    let a=x-side/bulk;
+                    let square=bottom*bottom*(1.-t)+top*top*t+4.*curve*radius*radius*t*(1.-t);
+                    let depth=0.656*(square-a*a).max(0.).sqrt();
+                    p(x*bulk,y,start+(end-start)*t+sign*(depth+0.002))
+                };
+                for sign in [-1.,1.] {
+                    let mut from=p(-0.146*bulk,0.519,-0.003);
+                    for to in [p(-0.142*bulk,0.501,0.073*sign),strap(-0.123,0.429,sign),strap(-0.045,0.346,sign),
+                               strap(0.046,0.241,sign),strap(0.114,0.162,sign),strap(0.157,0.088,sign),p(0.165,0.052,0.044)] {
+                        self.rod(coat,HARNESS,from,to,0.014);
+                        from=to;
+                    }
+                }
+                let pouch=coat.shift(p(0.14,0.026,0.067)*s).yaw(0.761);
+                self.oval(pouch,backpack,ZERO,p(0.22,0.209,0.092));
+                self.fabric(pouch,BAND,p(0.,0.018,0.036),p(0.164,0.067,0.027));
+                self.fabric(pouch,STEEL,p(0.,0.002,0.049),p(0.024,0.031,0.011));
+            }
+        }
+        if near && trade {
+            let pass=coat.shift(p(0.073*bulk,0.351,0.129)*s).yaw((0.257148664/bulk).atan()).pitch(0.099);
+            self.fabric(pass,TAG,ZERO,p(0.067,0.041,0.009));
+            self.fabric(pass,LEG,p(-0.007,0.01,0.005),p(0.044,0.004,0.002));
+            if full {for j in 0..4 {self.fabric(pass,LEG,p(-0.017+j as f64*0.011,-0.006,0.005),p(0.004,0.012,0.002));}}
+        }
+        if bag {
+            self.oval(coat,backpack,p(0.,0.283,-0.153),p(0.312,0.367,0.192));
+            self.fabric(coat,backpack,p(0.,0.259,-0.17),p(0.267,0.286,0.123));
+            if middle {
+                self.fabric(coat,BAND,p(0.,0.187,-0.23),p(0.257,0.137,0.042));
+                self.fabric(coat,backpack,p(0.,0.221,-0.256),p(0.247,0.083,0.012));
+                self.rod(coat,backpack,p(-0.138,0.421,-0.182),p(0.138,0.421,-0.182),0.047);
+                for side in [-1.,1.] {
+                    self.rod(coat,lower,p(side*0.146,0.421,-0.193),p(side*0.132,0.512,-0.083),0.022);
+                    self.rod(coat,lower,p(side*0.132,0.512,-0.083),p(side*0.126,0.532,0.066),0.021);
+                    self.rod(coat,lower,p(side*0.126,0.532,0.066),p(side*0.173,0.218,0.072),0.019);
+                    self.rod(coat,lower,p(side*0.173,0.218,0.072),p(side*0.151,0.188,-0.167),0.016);
+                    self.fabric(coat,lower,p(side*0.079,0.342,-0.247),p(0.023,0.18,0.018));
+                    self.fabric(coat,STEEL,p(side*0.079,0.327,-0.254),p(0.034,0.037,0.018));
+                }
+                if full {
+                    self.fabric(coat,TAG,p(0.,0.334,-0.253),p(0.078,0.036,0.012));
+                    self.fabric(coat,shirt,p(0.,0.337,-0.262),p(0.037,0.019,0.004));
+                    self.rod(coat,STEEL,p(-0.119,0.18,-0.249),p(0.121,0.18,-0.249),0.0031);
+                }
+            }
+        }
+        for k in 0..2 {
+            let side=hand(k);
+            let leg=r.leg[k];
+            let hip=r.hip[k]-p(side*0.022*s,0.,0.);
+            let ankle=r.ankle[k];
+            let elbow=r.elbow[k];
+            let wrist=r.wrist[k];
+            let palm=r.palm[k];
+            let mut shoulder=r.shoulder[k];
+            if r.seated {shoulder.x=side*(side*shoulder.x).min(0.268-0.0775*s);}
+            let sole=place(a,r.feet[k].shoe);
+            if !middle {
+                self.out.shaft(a,lower,hip,leg,s*0.075);
+                self.out.shaft(a,lower,leg,ankle,s*0.057);
+                self.out.shaft(a,upper,shoulder,elbow,s*0.064);self.cloth(trade);
+                self.out.shaft(a,upper,elbow,palm,s*0.046);self.cloth(trade);
+                self.oval(sole,BOOTS,p(0.,0.079,0.063),p(0.137,0.142,0.239));
+                continue;
+            }
+            if !r.seated {
+                let back=|v:Pt|local(r.tunic,v-r.tunic.base)*(1./s);
+                let h=back(hip);
+                let d=unit(back(leg)-h);
+                let dy=d.y.min(-0.49);
+                let y2=dy*dy;
+                let center=|y:f64|p(h.x+d.x*((y-h.y)/dy),y,h.z+d.z*((y-h.y)/dy))*s;
+                let u=y2+d.x*d.x;
+                let v=y2+d.z*d.z;
+                let radius=0.103*s*((1.+(d.x*d.z).abs()/(u*v).sqrt())/y2).sqrt();
+                let mut tuck=center(0.116);
+                tuck.x=tuck.x.max(-0.094*s).min(0.094*s);
+                tuck.z=tuck.z.max(-0.047*s).min(0.047*s);
+                self.profile(coat,upper,center(-length),tuck,radius*u.sqrt(),radius*v.sqrt(),0.96,0.29,0.357);
+                self.cloth(trade);
+            }
+            self.tailored(a,lower,hip,leg,s*0.093,s*0.094,s*0.062,s*0.069,0.52);
+            self.tailored(a,lower,leg,ankle,s*0.065,s*0.073,s*0.041,s*0.046,0.84);
+            self.oval(a,lower,leg*(1./s),p(0.127,0.142,0.136));
+            if short {
+                let cuff=lerp(shoulder,elbow,0.651);
+                self.tailored(a,upper,shoulder,cuff,s*0.072,s*0.077,s*0.061,s*0.059,0.41);
+                self.cloth(trade);
+                self.out.shaft(a,COTTON,cuff,elbow,0.047*s);self.tone(0);
+                self.tailored(a,COTTON,elbow,wrist,0.042*s,0.042*s,0.027*s,0.028*s,0.54);self.tone(0);
+                self.clay(a,elbow*(1./s),p(0.092,0.094,0.091),0);
+            }else{
+                self.tailored(a,upper,shoulder,elbow,s*0.071,s*0.074,s*0.047,s*0.051,0.44);self.cloth(trade);
+                self.tailored(a,upper,elbow,wrist,s*0.051,s*0.051,s*0.034,s*0.035,0.57);self.cloth(trade);
+                self.oval(a,upper,elbow*(1./s),p(0.101,0.104,0.104));self.cloth(trade);
+                self.stripe(a,shirt,elbow,wrist,0.869,1.017,0.037);
+                if trade {self.stripe(a,REFLECT,shoulder,elbow,0.412,0.523,0.071);}
+            }
+            if !r.seated && r.free_arms!=0. {
+                let up=unit(shoulder-elbow);
+                let front=unit(cp(r.tunic.x,up));
+                let sleeve=Axes{base:a.at(shoulder),x:a.dir(cp(up,front)),y:a.dir(up),z:a.dir(front)};
+                let room=r.free_arms;
+                self.oval(sleeve,upper,p(0.,-0.041,-0.002)*room,lerp(p(0.155,0.155,0.155),p(0.151,0.224,0.164),room));
+                self.cloth(trade);
+                let mut yoke=coat.roll(-side*(0.337-0.074*room));
+                let tucked=coat.roll(-side*0.337).at(p(side*(0.138*bulk-0.151),0.469,0.002)*s);
+                yoke.base=lerp(tucked,coat.at(p(side*0.132*bulk,0.463,-0.002)*s),room);
+                self.oval(yoke,upper,ZERO,lerp(p(0.199,0.121,0.161),p(0.216,0.124,0.173),room));
+                self.cloth(trade);
+            }else{
+                self.oval(a,upper,shoulder*(1./s),p(0.155,0.155,0.155));self.cloth(trade);
+                self.oval(coat.roll(-side*0.337),upper,p(side*(0.138*bulk-0.151),0.469,0.002),p(0.199,0.121,0.161));
+                self.cloth(trade);
+            }
+            let grip=r.drink && k==1;
+            let contact=if grip {palm+r.cup.x*(0.013*s)}else if r.reader {r.tablet.at(p(side*0.138,-0.024,0.006)*s)}else{palm};
+            self.out.shaft(a,if trade {GLOVE}else{COTTON},wrist,contact,0.028*s);
+            self.last().kind=2;
+            self.last().half.y+=0.023*s;
+            if !trade {self.tone(0);}
+            let holding=|item:Axes|place(a,Axes{base:contact,x:item.y*side,y:item.x*(-side),z:item.z});
+            let palm_frame=if grip {holding(r.cup)}else if r.reader {holding(r.tablet)}
+                else{ship::axes(a.at(palm),a.dir(palm-wrist),a.dir(p(-side,0.,0.01)))};
+            if trade {self.oval(palm_frame,GLOVE,p(0.,0.,-0.013),p(0.086,0.059,0.096));}
+            else{self.clay(palm_frame,p(0.,0.,-0.013),p(0.076,0.046,0.09),0);}
+            self.oval(sole,BOOTS,p(0.,0.077,0.021),p(0.122,0.132,0.207));
+            self.oval(sole,if trade {REINFORCE}else{lower},p(0.,0.057,0.091),p(0.119,0.083,0.176));
+            self.sole(sole,if trade {SEAL}else if tint%2!=0 {COTTON}else{BOOTS},0.,0.031*s,0.122*s,0.278*s,0.451,0.98,0.98,0.045*s);
+            if !near {continue;}
+            self.stripe(a,lower,leg,ankle,0.792,0.9,0.056);
+            self.stripe(a,LEG,leg,ankle,0.916,0.973,0.051);
+            if trade {
+                self.stripe(a,REFLECT,leg,ankle,0.663,0.744,0.061);
+                self.stripe(a,BOOTS,leg,ankle,0.833,1.08,0.067);
+            }
+            for j in [0.,1.,2.] {
+                self.fabric(sole,LACE,p(0.,0.11-j*0.009,0.091+j*0.021),p(0.081,0.009,0.008));
+                if full && j<2. {self.stripe(a,lower,hip,leg,0.719+j*0.067,0.745+j*0.067,0.076);}
+            }
+            if !full {continue;}
+            let cuff=ship::axes(a.at(lerp(elbow,wrist,0.886)),a.dir(wrist-elbow),a.dir(Z));
+            if side<0. {
+                self.rod(cuff,LEG,ZERO,p(0.,0.,0.032),0.043);
+                self.oval(cuff,PORT,p(0.039,0.,0.011),p(0.013,0.044,0.041));
+                self.oval(cuff,VISOR,p(0.046,0.,0.011),p(0.004,0.039,0.037));
+            }
+            self.fingers(r,palm_frame,side,trade,grip,fine,t);
+        }
+        self.equipment(r,person,near,full);
+    }
+    fn fingers(&mut self,r:&Rig,a:Axes,side:f64,trade:bool,grip:bool,fine:bool,t:f64){
+        let s=r.scale;
+        let identity=self.out.identity;
+        let mut finger=|start:Pt,end:Pt,radius:f64|{
+            if trade {self.rod(a,GLOVE,start,end,radius);}
+            else{self.line(a,start,end,radius,0);}
+            let bone=self.last();
+            bone.kind=2;
+            bone.half.y+=1.33*radius*s;
+        };
+        if grip {
+            let wrap=|x:f64,turn:f64,radius:f64|p(x,0.056-radius*turn.cos(),radius*turn.sin()-0.003);
+            for i in [0.0f64,1.,2.,3.] {
+                let x=(i-1.5)*0.0176;
+                let angle=0.772-0.052*(i-1.).abs();
+                finger(wrap(x,0.084,0.051),wrap(x,angle+0.084,0.051),0.0097);
+                finger(wrap(x,angle+0.084,0.051),wrap(x,2.*angle+0.084,0.049),0.0086);
+            }
+            finger(wrap(0.021,-0.231,0.057),wrap(0.033,-0.914,0.054),0.014);
+            if fine {finger(wrap(0.033,-0.914,0.054),wrap(0.032,-1.524,0.051),0.0116);}
+        }else if r.reader {
+            for i in [0.0f64,1.,2.,3.] {
+                let x=(i-1.5)*0.0176;
+                let reach=0.064-0.006*(i-1.).abs();
+                finger(p(x,0.006,0.017),p(x,0.038,0.014),0.0097);
+                finger(p(x,0.038,0.014),p(x,reach,0.013),0.0086);
+            }
+            finger(p(0.016*side,0.,-0.030),p(0.033*side,0.023,-0.031),0.014);
+            if fine {finger(p(0.033*side,0.023,-0.031),p(0.047*side,0.034,-0.027),0.0116);}
+        }else{
+            let mut curl=if r.load {0.043}else{0.028};
+            if r.free_arms!=0. {curl-=0.007*r.free_arms*(1.-(0.91*t+identity as f64+side).sin());}
+            for i in [0.0f64,1.,2.,3.] {
+                let x=(i-1.5)*0.0176;
+                let reach=0.067-0.006*(i-1.).abs();
+                finger(p(x,0.,0.012),p(x,0.013,reach),0.0097);
+                finger(p(x,0.013,reach),p(x,curl,reach-0.009),0.0086);
+            }
+            finger(p(0.021*side,0.014,-0.027),p(0.041*side,0.026,0.011),0.014);
+            if fine {finger(p(0.041*side,0.026,0.011),p(0.027*side,0.03,0.032),0.0116);}
+        }
+    }
+}
+
+pub fn seated(out:&mut Kit,a:Axes,passenger:u32,perceived:f64,narrow:bool,time:f64) {
+    let actor=Actor{id:passenger&0x07ffffff,variant:variant(passenger),action:Action::Sit,
+                    phase:((passenger&255) as f64*(1./255.)) as f32,..Actor::default()};
+    let mut g=Gesture::default();
+    if narrow {g.footwell=0.309;}
+    let chair=a.shift(p(0.,0.414,if narrow {0.084}else{0.086}));
+    let first=out.parts.len();
+    citizen(out,&actor,time,p(perceived,0.,0.),0.444,&g);
+    for f in &mut out.parts[first..] {
+        transform(chair,f);
+        f.origin=if f.origin<=-33000. {5300000.+(-33000.-f.origin)}else{5300016.};
+    }
+}
+
+pub fn cabin(out:&mut Kit,place:Axes,token:u32,seated:bool,speed:f32,phase:f32,sharing:f32,seconds:f64) {
+    let actor=Actor{id:token,variant:token.wrapping_mul(0x7feb352d),
+        action:if seated {Action::Sit}else{Action::Travel},
+        phase:(token%97) as f32*(1.0f32/97.),speed,gait:phase,..Actor::default()};
+    let mut g=Gesture::default();
+    if speed>0. || sharing>0. {
+        let v=place.base;
+        let r2=v.x*v.x+v.z*v.z;
+        if r2>=2.67*2.67 && r2<=3.17*3.17 {
+            let across=dp(v,place.z).abs();
+            let bend=1.-ease((across-0.025)/0.53);
+            g.curvature=(bend*dp(v,place.x)/r2) as f32;
+            let r=r2.sqrt();
+            g.across=p(dp(v,place.x)/r,0.,dp(v,place.z)/r);
+            g.low=2.331-r;
+            g.high=3.36-r;
+            let d=(0.923879532511*v.x-0.382683432365*v.z).abs();
+            g.guide=ease((d-0.11)/0.42);
+            g.narrow=sharing as f64*ease(((r-2.9235).abs()-0.085)/0.115);
+            g.turn_to(if r<2.9235 {1.}else{-1.});
+        }
+    }
+    if seated {g.footwell=0.37;}
+    let first=out.parts.len();
+    citizen(out,&actor,seconds,p(7.,0.,0.),0.455,&g);
+    for f in &mut out.parts[first..] {
+        transform(place,f);
+        f.skin=(f.skin&63)+(token as i32).wrapping_mul(64);
+    }
+}
+
+pub fn person(out:&mut Kit,person:&Actor,t:f64,eye:Pt,protected:bool,seat:f64,g:&Gesture) {
+    let range=size(person.position-eye);
+    if range>591. {distant(out,person,seat,false);return;}
+    let r=Rig::new(person,t,seat,g,false,range>126.);
+    let previous=out.identity;
+    out.identity=17+seed(person.id,11)%127;
+    Tailor{out,s:r.scale}.suit(person,&r,protected,range);
+    out.identity=previous;
+}
+impl Tailor<'_> {
+    fn suit(&mut self,person:&Actor,r:&Rig,protected:bool,range:f64) {
+        let s=r.scale;
+        let bulk=r.bulk;
+        let a=r.root;
+        let coat=place(a,r.tunic);
+        let head=place(a,r.head);
+        let tint=seed(person.id,person.variant)%9;
+        let upper=pressure(tint);
+        let trim=if tint==7 {HI}else if tint%2!=0 {SLEEVE}else{OCHER};
+        let lower=if tint%3==0 {LEG}else{upper};
+        let shell=if tint==1 {HI}else{SHELL};
+        let near=range<44.;
+        let full=range<13.;
+        let fine=range<5.5;
+        if range>126. {
+            self.oval(coat,upper,p(0.,0.216,0.),p(0.51*bulk,0.728,0.321));
+            self.oval(head,shell,p(0.,0.004,0.),p(0.29,0.315,0.309));
+            for k in 0..2 {self.out.shaft(a,lower,r.ankle[k],r.hip[k],0.097*s);}
+            return;
+        }
+        self.profile(coat,upper,p(0.,-0.088,-0.007)*s,p(0.,0.236,0.008)*s,0.182*bulk*s,0.133*s,0.873,0.779,0.295);
+        self.profile(coat,upper,p(0.,0.177,0.006)*s,p(0.,0.527,0.)*s,0.207*bulk*s,0.149*s,0.716,0.876,0.318);
+        self.profile(coat,upper,p(0.,0.44,0.)*s,p(0.,0.561,0.)*s,0.211*bulk*s,0.139*s,0.978,0.534,0.183);
+        self.oval(head,shell,p(0.,0.004,0.),p(0.29,0.315,0.309));
+        self.oval(head,RIM,p(0.,0.004,0.049),p(0.279,0.271,0.272));
+        self.oval(head,GOLD,p(0.,0.007,0.063),p(0.264,0.238,0.271));
+        self.rod(coat,COLLAR,p(0.,0.521,0.),p(0.,0.571,0.),0.123);
+        if near {
+            self.rod(coat,SEAL,p(0.,0.522,0.),p(0.,0.534,0.),0.132);
+            self.rod(coat,RIM,p(0.,0.551,0.),p(0.,0.565,0.),0.129);
+            self.rod(coat,BAND,p(0.,0.135,0.),p(0.,0.194,0.),0.158*bulk);
+            self.fabric(coat,HARNESS,p(0.,0.167,0.118),p(0.202,0.061,0.063));
+            self.fabric(coat,PORT,p(0.,0.165,0.154),p(0.073,0.046,0.023));
+            self.fabric(coat,SEAL,p(0.,0.398,0.138),p(0.228,0.119,0.078));
+            self.fabric(coat,POLY,p(0.,0.405,0.159),p(0.213,0.108,0.056));
+            self.fabric(coat,VISOR,p(-0.025,0.418,0.191),p(0.106,0.054,0.017));
+            self.fabric(coat,TAG,p(0.067,0.441,0.193),p(0.038,0.017,0.013));
+            if full {
+                self.fabric(coat,LAMP,p(-0.059,0.429,0.2),p(0.016,0.005,0.002));
+                self.fabric(coat,ROUTE,p(-0.046,0.417,0.2),p(0.044,0.003,0.002));
+                self.fabric(coat,HI,p(0.,0.405,0.2),p(0.01,0.003,0.002));
+                for j in 0..4 {
+                    self.fabric(coat,if j==2 {OCHER}else{BAND},p(0.033*j as f64-0.049,0.372,0.194),p(0.021,0.009,0.011));
+                }
+                self.fabric(coat,SEAL,p(0.,0.276,0.138),p(0.156,0.009,0.021));
+                self.fabric(coat,TAG,p(0.,0.295,0.141),p(0.156,0.031,0.013));
+                for j in 0..15 {
+                    if seed(person.id,j)%6!=0 {
+                        self.fabric(coat,SEAL,p((j as f64-7.)*0.0085,0.296,0.149),p(0.0028+0.0008*(j%3) as f64,0.021,0.0021));
+                    }
+                }
+            }
+        }
+        if protected && !r.seated {
+            self.fabric(coat,REINFORCE,p(0.,0.343,-0.178),p(0.306,0.414,0.16));
+            self.fabric(coat,SHELL,p(0.,0.346,-0.216),p(0.277,0.396,0.13));
+            if near {
+                self.fabric(coat,BAND,p(0.,0.317,-0.282),p(0.228,0.074,0.019));
+                self.fabric(coat,HI,p(0.,0.358,-0.286),p(0.241,0.016,0.013));
+                self.fabric(coat,VENT,p(0.,0.469,-0.285),p(0.225,0.074,0.021));
+                self.fabric(coat,LAMP,p(0.,0.552,-0.211),p(0.044,0.023,0.032));
+                for side in [-1.,1.] {
+                    let x=side*0.144;
+                    self.rod(coat,PORT,p(x,0.16,-0.209),p(x,0.471,-0.209),0.043);
+                    self.rod(coat,SEAL,p(x,0.183,-0.209),p(x,0.211,-0.209),0.046);
+                    self.rod(coat,BAND,p(x,0.415,-0.209),p(x,0.437,-0.209),0.046);
+                    self.oval(coat,POLY,p(x,0.471,-0.209),p(0.086,0.072,0.086));
+                    if full {
+                        let mut q=p(x,0.183,-0.206);
+                        for j in 1..=9 {
+                            let v=j as f64/9.;
+                            let turn=(v*TAU*0.5).sin();
+                            let at=p(x+side*0.043*turn,0.183-0.091*turn+0.028*v,-0.206+0.297*v);
+                            self.rod(coat,SEAL,q,at,0.0147);
+                            self.oval(coat,REINFORCE,at,p(0.032,0.032,0.032));
+                            q=at;
+                        }
+                        self.oval(coat,PORT,q,p(0.056,0.05,0.058));
+                    }
+                }
+            }
+        }
+        for k in 0..2 {
+            let side=hand(k);
+            let hip=r.hip[k];
+            let ankle=r.ankle[k];
+            let leg=r.leg[k];
+            let shoulder=r.shoulder[k];
+            let elbow=r.elbow[k];
+            let wrist=r.wrist[k];
+            let palm=r.palm[k];
+            let sole=place(a,r.feet[k].shoe);
+            if range>70. {
+                self.out.shaft(a,lower,hip,leg,s*0.077);
+                self.out.shaft(a,lower,leg,ankle,s*0.068);
+                self.out.shaft(a,upper,shoulder,elbow,s*0.064);
+                self.out.shaft(a,upper,elbow,palm,s*0.052);
+                self.fabric(sole,BOOTS,p(0.,0.056,0.046),p(0.139,0.11,0.286));
+                continue;
+            }
+            self.tailored(a,lower,hip,leg,s*0.09,s*0.105,s*0.067,s*0.072,0.27);
+            self.tailored(a,lower,leg,ankle,s*0.074,s*0.081,s*0.061,s*0.055,0.27);
+            self.oval(a,lower,hip*(1./s),p(0.19,0.188,0.19));
+            self.oval(a,REINFORCE,leg*(1./s),p(0.148,0.143,0.167));
+            self.tailored(a,upper,shoulder,elbow,s*0.087,s*0.078,s*0.054,s*0.056,0.27);
+            self.tailored(a,upper,elbow,wrist,s*0.063,s*0.063,s*0.044,s*0.043,0.27);
+            self.oval(a,upper,shoulder*(1./s),p(0.171,0.166,0.169));
+            self.oval(a,REINFORCE,elbow*(1./s),p(0.118,0.123,0.119));
+            self.oval(a,GLOVE,palm*(1./s),p(0.094,0.13,0.108));
+            self.oval(sole,BOOTS,p(0.,0.103,0.057),p(0.157,0.171,0.245));
+            self.oval(sole,REINFORCE,p(0.,0.079,0.095),p(0.151,0.113,0.178));
+            self.sole(sole,SEAL,0.,0.053*s,0.144*s,0.278*s,0.36,1.,1.,0.045*s);
+            self.sole(sole,REINFORCE,0.048*s,0.078*s,0.142*s,0.267*s,0.335,0.964,0.95,0.044*s);
+            if !near {continue;}
+            for (mat,u,v,radius) in [(RIM,0.77,0.867,0.075),(SEAL,0.866,0.928,0.074),
+                                      (BOOTS,0.916,1.077,0.077),(trim,0.62,0.686,0.078),(REFLECT,0.69,0.746,0.077)] {
+                self.stripe(a,mat,leg,ankle,u,v,radius);
+            }
+            self.stripe(a,REINFORCE,hip,leg,0.575,0.641,0.084);
+            self.stripe(a,trim,shoulder,elbow,0.177,0.408,0.081);
+            self.stripe(a,REFLECT,shoulder,elbow,0.406,0.469,0.074);
+            self.stripe(a,COLLAR,elbow,wrist,0.798,0.856,0.055);
+            self.stripe(a,SEAL,elbow,wrist,0.86,0.956,0.054);
+            self.stripe(a,GLOVE,wrist,palm,-0.12,0.816,0.047);
+            let thigh=ship::axes(a.at(lerp(hip,leg,0.424)),a.dir(leg-hip),a.dir(Z));
+            self.fabric(thigh,REINFORCE,p(side*0.081,0.,0.),p(0.041,0.118,0.15));
+            self.fabric(thigh,upper,p(side*0.098,0.004,0.),p(0.034,0.112,0.132));
+            self.fabric(thigh,BAND,p(side*0.119,0.,-0.027),p(0.016,0.126,0.024));
+            let shin=ship::axes(a.at(leg),a.dir(ankle-leg),a.dir(Z));
+            self.oval(shin,BAND,p(0.,0.059,0.013),p(0.118,0.08,0.157));
+            self.oval(shin,POLY,p(0.,0.082,0.021),p(0.104,0.036,0.127));
+            let arm=ship::axes(a.at(lerp(shoulder,elbow,0.292)),a.dir(elbow-shoulder),a.dir(Z));
+            self.fabric(arm,TAG,p(side*0.08,0.004,0.002),p(0.013,0.079,0.056));
+            self.rod(head,SEAL,p(side*0.119,0.008,0.006),p(side*0.152,0.008,0.006),0.067);
+            self.rod(head,shell,p(side*0.148,0.008,0.006),p(side*0.163,0.008,0.006),0.058);
+            self.rod(head,PORT,p(side*0.161,0.008,0.006),p(side*0.167,0.008,0.006),0.039);
+            self.fabric(head,HARNESS,p(side*0.117,0.091,0.064),p(0.053,0.053,0.106));
+            self.oval(head,LAMP,p(side*0.117,0.091,0.12),p(0.035,0.037,0.019));
+            if !full {continue;}
+            for j in [0.,1.,2.] {
+                let v=0.55+j*0.061;
+                self.stripe(a,REINFORCE,shoulder,elbow,v,v+0.057,0.075-j*0.0023);
+                self.stripe(a,upper,elbow,wrist,0.18+0.074*j,0.215+0.074*j,0.064-j*0.002);
+                self.stripe(a,lower,hip,leg,0.714+0.075*j,0.747+0.075*j,0.085-j*0.003);
+                self.stripe(a,LEG,leg,ankle,0.18+0.046*j,0.21+0.046*j,0.083-j*0.0018);
+                self.fabric(sole,LACE,p(0.,0.029,0.048+j*0.035),p(0.141,0.017,0.021));
+                self.fabric(sole,REINFORCE,p(0.,0.153-j*0.011,0.089+j*0.023),p(0.129,0.018,0.012));
+            }
+            self.fabric(sole,BOOTS,p(0.,0.044,-0.08),p(0.134,0.064,0.034));
+            self.fabric(sole,LACE,p(side*0.072,0.082,-0.006),p(0.019,0.025,0.13));
+            self.rod(head,BAND,p(side*0.164,0.011,0.),p(side*0.173,0.011,0.),0.027);
+            self.rod(head,SEAL,p(side*0.115,-0.043,0.044),p(side*0.096,-0.09,0.154),0.012);
+            if fine {
+                let frame=ship::axes(a.at(palm),a.dir(palm-wrist),a.dir(p(-side,0.,0.01)));
+                for i in [0.0f64,1.,2.,3.] {
+                    let u=(i-1.5)*0.0219;
+                    let to=p(u+0.003*side,0.004,0.062);
+                    self.rod(frame,GLOVE,p(u,0.,0.016),to,0.0144);
+                    let h=p(to.x,0.019,0.079-0.007*(i-1.).abs());
+                    self.rod(frame,GLOVE,to,h,0.0132);
+                    self.oval(frame,REINFORCE,h,p(0.026,0.03,0.027));
+                    self.rod(frame,GLOVE,h,p(to.x,0.041,0.067-0.007*(i-1.).abs()),0.012);
+                }
+                self.rod(frame,GLOVE,p(-0.02,0.029,-0.021),p(-0.047,0.049,0.015),0.019);
+                self.rod(frame,REINFORCE,p(-0.047,0.049,0.015),p(-0.02,0.061,0.041),0.016);
+                for j in 0..5 {
+                    let theta=TAU*j as f64/5.;
+                    self.oval(head,BAND,p(side*0.164,0.008+0.049*theta.sin(),0.006+0.049*theta.cos()),p(0.012,0.011,0.011));
+                }
+            }
+        }
+        self.equipment(r,person,near,full);
+    }
+}
+
+// Remote visitors use ordinary ship pigments for suits and a reserved
+// garment address for casual clothes. The upper-bit tags stay out of IDs.
+const WALK:i32=1<<28;
+const RELATIVE:i32=1<<30;
+const LOCAL:i32=1<<29;
+const MARK:i32=0xc00000;
+const LUNAR:Pt=Pt{x:0.5613363236699855,y:0.6081143506424843,z:-0.5613363236699855};
+
+pub fn traveller(out:&mut Kit,near:i32,eye:Pt,id:i32,mode:[f32;3],position:Pt,time:f64)->bool {
+    if id&WALK==0 || !(mode[0]>=2. && mode[0]<=9.) {return false;}
+    let tag=2*(0.5*mode[0]) as i32;
+    if mode[0]>tag as f32+1. {return false;}
+    if tag==2 && (near<0 || near>4 || near==1) {return true;}
+    let up=if tag==2 {unit(eye+position*1.0e-6)}else if tag==6 {LUNAR*(-1.)}else{LUNAR};
+    let east=unit(cp(if up.y.abs()<0.82 {Y}else{X},up));
+    let south=cp(east,up);
+    // The incoming heading is a float. Round both trig results before
+    // using them with the metre-space basis in double precision.
+    let facing=east*(mode[2].sin() as f64)+south*(mode[2].cos() as f64);
+    let feet=position-up*(if tag==2 {1.77}else if tag==4 {1.61}else{1.397});
+    let token=(id as u32&65535)+if tag<6 {0x10000}else{0x07000000};
+    let mut peer=Actor{id:token,gait:mode[0]-tag as f32,speed:mode[1],..Actor::default()};
+    let origin=ship::axes(feet,facing,up);
+    let observer=p(size(position),0.,0.);
+    let first=out.parts.len();
+    let pose=Gesture::default();
+    if tag==2 {
+        person(out,&peer,time,observer,true,0.444,&pose);
+    }else{
+        if tag==4 {
+            peer.variant=token.wrapping_mul(0x7feb352d);
+            peer.phase=(token%97) as f32*(1.0f32/97.);
+        }else{
+            peer.variant=variant(token);
+            peer.phase=(peer.variant&255) as f32*(1.0f32/256.);
+        }
+        citizen(out,&peer,time,observer,0.444,&pose);
+    }
+    let suit=[ship::ENAMEL,ship::GRAPHITE,ship::TITANIUM,ship::CAUTION,ship::BRASS,
+        ship::CARBON,ship::CERULEAN,ship::CERULEAN,ship::FILM,ship::GOLD,ship::GRAPHITE,
+        ship::THERMAL,ship::TITANIUM,ship::ENAMEL,ship::GRAPHITE,ship::CARBON,ship::ENAMEL,
+        ship::BRASS,ship::COMPOSITE,ship::LAMP_ICE,ship::TITANIUM,ship::THERMAL,ship::CARBON,ship::GRAPHITE];
+    for f in &mut out.parts[first..] {
+        transform(origin,f);
+        let cloth=(f.skin&63)-COTTON;
+        if cloth<0 || cloth>PORT-COTTON {
+            f.skin=ship::ENAMEL;
+        }else if tag==2 {
+            f.skin=suit[cloth as usize];
+        }else{
+            let wearer=if tag==4 {token as i32}else{f.skin>>6};
+            f.skin=wearer*64+ship::FABRIC;
+            let mark=if f.origin<=-33000. {-33000.-f.origin}else{16.};
+            f.origin=(MARK+cloth*16384) as f32+mark;
+        }
+    }
+    true
+}
+
+fn word(q:&[u8],i:usize)->i32 {i32::from_le_bytes([q[i],q[i+1],q[i+2],q[i+3]])}
+fn number(q:&[u8],i:usize)->f32 {f32::from_bits(word(q,i) as u32)}
+fn triple(q:&[u8],i:usize)->[f32;3] {[number(q,i),number(q,i+4),number(q,i+8)]}
+fn point(v:[f32;3])->Pt {p(v[0] as f64,v[1] as f64,v[2] as f64)}
+fn double(q:&[u8],i:usize)->f64 {
+    f64::from_le_bytes([q[i],q[i+1],q[i+2],q[i+3],q[i+4],q[i+5],q[i+6],q[i+7]])
+}
+fn seconds(q:&[u8])->f64 {
+    let count=word(q,64);
+    let tag=word(q,704);
+    let t=number(q,8) as f64;
+    if count<16 && (tag==0x31544f4d || tag==0x31534d54) {
+        t+(number(q,680) as f64+number(q,684) as f64)
+    }else{t}
+}
+fn eye(q:&[u8])->Pt {p(double(q,712),double(q,720),double(q,728))}
+fn finite(a:[f32;3])->bool {a[0].is_finite() && a[1].is_finite() && a[2].is_finite()}
+
+// Add only free-position walkers. Passenger tags with negative X belong
+// to the corresponding rail or spindle deck so they remain in its frame.
+pub fn forms(q:&[u8],by_pixel:bool,paths:bool)->Option<Vec<Form>> {
+    if q.len()<736 {return None;}
+    let (w,h,count)=(word(q,0),word(q,4),word(q,64));
+    let tan=number(q,12);
+    if w!=1920 || h!=1080 || count<0 || count>16 || !(tan>0. && tan<=0.55) {return None;}
+    let near=word(q,708);
+    let observer=eye(q);
+    let clock=seconds(q);
+    if !clock.is_finite() || !finite(triple(q,16)) || !finite(triple(q,28)) ||
+       !finite(triple(q,40)) || !finite(triple(q,52)) {return None;}
+    let facing=point(triple(q,28));
+    let mut out=Kit{parts:Vec::new(),identity:0,focal:0.5*h as f64/tan as f64};
+    for k in 0..count as usize {
+        let start=68+40*k;
+        let id=word(q,start+36);
+        if id&(WALK|RELATIVE)!=(WALK|RELATIVE) {continue;}
+        if near== -2 && id&LOCAL==0 {continue;}
+        let mode=triple(q,start+24);
+        if !(mode[0]>=2. && mode[0]<=9.) {continue;}
+        let at=triple(q,start);
+        if !finite(at) || !finite(mode) {return None;}
+        let pos=point(at)*1.0e6;
+        let distance=size(pos);
+        if by_pixel {
+            if h as f64*0.5/(distance.max(1.0e-9)*tan as f64)<=0.25 {continue;}
+        }else if distance>56000. {continue;}
+        if dp(pos,facing)< -12. && (!paths || distance>700.) {continue;}
+        if near== -2 && distance<0.0000116f32 as f64*1.0e6 {continue;}
+        if mode[0]<=3. && !(observer.x.is_finite() && observer.y.is_finite() && observer.z.is_finite()) {return None;}
+        traveller(&mut out,near,observer,id,mode,pos,clock);
+    }
+    Some(out.parts)
+}
+
+// Garment shader. Matching local coordinates and material IDs survive
+// in the ray payload after the body moves between vehicle and platform.
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use crate::math::{F,V,U,M,add,blend,cross,dot,f,gray,mix,mul,sat,scale,select,sine,smooth,sq,vec3};
+use crate::station::Surface;
+
+fn normal(n:V)->V {scale(n,f(1.)/dot(n,n).simd_max(f(1.0e-9)).sqrt())}
+fn masked(a:F,m:M)->F {m.select(a,f(0.))}
+fn random(id:F,k:u32)->F {
+    let v=id.cast::<i32>().cast::<u32>()^U::splat(k);
+    let v=(v^(v>>U::splat(16)))*U::splat(0x7feb352d);
+    let v=(v^(v>>U::splat(15)))*U::splat(0x846ca68b);
+    let v=v^(v>>U::splat(16));
+    (v>>U::splat(8)).cast::<i32>().cast::<f32>()*f(5.960464478e-8)
+}
+
+pub fn tailoring(s:&Surface,mark:F,id:F,size:F,color:&mut V,metal:&mut F,rough:&mut F) {
+    let work=mark.simd_gt(f(9.5));
+    let close=mark.simd_gt(f(6.5))&mark.simd_lt(f(12.5))&size.simd_lt(f(0.061));
+    if !close.any() {return;}
+    let h=s.extents;
+    let q=s.coordinates;
+    let x=q.x/h.x.simd_max(f(0.001));
+    let y=q.y/h.y.simd_max(f(0.001));
+    let u=x.abs();
+    let panel=work.select(mark-f(10.),mark-f(7.));
+    let chest=(panel-f(1.)).abs().simd_lt(f(0.5));
+    let front=s.normal.z.simd_gt(f(0.));
+    let seam=|d:F,w:f32|sat((f(w)-d.abs())/size+f(0.5))*(f(2.*w)/size).simd_min(f(1.));
+    let dye=f(0.6180339)*id;
+    let dye=dye-dye.floor();
+    let zip=front&(work|dye.simd_gt(f(0.36)))&panel.simd_lt(f(1.5));
+    let crossed=dye.simd_gt(f(0.74))&mark.simd_lt(f(9.5));
+    let opening=crossed.select(f(0.032),f(0.));
+    let chain=masked(seam(q.x-opening,0.0035),zip);
+    let bindings=masked(seam(q.x-opening-f(0.007),0.0018),zip);
+    let lapel=seam((u-f(0.39)-f(0.24)*y)*h.x,0.018);
+    let shawl=seam((x-f(0.27)-f(0.17)*y)*h.x,0.021);
+    let neck=seam((y-f(0.311)-f(2.27)*sq(x))*h.y,0.013);
+    let flap=masked(crossed.select(shawl,(work|dye.simd_gt(f(0.36))).select(lapel,neck)),
+                    front&panel.simd_gt(f(1.5)));
+    let belt=masked(seam((y-f(0.614))*h.y,0.019),panel.simd_lt(f(0.5))&work);
+    let strap=masked(seam((u-f(0.593))*h.x,0.016),work&panel.simd_gt(f(0.5))&u.simd_lt(f(0.817)));
+    let tape=masked(seam((y+f(0.47))*h.y,0.021),work&chest);
+    let piping=masked(seam((u-f(0.78))*h.x,0.0037),chest&(work|dye.simd_gt(f(0.634))));
+    let pocket=masked(seam((y-f(0.38))*h.y,0.006),front&chest&dye.simd_gt(f(0.321))&(x-f(0.417)).abs().simd_lt(f(0.184)));
+    let binding=masked(seam((y+f(0.866))*h.y,0.011),panel.simd_lt(f(0.5))&dye.simd_lt(f(0.36)));
+    let trim=bindings.simd_max(f(0.811)*pocket).simd_max(piping);
+    let reflect=(strap.simd_max(tape)*(f(1.)-chain)).simd_min(f(1.));
+    let available=masked(smooth(0.061,0.022,size),close);
+    let base=scale(*color,f(1.)-f(0.31)*flap-f(0.55)*belt-f(0.426)*chain-f(0.214)*binding);
+    let base=blend(base,blend(vec3(0.671,0.537,0.371),vec3(0.803,0.822,0.776),dye),f(0.44)*trim);
+    let base=blend(base,vec3(0.849,0.894,0.827),reflect);
+    *color=blend(*color,base,available);
+    *metal=mix(*metal,f(0.267),available*reflect);
+    *rough=mix(*rough,f(0.313),available*reflect);
+}
+
+pub fn has_portrait(region:F)->bool {
+    ((region.simd_gt(f(-0.5))&region.simd_lt(f(4.5)))|
+     (region.simd_gt(f(31.5))&region.simd_lt(f(8223.5)))).any()
+}
+
+pub fn portrait(s:&Surface,id:F,region:F,size:F,n:&mut V,paint:&mut V,metal:&mut F,rough:&mut F) {
+    let salt=|k:u32|random(id,k);
+    let shell=region.simd_gt(f(31.5))&region.simd_lt(f(8223.5));
+    let marked=(region.simd_gt(f(-0.5))&region.simd_lt(f(4.5)))|shell;
+    let hair=region.simd_gt(f(0.5))&region.simd_lt(f(1.5));
+    let skin=blend(vec3(0.319,0.192,0.135),vec3(0.923,0.713,0.598),salt(4917));
+    let skin=blend(skin,vec3(0.681,0.368,0.225),f(0.21)*salt(9842));
+    let fibre=blend(vec3(0.082,0.063,0.059),vec3(0.613,0.406,0.196),sq(salt(94051)));
+    let fibre=blend(fibre,vec3(0.754,0.722,0.687),smooth(0.864,0.977,salt(8123)));
+    let mut tint=select(hair,fibre,skin);
+    tint=select(region.simd_gt(f(1.5))&region.simd_lt(f(2.5)),mul(skin,vec3(0.754,0.455,0.439)),tint);
+    tint=select(region.simd_gt(f(2.5))&region.simd_lt(f(3.5)),vec3(0.814,0.785,0.738),tint);
+    tint=select(region.simd_gt(f(3.5))&region.simd_lt(f(4.5)),vec3(0.099,0.069,0.057),tint);
+    let mut gloss=hair.select(f(0.584),f(0.626));
+    if (hair&size.simd_lt(f(0.008))).any() {
+        let locks=s.coordinates.x*f(394.)+s.coordinates.z*f(278.);
+        let waves=sine(locks+f(3.1)*sine(f(37.)*s.coordinates.y+id));
+        let strand=sine(locks*f(3.86)+waves);
+        tint=scale(tint,f(1.)+masked(f(0.114)*waves*smooth(0.008,0.002,size)
+                                   +f(0.103)*strand*smooth(0.003,0.0006,size),hair));
+    }
+    let face=shell&s.normal.z.simd_gt(f(0.042))&size.simd_lt(f(0.055));
+    if face.any() {
+        let x=s.coordinates.x/s.extents.x.simd_max(f(0.001));
+        let y=s.coordinates.y/s.extents.y.simd_max(f(0.001));
+        let u=x.abs();
+        let pixel=(size/s.extents.y.simd_max(f(0.001))).simd_max(f(0.004));
+        let cover=|d:F|sat(f(0.5)-d/pixel);
+        let spot=|a:F,b:F|sq(sat(f(1.)-sq(a)-sq(b)));
+        let code=(region-f(32.)).simd_max(f(0.));
+        let bits=(code*f(1./16.)).floor();
+        let blink=(code-f(16.)*bits)*f(1./15.);
+        let look=(bits*f(1./8.)).floor();
+        let part=(bits-f(8.)*look)*f(1./7.);
+        let vertical=(look*f(1./16.)).floor();
+        let horizontal=look-f(16.)*vertical;
+        let ex=u-(f(0.394)+f(0.034)*salt(7931));
+        let ey=y-(f(0.406)+f(0.032)*salt(7139))-f(0.056)*ex;
+        let orbit=spot(ex*f(3.21),ey*f(4.77));
+        let cheek=spot((u-f(0.51))*f(2.65),(y-f(0.058))*f(2.71));
+        let hollow=spot((u-f(0.69))*f(3.1),(y+f(0.251))*f(2.71));
+        let chin=spot(x*f(3.01),(y+f(0.746))*f(6.));
+        let jaw=f(1.)-smooth(-0.52,-0.21,y+f(0.381)*u);
+        let stubble=smooth(0.716,0.902,salt(6417))*jaw;
+        let side=smooth(0.666,0.991,u);
+        let mut albedo=scale(skin,f(1.)-f(0.237)*orbit-f(0.092)*hollow-f(0.091)*side+f(0.042)*chin);
+        albedo=blend(albedo,mul(albedo,vec3(1.052,0.904,0.863)),cheek);
+        albedo=blend(albedo,fibre,f(0.341)*stubble);
+        let brow=f(0.632)+f(0.059)*salt(357)+f(0.044)*part-f(0.892)*sq(ex)-f(0.118)*ex;
+        let brow_width=(f(0.036)+f(0.017)*salt(139))*sat(f(1.)-sq(ex*f(3.59)));
+        let stroke=cover((y-brow).abs()-brow_width)*cover(ex.abs()-f(0.273));
+        albedo=blend(albedo,scale(fibre,f(0.62)),stroke);
+        let opening=(f(1.)-blink)*sat(f(1.)-sq(ex*f(5.012)));
+        let upper=f(0.068)*opening-f(0.015)*blink;
+        let lower=f(-0.046)*opening-f(0.015)*blink;
+        let lid=cover((ey-upper).abs()-f(0.015))*cover(ex.abs()-f(0.21));
+        let curve=cover((ey-upper-f(0.038)).abs()-f(0.006))*cover(ex.abs()-f(0.177));
+        let white=cover((ey-upper).simd_max(lower-ey).simd_max(ex.abs()-f(0.198)))*(f(1.)-blink);
+        let sign=F::from_array(x.to_array().map(|v|1.0f32.copysign(v)));
+        let gx=ex-sign*((horizontal-f(7.5))*f(0.0063));
+        let gy=ey+f(0.017)-f(0.011)*vertical;
+        let radius=(sq(gx)+sq(gy*f(1.07))).sqrt();
+        let iris=blend(vec3(0.236,0.139,0.083),vec3(0.185,0.321,0.319),smooth(0.66,0.951,salt(8041)));
+        let eye=blend(vec3(0.83,0.789,0.719),iris,cover(radius-f(0.078)));
+        let eye=blend(eye,vec3(0.044,0.03,0.027),cover(radius-f(0.042)));
+        albedo=blend(albedo,scale(eye,f(0.731)+f(0.261)*sat(f(0.5)-f(7.)*ey)),white);
+        albedo=scale(albedo,f(1.)-f(0.672)*lid-f(0.203)*curve);
+        let upper_lip=f(0.068)+f(0.031)*spot((u-f(0.12))*f(13.),f(0.));
+        let border=sat(f(1.)-sq(x*f(2.822)));
+        let line=y+f(0.406)-f(0.019)*salt(142)-f(0.044)*sq(x*f(2.822));
+        let gap=part*f(0.092);
+        let lip=cover((line-upper_lip*border).simd_max(-line-(f(0.083)+gap)*border))*cover(u-f(0.357));
+        let lips=blend(mul(skin,vec3(0.926,0.579,0.567)),mul(skin,vec3(1.047,0.719,0.696)),smooth(0.016,-0.033,line));
+        albedo=blend(albedo,lips,lip);
+        let mouth=cover((line-f(0.008)*border).simd_max(-line-(gap+f(0.012))*border))*cover(u-f(0.342));
+        albedo=blend(albedo,mul(skin,vec3(0.281,0.136,0.122)),mouth);
+        let detail=masked(smooth(0.036,0.009,size),face);
+        tint=blend(tint,albedo,detail);
+        gloss=mix(gloss,f(0.553)-f(0.328)*white-f(0.067)*lip,detail);
+        let tangent=normal(cross(vec3(0.,1.,0.),*n));
+        let up=cross(*n,tangent);
+        let nx=sign*(f(0.174)*cheek-f(0.186)*orbit+white*gx*f(3.67));
+        let ny=f(-0.134)*orbit+f(0.157)*cheek-f(0.083)*chin+white*gy*f(4.92)+lip*line*f(2.94);
+        *n=select(face,normal(add(*n,scale(add(scale(tangent,nx),scale(up,ny)),detail))),*n);
+    }
+    *paint=select(marked,tint,*paint);
+    *metal=marked.select(f(0.011),*metal);
+    *rough=marked.select(gloss,*rough);
+}
+
+pub fn clothing(s:&Surface,width:F,id:F,n:&mut V,paint:&mut V,metal:&mut F,rough:&mut F) {
+    let active=s.origin.simd_gt(f((MARK-1) as f32))&s.origin.simd_lt(f((MARK+24*16384) as f32));
+    if !active.any() {return;}
+    let addr=active.select(s.origin-f(MARK as f32),f(16.));
+    let slot=(addr*f(1./16384.)).floor();
+    let region=addr-slot*f(16384.);
+    let swatch=|m:i32|(slot-f((m-COTTON) as f32)).abs().simd_lt(f(0.25));
+    let mut tint=vec3(0.212,0.305,0.369);
+    for (material,c) in [(COTTON,vec3(0.793,0.724,0.621)),(LEG,vec3(0.124,0.152,0.164)),
+        (BAND,vec3(0.192,0.334,0.305)),(SLEEVE,vec3(0.469,0.246,0.201)),(HI,vec3(0.868,0.439,0.107)),
+        (OCHER,vec3(0.637,0.408,0.147)),(REFLECT,vec3(0.779,0.856,0.849))] {
+        tint=select(swatch(material),c,tint);
+    }
+    tint=select(swatch(BOOTS)|swatch(GLOVE),vec3(0.107,0.085,0.073),tint);
+    tint=select(swatch(SHELL),vec3(0.571,0.662,0.659),tint);
+    *paint=select(active,tint,*paint);
+    *metal=active.select(f(0.03),*metal);
+    *rough=active.select(f(0.74),*rough);
+    *n=select(active,normal(s.n),*n);
+    tailoring(s,region,id,width,paint,metal,rough);
+    if has_portrait(region) {portrait(s,id,region,width,n,paint,metal,rough);}
+}
+
+/// Crew palette for the spindle gallery, inside its non-bounce occupant gate.
+pub fn attire(hit:&Surface,width:F,normal:&mut V,color:&mut V,metal:&mut F,rough:&mut F) {
+    let region=f(-33000.)-hit.origin;
+    let id=((hit.skin-f(1.))*f(1./64.)).floor();
+    let size=f(0.00037).simd_max(width);
+    tailoring(hit,region,id,size,color,metal,rough);
+    if has_portrait(region) {portrait(hit,id,region,size,normal,color,metal,rough);}
+}
+
+// Desktop frame. The passenger geometry and cloth shaders above can also
+// be used independently by the metro and spindle galleries.
+use crate::{berth,exposure,kalyx,station};
+
+struct Layer {
+    owner:exposure::Exposure<berth::Observatory>,
+    scene:station::Projection,
+    occupied:Vec<[u64;4]>,
+}
+
+pub struct Frame {layer:Option<Layer>}
+
+fn axis(a:[f32;3])->station::Point32 {
+    station::Point32{x:a[0],y:a[1],z:a[2]}
+}
+
+impl Frame {
+    pub fn new(q:&[u8])->Option<Self> {Self::configured(q,false,true)}
+
+    pub fn new_solar(q:&[u8],pair:Option<crate::sun::Light>)->Option<Self> {
+        Self::under(q,false,true,pair)
+    }
+    pub fn configured(q:&[u8],by_pixel:bool,paths:bool)->Option<Self> {
+        Self::under(q,by_pixel,paths,None)
+    }
+    fn under(q:&[u8],by_pixel:bool,paths:bool,pair:Option<crate::sun::Light>)->Option<Self> {
+        let parts=forms(q,by_pixel,paths)?;
+        if parts.is_empty() {return Some(Frame{layer:None});}
+        let (w,h)=(word(q,0),word(q,4));
+        let pos=triple(q,16);
+        let camera=station::Camera{w,h,tan_half:number(q,12),forward:axis(triple(q,28)),
+                                  right:axis(triple(q,40)),up:axis(triple(q,52))};
+        let hub=if word(q,708)==5 {eye(q)* -1.0e6}
+                else {(p(0.12,-1.67,7.3)-point(pos))*1.0e6};
+        if !dp(hub,hub).is_finite() {return None;}
+        let models=kalyx::Manifest{parts,hub,time:seconds(q),station:false,carrier:false,
+                                   pilots:true,ephemeris:false,continuous:true};
+        let radiance=berth::Observatory::new_solar(pos,pair);
+        let (primary,companion,main_flux)=crate::berth::lamps(pair);
+        let lens=exposure::Setup{camera,primary,companion,key:radiance.stars.key,
+                                 main_flux,tower:true,drone:true,antialias:true,paired:false,taper:7};
+        let owner=exposure::Exposure::static_chart(models,lens,radiance.angular(),radiance);
+        let crop=owner.crop(station::Aperture{x0:0,x1:w,y0:0,y1:h});
+        if crop.scene.cells.is_empty() {return Some(Frame{layer:None});}
+        let scene=crop.scene;
+        let occupied=crop.occupied;
+        Some(Frame{layer:Some(Layer{owner,scene,occupied})})
+    }
+
+    #[inline]
+    pub fn covers(&self,x:i32,y:i32)->bool {
+        if let Some(layer)=self.layer.as_ref() {
+            if x<0 || y<0 || x>=1920 || y>=1080 {return false;}
+            let k=x as usize/16;
+            return layer.occupied[y as usize/8][k>>6]&(1u64<<(k&63))!=0;
+        }
+        false
+    }
+
+    #[inline]
+    pub fn paint(&self,x:i32,y:i32,d:V,width:F,rgb:V,depth:F)->(V,F) {
+        if !self.covers(x,y) {return (rgb,depth);}
+        if let Some(layer)=self.layer.as_ref() {
+            return layer.owner.draw(&layer.scene,x,y,d,width,rgb,depth);
+        }
+        (rgb,depth)
+    }
+}

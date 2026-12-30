@@ -1,0 +1,33 @@
+// A station visit is confined to the open-space chart around Meridian.
+// This small certificate is evaluated once per shutter. It does not depend
+// on color, prior pictures or predicted camera motion.
+use crate::math::{F,V,f,gray};
+use crate::{berth,station,survey};
+use core::simd::prelude::*;
+
+pub fn clear(camera:&[u8])->bool {
+    if camera.len()<736 || survey::number(camera,708).to_bits()!=5 {return false;}
+    let x=survey::number(camera,16) as f64-0.12;
+    let y=survey::number(camera,20) as f64+1.67;
+    let z=survey::number(camera,24) as f64-7.3;
+    // The local camera suffix reaches 0.12 Mm. Cinder's 1.16-radius
+    // envelope is over 16 Mm away throughout this containing sphere.
+    x*x+y*y+z*z<=0.125*0.125
+}
+
+#[inline(always)]
+pub fn paint(dock:&berth::Frame,clear:bool,x:i32,y:i32,d:V,width:F,
+             background:impl FnOnce()->Option<(V,F)>)->Option<(V,F)> {
+    if !clear {
+        let (light,z)=background()?;
+        return Some(dock.paint(x,y,d,width,light,z));
+    }
+    let far=f(100000.0);
+    let (front,t)=dock.paint(x,y,d,width,gray(f(0.0)),far);
+    // The S9 shipyard cutoff is 0.27 Mm. Every primary lane must be
+    // opaque and inside this distance before the background can be skipped.
+    if station::enclosed(t,true,0.0) {return Some((front,t));}
+    let (back,z)=background()?;
+    if !t.simd_lt(z).any() {return Some((back,z));}
+    Some(station::merge_front(front,t,back,z))
+}

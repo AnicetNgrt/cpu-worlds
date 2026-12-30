@@ -1,0 +1,767 @@
+// Pelagos without a plate archive. Build the closed drainage mesh once
+// and keep only the packed fields shared by collision, terrain and biome.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use std::sync::OnceLock;
+
+pub const N:usize=352;
+pub const WIDTH:usize=N+2;
+pub const SCALE:usize=4;
+pub const S:usize=N*SCALE;
+pub const ROW:usize=S+2;
+pub const EPOCHS:usize=8;
+const COUNT:usize=N*N;
+const SLOTS:usize=32768;
+const EMPTY:u32=u32::MAX;
+const SEA:i32=7790;
+const OUTLET:i32=7470;
+
+// S9 model data from lithosphere.hpp and the two platform octaves of
+// fieldspec.hpp. Pole directions use 12 fractional bits. Each measured
+// reach is stored in millionths of a radius.
+const KNOTS:[[i32;6];38]=[
+    [-965,760,3907,3843,-1933,-1919],
+    [1273,-288,3883,-3992,1809,366],
+    [-2208,-973,3310,675,733,-3403],
+    [257,2396,3312,-4251,1832,127],
+    [856,-2381,3221,295,-1845,169],
+    [-3046,1013,2544,2243,-1397,-1892],
+    [2512,1388,2923,82,2784,3094],
+    [-1643,-2892,2390,-115,1353,2064],
+    [-648,3404,2184,2658,-1626,3118],
+    [2710,-1953,2370,-558,2984,-550],
+    [-3812,-268,1474,-557,1581,-3129],
+    [1893,3180,1756,4716,-1847,3760],
+    [457,-3745,1594,1017,3176,-4009],
+    [-3269,2315,854,270,-814,1103],
+    [3844,-209,1397,-3452,210,-3099],
+    [-2752,-2972,609,-330,-2300,-3333],
+    [423,4038,541,254,4046,1064],
+    [2487,-3204,573,-2212,158,-2839],
+    [-4024,702,-304,-428,-4253,-1155],
+    [3290,2437,146,669,3864,-2248],
+    [-935,-3978,-287,-1355,-307,-2491],
+    [-1343,3805,-702,-1972,-3779,-1801],
+    [3929,-1122,-280,1121,4684,-801],
+    [-3408,-1901,-1244,1221,2745,2137],
+    [2168,3296,-1102,752,2253,-1089],
+    [1471,-3642,-1164,2914,-71,-1239],
+    [-3127,1812,-1928,1927,4986,-3987],
+    [3747,581,-1548,-3301,-1108,-3803],
+    [-1883,-2869,-2235,1607,-3555,2076],
+    [8,3291,-2438,-1836,630,-2763],
+    [2810,-2082,-2132,2546,2655,-3909],
+    [-2806,-464,-2948,4063,-2444,-439],
+    [2269,2050,-2724,78,1189,-395],
+    [453,-2765,-2988,-3196,-2149,-3575],
+    [-1053,1914,-3465,-3514,-1480,-3849],
+    [2377,-274,-3324,1314,-2787,-375],
+    [-1027,-883,-3866,539,3079,-1074],
+    [669,859,-3949,460,1800,-2252],
+];
+
+const SOUNDINGS:[[i32;3];24]=[
+    [-460425,-30355,887179],
+    [-539710,581762,608495],
+    [-680275,363584,636422],
+    [-503904,169364,846993],
+    [-556540,471100,684345],
+    [-504430,675056,538378],
+    [-853258,-425418,301612],
+    [-326304,424052,844811],
+    [-620510,36509,783349],
+    [-916664,-333901,219630],
+    [-802781,-130977,581711],
+    [-423346,617123,663278],
+    [-750193,17844,660978],
+    [-905740,-262093,333080],
+    [-391290,278058,877255],
+    [-871537,-211040,442589],
+    [-920295,380295,-91830],
+    [-711340,352708,-607941],
+    [-627728,291764,-721687],
+    [-460168,-30011,887324],
+    [-895006,435665,-95712],
+    [-546867,787580,283997],
+    [-830372,292832,474059],
+    [-802607,184671,567203],
+];
+
+const BASIS:[[f64;9];2]=[
+    [0.2878925631583, -0.57207160879526, 0.76801819411297, -0.9021586268521, -0.43106588647778, 0.01708840283515, 0.32129065357472, -0.69779386349088, -0.6402],
+    [0.17954066234552, -0.13295834409638, 0.97472418114033, 0.9354849648221, -0.2834701378781, -0.21098000266177, 0.30435674981232, 0.94971930572487, 0.07348611554],
+];
+
+
+#[derive(Clone,Copy)]
+#[repr(C)]
+pub struct Epoch {
+    pub cut:i64,pub deposit:i64,pub yielded:i64,pub rain:i64,pub outlet:i64,
+    pub roots:i32,pub broken:i32,pub depth:i32,
+}
+
+const ZERO_EPOCH:Epoch=Epoch{cut:0,deposit:0,yielded:0,rain:0,outlet:0,roots:0,broken:0,depth:0};
+
+pub struct Atlas {
+    pub datum:Vec<u32>,
+    pub water:Vec<u32>,
+    pub log:[Epoch;EPOCHS],
+    pub gauge:Vec<i32>,
+    pub soil:Vec<u32>,
+}
+
+#[derive(Clone,Copy)]
+struct Node {
+    base:i32,bed:i32,area:i32,moist:i32,flow:i32,solid:i32,
+    gauge:i32,stress:i32,thrust:i32,clay:i32,
+    x:i32,y:i32,z:i32,wind:u32,edge:[u32;8],
+    filled:i32,receiver:u32,rank:u32,
+}
+
+#[inline(always)]
+fn rounded(x:f64)->i32 {(x+0.5).floor() as i32}
+
+#[inline(always)]
+fn pole(x:i32)->i32 {if x<0 {-1} else {1}}
+
+#[inline(always)]
+fn fold(mut x:i32,mut y:i32,n:i32)->usize {
+    if x<0 || x>=n {
+        x=if x<0 {-1-x} else {2*n-1-x};
+        y=n-1-y;
+    }
+    if y<0 || y>=n {
+        y=if y<0 {-1-y} else {2*n-1-y};
+        x=n-1-x;
+    }
+    (y*n+x) as usize
+}
+
+#[inline(always)]
+fn smooth01(x:f64)->f64 {
+    let a=x.max(0.0).min(1.0);
+    a*a*(3.0-2.0*a)
+}
+#[inline(always)]
+fn lerp(a:f64,b:f64,s:f64)->f64 {a+(b-a)*s}
+
+#[inline(always)]
+fn corner(seed:u32)->f64 {
+    let value=(seed^(seed>>15)).wrapping_mul(0x27d4eb2d);
+    (value as i32) as f64*(1.0/2147483648.0)
+}
+
+// Exact scalar field kind 0, without the unused derivatives or material
+// branches. Neighbour offsets wrap in the original 32-bit lattice.
+const DX:u32=501125321;
+const DY:u32=1136930381;
+const DZ:u32=1720413743;
+
+#[inline(always)]
+fn lattice_plane(seed:u32,x:f64,y:f64)->f64 {
+    let next=seed.wrapping_add(DY);
+    let a=lerp(corner(seed),corner(seed.wrapping_add(DX)),x);
+    let b=lerp(corner(next),corner(next.wrapping_add(DX)),x);
+    lerp(a,b,y)
+}
+
+#[inline(always)]
+fn warp(k:usize,x:f64,y:f64,z:f64,prior:f64)->f64 {
+    let b=BASIS[k];
+    let span=[0.252,0.078][k]*1.0e7;
+    let u=(x*b[0]+y*b[1]+z*b[2])/span+0.391*prior;
+    let v=(x*b[3]+y*b[4]+z*b[5])/span-0.277*prior;
+    let w=(x*b[6]+y*b[7]+z*b[8])/span+0.197*prior;
+    let i=u.floor();
+    let j=v.floor();
+    let m=w.floor();
+    let seed=(i as i64 as u32).wrapping_mul(DX)
+        .wrapping_add((j as i64 as u32).wrapping_mul(DY))
+        .wrapping_add((m as i64 as u32).wrapping_mul(DZ))
+        .wrapping_add((6420+231*k as u32).wrapping_mul(0x29184e6d));
+    let a=smooth01(u-i);
+    let b=smooth01(v-j);
+    let c=smooth01(w-m);
+    lerp(lattice_plane(seed,a,b),lattice_plane(seed.wrapping_add(DZ),a,b),c)
+}
+
+pub fn platform(x:f64,y:f64,z:f64)->f64 {
+    let a=warp(0,x,y,z,0.0);
+    let b=warp(1,x,y,z,a);
+    let h=7590.0+a*2400.0+b*1340.0;
+    let plate=a+b*0.59;
+    let base=h+3200.0*(smooth01((plate+0.32)/0.54)-1.0);
+    let x=x*1.0e-7;
+    let y=y*1.0e-7;
+    let z=z*1.0e-7;
+    let latitude=(y+0.074*x-0.053*z+0.147*x*z+0.068*y*(x*x-z*z)).abs();
+    let climate=((latitude-0.191)/0.166).min((0.775-latitude)/0.174);
+    base+smooth01(climate)*(1800.0*smooth01((plate-0.046)/0.257)-790.0)
+}
+
+fn mesh_node(i:i32,j:i32)->Node {
+    let n=N as i32;
+    let mut a=2*i+1-n;
+    let mut b=2*j+1-n;
+    let c=n-a.abs()-b.abs();
+    if c<0 {
+        let saved=a;
+        a=pole(a)*(n-b.abs());
+        b=pole(b)*(n-saved.abs());
+    }
+    let r=n as f64/((a*a+b*b+c*c) as f64).sqrt();
+    let x=a as f64*r/n as f64;
+    let y=c as f64*r/n as f64;
+    let z=b as f64*r/n as f64;
+    let mx=rounded(x*4096.0);
+    let my=rounded(y*4096.0);
+    let mz=rounded(z*4096.0);
+    let area=rounded(4.0*r*r*r);
+    let base=rounded(platform(x*1.0e7,y*1.0e7,z*1.0e7));
+    let mut one=0;
+    let mut two=0;
+    let mut first= -33554432;
+    let mut second=first;
+    for t in 0..KNOTS.len() {
+        let k=KNOTS[t];
+        let score=mx*k[0]+my*k[1]+mz*k[2];
+        if score>first {
+            two=one;
+            second=first;
+            one=t;
+            first=score;
+        } else if score>second {
+            second=score;
+            two=t;
+        }
+    }
+    let left=KNOTS[one];
+    let right=KNOTS[two];
+    let dx=(right[0]-left[0]) as f64;
+    let dy=(right[1]-left[1]) as f64;
+    let dz=(right[2]-left[2]) as f64;
+    let u=(left[3]-right[3]) as f64;
+    let v=(left[4]-right[4]) as f64;
+    let w=(left[5]-right[5]) as f64;
+    let d=(dx*dx+dy*dy+dz*dz).sqrt();
+    let speed=((v*z-w*y)*dx+(w*x-u*z)*dy+(u*y-v*x)*dz)/(4096.0*d);
+    let rim=smooth01(1.0-(first-second) as f64/(0.079*4096.0*d));
+    let compression=rim*smooth01((speed+0.09)/1.21);
+    let extension=rim*smooth01((0.03-speed)/1.44);
+    let thrust=rounded(2180.0*compression-1370.0*extension);
+    let stress=rounded(55.0*compression+19.0*extension);
+    let mut edge=[0u32;8];
+    let mut k=0;
+    for v in -1..2 {
+        for u in -1..2 {
+            if u!=0 || v!=0 {
+                edge[k]=fold(i+u,j+v,n) as u32;
+                k+=1;
+            }
+        }
+    }
+    Node{base,bed:0,area,moist:0,flow:0,solid:0,gauge:0,stress,thrust,clay:0,
+         x:mx,y:my,z:mz,wind:0,edge,filled:0,receiver:0,rank:0}
+}
+
+// Thrust and stress diffuse independently. Rounding (sum / 16) to the
+// nearest integer, with ties toward +infinity, is exactly (sum + 8) >> 4.
+fn diffuse(mesh:&mut [Node],passes:usize) {
+    let mut tmp=vec![[0i32;2];COUNT];
+    for _ in 0..passes {
+        for p in 0..COUNT {
+            let m=&mesh[p];
+            let mut height=8*m.thrust;
+            let mut stress=8*m.stress;
+            for id in m.edge {
+                let b=&mesh[id as usize];
+                height+=b.thrust;
+                stress+=b.stress;
+            }
+            tmp[p]=[(height+8)>>4,(stress+8)>>4];
+        }
+        for p in 0..COUNT {
+            mesh[p].thrust=tmp[p][0];
+            mesh[p].stress=tmp[p][1];
+        }
+    }
+}
+
+fn prepare_mesh()->Vec<Node> {
+    let mut mesh=Vec::with_capacity(COUNT);
+    for j in 0..N {
+        for i in 0..N {mesh.push(mesh_node(i as i32,j as i32));}
+    }
+    diffuse(&mut mesh,3);
+    for p in 0..COUNT {
+        let m=&mesh[p];
+        let bed=m.base+m.thrust;
+        let mut best= -33554432;
+        let mut wind=0;
+        let east=if m.y.abs()>1911 && m.y.abs()<3464 {1} else {-1};
+        for id in m.edge {
+            let b=&mesh[id as usize];
+            let dot=east*(b.z*m.x-b.x*m.z);
+            if dot>best {best=dot;wind=id;}
+        }
+        mesh[p].bed=bed;
+        mesh[p].wind=wind;
+        mesh[p].moist=if bed<SEA {100} else {43};
+    }
+    mesh
+}
+
+struct Queue {head:Vec<u32>,next:Vec<u32>,order:Vec<u32>}
+
+impl Queue {
+    fn new()->Queue {
+        Queue{head:vec![EMPTY;SLOTS],next:vec![EMPTY;COUNT],order:Vec::with_capacity(COUNT)}
+    }
+    #[inline(always)]
+    fn push(&mut self,mesh:&mut [Node],p:u32,height:i32,parent:u32) {
+        let n=&mut mesh[p as usize];
+        n.filled=height;
+        n.receiver=parent;
+        let top=&mut self.head[height as usize];
+        self.next[p as usize]=*top;
+        *top=p;
+    }
+    // Each next bucket is strictly above the current spill. Push at
+    // the front to preserve equal-height ordering on both folded axes.
+    fn spill(&mut self,mesh:&mut [Node]) {
+        for h in OUTLET as usize..SLOTS {
+            while self.head[h]!=EMPTY {
+                let p=self.head[h];
+                self.head[h]=self.next[p as usize];
+                mesh[p as usize].rank=self.order.len() as u32;
+                self.order.push(p);
+                for q in mesh[p as usize].edge {
+                    let child=&mesh[q as usize];
+                    if child.filled<0 {
+                        let level=child.bed.max(h as i32+1);
+                        self.push(mesh,q,level,p);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Descending spill order makes each receiver consume all of its upstream
+// load before erosion, including the first receiver at a tied slope.
+fn drain(mesh:&mut [Node],queue:&mut Queue,tmp:&mut [i32])->Epoch {
+    let mut stats=ZERO_EPOCH;
+    queue.order.clear();
+    for p in 0..COUNT {
+        let m=&mesh[p];
+        let up=&mesh[m.wind as usize];
+        let lift=0.max(m.bed-up.bed);
+        let loss=up.moist.min(5+lift/71);
+        let arrival=100.min(up.moist+4);
+        tmp[p]=if m.bed<SEA {100} else {arrival-loss};
+        let rain=m.area*(3+loss+up.moist/14);
+        stats.rain+=rain as i64;
+        mesh[p].flow=rain;
+        mesh[p].solid=0;
+        mesh[p].filled= -1;
+        if mesh[p].bed<OUTLET {
+            queue.push(mesh,p as u32,OUTLET,p as u32);
+            stats.roots+=1;
+        }
+    }
+    queue.spill(mesh);
+    let size=queue.order.len();
+    stats.broken=(COUNT-size) as i32;
+    for j in 0..size {
+        let k=size-1-j;
+        let p=queue.order[k] as usize;
+        mesh[p].moist=tmp[p];
+        let m=&mesh[p];
+        let mut receiver=m.receiver as usize;
+        if p==receiver {
+            stats.outlet+=m.flow as i64;
+            let deposit=108.min(m.solid/(2*m.area));
+            stats.deposit+=(m.area*deposit) as i64;
+            stats.yielded+=(m.solid-m.area*deposit) as i64;
+            mesh[p].clay+=deposit;
+            mesh[p].bed+=deposit;
+            continue;
+        }
+        let mut best= -1.0;
+        for q in m.edge {
+            let neighbor=&mesh[q as usize];
+            let dh=m.filled-neighbor.filled;
+            if dh<=0 {continue;}
+            let dx=neighbor.x-m.x;
+            let dy=neighbor.y-m.y;
+            let dz=neighbor.z-m.z;
+            let slope=dh as f64*dh as f64/(dx*dx+dy*dy+dz*dz) as f64;
+            if slope>best {best=slope;receiver=q as usize;}
+        }
+        let down=&mesh[receiver];
+        if down.rank as usize>=k || down.filled>=m.filled {stats.broken+=1;}
+        let spill=m.filled-m.bed;
+        let fall=0.max(m.bed-down.filled);
+        let power=(m.flow as f64).sqrt() as i32;
+        let erode=(fall/4).min((power+7)*fall.min(2250)/590);
+        let supply=m.solid+erode*m.area;
+        let capacity=erode*m.area*3+(fall/29)*power;
+        let settle=(16+spill/3).min(0.max(supply-capacity)/(m.area*2));
+        let sediment=settle*m.area;
+        let flow=m.flow;
+        stats.depth=stats.depth.max(spill);
+        stats.cut+=(erode*m.area) as i64;
+        stats.deposit+=sediment as i64;
+        mesh[p].receiver=receiver as u32;
+        mesh[p].bed+=settle-erode;
+        mesh[p].clay+=settle;
+        mesh[receiver].flow+=flow;
+        mesh[receiver].solid+=supply-sediment;
+    }
+    stats
+}
+
+fn finish(mesh:&mut [Node]) {
+    for p in 0..COUNT {
+        let m=&mesh[p];
+        let land=smooth01((m.bed-7160) as f64/2750.0);
+        let rock=smooth01((m.bed-8240) as f64/2650.0);
+        let mut slope=0;
+        for q in m.edge {slope=slope.max((m.bed-mesh[q as usize].bed).abs());}
+        let fractured=smooth01((slope-230) as f64/1060.0);
+        let base=rounded(26.0+25.0*land+18.0*rock+19.0*fractured);
+        let flats=15.min(m.clay/9);
+        let stress=(base+m.stress-flats).max(21).min(96);
+        mesh[p].thrust=m.bed-m.base;
+        mesh[p].stress=stress;
+    }
+    diffuse(mesh,2);
+    for id in 0..SOUNDINGS.len() {
+        let site=SOUNDINGS[id];
+        let x=site[0] as f64;
+        let y=site[1] as f64;
+        let z=site[2] as f64;
+        let f=0.0f64.max(-y);
+        let den=x.abs()+y.abs()+z.abs();
+        let half=0.5*N as f64;
+        let i=((1.0+(x+if x<0.0 {-f} else {f})/den)*half-0.5).floor() as i32;
+        let j=((1.0+(z+if z<0.0 {-f} else {f})/den)*half-0.5).floor() as i32;
+        for q in j-2..j+3 {
+            for p in i-2..i+3 {
+                let m=&mut mesh[fold(p,q,N as i32)];
+                if m.gauge==0 {m.gauge=(id+1) as i32;}
+            }
+        }
+    }
+}
+
+fn slope_word(mesh:&[Node],x:i32,y:i32,u:i32,v:i32)->u32 {
+    let before=mesh[fold(x-u,y-v,N as i32)].thrust;
+    let after=mesh[fold(x+u,y+v,N as i32)].thrust;
+    let magnitude=15.min(((after-before).abs()+72)/144);
+    (16+if after<before {-magnitude} else {magnitude}) as u32
+}
+
+fn terrain(mesh:&[Node],map:&mut Atlas) {
+    for j in 0..WIDTH {
+        let y=j as i32-1;
+        for i in 0..WIDTH {
+            let x=i as i32-1;
+            let m=&mesh[fold(x,y,N as i32)];
+            let id=j*WIDTH+i;
+            let runoff=57.min(((m.flow as f64/m.area as f64).sqrt()*5.0) as i32);
+            let reserve=33+2*m.moist+runoff+54.min(m.clay/2)-m.stress/3;
+            map.gauge[id]=m.gauge;
+            map.soil[id]=reserve.max(0).min(255) as u32;
+            map.datum[id]=(m.thrust+8192) as u32
+                | (slope_word(mesh,x,y,1,0)<<14)
+                | (slope_word(mesh,x,y,0,1)<<19)
+                | ((m.stress as u32)<<24)
+                | (((m.gauge!=0) as u32)<<31);
+        }
+    }
+}
+
+#[inline(always)]
+fn byte(value:f32)->u8 {((255.0*value+0.5) as i32).max(0).min(255) as u8}
+
+// The last matching offset matters at folded edges. Different neighbours
+// there can address a single receiver at the south pole.
+const DIRECTION:[[i32;2];8]=[[-1,-1],[0,-1],[1,-1],[-1,0],[1,0],[-1,1],[0,1],[1,1]];
+
+#[derive(Clone,Copy)]
+struct Stroke {x:i32,y:i32,u:f32,v:f32,z:f32,bend:f32}
+
+fn stroke(dx:i32,dy:i32)->Vec<Stroke> {
+    let span=SCALE as i32;
+    let x=span*dx;
+    let y=span*dy;
+    let den=(dx*dx+dy*dy) as f32;
+    let mut points=Vec::with_capacity(64);
+    for j in y.min(0)..y.max(0)+span {
+        for i in x.min(0)..x.max(0)+span {
+            let u=(i as f32+0.5)/span as f32-0.5;
+            let v=(j as f32+0.5)/span as f32-0.5;
+            let z=((u*dx as f32+v*dy as f32)/den).max(0.0).min(1.0);
+            points.push(Stroke{x:i,y:j,u,v,z,bend:4.0*z*(1.0-z)});
+        }
+    }
+    points
+}
+
+fn floodplain(mesh:&[Node])->Vec<u8> {
+    let mut fan=vec![0u8;S*S];
+    let mut strokes=Vec::with_capacity(8);
+    for d in DIRECTION {strokes.push(stroke(d[0],d[1]));}
+    for p in 0..COUNT {
+        let m=&mesh[p];
+        if m.receiver==p as u32 {continue;}
+        let mut which=8;
+        for e in 0..8 {
+            if m.edge[e]==m.receiver {which=e;}
+        }
+        if which==8 {continue;}
+        let dx=DIRECTION[which][0] as f32;
+        let dy=DIRECTION[which][1] as f32;
+        let flux=m.flow as f32/(16.0*m.area as f32);
+        let strength=flux/(flux+5.73);
+        let broad=0.117+0.198*strength;
+        let w=1.0/(broad*broad);
+        let bend=0.00084*((mesh[m.receiver as usize].bed-m.bed) as f32).max(-238.0).min(238.0);
+        let bend=if (m.x^m.y^m.z)&16!=0 {bend} else {-bend};
+        let x=(p%N*SCALE) as i32;
+        let y=(p/N*SCALE) as i32;
+        for r in &strokes[which] {
+            let turn=r.bend*bend;
+            let u=r.u+(dy*turn-dx*r.z);
+            let v=r.v-(dx*turn+dy*r.z);
+            let q=(1.0-(u*u+v*v)*w).max(0.0);
+            if q>0.0 {
+                let pixel=fold(x+r.x,y+r.y,S as i32);
+                fan[pixel]=fan[pixel].max(byte(strength*q*(2.0-q)));
+            }
+        }
+    }
+    fan
+}
+
+const BLOCKS:usize=S/16;
+#[derive(Clone,Copy)]
+struct WaterLine {flow:F,area:F,clay:F,moist:F,stress:F}
+
+#[inline(always)]
+fn horizontal(a:i32,b:i32,c:i32,d:i32,e:i32,g:i32)->F {
+    // At x=0 the centre is -3/8. Each consecutive four samples span
+    // adjacent coarse nodes. Subtract as integers before converting.
+    let x=F::from_array([0.625,0.875,0.125,0.375,0.625,0.875,0.125,0.375,
+                         0.625,0.875,0.125,0.375,0.625,0.875,0.125,0.375]);
+    let l=I::from_array([a,a,b,b,b,b,c,c,c,c,d,d,d,d,e,e]);
+    let r=I::from_array([b,b,c,c,c,c,d,d,d,d,e,e,e,e,g,g]);
+    l.cast::<f32>()+x*(r-l).cast::<f32>()
+}
+
+fn water_line(mesh:&[Node],y:i32,out:&mut [WaterLine]) {
+    for block in 0..BLOCKS {
+        let x=(block*4) as i32;
+        let a=&mesh[fold(x-1,y,N as i32)];
+        let b=&mesh[fold(x,y,N as i32)];
+        let c=&mesh[fold(x+1,y,N as i32)];
+        let d=&mesh[fold(x+2,y,N as i32)];
+        let e=&mesh[fold(x+3,y,N as i32)];
+        let g=&mesh[fold(x+4,y,N as i32)];
+        out[block]=WaterLine{
+            flow:horizontal(a.flow,b.flow,c.flow,d.flow,e.flow,g.flow),
+            area:horizontal(a.area,b.area,c.area,d.area,e.area,g.area),
+            clay:horizontal(a.clay,b.clay,c.clay,d.clay,e.clay,g.clay),
+            moist:horizontal(a.moist,b.moist,c.moist,d.moist,e.moist,g.moist),
+            stress:horizontal(a.stress,b.stress,c.stress,d.stress,e.stress,g.stress),
+        };
+    }
+}
+
+#[inline(always)]
+fn pack(value:F)->U {
+    (f(255.0)*value+f(0.5)).cast::<i32>().simd_max(I::splat(0)).simd_min(I::splat(255)).cast::<u32>()
+}
+
+#[inline(always)]
+fn water_packet(a:WaterLine,b:WaterLine,v:F,fan:&[u8])->U {
+    let flow=a.flow+(b.flow-a.flow)*v;
+    let area=a.area+(b.area-a.area)*v;
+    let clay=a.clay+(b.clay-a.clay)*v;
+    let moisture=(a.moist+(b.moist-a.moist)*v)*f(0.01);
+    let pressure=(a.stress+(b.stress-a.stress)*v)/f(96.0);
+    let alluvium=clay/(clay+f(72.0));
+    let flux=flow/(area*f(18.0));
+    let river=u8x16::from_slice(fan).cast::<f32>();
+    let channel=f(0.237)*flux/(flux+f(6.0))+f(0.864)*river*f(1.0/255.0);
+    pack(channel)|(pack(moisture)<<U::splat(8))|(pack(alluvium)<<U::splat(16))|(pack(pressure)<<U::splat(24))
+}
+
+fn fill_halo(water:&mut [u32],x:i32,y:i32) {
+    let id=fold(x,y,S as i32);
+    let slot=(y+1) as usize*ROW+(x+1) as usize;
+    water[slot]=water[(id/S+1)*ROW+id%S+1];
+}
+
+// Reuse the horizontally interpolated rows across all four vertical
+// quadrature points. The end rows cross the same folded seam as the mesh.
+fn raster(mesh:&[Node],water:&mut [u32]) {
+    let fan=floodplain(mesh);
+    let empty=WaterLine{flow:f(0.0),area:f(0.0),clay:f(0.0),moist:f(0.0),stress:f(0.0)};
+    let mut above=vec![empty;BLOCKS];
+    let mut below=vec![empty;BLOCKS];
+    water_line(mesh,-1,&mut above);
+    for r in 0..N+1 {
+        water_line(mesh,r as i32,&mut below);
+        for sub in 0..4 {
+            let j=4*r+sub;
+            if j<2 || j>=S+2 {continue;}
+            let y=j-2;
+            let v=f((sub as f32+0.5)*0.25);
+            for k in 0..BLOCKS {
+                let x=k*16;
+                let start=(y+1)*ROW+x+1;
+                let q=water_packet(above[k],below[k],v,&fan[y*S+x..]);
+                water[start..start+16].copy_from_slice(&q.to_array());
+            }
+        }
+        core::mem::swap(&mut above,&mut below);
+    }
+    for t in -1..(S as i32)+1 {
+        fill_halo(water,t,-1);
+        fill_halo(water,t,S as i32);
+        fill_halo(water,-1,t);
+        fill_halo(water,S as i32,t);
+    }
+}
+
+impl Atlas {
+    pub fn new()->Atlas {
+        let mut mesh=prepare_mesh();
+        let mut log=[ZERO_EPOCH;EPOCHS];
+        {
+            let mut queue=Queue::new();
+            let mut rain=vec![0i32;COUNT];
+            for t in 0..EPOCHS {log[t]=drain(&mut mesh,&mut queue,&mut rain);}
+        }
+        finish(&mut mesh);
+        let mut out=Atlas{datum:vec![0u32;WIDTH*WIDTH],water:vec![0u32;ROW*ROW],
+            log,gauge:vec![0i32;WIDTH*WIDTH],soil:vec![0u32;WIDTH*WIDTH]};
+        terrain(&mesh,&mut out);
+        raster(&mesh,&mut out.water);
+        out
+    }
+}
+
+pub fn atlas()->&'static Atlas {
+    static DATA:OnceLock<Atlas>=OnceLock::new();
+    DATA.get_or_init(Atlas::new)
+}
+
+#[derive(Clone,Copy)]
+struct Knot {h:f64,x:f64,y:f64,r:f64}
+
+#[inline(always)]
+fn read(q:u32)->Knot {
+    Knot{h:((q&16383) as i32-8192) as f64,
+         x:((((q>>14)&31) as i32-16)*72) as f64,
+         y:((((q>>19)&31) as i32-16)*72) as f64,
+         r:((q>>24)&127) as f64*(1.0/80.0)}
+}
+
+#[derive(Clone,Copy)]
+pub struct Query {pub i:usize,pub j:usize,pub x:f64,pub y:f64,pub u:f64,pub v:f64,pub r:f64}
+
+#[derive(Clone,Copy)]
+#[repr(C)]
+pub struct Sample {pub h:f64,pub r:f64,pub hx:f64,pub hy:f64,pub rx:f64,pub ry:f64}
+
+#[derive(Clone,Copy)]
+pub struct Handle {
+    pub x:f64,pub y:f64,pub z:f64,pub gain:f64,pub scale:f64,pub distance:f64,pub guide:i32,
+}
+
+impl Query {
+    pub fn new(a:f64,b:f64,c:f64)->Query {
+        let r=1.0/(a.abs()+b.abs()+c.abs());
+        let fold=0.0f64.max(-b);
+        let u=(a+if a<0.0 {-fold} else {fold})*r;
+        let v=(c+if c<0.0 {-fold} else {fold})*r;
+        let px=(1.0+u)*(0.5*N as f64)+0.5;
+        let py=(1.0+v)*(0.5*N as f64)+0.5;
+        let i=px as usize;
+        let j=py as usize;
+        Query{i,j,x:px-i as f64,y:py-j as f64,u,v,r}
+    }
+
+    #[inline(always)]
+    pub fn cell(self)->usize {self.i+self.j*WIDTH}
+
+    pub fn eval(self,map:&Atlas,grad:bool)->Sample {
+        let t=self.cell();
+        let data=&map.datum;
+        let a=read(data[t]);
+        let b=read(data[t+1]);
+        let c=read(data[t+WIDTH]);
+        let d=read(data[t+WIDTH+1]);
+        let x=self.x;
+        let y=self.y;
+        let sx=x*x*(3.0-2.0*x);
+        let sy=y*y*(3.0-2.0*y);
+        let fx=x*(1.0-x);
+        let fy=y*(1.0-y);
+        let hx0=lerp(a.x,-b.x,x);
+        let hx1=lerp(c.x,-d.x,x);
+        let hy0=lerp(a.y,-c.y,y);
+        let hy1=lerp(b.y,-d.y,y);
+        let h0=lerp(a.h,b.h,sx)+hx0*fx;
+        let h1=lerp(c.h,d.h,sx)+hx1*fx;
+        let r0=lerp(a.r,b.r,sx);
+        let r1=lerp(c.r,d.r,sx);
+        let mut out=Sample{h:lerp(h0,h1,sy)+lerp(hy0,hy1,sx)*fy,r:lerp(r0,r1,sy),hx:0.0,hy:0.0,rx:0.0,ry:0.0};
+        if grad {
+            let px0=(b.h-a.h)*(6.0*fx)+(1.0-2.0*x)*hx0-(b.x+a.x)*fx;
+            let px1=(d.h-c.h)*(6.0*fx)+(1.0-2.0*x)*hx1-(d.x+c.x)*fx;
+            let py0=(1.0-2.0*y)*hy0-(c.y+a.y)*fy;
+            let py1=(1.0-2.0*y)*hy1-(d.y+b.y)*fy;
+            out.hx=lerp(px0,px1,sy)+(hy1-hy0)*(6.0*fx*fy);
+            out.hy=lerp(py0,py1,sx)+(h1-h0)*(6.0*fy);
+            out.rx=lerp(b.r-a.r,d.r-c.r,sy)*(6.0*fx);
+            out.ry=(r1-r0)*(6.0*fy);
+        }
+        out
+    }
+}
+
+impl Atlas {
+    pub fn handle(&self,a:f64,b:f64,c:f64,cell:usize)->Handle {
+        let guide=self.gauge[cell];
+        if guide==0 {
+            return Handle{x:0.0,y:0.0,z:0.0,gain:1.0,scale:0.0,distance:1.0e7,guide};
+        }
+        let site=SOUNDINGS[guide as usize-1];
+        let x=a-10.0*site[0] as f64;
+        let y=b-10.0*site[1] as f64;
+        let z=c-10.0*site[2] as f64;
+        let distance=(x*x+y*y+z*z).sqrt();
+        let t=((distance-9400.0)/(36200.0-9400.0)).max(0.0).min(1.0);
+        let gain=t*t*(3.0-2.0*t);
+        let scale=6.0*t*(1.0-t)/(distance*(36200.0-9400.0)).max(1.0);
+        Handle{x,y,z,gain,scale,distance,guide}
+    }
+    pub fn steer(&self,x:f64,y:f64,z:f64)->f64 {
+        self.handle(x,y,z,Query::new(x,y,z).cell()).gain
+    }
+    pub fn adjust(&self,x:f64,y:f64,z:f64,ridge:f64)->f64 {
+        let query=Query::new(x,y,z);
+        let a=self.handle(x,y,z,query.cell());
+        if a.gain==0.0 {return 0.0;}
+        let s=query.eval(self,false);
+        a.gain*(s.h+(s.r-1.0)*ridge)
+    }
+}
+
+pub fn steer(x:f64,y:f64,z:f64)->f64 {atlas().steer(x,y,z)}
+pub fn adjust(x:f64,y:f64,z:f64,ridge:f64)->f64 {atlas().adjust(x,y,z,ridge)}

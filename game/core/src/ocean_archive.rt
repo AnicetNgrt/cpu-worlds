@@ -1,0 +1,358 @@
+// Optional Pelagos game archives. The pilot reads the original words
+// directly. Rendering has separate pressure, slope and appearance maps.
+use crate::flight_ocean::{Basin,Foundation,Parent,Profile};
+use crate::{height,motion::D};
+
+#[inline] fn mix(a:f64,b:f64,t:f64)->f64 {a+(b-a)*t}
+#[inline] fn smooth(s:f64)->f64 {let x=s.clamp(0.0,1.0);x*x*(3.0-2.0*x)}
+#[inline] fn square(x:f64)->f64 {x*x}
+
+#[derive(Clone,Copy)]
+struct Sheet<'a> {
+    rows:&'a [u32],
+    n:usize,
+    salt:u32,
+    drainage:bool,
+    mantle:bool,
+}
+
+impl<'a> Sheet<'a> {
+    fn open(words:&'a [u32],mantle:bool)->Option<Self> {
+        if words.len()<32 || words[0]!=0x31454750 || words[1]!=1 || words[2]!=0
+            || words[4]!=10000000 || words[5]!=7790 || words[6]!=3
+            || !matches!(words[11],7901|22001) {return None;}
+        let n=words[3] as usize;
+        if !(256..=4096).contains(&n) || !n.is_power_of_two() {return None;}
+        let cells=(n+1)*(n+1);
+        if words[7] as usize!=cells || words.len()!=32+cells*3 {return None;}
+        let rows=&words[32..];
+        let salt=rows.iter().fold(0x811c9dc5_u32,|h,&v|(h^v).wrapping_mul(0x01000193));
+        if salt!=words[10] {return None;}
+        let drainage=words[11]==22001;
+        Some(Self{rows,n,salt,drainage,mantle:mantle || drainage})
+    }
+
+    fn fraction(&self,[x,y,z]:D,gain:f64)->f64 {
+        for p in [[-5952848.,6133399.,5190859.],[-8572008.,1255391.,4994463.]] {
+            let d=square(x-p[0])+square(y-p[1])+square(z-p[2]);
+            if d>=11600.0*11600.0 {continue;}
+            let t=((d-4096.0*4096.0)/(11600.0*11600.0-4096.0*4096.0)).max(0.0);
+            return gain*t*t*(3.0-2.0*t);
+        }
+        gain
+    }
+
+    // Each layer supplies a signed height and two centred slopes.
+    fn phase<const GRAD:bool>(&self,u:f64,v:f64,layer:usize,grad:&mut [f64;6])->f64 {
+        let i=0.88*u-0.474*v;
+        let j=0.474*u+0.88*v;
+        let p=i.floor();
+        let q=j.floor();
+        let x=i-p;
+        let y=j-q;
+        let w=self.n+1;
+        let m=self.n-1;
+        let k=layer*w*w+(p as i32 as usize&m)+w*(q as i32 as usize&m);
+        let [a,b,c,d]=[k,k+1,k+w,k+w+1].map(|idx|self.rows[idx] as i32);
+        let sx=x*x*(3.0-2.0*x);
+        let sy=y*y*(3.0-2.0*y);
+        let fx=x*(1.0-x);
+        let fy=y*(1.0-y);
+        let hx=|a:i32,b:i32|mix((a<<10>>22) as f64,-((b<<10>>22) as f64),x);
+        let hy=|a:i32,b:i32|mix((a>>22) as f64,-((b>>22) as f64),y);
+        let height=|x:i32|(x<<20>>20) as f64;
+        let row=|a:i32,b:i32|mix(height(a),height(b),sx)+hx(a,b)*fx;
+        let h0=row(a,b);
+        let h1=row(c,d);
+        let hy0=hy(a,c);
+        let hy1=hy(b,d);
+        if GRAD {
+            let px=|a:i32,b:i32|(height(b)-height(a))*(6.0*fx)+(1.0-2.0*x)*hx(a,b)
+                                  -((b<<10>>22)+(a<<10>>22)) as f64*fx;
+            let py=|a:i32,b:i32|(1.0-2.0*y)*hy(a,b)-((b>>22)+(a>>22)) as f64*fy;
+            let dx=mix(px(a,b),px(c,d),sy)+(hy1-hy0)*(6.0*fx*fy);
+            let dy=mix(py(a,c),py(b,d),sx)+(h1-h0)*(6.0*fy);
+            grad[2*layer]=(0.88*dx+0.474*dy)/16.0;
+            grad[2*layer+1]=(-0.474*dx+0.88*dy)/16.0;
+        }
+        (mix(h0,h1,sy)+mix(hy0,hy1,sx)*fy)/16.0
+    }
+
+    fn facet<const GRAD:bool>(&self,e:f64,n:f64,mid:f64,rim:f64,face:f64,grad:&mut [f64;6])->f64 {
+        let p=self.phase::<GRAD>(
+            e*0.001289817232376-n*0.000201044386423-mid*0.001713215797553+359.78934*face,
+            e*0.000201044386423+n*0.001289817232376+rim*0.001163817305272+856.15934*face,0,grad);
+        let a=self.phase::<GRAD>(
+            -e*0.006552083333333+n*0.00809375-mid*0.00426556285265+p*0.0826608+751.25934*face,
+            e*0.00809375+n*0.006552083333333+rim*0.002614933215059+p*0.048402+1247.62934*face,1,grad);
+        let b=self.phase::<GRAD>(
+            e*0.0305+n*0.028375-rim*0.007674559805707+p*0.034393-a*0.0384+1142.72934*face,
+            -e*0.028375+n*0.0305-mid*0.005734712857475-p*0.036494+a*0.0259668+1639.09934*face,2,grad);
+        if self.drainage {p*11.2+a*5.72+b*1.817} else {p*1.65+a*2.26+b*0.696}
+    }
+
+    fn cartesian<const GRAD:bool>(&self,[x,y,z]:D,summit:f64,ridge:f64,grad:&mut [f64;6])->D {
+        let e=0.797*x-0.561*y+0.227*z;
+        let n=0.429*x+0.883*y+0.184*z;
+        let w= -0.304*x-0.049*y+0.975*z;
+        let p=self.phase::<GRAD>(-summit/620.0-w/2180.0-n/4357.0,n/701.32+e/1420.0+0.00013*ridge,0,grad);
+        let a=self.phase::<GRAD>(-summit/55.0+0.000891*w+0.0341*p,
+            e/97.0+0.00275*ridge+0.00515*p+0.000913*n,1,grad);
+        let b=self.phase::<GRAD>((-ridge-0.997*a)/12.3+0.00472*e-0.0126*p,
+            n/25.0-0.0035*summit+0.0712*a-0.0381*p,2,grad);
+        [p,a,b]
+    }
+
+    fn blend([x,y,z]:D)->(D,D,D,f64) {
+        let coords=[0.36*x+0.48*y-0.80*z,-0.80*x+0.60*y,0.48*x+0.64*y+0.60*z];
+        let a=coords.map(|v|v*v*1.0e-14);
+        let weight=|i:usize,j:usize|smooth(0.5+6.25*(a[i]-a[j]));
+        let bands=[0,1,2].map(|i|weight(i,(i+1)%3)*weight(i,(i+2)%3));
+        let inv=1.0/(square(bands[0])+square(bands[1])+square(bands[2])).sqrt();
+        (coords,a,bands.map(|s|s*inv),inv)
+    }
+
+    fn height(&self,f:&Foundation,hill:f64)->f64 {
+        let (summit,ridge)=(f.summit,f.ridge);
+        let high=hill-8047.0;
+        if high<=0.0 {return 0.0;}
+        let mask=smooth(high/406.0);
+        if !self.mantle {
+            let [p,a,b]=self.cartesian::<false>(f.point,summit,ridge,&mut [0.;6]);
+            return mask*(0.126*high+1.65*p+2.26*a+0.696*b);
+        }
+        let (coords,_,bands,_)=Self::blend(f.point);
+        let mut h=0.0;
+        for i in 0..3 {
+            if bands[i]>0.0 {
+                h+=bands[i]*self.facet::<false>(coords[(i+1)%3],coords[(i+2)%3],summit,ridge,i as f64,&mut [0.;6]);
+            }
+        }
+        if self.drainage {
+            let gate=high/(high+135.0);
+            let area=high*high+64.0;
+            let guard=1.11*h;
+            let inv=1.0/(area+guard*guard).sqrt();
+            high*gate*(0.364+h*inv)
+        } else {mask*(0.126*high+h)}
+    }
+
+    fn gradient(&self,h:&Parent)->[f32;3] {
+        let high=h.altitude-8047.0;
+        if high<=0.0 {return h.gradient;}
+        let t=(high/406.0).min(1.0);
+        let mask=t*t*(3.0-2.0*t);
+        let mut grad=[0.0;6];
+        let g=h.gradient.map(|q|q as f64);
+        if !self.mantle {
+            self.cartesian::<true>(h.point,h.summit,h.ridge,&mut grad);
+            return core::array::from_fn(|j| {
+                let e=[0.797,-0.561,0.227][j];
+                let n=[0.429,0.883,0.184][j];
+                let w=[-0.304,-0.049,0.975][j];
+                let m=h.mid[j] as f64;
+                let r=h.rim[j] as f64;
+                let du=grad[0]*(-m/620.0-w/2180.0-n/4357.0)
+                    +grad[1]*(n/701.32+e/1420.0+0.00013*r);
+                let dv=grad[2]*(-m/55.0+0.000891*w+0.0341*du)
+                    +grad[3]*(e/97.0+0.00275*r+0.00515*du+0.000913*n);
+                let ds=grad[4]*((-r-0.997*dv)/12.3+0.00472*e-0.0126*du)
+                    +grad[5]*(n/25.0-0.0035*m+0.0712*dv-0.0381*du);
+                (g[j]+mask*(0.126*g[j]+1.65*du+2.26*dv+0.696*ds)) as f32
+            });
+        }
+
+        // Differentiate the three overlapping projections and the
+        // normalization of their weights in world coordinates.
+        let axes=[[0.36,0.48,-0.80],[-0.80,0.60,0.0],[0.48,0.64,0.60]];
+        let gains=if self.drainage {[11.2,5.72,1.817]} else {[1.65,2.26,0.696]};
+        let (p,q,w,inv)=Self::blend(h.point);
+        let mut slopes=[0.0;3];
+        let mut dw=[0.0;3];
+        let mut raw=0.0;
+        for i in 0..3 {
+            if w[i]==0.0 {continue;}
+            let u=(i+1)%3;
+            let v=(i+2)%3;
+            let z=self.facet::<true>(p[u],p[v],h.summit,h.ridge,i as f64,&mut grad);
+            raw+=w[i]*z;
+            let a=(0.5+6.25*(q[i]-q[u])).clamp(0.0,1.0);
+            let b=(0.5+6.25*(q[i]-q[v])).clamp(0.0,1.0);
+            for j in 0..3 {
+                let e=axes[u][j];
+                let n=axes[v][j];
+                let gm=h.mid[j] as f64;
+                let gr=h.rim[j] as f64;
+                let gp=grad[0]*(e*0.001289817232376-n*0.000201044386423-gm*0.001713215797553)
+                    +grad[1]*(e*0.000201044386423+n*0.001289817232376+gr*0.001163817305272);
+                let ga=grad[2]*(-e*0.006552083333333+n*0.00809375-gm*0.00426556285265+gp*0.0826608)
+                    +grad[3]*(e*0.00809375+n*0.006552083333333+gr*0.002614933215059+gp*0.048402);
+                let gb=grad[4]*(e*0.0305+n*0.028375-gr*0.007674559805707+gp*0.034393-ga*0.0384)
+                    +grad[5]*(-e*0.028375+n*0.0305-gm*0.005734712857475-gp*0.036494+ga*0.0259668);
+                let base=p[i]*axes[i][j];
+                let du=(smooth(b)*a*(1.0-a)*(base-p[u]*e)+smooth(a)*b*(1.0-b)*(base-p[v]*n))*(6.25*12e-14);
+                slopes[j]+=w[i]*(gp*gains[0]+ga*gains[1]+gb*gains[2])+inv*du*z;
+                dw[j]+=w[i]*du;
+            }
+        }
+        if self.drainage {
+            let gate=high/(high+135.0);
+            let area=high*high+64.0;
+            let guard=1.11*raw;
+            let norm=1.0/(area+guard*guard).sqrt();
+            let signal=raw*norm;
+            let base=gate*((2.0-gate)*(0.364+signal)-high*high*norm*norm*signal);
+            let weight=high*gate*area*norm*norm*norm;
+            core::array::from_fn(|j|(g[j]+base*g[j]+weight*(slopes[j]-inv*dw[j]*raw)) as f32)
+        } else {
+            let gate=t*(1.0-t)*(6.0/406.0)*(0.126*high+raw);
+            core::array::from_fn(|j|(g[j]+mask*(0.126*g[j]+slopes[j]-inv*dw[j]*raw)+gate*g[j]) as f32)
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Archive<'a> {
+    n:usize, bed:&'a [u32], channels:&'a [u32], salt:u32, sheet:Option<Sheet<'a>>,
+}
+
+struct Pixel {u:f64,v:f64,x:f64,y:f64,d:f64}
+
+const LAKE:u32=1<<18;
+
+impl<'a> Archive<'a> {
+    /// Borrow a validated PCR map. No elevation words are copied.
+    pub fn open(words:&'a [u32])->Option<Self> {
+        let p=height::Plates::open(words)?;
+        Some(Self{n:p.extent,bed:p.bed,channels:p.channels,salt:words[10],sheet:None})
+    }
+
+    /// The 22001 sheets always use the blended mantle projection. For
+    /// model 7901 the caller chooses the legacy or mantle projection.
+    pub fn with_incision(mut self,words:&'a [u32],mantle:bool)->Option<Self> {
+        self.sheet=Some(Sheet::open(words,mantle)?);
+        Some(self)
+    }
+
+    fn pixel(&self,[a,b,c]:D)->Option<Pixel> {
+        let d=a.abs()+b.abs()+c.abs();
+        let r=1.0/d;
+        if !r.is_finite() {return None;}
+        let f=(-b).max(0.0);
+        let project=|v:f64|(v+if v<0.0 {-f} else {f})*r;
+        let (u,v)=(project(a),project(c));
+        let xy=|x:f64|(1.0+x)*(0.5*self.n as f64)+0.5;
+        Some(Pixel{u,v,x:xy(u),y:xy(v),d})
+    }
+
+    fn adjust(&self,f:&Foundation)->f64 {
+        if f.gain==0.0 {return 0.0;}
+        let Some(p)=self.pixel(f.point) else {return 0.0;};
+        let w=self.n+2;
+        let k=p.x as usize+(p.y as usize)*w;
+        let x=p.x-p.x.floor();
+        let y=p.y-p.y.floor();
+        let [a,b,c,d]=[k,k+1,k+w,k+w+1].map(|i|self.bed[i] as i32);
+        let sx=x*x*(3.0-2.0*x);
+        let sy=y*y*(3.0-2.0*y);
+        let fx=x*(1.0-x);
+        let fy=y*(1.0-y);
+        let slope=|a:i32,b:i32,k:u32,t:f64|mix(
+            ((((a>>k)&31)-16)*24) as f64,((16-((b>>k)&31))*24) as f64,t);
+        let h=|a:i32,b:i32|mix(((a&16383)-8192) as f64,((b&16383)-8192) as f64,sx)
+            +slope(a,b,14,x)*fx;
+        let r=|a:i32,b:i32|mix(((a>>24)&127) as f64*(1.0/80.0),((b>>24)&127) as f64*(1.0/80.0),sx);
+        let b0=mix(h(a,b),h(c,d),sy)+mix(slope(a,c,19,y),slope(b,d,19,y),sx)*fy;
+        f.gain*(b0+(mix(r(a,b),r(c,d),sy)-1.0)*(f.ridge+f.apron))
+    }
+
+    fn tile(&self,i:i32,j:i32)->[u32;4] {
+        let w=(self.n+2) as i32;
+        let k=i+j*w;
+        [k,k+1,k+w,k+w+1].map(|a|self.channels.get(a as usize).copied().unwrap_or(0))
+    }
+}
+
+impl Profile for Archive<'_> {
+    fn parent_slope(&self,h:&Parent,legacy:[f32;3])->[f32;3] {
+        let Some(sheet)=self.sheet else {return legacy;};
+        let w=sheet.fraction(h.point,h.gain);
+        if w<=0.0 {return legacy;}
+        let fresh=sheet.gradient(h);
+        if w>=1.0 {return fresh;}
+        core::array::from_fn(|i|mix(legacy[i] as f64,fresh[i] as f64,w) as f32)
+    }
+
+    fn salt(&self)->u32 {
+        self.salt^self.sheet.map_or(0,|s|s.salt.wrapping_mul(0x9e3779b9))
+    }
+
+    fn terrain(&self,f:&Foundation)->f64 {
+        let hill=f.bed+self.adjust(f);
+        if hill<=8047.0 {return hill;}
+        let Some(sheet)=self.sheet else {return hill+f.erosion(hill);};
+        let w=sheet.fraction(f.point,f.gain);
+        let mut sum=hill+if w<=0.0 {f.erosion(hill)} else if w>=1.0 {sheet.height(f,hill)}
+            else {mix(f.erosion(hill),sheet.height(f,hill),w)};
+        if sheet.drainage && sum>8047.0 {
+            if let Some(lake)=self.basin(f.point,f.gain) {
+                if lake.head>257.0 {
+                    let reserve=lake.head-257.0;
+                    sum-=0.364*reserve*(1.0-lake.rim)*smooth((sum-8047.0)/reserve);
+                }
+            }
+        }
+        sum
+    }
+
+    fn basin(&self,direction:D,gain:f64)->Option<Basin> {
+        if gain<=0.0 {return None;}
+        let p=self.pixel(direction)?;
+        let q=self.tile(p.x.floor() as i32,p.y.floor() as i32);
+        let word=q.iter().find(|&&x|x&LAKE!=0)?;
+        let x=smooth(p.x-p.x.floor());
+        let y=smooth(p.y-p.y.floor());
+        let line=|i:usize|(q[i]&LAKE) as f64*(1.0-x)+(q[i+1]&LAKE) as f64*x;
+        let cover=((1.0-y)*line(0)+y*line(2))/LAKE as f64*gain;
+        if cover<=0.0 {return None;}
+        let stage=(word&32767) as f64/3.0;
+        let rim=smooth(cover/0.15)*(1.0-smooth((cover-0.15)/0.48));
+        Some(Basin{stage,rim,head:if cover>=0.15 {stage} else {0.0}})
+    }
+
+    /// The discharge barrier is rounded upward to the original 1/768 m.
+    fn spill(&self,direction:D,gain:f64)->f64 {
+        if gain<=0.0 {return 0.0;}
+        let Some(p)=self.pixel(direction) else {return 0.0;};
+        let b=direction[1];
+        let reach=535.0;
+        if p.d<=1.733*reach {return 0.0;}
+        let factor=(0.5*self.n as f64)*reach/(p.d-1.733*reach);
+        let delta=|axis:f64| {
+            let x=axis.abs();
+            let y=1.0-x;
+            factor*if b.abs()<reach {1.415} else {(x*x+y*y+if b<0.0 {y*y} else {x*x}).sqrt()}
+        };
+        let dx=delta(p.u);
+        let dy=delta(p.v);
+        let upper=(gain+reach*1.5/26800.0).min(1.0);
+        let mut highest=0.0_f64;
+        for j in (p.y-dy).floor() as i32..=(p.y+dy).floor() as i32 {
+            for i in (p.x-dx).floor() as i32..=(p.x+dx).floor() as i32 {
+                let q=self.tile(i,j);
+                let Some(word)=q.iter().find(|&&x|x&LAKE!=0) else {continue;};
+                let l=smooth(p.x-dx-i as f64);
+                let h=smooth(p.x+dx-i as f64);
+                let row=|a:u32,b:u32|match (a&LAKE!=0,b&LAKE!=0) {
+                    (true,true)=>1., (true,false)=>1.0-l, (false,true)=>h, _=>0.,
+                };
+                let lo=row(q[0],q[1]);
+                let hi=row(q[2],q[3]);
+                let y=smooth(p.y+if hi>lo {dy} else {-dy}-j as f64);
+                let support=((1.0-y)*lo+y*hi)*upper;
+                highest=highest.max((word&32767) as f64*smooth((support-0.109)/(0.15-0.109)));
+            }
+        }
+        (highest*256.0).ceil()/768.0
+    }
+}

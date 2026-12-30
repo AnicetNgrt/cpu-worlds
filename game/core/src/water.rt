@@ -1,0 +1,2139 @@
+// Perihelion river geometry, moving water and near-field reflections.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+pub const SIDE:usize=144;
+pub const CELLS:usize=SIDE*SIDE;
+pub const GRID:usize=4*CELLS;
+pub const EXTENT:usize=768;
+pub const WAKES:usize=EXTENT*EXTENT;
+pub const FLOOD:usize=30*26;
+type Point=[f32;3];
+
+#[inline(always)]
+fn vec(p:Point) -> V {vec3(p[0],p[1],p[2])}
+#[inline(always)]
+fn zero() -> V {gray(f(0.0))}
+#[inline(always)]
+fn hi(a:F,b:F) -> F {a.simd_gt(b).select(a,b)}
+#[inline(always)]
+fn lo(a:F,b:F) -> F {a.simd_lt(b).select(a,b)}
+#[inline(always)]
+fn clamp(x:F) -> F {lo(hi(x,f(0.0)),f(1.0))}
+#[inline(always)]
+fn ramp(a:f32,b:f32,x:F) -> F {ease(clamp((x-f(a))*f(1.0/(b-a))))}
+#[inline(always)]
+fn ramp_derivative(a:f32,b:f32,x:F) -> F {
+    let t=clamp((x-f(a))*f(1.0/(b-a)));
+    f(6.0/(b-a))*t*(f(1.0)-t)
+}
+#[inline(always)]
+fn between(t:F) -> F {
+    (t.simd_gt(f(0.0)) & t.simd_lt(f(1.0))).select(f(1.0),f(0.0))
+}
+#[inline(always)]
+fn read(data:&[f32],index:F) -> F {
+    // Rattle has no direct float-to-usize SIMD cast. These locations are
+    // exact nonnegative integers below 2^24, produced by the bin clamps.
+    let lanes=index.cast::<u32>().to_array();
+    let mut ids=[0usize;16];
+    for i in 0..16 {ids[i]=lanes[i] as usize;}
+    F::gather_or(data,usizex16::from_array(ids),f(0.0))
+}
+#[inline(always)]
+fn bilinear(data:&[f32],i:F,u:F,v:F,step:f32) -> F {
+    let a=read(data,i);
+    let b=read(data,i+f(1.0));
+    let c=read(data,i+f(step));
+    let d=read(data,i+f(step+1.0));
+    mix(mix(a,b,u),mix(c,d,u),v)
+}
+#[inline(always)]
+fn upper_index(x:F,side:f32) -> F {lo(f(side-2.0),hi(f(0.0),x.floor()))}
+#[inline(always)]
+fn frac64(x:f64) -> f32 {(x-x.floor()) as f32}
+#[inline(always)]
+fn clip(x:f32,a:f32,b:f32) -> f32 {if x<a {a} else if x>b {b} else {x}}
+#[inline(always)]
+fn root(x:F) -> F {hi(x,f(0.0)).sqrt()}
+#[inline(always)]
+fn root3(x:V) -> V {v(root(x.x),root(x.y),root(x.z))}
+
+// Reflected water at a solved surface contact. Keep the two pressures
+// separate, as the intervening hydraulic jump changes the GGX width.
+#[derive(Clone,Copy)]
+pub struct Surface {
+    pub d:V,pub up:V,pub normal:V,pub wave:V,pub metres:F,pub pixel:F,pub face:F,
+    pub width:F,pub unresolved:F,pub carry:bool,pub stress:F,pub resolved_stress:F,
+}
+#[derive(Clone,Copy)]
+pub struct Facet {pub angle:F,pub reflected:V,pub roughness:F}
+#[derive(Clone,Copy)]
+pub struct Optics {pub alpha:F,pub variance:F,pub reflection:F,pub camera:F}
+
+#[inline(always)]
+fn horner(x:F,k:[f32;6]) -> F {
+    f(k[0])+x*(f(k[1])+x*(f(k[2])+x*(f(k[3])+x*(f(k[4])+x*f(k[5])))))
+}
+
+#[inline]
+pub fn broaden(alpha:F,unresolved:F,sin2:F) -> F {
+    let a=alpha+f(5.0)*unresolved;
+    let d=a+(f(1.0)-a)*sin2;
+    let x=a*((f(1.0)-sin2)/d);
+    let core=alpha/a;
+    let u=f(2.0)*x-f(1.0);
+    let v=f(2.0)*root(core)-f(1.0);
+    let p0=horner(u,[2.8736954462,-2.2647415367,-1.8145791071,2.8934364498,-0.5646493612,-0.4121992930]);
+    let p1=horner(u,[-2.9595505189,-3.0871511756,8.5493589542,-3.2631085708,-6.6198307913,4.9679340653]);
+    let p2=horner(u,[-2.5357706479,5.1909860581,-4.3169229769,-3.0503383094,8.2737214498,-4.1784403284]);
+    let p3=horner(u,[0.1384945963,2.3105956637,-7.5376992172,4.3468311990,6.1433167278,-5.4248698778]);
+    let p=p0+v*(p1+v*(p2+v*p3));
+    let density=core+(f(1.0)-core)*x*(f(2.0*(1.0+4.0/5.0))*core+x*p);
+    density*(a/sq(d))
+}
+
+#[inline(always)]
+fn fresnel(c:F) -> F {
+    let j=root(f(0.4375)+f(0.5625)*sq(c));
+    f(0.5)*(sq((f(0.75)*c-j)/(f(0.75)*c+j))+sq((c-f(0.75)*j)/(c+f(0.75)*j)))
+}
+#[inline(always)]
+fn smith(c:F,v:F) -> F {c+root(v+(f(1.0)-v)*sq(c))}
+#[inline(always)]
+fn projected_slope(c:F,v:F) -> F {sq(c)/hi(f(1.0e-7),v*(f(1.0)-sq(c)))}
+
+impl Surface {
+    #[inline]
+    pub fn facet(&self,pressure:F) -> Facet {
+        let angle=clamp(-dot(self.wave,self.d));
+        let reflected=add(self.d,scale(self.wave,f(2.0)*angle));
+        let width=f(0.054)+f(0.142)*pressure+f(0.071)*ramp(0.031,1.3,self.width);
+        Facet {angle,reflected,roughness:root(sq(width)+f(0.69)*self.unresolved)}
+    }
+
+    #[inline]
+    pub fn optics(&self,angle:F,pressure:F) -> Optics {
+        let alpha=f(0.00131)+f(0.024)*sq(f(0.054)+f(0.142)*pressure);
+        let variance=alpha+f(2.0)*self.unresolved;
+        let mut cosine2=f(0.003)+f(0.997)*sq(angle);
+        if self.carry {
+            let s=root(lo(f(0.25),variance));
+            let grazing=s*(f(0.390748)+f(0.080659)*s)-f(0.004226);
+            let linear=f(0.703273)*s-f(0.054442);
+            let curved=f(1.011946)+s*(f(4.5688)*s-f(3.313350));
+            let rough=clamp(grazing+angle*(linear+angle*(curved+f(0.200909)*angle)));
+            cosine2=mix(cosine2,rough,ease(clamp(self.stress/alpha)));
+        }
+        let reflection=fresnel(root(cosine2));
+        let camera=sq(self.pixel/hi(f(0.01),self.metres))*f(1.0/24.0);
+        Optics {alpha,variance,reflection,camera}
+    }
+
+    #[inline]
+    pub fn lobe(&self,o:Optics,angle:F,axis:V,radius:f32) -> F {
+        let ci=clamp(dot(self.wave,axis));
+        let a2=o.variance+o.camera+f(0.125*radius*radius);
+        let hv=sub(axis,self.d);
+        let q=hi(f(0.000001),dot(hv,hv));
+        let p=dot(self.wave,hv);
+        let sin2=clamp((q-sq(p))/q);
+        let cone=self.unresolved+f(0.5)*o.camera+f(0.0625*radius*radius);
+        let density=broaden(o.alpha,cone,sin2);
+        let reflect=fresnel(root(f(0.25)*q));
+        let shadow=ci/(smith(ci,a2)*smith(angle,a2));
+        let horizon=ramp(-0.04,0.116,dot(axis,self.up));
+        let visible=lo(f(1.0),angle/hi(f(0.00001),self.face));
+        let local=density*(reflect*shadow)*(horizon*visible);
+        if !self.carry {return local;}
+        let level=clamp(dot(axis,self.normal));
+        let spread=a2+f(2.0)*self.resolved_stress;
+        let overlap=ramp(2.0,0.4,hi(projected_slope(level,spread),projected_slope(self.face,spread)));
+        let open_face=ease(clamp(self.face/hi(f(1.0e-6),root(f(6.0)*o.camera))));
+        let open_half=ease(clamp(p/hi(f(1.0e-6),f(radius)*root(q))));
+        let weight=overlap*ease(clamp(self.stress/o.alpha))*(open_face*open_half);
+        let active=weight.simd_gt(f(0.0));
+        if !active.any() {return local;}
+        let masking=level/(smith(level,spread)*smith(self.face,spread));
+        let integrated=density*(reflect*masking)*horizon;
+        active.select(mix(local,integrated,weight),local)
+    }
+}
+
+#[inline]
+pub fn radiance(bed:V,sky:V,reflection:F,gleam:V) -> V {
+    root3(add(blend(mul(bed,bed),mul(sky,sky),reflection),gleam))
+}
+
+#[inline]
+pub fn finish(bank:V,liquid:V,runoff:F,share:F,routed:F) -> V {
+    let full=runoff.simd_gt(f(0.99999994));
+    if full.all() {return liquid;}
+    let mut mixed=blend(bank,liquid,runoff);
+    let receiver=share.simd_gt(f(0.99999994)) | routed.simd_gt(f(-0.5));
+    let partial=runoff.simd_gt(f(0.0)) & runoff.simd_lt(f(1.0)) &
+                (share.simd_gt(f(0.0)) | receiver);
+    if partial.any() {
+        let linear=root3(blend(mul(bank,bank),mul(liquid,liquid),runoff));
+        let integrated=select(receiver,linear,blend(mixed,linear,share));
+        mixed=select(partial,integrated,mixed);
+    }
+    select(full,liquid,select(runoff.simd_gt(f(0.0)),mixed,bank))
+}
+
+#[derive(Clone,Copy)]
+pub struct Roller {
+    pub activity:F,pub shear:F,pub line:F,pub edge:F,pub advance:F,
+}
+#[derive(Clone,Copy)]
+pub struct Composite {
+    pub bank:V,pub water:V,pub runoff:F,pub share:F,pub routed:F,pub froth:V,
+    pub volume:F,pub fold:F,pub vein:F,pub raised:F,pub wall_amount:F,pub gauge:F,
+    pub stir:F,pub curl:F,pub crest:F,pub roll:F,pub roller:Roller,pub dispersed:F,
+    pub depth:F,pub entrained:F,pub angle:F,pub width:F,pub heads:F,pub bubbles:V,
+    pub dry:F,pub distance:F,pub bar:V,pub lifted:V,pub spray:F,pub curtain:F,pub free_jet:V,
+}
+
+#[inline(always)]
+fn power_blend(a:V,b:V,t:F) -> V {root3(blend(mul(a,a),mul(b,b),t))}
+
+impl Composite {
+    // At this boundary the caller has resolved film coverage, wall foam,
+    // rough-surface illumination and the free jet's transmitted radiance.
+    pub fn color(&self) -> V {
+        let s=self;
+        let r=&s.roller;
+        let froth=scale(s.froth,f(0.822)+f(0.123)*s.fold+f(0.132)*s.vein+f(0.087)*s.raised);
+        let mut water=power_blend(s.water,froth,sq(s.volume));
+        if positive(s.wall_amount) {water=power_blend(water,froth,s.wall_amount);}
+        if positive(s.gauge) {
+            let trails=clamp(f(0.42)+f(0.63)*s.stir+f(0.45)*s.curl+f(0.39)*s.crest-f(0.23)*s.roll);
+            let breaking=clamp(f(0.61)*s.stir+f(0.27)+r.activity*(f(0.32)*r.shear+f(0.21)*r.line));
+            let trails=clamp(f(0.53)*breaking+f(0.24)*trails+f(0.13)+f(0.27)*s.dispersed);
+            let rise=lo(f(1.5),s.depth)*s.entrained*(f(0.00143)+f(0.0096)*sq(trails));
+            let path=f(1.0)/root(f(0.4375)+f(0.5625)*sq(s.angle));
+            let inverse=f(1.0)/(f(1.0)+f(0.125)*(f(0.75/0.0013)*rise*path));
+            let plume=f(1.0)-sq(sq(sq(inverse)));
+            let emergence=s.gauge*ramp(0.018,0.145,s.depth);
+            let locality=ramp(3.9,0.42,s.width);
+            let slip=r.activity*(f(0.42)*r.edge+f(0.48)*r.line-f(0.29));
+            let fog=clamp(f(0.38)+f(0.25)*trails+f(0.32)*s.heads*locality+f(0.39)*slip+f(0.24)*s.dispersed);
+            let gust=clamp(f(0.35)+f(0.42)*trails+f(0.34)*r.activity*r.advance);
+            let white=blend(s.bubbles,froth,gust);
+            let amount=emergence*plume*fog;
+            water=select(emergence.simd_gt(f(0.0)),power_blend(water,white,amount),water);
+        }
+        let haze=s.dry*(f(1.0)-s.share)*ramp(240.0,3110.0,s.distance*f(1.0e6));
+        water=blend(water,blend(water,s.bar,f(0.491)),haze);
+        water=add(water,mul(vec3(0.172,0.208,0.260),scale(s.lifted,s.spray)));
+        water=select(s.curtain.simd_gt(f(0.999999)),s.free_jet,blend(water,s.free_jet,s.curtain));
+        finish(s.bank,water,s.runoff,s.share,s.routed)
+    }
+}
+
+const RANGE:i32=55243;
+const LIMIT:i32=RANGE*128;
+const SCALE:f64=10000051.177750643;
+const WIDTH:i32=4096;
+const PITCH:usize=(2*RANGE as usize+255)/256;
+pub const REGIONS:usize=PITCH*PITCH*6;
+
+#[derive(Clone,Copy)]
+pub struct Axis {
+    pub a:f32,pub b:f32,pub c:f32,pub d:f32,pub e:f32,
+    pub first:f32,pub second:f32,pub inverse:f32,pub stretch:f32,
+}
+
+impl Axis {
+    fn at(u:f64,z:f64) -> Axis {
+        let rr=1.0/(u*u+z*z);
+        let stretch=SCALE*rr.sqrt();
+        let k=stretch*rr;
+        Axis {first:u as f32,second:z as f32,inverse:rr as f32,stretch:stretch as f32,
+            a:(k*z*z) as f32,b:(-k*u*z) as f32,c:(-1.5*k*rr*u*z*z) as f32,
+            d:(k*rr*z*(2.0*u*u-z*z)) as f32,e:(0.5*k*rr*u*(2.0*z*z-u*u)) as f32}
+    }
+
+    #[inline]
+    pub fn offset(&self,u:F,z:F) -> F {
+        let near=u*(f(self.a)+f(self.c)*u+f(self.d)*z)+z*(f(self.b)+f(self.e)*z);
+        let far=(sq(u)+sq(z)).simd_gt(f(10000.0*10000.0));
+        if !far.any() {return near;}
+        let q=((f(2.0*self.first)+u)*u+(f(2.0*self.second)+z)*z)*f(self.inverse);
+        let d=hi(f(1.0e-6),f(1.0)+q).sqrt();
+        far.select((u-f(self.first)*q/(f(1.0)+d))*(f(self.stretch)/d),near)
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Chart {
+    pub face:u32,pub i:i32,pub j:i32,pub x:f32,pub y:f32,pub edge:bool,
+    pub base:Point,pub rest:Point,pub ax:Axis,pub ay:Axis,
+}
+
+fn project(x:f64,z:f64) -> f64 {SCALE*x/(x*x+z*z).sqrt()}
+fn whole(x:f64) -> f32 {((x*(1.0/32.0)).floor()*32.0) as f32}
+fn ease_scalar(x:f32) -> f32 {
+    let t=clip(x,0.0,1.0);
+    t*t*(3.0-2.0*t)
+}
+fn project_point(a:Point,b:Point) -> f32 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn relative_point(c:&Chart,base:Point,rest:Point) -> Point {
+    [(c.base[0]-base[0])+(c.rest[0]-rest[0]),(c.base[1]-base[1])+(c.rest[1]-rest[1]),
+     (c.base[2]-base[2])+(c.rest[2]-rest[2])]
+}
+fn clearance_bound(x:f32,a:Axis) -> f32 {
+    (x.min(WIDTH as f32-x)+174.0)/((a.a*a.a+a.b*a.b).sqrt()+0.01)
+}
+fn fade(x:f64) -> f64 {
+    let t=x.max(0.0).min(1.0);
+    t*t*(3.0-2.0*t)
+}
+
+impl Chart {
+    pub fn init(p:[f64;3]) -> Chart {
+        let a=p[0].abs();
+        let b=p[1].abs();
+        let c=p[2].abs();
+        let axis=if a>b && a>c {0} else if b>=a && b>c {1} else {2};
+        let s=p[(axis+1)%3];
+        let t=p[(axis+2)%3];
+        let z=p[axis];
+        let face=2*axis as u32+if z<0.0 {1} else {0};
+        let u=project(s,z);
+        let w=project(t,z);
+        let i=(u/WIDTH as f64).floor() as i32;
+        let j=(w/WIDTH as f64).floor() as i32;
+        let base=[whole(p[0]),whole(p[1]),whole(p[2])];
+        let rest=[(p[0]-base[0] as f64) as f32,(p[1]-base[1] as f64) as f32,
+                  (p[2]-base[2] as f64) as f32];
+        Chart {face,i,j,x:(u-(i*WIDTH) as f64) as f32,y:(w-(j*WIDTH) as f64) as f32,
+            base,rest,edge:u.abs().max(w.abs())>(LIMIT-326000) as f64,
+            ax:Axis::at(s,z),ay:Axis::at(t,z)}
+    }
+
+    #[inline]
+    pub fn offset(&self,p:V) -> (F,F) {
+        let q=match self.face/2 {0=>v(p.y,p.z,p.x),1=>v(p.z,p.x,p.y),_=>p};
+        (self.ax.offset(q.x,q.z),self.ay.offset(q.y,q.z))
+    }
+
+    pub fn taper(&self) -> f32 {
+        if !self.edge {return 1.0;}
+        let u=(self.i as f64*WIDTH as f64+self.x as f64).abs();
+        let w=(self.j as f64*WIDTH as f64+self.y as f64).abs();
+        fade((LIMIT as f64-u.min(w)-4270.0)/3160.0) as f32
+    }
+
+    pub fn empty(&self,sections:&[Section],arcs:&[Arc]) -> f32 {
+        let x=clearance_bound(self.x,self.ax);
+        let y=clearance_bound(self.y,self.ay);
+        let mut lower=(x.min(y)-2.0).max(0.0);
+        for r in sections {
+            let rest=[r.rest[0] as f32,r.rest[1] as f32,r.rest[2] as f32];
+            let dp=relative_point(self,r.base,rest);
+            let station=project_point(dp,r.run);
+            let along=station-clip(station,0.0,r.length as f32);
+            let across=project_point(dp,r.lateral).abs();
+            let side=(across-0.125*r.length as f32).max(0.0);
+            let bound=(along*along+side*side).sqrt()-r.reach2.sqrt()-1.0;
+            if bound<=0.0 {return 0.0;}
+            lower=lower.min(bound);
+        }
+        for a in arcs {
+            let q=a.flow+0.0f32.max(a.df);
+            if q<=14.0 {continue;}
+            let jet=a.jet.max(a.jet+a.d_jet) as f64;
+            let radius=(19.0+3.72*jet*1.43*(5.21+0.936*(q as f64).sqrt()).min(24.78)).min(66.0) as f32;
+            let bend=0.25*a.k0.abs().max(a.k1.abs())+0.25*a.sweep.abs()+0.073*a.curve.abs();
+            let dp=relative_point(self,a.base,a.rest);
+            let station=project_point(dp,a.along);
+            let l=station-clip(station,0.0,a.length);
+            let r=(project_point(dp,a.across).abs()-bend).max(0.0);
+            let bound=(l*l+r*r).sqrt()-radius-1.0;
+            if bound<lower {lower=bound.max(0.0);}
+            if lower==0.0 {break;}
+        }
+        lower
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Cell {pub face:u32,pub x:i32,pub y:i32}
+fn outside(x:i32) -> bool {x< -RANGE || x>=RANGE}
+impl Cell {
+    // A neighbouring cell may cross two cube edges at a corner.
+    pub fn fold(mut self) -> Cell {
+        for _step in 0..2 {
+            let first=outside(self.x);
+            if !first && !outside(self.y) {break;}
+            let a=if first {self.x} else {self.y};
+            let over=if a<0 {-RANGE-1-a} else {a-RANGE};
+            let replace=if self.face&1!=0 {-RANGE+over} else {RANGE-1-over};
+            self.face=2*((self.face/2+if first {1} else {2})%3)+if a<0 {1} else {0};
+            if first {self.x=self.y;self.y=replace;} else {self.y=self.x;self.x=replace;}
+        }
+        self
+    }
+    fn region(&self) -> usize {
+        (self.face as usize*PITCH+((self.y+RANGE)>>8) as usize)*PITCH+((self.x+RANGE)>>8) as usize
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Curve {pub left:f64,pub right:f64,pub sweep:f64,pub turn:f64}
+impl Curve {
+    pub fn decode(bits:u32,length:f64) -> Curve {
+        let k=length/1024.0;
+        let left=5.0*(bits as i8) as f64;
+        let b=((bits>>8) as i8) as f64;
+        let c=((bits>>16) as i8) as f64;
+        let right= -5.0*((bits>>24) as i8) as f64;
+        Curve {left:k*left,right:k*right,sweep:k*(10.0*(b+c)-3.0*(left-right))*0.125,
+               turn:k*(10.0*(c-b)+left+right)*0.125}
+    }
+
+    #[inline(always)]
+    fn transverse(&self,t:F) -> F {
+        let s=t*(f(1.0)-t);
+        s*((f(1.0)-t)*fp(self.left)-t*fp(self.right)+f(4.0)*s*
+            (fp(self.sweep)+fp(self.turn)*(f(2.0)*t-f(1.0))))
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Gauge {
+    pub p:[f64;3],pub h:f64,pub r:f64,pub speed:f64,pub sediment:f64,
+    pub bank:f64,pub bias:f64,pub edge:f64,pub rock:f64,pub flux:f64,
+    pub source:bool,pub mouth:bool,
+}
+impl Gauge {
+    pub fn depth(&self) -> f32 {
+        if self.speed>0.0 {(self.flux/(2.0*self.r*self.speed)) as f32}
+        else {(0.171*(2.0*self.r).powf(0.75)) as f32}
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Section<'a> {
+    pub base:Point,pub rest:[f64;3],pub run:Point,pub lateral:Point,
+    pub depth:f32,pub depth_delta:f32,pub stop:f32,pub reach2:f32,
+    pub length:f64,pub inv:f64,pub head:f32,pub dh:f32,
+    pub radius:f64,pub dr:f64,pub bank:f64,pub db:f64,
+    pub speed:f32,pub dv:f32,pub silt:f32,pub ds:f32,pub skew:f32,pub dk:f32,
+    pub edge:f32,pub de:f32,pub rock:f32,pub drift:f32,pub steep:f32,
+    pub source:bool,pub bend:Option<Curve>,pub end_head:f32,pub peak_bias:f64,
+    pub spill:Option<Spill<'a>>,
+}
+
+impl<'a> Section<'a> {
+    // Supply the two gauges after any local bed seating or outlet correction.
+    pub fn new(start:Gauge,end:Gauge,bits:u32,stop:f32,depth:f32,end_depth:f32) -> Section<'a> {
+        let p=start.p;
+        let dx=end.p[0]-p[0];
+        let dy=end.p[1]-p[1];
+        let dz=end.p[2]-p[2];
+        let length=(dx*dx+dy*dy+dz*dz).sqrt();
+        let inv=1.0/length;
+        let ex=dx*inv;
+        let ey=dy*inv;
+        let ez=dz*inv;
+        let nx=p[1]*ez-p[2]*ey;
+        let ny=p[2]*ex-p[0]*ez;
+        let nz=p[0]*ey-p[1]*ex;
+        let h=1.0/(nx*nx+ny*ny+nz*nz).sqrt();
+        let factor=1.48*(1.0+start.bias.abs().max(end.bias.abs()));
+        let bound=(factor*start.r+start.bank).max(factor*end.r+end.bank)+0.02;
+        let base=[whole(p[0]),whole(p[1]),whole(p[2])];
+        let rest=[p[0]-base[0] as f64,p[1]-base[1] as f64,p[2]-base[2] as f64];
+        let g=if bits==0 {None} else {Some(Curve::decode(bits,length))};
+        Section {base,rest,run:[ex as f32,ey as f32,ez as f32],
+            lateral:[(nx*h) as f32,(ny*h) as f32,(nz*h) as f32],
+            depth,depth_delta:end_depth-depth,stop,reach2:(bound*bound) as f32,
+            length,inv,head:start.h as f32,dh:(end.h-start.h) as f32,
+            radius:start.r,dr:end.r-start.r,bank:start.bank,db:end.bank-start.bank,
+            speed:start.speed as f32,dv:(end.speed-start.speed) as f32,
+            silt:start.sediment as f32,ds:(end.sediment-start.sediment) as f32,
+            skew:start.bias as f32,dk:(end.bias-start.bias) as f32,
+            edge:start.edge as f32,de:(end.edge-start.edge) as f32,
+            rock:start.rock as f32,drift:(end.rock-start.rock) as f32,
+            steep:fade(((end.h-start.h).abs()/length-0.006)/0.046) as f32,
+            source:start.source,bend:g,end_head:(start.h+(end.h-start.h)) as f32,
+            peak_bias:start.bias.abs().max((start.bias+(end.bias-start.bias)).abs()),spill:None}
+    }
+
+    #[inline]
+    fn relative(&self,chart:&Chart,p:V) -> V {
+        let anchor=vec3(chart.base[0]-self.base[0],chart.base[1]-self.base[1],chart.base[2]-self.base[2]);
+        let tangent=vec3((chart.rest[0] as f64-self.rest[0]) as f32,
+                         (chart.rest[1] as f64-self.rest[1]) as f32,
+                         (chart.rest[2] as f64-self.rest[2]) as f32);
+        add(add(anchor,p),tangent)
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Spill<'a> {
+    pub extent:f64,pub feather:f64,pub flux:f64,pub speed:f64,pub pool:f64,
+    pub duration:f64,pub run:f64,pub join:f64,pub drop:f64,pub approach:f64,
+    pub tail:f64,pub mix:f64,pub radius:f64,pub strength:f64,pub squeeze:f64,
+    pub tilt:f64,pub lean:f64,pub stop:f64,pub strips:&'a [f32],
+}
+#[derive(Clone,Copy)]
+pub struct Curtain {
+    pub lip:F,pub x:F,pub stage:F,pub dt:F,pub dy:F,pub jet:F,pub pool:F,
+    pub launch:F,pub landing:F,pub age:F,pub water:F,pub width:F,pub width_t:F,
+    pub width_y:F,pub boost:F,pub boost_t:F,pub boost_y:F,pub boost_along:F,
+    pub run:F,pub speed:F,pub charge:F,pub exposed:F,pub free:F,pub airborne:F,
+    pub steer:F,pub lateral:F,pub handoff:F,pub radius:F,pub radius_t:F,pub radius_y:F,
+}
+
+#[inline(always)]
+fn spill_strip(plane:&[f32],i:F,s:F,gain:F) -> (F,F) {
+    let v=f(1.0)-s;
+    let w0=fp(1.0/6.0)*v*v*v;
+    let w3=fp(1.0/6.0)*s*s*s;
+    let w2=fp(1.0/6.0)+f(0.5)*s*(f(1.0)+s*v);
+    let w1=f(1.0)-w2-w0-w3;
+    let a=read(plane,i);
+    let b=read(plane,i+f(1.0));
+    let c=read(plane,i+f(2.0));
+    let d=read(plane,i+f(3.0));
+    let derivative=gain*(f(0.5)*v*v*(b-a)+(f(1.0)-f(0.5)*(v*v+s*s))*(c-b)+f(0.5)*s*s*(d-c));
+    ((w0*a+w1*b)+(w2*c+w3*d),derivative)
+}
+
+impl<'a> Spill<'a> {
+    #[inline(always)]
+    fn strain(&self,t:F) -> F {
+        let u=f(4.0)*t*(f(1.0)-t);
+        fp(self.squeeze)*u*u*(f(1.0)+fp(self.tilt)*(f(2.0)*t-f(1.0)))
+    }
+    #[inline(always)]
+    fn strain_rate(&self,t:F) -> F {
+        let u=f(4.0)*t*(f(1.0)-t);
+        fp(self.squeeze)*u*(f(8.0)*(f(1.0)-f(2.0)*t)*(f(1.0)+fp(self.tilt)*(f(2.0)*t-f(1.0)))+fp(2.0*self.tilt)*u)
+    }
+    #[inline(always)]
+    fn across(&self,t:F,y:F) -> F {
+        let a=self.strain(t);
+        (f(1.0)-a)*y/(f(1.0)+fp(self.lean/self.radius)*a*y)
+    }
+
+    // Recover the source label, then carry section pressure and its two
+    // derivatives through the contracted strip's inverse Jacobian.
+    pub fn overfall(&self,t:F,physical:F,head:F,old:F,old_d:F,along:F) -> Curtain {
+        let k=self;
+        let one=f(1.0);
+        let z0=f(0.0);
+        let loss=k.strain(t);
+        let stretch=one-loss;
+        let biased=physical*fp(k.lean/k.radius);
+        let ratio_y=one/hi(f(0.125),stretch-loss*biased);
+        let label=physical*ratio_y;
+        let u=f(36.0)*clamp(f(0.5)+label*fp(0.5/k.radius));
+        let i=u.floor();
+        let s=u-i;
+        let rate=fp(18.0/k.radius);
+        let (lip,axis)=spill_strip(k.strips,i,s,rate);
+        let (run,run_y)=spill_strip(&k.strips[40..],i,s,rate);
+        let (charge,charge_y)=spill_strip(&k.strips[80..],i,s,rate);
+        let (rib,rib_y)=spill_strip(&k.strips[120..],i,s,rate);
+        let film=clamp(charge*fp(2.0*k.radius/(0.042*k.flux)));
+        let film_root=root(film);
+        let gap=f(1.5)-f(0.5)*film;
+        let aperture=film_root*gap;
+        let outgoing=one/(fp(k.stop)-lip-run);
+        let incoming=one/lip;
+        let a=clamp(t*incoming);
+        let b=clamp((t-lip-run)*outgoing);
+        let x=clamp((t-lip)/run);
+        let tail=1.0-k.join;
+        let norm=1.0/(0.5*k.join+0.15*tail*tail);
+        let z=clamp((one-x)*fp(1.0/tail));
+        let wet=ease(z);
+        let low=fp(0.5*norm)*x*x;
+        let high=one-fp(tail*norm)*z*z*z*(one-z*(fp(0.5+0.75*tail)-fp(0.4*tail)*z));
+        let eased=x.simd_gt(fp(k.join)).select(high,low);
+        let stage=head-(fp(k.approach)*ease(a)+fp(k.drop)*eased+fp(k.tail)*ease(b));
+        let side=hi(label,z0-label);
+        let border=clamp((side-fp(k.extent))*fp(k.feather));
+        let weight=fp(k.mix)*(one-ease(border));
+        let upstream=ease(a);
+        let downstream=one-ease(b);
+        let width=fp(k.mix)*upstream*downstream;
+        let edge_gate=clamp(f(3.0)-side*fp(2.0/k.radius));
+        let interior=ease(edge_gate);
+        let slip=clamp(f(8.0)*b);
+        let contact=ease(slip);
+        let foot=fp(k.mix)*upstream*(one-contact);
+        let dry=(one-aperture)*interior;
+        let airborne=foot*interior;
+        let exposed=foot*dry;
+        let height=old+weight*(stage-old)+exposed*rib;
+        let recover=clamp((b-f(0.5))*f(2.0));
+        let release=one-ease(recover);
+        let core=clamp(f(5.0)-side*fp(5.0/k.radius));
+        let free=airborne+contact*fp(k.mix)*upstream*release*ease(core);
+        let loc=clamp(f(0.5)+physical*fp(2.0/k.radius));
+        let wall=f(2.0)*ease(loc)-one;
+        let crest=one/(one+fp(k.lean)*loss*wall);
+        let radius=fp(k.radius)*stretch*crest;
+        let start=clamp(f(2.0)*a-one);
+        let finish=clamp(f(2.0)*b);
+        let setup=ease(start);
+        let down=one-ease(finish);
+        let carried=fp(k.mix)*setup*down;
+        let air=width+f(0.75)*(carried-width);
+        let length=fp(k.duration*k.speed/k.run);
+        let scale=one/(length*f(0.2));
+        let ahead=along*scale;
+        let collar=one/(one+sq(ahead));
+        let air=air+f(0.32)*(fp(k.mix)*collar-air);
+        let support=air*interior;
+        let divisor=one/(one-f(0.9)*support);
+        let ratio=one+fp(k.strength)*support*divisor;
+        let ratio2=sq(ratio);
+        let boost=sq(ratio2);
+        let first=fp(6.0*k.approach)*a*(one-a)*incoming;
+        let middle=fp(k.drop*norm)*x*wet/run;
+        let last=fp(6.0*k.tail)*b*(one-b)*outgoing;
+        let sign=f(2.0)*clamp(f(0.5)+label*fp(0.5/k.radius))-one;
+        let edge=fp(-6.0*k.feather*k.mix)*border*(one-border)*sign;
+        let dt=old_d-weight*(old_d+(first+middle+last));
+        let dy=weight*(first*a*axis+middle*(axis+x*run_y)+last*(one-b)*(axis+run_y))+edge*(stage-old);
+        let launch=weight*setup*(one-contact);
+        let landing=weight*contact*down;
+        let jet=fp(9.81*k.duration)*x*wet*weight;
+        let pool=fp(9.81*k.duration*k.join)*weight*(one-wet)*down;
+        let age=x*fp(k.duration);
+        let water=weight*setup*down;
+        let steer=weight*setup*release*interior;
+        let in_d=fp(6.0*k.mix)*a*(one-a)*incoming*downstream;
+        let out_d=fp(-6.0*k.mix)*b*(one-b)*outgoing*upstream;
+        let width_t=in_d+out_d;
+        let width_y=z0-(in_d*a*axis+out_d*(one-b)*(axis+run_y));
+        let side_d=fp(-12.0/k.radius)*edge_gate*(one-edge_gate)*sign;
+        let load_d=fp(12.0*k.mix)*start*(one-start)*incoming*down;
+        let still_d=fp(-12.0*k.mix)*finish*(one-finish)*outgoing*setup;
+        let air_t=width_t+f(0.75)*(load_d+still_d-width_t);
+        let air_y=width_y-f(0.75)*(load_d*a*axis+still_d*(one-b)*(axis+run_y)+width_y);
+        let tilt=f(4.0)*fp(k.strength)*ratio2*ratio*divisor*divisor;
+        let boost_t=tilt*interior*f(1.0-0.32)*air_t;
+        let boost_y=tilt*(interior*f(1.0-0.32)*air_y+air*side_d);
+        let boost_along=tilt*interior*fp(-2.0*k.mix)*f(0.32)*scale*ahead*collar*collar;
+        let aperture_y=fp(1.5*k.radius/(0.042*k.flux))*(one-film)*charge_y/hi(f(1.0e-14),film_root);
+        let rise_d=fp(6.0*k.mix)*a*(one-a)*incoming*(one-contact);
+        let fall_d=fp(-48.0*k.mix)*slip*(one-slip)*outgoing*upstream;
+        let foot_y=z0-(rise_d*a*axis+fall_d*(one-b)*(axis+run_y));
+        let dt=dt+(rise_d+fall_d)*dry*rib;
+        let dy=dy+foot_y*dry*rib+exposed*rib_y+foot*rib*((one-aperture)*side_d-interior*aperture_y);
+        let speed=fp(k.speed/k.run)*run;
+        let charge=charge+fp(0.042*k.flux/(2.0*k.radius))*(film_root/gap-film);
+        let ordinate=label*fp(1.0/k.radius);
+        let merged=fp(0.75*k.flux/k.radius)*hi(z0,one-sq(ordinate));
+        let filled=aperture+contact*(one-aperture);
+        let charge=charge+(merged-charge)*(contact/hi(f(1.0e-14),filled));
+        let change=k.strain_rate(t);
+        let area=stretch*ratio_y*ratio_y;
+        let derivative=physical*change*(one+biased)/stretch;
+        let direction=f(2.0)*clamp(f(0.5)+physical*fp(0.5/k.radius))-one;
+        let lateral=fp(-k.radius)*direction*change*(one+fp(k.lean)*direction)/stretch;
+        let strip=fp(2.0*k.radius)*clamp(f(0.5)+label*fp(0.5/k.radius))-fp(k.radius);
+        let handoff=k.across(lip+run*x,strip)-k.across(lip,strip);
+        let radius_t=fp(-k.radius)*change*(one+fp(k.lean)*wall)*crest*crest;
+        let radius_y=fp(-12.0*k.lean)*loc*(one-loc)*loss*stretch*crest*crest;
+        let attached=fp(6.0*k.mix)*a*(one-a)*incoming*release;
+        let outgoing_d=fp(-12.0*k.mix)*recover*(one-recover)*outgoing*upstream;
+        let width_t=attached+outgoing_d;
+        let width_y=(z0-(attached*a*axis+outgoing_d*(one-b)*(axis+run_y)))*area;
+        let dy=dy*area;
+        let boost_y=boost_y*area;
+        Curtain {lip,x,stage:height,dt:dt+derivative*dy,dy,jet,pool,launch,landing,age,water,
+            width:fp(k.mix)*upstream*release,width_t:width_t+derivative*width_y,width_y,
+            boost,boost_t:boost_t+derivative*boost_y,boost_y,boost_along,run,speed,
+            charge:charge*area,exposed,free,airborne,steer,lateral,handoff,radius,radius_t,radius_y}
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Sample {
+    pub delta:F,pub cover:F,pub wet:F,pub flow:V,pub sediment:F,pub margin:F,
+    pub gradient:V,pub radius:F,pub wall:F,pub sill:F,pub bed_d:F,pub bank:V,pub section:F,
+    pub immersed:F,pub impulse:F,pub inundation:F,pub sorted:F,pub lip:V,pub edge_b:F,
+    pub jet:F,pub plunge:F,pub offset:V,pub film_discharge:F,pub film_transit:F,
+}
+
+impl Sample {
+    // The outlet list is tile-wide, independent of the primary ray's bin.
+    // First release coastal fans, then grade inland receivers into their bed.
+    pub fn outlets(&mut self,outlets:&[Section],chart:&Chart,p:V,bed:F) {
+        let z=f(0.0);
+        let one=f(1.0);
+        for inland in [false,true] {
+            for r in outlets {
+                if inland!=(r.stop<1.0 || (r.dh==0.0 && r.head>0.0)) {continue;}
+                let dp=r.relative(chart,p);
+                let run=vec(r.run);
+                let side=vec(r.lateral);
+                let along=dot(dp,run)-fp(r.length);
+                let across=dot(dp,side);
+                if inland {
+                    let depth=f(r.end_head)-bed;
+                    let half=r.radius.max(r.radius+r.dr);
+                    let spread=(1.35*r.radius+0.95*r.bank).max(1.35*(r.radius+r.dr)+0.95*(r.bank+r.db));
+                    let width=fp(1.0/(0.43*(spread-1.35*half)));
+                    let approach=fp(if r.dh==0.0 {r.length} else {(1.0-r.stop as f64)*r.length});
+                    let rate=fp(1.0/(8.0+0.29*half));
+                    let rim=clamp(f(0.5)+depth*f(4.0));
+                    let level=hi(z,depth-f(0.125))+f(0.125)*sq(rim);
+                    let collar=clamp(self.margin*f(1.0/2.5));
+                    let shelf=ease(collar);
+                    let landed=clamp(depth*f(8.0));
+                    let retreat=level-(hi(z,depth-f(0.125))+f(0.0625)*landed*landed);
+                    let level=level-shelf*retreat;
+                    let excess=self.delta-level;
+                    if !positive(excess) {continue;}
+                    let x=clamp((along+approach)*rate);
+                    let over=hi(z,excess);
+                    let bank=one/(fp(0.1*half+2.5)+f(1.35)*over);
+                    let y=clamp((self.margin-f(0.31))*bank);
+                    let end=hi(z,along)-hi(z,z-(along+approach));
+                    let d=root(f(0.01)+sq(end)+sq(across));
+                    let band=clamp((fp(spread)-d)*width);
+                    let outer=ease(y);
+                    let extent=ease(band);
+                    let fall=ease(x);
+                    let bend=if r.bend.is_some() {0.125*r.length} else {0.0};
+                    let wet=fp(1.48*(1.0+r.peak_bias)*half+0.31+bend);
+                    let feather=fp(1.0/(6.0+0.34*half));
+                    let taper=clamp(one+(wet-d)*feather);
+                    let shelf_inv=fp(1.0/(0.5+0.018*half));
+                    let head_inv=fp(1.0/(0.25+0.047*half));
+                    let submerged=clamp((level-f(0.125))*shelf_inv);
+                    let low=clamp(f(2.0)-over*head_inv);
+                    let flooded=ease(submerged);
+                    let quiet=ease(low);
+                    let bank_inv=fp(1.0/(0.82+0.02*half));
+                    let clearing=clamp((self.margin-f(0.31))*bank_inv);
+                    let banked=ease(clearing);
+                    let behind=quiet*flooded*banked;
+                    let front=fall+(one-fall)*behind;
+                    let inner=ease(taper);
+                    let direct=front*inner;
+                    let apron=direct+(one-direct)*outer;
+                    let release=extent*apron;
+                    let slope=over/(over+f(1.0/8192.0));
+                    let target=over*slope;
+                    let gain=release*slope*(f(2.0)-slope);
+                    self.sill=self.sill*(one-gain);
+                    let radial=f(-6.0)*width*band*(one-band)*apron/d;
+                    let radial=radial-f(6.0)*taper*(one-taper)*feather*front*extent*(one-outer)/d;
+                    let axial=radial*end+f(6.0)*x*(one-x)*rate*extent*(one-outer)*inner*(one-behind);
+                    let lateral=across*radial;
+                    let edge=f(6.0)*y*(one-y)*bank*extent*(one-direct);
+                    let gain=gain-target*edge*(y*f(1.35));
+                    let common=f(6.0)*target*extent*(one-outer)*inner*(one-fall);
+                    let water=common*banked*quiet*submerged*(one-submerged)*shelf_inv;
+                    let gain=gain-common*banked*flooded*low*(one-low)*head_inv;
+                    let load=target*edge+common*quiet*flooded*clearing*(one-clearing)*bank_inv+
+                        (gain-water)*retreat*f(6.0/2.5)*collar*(one-collar);
+                    let rim=rim+shelf*(landed-rim);
+                    self.bed_d=(one-gain)*self.bed_d+gain*(self.cover-rim)+water*rim-load*self.edge_b;
+                    let term=scale(add(scale(run,axial),scale(side,lateral)),target);
+                    self.gradient=sub(sub(scale(self.gradient,one-gain),term),scale(self.lip,load));
+                    self.delta=self.delta-release*target;
+                    continue;
+                }
+                if !positive(along) {continue;}
+                let d=root(f(0.01)+sq(along)+sq(across));
+                let half=fp(r.radius+r.dr);
+                let bank=fp(r.bank+r.db);
+                let a=clamp((z-bed)*f(2.5));
+                let immersed=ease(a);
+                let start=(f(0.98)+f(0.26)*immersed)*half+f(0.84)*immersed*bank;
+                let band=f(0.83)*bank+(f(0.18)*half-f(0.67)*bank)*immersed;
+                let edge=clamp((d-start)/band);
+                let rim=one-ease(edge);
+                let x=clamp(along/(f(0.34)*half));
+                let fall=ease(x);
+                let release=rim*fall;
+                let target=self.delta+hi(z,bed);
+                let radial=f(-6.0)*edge*(one-edge)*fall/(band*d);
+                let axial=radial*along+f(6.0)*x*(one-x)*rim/(f(0.34)*half);
+                let lateral=radial*across;
+                let immersion_d=(z-f(15.0)*a)*(one-a);
+                let change=(f(0.26)*half+f(0.84)*bank+edge*(f(0.18)*half-f(0.67)*bank))*immersion_d;
+                let derivative=f(6.0)*edge*(one-edge)*fall*change/band;
+                let active=bed.simd_gt(z).select(one,z);
+                let covered=ease(clamp(one+bed/f(0.12)));
+                self.bed_d=(one-release)*self.bed_d-derivative*target+release*(covered-active);
+                let term=scale(add(scale(run,axial),scale(side,lateral)),target);
+                self.gradient=sub(scale(self.gradient,one-release),term);
+                self.delta=self.delta-release*target;
+                self.sill=self.sill*(one-release);
+                self.cover=self.cover+release*(covered-self.cover);
+                self.wet=self.wet*(one-rim*ease(clamp(along/(f(0.82)*half))));
+            }
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Partial {total:F,mass:F,coverage:F,sill:F,edge:F}
+impl Partial {
+    #[inline(always)]
+    fn blank() -> Partial {
+        Partial {total:f(0.0),mass:f(0.0),coverage:f(0.0),sill:f(0.0),edge:f(0.0)}
+    }
+    #[inline(always)]
+    fn gradient(&self,dry:F,full:F,gain:F,share:F,stage:F,inverse:F,edge:F) -> F {
+        dry*((self.total-self.mass*full)*gain)+share*((self.total-self.sill-stage*self.coverage)*inverse)+edge*self.edge
+    }
+}
+
+#[inline(always)]
+fn fp(x:f64) -> F {f(x as f32)}
+#[inline(always)]
+fn positive(x:F) -> bool {x.simd_gt(f(0.0)).any()}
+
+// Interior survey reaches with any solved spills. The supplied slice is
+// the active bin, in survey order. Do not reorder or concatenate neighbour
+// bins because the single precision accumulation order is significant.
+pub fn channel(bin:&[Section],chart:&Chart,p:V,bed:F) -> Sample {
+    let z0=f(0.0);
+    let one=f(1.0);
+    let mut sum=z0;
+    let mut z=z0;
+    let mut cover=z0;
+    let mut wet=z0;
+    let mut flow=z0;
+    let mut velocity=zero();
+    let mut sediment=z0;
+    let mut margin=f(1.0e6);
+    let mut carrier=z0;
+    let mut aperture=z0;
+    let mut shoulder=z0;
+    let mut sill=z0;
+    let mut bank_normal=zero();
+    let mut section=z0;
+    let mut immersed=z0;
+    let mut impulse=z0;
+    let mut inundation=z0;
+    let mut sorted=z0;
+    let mut free=z0;
+    let mut opening=z0;
+    let mut steer=z0;
+    let mut air=z0;
+    let mut blocked=z0;
+    let mut jet=z0;
+    let mut plunge=z0;
+    let mut offset=zero();
+    let mut film_discharge=z0;
+    let mut film_transit=z0;
+    let mut partials=[Partial::blank();4];
+    for r in bin {
+        let dp=r.relative(chart,p);
+        let run=vec(r.run);
+        let transverse=vec(r.lateral);
+        let station=dot(dp,run);
+        let mut t=clamp(station*fp(r.inv));
+        let along=station-t*fp(r.length);
+        let mut gate=(t.simd_gt(z0)&t.simd_lt(one)).select(fp(r.inv),z0);
+        let near=z0-hi(z0-t,t-one);
+        if positive(near*(fp(0.064*r.inv)-near)) {
+            let rate=fp((20.0*r.length).max(2.0));
+            let start=clamp(one-t*rate);
+            let end=clamp(one-(one-t)*rate);
+            let rim=start+end;
+            let shift=(one-t)*end-t*start;
+            t=t+shift*(rim*rim*(f(4.0)-f(3.0)*rim));
+            let pass=one-rim;
+            gate=fp(r.inv)*pass*pass*(one+rim*(f(2.0)+f(15.0)*rim));
+        }
+        let mut across=dot(dp,transverse);
+        let mut turn_rate=z0;
+        if let Some(curve)=r.bend {
+            let s=t*(one-t);
+            let bow=(one-t)*fp(curve.left)-t*fp(curve.right)+f(4.0)*s*
+                (fp(curve.sweep)+fp(curve.turn)*(f(2.0)*t-one));
+            across=across-s*bow;
+            turn_rate=(one-f(2.0)*t)*bow+s*(fp(-curve.left-curve.right)+f(4.0)*
+                (fp(curve.sweep)*(one-f(2.0)*t)+fp(curve.turn)*(f(6.0)*s-one)));
+        }
+        let d2=sq(along)+sq(across);
+        if !positive(f(r.reach2)-d2) {continue;}
+        let half=fp(r.radius)+t*fp(r.dr);
+        let bank=fp(r.bank)+t*fp(r.db);
+        let angle=clamp(f(0.5)+f(2.0)*across/half);
+        let axis=f(2.0)*ease(angle)-one;
+        let skew=f(r.skew)+t*f(r.dk);
+        let centre=half*(one+axis*skew);
+        let reach=hi(half,f(1.48)*centre)+bank;
+        if !positive(sq(reach)-d2) {continue;}
+        let mut altitude=f(r.head)+(t+f(r.steep)*(ease(t)-t))*f(r.dh);
+        let mut height_d=f(r.dh)*(one+f(r.steep)*(f(6.0)*t*(one-t)-one));
+        let mut stage_t=t;
+        let mut stage_d=one;
+        if r.stop<1.0 {
+            let phase=clamp(t*fp(1.0/r.stop as f64));
+            stage_t=ease(phase);
+            altitude=f(r.head)+stage_t*f(r.dh);
+            stage_d=fp(6.0/r.stop as f64)*phase*(one-phase);
+            height_d=stage_d*f(r.dh);
+        }
+        let curtain=if let Some(spill)=&r.spill {
+            let hit=spill.overfall(t,across,f(r.head),altitude,height_d,along);
+            altitude=hit.stage;
+            free=hi(free,hit.free);
+            opening=hi(opening,hit.free-hit.exposed);
+            height_d=hit.dt;
+            Some(hit)
+        } else {None};
+        let rise=altitude-bed;
+        let gain_scale=f(4.0)+f(0.12)*half;
+        let norm=gain_scale+hi(rise,z0-rise);
+        let shelf=(f(r.rock)-bed)+t*f(r.drift);
+        let toe=f(1.7)+f(0.038)*half;
+        let divisor=toe+hi(shelf,z0-shelf);
+        let gain=f(0.19)*rise/norm+f(0.29)*shelf/divisor;
+        let spread=centre*(one+gain)-half;
+        let throat=half*f(0.42);
+        let squeeze=throat/(throat+hi(z0,z0-spread));
+        let mut radius=half+spread*squeeze;
+        let mut vent=one;
+        let mut release=one;
+        let mut vent_d=z0;
+        if r.source {
+            let length=(0.78*r.length).min(12.0+13.0*r.radius);
+            let rate=fp(1.0/length);
+            let x=clamp(station*rate);
+            release=ease(x);
+            let initial=if r.edge>0.0 {
+                fp((0.68/r.radius).max(0.34f64.max(1.0-0.07*length/r.radius)).min(1.0))
+            } else {one};
+            vent=initial+(one-initial)*release;
+            vent_d=radius*(one-initial)*f(6.0)*x*(one-x)*rate;
+            radius=radius*vent;
+        }
+        let mut bank_adjust=z0;
+        if let Some(sheet)=&curtain {
+            bank_adjust=sheet.radius-radius;
+            radius=radius+sheet.width*bank_adjust;
+        }
+        let d=root(f(0.01)+d2);
+        let side=d-radius;
+        let room=hi(z0,side);
+        let lip=sq(room)/(f(12.0)+room);
+        let terrace=f(r.edge)+stage_t*f(r.de);
+        let ledge=f(0.205)*terrace*lip;
+        let delta=altitude+ledge-bed;
+        let slope=clamp(side/bank);
+        let own=one-ease(slope);
+        let transfer=f(6.0)+f(0.34)*half;
+        let part=clamp(f(0.6)-side/transfer);
+        let pressure=f(0.13)+f(0.87)*ease(part);
+        let cell=f(1.0/(128.0*128.0));
+        let den=one/(f(0.01)+d2);
+        let factor=own*pressure*den;
+        let support=one+d2*cell;
+        let inherited=sq(factor)*support;
+        let mut weight=inherited;
+        if let Some(sheet)=&curtain {
+            weight=weight*sheet.boost;
+            air=air+sq(weight)*sheet.airborne;
+            blocked=blocked+sq(weight)*sheet.exposed;
+        }
+        sum=sum+weight;
+        z=z+weight*own*delta;
+        cover=cover+weight*own;
+        aperture=aperture+weight*radius;
+        shoulder=shoulder+weight*bank;
+        sill=sill+weight*own*ledge;
+        let nearest=own.simd_gt(z0)&side.simd_lt(margin);
+        margin=own.simd_gt(z0).select(lo(margin,side),margin);
+        wet=hi(wet,ease(clamp((f(0.31)-side)*f(1.0/0.62))));
+        let travel=along*fp(1.0/(12.0+0.44*r.length));
+        let area=f(0.16)*radius*radius;
+        let core=f(0.16)+lo(area,f(2.56));
+        let force=own*pressure/(one+sq(travel));
+        let mut advect=sq(force)/(sq(core)+sq(d2));
+        if let Some(sheet)=&curtain {advect=advect*sheet.boost;}
+        let fraction=across/radius;
+        let shear=f(1.2)-f(0.6)*clamp(sq(fraction));
+        let mut speed=(f(r.speed)+t*f(r.dv))*shear;
+        if r.source {speed=speed*(release/vent);}
+        if let (Some(k),Some(sheet))=(&r.spill,&curtain) {
+            speed=speed+sheet.launch*(sheet.speed-speed)+sheet.landing*(fp(k.pool)*shear-speed);
+        }
+        let inflow=advect*speed;
+        flow=flow+advect;
+        let outward=advect/d;
+        section=section+advect*radius;
+        carrier=carrier+inflow;
+        bank_normal=add(bank_normal,add(scale(transverse,outward*across),scale(run,outward*along)));
+        let bank_drift=ease(clamp((hi(fraction,z0-fraction)-f(0.26))*fp(1.0/0.67)));
+        let sign=f(2.0)*clamp(f(0.5)+f(2.0)*fraction)-one;
+        let mut turn=turn_rate*fp(r.inv)-f(0.14)*sign*bank_drift;
+        if let Some(sheet)=&curtain {
+            turn=turn+sheet.steer*((turn_rate+sheet.lateral)*fp(r.inv)-turn);
+            steer=hi(steer,sheet.steer);
+        }
+        velocity=add(velocity,scale(add(run,scale(transverse,turn)),inflow));
+        sediment=sediment+advect*(f(r.silt)+t*f(r.ds));
+        let edge=clamp((if r.source {d2} else {sq(across)})/sq(radius));
+        let span=f(r.depth)+t*f(r.depth_delta);
+        let cross=f(1.2126090902239645)*root(one-edge);
+        let mut depth=span*cross*(half*vent/radius);
+        if let (Some(k),Some(sheet))=(&r.spill,&curtain) {
+            let throat=sheet.charge/sheet.speed;
+            let basin=sheet.charge/(fp(k.pool)*shear);
+            depth=depth+sheet.launch*(throat-depth)+sheet.landing*(basin-depth);
+            let present=advect*sheet.water;
+            let volume=sheet.water*sheet.charge;
+            film_discharge=film_discharge+volume;
+            film_transit=film_transit+volume*sheet.age;
+            jet=jet+advect*sheet.jet;
+            plunge=plunge+advect*sheet.pool*ease(clamp(one-edge));
+            let launch=sheet.lip;
+            let now=launch+sheet.run*sheet.x;
+            let shift=present*(now-launch)*fp(r.length);
+            let mut lateral=present*sheet.handoff;
+            if let Some(curve)=&r.bend {
+                lateral=lateral+present*(curve.transverse(now)-curve.transverse(launch));
+            }
+            offset=add(add(offset,scale(run,shift)),scale(transverse,lateral));
+        }
+        immersed=immersed+advect*depth;
+        let downstream=(f(0.78)+f(0.29)*(shear-one))*fp(r.length);
+        let range=f(2.0)+f(3.2)*span+fp(0.119*r.length);
+        let dist=(station-downstream)/range;
+        let backwater=hi(z0,z0-dist);
+        let release_band=one/(one+f(0.36)*dist*dist+f(3.04)*backwater*backwater);
+        impulse=impulse+advect*release_band*f(r.steep);
+        let kinetic=sq(speed)*fp(0.5/9.81);
+        let energy=span+f(0.44)*kinetic;
+        let bench=clamp(f(0.51)+f(1.37)*gain+f(2.21)*axis*skew);
+        let stage=f(0.132)+(f(0.11)+f(0.397)*bench)*energy/(one+f(0.108)*energy);
+        let zone=stage/(stage+ledge+f(0.032)*room);
+        let collar=ease(clamp(f(2.61)*zone-f(0.533)));
+        let active=advect*collar*terrace*(f(0.39)+f(0.61)*bench);
+        let fine=f(r.silt)+t*f(r.ds);
+        let retained=(f(0.14)+fine)/(f(0.28)+fine+f(0.12)*kinetic);
+        inundation=inundation+active;
+        sorted=sorted+active*retained;
+        let radial=one/d;
+        let lip_d=f(0.205)*room*(f(24.0)+room)/sq(f(12.0)+room);
+        let own_d=(z0-f(6.0)*slope)*(one-slope)/bank;
+        let pressure_d=(z0-fp(0.87*6.0)*part)*(one-part)/transfer;
+        let relief=f(0.19)*(gain_scale*height_d-fp(0.12*r.dr)*rise)/sq(norm)+
+            f(0.29)*(toe*f(r.drift)-fp(0.038*r.dr)*shelf)/sq(divisor);
+        let bed_gain=f(0.19)*gain_scale/sq(norm)+f(0.29)*toe/sq(divisor);
+        let mut side_b=centre*vent*squeeze*squeeze*bed_gain;
+        if let Some(sheet)=&curtain {side_b=side_b*(one-sheet.width);}
+        let change_b=own_d*side_b;
+        let df_b=(change_b*pressure+own*pressure_d*side_b)*den;
+        let mut dw_b=f(2.0)*factor*df_b*support;
+        if let Some(sheet)=&curtain {dw_b=dw_b*sheet.boost;}
+        let local_b=dw_b*own+weight*change_b;
+        let bank_b=weight*own*terrace*lip_d*side_b;
+        let b=&mut partials[3];
+        b.total=b.total+local_b*delta+bank_b;
+        b.coverage=b.coverage+local_b;
+        b.sill=b.sill+local_b*ledge+bank_b;
+        b.mass=b.mass+dw_b;
+        b.edge=nearest.select(side_b,b.edge);
+        for axis_index in 0..3 {
+            let e=f(r.run[axis_index]);
+            let dt=e*gate;
+            let lateral=f(r.lateral[axis_index]);
+            let slope_y=if r.bend.is_some() {lateral-turn_rate*dt} else {lateral};
+            let dd=(along*e+across*slope_y)*radial;
+            let bend=f(24.0)*angle*(one-angle)*skew*(slope_y-(across/half)*fp(r.dr)*dt);
+            let centre_d=(fp(r.dr)*(one+axis*skew)+half*axis*f(r.dk))*dt+bend;
+            let half_d=fp(r.dr)*dt;
+            let mut spread_d=centre_d*(one+gain)+centre*relief*dt-half_d;
+            if let Some(sheet)=&curtain {
+                spread_d=spread_d+centre*f(0.19)*gain_scale*sheet.dy*slope_y/sq(norm);
+            }
+            let squeeze_d=squeeze*(squeeze*spread_d+spread*(one-squeeze)*half_d/half);
+            let mut side_d=if r.source {dd-vent*(half_d+squeeze_d)-vent_d*e} else {dd-half_d-squeeze_d};
+            if let Some(sheet)=&curtain {
+                side_d=side_d+sheet.width*(half_d+squeeze_d-sheet.radius_t*dt-sheet.radius_y*slope_y)-
+                    bank_adjust*(sheet.width_t*dt+sheet.width_y*slope_y);
+            }
+            let change=own_d*(side_d-slope*fp(r.db)*dt);
+            let pressure_change=pressure_d*(side_d-side*fp(0.34*r.dr)*dt/transfer);
+            let df=(change*pressure+own*pressure_change-f(2.0)*factor*d*dd)*den;
+            let mut dw=f(2.0)*factor*(df*support+factor*cell*d*dd);
+            if let Some(sheet)=&curtain {
+                dw=dw*sheet.boost+inherited*(sheet.boost_t*dt+sheet.boost_y*slope_y+
+                    sheet.boost_along*(e-fp(r.length)*dt));
+            }
+            let local=dw*own+weight*change;
+            let a=&mut partials[axis_index];
+            a.total=a.total+local*delta+weight*own*((height_d+f(0.205)*stage_d*f(r.de)*lip)*dt+terrace*lip_d*side_d);
+            if let Some(sheet)=&curtain {a.total=a.total+weight*own*sheet.dy*slope_y;}
+            a.coverage=a.coverage+local;
+            a.sill=a.sill+local*ledge+weight*own*(f(0.205)*stage_d*f(r.de)*lip*dt+terrace*lip_d*side_d);
+            a.edge=nearest.select(side_d,a.edge);
+            a.mass=a.mass+dw;
+        }
+    }
+    let gain=one/(sum+f(1.0e-32));
+    let distance=clamp(one-f(0.125)*margin);
+    let share=ease(distance);
+    let dry=one-share;
+    let full=z*gain;
+    let inverse=one/(cover+f(1.0e-32));
+    let stage=(z-sill)*inverse;
+    let mut wet_out=wet*(one-free)+opening;
+    if positive(air) {
+        let purity=air*gain*gain;
+        let authority=ease(clamp((purity-f(0.9))*fp(1.0/0.09)));
+        let exposed=blocked/(air+f(1.0e-32));
+        let film=wet*(one-free)+free*(one-exposed);
+        wet_out=mix(wet_out,film,authority);
+    }
+    let mobility=one/(flow+f(1.0e-32));
+    let mut drift=scale(velocity,mobility);
+    let section=section*mobility;
+    let bank=scale(bank_normal,mobility);
+    let width=hi(f(0.125),section);
+    let edge=z0-hi(f(-10.0),f(-0.60)*width);
+    let run=z0-hi(f(-9.0)-f(0.20)*width,f(-0.75)*width);
+    let reach=(one-hi(free,steer))*ease(clamp(one+margin/run));
+    if positive(reach) {
+        let inv=one/root(f(1.0e-28)+sq(bank.x)+sq(bank.y)+sq(bank.z));
+        let along=dot(drift,bank)*inv;
+        let back=f(0.17)+f(0.52)*ease(clamp(one+margin/edge));
+        let reject=reach*hi(z0,along+back*(carrier*mobility))*inv;
+        drift=sub(drift,scale(bank,reject));
+    }
+    let slope=f(-6.0)*f(0.125)*distance*(one-distance)*(stage-full);
+    let mut derivative=[z0;4];
+    for i in 0..4 {
+        derivative[i]=partials[i].gradient(dry,full,gain,share,stage,inverse,slope);
+    }
+    Sample {delta:dry*full+share*stage,cover:dry*(cover*gain)+share,wet:wet_out,flow:drift,
+        sediment:sediment*mobility,margin,gradient:v(derivative[0],derivative[1],derivative[2]),
+        radius:aperture*gain,wall:shoulder*gain,sill:dry*(sill*gain),bed_d:derivative[3],bank,section,
+        immersed:immersed*mobility,impulse:impulse*mobility,inundation:inundation*mobility,
+        sorted:sorted*mobility,lip:v(partials[0].edge,partials[1].edge,partials[2].edge),edge_b:partials[3].edge,
+        jet:jet*mobility,plunge:plunge*mobility,offset:scale(offset,mobility),film_discharge,film_transit}
+}
+
+// ROV2 uses a word-wise FNV checksum, independent of byte ordering in memory.
+fn checksum(words:&[u32]) -> u32 {
+    let mut h=0x811c9dc5u32;
+    for &w in words {h=(h^w).wrapping_mul(0x01000193);}
+    h
+}
+
+// The optional BSM1 local archive has an independent revision and CRC32C
+// directory. Check each record range lazily before exposing its geometry.
+fn crc32c(words:&[u32]) -> u32 {
+    let mut value=0xffffffffu32;
+    for &w in words {
+        value^=w;
+        for _nibble in 0..8 {
+            let x=value&15;
+            let k=match x {
+                0=>0,1=>0x105ec76f,2=>0x20bd8ede,3=>0x30e349b1,
+                4=>0x417b1dbc,5=>0x5125dad3,6=>0x61c69362,7=>0x7198540d,
+                8=>0x82f63b78,9=>0x92a8fc17,10=>0xa24bb5a6,11=>0xb21572c9,
+                12=>0xc38d26c4,13=>0xd3d3e1ab,14=>0xe330a81a,_=>0xf36e6f75,
+            };
+            value=(value>>4)^k;
+        }
+    }
+    !value
+}
+
+fn spread(mut x:u32) -> u32 {
+    x=(x|(x<<8))&0x00ff00ff;
+    x=(x|(x<<4))&0x0f0f0f0f;
+    x=(x|(x<<2))&0x33333333;
+    (x|(x<<1))&0x55555555
+}
+
+pub fn tile_code(face:u32,i:i32,j:i32) -> u32 {
+    if face>=6 || i< -4096 || i>=4096 || j< -4096 || j>=4096 {return 0xffffffff;}
+    (face<<26)|spread((i+4096) as u32)|(spread((j+4096) as u32)<<1)
+}
+
+fn wide(words:&[u32]) -> u64 {words[0] as u64|((words[1] as u64)<<32)}
+pub struct Drainage<'a> {directory:&'a [u32],records:&'a [u32]}
+impl<'a> Drainage<'a> {
+    pub fn open(words:&'a [u32],revision:u64,projection:u32,maps:&[u32],karst:u32) -> Option<Drainage<'a>> {
+        if words.len()<128 || revision==0 || maps.len()!=96 {return None;}
+        let tiles=words[6] as usize;
+        let count=words[7] as usize;
+        if words[0]!=0x314d5342 || words[1]!=3 || words[2]!=176 || words[3]!=128 ||
+            wide(&words[4..])!=revision || tiles==0 || words.len()!=128+tiles*4+count*44 ||
+            words[9]!=projection || words[106]!=karst {return None;}
+        for i in 0..96 {if words[10+i]!=maps[i] {return None;}}
+        for i in 107..128 {if words[i]!=0 {return None;}}
+        let directory=&words[128..128+tiles*4];
+        if crc32c(directory)!=words[8] {return None;}
+        let mut cursor=0usize;
+        for i in 0..tiles {
+            let j=4*i;
+            let key=directory[j];
+            let n=directory[j+2];
+            if n>44*44 || directory[j+1] as usize!=cursor || key==0xffffffff ||
+                (i!=0 && key<=directory[j-4]) {return None;}
+            cursor+=n as usize;
+        }
+        if cursor!=count {return None;}
+        Some(Drainage {directory,records:&words[128+tiles*4..]})
+    }
+
+    pub fn find(&self,face:u32,i:i32,j:i32) -> Option<&'a [u32]> {
+        let target=tile_code(face,i,j);
+        let mut l=0;
+        let mut r=self.directory.len()/4;
+        while l<r {
+            let mid=l+(r-l)/2;
+            let k=4*mid;
+            let code=self.directory[k];
+            if code<target {l=mid+1;} else if code>target {r=mid;} else {
+                let offset=self.directory[k+1] as usize*44;
+                let size=self.directory[k+2] as usize*44;
+                let rows=&self.records[offset..offset+size];
+                if crc32c(rows)!=self.directory[k+3] {return None;}
+                return Some(rows);
+            }
+        }
+        None
+    }
+
+    pub fn restore(&self,face:u32,i:i32,j:i32) -> Option<Tile> {
+        let rows=self.find(face,i,j)?;
+        let mut arcs=Vec::with_capacity(rows.len()/44);
+        for k in 0..rows.len()/44 {arcs.push(Arc::decode(&rows[44*k..44*k+44]));}
+        let local=Mesh::build(&arcs,32,31.0);
+        let wide=Mesh::build(&arcs,128,176.0);
+        Some(Tile {arcs,local,wide})
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Arc {
+    pub base:Point,pub rest:Point,pub along:Point,pub across:Point,
+    pub length:f32,pub inv:f32,pub level:f32,pub dz:f32,pub flow:f32,pub df:f32,
+    pub sediment:f32,pub ds:f32,pub x0:f32,pub x1:f32,pub y0:f32,pub y1:f32,
+    pub k0:f32,pub k1:f32,pub curve:f32,pub estuary:f32,pub order:u32,
+    pub jet:f32,pub d_jet:f32,pub opening:f32,pub rock:[f32;2],pub bank_dip:[f32;2],
+    pub sweep:f32,pub substrate:[f32;2],pub receiving:bool,pub seaward:bool,
+    pub regional:bool,pub established:u32,pub from:f64,pub to:f64,
+}
+
+fn pair(words:&[u32]) -> [f32;2] {[f32::from_bits(words[0]),f32::from_bits(words[1])]}
+fn triple(words:&[u32]) -> Point {
+    [f32::from_bits(words[0]),f32::from_bits(words[1]),f32::from_bits(words[2])]
+}
+impl Arc {
+    pub fn decode(w:&[u32]) -> Arc {
+        let flags=w[39];
+        Arc {base:triple(w),rest:triple(&w[3..]),along:triple(&w[6..]),across:triple(&w[9..]),
+             length:f32::from_bits(w[12]),inv:f32::from_bits(w[13]),level:f32::from_bits(w[14]),
+             dz:f32::from_bits(w[15]),flow:f32::from_bits(w[16]),df:f32::from_bits(w[17]),
+             sediment:f32::from_bits(w[18]),ds:f32::from_bits(w[19]),x0:f32::from_bits(w[20]),
+             x1:f32::from_bits(w[21]),y0:f32::from_bits(w[22]),y1:f32::from_bits(w[23]),
+             k0:f32::from_bits(w[24]),k1:f32::from_bits(w[25]),curve:f32::from_bits(w[26]),
+             estuary:f32::from_bits(w[27]),order:w[28],jet:f32::from_bits(w[29]),
+             d_jet:f32::from_bits(w[30]),opening:f32::from_bits(w[31]),rock:pair(&w[32..]),
+             bank_dip:pair(&w[34..]),sweep:f32::from_bits(w[36]),substrate:pair(&w[37..]),
+             receiving:flags&1!=0,seaward:flags&2!=0,regional:flags&4!=0,established:(flags>>3)&3,
+             from:f64::from_bits(wide(&w[40..])),to:f64::from_bits(wide(&w[42..]))}
+    }
+}
+
+pub struct Tile {pub arcs:Vec<Arc>,pub local:Mesh,pub wide:Mesh}
+pub struct Mesh {cols:usize,inv:f32,first:Vec<u32>,index:Vec<u16>}
+fn mesh_index(value:f32,inv:f32,cols:usize) -> usize {
+    ((value*inv) as i32).max(0).min(cols as i32-1) as usize
+}
+impl Mesh {
+    pub fn build(arcs:&[Arc],unit:usize,pad:f32) -> Mesh {
+        let cols=WIDTH as usize/unit;
+        let inv=1.0/unit as f32;
+        let mut first=vec![0u32;cols*cols+1];
+        let mut index=Vec::new();
+        let mut cursor=Vec::new();
+        for pass in 0..2 {
+            for k in 0..arcs.len() {
+                let a=&arcs[k];
+                if a.flow+0.0f32.max(a.df)<=14.0 {continue;}
+                let x0=mesh_index(a.x0-pad,inv,cols);
+                let x1=mesh_index(a.x1+pad,inv,cols);
+                let y0=mesh_index(a.y0-pad,inv,cols);
+                let y1=mesh_index(a.y1+pad,inv,cols);
+                for y in y0..y1+1 {
+                    for x in x0..x1+1 {
+                        let slot=y*cols+x;
+                        if pass==0 {first[slot]+=1;} else {
+                            index[cursor[slot] as usize]=k as u16;
+                            cursor[slot]+=1;
+                        }
+                    }
+                }
+            }
+            if pass==0 {
+                let mut offset=0;
+                for count in &mut first {
+                    let old=*count;
+                    *count=offset;
+                    offset+=old;
+                }
+                cursor=first.clone();
+                index=vec![0u16;offset as usize+1];
+            }
+        }
+        Mesh {cols,inv,first,index}
+    }
+
+    pub fn at(&self,x:f32,y:f32) -> &[u16] {
+        let i=mesh_index(y,self.inv,self.cols)*self.cols+mesh_index(x,self.inv,self.cols);
+        &self.index[self.first[i] as usize..self.first[i+1] as usize]
+    }
+}
+#[derive(Clone,Copy)]
+pub struct Archive<'a> {data:&'a [u32],bends:&'a [u32],units:f64}
+impl<'a> Archive<'a> {
+    pub fn open(words:&'a [u32],crust:u32,incision:u32) -> Option<Archive<'a>> {
+        if words.len()<32 {return None;}
+        let h=&words[..32];
+        let entries=h[12] as usize;
+        let count=h[7] as usize;
+        let extra=if h[1]==2 {h[20] as usize} else {0};
+        if h[0]!=0x32564f52 || !(h[1]==1 || h[1]==2) || h[2]!=0 || h[3]!=PITCH as u32 ||
+            h[4]!=10000000 || h[5]!=7790 || h[6]!=6 || count!=REGIONS+1+entries*6 ||
+            words.len()!=32+count+extra || h[8]!=crust || h[9]!=incision ||
+            h[11]<1 || h[11]>3 || entries==0 || h[14]==0 || h[15]==0 {return None;}
+        let data=&words[32..32+count];
+        let bends=&words[32+count..];
+        if data[0] as usize!=REGIONS+1 || data[REGIONS]!=h[7] || checksum(data)!=h[10] {
+            return None;
+        }
+        for j in 0..REGIONS {
+            if data[j]>data[j+1] || (data[j+1]-data[j])%6!=0 {return None;}
+        }
+        if h[1]==2 {
+            let blocks=(entries+31)/32;
+            let mut next=blocks*2;
+            if next>extra || checksum(bends)!=h[21] {return None;}
+            for j in 0..blocks {
+                if bends[2*j] as usize!=next {return None;}
+                next+=bends[2*j+1].count_ones() as usize;
+            }
+            if next!=extra {return None;}
+        }
+        let units=if h[11]==1 {128.0} else if h[11]==2 {32.0} else {16.0};
+        Some(Archive {data,bends,units})
+    }
+
+    pub fn find(&self,key:Cell) -> Option<usize> {
+        if key.face>=6 || outside(key.x) || outside(key.y) {return None;}
+        let region=key.region();
+        let mut left=self.data[region] as usize;
+        let mut right=self.data[region+1] as usize;
+        let addr=(((key.y+RANGE)&255)*256+((key.x+RANGE)&255)) as u32;
+        while left<right {
+            let mid=left+6*((right-left)/12);
+            let code=self.data[mid]&65535;
+            if code==addr {return Some(mid);}
+            if code<addr {left=mid+6;} else {right=mid;}
+        }
+        None
+    }
+
+    fn control(&self,k:usize) -> u32 {
+        if self.bends.is_empty() {return 0;}
+        let i=(k-REGIONS-1)/6;
+        let page=2*(i>>5);
+        let bit=1u32<<(i&31);
+        let mask=self.bends[page+1];
+        if mask&bit==0 {0} else {
+            self.bends[self.bends[page] as usize+(mask&(bit-1)).count_ones() as usize]
+        }
+    }
+
+    pub fn gauge(&self,key:Cell) -> Option<(Gauge,u32)> {
+        let k=self.find(key)?;
+        let a=&self.data[k..k+6];
+        let x=(key.x as f64+0.5)*128.0+(a[4] as i16) as f64/self.units;
+        let y=(key.y as f64+0.5)*128.0+((a[4]>>16) as i16) as f64/self.units;
+        let u=x/(SCALE*SCALE-x*x).sqrt();
+        let v=y/(SCALE*SCALE-y*y).sqrt();
+        let w=10000000.0/(1.0+u*u+v*v).sqrt();
+        let mut p=[0.0;3];
+        let axis=(key.face/2) as usize;
+        p[(axis+1)%3]=u*w;
+        p[(axis+2)%3]=v*w;
+        p[axis]=if key.face&1!=0 {-w} else {w};
+        let h=a[1] as f64/1024.0;
+        let r=(a[5]&65535) as f64/32.0;
+        let d=(a[0]>>16)&15;
+        let rock=(a[3]&65535) as f64/3.0+4.5;
+        let gauge=Gauge {p,h,r,speed:(a[5]>>16) as f64/2048.0,flux:a[2] as f64/1000.0,
+            sediment:(a[3]>>16) as f64/160.0,source:(a[0]>>21)&1!=0,
+            bias:((a[0]>>24) as i8) as f64/240.0,edge:if d==8 {0.0} else {1.0-((a[0]>>20)&1) as f64},
+            mouth:d==8,rock,bank:(2600.0-r).min(84.0+0.84*r+2.35*(h-(rock-4.5)).abs())};
+        Some((gauge,self.control(k)))
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Atlas {
+    pub axis:usize, pub u:f32, pub v:f32, pub u0:f32, pub v0:f32,
+    pub strength:f32, pub disturbed:bool,
+}
+
+#[derive(Clone,Copy)]
+pub struct Crown {
+    pub center:Point, pub radius:f32, pub height:f32, pub light:f32, pub density:f32,
+}
+#[derive(Clone,Copy)]
+pub struct Eddy {
+    pub center:Point, pub heading:Point, pub side:Point, pub up:Point,
+    pub radius:f32, pub speed:f32, pub grade:f32, pub weight:f32, pub key:u32,
+}
+#[derive(Clone,Copy)]
+pub struct Pulse {pub h:F, pub gradient:V}
+
+#[derive(Clone,Copy)]
+pub struct Runoff {pub speed:F,pub depth:F,pub load:F,pub turbid:F,pub runoff:F}
+
+pub fn inflow(rain:F,snow:F,celsius:F,fines:F) -> Runoff {
+    let input=rain+lo(snow,f(0.139)*hi(f(0.0),celsius));
+    let wetting=f(5.0)+input*f(0.536);
+    let conductivity=f(5.81)-f(4.64)*fines;
+    let capacity=conductivity*(f(1.0)+(f(9.1)+f(7.0)*fines)/wetting);
+    let direct=f(0.18)+f(0.13)*fines;
+    let rate=hi(f(0.0),input-(f(1.0)-direct)*lo(input,capacity));
+    let extra=rate*f(16384.0/(3600000.0*0.5));
+    let load=f(1.0)+extra/(f(1.0)+extra*f(0.84));
+    let mut x=f(1.0)+(load-f(1.0))/(f(2.0)+load);
+    for _i in 0..2 {x=(f(2.0)*x+load/(x*x))*f(1.0/3.0);}
+    let turbid=rate/(rate+f(3.68))*(f(0.52)+f(0.48)*fines);
+    Runoff {speed:x,depth:x*x,load,turbid,runoff:rate}
+}
+
+#[inline]
+pub fn regional(enabled:bool,jet:F) -> F {
+    if enabled {ramp(0.81,0.15,jet)} else {f(0.0)}
+}
+
+#[inline]
+pub fn projected(enabled:bool,margin:F,wet:F,inundation:F,pixel:F,detail:F) -> F {
+    if !enabled {return detail;}
+    let coverage=ramp(0.0,1.0,f(-2.0)*margin/pixel);
+    let extent=hi(detail,coverage*clamp(f(2.0)*wet));
+    hi(extent,ramp(0.0,0.84,inundation)*ramp(78.0,21.0,pixel))
+}
+
+#[derive(Clone,Copy)]
+pub struct Age {pub a:f32,pub b:f32,pub first:u32,pub second:u32}
+impl Age {
+    pub fn at(turns:f64) -> Age {
+        let i=turns.floor();
+        let j=(turns+0.5).floor();
+        Age {a:((turns-i)-0.5) as f32,b:(turns-j) as f32,
+            first:0x9e3779b9u32.wrapping_mul(i as i64 as u32),
+            second:0x9e3779b9u32.wrapping_mul(j as i64 as u32)}
+    }
+}
+#[derive(Clone,Copy)]
+pub struct Phase {pub s:f32,pub c:f32}
+impl Phase {
+    pub fn at(t:f64,omega:f64) -> Phase {
+        Phase {s:(t*omega).sin() as f32,c:(t*omega).cos() as f32}
+    }
+}
+#[derive(Clone,Copy)]
+pub struct ParcelClock {
+    pub second:f64,pub height:Age,pub drift:Age,pub long_wave:Phase,pub swell:Phase,
+    pub chop:Phase,pub crest:Phase,pub cap:[Phase;2],pub ripple:[Phase;2],
+}
+impl ParcelClock {
+    pub fn at(t:f64) -> ParcelClock {
+        let node=0.005154913f64;
+        ParcelClock {second:t,height:Age::at(t*0.391),drift:Age::at(t*0.718),
+            long_wave:Phase::at(t,2.0227f32 as f64),swell:Phase::at(t,4.0815),
+            chop:Phase::at(t,8.4469),crest:Phase::at(t,9.272),
+            cap:[Phase::at(t+node,19.18),Phase::at(t-node,19.18)],
+            ripple:[Phase::at(t+node,39.61),Phase::at(t-node,39.61)]}
+    }
+}
+
+// Simple water bands bypass the terrain material dispatch and cached corners.
+// Their axes and phase are the prepared Stratum values. The previous band's
+// origin supplies the constant warp at this point on the moving surface.
+#[derive(Clone,Copy)]
+pub struct Band {
+    pub axes:[Point;3],pub phase:Point,pub salt:u32,pub previous:f32,
+}
+#[inline(always)]
+fn corner(hash:U) -> F {
+    let x=(hash^(hash>>U::splat(15)))*U::splat(0x27d4eb2d);
+    x.cast::<i32>().cast::<f32>()*f(4.656612873077393e-10)
+}
+
+#[inline(always)]
+fn slope(x:F) -> F {f(6.0)*x*(f(1.0)-x)}
+impl Band {
+    #[inline]
+    pub fn sample(&self,p:V,salt:u32) -> Pulse {
+        let base=f(-self.previous);
+        let u=dot(vec(self.axes[0]),p)+f(self.phase[0])+f(0.391)*base;
+        let vv=dot(vec(self.axes[1]),p)+f(self.phase[1])-f(0.277)*base;
+        let w=dot(vec(self.axes[2]),p)+f(self.phase[2])+f(0.197)*base;
+        let i=u.floor();
+        let j=vv.floor();
+        let k=w.floor();
+        let x=u-i;
+        let y=vv-j;
+        let z=w-k;
+        let pitch_x=U::splat(501125321);
+        let pitch_y=U::splat(1136930381);
+        let pitch_z=U::splat(1720413743);
+        let id=i.cast::<i32>().cast::<u32>()*pitch_x+j.cast::<i32>().cast::<u32>()*pitch_y+
+            k.cast::<i32>().cast::<u32>()*pitch_z+U::splat(self.salt.wrapping_add(salt));
+        let a=corner(id);
+        let b=corner(id+pitch_x);
+        let c=corner(id+pitch_y);
+        let d=corner(id+pitch_x+pitch_y);
+        let e=corner(id+pitch_z);
+        let g=corner(id+pitch_z+pitch_x);
+        let h=corner(id+pitch_z+pitch_y);
+        let l=corner(id+pitch_z+pitch_x+pitch_y);
+        let s0=ease(x);
+        let s1=ease(y);
+        let s2=ease(z);
+        let p0=mix(a,b,s0);
+        let q0=mix(c,d,s0);
+        let p1=mix(e,g,s0);
+        let q1=mix(h,l,s0);
+        let h0=mix(p0,q0,s1);
+        let h1=mix(p1,q1,s1);
+        let du=slope(x)*mix(mix(b-a,d-c,s1),mix(g-e,l-h,s1),s2);
+        let dv=slope(y)*mix(q0-p0,q1-p1,s2);
+        let dw=slope(z)*(h1-h0);
+        Pulse {h:mix(h0,h1,s2),gradient:v(du,dv,dw)}
+    }
+
+    #[inline(always)]
+    fn rotate(&self,d:V) -> V {
+        add(add(scale(vec(self.axes[0]),d.x),scale(vec(self.axes[1]),d.y)),scale(vec(self.axes[2]),d.z))
+    }
+
+    #[inline]
+    fn pair(&self,p:V,phase:Phase,salt:u32) -> Pulse {
+        let l=self.sample(p,salt);
+        let r=self.sample(p,salt.wrapping_add(0x4bec52f9));
+        let g=add(scale(l.gradient,f(phase.s)),scale(r.gradient,f(phase.c)));
+        Pulse {h:l.h*f(phase.s)+r.h*f(phase.c),gradient:self.rotate(g)}
+    }
+
+    #[inline]
+    fn moving(&self,a:V,b:V,age:Age,phase:Phase,weight:F,amplitude:f32) -> Pulse {
+        let left=self.pair(a,phase,0x337b5debu32.wrapping_add(age.first));
+        let right=self.pair(b,phase,0x082b6c23u32.wrapping_add(age.second));
+        Pulse {h:mix(right.h,left.h,weight)*f(amplitude),
+               gradient:scale(blend(right.gradient,left.gradient,weight),f(amplitude))}
+    }
+}
+
+pub fn surge(bands:&[Band;2],clock:&ParcelClock,p:V,velocity:V) -> Pulse {
+    let age=clock.height;
+    let weight=ramp(0.5,0.0,f(age.a).abs());
+    let a=sub(p,scale(velocity,f(age.a*(1.0/0.391))));
+    let b=sub(p,scale(velocity,f(age.b*(1.0/0.391))));
+    let swell=bands[0].moving(a,b,age,clock.swell,weight,0.0317);
+    let chop=bands[1].moving(a,b,age,clock.chop,weight,0.0095);
+    Pulse {h:swell.h+chop.h,gradient:add(swell.gradient,chop.gradient)}
+}
+
+#[derive(Clone,Copy)]
+pub struct Contact {
+    pub normal:V,pub stream:V,pub wet:F,pub margin:F,pub raw:F,pub lake:F,pub bed:F,
+    pub aeration:F,pub plunge:F,
+}
+
+#[inline(always)]
+fn tangent(x:V,n:V) -> V {sub(x,scale(n,dot(n,x)))}
+
+pub fn displace(contact:&mut Contact,bands:&[Band;2],clock:&ParcelClock,level:f32,low:f32,
+                dp:V,d:V,n:V,distance:F,rain:Runoff,pools:&[Pool],wake:Option<(&Atlas,&[f32])>) -> F {
+    let s=contact;
+    let g=tangent(s.normal,n);
+    let incidence=dot(sub(g,n),d);
+    let amount=s.wet*ramp(-0.21,-1.62,s.margin)*ramp(126.0,43.0,distance)*
+        ramp(0.104,0.381,incidence)*ramp(0.65,3.8,s.raw+f(level-7790.0));
+    let separation=s.bed-(f(low)+s.lake);
+    let independent=s.lake.simd_gt(f(0.0)).select(ramp(1.0/256.0,0.15,separation),f(1.0));
+    let amount=amount*independent;
+    let mut velocity=tangent(s.stream,n);
+    let mut rise=f(0.0);
+    let mut pressure=zero();
+    if !pools.is_empty() {
+        let settled=f(1.0)-ramp(0.16,1.4,dot(g,velocity).abs()/hi(f(0.1),root(dot(velocity,velocity))));
+        let width=s.wet*ramp(-0.027,-0.79,s.margin);
+        let pool=currents(pools,dp,distance,width*settled,s.stream);
+        s.stream=pool.stream;
+        velocity=tangent(s.stream,n);
+        pressure=scale(pool.gradient,rain.depth);
+        rise=pool.rise*rain.depth;
+        s.aeration=clamp(pool.air*rain.speed);
+        s.plunge=hi(s.plunge,pool.air*f(16.1));
+        s.normal=add(s.normal,scale(tangent(pressure,n),f(1.0)-amount));
+    }
+    if !positive(amount) {return f(0.0);}
+    velocity=scale(velocity,rain.speed);
+    let wave=surge(bands,clock,dp,velocity);
+    let speed=hi(f(0.08),root(dot(velocity,velocity)));
+    let gradient=clamp(-dot(g,velocity)/speed);
+    let excitation=ramp(0.018,0.351,gradient)*ramp(0.94,2.489,speed);
+    let gain=rain.depth*(f(1.0)+f(1.23)*excitation+f(1.68)*ramp(2.0,14.0,s.plunge));
+    let mut head=wave.h*gain+rise;
+    let mut tilt=add(scale(wave.gradient,gain),pressure);
+    if positive(excitation) {
+        let step=bands[0].sample(dp,0x1af37043);
+        let derivative=bands[0].rotate(step.gradient);
+        head=head+step.h*(f(0.068)*excitation);
+        tilt=add(tilt,scale(derivative,f(0.068)*excitation));
+    }
+    if let Some((atlas,wakes))=wake {
+        let disturbed=atlas.stirred(wakes,scale(d,distance),distance);
+        head=head+disturbed.h*f(0.041);
+        tilt=add(tilt,scale(disturbed.gradient,f(0.041)));
+    }
+    let rise=head*amount;
+    let slope=scale(tangent(tilt,n),amount);
+    let travel= -rise/hi(hi(f(0.091),incidence*f(0.49)),incidence+dot(d,slope));
+    s.normal=add(s.normal,slope);
+    s.raw=s.raw+rise*independent;
+    s.bed=s.bed+rise;
+    travel
+}
+
+#[derive(Clone,Copy)]
+pub struct Pool<'a> {
+    pub origin:Point,pub run:Point,pub lateral:Point,
+    pub start:f32,pub inv:f32,pub slope:f32,pub turn:f32,pub curve:f32,pub sweep:f32,
+    pub along:f32,pub weight:f32,pub landing:f32,pub reach:f32,
+    pub field:&'a [f32],
+}
+
+#[derive(Clone,Copy)]
+pub struct Pressure {pub rise:F,pub air:F,pub gradient:V,pub stream:V}
+
+pub const SPAN:usize=53;
+pub const RIM_WORDS:usize=4*SPAN+21;
+#[derive(Clone,Copy)]
+pub struct Rim<'a> {
+    pub scale:f32,pub clock:f32,pub roller:f32,pub joint0:f32,pub joint1:f32,
+    pub before:f32,pub after:f32,pub samples:&'a [f32],
+}
+#[derive(Clone,Copy)]
+pub struct Jet<'a> {
+    pub pool:Pool<'a>,pub lip:Rim<'a>,
+    pub crest:f32,pub drop:f32,pub dock:f32,pub scale:f32,pub shallow:f32,pub estuary:f32,
+}
+#[derive(Clone,Copy)]
+pub struct Ledge<'a> {
+    pub start:f32,pub inv:f32,pub drop:f32,pub landing:f32,pub rim:Option<Rim<'a>>,pub field:&'a [f32],
+}
+pub struct Path<'a> {
+    pub arc:&'a Arc,pub dock:f32,pub scale:f32,pub pool:f32,pub ledges:&'a [Ledge<'a>],
+}
+// Input paths are the wide mesh bin at the chart origin, in its original
+// order. Borrow solved rim samples and pressure planes for the whole frame.
+pub fn collect<'a>(chart:&Chart,active:bool,empty:f32,clearance:f32,paths:&[Path<'a>]) -> Vec<Jet<'a>> {
+    let mut result=Vec::new();
+    if !active || empty>163.0 || clearance>122.0 {return result;}
+    let gain=ease_scalar((122.0-clearance)*0.032)*ease_scalar((163.0-empty)*0.025);
+    for path in paths {
+        let a=path.arc;
+        if a.flow<17.0 || a.dz> -0.79 {continue;}
+        let delta=relative_point(chart,a.base,a.rest);
+        let x=project_point(a.along,delta);
+        let y=project_point(a.across,delta);
+        if x< -99.0 || x>a.length+123.0 || y.abs()>147.0 {continue;}
+        let mut level=a.level;
+        for ledge in path.ledges {
+            let crest=level;
+            level-=ledge.drop;
+            let Some(lip)=ledge.rim else {continue;};
+            let width=16.0/lip.scale;
+            let span=a.length/a.estuary;
+            let reach=span/ledge.inv;
+            let toe=ledge.start*span+reach;
+            if x<toe+lip.before*reach-85.0-0.36*width ||
+               x>toe+(lip.after-1.0)*reach+85.0+1.23*width {continue;}
+            if y.abs()>85.0+0.7*width+0.25*a.k0.abs().max(a.k1.abs())+
+               0.25*a.sweep.abs()+0.075*a.curve.abs() {continue;}
+            let weight=gain*ease_scalar((ledge.drop-0.72)*0.51);
+            let pool=Pool {origin:delta,run:a.along,lateral:a.across,start:toe,inv:1.0/width,
+                slope:a.k0,turn:a.k1,curve:a.curve,sweep:a.sweep,along:a.inv,weight,
+                landing:ledge.landing,reach,field:ledge.field};
+            result.push(Jet {pool,lip,crest,drop:ledge.drop,dock:path.dock,scale:path.scale,
+                shallow:path.pool,estuary:a.estuary});
+        }
+    }
+    result
+}
+#[derive(Clone,Copy)]
+pub struct Profile {
+    pub foot:F,pub flight:F,pub rock:F,pub dx:F,pub dt:F,pub dr:F,pub weight:F,
+}
+#[derive(Clone,Copy)]
+pub struct Crossing {pub from:F,pub span:F,pub advance:F,pub area:F}
+#[derive(Clone,Copy)]
+pub struct JetRay {pub toe:F,pub leg:F,pub side:F,pub drift:F,pub grade:F,pub base:F}
+#[derive(Clone,Copy)]
+pub struct JetHit {
+    pub pass:F,pub time:F,pub along:F,pub across:F,pub rock:F,pub ray:F,
+    pub residual:F,pub slope:F,pub open:F,pub curvature:F,
+}
+
+// Evaluate the same positive four-control basis and its derivative for both
+// the lateral deflection and the material carried by the hydraulic sheet.
+#[inline(always)]
+fn cubic(samples:&[f32],i:F,x:F) -> (F,F) {
+    let a=f(1.0)-x;
+    let b=x*x;
+    let c=a*a;
+    let w0=f(1.0/6.0)*a*c;
+    let w3=f(1.0/6.0)*x*b;
+    let w2=f(1.0/6.0)+f(0.5)*x*(f(1.0)+x*a);
+    let w1=f(1.0)-w2-w0-w3;
+    let p0=read(samples,i);
+    let p1=read(samples,i+f(1.0));
+    let p2=read(samples,i+f(2.0));
+    let p3=read(samples,i+f(3.0));
+    let dt=(p2-p1)*(f(1.0)-f(0.5)*(c+b))+f(0.5)*((p1-p0)*c+(p3-p2)*b);
+    (w0*p0+w1*p1+w2*p2+w3*p3,dt)
+}
+
+impl<'a> Rim<'a> {
+    #[inline]
+    pub fn profile(&self,across:F) -> Profile {
+        let u=f(9.0)+f(self.scale)*across;
+        let coordinate=lo(-lo(-u,f(16.0)),f(17.99999+16.0));
+        let index=coordinate.floor();
+        let i=index+f(16.0);
+        let x=coordinate-index;
+        let slope=f(self.scale)*between((u+f(16.0))*f(1.0/50.0));
+        let (foot,dx)=cubic(self.samples,i,x);
+        let (flight,dt)=cubic(&self.samples[SPAN..],i,x);
+        let (rock,dr)=cubic(&self.samples[2*SPAN..],i,x);
+        let (weight,_)=cubic(&self.samples[3*SPAN..],i,x);
+        Profile {foot,flight,rock,dx:slope*dx,dt:slope*dt,dr:slope*dr,weight}
+    }
+
+    #[inline]
+    pub fn deflect(&self,pass:F,across:F) -> Crossing {
+        let s=lo(hi(f(9.0)+f(self.scale)*across,f(0.0)),f(17.99999));
+        let i=s.floor();
+        let (span,t)=cubic(&self.samples[4*SPAN..],i,s-i);
+        let d=span*f(1.0/self.scale);
+        let u=clamp(pass);
+        let phase=ease(u);
+        Crossing {from:across-phase*d,span:d,advance:f(6.0)*u*(f(1.0)-u)*d,area:f(1.0)-phase*t}
+    }
+}
+
+impl<'a> Jet<'a> {
+    #[inline]
+    pub fn echo_at(&self,ray:JetRay,pass:F) -> JetHit {
+        let p=&self.pool;
+        let lip=&self.lip;
+        let x=f(p.start)+(pass-f(1.0))*f(p.reach);
+        let station=clamp(x*f(p.along));
+        let s=station*(f(1.0)-station);
+        let b=bend(p,station,s);
+        let angle=yaw(p,station,s,b);
+        let length=ray.toe+(f(1.0)-pass)*ray.leg;
+        let across=ray.side+ray.drift*length-s*b;
+        let shift=lip.deflect(pass,across);
+        let profile=lip.profile(shift.from);
+        let lateral= -ray.drift*ray.leg-angle*(f(p.reach)*between(station));
+        let dy=shift.area*lateral-shift.advance;
+        let clock=(pass-profile.foot)/profile.flight;
+        let u=clamp(clock);
+        let k=clamp((f(1.0)-u)*f(lip.roller));
+        let contact=f(1.0)-k;
+        let half=lo(f(0.5),u*f(lip.clock));
+        let down=half*half+(f(0.75)-k*k*k*(f(0.75)+contact*(f(lip.joint0)+contact*f(lip.joint1))));
+        let bound=2.0*lip.clock*(0.5+lip.clock);
+        let rise=k*k*(f(2.0)*half*f(lip.clock)+contact*(f(bound)+contact*f(5.0*lip.roller*lip.joint1)));
+        let derivative=(f(1.0)-(profile.dx+u*profile.dt)*dy)/profile.flight;
+        let floor=clamp((station*f(self.estuary)-f(self.dock))*f(self.scale));
+        let slope=f(6.0)*floor*(f(1.0)-floor)*f(self.shallow*self.scale*p.along*self.estuary*p.reach);
+        let grade=f(self.shallow)*ease(floor);
+        let face=ray.base+ray.grade*length+grade+f(self.drop)*down;
+        let rate=f(self.drop)*rise*derivative+(slope-ray.grade*ray.leg);
+        let pulse=ease(clamp(f(1.0)+pass/f(-lip.before)))*ease(clamp((f(lip.after)-pass)/f(lip.after-1.0)));
+        let wet=f(1.0)-pulse*ease(clamp((profile.rock+f(0.069))*f(4.42)));
+        let curvature=f(lip.roller)*k*(f(-2.0*lip.clock)+(k-f(2.0)*contact)*f(bound)+
+            (contact*(k-contact))*f(10.0*lip.roller*lip.joint1));
+        let curvature=curvature*(f(self.drop)*between(clock))*sq(derivative);
+        JetHit {pass,time:clock,along:shift.from,across,rock:profile.rock,ray:length,
+                residual:face,slope:rate,open:wet,curvature}
+    }
+
+    pub fn trace(&self,ray:JetRay) -> JetHit {
+        let before=f(self.lip.before);
+        let after=f(self.lip.after);
+        let mut u=f(0.48);
+        let mut hit=self.echo_at(ray,u);
+        let floor=f(0.05*self.drop);
+        let mut lower=before;
+        let mut upper=after;
+        for _iteration in 0..5 {
+            let residual=hit.residual;
+            let slope=hit.slope;
+            let negative=residual.simd_lt(f(0.0));
+            lower=hi(lower,negative.select(u,before));
+            let behind=slope.simd_lt(f(0.0)) & lower.simd_lt(f(self.lip.before+1.0e-6));
+            upper=lo(upper,(negative | behind).select(after,u));
+            let disc=sq(slope)-f(2.0)*hit.curvature*residual;
+            let rate=hi(floor,disc.simd_gt(f(0.0)).select(f(0.5)*(slope+disc.sqrt()),slope));
+            let next=u-lo(f(0.35),hi(f(-0.35),residual/rate));
+            let fallback=(lower.simd_gt(before) & upper.simd_lt(after)).select(
+                f(0.5)*(lower+upper),lo(upper,hi(lower,next)));
+            let next=(next.simd_lt(lower) | next.simd_gt(upper)).select(fallback,next);
+            let next=(behind & residual.simd_gt(f(0.0))).select(u-f(0.16),next);
+            u=hi(before,lo(after,next));
+            hit=self.echo_at(ray,u);
+        }
+        hit
+    }
+}
+
+pub fn falling_echo(jets:&[Jet],sky:V,dp:V,mirror:V,n:V,elevation:F,distance:F,face:F,
+                    roughness:F,wet:F,direct:F,visibility:F,terminator:F,incident:Option<V>) -> V {
+    if jets.is_empty() {return sky;}
+    let dz=dot(mirror,n);
+    let support=wet*ramp(81.0,45.0,distance)*ramp(0.871,0.44,face)*ramp(-0.02,0.049,dz);
+    if !support.simd_gt(f(0.0)).any() {return sky;}
+    let mut mass=f(0.0);
+    let mut opacity=f(0.0);
+    let mut scatter=f(0.0);
+    for jet in jets {
+        let p=&jet.pool;
+        let lip=&jet.lip;
+        let offset=add(dp,vec(p.origin));
+        let along=vec(p.run);
+        let side=vec(p.lateral);
+        let toward= -dot(mirror,along);
+        let leg=dot(offset,along)-f(p.start);
+        let hit=toward.simd_gt(f(0.132)) & leg.simd_gt(f(-0.31*p.reach)) &
+                leg.simd_lt(f(83.0)*toward) & support.simd_gt(f(0.0));
+        if !hit.any() {continue;}
+        let inv=f(1.0)/hi(f(0.132),toward);
+        let toe=leg*inv;
+        let travel=f(p.reach)*inv;
+        let origin=dot(offset,side);
+        let drift=dot(mirror,side);
+        let bend=0.25*(p.slope.abs().max(p.turn.abs())+p.sweep.abs())+0.075*p.curve.abs();
+        let dx=origin+drift*(toe+f(0.52)*travel);
+        let reach=f(bend+0.78/p.inv)+drift.abs()*travel*f((0.48-lip.before).max(lip.after-0.48));
+        if !(hit & dx.abs().simd_lt(reach)).any() {continue;}
+        let across=jet.trace(JetRay {toe,leg:travel,side:origin,drift,grade:dz,base:elevation-f(jet.crest)});
+        let path=across.ray;
+        let u=across.time;
+        let radius=f(0.042)+roughness*f(0.611)*hi(f(0.0),path);
+        let width=lo(f(0.22),radius*f(p.inv));
+        let lateral=across.across.abs()*f(p.inv);
+        let cut=ease(clamp((f(0.53)+width-lateral)/(f(0.138)+f(2.0)*width)));
+        let stream=ease(clamp((f(0.237)+width-across.rock)/(f(0.491)+f(2.0)*width)));
+        let gate=ramp(-0.29,-0.027,leg/f(p.reach));
+        let attenuation=f(1.0)/(f(1.0)+f(1.47)*width);
+        let throat=ease(clamp(sq(hi(f(0.0),across.slope))/(f(4.0*jet.drop)*radius)));
+        let confidence=ramp(1.0,0.31,across.residual.abs()/radius);
+        let arrival=ease(clamp((f(1.0)+radius/f(jet.drop)-u)/(f(0.14)+f(2.0)*radius/f(jet.drop))));
+        let release=ease(clamp((u+radius/f(jet.drop))/(f(0.08)+f(2.0)*radius/f(jet.drop))));
+        let alpha=f(p.weight)*cut*stream*throat*arrival*release*confidence*ramp(0.074,0.81,path)*
+            ramp(81.0,52.0,distance+path)*ramp(0.132,0.33,toward)*attenuation*gate;
+        let value=hit.select(alpha,f(0.0));
+        opacity=opacity+(f(1.0)-opacity)*value;
+        let energy=f(0.714)-f(0.149)*across.rock+f(0.179)*clamp(u);
+        scatter=scatter+energy*value;
+        mass=mass+value;
+    }
+    let white=if let Some(light)=incident {mul(vec3(0.876,0.927,0.957),light)} else {
+        add(scale(vec3(0.705,0.857,0.948),f(0.041)+f(0.341)*terminator),
+            scale(vec3(0.921,0.968,1.0),f(0.625)*direct*visibility))
+    };
+    blend(sky,scale(white,scatter/hi(f(0.00001),mass)),support*opacity)
+}
+
+#[inline(always)]
+fn bend(pool:&Pool,t:F,s:F) -> F {
+    (f(1.0)-t)*f(pool.slope)-t*f(pool.turn)+f(4.0)*s*
+        (f(pool.sweep)+f(pool.curve)*(f(2.0)*t-f(1.0)))
+}
+#[inline(always)]
+fn yaw(pool:&Pool,t:F,s:F,b:F) -> F {
+    ((f(1.0)-f(2.0)*t)*b+s*(f(-pool.slope-pool.turn)+f(4.0)*
+        (f(pool.sweep)*(f(1.0)-f(2.0)*t)+f(pool.curve)*(f(6.0)*s-f(1.0)))))*f(pool.along)
+}
+
+#[inline(always)]
+fn spline(x:F) -> (F,F,F) {
+    let a=f(0.5)*sq(f(1.0)-x);
+    let c=f(0.5)*sq(x);
+    (a,f(1.0)-a-c,c)
+}
+
+#[inline(always)]
+fn strip(head:&[f32],offset:F,t:F,k:(F,F,F)) -> (F,F) {
+    let l=read(head,offset-f(1.0));
+    let m=read(head,offset);
+    let r=read(head,offset+f(1.0));
+    (k.0*l+k.1*m+k.2*r,mix(m-l,r-m,t))
+}
+
+// The pressure derivative includes the bank, both longitudinal cutoffs and
+// the Jacobian of the bent channel. Advected velocity uses the uncut yaw.
+#[inline]
+pub fn currents(pools:&[Pool],p:V,metres:F,eligible:F,course:V) -> Pressure {
+    let mut out=Pressure {rise:f(0.0),air:f(0.0),gradient:zero(),stream:course};
+    if pools.is_empty() || !(metres.simd_lt(f(81.0)) & eligible.simd_gt(f(0.0))).any() {
+        return out;
+    }
+    let near=eligible*ramp(81.0,45.0,metres);
+    for pool in pools {
+        let dp=add(p,vec(pool.origin));
+        let along=vec(pool.run);
+        let side=vec(pool.lateral);
+        let x=dot(dp,along);
+        let station=((x-f(pool.start))-f(pool.landing*pool.reach))*f(pool.inv);
+        if !(station.simd_gt(f(-0.205)) & station.simd_lt(f(1.083))).any() {continue;}
+        let t=clamp(x*f(pool.along));
+        let s=t*(f(1.0)-t);
+        let b=bend(pool,t,s);
+        let across=(dot(dp,side)-s*b)*f(pool.inv);
+        let front=ramp(-0.205,0.028,station);
+        let aft=ramp(1.083,0.557,station);
+        let rim=ramp(0.55,0.39,across.abs());
+        let gain=near*f(pool.weight);
+        let weight=gain*front*aft*rim;
+        if !weight.simd_gt(f(0.0)).any() {continue;}
+        let row=across*f(20.0)+f(12.5);
+        let col=station*f(20.0)+f(5.5);
+        let j=lo(f(24.0),hi(f(1.0),(row+f(0.5)).floor()));
+        let i=lo(f(28.0),hi(f(1.0),(col+f(0.5)).floor()));
+        let id=j*f(30.0)+i;
+        let a=clamp(col-i+f(0.5));
+        let q=clamp(row-j+f(0.5));
+        let k=spline(a);
+        let top=strip(pool.field,id-f(30.0),a,k);
+        let middle=strip(pool.field,id,a,k);
+        let bottom=strip(pool.field,id+f(30.0),a,k);
+        let (j0,j1,j2)=spline(q);
+        let h=j0*top.0+j1*middle.0+j2*bottom.0;
+        let dx=j0*top.1+j1*middle.1+j2*bottom.1;
+        let dy=mix(middle.0-top.0,bottom.0-middle.0,q);
+        let angle=yaw(pool,t,s,b);
+        let plane=f(pool.inv*20.0);
+        out.rise=out.rise+h*weight;
+        let fw=rim*(aft*ramp_derivative(-0.205,0.028,station)+front*ramp_derivative(1.083,0.557,station));
+        let sw=front*aft*ramp_derivative(0.55,0.39,across.abs())*
+            across.simd_lt(f(0.0)).select(f(-1.0),f(1.0));
+        let cross=sub(side,scale(along,angle*between(t)));
+        let inner=scale(add(scale(along,dx),scale(cross,dy)),plane*weight);
+        let outer=scale(add(scale(along,fw),scale(cross,sw)),f(pool.inv)*h*gain);
+        out.gradient=add(add(out.gradient,inner),outer);
+        let oi=upper_index(col,30.0);
+        let oj=upper_index(row,26.0);
+        let origin=oj*f(30.0)+oi;
+        let tx=clamp(col-oi);
+        let ty=clamp(row-oj);
+        let u=bilinear(&pool.field[FLOOD..],origin,tx,ty,30.0);
+        let vv=bilinear(&pool.field[2*FLOOD..],origin,tx,ty,30.0);
+        let air=bilinear(&pool.field[3*FLOOD..],origin,tx,ty,30.0);
+        let flow=add(scale(add(along,scale(side,angle)),u),scale(side,vv));
+        out.stream=blend(out.stream,flow,f(0.85)*weight);
+        out.air=hi(out.air,weight*air);
+    }
+    out
+}
+
+fn lobe(wakes:&mut [f32],x:f32,y:f32,radius:f32,impulse:f32,mass:f32) {
+    let pixels=(8.0*radius).max(1.7);
+    let area=1.0/(pixels*pixels);
+    let j0=(y-pixels) as i32;
+    let i0=(x-pixels) as i32;
+    let last_y=((y+pixels) as i32+1).min(EXTENT as i32);
+    let last_x=((x+pixels) as i32+1).min(EXTENT as i32);
+    for j in j0.max(0)..last_y {
+        let dy=j as f32-y;
+        for i in i0.max(0)..last_x {
+            let dx=i as f32-x;
+            let d2=(dx*dx+dy*dy)*area;
+            if d2<1.0 {
+                let value=impulse*mass*(1.0-d2)*(1.0-d2);
+                let idx=j as usize*EXTENT+i as usize;
+                if value>wakes[idx] {wakes[idx]=value;}
+            }
+        }
+    }
+}
+
+impl Atlas {
+    // Keep both raster phases locked to the planet, including negative axes.
+    pub fn clear(eye:[f64;3],face:u32,clearance:f32,grid:&mut [f32]) -> Atlas {
+        let axis=(face/2) as usize;
+        let s=eye[(axis+1)%3];
+        let t=eye[(axis+2)%3];
+        grid[..GRID].fill(0.0);
+        Atlas {axis,u:frac64(s*1.0e6/2.0)+71.5,v:frac64(t*1.0e6/2.0)+71.5,
+            u0:frac64(s*8.0e6)+383.5,v0:frac64(t*8.0e6)+383.5,
+            strength:0.87*clip((131.0-clearance)*0.035,0.0,1.0),disturbed:false}
+    }
+
+    #[inline(always)]
+    fn orient(&self,p:V) -> V {
+        if self.axis==0 {v(p.y,p.z,p.x)} else if self.axis==1 {v(p.z,p.x,p.y)} else {p}
+    }
+
+    pub fn crown(&self,grid:&mut [f32],tree:Crown) {
+        let a=tree.center[(self.axis+1)%3]/2.0+self.u;
+        let b=tree.center[(self.axis+2)%3]/2.0+self.v;
+        let z=tree.center[self.axis];
+        let halo=tree.radius*1.17+1.42;
+        let diameter=halo/2.0;
+        if z.abs()>182.0 || a+diameter<0.0 || b+diameter<0.0 ||
+            a-diameter>=SIDE as f32 || b-diameter>=SIDE as f32 {return;}
+        let scale=1.0/(diameter*diameter);
+        let mass=tree.density*(tree.radius/halo);
+        let xmin=((a-diameter) as i32).max(0);
+        let ymin=((b-diameter) as i32).max(0);
+        let xmax=((a+diameter) as i32).min(SIDE as i32-1);
+        let ymax=((b+diameter) as i32).min(SIDE as i32-1);
+        for j in ymin..ymax+1 {
+            let dy=j as f32-b;
+            for i in xmin..xmax+1 {
+                let dx=i as f32-a;
+                let r2=(dx*dx+dy*dy)*scale;
+                if r2<1.0 {
+                    let slot=j as usize*SIDE+i as usize;
+                    let weight=mass*(1.0-r2);
+                    let radius=tree.height*(1.17-0.431*r2);
+                    grid[slot]+=weight;
+                    grid[CELLS+slot]+=weight*z;
+                    grid[2*CELLS+slot]+=weight*(z*z+radius*radius);
+                    grid[3*CELLS+slot]+=weight*tree.light;
+                }
+            }
+        }
+    }
+
+    pub fn disturb(&mut self,wakes:&mut [f32],eddy:Eddy) {
+        let i=(self.axis+1)%3;
+        let j=(self.axis+2)%3;
+        let a=eddy.center[i]*8.0+self.u0;
+        let b=eddy.center[j]*8.0+self.v0;
+        let r=eddy.radius;
+        if (a-384.0).abs().max((b-384.0).abs())>466.0 {return;}
+        if !self.disturbed {
+            wakes[..WAKES].fill(0.0);
+            self.disturbed=true;
+        }
+        let fx=eddy.heading[i]*8.0;
+        let fy=eddy.heading[j]*8.0;
+        let gx=eddy.side[i]*8.0;
+        let gy=eddy.side[j]*8.0;
+        let impulse=eddy.weight*clip(0.15+0.21*eddy.speed+0.51*eddy.grade,0.05,1.0);
+        let bow=-0.639*r;
+        lobe(wakes,a+fx*bow,b+fy*bow,1.53*r+0.11,impulse,1.428);
+        for sign in [-1.0f32,1.0f32] {
+            let down=-0.311*r;
+            let side=0.873*r*sign;
+            lobe(wakes,a+fx*down+gx*side,b+fy*down+gy*side,0.763*r+0.171,impulse,1.21);
+            let mut offset=0.0f32;
+            for _step in 0..12 {
+                let d=offset*r;
+                let width=0.65*r+0.171+0.37*d;
+                let angle=0.163+0.191/(0.37+eddy.speed);
+                let side=sign*(r+0.671*angle*d);
+                lobe(wakes,a+fx*d+gx*side,b+fy*d+gy*side,width,impulse,1.41/(1.0+0.613*offset));
+                offset+=0.47+0.12*offset;
+                if d>6.0 {break;}
+            }
+        }
+    }
+
+    #[inline]
+    pub fn stirred(&self,wakes:&[f32],p:V,t:F) -> Pulse {
+        if !self.disturbed || !t.simd_lt(f(47.0)).any() {
+            return Pulse {h:f(0.0),gradient:zero()};
+        }
+        let q=self.orient(p);
+        let x=q.x*f(8.0)+f(self.u0);
+        let y=q.y*f(8.0)+f(self.v0);
+        let i=upper_index(x,768.0);
+        let j=upper_index(y,768.0);
+        let slot=i+j*f(768.0);
+        let fx=clamp(x-i);
+        let fy=clamp(y-j);
+        let a=read(wakes,slot);
+        let b=read(wakes,slot+f(1.0));
+        let c=read(wakes,slot+f(768.0));
+        let d=read(wakes,slot+f(769.0));
+        let u=ease(fx);
+        let vv=ease(fy);
+        let gain=ramp(47.0,31.0,t);
+        let low=mix(a,b,u);
+        let high=mix(c,d,u);
+        let height=mix(low,high,vv);
+        let jac=gain*ramp(1.09,0.87,height)*f(48.0);
+        let dx=jac*fx*(f(1.0)-fx)*mix(b-a,d-c,vv);
+        let dy=jac*fy*(f(1.0)-fy)*(high-low);
+        let gradient=match self.axis {0=>v(f(0.0),dx,dy),1=>v(dy,f(0.0),dx),_=>v(dx,dy,f(0.0))};
+        Pulse {h:clamp(height)*gain,gradient}
+    }
+
+    #[inline]
+    pub fn echo(&self,grid:&[f32],source:V,origin:V,reflected:V,t:F,face:F,wet:F,
+                direct:F,incident:Option<V>) -> V {
+        let influence=ramp(0.85,0.36,face)*ramp(100.0,49.0,t)*wet*f(self.strength);
+        if !influence.simd_gt(f(0.0)).any() {return source;}
+        let p=self.orient(origin);
+        let r=self.orient(reflected);
+        let mut shade=f(0.0);
+        let mut light=f(0.0);
+        for travel in [4.0f32,9.0,14.0,20.0,27.0,36.0,48.0,65.0,83.0] {
+            let q=add(p,scale(r,f(travel)));
+            let x=q.x*f(0.5)+f(self.u);
+            let y=q.y*f(0.5)+f(self.v);
+            let cut=ramp(70.0,59.0,hi((x-f(72.0)).abs(),(y-f(72.0)).abs()));
+            let ix=upper_index(x,144.0);
+            let iy=upper_index(y,144.0);
+            let slot=ix+iy*f(144.0);
+            let fx=clamp(x-ix);
+            let fy=clamp(y-iy);
+            let energy=bilinear(grid,slot,fx,fy,144.0);
+            if energy.simd_gt(f(0.0)).any() {
+                let inv=f(1.0)/hi(f(0.00001),energy);
+                let mid=bilinear(&grid[CELLS..],slot,fx,fy,144.0)*inv;
+                let spread=hi(f(0.8),bilinear(&grid[2*CELLS..],slot,fx,fy,144.0)*inv-sq(mid));
+                let profile=clamp(f(1.0)-sq(q.z-mid)/(spread+sq(f(0.044*travel))));
+                let weight=clamp(energy*profile*f(1.58-0.007*travel))*cut*(f(1.0)-shade);
+                shade=shade+weight;
+                light=light+weight*(bilinear(&grid[3*CELLS..],slot,fx,fy,144.0)*inv);
+            }
+        }
+        let green=scale(vec3(0.147,0.261,0.115),light);
+        let dark=scale(vec3(0.023,0.047,0.066),shade);
+        let radiance=if let Some(beam)=incident {mul(add(green,dark),beam)}
+                     else {add(scale(green,f(0.28)+f(0.879)*direct),dark)};
+        add(source,scale(sub(radiance,scale(source,shade)),influence))
+    }
+}

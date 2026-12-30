@@ -1,0 +1,584 @@
+// Server collision chart for Cinder, Vesper and Glacia. The renderer
+// can use a newer visual relief. Controller arithmetic follows the
+// binary64 physical chart, including the original Cinder fault.
+use crate::{fields,motion};
+use crate::motion::D;
+
+const DX:u32=501125321;
+const DY:u32=1136930381;
+const DZ:u32=1720413743;
+const SPACING:[f64;7]=[8.25,36.75,171.25,802.5,3.22,0.921,0.281];
+const SALT:[u32;3]=[2081,9973,7621];
+const CHANCE:[[f64;7];3]=[
+    [0.102,0.074,0.058,0.044,0.456,0.534,0.672],
+    [0.126,0.083,0.061,0.048,0.314,0.446,0.575],
+    [0.111,0.087,0.068,0.054,0.116,0.169,0.241],
+];
+
+#[inline] fn dot(a:D,b:D)->f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+#[inline] fn mul(a:D,t:f64)->D {[a[0]*t,a[1]*t,a[2]*t]}
+#[inline] fn shift(a:D,b:D,t:f64)->D {[a[0]+b[0]*t,a[1]+b[1]*t,a[2]+b[2]*t]}
+#[inline] fn sub(a:D,b:D)->D {[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+#[inline] fn unit(a:D)->D {mul(a,1.0/(dot(a,a)+1e-40).sqrt())}
+#[inline] fn cross(a:D,b:D)->D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+#[inline] fn sat(t:f64)->f64 {t.clamp(0.0,1.0)}
+#[inline] fn ease(t:f64)->f64 {t*t*(3.0-2.0*t)}
+#[inline] fn mix(a:f64,b:f64,t:f64)->f64 {a+(b-a)*t}
+#[inline] fn radius(id:usize)->f64 {fields::RADII[id]*1e6}
+
+struct Strip {
+    up:D, x:D, z:D,
+    centre:f64, width:f64, depth:f64,
+}
+
+const STRIPS:[Strip;3]=[
+    Strip {centre:6542.485,width:1510.0,depth:745.0,
+        x:[-0.9248004327417395,0.03151691789802711,-0.3791448845585297],
+        up:[-0.36062477230608236,0.2449032003160807,0.8999845532419587],
+        z:[0.12121853488587427,0.9690351419639799,-0.2151208042913828]},
+    Strip {centre:8584.156,width:1135.0,depth:860.0,
+        x:[-0.19233717794298702,-0.9508084260100639,-0.24283687324867426],
+        up:[-0.5484413229786665,-0.10105462412114652,0.830060285878769],
+        z:[-0.8137681028587553,0.29283322894097713,-0.5020260698386724]},
+    Strip {centre:8202.716,width:776.0,depth:465.0,
+        x:[0.9768018958051893,0.16070993578924228,-0.14152869988099787],
+        up:[-0.023534858422278544,0.7374627808758671,0.6749775976000064],
+        z:[0.21284775495746075,-0.6559885390473301,0.7241373280311671]},
+];
+
+fn terrace(id:usize,n:D,margin:f64)->f64 {
+    let q=&STRIPS[id-2];
+    let r=radius(id)+q.centre;
+    if (0..3).any(|i|(n[i]-q.up[i]).abs()*r>3840.0+2.0*margin) {return 0.0;}
+    let x=((r*dot(n,q.x)).abs()-q.width-margin).max(0.0);
+    let z=((r*dot(n,q.z)).abs()-q.depth-margin).max(0.0);
+    ease(sat(1.0-(x*x+z*z).sqrt()/500.0))
+}
+
+fn landing_strip(id:usize,n:D,bed:f64,texture:f64)->f64 {
+    let weight=terrace(id,n,0.0);
+    if weight==0.0 {return bed;}
+    let q=&STRIPS[id-2];
+    let r=radius(id)+q.centre;
+    let x=r*dot(n,q.x);
+    let z=r*dot(n,q.z);
+    let cosine=(1.0-(x*x+z*z)/(r*r)).sqrt();
+    let plane=q.centre+(x*x+z*z)/(r*cosine*(1.0+cosine));
+    mix(bed,plane+texture.clamp(-0.338,0.338)*0.518,weight)
+}
+
+#[inline]
+fn lattice(p:u32,x:f64,y:f64,z:f64)->f64 {
+    let u=ease(x);
+    let v=ease(y);
+    let row=|q:u32|mix(fields::corner_d(q),fields::corner_d(q.wrapping_add(DX)),u);
+    let plane=|q:u32|mix(row(q),row(q.wrapping_add(DY)),v);
+    mix(plane(p),plane(p.wrapping_add(DZ)),ease(z))
+}
+
+// The lunar ground in surface.mjs predates the lateral slip added
+// to the renderer. Compute its tetrahedral interpolation explicitly.
+fn fault(point:D,prior:f64)->f64 {
+    let k=6;
+    let b=fields::BASIS[k];
+    let axis=|j:usize|point[0]*b[j]+point[1]*b[j+1]+point[2]*b[j+2];
+    let uvw=|j,t|axis(j)/fields::WAVELENGTH[k]+t*prior;
+    let salt=(fields::SEEDS[2]+k as u32*231).wrapping_mul(0x29184e6d);
+    let (x,y,z,p)=fields::lattice_d(uvw(0,0.391),uvw(3,-0.277),uvw(6,0.197),salt);
+    let value=lattice(p,x,y,z);
+    let [a,b,c,d,e,f,g,h]=core::array::from_fn(|i|fields::corner_d(p
+        .wrapping_add(if i&1!=0 {DX} else {0})
+        .wrapping_add(if i&2!=0 {DY} else {0})
+        .wrapping_add(if i&4!=0 {DZ} else {0})));
+    let tx=match (x>y,x>z) {(true,true)=>b-a,(true,false)=>f-e,(false,true)=>d-c,_=>h-g};
+    let ty=match (x>y,y>z) {(true,true)=>d-b,(true,false)=>h-f,(false,true)=>c-a,_=>g-e};
+    let tz=match (x>z,y>z) {(true,true)=>h-d,(true,false)=>f-b,(false,true)=>g-c,_=>e-a};
+    let block=a+x*tx+y*ty+z*tz;
+    let q=mix(value,block,0.311);
+    let stress=ease(sat(0.381+1.784*(block-value)+0.173*value));
+    let ramp=|a:f64,b:f64|ease(sat((q-a)*(1.0/(b-a))));
+    let apron=ramp(0.422,0.523)-ramp(0.523,0.887);
+    0.558-1.527*(0.0016+q*q).sqrt()-(0.073+0.311*stress)*apron
+}
+
+#[derive(Clone,Copy)]
+struct Archive<'a> {
+    n:usize,
+    words:&'a [u32],
+}
+
+#[inline]
+fn basis(i:usize,t:f64)->f64 {
+    if i==1 {return 0.75-t*t;}
+    let v=if i==2 {0.5+t} else {0.5-t};
+    0.5*v*v
+}
+
+impl Archive<'_> {
+    fn adjust(&self,id:usize,p:D,height:f64,base:f64)->f64 {
+        let d=sub(p,mul(STRIPS[id-2].up,radius(id)));
+        let radius=dot(d,d).sqrt();
+        if radius<=8000.0 {return height;}
+        let weight=ease(((radius-8000.0)/45600.0).min(1.0));
+        let [x,y,z]=p;
+        let size=self.n as f64;
+        let inv=1.0/(x.abs()+y.abs()+z.abs());
+        let fold=(-y).max(0.0);
+        let project=|q:f64|(1.0+(q+if q<0.0 {-fold} else {fold})*inv)*(0.5*size);
+        let u=project(x);
+        let t=project(z);
+        let i=(u.floor() as usize).min(self.n-1);
+        let j=(t.floor() as usize).min(self.n-1);
+        let cx=i as f64-0.5-6.0*size/37.0;
+        let cz=j as f64-0.5-31.0*size/37.0;
+        let inner=2.25+0.009*size;
+        let outer=inner+0.008*size;
+        let protected=id==2 && cx*cx+cz*cz<(outer+3.0)*(outer+3.0);
+        let [offset,damage,exposed]=[[0.017,0.626,1.0],[0.0,0.467,1.148],[0.048,0.771,1.074]][id-2];
+        let mut h=0.0;
+        let mut ratio=0.0;
+        for b in 0..3 {
+            let by=basis(b,t-j as f64-0.5);
+            for a in 0..3 {
+                let w=self.words[32+(j+b)*(self.n+2)+i+a];
+                let gain=by*basis(a,u-i as f64-0.5);
+                h+=gain*((w&65535) as f64-32768.0)*0.25;
+                let buried=0.185+1.062*((w>>16)&255) as f64/255.0;
+                let mut area=offset+damage*(w>>24) as f64/255.0;
+                if protected {
+                    let dx=cx+a as f64;
+                    let dz=cz+b as f64;
+                    area*=ease(sat((dx*dx+dz*dz-inner*inner)/(outer*outer-inner*inner)));
+                }
+                ratio+=gain*(buried+area*(exposed-buried));
+            }
+        }
+        height+weight*(h+(ratio-1.0)*(height-base))
+    }
+}
+
+/// A game physics provider for the three solid non-ocean worlds.
+/// Each optional PGA surface is borrowed from a resident native archive.
+#[derive(Clone,Copy)]
+pub struct Ground<'a> { maps:[Option<Archive<'a>>;3] }
+
+pub const GAME:Ground<'static>=Ground{maps:[None;3]};
+
+impl<'a> Ground<'a> {
+    pub fn with_archive(mut self,id:usize,words:&'a [u32])->Option<Self> {
+        if !(2..=4).contains(&id) || words.len()<32 {return None;}
+        let n=words[4] as usize;
+        let series=[8701,21501,8501][id-2];
+        if words[0]!=0x31414750 || words[1]!=1 || words[2]!=series ||
+           words[3]!=id as u32 || !(128..=8192).contains(&n) || !n.is_power_of_two() ||
+           words[5] as usize!=n+2 || words[6]!=radius(id) as u32 || words[7]!=3 ||
+           !(1..=4096).contains(&words[8]) || words[9] as usize!=words.len() ||
+           words.len()!=32+3*(n+2)*(n+2) {return None;}
+        let checksum=words[32..].iter().fold(2166136261_u32,|h,w|(h^w).wrapping_mul(16777619));
+        if words[10]!=checksum {return None;}
+        self.maps[id-2]=Some(Archive{n,words});
+        Some(self)
+    }
+
+    /// The unoccluded ground under the pilot, in megametres.
+    pub fn bed(&self,id:usize,local:D)->f64 {
+        if !(2..=4).contains(&id) {return 0.0;}
+        let r=radius(id);
+        let ratio=r/dot(local,local).sqrt();
+        if !ratio.is_finite() {return 0.0;}
+        let point=mul(local,ratio);
+        let base=fields::PLANETS[id][1];
+        let mut sum=base;
+        let mut warp=0.0;
+        let mut rubble=0.0;
+        for k in 0..17 {
+            warp=if fields::TYPES[id][k]==-8 {fault(point,warp)}
+                 else {fields::setup(id,k,point,warp,[0.0;3]).height};
+            let amount=fields::amplitude(id,k)*warp;
+            sum+=amount;
+            if k>=11 {rubble+=amount;}
+        }
+        if let Some(chart)=self.maps[id-2] {sum=chart.adjust(id,point,sum,base);}
+        landing_strip(id,point.map(|x|x/r),sum,rubble).clamp(100.0,17800.0)*1e-6
+    }
+}
+
+#[inline]
+fn noise([x,y,z]:D)->f64 {
+    let (a,b,c,p)=fields::lattice_d(x,y,z,0x6412b95f);
+    lattice(p,a,b,c)
+}
+#[inline]
+fn random(s:u32)->f64 {
+    let q=(s^(s>>16)).wrapping_mul(0x7feb352d);
+    let p=(q^(q>>15)).wrapping_mul(0x846ca68b);
+    ((p^(p>>16))>>8) as f64/16777216.0
+}
+
+struct Site {
+    hash:u32, id:usize, tier:usize, up:D, east:D, north:D, radius:f64, count:usize,
+}
+
+fn site(id:usize,tier:usize,i:i32,j:i32,k:i32,r:f64)->Option<Site> {
+    let hash=(i as u32).wrapping_mul(DX)
+        .wrapping_add((j as u32).wrapping_mul(DY))
+        .wrapping_add((k as u32).wrapping_mul(DZ))
+        .wrapping_add((SALT[id-2]+tier as u32*17).wrapping_mul(0x4ab127dd));
+    let at=|n:u32|random(hash.wrapping_add(n));
+    let chance=CHANCE[id-2][tier];
+    if at(0)>chance*if id==4 {2.54} else {1.0} {return None;}
+    let cell=SPACING[tier];
+    let jitter=|v:i32,n|v as f64+0.14+0.72*at(n);
+    let raw=mul([jitter(i,1),jitter(j,2),jitter(k,3)],cell);
+    let length=dot(raw,raw).sqrt();
+    if (length-r).abs()>0.304*cell {return None;}
+    let mut stress=0.0;
+    if id==4 {
+        let wave=|stride:f64|noise(mul(raw,1.0/(stride*cell)));
+        stress=ease(sat((0.218-(wave(5.41)+0.176*wave(1.37)).abs())/0.183));
+        if at(0)>chance*(0.216+2.318*stress) {return None;}
+    }
+    let up=mul(raw,1.0/length);
+    if terrace(id,up,0.83*cell+9.0)>0.96 {return None;}
+    let axis=if up[1].abs()<0.934 {[0.,1.,0.]} else {[1.,0.,0.]};
+    let u=unit(cross(axis,up));
+    let v=cross(up,u);
+    let (s,c)=motion::rotation(core::f64::consts::TAU*at(4));
+    let east=shift(mul(u,c),v,s);
+    let north=cross(up,east);
+    let size=at(5);
+    let radius=cell*if tier<4 {0.068+0.151*size} else {0.044+0.211*size*size};
+    let count=if tier<4 {3+(4.0*at(6)) as usize+(4.1*stress) as usize}
+        else {1+((if tier==4 {3.11} else {2.16})*at(6)) as usize};
+    Some(Site{hash,id,tier,up,east,north,radius,count})
+}
+
+// Only a two-cell halo can cover a pilot or the midpoint of a sweep part.
+// Keep the solve local to the query so separate maps cannot share rock heights.
+fn neighbours(id:usize,tier:usize,up:D,r:f64,mut visit:impl FnMut(Site)) {
+    let [x,y,z]=mul(up,r/SPACING[tier]).map(|q|q.floor() as i32);
+    for i in x-2..=x+2 {
+        for j in y-2..=y+2 {
+            for k in z-2..=z+2 {
+                if let Some(q)=site(id,tier,i,j,k,r) {visit(q);}
+            }
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Plane { normal:D, bound:f64 }
+
+struct Rock {
+    centre:D,
+    size:f64,
+    seed:f64,
+    id:usize,
+    planes:[Plane;14],
+}
+
+impl Site {
+    fn rock(&self,map:&Ground,j:usize,r:f64)->Rock {
+        let hash=self.hash.wrapping_add((j as u32).wrapping_mul(0x168492ed)).wrapping_add(21371);
+        let at=|n:u32|random(hash.wrapping_add(n));
+        let theta=2.39996323*j as f64+0.67*(at(1)-0.5);
+        let arm=if j!=0 {self.radius*(0.66+0.77*at(2))} else {0.0};
+        let (s,c)=motion::rotation(theta);
+        let anchor=unit(shift(shift(mul(self.up,r),self.east,arm*c),self.north,arm*s));
+        let base=r+map.bed(self.id,anchor)*1e6;
+        let turn=if j!=0 {0.93*(at(3)-0.5)} else {0.0};
+        let (s,c)=motion::rotation(turn);
+        let u=shift(mul(self.east,c),self.north,s);
+        let v=cross(self.up,u);
+        let lean=[0.45,0.234,1.187][self.id-2];
+        let up=unit(shift(shift(anchor,u,lean*(at(4)-0.5)),v,lean*(at(5)-0.5)));
+        let north=unit(cross(up,u));
+        let east=unit(cross(north,up));
+        let size=self.radius*if j!=0 {0.194+0.57*at(6)} else {1.0};
+        let mut length=size*(0.86+0.25*at(7));
+        let mut width=size*(0.43+0.483*at(8));
+        let height=size*match self.id {
+            4=>0.891+1.878*at(9),
+            3=>0.683+1.584*at(9),
+            _=>0.373+0.566*at(9),
+        };
+        if self.id==4 {width*=0.337+0.343*at(46);}
+        if self.id==3 {length*=0.814;}
+        let centre=mul(anchor,base+height*(0.094+0.227*at(10)));
+        let mut planes=[Plane{normal:[0.;3],bound:0.};14];
+        let mut index=0;
+        let mut cap=|x:f64,y:f64,z:f64,d:f64| {
+            let axis=shift(shift(mul(east,x),north,y),up,z);
+            let scale=1.0/dot(axis,axis).sqrt();
+            planes[index]=Plane{normal:mul(axis,scale),bound:d*scale};
+            index+=1;
+        };
+        cap(0.,0.,-1.,height);
+        if self.id==3 && self.tier<4 {
+            // Columnar basalt has a six-sided prism and six crown facets.
+            let r=0.5*(length+width);
+            cap(0.,0.,1.,height*(0.91+0.09*at(11)));
+            for i in 0..6 {
+                let x=match i {0=>1.0,3=>-1.0,1|5=>0.5,_=>-0.5};
+                let y=match i {0|3=>0.0,1|2=>0.866025403784439,_=>-0.866025403784439};
+                cap(x,y,0.124*(at(31+i)-0.5),r*(0.91+0.178*at(13+i)));
+                let shell=0.513+0.517*at(23+i);
+                cap(0.641*x-0.31*y,0.641*y+0.31*x,1.,height*shell+r*0.284);
+            }
+        } else {
+            cap(0.,0.,1.,height*(0.88+0.12*at(11)));
+            let k=[0.102,0.044,0.023][self.id-2];
+            let tx=if self.id==4 {(0.21+0.711*at(47))*length/height} else {0.0};
+            let ty=if self.id==4 {(0.17+0.634*at(48))*width/height} else {0.0};
+            cap(1.,0.,k+tx,length);
+            cap(-1.,0.,-k+tx*0.76,length*(0.81+0.19*at(12)));
+            cap(0.,1.,-k+ty,width);
+            cap(0.,-1.,k+ty*0.69,width*(0.73+0.27*at(13)));
+            for j in 0..4 {
+                let x=if j&1!=0 {-0.762} else {0.762};
+                let y=if j&2!=0 {-0.648} else {0.648};
+                let cut=0.61+0.234*at(14+j);
+                cap(x,y,(at(18+j)-0.5)*0.24,(0.762*length+0.648*width)*cut);
+            }
+            let shear=[1.0,0.345,1.33][self.id-2];
+            cap(0.707*shear,0.282*shear,1.,height*(0.467+0.383*at(22))+length*0.163);
+            cap(-0.44*shear,0.62*shear,1.,height*(0.621+0.271*at(23))+width*0.241);
+            cap(-0.221*shear,-0.733*shear,1.,height*(0.548+0.317*at(24))+width*0.072);
+            cap(0.53,-0.42,-0.616,height*0.373+width*(0.197+0.341*at(25)));
+        }
+        Rock{centre,size,seed:at(44),id:self.id,planes}
+    }
+}
+
+impl Rock {
+    fn erosion(&self,[x,y,z]:D)->f64 {
+        let p=[x+3.71*self.seed,y+6.11*self.seed,z+1.31*self.seed];
+        let a=noise(mul(p,3.27));
+        let b=noise(shift(mul(p,8.92),[0.34,0.28,-0.43],a));
+        match self.id {
+            4=>{
+                let crack=sat(1.0-10.34*(0.411*a-0.493*b+0.149).abs());
+                0.014+0.031*a.abs()+0.0085*b.abs()+0.0067*crack*crack
+            }
+            3=>{
+                let crack=sat(0.94-16.0*(a+0.35*b).abs());
+                let vesicle=ease(sat((-b+0.36*a-0.21)/0.41));
+                0.027+0.064*sat(0.5+0.97*a)+0.038*vesicle+0.029*crack*crack
+            }
+            _=>{
+                let seam=sat(1.0-8.6*(a+0.19*b+0.061).abs());
+                0.026+0.134*sat(0.456+0.69*a)+0.061*sat(0.42+0.863*b)+0.051*seam*seam
+            }
+        }
+    }
+
+    // Clip the downward ray against the polyhedron, then shorten the
+    // interval to the first intersection with the weathered surface.
+    fn trace(&self,n:D,offset:D,mut low:f64)->f64 {
+        let mut high=1e30;
+        for plane in &self.planes {
+            let d=dot(plane.normal,n);
+            let h=plane.bound-dot(plane.normal,offset);
+            if !clip(d,h,&mut low,&mut high) {return f64::NEG_INFINITY;}
+        }
+        let inv=1.0/self.size;
+        let outer=mul(shift(offset,n,high),inv);
+        let distance=|t:f64| {
+            let p=shift(outer,n,-t);
+            let mut d= -1e30_f64;
+            for plane in &self.planes {
+                d=d.max(dot(plane.normal,p)-plane.bound*inv);
+            }
+            d+self.erosion(p)
+        };
+        let reach=(high-low)*inv;
+        let (mut step,mut previous)=(0.0,0.0);
+        for _ in 0..325 {
+            if step>=reach {break;}
+            let r=distance(step);
+            if r<=0.0 {
+                if step==0.0 {return high;}
+                let (mut left,mut right)=(previous,step);
+                for _ in 0..14 {
+                    let mid=(left+right)*0.5;
+                    if distance(mid)<=0.0 {right=mid;} else {left=mid;}
+                }
+                return high-(left+right)*self.size*0.5;
+            }
+            previous=step;
+            step+=(0.261*r).max(0.00082);
+        }
+        f64::NEG_INFINITY
+    }
+
+    // Project every upper/lower face pair onto the motion segment.
+    // Test the actual radial at each probe to catch overhanging caps.
+    fn interval(&self,start:D,step:D,up:D,length:f64,first:f64)->f64 {
+        let p=sub(start,self.centre);
+        let (mut low,mut high)=(0.0,first);
+        for a in &self.planes {
+            let m=dot(a.normal,up);
+            if m<0.0 {continue;}
+            let v=dot(a.normal,step);
+            let h=a.bound-dot(a.normal,p);
+            if !clip(v,h+m*1.35,&mut low,&mut high) {return first;}
+            for b in &self.planes {
+                let n=dot(b.normal,up);
+                if n>=0.0 {continue;}
+                let slope=dot(b.normal,step)*m-v*n;
+                let bound=(b.bound-dot(b.normal,p))*m-h*n;
+                if !clip(slope,bound,&mut low,&mut high) {return first;}
+            }
+        }
+        let count=((high-low)*length/(self.size*0.088).max(0.043)).ceil().clamp(3.0,25.0) as usize;
+        for j in 0..count {
+            let t=low+(high-low)*(j as f64+0.5)/count as f64;
+            let n=unit(shift(start,step,t));
+            if self.trace(n,shift(p,step,t),-1.33)>-1.33 {return t;}
+        }
+        first
+    }
+}
+
+fn clip(v:f64,h:f64,low:&mut f64,high:&mut f64)->bool {
+    if v>0.0 {*high=(*high).min(h/v);}
+    else if v<0.0 {*low=(*low).max(h/v);}
+    else if h<0.0 {return false;}
+    *high>*low
+}
+
+impl Ground<'_> {
+    /// Top of the eroded rock column. Supply the bed in megametres.
+    pub fn top(&self,id:usize,direction:D,bed:f64)->f64 {
+        if !(2..=4).contains(&id) {return bed;}
+        let n=unit(direction);
+        let r=radius(id);
+        if terrace(id,n,0.0)==1.0 {return bed;}
+        let mut height=bed*1e6;
+        let origin=mul(n,r);
+        for tier in 0..SPACING.len() {
+            neighbours(id,tier,n,r,|q| {
+                let diff=sub(origin,mul(q.up,r));
+                if dot(diff,diff)>16.0*q.radius*q.radius {return;}
+                for j in 0..q.count {
+                    let rock=q.rock(self,j,r);
+                    height=height.max(rock.trace(n,sub(origin,rock.centre),height));
+                }
+            });
+        }
+        height*1e-6
+    }
+
+    /// The safe fraction of the proposed motion. Inputs are body-relative
+    /// megametres, except clearance which is in metres.
+    pub fn sweep(&self,id:usize,origin:D,delta:D,clearance:f64)->f64 {
+        if !(2..=4).contains(&id) {return 1.0;}
+        let start=mul(origin,1e6);
+        let step=mul(delta,1e6);
+        let length=dot(step,step).sqrt();
+        if length<0.0001 {return 1.0;}
+        let up=unit(start);
+        let r=radius(id);
+        let end=unit(shift(start,step,1.0));
+        if terrace(id,up,0.0)==1.0 && terrace(id,end,0.0)==1.0 {return 1.0;}
+        let a=mul(up,r);
+        let v=sub(mul(end,r),a);
+        let width=dot(v,v).sqrt();
+        let inverse=1.0/dot(v,v).max(1e-20);
+        let sag=width*width/(4.0*r)+0.0001;
+        let mut first=1.0;
+        for tier in 0..=4 {
+            let cell=SPACING[tier];
+            if width>cell*16.0 && clearance>cell*3.0 {continue;}
+            let parts=(width/(1.46*cell)).ceil().clamp(1.0,32.0) as usize;
+            for i in 0..parts {
+                let mid=unit(shift(a,v,(i as f64+0.5)/parts as f64));
+                neighbours(id,tier,mid,r,|q| {
+                    let d=sub(mul(q.up,r),a);
+                    let t=sat(dot(d,v)*inverse);
+                    if (i!=0 && t<i as f64/parts as f64) || t>(i+1) as f64/parts as f64 {return;}
+                    let lateral=shift(d,v,-t);
+                    let extent=4.0*q.radius+sag;
+                    if dot(lateral,lateral)>extent*extent {return;}
+                    for j in 0..q.count {
+                        first=q.rock(self,j,r).interval(start,step,mid,length,first);
+                    }
+                });
+            }
+        }
+        first
+    }
+}
+
+impl motion::Terrain for Ground<'_> {
+    fn height(&self,id:usize,local:D,_range:f64,bed_only:bool)->f64 {
+        let bed=self.bed(id,local);
+        if bed_only {bed} else {self.top(id,local,bed)}
+    }
+
+    fn obstruction(&self,id:usize,origin:D,delta:D,clearance_m:f64)->f64 {
+        self.sweep(id,origin,delta,clearance_m)
+    }
+
+    fn slide(&self,id:usize,before:D,pos:&mut D,velocity:&mut D,agl:f64,level:bool,dt:f64) {
+        if dt<=0.0 || !(2..=4).contains(&id) {return;}
+        let origin=mul(sub(before,motion::POS[id]),1e6);
+        let normal=unit(origin);
+        let delta=mul(sub(*pos,before),1e6);
+        let vertical=dot(delta,normal);
+        let lateral=shift(delta,normal,-vertical);
+        let step=dot(lateral,lateral).sqrt();
+        if step<1e-8 {return;}
+        let buffer=if level {
+            (0.52*(agl*1e6-8.0).max(0.0)).min(0.24*(-vertical/dt-4.0).max(0.0))
+        } else {0.0};
+        let start=dot(origin,origin).sqrt()-radius(id)-1.85-buffer;
+        let tangent=mul(lateral,1.0/step);
+        let edge=|t:f64|shift(origin,tangent,t);
+        let pass=|t:f64|start+0.013+(0.671*t).min(0.183)+vertical.max(0.0)*(t/step).min(1.0);
+        let blocked=|t:f64| {
+            let feet=pass(t);
+            self.top(id,edge(t),feet*1e-6)*1e6>feet+1e-5
+        };
+        let reach=step+(2.4+0.64*buffer).min(step*0.185/dt);
+        let (mut a,mut b)=(0.0,0.0);
+        if blocked(step) {b=step;}
+        else {
+            a=step;
+            for f in [0.28,0.58,1.0] {
+                let t=step+(reach-step)*f;
+                if blocked(t) {b=t;break;}
+                a=t;
+            }
+            if b==0.0 {return;}
+        }
+        for _ in 0..8 {
+            let t=(a+b)*0.5;
+            if blocked(t) {b=t;} else {a=t;}
+        }
+        let side=cross(normal,tangent);
+        let eps=(0.067+0.36*step).min(0.29);
+        let centre=edge(b);
+        let h=pass(b)-0.047;
+        let slope=|v:D| {
+            let at=|t:f64|(self.top(id,shift(centre,v,t),h*1e-6)*1e6-h).min(0.37);
+            at(eps)-at(-eps)
+        };
+        let inward=unit(shift(mul(tangent,slope(tangent).max(0.026)),side,slope(side)));
+        let response=motion::damping(-(8.7+(step/dt*0.29).min(16.0))*dt);
+        let into=dot(lateral,inward);
+        let excess=into*(1.0-(a*response/step).min(1.0));
+        if excess<1e-10 {return;}
+        let correction=(dot(*velocity,inward)-(into-excess)*1e-6/dt).max(0.0);
+        *velocity=shift(*velocity,inward,-correction);
+        let mut proposed=shift(delta,inward,-excess);
+        let feet=start+0.019+(0.631*step).min(0.181)+vertical.max(0.0);
+        if self.top(id,shift(origin,proposed,1.0),feet*1e-6)*1e6>feet+1e-5 {
+            proposed=mul(normal,vertical);
+            *velocity=mul(normal,dot(normal,*velocity));
+        }
+        *pos=shift(before,proposed,1e-6);
+    }
+}

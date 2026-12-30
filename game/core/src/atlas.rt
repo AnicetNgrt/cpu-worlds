@@ -1,0 +1,159 @@
+// Perihelion sky atlas. Chart coordinates include both endpoints.
+// The shader supplies sqrt-companded RGB and one normalized count per texel.
+use crate::math::*;
+use core::simd::prelude::*;
+
+pub const SIDE: usize = 4096;
+pub const TEXELS: usize = SIDE * SIDE;
+pub const HALF: usize = SIDE / 2;
+
+#[inline(always)]
+fn toggle_sign(value: F, sign: F) -> F {
+    // matches the sign-bit XOR in maps.hpp, including negative zero
+    let mut out = value.to_array();
+    let src = sign.to_array();
+    for i in 0..16 {
+        out[i] = f32::from_bits(out[i].to_bits() ^ (src[i].to_bits() & 0x80000000));
+    }
+    F::from_array(out)
+}
+
+#[inline(always)]
+pub fn oct_direction(x: F, y: F) -> V {
+    let z = f(1.0) - x.abs() - y.abs();
+    let t = (-z).simd_max(f(0.0));
+    norm(v(x - toggle_sign(t,x), y - toggle_sign(t,y), z))
+}
+
+#[inline(always)]
+pub fn oct_encode(n: V) -> (F,F) {
+    let inv = f(1.0) / (n.x.abs() + n.y.abs() + n.z.abs());
+    let x = n.x * inv;
+    let y = n.y * inv;
+    let lower = n.z.simd_lt(f(0.0));
+    (lower.select(toggle_sign(f(1.0)-y.abs(),x),x),
+     lower.select(toggle_sign(f(1.0)-x.abs(),y),y))
+}
+
+// Consecutive texel centers including the folded edges of the chart.
+#[inline(always)]
+pub fn direction(x: usize, y: usize) -> V {
+    let lane = F::from_array([0.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0,
+                             8.0,9.0,10.0,11.0,12.0,13.0,14.0,15.0]);
+    let pitch = f(2.0f32 / 4095.0f32);
+    oct_direction((lane + f(x as f32))*pitch - f(1.0), f(y as f32)*pitch - f(1.0))
+}
+
+#[inline(always)]
+fn byte(c: F) -> U {
+    let scaled = sat(c) * f(255.0);
+    let whole = scaled.cast::<u32>();
+    let fraction = scaled - whole.cast::<f32>();
+    let odd = (whole & U::splat(1)).simd_ne(U::splat(0));
+    let up = fraction.simd_gt(f(0.5)) | (fraction.simd_eq(f(0.5)) & odd);
+    whole + up.select(U::splat(1), U::splat(0))
+}
+
+#[inline(always)]
+pub fn pack(c: V, param: F) -> U {
+    byte(c.x) | (byte(c.y)<<U::splat(8)) | (byte(c.z)<<U::splat(16)) |
+    (byte(param)<<U::splat(24))
+}
+
+// Writes into a complete, caller-owned map. Validate the range before
+// touching a texel. A zero-length range at the end is a valid no-op.
+pub fn init_rows(map: &mut [u32], first_row: usize, rows: usize,
+                 shader: impl Fn(V) -> (V,F)) -> bool {
+    if map.len() < TEXELS || first_row > SIDE || rows > SIDE - first_row {
+        return false;
+    }
+    for y in first_row..(first_row+rows) {
+        let mut x = 0usize;
+        while x < SIDE {
+            let (c,param) = shader(direction(x,y));
+            let offset = SIDE*y + x;
+            pack(c,param).copy_to_slice(&mut map[offset..offset+16]);
+            x += 16;
+        }
+    }
+    true
+}
+
+#[inline(always)]
+fn gather(map: &[u32], index: U) -> U {
+    // Rattle has no vector cast from u32 to usize.
+    let src = index.to_array();
+    let mut at = [0usize;16];
+    for i in 0..16 {
+        at[i] = src[i] as usize;
+    }
+    U::gather_or(map,usizex16::from_array(at),U::splat(0))
+}
+
+#[inline(always)]
+fn unpack(p: U, shift: u32) -> F {
+    ((p>>U::splat(shift)) & U::splat(255)).cast::<f32>()
+}
+
+#[inline(always)]
+fn channel(a: U, b: U, c: U, d: U, tx: F, ty: F, shift: u32) -> F {
+    let top = mix(unpack(a,shift),unpack(b,shift),tx);
+    let bottom = mix(unpack(c,shift),unpack(d,shift),tx);
+    mix(top,bottom,ty) * f(1.0f32/255.0f32)
+}
+
+// Interpolate in encoded byte space. Clamp the lower corner to 4094
+// so the last point has weight one on the last texel.
+#[inline(always)]
+pub fn sample(d: V, map: &[u32]) -> (V,F) {
+    let (u,w) = oct_encode(d);
+    let x = sat(f(0.5)+f(0.5)*u)*f(4095.0);
+    let y = sat(f(0.5)+f(0.5)*w)*f(4095.0);
+    let ix = x.simd_min(f(4094.0)).cast::<u32>();
+    let iy = y.simd_min(f(4094.0)).cast::<u32>();
+    let tx = x - ix.cast::<f32>();
+    let ty = y - iy.cast::<f32>();
+    let at = ix + iy*U::splat(4096);
+    let a = gather(map,at);
+    let b = gather(map,at+U::splat(1));
+    let c = gather(map,at+U::splat(4096));
+    let e = gather(map,at+U::splat(4097));
+    (v(channel(a,b,c,e,tx,ty,0), channel(a,b,c,e,tx,ty,8),
+       channel(a,b,c,e,tx,ty,16)), channel(a,b,c,e,tx,ty,24))
+}
+
+#[inline(always)]
+fn average(a: U, b: U, c: U, d: U, shift: u32) -> U {
+    let rb = U::splat(0x00ff00ff);
+    let s = U::splat(shift);
+    let sum = ((a>>s)&rb) + ((b>>s)&rb) + ((c>>s)&rb) + ((d>>s)&rb);
+    (((sum + U::splat(0x00020002)) >> U::splat(2)) & rb) << s
+}
+
+#[inline(always)]
+fn pairs(row: &[u32], i: usize) -> (U,U) {
+    let first = U::from_slice(&row[i..i+16]);
+    let second = U::from_slice(&row[i+16..i+32]);
+    first.deinterleave(second)
+}
+
+// Channel pairs have enough headroom to sum four bytes without a carry
+// into the next channel. Integer division uses half-up rounding.
+pub fn downsample(fine: &[u32], coarse: &mut [u32]) -> bool {
+    if fine.len() < TEXELS || coarse.len() < HALF*HALF {
+        return false;
+    }
+    for y in 0..HALF {
+        let mut x = 0usize;
+        while x < HALF {
+            let offset = 2*(y*SIDE + x);
+            let (a,b) = pairs(fine,offset);
+            let (c,d) = pairs(fine,offset+SIDE);
+            let value = average(a,b,c,d,0) | average(a,b,c,d,8);
+            let dst = y*HALF + x;
+            value.copy_to_slice(&mut coarse[dst..dst+16]);
+            x += 16;
+        }
+    }
+    true
+}

@@ -1,0 +1,33 @@
+# The game
+
+This is the code of the live game, version 0.76.202. Everyone edits it here, and a landing on `main` brings it to the players.
+
+| Folder | What it is |
+| --- | --- |
+| [`page/`](page/) | What the browser loads: 13 files. `flight.js` steers, `tiles.js` shows the picture, `zoom.js` and `loadmap.js` are panels |
+| [`server/`](server/) | The gateway, `main.mjs`. It holds the players, moves them, gives work to the workers and sends pictures to the page |
+| [`worker/`](worker/) | The program on every drawing VM, `server/main.cpp`. It takes jobs, calls the renderer and encodes video |
+| [`scene/`](scene/) | The renderer: `render/scene.cpp` and about 680 headers. Land, sea, air, clouds, plants, rock, light |
+| [`core/`](core/) | The part of the renderer written in Rattle: terrain heights, surfaces, haze, water. `entry.h` is its door |
+| [`places/`](places/) | Towns and ships, each compiled on its own. [`places.json`](places/places.json) lists them |
+| [`cable/`](cable/), [`traffic/`](traffic/) | The ring and its cars, and the traffic between towns |
+| [`land/`](land/) | The ground for the gateway, so that nobody walks through it |
+| [`sim/`](sim/) | Weather, ice, tides, ships and people, running all the time on their own VM |
+| [`settings/`](settings/), [`config.json`](config.json) | Every setting that runs live. `{game}` is the game's folder, `{cache}` the worker's cache |
+| [`data.json`](data.json) | Data files with size and SHA-256. They stay on the VMs, 5 GB |
+
+## Build
+
+On an Ubuntu 24.04 VM with g++ 13, clang 18, binutils 2.42 and the Rattle toolchain:
+
+```sh
+game/build.py               # everything, into ~/cpuw-build/worker
+game/build.py scene gorge   # only these, to try a change
+```
+
+Unchanged parts are reused. The same source gives the same program, byte for byte.
+
+## Rules for the picture
+
+- The renderer must give the same picture on every VM, because one picture is drawn by several. So no `-ffast-math`, no random numbers without a fixed seed, no clock.
+- A place is one unit with its own `files.json`: the name the code includes, then the file in `game/`. Places share many files. Before you edit one, look up who else uses it: `grep -l <file> game/places/*/files.json`.

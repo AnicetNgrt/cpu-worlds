@@ -1,0 +1,15 @@
+// A direct chart crossing keeps the real origin and camera axes. The
+// previous pilot is parked by Flight until the existing F5 switch returns.
+use crate::{dock,motion};
+
+pub fn from_orbit(state:motion::State,flags:u32,time:f64)->Option<motion::State> {
+    if flags&dock::ORDERS==0 || flags&(motion::RESET|motion::PAUSE)!=0 {return None;}
+    // An orbital request may start from a camera-only survey packet with
+    // uninitialized altimeter slots. Refresh the five world instruments
+    // at this position using a zero-duration event before ordering a path.
+    let idle=[0.0,-1.0,0.0,0.0,-1.0,motion::DETAILED as f64];
+    let start=motion::survey_step(state,idle,0,time,&motion::ReferenceSphere);
+    // Keep near-world takeoff, terrain and atmosphere with their own pilots.
+    // Open space is outside the camera's precise planetary surface shell.
+    if start[19]>1.7 {Some(start)}else{None}
+}

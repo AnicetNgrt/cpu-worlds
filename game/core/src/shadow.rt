@@ -1,0 +1,2149 @@
+// Aurelia. Optical depth is normal to the disc. Renderer length units are 1000 km.
+// A Spectrum is built once, then borrowed by every observer and stellar ray.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+const N: usize = 65536;
+const LEFT: f32 = 18.75;
+const SPAN: f32 = 16.5;
+const STEP: f32 = SPAN / 65536.0;
+const INNER: f32 = 18.94;
+const OUTER: f32 = 34.98;
+const ICE: f32 = 0.0000085;
+const DUST: f32 = 0.0019;
+const DRIFT: f32 = 0.000187;
+const LAYER: f32 = 0.6906;
+const TRANSITION: f32 = 0.046875;
+
+// MINPS and MAXPS return the right operand on a tie, including opposite zeros.
+#[inline(always)]
+fn lo(a: F, b: F) -> F { a.simd_lt(b).select(a,b) }
+
+#[inline(always)]
+fn hi(a: F, b: F) -> F { a.simd_gt(b).select(a,b) }
+
+#[inline(always)]
+fn root(x: F) -> F { hi(x,f(0.0)).sqrt() }
+
+#[inline(always)]
+fn clamp01(x: F) -> F { lo(hi(x,f(0.0)),f(1.0)) }
+
+#[inline(always)]
+fn sign(x:F) -> F {
+    let a=x.to_array();
+    let mut out=[1.0f32;16];
+    for i in 0..16 {
+        out[i]=1.0f32.copysign(a[i]);
+    }
+    F::from_array(out)
+}
+
+#[inline(always)]
+pub fn exp_neg(x:F) -> F {
+    let y=lo(f(20.0),hi(f(0.0),x))*f(-1.0/64.0);
+    let p=f(1.0)+y*(f(1.0)+y*(f(0.5)+y*(f(0.16666667)+y*f(0.04166667))));
+    sq(sq(pow16(p)))
+}
+
+#[inline(always)]
+pub fn exprel(x:F) -> F {
+    let small=f(1.0)-x*(f(0.5)-x*(f(0.16666667)-x*f(0.04166667)));
+    x.simd_lt(f(0.018)).select(small,(f(1.0)-exp_neg(x))/hi(f(0.018),x))
+}
+
+#[inline(always)]
+pub fn occultation(pos:V, light:V, footprint:F, angle:f32) -> F {
+    let span=hi(f(0.0),-dot(pos,light));
+    let w=f(0.081)+span*f(angle)+footprint*f(0.63);
+    let q=add(pos,scale(light,span));
+    let radius=root(dot(q,q));
+    ease(clamp01(f(0.5)+(radius-f(16.05))*(f(0.5)/w)))
+}
+
+#[inline(always)]
+pub fn hg(cosine:F,g:f32) -> F {
+    let y=f(1.0+g*g)-f(2.0*g)*cosine;
+    f(1.0-g*g)/(y*root(y))
+}
+
+#[inline(always)]
+pub fn phase(cosine:F,fines:F) -> F {
+    let ice=f(0.58)*hg(cosine,-0.39)+f(0.26)*hg(cosine,0.31)+f(0.16)
+        +f(0.33)/(f(1.0)+f(317.0)*(f(1.0)+cosine));
+    mix(ice,f(0.35)+f(0.65)*hg(cosine,0.82),fines)
+}
+
+#[derive(Clone, Copy)]
+pub struct Zone { pub tau:F, pub ice:F, pub dust:F, pub area:F }
+
+pub struct Spectrum { pub optical: Vec<u32>, pub mineral: Vec<u32> }
+
+#[derive(Clone, Copy)]
+struct Moment { intercept:f32, square:f32, ice:f32, dust:f32 }
+
+#[inline(always)]
+fn cut(x:f32) -> f32 { x.max(0.0).min(1.0) }
+
+#[inline(always)]
+fn edge(x:f32) -> f32 { let a=cut(x); a*a*(3.0-2.0*a) }
+
+#[inline(always)]
+fn band(r:f32,a:f32,b:f32,w:f32) -> f32 {
+    edge((r-a)/w+0.5)-edge((r-b)/w+0.5)
+}
+
+#[inline(always)]
+fn word(x:f32,y:f32) -> u32 {
+    let a=(cut(x)*65535.0+0.5) as u32;
+    let b=(cut(y)*65535.0+0.5) as u32;
+    a | (b<<16)
+}
+
+#[inline(always)]
+fn unit(state:&mut u32) -> f32 {
+    let mut t=*state;
+    t ^= t<<13;
+    t ^= t>>17;
+    t ^= t<<5;
+    *state=t;
+    ((t>>8) as f32)*(1.0/16777216.0)
+}
+
+impl Spectrum {
+    pub fn new() -> Spectrum {
+        let mut optical=vec![0u32;2*N];
+        let mut mineral=vec![0u32;2*N];
+        let mut transport=vec![0.0f32;N];
+        let mut flour=vec![0.0f32;N];
+        let mut state=0x9efd445u32;
+        let mut s=0.68f32;
+        while s>0.00078 {
+            let mut c=0.0f32;
+            while c<SPAN {
+                let width=s*(0.47+1.52*unit(&mut state));
+                let skew=0.28*(unit(&mut state)-0.5);
+                let left=width*(1.0-skew);
+                let right=width*(1.0+skew);
+                let power=0.42+0.36*1.0f32.min(s*3.0);
+                let flow=(unit(&mut state)-0.61)*power*(0.81+0.38*unit(&mut state));
+                let dust=(unit(&mut state)-0.5)*0.265;
+                let a=(((c-left)/STEP) as i32).max(0) as usize;
+                let b=(((c+right)/STEP+1.0) as usize).min(N);
+                for i in a..b {
+                    let x=(i as f32+0.5)*STEP-c;
+                    let r=x / (if x<0.0 {left} else {right});
+                    let w=0.0f32.max(1.0-r*r);
+                    transport[i]+=flow*w*w*(1.0-7.0*r*r);
+                    flour[i]+=dust*w*w;
+                }
+                c+=s*(0.28+0.94*unit(&mut state));
+            }
+            s*=0.448;
+        }
+        let emitters:[(f32,f32,f32,f32);14]=[
+            (21.523,0.406,13.0,0.26),(22.017,-0.328,22.0,0.24),
+            (23.885,-0.794,31.0,0.32),(24.165,0.178,15.0,0.41),
+            (25.567,-0.543,28.0,0.32),(25.826,0.195,9.0,0.34),
+            (27.013,0.694,31.0,0.43),(27.814,0.341,27.0,0.38),
+            (29.275,-0.24,18.0,0.48),(30.697,0.636,33.0,0.28),
+            (32.722,-0.536,19.0,0.49),(32.871,0.348,11.0,0.38),
+            (33.149,0.27,13.0,0.29),(34.419,-0.258,23.0,0.32)
+        ];
+        for &(pole,range,cycles,depth) in &emitters {
+            let a=((pole-LEFT)/STEP) as i32;
+            let d=if range>0.0 {1} else {-1};
+            let mut j=0i32;
+            while (j as f32)*STEP<range.abs() {
+                let u=(j as f32)*STEP/range.abs();
+                let wave=((6.2831853*cycles)*u*(0.155+0.845*u)).sin();
+                transport[(a+j*d) as usize]+=depth*edge(13.0*u)*(1.0-u)*(1.0-u)*(wave+0.22-0.44*wave*wave);
+                j+=1;
+            }
+        }
+        let mut moments=vec![Moment{intercept:0.0,square:0.0,ice:0.0,dust:0.0};N];
+        for i in 0..N {
+            let r=LEFT+(i as f32+0.5)*STEP;
+            let c=band(r,21.508,23.889,0.139);
+            let b=band(r,24.162,29.272,0.049);
+            let a=band(r,30.733,34.417,0.054);
+            let vv=band(r,19.087,21.55,0.49);
+            let halo=band(r,19.009,34.85,0.31);
+            let mut column=0.0021*halo+vv*(0.026+0.094*edge((r-19.3)/(21.47f32-19.3)))+0.27*c;
+            column+=b*(0.879+1.176*edge((r-24.39)/(27.23f32-24.39)))+a*(0.563+0.512*edge((r-31.3)/(33.41f32-31.3)));
+            column*=(1.0-0.91*band(r,25.54,25.837,0.036))*(1.0-0.83*band(r,27.705,27.832,0.064))
+                *(1.0-0.69*band(r,28.733,28.887,0.152))*(1.0-0.82*band(r,31.267,31.388,0.143))
+                *(1.0-0.998*band(r,32.716,32.865,0.017))*(1.0-0.985*band(r,33.897,34.006,0.009));
+            column+=0.081*band(r,20.677,20.829,0.048)+0.28*band(r,23.978,24.035,0.023)
+                +0.135*band(r,29.501,29.555,0.019)+0.19*band(r,30.238,30.426,0.13)
+                +0.259*band(r,34.717,34.761,0.027);
+            let movement=transport[i]*(1.16+0.28*c-0.17*b);
+            let tau=5.99f32.min(column*0.036f32.max(1.0+movement));
+            let ice=cut(0.127+0.328*c+b*(0.794-0.33*edge((r-24.92)/(28.99f32-24.92)))
+                +0.692*a+0.233*movement+0.74*flour[i]);
+            let dust=halo*(0.00068+0.0064*cut(0.17+tau))*(1.0+0.29*flour[i]);
+            let intercept=1.0-(-tau).exp();
+            moments[i]=Moment{intercept,square:intercept*intercept,ice:ice*intercept,dust};
+            optical[i]=word(tau/6.0,1.0);
+            mineral[i]=word(ice,dust*100.0);
+        }
+        let mut size=N/2;
+        while size>0 {
+            let start=2*N-2*size;
+            for i in 0..size {
+                let a=moments[2*i];
+                let b=moments[2*i+1];
+                let m=Moment{
+                    intercept:(a.intercept+b.intercept)*0.5,square:(a.square+b.square)*0.5,
+                    ice:(a.ice+b.ice)*0.5,dust:(a.dust+b.dust)*0.5
+                };
+                moments[i]=m;
+                let q=m.square/1.0e-10f32.max(m.intercept);
+                let area=m.intercept/1.0e-10f32.max(q);
+                let tau=-(1.0-q).ln();
+                optical[start+i]=word(tau/6.0,area);
+                mineral[start+i]=word(m.ice/1.0e-10f32.max(m.intercept),m.dust*100.0);
+            }
+            size/=2;
+        }
+        Spectrum{optical,mineral}
+    }
+
+    // At a local chart origin the neighbouring cells must be addressed in
+    // double precision. Only the sub-cell offset is reduced to binary32.
+    pub fn local(&self,radius:f64,dr:F) -> Zone {
+        let cell=(radius-LEFT as f64)*(1.0/STEP as f64)-0.5;
+        let base=cell as i32;
+        let u=dr*f(1.0/STEP)+f((cell-base as f64) as f32);
+        let off=u.simd_lt(f(0.0))|u.simd_gt(f(1.0));
+        if !off.any() && base>=0 && base<(N as i32)-1 {
+            let i=base as usize;
+            let x=self.optical[i];
+            let y=self.optical[i+1];
+            let p=self.mineral[i];
+            let q=self.mineral[i+1];
+            return Zone{
+                tau:mix(f((x&65535) as f32),f((y&65535) as f32),u)*f(6.0/65535.0),
+                ice:mix(f((p&65535) as f32),f((q&65535) as f32),u)*f(1.0/65535.0),
+                dust:mix(f((p>>16) as f32),f((q>>16) as f32),u)*f(0.01/65535.0),
+                area:f(1.0)
+            };
+        }
+        let whole=u.floor();
+        let index=(I::splat(base)+crate::pressure_fast::cell(whole).cast::<i32>()).simd_max(I::splat(0)).simd_min(I::splat((N-2) as i32));
+        let (tau,_area)=pair(&self.optical,index.cast::<u32>(),u-whole);
+        let (ice,dust)=pair(&self.mineral,index.cast::<u32>(),u-whole);
+        Zone{tau:tau*f(6.0/65535.0),ice:ice*f(1.0/65535.0),dust:dust*f(0.01/65535.0),area:f(1.0)}
+    }
+
+    pub fn resolved(&self,radius:f64) -> (f32,f32) {
+        let x=(radius-LEFT as f64)*(1.0/STEP as f64)-0.5;
+        let i=(x as i32).max(0).min((N-2) as i32) as usize;
+        let u=cut((x-i as f64) as f32);
+        let a=(self.optical[i]&65535) as f32;
+        let b=(self.optical[i+1]&65535) as f32;
+        let l=(self.mineral[i]&65535) as f32;
+        let r=(self.mineral[i+1]&65535) as f32;
+        (cut((a+(b-a)*u)*(6.0/(LAYER*65535.0))),(l+(r-l)*u)*(1.0/65535.0))
+    }
+
+    fn occupied(&self,i:usize) -> f32 {
+        let q=self.optical[i];
+        (q>>16) as f32*(1.0/65535.0)*(1.0-(-((q&65535) as f32)*(6.0/65535.0)).exp())
+    }
+
+    pub fn occupation(&self,radius:f64,scale:f64) -> (f32,f32) {
+        let mut size=N;
+        while size>2 && scale>(SPAN/size as f32) as f64*1.5 {size/=2;}
+        let x=((radius-LEFT as f64)*(size as f32/SPAN) as f64-0.5) as f32;
+        let i=(x as i32).max(0).min((size-2) as i32) as usize;
+        let u=cut(x-i as f32);
+        let index=2*N-2*size+i;
+        let a=self.occupied(index);
+        let b=self.occupied(index+1);
+        let l=(self.mineral[index]&65535) as f32;
+        let r=(self.mineral[index+1]&65535) as f32;
+        (a+(b-a)*u,(l+(r-l)*u)*(1.0/65535.0))
+    }
+}
+
+pub fn represented(tau:F) -> F {
+    let one=f(1.0);
+    let x=clamp01(tau*f(1.0/LAYER));
+    let y=lo(x,one-x)*f(1.0+TRANSITION);
+    let u=clamp01(y*f(1.0/TRANSITION));
+    let tail=f(TRANSITION)*(u*u*u)*(one-f(0.5)*u);
+    let amount=y.simd_gt(f(TRANSITION)).select(y-f(0.5*TRANSITION),tail);
+    f(LAYER)*x.simd_gt(f(0.5)).select(one-amount,amount)
+}
+
+#[inline(always)]
+fn pair(data:&[u32],index:U,fraction:F) -> (F,F) {
+    let left=U::gather_or(data,crate::giant::addresses(index),U::splat(0));
+    let right=U::gather_or(data,crate::giant::addresses(index+U::splat(1)),U::splat(0));
+    let half=U::splat(65535);
+    let shift=U::splat(16);
+    (mix((left&half).cast::<f32>(),(right&half).cast::<f32>(),fraction),
+     mix((left>>shift).cast::<f32>(),(right>>shift).cast::<f32>(),fraction))
+}
+
+#[inline(always)]
+fn sample(map:&Spectrum,size:U,cells:F,at:F) -> Zone {
+    let a=hi(f(0.0),lo(cells-f(1.0),at-f(0.5)));
+    let j=crate::pressure_fast::chart(lo(a,cells-f(2.0)).floor());
+    let index=U::splat(131072)-size*U::splat(2)+j;
+    let fraction=a-j.cast::<f32>();
+    let (tau,area)=pair(&map.optical,index,fraction);
+    let (ice,dust)=pair(&map.mineral,index,fraction);
+    Zone{tau,ice,dust,area}
+}
+
+#[inline(always)]
+fn unpack(z:Zone) -> Zone {
+    Zone{tau:z.tau*f(6.0/65535.0),ice:z.ice*f(1.0/65535.0),
+         dust:z.dust*f(0.01/65535.0),area:z.area*f(1.0/65535.0)}
+}
+
+pub fn zone(radius:F,width:F,map:&Spectrum) -> Zone {
+    let extent=lo(f(16384.0),hi(f(1.0),width*f(0.91/STEP)));
+    let widths=extent.to_array();
+    let mut counts=[0u32;16];
+    for i in 0..16 {
+        let e=(widths[i].to_bits()>>23).max(127).min(141);
+        counts[i]=65536u32>>(e-127);
+    }
+    let count=U::from_array(counts);
+    let cells=count.cast::<f32>();
+    let weight=extent*f(1.0/65536.0)*cells-f(1.0);
+    let x=clamp01((radius-f(LEFT))*f(1.0/SPAN))*cells;
+    let a=sample(map,count,cells,x);
+    if !weight.simd_gt(f(0.0)).any() { return unpack(a); }
+    let b=sample(map,count>>U::splat(1),cells*f(0.5),x*f(0.5));
+    unpack(Zone{tau:mix(a.tau,b.tau,weight),ice:mix(a.ice,b.ice,weight),
+        dust:mix(a.dust,b.dust,weight),area:mix(a.area,b.area,weight)})
+}
+
+#[derive(Clone, Copy)]
+pub struct Lights {
+    pub primary:V, pub secondary:V, pub main_angle:f32, pub amber_angle:f32,
+    pub main_flux:f32, pub amber_flux:f32,
+}
+
+impl Lights {
+    pub fn legacy() -> Lights {
+        Lights{primary:norm(vec3(-0.82,0.34,-0.085)), secondary:norm(vec3(-0.39,0.20,1.0)),
+               main_angle:0.0055, amber_angle:0.0029, main_flux:1.0, amber_flux:1.0}
+    }
+}
+
+pub fn shadow_angle(n:V,k:V,footprint:F,angle:F,map:&Spectrum) -> F {
+    let axis=norm(vec3(-0.28,0.94,0.20));
+    let incidence=dot(k,axis);
+    let transit=-dot(n,axis)/(hi(f(0.000001),incidence.abs())*sign(incidence));
+    let p=scale(add(n,scale(k,transit)),f(16.0));
+    let r=root(dot(p,p));
+    let active=transit.simd_gt(f(0.0)) & r.simd_gt(f(INNER-0.5)) & r.simd_lt(f(OUTER+0.5));
+    if !active.any() {return f(0.0);}
+    let w=hi(f(0.024),f(16.0)*(footprint+transit.abs()*angle*f(2.0)));
+    let z=zone(r,w,map);
+    active.select(z.area*(f(1.0)-exp_neg((z.tau+z.dust)/hi(f(0.0001),incidence.abs()))),f(0.0))
+}
+
+pub fn shadow(n:V,k:V,footprint:F,angle:f32,map:&Spectrum) -> F {
+    shadow_angle(n,k,footprint,f(angle),map)
+}
+
+pub fn stellar_shadow(n:V,k:V,footprint:F,lights:Lights,binary:bool,map:&Spectrum) -> F {
+    let angle=if binary {
+        dot(k,lights.secondary).simd_gt(dot(k,lights.primary)).select(f(lights.amber_angle),f(lights.main_angle))
+    } else {f(lights.main_angle)};
+    shadow_angle(n,k,footprint,angle,map)
+}
+
+#[derive(Clone,Copy)]
+pub struct Geometry {
+    pub axis:V, pub radial_axis:V, pub height:f32, pub radial:f32,
+    pub outer_delta:f32, pub inner_delta:f32,
+}
+
+#[derive(Clone,Copy)]
+pub struct Column { pub entry:F, pub exit:F, pub nd:F, pub slope:F }
+
+pub fn path(d:V,far:F,g:Geometry) -> (Column,Column) {
+    let nd=dot(d,g.axis);
+    let slope=dot(d,g.radial_axis);
+    let ny=hi(f(1.0e-13),nd.abs());
+    let h=f(g.height)*sign(nd);
+    let min_t=hi(f(0.0),(f(-DUST)-h)/ny);
+    let max_t=lo(far,(f(DUST)-h)/ny);
+    let k=hi(f(0.0000001),f(1.0)-sq(nd));
+    let b=slope*f(g.radial);
+    let det=sq(b)-k*f(g.outer_delta);
+    let r=root(det);
+    let entry=hi(min_t,(-b-r)/k);
+    let exit=det.simd_gt(f(0.0)).select(lo(max_t,(-b+r)/k),f(-1.0));
+    let inner=sq(b)-k*f(g.inner_delta);
+    let inside=root(inner);
+    let left=(-b-inside)/k;
+    let right=(-b+inside)/k;
+    let split=inner.simd_gt(f(0.0)) & left.simd_lt(exit) & right.simd_gt(entry);
+    (Column{entry,exit:split.select(lo(left,exit),exit),nd,slope},
+     Column{entry:split.select(hi(entry,right),exit),exit,nd,slope})
+}
+
+pub fn illuminate(active_depth:F,alpha:F,column:F,albedo:F,entry:F,exit:F,
+                  fines:F,elevation:F,cosine:F) -> F {
+    let diffuse_escape=exp_neg(column*root(f(3.0)*(f(1.0)-albedo)));
+    let below=elevation.simd_lt(f(0.0));
+    let inbound=below.select(f(1.0)-entry,entry);
+    let outbound=below.select(f(1.0)-exit,exit);
+    let indirect=mix(f(1.0),diffuse_escape,inbound);
+    let slant=column/hi(f(0.000001),elevation.abs());
+    let x=inbound*slant;
+    let y=active_depth+outbound*slant;
+    let integral=exp_neg(lo(x,y))*active_depth*exprel((y-x).abs());
+    let direct=albedo*f(0.25)*phase(cosine,fines)*integral;
+    let absorbed=f(1.0)-exp_neg(slant);
+    let bounce=albedo*absorbed*f(0.56);
+    let diffuse=(f(0.236)*albedo*bounce/(f(1.0)-bounce))*indirect;
+    direct+alpha*diffuse
+}
+
+#[derive(Clone,Copy)]
+pub struct Ring {
+    pub geometry:Geometry, pub tangent:V, pub origin:V, pub lights:Lights,
+}
+
+#[derive(Clone,Copy)]
+struct D { x:f64,y:f64,z:f64 }
+
+impl D {
+    fn dot(self,b:D) -> f64 { self.x*b.x+self.y*b.y+self.z*b.z }
+    fn length(self) -> f64 { self.dot(self).sqrt() }
+    fn scale(self,v:f64) -> D { D{x:self.x*v,y:self.y*v,z:self.z*v} }
+    fn add(self,b:D) -> D { D{x:self.x+b.x,y:self.y+b.y,z:self.z+b.z} }
+    fn sub(self,b:D) -> D { D{x:self.x-b.x,y:self.y-b.y,z:self.z-b.z} }
+    fn cross(self,b:D) -> D {
+        D{x:self.y*b.z-self.z*b.y,y:self.z*b.x-self.x*b.z,z:self.x*b.y-self.y*b.x}
+    }
+    fn unit(self) -> D { self.scale(1.0/self.length()) }
+    fn vector(self) -> V { vec3(self.x as f32,self.y as f32,self.z as f32) }
+}
+
+fn pole() -> D { D{x:-0.28,y:0.94,z:0.20}.unit() }
+fn north() -> D { D{x:0.0,y:1.0,z:0.0} }
+fn omega(radius:f64) -> f64 { (0.001145/(radius*radius*radius)).sqrt() }
+fn fade(x:f64) -> f64 {
+    let t=x.max(0.0).min(1.0);
+    t*t*(3.0-2.0*t)
+}
+
+#[derive(Clone,Copy)]
+struct Frame { axis:D, ex:D, ey:D, origin:D, height:f64, radial:f64 }
+
+impl Frame {
+    // A nonzero time shift applies only to camera positions relative to Aurelia.
+    fn new(eye:[f64;3],shift:f64) -> Frame {
+        let axis=pole();
+        let mut origin=D{x:eye[0],y:eye[1],z:eye[2]};
+        let height=origin.dot(axis);
+        let flat=origin.sub(axis.scale(height));
+        let radial=flat.length();
+        let mut ex=if radial<1.0e-8 { axis.cross(north()).unit() } else { flat.unit() };
+        let mut ey=axis.cross(ex);
+        if shift!=0.0 && radial>18.63 && radial<35.37 && height.abs()<0.62 {
+            let edge=0.0f64.max(19.0-radial).max(radial-35.0);
+            let turn=fade(1.0-edge/0.37)*fade((0.62-height.abs())/0.56)*omega(radial)*shift;
+            ex=ex.scale(turn.cos()).sub(ey.scale(turn.sin()));
+            ey=axis.cross(ex);
+            origin=ex.scale(radial).add(axis.scale(height));
+        }
+        Frame{axis,ex,ey,origin,height,radial}
+    }
+
+    fn ring(self,lights:Lights) -> Ring {
+        let rr=self.radial*self.radial;
+        let geometry=Geometry{axis:self.axis.vector(),radial_axis:self.ex.vector(),
+            height:self.height as f32,radial:self.radial as f32,
+            outer_delta:(rr-(OUTER*OUTER) as f64) as f32,
+            inner_delta:(rr-(INNER*INNER) as f64) as f32};
+        Ring{geometry,tangent:self.ey.vector(),origin:self.origin.vector(),lights}
+    }
+}
+
+impl Ring {
+    // eye is the local position in 1000 km. Use shift=wire_time-precise_time
+    // for a relative eye, or zero when starting from the world position.
+    pub fn new(eye:[f64;3],shift:f64,lights:Lights) -> Ring {
+        Frame::new(eye,shift).ring(lights)
+    }
+}
+
+#[inline]
+fn fraction(y:F,half:f32) -> F {
+    clamp01(f(0.5)+y*f(0.5/half))
+}
+
+#[inline]
+fn length(begin:F,end:F,y0:F,y1:F,incidence:F,half:f32) -> F {
+    let a=fraction(y0,half);
+    let b=fraction(y1,half);
+    let inside=y0.abs().simd_lt(f(half)) & y1.abs().simd_lt(f(half));
+    let depth=inside.select((end-begin)*f(0.5/half),(b-a)/incidence);
+    let profile=(a+b)*f(3.0)-f(2.0)*(sq(a)+a*b+sq(b));
+    hi(f(0.0),depth)*profile
+}
+
+#[inline]
+fn solar_depth(y:F,tau:F,halo:F,dust:F,column:F) -> F {
+    let u=ease(fraction(y,ICE));
+    let v=ease(fraction(y,DRIFT));
+    let w=ease(fraction(y,DUST));
+    (tau*u+halo*v+dust*w)/hi(f(1.0e-7),column)
+}
+
+const REV:f64=6.2831853071795864769;
+
+#[inline]
+fn hash32(x:U) -> U {
+    let a=(x^(x>>U::splat(16)))*U::splat(0x7feb352d);
+    let b=(a^(a>>U::splat(15)))*U::splat(0x846ca68b);
+    b^(b>>U::splat(16))
+}
+
+#[inline]
+fn field_hash(x:U) -> F {
+    hash32(x).cast::<i32>().cast::<f32>()*f(4.65661287e-10)
+}
+
+#[derive(Clone,Copy)]
+struct Grid {
+    period:u32, col:u32, row:u32, fx:f32, fy:f32, rx:f32, ry:f32,
+}
+
+impl Grid {
+    fn new(r:f64,angle:f64,k:u32,seed:u32,rx:f32,ry:f32) -> Grid {
+        let period=1u32<<k;
+        let a=period as f64*(r*rx as f64+angle/REV);
+        let b=period as f64*(2.0*angle/REV-r*ry as f64);
+        let col=((a.floor() as i64 as u32)&(period-1))+seed;
+        let row=((b.floor() as i64 as u32)&(2*period-1))+seed;
+        Grid{period,col,row,fx:(a-a.floor()) as f32,fy:(b-b.floor()) as f32,rx,ry}
+    }
+
+    fn sample(&self,dr:F,turn:F,width:F) -> F {
+        let k=self.period as f32;
+        let amp=smooth(1.63,0.28,width*f(k*self.rx));
+        if !amp.simd_gt(f(0.0)).any(){return f(0.0);}
+        let x=(dr*f(self.rx)+turn)*f(k)+f(self.fx);
+        let y=(turn*f(2.0)-dr*f(self.ry))*f(k)+f(self.fy);
+        let i=x.floor();
+        let j=y.floor();
+        let u=ease(x-i);
+        let v=ease(y-j);
+        let a=crate::pressure_fast::cell(i)+U::splat(self.col);
+        let b=crate::pressure_fast::cell(j)+U::splat(self.row);
+        let m=U::splat(self.period-1);
+        let n=U::splat(2*self.period-1);
+        let x0=(a&m)*U::splat(501125321);
+        let x1=((a+U::splat(1))&m)*U::splat(501125321);
+        let y0=(b&n)*U::splat(1136930381);
+        let y1=((b+U::splat(1))&n)*U::splat(1136930381);
+        mix(mix(field_hash(x0+y0),field_hash(x1+y0),u),
+            mix(field_hash(x0+y1),field_hash(x1+y1),u),v)*amp
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Pattern { stream:Grid, levels:[Grid;6], age:f32 }
+
+impl Pattern {
+    fn new(r:f64,angle:f64,age:f64,seed:u32) -> Pattern {
+        let shift=omega(r)*age;
+        let a=angle-shift;
+        let stream=Grid::new(r,a,10,seed+2317,0.0168,0.00348);
+        let powers=[13,15,18,21,24,27];
+        let across=[0.0179,0.0241,0.0168,0.0212,0.0139,0.0176];
+        let along=[0.0056,0.0027,0.0038,0.0022,0.0054,0.0047];
+        let mut levels=[stream;6];
+        for i in 0..6 {
+            levels[i]=Grid::new(r,a,powers[i],seed+i as u32*317,across[i],along[i]);
+        }
+        Pattern{stream,levels,age:shift as f32}
+    }
+
+    fn evaluate(&self,dr:F,angle:F,shear:F,width:F) -> F {
+        let turn=(angle+shear*f(self.age))*f(1.0/6.28318530718);
+        let weights=[0.37,0.54,0.66,0.69,0.74,0.79];
+        let bend=self.stream.sample(dr,turn,width);
+        let mut sum=f(0.372)*bend;
+        let dr=dr+f(0.000791)*bend;
+        let turn=turn+f(0.0000164)*bend;
+        for i in 0..6 {
+            sum+=f(weights[i])*self.levels[i].sample(dr,turn,width);
+        }
+        sum
+    }
+}
+
+pub struct Wake { a:Pattern, b:Pattern, blend:f32 }
+
+impl Wake {
+    fn new(frame:Frame,time:f64) -> Wake {
+        let x=frame.axis.cross(north()).unit();
+        let bearing=frame.ex.dot(frame.axis.cross(x)).atan2(frame.ex.dot(x));
+        let segment=(time/480.0).floor() as i32;
+        let t=time-segment as f64*480.0;
+        let u=0.0f64.max((t-426.0)/54.0) as f32;
+        let blend=u*u*(3.0-2.0*u);
+        let a=Pattern::new(frame.radial,bearing,t,(segment as u32&65535)*17011);
+        let b=if blend>0.0 {
+            Pattern::new(frame.radial,bearing,t-480.0,(((segment as u32&65535)+1)&65535)*17011)
+        } else {a};
+        Wake{a,b,blend}
+    }
+
+    pub fn detail(&self,r0:F,r:F,dr:F,across:F,along:F,width:F,travel:F) -> F {
+        let visibility=smooth(7.6,3.8,travel);
+        if !(visibility.simd_gt(f(0.0))&width.simd_lt(f(0.096))).any() {return f(0.0);}
+        let a0=root(r0);
+        let a1=root(hi(f(1.0),r));
+        let shear=dr*(r0+r+a0*a1)/hi(f(1.0),(a0+a1)*r*a1);
+        let p=lo(f(0.75),hi(f(-0.75),across/hi(f(2.0),r0+along)));
+        let t=sq(p);
+        let angle=p*(f(1.0)-t*(f(0.33331)-t*(f(0.1993)-t*(f(0.13465)-t*f(0.072817)))));
+        let mut out=self.a.evaluate(dr,angle,shear,width);
+        if self.blend>0.0 {
+            out=mix(out,self.b.evaluate(dr,angle,shear,width),f(self.blend));
+        }
+        out*visibility
+    }
+}
+
+// The projected eye used by zoom-sensitive shepherds.
+#[derive(Clone,Copy)]
+pub struct Lens {
+    pub width:i32,pub height:i32,pub tan_half:f32,
+    pub forward:[f32;3],pub right:[f32;3],pub up:[f32;3],
+}
+
+#[derive(Clone,Copy)]
+pub struct Aim {
+    pub zoom:f64,pub radius:f64,pub turn:f64,pub far:f64,
+    pub sine:f64,pub x:f64,pub y:f64,
+}
+
+fn direction(x:[f32;3]) -> D { D{x:x[0] as f64,y:x[1] as f64,z:x[2] as f64} }
+
+impl Aim {
+    fn flat() -> Aim {
+        Aim{zoom:1.0,radius:0.0,turn:0.0,far:0.0,sine:1.0,x:0.0,y:0.0}
+    }
+
+    fn find(frame:Frame,lens:Lens) -> Aim {
+        let mut aim=Aim::flat();
+        let h=lens.height as f64;
+        let tan=lens.tan_half as f64;
+        let zoom=1.0f64.max(h*0.5/tan*(2.0*0.55/1080.0));
+        if zoom<=1.0 {return aim;}
+        let mut best=1.0e300f64;
+        for i in 0..81 {
+            let u=((i%9) as f64-4.0)*0.25;
+            let v=((i/9) as f64-4.0)*0.25;
+            let d=direction(lens.forward).add(direction(lens.right).scale(u*tan*lens.width as f64/h))
+                .add(direction(lens.up).scale(v*tan)).unit();
+            let s=d.dot(frame.axis);
+            let t=if s.abs()>1.0e-12 {-frame.height/s} else {-1.0};
+            if t<=0.0 || u*u+v*v>=best {continue;}
+            let a=frame.radial+d.dot(frame.ex)*t;
+            let b=d.dot(frame.ey)*t;
+            let q=(a*a+b*b).sqrt();
+            if q<INNER as f64 || q>OUTER as f64 {continue;}
+            best=u*u+v*v;
+            aim=Aim{zoom,radius:q,turn:b.atan2(a),far:t,sine:s.abs(),x:a-frame.radial,y:b};
+        }
+        aim
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Moonlet {
+    pub center:[f64;3], pub along:f32,pub across:f32,pub height:f32,
+    pub radius:f32,pub coverage:f32,pub tint:f32,pub angle:f32,
+}
+
+fn seed_hash(x:u32) -> u32 {
+    let a=(x^(x>>16)).wrapping_mul(0x7feb352d);
+    let b=(a^(a>>15)).wrapping_mul(0x846ca68b);
+    b^(b>>16)
+}
+
+fn draw_seed(seed:&mut u32) -> f64 {
+    *seed=seed_hash((*seed).wrapping_add(72187));
+    (*seed>>8) as f64/16777216.0
+}
+
+fn centered_turn(x:f64) -> f64 {
+    // Reduce over two complete turns to preserve ties-to-even at half turns.
+    let rem=x.abs()%(2.0*REV);
+    let part=if rem>=1.5*REV {rem-2.0*REV} else if rem>0.5*REV {rem-REV} else {rem};
+    part*1.0f64.copysign(x)
+}
+
+fn shepherds(frame:Frame,time:f64,aim:Aim) -> Vec<Moonlet> {
+    let mut list=Vec::new();
+    let zoomed=aim.zoom>1.0;
+    let radius=if zoomed {aim.radius}else{frame.radial};
+    let height=if zoomed {aim.far/aim.zoom}else{frame.height};
+    if (radius-25.0).abs()>0.0054 || height.abs()>0.0078 {return list;}
+    let x=frame.axis.cross(north()).unit();
+    let bearing=frame.ex.dot(frame.axis.cross(x)).atan2(frame.ex.dot(x));
+    let visibility=fade((0.0054-(radius-25.0).abs())/0.0038)*fade((0.0078-height.abs())/0.0054);
+    for side in 0..2 {
+        let a=if side==1 {25.000289}else{24.999786};
+        let travel=omega(a)*time;
+        let sectors=if side==1 {93421}else{162877};
+        let step=REV/sectors as f64;
+        let near=centered_turn(if zoomed {bearing+aim.turn-travel} else {bearing-travel})/step;
+        let first=near.floor() as i32-2;
+        for j in first..first+5 {
+            let mut seed=seed_hash(((j+sectors)%sectors) as u32+side as u32*183073);
+            let phase=draw_seed(&mut seed)*REV+travel;
+            let epicycle=0.000028*phase.cos();
+            let delta=(j as f64+0.21+0.58*draw_seed(&mut seed)-near)*step-0.000056*phase.sin()/a;
+            let z=0.000037*(phase+draw_seed(&mut seed)*1.34).sin();
+            let theta=if zoomed {delta+aim.turn} else {delta};
+            let dx=(a+epicycle)*theta.cos()-frame.radial;
+            let dy=(a+epicycle)*theta.sin();
+            let visible=fade((2.12-delta.abs()/step)/0.82)*visibility;
+            let size=11.0+34.0*draw_seed(&mut seed);
+            let c=frame.ex.scale(dx).add(frame.ey.scale(dy)).add(frame.axis.scale(z-frame.height));
+            let tint=draw_seed(&mut seed) as f32;
+            let angle=centered_turn(REV*draw_seed(&mut seed)+time*0.017) as f32;
+            list.push(Moonlet{center:[c.x,c.y,c.z],along:dx as f32,across:dy as f32,height:z as f32,
+                radius:(size*1.0e-6) as f32,coverage:visible as f32,tint,angle});
+        }
+    }
+    list
+}
+
+impl Moonlet {
+    pub fn wake(&self,u:F,v:F,width:F) -> F {
+        let dx=u-f(self.along);
+        let dy=v-f(self.across);
+        let close=dx.abs().simd_lt(f(8.01*self.radius)) & dy.abs().simd_lt(f(18.94*self.radius))
+            & width.simd_lt(f(4.02*self.radius));
+        if !close.any(){return f(0.0);}
+        let x=dx/f(self.radius);
+        let y=dy/f(self.radius);
+        let tail=y.abs();
+        let reach=smooth(18.9,2.1,tail)*smooth(4.0,0.2,width/f(self.radius))*smooth(7.98,5.67,x.abs());
+        if !(reach.simd_gt(f(0.0))&x.abs().simd_lt(f(8.0))).any(){return f(0.0);}
+        let offset=x+(f(2.42)+f(0.082)*tail)*sign(y);
+        let scale=f(1.0)/(f(0.92)+width/f(self.radius)+f(0.026)*tail);
+        let trough=bell(offset*scale);
+        let edge=bell((offset.abs()-f(1.44))*(f(1.56)*scale));
+        let entry=smooth(0.62,3.8,tail);
+        (edge*f(0.718)-f(0.91)*trough)*reach*entry*f(self.coverage)
+    }
+}
+
+// Keep the radial hash and orbital phase fixed for the duration of a frame.
+pub struct View {
+    pub ring:Ring, pub wake:Option<Wake>, pub resolve:bool, embedded:bool,
+    pub aim:Aim, pub shepherds:Vec<Moonlet>,
+    radial:f64, height:f64,
+    frame:Frame, time:f64, grains:Vec<GrainBand>, field:Option<Braid>,
+}
+
+impl View {
+    pub fn new(eye:[f64;3],shift:f64,time:f64,lights:Lights) -> View {
+        View::build(Frame::new(eye,shift),time,lights,Aim::flat())
+    }
+
+    pub fn focused(eye:[f64;3],shift:f64,time:f64,lights:Lights,lens:Lens) -> View {
+        let frame=Frame::new(eye,shift);
+        View::build(frame,time,lights,Aim::find(frame,lens))
+    }
+
+    fn build(frame:Frame,time:f64,lights:Lights,aim:Aim) -> View {
+        let wake=if frame.radial>8.0 && frame.height.abs()<8.0 {Some(Wake::new(frame,time))}else{None};
+        let resolve=frame.height.abs()<0.0041 && frame.radial>18.5 && frame.radial<35.5;
+        let mut view=View{ring:frame.ring(lights),wake,resolve,embedded:frame.height.abs()<0.000028,
+             aim,shepherds:shepherds(frame,time,aim),radial:frame.radial,height:frame.height,
+             frame,time,grains:Vec::new(),field:None};
+        view.set_grains(false,false);
+        view
+    }
+
+    pub fn set_grains(&mut self,solids:bool,direct:bool) {
+        self.grains.clear();
+        if self.resolve {
+            self.grains.push(GrainBand::new(self.frame,self.time,true,solids,direct));
+            self.grains.push(GrainBand::new(self.frame,self.time,false,solids,direct));
+        }
+    }
+
+    pub fn draw_grains(&self,color:V,d:V,depth:F,pixel:F,exposure:F,secondary:F,
+                       tau:F,available:F) -> (V,F,F) {
+        if !self.resolve {return (color,f(0.0),f(0.0));}
+        let (c,a)=self.grains[0].draw(color,d,self.ring,depth,pixel,exposure,secondary,tau,available);
+        let (c,b)=self.grains[1].draw(c,d,self.ring,depth,pixel,exposure,secondary,tau,available);
+        (c,a,b)
+    }
+}
+
+#[inline]
+fn lattice(t:U,offset:u32) -> F {
+    let s=t+U::splat(offset);
+    let h=(s^(s>>U::splat(15)))*U::splat(0x27d4eb2d);
+    h.cast::<i32>().cast::<f32>()*f(1.0/2147483648.0)
+}
+
+pub fn grain(p:V) -> (F,V) {
+    let x=p.x.floor();
+    let y=p.y.floor();
+    let z=p.z.floor();
+    let u=p.x-x;
+    let t=p.y-y;
+    let w=p.z-z;
+    let a=ease(u);
+    let b=ease(t);
+    let c=ease(w);
+    let dx=501125321u32;
+    let dy=1136930381u32;
+    let dz=1720413743u32;
+    let origin=crate::pressure_fast::seed(x,y,z);
+    let h000=lattice(origin,0);
+    let h100=lattice(origin,dx);
+    let h010=lattice(origin,dy);
+    let h110=lattice(origin,dx+dy);
+    let h001=lattice(origin,dz);
+    let h101=lattice(origin,dx+dz);
+    let h011=lattice(origin,dy+dz);
+    let h111=lattice(origin,dx+dy+dz);
+    let x00=mix(h000,h100,a);
+    let x10=mix(h010,h110,a);
+    let x01=mix(h001,h101,a);
+    let x11=mix(h011,h111,a);
+    let gx0=mix(h100-h000,h110-h010,b);
+    let gx1=mix(h101-h001,h111-h011,b);
+    let y0=mix(x00,x10,b);
+    let y1=mix(x01,x11,b);
+    let one=f(1.0);
+    let gradient=v(mix(gx0,gx1,c)*u*(one-u),mix(x10-x00,x11-x01,c)*t*(one-t),(y1-y0)*w*(one-w));
+    (mix(y0,y1,c),scale(gradient,f(6.0)))
+}
+
+pub struct Crust { pub n:V,pub facet:F,pub vein:F,pub cavity:F,pub grit:F }
+
+pub fn fracture(p:V,n:V,cone:F,seed:F) -> Crust {
+    let zero=f(0.0);
+    let cover=smooth(0.41,0.081,cone);
+    if !cover.simd_gt(zero).any() {return Crust{n,facet:zero,vein:zero,cavity:zero,grit:zero};}
+    let q=add(p,v(seed*f(41.51),seed*f(29.57),seed*f(71.74)));
+    let (ridge,mut gradient)=grain(scale(q,f(3.89)));
+    let detail=smooth(0.127,0.026,cone);
+    let fines=smooth(0.043,0.007,cone);
+    let mut chips=zero;
+    let mut grit=zero;
+    if detail.simd_gt(zero).any() {
+        let branch=v(q.z+q.y*f(0.147),q.x-f(0.171)*q.z,q.y);
+        let (value,slope)=grain(scale(branch,f(11.83)));
+        chips=value*detail;
+        gradient=add(gradient,scale(v(slope.y,slope.z+f(0.147)*slope.x,slope.x-f(0.171)*slope.y),f(0.74)*detail));
+        if fines.simd_gt(zero).any() {
+            let (pores,slope)=grain(scale(q,f(37.31)));
+            grit=pores*fines;
+            gradient=add(gradient,scale(slope,fines*(f(0.38)+f(0.52)*clamp01(f(0.5)-chips))));
+            let micro=smooth(0.0081,0.0019,cone);
+            if micro.simd_gt(zero).any() {
+                let (dust,slope)=grain(scale(q,f(149.13)));
+                grit+=f(0.69)*dust*micro;
+                gradient=add(gradient,scale(slope,f(0.61)*micro));
+                let sand=smooth(0.0024,0.00042,cone);
+                if sand.simd_gt(zero).any() {
+                    let (fleck,slope)=grain(scale(q,f(587.3)));
+                    grit+=f(0.43)*fleck*sand;
+                    gradient=add(gradient,scale(slope,f(0.38)*sand));
+                }
+            }
+        }
+    }
+    let field=ridge+f(0.186)*chips+f(0.041)*grit;
+    let split=field+f(0.293)*seed-f(0.09);
+    let distance=split.abs();
+    let band=f(0.034)+f(1.36)*cone;
+    let edge=bell((distance-band*f(0.99))/band)*detail;
+    let vein=bell(distance/band)*detail;
+    let cavity=smooth(-0.265,-0.67,f(0.78)*field+f(0.49)*chips+f(0.32)*grit);
+    let slope=(f(0.192)+f(0.132)*cavity+f(0.132)*seed+f(0.24)*edge*sign(split))*cover;
+    let tangent=sub(gradient,scale(n,dot(n,gradient)));
+    let normal=select(cover.simd_gt(zero),norm(add(sub(n,scale(tangent,slope)),gray(f(1.0e-7)))),n);
+    Crust{n:normal,facet:field*cover,vein,cavity:cavity*cover,grit:f(0.62)*chips+f(0.38)*grit}
+}
+
+#[derive(Clone,Copy)]
+struct Rotation { axis:V, sine:F, cosine:F }
+
+impl Rotation {
+    fn turn(self,v:V,sine:F) -> V {
+        add(add(scale(v,self.cosine),scale(cross(self.axis,v),sine)),
+            scale(self.axis,dot(v,self.axis)*(f(1.0)-self.cosine)))
+    }
+}
+
+fn clock_turn(time:f64,speed:f64) -> u32 {
+    // llround acts on the signed shortest turn. Reducing to a positive
+    // residue first changes the result at half ticks after a wrap.
+    let turns=time*speed;
+    let signed=turns-(turns/4294967296.0).round_ties_even()*4294967296.0;
+    signed.round() as i64 as u32
+}
+
+fn byte(code:U,shift:u32) -> F {
+    ((code>>U::splat(shift))&U::splat(255)).cast::<f32>()
+}
+
+fn digit(code:U,shift:u32) -> F {byte(code,shift)*f(1.0/255.0)}
+
+fn slot(cell:F,dir:F) -> F {dir*(cell+f(0.5))-f(0.5)}
+
+struct GrainBand {
+    sectors:u32,stride:f64,half:usize,seed:u32,layer:f32,solids:bool,
+    x0:u32,y0:u32,fx:f32,fy:f32,aspect:f32,shear:f32,roll:u32,slope:u32,
+    primary:u32,advance:u32,rows:Vec<u32>,fraction:Vec<f32>,sight:Option<Sight>,
+}
+
+impl GrainBand {
+    fn new(frame:Frame,time:f64,large:bool,solids:bool,direct:bool) -> GrainBand {
+        let basis=frame.axis.cross(north()).unit();
+        let bearing=frame.ex.dot(frame.axis.cross(basis)).atan2(frame.ex.dot(basis));
+        let sectors=if large {1u32<<25}else{1u32<<27};
+        let stride=25.0*REV/sectors as f64;
+        let r=frame.radial/stride;
+        let phase=(bearing-omega(frame.radial)*time)*(sectors as f64/REV);
+        let aspect=(frame.radial/25.0) as f32;
+        let mut band=GrainBand{
+            sectors,stride,half:if large{1024}else{4096},
+            seed:if large{75633}else{318151},
+            layer:if large{0.0000116}else{0.0000134},solids,
+            x0:r.floor() as u32,y0:(phase.floor() as i64 as u32)&(sectors-1),
+            fx:(r-r.floor()) as f32,fy:(phase-phase.floor()) as f32,
+            aspect,shear:(omega(frame.radial)*time/aspect as f64) as f32,
+            roll:clock_turn(time,if large{243713.0}else{333383.0}),
+            slope:clock_turn(time,if large{1043.0}else{1501.0}),
+            primary:0,advance:0,rows:Vec::new(),fraction:Vec::new(),sight:None
+        };
+        if direct {
+            band.assign(bearing,time);
+            band.fy=0.0;
+        }
+        band
+    }
+
+    fn phase(&self,row:u32,bearing:f64,time:f64) -> f64 {
+        let radius=(row as f64+0.5)*self.stride;
+        let jitter=(seed_hash(row+19813)>>8) as f64*(1.0/16777216.0);
+        (bearing-omega(radius)*time)*(self.sectors as f64/REV)+jitter
+    }
+
+    fn assign(&mut self,bearing:f64,time:f64) {
+        let center=(self.x0 as f64+0.5)*self.stride;
+        let w=omega(center);
+        let phase=((bearing-w*time)*(self.sectors as f64/REV)).floor() as i64;
+        let delta=(1.5*w*time*25.0/center).round_ties_even() as i64;
+        self.primary=(phase as u32)&(self.sectors-1);
+        self.advance=(delta as u32)&(self.sectors-1);
+        self.rows=vec![0u32;2*self.half];
+        let mut fits=true;
+        for i in 0..2*self.half {
+            let row=self.x0+i as u32-self.half as u32;
+            let p=self.phase(row,bearing,time);
+            let Some(advance)=delta.checked_mul(i as i64-self.half as i64)
+                else {fits=false;break;};
+            let Some(base)=phase.checked_add(advance)
+                else {fits=false;break;};
+            let value=((p-base as f64)*65536.0).round_ties_even();
+            if value>2147483647.0 || value< -2147483648.0 {fits=false;break;}
+            self.rows[i]=value as i32 as u32;
+        }
+        if !fits {
+            self.fraction=vec![0.0;2*self.half];
+            for i in 0..2*self.half {
+                let row=self.x0+i as u32-self.half as u32;
+                let p=self.phase(row,bearing,time);
+                self.rows[i]=(p.floor() as i64 as u32)&(self.sectors-1);
+                self.fraction[i]=(p-p.floor()) as f32;
+            }
+        }
+    }
+
+    fn orbit(&self,cell:F,s:U) -> (F,U) {
+        if self.rows.is_empty() {
+            let offset=cell+f(0.5-self.fx);
+            let u=offset*f((self.stride/25.0) as f32/self.aspect);
+            let drift=offset*f(self.shear)*(f(1.5)-u*(f(1.875)-f(2.1875)*u));
+            let jitter=(hash32(s+U::splat(self.x0+19813))>>U::splat(8)).cast::<f32>()*f(1.0/16777216.0);
+            return (drift+jitter,U::splat(self.y0));
+        }
+        let ix=crate::giant::addresses((s+U::splat(self.half as u32))&U::splat((2*self.half-1) as u32));
+        let phase=U::gather_or(&self.rows,ix,U::splat(0));
+        if self.fraction.is_empty() {
+            let offset=(phase.cast::<i32>()>>I::splat(16)).cast::<u32>();
+            let meridian=U::splat(self.primary)+s*U::splat(self.advance)+offset;
+            ((phase&U::splat(65535)).cast::<f32>()*f(1.0/65536.0),meridian)
+        } else {
+            (F::gather_or(&self.fraction,ix,f(0.0)),phase)
+        }
+    }
+
+    fn orient(&self,id:U) -> Rotation {
+        let tilt=hash32(id^U::splat(0x7d36b721));
+        let axis=norm(sub(v(byte(tilt,0),byte(tilt,8),byte(tilt,16)),gray(f(127.5))));
+        let speed=hash32(id^U::splat(0x1e6f4a19))>>U::splat(22);
+        let phase=(U::splat(self.roll)+speed*U::splat(self.slope)+tilt).cast::<i32>().cast::<f32>()*f(1.0/2147483648.0);
+        let a=phase.abs();
+        let x=lo(a,f(1.0)-a).abs()*sign(phase)*f(3.14159265358979323846);
+        let z=x*x;
+        let s=x*(f(1.0)+z*(f(-0.16666666667)+z*(f(0.0083333333333)+z*(f(-0.00019841269841)
+            +z*(f(2.7557319224e-6)+z*f(-2.50521084e-8))))));
+        let c=f(1.0)+z*(f(-0.5)+z*(f(0.041666666667)+z*(f(-0.001388888889)
+            +z*(f(2.48015873e-5)+z*(f(-2.7557319224e-7)+z*f(2.0876757e-9))))));
+        Rotation{axis,sine:s,cosine:c.abs()*sign(f(0.5)-a)}
+    }
+}
+
+// Conservative screen bounds for narrow fields of view. If the camera
+// fails any precondition the full grain traversal remains active.
+struct Sight {
+    marks:Vec<f32>,forward:V,right:V,up:V,tx:f32,ty:f32,pitch:f32,
+}
+
+fn spread(value:f64,size:i32,weight:f32,forward:f64,pad:f64) -> (i32,i32) {
+    let x=value/forward;
+    let radius=(1.001+x.abs())*pad/(forward-pad);
+    let a=(size as f64*0.5+(x-radius)*weight as f64-0.0006).floor() as i32;
+    let b=(size as f64*0.5+(x+radius)*weight as f64+0.0006).floor() as i32;
+    (a.max(0),b.min(size-1))
+}
+
+fn unit_byte(id:u32,shift:u32) -> f32 {((id>>shift)&255) as f32*(1.0/255.0)}
+
+impl Sight {
+    fn new(frame:Frame,c:Lens,band:&GrainBand) -> Option<Sight> {
+        let radial=frame.radial as f32;
+        let height=frame.height as f32;
+        if band.rows.is_empty() || c.tan_half>0.054 || c.tan_half<0.003 || c.width<320 || c.width>4096
+            || c.height<240 || c.height>2304 || radial<18.0 || radial>36.0 {return None;}
+        let forward=direction(c.forward);
+        let right=direction(c.right);
+        let up=direction(c.up);
+        let det=forward.dot(right.cross(up));
+        if !((det.abs()-1.0).abs()<0.0001 && (forward.dot(forward)-1.0).abs()<0.0001
+            && (right.dot(right)-1.0).abs()<0.0001 && (up.dot(up)-1.0).abs()<0.0001
+            && forward.dot(right).abs()<0.0001 && forward.dot(up).abs()<0.0001 && up.dot(right).abs()<0.0001
+            && c.tan_half.is_finite() && radial.is_finite() && height.is_finite()) {return None;}
+        let sx=c.tan_half as f64*c.width as f64/c.height as f64;
+        let sy=c.tan_half as f64;
+        let tx=(64.0/sx) as f32;
+        let ty=(36.0/sy) as f32;
+        let pitch=2.1*c.tan_half/c.height as f32;
+        let d0=right.cross(up).scale(1.0/det);
+        let u0=up.cross(forward).scale((sx+0.00001)/det);
+        let v0=forward.cross(right).scale((sy+0.00001)/det);
+        let mu=d0.dot(frame.axis);
+        let cosine=mu.abs()-u0.dot(frame.axis).abs()-v0.dot(frame.axis).abs();
+        if cosine<0.067 {return None;}
+        let z=band.layer.copysign(if height.abs()>band.layer {height}else{mu as f32})-height;
+        if mu*z as f64<=0.0 {return None;}
+        let mut low=1.0e8f64;
+        let mut high= -1.0e8f64;
+        let mut south=1.0e8f64;
+        let mut north= -1.0e8f64;
+        for i in 0..4 {
+            let d=d0.add(u0.scale(if (i&1)!=0 {1.0}else{-1.0})).add(v0.scale(if (i&2)!=0 {1.0}else{-1.0}));
+            let p=d.scale(z as f64/d.dot(frame.axis));
+            let a=p.dot(frame.ex);
+            let b=p.dot(frame.ey);
+            low=low.min(a);
+            high=high.max(a);
+            south=south.min(b);
+            north=north.max(b);
+        }
+        let tmax=0.00371f64.min(1.016*z.abs() as f64/cosine);
+        let stride=band.stride;
+        if tmax<0.74*stride {return None;}
+        let halo=2.0+0.532/cosine;
+        let x1=(band.fx as f64+low/stride-halo).floor() as i32;
+        let x2=(band.fx as f64+high/stride+halo).ceil() as i32;
+        let ymin=(south/stride-halo)/band.aspect as f64;
+        let ymax=(north/stride+halo)/band.aspect as f64;
+        if x1<= -(band.half as i32) || x2>=band.half as i32 || (x2-x1+1) as f64*(ymax-ymin+3.0)>24000.0 {
+            return None;
+        }
+        let mut marks=vec![0.0f32;128*72];
+        let pixel=tmax*pitch as f64/stride;
+        for i in x1..x2+1 {
+            let index=(i+band.half as i32) as usize;
+            let q=band.rows[index];
+            let (lift,extra)=if band.fraction.is_empty() {
+                let delta=(i as u32).wrapping_mul(band.advance);
+                let lift=band.primary.wrapping_add(delta).wrapping_add(((q as i32)>>16) as u32);
+                (lift,(q&65535) as f32*(1.0/65536.0))
+            }else{(q,band.fraction[index])};
+            let y1=(ymin+extra as f64).floor() as i32;
+            let y2=(ymax+extra as f64).ceil() as i32;
+            for j in y1..y2+1 {
+                let row=(i as u32).wrapping_add(band.x0+band.seed);
+                let column=(j as u32).wrapping_add(lift)&(band.sectors-1);
+                let id=seed_hash(row.wrapping_mul(501125321).wrapping_add(column.wrapping_mul(1136930381)));
+                let shade=unit_byte(id,24);
+                if shade<0.147 {continue;}
+                let size=0.047+0.158*shade*shade;
+                let bx=size+0.013;
+                let by=size/band.aspect+0.013;
+                let x=(i as f64+bx as f64+((1.0-2.0*bx)*unit_byte(id,0)) as f64-band.fx as f64)*stride;
+                let y=(j as f64+by as f64+((1.0-2.0*by)*unit_byte(id,8)) as f64-extra as f64)*band.aspect as f64*stride;
+                let angle=y/radial as f64;
+                let point=frame.ex.scale(x-(radial as f64+x)*(0.5*angle*angle))
+                    .add(frame.ey.scale((radial as f64+x)*angle))
+                    .add(frame.axis.scale(z as f64+((unit_byte(id,16)-0.5)*0.601) as f64*stride));
+                let pad=(size as f64+0.021+0.72*pixel)*stride;
+                let projection=point.dot(forward);
+                if projection<= -pad {continue;}
+                if projection<=1.05*pad {return None;}
+                let (a,b)=spread(point.dot(right),128,tx,projection,pad);
+                let (y0,y3)=spread(point.dot(up),72,ty,projection,pad);
+                if a>b || y0>y3 {continue;}
+                for v in y0..y3+1 {
+                    for u in a..b+1 {marks[(v*128+u) as usize]=1.0;}
+                }
+            }
+        }
+        let mut seen=0usize;
+        for &flag in &marks {if flag==1.0 {seen+=1;}}
+        if seen>(marks.len() as f64*0.81) as usize {return None;}
+        Some(Sight{marks,forward:forward.vector(),right:right.vector(),up:up.vector(),tx,ty,pitch})
+    }
+
+    fn blank(&self,d:V,pixel:F) -> bool {
+        let z=dot(d,self.forward);
+        let inv=f(1.0)/hi(f(0.5),z);
+        let x=dot(d,self.right)*inv*f(self.tx)+f(64.0);
+        let y=dot(d,self.up)*inv*f(self.ty)+f(36.0);
+        let outside=(dot(d,d)-f(1.0)).abs().simd_gt(f(1.0e-5))|pixel.simd_gt(f(self.pitch))
+            |z.simd_lt(f(0.92))|z.simd_gt(f(1.006))|x.simd_lt(f(0.0))|x.simd_gt(f(128.0-0.0001))
+            |y.simd_lt(f(0.0))|y.simd_gt(f(72.0-0.0001));
+        if outside.any(){return false;}
+        let ix=crate::pressure_fast::chart(lo(f(127.0),hi(f(0.0),x)).floor());
+        let iy=crate::pressure_fast::chart(lo(f(71.0),hi(f(0.0),y)).floor());
+        for i in (ix+iy*U::splat(128)).to_array() {
+            if self.marks[i as usize]>0.0 {return false;}
+        }
+        true
+    }
+}
+
+impl View {
+    pub fn survey(&mut self,lens:Lens) {
+        for band in &mut self.grains {band.sight=Sight::new(self.frame,lens,band);}
+    }
+    pub fn marks(&self,which:usize) -> &[f32] {
+        if which<self.grains.len() {
+            if let Some(s)=&self.grains[which].sight{return &s.marks;}
+        }
+        &[]
+    }
+}
+
+struct Cleavage { axis:V,denom:F,first:F,last:F }
+
+fn cleavage(code:U,toward:V,radius:F) -> Cleavage {
+    let axis=norm(sub(v(digit(code,0),digit(code,8),digit(code,16)),gray(f(0.5))));
+    let slope=dot(axis,toward);
+    let a=(f(0.418)+f(0.393)*digit(code,24))*radius;
+    let b=(f(0.859)-f(0.327)*digit(code,4))*radius;
+    let m=slope.simd_gt(f(0.0));
+    Cleavage{axis:scale(axis,-sign(slope)),denom:hi(f(0.00001),slope.abs()),first:m.select(a,b),last:m.select(b,a)}
+}
+
+// Four conditional probes of the projected ellipsoid. A cleavage plane or
+// pore can expose a different normal without enlarging the original support.
+fn facet(id:U,radius:F,toward:V,metric:V,gradient:V,inv:F,q:V,travel:F,cone:F,t:F,
+         stride:F,depth:F,live:M,fill:F,coverage:F,face:V,material:F) -> (F,V,F,F) {
+    let zero=f(0.0);
+    let one=f(1.0);
+    let ratio=cone/radius;
+    let detail=smooth(0.484,0.261,ratio);
+    let planes=[cleavage(hash32(id^U::splat(0x4825f2e3)),toward,radius),
+        cleavage(hash32(id^U::splat(0x565c418d)),toward,radius),
+        cleavage(hash32(id^U::splat(0x6c438acf)),toward,radius)];
+    let code=hash32(id^U::splat(0x235f793c));
+    let bore=scale(norm(sub(v(digit(code,0),digit(code,8),digit(code,16)),gray(f(0.5)))),
+        (f(0.706)+f(0.197)*digit(id,16))*radius);
+    let crater=smooth(0.19,0.072,ratio)*smooth(0.31,0.55,digit(code,24))*(f(0.245)+f(0.293)*digit(id,10))*radius;
+    let iz=one/(one+toward.z.abs());
+    let sz=sign(toward.z);
+    let uv=-toward.x*toward.y*iz;
+    let ax=v(one-sq(toward.x)*iz,uv,-sz*toward.x);
+    let ay=v(uv,one-sq(toward.y)*iz,-sz*toward.y);
+    let mut point_sum=gray(zero);
+    let mut mean=gray(zero);
+    let mut openness=zero;
+    for k in 0..4 {
+        let step=scale(add(scale(ax,f(if (k&1)!=0 {0.25}else{-0.25})),
+                            scale(ay,f(if (k&2)!=0 {0.25}else{-0.25}))),cone);
+        let delta=-dot(step,gradient)*inv;
+        let at=add(add(q,step),scale(toward,delta));
+        let closest=travel+delta;
+        let cone=cone*f(0.5);
+        let dist=dot(at,mul(at,metric));
+        let span=root((sq(radius)-dist)*inv);
+        let mut score=clamp01(f(0.5)+(sq(radius)-dist-f(0.191)*sq(cone))/(f(2.2)*radius*cone));
+        let mut normal=mul(metric,sub(at,scale(toward,span)));
+        let mut offset=-span;
+        let mut end=span;
+        let mut overlap=radius;
+        for plane in &planes {
+            let proj=dot(at,plane.axis);
+            let first=(proj-plane.first)/plane.denom;
+            let last=(proj+plane.last)/plane.denom;
+            overlap=lo(overlap,lo(end-first,last-offset)*plane.denom);
+            let cosine=hi(f(0.00001),-dot(normal,toward));
+            let delta=sub(scale(plane.axis,cosine),scale(normal,plane.denom));
+            let denom=hi(f(0.000001)*cone,cone*root(dot(delta,delta)));
+            let intercept=(first-offset)*plane.denom*cosine;
+            normal=blend(normal,scale(plane.axis,radius),ease(clamp01(f(0.5)+intercept/denom)));
+            offset=hi(offset,first);
+            end=lo(end,last);
+        }
+        if crater.simd_gt(zero).any() {
+            let to_pit=sub(bore,at);
+            let axial=dot(to_pit,toward);
+            let side=sub(to_pit,scale(toward,axial));
+            let chord=root(sq(crater)-dot(side,side));
+            let wall=axial+chord;
+            let rim=lo(crater-root(dot(side,side)),chord-(offset-axial).abs());
+            let cut=crater.simd_gt(zero).select(ease(clamp01(f(0.5)+rim/hi(f(0.00001),cone))),zero);
+            normal=blend(normal,scale(sub(side,scale(toward,chord)),radius/hi(f(0.0001),crater)),cut);
+            overlap=mix(overlap,lo(overlap,end-wall),cut);
+            offset=mix(offset,wall,cut);
+        }
+        offset=lo(offset,span);
+        score=score*ease(clamp01(f(0.5)+overlap/cone));
+        score=(live&(t+(closest+offset)*stride).simd_lt(depth)).select(score,zero);
+        point_sum=add(point_sum,scale(add(at,scale(toward,offset)),score));
+        mean=add(mean,scale(normal,score));
+        openness+=score;
+    }
+    let coverage=mix(coverage,openness*f(0.25)*fill,detail);
+    let point=scale(point_sum,one/hi(f(0.000001),radius*openness));
+    let normal=scale(mean,one/root(hi(f(0.0000001),dot(mean,mean))));
+    let width=ratio*(f(0.5)+f(0.5)/hi(f(0.26),-dot(toward,normal)));
+    if (coverage.simd_gt(zero)&detail.simd_gt(zero)).any() {
+        let bed=fracture(point,normal,width,digit(id,12));
+        let material=clamp01(material+detail*(f(0.238)*bed.facet+f(0.172)*bed.vein+f(0.081)*bed.grit-f(0.32)*bed.cavity));
+        let face=blend(face,scale(bed.n,radius),detail);
+        let speck=detail*(f(0.235)*bed.facet+f(0.221)*bed.vein+f(0.15)*bed.grit-f(0.439)*bed.cavity);
+        return (coverage,face,material,speck);
+    }
+    (coverage,face,material,zero)
+}
+
+fn share(x:F,slope:F) -> F { ease(clamp01(f(0.5)+x*slope)) }
+
+impl GrainBand {
+    fn draw(&self,bg:V,d:V,ring:Ring,depth:F,pixel:F,exposure:F,secondary:F,density:F,available:F) -> (V,F) {
+        let g=ring.geometry;
+        let n=g.axis;
+        let ex=g.radial_axis;
+        let ey=ring.tangent;
+        let light=ring.lights.primary;
+        let glint=ring.lights.secondary;
+        let zero=f(0.0);
+        let one=f(1.0);
+        let height=f(g.height);
+        let r0=f(g.radial);
+        let stride=f(self.stride as f32);
+        let vz=dot(d,n);
+        let mu=vz.abs();
+        let outside=height.abs().simd_gt(f(self.layer));
+        let z=outside.select(f(self.layer)*sign(height),f(self.layer)*sign(vz));
+        let t=(z-height)/(hi(f(0.000001),mu)*sign(vz));
+        let cone=hi(f(0.00002),t*pixel*f((1.0/self.stride) as f32));
+        let surface=(outside|(height*vz).simd_gt(zero)).select(one,smooth(self.layer,self.layer-0.000010,height.abs()));
+        let fade=smooth(0.073,0.179,mu)*smooth(0.481,0.118,cone)*smooth(0.0037,0.0009,t)
+            *smooth((0.74*self.stride) as f32,(2.42*self.stride) as f32,t)*surface;
+        let active=t.simd_gt(zero)&t.simd_lt(depth+f((2.0*self.stride) as f32))
+            &fade.simd_gt(f(0.00001))&density.simd_gt(f(0.004));
+        if !active.any(){return (bg,zero);}
+        if let Some(gate)=&self.sight {
+            if gate.blank(d,pixel){return (bg,zero);}
+        }
+        let dx=dot(d,ex);
+        let dy=dot(d,ey);
+        let a=t*dx;
+        let b=t*dy;
+        let radius=root(sq(r0+a)+sq(b));
+        let dr=a+sq(b)/hi(one,radius+r0+a);
+        let p=b/hi(one,r0+a);
+        let angle=p*(one-sq(p)*f(1.0/3.0));
+        let x=dr*f((1.0/self.stride) as f32)+f(self.fx);
+        let y=angle*f((self.sectors as f64/REV) as f32)+f(self.fy);
+        let ax=(r0+a)/radius;
+        let ay=b/radius;
+        let vx=ax*dx+ay*dy;
+        let vy=ax*dy-ay*dx;
+        let dir=v(vx,vy,vz);
+        let sx=sign(vx);
+        let sy=sign(vy);
+        let u=x*sx;
+        let vpos=y*sy;
+        let du=hi(f(0.000001),vx.abs());
+        let dv=hi(f(0.000001),vy.abs()/f(self.aspect));
+        let ix=one/du;
+        let iy=one/dv;
+        let span=f(0.514)/hi(f(0.073),mu);
+        let mut start=-span;
+        let mut i=(u+du*start).floor();
+        let radial_cell=slot(i,sx);
+        let mut radial_index=crate::pressure_fast::cell(radial_cell);
+        let (orbit,mut meridian)=self.orbit(radial_cell,radial_index);
+        let mut row=vpos+sy*orbit;
+        let mut j=(row+dv*start).floor();
+        let mut opacity=zero;
+        let mut grade=zero;
+        let mut porosity=zero;
+        let column=fade*clamp01(density*f(1.36))*f(0.944)*available;
+        let cover=mix(column,one,smooth(0.15,0.069,cone));
+        let transfer=column/hi(f(0.000001),cover);
+        let mut normal=gray(zero);
+        for _step in 0..22 {
+            let live=active&start.simd_lt(span)&opacity.simd_lt(f(0.99999));
+            if !live.any(){break;}
+            let gx=radial_index+U::splat(self.x0+self.seed);
+            let gy=(crate::pressure_fast::cell(slot(j,sy))+meridian)&U::splat(self.sectors-1);
+            let id=hash32(gx*U::splat(501125321)+gy*U::splat(1136930381));
+            let shade=digit(id,24);
+            let radius=f(0.047)+f(0.158)*sq(shade);
+            let border=radius+f(0.013);
+            let border_y=radius/f(self.aspect)+f(0.013);
+            let px=i+border+(one-f(2.0)*border)*digit(id,0);
+            let py=j+border_y+(one-f(2.0)*border_y)*digit(id,8);
+            let px=sx.simd_gt(zero).select(px,f(2.0)*i+one-px);
+            let py=sy.simd_gt(zero).select(py,f(2.0)*j+one-py);
+            let centre=v((px-u)*sx,(py-row)*sy*f(self.aspect),(digit(id,16)-f(0.5))*f(0.601));
+            let offset=sub(centre,scale(dir,dot(centre,dir)));
+            let bound=radius+f(if self.solids {0.667}else{0.561})*cone+f(0.00043);
+            let survives=live&dot(offset,offset).simd_lt(sq(bound));
+            let mut fill=zero;
+            if survives.any() {
+                fill=smooth(0.148,0.34,shade)*smooth(0.264,0.739,digit(id,6)+f(0.163)*density);
+                if self.solids {
+                    let rank=hash32(id^U::splat(0x54f903b7)).cast::<i32>().cast::<f32>()*f(1.0/4294967296.0)+f(0.5);
+                    let a=fill*transfer;
+                    let ratio=cone/radius;
+                    let fraction=smooth(0.425,0.104,ratio);
+                    let a=a+f(0.081)*a*(one-a)*smooth(0.429,0.225,ratio);
+                    let slope=f(2.35)+f(6.75)*smooth(0.225,0.059,ratio);
+                    fill=mix(a,clamp01(share(a-rank,slope)-share(-a-rank,slope)+share(a+rank-f(2.0),slope)),fraction);
+                }
+            }
+            if (survives&fill.simd_gt(zero)).any() {
+                let mut pose=Rotation{axis:gray(zero),sine:zero,cosine:one};
+                let mut toward=dir;
+                let mut target=centre;
+                let mut metric=v(one+f(0.593)*digit(id,3),one+f(0.416)*digit(id,12),one+f(0.479)*digit(id,21));
+                if self.solids {
+                    pose=self.orient(id);
+                    toward=pose.turn(dir,-pose.sine);
+                    target=pose.turn(centre,-pose.sine);
+                    let fresh=v(one+f(0.309)*digit(id,3),one+f(0.128)*digit(id,12),one+f(0.163)*digit(id,21));
+                    metric=blend(metric,fresh,smooth(0.448,0.179,cone/radius));
+                }
+                let gradient=mul(metric,toward);
+                let inv=one/dot(toward,gradient);
+                let travel=dot(target,gradient)*inv;
+                let q=sub(scale(toward,travel),target);
+                let d2=dot(q,mul(q,metric));
+                let coverage=clamp01(f(0.5)+(sq(radius)-d2-f(0.191)*sq(cone))/(f(2.2)*radius*cone));
+                let coverage=coverage*clamp01(radius*f(2.15)/cone)*fill;
+                let extent=root((sq(radius)-d2)*inv);
+                let hit=travel-extent;
+                let coverage=(live&(t+hit*stride).simd_lt(depth)).select(coverage,zero);
+                let face=mul(metric,sub(q,scale(toward,extent)));
+                let material=digit(id,14);
+                let details=fill.simd_gt(zero)&survives&cone.simd_lt(radius*f(0.484))
+                    &d2.simd_lt(sq(radius+f(0.79)*cone+f(0.00044)));
+                let (coverage,face,material,speck)=if self.solids && details.any() {
+                    facet(id,radius,toward,metric,gradient,inv,q,travel,cone,t,stride,
+                        depth,live,fill,coverage,face,material)
+                }else{(coverage,face,material,zero)};
+                let face=if self.solids {pose.turn(face,pose.sine)}else{face};
+                let weight=(one-opacity)*coverage;
+                normal=add(normal,scale(face,weight));
+                grade+=weight*material;
+                porosity+=weight*speck;
+                opacity+=weight;
+            }
+            let tx=(i+one-u)*ix;
+            let ty=(j+one-row)*iy;
+            let radial=tx.simd_lt(ty);
+            start=lo(tx,ty);
+            if (live&radial).any() {
+                i=radial.select(i+one,i);
+                let cell=slot(i,sx);
+                radial_index=crate::pressure_fast::cell(cell);
+                let (offset,m)=self.orbit(cell,radial_index);
+                meridian=m;
+                row=radial.select(vpos+sy*offset,row);
+                j=radial.select((row+dv*start).floor(),j+one);
+            } else {j+=one;}
+        }
+        if !opacity.simd_gt(f(0.00001)).any(){return (bg,zero);}
+        let normed=scale(normal,one/root(hi(f(0.0000001),dot(normal,normal))));
+        let world=add(add(scale(add(scale(ex,ax),scale(ey,ay)),normed.x),
+                          scale(sub(scale(ey,ax),scale(ex,ay)),normed.y)),scale(n,normed.z));
+        let exposure_a=clamp01(dot(world,light))*(f(0.76)*exposure)+clamp01(dot(world,glint))*(f(0.112)*secondary);
+        let half=sub(light,d);
+        let spec=pow16(clamp01(dot(world,half)/root(hi(f(0.00001),dot(half,half)))));
+        let flavor=grade/hi(f(0.0001),opacity);
+        let al=blend(vec3(0.416,0.347,0.293),vec3(0.899,0.942,0.993),flavor);
+        let mut crystal=add(add(scale(al,f(0.124)+exposure_a),vec3(0.054,0.081,0.121)),
+                            scale(vec3(0.273,0.239,0.211),spec*exposure));
+        if self.solids {
+            let bounce=clamp01(-dot(world,ex));
+            let grazing=clamp01(one+dot(world,d));
+            let shine=exposure*clamp01(dot(world,light));
+            let rim=f(0.15)*exposure*sq(grazing)*clamp01(f(0.18)+dot(d,light))*flavor;
+            let companion=f(0.112)*secondary*clamp01(dot(world,glint));
+            let matrix=blend(vec3(0.192,0.138,0.105),vec3(0.914,0.967,1.016),flavor);
+            let cool=f(0.23)+f(0.77)*clamp01(f(0.5)+f(0.5)*normed.z);
+            let sky=add(add(vec3(0.008,0.015,0.025),scale(vec3(0.075,0.058,0.038),bounce*(f(0.34)+f(0.66)*exposure))),
+                        scale(vec3(0.041,0.053,0.066),cool*exposure));
+            let visible=add(scale(vec3(1.0,0.961,0.902),f(0.773)*shine
+                                +f(0.152)*shine/(f(0.6)+clamp01(dot(world,light))+one-grazing)+rim),
+                            scale(vec3(0.987,0.688,0.43),companion));
+            let e=scale(add(mul(matrix,add(sky,visible)),scale(vec3(0.217,0.205,0.192),shine*spec)),
+                        hi(f(0.19),f(0.882)+f(1.21)*porosity/hi(f(0.0001),opacity)));
+            crystal=v(root(e.x),root(e.y),root(e.z));
+            opacity=opacity*cover;
+        }
+        let weight=if self.solids {opacity} else {fade*opacity*clamp01(density*f(1.36))*f(0.944)};
+        (blend(bg,crystal,weight),weight)
+    }
+}
+
+const LX:f64=0.75*LY;
+const LY:f64=REV*25000000.0/262144.0;
+const BRAID_COUNT:usize=32768;
+const OPTICAL:f64=32768.0*((REV*0.5)*1.5*1.5)/(LX*LY);
+const OVERLAP:f32=18.4;
+
+fn wrap(x:f64,side:f64) -> f64 {x-side*(x/side+0.5).floor()}
+
+fn grain_radius(i:u32,spec:u32) -> f64 {
+    let ratio=match spec {1=>3.0f64,2=>6.0f64,3=>6.5f64,_=>return 1.5};
+    let mut k=(i*17749+14473)&32767;
+    k^=k>>7;
+    k=(k*23369+127)&32767;
+    k^=k>>9;
+    k=(k*25115+13839)&32767;
+    let u=(k as f64+0.5)/32768.0;
+    let q=1.0-1.0/(ratio*ratio);
+    1.5*(q/((1.0-u*q)*(2.0*ratio.ln()))).sqrt()
+}
+
+#[derive(Clone,Copy)]
+pub struct Site { pub x:u16,pub y:u16,pub z:i16 }
+
+#[derive(Clone)]
+pub struct OpticalDepth { pub tilt:f32,pub field:Vec<f32> }
+
+impl OpticalDepth {
+    // Deposit a complete solver snapshot in its own shearing coordinates.
+    // The sample order matters for floating-point additions at tile edges.
+    pub fn deposit(sites:&[Site],trajectory:u32,seconds:f64) -> Option<OpticalDepth> {
+        if sites.len()!=BRAID_COUNT || !seconds.is_finite() {return None;}
+        let tilt=(wrap((1.5*0.0002707027890510181)*seconds*LX,LY)/LX) as f32;
+        let mut field=vec![0.0f32;4096];
+        for i in 0..BRAID_COUNT {
+            let grain=sites[i];
+            let radius=grain_radius(i as u32,trajectory>>28);
+            let radial=(grain.x as f64*(1.0/65536.0)-0.5)*LX;
+            let along=(grain.y as f64*(1.0/65536.0)-0.5)*LY;
+            let x=(radial/LX+0.5)*64.0;
+            let y=((along+tilt as f64*radial)/LY+1.5)*64.0;
+            let ix=x as usize;
+            let iy=y as usize;
+            let a=(x-ix as f64) as f32;
+            let b=(y-iy as f64) as f32;
+            let mass=((REV*0.5)*radius*radius*4096.0/(LX*LY)) as f32;
+            let left=ix&63;
+            let right=(ix+1)&63;
+            let top=(iy&63)*64;
+            let bottom=((iy+1)&63)*64;
+            field[top+left]+=mass*(1.0-a)*(1.0-b);
+            field[top+right]+=mass*a*(1.0-b);
+            field[bottom+left]+=mass*(1.0-a)*b;
+            field[bottom+right]+=mass*a*b;
+        }
+        Some(OpticalDepth{tilt,field})
+    }
+
+    fn at(&self,index:U) -> F {
+        let ix=index.to_array();
+        let mut values=[0.0f32;16];
+        for i in 0..16 {values[i]=self.field[ix[i] as usize];}
+        F::from_array(values)
+    }
+
+    pub fn sample(&self,radial:F,along:F) -> F {
+        let x=radial*f((64.0/LX) as f32)+f(32.0);
+        let y=(along+radial*f(self.tilt))*f((64.0/LY) as f32)+f(32.0);
+        let i=x.floor();
+        let j=y.floor();
+        let u=x-i;
+        let v=y-j;
+        let l=i.cast::<i32>().cast::<u32>()&U::splat(63);
+        let r=(l+U::splat(1))&U::splat(63);
+        let iy=j.cast::<i32>().cast::<u32>()&U::splat(63);
+        let a=iy*U::splat(64);
+        let b=((iy+U::splat(1))&U::splat(63))*U::splat(64);
+        mix(mix(self.at(a+l),self.at(a+r),u),mix(self.at(b+l),self.at(b+r),u),v)
+    }
+}
+
+struct Track {
+    x:f64,y:f64,radius:f64,low:f32,high:f32,k1:f32,k2:f32,p1:f32,p2:f32,
+}
+
+impl Track {
+    fn center(j:i32) -> f64 {
+        if j==0 {return 0.0;}
+        let x=(j as u32).wrapping_mul(0x97e388ef);
+        let x=(x^(x>>17)).wrapping_mul(0x589965cd);
+        let x=x^(x>>12);
+        j as f64*307.0+104.0*(x as f64/4294967296.0-0.5)
+    }
+
+    fn new(j:i32,r:f64,bearing:f64,time:f64) -> Option<Track> {
+        let middle=Track::center(j);
+        let x=(r-25.0)*1.0e6-middle;
+        let low=(0.5*(Track::center(j-1)-middle)) as f32;
+        let high=(0.5*(Track::center(j+1)-middle)) as f32;
+        if x<(low-OVERLAP-3700.0) as f64 || x>(high+OVERLAP+3700.0) as f64 {return None;}
+        let guide=25.0+middle*1.0e-6;
+        let radius=(guide*1.0e6*REV/LY).round()*(LY/REV);
+        let seed=(j as u32).wrapping_mul(0x6a09e667);
+        let seed=(seed^(seed>>13)).wrapping_mul(0x9e3779b9);
+        let phase=bearing-omega(guide)*time+(seed as f64/4294967296.0)*(LY/radius);
+        let y=wrap(phase*radius,LY);
+        let a=(radius*(180127.0/25.0e6)).round();
+        let b=(radius*(469331.0/25.0e6)).round();
+        Some(Track{x,y,radius,low,high,k1:(a/radius) as f32,k2:(b/radius) as f32,
+            p1:centered_turn(phase*a) as f32,p2:centered_turn(phase*b) as f32})
+    }
+
+    fn density(&self,field:&Braid,dr:F,across:F,radial:F) -> F {
+        let x=dr*f(1.0e6)+f(self.x as f32);
+        let area=ease(clamp01(f(0.5)+lo(x-f(self.low),f(self.high)-x)*f(0.5/OVERLAP)));
+        if !area.simd_gt(f(0.0)).any(){return f(0.0);}
+        let y=across*(f(self.radius as f32)/hi(f(1.0),radial));
+        let x=x-(f(10.0)*sine(y*f(self.k1)+f(self.p1))+f(3.5)*sine(y*f(self.k2)+f(self.p2)));
+        let y=y-(f(13.0)*sine(x*f(1.0/216.0)+f(0.83))+f(8.0)*sine(x*f(1.0/113.0)));
+        let y=y+f(self.y as f32);
+        mix(field.left.sample(x,y),field.right.sample(x,y),f(field.ratio))*area
+    }
+}
+
+struct Braid {
+    left:OpticalDepth,right:OpticalDepth,ratio:f32,response:f32,tracks:Vec<Track>,
+}
+
+impl Braid {
+    fn mass(&self,dr:F,across:F,radial:F,weight:F) -> F {
+        if !weight.simd_gt(f(0.00001)).any(){return f(1.0);}
+        let at=dr*f(1.0e6);
+        let mut value=f(0.0);
+        let mid=self.tracks.len()/2;
+        let mut i=mid+1;
+        while i>0 {
+            i-=1;
+            let c=&self.tracks[i];
+            value+=c.density(self,dr,across,radial);
+            if at.simd_gt(f(((c.low+OVERLAP) as f64-c.x+0.01) as f32)).all(){break;}
+        }
+        let m=&self.tracks[mid];
+        if at.simd_gt(f(((m.high-OVERLAP) as f64-m.x-0.01) as f32)).any(){
+            for i in mid+1..self.tracks.len(){
+                let c=&self.tracks[i];
+                value+=c.density(self,dr,across,radial);
+                if at.simd_lt(f(((c.high-OVERLAP) as f64-c.x-0.01) as f32)).all(){break;}
+            }
+        }
+        mix(f(1.0),lo(f(2.56),value*f((1.0/OPTICAL) as f32)),weight)
+    }
+}
+
+impl View {
+    // Receive the two snapshots selected by the game's collision timeline.
+    pub fn set_braid(&mut self,left:OpticalDepth,right:OpticalDepth,ratio:f64) -> bool {
+        self.field=None;
+        if !self.resolve || self.radial<=INNER as f64-0.009 || self.radial>=OUTER as f64+0.009
+            || left.field.len()!=4096 || right.field.len()!=4096 || !(ratio>=0.0 && ratio<=1.0) {return false;}
+        let a=cut(((0.0041-self.height.abs())/0.0022) as f32);
+        let response=a*a*(3.0-2.0*a);
+        let frame=self.frame;
+        let x=frame.axis.cross(north()).unit();
+        let bearing=frame.ex.dot(frame.axis.cross(x)).atan2(frame.ex.dot(x));
+        let j=((self.radial-25.0)*(1.0e6/307.0)).round() as i32;
+        let mut tracks=Vec::new();
+        for i in j-15..j+16 {
+            if let Some(track)=Track::new(i,self.radial,bearing,self.time){tracks.push(track);}
+        }
+        if tracks.is_empty(){return false;}
+        self.field=Some(Braid{left,right,ratio:ratio as f32,response,tracks});
+        true
+    }
+
+    pub fn coverage(&self,d:V) -> F {
+        if self.field.is_none(){return f(0.0);}
+        let h=f((self.height*1.0e6) as f32).abs();
+        let approach=dot(d,self.ring.geometry.axis)*f(if self.height<0.0{1.0}else{-1.0});
+        let reach=hi(f(0.0),h-f(7.0))/hi(f(0.00001),approach);
+        hi(smooth(39.0,7.0,h),smooth(842.0,306.0,reach))
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Shield {
+    pub to:[f32;3],pub radius:f32,pub transmit:f32,pub site:i32,
+}
+
+impl Shield {
+    pub fn clear() -> Shield {Shield{to:[0.0;3],radius:0.0,transmit:1.0,site:-1}}
+}
+
+struct Caster { center:[f32;3],u:f32,v:f32,depth:f32,radius:f32,alpha:f32 }
+struct Link { id:usize,next:i32 }
+
+// Coarse light-space bins for contact shadows between finite solids.
+pub struct LocalShadow {
+    active:bool,angle:f32,sun:D,x:D,y:D,
+    head:[i32;256],bodies:Vec<Caster>,links:Vec<Link>,
+}
+
+fn cell(u:f64) -> i32 { (u/6.0).floor() as i32+8 }
+
+fn silhouette(size:f32,distance:f32,radius:f32,penumbra:f32) -> f32 {
+    let a=cut((size+radius+penumbra-distance)/(2.0*(size.min(radius)+penumbra)));
+    a*a*(3.0-2.0*a)*1.0f32.min((radius*radius)/(size*size))
+}
+
+impl LocalShadow {
+    pub fn new(active:bool,star:[f64;3],angle:f32) -> LocalShadow {
+        let sun=if active {D{x:star[0],y:star[1],z:star[2]}.unit()}else{north()};
+        let x=sun.cross(if sun.z.abs()<0.83 {D{x:0.0,y:0.0,z:1.0}}else{north()}).unit();
+        LocalShadow{active,angle,sun,x,y:sun.cross(x),head:[-1;256],bodies:Vec::new(),links:Vec::new()}
+    }
+
+    // Both centre and radius use renderer units at insertion.
+    pub fn add(&mut self,center:[f64;3],r:f64,alpha:f32) {
+        if !self.active || alpha<=0.0001 {return;}
+        let c=D{x:center[0],y:center[1],z:center[2]}.scale(1.0e6);
+        let depth=c.dot(self.sun);
+        let radius=0.692e6*r;
+        if depth<= -48.0 {return;}
+        let reach=radius+6.0+self.angle as f64*(0.0f64.max(depth)+48.0);
+        let u=c.dot(self.x);
+        let v=c.dot(self.y);
+        if u.abs()>48.0+reach || v.abs()>48.0+reach {return;}
+        let id=self.bodies.len();
+        self.bodies.push(Caster{center:[c.x as f32,c.y as f32,c.z as f32],u:u as f32,v:v as f32,
+            depth:depth as f32,radius:radius as f32,alpha});
+        let i0=cell(u-reach).max(0);
+        let i1=cell(u+reach).min(15);
+        let j0=cell(v-reach).max(0);
+        let j1=cell(v+reach).min(15);
+        for j in j0..j1+1 {
+            for i in i0..i1+1 {
+                let at=(j*16+i) as usize;
+                let next=self.head[at];
+                self.links.push(Link{id,next});
+                self.head[at]=self.links.len() as i32-1;
+            }
+        }
+    }
+
+    // The local grain position, size and output silhouette are in metres.
+    pub fn cast(&self,point:[f64;3],size:f32,s:&mut Shield) {
+        let p=D{x:point[0],y:point[1],z:point[2]};
+        if !self.active || p.dot(p)>=48.0*48.0 {return;}
+        let u=p.dot(self.x) as f32;
+        let v=p.dot(self.y) as f32;
+        let depth=p.dot(self.sun) as f32;
+        let i=cell(u as f64).max(0).min(15);
+        let j=cell(v as f64).max(0).min(15);
+        let mut at=self.head[(j*16+i) as usize];
+        if at<0 {return;}
+        let weight=edge((48.0-p.length() as f32)*(1.0/16.0));
+        let mut best=0.0f32;
+        if s.radius>0.0 {
+            let d=direction(s.to);
+            best=silhouette(size,d.sub(self.sun.scale(self.sun.dot(d))).length() as f32,0.887*s.radius,0.0);
+        }
+        while at>=0 {
+            let link=&self.links[at as usize];
+            at=link.next;
+            let a=&self.bodies[link.id];
+            let along=a.depth-depth;
+            if along<=0.0 {continue;}
+            let dx=a.u-u;
+            let dy=a.v-v;
+            let pen=self.angle*along;
+            let limit=a.radius+size+pen;
+            if dx*dx+dy*dy>=limit*limit {continue;}
+            let keep=weight*a.alpha*1.0f32.min(a.radius*a.radius/0.00001f32.max(pen*pen));
+            let score=silhouette(size,(dx*dx+dy*dy).sqrt(),a.radius,pen)*keep;
+            if score>best {
+                s.transmit*=1.0-0.88*best;
+                let relative=direction(a.center).sub(p);
+                s.to=[relative.x as f32,relative.y as f32,relative.z as f32];
+                s.radius=a.radius*(1.0/0.887)*keep.sqrt();
+                best=score;
+            } else {
+                s.transmit*=1.0-0.88*score;
+            }
+        }
+    }
+}
+
+// A projected packet holds up to sixteen depth-sorted contacts per ray.
+#[derive(Clone,Copy)]
+pub struct Layer { pub t:F,pub alpha:F,pub color:V }
+
+pub struct Particles {
+    pub layers:[Layer;16],pub count:usize,pub d0:F,pub opaque:F,pub far:F,
+    exact_cover:bool,backdrop:V,
+}
+
+fn over(bg:V,source:V,alpha:F,exact:bool) -> V {
+    let c=blend(bg,source,alpha);
+    if exact {select(alpha.simd_lt(f(1.0)),c,source)} else {c}
+}
+
+impl Particles {
+    pub fn new(distance:F,exact_cover:bool) -> Particles {
+        let empty=Layer{t:distance,alpha:f(0.0),color:gray(f(0.0))};
+        Particles{layers:[empty;16],count:0,d0:distance,opaque:distance,far:distance,
+            exact_cover,backdrop:gray(f(0.0))}
+    }
+
+    pub fn clear(&mut self,distance:F) {
+        self.d0=distance;
+        self.opaque=distance;
+        self.far=distance;
+        self.count=0;
+    }
+
+    pub fn insert(&mut self,t:F,alpha:F,rgb:V) {
+        let zero=f(0.0);
+        let hit=alpha.simd_gt(zero);
+        self.d0=hit.select(lo(self.d0,t),self.d0);
+        self.opaque=alpha.simd_gt(f(0.99999)).select(t,self.opaque);
+        let mut next=Layer{t:hit.select(t,self.far),alpha,color:select(hit,rgb,gray(zero))};
+        for i in 0..self.count {
+            let prev=self.layers[i];
+            let first=next.t.simd_lt(prev.t);
+            self.layers[i]=Layer{t:lo(next.t,prev.t),alpha:first.select(next.alpha,prev.alpha),
+                color:select(first,next.color,prev.color)};
+            next=Layer{t:hi(next.t,prev.t),alpha:first.select(prev.alpha,next.alpha),
+                color:select(first,prev.color,next.color)};
+            next.alpha=self.layers[i].alpha.simd_lt(f(0.99999)).select(next.alpha,zero);
+            if !next.alpha.simd_gt(zero).any(){return;}
+        }
+        if self.count<16 {
+            self.layers[self.count]=next;
+            self.count+=1;
+        }
+    }
+
+    pub fn sealed(&self) -> bool {
+        if self.count==0 {return false;}
+        let mut open=self.layers[0].alpha.simd_lt(f(1.0));
+        for i in 1..self.count {
+            if !open.any(){break;}
+            open=open & self.layers[i].alpha.simd_lt(f(1.0));
+        }
+        !open.any()
+    }
+
+    pub fn truncate(&mut self,cap:F) {
+        self.d0=lo(self.d0,cap);
+        self.opaque=lo(self.opaque,cap);
+        self.far=cap;
+        for i in 0..self.count {self.layers[i].t=lo(self.layers[i].t,cap);}
+    }
+
+    pub fn composite(&self,behind:V) -> V {
+        let mut c=behind;
+        let mut i=self.count;
+        while i>0 {
+            i-=1;
+            let l=self.layers[i];
+            c=over(c,l.color,l.alpha,self.exact_cover);
+        }
+        c
+    }
+}
+
+fn integrate(d:V,bg:V,pixel:F,q:Column,shade:F,ring:Ring,map:&Spectrum,view:Option<&View>,
+             rocks:Option<&mut Particles>,distant:F,second:bool) -> (V,F) {
+    let zero=f(0.0);
+    let one=f(1.0);
+    let mut active=q.exit.simd_gt(q.entry);
+    let mut rock_alpha=zero;
+    let mut step=q.exit;
+    let mut depth=distant;
+    if let Some(ref rocks)=rocks {
+        if rocks.count>0 {rock_alpha=rocks.layers[0].alpha;}
+        active=active&(q.entry.simd_lt(rocks.d0)|rock_alpha.simd_lt(f(0.99999)));
+        step=lo(q.exit,rocks.opaque);
+        depth=rocks.d0;
+    }
+    if !active.any() {return (bg,zero);}
+    let g=ring.geometry;
+    let mu=q.nd.abs();
+    let sgn=sign(q.nd);
+    let h=f(g.height)*sgn;
+    let incidence=hi(mu,f(1.0e-11));
+    let y0=hi(f(-DUST),h+q.entry*incidence);
+    let y1=lo(f(DUST),h+step*incidence);
+    let ice=length(q.entry,step,y0,y1,incidence,ICE);
+    let fine=length(q.entry,step,y0,y1,incidence,DUST);
+    let mist=length(q.entry,step,y0,y1,incidence,DRIFT);
+    let t0=hi(q.entry,lo(step,-h/incidence));
+    let local=lo(f(0.012),(step-q.entry)*f(0.167));
+    let t=(mu.simd_lt(f(3.0e-7)) | h.simd_gt(zero)).select(q.entry+local,t0);
+    let extent=hi(zero,step-q.entry);
+    let mut near=smooth(0.000182,0.000076,extent)*smooth(0.000049,0.000009,y0.abs());
+    let mut t=mix(t,q.entry+extent*f(0.5),near);
+    if let Some(view)=view {
+        if view.embedded {
+            let start=lo(step,hi(q.entry,(f(-ICE)-h)/incidence));
+            let end=hi(start,lo(lo(step,start+f(0.000152)),(f(ICE)-h)/incidence));
+            let middle=f(0.5)*(start+end);
+            let half=f(0.5)*(end-start);
+            let m=(h+incidence*middle)*f(1.0/ICE);
+            let u=incidence*half*f(1.0/ICE);
+            let centroid=middle-half*(f(2.0)*m*u/hi(f(0.00001),f(3.0)-f(3.0)*sq(m)-sq(u)));
+            let embedded=smooth(0.000028,ICE,y0.abs())*smooth(0.00001,0.03,ice);
+            t=mix(t,hi(start,lo(end,centroid)),embedded);
+            near=hi(near,embedded);
+        }
+    }
+    let along=t*dot(d,g.radial_axis);
+    let projected=dot(d,ring.tangent);
+    let across=t*projected;
+    let radius=root(hi(zero,sq(f(g.radial)+along)+sq(across)));
+    let point=add(ring.origin,scale(d,t));
+    let derivative=(q.slope*f(g.radial)+t*(one-sq(q.nd)))/hi(f(0.09),radius);
+    let scale_px=hi(f(1.0e-8),pixel*t);
+    let footprint=lo(f(4.8),scale_px*root(one+sq(derivative/hi(mu,pixel*f(0.38)))));
+    let body=smooth(0.03,0.74,ice)*smooth(0.00011,0.00147,mu);
+    let drift=lo(f(0.037),f(0.000327)*root(one-sq(mu))/hi(f(0.0001),mu));
+    let body=mix(body,one,near);
+    let footprint=mix(footprint,scale_px,near);
+    let drift=lo(drift,extent*f(0.23));
+    let aperture=hi(footprint,(one-body)*drift);
+    let physical=match view {Some(v) if !second && v.field.is_some()=>Some(v),_=>None};
+    let dr=along+sq(across)/hi(f(1.0e-6),radius+f(g.radial)+along);
+    let mut z=if let Some(camera)=physical {
+        let close=dr.abs().simd_lt(f(0.018))&aperture.simd_lt(f(STEP));
+        if close.any() {
+            let a=map.local(camera.radial,close.select(dr,zero));
+            if close.all(){a}else{
+                let b=zone(radius,aperture,map);
+                Zone{tau:close.select(a.tau,b.tau),ice:close.select(a.ice,b.ice),
+                     dust:close.select(a.dust,b.dust),area:close.select(a.area,b.area)}
+            }
+        }else{zone(radius,aperture,map)}
+    }else{zone(radius,aperture,map)};
+    let mut tau=z.tau;
+    let mut grit=zero;
+    if let Some(view)=view {
+        if let Some(wakes)=&view.wake {
+            let detail=body+(one-body)*smooth(0.0067,0.000037,drift)*f(0.209);
+            if detail.simd_gt(zero).any() {
+                let blur=lo(f(0.0024),f(0.000000812)*root(one-sq(mu))/hi(f(0.0041),mu));
+                let width=root(sq(aperture)+sq(lo(blur,extent*f(0.124))));
+                grit=wakes.detail(f(g.radial),radius,dr,across,along,width,t)*detail;
+                tau=tau*hi(f(0.041),one+grit*f(0.473));
+                z.ice=clamp01(z.ice+f(0.116)*grit);
+                z.dust=z.dust*hi(f(0.12),one+f(0.48)*grit);
+            }
+        }
+        if !view.shepherds.is_empty() {
+            let detail=body+(one-body)*smooth(0.0067,0.000037,drift)*f(0.209);
+            if detail.simd_gt(zero).any() {
+                let mut sculpt=zero;
+                for moon in &view.shepherds {
+                    sculpt+=moon.wake(dr,across,aperture)*detail;
+                }
+                tau=tau*hi(f(0.042),one+sculpt);
+                z.ice=clamp01(z.ice+f(0.196)*sculpt);
+                z.dust=z.dust*hi(f(0.126),one+f(0.637)*sculpt);
+            }
+        }
+    }
+    let wake=projected*f(0.35)+q.slope*f(0.937);
+    tau=tau*(f(0.824)+f(0.276)*sq(wake)+f(0.175)*sq(mu));
+    let mut resolved=zero;
+    let mut patch=zero;
+    let mut mass=one;
+    if let Some(camera)=physical {
+        if let Some(field)=&camera.field {
+            resolved=camera.coverage(d);
+            let width=mix(hi(footprint,t*pixel/hi(f(0.001),mu)),scale_px,near);
+            patch=f(field.response)*body*smooth(0.00363,0.00126,t)*smooth(0.00038,0.00006,width);
+            let weight=patch*smooth(0.000061,0.000012,width);
+            mass=field.mass(dr,across,f(g.radial)+along,weight);
+            tau=mix(tau,z.tau,patch*f(0.81));
+            tau=(tau-lo(tau,represented(z.tau))*resolved)*mass;
+        }
+    }
+    let halo=z.dust*f(4.83);
+    let total=tau*ice+z.dust*fine+halo*mist;
+    let active_depth=lo(f(64.0),total);
+    let alpha=active.select(one-exp_neg(active_depth),zero);
+    if !alpha.simd_gt(zero).any() {return (bg,zero);}
+    let l=ring.lights;
+    let sun=occultation(point,l.primary,footprint,l.main_angle)*mix(shade,one,near);
+    let amber=occultation(point,l.secondary,footprint,l.amber_angle);
+    let albedo=f(0.519)+f(0.399)*z.ice;
+    let column=tau+z.dust+halo;
+    let entry=solar_depth(-sgn*y0,tau,halo,z.dust,column);
+    let exit=solar_depth(-sgn*y1,tau,halo,z.dust,column);
+    let fines=clamp01((z.dust*fine+halo*mist)/hi(f(1.0e-6),total));
+    let beam=sun*illuminate(active_depth,alpha,column,albedo,entry,exit,
+        fines,dot(g.axis,l.primary),dot(d,l.primary))*f(l.main_flux);
+    let fill=amber*illuminate(active_depth,alpha,column,albedo,entry,exit,
+        fines,dot(g.axis,l.secondary),dot(d,l.secondary))*f(l.amber_flux);
+    let planet=clamp01(f(0.5)-f(0.5)*dot(l.primary,point)/hi(radius,one));
+    let shine=(f(0.019)+f(0.083)*sq(planet))*sq(f(16.0)/hi(radius,f(16.0)));
+    let al=blend(vec3(0.461,0.279,0.177),vec3(1.001,1.016,1.052),z.ice);
+    let reflectance=clamp01(f(0.156)+f(0.724)*z.ice+f(0.157)*grit-f(9.16)*z.dust);
+    let reflected=add(scale(vec3(1.0,0.968,0.943),beam),scale(vec3(0.112,0.070,0.037),fill));
+    let ambient=add(vec3(0.009,0.019,0.044),scale(vec3(0.893,0.593,0.356),shine));
+    let power=mul(al,add(reflected,scale(ambient,alpha)));
+    let rgb=scale(power,(f(0.836)+f(0.917)*reflectance+f(0.09)*entry)/hi(f(0.00001),alpha));
+    let mut rgb=mul(v(root(rgb.x),root(rgb.y),root(rgb.z)),vec3(1.002,0.981,0.969));
+    if physical.is_some() {
+        let intercept=one-exp_neg(hi(zero,mass)*f(1.32));
+        let reflected=(f(0.617)+f(0.47)*intercept)*(f(0.91)+f(0.09)*clamp01(f(0.5)+grit));
+        rgb=blend(rgb,scale(mul(rgb,vec3(0.89,0.925,0.962)),reflected),patch*clamp01(z.tau*f(2.0)));
+    }
+    let alpha=alpha*z.area;
+    let mut result=(blend(bg,rgb,alpha),alpha);
+    if let Some(rocks)=rocks {
+        if rock_alpha.simd_gt(zero).any() {
+            rocks.backdrop=blend(rocks.backdrop,rgb,alpha);
+            let mut color=rocks.backdrop;
+            let mut opacity=alpha;
+            let mut i=rocks.count;
+            while i>0 {
+                i-=1;
+                let item=&mut rocks.layers[i];
+                let end=lo(step,item.t);
+                let stop=h+end*incidence;
+                let path=tau*length(q.entry,end,y0,stop,incidence,ICE)
+                    +z.dust*length(q.entry,end,y0,stop,incidence,DUST)
+                    +halo*length(q.entry,end,y0,stop,incidence,DRIFT);
+                let front=active.select((one-exp_neg(path))*z.area,zero);
+                item.color=blend(item.color,rgb,front);
+                color=over(color,item.color,item.alpha,rocks.exact_cover);
+                opacity=mix(opacity,front,item.alpha);
+            }
+            result=(color,opacity);
+        }
+    }
+    if let Some(view)=view {
+        if view.resolve && !second && resolved.simd_lt(one).any() {
+            let (c,a,b)=view.draw_grains(result.0,d,depth,pixel,sun*f(l.main_flux),amber*f(l.amber_flux),tau,one-resolved);
+            let total=one-(one-result.1)*(one-a)*(one-b);
+            if physical.is_some() {
+                let solid=view.grains[0].solids;
+                let color=if solid{c}else{blend(c,result.0,resolved)};
+                let opacity=if solid{total}else{mix(total,result.1,resolved)};
+                let visible=resolved.simd_lt(one);
+                return (select(visible,color,result.0),visible.select(opacity,result.1));
+            }
+            return (c,total);
+        }
+    }
+    result
+}
+
+fn pencil(d:V,bg:V,distant:F,pixel:F,shade:F,after:F,ring:Ring,map:&Spectrum,view:Option<&View>,
+          mut rocks:Option<&mut Particles>) -> (V,F) {
+    let (mut front,mut tail)=path(d,distant,ring.geometry);
+    front.entry=hi(front.entry,after);
+    tail.entry=hi(tail.entry,after);
+    let back_layers=match rocks {Some(ref mut b)=>Some(&mut **b),None=>None};
+    let (bg,back)=integrate(d,bg,pixel,tail,shade,ring,map,view,back_layers,distant,true);
+    let visible=front.exit.simd_gt(f(0.0)) & front.entry.simd_lt(front.exit);
+    if !visible.any() {return (bg,back);}
+    let (color,alpha)=integrate(d,bg,pixel,front,shade,ring,map,view,rocks,distant,after.simd_gt(f(0.0)).any());
+    (color,back*(f(1.0)-alpha)+alpha)
+}
+
+// Far-field pencil. Clip both disjoint arcs to the remaining ray interval.
+pub fn far(d:V,bg:V,distant:F,pixel:F,shade:F,after:F,ring:Ring,map:&Spectrum) -> (V,F) {
+    pencil(d,bg,distant,pixel,shade,after,ring,map,None,None)
+}
+
+// Draw a grazing ray's rear arc before the giant atmosphere. The caller
+// limits the front pencil to min(depth_after_gas,stop) and combines alpha.
+pub fn behind(d:V,bg:V,distant:F,pixel:F,base:f32,cap:f32,ring:Ring,map:&Spectrum) -> (V,F,F) {
+    let centre=-dot(ring.origin,d);
+    let closest=add(ring.origin,scale(d,centre));
+    let rr=dot(closest,closest);
+    let grazing=centre.simd_gt(f(0.0))&centre.simd_lt(distant)&rr.simd_gt(f(base*base))&rr.simd_lt(f(cap*cap));
+    if !grazing.any() {return (bg,distant,f(0.0));}
+    let stop=grazing.select(centre,distant);
+    let limit=grazing.select(distant,f(0.0));
+    let (color,alpha)=far(d,bg,limit,pixel,f(1.0),centre,ring,map);
+    (color,stop,alpha)
+}
+
+pub fn compose(near:F,back:F) -> F {
+    near+(f(1.0)-near)*back
+}
+
+impl View {
+    // Include both wake patterns and the two near-field grain populations.
+    pub fn pencil(&self,d:V,bg:V,distant:F,pixel:F,shade:F,after:F,map:&Spectrum) -> (V,F) {
+        pencil(d,bg,distant,pixel,shade,after,self.ring,map,Some(self),None)
+    }
+
+    // Composite projected grains with the atmosphere and both optical arcs.
+    // Keep every layer, since a grain can lie partway through the dust.
+    pub fn particles(&self,d:V,backdrop:V,distant:F,pixel:F,shade:F,
+                     contacts:&mut Particles,map:&Spectrum) -> (V,F) {
+        let color=contacts.composite(backdrop);
+        contacts.backdrop=backdrop;
+        pencil(d,color,distant,pixel,shade,f(0.0),self.ring,map,Some(self),Some(contacts))
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Aperture {
+    right:V, up:V, slope:f32, strength:f32, pub count:u32,
+}
+
+struct Square { a:F,b:F,span:F }
+
+impl Square {
+    fn new(u:F,v:F) -> Square {
+        let a=hi(f(0.00001),hi(u,v));
+        let b=hi(f(0.000001),lo(u,v));
+        Square{a,b,span:(a+b)*f(0.5)}
+    }
+
+    fn area(&self,q:F) -> F {
+        let x=hi(f(0.0),self.span-q.abs());
+        let c=x.simd_lt(self.b).select(sq(x)*f(0.5)/self.b,x-f(0.5)*self.b)/self.a;
+        clamp01(q.simd_lt(f(0.0)).select(c,f(1.0)-c))
+    }
+
+    fn quantile(&self,p:F) -> F {
+        let x=lo(p,f(1.0)-p)*self.a;
+        let t=x.simd_lt(f(0.5)*self.b).select(root(f(2.0)*x*self.b),x+f(0.5)*self.b);
+        (self.span-t).abs()*sign(p-f(0.5))
+    }
+}
+
+impl View {
+    // Call once per frame. The source setting 1 selects eight samples.
+    pub fn aperture(&self,lens:Lens,samples:u32) -> Aperture {
+        let mut detector=Aperture{right:direction(lens.right).vector(),up:direction(lens.up).vector(),
+            slope:0.0,strength:0.0,count:0};
+        let count=match samples {1=>8,4|8|12|16=>samples,_=>0};
+        if self.resolve || count==0 {return detector;}
+        let gap=(INNER as f64-self.radial).max(self.radial-OUTER as f64);
+        if gap<=0.45 || self.height.abs()>=0.15 {return detector;}
+        detector.count=count;
+        detector.strength=(fade((gap-0.45)/0.45)*fade((0.15-self.height.abs())/0.05)) as f32;
+        detector.slope=((self.height.abs()+DUST as f64)/gap) as f32;
+        detector
+    }
+
+    pub fn behind(&self,d:V,bg:V,distant:F,pixel:F,base:f32,cap:f32,
+                  detector:&Aperture,map:&Spectrum) -> (V,F,F) {
+        let centre=-dot(self.ring.origin,d);
+        let closest=add(self.ring.origin,scale(d,centre));
+        let rr=dot(closest,closest);
+        let grazing=centre.simd_gt(f(0.0))&centre.simd_lt(distant)&rr.simd_gt(f(base*base))&rr.simd_lt(f(cap*cap));
+        if !grazing.any() {return (bg,distant,f(0.0));}
+        let stop=grazing.select(centre,distant);
+        let limit=grazing.select(distant,f(0.0));
+        let (color,alpha)=self.rings(d,bg,limit,pixel,f(1.0),centre,detector,map);
+        (color,stop,alpha)
+    }
+
+    // Conditional samples integrate the projected strip even when its centre
+    // misses both edges. Rays take the same optical path as the centre ray.
+    pub fn rings(&self,d:V,bg:V,distant:F,pixel:F,shade:F,after:F,
+                 detector:&Aperture,map:&Spectrum) -> (V,F) {
+        let g=self.ring.geometry;
+        let nd=dot(d,g.axis);
+        if detector.count==0 || !nd.abs().simd_lt(f(detector.slope)+pixel).any() {
+            return self.pencil(d,bg,distant,pixel,shade,after,map);
+        }
+        let zero=f(0.0);
+        let one=f(1.0);
+        let k=hi(f(0.0000001),one-sq(nd));
+        let b=dot(d,g.radial_axis)*f(g.radial);
+        let det=sq(b)-k*f(g.outer_delta);
+        let r=root(det);
+        let start=if self.radial<INNER as f64 {(-b+root(sq(b)-k*f(g.inner_delta)))/k} else {(-b-r)/k};
+        let start=hi(f(0.00001),hi(start,after));
+        let end=lo(distant,(-b+r)/k);
+        let valid=det.simd_gt(zero)&end.simd_gt(start)&pixel.simd_gt(zero);
+        if !valid.any() {return self.pencil(d,bg,distant,pixel,shade,after,map);}
+        let close=one/start;
+        let far=one/hi(end,start);
+        let low=f((-(DUST as f64)-self.height) as f32);
+        let high=f((DUST as f64-self.height) as f32);
+        let u=(lo(low*close,low*far)-nd)/hi(f(1.0e-10),pixel);
+        let v=(hi(high*close,high*far)-nd)/hi(f(1.0e-10),pixel);
+        let x=dot(g.axis,detector.right)-nd*dot(d,detector.right);
+        let y=dot(g.axis,detector.up)-nd*dot(d,detector.up);
+        let square=Square::new(x.abs(),y.abs());
+        let begin=square.area(u);
+        let area=hi(zero,square.area(v)-begin);
+        let weight=(valid&area.simd_gt(zero)).select(
+            smooth(19.0,9.0,(v-u)/square.a)*f(detector.strength),zero);
+        if !weight.simd_gt(zero).any() {return self.pencil(d,bg,distant,pixel,shade,after,map);}
+        let inv=1.0/detector.count as f32;
+        let mut sum=gray(zero);
+        let mut opacity=zero;
+        let horizontal=x.abs().simd_gt(y.abs());
+        for i in 0..detector.count {
+            let q=square.quantile(begin+area*f((i as f32+0.5)*inv));
+            let minor=f(0.5)*clamp01((q.abs()-f(0.5)*(square.a-square.b))/square.b)*sign(q);
+            let major=(q-minor*square.b)/square.a;
+            let dx=horizontal.select(major,minor)*sign(x);
+            let dy=horizontal.select(minor,major)*sign(y);
+            let ray=norm(add(add(d,scale(detector.right,pixel*dx)),scale(detector.up,pixel*dy)));
+            let (rgb,alpha)=self.pencil(ray,bg,distant,pixel,shade,after,map);
+            sum=add(sum,rgb);
+            opacity+=alpha;
+        }
+        let output=blend(bg,scale(sum,f(inv)),area);
+        let (centre,a)=self.pencil(d,bg,distant,pixel,shade,after,map);
+        (blend(centre,output,weight),mix(a,opacity*(area*f(inv)),weight))
+    }
+}

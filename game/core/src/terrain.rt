@@ -1,0 +1,495 @@
+// Static single-body renderer. Share Assets and Tables between strips.
+use crate::math::*;
+use crate::{motion,height,horizon,ocean,umbra,flight_ground};
+use crate::{atlas,atmosphere,bounds,film,galaxy,geology,haze,lava,shadow,stars,sun,surface,survey};
+use core::simd::prelude::*;
+use std::io::{self,Read,Write};
+use std::time::Instant;
+use std::sync::OnceLock;
+
+struct Cinder {
+    chart:geology::GlowChart,
+    craters:height::Catalog,
+}
+
+fn moon() -> Option<&'static Cinder> {
+    static SOURCE:OnceLock<Option<Cinder>>=OnceLock::new();
+    SOURCE.get_or_init(||Some(Cinder{
+        chart:geology::GlowChart::new(Some(&ocean::plates()?)),
+        craters:height::catalog(),
+    })).as_ref()
+}
+
+enum Ground {
+    Rock(geology::Survey),
+    Sea(ocean::Sea),
+}
+
+// Keep a geometric hit even when its material cannot be evaluated.
+// Contact probes must distinguish this from a ray that missed the planet.
+struct Sample {
+    contact:geology::Contact,
+    color:Option<V>,
+}
+
+pub struct Planet {
+    lunar:Option<geology::LunarPass>,
+    pub frame:atmosphere::Frame,
+    ground:Ground,
+    pub disk:bounds::Bounds,
+    pub id:usize,
+    horizon:Option<horizon::Horizon>,
+    shade:Option<umbra::Chart>,
+    secondary:Option<(umbra::Chart,umbra::Chart)>,
+    shutter:V,
+    craters:Option<&'static height::Catalog>,
+    curtains:Option<crate::haze::aurora::AuroraProjection>,
+}
+
+impl Planet {
+    pub fn new(packet:&[u8],tables:&atmosphere::Tables) -> Option<Planet> {
+        Self::configured(packet,tables,true,true)
+    }
+
+    // Keep the publication pair and interpolation time consistent when
+    // calling frame.weather for the corresponding atmospheric pass.
+    pub fn with_weather(packet:&[u8],tables:&atmosphere::Tables,history:haze::History<'_>)
+        -> Option<Planet> {
+        Self::prepare(packet,tables,true,true,Some(history),atmosphere::fixed())
+    }
+
+    pub fn configured(packet:&[u8],tables:&atmosphere::Tables,skyline:bool,dome:bool) -> Option<Planet> {
+        Self::prepare(packet,tables,skyline,dome,None,atmosphere::fixed())
+    }
+
+    pub fn lit(packet:&[u8],tables:&atmosphere::Tables,history:Option<haze::History<'_>>,
+               mode:atmosphere::Mode)->Option<Planet> {
+        Self::prepare(packet,tables,true,true,history,mode)
+    }
+
+    fn prepare(packet:&[u8],tables:&atmosphere::Tables,skyline:bool,dome:bool,
+               history:Option<haze::History<'_>>,mode:atmosphere::Mode) -> Option<Planet> {
+        let frame=atmosphere::prepare(packet,mode,tables)?;
+        let c=frame.camera.view;
+        let id=frame.camera.near as usize;
+        if id>=bounds::WORLD.len() || id==1 {return None;}
+        let world=bounds::WORLD[id];
+        let speed=if survey::number(packet,64).to_bits()<16 && survey::number(packet,704).to_bits()==0x31544f4d {
+            [survey::number(packet,668),survey::number(packet,672),survey::number(packet,676)]
+        }else{[0.0;3]};
+        let shutter=vec3(speed[0],speed[1],speed[2]);
+        let mut craters=None;
+        let mut lunar=None;
+        let mut ground=if id==0 {
+            Ground::Sea(ocean::Sea::new(&frame,speed)?)
+        }else{
+            let mut rock=geology::Survey::new(&frame,id,None,false)?;
+            if id==2 {
+                let source=moon()?;
+                // Cinder has no local atmosphere. Moving Pelagos clouds
+                // can still affect the light reflected onto its surface.
+                if mode.solar {
+                    let clock=frame.camera.date(frame.camera.seconds);
+                    let pass=if mode.travelling {2} else {0};
+                    lunar=Some(geology::LunarPass::new(clock,mode,pass));
+                    rock.glow=Some(source.chart.phase_at(tables,&frame.camera,mode,history,true)?);
+                } else {rock.glow=Some(match history {
+                    Some(h)=>source.chart.phase_weather(tables,c.time,h)?,
+                    None=>source.chart.phase(tables,c.time)?,
+                });}
+                craters=Some(&source.craters);
+            }
+            Ground::Rock(rock)
+        };
+        if dome && id!=2 {
+            let survey=match &mut ground {
+                Ground::Sea(sea)=>&mut sea.map.survey,
+                Ground::Rock(rock)=>rock,
+            };
+            if let Some(history)=history {
+                survey.local_weather(&frame,tables,history);
+            }else{
+                survey.local_sky(&frame,tables);
+            }
+        }
+        let disk=bounds::project(c,id as i32,world.pos,world.radius*1.16);
+        let rock=match &ground {
+            Ground::Rock(rock)=>rock,
+            Ground::Sea(sea)=>&sea.map.survey,
+        };
+        let horizon=if skyline {
+            horizon::Horizon::new(&rock.view,c,frame.eye(id),rock.lamps.key)
+        }else{None};
+        let position=if horizon.is_some() {frame.eye(id)}else{rock.view.frame.point};
+        let shade=if id>=2 {Some(umbra::Chart::timed(rock,0,position,&frame))}else{None};
+        let secondary=if id==2 {
+            Some((umbra::Chart::timed(rock,1,position,&frame),umbra::Chart::timed(rock,2,position,&frame)))
+        }else{None};
+        let curtains = match history {
+            Some(h) if id==4 && h.current.words.len()>=crate::haze::aurora::BOREAL_WORDS =>
+                Some(crate::haze::aurora::project_desktop(&frame,h)?),
+            _=>None,
+        };
+        Some(Planet { lunar,curtains,frame,ground,disk,id,craters,shutter,shade,secondary,horizon})
+    }
+
+    pub fn row(&self,y:i32) -> bounds::Bounds {
+        if !bounds::row(self.disk,y) {
+            let mut off=self.disk;off.x0=0;off.x1=0;
+            return off;
+        }
+        let c=self.frame.camera.view;
+        let body=bounds::WORLD[self.id];
+        let height=(c.h-2*y-1) as f32*(c.tan_half/c.h as f32);
+        let ray=bounds::Vec{x:c.forward.x+c.up.x*height,y:c.forward.y+c.up.y*height,z:c.forward.z+c.up.z*height};
+        bounds::sphere_row(self.disk,c,ray,body.pos,body.radius as f64*1.16)
+    }
+
+    pub fn has_horizon(&self) -> bool {self.horizon.is_some()}
+
+    pub fn survey(&self) -> &geology::Survey {
+        match &self.ground {
+            Ground::Sea(sea)=>&sea.map.survey,
+            Ground::Rock(rock)=>rock,
+        }
+    }
+
+    pub fn material(&self,tables:&atmosphere::Tables,contact:geology::Contact) -> Option<V> {
+        self.material_air(tables,contact,None)
+    }
+
+    fn material_air(&self,tables:&atmosphere::Tables,contact:geology::Contact,
+                    weather:Option<&atmosphere::Weather<'_>>) -> Option<V> {
+        let ground=match &self.ground {
+            Ground::Sea(sea)=>return sea.material(tables,contact),
+            Ground::Rock(rock)=>rock,
+        };
+        let one=f(1.0);
+        let zero=f(0.0);
+        if self.id==2 {
+            let mut lamp=if let Some(pass)=&self.lunar {
+                pass.illuminate(tables,contact.hit.up,f(ground.lamps.level)+contact.hit.field.raw,
+                                crate::solar_transit::overlap)
+            } else {geology::Glow::legacy_lamp()};
+            let (amber,earth)=self.secondary.as_ref()?;
+            let up=contact.hit.up;
+            let horizon=smooth(-0.159,-0.087,dot(up,ground.lamps.key));
+            let mut visible=one;
+            if horizon.simd_gt(zero).any() {
+                let (vis,open,bounce)=self.shade.as_ref()?.light(ground,contact);
+                visible=mix(one,vis,horizon);
+                lamp.open=mix(one,open,horizon);
+                lamp.hit=mix(zero,bounce,horizon);
+            }
+            let elevation=dot(up,lamp.amber_axis);
+            let shade=smooth(0.62,0.329,elevation)*smooth(-0.041,0.029,elevation);
+            if shade.simd_gt(zero).any() {
+                let (vis,open,_)=amber.light(ground,contact);
+                lamp.amber_visibility=vis;
+                lamp.amber_open=open;
+            }
+            let elevation=dot(up,lamp.earth_axis);
+            let shade=smooth(0.337,0.138,elevation)*smooth(-0.203,0.013,elevation);
+            if shade.simd_gt(zero).any() {
+                let (vis,open,_)=earth.light(ground,contact);
+                lamp.earth_visibility=vis;
+                lamp.earth_open=open;
+            }
+            let shade=ground.material(contact,visible,one);
+            return ground.cinder_glow(contact,shade,self.craters?,lamp,ground.glow.as_ref()?);
+        }
+        let chart=self.shade.as_ref()?;
+        let (vis,open,bounce)=chart.light(ground,contact);
+        let shade=ground.material(contact,vis,one);
+        let air=weather.and_then(|w|w.surface_air(self.id,self.frame.camera.view.time));
+        let color=if self.id==4 {
+            let watts=f(self.frame.stellar[self.id].main_flux as f32);
+            let sky=surface::IceSky{ambient:gray(zero),environment:gray(zero),direct:one,watts,gain:f((self.frame.stellar[self.id].main_flux as f32).sqrt())};
+            let receiving=weather.and_then(|w|w.glacia.glacial_light(shade.hit.up,self.frame.camera.view.time as f64));
+            let cell=receiving.as_ref().map(|q|surface::IceWeather {
+                temperature:q.sheet[0],snow:q.sheet[1],stress:q.sheet[2],pressure:q.sheet[3],aperture:q.sheet[7],
+            });
+            ground.ice_illuminated(contact,shade,cell,sky,true,air.as_ref(),receiving.as_ref(),|q|chart.light(ground,q))
+        }else{
+            let star=self.frame.stellar[self.id];
+            lava::vesper_daylight(ground,contact,shade,self.shutter,self.frame.camera.view.time,air.as_ref(),
+                                  f(star.main_flux as f32),f(star.amber_flux as f32))
+        };
+        Some(surface::wall_light(ground.lamps,shade.hit.t,shade.material,color,open,bounce,f((self.frame.stellar[self.id].main_flux as f32).sqrt()),false))
+    }
+
+    fn interval(&self,d:V,width:F,x:i32,y:i32) -> Option<horizon::Interval> {
+        let horizon=self.horizon.as_ref()?;
+        Some(match &self.ground {
+            Ground::Sea(sea)=>horizon.bracket(d,width,x,y,|dp,t,pitch|sea.radial(dp,t,pitch)),
+            Ground::Rock(rock)=>{
+                let frame=&rock.view.frame;
+                let profile=height::uniform(frame);
+                horizon.bracket(d,width,x,y,|dp,t,pitch|height::bed(frame,dp,t,pitch,&profile))
+            }
+        })
+    }
+
+    // The bare field probe omits the camera horizon, as in pelagos-C.
+    fn sample(&self,tables:&atmosphere::Tables,d:V,width:F,trans:F) -> Option<Sample> {
+        self.sample_at(tables,d,width,trans,None,None)
+    }
+
+    fn sample_at(&self,tables:&atmosphere::Tables,d:V,width:F,trans:F,
+                 interval:Option<horizon::Interval>,weather:Option<&atmosphere::Weather<'_>>)
+        -> Option<Sample> {
+        let bracket=interval.map(|h|h.range);
+        let (contact,color)=match &self.ground {
+            Ground::Sea(sea)=>{
+                let (q,flow)=sea.trace_at(d,width,trans,bracket,self.horizon.as_ref())?;
+                (q,sea.illuminated(tables,q,&flow,interval,self.horizon.as_ref()))
+            }
+            Ground::Rock(rock)=>{
+                let ground=height::uniform(&rock.view.frame);
+                let q=rock.trace_with(d,width,trans,bracket,|_,_,_|ground)?;
+                (q,self.material_air(tables,q,weather))
+            }
+        };
+        Some(Sample{contact,color})
+    }
+
+    // The returned sky is already illuminated by the two stars. Invoke the
+    // closure only when at least one ray needs the background.
+    pub fn paint<G>(&self,tables:&atmosphere::Tables,d:V,width:F,sky:G) -> Option<V>
+    where G: FnOnce() -> V {
+        self.paint_at(tables,d,width,-1,-1,sky)
+    }
+
+    // The narrow polar detector needs the global pixel coordinates. They
+    // avoid losing the low bits of a magnified angular coordinate.
+    pub fn paint_at<G>(&self,tables:&atmosphere::Tables,d:V,width:F,x:i32,y:i32,sky:G) -> Option<V>
+    where G: FnOnce() -> V {
+        self.paint_at_with(tables,d,width,x,y,sky,None)
+    }
+
+    pub fn paint_at_with<G>(&self,tables:&atmosphere::Tables,d:V,width:F,x:i32,y:i32,
+                            sky:G,weather:Option<&atmosphere::Weather<'_>>) -> Option<V>
+    where G: FnOnce() -> V {
+        let (rgb,_)=self.paint_overlays_with(tables,d,width,x,y,sky,
+            |_,_,_,rgb,t,a|Some((rgb,t,a)),|rgb,z|(rgb,z),weather)?;
+        Some(rgb)
+    }
+
+    // Expose nearest opaque range in Mm to later geometry layers without
+    // traversing the same height field a second time.
+    pub fn paint_depth<G>(&self,tables:&atmosphere::Tables,d:V,width:F,sky:G) -> Option<(V,F)>
+    where G: FnOnce() -> V {
+        self.paint_layer(tables,d,width,sky,|_,_,_,rgb,t,alpha|Some((rgb,t,alpha)))
+    }
+
+    // Let local geometry replace the nearest material before the common
+    // atmosphere pass. RGB is linear and unweighted, depth is in Mm. Call
+    // the layer on empty terrain rays too, including the horizon silhouette.
+    pub fn paint_layer<G,L>(&self,tables:&atmosphere::Tables,d:V,width:F,sky:G,layer:L)
+        -> Option<(V,F)>
+    where G: FnOnce() -> V, L: FnOnce(usize,V,F,V,F,F) -> Option<(V,F,F)> {
+        self.paint_layer_at(tables,d,width,-1,-1,sky,layer)
+    }
+
+    pub fn paint_layer_at<G,L>(&self,tables:&atmosphere::Tables,d:V,width:F,
+                               x:i32,y:i32,sky:G,layer:L) -> Option<(V,F)>
+    where G: FnOnce() -> V, L: FnOnce(usize,V,F,V,F,F) -> Option<(V,F,F)> {
+        self.paint_overlays(tables,d,width,x,y,sky,layer,|rgb,z|(rgb,z))
+    }
+
+    // Ships are opaque local objects in front of the composed terrain and
+    // sky. Their updated depth controls the final atmospheric attenuation.
+    pub fn paint_overlays<G,L,O>(&self,tables:&atmosphere::Tables,d:V,width:F,
+                                x:i32,y:i32,sky:G,layer:L,opaque:O) -> Option<(V,F)>
+    where G: FnOnce() -> V, L: FnOnce(usize,V,F,V,F,F) -> Option<(V,F,F)>,
+          O: FnOnce(V,F) -> (V,F) {
+        self.paint_overlays_with(tables,d,width,x,y,sky,layer,opaque,None)
+    }
+
+    pub fn paint_overlays_with<G,L,O>(&self,tables:&atmosphere::Tables,d:V,width:F,
+                  x:i32,y:i32,sky:G,layer:L,opaque:O,weather:Option<&atmosphere::Weather<'_>>)
+        -> Option<(V,F)>
+    where G: FnOnce() -> V, L: FnOnce(usize,V,F,V,F,F) -> Option<(V,F,F)>,
+          O: FnOnce(V,F) -> (V,F) {
+        let one=f(1.0);
+        let zero=f(0.0);
+        let far=f(atmosphere::FAR);
+        let interval=self.interval(d,width,x,y);
+        let (rgb,t,alpha)=if let Some(sample)=self.sample_at(tables,d,width,one,interval,weather) {
+            let q=sample.contact;
+            (sample.color?,q.coverage.simd_gt(f(0.5)).select(q.hit.t,far),q.coverage)
+        }else{(gray(zero),far,zero)};
+        let (surface,depth,coverage)=layer(self.id,d,width,rgb,t,alpha)?;
+        let mut color=add(gray(zero),scale(surface,coverage));
+        let trans=one-coverage;
+        let lamp=self.frame.lamps[self.id];
+        color=haze::limb(self.id,bounds::broadcast(self.survey().local),d,color,trans,
+            lamp.key,lamp.rim,self.frame.mode.limb>0,
+            match weather {Some(q)=>q.vesper.volcanic_limb(),None=>false},weather.is_some());
+        if trans.simd_gt(zero).any() {color=add(color,scale(sky(),trans));}
+        let (color,depth)=opaque(color,depth);
+        let lit=depth.simd_lt(f(atmosphere::FAR)).select(one,zero);
+        let scatter = |scene| self.frame.air_with(tables,self.id,d,depth,width,scene,lit,zero,weather);
+        if let Some(sheet)=self.curtains.as_ref() {
+            if weather.is_some() && x>=0 && y>=0 {
+                let ray=crate::bounds::turn_ray(self.frame.charts.lens[self.id],d);
+                return Some((sheet.through_air(x as usize,y as usize,ray,depth,color,scatter),depth));
+            }
+        }
+        Some((scatter(color),depth))
+    }
+}
+
+#[inline]
+fn background(assets:&survey::Assets,view:&survey::View,d:V,width:F) -> V {
+    let (encoded,_)=atlas::sample(d,&assets.map);
+    let diffuse=galaxy::diffuse(encoded);
+    let resolved=stars::sky(&assets.index,&assets.samples,d,width,None);
+    sun::star(d,width,add(diffuse,resolved),&view.binary)
+}
+
+pub fn render(assets:&survey::Assets,view:&survey::View,tables:&atmosphere::Tables,
+              world:&Planet,film_table:&[f32;1536],rgb:&mut [u8]) -> bool {
+    render_with(assets,view,tables,world,film_table,rgb,None)
+}
+
+pub fn render_with(assets:&survey::Assets,view:&survey::View,tables:&atmosphere::Tables,
+                   world:&Planet,film_table:&[f32;1536],rgb:&mut [u8],
+                   weather:Option<&atmosphere::Weather<'_>>) -> bool {
+    render_observed(assets,view,tables,world,film_table,rgb,weather,false)
+}
+
+pub fn render_observed(assets:&survey::Assets,view:&survey::View,tables:&atmosphere::Tables,
+                   world:&Planet,film_table:&[f32;1536],rgb:&mut [u8],
+                   weather:Option<&atmosphere::Weather<'_>>,observe:bool) -> bool {
+    if view.y0>=view.y1 || view.y1>survey::HEIGHT || rgb.len()!=(view.y1-view.y0)*survey::ROW {return false;}
+    let mut at=0usize;
+    for y in view.y0..view.y1 {
+        let span=world.row(y as i32);
+        let row=begin_row(survey::WIDTH as i32,survey::HEIGHT as i32,view.tan,view.forward,view.right,view.up,y as i32);
+        for packet in 0..survey::WIDTH/16 {
+            let x=(16*packet) as i32;
+            let (d,width)=rays(row,x);
+            if observe && (x==0 || x==960 || x==1904) {
+                for lane in [0usize,15usize] {
+                    eprintln!("PHUV {} {} {} {} {} {}",x+lane as i32,y,
+                        d.x[lane].to_bits(),d.y[lane].to_bits(),d.z[lane].to_bits(),width[lane].to_bits());
+                }
+            }
+            let sky=|| background(assets,view,d,width);
+            let color=if bounds::packet(span,x) {
+                match world.paint_at_with(tables,d,width,x,y as i32,sky,weather){
+                    Some(pixel)=>pixel,None=>return false
+                }
+            }else{sky()};
+            if !film::film(color,x as u32,y as u32,&view.iris,film_table,&mut rgb[at..at+48],16) {return false;}
+            at+=48;
+        }
+    }
+    true
+}
+
+struct Pilot {
+    state:motion::State, boot:motion::State, lens:f64, body:usize,
+}
+
+// A single-body survey keeps the launch world while the normal spatial
+// packet switches to open-space precision above the 1.7 Mm shell.
+pub fn aim(state:&motion::State,params:&[f64],body:usize,wire:&mut [u8]) -> bool {
+    if body>=bounds::WORLD.len() || motion::camera(state,params,wire)!=736 {return false;}
+    let near=survey::number(wire,708).to_bits() as i32;
+    if near<0 {
+        let c=bounds::WORLD[body].pos;
+        let pos=[c.x as f64,c.y as f64,c.z as f64];
+        wire[708..712].copy_from_slice(&(body as i32).to_le_bytes());
+        for i in 0..3 {
+            let start=712+8*i;
+            wire[start..start+8].copy_from_slice(&(state[i]-pos[i]).to_le_bytes());
+        }
+    }
+    true
+}
+
+fn double(input:&[u8],slot:usize) -> f64 {
+    let i=slot*8;
+    f64::from_bits(u64::from_le_bytes([input[i],input[i+1],input[i+2],input[i+3],
+        input[i+4],input[i+5],input[i+6],input[i+7]]))
+}
+
+impl Pilot {
+    fn read(stream:&mut io::Stdin,query:&mut [u8;908]) -> Option<Pilot> {
+        let mut raw=[0u8;256];
+        if stream.read_exact(query).is_err() || stream.read_exact(&mut raw).is_err(){return None;}
+        let lens=survey::number(query,12);
+        if !(lens>0.0 && lens<=0.55){return None;}
+        let body=survey::number(query,708).to_bits() as usize;
+        if body>=bounds::WORLD.len() || body==1 {return None;}
+        let mut state=[0.0f64;32];
+        for i in 0..32 {state[i]=double(&raw,i);}
+        Some(Pilot{state,boot:state,lens:lens as f64,body})
+    }
+
+    fn advance(&mut self,stream:&mut io::Stdin,query:&mut [u8;908]) -> bool {
+        let mut raw=[0u8;56];
+        if stream.read_exact(&mut raw).is_err(){return false;}
+        let mut controls=[0.0f64;6];
+        for i in 0..6 {controls[i]=double(&raw,i);}
+        let flags=controls[5] as u32;
+        if flags & motion::RESET!=0 {
+            self.state=self.boot;
+            controls[5]=(flags & !motion::RESET) as f64;
+        }
+        let clock=double(&raw,6);
+        self.state=flight_ground::step(self.state,controls,self.body,clock);
+        let params=[survey::WIDTH as f64,survey::HEIGHT as f64,clock,
+            -1.0,0.0,1.0,0.0,1.0,self.lens];
+        aim(&self.state,&params,self.body,&mut query[..736])
+    }
+}
+
+pub fn serve() {
+    let mut args=std::env::args();
+    let _program=args.next();
+    let mut native=false;
+    let mut flight=false;
+    if let Some(mode)=args.next() {
+        native=mode.as_str()=="--native-ground" || mode.as_str()=="--native-play-ground";
+        flight=mode.as_str()=="--play-ground" || mode.as_str()=="--native-play-ground";
+        if !native && !flight && mode.as_str()!="--ground" {return;}
+        if args.next().is_some() {return;}
+    }
+    let mut stream=io::stdin();
+    let mut out=io::stdout();
+    let assets=if native {survey::initialize()}else{survey::read_assets(&mut stream)};
+    let assets=match assets {Some(a)=>a,None=>return};
+    let tables=atmosphere::Tables::new(&shadow::Spectrum::new());
+    let film_table=film::make_table();
+    let mut query=[0u8;908];
+    let mut pilot=if flight {Pilot::read(&mut stream,&mut query)}else{None};
+    if flight && pilot.is_none(){return;}
+    let mut buffer=vec![0u8;8+survey::HEIGHT*survey::ROW];
+    let mut previous=[0u8;736];
+    let mut active=None;
+    loop {
+        if let Some(p)=pilot.as_mut() {
+            if !p.advance(&mut stream,&mut query){return;}
+        }else if stream.read_exact(&mut query).is_err(){return;}
+        let view=match survey::view(&query){Some(v)=>v,None=>return};
+        if flight && (out.write_all(&query[..736]).is_err() || out.flush().is_err()){return;}
+        let n=(view.y1-view.y0)*survey::ROW;
+        let packet=&mut buffer[..8+n];
+        let start=Instant::now();
+        // A second strip of the same view shares the immutable dome and
+        // radial terrain profile. Lens, shutter and clock are in these
+        // 736 bytes. Strip bounds and film response remain independent.
+        if active.is_none() || previous[..]!=query[..736] {
+            active=Planet::new(&query,&tables);
+            previous.copy_from_slice(&query[..736]);
+        }
+        let Some(world)=active.as_ref() else {return;};
+        if !render(&assets,&view,&tables,world,&film_table,&mut packet[8..]){return;}
+        let ns=start.elapsed().as_nanos() as u64;
+        packet[..8].copy_from_slice(&ns.to_le_bytes());
+        if out.write_all(packet).is_err() || out.flush().is_err(){return;}
+    }
+}

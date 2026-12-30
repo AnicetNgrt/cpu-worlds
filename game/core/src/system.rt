@@ -1,0 +1,115 @@
+// Observer and destination coordinates. Keep the high-precision eye for the pilot's
+// local world. Far worlds share the same detector, clock and pupil.
+use crate::{atmosphere,bounds,haze,terrain,town};
+use crate::math::*;
+use core::simd::prelude::*;
+
+pub struct Chart {
+    worlds:Vec<Box<terrain::Planet>>,
+    rotations:Vec<bounds::Rotation>,
+    giant:usize,
+}
+
+pub struct Layer<'a> {
+    world:&'a terrain::Planet,
+    spans:Vec<bounds::Bounds>,
+    rotation:bounds::Rotation,
+    weather:Option<atmosphere::Weather<'a>>,
+    town:Option<town::Town<'a>>,
+}
+
+pub struct View<'a> {
+    layers:Vec<Layer<'a>>,giant:usize,tables:&'a atmosphere::Tables,
+}
+
+impl Chart {
+    pub fn new(camera:&[u8],charts:&bounds::Family,tables:&atmosphere::Tables,history:Option<haze::History<'_>>)->Option<Chart> {
+        Self::lit(camera,charts,tables,history,atmosphere::fixed())
+    }
+    pub fn lit(camera:&[u8],charts:&bounds::Family,tables:&atmosphere::Tables,history:Option<haze::History<'_>>,
+               mode:atmosphere::Mode)->Option<Chart> {
+        if camera.len()<736 {return None;}
+        let near=crate::window::u32_at(camera,708) as i32;
+        let projected=bounds::project_all(&charts.views,charts.enabled,0,charts.views[1].h);
+        let mut rotations=Vec::new();
+        let mut worlds=Vec::new();
+        let mut giant=0usize;
+        // The enclosing spheres are sorted by squared eye distance minus
+        // radius squared. Traverse back-to-front, inserting the entire
+        // pressure/ring system at the annulus order, as in scene.cpp.
+        for n in 0..projected.count as usize {
+            let item=projected.bodies[projected.count as usize-1-n];
+            if item.id==1 {continue;}
+            if item.order>=projected.ring.order {giant+=1;}
+            let body=bounds::WORLD[item.id as usize].pos;
+            let id=item.id as usize;
+            let position=charts.views[id].pos;
+            let mut wire=atmosphere::chart_wire(camera,charts,id);
+            rotations.push(charts.lens[id]);
+            wire[708..712].copy_from_slice(&item.id.to_le_bytes());
+            if item.id==near {
+                wire[712..736].copy_from_slice(&camera[712..736]);
+            } else {
+                let eye=[position.x as f64-body.x as f64,position.y as f64-body.y as f64,
+                         position.z as f64-body.z as f64];
+                for i in 0..3 {
+                    let at=712+8*i;
+                    wire[at..at+8].copy_from_slice(&eye[i].to_bits().to_le_bytes());
+                }
+            }
+            let world=terrain::Planet::lit(&wire,tables,history,mode)?;
+            worlds.push(Box::new(world));
+        }
+        Some(Chart{worlds,giant,rotations})
+    }
+
+    pub fn view<'a>(&'a self,tables:&'a atmosphere::Tables,history:Option<haze::History<'a>>,
+                    ground:&'a town::Ground,view:&crate::survey::View)->View<'a> {
+        let mut layers=Vec::new();
+        for world in &self.worlds {
+            let weather=history.map(|h|world.frame.weather(tables,h));
+            let town=town::Town::at(world,tables,ground,view);
+            let mut spans=Vec::with_capacity(view.y1);
+            for y in 0..view.y1 {spans.push(world.row(y as i32));}
+            let rotation=self.rotations[layers.len()];
+            layers.push(Layer{world,weather,town,spans,rotation});
+        }
+        View{layers,giant:self.giant,tables}
+    }
+}
+
+impl<'a> View<'a> {
+    pub fn count(&self)->usize {self.layers.len()}
+
+    pub fn paint(&self,x:i32,y:i32,d:V,width:F,sky:V,
+                 mut gas:impl FnMut(V,F)->(V,F),opaque:impl Fn(V,F)->(V,F))->Option<V> {
+        let mut color=sky;
+        let mut depth=f(atmosphere::FAR);
+        let mut foreground=false;
+        for i in 0..=self.layers.len() {
+            if i==self.giant {
+                if i==self.layers.len() {
+                    (color,depth)=opaque(color,depth);
+                    foreground=true;
+                }
+                (color,depth)=gas(color,depth);
+            }
+            if i==self.layers.len() {break;}
+            let layer=&self.layers[i];
+            if !bounds::packet(layer.spans[y as usize],x) {continue;}
+            let last=i+1==self.layers.len() && self.giant<=i;
+            let (lit,t)=layer.world.paint_overlays_with(self.tables,bounds::turn_ray(layer.rotation,d),width,x,y,||color,
+                |id,ray,w,c,z,a|match layer.town.as_ref() {
+                    Some(city)=>city.paint(id,ray,w,c,z,a),
+                    None=>Some((c,z,a)),
+                },
+                |surface,hit|if last {opaque(surface,hit.simd_min(depth))} else {(surface,hit)},
+                layer.weather.as_ref())?;
+            color=lit;
+            depth=depth.simd_min(t);
+            foreground|=last;
+        }
+        if !foreground {color=opaque(color,depth).0;}
+        Some(color)
+    }
+}

@@ -1,0 +1,365 @@
+// Refine each activated polar interval in increasing radius and retain
+// its visible uphill segments. An elevation maximum is enough to find
+// the silhouette but is not the first contact of every lower ray.
+struct Fine {
+    int increment;
+    const float ascent=fineRidges()?3.f:.75f; // steepest rise a crest between two samples may have
+    static constexpr int parts=4096;
+    struct Knot{float y0,y1,t0,t1;};
+    struct Strip{
+        std::vector<Knot> knots;
+        float low=0,high=0;
+        // Merge consecutive ascending segments when the chord is within
+        // a small fraction of a detector pixel at every old endpoint.
+        // Never bridge a gap between disjoint visible pieces.
+        inline void save(Knot mark,float tolerance){
+            if(!knots.empty()&&knots.back().t1==mark.t0&&knots.back().y1==mark.y0){
+                auto& prev=knots.back();
+                float d=mark.t1-prev.t0,g=mark.y1-prev.y0;
+                if(d>0&&g>=low*d&&g<=high*d){
+                    prev.t1=mark.t1;
+                    prev.y1=mark.y1;
+                    low=std::max(low,(g-tolerance)/d);
+                    high=std::min(high,(g+tolerance)/d);
+                    return;
+                }
+            }
+            float d=1.f/std::max(1.e-10f,mark.t1-mark.t0),g=mark.y1-mark.y0;
+            low=(g-tolerance)*d;
+            high=(g+tolerance)*d;
+            knots.push_back(mark);
+        }
+    };
+    // Each strip has a single publisher. Separate tiers keep earlier
+    // ranges readable while another worker builds a more distant tier.
+    alignas(64) mutable Strip spine[tiers][spokes];
+    mutable F prior[groups];
+    // Retain just the rows whose visible edge rises above the coarse
+    // profile. The surrounding frame, its light, current and wake are
+    // not retained. Every phase owns its own row and illumination arrays.
+    struct Raised {int offset; float edge[lanes];};
+    struct Changes {
+        std::once_flag ready;
+        std::vector<Raised> rows;
+    };
+    std::unique_ptr<Changes[]> changes;
+    explicit Fine(int factor,bool share):increment(parts/factor){
+        if(share)changes=std::make_unique<Changes[]>(tiers*groups);
+    }
+    // The terrain filters use distance along a ray. Horizontal
+    // distance on the reference sphere can be much smaller when
+    // looking down a mountainside. Recover slant range by radius.
+    inline F sample(const Horizon& h,V p,F t,F z,F y)const{
+        F r=h.frame.r;
+        F along=sqrtF(hi(1.e-10f,1-sq(y)));
+        F denom=along*(1+z/r)-y*(t/r);
+        F x=t*(h.frame.eye/r)/hi(.00001f,denom);
+        return h.pressure.sampleBed(h.frame,p,x,hi(.00001f,x*h.key.projection));
+    }
+    struct Interval {
+        using Mask=decltype(F(0)<F(1));
+        const Horizon& h;
+        const Fine& domain;
+        Strip* strips;
+        V tangent,up;
+        F start,end,cutoff,best;
+        inline void offer(F a,F b,F u,F v,Mask allowed){
+            auto fresh=allowed&(v>hi(cutoff,best));
+            if(!any(fresh))return;
+            F record=sel(fresh,1,0);
+            float tolerance=h.key.projection*.072f;
+            for(int j=0;j<lanes;++j)if(record.v[j]>0){
+                Knot mark{u.v[j],v.v[j],a.v[j],b.v[j]};
+                strips[j].save(mark,tolerance);
+            }
+            best=sel(fresh,v,best);
+        }
+        __attribute__((noinline)) void visit(int p,int q,F a,F b,F u,F v,Mask allowed,F room=1.f){
+            F lowest=hi(cutoff,best);
+            if(q-p<=domain.increment){
+                offer(a,b,u,v,allowed);
+                return;
+            }
+            // This rise allowance budgets extra probes near sharp
+            // crests. It never removes the original terrain samples.
+            F reach=(b-a)*domain.ascent/hi(.00001f,b);
+            auto active=allowed&((hi(u,v)+reach)>lowest)&(lowest<h.key.lens.upper);
+            if(!any(active))return;
+            int k=(p+q)>>1;
+            F t=mix(end,start,float(parts-k)*(1.f/parts));
+            F dz=h.sag(t);
+            V dp=tangent*t+up*dz;
+            F y=lo(h.key.lens.upper,hi(h.key.lens.lower,(u+v)*.5f));
+            F delta=domain.sample(h,dp,t,dz,y);
+            F jac=1+(delta+h.frame.level)*(1/h.frame.r);
+            F radial=t*jac,gap=(delta-h.frame.clearance)+dz*jac;
+            F elevation=gap/sqrtF(sq(radial)+sq(gap));
+            // Once the original cell has been subdivided, stop on a
+            // near-linear segment. A resolvable crest must retain its
+            // full support even when the end-to-end span is short.
+            if(q-p<=parts/16){
+                const float pitch=h.key.projection,tolerance=.09f*pitch;
+                F error=absF(elevation-(u+v)*.5f);
+                auto rising=(elevation>u)&(v>elevation);
+                auto falling=(elevation<u)&(v<elevation)&(u<lowest);
+                auto smooth=active&(rising|falling)&((b-a)<t*(6.f*pitch))&(error<tolerance);
+                if(h.frame.id==0){
+                    // Admit detail as the chord outgrows its detector
+                    // support or error tolerance. A midpoint outside
+                    // the endpoints by one tolerance has full weight.
+                    F span=(b-a)/hi(1.e-10f,t*(6.f*pitch));
+                    F curve=error/hi(1.e-10f,F(tolerance));
+                    F slope=4.f*error/hi(1.e-10f,absF(v-u)+2.f*tolerance);
+                    room=lo(room,ease(sat(hi(hi(span,curve),slope)-1.f)));
+                    // No remaining residual means all descendants lie
+                    // on this angular chord. Record it only once.
+                    smooth=active&(room<1.e-8f);
+                }
+                if(any(smooth)){
+                    offer(a,b,u,v,smooth);
+                    active=active&(sel(smooth,0,1)>0);
+                    if(!any(active))return;
+                }
+            }
+            if(h.frame.id==0){
+                // A new leaf starts on the parent angular line. All
+                // descendants inherit the support of an opening chord.
+                if(q-p==2*domain.increment){
+                    const float density=fineRidges()?.0156f:.0015f;
+                    const float parentPitch=(parts/(q-p))*h.key.projection;
+                    const float birth=std::clamp(2.f*(1.f-parentPitch/density),0.f,1.f);
+                    room=lo(room,birth*birth*(3.f-2.f*birth));
+                }
+                elevation=sel(room<1.f,mix((u+v)*.5f,elevation,room),elevation);
+            }
+            visit(p,k,a,t,u,elevation,active,room);
+            visit(k,q,t,b,elevation,v,active,room);
+        }
+    };
+    void merge(const Horizon& h,int begin,int limit,int column,F base,F scale,V tangent,F initial,int group,int part)const{
+        auto buildRows=[&](Changes* result){
+            build(h,begin,limit,column,base,scale,tangent,initial,group,part,result);
+        };
+        if(!changes){buildRows(nullptr);return;}
+        auto& range=changes[part*groups+group];
+        bool owner=false;
+        std::call_once(range.ready,[&](){buildRows(&range);owner=true;});
+        if(!owner)for(const auto& row:range.rows)
+            std::memcpy(h.samples.get()+row.offset,row.edge,sizeof row.edge);
+    }
+    // The visibility test interpolates across spoke groups. Reproduce
+    // the adjacent group's coarse pressure at this same world row. A
+    // refined profile can only raise that elevation. Never wait for a
+    // neighbour while publishing our own rows.
+    bool over(const Horizon& h,int group,int row,int lane,float ceiling)const{
+        if(group<0||group>=groups)return true;
+        F q;
+        for(int i=0;i<lanes;i++)q.v[i]=h.key.lens.sample(group*lanes+i);
+        F x=absF(q-2)-1,y=sel(q>3,q-4,1-absF(q-1));
+        V tangent=norm(V(h.a)*x+V(h.b)*y),up(h.frame.up);
+        F ax=absF(tangent.x),ay=absF(tangent.y),az=absF(tangent.z);
+        F dominant=hi(hi(ax,ay),az);
+        F side=sel(ax<dominant,sel(ay<dominant,sel(tangent.z<0,5,4),sel(tangent.y<0,3,2)),sel(tangent.x<0,1,0));
+        F t=h.extent(h.gather(h.lattice,side*(steps+1)+row)*(1.f/dominant));
+        F dz=h.sag(t);
+        F delta=sample(h,tangent*t+up*dz,t,dz,F((h.key.lens.lower+h.key.lens.upper)*.5f));
+        F jac=1+(delta+h.frame.level)*(1/h.frame.r);
+        F u=t*jac,v=(delta-h.frame.clearance)+dz*jac;
+        F elevation=v/sqrtF(sq(u)+sq(v));
+        return elevation.v[lane]>ceiling;
+    }
+    // A chain of ascending segments may still extend an earlier
+    // visible knot even after the profile clears the detector.
+    bool sealed(const Horizon& h,Strip* strips,int group,int row,F radius,float ceiling)const{
+        for(int lane=0;lane<lanes;lane++){
+            const auto& marks=strips[lane].knots;
+            if(marks.empty()||marks.back().y1<=ceiling)return false;
+            if(marks.back().y0<=ceiling&&marks.back().t1>=radius.v[lane])return false;
+        }
+        return over(h,group-1,row,lanes-1,ceiling)&&over(h,group+1,row,0,ceiling);
+    }
+    void build(const Horizon& h,int begin,int limit,int column,F base,F scale,V tangent,F initial,int group,int part,Changes* result)const{
+        auto radius=[&](int i){return h.extent(gather(h.lattice,base+i)*scale);};
+        F edge=initial,previous=part?prior[group]:initial,t0=radius(begin-1);
+        auto* next=spine[part]+group*lanes;
+        for(int i=begin;i<=limit;i++){
+            // Later maxima cannot affect this camera once the entire
+            // group is above its most elevated ray.
+            if(all(edge>h.key.lens.upper))break;
+            // Only the last tier can end here. Retain all coarse
+            // pressures, including those used for direct light.
+            if(part+1==h.levels&&i>begin&&!(i%8)&&all(edge>h.key.lens.ceiling)&&
+                sealed(h,next,group,i-1,t0,h.key.lens.ceiling))break;
+            int at=column+stripe*(i-h.firstSample+1);
+            F raw=_mm512_loadu_ps(h.samples.get()+at);
+            F t1=radius(i);
+            F gate=hi(edge,h.key.lens.lower);
+            F reach=(t1-t0)*ascent/hi(.00001f,t1);
+            if(i!=h.firstSample&&any((hi(previous,raw)+reach)>gate)){
+                Interval cell{h,*this,next,tangent,V(h.frame.up),t0,t1,gate,F(-1)};
+                cell.visit(0,parts,t0,t1,previous,raw,edge<h.key.lens.upper);
+                if(any(cell.best>raw)){
+                    _mm512_storeu_ps(h.samples.get()+at,hi(raw,cell.best).v);
+                    if(result){
+                        auto& row=result->rows.emplace_back();
+                        row.offset=at;
+                        std::memcpy(row.edge,h.samples.get()+at,sizeof row.edge);
+                    }
+                }
+                edge=hi(edge,cell.best);
+            }
+            edge=hi(edge,raw);
+            previous=raw;
+            t0=t1;
+        }
+        prior[group]=previous;
+    }
+    // A crossing is valid from the preceding maximum (inclusive)
+    // up to this rise's endpoint (exclusive). Keep the last left
+    // and right results only within one detector packet. A missed
+    // crossing covers the tail after all tiers were acquired.
+    struct Crossing {
+        int spoke=-1;
+        float lower=0.f;
+        const Knot* mark=nullptr;
+        bool covers(int index,float y)const{
+            return spoke==index&&y>=lower&&(!mark||y<mark->y1);
+        }
+    };
+    inline Crossing rise(const Horizon& h,int index,int part,float y)const{
+        float lower=-2.f;
+        for(int i=0;i<h.levels;++i){
+            if(i>part)h.ready(index/lanes,i);
+            const auto& row=spine[i][index].knots;
+            if(row.empty())continue;
+            if(row.back().y1<=y){
+                lower=std::max(lower,row.back().y1);
+                continue;
+            }
+            const auto* start=row.data();
+            auto* p=std::upper_bound(start,start+row.size(),y,[](float a,const Knot& b){return a<b.y1;});
+            if(p>start)lower=std::max(lower,p[-1].y1);
+            return {index,lower,p};
+        }
+        return {index,lower,nullptr};
+    }
+    inline const Knot* rim(int index,int last)const{
+        for(int i=last;i>=0;--i){
+            const auto& strip=spine[i][index].knots;
+            if(!strip.empty())return &strip.back();
+        }
+        return nullptr;
+    }
+    __attribute__((noinline)) void contact(const Horizon& h,int part,F ix,F j,F weight,F y,F tangent,F alpha,
+                                          F& t0,F& t1,F& guess,F& drop,F scale,F& fraction)const{
+        Crossing past,next;
+#ifdef __AVX512F__
+        alignas(64) Knot first[lanes]{},second[lanes]{};
+        unsigned touched=0;
+#else
+        F p=0,q=0,u=0,v=0,live=0;
+#endif
+        for(int i=0;i<lanes;i++){
+            // The interval before the first sampled radius has no
+            // refined knots. Its initial vertical estimate is the only
+            // bracket that includes a near-nadir surface contact.
+            if(alpha.v[i]<=0.f||t0.v[i]<=0.f)continue;
+            // The interpolated edge certifies coverage. A lower
+            // neighbour can still reach this ray in a later tier.
+            // Resolve each missing contact on its own immutable
+            // spoke before deciding that only one side contributes.
+            auto crossing=[&](int spoke){
+                float target=y.v[i];
+                if(past.covers(spoke,target))return past;
+                if(next.covers(spoke,target))return next;
+                return rise(h,spoke,part,target);
+            };
+            Crossing left=crossing(int(ix.v[i])),right=crossing(int(j.v[i]));
+            past=left;next=right;
+            auto* a=left.mark;
+            auto* b=right.mark;
+            if(!a&&!b){
+                // If only the lower edge of the detector is covered,
+                // shade the last visible slope, never the empty tail.
+                a=rim(int(ix.v[i]),h.levels-1);
+                b=rim(int(j.v[i]),h.levels-1);
+                if(!a&&!b)continue;
+            }
+            if(!a)a=b;
+            if(!b)b=a;
+#ifdef __AVX512F__
+            first[i]=*a;
+            second[i]=*b;
+            touched|=1u<<i;
+#else
+            float w=weight.v[i];
+            // Two different ridges can cross in silhouette. Never
+            // place a contact in the empty valley between them.
+            float limit=8.f*std::max(a->t1-a->t0,b->t1-b->t0);
+            if(std::abs(a->t0-b->t0)>limit)w=w<.5f?0.f:1.f;
+            p.v[i]=a->t0+(b->t0-a->t0)*w;
+            q.v[i]=a->t1+(b->t1-a->t1)*w;
+            u.v[i]=a->y0+(b->y0-a->y0)*w;
+            v.v[i]=a->y1+(b->y1-a->y1)*w;
+            live.v[i]=1;
+#endif
+        }
+#ifdef __AVX512F__
+        if(!touched)return;
+        // The four floats of a crossing are contiguous. Unpack four
+        // records together after finishing the ordered strip searches.
+        static_assert(sizeof(Knot)==4*sizeof(float)&&lanes==16);
+        auto unpack=[](const Knot* row,F& u,F& v,F& p,F& q){
+            const I lo=_mm512_setr_epi32(0,4,8,12,16,20,24,28,1,5,9,13,17,21,25,29);
+            auto chunk=[&](int i){
+                __m512 s;
+                std::memcpy(&s,row+i,sizeof(s));
+                return s;
+            };
+            auto pairs=[&](I key,F& a,F& b){
+                __m512 l=_mm512_permutex2var_ps(chunk(0),key,chunk(4));
+                __m512 r=_mm512_permutex2var_ps(chunk(8),key,chunk(12));
+                a=F(_mm512_shuffle_f32x4(l,r,_MM_SHUFFLE(1,0,1,0)));
+                b=F(_mm512_shuffle_f32x4(l,r,_MM_SHUFFLE(3,2,3,2)));
+            };
+            pairs(lo,u,v);
+            pairs(addi(lo,ivec(2)),p,q);
+        };
+        F p,q,u,v;
+        unpack(first,u,v,p,q);
+        F live=sel(__mmask16(touched),1,0);
+        F p1,q1,u1,v1;
+        unpack(second,u1,v1,p1,q1);
+        // Keep disjoint silhouettes on the selected ridge.
+        F limit=8.f*hi(q-p,q1-p1);
+        F w=sel(absF(p-p1)>limit,sel(weight<.5f,0.f,1.f),weight);
+        p=mix(p,p1,w);
+        q=mix(q,q1,w);
+        u=mix(u,u1,w);
+        v=mix(v,v1,w);
+#else
+        if(!any(live>0))return;
+#endif
+        // A radial plane was intersected on the reference sphere.
+        // Project it to the actual ray. A fixed sea-level scale can
+        // move a steep highland encounter by kilometres near the limb.
+        F radius=h.frame.r;
+        auto at=[&](F axis){
+            F jac=1+(h.frame.clearance+h.frame.level)/radius;
+            F denom=tangent*(1+h.sag(axis)/radius)-y*(axis/radius);
+            return axis*jac/hi(1.e-6f,denom);
+        };
+        F x0=at(p),x1=at(q);
+        F f=sat((y-u)/hi(1.e-10f,v-u));
+        F fall=(v-u)*x1/hi(1.e-8f,sq(tangent)*(x1-x0));
+        auto use=(live>0)&(x1>x0);
+        // Relighting and reflected rays still use the world lattice.
+        // Recover the location of this crossing on its original cell.
+        F rank=sat((mix(p,q,f)*scale-t0)/hi(1.e-7f,t1-t0));
+        fraction=sel(use,rank,fraction);
+        guess=sel(use,mix(x0,x1,f),guess);
+        t0=sel(use,x0,t0);t1=sel(use,x1,t1);
+        drop=sel(use,fall,drop);
+    }
+};
+std::shared_ptr<Fine> detail;

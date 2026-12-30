@@ -1,0 +1,236 @@
+// Static Pelagos. Atlas, weather and terraces are common to every camera.
+use crate::{atmosphere,bounds,channels,fields,geology,height,horizon,lithosphere,shoal,surface,umbra,water_lighting};
+use crate::math::*;
+use crate::isles;
+use std::sync::{Arc,OnceLock};
+
+// The 129x129 fan table owns the process lifetime of the static plates.
+// Scratch drainage data is temporary. No terrain asset files are required.
+pub fn plates() -> Option<height::Plates<'static>> {
+    if let Some(charts)=crate::physical::active() {return Some(charts.survey);}
+    static TABLE:OnceLock<Option<height::Plates<'static>>>=OnceLock::new();
+    *TABLE.get_or_init(||{
+        let base=height::Plates::legacy(&lithosphere::atlas().datum)?;
+        let rows=vec![0u32;height::FAN_SIZE].leak();
+        let mut scratch=vec![0i32;height::DRAINAGE_SCRATCH];
+        base.with_terraces(rows,&mut scratch)
+    })
+}
+
+struct Climate {
+    weather:surface::Annual,
+    trees:surface::CrownTable,
+}
+
+// Keep the dry atlas shared with Cinder. Pelagos alone uses this overlay,
+// for both the pilot's clearance and every rendering pass.
+pub fn island_plates() -> Option<height::Plates<'static>> {
+    let map=plates()?;
+    // The survey uses the original annual vegetation map.
+    let map=if warm_shore() {map.with_warm_beach(surface::seasonal())}else{map};
+    Some(match isles::active() {
+        Some(chart)=>map.with_isles(chart),
+        None=>map,
+    })
+}
+
+fn warm_shore() -> bool {
+    static ACTIVE:OnceLock<bool>=OnceLock::new();
+    *ACTIVE.get_or_init(||std::env::var("PERI_WARM_BEACH").ok()
+        .map_or(false,|s|!s.is_empty() && !s.starts_with('0')))
+}
+
+fn island_material() -> Option<&'static isles::Chart> {
+    static EMPTY:OnceLock<isles::Chart>=OnceLock::new();
+    match isles::active() {
+        Some(chart)=>Some(chart),
+        None if warm_shore()=>Some(EMPTY.get_or_init(isles::Chart::default)),
+        None=>None,
+    }
+}
+
+static ANNUAL:OnceLock<Climate>=OnceLock::new();
+
+fn climate() -> &'static Climate {
+    ANNUAL.get_or_init(|| {
+        let atlas=lithosphere::atlas();
+        let weather=surface::annual(|[x,y,z],r|atlas.adjust(x,y,z,r),
+            |k,p,previous|fields::setup(0,k,p,previous,[0.0;3]).height);
+        Climate{weather,trees:surface::crown_table()}
+    })
+}
+
+pub struct Sea {
+    pub map:geology::MappedSea<'static>,
+    rivers:channels::Atlas<'static>,
+    motion:water_lighting::Motion,
+    islands:Option<&'static isles::Chart>,
+    shoal:Option<shoal::Chart<'static>>,
+    relief:geology::Highlands,
+    air:&'static Climate,
+    phase:surface::SeaPhase,
+    shade:umbra::Chart,
+}
+
+// Each planetary light page has its own double-precision anchor. Keep
+// coarser pages outside the watershed shell, as in the direct S9 solver.
+struct Relief {
+    view:height::Camera,
+    chart:height::Location,
+    plates:height::Plates<'static>,
+    rivers:channels::Atlas<'static>,
+}
+
+impl umbra::Bed for Relief {
+    fn elevation(&self) -> f64 {self.view.frame.surface}
+    fn sample(&self,p:V,t:F,width:F) -> F {
+        height::pelagos_channel_contact(&self.view,&self.chart,&self.plates,
+            p,t,width,f(1.0),false,&self.rivers).0.bed
+    }
+}
+
+struct Shore<'a> {
+    sea:&'a Sea,
+    horizon:&'a horizon::Horizon,
+}
+
+impl surface::PelagosCoast for Shore<'_> {
+    fn profile(&self,group:usize) -> surface::CoastProfile {
+        self.horizon.broad().profile(group,|dp,t,pitch|self.sea.radial(dp,t,pitch))
+    }
+    fn axes(&self) -> (V,V) {self.horizon.axes()}
+    fn global_azimuth(&self,az:F) -> F {self.horizon.global_azimuth(az)}
+    fn breaker(&self,w:surface::Waves<'_>,n:V,delta:F,bed:V) -> surface::Breaker {
+        match &self.sea.shoal {
+            Some(chart)=>chart.breaker(w,n,delta,bed),
+            None=>surface::breaker(w,n,delta,bed,f(1.42)),
+        }
+    }
+}
+
+impl Sea {
+    pub fn new(frame:&atmosphere::Frame,shutter:[f32;3]) -> Option<Sea> {
+        if frame.charts.enabled&1==0 {return None;}
+        let eye=frame.eye(0);
+        let camera=frame.charts.views[0];
+        let plates=island_plates()?;
+        let islands=island_material();
+        let rivers=channels::Atlas::new(height::pelagos_point(eye),plates);
+        let (view,chart)=height::pelagos_channel_camera(eye,camera.tan_half,camera.h,&plates,&rivers);
+        let survey=geology::Survey::from_view(frame,view,false);
+        let map=geology::MappedSea{survey,chart,plates};
+        let relief=geology::Highlands::new(&map.survey,false)?;
+        let view=&map.survey.view;
+        let mut phase=surface::sea_phase(eye,frame.camera.seconds,shutter,&relief.chart);
+        phase.ground(eye,view.frame.surface,view.clearance,&fields::BASIS,&fields::WAVELENGTH);
+        // Share the map across viewers, but contract the sea at this camera's epoch.
+        static BANK:OnceLock<Arc<shoal::Bank<'static>>>=OnceLock::new();
+        let bank=BANK.get_or_init(||shoal::Bank::new(plates));
+        let shoal=shoal::prepare_shared(view,bank.clone(),&phase);
+        let motion=water_lighting::Motion::new(view,&phase);
+        let shade=umbra::Chart::timed(&map.survey,0,eye,frame);
+        Some(Sea{map,rivers,motion,islands,shoal,relief,air:climate(),phase,shade})
+    }
+
+    pub fn radial(&self,dp:V,t:F,pitch:F) -> F {
+        let map=&self.map;
+        height::pelagos_radial_bed(&map.survey.view,&map.chart,&map.plates,dp,t,pitch,&self.rivers)
+    }
+
+    // Keep the final flow returned by the same height solve that determined
+    // the visible contact. A second query could miss its footprint or slope.
+    pub fn trace(&self,d:V,width:F,trans:F,horizon:Option<bounds::Bracket>)
+        -> Option<(geology::Contact,height::Flow)> {
+        self.trace_at(d,width,trans,horizon,None)
+    }
+
+    pub fn trace_at(&self,d:V,width:F,trans:F,horizon:Option<bounds::Bracket>,
+                    skyline:Option<&horizon::Horizon>) -> Option<(geology::Contact,height::Flow)> {
+        let map=&self.map;
+        let mut flow=None;
+        let shore=skyline.map(|horizon|Shore{sea:self,horizon});
+        let coast=shore.as_ref().map(|q|q as &dyn surface::PelagosCoast);
+        let contact=map.survey.cull(d,width,trans,|| {
+            let (mut hit,water)=height::pelagos_channel_water_trace(&map.survey.view,&map.chart,
+                &map.plates,d,width,horizon,&self.rivers,&self.motion);
+            water_lighting::contact_with(&map.survey.view,d,&mut hit,&water,
+                &self.phase,&self.relief.chart,coast);
+            flow=Some(water);
+            hit
+        })?;
+        Some((contact,flow?))
+    }
+
+    // Retain the dry contact adapter for callers using MappedSea::trace.
+    pub fn material(&self,tables:&atmosphere::Tables,contact:geology::Contact) -> Option<V> {
+        self.flowing(tables,contact,&height::Flow::zero())
+    }
+
+    pub fn flowing(&self,tables:&atmosphere::Tables,contact:geology::Contact,
+                   flow:&height::Flow) -> Option<V> {
+        self.illuminated(tables,contact,flow,None,None)
+    }
+
+    pub fn illuminated(&self,tables:&atmosphere::Tables,contact:geology::Contact,
+                       flow:&height::Flow,interval:Option<horizon::Interval>,
+                       skyline:Option<&horizon::Horizon>) -> Option<V> {
+        let (water,stream)=channels::material(flow);
+        let (bed,hill)=self.relief.shape(contact,water);
+        let rock=surface::PelagosMountain{chart:&self.relief.chart,near:self.relief.camera,
+            bed,inundation:hill.inundation};
+        let mut a=height::material_packet(&contact.hit,contact.d,contact.width);
+        if let Some(h)=interval {a[20]=h.light;a[21]=h.az;a[22]=h.rank;}
+        let dome=self.map.survey.dome.as_ref().map(|d|d as &dyn surface::PelagosDome);
+        let lamps=self.map.survey.lamps;
+        let water=&lithosphere::atlas().water;
+        let solar=|h,kd|tables.sea.gas.both(h,kd,f(-1.0),false,0.0,0.0).0;
+        let light=if skyline.is_some() {
+            let light=surface::pelagos_rays(lamps,&a,rock,contact.hit.field.lake.head,1.0,
+                |coverage,film| {
+                    let (vis,open,hit)=self.shade.receiver(&self.map.survey,contact,coverage,film,
+                        |direction,pitch| {
+                            let shell=if pitch>32.0 {fields::PLANETS[0][0]+0.031}else{1.0};
+                            let position=direction.map(|v|v*shell);
+                            let plates=self.map.plates;
+                            let rivers=channels::Atlas::new(height::pelagos_point(position),plates);
+                            let (view,chart)=height::pelagos_light_camera(position,&plates,&rivers);
+                            Relief{view,chart,plates,rivers}
+                        });
+                    surface::PelagosRays{vis,open,hit}
+                });
+            Some(light)
+        }else{None};
+        let shore=skyline.map(|horizon|Shore{sea:self,horizon});
+        let coast=match &shore {
+            Some(s)=>Some((s.horizon.broad().coast.as_ref()?,s as &dyn surface::PelagosCoast)),
+            None=>None,
+        };
+        let sea=if let Some(chart)=self.islands {
+            let g=contact.hit.field.geology;
+            let isles=surface::PelagosIsles{chart,islet:g.islet,coral:g.coral};
+            surface::pelagos_beaches(lamps,&a,&self.air.weather,water,&self.air.trees,solar,
+                Some(rock),&self.phase,Some(stream),dome,light,coast,isles,warm_shore())
+        }else if let Some((coast,shore))=coast {
+            surface::pelagos_coast(lamps,&a,&self.air.weather,water,&self.air.trees,solar,
+                Some(rock),&self.phase,Some(stream),dome,light,coast,shore)
+        }else{
+            surface::pelagos_illuminated(lamps,&a,&self.air.weather,water,&self.air.trees,solar,
+                Some(rock),&self.phase,Some(stream),dome,None)
+        };
+        if sea.supported {Some(sea.color)}else{None}
+    }
+}
+
+// Packed rain, temperature, sediment and convergence. The duplicate
+// longitude at index 384 is consumed by the ordinary bilinear sampler.
+pub(crate) unsafe fn peri_rt_climate(grid:*const u32,count:u32)->i32 {
+    if count!=385*193 || grid.is_null() || (grid as usize)&3!=0 {return 0;}
+    let words=unsafe {core::slice::from_raw_parts(grid,count as usize)};
+    for row in words.chunks_exact(385) {
+        if row[0]!=row[384] {return 0;}
+    }
+    let chart=ANNUAL.get_or_init(|| Climate{
+        weather:surface::Annual{grid:words.to_vec()},trees:surface::crown_table()
+    });
+    if chart.weather.grid.as_slice()==words {1} else {0}
+}

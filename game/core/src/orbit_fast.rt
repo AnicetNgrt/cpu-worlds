@@ -1,0 +1,336 @@
+// Procedural cloud path for the orbital renderer. The camera plan is
+// immutable and shared across the rows of one view.
+use crate::math::*;
+use crate::{layer,shadow,giant};
+use crate::giant::{Cloud,Column,Entry,Giant};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+const R: f32 = 16.0;
+const TOP: f32 = 0.214;
+
+// Keep the second argument on ties, like the source's maxps/minps. In
+// particular, the lower clamp on a square root must produce positive zero.
+#[inline(always)]
+fn hi(a: F, b: F) -> F { a.simd_gt(b).select(a,b) }
+
+#[inline(always)]
+fn lo(a: F, b: F) -> F { a.simd_lt(b).select(a,b) }
+
+#[inline(always)]
+fn root(x: F) -> F { hi(x,f(0.0)).sqrt() }
+
+#[inline(always)]
+fn len(a: V) -> F { root(dot(a,a)) }
+
+#[inline(always)]
+fn transmit(optical: F) -> F {
+    let x = hi(optical,f(0.0));
+    f(1.0)/(f(1.0)+x*(f(1.0)+x*(f(0.48)+x*f(0.235))))
+}
+
+#[inline(always)]
+fn eye() -> V { vec3(-0.512852086,0.260681562,-0.817941233) }
+
+
+// For |N| <= 2^22, bits(12582912 + N) = 0x4b400000 + N. The seed below
+// subtracts this bias times the sum of all three multipliers modulo 2^32.
+#[inline(always)]
+fn cell(integral: F) -> U {
+    let q = (integral+f(12582912.0)).to_array();
+    let mut bits = [0u32;16];
+    for i in 0..16 { bits[i] = q[i].to_bits(); }
+    U::from_array(bits)
+}
+
+#[inline(always)]
+fn corner(word: U) -> F {
+    let v = (word^(word>>U::splat(15)))*U::splat(0x27d4eb2d);
+    v.cast::<i32>().cast::<f32>()
+}
+
+#[inline(always)]
+fn pair(q: U, t: F) -> F {
+    mix(corner(q),corner(q+U::splat(501125321)),t)
+}
+
+#[inline(always)]
+fn slice(q: U, u: F, v: F) -> F {
+    mix(pair(q,u),pair(q+U::splat(1136930381),u),v)
+}
+
+#[inline(always)]
+fn noise(p: V) -> F {
+    let a = p.x.floor();
+    let b = p.y.floor();
+    let c = p.z.floor();
+    let x = ease(p.x-a);
+    let y = ease(p.y-b);
+    let z = ease(p.z-c);
+    let q = cell(a)*U::splat(501125321)+cell(b)*U::splat(1136930381)
+        +cell(c)*U::splat(1720413743)+U::splat(0xdbd2b95f);
+    mix(slice(q,x,y),slice(q+U::splat(1720413743),x,y),z)*f(4.656612873077393e-10)
+}
+
+#[inline(always)]
+fn spin(p: V, center: V, width: f32, strength: f32) -> V {
+    let a = f(strength)*bell(len(sub(p,center))/f(width));
+    // Both sine phases round to exactly 0.5 and 0.75 on this interval.
+    if a.abs().simd_lt(f(0.00000005)).all() { return p; }
+    let tangent = cross(center,p);
+    let s = sine(a);
+    let c = sine(a+f(1.57079633));
+    add(add(p,scale(tangent,s)),scale(cross(center,tangent),f(1.0)-c))
+}
+
+// Advect material backwards in Cartesian coordinates through the latitude
+// jets, the Great Storm and four secondary vortices. No longitude seam.
+#[inline]
+fn column(g: &Giant, n: V) -> Column {
+    let latitude = dot(n,g.axis);
+    let jet = sine(latitude*f(40.0))+f(0.41)*sine(latitude*f(87.0))
+        +f(0.37)*sine(latitude*f(131.0));
+    let rate = f(0.0000085*g.time);
+    let zonal = scale(cross(g.axis,n),jet);
+    let x = dot(n,g.u)*f(R/1.82);
+    let y = dot(n,g.v)*f(R/1.09);
+    let q = root(sq(x)+sq(y)+hi(f(0.0),-dot(n,eye()))*f(9.0));
+    let strength = smooth(2.42,1.10,q);
+    let storm = strength.simd_gt(f(0.0)).any();
+    let (flow,mut p) = if storm {
+        let divisor = f(1.0)+sq(q)*f(1.12);
+        let angle = f(5.47+0.00013*g.time)*strength/divisor;
+        let s = sine(angle);
+        let c = sine(angle+f(1.570796327));
+        let cyclonic = scale(add(scale(g.u,-y*f(1.82)),scale(g.v,x*f(1.09))),f(1.13)/divisor);
+        let flow = blend(zonal,cyclonic,strength);
+        let mut p = add(n,scale(flow,rate*f(0.35)));
+        p = add(p,scale(g.u,(x*c-y*s-x)*f(1.82/R)));
+        p = add(p,scale(g.v,(x*s+y*c-y)*f(1.09/R)));
+        (flow,p)
+    } else {
+        (zonal,add(n,scale(zonal,rate*f(0.35))))
+    };
+    p = spin(p,norm(vec3(-0.21,-0.39,-1.0)),0.094,-4.92);
+    p = spin(p,norm(vec3(-0.38,0.46,-0.86)),0.082,-4.21);
+    p = spin(p,norm(vec3(0.8,0.3,0.6)),0.141,-3.18);
+    p = spin(p,norm(vec3(0.32,-0.53,0.82)),0.177,5.071);
+
+    let conv = noise(add(scale(p,f(11.0)),vec3(12.0,13.0,71.0)));
+    let lat = dot(p,g.axis);
+    let z = v(dot(p,g.u),dot(p,g.v)*f(0.38)+p.z*f(0.62),lat);
+    let st = add(mul(z,vec3(12.0,12.0,89.0)),v(conv*f(0.48),conv*f(0.94),conv*f(1.93)));
+    let billow = noise(st);
+    let curl = noise(add(scale(p,f(54.0)),v(billow*f(0.33),conv,billow)));
+    let woven = add(scale(st,f(2.15)),v(curl,f(0.65)*billow,curl*f(0.51)));
+    let filament = noise(woven);
+    let l = lat+f(0.0176)*conv+f(0.0082)*billow+f(0.004)*curl+f(0.0031)*filament;
+    let bands = f(0.36)*sine(f(38.0)*l)+f(0.22)*sine(f(70.0)*l)
+        +f(0.14)*sine(f(177.0)*l)+f(0.086)*sine(f(376.0)*l);
+    let scalar = bands+f(0.391)*billow+f(0.195)*curl+f(0.14)*filament;
+    let crest = smooth(-0.32,0.647,scalar);
+    let cloud = sat(f(0.46)+scalar);
+    let mut h = mix(f(0.055),f(0.144),crest)+f(0.013)*filament+f(0.0095)*curl;
+    let mut tone = blend(vec3(0.259,0.122,0.092),vec3(0.962,0.704,0.452),cloud);
+    tone = blend(tone,vec3(1.15,1.083,0.962),f(0.88)*smooth(0.149,0.724,scalar));
+    tone = blend(tone,vec3(0.185,0.255,0.353),f(0.71)*smooth(0.53,0.97,l.abs()));
+    if !storm {
+        return Column { tone, flow, ceiling: h, crown: cloud, dark:f(0.0), wall:f(0.0), heat:f(0.0) };
+    }
+    let r = q+strength*(f(0.041)*billow+f(0.027)*curl+f(0.021)*filament);
+    let spot = strength*smooth(1.055,0.876,r);
+    let wall = bell(f(9.4)*(r-f(1.11)))*strength;
+    let heart = bell(f(5.18)*(r-f(0.626)))*spot;
+    let calm = smooth(0.442,0.185,mix(r,q,f(0.73)))*spot;
+    let striation = strength*sine(f(35.0)*r+f(2.7)*billow+curl);
+    h = mix(h,f(0.17)+f(0.011)*curl,wall);
+    h = mix(h,f(0.058)+f(0.032)*heart-f(0.095)*calm+f(0.017)*filament
+        +f(0.009)*striation+f(0.008)*curl,spot);
+    tone = blend(tone,vec3(1.109,1.038,0.942),wall);
+    let red = blend(vec3(0.534,0.122,0.074),vec3(1.191,0.575,0.262),
+        sat(f(0.548)+f(0.196)*striation+f(0.28)*billow+f(0.25)*filament));
+    let red = blend(red,vec3(0.187,0.089,0.087),calm*f(0.84));
+    Column {
+        tone: blend(tone,red,spot), flow, ceiling: h, crown: cloud, dark: calm,
+        wall, heat: f(0.85)*heart+f(0.36)*spot+f(0.19)*wall,
+    }
+}
+
+// The observer and all three shadow rays sample the same advected parcel.
+// Only the observer resolves the two finest levels of condensation detail.
+#[inline(always)]
+fn field(g: &Giant, parcel: &Column, pos: V, height: F, width: F, light: bool) -> Cloud {
+    let adv = add(pos,scale(parcel.flow,f(g.time*0.000164)+height*f(0.31)));
+    let p = scale(adv,f(17.24));
+    let a = noise(add(p,vec3(51.0,85.0,32.0)));
+    let b = noise(add(scale(v(p.z,p.x,p.y),f(2.65)),v(a*f(0.65),a*f(0.19),a*f(0.47))));
+    let e = smooth(0.020,0.0038,width);
+    let mut lift = f(0.024)*a+f(0.012)*b+f(0.0031);
+    if !light && e.simd_gt(f(0.0)).any() {
+        let w = add(scale(adv,f(137.0)),v(a,b,b*f(0.53)));
+        let high = noise(w);
+        let micro = smooth(0.0049,0.00051,width);
+        let mut detail = f(0.0057)*high;
+        if micro.simd_gt(f(0.0)).any() {
+            let l = noise(add(scale(v(w.z,w.x,w.y),f(2.81)),v(b,a,high)));
+            let fine = noise(scale(w,f(7.719)));
+            detail = detail+micro*(l*f(0.00218)+f(0.00112)*fine);
+        }
+        lift = lift+e*(detail-f(0.0019)*b.abs());
+    }
+    let distance = height-parcel.ceiling-lift;
+    let density = smooth(0.0039,-0.0158,distance);
+    let core = smooth(-0.008,-0.066,height);
+    let body = density*(f(0.77)+f(0.3)*a+f(0.12)*b)+core;
+    Cloud { distance, density: body, cover: sat(f(0.49)+f(0.42)*a+f(0.38)*b) }
+}
+
+#[inline(always)]
+fn cast(g: &Giant, parcel: &Column, pos: V, width: F, t: f32) -> F {
+    let sample = add(pos,scale(g.k,f(t)));
+    let h = len(sample)-f(R);
+    field(g,parcel,sample,h,hi(width,f(0.42*t)),true).density
+}
+
+#[inline]
+fn light_at(g: &Giant, parcel: &Column, hit: Cloud, pos: V, height: F, width: F,
+                mu: F, solar: F, ring: F) -> V {
+    let hot = smooth(0.058,-0.026,height);
+    let night = smooth(0.112,-0.15,solar);
+    let volume = scale(blend(parcel.tone,vec3(0.835,0.597,0.438),f(0.18)),f(1.02)+f(0.142)*hit.cover);
+    let c = if solar.simd_gt(f(-0.111)).any() {
+        let s1 = cast(g,parcel,pos,width,0.0049);
+        let s2 = cast(g,parcel,pos,width,0.017);
+        let s3 = cast(g,parcel,pos,width,0.043);
+        let shade = transmit(f(1.59)*s1+f(2.86)*s2+f(6.04)*s3);
+        let diffuse = transmit(f(0.221)*s1+f(0.33)*s2+f(0.52)*s3);
+        let sun = smooth(-0.111,0.176,solar);
+        let warm = smooth(0.39,-0.018,solar);
+        let peak = smooth(0.054,0.174,height);
+        let edge = smooth(-0.005,0.003,hit.distance);
+        let phase = f(0.029)/(f(1.037)-mu)+f(0.062)*sq(mu);
+        let low = f(0.41)+f(0.59)*sat(solar);
+        let lamp = blend(vec3(1.014,0.973,0.894),vec3(1.476,0.568,0.245),warm);
+        let milk = blend(volume,vec3(0.972,0.911,0.839),peak*(f(0.12)+f(0.21)*hit.cover));
+        let amb = blend(vec3(0.336,0.33,0.492),vec3(0.682,0.658,0.689),peak);
+        let ambient = (f(0.292)+f(0.44)*diffuse)*(f(0.42)+f(0.58)*low);
+        let silver = phase*shade*(f(0.31)+f(1.37)*edge);
+        let direct = scale(lamp,low*(f(0.179)+f(0.686)*shade)+silver);
+        let scatter = scale(vec3(0.023,0.037,0.075),f(0.47)+f(0.58)*diffuse);
+        let c = scale(scale(add(mul(milk,add(direct,scale(amb,ambient))),scatter),sun),f(1.0)-f(0.79)*ring);
+        c
+    } else { gray(f(0.0)) };
+    let deep = blend(vec3(0.111,0.048,0.072),vec3(0.80,0.226,0.068),f(0.55)*parcel.heat+f(0.34)*parcel.dark);
+    let glow = scale(deep,f(0.41)+f(0.486)*hit.cover);
+    let base = add(c,scale(volume,f(0.092)+f(0.042)*night));
+    return add(scale(base,f(1.0)-f(0.6)*hot),scale(glow,hot));
+}
+
+// A caller that projects the rings can reuse entry() to avoid a second
+// intersection. Rays leave independently once transmission becomes negligible.
+fn integrate(g: &Giant, d: V, pixel: F, color: V, depth: F, rings: F, arc: Entry) -> (V,F) {
+    if !arc.active.any() { return (color,depth); }
+    let mu = lo(dot(d,g.k),f(1.0));
+    let mut range = arc.start;
+    let mut sum = gray(f(0.0));
+    let mut remain = arc.active.select(f(1.0),f(0.0));
+    let mut opacity = f(0.0);
+    let mut first = depth;
+    for _i in 0..42 {
+        let live = remain.simd_gt(f(0.0031)) & range.simd_lt(arc.end);
+        if !live.any() { break; }
+        let width = hi(f(0.000018),range*pixel);
+        let pos = add(g.o,scale(d,range));
+        let radius = len(pos);
+        let h = radius-f(R);
+        let up = scale(pos,f(1.0)/radius);
+        let solar = dot(up,g.k);
+        let parcel = column(g,up);
+        let cloud = field(g,&parcel,pos,h,width,false);
+        let step = lo(f(0.054),hi(f(0.00282)+lo(f(0.0041),width*f(0.16)),cloud.distance*f(0.70)));
+        let step = live.select(lo(step,hi(f(0.0),arc.end-range)),f(0.0));
+        let haze = f(0.082)+f(0.72)*smooth(0.211,0.047,h)+f(4.91)*smooth(0.081,-0.014,h);
+        let clear = smooth(TOP,0.175,h);
+        let fog = transmit(step*(haze*clear));
+        let hot = smooth(0.073,-0.014,h);
+        let sun = smooth(-0.161,0.27,solar)*(f(1.0)-f(0.76)*rings);
+        let phase = f(0.021)/(f(1.016)-mu);
+        let mut mist = blend(vec3(0.025,0.03,0.061),vec3(0.813,0.48,0.25),sun);
+        mist = add(mist,scale(vec3(1.336,0.863,0.429),sun*phase));
+        mist = blend(mist,vec3(0.46,0.125,0.041),hot*f(0.661));
+        let veil = remain*(f(1.0)-fog);
+        sum = add(sum,scale(mist,veil));
+        opacity = opacity+veil;
+        remain = remain*fog;
+        let cloudy = cloud.density.simd_gt(f(0.0001)) & live;
+        if cloudy.any() {
+            let tint = light_at(g,&parcel,cloud,pos,h,width,mu,solar,rings);
+            let through = cloudy.select(transmit(step*cloud.density*f(236.0)),f(1.0));
+            let absorb = remain*(f(1.0)-through);
+            sum = add(sum,scale(tint,absorb));
+            opacity = opacity+absorb;
+            remain = remain*through;
+        }
+        let crossed = live & first.simd_gt(range) & opacity.simd_gt(f(0.44));
+        first = crossed.select(range,first);
+        range = range+step;
+    }
+    // Thin grazing paths can outlast all 42 steps. Attenuate the remaining
+    // molecular haze, then apply the same shoulder to all three channels.
+    let residual = hi(f(0.0),arc.end-range);
+    let day = smooth(-0.146,0.32,dot(arc.initial,g.k));
+    let extinction = arc.opaque.select(f(0.0),transmit(residual*f(0.38)));
+    let end_tone = blend(vec3(0.016,0.021,0.046),vec3(0.711,0.454,0.296),day);
+    let far_dye = remain*(f(1.0)-extinction);
+    sum = add(sum,scale(end_tone,far_dye));
+    opacity = opacity+far_dye;
+    let shoulder = hi(f(0.0),hi(sum.x,hi(sum.y,sum.z))-f(0.78));
+    let gain = (f(0.78)+shoulder/(f(1.0)+f(3.1)*shoulder))/(f(0.78)+shoulder);
+    (add(scale(sum,gain),scale(color,sat(f(1.0)-opacity))),first)
+}
+
+
+pub struct Plan<'a> {
+    scene: &'a layer::Layer,
+    bounded: bool,
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(scene: &'a layer::Layer) -> Plan<'a> {
+        let g = &scene.planet;
+        // Orbit rays are unit vectors. All sample sites, including inactive
+        // lanes, have length below 257 here. Jet speed never exceeds 1.78,
+        // and the storm term is bounded by 3.29*q/(1+1.12*q*q). Allow 2
+        // for the mixture. The finest noise coordinate is then bounded by
+        // (257+2*(21.5+257*.31))*137*7.719+8 < 500000.
+        // Keep the planet's deep interior, including the singular origin,
+        // on the general path where no normalization bound is needed.
+        let r2 = dot(g.o,g.o);
+        let bounded = g.time.abs()<=131072.0 && r2.simd_ge(f(15.75*15.75)).all()
+            && r2.simd_lt(f(128.0*128.0)).all();
+        Plan { scene, bounded }
+    }
+
+    fn gas(&self, d: V, pixel: F, color: V, z: F) -> (V,F) {
+        let scene = self.scene;
+        let g = &scene.planet;
+        let arc = giant::entry(g,d,pixel,z);
+        if !arc.active.any() { return (color,z); }
+        let shade = shadow::shadow(arc.initial,g.k,arc.footprint,scene.rings.ring.lights.main_angle,&scene.spectrum);
+        integrate(g,d,pixel,color,z,shade,arc)
+    }
+
+    #[inline]
+    pub fn paint(&self, d: V, pixel: F, color: V, depth: F) -> (V,F) {
+        let s = self.scene;
+        if !self.bounded { return layer::paint(d,pixel,color,depth,s); }
+        let (bg,stop,z) = if s.within_clouds { (color,depth,depth) } else {
+            let (bg,stop,_) = s.rings.behind(d,color,depth,pixel,16.0-0.113,16.0+0.214,&s.detector,&s.spectrum);
+            let (visible,z) = self.gas(d,pixel,bg,depth);
+            (visible,stop,z)
+        };
+        let far = lo(z,stop);
+        let (visible,_) = s.rings.rings(d,bg,far,pixel,f(1.0),f(0.0),&s.detector,&s.spectrum);
+        if s.within_clouds { self.gas(d,pixel,visible,z) } else { (visible,z) }
+    }
+}

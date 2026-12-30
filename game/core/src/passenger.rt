@@ -1,0 +1,510 @@
+// Pelagos and Cinder moving floors. Local coordinates in metres, world positions
+// in Mm. The caller supplies committed transit samples and a turned head frame.
+use crate::motion::{D, State, Control, Terrain, bearing, hypot2, hypot3, rotation, floor_look,
+                    floor_support, clear_chord, Sightline, TerminalPose, terminal_plan, terminal_view};
+use core::f64::consts::PI;
+
+const ZERO: D = [0.;3];
+const INNER: f64 = 2.709;
+const OUTER: f64 = 3.138;
+const AISLE: f64 = 0.102;
+const ANGLE: f64 = 3.*PI/8.;
+const SILL: f64 = 1.727;
+const LANDING: f64 = 5.18;
+
+fn dot(a: D,b: D) -> f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
+fn sub(a: D,b: D) -> D { [a[0]-b[0],a[1]-b[1],a[2]-b[2]] }
+fn cross(a:D,b:D) -> D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+fn unit(a:D,fallback:D) -> D {
+    let d=dot(a,a).sqrt();
+    if d>1e-10 {a.map(|x|x*(1./d))} else {fallback}
+}
+fn sign(x: f64) -> f64 { if x==0. { x } else { x.signum() } }
+fn toward(x:f64,to:f64,step:f64) -> f64 { x+(to-x).clamp(-step,step) }
+fn delta(a:f64,b:f64) -> f64 { let (s,c)=rotation(a-b); bearing(s,c) }
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Line { Aster, Caldera, Climber }
+
+#[derive(Clone,Copy)]
+pub struct Deck {
+    pub eye:D, pub aim:D, pub dx:D, pub dz:D, pub up:D,
+    pub u:f64, pub v:f64, pub tag:u32, pub ready:bool, pub arrival:f64,
+    pub length:f64, pub side:f64,
+}
+impl Deck {
+    fn portal(self) -> f64 { self.length*0.5-2.49-0.326 }
+}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Stage { Attached, Walking, Platform, Free, Approach }
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Cue { None, Out, Queue, Next, Arrival(u32), Open, Lift, Rail }
+
+#[derive(Clone,Copy,Default)]
+pub struct Leg { pub axis:D, pub left:f64, pub heading:f64 }
+
+#[derive(Clone,Copy)]
+pub struct Passenger {
+    pub id:u32, pub slot:u32, pub line:Line, pub stage:Stage,
+    pub pos:D, pub forward:D, pub right:D, pub up:D, pub shutter:D,
+    pub u:f64, pub v:f64, pub tag:Option<u32>, pub end:Option<f64>,
+    pub queued:bool, pub waiting:bool, pub crossing:bool, pub moving:bool,
+    pub way:f64, pub ready:bool, pub arrival:f64,
+    pub phase:f64, pub foot:Option<D>, pub target:Option<D>, pub legs:[Leg;2],
+    planted:D, deck_up:D, approach:Option<(Sightline,f64)>,
+}
+
+impl Passenger {
+    pub fn board(id:u32,slot:u32,line:Line,d:Deck,forward:D,right:D,up:D) -> Self {
+        Self { id,slot,line,stage:Stage::Attached,pos:d.eye,forward,right,up,shutter:ZERO,
+            u:d.u,v:d.v,tag:None,end:None,queued:false,waiting:false,crossing:false,
+            moving:false,way:0.,ready:d.ready,arrival:0.,phase:0.,foot:None,
+            target:None,legs:[Leg::default();2],planted:d.eye,deck_up:d.up,approach:None }
+    }
+
+    // A terminal request from the local chart. Return None if the chord
+    // intersects a planet and the long-range planner must take over.
+    pub fn request(id:u32,slot:u32,line:Line,d:Deck,s:&State) -> Option<Self> {
+        let mut p=Self::board(id,slot,line,d,ZERO,ZERO,ZERO);
+        p.after_release(s);
+        if !clear_chord(p.pos,d.eye) {return None;}
+        p.stage=Stage::Approach;
+        p.ready=false;
+        Some(p)
+    }
+
+    fn approach_tick(&mut self,d:Deck,s:&mut State,msg:Control,group:&[Self]) -> bool {
+        let keys=if msg[1]<0. {s[27] as u32} else {msg[1] as u32};
+        let (x,y,z,_)=buttons(keys);
+        if x!=0. || y!=0. || z!=0. || keys&0xf030!=0 || msg[2]!=0. || msg[3]!=0. {
+            self.stage=Stage::Free;
+            self.approach=None;
+            return false;
+        }
+        if !msg[0].is_finite() || msg[0]<=0. {return true;}
+        let dt=msg[0].min(0.1);
+        let pose=TerminalPose{eye:d.eye,aim:d.aim,up:d.up,departure:d.up,
+                               urban:self.line!=Line::Climber,street:false};
+        let (plan,time)=self.approach.get_or_insert_with(||(terminal_plan(s,pose),0.));
+        *time+=dt;
+        let t=(*time/plan.duration).clamp(0.,1.);
+        let (eye,forward,up)=terminal_view(plan,pose,t);
+        let old=self.pos;
+        self.pos=eye;
+        self.forward=unit(forward,[0.,0.,1.]);
+        let axis=if self.forward[1].abs()<0.92 {[0.,1.,0.]} else {[0.,0.,1.]};
+        let fallback=unit(cross(axis,self.forward),[1.,0.,0.]);
+        self.right=unit(cross(up,self.forward),fallback);
+        self.up=cross(self.forward,self.right);
+        if t==1. {
+            self.stage=Stage::Attached;
+            self.approach=None;
+            self.deck_up=d.up;
+            if group.iter().any(|p|p.id!=self.id) {self.walk(d,dt,0,group);}
+        }
+        let displacement=sub(self.pos,old);
+        self.shutter=displacement.map(|v|v*(1e6/dt));
+        self.view(s);
+        s[18]=dot(displacement,displacement).sqrt()/dt;
+        s[27]=keys as f64;
+        s[28]=0.;
+        true
+    }
+
+    pub fn riding(&self) -> bool { matches!(self.stage,Stage::Attached|Stage::Walking) }
+    pub fn platform_up(&self) -> D {
+        let pole=[0.5613363236699855,0.6081143506424843,-0.5613363236699855];
+        if self.line==Line::Caldera {pole.map(|x|-x)} else {pole}
+    }
+    pub fn together(&self,b:&Self) -> bool {
+        self.riding() && b.riding() && self.tag.is_some() && self.tag==b.tag &&
+        self.line==b.line && (self.line!=Line::Climber || (self.slot>=8)==(b.slot>=8))
+    }
+    pub fn disembarking(&self) -> bool {
+        (self.stage==Stage::Walking && (self.queued||self.crossing)) ||
+        (self.stage==Stage::Platform && self.legs[0].left>0.)
+    }
+    pub fn cue(&self) -> Cue {
+        let lift=self.line==Line::Climber;
+        if !self.riding() { Cue::None }
+        else if self.crossing { Cue::Out }
+        else if self.queued && lift && self.waiting { Cue::Queue }
+        else if self.queued && lift { Cue::Arrival(self.arrival.ceil().max(1.) as u32) }
+        else if self.queued { Cue::Next }
+        else if self.ready { Cue::Open }
+        else if lift { Cue::Lift } else { Cue::Rail }
+    }
+
+    // Closest passenger goes first. A simultaneous tie uses the pilot id.
+    fn wait_turn(&self,d:Deck,to:f64,group:&[Self]) -> bool {
+        if !self.queued { return false; }
+        let lift=self.line==Line::Climber;
+        let (x,z)=if lift {let (s,c)=rotation(to); (OUTER*c,OUTER*s)} else {(to,0.55*d.side)};
+        let distance=|b:&Self| if lift {hypot2(b.u-x,b.v-z)} else {(b.u-x).abs()+(b.v-z).abs()};
+        let here=distance(self);
+        group.iter().any(|b| {
+            if self.id==b.id || !self.together(b) || self.end!=b.end { return false; }
+            if b.crossing { return if lift {hypot2(b.u,b.v)<3.7} else {b.v.abs()<0.85}; }
+            let gap=distance(b)-here;
+            b.queued && (gap < -0.00001 || (gap.abs()<=0.00001 && b.id<self.id))
+        })
+    }
+
+    fn train(&mut self,d:Deck,du:f64,dv:f64,dt:f64,distance:f64,group:&[Self]) -> bool {
+        let end=self.end.unwrap_or(if self.u<0. {-1.} else {1.});
+        if self.queued { self.end=Some(end); }
+        let to=end*d.portal();
+        let previous=self.v*d.side;
+        let mut z=previous;
+        if !self.crossing {
+            let hold=self.wait_turn(d,to,group);
+            let wait_at=to+0.445*if self.u==to {-end} else {sign(self.u-to)};
+            let x=if self.queued {toward(self.u,if hold {wait_at} else {to},distance)}
+                else {self.u+du*distance};
+            let extent=0.5*d.length-1.819;
+            if self.queued || z<=AISLE+0.001 {self.u=x.clamp(-extent,extent);}
+            let field=(self.u-to).abs();
+            let sill=field<0.21 && (self.queued||dv*d.side>0.1);
+            if sill && !self.queued {self.u=toward(self.u,to,dt*1.03*(1.-du.abs()));}
+            let step=if !self.queued {dv*d.side*distance} else if !hold && field<0.19 {distance} else {0.};
+            z=toward(previous,(z+step).clamp(-AISLE,if field<0.21 {0.55} else {AISLE}),distance);
+            if !hold && z>0.49 && d.ready && sill && (self.u-to).abs()<0.061 {self.crossing=true;}
+        }
+        if self.crossing {
+            self.u=toward(self.u,to,dt*0.77);
+            z=(previous+2.01*dt).min(SILL);
+        }
+        self.v=z*d.side;
+        z>=SILL
+    }
+
+    fn lift(&mut self,d:Deck,du:f64,dv:f64,dt:f64,distance:f64,group:&[Self]) -> bool {
+        let mut r=hypot2(self.u,self.v);
+        let mut theta=bearing(self.v,self.u);
+        let (s,c)=rotation(theta);
+        let radial=du*c+dv*s;
+        let tangent=dv*c-du*s;
+        let target=self.end.unwrap_or(if rotation(ANGLE-theta).1>=0. {ANGLE} else {ANGLE-PI});
+        if self.queued {self.end=Some(target);}
+        let mut gap=delta(target,theta);
+        if !self.crossing {
+            let hold=self.wait_turn(d,target,group);
+            self.waiting=hold;
+            let advance=if hold {distance.min((gap.abs()*r-0.51).max(0.))} else {distance};
+            theta+=if self.queued {gap.clamp(-advance/r,advance/r)} else {tangent*distance/r};
+            gap=delta(target,theta);
+            let aligned=gap.abs()*r<0.28;
+            r=(r+distance*if self.queued {1.} else {radial}).clamp(INNER,OUTER);
+            if !hold && aligned && (self.queued||radial>0.16) {
+                theta+=gap.clamp(-0.28*dt,0.28*dt);
+                if delta(target,theta).abs()<0.021 && r>3.084 && d.ready {
+                    self.end=Some(target);
+                    self.crossing=true;
+                }
+            }
+        }
+        if self.crossing {
+            theta+=delta(target,theta).clamp(-0.28*dt,0.28*dt);
+            r=(r+2.29*dt).min(LANDING);
+        }
+        let (s,c)=rotation(theta);
+        self.u=c*r;
+        self.v=s*r;
+        r>=LANDING
+    }
+
+    // Resolve shared floor contacts in local coordinates. The other pilot's
+    // last world position can lag a moving car by hundreds of metres.
+    fn pass(&mut self,d:Deck,dt:f64,u:f64,v:f64,group:&[Self]) {
+        let lift=self.line==Line::Climber;
+        let theta=bearing(self.v,self.u);
+        let (mut lane,mut parallel,mut queue)=(0.,0.,false);
+        for b in group {
+            if b.id==self.id || !self.together(b) {continue;}
+            let gap=hypot2(self.u-b.u,self.v-b.v);
+            if gap>1.16 {continue;}
+            if lift && !self.moving && b.queued {
+                if let Some(end)=b.end {
+                    let a=delta(end,theta);
+                    if a.abs()<0.205 {
+                        let r=hypot2(self.u,self.v);
+                        let turn=theta+(if a>0. {-1.} else {1.})*dt*1.14/r;
+                        let (s,c)=rotation(turn);
+                        self.u=r*c;
+                        self.v=r*s;
+                    }
+                }
+            }
+            if self.crossing {continue;}
+            if b.crossing || (self.queued && b.queued && self.end==b.end) {
+                if gap<0.394 && gap<hypot2(u-b.u,v-b.v) {queue=true;}
+                if !lift && !b.crossing && (u-b.u).abs()<0.394 && (v-b.v).abs()>0.16 && b.v.abs()<0.211 {
+                    parallel=sign(d.side*(v-b.v));
+                }
+            } else if self.moving!=b.moving {
+                lane=if self.moving {1.} else {-1.};
+            } else if !self.moving && lane==0. && gap<0.413 {
+                let apart=if lift {hypot2(b.u,b.v)-hypot2(self.u,self.v)} else {d.side*(self.v-b.v)};
+                lane=if apart>0. || (apart==0. && self.id<b.id) {1.} else {-1.};
+            } else if self.moving {
+                if self.way*b.way<0. {lane=self.way;}
+                else if gap<0.455 && gap<hypot2(u-b.u,v-b.v) {queue=true;}
+            }
+        }
+        if self.crossing {return;}
+        if parallel!=0. {lane=parallel;}
+        if lift && lane!=0. && !(self.queued && delta(self.end.unwrap(),theta).abs()<0.037) {
+            let r=toward(hypot2(u,v),if lane>0. {INNER} else {OUTER},dt*1.02);
+            let (s,c)=rotation(bearing(self.v,self.u));
+            self.u=r*c;
+            self.v=r*s;
+        } else if !lift && self.v.abs()<0.21 {
+            if lane!=0. {self.v=toward(v,d.side*lane*0.201,dt*0.994);}
+            else if !self.moving {self.v=toward(v,0.,dt*0.602);}
+        }
+        if queue && !lift && self.queued {
+            let clear=|x:f64,z:f64| group.iter().all(|b| {
+                b.id==self.id || !self.together(b) ||
+                hypot2(x-b.u,z-b.v)>=0.394_f64.min(hypot2(u-b.u,v-b.v))
+            });
+            if self.u!=u && clear(self.u,v) {self.v=v;queue=false;}
+            else if clear(u,self.v) {self.u=u;queue=false;}
+            else if lane!=0. && v!=self.v {
+                let x=toward(u,self.end.unwrap()*d.portal(),0.95*dt);
+                if clear(x,self.v) {self.u=x;queue=false;}
+            }
+        }
+        if queue {self.u=u;self.v=v;}
+        if self.moving && !queue {
+            for b in group {
+                if b.id==self.id || !self.together(b) {continue;}
+                let gap=hypot2(self.u-b.u,self.v-b.v);
+                if gap>0.388 || gap>=hypot2(u-b.u,v-b.v) {continue;}
+                if lift {
+                    let r=hypot2(self.u,self.v)/hypot2(u,v);
+                    self.u=u*r;
+                    self.v=v*r;
+                } else {self.u=u;}
+            }
+        }
+    }
+
+    fn walk(&mut self,d:Deck,dt:f64,keys:u32,group:&[Self]) -> bool {
+        if self.tag.is_none() {self.u=d.u;self.v=d.v;}
+        self.tag=Some(d.tag);
+        let (old_u,old_v)=(self.u,self.v);
+        let (x,y,z,fast)=buttons(keys);
+        if !self.crossing {
+            if y>0. {self.queued=true;}
+            if y<0. {self.queued=false;self.end=None;}
+        }
+        let (mut u,mut v)=(dot(self.forward,d.dx),dot(self.forward,d.dz));
+        let mut h=hypot2(u,v);
+        if h<0.002 {
+            u=-dot(self.right,d.dz);
+            v=dot(self.right,d.dx);
+            h=hypot2(u,v);
+        }
+        h=h.max(1e-9)*hypot2(x,z).max(1.);
+        let du=(u*z+v*x)/h;
+        let dv=(v*z-u*x)/h;
+        let distance=dt*if fast {2.16} else if self.queued {1.69} else {1.52};
+        let lift=self.line==Line::Climber;
+        let done=if lift {self.lift(d,du,dv,dt,distance,group)}
+                 else {self.train(d,du,dv,dt,distance,group)};
+        self.moving=x!=0. || z!=0. || self.queued || self.crossing;
+        self.way=sign(if lift {old_u*self.v-old_v*self.u} else {self.u-old_u});
+        if group.len()>1 || group.first().is_some_and(|p|p.id!=self.id) {
+            self.pass(d,dt,old_u,old_v,group);
+        }
+        let dx=(self.u-d.u)*1e-6;
+        let dz=(self.v-d.v)*1e-6;
+        for i in 0..3 {self.pos[i]=d.eye[i]+d.dx[i]*dx+d.dz[i]*dz;}
+        let (su,sv)=(self.u-old_u,self.v-old_v);
+        let travel=hypot2(su,sv);
+        let tag=if lift {if done {65548} else {65536+d.tag}} else {d.tag&65535};
+        let heading=if lift {bearing(su,sv)} else {bearing(sv*d.side,-su*d.side)};
+        self.phase=(self.phase+travel/1.36)%1.;
+        self.foot=Some([-(tag as f64)-0.25-0.5*self.phase,travel/dt,heading]);
+        self.ready=d.ready;
+        self.arrival=d.arrival;
+        done
+    }
+
+    fn dismount(&mut self,d:Deck,group:&[Self]) {
+        let lift=self.line==Line::Climber;
+        let along=if lift {sign(self.u)} else {-sign(self.u)};
+        let across=if lift {sign(self.v)} else {d.side};
+        let axis=d.dx.map(|a|a*along);
+        let outward=d.dz.map(|a|a*across);
+        let count=if lift {8} else {16};
+        let occupied=group.iter().any(|p|p.id!=self.id && (p.riding()||p.stage==Stage::Platform));
+        let first=if occupied {0} else {3*count/4};
+        self.stage=Stage::Platform;
+        self.planted=self.pos;
+        for k in 0..count {
+            let i=(first+k)%count;
+            let (x,z)=if lift {(2.76-0.485*((i>>1) as f64),(1-(i&1)) as f64*0.638)}
+                else {(2.24-0.465*((i>>2) as f64),(3-(i&3)) as f64*0.404)};
+            let mut target=self.pos;
+            for j in 0..3 {target[j]+=(x*axis[j]+z*outward[j])*1e-6;}
+            if group.iter().any(|p|p.stage==Stage::Platform && p.target.is_some_and(|t|
+                    hypot3(sub(t,target))<0.399e-6)) {continue;}
+            self.target=Some(target);
+            self.legs[0]=Leg{axis,left:x,heading:if lift {bearing(along,0.)} else {bearing(0.,-along*d.side)}};
+            if z!=0. {
+                self.legs[1]=Leg{axis:outward,left:z,heading:if lift {bearing(0.,across)} else {PI*0.5}};
+            }
+            break;
+        }
+    }
+
+    fn walk_off(&mut self,dt:f64) {
+        let a=&mut self.legs[0];
+        let Some(mut foot)=self.foot else {return;};
+        if a.left<=0. {foot[1]=0.; self.foot=Some(foot); return;}
+        let distance=(1.59*dt).min(a.left);
+        for i in 0..3 {self.planted[i]+=a.axis[i]*distance*1e-6;}
+        self.pos=self.planted;
+        self.phase=(self.phase+distance/1.36)%1.;
+        self.foot=Some([-(-foot[0]).floor()-0.25-0.5*self.phase,distance/dt,a.heading]);
+        a.left-=distance;
+        if a.left<1e-8 {self.legs=[self.legs[1],Leg::default()];}
+    }
+
+    // Use this before the ordinary aircraft clearance pass. Only passengers on
+    // different decks and the stationary apron need world-space separation.
+    fn separate(&mut self,group:&[Self]) {
+        for b in group {
+            if self.id==b.id || !b.riding() && b.stage!=Stage::Platform || self.together(b) {continue;}
+            let gap=sub(self.pos,b.pos);
+            let d2=dot(gap,gap);
+            if d2>=0.39e-6*0.39e-6 {continue;}
+            let n=if d2.sqrt()>1e-10 {gap.map(|v|v*(1./d2.sqrt()))} else {self.right};
+            for i in 0..3 { self.pos[i]=b.pos[i]+n[i]*0.39e-6; }
+        }
+        self.check_platform();
+    }
+
+    fn check_platform(&mut self) {
+        if self.stage!=Stage::Platform {return;}
+        let gap=sub(self.pos,self.planted);
+        if dot(gap,gap).sqrt()>0.06e-6 {
+            self.stage=Stage::Free;
+            self.foot=None;
+            self.target=None;
+            self.legs=[Leg::default();2];
+        }
+    }
+
+    // Group order is the gateway order. Earlier pilots have stepped already.
+    // False hands this tick's controls to free flight, including boosted release.
+    pub fn tick(&mut self,d:Deck,dt:f64,keys:u32,group:&[Self]) -> bool {
+        if matches!(self.stage,Stage::Free|Stage::Approach) {return false;}
+        if !(dt>0. && dt.is_finite()) {return true;}
+        let dt=dt.min(0.1);
+        let (x,y,z,fast)=buttons(keys);
+        let old=self.pos;
+        if x!=0. || y!=0. || z!=0. {
+            if self.stage==Stage::Platform || (self.line==Line::Climber && fast && !self.crossing) {
+                self.stage=Stage::Free;
+                self.legs=[Leg::default();2];
+                self.foot=None;
+                return false;
+            }
+            self.stage=Stage::Walking;
+        }
+        if self.stage==Stage::Platform {self.walk_off(dt);}
+        else {
+            self.pos=d.eye;
+            self.ready=d.ready;
+            if self.stage==Stage::Walking {
+                if self.walk(d,dt,keys,group) {self.dismount(d,group);}
+            } else if self.tag.is_some() || group.iter().any(|p|p.id!=self.id) {
+                self.walk(d,dt,0,group);
+            }
+        }
+        self.separate(group);
+        self.shutter=sub(self.pos,old).map(|v|v*(1e6/dt));
+        true
+    }
+
+    // Apply the usual motion control packet, including timed mouse input,
+    // turns, roll, level correction and the change in grade between knots.
+    pub fn control(&mut self,d:Deck,s:&mut State,msg:Control,group:&[Self]) -> bool {
+        if self.stage==Stage::Free {return false;}
+        if self.stage==Stage::Approach {return self.approach_tick(d,s,msg,group);}
+        let mut next=*s;
+        self.view(&mut next);
+        let normal=if self.stage==Stage::Platform {self.platform_up()} else {d.up};
+        let old=if self.stage==Stage::Platform {normal} else {self.deck_up};
+        let held=floor_look(&mut next,msg,old,normal);
+        if msg[0]>0. && msg[0].is_finite() {
+            self.forward.copy_from_slice(&next[3..6]);
+            self.right.copy_from_slice(&next[6..9]);
+            self.up.copy_from_slice(&next[9..12]);
+            self.deck_up=normal;
+        }
+        let before=self.pos;
+        if !self.tick(d,msg[0],held,group) {return false;}
+        self.view(&mut next);
+        if msg[0]>0. && msg[0].is_finite() {
+            let delta=sub(self.pos,before);
+            next[18]=dot(delta,delta).sqrt()/msg[0].min(0.1);
+        }
+        *s=next;
+        true
+    }
+
+    // A published vehicle can intersect a newer terrain chart. Match the
+    // gateway's final ground projection after resolving the shared deck.
+    // If contact lifts the eye clear of the pad, resume flight next tick.
+    pub fn control_with_terrain<T:Terrain>(&mut self,d:Deck,s:&mut State,msg:Control,
+                                            group:&[Self],terrain:&T) -> bool {
+        let before=self.pos;
+        if !self.control(d,s,msg,group) {return false;}
+        if msg[0]>0. && msg[0].is_finite() {
+            floor_support(s,before,msg[0].min(0.1),terrain);
+            self.pos.copy_from_slice(&s[..3]);
+            self.shutter.copy_from_slice(&s[15..18]);
+            self.check_platform();
+        }
+        true
+    }
+
+    pub fn after_release(&mut self,s:&State) {
+        self.pos.copy_from_slice(&s[..3]);
+        self.forward.copy_from_slice(&s[3..6]);
+        self.right.copy_from_slice(&s[6..9]);
+        self.up.copy_from_slice(&s[9..12]);
+        self.shutter.copy_from_slice(&s[15..18]);
+    }
+
+    // Compatible with motion::camera's 9 header words + 14 per peer.
+    pub fn peer(&self) -> [f64;14] {
+        let mut p=[0.;14];
+        p[..3].copy_from_slice(&self.pos);
+        p[3..6].copy_from_slice(&self.forward);
+        p[6..9].copy_from_slice(&self.up);
+        p[9]=self.id as f64;
+        if let Some(foot)=self.foot {p[10..13].copy_from_slice(&foot);p[13]=1.;}
+        p
+    }
+    pub fn view(&self,s:&mut State) {
+        s[..3].copy_from_slice(&self.pos);
+        s[3..6].copy_from_slice(&self.forward);
+        s[6..9].copy_from_slice(&self.right);
+        s[9..12].copy_from_slice(&self.up);
+        s[12..15].fill(0.);
+        s[15..18].copy_from_slice(&self.shutter);
+    }
+}
+
+fn buttons(mask:u32) -> (f64,f64,f64,bool) {
+    let k=|b:u32| if mask&b!=0 {1.} else {0.};
+    (k(8)-k(4),k(2048)-k(64|512|1024),k(1)-k(2),mask&(128|256)!=0)
+}

@@ -1,0 +1,1172 @@
+// In-process Rattle flight. Only the common SDL window owns foreign calls.
+// One user tick advances motion once. Work is divided into consecutive full
+// scanlines so the desktop can keep processing events during a long frame.
+use crate::{atlas,atmosphere,desktop_orbit,berth,film,galaxy,play_berth,shadow,stars,survey,terrain};
+use crate::{bounds,local_air,pilots,panorama,sun,system,town};
+use crate::math::*;
+use crate::window::{Controls,Status,open_assets,u32_at,ns_at,SETUP,REQUEST,CAMERA,CMD,PREFIX,REPLY};
+use std::io::Read;
+use std::time::Instant;
+
+pub const SWITCH:u32=play_berth::SWITCH;
+
+fn has_people(q:&[u8],walking:bool)->bool {
+    if q.len()<CAMERA {return false;}
+    let count=u32_at(q,64) as usize;
+    if count>16 {return false;}
+    for i in 0..count {
+        let passenger=u32_at(q,104+40*i)&0x10000000!=0;
+        if passenger==walking {return true;}
+    }
+    false
+}
+
+const OFFSETS:usize=6*288*288+1;
+
+// Native file input needs no redirection of the user's stdin. The transfer
+// format is the same PSKY v1 dataset read by survey::read_assets.
+fn words(file:&mut std::fs::File,count:usize) -> Status<Vec<u32>> {
+    let mut dst=Vec::with_capacity(count);
+    let mut bytes=vec![0u8;65536];
+    while dst.len()<count {
+        let n=(count-dst.len()).min(bytes.len()/4);
+        file.read_exact(&mut bytes[..n*4]).map_err(|_|"Truncated PSKY word array.")?;
+        for i in 0..n {dst.push(u32_at(&bytes,i*4));}
+    }
+    Ok(dst)
+}
+
+fn load(path:&str) -> Status<survey::Assets> {
+    let (mut file,header,_)=open_assets(path)?;
+    let count=u32_at(&header,12) as usize;
+    let entries=u32_at(&header,16) as usize;
+    let map=words(&mut file,atlas::TEXELS)?;
+    let mut samples=Vec::with_capacity(count);
+    let mut batch=vec![0u8;48*1024];
+    while samples.len()<count {
+        let n=(count-samples.len()).min(1024);
+        file.read_exact(&mut batch[..n*48]).map_err(|_|"Truncated PSKY star catalogue.")?;
+        for i in 0..n {
+            let x=|k:usize| survey::number(&batch,i*48+k*4);
+            samples.push(stars::Sample {
+                direction:[x(0),x(1),x(2)],parsec:x(3),absolute:x(4),apparent:x(5),
+                temperature:x(6),attenuation:x(7),energy:[x(8),x(9),x(10)],support:x(11),
+            });
+        }
+    }
+    let offsets=words(&mut file,OFFSETS)?;
+    let ids=words(&mut file,entries)?;
+    if offsets[0]!=0 || offsets[OFFSETS-1] as usize!=entries {return Err("Invalid PSKY index size.");}
+    for cell in 0..OFFSETS-1 {
+        let lo=offsets[cell] as usize;
+        let hi=offsets[cell+1] as usize;
+        if lo>hi || hi>entries {return Err("Invalid PSKY cell offsets.");}
+        for i in lo..hi {
+            if ids[i] as usize>=count || (i>lo && ids[i]<=ids[i-1]) {return Err("Invalid PSKY star index.");}
+        }
+    }
+    Ok(survey::Assets {map,samples,index:stars::Index {offsets,ids}})
+}
+
+struct Parked {
+    pilot:play_berth::Flight,
+    camera:[u8;REQUEST],
+    second:f64,
+}
+
+
+enum OwnerGround {
+    Local(town::Ground),
+    Fixed(&'static town::Ground),
+}
+
+impl OwnerGround {
+    fn chart(&self)->&town::Ground {
+        match self {
+            Self::Local(ground)=>ground,
+            Self::Fixed(ground)=>*ground,
+        }
+    }
+
+    fn advance(&mut self,seconds:f64)->Status<()> {
+        match self {
+            Self::Local(ground)=>ground.advance(seconds),
+            Self::Fixed(_)=>Ok(()),
+        }
+    }
+}
+
+fn published_ground()->Option<OwnerGround> {
+    // The host binds a single immutable table before the first worker.
+    // Avoid caching an unbound or failed parse as an empty landscape.
+    ASSET_PATHS.get()?;
+    static FIXED_SITES:std::sync::OnceLock<Option<town::Ground>>=std::sync::OnceLock::new();
+    let ground=FIXED_SITES.get_or_init(||{
+        let ground=town::Ground::load(&publication("PERI_RATTLE_CITY"),true,false,true,
+            &publication("PERI_RATTLE_WAYS"),town::Profile::plain(),&crate::outdoors::Options::plain()).ok()?;
+        if !ground.stationary() {return None;}
+        Some(ground)
+    }).as_ref()?;
+    Some(OwnerGround::Fixed(ground))
+}
+
+pub struct Renderer {
+    clear_plate:Option<Box<ClearPlate>>,
+    publication:Option<PeriFields>,fronts:Option<AirPacket>,require_publication:bool,
+    flight:Option<play_berth::Flight>,
+    request:[u8;REQUEST],
+    slot:usize,roster_slot:usize,roster_station:bool,
+    parked:Vec<Option<Parked>>,
+    roster:Option<Vec<u8>>,
+    assets:Option<survey::Assets>,map_row:usize,
+    table:[f32;1536],atmosphere:Option<Box<atmosphere::Tables>>,
+    orbit:Option<Box<desktop_orbit::Camera>>,
+    air:local_air::Local,
+    ground:OwnerGround,system:bool,
+    view:Option<survey::View>,
+}
+
+impl Renderer {
+    pub fn start(slot:usize,station:bool,roster:&Option<String>,air:local_air::Local,
+                 ground:town::Ground,system:bool) -> Status<Renderer> {
+        Self::from_ground(slot,station,roster,air,OwnerGround::Local(ground),system)
+    }
+
+    fn from_ground(slot:usize,station:bool,roster:&Option<String>,air:local_air::Local,
+                   ground:OwnerGround,system:bool) -> Status<Renderer> {
+        let mut parked=Vec::new();
+        for _ in 0..6 {parked.push(None);}
+        let roster=match roster {
+            Some(path)=>{
+                let mut file=std::fs::File::open(path).map_err(|_|"Cannot read the local pilot roster.")?;
+                let mut packed=vec![0u8;pilots::BYTES];
+                file.read_exact(&mut packed).map_err(|_|"A pilot roster must be 644 bytes.")?;
+                if file.read(&mut [0u8;1]).map_err(|_|"Cannot size the local pilot roster.")?!=0 ||
+                   !pilots::install(&mut [0u8;CAMERA],&packed) {
+                    return Err("Invalid pilot roster. Expected one 644-byte block.");
+                }
+                Some(packed)
+            },
+            None=>None,
+        };
+        Ok(Renderer {
+            clear_plate:None,
+            publication:None,fronts:None,require_publication:false,
+            flight:None,request:[0u8;REQUEST],slot,roster_slot:slot,roster_station:station,parked,roster,
+            assets:None,map_row:0,table:film::make_table(),atmosphere:None,orbit:None,air,view:None,ground,system,
+        })
+    }
+
+    fn mode(&self) -> u32 {
+        match self.flight.as_ref() {Some(flight)=>flight.mode,None if self.slot==2 && !self.system=>play_berth::GROUND,
+        None if u32_at(&self.request,708)==5=>play_berth::STATION,None=>play_berth::ORBIT}
+    }
+
+    pub fn at_station(&self) -> bool {self.mode()==play_berth::STATION}
+
+    fn crossing(&self) -> bool {
+        match self.flight.as_ref() {Some(f)=>f.crossing(),None=>false}
+    }
+
+    // F5 seat ownership and the nearest solid are independent during flight.
+    pub fn meridian_view(&self) -> bool {
+        if self.crossing() {u32_at(&self.request,708)==5}else{self.at_station()}
+    }
+
+    pub fn active_region(&self) -> usize {
+        if !self.crossing() {return self.slot;}
+        match u32_at(&self.request,708) {0=>2,2=>1,3=>3,4=>4,_=>0}
+    }
+
+    pub fn auto_level(&self) -> bool {
+        match self.flight.as_ref() {Some(flight)=>flight.pilot[29]!=0.0,None=>true}
+    }
+
+    pub fn weather(&self) -> bool {
+        if self.system {return self.air.enabled;}
+        match self.mode() {
+            play_berth::GROUND=>self.air.enabled && self.air.land.loaded(),
+            play_berth::ORBIT|play_berth::STATION=>self.air.enabled && self.air.orbital,
+            _=>false,
+        }
+    }
+
+    pub fn toggle_weather(&mut self) {
+        if self.air.available {
+            self.air.enabled=!self.air.enabled;
+            // Recreate the optical layer after switching out of solar light.
+            self.orbit=None;
+        }
+    }
+
+    pub fn upload_assets(&mut self,path:&str,ctrl:&mut Controls) -> Status<()> {
+        self.assets=Some(load(path)?);
+        self.map_row=atlas::SIDE;
+        ctrl.events();
+        Ok(())
+    }
+
+    fn ready(&mut self) -> Status<bool> {
+        if self.assets.is_none() {
+            let samples=stars::census();
+            if samples.len()>2000000 {return Err("Generated star catalogue is too large.");}
+            let index=stars::index(&samples);
+            if index.ids.len()>32000000 || index.offsets.len()!=OFFSETS {return Err("Invalid generated sky index.");}
+            self.assets=Some(survey::Assets {map:vec![0u32;atlas::TEXELS],samples,index});
+            return Ok(false);
+        }
+        if self.map_row<atlas::SIDE {
+            let count=(atlas::SIDE-self.map_row).min(2);
+            let scene=self.assets.as_mut().ok_or("Missing star catalogue.")?;
+            if !atlas::init_rows(&mut scene.map,self.map_row,count,galaxy::dust) {
+                return Err("Cannot initialize the galaxy atlas.");
+            }
+            self.map_row+=count;
+            return Ok(false);
+        }
+        if (self.system || self.mode()!=play_berth::ORBIT) && self.atmosphere.is_none() {
+            self.atmosphere=Some(Box::new(atmosphere::Tables::new(&shadow::Spectrum::new())));
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub fn initialize(&mut self,init:&mut [u8;SETUP],station:bool,clearance:Option<f64>,
+                      axis:Option<[f64;3]>,city_eye:Option<[f64;4]>) -> Status<()> {
+        let start_mode=if station {play_berth::STATION}
+                       else if self.slot!=0 {play_berth::GROUND} else {play_berth::ORBIT};
+        self.request.copy_from_slice(&init[..REQUEST]);
+        self.ground.advance(survey::number(&self.request,8) as f64)?;
+        let body=u32_at(init,708) as usize;
+        let mut boot=[0.0f64;32];
+        for i in 0..32 {boot[i]=f64::from_bits(ns_at(init,REQUEST+i*8));}
+        let axis=if self.slot==5 {
+            Some([-0.4558136310151424,-0.032657972823749166,0.8894759078197874])
+        } else {axis};
+        if clearance.is_some() || city_eye.is_some() {
+            if start_mode!=play_berth::GROUND {return Err("Select terrain before choosing launch clearance.");}
+            if let Some(point)=city_eye {
+                boot=self.ground.chart().start(body,boot,point,clearance)?;
+            } else if let Some(metres)=clearance {
+                boot=self.ground.chart().launch(boot,body,axis,metres)
+                    .ok_or("Cannot find a launch position above the terrain.")?;
+            }
+            let clock=survey::number(&self.request,8) as f64;
+            let lens=survey::number(&self.request,12) as f64;
+            let params=[survey::WIDTH as f64,survey::HEIGHT as f64,clock,-1.0,0.0,1.0,0.0,1.0,lens];
+            if !terrain::aim(&boot,&params,body,&mut self.request[..CAMERA]) {
+                return Err("Cannot aim the terrain launch camera.");
+            }
+            init[..REQUEST].copy_from_slice(&self.request);
+            for i in 0..32 {
+                let at=REQUEST+8*i;
+                init[at..at+8].copy_from_slice(&boot[i].to_bits().to_le_bytes());
+            }
+        }
+        self.flight=Some(play_berth::Flight::new(start_mode,&self.request,boot)
+            .ok_or("Cannot initialize the selected flight.")?);
+        Ok(())
+    }
+
+    pub fn stored(&self,slot:usize) -> bool {self.slot==slot || self.parked[slot].is_some()}
+
+    pub fn select(&mut self,slot:usize,second:f64,launch:Option<([u8;SETUP],f64)>,
+                  clearance:Option<f64>) -> Status<f64> {
+        if self.at_station() {
+            let mut leave=[0u8;CMD];
+            leave[32..40].copy_from_slice(&(-1.0f64).to_le_bytes());
+            leave[40..48].copy_from_slice(&(SWITCH as f64).to_le_bytes());
+            leave[48..56].copy_from_slice(&second.to_le_bytes());
+            self.tick(&leave)?;
+        }
+        if self.slot==slot {return Ok(second);}
+        let pilot=self.flight.take().ok_or("Missing current pilot.")?;
+        self.parked[self.slot]=Some(Parked{pilot,camera:self.request,second});
+        self.slot=slot;
+        if let Some(home)=self.parked[slot].take() {
+            self.flight=Some(home.pilot);
+            self.request=home.camera;
+            Ok(home.second)
+        } else {
+            let (mut init,second)=launch.ok_or("Missing scene template.")?;
+            self.initialize(&mut init,false,clearance,None,None)?;
+            Ok(second)
+        }
+    }
+
+    pub fn clearance(&self) -> Option<i64> {
+        let flight=self.flight.as_ref()?;
+        if (flight.mode==play_berth::GROUND || flight.crossing()) && flight.pilot[19]<0.5 {
+            Some((flight.pilot[20]*1e6).round() as i64)
+        } else {None}
+    }
+
+    pub fn plan(&mut self,body:usize)->Status<()> {
+        let flight=self.flight.as_mut().ok_or("Missing pilot for a route.")?;
+        if !flight.plan(body,self.ground.chart()) {return Err("Cannot plot the orbital route.");}
+        self.system=true;
+        Ok(())
+    }
+
+    pub fn passage(&self)->Option<String> {self.flight.as_ref()?.ride.status()}
+    pub fn destination(&self)->Option<usize> {self.flight.as_ref()?.destination()}
+
+    pub fn advance(&mut self)->Status<()> {self.air.advance()}
+
+    pub fn tick(&mut self,command:&[u8;CMD]) -> Status<()> {
+        let flight=self.flight.as_mut().ok_or("Flight has not been initialized.")?;
+        self.ground.advance(berth::double(command,48))?;
+        flight.navigation=self.air.gas.navigation();
+        if !flight.tick(command,&mut self.request,self.ground.chart(),self.system) {
+            return Err("Cannot project the pilot camera.");
+        }
+        if flight.crossing() {self.system=true;}
+        if self.slot==self.roster_slot && (flight.mode==play_berth::STATION)==self.roster_station {
+            if let Some(roster)=self.roster.as_ref() {
+                if !pilots::install(&mut self.request,roster) {return Err("Cannot install the pilot roster.");}
+            }
+        }
+        // A full roster consumes the shutter residual slot. In that case
+        // use the actual published camera precision for the display pass.
+        if let Some(camera)=atmosphere::decode(&self.request) {
+            self.ground.advance(camera.seconds)?;
+        }
+        // Pedestrians use the complete depth and atmosphere path even
+        // when loaded directly through the local roster outside transit.
+        if has_people(&self.request,true) {self.system=true;}
+        self.view=Some(survey::view(&self.request).ok_or("Invalid projected camera.")?);
+        Ok(())
+    }
+
+    pub fn receive(&mut self,reply:&mut [u8],ctrl:&mut Controls,probe:bool) -> Status<bool> {
+        if !self.ready()? {return Ok(false);}
+        if reply.len()!=REPLY {return Err("Wrong display frame capacity.");}
+        let mode=self.mode();
+        let crossing=self.crossing();
+        let start=Instant::now();
+        let wire=&self.request[..CAMERA];
+        reply[..CAMERA].copy_from_slice(wire);
+        let view=self.view.as_mut().ok_or("Missing camera for this tick.")?;
+        let scene=self.assets.as_ref().ok_or("Missing sky for this tick.")?;
+        // Preserve the published camera in the reply. Occupants already
+        // placed by the spindle leave only the private scene roster.
+        let pair=if self.system && self.air.enabled && self.air.orbital {
+            self.air.gas.foreground(wire)
+        } else {None};
+        let epoch=pair.map(|_|self.air.gas.foreground_chart(wire));
+        let lift=if self.system && crate::transit::enabled() {
+            if let Some(light)=pair {
+                let rgb=|d:[f64;3]|[d[0] as f32,d[1] as f32,d[2] as f32];
+                crate::spindle::Frame::new_lit(wire,rgb(light.key),rgb(light.amber))
+            } else {crate::spindle::Frame::new(wire)}
+        }else{None};
+        let mut board=[0u8;CAMERA];
+        board.copy_from_slice(wire);
+        if let Some(frame)=&lift {frame.offboard(&mut board);}
+        let metro=if self.system && crate::transit::enabled() {
+            crate::metro::Frame::new_solar(&board,pair)
+        } else {None};
+        if let Some(frame)=&metro {frame.offboard(&mut board);}
+        let peers=if !crossing && mode!=play_berth::STATION && has_people(&board,false) {
+            Some(pilots::Frame::new_solar(&board,pair).ok_or("Cannot project other pilots.")?)
+        } else {None};
+        let pixels=&mut reply[PREFIX..];
+        let table=&self.table;
+        let sky_state=self.air.land.lend(self.air.enabled);
+        let daylight=self.air.gas.ground_mode(self.air.enabled && self.air.orbital,self.air.gas.navigation());
+        if self.system {
+            let tables=self.atmosphere.as_ref().ok_or("Missing survey atmosphere.")?;
+            let rings=self.air.rings;
+            let samples=self.air.samples;
+            let moving=self.air.enabled && self.air.orbital;
+            let history=sky_state.history();
+            let navigation=self.air.gas.navigation();
+            let charts=atmosphere::survey_charts(wire,navigation).ok_or("Cannot project moving worlds.")?;
+            let jovian=atmosphere::chart_wire(wire,&charts,1);
+            let giant=desktop_orbit::frame(&mut self.orbit,&mut self.air.gas,
+                moving,rings,samples,&jovian,view)?;
+            let mut film=crate::aurelia::Film::new(&jovian);
+            if navigation!=0 {
+                if let Some(local)=pair {view.binary=sun::binary(&local);}
+            }
+            let worlds=system::Chart::lit(wire,&charts,tables,history,daylight).ok_or("Cannot project orbital worlds.")?;
+            let chart=worlds.view(tables,history,self.ground.chart(),view);
+            let dock=if crossing || mode==play_berth::STATION {
+                if probe {
+                    if let Some(flight)=self.flight.as_ref() {eprintln!("Meridian phase={}",flight.docking_phase());}
+                }
+                Some(berth::Frame::new_chart(&board,pair,epoch).ok_or("Invalid station camera.")?)
+            } else {None};
+            let walkers=if has_people(&board,true) {crate::pedestrian::Frame::new_solar(&board,pair)}else{None};
+            if probe {eprintln!("Chart surfaces={} destination={:?}",chart.count(),self.flight.as_ref().and_then(|f|f.destination()));}
+            groups(view,pixels,ctrl,8,|band,rgb| {
+                traffic(scene,band,table,rgb,|x,y,d,width,sky|{
+                    chart.paint(x,y,d,width,sky,|color,t|{
+                        if charts.enabled&2==0 {(color,t)}
+                        else {film.paint(&giant,x,y,bounds::turn_ray(charts.lens[1],d),width,color,t)}
+                    },
+                        |color,t|{
+                            let (c,z)=if let Some(station)=dock.as_ref() {station.paint(x,y,d,width,color,t)}
+                                else if let Some(ships)=peers.as_ref() {ships.paint(x,y,d,width,color,t)}
+                                else {(color,t)};
+                            let (c,z)=if let Some(m)=&metro {m.paint(x,y,d,width,c,z)}else{(c,z)};
+                            let (c,z)=if let Some(l)=&lift {l.paint(x,y,d,width,c,z)}else{(c,z)};
+                            if let Some(p)=&walkers {p.paint(x,y,d,width,c,z)}else{(c,z)}
+                        })
+                })
+            })?;
+        } else if mode==play_berth::GROUND {
+            let tables=self.atmosphere.as_ref().ok_or("Missing atmosphere tables.")?;
+            let history=sky_state.history();
+            let world=terrain::Planet::lit(wire,tables,history,daylight).ok_or("Unsupported terrain camera or world.")?;
+            let air=history.map(|active|world.frame.weather(tables,active));
+            let town=town::Town::at(&world,tables,self.ground.chart(),view);
+            // The headless camera route has no simulated pilot. A booted game
+            // keeps drawing normally without measurement records.
+            let measure=self.flight.is_none() && self.slot==2 && !self.system;
+            if measure {
+                if world.id!=0 || peers.is_some() || town.is_some() {
+                    return Err("The pressure replay uses the Pelagos terrain camera without overlays.");
+                }
+                let clock=u32_at(wire,8);
+                match air.as_ref() {
+                    Some(state)=>{
+                        let q=state.pelagos.replay_cell();
+                        eprintln!("PHC0 {} {} {} {} {} {} {} {} {}",clock,ctrl.first,ctrl.limit,
+                            q[0],q[1],q[2],q[3],q[4],q[5]);
+                    }
+                    None=>eprintln!("PHC0 {} {} {} dry",clock,ctrl.first,ctrl.limit),
+                }
+            }
+            if probe {
+                if town.is_some() {eprintln!("PCS1 active body={}",world.id);}
+                eprintln!("Surface id={} horizon={} dome={} weather={} clearance_m={}",
+                          world.id,world.has_horizon(),world.survey().dome.is_some(),air.is_some(),
+                          world.survey().view.clearance);
+            }
+            groups(view,pixels,ctrl,4,|band,rgb| {
+                if peers.is_some() || town.is_some() {
+                    traffic(scene,band,table,rgb,|x,y,d,width,sky| {
+                        if !bounds::packet(world.row(y),x) {
+                            return Some(match peers.as_ref() {
+                                Some(ships)=>ships.paint(x,y,d,width,sky,f(atmosphere::FAR)).0,
+                                None=>sky,
+                            });
+                        }
+                        let (light,_)=world.paint_overlays_with(tables,d,width,x,y,||sky,
+                            |id,ray,w,rgb,t,a|match town.as_ref() {
+                                Some(city)=>city.paint(id,ray,w,rgb,t,a),None=>Some((rgb,t,a)),
+                            },
+                            |rgb,t|match peers.as_ref() {
+                                Some(ships)=>ships.paint(x,y,d,width,rgb,t),None=>(rgb,t),
+                            },air.as_ref())?;
+                        Some(light)
+                    })
+                } else {
+                    terrain::render_observed(scene,band,tables,&world,table,rgb,air.as_ref(),measure)
+                }
+            })?;
+        } else {
+            let state=desktop_orbit::frame(&mut self.orbit,&mut self.air.gas,
+                self.air.enabled && self.air.orbital,self.air.rings,self.air.samples,wire,view)?;
+            let mut film=crate::aurelia::Film::new(wire);
+            if mode==play_berth::STATION {
+                if probe {
+                    if let Some(flight)=self.flight.as_ref() {eprintln!("Meridian phase={}",flight.docking_phase());}
+                }
+                let tables=self.atmosphere.as_ref().ok_or("Missing panorama tables.")?;
+                let dock=berth::Frame::new(&self.request).ok_or("Invalid station camera.")?;
+                let worlds=panorama::Panorama::new(wire,tables).ok_or("Cannot project the station skyline.")?;
+                groups(view,pixels,ctrl,4,|band,rgb|worlds.render(scene,band,&state,table,tables,&dock,rgb))?;
+            } else {
+                groups(view,pixels,ctrl,32,|band,rgb| {
+                    if let Some(ships)=peers.as_ref() {
+                        traffic(scene,band,table,rgb,|x,y,d,width,sky| {
+                            let (lit,t)=ships.paint(x,y,d,width,sky,f(atmosphere::FAR));
+                            Some(film.paint(&state,x,y,d,width,lit,t).0)
+                        })
+                    } else {
+                        survey::render_at(scene,band,table,rgb,|x,y,d,width,sky|
+                            film.paint(&state,x,y,d,width,sky,f(atmosphere::FAR)).0)
+                    }
+                })?;
+            }
+        }
+        sky_state.release();
+        if ctrl.quit {return Ok(false);}
+        let elapsed=start.elapsed().as_nanos() as u64;
+        reply[CAMERA..PREFIX].copy_from_slice(&elapsed.to_le_bytes());
+        Ok(true)
+    }
+}
+
+// One optical setup per camera. Keep the immutable borrowed atmosphere
+// and pressure history alive until every band completes.
+fn groups(view:&mut survey::View,pixels:&mut [u8],ctrl:&mut Controls,rows:usize,
+          mut draw:impl FnMut(&survey::View,&mut [u8])->bool) -> Status<()> {
+    view.y0=ctrl.first;
+    while view.y0<ctrl.limit {
+        ctrl.events();
+        if ctrl.quit {break;}
+        view.y1=ctrl.limit.min(view.y0+rows);
+        let bytes=&mut pixels[view.y0*survey::ROW..view.y1*survey::ROW];
+        if !draw(view,bytes) {return Err("Could not shade all requested scanlines.");}
+        view.y0=view.y1;
+    }
+    Ok(())
+}
+
+fn traffic(scene:&survey::Assets,view:&survey::View,table:&[f32;1536],rgb:&mut [u8],
+           mut draw:impl FnMut(i32,i32,V,F,V)->Option<V>) -> bool {
+    let mut at=0usize;
+    for y in view.y0..view.y1 {
+        let row=begin_row(survey::WIDTH as i32,survey::HEIGHT as i32,view.tan,
+                          view.forward,view.right,view.up,y as i32);
+        for packet in 0..survey::WIDTH/16 {
+            let x=(16*packet) as i32;
+            let (d,width)=rays(row,x);
+            let (encoded,_)=atlas::sample(d,&scene.map);
+            let diffuse=galaxy::diffuse(encoded);
+            let resolved=stars::sky(&scene.index,&scene.samples,d,width,None);
+            let sky=sun::star(d,width,add(diffuse,resolved),&view.binary);
+            let Some(light)=draw(x,y as i32,d,width,sky) else {return false;};
+            if !film::film(light,x as u32,y as u32,&view.iris,table,&mut rgb[at..at+48],16) {return false;}
+            at+=48;
+        }
+    }
+    true
+}
+
+impl Renderer {
+    pub fn course_record(&self,record:&mut [u8])->Status<()> {
+        let flight=self.flight.as_ref().ok_or("Missing course pilot.")?;
+        record[0]=if crate::transit::enabled() {flight.ride.stage()}else{flight.docking_phase() as u8};
+        for i in 0..32 {
+            record[1+8*i..9+8*i].copy_from_slice(&flight.pilot[i].to_le_bytes());
+        }
+        record[257..].copy_from_slice(&self.request[..CAMERA]);
+        Ok(())
+    }
+}
+
+
+impl Renderer {
+    pub fn helm_original(&mut self) {
+        if let Some(f)=self.flight.as_mut() {f.helm_mode=true;}
+    }
+    pub fn helm_sample(&self,v:&mut crate::helm::View)->[crate::helm::Mark;6] {
+        if let Some(f)=self.flight.as_ref() {
+            let lens=crate::survey::number(&self.request,12) as f64;
+            let near=f.pilot[21];
+            let town=near>=0.0 && near<5.0 && crate::motion::has_towns(near as usize);
+            let centers=f.helm_centers().unwrap_or(crate::helm::CENTER);
+            v.stage(&f.pilot,lens,f.docking_phase(),f.destination(),town,&centers)
+        } else {v.valid=false;v.marks}
+    }
+}
+
+// Optional static camera entry for differential measurements. Every view
+// recomputes its scene at the incoming shutter, with the original pilot
+// and transfer branch kept separate.
+impl Renderer {
+    pub fn shutter(&mut self,scene:&[u8;REQUEST])->Status<()> {
+        if self.flight.is_some() {return Err("Explicit cameras require --frames-local.");}
+        self.request.copy_from_slice(scene);
+        let mut wire=[0u8;CAMERA];
+        wire.copy_from_slice(&scene[..CAMERA]);
+        if u32_at(scene,708)==5 {wire[708..712].copy_from_slice(&(-1i32).to_le_bytes());}
+        let camera=atmosphere::decode(&wire).ok_or("Invalid benchmark camera.")?;
+        self.ground.advance(camera.seconds)?;
+        self.view=Some(survey::view(scene).ok_or("Invalid benchmark request.")?);
+        Ok(())
+    }
+}
+
+
+// Private per-thread optics, one process-wide immutable catalogue and spectrum.
+use crate::transfer;
+struct WorkerScene {stars:survey::Assets,tables:atmosphere::Tables}
+static SHARED:std::sync::OnceLock<Option<WorkerScene>>=std::sync::OnceLock::new();
+// Public asset paths only. A C-owned Rattle library has no standalone
+// argument block. Publish non-empty paths once, before creating any workers.
+static ASSET_PATHS:std::sync::OnceLock<Vec<Option<String>>>=std::sync::OnceLock::new();
+const FILE_KEYS:[&str;10]=[
+    "PERI_RATTLE_SKY","PERI_CRUST","PERI_INCISION","PERI_BIOSPHERE","PERI_ISLES",
+    "PERI_RATTLE_TRANSIT","PERI_RATTLE_CITY","PERI_RATTLE_WAYS","PERI_RATTLE_AIR","PERI_RATTLE_GAS",
+];
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peri_rt_assets(src:*const *const u8,sizes:*const usize,n:usize)->i32 {
+    if src.is_null() || sizes.is_null() || (n!=FILE_KEYS.len() && n!=FILE_KEYS.len()+1) || SHARED.get().is_some() {return 0;}
+    let paths=unsafe {core::slice::from_raw_parts(src,n)};
+    let lengths=unsafe {core::slice::from_raw_parts(sizes,n)};
+    let mut files=Vec::with_capacity(FILE_KEYS.len());
+    for i in 0..FILE_KEYS.len() {
+        if lengths[i]==0 {files.push(None);continue;}
+        if paths[i].is_null() || lengths[i]>1048576 {return 0;}
+        let path=unsafe {core::slice::from_raw_parts(paths[i],lengths[i])};
+        if path.contains(&0) {return 0;}
+        let Ok(value)=String::from_utf8(path.to_vec()) else {return 0;};
+        files.push(Some(value));
+    }
+    if n==11 {
+        if lengths[10]!=385*193*4 {return 0;}
+        let accepted=unsafe {crate::ocean::peri_rt_climate(paths[10].cast::<u32>(),385*193)};
+        if accepted!=1 {return 0;}
+    }
+    if ASSET_PATHS.set(files).is_ok() {1} else {0}
+}
+pub(crate) fn publication(key:&str)->Option<String> {
+    let paths=ASSET_PATHS.get()?;
+    for i in 0..FILE_KEYS.len() {
+        if FILE_KEYS[i]==key {return paths[i].clone();}
+    }
+    None
+}
+
+fn start_scene()->Option<WorkerScene> {
+    crate::physical::install(&publication("PERI_CRUST"),&publication("PERI_INCISION")).ok()?;
+    crate::transit::install(&publication("PERI_RATTLE_TRANSIT")).ok()?;
+    let stars=match publication("PERI_RATTLE_SKY") {
+        Some(file)=>load(&file).ok()?,
+        None=>survey::initialize()?,
+    };
+    Some(WorkerScene{stars,tables:atmosphere::Tables::new(&shadow::Spectrum::new())})
+}
+fn worker_scene()->Option<&'static WorkerScene> {SHARED.get_or_init(start_scene).as_ref()}
+fn make_worker()->Option<Renderer> {
+    let mut opt=local_air::Options::new();
+    opt.flags=crate::weather::SOLAR|crate::weather::COMPACT|crate::weather::LIMB;
+    opt.air=publication("PERI_RATTLE_AIR");
+    opt.gas=publication("PERI_RATTLE_GAS");
+    let air=local_air::Local::load(&opt).ok()?;
+    let ground=published_ground()?;
+    Renderer::from_ground(0,false,&None,air,ground,true).ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn peri_rt_create()->*mut u8 {
+    let Some(renderer)=make_worker() else {return core::ptr::null_mut();};
+    Box::into_raw(Box::new(renderer)).cast::<u8>()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peri_rt_drop(raw:*mut u8) {
+    if !raw.is_null() {drop(unsafe {Box::from_raw(raw.cast::<Renderer>())});}
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peri_rt_draw(raw:*mut u8,camera:*const u8,left:i32,right:i32,
+                                      y0:i32,y1:i32,rgb:*mut u8,stride:i32)->i32 {
+    if raw.is_null() {return 0;}
+    let renderer=unsafe {&mut *raw.cast::<Renderer>()};
+    // A certified clear span cannot touch a weather snapshot. Leave the
+    // normal one-shot publication checks and consumption to full draws.
+    if stride==i32::MIN+64 {
+        if camera.is_null() || rgb.is_null() || left<0 || left>2240 || left%64!=0 ||
+           right!=left+64 || y0<0 || y0>=1336 || y1!=y0+1 {return 0;}
+        let q=unsafe {&*camera.cast::<[u8;REQUEST]>()};
+        let dst=unsafe {core::slice::from_raw_parts_mut(rgb,192)};
+        return if clear_span(&mut renderer.clear_plate,q,left,y0,dst) {1} else {0};
+    }
+    let packet=renderer.publication.take();
+    let sidecar=renderer.fronts.take();
+    if renderer.require_publication && packet.is_none() {return 0;}
+    if camera.is_null() || rgb.is_null() || left<0 || right<=left ||
+       y0<0 || y1<=y0 || y1>1336 || right>2304 || stride==i32::MIN {return 0;}
+    let pitch=if stride<0 {-stride} else {stride};
+    if pitch<right-left {return 0;}
+    let input=unsafe {core::slice::from_raw_parts(camera,if stride<0 {REQUEST} else {CAMERA})};
+    let (w,h)=(u32_at(input,0) as i32,u32_at(input,4) as i32);
+    if w<right || h<y1 || w>2304 || h>1336 || u32_at(input,64)>16 {return 0;}
+    if (w!=1920 || h!=1080) && (u32_at(input,64)>0 || u32_at(input,708)==5) {return 0;}
+    let owner=unsafe {&mut *raw.cast::<Renderer>()};
+    let mut request=[0u8;REQUEST];
+    request[..input.len()].copy_from_slice(input);
+    if stride>=0 {
+        request[744..].copy_from_slice(&[186,102,107,191,248,53,195,62,248,53,195,189,73,57,180,59,9,76,199,56,0,0,128,63,0,0,128,63,0,0,128,63,147,226,182,190,13,147,59,62,208,119,106,63,233,13,62,59,17,162,221,55,0,0,128,63,0,0,128,63,0,0,128,63,2,108,35,191,191,127,144,62,17,17,210,62,170,57,151,63,0,0,128,63,0,0,128,63,0,0,0,0,0,0,128,63,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,120,0,0,0,16,0,0,0]);
+    }
+    request[736..740].copy_from_slice(&y0.to_le_bytes());
+    request[740..744].copy_from_slice(&y1.to_le_bytes());
+    request[896..900].copy_from_slice(&y0.to_le_bytes());
+    if owner.shutter(&request).is_err() {return 0;}
+    if owner.render_tile(left,right,y0,y1,rgb,pitch,w,h,packet.as_ref(),sidecar.as_ref()).is_ok() {1} else {0}
+}
+
+impl Renderer {
+    fn render_tile(&mut self,left:i32,right:i32,y0:i32,y1:i32,rgb:*mut u8,pitch:i32,w:i32,h:i32,packet:Option<&PeriFields>,sidecar:Option<&AirPacket>)->Status<()> {
+        let scene_data=worker_scene().ok_or("Missing sky.")?;
+        let scene=&scene_data.stars;
+        let tables=&scene_data.tables;
+        self.air.gas.camera_chart(u32_at(&self.request,900));
+        let solar=SolarView::prepare(&self.request,self.air.gas.compact_solar()).ok_or("Invalid stellar camera.")?;
+        let wire=&self.request[..CAMERA];
+        let mode=self.mode();
+        let crossing=false;
+        let view=self.view.as_mut().ok_or("Missing camera.")?;
+        let probe=false;
+        let pair=if self.system && self.air.enabled && self.air.orbital {
+            self.air.gas.foreground(wire)
+        } else {None};
+        let epoch=pair.map(|_|self.air.gas.foreground_chart(wire));
+        let lift=if self.system && crate::transit::enabled() {
+            if let Some(light)=pair {
+                let rgb=|d:[f64;3]|[d[0] as f32,d[1] as f32,d[2] as f32];
+                crate::spindle::Frame::new_lit(wire,rgb(light.key),rgb(light.amber))
+            } else {crate::spindle::Frame::new(wire)}
+        }else{None};
+        let mut board=[0u8;CAMERA];
+        board.copy_from_slice(wire);
+        if let Some(frame)=&lift {frame.offboard(&mut board);}
+        let metro=if self.system && crate::transit::enabled() {
+            crate::metro::Frame::new_solar(&board,pair)
+        } else {None};
+        if let Some(frame)=&metro {frame.offboard(&mut board);}
+        let peers=if !crossing && mode!=play_berth::STATION && has_people(&board,false) {
+            Some(pilots::Frame::new_solar(&board,pair).ok_or("Cannot project other pilots.")?)
+        } else {None};
+
+        let table=&self.table;
+        let fronts=sidecar.map(|p|unsafe {p.history()});
+        let live=packet.map(|q| unsafe {q.c0.view()});
+        let pressure=packet.map(|q| unsafe {q.c1.view()});
+        let current=live.and_then(|q|q.air(false));
+        let past=live.and_then(|q|q.air(true));
+        let sky_state=self.air.land.lend(self.air.enabled && packet.is_none());
+        let mut daylight=self.air.gas.ground_mode(self.air.enabled && self.air.orbital,self.air.gas.navigation());
+        // The GL-independent .57 meter sets neutral on the linear pipeline.
+        // Its physicalLimb() mode is 1, so Pelagos and active Glacia use
+        // their resolved atmosphere without the extra graphical halo.
+        if daylight.solar {
+            daylight.stellar_limb=true;
+            daylight.air_transit=daylight.travelling;
+            if solar.calibrated { daylight.starlight=solar.starlight; }
+        }
+        if solar.calibrated && view.iris.neutral {
+            daylight.linear=true;
+            daylight.limb=1;
+            daylight.starlight=solar.starlight;
+        }
+
+            let rings=self.air.rings;
+            let samples=self.air.samples;
+            let moving=self.air.enabled && self.air.orbital;
+            let history=if let Some(q)=live {
+                current.as_ref().map(|air|crate::haze::History{fronts:fronts.as_ref(),current:air,past:past.as_ref(),start:q.start,inverse:q.inverse})
+            } else {sky_state.history()};
+            let navigation=self.air.gas.navigation();
+            let charts=atmosphere::survey_charts(wire,navigation).ok_or("Cannot project moving worlds.")?;
+            let jovian=atmosphere::chart_wire(wire,&charts,1);
+            let giant=desktop_orbit::live_frame(&mut self.orbit,&mut self.air.gas,
+                moving,rings,samples,&jovian,view,pressure)?;
+            let mut film=crate::aurelia::Film::new(&jovian);
+            if navigation!=0 {
+                if let Some(local)=pair {view.binary=sun::binary(&local);}
+            }
+            let worlds=system::Chart::lit(wire,&charts,tables,history,daylight).ok_or("Cannot project orbital worlds.")?;
+            let chart=worlds.view(tables,history,self.ground.chart(),view);
+            let dock=if crossing || mode==play_berth::STATION {
+                if probe {
+                    if let Some(flight)=self.flight.as_ref() {eprintln!("Meridian phase={}",flight.docking_phase());}
+                }
+                Some(berth::Frame::new_chart(&board,pair,epoch).ok_or("Invalid station camera.")?)
+            } else {None};
+            let walkers=if has_people(&board,true) {crate::pedestrian::Frame::new_solar(&board,pair)}else{None};
+            if probe {eprintln!("Chart surfaces={} destination={:?}",chart.count(),self.flight.as_ref().and_then(|f|f.destination()));}
+
+            let painted=tile(scene,view,table,&solar,left,right,y0,y1,rgb,pitch,w,h,|x,y,d,width,sky|{
+                    chart.paint(x,y,d,width,sky,|color,t|{
+                        if charts.enabled&2==0 {(color,t)}
+                        else {film.paint(&giant,x,y,bounds::turn_ray(charts.lens[1],d),width,color,t)}
+                    },
+                        |color,t|{
+                            let (c,z)=if let Some(station)=dock.as_ref() {station.paint(x,y,d,width,color,t)}
+                                else if let Some(ships)=peers.as_ref() {ships.paint(x,y,d,width,color,t)}
+                                else {(color,t)};
+                            let (c,z)=if let Some(m)=&metro {m.paint(x,y,d,width,c,z)}else{(c,z)};
+                            let (c,z)=if let Some(l)=&lift {l.paint(x,y,d,width,c,z)}else{(c,z)};
+                            if let Some(p)=&walkers {p.paint(x,y,d,width,c,z)}else{(c,z)}
+                        })
+            });
+            sky_state.release();
+            if painted {Ok(())} else {Err("Cannot draw tile.")}
+    }
+}
+
+fn tile(scene:&survey::Assets,view:&survey::View,table:&[f32;1536],solar:&SolarView,left:i32,right:i32,y0:i32,y1:i32,
+        rgb:*mut u8,pitch:i32,w:i32,h:i32,mut draw:impl FnMut(i32,i32,V,F,V)->Option<V>)->bool {
+    let box_view=stars::Window{left:left&!15,right:((right+15)&!15).min(w),
+        top:y0,bottom:y1,width:w,height:h};
+    let sheet=solar.project(scene,view.tan,box_view);
+    for y in y0..y1 {
+        let row=begin_row(w,h,view.tan,view.forward,view.right,view.up,y);
+        let offset=(y-y0) as usize*pitch as usize*3;
+        let dst=unsafe {core::slice::from_raw_parts_mut(rgb.add(offset),3*(right-left) as usize)};
+        let mut x=left&!15;
+        while x<right {
+            let (d,width)=rays(row,x);
+            let sky=solar.sky(scene,sheet.as_ref(),x,y,d,width);
+            let Some(light)=draw(x,y,d,width,sky) else {return false;};
+            let mut px=[0u8;48];
+            if !solar.record(light,x as u32,y as u32,&view.iris,table,&mut px) {return false;}
+            let lo=x.max(left);
+            let hi=(x+16).min(right);
+            dst[3*(lo-left) as usize..3*(hi-left) as usize].copy_from_slice(
+                &px[3*(lo-x) as usize..3*(hi-x) as usize]);
+            x+=16;
+        }
+    }
+    true
+}
+
+// ABI to the existing renderer's linear packet and worker's J420 strip.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peri_rt_film(rgb:*const f32, params:*const u32,
+                                        lut:*const f32, out:*mut u8, stage:i32) -> i32 {
+    if rgb.is_null() || params.is_null() || lut.is_null() || out.is_null()
+        || stage<0 || stage>2 {return 0;}
+    let p=unsafe {core::slice::from_raw_parts(params,20)};
+    if p[18]!=1 || p[19]==0 || p[19]>16 {return 0;}
+    let input=unsafe {core::slice::from_raw_parts(rgb,48)};
+    let table=unsafe {&*lut.cast::<[f32;1536]>()};
+    let n=p[19] as usize;
+    let dst=unsafe {core::slice::from_raw_parts_mut(out,n*3)};
+    let src=v(F::from_slice(input),F::from_slice(&input[16..]),F::from_slice(&input[32..]));
+    let camera=film::iris(p);
+    let developed=if stage==2 {film::develop_live(src,&camera,p)}
+        else if stage==1 {src} else {film::develop(src,&camera)};
+    if film::pack_rgb(film::record(developed,p[16],p[17],&camera,table),dst,n) {1} else {0}
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peri_rt_j420(src:*const u8, stride:i32, y:*mut u8, ys:i32,
+                                        u:*mut u8, us:i32, v_out:*mut u8, vs:i32,
+                                        w:i32,h:i32) -> i32 {
+    if src.is_null() || y.is_null() || u.is_null() || v_out.is_null()
+        || w<=0 || w>1920 || (w&15)!=0 || h<=0 || h>1080 || (h&1)!=0
+        || stride<3*w || ys<w || us<w/2 || vs<w/2 {return 0;}
+    let (a,b)=(w as usize,h as usize);
+    let s=stride as usize;
+    let dy=ys as usize;
+    let du=us as usize;
+    let dv=vs as usize;
+    let rgb=unsafe {core::slice::from_raw_parts(src,(b-1)*s+3*a)};
+    let plane_y=unsafe {core::slice::from_raw_parts_mut(y,(b-1)*dy+a)};
+    let plane_u=unsafe {core::slice::from_raw_parts_mut(u,(b/2-1)*du+a/2)};
+    let plane_v=unsafe {core::slice::from_raw_parts_mut(v_out,(b/2-1)*dv+a/2)};
+    if transfer::rows(rgb,s,plane_y,dy,plane_u,du,plane_v,dv,a,b)==a*b*3/2 {1} else {0}
+}
+
+// The camera's world date drives geometry, weather and light independently.
+// Keep the astronomical offset inside atmosphere::Camera::date, once per eye.
+static CATALOGUE_GROUPS:std::sync::OnceLock<stars::Groups>=std::sync::OnceLock::new();
+struct SolarView {
+    axes:sun::Axes,
+    x:V, y:V, z:V,
+    detector:stars::Detector,
+    scope:sun::Observatory,
+    starlight:f32,
+    calibrated:bool,
+    params:[u32;12],
+}
+
+#[inline(always)]
+fn sky_axes(x:V,y:V,z:V,d:V)->V {
+    add(add(scale(x,d.x),scale(y,d.y)),scale(z,d.z))
+}
+
+fn inertial_axis(x:V,y:V,z:V,d:bounds::Vec)->[f32;3] {
+    let a=sky_axes(x,y,z,bounds::broadcast(d));
+    [a.x.to_array()[0],a.y.to_array()[0],a.z.to_array()[0]]
+}
+
+fn solar_vector(d:sun::D)->V {
+    vec3(d[0] as f32,d[1] as f32,d[2] as f32)
+}
+fn plate_axis(d:bounds::Vec)->sun::D { [d.x as f64,d.y as f64,d.z as f64] }
+
+impl SolarView {
+    fn prepare(q:&[u8;REQUEST],compact:bool)->Option<SolarView> {
+        let mut wire=[0u8;CAMERA];
+        wire.copy_from_slice(&q[..CAMERA]);
+        let near=u32_at(q,708) as i32;
+        if near==5 {wire[708..712].copy_from_slice(&(-1i32).to_le_bytes());}
+        let camera=atmosphere::decode(&wire)?;
+        let c=camera.view;
+        let observer=if near==5 {5} else {bounds::observing(c,near,true)};
+        let date=camera.date(camera.seconds);
+        if !date.is_finite() {return None;}
+        let axes=sun::position_solar(observer,date,compact).local;
+        let x=solar_vector(axes[0]);
+        let y=solar_vector(axes[1]);
+        let z=solar_vector(axes[2]);
+        let detector=stars::Detector{
+            forward:inertial_axis(x,y,z,c.forward),side:inertial_axis(x,y,z,c.right),
+            up:inertial_axis(x,y,z,c.up),focal:0.5*(c.h as f32)/c.tan_half,
+        };
+        let plate=sun::Detector{
+            right:plate_axis(c.right),up:plate_axis(c.up),forward:plate_axis(c.forward),
+            pitch:0.0,width:c.w,height:c.h,apparent:None,
+        };
+        let rel=sun::relative_eye(observer,plate_axis(c.pos),near,camera.eye);
+        let mut scope=sun::begin(observer,date,compact,true,0,rel,plate,c.tan_half);
+        let calibrated=(u32_at(q,900)&0xfffffffe)==0x52543500;
+        let mut starlight=1.0;
+        let mut params=[0u32;12];
+        if calibrated {
+            // Post-occultation source and detector wings measured by this camera.
+            // Retain the native double-precision plate for the resolved disks.
+            for i in 0..21 {scope.params[i]=f32::from_bits(u32_at(q,744+4*i));}
+            starlight=f32::from_bits(u32_at(q,892));
+            if !starlight.is_finite() || starlight<0.0 {return None;}
+            for i in 0..12 {
+                params[i]=u32_at(q,828+4*i);
+                if !f32::from_bits(params[i]).is_finite() {return None;}
+            }
+        }
+        Some(SolarView{x,y,z,axes,scope,detector,starlight,calibrated,params})
+    }
+    #[inline(always)]
+    fn sky(&self,scene:&survey::Assets,sheet:Option<&stars::Tiles>,x:i32,y:i32,d:V,width:F)->V {
+        let axis=sky_axes(self.x,self.y,self.z,d);
+        let (encoded,_)=atlas::sample(axis,&scene.map);
+        let diffuse=galaxy::diffuse(encoded);
+        let stars=if let Some(tile)=sheet {
+            stars::render(tile,&scene.samples,self.detector,axis,width,x,y)
+        } else {
+            stars::sky(&scene.index,&scene.samples,axis,width,Some(self.detector))
+        };
+        sun::sky(&self.scope,d,width,add(diffuse,stars),x,y,None,self.starlight)
+    }
+    #[inline(always)]
+    fn record(&self,c:V,x:u32,y:u32,p:&film::Iris,t:&[f32;1536],out:&mut [u8])->bool {
+        if self.calibrated && p.neutral {
+            let v=film::develop_live(c,p,&self.params);
+            film::pack_rgb(film::record(v,x,y,p,t),out,16)
+        } else {
+            film::film(c,x,y,p,t,out,16)
+        }
+    }
+}
+
+// Linux x86-64 ABI paired with snapshot.inc. Only metadata persists between
+// the bind call and the immediately following tile. Vectors belong to the
+// host and are read only while the host's readers hold the publication.
+#[repr(C)]
+#[derive(Clone,Copy)]
+struct PeriEpoch {
+    current:*const u32,past:*const u32,column:*const u32,older:*const u32,
+    words:u32,prior:u32,columns:u32,previous_columns:u32,active:u32,previous:u32,
+    start:f32,inverse:f32,
+}
+#[repr(C)]
+#[derive(Clone,Copy)]
+struct PeriFields {c0:PeriEpoch,c1:PeriEpoch}
+const _: [u8;128]=[0;core::mem::size_of::<PeriFields>()];
+
+impl PeriEpoch {
+    fn valid(&self,gas:bool)->bool {
+        if self.active==0 {
+            return self.words==0 && self.prior==0 && self.columns==0
+                && self.previous_columns==0 && self.previous==0;
+        }
+        let size=self.words as usize*4;
+        if gas {
+            if !crate::weather::compatible(size) {return false;}
+        } else if !crate::haze::aurora::compatible_bytes(size) {return false;}
+        if self.prior!=0 && self.prior!=self.words {return false;}
+        if self.previous!=0 && self.prior==0 {return false;}
+        if !self.start.is_finite() || !(self.inverse>0.0 && self.inverse<=100.0) {return false;}
+        if gas {
+            if self.columns!=0 && (self.columns as usize!=crate::giant::OPTICAL_SIZE ||
+                 (self.words as usize)<crate::giant::GYRE_OFFSET) {return false;}
+        } else if self.columns as usize!=crate::haze::WEATHER_WORDS {return false;}
+        if self.previous_columns != (if self.prior!=0 {self.columns} else {0}) {return false;}
+        for (ptr,n) in [(self.current,self.words),(self.past,self.prior),
+                        (self.column,self.columns),(self.older,self.previous_columns)] {
+            if n!=0 && (ptr.is_null() || (ptr as usize)&3!=0) {return false;}
+        }
+        true
+    }
+    unsafe fn view(&self)->crate::weather::Published<'_> {
+        let span=|ptr:*const u32,n:u32|->&[u32] {
+            if n==0 {&[]} else {unsafe {core::slice::from_raw_parts(ptr,n as usize)}}
+        };
+        crate::weather::Published {
+            current:span(self.current,self.words),past:span(self.past,self.prior),
+            optical:span(self.column,self.columns),older:span(self.older,self.previous_columns),
+            previous:self.previous,start:self.start,inverse:self.inverse,
+        }
+    }
+}
+
+// Failed, superseded and consumed bindings cannot supply another tile.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peri_rt_weather(raw:*mut u8,packet:*const u8)->i32 {
+    if raw.is_null() {return 0;}
+    let owner=unsafe {&mut *raw.cast::<Renderer>()};
+    owner.require_publication=true;
+    owner.publication=None;owner.fronts=None;
+    if packet.is_null() {return 0;}
+    let p=if unsafe {core::ptr::read_unaligned(packet.cast::<u32>())}==0x31524941 {
+        if unsafe {core::ptr::read_unaligned(packet.cast::<u32>().add(1))}!=392 {return 0;}
+        let front=unsafe {core::ptr::read_unaligned(packet.cast::<AirPacket>())};
+        if !front.valid() || !front.compact.c0.valid(false) || !front.compact.c1.valid(true) {return 0;}
+        owner.fronts=Some(front);
+        front.compact
+    } else {unsafe {core::ptr::read_unaligned(packet.cast::<PeriFields>())}};
+    if !p.c0.valid(false) || !p.c1.valid(true) {return 0;}
+    owner.publication=Some(p);
+    1
+}
+
+// Every live optical packet is derived from the exact per-order camera. The
+// native renderer uses the same Row and rays() as a standalone Rattle frame.
+// The ABI takes nine contiguous f32s (forward, right, up), the tangent of
+// the half field of view, detector dimensions, x/y, packet count and space for
+// 64 f32s per packet. The last packet may cover a partial detector edge.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peri_rt_packets(basis:*const f32, tan:f32, w:i32,h:i32,
+                                        x:i32,y:i32,count:i32,out:*mut f32)->i32 {
+    if basis.is_null() || out.is_null() || w<=0 || h<=0 || w>16384 || h>16384 ||
+        x<0 || x>=w || y<0 || y>=h || count<1 || count>256 || x+(count-1)*16>=w {return 0;}
+    let c=unsafe {core::slice::from_raw_parts(basis,9)};
+    let row=crate::math::begin_row(w,h,tan,
+        crate::math::vec3(c[0],c[1],c[2]),
+        crate::math::vec3(c[3],c[4],c[5]),
+        crate::math::vec3(c[6],c[7],c[8]),y);
+    for i in 0..count {
+        let (d,field)=crate::math::rays(row,x+i*16);
+        let b=unsafe {out.add(i as usize*64)};
+        unsafe {
+            core::ptr::copy_nonoverlapping(d.x.to_array().as_ptr(),b,16);
+            core::ptr::copy_nonoverlapping(d.y.to_array().as_ptr(),b.add(16),16);
+            core::ptr::copy_nonoverlapping(d.z.to_array().as_ptr(),b.add(32),16);
+            core::ptr::copy_nonoverlapping(field.to_array().as_ptr(),b.add(48),16);
+        }
+    }
+    count
+}
+
+impl SolarView {
+    fn project(&self,scene:&survey::Assets,tan:f32,b:stars::Window)->Option<stars::Tiles> {
+        // Rotate the supplied float camera once in f64. The separate f32
+        // transform still drives the original per-pixel atlas and wings.
+        let frame=&self.scope.plate;
+        let p=stars::projection64(sun::forward(self.axes,frame.right),
+            sun::forward(self.axes,frame.up),sun::forward(self.axes,frame.forward),
+            0.5*(b.height as f64)/(tan as f64),self.detector.focal,b)?;
+        let groups=CATALOGUE_GROUPS.get_or_init(||stars::groups(&scene.samples));
+        stars::build_grouped(&scene.samples,groups,p,true)
+    }
+}
+
+// AIR1 tag has low bits 01. It cannot alias an aligned CLV4 grid
+// pointer or the all-zero descriptor used for an empty publication.
+#[repr(C)]
+#[derive(Clone,Copy)]
+struct AirEndpoint {
+    raw:*const u32,beam:*const u32,fallout:*const u32,folded:*const u32,
+    displacement:*const u32,filtered:*const u32,words:u32,sequence:u32,second:f64,
+}
+#[repr(C)]
+#[derive(Clone,Copy)]
+struct AirPacket {
+    tag:u32,bytes:u32,compact:PeriFields,wind:AirEndpoint,old_wind:AirEndpoint,
+    rain:AirEndpoint,old_rain:AirEndpoint,
+}
+const _: [u8;392]=[0;core::mem::size_of::<AirPacket>()];
+impl AirEndpoint {
+    fn valid(&self,water:bool)->bool {
+        if self.sequence==0 {return self.words==0;}
+        if self.words != 641*320*(if water {8} else {6}) || !self.second.is_finite() {return false;}
+        if self.raw.is_null() || (water&&(self.beam.is_null()||self.fallout.is_null())) {return false;}
+        if self.folded.is_null()!=self.displacement.is_null() {return false;}
+        for p in [self.raw,self.beam,self.fallout,self.folded,self.displacement,self.filtered] {
+            if p as usize&3!=0 {return false;}
+        }
+        true
+    }
+    unsafe fn data(&self)->Option<crate::haze::AirData<'_>> {
+        if self.sequence==0 {return None;}
+        let span=|p:*const u32,n:usize|->&[u32] {
+            if p.is_null(){&[]}else{unsafe {core::slice::from_raw_parts(p,n)}}
+        };
+        let count=self.words as usize;
+        Some(crate::haze::AirData{raw:span(self.raw,count),beam:span(self.beam,count),
+            fallout:span(self.fallout,count),folded:span(self.folded,641*320),
+            displacement:span(self.displacement,641*320),filtered:span(self.filtered,641*320),
+            second:self.second,step:(self.sequence-1) as f64*256.0})
+    }
+}
+impl AirPacket {
+    fn valid(&self)->bool {
+        for (now,old,water) in [(&self.wind,&self.old_wind,false),(&self.rain,&self.old_rain,true)] {
+            if !now.valid(water) || !old.valid(water) {return false;}
+            if old.sequence!=0 && (old.sequence>=now.sequence || old.second>=now.second) {return false;}
+        }
+        true
+    }
+    unsafe fn history(&self)->crate::haze::AirPair<'_> {
+        unsafe {crate::haze::AirPair::new(self.wind.data(),self.old_wind.data(),self.rain.data(),self.old_rain.data())}
+    }
+}
+
+
+
+// The host certifies a whole span via scene.cpp group==first && clear.
+// Only projection and camera data persist. Every ray and pixel is redrawn.
+struct ClearPlate {
+    key:[u8;REQUEST],
+    view:survey::View,
+    solar:SolarView,
+    sheet:Option<stars::Tiles>,
+    table:[f32;1536],
+    w:i32,h:i32,
+}
+
+impl ClearPlate {
+    fn new(q:&[u8;REQUEST],scene:&survey::Assets)->Option<Box<ClearPlate>> {
+        let w=u32_at(q,0) as i32;
+        let h=u32_at(q,4) as i32;
+        if w<64 || w>2304 || w%16!=0 || h<1 || h>1336 || u32_at(q,64)>16 {return None;}
+        let tag=u32_at(q,900);
+        if (tag&0xfffffffe)!=0x52543500 || u32_at(q,904)!=16 {return None;}
+        let view=survey::view(q)?;
+        let solar=SolarView::prepare(q,(tag&1)!=0)?;
+        let bounds=stars::Window{left:0,right:w,top:view.y0 as i32,bottom:view.y1 as i32,width:w,height:h};
+        let sheet=solar.project(scene,view.tan,bounds);
+        let mut key=[0u8;REQUEST];
+        key.copy_from_slice(q);
+        Some(Box::new(ClearPlate{key,view,solar,sheet,table:film::make_table(),w,h}))
+    }
+    fn same(&self,q:&[u8;REQUEST])->bool {
+        for i in 0..REQUEST/4 {
+            if u32_at(q,i*4)!=u32_at(&self.key,i*4) {return false;}
+        }
+        true
+    }
+    fn paint(&self,scene:&survey::Assets,x:i32,y:i32,out:&mut [u8])->bool {
+        if x+64>self.w || y<self.view.y0 as i32 || y>=self.view.y1 as i32 {return false;}
+        let v=&self.view;
+        let row=begin_row(self.w,self.h,v.tan,v.forward,v.right,v.up,y);
+        for lane in 0..4usize {
+            let at=x+(lane as i32)*16;
+            let (d,width)=rays(row,at);
+            let sky=self.solar.sky(scene,self.sheet.as_ref(),at,y,d,width);
+            if !self.solar.record(sky,at as u32,y as u32,&v.iris,&self.table,
+                                  &mut out[lane*48..lane*48+48]) {return false;}
+        }
+        true
+    }
+}
+
+fn clear_span(cache:&mut Option<Box<ClearPlate>>,q:&[u8;REQUEST],x:i32,y:i32,out:&mut [u8])->bool {
+    let Some(data)=worker_scene() else {return false;};
+    if let Some(old)=cache.as_ref() {
+        if old.same(q) {return old.paint(&data.stars,x,y,out);}
+    }
+    let Some(next)=ClearPlate::new(q,&data.stars) else {return false;};
+    let ok=next.paint(&data.stars,x,y,out);
+    if ok {*cache=Some(next);}
+    ok
+}

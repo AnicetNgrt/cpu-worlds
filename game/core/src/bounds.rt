@@ -1,0 +1,809 @@
+// Body visibility in the observer's chart. World coordinates are megametres,
+// terrain distances are metres. The scalar projection and row clip deliberately
+// use different precision, as in wide/scene.cpp.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Vec { pub x: f32, pub y: f32, pub z: f32 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Camera {
+    pub w: i32, pub h: i32, pub time: f32, pub tan_half: f32,
+    pub pos: Vec, pub forward: Vec, pub right: Vec, pub up: Vec,
+}
+
+#[derive(Clone, Copy)]
+pub struct Body { pub pos: Vec, pub radius: f32 }
+
+pub const WORLD: [Body; 5] = [
+    Body { pos: Vec { x: -17.0, y: -10.0, z: 36.0 }, radius: 10.0 },
+    Body { pos: Vec { x: 24.0, y: 6.0, z: 69.0 }, radius: 16.0 },
+    Body { pos: Vec { x: -5.0, y: 3.0, z: 24.0 }, radius: 1.42 },
+    Body { pos: Vec { x: 55.0, y: -22.0, z: -48.0 }, radius: 14.0 },
+    Body { pos: Vec { x: -68.0, y: 24.0, z: -24.0 }, radius: 11.0 },
+];
+const RING_NORMAL: Vec = Vec { x: -0.28, y: 0.94, z: 0.20 };
+
+#[inline(always)]
+pub fn broadcast(a: Vec) -> V { vec3(a.x, a.y, a.z) }
+
+#[inline(always)]
+pub fn offset(a: Vec, b: Vec) -> Vec {
+    Vec { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+#[inline(always)]
+fn dotp(a: Vec, b: Vec) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+#[inline(always)]
+fn dp(a: Vec, b: Vec) -> f64 {
+    (a.x as f64) * (b.x as f64) + (a.y as f64) * (b.y as f64) + (a.z as f64) * (b.z as f64)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Bounds {
+    pub id: i32, pub x0: i32, pub x1: i32, pub y0: i32, pub y1: i32,
+    pub order: f32, pub local: f32,
+}
+const EMPTY: Bounds = Bounds { id: 0, x0: 0, x1: 0, y0: 0, y1: 0, order: 0.0, local: 0.0 };
+
+#[inline(always)]
+pub fn row(b: Bounds, y: i32) -> bool { y >= b.y0 && y < b.y1 }
+
+#[inline(always)]
+pub fn packet(b: Bounds, x: i32) -> bool { x + 15 >= b.x0 && x < b.x1 }
+
+fn axis(a: f32, span: i32, focal: f32, r: f32, z: f32, zz: f32) -> (i32, i32) {
+    let edge = focal * r * (zz + a * a).sqrt();
+    let mid = (span as f32) * 0.5 + focal * z * a;
+    let cap = (span + 16) as f32;
+    ((mid - edge - 2.0).min(cap).max(-16.0) as i32,
+     (mid + edge + 2.0).min(cap).max(-16.0) as i32)
+}
+
+pub fn project(cam: Camera, id: i32, center: Vec, r: f32) -> Bounds {
+    let p = offset(center, cam.pos);
+    let z = dotp(cam.forward, p);
+    let mut b = Bounds { id, x0: 0, x1: cam.w, y0: 0, y1: cam.h,
+                         order: dotp(p, p) - r * r, local: 0.0 };
+    if z <= -r { b.y1 = 0; return b; }
+    if z <= r + 0.0001 { return b; }
+    let zz = z * z - r * r;
+    let focal = 0.5 * (cam.h as f32) / (cam.tan_half * zz);
+    let (x0, x1) = axis(dotp(cam.right, p), cam.w, focal, r, z, zz);
+    let (y0, y1) = axis(-dotp(cam.up, p), cam.h, focal, r, z, zz);
+    b.x0 = x0;
+    b.x1 = x1;
+    b.y0 = y0;
+    b.y1 = y1;
+    b
+}
+
+// Keep the enclosing rectangle if the conic may cross the eye plane.
+pub fn interval(mut b: Bounds, cam: Camera, a: f64, linear: f64, c: f64) -> Bounds {
+    if a <= 0.000001 { return b; }
+    let d = linear * linear - a * c;
+    if d < 0.0 {
+        b.x0 = cam.w + 32;
+        b.x1 = -32;
+        return b;
+    }
+    let s = d.sqrt();
+    let k = 0.5 * (cam.h as f64) / ((cam.tan_half as f64) * a);
+    let mid = 0.5 * (cam.w as f64) - k * linear;
+    let cap = (cam.w + 16) as f64;
+    let x0 = (mid - k * s - 2.0).max(-16.0).min(cap) as i32;
+    let x1 = (mid + k * s + 2.0).max(-16.0).min(cap) as i32;
+    b.x0 = b.x0.max(x0);
+    b.x1 = b.x1.min(x1);
+    b
+}
+
+pub fn sphere_row(b: Bounds, cam: Camera, ray0: Vec, center: Vec, radius: f64) -> Bounds {
+    let u = cam.right;
+    let p = offset(cam.pos, center);
+    let q = dp(p, p) - radius * radius;
+    if q <= 0.0 { return b; }
+    let x = dp(p, u);
+    let z = dp(p, ray0);
+    interval(b, cam, q * dp(u, u) - x * x, q * dp(u, ray0) - x * z, q * dp(ray0, ray0) - z * z)
+}
+
+pub fn disc_row(box_: Bounds, cam: Camera, ray0: Vec) -> Bounds {
+    let u = cam.right;
+    let p = offset(cam.pos, WORLD[1].pos);
+    let a = dp(u, RING_NORMAL);
+    let b = dp(ray0, RING_NORMAL);
+    let s = dp(p, RING_NORMAL);
+    if s.abs() < 1.9 { return box_; }
+    let dust = 0.0019f32 as f64;
+    let pp = dp(p, p);
+    let radius = (WORLD[1].radius as f64) * 2.19 + (pp.sqrt() + 35.04) * dust / (s.abs() - dust);
+    let v = pp - radius * radius;
+    let pu = dp(p, u);
+    let pz = dp(p, ray0);
+    let aa = a * a * v - 2.0 * a * s * pu + s * s * dp(u, u);
+    let ab = a * b * v - (a * pz + b * pu) * s + s * s * dp(u, ray0);
+    let bb = b * b * v - 2.0 * b * s * pz + s * s * dp(ray0, ray0);
+    interval(box_, cam, aa, ab, bb)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Projected { pub bodies: [Bounds; 5], pub ring: Bounds, pub count: i32 }
+
+pub fn project_all(views: &[Camera; 5], enabled: u32, y0: i32, y1: i32) -> Projected {
+    let mut list = Projected { bodies: [EMPTY; 5], ring: EMPTY, count: 0 };
+    for i in 0..5usize {
+        if enabled & (1u32 << i) == 0 { continue; }
+        let world = WORLD[i];
+        let r = world.radius;
+        let cam = views[i];
+        if i == 1 { list.ring = project(cam, 1, world.pos, r * 2.19); }
+        let mut b = project(cam, i as i32, world.pos, r * 1.16);
+        if b.y0 >= y1 || b.y1 <= y0 || b.x1 < 0 || b.x0 > cam.w { continue; }
+        let h = (b.order + r * r * (1.16f32 * 1.16f32)).max(0.0).sqrt() - r;
+        let gain = ((1.53 - h) / 1.13).max(0.0).min(1.0);
+        b.local = gain * gain * (3.0 - 2.0 * gain);
+        let mut j = list.count as usize;
+        while j > 0 && list.bodies[j - 1].order > b.order {
+            list.bodies[j] = list.bodies[j - 1];
+            j -= 1;
+        }
+        list.bodies[j] = b;
+        list.count += 1;
+    }
+    list
+}
+
+#[inline(always)]
+pub fn center_ray(cam: Camera, y: i32) -> Vec {
+    let v = ((cam.h - 2 * y - 1) as f32) * (cam.tan_half / (cam.h as f32));
+    Vec { x: cam.forward.x + cam.up.x * v,
+          y: cam.forward.y + cam.up.y * v,
+          z: cam.forward.z + cam.up.z * v }
+}
+
+// Bodies and the annulus share the same span bits as the other scene layers.
+// Regions containing additional foreground objects must OR their bits in too.
+pub fn cover(occupied: &mut [u64; 4], w: i32, b: Bounds) {
+    if w > 4096 { *occupied = [!0u64; 4]; return; }
+    if b.x1 <= 0 || w <= 0 { return; }
+    let first = b.x0.max(0) >> 4;
+    let last = (w.min(b.x1) - 1) >> 4;
+    if first > last { return; }
+    let mut k = first >> 6;
+    while k <= last >> 6 {
+        let start = (first - 64 * k).max(0);
+        let stop = (last - 64 * k).min(63);
+        occupied[k as usize] |= (!0u64 << start) & (!0u64 >> (63 - stop));
+        k += 1;
+    }
+}
+
+#[inline(always)]
+pub fn clear_span(occupied: &[u64; 4], x: i32, stop: i32) -> bool {
+    if x < 0 || x >= 4096 { return false; }
+    let first = (x >> 4) & !3;
+    (first + 4) * 16 <= stop && (occupied[(first >> 6) as usize] & (15u64 << (first & 63))) == 0
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Spans {
+    pub active: [Bounds; 5], pub annulus: Bounds, pub count: i32, pub front: i32,
+    pub occupied: [u64; 4],
+}
+
+pub fn row_spans(views: &[Camera; 5], list: &Projected, y: i32, rows: &[Vec; 5]) -> Spans {
+    let w = views[0].w;
+    let mut spans = Spans { active: [EMPTY; 5], annulus: list.ring, count: 0, front: 0,
+                            occupied: [0; 4] };
+    if w > 4096 { spans.occupied = [!0u64; 4]; }
+    if row(list.ring, y) {
+        spans.annulus = disc_row(list.ring, views[1], rows[1]);
+        cover(&mut spans.occupied, w, spans.annulus);
+    }
+    for i in 0..list.count as usize {
+        let b = list.bodies[i];
+        if !row(b, y) { continue; }
+        let id = b.id as usize;
+        let body = WORLD[id];
+        let clip = sphere_row(b, views[id], rows[id], body.pos, (body.radius as f64) * 1.16);
+        spans.active[spans.count as usize] = clip;
+        spans.count += 1;
+        cover(&mut spans.occupied, w, clip);
+    }
+    while spans.front < spans.count && spans.active[spans.front as usize].order < list.ring.order {
+        spans.front += 1;
+    }
+    spans
+}
+
+// Match x86 MINPS/MAXPS, including signed zero and the second operand on ties.
+#[inline(always)]
+fn hi(a: F, b: F) -> F { a.simd_gt(b).select(a, b) }
+
+#[inline(always)]
+fn lo(a: F, b: F) -> F { a.simd_lt(b).select(a, b) }
+
+#[inline(always)]
+fn positive_sqrt(a: F) -> F { hi(a, f(0.0)).sqrt() }
+
+#[inline(always)]
+fn flag(m: M) -> F { m.select(f(1.0), f(0.0)) }
+
+#[derive(Clone, Copy)]
+pub struct Hits {
+    pub t: F, pub signed2: F, pub height2: F,
+    pub vis: F, pub hit: F,
+    pub entry: F, pub exit: F, pub entry_mask: F, pub exit_mask: F,
+}
+
+// p is eye minus centre. Project before squaring to avoid cancellation for
+// distant, small disks. The closest point on a half-line may be the eye itself.
+#[inline]
+pub fn bounds(d: V, pixel: F, trans: F, p: Vec, radius: f32, altitude: f32) -> Hits {
+    let o = broadcast(p);
+    let r = f(radius);
+    let t = -dot(o, d);
+    let q = add(o, scale(d, t));
+    let signed2 = dot(q, q) - r * r;
+    let radial = dot(o, o) - r * r;
+    let forward = t.simd_gt(f(0.0));
+    let height2 = forward.select(signed2, radial);
+    let vis = trans.simd_gt(f(0.0)) & height2.simd_lt(f(0.343) * r * r);
+    let w = hi(f(0.000001), t * pixel * r);
+    let h = f(0.018);
+    let hit = ((forward & signed2.simd_lt((f(2.0) * r + h) * h + w))
+               | f(altitude).simd_lt(f(17800.0))) & vis;
+
+    // Geometric roots are independent of transparency and terrain coverage.
+    let chord = positive_sqrt(-signed2);
+    let entry = t - chord;
+    let exit = t + chord;
+    let real = signed2.simd_le(f(0.0));
+    Hits { t, signed2, height2, vis: flag(vis), hit: flag(hit), entry, exit,
+           entry_mask: flag(real & entry.simd_ge(f(0.0))),
+           exit_mask: flag(real & exit.simd_ge(f(0.0))) }
+}
+
+#[inline]
+pub fn covered_ice(ray: V, vertical: V, width: F, fraction: F) -> V {
+    let down = sub(scale(ray, dot(vertical, ray)), vertical);
+    let projection = dot(down, down);
+    let offset = (f(0.5) * width) * (f(1.0) - fraction) / hi(f(1.0e-10), projection).sqrt();
+    let direction = norm(add(ray, scale(down, offset)));
+    select(fraction.simd_gt(f(0.000001)) & fraction.simd_lt(f(0.999999)), direction, ray)
+}
+
+// Terrain::Frame projection subset. The terrain survey supplies the actual
+// surface datum under the eye. Retain the double residuals through subtraction.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub up: Vec, pub r: f32, pub eye: f32, pub altitude: f32, pub clearance: f32,
+    pub low: f32, pub high: f32, pub projection: f32, pub use_exact: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Precise { pub x: f64, pub y: f64, pub z: f64 }
+
+pub fn frame_at(cam: Camera, id: usize, eye: Precise, surface: f64, use_exact: i32) -> Frame {
+    // fieldspec.hpp stores Cinder's radius as a double. Widening the f32
+    // radius from core.h would lose centimetres before the altitude subtraction.
+    let r = if id == 2 { 1.42 } else { WORLD[id].radius as f64 } * 1.0e6;
+    let sea = if id == 0 { 7790.0 } else { 100.0 };
+    let len = (eye.x * eye.x + eye.y * eye.y + eye.z * eye.z).sqrt();
+    let altitude = len * 1.0e6 - r;
+    let up = Vec { x: (eye.x / len) as f32, y: (eye.y / len) as f32, z: (eye.z / len) as f32 };
+    Frame { up, r: r as f32, eye: (len * 1.0e6) as f32, altitude: altitude as f32,
+            clearance: (altitude - surface) as f32, low: (sea - surface) as f32,
+            high: (17800.0 - surface) as f32, projection: 2.52 * cam.tan_half / (cam.h as f32),
+            use_exact }
+}
+
+#[inline(always)]
+pub fn sharpen(frame: Frame) -> bool {
+    frame.use_exact != 0 && 6.0e-8 * frame.eye > 0.1 * frame.r * frame.projection && frame.projection > 0.0
+}
+
+type D = f64x16;
+
+#[derive(Clone, Copy)]
+struct Sharp { along: D, square: D, stand: D }
+
+#[inline(always)]
+fn sharp(d: V, frame: Frame) -> Sharp {
+    let u = frame.up;
+    let len = dp(u, u).sqrt();
+    let x = d.x.cast::<f64>();
+    let y = d.y.cast::<f64>();
+    let z = d.z.cast::<f64>();
+    let along = (x * D::splat(u.x as f64) + y * D::splat(u.y as f64) +
+                 z * D::splat(u.z as f64)) / D::splat(len);
+    Sharp { along, square: x * x + y * y + z * z, stand: D::splat(frame.eye as f64) }
+}
+
+#[inline(always)]
+fn first_meeting(ray: Sharp, deep: F) -> (F, F) {
+    let zero = D::splat(0.0);
+    let h = deep.cast::<f64>();
+    let c = -ray.stand * ray.along;
+    let k = c * c - ray.square * h * (D::splat(2.0) * ray.stand - h);
+    let exists = k.simd_gt(zero);
+    let moving = ray.square.simd_gt(zero);
+    let divisor = moving.select(ray.square, D::splat(1.0));
+    let first = moving.select((c - exists.select(k, zero).sqrt()) / divisor, zero);
+    let nearest = c / ray.square.simd_max(D::splat(1.0e-9));
+    let root = exists.select(D::splat(1.0), D::splat(-1.0));
+    (exists.select(first, nearest).cast::<f32>(), root.cast::<f32>())
+}
+
+#[inline]
+pub fn meet(d: V, deep: F, frame: Frame) -> (F, F) {
+    first_meeting(sharp(d, frame), deep)
+}
+
+#[derive(Clone, Copy)]
+pub struct Start {
+    pub cosine: F, pub center: F, pub base: F, pub inner: F,
+    pub always: F, pub limit: F, pub x: F,
+}
+
+// Seed and conservative limit for the non-polar terrain path. The stable
+// root works close to the ground, including rays above the local tangent.
+pub fn trace_start(d: V, _pixel: F, frame: Frame) -> Start {
+    let cosine = dot(d, broadcast(frame.up));
+    let center = -cosine * f(frame.eye);
+    let base = hi(f(0.0001), f(frame.clearance));
+    let inner = hi(f(0.0001), base - f(frame.low));
+    let shell = inner * (f(2.0 * frame.eye) - inner);
+    let k = sq(center) - shell;
+    let forward = center.simd_gt(f(0.0));
+    let exact = sharpen(frame);
+    let mut always = forward & k.simd_gt(f(0.0));
+    let end = always.select(shell / hi(f(0.001), center + positive_sqrt(k)), center);
+    let mut limit = hi(f(0.0001), end);
+    if exact {
+        let (deep, root) = meet(d, inner, frame);
+        always = forward & root.simd_gt(f(0.0));
+        limit = hi(f(0.0001), always.select(deep, center));
+    }
+    if frame.altitude < 17800.0 {
+        let upper = f(frame.high - frame.clearance);
+        let gap = upper * (f(2.0 * frame.eye) + upper);
+        let reach = positive_sqrt(sq(center) + gap);
+        let extra = forward.select(center + reach, gap / hi(f(0.001), reach - center));
+        limit = always.select(limit, extra);
+    }
+    let nominal = base * (f(2.0 * frame.eye) - base);
+    let initial = nominal / hi(f(0.001), center + positive_sqrt(sq(center) - nominal));
+    let first = base / hi(f(0.145), f(0.067) - cosine);
+    let near = mix(first, initial, smooth(15.0, 2400.0, base));
+    let mut x = lo(limit, (forward & sq(center).simd_gt(nominal)).select(near, first));
+    if exact {
+        let (even, root) = meet(d, base, frame);
+        x = lo(limit, (forward & root.simd_gt(f(0.0))).select(even, x));
+    }
+    Start { cosine, center, base, inner, always: flag(always), limit, x }
+}
+
+#[derive(Clone, Copy)]
+pub struct Point { pub dp: V, pub delta: F }
+
+#[inline]
+pub fn at(d: V, metres: F, frame: Frame) -> Point {
+    let up = broadcast(frame.up);
+    let dr = if sharpen(frame) {
+        let ray = sharp(d, frame);
+        let m = metres.cast::<f64>();
+        let twice = m * (m * ray.square + D::splat(2.0) * ray.stand * ray.along);
+        let distance = (ray.stand * ray.stand + twice).simd_max(D::splat(0.0)).sqrt();
+        (twice / (distance + ray.stand)).cast::<f32>()
+    } else {
+        let twice = metres * (metres + f(2.0 * frame.eye) * dot(d, up));
+        twice / (positive_sqrt(f(frame.eye * frame.eye) + twice) + f(frame.eye))
+    };
+    let k = f(frame.r) / hi(f(0.001), f(frame.eye) + dr);
+    Point { dp: scale(sub(scale(d, metres), scale(up, dr)), k), delta: dr }
+}
+
+#[inline(always)]
+pub fn footprint(frame: Frame, t: F) -> F { hi(f(0.00003), t * f(frame.projection)) }
+
+// Time-dependent camera charts from ephemeris.hpp and orbit-map.hpp.
+// Orbital centres remain absolute double-precision metre positions until
+// their subtraction. Subtracting satellite offsets early changes visible rays.
+const MERIDIAN: Body = Body { pos: Vec { x: 0.12, y: -1.67, z: 7.3 }, radius: 0.000941 };
+const TAU: f64 = 6.283185307179586476925286766559;
+const POLAR: Precise = Precise { x: 0.4300017810761546, y: -0.793849441986747, z: -0.4300017810761546 };
+const LUNAR: Precise = Precise { x: 0.5613363236699855, y: 0.6081143506424843, z: -0.5613363236699855 };
+
+fn precise(x: f64, y: f64, z: f64) -> Precise { Precise { x, y, z } }
+fn widen(a: Vec) -> Precise { precise(a.x as f64, a.y as f64, a.z as f64) }
+fn narrow(a: Precise) -> Vec { Vec { x: a.x as f32, y: a.y as f32, z: a.z as f32 } }
+fn plus(a: Precise, b: Precise) -> Precise { precise(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn minus(a: Precise, b: Precise) -> Precise { precise(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn times(a: Precise, t: f64) -> Precise { precise(a.x * t, a.y * t, a.z * t) }
+fn inner(a: Precise, b: Precise) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn unit(a: Precise) -> Precise { times(a, 1.0 / inner(a, a).sqrt()) }
+fn outer(a: Precise, b: Precise) -> Precise {
+    precise(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+#[derive(Clone, Copy)]
+struct Basis { x: Precise, y: Precise, z: Precise }
+
+fn forward(b: Basis, a: Precise) -> Precise {
+    plus(plus(times(b.x, a.x), times(b.y, a.y)), times(b.z, a.z))
+}
+fn inverse(b: Basis, a: Precise) -> Precise {
+    precise(inner(b.x, a), inner(b.y, a), inner(b.z, a))
+}
+fn compose(a: Basis, b: Basis) -> Basis {
+    Basis { x: forward(a, b.x), y: forward(a, b.y), z: forward(a, b.z) }
+}
+fn arm(k: Precise, a: Precise, s: f64, c: f64) -> Precise {
+    plus(plus(times(a, c), times(outer(k, a), s)), times(k, inner(k, a) * (1.0 - c)))
+}
+fn rotate(k: Precise, angle: f64) -> Basis {
+    let s = angle.sin();
+    let c = angle.cos();
+    Basis { x: arm(k, precise(1.0, 0.0, 0.0), s, c),
+            y: arm(k, precise(0.0, 1.0, 0.0), s, c),
+            z: arm(k, precise(0.0, 0.0, 1.0), s, c) }
+}
+fn reference() -> Basis {
+    let x = times(unit(widen(Vec { x: -0.82, y: 0.34, z: -0.085 })), -1.0);
+    let y = unit(outer(POLAR, x));
+    Basis { x, y, z: outer(x, y) }
+}
+
+// IEEE remainder, with odd/even quotient parity retained on exact half turns.
+fn turn_angle(angle: f64) -> f64 {
+    let a = angle.abs() % (2.0 * TAU);
+    let r = if a >= 1.5 * TAU { a - 2.0 * TAU }
+            else if a > 0.5 * TAU { a - TAU } else { a };
+    if angle.is_sign_negative() { -r } else { r }
+}
+fn phase(mu: f64, radius: f64, seconds: f64) -> f64 {
+    turn_angle((mu / (radius * radius * radius)).sqrt() * seconds)
+}
+
+fn common_orbit(b: Basis, seconds: f64) -> Precise {
+    let node = rotate(b.z, 0.14);
+    let plane = compose(compose(node, rotate(b.x, -0.018)), rotate(b.z, -0.38));
+    let radius = 1.32 * 149597870700.0;
+    let e = 0.031;
+    let m = 0.22 + phase(1.32712440018e20 * (1.24 + 0.82), radius, seconds);
+    let mut u = m + e * m.sin();
+    for _i in 0..4 {
+        u -= (u - e * u.sin() - m) / (1.0 - e * u.cos());
+    }
+    forward(plane, plus(times(b.x, radius * (u.cos() - e)),
+                        times(b.y, radius * (1.0 - e * e).sqrt() * u.sin())))
+}
+
+fn satellite(b: Basis, id: usize, seconds: f64) -> Precise {
+    if id == 1 { return precise(0.0, 0.0, 0.0); }
+    let k = if id == 3 { 1usize } else if id == 4 { 2 } else if id == 5 { 3 } else { 0 };
+    let radius = [126.0e6, 200012532.54799312, 317500104.573508, 61.0e6][k];
+    let anomaly = [0.45, 3.54, 3.514203673205104, -1.34][k];
+    let inclination = [0.18, -0.086, 0.034, -0.34][k];
+    let ascending = [0.45, -1.13, 1.56, 2.4][k];
+    let u = anomaly + phase(3.54e15, radius, seconds) - ascending;
+    let plane = compose(rotate(b.z, ascending), rotate(b.x, inclination));
+    times(forward(plane, plus(times(b.x, u.cos()), times(b.y, u.sin()))), radius)
+}
+
+#[derive(Clone, Copy)]
+struct Pose { center: Precise, local: Basis }
+
+// Cinder uses the Pelagos chart, so only the domain's barycentric arm enters.
+fn domain_pose(b: Basis, common: Precise, id: usize, seconds: f64) -> Pose {
+    let (angle, rate, axis) = match id {
+        1 => (1.98 + 0.49 + 0.79, TAU / 39500.0, precise(-0.28, 0.94, 0.20)),
+        3 => (-1.23 + 0.92 + 1.28, TAU / 71700.0, precise(0.13, -0.91, -0.36)),
+        4 => (2.4 + 0.15 + 2.19, TAU / 54220.0, precise(-0.18, -0.71, -0.68)),
+        5 => (0.35 - 0.18 - 0.16, 0.0, precise(0.0, 1.0, 0.0)),
+        _ => (0.14 - 0.38 + 0.22, 0.00031796685304709426, POLAR),
+    };
+    let local = compose(rotate(b.z, angle), rotate(unit(axis), turn_angle(rate * seconds)));
+    let mut center = plus(common, satellite(b, id, seconds));
+    if id == 0 {
+        let tide_a = 9.80665 * 10007790.0 * 10007790.0;
+        let tide_b = 2.716 * 1427683.174 * 1427683.174;
+        let arm_a = 21377558.32643195 * tide_b / (tide_a + tide_b);
+        center = plus(center, times(forward(local, LUNAR), -arm_a));
+    }
+    Pose { center, local }
+}
+
+pub fn domain(id: i32) -> usize {
+    if id == 2 { 0 } else if id >= 0 && id < 5 { id as usize } else { 5 }
+}
+
+pub fn observing(cam: Camera, near_body: i32, travelling: bool) -> i32 {
+    if near_body >= 0 { return near_body; }
+    if travelling && near_body <= -16 && near_body >= -21 { return -16 - near_body; }
+    let mut which = 5;
+    let mut best = 1.0e30f32;
+    for i in 0..6usize {
+        let body = if i == 5 { MERIDIAN } else { WORLD[i] };
+        let a = offset(cam.pos, body.pos);
+        let gap = (dp(a, a).sqrt() - (body.radius as f64)) as f32;
+        if gap < best { best = gap; which = i as i32; }
+    }
+    which
+}
+
+#[derive(Clone, Copy)]
+pub struct Rotation { pub rotated: bool, pub x: Vec, pub y: Vec, pub z: Vec }
+
+#[derive(Clone, Copy)]
+pub struct Family { pub views: [Camera; 5], pub lens: [Rotation; 5], pub enabled: u32 }
+
+#[inline(always)]
+pub fn turn(q: Rotation, a: Vec) -> Vec {
+    if !q.rotated { return a; }
+    Vec { x: q.x.x * a.x + q.y.x * a.y + q.z.x * a.z,
+          y: q.x.y * a.x + q.y.y * a.y + q.z.y * a.z,
+          z: q.x.z * a.x + q.y.z * a.y + q.z.z * a.z }
+}
+
+#[inline(always)]
+pub fn turn_ray(q: Rotation, a: V) -> V {
+    if !q.rotated { return a; }
+    add(add(scale(broadcast(q.x), a.x), scale(broadcast(q.y), a.y)), scale(broadcast(q.z), a.z))
+}
+
+// solar_time is the camera's precise world second after any solar clock
+// adjustment. The station and the five bodies have separate observer codes.
+pub fn family(cam: Camera, observer: i32, near_body: i32, near_eye: Precise, solar_time: f64,
+              travelling: bool, compact: bool) -> Family {
+    let none = Rotation { rotated: false, x: cam.right, y: cam.up, z: cam.forward };
+    let mut result = Family { views: [cam; 5], lens: [none; 5], enabled: 31 };
+    if !travelling { return result; }
+    let from = domain(observer);
+    if !compact {
+        result.enabled = if from == 0 { 5 } else if from == 5 { 0 } else { 1u32 << from };
+        return result;
+    }
+    let seconds = 40.0 * solar_time;
+    let b = reference();
+    let common = common_orbit(b, seconds);
+    let origin = domain_pose(b, common, from, seconds);
+    let anchor = widen(if from == 5 { MERIDIAN.pos } else { WORLD[from].pos });
+    let eye = if near_body >= 0 && near_body < 5 {
+        plus(minus(widen(WORLD[near_body as usize].pos), anchor), near_eye)
+    } else { minus(widen(cam.pos), anchor) };
+    let eye_shift = forward(origin.local, eye);
+    for i in 0..5usize {
+        let target = domain(i as i32);
+        if from == target { continue; }
+        if i == 2 {
+            result.views[2] = result.views[0];
+            result.lens[2] = result.lens[0];
+            continue;
+        }
+        let pose = domain_pose(b, common, target, seconds);
+        let q = Rotation { rotated: true,
+            x: narrow(inverse(pose.local, origin.local.x)),
+            y: narrow(inverse(pose.local, origin.local.y)),
+            z: narrow(inverse(pose.local, origin.local.z)) };
+        let relative = plus(times(minus(origin.center, pose.center), 1.0e-6), eye_shift);
+        let mut view = cam;
+        view.pos = narrow(plus(widen(WORLD[target].pos), inverse(pose.local, relative)));
+        view.forward = turn(q, cam.forward);
+        view.right = turn(q, cam.right);
+        view.up = turn(q, cam.up);
+        result.views[i] = view;
+        result.lens[i] = q;
+    }
+    result
+}
+
+pub fn chart_row(cam: Camera, charts: &Family, list: &Projected, y: i32) -> Spans {
+    let ray0 = center_ray(cam, y);
+    let mut rows = [ray0; 5];
+    for i in 0..5usize { rows[i] = turn(charts.lens[i], ray0); }
+    row_spans(&charts.views, list, y, &rows)
+}
+
+// Terrain geometry. The caller owns the survey, pressure and hydrology data.
+// A query can keep the full material it computes for the eventual shader.
+#[derive(Clone, Copy)]
+pub struct Field { pub bed: F, pub normal: V, pub raw: F, pub lake: F, pub river_wet: F }
+
+pub trait Ground {
+    fn bed(&mut self, dp: V, metres: F, footprint: F) -> F;
+    fn pressure_bed(&mut self, dp: V, metres: F, footprint: F) -> F;
+    fn survey(&mut self, dp: V, metres: F, footprint: F, support: F) -> Field;
+    fn displace(&mut self, dp: V, d: V, radial: V, metres: F, field: Field) -> F;
+}
+
+#[derive(Clone, Copy)]
+pub struct Bracket {
+    pub guess: F, pub fall: F, pub t0: F, pub t1: F, pub alpha: F, pub projection: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Contact { pub t: F, pub coverage: F, pub radial: V, pub dp: V }
+
+#[inline(always)]
+fn clamp01(x: F) -> F { lo(hi(x, f(0.0)), f(1.0)) }
+
+#[inline(always)]
+fn radial(frame: Frame, p: Point) -> V {
+    norm(add(broadcast(frame.up), scale(p.dp, f(1.0 / frame.r))))
+}
+
+pub fn polar_endpoint<G: Ground>(ground: &mut G, d: V, frame: Frame, iv: Bracket) -> F {
+    let mut x = hi(f(0.00001), iv.guess);
+    let dc = hi(f(0.081), iv.fall);
+    let initial = at(d, x, frame);
+    let mut band = hi(f(0.00001), x * f(iv.projection));
+    let mut residual = f(frame.clearance) + initial.delta - ground.pressure_bed(initial.dp, x, band);
+    let next = lo(hi(x + residual / dc, iv.t0 * f(0.944)), iv.t1 * f(1.061));
+    let mut x0 = x;
+    x = iv.t0.simd_lt(f(0.0000001)).select(x + residual, next);
+    let mut confidence = f(1.0);
+    for q in 0..3 {
+        let w = if q == 2 { smooth(0.21, 0.61, residual.abs() / band) }
+                else { smooth(0.03, 0.12, residual.abs() / band) };
+        let weight = lo(confidence, w);
+        confidence = weight;
+        if !weight.simd_gt(f(0.0)).any() { break; }
+        let p = at(d, x, frame);
+        band = hi(f(0.00001), x * f(iv.projection));
+        let gap = f(frame.clearance) + p.delta - ground.pressure_bed(p.dp, x, band);
+        let dx = x - x0;
+        let inverse = dx / hi(f(0.0000001), sq(dx));
+        let angle = hi(f(0.106), lo(f(3.21), (residual - gap) * inverse));
+        let radius = if q == 0 { 1.75 } else { 0.83 };
+        let trust = hi(f(0.0001), band * f(radius) + dx.abs() * f(1.12));
+        let step = gap / (f(0.081) * dc + f(0.919) * angle);
+        x0 = x;
+        residual = gap;
+        x = x + lo(trust, hi(-trust, step)) * weight;
+    }
+    x
+}
+
+pub fn settle(frame: Frame, id: usize, d: V, t: F, p: Point, band: F, field: Field) -> (F, Point) {
+    if frame.altitude >= 105000.0 { return (t, p); }
+    let up = broadcast(frame.up);
+    let gap = f(frame.clearance) + p.delta - field.bed;
+    let r = dot(d, add(up, scale(p.dp, f(1.0 / frame.r))));
+    let gradient = dot(field.normal, sub(d, scale(up, r))) - r;
+    let mut weight = smooth(0.05, 0.184, gradient) * f(0.967);
+    if id == 0 {
+        weight = weight * smooth(0.0, 0.67, field.raw - f(frame.low) - field.lake);
+    }
+    if frame.altitude > 92000.0 {
+        weight = weight * smooth(105000.0, 92000.0, f(frame.altitude));
+    }
+    let step = gap * gradient / hi(f(0.00001), sq(gradient) + f(0.0042250));
+    let cap = band * f(1.34);
+    let x = hi(f(0.00001), t + lo(cap, hi(-cap, step)) * weight);
+    (x, at(d, x, frame))
+}
+
+fn polar_trace<G: Ground>(ground: &mut G, frame: Frame, id: usize, d: V, iv: Bracket,
+                          support: F, still: bool) -> Contact {
+    if !iv.alpha.simd_gt(f(0.0)).any() {
+        let zero = gray(f(0.0));
+        return Contact { t: f(0.0), coverage: f(0.0), radial: zero, dp: zero };
+    }
+    let t = polar_endpoint(ground, d, frame, iv);
+    let initial = at(d, t, frame);
+    let band = hi(f(0.00001), t * f(iv.projection));
+    let field = ground.survey(initial.dp, t, band, support);
+    let (mut x, mut p) = settle(frame, id, d, t, initial, band, field);
+    let r = radial(frame, p);
+    if !still && id == 0 && (field.river_wet.simd_gt(f(0.0)) & x.simd_lt(f(126.0))).any() {
+        let shift = ground.displace(p.dp, d, r, x, field);
+        x = hi(f(0.00001), x + shift);
+        p = at(d, x, frame);
+    }
+    Contact { t: x * f(1.0e-6), coverage: iv.alpha, radial: r, dp: p.dp }
+}
+
+// Equality by bit pattern is required for reusing a complete packet of bed
+// heights, including signed zeros. Check this only on Pelagos.
+fn same_distances(x: F, previous: F) -> bool {
+    let a = x.to_array();
+    let b = previous.to_array();
+    for i in 0..16usize {
+        if a[i].to_bits() != b[i].to_bits() { return false; }
+    }
+    true
+}
+
+// Pass the horizon's bracket when available. Ground::bed supplies the actual
+// non-polar sample after the game's ocean/river checks. All distances passed
+// to the survey are metres. Contact.t returns to the scene's megametres.
+pub fn trace<G: Ground>(ground: &mut G, frame: Frame, id: usize, d: V, pixel: F,
+                         horizon: Option<Bracket>, still: bool) -> Contact {
+    let up = broadcast(frame.up);
+    let cosine = dot(d, up);
+    let support = f(1.0) + f(0.83) * smooth(0.65, 0.129, cosine.abs());
+    if let Some(iv) = horizon {
+        if frame.altitude <= 105000.0 { return polar_trace(ground, frame, id, d, iv, support, still); }
+    }
+    let start = trace_start(d, pixel, frame);
+    let base = start.base;
+    let limit = start.limit;
+    let mut x = start.x;
+    let mut a = f(0.0);
+    let mut fa = base;
+    let mut b = limit;
+    let mut fb = f(1.0e10);
+    let mut best = f(1.0e12);
+    let mut approach = -cosine;
+    let mut previous = f(0.0);
+    let mut prior_bed = f(0.0);
+    let attempts = if frame.altitude < 1300000.0 { 3 } else { 2 };
+    let until = frame.use_exact != 0;
+    let most = if until { 10 } else { attempts };
+    let refine = if until && attempts == 2 { f(1.0) }
+                 else { smooth(1300000.0, 510000.0, f(frame.altitude)) };
+    for i in 0..most {
+        let p = at(d, x, frame);
+        let bed = if i != 0 && id == 0 && same_distances(previous, x) {
+            prior_bed
+        } else {
+            let h = ground.bed(p.dp, x, footprint(frame, x));
+            previous = x;
+            prior_bed = h;
+            h
+        };
+        let gap = base + p.delta - bed;
+        let outside = gap.simd_gt(f(0.0));
+        let cone = hi(f(0.00001), x * pixel);
+        if until && i >= attempts && !(gap.abs().simd_gt(f(0.5) * cone) & x.simd_lt(limit)).any() {
+            break;
+        }
+        let angle = gap / cone;
+        best = if i == 2 { mix(best, lo(best, angle), refine) } else { lo(best, angle) };
+        let secant = (fa - gap) / hi(f(0.00001), x - a);
+        let next_fall = (x - a).simd_gt(cone * f(0.32)).select(secant, approach);
+        approach = if i == 2 { mix(approach, next_fall, refine) } else { next_fall };
+        b = outside.select(b, x);
+        fb = outside.select(fb, gap);
+        a = outside.select(x, a);
+        fa = outside.select(gap, fa);
+        let next = mix(a, b, clamp01(fa / hi(f(0.0000001), fa - fb)));
+        let mut forward = x + hi(cone * f(2.7), gap / hi(f(0.105), secant));
+        if frame.altitude < 17800.0 { forward = lo(forward, x * f(4.6) + base); }
+        let step = lo(limit, fb.simd_lt(f(0.0000001)).select(next, forward));
+        x = if i == 2 { mix(x, step, refine) } else { step };
+    }
+    let mut polar_weight = f(0.0);
+    if let Some(iv) = horizon {
+        polar_weight = smooth(182000.0, 105000.0, f(frame.altitude));
+        let visible = iv.alpha.simd_gt(f(0.0));
+        if visible.any() {
+            let near = polar_endpoint(ground, d, frame, iv);
+            x = visible.select(x * (f(1.0) - polar_weight) + near * polar_weight, x);
+        }
+    }
+    let p = at(d, x, frame);
+    let field = ground.survey(p.dp, x, footprint(frame, x), support);
+    let residual = base + p.delta - field.bed;
+    let cone = hi(f(0.00001), x * pixel);
+    let m = lo(best, residual / cone);
+    let nd = dot(field.normal, sub(d, scale(up, cosine))) - cosine;
+    let fall = hi(f(0.0), lo(nd, approach));
+    let m = lo(m, residual / cone - fall * f(6.0) * smooth(0.0, 1.0, (limit - x) / cone));
+    let alpha = start.always.simd_gt(f(0.0)).select(f(1.0), clamp01(f(0.5) - m));
+    let coverage = if let Some(iv) = horizon { mix(alpha, iv.alpha, polar_weight) } else { alpha };
+    Contact { t: x * f(1.0e-6), coverage, radial: radial(frame, p), dp: p.dp }
+}

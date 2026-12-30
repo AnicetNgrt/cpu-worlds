@@ -1,0 +1,3693 @@
+// Perihelion peer craft. Primary and portrait rays use the same launch
+// forms and surface charts. Geometry is in metres relative to the eye.
+use crate::math::*;
+use crate::station::{Pt, Form, Loft, pt, form};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+const TURN: f64 = 6.283185307179586;
+const HULL: f64 = 11.60000010713702;
+const HALF: f64 = HULL * 1.1;
+
+pub const FABRIC: i32 = 0;
+pub const CERAMIC: i32 = 1;
+pub const ENAMEL: i32 = 2;
+pub const TITANIUM: i32 = 3;
+pub const GRAPHITE: i32 = 4;
+pub const GOLD: i32 = 5;
+pub const BRASS: i32 = 6;
+pub const SHIELD: i32 = 7;
+pub const CORE: i32 = 8;
+pub const CERULEAN: i32 = 9;
+pub const THERMAL: i32 = 10;
+pub const SOLAR: i32 = 11;
+pub const PANORAMA: i32 = 12;
+pub const STATEROOM: i32 = 13;
+pub const AIRLOCK: i32 = 14;
+pub const CONDUIT: i32 = 15;
+pub const OXIDIZED: i32 = 16;
+pub const CAUTION: i32 = 17;
+pub const HOSE: i32 = 18;
+pub const GRILL: i32 = 19;
+pub const RADIATOR: i32 = 20;
+pub const CABIN: i32 = 21;
+pub const LAMP_ICE: i32 = 22;
+pub const LAMP_HEAT: i32 = 23;
+pub const LAMP_STOP: i32 = 24;
+pub const LAMP_GO: i32 = 25;
+pub const EXHAUST: i32 = 26;
+pub const EMBLEM: i32 = 27;
+pub const HEAT_TILE: i32 = 28;
+pub const CARBON: i32 = 29;
+pub const INTERIOR: i32 = 30;
+pub const GREENHOUSE: i32 = 31;
+pub const COMPOSITE: i32 = 32;
+pub const PANEL_LIGHT: i32 = 33;
+pub const FILM: i32 = 34;
+pub const REACTOR: i32 = 35;
+pub const BURNISH: i32 = 36;
+pub const PLACARD: i32 = 37;
+pub const REGISTRY: i32 = 38;
+pub const WINDSHIELD: i32 = 39;
+pub const MARKER: i32 = 40;
+pub const BATTERED: i32 = 41;
+pub const LAMINATE: i32 = 42;
+
+#[inline(always)]
+fn plus(a: Pt, b: Pt) -> Pt { pt(a.x+b.x,a.y+b.y,a.z+b.z) }
+#[inline(always)]
+fn minus(a: Pt, b: Pt) -> Pt { pt(a.x-b.x,a.y-b.y,a.z-b.z) }
+#[inline(always)]
+fn times(a: Pt, b: f64) -> Pt { pt(a.x*b,a.y*b,a.z*b) }
+#[inline(always)]
+fn dp(a: Pt,b: Pt) -> f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+#[inline(always)]
+fn cp(a: Pt,b: Pt) -> Pt { pt(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x) }
+#[inline(always)]
+fn size(a: Pt) -> f64 { dp(a,a).sqrt() }
+#[inline(always)]
+fn unit(a: Pt) -> Pt { times(a,1.0/size(a).max(1.0e-18)) }
+
+#[derive(Clone,Copy)]
+#[repr(C)]
+pub struct Axes { pub base: Pt, pub x: Pt, pub y: Pt, pub z: Pt }
+
+pub fn axes(origin: Pt, forward: Pt, up: Pt) -> Axes {
+    let z = unit(forward);
+    let x = unit(cp(up,z));
+    Axes {base:origin, x, y:cp(z,x), z}
+}
+
+impl Axes {
+    #[inline(always)]
+    pub fn dir(self, a: Pt) -> Pt {
+        plus(plus(times(self.x,a.x),times(self.y,a.y)),times(self.z,a.z))
+    }
+    #[inline(always)]
+    pub fn at(self, a: Pt) -> Pt { plus(self.base,self.dir(a)) }
+    pub fn shift(self, p: Pt) -> Axes {
+        Axes {base:self.at(p),x:self.x,y:self.y,z:self.z}
+    }
+    pub fn roll(self, angle:f64) -> Axes {
+        let c=angle.cos();
+        let s=angle.sin();
+        Axes {base:self.base,x:plus(times(self.x,c),times(self.y,s)),
+              y:minus(times(self.y,c),times(self.x,s)),z:self.z}
+    }
+    pub fn yaw(self, angle:f64) -> Axes {
+        let c=angle.cos();
+        let s=angle.sin();
+        Axes {base:self.base,x:minus(times(self.x,c),times(self.z,s)),
+              y:self.y,z:plus(times(self.z,c),times(self.x,s))}
+    }
+    pub fn pitch(self, angle:f64) -> Axes {
+        let c=angle.cos();
+        let s=angle.sin();
+        Axes {base:self.base,x:self.x,y:plus(times(self.y,c),times(self.z,s)),
+              z:minus(times(self.z,c),times(self.y,s))}
+    }
+}
+
+// Longitudinal position, lateral and vertical centre, half-width,
+// half-height and chamfer. Each adjacent pair defines one pressure bay.
+pub type Frame = [f64;6];
+
+pub struct Kit {
+    pub parts: Vec<Form>,
+    pub identity: i32,
+    pub focal: f64,
+}
+
+impl Kit {
+    pub fn resolved(&self, a: Axes, span: f64) -> bool {
+        dp(a.base,a.base) < self.focal*self.focal*span*span
+    }
+    pub fn put(&mut self, kind:i32, a:Axes, m:i32, at:Pt, dimensions:Pt) {
+        self.parts.push(form(a.at(at),a.x,a.y,a.z,times(dimensions,0.5),kind,m+self.identity*64));
+    }
+    pub fn block(&mut self, a:Axes, m:i32, at:Pt, dimensions:Pt) {
+        self.put(0,a,m,at,dimensions);
+    }
+    pub fn oval(&mut self, a:Axes, m:i32, at:Pt, dimensions:Pt) {
+        self.put(2,a,m,at,dimensions);
+    }
+    pub fn shaft(&mut self, a:Axes, m:i32, p:Pt, q:Pt, r:f64) {
+        let center=a.at(times(plus(p,q),0.5));
+        let axis=a.dir(minus(q,p));
+        let length=size(axis);
+        if length<0.0001 { return; }
+        let n=times(axis,1.0/length);
+        let reference=if n.z.abs()<0.87 {pt(0.0,0.0,1.0)} else {pt(1.0,0.0,0.0)};
+        let east=unit(cp(n,reference));
+        self.parts.push(form(center,east,n,cp(east,n),pt(r,length*0.5,r),1,m+self.identity*64));
+    }
+    pub fn axial(&mut self, a:Axes, m:i32, low:f64, high:f64, r:f64) {
+        self.shaft(a,m,pt(0.0,0.0,low),pt(0.0,0.0,high),r);
+    }
+    pub fn loft(&mut self, a:Axes, m:i32, from:Frame, to:Frame) {
+        let (l,r)=if from[0]>to[0] {(to,from)} else {(from,to)};
+        let mid=pt(0.5*(l[1]+r[1]),0.5*(l[2]+r[2]),0.5*(l[0]+r[0]));
+        let x=l[3].max(r[3])+0.5*(l[1]-r[1]).abs();
+        let z=l[4].max(r[4])+0.5*(l[2]-r[2]).abs();
+        if r[0]-l[0]<1.0e-5 || x<1.0e-4 || z<1.0e-4 {return;}
+        let left=l[5]*(l[3]/x).min(l[4]/z);
+        let right=r[5]*(r[3]/x).min(r[4]/z);
+        let section=Loft {
+            x:(0.5*(r[3]+l[3])/x) as f32, z:(0.5*(r[4]+l[4])/z) as f32,
+            dx:(0.5*(r[3]-l[3])/x) as f32, dz:(0.5*(r[4]-l[4])/z) as f32,
+            ox:(0.5*(r[1]-l[1])/x) as f32, oz:(0.5*(r[2]-l[2])/z) as f32,
+            cut:(0.5*(left+right)) as f32, dc:(0.5*(right-left)) as f32,
+        };
+        self.parts.push(Form {mid:a.at(mid), u:a.x,v:a.z,w:a.y,
+            half:pt(x,0.5*(r[0]-l[0]),z),kind:3,skin:m+self.identity*64,section,origin:mid.z as f32});
+    }
+    pub fn skin(&mut self, a:Axes, m:i32, rings:&[Frame]) {
+        for j in 1..rings.len() {
+            self.loft(a,m,rings[j-1],rings[j]);
+        }
+    }
+    pub fn bell(&mut self, a:Axes, r:f64, length:f64, powered:bool, detailed:bool) {
+        let steps=if detailed || self.resolved(a,r*9.0) {24} else {12};
+        self.axial(a,CARBON,-0.38*length,0.25*length,r*0.69);
+        self.axial(a,CERAMIC,-0.305*length,-0.097*length,r*0.741);
+        self.axial(a,BURNISH,-0.441*length,-0.303*length,r*0.67);
+        self.axial(a,CORE,-0.474*length,-0.428*length,r*0.577);
+        self.axial(a,if powered {EXHAUST} else {GRILL},-0.499*length,-0.469*length,r*0.348);
+        let stride=TURN/(steps as f64);
+        let rise=0.397*r;
+        let run=0.61*length;
+        let lengthwise=(rise*rise+run*run).sqrt();
+        let width=(stride*0.5).tan()*r;
+        let pitch=rise.atan2(run);
+        for i in 0..steps {
+            let root=a.roll(i as f64*stride);
+            let petal=root.shift(pt(0.0,0.787*r,-0.691*length)).pitch(pitch);
+            self.loft(petal,BURNISH,[-0.506*lengthwise,0.0,0.0,width*1.03,r*0.034,0.044],
+                                     [0.506*lengthwise,0.0,0.0,width*0.658,r*0.038,0.051]);
+            self.block(petal,TITANIUM,pt(0.0,0.008*r,-0.501*lengthwise),pt(width*2.091,r*0.099,0.057*length));
+            if detailed {
+                self.shaft(root,OXIDIZED,pt(0.0,r*1.011,-0.949*length),pt(0.0,r*0.662,-0.423*length),r*0.025);
+                if i%3==0 {
+                    self.shaft(root,BRASS,pt(0.0,r*0.937,-0.664*length),pt(0.0,r*0.788,0.13*length),r*0.036);
+                }
+            }
+        }
+    }
+    fn hatch(&mut self, a:Axes, side:f64, close:bool) {
+        let h=a.shift(pt(2.316*side,0.026,1.386)).yaw(side*TURN*0.25);
+        self.block(h,GRAPHITE,pt(0.0,0.0,-0.071),pt(1.496,2.578,0.362));
+        self.block(h,TITANIUM,pt(0.0,0.0,0.117),pt(1.36,2.442,0.077));
+        self.block(h,CARBON,pt(0.0,0.0,0.175),pt(1.17,2.295,0.055));
+        self.block(h,ENAMEL,pt(0.0,0.0,0.212),pt(1.038,2.204,0.039));
+        self.block(h,GRAPHITE,pt(0.0,0.469,0.246),pt(0.652,0.553,0.063));
+        self.block(h,CABIN,pt(0.0,0.469,0.282),pt(0.575,0.461,0.015));
+        self.block(h,EMBLEM,pt(0.0,-0.893,0.243),pt(1.012,0.21,0.023));
+        if !close {return;}
+        self.block(h,GRAPHITE,pt(0.331,-0.027,0.255),pt(0.108,0.384,0.041));
+        self.block(h,CAUTION,pt(0.256,-0.035,0.304),pt(0.244,0.043,0.039));
+        for index in 0..3 {
+            let j=index as f64;
+            self.block(h,OXIDIZED,pt(-0.556,-0.711+0.714*j,0.24),pt(0.119,0.174,0.057));
+            self.block(h,GRAPHITE,pt(-0.553,-0.699+0.714*j,0.269),pt(0.098,0.013,0.018));
+        }
+        for s in [-1.0,1.0] {
+            self.shaft(h,TITANIUM,pt(0.754*s,-0.744,0.198),pt(0.754*s,0.944,0.198),0.024);
+            for y in [-0.744,0.944] {
+                self.shaft(h,TITANIUM,pt(0.754*s,y,0.21),pt(0.754*s,y,-0.149),0.032);
+            }
+        }
+        self.block(h,PLACARD,pt(0.0,-0.541,0.244),pt(0.384,0.122,0.021));
+    }
+
+    fn fuselage(&mut self, a:Axes) -> Axes {
+        self.skin(a,HEAT_TILE,&[
+            [-6.088,0.0,-0.708,1.82,0.939,0.49],[-3.85,0.0,-0.788,2.493,1.01,0.67],
+            [1.19,0.0,-0.945,2.338,0.914,0.54],[5.79,0.0,-0.823,1.923,0.641,0.55],
+            [8.37,0.0,-0.728,0.931,0.365,0.54],[9.168,0.0,-0.605,0.465,0.186,0.48]
+            ]);
+        self.skin(a,BATTERED,&[
+            [-5.98,0.0,0.117,2.17,1.594,0.501],[-3.65,0.0,0.19,2.483,1.821,0.487],
+            [0.431,0.0,0.146,2.362,1.654,0.546],[2.68,0.0,0.141,2.339,1.63,0.504],
+            [5.83,0.0,-0.093,1.934,1.129,0.478],[8.27,0.0,-0.419,1.043,0.531,0.512],
+            [9.182,0.0,-0.581,0.463,0.159,0.504]
+            ]);
+        self.skin(a,WINDSHIELD,&[
+            [2.21,0.0,1.068,1.724,1.159,0.527],[3.73,0.0,1.107,1.619,1.091,0.52],
+            [4.69,0.0,0.971,1.428,1.043,0.47],[6.381,0.0,0.203,1.192,0.617,0.38]
+            ]);
+        self.loft(a,CARBON,[1.27,0.0,1.47,1.237,0.68,0.44],[2.53,0.0,1.43,1.744,0.843,0.598]);
+        self.loft(a,CERAMIC,[1.282,0.0,1.548,1.257,0.674,0.47],[2.45,0.0,1.468,1.745,0.842,0.61]);
+        self.loft(a,CERAMIC,[2.28,0.0,2.062,1.199,0.285,0.54],[4.067,0.0,2.144,0.948,0.112,0.61]);
+        let lock=a.shift(pt(0.0,1.762,-0.14)).pitch(-TURN*0.25);
+        self.axial(lock,CARBON,-0.259,0.187,1.083);
+        for j in 0..8 {
+            let q=lock.roll(j as f64*TURN/8.0);
+            self.block(q,GRAPHITE,pt(1.099,0.0,-0.016),pt(0.214,0.302,0.29));
+            self.block(q,BRASS,pt(1.138,0.0,0.116),pt(0.131,0.17,0.073));
+        }
+        self.axial(lock,BRASS,0.163,0.279,0.946);
+        self.axial(lock,AIRLOCK,0.267,2.058-1.762,0.821);
+        lock
+    }
+
+    fn wing(&mut self, a:Axes, s:f64, fine:bool, close:bool, powered:bool) {
+        let nav=if s<0.0 {LAMP_STOP} else {LAMP_GO};
+        self.skin(a,COMPOSITE,&[
+            [-5.545,2.38*s,-0.505,0.369,0.401,0.48],[-2.612,2.564*s,-0.316,0.342,0.417,0.533],
+            [2.344,2.354*s,-0.646,0.146,0.221,0.38],[6.826,1.523*s,-0.584,0.176,0.14,0.367],
+            [8.41,0.822*s,-0.61,0.14,0.095,0.34]
+            ]);
+        self.skin(a,EMBLEM,&[
+            [2.323,s*2.419,-0.419,0.149,0.124,0.21],[5.012,1.979*s,-0.333,0.153,0.127,0.21],
+            [6.93,1.465*s,-0.457,0.162,0.111,0.21],[8.259,0.883*s,-0.535,0.092,0.057,0.21]
+            ]);
+        let serial=a.shift(pt(s*4.952,0.144,-4.582)).yaw(s*TURN*0.25-0.018*s);
+        self.block(serial,REGISTRY,pt(0.0,0.0,0.071),pt(1.464,0.439,0.059));
+        let plane=a.yaw(s*TURN*0.25);
+        self.skin(plane,TITANIUM,&[
+            [1.926,2.038*s,-0.621,2.118,0.32,0.603],[3.681,2.16*s,-0.384,2.88,0.338,0.477],
+            [6.608,3.808*s,-0.43,1.398,0.212,0.459]
+            ]);
+        self.skin(plane,ENAMEL,&[
+            [2.069,2.061*s,-0.553,2.024,0.216,0.44],[3.627,2.29*s,-0.238,2.71,0.26,0.38],
+            [6.439,3.851*s,-0.241,1.206,0.163,0.53]
+            ]);
+        self.loft(plane,EMBLEM,[6.35,3.79*s,-0.349,1.529,0.219,0.53],[6.662,3.823*s,-0.345,1.33,0.18,0.53]);
+        self.oval(a,nav,pt(s*6.627,-0.323,-2.62),pt(0.176,0.168,0.218));
+        let pod=a.shift(pt(s*4.139,0.083,-2.668));
+        self.skin(pod,BATTERED,&[
+            [-3.727,0.0,0.019,0.814,0.907,0.603],[-2.132,0.0,0.066,0.879,0.923,0.564],
+            [1.598,0.0,-0.053,0.819,0.797,0.579],[2.781,0.0,-0.214,0.671,0.533,0.495],
+            [3.596,0.0,-0.284,0.318,0.171,0.57]
+            ]);
+        self.loft(pod,EMBLEM,[0.067,0.0,0.044,0.896,0.893,0.546],[0.581,0.0,0.031,0.89,0.882,0.551]);
+        self.axial(pod,TITANIUM,-4.299,-3.561,0.777);
+        self.axial(pod,CORE,-4.006,-3.862,0.783);
+        self.axial(pod,REACTOR,-4.419,-4.235,0.665);
+        self.bell(pod.shift(pt(0.0,0.0,-4.363)),0.741,1.126,powered,close);
+        let blade=a.shift(pt(s*3.823,0.312,-3.728)).roll(-s*0.27).pitch(-TURN*0.25);
+        self.skin(blade,CERAMIC,&[
+            [0.0,0.0,0.03,0.231,1.673,0.514],[1.65,0.0,0.849,0.157,1.146,0.409],
+            [3.439,0.0,1.631,0.114,0.693,0.391]
+            ]);
+        self.loft(blade,EMBLEM,[2.53,0.0,1.207,0.154,0.924,0.414],[2.96,0.0,1.416,0.149,0.867,0.478]);
+        self.block(blade,TITANIUM,pt(0.0,1.612,3.456),pt(0.183,1.412,0.071));
+        self.block(blade,nav,pt(0.0,2.24,3.489),pt(0.183,0.147,0.081));
+        let flag=blade.shift(pt(0.153*s,1.536,2.076)).pitch(TURN*0.25).yaw(s*TURN*0.25);
+        self.block(flag,MARKER,pt(0.0,0.0,0.027),pt(1.228,0.578,0.058));
+        self.hatch(a,s,close);
+        if !fine {return;}
+        for index in 0..3 {
+            let j=index as f64;
+            let q=a.shift(pt(s*(4.936+0.043*j),0.422,-2.16-0.256*j)).yaw(s*TURN*0.25);
+            self.block(q,LAMINATE,pt(0.0,0.0,0.027),pt(0.188,0.455,0.123));
+            self.block(q,CARBON,pt(0.0,0.0,0.101),pt(0.112,0.331,0.033));
+        }
+        for index in 0..3 {
+            let j=index as f64;
+            let nozzle=pod.shift(pt(s*0.73,0.084,1.015-0.375*j)).yaw(s*TURN*0.25);
+            self.axial(nozzle,TITANIUM,-0.161,0.213,0.137);
+            self.axial(nozzle,CORE,0.209,0.242,0.112);
+            self.axial(nozzle,BURNISH,0.229,0.246,0.063);
+        }
+        self.block(pod,SHIELD,pt(0.0,0.876,-1.23),pt(0.783,0.192,2.39));
+        self.block(pod,GRILL,pt(0.0,0.977,-1.247),pt(0.67,0.022,2.18));
+        for j in 0..8 {
+            self.block(pod,TITANIUM,pt(0.0,0.994,-2.21+j as f64*0.269),pt(0.667,0.023,0.046));
+        }
+        self.shaft(pod,FILM,pt(s*0.662,0.325,-3.397),pt(s*0.858,0.39,-2.128),0.093);
+        self.shaft(pod,GRAPHITE,pt(s*0.858,0.39,-2.128),pt(s*0.839,0.395,-0.138),0.084);
+        for j in 0..3 {
+            self.block(a,CERAMIC,pt(s*2.384,0.11,-1.208-0.648*j as f64),pt(0.197,1.106,0.565));
+        }
+        for j in 0..5 {
+            self.block(a,CABIN,pt(s*2.381,0.52,-1.039-0.479*j as f64),pt(0.223,0.365,0.263));
+        }
+        self.block(a,EMBLEM,pt(s*2.46,0.079,-2.219),pt(0.113,0.171,2.804));
+        let access=a.shift(pt(s*2.124,0.414,-4.041)).yaw(s*TURN*0.25);
+        self.block(access,GRILL,pt(0.0,0.0,0.241),pt(1.24,0.63,0.227));
+        self.block(access,PLACARD,pt(0.0,0.42,0.29),pt(0.917,0.261,0.167));
+        for j in 0..4 {
+            self.shaft(a,OXIDIZED,pt(1.43*s,0.78,-5.61-0.154*j as f64),
+                       pt(2.61*s,0.294,-5.302-0.168*j as f64),0.046);
+        }
+        self.block(a,RADIATOR,pt(s*5.661,0.014,-3.601),pt(1.282,0.074,2.212));
+        self.shaft(pod,GRAPHITE,pt(0.0,0.079,2.56),pt(0.0,-0.131,3.681),0.111);
+        if close {
+            for j in 0..6 {
+                let spin=j as f64*TURN/6.0;
+                let b=pt(0.648*spin.cos(),0.648*spin.sin(),0.0);
+                self.shaft(pod,BRASS,minus(b,pt(0.0,0.0,4.82)),minus(b,pt(0.0,0.0,4.08)),0.04);
+            }
+        }
+    }
+
+    fn fittings(&mut self, a:Axes, lock:Axes, fine:bool, powered:bool) {
+        self.loft(a,CARBON,[8.881,0.0,-0.518,0.679,0.325,0.493],[9.204,0.0,-0.581,0.48,0.21,0.553]);
+        self.axial(a.shift(pt(0.0,-0.581,0.0)),BURNISH,9.204,9.221,0.165);
+        for s in [-1.0,1.0] {
+            let cam=a.shift(pt(s*0.49,-0.164,7.88)).yaw(s*0.359);
+            self.axial(cam,GRAPHITE,-0.234,0.324,0.173);
+            self.axial(cam,TITANIUM,0.297,0.353,0.142);
+            self.axial(cam,CABIN,0.344,0.362,0.12);
+            self.axial(cam,if s==1.0 {LAMP_ICE} else {LAMP_HEAT},0.355,0.368,0.057);
+            let fore=a.shift(pt(s*1.738,0.193,5.651)).yaw(s*(TURN*0.25-0.267));
+            self.block(fore,GRILL,pt(0.0,0.0,0.147),pt(0.556,0.295,0.176));
+            if fine {
+                for i in 0..3 {
+                    let port=fore.shift(pt(0.187*i as f64-0.198,0.0,0.231));
+                    self.axial(port,OXIDIZED,-0.034,0.041,0.09);
+                    self.axial(port,CORE,0.037,0.048,0.066);
+                }
+            }
+        }
+        self.axial(a,GRAPHITE,-6.733,-5.663,1.793);
+        self.axial(a,REACTOR,-6.962,-6.111,1.613);
+        self.bell(a.shift(pt(0.0,0.0,-6.654)),1.694,2.156,powered,fine);
+        for s in [-1.0,1.0] {
+            let roof=a.shift(pt(s*0.861,1.829,-3.786)).roll(-0.287*s);
+            self.block(roof,SHIELD,pt(0.0,0.0,0.0),pt(1.76,0.29,4.671));
+            self.block(roof,RADIATOR,pt(0.0,0.148,0.0),pt(1.51,0.196,3.88));
+            for j in 0..3 {
+                let x=s*(0.65+0.127*j as f64);
+                self.shaft(roof,GOLD,pt(x,-0.18,-2.563),pt(x,-0.18,1.889),0.051);
+            }
+        }
+        if fine {
+            for i in 0..16 {
+                let u=i as f64*TURN/16.0;
+                let p=pt(1.451*u.sin(),1.451*u.cos(),-6.859);
+                self.shaft(a,TITANIUM,p,minus(p,pt(0.0,0.0,0.491)),0.057);
+                self.block(a.roll(u),SHIELD,pt(1.641,0.0,-6.134),pt(0.511,0.37,1.043));
+            }
+            for j in 0..12 {
+                let arm=lock.roll(j as f64*TURN/12.0);
+                self.block(arm,TITANIUM,pt(0.973,0.0,0.229),pt(0.229,0.147,0.213));
+                self.block(arm,SHIELD,pt(0.973,0.0,0.348),pt(0.158,0.136,0.041));
+            }
+            self.shaft(a,HOSE,pt(0.0,1.993,-4.79),pt(0.0,2.637,-5.162),0.026);
+            self.oval(a,LAMP_ICE,pt(0.0,2.647,-5.161),pt(0.109,0.112,0.124));
+        }
+    }
+}
+
+pub fn launch(a:Axes, pilot:u32, fine:bool, close:bool, powered:bool, focal:f64) -> Vec<Form> {
+    let mut kit=Kit {parts:Vec::with_capacity(512),identity:1+(pilot&15) as i32,focal};
+    let fine=fine || kit.resolved(a,2.4);
+    let close=close || kit.resolved(a,0.48);
+    let lock=kit.fuselage(a);
+    kit.wing(a,-1.0,fine,close,powered);
+    kit.wing(a,1.0,fine,close,powered);
+    kit.fittings(a,lock,fine,powered);
+    kit.parts
+}
+
+// The first 736 bytes of a camera carry an absolute or relative pilot list.
+// Time residuals and near-body coordinates survive the portrait transform.
+type Triple = [f32;3];
+
+#[derive(Clone,Copy)]
+#[repr(C)]
+pub struct Ship {pub pos:Triple,pub forward:Triple,pub up:Triple,pub id:i32}
+
+#[derive(Clone,Copy)]
+#[repr(C)]
+pub struct Camera {
+    pub w:i32,pub h:i32,pub time:f32,pub tan:f32,pub pos:Triple,
+    pub forward:Triple,pub right:Triple,pub up:Triple,
+    pub count:i32,pub ships:[Ship;16],pub near_body:i32,pub near_eye:[f64;3],
+}
+
+#[derive(Clone,Copy)]
+#[repr(C)]
+pub struct Window {pub x0:i32,pub x1:i32,pub y0:i32,pub y1:i32}
+
+impl Window {
+    pub fn cover(self,c:&Camera)->Window {
+        if self.x1<=self.x0 || self.y1<=self.y0 || self.x0<0 || self.y0<0 ||
+           self.x1>c.w || self.y1>c.h {
+            return Window{x0:0,x1:c.w,y0:0,y1:c.h};
+        }
+        Window{x0:self.x0 & !63,x1:((self.x1+63) & !63).min(c.w),
+               y0:self.y0 & !7,y1:((self.y1+7) & !7).min(c.h)}
+    }
+    pub fn contains_packet(self,x:i32,y:i32)->bool {
+        y>=self.y0 && y<self.y1 && x+15>=self.x0 && x<self.x1
+    }
+}
+
+#[inline(always)]
+fn point3(v:Triple)->Pt {pt(v[0] as f64,v[1] as f64,v[2] as f64)}
+#[inline(always)]
+fn single(p:Pt)->Triple {[p.x as f32,p.y as f32,p.z as f32]}
+#[inline(always)]
+fn splat3(p:Triple)->V {vec3(p[0],p[1],p[2])}
+#[inline(always)]
+fn radius(c:&Camera,half:f64,away:f64)->f64 {
+    half*c.h as f64*0.5/(away.max(1.0e-9)*c.tan as f64)
+}
+#[inline(always)]
+fn offset(c:&Camera,s:Ship)->Pt {
+    if s.id&0x40000000!=0 {point3(s.pos)} else {minus(point3(s.pos),point3(c.pos))}
+}
+
+fn placed(c:&Camera,s:Ship,away:f64)->bool {
+    if s.id&0x40000000!=0 {return true;}
+    let mut m=0.0f32;
+    for i in 0..3 {
+        m=m.max(c.pos[i].abs()).max(s.pos[i].abs());
+    }
+    let metres=away.max(1.0e-9)*2.0*c.tan as f64/c.h as f64;
+    (m as f64)*1.0e6*1.2e-7<0.5*metres
+}
+
+// A caller with a person on the quay routes it to the pedestrian builder.
+// Here the input represents a pilot hull. No user or environment lookups.
+#[derive(Clone,Copy)]
+pub struct Options {
+    pub by_pixel:bool,
+    pub projected_peers:bool,
+    pub continuous:bool,
+    pub paths_active:bool,
+    pub portrait:bool,
+}
+
+pub fn drawn(c:&Camera,s:Ship,away:f64,portrait:bool)->bool {
+    if s.id&0x10000000!=0 {return radius(c,1.0,away)>0.25;}
+    portrait || (radius(c,HULL,away)>36.0 && placed(c,s,away))
+}
+
+pub fn peer(c:&Camera,s:Ship,opt:Options)->Vec<Form> {
+    let relative=c.near_body == -2;
+    let bit=if relative {0x20000000} else {0x40000000};
+    let pilot=(s.id as u32)^bit;
+    let lens=opt.projected_peers && pilot!=0 && pilot<0x08000000;
+    let p=if relative {
+        if s.id&0x20000000==0 {return Vec::new();}
+        times(point3(s.pos),1.0e6)
+    } else {times(offset(c,s),1.0e6)};
+    let distance=size(p);
+    let z=dp(p,point3(c.forward));
+    if opt.by_pixel {
+        if !drawn(c,s,distance,opt.portrait) {return Vec::new();}
+    } else if lens {
+        let x=(c.w as f64+6.0)*c.tan as f64/c.h as f64;
+        let y=(c.h as f64+6.0)*c.tan as f64/c.h as f64;
+        let front=(distance-HULL)/(1.0+x*x+y*y).sqrt()-HULL;
+        if radius(c,HULL,front)<0.237 {return Vec::new();}
+    } else if distance>56000.0 {return Vec::new();}
+    if (z< -12.0 && (!opt.paths_active || distance>700.0)) ||
+       (relative && distance<HULL) {return Vec::new();}
+    let a=axes(p,point3(s.forward),point3(s.up));
+    let fine=if lens {radius(c,2.4,z.max(0.0))>1.0} else {distance<343.0};
+    let close=if lens {radius(c,0.48,z.max(0.0))>1.0} else {distance<86.0};
+    let focal=if opt.continuous {0.5*c.h as f64/c.tan as f64} else {0.0};
+    launch(a,s.id as u32,fine,close,true,focal)
+}
+
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct Point {
+    pub bounds:Window,pub index:i32,pub side:i32,pub relative:Pt,pub units:f64,
+    pub px:f64,pub py:f64,pub cells:f64,pub before:f32,pub weight:f32,
+}
+
+pub fn point(c:&Camera,index:usize,aperture:Window)->Option<Point> {
+    if c.near_body == -2 || index>=16 || c.count<=index as i32 {return None;}
+    let s=c.ships[index];
+    if s.id&0x10000000!=0 {return None;}
+    let p=offset(c,s);
+    let units=size(p);
+    let away=units*1.0e6;
+    if !(away>20.0*HULL) {return None;}
+    let span=radius(c,HULL,away);
+    let x=((span-36.0)/12.0).max(0.0).min(1.0);
+    let weight=1.0f32-(x*x*(3.0-2.0*x)) as f32;
+    if weight<=0.0 || !placed(c,s,away) {return None;}
+    let ahead=dp(p,point3(c.forward));
+    if ahead<=0.2*units {return None;}
+    let one=ahead*1.0e6*2.0*c.tan as f64/c.h as f64;
+    if 45.0/(one*one)<1.0e-6 {return None;}
+    let px=0.5*c.w as f64-0.5+dp(p,point3(c.right))*1.0e6/one;
+    let py=0.5*c.h as f64-0.5-dp(p,point3(c.up))*1.0e6/one;
+    let reach=HALF/one+1.0;
+    let bounds=Window {
+        x0:(px-reach).max(-16.0).floor() as i32,
+        x1:(px+reach).min(c.w as f64+16.0).ceil() as i32+1,
+        y0:(py-reach).max(-16.0).floor() as i32,
+        y1:(py+reach).min(c.h as f64+16.0).ceil() as i32+1,
+    };
+    let clip=aperture.cover(c);
+    if bounds.x0.max(clip.x0)>=bounds.x1.min(clip.x1) ||
+       bounds.y0.max(clip.y0)>=bounds.y1.min(clip.y1) {return None;}
+    let side=(((4.4*span/32.0).ceil() as i32)*32).max(64).min(192);
+    Some(Point {bounds,index:index as i32,side,relative:p,units,px,py,
+        cells:one*side as f64/(2.0*HALF),before:(units-2.0*HULL*1.0e-6) as f32,weight})
+}
+
+// Stable insertion in descending before order. At most sixteen pilots.
+pub fn prepare(c:&Camera,aperture:Window,by_pixel:bool)->Vec<Point> {
+    let mut points:Vec<Point>=Vec::new();
+    if !by_pixel {return points;}
+    for i in 0..c.count.max(0).min(16) as usize {
+        if let Some(p)=point(c,i,aperture) {
+            let mut j=points.len();
+            points.push(p);
+            while j>0 && points[j-1].before<p.before {
+                points[j]=points[j-1];
+                j-=1;
+            }
+            points[j]=p;
+        }
+    }
+    points
+}
+
+fn dot32(a:Triple,b:Triple)->f32 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn part(a:Triple,b:Triple,k:f32)->Triple {[a[0]-b[0]*k,a[1]-b[1]*k,a[2]-b[2]*k]}
+fn unit32(a:Triple)->Triple {
+    let n=1.0/dot32(a,a).sqrt();
+    [a[0]*n,a[1]*n,a[2]*n]
+}
+
+pub fn portrait_camera(c:&Camera,p:Point)->Camera {
+    let mut q=*c;
+    let near=(p.units*0.9e6).min(2000.0);
+    q.w=p.side;
+    q.h=p.side;
+    q.tan=(HALF/near) as f32;
+    q.count=1;
+    let d=p.relative;
+    let forward=[(d.x/p.units) as f32,(d.y/p.units) as f32,(d.z/p.units) as f32];
+    q.forward=forward;
+    q.right=unit32(part(c.right,forward,dot32(c.right,forward)));
+    let up=part(c.up,forward,dot32(c.up,forward));
+    q.up=unit32(part(up,q.right,dot32(up,q.right)));
+    let k=near*1.0e-6/p.units;
+    q.pos=single(plus(point3(c.pos),times(d,1.0-k)));
+    q.ships[0]=c.ships[p.index as usize];
+    q.ships[0].id|=0x40000000;
+    q.ships[0].pos=single(times(d,k));
+    q
+}
+
+#[inline(always)]
+fn lesser(a:F,b:F)->F {a.simd_lt(b).select(a,b)}
+#[inline(always)]
+fn greater(a:F,b:F)->F {a.simd_gt(b).select(a,b)}
+#[inline(always)]
+fn root(a:F)->F {greater(a,f(0.0)).sqrt()}
+
+// Unlike a main camera packet, portrait width uses inverse length exactly.
+pub fn portrait_rays(q:&Camera,x:i32,y:i32)->(V,F) {
+    let step=q.tan/q.w as f32;
+    let row=add(splat3(q.forward),scale(splat3(q.up),f((q.h-1-2*y) as f32*step)));
+    let center=F::from_array([1.0,3.0,5.0,7.0,9.0,11.0,13.0,15.0,17.0,19.0,21.0,23.0,25.0,27.0,29.0,31.0]);
+    let across=(center+f((2*x-q.w) as f32))*f(step);
+    let d=add(row,scale(splat3(q.right),across));
+    let length=f(1.0)/root(dot(d,d));
+    (scale(d,length),f(2.0*step)*length)
+}
+
+// The key deliberately includes the high-precision timestamp, observer
+// and projected basis. Callers may share a finished portrait by this key.
+pub fn portrait_key(c:&Camera,p:Point,observer:i32)->[f64;29] {
+    let a=c.ships[p.index as usize];
+    let last=c.ships[15];
+    let time=if c.count<16 && (last.id==0x31544f4d || last.id==0x31534d54) {
+        c.time as f64+(last.forward[0] as f64+last.forward[1] as f64)
+    } else {c.time as f64};
+    [p.side as f64,p.relative.x,p.relative.y,p.relative.z,
+        a.forward[0] as f64,a.forward[1] as f64,a.forward[2] as f64,
+        a.up[0] as f64,a.up[1] as f64,a.up[2] as f64,a.id as f64,
+        c.pos[0] as f64,c.pos[1] as f64,c.pos[2] as f64,
+        c.forward[0] as f64,c.forward[1] as f64,c.forward[2] as f64,
+        c.right[0] as f64,c.right[1] as f64,c.right[2] as f64,
+        c.up[0] as f64,c.up[1] as f64,c.up[2] as f64,c.near_body as f64,
+        c.near_eye[0],c.near_eye[1],c.near_eye[2],time,observer as f64]
+}
+
+pub type Sum=[f64;4];
+type D=f64x4;
+
+pub struct Portrait {
+    pub side:usize,
+    pub sum:Vec<Sum>,
+}
+
+// Build the summed-area image in raster order as soon as the exposure
+// yields a packet. Keep the two separate additions in the double prefix.
+fn accumulate(sum:&mut [Sum],side:usize,x:usize,y:usize,color:V,depth:F,mut row:D)->D {
+    let occupied=depth.simd_lt(f(1.0));
+    let zero=f(0.0);
+    let red=occupied.select(lesser(f(1.0),sq(color.x)),zero).to_array();
+    let green=occupied.select(lesser(f(1.0),sq(color.y)),zero).to_array();
+    let blue=occupied.select(lesser(f(1.0),sq(color.z)),zero).to_array();
+    let hit=occupied.select(f(1.0),zero).to_array();
+    let first=y*(side+1)+x+1;
+    for n in 0..16 {
+        let cell=D::from_array([red[n] as f64,green[n] as f64,blue[n] as f64,hit[n] as f64]);
+        row=row+cell;
+        let above=D::from_array(sum[first+n]);
+        sum[first+n+side+1]=(above+row).to_array();
+    }
+    row
+}
+
+fn blank(side:usize)->Portrait {
+    assert!(side>=64 && side<=192 && side%32==0);
+    Portrait{side,sum:vec![[0.0;4];(side+1)*(side+1)]}
+}
+
+// Input packets have consecutive red, green, blue and depth vectors.
+pub fn prefix(side:usize,packets:&[F])->Portrait {
+    let mut image=blank(side);
+    assert!(packets.len()==side*side/4);
+    for y in 0..side {
+        let mut row=D::splat(0.0);
+        for k in 0..side/16 {
+            let at=y*(side/4)+k*4;
+            let color=v(packets[at],packets[at+1],packets[at+2]);
+            row=accumulate(&mut image.sum,side,k*16,y,color,packets[at+3],row);
+        }
+    }
+    image
+}
+
+// The yard is built from portrait_camera with the lone pilot, no station
+// or carrier and the portrait visibility override. Its depth input is 1.
+pub trait Exposure {
+    fn draw(&self,x:i32,y:i32,d:V,width:F,color:V,depth:F)->(V,F);
+}
+
+pub fn portrait<T:Exposure>(q:&Camera,own:&T)->Portrait {
+    let side=q.w as usize;
+    let mut image=blank(side);
+    for y in 0..side {
+        let mut row=D::splat(0.0);
+        for k in 0..side/16 {
+            let x=(k*16) as i32;
+            let (d,width)=portrait_rays(q,x,y as i32);
+            let (color,depth)=own.draw(x,y as i32,d,width,gray(f(0.0)),f(1.0));
+            row=accumulate(&mut image.sum,side,k*16,y,color,depth,row);
+        }
+    }
+    image
+}
+
+#[inline(always)]
+fn until(sum:&[Sum],side:usize,x:f64,y:f64)->D {
+    let x=x.max(0.0).min(side as f64);
+    let y=y.max(0.0).min(side as f64);
+    let i=(x as usize).min(side-1);
+    let j=(y as usize).min(side-1);
+    let a=x-i as f64;
+    let b=y-j as f64;
+    let top=j*(side+1)+i;
+    let bottom=top+side+1;
+    let left=D::splat(1.0-a);
+    let right=D::splat(a);
+    let u=D::from_array(sum[top])*left+D::from_array(sum[top+1])*right;
+    let v=D::from_array(sum[bottom])*left+D::from_array(sum[bottom+1])*right;
+    u*D::splat(1.0-b)+v*D::splat(b)
+}
+
+pub fn draw_point(p:Point,sum:&[Sum],x:i32,y:i32,color:V,depth:F)->(V,F) {
+    if !p.bounds.contains_packet(x,y) || !f(p.before).simd_lt(depth).any() {
+        return (color,depth);
+    }
+    let side=p.side as usize;
+    let mid=0.5*side as f64;
+    let per=D::splat(1.0/(p.cells*p.cells));
+    let weight=D::splat(p.weight as f64);
+    let y0=mid+(y as f64-0.5-p.py)*p.cells;
+    let y1=y0+p.cells;
+    if y1<=0.0 || y0>=side as f64 {return (color,depth);}
+    let mut cells=[[0.0f32;16];4];
+    for n in 0..16 {
+        let x0=mid+((x+n as i32) as f64-0.5-p.px)*p.cells;
+        let x1=x0+p.cells;
+        if x1<=0.0 || x0>=side as f64 {continue;}
+        let a=until(sum,side,x0,y0);
+        let b=until(sum,side,x1,y0);
+        let c=until(sum,side,x0,y1);
+        let d=until(sum,side,x1,y1);
+        let area=(d-b-c+a)*per;
+        let zero=D::splat(0.0);
+        let value=(area.simd_gt(zero).select(area,zero)*weight).to_array();
+        for j in 0..4 {cells[j][n]=value[j] as f32;}
+    }
+    let share=F::from_array(cells[3]);
+    let open=share.simd_gt(f(0.0)) & f(p.before).simd_lt(depth);
+    if !open.any() {return (color,depth);}
+    let light=v(F::from_array(cells[0]),F::from_array(cells[1]),F::from_array(cells[2]));
+    let square=add(scale(mul(color,color),f(1.0)-lesser(f(1.0),share)),light);
+    let rgb=v(root(square.x),root(square.y),root(square.z));
+    (select(open,rgb,color),(open & share.simd_gt(f(0.5))).select(f(p.before),depth))
+}
+
+pub fn draw_points(points:&[Point],images:&[Portrait],x:i32,y:i32,
+                   mut color:V,mut depth:F)->(V,F) {
+    for i in 0..points.len() {
+        let p=points[i];
+        if p.bounds.contains_packet(x,y) {
+            let (rgb,z)=draw_point(p,&images[i].sum,x,y,color,depth);
+            color=rgb;
+            depth=z;
+        }
+    }
+    (color,depth)
+}
+
+// Conservative whole-strip clearance in scene.cpp. The caller evaluates
+// the station distances once and supplies the active bodies in strip order.
+#[derive(Clone,Copy)]
+pub struct BodyLimit {
+    pub id:i32,pub horizon:bool,pub altitude:f32,pub clearance:f32,pub high:f32,
+}
+
+#[derive(Clone,Copy)]
+pub struct Strip {pub shipyard:bool,pub clear_to:f32}
+
+pub fn strip(orbit:bool,near_body:i32,base:f64,kalyx:f64,clear:bool,
+             far:f32,bodies:&[BodyLimit])->Strip {
+    let shipyard=orbit && near_body==5 && (base<1430.0 || kalyx<2040.0);
+    let mut limit=0.0;
+    if clear && orbit && !shipyard {
+        limit=far*1.0e6;
+        for g in bodies {
+            if g.id==1 {continue;}
+            if g.horizon && g.altitude<=105000.0 {limit=0.0;break;}
+            let d=0.9*(g.clearance-g.high)-8.0;
+            if d<limit {limit=d;}
+        }
+    }
+    Strip{shipyard,clear_to:limit}
+}
+
+#[inline(always)]
+pub fn early_hull(scene:&crate::station::Projection,strip:Strip,x:i32,y:i32,
+                  inside:bool,sealed:bool)->bool {
+    if inside || sealed || !(strip.shipyard || strip.clear_to>0.0) {return false;}
+    let cells=crate::station::list(scene,x as usize,y as usize);
+    if cells.is_empty() {return false;}
+    let id=(cells[0].index&0x7fffffff) as usize;
+    strip.shipyard || scene.pieces[id].first<strip.clear_to
+}
+
+// Each 8-row cell slab shares 256 occupancy bits. These are consumed
+// by the packed-sky shortcut only when the camera is <=4096 pixels wide.
+pub fn hull_masks(scene:&crate::station::Projection)->Vec<[u64;4]> {
+    if scene.nx>256 {return Vec::new();}
+    let mut out=vec![[0u64;4];scene.ny];
+    for row in 0..scene.ny {
+        for x in 0..scene.nx {
+            let i=row*scene.nx+x;
+            if scene.offsets[i]<scene.offsets[i+1] {out[row][x>>6]|=1u64<<(x&63);}
+        }
+    }
+    out
+}
+
+pub fn cover_points(bits:&mut [u64;4],width:i32,y:i32,points:&[Point]) {
+    if width>4096 || width<=0 {return;}
+    for p in points {
+        let b=p.bounds;
+        if y<b.y0 || y>=b.y1 || b.x1<=0 {continue;}
+        let first=b.x0.max(0)>>4;
+        let last=(b.x1.min(width)-1)>>4;
+        if first>last {continue;}
+        for k in (first>>6)..(last>>6)+1 {
+            let left=(first-k*64).max(0);
+            let right=(last-k*64).min(63);
+            bits[k as usize]|=(!0u64<<left)&(!0u64>>(63-right));
+        }
+    }
+}
+
+pub fn enclosed(depth:F,shipyard:bool,clear_to:f32)->bool {
+    depth.simd_lt(f(if shipyard {0.27} else {clear_to*1.0e-6})).all()
+}
+
+// Use at scene.cpp's frontHull / hullDepth merge on mixed silhouettes.
+pub fn merge(front:V,hull_depth:F,background:V,depth:F)->(V,F) {
+    (select(hull_depth.simd_lt(depth),front,background),lesser(hull_depth,depth))
+}
+
+// Substrate entries match the enum values above. These are pigment,
+// metal fraction and roughness before the chart and light calculations.
+const PROPERTIES:[[f32;5];43]=[
+    [0.839,0.833,0.809,0.057,0.713],
+    [0.886,0.904,0.934,0.201,0.411],
+    [0.637,0.682,0.731,0.374,0.337],
+    [0.591,0.639,0.706,0.797,0.342],
+    [0.097,0.116,0.148,0.446,0.432],
+    [0.994,0.667,0.223,0.869,0.271],
+    [0.776,0.498,0.248,0.769,0.309],
+    [0.227,0.261,0.296,0.631,0.328],
+    [0.011,0.015,0.026,0.361,0.691],
+    [0.051,0.244,0.357,0.624,0.227],
+    [0.754,0.749,0.68,0.41,0.556],
+    [0.061,0.115,0.259,0.727,0.174],
+    [0.046,0.151,0.218,0.761,0.163],
+    [0.187,0.209,0.251,0.637,0.293],
+    [0.35,0.392,0.449,0.717,0.386],
+    [0.498,0.522,0.603,0.713,0.334],
+    [0.406,0.432,0.499,0.698,0.384],
+    [0.913,0.366,0.071,0.138,0.467],
+    [0.06,0.075,0.098,0.158,0.62],
+    [0.103,0.116,0.138,0.58,0.465],
+    [0.701,0.744,0.804,0.482,0.37],
+    [0.027,0.073,0.102,0.458,0.139],
+    [0.796,0.891,0.942,0.171,0.28],
+    [0.918,0.675,0.17,0.164,0.322],
+    [0.78,0.207,0.097,0.17,0.31],
+    [0.083,0.619,0.418,0.17,0.28],
+    [0.02,0.045,0.084,0.449,0.213],
+    [0.611,0.418,0.277,0.36,0.331],
+    [0.067,0.077,0.092,0.143,0.723],
+    [0.082,0.094,0.109,0.67,0.46],
+    [0.031,0.036,0.059,0.18,0.691],
+    [0.061,0.226,0.196,0.57,0.202],
+    [0.481,0.493,0.572,0.352,0.47],
+    [0.902,0.962,0.923,0.45,0.34],
+    [0.861,0.655,0.384,0.884,0.228],
+    [0.364,0.282,0.177,0.82,0.24],
+    [0.582,0.517,0.489,0.711,0.38],
+    [0.22,0.231,0.231,0.327,0.67],
+    [0.886,0.904,0.934,0.138,0.529],
+    [0.031,0.099,0.159,0.508,0.14],
+    [0.336,0.374,0.396,0.331,0.429],
+    [0.809,0.847,0.873,0.168,0.424],
+    [0.407,0.453,0.467,0.419,0.377],
+];
+
+pub fn substrate(skin:F)->(V,F,F) {
+    let code=skin.to_array();
+    let mut fields=[[0.0f32;16];5];
+    for i in 0..16 {
+        let index=((code[i]-1.0).max(0.0) as usize)&63;
+        let p=PROPERTIES[index];
+        for j in 0..5 {fields[j][i]=p[j];}
+    }
+    (v(F::from_array(fields[0]),F::from_array(fields[1]),F::from_array(fields[2])),
+     F::from_array(fields[3]),F::from_array(fields[4]))
+}
+
+// Direct traversal is useful for a standalone portrait. In a combined
+// yard, append the same launch forms before building its projected bins.
+pub struct PilotGeometry {
+    pub pieces:Vec<crate::station::Primitive>,
+    pub cells:Vec<crate::station::Cell>,
+}
+
+pub fn geometry(c:&Camera,options:Options)->PilotGeometry {
+    let mut pieces=Vec::new();
+    let mut cells=Vec::new();
+    let eye=pt(0.0,0.0,0.0);
+    for i in 0..c.count.max(0).min(16) as usize {
+        let s=c.ships[i];
+        if s.id&0x10000000!=0 {continue;}
+        let parts=peer(c,s,options);
+        for j in 0..parts.len() {
+            let b=crate::station::primitive(parts[j],eye);
+            cells.push(crate::station::Cell {index:pieces.len() as u32,start:b.first});
+            pieces.push(b);
+        }
+    }
+    PilotGeometry{pieces,cells}
+}
+
+impl PilotGeometry {
+    pub fn hit(&self,d:V,depth:F)->crate::station::Surface {
+        crate::station::drydock(&self.pieces,&self.cells,d,depth)
+    }
+}
+
+pub fn composite(s:&crate::station::Surface,lit:V,color:V,depth:F)->(V,F) {
+    let hit=s.skin.simd_gt(f(0.0));
+    (select(hit,lit,color),hit.select(s.t*f(1.0e-6),depth))
+}
+
+// Chart-space finishes from habitat-alloy.hpp for identity numbers 1..16.
+// Pilot launches have no capital-ship, greenhouse or tram records.
+use crate::station::Surface;
+
+#[inline(always)]
+fn keep(x:F,m:M)->F {m.select(x,f(0.0))}
+#[inline(always)]
+fn frac(x:F)->F {x-x.floor()}
+#[inline(always)]
+fn eq(x:F,k:i32)->M {(x-f(k as f32)).abs().simd_lt(f(0.5))}
+#[inline(always)]
+fn fourth(x:F)->F {sq(sq(x))}
+#[inline(always)]
+fn fifth(x:F)->F {x*fourth(x)}
+#[inline(always)]
+fn unit_v(a:V)->V {scale(a,f(1.0)/root(greater(f(1.0e-9),dot(a,a))))}
+#[inline(always)]
+fn copy_sign(a:F,b:F)->F {
+    let a=a.to_array();
+    let b=b.to_array();
+    let mut dst=[0.0f32;16];
+    for i in 0..16 {
+        dst[i]=f32::from_bits(a[i].to_bits()^(b[i].to_bits()&0x80000000));
+    }
+    F::from_array(dst)
+}
+
+pub fn azimuth(x:F,z:F)->F {
+    let a=x.abs();
+    let b=z.abs();
+    let q=lesser(a,b)/greater(f(0.00001),greater(a,b));
+    let phi=q*(f(0.7853981634)+f(0.273)*(f(1.0)-q));
+    let phi=a.simd_gt(b).select(f(1.570796327)-phi,phi);
+    let phi=z.simd_lt(f(0.0)).select(f(3.141592654)-phi,phi);
+    copy_sign(phi,x)
+}
+
+pub fn edge(x:F,width:F,half:f32)->F {
+    lesser(sat((f(half)-x.abs())/width+f(0.5)),f(2.0*half)/width)
+}
+
+pub fn grid(p:F,width:F,pitch:f32,half:f32)->F {
+    let count=(width*f(1.0/pitch)).floor();
+    let rem=greater(f(0.0),width-count*f(pitch));
+    let d=(frac(p*f(1.0/pitch)+(f(0.5)-f(0.5)*count))-f(0.5)).abs()*f(pitch);
+    let span=lesser(f(2.0*half),rem);
+    let reach=f(0.5)*rem+f(half);
+    let left=lesser(span,greater(f(0.0),reach-d));
+    let right=lesser(span,greater(f(0.0),reach-(f(pitch)-d)));
+    sat((count*f(2.0*half)+left+right)/width)
+}
+
+#[inline(always)]
+pub fn dice(a:F,b:F)->F {
+    let x=a.floor().cast::<i32>().cast::<u32>()*U::splat(871921)+b.floor().cast::<i32>().cast::<u32>();
+    let x=(x^(x>>U::splat(16)))*U::splat(0x7feb352d);
+    let x=(x^(x>>U::splat(15)))*U::splat(0x846ca68b);
+    let x=(x^(x>>U::splat(16)))>>U::splat(8);
+    x.cast::<i32>().cast::<f32>()*f(5.960464478e-8)
+}
+
+fn seven(x:F,y:F,digit:F)->F {
+    let a=x.abs();
+    let horizontal=smooth(1.05,0.79,a);
+    let cap=smooth(0.205,0.087,(y-f(0.9)).abs())*horizontal;
+    let floor=smooth(0.205,0.087,(y+f(0.9)).abs())*horizontal;
+    let middle=smooth(0.152,0.073,y.abs())*horizontal;
+    let vertical=smooth(0.242,0.109,(a-f(0.791)).abs())*smooth(1.0,0.77,y.abs());
+    let top=eq(digit,0)|eq(digit,4)|eq(digit,5)|eq(digit,6)|eq(digit,8)|eq(digit,9);
+    let bottom=eq(digit,0)|eq(digit,2)|eq(digit,6)|eq(digit,8);
+    let left=(y.simd_gt(f(0.0))&top)|(y.simd_lt(f(0.0))&bottom);
+    let right=(y.simd_gt(f(0.0))&!eq(digit,5)&!eq(digit,6))|(y.simd_lt(f(0.0))&!eq(digit,2));
+    let sides=keep(vertical,(x.simd_lt(f(0.0))&left)|(x.simd_gt(f(0.0))&right));
+    let bars=greater(keep(cap,!eq(digit,1)&!eq(digit,4)),keep(floor,!eq(digit,1)&!eq(digit,4)&!eq(digit,7)));
+    greater(greater(sides,bars),keep(middle,!eq(digit,0)&!eq(digit,1)&!eq(digit,7)))
+}
+
+pub fn facets(s:&Surface,tower:bool)->(M,M) {
+    let built=s.kind.simd_gt(f(2.5));
+    let mut side=s.normal.x.abs().simd_gt(built.select(f(0.5),f(0.998)));
+    let mut cap=s.normal.y.abs().simd_gt(f(0.998)) & s.kind.simd_lt(f(2.5));
+    if tower && built.any() {
+        let e=s.extents;
+        let a=s.normal.x.abs()*e.z;
+        let b=s.normal.z.abs()*e.x;
+        let cross=(greater(a,b)*e.y).simd_lt(s.normal.y.abs()*e.x*e.z);
+        side=(s.kind.simd_lt(f(2.5))&side)|(built&!cross&a.simd_gt(b));
+        cap=cap|(built&cross);
+    }
+    (cap,side)
+}
+
+fn neighbor(p:F,extent:F,pitch:f32)->(F,F,F) {
+    let q=p*f(1.0/pitch);
+    let span=lesser(f(1.0),extent*f(1.0/pitch));
+    let base=q.floor();
+    let delta=(q-base)-f(0.5);
+    (base,base+copy_sign(f(1.0),delta),sat(f(0.5)-(f(0.5)-delta.abs())/span))
+}
+
+fn fade(footprint:F,au:F,av:F,slope:F,a:f32,b:f32)->F {
+    let length=sq(footprint)*(f(a*a+b*b)+sq((au*f(a)+av*f(b))*slope));
+    f(1.0)/(f(1.0)+length*f(1.0/24.0)+sq(length)*f(1.0/1152.0))
+}
+
+#[inline(always)]
+fn union(a:F,b:F)->F {a+b-a*b}
+
+#[derive(Clone,Copy)]
+pub struct Coating {
+    pub paint:V,pub metal:F,pub rough:F,pub n:V,pub view:F,
+    pub variance:F,pub light:V,pub window:F,pub aperture:F,pub id:F,pub size:F,
+}
+
+#[derive(Clone,Copy)]
+struct Chart {
+    skin:F,u:F,v:F,dust:F,close:F,sharp:F,
+    side:M,top:M,roll:M,station:M,tower:bool,
+}
+
+fn panel_finish(s:&Surface,footprint:F,c:&mut Chart,m:&mut Coating)->F {
+    let k=c.skin;
+    let plates=eq(k,FABRIC)|eq(k,CERAMIC)|eq(k,THERMAL)|eq(k,ENAMEL)|eq(k,OXIDIZED)|eq(k,COMPOSITE);
+    let quilt=eq(k,FABRIC)|eq(k,THERMAL)|eq(k,GOLD)|eq(k,FILM);
+    let dark=eq(k,GRILL)|eq(k,RADIATOR)|eq(k,HEAT_TILE)|eq(k,SHIELD);
+    let mut variance=f(0.0);
+    if !(plates|quilt|dark).any() {return variance;}
+    let p=s.coordinates;
+    let u=c.u;
+    let v=c.v;
+    let mut au=c.side.select(s.incident.z,s.incident.x);
+    if c.roll.any() {
+        let r2=greater(f(0.00001),p.x*p.x+p.z*p.z);
+        let sweep=(p.z*s.incident.x-p.x*s.incident.z)*s.extents.x/r2;
+        au=c.roll.select(sweep,au);
+    }
+    let av=c.top.select(s.incident.z,s.incident.y);
+    let slope=f(1.0)/greater(f(0.242),m.view);
+    let base=greater(f(0.00049),footprint);
+    let sx=base*root(f(1.0)+sq(au*slope));
+    let sy=base*root(f(1.0)+sq(av*slope));
+    let seam=union(grid(u,sx,2.4,0.019),grid(v,sy,1.2,0.018));
+    let flange=union(grid(u,sx,9.6,0.054),grid(v,sy,4.8,0.042));
+    if (plates|quilt).any() {
+        let (x,x1,tx)=neighbor(u,sx,2.4);
+        let (y,y1,ty)=neighbor(v,sy,1.2);
+        let a=mix(c.dust,dice(x1,y),tx);
+        let b=mix(dice(x,y1),dice(x1,y1),tx);
+        let far=smooth(0.91,2.47,greater(sx*f(1.0/2.4),sy*f(1.0/1.2)));
+        let filtered=mix(mix(a,b,ty),f(0.5),far);
+        c.dust=(plates|quilt).select(filtered,c.dust);
+    }
+    if plates.any() {
+        let micro=union(grid(u,sx,0.6,0.004),grid(v,sy,0.6,0.003));
+        let access=grid(u-f(1.11),sx,4.8,0.431)*grid(v-f(0.47),sy,2.4,0.231);
+        let wear=f(0.168)*(c.dust-f(0.5))+f(0.041)*(c.close-f(0.5))*c.sharp;
+        let layer=f(1.0)+wear-f(0.325)*seam-f(0.329)*flange-f(0.176)*micro-f(0.14)*access;
+        m.paint=scale(m.paint,plates.select(layer,f(1.0)));
+    }
+    if quilt.any() {
+        let fold_a=grid(u+v,base*root(f(1.0)+sq((au+av)*slope)),0.359,0.017);
+        let fold_b=grid(u-v,base*root(f(1.0)+sq((au-av)*slope)),0.359,0.017);
+        let q1=fade(footprint,au,av,slope,13.0,21.4);
+        let q2=fade(footprint,au,av,slope,-18.1,44.0);
+        let crease=f(0.558)*sine(f(13.0)*u+f(21.4)*v)*q1+f(0.235)*sine(f(44.0)*v-f(18.1)*u)*q2;
+        let wrinkle=crease*f(0.47)+f(0.41)*(c.dust-f(0.5));
+        let dye=keep(f(0.181)*wrinkle-f(0.18)*union(fold_a,fold_b),quilt);
+        m.paint=scale(m.paint,f(1.0)+dye);
+        m.rough=m.rough+keep(f(0.113)*wrinkle,quilt);
+        let q=cross(m.n,vec3(0.395,0.844,-0.41));
+        let tangent=add(m.n,scale(q,keep(f(0.177)*wrinkle,quilt)));
+        m.n=select(quilt,unit_v(tangent),m.n);
+        let amount=f(0.311364)*(f(1.0)-q1*q1)+f(0.055225)*(f(1.0)-q2*q2);
+        variance=keep(amount*f(0.5*0.177*0.177*0.47*0.47)*dot(q,q),quilt);
+    }
+    if dark.any() {
+        let fin=greater(grid(u,m.size,0.211,0.017),grid(v,m.size,2.93,0.034));
+        let tile=greater(grid(u,m.size,0.18,0.007),grid(v,m.size,0.22,0.007));
+        let width=eq(k,HEAT_TILE).select(f(0.65)*tile+f(0.127)*seam,
+                                      f(0.38)*fin+f(0.29)*flange+f(0.12)*seam);
+        m.paint=scale(m.paint,f(1.0)-keep(width,dark)+keep(f(0.21)*(c.dust-f(0.5)),dark));
+    }
+    variance
+}
+
+fn exterior(s:&Surface,c:Chart,m:&mut Coating) {
+    let k=c.skin;
+    let p=s.coordinates;
+    let span=m.size;
+    let door=eq(k,AIRLOCK);
+    if door.any() {
+        let r=root(p.x*p.x+p.z*p.z);
+        let flange=greater(grid(r,span,0.791,0.071),grid(r,span,0.246,0.013));
+        let latch=grid(azimuth(p.x,p.z),span,0.5235988,0.031);
+        m.paint=scale(m.paint,f(1.0)-keep(f(0.33)*flange+f(0.23)*latch,door));
+        m.light=add(m.light,scale(vec3(0.435,0.638,0.94),keep(grid(r,span,4.75,0.081),door)));
+    }
+    let emblem=eq(k,EMBLEM);
+    if emblem.any() {
+        let id=m.id;
+        let mut tint=vec3(0.842,0.221,0.087);
+        tint=select(eq(id,2),vec3(0.049,0.658,0.684),tint);
+        tint=select(eq(id,3),vec3(0.461,0.35,0.729),tint);
+        tint=select(eq(id,4),vec3(0.964,0.681,0.128),tint);
+        tint=select(eq(id,5),vec3(0.289,0.4,0.782),tint);
+        tint=select(eq(id,6),vec3(0.091,0.531,0.433),tint);
+        tint=select(eq(id,7),vec3(0.754,0.244,0.416),tint);
+        tint=select(eq(id,8),vec3(0.621,0.632,0.31),tint);
+        m.paint=select(emblem,tint,m.paint);
+    }
+    let burnish=eq(k,BURNISH);
+    if burnish.any() {
+        let soot=sat(f(0.5)-f(0.5)*c.v/greater(f(0.001),s.extents.y));
+        let a=blend(vec3(0.681,0.595,0.506),vec3(0.54,0.334,0.235),smooth(0.21,0.55,soot));
+        let b=blend(a,vec3(0.226,0.216,0.321),smooth(0.51,0.79,soot));
+        let temper=blend(b,vec3(0.155,0.211,0.26),smooth(0.779,1.03,soot));
+        let oxide=grid(c.v,span,0.091,0.004)*c.sharp;
+        m.paint=select(burnish,scale(temper,f(0.944)-f(0.224)*oxide+f(0.126)*c.dust+f(0.066)*c.close*c.sharp),m.paint);
+    }
+    let placard=eq(k,PLACARD);
+    if placard.any() {
+        let x=p.x/greater(f(0.00001),s.extents.x);
+        let y=p.y/greater(f(0.000001),s.extents.y);
+        let stripe=smooth(0.04,-0.076,(x+f(0.518)).abs()-f(0.316));
+        let slots=grid(p.y,span,0.056,0.008)*c.sharp;
+        let field=blend(vec3(0.211,0.231,0.252),vec3(0.804,0.851,0.811),slots);
+        let band=stripe*(f(1.0)-f(0.79)*grid(x+f(0.069)*y,span,0.134,0.031));
+        m.paint=select(placard,blend(field,vec3(0.866,0.492,0.132),band),m.paint);
+    }
+    let battered=eq(k,BATTERED);
+    if battered.any() {
+        let along=if c.tower {c.v+keep(s.origin,c.station)} else {p.y+s.origin};
+        let side=if c.tower {c.side} else {s.normal.x.abs().simd_gt(f(0.5))};
+        let across=side.select(p.z,p.x);
+        let along0=along+f(0.46);
+        let across0=across+f(0.322);
+        let channel=greater(grid(along0,span,1.28,0.009),grid(across0,span,0.853,0.007));
+        let adjacent=greater(grid(along0,span,1.28,0.042),grid(across0,span,0.853,0.037));
+        let hatches=grid(along-f(0.15),span,3.84,0.294)*grid(across-f(0.104),span,1.706,0.194);
+        let panels=dice(along0/f(1.28),across0/f(0.853));
+        let rivets=grid(along+f(0.51),span,1.28,0.014)*grid(across,span,0.121,0.013);
+        let streak=noise(v(across*f(17.0),along*f(0.52),s.origin));
+        let grime=smooth(-0.2,-5.4,along)*(f(0.391)+f(0.163)*streak);
+        let contour=f(1.0)+(f(0.136)*(panels-f(0.58))-f(0.284)*channel-f(0.084)*adjacent
+                        -f(0.107)*hatches-f(0.29)*rivets-f(0.037)*c.close)*smooth(0.41,0.045,span);
+        let aged=blend(vec3(0.843,0.867,0.881),vec3(0.487,0.399,0.298),grime);
+        let chin=smooth(-0.21,-0.79,p.z);
+        let aged=blend(aged,vec3(0.283,0.286,0.294),chin*f(0.91));
+        m.paint=select(battered,scale(aged,contour),m.paint);
+        m.rough=battered.select(f(0.433)+f(0.09)*panels+f(0.109)*grime,m.rough);
+    }
+}
+
+fn glazing(s:&Surface,c:Chart,m:&mut Coating,drone:bool) {
+    let glass=eq(c.skin,WINDSHIELD);
+    if !glass.any() {return;}
+    let p=s.coordinates;
+    let span=m.size;
+    let x=p.x.abs();
+    let run=if c.tower {c.v} else {p.y};
+    let along=grid(run+s.origin-f(0.02),span,3.754,0.051);
+    let trim=smooth(0.076,0.024,x);
+    let side=smooth(0.071,0.021,(x-f(1.138)-f(0.168)*p.y).abs());
+    let rail=greater(along,greater(trim,side));
+    let seal=smooth(0.091,0.035,s.bevel);
+    let tint=blend(vec3(0.054,0.106,0.182),vec3(0.127,0.379,0.439),sat(f(0.5)+p.z*f(0.33)));
+    let tint=blend(tint,vec3(0.026,0.039,0.049),f(0.71)*seal);
+    m.paint=select(glass,blend(tint,vec3(0.342,0.375,0.399),rail),m.paint);
+    m.rough=glass.select(f(0.128)+f(0.324)*rail,m.rough);
+    m.metal=glass.select(f(0.55)+f(0.154)*rail,m.metal);
+    if drone {
+        let neighbor=smooth(0.13,0.069,x);
+        let studs=grid(c.v+s.origin+f(0.071),span,0.117,0.009);
+        let clamps=studs*smooth(0.018,0.006,(x-f(0.068)).abs());
+        let strap=keep(sat(neighbor-f(0.72)*trim),glass);
+        m.paint=blend(m.paint,vec3(0.142,0.149,0.158),strap);
+        m.paint=blend(m.paint,vec3(0.583,0.479,0.296),clamps*strap);
+        m.metal=mix(m.metal,f(0.781),strap);
+        let tube=smooth(0.024,0.014,(x-f(0.094)).abs());
+        m.rough=mix(m.rough,f(0.317),strap);
+        let opening=keep((f(1.0)-rail)*(f(1.0)-f(0.92)*seal)*(f(1.0)-neighbor+f(0.21)*tube),glass);
+        m.paint=blend(m.paint,vec3(0.018,0.039,0.057),opening);
+        m.metal=mix(m.metal,f(0.124),opening);
+        m.aperture=opening;
+    }
+}
+
+fn markings(s:&Surface,c:Chart,m:&mut Coating) {
+    let label=eq(c.skin,REGISTRY);
+    let tag=label|eq(c.skin,MARKER);
+    if !tag.any() {return;}
+    let x= -s.coordinates.x/greater(f(0.00001),s.extents.x);
+    let y=s.coordinates.y/greater(f(0.00001),s.extents.y);
+    let hem=smooth(0.92,0.984,greater(x.abs(),y.abs()));
+    let strength=lesser(f(1.0),f(0.04)/m.size);
+    let rune=smooth(0.059,0.013,(x-f(0.36)*y+f(0.083)).abs());
+    let rune=greater(rune,smooth(0.047,0.003,(x+f(0.35)*y-f(0.413)).abs()*f(0.82)));
+    let notch=grid(y-f(0.17),m.size,1.7,0.071)*sat(f(2.46)-f(3.56)*x.abs());
+    let badge=greater(rune,notch);
+    let color=blend(vec3(0.207,0.259,0.291),vec3(0.882,0.888,0.868),badge*strength);
+    let number=m.id-f(1.0);
+    let first=(number*f(0.1)).floor();
+    let second=number-first*f(10.0);
+    let serial=greater(seven((x+f(0.139))*f(5.25),y*f(1.52),first),
+                       seven((x-f(0.367))*f(5.25),y*f(1.52),second));
+    let chevron=smooth(0.104,0.021,(x+f(0.788)-f(0.203)*y).abs())
+               +smooth(0.039,0.012,(x+f(0.604)-f(0.203)*y).abs());
+    let code=blend(vec3(0.771,0.791,0.805),vec3(0.083,0.102,0.136),serial*strength);
+    let code=blend(code,vec3(0.113,0.401,0.463),sat(chevron));
+    m.paint=select(tag,scale(select(label,code,color),f(0.995)-f(0.31)*hem),m.paint);
+}
+
+pub fn coating(s:&Surface,d:V,footprint:F,tower:bool,drone:bool,incident:bool)->Coating {
+    let n=unit_v(s.n);
+    let code=greater(f(0.0),s.skin-f(1.0));
+    let id=(code*f(1.0/64.0)).floor();
+    let k=code-id*f(64.0);
+    let (paint,metal,rough)=substrate(s.skin);
+    let view=sat(-dot(n,d));
+    let span=greater(f(0.00049),footprint)*lesser(f(3.21),f(1.0)/greater(f(0.31),view));
+    let (top,side)=facets(s,tower);
+    let p=s.coordinates;
+    let mut u=side.select(p.z,p.x);
+    let vertical=top.select(p.z,p.y);
+    let station=s.kind.simd_gt(f(2.5))&!top;
+    let roll=s.kind.simd_gt(f(0.5))&s.kind.simd_lt(f(2.5))&s.normal.y.abs().simd_lt(f(0.998));
+    if roll.any() {u=roll.select(azimuth(p.x,p.z)*s.extents.x,u);}
+    let mut chart=Chart{skin:k,u,v:vertical,side,top,station,roll,tower,
+        dust:dice(u/f(2.4),vertical/f(1.2)),close:dice(u*f(17.0),vertical*f(21.0)),
+        sharp:smooth(0.072,0.008,span)};
+    let mut m=Coating{paint,metal,rough,n,view,id,size:span,
+        variance:lesser(f(0.15),f(0.094)*sq(footprint)),light:gray(f(0.0)),
+        window:keep(f(1.0),eq(k,CABIN)|eq(k,WINDSHIELD)),aperture:f(0.0)};
+    let slope_noise=panel_finish(s,footprint,&mut chart,&mut m);
+    exterior(s,chart,&mut m);
+    glazing(s,chart,&mut m,drone);
+    markings(s,chart,&mut m);
+    crate::pedestrian::clothing(s,span,id,&mut m.n,&mut m.paint,&mut m.metal,&mut m.rough);
+    let trim=edge(s.bevel,span,0.039);
+    m.paint=scale(m.paint,f(1.0)+f(0.183)*trim);
+    m.rough=greater(f(0.102),m.rough-f(0.082)*trim);
+    let plane=eq(k,CERAMIC)|eq(k,THERMAL)|eq(k,FABRIC)|eq(k,GOLD)|eq(k,FILM);
+    if !incident && plane.any() {
+        let mut cone=sq(footprint/greater(f(0.02),s.t))*f(1.0/48.0);
+        if roll.any() {
+            let den=greater(f(0.242),view)*greater(f(0.07),s.extents.x);
+            cone=cone+keep(sq(footprint/den)*f(1.0/12.0),roll);
+        }
+        m.variance=plane.select(lesser(f(0.15),cone+slope_noise),m.variance);
+    }
+    m.light=select(eq(k,LAMP_ICE),vec3(0.63,1.03,1.36),m.light);
+    m.light=select(eq(k,LAMP_HEAT),vec3(1.62,0.78,0.21),m.light);
+    m.light=select(eq(k,LAMP_STOP),vec3(1.38,0.123,0.067),m.light);
+    m.light=select(eq(k,LAMP_GO),vec3(0.084,1.117,0.399),m.light);
+    if eq(k,EXHAUST).any() {
+        let r=root(p.x*p.x+p.z*p.z)/greater(f(0.001),s.extents.x);
+        let core=blend(vec3(2.26,2.1,1.836),vec3(0.202,0.541,1.043),smooth(0.14,0.846,r));
+        m.light=select(eq(k,EXHAUST),scale(core,f(0.41)+f(0.519)*grid(r,span,0.246,0.099)),m.light);
+    }
+    m
+}
+
+// Point-source metal response and the two finite planet probes used by
+// the game's non-survey Finish branch. Other contexts can take Coating
+// directly into their own Observatory and secondary ray integrator.
+#[derive(Clone,Copy)]
+pub struct Metal {
+    pub n:V,pub ray:V,pub albedo:V,pub f0:V,pub nv:F,pub alpha2:F,pub nonmetal:F,
+}
+
+#[inline(always)]
+fn schlick(f0:V,cosine:F)->V {
+    blend(f0,gray(f(1.0)),fifth(f(1.0)-cosine))
+}
+
+pub fn metal(n:V,ray:V,paint:V,metal:F,rough:F,variance:F)->Metal {
+    let nv=greater(f(0.001),sat(-dot(n,ray)));
+    let albedo=mul(paint,paint);
+    let f0=blend(gray(f(0.04)),albedo,metal);
+    let nonmetal=f(1.0)-metal;
+    let alpha2=lesser(f(1.0),greater(f(0.0016),fourth(rough)+variance));
+    Metal{n,ray,albedo,f0,nv,alpha2,nonmetal}
+}
+
+impl Metal {
+    pub fn light(self,l:V)->V {
+        let cosine=dot(self.n,l);
+        if !cosine.simd_gt(f(0.0)).any() {return gray(f(0.0));}
+        let h=unit_v(sub(l,self.ray));
+        let nl=sat(cosine);
+        let nh=sat(dot(self.n,h));
+        let vh=sat(dot(l,h));
+        let alpha=self.alpha2;
+        let den=f(1.0)+sq(nh)*(alpha-f(1.0));
+        let gv=sq(self.nv)*(f(1.0)-alpha)+alpha;
+        let gl=sq(nl)*(f(1.0)-alpha)+alpha;
+        let distribution=alpha/sq(den);
+        let vis=f(0.5)/greater(f(0.00001),nl*root(gv)+self.nv*root(gl));
+        let fresnel=schlick(self.f0,vh);
+        let spec=scale(fresnel,distribution*vis);
+        scale(add(scale(mul(self.albedo,sub(gray(f(1.0)),fresnel)),self.nonmetal),spec),nl)
+    }
+    pub fn ambient(self,axis:V)->V {
+        let r=add(self.ray,scale(self.n,f(2.0)*self.nv));
+        let t=sat(f(0.49)+f(0.51)*dot(r,axis));
+        let sky=blend(vec3(0.016,0.019,0.035),vec3(0.061,0.097,0.199),t);
+        let horizon=scale(vec3(0.108,0.096,0.104),pow16(f(1.0)-(f(2.0)*t-f(1.0)).abs()));
+        let reflection=mul(add(sky,horizon),schlick(self.f0,self.nv));
+        let fill=scale(mul(self.albedo,vec3(0.056,0.083,0.147)),f(0.57)+f(0.43)*self.nonmetal);
+        add(reflection,fill)
+    }
+}
+
+pub fn display(linear:V)->V {
+    let m=greater(linear.x,greater(linear.y,linear.z));
+    let excess=greater(f(0.0),m-f(0.51));
+    let gain=f(1.0)/(f(1.0)+excess*f(0.87));
+    let rgb=scale(linear,gain);
+    v(root(rgb.x),root(rgb.y),root(rgb.z))
+}
+
+#[derive(Clone,Copy)]
+pub struct PlanetLobe {pub axis:Triple,pub ratio:f32,pub cosine:f32}
+
+pub fn lobe(center:Pt,radius:f64)->PlanetLobe {
+    let axis=single(unit(center));
+    let ratio=((radius/size(center).max(0.000001)) as f32).min(0.999999);
+    let cosine=(1.0-ratio*ratio).max(0.0).sqrt();
+    PlanetLobe{axis,ratio,cosine}
+}
+
+#[derive(Clone,Copy)]
+pub struct PlanetLight {
+    pub ocean:PlanetLobe,pub giant:PlanetLobe,
+    pub key:V,pub sun:V,pub ring:V,pub main_flux:f32,pub amber_flux:f32,
+}
+
+pub fn planet_light(c:&Camera,key:V,sun:V,ring:V,main_flux:f32,amber_flux:f32)->PlanetLight {
+    let eye=point3(c.pos);
+    let ocean=lobe(minus(pt(-17.0,-10.0,36.0),eye),10.0);
+    let giant=lobe(minus(pt(24.0,6.0,69.0),eye),16.0);
+    PlanetLight{ocean,giant,key,sun,ring,main_flux,amber_flux}
+}
+
+fn planet_sample(l:PlanetLobe,giant:bool,view:V,rough:F,key:V,ring:V)->V {
+    let zero=gray(f(0.0));
+    if l.ratio<0.0017 {return zero;}
+    let target=splat3(l.axis);
+    let on=dot(view,target);
+    let spread=f(0.0018)+sq(rough)*f(0.135+0.066*l.ratio);
+    let coverage=ease(sat(f(0.5)+f(0.5)*(on-f(l.cosine))/spread));
+    let mut cutoff=f(l.cosine)-spread;
+    if giant {
+        let edge=1.892*l.ratio;
+        cutoff=lesser(cutoff,f(if edge>=1.0 {-1.001} else {(1.0-edge*edge).sqrt()-0.0002}));
+    }
+    let visible=on.simd_gt(cutoff);
+    if !visible.any() {return zero;}
+    let rise=root(greater(f(0.0),sq(on)-f(l.cosine*l.cosine)));
+    let depth=on-rise;
+    let normal=unit_v(sub(scale(view,depth),target));
+    let keylight=f(0.08)+f(0.92)*smooth(-0.087,0.76,dot(normal,key));
+    let border=fourth(f(1.0)-sat(rise/greater(f(0.00001),f(l.ratio))));
+    if giant {
+        let lane=dot(normal,ring);
+        let clouds=f(0.44)+f(0.32)*sine(f(42.0)*lane+f(0.37)*sine(f(18.0)*normal.x))
+                        +f(0.15)*sine(f(16.0)*lane);
+        let paint=blend(vec3(0.43,0.199,0.158),vec3(0.92,0.759,0.599),clouds);
+        let paint=add(scale(paint,keylight),scale(vec3(0.34,0.286,0.232),border));
+        let divisor=dot(view,ring);
+        let z=dot(target,ring)/copy_sign(greater(f(0.00002),divisor.abs()),divisor);
+        let q=sub(scale(view,z),target);
+        let r=root(dot(q,q))/greater(f(0.00001),f(l.ratio));
+        let active=z.simd_gt(f(0.0))&(z.simd_lt(depth)|coverage.simd_lt(f(0.01)));
+        let band=keep(smooth(1.038,1.126,r)*smooth(1.891,1.79,r),active);
+        let band=band*(f(1.0)-f(0.83)*smooth(0.074,0.021,(r-f(1.594)).abs()));
+        select(visible,blend(scale(paint,coverage),vec3(0.596,0.448,0.399),band*f(0.76)),zero)
+    } else {
+        let cloud=noise(scale(normal,f(7.9)));
+        let paint=blend(vec3(0.054,0.224,0.485),vec3(0.213,0.282,0.108),
+                        smooth(0.11,0.36,noise(scale(normal,f(2.35)))));
+        let paint=blend(paint,vec3(0.792,0.907,1.0),smooth(0.053,0.447,cloud));
+        let lit=add(scale(paint,keylight),scale(vec3(0.106,0.183,0.417),border));
+        select(visible,scale(lit,coverage),zero)
+    }
+}
+
+pub fn illuminate(m:Coating,d:V,visibility:F,practical:V,sky:PlanetLight)->V {
+    let finish=metal(m.n,d,m.paint,m.metal,m.rough,m.variance);
+    let occlusion=f(0.34)+f(0.66)*visibility;
+    let indirect=mul(finish.ambient(splat3(sky.ocean.axis)),vec3(0.55,0.607,0.703));
+    let shadow=scale(mul(finish.light(sky.sun),vec3(0.193,0.099,0.043)),f(sky.amber_flux));
+    let direct=mul(finish.light(sky.key),vec3(1.74,1.633,1.54));
+    let direct=scale(scale(direct,f(0.021)+f(0.979)*visibility),f(sky.main_flux));
+    let reflected=sub(d,scale(m.n,f(2.0)*dot(m.n,d)));
+    let ocean=planet_sample(sky.ocean,false,reflected,m.rough,sky.key,sky.ring);
+    let gas=planet_sample(sky.giant,true,reflected,m.rough,sky.key,sky.ring);
+    let fresnel=f(0.127)+f(0.57)*fifth(f(1.0)-m.view)+m.window*f(0.287);
+    let mirror=scale(scale(scale(add(ocean,gas),fresnel),f(0.193)+m.window+m.metal*f(0.411)),
+                     f(1.0)-f(0.81)*m.rough);
+    let lit=add(add(add(add(direct,shadow),scale(indirect,occlusion)),mirror),scale(practical,f(1.59)));
+    add(display(lit),m.light)
+}
+
+// The three canopy sections see a single cockpit. Its primitives are
+// expressed in the same local metres whichever pane admitted the ray.
+const C_NULL:i32=0;
+const C_SHELL:i32=1;
+const C_CLOTH:i32=2;
+const C_CUSHION:i32=3;
+const C_STEEL:i32=4;
+const C_LAMP:i32=5;
+const C_LENS:i32=6;
+const C_VISOR:i32=7;
+const C_SLEEVE:i32=8;
+const C_CUFF:i32=9;
+const C_COAT:i32=10;
+const C_LINK:i32=11;
+const C_MONITOR:i32=12;
+const C_SWITCH:i32=13;
+const C_CARBON:i32=14;
+const C_HARNESS:i32=15;
+const C_SILL:i32=16;
+const C_GLOVE:i32=17;
+const C_DUCT:i32=18;
+const C_LATCH:i32=19;
+
+pub struct Cabin {
+    pub p:V,pub d:V,pub iv:V,pub t:F,pub slot:F,pub normal:V,
+}
+
+fn reciprocal(d:F)->F {f(1.0)/copy_sign(greater(f(0.00001),d.abs()),d)}
+
+impl Cabin {
+    pub fn new(p:V,d:V)->Cabin {
+        let iv=v(reciprocal(d.x),reciprocal(d.y),reciprocal(d.z));
+        Cabin{p,d,iv,t:f(8.0),slot:f(0.0),normal:gray(f(0.0))}
+    }
+    #[inline(always)]
+    fn limits(&self,at:V,h:V)->(V,F,F) {
+        let mid=mul(sub(at,self.p),self.iv);
+        let delta=mul(v(self.iv.x.abs(),self.iv.y.abs(),self.iv.z.abs()),h);
+        let a=sub(mid,delta);
+        let b=add(mid,delta);
+        (a,greater(a.x,greater(a.y,a.z)),lesser(b.x,lesser(b.y,b.z)))
+    }
+    pub fn reaches(&self,center:V,extent:V)->bool {
+        let (_,z,end)=self.limits(center,extent);
+        let near=greater(f(0.0),z);
+        (near.simd_lt(self.t)&near.simd_lt(end)).any()
+    }
+    #[inline(never)]
+    pub fn block(&mut self,mat:i32,at:V,h:V) {
+        let (a,z,end)=self.limits(at,h);
+        let hit=z.simd_gt(f(0.001))&z.simd_lt(self.t)&z.simd_lt(end);
+        if !hit.any() {return;}
+        let x=v(-copy_sign(f(1.0),self.d.x),f(0.0),f(0.0));
+        let y=v(f(0.0),-copy_sign(f(1.0),self.d.y),f(0.0));
+        let nz=v(f(0.0),f(0.0),-copy_sign(f(1.0),self.d.z));
+        let n=select(a.x.simd_gt(greater(a.y,a.z)),x,select(a.y.simd_gt(a.z),y,nz));
+        self.t=hit.select(z,self.t);
+        self.slot=hit.select(f(mat as f32),self.slot);
+        self.normal=select(hit,n,self.normal);
+    }
+    #[inline(never)]
+    pub fn oval(&mut self,mat:i32,at:V,inv:V) {
+        let r=mul(sub(self.p,at),inv);
+        let w=mul(self.d,inv);
+        let mag=f(1.0)/greater(f(1.0e-12),dot(w,w));
+        let mid= -dot(r,w)*mag;
+        let off=add(r,scale(w,mid));
+        let span=f(1.0)-dot(off,off);
+        let possible=span.simd_gt(f(0.0))&mid.simd_gt(f(0.0));
+        if !possible.any() {return;}
+        let z=mid-root(greater(f(0.0),mag*span));
+        let hit=possible&z.simd_gt(f(0.001))&z.simd_lt(self.t);
+        if !hit.any() {return;}
+        self.normal=select(hit,unit_v(mul(add(r,scale(w,z)),inv)),self.normal);
+        self.t=hit.select(z,self.t);
+        self.slot=hit.select(f(mat as f32),self.slot);
+    }
+    fn fixtures(&mut self) {
+        self.block(C_SHELL,vec3(0.0,1.18,2.284),vec3(1.68,1.08,0.118));
+        self.block(C_SHELL,vec3(0.0,0.485,3.8),vec3(1.633,0.083,1.81));
+        self.block(C_SHELL,vec3(0.0,1.68,6.11),vec3(1.44,1.73,0.32));
+        self.block(C_CLOTH,vec3(0.0,1.27,2.52),vec3(0.29,0.776,0.126));
+        self.block(C_STEEL,vec3(0.0,1.13,4.59),vec3(1.182,0.216,0.266));
+        self.block(C_STEEL,vec3(0.0,1.069,3.93),vec3(0.14,0.177,0.438));
+        self.block(C_MONITOR,vec3(0.0,1.264,3.999),vec3(0.109,0.022,0.252));
+        self.block(C_SWITCH,vec3(0.0,1.282,4.312),vec3(0.11,0.026,0.061));
+        if self.reaches(vec3(0.0,1.218,4.43),vec3(1.13,0.423,0.381)) {
+            self.block(C_STEEL,vec3(0.0,1.094,4.319),vec3(1.09,0.276,0.156));
+            self.block(C_CARBON,vec3(0.0,1.29,4.509),vec3(1.12,0.081,0.266));
+            self.block(C_LATCH,vec3(0.0,1.35,4.57),vec3(0.121,0.059,0.153));
+        }
+        self.block(C_SLEEVE,vec3(0.0,1.761,2.744),vec3(0.235,0.089,0.076));
+        if self.reaches(vec3(0.0,1.09,5.49),vec3(1.01,0.402,0.821)) {
+            self.block(C_CARBON,vec3(0.0,1.17,5.037),vec3(0.98,0.122,0.26));
+            self.block(C_STEEL,vec3(0.0,1.097,5.37),vec3(0.918,0.083,0.076));
+            self.block(C_CARBON,vec3(0.0,0.886,5.624),vec3(0.965,0.16,0.291));
+            self.block(C_STEEL,vec3(0.0,0.887,5.869),vec3(0.487,0.147,0.065));
+        }
+        for side in [-1.0f32,1.0] {
+            if self.reaches(vec3(0.51*side,1.343,5.123),vec3(0.45,0.204,0.413)) {
+                self.block(C_SILL,vec3(0.509*side,1.346,4.973),vec3(0.421,0.063,0.196));
+                self.block(C_SILL,vec3(0.484*side,1.24,5.336),vec3(0.392,0.082,0.153));
+                self.block(C_DUCT,vec3(0.492*side,1.32,5.371),vec3(0.252,0.011,0.052));
+                self.block(C_LATCH,vec3(0.655*side,1.43,4.821),vec3(0.162,0.037,0.024));
+            }
+            if self.reaches(vec3(1.186*side,1.123,4.99),vec3(0.186,0.364,0.623)) {
+                self.block(C_STEEL,vec3(1.154*side,1.156,4.952),vec3(0.151,0.136,0.385));
+                self.block(C_CLOTH,vec3(1.231*side,0.946,5.17),vec3(0.094,0.157,0.389));
+                self.block(C_DUCT,vec3(1.211*side,1.287,4.953),vec3(0.061,0.037,0.272));
+            }
+            self.block(C_LATCH,vec3(0.178*side,1.433,4.367),vec3(0.041,0.097,0.069));
+            if self.reaches(vec3(1.17*side,1.421,3.717),vec3(0.144,0.221,0.641)) {
+                self.block(C_SLEEVE,vec3(1.17*side,1.37,3.682),vec3(0.091,0.091,0.532));
+                self.block(C_STEEL,vec3(1.153*side,1.376,4.085),vec3(0.121,0.117,0.044));
+                self.block(C_MONITOR,vec3(1.129*side,1.475,4.042),vec3(0.073,0.018,0.081));
+            }
+        }
+    }
+
+    fn crew(&mut self,s:f32,seconds:F,identify:F) {
+        let x=0.562*s;
+        if !self.reaches(vec3(0.719*s,1.44,3.376),vec3(0.784,0.861,1.18)) {return;}
+        self.block(C_STEEL,vec3(1.337*s,1.19,3.351),vec3(0.092,0.37,0.911));
+        if self.reaches(vec3(x,1.322,3.017),vec3(0.437,0.754,0.827)) {
+            self.block(C_CLOTH,vec3(x,1.31,2.669),vec3(0.417,0.689,0.215));
+            self.block(C_LAMP,vec3(x,2.013,2.872),vec3(0.201,0.012,0.026));
+            self.block(C_CUSHION,vec3(x,1.37,3.02),vec3(0.311,0.44,0.14));
+            self.block(C_CUSHION,vec3(x,1.813,3.097),vec3(0.192,0.183,0.123));
+            self.block(C_CUSHION,vec3(x,0.902,3.396),vec3(0.306,0.136,0.408));
+        }
+        if self.reaches(vec3(x,1.37,4.17),vec3(0.391,0.273,0.29)) {
+            self.block(C_SHELL,vec3(x,1.358,4.27),vec3(0.372,0.195,0.061));
+            self.block(C_MONITOR,vec3(x,1.555,4.253),vec3(0.316,0.021,0.064));
+            self.block(C_SWITCH,vec3(x,1.444,4.34),vec3(0.276,0.025,0.012));
+            self.block(C_STEEL,vec3(x,1.29,4.096),vec3(0.073,0.136,0.162));
+        }
+        if !self.reaches(vec3(x,1.495,3.501),vec3(0.447,0.793,0.681)) {return;}
+        let phase=seconds*f(0.09375)+f(0.137)*identify+f(0.287*s);
+        let arm=phase*f(0.5)+f(0.119);
+        let turn=sine(f(TURN as f32)*phase);
+        let lean=sine(f(TURN as f32)*(phase*f(0.5)+f(0.171)));
+        let cursor=sine(f(TURN as f32)*arm);
+        let head=v(f(x)+f(0.026)*lean,f(1.789)+f(0.016)*turn,f(3.457)+f(0.022)*lean);
+        if self.reaches(vec3(x,1.39,3.39),vec3(0.267,0.36,0.261)) {
+            self.oval(C_COAT,vec3(x,1.421,3.382),vec3(3.96,3.13,5.08));
+            self.oval(C_LINK,vec3(x,1.604,3.417),vec3(5.33,16.9,5.72));
+            self.oval(C_LINK,vec3(x,1.103,3.481),vec3(4.127,16.17,5.42));
+            self.block(C_HARNESS,vec3(x,1.318,3.592),vec3(0.123,0.096,0.031));
+            self.block(C_LATCH,vec3(x,1.279,3.624),vec3(0.074,0.034,0.009));
+            self.block(C_DUCT,vec3(x+0.017,1.357,3.616),vec3(0.067,0.028,0.011));
+        }
+        for j in [-1.0f32,1.0] {
+            let stroke=cursor*f(0.04*j);
+            let elbow=turn*f(0.036*j);
+            if self.reaches(vec3(x+0.192*j,1.393,3.748),vec3(0.149,0.251,0.397)) {
+                self.oval(C_SLEEVE,v(f(x+0.226*j),f(1.402)+elbow,f(3.504)),vec3(10.3,5.43,8.38));
+                self.oval(C_SLEEVE,v(f(x+0.194*j)+stroke,f(1.303)+elbow,f(3.724)),vec3(12.32,11.31,5.343));
+                self.block(C_CUFF,v(f(x+0.178*j)+stroke,f(1.323)+elbow,f(3.861)),vec3(0.069,0.075,0.024));
+                self.block(C_LINK,v(f(x+0.178*j)+stroke,f(1.323)+elbow,f(3.887)),vec3(0.068,0.069,0.009));
+                self.oval(C_GLOVE,v(f(x+0.173*j)+stroke,f(1.323)+elbow,f(3.949)),vec3(15.59,14.0,10.52));
+                self.oval(C_GLOVE,v(f(x+0.135*j)+stroke,f(1.368)+elbow,f(3.99)),vec3(33.27,34.49,17.21));
+            }
+            if self.reaches(vec3(x+0.212*j,1.482,3.508),vec3(0.123,0.184,0.093)) {
+                self.oval(C_HARNESS,vec3(x+0.153*j,1.485,3.524),vec3(31.3,5.71,25.15));
+                self.block(C_CUFF,vec3(x+0.214*j,1.476,3.554),vec3(0.089,0.033,0.025));
+                self.block(C_CUFF,vec3(x+0.156*j,1.523,3.568),vec3(0.023,0.031,0.011));
+            }
+            if self.reaches(add(head,vec3(0.161*j,-0.021,-0.025)),vec3(0.089,0.108,0.091)) {
+                self.oval(C_SHELL,add(head,vec3(0.142*j,-0.021,-0.025)),vec3(24.1,13.16,13.17));
+                self.oval(C_STEEL,add(head,vec3(0.168*j,-0.021,-0.025)),vec3(44.1,19.0,19.0));
+                self.oval(C_LINK,add(head,vec3(0.173*j,-0.021,-0.025)),vec3(38.1,36.0,36.0));
+            }
+            self.block(C_LINK,vec3(x+0.278*j,1.92,2.916),vec3(0.033,0.071,0.072));
+            if self.reaches(vec3(x+0.328*j,1.193,3.759),vec3(0.065,0.161,0.511)) {
+                self.block(C_CARBON,vec3(x+0.328*j,1.178,3.69),vec3(0.048,0.066,0.408));
+                self.block(C_MONITOR,vec3(x+0.328*j,1.245,3.792),vec3(0.035,0.023,0.162));
+                self.block(C_LATCH,vec3(x+0.328*j,1.292,3.532),vec3(0.027,0.032,0.037));
+            }
+        }
+        if self.reaches(add(head,vec3(0.0,0.0,0.011)),vec3(0.228,0.199,0.236)) {
+            self.oval(C_LENS,head,vec3(6.34,5.62,5.84));
+            let visor=add(head,v(f(0.05)*turn,f(0.006),f(0.079)));
+            self.oval(C_CARBON,visor,vec3(6.81,8.31,8.013));
+            self.oval(C_VISOR,add(visor,vec3(0.0,0.002,0.011)),vec3(6.92,8.82,8.14));
+        }
+    }
+}
+
+pub fn local_light(s:&Surface,d:V,n:V,ray:V,key:V)->V {
+    let w=unit_v(s.n);
+    let facing=dot(w,ray);
+    let norm2=greater(f(0.00008),f(1.0)-facing*facing);
+    let a=scale(n,dot(w,key)-facing*dot(ray,key));
+    let b=scale(d,dot(ray,key)-facing*dot(w,key));
+    let c=scale(cross(n,d),dot(cross(w,ray),key));
+    let projected=scale(add(add(a,b),c),f(1.0)/norm2);
+    blend(n,projected,smooth(0.00015,0.001,norm2))
+}
+
+fn solar_panel(local:V,sun:V,width:F)->F {
+    let front=(f(5.438)-local.y-f(0.7061)*local.z)/greater(f(0.013),sun.y+f(0.7061)*sun.z);
+    let edge=(f(1.714)-local.x.abs())/greater(f(0.013),sun.x.abs());
+    let top=(f(2.169)-local.y)/greater(f(0.013),sun.y);
+    let t=greater(f(0.011),lesser(front,lesser(edge,top)));
+    let point=add(local,scale(sun,t));
+    let blur=greater(f(0.004),width+t*f(0.009));
+    let across=point.x.abs();
+    let p=sat(f(0.5)+(point.z-f(2.441))/blur)*sat(f(0.5)+(point.y-f(1.144))/blur);
+    let ribs=lesser((point.z-f(3.758)).abs(),(point.z-f(4.696)).abs());
+    let clear=sat(f(0.5)+(ribs-f(0.034))/blur)*sat(f(0.5)+(across-f(0.058))/blur);
+    let center=sat(f(0.5)+(point.z-f(4.047))/blur);
+    let roof=greater(center,sat(f(0.5)+(across-f(1.091))/blur));
+    p*clear*roof*sat((f(4.6)-t)*f(1.6))
+}
+
+pub fn pulse(x:F,pitch:f32,half:f32,width:F)->F {
+    let q=(frac(x/f(pitch)+f(0.5))-f(0.5)).abs()*f(pitch);
+    let guard=f(0.5)*width;
+    let delta=lesser(f(half),q+guard)-greater(f(-half),q-guard);
+    mix(sat(delta/width),f(2.0*half/pitch),smooth(0.45*pitch,pitch,width))
+}
+
+impl Cabin {
+    fn shade(&self,footprint:F,primary:F,local_sun:V)->V {
+        let q=add(self.p,scale(self.d,self.t));
+        let k=self.slot;
+        let mut n=self.normal;
+        let suit=eq(k,C_SLEEVE)|eq(k,C_COAT)|eq(k,C_GLOVE)|eq(k,C_HARNESS);
+        let width=lesser(f(0.24),greater(f(0.0011),footprint+f(0.001)*self.t));
+        let detail=smooth(0.063,0.009,width);
+        let finish=smooth(0.015,0.002,width);
+        let mut grain=f(0.5);
+        let mut oil=f(0.5);
+        if detail.simd_gt(f(0.0)).any() {
+            let scratch=f(0.5)+f(0.5)*noise(mul(q,vec3(149.0,137.0,166.0)));
+            let layer=f(0.5)+f(0.5)*noise(mul(q,vec3(13.0,16.0,19.0)));
+            grain=grain+(scratch-f(0.5))*finish;
+            oil=oil+(layer-f(0.5))*detail;
+            let tangent=unit_v(cross(n,vec3(0.487,0.723,0.383)));
+            let side=cross(n,tangent);
+            let amount=suit.select(f(0.311),f(0.048))*detail;
+            let amount=eq(k,C_VISOR).select(f(0.005),amount);
+            let weave=sine(f(75.0)*q.y+f(9.0)*layer+f(9.0)*q.z);
+            let puff=sine(f(63.0)*(q.x+f(0.7)*q.y)-f(4.0)*layer);
+            let slope=add(scale(tangent,weave*f(0.31)+f(0.46)*(layer-f(0.5))),
+                          scale(side,puff*f(0.24)+f(0.113)*(scratch-f(0.5))));
+            n=select(detail.simd_gt(f(0.0)),unit_v(add(n,scale(slope,amount))),n);
+        }
+        let in_wall=greater(f(0.13),f(1.0)-q.x.abs()*f(0.42));
+        let lamp=unit_v(sub(vec3(0.0,2.03,2.99),q));
+        let screen=unit_v(sub(vec3(0.0,1.508,4.298),q));
+        let ndv=sat(-dot(n,self.d));
+        let overhead=sat(dot(n,lamp));
+        let instrument=sat(dot(n,screen))*sat(f(1.76)-(q.z-f(4.23)).abs());
+        let mut albedo=vec3(0.107,0.152,0.171);
+        albedo=select(eq(k,C_NULL),vec3(0.029,0.047,0.056),albedo);
+        albedo=select(eq(k,C_CLOTH),vec3(0.179,0.167,0.132),albedo);
+        albedo=select(eq(k,C_CUSHION),vec3(0.023,0.039,0.053),albedo);
+        albedo=select(eq(k,C_STEEL)|eq(k,C_LINK),vec3(0.21,0.265,0.323),albedo);
+        let dye=select(q.x.simd_lt(f(0.0)),vec3(0.837,0.198,0.045),vec3(0.129,0.341,0.557));
+        albedo=select(eq(k,C_COAT)|eq(k,C_SLEEVE),dye,albedo);
+        albedo=select(eq(k,C_CUFF)|eq(k,C_LENS),vec3(0.72,0.734,0.727),albedo);
+        albedo=select(eq(k,C_VISOR),vec3(0.026,0.046,0.06),albedo);
+        let lamps=pulse(q.x,0.081,0.005,width);
+        let data=pulse(q.x+q.z,0.029,0.0027,width);
+        let vents=pulse(q.x,0.018,0.006,width);
+        let buckle=pulse(q.y*f(1.17)+q.z,0.013,0.004,width);
+        let crown=(q.x.abs()-f(0.561)).abs();
+        let label=smooth(0.058,0.044,(q.z-f(4.847)).abs());
+        let bolts=pulse(q.x,0.267,0.006,width)*pulse(q.z,0.102,0.006,width);
+        let band=pulse(q.x+f(0.011),0.227,0.005,width);
+        let sill=scale(vec3(0.073,0.097,0.122),f(1.0)-f(0.35)*band-f(0.29)*buckle*label);
+        albedo=select(eq(k,C_SILL),add(sill,gray(f(0.286)*bolts)),albedo);
+        albedo=select(eq(k,C_CARBON),scale(vec3(0.026,0.042,0.053),f(0.833)+f(0.16)*data),albedo);
+        albedo=select(eq(k,C_HARNESS),scale(vec3(0.068,0.093,0.115),f(0.621)+f(0.56)*buckle),albedo);
+        albedo=select(eq(k,C_LATCH),blend(vec3(0.082,0.105,0.122),vec3(0.876,0.441,0.139),lamps),albedo);
+        albedo=select(eq(k,C_DUCT),scale(vec3(0.172,0.188,0.197),f(1.0)-f(0.889)*vents),albedo);
+        albedo=select(eq(k,C_GLOVE),scale(vec3(0.162,0.193,0.218),f(1.0)-f(0.451)*data),albedo);
+        let chest=smooth(0.139,0.116,crown)*smooth(0.044,0.032,(q.y-f(1.487)).abs());
+        let zipper=smooth(0.009,0.003,crown)*detail;
+        albedo=select(eq(k,C_COAT),blend(albedo,vec3(0.121,0.135,0.187),zipper+chest*f(0.58)),albedo);
+        let badge=smooth(0.039,0.031,(q.y-f(1.437)).abs())*smooth(0.016,0.007,(crown-f(0.281)).abs());
+        albedo=select(eq(k,C_SLEEVE),blend(albedo,vec3(0.61,0.71,0.79),badge*detail),albedo);
+        let helmet=pulse(q.y-f(0.119),0.144,0.004,width);
+        albedo=select(eq(k,C_LENS),scale(albedo,f(1.0)-f(0.436)*helmet-f(0.429)*smooth(0.157,0.174,crown)),albedo);
+        albedo=select(eq(k,C_CLOTH),scale(albedo,f(1.0)-f(0.49)*band),albedo);
+        albedo=scale(albedo,f(0.862)+f(0.106)*grain+f(0.173)*oil);
+        let sheltered=smooth(0.69,0.12,(q.z-f(2.82)).abs());
+        let low=smooth(1.462,1.083,q.y);
+        let helmet_shadow=smooth(0.435,0.296,crown)*smooth(0.4,0.02,(q.z-f(3.18)).abs());
+        let mut diffuse=scale(vec3(0.016,0.026,0.047),f(0.55)+f(0.45)*in_wall);
+        diffuse=add(diffuse,scale(vec3(0.781,0.603,0.389),overhead*(f(0.358)+f(0.681)*sheltered)));
+        diffuse=add(diffuse,scale(vec3(0.052,0.119,0.137),instrument));
+        if primary.simd_gt(f(0.001)).any() {
+            let open=solar_panel(q,local_sun,width);
+            diffuse=add(diffuse,scale(vec3(0.871,0.822,0.771),primary*open*sat(dot(n,local_sun))));
+        }
+        diffuse=scale(diffuse,(f(1.0)-f(0.48)*low)*(f(1.0)-f(0.53)*helmet_shadow));
+        let mut lit=mul(diffuse,albedo);
+        let reflection=sub(self.d,scale(n,f(2.0)*dot(self.d,n)));
+        let edge=fifth(f(1.0)-ndv);
+        let bare=keep(f(1.0),eq(k,C_LATCH)|eq(k,C_STEEL)|eq(k,C_SILL)|eq(k,C_LENS)|eq(k,C_LINK));
+        let rough=sat(f(0.71)-f(0.38)*bare+f(0.172)*(oil-f(0.5)));
+        let coat=(f(0.047)+f(0.183)*bare+f(0.224)*edge)*(f(0.768)+f(0.623)*grain);
+        let hot=sq(sat(dot(reflection,lamp)));
+        let cool=sq(sat(dot(reflection,screen)));
+        let lamp_shape=mix(pow16(hot),sq(hot),rough*f(0.57));
+        let screen_shape=mix(pow16(cool),sq(cool),rough*f(0.46));
+        let spec=add(scale(vec3(0.911,0.742,0.523),lamp_shape),scale(vec3(0.111,0.372,0.629),screen_shape));
+        lit=add(lit,scale(spec,coat));
+        let bar=scale(vec3(0.173,0.417,0.814),sat(f(0.98)-(q.y-f(1.375)).abs()*f(3.844))
+                      *sat(f(1.0)-(q.z-f(4.28)).abs()*f(2.1)));
+        lit=add(lit,scale(mul(albedo,bar),f(0.247)));
+        if eq(k,C_VISOR).any() {
+            let reach=(f(4.213)-q.z)/greater(f(0.013),reflection.z);
+            let pane=add(q,scale(reflection,reach));
+            let field=smooth(0.343,0.302,(pane.x.abs()-f(0.56)).abs());
+            let bevel=smooth(0.151,0.129,(pane.y-f(1.492)).abs());
+            let rail=smooth(0.079,0.043,pane.x.abs());
+            let glass=sat(f(0.12)+reflection.y*f(1.72))*(f(1.0)-rail*f(0.92));
+            let strip=smooth(0.047,0.023,(reflection.y-f(0.387)).abs());
+            let sky=blend(vec3(0.007,0.011,0.017),vec3(0.162,0.319,0.541),glass);
+            let glare=add(sky,scale(vec3(0.031,0.149,0.234),field*bevel));
+            let glare=add(glare,scale(scale(vec3(0.34,0.417,0.503),strip),glass));
+            let glare=add(glare,scale(vec3(1.18,0.712,0.376),pow16(sat(dot(reflection,lamp)))));
+            lit=select(eq(k,C_VISOR),add(lit,scale(glare,f(0.368)+f(0.682)*edge)),lit);
+        }
+        let row=smooth(0.223,0.162,crown);
+        let grid=greater(pulse(q.x,0.035,0.002,width),pulse(q.z,0.032,0.0014,width));
+        let display=blend(vec3(0.009,0.048,0.072),vec3(0.017,0.264,0.337),row);
+        let louver=pulse(q.x,0.018,0.004,width)*smooth(0.242,0.176,crown);
+        let screen_light=add(display,scale(vec3(0.194,0.691,0.833),data*lamps+f(0.31)*grid));
+        let socket=scale(mul(vec3(0.102,0.124,0.13),diffuse),f(1.0)-f(0.813)*louver);
+        lit=select(eq(k,C_MONITOR),blend(socket,screen_light,sat(f(0.054)+n.y-n.z)),lit);
+        let amber=lamps*pulse(q.y+f(0.05),0.277,0.006,width);
+        let amber=amber*greater(f(0.08),smooth(0.73,0.71,q.x.abs()));
+        let switches=add(add(socket,scale(vec3(0.957,0.243,0.027),amber)),scale(vec3(0.047,0.491,0.18),bolts));
+        lit=select(eq(k,C_SWITCH),switches,lit);
+        select(eq(k,C_LAMP),vec3(1.42,1.12,0.734),lit)
+    }
+}
+
+// seconds is ephemeris::time() reduced modulo 64 in f64, then rounded to f32.
+pub fn cockpit(s:&Surface,m:Coating,ray:V,key:V,visibility:F,main_flux:f32,seconds:f32)->V {
+    if !m.aperture.simd_gt(f(0.0)).any() {return gray(f(0.0));}
+    let sunlight=visibility*sat(dot(m.n,key))*f(main_flux);
+    let y=s.origin.simd_lt(f(3.6)).select(f(1.0875),s.origin.simd_lt(f(4.92)).select(f(1.039),f(0.587)));
+    let p=v(s.coordinates.x,s.coordinates.z+y,s.coordinates.y+s.origin);
+    let d=unit_v(v(s.incident.x,s.incident.z,s.incident.y));
+    let n=unit_v(v(s.normal.x/greater(f(0.001),s.extents.x),s.normal.z/greater(f(0.001),s.extents.z),
+                   s.normal.y/greater(f(0.001),s.extents.y)));
+    let mut local=gray(f(0.0));
+    if (sunlight.simd_gt(f(0.001))&m.aperture.simd_gt(f(0.0))).any() {
+        local=local_light(s,d,n,ray,key);
+    }
+    let n=select(dot(n,d).simd_gt(f(0.0)),v(-n.x,-n.y,-n.z),n);
+    let a=sat(-dot(n,d));
+    let b=root(f(1.0)-f(0.46)*(f(1.0)-a*a));
+    let ray_in=add(scale(d,f(0.67823)),scale(n,a*f(0.67823)-b));
+    let p=add(p,scale(ray_in,f(0.022)/b));
+    let glass=f(1.0)-fifth(f(1.0)-m.view);
+    let transfer=f(0.626)*glass*glass*m.aperture;
+    let avg=scale(vec3(0.026,0.029,0.033),f(0.811)+f(0.178)*d.z.abs()+f(0.405)*d.y.abs()+f(0.11)*sunlight);
+    let resolve=smooth(0.152,0.035,m.size);
+    let mut cabin=avg;
+    if (resolve.simd_gt(f(0.0))&m.aperture.simd_gt(f(0.0))).any() {
+        let mut room=Cabin::new(p,d);
+        room.fixtures();
+        room.crew(-1.0,f(seconds),m.id);
+        room.crew(1.0,f(seconds),m.id);
+        cabin=blend(avg,room.shade(m.size,sunlight,local),resolve);
+    }
+    scale(mul(cabin,vec3(0.822,0.937,1.0)),transfer)
+}
+
+pub fn film(s:&Surface,d:V,width:F,visibility:F,sky:PlanetLight,seconds:f32,local:V,
+            tower:bool,drone:bool)->V {
+    let footprint=width*keep(s.t,s.skin.simd_gt(f(0.0)));
+    let m=coating(s,d,footprint,tower,drone,false);
+    let transmitted=cockpit(s,m,d,sky.key,visibility,sky.main_flux,seconds);
+    illuminate(m,d,visibility,add(transmitted,local),sky)
+}
+
+fn point32(a:Triple)->crate::station::Point32 {
+    crate::station::Point32{x:a[0],y:a[1],z:a[2]}
+}
+
+// Build once for the frame. The station projector sorts and clips the
+// source forms to the same 16 x 8 cells used by the yard.
+pub fn pilot_forms(c:&Camera,options:Options)->Vec<Form> {
+    let mut parts=Vec::new();
+    for i in 0..c.count.max(0).min(16) as usize {
+        let s=c.ships[i];
+        if s.id&0x10000000!=0 {continue;}
+        let extra=peer(c,s,options);
+        for j in 0..extra.len() {parts.push(extra[j]);}
+    }
+    parts
+}
+
+pub fn project_forms(c:&Camera,options:Options,window:Window,strategy:u32,parts:&[Form])->crate::station::Projection {
+    let camera=crate::station::Camera{w:c.w,h:c.h,tan_half:c.tan,forward:point32(c.forward),
+                                     right:point32(c.right),up:point32(c.up)};
+    let view=crate::station::Aperture{x0:window.x0,x1:window.x1,y0:window.y0,y1:window.y1};
+    crate::station::project(parts,camera,view,options.continuous,strategy)
+}
+
+pub fn project(c:&Camera,options:Options,window:Window,strategy:u32)->crate::station::Projection {
+    project_forms(c,options,window,strategy,&pilot_forms(c,options))
+}
+
+pub fn projected_hit(scene:&crate::station::Projection,x:i32,y:i32,d:V,depth:F)->Surface {
+    crate::station::camera_hits(scene,x as usize,y as usize,d,depth)
+}
+
+// For the two-planet lighting path, pass the caller's actual visible
+// fraction of the primary source and local practical illumination.
+pub fn draw(scene:&crate::station::Projection,x:i32,y:i32,d:V,width:F,color:V,depth:F,
+            visibility:F,sky:PlanetLight,seconds:f32,local:V,tower:bool,drone:bool)->(V,F) {
+    let s=projected_hit(scene,x,y,d,depth);
+    if !s.skin.simd_gt(f(0.0)).any() {return (color,depth);}
+    let lit=film(&s,d,width,visibility,sky,seconds,local,tower,drone);
+    composite(&s,lit,color,depth)
+}
+
+// Separate procedural vehicle from ship.hpp. Its five implicit solids,
+// painted shell and two plumes are independent of the yard launch.
+pub fn ship_sdf(p:V)->F {
+    let ax=p.x.abs();
+    let fuselage=v(f(0.78)*p.x,p.y,f(0.211)*(p.z-f(0.055)));
+    let fuselage=greater(root(dot(fuselage,fuselage))-f(0.188),-p.z-f(0.542));
+    let canopy=v(p.x,p.y-f(0.136),f(0.41)*(p.z-f(0.169)));
+    let canopy=root(dot(canopy,canopy))-f(0.113);
+    let leading=(p.z+ax*f(1.155)-f(0.697))*f(0.652);
+    let trailing=(-p.z-ax*f(0.238)-f(0.265))*f(0.972);
+    let taper=f(0.978)*(p.y+f(0.029)-f(0.086)*ax).abs()-f(0.061)+f(0.035)*ax;
+    let wing=greater(greater(leading,trailing),greater(taper,ax-f(0.848)));
+    let tube=root(sq(ax-f(0.413))+sq(p.y+f(0.027)))-f(0.127);
+    let drive=greater(tube,greater(-p.z-f(0.689),p.z-f(0.236)));
+    let fin_x=(ax-f(0.312)-f(0.336)*p.y).abs()*f(0.944)-f(0.021);
+    let fin_z=greater((p.z+f(0.78)*p.y+f(0.083))*f(0.78),-p.z-f(0.465));
+    let fin=greater(fin_x,greater((p.y-f(0.151)).abs()-f(0.162),fin_z));
+    lesser(lesser(fuselage,canopy),lesser(wing,lesser(drive,fin)))
+}
+
+fn shell_refine(p:V,d:V,eps:F)->(V,V,F) {
+    let h=ship_sdf(p);
+    let h1=ship_sdf(add(p,scale(d,eps)));
+    let slope=greater(f(0.19),(h-h1)/eps);
+    let shift=greater(f(0.0),h/slope);
+    let q=add(p,scale(d,shift));
+    let e=eps*f(0.78);
+    let z=f(0.0);
+    let x_axis=v(e,z,z);
+    let y_axis=v(z,e,z);
+    let z_axis=v(z,z,e);
+    let dist=ship_sdf(q);
+    let n=v(ship_sdf(add(q,x_axis))-ship_sdf(sub(q,x_axis)),
+            ship_sdf(add(q,y_axis))-ship_sdf(sub(q,y_axis)),
+            ship_sdf(add(q,z_axis))-ship_sdf(sub(q,z_axis)));
+    let normal=unit_v(add(n,gray(f(0.0000001))));
+    let after=ship_sdf(add(q,scale(d,eps*f(2.7))));
+    let c=lesser(lesser(h,h1),lesser(dist,after));
+    (sub(q,scale(normal,dist)),normal,sat(f(0.5)-f(0.5)*c/eps))
+}
+
+fn above(d:F,w:F)->F {sat(f(0.5)+d/w)}
+
+pub fn hull_color(h:V,ng:V,d:V,k:V,rim:V,tint:V,eps:F)->V {
+    let span=eps*lesser(f(6.0),f(2.0)/greater(f(0.22),dot(ng,d).abs()));
+    let ax=h.x.abs();
+    let tube=root(sq(ax-f(0.413))+sq(h.y+f(0.027)));
+    let stripes=smooth(0.03,0.016,(h.z+f(0.346)).abs())+smooth(0.047,0.035,(h.z+f(0.117)).abs());
+    let seams=smooth(0.064,0.021,(frac(h.z*f(9.0))-f(0.5)).abs());
+    let rivets=smooth(0.1,0.019,(frac(h.x*f(16.0))-f(0.5)).abs());
+    let panel=sat(f(1.032)-f(0.414)*stripes-f(0.122)*seams-f(0.086)*rivets);
+    let graphite=vec3(0.097,0.128,0.169);
+    let hull=vec3(0.889,0.921,0.968);
+    let edge=greater(greater(ax-f(0.593),h.z-f(0.766)),h.y-f(0.23));
+    let mut paint=blend(hull,tint,above(edge,span));
+    paint=blend(paint,graphite,above(ax-f(0.68),span)*above(f(0.718)-ax,span));
+    paint=blend(paint,add(graphite,gray(f(0.117)*stripes)),above(lesser(f(0.153)-tube,f(-0.271)-h.z),span));
+    paint=blend(paint,graphite,above(lesser(f(0.207)-ax,f(-0.405)-h.z),span));
+    let glass=ax.simd_lt(f(0.119))&h.y.simd_gt(f(0.16))&h.z.simd_gt(f(-0.079))&h.z.simd_lt(f(0.456));
+    paint=select(glass,vec3(0.062,0.149,0.243),paint);
+    let metallic=glass.select(f(0.42),ax.simd_gt(f(0.593)).select(f(0.25),f(0.53)));
+    let polish=glass.select(f(0.126),tube.simd_lt(f(0.15)).select(f(0.34),f(0.417)+f(0.23)*(f(1.0)-panel)));
+    let occ=sat(f(0.39)+f(0.61)*ship_sdf(add(h,scale(ng,f(0.057))))/f(0.057));
+    let sample=add(add(h,scale(ng,f(0.003))),scale(k,f(0.047)));
+    let shade=sat(f(0.19)+f(0.81)*ship_sdf(sample)/f(0.023));
+    let plate=metal(ng,d,scale(paint,panel),metallic,polish,lesser(f(0.068),f(94.0)*sq(eps)));
+    let ambient=scale(plate.ambient(vec3(0.0,1.0,0.0)),f(1.6));
+    let direct=scale(mul(plate.light(k),vec3(1.91,1.746,1.571)),shade);
+    let fill=mul(plate.light(rim),vec3(1.46,0.68,0.31));
+    let mut color=display(scale(add(add(ambient,direct),fill),occ));
+    color=add(color,scale(vec3(0.039,0.131,0.239),fourth(f(1.0)-plate.nv)));
+    let nav=f(0.65)+f(0.35)*sine(h.z*f(29.0));
+    color=blend(color,blend(tint,gray(f(1.0)),nav),above(ax-f(0.831),span));
+    let radius=root(sq(h.x*f(0.78))+sq(h.y));
+    let core=f(1.0)/(f(1.0)+f(1500.0)*sq(radius));
+    let coil=bell(f(178.0)*(radius-f(0.094)))+f(0.38)*bell(f(361.0)*(radius-f(0.117)));
+    let slats=f(0.071)+f(0.048)*sine((radius+f(0.1))*f(213.0));
+    let rotor=add(scale(vec3(0.74,0.79,0.912),slats),scale(vec3(0.086,0.519,1.31),core+coil));
+    color=blend(color,rotor,above(lesser(f(0.135)-radius,f(-0.53)-h.z),span));
+    let nozzle=add(vec3(0.042,0.057,0.082),scale(tint,f(0.81)*bell(f(239.0)*(tube-f(0.097)))));
+    color=blend(color,nozzle,above(lesser(f(0.115)-tube,h.z-f(0.223)),span));
+    blend(color,vec3(0.59,0.93,1.6),above(lesser(f(0.104)-tube,f(-0.674)-h.z),span))
+}
+
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct LegacyParams {
+    pub origin:Triple,pub ship:Ship,pub time:f32,pub radius:f32,
+    pub key:Triple,pub sun:Triple,pub pad:[u32;3],
+}
+
+fn livery(id:i32)->V {
+    let colors=[[255.0,144.0,98.0],[92.0,215.0,218.0],[202.0,148.0,255.0],[244.0,206.0,105.0],
+                [134.0,169.0,255.0],[128.0,238.0,170.0],[241.0,125.0,169.0],[191.0,201.0,129.0]];
+    scale(splat3(colors[(id&7) as usize]),f(1.0/255.0))
+}
+
+fn to_ship(a:V,right:V,up:V,forward:V)->V {
+    v(dot(a,right),dot(a,up),dot(a,forward))
+}
+
+pub fn ship(params:LegacyParams,d:V,pixel:F,mut color:V,mut depth:F)->(V,F) {
+    let s=params.ship;
+    let forward=splat3(s.forward);
+    let up=splat3(s.up);
+    let right=cross(up,forward);
+    let reciprocal=f(1.0/params.radius);
+    let p=scale(sub(splat3(params.origin),splat3(s.pos)),reciprocal);
+    let t= -dot(p,d);
+    let closest=add(p,scale(d,t));
+    let b2=dot(closest,closest);
+    let visible=t.simd_gt(f(0.0))&b2.simd_lt(f(1.6))&
+                (t*f(params.radius)).simd_lt(depth+f(params.radius*1.28));
+    if !visible.any() {return (color,depth);}
+    let a=to_ship(closest,right,up,forward);
+    let w=to_ship(d,right,up,forward);
+    let eps=lesser(f(0.041),greater(f(0.00072),pixel*t*f(0.51)));
+    let delta=root(f(1.0)-b2);
+    let mut x=greater(-t,-delta);
+    let last=lesser(delta,depth*reciprocal-t);
+    let mut active=visible&b2.simd_lt(f(1.0))&x.simd_lt(last);
+    let mut best=f(2.0);
+    for _step in 0..57 {
+        if !active.any() {break;}
+        let dist=ship_sdf(add(a,scale(w,x)));
+        best=(active&dist.simd_lt(eps)).select(x,best);
+        x=x+dist;
+        active=active&dist.simd_gt(eps)&x.simd_lt(last);
+    }
+    let tint=livery(s.id);
+    let hit=best.simd_lt(f(1.0));
+    if hit.any() {
+        let (h,n,coverage)=shell_refine(add(a,scale(w,best)),w,eps);
+        let key=to_ship(splat3(params.key),right,up,forward);
+        let rim=to_ship(splat3(params.sun),right,up,forward);
+        let lit=hull_color(h,n,w,key,rim,tint,eps);
+        color=select(hit,blend(color,lit,coverage),color);
+        depth=hit.select((t+best)*f(params.radius),depth);
+    }
+    let gate=lesser(f(1.36),depth*reciprocal-t);
+    let power=f(0.92)+f(0.08)*sine(f(params.time)*f(9.3)+f(s.id as f32)*f(2.1));
+    let mut tail=f(0.0);
+    let ray=v(w.x,w.y,w.z*f(0.33));
+    for side in [-0.413f32,0.413] {
+        let p=sub(a,vec3(side,-0.027,-0.79));
+        let rel=v(p.x,p.y,p.z*f(0.33));
+        let at=lesser(-dot(rel,ray)/dot(ray,ray),gate);
+        let plume=add(rel,scale(ray,at));
+        let dist=dot(plume,plume);
+        let hot=f(1.0)/(f(1.0)+dist*f(94.0));
+        let halo=f(1.0)/(f(1.0)+dist*f(26.0));
+        let exhaust=f(1.6)*sq(hot)+f(0.254)*sq(halo);
+        tail=tail+exhaust*smooth(-0.62,-0.772,p.z+w.z*at-f(0.79));
+    }
+    let exhaust=blend(vec3(0.18,0.76,1.47),tint,f(0.29));
+    let amount=keep(tail*power*smooth(1.60,0.89,b2),visible);
+    (add(color,scale(exhaust,amount)),depth)
+}
+
+// For a dynamic world the shaded hit is a callback on a full yard
+// surface. It receives the original ray width as well as the hit depth.
+pub trait Lighting {
+    fn shade(&self,x:i32,y:i32,s:&Surface,d:V,width:F)->V;
+}
+
+pub struct PilotExposure<'a,T:Lighting> {
+    pub scene:&'a crate::station::Projection,
+    pub lighting:&'a T,
+}
+
+impl<'a,T:Lighting> Exposure for PilotExposure<'a,T> {
+    fn draw(&self,x:i32,y:i32,d:V,width:F,color:V,depth:F)->(V,F) {
+        let s=projected_hit(self.scene,x,y,d,depth);
+        if !s.skin.simd_gt(f(0.0)).any() {return (color,depth);}
+        let lit=self.lighting.shade(x,y,&s,d,width);
+        composite(&s,lit,color,depth)
+    }
+}
+
+// Convenience setup for the isolated camera. The caller constructs the
+// lighting for q.pos, including that camera's own occlusion charts.
+pub fn pilot_portrait<T:Lighting>(q:&Camera,options:Options,strategy:u32,lighting:&T)->Portrait {
+    let mut opt=options;
+    opt.portrait=true;
+    let scene=project(q,opt,Window{x0:0,x1:q.w,y0:0,y1:q.h},strategy);
+    let own=PilotExposure{scene:&scene,lighting};
+    portrait(q,&own)
+}
+
+// Finite stellar disks and split-sum response for Observatory receivers.
+#[inline(always)]
+fn max_v(a:V)->F {greater(a.x,greater(a.y,a.z))}
+#[inline(always)]
+fn positive(a:V)->V {
+    v(greater(f(0.0),a.x),greater(f(0.0),a.y),greater(f(0.0),a.z))
+}
+
+impl Metal {
+    pub fn star(self,l:V,radius:F)->V {
+        let cosine=dot(self.n,l);
+        if !cosine.simd_gt(f(0.0)).any() {return gray(f(0.0));}
+        let h=unit_v(sub(l,self.ray));
+        let nl=sat(cosine);
+        let nh=sat(dot(self.n,h));
+        let vh=sat(dot(l,h));
+        let alpha=self.alpha2;
+        let mut den=f(1.0)+sq(nh)*(alpha-f(1.0));
+        let gv=sq(self.nv)*(f(1.0)-alpha)+alpha;
+        let gl=sq(nl)*(f(1.0)-alpha)+alpha;
+        let u2=f(0.25)*sq(radius);
+        let mut r2=u2/greater(f(0.025),vh);
+        let off=greater(f(0.0),f(1.0)-sq(nh));
+        let close=off.simd_lt(f(0.064))&vh.simd_lt(f(0.75))&alpha.simd_lt(f(0.024));
+        if close.any() {
+            let cos=greater(f(0.025),vh);
+            let factor=smooth(0.064,0.015,off)*smooth(0.75,0.49,vh)*smooth(0.024,0.008,alpha);
+            let width=alpha+u2;
+            let peak=root(width*(alpha+u2/sq(cos)));
+            let scale=mix(f(1.0),peak/width,factor);
+            let x=lesser(off,f(0.25)*sq(nl-self.nv)/greater(f(0.001),f(1.0)-sq(vh)));
+            den=den+(scale-f(1.0))*(x-(off-x)/scale);
+            r2=mix(r2,greater(f(0.0),peak-alpha),factor);
+        }
+        let x=den-r2;
+        let h=root(sq(x)+f(4.0)*alpha*r2);
+        let exterior=x.simd_gt(f(0.0));
+        let numerator=exterior.select(f(2.0)*alpha,h-x);
+        let denominator=h*exterior.select(h+x,f(2.0)*r2);
+        let distribution=numerator/greater(f(1.0e-19),denominator);
+        let vis=f(0.5)/greater(f(0.00001),nl*root(gv)+self.nv*root(gl));
+        let fresnel=schlick(self.f0,vh);
+        let spec=scale(fresnel,distribution*vis);
+        scale(add(scale(mul(self.albedo,sub(gray(f(1.0)),fresnel)),self.nonmetal),spec),nl)
+    }
+}
+
+pub fn integrate(base:V,view:F,rough:F)->(V,V) {
+    let a=sq(sat(rough));
+    let t=a/(a+view);
+    let p=f(0.065048)+t*(f(8.607323)+t*(f(-18.669825)+f(10.328323)*t))
+        +a*(f(-4.011747)+f(1.542421)*a+f(5.475989)*t)
+        +view*(f(0.027685)+f(0.603386)*view+a*(f(8.559638)-f(4.946031)*a));
+    let lost=sat(sq(t)*(f(1.0)-t)*p);
+    let tail=fifth(f(1.0)-view)+a*(a*(f(9.747947)+view*(f(-28.813002)
+        +view*(f(28.227192)-f(9.199830)*view))+a*(f(0.827117)-f(0.857546)*view))+f(0.019477)*sq(view));
+    let den=f(1.0)+a*(t*(f(21.378923)-f(4.469868)*t)+f(0.212665)
+        +a*(f(-18.011002)+f(262.01448)*a)+view*(f(-7.202216)-f(64.411324)*a+f(26.069975)*view));
+    let b=v(sat(base.x),sat(base.y),sat(base.z));
+    let once=scale(blend(b,gray(f(1.0)),sat(tail/greater(f(0.5),den))),f(1.0)-lost);
+    let avg=blend(b,gray(f(1.0)),f(1.0/21.0));
+    (once,scale(mul(avg,avg),lost))
+}
+
+// The world supplies the light field at the receiver. The specular
+// value may already include a traced reflected ray and the broad lobe.
+#[derive(Clone,Copy)]
+pub struct Incident {
+    pub key:V,pub secondary:V,pub primary_radius:F,pub companion_radius:F,
+    pub main:V,pub fill:V,pub visibility:F,pub irradiance:V,pub specular:V,
+}
+
+pub fn survey_linear(m:Coating,d:V,field:Incident)->V {
+    let plate=metal(m.n,d,m.paint,m.metal,m.rough,m.variance);
+    let mut direct=gray(f(0.0));
+    if (field.visibility.simd_gt(f(0.0))&max_v(field.main).simd_gt(f(0.0))).any() {
+        direct=scale(mul(plate.star(field.key,field.primary_radius),field.main),field.visibility);
+    }
+    if max_v(field.fill).simd_gt(f(0.0)).any() {
+        direct=add(direct,mul(plate.star(field.secondary,field.companion_radius),field.fill));
+    }
+    let base=blend(plate.f0,gray(f(0.208)),m.window*f(0.54));
+    let (weight,returning)=integrate(base,plate.nv,m.rough);
+    let pigment=mul(plate.albedo,sub(sub(gray(f(1.0)),weight),returning));
+    let diffuse=mul(field.irradiance,add(scale(pigment,plate.nonmetal),returning));
+    let mirror=mul(field.specular,weight);
+    scale(add(direct,add(diffuse,mirror)),f(1.59))
+}
+
+pub fn survey(m:Coating,d:V,field:Incident,practical:V,secondary_hit:bool)->V {
+    let linear=add(survey_linear(m,d,field),scale(practical,f(1.59)));
+    if secondary_hit {
+        scale(add(linear,mul(m.light,m.light)),f(1.0/1.59))
+    } else {
+        add(display(linear),m.light)
+    }
+}
+
+// The high quality Observatory uses its own 48-square sky chart. It
+// folds around world y and has a mirrored one-texel guard on each side.
+pub fn survey_direction(x:i32,y:i32)->(V,V) {
+    let lane=F::from_array([0.0,1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0,9.0,10.0,11.0,12.0,13.0,14.0,15.0]);
+    let a=(f(x as f32+0.5)+lane)*f(2.0/48.0)-f(1.0);
+    let b=f((y as f32+0.5)*(2.0/48.0)-1.0);
+    let h=f(1.0)-a.abs()-b.abs();
+    let r=greater(f(0.0),-h);
+    let raw=v(a-copy_sign(r,a),h,b-copy_sign(r,b));
+    (norm(raw),raw)
+}
+
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct Horizon {
+    pub up:Triple,pub jump:Triple,pub mean:Triple,
+    pub x:Triple,pub y:Triple,pub z:Triple,pub xx:Triple,pub yy:Triple,pub zz:Triple,
+    pub xy:Triple,pub xz:Triple,pub yz:Triple,pub cut:f32,pub uniform:bool,pub local:bool,
+}
+
+fn linear_term(value:Pt,u:f64,sum:f64,step:Pt,odd:f64)->Triple {
+    single(minus(times(value,3.0/sum),times(step,odd*u)))
+}
+fn diagonal_term(value:Pt,u:f64,sum:f64,step:Pt,even:f64,c:Pt,offset:f64)->Triple {
+    single(minus(minus(times(value,7.5/sum),times(c,offset)),times(step,even*0.5*(3.0*u*u-1.0))))
+}
+fn cross_term(value:Pt,u:f64,v:f64,sum:f64,step:Pt,even:f64)->Triple {
+    single(minus(times(value,15.0/sum),times(step,even*3.0*u*v)))
+}
+
+fn sample_rgb(data:&[f32],k:usize)->Pt {
+    pt(data[k] as f64,data[k+2500] as f64,data[k+5000] as f64)
+}
+
+fn horizon(data:&[f32],axis:Pt,edge:f64,ground:bool)->Horizon {
+    let zero=[0.0;3];
+    let mut out=Horizon{up:single(axis),jump:zero,mean:zero,x:zero,y:zero,z:zero,xx:zero,
+                        yy:zero,zz:zero,xy:zero,xz:zero,yz:zero,cut:edge as f32,uniform:true,local:ground};
+    let first=sample_rgb(data,51);
+    let origin=pt(0.0,0.0,0.0);
+    let mut c=origin;
+    let mut moments=[origin;9];
+    let mut coast=origin;
+    let mut sum=0.0;
+    let mut vertical=0.0;
+    let mut den=0.0f64;
+    let base=0.5*(1.0-edge);
+    let odd=0.75*(1.0-edge*edge);
+    let even=1.25*edge*(1.0-edge*edge);
+    for j in 0..48 {
+        for i in 0..48 {
+            let at=(j+1)*50+i+1;
+            let sample=minus(sample_rgb(data,at),first);
+            out.uniform=out.uniform && sample.x==0.0 && sample.y==0.0 && sample.z==0.0;
+            if !ground {
+                if !out.uniform {return out;}
+                continue;
+            }
+            let mut l=(i as f64+0.5)*(2.0/48.0)-1.0;
+            let mut m=(j as f64+0.5)*(2.0/48.0)-1.0;
+            let mut h=1.0-l.abs()-m.abs();
+            let fold=(-h).max(0.0);
+            l-=if l<0.0 {-fold} else {fold};
+            m-=if m<0.0 {-fold} else {fold};
+            let k=1.0/(l*l+h*h+m*m).sqrt();
+            let weight=k*k*k;
+            l*=k;
+            m*=k;
+            h*=k;
+            let mu=l*axis.x+h*axis.y+m*axis.z;
+            let t=(0.5+(mu-edge)*12.5).max(0.0).min(1.0);
+            let sky=t*t*(3.0-2.0*t);
+            let residual=sky-(base+odd*mu+even*0.5*(3.0*mu*mu-1.0));
+            den+=weight*residual*(sky-base);
+            let sample=times(sample,weight);
+            coast=plus(coast,times(sample,residual));
+            sum+=weight;
+            vertical+=weight*h*h;
+            c=plus(c,sample);
+            let term=[l,h,m,l*l,h*h,m*m,l*h,l*m,h*m];
+            for n in 0..9 {
+                moments[n]=plus(moments[n],times(sample,term[n]));
+            }
+        }
+    }
+    if out.uniform || !ground {
+        out.mean=single(first);
+        return out;
+    }
+    let step=times(coast,1.0/den.max(1.0e-6));
+    out.jump=single(step);
+    c=times(c,1.0/sum);
+    out.mean=single(minus(plus(first,c),times(step,base)));
+    out.x=linear_term(moments[0],axis.x,sum,step,odd);
+    out.y=linear_term(moments[1],axis.y,sum,step,odd);
+    out.z=linear_term(moments[2],axis.z,sum,step,odd);
+    let bias=7.5*vertical/sum;
+    let side=(7.5-bias)*0.5;
+    out.xx=diagonal_term(moments[3],axis.x,sum,step,even,c,side);
+    out.yy=diagonal_term(moments[4],axis.y,sum,step,even,c,bias);
+    out.zz=diagonal_term(moments[5],axis.z,sum,step,even,c,side);
+    out.xy=cross_term(moments[6],axis.x,axis.y,sum,step,even);
+    out.xz=cross_term(moments[7],axis.x,axis.z,sum,step,even);
+    out.yz=cross_term(moments[8],axis.y,axis.z,sum,step,even);
+    out
+}
+
+fn cdf(t:F,spread:F)->F {t/root(sq(t)+spread)}
+
+impl Horizon {
+    pub fn visible(self,ray:V,n:V,a:F)->F {
+        let mu=sat(dot(ray,n));
+        let ny=dot(n,splat3(self.up));
+        let ry=dot(ray,splat3(self.up));
+        let a2=sq(a);
+        let slope=greater(f(0.0),sq(mu)+sq(ny)-f(2.0)*mu*ny*ry);
+        let k=a/greater(f(0.00001),a+mu);
+        let dev=f(5.470715)-f(9.15115)*a+f(0.115996)*mu;
+        let shift=f(2.205304)+f(0.174069)*k-f(2.20372)*a;
+        let tail=f(5.3379)+f(1.10354)*mu;
+        let center=ry+shift*a*k*(ny-mu*ry);
+        let spread=f(0.00041)+a2*greater(f(0.002),dev*slope+tail*a2);
+        let extent=root(f(1.0)-sq(ny));
+        let bottom=cdf(center+ny.simd_gt(f(0.0)).select(extent,f(1.0)),spread);
+        let top=cdf(center-ny.simd_lt(f(0.0)).select(extent,f(1.0)),spread);
+        sat((cdf(center-f(self.cut),spread)-top)/greater(f(0.00001),bottom-top))
+    }
+    pub fn incident(self,ray:V,n:V,rough:F)->V {
+        let a=sq(sat(rough));
+        let m=scale(blend(ray,n,a),f(1.0)-f(0.39)*a);
+        let x=add(add(add(splat3(self.x),scale(splat3(self.xx),m.x)),scale(splat3(self.xy),m.y)),scale(splat3(self.xz),m.z));
+        let y=add(add(splat3(self.y),scale(splat3(self.yy),m.y)),scale(splat3(self.yz),m.z));
+        let z=add(splat3(self.z),scale(splat3(self.zz),m.z));
+        let low=add(add(add(splat3(self.mean),scale(x,m.x)),scale(y,m.y)),scale(z,m.z));
+        positive(add(low,scale(splat3(self.jump),self.visible(ray,n,a))))
+    }
+}
+
+pub struct AngularField {
+    pub image:Vec<f32>,pub horizon:Horizon,
+    pub terms:[Triple;9],pub resolved:bool,
+}
+
+// Radiances are the receiver's three planar 48x48 linear light samples.
+// Terms are linear x,y,z, quadratic x,y,z and cross xy,xz,yz.
+pub fn angular_field(samples:&[f32],axis:Pt,edge:f64,ground:bool,terms:[Triple;9],resolved:bool)->AngularField {
+    assert!(samples.len()==3*48*48);
+    let mut image=vec![0.0f32;7500];
+    for c in 0..3 {
+        let start=2500*c;
+        for j in 0..48 {
+            for i in 0..48 {
+                image[start+(j+1)*50+i+1]=samples[2304*c+48*j+i];
+            }
+        }
+        for i in 1..49 {
+            let k=49-i;
+            image[start+i]=image[start+50+k];
+            image[start+2450+i]=image[start+2400+k];
+            image[start+50*i]=image[start+50*k+1];
+            image[start+50*i+49]=image[start+50*k+48];
+        }
+        image[start]=image[start+2448];
+        image[start+49]=image[start+2401];
+        image[start+2450]=image[start+98];
+        image[start+2499]=image[start+51];
+    }
+    let horizon=horizon(&image,axis,edge,ground);
+    AngularField{image,horizon,terms,resolved}
+}
+
+fn interpolate(image:&[f32],base:usize,at:[usize;16],u:F,vv:F,same:bool)->F {
+    if same {
+        let k=base+at[0];
+        return mix(mix(f(image[k]),f(image[k+1]),u),mix(f(image[k+50]),f(image[k+51]),u),vv);
+    }
+    let mut p=[[0.0f32;16];4];
+    for i in 0..16 {
+        let k=base+at[i];
+        p[0][i]=image[k];
+        p[1][i]=image[k+1];
+        p[2][i]=image[k+50];
+        p[3][i]=image[k+51];
+    }
+    mix(mix(F::from_array(p[0]),F::from_array(p[1]),u),
+        mix(F::from_array(p[2]),F::from_array(p[3]),u),vv)
+}
+
+impl AngularField {
+    pub fn ambient(&self,n:V)->V {
+        let t=self.terms;
+        let x=scale(add(splat3(t[0]),scale(splat3(t[3]),n.x)),n.x);
+        let y=scale(add(splat3(t[1]),scale(splat3(t[4]),n.y)),n.y);
+        let z=scale(add(splat3(t[2]),scale(splat3(t[5]),n.z)),n.z);
+        let mut result=add(add(x,y),z);
+        if self.resolved {
+            result=add(result,scale(splat3(t[6]),n.x*n.y));
+            result=add(result,scale(splat3(t[7]),n.x*n.z));
+            result=add(result,scale(splat3(t[8]),n.y*n.z));
+        }
+        positive(result)
+    }
+    pub fn lookup(&self,d:V)->V {
+        let inverse=f(1.0)/greater(f(1.0e-6),d.x.abs()+d.y.abs()+d.z.abs());
+        let p=d.x*inverse;
+        let q=d.z*inverse;
+        let fold=d.y.simd_lt(f(0.0));
+        let x=sat(f(0.5)+f(0.5)*fold.select(copy_sign(f(1.0)-q.abs(),p),p))*f(48.0)+f(0.5);
+        let y=sat(f(0.5)+f(0.5)*fold.select(copy_sign(f(1.0)-p.abs(),q),q))*f(48.0)+f(0.5);
+        let u=frac(x);
+        let vv=frac(y);
+        let cells=(x.cast::<i32>()+y.cast::<i32>()*I::splat(50)).to_array();
+        let mut offset=[0usize;16];
+        let mut same=true;
+        for i in 0..16 {
+            offset[i]=cells[i] as usize;
+            same=same && cells[i]==cells[0];
+        }
+        v(interpolate(&self.image,0,offset,u,vv,same),
+          interpolate(&self.image,2500,offset,u,vv,same),
+          interpolate(&self.image,5000,offset,u,vv,same))
+    }
+    pub fn reflection(&self,reflected:V,n:V,rough:F,disks:V)->V {
+        let broad=smooth(0.14,0.83,rough);
+        let spec=if self.horizon.uniform {
+            splat3(self.horizon.mean)
+        } else if self.horizon.local {
+            let fraction=smooth(0.13,0.29,rough);
+            if !fraction.simd_gt(f(0.0)).any() {
+                self.lookup(reflected)
+            } else {
+                let incident=self.horizon.incident(reflected,n,rough);
+                if fraction.simd_lt(f(1.0)).any() {
+                    let prior=self.lookup(reflected);
+                    select(fraction.simd_lt(f(1.0)),blend(prior,incident,fraction),incident)
+                } else {incident}
+            }
+        } else {
+            blend(self.lookup(reflected),self.ambient(reflected),broad)
+        };
+        add(spec,scale(disks,f(1.0)-broad))
+    }
+}
+
+// Directed aperture tables for pilot hulls and station structures.
+// frame.x, frame.y and frame.z are the transverse axes and star direction.
+pub fn solar_axes(origin:Pt,light:Pt)->Axes {
+    let l=unit(light);
+    let north=if l.y.abs()<0.98 {pt(0.0,1.0,0.0)} else {pt(0.0,0.0,1.0)};
+    let u=unit(cp(north,l));
+    Axes{base:origin,x:u,y:cp(l,u),z:l}
+}
+
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct ShadowLens {
+    pub ox:f32,pub oy:f32,pub z:f32,pub ex:f32,pub ey:f32,pub ez:f32,
+    pub blur:f32,pub half:f32,pub at:u32,pub kind:i32,pub edges:u16,pub tops:u16,pub cover:f32,
+}
+
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct ShadowPlane {pub x:f32,pub y:f32,pub d:f32}
+
+impl ShadowPlane {
+    #[inline(always)]
+    fn eval(self,u:F,v:F)->F {u*f(self.x)+v*f(self.y)+f(self.d)}
+    #[inline(always)]
+    fn contact(self,u:F,v:F)->F {f(self.d)-(u*f(self.x)+v*f(self.y)).abs()}
+}
+
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct Lathe {
+    ax:f32,ay:f32,bx:f32,by:f32,hx:f32,hy:f32,cx:f32,cy:f32,
+    radius:f32,half:f32,reach:f32,cap:f32,slope:f32,
+}
+
+#[derive(Clone,Copy)]
+struct Outline {section:Loft,a:Triple,b:Triple,d:Triple,cap:f32}
+
+pub struct ShadowMap {
+    pub frame:Axes,pub side:usize,pub density:f32,pub gap:f32,pub margin:f32,
+    pub relative:bool,pub extent:f32,pub clearance:f32,pub angle:f64,
+    pub lenses:Vec<ShadowLens>,pub planes:Vec<ShadowPlane>,pub curves:Vec<Lathe>,
+    pub spans:Vec<u32>,pub items:Vec<u32>,
+    outlines:Vec<Outline>,
+}
+
+#[derive(Clone,Copy)]
+struct XY {x:f64,y:f64}
+
+#[inline(always)]
+fn xy(q:Axes,p:Pt)->XY {XY{x:dp(q.x,p),y:dp(q.y,p)}}
+
+fn hull_append(p:&mut [XY;33],count:usize,limit:usize,q:XY)->usize {
+    let mut n=count;
+    while n>limit {
+        let u=p[n-1];
+        let v=p[n-2];
+        if (u.x-v.x)*(q.y-v.y)-(u.y-v.y)*(q.x-v.x)>1.0e-11 {break;}
+        n-=1;
+    }
+    p[n]=q;
+    n+1
+}
+
+#[inline(always)]
+fn span_on(s:Form,d:Pt)->f64 {
+    dp(d,s.u).abs()*s.half.x+dp(d,s.v).abs()*s.half.y+dp(d,s.w).abs()*s.half.z
+}
+
+impl ShadowMap {
+    fn rectangle(&mut self,k:&mut ShadowLens,s:Form) {
+        let q=self.frame;
+        let axes=[s.u,s.v,s.w];
+        let half=[s.half.x,s.half.y,s.half.z];
+        let high=ShadowPlane{x:0.0,y:0.0,d:1.0e15};
+        for r in axes {
+            let a=cp(q.z,r);
+            let d=dp(a,a);
+            let bound=if d<1.0e-20 {high} else {
+                let b=times(a,1.0/d.sqrt());
+                let width=span_on(s,b) as f32;
+                k.half=k.half.min(width);
+                ShadowPlane{x:dp(b,q.x) as f32,y:dp(b,q.y) as f32,d:width}
+            };
+            self.planes.push(bound);
+        }
+        k.edges=3;
+        for i in 0..3 {
+            let facing=dp(axes[i],q.z);
+            let sign=if facing<0.0 {-1.0} else {1.0};
+            let den=facing*sign;
+            if den>1.0e-10 {
+                let normal=times(axes[i],sign);
+                self.planes.push(ShadowPlane{x:(-dp(normal,q.x)/den) as f32,
+                    y:(-dp(normal,q.y)/den) as f32,d:(half[i]/den) as f32});
+            }
+        }
+        while self.planes.len()<(k.at as usize)+6 {self.planes.push(high);}
+        k.tops=3;
+    }
+    fn cap(&mut self,normal:Pt,h:f64) {
+        let q=self.frame;
+        let den=dp(q.z,normal);
+        if den>1.0e-10 {
+            self.planes.push(ShadowPlane{x:(-dp(q.x,normal)/den) as f32,
+                y:(-dp(q.y,normal)/den) as f32,d:(h/den) as f32});
+        }
+    }
+    fn polyhedron(&mut self,k:&mut ShadowLens,s:Form) {
+        let t=s.section;
+        let mut points=[XY{x:0.0,y:0.0};16];
+        let mut i=0;
+        for d in [-1.0,1.0] {
+            let center=plus(plus(times(s.v,s.half.y*d),times(s.u,t.ox as f64*s.half.x*d)),
+                            times(s.w,t.oz as f64*s.half.z*d));
+            let cut=t.cut as f64+t.dc as f64*d;
+            for x in [-1.0,1.0] {
+                for z in [-1.0,1.0] {
+                    let u=times(s.u,x*s.half.x);
+                    let w=times(s.w,z*s.half.z);
+                    let a=plus(plus(center,times(u,t.x as f64+d*t.dx as f64)),times(w,t.z as f64+d*t.dz as f64));
+                    points[i]=xy(self.frame,minus(a,times(u,cut)));
+                    points[i+1]=xy(self.frame,minus(a,times(w,cut)));
+                    i+=2;
+                }
+            }
+        }
+        // Sixteen projected corners. Use both monotone chains so directed
+        // cap views and grazing faces take the same orientation.
+        for i in 1..16 {
+            let a=points[i];
+            let mut j=i;
+            while j>0 {
+                let b=points[j-1];
+                if a.x>b.x || (a.x==b.x && a.y>=b.y) {break;}
+                points[j]=b;
+                j-=1;
+            }
+            points[j]=a;
+        }
+        let mut hull=[XY{x:0.0,y:0.0};33];
+        let mut n=0;
+        for i in 0..16 {n=hull_append(&mut hull,n,1,points[i]);}
+        let half=n;
+        for i in 0..15 {n=hull_append(&mut hull,n,half,points[14-i]);}
+        for i in 0..n-1 {
+            let p=hull[i];
+            let x=hull[i+1].x-p.x;
+            let y=hull[i+1].y-p.y;
+            let len=(x*x+y*y).sqrt();
+            if len<1.0e-9 {continue;}
+            let nx= -y/len;
+            let ny=x/len;
+            self.planes.push(ShadowPlane{x:nx as f32,y:ny as f32,d:(-(nx*p.x+ny*p.y)) as f32});
+        }
+        k.edges=(self.planes.len()-k.at as usize) as u16;
+        let u=times(s.u,1.0/s.half.x);
+        let v=times(s.v,1.0/s.half.y);
+        let w=times(s.w,1.0/s.half.z);
+        self.cap(v,1.0);
+        self.cap(times(v,-1.0),1.0);
+        for x in [-1.0,1.0] {
+            self.cap(minus(times(u,x),times(v,t.dx as f64+t.ox as f64*x)),t.x as f64);
+            self.cap(minus(times(w,x),times(v,t.dz as f64+t.oz as f64*x)),t.z as f64);
+            for z in [-1.0,1.0] {
+                let slope=(t.dx+t.dz-t.dc) as f64+t.ox as f64*x+t.oz as f64*z;
+                self.cap(minus(plus(times(u,x),times(w,z)),times(v,slope)),(t.x+t.z-t.cut) as f64);
+            }
+        }
+        k.tops=(self.planes.len()-k.at as usize-k.edges as usize) as u16;
+    }
+    fn lathe(&mut self,k:&mut ShadowLens,s:Form) {
+        k.at=self.curves.len() as u32;
+        let q=self.frame;
+        let u=times(s.u,1.0/s.half.x);
+        let v=times(s.v,1.0/s.half.y);
+        let w=times(s.w,1.0/s.half.z);
+        let d=pt(dp(q.z,u),dp(q.z,v),dp(q.z,w));
+        let zero=pt(0.0,0.0,0.0);
+        let len=d.x.hypot(d.z);
+        let (a,b,h,c,height,reach,cap)=if s.kind==2 {
+            let beam=unit(d);
+            let rv=if beam.y.abs()<0.8 {pt(0.0,1.0,0.0)} else {pt(1.0,0.0,0.0)};
+            let x=unit(cp(beam,rv));
+            let y=cp(beam,x);
+            let axes=Axes{base:zero,x:u,y:v,z:w};
+            let radius=1.0/size(d);
+            (axes.dir(x),axes.dir(y),times(axes.dir(beam),-radius),zero,0.0,radius,1.0e20)
+        } else if len<1.0e-9 {
+            (u,w,zero,zero,0.0,0.0,1.0/d.y.abs())
+        } else {
+            let radius=1.0/len;
+            let a=times(minus(times(u,d.z),times(w,d.x)),radius);
+            let h=times(plus(times(u,d.x),times(w,d.z)),-radius*radius);
+            let y=d.y.abs().max(1.0e-8*len).copysign(d.y);
+            let cap=1.0/y.abs();
+            let height=len*cap;
+            (a,times(plus(v,times(h,d.y)),height),h,times(v,-1.0/y),height,radius,cap)
+        };
+        let radius=(1.0/size(a)) as f32;
+        k.half=k.half.min(radius);
+        let slope=1.0/dp(q.x,b).hypot(dp(q.y,b)).max(1.0e-12);
+        self.curves.push(Lathe{ax:dp(q.x,a) as f32,ay:dp(q.y,a) as f32,
+            bx:dp(q.x,b) as f32,by:dp(q.y,b) as f32,hx:dp(q.x,h) as f32,hy:dp(q.y,h) as f32,
+            cx:dp(q.x,c) as f32,cy:dp(q.y,c) as f32,
+            radius,half:height as f32,reach:reach as f32,cap:cap as f32,slope:slope as f32});
+    }
+}
+
+#[derive(Clone,Copy)]
+struct SpanLimit {l:usize,r:usize,t:usize,b:usize,offset:f32,slope:f32,half:f32}
+
+impl SpanLimit {
+    fn trim(&mut self,axis:ShadowPlane,k:ShadowLens,map:&ShadowMap) {
+        let a=axis.x;
+        let b=axis.y;
+        if a.abs()*128.0<=b.abs() {return;}
+        let slope= -(b as f64)/a as f64;
+        let half=(axis.d as f64+k.blur as f64+0.01)*map.density as f64/a.abs() as f64+0.5*slope.abs();
+        if half>=((self.r-self.l+1) as f64)*0.61 {return;}
+        let x=(k.ox*map.density) as f64+0.5*map.side as f64;
+        let y=(k.oy*map.density) as f64+0.5*map.side as f64;
+        self.offset=(x+slope*(0.5-y)) as f32;
+        self.slope=slope as f32;
+        self.half=(half+0.037) as f32;
+    }
+    #[inline(always)]
+    fn range(self,row:usize)->(usize,usize) {
+        if self.half<=0.0 {return (self.l,self.r+1);}
+        let x=self.offset+self.slope*row as f32;
+        let l=(x-self.half) as i32;
+        let r=(x+self.half) as i32;
+        if l>self.r as i32 || r<self.l as i32 {return (0,0);}
+        (self.l.max(l.max(0) as usize),self.r.min(r as usize)+1)
+    }
+}
+
+fn outline_axis(s:Form,r:Pt)->Triple {
+    [(dp(r,s.u)/s.half.x) as f32,(dp(r,s.v)/s.half.y) as f32,(dp(r,s.w)/s.half.z) as f32]
+}
+
+impl ShadowMap {
+    #[inline(always)]
+    fn slot(&self,d:f64)->usize {
+        ((d as f32*self.density+0.5*self.side as f32).max(0.0) as usize).min(self.side-1)
+    }
+    fn insert(&mut self,s:Form,pad:f64,step:f64)->Option<SpanLimit> {
+        if s.kind==0 && (s.origin==5925374.0 || s.origin== -5925375.0) {return None;}
+        let q=self.frame;
+        let rel=minus(s.mid,q.base);
+        let o=xy(q,rel);
+        let ex=span_on(s,q.x);
+        let ey=span_on(s,q.y);
+        let ez=span_on(s,q.z);
+        let w=ex-pad;
+        let h=ey-pad;
+        let extent=0.5*self.side as f64*step;
+        if o.x.abs()>w+extent || o.y.abs()>h+extent {return None;}
+        let mut b=SpanLimit{l:self.slot(o.x-w),r:self.slot(o.x+w),t:self.slot(o.y-h),b:self.slot(o.y+h),
+            offset:0.0,slope:0.0,half:0.0};
+        let mut k=ShadowLens{ox:o.x as f32,oy:o.y as f32,z:dp(q.z,rel) as f32,
+            ex:ex as f32,ey:ey as f32,ez:ez as f32,blur:-pad as f32,half:ex.min(ey) as f32,
+            at:self.planes.len() as u32,kind:s.kind,edges:0,tops:0,cover:1.0};
+        if s.kind==0 {
+            self.rectangle(&mut k,s);
+        } else if s.kind==1 || s.kind==2 {
+            self.lathe(&mut k,s);
+        } else if s.kind==4 {
+            k.at=self.outlines.len() as u32;
+            let d=outline_axis(s,q.z);
+            self.outlines.push(Outline{section:s.section,a:outline_axis(s,q.x),b:outline_axis(s,q.y),
+                d,cap:1.0/d[1].abs().max(1.0e-20)});
+        } else {
+            self.polyhedron(&mut k,s);
+        }
+        if b.l<b.r && b.t<b.b {
+            if k.kind==1 {
+                let t=self.curves[k.at as usize];
+                b.trim(ShadowPlane{x:t.ax*t.radius,y:t.ay*t.radius,d:t.radius},k,self);
+            } else if k.kind==0 {
+                let j=if s.half.y>s.half.x {
+                    if s.half.y>s.half.z {1} else {2}
+                } else if s.half.x>s.half.z {0} else {2};
+                b.trim(self.planes[k.at as usize+j],k,self);
+            }
+        }
+        self.lenses.push(k);
+        Some(b)
+    }
+}
+
+// One chart covers all rows. A two-pass prefix scan keeps input order for
+// overlapping penumbrae, even when a narrow orthographic span is clipped.
+pub fn shadow_map(scene:&[Form],frame:Axes,n:usize,step:f64,pad:f64,margin:f32,angle:f64)->ShadowMap {
+    assert!(n>0 && n<=1024 && step>0.0 && pad<0.0);
+    let mut map=ShadowMap{frame,side:n,density:(1.0/step) as f32,gap:step as f32,margin,
+        relative:false,extent:1.0,clearance:0.00072,angle,lenses:Vec::with_capacity(scene.len()),
+        planes:Vec::with_capacity(scene.len()*4),curves:Vec::with_capacity(scene.len()/3),
+        outlines:Vec::new(),spans:vec![0u32;n*n+1],items:Vec::new()};
+    let mut bounds=Vec::with_capacity(scene.len());
+    for &s in scene {
+        if let Some(b)=map.insert(s,pad,step) {
+            bounds.push(b);
+            for y in b.t..b.b+1 {
+                let (lo,hi)=b.range(y);
+                for i in lo..hi {map.spans[y*n+i]+=1;}
+            }
+        }
+    }
+    let mut sum=0u32;
+    for x in &mut map.spans {sum+=*x;*x=sum;}
+    map.items=vec![0u32;sum as usize];
+    for j in 0..bounds.len() {
+        let id=bounds.len()-j-1;
+        let b=bounds[id];
+        for y in b.t..b.b+1 {
+            let (lo,hi)=b.range(y);
+            for i in lo..hi {
+                let slot=y*n+i;
+                map.spans[slot]-=1;
+                map.items[map.spans[slot] as usize]=id as u32;
+            }
+        }
+    }
+    map
+}
+
+#[inline(always)]
+fn disc_cover(edge:F,radius:F)->F {
+    let x=lesser(f(1.0),(edge/radius).abs());
+    let z=f(1.0)-x;
+    let cap=(z*root(z))*(f(0.5)+x*(f(0.11268937)-f(0.01334685)*x));
+    edge.simd_lt(f(0.0)).select(cap,f(1.0)-cap)
+}
+
+// Integrate two crossing chords of a circular stellar aperture. Each live
+// lane retains its strongest contributor, including its corner correction.
+fn chord_area(a:F,b:F,first:F,second:F,cosine:F)->F {
+    let c=lesser(f(1.0),greater(f(-1.0),cosine));
+    let s2=greater(f(0.0),f(1.0)-sq(c));
+    let r=sq(a-b*c)+sq(b)*s2;
+    let small=greater(first,second);
+    let large=lesser(f(1.0),first+second);
+    let result=c.simd_gt(a*b).select(small,large);
+    let crossing=r.simd_lt(s2);
+    if !crossing.any() {return result;}
+    let x=c.abs();
+    let theta=root(f(1.0)-x)*(f(1.5707288)+x*(f(-0.2121144)+x*(f(0.0742610)-f(0.0187293)*x)));
+    let theta=c.simd_lt(f(0.0)).select(f(3.14159265)-theta,theta);
+    let s=root(greater(f(1.0e-12),s2));
+    let arc=theta+c*(r/s)-f(2.0)*a*b*s;
+    let both=(first+second)*f(0.5)+f(0.159154943)*arc;
+    crossing.select(lesser(large,greater(small,both)),result)
+}
+
+struct Chords {started:bool,x:F,y:F,d:F,loss:F,fade:F,area:F}
+
+impl Chords {
+    fn new()->Chords {
+        let q=f(0.0);
+        Chords{started:false,x:q,y:q,d:q,loss:q,fade:q,area:q}
+    }
+
+    #[inline(never)]
+    fn combine(&mut self,k:ShadowLens,p:&[ShadowPlane],u:F,v:F,edge:F,radius:F,
+               area:F,mut prior:F,open:M)->F {
+        let mut nx=f(0.0);
+        let mut ny=f(0.0);
+        let mut first=f(1.0e30);
+        let mut second=first;
+        if k.edges==0 {
+            let inv=f(1.0)/root(greater(f(1.0e-17),sq(u)+sq(v)));
+            nx=u*inv;
+            ny=v*inv;
+        } else {
+            for i in 0..k.edges as usize {
+                let plane=p[k.at as usize+i];
+                let value=u*f(plane.x)+v*f(plane.y);
+                let m=if k.kind==0 {copy_sign(f(1.0),value)} else {f(-1.0)};
+                let dist=if k.kind==0 {f(plane.d)-value.abs()} else {f(plane.d)+value};
+                let nearer=dist.simd_lt(first);
+                nx=nearer.select(m*f(plane.x),nx);
+                ny=nearer.select(m*f(plane.y),ny);
+                second=lesser(second,greater(dist,first));
+                first=lesser(first,dist);
+            }
+        }
+        let spare=lesser(second,f(2.0*k.half)-edge);
+        let mut missing=disc_cover(-spare,radius);
+        if k.edges==0 {
+            let ratio=radius/f(k.half);
+            missing=greater(missing,f(0.1061033)*ratio+f(0.4)*sat(f(2.0)*ratio-f(1.0)));
+        }
+        let offset=lesser(f(1.0),greater(f(-1.0),edge/radius));
+        let w=keep(f(k.cover),open);
+        if !self.started {
+            self.started=true;
+            self.x=nx;self.y=ny;self.d=offset;
+            self.loss=missing;self.fade=w;self.area=keep(area,open);
+            return prior;
+        }
+        let pair=open&self.fade.simd_gt(f(0.0));
+        if pair.any() {
+            let both=chord_area(self.d,offset,self.area,area,self.x*nx+self.y*ny);
+            let gain=greater(f(0.0),both-greater(self.area,area)-self.loss-missing);
+            let updated=greater(self.area*self.fade,area*w)+gain*lesser(self.fade,w);
+            prior=lesser(prior,f(1.0)-keep(sat(updated),pair));
+        }
+        let replace=(area*w).simd_gt(self.area*self.fade);
+        self.x=replace.select(nx,self.x);
+        self.y=replace.select(ny,self.y);
+        self.d=replace.select(offset,self.d);
+        self.loss=replace.select(missing,self.loss);
+        self.fade=replace.select(w,self.fade);
+        self.area=replace.select(area,self.area);
+        prior
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Silhouette {top:F,edge:F,x:F,y:F,tangent:F}
+
+impl Outline {
+    fn local(self,q:V)->V {
+        let t=self.section;
+        v((q.x-q.y*f(t.ox))*f(t.x),q.y,(q.z-q.y*f(t.oz))*f(t.z))
+    }
+    fn hit(self,x:F,y:F)->Silhouette {
+        let a=splat3(self.a);
+        let b=splat3(self.b);
+        let d=splat3(self.d);
+        let p=self.local(add(scale(a,x),scale(b,y)));
+        let beam=self.local(d);
+        let t=self.section;
+        let inv=f(1.0)/greater(f(1.0e-28),sq(beam.x)+sq(beam.z)+f(t.dz)*sq(beam.y));
+        let mid=((f(0.5*t.dx)-f(t.dz)*p.y)*beam.y-p.x*beam.x-p.z*beam.z)*inv;
+        let base= -p.y*f(self.cap.copysign(self.d[1]));
+        let flat=self.d[1].abs()<=1.0e-12;
+        let cut=if flat {mid} else {greater(base-f(self.cap),lesser(mid,base+f(self.cap)))};
+        let q=add(p,scale(beam,cut));
+        let support=(f(t.cut)+q.y*(f(t.dx)-f(t.dz)*q.y))-(sq(q.x)+sq(q.z));
+        let u=q.x*f(t.x);
+        let z=q.z*f(t.z);
+        let mut g=v(u,f(t.dz)*q.y-f(t.dx*0.5)-(f(t.ox)*u+f(t.oz)*z),z);
+        if !flat {
+            g.y=(mid-base).abs().simd_gt(f(self.cap)).select(g.y-dot(g,d)*f(1.0/self.d[1]),g.y);
+        }
+        let mut nx=dot(g,a);
+        let mut ny=dot(g,b);
+        let magnitude=root(greater(f(1.0e-17),sq(nx)+sq(ny)));
+        let mut edge=support*(f(0.5)/magnitude);
+        let mut top=mid+root(sq(mid-cut)+inv*greater(f(0.0),support));
+        if flat {
+            let margin=(f(1.0)-p.y.abs())/greater(f(1.0e-7),root(sq(a.y)+sq(b.y)));
+            let clipped=margin.simd_lt(edge);
+            nx=clipped.select(a.y*copy_sign(f(1.0),p.y),nx);
+            ny=clipped.select(b.y*copy_sign(f(1.0),p.y),ny);
+            edge=lesser(edge,margin);
+        } else {top=lesser(base+f(self.cap),top);}
+        Silhouette{top,edge,x:nx,y:ny,tangent:cut}
+    }
+}
+
+impl Lathe {
+    fn hit(self,u:F,v:F,kind:i32,live:M,maximum:F)->Option<Silhouette> {
+        let a=u*f(self.ax)+v*f(self.ay);
+        let b=u*f(self.bx)+v*f(self.by);
+        let c=copy_sign(greater(f(0.0),b.abs()-f(self.half)),b);
+        let d=f(1.0)-sq(a)-sq(c);
+        let xspan=(f(1.0)-a.abs())*f(self.radius);
+        let yspan=(f(1.0+self.half)-b.abs())*f(self.slope);
+        if !(live&xspan.simd_gt(-maximum)&yspan.simd_gt(-maximum)).any() {return None;}
+        let x=f(self.ax)*a+f(self.bx)*c;
+        let y=f(self.ay)*a+f(self.by)*c;
+        let g=sq(x)+sq(y);
+        let radial=root(greater(f(0.00013),f(1.0)-d));
+        let edge=d*radial/((f(1.0)+radial)*root(greater(f(0.000001),g)));
+        let edge=lesser(edge,lesser(xspan,yspan));
+        let h=u*f(self.hx)+v*f(self.hy);
+        let (top,tangent)=if kind==1 {
+            let axis=u*f(self.cx)+v*f(self.cy);
+            let cap=axis+f(self.cap);
+            if self.reach==0.0 {(cap,cap)} else {
+                (lesser(h+f(self.reach)*root(f(1.0)-sq(a)),cap),lesser(cap,greater(axis-f(self.cap),h)))
+            }
+        } else {
+            (h+f(self.reach)*root(d),h)
+        };
+        Some(Silhouette{top,edge,x,y,tangent})
+    }
+}
+
+impl ShadowMap {
+    #[inline(never)]
+    fn blocker(&self,k:ShadowLens,pos:V,width:F,bias:F,previous:F,live:M,disc:&mut Chords)->F {
+        let u=pos.x-f(k.ox);
+        let v=pos.y-f(k.oy);
+        let w=pos.z-f(k.z);
+        let soft=lesser(f(k.ex)-u.abs(),f(k.ey)-v.abs());
+        let maximum=lesser(f(k.blur),f(self.angle as f32)*greater(f(0.0),f(k.ez)-w)+width);
+        let inner=soft.simd_gt(-maximum);
+        if !(live&inner&w.simd_lt(f(k.ez)-bias)).any() {return previous;}
+        let j=k.at as usize;
+        let s=if k.kind==0 {
+            let a=&self.planes[j..j+6];
+            let edge=lesser(a[0].contact(u,v),lesser(a[1].contact(u,v),a[2].contact(u,v)));
+            let top=lesser(a[3].eval(u,v),lesser(a[4].eval(u,v),a[5].eval(u,v)));
+            Silhouette{edge,top,x:u,y:v,tangent:f(k.ez)}
+        } else if k.kind==4 {
+            self.outlines[j].hit(u,v)
+        } else if k.kind==3 {
+            let a=&self.planes[j..j+k.edges as usize];
+            let b=&self.planes[j+k.edges as usize..j+k.edges as usize+k.tops as usize];
+            let mut edge=soft;
+            if a.len()==6 {
+                edge=lesser(edge,lesser(lesser(a[0].eval(u,v),a[1].eval(u,v)),lesser(a[2].eval(u,v),a[3].eval(u,v))));
+                edge=lesser(edge,lesser(a[4].eval(u,v),a[5].eval(u,v)));
+            } else {
+                for p in a {edge=lesser(edge,p.eval(u,v));}
+            }
+            if !(live&edge.simd_gt(-maximum)).any() {return previous;}
+            let mut top=f(k.ez);
+            if b.len()==5 {
+                let left=lesser(b[0].eval(u,v),b[1].eval(u,v));
+                let right=lesser(b[2].eval(u,v),lesser(b[3].eval(u,v),b[4].eval(u,v)));
+                top=lesser(top,lesser(left,right));
+            } else {
+                for p in b {top=lesser(top,p.eval(u,v));}
+            }
+            Silhouette{edge,top,x:u,y:v,tangent:f(k.ez)}
+        } else {
+            match self.curves[j].hit(u,v,k.kind,live,maximum) {
+                Some(sample)=>sample,
+                None=>return previous,
+            }
+        };
+        let delta=lesser(s.top,f(k.ez))-w;
+        let pass=delta.simd_gt(bias)&inner&s.edge.simd_gt(-maximum);
+        if !(live&pass).any() {return previous;}
+        let edge=lesser(s.edge,f(k.half));
+        if !(live&pass&edge.simd_lt(maximum)).any() {
+            return lesser(previous,pass.select(f(1.0-k.cover),f(1.0)));
+        }
+        let distance=greater(f(0.0),lesser(delta,s.tangent-w));
+        let radius=lesser(f(k.blur),root(sq(width)+sq(distance*f(self.angle as f32))));
+        let mut area=disc_cover(edge,radius);
+        let thin=radius.simd_gt(f(k.half));
+        if thin.any() {area-=keep(disc_cover(edge-f(2.0*k.half),radius),thin);}
+        let result=lesser(previous,pass.select(f(1.0)-area*f(k.cover),f(1.0)));
+        let open=live&pass&edge.simd_lt(radius)&edge.simd_gt(-radius)&result.simd_gt(f(0.0));
+        if k.cover>0.0 && open.any() {
+            disc.combine(k,&self.planes,s.x,s.y,edge,radius,area,result,open)
+        } else {result}
+    }
+
+    pub fn visibility(&self,hit:V,normal:V,size:F,fallback:F)->F {
+        let q=self.frame;
+        let l=splat3(single(q.z));
+        let incidence=dot(normal,l);
+        if !incidence.simd_gt(f(0.0)).any() {return fallback;}
+        let offset=sub(hit,splat3(single(q.base)));
+        let x=dot(offset,splat3(single(q.x)));
+        let y=dot(offset,splat3(single(q.y)));
+        let z=dot(offset,l);
+        let mut clearance=f(self.clearance);
+        if self.relative {
+            clearance=greater(clearance,f(1.31e-6)*root(dot(hit,hit))+f(2.32e-7)*root(dot(offset,offset)));
+        }
+        let bias=clearance/greater(f(0.042),incidence);
+        let width=lesser(f(0.46),greater(f(0.000071),f(0.549)*size));
+        let n=f(self.side as f32);
+        let ix=(x*f(self.density)+n*f(0.5)).floor();
+        let iy=(y*f(self.density)+n*f(0.5)).floor();
+        let id=iy*n+ix;
+        let inside=ix.simd_gt(f(-0.5))&ix.simd_lt(n)&iy.simd_gt(f(-0.5))&iy.simd_lt(n)&incidence.simd_gt(f(0.0));
+        let mut pending=inside.to_bitmask();
+        let mut output=fallback;
+        let positions=v(x,y,z);
+        while pending!=0 {
+            let lane=pending.trailing_zeros() as usize;
+            let focus=id[lane];
+            let selected=(id-f(focus)).abs().simd_lt(f(0.5));
+            pending&= !selected.to_bitmask();
+            let key=focus as usize;
+            let cell=&self.items[self.spans[key] as usize..self.spans[key+1] as usize];
+            let live=selected&inside;
+            let mut value=f(1.0);
+            let mut disc=Chords::new();
+            for &j in cell {
+                let k=self.lenses[j as usize];
+                if !(live&(z-f(k.z)).simd_lt(f(k.ez)-bias)).any() {continue;}
+                value=self.blocker(k,positions,width,bias,value,live&value.simd_gt(f(0.0)),&mut disc);
+                if !(live&value.simd_gt(f(0.0))).any() {break;}
+            }
+            output=live.select(value,output);
+        }
+        if self.extent<1.0 {output=mix(fallback,output,f(self.extent));}
+        if self.margin>0.0 {
+            let nearest=f(0.5*self.side as f32*self.gap)-greater(x.abs(),y.abs());
+            let w=smooth(0.0,self.margin,nearest);
+            return w.simd_gt(f(0.999999)).select(output,mix(fallback,output,w));
+        }
+        output
+    }
+}
+
+pub fn hull_visibility(nearby:Option<&ShadowMap>,shared:Option<&ShadowMap>,hit:V,normal:V,size:F)->F {
+    if let Some(local)=nearby {
+        let near=local.visibility(hit,normal,size,f(1.0));
+        if near.simd_gt(f(0.0)).any() {
+            if let Some(other)=shared {return lesser(near,other.visibility(hit,normal,size,f(1.0)));}
+        }
+        return near;
+    }
+    if let Some(other)=shared {return other.visibility(hit,normal,size,f(1.0));}
+    f(1.0)
+}
+
+// Construct both indices from the same unculled forms. A caster outside
+// the worker's primary crop can still intercept a ray toward the star.
+pub struct PilotYard {pub scene:crate::station::Projection,pub nearby:Option<ShadowMap>}
+
+pub fn pilot_yard(c:&Camera,options:Options,window:Window,strategy:u32,light:Pt,angle:f64)->PilotYard {
+    let parts=pilot_forms(c,options);
+    let scene=project_forms(c,options,window,strategy,&parts);
+    let nearby=if parts.is_empty() || scene.cells.is_empty() {None} else {
+        let q=solar_axes(pt(0.0,0.0,0.0),light);
+        Some(shadow_map(&parts,q,640,0.638,-0.253,18.0,angle))
+    };
+    PilotYard{scene,nearby}
+}
+
+pub struct PilotLight<'a> {
+    pub nearby:Option<&'a ShadowMap>,pub shared:Option<&'a ShadowMap>,
+    pub sky:PlanetLight,pub seconds:f32,pub tower:bool,pub drone:bool,
+}
+
+impl<'a> Lighting for PilotLight<'a> {
+    fn shade(&self,_x:i32,_y:i32,s:&Surface,d:V,width:F)->V {
+        let t=keep(s.t,s.skin.simd_gt(f(0.0)));
+        let visible=hull_visibility(self.nearby,self.shared,scale(d,t),unit_v(s.n),width*t);
+        film(s,d,width,visible,self.sky,self.seconds,gray(f(0.0)),self.tower,self.drone)
+    }
+}
+
+// Raster shadow field selected by the alternate non-aperture yard setting.
+// Orthographic coordinates and depth slopes stay binary64 until each write.
+pub struct SunField {
+    pub frame:Axes,pub side:usize,pub density:f64,pub depth:Vec<f32>,
+}
+
+#[derive(Clone,Copy)]
+struct Cut {lo:i32,hi:i32}
+
+impl SunField {
+    fn project(&self,p:Pt)->Pt {
+        pt(dp(p,self.frame.x)*self.density,dp(p,self.frame.y)*self.density,dp(p,self.frame.z))
+    }
+    fn transform(&self,p:Pt)->Pt {
+        let q=self.project(minus(p,self.frame.base));
+        let shift=0.5*self.side as f64;
+        pt(q.x+shift,q.y+shift,q.z)
+    }
+    fn plane(&mut self,p:Pt,u:Pt,v:Pt,cut:Cut) {
+        let det=u.x*v.y-u.y*v.x;
+        if det.abs()<0.013 {return;}
+        let inv=1.0/det;
+        let slope=(u.z*v.y-v.z*u.y)*inv;
+        let rise=(v.z*u.x-u.z*v.x)*inv;
+        let extent=u.y.abs()+v.y.abs();
+        let y0=cut.lo.max((p.y-extent).ceil() as i32);
+        let y1=cut.hi.min((p.y+extent).floor() as i32);
+        for y in y0..y1+1 {
+            let dy=y as f64-p.y;
+            let mut lo=0.0f64;
+            let mut hi=self.side as f64-1.0;
+            for q in [u,v] {
+                if q.y.abs()<1.0e-10 {continue;}
+                let mid=p.x+dy*(q.x/q.y);
+                let width=(det/q.y).abs();
+                lo=lo.max(mid-width);
+                hi=hi.min(mid+width);
+            }
+            let start=p.z+dy*rise-p.x*slope;
+            let row=y as usize*self.side;
+            for x in lo.ceil() as i32..(hi.floor() as i32)+1 {
+                let i=row+x as usize;
+                let z=(start+slope*x as f64) as f32;
+                if self.depth[i]<z {self.depth[i]=z;}
+            }
+        }
+    }
+
+    fn curved(&mut self,s:Form,o:Pt,x:Pt,y:Pt,w:Pt,cut:Cut) {
+        let ball=s.kind==2;
+        let ex=x.x.hypot(w.x);
+        let ey=x.y.hypot(w.y);
+        let a=times(s.u,1.0/s.half.x);
+        let b=times(s.v,1.0/s.half.y);
+        let c=times(s.w,1.0/s.half.z);
+        let h=y.y.abs()+ey;
+        let y0=cut.lo.max((o.y-h).ceil() as i32);
+        let y1=cut.hi.min((o.y+h).floor() as i32);
+        if y0>y1 {return;}
+        let q=self.frame;
+        let u=pt(dp(q.x,a)/self.density,dp(q.x,b)/self.density,dp(q.x,c)/self.density);
+        let v=pt(dp(q.y,a)/self.density,dp(q.y,b)/self.density,dp(q.y,c)/self.density);
+        let z=dp(q.z,b);
+        let d=pt(dp(q.z,a),if ball {z} else {0.0},dp(q.z,c));
+        let inv=1.0/dp(d,d).max(1.0e-25);
+        let end=1.0/if z.abs()>1.0e-18 {z} else {1.0e-18};
+        for j in y0..y1+1 {
+            let dy=j as f64-o.y;
+            let mut lower= -1.0f64;
+            let mut upper=1.0f64;
+            if y.y.abs()>0.0001 {
+                let t=dy/y.y;
+                let span=ey/y.y.abs();
+                lower=lower.max(t-span);
+                upper=upper.min(t+span);
+            }
+            let left=((o.x+(y.x*lower).min(y.x*upper)-ex).ceil() as i32).max(0);
+            let right=((o.x+(y.x*lower).max(y.x*upper)+ex).floor() as i32).min(self.side as i32-1);
+            let init=times(v,dy);
+            let row=j as usize*self.side;
+            for i in left..right+1 {
+                let p=plus(init,times(u,i as f64-o.x));
+                let mid= -dp(d,p)*inv;
+                let nearest=plus(p,times(d,mid));
+                let mut radial=1.0-nearest.x*nearest.x-nearest.z*nearest.z;
+                if ball {radial-=nearest.y*nearest.y;}
+                if radial<=0.0 {continue;}
+                let span=(radial*inv).sqrt();
+                let mut depth=mid+span;
+                if !ball {
+                    let cap= -p.y*end;
+                    depth=depth.min(cap+end.abs());
+                    if depth<mid-span || depth<cap-end.abs() {continue;}
+                }
+                let index=row+i as usize;
+                let depth=(o.z+depth) as f32;
+                if self.depth[index]<depth {self.depth[index]=depth;}
+            }
+        }
+    }
+
+    fn triangle(&mut self,p:Pt,q:Pt,r:Pt,cut:Cut) {
+        let u=minus(q,p);
+        let v=minus(r,p);
+        let det=u.x*v.y-u.y*v.x;
+        if det.abs()<0.01 {return;}
+        let inv=1.0/det;
+        let y0=cut.lo.max(p.y.min(q.y).min(r.y).ceil() as i32);
+        let y1=cut.hi.min(p.y.max(q.y).max(r.y).floor() as i32);
+        let x0=0.max(p.x.min(q.x).min(r.x).ceil() as i32);
+        let x1=(self.side as i32-1).min(p.x.max(q.x).max(r.x).floor() as i32);
+        for y in y0..y1+1 {
+            let row=y as usize*self.side;
+            let dy=y as f64-p.y;
+            for x in x0..x1+1 {
+                let dx=x as f64-p.x;
+                let a=(v.y*dx-v.x*dy)*inv;
+                let b=(-u.y*dx+u.x*dy)*inv;
+                if a< -1.0e-7 || b< -1.0e-7 || a+b>1.0000001 {continue;}
+                let z=(p.z+a*u.z+b*v.z) as f32;
+                let i=row+x as usize;
+                if self.depth[i]<z {self.depth[i]=z;}
+            }
+        }
+    }
+
+    fn hull(&mut self,s:Form,cut:Cut) {
+        let t=s.section;
+        let xdir=[1.0,1.0,1.0,-1.0,-1.0,-1.0,-1.0,1.0];
+        let zdir=[-1.0,1.0,1.0,1.0,1.0,-1.0,-1.0,-1.0];
+        let zero=pt(0.0,0.0,0.0);
+        let mut edge=[[zero;8];2];
+        let mut end=[zero;2];
+        for i in 0..2 {
+            let d=2.0*i as f64-1.0;
+            let c=plus(plus(plus(s.mid,times(s.v,s.half.y*d)),times(s.u,t.ox as f64*s.half.x*d)),
+                       times(s.w,t.oz as f64*s.half.z*d));
+            end[i]=self.transform(c);
+            for j in 0..8 {
+                let trim=(t.cut+t.dc*d as f32) as f64;
+                let side=(j&2)==0;
+                let x=(t.x+t.dx*d as f32) as f64-if side {0.0} else {trim};
+                let z=(t.z+t.dz*d as f32) as f64-if side {trim} else {0.0};
+                let a=times(s.u,xdir[j]*x*s.half.x);
+                let b=times(s.w,zdir[j]*z*s.half.z);
+                edge[i][j]=self.transform(plus(plus(c,a),b));
+            }
+        }
+        for j in 0..8 {
+            let next=(j+1)&7;
+            for i in 0..2 {self.triangle(end[i],edge[i][j],edge[i][next],cut);}
+            self.triangle(edge[0][j],edge[1][j],edge[1][next],cut);
+            self.triangle(edge[0][j],edge[0][next],edge[1][next],cut);
+        }
+    }
+
+    fn raster(&mut self,s:Form,cut:Cut) {
+        let o=self.transform(s.mid);
+        let x=self.project(times(s.u,s.half.x));
+        let y=self.project(times(s.v,s.half.y));
+        let w=self.project(times(s.w,s.half.z));
+        let sx=x.x.abs()+y.x.abs()+w.x.abs();
+        let sy=x.y.abs()+y.y.abs()+w.y.abs();
+        let n=self.side as f64;
+        if o.x+sx<0.0 || o.y+sy<0.0 || o.x-sx>=n || o.y-sy>=n || sx.min(sy)<0.34 {return;}
+        if s.kind==3 {self.hull(s,cut);return;}
+        if s.kind!=0 {
+            self.curved(s,o,x,y,w,cut);
+            return;
+        }
+        let axes=[x,y,w];
+        for i in 0..3 {
+            let normal=axes[i];
+            let sign=if normal.z<0.0 {-1.0} else {1.0};
+            self.plane(plus(o,times(normal,sign)),axes[(i+1)%3],axes[(i+2)%3],cut);
+        }
+    }
+
+    pub fn visibility(&self,hit:V,normal:V,fallback:F)->F {
+        let offset=sub(hit,splat3(single(self.frame.base)));
+        let a=splat3(single(self.frame.x));
+        let b=splat3(single(self.frame.y));
+        let l=splat3(single(self.frame.z));
+        let n=f(self.side as f32);
+        let x=dot(offset,a)*f(self.density as f32)+f(0.5)*n;
+        let y=dot(offset,b)*f(self.density as f32)+f(0.5)*n;
+        let covered=x.simd_gt(f(0.0))&y.simd_gt(f(0.0))&x.simd_lt(n-f(1.0))&y.simd_lt(n-f(1.0));
+        if !covered.any() {return fallback;}
+        let i=lesser(n-f(2.0),greater(f(0.0),x.floor()));
+        let j=lesser(n-f(2.0),greater(f(0.0),y.floor()));
+        let ids=(j*n+i).cast::<i32>().to_array();
+        let gap=(1.0/self.density) as f32;
+        let incidence=greater(f(0.13),dot(normal,l));
+        let sx=dot(normal,a)*f(gap)/incidence;
+        let sy=dot(normal,b)*f(gap)/incidence;
+        let h=dot(offset,l)+f(gap)*(f(0.206)+f(0.105)/incidence);
+        let mut taps=[f(0.0);4];
+        for k in 0..4 {
+            let u=k&1;
+            let v=k>>1;
+            let mut top=[0.0;16];
+            for m in 0..16 {top[m]=self.depth[ids[m] as usize+u+v*self.side];}
+            let target=h+(x-i-f(u as f32))*sx+(y-j-f(v as f32))*sy;
+            taps[k]=sat(f(0.5)+(target-F::from_array(top))*f(2.91/gap));
+        }
+        let lit=mix(mix(taps[0],taps[1],x-i),mix(taps[2],taps[3],x-i),y-j);
+        covered.select(lit,fallback)
+    }
+}
+
+pub fn sun_field(scene:&[Form],frame:Axes,n:usize,density:f64)->SunField {
+    assert!(n>=2 && density>0.0);
+    let mut field=SunField{frame,side:n,density,depth:vec![-1.0e8;n*n]};
+    // Each form touches a consecutive range of 24-row stripes. Merge
+    // adjacent cuts and rasterize once per form in the same source order.
+    for &s in scene {
+        if s.kind==1 && s.half.x*density<0.39 {continue;}
+        let cy=0.5*n as f64+dp(minus(s.mid,frame.base),frame.y)*density;
+        let ey=span_on(s,frame.y)*density;
+        if ey<0.339 || cy+ey<0.0 || cy-ey>=n as f64 {continue;}
+        if n<1000 {
+            let cx=0.5*n as f64+dp(minus(s.mid,frame.base),frame.x)*density;
+            let ex=span_on(s,frame.x)*density;
+            if ex<0.339 || cx+ex<0.0 || cx-ex>=n as f64 {continue;}
+        }
+        let first=0.max((cy-ey-0.001).floor() as i32)/24;
+        let last=(n as i32-1).min((cy+ey+0.001).ceil() as i32)/24;
+        field.raster(s,Cut{lo:first*24,hi:(n as i32-1).min((last+1)*24-1)});
+    }
+    field
+}
+
+// Midpoint hierarchy for moving hulls. Every leaf retains the exact order
+// produced by swapping the first misplaced left and last misplaced right
+// entries. That order decides coplanar ties in a reflected packet.
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct RayBox {pub low:Triple,pub high:Triple}
+
+impl RayBox {
+    fn blank()->RayBox {RayBox{low:[1.0e30;3],high:[-1.0e30;3]}}
+    fn of(s:Form)->RayBox {
+        let a=pt(span_on(s,pt(1.0,0.0,0.0))+0.0025,span_on(s,pt(0.0,1.0,0.0))+0.0025,
+                 span_on(s,pt(0.0,0.0,1.0))+0.0025);
+        RayBox{low:single(minus(s.mid,a)),high:single(plus(s.mid,a))}
+    }
+    fn add(&mut self,other:RayBox) {
+        for j in 0..3 {
+            if other.low[j]<self.low[j] {self.low[j]=other.low[j];}
+            if other.high[j]>self.high[j] {self.high[j]=other.high[j];}
+        }
+    }
+    fn longest(self)->usize {
+        let x=self.high[0]-self.low[0];
+        let y=self.high[1]-self.low[1];
+        let z=self.high[2]-self.low[2];
+        if x>y && x>z {0} else if y>z {1} else {2}
+    }
+    #[inline(always)]
+    fn intersects(self,origin:V,inverse:V,limit:F)->bool {
+        let a=mul(sub(splat3(self.low),origin),inverse);
+        let b=mul(sub(splat3(self.high),origin),inverse);
+        let near=greater(lesser(a.x,b.x),greater(lesser(a.y,b.y),lesser(a.z,b.z)));
+        let far=lesser(greater(a.x,b.x),lesser(greater(a.y,b.y),greater(a.z,b.z)));
+        lesser(far,limit).simd_gt(greater(near,f(0.00072))).any()
+    }
+}
+
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct RayNode {pub bounds:RayBox,pub offset:u32,pub count:u32}
+
+#[derive(Clone,Copy)]
+struct Address {pos:Triple,index:u32}
+
+pub struct RayTree {
+    pub nodes:Vec<RayNode>,pub leaves:Vec<crate::station::Primitive>,pub original:Vec<u32>,
+}
+
+fn midpoint(order:&mut [Address])->usize {
+    let mut centers=RayBox::blank();
+    for q in &*order {centers.add(RayBox{low:q.pos,high:q.pos});}
+    let axis=centers.longest();
+    let pivot=0.5*(centers.low[axis]+centers.high[axis]);
+    let mut lo=0;
+    let mut hi=order.len();
+    while lo<hi {
+        while lo<hi && order[lo].pos[axis]<pivot {lo+=1;}
+        while lo<hi && order[hi-1].pos[axis]>=pivot {hi-=1;}
+        if lo<hi {
+            let item=order[lo];
+            order[lo]=order[hi-1];
+            order[hi-1]=item;
+            lo+=1;
+            hi-=1;
+        }
+    }
+    if lo==0 || lo==order.len() {order.len()/2} else {lo}
+}
+
+#[inline(always)]
+fn inverse_ray(d:F)->F {f(1.0)/copy_sign(greater(d.abs(),f(1.0e-16)),d)}
+
+impl RayTree {
+    fn build(&mut self,scene:&[Form],order:&mut [Address],depth:i32) {
+        let index=self.nodes.len();
+        let mut node=RayNode{bounds:RayBox::blank(),offset:self.leaves.len() as u32,count:0};
+        self.nodes.push(node);
+        if order.len()<=3 || depth>43 {
+            node.count=order.len() as u32;
+            for a in &*order {
+                let s=scene[a.index as usize];
+                node.bounds.add(RayBox::of(s));
+                self.original.push(a.index);
+                self.leaves.push(crate::station::secondary_primitive(s));
+            }
+        } else {
+            let at=midpoint(order);
+            self.build(scene,&mut order[..at],depth+1);
+            let right=self.nodes.len();
+            self.build(scene,&mut order[at..],depth+1);
+            node.bounds=self.nodes[index+1].bounds;
+            node.bounds.add(self.nodes[right].bounds);
+            node.offset=self.nodes.len() as u32;
+        }
+        self.nodes[index]=node;
+    }
+    pub fn intersect(&self,s:&mut Surface,start:V,d:V) {
+        let inverse=v(inverse_ray(d.x),inverse_ray(d.y),inverse_ray(d.z));
+        let mut i=0;
+        while i<self.nodes.len() {
+            let node=self.nodes[i];
+            if !node.bounds.intersects(start,inverse,s.t) {
+                i=if node.count>0 {i+1} else {node.offset as usize};
+                continue;
+            }
+            for j in 0..node.count {
+                crate::station::reflect(s,&self.leaves[(node.offset+j) as usize],start,d);
+            }
+            i+=1;
+        }
+    }
+    pub fn trace(&self,start:V,d:V,limit:F)->Surface {
+        let mut s=crate::station::surface(limit);
+        self.intersect(&mut s,start,d);
+        s
+    }
+}
+
+pub fn ray_tree(scene:&[Form],paired:bool)->RayTree {
+    let mut order=Vec::with_capacity(scene.len());
+    for i in 0..scene.len() {
+        let s=scene[i];
+        if s.half.x>0.0 && s.half.y>0.0 && s.half.z>0.0 {
+            order.push(Address{pos:single(s.mid),index:i as u32});
+        }
+    }
+    let n=order.len();
+    let mut tree=RayTree{nodes:Vec::with_capacity(2*n),leaves:Vec::with_capacity(n),
+                         original:Vec::with_capacity(n)};
+    if n==0 {return tree;}
+    if paired && n>3 {
+        let axis=midpoint(&mut order);
+        tree.build(scene,&mut order[..axis],1);
+        tree.build(scene,&mut order[axis..],1);
+    } else {
+        tree.build(scene,&mut order,if paired {1} else {0});
+    }
+    tree
+}
+
+// A secondary sample is already a footprint in metres at the child hit.
+// Receivers run once, without launching a third ray.
+pub trait Receiver {
+    fn incident(&self,s:&Surface,ray:V,footprint:F,point:V)->V;
+}
+
+#[derive(Clone,Copy)]
+struct MirrorRay {start:V,beam:V}
+
+fn mirror_ray(eye:V,geom:V,beam:V,travel:F,view:V)->MirrorRay {
+    MirrorRay{start:add(add(eye,scale(view,travel)),scale(geom,f(0.00164)+travel*f(0.00000072))),beam}
+}
+
+#[inline(never)]
+fn gather_light<R:Receiver>(tree:&RayTree,receiver:&R,ray:MirrorRay,limit:F,
+                            footprint:F,angle:F,spec:V,shine:F)->V {
+    let child=tree.trace(ray.start,ray.beam,limit);
+    let covered=limit.simd_gt(f(0.0))&child.skin.simd_gt(f(0.0));
+    if !covered.any() {return spec;}
+    let far=greater(f(0.0001),limit);
+    let range=keep(child.t,covered);
+    let point=add(ray.start,scale(ray.beam,range));
+    let width=footprint+range*angle;
+    let light=receiver.incident(&child,ray.beam,width,point);
+    select(covered,blend(spec,light,shine*smooth(1.0,0.69,range/far)),spec)
+}
+
+// Front samples grow upward from the low lane. The second aperture
+// samples grow downward from the high lane, matching the SIMD pair order.
+struct PairOrder {a:[usize;16],b:[usize;16],active:[bool;16],edge:[bool;16]}
+
+impl PairOrder {
+    fn new(lanes:M,extra:M)->PairOrder {
+        let front=lanes.to_bitmask();
+        let back=extra.to_bitmask();
+        let mut active=[false;16];
+        let mut edge=[false;16];
+        let mut a=[0;16];
+        let mut b=[0;16];
+        let mut x=0;
+        let mut y=16;
+        for i in 0..16 {
+            active[i]=((front>>i)&1)!=0;
+            edge[i]=((back>>i)&1)!=0;
+            if active[i] {a[i]=x;x+=1;}
+            if edge[i] {y-=1;b[i]=y;}
+        }
+        PairOrder{a,b,active,edge}
+    }
+    fn pack(&self,lo:F,hi:F)->F {
+        let mut values=[0.0;16];
+        for i in 0..16 {
+            if self.active[i] {values[self.a[i]]=lo[i];}
+            if self.edge[i] {values[self.b[i]]=hi[i];}
+        }
+        F::from_array(values)
+    }
+    fn both(&self,a:V,b:V)->V {
+        v(self.pack(a.x,b.x),self.pack(a.y,b.y),self.pack(a.z,b.z))
+    }
+    fn unpair(&self,x:F,prior:F)->F {
+        let mut out=prior.to_array();
+        for i in 0..16 {
+            if self.active[i] {
+                let first=x[self.a[i]];
+                out[i]=if self.edge[i] {(first+x[self.b[i]])*0.5} else {first};
+            }
+        }
+        F::from_array(out)
+    }
+}
+
+// Rigid, unlaminated surfaces. A separate caller can supply a cached broad
+// lobe after this specular traversal. The opacity of cabin glass is already
+// present in its coating and reflected energy.
+pub fn reflect_light<R:Receiver>(tree:&RayTree,receiver:&R,eye:V,s:&Surface,
+                                 m:Metal,rough:F,film:F,footprint:F,spec:V,
+                                 cached:bool,antialias:bool)->V {
+    if tree.nodes.is_empty() {return spec;}
+    let reflected=sub(m.ray,scale(m.n,f(2.0)*dot(m.n,m.ray)));
+    let (weight,_)=integrate(blend(m.f0,gray(f(0.208)),film*f(0.54)),m.nv,rough);
+    let sharp=if cached {smooth(0.302,0.196,rough+f(0.037)*sat(f(1.0)-f(2.0)*film))}
+              else {smooth(0.427,0.273,rough)};
+    let shine=sharp*smooth(0.039,0.141,max_v(weight)+film*f(0.31))*smooth(1.38,0.46,footprint);
+    let energy=shine*max_v(weight);
+    let shine=shine*smooth(0.00005,0.00018,energy);
+    let lanes=s.skin.simd_gt(f(0.0))&shine.simd_gt(f(0.0001))&dot(reflected,m.n).simd_gt(f(0.001));
+    if !lanes.any() {return spec;}
+    let t=keep(s.t,lanes);
+    let geom=unit_v(s.n);
+    let far=lesser(f(3100.0),f(114.0)/greater(f(0.037),sq(rough)));
+    let width=footprint/greater(f(0.001),t);
+    let scatter=mix(f(0.731),f(0.042),sat(film));
+    let angle=lesser(f(0.025),root(sq(width)+sq(sq(rough)*scatter)));
+    let cosine=dot(m.ray,geom);
+    let resolved=smooth(4.0,1.5,angle/greater(f(0.000001),width));
+    let planar=s.kind.simd_lt(f(0.5))|(s.kind-f(3.0)).abs().simd_lt(f(0.5));
+    let amount=keep(resolved*smooth(0.036,0.097,shine)*smooth(0.015,0.075,-cosine)*
+        smooth(0.051,0.096,energy),lanes&planar&t.simd_gt(f(0.02)));
+    let extra=amount.simd_gt(f(0.0));
+    if !antialias || !extra.any() {
+        let ray=mirror_ray(eye,geom,reflected,t,m.ray);
+        return gather_light(tree,receiver,ray,keep(far,lanes),footprint,angle,spec,shine);
+    }
+    let lateral=cross(geom,m.ray);
+    let axis=select(m.ray.y.abs().simd_lt(f(0.8)),vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0));
+    let e1=unit_v(select(dot(lateral,lateral).simd_gt(f(1.0e-7)),lateral,cross(m.ray,axis)));
+    let e2=cross(m.ray,e1);
+    let pixel=amount*footprint/greater(f(0.0001),t);
+    let step=scale(sub(e2,e1),pixel*f(0.288675135));
+    let first=unit_v(add(m.ray,step));
+    let second=unit_v(sub(m.ray,step));
+    let a=sub(first,scale(m.n,f(2.0)*dot(first,m.n)));
+    let b=sub(second,scale(m.n,f(2.0)*dot(second,m.n)));
+    let ta=t*cosine/lesser(f(-0.001),dot(first,geom));
+    let tb=t*cosine/lesser(f(-0.001),dot(second,geom));
+    let front=mirror_ray(eye,geom,select(extra,a,reflected),extra.select(ta,t),select(extra,first,m.ray));
+    let back=mirror_ray(eye,geom,b,tb,second);
+    if lanes.to_bitmask().count_ones()+extra.to_bitmask().count_ones()<=16 {
+        let order=PairOrder::new(lanes,extra);
+        let ray=MirrorRay{start:order.both(front.start,back.start),beam:order.both(front.beam,back.beam)};
+        let out=gather_light(tree,receiver,ray,order.pack(far,far),order.pack(footprint,footprint),
+                             order.pack(angle,angle),order.both(spec,spec),order.pack(shine,shine));
+        return v(order.unpair(out.x,spec.x),order.unpair(out.y,spec.y),order.unpair(out.z,spec.z));
+    }
+    let a=gather_light(tree,receiver,front,keep(far,lanes),footprint,angle,spec,shine);
+    let b=gather_light(tree,receiver,back,keep(far,extra),footprint,angle,spec,shine);
+    select(extra,scale(add(a,b),f(0.5)),a)
+}
+
+// The surrounding world supplies a radiometric sample at each physical
+// hit. It can include terrain, atmosphere and angularly resolved star disks.
+#[derive(Clone,Copy)]
+pub struct Stellar {
+    pub key:V,pub secondary:V,pub primary_radius:F,pub companion_radius:F,
+    pub main:V,pub fill:V,pub disks:V,pub main_flux:f32,
+}
+
+pub trait Radiance {
+    fn sample(&self,point:V,normal:V,reflected:V,rough:F)->Stellar;
+}
+
+impl Radiance for Stellar {
+    fn sample(&self,_point:V,_normal:V,_reflected:V,_rough:F)->Stellar {*self}
+}
+
+pub struct SurveyLight<'a,R:Radiance> {
+    pub sky:&'a AngularField,pub source:&'a R,pub rays:Option<&'a RayTree>,
+    pub primary:[Option<&'a ShadowMap>;2],pub companion:[Option<&'a ShadowMap>;2],
+    pub eye:V,pub seconds:f32,pub tower:bool,pub drone:bool,pub antialias:bool,
+}
+
+impl<'a,R:Radiance> SurveyLight<'a,R> {
+    fn incident_field(&self,s:&Surface,m:Coating,d:V,point:V,width:F)->(Incident,V) {
+        let n=unit_v(s.n);
+        let visibility=hull_visibility(self.primary[0],self.primary[1],point,n,width);
+        let reflected=sub(d,scale(m.n,f(2.0)*dot(m.n,d)));
+        let sun=self.source.sample(point,n,reflected,m.rough);
+        let mut fill=sun.fill;
+        if (self.companion[0].is_some() || self.companion[1].is_some()) &&
+           (s.skin.simd_gt(f(0.0))&max_v(fill).simd_gt(f(0.0))&dot(m.n,sun.secondary).simd_gt(f(0.0))).any() {
+            fill=scale(fill,hull_visibility(self.companion[0],self.companion[1],point,n,width));
+        }
+        let practical=cockpit(s,m,d,sun.key,visibility,sun.main_flux,self.seconds);
+        let field=Incident{key:sun.key,secondary:sun.secondary,primary_radius:sun.primary_radius,
+            companion_radius:sun.companion_radius,main:sun.main,fill,visibility,
+            irradiance:self.sky.ambient(m.n),specular:self.sky.reflection(reflected,m.n,m.rough,sun.disks)};
+        (field,practical)
+    }
+}
+
+impl<'a,R:Radiance> Receiver for SurveyLight<'a,R> {
+    fn incident(&self,s:&Surface,ray:V,footprint:F,point:V)->V {
+        let m=coating(s,ray,footprint,self.tower,self.drone,true);
+        let (field,practical)=self.incident_field(s,m,ray,point,footprint);
+        survey(m,ray,field,practical,true)
+    }
+}
+
+impl<'a,R:Radiance> Lighting for SurveyLight<'a,R> {
+    fn shade(&self,_x:i32,_y:i32,s:&Surface,d:V,width:F)->V {
+        let t=keep(s.t,s.skin.simd_gt(f(0.0)));
+        let point=add(self.eye,scale(d,t));
+        let footprint=width*t;
+        let m=coating(s,d,footprint,self.tower,self.drone,false);
+        let (mut field,practical)=self.incident_field(s,m,d,point,footprint);
+        if let Some(tree)=self.rays {
+            let plate=metal(m.n,d,m.paint,m.metal,m.rough,m.variance);
+            field.specular=reflect_light(tree,self,self.eye,s,plate,m.rough,m.window,footprint,
+                                         field.specular,false,self.antialias);
+        }
+        survey(m,d,field,practical,false)
+    }
+}
+
+// The scene owner reserves one batch per strip before dispatch. Multiple
+// batches can then render and draw concurrently. Eviction removes only
+// the cache reference, never a worker's in-flight image.
+use std::sync::{Arc,OnceLock};
+use std::sync::atomic::{AtomicBool,Ordering};
+
+struct SharedPicture {
+    key:[f64;29],
+    taken:AtomicBool,
+    picture:OnceLock<Portrait>,
+}
+
+pub struct PortraitCache {items:Vec<Arc<SharedPicture>>,next:usize}
+
+struct Request {point:Point,picture:Arc<SharedPicture>}
+
+pub struct Requests {camera:Camera,items:Vec<Request>}
+
+pub struct ReadyPoints {items:Vec<Request>}
+
+pub trait PortraitBuilder {
+    fn make(&self,q:&Camera)->Portrait;
+}
+
+impl PortraitCache {
+    pub fn new()->PortraitCache {PortraitCache{items:Vec::with_capacity(64),next:0}}
+    fn ticket(&mut self,key:[f64;29])->Arc<SharedPicture> {
+        for entry in &self.items {
+            if entry.key==key {return entry.clone();}
+        }
+        let entry=Arc::new(SharedPicture{key,taken:AtomicBool::new(false),picture:OnceLock::new()});
+        if self.items.len()<64 {
+            self.items.push(entry.clone());
+        } else {
+            self.items[self.next]=entry.clone();
+        }
+        self.next=(self.next+1)&63;
+        entry
+    }
+    pub fn reserve(&mut self,c:&Camera,aperture:Window,by_pixel:bool,observer:i32)->Requests {
+        let mut batch=Requests{camera:*c,items:Vec::new()};
+        if by_pixel {
+            for i in 0..c.count.max(0).min(16) as usize {
+                if let Some(p)=point(c,i,aperture) {
+                    let picture=self.ticket(portrait_key(c,p,observer));
+                    batch.items.push(Request{point:p,picture});
+                }
+            }
+        }
+        batch
+    }
+}
+
+impl Requests {
+    pub fn resolve<B:PortraitBuilder>(mut self,builder:&B)->ReadyPoints {
+        for pass in 0..2 {
+            for entry in &self.items {
+                if pass==0 && entry.picture.taken.swap(true,Ordering::SeqCst) {continue;}
+                let _=entry.picture.picture.get_or_init(|| {
+                    let q=portrait_camera(&self.camera,entry.point);
+                    builder.make(&q)
+                });
+            }
+        }
+        // Keep the frame's ordering for equal-depth ties.
+        for i in 1..self.items.len() {
+            let mut j=i;
+            while j>0 && self.items[j-1].point.before<self.items[j].point.before {
+                self.items.swap(j-1,j);
+                j-=1;
+            }
+        }
+        ReadyPoints{items:self.items}
+    }
+}
+
+impl ReadyPoints {
+    pub fn len(&self)->usize {self.items.len()}
+    pub fn point(&self,i:usize)->Point {self.items[i].point}
+    pub fn portrait(&self,i:usize)->&Portrait {self.items[i].picture.picture.get().unwrap()}
+    pub fn draw(&self,x:i32,y:i32,mut rgb:V,mut depth:F)->(V,F) {
+        for i in 0..self.items.len() {
+            let p=self.items[i].point;
+            if p.bounds.contains_packet(x,y) && f(p.before).simd_lt(depth).any() {
+                let (color,z)=draw_point(p,&self.portrait(i).sum,x,y,rgb,depth);
+                rgb=color;
+                depth=z;
+            }
+        }
+        (rgb,depth)
+    }
+}

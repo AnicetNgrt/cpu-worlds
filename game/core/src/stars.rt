@@ -1,0 +1,830 @@
+// Perihelion point sources. All directions and detector axes share an inertial frame.
+use crate::math::*;
+use core::simd::prelude::*;
+
+const PI: f64 = 3.14159265358979323846;
+const A2: f32 = 0.00145f32 * 0.00145f32;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Sample {
+    pub direction: [f32; 3],
+    pub parsec: f32,
+    pub absolute: f32,
+    pub apparent: f32,
+    pub temperature: f32,
+    pub attenuation: f32,
+    pub energy: [f32; 3],
+    pub support: f32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Response {
+    pub direction: [f32; 3],
+    pub energy: [f32; 3],
+    pub test: f32,
+    pub inverse: f32,
+    pub wing: f32,
+    pub x0: i32,
+    pub y0: i32,
+    pub horizontal: [f32; 4],
+    pub vertical: [f32; 4],
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Detector {
+    pub forward: [f32; 3],
+    pub side: [f32; 3],
+    pub up: [f32; 3],
+    pub focal: f32,
+}
+
+#[inline(always)]
+fn broadcast(a: [f32; 3]) -> V { vec3(a[0], a[1], a[2]) }
+
+#[inline(always)]
+fn greater(a: F, b: F) -> F { a.simd_gt(b).select(a,b) }
+
+#[inline(always)]
+fn smaller(a: F, b: F) -> F { a.simd_lt(b).select(a,b) }
+
+#[inline(always)]
+fn cube(x: F) -> F { x*x*x }
+
+#[inline(always)]
+pub fn aperture(x: F) -> F {
+    let r = x.abs();
+    (cube(greater(f(0.0),f(2.0)-r)) - f(4.0)*cube(greater(f(0.0),f(1.0)-r))) * f(1.0/6.0)
+}
+
+#[inline(always)]
+fn wing_factor(inv: f32) -> f32 { (A2/(PI as f32))*(1.0+A2*inv) }
+
+#[inline(always)]
+fn accumulate(sum: V, energy: [f32; 3], core: F, c2: F, inverse: f32, factor: f32) -> V {
+    let wing = f(factor)*smooth(1.0,0.75,c2*f(inverse))/sq(f(A2)+c2);
+    add(sum,scale(broadcast(energy),f(0.985)*core+f(0.015)*wing))
+}
+
+// All SIMD decisions are packet-wide. Keep the optical scattering contribution
+// even outside the central B-spline, where it is often the only signal.
+#[inline]
+pub fn points(d: V, cone: F, samples: &[Sample], ids: &[u32], eye: Option<Detector>) -> V {
+    let mut sum = gray(f(0.0));
+    if ids.is_empty() { return sum; }
+    let mut focal = 0.0f32;
+    let mut rho = 0.0f32;
+    let mut forward = sum;
+    let mut side = sum;
+    let mut up = sum;
+    if let Some(camera) = eye {
+        focal = camera.focal;
+        rho = 2.829/focal;
+        forward = broadcast(camera.forward);
+        side = broadcast(camera.side);
+        up = broadcast(camera.up);
+    }
+    let projective = focal>245.0;
+    let front = greater(f(0.00001),dot(d,forward));
+    let inv_radial = f(1.0)/(f(1.0e-8)+sq(f(1.46)*cone));
+    for &id in ids {
+        let star = &samples[id as usize];
+        let direction = broadcast(star.direction);
+        let dif = sub(d,direction);
+        let c2 = dot(dif,dif);
+        let support = star.support.max(rho);
+        let support2 = support*support;
+        if c2.simd_lt(f(support2)).any() {
+            let core = if projective {
+                let z = greater(f(0.00001),dot(direction,forward));
+                let s = f(focal)/z;
+                let parallel = sub(dif,scale(d,dot(dif,forward)/front));
+                let x = dot(parallel,side)*s;
+                let y = dot(parallel,up)*s;
+                aperture(x)*aperture(y)*(sq(s)/z)
+            } else {
+                let shape = sq(sq(f(1.0)+c2*inv_radial));
+                (f(0.954929659)*inv_radial)/shape*smooth(1.0,0.7,c2*f(1.0/support2))
+            };
+            let inv = 1.0/(star.support*star.support);
+            sum = accumulate(sum,star.energy,core,c2,inv,wing_factor(inv));
+        }
+    }
+    sum
+}
+
+#[inline(always)]
+fn response_row(star: &Response, x: i32, y: i32) -> F {
+    let k = I::from_array([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15])+I::splat(x-star.x0);
+    let h = star.horizontal;
+    let mut row = k.simd_eq(I::splat(0)).select(f(h[0]),f(0.0));
+    row = k.simd_eq(I::splat(1)).select(f(h[1]),row);
+    row = k.simd_eq(I::splat(2)).select(f(h[2]),row);
+    row = k.simd_eq(I::splat(3)).select(f(h[3]),row);
+    row*f(star.vertical[(y-star.y0) as usize])
+}
+
+#[inline]
+pub fn plate(d: V, x: i32, y: i32, responses: &[Response], ids: &[u32]) -> V {
+    let mut sum = gray(f(0.0));
+    for &id in ids {
+        let s = &responses[id as usize];
+        let dif = sub(d,broadcast(s.direction));
+        let c2 = dot(dif,dif);
+        let reaches = (y.wrapping_sub(s.y0) as u32) < 4u32 && s.x0<x+16 && s.x0+4>x;
+        if reaches || c2.simd_lt(f(s.test)).any() {
+            let core = if reaches { response_row(s,x,y) } else { f(0.0) };
+            sum = accumulate(sum,s.energy,core,c2,s.inverse,s.wing);
+        }
+    }
+    sum
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Window {
+    pub left: i32, pub right: i32, pub top: i32, pub bottom: i32,
+    pub width: i32, pub height: i32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Projection {
+    pub horizontal: [f64; 3],
+    pub vertical: [f64; 3],
+    pub forward: [f64; 3],
+    pub determinant: f64,
+    pub focal: f64,
+    pub bounds: Window,
+    pub detector_focal: f32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Span {
+    pub x0: i32, pub x1: i32, pub y0: i32, pub y1: i32, pub star: u32,
+}
+
+type D = [f64; 3];
+#[inline(always)]
+fn wide(a: [f32; 3]) -> D { [a[0] as f64,a[1] as f64,a[2] as f64] }
+#[inline(always)]
+fn narrow(a: D) -> [f32; 3] { [a[0] as f32,a[1] as f32,a[2] as f32] }
+#[inline(always)]
+fn dot64(a: D, b: D) -> f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
+#[inline(always)]
+fn length(a: D) -> f64 { dot64(a,a).sqrt() }
+#[inline(always)]
+fn scale64(a: D, s: f64) -> D { [a[0]*s,a[1]*s,a[2]*s] }
+#[inline(always)]
+fn add64(a: D, b: D) -> D { [a[0]+b[0],a[1]+b[1],a[2]+b[2]] }
+#[inline(always)]
+fn cross64(a: D, b: D) -> D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+#[inline(always)]
+fn unit(a: D) -> D { scale64(a,1.0/length(a)) }
+
+// Source axes in f64 keep time-dependent rotation errors out of the stellar plate.
+pub fn projection64(side: D, up: D, forward: D, focal: f64, detector_focal: f32,
+                    bounds: Window) -> Option<Projection> {
+    let b = bounds;
+    if !(detector_focal>=256.0 && detector_focal<500000.0 && focal>0.0) ||
+       b.left%16!=0 || b.right%16!=0 || b.left<0 || b.right>b.width ||
+       b.top<0 || b.bottom>b.height || b.right<=b.left || b.bottom<=b.top ||
+       b.width>4096 || b.height>4096 { return None; }
+    let determinant = dot64(side,cross64(up,forward));
+    if !((determinant.abs()-1.0).abs()<0.001) { return None; }
+    let inv = 1.0/determinant;
+    let h = scale64(cross64(up,forward),inv);
+    let v0 = scale64(cross64(forward,side),inv);
+    let w = scale64(cross64(side,up),inv);
+    if length(h)>1.001 || length(v0)>1.001 || length(w)>1.001 { return None; }
+    Some(Projection { horizontal:h,vertical:v0,forward:w,determinant,focal,bounds,detector_focal })
+}
+
+pub fn projection(eye: Detector, bounds: Window) -> Option<Projection> {
+    projection64(wide(eye.side),wide(eye.up),wide(eye.forward),eye.focal as f64,eye.focal,bounds)
+}
+
+fn weights(centre: f64) -> (i32,[f32;4]) {
+    let pixel = centre.floor();
+    let t = centre-pixel;
+    let u = 1.0-t;
+    let w = [(u*u*u/6.0) as f32,((4.0+t*t*(3.0*t-6.0))/6.0) as f32,
+             ((4.0+u*u*(3.0*u-6.0))/6.0) as f32,(t*t*t/6.0) as f32];
+    ((pixel as i32)-1,w)
+}
+
+pub fn response(star: Sample, p: Projection) -> Response {
+    let rho = star.support.max(2.829/(p.focal as f32));
+    let inverse = 1.0/(star.support*star.support);
+    let d = unit(wide(star.direction));
+    let front = 0.00001f64.max(dot64(p.forward,d));
+    let s = p.focal/front;
+    let (x0,horizontal) = weights(0.5*((p.bounds.width-1) as f64)+s*dot64(p.horizontal,d));
+    let (y0,mut vertical) = weights(0.5*((p.bounds.height-1) as f64)-s*dot64(p.vertical,d));
+    let peak = (s*s/(p.determinant.abs()*front)) as f32;
+    for i in 0..4 { vertical[i] *= peak; }
+    Response { direction:star.direction,energy:star.energy,test:rho*rho,inverse,
+               wing:wing_factor(inverse),x0,y0,horizontal,vertical }
+}
+
+pub struct Tiles {
+    pub bounds: Window,
+    pub stride: usize,
+    pub spans: Vec<Span>,
+    pub offsets: Vec<u32>,
+    pub ids: Vec<u32>,
+    pub responses: Vec<Response>,
+    pub calibrated: bool,
+}
+
+fn endpoint(a: D, w: D, low: f32, high: f32) -> f32 {
+    let l = length(add64(a,scale64(w,-(low as f64))));
+    let h = length(add64(a,scale64(w,-(high as f64))));
+    l.max(h) as f32
+}
+
+// Each lane is the enclosing chord ball of a group of sixteen nearby
+// sources. The stable Morton permutation is shared across all views.
+#[derive(Clone, Copy)]
+pub struct Balls { pub direction: V, pub support: F }
+
+pub struct Groups {
+    pub order: Vec<u32>,
+    pub clusters: Vec<Balls>,
+}
+
+fn spread(mut x: u32) -> u32 {
+    x = (x|(x<<8))&0x00ff00ff;
+    x = (x|(x<<4))&0x0f0f0f0f;
+    x = (x|(x<<2))&0x33333333;
+    (x|(x<<1))&0x55555555
+}
+
+pub fn groups(samples: &[Sample]) -> Groups {
+    let n = samples.len();
+    let mut keys = Vec::with_capacity(n);
+    let mut order = Vec::with_capacity(n);
+    for i in 0..n {
+        let d = samples[i].direction;
+        let k = cell(d[0],d[1],d[2]);
+        let morton = (((k/FACE) as u32)<<18) | spread((k%SIDE) as u32)
+                   | (spread(((k%FACE)/SIDE) as u32)<<1);
+        keys.push(morton);
+        order.push(i as u32);
+    }
+    // The highest face bit is bit 20. Three stable byte passes are enough.
+    let mut spare = vec![0u32;n];
+    for pass in 0..3 {
+        let mut next = [0usize;256];
+        for &key in &keys { next[((key>>(pass*8))&255u32) as usize] += 1; }
+        let mut base = 0usize;
+        for i in 0..256 {
+            let count = next[i];
+            next[i] = base;
+            base += count;
+        }
+        for &id in &order {
+            let k = ((keys[id as usize]>>(pass*8))&255u32) as usize;
+            spare[next[k]] = id;
+            next[k] += 1;
+        }
+        core::mem::swap(&mut order,&mut spare);
+    }
+    let mut clusters = Vec::new();
+    let mut base = 0usize;
+    while base<n {
+        let mut x = [0.0f32;16];
+        let mut y = [0.0f32;16];
+        let mut z = [0.0f32;16];
+        let mut support = [0.0f32;16];
+        for lane in 0..16 {
+            let first = base+lane*16;
+            if first>=n { break; }
+            let last = (first+16).min(n);
+            let mut sum = [0.0f64;3];
+            for i in first..last {
+                sum = add64(sum,wide(samples[order[i] as usize].direction));
+            }
+            let p = if length(sum)>0.1 { unit(sum) }
+                    else { wide(samples[order[first] as usize].direction) };
+            let mut radius = 0.0f64;
+            for i in first..last {
+                let star = &samples[order[i] as usize];
+                let dif = add64(wide(star.direction),scale64(p,-1.0));
+                radius = radius.max(length(dif)+star.support as f64);
+            }
+            x[lane] = p[0] as f32;
+            y[lane] = p[1] as f32;
+            z[lane] = p[2] as f32;
+            support[lane] = radius as f32;
+        }
+        let direction = v(F::from_array(x),F::from_array(y),F::from_array(z));
+        clusters.push(Balls {direction,support:F::from_array(support)});
+        base += 256;
+    }
+    Groups {order,clusters}
+}
+
+fn visible(g: &Groups, h: V, t: V, w: V, dx: F, dy: F, xlo: f32, xhi: f32,
+           ylo: f32, yhi: f32, focal: f32) -> Vec<u32> {
+    let swell = f((2.829/focal-0.0031).max(0.0)+0.000008);
+    // A bit set restores catalogue order before the per-source projection.
+    let mut flags = vec![0u64;(g.order.len()+63)/64];
+    let mut base = 0usize;
+    for ball in &g.clusters {
+        let ex = ball.support+swell;
+        let sz = dot(ball.direction,w);
+        let sy = dot(ball.direction,t);
+        let sx = dot(ball.direction,h);
+        let px = ex*dx;
+        let py = ex*dy;
+        let hit = (f(1.001)*ex+sz).simd_gt(f(0.0)) & ball.support.simd_gt(f(0.0))
+                & (sx+px).simd_gt(sz*f(xlo)) & (sx-px).simd_lt(sz*f(xhi))
+                & (sy+py).simd_gt(sz*f(ylo)) & (sy-py).simd_lt(sz*f(yhi));
+        let mut bits = hit.to_bitmask();
+        while bits!=0 {
+            let start = base+16*(bits.trailing_zeros() as usize);
+            let end = (start+16).min(g.order.len());
+            for i in start..end {
+                let id = g.order[i] as usize;
+                flags[id/64] |= 1u64<<(id%64);
+            }
+            bits &= bits-1;
+        }
+        base += 256;
+    }
+    let mut subset = Vec::new();
+    for i in 0..flags.len() {
+        let mut bits = flags[i];
+        while bits!=0 {
+            subset.push((i as u32)*64+bits.trailing_zeros());
+            bits &= bits-1;
+        }
+    }
+    subset
+}
+
+// Each SIMD lane here is a distinct source. Traverse in catalogue order so
+// no post-sort or permutation is needed before writing the packet lists.
+fn project_samples(samples: &[Sample], p: Projection, groups: Option<&Groups>) -> Vec<Span> {
+    let b = p.bounds;
+    let focal = p.detector_focal;
+    let mid_x = (b.width as f32)*0.5;
+    let mid_y = (b.height as f32)*0.5;
+    let xlo = (b.left as f32-mid_x)/focal;
+    let xhi = (b.right as f32-mid_x)/focal;
+    let ylo = (mid_y-b.bottom as f32)/focal;
+    let yhi = (mid_y-b.top as f32)/focal;
+    let dx = f(endpoint(p.horizontal,p.forward,xlo,xhi));
+    let dy = f(endpoint(p.vertical,p.forward,ylo,yhi));
+    let h = broadcast(narrow(p.horizontal));
+    let t = broadcast(narrow(p.vertical));
+    let w = broadcast(narrow(p.forward));
+    let mut subset = Vec::new();
+    let mut length = samples.len();
+    if let Some(g) = groups {
+        subset = visible(g,h,t,w,dx,dy,xlo,xhi,ylo,yhi,focal);
+        length = subset.len();
+    }
+    let mut result = Vec::new();
+    let mut base = 0usize;
+    while base<length {
+        let n = (length-base).min(16);
+        let mut x = [0.0f32;16];
+        let mut y = [0.0f32;16];
+        let mut z = [0.0f32;16];
+        let mut r = [0.0f32;16];
+        for i in 0..n {
+            let id = if subset.is_empty() { base+i } else { subset[base+i] as usize };
+            let s = &samples[id];
+            x[i] = s.direction[0];
+            y[i] = s.direction[1];
+            z[i] = s.direction[2];
+            r[i] = s.support;
+        }
+        let d = v(F::from_array(x),F::from_array(y),F::from_array(z));
+        let sz = dot(d,w);
+        let sy = dot(d,t);
+        let reach = greater(f(2.829/focal),F::from_array(r))+f(0.000004);
+        let py = reach*dy;
+        let hit = sz.simd_gt(f(0.0)) & (sy+py).simd_gt(sz*f(ylo)) & (sy-py).simd_lt(sz*f(yhi));
+        if hit.any() {
+            let sx = dot(d,h);
+            let px = reach*dx;
+            let keep = hit & (sx+px).simd_gt(sz*f(xlo)) & (sx-px).simd_lt(sz*f(xhi));
+            let mut mask = keep.to_bitmask();
+            if mask!=0 {
+                let s = f(focal)/greater(f(0.001),sz);
+                let x0 = greater(f(b.left as f32),f(mid_x)+(sx-px)*s).cast::<i32>().to_array();
+                let x1 = smaller(f((b.right-1) as f32),f(mid_x)+(sx+px)*s).cast::<i32>().to_array();
+                let y0 = greater(f(b.top as f32),f(mid_y)-(sy+py)*s).cast::<i32>().to_array();
+                let y1 = smaller(f((b.bottom-1) as f32),f(mid_y)-(sy-py)*s).cast::<i32>().to_array();
+                while mask!=0 {
+                    let j = mask.trailing_zeros() as usize;
+                    if x0[j]<=x1[j] && y0[j]<=y1[j] {
+                        let star = if subset.is_empty() { (base+j) as u32 } else { subset[base+j] };
+                        result.push(Span { x0:(x0[j]-b.left)/16,x1:(x1[j]-b.left)/16,
+                            y0:y0[j]-b.top,y1:y1[j]-b.top,star });
+                    }
+                    mask &= mask-1;
+                }
+            }
+        }
+        base += n;
+    }
+    result
+}
+
+// Count then scatter in source order. The CSR table stores indices into
+// the compact response list for plate mode and original sample IDs otherwise.
+pub fn build(samples: &[Sample], p: Projection, calibrated: bool) -> Option<Tiles> {
+    build_with(samples,p,calibrated,None)
+}
+
+pub fn build_grouped(samples: &[Sample], g: &Groups, p: Projection, calibrated: bool) -> Option<Tiles> {
+    if samples.len()!=g.order.len() { return None; }
+    build_with(samples,p,calibrated,Some(g))
+}
+
+fn build_with(samples: &[Sample], p: Projection, calibrated: bool, groups: Option<&Groups>) -> Option<Tiles> {
+    let b = p.bounds;
+    if samples.len()>u32::MAX as usize || b.left<0 || b.top<0 || b.left%16!=0 ||
+       b.right%16!=0 || b.right<=b.left || b.bottom<=b.top || b.right>b.width ||
+       b.bottom>b.height || b.width>4096 || b.height>4096 ||
+       !(p.detector_focal>=256.0 && p.detector_focal<500000.0) { return None; }
+    let stride = ((b.right-b.left)/16) as usize;
+    let cells = stride*((b.bottom-b.top) as usize);
+    let mut offsets = vec![0u32;cells+1];
+    let spans = project_samples(samples,p,groups);
+    let mut total = 0usize;
+    for s in &spans {
+        let dx = (s.x1-s.x0+1) as usize;
+        total += dx*((s.y1-s.y0+1) as usize);
+        if total>u32::MAX as usize { return None; }
+        for y in s.y0..s.y1+1 {
+            let base = (y as usize)*stride+1;
+            for x in s.x0..s.x1+1 { offsets[base+x as usize] += 1; }
+        }
+    }
+    for j in 0..cells {
+        let prev = offsets[j];
+        offsets[j+1] += prev;
+    }
+    let mut next = offsets.clone();
+    let mut ids = vec![0u32;total];
+    let mut responses = Vec::new();
+    for j in 0..spans.len() {
+        let s = spans[j];
+        let id = if calibrated {
+            responses.push(response(samples[s.star as usize],p));
+            j as u32
+        } else { s.star };
+        for y in s.y0..s.y1+1 {
+            let base = (y as usize)*stride;
+            for x in s.x0..s.x1+1 {
+                let k = base+x as usize;
+                ids[next[k] as usize] = id;
+                next[k] += 1;
+            }
+        }
+    }
+    Some(Tiles { bounds:b,stride,spans,offsets,ids,responses,calibrated })
+}
+
+#[inline]
+pub fn render(t: &Tiles, samples: &[Sample], eye: Detector, d: V, cone: F, x: i32, y: i32) -> V {
+    let address = ((x-t.bounds.left)/16) as usize+((y-t.bounds.top) as usize)*t.stride;
+    let ids = &t.ids[t.offsets[address] as usize..t.offsets[address+1] as usize];
+    if t.calibrated { plate(d,x,y,&t.responses,ids) }
+    else { points(d,cone,samples,ids,Some(eye)) }
+}
+
+// Typed counterpart of the assembly packet ABI. The unused table can be empty.
+pub fn packets(input: &[f32], output: &mut [f32], offsets: &[u32], ids: &[u32],
+               samples: &[Sample], responses: &[Response], x0: i32, y0: i32,
+               stride: usize, mode: u32, detector: Detector) -> bool {
+    if mode>2 || stride==0 || input.len()%64!=0 { return false; }
+    let count = input.len()/64;
+    if output.len()<count*48 || offsets.len()<=count { return false; }
+    for i in 0..count {
+        let a = offsets[i] as usize;
+        let b = offsets[i+1] as usize;
+        if a>b || b>ids.len() { return false; }
+        let index = &ids[a..b];
+        let j = 64*i;
+        let d = v(F::from_slice(&input[j..]),F::from_slice(&input[j+16..]),F::from_slice(&input[j+32..]));
+        let sum = if mode==2 {
+            let x = x0+16*((i%stride) as i32);
+            let y = y0+(i/stride) as i32;
+            plate(d,x,y,responses,index)
+        } else {
+            let eye = if mode==1 { Some(detector) } else { None };
+            points(d,F::from_slice(&input[j+48..]),samples,index,eye)
+        };
+        let k = 48*i;
+        sum.x.copy_to_slice(&mut output[k..]);
+        sum.y.copy_to_slice(&mut output[k+16..]);
+        sum.z.copy_to_slice(&mut output[k+32..]);
+    }
+    true
+}
+
+// Same clamping and round-to-nearest-even contract as packRGB. Use this only
+// to pack an already developed colour or inspect a linear stellar contribution.
+pub fn pack_rgb(color: V) -> [u8;48] {
+    let r = (sat(color.x)*f(255.0)).to_array();
+    let g = (sat(color.y)*f(255.0)).to_array();
+    let b = (sat(color.z)*f(255.0)).to_array();
+    let mut result = [0u8;48];
+    for i in 0..16 {
+        result[i*3] = r[i].round_ties_even() as u8;
+        result[i*3+1] = g[i].round_ties_even() as u8;
+        result[i*3+2] = b[i].round_ties_even() as u8;
+    }
+    result
+}
+
+const LIMIT: f64 = 7.96;
+struct Random { bits: u64 }
+impl Random {
+    fn uniform(&mut self) -> f64 {
+        let mut b = self.bits;
+        b ^= b>>12;
+        b ^= b<<25;
+        b ^= b>>27;
+        self.bits = b;
+        ((b.wrapping_mul(2685821657736338717u64)>>11) as f64)*(1.0/9007199254740992.0)
+    }
+
+    fn signed(&mut self) -> f64 { 2.0*self.uniform()-1.0 }
+
+    fn normal(&mut self) -> f64 {
+        (self.uniform()+self.uniform()+self.uniform()+self.uniform()-2.0)*1.7320508075688772
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Candidate { p: D, absolute: f64, temperature: f64, radius: f64 }
+
+struct Survey {
+    pole: D, along: D, center: D,
+    pending: [Candidate;16],
+    count: usize,
+    objects: Vec<Sample>,
+}
+
+fn colour(wavelength: f64, temperature: f64) -> f64 {
+    let a = 1.438776877e7/wavelength;
+    (a/5800.0).exp_m1()/(a/temperature).exp_m1()
+}
+
+impl Survey {
+    fn accept(&mut self, c: Candidate, integrated: f64) {
+        let z = c.p[2].abs()/114.0;
+        let height = if z<1.0e-6 { 1.0 } else { -(-z).exp_m1()/z };
+        let dust = 1.086*integrated+0.00079*(c.radius-1380.0).max(0.0)*height;
+        let apparent = c.absolute+5.0*(0.1*c.radius).log10()+dust;
+        if apparent>=LIMIT { return; }
+        let p = add64(add64(scale64(self.center,c.p[0]),scale64(self.along,c.p[1])),scale64(self.pole,c.p[2]));
+        let d = scale64(p,1.0/c.radius);
+        let green = colour(550.0,c.temperature);
+        let red = colour(627.0,c.temperature)/green*(0.178*dust).exp();
+        let blue = colour(462.0,c.temperature)/green*(-0.30*dust).exp();
+        let magnitude = 10.0f64.powf(-0.4*apparent);
+        // The photometric zero point is a float constant in the source.
+        let flux = (2.32e-5f32 as f64)*magnitude/(0.2126*red+0.7152+0.0722*blue);
+        let extent = 0.0031+0.0055*(magnitude*7.0).sqrt().min(1.0);
+        self.objects.push(Sample {
+            direction:narrow(d), parsec:c.radius as f32, absolute:c.absolute as f32,
+            apparent:apparent as f32, temperature:c.temperature as f32,
+            attenuation:dust as f32, energy:narrow([red*flux,flux,blue*flux]),
+            support:extent as f32,
+        });
+    }
+
+    fn flush(&mut self) {
+        if self.count==0 { return; }
+        let mut x = [0.0f32;16];
+        let mut y = [0.0f32;16];
+        let mut z = [0.0f32;16];
+        let mut reach = [0.0f32;16];
+        for i in 0..self.count {
+            let c = self.pending[i];
+            x[i] = (-c.p[0]/c.radius) as f32;
+            y[i] = ( c.p[1]/c.radius) as f32;
+            z[i] = ( c.p[2]/c.radius) as f32;
+            reach[i] = (0.001*c.radius) as f32;
+        }
+        let look = v(F::from_array(x),F::from_array(y),F::from_array(z));
+        let column = crate::nearby::column(look,F::from_array(reach)).to_array();
+        for i in 0..self.count {
+            let c = self.pending[i];
+            self.accept(c,column[i] as f64);
+        }
+        self.count = 0;
+    }
+
+    fn append(&mut self, p: D, absolute: f64, temperature: f64) {
+        let radius = length(p);
+        if radius<1.10 || absolute+5.0*(0.1*radius).log10()>=LIMIT { return; }
+        self.pending[self.count] = Candidate { p,absolute,temperature,radius };
+        self.count += 1;
+        if self.count==16 { self.flush(); }
+    }
+}
+
+// Generate the entire deterministic survey, including open associations.
+// The foreground column is evaluated in packets of sixteen distinct stars.
+pub fn census() -> Vec<Sample> {
+    let pole = unit([-0.471,1.0,-0.101]);
+    let along = unit(cross64(pole,[0.008,0.104,1.0]));
+    let mut random = Random { bits:0x9ca76b15e6948f35u64 };
+    let zero = Candidate { p:[0.0;3],absolute:0.0,temperature:0.0,radius:0.0 };
+    let mut survey = Survey {
+        pole,along,center:cross64(along,pole),
+        pending:[zero;16],count:0,objects:Vec::with_capacity(55000),
+    };
+    for bin in -5i32..13 {
+        let m = bin as f64;
+        let density = if m<0.0 { 0.00010*(1.48*m).exp() }
+                      else if m<5.0 { 0.00010*(0.705*m).exp() }
+                      else { 0.0034*(0.16*(m-5.0)).exp() };
+        let radius = 10.0*10.0f64.powf((LIMIT-m+0.5)/5.0);
+        let count = (4.0*PI/3.0*radius*radius*radius*density+random.uniform()) as usize;
+        for _j in 0..count {
+            let angle = random.uniform()*2.0*PI;
+            let z = random.signed();
+            let r = radius*random.uniform().cbrt();
+            let h = r*(1.0-z*z).max(0.0).sqrt();
+            let p = [h*angle.cos(),h*angle.sin(),z*r];
+            let mag = m+0.5*random.signed();
+            let chance = if mag < -2.0 { 0.19 } else { 0.68 };
+            let giant = mag<2.8 && random.uniform()<chance;
+            let height = if giant {
+                if mag < -2.0 { 120.0 } else { 284.0 }
+            } else { (120.0+48.0*mag).clamp(54.0,327.0) };
+            if random.uniform()<(-(p[2]+21.0).abs()/height).exp() {
+                let temperature = if giant {
+                    4450.0+mag*197.0+random.normal()*426.0
+                } else {
+                    let slope = if mag<0.5 { 0.163 } else { 0.105 };
+                    5770.0*((4.83-mag)*slope+random.normal()*0.045).exp()
+                };
+                survey.append(p,mag,temperature.clamp(2820.0,39700.0));
+            }
+        }
+    }
+    for _group in 0..118 {
+        let phi = random.uniform()*2.0*PI;
+        let r = 78.0+random.uniform().sqrt()*1280.0;
+        let center = [r*phi.cos(),r*phi.sin(),random.normal()*71.0-21.0];
+        let width = 0.78+4.0*random.uniform();
+        let count = 28+(295.0*random.uniform()) as usize;
+        let turnoff = -4.0+random.uniform()*5.0;
+        for _i in 0..count {
+            let delta = [random.normal(),random.normal(),random.normal()];
+            let mag = 5.0+(0.001+random.uniform()*0.999).ln()*1.65;
+            if mag>=turnoff {
+                let size = width*(0.58+1.6*random.uniform());
+                survey.append(add64(center,scale64(delta,size)),mag,5900.0*((4.9-mag)*0.157).exp());
+            }
+        }
+    }
+    survey.flush();
+    survey.objects
+}
+
+const SIDE: usize = 288;
+const FACE: usize = SIDE*SIDE;
+const REACH: f32 = 0.00825;
+
+pub struct Index {
+    pub offsets: Vec<u32>,
+    pub ids: Vec<u32>,
+}
+
+#[inline(always)]
+fn bin(x: f32) -> usize {
+    (((x+1.0)*144.0) as i32).clamp(0,287) as usize
+}
+
+#[inline]
+pub fn cell(x: f32, y: f32, z: f32) -> usize {
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let (face,u,vv,k) = if ay>ax && ay>=az {
+        (2+(y<0.0) as usize,z,x,ay)
+    } else if az>ax && az>ay {
+        (4+(z<0.0) as usize,x,y,az)
+    } else {
+        ((x<0.0) as usize,y,z,ax)
+    };
+    face*FACE+bin(vv/k)*SIDE+bin(u/k)
+}
+
+fn visit(s: &Sample, id: u32, cursor: &mut [u32], ids: &mut [u32], fill: bool) {
+    let coord = s.direction;
+    let bound = REACH+s.support+0.00002;
+    let radius = bound+1.415/(SIDE as f32);
+    for axis in 0..3 {
+        let k = coord[axis].abs();
+        if k<0.577349-bound { continue; }
+        let face = axis*2+(coord[axis]<0.0) as usize;
+        let u = coord[(axis+1)%3]/k;
+        let vv = coord[(axis+2)%3]/k;
+        let x = bound*(1.0+u.abs())/(k-bound);
+        let y = bound*(1.0+vv.abs())/(k-bound);
+        if u-x>1.0 || u+x < -1.0 || vv-y>1.0 || vv+y < -1.0 { continue; }
+        let x0 = bin(u-x);
+        let x1 = bin(u+x);
+        let y0 = bin(vv-y);
+        let y1 = bin(vv+y);
+        for j in y0..y1+1 {
+            for i in x0..x1+1 {
+                let a = (i as f32+0.5)*(2.0/(SIDE as f32))-1.0;
+                let b = (j as f32+0.5)*(2.0/(SIDE as f32))-1.0;
+                let den = 1.0/(1.0+a*a+b*b).sqrt();
+                let delta = den-k;
+                let t = a*den-u*k;
+                let w = b*den-vv*k;
+                if delta*delta+t*t+w*w<=radius*radius {
+                    let p = face*FACE+j*SIDE+i;
+                    if fill {
+                        ids[cursor[p] as usize] = id;
+                        cursor[p] += 1;
+                    } else { cursor[p+1] += 1; }
+                }
+            }
+        }
+    }
+}
+
+pub fn index(samples: &[Sample]) -> Index {
+    let cells = 6*FACE;
+    let mut offsets = vec![0u32;cells+1];
+    let mut ids = Vec::new();
+    for s in samples { visit(s,0,&mut offsets,&mut ids,false); }
+    for i in 0..cells {
+        let count = offsets[i];
+        offsets[i+1] += count;
+    }
+    let mut cursor = offsets.clone();
+    ids.resize(offsets[cells] as usize,0u32);
+    for i in 0..samples.len() { visit(&samples[i],i as u32,&mut cursor,&mut ids,true); }
+    Index { offsets,ids }
+}
+
+// Each cell is already sorted. A 16-way union gives the exact catalogue
+// order without sorting another copy of every overlapping cell's list.
+fn broad(t: &Index, samples: &[Sample], d: V, cone: F, eye: Option<Detector>) -> V {
+    let mut first = [0usize;16];
+    let mut last = [0usize;16];
+    let x = d.x.to_array();
+    let y = d.y.to_array();
+    let z = d.z.to_array();
+    let mut previous = 6*FACE;
+    let mut n = 0usize;
+    for lane in 0..16 {
+        let k = cell(x[lane],y[lane],z[lane]);
+        if k!=previous {
+            first[n] = t.offsets[k] as usize;
+            last[n] = t.offsets[k+1] as usize;
+            previous = k;
+            n += 1;
+        }
+    }
+    let mut merged = Vec::new();
+    loop {
+        let mut candidate = u32::MAX;
+        for j in 0..n {
+            if first[j]<last[j] { candidate = candidate.min(t.ids[first[j]]); }
+        }
+        if candidate==u32::MAX { break; }
+        merged.push(candidate);
+        for j in 0..n {
+            if first[j]<last[j] && t.ids[first[j]]==candidate { first[j] += 1; }
+        }
+    }
+    points(d,cone,samples,&merged,eye)
+}
+
+pub fn sky(t: &Index, samples: &[Sample], d: V, cone: F, eye: Option<Detector>) -> V {
+    let x = d.x.to_array()[8];
+    let y = d.y.to_array()[8];
+    let z = d.z.to_array()[8];
+    let dif = sub(d,vec3(x,y,z));
+    let mut reach = REACH;
+    if let Some(camera) = eye { reach -= (2.829/camera.focal-0.0031).max(0.0); }
+    if dot(dif,dif).simd_gt(sq(f(reach.max(0.0)))).any() {
+        return broad(t,samples,d,cone,eye);
+    }
+    let k = cell(x,y,z);
+    let ids = &t.ids[t.offsets[k] as usize..t.offsets[k+1] as usize];
+    points(d,cone,samples,ids,eye)
+}

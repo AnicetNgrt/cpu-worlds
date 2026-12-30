@@ -1,0 +1,346 @@
+// Persistent CLV4 gas history for camera-free PHR1 messages. The worker
+// drains all readers before activation. A rendered frame then borrows the
+// material and lighting histories without copies or per-ray mutation.
+use crate::{close,giant,layer,orbit_fast,shadow,sun};
+use crate::math::*;
+
+pub const SOLAR: u32 = 1;
+pub const GAS_SUN: u32 = 2;
+pub const GAS_LIGHT: u32 = 4;
+pub const BRIDGE: u32 = 8;
+pub const ORBIT: u32 = 16;
+pub const CELLS: u32 = 32;
+pub const SHELL: u32 = 64;
+pub const COMPACT: u32 = 128;
+pub const LIMB: u32 = 256;
+pub const AMBER_SHARED: u32 = 512;
+pub const AMBER_DIRECT: u32 = 1024;
+pub const MAX_BYTES: usize = giant::GYRE_END*4;
+const TICK: usize = giant::FLOW_OFFSET-1;
+
+fn word(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]])
+}
+
+fn real(b: &[u8], i: usize) -> f32 { f32::from_bits(word(b,i)) }
+
+// Each extension keeps the offsets from all earlier encodings.
+pub fn compatible(bytes: usize) -> bool {
+    bytes==4*giant::OPTICAL_SIZE || bytes==4*giant::PLUME_END || bytes==4*TICK
+        || bytes==4*giant::FLOW_END || bytes==4*giant::GYRE_OFFSET || bytes==MAX_BYTES
+}
+
+// A solar-frame rate change is anchored at this camera's precise date.
+// The pressure computation uses the astronomical offset at that anchor.
+pub fn solar_date(camera: &[u8]) -> f64 {
+    let time = close::precise_time(camera);
+    let tag = word(camera,704);
+    let rate = real(camera,700);
+    if word(camera,64)<16 && (tag==0x31544f4d || tag==0x31534d54)
+        && real(camera,688)==42421.0 && rate>=1.0 && rate<=30.0 {
+        let shift = real(camera,692) as f64+real(camera,696) as f64;
+        if shift.is_finite() && time.is_finite() { return time+shift; }
+    }
+    time
+}
+
+pub struct Weather {
+    switches: u32,
+    staged: u32,
+    staging: Vec<u32>,
+    cursor: usize,
+    active: u32,
+    previous_active: u32,
+    start: f32,
+    inverse: f32,
+    current: Vec<u32>,
+    past: Vec<u32>,
+    optical: Vec<u32>,
+    older: Vec<u32>,
+    returned: layer::ReturnLight,
+}
+
+// Immutable after retargeting. The dispatcher can share this object across
+// all of a camera's rows, including disjoint tile and region requests.
+pub enum Frame<'a> {
+    Orbit(orbit_fast::Plan<'a>),
+    Pressure(&'a layer::Layer,layer::Pressure<'a>),
+    Transit(&'a layer::Layer,layer::Pressure<'a>,&'a crate::solar_transit::Group,i32),
+}
+
+impl<'a> Frame<'a> {
+    #[inline]
+    pub fn paint(&self, d: V, pixel: F, sky: V, depth: F) -> (V,F) {
+        match self {
+            Frame::Orbit(p) => p.paint(d,pixel,sky,depth),
+            Frame::Pressure(s,p) => layer::paint_weather(d,pixel,sky,depth,s,p),
+            Frame::Transit(s,p,group,mode) => {
+                let mut ray=group.ray(*mode);
+                let (rgb,z,_)=layer::composite_with(d,pixel,sky,depth,s,Some(p),true,true,&mut ray);
+                (rgb,z)
+            },
+        }
+    }
+}
+
+impl Weather {
+    pub fn new() -> Weather {
+        Weather {
+            switches: 0, staged: 0, staging: Vec::new(), cursor: 0, active: 0, previous_active: 0,
+            start: 0.0, inverse: 0.0, current: Vec::new(), past: Vec::new(),
+            optical: Vec::new(), older: Vec::new(), returned: layer::ReturnLight { values: Vec::new() },
+        }
+    }
+
+    pub fn with_options(flags: u32) -> Option<Weather> {
+        if (flags>>9)>2 { return None; }
+        let mut weather = Weather::new();
+        weather.switches = flags;
+        Some(weather)
+    }
+
+    pub fn compact_solar(&self) -> bool {
+        self.switches & (SOLAR|COMPACT) == (SOLAR|COMPACT)
+    }
+
+    pub fn active(&self) -> u32 { self.active }
+    pub fn previous_active(&self) -> u32 { self.previous_active }
+    pub fn received(&self) -> usize { self.cursor }
+    pub fn bytes(&self) -> usize { self.current.len()*4 }
+
+    // The survey worker can feed this through sun::binary for the incoming
+    // sky. With fixed lights preserve the caller's existing sensor record.
+    pub fn light(&self, c: &[u8]) -> Option<sun::Light> {
+        let mode = self.switches;
+        if c.len()<736 || word(c,64)>16 || mode&SOLAR==0 { return None; }
+        Some(sun::sample_solar(1,solar_date(c),mode&COMPACT!=0,mode&LIMB!=0))
+    }
+
+    pub fn fraction(&self, time: f64) -> f32 {
+        if self.past.is_empty() { return 1.0; }
+        ((time-self.start as f64)*self.inverse as f64).clamp(0.0,1.0) as f32
+    }
+
+    // Blocks can split a packed word at any byte. Activate only a complete,
+    // accepted schema. An offset of zero starts a new staging sequence.
+    fn push(&mut self, id: u32, at: usize, body: &[u8]) -> bool {
+        if id==0 || body.is_empty() || body.len()>65536 || at>MAX_BYTES-body.len() {
+            return false;
+        }
+        if at==0 {
+            self.cursor=0;
+            self.staged = id;
+            if self.staging.capacity()==0 {
+                self.staging=Vec::with_capacity(MAX_BYTES/4);
+            }
+        }
+        if self.staged!=id || at!=self.cursor { return false; }
+        crate::pressure_fast::append(&mut self.staging,at,body);
+        self.cursor+=body.len();
+        true
+    }
+
+    fn activate(&mut self, id: u32, start: f32, duration: f32, reset: bool) -> bool {
+        if id==0 || id!=self.staged || !compatible(self.cursor)
+            || !(duration>=0.0 && duration<=90.0) || !start.is_finite() { return false; }
+        let count = self.cursor/4;
+        let old = self.current.len();
+        self.previous_active = 0;
+        if !reset && count==old && count>=giant::GYRE_END {
+            let a = self.current[TICK];
+            let b = self.staging[TICK];
+            if a.wrapping_add(1)==b || (a!=0 && a<b && self.switches&BRIDGE!=0) {
+                self.previous_active = self.active;
+            }
+        }
+        core::mem::swap(&mut self.past,&mut self.current);
+        self.staging.truncate(count);
+        core::mem::swap(&mut self.current,&mut self.staging);
+        if reset || (old!=count && old.min(count)<giant::GYRE_OFFSET) {
+            self.past.clear();
+        } else if old<count {
+            self.past.extend_from_slice(&self.current[old..]);
+        } else if old>count { self.past.truncate(count); }
+        if self.switches&GAS_SUN!=0 && count>=giant::GYRE_OFFSET {
+            core::mem::swap(&mut self.older,&mut self.optical);
+            if self.past.is_empty() { self.older.clear(); }
+            crate::pressure_fast::columns(&self.current,&mut self.optical);
+        } else {
+            self.optical.clear();
+            self.older.clear();
+        }
+        self.active = id;
+        self.staged = 0;
+        self.cursor=0;
+        self.start = start;
+        self.inverse = 1.0/duration.max(0.01);
+        true
+    }
+
+    // The control body excludes the six little-endian u32 header fields.
+    pub fn control(&mut self, id: u32, quality: u32, flags: u32, body: &[u8]) -> bool {
+        if quality==104 && flags>>31==1 {
+            return self.push(id,(flags&0x7fffffff) as usize,body);
+        }
+        if quality==105 && flags==1 && body.len()==8 {
+            return self.activate(id,real(body,0),real(body,4),false);
+        }
+        false
+    }
+
+    // The owning worker selects aircache/air-1-{id}.bin and supplies its
+    // contents. Invalid controls leave the published field untouched.
+    pub fn cached(&mut self, id: u32, flags: u32, body: &[u8], field: &[u8]) -> bool {
+        if flags!=1 || body.len()!=12 || id==0 || !compatible(field.len()) { return false; }
+        let start = real(body,0);
+        let duration = real(body,4);
+        if !(duration>=0.0 && duration<=90.0) || !start.is_finite() { return false; }
+        self.staged = id;
+        self.cursor=0;
+        crate::pressure_fast::append(&mut self.staging,0,field);
+        self.cursor=field.len();
+        self.activate(id,start,duration,real(body,8)>0.0)
+    }
+
+    // A cached read can borrow unused staging storage. An unfinished
+    // wire transaction remains untouched until the file validates.
+    pub(crate) fn pending_buffer(&mut self) -> Vec<u32> {
+        let mut data = Vec::new();
+        if self.cursor==0 { core::mem::swap(&mut self.staging,&mut data); }
+        data
+    }
+
+    pub(crate) fn cached_words(&mut self, id: u32, flags: u32, body: &[u8], mut field: Vec<u32>) -> bool {
+        let bytes = field.len()*4;
+        if flags!=1 || body.len()!=12 || id==0 || !compatible(bytes) { return false; }
+        let start = real(body,0);
+        let duration = real(body,4);
+        if !(duration>=0.0 && duration<=90.0) || !start.is_finite() { return false; }
+        core::mem::swap(&mut self.staging,&mut field);
+        self.cursor = bytes;
+        self.staged = id;
+        self.activate(id,start,duration,real(body,8)>0.0)
+    }
+
+    // Retarget the ordinary layer and apply any close-ring choices first.
+    // The returned pressure view borrows only this worker's immutable fields.
+    pub fn plan<'a>(&'a mut self, c: &[u8], scene: &mut layer::Layer) -> Option<layer::Pressure<'a>> {
+        self.published(c,scene,None)
+    }
+    pub fn published<'a>(&'a mut self,c:&[u8],scene:&mut layer::Layer,
+            field:Option<Published<'a>>)->Option<layer::Pressure<'a>> {
+        if c.len()<736 || word(c,64)>16 { return None; }
+        let mode = if let Some(q)=field {
+            let illumination=if q.optical.is_empty(){0}else{GAS_SUN};
+            (self.switches & !(GAS_SUN|AMBER_SHARED|AMBER_DIRECT)) |
+                illumination|GAS_LIGHT|BRIDGE|ORBIT|CELLS|SHELL|AMBER_DIRECT
+        } else {self.switches};
+        let solar = mode&SOLAR!=0;
+        let (main,rim) = if let Some(pair) = self.light(c) {
+            layer::stellar(scene,pair.key,pair.amber,[pair.main_flux,pair.amber_flux],
+                           [pair.main_angle,pair.amber_angle])
+        } else {
+            layer::set_lights(scene,shadow::Lights::legacy());
+            (1.0,0.0)
+        };
+        let live=field.unwrap_or(Published{current:&self.current,past:&self.past,
+            optical:&self.optical,older:&self.older,previous:self.previous_active,start:self.start,inverse:self.inverse});
+        if live.current.is_empty(){return None;}
+        if solar && self.returned.values.is_empty() {
+            self.returned = layer::ring_light(&scene.spectrum);
+        }
+        let tau=if live.past.is_empty(){1.0}else{
+            ((close::precise_time(c)-live.start as f64)*live.inverse as f64).clamp(0.0,1.0) as f32};
+        let volume=giant::History{current:live.current,past:live.past,tau};
+        let optical=giant::History{current:live.optical,past:live.older,tau};
+        let travel=giant::transport(&volume,live.previous!=0);
+        let air = giant::Weather {
+            volume, optical, travel,
+            companion: if solar { scene.rings.ring.lights.secondary } else { gray(f(0.0)) },
+            main_power: main, rim_power: rim,
+            new_lighting: if solar && mode&GAS_SUN!=0 { 1.0 } else { 0.0 },
+            physical: solar && mode&GAS_LIGHT!=0 && travel.gyres,
+            diurnal: solar, secondary: (mode>>9)&3,
+        };
+        let options = giant::March {
+            stellar: false, knot: false, centered: mode&CELLS!=0, shell: mode&SHELL!=0,
+            orbital_aperture: mode&ORBIT!=0 && travel.gyres, pitch: 1.0, slab: false,
+        };
+        let knots=layer::knots(scene,c,&air,mode,live.start,live.inverse,live.previous!=0);
+        let flashes=giant::sparks(volume.current,tau,solar,tau,live.inverse,8,0.0,false);
+        Some(layer::Pressure { air, knots, flashes, table: &self.returned, options })
+    }
+
+    pub fn frame<'a>(&'a mut self, c: &[u8], scene: &'a mut layer::Layer,
+                     flags: u32, samples: u32) -> Option<Frame<'a>> {
+        if !close::prepare(c,scene,flags,samples) { return None; }
+        match self.plan(c,scene) {
+            Some(p) => Some(Frame::Pressure(scene,p)),
+            None => Some(Frame::Orbit(orbit_fast::Plan::new(scene))),
+        }
+    }
+}
+
+impl Weather {
+
+
+    pub fn foreground_chart(&self,wire:&[u8])->crate::berth::Epoch {
+        crate::berth::Epoch{date:solar_date(wire),compact:self.switches&COMPACT!=0,
+                            limb:self.switches&LIMB!=0,travel:true}
+    }
+    pub fn foreground(&self,wire:&[u8])->Option<sun::Light> {
+        if self.switches&SOLAR==0 {return None;}
+        if wire.len()<736 || word(wire,64)>16 {return None;}
+        let near=word(wire,708) as i32;
+        // Station and panoramic views have their own observer. The ground
+        // camera decoder deliberately excludes both markers.
+        let body=if near == -2 || near == 5 {5} else {
+            let c=crate::atmosphere::decode(wire)?;
+            crate::bounds::observing(c.view,c.near,true)
+        };
+        Some(sun::sample_solar(body,solar_date(wire),self.switches&COMPACT!=0,self.switches&LIMB!=0))
+    }
+}
+
+impl Weather {
+    // The clock and chart selection persist while F8 suspends cloud data.
+    pub fn navigation(&self)->u32 {
+        if self.switches&SOLAR==0 {return 0;}
+        if self.switches&COMPACT!=0 {2} else {1}
+    }
+}
+
+impl Weather {
+    pub fn ground_mode(&self,active:bool,navigation:u32)->crate::atmosphere::Mode {
+        let mut mode=crate::atmosphere::fixed();
+        if active && self.switches&SOLAR!=0 {
+            mode.solar=true;
+            mode.compact=self.switches&COMPACT!=0;
+            mode.solar_limb=self.switches&LIMB!=0;
+            mode.travelling=navigation!=0;
+        }
+        mode
+    }
+}
+
+impl Weather {
+    pub fn camera_chart(&mut self,tag:u32) {
+        if (tag&0xfffffffe)==0x52543500 {
+            self.switches=(self.switches&!COMPACT)|SOLAR|LIMB;
+            if tag&1!=0 {self.switches|=COMPACT;}
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Published<'a> {
+    pub current:&'a [u32],pub past:&'a [u32],pub optical:&'a [u32],pub older:&'a [u32],
+    pub previous:u32,pub start:f32,pub inverse:f32,
+}
+impl<'a> Published<'a> {
+    pub fn air(&self,older:bool)->Option<crate::haze::Publication<'a>> {
+        let (words,columns)=if older {(self.past,self.older)} else {(self.current,self.optical)};
+        if words.is_empty() {return None;}
+        Some(crate::haze::Publication{words,columns:Vec::new(),borrowed:Some(columns)})
+    }
+}

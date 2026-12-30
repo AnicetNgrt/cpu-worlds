@@ -1,0 +1,77 @@
+// Combined free-space survey. Include every distant world whose conservative
+// projected bounds reach the camera. Preserve the full opaque depth for the
+// station, including rays passing through an atmospheric limb.
+use core::simd::prelude::*;
+use crate::{atlas,atmosphere,weather,berth,bounds,film,galaxy,stars,sun,survey,terrain};
+use crate::math::*;
+
+pub struct Panorama {
+    clear:bool,
+    surfaces:Vec<Box<terrain::Planet>>,
+}
+
+impl Panorama {
+    pub fn new(camera:&[u8],tables:&atmosphere::Tables)->Option<Panorama> {
+        if camera.len()<736 {return None;}
+        let mut wire=[0u8;736];
+        wire.copy_from_slice(&camera[..736]);
+        // The atmosphere decoder handles surface ids 0..4 and open space.
+        // Leave the original 736 bytes with the separate station renderer.
+        wire[708..712].copy_from_slice(&(-1i32).to_le_bytes());
+        let observer=atmosphere::decode(&wire)?.view;
+        let projected=bounds::project_all(&[observer;5],0x1d,0,observer.h);
+        let mut surfaces=Vec::new();
+        // Ground layers enter from far to near. The gas giant and its
+        // annulus have already integrated their own front and rear spans.
+        for n in 0..projected.count as usize {
+            let item=projected.bodies[projected.count as usize-1-n];
+            let body=bounds::WORLD[item.id as usize].pos;
+            let position=observer.pos;
+            let eye=[position.x as f64-body.x as f64,position.y as f64-body.y as f64,
+                     position.z as f64-body.z as f64];
+            wire[708..712].copy_from_slice(&item.id.to_le_bytes());
+            for i in 0..3 {
+                let at=712+8*i;
+                wire[at..at+8].copy_from_slice(&eye[i].to_bits().to_le_bytes());
+            }
+            surfaces.push(Box::new(terrain::Planet::new(&wire,tables)?));
+        }
+        Some(Panorama{surfaces,clear:crate::foreground::clear(camera)})
+    }
+
+    pub fn render(&self,assets:&survey::Assets,view:&survey::View,layer:&weather::Frame<'_>,
+                  table:&[f32;1536],tables:&atmosphere::Tables,dock:&berth::Frame,rgb:&mut [u8])->bool {
+        if view.y0>=view.y1 || view.y1>survey::HEIGHT || rgb.len()!=(view.y1-view.y0)*survey::ROW {return false;}
+        let mut at=0usize;
+        let mut spans=[bounds::Bounds{id:0,x0:0,x1:0,y0:0,y1:0,order:0.0,local:0.0};4];
+        for y in view.y0..view.y1 {
+            let row=begin_row(survey::WIDTH as i32,survey::HEIGHT as i32,view.tan,
+                              view.forward,view.right,view.up,y as i32);
+            for j in 0..self.surfaces.len() {spans[j]=self.surfaces[j].row(y as i32);}
+            for packet in 0..survey::WIDTH/16 {
+                let x=(16*packet) as i32;
+                let (d,width)=rays(row,x);
+                let result=crate::foreground::paint(dock,self.clear,x,y as i32,d,width,||{
+                    let (encoded,_)=atlas::sample(d,&assets.map);
+                    let diffuse=galaxy::diffuse(encoded);
+                    let resolved=stars::sky(&assets.index,&assets.samples,d,width,None);
+                    let sky=sun::star(d,width,add(diffuse,resolved),&view.binary);
+                    let (mut color,mut z)=layer.paint(d,width,sky,f(100000.0));
+                    for i in 0..self.surfaces.len() {
+                        if !bounds::packet(spans[i],x) {continue;}
+                        let (lit,contact)=match self.surfaces[i].paint_depth(tables,d,width,||color){
+                            Some(pair)=>pair,None=>return None,
+                        };
+                        color=lit;
+                        z=z.simd_min(contact);
+                    }
+                    Some((color,z))
+                });
+                let (composite,_)=match result {Some(pixel)=>pixel,None=>return false};
+                if !film::film(composite,x as u32,y as u32,&view.iris,table,&mut rgb[at..at+48],16) {return false;}
+                at+=48;
+            }
+        }
+        true
+    }
+}

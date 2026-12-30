@@ -1,0 +1,346 @@
+// Optional local MOV1 + LFT1 timetable for the desktop's two independent
+// pilots. All positions are in the common Pelagos and Cinder chart.
+use crate::{crossing,deckguide,motion};
+use crate::deckguide::{Cable,Knot};
+use crate::motion::{Control,State,Terrain};
+use crate::passenger::{Cue,Deck,Line,Passenger,Stage};
+use std::sync::OnceLock;
+
+pub const ASTER:u32=8192;
+pub const CALDERA:u32=16384;
+pub const CLIMBER:u32=32768;
+pub const ORDERS:u32=ASTER|CALDERA|CLIMBER;
+
+pub struct Schedule {
+    tracks:[Vec<Knot>;2],
+    cable:Vec<Cable>,
+    guests:u32,
+}
+
+static LOCAL:OnceLock<Schedule>=OnceLock::new();
+
+pub fn install(path:&Option<String>)->Result<(),&'static str> {
+    let Some(path)=path else {return Ok(());};
+    let raw=std::fs::read(path).map_err(|_|"Cannot read the local transit timetable.")?;
+    let table=Schedule::decode(&raw).ok_or("Invalid local transit timetable.")?;
+    LOCAL.set(table).map_err(|_|"The transit timetable is already installed.")
+}
+
+pub fn enabled()->bool {LOCAL.get().is_some()}
+pub fn occupied()->bool {LOCAL.get().is_some_and(|table|table.guests!=0)}
+
+// Keep fine flight controls near the cable, including in the space
+// between the two planetary gravity wells.
+const TETHER_UP:motion::D=[0.5613363236699855,0.6081143506424843,-0.5613363236699855];
+const LENGTH:f64=21377558.32643195-10007790.-1427683.174;
+fn local(position:motion::D)->motion::D {
+    let axis=[[-0.7071067811865476,0.,-0.7071067811865476],TETHER_UP,
+              [0.4300017810761546,-0.793849441986747,-0.4300017810761546]];
+    let origin=[-17e6,-10e6,36e6];
+    let v=[0,1,2].map(|i|position[i]*1e6-(origin[i]+TETHER_UP[i]*10007790.));
+    axis.map(|q|q[0]*v[0]+q[1]*v[1]+q[2]*v[2])
+}
+pub fn speed(position:motion::D,nominal:f64)->f64 {
+    let [x,y,z]=local(position);
+    let radius=motion::hypot2(x,z);
+    if radius>40000. || y< -3400. || y>LENGTH+3400. {return nominal;}
+    let h=y.min(LENGTH-y);
+    let wire=12.+0.60*(radius-20.).max(0.);
+    let city=9.+0.20*(h-22.).max(0.)+1.4*(h-460.).max(0.)+(radius-31200.).max(0.);
+    nominal.min(wire.min(city).max(2.2)*1e-6)
+}
+
+fn line(order:u32)->Option<Line> {
+    match order&ORDERS {
+        ASTER=>Some(Line::Aster),CALDERA=>Some(Line::Caldera),
+        CLIMBER=>Some(Line::Climber),_=>None,
+    }
+}
+
+impl Schedule {
+    // PTR1 = count, then {line, time, sequence, bytes, original payload}.
+    // Require strictly increasing times on each line and exact framing.
+    pub fn decode(mut raw:&[u8])->Option<Self> {
+        let grouped=raw.get(..4)?==b"PTR2";
+        if !grouped && &raw[..4]!=b"PTR1" {return None;}
+        let count=u32::from_le_bytes(raw.get(4..8)?.try_into().ok()?);
+        raw=&raw[8..];
+        let guests=if grouped {
+            let n=u32::from_le_bytes(raw.get(..4)?.try_into().ok()?);
+            if n>15 {return None;}
+            raw=&raw[4..];
+            n
+        } else {0};
+        let mut table=Self{tracks:[Vec::new(),Vec::new()],cable:Vec::new(),guests};
+        let mut selected=[None,None];
+        let mut last=[f64::NEG_INFINITY;3];
+        for _ in 0..count {
+            let code=u32::from_le_bytes(raw.get(..4)?.try_into().ok()?) as usize;
+            let at=f64::from_le_bytes(raw.get(4..12)?.try_into().ok()?);
+            let serial=u32::from_le_bytes(raw.get(12..16)?.try_into().ok()?);
+            let size=u32::from_le_bytes(raw.get(16..20)?.try_into().ok()?) as usize;
+            if code>=3 || !at.is_finite() || at<=last[code] {return None;}
+            last[code]=at;
+            let bytes=raw.get(20..20+size)?;
+            raw=&raw[20+size..];
+            if code<2 {
+                let key=if code==0 {Line::Aster} else {Line::Caldera};
+                let k=Knot::from_record(key,at,serial,bytes,&mut selected[code])?;
+                table.tracks[code].push(k);
+            } else {
+                let c=Cable::from_record(at,serial,bytes)?;
+                if !c.nodes.iter().flatten().all(|v|v.is_finite()) {return None;}
+                table.cable.push(c);
+            }
+        }
+        if !raw.is_empty() || table.cable.is_empty() || table.tracks.iter().any(|t|t.is_empty()) {
+            return None;
+        }
+        Some(table)
+    }
+
+    fn carriage(&self,time:f64)->u32 {
+        let path=&self.cable;
+        let i=path.iter().position(|k|k.at>=time).unwrap_or(path.len()-1);
+        let b=&path[i];
+        let a=if time>=b.at {b} else {&path[i.saturating_sub(1)]};
+        let u=if a.at==b.at {0.} else {(time-a.at)/(b.at-a.at)};
+        let phase=(a.stamp+(b.stamp-a.stamp)*u+40.*5.4)%14080.;
+        let mut choice=0;
+        let mut best=f64::INFINITY;
+        for i in 0..12 {
+            let cost=(2650.-(phase+14080.*i as f64/12.)%14080.).abs();
+            if cost<best {choice=i;best=cost;}
+        }
+        choice
+    }
+
+    fn pose(&self,id:Line,index:u32,at:f64,stay:bool)->Option<Deck> {
+        self.seat(id,index,0,at,stay)
+    }
+
+    fn seat(&self,id:Line,index:u32,slot:u32,at:f64,stay:bool)->Option<Deck> {
+        match id {
+            Line::Aster=>deckguide::shuttle(id,&self.tracks[0],slot,at,stay),
+            Line::Caldera=>deckguide::shuttle(id,&self.tracks[1],slot,at,stay),
+            Line::Climber=>deckguide::climber(&self.cable,index,slot,at),
+        }
+    }
+}
+
+pub struct Ride {
+    // The local Aster and Caldera sector has a distinct camera word even
+    // beyond both near-body shells. Preserve it across a local departure.
+    pub local_chart:bool,
+    rider:Option<Passenger>,
+    neighbors:Vec<Passenger>,
+    seats:Vec<State>,
+    waiting:u32,
+    diversion:Option<(Line,Box<motion::Route>)>,
+    carriage:u32,
+    side:Option<f64>,
+    expired:bool,
+    free:bool,
+}
+
+impl Ride {
+    pub fn new()->Self {
+        Self{local_chart:false,rider:None,neighbors:Vec::new(),seats:Vec::new(),waiting:0,diversion:None,
+             carriage:0,side:None,expired:false,free:false}
+    }
+    pub fn busy(&self)->bool {
+        self.rider.is_some() || self.diversion.is_some() || self.waiting!=0 || self.free
+    }
+    pub fn status(&self)->Option<String> {
+        if self.expired {return Some(String::from("TIMETABLE ENDED   SHUTTLE UNAVAILABLE"));}
+        let key=self.rider.as_ref().map(|r|r.line)
+            .or_else(||self.diversion.as_ref().map(|(key,_)|*key))
+            .or_else(||line(self.waiting))?;
+        let name=match key {Line::Aster=>"ASTER",Line::Caldera=>"CALDERA",Line::Climber=>"CLIMBER"};
+        let cue=if let Some(r)=&self.rider {
+            match r.cue() {
+                Cue::Out=>"EXITING",Cue::Next=>"NEXT STOP",Cue::Queue=>"WAITING",
+                Cue::Open=>"DOORS OPEN   SPACE exit",Cue::Lift|Cue::Rail=>"SPACE request stop",
+                Cue::Arrival(n)=>return Some(format!("{}   STOP IN {} s",name,n)),
+                Cue::None if r.stage==Stage::Platform=>"ON PLATFORM",
+                Cue::None=>"APPROACH",
+            }
+        } else {"APPROACH"};
+        Some(format!("{}   {}",name,cue))
+    }
+    // Stable telemetry for input, collision and camera replays.
+    pub fn stage(&self)->u8 {
+        if self.diversion.is_some() {return 4;}
+        match self.rider.as_ref().map(|p|p.stage) {
+            Some(Stage::Attached)=>0,Some(Stage::Walking)=>1,Some(Stage::Platform)=>2,
+            Some(Stage::Approach)=>4,_=>3,
+        }
+    }
+    pub fn camera(&self,s:&State,time:f64,lens:f64,q:&mut [u8])->bool {
+        let mut args=[0.;9+14*15];
+        let n=self.neighbors.len();
+        let sector=if self.local_chart {0.} else {-1.};
+        args[..9].copy_from_slice(&[1920.,1080.,time,sector,0.,1.,n as f64,1.,lens]);
+        for (i,p) in self.neighbors.iter().enumerate() {
+            args[9+14*i..23+14*i].copy_from_slice(&p.peer());
+        }
+        motion::camera_with_meridian(s,&args[..9+14*n],q)==736
+    }
+
+    // A PTR2 tape boards local idle passengers once the observer attaches.
+    // Update them in slot order after the observer, with all earlier changes
+    // visible to the next rider as in the original sequential controller.
+    fn passengers<T:Terrain>(&mut self,table:&Schedule,time:f64,dt:f64,ground:&T)->bool {
+        let Some(observer)=self.rider else {return true;};
+        if table.guests==0 || observer.stage==Stage::Approach {return true;}
+        if self.neighbors.is_empty() {
+            for slot in 1..=table.guests {
+                let Some(d)=table.seat(observer.line,self.carriage,slot,time,true) else {return false;};
+                let p=Passenger::board(slot+1,slot,observer.line,d,d.dx,d.dz.map(|x|-x),d.up);
+                let mut s=[0.;32];
+                p.view(&mut s);
+                self.neighbors.push(p);
+                self.seats.push(s);
+            }
+        }
+        let mut party=[observer;16];
+        let n=self.neighbors.len();
+        party[1..=n].copy_from_slice(&self.neighbors);
+        for (i,p) in self.neighbors.iter_mut().enumerate() {
+            let Some(d)=table.seat(p.line,self.carriage,p.slot,time,true) else {return false;};
+            let msg=[dt,0.,0.,0.,-1.,motion::DETAILED as f64];
+            if !p.control_with_terrain(d,&mut self.seats[i],msg,&party[..=n],ground) {return false;}
+            party[i+1]=*p;
+        }
+        true
+    }
+    fn begin<T:Terrain>(&mut self,table:&Schedule,key:Line,s:&mut State,
+                        time:f64,ground:&T)->bool {
+        *self=Self::new();
+        self.local_chart=true;
+        if key==Line::Climber {self.carriage=table.carriage(time);}
+        let Some(deck)=table.pose(key,self.carriage,time,false) else {
+            self.free=true;
+            self.expired=true;
+            return true;
+        };
+        self.rider=Passenger::request(1,0,key,deck,s);
+        if self.rider.is_none() {
+            // Fly around an intervening body before joining the live deck.
+            let body=if key==Line::Caldera {2.} else {0.};
+            let opts=motion::LOW_PASS|motion::MERIDIAN|motion::RELIEF|motion::TERMINAL;
+            let mut r=Box::new([0.;motion::ROUTE_WORDS]);
+            if !motion::route_plan_with_terrain(s,[body,0.,opts as f64,0.],&mut r,ground) {return false;}
+            self.diversion=Some((key,r));
+        }
+        true
+    }
+
+    fn step<T:Terrain>(&mut self,table:&Schedule,s:&mut State,msg:Control,now:f64,
+                      ground:&T,flight:&mut Option<crossing::Pilot>)->bool {
+        if let Some(p)=flight {
+            if !p.step(msg,now,ground,&[]) {return false;}
+            *s=p.state;
+            return true;
+        }
+        let walking=self.rider.as_ref().is_some_and(|p|p.disembarking());
+        if self.waiting!=0 && !walking {
+            let order=self.waiting;
+            self.waiting=0;
+            if let Some(key)=line(order) {
+                if !self.begin(table,key,s,now,ground) {return false;}
+            } else {
+                *self=Self::new();
+                self.local_chart=matches!(crossing::destination(order),Some((0|2,_)));
+                let mut p=crossing::Pilot::new(*s,0);
+                let mut cmd=msg;
+                cmd[5]=(order|msg[5] as u32) as f64;
+                if !p.step(cmd,now,ground,&[]) {return false;}
+                *s=p.state;
+                *flight=Some(p);
+                return true;
+            }
+        }
+        if walking {
+            let keys=(if msg[1]<0. {s[27] as u32} else {msg[1] as u32})|s[28] as u32;
+            if matches!(keys&3,1|2) || matches!(keys&12,4|8) ||
+               keys&0x800==0 && keys&0x640!=0 {self.waiting=0;}
+        }
+        if let Some((key,r))=&mut self.diversion {
+            let phase=motion::route_control(s,r,msg,now,ground,&[]);
+            if phase==motion::SURFACE {
+                self.waiting=match *key {Line::Aster=>ASTER,Line::Caldera=>CALDERA,Line::Climber=>CLIMBER};
+            } else if phase==motion::MANUAL {
+                self.free=true;
+                self.diversion=None;
+            }
+            return true;
+        }
+        if let Some(p)=&mut self.rider {
+            let Some(d)=table.pose(p.line,self.carriage,now,true) else {return false;};
+            if p.control_with_terrain(d,s,msg,&self.neighbors,ground) {
+                if p.stage!=Stage::Free {return self.passengers(table,now,msg[0],ground);}
+            } else {self.fly(s,msg,ground);}
+            self.rider=None;
+            self.neighbors.clear();
+            self.seats.clear();
+            self.free=true;
+            return true;
+        }
+        self.fly(s,msg,ground);
+        true
+    }
+
+    fn fly<T:Terrain>(&mut self,s:&mut State,msg:Control,ground:&T) {
+        let [x,y,z]=local([s[0],s[1],s[2]]);
+        if y> -2300. && y<LENGTH+2300. && x*x+z*z<36000.*36000. {
+            let side=*self.side.get_or_insert(if s[21]==2. {-1.} else {1.});
+            *s=motion::floor_free(*s,msg,TETHER_UP.map(|v|side*v),ground);
+        } else {
+            self.side=None;
+            *s=motion::step_with_terrain(*s,msg,ground,&[]);
+        }
+    }
+
+    // Consume a desktop command once, then retain keys and the remainder
+    // of timed mouse motion across the gateway's 1/90 second substeps.
+    pub fn frame<T:Terrain>(&mut self,s:&mut State,mut msg:Control,end:f64,
+                       ground:&T,flight:&mut Option<crossing::Pilot>)->bool {
+        let Some(table)=LOCAL.get() else {return false;};
+        if !msg[0].is_finite() {return false;}
+        let flags=msg[5] as u32;
+        let mut clean=(flags&31)|motion::DETAILED;
+        if clean&motion::PAUSE==0 && flags&(ORDERS|crossing::ORDERS)!=0 {
+            if flags&ORDERS!=0 {self.local_chart=true;}
+            self.waiting=flags&(ORDERS|crossing::ORDERS);
+            clean|=motion::PAUSE;
+            *flight=None;
+        }
+        msg[5]=clean as f64;
+        if clean&motion::PAUSE!=0 && msg[0]>0. {motion::transit_input(s,msg);}
+        let mut left=msg[0].min(0.1);
+        if left<=1e-8 {
+            msg[0]=0.;
+            motion::transit_input(s,msg);
+            return true;
+        }
+        while left>1e-8 {
+            msg[0]=left.min(crossing::SLICE);
+            if !self.step(table,s,msg,end-(left-msg[0]),ground,flight) {return false;}
+            left-=msg[0];
+            msg=[0.,-1.,0.,0.,-1.,motion::DETAILED as f64];
+        }
+        true
+    }
+}
+
+
+// LFT1 trajectory, in order of publication. The view and control
+// branches both interpolate the same two physical snapshots.
+pub fn cable()->Option<&'static [Cable]> {Some(&LOCAL.get()?.cable)}
+
+// An immutable view of the same timetable that guides the local pilot.
+pub fn rail(body:i32)->Option<&'static [crate::deckguide::Knot]> {
+    let line=match body {0=>0,2=>1,_=>return None};
+    Some(&LOCAL.get()?.tracks[line])
+}

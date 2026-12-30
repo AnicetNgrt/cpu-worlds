@@ -1,0 +1,107 @@
+// Perihelion galactic radiance. Distances are in kiloparsecs.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+#[inline(always)]
+fn transmission(optical: F) -> F {
+    pow16(f(1.0) / (f(1.0) + f(0.0).simd_max(optical) * f(0.0625)))
+}
+
+#[inline(always)]
+fn log_radius(r: F) -> F {
+    let a = (r - f(8.16)) / (r + f(8.16));
+    let w = sq(a);
+    let series = f(0.333333) + w * (f(0.2) + w * (f(0.14285714) + w * f(0.1111111)));
+    f(2.0) * a * (f(1.0) + w * series)
+}
+
+#[inline(always)]
+fn root(x: F) -> F {
+    x.simd_gt(f(0.0)).select(x, f(0.0)).sqrt()
+}
+
+#[inline(always)]
+fn galactic_direction(d: V) -> V {
+    let pole = norm(vec3(-0.471, 1.0, -0.101));
+    let north = norm(vec3(0.008, 0.104, 1.0));
+    let along = norm(cross(pole, north));
+    let center = cross(along, pole);
+    v(-dot(d, center), dot(d, along), dot(d, pole))
+}
+
+// Keep the spectral transfer of each step in front-to-back order.
+// The count is accumulated with the green-channel transfer of the disk.
+fn distant(dir: V) -> (V, F) {
+    let observer = vec3(8.16, -0.044, 0.021);
+    let extent = f(25.0).simd_min(f(3.8) / f(0.04).simd_max(dir.z.abs()));
+    let mut radiance = gray(f(0.0));
+    let mut through = gray(f(1.0));
+    let mut count = f(0.0);
+
+    for i in 0..70 {
+        let frac = (i as f32 + 0.5) / 70.0;
+        let t = extent * f(frac * (0.105 + 0.895 * frac));
+        let ds = extent * f((0.105 + 1.79 * frac) / 70.0);
+        let p = add(observer, scale(dir, t));
+        let r = root(sq(p.x) + sq(p.y) + f(0.001));
+
+        let warp = f(0.046) * sine(p.y * f(0.741) + p.x * f(0.473))
+            + f(0.041) * p.y * smooth(8.0, 16.0, r);
+        let h = p.z - warp;
+        let old = transmission(r * f(0.361) + h.abs() / (f(0.136) + f(0.019) * r));
+        let qx = f(0.876) * p.x + f(0.482) * p.y;
+        let qy = f(-0.482) * p.x + f(0.876) * p.y;
+        let bar = transmission(root(f(0.45) * sq(qx) + f(1.62) * sq(qy) + f(3.42) * sq(h)));
+
+        let cr = f(4.66) * log_radius(f(1.46).simd_max(r)) - f(0.152);
+        let arm = (p.x * sine(cr) + p.y * sine(cr + f(1.57))) / r;
+        let side = p.x * sine(cr + f(1.62)) + p.y * sine(cr + f(3.19));
+        let spiral = bell(f(3.83) * arm) + f(0.77) * bell(f(3.71) * side / r);
+        let thin = transmission(f(0.299) * r + h.abs() * f(10.78)) * smooth(1.8, 3.8, r);
+
+        let cloud = v(p.x * f(1.35), p.y * f(1.18), p.z * f(4.68));
+        let a = noise(add(cloud, vec3(7.0, 24.0, 106.0)));
+        let b = noise(add(scale(cloud, f(3.06)), v(a * f(0.83), f(0.45) * a, -a * f(0.61))));
+        let c = noise(add(scale(p, f(19.72)), v(b, a, b * f(0.5))));
+        let lane = sat(f(0.49) + f(0.56) * a + f(0.43) * b + f(0.24) * c);
+        let gas = (f(0.036) + f(4.12) * sq(lane)) * (f(0.18) + f(1.45) * spiral);
+        let disk = f(0.036) * (old * f(1.5) + f(0.45) * bar);
+        let young = f(0.251) * thin * gas;
+        let region = young * smooth(0.57, 0.97, lane) * smooth(-0.54, 0.56, c + f(0.53) * b);
+        let extinction = (f(0.118) * old + thin * (f(0.78) + f(13.6) * gas))
+            * ds * smooth(0.28, 1.43, t);
+        let attenuation = v(transmission(extinction * f(0.786)), transmission(extinction),
+                            transmission(extinction * f(1.39)));
+
+        let aged = add(scale(vec3(0.880, 0.827, 0.810), disk),
+                       scale(vec3(1.08, 0.871, 0.720), f(0.147) * bar));
+        let stars = add(aged, scale(vec3(0.39, 0.66, 1.32), young));
+        let emission = add(stars, scale(vec3(1.13, 0.125, 0.316), region * f(0.74)));
+        let transfer = mul(through, add(gray(f(0.5)), scale(attenuation, f(0.5))));
+        radiance = add(radiance, scale(mul(emission, transfer), ds));
+        count = count + (disk + f(0.71) * young) * transfer.y * ds;
+        through = mul(through, attenuation);
+    }
+    (radiance, count)
+}
+
+// One packet of unit directions in the fixed atlas frame.
+// Returns square-root encoded RGB and the star-count factor.
+pub fn dust(d: V) -> (V, F) {
+    let dir = galactic_direction(d);
+    let (radiance, count) = distant(dir);
+    let (tau, scattering) = crate::nearby::nearby(dir, f(1.38));
+    let direct = v(transmission(f(0.806) * tau), transmission(tau), transmission(f(1.29) * tau));
+    let light = add(scale(mul(radiance, direct), f(1.61)), scattering);
+    let encoded = v(root(f(4.0) * light.x), root(f(4.0) * light.y), root(f(4.0) * light.z));
+    (encoded, sat(f(6.8) * root(count)))
+}
+
+// Decode the sampled sky before adding individually resolved stars.
+#[inline(always)]
+pub fn diffuse(atlas: V) -> V {
+    let s10 = 2.32e-5f32 * 0.328280635;
+    scale(mul(atlas, atlas), f(5500.0 * s10 * 0.25))
+}
+

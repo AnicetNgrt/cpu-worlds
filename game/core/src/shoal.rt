@@ -1,0 +1,373 @@
+// Static Pelagos shore chart. The mean spherical lattice is fixed to a
+// cube face. A physical column is sampled at every point of each 32x32
+// sounding. A camera may reuse a response, but never its contracted epoch.
+use crate::{channels,height,surface,water,water_lighting};
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use std::sync::{Arc,Mutex,OnceLock};
+
+const PITCH:usize=256;
+const SIDE:usize=32;
+const COUNT:usize=PITCH*PITCH;
+const STEPS:usize=36;
+const EXTENT:usize=PITCH-2*STEPS;
+const DX:f32=1.5;
+const DT:f32=0.14;
+const ORIGIN:f64=48.0;
+const TAU:f64=6.283185307179586;
+
+struct Mode {
+    axis:[f32;3],frequency:f32,rate:f64,seed:f64,
+}
+// S9 sea-phase.hpp harmonics 0 and 2. Axis and frequency are f32. Convert
+// them separately to double before projecting an absolute chart knot.
+const MODES:[Mode;2]=[
+    Mode{axis:[0.82749852,-0.11934259,0.54863791],frequency:0.030030030,rate:0.216495237,seed:0.754710},
+    Mode{axis:[0.73774518,-0.52760200,0.42115103],frequency:0.075757576,rate:0.343861703,seed:0.429750},
+];
+
+#[inline(always)]
+fn ramp(x:f32)->f32 {
+    let a=x.max(0.0).min(1.0);
+    a*a*(3.0-2.0*a)
+}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+struct Key {face:usize,i:i32,j:i32}
+
+impl Key {
+    fn at(chart:&water::Chart)->(Self,[f32;2]) {
+        let face=chart.face as usize;
+        let center=|index:usize| {
+            let k=(face/2+index)%3;
+            let base=chart.base[k] as f64;
+            let rest=chart.rest[k] as f64;
+            let tile=2*((base+rest)/(2.0*ORIGIN)+0.5).floor() as i32;
+            (tile,(base-(tile as f64)*ORIGIN+rest) as f32)
+        };
+        let (i,u)=center(1);
+        let (j,v)=center(2);
+        (Key{face,i,j},[u,v])
+    }
+
+    fn radius(self,x:usize,y:usize)->[f64;3] {
+        let (a,b,c)=(self.face/2,(self.face/2+1)%3,(self.face/2+2)%3);
+        let mut p=[0.0;3];
+        p[b]=(self.i*SIDE as i32+x as i32) as f64*DX as f64;
+        p[c]=(self.j*SIDE as i32+y as i32) as f64*DX as f64;
+        let side=if self.face&1!=0 {-1.0} else {1.0};
+        p[a]=side*(1.0e14-p[b]*p[b]-p[c]*p[c]).sqrt();
+        p
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Clock {a:[f32;4],b:[f32;4]}
+
+impl Clock {
+    fn at(seconds:f64)->Self {
+        let mut a=[0.0;4];let mut b=[0.0;4];
+        for i in 0..2 {
+            let rate=MODES[i].rate;
+            let turns=seconds*rate;
+            let phase=(turns-turns.floor())*TAU;
+            let amplitude=if i==0 {0.242} else {0.151};
+            let k=2*i;
+            a[k]=phase.cos() as f32*amplitude;
+            a[k+1]=phase.sin() as f32*amplitude;
+            b[k]=-a[k+1]*(rate*TAU) as f32;
+            b[k+1]=a[k]*(rate*TAU) as f32;
+        }
+        Self{a,b}
+    }
+}
+
+struct Work {
+    source:[Vec<f32>;4],force:Vec<f32>,drag:Vec<f32>,gain:Vec<f32>,column:Vec<f32>,
+    face:[Vec<f32>;4],
+}
+
+impl Work {
+    fn new()->Self {
+        let plane=||vec![0.0;COUNT];
+        Self{source:core::array::from_fn(|_|plane()),force:plane(),drag:plane(),gain:plane(),
+             column:plane(),face:core::array::from_fn(|_|plane())}
+    }
+
+    fn survey(&mut self,cell:usize,key:Key,point:[f64;3],h:f32) {
+        let depth=(h+0.213).max(0.063);
+        let scale=9.80665*(DT/DX)*(DT/DX);
+        self.column[cell]=depth/(1.0+depth*depth*(1.0/25.0)).sqrt()*scale;
+        let exposed=ramp((h+0.71)*(1.0/0.649));
+        let sea=ramp((h-0.193)*(1.0/2.187));
+        let force=exposed*(0.013+0.333*sea);
+        self.force[cell]=force;
+        self.drag[cell]=0.009+0.044*ramp((0.36-h)*1.71)+0.296*(1.0-exposed);
+        self.gain[cell]=(1.0-force)*exposed;
+        let m=point[(key.face/2+1)%3]*1.0e-7;
+        let n=point[(key.face/2+2)%3]*1.0e-7;
+        let xy=(-m*n) as f32;
+        self.face[0][cell]=(1.0-m*m-(m*n).abs()) as f32;
+        self.face[1][cell]=(1.0-n*n-(m*n).abs()) as f32;
+        self.face[2][cell]=xy.max(0.0);
+        self.face[3][cell]=(-xy).max(0.0);
+        for i in 0..2 {
+            let mode=&MODES[i];
+            let a=mode.axis;
+            let position=point[0]*a[0] as f64+point[1]*a[1] as f64+point[2]*a[2] as f64;
+            let arg=position*mode.frequency as f64+mode.seed;
+            let phase=(arg-arg.floor())*TAU;
+            self.source[2*i][cell]=phase.cos() as f32;
+            self.source[2*i+1][cell]=phase.sin() as f32;
+        }
+    }
+
+    // The global coordinate of every sounding centre is calculated in
+    // double before converting offsets to the local terrain packet.
+    fn contour(&mut self,map:height::Plates,key:Key,depth512:&mut [i16])->bool {
+        let mut low=1.0e6f32;
+        let mut high=-1.0e6f32;
+        for by in 0..PITCH/SIDE {
+            for bx in 0..PITCH/SIDE {
+                let part=Key{face:key.face,i:key.i+bx as i32-4,j:key.j+by as i32-4};
+                let center=part.radius(SIDE/2,SIDE/2);
+                let eye=center.map(|q|q*1.0e-6);
+                let rivers=channels::Atlas::new(height::pelagos_point(eye),map);
+                let (mut view,loc)=height::pelagos_light_camera(eye,&map,&rivers);
+                height::prepare_channels(&mut view,&rivers);
+                for y in 0..SIDE {
+                    for x in (0..SIDE).step_by(16) {
+                        let points:[[f64;3];16]=core::array::from_fn(|j|part.radius(x+j,y));
+                        let dim=|k:usize|F::from_array(core::array::from_fn(|j|(points[j][k]-center[k]) as f32));
+                        let p=v(dim(0),dim(1),dim(2));
+                        let length2=dot(p,p);
+                        let complete=height::has_channels(&view,p);
+                        let (hit,flow)=height::pelagos_channel_contact(&view,&loc,&map,p,length2.sqrt(),
+                            f(0.934),f(1.0),complete,&rivers);
+                        let base=f(7790.0-view.frame.surface as f32)-hit.raw;
+                        let depth=if complete {
+                            base+water_lighting::channel(hit.raw,view.frame.low,hit.lake.head,flow.wet,flow.column)
+                        } else {base};
+                        let start=(by*SIDE+y)*PITCH+bx*SIDE+x;
+                        for k in 0..16 {
+                            let h=depth[k];
+                            depth512[start+k]=(512.0*h).round().clamp(-32767.0,32767.0) as i16;
+                            low=low.min(h);high=high.max(h);
+                            self.survey(start+k,key,points[k],h);
+                        }
+                    }
+                }
+            }
+        }
+        if !(low<13.2 && high> -11.2) {return false;}
+        for (face,distance) in self.face.iter_mut().zip([1,PITCH,PITCH+1,PITCH-1]) {
+            for p in 0..COUNT-distance {
+                let a=self.column[p];let b=self.column[p+distance];
+                face[p]=(a*b/(a+b))*(face[p]+face[p+distance]);
+            }
+        }
+        true
+    }
+
+    // Four deterministic input quadratures. Only the interior survives
+    // the 36 advances, so the outside of the chart supplies no ghost cells.
+    fn integrate(&self,k:usize,signal:&mut [u32]) {
+        let carrier=MODES[k/2].rate;
+        let phase=&self.source[k];
+        let quadrature=&self.source[k^1];
+        let harmonic=|epoch:usize| {
+            let a=epoch as f64*(carrier*TAU*DT as f64);
+            [a.cos() as f32,(if k&1!=0 {1.0} else {-1.0})*a.sin() as f32]
+        };
+        let pre=harmonic(STEPS+1);
+        let initial=harmonic(STEPS);
+        let mut prev=vec![0.0f32;COUNT];
+        let mut now=vec![0.0f32;COUNT];
+        let mut next=vec![0.0f32;COUNT];
+        for p in 0..COUNT {
+            let gain=(2.966*self.force[p]).min(1.0);
+            prev[p]=(pre[0]*phase[p]+pre[1]*quadrature[p])*gain;
+            now[p]=(initial[0]*phase[p]+initial[1]*quadrature[p])*gain;
+        }
+        for j in 1..=STEPS {
+            let a=harmonic(STEPS-j);
+            for y in j..PITCH-j {
+                for p in y*PITCH+j..(y+1)*PITCH-j {
+                    let q=now[p];
+                    let pair=|index:usize,d:usize| {
+                        let w=&self.face[index];
+                        w[p]*(now[p+d]-q)+w[p-d]*(now[p-d]-q)
+                    };
+                    let lap=pair(0,1)+pair(1,PITCH)+pair(2,PITCH+1)+pair(3,PITCH-1);
+                    let free=q+(1.0-self.drag[p])*(q-prev[p])+lap;
+                    next[p]=self.gain[p]*free+self.force[p]*(a[0]*phase[p]+a[1]*quadrature[p]);
+                }
+            }
+            core::mem::swap(&mut now,&mut prev);
+            core::mem::swap(&mut now,&mut next);
+        }
+        for y in STEPS..PITCH-STEPS {
+            for p in y*PITCH+STEPS..(y+1)*PITCH-STEPS {
+                let amplitude=((128.5+now[p]*46.0) as i32).clamp(0,255) as u32;
+                signal[p]|=amplitude<<(8*k);
+            }
+        }
+    }
+}
+
+struct Response {signal:Vec<u32>,depth512:Vec<i16>}
+
+impl Response {
+    fn build(map:height::Plates,key:Key)->Option<Self> {
+        let mut work=Work::new();
+        let mut depth512=vec![0i16;COUNT];
+        if !work.contour(map,key,&mut depth512) {return None;}
+        let mut signal=vec![0u32;COUNT];
+        for k in 0..4 {work.integrate(k,&mut signal);}
+        Some(Self{signal,depth512})
+    }
+}
+
+struct WorkingSet {value:Vec<f32>,velocity:Vec<f32>}
+
+impl WorkingSet {
+    fn fill(response:&Response,clock:Clock)->Self {
+        let mut value=vec![0.0f32;EXTENT*EXTENT];
+        let mut velocity=vec![0.0f32;EXTENT*EXTENT];
+        for y in 0..EXTENT {
+            for x in 0..EXTENT {
+                let q=response.signal[(y+STEPS)*PITCH+STEPS+x];
+                let part=|shift:u32|(((q>>shift)&255) as i32-128) as f32;
+                let (r,g,b,m)=(part(0),part(8),part(16),part(24));
+                let collapse=|a:[f32;4]|(r*a[0]+g*a[1])+(b*a[2]+m*a[3]);
+                value[y*EXTENT+x]=collapse(clock.a);
+                velocity[y*EXTENT+x]=collapse(clock.b);
+            }
+        }
+        Self{value,velocity}
+    }
+
+    fn evaluate(&self,axis:usize,x:F,y:F,n:V)->surface::Breaker {
+        let i=(x+f(0.5)).floor();let j=(y+f(0.5)).floor();
+        let u=x-i;let v0=y-j;
+        let weights=|u:F|[sq(f(0.5)-u)*f(0.5),f(0.75)-u*u,sq(f(0.5)+u)*f(0.5)];
+        let slope=|u:F|[u-f(0.5),f(-2.0)*u,u+f(0.5)];
+        let wx=weights(u);let wy=weights(v0);
+        let gx=slope(u);let gy=slope(v0);
+        let start=(i-f((1+STEPS) as f32))+f(EXTENT as f32)*(j-f((1+STEPS) as f32));
+        let index=usizex16::from_array(start.to_array().map(|q|q as usize));
+        let mut height=f(0.0);let mut velocity=f(0.0);let mut du=f(0.0);let mut dv=f(0.0);
+        for row in 0..3 {
+            let mut h=f(0.0);let mut speed=f(0.0);let mut tangent=f(0.0);
+            for col in 0..3 {
+                let offset=row*EXTENT+col;
+                let e=F::gather_or(&self.value[offset..],index,f(0.0));
+                let t=F::gather_or(&self.velocity[offset..],index,f(0.0));
+                h=h+wx[col]*e;
+                speed=speed+wx[col]*t;
+                tangent=tangent+gx[col]*e;
+            }
+            height=height+h*wy[row];
+            velocity=velocity+speed*wy[row];
+            du=du+tangent*wy[row];
+            dv=dv+h*gy[row];
+        }
+        let du=du*f(1.0/(DX*46.0));let dv=dv*f(1.0/(DX*46.0));
+        let gradient=match axis {0=>v(f(0.0),du,dv),1=>v(dv,f(0.0),du),_=>v(du,dv,f(0.0))};
+        surface::Breaker{height:height*f(1.0/46.0),velocity:velocity*f(1.0/46.0),
+            gradient:sub(gradient,scale(n,dot(n,gradient)))}
+    }
+}
+
+// Keep a small set of immutable physical responses per terrain map. Packed
+// pressure and phase planes have different lifetimes. Nearby cameras share
+// the former. Each chart contracts its own epoch exactly once, on demand.
+pub struct Bank<'a> {
+    map:height::Plates<'a>,
+    responses:Mutex<Vec<(Key,Option<Arc<Response>>)>>,
+}
+
+impl<'a> Bank<'a> {
+    pub fn new(map:height::Plates<'a>)->Arc<Self> {
+        Arc::new(Self{map,responses:Mutex::new(Vec::new())})
+    }
+
+    fn response(&self,key:Key)->Option<Arc<Response>> {
+        let mut entries=self.responses.lock().unwrap_or_else(|e|e.into_inner());
+        if let Some(i)=entries.iter().position(|q|q.0==key) {
+            let record=entries.remove(i);
+            let result=record.1.clone();
+            entries.push(record);
+            return result;
+        }
+        let response=Response::build(self.map,key).map(Arc::new);
+        if entries.len()>=8 {entries.remove(0);}
+        entries.push((key,response.clone()));
+        response
+    }
+}
+
+pub struct Chart<'a> {
+    key:Key,offset:[f32;2],weight:f32,clock:Clock,bank:Arc<Bank<'a>>,
+    data:OnceLock<Option<WorkingSet>>,
+}
+
+pub fn prepare<'a>(view:&height::Camera,map:height::Plates<'a>,
+                   phase:&surface::SeaPhase)->Option<Chart<'a>> {
+    if view.frame.id!=0 || view.altitude>=7904.0 {return None;}
+    prepare_shared(view,Bank::new(map),phase)
+}
+
+pub fn prepare_shared<'a>(view:&height::Camera,bank:Arc<Bank<'a>>,
+                          phase:&surface::SeaPhase)->Option<Chart<'a>> {
+    let raw=view.frame.base;
+    let elevation=raw+(view.frame.surface as f32-7790.0);
+    if view.frame.id!=0 || view.altitude>=7904.0 || elevation.abs()>147.0 {return None;}
+    let anchor=water::Chart::init(view.frame.point);
+    let (key,offset)=Key::at(&anchor);
+    let axis=key.face/2;
+    let q=anchor.base.map(f32::abs);
+    let seam=ramp((q[axis]-q[(axis+1)%3].max(q[(axis+2)%3])-190.0)*0.0016);
+    let ceiling=ramp((113.0-(view.altitude-7790.0))*0.025);
+    let bed=ramp((146.0-elevation.abs())*0.014);
+    let weight=seam*ceiling*bed;
+    if weight<=0.0 {return None;}
+    Some(Chart{key,offset,weight,clock:Clock::at(phase.epoch),bank,data:OnceLock::new()})
+}
+
+impl Chart<'_> {
+    fn active(&self)->Option<&WorkingSet> {
+        self.data.get_or_init(||self.bank.response(self.key).map(|p|WorkingSet::fill(&p,self.clock))).as_ref()
+    }
+
+    fn influence(&self,p:V,depth:F)->F {
+        let near=smooth(84.0*84.0,69.0*69.0,dot(p,p));
+        let coast=smooth(-0.659,-0.362,depth)*smooth(8.7,3.8,depth);
+        f(self.weight)*near*coast
+    }
+
+    fn sample(&self,working:&WorkingSet,p:V,n:V)->surface::Breaker {
+        let axis=self.key.face/2;
+        let (u,v)=match axis {0=>(p.y,p.z),1=>(p.z,p.x),_=>(p.x,p.y)};
+        let at=|q:F,offset:f32| ((q+f(offset))*f(1.0/DX)+f((PITCH/2) as f32))
+            .simd_max(f(38.0)).simd_min(f((PITCH-38) as f32));
+        working.evaluate(axis,at(u,self.offset[0]),at(v,self.offset[1]),n)
+    }
+
+    pub fn breaker(&self,w:surface::Waves<'_>,n:V,delta:F,bed:V)->surface::Breaker {
+        let local=self.influence(w.dp,-delta);
+        let strength=f(1.42);
+        if !local.simd_gt(f(0.0)).any(){return surface::breaker(w,n,delta,bed,strength);}
+        let Some(working)=self.active() else {return surface::breaker(w,n,delta,bed,strength);};
+        let fine=self.sample(working,w.dp,n);
+        let transition=local.simd_lt(f(1.0));
+        let wave=if transition.any() {
+            let old=surface::shelf_wave(surface::shelf_bank(),w.phase,w.dp,n,-delta,bed);
+            let weight=|a:F,b:F|transition.select(mix(a,b,local),b);
+            surface::Breaker{height:weight(old.height,fine.height),velocity:weight(old.velocity,fine.velocity),
+                gradient:select(transition,blend(old.gradient,fine.gradient,local),fine.gradient)}
+        } else {fine};
+        surface::break_with(wave,delta,strength)
+    }
+}

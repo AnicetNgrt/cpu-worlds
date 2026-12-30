@@ -7,8 +7,8 @@ bad = []
 files = subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', '-z'], capture_output=True, text=True, check=True).stdout.split('\0')
 files = [f for f in files if f and os.path.isfile(f)]
 for f in files:
-    if os.path.getsize(f) > 2_000_000:
-        bad.append(f'{f}: over 2 MB. Keep big files on a VM')
+    if os.path.getsize(f) > (10_000_000 if f.startswith('game/scene/') else 2_000_000):   # the scene holds tables written as headers
+        bad.append(f'{f}: too big. Keep big files on a VM')
     if f.endswith('.json'):
         try:
             json.load(open(f, encoding='utf-8'))

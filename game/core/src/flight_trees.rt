@@ -1,0 +1,573 @@
+// Pelagos game contact with trees. The ecology table is generated once
+// and is independent of the shaded display's season and view direction.
+// Positions inside the tree solver are planet-relative metres.
+use crate::{fields,flight_ocean as sea,lithosphere,motion};
+use crate::motion::{D,Terrain,hypot3};
+use std::sync::{Mutex,OnceLock};
+
+const SIZE:usize=32*32*32;
+const R:f64=1e7;
+const CELL:f64=6.125;
+const SALT:u32=4580571;
+const X:u32=501125321;
+const Y:u32=1136930381;
+const Z:u32=1720413743;
+
+#[inline] fn dot(a:D,b:D)->f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+#[inline] fn sub(a:D,b:D)->D {[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+#[inline] fn mul(a:D,t:f64)->D {a.map(|x|x*t)}
+#[inline] fn step(a:D,b:D,t:f64)->D {core::array::from_fn(|i|a[i]+b[i]*t)}
+#[inline] fn length(a:D)->f64 {dot(a,a).sqrt()}
+#[inline] fn cross(a:D,b:D)->D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+#[inline] fn mix(a:f64,b:f64,t:f64)->f64 {a+(b-a)*t}
+#[inline] fn sat(t:f64)->f64 {t.clamp(0.0,1.0)}
+#[inline] fn smooth(t:f64)->f64 {let s=sat(t);s*s*(3.0-2.0*s)}
+#[inline] pub(crate) fn seed(x:u32)->u32 {
+    let a=(x^(x>>16)).wrapping_mul(0x7feb352d);
+    let b=(a^(a>>15)).wrapping_mul(0x846ca68b);
+    b^(b>>16)
+}
+
+fn lattice([x,y,z]:[i32;3],s:u32)->u32 {
+    s.wrapping_add((x as u32).wrapping_mul(X))
+     .wrapping_add((y as u32).wrapping_mul(Y))
+     .wrapping_add((z as u32).wrapping_mul(Z))
+}
+
+fn climate(p:D,band:usize,salt:u32)->f64 {
+    let m=fields::BASIS[band];
+    let axes=[0,3,6].map(|i|(m[i]*p[0]+m[i+1]*p[1]+m[i+2]*p[2])/fields::WAVELENGTH[band]);
+    let index=axes.map(|v|v.floor() as i32);
+    let [x,y,z]=axes.map(|v|smooth(v-v.floor()));
+    let n=lattice(index,salt);
+    let h=|k:u32|(k^(k>>15)).wrapping_mul(0x27d4eb2d) as i32 as f64/2147483648.0;
+    let row=|k:u32|h(k)*(1.0-x)+h(k.wrapping_add(X))*x;
+    let layer=|k:u32|row(k)*(1.0-y)+row(k.wrapping_add(Y))*y;
+    layer(n)*(1.0-z)+layer(n.wrapping_add(Z))*z
+}
+
+pub fn woodland(p:D)->f64 {
+    smooth(0.32+1.06*climate(p,8,0x845d923+SALT)+0.88*climate(p,9,0x683991ad+SALT))
+}
+
+// Each periodic stand has three timber populations, litter and an ember
+// flag. The integer update conserves the total wood + litter + soil.
+fn succession()->Vec<u32> {
+    let mut near=vec![[0usize;6];SIZE];
+    let mut rain=vec![0i32;SIZE];
+    let mut heat=rain.clone();
+    let mut scratch=rain.clone();
+    let mut pool=vec![[0i32;5];SIZE];
+    let mut next=pool.clone();
+    for p in 0..SIZE {
+        for j in 0..3 {
+            let stride=1usize<<(5*j);
+            let edge=(p/stride)&31;
+            near[p][2*j]=if edge==0 {p+31*stride} else {p-stride};
+            near[p][2*j+1]=if edge==31 {p-31*stride} else {p+stride};
+        }
+        let v=seed(p as u32+407921);
+        rain[p]=(v&255) as i32-128;
+        heat[p]=((v>>8)&255) as i32-128;
+        pool[p]=[((v>>16)&15) as i32+1,((v>>20)&15) as i32+1,
+                 ((v>>24)&15) as i32+1,(v>>28) as i32*2,0];
+    }
+    for field in [&mut rain,&mut heat] {
+        for _ in 0..5 {
+            for p in 0..SIZE {
+                let mut total=6*field[p];
+                for &j in &near[p] {total+=field[j];}
+                scratch[p]=(total+6).div_euclid(12);
+            }
+            field.copy_from_slice(&scratch);
+        }
+        for a in field.iter_mut() {*a=(128+4* *a).clamp(0,255);}
+    }
+    for year in 0..48 {
+        let front=(seed(year+60793)&127) as i32-68;
+        for p in 0..SIZE {
+            let [a,b,c,litter,_]=pool[p];
+            let mut wind=[0;5];
+            for &j in &near[p] {
+                for k in [0,1,2,4] {wind[k]+=pool[j][k];}
+            }
+            let old=a+b+c;
+            let soil=255-old-litter;
+            let v=seed(p as u32+year*SIZE as u32+991581);
+            let wet=(rain[p]+front+(litter>>1)-(old>>3)).clamp(0,255);
+            let hot=heat[p];
+            let light=255-old;
+            let spread=(181-wet).max(0)*(old+litter);
+            let burnt=(old>45 && ((v&65535) as i32)<((spread*(9+wind[4]*281))>>10)) as i32;
+            let drought=(76-wet).max(0);
+            let cold=(82-hot).max(0);
+            let die_a=a.min((a*(7+(drought>>2)+(hot-169).max(0)+133*burnt)+((v>>16)&255) as i32)>>8);
+            let die_b=b.min((b*(5+(drought>>1)+(cold>>1)+202*burnt)+((v>>20)&255) as i32)>>8);
+            let die_c=c.min((c*(15+(old>>4)+(cold>>1)+94*burnt)+(v>>24) as i32)>>8);
+            let decay=litter.min((litter*(19+(wet>>3)+(hot>>4))+(v&255) as i32)>>8);
+            let pa=(a*22+wind[0]+37)*(224-hot+(wet>>2)).max(4);
+            let pb=(b*25+wind[1]+28)*(wet+(hot>>1)-41).max(4);
+            let pc=(c*19+wind[2]+126)*(106+(hot>>2)+(light>>1)-(wet>>2)).max(4);
+            let total=pa+pb+pc+1;
+            let growth=if burnt>0 {0} else {
+                ((soil+decay)*(31+wet+(hot>>2)+(light>>2))+(v&1023) as i32)>>10
+            };
+            let ga=growth.min((growth*pa+(v&8191) as i32)/total);
+            let gb=(growth-ga).min((growth*pb+((v>>13)&8191) as i32)/total);
+            let gc=growth-ga-gb;
+            next[p]=[a-die_a+ga,b-die_b+gb,c-die_c+gc,litter+die_a+die_b+die_c-decay,burnt];
+        }
+        std::mem::swap(&mut pool,&mut next);
+    }
+    pool.iter().map(|p|u32::from_le_bytes([p[0] as u8,p[1] as u8,p[2] as u8,p[3] as u8])).collect()
+}
+
+pub fn cover()->&'static [u32] {
+    static TABLE:OnceLock<Vec<u32>>=OnceLock::new();
+    TABLE.get_or_init(succession)
+}
+
+#[derive(Clone,Copy)]
+pub struct Stand {
+    pub amount:f64,pub wild:f64,pub mature:f64,pub pine:f64,pub broad:f64,
+    pub pioneer:f64,pub soil:f64,pub litter:f64,pub dry:f64,
+}
+
+pub(crate) fn preserved(p:D)->f64 {
+    let mut wild=1.0_f64;
+    for nursery in [[-4604363.8,-303106.12,8871750.71],[-4604296.96,-303512.48,8871771.51],
+                    [-5565389.3,4711067.58,6843411.73],[-5397127.78,5817546.84,6084994.7]] {
+        if (p[0]-nursery[0]).abs()<=212.0 {wild=wild.min(smooth((length(sub(p,nursery))-126.0)/86.0));}
+    }
+    wild
+}
+
+pub fn settle(p:D,opening:f64)->Stand {
+    let [x,y,z]=p;
+    let wild=preserved(p);
+    let cell=lithosphere::Query::new(x,y,z);
+    let reserve=&lithosphere::atlas().soil;
+    let i=cell.cell();
+    let band=|k:usize|mix(reserve[k] as f64,reserve[k+1] as f64,cell.x);
+    let soil=mix(band(i),band(i+354),cell.y)/255.0;
+    let a=p.map(|v|v/128.0);
+    let [i,j,k]=a.map(|x|x.floor() as i32 as usize);
+    let [u,v,w]=a.map(|x|smooth(x-x.floor()));
+    let cover=cover();
+    let field=|bits:u32| {
+        let row=|j:usize,k:usize| {
+            let get=|i:usize|((cover[(i&31)+32*(j&31)+1024*(k&31)]>>bits)&255) as f64;
+            mix(get(i),get(i.wrapping_add(1)),u)
+        };
+        let plane=|k|mix(row(j,k),row(j.wrapping_add(1),k),v);
+        mix(plane(k),plane(k.wrapping_add(1)),w)
+    };
+    let [pine,broad,pioneer,litter]=[0,8,16,24].map(field);
+    let mature=smooth((pine+broad+pioneer-122.0)/91.0);
+    let [a,b,c]=p.map(|v|v*1e-7);
+    let latitude=(b+0.074*a-0.053*c+0.147*a*c+0.068*b*(a*a-c*c)).abs();
+    let dry=smooth((0.241-(latitude-0.456).abs())/0.188)*smooth((0.988-soil)/0.437);
+    let roots=sat(0.24*opening+0.816*smooth((0.687*opening+0.653*mature+0.476*soil-0.502)/0.82));
+    let amount=mix(opening,roots*(1.0-0.872*dry),wild);
+    Stand{amount,wild,mature,pine,broad,pioneer,soil,litter,dry}
+}
+
+impl Stand {
+    pub fn stem(&self,latitude:f64,height:f64,roll:f64,age:f64)->(f64,f64) {
+        let alpine=smooth((height-8110.0)/1580.0+0.78*latitude.abs()-0.19);
+        let a=(18.0+self.pine)*(0.64+2.7*alpine);
+        let b=(26.0+self.broad)*(1.36-0.89*alpine);
+        let c=(16.0+self.pioneer)*(0.96+0.29*self.soil);
+        let total=a+b+c;
+        let lo=mix(0.266,a/total,self.wild);
+        let hi=mix(0.81,1.0-c/total,self.wild);
+        let kind=if self.wild==0.0 {roll} else if roll<lo {0.11} else if roll>hi {0.93} else {0.54};
+        let vigor=sat(0.683*self.mature+0.33*self.soil-0.177*alpine-0.435*self.dry);
+        let height=mix(1.0,0.83+0.524*vigor+0.481*vigor*age*age*age,self.wild);
+        (kind,height)
+    }
+}
+
+// Slopes are sampled from the parent terrain bands, with binary32
+// recurrences between bands and binary64 phases at each origin.
+fn fan_derivative(u:f64,v:f64)->[f64;2] {
+    let rows=sea::fan();
+    let fold=|s:f64|(s-128.0*(s/128.0+0.5).floor()) as f32 as f64;
+    let (u,v)=(fold(0.88*u-0.474*v),fold(0.474*u+0.88*v));
+    let i=u.floor();
+    let j=v.floor();
+    let t=u-i;
+    let s=v-j;
+    let slope=|t:f64,a:f64,b:f64,m:f64,n:f64|m+t*(6.0*(b-a)-4.0*m-2.0*n+t*(3.0*(m+n)-6.0*(b-a)));
+    let row=|k:usize| {
+        let i=(i as i32&127) as usize+129*((j as i32+k as i32)&127) as usize;
+        let a=rows[i] as i32;
+        let b=rows[i+1] as i32;
+        let ha=(a<<20>>20) as f64;
+        let hb=(b<<20>>20) as f64;
+        let ua=(a<<10>>22) as f64;
+        let ub=(b<<10>>22) as f64;
+        let va=(a>>22) as f64;
+        let vb=(b>>22) as f64;
+        (sea::cubic(t,ha,hb,ua,ub),slope(t,ha,hb,ua,ub),
+         va+t*t*(3.0-2.0*t)*(vb-va),6.0*t*(1.0-t)*(vb-va))
+    };
+    let (a,ua,va,ma)=row(0);
+    let (b,ub,vb,mb)=row(1);
+    let dx=0.25*sea::cubic(s,ua,ub,ma,mb);
+    let dy=0.25*slope(s,a,b,va,vb);
+    [0.88*dx+0.474*dy,-0.474*dx+0.88*dy]
+}
+
+fn legacy_slope(h:&sea::Parent)->[f32;3] {
+    let [x,y,z]=h.point;
+    let t=((h.altitude-8047.0)/406.0).min(1.0);
+    let mask=sea::apron(h.point)*t*t*(3.0-2.0*t);
+    let u= -h.summit/55.0;
+    let v=(0.797*x-0.561*y+0.227*z)/97.0+0.00275*h.ridge;
+    let a=sea::fan_height(0.88*u-0.474*v,0.474*u+0.88*v);
+    let p=(-h.ridge-0.997*a)/12.3;
+    let q=(0.429*x+0.883*y+0.184*z)/25.0-0.0035*h.summit;
+    let [ax,ay]=fan_derivative(u,v);
+    let [bx,by]=fan_derivative(p,q);
+    core::array::from_fn(|i| {
+        let slope=h.gradient[i] as f64;
+        let m=h.mid[i] as f64;
+        let r=h.rim[i] as f64;
+        let e=[0.797,-0.561,0.227][i];
+        let j=[0.429,0.883,0.184][i];
+        let first=ax*(-m/55.0)+ay*(e/97.0+0.00275*r);
+        let second=bx*((-r-0.997*first)/12.3)+by*(j/25.0-0.0035*m);
+        (slope+mask*(0.126*slope+2.41*first+0.491*second)) as f32
+    })
+}
+
+pub fn rooting(p:D,altitude:f64,map:Option<&dyn sea::Profile>)->f64 {
+    let len=length(p);
+    if len==0.0 {return 0.0;}
+    let point=mul(p,R/len);
+    let [x,y,z]=point;
+    let query=lithosphere::Query::new(x,y,z);
+    let plate=lithosphere::atlas().handle(x,y,z,query.cell());
+    let dm=[plate.x,plate.y,plate.z].map(|v|(v*plate.scale) as f32);
+    let rock=fields::Crust{evolved:plate.gain,dm,has_bed:false};
+    let mut hill=sea::Parent{point,altitude,summit:0.,ridge:0.,gain:plate.gain,
+                             gradient:[0.;3],mid:[0.;3],rim:[0.;3]};
+    let mut prior=[0.0;3];
+    let mut warp=0.0;
+    for k in 0..8 {
+        let band=fields::setup_with(0,k,point,warp,prior,Some(rock),false);
+        warp=band.height;
+        for i in 0..3 {
+            hill.gradient[i]+=band.gradient[i];
+            prior[i]=band.gradient[i]/band.amplitude;
+        }
+        if (3..=6).contains(&k) {
+            hill.ridge+=warp*fields::HEIGHT[k];
+            for i in 0..3 {hill.rim[i]+=band.gradient[i];}
+            if k==5 {hill.summit=hill.ridge;hill.mid=hill.rim;}
+        }
+    }
+    let mut g=hill.gradient;
+    if altitude>8047.0 {
+        g=legacy_slope(&hill);
+        if let Some(chart)=map {g=chart.parent_slope(&hill,g);}
+    }
+    let n=p.map(|a|(a/len) as f32);
+    let vert=n[0]*g[0]+n[1]*g[1]+n[2]*g[2];
+    for i in 0..3 {g[i]-=vert*n[i];}
+    let slope=(g[0]*g[0]+g[1]*g[1]+g[2]*g[2]).sqrt();
+    let t=((1.228-slope)/0.519).clamp(0.0,1.0);
+    (t*t*(3.0-2.0*t)) as f64
+}
+
+fn cleared(p:D)->bool {
+    let up=[-0.5952848253336052,0.6133398817011537,0.5190858948597564];
+    if (0..3).any(|i|(p[i]-up[i]).abs()>0.00021) {return false;}
+    let x=10007790.0*dot(p,[-0.7651284953298113,-0.6299742284498497,-0.1330821442694533]);
+    let z=10007790.0*dot(p,[-0.24538614949071244,0.4763891906874371,-0.8442979193592096]);
+    z> -742.0 && z<211.0 && x> -1070.0 && x<686.0
+}
+
+#[derive(Clone,Copy)]
+pub struct Segment {pub a:D,pub b:D,pub r0:f64,pub r1:f64}
+pub struct Tree {
+    pub id:u32,pub base:D,pub up:D,pub top:D,pub height:f64,pub girth:f64,
+    pub amount:f64,pub kind:f64,pub segments:[Segment;3],
+}
+
+/// Optional gameplay masks. A spatial cover map, cavern entrances and
+/// reclaimed city lots can filter placement without mutating the terrain.
+pub trait Habitat:Sync {
+    fn soil(&self,_unit:D)->bool {true}
+    fn stand(&self,point:D,opening:f64)->Stand {settle(point,opening)}
+    fn occupied(&self,_unit:D,_opening:f64,amount:f64)->f64 {0.013+0.845*amount}
+    fn district(&self,_eye:D,_distance:f64,_range:f64)->Option<usize> {None}
+    fn reclaimed(&self,_district:usize,_unit:D,_height:f64)->bool {false}
+}
+
+pub struct Forest<'a> {
+    pub ground:sea::Ocean<'a>,
+    habitat:Option<&'a dyn Habitat>,
+    region:Mutex<Neighborhood>,
+}
+
+impl<'a> Forest<'a> {
+    pub fn new(ground:sea::Ocean<'a>)->Self {
+        Self{ground,habitat:None,region:Mutex::default()}
+    }
+    pub fn with_habitat(mut self,mask:&'a dyn Habitat)->Self {
+        self.habitat=Some(mask);
+        self.region=Mutex::default();
+        self
+    }
+
+    /// The public tree list supports independent picking and diagnostics.
+    /// Collision uses zero sway and a safety margin for the moving crown.
+    pub fn nearby(&self,eye:D,range:f64,time:f64)->Vec<Tree> {
+        let d=hypot3(eye);
+        let mut trees=Vec::new();
+        if d<R || d>R+18000.0+range || !d.is_finite() || !range.is_finite() {return trees;}
+        let district=self.habitat.and_then(|m|m.district(eye,d,range));
+        let [x,y,z]=eye.map(f64::abs);
+        let axis=if x>y {if x>z {0} else {2}} else if y>z {1} else {2};
+        let a=(axis+1)%3;
+        let b=(axis+2)%3;
+        let x0=(eye[a]*R/(d*CELL)).floor() as i32;
+        let y0=(eye[b]*R/(d*CELL)).floor() as i32;
+        let n=((range+6.0)/CELL).ceil() as i32+1;
+        for j in y0-n..=y0+n {
+            for i in x0-n..=x0+n {
+                let x=(i as f64+0.5)*CELL;
+                let y=(j as f64+0.5)*CELL;
+                let z0=(eye[axis].signum()*(R*R-x*x-y*y).max(0.0).sqrt()/CELL).floor() as i32;
+                let mut ix=[0;3];
+                ix[a]=i;
+                ix[b]=j;
+                for k in z0-2..=z0+2 {
+                    ix[axis]=k;
+                    let id=seed(lattice(ix,SALT));
+                    let mut code=id;
+                    let mut dice=|| {
+                        code=seed(code.wrapping_add(2992727));
+                        (code>>8) as f64/16777216.0
+                    };
+                    let p=ix.map(|q|CELL*(q as f64+0.5+(dice()-0.5)*0.844));
+                    let q=hypot3(p);
+                    if (q-R).abs()>0.438*CELL {continue;}
+                    let acceptance=dice();
+                    let up=p.map(|v|v/q);
+                    if self.ground.profile().is_some() && cleared(up) {continue;}
+                    if hypot3(sub(mul(up,d),eye))>range+4.5 {continue;}
+                    let collar=smooth((0.865-up[1].abs())/0.218);
+                    if acceptance>0.858*collar {continue;}
+                    if let Some(habitat)=self.habitat {if !habitat.soil(up) {continue;}}
+                    let sphere=mul(up,R);
+                    let opening=woodland(sphere);
+                    let stand=match self.habitat {
+                        Some(h)=>h.stand(sphere,opening),None=>settle(sphere,opening),
+                    };
+                    let amount=stand.amount;
+                    let presence=match self.habitat {
+                        Some(h)=>h.occupied(up,opening,amount),
+                        None=>0.013+0.845*amount,
+                    }*collar;
+                    if acceptance>presence {continue;}
+                    let (h,wet,_)=self.ground.probe(up,0.0);
+                    if wet>0.15 {continue;}
+                    let h=h*1e6;
+                    let area=smooth((h-7791.0)/19.0)*smooth((10390.0-h)/923.0);
+                    if acceptance>presence*area*rooting(up,h,self.ground.profile()) {continue;}
+                    if let (Some(habitat),Some(town))=(self.habitat,district) {
+                        if habitat.reclaimed(town,up,h) {continue;}
+                    }
+                    let base=mul(up,R+h);
+                    let roll=dice();
+                    let age=dice();
+                    let (kind,stature)=stand.stem(up[1],h,roll,age);
+                    let height=(3.25+9.3*age.sqrt())*(0.769+0.431*amount)*(0.78+0.46*dice())*stature;
+                    let girth=height*(0.01+0.016*dice());
+                    let phase=dice()*6.283185307;
+                    let pine=kind<0.266;
+                    let e=cross(if up[1].abs()>0.96 {[1.,0.,0.]} else {[0.,1.,0.]},up);
+                    let length=hypot3(e);
+                    let east=e.map(|v|v/length);
+                    let north=cross(up,east);
+                    let (sn,cs)=motion::rotation(phase);
+                    let bend=step(mul(east,cs),north,sn);
+                    let point=|s:f64,tilt:f64,wind:f64| {
+                        core::array::from_fn(|k|base[k]+height*(up[k]*s+tilt*bend[k]+wind*east[k]))
+                    };
+                    let p0=point(-(0.68/height).min(0.137),0.,0.);
+                    let p1=point(0.313,if pine {0.004} else {0.008},0.);
+                    let p2=point(0.603,if pine {0.017} else {0.045},0.);
+                    let top=point(0.922,if pine {0.013} else {0.109},
+                                  0.001+0.0047*motion::rotation(time*0.96+phase).0);
+                    let segment=|a,b,k|Segment{a,b,r0:girth*k,r1:girth*k*0.744};
+                    let segments=[segment(p0,p1,1.),segment(p1,p2,0.774),segment(p2,top,0.51)];
+                    trees.push(Tree{id,base,up,top,height,girth,amount,kind,segments});
+                }
+            }
+        }
+        trees
+    }
+}
+
+#[derive(Default)]
+struct Neighborhood {eye:D,range:f64,bodies:Vec<Hull>}
+
+struct Hull {a:D,b:D,axis:D,span:f64,r0:f64,r1:f64,slope:f64}
+struct Impact {distance:f64,inside:f64,n:D}
+
+impl Hull {
+    fn from(seg:Segment)->Self {
+        let Segment{a,b,r0,r1}=seg;
+        let axis=sub(b,a);
+        let span=length(axis);
+        Self{a,b,axis:mul(axis,1.0/span),span,r0:r0+0.248,r1:r1+0.248,slope:(r1-r0)/span}
+    }
+    fn hit(&self,eye:D,ray:D,limit:f64,right:D)->Option<Impact> {
+        let Self{a,b,axis,span,r0,r1,slope}=*self;
+        let q=sub(eye,a);
+        let z=dot(q,axis);
+        let dz=dot(ray,axis);
+        let u=z.clamp(0.0,span);
+        let side=step(q,axis,-u);
+        let radial=length(side);
+        let radius=r0+slope*u;
+        if radial>radius+limit*(1.0+slope.abs()) {return None;}
+        let normal=|v:D,h:f64| {
+            let l=length(v);
+            if l<1e-8 {
+                let n=step(right,axis,-dot(right,axis));
+                if length(n)>1e-8 {return mul(n,1.0/length(n));}
+                let a=if axis[0].abs()<0.9 {[1.,0.,0.]} else {[0.,1.,0.]};
+                let b=step(a,axis,-dot(a,axis));
+                return mul(b,1.0/length(b));
+            }
+            let n=mul(v,1.0/l);
+            if h>0.0 && h<span {mul(step(n,axis,-slope),1.0/(1.0+slope*slope).sqrt())} else {n}
+        };
+        if radial<=radius+1e-7 {
+            let n=normal(side,z);
+            if radial<radius-1e-7 || dot(n,ray)< -1e-6 {
+                return Some(Impact{distance:0.,inside:(radius-radial).max(0.0),n});
+            }
+            return None;
+        }
+        // Taper with rounded ends. Testing each entering root against
+        // the contributing axial interval avoids false tip hits.
+        let mut found=None;
+        let qr=dot(q,ray);
+        let qq=dot(q,q);
+        let size=r0+slope*z;
+        let rate=slope*dz;
+        let ca=1.0-dz*dz-rate*rate;
+        let cb=qr-z*dz-size*rate;
+        let cc=qq-z*z-size*size;
+        let disc=cb*cb-ca*cc;
+        if disc>0.0 {
+            let t=if cb<0.0 {cc/(-cb+disc.sqrt())} else {(-cb-disc.sqrt())/ca};
+            let h=z+t*dz;
+            if t>=0.0 && t<=limit && h>=0.0 && h<=span {
+                found=Some(Impact{distance:t,inside:0.0,n:normal(step(step(q,ray,t),axis,-h),h)});
+            }
+        }
+        for i in 0..2 {
+            let (v,r)=if i==0 {(q,r0)} else {(sub(eye,b),r1)};
+            let br=dot(v,ray);
+            let disc=br*br-dot(v,v)+r*r;
+            if disc<=0.0 || br>=0.0 {continue;}
+            let t= -br-disc.sqrt();
+            if t<0.0 || t>limit || found.as_ref().is_some_and(|p|t>=p.distance) {continue;}
+            let h=z+t*dz;
+            if (i==0 && h>0.0) || (i==1 && h<span) {continue;}
+            found=Some(Impact{distance:t,inside:0.,n:normal(step(v,ray,t),h)});
+        }
+        found
+    }
+}
+
+impl Forest<'_> {
+    /// World-space positions and velocity in Mm and Mm/s. Resolve up to
+    /// three contacts, preserving the tangent motion at each collision.
+    pub fn slide_trees(&self,before:D,pos:&mut D,velocity:&mut D,right:D,dt:f64)->bool {
+        if dt<=0.0 {return false;}
+        let mut delta=mul(sub(*pos,before),1e6);
+        let amount=length(delta);
+        if amount<1e-9 {return false;}
+        let eye=mul(sub(before,motion::POS[0]),1e6);
+        let reach=amount+(0.261*amount/dt).min(4.21);
+        let mut region=self.region.lock().unwrap_or_else(|p|p.into_inner());
+        if length(sub(region.eye,eye))+reach>=region.range-3.1 {
+            region.eye=eye;
+            region.range=(reach+6.25).max(8.0);
+            region.bodies.clear();
+            for tree in self.nearby(eye,region.range,0.) {
+                for segment in tree.segments {region.bodies.push(Hull::from(segment));}
+            }
+        }
+        if region.bodies.is_empty() {return false;}
+        let rate=5.34+0.42*(amount/dt-16.0).max(0.0);
+        let response=motion::damping(-rate*dt);
+        let mut changed=false;
+        for _ in 0..3 {
+            let size=length(delta);
+            if size<1e-8 {break;}
+            let ray=mul(delta,1.0/size);
+            let horizon=size+(0.261*size/dt).min(4.21);
+            let mut first:Option<Impact>=None;
+            for hull in &region.bodies {
+                let limit=first.as_ref().map_or(horizon,|h|h.distance);
+                if let Some(hit)=hull.hit(eye,ray,limit,right) {
+                    if first.as_ref().map_or(true,|old|hit.distance<old.distance ||
+                              (hit.distance==old.distance && hit.inside>old.inside)) {
+                        first=Some(hit);
+                    }
+                }
+            }
+            let Some(Impact{distance,inside,n})=first else {break;};
+            let gap=distance*(-dot(ray,n)).max(0.0);
+            let recovery=(inside*response).min(1.32*dt);
+            let cap=gap*response-recovery;
+            let into= -dot(delta,n);
+            let mut correction=into-cap;
+            if into>1e-8 && correction.abs()<0.24*into {
+                let t=correction+0.24*into;
+                correction=t*t/(0.96*into);
+            }
+            if correction<=1e-9 {break;}
+            delta=step(delta,n,correction);
+            let excess= -1e6*dot(*velocity,n)-rate*gap;
+            if excess>0.0 {*velocity=step(*velocity,n,excess*1e-6);}
+            changed=true;
+            if correction<0.24*into && distance>size {break;}
+        }
+        if changed {*pos=step(before,delta,1e-6);}
+        changed
+    }
+}
+
+impl Terrain for Forest<'_> {
+    fn height(&self,id:usize,local:D,range:f64,bed_only:bool)->f64 {
+        self.ground.height(id,local,range,bed_only)
+    }
+    fn obstruction(&self,id:usize,origin:D,delta:D,clearance:f64)->f64 {
+        self.ground.obstruction(id,origin,delta,clearance)
+    }
+    fn slide(&self,id:usize,before:D,pos:&mut D,velocity:&mut D,agl:f64,level:bool,dt:f64) {
+        self.ground.slide(id,before,pos,velocity,agl,level,dt)
+    }
+    fn trunks(&self,before:D,pos:&mut D,velocity:&mut D,right:D,dt:f64) {
+        self.slide_trees(before,pos,velocity,right,dt);
+    }
+}
+
+/// Standalone procedural world. Separate Forest instances are preferable
+/// for active multiplayer so that pilots retain independent neighborhoods.
+pub fn game()->&'static Forest<'static> {
+    static WORLD:OnceLock<Forest<'static>>=OnceLock::new();
+    WORLD.get_or_init(||Forest::new(sea::Ocean::new()))
+}

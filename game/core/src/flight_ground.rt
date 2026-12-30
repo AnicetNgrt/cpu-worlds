@@ -1,0 +1,52 @@
+// Native flight on the survey renderer's exact terrain. The renderer and
+// the pilot share the same static plate charts, terraces and world profiles.
+use crate::{channels,height,motion,ocean};
+
+#[derive(Clone,Copy)]
+pub struct SurveyGround;
+
+pub const SURVEY:SurveyGround=SurveyGround;
+
+// Input and output use megametres. Reject invalid directions before
+// projecting onto the physical surface, which divides by the vector norm.
+pub fn ground(body:usize, local:motion::D) -> Option<f64> {
+    let square=local[0]*local[0]+local[1]*local[1]+local[2]*local[2];
+    if !square.is_finite() || square<=0.0 { return None; }
+    match body {
+        0 => Some(channels::ground(local,&ocean::island_plates()?)),
+        2|3|4 => Some(height::player_ground(body,local,None)),
+        _ => None,
+    }
+}
+
+impl motion::Terrain for SurveyGround {
+    fn height(&self, body:usize, local:motion::D, _range:f64, _bed_only:bool) -> f64 {
+        // This chart uses the same full-resolution surface for both bed
+        // and eye contact. Aurelia has no solid survey surface.
+        ground(body,local).unwrap_or(0.0)
+    }
+
+    fn obstruction(&self, _body:usize, _origin:motion::D, _delta:motion::D, _clearance_m:f64) -> f64 {
+        // The survey renders a continuous height field. Its swept test is
+        // in motion::sweep_ground. No separate rock mesh is present here.
+        1.0
+    }
+}
+
+// Launch over the input state’s location, with a level tangent heading.
+pub fn launch(state:motion::State, body:usize, clearance_m:f64) -> Option<motion::State> {
+    if body==0 && ocean::island_plates().is_none() { return None; }
+    motion::survey_launch(state,body,clearance_m,&SURVEY)
+}
+
+// Use a saved local direction or the offset point from a Pelagos island.
+pub fn launch_at(state:motion::State,body:usize,direction:motion::D,clearance_m:f64)->Option<motion::State> {
+    if body==0 && ocean::island_plates().is_none() {return None;}
+    motion::survey_launch_at(state,body,direction,clearance_m,&SURVEY)
+}
+
+// Survey and desktop share the same single-world tick. The caller handles
+// reset by restoring its saved boot state before applying this control.
+pub fn step(state:motion::State, control:motion::Control, body:usize, clock:f64) -> motion::State {
+    motion::survey_step(state,control,body,clock,&SURVEY)
+}

@@ -1,0 +1,265 @@
+// Gateway floor frames from committed rail knots and lifting-line samples.
+// Distances here stay in metres through interpolation and local rotations.
+use crate::passenger::{Deck,Line};
+use crate::motion::{D,rotation,hypot2};
+use core::f64::consts::PI;
+
+const SPAN:f64=21377558.32643195-10007790.-1427683.174;
+const X:D=[-0.7071067811865476,0.,-0.7071067811865476];
+const UP:D=[0.5613363236699855,0.6081143506424843,-0.5613363236699855];
+const Z:D=[0.4300017810761546,-0.793849441986747,-0.4300017810761546];
+const CENTER:D=[-17e6,-10e6,36e6];
+
+// S9 decodes the quarter-step bias after the camera's binary32 conversion.
+// The optional low phase bits are present in high precision peer captures.
+pub fn passenger_phase(id:u32,packed:f32,tag:u32) -> f32 {
+    let mut phase=(-packed-tag as f32-0.25)*2.;
+    if id&(1<<27)!=0 {phase+=(((id>>16)&2047) as i32-1024) as f32*(1./65536.);}
+    phase
+}
+
+// Physical landing-plate height under the departing passenger's feet. The
+// gate takes eight simulated seconds and the contact plate takes four.
+#[derive(Clone,Copy)]
+pub struct Release {pub plate:f64,pub gate:f64}
+
+impl Release {
+    pub fn at(index:u32,time:f64) -> Self {
+        let phase=(time+14080.*index as f64/12.+7040.-6792.)%7040.;
+        let leg=if phase<188. {phase} else {phase-188.};
+        let gap=leg.min(68.-leg);
+        let smooth=|x:f64| {let u=x.clamp(0.,1.);u*u*(3.-2.*u)};
+        Self {plate:smooth(gap*0.25),gate:smooth((gap-4.)*0.125)}
+    }
+
+    pub fn support(self,x:f64,z:f64) -> f64 {
+        if self.plate<=0. {return 1.61;}
+        let along=(0.382683432365*x+0.923879532511*z).abs();
+        let across=(0.923879532511*x-0.382683432365*z).abs();
+        let length=0.53+1.353*self.plate;
+        let margin=(3.45+length-along).min(0.5635-across);
+        let s=(0.5+margin/0.116).clamp(0.,1.);
+        1.61+(1.598-1.61)*s*s*(3.-2.*s)
+    }
+}
+
+fn vector(v:D) -> D {
+    [0,1,2].map(|i|X[i]*v[0]+UP[i]*v[1]+Z[i]*v[2])
+}
+fn world(p:D) -> D {
+    let v=vector(p);
+    [0,1,2].map(|i|((CENTER[i]+UP[i]*10007790.)+v[i])*1e-6)
+}
+
+#[derive(Clone,Copy)]
+pub struct Knot {
+    pub at:f64, pub pos:D, pub velocity:D, pub key:u32, pub axis:[f64;2],
+    pub grade:f64, pub length:f64, pub side:f64, pub gate:f64,
+}
+
+// Keep the guide vehicle stable through drive reversals and fresh snapshots.
+// The route score follows the populated streets in this particular census.
+#[derive(Clone,Copy)]
+pub struct Guide {
+    city:u32, seed:u32, network:u32,
+    pub key:u32, pub axis:[f64;2], pub length:f64, pub side:f64,
+}
+
+fn word(b:&[u8],i:usize) -> u32 {u32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]])}
+fn short(b:&[u8],i:usize) -> u16 {u16::from_le_bytes([b[i],b[i+1]])}
+fn position(p:&[u8]) -> D {[4,8,12].map(|i|word(p,i) as i32 as f64/8192.)}
+fn angle(p:&[u8],k:usize) -> f64 {short(p,k) as i16 as f64*(PI/32768.)}
+
+fn discover(rows:&[u8],city:u32,seed:u32,network:u32) -> Option<Guide> {
+    let mut count=vec![0u32;65536];
+    let (mut moment,mut streets)=(0.,0u32);
+    for row in rows.chunks_exact(28) {
+        match row[3]>>4 {
+            0=>count[short(row,24) as usize]+=1,
+            3=>{let [x,_,z]=position(row);moment+=x*x+z*z;streets+=1;}
+            _=>{}
+        }
+    }
+    let scale=if streets==0 {0.} else {(moment/streets as f64).sqrt()};
+    let core=(0.08*scale).max(1.);
+    let mut best=-1.;
+    let mut chosen=None;
+    for pair in rows.windows(56).step_by(28) {
+        let key=word(pair,0);
+        let road=short(pair,24);
+        if key>>28!=4 || key&1==0 || key+1!=word(pair,28) || road!=short(pair,52) {continue;}
+        let [x,y,z]=position(pair);
+        let [x1,y1,z1]=position(&pair[28..]);
+        let (dx,dy,dz)=(x1-x,y1-y,z1-z);
+        let v=short(pair,20) as f64/256.;
+        let a=1.18;
+        let h=a/0.92;
+        let ran=if v<0.5*h*a {v*(2.*v/0.92).sqrt()/3.} else {v*v/(2.*a)+a*h*h/24.};
+        let run=(dx*dx+dy*dy+dz*dz-3.04*3.04).max(0.).sqrt()+2.*ran;
+        let high=run+v*h+0.15;
+        let length=if run>339. {21.6} else if run>144. && high<331. {15.6}
+                   else if high<137. {10.8} else {continue;};
+        let central=1./(1.+(x*x+z*z)/(core*core));
+        let flow=(count[road as usize] as f64/40.).min(1.);
+        let load=pair[27] as f64/255.;
+        let score=hypot2(dx,dz)*(0.18+0.82*central)*(0.64+0.36*flow+0.21*load);
+        if score<=best {continue;}
+        let (s,c)=rotation(angle(pair,16));
+        let side=if dz*s-dx*c>0. {-1.} else {1.};
+        best=score;
+        chosen=Some(Guide{city,seed,network,key,axis:[s,c],length,side});
+    }
+    chosen
+}
+
+impl Knot {
+    pub fn from_record(line:Line,at:f64,serial:u32,b:&[u8],guide:&mut Option<Guide>) -> Option<Self> {
+        let city=match line {Line::Aster=>4,Line::Caldera=>5,Line::Climber=>return None};
+        if !at.is_finite() || b.len()<96 || &b[..4]!=b"MOV1" || word(b,4)!=1 ||
+           word(b,8)!=serial || word(b,12)!=city || 96+word(b,20) as usize*28!=b.len() {return None;}
+        let (seed,network)=(word(b,80),word(b,84));
+        let rows=&b[96..];
+        let view=match *guide {
+            Some(g) if g.city==city && g.seed==seed && g.network==network => g,
+            _=>discover(rows,city,seed,network)?,
+        };
+        let (mut i,mut j)=(0,rows.len()/28);
+        while i<j {
+            let m=(i+j)>>1;
+            if word(rows,m*28)<view.key {i=m+1;} else {j=m;}
+        }
+        let p=rows.get(i*28..i*28+28)?;
+        if word(p,0)!=view.key {return None;}
+        let (s,c)=rotation(angle(p,16));
+        let pitch=angle(p,18);
+        let (g,h)=rotation(pitch);
+        let speed=short(p,20) as f64/256.;
+        let velocity=[s*h,g,c*h].map(|x|speed*x);
+        let facing=view.axis[0]*s+view.axis[1]*c;
+        let grade=if facing<0. {-pitch} else {pitch};
+        *guide=Some(view);
+        Some(Self {at,pos:position(p),velocity,key:view.key,axis:view.axis,grade,
+            length:view.length,side:view.side,gate:(short(p,22) as f64/1024.).min(1.)})
+    }
+}
+
+fn sample(a:Knot,b:Knot,time:f64) -> D {
+    if time>=b.at {return b.pos;}
+    let dt=b.at-a.at;
+    if time<=a.at || dt<=0. {return a.pos;}
+    let w=((time-a.at)/dt).clamp(0.,1.);
+    let u=1.-w;
+    [0,1,2].map(|i| {
+        let d=b.pos[i]-a.pos[i];
+        if d.abs()<0.00015 {return a.pos[i]+w*d;}
+        let l=(a.velocity[i]*dt/d).clamp(0.,2.1);
+        let r=(b.velocity[i]*dt/d).clamp(0.,2.1);
+        a.pos[i]+d*w*(w*(3.-2.*w)+u*(u*l-w*r))
+    })
+}
+
+// A fresh passenger needs a recent train. Earlier passengers keep standing on
+// the last valid deck through a publication pause.
+pub fn shuttle(line:Line,history:&[Knot],slot:u32,time:f64,attached:bool) -> Option<Deck> {
+    let tail=history.last()?;
+    if line==Line::Climber || (!attached && tail.at+2.<time) {return None;}
+    let i=history.iter().position(|k|k.at>=time).unwrap_or(history.len()-1);
+    let b=history[i];
+    let a=history[i.saturating_sub(1)];
+    let p=sample(a,b,time);
+    let [x,z]=b.axis;
+    let (g,h)=rotation(b.grade);
+    let row=((slot+1)/2) as f64*if slot%2!=0 {1.} else {-1.};
+    let u=if slot==0 {0.} else {row*0.858_f64.min((0.5*b.length-1.92)/8.)};
+    let advance=h*u-g*1.811;
+    let mirror=if line==Line::Aster {1.} else {-1.};
+    let center=if line==Line::Aster {0.} else {SPAN};
+    let eye=world([p[0]+x*advance-z*0.,center+(p[1]+g*u+h*1.811)*mirror,
+                   (p[2]+z*advance+x*0.)*mirror]);
+    let look=h*(u+2.8)-g*1.56;
+    let across=if slot%2!=0 {1.52} else {-1.52};
+    let aim=world([p[0]+x*look-z*across,center+(p[1]+g*(u+2.8)+h*1.56)*mirror,
+                   (p[2]+z*look+x*across)*mirror]);
+    let fraction=if b.at>a.at {((time-a.at)/(b.at-a.at)).clamp(0.,1.)} else {1.};
+    let gate=a.gate+(b.gate-a.gate)*fraction;
+    let ready=gate>0.985 && a.gate<=b.gate && time<=b.at+0.55;
+    Some(Deck {eye,aim,dx:vector([x*h,g*mirror,z*h*mirror]),dz:vector([-z,0.*mirror,x*mirror]),
+        up:vector([-g*x,mirror*h,mirror*(-g*z)]),u,v:0.,tag:b.key,ready,
+        arrival:0.,length:b.length,side:b.side})
+}
+
+pub struct Cable {
+    pub at:f64, pub stamp:f64, pub nodes:[[f32;6];257], pub area:[f32;257],
+}
+
+impl Cable {
+    // LFT1 motion records carry XYZ displacements and their derivatives.
+    pub fn from_record(at:f64,serial:u32,b:&[u8]) -> Option<Self> {
+        if b.len()!=8288 || &b[..4]!=b"LFT1" || !at.is_finite() ||
+           b[4..8]!=serial.to_le_bytes() {return None;}
+        let stamp=f64::from_le_bytes(b[16..24].try_into().ok()?);
+        if !stamp.is_finite() || stamp<0. {return None;}
+        let mut nodes=[[0.;6];257];
+        for (i,p) in nodes.iter_mut().enumerate() {
+            for j in 0..6 {
+                let k=64+32*i+4*j;
+                p[j]=f32::from_le_bytes(b[k..k+4].try_into().ok()?);
+            }
+        }
+        let area=core::array::from_fn(|i| {
+            let at=64+32*i+24;
+            f32::from_le_bytes(b[at..at+4].try_into().unwrap())
+        });
+        Some(Self {at,stamp,nodes,area})
+    }
+}
+
+pub fn climber(history:&[Cable],index:u32,slot:u32,time:f64) -> Option<Deck> {
+    if history.is_empty() || index>=12 {return None;}
+    let j=history.iter().position(|k|k.at>=time).unwrap_or(history.len()-1);
+    let b=&history[j];
+    let a=if time>=b.at {b} else {&history[j.saturating_sub(1)]};
+    let w=if a.at==b.at {0.} else {(time-a.at)/(b.at-a.at)};
+    let h=b.stamp-a.stamp;
+    let t=w*w*(3.-2.*w);
+    let l=h*w*(1.-w)*(1.-w);
+    let r=h*w*w*(w-1.);
+    let value=|k:usize,n:usize| {
+        let m=a.nodes[k][n] as f64;
+        m+t*(b.nodes[k][n] as f64-m)+l*a.nodes[k][n+3] as f64+r*b.nodes[k][n+3] as f64
+    };
+    let y=|k:usize| {
+        let i=k as f64;
+        SPAN*(0.23*i/256.+0.385*(1.-rotation(PI*i/256.).1))+value(k,1)
+    };
+    let point=|k| [value(k,0),y(k),value(k,2)];
+    let clock=a.stamp+h*w+14080.*index as f64/12.;
+    let phase=clock%14080.;
+    let down=phase>=7040.;
+    let d=(phase-if down {7040.} else {0.}).min(6800.);
+    let lift=(0.5*SPAN-(if down {-1.} else {1.})*SPAN*0.5*rotation(PI*d/6800.).1).clamp(55.,SPAN-55.);
+    let mut lo=0;
+    let mut hi=256;
+    while hi-lo>1 {
+        let k=(hi+lo)>>1;
+        if y(k)<lift {lo=k;} else {hi=k;}
+    }
+    let p=point(lo);
+    let q=point(hi);
+    let mix=(lift-p[1])/(q[1]-p[1]);
+    let center=[0,1,2].map(|i|p[i]+(q[i]-p[i])*mix);
+    let slide=((phase%7040.-6860.)/120.).clamp(0.,1.);
+    let rail=if down {-9.4} else {9.4};
+    let track=rail*(1.-2.*slide*slide*slide*(10.+slide*(6.*slide-15.)));
+    let (s,c)=rotation(((slot%8) as f64+0.5)*PI/4.);
+    let (u,v)=(3.10*c,3.10*s);
+    let floor=if slot>=8 {-4.12} else {0.};
+    let eye=world([center[0]+(track+u),center[1]+floor,center[2]+v]);
+    let pitch=((10007790./(10007790.+center[1].max(0.))).acos()+0.035).min(0.89);
+    let aim=world([center[0]+(track+u+5.1*c),center[1]+(floor-5.1*pitch.tan()),center[2]+(v+5.1*s)]);
+    let stop=(clock+7040.-6792.)%7040.;
+    let leg=if stop<188. {stop} else {stop-188.};
+    let arrival=if leg<=20. {(12.-leg).max(0.)} else if stop<188. {200.-stop} else {7052.-stop};
+    Some(Deck{eye,aim,dx:vector([1.,0.,0.]),dz:vector([0.,0.,1.]),up:UP,u,v,tag:index,
+        ready:leg>=12. && leg<=20.,arrival:arrival/40.,length:0.,side:0.})
+}

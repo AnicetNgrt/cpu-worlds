@@ -1,0 +1,82 @@
+// Meridian's guided orders use three otherwise free bits in a manual tick.
+// Their meanings are separate from the destination options passed to motion.
+use crate::motion;
+
+pub const WHEEL:u32=64;
+pub const CARRIER:u32=128;
+pub const ORBIT:u32=256;
+pub const ORDERS:u32=WHEEL|CARRIER|ORBIT;
+
+pub struct Guide {
+    route:Option<Box<motion::Route>>,
+    incoming:motion::D,
+    pending:u32,
+    mode:u32,
+}
+
+impl Guide {
+    pub fn new()->Guide {
+        Guide{route:None,incoming:[0.0;3],pending:0,mode:motion::MANUAL}
+    }
+
+    pub fn mode(&self)->u32 {self.mode}
+
+    // On a zero-duration input edge the game stores the latest request.
+    // The following positive-duration tick solves it from the actual pilot.
+    pub fn step(&mut self,mut state:motion::State,mut msg:motion::Control,
+                time:f64,peers:&[motion::D])->motion::State {
+        let flags=msg[5] as u32;
+        let mut clean=flags & !ORDERS;
+        if clean&motion::RESET!=0 {
+            self.route=None;
+            self.pending=0;
+            self.mode=motion::MANUAL;
+        }else if clean&motion::PAUSE==0 && flags&ORDERS!=0 {
+            self.pending=if flags&CARRIER!=0 {CARRIER}
+                         else if flags&WHEEL!=0 {WHEEL}
+                         else {ORBIT};
+            // flight.mjs control() clears active keys and accumulated look
+            // on a jump/surface command. The carrier order keeps them.
+            if self.pending!=CARRIER {clean|=motion::PAUSE;}
+        }
+        msg[5]=clean as f64;
+        let dt=if msg[0].is_finite() {msg[0].min(0.1)} else {0.0};
+        if self.pending!=0 && dt>0.0 {
+            let mut options=motion::MERIDIAN;
+            if clean&motion::DETAILED!=0 {options|=motion::RELIEF;}
+            if self.pending!=ORBIT {options|=motion::LOW_PASS;}
+            if self.pending==CARRIER {options|=motion::CARRIER;}
+            let mut route=match self.route.take() {
+                Some(r)=>r,None=>Box::new([0.0;motion::ROUTE_WORDS]),
+            };
+            if motion::redirect(&state,[5.0,0.0,options as f64,0.0],&mut route,self.incoming) {
+                self.route=Some(route);
+            }
+            self.pending=0;
+        }
+        if let Some(route)=self.route.as_mut() {
+            let before=state;
+            self.mode=motion::route_control(&mut state,route,msg,time,&motion::ReferenceSphere,peers);
+            if self.mode==motion::APPROACH && dt>0.0 {
+                let inv=1.0/dt;
+                for i in 0..3 {self.incoming[i]=(state[i]-before[i])*inv;}
+            }
+            if self.mode==motion::MANUAL || self.mode==motion::SURFACE {
+                self.route=None;
+            }
+        } else {
+            let pressed=if clean&motion::PAUSE==0 {state[28] as u32} else {0};
+            state=motion::station_step(state,msg,0,time,peers);
+            // After arrival, looking around keeps the surface mode. A
+            // nonzero movement axis including a latched tap detaches.
+            if self.mode==motion::SURFACE && dt>0.0 {
+                let keys=pressed|state[27] as u32;
+                let x=(keys&8!=0)!=(keys&4!=0);
+                let y=(keys&2048!=0)!=(keys&(64|512|1024)!=0);
+                let z=(keys&1!=0)!=(keys&2!=0);
+                if x || y || z {self.mode=motion::MANUAL;}
+            }
+        }
+        state
+    }
+}

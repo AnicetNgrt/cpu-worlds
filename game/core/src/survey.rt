@@ -1,0 +1,280 @@
+// Standalone unobstructed sky in the fixed atlas frame.
+// Every data block has explicit little-endian fields. No casts of byte slices.
+use crate::math::*;
+use crate::{atlas, film, galaxy, stars, sun};
+use std::io::{self, Read, Write};
+use std::time::Instant;
+
+pub const WIDTH: usize = 1920;
+pub const HEIGHT: usize = 1080;
+pub const ROW: usize = WIDTH * 3;
+const MAGIC: u32 = 0x594b5350;
+const OFFSETS: usize = 6 * 288 * 288 + 1;
+const MAX_STARS: usize = 2000000;
+const MAX_IDS: usize = 32000000;
+const CHUNK: usize = 48 * 1024;
+
+pub struct Assets {
+    pub map: Vec<u32>,
+    pub samples: Vec<stars::Sample>,
+    pub index: stars::Index,
+}
+
+pub struct View {
+    pub y0: usize,
+    pub y1: usize,
+    pub tan: f32,
+    pub forward: V,
+    pub right: V,
+    pub up: V,
+    pub binary: sun::Binary,
+    pub iris: film::Iris,
+}
+
+#[inline(always)]
+fn word(data: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([data[at], data[at+1], data[at+2], data[at+3]])
+}
+
+#[inline(always)]
+pub fn number(data: &[u8], at: usize) -> f32 {
+    f32::from_bits(word(data,at))
+}
+
+#[inline(always)]
+fn axis(data: &[u8], at: usize) -> V {
+    vec3(number(data,at), number(data,at+4), number(data,at+8))
+}
+
+fn read_words(input: &mut io::Stdin, buf: &mut [u8], count: usize) -> Option<Vec<u32>> {
+    let mut dst = Vec::with_capacity(count);
+    while dst.len() < count {
+        let n = (count - dst.len()).min(buf.len()/4);
+        if input.read_exact(&mut buf[..4*n]).is_err() { return None; }
+        for i in 0..n { dst.push(word(buf,i*4)); }
+    }
+    Some(dst)
+}
+
+fn read_catalogue(input: &mut io::Stdin, buf: &mut [u8], count: usize) -> Option<Vec<stars::Sample>> {
+    let mut dst = Vec::with_capacity(count);
+    while dst.len() < count {
+        let n = (count - dst.len()).min(buf.len()/48);
+        if input.read_exact(&mut buf[..48*n]).is_err() { return None; }
+        for j in 0..n {
+            let at = 48*j;
+            dst.push(stars::Sample {
+                direction: [number(buf,at),number(buf,at+4),number(buf,at+8)],
+                parsec: number(buf,at+12),
+                absolute: number(buf,at+16),
+                apparent: number(buf,at+20),
+                temperature: number(buf,at+24),
+                attenuation: number(buf,at+28),
+                energy: [number(buf,at+32),number(buf,at+36),number(buf,at+40)],
+                support: number(buf,at+44),
+            });
+        }
+    }
+    Some(dst)
+}
+
+pub fn read_assets(input: &mut io::Stdin) -> Option<Assets> {
+    let mut header = [0u8;64];
+    if input.read_exact(&mut header).is_err() { return None; }
+    if word(&header,0)!=MAGIC || word(&header,4)!=1 || word(&header,8)!=atlas::SIDE as u32 {
+        return None;
+    }
+    let count = word(&header,12) as usize;
+    let entries = word(&header,16) as usize;
+    if count>MAX_STARS || entries>MAX_IDS { return None; }
+    for i in 20..64 { if header[i]!=0 { return None; } }
+
+    let mut buf = vec![0u8;CHUNK];
+    let map = read_words(input,&mut buf,atlas::TEXELS)?;
+    let samples = read_catalogue(input,&mut buf,count)?;
+    let offsets = read_words(input,&mut buf,OFFSETS)?;
+    if offsets[0]!=0 || offsets[OFFSETS-1] as usize!=entries { return None; }
+    for i in 1..OFFSETS {
+        if offsets[i]<offsets[i-1] { return None; }
+    }
+    let ids = read_words(input,&mut buf,entries)?;
+    for c in 0..OFFSETS-1 {
+        let first = offsets[c] as usize;
+        let end = offsets[c+1] as usize;
+        for i in first..end {
+            if ids[i] as usize>=count || (i>first && ids[i]<=ids[i-1]) { return None; }
+        }
+    }
+    Some(Assets { map, samples, index:stars::Index { offsets, ids } })
+}
+
+fn unit_axis(a: V) -> bool {
+    let length2 = dot(a,a).to_array()[0];
+    length2>0.99 && length2<1.01
+}
+
+pub fn view(data: &[u8]) -> Option<View> {
+    if data.len()!=908 || word(data,0)==0 || word(data,0)>2304 || word(data,4)==0 || word(data,4)>1336 {
+        return None;
+    }
+    let tan = number(data,12);
+    let y0 = word(data,736) as usize;
+    let y1 = word(data,740) as usize;
+    if !(tan>0.0 && tan.is_finite()) || y0>=y1 || y1>word(data,4) as usize { return None; }
+    let forward = axis(data,28);
+    let right = axis(data,40);
+    let up = axis(data,52);
+    if !unit_axis(forward) || !unit_axis(right) || !unit_axis(up) ||
+       dot(forward,right).to_array()[0].abs()>0.01 ||
+       dot(forward,up).to_array()[0].abs()>0.01 ||
+       dot(right,up).to_array()[0].abs()>0.01 { return None; }
+    let mut binary = [0.0f32;21];
+    for i in 0..21 {
+        let bits = word(data,744+4*i);
+        if (bits & 0x7f800000)==0x7f800000 { return None; }
+        binary[i] = f32::from_bits(bits);
+    }
+    if binary[4]<=0.0 || binary[12]<=0.0 { return None; }
+    let mut params = [0u32;20];
+    for i in 0..20 { params[i] = word(data,828+4*i); }
+    if params[17]!=y0 as u32 {
+        return None;
+    }
+    Some(View {
+        y0,y1,tan,forward,right,up,binary,iris:film::iris(&params),
+    })
+}
+
+#[inline(always)]
+pub fn render(scene: &Assets, camera: &View, table: &[f32;1536], rgb: &mut [u8]) -> bool {
+    render_with(scene,camera,table,rgb,|_d,_cone,light| light)
+}
+
+// Keep the sky binary independent of the optional foreground modules.
+// The foreground sees the resolved binary light before exposure and grain.
+#[inline(never)]
+pub fn render_with(scene: &Assets, camera: &View, table: &[f32;1536], rgb: &mut [u8],
+                   paint: impl Fn(V,F,V) -> V) -> bool {
+    render_at(scene,camera,table,rgb,|_,_,d,w,c|paint(d,w,c))
+}
+
+#[inline(never)]
+pub fn render_at(scene: &Assets, camera: &View, table: &[f32;1536], rgb: &mut [u8],
+                   mut paint: impl FnMut(i32,i32,V,F,V) -> V) -> bool {
+    if camera.y0>=camera.y1 || camera.y1>HEIGHT || rgb.len()!=(camera.y1-camera.y0)*ROW {
+        return false;
+    }
+    let mut offset = 0usize;
+    for y in camera.y0..camera.y1 {
+        let row = begin_row(WIDTH as i32,HEIGHT as i32,camera.tan,
+                            camera.forward,camera.right,camera.up,y as i32);
+        for packet in 0..WIDTH/16 {
+            let x = 16*packet;
+            let (d,cone) = rays(row,x as i32);
+            let (encoded,_) = atlas::sample(d,&scene.map);
+            let diffuse = galaxy::diffuse(encoded);
+            let resolved = stars::sky(&scene.index,&scene.samples,d,cone,None);
+            let sky = sun::star(d,cone,add(diffuse,resolved),&camera.binary);
+            let light = paint(x as i32,y as i32,d,cone,sky);
+            if !film::film(light,x as u32,y as u32,&camera.iris,table,&mut rgb[offset..offset+48],16) {
+                return false;
+            }
+            offset += 48;
+        }
+    }
+    true
+}
+
+fn requests(input: &mut io::Stdin, dest: &mut io::Stdout, scene: &Assets) {
+    let table = film::make_table();
+    let mut query = [0u8;908];
+    let mut buffer = vec![0u8;8+HEIGHT*ROW];
+    while input.read_exact(&mut query).is_ok() {
+        let camera = match view(&query) { Some(c) => c, None => return };
+        let n = (camera.y1-camera.y0)*ROW;
+        let bytes = &mut buffer[..8+n];
+        let start = Instant::now();
+        if !render(scene,&camera,&table,&mut bytes[8..]) { return; }
+        let ns = start.elapsed().as_nanos() as u64;
+        bytes[..8].copy_from_slice(&ns.to_le_bytes());
+        if dest.write_all(bytes).is_err() || dest.flush().is_err() { return; }
+    }
+}
+
+// Cold start. The fixed chart and survey never depend on the requested camera.
+pub fn initialize() -> Option<Assets> {
+    let samples = stars::census();
+    if samples.len()>MAX_STARS { return None; }
+    let index = stars::index(&samples);
+    if index.ids.len()>MAX_IDS || index.offsets.len()!=OFFSETS { return None; }
+    let mut map = vec![0u32;atlas::TEXELS];
+    if !atlas::init_rows(&mut map,0,atlas::SIDE,galaxy::dust) { return None; }
+    Some(Assets { map, samples, index })
+}
+
+fn write_words(dest: &mut io::Stdout, buf: &mut [u8], data: &[u32]) -> bool {
+    let mut at = 0usize;
+    while at<data.len() {
+        let n = (data.len()-at).min(buf.len()/4);
+        for i in 0..n {
+            buf[i*4..i*4+4].copy_from_slice(&data[at+i].to_le_bytes());
+        }
+        if dest.write_all(&buf[..4*n]).is_err() { return false; }
+        at += n;
+    }
+    true
+}
+
+pub fn write_assets(dest: &mut io::Stdout, scene: &Assets) -> bool {
+    let mut header = [0u32;16];
+    header[0] = MAGIC;
+    header[1] = 1;
+    header[2] = atlas::SIDE as u32;
+    header[3] = scene.samples.len() as u32;
+    header[4] = scene.index.ids.len() as u32;
+    let mut buf = vec![0u8;CHUNK];
+    if !write_words(dest,&mut buf,&header) || !write_words(dest,&mut buf,&scene.map) {
+        return false;
+    }
+    let mut at = 0usize;
+    while at<scene.samples.len() {
+        let n = (scene.samples.len()-at).min(buf.len()/48);
+        for i in 0..n {
+            let s = scene.samples[at+i];
+            let fields = [s.direction[0],s.direction[1],s.direction[2],s.parsec,
+                          s.absolute,s.apparent,s.temperature,s.attenuation,
+                          s.energy[0],s.energy[1],s.energy[2],s.support];
+            for j in 0..12 {
+                let offset = i*48+j*4;
+                buf[offset..offset+4].copy_from_slice(&fields[j].to_bits().to_le_bytes());
+            }
+        }
+        if dest.write_all(&buf[..48*n]).is_err() { return false; }
+        at += n;
+    }
+    write_words(dest,&mut buf,&scene.index.offsets) &&
+        write_words(dest,&mut buf,&scene.index.ids) && dest.flush().is_ok()
+}
+
+pub fn serve() {
+    let mut stream = io::stdin();
+    let mut dest = io::stdout();
+    let mut args = std::env::args();
+    let _program = args.next();
+    let mut generate = false;
+    let mut export = false;
+    if let Some(mode) = args.next() {
+        if mode.as_str()=="--assets" { export = true; }
+        else if mode.as_str()!="--native" { return; }
+        if args.next().is_some() { return; }
+        generate = true;
+    }
+    let assets = if generate { initialize() } else { read_assets(&mut stream) };
+    if let Some(scene) = assets {
+        if export {
+            let _ok = write_assets(&mut dest,&scene);
+            return;
+        }
+        requests(&mut stream,&mut dest,&scene);
+    }
+}

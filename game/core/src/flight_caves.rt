@@ -1,0 +1,482 @@
+// PCV 8201 cave support. Model and site positions are immutable. Vector
+// arguments are in Pelagos-relative metres except at the motion adapter.
+use crate::motion::{self,D,Terrain};
+
+const NX:usize=144;
+const NY:usize=88;
+const NZ:usize=112;
+const SLICE:usize=NX*NZ;
+const VOLUME:usize=SLICE*NY;
+const DATUM:f64=19.0;
+const LIMITS:D=[143.,87.,111.];
+const GUARD:f64=0.426;
+const INF:f64=f64::INFINITY;
+
+#[inline] fn dot(a:D,b:D)->f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+#[inline] fn sub(a:D,b:D)->D {[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+#[inline] fn mul(a:D,t:f64)->D {a.map(|x|x*t)}
+#[inline] fn step(a:D,b:D,t:f64)->D {core::array::from_fn(|i|a[i]+b[i]*t)}
+#[inline] fn length(a:D)->f64 {dot(a,a).sqrt()}
+#[inline] fn mix(a:f64,b:f64,t:f64)->f64 {a+(b-a)*t}
+#[inline] fn local(a:D)->D {mul(sub(a,motion::POS[0]),1e6)}
+#[inline] fn world(a:D)->D {step(motion::POS[0],a,1e-6)}
+#[inline] fn bin(a:D)->usize {((a[0]+1.0)*8192.0).floor().clamp(0.0,16383.0) as usize}
+
+#[derive(Clone,Copy)]
+pub struct Site {
+    pub slot:usize,pub center:D,pub east:D,pub up:D,pub side:D,
+    pub step:f64,pub dx:f64,pub dz:f64,pub model:usize,
+    weight:D,next:usize,
+}
+
+impl Site {
+    pub fn to_local(&self,p:D)->D {
+        let v=sub(p,self.center);
+        [dot(v,self.east)/self.step+71.5,dot(v,self.weight)/self.step+DATUM,
+         dot(v,self.side)/self.step+55.5]
+    }
+    pub fn point(&self,[x,y,z]:D)->D {
+        let u=(x-71.5)*self.step;
+        let w=(z-55.5)*self.step;
+        let v=(y-DATUM)*self.step+self.dx*u+self.dz*w;
+        step(step(step(self.center,self.east,u),self.up,v),self.side,w)
+    }
+    fn voxel(&self,i:usize,j:usize,k:usize)->usize {
+        self.model*VOLUME+i+j*SLICE+k*NX
+    }
+}
+
+pub struct Atlas<'a> {
+    pub checksum:u32,
+    pub sites:Vec<Site>,
+    models:&'a [u32],
+    index:Vec<usize>,
+    order:Vec<usize>,
+}
+
+pub struct Column {
+    pub floor:f64,pub ceiling:f64,pub distance:f64,pub normal:D,pub slot:usize,
+}
+
+pub struct Hit {
+    pub fraction:f64,pub point:D,pub normal:D,pub gap:f64,pub slot:usize,
+}
+
+impl<'a> Atlas<'a> {
+    /// Borrow the entire PCV, including its 128-byte header. Verify the
+    /// active crust and erosion checksums before decoding a single site.
+    pub fn open(words:&'a [u32],crust:u32,incision:u32)->Option<Self> {
+        if words.len()<32 || words.len()>(1usize<<28) || words[..3]!=[0x31564350,1,8201]
+            || words[4..9]!=[144,88,112,19,VOLUME as u32]
+            || words[12..15]!=[16,crust,incision] {return None;}
+        let n=words[3] as usize;
+        let count=words[11] as usize;
+        if !(1..=96).contains(&n) || !(1..=100000).contains(&count)
+            || words.len()!=32+n*VOLUME+32*count {return None;}
+        let checksum=words[32..].iter().fold(0x811c9dc5,|h,&v|(h^v).wrapping_mul(0x01000193));
+        if checksum!=words[10] {return None;}
+        let (models,records)=words[32..].split_at(n*VOLUME);
+        let mut sites=Vec::with_capacity(count);
+        let mut index=vec![usize::MAX;16384];
+        for (slot,record) in records.chunks_exact(32).enumerate() {
+            let at=|i:usize|f64::from_bits(record[2*i] as u64|((record[2*i+1] as u64)<<32));
+            let axis=|i:usize|[at(i),at(i+1),at(i+2)];
+            let (center,east,up,side)=(axis(0),axis(3),axis(6),axis(9));
+            let (dx,dz,step_size,raw)=(at(12),at(13),at(14),at(15));
+            if !(0..16).all(|i|at(i).is_finite()) || center.iter().any(|q|q.abs()>=1e8)
+                || [east,up,side].iter().any(|&a|(dot(a,a)-1.0).abs()>=2e-6)
+                || dot(east,up).abs()>=2e-6 || dot(up,side).abs()>=2e-6 || dot(east,side).abs()>=2e-6
+                || (dot(center,up)-10009000.0).abs()>=3100.0
+                || dot(center,east).abs()>=0.001 || dot(center,side).abs()>=0.001
+                || dx.abs()>=0.55 || dz.abs()>=0.55 || step_size<=0.2 || step_size>=9.0
+                || raw<0.0 || raw>=n as f64 || raw.fract()!=0.0 {return None;}
+            let key=bin(up);
+            let weight=step(step(up,east,-dx),side,-dz);
+            sites.push(Site{slot,center,east,up,side,step:step_size,dx,dz,weight,
+                            model:raw as usize,next:index[key]});
+            index[key]=slot;
+        }
+        let mut order:Vec<usize>=(0..count).collect();
+        order.sort_by(|&a,&b|sites[a].center[0].partial_cmp(&sites[b].center[0]).unwrap());
+        Some(Self{checksum,sites,models,index,order})
+    }
+
+    /// Reject stand roots in a dark cave or beneath an arch.
+    pub fn soil(&self,dir:D)->bool {
+        let center=bin(dir);
+        for k in center.saturating_sub(1)..=(center+1).min(16383) {
+            let mut slot=self.index[k];
+            while slot!=usize::MAX {
+                let q=&self.sites[slot];
+                slot=q.next;
+                let v=mul(sub(dir,q.up),10009000.0);
+                let radius=94.0*q.step+9.0;
+                if dot(v,v)>radius*radius {continue;}
+                let x=(72.0+dot(v,q.east)/q.step).floor();
+                let z=(56.0+dot(v,q.side)/q.step).floor();
+                if x<0.0 || x>=144.0 || z<0.0 || z>=112.0 {continue;}
+                let pad=(0.92+5.73/q.step)*256.0;
+                for y in (15..NY).step_by(2) {
+                    let ix=q.voxel(x as usize,y,z as usize);
+                    if (self.models[ix]&65535) as f64-32768.0<pad {return false;}
+                }
+            }
+        }
+        true
+    }
+
+    fn from_x(&self,x:f64)->&[usize] {
+        let i=self.order.partition_point(|&i|self.sites[i].center[0]<x);
+        &self.order[i..]
+    }
+
+    pub fn nearest(&self,eye:D,range:f64)->Option<&Site> {
+        let mut out=None;
+        let mut best=range*range;
+        for &i in self.from_x(eye[0]-range) {
+            let q=&self.sites[i];
+            if q.center[0]>eye[0]+range {break;}
+            let v=sub(q.center,eye);
+            let d=dot(v,v);
+            if d<best {out=Some(q);best=d;}
+        }
+        out
+    }
+
+    /// Trilinear signed wall distance, with the local derivative
+    /// transformed back to a normal in the Pelagos frame.
+    pub fn field(&self,q:&Site,p:D)->(f64,D) {
+        if (0..3).any(|i|p[i]<0.0 || p[i]>LIMITS[i]) {return (INF,[0.;3]);}
+        let whole:[usize;3]=core::array::from_fn(|i|(p[i] as usize).min(LIMITS[i] as usize-1));
+        let [u,v,w]:D=core::array::from_fn(|i|p[i]-whole[i] as f64);
+        let base=q.voxel(whole[0],whole[1],whole[2]);
+        let [a,b,c,d,e,f,g,h]=[0,1,NX,NX+1,SLICE,SLICE+1,SLICE+NX,SLICE+NX+1]
+            .map(|k|(self.models[base+k]&65535) as f64);
+        let r0=mix(a,b,u);
+        let r1=mix(c,d,u);
+        let r2=mix(e,f,u);
+        let r3=mix(g,h,u);
+        let p0=mix(r0,r1,w);
+        let p1=mix(r2,r3,w);
+        let dx=mix(mix(b-a,d-c,w),mix(f-e,h-g,w),v);
+        let dy=p1-p0;
+        let dz=mix(r1-r0,r3-r2,v);
+        let grad=step(step(mul(q.east,dx),q.weight,dy),q.side,dz);
+        let normal=mul(grad,1.0/dot(grad,grad).max(1e-16).sqrt());
+        ((mix(p0,p1,v)/256.0-128.0)*q.step,normal)
+    }
+
+    pub fn column(&self,eye:D)->Option<Column> {
+        let q=self.nearest(eye,600.0)?;
+        let p=q.to_local(eye);
+        let [x,y,z]=p;
+        if x<1.0 || x>142.0 || z<1.0 || z>110.0 {return None;}
+        let (distance,normal)=self.field(q,p);
+        let stop=|dir:f64| {
+            if (y<0.0 && dir<0.0) || (y>87.0 && dir>0.0) {return INF;}
+            let mut pos=y.clamp(0.0,87.0);
+            let mut last=self.field(q,[x,pos,z]).0;
+            if last<=0.0 {return 0.0;}
+            for _ in 0..NY {
+                let now=if dir>0.0 {pos.floor()+1.0} else {pos.ceil()-1.0};
+                if now<0.0 || now>=88.0 {break;}
+                let val=self.field(q,[x,now,z]).0;
+                if val<=0.0 {return dir*(mix(pos,now,last/(last-val))-y)*q.step;}
+                last=val;
+                pos=now;
+            }
+            INF
+        };
+        Some(Column{floor:stop(-1.0),ceiling:stop(1.0),distance,normal,slot:q.slot})
+    }
+}
+
+impl Atlas<'_> {
+    // Inside one voxel the interpolated distance along a straight line
+    // is cubic. Include an interior minimum when both endpoints are clear.
+    fn root(&self,q:&Site,index:[i32;3],p:D,d:D,offset:f64)->f64 {
+        let [i,j,k]=index.map(|v|v as usize);
+        let base=q.voxel(i,j,k);
+        let corners=[0,1,SLICE,NX,SLICE+1,NX+1,SLICE+NX,SLICE+NX+1]
+            .map(|k|(self.models[base+k]&65535) as f64);
+        if corners.iter().all(|&w|w>offset) {return INF;}
+        let [a,b,c,fz,e,f,g,h]=corners;
+        let [x,y,z]=p;
+        let [u,v,w]=d;
+        let dx=b-a;
+        let dy=c-a;
+        let dz=fz-a;
+        let xy=a-b-c+e;
+        let xz=a-b-fz+f;
+        let yz=a-c-fz+g;
+        let xyz=h-e-f-g+b+c+fz-a;
+        let fxy=xy+xyz*z;
+        let fxz=xz+xyz*y;
+        let fyz=yz+xyz*x;
+        let gx=dx+y*fxy+z*xz;
+        let gy=dy+x*fxy+z*yz;
+        let gz=dz+x*fxz+y*yz;
+        let c0=a-offset+x*gx+y*(dy+z*yz)+z*dz;
+        if c0<=1e-8 {return 0.0;}
+        let c1=gx*u+gy*v+gz*w;
+        let c2=u*(v*fxy+w*fxz)+v*w*fyz;
+        let c3=u*v*w*xyz;
+        let eval=|t:f64|c0+t*(c1+t*(c2+t*c3));
+        let (mut lo,mut hi)=(0.0,1.0);
+        let mut value=c0+c1+c2+c3;
+        let disc=c2*c2-3.0*c3*c1;
+        if disc>0.0 {
+            let r=disc.sqrt();
+            let t=if c2>0.0 {-c1/(r+c2)} else {(r-c2)/(3.0*c3)};
+            if t>0.0 && t<1.0 && eval(t)<=1e-8 {hi=t;value=eval(t);}
+        }
+        if value>1e-8 {return INF;}
+        for _ in 0..27 {
+            let t=(lo+hi)*0.5;
+            if eval(t)>0.0 {lo=t;} else {hi=t;}
+        }
+        hi
+    }
+
+    fn trace(&self,q:&Site,a:D,b:D,radius:f64,delta:D,mut limit:f64)->Option<Hit> {
+        let p=q.to_local(a);
+        let d=sub(q.to_local(b),p);
+        let mut t=0.0_f64;
+        for i in 0..3 {
+            if d[i].abs()<1e-14 {
+                if p[i]<0.0 || p[i]>LIMITS[i] {return None;}
+                continue;
+            }
+            let left= -p[i]/d[i];
+            let right=(LIMITS[i]-p[i])/d[i];
+            t=t.max(left.min(right));
+            limit=limit.min(left.max(right));
+        }
+        if t>limit {return None;}
+        let mut cell=[0;3];
+        let mut edge=[INF;3];
+        let mut step_size=[INF;3];
+        let offset=32768.0+radius*(256.0/q.step);
+        for i in 0..3 {
+            cell[i]=(p[i]+t*d[i]).floor().clamp(0.0,LIMITS[i]-1.0) as i32;
+            if d[i].abs()>=1e-14 {
+                edge[i]=(cell[i] as f64+if d[i]>0.0 {1.0} else {0.0}-p[i])/d[i];
+                step_size[i]=1.0/d[i].abs();
+            }
+        }
+        for _ in 0..NX+NY+NZ {
+            if t>limit {return None;}
+            let end=t.max(limit.min(edge[0]).min(edge[1]).min(edge[2]));
+            let span=end-t;
+            if (0..3).any(|i|cell[i]<0 || cell[i]>=LIMITS[i] as i32) {return None;}
+            let phase=core::array::from_fn(|i|(p[i]+d[i]*t-cell[i] as f64).clamp(0.0,1.0));
+            let hit=self.root(q,cell,phase,mul(d,span),offset);
+            if hit<=1.0 {
+                t+=span*hit;
+                let local=core::array::from_fn(|i|(p[i]+d[i]*t).clamp(0.0,LIMITS[i]));
+                let (gap,normal)=self.field(q,local);
+                return Some(Hit{fraction:t,normal,point:step(a,delta,t),gap:gap-radius,slot:q.slot});
+            }
+            if end>=limit {return None;}
+            for i in 0..3 {
+                if edge[i]<=end {
+                    cell[i]+=if d[i]>0.0 {1} else {-1};
+                    edge[i]+=step_size[i];
+                }
+            }
+            t=end;
+        }
+        None
+    }
+
+    pub fn sweep(&self,a:D,b:D,radius:f64)->Option<Hit> {
+        let pad=1536.0+radius;
+        let lo=a[0].min(b[0])-pad;
+        let hi=a[0].max(b[0])+pad;
+        let d=sub(b,a);
+        let inv=1.0/dot(d,d).max(1e-24);
+        let mut best:Option<Hit>=None;
+        for &i in self.from_x(lo) {
+            let q=&self.sites[i];
+            if q.center[0]>hi {break;}
+            let v=sub(q.center,a);
+            let t=(dot(v,d)*inv).clamp(0.0,1.0);
+            let gap=sub(v,mul(d,t));
+            let r=q.step*158.0+radius;
+            if dot(gap,gap)>r*r {continue;}
+            let limit=best.as_ref().map_or(1.0,|h|h.fraction);
+            if let Some(hit)=self.trace(q,a,b,radius,d,limit) {
+                if best.is_none() || hit.fraction<limit {best=Some(hit);}
+            }
+        }
+        best
+    }
+
+    fn guard(&self,q:&Site,a:D,b:D,radius:f64)->Option<Hit> {
+        let mut best:Option<Hit>=None;
+        for height in [0.,-0.741,-1.424] {
+            let offset=mul(q.up,height);
+            if let Some(mut hit)=self.sweep(step(a,offset,1.0),step(b,offset,1.0),radius) {
+                if best.as_ref().map_or(true,|old|hit.fraction<old.fraction) {
+                    hit.point=sub(hit.point,offset);
+                    best=Some(hit);
+                }
+            }
+        }
+        best
+    }
+
+    /// The pilot has separate contact probes at eye, torso and feet.
+    /// These arguments use world-chart units, as in motion::Terrain.
+    pub fn slide(&self,before:D,pos:&mut D,velocity:&mut D,alt:f64)->bool {
+        if alt>0.03 {return false;}
+        let (mut a,mut b)=(local(before),local(*pos));
+        let size=length(sub(b,a));
+        if size<1e-8 {return false;}
+        let Some(q)=self.nearest(a,560.0+size) else {return false;};
+        let mut touched=false;
+        for _ in 0..5 {
+            let Some(hit)=self.guard(q,a,b,GUARD) else {
+                if !touched {return false;}
+                a=b;
+                break;
+            };
+            touched=true;
+            let n=hit.normal;
+            if dot(n,n)<0.02 {break;}
+            let inset=(0.0027+(-hit.gap).max(0.0)).min(0.09);
+            a=step(hit.point,n,inset);
+            let rest=sub(b,a);
+            let tangent=step(rest,n,-dot(rest,n).min(0.0));
+            let speed=dot(*velocity,n);
+            if speed<0.0 {*velocity=step(*velocity,n,-speed);}
+            if length(tangent)<1e-5 {break;}
+            b=step(a,tangent,1.0);
+        }
+        *pos=world(a);
+        true
+    }
+}
+
+impl Atlas<'_> {
+    fn exits(&self,q:&Site,p:D)->bool {
+        self.sweep(step(p,q.up,-1.424),step(p,q.up,276.0),GUARD+1e-7).is_none()
+    }
+
+    fn reachable<T:Terrain>(&self,q:&Site,eye:D,p:D,ground:&T)->bool {
+        if self.guard(q,eye,p,GUARD+1e-7).is_some() {return false;}
+        let d=sub(p,eye);
+        let n=(length(d)*0.493).ceil().max(2.0) as usize;
+        for i in 1..=n {
+            if floor(step(eye,d,i as f64/n as f64),ground)<1.849999 {return false;}
+        }
+        true
+    }
+
+    fn daylight<T:Terrain>(&self,q:&Site,eye:D,ground:&T)->Option<D> {
+        for r in [2.4,6.,12.,23.,39.,66.,103.,143.] {
+            for i in 0..32 {
+                for lift in [0.118*r,2.,0.341*r] {
+                    let mut p=candidate(q,eye,r,i,lift);
+                    if self.field(q,q.to_local(p)).0<0.75 || !self.exits(q,p) {continue;}
+                    if self.guard(q,eye,p,GUARD).is_some() {continue;}
+                    let base=floor(p,ground);
+                    if base<2.31 {p=step(p,q.up,2.38-base);}
+                    if self.reachable(q,eye,p,ground) {return Some(p);}
+                }
+            }
+        }
+        None
+    }
+
+    /// Search once when leaving a cave. A direct line, a short descent
+    /// under a vault or a turn around a bend may precede the radial lift.
+    pub fn escape<T:Terrain>(&self,position:D,alt:f64,ground:&T)->Option<Vec<D>> {
+        if alt>0.024 {return None;}
+        let eye=local(position);
+        let q=self.nearest(eye,600.0)?;
+        if self.exits(q,eye) {return None;}
+        let mut path=vec![eye];
+        let mut start=eye;
+        let ceiling=self.column(eye);
+        let room=ceiling.as_ref().map_or(INF,|h|h.floor).min(floor(eye,ground));
+        if ceiling.as_ref().is_some_and(|c|c.ceiling<3.7) && room>4.5 {
+            let lower=step(eye,q.up,-((room-2.85)*0.7).min(8.5));
+            if self.reachable(q,eye,lower,ground) {path.push(lower);start=lower;}
+        }
+        let mut finish=self.daylight(q,start,ground);
+        if finish.is_none() {
+            let mut candidates=Vec::new();
+            for r in [6.,14.,24.,3.] {
+                for i in 0..18 {
+                    for lift in [1.50,-1.50,0.] {
+                        let p=candidate(q,start,r,i,lift);
+                        let room=self.field(q,q.to_local(p)).0;
+                        if room<1.01 || self.guard(q,start,p,GUARD).is_some() {continue;}
+                        candidates.push((room.min(9.0)+(r*0.195).min(3.8),p));
+                    }
+                }
+            }
+            candidates.sort_by(|a,b|b.0.partial_cmp(&a.0).unwrap());
+            let mut tried=Vec::new();
+            for (_,knee) in candidates {
+                if tried.iter().any(|&p|length(sub(p,knee))<5.2) || !self.reachable(q,start,knee,ground) {continue;}
+                finish=self.daylight(q,knee,ground);
+                if finish.is_some() {path.push(knee);break;}
+                tried.push(knee);
+                if tried.len()>=6 {break;}
+            }
+        }
+        if finish.is_none() && path.len()>1 {
+            path.pop();
+            finish=self.daylight(q,eye,ground);
+        }
+        path.push(finish?);
+        Some(path.into_iter().map(world).collect())
+    }
+}
+
+fn candidate(q:&Site,p:D,r:f64,index:usize,lift:f64)->D {
+    use core::f64::consts::PI;
+    let angle=match index {
+        0=>0.0,1=>PI,2=>PI/2.0,3=> -PI/2.0,
+        _=>{let i=index-4;(i+1+i/7) as f64*PI/16.0},
+    };
+    let (sn,cs)=motion::rotation(angle);
+    let u=cs*r;
+    let v=sn*r;
+    step(step(step(p,q.east,u),q.side,v),q.up,u*q.dx+v*q.dz+lift)
+}
+
+fn floor<T:Terrain>(p:D,ground:&T)->f64 {
+    length(p)-10000000.0-ground.height(0,p,0.0,false)*1e6
+}
+
+/// Wrap the selected terrain once per pilot. The same borrowed atlas
+/// supplies cavity masks, moving wall sweeps, clearance and departure.
+pub struct World<'a,T:Terrain> {pub terrain:T,pub caves:&'a Atlas<'a>}
+
+impl<T:Terrain> Terrain for World<'_,T> {
+    fn height(&self,id:usize,local:D,range:f64,bed_only:bool)->f64 {
+        self.terrain.height(id,local,range,bed_only)
+    }
+    fn obstruction(&self,id:usize,origin:D,delta:D,clearance:f64)->f64 {
+        self.terrain.obstruction(id,origin,delta,clearance)
+    }
+    fn slide(&self,id:usize,before:D,pos:&mut D,velocity:&mut D,agl:f64,level:bool,dt:f64) {
+        self.terrain.slide(id,before,pos,velocity,agl,level,dt)
+    }
+    fn trunks(&self,before:D,pos:&mut D,velocity:&mut D,right:D,dt:f64) {
+        self.terrain.trunks(before,pos,velocity,right,dt)
+    }
+    fn cave_gap(&self,pos:D,alt:f64,agl:f64)->f64 {
+        if alt>0.021 {return agl;}
+        self.caves.column(local(pos)).map_or(agl,|c|agl.min(c.floor*1e-6))
+    }
+    fn cave_slide(&self,before:D,pos:&mut D,velocity:&mut D,alt:f64)->bool {
+        self.caves.slide(before,pos,velocity,alt)
+    }
+    fn cave_exit(&self,pos:D,alt:f64)->Option<Vec<D>> {
+        self.caves.escape(pos,alt,&self.terrain)
+    }
+}

@@ -1,0 +1,400 @@
+// Stellar transit through other worlds as seen by a parcel on Aurelia.
+// The receiver's own rings and atmosphere are handled in layer.rt.
+use crate::math::*;
+use crate::giant::Beams;
+use crate::{haze,sun};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+const PI: f32 = 3.141592653589793;
+const LIMB: f32 = 0.55;
+const BASE: f32 = 1.0-LIMB;
+const NORM: f32 = 1.0/(1.0-LIMB/3.0);
+const RADII: [f64;5] = [10.00779,16.09,1.427683174,14.00772,11.00741];
+const CAPS: [f64;5] = [0.13521,0.0,0.0,0.13528,0.13559];
+
+#[inline(always)]
+fn hi(a: F, b: F) -> F { a.simd_gt(b).select(a,b) }
+
+#[inline(always)]
+fn lo(a: F, b: F) -> F { a.simd_lt(b).select(a,b) }
+
+#[inline(always)]
+fn root(x: F) -> F { hi(x,f(0.0)).sqrt() }
+
+fn arc(c: F) -> F {
+    let x = lo(f(1.0),c.abs());
+    let y = f(0.499999936044)+x*(f(-0.068303568586)+x*(f(0.028239845236)
+        +x*(f(-0.015483972110)+x*(f(0.008466341520)+x*(f(-0.003463106564)+x*f(0.000702718729))))));
+    let y = y*root(f(1.0)-x);
+    c.simd_lt(f(0.0)).select(f(1.0)-y,y)
+}
+
+fn segment(a: F) -> F {
+    let t = hi(f(-1.0),lo(f(1.0),a));
+    let g = root(f(1.0)-sq(t));
+    let plain = arc(-t)+t*g*f(1.0/PI);
+    let soft = f(0.5)+t*(f(0.75)-f(0.25)*t*t);
+    sat(f(NORM)*(f(BASE)*plain+f(2.0*LIMB/3.0)*soft))
+}
+
+// Recover the signed chord of a limb-darkened photosphere from flux.
+pub fn coordinate(open: F) -> F {
+    let x = open*f(2.0)-f(1.0);
+    let mut a = x*(f(0.727)+f(0.273)*sq(x)/(f(4.0)-f(3.0)*sq(x)));
+    for _ in 0..3 {
+        let z = root(f(1.0)-sq(a));
+        let derivative = f(NORM)*z*(f(2.0*BASE/PI)+f(0.5*LIMB)*z);
+        a = lo(f(1.0),hi(f(-1.0),a+(open-segment(a))/hi(f(0.00001),derivative)));
+    }
+    a
+}
+
+pub fn chord(a: F, y: F) -> F {
+    let c = root(f(1.0)-sq(a));
+    let y = lo(c,hi(f(0.0)-c,y));
+    let z = root(sq(c)-sq(y));
+    let t = y/hi(f(0.000001),c);
+    let alpha = f(PI)*(f(0.5)-arc(t));
+    let w = a*y/hi(f(0.000001),(f(1.0)+c)*(c+z));
+    let angle = f(PI)*(f(0.5)-arc(w/root(f(1.0)+sq(w))));
+    let area = f(0.5)*(y*z+sq(c)*alpha)+alpha;
+    f(NORM/PI)*(a*(f(0.5*BASE)*y+f(LIMB/3.0)*area)-f(2.0*LIMB/3.0)*angle)
+}
+
+pub fn overlap(p: F, q: F, cosine: F) -> F {
+    let a = coordinate(p);
+    let b = coordinate(q);
+    let bound = hi(f(0.0),p+q-f(1.0));
+    let full = lo(p,q);
+    let separation = hi(f(0.0),f(1.0)-sq(cosine));
+    let inv = f(1.0)/root(hi(f(0.0000001),separation));
+    let y = (b-a*cosine)*inv;
+    let v = (a-b*cosine)*inv;
+    let flux = f(0.5)*(p+q-arc(cosine))+chord(a,y)+chord(b,v);
+    let crosses = sq(b-a*cosine).simd_lt((f(1.0)-sq(a))*separation);
+    crosses.select(lo(full,hi(bound,flux)),cosine.simd_gt(a*b).select(full,bound))
+}
+
+#[inline(always)]
+fn project(p: V, axis: V) -> V { sub(p,scale(axis,dot(p,axis))) }
+
+#[inline(always)]
+fn total(p: V) -> F { p.x+p.y+p.z }
+
+struct Body { centre: V, params: [f32;191] }
+
+pub struct Lamp { pub position: V, pub angle: f32, pub black: bool, bodies: Vec<Body> }
+
+impl Lamp {
+    pub fn count(&self) -> usize { self.bodies.len() }
+
+    fn solve(&self, point: V) -> V {
+        if self.black { return gray(f(0.0)); }
+        let mut value = gray(f(1.0));
+        if self.bodies.is_empty() { return value; }
+        let axis = norm(sub(self.position,point));
+        let mut active = gray(f(0.0));
+        for i in 0..self.bodies.len() {
+            let body = &self.bodies[i];
+            let screen = sub(body.centre,point);
+            let one = haze::globe(screen,axis,&body.params);
+            let mut product = mul(value,one);
+            if !hi(product.x,hi(product.y,product.z)).simd_gt(f(0.0)).any() { return gray(f(0.0)); }
+            let amount = total(one);
+            let partial = amount.simd_gt(f(0.000001)) & amount.simd_lt(f(2.999999));
+            if partial.any() {
+                let offset = project(screen,axis);
+                let old = total(value);
+                let common = partial & old.simd_gt(f(0.000001)) & old.simd_lt(f(2.999999));
+                if i>0 && common.any() {
+                    let c = dot(active,offset)/root(hi(f(1.0e-10),dot(active,active)*dot(offset,offset)));
+                    let c = lo(f(1.0),hi(f(-1.0),c));
+                    let joined = v(overlap(value.x,one.x,c),overlap(value.y,one.y,c),overlap(value.z,one.z,c));
+                    product = select(common,joined,product);
+                }
+                active = select(partial,offset,active);
+            }
+            value = product;
+        }
+        value
+    }
+
+    // Conservative classification over an entire pressure interval.
+    fn column(&self, centre: V, span: F) -> Option<F> {
+        if self.black { return Some(f(0.0)); }
+        if self.bodies.is_empty() { return Some(f(1.0)); }
+        let axis = sub(self.position,centre);
+        let distance = root(dot(axis,axis));
+        let d = scale(axis,f(1.0)/distance);
+        let radius = span*f(0.501)+f(0.0002);
+        let motion = radius/hi(f(0.001),distance-radius)+f(0.000008);
+        let mut visible = f(1.0);
+        let mut closed = f(0.0);
+        for body in &self.bodies {
+            let site = sub(body.centre,centre);
+            let length = root(dot(site,site));
+            let along = dot(site,d);
+            let q = sub(site,scale(d,along));
+            let away = root(dot(q,q));
+            let spatial = radius+motion*length+f(0.0025);
+            let margin = spatial+f(self.angle*1.0002)*(length+radius);
+            let dark = along.simd_gt(spatial) & (away+margin).simd_lt(f(body.params[0]));
+            closed = dark.select(f(1.0),closed);
+            let edge = body.params[0]+body.params[1];
+            let clear = along.simd_lt(f(0.0)-spatial) | away.simd_gt(f(edge)+margin);
+            visible = clear.select(visible,f(0.0));
+        }
+        if (visible+closed).simd_gt(f(0.5)).all() { Some(visible) } else { None }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Band { inverse: f32, blocked: f32, weight: f32 }
+
+struct Overlap { offset: V, bands: [Band;24], confidence: f32, sliver: f32 }
+
+impl Overlap {
+    fn blocked(&self, p: F, theta: F) -> F {
+        let partial = p.simd_gt(f(0.0000001)) & p.simd_lt(f(0.9999999));
+        if !partial.any() { return p; }
+        let x = coordinate(p);
+        let mut sum = f(0.0);
+        let mut recovered = f(0.0);
+        for q in &self.bands {
+            let alpha = arc(lo(f(1.0),hi(f(-1.0),x*f(q.inverse))));
+            let beta = f(q.blocked);
+            let limit = f(2.0)*lo(alpha,beta);
+            let edge = alpha+beta;
+            let lower = lo(limit,hi(f(0.0),edge-theta));
+            let upper = lo(limit,hi(f(0.0),edge+theta-f(2.0)));
+            let both = (lower+upper)*f(0.5);
+            sum = sum+f(q.weight)*hi(f(0.0),f(1.0)-edge+both);
+            recovered = recovered+f(q.weight)*(f(1.0)-alpha);
+        }
+        let corrected = sum+(p-recovered*f(self.sliver))*hi(f(0.0),f(1.0)-f(8.0)*(f(1.0)-f(self.sliver)));
+        partial.select(sat(mix(p,corrected,f(self.confidence))),p)
+    }
+}
+
+pub struct Group {
+    pub stars: [Lamp;2], pub behind: i32, pub active: bool,
+    conjunction: Option<Overlap>,
+}
+
+impl Group {
+    pub fn light(&self, point: V, j: usize) -> V {
+        let star = &self.stars[j];
+        let visible = star.solve(point);
+        if self.behind!=j as i32 { return visible; }
+        let amount = total(visible);
+        if !(amount.simd_gt(f(1.0e-7)) & amount.simd_lt(f(2.9999999))).any() { return visible; }
+        if let Some(q) = &self.conjunction {
+            let axis = norm(sub(star.position,point));
+            let mut track = project(sub(star.bodies[0].centre,point),axis);
+            for i in 1..star.bodies.len() {
+                let body = &star.bodies[i];
+                let site = sub(body.centre,point);
+                let amount = total(haze::globe(site,axis,&body.params));
+                let partial = amount.simd_gt(f(0.0)) & amount.simd_lt(f(3.0));
+                track = select(partial,project(site,axis),track);
+            }
+            let c = dot(track,q.offset)/root(hi(f(1.0e-14),dot(track,track)));
+            let theta = arc(lo(f(1.0),hi(f(-1.0),c)));
+            return v(q.blocked(visible.x,theta),q.blocked(visible.y,theta),q.blocked(visible.z,theta));
+        }
+        visible
+    }
+}
+
+type D = [f64;3];
+
+fn dp(a: D, b: D) -> f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
+fn subtract(a: D, b: D) -> D { [a[0]-b[0],a[1]-b[1],a[2]-b[2]] }
+fn multiply(a: D, v: f64) -> D { [a[0]*v,a[1]*v,a[2]*v] }
+fn length(a: D) -> f64 { dp(a,a).sqrt() }
+fn unit(a: D) -> D { multiply(a,1.0/length(a)) }
+fn vector(a: D) -> V { vec3(a[0] as f32,a[1] as f32,a[2] as f32) }
+fn local(observer: sun::Pose, at: D) -> D { sun::inverse(observer.local,subtract(at,observer.center)) }
+
+fn lamp(at: D, angle: f64) -> Lamp {
+    Lamp { position: vector(multiply(at,1.0e-6)), angle: angle as f32, black: false, bodies: Vec::new() }
+}
+
+pub struct Optics { paths: [[f32;191];5] }
+
+impl Optics {
+    pub fn new() -> Optics {
+        let mut paths = [[0.0f32;191];5];
+        for i in [0,2,3,4] { paths[i] = haze::parameters(i,0.0); }
+        Optics { paths }
+    }
+}
+
+fn consider(lamp: &mut Lamp, axis: D, centre: D, id: usize, optics: &Optics) {
+    if lamp.black { return; }
+    let shell = 16.0+0.2141;
+    let z = dp(centre,axis);
+    if z<=-shell { return; }
+    let offset = subtract(centre,multiply(axis,z));
+    let pad = shell+(lamp.angle as f64+0.0002)*(z.abs()+shell);
+    let extent = RADII[id]+CAPS[id]+pad;
+    if dp(offset,offset)>extent*extent { return; }
+    if z>shell && length(offset)+pad<RADII[id] {
+        lamp.black = true;
+        lamp.bodies.clear();
+        return;
+    }
+    let mut params = optics.paths[id];
+    params[2] = lamp.angle;
+    lamp.bodies.push(Body { centre: vector(centre), params });
+}
+
+// A stellar conjunction can overlap a planetary silhouette. Preserve each
+// annulus's unocculted area when folding it into the limb transmission.
+fn conjunction(group: &mut Group, points: [D;2]) {
+    let second = if length(points[0])<length(points[1]) { 1 } else { 0 };
+    let lamp = &group.stars[second];
+    if lamp.black || lamp.bodies.is_empty() { return; }
+    let d = unit(points[second]);
+    let companion = unit(points[1-second]);
+    let tangent = subtract(companion,multiply(d,dp(companion,d)));
+    let scale = lamp.angle.sin() as f64;
+    let ratio = group.stars[1-second].angle.sin() as f64/scale;
+    let distance = length(tangent)/scale;
+    if distance>=1.0+ratio || distance+1.0<=ratio { return; }
+    let offset = vector(multiply(tangent,1.0/length(tangent).max(1.0e-12)));
+    let pi = 3.141592653589793f64;
+    let start = (ratio-distance).max(0.0).asin();
+    let mut surviving = 0.0;
+    let mut total = 0.0;
+    let mut bands = [Band { inverse: 0.0, blocked: 0.0, weight: 0.0 };24];
+    for i in 0..24 {
+        let t = start+(0.5*pi-start)*((i as f64+0.5)/24.0);
+        let r = t.sin();
+        let mu = t.cos();
+        let q = (r*r+distance*distance-ratio*ratio)/(2.0*r*distance).max(1.0e-14);
+        let h = q.max(-1.0).min(1.0).acos()/pi;
+        let w = r*mu*(BASE as f64+LIMB as f64*mu);
+        bands[i] = Band { inverse: (1.0/r) as f32, blocked: h as f32, weight: w as f32 };
+        surviving+=w*(1.0-h);
+        total+=w;
+    }
+    if !(surviving>1.0e-12) { return; }
+    for q in &mut bands { q.weight = (q.weight as f64/surviving) as f32; }
+    let dark = 1.0-surviving*(0.5*pi-start)/(24.0*(0.5-LIMB as f64/6.0));
+    let confidence = (dark*64.0).max(0.0).min(1.0) as f32;
+    let sliver = ((1.0-16.0*(ratio-distance).max(0.0)).max(0.0).min(1.0)*(surviving/total)) as f32;
+    group.behind = second as i32;
+    group.conjunction = Some(Overlap { offset, bands, confidence, sliver });
+}
+
+// The application calls prepare only in travelling compact-binary mode.
+// Date is already in solar time. The observer remains in Aurelia's axes.
+pub fn prepare(date: f64, optics: &Optics) -> Group {
+    let observer = sun::position_solar(1,date,true);
+    let binary = sun::stars_solar(date);
+    let light = sun::apparent(observer,binary,false);
+    let points = [local(observer,binary[0]),local(observer,binary[1])];
+    let mut stars = [lamp(points[0],light.main_angle),lamp(points[1],light.amber_angle)];
+    for id in [0,2,3,4] {
+        let centre = multiply(local(observer,sun::position_solar(id as i32,date,true).center),1.0e-6);
+        consider(&mut stars[0],light.key,centre,id,optics);
+        consider(&mut stars[1],light.amber,centre,id,optics);
+    }
+    let active = stars[0].black || stars[1].black || !stars[0].bodies.is_empty() || !stars[1].bodies.is_empty();
+    let mut group = Group { stars, active, behind: -1, conjunction: None };
+    if active { conjunction(&mut group,points); }
+    group
+}
+
+pub struct Ray<'a> {
+    group: &'a Group,
+    variant: i32,
+    constant: [Option<F>;2],
+    cached: i32, left: Beams, right: Beams,
+}
+
+impl Group {
+    pub fn ray(&self, variant: i32) -> Ray<'_> {
+        let white = gray(f(1.0));
+        let direct = Beams { key: white, rim: white };
+        Ray { group: self, variant, constant: [None,None], cached: -100, left: direct, right: direct }
+    }
+}
+
+impl Ray<'_> {
+    fn at(&self, p: V) -> Beams {
+        let key = if let Some(level) = self.constant[0] { gray(level) } else { self.group.light(p,0) };
+        let rim = if let Some(level) = self.constant[1] { gray(level) } else { self.group.light(p,1) };
+        Beams { key, rim }
+    }
+}
+
+impl crate::giant::Transit for Ray<'_> {
+    fn enter(&mut self, o: V, d: V, start: F, end: F, period: F) -> (bool,bool) {
+        if self.variant<1 || self.variant>3 || !self.group.active { return (false,false); }
+        self.cached = -100;
+        self.constant = [None,None];
+        if self.variant==2 { return (true,false); }
+        let at = add(o,scale(d,f(0.5)*(start+end)));
+        let extra = if self.variant==3 { hi(f(0.120),f(20.0)*period) } else { f(0.120) };
+        let length = (end-start).abs()+extra;
+        for j in 0..2 {
+            self.constant[j] = self.group.stars[j].column(at,length);
+        }
+        if let (Some(a),Some(b)) = (self.constant[0],self.constant[1]) {
+            if (a.simd_gt(f(0.0)) & b.simd_gt(f(0.0))).all() { return (false,false); }
+            if self.variant==3 && (a.simd_lt(f(0.5)) & b.simd_lt(f(0.5))).all() { return (true,true); }
+        }
+        (true,false)
+    }
+
+    fn visible(&mut self, pos: V, o: V, d: V, t: F, block: i32, t0: F, t1: F) -> Option<Beams> {
+        if self.variant!=3 || (self.constant[0].is_some() && self.constant[1].is_some()) {
+            return Some(self.at(pos));
+        }
+        if block!=self.cached {
+            self.left = if self.cached+8==block { self.right } else { self.at(add(o,scale(d,t0))) };
+            self.right = self.at(add(o,scale(d,t1)));
+            self.cached = block;
+        }
+        let s = sat((t-t0)/hi(f(0.000001),t1-t0));
+        Some(Beams { key: blend(self.left.key,self.right.key,s), rim: blend(self.left.rim,self.right.rim,s) })
+    }
+}
+
+// Direct C1 lighting uses the same compact-system date and the same two
+// stellar discs as the observer. Reuse this geometry across all row groups.
+// The eclipse quadrature has separate mutable state for every ray packet.
+pub struct Receiver {
+    mode:i32,
+    optics:Option<Optics>,
+    date:f64,
+    group:Option<Group>,
+}
+
+fn configured() -> i32 {
+    let Ok(travel)=std::env::var("PERI_TRAVEL") else {return 0;};
+    if travel.as_str()!="1" {return 0;}
+    let Ok(mode)=std::env::var("PERI_GAS_TRANSIT") else {return 0;};
+    match mode.as_str() {"1"=>1,"2"=>2,"3"=>3,_=>0}
+}
+
+impl Receiver {
+    pub fn new() -> Receiver {
+        Receiver{mode:configured(),optics:None,date:0.0,group:None}
+    }
+
+    pub fn at(&mut self,date:f64) -> Option<(&Group,i32)> {
+        if self.mode==0 || !date.is_finite() {return None;}
+        if self.group.is_none() || self.date!=date {
+            if self.optics.is_none() {self.optics=Some(Optics::new());}
+            let optics=self.optics.as_ref()?;
+            self.group=Some(prepare(date,optics));
+            self.date=date;
+        }
+        let group=self.group.as_ref()?;
+        if group.active {Some((group,self.mode))} else {None}
+    }
+}

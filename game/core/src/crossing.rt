@@ -1,0 +1,183 @@
+// One six-body pilot. A navigation request, lift, transfer, dock or
+// descent never swaps in a previously saved camera. Slots remain in the
+// caller's stable simulation order. Distances are Mm and times are seconds.
+use crate::{dock,motion};
+use crate::motion::{State,Control,Terrain,D,Route};
+
+pub const TOWN:u32=0x20000;
+pub const PLANET:u32=0x0e00;
+pub const LAND:u32=0x1000;
+// Ring flyby uses the first bit above the passenger route orders.
+pub const ICE:u32=0x10000;
+pub const ORDERS:u32=dock::ORDERS|PLANET|LAND;
+pub const SLICE:f64=1.0/90.0;
+
+// Planet zero must have a nonzero command. The wire encodes id + 1.
+pub fn course(body:usize,land:bool)->u32 {
+    if body>=5 {return 0;}
+    (((body as u32)+1)<<9)|if land {LAND}else{0}
+}
+
+pub fn destination(flags:u32)->Option<(usize,u32)> {
+    let order=flags&ORDERS;
+    let base=motion::MERIDIAN|motion::RELIEF;
+    if order&dock::CARRIER!=0 {return Some((5,base|motion::LOW_PASS|motion::CARRIER));}
+    if order&dock::WHEEL!=0 {return Some((5,base|motion::LOW_PASS));}
+    if order&dock::ORBIT!=0 {return Some((5,base));}
+    let id=((order&PLANET)>>9) as usize;
+    if id==0 || id>5 {return None;}
+    if id==2 && flags&ICE!=0 {return Some((1,base|motion::RING_PASS));}
+    let site=(flags&crate::helm::SITE)>>19;
+    if site!=0 {
+        let visit=base|motion::LOW_PASS|(site<<8);
+        if id==1 && site<=3 {return Some((0,visit|motion::LAND));}
+        if id==5 && site==4 {return Some((4,visit));}
+        return None;
+    }
+    if flags&crate::helm::PASS!=0 {return Some((id-1,base|motion::LOW_PASS));}
+    if flags&TOWN!=0 {
+        return if motion::has_towns(id-1) {
+            Some((id-1,base|motion::LOW_PASS|motion::TOWN))
+        }else{None};
+    }
+    Some((id-1,if order&LAND!=0 {base|motion::LOW_PASS|motion::LAND}else{base}))
+}
+
+pub struct Pilot {
+    pub state:State,
+    slot:usize,
+    route:Box<Route>,
+    pending:Option<(usize,u32)>,
+    incoming:D,
+    home_pending:bool,
+    solar:Option<Box<motion::SolarPilot>>,
+}
+
+impl Pilot {
+    pub fn new(state:State,slot:usize)->Self {
+        let mut route=Box::new([0.0;motion::ROUTE_WORDS]);
+        route[0]=5.0;
+        route[1]=slot as f64;
+        route[2]=(motion::MERIDIAN|motion::RELIEF) as f64;
+        Self{state,slot,route,pending:None,home_pending:false,incoming:[0.0;3],solar:None}
+    }
+    // Pelagos and Cinder share the same local frame. The first navigation
+    // order carries the existing ground state into its moving solar chart.
+    pub fn depart(&mut self,clock:f64,compact:bool) {
+        let mut p=motion::solar_spawn(self.slot,clock,compact,true);
+        motion::solar_floor(&mut p,self.state,clock);
+        self.solar=Some(Box::new(p));
+    }
+    pub fn helm_centers(&self)->Option<[[f64;3];6]> {
+        let p=self.solar.as_ref()?;
+        Some(motion::solar_bodies(&p.system,p.sector,p.world_second))
+    }
+    pub fn phase(&self)->u32 {
+        if let Some(p)=self.solar.as_ref() {p.mode} else {self.route[3] as u32}
+    }
+    pub fn target(&self)->Option<usize> {
+        if let Some(p)=self.solar.as_ref() {
+            return if p.destination>=0 {Some(p.destination as usize)} else {None};
+        }
+        if let Some((id,_))=self.pending {return Some(id);}
+        if self.phase()==motion::MANUAL {None}else{Some(self.route[0] as usize)}
+    }
+    pub fn eye(&self)->D {[self.state[0],self.state[1],self.state[2]]}
+
+    // Navigation starts only when time advances. This also allows the last
+    // request before the next simulation step to replace an earlier order.
+    fn begin<T:Terrain>(&mut self,terrain:&T)->bool {
+        let Some((body,options))=self.pending.take() else {return true;};
+        let carry=matches!(self.phase(),motion::APPROACH|motion::DOCK|motion::CROWN) &&
+                  self.state[18]>0.1;
+        let request=[body as f64,self.slot as f64,options as f64,0.0];
+        if !motion::route_plan_with_terrain(&self.state,request,&mut self.route,terrain) {return false;}
+        if carry && self.phase()==motion::APPROACH {
+            self.route[19..22].copy_from_slice(&self.incoming);
+            self.route[22]=1.0;
+        }
+        true
+    }
+
+    pub fn step<T:Terrain>(&mut self,mut control:Control,time:f64,terrain:&T,peers:&[D])->bool {
+        let flags=control[5] as u32;
+        let mut clean=(flags&31)|motion::DETAILED;
+        if let Some(pilot)=self.solar.as_mut() {
+            if clean&motion::RESET!=0 {self.home_pending=true;}
+            if self.home_pending && control[0]>0.0 {
+                self.home_pending=false;
+                clean|=motion::RESET;
+            }else if clean&motion::RESET!=0 {
+                control=[0.0,-1.0,0.0,0.0,-1.0,(clean&(motion::TOGGLE_LEVEL|motion::DETAILED)) as f64];
+                motion::solar_step_with_terrain(pilot,control,-1,0,time,terrain,peers);
+                self.state=pilot.state;
+                return true;
+            }
+            let (id,plan)=match destination(flags) {
+                Some((target,options))=>(target as i32,options),
+                None=>(-1,0),
+            };
+            control[5]=clean as f64;
+            if plan>>8!=0 {
+                    if !motion::helm_solar(pilot,plan) {return false;}
+                    motion::solar_step_with_terrain(pilot,control,-1,0,time,terrain,peers);
+                }else{motion::solar_step_with_terrain(pilot,control,id,plan,time,terrain,peers);}
+            self.state=pilot.state;
+            return true;
+        }
+        if clean&motion::RESET!=0 {self.home_pending=true;}
+        if self.home_pending && control[0]>0.0 {
+            self.home_pending=false;
+            clean|=motion::RESET;
+        }else if clean&motion::RESET!=0 {
+            control=[0.0,-1.0,0.0,0.0,-1.0,(clean&(motion::TOGGLE_LEVEL|motion::DETAILED)) as f64];
+            motion::transit_input(&mut self.state,control);
+            return true;
+        }
+        if clean&motion::RESET!=0 {
+            self.pending=None;
+        }else if clean&motion::PAUSE==0 {
+            if let Some(order)=destination(flags) {
+                self.pending=Some(order);
+                if order.1&motion::CARRIER==0 {clean|=motion::PAUSE;}
+            }
+        }
+        control[5]=clean as f64;
+        if control[0]>0.0 && !self.begin(terrain) {return false;}
+        let old=self.eye();
+        let phase=motion::route_control(&mut self.state,&mut self.route,control,time,terrain,peers);
+        if control[0]>0.0 && matches!(phase,motion::APPROACH|motion::DOCK|motion::CROWN) {
+            let reciprocal=1.0/control[0];
+            for i in 0..3 {self.incoming[i]=(self.state[i]-old[i])*reciprocal;}
+        }
+        true
+    }
+
+    pub fn camera(&self,clock:f64,lens:f64,wire:&mut [u8])->bool {
+        if let Some(p)=self.solar.as_ref() {
+            return motion::solar_camera(p,1920,1080,lens,&[],wire)==736;
+        }
+        let params=[1920.0,1080.0,clock,-1.0,0.0,1.0,0.0,1.0,lens];
+        motion::camera_with_meridian(&self.state,&params,wire)==736
+    }
+
+    // One control packet for the frame. Subsequent physics ticks retain
+    // held keys, remaining pointer motion, velocity and the same route.
+    pub fn frame<T:Terrain>(&mut self,mut msg:Control,end:f64,terrain:&T,peers:&[D])->bool {
+        if !msg[0].is_finite() || !end.is_finite() {return false;}
+        let mut left=msg[0].min(0.1);
+        if left<=1e-8 {
+            msg[0]=0.0;
+            return self.step(msg,end,terrain,peers);
+        }
+        while left>1e-8 {
+            let dt=left.min(SLICE);
+            msg[0]=dt;
+            let now=end-(left-dt);
+            if !self.step(msg,now,terrain,peers) {return false;}
+            left-=dt;
+            msg=[0.0,-1.0,0.0,0.0,-1.0,0.0];
+        }
+        true
+    }
+}

@@ -1,0 +1,1881 @@
+{
+ "flags": [
+  "-std=c++17",
+  "-ffp-contract=off",
+  "-fno-fast-math",
+  "-fno-math-errno",
+  "-march=x86-64-v3",
+  "-w",
+  "-fno-caret-diagnostics",
+  "-ferror-limit=25",
+  "-O2"
+ ],
+ "controls": [
+  {
+   "slot": 42,
+   "source": "place-seen.cpp",
+   "flags": [
+    "-std=c++17",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-fno-math-errno",
+    "-march=x86-64-v3",
+    "-w",
+    "-O2",
+    "-DPLACE_WORKER"
+   ]
+  },
+  {
+   "slot": 43,
+   "source": "place-store.cpp",
+   "flags": [
+    "-std=c++17",
+    "-DPLACE_WORKER",
+    "-O3",
+    "-march=x86-64-v4",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-fno-math-errno",
+    "-pthread"
+   ]
+  },
+  {
+   "slot": 44,
+   "source": "places-table.cpp",
+   "flags": [
+    "-std=c++17",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-fno-math-errno",
+    "-march=x86-64-v3",
+    "-w",
+    "-O2",
+    "-I."
+   ]
+  },
+  {
+   "slot": 45,
+   "source": "places.cpp",
+   "flags": [
+    "-std=c++17",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-fno-math-errno",
+    "-march=x86-64-v3",
+    "-w",
+    "-O2",
+    "-Irender"
+   ]
+  }
+ ],
+ "places": [
+  {
+   "slot": 0,
+   "name": "lights",
+   "folder": "lights",
+   "unit": "host-src/civ-city.cpp",
+   "includes": [
+    "host-src",
+    "render",
+    "kit-jd/civ/structure",
+    "kit-jd/civ/history/shared6",
+    "kit-jd/civ/worlds/engine",
+    "kit-jd/civ/fleet/engine",
+    "kit-jd",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade",
+    "lightOnly",
+    "lightSize"
+   ]
+  },
+  {
+   "slot": 1,
+   "name": "ark",
+   "folder": "ships",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "hasLampsAt",
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "shares",
+    "blocked",
+    "lampsAt",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 2,
+   "name": "cloud-ring",
+   "folder": "cloud-ring",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 3,
+   "name": "garden-town",
+   "folder": "variants",
+   "unit": "roles/3/two.cpp",
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ],
+   "paired": {
+    "public": [
+     "_ZN7civcity3v113airERKNS0_4ViewERKNS0_4RaysEiPA16_f",
+     "_ZN7civcity3v115chartERKNS0_4ViewE",
+     "_ZN7civcity3v115lampsERKNS0_4ViewERPKNS0_8LampSpotE",
+     "_ZN7civcity3v115layOnERKN3civ5FoundERNS1_4wall5CauseE",
+     "_ZN7civcity3v115takenEPKdd",
+     "_ZN7civcity3v115touchEPKdS2_dRdPdRb",
+     "_ZN7civcity3v115traceERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE",
+     "_ZN7civcity3v115veilsERKNS0_4ViewERKNS0_4RaysEiPNS0_4VeilE",
+     "_ZN7civcity3v116middleERA3_d",
+     "_ZN7civcity3v116pointsERKNS0_4ViewERKNS0_4RaysEijPKfbPA16_fPf",
+     "_ZN7civcity3v116shadedERKNS0_4ViewERKNS0_5ProbeEfiPf",
+     "_ZN7civcity3v116shadowERKNS0_4ViewERKNS0_4RaysEijPfS7_",
+     "_ZN7civcity3v117blockedERKNS0_4ViewERKNS0_5ProbeEi",
+     "_ZN7civcity3v117blockedERKNS0_5ProbeEi",
+     "_ZN7civcity3v117distantERK6CameraPKfS5_ff",
+     "_ZN7civcity3v117nearestERKNS0_5ProbeEiPfPA16_fPi",
+     "_ZN7civcity3v117prepareERK6CameraPKfS5_ff",
+     "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf"
+    ],
+    "rename": [
+     [
+      "_ZN7civcity3v113airERKNS0_4ViewERKNS0_4RaysEiPA16_f",
+      "civ3_air"
+     ],
+     [
+      "_ZN7civcity3v115chartERKNS0_4ViewE",
+      "civ3_chart"
+     ],
+     [
+      "_ZN7civcity3v115lampsERKNS0_4ViewERPKNS0_8LampSpotE",
+      "civ3_lamps"
+     ],
+     [
+      "_ZN7civcity3v115takenEPKdd",
+      "civ3_taken"
+     ],
+     [
+      "_ZN7civcity3v115touchEPKdS2_dRdPdRb",
+      "civ3_touch"
+     ],
+     [
+      "_ZN7civcity3v115traceERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE",
+      "civ3_trace"
+     ],
+     [
+      "_ZN7civcity3v115veilsERKNS0_4ViewERKNS0_4RaysEiPNS0_4VeilE",
+      "civ3_veils"
+     ],
+     [
+      "_ZN7civcity3v116middleERA3_d",
+      "civ3_middle"
+     ],
+     [
+      "_ZN7civcity3v116pointsERKNS0_4ViewERKNS0_4RaysEijPKfbPA16_fPf",
+      "civ3_points"
+     ],
+     [
+      "_ZN7civcity3v116shadedERKNS0_4ViewERKNS0_5ProbeEfiPf",
+      "civ3_shaded"
+     ],
+     [
+      "_ZN7civcity3v116shadowERKNS0_4ViewERKNS0_4RaysEijPfS7_",
+      "civ3_shadow"
+     ],
+     [
+      "_ZN7civcity3v117blockedERKNS0_4ViewERKNS0_5ProbeEi",
+      "civ3_blocked"
+     ],
+     [
+      "_ZN7civcity3v117distantERK6CameraPKfS5_ff",
+      "civ3_distant"
+     ],
+     [
+      "_ZN7civcity3v117prepareERK6CameraPKfS5_ff",
+      "civ3_prepare"
+     ],
+     [
+      "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf",
+      "civ3_lampShade"
+     ],
+     [
+      "_Znwm",
+      "civ3_new"
+     ],
+     [
+      "_Znam",
+      "civ3_newv"
+     ],
+     [
+      "_ZnwmSt11align_val_t",
+      "civ3_newa"
+     ],
+     [
+      "_ZnamSt11align_val_t",
+      "civ3_newav"
+     ],
+     [
+      "mmap",
+      "civ3_mmap"
+     ],
+     [
+      "mmap64",
+      "civ3_mmap64"
+     ],
+     [
+      "munmap",
+      "civ3_munmap"
+     ],
+     [
+      "fread",
+      "civ3_fread"
+     ],
+     [
+      "_ZNSi4readEPcl",
+      "civ3_stream"
+     ],
+     [
+      "getenv",
+      "civ3_getenv"
+     ],
+     [
+      "exit",
+      "civ3_exit"
+     ]
+    ],
+    "keep": [
+     "civ3_air",
+     "civ3_chart",
+     "civ3_lamps",
+     "civ3_taken",
+     "civ3_touch",
+     "civ3_trace",
+     "civ3_veils",
+     "civ3_middle",
+     "civ3_points",
+     "civ3_shaded",
+     "civ3_shadow",
+     "civ3_blocked",
+     "civ3_distant",
+     "civ3_prepare",
+     "civ3_lampShade"
+    ],
+    "halves": {
+     "plain": [
+      "roles/3/plain/source/tree/render",
+      "roles/3/plain/source/kit/civ/structure",
+      "roles/3/plain/source/kit/civ/history/shared6",
+      "roles/3/plain/source/kit/civ/worlds/engine",
+      "roles/3/plain/source/kit/civ/fleet/engine",
+      "roles/3/plain/source/kit",
+      "external/bedform",
+      "external/sky-1"
+     ],
+     "market": [
+      "roles/3/market/source/tree/render",
+      "roles/3/market/source/kit/civ/structure",
+      "roles/3/market/source/kit/civ/history/shared6",
+      "roles/3/market/source/kit/civ/worlds/engine",
+      "roles/3/market/source/kit/civ/fleet/engine",
+      "roles/3/market/source/kit",
+      "external/bedform",
+      "external/sky-1"
+     ]
+    }
+   }
+  },
+  {
+   "slot": 4,
+   "name": "gorge",
+   "folder": "gorge",
+   "unit": "city/render/civ-city.cpp",
+   "includes": [
+    "city/render",
+    "city/kit/civ/structure",
+    "city/kit/civ/history/shared6",
+    "city/kit/civ/worlds/engine",
+    "city/kit/civ/fleet/engine",
+    "city/kit",
+    "city/sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "openTo",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ],
+   "units": [
+    {
+     "unit": "city/render/civ-city.cpp",
+     "object": "shadow-WF.o",
+     "flags": [
+      "-std=c++17",
+      "-ffp-contract=off",
+      "-fno-fast-math",
+      "-fno-math-errno",
+      "-march=x86-64-v3",
+      "-w",
+      "-fno-caret-diagnostics",
+      "-ferror-limit=25",
+      "-O2",
+      "-Icity/render",
+      "-Icity/kit/civ/structure",
+      "-Icity/kit/civ/history/shared6",
+      "-Icity/kit/civ/worlds/engine",
+      "-Icity/kit/civ/fleet/engine",
+      "-Icity/kit",
+      "-Icity/sky-1"
+     ]
+    },
+    {
+     "unit": "nanite.cpp",
+     "object": "nanite.o",
+     "flags": [
+      "-Icity/kit/civ/structure",
+      "-std=c++17",
+      "-ffp-contract=off",
+      "-fno-fast-math",
+      "-fno-math-errno",
+      "-march=x86-64-v3",
+      "-w",
+      "-O2",
+      "-ffunction-sections",
+      "-fdata-sections"
+     ]
+    },
+    {
+     "unit": "lazy_share.cpp",
+     "object": "lazy-share.o",
+     "flags": [
+      "-std=c++17",
+      "-pipe",
+      "-fno-crash-diagnostics",
+      "-ffp-contract=off",
+      "-fno-fast-math",
+      "-fno-math-errno",
+      "-march=x86-64-v3",
+      "-w",
+      "-O2",
+      "-pthread",
+      "-ffunction-sections",
+      "-fdata-sections"
+     ]
+    }
+   ]
+  },
+  {
+   "slot": 5,
+   "name": "hamlet",
+   "folder": "hamlet",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 6,
+   "name": "harbour-ship",
+   "folder": "ships",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "hasLampsAt",
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "shares",
+    "blocked",
+    "lampsAt",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 7,
+   "name": "lava-bridge",
+   "folder": "lava-bridge",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 8,
+   "name": "moon-capital",
+   "folder": "moon-capital",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 9,
+   "name": "ocean-capital",
+   "folder": "ocean-capital",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 10,
+   "name": "pass-town",
+   "folder": "variants",
+   "unit": "roles/10/two.cpp",
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ],
+   "paired": {
+    "public": [
+     "_ZN7civcity3v113airERKNS0_4ViewERKNS0_4RaysEiPA16_f",
+     "_ZN7civcity3v115chartERKNS0_4ViewE",
+     "_ZN7civcity3v115lampsERKNS0_4ViewERPKNS0_8LampSpotE",
+     "_ZN7civcity3v115layOnERKN3civ5FoundERNS1_4wall5CauseE",
+     "_ZN7civcity3v115takenEPKdd",
+     "_ZN7civcity3v115touchEPKdS2_dRdPdRb",
+     "_ZN7civcity3v115traceERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE",
+     "_ZN7civcity3v115veilsERKNS0_4ViewERKNS0_4RaysEiPNS0_4VeilE",
+     "_ZN7civcity3v116middleERA3_d",
+     "_ZN7civcity3v116pointsERKNS0_4ViewERKNS0_4RaysEijPKfbPA16_fPf",
+     "_ZN7civcity3v116shadedERKNS0_4ViewERKNS0_5ProbeEfiPf",
+     "_ZN7civcity3v116shadowERKNS0_4ViewERKNS0_4RaysEijPfS7_",
+     "_ZN7civcity3v117blockedERKNS0_4ViewERKNS0_5ProbeEi",
+     "_ZN7civcity3v117blockedERKNS0_5ProbeEi",
+     "_ZN7civcity3v117distantERK6CameraPKfS5_ff",
+     "_ZN7civcity3v117nearestERKNS0_5ProbeEiPfPA16_fPi",
+     "_ZN7civcity3v117prepareERK6CameraPKfS5_ff",
+     "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf"
+    ],
+    "rename": [
+     [
+      "_ZN7civcity3v113airERKNS0_4ViewERKNS0_4RaysEiPA16_f",
+      "civ10_air"
+     ],
+     [
+      "_ZN7civcity3v115chartERKNS0_4ViewE",
+      "civ10_chart"
+     ],
+     [
+      "_ZN7civcity3v115lampsERKNS0_4ViewERPKNS0_8LampSpotE",
+      "civ10_lamps"
+     ],
+     [
+      "_ZN7civcity3v115takenEPKdd",
+      "civ10_taken"
+     ],
+     [
+      "_ZN7civcity3v115touchEPKdS2_dRdPdRb",
+      "civ10_touch"
+     ],
+     [
+      "_ZN7civcity3v115traceERKNS0_4ViewERKNS0_4RaysEiRNS0_4HitsE",
+      "civ10_trace"
+     ],
+     [
+      "_ZN7civcity3v115veilsERKNS0_4ViewERKNS0_4RaysEiPNS0_4VeilE",
+      "civ10_veils"
+     ],
+     [
+      "_ZN7civcity3v116middleERA3_d",
+      "civ10_middle"
+     ],
+     [
+      "_ZN7civcity3v116pointsERKNS0_4ViewERKNS0_4RaysEijPKfbPA16_fPf",
+      "civ10_points"
+     ],
+     [
+      "_ZN7civcity3v116shadedERKNS0_4ViewERKNS0_5ProbeEfiPf",
+      "civ10_shaded"
+     ],
+     [
+      "_ZN7civcity3v116shadowERKNS0_4ViewERKNS0_4RaysEijPfS7_",
+      "civ10_shadow"
+     ],
+     [
+      "_ZN7civcity3v117blockedERKNS0_4ViewERKNS0_5ProbeEi",
+      "civ10_blocked"
+     ],
+     [
+      "_ZN7civcity3v117distantERK6CameraPKfS5_ff",
+      "civ10_distant"
+     ],
+     [
+      "_ZN7civcity3v117prepareERK6CameraPKfS5_ff",
+      "civ10_prepare"
+     ],
+     [
+      "_ZN7civcity3v119lampShadeERKNS0_4ViewERKNS0_5ProbeEfiPKfiPf",
+      "civ10_lampShade"
+     ],
+     [
+      "_Znwm",
+      "civ10_new"
+     ],
+     [
+      "_Znam",
+      "civ10_newv"
+     ],
+     [
+      "_ZnwmSt11align_val_t",
+      "civ10_newa"
+     ],
+     [
+      "_ZnamSt11align_val_t",
+      "civ10_newav"
+     ],
+     [
+      "mmap",
+      "civ10_mmap"
+     ],
+     [
+      "mmap64",
+      "civ10_mmap64"
+     ],
+     [
+      "munmap",
+      "civ10_munmap"
+     ],
+     [
+      "fread",
+      "civ10_fread"
+     ],
+     [
+      "_ZNSi4readEPcl",
+      "civ10_stream"
+     ],
+     [
+      "getenv",
+      "civ10_getenv"
+     ],
+     [
+      "exit",
+      "civ10_exit"
+     ]
+    ],
+    "keep": [
+     "civ10_air",
+     "civ10_chart",
+     "civ10_lamps",
+     "civ10_taken",
+     "civ10_touch",
+     "civ10_trace",
+     "civ10_veils",
+     "civ10_middle",
+     "civ10_points",
+     "civ10_shaded",
+     "civ10_shadow",
+     "civ10_blocked",
+     "civ10_distant",
+     "civ10_prepare",
+     "civ10_lampShade"
+    ],
+    "halves": {
+     "plain": [
+      "roles/10/plain/source/tree/render",
+      "roles/10/plain/source/kit/civ/structure",
+      "roles/10/plain/source/kit/civ/history/shared6",
+      "roles/10/plain/source/kit/civ/worlds/engine",
+      "roles/10/plain/source/kit/civ/fleet/engine",
+      "roles/10/plain/source/kit",
+      "external/bedform",
+      "external/sky-1"
+     ],
+     "market": [
+      "roles/10/market/source/tree/render",
+      "roles/10/market/source/kit/civ/structure",
+      "roles/10/market/source/kit/civ/history/shared6",
+      "roles/10/market/source/kit/civ/worlds/engine",
+      "roles/10/market/source/kit/civ/fleet/engine",
+      "roles/10/market/source/kit",
+      "external/bedform",
+      "external/sky-1"
+     ]
+    }
+   }
+  },
+  {
+   "slot": 11,
+   "name": "shipstreet",
+   "folder": "shipstreet",
+   "unit": "render/civ-city.cpp",
+   "includes": [
+    "render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    ".",
+    "beds",
+    "light"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ],
+   "flags": [
+    "-std=c++17",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-fno-math-errno",
+    "-march=x86-64-v3",
+    "-w",
+    "-fno-caret-diagnostics",
+    "-ferror-limit=40",
+    "-O2"
+   ]
+  },
+  {
+   "slot": 12,
+   "name": "sledge-town",
+   "folder": "sledge-town",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ],
+   "build_root": "tree/render"
+  },
+  {
+   "slot": 13,
+   "name": "monostreet",
+   "folder": "monostreet",
+   "unit": "src/civ-city.cpp",
+   "includes": [
+    "src",
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "beds",
+    "light"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ],
+   "flags": [
+    "-std=c++17",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-fno-math-errno",
+    "-march=x86-64-v3",
+    "-w",
+    "-O2"
+   ]
+  },
+  {
+   "slot": 14,
+   "name": "town-15466",
+   "folder": "town-15466",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 15,
+   "name": "work-stair",
+   "folder": "work",
+   "unit": "render/civ-city.cpp",
+   "includes": [
+    "render",
+    "fleet-engine",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky-1",
+    "work/kit/civ/structure",
+    "work/kit/civ/history/shared6",
+    "work/kit/civ/worlds/engine",
+    "work/kit/civ/fleet/engine",
+    "work/kit",
+    "beds",
+    "light"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "openTo",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 16,
+   "name": "work-bridge",
+   "folder": "work",
+   "unit": "render/civ-city.cpp",
+   "includes": [
+    "render",
+    "fleet-engine",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky-1",
+    "work/kit/civ/structure",
+    "work/kit/civ/history/shared6",
+    "work/kit/civ/worlds/engine",
+    "work/kit/civ/fleet/engine",
+    "work/kit",
+    "beds",
+    "light"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "openTo",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 17,
+   "name": "work-aqueduct",
+   "folder": "work",
+   "unit": "render/civ-city.cpp",
+   "includes": [
+    "render",
+    "fleet-engine",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky-1",
+    "work/kit/civ/structure",
+    "work/kit/civ/history/shared6",
+    "work/kit/civ/worlds/engine",
+    "work/kit/civ/fleet/engine",
+    "work/kit",
+    "beds",
+    "light"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "openTo",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 18,
+   "name": "work-dam",
+   "folder": "work",
+   "unit": "render/civ-city.cpp",
+   "includes": [
+    "render",
+    "fleet-engine",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky-1",
+    "work/kit/civ/structure",
+    "work/kit/civ/history/shared6",
+    "work/kit/civ/worlds/engine",
+    "work/kit/civ/fleet/engine",
+    "work/kit",
+    "beds",
+    "light"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "openTo",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 19,
+   "name": "town-15575",
+   "folder": "town-15575",
+   "unit": "src-mlq1/civ-city.cpp",
+   "includes": [
+    "src-mlq1",
+    "csun/src-sum/tree/render",
+    "kit-mlq1/shadowkeep",
+    "kit-mlq1/civ/structure",
+    "kit-mlq1/civ/history/shared6",
+    "kit-mlq1/civ/worlds/engine",
+    "kit-mlq1/civ/fleet/engine",
+    "kit-mlq1",
+    "BEDS",
+    "SKY"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 20,
+   "name": "town-la1",
+   "folder": "town-la1",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 21,
+   "name": "hanging-mast",
+   "folder": "hanging-mast",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "SKY"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 22,
+   "name": "ice-city",
+   "folder": "ice-city",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "BEDS",
+    "SKY"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 23,
+   "name": "raft-city",
+   "folder": "raft-city",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 24,
+   "name": "rim-city",
+   "folder": "rim-city",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "BEDS",
+    "SKY"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 25,
+   "name": "sulphur",
+   "folder": "sulphur",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "BEDS",
+    "SKY"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 26,
+   "name": "pilgrim-ship",
+   "folder": "ships",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "hasLampsAt",
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "shares",
+    "blocked",
+    "lampsAt",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 27,
+   "name": "freight-giant",
+   "folder": "ships",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "hasLampsAt",
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "shares",
+    "blocked",
+    "lampsAt",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 28,
+   "name": "skylight-city",
+   "folder": "skylight-city",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 29,
+   "name": "hanging-city",
+   "folder": "hanging-city",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 30,
+   "name": "bowcity",
+   "folder": "bowcity",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 31,
+   "name": "walk-town",
+   "folder": "walk-town",
+   "unit": "r/civ-city.cpp",
+   "includes": [
+    "r",
+    "k/civ/structure",
+    "k/civ/history/shared6",
+    "k/civ/worlds/engine",
+    "k/civ/fleet/engine",
+    "k",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 32,
+   "name": "harbour-tropic",
+   "folder": "harbour-tropic",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 33,
+   "name": "carved-town",
+   "folder": "carved-town",
+   "unit": "src-pel/civ-city.cpp",
+   "includes": [
+    "src-pel",
+    "full/tree/render",
+    "kit-pel/civ/structure",
+    "kit-pel/civ/history/shared6",
+    "kit-pel/civ/worlds/engine",
+    "kit-pel/civ/fleet/engine",
+    "kit-pel",
+    "beds",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 34,
+   "name": "gorge-carrier",
+   "folder": "ships",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "hasLampsAt",
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "shares",
+    "blocked",
+    "lampsAt",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 35,
+   "name": "breakers-wreck",
+   "folder": "wreck",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "bedform",
+    "sky-1"
+   ],
+   "exports": [
+    "hasLampsAt",
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "shares",
+    "blocked",
+    "lampsAt",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 36,
+   "name": "town-16158",
+   "folder": "town-16158",
+   "unit": "src-jr/civ-city.cpp",
+   "includes": [
+    "src-jr",
+    "full/tree/render",
+    "kit-jr/civ/structure",
+    "kit-jr/civ/history/shared6",
+    "kit-jr/civ/worlds/engine",
+    "kit-jr/civ/fleet/engine",
+    "kit-jr",
+    "beds",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "distant",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 37,
+   "name": "wheel-city",
+   "folder": "wheel-city",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ],
+   "generator": {
+    "out": "bench.out",
+    "include": "tree/render/civ-means-image.inc"
+   },
+   "flags": [
+    "-std=c++17",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-fno-math-errno",
+    "-march=x86-64-v3",
+    "-w",
+    "-fno-caret-diagnostics",
+    "-ferror-limit=5",
+    "-O2",
+    "-fno-crash-diagnostics"
+   ]
+  },
+  {
+   "slot": 38,
+   "name": "shipyard",
+   "folder": "shipyard",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 39,
+   "name": "street-village",
+   "folder": "street-village",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "points",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 40,
+   "name": "rock-island",
+   "folder": "rock-island",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "beds",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  },
+  {
+   "slot": 41,
+   "name": "cave-foundry",
+   "folder": "cave-foundry",
+   "unit": "tree/render/civ-city.cpp",
+   "includes": [
+    "tree/render",
+    "kit/civ/structure",
+    "kit/civ/history/shared6",
+    "kit/civ/worlds/engine",
+    "kit/civ/fleet/engine",
+    "kit",
+    "beds",
+    "sky"
+   ],
+   "exports": [
+    "air",
+    "chart",
+    "lamps",
+    "taken",
+    "touch",
+    "trace",
+    "veils",
+    "middle",
+    "shaded",
+    "shadow",
+    "blocked",
+    "prepare",
+    "lampShade"
+   ]
+  }
+ ]
+}

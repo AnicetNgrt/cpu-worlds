@@ -1,0 +1,587 @@
+// The stationary survey receiver grid for moving orbital geometry.
+// Each shutter gets its own immutable tree and lazily initialized cells.
+// Cached values are the full diffuse or paired GGX integrals.
+use crate::math::*;
+use crate::station::{Surface,Pt};
+use crate::ship::{self,AngularField,RayTree,Receiver,Lighting,Radiance,Incident};
+use crate::meridian::{self,Deck,Survey};
+use crate::contact::{NearField,Sun};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use std::sync::OnceLock;
+
+type P=[f32;3];
+type D=[f64;3];
+const PHI:f64=2.399963229728653322;
+const NX:usize=32768;
+const VOLUME:usize=8192;
+
+#[inline(always)]
+fn keep(x:F,on:M)->F {on.select(x,f(0.0))}
+#[inline(always)]
+fn mask(x:V,on:M)->V {select(on,x,gray(f(0.0)))}
+#[inline(always)]
+fn hi(a:F,b:F)->F {a.simd_gt(b).select(a,b)}
+#[inline(always)]
+fn lo(a:F,b:F)->F {a.simd_lt(b).select(a,b)}
+#[inline(always)]
+fn root(x:F)->F {hi(x,f(0.0)).sqrt()}
+#[inline(always)]
+fn abs(x:V)->V {v(x.x.abs(),x.y.abs(),x.z.abs())}
+#[inline(always)]
+fn neg(x:V)->V {v(-x.x,-x.y,-x.z)}
+#[inline(always)]
+fn peak(x:V)->F {hi(x.x,hi(x.y,x.z))}
+#[inline(always)]
+fn positive(x:V)->V {v(hi(f(0.0),x.x),hi(f(0.0),x.y),hi(f(0.0),x.z))}
+#[inline(always)]
+fn length(x:V)->F {root(dot(x,x))}
+#[inline(always)]
+fn unit(x:V)->V {scale(x,f(1.0)/root(hi(f(1.0e-9),dot(x,x))))}
+#[inline(always)]
+fn point(x:P)->V {vec3(x[0],x[1],x[2])}
+#[inline(always)]
+fn first(x:V)->P {[x.x[0],x.y[0],x.z[0]]}
+#[inline(always)]
+fn double(x:V,j:usize)->D {[x.x[j] as f64,x.y[j] as f64,x.z[j] as f64]}
+#[inline(always)]
+fn luminance(x:D)->f64 {0.2126*x[0]+0.7152*x[1]+0.0722*x[2]}
+#[inline(always)]
+fn tangents(n:V)->(V,V) {
+    let a=if n.y[0].abs()<0.823 {vec3(0.0,1.0,0.0)} else {vec3(1.0,0.0,0.0)};
+    let x=unit(cross(n,a));
+    (x,cross(x,n))
+}
+#[inline(always)]
+fn block(p:&[P],start:usize)->V {
+    let mut x=[0.0;16];
+    let mut y=[0.0;16];
+    let mut z=[0.0;16];
+    for i in 0..16 {x[i]=p[start+i][0];y[i]=p[start+i][1];z[i]=p[start+i][2];}
+    v(F::from_array(x),F::from_array(y),F::from_array(z))
+}
+
+struct Patterns {
+    hemispheres:[[V;2];4],disk:V,sphere:[V;2],
+}
+
+impl Patterns {
+    fn new()->Patterns {
+        let mut hemispheres=[[gray(f(0.0));2];4];
+        let shifts=[0.0,1.256637061436,3.546911423278,5.749261882021];
+        let mut order=[0usize;32];
+        for i in 0..32 {order[i]=i;}
+        let angle=|i:usize| {let a=i as f64*0.381966011250105152;a-a.floor()};
+        order.sort_unstable_by(|a,b|angle(*a).partial_cmp(&angle(*b)).unwrap());
+        for i in 0..4 {
+            let mut rows=[[0.0;3];32];
+            for j in 0..32 {
+                let k=order[j] as f64;
+                let q=(k+0.5)/32.0;
+                let a=PHI*k+shifts[i];
+                rows[j]=[(q.sqrt()*a.cos()) as f32,(q.sqrt()*a.sin()) as f32,(1.0-q).sqrt() as f32];
+            }
+            hemispheres[i]=[block(&rows,0),block(&rows,16)];
+        }
+        let mut disk=[[0.0;3];16];
+        let mut sphere=[[0.0;3];32];
+        for j in 0..16 {
+            let phi=PHI*j as f64+0.729;
+            disk[j]=[phi.cos() as f32,phi.sin() as f32,((j as f64+0.5)/16.0) as f32];
+            let t=(2.0*j as f64+1.0)/32.0;
+            let k=(1.0-t*t).sqrt();
+            let a=(j as f64+1.317)*2.399963229728653;
+            let d=[(k*a.cos()) as f32,t as f32,(k*a.sin()) as f32];
+            sphere[j*2]=d;
+            sphere[j*2+1]=[-d[0],-d[1],-d[2]];
+        }
+        sphere.sort_by_key(|x|4*(x[0]<0.0) as usize+2*(x[1]<0.0) as usize+(x[2]<0.0) as usize);
+        Patterns{hemispheres,disk:block(&disk,0),sphere:[block(&sphere,0),block(&sphere,16)]}
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Diffuse {change:P,slope:f32}
+#[derive(Clone,Copy)]
+struct Gloss {tight:P,wide:P}
+
+pub struct Inputs<'a,R:Receiver> {
+    pub tree:&'a RayTree,pub sky:&'a AngularField,pub receiver:&'a R,pub eye:V,
+}
+
+#[inline(never)]
+fn hemisphere<R:Receiver>(patterns:&[V;2],world:&Inputs<R>,start:V,n:V,local:f32)->Diffuse {
+    let (x,z)=tangents(n);
+    let mut blocked=[0.0;3];
+    let mut total=[0.0;3];
+    let mut arrivals=[0.0;3];
+    let (mut solid,mut power,mut profile)=(0.0f64,0.0f64,0.0f64);
+    for g in patterns {
+        let d=add(add(scale(x,g.x),scale(z,g.y)),scale(n,g.z));
+        let sky=world.sky.lookup(d);
+        let ray=world.tree.trace(start,d,f(92.0));
+        let mut factor=keep(smooth(92.0,92.0*0.69,ray.t),ray.skin.simd_gt(f(0.0)));
+        if local>0.0 {factor=factor*(f(1.0)-f(local)*sq(sat(f(1.0)-sq(ray.t/f(1.24)))));}
+        let mut incoming=gray(f(0.0));
+        if factor.simd_gt(f(0.0)).any() {
+            let point=add(start,scale(d,ray.t));
+            let spread=f(0.0019)+ray.t*f(0.053);
+            incoming=world.receiver.incident(&ray,d,spread,point);
+            incoming=scale(incoming,f(1.0)/(f(1.0)+hi(f(0.0),peak(incoming)-f(2.5))*f(0.38)));
+        }
+        for i in 0..16 {
+            let w=factor[i] as f64;
+            let env=double(sky,i);
+            let hit=double(incoming,i);
+            if local>0.0 {
+                let mut value=luminance(env);
+                if w>0.0 {value+=w*(luminance(hit)-value);}
+                let mu=g.z[i] as f64;
+                power+=value;
+                profile+=value*(2.0*mu*mu-1.0);
+            }
+            for c in 0..3 {
+                total[c]+=env[c];
+                if w>0.0 {blocked[c]+=env[c]*w;arrivals[c]+=hit[c]*w;}
+            }
+            if w>0.0 {solid+=w;}
+        }
+    }
+    let k=1.0/32.0;
+    let free=1.0-solid*k;
+    let prior=first(world.sky.ambient(n));
+    let mut change=[0.0;3];
+    for c in 0..3 {
+        let gain=if total[c]>1.0e-6 {1.0-blocked[c]/total[c]} else {free};
+        change[c]=(prior[c] as f64*gain+arrivals[c]*k) as f32-prior[c];
+    }
+    let slope=(3.0*profile/power.max(1.0e-9)).max(-1.0).min(1.0) as f32;
+    Diffuse{change,slope}
+}
+
+#[inline(never)]
+fn gather<R:Receiver>(g:V,world:&Inputs<R>,p:V,n:V,incident:V)->Gloss {
+    let zero=Gloss{tight:[0.0;3],wide:[0.0;3]};
+    let (x,z)=tangents(n);
+    let nv=hi(f(0.0001),-dot(n,incident));
+    let eye=unit(add(scale(sub(neg(incident),scale(n,nv)),f(0.118)),scale(n,nv)));
+    let vz=dot(eye,n);
+    let y=f(1.0)-g.z*(f(1.0)+vz);
+    let r=root(f(1.0)-sq(y));
+    let a=add(eye,scale(add(scale(x,g.x),scale(z,g.y)),r));
+    let h=unit(add(scale(sub(a,scale(n,vz)),f(0.118)),scale(n,vz+y)));
+    let d=sub(incident,scale(h,f(2.0)*dot(incident,h)));
+    let nl=dot(n,d);
+    let active=nl.simd_gt(f(0.0001));
+    if !active.any() {return zero;}
+    let child=world.tree.trace(p,d,keep(f(390.0),active));
+    let on=child.skin.simd_gt(f(0.0));
+    if !on.any() {return zero;}
+    let sky=world.sky.lookup(d);
+    let cos2=sq(dot(n,h));
+    let density=f(1.0)+f(0.118*0.118-1.0)*cos2;
+    let t=keep(child.t,on);
+    let width=f(0.0024)+t*f(0.095);
+    let point=add(p,scale(d,t));
+    let incoming=world.receiver.incident(&child,d,width,point);
+    let difference=mask(scale(sub(incoming,sky),smooth(390.0,264.0,t)),on);
+    let sum=|rough:f32| {
+        let a2=rough*rough*rough*rough;
+        let gv=root(f(a2)+f(1.0-a2)*sq(nv));
+        let gl=root(f(a2)+f(1.0-a2)*sq(nl));
+        let ratio=density/(f(1.0)+f(a2-1.0)*cos2);
+        let weight=keep(sq(ratio)*nl/hi(f(0.00001),nl*gv+nv*gl),active);
+        let mut total=0.0f64;
+        let mut rgb=[0.0f64;3];
+        for i in 0..16 {
+            let w=weight[i] as f64;
+            total+=w;
+            let d=double(difference,i);
+            for k in 0..3 {rgb[k]+=d[k]*w;}
+        }
+        let gain=1.0/total.max(1.0e-12);
+        [(rgb[0]*gain) as f32,(rgb[1]*gain) as f32,(rgb[2]*gain) as f32]
+    };
+    Gloss{tight:sum(0.265),wide:sum(0.47)}
+}
+
+#[derive(Clone,Copy)]
+struct Axis {change:P,range:f32,square:f32}
+struct Volume {key:u64,sides:[Axis;6]}
+#[derive(Clone,Copy)]
+struct Sum {sky:D,loss:D,arrival:D,weight:f64,first:f64,second:f64}
+struct Cell {
+    key:u64,p:P,n:P,inverse:f32,
+    diffuse:OnceLock<Diffuse>,gloss:OnceLock<Gloss>,
+}
+
+pub struct Map {
+    reference:V,patterns:Patterns,
+    surfaces:Vec<OnceLock<Cell>>,volumes:Vec<OnceLock<Volume>>,
+    pub contacts:NearField,
+}
+
+#[derive(Clone,Copy)]
+pub struct Bounce {pub change:V,pub gloss:V,pub slope:F}
+
+fn slot(key:u64,shift:u32)->usize {
+    let a=key.wrapping_mul(0x9e3779b97f4a7c15);
+    let b=(a^(a>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    (b^(b>>shift)) as usize
+}
+
+impl Map {
+    pub fn new(datum:Pt)->Map {
+        let fold=|x:f64| (x-(x/1024.0).round_ties_even()*1024.0) as f32;
+        let reference=vec3(fold(datum.x),fold(datum.y),fold(datum.z));
+        let mut surfaces=Vec::with_capacity(NX);
+        let mut volumes=Vec::with_capacity(VOLUME);
+        for _ in 0..NX {surfaces.push(OnceLock::new());}
+        for _ in 0..VOLUME {volumes.push(OnceLock::new());}
+        Map{reference,patterns:Patterns::new(),surfaces,volumes,contacts:NearField::new()}
+    }
+
+    #[inline(never)]
+    fn volume<R:Receiver>(&self,key:u64,eye:V,spacing:f32,world:&Inputs<R>)->Volume {
+        let mut sums=[Sum{sky:[0.0;3],loss:[0.0;3],arrival:[0.0;3],weight:0.0,first:0.0,second:0.0};6];
+        for d in self.patterns.sphere {
+            let ray=world.tree.trace(eye,d,f(106.0));
+            let sky=world.sky.lookup(d);
+            let struck=ray.skin.simd_gt(f(0.0));
+            let factor=keep(smooth(106.0,106.0*0.76,ray.t),struck);
+            let mut incoming=gray(f(0.0));
+            if struck.any() {
+                let p=add(eye,scale(d,keep(ray.t,struck)));
+                let width=f(0.0024)+ray.t*f(0.055);
+                incoming=world.receiver.incident(&ray,d,width,p);
+                incoming=scale(incoming,f(1.0)/(f(1.0)+hi(f(0.0),peak(incoming)-f(1.87))*f(0.51)));
+            }
+            for j in 0..16 {
+                let dir=double(d,j);
+                let attenuation=factor[j] as f64;
+                let range=((ray.t[j]/spacing) as f64).max(0.0).min(1.93);
+                let ambient=double(sky,j);
+                let hit=double(incoming,j);
+                for k in 0..3 {
+                    let w=dir[k].abs();
+                    let u=&mut sums[2*k+(dir[k]<0.0) as usize];
+                    u.weight+=w;
+                    u.first+=w*range;
+                    u.second+=w*range*range;
+                    for c in 0..3 {
+                        u.sky[c]+=ambient[c]*w;
+                        if attenuation>0.0 {
+                            u.loss[c]+=ambient[c]*(attenuation*w);
+                            u.arrival[c]+=hit[c]*(attenuation*w);
+                        }
+                    }
+                }
+            }
+        }
+        let mut sides=[Axis{change:[0.0;3],range:0.0,square:0.0};6];
+        for j in 0..6 {
+            let s=sums[j];
+            let k=1.0/s.weight;
+            let sign=if j%2!=0 {-1.0} else {1.0};
+            let dir=if j<2 {vec3(sign,0.0,0.0)} else if j<4 {vec3(0.0,sign,0.0)} else {vec3(0.0,0.0,sign)};
+            let base=first(world.sky.ambient(dir));
+            let mut change=[0.0;3];
+            for c in 0..3 {
+                let lost=(s.loss[c]/s.sky[c].max(1.0e-7)).max(0.0).min(1.0);
+                change[c]=(k*s.arrival[c]-base[c] as f64*lost) as f32;
+            }
+            sides[j]=Axis{change,range:(s.first*k) as f32,square:(s.second*k) as f32};
+        }
+        Volume{key,sides}
+    }
+
+    fn volume_at<'a,R:Receiver>(&'a self,world:&Inputs<R>,i:i32,j:i32,k:i32,power:u32,
+                                fallback:&'a mut Option<Volume>)->&'a Volume {
+        let key=(i as u64&0x7ffff)|((j as u64&0x7ffff)<<19)|((k as u64&0x7ffff)<<38)|(((power+8) as u64)<<57);
+        let start=slot(key,26)&(VOLUME-1);
+        let spacing=(1u32<<power) as f32;
+        let bake=||self.volume(key,add(self.reference,scale(vec3(i as f32,j as f32,k as f32),f(spacing))),spacing,world);
+        for q in 0..14 {
+            let cell=self.volumes[(start+q)&(VOLUME-1)].get_or_init(bake);
+            if cell.key==key {return cell;}
+        }
+        fallback.insert(bake())
+    }
+
+    pub fn shelter<R:Receiver>(&self,world:&Inputs<R>,p:V,n:V,need:F,power:u32)->V {
+        let spacing=(1u32<<power) as f32;
+        let local=add(scale(sub(p,self.reference),f(1.0/spacing)),scale(n,f(0.186)));
+        let active=need.simd_gt(f(0.0001))&peak(abs(local)).simd_lt(f(262141.0));
+        let local=mask(local,active);
+        let base=v(local.x.floor(),local.y.floor(),local.z.floor());
+        let delta=sub(local,base);
+        let mut out=gray(f(0.0));
+        let mut weight=f(0.0);
+        let mut pending=active.to_bitmask();
+        while pending!=0 {
+            let lane=pending.trailing_zeros() as usize;
+            let (i,j,k)=(base.x[lane] as i32,base.y[lane] as i32,base.z[lane] as i32);
+            let same=|value:F,index:i32|(value-f(index as f32)).abs().simd_lt(f(0.5));
+            let selected=active&same(base.x,i)&same(base.y,j)&same(base.z,k);
+            pending&= !selected.to_bitmask();
+            for index in 0..8 {
+                let (a,b,c)=(index&1,(index>>1)&1,index>>2);
+                let dif=sub(vec3(a as f32,b as f32,c as f32),delta);
+                let choose=|s:i32,x:F|if s!=0 {x} else {f(1.0)-x};
+                let w=keep(choose(a,delta.x)*choose(b,delta.y)*choose(c,delta.z),selected);
+                let w=w*smooth(-0.52,0.14,dot(dif,n));
+                if !w.simd_gt(f(1.0e-6)).any() {continue;}
+                let mut spare=None;
+                let cell=self.volume_at(world,i+a,j+b,k+c,power,&mut spare);
+                let axis=|x:F,k:usize| {
+                    let front=point(cell.sides[k].change);
+                    let back=point(cell.sides[k+1].change);
+                    scale(select(x.simd_gt(f(0.0)),front,back),sq(x))
+                };
+                let difference=add(add(axis(n.x,0),axis(n.y,2)),axis(n.z,4));
+                let (mut mean,mut second)=(f(0.0),f(0.0));
+                let mut moments=|x:F,k:usize| {
+                    let pos=cell.sides[k];
+                    let neg=cell.sides[k+1];
+                    let side=x.simd_lt(f(0.0));
+                    mean=mean+sq(x)*side.select(f(pos.range),f(neg.range));
+                    second=second+sq(x)*side.select(f(pos.square),f(neg.square));
+                };
+                moments(dif.x,0);
+                moments(dif.y,2);
+                moments(dif.z,4);
+                let length2=hi(f(0.00001),dot(dif,dif));
+                mean=mean/length2;
+                second=second/length2;
+                let variance=hi(f(0.018),second-sq(mean));
+                let transfer=variance/(variance+sq(hi(f(0.0),root(length2)-mean)));
+                let w=w*transfer*transfer;
+                out=add(out,scale(difference,w));
+                weight=weight+w;
+            }
+        }
+        scale(out,need/hi(f(0.03125),weight))
+    }
+
+    fn surface<'a,R:Receiver>(&'a self,world:&Inputs<R>,x:i32,y:i32,z:i32,axis:i32,side:f32,
+                               spare:&'a mut Option<Cell>)->&'a Cell {
+        let tag=(((side.to_bits()>>23)-120)*8+axis as u32) as u64;
+        let key=(tag<<54)|((z as u64&262143)<<36)|((y as u64&262143)<<18)|(x as u64&262143);
+        let start=slot(key,27)&(NX-1);
+        let populate=||{
+            let sign=if axis<3 {1.0} else {-1.0};
+            let (a,local)=match axis%3 {
+                0=>(vec3(0.0,0.0,sign),vec3(x as f32,y as f32,z as f32)),
+                1=>(vec3(sign,0.0,0.0),vec3(z as f32,x as f32,y as f32)),
+                _=>(vec3(0.0,sign,0.0),vec3(y as f32,z as f32,x as f32)),
+            };
+            let origin=add(self.reference,scale(add(local,scale(a,f(0.905))),f(side)));
+            let ray=world.tree.trace(origin,neg(a),f(2.0*side*0.905));
+            let mut cell=Cell{key,p:[0.0;3],n:[0.0;3],inverse:0.0,diffuse:OnceLock::new(),gloss:OnceLock::new()};
+            if ray.skin[0]>0.0 && ray.t[0]>0.0005 {
+                cell.p=first(sub(origin,scale(a,ray.t)));
+                cell.n=first(unit(ray.n));
+                cell.inverse=1.0/(0.0008+side);
+            }
+            cell
+        };
+        for offset in 0..24 {
+            let cell=self.surfaces[(start+offset)&(NX-1)].get_or_init(populate);
+            if cell.key==key {return cell;}
+        }
+        spare.insert(populate())
+    }
+
+    pub fn query<R:Receiver>(&self,world:&Inputs<R>,p:V,n:V,matte:F,shiny:F,small:F,rough:F)->Bounce {
+        let zero=f(0.0);
+        let one=f(1.0);
+        let dir=sub(p,world.eye);
+        let dist2=dot(dir,dir);
+        let valid=dist2.simd_gt(f(1.0e-16))&dist2.simd_lt(f(1.681e7))&(matte.simd_gt(zero)|shiny.simd_gt(zero));
+        let normal=abs(n);
+        let nr=normal.x.simd_gt(normal.y);
+        let yx=hi(normal.x,normal.y).simd_gt(normal.z);
+        let axis=yx.select(nr.select(one,f(2.0)),zero)+yx.select(nr.select(n.x,n.y),n.z).simd_lt(zero).select(f(3.0),zero);
+        let range=keep(root(dist2),valid);
+        let width=range*f(0.0589);
+        let basis=hi(f(0.125),width);
+        let mut powers=[0.0;16];
+        for i in 0..16 {powers[i]=f32::from_bits(basis[i].to_bits()&0x7f800000);}
+        let pitch=F::from_array(powers);
+        let ratio=smooth(0.265,0.47,rough);
+        let (mut result,mut broad)=(gray(zero),gray(zero));
+        let (mut confidence,mut contrast)=(zero,zero);
+        let crossfade=keep(smooth(1.75,2.0,width/pitch),pitch.simd_lt(f(128.0)));
+        let mut level=|spacing:F,coverage:F|{
+            let local=mask(scale(sub(p,self.reference),one/spacing),valid);
+            let horizontal=yx.select(nr.select(local.y,local.z),local.x);
+            let vertical=yx.select(nr.select(local.z,local.x),local.y);
+            let depth=yx.select(nr.select(local.x,local.y),local.z);
+            let ix=horizontal.floor();
+            let iy=vertical.floor();
+            let iz=(depth+f(0.5)).floor();
+            let u=horizontal-ix;
+            let t=vertical-iy;
+            let used=valid&coverage.simd_gt(zero)&peak(abs(local)).simd_lt(f(131070.0));
+            let mut pending=used.to_bitmask();
+            while pending!=0 {
+                let lane=pending.trailing_zeros() as usize;
+                let (i,j,m,k)=(ix[lane] as i32,iy[lane] as i32,iz[lane] as i32,axis[lane] as i32);
+                let side=spacing[lane];
+                let same=|x:F,n:i32|(x-f(n as f32)).abs().simd_lt(f(0.5));
+                let selected=used&same(ix,i)&same(iy,j)&same(iz,m)&same(axis,k)&(spacing-f(side)).abs().simd_lt(f(0.001));
+                pending&= !selected.to_bitmask();
+                for q in 0..4 {
+                    let a=i+(q&1);
+                    let b=j+(q>>1);
+                    let mut spare=None;
+                    let cell=self.surface(world,a,b,m,k,side,&mut spare);
+                    if cell.inverse==0.0 {continue;}
+                    let ax=point(cell.n);
+                    let at=point(cell.p);
+                    let delta=scale(sub(p,at),f(cell.inverse));
+                    let angle=dot(n,ax);
+                    let depth=dot(ax,delta).abs();
+                    let accept=smooth(0.579,0.958,angle)*smooth(0.416,0.044,depth)*smooth(15.0,3.8,dot(delta,delta));
+                    let fx=if q&1!=0 {u} else {one-u};
+                    let fy=if q&2!=0 {t} else {one-t};
+                    let weight=keep(coverage*accept*fx*fy,selected);
+                    let contributes=weight.simd_gt(zero);
+                    let state=|| {
+                        let to=sub(at,world.eye);
+                        let distance=length(to);
+                        let start=add(at,scale(ax,f(0.0021)+distance*f(0.00000076)));
+                        (to,distance,start)
+                    };
+                    if (contributes&matte.simd_gt(zero)).any() {
+                        let diffuse=cell.diffuse.get_or_init(||{
+                            let (_,distance,start)=state();
+                            let pattern=((a&1)+2*(b&1)) as usize;
+                            let local=smooth(105.0,65.0,distance)[0];
+                            hemisphere(&self.patterns.hemispheres[pattern],world,start,ax,local)
+                        });
+                        result=add(result,scale(point(diffuse.change),weight));
+                        contrast=contrast+f(diffuse.slope)*weight;
+                    }
+                    if (contributes&shiny.simd_gt(zero)).any() {
+                        let term=cell.gloss.get_or_init(||{
+                            let (to,_,start)=state();
+                            gather(self.patterns.disk,world,start,ax,unit(to))
+                        });
+                        broad=add(broad,scale(blend(point(term.tight),point(term.wide),ratio),weight));
+                    }
+                    confidence=confidence+weight;
+                }
+            }
+        };
+        level(pitch,one-crossfade);
+        if (valid&crossfade.simd_gt(zero)).any() {level(f(2.0)*pitch,crossfade);}
+        let gain=smooth(4100.0,3320.0,range)/hi(f(0.32),confidence);
+        let mut correction=scale(result,gain);
+        let lost=keep(sat(one-confidence/f(0.32))*small*smooth(126.0,77.0,range),valid&matte.simd_gt(zero));
+        if lost.simd_gt(f(0.0001)).any() {correction=add(correction,self.shelter(world,p,n,lost,1));}
+        Bounce{change:correction,gloss:scale(broad,gain),slope:contrast*gain}
+    }
+}
+
+// Cached, finite-star observation. Probe rays use the unmodified Survey
+// receiver. A sharp secondary ray alone also integrates the local field.
+pub struct Observed<'a,'b,R:Radiance,Dk:Deck> {
+    pub base:&'a Survey<'b,R,Dk>,
+    pub map:&'a Map,
+}
+
+impl<'a,'b,R:Radiance,Dk:Deck> Observed<'a,'b,R,Dk> {
+    #[inline(never)]
+    fn resolve(&self,s:&Surface,d:V,width:F,p:V,secondary:bool)->V {
+        let q=self.base;
+        let tree=q.rays.unwrap();
+        let zero=f(0.0);
+        let one=f(1.0);
+        let black=gray(zero);
+        let on=s.skin.simd_gt(zero);
+        let n=unit(s.n);
+        let visibility=ship::hull_visibility(q.primary[0],q.primary[1],p,n,width);
+        let finish=meridian::finish(s,d,width,q.key,visibility,q.main_flux,q.tower,q.drone,secondary,q.seconds);
+        let coat=finish.coat;
+        let mut practical=finish.practical(black);
+        if !secondary {
+            let at=meridian::Receiver{surface:*s,point:p,checked:n,footprint:width,visibility};
+            practical=add(practical,q.deck.lamps(&at,d,coat,q.rays));
+        }
+        let m=ship::metal(coat.n,d,coat.paint,coat.metal,coat.rough,coat.variance);
+        let rough=coat.rough;
+        let reflected=sub(d,scale(m.n,f(2.0)*dot(m.n,d)));
+        let sun=q.source.sample(p,n,reflected,rough);
+        let mut fill=sun.fill;
+        if (q.companion[0].is_some()||q.companion[1].is_some())&&
+                (on&peak(fill).simd_gt(zero)&dot(m.n,sun.secondary).simd_gt(zero)).any() {
+            fill=scale(fill,ship::hull_visibility(q.companion[1],q.companion[0],p,n,width));
+        }
+        let mut irradiance=q.sky.ambient(m.n);
+        let mut spec=if secondary||(on&rough.simd_lt(f(0.675))).any() {
+            q.sky.reflection(reflected,m.n,rough,sun.disks)
+        } else {irradiance};
+        let polished=smooth(0.302,0.196,rough+f(0.037)*sat(one-f(2.0)*coat.window));
+        let mut slope=zero;
+        let mut broad=black;
+        if !secondary && !tree.nodes.is_empty() && on.any() {
+            let (_,returning)=ship::integrate(blend(m.f0,gray(f(0.208)),coat.window*f(0.54)),m.nv,rough);
+            let small=keep(smooth(2.31,0.83,peak(abs(s.extents))),on);
+            let matte=hi(m.nonmetal,hi(smooth(0.47,0.675,rough),smooth(0.00052,0.002,peak(returning))));
+            let glossy=(one-polished)*smooth(0.675,0.47,rough);
+            let inputs=Inputs{tree,sky:q.sky,receiver:q,eye:q.eye};
+            let bounce=self.map.query(&inputs,p,m.n,matte,glossy,small,rough);
+            irradiance=positive(add(irradiance,scale(bounce.change,sat(f(8.0)*matte))));
+            broad=bounce.gloss;
+            slope=bounce.slope;
+        }
+        let mut open_gloss=one;
+        let mut close_gloss=black;
+        let range=if secondary {length(sub(p,q.eye))} else {s.t};
+        let near=keep(smooth(105.0,65.0,range)*smooth(0.31,0.095,width),on);
+        if near.simd_gt(f(0.0001)).any() {
+            let beams=Sun{key:sun.key,second:sun.secondary,primary:sun.main,companion:sun.fill,
+                          main:q.primary,fill:[q.companion[1],q.companion[0]]};
+            let close=self.map.contacts.query(tree,p,n,reflected,rough,width,near,beams);
+            let shaded=close.openness.simd_lt(one)|close.gloss.simd_lt(one);
+            if shaded.any() {
+                let tangent=sub(close.direction,scale(n,dot(n,close.direction)));
+                let bent=unit(sub(m.n,scale(tangent,f(1.35))));
+                let indirect=add(mul(irradiance,close.diffuse),close.sunlit);
+                let sky=q.sky.ambient(m.n);
+                let amount=sat(peak(irradiance)/hi(f(0.00001),peak(sky)));
+                let open=positive(add(irradiance,scale(sub(q.sky.ambient(bent),sky),amount)));
+                irradiance=select(shaded,add(scale(open,close.openness-slope*close.profile),indirect),irradiance);
+                open_gloss=one-(one-close.gloss)*(one-polished);
+                close_gloss=scale(indirect,(one-open_gloss)/hi(f(0.0001),one-close.openness));
+                if secondary {spec=add(scale(spec,open_gloss),close_gloss);}
+            }
+        }
+        if !secondary {
+            spec=ship::reflect_light(tree,self,q.eye,s,m,rough,coat.window,width,spec,true,q.antialias);
+            let blur=one-polished;
+            let scatter=smooth(0.47,0.675,rough);
+            let change=add(scale(positive(add(spec,scale(broad,blur))),open_gloss),close_gloss);
+            spec=select(rough.simd_lt(f(0.675)),blend(change,irradiance,scatter),irradiance);
+        }
+        let field=Incident{key:sun.key,secondary:sun.secondary,primary_radius:sun.primary_radius,
+            companion_radius:sun.companion_radius,main:sun.main,fill,visibility,irradiance,specular:spec};
+        ship::survey(coat,d,field,practical,secondary)
+    }
+}
+
+impl<'a,'b,R:Radiance,Dk:Deck> Receiver for Observed<'a,'b,R,Dk> {
+    fn incident(&self,s:&Surface,ray:V,footprint:F,point:V)->V {
+        if self.base.rays.is_none() {return self.base.incident(s,ray,footprint,point);}
+        self.resolve(s,ray,footprint,point,true)
+    }
+}
+
+impl<'a,'b,R:Radiance,Dk:Deck> Lighting for Observed<'a,'b,R,Dk> {
+    fn shade(&self,x:i32,y:i32,s:&Surface,d:V,width:F)->V {
+        if self.base.rays.is_none() {return self.base.shade(x,y,s,d,width);}
+        let t=keep(s.t,s.skin.simd_gt(f(0.0)));
+        self.resolve(s,d,width*t,add(self.base.eye,scale(d,t)),false)
+    }
+}

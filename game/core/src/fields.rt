@@ -1,0 +1,1294 @@
+// Perihelion ground lattice. Dispatch is uniform for a whole stratum.
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+const X: u32 = 501125321;
+const Y: u32 = 1136930381;
+const Z: u32 = 1720413743;
+
+#[derive(Clone, Copy)]
+pub struct Wave {
+    pub h: F,
+    pub gradient: V,
+    pub tint: F,
+    pub correction: V,
+}
+
+#[derive(Clone, Copy)]
+pub struct SampleD {
+    pub h: f64, pub u: f64, pub v: f64, pub w: f64,
+}
+
+#[inline(always)]
+pub fn corner(p: U) -> F {
+    let m = (p ^ (p >> U::splat(15))) * U::splat(0x27d4eb2d);
+    m.cast::<i32>().cast::<f32>() * f(4.656612873077393e-10)
+}
+
+#[inline(always)]
+pub fn corner_d(p: u32) -> f64 {
+    let m = (p ^ (p >> 15)).wrapping_mul(0x27d4eb2d);
+    ((m as i32) as f64) * 4.656612873077392578125e-10
+}
+
+#[inline(always)]
+pub fn lattice(point: V, salt: U) -> (V,U) {
+    let a = point.x.floor();
+    let b = point.y.floor();
+    let c = point.z.floor();
+    let hash = a.cast::<i32>().cast::<u32>() * U::splat(X)
+             + b.cast::<i32>().cast::<u32>() * U::splat(Y)
+             + c.cast::<i32>().cast::<u32>() * U::splat(Z) + salt;
+    (v(point.x-a,point.y-b,point.z-c), hash)
+}
+
+#[inline(always)]
+pub fn lattice_d(x:f64, y:f64, z:f64, salt:u32) -> (f64,f64,f64,u32) {
+    let a=x.floor();
+    let b=y.floor();
+    let c=z.floor();
+    let hash=((a as i64) as u32).wrapping_mul(X)
+        .wrapping_add(((b as i64) as u32).wrapping_mul(Y))
+        .wrapping_add(((c as i64) as u32).wrapping_mul(Z)).wrapping_add(salt);
+    (x-a,y-b,z-c,hash)
+}
+
+// Use the original rounding order in both families. The collision surface
+// evaluates in double precision. The packet renderer has a few separate
+// antialiasing and lighting factors and uses rounded reciprocal constants.
+macro_rules! geometry {
+    ($name:ident, $pack:ty, $unsigned:ty, $scalar:ty, $lanes:expr, $wide:expr) => {
+    mod $name {
+        use core::simd::prelude::*;
+        use core::simd::StdFloat;
+
+        type N = $pack;
+        type K = $unsigned;
+        type Triple = (N,N,N);
+        type Quad = (N,N,N,N);
+        pub type Output = (N, Triple, N, Triple);
+
+        #[inline(always)]
+        fn n(x:f64) -> N { N::splat(x as $scalar) }
+        #[inline(always)]
+        fn zero() -> Triple { (n(0.0),n(0.0),n(0.0)) }
+        #[inline(always)]
+        fn clamp(x:N) -> N {
+            // maxps(x,+0) chooses the second operand for equal signed zeros.
+            if $wide {
+                x.simd_gt(n(0.0)).select(x,n(0.0)).simd_min(n(1.0))
+            } else {
+                x.simd_lt(n(0.0)).select(n(0.0),x).simd_min(n(1.0))
+            }
+        }
+        #[inline(always)]
+        fn pos(x:N) -> N { x.simd_gt(n(0.0)).select(x,n(0.0)) }
+        #[inline(always)]
+        fn sign(x:N) -> N { x.simd_lt(n(0.0)).select(n(-1.0),n(1.0)) }
+        #[inline(always)]
+        fn signed(magnitude:f64,x:N) -> N {
+            let mut a=x.to_array();
+            for i in 0..$lanes {
+                a[i]=(magnitude as $scalar).copysign(a[i]);
+            }
+            N::from_array(a)
+        }
+        #[inline(always)]
+        fn ease(x:N) -> N { x*x*(n(3.0)-n(2.0)*x) }
+        #[inline(always)]
+        fn ds(x:N) -> N { n(6.0)*x*(n(1.0)-x) }
+        #[inline(always)]
+        fn mix(a:N,b:N,t:N) -> N { a+(b-a)*t }
+        #[inline(always)]
+        fn axis(t:N) -> N { n(1.0)-n(2.0)*t*(n(1.0)-t) }
+        #[inline(always)]
+        fn grad(g:N, d:Triple) -> Triple { (g*d.0,g*d.1,g*d.2) }
+        #[inline(always)]
+        fn ramp(x:N,a:f64,b:f64) -> (N,N) {
+            let scale=n(1.0/(b-a));
+            let t=clamp((x-n(a))*scale);
+            (ease(t),ds(t)*scale)
+        }
+
+        #[inline(always)]
+        fn streak(cosine:N,inv:N) -> N {
+            let e=cosine*inv;
+            let side=n(1.0)/(n(1.0)+n(237.0)*e*e);
+            side*side
+        }
+
+        // Tangent-plane impact profiles, including the shield volcano.
+        #[inline]
+        pub fn crater(kind:i32,lo:Quad,point:Triple,normal:Triple) -> Output {
+            let (a,b,c,d)=lo;
+            let (nx,ny,nz)=normal;
+            let pivot=if kind==14 {n(0.083)} else {n(0.132)};
+            let du=point.0-n(0.5)-pivot*a;
+            let dv=point.1-n(0.5)-pivot*b;
+            let dw=point.2-n(0.5)-pivot*c;
+            let plane=du*nx+dv*ny+dw*nz;
+            let u=du-plane*nx;
+            let v=dv-plane*ny;
+            let w=dw-plane*nz;
+            let scale=match kind {
+                14=>n(5.36)+n(1.12)*d,
+                13=>n(5.19)+n(0.43)*d,
+                _=>(n(5.09)+n(1.49)*d)/n(0.55),
+            };
+            let original=(u*u+v*v+w*w)*scale*scale;
+            let ap=plane.abs();
+            if !(original.simd_lt(n(3.28)) & ap.simd_lt(n(0.183))).any() {
+                return (n(0.0),zero(),n(0.0),zero());
+            }
+            let fade=ramp(ap,0.064,0.183);
+            let radius=n(1.0)-fade.0;
+            if kind==13 {
+                let r=(original+n(0.0064)).sqrt();
+                let flank=clamp(n(1.0)-n(0.77)*r);
+                let apron=ramp(original,1.41,1.97);
+                let wall=ramp(original,0.012,0.067);
+                let pit=n(1.0)-wall.0;
+                let cone=n(1.98)*flank*flank;
+                let base=cone+(n(0.56)-cone)*pit;
+                let energy=n(0.84)+n(0.16)*c;
+                let h=base*energy*(n(1.0)-apron.0)*radius;
+                let g=n(-1.98*0.77)*flank/r*wall.0+(cone-n(0.56))*wall.1;
+                let slope=n(2.0)*scale*scale*radius*energy*(g*(n(1.0)-apron.0)-base*apron.1);
+                let axial=-base*energy*(n(1.0)-apron.0)*fade.1*sign(plane);
+                let deposit=pit*radius*(n(0.86)+n(0.14)*c);
+                return (h,(u*slope+nx*axial,v*slope+ny*axial,w*slope+nz*axial),deposit,zero());
+            }
+            let boundary=if kind==14 {ramp(original,1.93,2.41)} else {ramp(original,2.1,3.28)};
+            let support=n(1.0)-boundary.0;
+            let left=(u*a+v*b+w*c)*scale;
+            let right=(u*c-v*a+w*b)*scale;
+            let lip=left-n(0.217)*d;
+            let scarp=right-n(0.11)*c;
+            let slip=(n(0.0036)+lip*lip).sqrt();
+            let scree=(n(0.0051)+scarp*scarp).sqrt();
+            let wear=n(0.171)*(slip-n(0.346))-n(0.133)*(scree-n(0.327))+n(0.117)*left;
+            let limit=ramp(original,1.04,1.823);
+            let factor=n(1.0)+wear*(n(1.0)-limit.0);
+            let r2=factor*original;
+            let (bowl,deriv)=if kind==9 || kind==10 || kind==14 {
+                let uplift=ramp(r2,0.0,0.068);
+                let wall=ramp(r2,0.184,0.951);
+                let bench=ramp(r2,0.319,0.458);
+                let second=ramp(r2,0.57,0.773);
+                let peak=match kind {14=>n(0.137),9=>n(0.571),_=>n(0.247)};
+                (n(0.731)*wall.0+n(0.118)*bench.0+n(0.151)*second.0-n(1.0)+peak*(n(1.0)-uplift.0),
+                 n(0.731)*wall.1+n(0.118)*bench.1+n(0.151)*second.1-peak*uplift.1)
+            } else {
+                let q=clamp(n(1.0)-r2);
+                (-q*q,n(2.0)*q)
+            };
+            let rim=ramp(r2,0.57,1.016);
+            let m=r2-n(1.0);
+            let z0=(m*m+n(0.0025)).sqrt();
+            let r=n(1.0)+n(0.5)*(m+z0);
+            let deposit=n(1.0)/(r*r.sqrt());
+            let dd=n(-0.75)*deposit*(n(1.0)+m/z0)/r;
+            let (depth,crest)=match kind {
+                14=>(n(1.341),n(0.296)),9=>(n(1.77),n(0.493)),10=>(n(0.921),n(0.283)),
+                11=>(n(0.313),n(0.097)),_=>(n(0.195),n(0.054)),
+            };
+            let maturity=(n(0.84)+n(0.16)*c)*(n(1.0)-n(0.18)*d);
+            let base=(depth*bowl+crest*rim.0*deposit)*maturity;
+            let relief=base*support*radius;
+            let g0=(depth*deriv+crest*(rim.1*deposit+rim.0*dd))*maturity;
+            let radial=factor-wear*original*limit.1;
+            let slope=n(2.0)*scale*scale*radius*(g0*support*radial-base*boundary.1);
+            let shear=scale*(n(1.0)-limit.0)*original*radius*g0*support;
+            let px=shear*(n(0.171)*lip/slip+n(0.117));
+            let py=shear*(n(-0.133)*scarp/scree);
+            let gx=px*a+py*c;
+            let gy=px*b-py*a;
+            let gz=px*c+py*b;
+            let axial=-base*support*fade.1*sign(plane)-(gx*nx+gy*ny+gz*nz);
+            let inv=n(1.0)/(u*u+v*v+w*w+n(0.0001)).sqrt();
+            let rays=streak(u*a+v*b+w*c,inv)+n(0.67)*streak(u*c-v*a+w*b,inv)+n(0.43)*streak(u*b+v*c-w*a,inv);
+            let weight=if kind==12 {n(0.281)} else {n(1.0)};
+            let ejecta=radius*support*deposit*rim.0*(n(0.297)+n(1.13)*rays)*(n(0.63)+n(0.36)*a)*weight;
+            (relief,(u*slope+nx*axial+gx,v*slope+ny*axial+gy,w*slope+nz*axial+gz),ejecta,zero())
+        }
+
+        #[inline(always)]
+        fn strike(sum:Quad,along:N,cross2:N,gain:N,offset:N,radius:N,aspect:N,depth:N,energy:N) -> Quad {
+            let dx=along-offset;
+            let scale=n(1.0)/(radius*radius);
+            let q=(cross2+aspect*dx*dx)*scale;
+            let pit=clamp(n(1.0)-q);
+            let band=q-n(0.934);
+            let rim=clamp(n(1.0)-n(1.39)*band*band);
+            let mag=energy*radius*depth*gain;
+            let t=n(2.0)*scale*mag*(n(2.0)*pit-n(0.189*4.0*1.39)*band*rim);
+            (sum.0+mag*(n(0.189)*rim*rim-pit*pit),sum.1+t,
+             sum.2+t*(aspect*dx-along),sum.3+energy*(n(0.44)*rim*rim-n(0.31)*pit*pit))
+        }
+        #[inline]
+        pub fn train(kind:i32,lo:Quad,point:Triple,normal:Triple) -> Output {
+            let (a,b,c,d)=lo;
+            let (nx,ny,nz)=normal;
+            let du=point.0-n(0.5)-n(0.074)*a;
+            let dv=point.1-n(0.5)-n(0.074)*b;
+            let dw=point.2-n(0.5)-n(0.074)*c;
+            let plane=du*nx+dv*ny+dw*nz;
+            let u=du-plane*nx;
+            let v=dv-plane*ny;
+            let w=dw-plane*nz;
+            let rr=u*u+v*v+w*w;
+            if !(rr.simd_lt(n(0.1156)) & plane.abs().simd_lt(n(0.233))).any() {
+                return (n(0.0),zero(),n(0.0),zero());
+            }
+            let fade=ramp(plane.abs(),0.151,0.233);
+            let nx0=c*ny-b*nz;
+            let ny0=a*nz-c*nx;
+            let nz0=b*nx-a*ny;
+            let pr=nx0*nx0+ny0*ny0+nz0*nz0;
+            let inv=n(1.0)/(pr+n(0.0036)).sqrt();
+            let along=(u*nx0+v*ny0+w*nz0)*inv;
+            let cross2=rr-along*along;
+            let extent=n(1.0)-fade.0;
+            let gain=match kind {15=>n(6.75039246),16=>n(8.1199413),17=>n(7.65150591),_=>n(9.81818182)};
+            let clean=n(0.83)+n(0.17)*c;
+            let split=clean*clamp(pr*n(9.3))*clamp(n(0.2)+n(1.6)*b);
+            let s=(n(0.0),n(0.0),n(0.0),n(0.0));
+            let s=strike(s,along,cross2,gain,n(0.0),n(0.122)+n(0.038)*a+n(0.016)*d,
+                n(0.89)+n(0.163)*d,n(0.305)+n(0.062)*d,clean);
+            let s=strike(s,along,cross2,gain,n(0.161)+n(0.032)*a,n(0.053)+n(0.015)*b+n(0.008)*c,
+                n(0.775)+n(0.096)*c,n(0.234)+n(0.043)*a,split);
+            let s=strike(s,along,cross2,gain,n(-0.212)+n(0.022)*b,n(0.045)+n(0.011)*d,
+                n(0.816)-n(0.147)*c,n(0.196)+n(0.038)*b,split);
+            let slope=s.1*extent;
+            let shear=s.2*inv*extent;
+            let axial=-s.0*fade.1*sign(plane);
+            (s.0*extent,(slope*u+nx*axial+nx0*shear,
+                         slope*v+ny*axial+ny0*shear,
+                         slope*w+nz*axial+nz0*shear),s.3*extent,zero())
+        }
+
+        // The fractured substrate is a normalized sum of four supports on
+        // two offset lattices. Resolve the branch ties before taking offsets.
+        #[derive(Clone, Copy)]
+        struct Sum { value:N, weight:N, du:N, dv:N, dw:N, gu:N, gv:N, gw:N }
+        #[inline(always)]
+        fn channel(key:K,shift:u32) -> N {
+            ((key>>K::splat(shift)) & K::splat(255)).cast::<$scalar>()*n(1.0/128.0)-n(127.5/128.0)
+        }
+        #[inline(always)]
+        fn radial(sum:Sum,key:K,x:N,y:N,z:N) -> Sum {
+            let q=(key^(key>>K::splat(16)))*K::splat(0x7feb352d);
+            let q=(q^(q>>K::splat(15)))*K::splat(0x846ca68b);
+            let q=q^(q>>K::splat(16));
+            let b=n(0.71)*channel(q,0);
+            let dx=n(0.91)*channel(q,8);
+            let dy=n(0.91)*channel(q,16);
+            let dz=n(0.91)*channel(q,24);
+            let a=pos((n(0.5)-x*x)-(y*y+z*z));
+            let f=a*a;
+            let value=b+x*dx+y*dy+z*dz;
+            let u=n(-4.0)*a*x;
+            let v=n(-4.0)*a*y;
+            let w=n(-4.0)*a*z;
+            Sum {value:sum.value+value*f,weight:sum.weight+f,
+                 du:sum.du+u*value+f*dx,dv:sum.dv+v*value+f*dy,dw:sum.dw+w*value+f*dz,
+                 gu:sum.gu+u,gv:sum.gv+v,gw:sum.gw+w}
+        }
+        #[inline(always)]
+        fn neighbor(key:K,i:N,j:N,k:N) -> K {
+            key+i.cast::<i32>().cast::<u32>()*K::splat(super::X)
+               +j.cast::<i32>().cast::<u32>()*K::splat(super::Y)
+               +k.cast::<i32>().cast::<u32>()*K::splat(super::Z)
+        }
+        #[inline(always)]
+        fn pair(sum:Sum,key:K,x:N,y:N,z:N) -> Sum {
+            let s=radial(sum,key,x,y,z);
+            let cross=x.abs().simd_gt(y.abs()) & x.abs().simd_gt(z.abs());
+            let other=y.abs().simd_gt(z.abs());
+            let i=cross.select(sign(x),n(0.0));
+            let j=cross.select(n(0.0),other.select(sign(y),n(0.0)));
+            let k=cross.select(n(0.0),other.select(n(0.0),sign(z)));
+            radial(s,neighbor(key,i,j,k),x-i,y-j,z-k)
+        }
+        #[inline]
+        pub fn crest(key:K,point:Triple,province:bool) -> Output {
+            let (x,y,z)=point;
+            let i=x.simd_gt(n(0.5)).select(n(1.0),n(0.0));
+            let j=y.simd_gt(n(0.5)).select(n(1.0),n(0.0));
+            let k=z.simd_gt(n(0.5)).select(n(1.0),n(0.0));
+            let empty=Sum {value:n(0.0),weight:n(0.0),du:n(0.0),dv:n(0.0),dw:n(0.0),
+                           gu:n(0.0),gv:n(0.0),gw:n(0.0)};
+            let s=pair(empty,neighbor(key,i,j,k),x-i,y-j,z-k);
+            let s=pair(s,key+K::splat(0x68281ff5),x-n(0.5),y-n(0.5),z-n(0.5));
+            let inv=n(1.0)/s.weight;
+            let v=s.value*inv;
+            let (height,scale)=if province {
+                (n(0.0887)+n(0.434)*v,inv*n(0.434))
+            } else {
+                let u=v-n(0.098);
+                let h=(u*u+n(0.0016)).sqrt();
+                (n(0.328)+n(0.455)*v-n(0.887)*h,inv*(n(0.455)-n(0.887)*u/h))
+            };
+            (height,((s.du-v*s.gu)*scale,(s.dv-v*s.gv)*scale,(s.dw-v*s.gw)*scale),v,zero())
+        }
+
+        // A double-precision origin caches the eight periodic phases. The
+        // packet path adds camera-relative coordinates before distortion.
+        #[inline]
+        pub fn basement(point:Triple,anchor:[f32;8]) -> (Quad,[f32;8]) {
+            let mut result=(n(0.0),n(0.0),n(0.0),n(0.0));
+            let mut distortion=result;
+            let mut phases=[0.0f32;8];
+            for i in 0..8 {
+                if i==4 {distortion=result;}
+                let direction=super::FRACTURE[i];
+                let u=n(direction[0]);
+                let v=n(direction[1]);
+                let w=n(direction[2]);
+                let t=point.0*u+point.1*v+point.2*w;
+                let t=if $wide {t+n(anchor[i] as f64)} else {t};
+                if !$wide {phases[i]=(t-(t+n(0.5)).floor())[0] as f32;}
+                let t=if i>=4 {t+n(0.071)*distortion.0} else {t};
+                let p=t-(t+n(0.5)).floor();
+                let a=p.abs();
+                let f=p*(n(8.0)-n(16.0)*a);
+                let b=f.abs();
+                let g=(n(8.0)-n(32.0)*a)*(n(0.775)+n(0.45)*b);
+                result=(result.0+f*(n(0.775)+n(0.225)*b),
+                        result.1+g*(u+n(0.071)*distortion.1),
+                        result.2+g*(v+n(0.071)*distortion.2),
+                        result.3+g*(w+n(0.071)*distortion.3));
+            }
+            let gain=n(0.164);
+            ((gain*result.0,gain*result.1,gain*result.2,gain*result.3),phases)
+        }
+        #[inline]
+        pub fn carrier(kind:i32,value:N) -> (N,N) {
+            if kind==16 {
+                let r=(n(0.0025)+value*value).sqrt();
+                (n(0.53)-n(1.42)*r,n(-1.42)*value/r)
+            } else if kind==17 {
+                let r=(n(0.0009)+value*value).sqrt();
+                (n(0.14)+n(0.68)*value-n(0.54)*r,n(0.68)-n(0.54)*value/r)
+            } else {(value,n(1.0))}
+        }
+
+        // The breakplane transformation is volume preserving. Pull the
+        // gradient back through the two shears in reverse order.
+        #[inline]
+        fn fragment(corners:Quad, size:N, delta:Triple) -> Output {
+            let (a,b,c,d)=corners;
+            let (xx,yy,z)=delta;
+            let mx=n(0.327)+n(0.85)*(n(1.0)-a.abs())+n(0.61)*(n(1.0)+d);
+            let my=n(0.321)+n(0.73)*(n(1.0)-b.abs())+n(0.50)*(n(1.0)+d);
+            let lateral=my*a;
+            let along=mx*(n(0.50)*b);
+            let cross=mx*(n(0.35)*c);
+            let fold=mx*(n(0.39)*d);
+            let offset=n(0.437)*(c-b);
+            let y=yy+lateral*z;
+            let hinge=z+n(0.35)*y+offset;
+            let x=xx+along*y+cross*z+fold*(hinge.abs()-offset.abs());
+            if $wide && !(x*x+y*y+z*z).simd_lt(n(1.10)).any() {
+                return (n(0.0),zero(),n(0.0),zero());
+            }
+            let a=x.abs();
+            let b=y.abs();
+            let c=z.abs();
+            let ab=a.simd_gt(b);
+            let high=ab.select(a,b);
+            let low=ab.select(b,a);
+            let hc=high.simd_gt(c);
+            let lc=low.simd_gt(c);
+            let large=hc.select(high,c);
+            let small=lc.select(c,low);
+            let r=n(0.954192)*(n(0.42)*(a+b+c)+n(0.58)*large-n(0.10)*small);
+            let q=pos(n(1.0)-r*r);
+            let gain=n(0.71)-n(0.29)*d;
+            let h=q*q*(n(3.267938)+q*(n(-2.995876)+n(0.727938)*q))*gain;
+            let t=hc.select(n(0.58),n(0.0));
+            let u=lc.select(n(0.0),n(0.10));
+            let da=n(0.42)+ab.select(t,-u);
+            let db=n(0.42)+ab.select(-u,t);
+            let dc=n(0.42)+hc.select(n(0.0),n(0.58))-lc.select(n(0.10),n(0.0));
+            let g=n(-2.0*0.954192)*size*r*q*(n(6.535876)+q*(n(-8.987628)+n(2.911752)*q))*gain;
+            let dx=g*x.simd_gt(n(0.0)).select(da,-da);
+            let dy=g*y.simd_gt(n(0.0)).select(db,-db);
+            let dz=g*z.simd_gt(n(0.0)).select(dc,-dc);
+            let slope=fold*signed(1.0,hinge);
+            let dy=dy+dx*(along+n(0.35)*slope);
+            let dz=dz+dx*(cross+slope)+dy*lateral;
+            (h,(dx,dy,dz),n(0.0),zero())
+        }
+
+        #[inline]
+        fn facets(kind:i32, corners:Quad, point:Triple, block:bool) -> Output {
+            let (a,b,c,d)=corners;
+            let (x,y,z)=point;
+            let s=if kind==4 {n(3.78)+n(0.62)*d} else {n(5.29)+n(1.91)*d};
+            let mut dx=(x-n(0.5)-n(0.17)*a)*s;
+            let mut dy=(y-n(0.5)-n(0.17)*b)*s;
+            let mut dz=(z-n(0.5)-n(0.17)*c)*s;
+            if block { return fragment(corners,s,(dx,dy,dz)); }
+            if $wide && !(dx*dx+dy*dy+dz*dz).simd_lt(n(1.00001)).any() {
+                return (n(0.0),zero(),n(0.0),zero());
+            }
+            let p=n(0.63)*dx+n(0.79)*dy-n(0.32)*dz;
+            let r=n(0.71)*dz-n(0.47)*dx+n(0.21)*dy;
+            let facet=if kind==4 {n(0.0)} else {n(0.29)*p.abs()+n(0.18)*r.abs()};
+            let q=pos(n(1.0)-dx*dx-dy*dy-dz*dz-facet);
+            let (height,dh)=if kind==4 {
+                (q*(n(3.46)-q*n(4.31)),n(3.46)-n(8.62)*q)
+            } else {
+                let gain=n(0.71)-n(0.29)*d;
+                let u=signed(0.145,p);
+                let v=signed(0.09,r);
+                if $wide {
+                    dx=dx+n(0.63)*u-n(0.47)*v;
+                    dy=dy+n(0.79)*u+n(0.21)*v;
+                    dz=dz-n(0.32)*u+n(0.71)*v;
+                } else {
+                    dx=dx+(n(0.63)*u-n(0.47)*v);
+                    dy=dy+(n(0.79)*u+n(0.21)*v);
+                    dz=dz+(n(-0.32)*u+n(0.71)*v);
+                }
+                (q*(n(1.54)-n(0.54)*q)*gain,(n(1.54)-n(1.08)*q)*gain)
+            };
+            let active=q.simd_gt(n(0.0));
+            let slope=if $wide {
+                let inv=if kind==4 {n((1.0f32/0.31f32) as f64)} else {n((1.0f32/0.51f32) as f64)};
+                active.select(n(-2.0)*s*dh,n(0.0))*ease(clamp(q*inv))
+            } else {active.select(n(-2.0)*s,n(0.0))*dh};
+            (height,grad(slope,(dx,dy,dz)),n(0.0),zero())
+        }
+
+        // Rounded tetrahedral joints and the three-way intersection.
+        #[inline(always)]
+        fn edge(x:N) -> (N,N) {
+            let d=x.simd_gt(n(0.5)).select(n(1.0)-x,x);
+            let s=clamp(n(1.0)-d*n(32.0));
+            (x-(sign(n(0.5)-x)*d*s)*(s*s),n(1.0)+s*s*(n(3.0)-n(4.0)*s))
+        }
+        #[inline(always)]
+        fn meet(x:N,y:N) -> Triple {
+            let t=x+y;
+            let end=clamp(t*(n(2.0)-t)*n(8.0));
+            let width=n(0.03125)*end*(n(2.0)-end);
+            let s=clamp(n(1.0)-(x-y).abs()/width.simd_gt(n(0.0)).select(width,n(1.0)));
+            let cut=s*s;
+            let m=x.simd_gt(y).select(y,x)-(width*n(1.0/6.0)*cut)*s;
+            let drift=(n(1.0)-end)*(n(1.0)-t)*(cut*(n(0.5)-s*n(1.0/3.0)));
+            let w=x.simd_gt(y).select(n(0.5)*cut,n(1.0)-n(0.5)*cut);
+            (m,w-drift,n(1.0)-w-drift)
+        }
+        #[inline]
+        fn slide(lo:Quad,hi:Quad,point:Triple,old:Quad) -> Quad {
+            let (x,y,z)=point;
+            let band=n(0.03125);
+            let cap=n(0.46875);
+            let active=(x-n(0.5)).abs().simd_gt(cap) | (y-n(0.5)).abs().simd_gt(cap)
+                | (z-n(0.5)).abs().simd_gt(cap) | (x-y).abs().simd_lt(band)
+                | (y-z).abs().simd_lt(band) | (z-x).abs().simd_lt(band);
+            if !active.any() {return old;}
+            let (a,b,c,d)=lo;
+            let (e,f,g,h)=hi;
+            let i=edge(x);
+            let j=edge(y);
+            let k=edge(z);
+            let ij=meet(i.0,j.0);
+            let ik=meet(i.0,k.0);
+            let jk=meet(j.0,k.0);
+            let p=meet(ij.0,k.0);
+            let u=b-a;
+            let v=c-a;
+            let w=e-a;
+            let uv=(d-c)-u;
+            let uw=(f-e)-u;
+            let vw=(g-e)-v;
+            let uvw=(h-g)-(f-e)-uv;
+            let mixed=uv+uvw*p.1;
+            (active.select(a+u*i.0+v*j.0+w*k.0+uv*ij.0+uw*ik.0+vw*jk.0+uvw*p.0,old.0),
+             active.select(i.1*(u+mixed*ij.1+uw*ik.1),old.1),
+             active.select(j.1*(v+mixed*ij.2+vw*jk.1),old.2),
+             active.select(k.1*(w+uw*ik.2+vw*jk.2+uvw*p.2),old.3))
+        }
+
+        #[inline]
+        fn survey(at:Triple,old:Quad,now:Quad) -> (Quad,Triple) {
+            let radius=1420000.0f64;
+            let r=radius/457.0f64.sqrt();
+            let ax=at.0-n(radius*(-0.36062477230608236));
+            let ay=at.1-n(radius*0.2449032003160807);
+            let az=at.2-n(radius*0.8999845532419587);
+            let bx=at.0+n(12.0*r);
+            let by=at.1+n(13.0*r);
+            let bz=at.2-n(12.0*r);
+            let ra=ax*ax+ay*ay+az*az;
+            let rb=bx*bx+by*by+bz*bz;
+            let first=ra.simd_lt(n(53600.0*53600.0));
+            let valid=first | rb.simd_lt(n(68000.0*68000.0));
+            if !valid.any() {return (now,zero());}
+            let distance=first.select(ra,rb).sqrt();
+            let rate=first.select(n(1.0/45600.0),n(1.0/32000.0));
+            let s=clamp((distance-first.select(n(8000.0),n(36000.0)))*rate);
+            let fade=ease(s);
+            let layer=valid.select((now.0-old.0)*ds(s)*rate/
+                distance.simd_gt(n(0.0)).select(distance,n(1.0)),n(0.0));
+            let correction=(first.select(ax,bx)*layer,first.select(ay,by)*layer,first.select(az,bz)*layer);
+            ((valid.select(mix(old.0,now.0,fade),now.0),
+              valid.select(mix(old.1,now.1,fade),now.1),
+              valid.select(mix(old.2,now.2,fade),now.2),
+              valid.select(mix(old.3,now.3,fade),now.3)),correction)
+        }
+
+        // Each shape returns height and partials with respect to the mixed
+        // block value and stress. These are then pulled back onto the cube.
+        #[inline]
+        fn shelf(kind:i32,q:N,stress:N) -> Triple {
+            if kind == -3 {
+                let r=clamp(n(0.514)+q*n(4.82));
+                let wall=ease(r)-n(0.43);
+                let u=(q-n(0.071))*n(1.0/0.114);
+                let v=(q+n(0.069))*n(1.0/0.081);
+                let lip=clamp(n(1.0)-u*u);
+                let cut=clamp(n(1.0)-v*v);
+                let scale=n(0.173)+n(0.477)*stress;
+                let depth=n(0.023)+n(0.129)*stress;
+                return (n(0.371)*q+scale*wall+n(0.111)*lip*lip-depth*cut*cut-n(0.042),
+                    n(0.371)+scale*(n(28.92)*r*(n(1.0)-r))-n(0.444/0.114)*lip*u+n(4.0/0.081)*depth*cut*v,
+                    n(0.477)*wall-n(0.129)*cut*cut);
+            }
+            if kind == -4 {
+                let u=(q-n(0.089))*n(1.0/0.113);
+                let v=(q+n(0.127))*n(1.0/0.136);
+                let w=(q-n(0.014))*n(1.0/0.079);
+                let crest=clamp(n(1.0)-u*u);
+                let rim=clamp(n(1.0)-v*v);
+                let cut=clamp(n(1.0)-w*w);
+                let depth=n(0.062)+n(0.523)*stress;
+                return (n(0.404)*q+n(0.149)*crest*crest+n(0.121)*rim*rim-depth*cut*cut,
+                    n(0.404)-n(0.596/0.113)*crest*u-n(0.484/0.136)*rim*v+n(4.0/0.079)*depth*cut*w,
+                    n(-0.523)*cut*cut);
+            }
+            let r=clamp(n(0.53)+q*n(4.85));
+            let slab=ease(r)-n(0.51);
+            let u=(q+n(0.072)-n(0.147)*stress)*n(1.0/0.081);
+            let rift=clamp(n(1.0)-u*u);
+            let depth=n(0.019)+n(0.237)*stress;
+            let power=n(4.0/0.081)*depth*rift*u;
+            (n(0.466)*q+n(0.367)*slab-depth*rift*rift,
+             n(0.466)+n(0.367*29.1)*r*(n(1.0)-r)+power,
+             n(-0.237)*rift*rift-n(0.147)*power)
+        }
+        #[inline]
+        fn scarp(kind:i32,q:N,stress:N) -> Triple {
+            if kind == -6 {
+                let u=q+n(0.267);
+                let t=u.abs();
+                let wall=ramp(t,0.0034,0.0211);
+                let bench=ramp(t,0.0093,0.0159);
+                let roof=ramp(t,0.0159,0.0387);
+                let pit=n(1.0)-(n(0.607)*wall.0+n(0.233)*bench.0+n(0.16)*roof.0);
+                let width=n(0.044)+n(0.793)*stress;
+                return (n(0.986)*q-width*pit,
+                    n(0.986)+width*sign(u)*(n(0.607)*wall.1+n(0.233)*bench.1+n(0.16)*roof.1),
+                    n(-0.793)*pit);
+            }
+            if kind == -7 {
+                let face=ramp(q,0.324,0.399);
+                let back=ramp(q,0.399,0.675);
+                let step=face.0-back.0;
+                let slip=n(0.029)+n(0.467)*stress;
+                let soft=(n(0.0016)+q*q).sqrt();
+                return (n(0.749)*q-n(0.539)*soft+n(0.129)+slip*step,
+                    n(0.749)-n(0.539)*q/soft+slip*(face.1-back.1),n(0.467)*step);
+            }
+            if kind == -8 {
+                let edge=ramp(q,0.422,0.523);
+                let toe=ramp(q,0.523,0.887);
+                let apron=edge.0-toe.0;
+                let slip=n(0.073)+n(0.311)*stress;
+                let soft=(n(0.0016)+q*q).sqrt();
+                return (n(0.558)-n(1.527)*soft-slip*apron,
+                    n(-1.527)*q/soft-slip*(edge.1-toe.1),n(-0.311)*apron);
+            }
+            let broken=ramp(q,-0.218,-0.141);
+            let flank=broken.0-n(0.55);
+            let slip=n(0.057)+n(0.271)*stress;
+            let dist=(n(0.0025)+q*q).sqrt();
+            (n(0.609)*q-n(0.452)*dist+n(0.109)+slip*flank,
+             n(0.609)-n(0.452)*q/dist+slip*broken.1,n(0.271)*flank)
+        }
+        #[inline]
+        fn faults(kind:i32,lo:Quad,hi:Quad,point:Triple,value:N,uvw:Triple,
+                  at:Triple,tint:N) -> Output {
+            let (a,b,c,d)=lo;
+            let (e,f,g,h)=hi;
+            let (x,y,z)=point;
+            let xy=x.simd_gt(y);
+            let xz=x.simd_gt(z);
+            let yz=y.simd_gt(z);
+            let u=xy.select(xz.select(b-a,f-e),xz.select(d-c,h-g));
+            let v=xy.select(yz.select(d-b,h-f),yz.select(c-a,g-e));
+            let w=xz.select(yz.select(h-d,f-b),yz.select(g-c,e-a));
+            let old=(a+x*u+y*v+z*w,u,v,w);
+            let (cell,correction)=if kind == -8 {
+                survey(at,old,slide(lo,hi,point,old))
+            } else {(old,zero())};
+            let sharp=match kind {
+                -3=>n(0.691),-4=>n(0.772),-5=>n(0.897),-6=>n(0.055),
+                -7=>n(0.127),-8=>n(0.311),_=>n(0.713),
+            };
+            let diff=cell.0-value;
+            let q=value+diff*sharp;
+            let (r,hard_rate,soft_rate)=if kind <= -6 {
+                (clamp(n(0.381)+n(1.784)*diff+n(0.173)*value),n(1.784),n(0.173-1.784))
+            } else {
+                (clamp(n(0.476)+n(0.197)*value+n(3.127)*diff),n(3.127),n(0.197-3.127))
+            };
+            let (height,dq,stress)=if kind <= -6 {scarp(kind,q,ease(r))} else {shelf(kind,q,ease(r))};
+            let change=stress*ds(r);
+            let hard=dq*sharp+change*hard_rate;
+            let soft=dq*(n(1.0)-sharp)+change*soft_rate;
+            let slope=(hard*cell.1+soft*uvw.0,hard*cell.2+soft*uvw.1,hard*cell.3+soft*uvw.2);
+            (height,slope,tint,if kind == -8 {grad(hard,correction)} else {zero()})
+        }
+
+        #[inline]
+        fn slab(lo:Quad,point:Triple,value:N,uvw:Triple) -> Output {
+            let (a,b,c,d)=lo;
+            let nx=n(0.71)*a+n(0.24);
+            let ny=n(0.76)*b-n(0.14);
+            let nz=n(0.83)*c+n(0.09);
+            let dx=point.0-n(0.5);
+            let dy=point.1-n(0.5);
+            let dz=point.2-n(0.5);
+            let cut=clamp(n(1.0)-n(4.11)*(dx*dx+dy*dy+dz*dz));
+            let end=ease(cut);
+            let edge=n(-49.32)*cut*(n(1.0)-cut);
+            let p=dx*nx+dy*ny+dz*nz+n(0.132)*d+n(0.27)*dx*dz;
+            let dist=(p*p+n(0.000064)).sqrt();
+            let (r,t)=if $wide {
+                ((dist-n(0.047))*n((1.0f32/0.041f32) as f64),dist*n((1.0f32/0.038f32) as f64))
+            } else {((dist-n(0.047))/n(0.041),dist/n(0.038))};
+            let ridge=pos(n(1.0)-r*r);
+            let trough=pos(n(1.0)-t*t);
+            let slab=n(0.198)*ridge*ridge-n(0.218)*trough*trough;
+            let power=if $wide {
+                (n((-0.792f32/0.041f32) as f64)*r*ridge+n((0.872f32/0.038f32) as f64)*t*trough)*(p/dist)*end
+            } else {
+                (n(-0.792)*r*ridge/n(0.041)+n(0.872)*t*trough/n(0.038))*p/dist*end
+            };
+            let normal=slab*edge;
+            (n(0.271)*value+slab*end,
+             (n(0.271)*uvw.0+normal*dx+power*(nx+n(0.27)*dz),
+              n(0.271)*uvw.1+normal*dy+power*ny,
+              n(0.271)*uvw.2+normal*dz+power*(nz+n(0.27)*dx)),value,zero())
+        }
+
+        #[inline]
+        fn profile(kind:i32,value:N) -> (N,N) {
+            if kind == -1 {
+                let dist=(value*value+n(0.0004)).sqrt();
+                let (x,y)=if $wide {
+                    ((dist-n(0.083))*n((1.0f32/0.093f32) as f64),dist*n((1.0f32/0.063f32) as f64))
+                } else {((dist-n(0.083))/n(0.093),dist/n(0.063))};
+                let r=pos(n(1.0)-x*x);
+                let t=pos(n(1.0)-y*y);
+                if $wide {
+                    return (n(0.17)*value+n(0.314)*(r*r*r)-n(0.176)*(t*t)-n(0.037),
+                        n(0.17)+(n((-1.884f32/0.093f32) as f64)*x*(r*r)
+                                +n((0.704f32/0.063f32) as f64)*y*t)*value/dist);
+                }
+                return (n(0.17)*value+n(0.314)*r*r*r-n(0.176)*t*t-n(0.037),
+                    n(0.17)+(n(-1.884)*x*r*r/n(0.093)+n(0.704)*y*t/n(0.063))*value/dist);
+            }
+            if kind==1 {
+                let r=(value*value+n(0.0025)).sqrt();
+                return (n(0.53)-n(1.42)*r,n(-1.42)*value/r);
+            }
+            if kind==5 {
+                let r=(value*value+n(0.0016)).sqrt();
+                let t=clamp(n(1.0)-n(1.17)*r);
+                return (t*t*t-n(0.314),n(-3.51)*t*t*value/r);
+            }
+            if kind==6 {
+                let t=clamp((value+n(0.11))*n(4.8));
+                return (n(0.309)*value+n(0.691)*(ease(t)-n(0.5)),
+                    n(0.309)+n(0.691)*n(4.8)*n(6.0)*t*(n(1.0)-t));
+            }
+            if kind==7 {
+                let phase=value*n(3.1);
+                let f=phase-phase.floor();
+                let t=clamp((f-n(0.281))*n(2.21));
+                let lighting=if $wide {n(0.062)} else {n(0.221)};
+                return (value+n(0.221)*(ease(t)-f),
+                    n(1.0)+lighting*n(3.1)*(n(2.21)*n(6.0)*t*(n(1.0)-t)-n(1.0)));
+            }
+            if kind==8 {
+                let r=(value*value+n(0.0009)).sqrt();
+                return (n(0.68)*value-n(0.54)*r+n(0.14),n(0.68)-n(0.54)*value/r);
+            }
+            (value,n(1.0))
+        }
+
+        #[inline]
+        pub fn sample(lo:Quad,hi:Quad,point:Triple,kind:i32,footprint:N,body:Triple,
+                      block:bool,stationary:bool,pelagos:bool) -> Output {
+            if kind==3 || kind==4 { return facets(kind,lo,point,block); }
+            let (a,b,c,d)=lo;
+            let (e,f,g,h)=hi;
+            let (x,y,z)=point;
+            let u=ease(x);
+            let v=ease(y);
+            let w=ease(z);
+            let p0=mix(a,b,u);
+            let q0=mix(c,d,u);
+            let p1=mix(e,f,u);
+            let q1=mix(g,h,u);
+            let h0=mix(p0,q0,v);
+            let h1=mix(p1,q1,v);
+            let value=mix(h0,h1,w);
+            let du=ds(x)*mix(mix(b-a,d-c,v),mix(f-e,h-g,v),w);
+            let dv=ds(y)*mix(q0-p0,q1-p1,w);
+            let dw=ds(z)*(h1-h0);
+            let uvw=(du,dv,dw);
+            if stationary {
+                let ax=axis(u);
+                let ay=axis(v);
+                let az=axis(w);
+                let gain=n(0.64026234)/(ax*ay*az).sqrt();
+                return (value*gain,
+                    (gain*(du+value*(n(1.0)-n(2.0)*u)*ds(x)/ax),
+                     gain*(dv+value*(n(1.0)-n(2.0)*v)*ds(y)/ay),
+                     gain*(dw+value*(n(1.0)-n(2.0)*w)*ds(z)/az)),
+                     value*gain,zero());
+            }
+            if kind <= -3 {
+                let tint=if $wide && kind <= -6 {
+                    value*(n(0.64026234)/(axis(u)*axis(v)*axis(w)).sqrt())
+                } else {value};
+                return faults(kind,lo,hi,point,value,uvw,body,tint);
+            }
+            if kind == -2 {return slab(lo,point,value,uvw);}
+            if kind==2 {
+                let phase=x+n(0.39)*value;
+                let t=phase-(phase+n(0.5)).floor();
+                let ee=t*(n(8.0)-n(16.0)*t.abs());
+                let r=ee*(n(0.775)+n(0.225)*ee.abs());
+                let ripple=if $wide {
+                    ease(clamp((footprint-n(0.275))*n((1.0f32/(0.103f32-0.275f32)) as f64)))
+                } else {n(1.0)};
+                let slope=n(0.183)*ripple*(n(8.0)-n(32.0)*t.abs())*(n(0.775)+n(0.45)*ee.abs());
+                let m=n(0.817)+n(0.39)*slope;
+                return (n(0.183)*r+n(0.817)*value,(slope+m*du,m*dv,m*dw),value,
+                    grad(slope,(n(1.0)+n(0.39)*du,n(0.39)*dv,n(0.39)*dw)));
+            }
+            let (height,slope)=profile(kind,value);
+            let corr=if pelagos && kind==7 {grad(slope-n(1.0),uvw)} else {zero()};
+            (height,grad(slope,uvw),value,corr)
+        }
+    }
+    };
+}
+
+const FRACTURE:[[f64;3];8]=[
+    [0.293127161,-0.286393831,0.083252711],
+    [-0.157382911,0.268299357,0.382933757],
+    [-0.342923833,-0.176534893,-0.306471881],
+    [0.261396733,0.397113113,-0.167281987],
+    [-0.214673587,0.424318291,0.158335637],
+    [0.467148643,-0.182173781,-0.341275583],
+    [0.027924371,-0.081131671,0.573312163],
+    [-0.249171643,-0.394412713,0.237171969],
+];
+
+geometry!(wide,f32x16,u32x16,f32,16,true);
+geometry!(precise,f64x1,u32x1,f64,1,false);
+
+#[derive(Clone, Copy)]
+pub struct Corners {
+    pub lower:(F,F,F,F),
+    pub upper:(F,F,F,F),
+}
+
+#[inline(always)]
+fn plane(seed:U) -> (F,F,F,F) {
+    (corner(seed),corner(seed+U::splat(X)),corner(seed+U::splat(Y)),corner(seed+U::splat(X+Y)))
+}
+
+#[inline(always)]
+pub fn corners(seed:U,kind:i32) -> Corners {
+    let lower=plane(seed);
+    let upper=if kind==3 || kind==4 {lower} else {plane(seed+U::splat(Z))};
+    Corners {lower,upper}
+}
+
+#[inline]
+pub fn sample(local:V, table:Corners, kind:i32, footprint:F, body:V,
+              block:bool, stationary:bool, pelagos:bool) -> Wave {
+    let (h,d,tint,c)=wide::sample(table.lower,table.upper,(local.x,local.y,local.z),
+        kind,footprint,(body.x,body.y,body.z),block,stationary,pelagos);
+    Wave {h,gradient:v(d.0,d.1,d.2),tint,correction:v(c.0,c.1,c.2)}
+}
+
+#[inline]
+pub fn fields(local:V,seed:U,kind:i32) -> (F,V) {
+    let w=sample(local,corners(seed,kind),kind,f(0.0),gray(f(0.0)),false,false,false);
+    (w.h,w.gradient)
+}
+
+#[inline(always)]
+fn plane_d(seed:u32) -> (f64x1,f64x1,f64x1,f64x1) {
+    (f64x1::splat(corner_d(seed)),f64x1::splat(corner_d(seed.wrapping_add(X))),
+     f64x1::splat(corner_d(seed.wrapping_add(Y))),f64x1::splat(corner_d(seed.wrapping_add(X+Y))))
+}
+
+#[inline]
+pub fn sample_d(kind:i32,seed:u32,local:(f64,f64,f64),body:(f64,f64,f64),block:bool)
+    -> (SampleD,f64,(f64,f64,f64)) {
+    let lo=plane_d(seed);
+    let hi=if kind==3 || kind==4 {lo} else {plane_d(seed.wrapping_add(Z))};
+    let xyz=(f64x1::splat(local.0),f64x1::splat(local.1),f64x1::splat(local.2));
+    let at=(f64x1::splat(body.0),f64x1::splat(body.1),f64x1::splat(body.2));
+    let (h,d,raw,c)=precise::sample(lo,hi,xyz,kind,f64x1::splat(0.0),at,block,false,false);
+    (SampleD {h:h[0],u:d.0[0],v:d.1[0],w:d.2[0]},raw[0],(c.0[0],c.1[0],c.2[0]))
+}
+
+#[inline]
+pub fn scalar(kind:i32,seed:u32,x:f64,y:f64,z:f64) -> SampleD {
+    sample_d(kind,seed,(x,y,z),(0.0,0.0,0.0),false).0
+}
+
+#[inline(always)]
+fn make_wave(out:wide::Output) -> Wave {
+    let (h,d,tint,c)=out;
+    Wave {h,gradient:v(d.0,d.1,d.2),tint,correction:v(c.0,c.1,c.2)}
+}
+
+#[inline]
+pub fn impact(local:V,seed:U,normal:V,kind:i32) -> Wave {
+    let at=(local.x,local.y,local.z);
+    let up=(normal.x,normal.y,normal.z);
+    if kind>=15 {make_wave(wide::train(kind,plane(seed),at,up))}
+    else {make_wave(wide::crater(kind,plane(seed),at,up))}
+}
+
+#[inline]
+pub fn crest(local:V,seed:U,province:bool) -> Wave {
+    make_wave(wide::crest(seed,(local.x,local.y,local.z),province))
+}
+
+#[derive(Clone,Copy)]
+pub struct Stratum {
+    pub kind:i32,
+    pub salt:u32,
+    pub axes:[[f32;3];3],
+    pub phase:[f32;3],
+    pub scale:f32,
+    pub vertical:[f32;3],
+    pub curvature:f32,
+    pub wavelength:f32,
+    pub prepared:u32,
+    pub fracture:[f32;3],
+    pub table:[f32;8],
+    pub valid:bool,
+    pub excavated:bool,
+}
+
+#[derive(Clone,Copy)]
+pub struct Origin {
+    pub chart:Stratum,
+    pub height:f64,
+    pub gradient:[f32;3],
+    pub tint:f32,
+    pub amplitude:f32,
+    pub offset:f32,
+    pub margin:f32,
+}
+
+#[derive(Clone,Copy)]
+pub struct Survey {
+    pub old:F,
+    pub gradient:V,
+}
+
+#[inline]
+pub fn survey(relative:V) -> Survey {
+    let square=dot(relative,relative);
+    if !square.simd_lt(f(8000.0*8000.0)).any() {
+        return Survey {old:f(0.0),gradient:gray(f(0.0))};
+    }
+    let length=square.sqrt();
+    let t=sat((f(8000.0)-length)*f(1.0/4800.0));
+    let g=f(-6.0/4800.0)*t*(f(1.0)-t)/length.simd_max(f(0.1));
+    Survey {old:ease(t),gradient:scale(relative,g)}
+}
+
+#[inline(always)]
+fn broadcast(a:[f32;3]) -> V {vec3(a[0],a[1],a[2])}
+
+#[inline(always)]
+fn local_corners(t:[f32;8]) -> Corners {
+    Corners {lower:(f(t[0]),f(t[1]),f(t[2]),f(t[3])),
+             upper:(f(t[4]),f(t[5]),f(t[6]),f(t[7]))}
+}
+
+#[inline(always)]
+fn restore(a:F,b:F,t:F) -> F {
+    t.simd_gt(f(0.9999999)).select(b,mix(a,b,t))
+}
+
+#[inline]
+fn substrate(s:&Stratum,raw:V,mut hit:Wave,saved:Option<Survey>) -> Wave {
+    let point=add(scale(raw,f(0.722)),broadcast(s.fracture));
+    let (fraction,base)=lattice(point,U::splat(s.prepared));
+    let detail=crest(fraction,base,true);
+    let tint=detail.tint*f(0.894);
+    let mut height=tint;
+    let mut slope=scale(detail.gradient,f(((0.894f64*0.722f64)/0.434f64) as f32));
+    let mut extra=f(0.0);
+    if let Some(band)=saved {
+        if band.old.simd_gt(f(0.0)).any() {
+            let (old,_)=wide::basement((raw.x,raw.y,raw.z),s.table);
+            extra=old.0-height;
+            height=restore(height,old.0,band.old);
+            slope=v(restore(slope.x,old.1,band.old),restore(slope.y,old.2,band.old),
+                    restore(slope.z,old.3,band.old));
+        }
+    }
+    let (surface,change)=wide::carrier(s.kind,height);
+    if let Some(band)=saved {hit.correction=scale(band.gradient,extra*change);}
+    hit.h=hit.h+surface;
+    hit.gradient=add(hit.gradient,scale(slope,change));
+    hit.tint=hit.tint+tint;
+    hit
+}
+
+// 'removed' only affects the block stratum. Its mask is supplied by the
+// caller's immutable excavation plan and is independent of the field hash.
+#[inline]
+pub fn project_with(s:&Stratum,p:V,warp:F,footprint:F,saved:Option<Survey>,
+                    pelagos:bool,removed:M) -> Wave {
+    let warp=if s.kind>=9 {warp*f(0.075)} else {warp};
+    let relative=v(dot(broadcast(s.axes[0]),p),dot(broadcast(s.axes[1]),p),
+                   dot(broadcast(s.axes[2]),p));
+    let xyz=v(relative.x+f(s.phase[0])+f(0.391)*warp,
+              relative.y+f(s.phase[1])-f(0.277)*warp,
+              relative.z+f(s.phase[2])+f(0.197)*warp);
+    let zero=gray(f(0.0));
+    let cache=s.valid && s.prepared==s.salt &&
+        (xyz.x.simd_gt(f(0.0)) & xyz.x.simd_lt(f(1.0)) &
+         xyz.y.simd_gt(f(0.0)) & xyz.y.simd_lt(f(1.0)) &
+         xyz.z.simd_gt(f(0.0)) & xyz.z.simd_lt(f(1.0))).all();
+    let (local,table)=if cache {
+        (xyz,local_corners(s.table))
+    } else {
+        let (point,seed)=lattice(xyz,U::splat(s.salt));
+        (point,corners(seed,s.kind))
+    };
+    if s.kind>=9 {
+        let normal=add(broadcast(s.vertical),scale(relative,f(s.curvature)));
+        let up=(normal.x,normal.y,normal.z);
+        let at=(local.x,local.y,local.z);
+        if s.kind>=15 {
+            let hit=make_wave(wide::train(s.kind,table.lower,at,up));
+            let raw=v(relative.x+f(0.391)*warp,relative.y-f(0.277)*warp,relative.z+f(0.197)*warp);
+            return substrate(s,raw,hit,saved);
+        }
+        let mut hit=make_wave(wide::crater(s.kind,table.lower,at,up));
+        if s.kind==14 {
+            let old=sample(local,table,0,f(0.0),zero,false,false,false);
+            hit.h=hit.h+f(0.948)*old.h;
+            hit.gradient=add(hit.gradient,scale(old.gradient,f(0.948)));
+        }
+        return hit;
+    }
+    let block=s.kind==3 && s.wavelength==7.53f32;
+    if block && cache && s.excavated {
+        return Wave {h:f(0.0),gradient:zero,tint:f(0.0),correction:zero};
+    }
+    let body=if s.kind == -8 {add(broadcast(s.vertical),p)} else {zero};
+    let mut hit=sample(local,table,s.kind,footprint*f(s.scale),body,block,false,pelagos);
+    if block && !cache && removed.any() {
+        let cut=removed & hit.h.simd_gt(f(0.0));
+        hit.h=cut.select(f(0.0),hit.h);
+        hit.gradient=select(cut,zero,hit.gradient);
+    }
+    hit
+}
+
+#[inline]
+pub fn project(s:&Stratum,p:V,warp:F,footprint:F) -> Wave {
+    project_with(s,p,warp,footprint,None,false,M::splat(false))
+}
+
+#[inline(always)]
+fn steer(old:F,new:F,amount:F) -> F {
+    amount.simd_lt(f(1.0)).select(mix(old,new,amount),new)
+}
+
+// Blend the two lattice bases where the continental chart transports
+// Pelagos bands 2, 4 and 5. The chart supplies the weight and its gradient.
+#[inline]
+pub fn project_pelagos(s:&Stratum,k:usize,p:V,warp:F,footprint:F,modern:F,dm:V,removed:M) -> Wave {
+    if (k!=2 && s.kind!=5) || !modern.simd_gt(f(0.0)).any() {
+        return project_with(s,p,warp,footprint,None,true,removed);
+    }
+    let xyz=v(dot(broadcast(s.axes[0]),p)+f(s.phase[0])+f(0.391)*warp,
+              dot(broadcast(s.axes[1]),p)+f(s.phase[1])-f(0.277)*warp,
+              dot(broadcast(s.axes[2]),p)+f(s.phase[2])+f(0.197)*warp);
+    let (local,seed)=lattice(xyz,U::splat(s.salt));
+    let mut rock=crest(local,seed,k==2);
+    if modern.simd_lt(f(1.0)).any() {
+        let old=project_with(s,p,warp,footprint,None,true,removed);
+        rock.correction=scale(dm,rock.h-old.h);
+        rock.h=steer(old.h,rock.h,modern);
+        rock.gradient=v(steer(old.gradient.x,rock.gradient.x,modern),
+                        steer(old.gradient.y,rock.gradient.y,modern),
+                        steer(old.gradient.z,rock.gradient.z,modern));
+        rock.tint=steer(old.tint,rock.tint,modern);
+    }
+    rock
+}
+
+#[inline(always)]
+fn pigment(x:f32) -> f32 {
+    let q=x*x*(3.0-2.0*x);
+    1.0-2.0*q*(1.0-q)
+}
+
+#[inline]
+fn preserve(point:[f64;3]) -> (f64,[f32;3]) {
+    let x=point[0]-1420000.0*(-0.36062477230608236);
+    let y=point[1]-1420000.0*0.2449032003160807;
+    let z=point[2]-1420000.0*0.8999845532419587;
+    let r2=x*x+y*y+z*z;
+    if r2>=8000.0*8000.0 {return (0.0,[0.0;3]);}
+    if r2<=3200.0*3200.0 {return (1.0,[0.0;3]);}
+    let length=r2.sqrt();
+    let t=(8000.0-length)/4800.0;
+    let slope=(-6.0*t*(1.0-t))/(4800.0*length);
+    (t*t*(3.0-2.0*t),[(slope*x) as f32,(slope*y) as f32,(slope*z) as f32])
+}
+
+#[inline(always)]
+fn restore_d(a:f64,b:f64,t:f64) -> f64 {
+    if t==1.0 {b} else if t>0.0 {a+t*(b-a)} else {a}
+}
+
+#[inline]
+fn impact_origin(s:&mut Stratum,body:[f64;3],uvw:[f64;3],normal:[f64;3],
+                 local:(f64,f64,f64),amp:f64,hash_offset:u32) -> (SampleD,f64,[f32;3]) {
+    let n=f64x1::splat;
+    let at=(n(local.0),n(local.1),n(local.2));
+    let up=(n(normal[0]),n(normal[1]),n(normal[2]));
+    let lo=plane_d(s.salt);
+    let (h,d,tint,_)=if s.kind>=15 {precise::train(s.kind,lo,at,up)}
+                      else {precise::crater(s.kind,lo,at,up)};
+    let mut sample=SampleD {h:h[0],u:d.0[0],v:d.1[0],w:d.2[0]};
+    let mut deposit=tint[0];
+    let mut grade=[0.0f32;3];
+    if s.kind>=15 {
+        let (x,y,z,base)=lattice_d(0.722*uvw[0],0.722*uvw[1],0.722*uvw[2],
+                                   hash_offset.wrapping_add(0x3a0c57b9));
+        s.fracture=[x as f32,y as f32,z as f32];
+        s.prepared=base;
+        s.valid=false;
+        let (_,g,raw,_)=precise::crest(u32x1::splat(base),(n(x),n(y),n(z)),true);
+        let gain=0.722*0.894/0.434;
+        let rock=raw[0]*0.894;
+        let (saved,slope)=preserve(body);
+        let (old,phases)=precise::basement((n(uvw[0]),n(uvw[1]),n(uvw[2])),[0.0;8]);
+        s.table=phases;
+        let extra=(old.0[0]-rock)*amp;
+        let blended=restore_d(rock,old.0[0],saved);
+        let (height,change)=precise::carrier(s.kind,n(blended));
+        let rate=(extra*change[0]) as f32;
+        grade=[rate*slope[0],rate*slope[1],rate*slope[2]];
+        sample.h+=height[0];
+        sample.u+=change[0]*restore_d(g.0[0]*gain,old.1[0],saved);
+        sample.v+=change[0]*restore_d(g.1[0]*gain,old.2[0],saved);
+        sample.w+=change[0]*restore_d(g.2[0]*gain,old.3[0],saved);
+        deposit+=rock;
+    } else if s.kind==14 {
+        let old=scalar(0,s.salt,local.0,local.1,local.2);
+        sample.h+=0.948*old.h;
+        sample.u+=0.948*old.u;
+        sample.v+=0.948*old.v;
+        sample.w+=0.948*old.w;
+    }
+    (sample,deposit,grade)
+}
+
+// Set up an unexcavated, unmodified chart in body-centred metres. The
+// previous height and gradient are propagated in the original octave order.
+#[inline]
+pub fn setup(id:usize,k:usize,point:[f64;3],previous:f64,prior:[f32;3]) -> Origin {
+    setup_with(id,k,point,previous,prior,None,false)
+}
+
+#[derive(Clone,Copy)]
+pub struct Crust {
+    pub evolved:f64,
+    pub dm:[f32;3],
+    pub has_bed:bool,
+}
+
+#[inline]
+pub fn setup_with(id:usize,k:usize,point:[f64;3],previous:f64,prior:[f32;3],
+                  crust:Option<Crust>,excavated:bool) -> Origin {
+    let b=BASIS[k];
+    let radius=RADII[id]*1.0e6;
+    let length=if WAVELENGTH[k]<0.0 {-WAVELENGTH[k]*RADII[id]*1.0e6} else {WAVELENGTH[k]};
+    let kind=TYPES[id][k];
+    let previous=if kind>=9 {previous*0.075} else {previous};
+    let x=point[0];
+    let y=point[1];
+    let z=point[2];
+    let dx=x*b[0]+y*b[1]+z*b[2];
+    let dy=x*b[3]+y*b[4]+z*b[5];
+    let dz=x*b[6]+y*b[7]+z*b[8];
+    let u=dx/length+0.391*previous;
+    let v=dy/length-0.277*previous;
+    let w=dz/length+0.197*previous;
+    let hash=(SEEDS[id]+(k as u32)*231).wrapping_mul(0x29184e6d);
+    let (fx,fy,fz,salt)=lattice_d(u,v,w,hash);
+    let phase=[fx as f32,fy as f32,fz as f32];
+    let amp=amplitude(id,k);
+    let mut chart=Stratum {
+        kind,salt,axes:[[0.0;3];3],phase,scale:(1.0/length) as f32,
+        vertical:[0.0;3],curvature:0.0,wavelength:length as f32,
+        prepared:0,fracture:[0.0;3],table:[0.0;8],valid:false,excavated:false,
+    };
+    for i in 0..3 {
+        chart.axes[i]=[(b[i*3]/length) as f32,(b[i*3+1]/length) as f32,(b[i*3+2]/length) as f32];
+    }
+    let (mut shape,mut raw,grade)=if kind>=9 {
+        let normal=[dx/radius,dy/radius,dz/radius];
+        chart.vertical=[normal[0] as f32,normal[1] as f32,normal[2] as f32];
+        chart.curvature=(length/radius) as f32;
+        impact_origin(&mut chart,point,[u,v,w],normal,(fx,fy,fz),amp,hash)
+    } else {
+        if kind == -8 {chart.vertical=[x as f32,y as f32,z as f32];}
+        let block=id==0 && k==10;
+        let (s,pigment,c)=sample_d(kind,salt,(fx,fy,fz),(x,y,z),block);
+        let grade=if kind == -8 {[(c.0*amp) as f32,(c.1*amp) as f32,(c.2*amp) as f32]}
+                  else {[0.0;3]};
+        (s,pigment,grade)
+    };
+    if id==0 && k==10 && excavated {
+        chart.excavated=true;
+        shape=SampleD {h:0.0,u:0.0,v:0.0,w:0.0};
+    }
+    let mut average=MEANS[id][k];
+    let mut transported=0.0f32;
+    let mut dm=[0.0f32;3];
+    if let Some(region)=crust {
+        let fraction=region.evolved;
+        if (kind==5 || k==2) && fraction>0.0 {
+            let at=(f64x1::splat(fx),f64x1::splat(fy),f64x1::splat(fz));
+            let (h,d,t,_)=precise::crest(u32x1::splat(salt),at,k==2);
+            transported=((h[0]-shape.h)*amp) as f32;
+            dm=region.dm;
+            raw=restore_d(raw,t[0],fraction);
+            shape=SampleD {h:restore_d(shape.h,h[0],fraction),
+                u:restore_d(shape.u,d.0[0],fraction),v:restore_d(shape.v,d.1[0],fraction),
+                w:restore_d(shape.w,d.2[0],fraction)};
+        }
+        if region.has_bed && k>=2 && k<=8 {
+            let mean=[0.08891756f32,-0.00025263,0.04768497,0.04703976,0.08887576,-0.02596012,-0.00225957];
+            average+=(fraction as f32)*(mean[k-2]-average);
+        }
+    }
+    if kind<15 {
+        chart.prepared=chart.salt;
+        chart.valid=true;
+        for i in 0..8 {
+            let mut key=salt;
+            if i&1!=0 {key=key.wrapping_add(X);}
+            if i&2!=0 {key=key.wrapping_add(Y);}
+            if i&4!=0 {key=key.wrapping_add(Z);}
+            chart.table[i]=corner_d(key) as f32;
+        }
+    }
+    let mut tint=raw as f32;
+    let mut margin=0.0f32;
+    if kind<=-3 {
+        let [a,b,c]=phase;
+        let m=a.min(b).min(c).min(1.0-a).min(1.0-b).min(1.0-c);
+        let d=(a-b).abs().min((a-c).abs()).min((c-b).abs());
+        margin=0.62*m.min(0.707*d);
+        if kind<=-6 {tint*=0.64026234/(pigment(a)*pigment(b)*pigment(c)).sqrt();}
+    }
+    let mut coupling=((shape.u*0.391-shape.v*0.277+shape.w*0.197)*amp) as f32;
+    if kind>=9 {coupling*=0.075;}
+    let mut gradient=[0.0f32;3];
+    for i in 0..3 {
+        let slope=((b[i]*shape.u+b[i+3]*shape.v+b[i+6]*shape.w)*amp/length) as f32;
+        gradient[i]=slope+coupling*prior[i];
+        if kind>=15 || kind == -8 {gradient[i]+=grade[i];}
+        if transported!=0.0 {gradient[i]+=dm[i]*transported;}
+    }
+    let amplitude=amp as f32;
+    let offset=(shape.h as f32-average)*amplitude;
+    Origin {chart,height:shape.h,gradient,tint,amplitude,offset,margin}
+}
+
+#[inline(always)]
+pub fn amplitude(id:usize,k:usize) -> f64 {
+    if id<2 {HEIGHT[k]} else {HEIGHT[k]*RELIEF[id-2][k]}
+}
+
+// Native chart parameters from wide/fieldspec.hpp and the first column
+// of wide/spectrum.hpp. Axis division stays double until projection.
+pub const PLANETS:[[f64;4];5]=[
+    [10.0,7590.0,7790.0,6420.0],
+    [16.0,7720.0,-1.0,2116.0],
+    [1.42,7550.0,-1.0,4609.0],
+    [14.0,7700.0,-1.0,11481.0],
+    [11.0,7900.0,-1.0,732.0],
+];
+pub const WAVELENGTH: [f64;17] = [-0.252, -0.078, 93700.0, 36810.0, 14960.0, 5610.0, 1734.0, 516.0, 134.0, 30.0, 7.53, 1.85, 0.432, 0.098, 0.021, 0.0046, 0.0011];
+pub const HEIGHT: [f64;17] = [2400.0, 1340.0, 966.0, 1170.0, 2380.0, 1420.0, 469.0, 120.0, 20.2, 3.8, 1.18, 0.221, 0.044, 0.0087, 0.00183, 0.000376, 0.000087];
+pub const RADII: [f64;5] = [10.0, 16.0, 1.42, 14.0, 11.0];
+pub const SEEDS: [u32;5] = [6420, 2116, 4609, 11481, 732];
+pub const TYPES: [[i32;17];5] = [
+    [0, 0, 1, 0, 5, 5, 1, 8, 7, 0, 3, 2, 7, 3, 0, 1, 0],
+    [0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0],
+    [14, 9, -6, 10, -7, 11, -8, 15, 16, -9, 17, 12, 18, 3, 12, 3, 0],
+    [0, 5, 13, 1, 6, 13, 8, 1, 13, 8, 7, 1, 1, 7, 3, 1, 0],
+    [0, -1, 1, 5, -4, 8, -3, 1, -5, 8, 1, 8, 1, 0, 8, 0, 1],
+];
+pub const BASIS: [[f64;9];17] = [
+    [0.2878925631583, -0.57207160879526, 0.76801819411297, -0.9021586268521, -0.43106588647778, 0.01708840283515, 0.32129065357472, -0.69779386349088, -0.6402],
+    [0.17954066234552, -0.13295834409638, 0.97472418114033, 0.9354849648221, -0.2834701378781, -0.21098000266177, 0.30435674981232, 0.94971930572487, 0.07348611554],
+    [0.40075496214664, 0.72840418688264, 0.55571827471002, -0.74338888344698, 0.61305455727659, -0.26746416165508, -0.53550763606348, -0.3059271977681, 0.78717223108],
+    [0.19247199614538, -0.69143159782712, 0.69633101053023, -0.44174200533169, -0.69468429425524, -0.56769510482356, 0.87625255002502, -0.19833324693892, -0.43914165338],
+    [0.74825693991354, 0.31656446133469, 0.58300814204529, 0.37368560149076, 0.52500688246185, -0.76467433892225, -0.54815200730245, 0.79003462910658, 0.27454446216],
+    [-0.95817004286699, -0.25794961515275, 0.12398453530508, -0.28320238067054, 0.91707884601196, -0.28064711254511, -0.04131077988617, -0.30402037142257, -0.9517694223],
+    [0.66216841758522, -0.72876756690229, 0.17444431829097, -0.06512362819538, -0.28787739437553, -0.95545042721128, 0.74651985894774, 0.62130865054244, -0.23808330676],
+    [0.02139770116941, 0.99860854030748, -0.04819877186856, -0.47695491930409, -0.03217387574863, -0.87833868562812, -0.87866725404802, 0.04178307006773, 0.47560280878],
+    [-0.83140805540057, -0.52251252923417, -0.18905370191656, -0.30361167138836, 0.71212946460159, -0.63300203683955, 0.4653822068062, -0.46888408209233, -0.75071107568],
+    [0.86505475113476, 0.01604570356425, -0.50142079427992, -0.5000816801913, -0.05207661420178, -0.86441097829119, -0.03998237957181, 0.9985141769902, -0.03702496014],
+    [-0.854299138836, 0.1109258008493, -0.50780749117161, 0.21052425951609, -0.81940118591107, -0.53316154463983, -0.47523943180177, -0.56238524450191, 0.6766611554],
+    [-0.38860011748377, -0.59757100849953, -0.70135500175907, -0.40299116512103, 0.79474214805178, -0.45385354349662, 0.82860610034322, 0.10627232899914, -0.54965272906],
+    [0.06513579254626, 0.36087765163689, -0.93033577222335, -0.58799428552452, -0.73938780159604, -0.32797621718882, -0.80623820842223, 0.56839510852929, 0.16403338648],
+    [0.08538148571533, -0.87495911436277, -0.4766094313907, 0.99108513543407, 0.12368641250529, -0.04951692320006, 0.102275394004, -0.46813269438813, 0.87771950202],
+    [-0.28735370061819, -0.23267530470122, -0.92913403410016, -0.83400871149055, 0.53780811257346, 0.12325543885787, 0.47101732441483, 0.81032378505901, -0.34859438244],
+    [-0.21823401908654, -0.44432593893632, -0.86887765128451, 0.40329995930909, -0.85181540799691, 0.33430473152552, -0.88866363475424, -0.27746165624717, 0.3650917331],
+    [-0.4012674822435, 0.81467172872828, -0.41868171933444, 0.79205408108641, 0.53818984450875, 0.28810071832957, 0.46003775967666, -0.21601311459847, -0.86122215136],
+];
+pub const RELIEF: [[f64;17];3] = [
+    [0.79, 1.19, 0.67, 0.91, 0.208, 0.51, 0.469, 0.637, 0.817, 0.939, 0.834, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+    [0.99, 1.0, 1.85, 1.0, 1.0, 0.399, 0.892, 0.816, 0.88, 0.976, 0.886, 0.829, 1.0, 1.0, 1.0, 1.0, 1.0],
+    [1.0, 1.02, 1.257, 1.35, 0.61, 0.963, 0.63, 0.818, 0.61, 0.813, 0.79, 0.717, 0.91, 0.906, 0.87, 0.96, 1.0],
+];
+pub const MEANS: [[f32;17];5] = [
+    [-9.18756380e-02, -6.49056588e-03, 8.87066926e-02, 3.49638663e-04, 5.03974532e-02, 5.00727099e-02, 8.86654078e-02, -2.63233322e-02, -2.18594952e-03, 6.99739929e-04, 9.98062118e-03, 3.19644570e-04, -2.38731971e-03, 1.00898541e-02, -4.75442659e-04, 8.67369206e-02, 3.00869254e-04],
+    [-1.95937933e-02, -1.53766694e-02, 8.91414703e-02, 7.84628225e-04, 8.84492159e-02, 8.86927697e-02, -1.24141250e-03, 8.74662060e-02, 2.60270609e-04, 1.92764550e-04, 8.80694447e-02, 2.57618670e-04, 8.83811829e-02, -1.50956188e-04, 5.99622980e-04, 4.55840155e-04, -8.47558000e-05],
+    [1.74942955e-02, -4.60594956e-03, -8.99974581e-03, -2.02801815e-03, -1.32713179e-02, -1.06738623e-04, 8.23442550e-02, -5.84354284e-04, 1.32618964e-01, -1.18506797e-03, -8.39206600e-03, -9.17284624e-05, -2.79672995e-04, 1.00432429e-02, -1.33662838e-04, 9.88007731e-03, 4.38800212e-04],
+    [4.87219292e-02, 4.53703021e-02, 1.22680140e-02, 8.85715387e-02, 3.65474955e-03, 1.22222648e-02, -2.52520611e-02, 8.84052883e-02, 1.23519432e-02, -2.62187591e-02, -9.55848038e-04, 8.77902676e-02, 8.80594004e-02, -8.97041753e-04, 1.02485425e-02, 8.99362513e-02, -1.38142261e-03],
+    [-9.04188570e-02, 9.56352180e-03, 8.73035823e-02, 4.91758296e-02, 7.96628426e-03, -2.59777033e-02, 3.15221071e-03, 8.90848770e-02, -1.32258080e-02, -2.55228866e-02, 8.76641828e-02, -2.46984548e-02, 8.77073380e-02, 9.34043541e-05, -2.52185976e-02, 1.08765008e-03, 8.70773889e-02],
+];

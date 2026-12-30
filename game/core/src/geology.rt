@@ -1,0 +1,1788 @@
+// Optional direct connection to the terrain solver and material shaders.
+// Each Survey belongs to one frame and one rocky body in the local chart.
+use crate::{atmosphere,bounds,fields,haze,height,surface};
+use crate::math::*;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+pub struct Survey {
+    pub view: height::Camera, pub lamps: surface::Frame, pub local: bounds::Vec,
+    pub glow: Option<Glow>, pub dome: Option<haze::Dome>,
+}
+
+impl surface::PelagosDome for haze::Dome {
+    fn surface_sky(&self,dp:V,up:V,ray:V,h:F,width:F,far:V) -> V {
+        haze::Dome::surface_sky(self,dp,up,ray,h,width,far)
+    }
+    fn ambient(&self,normal:V) -> V {haze::Dome::ambient(self,normal)}
+    fn specular(&self,ray:V,width:F) -> V {haze::Dome::specular(self,ray,width)}
+    fn overhead(&self) -> f32 {self.overhead}
+}
+
+pub struct MappedSea<'a> {
+    pub survey: Survey, pub chart: height::Location, pub plates: height::Plates<'a>,
+}
+
+pub struct MappedWorld<'a> {
+    pub survey: Survey, pub map: height::Archive<'a>,
+}
+
+impl<'a> MappedWorld<'a> {
+    pub fn new(frame: &atmosphere::Frame, map: height::Archive<'a>, by_pixel: bool) -> Option<MappedWorld<'a>> {
+        let id = map.id;
+        if id < 2 || id > 4 || frame.charts.enabled & (1u32<<id) == 0 { return None; }
+        let camera = frame.charts.views[id];
+        let view = height::archive_camera(frame.eye(id),camera.tan_half,camera.h,&map);
+        Some(MappedWorld {survey:Survey::from_view(frame,view,by_pixel),map})
+    }
+
+    pub fn trace(&self, d: V, width: F, trans: F, horizon: Option<bounds::Bracket>) -> Option<Contact> {
+        self.survey.cull(d,width,trans,||
+            height::archive_trace(&self.survey.view,&self.map,d,width,horizon))
+    }
+
+    pub fn chemistry(&self, contact: Contact) -> surface::Chemistry {
+        let [salt,ridge,trough,snow,heat,activity,scour,strain] = self.map.chemistry(contact.hit.up);
+        surface::Chemistry {salt,ridge,trough,snow,heat,activity,scour,strain}
+    }
+
+    pub fn floor(&self, contact: Contact) -> Option<surface::Floor> {
+        if self.map.id != 2 {return None;}
+        let origin = height::archive_reserve(&self.survey.view.frame)?;
+        let p = add(point(origin),contact.hit.dp);
+        let weight = smooth(8000.0,53600.0,root(dot(p,p)));
+        let q = self.chemistry(contact);
+        Some(surface::Floor {basalt:q.salt,fresh:q.ridge,glass:q.trough,iron:q.snow,
+            mare:q.activity,age:q.scour,soil:q.strain,weight})
+    }
+
+    pub fn lava(&self, contact: Contact, shade: Shading, melt: surface::Melt,
+                basalt: surface::Basalt, lamps: surface::VesperLight) -> Option<V> {
+        if self.map.id != 3 {return None;}
+        Some(self.survey.vesper(shade,melt,basalt,Some(self.chemistry(contact)),lamps))
+    }
+
+    pub fn ice(&self, contact: Contact, shade: Shading, weather: Option<surface::IceWeather>,
+               sky: surface::IceSky) -> Option<V> {
+        if self.map.id != 4 {return None;}
+        let frame = &self.survey.view.frame;
+        let dp = contact.hit.dp;
+        let footprint = shade.material.footprint;
+        let a = height::mineral(frame,dp,footprint,0,0,f(0.0));
+        let b = height::mineral(frame,dp,footprint,1,0,a.value);
+        let c = height::mineral(frame,dp,footprint,2,0xa2878f3,f(0.53)*b.value);
+        let edge = fracture(frame,dp,footprint,1,0x43f379ab,f(0.93)*a.value,false);
+        let q = contact.hit.field.geology;
+        let ice = surface::IceField {continent:a.value,shelf:b.value,joint:c.value,
+            joint_cone:c.cone,boundary:edge.field,vein:q.vein,residual:q.residual,
+            ridges:q.ridges,crust:q.crust};
+        Some(self.survey.glacia(shade,ice,self.chemistry(contact),weather,sky))
+    }
+}
+
+impl<'a> MappedSea<'a> {
+    pub fn new(frame: &atmosphere::Frame, plates: height::Plates<'a>, by_pixel: bool) -> Option<MappedSea<'a>> {
+        if frame.charts.enabled&1 == 0 { return None; }
+        let camera = frame.charts.views[0];
+        let (view,chart) = height::pelagos_camera(frame.eye(0),camera.tan_half,camera.h,&plates);
+        let survey = Survey::from_view(frame,view,by_pixel);
+        Some(MappedSea { survey, chart, plates })
+    }
+
+    pub fn trace(&self, d: V, width: F, trans: F, horizon: Option<bounds::Bracket>) -> Option<Contact> {
+        self.survey.cull(d,width,trans,|| height::pelagos_trace_bracket(
+            &self.survey.view,&self.chart,&self.plates,d,width,horizon))
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Contact {
+    pub hit: height::Hit, pub d: V, pub width: F, pub coverage: F,
+}
+
+#[derive(Clone,Copy)]
+pub struct Shading {
+    pub hit: surface::Hit, pub material: surface::Material, pub dp: V,
+}
+
+pub struct Highlands {
+    pub chart: surface::Mountain, pub camera: surface::NearFrame,
+}
+
+#[derive(Clone,Copy)]
+pub struct Water {
+    pub river_wet: F, pub river_cover: F, pub margin: F, pub inundation: F,
+}
+
+impl Highlands {
+    pub fn new(survey: &Survey, wall_rock: bool) -> Option<Highlands> {
+        let view = &survey.view;
+        if view.frame.id != 0 {return None;}
+        let camera = surface::NearFrame {point:view.frame.point,up:view.up,eye:view.eye,low:view.frame.low};
+        let chart = surface::Mountain {
+            layers:core::array::from_fn(|i| {
+                let layer = view.frame.layers[i];
+                let q = layer.chart;
+                surface::Fabric {axes:q.axes,phase:q.phase,origin:layer.height as f32,scale:q.scale,
+                    wavelength:q.wavelength,salt:q.salt}
+            }),
+            pixel_scale:if view.projection>0.0 {view.projection*(1080.0/1.386)} else {1.0},
+            wall_rock,
+        };
+        Some(Highlands {camera,chart})
+    }
+
+    pub fn shape(&self, contact: Contact, water: Water) -> (surface::NearBed,surface::Hillside) {
+        let q = contact.hit.field.geology;
+        let bed = surface::NearBed {dp:contact.hit.dp,bed_gradient:q.bed_gradient,
+            section:q.section,section_slope:q.section_slope,step:q.bed_step,
+            river_wet:water.river_wet,river_cover:water.river_cover,margin:water.margin};
+        let hill = surface::Hillside {divide_gradient:q.divide_gradient,range_gradient:q.range_gradient,
+            residual:q.residual,ridges:q.ridges,dune:q.dune,inundation:water.inundation};
+        (bed,hill)
+    }
+
+    pub fn illuminate(&self, survey: &Survey, shade: Shading, bed: surface::NearBed,
+                      hill: surface::Hillside, cover: surface::Cover, gorge: Option<surface::GorgeLight>,
+                      light: surface::NearLight, lamp: surface::PelagosLight, water: V, shore: F) -> V {
+        let m = shade.material;
+        let h = shade.hit;
+        let soil = surface::dry_land(&self.chart,self.camera,survey.lamps,h,m,bed,hill,cover,gorge);
+        let tinted = surface::land_tint(m,h,soil,light);
+        surface::near_pelagos(survey.lamps,h,m,bed,cover,tinted,light,lamp,water,shore)
+    }
+}
+
+impl Survey {
+    pub fn new(frame: &atmosphere::Frame, id: usize, crust: Option<fields::Crust>, by_pixel: bool) -> Option<Survey> {
+        if id > 4 || id == 1 || (frame.charts.enabled & (1u32<<id)) == 0 { return None; }
+        let cam = frame.charts.views[id];
+        let view = height::camera(id,frame.eye(id),cam.tan_half,cam.h,crust);
+        Some(Survey::from_view(frame,view,by_pixel))
+    }
+
+    pub fn from_view(frame: &atmosphere::Frame, mut view: height::Camera, by_pixel: bool) -> Survey {
+        let id = view.frame.id;
+        let cam = frame.charts.views[id];
+        view.by_pixel = by_pixel;
+        let light = frame.lamps[id];
+        let lamps = surface::Frame {id:id as u32,altitude:view.altitude,level:view.frame.surface as f32,
+            key:light.key,sunlight:light.rim};
+        let local = bounds::offset(cam.pos,bounds::WORLD[id].pos);
+        Survey { view, lamps, local, glow:None, dome:None }
+    }
+
+    // Prepare the optional ground receiver once for all packets of this
+    // camera. The unstreamed weather profile uses the same precise clock
+    // and key as the direct atmosphere and planetary reflection.
+    pub fn local_sky(&mut self, frame:&atmosphere::Frame, tables:&atmosphere::Tables) {
+        self.receiver(frame,tables,None);
+    }
+
+    // The local lighting is immutable after preparation. Keep the matching
+    // history alive for atmospheric and orbital shading throughout the frame.
+    pub fn local_weather(&mut self, frame:&atmosphere::Frame, tables:&atmosphere::Tables,
+                         history:haze::History) {
+        self.receiver(frame,tables,Some(history));
+    }
+
+    fn receiver(&mut self, frame:&atmosphere::Frame, tables:&atmosphere::Tables,
+                history:Option<haze::History>) {
+        let id = self.view.frame.id;
+        let up = self.view.up;
+        let light = frame.stellar[id];
+        let flux = [light.main_flux as f32,light.amber_flux as f32];
+        let remote = match &frame.transfer {
+            Some(frame)=>Some(haze::Transit {map:&tables.remote,frame}),
+            None=>None,
+        };
+        self.dome = haze::Dome::for_frame(id,[up.x[0],up.y[0],up.z[0]],
+            self.view.altitude,self.view.radius,frame.camera.seconds,
+            &frame.lamps[id],light.key,&tables.sea,&tables.ice,
+            history,frame.camera.solar_offset,flux,remote.as_ref());
+    }
+
+    fn incoming(&self,shade:Shading,normal:V,ray:V,width:F,air:Option<&haze::SurfaceAir>) -> haze::OrbitalSky {
+        let up = shade.hit.up;
+        let h = shade.material.h;
+        if let Some(dome) = &self.dome {
+            return dome.sample(shade.dp,up,normal,ray,h,width,air);
+        }
+        haze::orbital_weather(self.view.frame.id==3,self.lamps.key,up,normal,ray,h,width,air)
+    }
+
+    pub fn trace(&self, d: V, width: F, trans: F) -> Option<Contact> {
+        let ground = height::uniform(&self.view.frame);
+        self.trace_with(d,width,trans,None,|_,_,_| ground)
+    }
+
+    pub fn trace_with<G>(&self, d: V, width: F, trans: F, horizon: Option<bounds::Bracket>, crust: G) -> Option<Contact>
+    where G: FnMut(V,F,bool) -> height::Ground {
+        self.cull(d,width,trans,|| height::trace_bracket(&self.view,d,width,horizon,crust))
+    }
+
+    pub fn cull<G>(&self, d: V, width: F, trans: F, solve: G) -> Option<Contact>
+    where G: FnOnce() -> height::Hit {
+        let id = self.view.frame.id;
+        let gate = bounds::bounds(d,width,trans,self.local,bounds::WORLD[id].radius,self.view.altitude);
+        let hit_mask = gate.hit.simd_gt(f(0.0));
+        if !hit_mask.any() { return None; }
+        let hit = solve();
+        let coverage = hit_mask.select(hit.alpha,f(0.0));
+        if !coverage.simd_gt(f(0.0)).any() { return None; }
+        Some(Contact {hit,d,width,coverage})
+    }
+
+    pub fn material(&self, contact: Contact, visibility: F, cast: F) -> Shading {
+        let q = height::surface_packet(&contact.hit,contact.d,contact.width,visibility,cast);
+        let hit = surface::unpack(&q);
+        Shading { hit, material:surface::surface(self.lamps,hit), dp:contact.hit.dp }
+    }
+
+    pub fn pelagos(&self, shade: Shading, column: surface::Column, water: V, shore: F,
+                   lamp: surface::PelagosLight) -> V {
+        surface::pelagos(self.lamps,shade.hit,shade.material,surface::reflectance(column),water,shore,lamp)
+    }
+
+    pub fn glacia(&self, shade: Shading, ice: surface::IceField, chemistry: surface::Chemistry,
+                  weather: Option<surface::IceWeather>, sky: surface::IceSky) -> V {
+        let sheet = surface::glacia_sheet(shade.hit,shade.material,ice,chemistry,weather);
+        surface::glacia(self.lamps,shade.hit,shade.material,sheet,weather,sky)
+    }
+
+    pub fn vesper(&self, shade: Shading, melt: surface::Melt, basalt: surface::Basalt,
+                  chemistry: Option<surface::Chemistry>, lamp: surface::VesperLight) -> V {
+        surface::vesper(self.lamps,shade.hit,shade.material,melt,basalt,chemistry,lamp)
+    }
+
+    pub fn vesper_orbit(&self, shade: Shading, melt: surface::Melt, b: surface::Basalt,
+                        chart: Option<surface::Chemistry>, lamp: surface::VesperLight) -> V {
+        self.vesper_weather(shade,melt,b,chart,lamp,None)
+    }
+
+    pub fn vesper_weather(&self, shade: Shading, melt: surface::Melt, b: surface::Basalt,
+                          chart: Option<surface::Chemistry>, mut lamp: surface::VesperLight,
+                          air: Option<&haze::SurfaceAir>) -> V {
+        let (normal,sigma) = surface::vesper_normal(self.lamps,shade.hit,shade.material,melt,b,chart);
+        let ray = shade.hit.ray;
+        let reflected = add(ray,scale(normal,f(2.0)*sat(-dot(normal,ray))));
+        let sky = self.incoming(shade,normal,reflected,sigma,air);
+        lamp.direct = sky.direct;
+        lamp.ambient = sky.ambient;
+        lamp.environment = sky.environment;
+        self.vesper(shade,melt,b,chart,lamp)
+    }
+
+    // Graded landing pads use an anisotropic filter and the local lot normal.
+    pub fn cinder(&self, contact: Contact, shade: Shading, catalogue: &height::Catalog,
+                  lamp: surface::CinderLight, floor: Option<surface::Floor>) -> Option<V> {
+        self.cinder_view(contact,shade,catalogue,lamp,floor,None,false,None)
+    }
+
+    pub fn cinder_glow(&self, contact: Contact, shade: Shading, catalogue: &height::Catalog,
+                        lamp: surface::CinderLight, glow: &Glow) -> Option<V> {
+        self.cinder_view(contact,shade,catalogue,lamp,None,None,false,Some(glow))
+    }
+
+    // Orbital Cinder with the legacy two-star sky and no eclipses
+    // and all source visibility values resolved to one.
+    pub fn legacy_cinder(&self, contact: Contact, catalogue: &height::Catalog, glow: &Glow) -> Option<V> {
+        let shade = self.material(contact,f(1.0),f(1.0));
+        self.cinder_glow(contact,shade,catalogue,Glow::legacy_lamp(),glow)
+    }
+
+    fn cinder_view(&self, contact: Contact, shade: Shading, catalogue: &height::Catalog,
+                  lamp: surface::CinderLight, floor: Option<surface::Floor>, dust_mode: Option<bool>,
+                  wall: bool, glow: Option<&Glow>) -> Option<V> {
+        if self.view.frame.id != 2 { return None; }
+        let mut sample = contact.hit;
+        if wall { sample.dp = add(sample.dp,scale(sample.up,sample.field.raw-f(self.view.frame.low))); }
+        let a = height::cinder_inputs(&self.view,&sample,contact.d,contact.width,shade.material.grain,catalogue);
+        let dusty = match dust_mode {Some(value) => value, None => !a.distant};
+        let q = contact.hit.field.geology;
+        let geo = surface::CinderGeology {province:a.province,scarp:a.scarp,flint:a.flint,
+            fan:a.fan,ridges:q.ridges,height_variance:q.height_variance,residual:q.residual,
+            crust:q.crust,vein:q.vein};
+        if !dusty {
+            let rock = surface::cinder_rock(shade.hit,shade.material,geo,floor);
+            let lamp = match glow {Some(q) => q.light(shade,lamp),None => lamp};
+            return Some(surface::cinder(self.lamps,shade.hit,shade.material,rock,q.crust,lamp));
+        }
+        let coarse = surface::cinder_rock(shade.hit,shade.material,geo,None);
+        let dust = sample_dust(&self.view.frame,sample.dp,contact.hit.dp,a.width,coarse.relief,
+            shade.material.grain,shade.material.lamina);
+        let rock = lunar_stone(shade,geo,dust,coarse,floor);
+        let approach = dot(contact.hit.up,contact.d).abs();
+        let track = contact.hit.t*f(1.0e6)*contact.width/approach.simd_max(f(0.016));
+        let grade = height::platform_weight(&self.view.frame,contact.hit.dp);
+        let integrated = grade*smooth(0.365,0.078,approach)*smooth(0.028,0.42,track);
+        let ng = lunar_normal(shade,dust.bump);
+        let rough = shade.material.rough;
+        let deposit = Deposit {rock,occlusion:f(1.0),exposure:f(1.0),crater_shadow:f(1.0)};
+        let (deposit,ng,rough) = if a.width.simd_lt(f(0.313)).any() {
+            lunar_deposit(&self.view.frame,contact,shade,self.lamps.key,a.width,grade,ng,dust,deposit)
+        } else {(deposit,ng,rough)};
+        let (ng,rough) = lunar_receiver(shade,ng,rough,integrated);
+        let lamp = match glow {Some(q) => q.receiver_light(shade,ng,lamp),None => lamp};
+        Some(lunar_light(self.lamps,shade,deposit,ng,rough,integrated,q.crust,lamp))
+    }
+}
+
+impl Contact {
+    pub fn packet(&self) -> [F;52] {
+        height::material_packet(&self.hit,self.d,self.width)
+    }
+
+    pub fn ground(&self, rgb: V, illuminated: F) -> atmosphere::Ground {
+        atmosphere::Ground { rgb, illuminated, coverage:self.coverage, depth:self.hit.t }
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Dust {
+    pub bump: V, pub iron: F, pub silica: F, pub glass: F, pub chip: F,
+}
+
+fn point(a: [f32;3]) -> V { vec3(a[0],a[1],a[2]) }
+
+fn root(x: F) -> F { x.simd_max(f(0.0)).sqrt() }
+
+// Eight correlated strata carry relief through to the next disturbance.
+// Three use the sharper crest gradients. The rest sample the dust lattice.
+pub fn lunar_dust(frame: &height::Frame, dp: V, width: F, relief: F, grain: F, lamina: F) -> Dust {
+    sample_dust(frame,dp,dp,width,relief,grain,lamina)
+}
+
+fn sample_dust(frame: &height::Frame, solid: V, dp: V, width: F, relief: F, grain: F, lamina: F) -> Dust {
+    let zero = f(0.0);
+    let mut dust = Dust {bump:gray(zero),iron:zero,silica:zero,glass:zero,chip:zero};
+    let mut disturb = zero;
+    for j in [6usize,8,10,11,12,13,14,15] {
+        let mut layer = frame.layers[j].chart;
+        let cone = width*f(layer.scale);
+        let weight = smooth(0.779,0.161,cone);
+        if !weight.simd_gt(zero).any() { break; }
+        let unwarp = -(frame.layers[j-1].height as f32)*if layer.kind >= 9 {0.075} else {1.0};
+        layer.salt = layer.salt.wrapping_add(0x4ab127dd);
+        layer.kind = 0;
+        layer.valid = false;
+        let warp = f(unwarp)+f(0.819)*disturb;
+        let a = point(layer.axes[0]);
+        let b = point(layer.axes[1]);
+        let c = point(layer.axes[2]);
+        let derivative;
+        let p = if j < 12 {solid} else {dp};
+        let at = v(dot(a,p)+f(layer.phase[0])+f(0.391)*warp,
+                   dot(b,p)+f(layer.phase[1])-f(0.277)*warp,
+                   dot(c,p)+f(layer.phase[2])+f(0.197)*warp);
+        let (local,seed) = fields::lattice(at,U::splat(layer.salt));
+        if j == 6 || j == 11 || j == 14 {
+            let crest = fields::crest(local,seed,true);
+            disturb = crest.tint;
+            derivative = scale(crest.gradient,f(1.0/0.434));
+        } else {
+            let sample = fields::sample(local,fields::corners(seed,0),0,zero,gray(zero),false,true,false);
+            disturb = sample.h;
+            derivative = sample.gradient;
+        }
+        dust.chip = mix(dust.chip,disturb,weight);
+        let gradient = add(add(scale(a,derivative.x),scale(b,derivative.y)),scale(c,derivative.z));
+        let edge = disturb/root(f(0.0031)+f(0.19)*sq(cone)+sq(disturb));
+        let coefficient = if j >= 11 {0.079} else if j == 8 {0.021} else {0.049};
+        let exposed = f(coefficient)*weight*(f(0.86)+f(0.48)*relief-f(0.34)*edge);
+        dust.bump = add(dust.bump,scale(gradient,f(layer.wavelength)*exposed));
+        dust.iron = dust.iron+disturb*weight*f(if j%2 == 1 {0.36} else {-0.32});
+        dust.silica = dust.silica+(sq(disturb)-f(0.1367))*weight;
+        dust.glass = dust.glass+smooth(0.491,0.841,disturb+f(0.177)*grain+f(0.168)*lamina)*weight;
+    }
+    dust
+}
+
+fn lunar_stone(shade: Shading, geo: surface::CinderGeology, dust: Dust, coarse: surface::Stone,
+               chart: Option<surface::Floor>) -> surface::Stone {
+    let m = shade.material;
+    let hit = shade.hit;
+    let one = f(1.0);
+    let zero = f(0.0);
+    let relief = coarse.relief;
+    let rays = root(geo.fan)*f(0.86)+f(0.36)*geo.fan;
+    let grit = sat(m.grit+f(0.213)*dust.iron+f(0.228)*dust.silica);
+    let mut mare = coarse.mare;
+    let mut ejected = sat(f(0.883)*geo.vein*(f(1.027)+f(0.23)*hit.fine+f(0.24)*dust.silica)
+        +f(0.164)*geo.crust.simd_max(zero)+f(1.14)*rays+f(0.188)*relief);
+    let mut titanium = sat(f(0.45)+f(0.81)*geo.scarp+f(0.413)*geo.flint+f(0.248)*dust.iron);
+    let mut glass = dust.glass;
+    if let Some(b) = chart {
+        let lava = smooth(-1.0,1.0,(f(-383.0)-f(0.29)*(m.h-f(7550.0))-f(3021.0)*geo.province
+            -f(413.0)*geo.ridges+f(781.0)*geo.scarp+f(433.0)*geo.flint+f(131.0)*m.grain)
+            /root(f(816.0*816.0)+f(0.419)*geo.height_variance));
+        let reservoir = sat(f(0.038)+f(0.481)*b.basalt+f(0.326)*b.mare+f(0.273)*b.iron-f(0.169)*b.age);
+        let fingers = f(0.081)*m.grain+f(0.073)*geo.flint+f(0.14)*geo.scarp;
+        let mixed = smooth(0.08,0.817,reservoir+fingers*f(0.42)-f(0.073)*relief);
+        mare = mix(mare,f(0.274)*reservoir+f(0.479)*mixed+f(0.131)*lava,b.weight*f(0.982));
+        let plume = smooth(0.021,0.569,b.fresh*(f(0.97)+f(0.173)*m.grain
+            +f(0.114)*dust.silica+f(0.187)*geo.flint));
+        let erosion = sat(f(0.49)*b.soil+f(0.41)*m.slope+f(0.29)*mare-f(0.26)*geo.flint);
+        let rim = sat(f(0.247)*relief+f(0.141)*geo.crust.simd_max(zero)+f(0.521)*geo.vein);
+        let virgin = one-(one-plume*(f(0.63)-f(0.38)*erosion))*(one-rim)*(one-(f(0.69)-f(0.27)*erosion)*sat(rays));
+        ejected = mix(ejected,virgin,b.weight);
+        titanium = mix(titanium,sat(f(0.566)*b.iron+f(0.158)*b.glass
+            +f(0.18)*geo.scarp+f(0.11)*dust.silica),b.weight*f(0.881));
+        glass = mix(glass,sat(f(0.513)*b.glass+f(0.29)*glass+f(0.19)*relief),b.weight);
+    }
+    let fresh = sat(f(0.71)*ejected+f(0.26)*m.outcrop+f(0.43)*geo.crust.abs());
+    let basalt = blend(vec3(0.325,0.239,0.183),vec3(0.113,0.177,0.239),titanium);
+    let feldspar = blend(vec3(0.394,0.368,0.333),vec3(0.827,0.818,0.789),grit);
+    let mut stone = blend(feldspar,basalt,mare);
+    let breccia = blend(vec3(0.271,0.263,0.278),vec3(0.732,0.712,0.707),
+        sat(f(0.51)+f(0.271)*m.grain+f(0.48)*m.lamina));
+    stone = blend(stone,breccia,m.outcrop*f(0.39)*(one-f(0.43)*mare));
+    stone = blend(stone,vec3(0.589,0.369,0.221),f(0.273)*smooth(0.28,0.863,dust.iron+m.grain*f(0.32)));
+    let facets = sat(f(0.34)+f(0.863)*m.lamina+m.grain*f(0.29)+f(0.19)*dust.iron+f(0.51)*relief);
+    let deposit = f(0.923)+f(0.116)*hit.fine+f(0.115)*m.grain+f(0.172)*geo.flint+f(0.112)*geo.scarp;
+    let gain = deposit-f(0.29)*hit.rock-f(0.074)*m.slope+f(0.176)*dust.silica+f(0.134)*dust.iron
+        -f(0.157)*glass+f(0.072)*facets+f(0.091)*relief;
+    stone = scale(stone,gain.simd_max(f(0.37)));
+    stone = mul(stone,blend(vec3(1.021,0.962,0.927),vec3(0.916,0.982,1.116),fresh));
+    stone = blend(stone,vec3(0.996,1.034,1.127),ejected);
+    if let Some(b) = chart {
+        let mature = b.age*b.soil;
+        let coat = blend(vec3(1.026,0.99,0.956),vec3(0.974,0.989,1.063),
+            sat(b.glass+f(0.63)*b.fresh+f(0.18)*dust.silica));
+        let dark = (f(1.097)-f(0.142)*b.iron-f(0.292)*mature-f(0.117)*b.mare+f(0.115)*b.fresh).simd_max(f(0.49));
+        let hue = dot(stone,vec3(0.242,0.637,0.121));
+        let soil = blend(stone,gray(hue),f(0.527));
+        stone = blend(stone,scale(mul(soil,coat),dark),b.weight);
+    }
+    surface::Stone {color:stone,ejected,mare,glass,facets,collapse:coarse.collapse,relief}
+}
+
+#[derive(Clone,Copy)]
+pub struct BedFace { pub relief: F, pub edge: F, pub local: F }
+
+pub fn bed_face(joint: height::Fracture, ray: V, normal: V, width: F, depth: f32) -> BedFace {
+    let zero = f(0.0);
+    let local = smooth(0.093,0.016,width)*smooth(0.008,0.314,joint.amount);
+    if !local.simd_gt(zero).any() {return BedFace {relief:zero,edge:zero,local};}
+    let slope = sub(joint.gradient,scale(normal,dot(joint.gradient,normal)));
+    let grade = dot(slope,slope);
+    let stretch = dot(slope,ray)/f(0.07).simd_max(-dot(ray,normal));
+    let variance = sq(width)*(grade+sq(stretch))*f(1.0/12.0);
+    let stain = f(depth*depth)+sq(joint.chip);
+    let relief = local*joint.chip/root(stain+variance);
+    let edge = local*grade/(f(0.063)+grade)*(stain/(stain+variance));
+    BedFace {relief,edge,local}
+}
+
+#[derive(Clone,Copy)]
+pub struct Crumbs {
+    pub normal: V, pub cover: F, pub light: F, pub fresh: F, pub shadow: F,
+}
+
+// Project each grain against the camera and primary star. The coarsest
+// ellipsoids have three fracture planes. All axes use local body metres.
+pub fn granules(frame: &height::Frame, dp: V, up: V, d: V, ng: V, key: V, width: F,
+                sediment: F, drift: BedFace, carved: Option<F>) -> Crumbs {
+    let z = f(0.0);
+    let one = f(1.0);
+    let mut pile = Crumbs {normal:ng,cover:z,light:one,fresh:z,shadow:z};
+    if !width.simd_lt(f(0.027)).any() {return pile;}
+    if let Some(q) = carved {
+        if !q.simd_lt(one).any() {return pile;}
+    }
+    for k in [13usize,14,15] {
+        let a = frame.layers[k].chart;
+        let footprint = width*f(a.scale);
+        let resolve = smooth(0.273,0.054,footprint);
+        if !resolve.simd_gt(z).any() {break;}
+        let prior = (frame.layers[k-1].height as f32)*if a.kind>=9 {0.075} else {1.0};
+        let u = point(a.axes[0]);
+        let v_axis = point(a.axes[1]);
+        let w = point(a.axes[2]);
+        let p = v(dot(u,dp)+f(a.phase[0]-0.391*prior),
+                  dot(v_axis,dp)+f(a.phase[1]+0.277*prior),
+                  dot(w,dp)+f(a.phase[2]-0.197*prior));
+        let (local,seed) = fields::lattice(p,U::splat(a.salt.wrapping_add(0xb49f68d3)));
+        let e = fields::corner(seed);
+        let b = fields::corner(seed+U::splat(1136930381));
+        let c = fields::corner(seed+U::splat(1720413743));
+        let mineral = fields::corner(seed+U::splat(0x24bdfc95));
+        let count = smooth(-0.52,0.18,mineral+f(0.571)*sediment-f(0.161)*c);
+        let shift = |x:F,t:F| x-f(0.5)-f(0.156)*t;
+        let offset = scale(add(add(scale(u,shift(local.x,e)),scale(v_axis,shift(local.y,b))),
+                               scale(w,shift(local.z,c))),f(a.wavelength));
+        let bed = dot(offset,up);
+        let along = sub(offset,scale(up,bed));
+        let mut weight = smooth(0.181,0.113,bed.abs())*smooth(0.069,0.032,dot(along,along))*resolve*count;
+        if let Some(fraction) = carved {weight = weight*(one-fraction);}
+        if !weight.simd_gt(z).any() {continue;}
+        let radius = f(0.093)+f(0.043)*e+f(0.019)*b+f(0.021)*sediment;
+        let radius = radius*(one+f(0.207)*drift.relief-f(0.117)*drift.edge);
+        let radius = f(0.172).simd_min(f(0.046).simd_max(radius));
+        let polish = sat(f(0.49)+f(0.51)*c-f(0.063)*e);
+        let squeeze = f(0.87)+f(0.642)*polish+drift.local*(f(0.251)+f(0.19)*mineral)-f(0.27)*drift.relief;
+        let axis = cross(up,v(f(0.238)+e,f(0.431)+b,f(0.719)+c));
+        let guide = scale(axis,one/root(f(0.000001)+dot(axis,axis)));
+        let anis = f(0.417)-f(0.362)*b;
+        let across = cross(guide,up);
+        let map = |x:V| add(add(x,scale(up,dot(x,up)*squeeze)),scale(guide,dot(x,guide)*anis));
+        let from = add(map(along),scale(up,radius*(f(0.331)+f(0.218)*b)));
+        let strike = |ray:V,normal:bool| {
+            let step = map(ray);
+            let inv = one/f(0.01).simd_max(dot(step,step));
+            let t = -dot(from,step)*inv;
+            let distance = z.simd_max(t);
+            let q = add(from,scale(step,distance));
+            let delta = sq(radius)-dot(q,q);
+            let penumbra = f(0.52)*footprint+f(0.023)*radius+f(0.0064)*distance;
+            let mut amount = smooth(-1.0,1.0,delta/f(1.0e-6).simd_max(f(2.0)*radius*penumbra));
+            let discriminant = sq(t)+(sq(radius)-dot(from,from))*inv;
+            let mut hit = t+root(z.simd_max(discriminant));
+            let mut clipped = gray(z);
+            let mut bevel = z;
+            if k<=13 {
+                let mut low = z.simd_max(f(2.0)*t-hit);
+                let mut plane = |axis:V, extent:F| {
+                    let a = dot(step,axis);
+                    let b = radius*extent-dot(from,axis);
+                    let sign = a.simd_gt(z).select(one,-one);
+                    let length = b*sign/f(0.00001).simd_max(a.abs());
+                    let enters = a.simd_lt(z);
+                    let soft = f(0.11)*radius+f(0.68)*penumbra;
+                    let rim = enters.select(b-a*hit,b-a*low);
+                    amount = amount*smooth(-1.0,1.0,rim/soft);
+                    if normal {
+                        let exposed = smooth(-1.0,1.0,(a*hit-b)/soft)*smooth(0.0,0.14,a);
+                        clipped = blend(clipped,axis,exposed);
+                        bevel = mix(bevel,one,exposed);
+                    }
+                    low = enters.select(low.simd_max(length),low);
+                    hit = enters.select(hit,hit.simd_min(length));
+                };
+                let chip = drift.local*sat(f(0.537)-f(0.391)*c+f(0.337)*e+f(0.221)*b);
+                plane(add(scale(guide,f(0.871)),scale(up,f(0.49))),f(0.671)+f(0.173)*e-f(0.312)*chip);
+                plane(add(sub(scale(across,f(0.72)),scale(guide,f(0.43))),scale(up,f(0.55))),
+                      f(0.712)+f(0.19)*c);
+                plane(add(add(scale(across,f(-0.713)),scale(guide,f(0.487)*b)),scale(up,f(0.627))),
+                      f(0.726)-f(0.137)*e-f(0.281)*drift.edge);
+            }
+            let mut face = gray(z);
+            if normal {
+                let top = add(from,scale(step,hit));
+                let outward = map(add(scale(top,one-f(0.79)*bevel),scale(clipped,f(0.79)*radius)));
+                face = scale(outward,one/root(f(0.000001)+dot(outward,outward)));
+            }
+            (weight*amount*smooth(0.018,0.284,dot(ray,up)),face)
+        };
+        let (mask,normal) = strike(v(-d.x,-d.y,-d.z),true);
+        let occluded = strike(key,false).0;
+        let part = mask*(one-pile.cover)*(f(0.691)+f(0.309)*smooth(0.163,0.021,footprint));
+        let slope = sat(f(0.5)+f(0.5)*dot(ng,normal));
+        let part = part*(f(0.46)+f(0.54)*slope);
+        pile.fresh = pile.fresh+part*polish;
+        pile.normal = add(pile.normal,scale(sub(normal,ng),part));
+        pile.cover = pile.cover+part;
+        pile.light = pile.light*(one-occluded*(one-mask)*f(0.597));
+        pile.shadow = pile.shadow+weight*bell((root(dot(along,along))-radius)/(f(0.43)*radius))*(one-mask);
+    }
+    pile
+}
+
+fn lunar_deposit(frame: &height::Frame, contact: Contact, shade: Shading, key: V,
+                 width: F, grade: F, mut ng: V, dust: Dust, mut deposit: Deposit) -> (Deposit,V,F) {
+    let z = f(0.0);
+    let one = f(1.0);
+    let hit = shade.hit;
+    let dp = contact.hit.dp;
+    let q = contact.hit.field.geology;
+    let m = shade.material;
+    let to_light = sub(key,scale(hit.up,dot(key,hit.up)));
+    let elevation = dot(hit.up,key)-dot(q.bed_gradient,to_light);
+    let crater = height::fissure_report(frame,dp,width,to_light,elevation);
+    let natural = crater.as_ref().map(|_| {
+        let region = fields::survey(add(point(frame.offset),dp));
+        (one-region.old)*(one-grade)
+    });
+    let drift = bed_face(q.joints,hit.ray,m.ng,width,0.0047);
+    let grains = granules(frame,dp,hit.up,hit.ray,ng,key,width,hit.sediment,drift,natural);
+    let rough = m.rough+f(0.068)*grains.cover*(one-grains.cover);
+    let granular = grains.normal;
+    let normal = scale(granular,one/root(f(0.00001).simd_max(dot(granular,granular))));
+    ng = select(grains.cover.simd_gt(z),normal,ng);
+    deposit.exposure = grains.light;
+    let rock = &mut deposit.rock;
+    let sorting = blend(vec3(0.083,0.102,0.136),vec3(0.086,0.056,0.044),rock.mare);
+    let coat = sub(add(gray(one),scale(sorting,drift.relief)),scale(vec3(0.009,0.004,0.003),drift.edge));
+    let stone = mul(rock.color,coat);
+    let breccia = add(scale(stone,f(0.473)*grains.cover+f(0.617)*grains.fresh),
+                      scale(vec3(0.122,0.117,0.112),grains.cover+f(0.381)*grains.fresh));
+    rock.color = scale(add(scale(stone,one-grains.cover),breccia),f(0.83).simd_max(one-f(0.136)*grains.shadow));
+    if let (Some(crater),Some(natural)) = (crater,natural) {
+        let edge = natural*crater.lip;
+        let voids = natural*crater.bowl;
+        let chip = natural*crater.chip;
+        let felsic = sat(f(0.481)+f(0.594)*dust.silica+f(0.667)*dust.chip-f(0.31)*dust.iron+f(0.481)*hit.fine);
+        let tint = one+(f(0.091)+f(0.071)*m.lamina)*edge-f(0.051)*voids+(f(0.684)*felsic-f(0.324))*chip;
+        rock.color = scale(rock.color,f(0.23).simd_max(tint));
+        rock.ejected = sat(rock.ejected+f(0.183)*edge+f(0.22)*chip*felsic);
+        deposit.occlusion = one-f(0.293)*voids;
+        deposit.crater_shadow = one-f(0.947)*natural*crater.shadow;
+    }
+    (deposit,ng,rough)
+}
+
+struct Deposit {
+    rock: surface::Stone, occlusion: F, exposure: F, crater_shadow: F,
+}
+
+fn lunar_light(frame: surface::Frame, shade: Shading, deposit: Deposit, ng: V,
+               rough: F, integrated: F, crust: F,
+               lamp: surface::CinderLight) -> V {
+    let stone = deposit.rock;
+    let m = shade.material;
+    let hit = shade.hit;
+    let k = frame.key;
+    let d = hit.ray;
+    let zero = f(0.0);
+    let one = f(1.0);
+    // Keep the original geometric incidence through the correction, even
+    // when the dust normal points back along the viewing direction.
+    let sun = dot(ng,k);
+    let mu = sat(-dot(ng,d));
+    let sd = root(f(0.5)*rough*sat(one-sq(sun)));
+    let mu0 = sat(sun)*f(0.68)+f(0.16)*(sat(sun-f(1.732)*sd)+sat(sun+f(1.732)*sd));
+    let exposure = m.visibility*deposit.exposure*smooth(-0.087,0.039,m.kd)*deposit.crater_shadow;
+    let ao = lamp.open*(one/(one+f(0.29)*rough+f(0.21)*hit.rock+f(0.23)*sat(-crust)))*deposit.occlusion;
+    let lum = sat(dot(stone.color,vec3(0.242,0.637,0.121)));
+    let single = f(0.091)+f(0.277)*lum+f(0.306)*sq(lum);
+    let back = sat(f(0.726)+f(0.087)*stone.ejected-f(0.163)*stone.mare+f(0.042)*m.grain);
+    let distribution = f(0.247)+f(0.056)*stone.mare-f(0.021)*stone.ejected;
+    let variance = f(0.0081)+f(0.047)*stone.relief+f(0.61)*rough;
+    let spread = root(f(1.5)*variance*sat(one-sq(mu)));
+    let exposed = mu+sq((spread-mu).simd_max(zero))*(f(0.25)/spread.simd_max(f(0.000001)));
+    let mu = mix(exposed,f(0.5)*(mu+root(sq(mu)+f(0.5)*variance)),integrated);
+    let projected = root(sq(mu)+variance*sat(one-sq(mu)));
+    let daylight = root(sq(mu0)+variance*sat(one-sq(mu0)));
+    let denominator = mu0*projected+mu*daylight;
+    let gate = f(2.0)*mu0*mu/denominator.simd_max(f(0.0001));
+    let emergence = f(0.653)*mu+f(0.347)*projected;
+    let width = f(0.064)+f(0.036)*stone.ejected-f(0.019)*stone.mare;
+    let disk = surface::reflect_disk(single,back,distribution,width,emergence,mu0,dot(v(-d.x,-d.y,-d.z),k));
+    let intensity = root(disk*exposure*(f(0.287)+f(0.713)*gate));
+    let hue = blend(gray(one),scale(stone.color,one/lum.simd_max(f(0.104))),f(0.756));
+    let direct = scale(hue,intensity*(f(0.67)+f(0.33)*ao));
+    let reflected = surface::cinder_ambient(hit,ng,rough,ao,mu,single,back,distribution,hue,lamp);
+    let wall = add(scale(vec3(0.0036,0.0047,0.0077),sat(m.kd+f(0.17))),
+                   scale(vec3(0.361,0.307,0.267),lamp.hit.simd_max(zero)));
+    let local = mul(vec3(1.041,1.016,0.989),direct);
+    let gloss = sat(f(0.527)*stone.glass+f(0.413)*stone.facets+f(0.24)*stone.collapse-f(0.193)*stone.ejected);
+    let alpha = (f(0.271)-f(0.144)*gloss+f(0.47)*variance).simd_max(f(0.091));
+    let nh = sat(dot(ng,norm(sub(k,d))));
+    let distribution_g = alpha/sq(one+(alpha-one)*sq(nh));
+    let fresnel = f(0.0387)+f(0.9613)*sq(sq(one-root(sat(f(0.5)-f(0.5)*dot(d,k)))));
+    let interface = gloss*exposure*distribution_g*fresnel*mu0*f(0.0094)/denominator.simd_max(f(0.003));
+    let diffuse = add(mul(local,local),scale(mul(mul(stone.color,stone.color),wall),ao));
+    let specular = scale(vec3(1.031,1.012,0.991),interface);
+    let energy = add(add(mul(scale(diffuse,lamp.watts),lamp.through),reflected),
+                     mul(scale(specular,lamp.watts),lamp.through));
+    v(root(energy.x),root(energy.y),root(energy.z))
+}
+
+// Resolved contact packets shared with a_surface/RGB.md. The first two
+// vectors hold visibility and cast. The remaining fields start at a
+// body-dependent index in the corresponding direct shader layout.
+pub fn sample_count(id: usize) -> usize {
+    match id {0 => 37, 2 => 34, 3 => 88, 4 => 29, _ => 0}
+}
+
+struct Samples<'a> {
+    fields: &'a [F], params: &'a [u32;20], start: usize,
+}
+
+impl<'a> Samples<'a> {
+    fn value(&self, index: usize) -> F { self.fields[index-self.start+2] }
+    fn colour(&self, index: usize) -> V { v(self.value(index),self.value(index+1),self.value(index+2)) }
+    fn flag(&self, i: usize) -> bool { self.params[i] != 0 }
+    fn number(&self, i: usize) -> F { f(f32::from_bits(self.params[i])) }
+    fn axis(&self, i: usize) -> V { v(self.number(i),self.number(i+1),self.number(i+2)) }
+
+    fn sea(&self, survey: &Survey, shade: Shading) -> V {
+        let albedo = if self.flag(18) {self.colour(54)} else {
+            surface::reflectance(surface::Column {
+                soil:self.colour(22),bedrock:self.colour(25),herb:self.colour(28),
+                snow:self.colour(31),foliage:self.colour(34),
+                soil_cover:self.value(37),rock:self.value(38),grass:self.value(39),
+                frost:self.value(40),trees:self.value(41),crowns:self.value(42),dry:self.value(43),
+            })
+        };
+        let lamp = surface::PelagosLight {
+            evolving:self.flag(17),gain:self.number(9),amber_flux:self.number(10),
+            amber_visibility:self.value(50),companion_cast:self.value(49),solar:self.colour(51),
+        };
+        surface::pelagos(survey.lamps,shade.hit,shade.material,albedo,self.colour(44),self.value(47),lamp)
+    }
+
+    fn moon(&self, survey: &Survey, contact: Contact, shade: Shading,
+            catalogue: &height::Catalog, variant: Option<u32>) -> Option<V> {
+        let floor = if self.flag(17) {
+            Some(surface::Floor {basalt:self.value(33),fresh:self.value(34),glass:self.value(35),
+                iron:self.value(36),mare:self.value(37),age:self.value(38),soil:self.value(39),weight:self.value(40)})
+        } else {None};
+        let lamp = surface::CinderLight {
+            open:self.value(41),hit:self.value(42),watts:self.number(9),through:self.colour(46),
+            companion_flux:self.number(10),companion_cast:self.value(43),amber_through:self.colour(49),
+            amber_axis:self.axis(11),amber_visibility:self.value(44),amber_open:self.value(45),
+            earth:self.colour(52),earth_axis:self.axis(14),centroid:self.colour(55),
+            earth_visibility:self.value(61),earth_open:self.value(62),neighbors:self.colour(58),
+        };
+        let glow = if variant==Some(2) || variant==Some(3) {Some(survey.glow.as_ref()?)} else {None};
+        let dust = variant.map(|v|v==1 || v==3);
+        let colour = match survey.cinder_view(contact,shade,catalogue,lamp,floor,dust,self.flag(19),glow) {
+            Some(c) => c, None => return None,
+        };
+        if self.flag(18) {
+            return Some(surface::cinder_craters(colour,shade.material.slope,self.value(63),self.value(64)));
+        }
+        Some(colour)
+    }
+
+    fn ice(&self, survey: &Survey, contact: Contact, shade: Shading, variant: Option<u32>,
+           air: Option<&haze::SurfaceAir>) -> V {
+        let q = contact.hit.field.geology;
+        let field = surface::IceField {continent:self.value(28),shelf:self.value(29),
+            joint:self.value(30),joint_cone:self.value(32),boundary:self.value(31),
+            vein:q.vein,residual:q.residual,ridges:q.ridges,crust:q.crust};
+        let record = surface::Chemistry {salt:self.value(38),ridge:self.value(39),
+            trough:self.value(36),snow:self.value(34),heat:self.value(35),
+            activity:self.value(33),strain:self.value(37),scour:self.value(40)};
+        let cell = if self.flag(15) {
+            Some(surface::IceWeather {snow:self.value(41),pressure:self.value(43),stress:self.value(42),
+                aperture:self.value(44),temperature:self.value(45)})
+        } else {None};
+        let sky = surface::IceSky {ambient:self.colour(46),environment:self.colour(49),direct:self.value(52),
+            watts:self.number(9),gain:if self.flag(16) {self.number(14)} else {f(1.0)}};
+        let colour = if variant.unwrap_or(0)>0 {survey.ice_weather(contact,shade,cell,sky,variant==Some(2),air)}
+                     else {survey.glacia(shade,field,record,cell,sky)};
+        surface::wall_light(survey.lamps,shade.hit.t,shade.material,colour,
+            self.value(53),self.value(54),self.number(14),false)
+    }
+
+    fn basalt(&self, survey: &Survey, contact: Contact, shade: Shading, orbital: bool,
+              air: Option<&haze::SurfaceAir>) -> V {
+        let q = contact.hit.field.geology;
+        let melt = surface::Melt {exposed:self.value(26),fresh:self.value(27),plates:self.value(28),
+            margin:self.value(29),lid:self.value(30),stream:self.value(31),crust_tear:self.value(32),
+            thermal_mean:self.value(33),film:self.value(34),liquid:self.value(35),regional_skin:self.value(36),
+            jet:self.value(37),coat:self.value(38),tear:self.value(39),crust_skin:self.value(40),
+            vent_glow:self.value(41),pore_heat:self.value(42),chilled_fold:self.value(43),supply:self.value(44),
+            live:self.flag(15),carved:self.flag(16),resolved:self.flag(18)};
+        let b = surface::Basalt {normal:self.colour(45),bed_gradient:q.bed_gradient,
+            pore_direct:self.value(48),opening:self.value(49),lip:self.value(71),bowl:self.value(50),
+            cell:self.value(51),scale:self.value(52),mantle:self.value(53),apron:self.value(54),
+            clinker:self.value(55),clinker_age:self.value(56),crust_fracture:self.value(57),cover:self.value(58),
+            graben:self.value(65),source:self.value(66),ridges:q.ridges,active:self.value(67),
+            seam:self.value(68),shoulder:self.value(69),glaze:self.value(70),vent_heat:self.value(74),
+            polish:self.value(81),cuticle_relief:self.value(72),cuticle_edge:self.value(73)};
+        let chart = if self.flag(17) {
+            Some(surface::Chemistry {salt:f(0.0),ridge:self.value(63),trough:self.value(59),
+                snow:self.value(60),heat:self.value(62),activity:self.value(61),strain:f(0.0),scour:self.value(64)})
+        } else {None};
+        let lamp = surface::VesperLight {
+            ambient:self.colour(85),environment:self.colour(82),direct:self.value(96),watts:self.number(9),
+            beam:self.colour(97),diffuse:self.colour(100),gas:self.value(103),amber:self.colour(106),
+            amber_axis:self.axis(11),amber_visibility:self.value(104),amber_open:self.value(105),
+            amber_flux:self.number(10),amber_occlusion:self.value(109),
+            main:surface::Ribbon {aim:self.colour(89),indirect:self.colour(75),solid:self.value(88)},
+            branch:surface::Ribbon {aim:self.colour(93),indirect:self.colour(78),solid:self.value(92)},
+        };
+        let colour = if orbital {survey.vesper_weather(shade,melt,b,chart,lamp,air)}
+                     else {survey.vesper(shade,melt,b,chart,lamp)};
+        surface::wall_light(survey.lamps,shade.hit.t,shade.material,colour,
+            self.value(110),self.value(111),self.number(14),self.flag(19))
+    }
+}
+
+impl Survey {
+    pub fn resolved(&self, contact: Contact, params: &[u32;20], fields: &[F],
+                    catalogue: Option<&height::Catalog>, variant: Option<u32>) -> Option<V> {
+        self.resolved_weather(contact,params,fields,catalogue,variant,None)
+    }
+
+    pub fn resolved_weather(&self, contact: Contact, params: &[u32;20], fields: &[F],
+                            catalogue: Option<&height::Catalog>, variant: Option<u32>,
+                            air: Option<&haze::SurfaceAir>) -> Option<V> {
+        let id = self.view.frame.id;
+        let start = match id {0 => 22, 2 => 33, 3 => 26, 4 => 28, _ => return None};
+        let last = if id==2 {3} else {2};
+        if variant.unwrap_or(0)>last {return None;}
+        if fields.len() != sample_count(id) { return None; }
+        let shade = self.material(contact,fields[0],fields[1]);
+        let s = Samples {fields,params,start};
+        match id {
+            0 => Some(s.sea(self,shade)),
+            2 => match catalogue {Some(c) => s.moon(self,contact,shade,c,variant), None => None},
+            3 => Some(s.basalt(self,contact,shade,variant==Some(2),air)),
+            4 => Some(s.ice(self,contact,shade,variant,air)),
+            _ => None,
+        }
+    }
+
+    // One world in isolation, using an already evaluated detector sky.
+    // The full scene path supplies sky, ring and gas through Scene::paint_from.
+    pub fn exposed(&self, frame: &atmosphere::Frame, ray: V, pixel: F, input: &[F;5],
+                   params: &[u32;20], fields: &[F], catalogue: Option<&height::Catalog>,
+                   dynamic: bool, physical: bool, variant: Option<u32>) -> Option<atmosphere::Pixel> {
+        self.exposed_weather(frame,ray,pixel,input,params,fields,catalogue,dynamic,physical,variant,None)
+    }
+
+    pub fn exposed_weather(&self, frame: &atmosphere::Frame, ray: V, pixel: F, input: &[F;5],
+                           params: &[u32;20], fields: &[F], catalogue: Option<&height::Catalog>,
+                           dynamic: bool, physical: bool, variant: Option<u32>,
+                           air: Option<&haze::SurfaceAir>) -> Option<atmosphere::Pixel> {
+        let id = self.view.frame.id;
+        if fields.len() != sample_count(id) { return None; }
+        let one = f(1.0);
+        let zero = f(0.0);
+        let mut colour = gray(zero);
+        let mut trans = one;
+        let mut depth = f(atmosphere::FAR);
+        if let Some(q) = self.trace(ray,pixel,trans) {
+            let surface = match self.resolved_weather(q,params,fields,catalogue,variant,air) {
+                Some(a) => a, None => return None,
+            };
+            colour = add(colour,scale(surface,trans*q.coverage));
+            trans = trans*(one-q.coverage);
+            depth = q.coverage.simd_gt(f(0.5)).select(q.hit.t,depth);
+        }
+        let light = frame.lamps[id];
+        colour = haze::limb(id,bounds::broadcast(self.local),ray,colour,trans,
+            light.key,light.rim,physical,false,dynamic);
+        if trans.simd_gt(zero).any() {
+            colour = add(colour,scale(v(input[0],input[1],input[2]),trans));
+        }
+        Some(atmosphere::Pixel {rgb:colour,depth,trans,dust:input[3]})
+    }
+
+    pub fn single(&self, frame: &atmosphere::Frame, tables: &atmosphere::Tables,
+                  x: i32, y: i32, input: &[F;5], params: &[u32;20], fields: &[F],
+                  catalogue: Option<&height::Catalog>, weather: Option<&atmosphere::Weather>,
+                  physical: bool, variant: Option<u32>) -> Option<[F;6]> {
+        let id = self.view.frame.id;
+        let (ray,pixel) = frame.camera.ray(x,y);
+        let air = weather.and_then(|w| w.surface_air(id,frame.camera.view.time));
+        let sample = self.exposed_weather(frame,ray,pixel,input,params,fields,catalogue,
+            weather.is_some(),physical,variant,air.as_ref())?;
+        let atmosphere::Pixel {rgb:colour,depth,trans,dust} = sample;
+        let one = f(1.0);
+        let zero = f(0.0);
+        let lit = depth.simd_lt(f(atmosphere::FAR)).select(one,dust);
+        let illuminated = if frame.camera.near == id as i32 {input[4]} else {zero};
+        let result = frame.air_with(tables,id,ray,depth,pixel,colour,lit,illuminated,weather);
+        Some([result.x,result.y,result.z,depth,trans,dust])
+    }
+}
+
+// Glacia without an archive. The simplex face and ribbon passes use the
+// same frame as the height solver, including each stratum's phase.
+#[derive(Clone,Copy)]
+pub struct Fracture {
+    pub field: F, pub gap: F, pub cone: F, pub filter: F, pub bevel: V,
+}
+
+impl Fracture {
+    pub fn aperture(&self, width: f32) -> F {
+        let w = f(width);
+        let sigma = root(w*w+f(1.49)*sq(self.cone));
+        mix(f(2.785)*w,bell(self.gap/sigma)*(w/sigma),self.filter)
+    }
+}
+
+pub fn fracture(frame: &height::Frame, dp: V, footprint: F, k: usize, salt: u32,
+                modulation: F, slope: bool) -> Fracture {
+    let a = frame.layers[k].chart;
+    let zero = f(0.0);
+    let cone = footprint*f(a.scale);
+    let filter = smooth(0.751,0.084,cone);
+    let mut bevel = gray(zero);
+    if !filter.simd_gt(zero).any() {
+        return Fracture {field:zero,gap:zero,cone,filter:zero,bevel};
+    }
+    let hold = if k == 0 {0.0} else {(frame.layers[k-1].height as f32)*if a.kind >= 9 {0.075} else {1.0}};
+    let q = modulation-f(hold);
+    let u = point(a.axes[0]);
+    let v_axis = point(a.axes[1]);
+    let w = point(a.axes[2]);
+    let p = v(dot(u,dp)+f(a.phase[0])+f(0.391)*q,
+              dot(v_axis,dp)+f(a.phase[1])-f(0.277)*q,
+              dot(w,dp)+f(a.phase[2])+f(0.197)*q);
+    let (local,seed) = fields::lattice(p,U::splat(a.salt.wrapping_add(salt)));
+    let corners = fields::corners(seed,0);
+    let (first,px,py,xy) = corners.lower;
+    let (pz,xz,yz,last) = corners.upper;
+    let V {x,y,z} = local;
+    let e = x.simd_gt(y).select(x.simd_gt(z).select(px,pz),y.simd_gt(z).select(py,pz));
+    let g = x.simd_gt(y).select(y.simd_gt(z).select(xy,xz),x.simd_gt(z).select(xy,yz));
+    let mn = x.simd_min(y).simd_min(z);
+    let mx = x.simd_max(y).simd_max(z);
+    let middle = x+y+z-mx-mn;
+    let b0 = f(1.0)-mx;
+    let b1 = mx-middle;
+    let b2 = middle-mn;
+    let b3 = mn;
+    let factor = |t:F| f(1.0)+f(0.728)*t;
+    let w0 = b0*factor(first);
+    let w1 = b1*factor(e);
+    let w2 = b2*factor(g);
+    let w3 = b3*factor(last);
+    let s0 = w0.simd_max(w1);
+    let s1 = w2.simd_max(w3);
+    let best = s0.simd_max(s1);
+    let second = s0.simd_min(s1).simd_max(w0.simd_min(w1).simd_max(w2.simd_min(w3)));
+    if slope {
+        let sign = |a:F| a.simd_lt(best).select(a.simd_lt(second).select(zero,f(-1.0)),f(1.0));
+        let d0 = sign(w0)*factor(first);
+        let d1 = sign(w1)*factor(e);
+        let d2 = sign(w2)*factor(g);
+        let d3 = sign(w3)*factor(last);
+        let rank = |a:F| a.simd_lt(mx).select(a.simd_gt(mn).select(d2-d1,d3-d2),d1-d0);
+        let gradient = add(add(scale(u,rank(x)),scale(v_axis,rank(y))),scale(w,rank(z)));
+        bevel = scale(gradient,f(a.wavelength)*filter);
+    }
+    Fracture {field:(b0*first+b1*e+b2*g+b3*last)*filter,gap:best-second,cone,filter,bevel}
+}
+
+#[derive(Clone,Copy)]
+pub struct Lineae {
+    pub damage: F, pub rim: F, pub stain: F, pub open: F, pub rise: V,
+}
+
+pub fn lineae(frame: &height::Frame, n: V, footprint: F, wear: F, joint: F) -> Lineae {
+    let zero = f(0.0);
+    let one = f(1.0);
+    let mut out = Lineae {damage:zero,rim:zero,stain:zero,open:zero,rise:gray(zero)};
+    let families: [(usize,f32,f32,f32,f32,f32,f32,f32);5] = [
+        (0,103.0,3901.0,1277.0,321.0,148.0,1.0,1.05),
+        (2,78.0,2530.0,810.0,1411.0,-79.0,0.97,0.71),
+        (5,48.0,2310.0,883.0,-514.0,54.0,0.96,0.99),
+        (9,21.0,1693.0,442.0,612.0,-29.0,0.92,0.59),
+        (12,36.0,1710.0,670.0,-310.0,35.0,0.82,0.91),
+    ];
+    for (k,width,interval,run,phase,bow,weight,iron) in families {
+        let layer = frame.layers[k].chart;
+        let km = f(layer.wavelength*(11000000.0*0.001));
+        let pole = point(layer.axes[0]);
+        let along = point(layer.axes[1]);
+        let v = dot(n,along)*km;
+        let w = dot(n,point(layer.axes[2]))*km;
+        let bend = if k%2 == 1 {-0.169} else {0.226};
+        let u = dot(n,pole)*km+f(phase)+v*w*f(bend/11000.0);
+        let i = (u/f(interval)+f(0.5)).floor();
+        let seed = i.cast::<i32>().cast::<u32>()*U::splat(1720413743)+U::splat(0x43f379ab+12389891*(k as u32));
+        let a = fields::corner(seed);
+        let b = fields::corner(seed+U::splat(1136930381));
+        let spectral = (v+f(0.81)*b*w)/f(run)*(one+f(0.473)*a)+f(4.839)*a;
+        let tide = spectral*f(0.2941)+f(0.32)*b;
+        let slow = tide-tide.floor();
+        let heave = sq(slow*(one-slow))*f(16.0)-f(0.433);
+        let lobe = spectral-spectral.floor();
+        let cycle = f(4.0)*lobe*(one-lobe)-f(0.64);
+        let sag = w*(f(0.021)*a+f(0.009)*w*f(1.0/11000.0))+f(0.063*interval)*heave;
+        let offset = u-(i+f(0.212)*a)*f(interval)+sag+f(bow)*cycle*(f(0.84)+f(0.42)*b);
+        let beam = f(width)*(f(0.873)+f(0.398)*a);
+        let tapered = smooth(0.471*interval,0.286*interval,(u-i*f(interval)).abs());
+        let broken = smooth(-0.148,0.29,f(0.42)*wear+f(0.13)*b+f(0.238)*joint+f(0.45)*heave+f(0.082));
+        let spread = footprint*f(0.001)*f(0.528);
+        let e = f(weight)*tapered*broken;
+        let dist = (offset+f(0.187)*beam*joint+f(0.082)*beam*wear).abs();
+        let margin = beam*(f(0.85)+f(0.252)*b+f(0.337)*joint+f(0.234)*heave);
+        let stripe = |shift:F, half:F| {
+            let blur = root(sq(half)+sq(spread));
+            bell((dist-shift)/blur)*(half/blur)*e
+        };
+        let stain = stripe(zero,beam*f(1.72));
+        let rim = stripe(margin*f(0.93),beam*f(0.21));
+        let split = stripe(zero,beam*f(0.194));
+        let suture = stripe(margin*f(0.296),beam*f(0.094));
+        out.damage = out.damage.simd_max(stain+f(0.34)*rim);
+        out.open = out.open.simd_max(split);
+        out.rim = out.rim.simd_max(rim+f(0.51)*suture);
+        out.stain = out.stain.simd_max((stain-f(0.37)*rim-f(0.31)*split)*sat(f(iron)-f(0.436)*b));
+        let flank = (dist-f(0.93)*margin)/(f(0.21)*beam+spread);
+        let shear = offset.simd_gt(zero).select(one,-one)*flank*rim;
+        let slope = add(pole,scale(along,(f(4.0)-f(8.0)*lobe)*f(bow)/f(run)));
+        out.rise = add(out.rise,scale(slope,f(-0.068*layer.wavelength)*shear));
+    }
+    out
+}
+
+// Glacia's six powder strata use the preceding visible octave to distort
+// the next one. Keep the whole packet for each visible wavelength.
+#[derive(Clone,Copy)]
+pub struct Powder {
+    pub rise: V, pub scale: F, pub stain: F, pub brine: F, pub crest: F,
+}
+
+pub fn glacier_powder(frame: &height::Frame, dp: V, footprint: F) -> Powder {
+    let zero = f(0.0);
+    let mut powder = Powder {rise:gray(zero),scale:zero,stain:zero,brine:zero,crest:zero};
+    let mut drift = zero;
+    for j in [5usize,7,9,11,13,15] {
+        if !footprint.simd_lt(f(frame.layers[j].chart.wavelength)).any() {break;}
+        let crush = height::mineral(frame,dp,footprint,j,0xf142c105,f(0.57)*drift);
+        let local = crush.value;
+        let width = if j<8 {0.026} else {0.043};
+        let edge = fracture(frame,dp,footprint,j,0x665a99b,f(0.51)*drift+f(0.176)*local,false);
+        let streak = edge.aperture(0.72*width);
+        let taper = smooth(0.498,0.087,crush.cone);
+        let response = f(2.0)*sat(f(0.5)+f(6.0)*local)-f(1.0);
+        powder.rise = add(powder.rise,scale(crush.rise,(f(0.037)-f(0.068)*response)*taper));
+        let weight = crush.weight;
+        let salt = smooth(-0.459,0.318,local+f(0.29)*edge.field);
+        powder.brine = powder.brine.simd_max(streak*weight*salt);
+        let x = local+(f(0.151)+f(0.074)*drift);
+        let r = f(0.078);
+        let blur = root(sq(r)+sq(crush.cone)*(f(0.18)+f(0.13)*dot(crush.rise,crush.rise)));
+        let burn = mix(f(1.81)*r,bell(x/blur)*(r/blur),weight);
+        powder.stain = powder.stain.simd_max(sq(burn)*weight);
+        powder.scale = powder.scale+(f(0.371)*local+(f(0.117)-local.abs()*f(0.37)))*weight;
+        powder.crest = powder.crest+burn*(f(0.42)*weight);
+        drift = local;
+    }
+    powder
+}
+
+// Shelf seams use linear barycentric interpolation within the four
+// corners of a single tetrahedron. Phase subtraction precedes projection.
+fn ice_joint(frame: &height::Frame, dp: V, k: usize) -> F {
+    let a = frame.layers[k].chart;
+    let q = frame.layers[k-1].height as f32;
+    let p = v(f(a.phase[0]-0.391*q)+dot(point(a.axes[0]),dp),
+              f(a.phase[1]+0.277*q)+dot(point(a.axes[1]),dp),
+              f(a.phase[2]-0.197*q)+dot(point(a.axes[2]),dp));
+    let (V {x,y,z},seed) = fields::lattice(p,U::splat(a.salt.wrapping_add(0x3c517df9)));
+    let table = fields::corners(seed,0);
+    let (start,px,py,xy) = table.lower;
+    let (pz,xz,yz,end) = table.upper;
+    let first = x.simd_gt(y).select(x.simd_gt(z).select(px,pz),y.simd_gt(z).select(py,pz));
+    let second = x.simd_gt(y).select(y.simd_gt(z).select(xy,xz),x.simd_gt(z).select(xy,yz));
+    let low = x.simd_min(y).simd_min(z);
+    let high = x.simd_max(y).simd_max(z);
+    let center = x+y+z-high-low;
+    start+(first-start)*high+(second-first)*center+(end-second)*low
+}
+
+#[derive(Clone,Copy)]
+pub struct Fissures {
+    pub field: F, pub crack: F, pub bevel: F, pub plumes: F, pub texture: F, pub crystals: F,
+}
+
+pub fn ice_fissures(frame: &height::Frame, dp: V, footprint: F, grain: F, fine: F,
+                    sediment: F, vein: F, lamina: F, ridges: F) -> Fissures {
+    let z = f(0.0);
+    let mut g = Fissures {field:z,crack:z,bevel:z,plumes:z,texture:z,crystals:z};
+    if !footprint.simd_lt(f(1300.0)).any() {return g;}
+    let stress = smooth(-0.42,0.61,grain+f(0.92)*sediment+f(0.33)*vein+f(0.64)*lamina);
+    let mut fissure = |j:usize,distortion:F,width:f32,gain:f32| {
+        let x = ice_joint(frame,dp,j)+distortion+f(0.029)*grain+f(0.012)*fine;
+        let projected = footprint*f(frame.layers[j].chart.scale);
+        let filter = smooth(0.74,0.067,projected);
+        let margin = f(width)*(f(1.0)+f(0.51)*sediment+f(0.31)*grain);
+        let local = f(0.003).simd_max(margin);
+        let cone = local+projected*f(1.1);
+        let distance = x.abs()/f(0.001).simd_max(cone);
+        let intensity = (local/cone)*filter*f(gain)*(f(0.27)+f(0.73)*stress);
+        let channel = bell(distance);
+        let edge = bell((distance-f(1.42))*f(2.34));
+        g.crack = g.crack.simd_max(channel*intensity);
+        g.bevel = g.bevel.simd_max(edge*intensity);
+        x*filter
+    };
+    g.field = f(0.4)*fissure(6,f(0.058)*ridges,0.011,0.34);
+    if footprint.simd_lt(f(99.2)).any() {
+        let shelf = fissure(8,f(0.375)*g.field,0.014,0.66);
+        g.field = g.field+f(0.6)*shelf;
+        if footprint.simd_lt(f(5.6)).any() {
+            g.plumes = fissure(10,f(0.092)*shelf,0.013,0.88);
+            if footprint.simd_lt(f(0.32)).any() {
+                g.texture = fissure(12,f(0.073)*g.plumes,0.016,0.62);
+                if footprint.simd_lt(f(0.012)).any() {
+                    let mut a = frame.layers[14].chart;
+                    a.kind = 0;
+                    a.salt = a.salt.wrapping_add(0x3c517df9);
+                    a.valid = false;
+                    let sample = fields::project(&a,dp,f(-(frame.layers[13].height as f32)),z);
+                    g.crystals = sample.h*smooth(0.012,0.002,footprint);
+                }
+            }
+        }
+    }
+    g
+}
+
+// Light transmitted through the firn reaches another point on the
+// displaced bed. Its shadow query uses the new footprint and bed contact.
+#[inline(never)]
+fn ice_return<Q: FnMut(Contact)->(F,F,F)>(view: &height::Camera, contact: Contact,
+    shade: Shading, normal: V, key: V, sheet: surface::IceSheet,
+    powder: F, shadow: &mut Q) -> (F,F) {
+    let m = shade.material;
+    let hit = shade.hit;
+    let z = f(0.0);
+    let s = sheet;
+    let porosity = sat(f(0.41)+f(0.293)*s.fracture+f(0.238)*powder+f(0.171)*m.grain
+        +f(0.221)*s.frost-f(0.312)*s.pressure);
+    let compression = sat(f(0.781)*s.bare+f(0.343)*s.brine+f(0.152)*s.occluded);
+    let porosity = porosity*(f(1.0)-f(0.793)*compression);
+    let rate = f(0.064)+f(1.37)*sq(porosity)+f(0.473)*s.crack;
+    let radius = f(1.0)/(f(0.173)+rate);
+    let filter = smooth(2.84,0.37,m.footprint/radius)*smooth(0.97,0.61,s.snow)*m.terminator;
+    let flux = m.visibility*sat(f(0.28)+f(0.72)*dot(normal,key));
+    if !filter.simd_gt(z).any() {return (flux,z);}
+    let inward = v(-key.x,-key.y,-key.z);
+    let s0 = surface::inward(inward,normal);
+    let along = sub(s0,scale(hit.up,dot(hit.up,s0)));
+    let dp = sub(contact.hit.dp,scale(along,radius));
+    let area = m.footprint.simd_max(f(0.184)*radius);
+    let reach = (hit.t*f(1.0e6)).simd_max(root(dot(dp,dp)));
+    let floor = height::uniform(&view.frame);
+    let sample = height::contact(&view.frame,dp,reach,area,f(1.36),&floor,true);
+    let up = norm(add(view.up,scale(dp,f(1.0/view.radius))));
+    let slope = sub(sample.gradient,scale(up,dot(sample.gradient,up)));
+    let face = norm(sub(up,slope));
+    let mut other = contact;
+    other.hit.field.bed = sample.bed;
+    other.hit.field.geology.height_variance = z;
+    other.hit.dp = dp;
+    other.hit.up = up;
+    other.hit.t = (area/f(view.projection))*f(1.0e-6);
+    other.hit.alpha = filter*contact.hit.alpha;
+    other.coverage = other.hit.alpha;
+    let (vis,_,bounce) = shadow(other);
+    let side = sat(f(0.19)+f(0.81)*dot(face,key));
+    let back = sat(side*vis+f(0.147)*bounce);
+    let returned = mix(flux,back,filter);
+    let s1 = surface::inward(inward,face);
+    let contrast = dot(along,sub(s1,s0))/(dot(along,along)+f(0.127));
+    let gain = f(1.0)/(f(0.287)+sq(f(1.0)+contrast));
+    let prism = filter*sat(f(0.89)-f(0.72)*porosity)*(f(0.19)+f(0.79)*returned)*(gain-f(0.777));
+    (returned,prism)
+}
+
+// Probe the same three tangent reaches as the terrain renderer. This
+// is only visible for a grazing reflection within 36 m of the camera.
+#[inline(never)]
+fn ice_reflection(view: &height::Camera, contact: Contact, shade: Shading, ng: V,
+                  key: V, ray: V, sigma: F, snow: F, sky: V) -> Option<V> {
+    let m = shade.material;
+    let hit = shade.hit;
+    let up = hit.up;
+    let z = f(0.0);
+    let one = f(1.0);
+    let t = hit.t*f(1.0e6);
+    let angle = dot(up,ray);
+    let grazing = one-sat(-dot(hit.ray,ng));
+    let fresnel = f(0.018)+f(0.982)*sq(sq(grazing))*grazing;
+    let trace = smooth(36.0,6.0,t)*smooth(0.46,0.10,angle)*smooth(0.83,0.39,snow)
+        *smooth(0.07,0.18,fresnel);
+    if !trace.simd_gt(z).any() {return None;}
+    let tangent = sub(ray,scale(up,angle));
+    let floor = height::uniform(&view.frame);
+    let mut covered = z;
+    for distance in [6.0f32,127.0,3100.0] {
+        let reach = f(distance);
+        let curvature = f(0.5*distance*distance)*(one-sq(angle))/f(view.radius);
+        let dp = sub(add(contact.hit.dp,scale(tangent,reach)),scale(up,curvature));
+        let footprint = reach*sigma+m.footprint;
+        let object = height::bed(&view.frame,dp,root(dot(dp,dp)),footprint,&floor);
+        let gap = (object+f(view.frame.surface as f32)-m.h-curvature)/reach-angle;
+        covered = covered.simd_max(smooth(-1.0,1.0,gap/sigma));
+    }
+    let incidence = sat(dot(ng,key));
+    let ridge = scale(blend(vec3(0.076,0.153,0.232),vec3(0.31,0.483,0.607),sat(incidence+f(0.2))),
+                      f(0.13)+f(0.87)*m.terminator);
+    let environment = v(root(sky.x),root(sky.y),root(sky.z));
+    let dome = surface::ice_dome(ray,up,m.terminator,key);
+    let reflection = blend(dome,environment,smooth(-0.12,0.227,angle));
+    Some(blend(reflection,ridge,covered*trace))
+}
+
+// Glacia without an archive or a local vent field.
+impl Survey {
+    pub fn dry_ice(&self, contact: Contact, shade: Shading, weather: Option<surface::IceWeather>,
+                    sky: surface::IceSky, orbital: bool) -> V {
+        self.ice_weather(contact,shade,weather,sky,orbital,None)
+    }
+
+    pub fn ice_weather(&self, contact: Contact, shade: Shading, weather: Option<surface::IceWeather>,
+                       sky: surface::IceSky, orbital: bool, air: Option<&haze::SurfaceAir>) -> V {
+        self.dry_ice_with_shadow(contact,shade,weather,sky,orbital,air,|_| (f(1.0),f(1.0),f(0.0)))
+    }
+
+    pub fn dry_ice_with_shadow<Q>(&self, contact: Contact, shade: Shading, weather: Option<surface::IceWeather>,
+                                  sky: surface::IceSky, orbital: bool, air: Option<&haze::SurfaceAir>,
+                                  shadow: Q) -> V
+    where Q: FnMut(Contact)->(F,F,F) {
+        self.ice_illuminated(contact,shade,weather,sky,orbital,air,None,shadow)
+    }
+
+    pub fn ice_illuminated<Q>(&self, contact: Contact, shade: Shading, weather: Option<surface::IceWeather>,
+                                  mut sky: surface::IceSky, orbital: bool, air: Option<&haze::SurfaceAir>,
+                                  receiving: Option<&haze::GlacialLight<'_>>, mut shadow: Q) -> V
+    where Q: FnMut(Contact)->(F,F,F) {
+        let view = &self.view.frame;
+        let dp = contact.hit.dp;
+        let field = contact.hit.field.geology;
+        let hit = shade.hit;
+        let m = shade.material;
+        let width = m.footprint;
+        let z = f(0.0);
+        let continent = height::mineral(view,dp,width,0,0,z);
+        let shelf = height::mineral(view,dp,width,1,0,continent.value);
+        let joint = height::mineral(view,dp,width,2,0xa2878f3,f(0.53)*shelf.value);
+        let boundary = fracture(view,dp,width,1,0x43f379ab,f(0.93)*continent.value,false);
+        let radial = fracture(view,dp,width,0,0x7613a63,f(0.23)*shelf.value,false);
+        let track = lineae(view,hit.up,width,shelf.value,joint.value);
+        let split = mix(field.vein,field.vein.simd_max(m.vein_node),m.vein_weight);
+        let concentration = smooth(-0.33,0.49,f(0.69)*continent.value+joint.value+f(0.18)*m.grain+f(0.67)*boundary.field);
+        let brackish = smooth(0.012,0.28,-field.crust);
+        let high_ice = smooth(0.025,0.255,field.crust);
+        let stress = boundary.aperture(0.017)*concentration+f(0.39)*brackish;
+        let rime = bell((boundary.gap-f(0.062))/(f(0.014)+boundary.cone))*boundary.filter*concentration+f(0.41)*high_ice;
+        let band = smooth(0.07,0.42,joint.value+f(0.18)*shelf.value)*joint.weight;
+        let chaos = radial.aperture(0.013)*(f(0.44)+f(0.61)*concentration);
+        let pressure = sat(f(0.784)*stress+f(0.368)*band+f(0.57)*chaos);
+        let age = sat(f(0.49)+f(0.66)*continent.value+f(0.26)*joint.value);
+        let q = field.residual;
+        let undercut = sat(f(-2.87)*q.x)+f(0.58)*sat(f(-2.71)*q.y)+f(0.41)*sat(f(-3.39)*q.z);
+        let heave = sat(f(5.41)*q.x)+f(0.47)*sat(f(3.21)*q.y)+f(0.32)*sat(f(3.96)*q.z);
+        let split_ice = sat(undercut*(f(0.21)+f(0.43)*chaos+f(0.41)*track.damage));
+        let clean = sat(heave*(f(0.28)+f(0.47)*track.damage+f(0.29)*chaos));
+        let pressure = sat(pressure+f(0.61)*track.damage+f(0.27)*track.open+f(0.26)*split_ice);
+        let ng = norm(add(m.ng,sub(scale(hit.up,dot(hit.up,track.rise)),track.rise)));
+        let occluded = sat(f(0.43)*stress+f(0.62)*chaos+f(0.45)*band+f(0.72)*split);
+        let powder = glacier_powder(view,dp,width);
+        let tilt = sub(scale(hit.up,dot(hit.up,powder.rise)),powder.rise);
+        let ng = norm(add(ng,scale(tilt,f(0.83)+f(0.84)*split)));
+        let hue = sat(f(0.47)+f(0.371)*powder.scale+f(0.26)*m.lamina-f(0.41)*age+f(0.15)*powder.crest);
+        let seams = ice_fissures(view,dp,width,m.grain,hit.fine,hit.sediment,field.vein,m.lamina,field.ridges);
+        let mut crack = seams.crack;
+        let mut bevel = seams.bevel;
+        let brine = powder.brine;
+        let frost = sat(f(0.49)+f(0.156)*m.grain+f(0.145)*hit.sediment+f(0.076)*hit.fine+f(0.114)*seams.plumes);
+        let striae = f(0.20)*m.lamina+f(0.109)*seams.texture+f(0.116)*seams.crystals;
+        let bank = smooth(6340.0,9420.0,m.h+f(340.0)*field.ridges+f(690.0)*hit.up.y.abs());
+        let fracture = sat(f(0.83)*crack+f(0.43)*split+f(0.49)*hit.rock+f(0.144)*m.lamina
+            +f(0.29)*pressure+f(0.277)*brine);
+        let polar = smooth(0.353,0.789,hit.up.y.abs()+f(0.241)*continent.value+f(0.087)*joint.value);
+        let region = smooth(-0.542,0.359,continent.value+f(0.281)*shelf.value+f(0.134)*joint.value);
+        let deposit = f(0.649)+f(0.317)*bank+f(0.12)*seams.field+f(0.20)*seams.plumes+f(0.162)*m.grain
+            -f(0.31)*pressure+f(0.08)*rime+f(0.238)*powder.scale-f(0.124)*brine
+            -f(0.434)*m.slope-f(0.539)*fracture-f(0.16)*hit.rock+striae;
+        let deposit = deposit+f(0.192)*polar+f(0.186)*region-f(0.083)+f(0.24)*track.rim
+            -f(0.387)*track.damage-f(0.226)*track.open;
+        let deep = smooth(-0.32,0.374,-field.crust+f(0.31)*field.ridges+f(0.218)*hit.sediment);
+        let scour = smooth(0.156,0.779,m.slope+f(0.31)*pressure+f(0.17)*brine);
+        let bare = sat(f(0.86)*deep+f(0.39)*scour+f(0.44)*brine+f(0.31)*crack-f(0.14)*bank);
+        let mut deposit = deposit+f(0.94)*(f(0.273)-f(0.737)*bare+f(0.123)*deposit-f(0.137)*scour+f(0.158)*polar);
+        if let Some(cell) = weather {
+            let powder = smooth(2.0,26.0,cell.snow);
+            let scour = sat((f(0.38)*cell.stress+f(0.72)*cell.pressure)*track.damage);
+            let rift = cell.aperture*sat(f(0.79)*fracture+f(0.54)*brine+f(0.81)*track.open);
+            let layer = (f(0.078)+f(0.317)*powder)*(f(1.0)-f(0.897)*m.slope);
+            deposit = deposit+layer-f(0.276)*scour-f(0.397)*rift;
+            crack = crack.simd_max(f(0.574)*rift);
+            bevel = bevel.simd_max(f(0.238)*rift);
+        }
+        let ablation = smooth(0.274,0.759,chaos+f(0.16)*brine+f(0.109)*m.grain);
+        let deposit = deposit-f(0.398)*split_ice+f(0.171)*clean-f(0.33)*ablation;
+        let brine = sat(brine+f(0.51)*split_ice-f(0.19)*clean);
+        let fracture = sat(fracture+f(0.44)*split_ice);
+        let drift = bed_face(field.joints,hit.ray,ng,width,0.0037);
+        let stripping = sat(f(0.279)+scour*f(0.37)+f(0.419)*bare+f(0.317)*pressure);
+        let deposit = deposit-drift.relief*(f(0.162)+f(0.218)*stripping)-drift.edge*f(0.044);
+        let snow = smooth(0.105,0.857,f(0.5)+(deposit-f(0.579))/root(f(1.0)+f(1.88)*hit.pigment_variance));
+        let sheet = surface::IceSheet {stress,rime,chaos,pressure,damage:track.damage,open:track.open,
+            stain:track.stain,rim:track.rim,split_ice,clean,occluded,age,salt:band,hue,frost,striae,fracture,
+            polar,bare,snow,brine,crack,bevel};
+        let reflected = sub(hit.ray,scale(ng,f(2.0)*dot(hit.ray,ng)));
+        let sigma = f(0.047)+f(0.186)*m.rough+f(0.084)*fracture;
+        if orbital {
+            let remote = self.incoming(shade,ng,reflected,sigma,air);
+            sky.ambient = remote.ambient;
+            sky.environment = remote.environment;
+            sky.direct = remote.direct;
+        }
+        // The narrowest scattering rate gives the greatest radius.
+        // Both local tests are zero outside these physical supports.
+        if width.simd_lt(f(2.84/(0.173+0.064))).any() || (hit.t*f(1.0e6)).simd_lt(f(36.0)).any() {
+            let (returned,prism) = ice_return(&self.view,contact,shade,ng,self.lamps.key,
+                sheet,powder.scale,&mut shadow);
+            let reflection = ice_reflection(&self.view,contact,shade,ng,self.lamps.key,reflected,
+                sigma,snow,sky.environment);
+            surface::glacia_illuminated(self.lamps,hit,m,sheet,weather,sky,ng,powder.scale,
+                powder.stain,powder.crest,seams.crystals,returned,prism,reflection,receiving)
+        } else {
+            let flux=m.visibility*sat(f(0.28)+f(0.72)*dot(ng,self.lamps.key));
+            surface::glacia_illuminated(self.lamps,hit,m,sheet,weather,sky,ng,powder.scale,
+                powder.stain,powder.crest,seams.crystals,flux,f(0.0),None,receiving)
+        }
+    }
+}
+
+// Pelagos reflected sunlight at an airless Cinder contact. Preserve both
+// the incidence of the geometric normal and the corrected shading normal.
+fn lunar_normal(shade: Shading, bump: V) -> V {
+    let n = shade.hit.up;
+    norm(add(shade.material.ng,scale(sub(scale(n,dot(n,bump)),bump),f(0.991)+f(0.79)*sat(shade.hit.rock))))
+}
+
+fn lunar_receiver(shade: Shading, mut ng: V, mut rough: F, integrated: F) -> (V,F) {
+    let m = shade.material;
+    let hit = shade.hit;
+    let d = hit.ray;
+    if integrated.simd_gt(f(0.0)).any() {
+        let plinth = vec3(-0.36062477230608236,0.2449032003160807,0.8999845532419587);
+        let tangent = sub(ng,scale(plinth,dot(ng,plinth)));
+        rough = rough+sat(dot(tangent,tangent))*integrated;
+        ng = select(integrated.simd_gt(f(0.0)),norm(blend(ng,plinth,integrated)),ng);
+    }
+    let incidence = (-dot(m.ng,d)).simd_max(f(0.0));
+    let loss = incidence+dot(ng,d);
+    let limit = f(31.0/64.0)*incidence;
+    let turn = loss.simd_gt(limit)&integrated.simd_lt(f(1.0));
+    if turn.any() {
+        let excess = sq((loss-limit).simd_max(f(0.0))/loss.simd_max(f(0.000001)))*loss;
+        let corrected = sub(ng,scale(d,excess*(f(1.0)-integrated)));
+        let support = dot(corrected,corrected);
+        let adjusted = scale(corrected,f(1.0)/root(support.simd_max(f(0.000001))));
+        ng = select(turn,select(support.simd_gt(f(0.000001)),adjusted,m.ng),ng);
+    }
+    (ng,rough)
+}
+
+type D = [f64;3];
+const PELAGOS: D = [-12.0,-13.0,12.0];
+fn dot_d(a:D,b:D) -> f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn plus_d(a:D,b:D) -> D {[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
+fn scale_d(a:D,s:f64) -> D {[a[0]*s,a[1]*s,a[2]*s]}
+fn single_d(a:D) -> V {vec3(a[0] as f32,a[1] as f32,a[2] as f32)}
+fn disk() -> V {single_d(scale_d(PELAGOS,1.0/(dot_d(PELAGOS,PELAGOS)+1.0e-40).sqrt()))}
+
+#[derive(Clone,Copy)]
+struct Sum {
+    centre: D, direction: D, energy: D, gradient: D, sum: f64,
+}
+
+impl Sum {
+    fn add(&mut self, site: D, normal: D, area: f64, length: f64, light: D) {
+        let d = scale_d(site,1.0/length);
+        let facing = (-dot_d(normal,d)).max(0.0);
+        if facing <= 0.0 {return;}
+        let measure = area/(length*length);
+        let weight = dot_d(light,[0.213,0.715,0.072])*measure;
+        let rise = plus_d(normal,scale_d(d,3.0*facing));
+        self.gradient = plus_d(self.gradient,scale_d(rise,weight/length));
+        self.centre = plus_d(self.centre,scale_d(site,weight*facing));
+        self.direction = plus_d(self.direction,scale_d(d,weight*facing));
+        self.energy = plus_d(self.energy,scale_d(light,measure*facing));
+        self.sum += weight*facing;
+    }
+
+    fn project(&self) -> [f32;11] {
+        if self.sum < 1.0e-15 {return [-12.0,-13.0,12.0,0.0,0.0,0.0,0.0,0.0,0.0,0.04,0.0];}
+        let inv = 1.0/self.sum;
+        let d = scale_d(self.direction,inv);
+        let variance = (0.5*(1.0-dot_d(d,d))).max(0.000025);
+        let mut slope = scale_d(self.gradient,inv);
+        let length = dot_d(slope,slope).sqrt();
+        if length>0.48 {slope = scale_d(slope,0.48/length);}
+        let c = scale_d(self.centre,inv);
+        let e = self.energy;
+        [c[0] as f32,c[1] as f32,c[2] as f32,e[0] as f32,e[1] as f32,e[2] as f32,
+            slope[0] as f32,slope[1] as f32,slope[2] as f32,(1.81*variance.sqrt()) as f32,self.sum as f32]
+    }
+}
+
+#[derive(Clone,Copy)]
+pub struct Glow { pub sectors: [[f32;11];9] }
+
+impl Glow {
+    // Geometry is immutable. Evaluate weather and the double-precision
+    // energy moments anew for each nominal camera time.
+    pub fn legacy(tables: &atmosphere::Tables, seconds: f32, geometry: &[u8], rays: &[u8]) -> Option<Glow> {
+        Self::integrate(tables,seconds as f64,seconds as f64,0.0,atmosphere::fixed(),None,geometry,rays)
+    }
+
+    fn integrate(tables: &atmosphere::Tables, seconds: f64, date: f64, offset: f64,
+                 mode: atmosphere::Mode, history: Option<haze::History>,
+                 geometry: &[u8], rays: &[u8]) -> Option<Glow> {
+        if geometry.len()!=512*112 || rays.len()!=32*7*16*4 {return None;}
+        let word = |data:&[u8],k:usize| u32::from_le_bytes([data[k],data[k+1],data[k+2],data[k+3]]);
+        let double = |k:usize| f64::from_bits((word(geometry,k) as u64)|((word(geometry,k+4) as u64)<<32));
+        let vector = |k:usize| [double(k),double(k+8),double(k+16)];
+        let pair = if mode.solar {crate::sun::sample_solar(0,date,mode.compact,mode.solar_limb)}
+                   else {crate::sun::legacy()};
+        let lamps = atmosphere::lights(pair,mode);
+        let zero = f(0.0);
+        let weather = haze::Pelagos::new([12.0,13.0,-12.0],seconds,lamps,gray(zero),gray(zero),0.0);
+        let flux = [pair.main_flux as f32,pair.amber_flux as f32];
+        let mut moving = None;
+        if let Some(h) = history {
+            moving = Some(haze::Ocean::new(&weather,h,seconds,offset,&tables.sea,flux));
+        }
+        let mut transit = None;
+        if mode.air_transit && mode.solar && mode.travelling {
+            let frame = atmosphere::transit_frame(date,mode.compact,mode.solar_limb);
+            if frame.key.count>0 || frame.rim.count>0 {transit = Some(frame);}
+        }
+        let remote = match &transit {
+            Some(frame)=>Some(haze::Transit {map:&tables.remote,frame}),
+            None=>None,
+        };
+        let mut sums = [Sum {centre:[0.0;3],direction:[0.0;3],energy:[0.0;3],gradient:[0.0;3],sum:0.0};9];
+        for packet in 0..32 {
+            let at = |i:usize| F::from_array(core::array::from_fn(|j|
+                f32::from_bits(word(rays,(packet*7+i)*64+j*4))));
+            let d = v(at(0),at(1),at(2));
+            // Solar motion changes both sources at the same fixed facets.
+            // Compute their slope distribution before rounding to ray precision.
+            let incident = if mode.solar {
+                let mut channels = [[0.0f32;16];3];
+                for j in 0..16 {
+                    let k = (packet*16+j)*112;
+                    let view = scale_d(vector(k), -(1.0/double(k+80)));
+                    let n = vector(k+24);
+                    let albedo = vector(k+48);
+                    let water = double(k+96);
+                    let illuminate = |source:D,tint:D| {
+                        let cosine = dot_d(n,source).max(0.0);
+                        let glint = glitter(n,view,cosine,source,water);
+                        plus_d(scale_d(albedo,cosine),scale_d(tint,glint))
+                    };
+                    let main = illuminate(pair.key,[0.986,0.958,0.911]);
+                    let amber = illuminate(pair.amber,[1.0,0.61,0.28]);
+                    let energy = plus_d(scale_d(main,pair.main_flux),scale_d(amber,0.112*pair.amber_flux));
+                    for i in 0..3 {channels[i][j] = energy[i].sqrt() as f32;}
+                }
+                v(F::from_array(channels[0]),F::from_array(channels[1]),F::from_array(channels[2]))
+            } else {v(at(4),at(5),at(6))};
+            let light = match &moving {
+                Some(sky)=>sky.apply(d,at(3),f(0.0042),incident,zero,zero,remote.as_ref()),
+                None=>weather.apply_with(&tables.sea,d,at(3),f(0.0042),incident,zero,zero,remote.as_ref()),
+            };
+            let e = mul(light,light);
+            for j in 0..16 {
+                let k = (packet*16+j)*112;
+                let sector = word(geometry,k+104) as usize;
+                if sector>=9 {return None;}
+                let energy = [e.x[j] as f64,e.y[j] as f64,e.z[j] as f64];
+                sums[sector].add(vector(k),vector(k+24),double(k+72),double(k+80),energy);
+            }
+        }
+        Some(Glow {sectors:core::array::from_fn(|j| sums[j].project())})
+    }
+
+    pub fn irradiance(&self, normal: V, up: V, altitude: F) -> (V,V) {
+        let zero = f(0.0);
+        let one = f(1.0);
+        let mut result = gray(zero);
+        let mut moment = gray(zero);
+        let visibility = dot(up,disk());
+        if !visibility.simd_gt(f(-0.411)).any() {return (result,moment);}
+        let observer = scale(up,f(1.42)+altitude*f(1.0e-6));
+        let alignment = sat(dot(normal,up));
+        for q in &self.sectors {
+            let d = norm(sub(vec3(q[0],q[1],q[2]),observer));
+            let elevation = dot(up,d);
+            let projection = dot(normal,d);
+            let width = f(q[9]);
+            let mut projected = projection;
+            if !(elevation.simd_gt(width)&projection.simd_gt(width)).all() {
+                let visible = smooth(-q[9],q[9],elevation);
+                let clamped = projection.simd_max(zero)+f(0.25)*width*sq(sat(one-projection.abs()/width));
+                projected = clamped*mix(visible,one,alignment*smooth(-q[9],q[9],elevation-projection+width));
+            }
+            let weight = projected*(one+dot(vec3(q[6],q[7],q[8]),observer));
+            result = add(result,scale(vec3(q[3],q[4],q[5]),weight));
+            moment = add(moment,scale(d,weight*f(q[10])));
+        }
+        let brightness = dot(result,vec3(0.213,0.715,0.072));
+        let centroid = scale(moment,one/brightness.simd_max(f(1.0e-10)));
+        (scale(result,smooth(-0.411,-0.351,visibility)),centroid)
+    }
+
+    pub fn light(&self, shade: Shading, lamp: surface::CinderLight) -> surface::CinderLight {
+        self.dust_light(shade,gray(f(0.0)),lamp)
+    }
+
+    pub fn dust_light(&self, shade: Shading, bump: V, lamp: surface::CinderLight) -> surface::CinderLight {
+        let normal = lunar_normal(shade,bump);
+        self.receiver_light(shade,lunar_receiver(shade,normal,shade.material.rough,f(0.0)).0,lamp)
+    }
+
+    fn receiver_light(&self, shade: Shading, ng: V, mut lamp: surface::CinderLight) -> surface::CinderLight {
+        let (earth,centroid) = self.irradiance(ng,shade.hit.up,shade.material.h);
+        lamp.earth = earth;
+        lamp.centroid = centroid;
+        lamp
+    }
+
+    pub fn legacy_lamp() -> surface::CinderLight {
+        let one = f(1.0);
+        let zero = f(0.0);
+        let none = gray(zero);
+        let key = unit_d([-0.82f32 as f64,0.34f32 as f64,-0.085f32 as f64]);
+        let amber = unit_d([-0.39f32 as f64,0.20f32 as f64,1.0]);
+        let centre = unit_d(PELAGOS);
+        let shift = plus_d(key,scale_d(centre,-dot_d(centre,key)));
+        let limb = unit_d(plus_d(centre,scale_d(shift,0.273)));
+        surface::CinderLight {open:one,hit:zero,watts:one,through:gray(one),
+            companion_flux:one,companion_cast:one,amber_through:gray(one),amber_axis:single_d(amber),
+            amber_visibility:one,amber_open:one,earth:none,earth_axis:single_d(limb),centroid:none,
+            earth_visibility:one,earth_open:one,neighbors:none}
+    }
+}
+
+// Cinder lies close enough to Pelagos for the parallax across the lunar
+// receiver shell to shift a star into a different part of the atmosphere.
+pub struct LunarPass {
+    pub sources: haze::TransitFrame,
+    pub visibility: [i32;2],
+    planet: V,
+    base: surface::CinderLight,
+}
+
+impl LunarPass {
+    // The date is already in stellar seconds, as in Frame::stellar. The
+    // pass modes select no screen, Pelagos alone, or the compact family.
+    pub fn new(date:f64, mode:atmosphere::Mode, pass:u32) -> LunarPass {
+        let moon = crate::sun::position_solar(2,date,mode.compact);
+        let stars = crate::sun::stars_solar(date);
+        let pair = if mode.solar {crate::sun::apparent(moon,stars,mode.solar_limb)}
+                   else {crate::sun::legacy()};
+        let minus = |a:D,b:D| [a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+        let local = |site:D| scale_d(crate::sun::inverse(moon.local,minus(site,moon.center)),1.0e-6);
+        let earth = local(crate::sun::position_solar(0,date,mode.compact).center);
+        let planet = single_d(earth);
+        let mut sources = haze::TransitFrame {
+            pole:gray(f(0.0)),
+            key:haze::Emitter::new(single_d(local(stars[0])),pair.main_angle as f32),
+            rim:haze::Emitter::new(single_d(local(stars[1])),pair.amber_angle as f32),
+        };
+        let mut base = Glow::legacy_lamp();
+        if mode.solar {
+            base.watts = f(pair.main_flux as f32);
+            base.companion_flux = f(pair.amber_flux as f32);
+            base.amber_axis = single_d(pair.amber);
+            let centre = unit_d(PELAGOS);
+            let shift = minus(pair.key,scale_d(centre,dot_d(centre,pair.key)));
+            base.earth_axis = single_d(unit_d(plus_d(centre,scale_d(shift,0.273))));
+        }
+        let mut visibility = [1i32;2];
+        if mode.solar && mode.travelling && (pass==1 || pass==2) {
+            let classify = |light:D,angle:f64| {
+                let along = dot_d(light,earth);
+                let offset = minus(earth,scale_d(light,along));
+                let transverse = dot_d(offset,offset).sqrt();
+                let span = 1.60+(angle+0.0001)*(along.abs()+1.60);
+                let radius = 10.00779f32 as f64;
+                if along<= -1.60 || transverse>radius+0.13521+span {1}
+                else if along>1.60 && transverse+span<radius {0} else {-1}
+            };
+            visibility = [classify(pair.key,pair.main_angle),classify(pair.amber,pair.amber_angle)];
+            if pass==2 && mode.compact {
+                for id in [1usize,3,4] {
+                    let body = crate::sun::position_solar(id as i32,date,true);
+                    let centre = local(body.center);
+                    if id==1 {
+                        let pole = crate::sun::forward(body.local,unit_d([-0.28,0.94,0.20]));
+                        sources.pole = single_d(crate::sun::inverse(moon.local,pole));
+                    }
+                    let surface = (if id==1 {16.09f32} else if id==3 {14.00772} else {11.00741}) as f64;
+                    let add_body = |beam:&mut haze::Emitter,light:D,seen:&mut i32| {
+                        if *seen==0 {return;}
+                        let along = dot_d(centre,light);
+                        if along<= -1.60 {return;}
+                        let projected = (beam.angle as f64+0.0001)*(along.abs()+1.60);
+                        let width = (if id==1 {35.0} else {surface+0.14})+1.60+projected;
+                        let offset = minus(centre,scale_d(light,along));
+                        let square = dot_d(offset,offset);
+                        if square>width*width {return;}
+                        if along>1.60 && square.sqrt()+(1.60+projected)<surface {
+                            *seen = 0;
+                            beam.count = 0;
+                        } else {
+                            beam.bodies[beam.count] = haze::Occultor {centre:single_d(centre),id};
+                            beam.count += 1;
+                        }
+                    };
+                    add_body(&mut sources.key,pair.key,&mut visibility[0]);
+                    add_body(&mut sources.rim,pair.amber,&mut visibility[1]);
+                }
+                let clip = |beam:&mut haze::Emitter,seen:i32| {
+                    if seen<0 && beam.count>0 {
+                        beam.bodies[beam.count] = haze::Occultor {centre:planet,id:0};
+                        beam.count += 1;
+                    }
+                };
+                clip(&mut sources.key,visibility[0]);
+                clip(&mut sources.rim,visibility[1]);
+            }
+        }
+        LunarPass {sources,visibility,planet,base}
+    }
+
+    fn beam<L>(&self, tables:&atmosphere::Tables, point:V, index:usize, overlap:&L) -> V
+    where L:Fn(F,F,F)->F {
+        let lamp = if index==0 {&self.sources.key} else {&self.sources.rim};
+        if lamp.count>0 {
+            let path = haze::Transit {map:&tables.remote,frame:&self.sources};
+            return path.joint(lamp,point,overlap);
+        }
+        if self.visibility[index]>=0 {return gray(f(self.visibility[index] as f32));}
+        let axis = norm(sub(lamp.position,point));
+        let centre = sub(self.planet,point);
+        let along = dot(centre,axis);
+        let offset = sub(centre,scale(axis,along));
+        let away = root(dot(offset,offset));
+        let a = lamp.angle;
+        let sine = a*(1.0-a*a*(1.0/6.0));
+        let width = f(1.0001)*along.abs()*f(sine);
+        let clear = along.simd_lt(f(0.0))|away.simd_gt(f(10.00779+0.14)+width);
+        if clear.all() {return gray(f(1.0));}
+        let hidden = along.simd_gt(f(0.0))&(away+width).simd_lt(f(10.00779));
+        if hidden.all() {return gray(f(0.0));}
+        let range = root(dot(centre,centre));
+        let inv = f(1.0)/range;
+        let path = haze::orbital(range-f(10.00779),away*inv,along*inv,sine,&tables.remote.charts[0]);
+        select(clear,gray(f(1.0)),select(hidden,gray(f(0.0)),path))
+    }
+
+    // Supply transit::overlap from the native giant transit module. The
+    // terrain chart then contributes visibility, openness and wall return.
+    pub fn illuminate<L>(&self, tables:&atmosphere::Tables, up:V, height:F, overlap:L)
+                         -> surface::CinderLight where L:Fn(F,F,F)->F {
+        let point = scale(up,f(1.42)+height*f(1.0e-6));
+        let mut lamp = self.base;
+        lamp.through = self.beam(tables,point,0,&overlap);
+        lamp.amber_through = self.beam(tables,point,1,&overlap);
+        lamp
+    }
+}
+
+// Native preparation of the fixed-light globe. This runs once when the
+// surface data change. It retains all 512 cap sites, including the strip
+// whose projected area becomes positive for a displaced observer.
+pub struct GlowChart {
+    pub geometry: Vec<u8>,
+    pub rays: Vec<u8>,
+}
+
+fn unit_d(a: D) -> D {scale_d(a,1.0/(dot_d(a,a)+1.0e-40).sqrt())}
+
+fn glitter(normal: D, view: D, solar: f64, source: D, water: f64) -> f64 {
+    if water == 0.0 || solar <= 0.0 {return 0.0;}
+    let e = dot_d(normal,view);
+    if e <= 0.0 {return 0.0;}
+    let half = unit_d(plus_d(view,source));
+    let h = dot_d(normal,half).max(0.0).min(1.0);
+    let y = h*h;
+    if y < 0.44 {return 0.0;}
+    let variance = 0.03116;
+    let shadow = |mu:f64| {
+        let x = mu/(variance*(1.0-mu*mu)).max(1.0e-9).sqrt();
+        if x>1.6 {1.0} else {(3.535*x+2.181*x*x)/(1.0+2.276*x+2.577*x*x)}
+    };
+    let v = 1.0-dot_d(view,half).max(0.0).min(1.0);
+    let fresnel = 0.02037+0.97963*v*v*v*v*v;
+    let density = ((1.0-1.0/y)/variance).exp()/(variance*y*y);
+    water*fresnel*density*shadow(solar)*shadow(e)/(4.0*e).max(0.0001)
+}
+
+impl GlowChart {
+    // The full unstreamed world still includes the lithosphere atlas
+    // and the fixed fan terraces. Pass atlas().datum, including its seams.
+    pub fn legacy(datum: &[u32]) -> Option<GlowChart> {
+        let mut rows = vec![0u32;height::FAN_SIZE];
+        let mut scratch = vec![0i32;height::DRAINAGE_SCRATCH];
+        let plates = height::Plates::legacy(datum)?.with_terraces(&mut rows,&mut scratch)?;
+        Some(GlowChart::new(Some(&plates)))
+    }
+
+    pub fn new(map: Option<&height::Plates>) -> GlowChart {
+        let mut geometry = vec![0u8;512*112];
+        let mut rays = vec![0u8;32*7*64];
+        let launch = unit_d([-0.82f32 as f64,0.34f32 as f64,-0.085f32 as f64]);
+        let disk = unit_d(PELAGOS);
+        let east = unit_d(plus_d(launch,scale_d(disk,-dot_d(disk,launch))));
+        let north = [disk[1]*east[2]-disk[2]*east[1],disk[2]*east[0]-disk[0]*east[2],
+                     disk[0]*east[1]-disk[1]*east[0]];
+        let radius = fields::PLANETS[0][0];
+        let distance = dot_d(PELAGOS,PELAGOS).sqrt();
+        let span = 1.0-(radius-fields::PLANETS[2][0]-0.028)/distance;
+        let area = 2.0*span*radius*radius/512.0;
+        for i in 0..512 {
+            let z = 1.0-span*(i as f64+0.5)/512.0;
+            let r = (1.0-z*z).max(0.0).sqrt();
+            let a = 2.399963229728653*i as f64;
+            let local = plus_d(scale_d(east,a.cos()),scale_d(north,a.sin()));
+            let n = plus_d(scale_d(local,r),scale_d(disk,-z));
+            let at = scale_d(n,11.0);
+            let ground = match map {
+                Some(chart) => height::pelagos_player_ground(at,chart),
+                None => height::player_ground(0,at,None),
+            };
+            let h = ground*1.0e6;
+            let frost = ((n[1].abs()-0.77)*9.4+(h-7900.0)*0.000091).max(0.0).min(1.0);
+            let water = if h<7790.5 {1.0-frost} else {0.0};
+            let colour = if h<7790.5 {[0.019,0.063,0.151]}
+                         else if h>9250.0 {[0.298,0.288,0.256]} else {[0.114,0.223,0.087]};
+            let albedo = plus_d(scale_d(colour,1.0-frost),scale_d([0.713,0.806,0.893],frost));
+            let site = plus_d(PELAGOS,scale_d(n,radius+h*1.0e-6));
+            let ray = unit_d(site);
+            let band = |axis:D| ((1.5*(1.0+dot_d(axis,ray)*distance/radius)) as i32).max(0).min(2);
+            let sector = band(east)+3*band(north);
+            let length = dot_d(site,site).sqrt();
+            let cosine = dot_d(n,launch).max(0.0);
+            let base = i*112;
+            let words = [site[0],site[1],site[2],n[0],n[1],n[2],
+                         albedo[0],albedo[1],albedo[2],area,length,cosine,water];
+            for j in 0..13 {
+                let k = base+8*j;
+                geometry[k..k+8].copy_from_slice(&words[j].to_bits().to_le_bytes());
+            }
+            geometry[base+104..base+108].copy_from_slice(&sector.to_le_bytes());
+            let direction = scale_d(site,1.0/length);
+            let glint = glitter(n,scale_d(direction,-1.0),cosine,launch,water);
+            let power = plus_d(scale_d(albedo,cosine),scale_d([0.986,0.958,0.911],glint));
+            let values = [direction[0],direction[1],direction[2],length,
+                          power[0].sqrt(),power[1].sqrt(),power[2].sqrt()];
+            for j in 0..7 {
+                let k = ((i/16)*7+j)*64+(i%16)*4;
+                rays[k..k+4].copy_from_slice(&(values[j] as f32).to_bits().to_le_bytes());
+            }
+        }
+        GlowChart {geometry,rays}
+    }
+
+    pub fn phase(&self, tables: &atmosphere::Tables, seconds: f32) -> Option<Glow> {
+        Glow::legacy(tables,seconds,&self.geometry,&self.rays)
+    }
+
+    pub fn phase_weather(&self, tables: &atmosphere::Tables, seconds: f32,
+                         history: haze::History) -> Option<Glow> {
+        Glow::integrate(tables,seconds as f64,seconds as f64,0.0,atmosphere::fixed(),
+                        Some(history),&self.geometry,&self.rays)
+    }
+
+    // The solar clock must be evaluated at the phase's own sample instant.
+    // Optional continuous phase retains the sub-tick under an accelerated shutter.
+    pub fn phase_at(&self, tables: &atmosphere::Tables, camera: &atmosphere::Camera,
+                    mode: atmosphere::Mode, history: Option<haze::History>, continuous: bool) -> Option<Glow> {
+        let nominal = camera.view.time;
+        let time = if continuous && mode.solar && camera.seconds as f32==nominal {
+            camera.seconds
+        } else {nominal as f64};
+        Glow::integrate(tables,time,camera.date(time),camera.solar_offset,mode,history,&self.geometry,&self.rays)
+    }
+}

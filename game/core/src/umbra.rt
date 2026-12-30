@@ -1,0 +1,535 @@
+// Fixed and moving stellar and secondary horizons. Build planet-fixed 32-cell pages from
+// the same bed solver as the receiver. Store the two wall moments
+// separately, rounded to the source map's 8-bit precision at each level.
+use crate::math::*;
+use crate::{fields,height,geology};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use std::sync::{Mutex,OnceLock};
+
+type D=[f64;3];
+const TAU:f64=6.283185307179586476925286766559;
+fn plus(a:D,b:D) -> D {[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
+fn times(a:D,b:f64) -> D {[a[0]*b,a[1]*b,a[2]*b]}
+fn inner(a:D,b:D) -> f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn cross(a:D,b:D) -> D {
+    [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+}
+fn unit(a:D) -> D {times(a,1.0/(inner(a,a)+1.0e-40).sqrt())}
+fn broad(a:D) -> V {vec3(a[0] as f32,a[1] as f32,a[2] as f32)}
+fn axes(emitter:usize) -> (D,D,D) {
+    let key=unit([-0.82f32 as f64,0.34f32 as f64,-0.085f32 as f64]);
+    let light=match emitter {
+        1=>unit([-0.39f32 as f64,0.20f32 as f64,1.0]),
+        2=>{
+            let centre=unit([-12.0,-13.0,12.0]);
+            let shift=plus(key,times(centre,-inner(centre,key)));
+            unit(plus(centre,times(shift,0.273)))
+        }
+        _=>key,
+    };
+    let u=unit(cross([0.0,1.0,0.0],light));
+    (light,u,cross(light,u))
+}
+fn clamp(a:f32) -> f32 {a.max(0.0).min(1.0)}
+fn curve(a:f32,b:f32,x:f32) -> f32 {
+    let q=clamp((x-a)*(1.0/(b-a)));q*q*(3.0-2.0*q)
+}
+fn lerp(a:f32,b:f32,t:f32) -> f32 {a+(b-a)*t}
+fn byte(x:f32) -> f32 {((clamp(x)*255.0+0.5) as i32 as f32)*(1.0/255.0)}
+
+#[derive(Clone,Copy,PartialEq)]
+struct Address {stamp:Option<(i64,bool)>,id:usize,emitter:usize,x:i32,y:i32,bits:i32}
+impl Address {
+    fn parent(self) -> Address {
+        Address{stamp:self.stamp,id:self.id,emitter:self.emitter,x:self.x>>1,y:self.y>>1,bits:self.bits-1}
+    }
+}
+#[derive(Clone,Copy)]
+struct Cell {
+    floor:f32,cap:f32,reach:f32,crest:f32,span:f32,open:f32,hit:f32,
+}
+impl Cell {
+    fn blend(self,b:Cell,t:f32) -> Cell {
+        Cell{floor:lerp(self.floor,b.floor,t),cap:lerp(self.cap,b.cap,t),
+            reach:lerp(self.reach,b.reach,t),crest:lerp(self.crest,b.crest,t),
+            span:lerp(self.span,b.span,t),open:lerp(self.open,b.open,t),hit:lerp(self.hit,b.hit,t)}
+    }
+}
+
+struct Page {
+    address:Address,
+    origin:f64,
+    grid:Vec<Cell>,
+}
+
+// A page may be built from an unmodified rocky datum or from Pelagos's
+// mapped catchment. Keep the latter dependency in the ocean adapter.
+pub trait Bed {
+    fn elevation(&self) -> f64;
+    fn sample(&self,point:V,distance:F,width:F) -> F;
+}
+
+struct Rock {
+    frame:height::Frame,
+    ground:height::Ground,
+}
+
+impl Bed for Rock {
+    fn elevation(&self) -> f64 {self.frame.surface}
+    fn sample(&self,p:V,t:F,width:F) -> F {height::bed(&self.frame,p,t,width,&self.ground)}
+}
+
+impl Page {
+    fn sample(&self,x:f32,y:f32) -> Cell {
+        let i=(x as usize).min(31);
+        let j=(y as usize).min(31);
+        let k=j*33+i;
+        let a=x-i as f32;
+        self.grid[k].blend(self.grid[k+1],a).blend(
+            self.grid[k+33].blend(self.grid[k+34],a),y-j as f32)
+    }
+
+    fn build<G,T>(basis:Axes,address:Address,parent:Option<&Page>,profile:&G) -> Page
+    where G: Fn(D,f64) -> T, T: Bed {
+        let (sun,u,v)=basis;
+        let delta=TAU/(1u64<<address.bits) as f64;
+        let radius=fields::PLANETS[address.id][0]*1.0e6;
+        let pitch=radius*delta;
+        let phi=(address.x as f64*32.0+16.0)*delta;
+        let theta=(address.y as f64*32.0+16.0)*delta;
+        let meridian=plus(times(u,phi.cos()),times(v,phi.sin()));
+        let east=plus(times(u,-phi.sin()),times(v,phi.cos()));
+        let direction=plus(times(sun,theta.cos()),times(meridian,theta.sin()));
+        let south=plus(times(meridian,theta.cos()),times(sun,-theta.sin()));
+        let local=profile(direction,pitch);
+        let origin=local.elevation()*1.0e-6*1.0e6;
+        let mut h=vec![0.0f32;48*64];
+        let mut irradiance=vec![0.0f32;48*64];
+        let mut sine=[0.0f64;64];
+        let mut px=[0.0f32;48];
+        let mut py=[0.0f32;48];
+        let mut pz=[0.0f32;48];
+        for i in 0..48 {
+            let x=(i as f64-23.0)*delta;
+            let a=times(plus(times(meridian,x.cos()-1.0),times(east,x.sin())),radius);
+            px[i]=a[0] as f32;py[i]=a[1] as f32;pz[i]=a[2] as f32;
+        }
+        let recip=(1.0/pitch) as f32;
+        for j in 0..=61 {
+            let y=(j as f64-39.0)*delta;
+            sine[j]=(theta+y).sin();
+            let a=times(plus(times(direction,y.cos()-1.0),times(south,y.sin())),radius);
+            for i in [0usize,16,32] {
+                let b=crate::math::v(F::from_slice(&px[i..]),F::from_slice(&py[i..]),F::from_slice(&pz[i..]));
+                let p=add(broad(a),scale(b,f(sine[j] as f32)));
+                let distance=dot(p,p).sqrt();
+                let footprint=f((pitch*0.154) as f32);
+                let bed=local.sample(p,distance,footprint);
+                h[48*j+i..48*j+i+16].copy_from_slice(&bed.to_array());
+            }
+        }
+        for j in 18..=60 {
+            let y=(j as f64-39.0)*delta;
+            let c=(theta+y).cos() as f32;
+            let s=sine[j] as f32;
+            let east=0.5*recip/s.abs().max(0.125);
+            for i in 1..47 {
+                let p=j*48+i;
+                let du=(h[p+1]-h[p-1])*east;
+                let dv=(h[p+48]-h[p-48])*(0.5*recip);
+                irradiance[p]=clamp((c+s*dv)/(1.0+du*du+dv*dv).sqrt());
+            }
+        }
+        let mut grid=Vec::with_capacity(33*33);
+        for y in 0..=32 {
+            let row=y+23;
+            let step=(pitch*sine[row].abs().max(0.125)) as f32;
+            let diagonal=((pitch*pitch+(step*step) as f64).sqrt() as f32)*4.0;
+            let mut bias=[0.0f32;24];
+            for j in 1..=23 {bias[j]=((sine[row-j]-sine[row])*(radius+origin)) as f32;}
+            for x in 0..=32 {
+                let p=row*48+7+x;
+                let floor=h[p];
+                let mut first=-1.0e15f32;
+                let mut crest=-1.0e15f32;
+                let mut near=0.0;
+                let mut span=0.0;
+                for j in 1..=23 {
+                    let gap=h[p-j*48]*(sine[row-j] as f32)+bias[j];
+                    if j>=10 {
+                        if gap>crest {span=(j as f64*pitch) as f32;}
+                        crest=crest.max(gap);
+                    }else{
+                        if gap>first {near=(j as f64*pitch) as f32;}
+                        first=first.max(gap);
+                    }
+                }
+                let mut occ=0.0;
+                let mut hit=0.0;
+                for (offset,dist) in [(5usize,step*5.0),(240,(pitch as f32)*5.0),(196,diagonal),(188,diagonal)] {
+                    let fall=h[p+offset]-floor;
+                    let rise=h[p-offset]-floor;
+                    let q=((fall+rise)*(0.5/dist)).max(0.0);
+                    let loss=(q*q)/(1.0+q*q);
+                    let toward=clamp(0.5+(fall-rise)*(0.43/dist));
+                    let radiance=lerp(irradiance[p-offset],irradiance[p+offset],toward);
+                    occ+=loss;
+                    hit+=radiance*loss;
+                }
+                occ*=0.25;
+                hit*=0.25;
+                if let Some(base)=parent {
+                    let prev=base.sample((x as f32+(address.x&1) as f32*32.0)*0.5,
+                                         (y as f32+(address.y&1) as f32*32.0)*0.5);
+                    let cap=prev.crest+((base.origin-origin)*sine[row]) as f32;
+                    if cap>crest {span=prev.span;}
+                    crest=crest.max(cap);
+                    let before=1.0-prev.open;
+                    let leftover=1.0-before;
+                    hit=prev.hit+leftover*leftover*hit;
+                    occ=before+occ*leftover;
+                }
+                let reach=if first>crest {near}else{span};
+                grid.push(Cell{floor,cap:first.max(crest),reach,crest,span,
+                    open:byte(1.0-clamp(occ)),hit:byte(hit)});
+            }
+        }
+        Page{address,origin,grid}
+    }
+
+    fn illuminate(&self,x:f32,y:f32,sine:f32,h:f32,height:f64,pitch:f32,film:f32,tilt:Option<(f32,f32)>,size:f32) -> [f32;3] {
+        let q=self.sample(x,y);
+        let proj=(h+(height-self.origin) as f32)*sine;
+        let mut common=0.63*curve(4.7*pitch,1.75*pitch,q.reach);
+        if film>0.0 && q.reach<2.5*pitch {
+            let pressure=|k:usize| {
+                let dx=(1.0/fields::WAVELENGTH[k]) as f32*q.reach;
+                let x=dx.min(1.0);
+                let z=x*x;
+                let inside=1.0+z*(1.0/52.0)*(-84.0+z*(70.0+x*(-21.0+x*(-14.0+6.0*x))));
+                let a=clamp(2.0-dx);
+                let u=a*a;
+                let tail=a*(u*u)*(1.0/52.0)*(21.0+a*(-14.0+2.0*a));
+                if dx>1.0 {tail}else{inside}
+            };
+            let slow=0.0317f32*0.0317;
+            let fast=0.0095f32*0.0095;
+            let same=film*lerp(pressure(11),pressure(12),fast/(slow+fast))*
+                curve(2.5*pitch,1.25*pitch,q.reach);
+            common+= (1.0-common)*same;
+        }
+        let cap=q.cap+common*(proj-q.floor*sine);
+        let (gap,sine)=if let Some((scale,rise))=tilt {
+            ((proj-cap)*scale+q.reach*rise-0.0057*pitch,sine*scale)
+        }else{((proj-cap)-0.0057*pitch,sine)};
+        let radius=size*q.reach/sine.max(0.23);
+        let projected=0.01679*pitch*curve(10.0*pitch,pitch,q.reach);
+        let local=0.01022*pitch;
+        let tolerance=(if self.address.id==0 {0.0026f32}else{0.000728f32})*0.71;
+        let width=(projected*projected+local*local+radius*radius+tolerance*tolerance).sqrt();
+        let k=(gap/width).max(-1.0).min(1.0);
+        let u=k*k;
+        [0.5+k*(0.5+(1.0-u)*(0.13293457+0.05236816*u)),q.open,q.hit]
+    }
+}
+
+// Bound storage independently of camera travel. A colliding page is
+// recomputed from its parent. There is no dependency on insertion order.
+struct Cache {pages:Vec<Option<Page>>}
+impl Cache {
+    fn get<G,T>(&mut self,basis:Axes,a:Address,profile:&G) -> &Page
+    where G: Fn(D,f64) -> T, T: Bed {
+        let key=if let Some((tick,_))=a.stamp {(tick as u32).wrapping_mul(0x6973d0a1)}else{0};
+        let hash=key^(a.x as u32).wrapping_mul(0x9e3779b9)^(a.y as u32).wrapping_mul(0x85ebca6b)
+            ^(a.bits as u32).wrapping_mul(0x27d4eb2d)^(a.id as u32).wrapping_mul(0xc2b2ae35)
+            ^(a.emitter as u32).wrapping_mul(0x94d049bb);
+        // Preserve the full address comparison. Parent and child live in
+        // different sets, so a lane may fetch both without evicting either.
+        let set=(((hash^(hash>>16))&127) as usize | ((a.bits as usize&1)*128))*4;
+        if !matches!(&self.pages[set],Some(p) if p.address==a) {
+            let mut slot=set+1;
+            while slot<set+4 && !matches!(&self.pages[slot],Some(p) if p.address==a) {
+                slot+=1;
+            }
+            if slot==set+4 {
+                let parent=if a.bits>10 {Some(self.get(basis,a.parent(),profile))}else{None};
+                let page=Page::build(basis,a,parent,profile);
+                slot-=1;
+                self.pages[slot]=Some(page);
+            }
+            while slot>set {
+                self.pages.swap(slot,slot-1);
+                slot-=1;
+            }
+        }
+        self.pages[set].as_ref().unwrap()
+    }
+}
+fn global() -> &'static Mutex<Cache> {
+    static DATA:OnceLock<Mutex<Cache>>=OnceLock::new();
+    DATA.get_or_init(||{
+        let mut pages=Vec::with_capacity(1024);
+        for _ in 0..1024 {pages.push(None);}
+        Mutex::new(Cache{pages})
+    })
+}
+
+fn angle(y:F,x:F) -> F {
+    let a=y.abs();
+    let b=x.abs();
+    let sign=|p:F| y.simd_lt(f(0.0)).select(-p,p);
+    if a.simd_lt(x*f(0.00035)).all() {return sign(a/x.simd_max(f(0.0000001)));}
+    let p=a.simd_min(b);
+    let q=a.simd_max(b).simd_max(f(0.0000001));
+    let fold=p.simd_gt(q*f(0.41421356));
+    let t=fold.select(p-q,p)/fold.select(p+q,q);
+    let s=t*t;
+    let v=t-(t*s)*(f(0.333333313)+s*(f(-0.199995458)+s*(f(0.142640889)
+        +s*(f(-0.107447408)+s*f(0.0645419583)))));
+    let v=fold.select(f(0.7853981634)+v,v);
+    let v=a.simd_gt(b).select(f(1.57079632679)-v,v);
+    sign(x.simd_lt(f(0.0)).select(f(3.14159265359)-v,v))
+}
+
+#[derive(Clone,Copy)]
+struct Level {x:i32,y:i32,u:f32,v:f32,recip:f32,pitch:f32}
+
+pub struct Chart {
+    stamp:Option<(i64,bool)>,pair:Option<Box<Pair>>,basis:Axes,angle:f32,
+    emitter:usize,
+    radius:f32,fade:f32,sine:f32,cosine:f32,
+    pole:V,meridian:V,across:V,anchor:D,levels:[Level;26],
+}
+
+impl Chart {
+    pub fn new(survey:&geology::Survey) -> Chart {
+        Self::source(survey,0)
+    }
+
+    pub fn source(survey:&geology::Survey,emitter:usize) -> Chart {
+        Self::at(survey,emitter,survey.view.frame.point)
+    }
+
+    pub fn at(survey:&geology::Survey,emitter:usize,position:D) -> Chart {
+        let angle=match emitter {1=>0.0029,2=>0.234,_=>0.0055};
+        Self::knot(survey,emitter,position,None,angle)
+    }
+    fn knot(survey:&geology::Survey,emitter:usize,position:D,stamp:Option<(i64,bool)>,angle:f32)->Chart {
+        let basis=orientation(survey.view.frame.id,emitter,stamp);
+        let (pole,u,v)=basis;
+        let frame=&survey.view.frame;
+        let n=unit(position);
+        let r=fields::PLANETS[frame.id][0]*1.0e6;
+        let a=inner(n,u);
+        let b=inner(n,v);
+        let c=inner(n,pole);
+        let m=(a*a+b*b).sqrt();
+        let mut phi=b.atan2(a);
+        if phi<0.0 {phi+=TAU;}
+        let theta=m.atan2(c);
+        let levels=core::array::from_fn(|i| {
+            let count=(1u64<<(i+10)) as f64;
+            let p=phi*(count/TAU);
+            let q=theta*(count/TAU);
+            let x=(p/32.0) as i32;
+            let y=(q/32.0) as i32;
+            let recip=(count/(r*TAU)) as f32;
+            Level{x,y,u:(p-x as f64*32.0) as f32,v:(q-y as f64*32.0) as f32,recip,pitch:1.0/recip}
+        });
+        Chart{stamp,pair:None,basis,angle,emitter,radius:r as f32,fade:curve(0.103,0.31,m as f32),sine:m as f32,cosine:c as f32,
+            pole:broad(pole),meridian:broad(plus(times(u,phi.cos()),times(v,phi.sin()))),
+            across:broad(plus(times(v,phi.cos()),times(u,-phi.sin()))),anchor:times(n,r),levels}
+    }
+
+    pub fn light(&self,survey:&geology::Survey,contact:geology::Contact) -> (F,F,F) {
+        let id=survey.view.frame.id;
+        self.receiver(survey,contact,contact.hit.alpha,f(0.0),|direction,_| {
+            let radius=fields::PLANETS[id][0]*1.0e6;
+            let length=inner(direction,direction).sqrt();
+            let point=times(direction,radius/length);
+            let mut frame=height::setup(id,point);
+            // The page and receiver share the same graded landing platform.
+            height::platform(&mut frame,direction.map(|x|x/length));
+            let ground=height::uniform(&frame);
+            Rock{frame,ground}
+        })
+    }
+
+    fn endpoint<G,T>(&self,survey:&geology::Survey,contact:geology::Contact,
+                         coverage:F,film:F,profile:G) -> (F,F,F)
+    where G: Fn(D,f64) -> T, T: Bed {
+        let one=f(1.0);
+        let zero=f(0.0);
+        let hit=contact.hit;
+        let radius=f(self.radius);
+        let range=hit.t*f(1.0e6);
+        let weight=f(self.fade)*smooth(0.85,0.42,range/radius);
+        let active=weight.simd_gt(zero)&coverage.simd_gt(zero);
+        if !active.any(){return (one,one,zero);}
+        let view=&survey.view;
+        let id=view.frame.id;
+        let height=view.frame.surface*1.0e-6*1.0e6;
+        let east=dot(hit.dp,self.across);
+        let out=dot(hit.dp,self.meridian);
+        let along=dot(hit.dp,self.pole);
+        let u=radius*f(self.sine)+out;
+        let distance=(sq(u)+sq(east)).sqrt();
+        let lateral=u.simd_gt(zero).select(out+sq(east)/(distance+u).simd_max(f(0.001)),distance-radius*f(self.sine));
+        let dx=angle(east,u)*radius;
+        let dy=angle(lateral*f(self.cosine)-along*f(self.sine),radius+lateral*f(self.sine)+along*f(self.cosine))*radius;
+        let sine=distance/radius;
+        let tilt=if self.emitter==0 && self.stamp.is_some() {
+            let now=dot(hit.up,survey.lamps.key);
+            let before=dot(hit.up,self.pole);
+            let arc=|v:F|(one-sq(v)).sqrt().simd_max(f(0.069));
+            let ratio=arc(now)/arc(before);
+            Some((ratio,now-before*ratio))
+        }else{None};
+        let multiplier=match self.emitter {1=>29.0,2=>72.0,_=>if id==0 {6.75}else{8.0}};
+        let mut target=(range*f(view.projection*multiplier)).simd_max(f(0.0007));
+        let mut bed=hit.field.bed;
+        if self.emitter==0 {
+            let span=range*f(view.projection);
+            let cos=dot(hit.up,survey.lamps.key).abs();
+            let grazing=smooth(0.50,0.18,cos)*smooth(0.029,0.0725,span);
+            target=target*(one-f(0.75)*grazing);
+            let sigma=hit.field.geology.height_variance.simd_max(zero).sqrt();
+            bed=bed-smooth(0.002,0.032,span)*smooth(0.75,0.15,cos)
+                *(sigma.simd_min(span*f(0.13))*f(0.25));
+        }
+        let size=target*f(((1u64<<35) as f64/(self.radius as f64*TAU)) as f32);
+        let pending=(active&dx.abs().simd_lt(radius*f(4.0))&dy.abs().simd_lt(radius*f(4.0))).to_bitmask();
+        let mut vis=[1.0;16];
+        let mut open=[1.0;16];
+        let mut hit_power=[0.0;16];
+        let mut cache=global().lock().unwrap();
+        for i in 0..16 {
+            if pending&(1u64<<i)==0 {continue;}
+            let log=(size[i].to_bits()>>23) as i32-127;
+            let bits=(35-log).max(11).min(35);
+            let level=self.levels[(bits-10) as usize];
+            let mask=((1u64<<bits)/32-1) as i32;
+            let x=dx[i]*level.recip+level.u;
+            let y=dy[i]*level.recip+level.v;
+            let tx=(x*(1.0/32.0)).floor() as i32;
+            let ty=(y*(1.0/32.0)).floor() as i32;
+            let mut px=level.x+tx;
+            let mut py=level.y+ty;
+            let mut a=(x-tx as f32*32.0).max(0.0).min(32.0);
+            let mut b=(y-ty as f32*32.0).max(0.0).min(32.0);
+            if dx[i].abs().max(dy[i].abs())>target[i]*8192.0 {
+                let p=plus(self.anchor,[hit.dp.x[i] as f64,hit.dp.y[i] as f64,hit.dp.z[i] as f64]);
+                let (light,x_axis,y_axis)=self.basis;
+                let s=inner(p,x_axis);
+                let t=inner(p,y_axis);
+                let mut phi=t.atan2(s);
+                if phi<0.0 {phi+=TAU;}
+                let theta=(s*s+t*t).sqrt().atan2(inner(p,light));
+                let rate=(1u64<<bits) as f64/TAU;
+                px=(phi*rate/32.0) as i32;
+                py=(theta*rate/32.0) as i32;
+                a=(phi*rate-px as f64*32.0) as f32;
+                b=(theta*rate-py as f64*32.0) as f32;
+            }
+            let drift=tilt.map(|(ratio,rise)|(ratio[i],rise[i]));
+            let addr=Address{stamp:self.stamp,id,emitter:self.emitter,bits,x:px&mask,y:py.max(0).min(mask/2)};
+            let local=cache.get(self.basis,addr,&profile).illuminate(a,b,sine[i],bed[i],height,level.pitch,film[i],drift,self.angle);
+            let gx=(a+(addr.x&1) as f32*32.0)*0.5;
+            let gy=(b+(addr.y&1) as f32*32.0)*0.5;
+            let far=cache.get(self.basis,addr.parent(),&profile).illuminate(gx,gy,sine[i],bed[i],height,level.pitch*2.0,film[i],drift,self.angle);
+            let t=clamp(target[i]*level.recip-1.0);
+            let q=3.0*t/(2.0+t);
+            vis[i]=lerp(local[0],far[0],q);
+            open[i]=lerp(local[1],far[1],q);
+            hit_power[i]=lerp(local[2],far[2],q);
+        }
+        (mix(one,F::from_array(vis),weight),mix(one,F::from_array(open),weight),mix(zero,F::from_array(hit_power),weight))
+    }
+}
+
+// S9 shadow pages follow integer solar dates. The live star still sets
+// the projected opening and the disk radius for the current receiver.
+type Axes=(D,D,D);
+
+fn interval(id:usize,emitter:usize)->f64 {
+    if emitter==2 {4.0} else if id==3 {0.5} else {0.125}
+}
+
+fn epoch(id:usize,emitter:usize,date:f64)->(i64,i64,f32) {
+    let a=date/interval(id,emitter);
+    let whole=a.floor();
+    let tick=whole as i64;
+    let stride=if emitter!=0 {1} else if id==4 {8} else {4};
+    let phase=tick&(stride-1);
+    (tick-phase,stride,((a-whole) as f32+phase as f32)/stride as f32)
+}
+
+fn orientation(id:usize,emitter:usize,knot:Option<(i64,bool)>)->Axes {
+    let Some((tick,compact))=knot else {return axes(emitter);};
+    let date=tick as f64*interval(id,emitter);
+    let pair=crate::sun::sample_solar(id as i32,date,compact,false);
+    let key=pair.key;
+    let axis=match emitter {
+        1=>pair.amber,
+        2=>{
+            let centre=unit([-12.0,-13.0,12.0]);
+            let delta=plus(key,times(centre,-inner(centre,key)));
+            unit(plus(centre,times(delta,0.273)))
+        }
+        _=>key,
+    };
+    let pole=if axis[1].abs()>0.99999 {[0.0,0.0,1.0]}else{[0.0,1.0,0.0]};
+    let x=unit(cross(pole,axis));
+    (axis,x,cross(axis,x))
+}
+
+struct Pair {
+    next:Chart, weight:f32,
+    broad:Option<Box<(Chart,Chart,f32)>>,
+}
+
+type Rays=(F,F,F);
+fn blend(a:Rays,b:Rays,w:F)->Rays {
+    (mix(a.0,b.0,w),mix(a.1,b.1,w),mix(a.2,b.2,w))
+}
+impl Chart {
+    pub fn timed(survey:&geology::Survey,emitter:usize,position:D,frame:&crate::atmosphere::Frame)->Chart {
+        if !frame.mode.solar {return Self::at(survey,emitter,position);}
+        let id=survey.view.frame.id;
+        let date=frame.camera.date(frame.camera.seconds);
+        let pair=frame.stellar[id];
+        let angle=match emitter {1=>pair.amber_angle as f32,2=>0.234,_=>pair.main_angle as f32};
+        let (tick,stride,weight)=epoch(id,emitter,date);
+        let sample=|k| Self::knot(survey,emitter,position,Some((k,frame.mode.compact)),angle);
+        let mut a=sample(tick);
+        let broad=if id==0 && emitter==0 {
+            let first=tick& !7i64;
+            let phase=((tick-first) as f32+stride as f32*weight)/8.0;
+            Some(Box::new((sample(first),sample(first+8),phase)))
+        } else {None};
+        a.pair=Some(Box::new(Pair{next:sample(tick+stride),weight,broad}));
+        a
+    }
+
+    pub fn receiver<G,T>(&self,survey:&geology::Survey,contact:geology::Contact,
+                         coverage:F,film:F,profile:G) -> Rays
+        where G: Fn(D,f64) -> T, T: Bed {
+        let run=|q:&Chart|q.endpoint(survey,contact,coverage,film,&profile);
+        let Some(pair)=&self.pair else {return run(self);};
+        let at=|first:&Chart,next:&Chart,t:f32| {
+            let a=run(first);
+            if t==0.0 {a} else {blend(a,run(next),f(t))}
+        };
+        let fine=||at(self,&pair.next,pair.weight);
+        let Some(wide)=&pair.broad else {return fine();};
+        let gate=smooth(0.94,0.951,dot(contact.hit.up,survey.lamps.key));
+        if !gate.simd_gt(f(0.)).any() {return fine();}
+        let near=at(&wide.0,&wide.1,wide.2);
+        if wide.2==0.0 || !gate.simd_lt(f(1.)).any() {return near;}
+        let low=fine();
+        let both=blend(low,near,gate);
+        let choose=|a:F,b:F,c:F|gate.simd_lt(f(1.)).select(gate.simd_gt(f(0.)).select(c,a),b);
+        (choose(low.0,near.0,both.0),choose(low.1,near.1,both.1),choose(low.2,near.2,both.2))
+    }
+}

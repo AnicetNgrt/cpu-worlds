@@ -1,0 +1,1090 @@
+// Kalyx carrier geometry and transfer craft. Axes and dimensions use metres.
+use crate::station::{Pt,Form,pt};
+use crate::ship::*;
+use crate::meridian::{pressure,tank};
+
+const TURN:f64=6.283185307179586;
+#[inline(always)]
+fn plus(a:Pt,b:Pt)->Pt {pt(a.x+b.x,a.y+b.y,a.z+b.z)}
+#[inline(always)]
+fn minus(a:Pt,b:Pt)->Pt {pt(a.x-b.x,a.y-b.y,a.z-b.z)}
+#[inline(always)]
+fn times(a:Pt,k:f64)->Pt {pt(a.x*k,a.y*k,a.z*k)}
+#[inline(always)]
+fn dp(a:Pt,b:Pt)->f64 {a.x*b.x+a.y*b.y+a.z*b.z}
+#[inline(always)]
+fn at(a:Axes,r:f64)->bool {dp(a.base,a.base)<r*r}
+#[inline(always)]
+fn step(v:f64)->f64 {
+    let u=v.max(0.0).min(1.0);
+    u*u*(3.0-2.0*u)
+}
+#[inline(always)]
+fn cycle(time:f64,period:f64)->f64 {time-(time/period).floor()*period}
+
+pub fn kalyx(hub:Pt)->Axes {
+    axes(plus(hub,pt(2770.0,-1185.0,2290.0)),pt(-0.784,0.128,0.61),pt(0.0,1.0,0.0)).roll(0.28)
+}
+
+fn pallet(kit:&mut Kit,side:Axes,material:i32,length:f64,number:i32) {
+    let body=side.yaw(TURN*0.25);
+    let half=0.5*length;
+    let width=5.81;
+    kit.loft(body,GRAPHITE,[-half,0.0,0.0,2.1,width,0.47],[half,0.0,0.0,2.1,width,0.47]);
+    kit.loft(body,material,[-half+0.42,-2.61,0.0,1.08,width-0.44,0.44],[half-0.42,-2.61,0.0,1.08,width-0.44,0.44]);
+    if !at(side,728.0) {return;}
+    for s in [-1,1] {
+        kit.block(side,OXIDIZED,pt((s as f64)*(half-1.11),0.0,3.54),pt(0.84,10.38,0.71));
+        kit.block(side,CARBON,pt((s as f64)*(half-1.17),-0.67,4.13),pt(0.57,5.67,1.23));
+        if !at(side,254.0) {continue;}
+        for j in [-1,1] {
+            let latch=side.shift(pt(s as f64*(half-1.16),j as f64*3.47,4.16));
+            kit.axial(latch,BRASS,-0.68,0.26,0.56);
+            kit.axial(latch,GRAPHITE,0.22,0.38,0.28);
+        }
+    }
+    kit.block(side,PLACARD,pt(0.21,-0.51,3.84),pt(2.83,1.14,0.42));
+    if number%3==0 {kit.block(side,BURNISH,pt(0.0,4.37,3.68),pt(length-3.71,0.56,0.47));}
+}
+
+fn array_room(kit:&mut Kit,bridge:Axes,a:Axes) {
+    kit.block(bridge,SHIELD,pt(0.0,5.23,24.71),pt(43.14,12.41,23.36));
+    kit.block(bridge,CARBON,pt(0.0,10.36,26.24),pt(42.57,5.73,22.17));
+    kit.block(bridge,CERAMIC,pt(0.0,13.07,29.3),pt(39.7,1.43,18.19));
+    kit.block(bridge,PANORAMA,pt(0.0,9.37,36.69),pt(36.84,4.78,1.68));
+    kit.block(bridge,GRAPHITE,pt(0.0,11.67,37.42),pt(38.87,1.264,3.8));
+    kit.block(bridge,BRASS,pt(0.0,6.32,37.19),pt(38.15,0.42,2.4));
+    kit.block(bridge,THERMAL,pt(0.0,4.87,36.11),pt(38.08,2.34,2.64));
+    for i in -4..=4 {
+        let front=bridge.shift(pt(i as f64*3.76,9.46,37.72));
+        kit.block(front,TITANIUM,pt(0.0,-0.16,0.0),pt(0.39,4.67,0.67));
+        kit.block(front,GRAPHITE,pt(1.44,-4.73,0.11),pt(1.91,1.66,1.28));
+        kit.block(front,if i%4!=0 {LAMP_ICE} else {LAMP_HEAT},pt(1.44,-4.58,0.78),pt(1.17,0.23,0.11));
+    }
+    for s in [-1,1] {
+        let u=s as f64;
+        let eye=bridge.shift(pt(u*10.0,20.0,60.0));
+        let p0=pt(u*16.0,17.0,-12.0);
+        let p1=pt(u*10.0,20.0,60.0);
+        let yoke=bridge.shift(p0);
+        kit.shaft(yoke,GRAPHITE,pt(0.0,-9.0,0.0),pt(0.0,0.61,0.0),1.53);
+        kit.shaft(yoke,BRASS,pt(0.0,0.52,0.0),pt(0.0,1.4,0.0),1.72);
+        let sight=bridge.shift(pt(u*11.83,19.1,38.0));
+        kit.shaft(sight,GRAPHITE,pt(0.0,0.01,0.0),pt(0.0,-8.0,-3.1),1.31);
+        kit.shaft(sight,TITANIUM,pt(0.0,0.0,0.0),pt(0.0,-8.0,-16.4),0.72);
+        kit.shaft(bridge,GRAPHITE,pt((s as f64)*14.14,17.0,18.0),pt((s as f64)*14.0,6.0,14.0),1.41);
+        for x in [-1.0,1.0] {
+            kit.shaft(eye,TITANIUM,pt(x*0.71,0.0,-3.9),pt(x*2.7,-8.84,-9.6),0.32);
+            kit.shaft(eye,COMPOSITE,pt(x*2.7,-8.84,-9.6),pt(x*2.72,-42.0,-9.69),0.658);
+            kit.shaft(eye,BRASS,pt(x*2.7,-9.2,-9.6),pt(x*2.72,-11.4,-9.6),1.19);
+        }
+        kit.axial(eye,FILM,-6.2,-1.34,1.61);
+        kit.axial(eye,CERULEAN,-2.14,1.29,1.91);
+        kit.axial(eye,CARBON,1.22,2.78,2.16);
+        kit.axial(eye,CABIN,2.53,2.96,1.62);
+        kit.oval(eye,if s<0 {LAMP_STOP} else {LAMP_GO},pt((s as f64)*2.1,0.0,1.37),pt(0.84,0.93,0.87));
+        if !kit.resolved(eye,2.87) {continue;}
+        for j in 0..7 {
+            let t=(j as f64+0.37)/7.0;
+            let focus=plus(p0,times(minus(p1,p0),t));
+            kit.shaft(bridge,THERMAL,focus,plus(focus,times(minus(p1,p0),0.023)),1.071);
+            kit.shaft(bridge,CERULEAN,plus(focus,pt(u,-0.64,0.0)),plus(focus,pt(0.46*u,-1.1,11.0)),0.171);
+        }
+        for j in 0..6 {
+            let pad=eye.roll(j as f64*TURN/6.0);
+            kit.block(pad,THERMAL,pt(0.0,1.94,0.04),pt(1.41,0.63,2.48));
+            kit.block(pad,TITANIUM,pt(0.0,1.79,2.28),pt(1.24,0.89,1.62));
+            kit.block(pad,BRASS,pt(0.0,1.72,3.11),pt(0.52,0.46,0.184));
+        }
+    }
+    let mast=a.shift(pt(-21.0,157.0,931.0));
+    let feed=mast.shift(pt(-10.0,40.0,-9.0)).yaw(-0.21);
+    kit.axial(feed,GRAPHITE,25.9,27.26,3.25);
+    kit.axial(feed,TITANIUM,27.1,27.46,2.83);
+    kit.axial(feed,CABIN,27.43,27.53,2.479);
+    for j in 0..12 {
+        let leaf=feed.roll(TURN*j as f64/12.0);
+        kit.block(leaf,if j%3!=0 {THERMAL} else {BRASS},pt(0.0,3.39,10.41),pt(1.48,0.61,20.86));
+        kit.block(leaf,SHIELD,pt(0.0,3.87,23.96),pt(1.87,1.14,7.96));
+        kit.block(leaf,if j%3!=0 {GRAPHITE} else {LAMP_ICE},pt(0.0,3.0,27.72),pt(1.22,0.56,0.69));
+    }
+    for j in 0..6 {
+        let q=j as f64;
+        let strut=mast.shift(pt(-9.0-9.06*q,30.77-q*1.69,-11.0-8.56*q));
+        kit.shaft(strut,FILM,pt(0.17,0.0,0.0),pt(1.72,-14.9+0.43*(j as f64),-2.87),0.91);
+        kit.block(strut,GRAPHITE,pt(0.0,0.1,0.0),pt(2.47,4.81,5.44));
+        kit.block(strut,TITANIUM,pt(0.92,1.2,-0.141),pt(3.96,2.04,3.45));
+        kit.block(strut,PLACARD,pt(0.0,0.37,2.84),pt(1.76,1.61,0.38));
+        if j%2==0 {kit.block(strut,LAMP_HEAT,pt(0.0,0.53,3.03),pt(1.12,0.33,0.15));}
+    }
+    let end=mast.shift(pt(-73.0,19.0,-71.0)).yaw(-0.413).pitch(0.031);
+    for i in 0..12 {
+        let arm=end.roll(i as f64*TURN/12.0);
+        kit.shaft(arm,BRASS,pt(0.0,8.11,-4.0),pt(0.0,7.56,18.87),0.54);
+        kit.loft(arm,if i%2!=0 {TITANIUM} else {THERMAL},[16.04,0.0,6.65,1.58,0.96,0.2],[23.85,0.0,6.41,1.36,0.71,0.3]);
+        kit.block(arm,if i%4!=0 {GRAPHITE} else {LAMP_HEAT},pt(0.0,5.9,24.13),pt(1.32,0.93,0.32));
+    }
+}
+
+fn canopy(kit:&mut Kit,a:Axes,tower:bool) {
+    kit.skin(a,SHIELD,&[
+        [987.0,0.0,119.0,38.0,12.0,0.51],
+        [1030.0,0.0,122.0,41.0,12.0,0.31],
+        [1081.0,0.0,87.0,31.0,16.0,0.47],
+        [1151.0,0.0,20.0,19.0,19.0,0.51],
+        [1179.0,0.0,-13.0,15.0,12.0,0.44],
+    ]);
+    kit.skin(a,OXIDIZED,&[
+        [997.0,0.0,117.0,43.0,9.0,0.46],
+        [1031.0,0.0,118.0,45.0,12.0,0.61],
+        [1081.0,0.0,84.0,38.0,9.0,0.36],
+        [1147.0,0.0,22.0,29.0,8.0,0.35],
+    ]);
+    for s in [-1,1] {
+        let side=s as f64;
+        let wall=a.shift(pt(78.6*side,18.0,1074.0)).yaw(1.2562*side);
+        kit.block(wall,GRAPHITE,pt(0.0,1.76,-1.34),pt(96.0,64.0,4.97));
+        kit.block(wall,OXIDIZED,pt(0.0,-16.64,1.07),pt(95.0,13.0,2.71));
+        kit.block(wall,GRILL,pt(0.0,-15.67,2.98),pt(91.0,8.17,2.68));
+        for j in 0..3 {
+            let z=j as f64*4.44;
+            kit.shaft(wall,if j==1 {GRAPHITE} else {BURNISH},pt(-44.0,-16.0+z-4.0,5.24),pt(44.0,-16.0+z-4.0,5.24),1.49);
+        }
+        for j in 0..4 {
+            let fastening=wall.shift(pt(side*(j as f64*22.0-33.0),1.0,1.49));
+            if kit.focal==0.0 && !at(fastening,1960.0) {
+                kit.block(fastening,CERAMIC,pt(0.0,7.0,2.11),pt(21.31,32.13,3.1));
+                continue;
+            }
+            pallet(kit,fastening.shift(pt(0.0,-4.23,0.0)),if j==1 {ENAMEL} else {CERAMIC},21.7,j);
+            pallet(kit,fastening.shift(pt(0.0,7.88,0.0)),if j==3 {COMPOSITE} else {CERAMIC},21.7,3-j);
+            pallet(kit,fastening.shift(pt(0.0,19.94,0.0)),if j%3!=0 {CERAMIC} else {ENAMEL},21.7,j);
+            kit.block(fastening,SHIELD,pt(10.13,-17.4,4.07),pt(2.1,14.61,3.87));
+            kit.block(fastening,CAUTION,pt(9.97,-17.6,6.14),pt(1.01,6.7,0.32));
+            kit.block(fastening,LAMP_HEAT,pt(9.97,-14.45,6.31),pt(0.7,0.85,0.39));
+        }
+        let upper=a.shift(pt(17.0*side,103.0,1058.0)).pitch(-0.9514);
+        for j in 0..5 {
+            let tile=upper.shift(pt(0.0,j as f64*11.91-23.1,0.0));
+            if kit.focal!=0.0 || at(tile,2260.0) {
+                pallet(kit,tile,if j%3!=0 {CERAMIC} else {ENAMEL},29.0,j);
+            } else {
+                kit.block(tile,CERAMIC,pt(0.0,0.0,1.4),pt(29.0,11.1,4.54));
+            }
+        }
+        let boom=a.shift(pt(side*29.0,68.0,1110.0));
+        kit.shaft(boom,SHIELD,pt(0.0,-17.0,-23.0),pt((s as f64)*9.0,7.0,-4.0),6.12);
+        kit.shaft(boom,TITANIUM,pt((s as f64)*9.0,7.0,-4.0),pt(5.0*(s as f64),-26.0,32.0),2.68);
+        kit.shaft(boom,BRASS,pt((s as f64)*9.0,7.0,-6.0),pt(5.0*(s as f64),-26.0,30.0),1.37);
+        kit.block(boom,CERULEAN,pt(8.0*(s as f64),3.0,-4.0),pt(10.7,19.1,14.3));
+        let sensor=boom.shift(pt(11.0*side,11.0,0.0));
+        kit.axial(sensor,SHIELD,-6.0,11.0,6.1);
+        kit.axial(sensor,BRASS,10.0,15.0,6.3);
+        kit.axial(sensor,CARBON,14.0,19.0,5.86);
+        kit.axial(sensor,CABIN,18.0,20.0,4.3);
+        if !at(boom,902.0) {continue;}
+        for k in 0..8 {
+            let cleat=sensor.roll(k as f64*TURN/8.0);
+            kit.block(cleat,GRAPHITE,pt(0.0,6.17,17.0),pt(2.46,1.21,6.7));
+            kit.block(cleat,LAMP_ICE,pt(0.0,6.14,20.0),pt(1.17,0.54,1.11));
+        }
+        kit.shaft(boom,CARBON,pt((s as f64)*7.0,13.0,1.0),pt((s as f64)*4.0,-25.0,36.0),0.94);
+        for j in 0..5 {
+            kit.block(boom,TITANIUM,pt(side*7.0,-6.0*j as f64+3.0,j as f64*6.6),pt(8.9,1.7,1.23));
+        }
+    }
+    let tip=a.shift(pt(0.0,-31.0,1184.0));
+    for i in 0..16 {
+        if kit.focal==0.0 && !at(tip,2870.0) && i%2!=0 {continue;}
+        let panel=tip.roll(i as f64*TURN/16.0);
+        kit.block(panel,if i%3!=0 {CARBON} else {OXIDIZED},pt(0.0,19.87,-7.75),pt(6.36,5.14,13.93));
+        kit.block(panel,THERMAL,pt(0.0,20.39,-3.04),pt(5.11,4.66,6.61));
+        if i%4==0 {kit.block(panel,LAMP_ICE,pt(0.0,20.12,0.37),pt(3.11,1.39,1.21));}
+        if kit.focal==0.0 && !at(tip,868.0) {continue;}
+        kit.shaft(panel,TITANIUM,pt(0.0,13.14,-1.8),pt(0.0,18.43,1.22),0.51);
+        kit.block(panel,SHIELD,pt(0.0,14.93,-0.33),pt(0.94,4.71,0.97));
+    }
+    kit.axial(tip,GRAPHITE,-1.0,2.0,12.11);
+    kit.axial(tip,BRASS,1.7,2.1,10.88);
+    kit.axial(tip,HEAT_TILE,2.0,2.45,9.78);
+    kit.axial(tip,AIRLOCK,2.0,2.58,6.96);
+    let crown=a.shift(pt(-21.0,157.0,931.0));
+    kit.shaft(crown,CARBON,pt(-6.0,0.0,4.0),pt(-9.0,36.0,-11.0),3.0);
+    kit.shaft(crown,THERMAL,pt(7.0,0.0,-25.0),pt(-8.0,36.0,-11.0),2.1);
+    kit.block(crown,COMPOSITE,pt(-9.0,37.0,-11.0),pt(18.0,8.0,11.46));
+    let feed=crown.shift(pt(-10.0,40.0,-9.0)).yaw(-0.21);
+    kit.axial(feed,TITANIUM,-13.0,23.0,3.46);
+    kit.axial(feed,GRAPHITE,21.0,26.0,4.33);
+    if !tower {kit.oval(feed,LAMP_ICE,pt(0.0,0.0,26.8),pt(3.8,3.8,3.1));}
+    kit.shaft(crown,CONDUIT,pt(-9.0,31.0,-11.0),pt(-73.0,19.0,-71.0),1.51);
+    kit.shaft(crown,TITANIUM,pt(-31.0,0.0,-54.0),pt(-73.0,19.0,-71.0),1.02);
+    let eye=crown.shift(pt(-73.0,19.0,-71.0)).yaw(-0.413).pitch(0.031);
+    kit.axial(eye,SHIELD,-12.0,11.0,8.1);
+    kit.axial(eye,BURNISH,8.0,14.0,8.34);
+    kit.axial(eye,THERMAL,12.0,22.0,7.14);
+    kit.axial(eye,CARBON,21.0,24.0,6.45);
+    kit.axial(eye,CABIN,23.0,25.0,4.18);
+    if kit.focal!=0.0 || at(crown,1621.0) {
+        for k in 0..7 {
+            let x=-9.0-9.06*k as f64;
+            let z=-11.0-8.56*k as f64;
+            kit.shaft(crown,OXIDIZED,pt(x,30.77-(k as f64)*1.69,z),pt(x+1.68,16.0-(k as f64)*1.26,z-2.7),0.67);
+            kit.shaft(crown,GRAPHITE,pt(x+1.68,16.0-(k as f64)*1.26,z-2.7),pt(x-9.17,29.03-(k as f64)*1.69,z-8.51),0.68);
+            kit.block(crown,CAUTION,pt(x,30.77-(k as f64)*1.69,z),pt(3.32,4.27,3.6));
+        }
+        kit.shaft(crown,OXIDIZED,pt(-7.0,16.0,-14.0),pt(-72.0,7.9,-74.0),1.2);
+    }
+}
+
+fn bow(kit:&mut Kit,a:Axes,tower:bool) {
+    canopy(kit,a,tower);
+    kit.skin(a,COMPOSITE,&[
+        [710.0,0.0,-12.0,49.0,54.0,0.36],
+        [812.0,0.0,13.0,74.0,89.0,0.29],
+        [881.0,0.0,24.0,88.0,113.0,0.42],
+        [1026.0,0.0,29.0,79.0,99.0,0.29],
+        [1137.0,0.0,-6.0,53.0,56.0,0.36],
+        [1178.0,0.0,-32.0,23.0,20.0,0.62],
+    ]);
+    kit.skin(a,HEAT_TILE,&[
+        [739.0,0.0,-45.0,31.0,34.0,0.5],
+        [914.0,0.0,-61.0,56.0,37.0,0.31],
+        [1084.0,0.0,-57.0,58.0,27.0,0.26],
+        [1171.0,0.0,-39.0,28.0,21.0,0.48],
+    ]);
+    kit.skin(a,CERAMIC,&[
+        [768.0,0.0,72.0,18.0,14.0,0.36],
+        [845.0,0.0,111.0,55.0,42.0,0.53],
+        [915.0,0.0,117.0,54.0,49.0,0.55],
+        [983.0,0.0,119.0,35.0,28.0,0.26],
+    ]);
+    kit.skin(a,PANORAMA,&[
+        [827.0,0.0,121.0,35.0,11.0,0.45],
+        [895.0,0.0,139.0,59.0,16.0,0.47],
+        [965.0,0.0,133.0,47.0,10.0,0.31],
+        [999.0,0.0,123.0,24.0,6.0,0.47],
+    ]);
+    kit.skin(a,CERAMIC,&[
+        [829.0,0.0,129.0,38.0,7.0,0.54],
+        [893.0,0.0,153.0,67.0,10.0,0.55],
+        [969.0,0.0,144.0,51.0,6.0,0.26],
+        [1010.0,0.0,123.0,20.0,7.0,0.54],
+    ]);
+    let bridge=a.shift(pt(0.0,157.0,901.0));
+    kit.block(bridge,GRAPHITE,pt(0.0,7.0,0.0),pt(46.0,12.0,65.0));
+    if tower {array_room(kit,bridge,a);}
+    kit.block(bridge,CERAMIC,pt(0.0,13.0,6.0),pt(41.0,5.0,43.0));
+    kit.shaft(bridge,CONDUIT,pt(-17.0,8.0,-11.0),pt(-17.0,37.0,-12.0),1.63);
+    kit.oval(bridge,LAMP_STOP,pt(-17.0,37.0,-12.0),pt(2.5,2.4,2.5));
+    for s in [-1,1] {
+        let side=s as f64;
+        kit.skin(a,if s<0 {CERAMIC} else {ENAMEL},&[
+            [771.0,(s as f64)*41.0,17.0,11.0,45.0,0.38],
+            [852.0,(s as f64)*65.0,22.0,26.0,82.0,0.31],
+            [957.0,(s as f64)*76.0,29.0,23.0,87.0,0.43],
+            [1030.0,(s as f64)*65.0,23.0,26.0,75.0,0.39],
+            [1118.0,(s as f64)*51.0,12.0,12.0,43.0,0.27],
+            [1146.0,(s as f64)*39.0,-13.0,13.0,28.0,0.35],
+        ]);
+        kit.skin(a,GRAPHITE,&[
+            [811.0,(s as f64)*65.0,-15.0,13.0,12.0,0.17],
+            [955.0,(s as f64)*93.0,-19.0,13.0,17.0,0.32],
+            [1046.0,(s as f64)*74.0,-18.0,18.0,14.0,0.35],
+            [1128.0,(s as f64)*48.0,-9.0,11.0,11.0,0.47],
+        ]);
+        kit.loft(a,STATEROOM,[907.0,(s as f64)*91.0,-19.0,9.0,7.0,0.35],[955.0,(s as f64)*99.0,-19.0,9.0,8.0,0.35]);
+        kit.loft(a,PANORAMA,[955.0,(s as f64)*99.0,-19.0,9.0,8.0,0.35],[1044.0,(s as f64)*87.0,-18.0,8.0,7.0,0.31]);
+        kit.loft(a,EMBLEM,[861.0,(s as f64)*76.0,31.0,20.0,59.0,0.21],[887.0,(s as f64)*76.0,34.0,24.0,66.0,0.21]);
+        kit.loft(a,CERULEAN,[883.0,(s as f64)*75.0,34.0,27.0,65.0,0.19],[895.0,(s as f64)*75.0,34.0,27.0,65.0,0.19]);
+        let plate=a.shift(pt(side*97.0,44.0,945.0)).yaw(side*TURN*0.25);
+        kit.block(plate,GRAPHITE,pt(0.0,0.0,0.0),pt(73.0,39.0,6.0));
+        kit.block(plate,REGISTRY,pt(0.0,0.0,3.8),pt(61.0,35.0,2.4));
+        let light=if s<0 {LAMP_STOP} else {LAMP_GO};
+        kit.oval(a,light,pt((s as f64)*108.0,-17.0,965.0),pt(3.6,3.6,5.0));
+        kit.shaft(a,SHIELD,pt(33.0*(s as f64),-56.0,1072.0),pt(82.0*(s as f64),-87.0,1034.0),5.7);
+        let instrument=a.shift(pt(87.0*side,-89.0,1042.0));
+        kit.axial(instrument,THERMAL,-31.0,17.0,11.0);
+        kit.axial(instrument,CARBON,14.0,24.0,12.5);
+        kit.axial(instrument,PANORAMA,22.0,25.0,8.1);
+        kit.axial(instrument,BRASS,-32.0,-28.0,12.0);
+        if kit.focal==0.0 && !at(plate,1720.0) {continue;}
+        for i in 0..9 {
+            let z=903.0+13.3*i as f64;
+            let x=(if z<958.0 {99.6-(958.0-z)*0.072} else {99.6-(z-958.0)*0.128})*side;
+            kit.block(a,TITANIUM,pt(x,10.0,z),pt(3.4,14.0,7.3));
+            kit.block(a,GRAPHITE,pt(x+(s as f64)*1.78,10.0,z+1.5),pt(0.76,9.0,2.6));
+            kit.block(a,LAMP_ICE,pt(x+(s as f64)*2.08,11.0,z+1.35),pt(0.38,1.4,1.2));
+        }
+        kit.shaft(a,GRAPHITE,pt((s as f64)*44.0,128.0,834.0),pt((s as f64)*17.0,175.0,889.0),1.17);
+        kit.shaft(a,BURNISH,pt((s as f64)*16.0,174.0,889.0),pt((s as f64)*10.0,177.0,961.0),0.64);
+        for i in 0..6 {
+            let pod=bridge.shift(pt(side*(6.1+4.0*i as f64),3.0,-31.0+i as f64*11.0));
+            kit.axial(pod,THERMAL,-2.36,3.7,3.35);
+            kit.axial(pod,CARBON,3.1,4.7,2.88);
+        }
+        if !at(plate,520.0) && !kit.resolved(plate,3.8) {continue;}
+        kit.block(plate,CAUTION,pt(27.0,-21.0,3.05),pt(10.0,1.24,2.12));
+        for i in 0..8 {
+            kit.block(plate,OXIDIZED,pt(-31.0+8.68*(i as f64),20.22,0.62),pt(0.35,2.44,6.6));
+            kit.block(plate,CAUTION,pt(-31.0+8.68*(i as f64),21.32,3.82),pt(0.78,0.41,0.81));
+        }
+    }
+    kit.axial(a.shift(pt(0.0,-31.0,0.0)),SHIELD,1167.0,1179.0,22.64);
+    kit.axial(a.shift(pt(0.0,-31.0,0.0)),BURNISH,1178.0,1181.0,18.75);
+    kit.axial(a.shift(pt(0.0,-31.0,0.0)),CERAMIC,1179.0,1183.0,16.75);
+    kit.axial(a.shift(pt(0.0,-31.0,0.0)),HEAT_TILE,1182.0,1185.0,7.17);
+}
+
+fn drum(kit:&mut Kit,ship:Axes,side:i32,t:f64) {
+    let arc=TURN/24.0;
+    let radius=if side<0 {202.0} else {164.0};
+    let delta=radius*(0.5*arc).tan();
+    let omega=side as f64*(8.56/radius).sqrt();
+    let axle=ship.shift(pt(0.0,0.0,532.0+side as f64*105.0)).roll(t*omega);
+    kit.axial(axle,GRAPHITE,-53.0,53.0,56.0);
+    kit.axial(axle,THERMAL,-39.8,39.8,59.0);
+    kit.axial(axle,SHIELD,-23.35,23.35,61.32);
+    for s in [-1.0,1.0] {kit.axial(axle,BRASS,s*34.0,s*39.0,60.82);}
+    for i in 0..24 {
+        let spoke=axle.roll(arc*i as f64);
+        let floor=spoke.shift(pt(0.0,radius,0.0));
+        let half=if i%3==0 {31.0} else {24.0};
+        if i%3==0 {
+            kit.block(spoke,SHIELD,pt(0.0,radius*0.5+22.0,0.0),pt(18.0,radius-55.0,22.0));
+            for s in [-1,1] {
+                kit.shaft(spoke,CERAMIC,pt((s as f64)*11.0,53.0,0.0),pt((s as f64)*9.0,radius-7.0,0.0),5.48);
+                kit.shaft(spoke,TITANIUM,pt((s as f64)*8.0,56.0,12.0*(s as f64)),pt((s as f64)*43.0,radius-12.0,(s as f64)*17.0),2.33);
+                kit.shaft(spoke,OXIDIZED,pt((s as f64)*2.0,48.0,-(s as f64)*36.0),pt((s as f64)*2.0,radius-11.0,-(s as f64)*14.0),1.53);
+            }
+            kit.oval(spoke,CERAMIC,pt(0.0,radius-27.0,0.0),pt(41.0,56.0,51.0));
+            if at(floor,1050.0) {
+                for j in [-1,1] {
+                    for k in 0..4 {
+                        let start=62.0+(radius-97.0)*0.25*k as f64;
+                        kit.shaft(spoke,CONDUIT,pt(-9.0,start,(j as f64)*10.4),pt(9.0,start+(radius-97.0)*0.25,(j as f64)*10.4),0.46);
+                        kit.block(spoke,CERULEAN,pt(0.0,start,(j as f64)*10.2),pt(25.0,3.0,5.0));
+                        kit.block(spoke,LAMP_ICE,pt(0.0,start,(j as f64)*12.53),pt(6.0,0.57,0.61));
+                    }
+                }
+            }
+        }
+        let o=floor.yaw(TURN*0.25);
+        let paint=if i%3==0 {CERAMIC} else if (i+side)%3==0 {ENAMEL} else {THERMAL};
+        let rim=1.07*delta;
+        kit.loft(o,paint,[-rim,0.0,0.0,half,13.3,0.366],[rim,0.0,0.0,half,13.3,0.366]);
+        kit.block(floor,GRAPHITE,pt(0.0,12.42,0.0),pt(2.15*delta,5.6,half*1.1));
+        for s in [-1,1] {
+            kit.identity=44+i;
+            kit.block(floor,if (i+s)%4!=0 {STATEROOM} else {GREENHOUSE},pt(0.0,-0.7,(s as f64)*half),pt(delta*1.68,9.3,1.81));
+            kit.identity=24;
+            kit.shaft(floor,TITANIUM,pt(-delta*1.09,12.81,(s as f64)*(half-6.0)),pt(delta*1.09,12.81,(s as f64)*(half-6.0)),1.97);
+        }
+        if i%3==0 {
+            kit.block(floor,EMBLEM,pt(0.0,14.7,0.0),pt(14.27,3.0,41.1));
+            kit.block(floor,if i%2!=0 {LAMP_HEAT} else {LAMP_ICE},pt(0.0,15.95,19.0*(side as f64)),pt(5.87,1.9,2.1));
+        }
+        if !at(floor,1560.0) {continue;}
+        for s in [-1,1] {
+            let gasket=floor.shift(pt(s as f64*0.886*delta,0.0,0.0));
+            kit.block(gasket,GRAPHITE,pt(0.0,0.0,0.0),pt(2.8,23.61,2.0*half+1.93));
+            kit.block(gasket,TITANIUM,pt(0.0,0.0,0.0),pt(1.26,25.0,2.0*half+2.68));
+            kit.block(floor,SHIELD,pt(0.0,6.1,(s as f64)*(half-0.34)),pt(delta*1.58,2.0,4.52));
+            kit.block(floor,BURNISH,pt(0.0,-7.42,(s as f64)*(half-0.11)),pt(delta*1.75,1.0,3.8));
+            if !at(floor,560.0) {continue;}
+            for j in -4..=4 {
+                let x=delta*j as f64*0.19;
+                kit.block(floor,TITANIUM,pt(x,-0.55,(s as f64)*(half+0.76)),pt(0.46,10.1,0.88));
+                kit.block(floor,LAMP_HEAT,pt(x,5.43,(s as f64)*(half+1.68)),pt(0.125,0.19,0.477));
+            }
+            kit.block(floor,COMPOSITE,pt(0.0,14.378,7.99*(s as f64)),pt(delta*1.28,3.27,5.2));
+            kit.block(floor,GRILL,pt(0.0,16.18,7.99*(s as f64)),pt(delta*1.21,0.86,4.82));
+        }
+    }
+}
+
+fn stores(kit:&mut Kit,c:Axes,i:i32,level:i32) {
+    let base=[CERULEAN,SHIELD,EMBLEM,THERMAL,ENAMEL,GRAPHITE,COMPOSITE,OXIDIZED];
+    let id=|j:i32|base[((i*3+j*5+if level>0 {2} else {5})&7) as usize];
+    let a=c.shift(pt(0.0,0.0,(i as f64-6.5)*43.2));
+    kit.block(a,GRAPHITE,pt(5.0,0.0,0.0),pt(28.3,25.9,42.4));
+    kit.block(a,id(0),pt(0.0,0.0,0.0),pt(21.33,21.6,42.1));
+    kit.block(a,SHIELD,pt(-11.27,0.0,21.1),pt(4.25,28.41,1.14));
+    kit.block(a,CARBON,pt(-11.27,0.0,-20.3),pt(2.4,26.8,1.61));
+    if !at(a,1820.0) {
+        for j in 0..3 {
+            kit.block(a,id(j+1),pt(-11.37,(level as f64)*2.0,((j as f64)-1.0)*13.2),pt(2.91,17.4,12.76));
+        }
+        return;
+    }
+    for j in -1..=1 {
+        let row=a.shift(pt(-11.37,2.0*level as f64,j as f64*13.2));
+        if !at(row,745.0) {
+            kit.block(row,id(j+2),pt(0.0,0.0,0.0),pt(2.91,17.4,12.76));
+            kit.block(row,TITANIUM,pt(-0.76,0.0,-6.14),pt(1.63,17.8,0.31));
+            for q in -2..=2 {kit.block(row,GRAPHITE,pt(-1.36,q as f64*2.9,0.0),pt(0.46,0.08,12.52));}
+            continue;
+        }
+        for k in 0..6 {
+            let can=row.shift(pt(0.0,(k as f64-2.5)*2.9,0.0));
+            let m=if (k+i*3+j*7)%7!=0 {id(j+2)} else {id(j+3)};
+            kit.block(can,m,pt(0.0,0.0,0.0),pt(2.91,2.77,12.19));
+            if !at(can,254.0) {continue;}
+            for s in [-1,1] {
+                kit.block(can,GRAPHITE,pt(-1.401,(s as f64)*1.307,0.0),pt(0.264,0.173,12.22));
+                kit.block(can,m,pt(-1.47,0.0,5.916*(s as f64)),pt(0.244,2.67,0.275));
+                kit.block(can,BURNISH,pt(-1.588,0.0,5.896*(s as f64)),pt(0.104,2.43,0.074));
+            }
+            kit.block(can,PLACARD,pt(-1.467,0.823,-4.88),pt(0.043,0.53,1.42));
+            if !at(can,92.0) {continue;}
+            for j in -16..=16 {
+                kit.block(can,m,pt(-1.457,0.0,0.331*(j as f64)),pt(0.085,2.42,0.206));
+            }
+        }
+    }
+}
+
+pub fn head(t:f64,side:i32)->Pt {
+    let alpha=cycle(t+47.0*side as f64,184.0);
+    let z=-237.0+474.0*(step((alpha-8.0)/74.0)-step((alpha-99.0)/74.0));
+    pt(-69.0,side as f64*62.0,z)
+}
+
+fn hold(kit:&mut Kit,a:Axes,t:f64) {
+    kit.block(a,INTERIOR,pt(46.0,0.0,0.0),pt(75.5,124.0,669.0));
+    for s in [-1,1] {
+        let beam=a.shift(pt(0.0,s as f64*79.0,0.0));
+        for j in [-1,1] {
+            let x=87.5*j as f64;
+            kit.block(beam,GRAPHITE,pt(x,0.0,0.0),pt(18.0,21.0,708.0));
+            kit.shaft(beam,CERAMIC,pt(x,-10.7*(s as f64),-345.0),pt(x,-10.7*(s as f64),345.0),6.82);
+            kit.shaft(beam,BRASS,pt(x,12.6*(s as f64),-347.0),pt(x,12.6*(s as f64),347.0),4.51);
+        }
+        for k in 0..12 {
+            let truss=beam.shift(pt(0.0,0.0,k as f64*56.0-308.0));
+            kit.shaft(truss,TITANIUM,pt(-89.0,0.0,if k%2!=0 {-28.0} else {28.0}),pt(89.0,0.0,if k%2!=0 {28.0} else {-28.0}),2.91);
+            kit.shaft(truss,CARBON,pt(-89.0,0.0,-28.0),pt(87.0,0.0,-28.0),3.92);
+            kit.block(truss,GRAPHITE,pt(9.5,3.0*(s as f64),0.0),pt(121.0,14.4,55.8));
+            kit.block(truss,if (k+s)%4!=0 {HEAT_TILE} else {OXIDIZED},pt(9.0,12.0*(s as f64),0.0),pt(117.0,5.9,54.1));
+            if kit.focal!=0.0 || at(truss,1680.0) {
+                kit.block(truss,GRILL,pt(29.0,15.0*(s as f64),0.0),pt(53.0,0.85,42.1));
+                kit.block(truss,CERAMIC,pt(-23.1,14.6*(s as f64),0.0),pt(24.8,1.01,49.34));
+                kit.block(truss,LAMP_ICE,pt(-39.0,15.2*(s as f64),0.0),pt(0.72,1.93,31.7));
+            }
+        }
+        for i in 0..14 {stores(kit,a.shift(pt(-5.0,s as f64*36.5,0.0)),i,s);}
+        let cap=a.shift(pt(0.0,0.0,338.0*s as f64));
+        kit.loft(cap,SHIELD,[-27.0,0.0,0.0,96.0,88.0,0.23],[27.0,0.0,0.0,96.0,88.0,0.23]);
+        kit.axial(cap,GRAPHITE,-32.0,32.0,56.0);
+        kit.axial(cap,CERAMIC,-17.0,17.0,93.0);
+        kit.axial(cap,TITANIUM,-9.0,9.0,94.0);
+        kit.block(cap,BURNISH,pt(-98.0,1.0,0.0),pt(6.0,118.0,29.0));
+        let path=a.shift(pt(-69.0,s as f64*62.0,0.0));
+        kit.shaft(path,GRAPHITE,pt(0.0,0.0,-312.0),pt(0.0,0.0,312.0),3.18);
+        kit.shaft(path,OXIDIZED,pt(-2.95,0.0,-313.0),pt(-2.95,0.0,313.0),1.66);
+        let alpha=cycle(t+47.0*s as f64,184.0);
+        let crane=path.shift(pt(0.0,0.0,head(t,s).z));
+        kit.block(crane,LAMP_HEAT,pt(-16.98,-13.02*(s as f64),0.0),pt(1.48,0.43,8.7));
+        kit.block(crane,EMBLEM,pt(0.0,0.0,0.0),pt(57.23,9.82,21.62));
+        kit.block(crane,GRAPHITE,pt(0.0,-6.43*(s as f64),0.0),pt(38.0,6.15,19.65));
+        kit.block(crane,TITANIUM,pt(-5.0,-10.78*(s as f64),0.0),pt(26.0,4.11,18.3));
+        kit.block(crane,CAUTION,pt(-2.0,-12.86*(s as f64),0.0),pt(27.8,2.76,16.3));
+        let travel=11.0+9.0*(step((alpha-82.0)/6.0)-step((alpha-91.0)/6.0));
+        let load=crane.shift(pt(1.0,-(14.31+travel)*s as f64,0.0));
+        for i in [-1,1] {
+            for j in [-1,1] {
+                kit.shaft(crane,BURNISH,pt(11.0*(i as f64),-10.0*(s as f64),5.4*(j as f64)),pt(11.0*(i as f64),-(14.5+travel)*(s as f64),5.4*(j as f64)),0.48);
+            }
+        }
+        kit.block(load,SHIELD,pt(0.0,0.0,0.0),pt(24.46,2.76,14.03));
+        kit.block(load,THERMAL,pt(0.0,-5.32*(s as f64),0.0),pt(22.7,8.35,12.88));
+        for j in -2..=2 {
+            let p=load.shift(pt(5.56*j as f64,0.0,0.0));
+            kit.block(p,TITANIUM,pt(0.0,-5.28*(s as f64),0.0),pt(0.47,9.08,13.21));
+            if !at(load,952.0) {continue;}
+            kit.block(p,EMBLEM,pt(0.0,-10.16*(s as f64),0.0),pt(1.33,1.25,13.19));
+            kit.block(p,LAMP_HEAT,pt(0.0,-0.8*(s as f64),6.99),pt(2.383,0.6,0.317));
+            if at(p,251.0) && j!=0 {
+                kit.block(p,PLACARD,pt(0.0,-5.27*(s as f64),6.65),pt(0.338,1.66,0.25));
+                kit.block(p,BRASS,pt(0.0,-3.94*(s as f64),6.74),pt(0.26,0.98,0.18));
+            }
+        }
+        if kit.focal==0.0 && !at(cap,1370.0) {continue;}
+        for j in -4..=4 {
+            let p=cap.shift(pt(-101.0,j as f64*12.44,0.0)).yaw(-TURN*0.25);
+            kit.axial(p,GRAPHITE,-2.0,1.1,5.27);
+            kit.axial(p,TITANIUM,0.8,1.9,4.52);
+            kit.axial(p,if j%3!=0 {AIRLOCK} else {GRILL},1.6,2.0,4.12);
+            kit.block(p,LAMP_HEAT,pt(6.68,0.0,0.92),pt(0.95,4.27,1.56));
+        }
+    }
+    for i in 0..12 {
+        let z=(i*56-308) as f64;
+        kit.block(a,GRAPHITE,pt(6.0,0.0,z),pt(7.0,36.0,52.4));
+        kit.identity=92+i;
+        kit.block(a,if i%3!=0 {STATEROOM} else {PANORAMA},pt(1.9,0.0,z),pt(2.6,24.0,47.79));
+        kit.identity=24;
+        kit.block(a,SHIELD,pt(4.0,0.0,z+26.0),pt(12.0,115.0,3.54));
+        for s in [-1,1] {
+            kit.block(a,GRAPHITE,pt(-5.12,(s as f64)*15.61,z),pt(7.4,2.4,9.3));
+            kit.block(a,if s>0 {LAMP_ICE} else {LAMP_HEAT},pt(-8.9,(s as f64)*14.64,z),pt(0.78,0.81,4.44));
+        }
+        if kit.focal==0.0 && !at(a.shift(pt(3.0,0.0,z)),1210.0) {continue;}
+        for s in [-1,1] {
+            kit.block(a,TITANIUM,pt(-0.64,(s as f64)*12.92,z),pt(4.48,2.11,51.72));
+            kit.block(a,LAMP_ICE,pt(-2.63,(s as f64)*12.17,z),pt(1.46,0.85,38.69));
+        }
+    }
+}
+
+fn reservoir(kit:&mut Kit,c:Axes,tone:i32,code:i32) {
+    kit.axial(c,tone,-98.6,98.6,38.3);
+    for s in [-1,1] {
+        kit.oval(c,tone,pt(0.0,0.0,(s as f64)*98.6),pt(76.6,76.6,55.8));
+        kit.axial(c,GRAPHITE,(s as f64)*122.0,(s as f64)*130.0,12.48);
+        kit.axial(c,TITANIUM,(s as f64)*129.5,(s as f64)*132.0,10.1);
+    }
+    for i in -2..=2 {
+        let z=i as f64*47.0;
+        kit.axial(c,GRAPHITE,z-3.1,z+3.1,39.14);
+        kit.axial(c,if i==0 {EMBLEM} else {TITANIUM},z-1.8,z+1.8,39.65);
+    }
+    let p=c.roll(code as f64*TURN*0.25);
+    kit.shaft(p,BRASS,pt(0.0,40.0,-94.0),pt(0.0,40.0,94.0),2.1);
+    for s in [-1,1] {
+        kit.shaft(p,TITANIUM,pt(0.0,40.0,94.0*(s as f64)),pt(0.0,5.0,130.0*(s as f64)),2.1);
+        kit.shaft(p,BRASS,pt(0.0,5.0,130.0*(s as f64)),pt(0.0,-26.0,130.0*(s as f64)),1.6);
+    }
+    if kit.focal==0.0 && !at(c,1824.0) {return;}
+    for i in 0..6 {
+        let side=c.roll(i as f64*TURN/6.0-0.21);
+        kit.shaft(side,OXIDIZED,pt(0.0,39.0,-99.0),pt(0.0,39.0,99.0),0.93);
+        if !at(side,840.0) {continue;}
+        for j in -2..=2 {
+            let z=j as f64*47.0;
+            kit.block(side,GRAPHITE,pt(0.0,39.0,z),pt(7.2,3.54,8.2));
+            kit.block(side,BRASS,pt(0.0,41.0,z),pt(5.4,1.53,5.1));
+            kit.block(side,LAMP_HEAT,pt(0.0,41.81,z),pt(2.48,0.67,0.91));
+        }
+        kit.block(side,ENAMEL,pt(0.0,39.0,23.4),pt(6.62,1.91,31.43));
+        kit.block(side,EMBLEM,pt(0.0,40.13,18.1),pt(6.33,0.81,4.73));
+        kit.block(side,GRILL,pt(0.0,40.14,31.9),pt(6.17,0.77,8.47));
+    }
+}
+
+fn condenser(kit:&mut Kit,a:Axes) {
+    kit.axial(a,CARBON,-934.0,-357.0,52.3);
+    for i in 0..6 {
+        let mount=a.roll(i as f64*TURN/6.0+0.094);
+        let tank=mount.shift(pt(0.0,92.0,-513.0));
+        reservoir(kit,tank,if i%3==0 {ENAMEL} else {THERMAL},0);
+        for s in [-1,1] {
+            let z=-513.0+s as f64*139.0;
+            kit.block(mount,CARBON,pt(0.0,81.0,z),pt(26.0,77.0,12.0));
+            kit.shaft(mount,BURNISH,pt(-8.0,52.0,z),pt(-8.0,117.0,z),5.7);
+            kit.shaft(mount,TITANIUM,pt(-37.0,96.0,z),pt(37.0,96.0,z),4.75);
+            kit.shaft(mount,GRAPHITE,pt(-41.0,70.0,z+6.0),pt(-9.0,108.0,z),3.45);
+            if !at(tank,713.0) {continue;}
+            kit.block(mount,BRASS,pt(0.0,102.0,z),pt(27.0,12.0,16.0));
+            kit.block(mount,RADIATOR,pt(0.0,119.0,z),pt(23.0,5.5,8.8));
+            kit.oval(mount,LAMP_ICE,pt(0.0,122.0,z),pt(2.6,1.34,2.77));
+        }
+    }
+    for s in [-1,1] {
+        for sign in [-1.0,1.0] {
+            let angle=sign*if s<0 {2.54} else {0.6016};
+            let bank=a.roll(angle).shift(pt(0.0,0.0,-782.0));
+            kit.shaft(bank,OXIDIZED,pt(0.0,48.0,0.0),pt(0.0,455.0,0.0),7.38);
+            for j in [-1,1] {
+                kit.shaft(bank,TITANIUM,pt(0.0,40.0,(j as f64)*94.0),pt(0.0,258.0,(j as f64)*72.0),4.4);
+                kit.shaft(bank,SHIELD,pt(0.0,68.0,(j as f64)*85.0),pt(0.0,414.0,(j as f64)*85.0),3.2);
+                for i in 0..7 {
+                    let y=88.0+52.0*i as f64;
+                    let vane=bank.shift(pt(0.0,y+23.0,j as f64*44.0));
+                    kit.block(vane,CARBON,pt(0.0,0.0,0.0),pt(4.1,50.7,81.4));
+                    kit.block(vane,RADIATOR,pt(0.0,0.0,0.0),pt(6.2,48.6,79.8));
+                    if !at(vane,1800.0) {continue;}
+                    kit.block(vane,TITANIUM,pt(0.0,0.0,39.89*(j as f64)),pt(7.1,48.84,1.71));
+                    for m in [-1,1] {
+                        kit.shaft(vane,BURNISH,pt(0.0,(m as f64)*22.0,-41.0),pt(0.0,(m as f64)*22.0,41.0),3.49);
+                    }
+                    if !at(vane,514.0) {continue;}
+                    for k in -3..=3 {
+                        let z=9.96*k as f64;
+                        kit.block(vane,OXIDIZED,pt(0.0,0.0,z),pt(7.11,47.51,0.64));
+                        kit.block(vane,GRAPHITE,pt(0.0,-21.67,z),pt(7.35,2.81,7.13));
+                        kit.block(vane,LAMP_HEAT,pt(0.0,-21.91,z),pt(7.57,0.79,1.87));
+                    }
+                }
+            }
+            kit.oval(bank,EMBLEM,pt(0.0,455.0,0.0),pt(19.5,20.3,25.9));
+            kit.oval(bank,LAMP_STOP,pt(0.0,466.0,0.0),pt(4.3,4.32,4.31));
+        }
+    }
+    for i in 0..5 {
+        let z=-675.0-i as f64*57.17;
+        kit.axial(a,if i%2!=0 {GRAPHITE} else {THERMAL},z-26.0,z+26.0,if i==4 {86.0} else {69.3});
+        kit.axial(a,BRASS,z-6.0,z+6.0,if i==4 {88.0} else {74.0});
+    }
+}
+
+fn drives(kit:&mut Kit,a:Axes) {
+    kit.axial(a,SHIELD,-1003.0,-924.0,117.6);
+    kit.axial(a,TITANIUM,-945.0,-931.0,125.8);
+    kit.axial(a,HEAT_TILE,-985.0,-974.0,128.8);
+    kit.axial(a,BRASS,-998.0,-995.0,121.5);
+    for k in 0..6 {
+        let o=a.roll(k as f64*TURN/6.0+0.231).shift(pt(0.0,92.0,-1008.0));
+        kit.shaft(o,GRAPHITE,pt(-14.0,15.0,-38.0),pt(-14.0,57.0,71.0),7.3);
+        kit.shaft(o,TITANIUM,pt(14.0,15.0,-38.0),pt(14.0,23.0,68.0),7.1);
+        kit.axial(o,GRAPHITE,-74.0,31.0,34.9);
+        kit.axial(o,OXIDIZED,-67.0,-12.0,36.73);
+        kit.axial(o,THERMAL,-42.0,-23.0,38.17);
+        kit.axial(o,BRASS,-30.0,-24.0,38.54);
+        kit.bell(o.shift(pt(0.0,0.0,-54.0)),42.1,102.2,false,at(o,1320.0));
+        if !at(o,953.0) {continue;}
+        for i in 0..8 {
+            let frame=o.roll(i as f64*TURN/8.0);
+            kit.shaft(frame,TITANIUM,pt(0.0,38.9,12.0),pt(0.0,38.9,-51.0),1.17);
+            kit.shaft(frame,BURNISH,pt(0.0,38.9,-51.0),pt(0.0,21.0,-72.0),1.17);
+            kit.block(frame,SHIELD,pt(0.0,39.0,-7.0),pt(11.0,7.0,23.6));
+            kit.block(frame,GRILL,pt(0.0,42.0,-7.0),pt(9.5,2.7,21.9));
+            kit.block(frame,LAMP_HEAT,pt(0.0,43.72,1.0),pt(1.82,0.98,1.62));
+        }
+    }
+    kit.axial(a,GRAPHITE,-1105.0,-985.0,43.28);
+    kit.axial(a,CERAMIC,-1082.0,-1010.0,44.82);
+    kit.axial(a,SHIELD,-1092.0,-1073.0,46.21);
+    kit.axial(a,OXIDIZED,-1114.0,-1096.0,41.11);
+    kit.axial(a,GRILL,-1121.0,-1111.0,39.19);
+    kit.axial(a,CORE,-1121.36,-1113.0,21.75);
+}
+
+pub fn escort(t:f64,side:i32)->Pt {
+    let a=cycle(t+side as f64*64.0,194.0);
+    let along=step((a-24.0)/58.0)-step((a-117.0)/58.0);
+    let cast=step((a-14.0)/14.0)-step((a-82.0)/14.0)+step((a-103.0)/14.0)-step((a-171.0)/14.0);
+    pt(-146.0-38.0*cast,side as f64*(49.0+50.0*cast),side as f64*(-252.0+504.0*along))
+}
+
+pub fn lighter(t:f64)->Pt {
+    let u=cycle(t+92.0,519.0);
+    let run=step((u-93.0)/167.0)-step((u-281.0)/196.0);
+    pt(-154.0-483.0*run,-10.0-59.0*run,67.0+113.0*run)
+}
+
+fn transfer_strip(kit:&mut Kit,ship:Axes,side:f64,seal:f64) {
+    let frame=ship.shift(pt(0.0,0.0,0.75)).yaw(side*TURN*0.25);
+    kit.block(frame,GRAPHITE,pt(0.0,0.0,if side>0.0 {26.4} else {29.0}),pt(45.0,13.0,if side>0.0 {4.7} else {8.18}));
+    for x in [-17.0,0.0,17.0] {
+        let outlet=frame.shift(pt(x,0.0,0.0));
+        let face=23.76-5.52*seal;
+        kit.axial(outlet,SHIELD,24.0,if side>0.0 {28.0} else {31.0},5.2);
+        kit.axial(outlet,THERMAL,face+0.43,26.8,2.77);
+        kit.axial(outlet,BRASS,face+0.17,face+0.6,2.47);
+        kit.axial(outlet,HOSE,face,face+0.27,2.06);
+        if !at(outlet,890.0) && !kit.resolved(outlet,2.27) {continue;}
+        for j in 0..6 {
+            let jack=outlet.roll(j as f64*TURN/6.0);
+            kit.shaft(jack,TITANIUM,pt(0.0,2.46,face+0.53),pt(0.0,4.31,26.0),0.29);
+            kit.block(jack,if seal>0.99 {LAMP_GO} else {LAMP_ICE},pt(0.0,4.44,24.01),pt(0.69,0.55,0.41));
+        }
+    }
+}
+
+fn transfer_works(kit:&mut Kit,a:Axes,t:f64) {
+    let p=cycle(t+92.0,519.0);
+    let attach=step((p-479.0)/11.0)+1.0-step((p-78.0)/11.0);
+    let discharge=step((p-261.0)/5.0)-step((p-274.0)/5.0);
+    let dock=a.shift(pt(-154.0,-10.0,67.0));
+    let remote=a.shift(pt(-637.0,-69.0,180.0));
+    transfer_strip(kit,dock,1.0,attach);
+    transfer_strip(kit,remote,-1.0,discharge);
+    for s in [-1,1] {
+        kit.shaft(dock,SHIELD,pt(27.0,-3.0,(s as f64)*18.0),pt(27.0,-61.0,(s as f64)*18.0),2.4);
+        kit.shaft(dock,THERMAL,pt(27.0,-61.0,(s as f64)*18.0),pt(59.0,-71.0,(s as f64)*18.0),3.0);
+        kit.shaft(dock,BRASS,pt(23.0,-2.0,(s as f64)*18.0),pt(23.0,-61.0,(s as f64)*18.0),1.13);
+        let pack=remote.shift(pt(-83.0,0.0,s as f64*49.0));
+        kit.block(remote,GRAPHITE,pt(-43.0,11.0,(s as f64)*24.0),pt(8.0,6.0,7.0));
+        kit.block(remote,LAMP_ICE,pt(-39.0,11.0,(s as f64)*24.0),pt(0.62,4.61,4.33));
+        pressure(kit,pack.pitch(-TURN*0.25),21.42,83.0,THERMAL,false);
+        kit.shaft(pack,GRAPHITE,pt(0.0,-23.0,0.0),pt(0.0,23.0,0.0),23.41);
+        kit.shaft(pack,BRASS,pt(0.0,-5.0,0.0),pt(0.0,5.0,0.0),24.0);
+        for end in [-1,1] {
+            kit.shaft(pack,TITANIUM,pt(0.0,(end as f64)*37.0,0.0),pt(31.0,0.0,-(s as f64)*49.0),4.06);
+            kit.shaft(pack,BRASS,pt(0.0,(end as f64)*47.0,0.0),pt(0.0,(end as f64)*47.0,-(s as f64)*49.0),2.0);
+        }
+        let panel=pack.shift(pt(0.0,0.0,s as f64*57.0));
+        kit.shaft(panel,TITANIUM,pt(0.0,0.0,-(s as f64)*41.0),pt(0.0,0.0,(s as f64)*37.0),3.41);
+        for top in [-1.0,1.0] {
+            let vane=panel.shift(pt(0.0,top*24.0,0.0)).roll(0.31*top);
+            kit.block(vane,GRAPHITE,pt(0.0,0.0,0.0),pt(3.0,44.0,73.0));
+            kit.block(vane,RADIATOR,pt(0.0,0.0,0.0),pt(3.47,41.0,70.0));
+            kit.block(vane,LAMP_ICE,pt(0.0,0.0,(s as f64)*36.7),pt(1.41,31.0,0.84));
+        }
+    }
+    let block=remote.shift(pt(-68.0,0.0,0.0)).yaw(TURN*0.25);
+    kit.skin(block,SHIELD,&[
+        [-37.0,0.0,0.0,43.0,23.0,0.37],
+        [5.0,0.0,0.0,52.0,23.0,0.44],
+        [38.0,0.0,0.0,22.0,6.0,0.27],
+    ]);
+    kit.loft(block,PANORAMA,[-24.0,0.0,15.0,42.0,12.0,0.41],[20.0,0.0,11.0,31.0,8.0,0.44]);
+    kit.axial(block,OXIDIZED,25.0,38.0,7.41);
+    for s in [-1,1] {
+        for end in [-1.0,1.0] {
+            let pier=a.shift(pt(-146.0,s as f64*49.0,end*252.0)).yaw(TURN*0.25);
+            kit.shaft(pier,GRAPHITE,pt(0.0,(s as f64)*28.0,60.0),pt(0.0,0.0,19.0),4.11);
+            kit.shaft(pier,BRASS,pt(0.0,(s as f64)*28.0,31.0),pt(0.0,0.0,19.0),1.44);
+            kit.axial(pier,CERAMIC,12.0,23.0,6.38);
+            kit.axial(pier,SHIELD,10.0,14.0,4.0);
+            kit.axial(pier,HOSE,9.221+0.044,11.0,1.58);
+            kit.axial(pier.shift(pt(0.0,-0.581,0.0)),BRASS,9.221,9.221+0.044,0.151);
+            for side in [-1,1] {
+                kit.block(pier,CERULEAN,pt((side as f64)*5.0,0.0,14.0),pt(3.07,5.24,5.37));
+                kit.block(pier,LAMP_ICE,pt((side as f64)*5.0,0.0,11.25),pt(1.66,1.31,0.27));
+            }
+        }
+    }
+}
+
+pub fn tender(kit:&mut Kit,a:Axes,service_side:i32) {
+    kit.skin(a,CERAMIC,&[
+        [19.0,0.0,-1.0,7.0,5.0,0.37],
+        [37.0,0.0,1.3,12.7,8.7,0.54],
+        [46.0,0.0,0.4,10.5,7.3,0.51],
+        [54.5,0.0,-1.7,4.42,3.8,0.47],
+    ]);
+    kit.skin(a,PANORAMA,&[
+        [33.0,0.0,7.0,6.0,2.7,0.36],
+        [41.0,0.0,7.9,9.0,3.3,0.47],
+        [49.2,0.0,3.7,4.0,1.3,0.61],
+    ]);
+    kit.block(a,GRAPHITE,pt(0.0,-3.6,-6.8),pt(13.0,6.65,79.7));
+    kit.block(a,SHIELD,pt(0.0,4.4,-5.7),pt(7.4,6.71,75.1));
+    kit.block(a,CERULEAN,pt(0.0,6.1,-4.76),pt(8.27,5.86,45.21));
+    for s in [-1,1] {
+        let engine=a.shift(pt(11.32*s as f64,0.0,-38.0));
+        kit.axial(engine,SHIELD,-13.1,14.7,7.61);
+        kit.axial(engine,THERMAL,-7.2,13.0,7.96);
+        kit.axial(engine,EMBLEM,3.0,9.0,8.18);
+        kit.block(engine,GRAPHITE,pt(-7.7*(s as f64),0.0,-1.2),pt(10.31,13.2,15.77));
+        kit.bell(engine.shift(pt(0.0,0.0,-8.2)),7.26,16.9,false,at(engine,475.0));
+        let silo=a.shift(pt(s as f64*10.4,0.0,0.75));
+        kit.axial(silo,THERMAL,-24.11,21.79,6.91);
+        kit.oval(silo,THERMAL,pt(0.0,0.0,21.83),pt(13.8,13.8,8.1));
+        for j in -1..=1 {
+            kit.axial(silo,GRAPHITE,j as f64*18.3-1.0,j as f64*18.3+1.0,7.71);
+        }
+        kit.block(silo,EMBLEM,pt(0.0,-6.44,-0.68),pt(7.27,2.74,46.7));
+        kit.shaft(silo,BRASS,pt(6.4*(s as f64),3.64,-24.0),pt(6.4*(s as f64),3.64,18.0),0.66);
+        kit.oval(silo,if s<0 {LAMP_STOP} else {LAMP_GO},pt(6.87*(s as f64),3.66,18.86),pt(1.31,1.56,1.53));
+        let close=at(silo,1240.0) && (at(silo,420.0)||kit.resolved(silo,4.2));
+        if close || s==service_side {
+            for i in -1..=1 {
+                let port=silo.shift(pt(s as f64*6.14,0.0,i as f64*17.0)).yaw(s as f64*TURN*0.25);
+                kit.axial(port,GRAPHITE,-1.7,0.98,3.41);
+                kit.axial(port,BURNISH,0.94,1.60,2.77);
+                kit.axial(port,AIRLOCK,1.56,1.70,2.14);
+                if close {kit.block(port,LAMP_ICE,pt(0.0,2.43,1.566),pt(0.54,0.34,0.14));}
+            }
+        }
+        if !at(silo,1240.0) {continue;}
+        kit.shaft(a,TITANIUM,pt((s as f64)*14.19,3.77,-4.1),pt((s as f64)*9.21,4.02,36.31),0.716);
+        kit.block(a,ENAMEL,pt((s as f64)*9.24,2.77,29.24),pt(6.15,3.01,12.36));
+        kit.block(a,GRILL,pt((s as f64)*9.24,4.12,28.46),pt(4.25,0.78,9.43));
+        kit.block(a,LAMP_ICE,pt((s as f64)*9.24,4.25,34.8),pt(2.61,0.62,1.05));
+        kit.block(a,SHIELD,pt((s as f64)*7.7,-8.3,24.2),pt(2.51,4.11,13.33));
+        if !close {continue;}
+        kit.shaft(a,SHIELD,pt((s as f64)*4.0,8.0,19.91),pt((s as f64)*4.0,13.4,20.11),0.24);
+        kit.oval(a,LAMP_HEAT,pt((s as f64)*4.0,13.77,20.11),pt(0.51,0.64,0.59));
+    }
+    if kit.focal!=0.0 || at(a,1200.0) {
+        for j in -1..=1 {
+            let detail=at(a,275.0)||kit.resolved(a,1.19);
+            tank(kit,a.shift(pt(0.0,10.51,j as f64*15.0)).yaw(0.25*TURN),if j!=0 {THERMAL} else {BRASS},detail);
+        }
+        let lock=a.shift(pt(0.0,-1.8,54.3));
+        kit.axial(lock,GRAPHITE,-2.0,0.96,3.57);
+        kit.axial(lock,BURNISH,0.84,1.93,2.98);
+        kit.axial(lock,AIRLOCK,1.83,2.14,2.26);
+    }
+}
+
+pub fn carrier(kit:&mut Kit,a:Axes,t:f64,tower:bool) {
+    let saved=kit.identity;
+    kit.identity=24;
+    kit.axial(a,GRAPHITE,353.0,750.0,36.0);
+    for i in 0..6 {kit.axial(a,THERMAL,365.0+i as f64*62.0,412.0+i as f64*62.0,39.0);}
+    bow(kit,a,tower);
+    for side in [-1,1] {drum(kit,a,side,t);}
+    hold(kit,a,t);
+    condenser(kit,a);
+    drives(kit,a);
+    kit.identity=22;
+    transfer_works(kit,a,t);
+    for side in [-1,1] {
+        let o=a.shift(escort(t,side)).yaw(0.25*TURN);
+        kit.oval(o,LAMP_ICE,pt(0.0,0.204,8.08),pt(0.47,0.238,0.376));
+        let pod=launch(o,if side<0 {3} else {6},at(o,343.0),at(o,86.0),false,kit.focal);
+        kit.parts.extend_from_slice(&pod);
+    }
+    tender(kit,a.shift(lighter(t)),0);
+    kit.identity=saved;
+}
+
+pub fn carrier_forms(hub:Pt,time:f64,focal:f64,tower:bool)->Vec<Form> {
+    let mut kit=Kit{parts:Vec::with_capacity(15000),identity:0,focal};
+    carrier(&mut kit,kalyx(hub),time,tower);
+    kit.parts
+}
+
+// Apply the same range and domain checks to both hulls, then retain all
+// off-screen solids for shadows and secondary rays.
+pub struct Manifest {
+    pub parts:Vec<Form>,pub hub:Pt,pub time:f64,pub station:bool,pub carrier:bool,
+    pub pilots:bool,pub ephemeris:bool,pub continuous:bool,
+}
+
+pub fn manifest(center:Pt,forward:Pt,time:f64,focal:f64,bay:bool,tower:bool,ephemeris:bool,
+                here:bool,pilots:bool,ships:&[Form])->Manifest {
+    let q=kalyx(center);
+    let distance=dp(q.base,q.base).sqrt();
+    let continuous=focal!=0.0;
+    let station=here && crate::meridian::station_visible(center,forward,continuous,ephemeris);
+    let aboard=here && distance<198000.0 && (dp(q.base,forward)>-1270.0 ||
+        distance<if continuous {65500.0} else {6950.0});
+    let parts=if station {crate::meridian::station_forms(center,time,focal,bay)} else {Vec::new()};
+    let mut kit=Kit{parts,identity:0,focal};
+    if aboard {
+        kit.parts.reserve(13500+ships.len());
+        carrier(&mut kit,q,time,tower);
+    }
+    kit.parts.extend_from_slice(ships);
+    Manifest{parts:kit.parts,hub:center,time,station,carrier:aboard,pilots,ephemeris,continuous}
+}
+
+impl Manifest {
+    pub fn chart(&self,light:Pt,angle:f64)->(Option<ShadowMap>,Option<ShadowMap>) {
+        let range=dp(self.hub,self.hub).sqrt();
+        let shared=if self.carrier && range<61000.0 {
+            let mut frame=solar_axes(self.hub,light);
+            frame.base=if self.ephemeris {times(plus(self.hub,kalyx(self.hub).base),0.5)}
+                else {plus(self.hub,times(frame.x,1010.0))};
+            let pitch=if self.ephemeris {12.85} else {8.53};
+            let mut chart=shadow_map(&self.parts,frame,512,pitch,-1.62,0.0,angle);
+            chart.extent=step((61000.0-range)/27500.0) as f32;
+            chart.relative=true;
+            Some(chart)
+        } else if self.station {
+            crate::meridian::station_chart(&self.parts,self.hub,light,angle)
+        } else {None};
+        let nearby=if self.pilots && (shared.is_none()||range>=if self.carrier {12600.0} else {10500.0}) {
+            let frame=solar_axes(pt(0.0,0.0,0.0),light);
+            Some(shadow_map(&self.parts,frame,640,0.638,-0.253,18.0,angle))
+        } else {None};
+        (nearby,shared)
+    }
+
+    pub fn yard(&self,camera:crate::station::Camera,view:crate::station::Aperture,
+                taper:u32,light:Pt,angle:f64)->crate::meridian::Yard {
+        let scene=crate::station::project(&self.parts,camera,view,self.continuous,taper);
+        let (nearby,shared)=if scene.cells.is_empty() {(None,None)} else {self.chart(light,angle)};
+        let transfer=if self.station {crate::meridian::transfer_deck(self.hub)} else {None};
+        crate::meridian::Yard{scene,nearby,shared,transfer}
+    }
+}
+
+use crate::math::{F,V,M,f,v,vec3,gray,add,sub,dot,scale,mul,sat,smooth,sq};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use crate::meridian::{Deck,Receiver};
+
+#[inline(always)]
+fn keep(x:F,on:M)->F {on.select(x,f(0.0))}
+#[inline(always)]
+fn hi(a:F,b:F)->F {a.simd_gt(b).select(a,b)}
+#[inline(always)]
+fn lo(a:F,b:F)->F {a.simd_lt(b).select(a,b)}
+#[inline(always)]
+fn vector(p:Pt)->V {vec3(p.x as f32,p.y as f32,p.z as f32)}
+#[inline(always)]
+fn local(a:Axes,h:V)->V {
+    let p=sub(h,vector(a.base));
+    v(dot(p,vector(a.x)),dot(p,vector(a.y)),dot(p,vector(a.z)))
+}
+#[inline(always)]
+fn along(a:Axes,d:V)->V {
+    add(add(scale(vector(a.x),d.x),scale(vector(a.y),d.y)),scale(vector(a.z),d.z))
+}
+
+#[derive(Clone,Copy)]
+pub struct Source {
+    pub point:V,pub offset:V,pub axis:V,pub normal:V,pub ray:V,pub range:F,
+    pub half:f32,pub breadth:f32,pub live:M,
+}
+
+// The owner supplies its finite-aperture query for the complete ray tree.
+// The centre-only branch is used by scenes with a paging callback.
+pub trait Aperture {
+    fn open(&self,tree:&RayTree,lamp:Source)->F;
+}
+
+pub struct Paged;
+impl Aperture for Paged {
+    fn open(&self,tree:&RayTree,q:Source)->F {
+        let hit=tree.trace(q.point,q.ray,keep(q.range-f(0.035),q.live));
+        keep(f(1.0),hit.skin.simd_lt(f(0.5)))
+    }
+}
+
+pub struct WorkLight<Q:Aperture> {
+    pub frame:Option<Axes>,pub transfer:Option<Axes>,pub spreaders:[Pt;2],pub tugs:[Pt;2],
+    pub aperture:Q,
+}
+
+pub fn work_light<Q:Aperture>(models:&Manifest,aperture:Q)->WorkLight<Q> {
+    let frame=if models.carrier {Some(kalyx(models.hub))} else {None};
+    let transfer=if models.station {crate::meridian::transfer_deck(models.hub)} else {None};
+    let nose=pt(9.31,-0.18,0.0);
+    let t=models.time;
+    WorkLight{frame,transfer,spreaders:[head(t,-1),head(t,1)],
+        tugs:[plus(escort(t,-1),nose),plus(escort(t,1),nose)],aperture}
+}
+
+fn strip(x:F,b2:F,h:f32)->(F,F) {
+    let a=sq(x-f(h))+b2;
+    let b=sq(x+f(h))+b2;
+    let r=(a*b).sqrt();
+    let d=sq(x)+b2-f(h*h);
+    let g2=d.simd_gt(f(0.0)).select(f(0.5)*(f(1.0)+d/r),
+        f(2.0)*b2*sq(f(h))/(r*hi(f(0.0000001),r-d)));
+    let g=g2.sqrt();
+    let c=f(0.78497734)+g*(f(0.02150099)+g*(f(0.98627941)+g*(f(-0.65274333)+g*f(0.19351917))));
+    let u=f(h*h)*c/(r*g*g2);
+    ((f(1.0)+u)/(a*b),x*(u/(f(1.0)+u)))
+}
+
+impl<Q:Aperture> WorkLight<Q> {
+    fn source(&self,frame:Axes,hit:&Receiver,mut plate:Metal,tree:Option<&RayTree>,
+              ray:V,face:V,range:F,gain:F,a:f32,b:f32,slide:F)->V {
+        let normal=along(frame,face);
+        let gain=gain*smooth(0.001,0.14,-dot(ray,normal));
+        let live=gain.simd_gt(f(0.00013));
+        if !live.any() {return gray(f(0.0));}
+        let mut energy=keep(gain,live);
+        if let Some(tree)=tree {
+            let shift=scale(hit.checked,f(0.014));
+            let axis=vector(frame.z);
+            let offset=sub(sub(scale(ray,range),shift),scale(axis,slide));
+            let src=Source{point:add(hit.point,shift),offset,axis,normal,ray,range,half:a,breadth:b,live};
+            energy=energy*self.aperture.open(tree,src);
+        }
+        let size=a*a+b*b;
+        plate.alpha2=lo(f(1.0),plate.alpha2+f(size)/(f(12.0)*sq(range)+f(size)));
+        scale(plate.light(ray),energy)
+    }
+
+    fn deck(&self,frame:Axes,hit:&Receiver,m:Metal,tree:Option<&RayTree>)->V {
+        let p=local(frame,hit.point);
+        let inside=p.z.abs().simd_lt(f(394.0))&p.y.abs().simd_lt(f(162.0))
+            &p.x.simd_lt(f(34.0))&p.x.simd_gt(f(-245.0));
+        let mut result=gray(f(0.0));
+        if !inside.any() {return result;}
+        let index=((p.z+f(308.0))*f(1.0/56.0)).floor();
+        let gallery=inside&p.x.simd_gt(f(-24.0))&p.x.simd_lt(f(8.0))&p.y.abs().simd_lt(f(11.72));
+        if gallery.any() {
+            let station=((p.z+f(336.0))*f(1.0/56.0)).floor()*f(56.0)-f(308.0);
+            let x=p.z-station;
+            for side in [-1.0f32,1.0] {
+                let delta=sub(v(f(-2.63),f(11.718*side),station),p);
+                let nearest=sq(hi(f(0.0),x.abs()-f(19.345)))+sq(delta.x)+sq(delta.y);
+                let facing=gallery&station.abs().simd_lt(f(309.0))&nearest.simd_lt(f(400.0));
+                if !facing.any() {continue;}
+                let (integral,slide)=strip(x,sq(delta.x)+sq(delta.y)+f(0.261),19.345);
+                let r=add(delta,v(f(0.0),f(0.0),slide));
+                let r2=hi(f(0.00001),dot(r,r));
+                let range=r2.sqrt();
+                let unit=scale(r,f(1.0)/range);
+                let ray=along(frame,unit);
+                let reach=smooth(20.0,12.0,nearest.sqrt())*smooth(28.0,21.0,x.abs());
+                let gain=keep(f(15.6)*integral*r2*sat(f(side)*unit.y)*reach,facing&dot(m.n,ray).simd_gt(f(0.0)));
+                let light=self.source(frame,hit,m,tree,ray,vec3(0.0,-side,0.0),range,gain,19.345,0.73,slide);
+                result=add(result,mul(light,vec3(0.42,0.869,1.0)));
+            }
+        }
+        let mut lamp=|at:V,aim:V,tint:V,energy:f32,narrow:f32,outer:f32,far:f32,face:V,a:f32,b:f32| {
+            let delta=sub(at,p);
+            let r2=dot(delta,delta);
+            if !(inside&r2.simd_lt(f(far*far))).any() {return;}
+            let distance=hi(f(1.0e-6),r2).sqrt();
+            let unit=scale(delta,f(1.0)/distance);
+            let ray=along(frame,unit);
+            let gain=smooth(outer,narrow,-dot(unit,aim))*smooth(far,0.79*far,distance)*(f(energy)/(f(22.0)+r2));
+            let gain=keep(gain,inside&dot(ray,m.n).simd_gt(f(0.001)));
+            let value=self.source(frame,hit,m,tree,ray,face,distance,gain,a,b,f(0.0));
+            result=add(result,mul(value,tint));
+        };
+        for j in 0..2 {
+            let z=(index+f(j as f32))*f(56.0)-f(308.0);
+            let z=z.abs().simd_lt(f(309.0)).select(z,f(-1.0e4));
+            lamp(v(f(-9.326),f(14.64),z),vec3(-0.895,-0.446,0.0),vec3(0.72,0.886,1.0),
+                73.0,0.884,0.495,95.0,vec3(-1.0,0.0,0.0),2.22,0.405);
+            lamp(v(f(-9.326),f(-14.64),z),vec3(-0.895,0.446,0.0),vec3(1.0,0.661,0.317),
+                63.0,0.889,0.449,86.0,vec3(-1.0,0.0,0.0),2.22,0.405);
+        }
+        for i in 0..2 {
+            let side=if i==0 {-1.0} else {1.0};
+            lamp(add(vector(self.spreaders[i]),vec3(-16.98,-13.271*side,0.0)),
+                vec3(0.33,-0.944*side,0.0),vec3(1.0,0.57,0.228),
+                43.0,0.807,0.329,52.0,vec3(0.0,-side,0.0),4.35,0.74);
+            lamp(vector(self.tugs[i]),vec3(1.0,0.0,0.0),vec3(0.647,0.814,1.0),
+                144.0,0.992,0.851,166.0,vec3(1.0,0.0,0.0),0.30,0.192);
+        }
+        result
+    }
+}
+
+fn dock_service(mut out:V,frame:Axes,hit:&Receiver,mut plate:Metal,tree:Option<&RayTree>)->V {
+    let dock=frame.shift(pt(-637.0,-69.0,180.0));
+    let p=local(dock,hit.point);
+    if !(p.x.abs().simd_lt(f(96.0))&p.z.abs().simd_lt(f(116.0))&p.x.simd_gt(f(-38.69))).any() {
+        return out;
+    }
+    let initial=plate.alpha2;
+    for side in [-1.0f32,1.0] {
+        let delta=sub(vec3(-38.69,11.0,side*24.0),p);
+        let square=dot(delta,delta);
+        if !square.simd_lt(f(89.0*89.0)).any() {continue;}
+        let d=hi(f(0.00001),square).sqrt();
+        let dir=scale(delta,f(1.0)/d);
+        let ray=along(dock,dir);
+        let facing=vec3(0.745,-0.36,-0.562*side);
+        let gain=smooth(0.08,0.78,-dot(dir,facing))*smooth(89.0,0.83*89.0,d)*
+                 (f(367.0)/(square+f(2.24*2.24)));
+        let lit=gain.simd_gt(f(0.00013))&dot(ray,plate.n).simd_gt(f(0.001));
+        if !lit.any() {continue;}
+        let mut energy=keep(gain,lit);
+        if let Some(tree)=tree {
+            let from=add(hit.point,scale(hit.checked,f(0.014)));
+            let visible=tree.trace(from,ray,keep(d-f(0.038),lit));
+            energy=keep(energy,visible.skin.simd_lt(f(0.5)));
+        }
+        plate.alpha2=lo(f(1.0),initial+f(2.24*2.24)/(f(16.0)*square+f(2.24*2.24)));
+        out=add(out,mul(scale(plate.light(ray),energy),vec3(0.54,0.8,1.0)));
+    }
+    out
+}
+
+impl<Q:Aperture> Deck for WorkLight<Q> {
+    fn lamps(&self,hit:&Receiver,d:V,m:Coating,tree:Option<&RayTree>)->V {
+        let frame=match self.frame {
+            Some(frame)=>frame,
+            None=>return self.transfer.lamps(hit,d,m,tree),
+        };
+        let plate=metal(m.n,d,m.paint,m.metal,m.rough,m.variance);
+        let out=self.deck(frame,hit,plate,tree);
+        if self.transfer.is_none() {return out;}
+        let station=self.transfer.lamps(hit,d,m,tree);
+        add(out,dock_service(station,frame,hit,plate,tree))
+    }
+}

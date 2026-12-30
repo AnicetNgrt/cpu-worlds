@@ -1,0 +1,224 @@
+// Optional desktop flight deck. Positions and radii are in Mm, speed is in Mm/s.
+// The renderer and input layer share a single logical 1920 x 1080 layout.
+pub const NAMES:[&str;6]=["PELAGOS","AURELIA","CINDER","VESPER","GLACIA","MERIDIAN"];
+pub const TINT:[[u8;4];6]=[
+    [69,169,205,255],[236,170,100,255],[184,165,153,255],
+    [220,98,107,255],[130,220,236,255],[105,237,253,255],
+];
+pub const CENTER:[[f64;3];6]=[
+    [-17.0,-10.0,36.0],[24.0,6.0,69.0],[-5.0,3.0,24.0],
+    [55.0,-22.0,-48.0],[-68.0,24.0,-24.0],[0.12,-1.67,7.3],
+];
+pub const RADIUS:[f64;6]=[10.0,16.0,1.42,14.0,11.0,0.000941];
+// Bits 13..15 select a passenger itinerary, 16 rings and 17 a settlement.
+// A low pass must remain distinct from both an orbit and a final descent.
+pub const PASS:u32=1<<18;
+pub const LAND:u32=4096;
+pub const TOWN:u32=1<<17;
+pub const ICE:u32=1<<16;
+pub const LEVEL:u32=8;
+pub const WHEEL:u32=64;
+pub const CARRIER:u32=128;
+pub const MERIDIAN:u32=256;
+pub const ORDERS:u32=0x3fffc0;
+pub const SITE:u32=7<<19;
+pub const SHORE:u32=1<<19;
+pub const FOREST:u32=2<<19;
+pub const RIVER:u32=3<<19;
+pub const AURORA:u32=4<<19;
+pub const NONE:usize=6;
+pub fn orbit(id:usize)->u32 {
+    if id==5 {MERIDIAN} else if id<5 {((id+1) as u32)<<9} else {0}
+}
+pub fn landing(id:usize)->u32 {if id<5 {LAND|orbit(id)} else {0}}
+pub fn contains(x:i32,y:i32,l:i32,t:i32,w:i32,h:i32)->bool {
+    x>=l && x<l+w && y>=t && y<t+h
+}
+fn dot(a:[f64;3],b:[f64;3])->f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn delta(pos:[f64;3],c:[f64;3])->[f64;3] {
+    [c[0]-pos[0],c[1]-pos[1],c[2]-pos[2]]
+}
+#[derive(Clone,Copy)]
+pub struct Mark {
+    pub visible:bool,pub left:i32,pub top:i32,pub x:i32,pub y:i32,
+    pub anchor:[i32;3],pub range:f64,
+}
+const EMPTY:Mark=Mark{visible:false,left:0,top:0,x:0,y:0,anchor:[0;3],range:0.0};
+#[derive(Clone,Copy)]
+pub struct View {
+    pub enabled:bool,pub open:bool,pub hidden:bool,pub names:bool,pub valid:bool,
+    pub near:usize,pub target:usize,pub phase:u32,pub level:bool,pub town:bool,
+    pub speed:f64,pub agl:f64,pub ranges:[f64;6],pub marks:[Mark;6],
+    pub mouse_x:i32,pub mouse_y:i32,
+}
+impl View {
+    pub fn new()->Self {
+        Self{enabled:false,open:false,hidden:false,names:true,valid:false,
+            near:NONE,target:NONE,phase:0,level:false,town:false,speed:0.0,agl:0.0,
+            ranges:[0.0;6],marks:[EMPTY;6],mouse_x:-1,mouse_y:-1}
+    }
+    pub fn sample(&mut self,p:&[f64;32],lens:f64,phase:u32,target:Option<usize>,town:bool) {
+        self.sample_worlds(p,lens,phase,target,town,&CENTER)
+    }
+    // Keep click locations and distances on the displayed image until the
+    // next upload completes. Live instruments use the current pilot.
+    pub fn stage(&mut self,p:&[f64;32],lens:f64,phase:u32,target:Option<usize>,town:bool,
+                 centers:&[[f64;3];6])->[Mark;6] {
+        let visible=self.marks;
+        self.sample_worlds(p,lens,phase,target,town,centers);
+        let next=self.marks;
+        self.marks=visible;
+        next
+    }
+    pub fn sample_worlds(&mut self,p:&[f64;32],lens:f64,phase:u32,target:Option<usize>,town:bool,centers:&[[f64;3];6]) {
+        self.valid=lens.is_finite() && lens>0.0;
+        self.near=if p[21]>=0.0 && p[21]<6.0 {p[21] as usize} else {NONE};
+        self.target=target.unwrap_or(NONE).min(NONE);
+        self.phase=phase;
+        self.level=p[29]!=0.0;
+        self.town=town && self.near<5;
+        self.speed=p[18].max(0.0);
+        self.agl=p[20];
+        self.marks=[EMPTY;6];
+        if !self.valid {return;}
+        let pos=[p[0],p[1],p[2]];
+        let focal=540.0/lens;
+        let mut accepted=[[0.0,0.0];6];
+        for i in 0..6 {
+            let d=delta(pos,centers[i]);
+            let dist=dot(d,d).sqrt();
+            self.ranges[i]=(dist-RADIUS[i]).max(0.0);
+            let z=dot([p[3],p[4],p[5]],d);
+            if z<=0.0 || dist<1.6*RADIUS[i] {continue;}
+            let mut x=960.0+dot([p[6],p[7],p[8]],d)*focal/z;
+            let mut y=540.0-dot([p[9],p[10],p[11]],d)*focal/z;
+            if phase==2 && (x-960.0).abs()<40.0 && (y-540.0).abs()<40.0 {continue;}
+            let r=if i==5 {focal*RADIUS[i]/z+4.0}else{0.0};
+            let north=i==5 && x+r>1772.0 && x-r<148.0;
+            let west=!north && x+r>1772.0;
+            if north {y-=r*0.8;} else {x+=if west {-r}else{r};}
+            if x<12.0 || x>1908.0 || y<105.0 || y>995.0 {continue;}
+            let mut blocked=false;
+            for j in 0..6 {
+                if j==i {continue;}
+                if self.marks[j].visible && (accepted[j][0]-x).abs()<132.0 && (accepted[j][1]-y).abs()<50.0 {
+                    blocked=true;break;
+                }
+                let o=delta(pos,centers[j]);
+                let a=dot(o,d)/dist;
+                if a>0.0 && a<dist && dot(o,o)-a*a<RADIUS[j]*RADIUS[j] {blocked=true;break;}
+            }
+            if blocked {continue;}
+            accepted[i]=[x,y];
+            let px=(x+(if north {0.0}else if west {-50.0}else{50.0})+0.5).floor() as i32;
+            let py=(y-(if north {11.0}else{17.0})+0.5).floor() as i32;
+            let left=px-if north {63}else if west {126}else{0};
+            let top=py-if north {45}else{23};
+            self.marks[i]=Mark{visible:true,left:left.clamp(4,1790),top,
+                x:(x+0.5).floor() as i32,y:(y+0.5).floor() as i32,
+                anchor:[px,py,if north {2}else if west {1}else{0}],range:self.ranges[i]};
+        }
+    }
+    pub fn focus(&self)->usize {if self.target<6 {self.target}else{self.near}}
+    pub fn local(&self)->bool {self.near<5 && self.agl<0.36}
+    pub fn low(&self,id:usize)->u32 {
+        if id==5 {return WHEEL;}
+        if id>=5 {return 0;}
+        let rim=id==1 && self.phase==0 && self.agl<0.15;
+        if !rim && self.near==id && (self.phase==3 || self.agl<if id==1 {0.36}else{0.33}) {
+            landing(id)
+        } else {orbit(id)|PASS}
+    }
+    pub fn pass_label(&self)->&'static str {
+        let i=self.focus();
+        let cloud=i==1 && self.local() && self.near==1 && self.phase==0;
+        let pass=self.local() && self.phase==3;
+        if i>=6 || !(cloud || self.phase==2 || pass) {return "";}
+        if i==5 {"INSPECT"} else if i==1 {
+            if cloud && self.agl<0.15 {"RIM"} else if pass || cloud {"ENTER EYE"} else {"STORM"}
+        } else if pass {"LAND"} else {"SURFACE"}
+    }
+    pub fn mode(&self)->&'static str {
+        match self.phase {
+            1=>"APPROACH",2=>"ORBIT",3=>if self.focus()==5 {"STATION PASS"} else if self.focus()==1 {"STORM RIM"} else {"SURFACE PASS"},
+            4=>"DOCKING",5=>"RING DIVE",6=>"CROWN",7=>if self.focus()==1 {"STORM DIVE"}else{"DESCENT"},
+            8=>"LIFT",9=>"RENDEZVOUS",10=>"FORMATION",11=>"HABITAT",_=>"FREE FLIGHT",
+        }
+    }
+    pub fn height(&self)->(&'static str,f64,&'static str,bool) {
+        let i=self.focus();
+        if i>=6 {return ("",0.0,"",false);}
+        let local=i==self.near && (i==5 || (self.local() && i!=1));
+        let h=if local {self.agl.max(0.0)}else{self.ranges[i]};
+        let name=if i==5 {"RANGE"}else if local {"ABOVE SURFACE"}else{"ALT"};
+        if h<0.001 {(name,h*1e6,"M",h<0.00001)} else {(name,h*1000.0,"KM",i==1 && h<0.1)}
+    }
+    pub fn velocity(&self)->(f64,&'static str) {
+        if self.speed>=299.792458 {(self.speed/299.792458,"C")}
+        else if self.local() && self.speed<0.001 {(self.speed*1e6,"M/S")}
+        else {(self.speed*1000.0,"KM/S")}
+    }
+    pub fn middle(&self,i:usize)->(&'static str,u32) {
+        match i {
+            0=>("RIVER",RIVER|orbit(0)),1=>("RINGS",ICE|orbit(1)),
+            4=>("AURORA",AURORA|orbit(4)),5=>("KALYX",CARRIER),_=>("",0)
+        }
+    }
+    pub fn extra(&self,i:usize)->(&'static str,u32) {
+        match i {
+            0=>("SHORE",SHORE|orbit(0)),2 if self.town=>("STREET",TOWN|orbit(self.near)),
+            1|2=>("FOREST",FOREST|orbit(0)),_=>("",0)
+        }
+    }
+    pub fn shortcut(&mut self,scan:u32,ctrl:bool)->Option<u32> {
+        if !self.enabled || ctrl {return None;}
+        let action=match scan {
+            41 if self.open=>{self.open=false;0},
+            16=>{self.open=!self.open;self.hidden=false;0},
+            11=>{self.hidden=!self.hidden;self.open=false;0},
+            17=>{self.names=!self.names;0},
+            29=>LEVEL,15=>self.low(self.focus()),27=>landing(self.focus()),
+            30..=35=>orbit((scan-30) as usize),
+            5=>self.middle(1).1,13=>self.middle(0).1,28=>self.middle(4).1,
+            24=>self.extra(0).1,25=>self.extra(1).1,
+            _=>return None,
+        };
+        if action!=0 && action!=LEVEL {self.open=false;}
+        Some(action)
+    }
+    pub fn point(&mut self,x:i32,y:i32) {self.mouse_x=x;self.mouse_y=y;}
+    pub fn hot(&self,x:i32,y:i32,w:i32,h:i32)->bool {
+        contains(self.mouse_x,self.mouse_y,x,y,w,h)
+    }
+    pub fn click(&mut self,x:i32,y:i32)->Option<u32> {
+        if !self.enabled || self.hidden {return None;}
+        self.point(x,y);
+        if self.hot(1662,56,124,40) {self.names=!self.names;return Some(0);}
+        if self.hot(1674,978,190,46) {self.open=!self.open;return Some(0);}
+        if self.open {
+            if self.hot(1794,130,50,48) {self.open=false;return Some(0);}
+            let mut choice=0;
+            if self.hot(1520,204,324,384) && (y-204)%64<60 {
+                let i=((y-204)/64) as usize;
+                choice=if x<1648 || (x<1752 && self.middle(i).1==0) {orbit(i)}
+                    else if x<1752 {self.middle(i).1} else {self.low(i)};
+            } else if self.hot(1520,600,324,50) {
+                choice=self.extra(((x-1520)/108) as usize).1;
+            }
+            if choice!=0 || !self.hot(1499,116,365,560) {self.open=false;}
+            return Some(choice);
+        }
+        let i=self.focus();
+        if i<5 && self.hot(1370,978,130,46) {return Some(landing(i));}
+        if self.pass_label()!="" && self.hot(1510,978,154,46) {return Some(self.low(i));}
+        if self.names {
+            for j in 0..6 {
+                let t=self.marks[j];
+                if t.visible && (self.hot(t.left,t.top,126,45)||self.hot(t.x-8,t.y-8,16,16)) {
+                    return Some(orbit(j));
+                }
+            }
+        }
+        None
+    }
+}

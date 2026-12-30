@@ -1,0 +1,4142 @@
+// Manual and automatic flight, station approaches and moving solar charts.
+// Keep binary64 until encoding a worker camera or preparing a renderer row.
+use crate::math::{vec3, begin_row, Row};
+
+pub type State = [f64; 32];
+pub type Control = [f64; 6];
+pub type D = [f64; 3];
+pub const LEGACY: usize = 708;
+pub const SPATIAL: usize = 736;
+pub const LOOK_EDGE: u32 = 1;
+pub const PAUSE: u32 = 2;
+pub const RESET: u32 = 4;
+pub const TOGGLE_LEVEL: u32 = 8;
+pub const DETAILED: u32 = 16;
+
+const PI: f64 = 3.141592653589793;
+const ZERO: D = [0.0, 0.0, 0.0];
+const X: D = [1.0, 0.0, 0.0];
+const Y: D = [0.0, 1.0, 0.0];
+const Z: D = [0.0, 0.0, 1.0];
+pub(crate) const POS: [D; 6] = [
+    [-17.0, -10.0, 36.0], [24.0, 6.0, 69.0], [-5.0, 3.0, 24.0],
+    [55.0, -22.0, -48.0], [-68.0, 24.0, -24.0], [0.12, -1.67, 7.3],
+];
+const RAD: [f64; 5] = [10.0, 16.0, 1.42, 14.0, 11.0];
+const NADIR: D = [925000000.0, 540000000.0, -1420000000.0];
+const NADIR_SAFETY: f64 = 3.35 * 120.0 + 0.00004;
+const EYE: f64 = 1.85e-6;
+const STORM: f64 = 0.003;
+
+#[inline(always)]
+fn read3(a: &[f64], i: usize) -> D { [a[i], a[i+1], a[i+2]] }
+
+#[inline(always)]
+fn add(a: D, b: D) -> D { [a[0]+b[0], a[1]+b[1], a[2]+b[2]] }
+
+#[inline(always)]
+fn sub(a: D, b: D) -> D { [a[0]-b[0], a[1]-b[1], a[2]-b[2]] }
+
+#[inline(always)]
+fn mul(a: D, t: f64) -> D { [a[0]*t, a[1]*t, a[2]*t] }
+
+#[inline(always)]
+fn dot(a: D, b: D) -> f64 { a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
+
+#[inline(always)]
+fn cross(a: D, b: D) -> D {
+    [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+}
+
+#[inline(always)]
+fn length(a: D) -> f64 { dot(a,a).sqrt() }
+
+// Server Math.hypot uses scaled, compensated sums. 'length' above is
+// deliberately the simpler sqrt(dot) used by flight.mjs vector math.
+pub(crate) fn hypot3(a: D) -> f64 {
+    let high = a[0].abs().max(a[1].abs()).max(a[2].abs());
+    if high == 0.0 { return 0.0; }
+    let x = a[0] / high;
+    let y = a[1] / high;
+    let z = a[2] / high;
+    let sum = x*x + y*y;
+    let carry = (sum - x*x) - y*y;
+    (sum + (z*z - carry)).sqrt() * high
+}
+
+#[inline(always)]
+pub(crate) fn hypot2(x: f64, y: f64) -> f64 {
+    let high = x.abs().max(y.abs());
+    if high == 0.0 { return 0.0; }
+    let a = x / high;
+    let b = y / high;
+    (a*a + b*b).sqrt() * high
+}
+
+#[inline(always)]
+fn along(a: D, b: D, t: f64) -> D { add(a,mul(b,t)) }
+
+#[inline(always)]
+fn mix(a: D, b: D, t: f64) -> D { along(a,sub(b,a),t) }
+
+#[inline(always)]
+fn tangent(v: D, n: D) -> D { along(v,n,-dot(v,n)) }
+
+#[inline(always)]
+fn unit(a: D, fallback: D) -> D {
+    let d = length(a);
+    if d > 1e-10 { mul(a,1.0/d) } else { fallback }
+}
+
+#[inline(always)]
+fn clamp(x: f64, lo: f64, hi: f64) -> f64 { x.max(lo).min(hi) }
+
+#[inline(always)]
+fn smooth(x: f64) -> f64 {
+    let t = clamp(x,0.0,1.0);
+    t*t*(3.0-2.0*t)
+}
+
+#[inline(always)]
+fn spin(v: D, axis: D, t: f64) -> D {
+    let (s,c) = rotation(t);
+    along(along(mul(v,c),cross(axis,v),s),axis,dot(axis,v)*(1.0-c))
+}
+
+#[derive(Clone, Copy)]
+struct Pilot {
+    pos: D, forward: D, right: D, up: D, velocity: D, shutter: D,
+    speed: f64, alt: f64, agl: f64, near: usize,
+    thrust: f64, boost: f64, dx: f64, dy: f64, look: f64,
+    keys: u32, pressed: u32, level: bool, release: f64, recover: f64,
+}
+
+fn unpack(s: &State) -> Pilot {
+    Pilot {
+        pos: read3(s,0), forward: read3(s,3), right: read3(s,6), up: read3(s,9),
+        velocity: read3(s,12), shutter: read3(s,15),
+        speed:s[18], alt:s[19], agl:s[20], near:(s[21] as usize).min(4),
+        thrust:s[22], boost:s[23], dx:s[24], dy:s[25], look:s[26],
+        keys:s[27] as u32, pressed:s[28] as u32, level:s[29]!=0.0,
+        release:s[30], recover:s[31],
+    }
+}
+
+fn pack(p: Pilot) -> State {
+    [
+        p.pos[0], p.pos[1], p.pos[2], p.forward[0], p.forward[1], p.forward[2],
+        p.right[0], p.right[1], p.right[2], p.up[0], p.up[1], p.up[2],
+        p.velocity[0], p.velocity[1], p.velocity[2], p.shutter[0], p.shutter[1], p.shutter[2],
+        p.speed, p.alt, p.agl, p.near as f64, p.thrust, p.boost, p.dx, p.dy, p.look,
+        p.keys as f64, p.pressed as f64, if p.level { 1.0 } else { 0.0 }, p.release, p.recover,
+    ]
+}
+
+fn orient(p: &mut Pilot, forward: D, up: D) {
+    let f = unit(forward,Z);
+    let fallback = if f[1].abs() < 0.92 { Y } else { Z };
+    let r = unit(cross(up,f),unit(cross(fallback,f),X));
+    p.forward = f;
+    p.right = r;
+    p.up = cross(f,r);
+}
+
+fn rotate(p: &mut Pilot, axis: D, angle: f64) {
+    let f = spin(p.forward,axis,angle);
+    let u = spin(p.up,axis,angle);
+    orient(p,f,u);
+}
+
+fn turn(p: &mut Pilot, yaw: f64, pitch: f64, roll: f64, combined: bool) {
+    if combined {
+        let radians = hypot3([yaw,pitch,roll]);
+        if radians != 0.0 {
+            let axis = mul(along(along(mul(p.up,yaw),p.right,pitch),p.forward,roll),1.0/radians);
+            rotate(p,axis,radians);
+        }
+    } else {
+        // An untimed pointer command uses ordered body-axis rotations.
+        if yaw != 0.0 {
+            let f = spin(p.forward,p.up,yaw);
+            let u = p.up;
+            orient(p,f,u);
+        }
+        if pitch != 0.0 {
+            let r = p.right;
+            rotate(p,r,pitch);
+        }
+        if roll != 0.0 {
+            let f = p.forward;
+            let u = spin(p.up,f,roll);
+            orient(p,f,u);
+        }
+    }
+}
+
+pub fn heading(state: &State) -> f64 {
+    (bearing(state[3],state[5])*360.0/(2.0*PI)+360.0)%360.0
+}
+
+// web/flight.js counts an endpoint once. Pass a new endpoint's delta here
+// and sum the returned radians while coalescing samples.
+pub fn pointer(dx: f64, dy: f64, width: f64, height: f64) -> (f64,f64) {
+    let scale = 1.65 / width.min(height).max(310.0);
+    (dx*scale,dy*scale)
+}
+
+pub fn key_bit(code: &str) -> u32 {
+    match code {
+        "KeyW" => 1, "KeyS" => 2, "KeyA" => 4, "KeyD" => 8,
+        "KeyQ" => 16, "KeyE" => 32, "KeyC" => 64,
+        "ShiftLeft" => 128, "ShiftRight" => 256,
+        "ControlLeft" => 512, "ControlRight" => 1024, "Space" => 2048,
+        "ArrowUp" => 4096, "ArrowDown" => 8192, "ArrowRight" => 16384, "ArrowLeft" => 32768,
+        _ => 0,
+    }
+}
+
+// Input pulse timing in the web client's fast look mode. Keep previous
+// velocity across samples. Zero the pair when starting a new gesture.
+pub fn pulse(dx: f64, dy: f64, gap_ms: f64, previous: &mut [f64;2]) -> (f64,bool) {
+    let span = clamp(gap_ms,8.0,25.0);
+    let vx = dx/span;
+    let vy = dy/span;
+    let speed = hypot2(vx,vy);
+    let prior = hypot2(previous[0],previous[1]);
+    let edge = gap_ms>=40.0 || vx*previous[0]+vy*previous[1] < -0.5*speed*prior;
+    let change = hypot2(vx-previous[0],vy-previous[1])/speed.max(prior).max(0.0002);
+    previous[0] = vx;
+    previous[1] = vy;
+    if edge { (8.0,true) }
+    else { ((span*(1.0-0.625*clamp((change-0.25)*2.5,0.0,1.0))).max(8.0),false) }
+}
+
+fn accept(p: &mut Pilot, msg: Control, flags: u32) {
+    if flags & TOGGLE_LEVEL != 0 {
+        p.level = !p.level;
+        p.release = 0.0;
+    }
+    if flags & RESET != 0 {
+        let level = p.level;
+        let shutter = p.shutter;
+        *p = unpack(&spawn());
+        p.level = level;
+        p.shutter = shutter;
+        return;
+    }
+    if flags & PAUSE != 0 {
+        p.keys = 0;
+        p.pressed = 0;
+        p.dx = 0.0;
+        p.dy = 0.0;
+        p.look = 0.0;
+        return;
+    }
+    if msg[1] >= 0.0 {
+        let keys = (msg[1] as u32) & 65535;
+        p.pressed |= keys & !p.keys;
+        p.keys = keys;
+    }
+    let dx = if msg[2].is_finite() { msg[2] } else { 0.0 };
+    let dy = if msg[3].is_finite() { msg[3] } else { 0.0 };
+    if dx != 0.0 || dy != 0.0 {
+        p.dx = clamp(p.dx+dx,-PI,PI);
+        p.dy = clamp(p.dy+dy,-PI,PI);
+        p.look = if msg[4] >= 0.0 && msg[4].is_finite() {
+            (p.look + clamp(msg[4],8.0,25.0)*0.001).min(0.032)
+        } else { 0.0 };
+    }
+    if flags & LOOK_EDGE != 0 && p.look > 0.001 { p.look = 0.001; }
+}
+
+#[inline(always)]
+fn key(mask: u32, bits: u32) -> f64 { if mask & bits != 0 { 1.0 } else { 0.0 } }
+
+#[derive(Clone, Copy)]
+struct Input {
+    x: f64, y: f64, z: f64, fast: bool, thrust: bool,
+    yaw: f64, pitch: f64, roll: f64, combined: bool,
+}
+
+fn controls(p: &mut Pilot, dt: f64) -> Input {
+    let held = p.keys | p.pressed;
+    p.pressed = 0;
+    let x = key(held,8)-key(held,4);
+    let z = key(held,1)-key(held,2);
+    let y = key(held,2048)-key(held,64|512|1024);
+    let thrust = x!=0.0 || y!=0.0 || z!=0.0;
+    let fast = held & (128|256) != 0;
+    let timed = p.look>0.0;
+    let fraction = if p.look <= dt+1e-10 { 1.0 } else { dt/p.look };
+    let dx = p.dx*fraction;
+    let dy = p.dy*fraction;
+    p.dx -= dx;
+    p.dy -= dy;
+    p.look = if fraction == 1.0 { 0.0 } else { p.look-dt };
+    let yaw = dx + (key(held,16384)-key(held,32768))*dt*1.45;
+    let pitch = dy + (key(held,8192)-key(held,4096))*dt*1.35;
+    let roll = (key(held,16)-key(held,32))*dt*1.5;
+    if !thrust { p.thrust = 0.0; }
+    if !thrust || !fast { p.boost = 0.0; }
+    p.release = if roll!=0.0 { 1.35 } else { (p.release-dt).max(0.0) };
+    Input { x, y, z, fast, thrust, yaw, pitch, roll, combined:timed || (dx==0.0 && dy==0.0) }
+}
+
+// Terrain-dependent mechanics use the renderer's current physical column,
+// in Mm above the reference sphere. The sampled vector is body-relative.
+// A terrain implementation can distinguish the bed from protruding rock.
+pub trait Terrain {
+    fn height(&self, id: usize, local: D, range: f64, bed_only: bool) -> f64;
+    fn obstruction(&self, id: usize, base: D, motion: D, clearance_m: f64) -> f64;
+    // Optional manual wall response for discrete rocks. Both positions
+    // are absolute chart coordinates, with distance in megametres.
+    fn slide(&self,_id:usize,_before:D,_pos:&mut D,_velocity:&mut D,
+             _agl:f64,_level:bool,_dt:f64) {}
+    // Narrow-phase trunk contact follows the vertical suspension. The
+    // caller supplies the transported right axis for centred impacts.
+    fn trunks(&self,_before:D,_pos:&mut D,_velocity:&mut D,_right:D,_dt:f64) {}
+    // A cave is an additional solid, never a replacement outer surface.
+    // Keep an eye below its roof, and use the measured floor for AGL.
+    fn cave_gap(&self,_pos:D,_alt:f64,agl:f64)->f64 {agl}
+    fn cave_slide(&self,_old:D,_pos:&mut D,_velocity:&mut D,_alt:f64)->bool {false}
+    fn cave_exit(&self,_pos:D,_alt:f64)->Option<Vec<D>> {None}
+}
+
+// The five-body default uses the analytical clearance shells. Detailed
+// callers can bind their terrain solver through step_with_terrain.
+#[derive(Clone, Copy)]
+pub struct ReferenceSphere;
+
+impl Terrain for ReferenceSphere {
+    fn height(&self, _id: usize, _local: D, _range: f64, _bed_only: bool) -> f64 { 0.0 }
+    fn obstruction(&self, _id: usize, _base: D, _motion: D, _clearance_m: f64) -> f64 { 1.0 }
+}
+
+#[inline(always)]
+fn ground<T: Terrain>(terrain: &T, id: usize, local: D, range: f64) -> f64 {
+    if id==1 { return 0.0; }
+    terrain.height(id,local,if id==0 { range } else { 0.0 },false)
+}
+
+fn instruments<T: Terrain>(p: &mut Pilot, detailed: bool, terrain: &T) {
+    let mut best = length(sub(p.pos,POS[0])) - RAD[0];
+    let mut id = 0;
+    for k in 1..5 {
+        let alt = length(sub(p.pos,POS[k])) - RAD[k];
+        if alt < best { id = k; best = alt; }
+    }
+    p.near = id;
+    p.alt = best;
+    p.agl = if detailed && best < 1.7 {
+        best - ground(terrain,id,sub(p.pos,POS[id]),best-0.0178)
+    } else { best };
+    if detailed && id==0 {p.agl=terrain.cave_gap(p.pos,p.alt,p.agl);}
+}
+
+pub fn spawn() -> State {
+    let mut p = unpack(&[0.0;32]);
+    orient(&mut p,Z,Y);
+    p.level = true;
+    instruments(&mut p,false,&ReferenceSphere);
+    pack(p)
+}
+
+// momentum.mjs tracks side slip separately for assisted turns. Keeping
+// the integrated displacement avoids large errors at uneven frame times.
+pub fn accelerate(pos: D, velocity: D, target: D, rate: f64, dt: f64,
+                  command: D, assist: bool) -> (D,D) {
+    let square = dot(target,target);
+    let response = if assist && dot(command,command)==0.0 { 18.0 } else { rate };
+    let gain = damping(-dt*response);
+    let split = assist && square>1e-26 && dot(command,target)>0.999999*square.sqrt();
+    let projection = if split { dot(velocity,target)/square } else { 0.0 };
+    let side = if split { damping(-dt*14.0) } else { gain };
+    let step = gain/response;
+    let slide = if split { side/14.0-step } else { 0.0 };
+    let across = sub(velocity,mul(target,projection));
+    let next = along(along(along(pos,target,dt),sub(velocity,target),step),across,slide);
+    let v = along(along(velocity,sub(target,velocity),gain),across,gain-side);
+    (next,v)
+}
+
+#[derive(Clone, Copy)]
+struct Guide {
+    normal: D,
+    assist: f64,
+    transport: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Ring {
+    pole: D,
+    h: f64,
+    r: f64,
+    off: f64,
+    weight: f64,
+}
+
+fn ring_frame(origin: D) -> Ring {
+    let pole = unit([-0.28,0.94,0.20],X);
+    let h = dot(origin,pole);
+    let r = length(along(origin,pole,-h));
+    let off = (19.0-r).max(r-35.0).max(0.0);
+    let weight = smooth(1.0-off/0.37)*smooth((0.62-h.abs())/0.56);
+    Ring { pole, h, r, off, weight }
+}
+
+fn ring_rate(r: f64) -> f64 { (0.001145/(r*r*r)).sqrt() }
+
+fn guidance(p: &Pilot, detailed: bool, ring: Option<Ring>, side: &mut f64) -> Guide {
+    if !detailed {
+        return Guide { normal:ZERO, assist:0.0, transport:0.0 };
+    }
+    let radius = radius(p.near);
+    let local = p.near<5 && p.alt < 1.38*radius;
+    let mut weight = if local { smooth((1.38-p.alt/radius)/1.07) } else { 0.0 };
+    let mut normal = if local { unit(sub(p.pos,POS[p.near]),X) } else { ZERO };
+    let mut belt = 0.0;
+    if let Some(f) = ring {
+        belt = smooth((2.3-f.h.abs())/1.66)*smooth(1.0-f.off/1.53);
+        if belt>0.0 {
+            if *side==0.0 {
+                let facing = if f.h.abs()>1e-7 { f.h } else { dot(p.up,f.pole) };
+                *side = if facing<0.0 { -1.0 } else { 1.0 };
+            }
+            let axis = mul(f.pole,*side);
+            normal = if local { unit(mix(normal,axis,belt),axis) } else { axis };
+            weight = weight.max(belt);
+        } else { *side = 0.0; }
+    }
+    let assist = if p.level { weight*(1.0-smooth(p.release/0.37)) } else { 0.0 };
+    Guide { normal, assist, transport:assist*(1.0-belt) }
+}
+
+fn guide_turn(p: &mut Pilot, guide: Guide, yaw: f64, pitch: f64) {
+    let n = guide.normal;
+    if yaw != 0.0 {
+        let axis = unit(mix(p.up,n,guide.assist),n);
+        rotate(p,axis,yaw);
+    }
+    if pitch != 0.0 {
+        let right = cross(n,p.forward);
+        let flat = length(right);
+        let side = if flat < 1e-5 { p.right } else { mul(right,1.0/flat) };
+        let axis = unit(mix(p.right,side,guide.assist*smooth(flat/0.09)),side);
+        let elevation = arc_sin(clamp(dot(n,p.forward),-1.0,1.0));
+        let cap = PI/2.0-0.006;
+        let limited = clamp(pitch,(elevation-cap).min(0.0),(elevation+cap).max(0.0));
+        rotate(p,axis,pitch+(limited-pitch)*guide.assist);
+    }
+}
+
+fn level(p: &mut Pilot, guide: Guide, dt: f64) {
+    if guide.assist==0.0 { return; }
+    let right = dot(p.right,guide.normal);
+    let up = dot(p.up,guide.normal);
+    let blend = guide.assist*smooth((hypot2(right,up)-0.035)/0.19);
+    if blend<1e-9 { return; }
+    let mut error = bearing(-right,up);
+    if error.abs()>3.10 && p.recover!=0.0 { error = error.abs()*p.recover; }
+    else if error.abs()>0.15 { p.recover = if error<0.0 { -1.0 } else { 1.0 }; }
+    let max = 2.15*dt*blend;
+    let correction = clamp(error*damping(-dt*6.35*blend),-max,max);
+    if correction.abs()>1e-11 {
+        let f = p.forward;
+        let u = spin(p.up,f,correction);
+        orient(p,f,u);
+    }
+}
+
+fn transport(p: &mut Pilot, guide: Guide, start: D) {
+    if guide.transport==0.0 { return; }
+    let old = sub(start,POS[p.near]);
+    let next = sub(p.pos,POS[p.near]);
+    let radial = unit(old,X);
+    let out = unit(next,X);
+    let delta = cross(radial,out);
+    let s = length(delta);
+    if s<1e-13 { return; }
+    let axis = mul(delta,1.0/s);
+    let angle = bearing(s,dot(radial,out))*guide.transport;
+    let change = dot(sub(next,old),radial);
+    let curve = length(old)+change-length(next);
+    p.pos = along(p.pos,out,curve*guide.transport);
+    rotate(p,axis,angle);
+    p.velocity = spin(p.velocity,axis,angle);
+}
+
+fn brake(v: D, n: D, allow: f64) -> D {
+    let closing = -dot(v,n);
+    if closing <= 0.78*allow { return v; }
+    let shoulder = 0.22*allow;
+    let bound = allow-shoulder*exponential((0.78*allow-closing)/shoulder.max(1e-14));
+    along(v,n,closing-bound)
+}
+
+// Apply the server's rationalized positive ray/sphere distance and blend
+// between straight-line and normal-only braking near a grazing approach.
+fn approach_world(p: &Pilot, initial: D, coefficient: f64, crawl: f64, sector: i32) -> D {
+    let mut v = initial;
+    for id in 0..5 {
+        if !here(sector,id) { continue; }
+        let rel = sub(p.pos,POS[id]);
+        if dot(rel,v)>=0.0 { continue; }
+        let r = length(rel);
+        let surface = if id==1 { STORM } else { EYE };
+        let gap = if id==p.near { p.agl-surface } else { r-RAD[id]-0.0178 };
+        let gap = gap.max(0.0);
+        let speed = length(v);
+        if speed<=0.78*coefficient*gap { continue; }
+        let n = mul(rel,1.0/r);
+        let cos = -dot(n,v)/speed;
+        let h = gap*(2.0*r-gap);
+        let disc = (r*cos)*(r*cos)-h;
+        if disc<=0.0 { continue; }
+        let distance = h/(r*cos+disc.sqrt());
+        let floor = if id==1 { crawl.max(0.00082) } else { crawl };
+        let mode = smooth((gap-0.00015)/0.045)*smooth((cos-0.22)/0.42);
+        let slide = brake(v,n,floor+coefficient*gap);
+        v = if mode==0.0 { slide } else {
+            let straight = brake(v,mul(v,-1.0/speed),floor+coefficient*distance);
+            along(mul(slide,1.0-mode),straight,mode)
+        };
+    }
+    v
+}
+
+fn drive(p: &mut Pilot, direction: D, request: f64, fast: bool, dt: f64, time: f64, sector: i32) -> (D,f64) {
+    if dot(direction,direction)<0.5 { return (ZERO,13.6); }
+    let held = p.thrust+0.5*dt;
+    let boost = if fast { smooth((p.boost+0.5*dt)/0.42) } else { 0.0 };
+    let yard = p.level && p.near==5 && p.alt<0.36;
+    let (speed,predict) = if yard { yard_speed(p.pos,request) } else { (request,false) };
+    let rise = 0.28+0.38*smooth(speed/0.10);
+    let gain = 0.18+0.82*smooth(held/rise);
+    let mut target = mul(direction,speed*gain*(1.0+3.8*boost));
+    if p.level {
+        if predict { target = forecast_station(p,target,boost,time); }
+        let k = 0.88+boost*6.7;
+        let crawl = (2.6+boost*13.4)*1e-6;
+        target = approach_world(p,target,k,crawl,sector);
+        p.velocity = approach_world(p,p.velocity,k*1.46,1.4*crawl,sector);
+    }
+    let braking = dot(p.velocity,target)<dot(p.velocity,p.velocity);
+    (target,if braking { 10.4 } else { 5.7 })
+}
+
+fn horizon_speed(pos: D, ordinary: f64) -> f64 {
+    if dot(pos,pos)<=152.0*152.0 { return ordinary; }
+    let r = hypot3(sub(pos,NADIR));
+    let distance = hypot3(pos);
+    let local = clamp(0.65*(r-NADIR_SAFETY),0.56,78.0);
+    let cruise = local.max(((r-1000.0).max(0.0)*0.057).min(distance*0.057));
+    ordinary+(cruise-ordinary)*smooth((distance-152.0)/180.0)
+}
+
+fn manual<T: Terrain>(p: &mut Pilot, c: Input, guide: Guide, detailed: bool, dt: f64,
+                      terrain: &T, ring: Option<Ring>, time: f64) {
+    manual_chart(p,c,guide,detailed,dt,terrain,ring,time,-1,false);
+}
+
+fn manual_chart<T: Terrain>(p: &mut Pilot, c: Input, guide: Guide, detailed: bool, dt: f64,
+                            terrain: &T, ring: Option<Ring>, time: f64, sector: i32, outer: bool) {
+    let cloud = detailed && p.near==1 && p.alt<0.6;
+    let vertical = if guide.assist!=0.0 { unit(mix(p.up,guide.normal,guide.assist),guide.normal) }
+        else if cloud { unit(sub(p.pos,POS[1]),X) } else { p.up };
+    let direction = unit(add(along(mul(p.right,c.x),vertical,c.y),mul(p.forward,c.z)),ZERO);
+    let mut gap = p.alt;
+    if let Some(f) = ring {
+        gap = gap.min(0.22+f.off.max(f.h.abs()-0.52)*1.6);
+    }
+    let interplanetary=sector>=0 && !outer;
+    let cruise=if interplanetary { 19.0+1.12*(gap-32.0).max(0.0) } else { 19.0 };
+    let mut speed = (0.55+2.55*gap.max(0.0)).min(cruise);
+    if detailed {
+        if p.near<5 { speed = speed.min(12e-6+2.35*p.agl.max(0.0)); }
+        if p.level && p.near==5 && gap>0.36 && speed<15.0 {
+            let to = sub(POS[5],p.pos);
+            let pass = length(along(to,direction,-dot(to,direction).max(0.0)));
+            speed = speed.max(15.0*smooth((pass-0.36)/1.4)*smooth((gap-0.36)/0.88));
+        }
+        if cloud {
+            let local = 0.00068+0.78*p.alt.max(STORM);
+            speed = local+(speed-local)*smooth((p.alt-0.16)/0.44);
+        }
+        if let Some(f) = ring {
+            if p.near==1 && f.off<0.72 {
+                speed = speed.min(hypot2(40e-6,0.98*f.h)+1.6*f.off);
+                if length(p.velocity)>5.0*speed {
+                    p.velocity = mul(unit(p.velocity,X),5.0*speed);
+                }
+            }
+        }
+    }
+    if p.near==5 && p.alt<0.36 && (!p.level || !detailed) { speed=station_speed(p,speed); }
+    if sector==0 && !outer && !p.level && crate::transit::enabled() {
+        speed=crate::transit::speed(p.pos,speed);
+    }
+    if detailed && !interplanetary { speed = horizon_speed(p.pos,speed); }
+    if interplanetary && gap>20.0 && length(p.velocity)>5.0*speed {
+        p.velocity=mul(unit(p.velocity,X),5.0*speed);
+    }
+    let (target,rate) = if detailed { drive(p,direction,speed,c.fast,dt,time,sector) } else {
+        (mul(direction,speed*if c.fast { 4.8 } else { 1.0 }),if c.thrust { 6.2 } else { 10.0 })
+    };
+    if c.thrust {
+        p.thrust += dt;
+        if c.fast { p.boost += dt; }
+    }
+    if detailed && p.near<5 && p.agl<0.06 && length(p.velocity)>8.0*speed {
+        p.velocity = mul(unit(p.velocity,X),8.0*speed);
+    }
+    let start = p.pos;
+    let incoming = p.velocity;
+    let (pos,v) = accelerate(start,incoming,target,rate,dt,direction,detailed && p.level);
+    p.pos = pos;
+    p.velocity = v;
+    transport(p,guide,start);
+    if detailed && p.near<5 && p.near!=1 {
+        brake_dive(p,start,dt,c.fast,terrain);
+        if p.near>=2 && p.agl<0.0008 {
+            terrain.slide(p.near,start,&mut p.pos,&mut p.velocity,p.agl,p.level,dt);
+        }
+        if p.agl<0.000005 { suspend(p,start,incoming,dt,terrain); }
+        if p.near==0 && p.agl<30e-6 {
+            terrain.trunks(start,&mut p.pos,&mut p.velocity,p.right,dt);
+        }
+    }
+    if let Some(f) = ring {
+        if detailed && p.near==1 && f.weight>0.0 {
+            let delta = f.weight*ring_rate(f.r)*dt;
+            p.pos = add(POS[1],spin(sub(p.pos,POS[1]),f.pole,delta));
+            rotate(p,f.pole,delta);
+        }
+    }
+    if length(p.velocity) < (if detailed { 1e-9 } else { 1e-6 }) { p.velocity = ZERO; }
+}
+
+// Project the remaining segment onto the contact tangent to avoid tunneling
+// when a boost carries the ship beyond a sphere in one tick.
+fn clear(p: &mut Pilot, center: D, radius: f64, from: D, sweep: bool) {
+    if sweep {
+        let start = sub(from,center);
+        let move_by = sub(p.pos,from);
+        let towards = dot(start,move_by);
+        if towards<0.0 {
+            let speed2 = dot(move_by,move_by);
+            let disc = towards*towards-speed2*(dot(start,start)-radius*radius);
+            if disc>0.0 {
+                let t = ((-towards-disc.sqrt())/speed2).max(0.0);
+                if t<=1.0 {
+                    let hit = along(from,move_by,t);
+                    let normal = unit(sub(hit,center),p.right);
+                    p.pos = along(hit,tangent(move_by,normal),1.0-t);
+                    p.velocity = tangent(p.velocity,normal);
+                }
+            }
+        }
+    }
+    let delta = sub(p.pos,center);
+    if dot(delta,delta)>=radius*radius { return; }
+    let n = unit(delta,p.right);
+    p.pos = along(center,n,radius);
+    if dot(n,p.velocity)<0.0 { p.velocity = tangent(p.velocity,n); }
+}
+
+fn support<T: Terrain>(p: &mut Pilot, old: D, detailed: bool, terrain: &T, peers: &[D], manual_sweep: bool)->bool {
+    support_chart(p,old,detailed,terrain,peers,manual_sweep,-1,false)
+}
+
+fn support_chart<T: Terrain>(p: &mut Pilot, old: D, detailed: bool, terrain: &T, peers: &[D],
+                             manual_sweep: bool, sector:i32, outer:bool)->bool {
+    let sweep = dot(p.velocity,p.velocity)>0.0;
+    for peer in peers { clear(p,*peer,24e-6,old,sweep); }
+    for id in 0..5 {
+        if !here(sector,id) { continue; }
+        let radial = sub(p.pos,POS[id]);
+        let dist = length(radial);
+        let mut margin = 0.024;
+        if detailed && dist<RAD[id]+0.5 {
+            margin = if id==1 { STORM } else { ground(terrain,id,radial,dist-RAD[id]-0.0178)+EYE };
+        }
+        let attempted = p.pos;
+        clear(p,POS[id],RAD[id]+margin,old,sweep);
+        if detailed && id!=1 && attempted!=p.pos {
+            let rel = sub(p.pos,POS[id]);
+            let alt = length(rel)-RAD[id];
+            if alt<0.05 {
+                let floor = ground(terrain,id,rel,alt-0.0178)+EYE;
+                if alt<floor { clear(p,POS[id],RAD[id]+floor,old,false); }
+            }
+        }
+    }
+    if manual_sweep && detailed && p.near<5 && p.near!=1 { sweep_ground(p,old,terrain); }
+    let cave=detailed && p.near==0 && terrain.cave_slide(old,&mut p.pos,&mut p.velocity,p.alt);
+    if cave && here(sector,0) {
+        let rel=sub(p.pos,POS[0]);
+        let alt=length(rel)-RAD[0];
+        if alt<=0.0198 {
+            let floor=ground(terrain,0,rel,alt-0.0178)+EYE;
+            if alt+1e-12<floor {clear(p,POS[0],RAD[0]+floor,old,false);}
+        }
+    }
+    if detailed && (outer || (sector<0 && dot(p.pos,p.pos)>152.0*152.0)) {
+        clear(p,NADIR,NADIR_SAFETY,old,sweep);
+    }
+    cave
+}
+
+pub fn step_with_terrain<T: Terrain>(state: State, msg: Control, terrain: &T, peers: &[D]) -> State {
+    let mut no_belt = 0.0;
+    integrate(state,msg,terrain,peers,false,&mut no_belt,0.0)
+}
+
+// For pilots in the Aurelia ring chart. Keep side across the plane so
+// auto-level never rolls the pilot through half a turn during a crossing.
+pub fn step_with_rings<T: Terrain>(state: State, msg: Control, terrain: &T,
+                                  peers: &[D], side: &mut f64) -> State {
+    integrate(state,msg,terrain,peers,true,side,0.0)
+}
+
+fn integrate<T: Terrain>(state: State, msg: Control, terrain: &T, peers: &[D],
+                         rings: bool, side: &mut f64, time: f64) -> State {
+    let mut p = unpack(&state);
+    let flags = msg[5] as u32;
+    if flags & RESET!=0 { *side = 0.0; }
+    let detailed = flags & DETAILED != 0;
+    accept(&mut p,msg,flags);
+    if msg[0]<=0.0 || !msg[0].is_finite() { return pack(p); }
+    let dt = msg[0].min(0.1);
+    // A changed terrain grade can leave a restored pilot under the surface.
+    // Resolve the initial overlap before measuring shutter displacement.
+    if detailed && p.agl<0.0 && p.near!=1 {
+        let id = p.near;
+        let rel = sub(p.pos,POS[id]);
+        let alt = length(rel)-RAD[id];
+        if alt<=0.0198 {
+            let floor = ground(terrain,id,rel,alt-0.0178)+EYE;
+            if alt+1e-12<floor {
+                let start = p.pos;
+                clear(&mut p,POS[id],RAD[id]+floor,start,false);
+                instruments(&mut p,detailed,terrain);
+            }
+        }
+    }
+    let c = controls(&mut p,dt);
+    let old = p.pos;
+    let ring = if rings { Some(ring_frame(sub(old,POS[1]))) } else { None };
+    let guide = guidance(&p,detailed,ring,side);
+    if guide.assist!=0.0 && (c.yaw!=0.0 || c.pitch!=0.0) && c.roll==0.0 {
+        guide_turn(&mut p,guide,c.yaw,c.pitch);
+    } else { turn(&mut p,c.yaw,c.pitch,c.roll,c.combined); }
+    level(&mut p,guide,dt);
+    manual(&mut p,c,guide,detailed,dt,terrain,ring,time);
+    support(&mut p,old,detailed,terrain,peers,true);
+    let delta = sub(p.pos,old);
+    p.shutter = mul(delta,1e6/dt);
+    p.speed = length(delta)/dt;
+    instruments(&mut p,detailed,terrain);
+    pack(p)
+}
+
+pub fn step(state: State, msg: Control) -> State {
+    step_with_terrain(state,msg,&ReferenceSphere,&[])
+}
+
+/// Consume held or tapped deck controls and transport the pilot's view
+/// with the floor. Walking, platform position and dismount are supplied
+/// by the passenger controller.
+pub fn floor_look(s:&mut State,msg:Control,old_up:D,new_up:D)->u32 {
+    floor_look_heading(s,msg,old_up,new_up,None)
+}
+
+/// Finish a passenger tick after the deck controller moves the eye.
+/// The Pelagos–Cinder chart applies ordinary terrain clearance without
+/// the manual flight sweep while the traveller remains supported.
+pub fn floor_support<T:Terrain>(s:&mut State,old:D,dt:f64,terrain:&T) {
+    if !dt.is_finite() || dt<=0.0 {return;}
+    let mut p=unpack(s);
+    support_chart(&mut p,old,true,terrain,&[],false,0,false);
+    let d=sub(p.pos,old);
+    p.shutter=mul(d,1e6/dt);
+    p.speed=length(d)/dt;
+    instruments(&mut p,true,terrain);
+    *s=pack(p);
+}
+
+/// Manual flight on the tether chart. Use this instead of floor_look
+/// when a traveller has left the platform and the tether still supplies
+/// the local up axis. The message is consumed exactly once.
+pub fn floor_free<T:Terrain>(s:State,msg:Control,normal:D,terrain:&T)->State {
+    let mut p=unpack(&s);
+    accept(&mut p,msg,msg[5] as u32);
+    if msg[0]<=0.0 || !msg[0].is_finite() {return pack(p);}
+    let dt=msg[0].min(0.1);
+    let c=controls(&mut p,dt);
+    let old=p.pos;
+    let assist=if p.level {1.0-smooth(p.release/0.37)} else {0.0};
+    let guide=Guide{normal,assist,transport:0.0};
+    if guide.assist!=0.0 && (c.yaw!=0.0 || c.pitch!=0.0) && c.roll==0.0 {
+        guide_turn(&mut p,guide,c.yaw,c.pitch);
+    } else {turn(&mut p,c.yaw,c.pitch,c.roll,c.combined);}
+    level(&mut p,guide,dt);
+    manual_chart(&mut p,c,guide,true,dt,terrain,None,0.0,0,false);
+    support_chart(&mut p,old,true,terrain,&[],true,0,false);
+    let d=sub(p.pos,old);
+    p.shutter=mul(d,1e6/dt);
+    p.speed=length(d)/dt;
+    instruments(&mut p,true,terrain);
+    pack(p)
+}
+
+/// A deck with an independently changing heading needs an additional
+/// yaw around its new up axis. The pair is (old heading, new heading).
+pub fn floor_look_heading(s:&mut State,msg:Control,old_up:D,new_up:D,heading:Option<(D,D)>)->u32 {
+    let mut p=unpack(s);
+    accept(&mut p,msg,msg[5] as u32);
+    let held=p.keys|p.pressed;
+    if msg[0]<=0.0 || !msg[0].is_finite() {
+        *s=pack(p);
+        return held;
+    }
+    let dt=msg[0].min(0.1);
+    let c=controls(&mut p,dt);
+    let axis=cross(old_up,new_up);
+    let sine=length(axis);
+    let mut deck=heading;
+    if sine>1e-12 {
+        let r=mul(axis,1.0/sine);
+        let angle=bearing(sine,dot(old_up,new_up));
+        rotate(&mut p,r,angle);
+        deck=heading.map(|(old,new)|(spin(old,r,angle),new));
+    }
+    if let Some((old,new))=deck {
+        let yaw=bearing(dot(new_up,cross(old,new)),dot(old,new));
+        if yaw.abs()>1e-12 {rotate(&mut p,new_up,yaw);}
+    }
+    let assist=if p.level {1.0-smooth(p.release/0.37)} else {0.0};
+    let guide=Guide{normal:new_up,assist,transport:0.0};
+    if guide.assist!=0.0 && (c.yaw!=0.0 || c.pitch!=0.0) && c.roll==0.0 {
+        guide_turn(&mut p,guide,c.yaw,c.pitch);
+    } else {turn(&mut p,c.yaw,c.pitch,c.roll,c.combined);}
+    level(&mut p,guide,dt);
+    *s=pack(p);
+    held
+}
+
+// Place a single-world survey camera over its actual chart. The boot packet
+// has a position and view axes but no valid ground instruments or speed.
+pub fn survey_launch_at<T: Terrain>(mut state: State, id:usize, direction:D, metres:f64,
+                                    terrain:&T) -> Option<State> {
+    if id>=5 || id==1 {return None;}
+    let m=length(direction);
+    if !m.is_finite() || m<=0.0 {return None;}
+    let pos=along(POS[id],direction,RAD[id]/m);
+    state[..3].copy_from_slice(&pos);
+    survey_launch(state,id,metres,terrain)
+}
+
+pub fn survey_launch<T: Terrain>(state: State, id:usize, metres:f64, terrain:&T) -> Option<State> {
+    if id>=5 || id==1 || !metres.is_finite() || metres<0.0 { return None; }
+    let radial=sub(read3(&state,0),POS[id]);
+    let norm=length(radial);
+    if !norm.is_finite() || norm<1e-10 { return None; }
+    let n=mul(radial,1.0/norm);
+    // At a nearly vertical look direction a single subtraction loses
+    // most of its significant bits. Restore orthogonality after scaling.
+    let projected=unit(tangent(read3(&state,3),n),perpendicular(n));
+    let level=cross(cross(n,projected),n);
+    let mut p=unpack(&[0.0;32]);
+    p.level=state[29]!=0.0;
+    orient(&mut p,level,n);
+    // Preserve a micrometre above the contact threshold at small launches.
+    let requested=(metres*1e-6).max(EYE+1e-12);
+    let mut altitude=requested+ground(terrain,id,radial,requested-0.0178);
+    for _i in 0..4 {
+        p.pos=along(POS[id],n,RAD[id]+altitude);
+        let local=sub(p.pos,POS[id]);
+        p.near=id;
+        p.alt=length(local)-RAD[id];
+        p.agl=p.alt-ground(terrain,id,local,p.alt-0.0178);
+        if !p.agl.is_finite() { return None; }
+        let error=requested-p.agl;
+        if error.abs()<1e-12 && p.agl>=EYE { return Some(pack(p)); }
+        altitude+=error;
+    }
+    if p.agl>=EYE && (p.agl-requested).abs()<1e-9 { Some(pack(p)) } else { None }
+}
+
+// Preserve the normal survey steering above the engine's ground-support
+// shell. If this tick enters the shell, integrate from the original pose
+// with detailed braking and collision instead of committing a sphere hit.
+pub fn survey_step<T:Terrain>(state:State, mut msg:Control, id:usize, time:f64, terrain:&T) -> State {
+    if id>=5 || id==1 { return step(state,msg); }
+    let flags=msg[5] as u32;
+    let gap=length(sub(read3(&state,0),POS[id]))-RAD[id];
+    if flags & DETAILED==0 && gap>=0.5 {
+        let trial=step(state,msg);
+        if length(sub(read3(&trial,0),POS[id]))>=RAD[id]+0.5 { return trial; }
+    }
+    let mut p=unpack(&state);
+    instruments(&mut p,true,terrain);
+    msg[5]=(flags|DETAILED) as f64;
+    let mut no_belt=0.0;
+    integrate(pack(p),msg,terrain,&[],false,&mut no_belt,time)
+}
+
+pub fn packet(input: &[f64;38]) -> State {
+    let mut s = [0.0;32];
+    s.copy_from_slice(&input[0..32]);
+    step(s,[input[32],input[33],input[34],input[35],input[36],input[37]])
+}
+
+// Feed native rows directly without serializing and parsing the frame.
+pub fn row(s: &State, width: i32, height: i32, tan_half: f64, y: i32) -> Row {
+    begin_row(width,height,tan_half as f32,
+        vec3(s[3] as f32,s[4] as f32,s[5] as f32),
+        vec3(s[6] as f32,s[7] as f32,s[8] as f32),
+        vec3(s[9] as f32,s[10] as f32,s[11] as f32),y)
+}
+
+fn brake_dive<T: Terrain>(p: &mut Pilot, from: D, dt: f64, fast: bool, terrain: &T) {
+    let radial = sub(from,POS[p.near]);
+    let movement = sub(p.pos,from);
+    let mut normal = unit(radial,X);
+    let mut sink = -dot(movement,normal);
+    if sink<=0.0 { return; }
+    let gap = (p.agl-EYE).max(0.0);
+    let fraction = damping((if fast { -11.2 } else { -5.7 })*dt);
+    let floor = (if fast { 16e-6 } else { 3.7e-6 })*dt;
+    let mut allowed = gap*fraction+floor;
+    if p.level && gap>6e-6 && gap<0.048 {
+        let side = along(movement,normal,sink);
+        let run = length(side);
+        if sink>0.005*run && run>(gap*0.06).max(0.4e-6) {
+            let end = add(radial,movement);
+            let base = length(radial)-RAD[p.near]-p.agl;
+            let rise = terrain.height(p.near,end,length(end)-RAD[p.near]-0.0178,true)-base;
+            if rise>0.0 {
+                let slope = unit(along(normal,side,-rise/(run*run)),X);
+                allowed *= dot(normal,slope);
+                normal = slope;
+                sink = -dot(movement,normal);
+            }
+        }
+    }
+    if sink<=allowed*0.84 { return; }
+    let closest = length(tangent(radial,unit(movement,X)));
+    let engage = 1.0-smooth((closest-RAD[p.near]-0.021)/0.29);
+    if engage==0.0 { return; }
+    let residual = 0.16*allowed;
+    let bound = allowed-residual*exponential(-(sink-0.84*allowed).max(0.0)/residual);
+    p.pos = along(p.pos,normal,(sink-bound)*engage);
+    let rate = dot(p.velocity,normal);
+    if rate<0.0 { p.velocity = along(p.velocity,normal,(-rate-bound/dt).max(0.0)*engage); }
+}
+
+fn suspend<T: Terrain>(p: &mut Pilot, start: D, velocity: D, dt: f64, terrain: &T) {
+    let id = p.near;
+    let origin = sub(start,POS[id]);
+    let after = sub(p.pos,POS[id]);
+    let n = unit(after,X);
+    let horizontal = tangent(p.velocity,n);
+    let advance = length(horizontal).max(1e-6);
+    let z = length(origin)-RAD[id];
+    let next = length(after)-RAD[id];
+    let v = dot(velocity,unit(origin,X));
+    let h = ground(terrain,id,after,0.0);
+    let horizon = (4e-6/advance).min(0.215);
+    let mut samples = [0.0;3];
+    for i in 0..3 {
+        let t = [0.32,0.69,1.0][i];
+        let q = along(after,horizontal,t*horizon);
+        let top = ground(terrain,id,q,0.0);
+        samples[i] = if id<2 { top } else {
+            let bed = terrain.height(id,q,0.0,true);
+            let limit = z-EYE+0.026e-6+(advance*t*horizon*0.659).min(0.267e-6);
+            bed.max(limit.min(top))
+        };
+    }
+    let a = samples[0];
+    let b = samples[1];
+    let c = samples[2];
+    let target = EYE+(h+0.15e-6).max(h*0.19+a*0.27+b*0.30+c*0.24+0.305e-6)
+        .max(a+0.14e-6).max(b+0.065e-6).max(c-0.09e-6);
+    let gap = z-target;
+    let exp = exponential(-11.5*dt);
+    let change = v+11.5*gap;
+    let y = target+(gap+change*dt)*exp;
+    if y<=next { return; }
+    p.pos = along(p.pos,n,y-next);
+    p.velocity = along(horizontal,n,(v-11.5*dt*change)*exp);
+}
+
+struct Sweep {
+    id: usize,
+    base: D,
+    motion: D,
+    span: f64,
+}
+
+fn column<T: Terrain>(terrain: &T, s: &Sweep, t: f64, exact: bool) -> f64 {
+    let r = along(s.base,s.motion,t);
+    let h = length(r)-RAD[s.id];
+    h - if exact { ground(terrain,s.id,r,h-0.0178) } else { terrain.height(s.id,r,h-0.0178,true) }
+}
+
+fn blocked<T: Terrain>(terrain: &T, s: &Sweep, lo: f64, hi: f64,
+                       left: f64, right: f64, depth: u32) -> Option<(f64,f64)> {
+    if depth==0 || (hi-lo)*s.span<(0.89*left.min(right)).max(0.55e-6) {
+        return if right>=1.33e-6 { None } else { Some((lo,hi)) };
+    }
+    let mid = (lo+hi)*0.5;
+    let gap = column(terrain,s,mid,false);
+    match blocked(terrain,s,lo,mid,left,gap,depth-1) {
+        Some(hit) => Some(hit),
+        None => blocked(terrain,s,mid,hi,gap,right,depth-1),
+    }
+}
+
+fn sweep_ground<T: Terrain>(p: &mut Pilot, from: D, terrain: &T) {
+    if p.agl<1.6e-6 { return; }
+    let id = p.near;
+    let motion = sub(p.pos,from);
+    let span = length(motion);
+    if span<0.32e-6 || (span<p.agl*0.38 && (id==0 || p.agl>0.001)) { return; }
+    let base = sub(from,POS[id]);
+    let nearest = clamp(-dot(base,motion)/(span*span),0.0,1.0);
+    if length(along(base,motion,nearest))>RAD[id]+0.0198 { return; }
+    let end = sub(p.pos,POS[id]);
+    let altitude = length(end)-RAD[id];
+    let last = altitude-ground(terrain,id,end,altitude-0.0178);
+    let obstruction = terrain.obstruction(id,base,motion,p.agl.min(last)*1e6);
+    let s = Sweep { id, base, motion, span };
+    let (mut a,mut stop) = match blocked(terrain,&s,0.0,1.0,p.agl,last,6) {
+        Some(hit) => hit,
+        None => { if obstruction>=1.0 { return; } (0.0,1.0) },
+    };
+    if obstruction<stop {
+        if a>=obstruction { a=0.0; }
+        stop = obstruction;
+    }
+    for _i in 0..10 {
+        if span*(stop-a)<=0.002e-6 { break; }
+        let t = (a+stop)*0.5;
+        if column(terrain,&s,t,true)<EYE { stop=t; } else { a=t; }
+    }
+    let impact = along(base,motion,a);
+    if obstruction<1.0 { a = (a-0.24e-6/span).max(0.0); }
+    let before = column(terrain,&s,a,true);
+    let up = unit(along(base,motion,a),X);
+    p.pos = along(from,motion,a);
+    if before<EYE { p.pos = along(p.pos,up,EYE-before); }
+    let side = unit(tangent(motion,up),p.forward);
+    let across = cross(up,side);
+    let eps = (0.04*span).min(0.09e-6);
+    let range = altitude-0.0178;
+    let rise = (eps*0.23).max(ground(terrain,id,along(impact,side,eps),range)
+        - ground(terrain,id,along(impact,side,-eps),range));
+    let bank = ground(terrain,id,along(impact,across,eps),range)
+        - ground(terrain,id,along(impact,across,-eps),range);
+    let contact = unit(along(along(mul(up,2.0*eps),side,-rise),across,-bank),X);
+    let rate = dot(p.velocity,contact);
+    if rate<0.0 { p.velocity = along(p.velocity,contact,-rate); }
+}
+
+#[inline(always)]
+fn write_word(dst: &mut [u8], at: usize, x: u32) {
+    dst[at..at+4].copy_from_slice(&x.to_le_bytes());
+}
+
+#[inline(always)]
+fn write_float(dst: &mut [u8], at: usize, x: f64) {
+    dst[at..at+4].copy_from_slice(&(x as f32).to_le_bytes());
+}
+
+fn write_axis(dst: &mut [u8], at: usize, v: D) {
+    for k in 0..3 { write_float(dst,at+4*k,v[k]); }
+}
+
+fn here(sector: i32, id: usize) -> bool {
+    sector<0 || sector==(if id==2 { 0 } else { id as i32 })
+}
+
+fn ring_local(pos: D, time: f64) -> Option<D> {
+    let origin = sub(pos,POS[1]);
+    let d = dot(origin,origin);
+    if d>=37.0*37.0 || d<17.7*17.7 { return None; }
+    let ring = ring_frame(origin);
+    let shift = (time as f32) as f64-time;
+    if ring.weight>0.0 && shift.is_finite() {
+        Some(spin(origin,ring.pole,ring.weight*ring_rate(ring.r)*shift))
+    } else { Some(origin) }
+}
+
+fn local_frame(pos: D, time: f64, sector: i32, remote: bool, meridian: bool) -> (i32,D) {
+    if remote { return (-2,sub(pos,NADIR)); }
+    let count = if meridian { 6 } else { 5 };
+    for id in 0..count {
+        if here(sector,id) {
+            let local = sub(pos,POS[id]);
+            let shell = if id==5 { 0.12 } else { RAD[id]+1.7 };
+            if dot(local,local)<shell*shell { return (id as i32,local); }
+        }
+    }
+    if meridian && here(sector,1) {
+        if let Some(local) = ring_local(pos,time) { return (1,local); }
+    }
+    (if sector<0 { -1 } else { -16-sector },pos)
+}
+
+// pool.mjs cameras(). The 16th unoccupied peer slot can carry a shutter
+// and two low clock words. A real sixteenth pilot always takes precedence.
+fn encode(s: &State, params: &[f64], dst: &mut [u8], meridian: bool) -> usize {
+    if params.len()<9 { return 0; }
+    let spatial = params[7]!=0.0;
+    let size = if spatial { SPATIAL } else { LEGACY };
+    let count = params[6] as usize;
+    if count>16 || count as f64!=params[6] || params.len()<9+14*count || dst.len()<size {
+        return 0;
+    }
+    let time = params[2];
+    let sector = params[3] as i32;
+    if sector > 5 || sector < -1 || sector as f64 != params[3] { return 0; }
+    let pos = read3(s,0);
+    let remote = spatial && (sector<0 || params[4]!=0.0) && dot(pos,pos)>60000.0*60000.0;
+    write_word(dst,0,params[0] as u32);
+    write_word(dst,4,params[1] as u32);
+    write_float(dst,8,time);
+    write_float(dst,12,params[8]);
+    for i in 0..12 { write_float(dst,16+4*i,s[i]); }
+    write_word(dst,64,count as u32);
+    for i in 0..count {
+        let q = 9+14*i;
+        let at = 68+40*i;
+        let peer = read3(params,q);
+        let relative = sub(peer,pos);
+        let close = spatial && !remote && hypot3(relative)<0.067;
+        let walk = close && params[q+13]!=0.0;
+        write_axis(dst,at,if close || remote { relative } else { peer });
+        write_axis(dst,at+12,read3(params,q+3));
+        write_axis(dst,at+24,read3(params,q+if walk { 10 } else { 6 }));
+        let flag = if remote { 0x20000000 } else if walk { 0x50000000 }
+            else if close { 0x40000000 } else { 0 };
+        write_word(dst,at+36,(params[q+9] as u32)|flag);
+    }
+    dst[68+40*count..LEGACY].fill(0);
+    if spatial {
+        if count<16 {
+            let q = LEGACY-40;
+            let shutter = params[5]!=0.0 && s[15].is_finite() && s[16].is_finite() && s[17].is_finite();
+            let residual = time-(time as f32) as f64;
+            if shutter || residual!=0.0 {
+                if shutter { write_axis(dst,q,read3(s,15)); }
+                let high = (residual as f32) as f64;
+                write_float(dst,q+12,high);
+                write_float(dst,q+16,residual-high);
+                write_word(dst,q+36,if shutter { 0x31544f4d } else { 0x31534d54 });
+            }
+        }
+        let (body,local) = local_frame(pos,time,sector,remote,meridian);
+        dst[708..712].copy_from_slice(&body.to_le_bytes());
+        for i in 0..3 {
+            let at = 712+8*i;
+            dst[at..at+8].copy_from_slice(&local[i].to_le_bytes());
+        }
+    }
+    size
+}
+
+pub fn camera(s: &State, params: &[f64], dst: &mut [u8]) -> usize {
+    encode(s,params,dst,false)
+}
+
+pub fn camera_with_meridian(s: &State, params: &[f64], dst: &mut [u8]) -> usize {
+    encode(s,params,dst,true)
+}
+
+// The gateway uses fdlibm-family rounding for ECMAScript Math. Even a
+// one-bit turn error propagates through the next normalization and shutter.
+// These kernels handle the bounded input domain of one pilot tick.
+// Polynomial coefficients and reduction constants from Sun fdlibm.
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this software is freely
+// granted, provided that this notice is preserved.
+
+fn reduce_angle(a: f64, n: f64) -> (f64,f64) {
+    // Split n*(pi/2) again when its subtraction cancels leading bits.
+    let mut hi = a-n*1.57079632673412561417;
+    let mut tail = n*6.07710050650619224932e-11;
+    if (hi-tail).abs() < 0.00006103515625 {
+        let w = n*6.07710050630396597660e-11;
+        let next = hi-w;
+        tail = n*2.02226624879595063154e-21-((hi-next)-w);
+        hi = next;
+        if n>1.0 && (hi-tail).abs()<1e-14 {
+            let w3 = n*2.02226624871116645580e-21;
+            let last = hi-w3;
+            tail = n*8.47842766036889956997e-32-((hi-last)-w3);
+            hi = last;
+        }
+    }
+    let x = hi-tail;
+    (x,(hi-x)-tail)
+}
+
+pub(crate) fn rotation(angle: f64) -> (f64,f64) {
+    let a = angle.abs();
+    if a<7.450580596923828125e-9 { return (angle,1.0); }
+    if a>32.0 { return (angle.sin(),angle.cos()); }
+    let n = if (a.to_bits()>>32)<=0x3fe921fb { 0 }
+        else { (a*0.63661977236758134308+0.5) as u32 };
+    let (x,y) = if n==0 { (a,0.0) } else { reduce_angle(a,n as f64) };
+    let z = x*x;
+    let v = z*x;
+    let s1 = -1.66666666666666324348e-1;
+    let r = 8.33333333332248946124e-3 + z*(-1.98412698298579493134e-4
+        + z*(2.75573137070700676789e-6 + z*(-2.50507602534068634195e-8
+        + z*1.58969099521155010221e-10)));
+    let s = if n==0 { x+v*(s1+z*r) } else { x-((z*(0.5*y-v*r)-y)-v*s1) };
+    let cpoly = z*(4.16666666666666019037e-2 + z*(-1.38888888888741095749e-3
+        + z*(2.48015872894767294178e-5 + z*(-2.75573143513906633035e-7
+        + z*(2.08757232129817482790e-9 - z*1.13596475577881948265e-11)))));
+    let hi = x.abs().to_bits()>>32;
+    let q = if hi<0x3fd33333 { 0.0 } else if hi>0x3fe90000 { 0.28125 }
+        else { f64::from_bits(hi<<32)*0.25 };
+    let c = (1.0-q)-((0.5*z-q)-(z*cpoly-x*y));
+    let (sn,cs) = match n & 3 {
+        0 => (s,c), 1 => (c,-s), 2 => (-s,-c), _ => (-c,s),
+    };
+    (if angle<0.0 { -sn } else { sn },cs)
+}
+
+// -expm1(exponent), including the boosted contact response at trunks.
+pub(crate) fn damping(exponent: f64) -> f64 {
+    if exponent < -38.0 {return 1.0;}
+    if exponent > 0.0 { return -exponent.exp_m1(); }
+    let top = exponent.abs().to_bits()>>32;
+    if top<0x3c900000 { return -exponent; }
+    let mut x = exponent;
+    let mut correction = 0.0;
+    let mut k = 0;
+    if top>0x3fd62e42 {
+        k = if top<0x3ff0a2b2 { 1 } else { (0.5-exponent*1.442695040888963387) as u32 };
+        let hi = exponent+(k as f64)*6.93147180369123816490e-1;
+        let lo = -(k as f64)*1.90821492927058770002e-10;
+        x = hi-lo;
+        correction = (hi-x)-lo;
+    }
+    let half = 0.5*x;
+    let z = x*half;
+    let r = 1.0+z*(-3.33333333333331316428e-2 + z*(1.58730158725481460165e-3
+        + z*(-7.93650757867487942473e-5 + z*(4.00821782732936239552e-6
+        - z*2.01099218183624371326e-7))));
+    let t = 3.0-r*half;
+    let e = z*((r-t)/(6.0-x*t));
+    if k==0 { return -(x-(x*e-z)); }
+    let tail = x*(e-correction)-correction-z;
+    if k==1 { return 0.5-0.5*(x-tail); }
+    1.0-(1.0-(tail-x))*f64::from_bits((1023-k as u64)<<52)
+}
+
+// atan2 for finite chart vectors. The ratio is rounded before atan, which
+// matters at the sub-microradian angles used by parallel transport.
+pub(crate) fn bearing(y: f64, x: f64) -> f64 {
+    if y==0.0 { return if x.is_sign_negative() { PI.copysign(y) } else { y }; }
+    if x==0.0 { return (PI*0.5).copysign(y); }
+    let ratio = (y/x).abs();
+    let z = if ratio>1.152921504606846976e18 { PI*0.5 } else { atan_positive(ratio) };
+    if x<0.0 { (PI-(z-1.2246467991473531772e-16)).copysign(y) } else { z.copysign(y) }
+}
+
+fn atan_positive(a: f64) -> f64 {
+    if a<1.862645149230957e-9 { return a; }
+    let (x,hi,lo) = if a<0.4375 { (a,0.0,0.0) }
+        else if a<0.6875 { ((2.0*a-1.0)/(2.0+a),0.46364760900080609352,2.26987774529616870924e-17) }
+        else if a<1.1875 { ((a-1.0)/(a+1.0),0.78539816339744827900,3.06161699786838301793e-17) }
+        else if a<2.4375 { ((a-1.5)/(1.0+1.5*a),0.98279372324732905408,1.39033110312309984516e-17) }
+        else { (-1.0/a,1.570796326794896558,6.12323399573676603587e-17) };
+    let z = x*x;
+    let w = z*z;
+    let odd = z*(3.33333333333329318027e-1 + w*(1.42857142725034663711e-1
+        + w*(9.09088713343650656196e-2 + w*(6.66107313738753120669e-2
+        + w*(4.97687799461593236017e-2 + w*1.62858201153657823623e-2)))));
+    let even = w*(-1.99999999998764832476e-1 + w*(-1.11111104054623557880e-1
+        + w*(-7.69187620504482999495e-2 + w*(-5.83357013379057348645e-2
+        - w*3.65315727442169155270e-2))));
+    let correction = x*(odd+even);
+    if a<0.4375 { x-correction } else { hi-((correction-lo)-x) }
+}
+
+// Automatic flight routes. Each sample stores normalized time, position
+// and a parallel-transported up vector in the destination's local chart.
+pub const ROUTE_HEADER: usize = 24;
+pub const ROUTE_SAMPLES: usize = 595;
+pub const ROUTE_WORDS: usize = ROUTE_HEADER + 7*ROUTE_SAMPLES;
+pub type Route = [f64; ROUTE_WORDS];
+pub type Destination = [f64; 4];
+
+pub const LOW_PASS: u32 = 1;
+pub const MERIDIAN: u32 = 2;
+pub const CARRIER: u32 = 4;
+pub const RELIEF: u32 = 8;
+pub const RING_PASS: u32 = 16;
+pub const LAND: u32 = 32;
+
+pub const MANUAL: u32 = 0;
+pub const APPROACH: u32 = 1;
+pub const ORBIT: u32 = 2;
+pub const SURFACE: u32 = 3;
+pub const DOCK: u32 = 4;
+pub const RING: u32 = 5;
+pub const CROWN: u32 = 6;
+pub const DESCENT: u32 = 7;
+pub const LIFT: u32 = 8;
+pub const RENDEZVOUS: u32 = 9;
+pub const FORMATION: u32 = 10;
+
+const VIEWS: [D; 5] = [
+    [-0.66,0.08,0.75], [-0.35,0.20,-0.91], [0.2,0.78,-0.59],
+    [-0.2,0.35,-0.89], [-0.92,-0.35,-0.22],
+];
+const STATION_R: f64 = 941.0*1e-6;
+const ANCHOR: D = [2770.0,-1185.0,2290.0];
+const MAST: D = [0.779,-0.328,0.536];
+
+#[inline(always)]
+fn write3(dst: &mut [f64], at: usize, v: D) {
+    dst[at] = v[0];
+    dst[at+1] = v[1];
+    dst[at+2] = v[2];
+}
+
+#[inline(always)]
+fn bounded(x: f64) -> f64 { clamp(x,0.0,1.0) }
+
+fn perpendicular(n: D) -> D { unit(cross(if n[1].abs()<0.92 { Y } else { Z },n),X) }
+
+fn arc_ratio(z: f64) -> f64 {
+    let a = z*(1.66666666666666657415e-1 + z*(-3.25565818622400915405e-1
+        + z*(2.01212532134862925881e-1 + z*(-4.00555345006794114027e-2
+        + z*(7.91534994289814532176e-4 + z*3.47933107596021167570e-5)))));
+    let b = 1.0+z*(-2.40339491173441421878 + z*(2.02094576023350569471
+        + z*(-6.88283971605453293030e-1 + z*7.70381505559019352791e-2)));
+    a/b
+}
+
+// Keep the inverse trigonometric rounding of the gateway. Near the end
+// of a tangent arc 1-cos(angle) can be only a few representable units.
+fn arc_cos(x: f64) -> f64 {
+    let tail = 6.12323399573676603587e-17;
+    if x>=1.0 { return 0.0; }
+    if x<=-1.0 { return PI; }
+    if x.abs()<0.5 {
+        let r = arc_ratio(x*x);
+        return 0.5*PI-(x-(tail-x*r));
+    }
+    let z = (1.0-x.abs())*0.5;
+    let s = z.sqrt();
+    let r = arc_ratio(z);
+    if x<0.0 { return PI-2.0*(s+(r*s-tail)); }
+    let d = f64::from_bits(s.to_bits() & 0xffffffff00000000);
+    let c = (z-d*d)/(s+d);
+    2.0*(d+(r*s+c))
+}
+
+pub(crate) fn arc_sin(x: f64) -> f64 {
+    if x.abs()>=1.0 { return (PI*0.5).copysign(x); }
+    if x.abs()<0.5 { return x+x*arc_ratio(x*x); }
+    let z = (1.0-x.abs())*0.5;
+    let s = z.sqrt();
+    let r = arc_ratio(z);
+    let tail = 6.12323399573676603587e-17;
+    let t = if (x.abs().to_bits()>>32)>=0x3fef3333 {
+        PI*0.5-(2.0*(s+s*r)-tail)
+    } else {
+        let d = f64::from_bits(s.to_bits() & 0xffffffff00000000);
+        let c = (z-d*d)/(s+d);
+        let p = 2.0*s*r-(tail-2.0*c);
+        let q = PI*0.25-2.0*d;
+        PI*0.25-(p-q)
+    };
+    t.copysign(x)
+}
+
+fn angle_between(a: D, b: D) -> f64 { arc_cos(clamp(dot(a,b),-1.0,1.0)) }
+
+fn normalized(a: D) -> D { mul(a,1.0/hypot3(a)) }
+
+#[derive(Clone, Copy)]
+struct Basis { x: D, y: D, z: D }
+
+fn station_basis() -> Basis {
+    let z = normalized(MAST);
+    let x = normalized(cross(Y,z));
+    Basis { x, y:cross(z,x), z }
+}
+
+fn hull_basis() -> Basis {
+    let z = normalized([-0.784,0.128,0.61]);
+    let starboard = normalized(cross(Y,z));
+    let bridge = cross(z,starboard);
+    let (s,c) = rotation(0.28);
+    Basis { x:add(mul(starboard,c),mul(bridge,s)), y:sub(mul(bridge,c),mul(starboard,s)), z }
+}
+
+fn local_axes(b: Basis, v: D) -> D { [dot(v,b.x), dot(v,b.y), dot(v,b.z)] }
+
+fn world_axes(b: Basis, v: D) -> D {
+    add(add(mul(b.x,v[0]),mul(b.y,v[1])),mul(b.z,v[2]))
+}
+
+fn station_point(v: D) -> D { along(POS[5],world_axes(station_basis(),v),1e-6) }
+
+fn local_orbit(pos: D) -> D { local_axes(station_basis(),mul(sub(pos,POS[5]),1e6)) }
+
+fn convoy_point(v: D) -> D {
+    let b = hull_basis();
+    let a = along(along(along(ANCHOR,b.x,v[0]),b.y,v[1]),b.z,v[2]);
+    local_axes(station_basis(),a)
+}
+
+fn convoy_center() -> D { along(POS[5],ANCHOR,1e-6) }
+
+#[derive(Clone, Copy)]
+struct DockPath { launch: D, eye: D, target: D }
+
+fn dock_path(slot: usize, carrier: bool) -> DockPath {
+    let column = [0.0,-1.0,1.0,2.0][slot%4];
+    let row = (slot/4) as f64;
+    if carrier {
+        DockPath {
+            eye:convoy_point([-420.0-37.0*row,191.0+32.0*column,1267.0+19.0*row]),
+            target:convoy_point([0.0,16.0,656.0]),
+            launch:convoy_point([-1710.0-60.0*row,526.0+51.0*column,1934.0+41.0*row]),
+        }
+    } else {
+        DockPath {
+            eye:[258.0+row*32.0,26.0+column*31.0,-353.0-row*22.0],
+            target:[193.0,5.0,-299.0],
+            launch:[666.0+row*42.0,146.0+column*48.0,-1227.0-row*71.0],
+        }
+    }
+}
+
+// Input is [slot, carrier flag, elapsed seconds]. Return pos, forward,
+// right, up and a completion bit in the common camera state layout.
+pub fn dock_pose(input: [f64;3]) -> [f64;13] {
+    let carrier = input[1]!=0.0;
+    let route = dock_path(input[0] as usize,carrier);
+    let t = bounded(input[2]/7.8);
+    let at = smooth(t);
+    let mut eye = mix(route.launch,route.eye,at);
+    if !carrier { eye[1]+=82.0*rotation(PI*at).0; }
+    let center = if carrier { convoy_point(ZERO) } else { ZERO };
+    let aim = mix(center,route.target,smooth(t*1.14));
+    let b = station_basis();
+    let f = world_axes(b,sub(aim,eye));
+    let r = normalized(cross(world_axes(b,Y),f));
+    let mut result = [0.0;13];
+    write3(&mut result,0,station_point(eye));
+    write3(&mut result,3,normalized(f));
+    write3(&mut result,6,r);
+    write3(&mut result,9,normalized(cross(f,r)));
+    result[12] = if t==1.0 { 1.0 } else { 0.0 };
+    result
+}
+
+fn station_view(p: &mut Pilot, slot: usize) {
+    let eye = along(POS[5],[-0.116,0.019,1.0],-1990.0*1e-6);
+    let forward = [-0.038,0.052,1.0];
+    let right = normalized(cross([-0.149,1.0,0.0],forward));
+    let up = normalized(cross(forward,right));
+    let f = normalized(forward);
+    p.pos = eye;
+    if slot>0 {
+        let sign = if slot%2!=0 { 1.0 } else { -1.0 };
+        let row = ((slot-1)/2) as f64;
+        let off = add(mul(right,sign*(48.0+26.0*row)),add(mul(up,11.0*(row%3.0-1.0)),mul(f,82.0+31.0*row)));
+        p.pos = along(eye,off,1e-6);
+    }
+    orient(p,f,up);
+}
+
+fn ring_pole() -> D { unit([-0.28,0.94,0.20],X) }
+fn light_axis() -> D { unit([-0.82,0.34,-0.085],X) }
+fn storm_eye() -> D { unit([-0.5128520858229664,0.26068156241442086,-0.8179412332705873],X) }
+fn storm_heading() -> D { unit(tangent(light_axis(),storm_eye()),X) }
+
+fn storm_normal(q: f64, slot: usize) -> D {
+    let eye = storm_eye();
+    let heading = storm_heading();
+    let u = unit(cross(ring_pole(),eye),X);
+    let v = cross(eye,u);
+    let scale = 1.0/hypot2(dot(heading,u)/1.82,dot(heading,v)/1.09);
+    let row = ((slot as f64)*0.5).ceil();
+    let x = -q*scale-0.10*row;
+    let y = (if slot%2!=0 { 1.0 } else { -1.0 })*0.25*row;
+    let r = RAD[1];
+    let above = (1.0-(x*x+y*y)/(r*r)).max(0.0).sqrt();
+    along(along(mul(eye,above),heading,x/r),cross(eye,heading),y/r)
+}
+
+fn storm_pose(n: D, alt: f64, pitch: f64, yaw: f64) -> (D,D,D) {
+    let heading = spin(unit(tangent(storm_heading(),n),X),n,yaw);
+    let (s,c) = rotation(pitch);
+    let forward = along(mul(heading,c),n,-s);
+    let right = unit(cross(n,heading),X);
+    (along(POS[1],n,RAD[1]+alt),forward,cross(forward,right))
+}
+
+#[derive(Clone, Copy)]
+struct Course { axis:D, turn:f64, side:f64, up:D }
+
+fn ring_course(normal: D) -> Course {
+    let pole = ring_pole();
+    let radial = unit(tangent(normal,pole),X);
+    let prograde = unit(cross(pole,radial),X);
+    let side = if dot(normal,pole)<0.0 { -1.0 } else { 1.0 };
+    let direction = unit(along(along(prograde,radial,-0.601),pole,-0.162*side),X);
+    let down = mul(normal,-1.0);
+    let axis = unit(cross(down,direction),X);
+    let turn = angle_between(down,direction);
+    let up = spin(unit(tangent(mul(pole,side),direction),X),axis,-turn);
+    Course { axis, turn, side, up }
+}
+
+#[derive(Clone, Copy)]
+struct Goal {
+    body: usize, slot: usize, flags: u32, sector:i32,
+    low: bool, detailed: bool, station: bool, meridian: bool, dock: bool,
+    carrier: bool, storm: bool, ring: bool, land: bool,
+}
+
+fn destination(request: Destination) -> Option<Goal> {
+    let flags = request[2] as u32;
+    let meridian = flags & MERIDIAN!=0;
+    let land = flags & LAND!=0;
+    let low = flags & LOW_PASS!=0 || land;
+    let ring = flags & RING_PASS!=0;
+    let carrier = flags & CARRIER!=0;
+    let detailed = flags & RELIEF!=0;
+    let body = request[0] as usize;
+    let slot = request[1] as usize;
+    if body>5 || body as f64!=request[0] || slot as f64!=request[1] ||
+       flags as f64!=request[2] || flags>1279 ||
+       (flags>255 && !((flags>>8<=3 && body==0 && flags&255==MERIDIAN|RELIEF|LOW_PASS|LAND)
+                      || (flags>>8==4 && body==4 && flags&255==MERIDIAN|RELIEF|LOW_PASS))) ||
+       (flags&TOWN!=0 && (!matches!(body,0|2|3|4) || !low || !detailed || land || flags&TERMINAL!=0)) || (flags&TERMINAL!=0 && (!matches!(body,0|2) || !low || !detailed)) || (body==5 && !meridian) ||
+       (land && (body>=5 || !detailed)) ||
+       (ring && (body!=1 || !meridian || low)) || (carrier && !(low && body==5)) {
+        return None;
+    }
+    let station = body==5;
+    Some(Goal { body, slot, flags, sector:-1, low, detailed, station, meridian,
+        dock:station && low, carrier, storm:detailed && low && body==1, ring, land })
+}
+
+fn radius(id: usize) -> f64 { if id==5 { STATION_R } else { RAD[id] } }
+
+#[derive(Clone, Copy)]
+struct Target { normal: D, axis: D, radius: f64, center: D, up: D }
+
+fn target(g: Goal) -> Target {
+    target_in_chart(g,None,0.0)
+}
+
+fn target_in_chart(g: Goal, solar: Option<&SolarSystem>, time:f64) -> Target {
+    let r = radius(g.body);
+    let skim = g.low && !g.station;
+    let light = light_axis();
+    let mut normal = if g.station {
+        unit(if g.dock { world_axes(station_basis(),dock_path(g.slot,g.carrier).launch) }
+            else { [0.162,-0.093,-1.0] },X)
+    } else { unit(VIEWS[g.body],X) };
+    if g.storm { normal = storm_normal(1.42,g.slot); }
+    else if skim { normal = unit(along(unit(tangent(normal,light),X),light,0.34),X); }
+    if g.ring {
+        let start = unit(cross(ring_pole(),Y),X);
+        let side=if let Some(sys)=solar {
+            if dot(suns(sys,chart(sys,1,time),time).0,ring_pole())<0.0 { -1.0 } else { 1.0 }
+        } else { 1.0 };
+        normal = unit(along(mul(start,25.0),ring_pole(),side*0.51),X);
+    }
+    if !g.low && !g.ring && !g.station {
+        if let Some(sys)=solar {
+            let eta=if here(g.sector,g.body) { 0.0 } else if g.sector==5 { 6.7 } else { 5.8 };
+            normal=orbit_bearing(sys,g.body,normal,time+eta+2.35);
+        }
+    }
+    if g.flags&TERMINAL!=0 {
+        let pole=[0.5613363236699855,0.6081143506424843,-0.5613363236699855];
+        let lateral=[0.4300017810761546,-0.793849441986747,-0.4300017810761546];
+        normal=unit(along(mul(pole,if g.body==2 {-1.} else {1.}),lateral,-0.0009),X);
+    }
+    let axis = if g.ring { ring_pole() } else if g.storm { unit(cross(normal,storm_heading()),X) }
+        else if skim { unit(cross(normal,light),X) } else { unit(tangent(Y,normal),X) };
+    let extent = if g.ring { hypot2(25.0,0.51) }
+        else if g.dock { length(dock_path(g.slot,g.carrier).launch)*1e-6 }
+        else if g.station { 0.00221 } else if g.storm { r+0.34 }
+        else if g.low { r+(0.016*r).max(0.055) } else { r*(if g.body==1 { 3.42 } else { 2.64 }) };
+    let factor = if g.dock { 0.0 } else if g.station { 0.021 }
+        else { 0.315/(if g.ring { extent } else { r }) };
+    let offset = (if g.slot%2!=0 { 1.0 } else { -1.0 })*((g.slot as f64)*0.5).ceil()*factor;
+    if !g.storm && g.flags&TERMINAL==0 { normal = spin(normal,axis,offset); }
+    let center = if g.carrier { convoy_center() } else { POS[g.body] };
+    let up = if g.carrier { Y } else if g.dock { station_basis().y }
+        else if g.ring { ring_course(normal).up } else if skim { cross(axis,normal) } else { Y };
+    Target { normal, axis, radius:extent, center, up }
+}
+
+// Replace only the interval blocked by a sphere. Tangent points at the
+// two ends keep short departure chords usable at ground-level clearance.
+fn avoid(points: &mut Vec<D>, a: D, b: D, center: D, shell: f64) {
+    let start = sub(a,center);
+    let end = sub(b,center);
+    let chord = sub(b,a);
+    let da = length(start);
+    let db = length(end);
+    let r = shell.min(da).min(db);
+    let nearest = bounded(-dot(start,chord)/dot(chord,chord).max(1e-12));
+    if length(along(start,chord,nearest))<r-1e-6 {
+        let u = unit(start,X);
+        let v = unit(end,X);
+        let axis = unit(cross(u,v),perpendicular(u));
+        let first = arc_cos(bounded(r/da));
+        let last = angle_between(u,v)-arc_cos(bounded(r/db));
+        let n = ((last-first)/0.05).ceil().max(1.0) as usize;
+        for i in 0..n+1 {
+            let dir = spin(u,axis,first+(last-first)*(i as f64/n as f64));
+            points.push(along(center,dir,r));
+        }
+    }
+    points.push(b);
+}
+
+fn around(path: &mut Vec<D>, center: D, shell: f64, project: bool) {
+    if project {
+        for i in 1..path.len()-1 {
+            let local = sub(path[i],center);
+            if length(local)<shell { path[i] = along(center,unit(local,X),shell); }
+        }
+    }
+    let mut next = Vec::new();
+    next.push(path[0]);
+    for i in 1..path.len() { avoid(&mut next,path[i-1],path[i],center,shell); }
+    *path = next;
+}
+
+fn tangents(p: &Pilot, g: Goal, view: Target) -> Vec<D> {
+    let mut path = vec![p.pos];
+    if g.meridian && here(g.sector,5) && length(sub(p.pos,POS[5]))<0.00126 {
+        path.push(along(POS[5],unit(sub(p.pos,POS[5]),X),0.00143));
+    }
+    path.push(along(POS[g.body],view.normal,view.radius));
+    let bodies = if g.meridian { 6 } else { 5 };
+    for k in 0..bodies+1 {
+        if k>0 && k-1==g.body { continue; }
+        let id = if k==0 { g.body } else { k-1 };
+        if !here(g.sector,id) { continue; }
+        let r = radius(id);
+        let margin = if id<5 { (0.012*r).max(0.092) }
+            else if id==g.body { r*(if g.low { 0.42 } else { 1.04 }) } else { 0.24*r };
+        around(&mut path,POS[id],r+margin,g.detailed && id!=g.body);
+    }
+    if g.meridian && here(g.sector,5) { around(&mut path,convoy_center(),0.001315+0.24*0.001315,g.detailed); }
+    path
+}
+
+fn free_radius(pos: D, meridian: bool, sector:i32) -> f64 {
+    let mut gap = f64::INFINITY;
+    for id in 0..5 {
+        if here(sector,id) { gap = gap.min(length(sub(pos,POS[id]))-RAD[id]-0.024); }
+    }
+    if meridian && here(sector,5) { gap = gap.min(length(sub(pos,POS[5]))-STATION_R-0.000119); }
+    gap.max(0.0)
+}
+
+#[derive(Clone, Copy)]
+struct Waypoint { at: f64, pos: D }
+
+// Equispaced samples in the station's asinh coordinate bound the apparent
+// speed even when one leg spans both thousands of kilometres and metres.
+fn cost_path(p: &Pilot, g: Goal, points: &[D]) -> Vec<Waypoint> {
+    let mut path = vec![Waypoint { at:0.0, pos:p.pos }];
+    let mut cost = 0.0;
+    let home = g.detailed && p.near!=g.body && p.near<5;
+    for i in 1..points.len() {
+        let a = points[i-1];
+        let b = points[i];
+        let segment = length(sub(a,b));
+        let local = g.meridian && here(g.sector,5) &&
+            (g.station || length(sub(a,POS[5])).min(length(sub(b,POS[5])))<0.009);
+        let mut start = 0.0;
+        let mut impact = 1.0;
+        let mut t0 = 0.0;
+        let mut t1 = 0.0;
+        let mut minimum = 1.0;
+        let curved = local && segment>1e-9;
+        if curved {
+            let span = unit(sub(b,a),X);
+            start = dot(sub(a,POS[5]),span);
+            impact = length(tangent(sub(a,POS[5]),span)).max(0.00024);
+            t0 = inverse_sinh(start/impact);
+            t1 = inverse_sinh((start+segment)/impact);
+            minimum = (24.0*(t1-t0)).ceil();
+        }
+        let returning = home && length(sub(a,POS[p.near]))<RAD[p.near]+1.0;
+        let period = if returning { 0.032 } else { 0.7 };
+        let steps = clamp((segment/period).ceil(),minimum,1024.0) as usize;
+        for j in 1..steps+1 {
+            let u = (j as f64)/(steps as f64);
+            let v = if curved { bounded((station_sinh(t0+(t1-t0)*u)*impact-start)/segment) } else { u };
+            let pos = if j==steps { b } else { mix(a,b,v) };
+            let prev = path[path.len()-1].pos;
+            let dist = length(sub(pos,prev));
+            if dist<1e-8 { continue; }
+            cost += dist*(0.025+1.15/length(sub(pos,POS[g.body])));
+            if home {
+                let h = length(sub(mix(prev,pos,0.5),POS[p.near]))-RAD[p.near];
+                cost += 0.048*dist*smooth((0.8-h)/0.7)/h.max(0.07);
+            }
+            if curved && !g.station {
+                let range = length(sub(pos,POS[5]));
+                cost += 0.214*dist/hypot2(0.00038,range)/(1.0+range*range*0.37);
+            }
+            path.push(Waypoint { at:cost, pos });
+        }
+    }
+    path
+}
+
+fn sample_at(index: usize) -> usize { ROUTE_HEADER + 7*index }
+
+fn smooth_path(route: &mut Route, g: Goal, path: &[Waypoint], duration: f64, cost: f64) {
+    let steps = (duration*90.0).ceil() as usize;
+    let mut points = Vec::new();
+    let mut k = 0;
+    for i in 0..steps+1 {
+        let at = i as f64/steps as f64;
+        let d = smooth(at)*cost;
+        while k+1<path.len() && path[k+1].at<=d { k+=1; }
+        let left = path[k];
+        let pos = if k+1<path.len() {
+            let right = path[k+1];
+            mix(left.pos,right.pos,(d-left.at)/(right.at-left.at))
+        } else { left.pos };
+        points.push(pos);
+        let q = sample_at(i);
+        route[q] = at;
+        write3(route,q+1,pos);
+    }
+    for _pass in 0..3 {
+        let mut next = Vec::new();
+        for i in 0..steps+1 {
+            let mut sum = ZERO;
+            for j in 0..11 {
+                let index = if i+j<5 { 0 } else { (i+j-5).min(steps) };
+                sum = add(sum,points[index]);
+            }
+            next.push([sum[0]/11.0,sum[1]/11.0,sum[2]/11.0]);
+        }
+        points = next;
+    }
+    for i in 1..steps {
+        let q = sample_at(i)+1;
+        let pos = read3(route,q);
+        let shift = length(sub(points[i],pos));
+        if shift<1e-10 { continue; }
+        let gap = free_radius(pos,g.meridian,g.sector);
+        let gate = smooth(i.min(steps-i) as f64/18.0);
+        let budget = if g.detailed { 0.5*gap } else { gap };
+        write3(route,q,mix(pos,points[i],gate*bounded(budget/shift)));
+    }
+    route[7] = (steps+1) as f64;
+}
+
+fn bearings(p: &Pilot, route: &mut Route, view: Target) {
+    let first = unit(sub(view.center,p.pos),X);
+    let axis = unit(cross(p.forward,first),p.up);
+    let turn = angle_between(p.forward,first);
+    let mut up = spin(p.up,axis,turn);
+    let mut forward = first;
+    route[15] = turn;
+    route[16] = dot(axis,up);
+    route[17] = dot(axis,cross(up,first));
+    write3(route,sample_at(0)+4,up);
+    let count = route[7] as usize;
+    for i in 1..count {
+        let q = sample_at(i);
+        let next = unit(sub(view.center,read3(route,q+1)),X);
+        let pole = unit(cross(forward,next),up);
+        up = spin(up,pole,angle_between(forward,next));
+        write3(route,q+4,up);
+        forward = next;
+    }
+    let level = unit(tangent(view.up,forward),up);
+    route[18] = bearing(dot(cross(up,level),forward),dot(up,level));
+}
+
+fn make_route(p: &Pilot, g: Goal, route: &mut Route) {
+    let view = target(g);
+    make_route_to(p,g,view,route);
+}
+
+fn make_route_to(p: &Pilot, g: Goal, view: Target, route: &mut Route) {
+    let points = tangents(p,g,view);
+    let path = cost_path(p,g,&points);
+    let cost = path[path.len()-1].at;
+    let duration = clamp(1.6+cost*0.62,2.1,if g.storm { 4.34 } else { 6.6 });
+    route.fill(0.0);
+    route[0] = g.body as f64;
+    route[1] = g.slot as f64;
+    route[2] = g.flags as f64;
+    route[3] = APPROACH as f64;
+    route[5] = duration;
+    route[8] = view.radius;
+    write3(route,9,view.normal);
+    write3(route,12,view.axis);
+    smooth_path(route,g,&path,duration,cost);
+    bearings(p,route,view);
+}
+
+fn flight_pilot(s: &State, meridian: bool) -> Pilot {
+    let mut p = unpack(s);
+    if meridian && s[21]==5.0 { p.near=5; }
+    p
+}
+
+pub fn route_plan(state: &State, request: Destination, route: &mut Route) -> bool {
+    route_plan_with_terrain(state,request,route,&ReferenceSphere)
+}
+
+pub fn route_plan_with_terrain<T: Terrain>(state: &State, request: Destination,
+                                          route: &mut Route, terrain: &T) -> bool {
+    if let Some(g) = destination(request) {
+        let p = flight_pilot(state,g.meridian);
+        let mut g=g;
+        if g.flags&TOWN!=0 {
+            if let Some(i)=nearest_town(&p,g,terrain) {
+                if p.near<5 && p.agl<0.06 {
+                    takeoff(&p,g,route,terrain);
+                    route[23]=i as f64;
+                } else {toward_town(&p,g,route,i);}
+                return true;
+            }
+            g.flags&=!TOWN;
+        }
+        if g.land && g.flags&HELM_SITE==0 && g.body==p.near && p.alt<0.36 && (g.body!=1 || at_crown(p.pos)) {
+            descend(&p,g,route,terrain,None);
+        } else if g.detailed && p.near<5 && p.agl<0.06 {
+            takeoff(&p,g,route,terrain);
+        } else { helm_plan(&p,g,route,terrain); }
+        true
+    } else { false }
+}
+
+fn route_goal(route: &Route) -> Option<Goal> {
+    destination([route[0],route[1],route[2],0.0])
+}
+
+// Replan before consuming the next tick. Incoming displacement is retained
+// only during a redirected detailed approach, as in flight.mjs navigate().
+pub fn redirect(state: &State, request: Destination, route: &mut Route, incoming: D) -> bool {
+    let carry = route[3]==APPROACH as f64 && state[18]>0.1 && request[2] as u32 & RELIEF!=0;
+    if !route_plan(state,request,route) { return false; }
+    if carry {
+        write3(route,19,incoming);
+        route[22] = 1.0;
+    }
+    true
+}
+
+// Meridian and the convoy share an inertial construction frame. All
+// operations below the chart boundary are in metres, including clearances.
+fn cycle(t: f64, duration: f64) -> f64 { t-(t/duration).floor()*duration }
+
+fn box_gap(a: f64, b: f64, c: f64) -> f64 {
+    hypot3([a.max(0.0),b.max(0.0),c.max(0.0)])+a.max(b).max(c).min(0.0)
+}
+
+fn beam(q: D, center: D, half: D) -> f64 {
+    let v = sub(q,center);
+    box_gap(v[0].abs()-half[0],v[1].abs()-half[1],v[2].abs()-half[2])
+}
+
+fn escort_craft(t: f64, side: f64) -> D {
+    let a = cycle(t+side*64.0,194.0);
+    let along_track = smooth((a-24.0)/58.0)-smooth((a-117.0)/58.0);
+    let cast = smooth((a-14.0)/14.0)-smooth((a-82.0)/14.0)
+        +smooth((a-103.0)/14.0)-smooth((a-171.0)/14.0);
+    [-146.0-38.0*cast,side*(49.0+50.0*cast),side*(-252.0+504.0*along_track)]
+}
+
+fn lighter(t: f64) -> D {
+    let u = cycle(t+92.0,519.0);
+    let run = smooth((u-93.0)/167.0)-smooth((u-281.0)/196.0);
+    [-154.0-483.0*run,-10.0-59.0*run,67.0+113.0*run]
+}
+
+const HULL_BOXES: [[f64;6];20] = [
+    [0.0,-9.0,760.0,71.0,81.0,51.0], [0.0,7.0,916.0,110.0,127.0,116.0],
+    [0.0,15.0,1066.0,101.0,125.0,35.0], [0.0,5.0,1110.0,81.0,94.0,53.0],
+    [0.0,-29.0,1166.0,47.0,51.0,21.0], [0.0,118.0,890.0,71.0,62.0,123.0],
+    [-26.0,181.0,930.0,26.0,23.0,42.0], [-64.0,169.0,886.0,51.0,21.0,51.0],
+    [-17.0,171.0,889.0,8.0,27.0,23.0], [0.0,49.0,1076.0,96.0,59.0,48.0],
+    [0.0,46.0,1127.0,59.0,47.0,37.0], [0.0,-29.0,1184.0,26.0,26.0,4.0],
+    [0.0,-79.0,1043.0,101.0,28.0,45.0], [39.0,0.0,0.0,49.0,74.0,336.0],
+    [-130.0,-10.0,67.0,5.9,7.5,24.0], [-128.4,-41.0,67.0,4.24,36.0,22.0],
+    [-111.0,-76.0,67.0,20.0,10.0,23.0], [-663.0,-69.0,180.0,9.0,8.0,24.0],
+    [-707.0,-69.0,180.0,43.0,29.0,55.0], [-720.0,-69.0,180.0,5.0,50.0,53.0],
+];
+
+pub fn convoy_gap(q: D, t: f64) -> f64 {
+    let [x,y,z] = q;
+    let rho = hypot2(x,y);
+    let range = hypot2(rho,z);
+    if range>2800.0 { return range-1240.0; }
+    let mut d = 1e5f64;
+    for i in 0..HULL_BOXES.len() {
+        let shape = HULL_BOXES[i];
+        d = d.min(beam(q,read3(&shape,0),read3(&shape,3)));
+    }
+    d = d.min(box_gap(rho-42.0,(z-557.0).abs()-202.0,-1e5));
+    for k in 0..2 {
+        let side = if k==0 { -1.0 } else { 1.0 };
+        let radius = if k==0 { 202.0f64 } else { 164.0 };
+        let center = 532.0+side*105.0;
+        let arc = PI/4.0;
+        let a = cycle(bearing(-x,y)-side*(8.56/radius).sqrt()*t+arc/2.0,arc)-arc/2.0;
+        let (s,c) = rotation(a);
+        let central = (z-center).abs();
+        d = d.min(box_gap(rho-63.0,central-55.0,-1e5));
+        d = d.min(box_gap((rho-radius).abs()-23.0,central-35.0,-1e5));
+        d = d.min(box_gap((rho*c-radius/2.0).abs()-radius/2.0,(rho*s).abs()-45.0,central-40.0));
+        d = d.min(beam(q,[0.0,0.0,338.0*side],[105.0,98.0,35.0]));
+        d = d.min(beam(q,[-15.0,77.0*side,0.0],[112.0,23.0,344.0]));
+        d = d.min(beam(q,[-4.0,36.0*side,0.0],[20.0,16.0,307.0]));
+        let phase = cycle(t+47.0*side,184.0);
+        let slide = -237.0+474.0*(smooth((phase-8.0)/74.0)-smooth((phase-99.0)/74.0));
+        let lower = 11.0+9.0*(smooth((phase-82.0)/6.0)-smooth((phase-91.0)/6.0));
+        d = d.min(beam(q,[-69.0,50.0*side,slide],[30.0,18.0,12.0]));
+        d = d.min(beam(q,[-68.0,(48.0-lower)*side,slide],[18.0,13.0,9.0]));
+        d = d.min(hypot3(sub(q,escort_craft(t,side)))-11.6);
+    }
+    d = d.min(box_gap((x+111.0).abs()-27.0,(y.abs()-63.0).abs()-22.0,(z.abs()-252.0).abs()-8.0));
+    d = d.min(box_gap((x+720.0).abs()-28.0,(y+69.0).abs()-58.0,((z-180.0).abs()-49.0).abs()-26.0));
+    d = d.min(box_gap((x+720.0).abs()-12.0,(y+69.0).abs()-49.0,((z-180.0).abs()-106.0).abs()-39.0));
+    d = d.min(beam(q,[-703.0,-69.0,180.0],[24.0,44.0,55.0]));
+    d = d.min(beam(q,lighter(t),[21.0,15.0,64.0]));
+    d = d.min(box_gap(rho-139.0,(z+512.0).abs()-157.0,-1e5));
+    d = d.min(box_gap(rho-94.0,(z+786.0).abs()-144.0,-1e5));
+    for i in 0..4 {
+        let a = [-2.54,2.54,-0.6016,0.6016][i];
+        let (s,c) = rotation(a);
+        d = d.min(box_gap((c*x+s*y).abs()-11.0,(c*y-s*x-251.0).abs()-219.0,(z+782.0).abs()-99.0));
+    }
+    d = d.min(box_gap(rho-135.0,(z+964.0).abs()-51.0,-1e5));
+    d = d.min(box_gap(rho-48.0,(z+1060.0).abs()-65.0,-1e5));
+    let arc = PI/3.0;
+    let (s,c) = rotation(cycle(bearing(-x,y)-0.231+arc/2.0,arc)-arc/2.0);
+    d = d.min(box_gap((rho*c-94.0).abs()-48.0,(rho*s).abs()-48.0,(z+1085.0).abs()-83.0));
+    d.min(box_gap((rho*c-126.0).abs()-37.0,(rho*s).abs()-25.0,(z+991.0).abs()-70.0))
+}
+
+pub fn station_envelope(q: D, t: f64) -> f64 {
+    let [x,y,z] = q;
+    let rho = hypot2(x,y);
+    let depth = z.abs();
+    let range = hypot2(rho,z);
+    if range>12000.0 { return range-1052.0; }
+    let mut d = box_gap((rho-837.0).abs()-64.0,depth-78.0,-1e5);
+    for i in 0..5 {
+        let r = [139.0,96.0,72.0,49.0,40.0][i];
+        let half = [102.0,142.0,233.0,307.0,346.0][i];
+        d = d.min(box_gap(rho-r,depth-half,-1e5));
+    }
+    let tau = 2.0*PI;
+    if depth<400.0 {
+        let delta = cycle(bearing(y,x)-tau*t/60.0+tau/12.0,tau/6.0)-tau/12.0;
+        let (s,c) = rotation(delta);
+        let a = rho*c;
+        let b = (rho*s).abs();
+        d = d.min(box_gap((a-451.0).abs()-368.0,b-31.0,depth-22.0));
+        d = d.min(box_gap((a-689.0).abs()-127.0,b-76.0,depth-17.0));
+        d = d.min(box_gap((a-195.0).abs()-116.0,b-16.0,depth-38.0));
+        let (sn,cs) = rotation(cycle(bearing(y,x),tau/4.0)-tau/8.0);
+        d = d.min(box_gap((rho*cs-116.0).abs()-64.0,(rho*sn).abs()-24.0,(depth-203.0).abs()-46.0));
+        let (sa,ca) = rotation(0.218);
+        let ax = (x*ca-y*sa).abs();
+        let ay = (y*ca+x*sa).abs();
+        d = d.min(box_gap(ax-561.0,ay-14.0,(z-319.0).abs()-15.0));
+        d = d.min(box_gap((ax-354.0).abs()-195.0,ay-235.0,(z-319.0).abs()-17.0));
+        d = d.min(beam(q,[142.0,0.0,-287.0],[112.0,24.0,19.0]));
+    }
+    let phase = cycle(t+112.0,192.0);
+    let supply_z = -309.44-693.0*smooth((48.5-(phase-97.5).abs())/37.0);
+    let local = (x-192.0).abs();
+    d = d.min(box_gap(local-32.0,y.abs()-7.0,(z-supply_z).abs()-8.4));
+    d = d.min(box_gap(local-11.0,(y-6.0).abs()-11.0,(z+298.0).abs()-15.0));
+    d = d.min(box_gap(local-33.0,(y-19.0).abs()-10.0,(z+1002.44).abs()-15.0));
+    d = d.min(box_gap(local-38.0,(y-20.0).abs()-24.0,(z+1026.44).abs()-11.0));
+    d = d.min(box_gap(local-38.0,(y-40.0).abs()-2.0,(z+1023.44).abs()-14.0));
+    d = d.min(box_gap(local-3.0,(y-10.0).abs()-5.0,(z+1002.44).abs()-6.0));
+    d = d.min(box_gap((rho-42.0).abs()-17.0,(z+462.0).abs()-163.0,-1e5));
+    d = d.min(box_gap(rho-56.0,(z+618.0).abs()-29.0,-1e5));
+    for i in 0..4 {
+        let a = tau*(0.125+0.25*i as f64);
+        let (s,c) = rotation(a);
+        let u = -x*c+y*s;
+        let v = x*s+y*c;
+        let phase = cycle(t+44.0*i as f64,176.0);
+        let drift = 0.5-0.5*rotation(PI*bounded((56.0-(phase-88.0).abs())/46.0)).1;
+        d = d.min(hypot3(sub(q,[-142.0*c,142.0*s,-257.25-357.0*drift]))-12.0);
+        d = d.min(hypot3([x-142.0*c,y-142.0*s,z-258.0])-12.0);
+        d = d.min(box_gap((u-142.0).abs()-22.0,(v-14.0).abs()-14.0,(z+614.25).abs()-26.0));
+        d = d.min(box_gap((u-93.0).abs()-59.0,(v-10.0).abs()-15.0,(z+610.0).abs()-16.0));
+    }
+    let hull = local_axes(hull_basis(),sub(world_axes(station_basis(),q),ANCHOR));
+    d.min(convoy_gap(hull,t))
+}
+
+pub fn station_gap(pos: D, t: f64) -> f64 {
+    let range = hypot3(sub(pos,POS[5]));
+    if range>0.012 { return range-0.001052; }
+    let gap = station_envelope(local_orbit(pos),t)*1e-6;
+    let vessel = hypot3(sub(pos,convoy_center()));
+    let fade = smooth((range-0.004)/0.008).min(smooth((vessel-0.00165)/0.006));
+    gap+(range-0.001052-gap)*fade
+}
+
+pub fn station_spawn(slot: usize, time: f64) -> State {
+    let mut p = unpack(&spawn());
+    station_view(&mut p,slot);
+    p.near = 5;
+    p.alt = station_gap(p.pos,time);
+    p.agl = p.alt;
+    pack(p)
+}
+
+fn clear_station(p: &mut Pilot, prior: D, t: f64, dt: f64) {
+    let v = sub(p.pos,prior);
+    let vv = dot(v,v);
+    let mut root = 1.0;
+    let mut detailed = false;
+    for id in 0..2 {
+        let center = if id==0 { POS[5] } else { convoy_center() };
+        let r = if id==0 { 0.0015 } else { 0.0016 };
+        let from = sub(prior,center);
+        if hypot3(from)<=r { detailed=true; break; }
+        let projection = dot(from,v);
+        if vv<1e-22 || projection>=0.0 { continue; }
+        let segment = -projection/vv;
+        let nearest = along(from,v,segment);
+        let square = dot(nearest,nearest);
+        if square>r*r { continue; }
+        let entry = segment-((r*r-square).max(0.0)/vv).sqrt();
+        if entry<root { root=entry; }
+    }
+    if !detailed {
+        if root<1.0 {
+            p.pos=along(prior,v,bounded(root+1e-10));
+            p.velocity=mul(normalized(v),0.000171);
+        }
+        return;
+    }
+    let pad = 11.6+0.2;
+    let start = local_orbit(prior);
+    let mut point = local_orbit(p.pos);
+    let step = hypot3(sub(start,point));
+    if step>0.9 && step<5000.0 {
+        let delta = sub(point,start);
+        let mut amount = 0.0;
+        for _i in 0..104 {
+            if amount>=1.0 { break; }
+            let q = along(start,delta,amount);
+            let gap = station_envelope(q,t-(1.0-amount)*dt)-pad;
+            if gap< -0.01 { point=q; break; }
+            amount += (gap*0.84).max(0.32)/(step+dt*94.0);
+        }
+    }
+    for _i in 0..10 {
+        let gap = station_envelope(point,t)-pad;
+        if gap>=0.0 { break; }
+        let mut grad = ZERO;
+        for j in 0..3 {
+            let mut q = point;
+            q[j]+=0.024;
+            let u = station_envelope(q,t);
+            q[j]-=0.048;
+            grad[j] = u-station_envelope(q,t);
+        }
+        let n = if hypot3(grad)>0.0001 { normalized(grad) }
+            else { [0.0,0.0,if point[2]<0.0 { -1.0 } else { 1.0 }] };
+        point = along(point,n,0.03-gap);
+        let world = world_axes(station_basis(),n);
+        let speed = dot(world,p.velocity);
+        if speed<0.0 { p.velocity=along(p.velocity,world,-speed); }
+    }
+    p.pos = station_point(point);
+}
+
+fn approach_route(p: &mut Pilot, g: Goal, route: &mut Route, dt: f64) {
+    let count = route[7] as usize;
+    if count==0 || count>ROUTE_SAMPLES || !(route[5]>0.0) { route[3]=0.0; return; }
+    route[4]+=dt;
+    let time = route[4];
+    let t = bounded(time/route[5]);
+    let mut index = (route[6] as usize).min(count-1);
+    while index+1<count && route[sample_at(index+1)]<=t { index+=1; }
+    route[6] = index as f64;
+    let q = sample_at(index);
+    let mut pos = read3(route,q+1);
+    let mut up = read3(route,q+4);
+    if index+1<count {
+        let k = bounded((t-route[q])/(route[q+7]-route[q]));
+        pos=mix(pos,read3(route,q+8),k);
+        up=mix(up,read3(route,q+11),k);
+    }
+    p.pos = pos;
+    let center = if g.carrier { convoy_center() } else { POS[g.body] };
+    let down = unit(sub(center,pos),X);
+    let entry = smooth(time/(route[5]*0.68).min(1.65));
+    up = unit(tangent(up,down),perpendicular(down));
+    orient(p,down,spin(up,down,route[18]*smooth(t)));
+    if entry<1.0 {
+        let axis = unit(along(mul(p.up,route[16]),p.right,route[17]),X);
+        let delta = route[15]*(entry-1.0);
+        let f = spin(down,axis,delta);
+        let u = spin(p.up,axis,delta);
+        orient(p,f,u);
+    }
+    if g.low && !g.station && g.flags&(TERMINAL|TOWN)==0 && t>0.53 {
+        let tilt=if route[23]>0.0 {route[23]} else {bearing(1.0,0.30)};
+        turn(p,0.0,-tilt*smooth((t-0.53)/0.47),0.0,false);
+    }
+    if g.ring && t>0.51 {
+        let course = ring_course(read3(route,9));
+        rotate(p,course.axis,course.turn*smooth((t-0.51)/0.49));
+    }
+    if route[22]!=0.0 && time<0.68 {
+        let u = time/0.68;
+        let w = time*(1.0-u).powf(3.0)*(1.0+3.0*u);
+        let room = free_radius(p.pos,g.meridian,g.sector);
+        let carry = read3(route,19);
+        if room>0.0 { p.pos=along(p.pos,carry,w*room/hypot2(room,w*length(carry))); }
+    }
+    if t==1.0 {
+        if g.dock || g.storm {
+            route[4]=0.0;
+            if g.storm { route[5]=2.55; }
+        }
+        route[3] = (if g.dock { DOCK } else if g.storm { CROWN } else if g.ring { RING }
+            else if g.low { SURFACE } else { ORBIT }) as f64;
+    }
+}
+
+fn ride_ring(p: &mut Pilot, route: &mut Route, dt: f64) {
+    route[23]+=dt;
+    let u = (route[23]/20.0).min(1.0);
+    let tau = 2.0*PI;
+    let s = u-rotation(tau*u).0/tau;
+    let h = 0.51*exponential(log_ratio(0.000094f64/0.51)*s);
+    route[8] = hypot2(25.0,h);
+    let drift = 0.044+0.94*smooth((h-0.00011)/0.081);
+    let delta = (ring_rate(25.0)+drift*h/25.0)*dt;
+    let pole = ring_pole();
+    let normal = read3(route,9);
+    let arm = spin(unit(tangent(normal,pole),X),pole,delta);
+    let side = if dot(normal,pole)<0.0 { -1.0 } else { 1.0 };
+    write3(route,9,unit(along(mul(arm,25.0),pole,side*h),X));
+    p.pos = along(along(POS[1],arm,25.0),pole,side*h);
+    rotate(p,pole,delta);
+}
+
+fn automatic<T: Terrain>(p: &mut Pilot, g: Goal, route: &mut Route, dt: f64, terrain: &T,
+                         survey: Option<&SurveyMark>) -> bool {
+    let mode = route[3] as u32;
+    if mode==HABITAT {return false;}
+    if mode==APPROACH && g.flags&TOWN!=0 {return street_leg(p,g,route,dt);}
+    if mode==APPROACH {
+        approach_route(p,g,route,dt);
+        if g.low && !g.station && route[23]>0.0 && route[3]==SURFACE as f64 {
+            route[3]=MANUAL as f64;
+            return false;
+        }
+        if g.land && route[3]==SURFACE as f64 { descend(p,g,route,terrain,survey); }
+    } else if mode==DESCENT {
+        return if g.body==1 { fly_eye(p,g,route,dt) } else { settle(p,g,route,dt,terrain,survey) };
+    } else if mode==LIFT {
+        if rise(p,route,dt) {
+            if g.flags&TOWN!=0 {let i=route[23] as usize;toward_town(p,g,route,i);}
+            else {helm_plan(p,g,route,terrain);}
+        }
+    } else if mode==DOCK {
+        route[4]+=dt;
+        let view = dock_pose([g.slot as f64,if g.carrier { 1.0 } else { 0.0 },route[4]]);
+        p.pos = read3(&view,0);
+        p.forward = read3(&view,3);
+        p.right = read3(&view,6);
+        p.up = read3(&view,9);
+        if view[12]!=0.0 { route[3]=SURFACE as f64; return false; }
+    } else if mode==CROWN {
+        route[4] = (route[4]+dt).min(route[5]);
+        let r = 1.0-smooth(route[4]/route[5]);
+        let n = storm_normal(0.94+0.48*r,g.slot);
+        let (pos,f,u) = storm_pose(n,0.16+0.18*r,0.14+(atan_positive(0.30)-0.14)*r.powf(1.8),0.0);
+        p.pos=pos;
+        orient(p,f,u);
+        if route[4]>=route[5] {
+            route[8] = RAD[1]+0.16;
+            write3(route,9,unit(sub(p.pos,POS[1]),X));
+            route[3]=SURFACE as f64;
+            if g.land { descend(p,g,route,terrain,None); }
+        }
+    } else if mode==SURFACE && g.storm {
+        return true;
+    } else if mode==SURFACE && g.dock {
+        return false;
+    } else if mode==RING && g.detailed {
+        ride_ring(p,route,dt);
+    } else {
+        let speed = if g.ring { 0.021 } else if g.station { 0.065 }
+            else if g.low { 0.045 } else { 0.032 };
+        let delta = speed*dt;
+        let axis = read3(route,12);
+        let normal = spin(read3(route,9),axis,delta);
+        write3(route,9,normal);
+        p.pos = along(POS[g.body],normal,route[8]);
+        rotate(p,axis,delta);
+    }
+    true
+}
+
+fn flight_instruments<T: Terrain>(p: &mut Pilot, detailed: bool, meridian: bool, time: f64, terrain: &T) {
+    instruments(p,detailed,terrain);
+    if meridian {
+        let gap = station_gap(p.pos,time);
+        if gap<p.alt { p.alt=gap; p.agl=gap; p.near=5; }
+    }
+}
+
+fn finish_route_tick<T: Terrain>(p: &mut Pilot, old: D, dt: f64, time: f64, g: Goal, terrain: &T) {
+    let delta = sub(p.pos,old);
+    p.shutter = mul(delta,1e6/dt);
+    p.speed = length(delta)/dt;
+    flight_instruments(p,g.detailed,g.meridian,time,terrain);
+}
+
+pub fn autopilot(state: &mut State, route: &mut Route, dt: f64, world_second: f64) -> u32 {
+    route_control(state,route,[dt,-1.0,0.0,0.0,-1.0,0.0],world_second,&ReferenceSphere,&[])
+}
+
+pub fn route_control<T: Terrain>(state: &mut State, route: &mut Route, msg: Control,
+                                 time: f64, terrain: &T, peers: &[D]) -> u32 {
+    let g = match route_goal(route) { Some(g) => g, None => return MANUAL };
+    let mut p = flight_pilot(state,g.meridian);
+    let mode = route[3] as u32;
+    let flags = msg[5] as u32;
+    if ((mode==APPROACH && route[7]!=0.0) || mode==DESCENT || mode==LIFT) && route[4]==0.0 {
+        if !g.carrier { accept(&mut p,msg,PAUSE); }
+        p.velocity=ZERO;
+    }
+    accept(&mut p,msg,flags);
+    if flags & RESET!=0 {
+        route[3]=MANUAL as f64;
+        if g.meridian {
+            station_view(&mut p,g.slot);
+            flight_instruments(&mut p,g.detailed,true,time,terrain);
+        }
+    }
+    if msg[0]<=0.0 || !msg[0].is_finite() { *state=pack(p); return route[3] as u32; }
+    let dt = msg[0].min(0.1);
+    let c = controls(&mut p,dt);
+    let moving = c.thrust || ((mode==APPROACH || mode==DOCK || mode==CROWN || mode==LIFT || mode==DESCENT) &&
+        (c.yaw!=0.0 || c.pitch!=0.0 || c.roll!=0.0));
+    if moving { route[3]=MANUAL as f64; }
+    let old = p.pos;
+    let planned = route[3]!=0.0 && automatic(&mut p,g,route,dt,terrain,helm_mark(g.flags,g.slot).as_ref());
+    let ring = if g.meridian { Some(ring_frame(sub(p.pos,POS[1]))) } else { None };
+    let mut side = if g.ring && route[3]==RING as f64 { ring_course(read3(route,9)).side } else { 0.0 };
+    let guide = guidance(&p,g.detailed,ring,&mut side);
+    if guide.assist!=0.0 && (c.yaw!=0.0 || c.pitch!=0.0) && c.roll==0.0 {
+        guide_turn(&mut p,guide,c.yaw,c.pitch);
+    } else { turn(&mut p,c.yaw,c.pitch,c.roll,c.combined); }
+    if !planned || route[3]==ORBIT as f64 || (route[3]==SURFACE as f64 && g.flags&TERMINAL==0) || route[3]==RING as f64 {
+        level(&mut p,guide,dt);
+    }
+    if !planned {
+        manual(&mut p,c,guide,g.detailed,dt,terrain,ring,time);
+    }
+    if support(&mut p,old,g.detailed,terrain,peers,!planned) && planned {
+        route[3]=MANUAL as f64;
+    }
+    if g.meridian && !planned { clear_station(&mut p,old,time,dt); }
+    finish_route_tick(&mut p,old,dt,time,g,terrain);
+    *state = pack(p);
+    route[3] as u32
+}
+
+fn station_speed(p: &mut Pilot, requested: f64) -> f64 {
+    let d = (p.alt*1e6-11.6).max(0.0);
+    let near = 4.75+0.194*d+0.577*(d-1280.0).max(0.0);
+    let speed = requested.min((5.0+d*1.35)*1e-6)
+        .min(near*1e-6+requested*smooth((d-8000.0)/345000.0));
+    let magnitude = hypot3(p.velocity);
+    if magnitude>5.0*speed { p.velocity = mul(p.velocity,5.0*speed/magnitude); }
+    speed
+}
+
+fn yard_speed(pos: D, speed: f64) -> (f64,bool) {
+    let q = local_orbit(pos);
+    let hull = local_axes(hull_basis(),sub(world_axes(station_basis(),q),ANCHOR));
+    let range = (hypot3(q)-1300.0).min(hypot3(hull)-1500.0).max(0.0);
+    let local = (156.0+range*1.14)*1e-6;
+    (speed.min(local+(speed-local)*smooth((range-8000.0)/344000.0)),range<=16000.0)
+}
+
+fn yard_hit(pos: D, dir: D, horizon: f64, velocity: f64, time: f64) -> Option<(D,f64)> {
+    let basis = station_basis();
+    let q = local_orbit(pos);
+    let ray = local_axes(basis,dir);
+    let pad = 11.6+0.2;
+    let mut dist = 0.0;
+    for _i in 0..10 {
+        if dist>=horizon { break; }
+        let sample = along(q,ray,dist);
+        let t = time+(dist/velocity).min(1.2);
+        let gap = station_envelope(sample,t)-pad;
+        if gap<0.15 || gap<0.15*dist {
+            let mut n = ZERO;
+            for k in 0..3 {
+                let mut v = sample;
+                v[k]+=0.05;
+                n[k]=station_envelope(v,t)-gap-pad;
+            }
+            if hypot3(n)<1e-6 { return None; }
+            let normal = normalized(n);
+            let closing = -dot(normal,ray);
+            if closing>0.025 { return Some((world_axes(basis,normal),dist+gap.max(0.0)/closing)); }
+            dist+=(horizon*0.06).min(9.0).max(1.0);
+        } else { dist+=(0.83*gap).max(0.15); }
+    }
+    None
+}
+
+fn forecast_station(p: &mut Pilot, mut target: D, boost: f64, time: f64) -> D {
+    let speed = length(target);
+    let incoming = length(p.velocity);
+    let wanted = 1e6*speed.max(incoming);
+    let horizon = clamp(1.45*wanted,12.0,15000.0);
+    for pass in 0..2 {
+        if pass==1 && !(incoming>1e-9 && dot(target,p.velocity)<0.97*length(target)*incoming) { break; }
+        let v = if pass==0 { target } else { p.velocity };
+        let magnitude = length(v);
+        if magnitude<1e-10 { continue; }
+        let dir = mul(v,1.0/magnitude);
+        if let Some((normal,distance)) = yard_hit(p.pos,dir,horizon,wanted,time) {
+            let gap = (-distance*dot(dir,normal)).max(0.0);
+            let limit = ((0.5+boost*1.6)+gap*(1.12+boost*1.37))*1e-6;
+            target = brake(target,normal,limit);
+            p.velocity = brake(p.velocity,normal,1.48*limit);
+        }
+    }
+    target
+}
+
+pub fn station_step(state: State, msg: Control, slot: usize, time: f64, peers: &[D]) -> State {
+    let flags = msg[5] as u32;
+    let detailed = flags & DETAILED!=0;
+    let mut p = flight_pilot(&state,true);
+    accept(&mut p,msg,flags);
+    if flags & RESET!=0 {
+        station_view(&mut p,slot);
+        flight_instruments(&mut p,detailed,true,time,&ReferenceSphere);
+    }
+    if msg[0]<=0.0 || !msg[0].is_finite() { return pack(p); }
+    let old = p.pos;
+    let dt = msg[0].min(0.1);
+    let c = controls(&mut p,dt);
+    let ring = Some(ring_frame(sub(old,POS[1])));
+    let mut side = 0.0;
+    let guide = guidance(&p,detailed,ring,&mut side);
+    if guide.assist!=0.0 && (c.yaw!=0.0 || c.pitch!=0.0) && c.roll==0.0 {
+        guide_turn(&mut p,guide,c.yaw,c.pitch);
+    } else { turn(&mut p,c.yaw,c.pitch,c.roll,c.combined); }
+    level(&mut p,guide,dt);
+    manual(&mut p,c,guide,detailed,dt,&ReferenceSphere,ring,time);
+    support(&mut p,old,detailed,&ReferenceSphere,peers,true);
+    clear_station(&mut p,old,time,dt);
+    let delta = sub(p.pos,old);
+    p.shutter=mul(delta,1e6/dt);
+    p.speed=length(delta)/dt;
+    flight_instruments(&mut p,detailed,true,time,&ReferenceSphere);
+    pack(p)
+}
+
+// Gateway exponential used in braking, the ring's height ramp, and
+// logarithmic departures. Split log(2) keeps the residual reproducible.
+fn exponential(input: f64) -> f64 {
+    if input==1.0 { return 2.718281828459045; }
+    if input< -745.1332191019411 { return 0.0; }
+    if input>709.782712893384 { return f64::INFINITY; }
+    let top = input.abs().to_bits()>>32;
+    if top<0x3e300000 { return 1.0+input; }
+    let mut x = input;
+    let mut k = 0i32;
+    let mut hi = 0.0;
+    let mut lo = 0.0;
+    if top>0x3fd62e42 {
+        k = if top<0x3ff0a2b2 { if input<0.0 { -1 } else { 1 } }
+            else { (1.442695040888963387*input+0.5f64.copysign(input)) as i32 };
+        hi = input-(k as f64)*6.93147180369123816490e-1;
+        lo = (k as f64)*1.90821492927058770002e-10;
+        x = hi-lo;
+    }
+    let z = x*x;
+    let c = x-z*(1.66666666666666019037e-1 + z*(-2.77777777770155933842e-3
+        + z*(6.61375632143793436117e-5 + z*(-1.65339022054652515390e-6
+        + z*4.13813679705723846039e-8))));
+    if k==0 { return 1.0-((x*c)/(c-2.0)-x); }
+    let y = 1.0-((lo-(x*c)/(2.0-c))-hi);
+    if k==1024 { return y*2.0*f64::from_bits(2046u64<<52); }
+    if k< -1022 {
+        return y*f64::from_bits(((k+2023) as u64)<<52)*9.3326361850321887899e-302;
+    }
+    y*f64::from_bits(((k+1023) as u64)<<52)
+}
+
+// V8 log reduction for positive normal flight ratios. Like the exponential
+// above, this uses the Sun fdlibm coefficients and the notice at rotation().
+// An ulp in the takeoff span can change the camera's precise eye or shutter.
+fn log_ratio(value:f64) -> f64 {
+    if value<f64::MIN_POSITIVE || !value.is_finite() { return value.ln(); }
+    let bits=value.to_bits();
+    let high=((bits>>32)&0xfffff) as u32;
+    let shift=(high+0x95f64)>>20;
+    let exponent=((bits>>52) as i32-1023+shift as i32) as f64;
+    let x=f64::from_bits((bits&0x000fffffffffffff)|((1023-shift as u64)<<52));
+    let f=x-1.0;
+    let hi=exponent*6.93147180369123816490e-1;
+    let lo=exponent*1.90821492927058770002e-10;
+    if ((high+2)&0xfffff)<3 {
+        if f==0.0 { return hi+lo; }
+        let r=f*f*(0.5-0.33333333333333333333*f);
+        return hi-((r-lo)-f);
+    }
+    let s=f/(2.0+f);
+    let z=s*s;
+    let w=z*z;
+    let even=w*(3.999999999940941908e-1+w*(2.222219843214978396e-1+w*1.531383769920937332e-1));
+    let odd=z*(6.666666666666735130e-1+w*(2.857142874366239149e-1+
+        w*(1.818357216161805012e-1+w*1.479819860511658591e-1)));
+    let r=even+odd;
+    if high>=0x6147a && high<=0x6b851 {
+        let half=0.5*f*f;
+        hi-((half-(s*(half+r)+lo))-f)
+    } else { hi-((s*(f-r)-lo)-f) }
+}
+
+// After the last approach sample, the route storage is free for local
+// descent data and the optional 513-entry cloud-crossing time map.
+const CLOCK: usize = 64;
+
+fn profile_weight(z: f64) -> f64 {
+    let h = (z-0.0078)/(0.0316-0.0078);
+    0.5+0.5*((1.0-0.19)*((h-0.70)/0.18).tanh()+0.19*((h-0.15)/0.145).tanh())
+}
+
+fn exposure_clock(route: &mut Route, id: usize, bed: f64, start: f64, finish: f64) {
+    route[CLOCK-1]=0.0;
+    if id!=4 || start==finish || start<=0.0 || finish<=0.0 { return; }
+    let blend = if start<finish { 0.206 } else { 0.123 };
+    let span = log_ratio(finish/start);
+    let a = profile_weight(bed+start);
+    let b = profile_weight(bed+finish);
+    let m = blend*((b-a).abs()*1.12).min(1.0);
+    if m<0.005 { return; }
+    route[CLOCK-1]=1.0;
+    route[CLOCK]=0.0;
+    for i in 1..512 {
+        let u = i as f64/512.0;
+        let z = bed+start*exponential(span*smooth(u));
+        route[CLOCK+i]=u*(1.0-m)+m*(profile_weight(z)-a)/(b-a);
+    }
+    route[CLOCK+512]=1.0;
+}
+
+fn exposure_phase(route: &Route, ratio: f64) -> f64 {
+    if route[CLOCK-1]==0.0 || ratio<=0.0 || ratio>=1.0 { return ratio; }
+    let mut a = 0;
+    let mut b = 512;
+    while a+1<b {
+        let mid = (a+b)/2;
+        if route[CLOCK+mid]<ratio { a=mid; } else { b=mid; }
+    }
+    (a as f64+(ratio-route[CLOCK+a])/(route[CLOCK+b]-route[CLOCK+a]))/512.0
+}
+
+fn start_phase(route: &mut Route, g: Goal, mode: u32) {
+    route[..CLOCK].fill(0.0);
+    route[0]=g.body as f64;
+    route[1]=g.slot as f64;
+    route[2]=g.flags as f64;
+    route[3]=mode as f64;
+}
+
+fn takeoff<T:Terrain>(p: &Pilot, g: Goal, route: &mut Route,terrain:&T) {
+    start_phase(route,g,LIFT);
+    let mut radial = sub(p.pos,POS[p.near]);
+    let mut start = p.agl.max(EYE);
+    if p.near==0 {
+        if let Some(path)=terrain.cave_exit(p.pos,p.alt) {
+            if (2..=4).contains(&path.len()) {
+                route[32]=path.len() as f64;
+                for (i,&point) in path.iter().enumerate() {write3(route,35+3*i,point);}
+                radial=sub(path[path.len()-1],POS[0]);
+                start=(length(radial)-RAD[0]-ground(terrain,0,radial,0.0)).max(EYE);
+            }
+        }
+    }
+    let span = log_ratio(0.55/start);
+    let r = length(radial)-start;
+    route[5]=0.48+0.145*span+0.09*g.slot.min(6) as f64;
+    route[8]=r;
+    write3(route,9,unit(radial,X));
+    route[12]=start;
+    route[13]=span;
+    route[14]=p.near as f64;
+    exposure_clock(route,p.near,r-RAD[p.near],start,0.55);
+}
+
+fn rise(p: &mut Pilot, route: &mut Route, dt: f64) -> bool {
+    let count=route[32] as usize;
+    if (2..=4).contains(&count) && route[33]>=0.0 && route[33]<route[32]-1.0 {
+        let index=route[33] as usize;
+        let a=read3(route,35+index*3);
+        let delta=sub(read3(route,38+index*3),a);
+        let duration=0.46+length(delta)*1e6/42.0;
+        route[34]+=dt;
+        let t=(route[34]/duration).min(1.0);
+        p.pos=along(a,delta,t*t*(3.0-2.0*t));
+        if t==1.0 {route[34]=0.0;route[33]+=1.0;}
+        return false;
+    }
+    route[4]=(route[4]+dt).min(route[5]);
+    let h=route[12]*exponential(route[13]*smooth(exposure_phase(route,route[4]/route[5])));
+    p.pos=along(POS[(route[14] as usize).min(4)],read3(route,9),route[8]+h);
+    route[4]>=route[5]
+}
+
+fn at_crown(pos: D) -> bool {
+    let local = sub(pos,POS[1]);
+    let eye = storm_eye();
+    let u = unit(cross(ring_pole(),eye),X);
+    let v = cross(eye,u);
+    let n = unit(local,X);
+    dot(local,eye)>0.0 && RAD[1]*hypot2(dot(n,u)/1.82,dot(n,v)/1.09)<1.5
+}
+
+fn enter_storm(p: &Pilot, g: Goal, route: &mut Route) {
+    let radial=sub(p.pos,POS[1]);
+    let base=unit(radial,X);
+    let finish=storm_normal(0.0,g.slot);
+    let start=(length(radial)-RAD[1]).max(STORM);
+    let (_,f,u)=storm_pose(base,start,0.14,0.0);
+    let axis=unit(cross(f,p.forward),p.up);
+    let turn=angle_between(f,p.forward);
+    let up=spin(u,axis,turn);
+    let roll=bearing(dot(cross(up,p.up),p.forward),dot(up,p.up));
+    route[5]=clamp(3.0+length(sub(base,finish))*RAD[1]*3.8,3.0,9.0);
+    route[8]=start;
+    write3(route,9,base);
+    write3(route,12,axis);
+    route[15]=turn;
+    route[18]=roll;
+    write3(route,24,finish);
+}
+
+fn fly_eye(p: &mut Pilot, _g: Goal, route: &mut Route, dt: f64) -> bool {
+    route[4]=(route[4]+dt).min(route[5]);
+    let t=smooth(route[4]/route[5]);
+    let n=unit(mix(read3(route,24),read3(route,9),(1.0-t).powf(1.23)),X);
+    let alt=STORM+(route[8]-STORM)*(1.0-t)*(1.0+0.9*t);
+    let pitch=0.14+0.28*t+0.11*smooth((t-0.55)/0.30)-0.55*smooth((t-0.87)/0.13);
+    let (eye,f,u)=storm_pose(n,alt,pitch,0.095*rotation(t*(2.0*PI)).0);
+    let duration=(route[5]*0.9).min((0.68*hypot2(route[15],route[18])).max(1.6));
+    let remaining=1.0-smooth(route[4]/duration);
+    let axis=read3(route,12);
+    let forward=spin(f,axis,route[15]*remaining);
+    let up=spin(u,axis,route[15]*remaining);
+    p.pos=eye;
+    orient(p,forward,spin(up,forward,route[18]*remaining));
+    if route[4]>=route[5] { route[3]=MANUAL as f64; return false; }
+    true
+}
+
+fn coast_arc<T: Terrain>(terrain: &T, id: usize, base: D, axis: D, start: f64) -> f64 {
+    let distance=(0.29*start).min(0.072);
+    if id!=0 || start<=0.022 { return distance; }
+    let meadow=unit([-4.608011253028565,-0.30337121005998924,8.878902802985749],X);
+    if start>0.12 && dot(axis,meadow).abs()<1e-10 {
+        let arc=RAD[id]*bearing(dot(axis,cross(base,meadow)),dot(base,meadow));
+        if arc>0.056 && arc<0.057 { return arc; }
+    }
+    for i in 1..39 {
+        let arc=distance+0.013*i as f64;
+        let n=spin(base,axis,arc/RAD[id]);
+        if ground(terrain,id,n,1.0)>0.00788 { return arc; }
+    }
+    distance
+}
+
+// A surveyed landing approaches the final point along a fixed 44 km arc.
+// The end bearing is expressed in Pelagos' local chart, even during transit.
+const SURVEY_RUN:f64=0.044;
+
+#[derive(Clone,Copy)]
+struct SurveyMark {
+    normal:D,
+    axis:D,
+    heading:D,
+    pitch:f64,
+    arrival:f64,
+}
+
+fn descend<T: Terrain>(p: &Pilot, g: Goal, route: &mut Route, terrain: &T,
+                       survey:Option<&SurveyMark>) {
+    start_phase(route,g,DESCENT);
+    if g.body==1 { enter_storm(p,g,route); return; }
+    let r=RAD[g.body];
+    let radial=sub(p.pos,POS[g.body]);
+    let base=unit(radial,X);
+    let start_pitch=arc_sin(clamp(-dot(p.forward,base),-1.0,1.0));
+    let sign=if start_pitch>0.0 { 1.0 } else if start_pitch<0.0 { -1.0 } else { start_pitch };
+    let heading=unit(tangent(p.forward,base),unit(mul(p.up,sign),perpendicular(base)));
+    let (s,c)=rotation(start_pitch);
+    let level=along(mul(base,c),heading,s);
+    let bank=bearing(dot(cross(level,p.up),p.forward),dot(level,p.up));
+    let start=(length(radial)-r-ground(terrain,g.body,base,length(radial)-r-0.0178)).max(EYE);
+    let finish=survey.map_or(2.4e-6,|a|a.arrival);
+    let axis=unit(cross(base,heading),X);
+    let distance=if survey.is_some() {SURVEY_RUN} else {coast_arc(terrain,g.body,base,axis,start)};
+    let duration=clamp(2.0+log_ratio((start/finish).max(1.0))*0.69,2.4,10.5);
+    let level_time=(duration*0.94).min((0.64*hypot2(bank,start_pitch-0.69)).max(1.7));
+    route[5]=duration;
+    route[8]=start;
+    write3(route,9,base);
+    write3(route,12,axis);
+    route[15]=start_pitch;
+    route[16]=distance;
+    route[17]=level_time;
+    route[18]=bank;
+    write3(route,24,heading);
+    route[27]=finish;
+    exposure_clock(route,g.body,length(radial)-r-start,start,finish);
+}
+
+fn settle<T: Terrain>(p: &mut Pilot, g: Goal, route: &mut Route, dt: f64, terrain: &T,
+                      survey: Option<&SurveyMark>) -> bool {
+    route[4]=(route[4]+dt).min(route[5]);
+    let u=route[4]/route[5];
+    let t=smooth(exposure_phase(route,u));
+    let start=route[8];
+    let finish=route[27];
+    let agl=finish*(start/finish).powf(1.0-t);
+    let arc=route[16]/RAD[g.body]*(1.0-(1.0-t)*(1.0-t)*agl/start);
+    let (n,look,raise)=if let Some(mark)=survey {
+        let remain=arc-route[16]/RAD[g.body];
+        (spin(mark.normal,mark.axis,remain),spin(mark.heading,mark.axis,remain),0.69-mark.pitch)
+    } else {
+        let axis=read3(route,12);
+        (spin(read3(route,9),axis,arc),spin(read3(route,24),axis,arc),0.46)
+    };
+    let surface=if g.body>=2 {
+        terrain.height(g.body,n,0.0,true).max(ground(terrain,g.body,n,0.0)-(agl-3.1e-6).max(0.0))
+    } else { ground(terrain,g.body,n,agl) };
+    p.pos=along(POS[g.body],n,RAD[g.body]+surface+agl);
+    let goal=0.69+0.37*rotation(PI*t).0-raise*smooth((t-0.75)*4.0);
+    let gain=smooth(route[4]/route[17]);
+    let pitch=route[15]+(goal-route[15])*gain;
+    let (s,c)=rotation(pitch);
+    let target=along(mul(look,c),n,-s);
+    let level=along(mul(look,s),n,c);
+    orient(p,target,spin(level,target,route[18]*(1.0-gain)));
+    if u>=1.0 { route[3]=MANUAL as f64; return false; }
+    true
+}
+
+// Formation flight. The caller resolves the leader's live state and
+// chooses the first unoccupied seat. No stale leader position is retained
+// on disconnect. The steering path is re-solved during rendezvous.
+pub fn formation_start(state: &State, seat: usize, flags: u32, route: &mut Route) -> bool {
+    formation_start_with_terrain(state,seat,flags,route,&ReferenceSphere)
+}
+
+pub fn formation_start_with_terrain<T:Terrain>(state:&State,seat:usize,flags:u32,route:&mut Route,terrain:&T)->bool {
+    if flags & !(MERIDIAN|RELIEF)!=0 { return false; }
+    let g=match destination([0.0,seat as f64,flags as f64,0.0]) {
+        Some(g) => g, None => return false,
+    };
+    let p=flight_pilot(state,g.meridian);
+    if g.detailed && p.near<5 && p.agl<0.06 {
+        takeoff(&p,g,route,terrain);
+    } else { start_phase(route,g,RENDEZVOUS); }
+    true
+}
+
+fn escort_goal(leader: &Pilot, seat: usize, detailed: bool) -> D {
+    let flank=if seat%2!=0 { -1.0 } else { 1.0 };
+    let row=(seat/2) as f64;
+    let back=-(39.0+31.0*row)*1e-6;
+    let side=flank*(15.0+row*6.0)*1e-6;
+    let mut offset=along(mul(leader.forward,back),leader.right,side);
+    offset=along(offset,leader.up,(8.0+(row%3.0)*3.0)*1e-6);
+    if detailed && leader.near<5 && leader.agl<0.0004 {
+        let n=unit(sub(leader.pos,POS[leader.near]),X);
+        let forward=unit(tangent(leader.forward,n),perpendicular(n));
+        offset=along(along(mul(cross(n,forward),side),forward,back),n,12e-6);
+    }
+    add(leader.pos,offset)
+}
+
+fn pursue(p: &mut Pilot, leader: &Pilot, g: Goal, route: &mut Route, dt: f64) {
+    let goal=escort_goal(leader,g.slot,g.detailed);
+    let distance=length(sub(goal,p.pos));
+    if distance>5.0 { route[3]=RENDEZVOUS as f64; }
+    if route[3]==RENDEZVOUS as f64 {
+        let mut path=vec![p.pos,goal];
+        let count=if g.meridian { 6 } else { 5 };
+        for i in 0..count {
+            let r=radius(i);
+            around(&mut path,POS[i],r+0.24*r,false);
+        }
+        let cruise=clamp(distance*3.1+leader.speed*1.12,0.000065,90.0);
+        let brake=leader.speed+(150.0*distance).sqrt();
+        let next=cruise.min(brake).min(route[8]+dt*110.0);
+        let mut remaining=dt*(route[8]+next)*0.5;
+        route[8]=next;
+        for i in 1..path.len() {
+            let segment=length(sub(path[i],p.pos));
+            if remaining<segment {
+                p.pos=mix(p.pos,path[i],remaining/segment);
+                break;
+            }
+            p.pos=path[i];
+            remaining-=segment;
+        }
+        if length(sub(goal,p.pos))<45e-6 { route[3]=FORMATION as f64; }
+    } else {
+        let movement=if route[12]!=0.0 { sub(leader.pos,read3(route,9)) } else { ZERO };
+        p.pos=mix(add(p.pos,movement),goal,1.0-exponential(-dt*8.0));
+    }
+    write3(route,9,leader.pos);
+    route[12]=1.0;
+    let bias=if g.slot%2!=0 { -0.19 } else { 0.19 };
+    let target=unit(along(unit(sub(leader.pos,p.pos),X),leader.right,bias),X);
+    let pole=unit(cross(p.forward,target),p.up);
+    let swing=(2.6*dt).min(angle_between(p.forward,target)*(1.0-exponential(-dt*12.0)));
+    rotate(p,pole,swing);
+    let error=bearing(dot(cross(p.up,leader.up),p.forward),dot(p.up,leader.up));
+    turn(p,0.0,0.0,clamp(error*(1.0-exponential(-dt*6.0)),-dt*1.8,dt*1.8),false);
+}
+
+pub fn formation_step<T: Terrain>(state: &mut State, route: &mut Route, leader: Option<&State>,
+                                   msg: Control, time: f64, terrain: &T, peers: &[D]) -> u32 {
+    let g=match route_goal(route) { Some(g) => g, None => return MANUAL };
+    if route[3]==MANUAL as f64 || leader.is_none() || msg[5] as u32 & RESET!=0 {
+        route[3]=MANUAL as f64;
+        return route_control(state,route,msg,time,terrain,peers);
+    }
+    let mut p=flight_pilot(state,g.meridian);
+    if route[4]==0.0 && route[12]==0.0 {
+        accept(&mut p,msg,PAUSE);
+        p.velocity=ZERO;
+    }
+    accept(&mut p,msg,msg[5] as u32);
+    if msg[0]<=0.0 || !msg[0].is_finite() { *state=pack(p); return route[3] as u32; }
+    let dt=msg[0].min(0.1);
+    let c=controls(&mut p,dt);
+    if c.thrust || c.yaw!=0.0 || c.pitch!=0.0 || c.roll!=0.0 {
+        route[3]=MANUAL as f64;
+        return route_control(state,route,msg,time,terrain,peers);
+    }
+    let old=p.pos;
+    if route[3]==LIFT as f64 {
+        if rise(&mut p,route,dt) { start_phase(route,g,RENDEZVOUS); }
+    } else if let Some(other)=leader {
+        let q=flight_pilot(other,g.meridian);
+        pursue(&mut p,&q,g,route,dt);
+    }
+    support(&mut p,old,g.detailed,terrain,peers,true);
+    if g.meridian { clear_station(&mut p,old,time,dt); }
+    finish_route_tick(&mut p,old,dt,time,g,terrain);
+    *state=pack(p);
+    route[3] as u32
+}
+
+// The hyperbolic station clock uses the same fdlibm reductions as the
+// gateway. A small difference in a sample can rotate the entire following
+// up-vector chain, so retain the low terms in both log and log1p.
+const LN_TWO_HI: f64 = 6.93147180369123816490e-1;
+const LN_TWO_LO: f64 = 1.90821492927058770002e-10;
+const L1: f64 = 6.666666666666735130e-1;
+const L2: f64 = 3.999999999940941908e-1;
+const L3: f64 = 2.857142874366239149e-1;
+const L4: f64 = 2.222219843214978396e-1;
+const L5: f64 = 1.818357216161805012e-1;
+const L6: f64 = 1.531383769920937332e-1;
+const L7: f64 = 1.479819860511658591e-1;
+
+fn normalized_mantissa(x: f64, split: bool) -> f64 {
+    let fraction=x.to_bits()&0x000fffffffffffff;
+    f64::from_bits(fraction | if split { 0x3fe0000000000000 } else { 0x3ff0000000000000 })
+}
+
+fn log_positive(x: f64) -> f64 {
+    let word=(x.to_bits()>>32) as i32;
+    let mantissa=word&0x000fffff;
+    let halve=mantissa+0x95f64>=0x100000;
+    let k=((word>>20)-1023+if halve { 1 } else { 0 }) as f64;
+    let f=normalized_mantissa(x,halve)-1.0;
+    if ((2+mantissa)&0xfffff)<3 {
+        if f==0.0 { return k*LN_TWO_HI+k*LN_TWO_LO; }
+        let r=f*f*(0.5-0.33333333333333333333*f);
+        if k==0.0 { return f-r; }
+        return k*LN_TWO_HI-((r-k*LN_TWO_LO)-f);
+    }
+    let s=f/(2.0+f);
+    let z=s*s;
+    let w=z*z;
+    let t1=w*(L2+w*(L4+w*L6));
+    let t2=z*(L1+w*(L3+w*(L5+w*L7)));
+    let r=t2+t1;
+    if mantissa>=0x6147a && mantissa<=0x6b851 {
+        let half=0.5*f*f;
+        if k==0.0 { f-(half-s*(half+r)) }
+        else { k*LN_TWO_HI-((half-(s*(half+r)+k*LN_TWO_LO))-f) }
+    } else if k==0.0 { f-s*(f-r) }
+    else { k*LN_TWO_HI-((s*(f-r)-k*LN_TWO_LO)-f) }
+}
+
+fn log_one_plus(x: f64) -> f64 {
+    let mut f=x;
+    let mut k=0.0;
+    let mut c=0.0;
+    let mut small=false;
+    if (x.to_bits()>>32)>=0x3fda827a {
+        let y=1.0+x;
+        let word=(y.to_bits()>>32) as i32;
+        k=((word>>20)-1023) as f64;
+        c=if k>0.0 { 1.0-(y-x) } else { x-(y-1.0) };
+        c/=y;
+        let mantissa=word&0x000fffff;
+        let halve=mantissa>=0x6a09e;
+        if halve { k+=1.0; }
+        small=if halve { (0x100000-mantissa)>>2==0 } else { mantissa==0 };
+        f=normalized_mantissa(y,halve)-1.0;
+    }
+    let half=0.5*f*f;
+    if small {
+        if f==0.0 { return k*LN_TWO_HI+(c+k*LN_TWO_LO); }
+        let r=half*(1.0-0.66666666666666666667*f);
+        return k*LN_TWO_HI-((r-(k*LN_TWO_LO+c))-f);
+    }
+    let s=f/(2.0+f);
+    let z=s*s;
+    let r=z*(L1+z*(L2+z*(L3+z*(L4+z*(L5+z*(L6+z*L7))))));
+    if k==0.0 { f-(half-s*(half+r)) }
+    else { k*LN_TWO_HI-((half-(s*(half+r)+(k*LN_TWO_LO+c)))-f) }
+}
+
+fn inverse_sinh(x: f64) -> f64 {
+    let a=x.abs();
+    let w=if a<3.725290298461914e-9 { return x; }
+        else if a>268435456.0 { log_positive(a)+0.6931471805599453 }
+        else if a>2.0 { log_positive(2.0*a+1.0/((x*x+1.0).sqrt()+a)) }
+        else { let z=x*x; log_one_plus(a+z/(1.0+(1.0+z).sqrt())) };
+    w.copysign(x)
+}
+
+fn positive_expm1(a: f64) -> f64 {
+    if a<5.551115123125783e-17 { return a; }
+    let mut k=0;
+    let mut x=a;
+    let mut correction=0.0;
+    if (a.to_bits()>>32)>0x3fd62e42 {
+        k=if (a.to_bits()>>32)<0x3ff0a2b2 { 1 } else { (a*1.442695040888963387+0.5) as u32 };
+        let hi=a-(k as f64)*LN_TWO_HI;
+        let lo=(k as f64)*LN_TWO_LO;
+        x=hi-lo;
+        correction=(hi-x)-lo;
+    }
+    let half=0.5*x;
+    let z=x*half;
+    let r=1.0+z*(-3.33333333333331316428e-2+z*(1.58730158725481460165e-3
+        +z*(-7.93650757867487942473e-5+z*(4.00821782732936239552e-6
+        -z*2.01099218183624371326e-7))));
+    let t=3.0-r*half;
+    let error=z*((r-t)/(6.0-x*t));
+    if k==0 { return x-(x*error-z); }
+    let e=x*(error-correction)-correction-z;
+    if k==1 {
+        return if x< -0.25 { -2.0*(e-(x+0.5)) } else { 1.0+2.0*(x-e) };
+    }
+    let scale=f64::from_bits((1023+k as u64)<<52);
+    if k<20 { ((1.0-1.0/scale)-(e-x))*scale }
+    else { (x-(e+1.0/scale)+1.0)*scale }
+}
+
+fn station_sinh(x: f64) -> f64 {
+    let a=x.abs();
+    if a<3.725290298461914e-9 { return x; }
+    if a>=22.0 { return (0.5*exponential(a)).copysign(x); }
+    let t=positive_expm1(a);
+    let y=if a<1.0 { 2.0*t-t*t/(t+1.0) } else { t+t/(t+1.0) };
+    (0.5*y).copysign(x)
+}
+
+// Local endpoint approaches, including a moving deck. The caller supplies
+// the current terminal pose in the pilot's chart. Solve yaw once so a
+// vertical cable does not spin the view with every small deck movement.
+#[derive(Clone, Copy)]
+pub struct TerminalPose {
+    pub eye:D, pub aim:D, pub up:D, pub departure:D,
+    pub urban:bool, pub street:bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Sightline {
+    pub duration:f64, pub range:f64, pub near:f64, pub rise:f64,
+    pub start:D, pub from:D, pub to:D, pub normal:D,
+    pub pitch0:f64, pub pitch1:f64, pub yaw1:f64, pub yaw2:f64,
+    pub bank:f64, pub entry:f64, pub exit:f64, pub span:f64,
+}
+
+pub fn clear_chord(start: D, finish: D) -> bool {
+    let v=sub(finish,start);
+    for j in 0..2 {
+        let i=2*j;
+        let a=sub(start,POS[i]);
+        let z=sub(finish,POS[i]);
+        let entry=-dot(a,v)/dot(v,v).max(1e-24);
+        if entry<=0.0 || entry>=1.0 { continue; }
+        let safe=hypot3(a).min(hypot3(z)).min(RAD[i]+0.026);
+        if hypot3(along(a,v,entry))<safe-0.0003 { return false; }
+    }
+    true
+}
+
+fn ease5(x: f64) -> f64 {
+    let t=bounded(x);
+    t*t*t*(10.0+t*(6.0*t-15.0))
+}
+
+fn pan(t: f64, duration: f64, street: bool) -> f64 {
+    if !street { return ease5(t); }
+    if t<=0.0 || t>=1.0 { return bounded(t); }
+    let at=if t>0.5 { 1.0-t } else { t };
+    let r=0.33/duration;
+    let u=at/r;
+    let value=if at>=r { (at-0.5*r)/(1.0-r) } else { r*u*u*u*(1.0-0.5*u)/(1.0-r) };
+    if t>0.5 { 1.0-value } else { value }
+}
+
+fn hyperbolic_tangent(x: f64) -> f64 {
+    let a=x.abs();
+    if a<5.551115123125783e-17 { return x; }
+    if a>=22.0 { return 1.0f64.copysign(x); }
+    let v=if a<1.0 {
+        let t=damping(-2.0*a);
+        t/(2.0-t)
+    } else { 1.0-2.0/(positive_expm1(2.0*a)+2.0) };
+    v.copysign(x)
+}
+
+fn progress(t: f64, range: f64, near: f64) -> f64 {
+    if t<=0.0 || t>=1.0 { return bounded(t); }
+    let h=0.5*inverse_sinh(range/(2.0*near));
+    let v=ease5(t);
+    if h<1e-5 { v }
+    else { 0.5+0.5*hyperbolic_tangent(h*(2.0*v-1.0))/hyperbolic_tangent(h) }
+}
+
+fn unit_local(a: D, fallback: D) -> D {
+    let d=hypot3(a);
+    if d>1e-12 { mul(a,1.0/d) } else { fallback }
+}
+
+fn across(v: D, n: D, fallback: D) -> D { unit_local(cross(n,cross(v,n)),fallback) }
+fn signed_turn(x: D, y: D, n: D) -> f64 { bearing(dot(n,cross(x,y)),dot(x,y)) }
+fn inclination(d: D, n: D) -> f64 { bearing(dot(d,n),hypot3(cross(n,d))) }
+
+pub fn terminal_plan(state: &State, pose: TerminalPose) -> Sightline {
+    let start=read3(state,0);
+    let forward=read3(state,3);
+    let up=read3(state,9);
+    let range=1e6*hypot3(sub(pose.eye,start));
+    let local=range<78000.0;
+    let near=if local { clamp(range*0.067,6.0,180.0) } else { clamp(range*0.003,160.0,32000.0) };
+    let n=pose.up;
+    let target=unit_local(sub(pose.aim,pose.eye),forward);
+    let p0=inclination(forward,n);
+    let p2=inclination(target,n);
+    let natural=mul(up,if p0>0.0 { -1.0 } else { 1.0 });
+    let (s,c)=rotation(p0);
+    let h0=across(if c.abs()<1e-6 { natural } else { forward },n,perpendicular(n));
+    let h2=across(target,n,h0);
+    let up0=along(mul(n,c),h0,-s);
+    let bank=signed_turn(up0,up,forward);
+    let sight=sub(pose.aim,start);
+    let first=unit_local(sight,target);
+    let vertical=bounded((0.17-hypot3(cross(first,n)))/0.16);
+    let h1=across(first,n,h0);
+    let mut a1=signed_turn(h0,h1,n);
+    let mut a2=a1+signed_turn(h1,h2,n);
+    if a1.abs()+(a2-a1).abs()>1.48*PI || vertical>0.0 { a2=signed_turn(h0,h2,n); }
+    let room=((1.48*PI-a2.abs())*0.5).max(0.0);
+    a1=clamp(a1,a2.min(0.0)-room,a2.max(0.0)+room);
+    a1+=(0.53*a2-a1)*vertical;
+    let p1=inclination(first,n);
+    let first_angle=hypot2(a1,p1-p0);
+    let last_angle=hypot2(a2-a1,p2-p1);
+    let first_time=(0.765*first_angle).max(0.66);
+    let last_time=(0.765*last_angle).max(0.66);
+    let duration=(first_time+last_time).max(0.84*bank.abs()).max(0.28+0.345*log_one_plus(range/3.0))+0.16;
+    let d0=hypot3(sight);
+    let d1=hypot3(sub(pose.aim,pose.eye));
+    let mid=d0/(d0+d1).max(1e-12);
+    let mut lo=0.0;
+    let mut hi=1.0;
+    for _i in 0..12 {
+        let t=(lo+hi)*0.5;
+        if progress(t,range,near)<mid { lo=t; } else { hi=t; }
+    }
+    let entry=(if pose.street { 0.33+(first_angle/2.38).max(0.33) } else { first_time })/duration;
+    let span=(if pose.street { 0.33+(last_angle/2.38).max(0.33) } else { last_time })/duration;
+    let exit=entry.max((1.0-span).min(lo-0.5*span));
+    let dy=1e6*dot(sub(pose.eye,start),pose.up);
+    let side=((range-dy)*(range+dy)).max(0.0).sqrt();
+    let rise=if local && dot(pose.departure,pose.up)>0.9 && pose.urban {
+        ((side-62.0).max(0.0)*0.114).min(630.0)*bounded(1.0-2.0*dy.abs()/range.max(1.0))
+    } else { 0.0 };
+    Sightline { duration, range, near, rise, start, from:h0, to:h2, normal:n, pitch0:p0,
+        pitch1:p1, yaw1:a1, yaw2:a2, bank, entry, exit, span }
+}
+
+pub fn terminal_view(plan: &Sightline, pose: TerminalPose, t: f64) -> (D,D,D) {
+    let u=progress(t,plan.range,plan.near);
+    let mut eye=if u<=0.0 { plan.start } else if u>=1.0 { pose.eye } else { mix(plan.start,pose.eye,u) };
+    if plan.rise>0.0 { eye=along(eye,pose.up,16e-6*plan.rise*u*u*(1.0-u)*(1.0-u)); }
+    let n=plan.normal;
+    let s=pan(t/plan.entry,plan.entry*plan.duration,pose.street);
+    let v=pan((t-plan.exit)/plan.span,plan.span*plan.duration,pose.street);
+    let arrive=unit_local(sub(pose.aim,pose.eye),plan.to);
+    let yaw=plan.yaw1*s+(plan.yaw2-plan.yaw1+signed_turn(plan.to,across(arrive,n,plan.to),n))*v;
+    let pitch=plan.pitch0+(plan.pitch1-plan.pitch0)*s+(inclination(arrive,n)-plan.pitch1)*v;
+    let heading=spin(plan.from,n,yaw);
+    let (sn,cs)=rotation(pitch);
+    let forward=along(mul(heading,cs),n,sn);
+    let vertical=along(mul(n,cs),heading,-sn);
+    let alternate=if forward[0].abs()<0.8 { X } else { Z };
+    let safe=unit_local(cross(forward,cross(vertical,forward)),normalized(cross(forward,alternate)));
+    let deck=unit_local(cross(forward,cross(pose.up,forward)),safe);
+    let up=spin(vertical,forward,plan.bank*(1.0-ease5(t))+v*signed_turn(vertical,deck,forward));
+    (eye,forward,up)
+}
+
+// Travelling charts from server/ephemeris.mjs. The orbital solver uses
+// metres in a shared inertial frame. Each pilot lives in a rotating chart
+// in Mm. Never recover a near-ground offset from two rounded world points.
+const AU: f64 = 149597870700.0;
+const MU: f64 = 1.32712440018e20*(1.24+0.82);
+const TAU: f64 = 2.0*PI;
+const MOON_R: f64 = 21377558.32643195;
+const POLAR: D = [0.4300017810761546,-0.793849441986747,-0.4300017810761546];
+const LUNAR: D = [0.5613363236699855,0.6081143506424843,-0.5613363236699855];
+const BINARY_CENTER: D = [-0.0452,0.0142,0.062];
+const SECTORS: [usize;5] = [0,1,3,4,5];
+
+pub fn domain(id: usize) -> usize {
+    if id==2 { 0 } else if id<5 { id } else { 5 }
+}
+
+fn solar_reference() -> Basis {
+    let x = unit([0.82f32 as f64,-0.34f32 as f64,0.085f32 as f64],X);
+    let y = unit(cross(POLAR,x),Y);
+    Basis { x, y, z:cross(x,y) }
+}
+
+fn rotation_basis(axis: D, angle: f64) -> Basis {
+    Basis { x:spin(X,axis,angle), y:spin(Y,axis,angle), z:spin(Z,axis,angle) }
+}
+
+fn compose(a: Basis, b: Basis) -> Basis {
+    Basis { x:world_axes(a,b.x), y:world_axes(a,b.y), z:world_axes(a,b.z) }
+}
+
+#[derive(Clone, Copy)]
+struct Orbit {
+    e:f64, mean:f64, radius:f64, rate:f64,
+    spin:f64, axis:D, plane:Basis, epoch:Basis,
+}
+
+fn solar_orbit(frame: Basis, id: usize) -> Orbit {
+    let (a,e,tilt,node,peri,mean,spin,pole) = match id {
+        1 => (1.94,0.014,0.026,1.98,0.49,0.79,TAU/39500.0,[-0.28,0.94,0.20]),
+        3 => (0.91,0.059,0.044,-1.23,0.92,1.28,TAU/71700.0,[0.13,-0.91,-0.36]),
+        4 => (2.56,0.083,-0.031,2.4,0.15,2.19,TAU/54220.0,[-0.18,-0.71,-0.68]),
+        5 => (1.555,0.012,0.008,0.35,-0.18,-0.16,0.0,Y),
+        _ => (1.32,0.031,-0.018,0.14,-0.38,0.22,0.00031796685304709426,POLAR),
+    };
+    let radius=a*AU;
+    let rate=(MU/(radius*radius*radius)).sqrt();
+    let node_frame=compose(rotation_basis(frame.z,node),rotation_basis(frame.x,tilt));
+    Orbit { e, mean, spin, radius, rate, axis:unit(pole,X),
+        plane:compose(node_frame,rotation_basis(frame.z,peri)),
+        epoch:rotation_basis(frame.z,node+peri+mean) }
+}
+
+#[derive(Clone, Copy)]
+struct Satellite { r:f64, plane:Basis, rate:f64, epoch:f64 }
+
+fn satellite(frame: Basis, index: usize) -> Satellite {
+    let r=[126e6,200012532.54799312,317500104.573508,61e6][index];
+    let node=[0.45,-1.13,1.56,2.4][index];
+    let tilt=[0.18,-0.086,0.034,-0.34][index];
+    let epoch=[0.45,3.54,3.514203673205104,-1.34][index]-node;
+    let plane=compose(rotation_basis(frame.z,node),rotation_basis(frame.x,tilt));
+    Satellite { r, plane, epoch, rate:(3.54e15f64/(r*r*r)).sqrt() }
+}
+
+pub struct SolarSystem {
+    pub compact:bool,
+    reference:Basis,
+    orbit:[Orbit;6],
+    family:[Satellite;4],
+}
+
+pub fn solar_system(compact: bool) -> SolarSystem {
+    let f=solar_reference();
+    let sea=solar_orbit(f,0);
+    SolarSystem {
+        compact, reference:f,
+        orbit:[sea,solar_orbit(f,1),sea,solar_orbit(f,3),solar_orbit(f,4),solar_orbit(f,5)],
+        family:[satellite(f,0),satellite(f,1),satellite(f,2),satellite(f,3)],
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Chart { id:usize, center:D, local:Basis, anchor:D }
+
+fn chart(sys:&SolarSystem, body:usize, time:f64) -> Chart {
+    let id=body.min(5);
+    let q=sys.orbit[id];
+    let path=if sys.compact { sys.orbit[0] } else { q };
+    let seconds=time*40.0;
+    let angle=path.mean+(path.rate*seconds)%TAU;
+    let mut u=angle+path.e*rotation(angle).0;
+    for _i in 0..4 {
+        let (s,c)=rotation(u);
+        u-=(u-path.e*s-angle)/(1.0-path.e*c);
+    }
+    let local=compose(q.epoch,rotation_basis(q.axis,(q.spin*seconds)%TAU));
+    let f=sys.reference;
+    let (s,c)=rotation(u);
+    let a=mul(f.x,path.radius*(c-path.e));
+    let b=mul(f.y,path.radius*(1.0-path.e*path.e).sqrt()*s);
+    let mut orbit=world_axes(path.plane,add(a,b));
+    if sys.compact {
+        let offset=if id==1 { ZERO } else {
+            let j=match id { 3=>1, 4=>2, 5=>3, _=>0 };
+            let sat=sys.family[j];
+            let (sn,cs)=rotation(sat.epoch+(sat.rate*seconds)%TAU);
+            mul(world_axes(sat.plane,add(mul(f.x,cs),mul(f.y,sn))),sat.r)
+        };
+        orbit=add(orbit,offset);
+    }
+    let center=if id==0 || id==2 {
+        let a=9.80665*(10007790.0*10007790.0);
+        let b=2.716*(1427683.174*1427683.174);
+        let arm=MOON_R*b/(a+b);
+        along(orbit,world_axes(local,LUNAR),if id==2 { MOON_R-arm } else { -arm })
+    } else { orbit };
+    Chart { id, center, local, anchor:POS[id] }
+}
+
+fn suns(sys:&SolarSystem, frame:Chart, time:f64) -> (D,D) {
+    let distance=0.142*AU;
+    let rate=(MU/(distance*distance*distance)).sqrt();
+    let (s,c)=rotation(0.85+(rate*(40.0*time))%TAU);
+    let link=mul(add(mul(sys.reference.x,c),mul(sys.reference.y,s)),distance);
+    let a=add(mul(link,-0.82/2.06),mul(frame.center,-1.0));
+    let b=add(mul(link,1.24/2.06),mul(frame.center,-1.0));
+    (unit(local_axes(frame.local,a),X),unit(local_axes(frame.local,b),X))
+}
+
+// [id, world seconds, compact] -> center m, local frame columns, sun A/B.
+pub fn ephemeris(input: [f64;3]) -> [f64;18] {
+    let sys=solar_system(input[2]!=0.0);
+    let pose=chart(&sys,input[0] as usize,input[1]);
+    let (a,b)=suns(&sys,pose,input[1]);
+    let mut data=[0.0;18];
+    write3(&mut data,0,pose.center);
+    write3(&mut data,3,pose.local.x);
+    write3(&mut data,6,pose.local.y);
+    write3(&mut data,9,pose.local.z);
+    write3(&mut data,12,a);
+    write3(&mut data,15,b);
+    data
+}
+
+fn global_point(f: Chart, point:D) -> D {
+    add(f.center,world_axes(f.local,mul(sub(point,f.anchor),1e6)))
+}
+
+fn chart_point(f: Chart, point:D) -> D {
+    along(f.anchor,local_axes(f.local,sub(point,f.center)),1e-6)
+}
+
+fn change_chart(src:Chart, dst:Chart, point:D) -> D {
+    if src.id==dst.id { point } else { chart_point(dst,global_point(src,point)) }
+}
+
+fn change_axis(src:Chart, dst:Chart, v:D) -> D {
+    if src.id==dst.id { v } else { local_axes(dst.local,world_axes(src.local,v)) }
+}
+
+fn orbit_side(axis:D) -> D {
+    normalized(cross(axis,if axis[1].abs()>0.85 { X } else { Y }))
+}
+
+fn orbit_bearing(sys:&SolarSystem, id:usize, initial:D, t:f64) -> D {
+    let sun=suns(sys,chart(sys,id,t),t).0;
+    let mu=if id==1 { 0.37f64 } else { 0.56 };
+    let projection=sub(initial,mul(sun,dot(sun,initial)));
+    let side=if hypot3(projection)>1e-8 { normalized(projection) } else { orbit_side(sun) };
+    add(mul(sun,mu),mul(side,(1.0-mu*mu).sqrt()))
+}
+
+pub fn solar_bodies(sys:&SolarSystem, sector:usize, world_time:f64) -> [D;6] {
+    let origin=chart(sys,domain(sector),world_time);
+    let mut positions=POS;
+    for k in 0..6 {
+        let id=domain(k);
+        if id!=origin.id { positions[k]=change_chart(chart(sys,id,world_time),origin,POS[k]); }
+    }
+    positions
+}
+
+// An interplanetary crossing is solved once at the middle epoch. The
+// fixed route carries its tangent endpoints in the live orbital frames.
+#[derive(Clone,Copy)]
+struct Port { point:D, center:D, r:f64 }
+
+#[derive(Clone,Copy)]
+struct Knot { point:D, id:i32 }
+
+#[derive(Clone,Copy)]
+struct SkyArc { center:D, x:D, tangent:D, radius:f64, left:f64, sweep:f64 }
+
+#[derive(Clone,Copy)]
+struct Piece { a:Knot, b:Knot, span:f64, start:f64, arc:Option<SkyArc> }
+
+#[derive(Clone,Copy)]
+struct Station { distance:f64, clock:f64 }
+
+#[derive(Clone,Copy)]
+struct KeepOut { center:D, radius:f64 }
+
+struct Corridor {
+    centers:[D;5],
+    source:Basis,
+    destination:Basis,
+    stations:Vec<Station>,
+    pieces:Vec<Piece>,
+}
+
+#[derive(Clone,Copy)]
+struct InitialTurn { start:D, target:D, axis:D }
+
+pub struct SolarLeg {
+    pub from:usize,
+    pub to:usize,
+    pub elapsed:f64,
+    pub duration:f64,
+    start:Port,
+    end:Port,
+    initial:D,
+    route:Option<Corridor>,
+    turn:Option<InitialTurn>,
+}
+
+fn launch_leg(p:&Pilot, from:usize, dest:usize, normal:D, radius:f64) -> SolarLeg {
+    let station=from==5;
+    let near=if station && hypot3(sub(p.pos,BINARY_CENTER))<0.2 { BINARY_CENTER } else { POS[p.near] };
+    let start=Port { point:p.pos, center:near, r:hypot3(sub(p.pos,near)) };
+    let to=domain(dest);
+    let extent=if to==5 { 0.12 } else { (1.33*RAD[dest]).max(radius*1.03) };
+    let end=Port { point:along(POS[dest],normal,extent), center:POS[dest], r:extent };
+    SolarLeg { from, to, elapsed:0.0, duration:if station { 6.7 } else { 5.8 },
+        start, end, initial:p.forward, route:None, turn:None }
+}
+
+fn arc_point(arc:SkyArc, t:f64) -> D {
+    let (s,c)=rotation(arc.left+arc.sweep*t);
+    along(arc.center,add(mul(arc.x,c),mul(arc.tangent,s)),arc.radius)
+}
+
+fn trace_segment(pieces:&mut Vec<Piece>, exclusion:&[KeepOut;5], a:Knot, b:Knot, avoid:u32) {
+    let d=sub(b.point,a.point);
+    let span=hypot3(d);
+    if span<1e-5 { return; }
+    let mut selected=5;
+    let mut hit=1.0;
+    for id in 0..5 {
+        if avoid & (1u32<<id)!=0 { continue; }
+        let zone=exclusion[id];
+        let t=dot(d,sub(zone.center,a.point))/(span*span);
+        if t<=0.0 || t>=hit { continue; }
+        if hypot3(sub(along(a.point,d,t),zone.center))<zone.radius-0.002 {
+            hit=t;
+            selected=id;
+        }
+    }
+    if selected==5 {
+        pieces.push(Piece { a, b, span, start:0.0, arc:None });
+        return;
+    }
+    let KeepOut { center,radius }=exclusion[selected];
+    let u=sub(a.point,center);
+    let v=sub(b.point,center);
+    let x=normalized(u);
+    let y=normalized(v);
+    let dir=cross(x,y);
+    let axis=if hypot3(dir)>1e-8 { normalized(dir) } else { orbit_side(x) };
+    let phase=bearing(hypot3(dir),dot(x,y));
+    let left=arc_cos(bounded(radius/hypot3(u)));
+    let right=arc_cos(bounded(radius/hypot3(v)));
+    let sweep=(phase-left-right).max(0.0);
+    let arc=SkyArc { center, x, tangent:cross(axis,x), radius, left, sweep };
+    let enter=Knot { point:arc_point(arc,0.0), id:selected as i32 };
+    let exit=Knot { point:arc_point(arc,1.0), id:selected as i32 };
+    let mask=avoid | (1u32<<selected);
+    trace_segment(pieces,exclusion,a,enter,mask);
+    if sweep>1e-10 {
+        pieces.push(Piece { a:enter, b:exit, span:radius*sweep, start:0.0, arc:Some(arc) });
+    }
+    trace_segment(pieces,exclusion,exit,b,mask);
+}
+
+fn centers_at(sys:&SolarSystem, time:f64, a:Chart, b:Chart) -> [D;5] {
+    let mut centers=[ZERO;5];
+    for id in 0..5 {
+        centers[id]=if id==a.id { a.center } else if id==b.id { b.center } else { chart(sys,id,time).center };
+    }
+    centers
+}
+
+fn corridor(sys:&SolarSystem, leg:&SolarLeg, time:f64) -> Corridor {
+    let a=chart(sys,leg.from,time);
+    let b=chart(sys,leg.to,time);
+    let start=global_point(a,leg.start.point);
+    let end=global_point(b,leg.end.point);
+    let centers=centers_at(sys,time,a,b);
+    let mut exclusion=[KeepOut { center:ZERO, radius:0.0 };5];
+    for id in 0..5 {
+        let center=centers[id];
+        let r=RAD[id]*1e6;
+        let extra=(0.117*r).min(1.22e6);
+        let radius=(r+extra).min(hypot3(sub(center,start))).min(hypot3(sub(center,end)));
+        exclusion[id]=KeepOut { center,radius };
+    }
+    let mut pieces=Vec::new();
+    trace_segment(&mut pieces,&exclusion,Knot { point:start,id:-1 },Knot { point:end,id:-2 },0);
+    let mut total=0.0;
+    for p in &pieces { total+=p.span; }
+    let ra=(0.11*total).min(leg.start.r*1e6).max(6e4);
+    let rb=(0.11*total).min(leg.end.r*1e6).max(6e4);
+    let focus=global_point(b,leg.end.center);
+    let mut stations=Vec::new();
+    let mut distance=0.0;
+    let mut clock=0.0;
+    for p in &mut pieces {
+        let segments=(254.0*p.span/total).ceil().max(52.0) as usize;
+        p.start=distance;
+        let mut previous=0.0;
+        let mut last_dir=ZERO;
+        for i in 0..segments+1 {
+            let t=0.5-0.5*rotation(PI*(i as f64)/(segments as f64)).1;
+            let eye=match p.arc {
+                Some(arc) => arc_point(arc,t),
+                None => mix(p.a.point,p.b.point,t),
+            };
+            let at=distance+p.span*t;
+            let dir=normalized(sub(focus,eye));
+            if i>0 {
+                let ds=at-previous;
+                let mid=at-ds*0.5;
+                let turn=bearing(hypot3(cross(last_dir,dir)),dot(last_dir,dir));
+                clock+=ds*(1.16/total+0.44/(mid+ra)+0.44/(total-mid+rb))+1.17*turn;
+            }
+            previous=at;
+            last_dir=dir;
+            if i>0 || stations.is_empty() { stations.push(Station { distance:at, clock }); }
+        }
+        distance+=p.span;
+    }
+    for s in &mut stations { s.clock/=clock; }
+    Corridor { centers, source:a.local, destination:b.local, stations, pieces }
+}
+
+fn carry_knot(route:&Corridor, k:Knot, leg:&SolarLeg, a:Chart, b:Chart, centers:&[D;5]) -> D {
+    if k.id== -1 { return global_point(a,leg.start.point); }
+    if k.id== -2 { return global_point(b,leg.end.point); }
+    let id=k.id as usize;
+    let sector=domain(id);
+    let old=route.centers[id];
+    let center=centers[id];
+    if sector==leg.from {
+        add(center,world_axes(a.local,local_axes(route.source,sub(k.point,old))))
+    } else if sector==leg.to {
+        add(center,world_axes(b.local,local_axes(route.destination,sub(k.point,old))))
+    } else { add(k.point,sub(center,old)) }
+}
+
+fn cruise_at(route:&Corridor, leg:&SolarLeg, s:f64, a:Chart, b:Chart, centers:&[D;5]) -> D {
+    if s<=0.0 { return global_point(a,leg.start.point); }
+    if s>=1.0 || route.pieces.is_empty() { return global_point(b,leg.end.point); }
+    let t=smooth(s);
+    let mut i=0;
+    let mut j=route.stations.len()-1;
+    while j>i+1 {
+        let k=(i+j)/2;
+        if route.stations[k].clock<t { i=k; } else { j=k; }
+    }
+    let lo=route.stations[i];
+    let hi=route.stations[j];
+    let at=lo.distance+(hi.distance-lo.distance)*(t-lo.clock)/(hi.clock-lo.clock).max(1e-15);
+    let mut piece=route.pieces[0];
+    for current in &route.pieces {
+        if current.start>at { break; }
+        piece=*current;
+    }
+    let f=bounded((at-piece.start)/piece.span);
+    if let Some(arc)=piece.arc {
+        let p=Knot { point:arc_point(arc,f), id:piece.a.id };
+        return carry_knot(route,p,leg,a,b,centers);
+    }
+    let u=carry_knot(route,piece.a,leg,a,b,centers);
+    let v=carry_knot(route,piece.b,leg,a,b,centers);
+    mix(u,v,f)
+}
+
+fn orient_solar(p:&mut Pilot, old:usize, frame:Chart, source:Chart, look:D) {
+    let before=if old==frame.id { p.forward } else { change_axis(source,frame,p.forward) };
+    let up=if old==frame.id { p.up } else { change_axis(source,frame,p.up) };
+    let f=normalized(local_axes(frame.local,look));
+    let c=dot(before,f);
+    let head=if c> -0.999999 { sub(up,mul(add(before,f),dot(up,f)/(1.0+c))) } else { up };
+    let right=cross(head,f);
+    p.right=if hypot3(right)<1e-10 { orbit_side(f) } else { normalized(right) };
+    p.forward=f;
+    p.up=normalized(cross(f,p.right));
+}
+
+fn sail(sys:&SolarSystem, leg:&mut SolarLeg, p:&mut Pilot, sector:&mut usize,
+        motion:&mut D, dt:f64, time:f64) -> bool {
+    let a=chart(sys,leg.from,time);
+    let b=chart(sys,leg.to,time);
+    if leg.route.is_none() {
+        leg.route=Some(corridor(sys,leg,time+leg.duration*0.5-dt));
+    }
+    leg.elapsed+=dt;
+    let s=bounded(leg.elapsed/leg.duration);
+    let frame=if s<0.5 { a } else { b };
+    let centers=centers_at(sys,time,a,b);
+    let mut eye=match &leg.route {
+        Some(route) => cruise_at(route,leg,s,a,b,&centers),
+        None => return false,
+    };
+    for id in 0..5 {
+        let r=RAD[id]*1e6;
+        let d=sub(eye,centers[id]);
+        let radius=hypot3(d);
+        let room=(0.046*r).min(417000.0);
+        if radius>=r+room*2.0 { continue; }
+        let gap=(radius-r)/room;
+        let w=if domain(id)==frame.id { smooth(s.min(1.0-s)*18.0) } else { 1.0 };
+        let adjust=if gap>0.0 { 0.25*((2.0-gap)*(2.0-gap)) } else { 1.0-gap };
+        let normal=if radius>1e-6 { normalized(d) } else { sys.reference.z };
+        eye=along(eye,normal,room*w*adjust);
+    }
+    let next=chart_point(frame,eye);
+    let rel=if frame.id==*sector { p.pos } else { chart_point(frame,global_point(a,p.pos)) };
+    let velocity=mul(sub(next,rel),1.0/dt.max(1e-7));
+    let focus=global_point(b,leg.end.center);
+    let goal=normalized(sub(focus,eye));
+    let turn=match leg.turn {
+        Some(turn)=>turn,
+        None=>{
+            let start=world_axes(a.local,leg.initial);
+            let d=cross(start,goal);
+            let axis=if hypot3(d)>1e-9 { normalized(d) } else { orbit_side(start) };
+            let first=InitialTurn { start,target:goal,axis };
+            leg.turn=Some(first);
+            first
+        }
+    };
+    let angle=bearing(hypot3(cross(turn.start,turn.target)),dot(turn.start,turn.target));
+    let phase=smooth(s/(0.175+0.083*angle).min(0.444));
+    let (sn,cs)=rotation(angle*phase);
+    let forward=add(mul(turn.start,cs),mul(cross(turn.axis,turn.start),sn));
+    let bias=cross(turn.target,goal);
+    let correction=hypot3(bias);
+    let look=if phase==1.0 { goal } else if correction>1e-10 {
+        let axis=mul(bias,1.0/correction);
+        let rotation=bearing(correction,dot(turn.target,goal))*phase;
+        spin(forward,axis,rotation)
+    } else { forward };
+    orient_solar(p,*sector,frame,a,look);
+    p.pos=next;
+    *sector=frame.id;
+    *motion=velocity;
+    p.shutter=mul(velocity,1e6);
+    p.speed=hypot3(velocity);
+    s>=1.0
+}
+
+fn reframe(sys:&SolarSystem, p:&mut Pilot, sector:&mut usize, motion:&mut D, time:f64) -> bool {
+    if p.alt<(if sys.compact { 29.0 } else { 1000.0 }) { return false; }
+    let old=chart(sys,*sector,time);
+    let eye=global_point(old,p.pos);
+    let mut best=hypot3(sub(eye,old.center))*0.9;
+    let mut next=old;
+    for id in SECTORS {
+        if id==old.id { continue; }
+        let frame=chart(sys,id,time);
+        let r=hypot3(sub(eye,frame.center));
+        if r<best { best=r; next=frame; }
+    }
+    if next.id==old.id { return false; }
+    if hypot3(p.forward)!=0.0 { p.forward=change_axis(old,next,p.forward); }
+    if hypot3(p.right)!=0.0 { p.right=change_axis(old,next,p.right); }
+    if hypot3(p.up)!=0.0 { p.up=change_axis(old,next,p.up); }
+    if hypot3(p.velocity)!=0.0 { p.velocity=change_axis(old,next,p.velocity); }
+    if hypot3(p.shutter)!=0.0 { p.shutter=change_axis(old,next,p.shutter); }
+    if hypot3(*motion)!=0.0 { *motion=change_axis(old,next,*motion); }
+    *sector=next.id;
+    p.pos=chart_point(next,eye);
+    true
+}
+
+pub struct SolarPilot {
+    pub state:State,
+    pub sector:usize,
+    pub slot:usize,
+    pub detailed:bool,
+    pub outer:bool,
+    pub world_second:f64,
+    pub motion:D,
+    pub mode:u32,
+    pub destination:i32,
+    pub system:SolarSystem,
+    route:Route,
+    leg:Option<SolarLeg>,
+    belt_side:f64,
+    has_shutter:bool,
+    pending:Option<(Destination,Option<SurveyMark>,Option<Vista>)>,
+    survey:Option<SurveyMark>,
+    vista:Option<Vista>,
+}
+
+pub fn solar_spawn(slot:usize, time:f64, compact:bool, detailed:bool) -> SolarPilot {
+    SolarPilot { state:station_spawn(slot,time), sector:5, slot, detailed, outer:false,
+        world_second:time, motion:ZERO, mode:MANUAL, destination:-1, system:solar_system(compact),
+        route:[0.0;ROUTE_WORDS], leg:None, belt_side:0.0, has_shutter:false,
+        pending:None, survey:None, vista:None }
+}
+
+/// Commit a completed passenger tick on the shared Pelagos–Cinder chart.
+/// The deck owns the current movement and any queued destination. Preserve
+/// the slot, solar system and the shutter measured by the deck controller.
+pub fn solar_floor(pilot:&mut SolarPilot,state:State,time:f64) {
+    solar_detach(pilot);
+    pilot.pending=None;
+    pilot.state=state;
+    pilot.sector=0;
+    pilot.world_second=time;
+    pilot.outer=false;
+    pilot.motion=ZERO;
+    pilot.belt_side=0.0;
+    pilot.has_shutter=true;
+}
+
+/// Queue one surveyed landing on Pelagos for the next positive time step.
+/// The radial direction and final camera look are in the planet's chart.
+/// An invalid destination or a pilot without terrain support is unchanged.
+pub fn solar_survey(pilot:&mut SolarPilot,direction:D,look:D,clearance_m:f64)->bool {
+    if !pilot.detailed || !clearance_m.is_finite() || clearance_m<1.85 {return false;}
+    let d=length(direction);
+    let l=length(look);
+    if !d.is_finite() || !l.is_finite() || d<=1e-10 || l<=1e-10 {return false;}
+    let normal=mul(direction,1.0/d);
+    let forward=mul(look,1.0/l);
+    let pole=cross(normal,forward);
+    if length(pole)<=1e-10 {return false;}
+    let axis=unit(pole,X);
+    queue_survey(pilot,normal,axis,cross(axis,normal),arc_sin(clamp(-dot(normal,forward),-1.0,1.0)),
+                 clearance_m*1e-6)
+}
+
+pub(crate) fn queue_survey(pilot:&mut SolarPilot,normal:D,axis:D,heading:D,pitch:f64,arrival:f64)->bool {
+    if !pilot.detailed || !arrival.is_finite() || arrival<EYE {return false;}
+    let mark=SurveyMark{normal,axis,heading,pitch,arrival};
+    let flags=MERIDIAN|RELIEF|LOW_PASS|LAND;
+    let wanted=[0.0,pilot.slot as f64,flags as f64,0.0];
+    pilot.pending=Some((wanted,Some(mark),None));
+    pilot.state[24..29].fill(0.0);
+    true
+}
+
+pub fn in_transfer(pilot:&SolarPilot) -> bool { pilot.leg.is_some() }
+
+// Expose the scheduled crossing without giving HUD code ownership of the route.
+pub fn solar_transfer(pilot:&SolarPilot) -> Option<&SolarLeg> { pilot.leg.as_ref() }
+
+#[derive(Clone,Copy)]
+pub struct SolarPeer {
+    pub sector:usize, pub id:u32, pub pos:D, pub forward:D, pub up:D, pub on_deck:Option<D>,
+}
+
+pub fn solar_peer(pilot:&SolarPilot, id:u32) -> SolarPeer {
+    SolarPeer { sector:pilot.sector, id, pos:read3(&pilot.state,0),
+        forward:read3(&pilot.state,3), up:read3(&pilot.state,9), on_deck:None }
+}
+
+// Project all other pilots in double precision before slot encoding.
+// The camera suffix stores the active sector in empty space or the near
+// body's exact local XYZ at the surface. Both preserve the same chart.
+pub fn solar_camera(pilot:&SolarPilot, width:u32, height:u32, tan:f64,
+                    peers:&[SolarPeer], dst:&mut [u8]) -> usize {
+    if peers.len()>16 || dst.len()<SPATIAL { return 0; }
+    let mut params=[0.0;233];
+    params[0]=width as f64;
+    params[1]=height as f64;
+    params[2]=pilot.world_second;
+    params[3]=pilot.sector as f64;
+    params[4]=if pilot.outer { 1.0 } else { 0.0 };
+    params[5]=if pilot.has_shutter { 1.0 } else { 0.0 };
+    params[6]=peers.len() as f64;
+    params[7]=1.0;
+    params[8]=tan;
+    if !peers.is_empty() {
+        let dest=chart(&pilot.system,pilot.sector,pilot.world_second);
+        let mut frames=[dest;6];
+        for i in 0..peers.len() {
+            let at=9+i*14;
+            let peer=peers[i];
+            let id=domain(peer.sector);
+            if frames[id].id!=id { frames[id]=chart(&pilot.system,id,pilot.world_second); }
+            let source=frames[id];
+            write3(&mut params,at,change_chart(source,dest,peer.pos));
+            write3(&mut params,at+3,change_axis(source,dest,peer.forward));
+            write3(&mut params,at+6,change_axis(source,dest,peer.up));
+            params[at+9]=peer.id as f64;
+            if id==dest.id {
+                if let Some(deck)=peer.on_deck {
+                    write3(&mut params,at+10,deck);
+                    params[at+13]=1.0;
+                }
+            }
+        }
+    }
+    camera_with_meridian(&pilot.state,&params,dst)
+}
+
+pub fn solar_view(pilot:&SolarPilot) -> [u8;736] {
+    let mut frame=[0u8;736];
+    solar_camera(pilot,1920,1080,0.55,&[],&mut frame);
+    frame
+}
+
+fn solar_instruments<T:Terrain>(p:&mut Pilot, sector:usize, time:f64, detailed:bool, terrain:&T) {
+    if sector==5 {
+        p.near=5;
+        p.alt=station_gap(p.pos,time);
+        p.agl=p.alt;
+        return;
+    }
+    let mut alt=f64::INFINITY;
+    let mut nearest=0;
+    for id in 0..5 {
+        if domain(id)!=sector { continue; }
+        let gap=length(sub(p.pos,POS[id]))-RAD[id];
+        if gap<alt { nearest=id; alt=gap; }
+    }
+    p.near=nearest;
+    p.alt=alt;
+    p.agl=if detailed && alt<1.7 {
+        alt-ground(terrain,nearest,sub(p.pos,POS[nearest]),alt-0.0178)
+    } else { alt };
+    if detailed && nearest==0 {p.agl=terrain.cave_gap(p.pos,p.alt,p.agl);}
+}
+
+fn solar_navigate<T:Terrain>(pilot:&mut SolarPilot, p:&mut Pilot, mut g:Goal, carry:bool,terrain:&T) {
+    g.sector=pilot.sector as i32;
+    let mut view=target_in_chart(g,Some(&pilot.system),pilot.world_second);
+    if let Some(mark)=pilot.survey {
+        view.normal=spin(mark.normal,mark.axis,-SURVEY_RUN/RAD[0]);
+        view.axis=mark.axis;
+        view.up=cross(mark.axis,view.normal);
+    }
+    let mut tilt=0.0;
+    if let Some(site)=pilot.vista {
+        let eta=if here(g.sector,g.body) {0.0} else if g.sector==5 {6.7} else {5.8};
+        let v=site.view(&pilot.system,pilot.world_second+eta+4.8,g.slot,terrain);
+        view.normal=v.normal;
+        view.axis=v.axis;
+        view.radius=v.radius;
+        view.up=cross(v.axis,v.normal);
+        tilt=PI/2.0+v.pitch;
+    }
+    if g.flags&TOWN!=0 {
+        tilt=pilot.route[23];
+        view=town_target(g,tilt as usize);
+    }
+    if domain(g.body)!=pilot.sector {
+        let leg=launch_leg(p,pilot.sector,g.body,view.normal,view.radius);
+        start_phase(&mut pilot.route,g,APPROACH);
+        pilot.route[5]=leg.duration;
+        if g.flags&TOWN!=0 {pilot.route[23]=tilt;}
+        pilot.leg=Some(leg);
+    } else {
+        pilot.leg=None;
+        make_route_to(p,g,view,&mut pilot.route);
+        pilot.route[23]=tilt;
+        if carry && g.detailed && p.speed>0.1 {
+            write3(&mut pilot.route,19,pilot.motion);
+            pilot.route[22]=1.0;
+        }
+    }
+    p.velocity=ZERO;
+    pilot.mode=APPROACH;
+    pilot.destination=g.body as i32;
+}
+
+fn solar_order<T:Terrain>(pilot:&mut SolarPilot, p:&mut Pilot, mut g:Goal, terrain:&T) {
+    g.sector=pilot.sector as i32;
+    // A landing order during the approach to the eye commits the descent
+    // at the crown without discarding the active turn or its clock.
+    // Resolve in the destination chart at the request tick. The chosen
+    // site remains fixed through lift, interplanetary flight and arrival.
+    let mut site=0.0;
+    if g.flags&TOWN!=0 {
+        let mut observer=*p;
+        if !here(g.sector,g.body) {
+            let from=chart(&pilot.system,pilot.sector,pilot.world_second);
+            let to=chart(&pilot.system,domain(g.body),pilot.world_second);
+            observer.pos=change_chart(from,to,p.pos);
+        }
+        if let Some(i)=nearest_town(&observer,g,terrain) {site=i as f64;}
+        else {g.flags&=!TOWN;}
+    }
+    if g.land && g.body==1 && pilot.destination==1 && pilot.leg.is_none()
+       && pilot.mode!=SURFACE && pilot.mode!=LIFT {
+        if let Some(active)=route_goal(&pilot.route) {
+            if active.storm {
+                pilot.route[2]=(active.flags | LAND) as f64;
+                return;
+            }
+        }
+    }
+    if g.flags&TOWN!=0 {pilot.route[23]=site;}
+    let carry=pilot.mode==APPROACH || pilot.mode==CROWN || pilot.mode==DOCK;
+    pilot.destination=g.body as i32;
+    if pilot.survey.is_none() && g.land && g.body==p.near && p.alt<0.36 &&
+       (g.body!=1 || at_crown(p.pos)) {
+        pilot.leg=None;
+        descend(p,g,&mut pilot.route,terrain,None);
+        pilot.mode=DESCENT;
+        p.velocity=ZERO;
+    } else if g.detailed && p.near<5 && p.agl<0.06 {
+        pilot.leg=None;
+        takeoff(p,g,&mut pilot.route,terrain);
+        if g.flags&TOWN!=0 {pilot.route[23]=site;}
+        pilot.mode=LIFT;
+        p.velocity=ZERO;
+    } else { solar_navigate(pilot,p,g,carry,terrain); }
+}
+
+fn solar_detach(pilot:&mut SolarPilot) {
+    pilot.mode=MANUAL;
+    pilot.destination= -1;
+    pilot.leg=None;
+    pilot.survey=None;
+    pilot.vista=None;
+    pilot.route[3]=0.0;
+}
+
+// A destination of -1 means no new order. The same six manual controls
+// are consumed on every tick, including cancellation during a crossing.
+// World seconds are the gateway clock after origin adjustment.
+pub fn solar_step(pilot:&mut SolarPilot, msg:Control, dest:i32, flags:u32, time:f64) -> u32 {
+    solar_step_with_terrain(pilot,msg,dest,flags,time,&ReferenceSphere,&[])
+}
+
+pub fn solar_step_with_terrain<T:Terrain>(pilot:&mut SolarPilot, msg:Control, dest:i32, flags:u32,
+                                          time:f64, terrain:&T, peers:&[D]) -> u32 {
+    let mut p=flight_pilot(&pilot.state,true);
+    pilot.world_second=time;
+    let detailed=pilot.detailed;
+    let buttons=msg[5] as u32;
+    accept(&mut p,msg,buttons);
+    if buttons & RESET!=0 {
+        solar_detach(pilot);
+        pilot.sector=5;
+        pilot.outer=false;
+        pilot.pending=None;
+        pilot.belt_side=0.0;
+        station_view(&mut p,pilot.slot);
+        solar_instruments(&mut p,5,time,detailed,terrain);
+    } else if buttons & PAUSE==0 && dest>=0 {
+        let mut options=(flags & (LOW_PASS|CARRIER|RING_PASS|LAND|TOWN)) | MERIDIAN;
+        if detailed { options|=RELIEF; }
+        if options & CARRIER!=0 { options|=LOW_PASS; }
+        let wanted=[dest as f64,pilot.slot as f64,options as f64,0.0];
+        if destination(wanted).is_some() {
+            if options & CARRIER==0 { accept(&mut p,msg,PAUSE); }
+            pilot.pending=Some((wanted,None,None));
+        }
+    }
+    if msg[0]<=0.0 || !msg[0].is_finite() { pilot.state=pack(p); return pilot.mode; }
+    let dt=msg[0].min(0.1);
+    if detailed && p.near<5 && p.near!=1 && p.agl<0.0 {
+        let id=p.near;
+        let radial=sub(p.pos,POS[id]);
+        let alt=length(radial)-RAD[id];
+        if alt<=0.0198 {
+            let floor=ground(terrain,id,radial,alt-0.0178)+EYE;
+            if alt+1e-12<floor {
+                let old=p.pos;
+                clear(&mut p,POS[id],RAD[id]+floor,old,false);
+                solar_instruments(&mut p,pilot.sector,time,detailed,terrain);
+            }
+        }
+    }
+    if let Some((request,survey,vista))=pilot.pending {
+        pilot.pending=None;
+        pilot.survey=survey;
+        pilot.vista=vista;
+        if let Some(goal)=destination(request) { solar_order(pilot,&mut p,goal,terrain); }
+    }
+    let release=p.release;
+    let c=controls(&mut p,dt);
+    let turning=c.yaw!=0.0 || c.pitch!=0.0 || c.roll!=0.0;
+    let automatic_turn=pilot.mode==APPROACH || pilot.mode==CROWN || pilot.mode==DOCK ||
+        pilot.mode==DESCENT || pilot.mode==LIFT;
+    if c.thrust || (automatic_turn && turning) { solar_detach(pilot); }
+    pilot.has_shutter=true;
+    if let Some(leg)=&mut pilot.leg {
+        // The script returns before local gravity guidance on a transfer.
+        p.release=release;
+        let arrived=sail(&pilot.system,leg,&mut p,&mut pilot.sector,&mut pilot.motion,dt,time);
+        solar_instruments(&mut p,pilot.sector,time,detailed,terrain);
+        if arrived {
+            pilot.motion=ZERO;
+            p.shutter=ZERO;
+            if let Some(goal)=route_goal(&pilot.route) { solar_navigate(pilot,&mut p,goal,true,terrain); }
+        }
+        pilot.state=pack(p);
+        return pilot.mode;
+    }
+    let mut planned=pilot.destination>=0;
+    if !planned && !pilot.outer && reframe(&pilot.system,&mut p,&mut pilot.sector,&mut pilot.motion,time) {
+        solar_instruments(&mut p,pilot.sector,time,detailed,terrain);
+    }
+    let old=p.pos;
+    if planned {
+        if let Some(mut g)=route_goal(&pilot.route) {
+            g.sector=pilot.sector as i32;
+            if pilot.mode==LIFT {
+                if rise(&mut p,&mut pilot.route,dt) { solar_navigate(pilot,&mut p,g,false,terrain); }
+            } else {
+                let riding=pilot.mode==RING;
+                planned=automatic(&mut p,g,&mut pilot.route,dt,terrain,pilot.survey.as_ref());
+                pilot.mode=pilot.route[3] as u32;
+                if !planned { pilot.destination= -1; pilot.survey=None; pilot.vista=None; }
+                if pilot.mode==RING && !riding {
+                    pilot.belt_side=ring_course(read3(&pilot.route,9)).side;
+                }
+            }
+        }
+    }
+    let ring=if pilot.sector==1 { Some(ring_frame(sub(p.pos,POS[1]))) } else { None };
+    let guide=guidance(&p,detailed,ring,&mut pilot.belt_side);
+    if guide.assist!=0.0 && (c.yaw!=0.0 || c.pitch!=0.0) && c.roll==0.0 {
+        guide_turn(&mut p,guide,c.yaw,c.pitch);
+    } else { turn(&mut p,c.yaw,c.pitch,c.roll,c.combined); }
+    if !planned || pilot.mode==ORBIT || pilot.mode==SURFACE || pilot.mode==RING {
+        level(&mut p,guide,dt);
+    }
+    if !planned {
+        manual_chart(&mut p,c,guide,detailed,dt,terrain,ring,time,pilot.sector as i32,pilot.outer);
+    }
+    if support_chart(&mut p,old,detailed,terrain,peers,!planned,pilot.sector as i32,pilot.outer) && planned {
+        solar_detach(pilot);
+    }
+    if pilot.sector==5 && !planned { clear_station(&mut p,old,time,dt); }
+    let delta=sub(p.pos,old);
+    if detailed && (pilot.mode==APPROACH || pilot.mode==CROWN || pilot.mode==DOCK || pilot.mode==LIFT) {
+        pilot.motion=mul(delta,1.0/dt);
+    }
+    p.shutter=mul(delta,1e6/dt);
+    p.speed=length(delta)/dt;
+    solar_instruments(&mut p,pilot.sector,time,detailed,terrain);
+    pilot.state=pack(p);
+    pilot.mode
+}
+
+/// Guided low passes with an explicit horizon aim. These finish under
+/// manual control at the selected point in the moving chart.
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub enum Vista { Aurora, Conjunction, Moonrise }
+
+pub struct Outlook {
+    pub normal:D,pub axis:D,pub radius:f64,pub pitch:f64,pub forward:D,pub up:D,
+}
+
+impl Vista {
+    pub fn body(self)->usize {
+        match self {Self::Aurora=>4,Self::Conjunction=>0,Self::Moonrise=>2}
+    }
+
+    pub fn fly(self,pilot:&mut SolarPilot)->bool {
+        if !pilot.detailed || (self!=Self::Aurora && !pilot.system.compact) {return false;}
+        let flags=MERIDIAN|RELIEF|LOW_PASS;
+        let wanted=[self.body() as f64,pilot.slot as f64,flags as f64,0.0];
+        pilot.pending=Some((wanted,None,Some(self)));
+        pilot.state[24..29].fill(0.0);
+        true
+    }
+
+    pub fn view<T:Terrain>(self,system:&SolarSystem,time:f64,slot:usize,ground:&T)->Outlook {
+        let id=self.body();
+        let seats=(if slot%2!=0 {1.0} else {-1.0})*((slot as f64)/2.0).ceil();
+        let (normal,axis,radius,pitch,level)=if self==Self::Aurora {
+            let pole=unit([-0.339191011,-0.80499817,-0.486751895],X);
+            let east=unit(cross(pole,light_axis()),X);
+            let az=(167.0+seats*4.4)*(2.0*PI)/360.0;
+            let polar=arc_cos(0.91636273+106.0*0.40034903/11007.41);
+            let arc=spin(east,pole,az);
+            let n=spin(pole,arc,polar);
+            let level=spin(cross(arc,n),n,105.0*(2.0*PI)/360.0);
+            let axis=unit(cross(n,level),X);
+            let pitch=21.0*(2.0*PI)/360.0;
+            let radius=RAD[id]+ground.height(id,n,0.0,true)+0.033;
+            (n,axis,radius,pitch,level)
+        } else {
+            let target=solar_bodies(system,0,time)[if id==2 {0} else {1}];
+            let to=unit(sub(target,POS[id]),X);
+            let sun=suns(system,chart(system,0,time),time).0;
+            let side=unit(tangent(sun,to),perpendicular(to));
+            let (s,c)=rotation(if id==2 {0.267} else {0.249});
+            let az=if id==2 {1.14} else {-1.43};
+            let limb=spin(side,to,az+0.008*seats);
+            let n=unit(along(mul(limb,c),to,s),X);
+            let h=if id==2 {(ground.height(id,n,0.0,true)+0.004).max(0.021)} else {0.093};
+            let radius=RAD[id]+h;
+            let axis=unit(cross(n,to),X);
+            let level=cross(axis,n);
+            let dir=unit(sub(target,along(POS[id],n,radius)),X);
+            let pitch=0.64*arc_sin(dot(dir,n));
+            (n,axis,radius,pitch,level)
+        };
+        Outlook{normal,axis,radius,pitch,forward:spin(level,axis,-pitch),up:spin(normal,axis,-pitch)}
+    }
+}
+
+// This bit lives in the route's options, separate from the desktop flags.
+pub const TERMINAL:u32=64;
+
+pub fn transit_input(s:&mut State,msg:Control) {
+    let mut p=flight_pilot(s,true);
+    accept(&mut p,msg,msg[5] as u32);
+    *s=pack(p);
+}
+
+// A survey is read once. The eye and aim are in the common chart in Mm.
+// Survey order breaks exact distance ties, as in settlements.mjs.
+pub const TOWN:u32=128;
+pub const HABITAT:u32=11;
+#[derive(Clone,Copy)]
+pub struct Town {pub body:usize,pub eye:D,pub aim:D,pub up:D}
+static TOWNS:std::sync::OnceLock<Vec<Town>>=std::sync::OnceLock::new();
+pub fn publish_towns(rows:Vec<Town>)->bool {
+    for q in &rows {
+        let v=sub(q.aim,q.eye);
+        if !matches!(q.body,0|2|3|4) || !(length(q.eye)<f64::INFINITY) ||
+            !( (hypot3(q.up)-1.0).abs()<=1e-7 ) ||
+            !(hypot3(tangent(v,q.up))>=1e-6) || !length(v).is_finite() {return false;}
+    }
+    TOWNS.set(rows).is_ok()
+}
+pub fn has_towns(body:usize)->bool {
+    TOWNS.get().is_some_and(|rows|rows.iter().any(|q|q.body==body))
+}
+
+fn nearest_town<T:Terrain>(p:&Pilot,g:Goal,terrain:&T)->Option<usize> {
+    let rows=TOWNS.get()?;
+    let mut best=f64::INFINITY;
+    let mut choice=None;
+    for (i,q) in rows.iter().enumerate() {
+        if q.body==g.body {
+            let v=sub(p.pos,q.eye);
+            let d=dot(v,v);
+            if d<best {best=d;choice=Some(i);}
+        }
+    }
+    // A town surveyed before erosion can now be underground. In that case
+    // leave the original low planetary pass in effect.
+    let index=choice?;
+    let radial=sub(rows[index].eye,POS[g.body]);
+    let h=length(radial)-RAD[g.body];
+    if h>EYE && h>=ground(terrain,g.body,radial,h-0.0178)+EYE {Some(index)} else {None}
+}
+fn town_pose(g:Goal,index:usize)->TerminalPose {
+    let site=TOWNS.get().unwrap()[index];
+    let dir=unit(sub(site.eye,POS[g.body]),X);
+    let eye=along(site.eye,dir,g.slot as f64*32e-6);
+    TerminalPose {eye,aim:site.aim,up:site.up,departure:site.up,urban:false,street:false}
+}
+fn town_target(g:Goal,i:usize)->Target {
+    let pose=town_pose(g,i);
+    let center=POS[g.body];
+    let normal=unit(sub(pose.eye,center),X);
+    let axis=unit(cross(normal,light_axis()),X);
+    let radius=RAD[g.body]+0.021+g.slot as f64*32e-6;
+    let view=Target{normal,axis,radius,center,up:sub(pose.aim,pose.eye)};
+    view
+}
+fn toward_town(p:&Pilot,g:Goal,route:&mut Route,i:usize) {
+    make_route_to(p,g,town_target(g,i),route);
+    // Word 23 holds a survey index only for a town order. These routes
+    // have no skim, ring or polar progress.
+    route[23]=i as f64;
+}
+fn street_leg(p:&mut Pilot,g:Goal,route:&mut Route,dt:f64)->bool {
+    // At altitude the route nodes belong to make_route_to. Only once the
+    // high chord finishes may we replace them with the terminal start.
+    if route[7]!=0.0 {
+        approach_route(p,g,route,dt);
+        if route[3]==SURFACE as f64 {
+            route[3]=APPROACH as f64;
+            route[7]=0.0;
+            route[4]=0.0;
+        }
+        return true;
+    }
+    if route[4]==0.0 {route[24..56].copy_from_slice(&pack(*p));}
+    let mut start=[0.0;32];
+    start.copy_from_slice(&route[24..56]);
+    let pose=town_pose(g,route[23] as usize);
+    let plan=terminal_plan(&start,pose);
+    route[4]+=dt;
+    let t=bounded(route[4]/plan.duration);
+    let (eye,forward,up)=terminal_view(&plan,pose,t);
+    p.pos=eye;
+    orient(p,forward,up);
+    if t<1.0 {return true;}
+    route[3]=HABITAT as f64;
+    p.velocity=ZERO;
+    false
+}
+
+// Read the settlement columns consumed by flight.mjs. A Pelagos row may
+// include the forest easement after its nine coordinates. Tree exclusion
+// belongs to outdoors::Options and is selected separately.
+pub fn read_towns(text:&str)->bool {
+    let mut rows=Vec::new();
+    for line in text.lines() {
+        let mut cols=line.split_ascii_whitespace();
+        let Some(world)=cols.next() else {continue;};
+        let body=match world {"0"=>0usize,"2"=>2,"3"=>3,"4"=>4,_=>return false};
+        let Some(name)=cols.next() else {return false;};
+        if name.len()!=16 {return false;}
+        for c in name.bytes() {
+            if !(c>=b'0' && c<=b'9' || c>=b'a' && c<=b'f') {return false;}
+        }
+        let mut point=[0.0;9];
+        for i in 0..9 {
+            let Some(token)=cols.next() else {return false;};
+            let Ok(value)=token.parse::<f64>() else {return false;};
+            if !value.is_finite() {return false;}
+            point[i]=value;
+        }
+        if let Some(extra)=cols.next() {
+            if body!=0 || !extra.starts_with("G1") || cols.next().is_some() {return false;}
+        }
+        rows.push(Town{body,eye:read3(&point,0),aim:read3(&point,3),up:read3(&point,6)});
+    }
+    !rows.is_empty() && publish_towns(rows)
+}
+
+// Integrated with the existing controller. Route flags retain the ordinary
+// body and low/land flags. The extra site index survives lift and redirection.
+const HELM_SITE:u32=7<<8;
+static HELM_TABLE:std::sync::OnceLock<(crate::flight_sites::Schedule,
+    Option<&'static dyn crate::flight_ocean::Profile>)>=std::sync::OnceLock::new();
+static HELM_STREAM:std::sync::OnceLock<std::sync::Mutex<crate::flight_river::Guide<'static>>>=
+    std::sync::OnceLock::new();
+
+pub fn helm_sites(sites:crate::flight_sites::Schedule,map:Option<&'static dyn crate::flight_ocean::Profile>) {
+    let _=HELM_TABLE.set((sites,map));
+}
+fn helm_mark(flags:u32,slot:usize)->Option<SurveyMark> {
+    let site=(flags&HELM_SITE)>>8;
+    if site==1 || site==2 {
+        let sites=if let Some((table,_))=HELM_TABLE.get() {*table} else {crate::flight_sites::Schedule::default()};
+        let place=if site==1 {crate::flight_sites::Place::Shore} else {crate::flight_sites::Place::Forest};
+        let m=sites.at(place,slot)?;
+        Some(SurveyMark{normal:m.normal,axis:m.axis,heading:m.heading,pitch:m.pitch,arrival:m.arrival})
+    } else if site==3 {
+        if HELM_STREAM.get().is_none() {
+            let mut guide=crate::flight_river::Guide::fixed(0);
+            if let Some((_,Some(map)))=HELM_TABLE.get() {guide=guide.with_profile(*map);}
+            let _=HELM_STREAM.set(std::sync::Mutex::new(guide));
+        }
+        let row=HELM_STREAM.get()?.lock().ok()?.at(slot)?;
+        let (point,sight)=row.helm_vectors();
+        let normal=mul(point,1.0/length(point));
+        let forward=mul(sight,1.0/length(sight));
+        let axis=unit(cross(normal,forward),X);
+        let pitch=arc_sin(clamp(-dot(normal,forward),-1.0,1.0));
+        Some(SurveyMark{normal,axis,heading:cross(axis,normal),pitch,arrival:2.43*1e-6})
+    } else {None}
+}
+pub fn helm_solar(pilot:&mut SolarPilot,flags:u32)->bool {
+    if flags&HELM_SITE==4<<8 {return Vista::Aurora.fly(pilot);}
+    if let Some(m)=helm_mark(flags,pilot.slot) {
+        queue_survey(pilot,m.normal,m.axis,m.heading,m.pitch,m.arrival)
+    } else {false}
+}
+fn helm_plan<T:Terrain>(p:&Pilot,g:Goal,route:&mut Route,terrain:&T) {
+    if g.flags&HELM_SITE==0 {make_route(p,g,route);return;}
+    let mut view=target(g);
+    let mut tilt=0.0;
+    if let Some(mark)=helm_mark(g.flags,g.slot) {
+        view.normal=spin(mark.normal,mark.axis,-SURVEY_RUN/RAD[0]);
+        view.axis=mark.axis;
+        view.up=cross(mark.axis,view.normal);
+    } else if g.flags&HELM_SITE==4<<8 {
+        let visit=Vista::Aurora.view(&solar_system(false),0.0,g.slot,terrain);
+        view.normal=visit.normal;
+        view.axis=visit.axis;
+        view.radius=visit.radius;
+        view.up=cross(visit.axis,visit.normal);
+        tilt=PI/2.0+visit.pitch;
+    }
+    make_route_to(p,g,view,route);
+    route[23]=tilt;
+}

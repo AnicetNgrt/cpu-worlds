@@ -1,0 +1,9 @@
+_Znwm civ500_new
+_Znam civ500_newv
+_ZnwmSt11align_val_t civ500_newa
+_ZnamSt11align_val_t civ500_newav
+mmap civ500_mmap
+mmap64 civ500_mmap64
+munmap civ500_munmap
+fread civ500_fread
+_ZNSi4readEPcl civ500_stream

@@ -1,0 +1,280 @@
+// Physical Pelagos bed used by the game server. Evaluate in binary64.
+// Terrain windows use the independent S9 path in flight_ground.rt.
+use crate::{fields,height,lithosphere};
+use crate::motion::D;
+
+const R:f64=1e7;
+const SEA:f64=7790.0;
+
+#[inline] fn dot(a:D,b:D)->f64 {a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+#[inline] fn fade(x:f64)->f64 {let s=x.clamp(0.0,1.0);s*s*(3.0-2.0*s)}
+#[inline] pub(crate) fn cubic(t:f64,a:f64,b:f64,m:f64,n:f64)->f64 {
+    a+t*(m+t*(3.0*(b-a)-2.0*m-n+t*(m+n-2.0*(b-a))))
+}
+
+pub(crate) fn fan()->&'static [u32] {
+    static TABLE:std::sync::OnceLock<Vec<u32>>=std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let map=height::Plates::legacy(&lithosphere::atlas().datum).unwrap();
+        let mut rows=vec![0;height::FAN_SIZE];
+        let mut scratch=vec![0;height::DRAINAGE_SCRATCH];
+        map.with_terraces(&mut rows,&mut scratch).unwrap();
+        rows
+    })
+}
+
+pub(crate) fn fan_height(u:f64,v:f64)->f64 {
+    let rows=fan();
+    let x=u.floor();
+    let y=v.floor();
+    let t=u-x;
+    let s=v-y;
+    let index=(x as i32&127) as usize+129*(y as i32&127) as usize;
+    let line=|i:usize| {
+        let a=rows[i] as i32;
+        let b=rows[i+1] as i32;
+        let h=cubic(t,(a<<20>>20) as f64,(b<<20>>20) as f64,(a<<10>>22) as f64,(b<<10>>22) as f64);
+        (h,(a>>22) as f64+t*t*(3.0-2.0*t)*((b>>22)-(a>>22)) as f64)
+    };
+    let (a,da)=line(index);
+    let (b,db)=line(index+129);
+    0.25*cubic(s,a,b,da,db)
+}
+
+pub(crate) fn apron(p:D)->f64 {
+    for q in [[-4604250.,-303550.,8871790.],[-5397100.,5817620.,6084950.],[-5565400.,4711000.,6843450.]] {
+        let d=[p[0]-q[0],p[1]-q[1],p[2]-q[2]];
+        let r=dot(d,d);
+        if r<4460544.0+26675856.0 {return fade((r-4460544.0)/26675856.0);}
+    }
+    1.0
+}
+
+fn erode([x,y,z]:D,ground:f64,summit:f64,ridge:f64)->f64 {
+    if ground<=8047.0 {return 0.0;}
+    let u= -summit/55.0;
+    let v=(0.797*x-0.561*y+0.227*z)/97.0+0.00275*ridge;
+    let a=fan_height(0.88*u-0.474*v,0.474*u+0.88*v);
+    let p=(-ridge-0.997*a)/12.3;
+    let q=(0.429*x+0.883*y+0.184*z)/25.0-0.0035*summit;
+    let c=fan_height(0.88*p-0.474*q,0.474*p+0.88*q);
+    apron([x,y,z])*fade((ground-8047.0)/406.0)*(0.126*(ground-8047.0)+2.41*a+0.491*c)
+}
+
+// The navigation model uses a compact facet at band 10, independent
+// of the renderer's fragmented rock field.
+fn facet(point:D,prior:f64)->f64 {
+    let k=10;
+    let b=fields::BASIS[k];
+    let axis=|j:usize|point[0]*b[j]+point[1]*b[j+1]+point[2]*b[j+2];
+    let uvw=|j,t|axis(j)/fields::WAVELENGTH[k]+t*prior;
+    let salt=(fields::SEEDS[0]+k as u32*231).wrapping_mul(0x29184e6d);
+    let (x,y,z,p)=fields::lattice_d(uvw(0,0.391),uvw(3,-0.277),uvw(6,0.197),salt);
+    fields::scalar(3,p,x,y,z).h
+}
+
+/// Heights and banks are in metres. The point is on the reference sphere.
+#[derive(Clone,Copy)]
+pub struct Column {
+    pub point:D,pub bed:f64,pub banks:f64,pub gain:f64,
+    pub lake:Option<Basin>,ledge:f64,summit:f64,
+}
+
+/// Optional physical archives replace the generated crust and add
+/// pressure boundaries. Nothing is loaded by the default provider.
+pub trait Profile:Sync {
+    fn terrain(&self,f:&Foundation)->f64;
+    fn basin(&self,direction:D,gain:f64)->Option<Basin>;
+    fn spill(&self,direction:D,gain:f64)->f64;
+    fn salt(&self)->u32;
+    fn parent_slope(&self,_hill:&Parent,legacy:[f32;3])->[f32;3] {legacy}
+}
+
+/// Hillslope bands retained while checking the stability of tree roots.
+pub struct Parent {
+    pub point:D,pub altitude:f64,pub summit:f64,pub ridge:f64,pub gain:f64,
+    pub gradient:[f32;3],pub mid:[f32;3],pub rim:[f32;3],
+}
+
+#[derive(Clone,Copy)]
+pub struct Basin {pub stage:f64,pub head:f64,pub rim:f64}
+
+pub struct Foundation {
+    pub point:D,pub bed:f64,pub gain:f64,pub ridge:f64,pub summit:f64,pub apron:f64,
+}
+
+impl Foundation {
+    pub fn erosion(&self,hill:f64)->f64 {erode(self.point,hill,self.summit,self.ridge)}
+}
+
+fn column_layers(direction:D,count:usize,map:Option<&dyn Profile>)->Column {
+    let ratio=R/dot(direction,direction).sqrt();
+    if !ratio.is_finite() {
+        return Column{point:[0.;3],bed:0.,banks:0.,gain:0.,lake:None,ledge:0.,summit:0.};
+    }
+    let point=direction.map(|v|v*ratio);
+    let [x,y,z]=point;
+    let evolved=lithosphere::steer(x,y,z);
+    let rock=fields::Crust{evolved,dm:[0.;3],has_bed:false};
+    let mut bed=7590.0;
+    let (mut warp,mut plate,mut ridge,mut summit,mut banks)=(0.0,0.0,0.0,0.0,0.0);
+    let (mut ledge,mut apron)=(0.0,0.0);
+    for k in 0..count {
+        warp=if k==10 {facet(point,warp)}
+             else {fields::setup_with(0,k,point,warp,[0.0;3],Some(rock),false).height};
+        bed+=fields::HEIGHT[k]*warp;
+        if k<4 {plate+=[1.0,0.59,0.16,0.03][k]*warp;}
+        if (3..=6).contains(&k) {ridge+=fields::HEIGHT[k]*warp;}
+        if k==5 {summit=ridge;}
+        if k==6 {ledge=warp;}
+        if (7..=8).contains(&k) {apron+=fields::HEIGHT[k]*warp;}
+        if (9..=12).contains(&k) {banks+=warp*[2.24,1.29,0.655,0.23][k-9];}
+    }
+    bed+=3200.0*(fade((plate+0.32)/0.54)-1.0);
+    let [u,v,w]=point.map(|q|q*1e-7);
+    let t=(v+0.074*u-0.053*w+0.147*u*w+0.068*v*(u*u-w*w)).abs();
+    let climate=((t-0.191)/0.166).min((0.775-t)/0.174);
+    bed+=fade(climate)*(1800.0*fade((plate-0.046)/0.257)-790.0);
+    let lake=if let Some(source)=map {
+        bed=source.terrain(&Foundation{point,bed,gain:evolved,ridge,summit,apron});
+        source.basin(direction,evolved)
+    } else {
+        bed+=lithosphere::adjust(x,y,z,ridge);
+        bed+=erode(point,bed,summit,ridge);
+        None
+    };
+    Column{point,bed,banks,gain:evolved,lake,ledge,summit}
+}
+
+pub fn column(direction:D)->Column {column_layers(direction,17,None)}
+
+pub fn mapped(direction:D,map:Option<&dyn Profile>)->Column {column_layers(direction,17,map)}
+
+pub fn datum(point:D)->f64 {
+    knot(point,None).0
+}
+
+pub fn knot(point:D,map:Option<&dyn Profile>)->(f64,f64,Option<Basin>) {
+    let c=column_layers(point,9,map);
+    ((c.bed*256.0+0.5).floor()/256.0,c.gain,c.lake)
+}
+
+impl Column {
+    // Dry shoulders extend into the basin up to the spill. Where the
+    // incoming stream reaches the lake, preserve its actual bottom.
+    fn shore(&self)->f64 {
+        let Some(lake)=self.lake else {return self.bed;};
+        let h=(SEA+lake.stage+1.625-self.bed).max(0.0);
+        let arm=1.92*fade(0.5+(self.ledge-0.089)*0.97+(self.summit-180.0)*0.00049)-0.96;
+        let mut r=lake.rim;
+        for _ in 0..3 {r+=arm*r*(1.0-r);}
+        let q=h*(r-lake.rim);
+        self.bed+h*lake.rim+q*(48.0/(48.0+q.abs()))
+    }
+
+    pub(crate) fn contact<F>(&self,range:f64,river:F)->(f64,f64,f64)
+        where F:FnOnce(D,f64,f64)->(f64,f64) {
+        let mut sum=self.shore();
+        let mut submerged=0.0;
+        let mut wet=0.0;
+        if range<0.0103 && sum>7730.0 {
+            let (surface,share)=river(self.point,sum,self.banks);
+            wet=share;
+            let mut delta=fade((0.0103-range)/0.0045)*(surface-sum);
+            if let Some(lake)=self.lake {
+                if lake.head>0.0 && delta>0.0 {
+                    let depth=SEA+lake.head-sum;
+                    if depth>0.0 && delta>depth && delta<depth+1.0/1024.0 {delta=depth;}
+                    submerged=delta*fade(depth/0.84)*fade((0.15-(delta-depth))/0.132);
+                }
+            }
+            sum+=delta;
+        }
+        let mut depth=0.0;
+        if let Some(lake)=self.lake {
+            let bottom=if sum<=SEA+lake.head {sum-submerged} else {sum};
+            if lake.head>0.0 {depth=(SEA+lake.head-bottom).max(0.0);}
+            if depth>0.0 {wet=1.0;}
+            sum=sum.max(bottom+depth);
+        }
+        (sum,wet,depth)
+    }
+
+    pub fn physical(&self)->f64 {
+        self.contact(1.0,|_,h,_|(h,0.0)).0.clamp(SEA,17800.0)*1e-6
+    }
+}
+
+// River navigation uses the game's finite runoff history. Each pilot
+// owns a bounded cache and borrows any optional PGA or island inputs.
+use crate::{motion,flight_contact,flight_river,isle_flight};
+use std::sync::{Mutex,OnceLock};
+
+pub struct Ocean<'a> {
+    pub dry:flight_contact::Ground<'a>,
+    pub islands:Option<&'a isle_flight::Chart>,
+    map:Option<&'a dyn Profile>,
+    channels:Mutex<flight_river::Cache<'a>>,
+}
+
+impl<'a> Ocean<'a> {
+    pub fn new()->Self {
+        Self{dry:flight_contact::GAME,islands:None,map:None,channels:Mutex::default()}
+    }
+
+    pub fn with_ground(mut self,dry:flight_contact::Ground<'a>)->Self {
+        self.dry=dry;
+        self
+    }
+
+    pub fn with_isles(mut self,sites:&'a isle_flight::Chart)->Self {
+        self.islands=Some(sites);
+        self
+    }
+
+    pub fn with_profile(mut self,map:&'a dyn Profile)->Self {
+        self.map=Some(map);
+        self.channels=Mutex::new(flight_river::Cache::mapped(map));
+        self
+    }
+
+    /// The range is relative to the 17.8 km top of the contact shell,
+    /// in megametres. A zero range always samples full relief.
+    pub fn support(&self,local:D,range:f64)->f64 {
+        self.probe(local,range).0
+    }
+
+    pub fn profile(&self)->Option<&'a dyn Profile> {self.map}
+
+    /// Return the physical height in Mm, river wet fraction and metres
+    /// of standing lake water for the native vegetation placement gate.
+    pub fn probe(&self,local:D,range:f64)->(f64,f64,f64) {
+        let c=mapped(local,self.map);
+        let (mut sum,wet,depth)=c.contact(range,|p,h,b|
+            self.channels.lock().unwrap_or_else(|p|p.into_inner()).contact(p,h,b));
+        if let Some(chart)=self.islands {sum=chart.level(local,sum);}
+        (sum.clamp(SEA,17800.0)*1.0e-6,wet,depth)
+    }
+}
+
+/// A shared legacy game provider for callers without an attached PGA
+/// or island catalogue. Independent pilots may use Ocean::new instead.
+pub fn game()->&'static Ocean<'static> {
+    static CHART:OnceLock<Ocean<'static>>=OnceLock::new();
+    CHART.get_or_init(Ocean::new)
+}
+
+impl motion::Terrain for Ocean<'_> {
+    fn height(&self,id:usize,local:D,range:f64,bed_only:bool)->f64 {
+        if id==0 {self.support(local,range)}
+        else {self.dry.height(id,local,range,bed_only)}
+    }
+    fn obstruction(&self,id:usize,origin:D,delta:D,clearance:f64)->f64 {
+        self.dry.obstruction(id,origin,delta,clearance)
+    }
+    fn slide(&self,id:usize,before:D,pos:&mut D,velocity:&mut D,agl:f64,level:bool,dt:f64) {
+        self.dry.slide(id,before,pos,velocity,agl,level,dt)
+    }
+}
+
+impl<'a> Ocean<'a> {pub fn helm_profile(&self)->Option<&'a dyn Profile> {self.map}}

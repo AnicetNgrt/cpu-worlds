@@ -1,0 +1,2516 @@
+// Meridian's moving station model, in metres relative to the camera.
+// Geometry and optical resolution use the same primitive kit as crew craft.
+use crate::station::{Pt,Form,pt};
+use crate::ship::*;
+
+const TURN:f64=6.283185307179586;
+const X:Pt=Pt{x:1.0,y:0.0,z:0.0};
+const Y:Pt=Pt{x:0.0,y:1.0,z:0.0};
+const Z:Pt=Pt{x:0.0,y:0.0,z:1.0};
+const ZERO:Pt=Pt{x:0.0,y:0.0,z:0.0};
+
+#[inline(always)]
+fn plus(a:Pt,b:Pt)->Pt { pt(a.x+b.x,a.y+b.y,a.z+b.z) }
+#[inline(always)]
+fn minus(a:Pt,b:Pt)->Pt { pt(a.x-b.x,a.y-b.y,a.z-b.z) }
+#[inline(always)]
+fn times(a:Pt,b:f64)->Pt { pt(a.x*b,a.y*b,a.z*b) }
+#[inline(always)]
+fn dp(a:Pt,b:Pt)->f64 { a.x*b.x+a.y*b.y+a.z*b.z }
+#[inline(always)]
+fn cp(a:Pt,b:Pt)->Pt { pt(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x) }
+#[inline(always)]
+fn size(a:Pt)->f64 { dp(a,a).sqrt() }
+#[inline(always)]
+fn unit(a:Pt)->Pt { times(a,1.0/size(a).max(1.0e-18)) }
+
+#[inline(always)]
+pub fn meridian_axes(at:Pt)->Axes { axes(at,pt(0.779,-0.328,0.536),Y) }
+
+#[inline(always)]
+fn eased(value:f64)->f64 {
+    let u=value.max(0.0).min(1.0);
+    u*u*(3.0-2.0*u)
+}
+#[inline(always)]
+fn cycle(time:f64,period:f64)->f64 { time-(time/period).floor()*period }
+
+pub fn pressure(k:&mut Kit,o:Axes,r:f64,length:f64,tone:i32,glass:bool) {
+    let z=0.5*length;
+    k.axial(o,tone,-z,z,r);
+    for s in [-1.0,1.0] {
+        k.oval(o,tone,pt(0.0,0.0,s*z),pt(2.0*r,2.0*r,0.69*r));
+        k.axial(o,GRAPHITE,s*(z-0.29*r),s*(z-0.11*r),r*1.07);
+        k.axial(o,TITANIUM,s*(z-0.19*r),s*(z+0.028*r),r*1.059);
+        k.axial(o,CERAMIC,s*(z+0.16*r),s*(z+0.46*r),r*0.75);
+        k.axial(o,GRAPHITE,s*(z+0.451*r),s*(z+0.63*r),r*0.61);
+        if glass { k.axial(o,STATEROOM,s*z*0.544,s*z*0.74,r*1.013); }
+    }
+}
+
+fn pipe(k:&mut Kit,a:Axes,m:i32,p:Pt,q:Pt,r:f64) {
+    k.shaft(a,m,p,q,r);
+    k.oval(a,m,p,pt(2.0*r,2.0*r,2.0*r));
+}
+
+fn lattice(k:&mut Kit,a:Axes,start:Pt,end:Pt,width:f64,chord:f64,bays:i32,material:i32) {
+    let delta=minus(end,start);
+    let axis=unit(delta);
+    let edge=unit(cp(axis,if axis.z.abs()<0.89 {Z} else {X}));
+    let vertical=cp(axis,edge);
+    for i in 0..4 {
+        let u=if i==0 || i==3 {1.0} else {-1.0};
+        let v=if i<2 {1.0} else {-1.0};
+        let e=times(edge,u);
+        let b=times(vertical,v);
+        let offset=times(plus(e,b),0.5*width);
+        let opposite=times(if (i&1)!=0 {minus(e,b)} else {minus(b,e)},0.5*width);
+        k.shaft(a,material,plus(start,offset),plus(end,offset),chord);
+        for j in 0..bays {
+            let p=plus(start,times(delta,j as f64/bays as f64));
+            let q=plus(start,times(delta,(j+1) as f64/bays as f64));
+            if (j&1)!=0 { k.shaft(a,TITANIUM,plus(p,offset),plus(q,opposite),chord*0.62); }
+            else { k.shaft(a,TITANIUM,plus(p,opposite),plus(q,offset),chord*0.62); }
+            if j%3==0 { k.shaft(a,GRAPHITE,plus(p,offset),plus(p,opposite),chord*0.83); }
+        }
+        k.shaft(a,GRAPHITE,plus(end,offset),plus(end,opposite),chord*0.87);
+    }
+}
+
+pub fn tank(k:&mut Kit,a:Axes,material:i32,detail:bool) {
+    let x=3.029;
+    let y=1.2955;
+    let z=1.219;
+    k.block(a,GRAPHITE,pt(0.0,-y+0.155,0.0),pt(2.0*x-0.243,0.278,2.0*z-0.207));
+    k.shaft(a,material,pt(-2.49,0.062,0.0),pt(2.49,0.062,0.0),1.011);
+    for s in [-1.0,1.0] {
+        k.oval(a,material,pt(2.478*s,0.062,0.0),pt(0.885,2.02,2.02));
+        k.shaft(a,OXIDIZED,pt(2.83*s,0.064,0.0),pt(2.94*s,0.064,0.0),0.289);
+        for q in [-1.0,1.0] {
+            k.block(a,TITANIUM,pt(s*(x-0.077),q*(y-0.084),0.0),pt(0.154,0.168,2.0*z-0.215));
+            k.block(a,CAUTION,pt(s*(x-0.081),0.0,q*(z-0.063)),pt(0.162,2.0*y,0.126));
+            k.block(a,OXIDIZED,pt(0.0,s*(y-0.073),q*(z-0.065)),pt(2.0*x-0.301,0.138,0.122));
+            if detail {
+                k.shaft(a,TITANIUM,pt(s*(x-0.09),-0.97,q*(z-0.048)),pt(s*2.15,0.42,q*(z-0.048)),0.056);
+                k.block(a,CARBON,pt(s*(x-0.076),y-0.037,q*(z-0.118)),pt(0.163,0.086,0.177));
+            }
+        }
+    }
+    if !detail { return; }
+    for i in [-2.0,-1.0,1.0,2.0] {
+        k.shaft(a,SHIELD,pt(1.027*i-0.041,0.061,0.0),pt(1.027*i+0.041,0.06,0.0),1.034);
+    }
+    for s in [-1.0,1.0] {
+        k.block(a,PLACARD,pt(0.0,0.063,s*1.038),pt(0.761,0.48,0.082));
+        pipe(k,a,TITANIUM,pt(s*2.821,-0.08,0.517),pt(s*2.821,0.647,0.517),0.061);
+        pipe(k,a,BRASS,pt(s*2.821,0.653,0.517),pt(s*2.822,0.653,0.216),0.059);
+        k.shaft(a,CAUTION,pt(s*2.774,0.675,0.486),pt(s*2.872,0.675,0.486),0.091);
+    }
+}
+
+fn freight(k:&mut Kit,a:Axes,detailed:bool,powered:bool) {
+    k.block(a,SHIELD,pt(0.0,-0.116,0.0),pt(6.64,4.724,53.79));
+    k.block(a,COMPOSITE,pt(0.0,2.341,0.0),pt(7.11,0.463,39.22));
+    k.block(a,TITANIUM,pt(0.0,2.624,0.0),pt(4.66,0.102,11.44));
+    for s in [-1.0,1.0] {
+        let o=a.shift(pt(s*4.459,0.0,0.0));
+        pressure(k,o.shift(pt(0.0,-0.248,-0.146)),2.153,34.624,THERMAL,false);
+        k.shaft(o,GRAPHITE,pt(0.0,2.013,-18.68),pt(0.0,2.013,17.963),0.336);
+        k.shaft(o,FILM,pt(0.0,2.223,-18.62),pt(0.0,2.223,17.82),0.141);
+        for u in -2..3 {
+            let z=7.727*u as f64;
+            k.axial(o,GRAPHITE,z-0.397,z+0.426,2.493);
+            k.axial(o,TITANIUM,z-0.246,z+0.248,2.52);
+            k.block(o,SHIELD,pt(-0.81*s,0.078,z),pt(3.446,5.117,0.661));
+            k.block(o,if u%2!=0 {CAUTION} else {GRILL},pt(1.597*s,0.384,z),pt(1.37,3.892,2.491));
+            if detailed {
+                k.block(o,TITANIUM,pt(2.144*s,0.63,z),pt(0.57,3.167,0.518));
+                k.block(o,CAUTION,pt(2.34*s,0.16,z),pt(0.284,1.661,0.936));
+            }
+        }
+        let m=o.shift(pt(-0.847*s,0.0,-22.213));
+        k.axial(m,TITANIUM,-2.413,1.768,2.758);
+        k.axial(m,THERMAL,-2.119,1.931,2.833);
+        k.axial(m,GRAPHITE,-4.169,-2.272,2.327);
+        k.axial(m,BRASS,-4.267,-3.853,2.386);
+        k.bell(m.shift(pt(0.0,0.0,-4.002)),2.977,4.081,powered,detailed);
+        k.shaft(o,TITANIUM,pt(0.0,-1.993,-15.473),pt(-0.816*s,-2.03,-22.511),0.513);
+        k.block(o,COMPOSITE,pt(-0.868*s,-3.79,-0.56),pt(2.72,1.238,37.012));
+        for i in 0..6 {
+            k.block(o,RADIATOR,pt(-0.893*s,-4.487,-15.3+5.73*i as f64),pt(2.643,0.219,5.321));
+        }
+        pressure(k,o.shift(pt(-0.894*s,0.06,18.447)),1.398,4.89,FABRIC,false);
+        k.block(o,GRAPHITE,pt(-1.078*s,1.858,20.36),pt(3.278,0.813,4.62));
+        k.block(o,if s<0.0 {LAMP_STOP} else {LAMP_GO},pt(-0.034*s,1.934,22.591),pt(0.487,0.384,0.547));
+        k.shaft(o,GRAPHITE,pt(1.471*s,2.11,-19.43),pt(1.471*s,4.52,-21.761),0.168);
+        k.oval(o,LAMP_ICE,pt(1.471*s,4.543,-21.77),pt(0.274,0.261,0.287));
+    }
+    k.loft(a,CERAMIC,[21.1,0.0,0.03,4.233,3.69,0.526],[28.41,0.0,-0.14,2.934,2.287,0.619]);
+    k.loft(a,CABIN,[22.451,0.0,2.873,3.201,0.941,0.479],[27.491,0.0,2.155,2.177,0.566,0.361]);
+    k.axial(a,GRAPHITE,27.773,29.095,2.111);
+    k.axial(a,OXIDIZED,28.894,29.425,1.439);
+    k.axial(a,AIRLOCK,29.217,29.516,0.853);
+    for s in [-1.0,1.0] {
+        k.block(a,GRILL,pt(0.81*s,3.478,22.19),pt(1.073,0.407,2.41));
+        for j in [-1.0,1.0] {
+            let p=a.shift(pt(3.451*s,2.288*j,23.32));
+            k.axial(p,TITANIUM,-1.471,0.94,0.421);
+            k.axial(p,HOSE,0.902,1.327,0.389);
+        }
+    }
+    if detailed {
+        for side in [-1.0,1.0] {
+            for pair in [-1.0,1.0] {
+                let work=a.shift(pt(side*2.43,3.483,8.33*pair)).yaw(TURN*0.25);
+                pressure(k,work,0.754,3.783,FILM,false);
+            }
+        }
+    }
+}
+
+// The transport divides its hull into staggered bands before filtering
+// movable hatches and seams, so a pixel can cover two rows and two columns.
+#[derive(Clone,Copy)]
+struct PanelBand { index:F,coord:F,width:F,area:F }
+
+#[inline(always)]
+fn panel_band(p:F,extent:F,pitch:f32,other:bool)->PanelBand {
+    let half=f(0.5*pitch);
+    let row=(p*f(1.0/pitch)).floor();
+    let offset=lo(half,hi(-half,p-(row+f(0.5))*f(pitch)));
+    let width=lo(f(pitch),extent);
+    let side=signed_one(offset);
+    let overlap=hi(f(0.0),f(0.5)*width-(half-offset.abs()));
+    let fraction=overlap/width;
+    if other {
+        PanelBand{index:row+side,coord:side*(f(0.5)*overlap-half),width:hi(f(0.0002),overlap),area:fraction}
+    } else {
+        PanelBand{index:row,coord:offset-side*(f(0.5)*overlap),width:width-overlap,area:f(1.0)-fraction}
+    }
+}
+
+fn hull_finish(s:&Surface,m:&mut Coating,c:Chart,footprint:F,shell:M) {
+    let (width,height)=spread(s,c,m.view,footprint,true);
+    let station=s.kind.simd_gt(f(2.5))&!c.top;
+    let coverage=smooth(7.2,0.37,m.size);
+    let grain=smooth(1.72,0.12,m.size);
+    let zero=f(0.0);
+    let mut color=gray(zero);
+    let (mut alloy,mut broken,mut shift_u,mut shift_v)=(zero,zero,zero,zero);
+    let combine=|a:F,b:F|a+b-a*b;
+    for i in 0..2 {
+        let col=panel_band(c.u+f(1.93),width,9.6,i!=0);
+        if i!=0 && !(shell&col.area.simd_gt(zero)).any() {continue;}
+        let b=station.select(c.v+s.origin,c.v)+(dice(col.index,f(61.0))-f(0.5))*f(9.6);
+        for j in 0..2 {
+            let row=panel_band(b+f(6.78),height,28.8,j!=0);
+            if j!=0 && !(shell&row.area.simd_gt(zero)).any() {continue;}
+            let (x,y,sx,sy)=(col.coord,row.coord,col.width,row.width);
+            let cell=dice(col.index*f(17.0)+f(2.0),row.index);
+            let panel=smooth(0.093,0.224,cell);
+            let upper=smooth(0.748,0.946,cell);
+            let end=combine(stripes(x+f(4.8),sx,9.6,0.191),stripes(y+f(14.4),sy,28.8,0.38));
+            let weld=combine(stripes(x+f(4.8),sx,9.6,0.069),stripes(y+f(14.4),sy,28.8,0.113));
+            let slit=edge(x.abs()-f(3.51),sx,0.192)*edge(y,sy,11.38);
+            let frame=combine(stripes(x,sx,3.2,0.043),stripes(y,sy,4.8,0.061));
+            let recess=edge(x+f(0.46),sx,2.77)*edge(y-f(7.12),sy,4.04)*upper;
+            let hatch=edge(x+f(0.31),sx,2.11)*edge(y-f(7.23),sy,3.41)*upper;
+            let hinge=stripes(x-f(0.67),sx,1.36,0.063)*stripes(y,sy,0.47,0.071);
+            let blade=stripes(y-f(0.164),sy,0.68,0.178);
+            let cleat=edge(y+f(8.87),sy,1.39)*edge(x.abs()-f(2.5),sx,0.712);
+            let lip=edge(x.abs()-f(3.37),sx,0.051)*edge(y,sy,10.38);
+            let tint=blend(vec3(0.443,0.412,0.38),vec3(0.877,0.84,0.792),panel);
+            let tint=blend(tint,vec3(0.781,0.84,0.881),smooth(0.47,0.73,cell));
+            let body=mul(m.paint,blend(vec3(0.861,0.865,0.852),tint,coverage));
+            let wear=f(1.0)+coverage*(f(0.165)*(cell-f(0.41))-f(0.352)*end-f(0.276)*weld-f(0.266)*slit-f(0.15)*cleat);
+            let wear=wear+grain*(f(0.068)*lip-f(0.153)*frame-f(0.094)*hinge);
+            let body=blend(scale(body,wear),vec3(0.122,0.139,0.148),recess*f(0.946));
+            let body=blend(body,scale(vec3(0.229,0.274,0.317),f(1.0)+f(0.77)*blade),hatch*f(0.83));
+            let body=blend(body,vec3(0.683,0.427,0.149),cleat*upper*f(0.87));
+            let rise=(edge(x-f(4.29),sx,0.19)-edge(x+f(4.29),sx,0.19))*f(0.106);
+            let rise=rise+(cell-f(0.5))*f(0.017)+(slit-f(0.157))*f(0.053);
+            let pitch=(edge(y-f(13.84),sy,0.27)-edge(y+f(13.84),sy,0.27))*f(0.176);
+            let weight=col.area*row.area;
+            color=add(color,scale(body,weight));
+            alloy=alloy+hi(m.metal,f(0.34)+f(0.312)*(f(1.0)-panel))*weight;
+            broken=broken+lo(f(0.795),m.rough+f(0.166)*end+f(0.064)*cell-f(0.088)*hatch)*weight;
+            shift_u=shift_u+rise*weight;
+            shift_v=shift_v+pitch*weight;
+        }
+    }
+    let trim=edge(s.bevel,m.size,0.039);
+    m.paint=select(shell,scale(color,f(1.0)+f(0.183)*trim),m.paint);
+    m.metal=shell.select(alloy,m.metal);
+    m.rough=shell.select(hi(f(0.102),broken-f(0.082)*trim),m.rough);
+    let tangent=unit_vector(crate::math::cross(m.n,vec3(0.675,0.317,0.601)));
+    let perturbed=add(add(m.n,scale(tangent,coverage*shift_u)),scale(crate::math::cross(m.n,tangent),coverage*shift_v));
+    m.n=select(shell,unit_vector(perturbed),m.n);
+}
+
+fn segment_digit(x:F,y:F,digit:F)->F {
+    let yes=|i:i32|is(digit,i);
+    let no=|i:i32|(digit-f(i as f32)).abs().simd_gt(f(0.5));
+    let a=x.abs();
+    let horizontal=smooth(1.05,0.79,a);
+    let cap=smooth(0.205,0.087,(y-f(0.9)).abs())*horizontal;
+    let bottom=smooth(0.205,0.087,(y+f(0.9)).abs())*horizontal;
+    let middle=smooth(0.152,0.073,y.abs())*horizontal;
+    let vertical=smooth(0.242,0.109,(a-f(0.791)).abs())*smooth(1.0,0.77,y.abs());
+    let lt=yes(0)|yes(4)|yes(5)|yes(6)|yes(8)|yes(9);
+    let lb=yes(0)|yes(2)|yes(6)|yes(8);
+    let left=(y.simd_gt(f(0.0))&lt)|(y.simd_lt(f(0.0))&lb);
+    let right=(y.simd_gt(f(0.0))&no(5)&no(6))|(y.simd_lt(f(0.0))&no(2));
+    let sides=keep(vertical,(x.simd_lt(f(0.0))&left)|(x.simd_gt(f(0.0))&right));
+    let bars=hi(keep(cap,no(1)&no(4)),keep(bottom,no(1)&no(4)&no(7)));
+    hi(hi(sides,bars),keep(middle,no(0)&no(1)&no(7)))
+}
+
+fn registration(s:&Surface,m:&mut Coating,label:M,registry:M) {
+    let x= -s.coordinates.x/hi(f(0.00001),s.extents.x);
+    let y=s.coordinates.y/hi(f(0.00001),s.extents.y);
+    let hem=smooth(0.92,0.984,hi(x.abs(),y.abs()));
+    let strength=lo(f(1.0),f(1.71)/m.size);
+    let rune=smooth(0.059,0.013,(x-f(0.36)*y+f(0.083)).abs());
+    let rune=hi(rune,smooth(0.047,0.003,(x+f(0.35)*y-f(0.413)).abs()*f(0.82)));
+    let notch=stripes(y-f(0.17),m.size,1.7,0.071)*sat(f(2.46)-f(3.56)*x.abs());
+    let color=blend(vec3(0.207,0.259,0.291),vec3(0.882,0.888,0.868),hi(rune,notch)*strength);
+    let number=m.id-f(1.0);
+    let first=(number*f(0.1)).floor();
+    let second=number-first*f(10.0);
+    let serial=hi(segment_digit((x+f(0.139))*f(5.25),y*f(1.52),first),segment_digit((x-f(0.367))*f(5.25),y*f(1.52),second));
+    let chevron=smooth(0.104,0.021,(x+f(0.788)-f(0.203)*y).abs())+smooth(0.039,0.012,(x+f(0.604)-f(0.203)*y).abs());
+    let code=blend(vec3(0.771,0.791,0.805),vec3(0.083,0.102,0.136),serial*strength);
+    let code=blend(code,vec3(0.113,0.401,0.463),sat(chevron));
+    let paint=scale(select(registry,code,color),f(0.995)-f(0.31)*hem);
+    m.paint=select(label,scale(paint,f(1.0)+f(0.183)*edge(s.bevel,m.size,0.039)),m.paint);
+}
+
+// Both hulls share this path when work lights and the complete ray tree
+// are available. The caller can keep a single tree for all worker crops.
+pub fn planetary<D:Deck>(world:&Yard,x:i32,y:i32,d:V,width:F,color:V,depth:F,sky:PlanetLight,
+                         seconds:f64,tower:bool,drone:bool,deck:&D,tree:Option<&RayTree>)->(V,F) {
+    let hit=match world.sample(x,y,d,width,depth) {
+        Some(hit)=>hit,None=>return (color,depth),
+    };
+    let s=&hit.surface;
+    let optics=finish(s,d,hit.footprint,sky.key,hit.visibility,sky.main_flux,tower,drone,false,seconds);
+    let practical=add(optics.practical(gray(f(0.0))),deck.lamps(&hit,d,optics.coat,tree));
+    let lit=illuminate(optics.coat,d,hit.visibility,practical,sky);
+    shade_hits(s,lit,color,depth)
+}
+
+// Preserve the order at scene.cpp's orbit boundary. The background callback
+// owns the planet pass up to the hull merge, including any late sealing.
+pub fn scene_packet(scene:&Projection,x:usize,y:usize,color:V,depth:F,inside:bool,sealed:bool,
+                    covered:bool,shipyard:bool,clear:f32,draw:impl FnOnce(V,F)->(V,F),
+                    background:impl FnOnce(V,F)->(V,F,bool))->(V,F,bool,bool) {
+    let cells=crate::station::list(scene,x,y);
+    let early=crate::station::front_query(scene,cells,inside,sealed,shipyard,clear);
+    if early {
+        let (front,t)=draw(color,depth);
+        if crate::station::enclosed(t,shipyard,clear) {return (front,t,true,sealed);}
+        let (back,z,seal)=background(gray(f(0.0)),f(100000.0));
+        if seal {return (back,z,false,true);}
+        let (rgb,bound)=crate::station::merge_front(front,t,back,z);
+        return (rgb,bound,false,false);
+    }
+    if inside||sealed||covered {return (color,depth,true,sealed);}
+    let (back,z,seal)=background(color,depth);
+    if seal||cells.is_empty() {return (back,z,false,seal);}
+    let (rgb,bound)=draw(back,z);
+    (rgb,bound,false,false)
+}
+
+// Direct work lights are absent from secondary samples. The illuminating
+// field and room transfer are evaluated at the actual secondary point.
+pub trait Deck {
+    fn lamps(&self,hit:&Receiver,d:V,m:Coating,tree:Option<&RayTree>)->V;
+}
+
+impl Deck for Option<Axes> {
+    fn lamps(&self,hit:&Receiver,d:V,m:Coating,tree:Option<&RayTree>)->V {
+        let beam=match *self {Some(frame)=>frame,None=>return gray(f(0.0))};
+        service(beam,hit,d,m,|point,ray,limit|match tree {
+            Some(t)=>t.trace(point,ray,limit).skin.simd_lt(f(0.5)),
+            None=>M::splat(true),
+        })
+    }
+}
+
+pub struct Survey<'a,R:Radiance,D:Deck> {
+    pub sky:&'a AngularField,pub source:&'a R,pub rays:Option<&'a RayTree>,
+    pub primary:[Option<&'a ShadowMap>;2],pub companion:[Option<&'a ShadowMap>;2],
+    pub key:V,pub main_flux:f32,pub eye:V,pub seconds:f64,pub tower:bool,
+    pub drone:bool,pub antialias:bool,pub deck:&'a D,
+}
+
+impl<'a,R:Radiance,D:Deck> Survey<'a,R,D> {
+    fn field(&self,s:&Surface,d:V,point:V,width:F,secondary:bool)->(Coating,Incident,V) {
+        let n=unit_vector(s.n);
+        let visibility=hull_visibility(self.primary[0],self.primary[1],point,n,width);
+        let coating=finish(s,d,width,self.key,visibility,self.main_flux,self.tower,self.drone,secondary,self.seconds);
+        let m=coating.coat;
+        let reflected=sub(d,scale(m.n,f(2.0)*dot(m.n,d)));
+        let sun=self.source.sample(point,n,reflected,m.rough);
+        let mut fill=sun.fill;
+        let bright=hi(fill.x,hi(fill.y,fill.z)).simd_gt(f(0.0));
+        if (self.companion[0].is_some()||self.companion[1].is_some()) &&
+            (s.skin.simd_gt(f(0.0))&bright&dot(m.n,sun.secondary).simd_gt(f(0.0))).any() {
+            fill=scale(fill,hull_visibility(self.companion[0],self.companion[1],point,n,width));
+        }
+        let mut practical=coating.practical(gray(f(0.0)));
+        if !secondary {
+            let at=Receiver{surface:*s,point,checked:n,footprint:width,visibility};
+            practical=add(practical,self.deck.lamps(&at,d,m,self.rays));
+        }
+        let field=Incident{key:sun.key,secondary:sun.secondary,primary_radius:sun.primary_radius,
+            companion_radius:sun.companion_radius,main:sun.main,fill,visibility,
+            irradiance:self.sky.ambient(m.n),specular:self.sky.reflection(reflected,m.n,m.rough,sun.disks)};
+        (m,field,practical)
+    }
+}
+
+impl<'a,R:Radiance,D:Deck> crate::ship::Receiver for Survey<'a,R,D> {
+    fn incident(&self,s:&Surface,ray:V,footprint:F,point:V)->V {
+        let (m,field,practical)=self.field(s,ray,point,footprint,true);
+        survey(m,ray,field,practical,true)
+    }
+}
+
+impl<'a,R:Radiance,D:Deck> Lighting for Survey<'a,R,D> {
+    fn shade(&self,_x:i32,_y:i32,s:&Surface,d:V,width:F)->V {
+        let t=keep(s.t,s.skin.simd_gt(f(0.0)));
+        let point=add(self.eye,scale(d,t));
+        let footprint=width*t;
+        let (m,mut field,practical)=self.field(s,d,point,footprint,false);
+        if let Some(tree)=self.rays {
+            let plate=metal(m.n,d,m.paint,m.metal,m.rough,m.variance);
+            field.specular=reflect_light(tree,self,self.eye,s,plate,m.rough,m.window,footprint,
+                                         field.specular,false,self.antialias);
+        }
+        survey(m,d,field,practical,false)
+    }
+}
+
+// The projected queue belongs to the crop. Light charts cover the entire
+// manifest including the shadow casters outside the primary aperture.
+use crate::station::{Projection,Aperture,Camera as Film,receivers,shade_hits};
+
+pub struct Yard {
+    pub scene:Projection,
+    pub shared:Option<ShadowMap>,
+    pub nearby:Option<ShadowMap>,
+    pub transfer:Option<Axes>,
+}
+
+pub fn station_visible(center:Pt,forward:Pt,continuous:bool,ephemeris:bool)->bool {
+    let range=size(center);
+    range<1.2e6 && (dp(center,forward)>-1200.0 ||
+        (ephemeris && range<if continuous {61000.0} else {6950.0}))
+}
+
+pub fn transfer_deck(center:Pt)->Option<Axes> {
+    let beam=meridian_axes(center).shift(pt(192.0,0.0,-1002.44));
+    if size(beam.base)>5500.0 {None} else {Some(beam)}
+}
+
+// Use an unnormalized illuminant. solar_axes performs the f64 normalization.
+pub fn station_chart(forms:&[Form],center:Pt,light:Pt,angle:f64)->Option<ShadowMap> {
+    let distance=size(center);
+    if distance>=61000.0 {return None;}
+    let mut chart=shadow_map(forms,solar_axes(center,light),320,7.1712,-1.62,0.0,angle);
+    let fade=((61000.0-distance)/27500.0).max(0.0).min(1.0);
+    chart.extent=(fade*fade*(3.0-2.0*fade)) as f32;
+    chart.relative=true;
+    Some(chart)
+}
+
+// Corresponds to Exposure::obstruction for the station and pilot manifest.
+// A carrier/convoy may supply its own shared chart with a different extent.
+pub fn yard(forms:&[Form],center:Pt,camera:Film,view:Aperture,continuous:bool,
+            strategy:u32,light:Pt,angle:f64,pilots:bool)->Yard {
+    let scene=crate::station::project(forms,camera,view,continuous,strategy);
+    let visible=!scene.cells.is_empty();
+    let shared=if visible {station_chart(forms,center,light,angle)} else {None};
+    let nearby=if visible && pilots && (shared.is_none()||size(center)>=10500.0) {
+        Some(shadow_map(forms,solar_axes(ZERO,light),640,0.638,-0.253,18.0,angle))
+    } else {None};
+    Yard{scene,shared,nearby,transfer:transfer_deck(center)}
+}
+
+#[derive(Clone,Copy)]
+pub struct Receiver {
+    pub surface:Surface,pub point:V,pub checked:V,pub footprint:F,pub visibility:F,
+}
+
+impl Yard {
+    pub fn sample(&self,x:i32,y:i32,d:V,width:F,depth:F)->Option<Receiver> {
+        let cells=crate::station::list(&self.scene,x as usize,y as usize);
+        if cells.is_empty() {return None;}
+        let s=crate::station::camera_hits(&self.scene,x as usize,y as usize,d,depth);
+        if !s.skin.simd_gt(f(0.0)).any() {return None;}
+        let (point,checked,footprint)=receivers(&s,d,width);
+        let visibility=hull_visibility(self.nearby.as_ref(),self.shared.as_ref(),point,checked,footprint);
+        Some(Receiver{surface:s,point,checked,footprint,visibility})
+    }
+}
+
+#[inline(always)]
+fn frame_v(p:Pt)->V {vec3(p.x as f32,p.y as f32,p.z as f32)}
+
+// The trace callback returns a clear-lane mask for each finite ray segment.
+// Each of the two sources can be rejected independently by its cone and range.
+pub fn service(beam:Axes,hit:&Receiver,d:V,coat:Coating,trace:impl Fn(V,V,F)->M)->V {
+    let ux=frame_v(beam.x);
+    let uy=frame_v(beam.y);
+    let uz=frame_v(beam.z);
+    let h=sub(hit.point,frame_v(beam.base));
+    let p=v(dot(h,ux),dot(h,uy),dot(h,uz));
+    let mut out=gray(f(0.0));
+    if !(p.x.abs().simd_lt(f(68.0))&p.z.abs().simd_lt(f(57.0))&p.y.simd_lt(f(11.69))).any() {return out;}
+    let plate=metal(coat.n,d,coat.paint,coat.metal,coat.rough,coat.variance);
+    for side in [-1.0f32,1.0] {
+        let delta=sub(vec3(11.4*side,11.69,0.0),p);
+        let square=dot(delta,delta);
+        if !square.simd_lt(f(56.0*56.0)).any() {continue;}
+        let range=root(hi(f(0.00001),square));
+        let dir=scale(delta,f(1.0)/range);
+        let ray=add(add(scale(ux,dir.x),scale(uy,dir.y)),scale(uz,dir.z));
+        let facing=vec3(-0.524*side,-0.851,0.0);
+        let gain=smooth(0.08,0.78,-dot(dir,facing))*smooth(56.0,0.83*56.0,range)
+            *(f(172.0)/(square+f(1.56*1.56)));
+        let lit=gain.simd_gt(f(0.00013))&dot(ray,plate.n).simd_gt(f(0.001));
+        if !lit.any() {continue;}
+        let clear=trace(add(hit.point,scale(hit.checked,f(0.014))),ray,keep(range-f(0.038),lit));
+        let energy=keep(gain,lit&clear);
+        let mut wide=plate;
+        wide.alpha2=lo(f(1.0),plate.alpha2+f(1.56*1.56)/(f(16.0)*square+f(1.56*1.56)));
+        let power=if side<0.0 {vec3(0.52,0.81,1.0)} else {vec3(1.0,0.594,0.326)};
+        out=add(out,mul(scale(wide.light(ray),energy),power));
+    }
+    out
+}
+
+impl Finish {
+    // All terms are linear until the final surface returns to the camera.
+    pub fn practical(&self,corridors:V)->V {
+        add(add(self.room_light,self.transmitted),corridors)
+    }
+    pub fn planet(&self,d:V,visibility:F,sky:PlanetLight,local:V)->V {
+        illuminate(self.coat,d,visibility,self.practical(local),sky)
+    }
+    pub fn observed(&self,d:V,field:Incident,local:V,secondary:bool)->V {
+        survey(self.coat,d,field,self.practical(local),secondary)
+    }
+}
+
+// One complete two-planet draw. Use sample and Finish::observed for a
+// finite-source exposure whose irradiance depends on the material.
+pub fn draw(yard:&Yard,x:i32,y:i32,d:V,width:F,color:V,depth:F,sky:PlanetLight,
+            seconds:f64,tower:bool,drone:bool,trace:impl Fn(V,V,F)->M)->(V,F) {
+    let receiver=match yard.sample(x,y,d,width,depth) {
+        Some(hit)=>hit,None=>return (color,depth),
+    };
+    let s=&receiver.surface;
+    let visible=receiver.visibility;
+    let result=finish(s,d,receiver.footprint,sky.key,visible,sky.main_flux,tower,drone,false,seconds);
+    let mut practical=result.practical(gray(f(0.0)));
+    if let Some(beam)=yard.transfer {
+        practical=add(practical,service(beam,&receiver,d,result.coat,trace));
+    }
+    let lit=illuminate(result.coat,d,visible,practical,sky);
+    shade_hits(s,lit,color,depth)
+}
+
+fn coach_room(hit:&Surface,width:F,view:F,direct:F,live:M,m:&mut Coating,ray:V,key:V)->V {
+    let active=live&hit.normal.z.simd_gt(f(0.5));
+    if !active.any() { return gray(f(0.0)); }
+    let p=hit.coordinates;
+    let lattice=stripe(p.x-f(1.0155),2.031,0.052,width);
+    let glass=keep((f(1.0)-lattice)*smooth(1.58,1.44,(p.y+f(0.17)).abs()),active);
+    m.paint=select(active,blend(vec3(0.297,0.356,0.379),vec3(0.022,0.051,0.077),glass),m.paint);
+    m.metal=active.select(f(0.61)-f(0.54)*glass,m.metal);
+    m.rough=active.select(f(0.39)-f(0.263)*glass,m.rough);
+    let detail=smooth(0.187,0.042,width);
+    let mut cabin=vec3(0.103,0.128,0.137);
+    if (glass*detail).simd_gt(f(0.001)).any() {
+        let moving=crossing(active.select(hit.origin,f(48.0)));
+        cabin=blend(cabin,coach_trace(hit,direct,width,moving,ray,key),detail);
+    }
+    scale(scale(cabin,glass),f(0.79)*(f(1.0)-fifth(f(1.0)-view)))
+}
+
+#[inline(always)]
+fn cab_chart(a:V,rail:M,car:M)->V {
+    select(rail,v(a.x,a.z,a.y),select(car,v(-a.z,a.y,-a.x),a))
+}
+
+fn pilots(hit:&Surface,mut m:Coating,d:V,key:V,visibility:F,flux:f32,time:f64)->V {
+    let car=hit.kind.simd_gt(f(2.5))&hit.origin.simd_gt(f(95.5))&hit.origin.simd_lt(f(111.5));
+    let rail=hit.kind.simd_lt(f(0.5))&((hit.origin.simd_gt(f(127.5))&hit.origin.simd_lt(f(135.5)))
+                |(hit.origin.simd_gt(f(143.5))&hit.origin.simd_lt(f(155.5))));
+    let active=car|rail;
+    let seconds=(time%64.0) as f32;
+    if !(active&m.aperture.simd_gt(f(0.0))).any() {
+        return cockpit(hit,m,d,key,visibility,flux,seconds);
+    }
+    let mut panel=*hit;
+    panel.normal=cab_chart(hit.normal,rail,car);
+    panel.extents=abs_vec(cab_chart(hit.extents,rail,car));
+    panel.incident=cab_chart(hit.incident,rail,car);
+    panel.coordinates=add(cab_chart(hit.coordinates,rail,car),v(f(0.0),f(0.0),keep(f(0.316),active)));
+    panel.origin=rail.select(f(4.81),car.select(f(3.669),hit.origin));
+    let aperture=active.select(smooth(1.81,1.56,panel.coordinates.x.abs()),f(1.0));
+    m.id=active.select(hit.origin,m.id);
+    m.aperture=m.aperture*aperture;
+    cockpit(&panel,m,d,key,visibility,flux,seconds)
+}
+
+fn coach_detail(c:&mut Cabin,s:Crossing) {
+    c.block(C_WALL,vec3(0.0,-1.42,-4.59),vec3(10.49,0.062,4.87));
+    c.block(C_WALL,vec3(0.0,1.44,-3.11),vec3(10.49,0.063,3.42));
+    c.block(C_WALL,vec3(0.0,0.94,-5.56),vec3(10.44,0.353,0.075));
+    c.block(C_WALL,vec3(0.0,-0.42,-9.24),vec3(1.43,1.11,0.093));
+    for side in [-1.0f32,1.0] {
+        if !c.reaches(vec3(5.21*side,0.0,-4.62),vec3(5.27,1.52,4.91)) { continue; }
+        c.block(C_PANEL,vec3(5.687*side,0.0,-5.56),vec3(4.846,1.47,0.082));
+        c.block(C_PANEL,vec3(10.34*side,0.0,-3.1),vec3(0.089,1.46,3.31));
+        if c.reaches(vec3(0.88*side,-0.42,-7.307),vec3(0.91,1.1,2.073)) {
+            c.block(C_BENCH,vec3(0.924*side,-0.42,-7.39),vec3(0.093,1.07,1.91));
+            c.block(C_CABINET,v(f(side)*(f(0.438)+f(0.88)*s.door),f(-0.42),f(-5.93)),vec3(0.441,1.02,0.031));
+            c.block(C_SAFETY,v(f(side)*(f(0.034)+f(0.88)*s.door),f(-0.42),f(-5.864)),vec3(0.02,0.91,0.039));
+            c.block(C_TRIM,vec3(0.894*side,-0.41,-5.391),vec3(0.068,1.058,0.114));
+            c.block(C_RAIL,vec3(1.023*side,-0.36,-5.298),vec3(0.024,0.91,0.025));
+        }
+        if c.reaches(vec3(5.26*side,1.12,-2.39),vec3(4.86,0.312,1.108)) {
+            c.block(C_BENCH,vec3(5.26*side,1.226,-3.21),vec3(4.62,0.161,0.22));
+            c.block(C_LIGHT,vec3(5.26*side,1.112,-3.084),vec3(4.51,0.056,0.23));
+            c.block(C_BENCH,vec3(5.26*side,1.22,-1.487),vec3(4.77,0.176,0.134));
+            c.block(C_RAIL,vec3(5.26*side,0.863,-1.54),vec3(4.78,0.026,0.024));
+            for j in 0..4 {
+                c.block(C_RAIL,vec3(side*(2.18+2.031*j as f32)-0.91*side,0.943,-1.54),vec3(0.024,0.097,0.027));
+            }
+        }
+        if c.reaches(vec3(5.41*side,-0.261,-5.265),vec3(4.56,1.18,0.36)) {
+            c.block(C_BENCH,vec3(5.41*side,0.311,-5.286),vec3(4.51,0.041,0.186));
+            c.block(C_TRIM,vec3(5.41*side,-1.231,-5.244),vec3(4.51,0.137,0.32));
+            c.block(C_BENCH,vec3(3.21*side,0.61,-5.394),vec3(1.268,0.231,0.124));
+            c.block(C_SIGN,vec3(3.21*side,0.61,-5.258),vec3(1.193,0.183,0.039));
+        }
+        let occupied=c.reaches(vec3(5.226*side,-0.56,-2.61),vec3(3.55,0.889,0.83));
+        let lined=c.reaches(vec3(5.165*side,-0.117,-5.2),vec3(4.09,1.156,0.267));
+        if !occupied && !lined { continue; }
+        for j in 0..4 {
+            let x=side*(2.18+2.031*j as f32);
+            if occupied { passenger(c,x,s,j); }
+            if !lined || !c.reaches(vec3(x,-0.117,-5.2),vec3(1.01,1.156,0.267)) { continue; }
+            c.block(C_TRIM,vec3(x-0.91*side,-0.117,-5.327),vec3(0.065,1.13,0.11));
+            c.block(C_CABINET,vec3(x,-0.37,-5.263),vec3(0.791,0.571,0.119));
+            c.block(C_PANEL,vec3(x,-0.377,-5.116),vec3(0.704,0.491,0.064));
+            c.block(C_COLLAR,vec3(x,-0.425,-5.032),vec3(0.512,0.029,0.038));
+        }
+    }
+    conductor(c,s);
+}
+
+fn coach_trace(hit:&Surface,direct:F,width:F,s:Crossing,ray:V,key:V)->V {
+    let mut c=Cabin::new(add(hit.coordinates,vec3(0.0,0.21,-0.115)),unit_vector(hit.incident));
+    c.t=f(12.0);
+    coach_detail(&mut c,s);
+    let p=add(c.p,scale(c.d,c.t));
+    let kind=c.slot;
+    let x=p.x.abs();
+    let j=lo(f(3.0),hi(f(0.0),((x-f(2.18))/f(2.031)+f(0.5)).floor()));
+    let seat=s.slot*f(8.0)+j+p.x.simd_lt(f(0.0)).select(f(5.0),f(1.0));
+    let seed=x.simd_lt(f(1.0)).select(frac(f(0.63)*s.slot),frac(f(0.41640786)*seat));
+    let mut colour=vec3(0.174,0.213,0.217);
+    if (is(kind,C_WALL)|kind.simd_lt(f(0.5))).any() {
+        let line=hi(stripe(p.z,0.973,0.012,width),stripe(p.x,1.0155,0.014,width));
+        let grip=stripe(p.z+f(0.019),0.118,0.004,width)*smooth(1.31,0.68,x);
+        colour=scale(colour,f(1.0)-f(0.53)*line-f(0.27)*grip);
+    }
+    if is(kind,C_PANEL).any() {
+        let style=scale(vec3(0.396,0.44,0.421),f(1.0)-f(0.31)*stripe(p.y,0.528,0.008,width));
+        colour=select(is(kind,C_PANEL),style,colour);
+    }
+    colour=select(is(kind,C_CABINET),vec3(0.084,0.123,0.173),colour);
+    colour=select(is(kind,C_BENCH),vec3(0.118,0.126,0.139),colour);
+    colour=select(is(kind,C_SEAT),vec3(0.307,0.093,0.041),colour);
+    colour=select(is(kind,C_SUIT),vec3(0.048,0.139,0.197),colour);
+    let coat=select(seed.simd_gt(f(0.74)),vec3(0.091,0.321,0.311),
+             select(seed.simd_gt(f(0.46)),vec3(0.51,0.583,0.575),
+             select(seed.simd_gt(f(0.23)),vec3(0.655,0.304,0.077),vec3(0.071,0.156,0.392))));
+    colour=select(is(kind,C_CLOTH),coat,colour);
+    let face=blend(vec3(0.332,0.148,0.071),vec3(0.831,0.521,0.357),frac(f(3.117)*seed));
+    colour=select(is(kind,C_FACE),face,colour);
+    colour=select(is(kind,C_HAIR)|is(kind,C_SOLE),vec3(0.041,0.038,0.035),colour);
+    colour=select(is(kind,C_RAIL)|is(kind,C_COLLAR),vec3(0.511,0.557,0.523),colour);
+    colour=select(is(kind,C_TRIM),vec3(0.031,0.048,0.064),colour);
+    colour=select(is(kind,C_SAFETY)|is(kind,C_HELMET),vec3(0.981,0.613,0.068),colour);
+    colour=select(is(kind,C_VISOR),vec3(0.016,0.059,0.081),colour);
+    let n=c.normal;
+    let section=x-lo(f(9.77),hi(f(0.75),x));
+    let mut light=add(vec3(0.052,0.086,0.111),scale(vec3(0.036,0.039,0.041),n.y+f(1.0)));
+    let mut shine=f(0.0);
+    for offset in [-3.084f32,-1.487] {
+        let q=v(-signed_one(p.x)*section,f(1.112)-p.y,f(offset)-p.z);
+        let lamp=unit_vector(q);
+        let weight=sat(dot(lamp,n))/root(f(0.135)+dot(q,q));
+        let tint=if offset < -2.0 {vec3(1.06,0.788,0.51)} else {vec3(0.689,0.901,1.066)};
+        light=add(light,scale(tint,weight));
+        shine=shine+sq(fifth(sat(dot(n,unit_vector(sub(lamp,c.d))))))*weight;
+    }
+    if direct.simd_gt(f(0.0001)).any() {
+        let sun=local_light(hit,c.d,vec3(0.0,0.0,1.0),ray,key);
+        let q=add(p,scale(sun,(f(0.115)-p.z)/hi(f(0.079),sun.z)));
+        let beam=(f(1.0)-stripe(q.x-f(1.0155),2.031,0.052,width))*smooth(10.15,10.06,q.x.abs());
+        let beam=beam*smooth(1.58,1.44,(q.y-f(0.04)).abs());
+        light=add(light,scale(vec3(0.832,0.747,0.612),direct*beam*sat(dot(n,sun))));
+    }
+    let chair=x-(f(2.18)+f(2.031)*j);
+    let space=sq(chair)+f(0.67)*sq(p.z+f(2.58));
+    let crew=sq(p.x)+f(0.62)*sq(p.z-s.walk);
+    let shade=hi(f(1.0)/(f(1.0)+f(6.114)*space),f(1.0)/(f(1.0)+f(8.23)*crew));
+    let edge=smooth(0.23,0.002,lo((p.z+f(5.23)).abs(),(f(1.04)-p.y).abs()));
+    let bounce=f(1.0)-f(0.8)*smooth(-0.833,-1.359,p.y)*shade-f(0.117)*edge;
+    let mut result=scale(mul(colour,light),bounce);
+    let polished=is(kind,C_RAIL)|is(kind,C_TRIM)|is(kind,C_VISOR)|is(kind,C_HELMET);
+    result=select(polished,add(result,scale(vec3(0.39,0.48,0.572),shine)),result);
+    if is(kind,C_SCREEN).any() {
+        let screen=scale(vec3(0.126,0.51,0.687),f(0.82)+f(0.39)*stripe(p.x,0.039,0.008,width));
+        result=select(is(kind,C_SCREEN),screen,result);
+    }
+    if is(kind,C_SIGN).any() {
+        let node=sq((p.y-f(0.61))*f(18.7))+sq((frac((x-f(2.18))/f(0.251)+f(0.5))-f(0.5))*f(4.71));
+        let path=hi(stripe(p.y-f(0.61),1.0,0.011,width),smooth(1.11,0.86,node));
+        let progress=smooth(0.195,1.0,s.phase);
+        let turn=(x-f(2.18))*f(0.125/0.251)-progress;
+        let address=(frac(turn+f(0.5))-f(0.5)).abs();
+        let signal=blend(vec3(0.167,0.399,0.513),vec3(0.291,1.15,0.713),smooth(0.032,0.02,address));
+        result=select(is(kind,C_SIGN),add(vec3(0.018,0.031,0.036),scale(signal,path)),result);
+    }
+    if is(kind,C_LIGHT).any() {
+        let glow=scale(vec3(1.49,1.16,0.846),f(1.0)-f(0.73)*stripe(p.x,1.0155,0.029,width));
+        result=select(is(kind,C_LIGHT),glow,result);
+    }
+    result
+}
+
+// The panoramic saloon and inspector use the same local intersector as the pilots.
+use crate::math::sine;
+const C_WALL:i32=1;
+const C_BENCH:i32=2;
+const C_PANEL:i32=3;
+const C_CLOTH:i32=4;
+const C_SEAT:i32=5;
+const C_SUIT:i32=6;
+const C_FACE:i32=7;
+const C_HAIR:i32=8;
+const C_VISOR:i32=9;
+const C_SOLE:i32=10;
+const C_SAFETY:i32=11;
+const C_SIGN:i32=12;
+const C_LIGHT:i32=13;
+const C_RAIL:i32=14;
+const C_COLLAR:i32=15;
+const C_SCREEN:i32=16;
+const C_HELMET:i32=17;
+const C_TRIM:i32=18;
+const C_CABINET:i32=19;
+
+#[derive(Clone,Copy)]
+struct Crossing { phase:F,slot:F,door:F,walk:F }
+
+fn crossing(origin:F)->Crossing {
+    let slot=((origin-f(48.0))*f(0.5)).floor();
+    let phase=origin-f(48.0)-f(2.0)*slot;
+    let door=smooth(0.041,0.059,phase)-smooth(0.136,0.154,phase);
+    let pass=smooth(0.059,0.091,phase)-smooth(0.104,0.136,phase);
+    let away=smooth(0.195,0.561,phase)-smooth(0.604,1.0,phase);
+    Crossing{phase,slot,door,walk:f(-5.43)-f(0.78)*pass+f(3.54)*away}
+}
+
+fn passenger(c:&mut Cabin,x:f32,state:Crossing,j:i32) {
+    if !c.reaches(vec3(x,-0.56,-2.61),vec3(0.48,0.88,0.81)) { return; }
+    let seat=state.slot*f(8.0)+f((j+if x<0.0 {4} else {0}+1) as f32);
+    let seed=frac(f(0.41640786)*seat);
+    let beat=f(TURN as f32)*(state.phase+seed);
+    c.block(C_BENCH,vec3(x,-1.329,-2.68),vec3(0.376,0.033,0.41));
+    c.block(C_BENCH,vec3(x,-1.12,-2.74),vec3(0.219,0.202,0.232));
+    c.block(C_RAIL,vec3(x,-1.02,-2.74),vec3(0.231,0.026,0.244));
+    c.block(C_BENCH,vec3(x,-0.961,-2.58),vec3(0.363,0.067,0.38));
+    c.block(C_SEAT,vec3(x,-0.863,-2.58),vec3(0.329,0.066,0.359));
+    c.block(C_BENCH,vec3(x,-0.475,-3.02),vec3(0.338,0.557,0.084));
+    c.block(C_SEAT,vec3(x,-0.439,-2.94),vec3(0.309,0.476,0.089));
+    c.block(C_SEAT,vec3(x,-0.011,-2.822),vec3(0.259,0.122,0.054));
+    let shift=sine(beat+f(x*0.38))*f(0.037);
+    let height=f(0.088)*(seed-f(0.5))+f(0.008)*sine(f(3.0)*beat);
+    let head=v(f(x)+shift,f(-0.127)+height,f(-2.656)+f(0.026)*sine(beat));
+    c.oval(C_CLOTH,v(f(x),f(-0.543)+height*f(0.48),f(-2.691)),v(f(5.36),f(3.102)-height,f(6.12)));
+    c.oval(C_COLLAR,v(f(x),f(-0.264)+height,f(-2.681)),vec3(8.41,10.6,8.37));
+    c.block(C_TRIM,vec3(x,-0.649,-2.528),vec3(0.14,0.041,0.029));
+    c.block(C_SAFETY,v(f(x+0.115),f(-0.456)+height*f(0.4),f(-2.554)),vec3(0.036,0.015,0.033));
+    c.oval(C_FACE,head,vec3(10.24,7.96,9.86));
+    c.oval(if j==1 {C_HELMET} else {C_HAIR},add(head,vec3(0.0,0.064,-0.035)),vec3(9.42,11.46,8.94));
+    c.oval(C_VISOR,add(head,vec3(0.0,0.018,0.062)),vec3(10.61,32.51,17.63));
+    for s in [-1.0f32,1.0] {
+        let leg=f(x)+f(s)*(f(0.097)+f(0.031)*seed);
+        let offset=f(0.049*s)*(seed-f(0.5));
+        c.oval(C_SUIT,v(leg,f(-0.756),f(-2.44)+offset),vec3(11.62,10.2,3.27));
+        c.oval(C_TRIM,v(leg,f(-0.814),f(-2.181)+offset),vec3(11.81,10.31,10.41));
+        c.oval(C_SUIT,v(leg,f(-1.037),f(-2.196)+offset),vec3(13.0,4.03,10.46));
+        c.oval(C_SOLE,v(leg,f(-1.28),f(-2.111)+offset),vec3(12.74,13.4,6.69));
+        c.oval(C_CLOTH,v(f(x+s*0.207),f(-0.503)+height*f(0.4),f(-2.667)),vec3(13.45,5.12,11.76));
+        c.oval(C_CLOTH,vec3(x+s*0.189,-0.61,-2.524),vec3(15.96,16.3,5.19));
+        c.oval(C_COLLAR,vec3(x+s*0.17,-0.623,-2.401),vec3(14.03,15.6,23.3));
+        c.oval(C_FACE,vec3(x+s*0.152,-0.633,-2.349),vec3(16.23,15.77,12.42));
+        c.block(C_TRIM,vec3(x+s*0.321,-0.768,-2.674),vec3(0.034,0.156,0.231));
+        c.block(C_BENCH,vec3(x+s*0.322,-0.603,-2.599),vec3(0.046,0.031,0.286));
+        c.block(C_SAFETY,vec3(x+s*0.323,-0.602,-2.31),vec3(0.032,0.018,0.011));
+        c.oval(C_TRIM,add(head,vec3(0.098*s,0.0,-0.015)),vec3(34.0,24.0,26.0));
+    }
+    if j!=2 {
+        c.block(C_TRIM,vec3(x,-0.624,-2.366),vec3(0.155,0.018,0.12));
+        c.block(C_SCREEN,vec3(x,-0.605,-2.376),vec3(0.14,0.012,0.106));
+    }
+}
+
+fn conductor(c:&mut Cabin,s:Crossing) {
+    let z=s.walk;
+    if !c.reaches(v(f(0.0),f(-0.45),z),vec3(0.43,1.05,0.52)) { return; }
+    let distance=z+f(5.43);
+    let reach=distance.simd_lt(f(0.0)).select(f(0.78),f(3.54));
+    let stroke=sat(distance.abs()/reach);
+    let stride=sine(f(5.3)*distance)*f(4.0)*stroke*(f(1.0)-stroke);
+    let rise=f(0.026)*sq(stride);
+    let twist=f(0.051)*sine(f(TURN as f32)*s.phase);
+    let head=v(twist,f(0.237)+rise,z);
+    c.oval(C_FACE,head,vec3(9.72,7.52,9.24));
+    c.oval(C_HAIR,add(head,vec3(0.0,0.068,-0.041)),vec3(8.92,10.67,9.31));
+    c.oval(C_VISOR,add(head,vec3(0.0,0.018,0.062)),vec3(9.62,34.87,17.63));
+    c.oval(C_HELMET,add(head,vec3(0.0,0.115,-0.01)),vec3(8.22,12.7,7.64));
+    c.block(C_SAFETY,add(head,vec3(0.0,0.103,0.047)),vec3(0.121,0.013,0.143));
+    c.oval(C_COLLAR,v(f(0.0),f(0.079)+rise,z),vec3(8.43,11.17,7.3));
+    c.oval(C_SUIT,v(f(0.0),f(-0.221)+rise,z),vec3(4.48,2.77,6.81));
+    c.block(C_TRIM,v(f(0.0),f(-0.403)+rise,z+f(0.018)),vec3(0.183,0.04,0.144));
+    c.block(C_COLLAR,v(f(0.0),f(-0.118)+rise,z+f(0.117)),vec3(0.092,0.101,0.037));
+    c.block(C_SCREEN,v(f(0.0),f(-0.115)+rise,z+f(0.157)),vec3(0.071,0.054,0.006));
+    c.block(C_SAFETY,v(f(0.0),f(-0.267)+rise,z+f(0.072)),vec3(0.197,0.049,0.077));
+    for side in [-1.0f32,1.0] {
+        let leg=f(side)*stride;
+        let step=f(0.213)*leg;
+        let lift=f(0.08)*hi(f(0.0),leg);
+        c.oval(C_SOLE,v(f(0.112*side),f(-0.692)+f(0.42)*rise,z+f(0.34)*step),vec3(10.0,3.31,8.44));
+        c.oval(C_SUIT,v(f(0.109*side),f(-1.047)+f(0.5)*lift,z+f(0.75)*step),vec3(12.78,3.68,8.96));
+        c.oval(C_SOLE,v(f(0.109*side),f(-1.282)+lift,z+step+f(0.046)),vec3(12.81,13.4,6.75));
+        c.oval(C_CLOTH,v(f(0.244*side),f(-0.196)+rise,z-f(0.37)*step),vec3(12.93,4.17,9.94));
+        c.oval(C_CLOTH,v(f(0.273*side),f(-0.457)+rise,z-f(0.77)*step),vec3(14.86,5.49,9.47));
+        c.oval(C_FACE,v(f(0.27*side),f(-0.66)+rise,z-step),vec3(15.71,12.41,13.29));
+    }
+}
+
+fn pressure_room(s:&Surface,span:F,direct:F,view:F,enabled:F,m:&mut Coating,key:V,seconds:f64)->V {
+    let u=s.coordinates.y;
+    let vertical= -s.coordinates.x;
+    let d=v(s.incident.y,-s.incident.x,s.incident.z.abs());
+    let glide=scale(d,f(1.0)/hi(f(0.15),d.z));
+    let footprint=hi(f(0.00041),span);
+    let sx=footprint*root(f(1.0)+sq(glide.x));
+    let sy=footprint*root(f(1.0)+sq(glide.y));
+    let column=(u/f(BAY_X)).floor();
+    let floor=(vertical/f(BAY_Y)).floor();
+    let x=u-(column+f(0.5))*f(BAY_X);
+    let y=vertical-(floor+f(0.5))*f(BAY_Y);
+    let site=s.origin;
+    let code=site*f(37.0)+column;
+    let phase=ink(code+f(17.0),floor);
+    let role=ink(code,floor+f(31.0));
+    let duty=f(0.033)+f(0.95)*smooth(0.36,0.672,ink(code-f(133.0),floor+f(19.0)));
+    let warm=blend(vec3(1.46,0.812,0.369),vec3(0.621,0.861,1.231),smooth(0.31,0.81,role));
+    let width=hi(sx,sy);
+    let mut opening_x=f(0.0);
+    let mut opening_y=f(0.0);
+    let left=hi(f(-1.988),f(-2.041)-f(0.26)*glide.x);
+    let right=lo(f(1.988),f(2.041)-f(0.26)*glide.x);
+    let low=hi(f(-0.973),f(-1.020)-f(0.26)*glide.y);
+    let high=lo(f(1.201),f(1.248)-f(0.26)*glide.y);
+    let near=f(1.0)-smooth(0.049,0.184,width);
+    let far=smooth(0.72,4.1,width);
+    let local=width.simd_lt(f(0.689))|enabled.simd_lt(f(0.5));
+    let mut clear_x=f(0.0);
+    let mut clear_y=f(0.0);
+    if local.any() {
+        opening_x=bar(x,sx,1.988);
+        opening_y=bar(y-f(0.114),sy,1.087);
+        clear_x=sat((lo(right,x+f(0.5)*sx)-hi(left,x-f(0.5)*sx))/sx-bar(x,sx,0.033));
+        clear_y=sat((lo(high,y+f(0.5)*sy)-hi(low,y-f(0.5)*sy))/sy-bar(y-f(0.631),sy,0.029));
+    }
+    if (width.simd_gt(f(0.688))&enabled.simd_gt(f(0.5))).any() {
+        opening_x=local.select(opening_x,repeat(u-f(0.5*BAY_X),sx,BAY_X,1.988));
+        opening_y=local.select(opening_y,repeat(vertical-f(0.5*BAY_Y)-f(0.114),sy,BAY_Y,1.087));
+        clear_x=local.select(clear_x,aperture(u-f(0.5*BAY_X),sx,BAY_X,left,right,-0.033,0.033));
+        clear_y=local.select(clear_y,aperture(vertical-f(0.5*BAY_Y),sy,BAY_Y,low,high,0.602,0.66));
+    }
+    let glass=clear_x*clear_y;
+    let blind=repeat(vertical+f(0.029),sy,0.124,0.019);
+    let shutter=f(0.66)*mix(smooth(0.37,0.8,phase)*(f(1.0)-duty*f(0.996)),f(0.188),far)*blind;
+    let mut interior=gray(f(0.0));
+    if (glass*enabled*near).simd_gt(f(0.0)).any() {
+        let front=v(x,y,f(0.0));
+        let z=f(0.0);
+        let mut bay=Bay{site,footprint,sx,sy,duty,phase,role,front,d,iv:gray(z),t:z,kind:z,n:gray(z)};
+        interior=bay.interior(warm,direct,key,seconds);
+    }
+    if (glass*enabled*(f(1.0)-near)).simd_gt(f(0.0)).any() {
+        let lamp=blend(scale(warm,duty),vec3(0.528,0.417,0.4),far);
+        let mean=transfer(glide,lamp,direct);
+        interior=select(near.simd_lt(f(1.0)),blend(mean,interior,near),interior);
+    }
+    let strip=repeat(vertical+f(0.063),sy,BAY_Y,0.034);
+    let contour_x=repeat(u-f(0.5*BAY_X),sx,BAY_X,2.053);
+    let contour_y=repeat(vertical-f(0.5*BAY_Y)-f(0.114),sy,BAY_Y,1.15);
+    let rebate=sat(contour_x*contour_y-opening_x*opening_y);
+    let channel=repeat(vertical+f(0.168),sy,BAY_Y,0.079);
+    let gasket=repeat(vertical+f(0.581),sy,BAY_Y,0.018);
+    let anchors=repeat(u+f(0.016),sx,BAY_X/8.0,0.013)*channel;
+    let seam=repeat(u,sx,BAY_X,0.036);
+    let seal=blend(vec3(0.381,0.412,0.45),vec3(0.278,0.301,0.337),smooth(0.634,0.938,phase));
+    let wall=scale(seal,hi(f(0.074),f(1.0)-f(0.53)*seam-f(0.24)*strip-f(0.18)*channel
+                                      -f(0.214)*anchors-f(0.52)*gasket));
+    let trim=vec3(0.083,0.097,0.129);
+    let pane=blend(trim,vec3(0.022,0.041,0.058),glass/hi(f(0.00001),opening_x*opening_y));
+    let pane=blend(pane,vec3(0.531,0.57,0.597),shutter*glass);
+    let cover=sub(blend(wall,pane,opening_x*opening_y),scale(wall,f(0.764)*rebate));
+    m.paint=blend(m.paint,cover,enabled);
+    m.rough=mix(m.rough,f(0.458)-f(0.31)*glass+f(0.19)*seam,enabled);
+    m.metal=mix(m.metal,f(0.528)-f(0.401)*glass,enabled);
+    let angular=f(0.763)*(f(1.0)-fifth(f(1.0)-view));
+    mask(scale(interior,angular*glass*(f(1.0)-shutter)),enabled.simd_gt(f(0.5)))
+}
+
+impl Bay {
+    fn occupant(&self,p:V,w:F,chair:F,pose:Pose,paint:V)->V {
+        let color=blend(vec3(0.109,0.349,0.38),vec3(0.832,0.483,0.109),smooth(0.256,0.336,self.phase));
+        let cloth=blend(vec3(0.076,0.108,0.131),color,smooth(-0.779,-0.674,p.y));
+        let band=bar(p.x-chair-f(0.069)*pose.yaw+f(0.127),w,0.014)*bar(p.y+f(0.661),w,0.113);
+        let lock=bar((p.x-chair-f(0.069)*pose.yaw).abs()-f(0.082),w,0.011);
+        let coat=add(blend(cloth,vec3(0.049,0.078,0.098),lock),scale(vec3(0.361,0.431,0.413),band));
+        let paint=select(is(self.kind,COAT),coat,paint);
+        let mut skin=blend(vec3(0.136,0.064,0.041),vec3(0.628,0.32,0.187),self.phase);
+        let hair=blend(vec3(0.036,0.023,0.019),vec3(0.361,0.219,0.118),smooth(0.247,0.433,self.role));
+        let paint=select(is(self.kind,HAIR),hair,paint);
+        let face=is(self.kind,PERSON)&w.simd_lt(f(0.061))&p.y.simd_gt(f(-0.481));
+        if face.any() {
+            let hy=p.y+f(0.352)-pose.height;
+            let hz=p.z-f(1.693)+f(0.061)*pose.focus;
+            let hx=p.x-chair-f(0.112)*pose.yaw+hz*pose.yaw;
+            let x=hx.abs()-f(0.033);
+            let y=hy-f(0.007)+f(0.009)*pose.focus-f(0.139)*x;
+            let almond=sat(f(1.0)-sq(x*f(64.0)));
+            let lid=bar(y-f(0.005)*(f(1.0)-pose.blink)*almond,w,0.0018)*bar(x,w,0.016);
+            let eyes=bar(y,w,0.0054)*bar(x,w,0.016)*almond*(f(1.0)-pose.blink);
+            let pupil=bar((hx-f(0.008)*pose.yaw).abs()-f(0.033),w,0.006);
+            let brow=bar(hy-f(0.031)+f(12.0)*sq(x)+f(0.041)*x,w,0.0041)*bar(x,w,0.021);
+            let lip=bar(hy+f(0.054)-f(7.0)*sq(hx),w,0.0044)*bar(hx,w,0.024);
+            let socket=bar(y,w,0.016)*bar(x,w,0.023);
+            let mut face_paint=scale(skin,f(1.0)-f(0.198)*socket+f(0.117)*sat(f(0.5)+self.n.y));
+            face_paint=blend(face_paint,vec3(0.676,0.714,0.644),eyes*(f(1.0)-pupil));
+            face_paint=blend(face_paint,vec3(0.015,0.014,0.012),hi(f(0.823)*lid,eyes*pupil));
+            face_paint=blend(face_paint,hair,brow);
+            face_paint=blend(face_paint,mul(skin,vec3(0.893,0.483,0.411)),lip);
+            skin=select(face,blend(skin,face_paint,smooth(0.061,0.019,w)*smooth(-0.019,-0.065,hz)),skin);
+        }
+        select(is(self.kind,PERSON),skin,paint)
+    }
+    fn albedo(&self,p:V,w:F,chair:F,orientation:F,sleeping:F,pose:Pose)->(V,F) {
+        let kind=self.kind;
+        let roof=self.n.y.abs().simd_gt(f(0.5));
+        let u=roof.select(p.x,self.n.x.abs().simd_gt(f(0.5)).select(p.z,p.x));
+        let vertical=roof.select(p.z,p.y);
+        let divisions=repeat(u,w,0.617,0.008);
+        let gap=repeat(vertical,w,0.428,0.019);
+        let mut albedo=scale(vec3(0.445,0.479,0.46),f(1.0)-f(0.26)*divisions);
+        albedo=select(is(kind,CEILING),vec3(0.7,0.712,0.748),albedo);
+        albedo=select(is(kind,STEEL),vec3(0.093,0.122,0.149),albedo);
+        let grain=f(1.0)-f(0.21)*repeat(u,w,0.132,0.003);
+        albedo=select(is(kind,FLOOR)|is(kind,DESK),scale(vec3(0.403,0.22,0.114),grain),albedo);
+        albedo=select(is(kind,SEAT),blend(vec3(0.103,0.162,0.228),vec3(0.418,0.168,0.072),self.phase),albedo);
+        albedo=select(is(kind,BUNK),scale(vec3(0.745,0.688,0.61),f(0.52)+f(0.48)*sleeping),albedo);
+        let tint=sat(f(0.5)+(vertical-f(0.112)+f(0.195)*oscillation(f(0.85)*u+self.phase)
+                              +f(0.187)*oscillation(f(0.37)*u+self.phase))/w);
+        albedo=select(is(kind,PAINTING),blend(vec3(0.114,0.201,0.226),vec3(0.748,0.386,0.136),tint),albedo);
+        albedo=select(is(kind,GLASS),vec3(0.141,0.229,0.24),albedo);
+        if (is(kind,COAT)|is(kind,HAIR)|is(kind,PERSON)).any() { albedo=self.occupant(p,w,chair,pose,albedo); }
+        let shaft=repeat(u-f(0.659)*orientation,w,1.264,0.005);
+        let handle=bar(p.y+f(0.547),w,0.031)*bar(p.x-f(1.331)*orientation,w,0.088);
+        let finish=blend(vec3(0.244,0.263,0.278),vec3(0.589,0.469,0.171),handle);
+        albedo=select(is(kind,DOOR),scale(finish,f(0.98)-f(0.72)*shaft),albedo);
+        let row=((vertical+f(0.012))*f(2.336)).floor();
+        let gid=(u*f(13.0)).floor();
+        let fill=ink(gid+f(33.0)*self.phase,row);
+        let cover=smooth(0.153,0.537,fill);
+        let books=blend(vec3(0.509,0.114,0.049),vec3(0.059,0.215,0.265),cover);
+        let books=blend(books,vec3(0.491,0.397,0.264),smooth(0.701,0.856,fill));
+        let volume=repeat(u,w,0.076923,0.0027);
+        let crack=hi(volume,gap);
+        let spine=repeat(vertical-f(0.053)*fill,w,0.428,0.011);
+        let boards=repeat(vertical-f(0.058),w,0.428,0.061);
+        let shelf=blend(books,vec3(0.772,0.55,0.34),spine*f(0.52));
+        let shelf=blend(shelf,vec3(0.093,0.082,0.067),sat(crack+f(0.38)*boards));
+        albedo=select(is(kind,SHELF),shelf,albedo);
+        let stem=repeat(u+vertical*f(0.45),w,0.077,0.004);
+        let leaf=blend(vec3(0.029,0.105,0.033),vec3(0.161,0.417,0.087),stem*f(0.238)+f(0.389)+f(0.23)*self.n.y);
+        (select(is(kind,LEAF),leaf,albedo),vertical)
+    }
+    #[inline(always)]
+    fn panel(&self,at:V,x:f32,y:f32)->F {
+        let lane=at.z*self.iv.z;
+        let rel=sub(add(self.front,scale(self.d,lane)),at);
+        let widen=f(1.43)*(f(1.0)+lane*f(0.00094)/self.footprint);
+        keep(bar(rel.x,self.sx*widen,x)*bar(rel.y,self.sy*widen,y),lane.simd_lt(self.t))
+    }
+    fn interior(&mut self,warm:V,direct:F,key:V,seconds:f64)->V {
+        let d=self.d;
+        self.iv=v(inverse(d.x),inverse(d.y),f(1.0)/hi(f(0.001),d.z));
+        let depth=f(4.21)+self.phase*f(0.93);
+        let x=(signed_one(d.x)*f(2.31)-self.front.x)*self.iv.x;
+        let y=(signed_one(d.y)*f(1.61)-self.front.y)*self.iv.y;
+        let z=depth*self.iv.z;
+        self.t=lo(x,lo(y,z));
+        let lateral=x.simd_lt(lo(y,z));
+        let vertical=y.simd_lt(lo(x,z));
+        let surface=d.y.simd_gt(f(0.0)).select(f(CEILING as f32),f(FLOOR as f32));
+        self.kind=lateral.select(f(PANEL as f32),vertical.select(surface,f(BACK as f32)));
+        self.n=select(lateral,v(-signed_one(d.x),f(0.0),f(0.0)),
+                      select(vertical,v(f(0.0),-signed_one(d.y),f(0.0)),vec3(0.0,0.0,-1.0)));
+        let orientation=self.phase.simd_lt(f(0.5)).select(f(-1.0),f(1.0));
+        let study=f(1.0)-smooth(0.294,0.301,self.role);
+        let sleeping=smooth(0.301,0.312,self.role)*(f(1.0)-smooth(0.601,0.621,self.role));
+        let garden=smooth(0.722,0.731,self.role);
+        let desk= -orientation*f(0.716);
+        let chair=desk+orientation*f(0.065);
+        let pose=self.surfaces(depth,orientation,study,sleeping,garden,desk,chair,seconds);
+        let p=add(self.front,scale(self.d,self.t));
+        let w=hi(f(0.001),self.footprint+f(0.00094)*self.t);
+        let (albedo,vertical)=self.albedo(p,w,chair,orientation,sleeping,pose);
+        let n=self.n;
+        let wall=sub(v(f(0.219)*orientation,lo(f(0.861),hi(f(-0.782),p.y)),depth-f(0.224)),p);
+        let dist=hi(f(0.086),dot(wall,wall));
+        let wash=sat(dot(n,wall)/root(dist))/(f(1.0)+f(2.031)*dist);
+        let display=sub(v(desk,f(-0.531),f(1.255)),p);
+        let panel_distance=hi(f(0.009),dot(display,display));
+        let screen=sat(-display.z*f(2.88))*sat(dot(n,display)/root(panel_distance))/(f(1.0)+f(5.52)*panel_distance);
+        let source=sub(v(f(0.366)*orientation+hi(f(-1.22),lo(f(1.22),p.x)),f(1.396),depth-f(0.98)),p);
+        let range=hi(f(0.18),dot(source,source));
+        let lambert=sat(dot(n,source)/root(range));
+        let low=smooth(-0.733,-0.939,p.y)*sat((f(1.788)-p.z)*f(4.67));
+        let shield=f(1.0)-f(0.93)*low;
+        let upper=sat((-p.x*orientation-f(1.339))*f(4.61))*smooth(0.437,0.08,p.y)*sat((p.z-f(2.191))*f(2.8));
+        let join=lo(f(2.313)-p.x.abs()+n.x.abs(),f(1.613)-p.y.abs()+n.y.abs());
+        let edge=lo(join,depth-p.z+n.z.abs());
+        let crease=f(0.59)+f(0.41)*smooth(0.0,0.207,edge);
+        let foot=sat(f(1.0)-((p.y+f(0.789))*f(10.33)).abs());
+        let under=foot*sat(f(1.0)-f(2.84)*(p.x-desk).abs())*sat(f(1.0)-f(3.68)*(p.z-f(1.184)).abs());
+        let plant=foot*sat(f(1.0)-f(3.22)*(p.x-orientation*f(1.442)).abs())*sat(f(1.0)-f(3.16)*(p.z-f(0.941)).abs());
+        let crease=crease*(f(1.0)-f(0.78)*sat(under+plant));
+        let mut fill=f(0.0);
+        if direct.simd_gt(f(0.0)).any() {
+            let sun=lamp_ray(self.site,key,seconds);
+            fill=direct*daytime(p,sun,w,n)/hi(f(0.21),-sun.z);
+        }
+        let lamps=f(0.096)+f(0.45)*lambert/(f(1.0)+f(0.311)*range)+f(0.29)*wash;
+        let lamps=lamps*(f(1.0)-f(0.82)*upper)+f(0.15)*upper*sat(f(0.28)+n.y);
+        let energy=add(add(vec3(0.022,0.032,0.049),scale(warm,self.duty*lamps)),
+                       scale(vec3(0.031,0.194,0.252),screen*self.duty));
+        let linear=scale(mul(albedo,add(scale(energy,shield),scale(vec3(0.34,0.33,0.281),fill))),crease);
+        let device=repeat(vertical,w,0.021,0.005);
+        let rear=smooth(0.109,0.121,(p.x-desk).abs());
+        let louver=blend(vec3(0.042,0.052,0.061),vec3(0.158,0.169,0.173),f(0.73)+f(0.22)*device);
+        let dial=bar(p.y+f(0.604),w,0.004)*bar(p.x-desk+f(0.211),w,0.008);
+        let control=add(scale(mul(louver,energy),f(0.47)+f(0.485)*rear),
+                        scale(scale(vec3(0.127,0.692,0.824),dial),self.duty));
+        let linear=select(is(self.kind,CONSOLE),control,linear);
+        let sconce=self.panel(v(f(0.219)*orientation,f(0.039),depth-f(0.189)),0.041,0.811);
+        let dome=self.panel(v(f(0.23)*orientation,f(1.495),depth-f(0.801)),1.54,0.063);
+        let reading=self.panel(v(f(-1.51)*orientation,f(0.368)+f(0.136)*study,f(2.623)),0.168,0.031);
+        blend(linear,scale(warm,f(0.836)*self.duty),sat(sconce+dome+reading))
+    }
+}
+
+const BACK:i32=0;
+const PANEL:i32=1;
+const FLOOR:i32=2;
+const CEILING:i32=3;
+const CONSOLE:i32=4;
+const STEEL:i32=5;
+const DESK:i32=6;
+const SHELF:i32=7;
+const LEAF:i32=8;
+const BUNK:i32=10;
+const GLASS:i32=11;
+const RAIL:i32=12;
+const SEAT:i32=13;
+const PAINTING:i32=14;
+const COAT:i32=15;
+const PERSON:i32=16;
+const HAIR:i32=17;
+const DOOR:i32=18;
+
+#[inline(always)]
+fn unit_vector(p:V)->V { scale(p,f(1.0)/root(hi(f(1.0e-9),dot(p,p)))) }
+#[inline(always)]
+fn abs_vec(p:V)->V { v(p.x.abs(),p.y.abs(),p.z.abs()) }
+#[inline(always)]
+fn inverse(x:F)->F { f(1.0)/(signed_one(x)*hi(f(0.00001),x.abs())) }
+
+struct Bay {
+    site:F,footprint:F,sx:F,sy:F,duty:F,phase:F,role:F,
+    front:V,d:V,iv:V,t:F,kind:F,n:V,
+}
+
+#[derive(Clone,Copy)]
+struct Pose { yaw:F,height:F,focus:F,blink:F }
+
+impl Bay {
+    fn oval(&mut self,material:i32,center:V,inv:V,lean:F) {
+        let q=sub(self.front,center);
+        let d=self.d;
+        let p=mul(v(q.x+q.y*lean,q.y,q.z),inv);
+        let w=mul(v(d.x+d.y*lean,d.y,d.z),inv);
+        let a=dot(w,w);
+        let b=dot(p,w);
+        let c=dot(p,p)-f(1.0);
+        let disc=b*b-a*c;
+        let near=(-b-root(hi(f(0.0),disc)))/hi(a,f(0.0001));
+        let take=disc.simd_gt(f(0.0))&near.simd_gt(f(0.001))&near.simd_lt(self.t);
+        if !take.any() { return; }
+        let n=mul(add(p,scale(w,near)),inv);
+        self.n=select(take,unit_vector(v(n.x,n.y+n.x*lean,n.z)),self.n);
+        self.t=take.select(near,self.t);
+        self.kind=take.select(f(material as f32),self.kind);
+    }
+    fn limb(&mut self,material:i32,start:V,stop:V,radius:f32) {
+        let axis=sub(stop,start);
+        let length=hi(f(0.00001),dot(axis,axis));
+        let axial=f(1.0)/sq(f(0.5)*root(length)+f(radius*0.68));
+        let radial=f(1.0/(radius*radius));
+        let w=scale(axis,(axial-radial)/length);
+        let p=sub(self.front,scale(add(start,stop),f(0.5)));
+        let u=add(scale(self.d,radial),scale(w,dot(axis,self.d)));
+        let normal=add(scale(p,radial),scale(w,dot(axis,p)));
+        let a=dot(u,self.d);
+        let b=dot(p,u);
+        let c=dot(p,normal)-f(1.0);
+        let disc=b*b-a*c;
+        let near=(-b-root(hi(f(0.0),disc)))/hi(a,f(0.0001));
+        let take=disc.simd_gt(f(0.0))&near.simd_gt(f(0.001))&near.simd_lt(self.t);
+        if !take.any() { return; }
+        self.n=select(take,unit_vector(add(normal,scale(u,near))),self.n);
+        self.t=take.select(near,self.t);
+        self.kind=take.select(f(material as f32),self.kind);
+    }
+    fn block(&mut self,material:i32,center:V,extents:V) {
+        let a=mul(sub(center,self.front),self.iv);
+        let b=mul(abs_vec(self.iv),extents);
+        let first=sub(a,b);
+        let last=add(a,b);
+        let near=hi(first.x,hi(first.y,first.z));
+        let take=near.simd_gt(f(0.001))&near.simd_lt(self.t)&near.simd_lt(lo(last.x,lo(last.y,last.z)));
+        if !take.any() { return; }
+        let n=select(first.x.simd_gt(hi(first.y,first.z)),v(-signed_one(self.d.x),f(0.0),f(0.0)),
+                     select(first.y.simd_gt(first.z),v(f(0.0),-signed_one(self.d.y),f(0.0)),vec3(0.0,0.0,-1.0)));
+        self.n=select(take,n,self.n);
+        self.t=take.select(near,self.t);
+        self.kind=take.select(f(material as f32),self.kind);
+    }
+    fn resident(&mut self,seconds:f64,chair:F,desk:F,orientation:F)->Pose {
+        let center=mul(sub(v(chair,f(-0.862),f(1.623)),self.front),self.iv);
+        let extent=mul(abs_vec(self.iv),vec3(0.464,0.758,0.486));
+        let a=sub(center,extent);
+        let b=add(center,extent);
+        let resident=self.duty.simd_gt(f(0.63))&self.role.simd_lt(f(0.45))
+            &hi(a.x,hi(a.y,a.z)).simd_lt(lo(self.t,lo(b.x,lo(b.y,b.z))));
+        let z=f(0.0);
+        if !resident.any() { return Pose{yaw:z,height:z,focus:z,blink:z}; }
+        let time=f(((seconds%44.0)/44.0) as f32);
+        let offset=resident.select(z,f(7.0));
+        let focus=smooth(0.184,0.744,oscillation(f(5.0)*time+self.phase));
+        let yaw=f(0.33)*oscillation(time+self.phase)+f(0.112)*oscillation(f(3.0)*time+self.phase)
+                    -f(0.161)*orientation*focus;
+        let height=f(0.012)*oscillation(f(11.0)*time+self.role)-f(0.032)*focus;
+        let blink=sat(f(1.0)-f(44.0)*(frac(time*f(13.0)+self.phase)-f(0.5)).abs());
+        let cx=chair+f(0.069)*yaw+offset;
+        let lean=f(1.761)-f(0.061)*focus;
+        let head=v(cx+yaw*f(0.043),f(-0.352)+height,lean-f(0.068));
+        self.oval(COAT,v(cx,f(-0.859),f(1.805)),vec3(5.33,3.291,7.09),f(-0.093)*yaw);
+        self.oval(COAT,v(cx,f(-0.674)+f(0.41)*height,lean),vec3(4.309,6.181,7.36),f(-0.061)*yaw);
+        self.oval(PERSON,head,vec3(11.77,8.24,9.446),z);
+        self.oval(HAIR,add(head,v(f(-0.04)*yaw,f(0.053),f(0.036))),vec3(10.72,10.945,10.214),z);
+        self.oval(PERSON,add(head,v(f(0.104)*yaw,f(-0.019),f(-0.099))),vec3(71.0,32.02,61.76),z);
+        self.oval(PERSON,add(head,vec3(0.0,-0.149,0.051)),vec3(17.11,7.833,15.77),z);
+        for q in [-1.0f32,1.0] {
+            let beat=oscillation(time*f(if q<0.0 {92.0} else {89.0})+self.role);
+            let reach=oscillation(time*f(if q<0.0 {24.0} else {21.0})+f(q)*self.role);
+            let shoulder=v(cx+f(q*0.196),f(-0.648)+f(0.42)*height,lean);
+            let elbow=v(cx+f(0.226*q),f(-0.862)-f(0.009)*focus,f(1.754)+f(0.012)*reach);
+            let hand=v(desk+offset+f(q)*(f(0.139)+f(0.028)*reach),f(-0.722)+f(0.016)*beat,
+                        f(1.409)+f(0.034)*focus+f(0.013)*reach);
+            let wrist=add(hand,vec3(0.036*q,0.006,0.079));
+            self.limb(COAT,shoulder,elbow,0.072);
+            self.limb(COAT,elbow,wrist,0.054);
+            self.oval(COAT,elbow,vec3(16.1,16.3,16.7),z);
+            self.oval(PERSON,hand,vec3(20.64,31.61,10.58),z);
+            self.oval(HAIR,add(head,v(f(q*0.082),f(0.018),f(0.036*q)*yaw)),vec3(76.0,18.79,19.86),z);
+            let knee=v(chair+offset+f(q*0.117),f(-1.021),f(1.397));
+            self.limb(SEAT,v(chair+offset+f(q*0.099),f(-1.01),f(1.811)),knee,0.099);
+            self.limb(SEAT,knee,add(knee,vec3(0.016*q,-0.471,-0.057)),0.068);
+            self.oval(STEEL,add(knee,vec3(0.016*q,-0.512,-0.096)),vec3(15.94,13.707,6.88),z);
+        }
+        Pose{yaw,height,focus,blink}
+    }
+    fn surfaces(&mut self,depth:F,orientation:F,study:F,sleeping:F,garden:F,desk:F,chair:F,seconds:f64)->Pose {
+        let z=f(0.0);
+        let side=orientation*f(1.854);
+        self.block(STEEL,v(side,f(-0.11),f(3.54)),vec3(0.415,1.52,0.513));
+        self.block(SHELF,v(side,f(-0.24),f(2.966)),vec3(0.375,1.343,0.081));
+        self.block(DESK,v(orientation*f(0.32),f(-0.827),f(1.16)),vec3(1.713,0.046,0.472));
+        self.block(PANEL,v(orientation*f(1.601),f(-1.23),f(1.16)),vec3(0.261,0.407,0.431));
+        self.block(STEEL,v(-orientation*f(1.18),f(-1.217),f(1.18)),vec3(0.033,0.409,0.369));
+        self.block(STEEL,v(chair,f(-1.338),f(1.81)),vec3(0.065,0.27,0.098));
+        self.block(SEAT,v(chair,f(-1.172),f(1.81)),vec3(0.281,0.062,0.288));
+        self.oval(SEAT,v(chair,f(-0.852),f(2.033)),vec3(3.84,1.949,11.23),z);
+        self.block(STEEL,v(desk,f(-0.531),f(1.169)),vec3(0.254,0.202,0.036));
+        self.block(CONSOLE,v(desk,f(-0.531),f(1.127)),vec3(0.241,0.188,0.006));
+        self.block(RAIL,v(desk,f(-0.72),f(1.175)),vec3(0.052,0.129,0.053));
+        let pose=self.resident(seconds,chair,desk,orientation);
+        self.block(BUNK,v(-side,f(-1.296)+f(0.113)*sleeping,f(3.16)),vec3(0.493,0.319,1.163));
+        self.oval(BUNK,v(-side,f(-0.963)+f(0.115)*sleeping,f(3.91)),vec3(2.311,7.36,3.723),z);
+        self.block(GLASS,v(-side,f(0.411)+f(0.136)*study,f(3.48)),vec3(0.412,0.041,1.103));
+        self.block(STEEL,v(f(0.909)*orientation,f(-0.422),depth-f(0.037)),vec3(0.599,1.2,0.067));
+        self.block(DOOR,v(f(0.909)*orientation,f(-0.445),depth-f(0.104)),vec3(0.562,1.166,0.054));
+        self.block(GLASS,v(f(0.912)*orientation,f(0.172),depth-f(0.161)),vec3(0.224,0.243,0.023));
+        self.block(STEEL,v(f(-0.626)*orientation,f(0.207),depth-f(0.048)),vec3(0.771,0.561,0.076));
+        self.block(PAINTING,v(f(-0.626)*orientation,f(0.209),depth-f(0.116)),vec3(0.731,0.521,0.029));
+        self.oval(STEEL,v(orientation*f(1.442),f(-0.676),f(0.921)),vec3(5.327,7.029,7.75),z);
+        for q in [-1.0f32,1.0] {
+            self.oval(LEAF,v(orientation*f(1.44)+f(0.09*q),f(-0.466),f(0.914+0.023*q)),
+                      vec3(14.728,5.211+1.611*q,10.87),f(-0.672*q));
+            self.oval(LEAF,v(orientation*f(1.516)+f(0.22*q),f(-0.504),f(0.953)),
+                      vec3(15.73,12.7,13.8),f(-1.833*q));
+        }
+        self.block(STEEL,v(z,f(-2.14)+garden*f(0.748),f(2.611)),vec3(1.36,0.42,0.611));
+        if garden.simd_gt(f(0.001)).any() {
+            for q in [-0.83f32,-0.3,0.21,0.796] {
+                self.oval(LEAF,v(f(q),f(-2.71)+garden*f(1.901+0.151*q),f(2.725)),vec3(4.62,1.81-0.511*q,5.14),f(q*0.52));
+                self.oval(LEAF,v(f(q+0.11),f(-2.44)+garden*f(1.559-0.371*q),f(2.27)),vec3(4.83,2.38+0.533*q,6.41),f(-0.448));
+            }
+        }
+        pose
+    }
+}
+
+// Original 33 x 17 deterministic WheelBay angular transfer coefficients.
+// Each word stores projected sky, direct and work light in ten-bit fields.
+const TRANSFER:[u32;561]=[
+    0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00010,0x00a00012,0x00d00017,0x01300025,
+    0x00a02010,0x00a01c10,0x00a01c10,0x00a01c10,0x00a01c10,0x00a01c10,0x00a01410,0x00a01410,0x00a01010,0x00a00c11,0x00b01412,0x00c01415,0x00e01019,0x01100420,0x0160142b,0x01f0103f,0x03200466,
+    0x0171b026,0x0171b026,0x0171ac26,0x0161a425,0x01619c25,0x01619825,0x01619025,0x01618825,0x01717827,0x01817429,0x0191642c,0x01c16831,0x01f14838,0x02413c43,0x02b10c53,0x0380e86f,0x053040aa,
+    0x02836c42,0x02836841,0x02836041,0x02735441,0x02734440,0x02734040,0x02733441,0x02832443,0x02a31446,0x02b3044a,0x02d2e84e,0x0312dc56,0x0342b05f,0x03a2986d,0x04424c83,0x0531f8a6,0x073090ea,
+    0x03646857,0x03545856,0x03544456,0x03543855,0x03443055,0x03442855,0x03642858,0x0374145b,0x0394005e,0x03b3e864,0x03e3e06a,0x0423b074,0x04738880,0x04d36091,0x058340aa,0x06c2c0d7,0x08b0dd19,
+    0x0474e86e,0x0474cc6e,0x0464b06e,0x0464ac6d,0x0454a46d,0x04649c6e,0x04749071,0x04848475,0x04a48079,0x04c47880,0x05045889,0x05643c96,0x05b418a3,0x0623e4b7,0x06f3ccd7,0x08433d04,0x09c1053a,
+    0x05a5d087,0x0595cc87,0x0595c887,0x0595a887,0x05958087,0x05a56089,0x05a54c8d,0x05c56c93,0x05e5609a,0x062530a3,0x066508af,0x06d4f8be,0x0734d4ce,0x079494e0,0x085464ff,0x0953ad26,0x0a812151,
+    0x06b6b89d,0x06b6bc9d,0x06b6c09d,0x06b6909e,0x06c65ca0,0x06c63ca3,0x06d644a8,0x06f654af,0x072624b8,0x0755e4c3,0x07b5b8d2,0x084598e5,0x08a574f6,0x08f53105,0x0974e51f,0x0a33fd3f,0x0b212962,
+    0x07f774b2,0x07e760b2,0x07d74cb2,0x07e734b5,0x07f718b8,0x07f700bc,0x07f710c2,0x0816e4cb,0x0846a4d5,0x087678e2,0x08d644f3,0x09960d0a,0x09e5f517,0x0a05bd22,0x0a654139,0x0af43553,0x0b913570,
+    0x09489cce,0x09486cce,0x093838ce,0x093828d1,0x09481cd4,0x0937e0d8,0x0927bcde,0x092758e8,0x094718f5,0x0986f102,0x09e6c513,0x0ab6892a,0x0b167934,0x0af6353b,0x0b25914e,0x0b844d63,0x0bf1457a,
+    0x0a9aecf4,0x0a8aacf3,0x0a8a64f3,0x0a8a1cf4,0x0a99ccf7,0x0a7954fa,0x0a08f4fd,0x09d84106,0x0a07d512,0x0a478d1d,0x0ab75d2e,0x0ba71544,0x0c16f14c,0x0bc6794e,0x0bd5d95f,0x0bf45570,0x0c414d83,
+    0x0c6b9d0e,0x0c3b610e,0x0c0b210d,0x0c4acd0e,0x0c9a7111,0x0c59ed12,0x0b297916,0x0a48f51d,0x0a585125,0x0aa7e92f,0x0b57a541,0x0c776959,0x0ce7355f,0x0c76cd5f,0x0c55e56c,0x0c54757a,0x0c81598a,
+    0x0e0b7d11,0x0dfb290f,0x0ddac50e,0x0e1ab511,0x0e5aad15,0x0e0a4d19,0x0c29bd1c,0x0ad91d25,0x0ae8912f,0x0b27fd39,0x0c47f94d,0x0d47bd67,0x0d97756e,0x0d16f16d,0x0cc5f177,0x0ca48d83,0x0cb15991,
+    0x101b1d10,0x100ab90f,0x0fea490f,0x103a2d12,0x109a1517,0x1049fd1a,0x0de98d1f,0x0bb90528,0x0c586d35,0x0ca8193f,0x0d082957,0x0e17c573,0x0e57697b,0x0d96e579,0x0d25f181,0x0ce4998b,0x0ce16596,
+    0x11cab117,0x11fa7116,0x122a2915,0x129a2119,0x130a191f,0x1299bd23,0x0fe97d28,0x0db92d32,0x0d78b540,0x0db8254a,0x0e484163,0x0f17ed81,0x0f077988,0x0e270d86,0x0d95f98c,0x0d449194,0x0d21699d,
+    0x145a7d23,0x14ba5920,0x151a311d,0x14ea2123,0x149a0d2a,0x1459d530,0x11c9d936,0x0ee9313f,0x0ec8b94d,0x0ea83156,0x0f484d71,0x1007e98f,0x0fa77194,0x0ea6f991,0x0df5ed96,0x0d84759c,0x0d615da4,
+    0x177b2130,0x180af52d,0x189ac92a,0x184a6530,0x17d9f538,0x1719e53d,0x1439c143,0x10d9494b,0x10389d57,0x0fb7dd5e,0x1078317b,0x10d7e599,0x1047619e,0x0f17019b,0x0e45e19f,0x0dd46da4,0x0d9165aa,
+    0x1b5b9d34,0x1beb4531,0x1c7ae52d,0x1bfa8d33,0x1b5a293a,0x1a29e540,0x1679d547,0x1349614f,0x11f87558,0x1087c961,0x1128017e,0x1187ad9d,0x10b74da4,0x0f76f9a4,0x0ea5e5a7,0x0e1465ab,0x0dd159b1,
+    0x226bb54f,0x22eb594d,0x237af14b,0x227aa94e,0x213a5953,0x1f89f957,0x1b79c95b,0x17a93d60,0x14e84d67,0x1257a16d,0x1207cd86,0x124781a3,0x113731ab,0x0fd6d5ac,0x0ef5c1af,0x0e544db3,0x0e014db7,
+    0x289bd97b,0x28cb917a,0x290b3d78,0x277ae97a,0x258a8d7d,0x230a297d,0x1ef9d97e,0x1a49157f,0x16b82581,0x13c76182,0x12f77595,0x12d73dac,0x11a6f1b3,0x103691b3,0x0f458db7,0x0ea41dba,0x0e4145bd,
+    0x2b3c49b5,0x2b1c05b3,0x2aebb9b1,0x291b59b1,0x26fae9b1,0x241a89b0,0x20aa11ab,0x1b7921a7,0x17c811a2,0x14a7359e,0x13c721a9,0x1366f9ba,0x1206a1bb,0x107639b9,0x0f8551bc,0x0ed3e9bf,0x0e613dc2,
+    0x2bdca5f6,0x2bbc5df3,0x2b9c09f0,0x29fbc5ed,0x280b79ea,0x260b0de3,0x237a61da,0x1ec981d1,0x1a783dc6,0x162775bc,0x149731be,0x13d6edca,0x124685c7,0x10a5fdbf,0x0fa509bf,0x0ef3b5c2,0x0e812dc5,
+    0x2c6c3a3a,0x2c0c3237,0x2bac2a34,0x2a1bea2e,0x284b9a28,0x25eb361f,0x22ca9a14,0x1f09c208,0x1a78d5f8,0x1647e9e6,0x150739db,0x1436d5db,0x129661d4,0x10e5e1c9,0x0fb4c9c2,0x0f037dc2,0x0e9125c6,
+    0x279bd27d,0x273bba7a,0x26db9e77,0x25db6e6f,0x24ab3a66,0x230afa5b,0x20da664e,0x1e19aa3f,0x1a69262c,0x16c84216,0x15177601,0x1436c1f3,0x12a61de4,0x1115b9d6,0x0fd4a5ca,0x0f1365c4,0x0e911dc5,
+    0x1d4bcaad,0x1d3bc6aa,0x1d1bc2a8,0x1cab96a0,0x1c3b6696,0x1b8b128b,0x1aca9e7e,0x1999f66e,0x18496a5c,0x1678a245,0x1507b62b,0x1406a610,0x1295c5f7,0x112555e2,0x100455d3,0x0f2331c9,0x0e9115c4,
+    0x178ad6b6,0x177acab5,0x176abab3,0x173a9ead,0x170a7aa5,0x16ba529c,0x1669ee91,0x16098284,0x15892675,0x14e88663,0x14279e4c,0x13467a2f,0x1255620f,0x1134c1f3,0x1023d9de,0x0f52e5d0,0x0e9109c4,
+    0x153a3eb6,0x152a1eb6,0x1529f6b5,0x1509deb0,0x14e9c2aa,0x14b9a2a3,0x1499569b,0x14590690,0x1408a284,0x13b82675,0x13477e64,0x12a6824c,0x11f5622d,0x1124560a,0x104355ee,0x0f728dd8,0x0ea0f1c7,
+    0x13f946b6,0x13f926b6,0x13f8feb6,0x13d8fab3,0x13c8f6af,0x13a8d6a9,0x13888aa3,0x1368669b,0x13380291,0x12f77e85,0x12a70676,0x12465665,0x11c54e4c,0x11142229,0x1052e203,0x0f91f5e5,0x0ec0cdcc,
+    0x1326ceb6,0x1326cab6,0x1326cab6,0x1316b6b4,0x1306a2b2,0x12f692ae,0x12e66aa9,0x12c636a3,0x12a6129c,0x1285d292,0x12456686,0x1204e678,0x11a45665,0x11338a4a,0x10724e22,0x0fb16df8,0x0ee099d4,
+    0x12b3f6b6,0x12b402b6,0x12b40eb6,0x12b402b5,0x12a3f2b4,0x1293eeb2,0x1283eeaf,0x1273d2aa,0x1263aea4,0x12437a9d,0x12134a94,0x11e2f289,0x11a2c27a,0x11526666,0x10c1ba48,0x0ff0d616,0x0f1061e4,
+    0x12710eb6,0x12710eb6,0x12710eb6,0x12710eb6,0x12710eb6,0x126106b5,0x12510ab3,0x124106b0,0x1230feac,0x1220e6a7,0x1200dea1,0x11e0da99,0x11b0c28e,0x1170b67f,0x1110966a,0x10704a44,0x0f701e06,
+    0x12400eb6,0x12400eb6,0x12400eb6,0x12400eb6,0x12400eb6,0x12400eb6,0x12400eb6,0x12300eb4,0x12200eb2,0x12100eaf,0x12000eac,0x11f00ea6,0x11d00aa0,0x11a00a96,0x11600a86,0x10f0066e,0x1020023d,
+    0x122002b6,0x122002b6,0x122002b6,0x122002b6,0x122002b6,0x122002b6,0x122002b6,0x122002b6,0x122002b6,0x121002b5,0x121002b4,0x120002b1,0x11e002ae,0x11d002a8,0x11a002a0,0x11600291,0x10e00275,
+];
+
+use crate::math::{U,mul};
+const BAY_X:f32=78.58/16.0;
+const BAY_Y:f32=28.6/8.0;
+
+#[inline(always)]
+fn ink(a:F,b:F)->F {
+    let mut x=a.cast::<i32>().cast::<u32>()*U::splat(7919)+b.cast::<i32>().cast::<u32>()*U::splat(213781);
+    x=(x^(x>>U::splat(16)))*U::splat(0x7feb352d);
+    x=(x^(x>>U::splat(15)))*U::splat(0x846ca68b);
+    x=x^(x>>U::splat(16));
+    (x>>U::splat(8)).cast::<f32>()*f(5.960464478e-8)
+}
+
+#[inline(always)]
+fn bar(x:F,span:F,half:f32)->F {
+    sat((lo(f(half),x+f(0.5)*span)-hi(f(-half),x-f(0.5)*span))/span)
+}
+
+#[inline(always)]
+fn periodic(x:F,span:F,period:f32,half:F)->F {
+    let count=(span*f(1.0/period)).floor();
+    let rem=hi(f(0.0),span-count*f(period));
+    let dist=(frac(x*f(1.0/period)+(f(0.5)-f(0.5)*count))-f(0.5)).abs()*f(period);
+    let reach=f(0.5)*rem+half;
+    let limit=lo(f(2.0)*half,rem);
+    sat((count*(f(2.0)*half)+lo(limit,hi(f(0.0),reach-dist))+
+          lo(limit,hi(f(0.0),reach-f(period)+dist)))/span)
+}
+
+#[inline(always)]
+fn repeat(x:F,span:F,period:f32,half:f32)->F { periodic(x,span,period,f(half)) }
+#[inline(always)]
+fn interval(p:F,width:F,period:f32,left:F,right:F)->F {
+    let half=hi(f(0.0),(right-left)*f(0.5));
+    periodic(p-(left+right)*f(0.5),width,period,half)
+}
+#[inline(always)]
+fn aperture(x:F,width:F,period:f32,a:F,b:F,left:f32,right:f32)->F {
+    sat(interval(x,width,period,a,b)-interval(x,width,period,hi(a,f(left)),lo(b,f(right))))
+}
+
+#[inline(always)]
+fn oscillation(a:F)->F {
+    let q=frac(a+f(0.5))*f(4.0)-f(2.0);
+    let x=signed_one(q)*lo(q.abs(),f(2.0)-q.abs())*f(1.570796327);
+    let u=x*x;
+    x*(f(1.0)+u*(f(-0.166666564)+u*(f(0.008332952)+u*(f(-0.000198299)+u*f(0.000002623)))))
+}
+
+fn lamp_ray(site:F,key:V,seconds:f64)->V {
+    let frame=meridian_axes(ZERO).roll(TURN*seconds/60.0);
+    let a=vec3(frame.x.x as f32,frame.x.y as f32,frame.x.z as f32);
+    let b=vec3(frame.y.x as f32,frame.y.y as f32,frame.y.z as f32);
+    let c=vec3(frame.z.x as f32,frame.z.y as f32,frame.z.z as f32);
+    let s=v(dot(key,a),dot(key,b),dot(key,c));
+    let sector=((site-f(512.0))*f(0.5)).floor()*f(1.0/64.0);
+    let sn=oscillation(sector);
+    let cs=oscillation(sector+f(0.25));
+    v(s.y*cs-s.x*sn,-s.x*cs-s.y*sn,-s.z.abs())
+}
+
+fn daytime(p:V,light:V,width:F,n:V)->F {
+    let reach=p.z/hi(f(0.028),-light.z);
+    let spread=hi(f(0.004),width+reach*f(0.0093));
+    let window=add(p,scale(light,reach));
+    let panel=lo(bar(window.x,spread,1.988),bar(window.y-f(0.114),spread,1.087));
+    let beam=sat(bar(window.x,spread,0.033)+bar(window.y-f(0.631),spread,0.029));
+    sat(panel-beam)*sat(dot(n,light))
+}
+
+#[inline(always)]
+fn coefficient(offset:[i32;16],k:usize)->V {
+    let mut words=[0u32;16];
+    for i in 0..16 { words[i]=TRANSFER[offset[i] as usize+k]; }
+    let b=U::from_array(words);
+    v((b&U::splat(1023)).cast::<f32>(),((b>>U::splat(10))&U::splat(1023)).cast::<f32>(),
+      (b>>U::splat(20)).cast::<f32>())
+}
+
+fn transfer(glide:V,lamp:V,direct:F)->V {
+    let x=lo(f(15.999),hi(f(0.0),f(19.0)*glide.x.abs()/(f(1.0)+glide.x.abs())));
+    let y=lo(f(31.999),hi(f(0.0),f(16.0)+f(19.0)*glide.y/(f(1.0)+glide.y.abs())));
+    let x=keep(x,x.simd_gt(f(0.0))&x.simd_lt(f(16.0)));
+    let y=keep(y,y.simd_gt(f(0.0))&y.simd_lt(f(32.0)));
+    let offset=(x.cast::<i32>()+y.cast::<i32>()*I::splat(17)).to_array();
+    let q=blend(blend(coefficient(offset,0),coefficient(offset,1),frac(x)),
+                blend(coefficient(offset,17),coefficient(offset,18),frac(x)),frac(y));
+    let sky=blend(vec3(0.899,1.022,1.154),vec3(0.662,1.027,1.499),smooth(-0.898,0.0,glide.y));
+    let energy=add(add(scale(sky,q.x),scale(vec3(1.055,1.0,0.84),direct*q.y)),scale(scale(lamp,q.z),f(8.0)));
+    scale(energy,f(0.001/31.25))
+}
+
+#[inline(always)]
+fn overlap(x:F,span:F,pitch:f32)->(F,F,F) {
+    let u=x*f(1.0/pitch);
+    let i=u.floor();
+    let delta=u-i-f(0.5);
+    let width=hi(f(0.000001),lo(f(1.0),span*f(1.0/pitch)));
+    (i,i+signed_one(delta),sat(f(0.5)-(f(0.5)-delta.abs())/width))
+}
+
+fn district(x:F,y:F,sx:F,sy:F,width:f32,height:f32)->F {
+    let span=hi(sx*f(1.0/width),sy*f(1.0/height));
+    let live=span.simd_lt(f(1.58));
+    if !live.any() { return f(0.5); }
+    let (a,b,u)=overlap(x,sx,width);
+    let (c,d,w)=overlap(y,sy,height);
+    let p=mix(dice(a,c),dice(b,c),u);
+    let q=mix(dice(a,d),dice(b,d),u);
+    live.select(mix(mix(p,q,w),f(0.5),smooth(0.68,1.58,span)),f(0.5))
+}
+
+#[inline(always)]
+fn stripe(x:F,pitch:f32,half:f32,width:F)->F {
+    let count=(width/f(pitch)).floor();
+    let rem=hi(f(0.0),width-count*f(pitch));
+    let d=(frac(x/f(pitch)+(f(0.5)-f(0.5)*count))-f(0.5)).abs()*f(pitch);
+    let span=lo(f(2.0*half),rem);
+    let reach=f(0.5)*rem+f(half);
+    let a=lo(span,hi(f(0.0),reach-d));
+    let b=lo(span,hi(f(0.0),reach-(f(pitch)-d)));
+    sat((count*f(2.0*half)+a+b)/width)
+}
+
+fn sunhouse_local(s:&Surface,live:M)->V {
+    let address=keep(s.origin-f(4096.0),live).to_array();
+    let mut x=[0.0f32;16];
+    let mut y=[0.0f32;16];
+    let mut z=[0.0f32;16];
+    for i in 0..16 {
+        let cell=address[i] as usize;
+        let variant=cell/4;
+        let rows=canopy(variant as i32);
+        let a=rows[cell&3];
+        let b=rows[(cell&3)+1];
+        x[i]=(0.5*(a[1]+b[1])-if variant%2!=0 {14.0} else {-14.0}) as f32;
+        y[i]=(0.5*(a[0]+b[0])) as f32;
+        z[i]=(0.5*(a[2]+b[2])) as f32;
+    }
+    add(mask(s.coordinates,live),v(F::from_array(x),F::from_array(y),F::from_array(z)))
+}
+
+fn sunhouse(s:&Surface,width:F,view:F,solar:F,live:M,m:&mut Coating)->V {
+    let p=sunhouse_local(s,live);
+    let d=s.incident;
+    let u=s.normal.x.abs().simd_gt(s.normal.z.abs()).select(p.z,p.x);
+    let post=stripe(u,3.54,0.047,width);
+    let rib=stripe(p.y+f(0.86),4.76,0.067,width);
+    let joint=post+(f(1.0)-post)*rib;
+    let gasket=hi(stripe(u,3.54,0.084,width),stripe(p.y+f(0.86),4.76,0.104,width));
+    let glass=blend(vec3(0.026,0.093,0.117),vec3(0.11,0.155,0.174),gasket);
+    m.paint=select(live,blend(glass,vec3(0.582,0.627,0.596),joint),m.paint);
+    m.metal=live.select(f(0.088)+f(0.656)*joint,m.metal);
+    m.rough=live.select(f(0.168)+f(0.24)*gasket,m.rough);
+    let mut chamber=vec3(0.014,0.047,0.045);
+    if (live&width.simd_lt(f(3.6))).any() {
+        let down=hi(f(0.19),-d.z);
+        let blur=hi(f(0.005),width/down);
+        let along=hi(f(0.0),p.z-f(1.42))/down;
+        let crop=add(p,scale(d,along));
+        let side=f(8.81)-f(0.31)*hi(f(0.0),crop.y.abs()-f(16.0));
+        let inside=sat(f(0.5)+(side-crop.x.abs())/blur)*sat(f(0.5)+(f(29.0)-crop.y.abs())/blur);
+        let rack=f(1.0)-stripe(crop.x,2.38,0.271,blur);
+        let gap=stripe(crop.y,9.33,0.51,blur);
+        let path=hi(gap,f(1.0)-rack);
+        let species=district(crop.x+f(1.19),crop.y,blur,blur,2.38,9.33);
+        let leaves=district(crop.x,crop.y,blur,blur,0.237,0.36);
+        let glint=stripe(crop.x+f(0.341),2.38,0.037,blur);
+        let shoot=blend(vec3(0.019,0.092,0.051),vec3(0.174,0.274,0.048),species);
+        let shoot=scale(shoot,f(0.34)+leaves*f(1.35));
+        let tray=add(blend(shoot,vec3(0.037,0.045,0.052),path),scale(vec3(0.412,0.257,0.097),glint));
+        let lamp=add(p,scale(d,hi(f(0.0),p.z-f(4.25))/down));
+        let rail=stripe(lamp.x+f(1.19),4.76,0.054,blur)*(f(1.0)-stripe(lamp.y,9.33,0.94,blur));
+        let rail=rail*smooth(4.25,4.46,p.z);
+        let produce=add(scale(tray,f(0.51)+f(0.91)*solar),scale(vec3(0.697,0.579,0.371),rail));
+        let clear=smooth(0.15,0.34,-d.z)*smooth(0.45,0.68,p.z);
+        chamber=blend(chamber,produce,inside*clear*smooth(3.6,1.3,width));
+    }
+    mask(scale(chamber,(f(1.0)-gasket)*(f(1.0)-f(0.84)*fifth(f(1.0)-view))),live)
+}
+
+fn coach_glass(s:&Surface,m:&mut Coating,glass:M,drone:bool) {
+    let car=s.kind.simd_gt(f(2.5))&s.origin.simd_gt(f(95.5))&s.origin.simd_lt(f(111.5));
+    let survey=s.kind.simd_lt(f(0.5))&((s.origin.simd_gt(f(127.5))&s.origin.simd_lt(f(135.5)))
+                   |(s.origin.simd_gt(f(143.5))&s.origin.simd_lt(f(155.5))));
+    let live=glass&(car|survey);
+    if !live.any() { return; }
+    let p=s.coordinates;
+    let cross=car.select(p.z,p.x).abs();
+    let run=survey.select(p.z,p.y);
+    let mark=survey.select(f(4.81),f(3.669));
+    let along=stripes(run+mark-f(0.02),m.size,3.754,0.051);
+    let trim=smooth(0.076,0.024,cross);
+    let side=smooth(0.071,0.021,(cross-f(1.138)-f(0.168)*run).abs());
+    let rail=hi(along,hi(trim,side));
+    let seal=smooth(0.091,0.035,s.bevel);
+    let tint=blend(vec3(0.054,0.106,0.182),vec3(0.127,0.379,0.439),sat(f(0.5)+p.z*f(0.33)));
+    let tint=blend(tint,vec3(0.026,0.039,0.049),f(0.71)*seal);
+    let mut paint=blend(tint,vec3(0.342,0.375,0.399),rail);
+    let mut rough=f(0.128)+f(0.324)*rail;
+    let mut metal=f(0.55)+f(0.154)*rail;
+    if drone {
+        let neighbor=smooth(0.13,0.069,cross);
+        let studs=stripes(run+mark+f(0.071),m.size,0.117,0.009);
+        let clamps=studs*smooth(0.018,0.006,(cross-f(0.068)).abs());
+        let strap=sat(neighbor-f(0.72)*trim);
+        paint=blend(paint,vec3(0.142,0.149,0.158),strap);
+        paint=blend(paint,vec3(0.583,0.479,0.296),clamps*strap);
+        metal=mix(metal,f(0.781),strap);
+        let tube=smooth(0.024,0.014,(cross-f(0.094)).abs());
+        rough=mix(rough,f(0.317),strap);
+        let opening=(f(1.0)-rail)*(f(1.0)-f(0.92)*seal)*(f(1.0)-neighbor+f(0.21)*tube);
+        paint=blend(paint,vec3(0.018,0.039,0.057),opening);
+        metal=mix(metal,f(0.124),opening);
+        m.aperture=live.select(opening,m.aperture);
+    }
+    let edge=edge(s.bevel,m.size,0.039);
+    m.paint=select(live,scale(paint,f(1.0)+f(0.183)*edge),m.paint);
+    m.metal=live.select(metal,m.metal);
+    m.rough=live.select(hi(f(0.102),rough-f(0.082)*edge),m.rough);
+}
+
+#[derive(Clone,Copy)]
+pub struct Finish {
+    pub coat:Coating,pub room_light:V,pub transmitted:V,pub pressure:M,pub tram:M,pub garden:M,
+}
+
+// Short-circuit packets containing only ship-kit coatings.
+pub fn finish(s:&Surface,d:V,footprint:F,key:V,visibility:F,flux:f32,tower:bool,drone:bool,incident:bool,seconds:f64)->Finish {
+    let code=hi(f(0.0),s.skin-f(1.0));
+    let skin=code-(code*f(1.0/64.0)).floor()*f(64.0);
+    let large=code.simd_ge(f(20.0*64.0));
+    let shell=large&(is(skin,CERAMIC)|is(skin,THERMAL)|is(skin,ENAMEL)|is(skin,COMPOSITE)
+                    |is(skin,HEAT_TILE)|is(skin,SHIELD));
+    let mut m=if shell.any() {
+        // The large transport is painted between the common plate and
+        // bevel passes. Defer edge coverage on these six opaque skins.
+        // All six have source roughness above the common minimum.
+        let mut base=*s;
+        base.bevel=shell.select(f(f32::INFINITY),s.bevel);
+        let mut c=coating(&base,d,footprint,tower,drone,incident);
+        hull_finish(s,&mut c,chart(s,tower),footprint,shell);
+        c
+    } else {coating(s,d,footprint,tower,drone,incident)};
+    let label=large&(is(skin,REGISTRY)|is(skin,MARKER));
+    if label.any() {registration(s,&mut m,label,is(skin,REGISTRY));}
+    let solar=is(skin,SOLAR);
+    let aperture=is(skin,STATEROOM)|is(skin,GREENHOUSE)|is(skin,PANORAMA);
+    let pressure=is(skin,STATEROOM)&s.kind.simd_lt(f(0.5))&s.origin.simd_gt(f(511.5))&s.normal.z.abs().simd_gt(f(0.99));
+    let garden=is(skin,GREENHOUSE)&m.id.simd_lt(f(0.5))&s.kind.simd_gt(f(2.5))
+                    &s.origin.simd_gt(f(4095.5))&s.origin.simd_lt(f(4143.5));
+    let tram=is(skin,PANORAMA)&s.kind.simd_lt(f(0.5))&s.origin.simd_gt(f(47.5))&s.origin.simd_lt(f(79.5));
+    let glass=is(skin,WINDSHIELD);
+    if glass.any() { coach_glass(s,&mut m,glass,drone); }
+    let mut room_light=gray(f(0.0));
+    let extra=solar|aperture;
+    if extra.any() {
+        let c=chart(s,tower);
+        let (paint,metal,rough)=substrate(s.skin);
+        m.paint=select(extra,paint,m.paint);
+        m.metal=extra.select(metal,m.metal);
+        m.rough=extra.select(rough,m.rough);
+        if solar.any() {
+            let (blue,smooth)=photovoltaics(s,c,m.view,footprint,paint);
+            m.paint=select(solar,blue,m.paint);
+            m.rough=solar.select(smooth,m.rough);
+        }
+        let conventional=aperture&!(pressure|garden|tram);
+        if conventional.any() {
+            let (bars,light)=cabins(s,c,m.view,footprint,m.id,m.paint,keep(f(1.0),conventional));
+            m.paint=select(conventional,bars,m.paint);
+            m.light=select(conventional,light,m.light);
+        }
+        let direct=sat(dot(m.n,key))*visibility*f(flux);
+        if garden.any() { room_light=sunhouse(s,m.size,m.view,direct,garden,&mut m); }
+        if pressure.any() {
+            room_light=add(room_light,pressure_room(s,footprint,direct,m.view,keep(f(1.0),pressure),&mut m,key,seconds));
+        }
+        if tram.any() {
+            room_light=add(room_light,coach_room(s,m.size,m.view,direct,tram,&mut m,d,key));
+        }
+        let trim=edge(s.bevel,m.size,0.039);
+        m.paint=select(extra,scale(m.paint,f(1.0)+f(0.183)*trim),m.paint);
+        m.rough=extra.select(hi(f(0.102),m.rough-f(0.082)*trim),m.rough);
+        m.window=(solar|is(skin,GREENHOUSE)|is(skin,PANORAMA)).select(f(1.0),m.window);
+        if !incident {
+            let mut cone=sq(footprint/hi(f(0.02),s.t))*f(1.0/48.0);
+            if c.roll.any() {
+                let den=hi(f(0.242),m.view)*hi(f(0.07),s.extents.x);
+                cone=cone+keep(sq(footprint/den)*f(1.0/12.0),c.roll);
+            }
+            m.variance=extra.select(lo(f(0.15),cone),m.variance);
+        }
+    }
+    let transmitted=if drone && glass.any() {pilots(s,m,d,key,visibility,flux,seconds)} else {gray(f(0.0))};
+    Finish{coat:m,room_light,transmitted,pressure,tram,garden}
+}
+
+// Yard-only optics augment the reusable ship coating. All distances on
+// the chart are metres and the lighting input is linear radiance.
+use crate::math::{F,V,I,M,f,v,vec3,gray,sq,sat,smooth,add,sub,scale,dot,blend,mix,select};
+use crate::station::Surface;
+use crate::ship::grid as stripes;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+#[inline(always)]
+fn hi(a:F,b:F)->F { a.simd_gt(b).select(a,b) }
+#[inline(always)]
+fn lo(a:F,b:F)->F { a.simd_lt(b).select(a,b) }
+#[inline(always)]
+fn root(a:F)->F { hi(a,f(0.0)).sqrt() }
+#[inline(always)]
+fn is(a:F,n:i32)->M { (a-f(n as f32)).abs().simd_lt(f(0.5)) }
+#[inline(always)]
+fn keep(x:F,on:M)->F { on.select(x,f(0.0)) }
+#[inline(always)]
+fn frac(x:F)->F { x-x.floor() }
+#[inline(always)]
+fn fifth(x:F)->F { x*sq(sq(x)) }
+#[inline(always)]
+fn mask(x:V,on:M)->V { select(on,x,gray(f(0.0))) }
+#[inline(always)]
+fn signed_one(a:F)->F {
+    let v=a.to_array();
+    let mut bits=[0i32;16];
+    for i in 0..16 { bits[i]=v[i].to_bits() as i32; }
+    I::from_array(bits).simd_lt(I::splat(0)).select(f(-1.0),f(1.0))
+}
+
+#[derive(Clone,Copy)]
+struct Facade { address:F,area:F,bulk:F,from:F,to:F }
+
+#[inline(always)]
+fn cuts(p:F,extent:F,pitch:f32,post:f32,frame:f32,period:f32)->[Facade;2] {
+    let span=lo(f(1.0),extent*f(1.0/pitch));
+    let center=p*f(1.0/pitch);
+    let owner=center.floor();
+    let drift=(center-owner).simd_gt(f(0.5)).select(f(1.0),f(-1.0));
+    let a=center-f(0.5)*span;
+    let b=center+f(0.5)*span;
+    let z=f(0.0);
+    let mut out=[Facade{address:z,area:z,bulk:z,from:z,to:z};2];
+    for j in 0..2 {
+        let cell=if j!=0 {owner+drift} else {owner};
+        let first=cell-((cell+f(0.5))/f(period)).floor()*f(period);
+        let l=keep(f(frame/pitch),first.simd_lt(f(0.5)));
+        let r=keep(f(frame/pitch),first.simd_gt(f(period-1.5)));
+        let begin=hi(a-cell,l);
+        let end=lo(b-cell,f(1.0)-r);
+        let bulk=hi(z,end-begin)/span;
+        let begin=hi(begin,f(post/pitch));
+        let end=lo(end,f(1.0-post/pitch));
+        out[j]=Facade{address:cell,area:hi(z,end-begin)/span,bulk,
+                       from:(cell+begin)*f(pitch),to:(cell+end)*f(pitch)};
+    }
+    out
+}
+
+#[inline(always)]
+fn integral(x:F,period:f32,half:f32)->F {
+    let phase=(x+f(half))*f(1.0/period);
+    phase.floor()*f(2.0*half)+lo(f(2.0*half),frac(phase)*f(period))
+}
+
+#[derive(Clone,Copy)]
+struct Chart { u:F,v:F,top:M,side:M,roll:M }
+
+#[inline(always)]
+fn chart(s:&Surface,tower:bool)->Chart {
+    let (top,side)=facets(s,tower);
+    let p=s.coordinates;
+    let mut u=side.select(p.z,p.x);
+    let vertical=top.select(p.z,p.y);
+    let roll=s.kind.simd_gt(f(0.5))&s.kind.simd_lt(f(2.5))&s.normal.y.abs().simd_lt(f(0.998));
+    if roll.any() { u=roll.select(azimuth(p.x,p.z)*s.extents.x,u); }
+    Chart{u,v:vertical,top,side,roll}
+}
+
+#[inline(always)]
+fn spread(s:&Surface,c:Chart,view:F,footprint:F,round:bool)->(F,F) {
+    let a=s.incident;
+    let mut horizontal=c.side.select(a.z,a.x);
+    if round && c.roll.any() {
+        let p=s.coordinates;
+        let r2=hi(f(0.00001),p.x*p.x+p.z*p.z);
+        let sweep=(p.z*a.x-p.x*a.z)*s.extents.x/r2;
+        horizontal=c.roll.select(sweep,horizontal);
+    }
+    let vertical=c.top.select(a.z,a.y);
+    let slope=f(1.0)/hi(f(0.242),view);
+    let size=hi(f(0.00049),footprint);
+    (size*root(f(1.0)+sq(horizontal*slope)),size*root(f(1.0)+sq(vertical*slope)))
+}
+
+fn cabins(s:&Surface,c:Chart,view:F,footprint:F,id:F,paint:V,enabled:F)->(V,V) {
+    let (sx,sy)=spread(s,c,view,footprint,true);
+    let column=cuts(c.u,sx,3.64,0.304,0.672,5.0);
+    let row=cuts(c.v,sy,3.32,0.433,0.61,4.0);
+    let pane=(column[0].area+column[1].area)*(row[0].area+row[1].area);
+    let clear=(column[0].bulk+column[1].bulk)*(row[0].bulk+row[1].bulk);
+    let far=smooth(0.84,2.4,hi(sx*f(1.0/3.64),sy*f(1.0/3.32)));
+    let bars=mix(f(1.0)-clear+f(0.52)*(clear-pane),f(0.302655),far);
+    let paint=blend(paint,vec3(0.585,0.619,0.691),enabled*sat(bars));
+    let suite=id.simd_gt(f(19.5));
+    let seed=keep(id*f(151.0),suite);
+    let mut emission=gray(f(0.0));
+    for q in row {
+        if !(enabled.simd_gt(f(0.5))&q.area.simd_gt(f(0.0))).any() { continue; }
+        let delta=integral(q.to,0.59,0.153)-integral(q.from,0.59,0.153);
+        let blinds=f(0.79)+f(0.21)*sat(delta/hi(f(0.0004),q.to-q.from));
+        for p in column {
+            let area=enabled*p.area*q.area;
+            if !area.simd_gt(f(0.0)).any() { continue; }
+            let lamp=dice(p.address+seed,q.address-seed);
+            let mut shades=smooth(0.51,0.69,lamp)*blinds;
+            let mut tint=blend(vec3(1.37,0.742,0.327),vec3(0.609,0.864,1.14),smooth(0.59,0.79,lamp));
+            if suite.any() {
+                let room=dice(((p.address+f(0.5))*f(1.0/3.0)).floor()+f(317.0)*id,
+                              ((q.address+f(0.5))*f(0.5)).floor());
+                let interior=blend(vec3(0.941,0.589,0.34),vec3(0.607,0.698,0.771),smooth(0.574,0.893,room));
+                tint=select(suite,interior,tint);
+                shades=suite.select((f(0.105)+f(0.895)*smooth(0.333,0.713,room))*(f(0.21)+f(0.823)*shades),shades);
+            }
+            emission=add(emission,scale(tint,shades*area*f(0.844)));
+        }
+    }
+    let average=select(suite,vec3(0.099281,0.082527,0.071228),vec3(0.134212,0.143274,0.163465));
+    let rail=integral(c.v+f(0.5)*sy,3.32,0.047)-integral(c.v-f(0.5)*sy,3.32,0.047);
+    let trim=scale(vec3(0.268,0.537,0.751),sat(rail/sy)*enabled*suite.select(f(0.16),f(1.0)));
+    (paint,add(blend(emission,scale(average,enabled),far),trim))
+}
+
+#[derive(Clone,Copy)]
+struct SolarStrip { address:F,adjacent:F,fraction:F,bus:F,wire:F,active:F }
+
+fn strip(p:F,extent:F,pitch:f32,string:f32,bar:f32)->SolarStrip {
+    let bus=stripes(p,extent,pitch*40.0,bar);
+    let wire=hi(f(0.0),stripes(p,extent,pitch*8.0,string)-stripes(p,extent,pitch*40.0,string));
+    let active=hi(f(0.0),stripes(p,extent,pitch,0.0028)-stripes(p,extent,pitch*8.0,0.0028));
+    let x=p/f(pitch*8.0);
+    let address=x.floor();
+    let delta=x-address-f(0.5);
+    let next=delta.simd_gt(f(0.0)).select(f(1.0),f(-1.0));
+    let q=lo(f(1.0),extent/f(pitch*8.0));
+    let separator=address+f(0.5)+next*f(0.5);
+    let rel=separator-((separator+f(0.5))*f(0.2)).floor()*f(5.0);
+    let metal=rel.simd_lt(f(0.5)).select(f(bar),f(string))/f(pitch*8.0);
+    let overlap=hi(f(0.0),f(0.5)*q+delta.abs()-f(0.5)-metal);
+    let fraction=sat(overlap/hi(f(0.00001),q*(f(1.0)-bus-wire)));
+    SolarStrip{address,adjacent:address+next,fraction,bus,wire,active}
+}
+
+fn photovoltaics(s:&Surface,c:Chart,view:F,footprint:F,paint:V)->(V,F) {
+    let (sx,sy)=spread(s,c,view,footprint,false);
+    let x=strip(c.u,sx,0.173,0.013,0.075);
+    let y=strip(c.v,sy,0.174,0.014,0.061);
+    let a=mix(dice(x.address,y.address),dice(x.adjacent,y.address),x.fraction);
+    let b=mix(dice(x.address,y.adjacent),dice(x.adjacent,y.adjacent),x.fraction);
+    let fade=smooth(0.82,2.1,hi(sx*f(1.0/1.384),sy*f(1.0/1.392)));
+    let foil=mix(mix(a,b,y.fraction),f(0.5),fade);
+    let inside=(f(1.0)-x.bus)*(f(1.0)-y.bus);
+    let free_x=f(1.0)-x.bus-x.wire;
+    let free_y=f(1.0)-y.bus-y.wire;
+    let substrate=free_x*free_y;
+    let cell=hi(f(0.0),substrate-(free_x-x.active)*(free_y-y.active));
+    let factor=substrate*(f(0.31)*foil+f(0.32)*(f(1.0)-view))+f(0.46)*cell;
+    let base=vec3(0.042,0.066,0.17);
+    let blue=add(scale(base,substrate),scale(sub(vec3(0.204,0.243,0.451),base),factor));
+    let metal=add(scale(vec3(0.372,0.256,0.221),inside-substrate),
+                  scale(vec3(0.807,0.673,0.489),f(1.0)-inside));
+    (blend(paint,add(blue,metal),f(1.0)),f(0.163)+f(0.08)*(f(1.0)-inside))
+}
+
+fn spindle(k:&mut Kit,back:Axes) {
+    for i in 0..4 {
+        let leg=back.roll(TURN*(i as f64*0.25+0.125));
+        k.shaft(leg,SHIELD,pt(27.0,0.0,304.0),pt(43.0,0.0,348.0),5.7);
+        k.shaft(leg,TITANIUM,pt(43.0,0.0,346.0),pt(43.0,0.0,614.0),4.51);
+        k.shaft(leg,BRASS,pt(43.0,5.42,346.0),pt(43.0,5.42,614.0),1.63);
+        for j in 0..7 {
+            let c=leg.shift(pt(43.0,0.0,352.0+j as f64*38.0));
+            k.axial(c,if j%2!=0 {THERMAL} else {BRASS},-5.0,5.0,5.61);
+            if size(c.base)>k.focal*19.0+3400.0 { continue; }
+            k.block(c,GRAPHITE,pt(0.0,5.44,0.0),pt(5.45,7.37,7.2));
+            k.block(c,LAMP_ICE,pt(0.0,9.3,0.0),pt(1.37,0.64,4.4));
+        }
+        for z in [348.0,474.0,590.0] { k.shaft(leg,GRAPHITE,pt(43.0,0.0,z),pt(0.0,43.0,z),3.18); }
+    }
+    k.axial(back,GRAPHITE,590.0,635.0,51.0);
+    k.axial(back,CERAMIC,593.0,618.0,54.0);
+    k.axial(back,PANORAMA,619.0,626.0,52.0);
+    k.axial(back,THERMAL,627.0,633.0,55.0);
+    k.axial(back,SHIELD,632.0,645.0,42.0);
+    k.axial(back,GOLD,644.0,646.0,35.0);
+}
+
+fn dorsal(k:&mut Kit,lock:Axes,capture:f64,base:f64,radius:f64,fine:bool) {
+    let tip=base-1.42-(base-1.42-2.058)*capture;
+    k.axial(lock,THERMAL,tip+0.61,base,1.52);
+    k.axial(lock,BRASS,tip+0.21,tip+0.61,1.18);
+    k.axial(lock,HOSE,tip,tip+0.21,0.798);
+    if !fine { return; }
+    let lever=radius-0.90;
+    for i in 0..8 {
+        let leg=lock.roll((i as f64+0.5)*TURN/8.0);
+        let low=1.36;
+        let high=lever+0.19;
+        k.block(leg,TITANIUM,pt(0.0,0.5*(low+high),tip+0.87),pt(0.38,high-low,0.246));
+        k.shaft(leg,BURNISH,pt(0.0,lever,tip+0.993),pt(0.0,lever,base),0.125);
+        let led=if capture>0.999 {LAMP_GO} else if i%2!=0 {CAUTION} else {LAMP_ICE};
+        k.block(leg,led,pt(0.0,radius-0.34,base-0.12),pt(0.46,0.27,0.24));
+    }
+}
+
+fn research_pod(k:&mut Kit,lane:Axes,capture:f64,i:i32) {
+    let end=lane.shift(pt(0.0,0.0,614.25));
+    k.shaft(end,GRAPHITE,pt(36.0,16.0,0.0),pt(150.0,16.0,0.0),7.18);
+    k.shaft(end,BRASS,pt(46.0,12.0,6.0),pt(137.0,12.0,6.0),1.83);
+    k.shaft(end,SHIELD,pt(48.0,0.0,-15.0),pt(137.0,16.0,0.0),3.0);
+    let lab=end.shift(pt(142.0,16.0,0.0));
+    k.skin(lab,CERAMIC,&[[-25.0,0.0,1.0,6.0,5.0,0.53],[-15.0,0.0,0.0,12.0,8.0,0.45],
+                         [9.0,0.0,0.0,12.0,8.0,0.42],[21.0,0.0,1.0,9.0,6.0,0.41]]);
+    k.loft(lab,PANORAMA,[-21.0,0.0,2.0,9.0,5.0,0.34],[10.0,0.0,1.0,12.81,7.7,0.45]);
+    k.block(lab,if i%2!=0 {CERULEAN} else {BRASS},pt(0.0,8.17,0.4),pt(22.0,2.71,31.48));
+    let aperture=lab.shift(pt(0.0,1.0,21.0));
+    k.axial(aperture,GRAPHITE,-0.4,0.77,4.14);
+    k.axial(aperture,BRASS,0.58,1.31,3.54);
+    k.axial(aperture,CORE,1.14,1.48,2.77);
+    k.axial(aperture,CABIN,1.35,1.58,2.31);
+    if size(aperture.base)<k.focal*5.0+730.0 {
+        for j in 0..12 {
+            let eye=aperture.roll(j as f64*TURN/12.0);
+            k.block(eye,SHIELD,pt(0.0,3.86,0.89),pt(0.73,0.79,0.69));
+            k.block(eye,if j%3!=0 {BURNISH} else {LAMP_HEAT},pt(0.0,3.86,1.19),pt(0.42,0.51,0.47));
+        }
+    }
+    for s in [-1.0,1.0] {
+        let arm=lab.shift(pt(s*15.3,1.0,2.0));
+        k.axial(arm,SHIELD,-19.0,12.0,4.51);
+        k.axial(arm,THERMAL,-14.0,16.0,4.81);
+        k.axial(arm,BRASS,13.0,15.0,5.11);
+        k.axial(arm,GRAPHITE,16.0,19.0,3.16);
+        k.axial(arm,if capture>0.99 {LAMP_GO} else {LAMP_ICE},18.86,19.37,1.43);
+        k.block(arm,CARBON,pt(-s*4.0,1.0,4.0),pt(7.8,4.91,17.1));
+    }
+    let lock=end.shift(pt(142.0,0.0,0.14)).pitch(-TURN*0.25);
+    k.axial(lock,GRAPHITE,6.6,11.3,3.55);
+    let fine=size(lock.base)<=k.focal*4.0+760.0;
+    dorsal(k,lock,capture,6.6,3.55,fine);
+}
+
+pub fn schedule(k:&mut Kit,base:Axes,t:f64) {
+    let back=base.yaw(TURN*0.5);
+    spindle(k,back);
+    for i in 0..4 {
+        let a=TURN*(0.125+0.25*i as f64);
+        let lane=back.roll(a);
+        let phase=cycle(t+44.0*i as f64,176.0);
+        let b=88.0-(phase-88.0).abs();
+        let u=((b-32.0)/46.0).max(0.0).min(1.0);
+        let travel=0.5-0.5*(u*TURN*0.5).cos();
+        let capture=eased((b-79.0)/4.0);
+        let thrust=if u>0.0 && u<1.0 {-(u*TURN*0.5).cos()} else {0.0};
+        research_pod(k,lane,capture,i);
+        let berth=lane.shift(pt(142.0,0.0,248.0));
+        k.axial(berth,HOSE,-0.13,0.005,1.18);
+        k.axial(berth.shift(pt(0.0,-0.581,0.0)),BRASS,0.005,9.25-9.221,0.151);
+        let visitor=berth.shift(pt(0.0,0.0,9.25+357.0*travel)).yaw(TURN*0.5);
+        let range=size(visitor.base);
+        let shuttle=launch(visitor,(3+i) as u32,range<283.0,range<57.0,thrust>0.015,k.focal);
+        k.parts.extend_from_slice(&shuttle);
+        for s in [-1.0,1.0] {
+            let nozzle=visitor.shift(pt(s*2.08,-0.36,3.8));
+            k.axial(nozzle,GRAPHITE,-1.23,0.36,0.51);
+            k.axial(nozzle,BURNISH,0.34,0.81,0.39);
+            k.axial(nozzle,CORE,0.77,0.89,0.31);
+            if thrust < -0.015 { k.axial(nozzle,EXHAUST,0.86,0.92,0.28*(-thrust).sqrt()); }
+        }
+        let tug=base.roll(a).shift(pt(142.0,0.0,258.0)).yaw(TURN*0.5);
+        let pad=base.roll(a).shift(pt(142.0,0.0,248.0));
+        k.axial(pad,GRAPHITE,-0.17,0.73,1.42);
+        k.axial(pad,HOSE,0.62,0.755,1.12);
+        k.axial(pad.shift(pt(0.0,-0.581,0.0)),BRASS,0.755,10.0-9.221,0.151);
+        let craft=launch(tug,(1+i) as u32,size(tug.base)<192.0,false,false,k.focal);
+        k.parts.extend_from_slice(&craft);
+    }
+}
+
+pub fn station_forms(center:Pt,time:f64,focal:f64,bay:bool)->Vec<Form> {
+    let frame=meridian_axes(center);
+    let near=size(center)<2200.0;
+    let mut k=Kit{parts:Vec::with_capacity(20000),identity:0,focal};
+    wheel(&mut k,frame,time,near,bay);
+    hub(&mut k,frame,near);
+    grid(&mut k,frame);
+    schedule(&mut k,frame,time);
+    drydock(&mut k,frame,time);
+    k.parts
+}
+
+#[derive(Clone,Copy)]
+struct Supply { u:f64,seal:f64,volume:f64,drive:f64 }
+
+fn shipment(t:f64)->Supply {
+    let phase=cycle(t+112.0,192.0);
+    let lag=cycle(phase+7.0,192.0);
+    let v=(48.5-(phase-97.5).abs())/37.0;
+    Supply{u:eased(v),seal:eased((phase-87.0)/4.0)-eased((phase-104.0)/4.0),
+           volume:eased(lag/10.0)-eased((lag-99.0)/11.0),
+           drive:if v>0.0 && v<1.0 {1.0-2.0*v} else {0.0}}
+}
+
+fn cargo_valve(k:&mut Kit,tank:Axes,fill:f64) {
+    let throat=tank.pitch(-TURN*0.25);
+    k.axial(throat,GRAPHITE,0.87,1.16,0.52);
+    k.axial(throat,BRASS,1.14,1.236,0.368);
+    k.axial(throat,HOSE,1.219,1.265,0.23);
+    if size(tank.base)>k.focal*3.0+350.0 { return; }
+    for s in [-1.0,1.0] {
+        let meter=tank.shift(pt(0.0,0.103,s*1.082));
+        k.block(meter,GRAPHITE,ZERO,pt(3.47,0.38,0.16));
+        k.block(meter,CORE,pt(0.0,0.0,s*0.081),pt(3.11,0.224,0.029));
+        let length=0.055+2.99*fill;
+        k.block(meter,LAMP_ICE,pt(0.5*length-1.52,0.0,s*0.104),pt(length,0.163,0.027));
+        for n in -3..4 {
+            k.block(meter,BRASS,pt(0.51*n as f64,-0.157,s*0.087),pt(0.041,0.066,0.064));
+        }
+    }
+}
+
+fn discharge(k:&mut Kit,end:Axes,trip:Supply) {
+    let outlet=end.shift(pt(0.0,5.2355,0.0)).pitch(-TURN*0.25);
+    let d=4.5-4.5*trip.seal;
+    k.axial(outlet,TITANIUM,5.0,11.0,1.41);
+    k.axial(outlet,BRASS,d+0.36,6.31,0.472);
+    k.axial(outlet,HOSE,d,d+0.59,0.307);
+    for s in [-1.0,1.0] {
+        let b=end.shift(pt(s*23.0,18.0,0.0));
+        k.axial(b,CERAMIC,-8.0,11.0,7.14);
+        k.axial(b,SHIELD,-9.0,-7.0,7.28);
+        k.axial(b,PANORAMA,-7.0,-4.0,7.46);
+        k.axial(b,THERMAL,8.0,14.0,6.7);
+        k.shaft(b,TITANIUM,ZERO,pt(0.0,15.0,-18.0),2.63);
+        k.block(b,GRAPHITE,pt(0.0,16.0,-21.0),pt(19.0,12.0,11.0));
+        k.block(b,SOLAR,pt(0.0,22.3,-21.0),pt(27.0,1.33,26.0));
+        k.shaft(b,BRASS,pt(-s*5.0,-1.0,-5.0),pt(-s*22.0,-2.0,-5.0),1.0);
+        k.block(b,if trip.seal>0.99 {LAMP_GO} else {LAMP_HEAT},pt(-s*4.0,-5.5,-8.0),pt(1.12,1.0,4.1));
+        k.axial(b,GRAPHITE,13.93,14.31,5.84);
+        k.axial(b,BRASS,14.2,14.55,4.92);
+        k.axial(b,CABIN,14.53,14.67,4.21);
+        k.block(end,GRAPHITE,pt(s*11.4,12.31,0.0),pt(3.56,1.04,3.98));
+        k.block(end,if s<0.0 {LAMP_ICE} else {LAMP_HEAT},pt(s*11.4,11.78,0.0),pt(3.19,0.18,2.96));
+        if size(b.base)<k.focal*8.0+540.0 {
+            for j in 0..12 {
+                let ring=b.roll((j as f64+0.5)*TURN/12.0);
+                k.block(ring,TITANIUM,pt(0.0,5.73,14.27),pt(1.12,1.08,0.88));
+                k.block(ring,if j%3!=0 {CAUTION} else {LAMP_ICE},pt(0.0,5.72,14.69),pt(0.61,0.48,0.26));
+            }
+        }
+    }
+    k.shaft(end,GRAPHITE,pt(-28.0,16.0,0.0),pt(28.0,16.0,0.0),3.89);
+    k.shaft(end,BRASS,pt(0.0,13.0,0.0),pt(0.0,16.0,-5.0),1.0);
+    for n in -2..3 {
+        let rack=end.shift(pt(9.0*n as f64,13.0,-24.0));
+        let can=rack.pitch(-TURN*0.25);
+        k.axial(can,THERMAL,-16.0,13.0,3.83);
+        for s in [-1.0,1.0] {
+            k.axial(can,BRASS,s*11.0-0.66,s*11.0+0.66,4.12);
+            k.oval(can,THERMAL,pt(0.0,0.0,s*13.0),pt(7.66,7.66,7.34));
+        }
+        k.shaft(rack,TITANIUM,pt(0.0,4.0,0.0),pt(0.0,3.0,24.0),1.43);
+        k.shaft(rack,BRASS,pt(0.0,8.0,1.0),pt(0.0,5.0,13.0),0.62);
+    }
+}
+
+fn transversal(k:&mut Kit,ship:Axes,force:f64) {
+    for s in [-1.0,1.0] {
+        for side in [-1.0,1.0] {
+            let jet=ship.shift(pt(side*14.0,-0.87,s*6.66)).yaw(if s<0.0 {TURN*0.5} else {0.0});
+            k.axial(jet,GRAPHITE,-1.7,0.51,0.89);
+            k.axial(jet,BURNISH,0.42,1.23,0.84);
+            k.axial(jet,CORE,1.19,1.34,0.66);
+            if s*force>0.01 { k.axial(jet,EXHAUST,1.33,1.38,0.54*(s*force).sqrt()); }
+        }
+    }
+}
+
+fn segment(k:&mut Kit,yard:Axes,a:Pt,b:Pt,close:bool) {
+    let d=minus(b,a);
+    k.shaft(yard,CERAMIC,a,b,0.356);
+    for f in [0.119,0.843] {
+        k.shaft(yard,TITANIUM,plus(a,times(d,f)),plus(a,times(d,f+0.056)),0.407);
+    }
+    k.shaft(yard,GRAPHITE,plus(a,times(d,0.74)),plus(a,times(d,0.794)),0.38);
+    if close {
+        let gap=times(cp(unit(d),Y),0.36);
+        k.shaft(yard,BRASS,plus(a,gap),plus(b,gap),0.048);
+    }
+}
+
+fn arm(k:&mut Kit,yard:Axes,foot:Pt,wrist:Pt,close:bool) {
+    let d=minus(wrist,foot);
+    let spread=(8.5*8.5-0.25*dp(d,d)).max(0.0).sqrt();
+    let elbow=plus(times(plus(wrist,foot),0.5),times(X,spread));
+    segment(k,yard,foot,elbow,close);
+    segment(k,yard,elbow,wrist,close);
+    for p in [foot,elbow,wrist] {
+        k.shaft(yard,TITANIUM,minus(p,times(Z,0.51)),plus(p,times(Z,0.51)),0.69);
+        k.shaft(yard,GRAPHITE,minus(p,times(Z,0.572)),plus(p,times(Z,0.57)),0.573);
+        k.shaft(yard,CAUTION,minus(p,times(Z,0.62)),plus(p,times(Z,0.61)),0.328);
+        if close { k.shaft(yard,CARBON,minus(p,times(Z,0.64)),plus(p,times(Z,0.64)),0.22); }
+    }
+    k.block(yard,SHIELD,plus(wrist,pt(0.0,-0.669,0.0)),pt(6.144,0.287,1.431));
+    for s in [-1.0,1.0] {
+        let beam=yard.shift(plus(wrist,pt(s*2.881,-0.774,0.0)));
+        k.block(beam,CAUTION,ZERO,pt(0.412,0.231,2.427));
+        for t in [-1.0,1.0] {
+            k.block(beam,GRAPHITE,pt(0.0,-0.178,t*1.141),pt(0.185,0.301,0.197));
+            if close { k.block(beam,LAMP_GO,pt(0.217*s,0.017,t*1.073),pt(0.065,0.083,0.162)); }
+        }
+        k.shaft(yard,BRASS,wrist,plus(wrist,pt(s*2.78,-0.468,0.0)),0.123);
+    }
+}
+
+pub fn drydock(k:&mut Kit,root:Axes,t:f64) {
+    let yard=root.shift(pt(192.0,0.0,-287.0));
+    let near=size(yard.base)<432.0 || k.focal>0.0;
+    let fine=size(yard.base)<137.0;
+    lattice(k,yard,pt(-163.0,0.0,0.0),pt(-58.0,0.0,0.0),10.8,0.79,10,TITANIUM);
+    k.shaft(yard,CERAMIC,pt(-163.0,0.23,0.0),pt(-54.0,0.23,0.0),3.41);
+    for n in 0..6 {
+        let x=-150.0+n as f64*17.0;
+        k.shaft(yard,FABRIC,pt(x-3.0,0.0,0.0),pt(x+3.0,0.0,0.0),4.06);
+        k.shaft(yard,BRASS,pt(x-1.0,0.0,0.0),pt(x+1.0,0.0,0.0),4.27);
+    }
+    lattice(k,yard,pt(-60.0,-3.0,0.0),pt(60.0,-3.0,0.0),8.7,0.561,14,OXIDIZED);
+    k.block(yard,GRAPHITE,pt(0.0,1.47,0.0),pt(120.0,1.741,13.61));
+    k.block(yard,TITANIUM,pt(0.0,2.519,0.0),pt(120.0,0.542,13.141));
+    for s in [-1.0,1.0] {
+        k.block(yard,SHIELD,pt(0.0,2.791,4.677*s),pt(120.0,0.183,2.84));
+        k.shaft(yard,BRASS,pt(-60.0,2.874,s*5.438),pt(60.0,2.874,s*5.438),0.176);
+        if near {
+            for i in 0..14 {
+                let x=-56.4+i as f64*8.68;
+                k.block(yard,if i%4==0 {LAMP_ICE} else {LAMP_HEAT},pt(x,1.73,s*6.858),pt(0.44,0.242,0.261));
+                k.block(yard,if i%2!=0 {GRAPHITE} else {GRILL},pt(x,-3.742,s*4.8),pt(6.831,5.714,0.432));
+            }
+        }
+    }
+    pressure(k,yard.shift(pt(-43.0,3.737,10.597)).yaw(TURN*0.25),4.384,28.591,FABRIC,true);
+    pressure(k,yard.shift(pt(36.0,2.07,9.997)).yaw(TURN*0.25),3.893,32.126,THERMAL,false);
+    for s in [-1.0,1.0] {
+        let post=yard.shift(pt(s*55.5,0.0,0.0));
+        lattice(k,post,pt(0.0,-5.0,0.0),pt(0.0,10.0,0.0),2.952,0.28,4,GRAPHITE);
+        k.shaft(post,TITANIUM,pt(0.0,8.648,0.0),pt(0.0,19.711,0.0),0.694);
+        k.shaft(post,CAUTION,pt(0.0,15.913,0.0),pt(0.0,18.028,0.0),0.736);
+        k.oval(post,if s==1.0 {LAMP_STOP} else {LAMP_GO},pt(0.0,19.734,0.0),pt(1.19,1.01,1.126));
+        for i in 0..4 {
+            let tab=yard.shift(pt(s*(18.1+i as f64*8.692),-8.69,0.0));
+            k.shaft(tab,GRAPHITE,pt(0.0,5.781,0.0),pt(0.0,-4.932,0.0),0.457);
+            k.block(tab,SOLAR,pt(0.0,-3.474,0.0),pt(7.869,0.527,23.478));
+        }
+    }
+    let c=cycle(t+112.0,192.0);
+    let load=eased((c-14.0)/15.0)-eased((c-161.0)/15.0);
+    let rise=eased((c-5.0)/9.0)-eased((c-29.0)/9.0)+eased((c-152.0)/9.0)-eased((c-176.0)/9.0);
+    let trip=shipment(t);
+    let locked=eased((c-39.0)/6.0)-eased((c-146.0)/6.0);
+    let reach=22.44;
+    let stand=2.79+1.2955;
+    let roof=2.675+1.2955;
+    let deck=pt(0.0,stand+(roof-stand)*load+6.093*rise,-reach*load);
+    let shuttle=pt(0.0,0.0,-reach-693.0*trip.u);
+    if near {
+        for s in [-1,1] {
+            for row in 0..5 {
+                let slot=yard.shift(pt((12.1+row as f64*7.42)*s as f64,stand,0.0));
+                let detail=fine || k.resolved(slot,1.02);
+                tank(k,slot,if (row+s)%3!=0 {ENAMEL} else {FABRIC},detail);
+            }
+        }
+    } else {
+        for s in [-1.0,1.0] {
+            k.block(yard,CERAMIC,pt(s*26.94,stand,0.0),pt(37.4,2.58,2.41));
+        }
+    }
+    k.block(yard,GRAPHITE,pt(0.07,2.871,-10.73),pt(3.29,1.31,9.341));
+    k.shaft(yard,SHIELD,pt(0.0,2.781,-reach*0.5),pt(0.0,5.196,-reach*0.5),1.117);
+    let effector=plus(deck,pt(0.0,2.397+5.33*locked,0.0));
+    let close=fine || k.resolved(yard,1.17);
+    arm(k,yard,pt(0.0,5.434,-reach*0.5),effector,close);
+    let ship=yard.shift(shuttle).yaw(TURN*0.25);
+    let detailed=size(ship.base)<314.0 || k.resolved(ship,2.64);
+    freight(k,ship,detailed,false);
+    transversal(k,yard.shift(shuttle),trip.drive);
+    let moving=yard.shift(plus(deck,pt(0.0,0.0,shuttle.z+reach)));
+    let detail=fine || k.resolved(moving,1.02);
+    tank(k,moving,THERMAL,detail);
+    cargo_valve(k,moving,trip.volume);
+    k.shaft(yard,BRASS,pt(0.0,1.9,0.0),pt(0.0,2.793,0.0),0.44);
+    discharge(k,yard.shift(pt(0.0,0.0,-reach-693.0)),trip);
+}
+
+pub fn dock_forms(hub:Pt,t:f64,focal:f64)->Vec<Form> {
+    let mut k=Kit{parts:Vec::with_capacity(1500),identity:0,focal};
+    drydock(&mut k,meridian_axes(hub),t);
+    k.parts
+}
+
+// The pressure ring railway uses true straight chords. Bogies contact
+// the current segment while the passenger body eases across each mitre.
+const ANGLE:f64=TURN/64.0;
+const RUNNING:f64=797.0;
+#[inline(always)]
+fn remainder(x:f64,period:f64)->f64 {
+    let a=x-(x/period).round_ties_even()*period;
+    if a==0.0 && x<0.0 {-0.0} else {a}
+}
+#[inline(always)]
+fn carriage_radius(station:f64)->f64 {
+    let d=remainder(station,1.0).abs();
+    let u=((d-0.36)/0.14).max(0.0);
+    let turn=(d-0.14*u*u*u*(1.0-0.5*u))*ANGLE;
+    RUNNING/turn.cos()
+}
+#[inline(always)]
+fn rail_height(a:f64,x:f64,along:f64)->f64 { (RUNNING+x+along*a.sin())/a.cos() }
+fn axle(station:f64,x:f64,along:f64)->f64 {
+    let a=remainder(station,1.0)*ANGLE;
+    rail_height(a,x,along).min(rail_height(a-ANGLE,x,along)).min(rail_height(a+ANGLE,x,along))
+        -carriage_radius(station)
+}
+#[inline(always)]
+fn mark(k:&mut Kit,origin:f32) {
+    let i=k.parts.len()-1;
+    k.parts[i].origin=origin;
+}
+
+fn trams(k:&mut Kit,wheel:Axes,time:f64) {
+    for side in [-1.0,1.0] {
+        for car_id in 0..8 {
+            let clock=time/22.73+car_id as f64*0.173+side*0.41;
+            let bay=clock.floor();
+            let phase=clock-bay;
+            let u=((phase-0.195)/0.805).max(0.0).min(1.0);
+            let at=8.0*car_id as f64+side*(bay+u*u*u*(10.0+u*(6.0*u-15.0)));
+            let spoke=wheel.roll(remainder(at,64.0)*ANGLE);
+            let car=Axes{base:spoke.at(pt(carriage_radius(at),0.0,side*67.9)),x:spoke.x,
+                         y:times(spoke.z,side),z:times(spoke.y,side)};
+            if !k.resolved(car,32.0) && size(car.base)>2700.0 { continue; }
+            let right=if side>0.0 {1} else {0};
+            let colour=if (car_id+right)%3!=0 {CERAMIC} else {CERULEAN};
+            let identity=2*car_id+right;
+            let sleeve=eased(phase/0.039)-eased((phase-0.156)/0.039);
+            let door=eased((phase-0.041)/0.018)-eased((phase-0.136)/0.018);
+            let cabin=Axes{base:car.base,x:car.z,y:times(car.x,-1.0),z:car.y};
+            k.skin(car,colour,&[[-15.1,0.0,-0.7,2.1,1.27,0.41],[-11.2,0.1,0.0,4.51,2.71,0.32],
+                                [10.5,0.1,0.0,4.51,2.71,0.32],[15.71,0.0,-0.44,2.18,1.28,0.56]]);
+            k.block(cabin,GRAPHITE,pt(0.0,0.21,2.67),pt(20.7,4.53,0.28));
+            k.block(cabin,PANORAMA,pt(0.0,0.21,2.81),pt(20.3,4.24,0.23));
+            mark(k,((48+2*identity) as f64+phase) as f32);
+            k.loft(car,WINDSHIELD,[10.79,0.0,1.24,4.22,1.31,0.41],[14.31,0.0,0.97,2.84,0.77,0.42]);
+            mark(k,(96+identity) as f32);
+            k.block(car,GRAPHITE,pt(0.0,-2.67,0.0),pt(7.59,1.59,22.64));
+            k.block(car,if car_id%3!=0 {BRASS} else {EMBLEM},pt(3.11,2.61,-2.1),pt(1.71,0.51,12.41));
+            let seal=car.shift(pt(0.42,0.0,0.0)).pitch(0.25*TURN);
+            let tip=4.03+2.055*sleeve;
+            k.axial(seal,SHIELD,3.33,3.93,1.41);
+            k.axial(seal,THERMAL,3.7,tip,1.19);
+            k.axial(seal,BRASS,tip-0.21,tip+0.04,1.23);
+            k.axial(seal,HOSE,tip+0.01,tip+0.09,1.17);
+            for s in [-1.0,1.0] {
+                k.block(car,LAMP_ICE,pt(s*1.72,-0.34,15.77),pt(0.78,0.47,0.29));
+                k.block(car,LAMP_STOP,pt(s*1.65,-0.27,-15.07),pt(1.07,0.62,0.34));
+            }
+            if !k.resolved(car,1.38) && size(car.base)>610.0 { continue; }
+            for s in [-1.0,1.0] {
+                let truck=car.shift(pt(0.0,-3.23,s*8.74));
+                k.block(truck,OXIDIZED,ZERO,pt(7.79,1.28,5.63));
+                for x in [-2.49,2.49] {
+                    k.shaft(truck,BURNISH,pt(x,0.13,0.0),pt(x,-1.23,0.0),0.62);
+                    for z in [-1.6,1.6] {
+                        let h=axle(at,x,side*(s*8.74+z));
+                        k.shaft(truck,GRAPHITE,pt(h-0.48,-0.98,z),pt(h+0.48,-0.98,z),0.91);
+                    }
+                }
+                for j in -2..3 {
+                    k.block(car,SHIELD,pt(s*4.74,1.13,4.04*j as f64),pt(0.19,2.66,0.27));
+                }
+                k.block(car,REGISTRY,pt(s*3.1,2.83,6.41),pt(1.35,0.29,5.08));
+                k.block(cabin,if door>0.99 {LAMP_GO} else {LAMP_ICE},pt(s*9.41,2.46,2.77),pt(1.17,0.142,0.25));
+            }
+            if !k.resolved(car,0.77) && size(car.base)>290.0 { continue; }
+            for j in -3..4 {
+                k.block(car,GRAPHITE,pt(3.18,2.94,1.54*j as f64-2.06),pt(1.39,0.17,0.97));
+                k.block(car,GRILL,pt(3.18,3.07,1.54*j as f64-2.06),pt(1.16,0.13,0.71));
+            }
+        }
+    }
+}
+
+fn platform(k:&mut Kit,cell:Axes,j:i32,s:f64) {
+    let track=cell.shift(pt(RUNNING-837.0,0.0,s*62.31));
+    for r in [-2.49,2.49] {
+        let h=(RUNNING+r)*(0.5*ANGLE).tan();
+        k.shaft(track,BURNISH,pt(r,-h,0.0),pt(r,h,0.0),0.47);
+    }
+    k.block(track,GRAPHITE,pt(0.0,0.0,-s*3.61),pt(9.5,23.0,5.79));
+    k.axial(track.shift(pt(0.42,0.0,0.0)),AIRLOCK,-s*0.8,-s*0.585,1.18);
+    k.block(track,OXIDIZED,pt(-7.2,0.0,-s*2.83),pt(4.8,28.3,6.74));
+    k.block(track,if j%8!=0 {LAMP_ICE} else {LAMP_HEAT},pt(-7.1,0.0,s*0.68),pt(0.86,21.4,0.31));
+    if !k.resolved(track,1.2) && size(track.base)>450.0 { return; }
+    for i in -4..5 {
+        if i!=0 {
+            k.block(track,SHIELD,pt(0.0,8.41*i as f64,-s*3.08),pt(7.68,0.64,5.69));
+        } else {
+            for r in [-1.0,1.0] { k.block(track,SHIELD,pt(0.42+2.42*r,0.0,-s*3.08),pt(2.09,0.64,5.69)); }
+        }
+        if i%3==0 { k.block(track,CAUTION,pt(-7.18,i as f64*2.74,s*0.81),pt(2.54,1.98,0.37)); }
+    }
+    for end in [-1.0,1.0] {
+        let signal=track.shift(pt(-7.3,end*12.0,s*0.57));
+        k.block(signal,CARBON,pt(0.0,0.0,s*0.59),pt(2.79,3.62,1.03));
+        k.block(signal,LAMP_HEAT,pt(0.0,0.0,s*1.17),pt(1.68,1.72,0.23));
+    }
+}
+
+#[inline(always)]
+fn planted(j:i32)->bool { remainder(j as f64*ANGLE,TURN/6.0).abs()>=0.142 }
+
+fn canopy(variant:i32)->[Frame;5] {
+    let side=if variant%2!=0 {1.0} else {-1.0};
+    let x=side*14.0;
+    let rise=2.92+0.19*(variant/2) as f64;
+    [[-33.0,x-2.0*side,0.12,3.6,0.94,0.52],[-19.0,x-0.8*side,2.46,9.82,3.39,0.51],
+     [7.0,x+1.4*side,rise,10.84,4.49,0.54],[22.0,x+0.86*side,2.63,9.11,3.16,0.52],
+     [33.0,x-0.61*side,0.34,4.14,0.91,0.34]]
+}
+
+fn nursery(k:&mut Kit,cell:Axes,j:i32) {
+    if !planted(j) || (!k.resolved(cell,14.0) && size(cell.base)>1700.0) { return; }
+    let terrace=Axes{base:cell.at(pt(-53.0,0.0,0.0)),x:cell.z,y:times(cell.x,-1.0),z:cell.y};
+    for side in [-1,1] {
+        let x=side as f64*14.0;
+        let variant=2*((j+2*side+5)%6)+if side>0 {1} else {0};
+        let rows=canopy(variant);
+        let apex=rows[2][2]+rows[2][4];
+        for i in 0..4 {
+            k.loft(terrace,GREENHOUSE,rows[i],rows[i+1]);
+            mark(k,(4096+4*variant+i as i32) as f32);
+        }
+        if !k.resolved(cell,1.44) && size(cell.base)>530.0 { continue; }
+        for i in 0..4 {
+            let a=rows[i];
+            let b=rows[i+1];
+            let high=pt(a[1],a[2]+a[4],a[0]);
+            k.shaft(terrace,BRASS,high,pt(b[1],b[2]+b[4],b[0]),0.39);
+            for s in [-1.0,1.0] {
+                let root=pt(a[1]+s*a[3],a[2],a[0]);
+                let tip=pt(b[1]+s*b[3],b[2],b[0]);
+                k.shaft(terrace,OXIDIZED,root,tip,0.46);
+                if i==0 { continue; }
+                let crown=pt(a[1]+s*a[3]*0.47,a[2]+a[4],a[0]);
+                k.shaft(terrace,THERMAL,root,crown,0.45);
+                k.shaft(terrace,THERMAL,crown,high,0.39);
+            }
+        }
+        k.block(terrace,GRAPHITE,pt(x+1.4*side as f64,apex,7.0),pt(3.7,0.74,2.31));
+        k.block(terrace,LAMP_HEAT,pt(x+1.4*side as f64,apex+0.44,7.0),pt(1.9,0.35,1.21));
+    }
+}
+
+fn radial(k:&mut Kit,spoke:Axes,time:f64,arm:i32,side:f64,near_hub:bool) {
+    let turn=time/183.0+arm as f64/6.0+if side<0.0 {0.5} else {0.0};
+    let phase=remainder(turn,1.0).abs();
+    let u=((phase-0.051)/0.398).max(0.0).min(1.0);
+    let v=u*u*u*(10.0+u*(6.0*u-15.0));
+    let travel=704.0-(704.0-176.0)*v;
+    let a=spoke.shift(pt(0.0,side*22.51,0.0));
+    let car=a.shift(pt(travel,0.0,0.0));
+    let near=near_hub || k.resolved(car,3.8) || size(car.base)<1300.0;
+    for z in [-2.54,2.54] {
+        k.shaft(a,BURNISH,pt(160.0,-side*5.56,z),pt(720.0,-side*5.56,z),0.63);
+        for j in 0..8 {
+            let foot=a.shift(pt(145.2+j as f64*86.0,-side*6.86,z));
+            k.block(foot,GRAPHITE,ZERO,pt(3.4,2.61,1.71));
+        }
+    }
+    for end in [-1.0,1.0] {
+        let at=if end<0.0 {176.0} else {704.0};
+        let grip=eased((0.043-if end<0.0 {0.5-phase} else {phase})/0.026);
+        let dock=a.shift(pt(at,0.0,0.0)).yaw(end*TURN*0.25);
+        let stop=23.18-(23.18-14.54)*grip;
+        k.axial(dock,SHIELD,25.0,if end<0.0 {73.0} else {88.0},6.82);
+        k.axial(dock,THERMAL,24.0,31.3,7.27);
+        k.axial(dock,BRASS,stop+1.23,26.0,3.36);
+        k.axial(dock,GRAPHITE,stop+0.34,stop+1.71,3.89);
+        k.axial(dock,HOSE,stop,stop+0.47,2.67);
+        if near {
+            for z in [-1.0,1.0] {
+                k.shaft(dock,CERAMIC,pt(z*4.86,0.0,25.0),pt(z*3.48,0.0,stop+1.29),0.44);
+                k.block(dock,if grip>0.998 {LAMP_GO} else {LAMP_ICE},pt(z*5.27,0.0,23.98),pt(1.4,3.4,0.51));
+            }
+        }
+        let cap=car.yaw(end*TURN*0.25);
+        k.axial(cap,THERMAL,9.21,12.41,4.52);
+        k.axial(cap,BRASS,11.31,11.89,4.78);
+        k.axial(cap,GRAPHITE,12.21,14.18,3.98);
+        k.axial(cap,AIRLOCK,14.0,14.54,2.59);
+        if !near { continue; }
+        for z in [-2.54,2.54] {
+            let axle=car.shift(pt(end*8.01,-side*4.1,z));
+            k.axial(axle,GRAPHITE,-0.52,0.52,0.83);
+            k.axial(axle,TITANIUM,-0.63,0.63,0.36);
+            k.block(axle,BURNISH,pt(0.0,side*0.87,0.0),pt(1.83,1.91,0.73));
+        }
+    }
+    k.shaft(car,CERAMIC,pt(-10.4,0.0,0.0),pt(10.4,0.0,0.0),4.18);
+    let cabin=Axes{base:car.base,x:times(car.z,-side),y:times(car.x,-1.0),z:times(car.y,side)};
+    k.block(cabin,GRAPHITE,pt(0.0,1.61,3.71),pt(5.87,4.18,2.14));
+    k.block(cabin,WINDSHIELD,pt(0.0,1.66,4.81),pt(4.57,2.49,0.21));
+    let address=2*arm+if side>0.0 {1} else {0};
+    mark(k,(144+address) as f32);
+    k.block(cabin,CAUTION,pt(0.0,-0.24,4.52),pt(6.13,0.97,1.1));
+    k.block(cabin,THERMAL,pt(0.0,3.21,4.58),pt(5.64,0.58,0.72));
+    if !near { return; }
+    for z in [-1.0,1.0] {
+        k.block(cabin,LAMP_ICE,pt(z*2.37,3.25,4.99),pt(0.63,0.38,0.35));
+        k.block(cabin,LAMP_HEAT,pt(z*2.64,-0.24,5.08),pt(0.62,0.45,0.34));
+        k.block(cabin,GRAPHITE,pt(0.0,z*6.31,4.07),pt(5.0,4.68,0.74));
+        k.block(cabin,GRILL,pt(0.0,z*6.31,4.46),pt(4.48,4.13,0.19));
+        k.shaft(cabin,TITANIUM,pt(z*4.06,-9.6,1.08),pt(z*4.06,9.6,1.08),0.35);
+        if size(car.base)>420.0 && !k.resolved(car,0.41) { continue; }
+        let radiator=cabin.shift(pt(0.0,z*6.31,4.46));
+        for j in -3..4 {
+            let fin=radiator.shift(pt(0.0,0.525*j as f64,0.151)).pitch(-0.51*z);
+            k.block(fin,OXIDIZED,ZERO,pt(4.32,0.224,0.19));
+        }
+        for x in [-1.0,1.0] {
+            k.block(radiator,TITANIUM,pt(x*2.228,0.0,0.147),pt(0.159,4.441,0.37));
+            k.shaft(cabin,BURNISH,pt(x*3.1,z*9.39,2.52),pt(x*2.22,z*8.46,4.56),0.19);
+            for y in [-1.813,0.0,1.813] {
+                k.block(radiator,BRASS,pt(x*2.228,y,0.318),pt(0.26,0.24,0.211));
+            }
+        }
+        k.shaft(cabin,GRAPHITE,pt(-1.59,z*9.126,4.096),pt(1.59,z*9.126,4.096),0.3);
+        k.shaft(cabin,LAMP_ICE,pt(-1.159,z*9.126,4.188),pt(1.159,z*9.126,4.188),0.279);
+    }
+    if size(car.base)<290.0 || k.resolved(car,0.145) {
+        let prior=k.identity;
+        k.identity=address+1;
+        k.block(cabin,MARKER,pt(0.0,-0.24,5.095),pt(2.31,0.738,0.146));
+        k.identity=prior;
+    }
+}
+
+fn longitudinal(k:&mut Kit,cell:Axes,m:i32,x:f64,z:f64,radius:f64,extra:f64) {
+    let h=(837.0+x)*(ANGLE*0.5).tan()+extra;
+    k.shaft(cell,m,pt(x,-h,z),pt(x,h,z),radius);
+}
+
+fn rim(k:&mut Kit,spin:Axes,j:i32,bay:bool) {
+    let section=spin.roll(ANGLE*j as f64);
+    let cell=section.shift(pt(837.0,0.0,0.0));
+    let large=size(cell.base)<1900.0 || k.focal>0.0;
+    longitudinal(k,cell,TITANIUM,0.0,0.0,47.5,2.52);
+    longitudinal(k,cell,FABRIC,5.5,-28.0,31.6,2.28);
+    longitudinal(k,cell,THERMAL,5.5,28.0,31.6,2.28);
+    k.block(cell,GRAPHITE,pt(49.0,0.0,0.0),pt(9.0,86.8,81.4));
+    k.block(cell,CERAMIC,pt(54.0,0.0,0.0),pt(6.0,82.0,69.0));
+    k.block(cell,GRAPHITE,pt(-41.0,0.0,0.0),pt(16.0,78.8,63.4));
+    k.block(cell,if planted(j) {SHIELD} else {GREENHOUSE},pt(-50.0,0.0,0.0),pt(7.0,74.9,57.1));
+    nursery(k,cell,j);
+    for s in [-1.0,1.0] {
+        platform(k,cell,j,s);
+        let a=cell.shift(pt(0.0,0.0,s*50.5));
+        k.block(a,GRAPHITE,pt(-3.0,0.0,0.0),pt(84.5,79.8,11.3));
+        k.block(a,STATEROOM,pt(-16.0,0.0,6.15*s),pt(28.6,78.58,2.73));
+        if bay { mark(k,(512+2*j+if s>0.0 {1} else {0}) as f32); }
+        k.block(a,CERAMIC,pt(18.0,0.0,6.15*s),pt(34.9,78.45,3.54));
+        k.block(a,if j%4==0 {GOLD} else {OXIDIZED},pt(-34.1,0.0,2.4*s),pt(5.08,79.46,6.71));
+        k.block(a,TITANIUM,pt(-0.91,0.0,8.79*s),pt(3.57,80.03,4.36));
+        k.shaft(a,GRAPHITE,pt(-1.97,-40.0,s*10.4),pt(-1.97,40.0,s*10.4),0.98);
+        k.block(a,if j%4==0 {CAUTION} else {CERAMIC},pt(16.9,0.0,s*10.1),pt(19.5,12.81,5.74));
+        k.block(a,GRILL,pt(17.3,1.43,s*13.16),pt(15.4,6.65,1.44));
+        if j%2==0 {
+            k.block(a,FILM,pt(10.8,20.8,s*9.41),pt(8.51,13.8,4.22));
+            k.block(a,BRASS,pt(22.14,-23.6,s*9.58),pt(6.4,16.53,4.69));
+        }
+        if large {
+            k.block(a,RADIATOR,pt(20.5,22.17,s*8.46),pt(19.0,23.5,0.77));
+            for v in [-23.0,26.0] {
+                k.block(a,CERAMIC,pt(-32.0,v,s*7.75),pt(12.3,8.26,3.84));
+                k.block(a,GRAPHITE,pt(-31.0,v,s*9.71),pt(8.6,3.97,1.04));
+            }
+        }
+    }
+    let seam=section.roll(ANGLE*0.5).shift(pt(837.0,0.0,0.0));
+    k.block(seam,SHIELD,ZERO,pt(102.0,5.59,121.74));
+    k.block(seam,TITANIUM,ZERO,pt(105.0,2.98,123.05));
+    k.block(seam,GRAPHITE,pt(-51.0,0.0,0.0),pt(11.0,7.77,75.1));
+    k.block(cell,if j%8!=0 {PANORAMA} else {LAMP_HEAT},pt(-52.0,0.0,-12.52),pt(4.58,76.37,2.22));
+    k.block(cell,GRAPHITE,pt(56.84,0.0,4.0),pt(3.38,86.0,0.88));
+    if j%4==0 {
+        let panel=if j%8==0 {CAUTION} else {FABRIC};
+        k.block(cell,GRAPHITE,pt(23.0,0.0,0.0),pt(65.0,40.0,130.0));
+        k.block(cell,panel,pt(24.0,0.0,0.0),pt(59.0,35.9,135.7));
+        for s in [-1.0,1.0] {
+            let annex=cell.shift(pt(25.0,0.0,65.5*s));
+            k.axial(annex,TITANIUM,-7.0,7.0,14.7);
+            k.axial(annex,SHIELD,7.0*s,8.62*s,12.25);
+            k.axial(annex,AIRLOCK,8.62*s,9.34*s,10.05);
+            k.block(annex,LAMP_ICE,pt(18.1,0.0,s*3.1),pt(2.92,12.47,2.1));
+        }
+    }
+}
+
+pub fn wheel(k:&mut Kit,base:Axes,t:f64,near:bool,bay:bool) {
+    let spin=base.roll(t*TURN/60.0);
+    for j in 0..64 { rim(k,spin,j,bay); }
+    trams(k,spin,t);
+    for arm in 0..6 {
+        let a=spin.roll(arm as f64*TURN/6.0);
+        k.shaft(a,SHIELD,pt(76.0,0.0,0.0),pt(815.0,0.0,0.0),10.9);
+        k.shaft(a,THERMAL,pt(152.0,0.0,0.0),pt(782.0,0.0,0.0),11.72);
+        for n in 0..8 {
+            let x=143.0+n as f64*86.0;
+            k.shaft(a,TITANIUM,pt(x,0.0,0.0),pt(x+12.0,0.0,0.0),14.8);
+            k.shaft(a,if n%3!=0 {GRAPHITE} else {BRASS},pt(x-0.032,0.0,0.0),pt(x+4.4,0.0,0.0),15.74);
+        }
+        for side in [-1.0,1.0] {
+            let start=pt(111.0,0.0,side*76.0);
+            let end=pt(806.0,0.0,side*18.0);
+            lattice(k,a,start,end,7.8,1.42,14,TITANIUM);
+            for n in 0..7 {
+                let h=plus(start,times(minus(end,start),n as f64/7.0));
+                let m=plus(start,times(minus(end,start),(n+1) as f64/7.0));
+                let low=pt((h.x+m.x)*0.5,0.0,0.0);
+                k.shaft(a,TITANIUM,h,low,1.88);
+                k.shaft(a,TITANIUM,m,low,1.88);
+            }
+            radial(k,a,t,arm,side,near);
+        }
+        for s in [-1.0,1.0] {
+            k.shaft(a,GRAPHITE,pt(85.0,0.0,31.0*s),pt(310.0,0.0,9.0*s),4.18);
+            for z in [-1.0,1.0] {
+                k.shaft(a,GRAPHITE,pt(580.0,0.0,8.0*z),pt(806.0,69.0*s,13.0*z),2.4);
+            }
+        }
+        k.shaft(a,TITANIUM,pt(727.0,0.0,0.0),pt(804.0,0.0,0.0),24.84);
+        k.shaft(a,CERAMIC,pt(742.0,0.0,0.0),pt(779.0,0.0,0.0),26.1);
+        k.shaft(a,STATEROOM,pt(762.0,0.0,0.0),pt(772.0,0.0,0.0),26.6);
+        k.shaft(a,GRAPHITE,pt(767.0,0.0,0.0),pt(771.0,0.0,0.0),27.0);
+    }
+    k.axial(spin,GRAPHITE,-86.0,86.0,118.0);
+    k.axial(spin,THERMAL,-47.0,47.0,126.0);
+    for z in [-79.0,-47.0,47.0,79.0] {
+        k.axial(spin,CERAMIC,z-3.8,z+3.8,132.0);
+        k.axial(spin,GRILL,z-3.0,z+3.0,133.0);
+    }
+    for i in 0..24 {
+        let a=spin.roll(TURN*(i as f64+0.5)/24.0);
+        k.block(a,GRAPHITE,pt(126.5,0.0,0.0),pt(14.7,17.0,87.6));
+        k.block(a,if i%3!=0 {CERAMIC} else {GOLD},pt(132.0,0.0,0.0),pt(9.5,13.0,74.0));
+        for s in [-1.0,1.0] { k.block(a,BRASS,pt(112.0,0.0,s*86.03),pt(26.3,11.1,6.36)); }
+    }
+}
+
+pub fn hub(k:&mut Kit,axis:Axes,detail:bool) {
+    k.axial(axis,TITANIUM,-319.0,345.0,34.4);
+    for s in [-1,1] {
+        let a=if s>0 {axis} else {axis.yaw(TURN*0.5)};
+        k.axial(a,BRASS,82.0,99.0,104.0);
+        k.axial(a,GRAPHITE,93.0,136.0,82.0);
+        k.axial(a,FABRIC,105.0,131.0,85.5);
+        k.axial(a,SHIELD,121.0,129.0,86.3);
+        k.axial(a,PANORAMA,129.0,135.0,79.5);
+        k.axial(a,CERAMIC,135.0,147.0,72.32);
+        k.axial(a,GRAPHITE,147.0,159.0,61.42);
+        k.axial(a,FILM,158.0,195.0,58.4);
+        k.axial(a,GRAPHITE,190.0,198.0,62.2);
+        k.axial(a,CERAMIC,198.0,231.0,51.57);
+        k.axial(a,PANORAMA,220.0,227.0,52.46);
+        k.axial(a,BRASS,235.0,239.0,37.4);
+        k.axial(a,CERAMIC,239.0,284.0,36.9);
+        for n in 0..12 {
+            let q=a.roll(TURN*n as f64/12.0);
+            k.block(q,TITANIUM,pt(36.61,0.0,252.5),pt(11.1,7.6,85.0));
+            k.block(q,if n%3==0 {GOLD} else {OXIDIZED},pt(38.96,0.0,257.8),pt(9.14,6.04,21.3));
+            k.shaft(q,BRASS,pt(46.0,0.0,278.0),pt(46.0,0.0,295.0),1.82);
+            k.shaft(q,GRAPHITE,pt(46.0,0.0,292.0),pt(34.0,0.0,301.0),1.83);
+            k.shaft(q,TITANIUM,pt(59.0,0.0,175.0),pt(59.0,0.0,229.0),1.4);
+            if n%2==0 {
+                pressure(k,q.shift(pt(55.0,0.0,183.0)),8.23,63.49,THERMAL,false);
+                k.block(q,CAUTION,pt(62.0,0.0,203.0),pt(8.2,12.8,12.6));
+            }
+            k.block(q,GRAPHITE,pt(86.0,0.0,112.0),pt(4.71,21.4,16.4));
+            k.block(q,GRILL,pt(88.0,0.0,113.0),pt(7.28,18.3,10.75));
+        }
+        for n in 0..4 {
+            let q=a.roll((0.125+n as f64*0.25)*TURN);
+            let r=q.shift(pt(102.0,0.0,199.0));
+            lattice(k,r,pt(-46.0,0.0,0.0),pt(55.0,0.0,0.0),15.46,1.07,8,TITANIUM);
+            pressure(k,r.shift(pt(40.0,0.0,0.0)),10.41,72.6,FABRIC,true);
+            for j in [-1.0,1.0] {
+                let gallery=r.shift(pt(4.0,j*12.23,0.0));
+                pressure(k,gallery,6.31,55.0,CERAMIC,false);
+                k.shaft(gallery,TITANIUM,pt(0.0,0.0,-17.0),pt(43.0,0.0,-17.0),1.78);
+                k.shaft(gallery,GRAPHITE,pt(0.0,0.0,19.0),pt(43.0,0.0,19.0),1.53);
+                k.block(gallery,SOLAR,pt(10.0,j*9.31,-0.23),pt(27.7,0.73,19.73));
+            }
+            for j in 0..5 {
+                let y=j as f64*3.0-6.0;
+                k.block(r,if j%2!=0 {FILM} else {TITANIUM},pt(63.2,y,3.7),pt(16.5,2.6,14.61));
+                k.shaft(r,BRASS,pt(46.0,y,0.0),pt(61.0,y,0.0),0.39);
+            }
+            k.axial(r.shift(pt(40.0,0.0,0.0)),GRAPHITE,37.0,48.0,4.46);
+            k.axial(r.shift(pt(40.0,0.0,0.0)),BRASS,47.0,49.0,5.51);
+        }
+    }
+    let bow=axis.yaw(TURN*0.5);
+    k.axial(bow,SHIELD,284.0,301.0,37.3);
+    k.axial(bow,CAUTION,301.0,308.0,36.3);
+    k.axial(bow,GRAPHITE,308.0,320.0,34.9);
+    k.axial(bow,TITANIUM,319.0,326.0,31.32);
+    k.axial(bow,GRILL,325.0,327.0,26.24);
+    k.axial(bow,GRAPHITE,325.0,329.0,22.36);
+    k.axial(bow,PANORAMA,328.0,329.4,21.25);
+    k.axial(bow,CERAMIC,329.0,331.0,18.44);
+    k.axial(bow,GRAPHITE,331.0,332.0,13.86);
+    k.axial(bow,AIRLOCK,332.0,332.56,11.04);
+    for i in 0..24 {
+        let q=bow.roll(TURN*i as f64/24.0);
+        k.block(q,if i%4!=0 {CERAMIC} else {GOLD},pt(29.3,0.0,326.0),pt(3.27,5.14,3.14));
+        if i%3==0 { k.block(q,LAMP_ICE,pt(23.0,0.0,330.1),pt(1.45,2.47,2.26)); }
+        if detail || k.focal>0.0 {
+            k.shaft(q,BRASS,pt(24.42,0.0,329.0),pt(24.42,0.0,331.0),0.48);
+            k.shaft(q,BRASS,pt(21.34,-0.53,329.0),pt(21.34,-0.53,330.0),0.26);
+            k.shaft(q,TITANIUM,pt(14.7,-1.71,330.0),pt(14.7,-1.71,332.0),0.7);
+        }
+    }
+}
+
+pub fn grid(k:&mut Kit,frame:Axes) {
+    let base=frame.shift(pt(0.0,0.0,319.0)).roll(-0.218);
+    for s in [-1.0,1.0] {
+        lattice(k,base,ZERO,pt(556.0*s,0.0,0.0),19.0,2.21,21,TITANIUM);
+        for j in 0..5 {
+            let x=s*(196.0+j as f64*79.0);
+            let joint=base.shift(pt(x,0.0,0.0));
+            k.shaft(joint,GRAPHITE,pt(0.0,-27.0,0.0),pt(0.0,27.0,0.0),9.38);
+            k.shaft(joint,BRASS,pt(0.0,-18.0,0.0),pt(0.0,18.0,0.0),10.08);
+            for side in [-1.0,1.0] {
+                let tab=joint.shift(pt(0.0,side*127.0,0.0)).yaw(0.421);
+                k.shaft(tab,TITANIUM,pt(0.0,-107.0,0.0),pt(0.0,107.0,0.0),2.07);
+                for n in [-1.0,1.0] {
+                    k.block(tab,GRAPHITE,pt(n*17.0,0.0,0.0),pt(32.6,197.08,1.68));
+                    k.block(tab,if j==4 {RADIATOR} else {SOLAR},pt(n*17.0,0.0,0.0),pt(30.0,193.72,1.85));
+                    for q in [-1.0,1.0] {
+                        k.block(tab,BRASS,pt(n*16.86,q*96.4,0.0),pt(33.01,2.36,2.29));
+                    }
+                }
+            }
+        }
+    }
+}

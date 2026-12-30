@@ -1,0 +1,99 @@
+// Local galactic dust in kpc. All lanes share quadrature nodes and
+// decisions about terminating the march, but each has its own clip.
+use crate::math::*;
+use core::simd::prelude::*;
+
+// AVX min/max in the original choose the second operand on a tie.
+#[inline(always)]
+fn lesser(a: F, b: F) -> F {
+    a.simd_lt(b).select(a, b)
+}
+
+#[inline(always)]
+fn greater(a: F, b: F) -> F {
+    a.simd_gt(b).select(a, b)
+}
+
+#[inline(always)]
+fn transmission(optical: F) -> F {
+    pow16(f(1.0) / (f(1.0) + greater(f(0.0), optical) * f(0.0625)))
+}
+
+// Keep the transforms between the six noise samples in the original
+// order. Values used for emission come from the same spatial samples.
+#[inline(always)]
+fn turbulence(p: V) -> (F, F, F, F, F) {
+    let x = f(0.876) * p.x + f(0.482) * p.y;
+    let y = f(-0.482) * p.x + f(0.876) * p.y;
+    let mut a = v(f(7.21) * x + f(517.27),
+                  f(4.52) * y + f(238.3),
+                  f(10.48) * p.z + f(94.0));
+    let warp = noise(scale(a, f(0.372)));
+    let large = noise(add(a, v(f(0.74) * warp, warp, f(-0.8) * warp)));
+    a = add(scale(v(a.z, a.y + f(0.15) * a.x, a.x - f(0.15) * a.y), f(2.59)),
+            v(warp, large, -large));
+    let b = noise(a);
+    a = add(scale(v(a.y + a.x * f(0.17), a.x - a.y * f(0.17), a.z), f(2.41)),
+            v(b, -b, large));
+    let c = noise(a);
+    a = add(scale(v(a.x + a.z * f(0.27), a.z - f(0.27) * a.x, a.y), f(2.22)),
+            v(c, large, b));
+    let detail = noise(a);
+    let fine = noise(add(scale(a, f(2.35)), v(detail, -c, detail)));
+    (large, b, c, detail, fine)
+}
+
+#[inline(always)]
+fn integrate(d: V, limit: F, emit: bool) -> (F, V) {
+    let reach = lesser(f(1.38), f(0.46) / greater(f(0.01), d.z.abs()));
+    let direction = scale(d, reach);
+    let mut tau = f(0.0);
+    let mut light = gray(f(0.0));
+    let mut trans = gray(f(1.0));
+
+    for i in 0..54 {
+        let u = (i as f32 + 0.5f32) / 54.0f32;
+        let frac = u * (0.44 + 0.56 * u);
+        let width = (0.44 + 1.12 * u) / 54.0;
+        let dist = reach * f(frac);
+        let remaining = limit - dist + reach * f(0.5 * width);
+        let ds = lesser(reach * f(width), greater(f(0.0), remaining));
+        if !ds.simd_gt(f(0.0)).any() {
+            break;
+        }
+
+        let p = add(scale(direction, f(frac)), vec3(0.0, 0.0, 0.021));
+        let old = transmission(p.z.abs() * f(9.4));
+        let sheet = p.z + f(0.208) * p.y + f(0.195) * p.x - f(0.035);
+        let belt = bell(f(11.9) * sheet) * smooth(0.62, 0.35, dist);
+        let bubble = smooth(0.087, 0.162, dist);
+        let (large, b, c, detail, fine) = turbulence(p);
+        let fluctuations = f(0.95) * large + f(0.87) * b + f(0.61) * c
+                         + f(0.45) * detail + f(0.328) * fine;
+        let density = pow16(greater(f(0.1), f(1.0) + (fluctuations - f(0.425)) * f(0.1375)));
+        let cloud = (f(0.64) * old + f(0.88) * belt) * bubble * lesser(f(50.0), density);
+        let optical = (f(0.091) * old + cloud) * ds;
+        if emit {
+            let dilute = cloud * (f(0.57) + f(0.43) * large);
+            let ion = smooth(0.28, 0.91, b + f(0.5) * c) * sq(sat(f(0.69) + f(0.3) * detail));
+            let emission = add(scale(vec3(0.0022, 0.0033, 0.0062), dilute),
+                               scale(vec3(0.024, 0.0035, 0.0072), ion * dilute));
+            let transfer = f(1.0) / (f(1.0) + f(0.5) * optical);
+            light = add(light, mul(trans, scale(scale(emission, ds), transfer)));
+            trans = mul(trans, v(transmission(optical * f(0.806)),
+                                 transmission(optical),
+                                 transmission(optical * f(1.29))));
+        }
+        tau = tau + optical;
+    }
+    (tau, light)
+}
+
+pub fn nearby(d: V, limit: F) -> (F, V) {
+    integrate(d, limit, true)
+}
+
+// Individual stars only need extinction through their foreground.
+pub fn column(d: V, limit: F) -> F {
+    integrate(d, limit, false).0
+}

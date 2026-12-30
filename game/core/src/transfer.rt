@@ -1,0 +1,604 @@
+// Perihelion worker transport. Slices use byte offsets and unaligned loads.
+// YUV conversion follows native420::rows. Packing after conversion is lossless.
+use core::simd::prelude::*;
+use core::simd::ToBytes;
+
+pub const REQUEST: u32 = 0x80000000;
+pub const PACKED: u32 = 0x40000000;
+const RAP1: u32 = 0x31504152;
+const PPR3: u32 = 0x33525050;
+const HEADER: usize = 20;
+
+#[inline(always)]
+fn region(w: usize, h: usize) -> bool {
+    w >= 32 && w <= 1920 && w % 16 == 0 && h >= 32 && h <= 1080 && h % 2 == 0
+}
+
+#[inline(always)]
+fn put(dst: &mut [u8], i: usize, x: u32) {
+    dst[i..i+4].copy_from_slice(&x.to_le_bytes());
+}
+
+#[inline(always)]
+fn word(src: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([src[i],src[i+1],src[i+2],src[i+3]])
+}
+
+#[inline(always)]
+fn mask_at(src: &[u8], i: usize) -> u64 {
+    (word(src,i) as u64) | ((word(src,i+4) as u64) << 32)
+}
+
+// Pure byte-level helpers for reply.hpp. The transport owns the connection
+// and passes the selected name without its advertisement length prefix.
+pub fn offer(dst: &mut [u8], shared: bool) -> usize {
+    let names = b"\x0dperi-worker-4\x0dperi-worker-3\x0dperi-worker-2";
+    let start = if shared { 0 } else { 14 };
+    let n = names.len()-start;
+    if dst.len() < n { return 0; }
+    dst[..n].copy_from_slice(&names[start..]);
+    n
+}
+
+pub fn revision(name: &[u8]) -> (u32,bool) {
+    if name.len() != 13 { return (0,false); }
+    let prefix = b"peri-worker-";
+    for i in 0..12 {
+        if name[i] != prefix[i] { return (0,false); }
+    }
+    match name[12] {
+        b'2' => (2,false),
+        b'3' => (3,false),
+        b'4' => (3,true),
+        _ => (0,false),
+    }
+}
+
+pub fn reply_hello(id: u32) -> [u8;8] {
+    let mut hello = [0u8;8];
+    put(&mut hello,0,0x33524850);
+    put(&mut hello,4,id);
+    hello
+}
+
+// Two overlapping loads stay within each 48-byte RGB24 block.
+#[inline(always)]
+fn samples(rgb: &[u8]) -> (u16x16, u16x16, u16x16) {
+    let a = u8x32::from_slice(rgb);
+    let b = u8x32::from_slice(&rgb[16..]);
+    let r = simd_swizzle!(a,b,[0,3,6,9,12,15,18,21,24,27,30,49,52,55,58,61]);
+    let g = simd_swizzle!(a,b,[1,4,7,10,13,16,19,22,25,28,31,50,53,56,59,62]);
+    let blue = simd_swizzle!(a,b,[2,5,8,11,14,17,20,23,26,29,48,51,54,57,60,63]);
+    (r.cast::<u16>(), g.cast::<u16>(), blue.cast::<u16>())
+}
+
+#[inline(always)]
+fn luma(r: u16x16, g: u16x16, b: u16x16) -> u8x16 {
+    let y = r*u16x16::splat(77) + g*u16x16::splat(150) + b*u16x16::splat(29);
+    ((y+u16x16::splat(128)) >> u16x16::splat(8)).cast::<u8>()
+}
+
+// Two separate rounded averages. A single four-pixel average changes bytes.
+#[inline(always)]
+fn down(a: u16x16, b: u16x16) -> u16x8 {
+    let v = (a+b+u16x16::splat(1)) >> u16x16::splat(1);
+    let left = simd_swizzle!(v,[0,2,4,6,8,10,12,14]);
+    let right = simd_swizzle!(v,[1,3,5,7,9,11,13,15]);
+    (left+right+u16x8::splat(1)) >> u16x8::splat(1)
+}
+
+#[inline(always)]
+fn convertible(w: usize, h: usize) -> bool {
+    w > 0 && w <= 1920 && w % 16 == 0 && h > 0 && h <= 1080 && h % 2 == 0
+}
+
+// Check the final partial row without overflowing a user-supplied stride.
+#[inline(always)]
+fn fits(len: usize, stride: usize, w: usize, h: usize) -> bool {
+    stride >= w && len >= w && (h == 1 || stride <= (len-w)/(h-1))
+}
+
+// Express worker::convert's independent plane strides, including narrower
+// crops in a full camera. All spans begin at the crop's first sample.
+pub fn rows(rgb: &[u8], stride: usize, y: &mut [u8], ys: usize,
+            u: &mut [u8], us: usize, v: &mut [u8], vs: usize,
+            w: usize, h: usize) -> usize {
+    if !convertible(w,h) || !fits(rgb.len(),stride,3*w,h) || !fits(y.len(),ys,w,h)
+        || !fits(u.len(),us,w/2,h/2) || !fits(v.len(),vs,w/2,h/2) {
+        return 0;
+    }
+    let mut row = 0;
+    while row < h {
+        let mut x = 0;
+        while x < w {
+            let i = row*stride+3*x;
+            let j = row*ys+x;
+            let (r0,g0,b0) = samples(&rgb[i..]);
+            let (r1,g1,b1) = samples(&rgb[i+stride..]);
+            luma(r0,g0,b0).copy_to_slice(&mut y[j..]);
+            luma(r1,g1,b1).copy_to_slice(&mut y[j+ys..]);
+            let r = down(r0,r1);
+            let g = down(g0,g1);
+            let b = down(b0,b1);
+            let cb = u16x8::splat(0x8080) + b*u16x8::splat(127)
+                - r*u16x8::splat(43) - g*u16x8::splat(84);
+            let cr = u16x8::splat(0x8080) + r*u16x8::splat(127)
+                - g*u16x8::splat(107) - b*u16x8::splat(20);
+            (cb >> u16x8::splat(8)).cast::<u8>().copy_to_slice(&mut u[row/2*us+x/2..]);
+            (cr >> u16x8::splat(8)).cast::<u8>().copy_to_slice(&mut v[row/2*vs+x/2..]);
+            x += 16;
+        }
+        row += 2;
+    }
+    w*h*3/2
+}
+
+// Whole RGB24 frame or any even row strip. Y followed by U and V.
+pub fn convert(rgb: &[u8], dst: &mut [u8], w: usize, h: usize) -> usize {
+    if !convertible(w,h) || dst.len() < w*h*3/2 { return 0; }
+    let (y,uv) = dst.split_at_mut(w*h);
+    let (u,v) = uv.split_at_mut(w*h/4);
+    rows(rgb,3*w,y,w,u,w/2,v,w/2,w,h)
+}
+
+// The largest possible group is one tag followed by 64 literals.
+pub fn bound(n: usize) -> usize {
+    if n > 1920*1080*3/2 { return 0; }
+    HEADER + n + n/64
+}
+
+#[inline(always)]
+fn lag(w: usize, n: usize) -> usize {
+    let rows = (63/w+1)*w;
+    if rows < n { rows } else { n }
+}
+
+#[inline(always)]
+fn put4(dst: &mut [u8], z: u8x64) {
+    let pairs = u16x32::from_le_bytes(z) & u16x32::splat(0x0f0f);
+    (pairs | (pairs >> u16x32::splat(4))).cast::<u8>().copy_to_slice(dst);
+}
+
+#[inline(always)]
+fn put2(dst: &mut [u8], z: u8x64) {
+    // Multiplication moves the four disjoint two-bit fields to bits 24..31.
+    let q = u32x16::from_le_bytes(z) & u32x16::splat(0x03030303);
+    ((q*u32x16::splat(0x01041040)) >> u32x16::splat(24)).cast::<u8>().copy_to_slice(dst);
+}
+
+#[inline(always)]
+fn exceptions(dst: &mut [u8], mask: u64, z: u8x64) -> usize {
+    dst[..8].copy_from_slice(&mask.to_le_bytes());
+    let lanes = z.to_array();
+    let mut bits = mask;
+    let mut p = 8;
+    while bits != 0 {
+        dst[p] = lanes[bits.trailing_zeros() as usize];
+        bits &= bits-1;
+        p += 1;
+    }
+    p
+}
+
+#[inline(always)]
+fn pack_group(dst: &mut [u8], bytes: u8x64, prior: u8x64) -> usize {
+    let d = bytes-prior;
+    let z = (d+d) ^ (u8x64::splat(0) - (d >> u8x64::splat(7)));
+    let m0 = z.simd_ne(u8x64::splat(0)).to_bitmask();
+    if m0 == 0 {
+        dst[0] = 0;
+        return 1;
+    }
+    if m0.count_ones() <= 8 {
+        dst[0] = 16;
+        return 1+exceptions(&mut dst[1..],m0,z);
+    }
+    let m2 = z.simd_gt(u8x64::splat(3)).to_bitmask();
+    if m2.count_ones() <= 8 {
+        put2(&mut dst[1..],z);
+        if m2 == 0 {
+            dst[0] = 2;
+            return 17;
+        }
+        dst[0] = 18;
+        return 17+exceptions(&mut dst[17..],m2,z);
+    }
+    let m4 = z.simd_gt(u8x64::splat(15)).to_bitmask();
+    if m4 == 0 {
+        dst[0] = 4;
+        put4(&mut dst[1..],z);
+        return 33;
+    }
+    let m6 = z.simd_gt(u8x64::splat(63)).to_bitmask();
+    let limit = if m6 == 0 { 8 } else { 23 };
+    if m4.count_ones() <= limit {
+        dst[0] = 20;
+        put4(&mut dst[1..],z);
+        return 33+exceptions(&mut dst[33..],m4,z);
+    }
+    if m6 == 0 {
+        dst[0] = 6;
+        put4(&mut dst[1..],z);
+        put2(&mut dst[33..],z >> u8x64::splat(4));
+        return 49;
+    }
+    dst[0] = 8;
+    bytes.copy_to_slice(&mut dst[1..]);
+    65
+}
+
+fn pack_plane(src: &[u8], dst: &mut [u8], w: usize) -> usize {
+    let n = src.len();
+    let skip = lag(w,n);
+    dst[..skip].copy_from_slice(&src[..skip]);
+    let mut p = skip;
+    let mut i = skip;
+    while i+64 <= n {
+        let bytes = u8x64::from_slice(&src[i..]);
+        let prior = u8x64::from_slice(&src[i-skip..]);
+        p += pack_group(&mut dst[p..],bytes,prior);
+        i += 64;
+    }
+    dst[p..p+(n-i)].copy_from_slice(&src[i..]);
+    p+(n-i)
+}
+
+pub fn pack(src: &[u8], dst: &mut [u8], w: usize, h: usize) -> usize {
+    if !region(w,h) { return 0; }
+    let total = w*h*3/2;
+    if src.len() < total || dst.len() < bound(total) { return 0; }
+    put(dst,0,RAP1);
+    put(dst,4,(w as u32) | ((h as u32) << 16));
+    let mut offset = 0;
+    let mut p = HEADER;
+    for k in 0..3 {
+        let s = if k == 0 { 1 } else { 2 };
+        let n = (w/s)*(h/s);
+        let bytes = pack_plane(&src[offset..offset+n],&mut dst[p..],w/s);
+        put(dst,8+4*k,bytes as u32);
+        offset += n;
+        p += bytes;
+    }
+    p
+}
+
+fn valid_plane(src: &[u8], w: usize, h: usize) -> bool {
+    let n = w*h;
+    let skip = lag(w,n);
+    if src.len() < skip || src.len() > n+n/64 { return false; }
+    let mut p = skip;
+    let mut i = skip;
+    while i+64 <= n {
+        if p == src.len() { return false; }
+        let tag = src[p];
+        let width = (tag & 15) as usize;
+        p += 1;
+        if tag & 1 != 0 || tag > 20 || width > 8 || src.len()-p < 8*width {
+            return false;
+        }
+        p += 8*width;
+        if tag & 16 != 0 {
+            if src.len()-p < 8 { return false; }
+            let count = mask_at(src,p).count_ones() as usize;
+            let limit = if width == 4 { 23 } else { 8 };
+            if count == 0 || count > limit || src.len()-p < 8+count { return false; }
+            p += 8+count;
+        }
+        i += 64;
+    }
+    src.len()-p == n-i
+}
+
+// The receiver only accepts packets strictly shorter than the raw planes.
+pub fn valid(src: &[u8], w: usize, h: usize) -> bool {
+    if !region(w,h) || src.len() < HEADER || src.len() >= w*h*3/2 { return false; }
+    if word(src,0) != RAP1 || word(src,4) != ((w as u32) | ((h as u32)<<16)) {
+        return false;
+    }
+    let mut p = HEADER;
+    for k in 0..3 {
+        let bytes = word(src,8+4*k) as usize;
+        let s = if k == 0 { 1 } else { 2 };
+        if bytes > src.len()-p || !valid_plane(&src[p..p+bytes],w/s,h/s) {
+            return false;
+        }
+        p += bytes;
+    }
+    p == src.len()
+}
+
+#[inline(always)]
+fn get4(src: &[u8]) -> u8x64 {
+    let d = u8x32::from_slice(src).cast::<u16>();
+    ((d | (d << u16x32::splat(4))) & u16x32::splat(0x0f0f)).to_le_bytes()
+}
+
+#[inline(always)]
+fn get2(src: &[u8]) -> u8x64 {
+    let d = u8x16::from_slice(src).cast::<u32>();
+    let pairs = (d | (d << u32x16::splat(12))) & u32x16::splat(0x000f000f);
+    ((pairs | (pairs << u32x16::splat(6))) & u32x16::splat(0x03030303)).to_le_bytes()
+}
+
+#[inline(always)]
+fn residual(src: &[u8], tag: u8) -> (u8x64, usize) {
+    let width = (tag & 15) as usize;
+    let mut p = 8*width;
+    let mut z = u8x64::splat(0);
+    if width == 2 { z = get2(src); }
+    if width >= 4 {
+        z = get4(src);
+        if width == 6 { z = z | (get2(&src[32..]) << u8x64::splat(4)); }
+    }
+    if tag & 16 != 0 {
+        let mut bits = mask_at(src,p);
+        p += 8;
+        let mut lanes = z.to_array();
+        while bits != 0 {
+            lanes[bits.trailing_zeros() as usize] = src[p];
+            p += 1;
+            bits &= bits-1;
+        }
+        z = u8x64::from_array(lanes);
+    }
+    let sign = u8x64::splat(0) - (z & u8x64::splat(1));
+    ((z >> u8x64::splat(1)) ^ sign,p)
+}
+
+// The row pitch may belong to a larger camera. Keep writes in the region,
+// including any group crossing a row or spanning multiple short rows.
+fn write_span(dst: &mut [u8], src: &[u8], w: usize, pitch: usize, start: usize) {
+    if pitch == w {
+        dst[start..start+src.len()].copy_from_slice(src);
+        return;
+    }
+    let mut copied = 0;
+    while copied < src.len() {
+        let pos = start+copied;
+        let x = pos%w;
+        let p = (pos/w)*pitch+x;
+        let size = (w-x).min(src.len()-copied);
+        dst[p..p+size].copy_from_slice(&src[copied..copied+size]);
+        copied += size;
+    }
+}
+
+#[inline(always)]
+fn predictor(dst: &[u8], w: usize, pitch: usize, start: usize) -> u8x64 {
+    if pitch == w { return u8x64::from_slice(&dst[start..]); }
+    let mut group = [0u8;64];
+    let mut copied = 0;
+    while copied < 64 {
+        let pos = start+copied;
+        let x = pos%w;
+        let p = (pos/w)*pitch+x;
+        let size = (w-x).min(64-copied);
+        group[copied..copied+size].copy_from_slice(&dst[p..p+size]);
+        copied += size;
+    }
+    u8x64::from_array(group)
+}
+
+fn restore_plane(src: &[u8], dst: &mut [u8], w: usize, h: usize, pitch: usize) {
+    let n = w*h;
+    let skip = lag(w,n);
+    write_span(dst,&src[..skip],w,pitch,0);
+    let mut p = skip;
+    let mut i = skip;
+    while i+64 <= n {
+        let tag = src[p];
+        p += 1;
+        let v = if tag == 8 {
+            let bytes = u8x64::from_slice(&src[p..]);
+            p += 64;
+            bytes
+        } else {
+            let (d,used) = residual(&src[p..],tag);
+            p += used;
+            predictor(dst,w,pitch,i-skip)+d
+        };
+        if pitch == w {
+            v.copy_to_slice(&mut dst[i..]);
+        } else {
+            write_span(dst,&v.to_array(),w,pitch,i);
+        }
+        i += 64;
+    }
+    write_span(dst,&src[p..],w,pitch,i);
+}
+
+fn restore_validated(src: &[u8], dst: &mut [u8], w: usize, h: usize,
+                     pitch: usize, rows: usize, left: usize, top: usize) {
+    let mut p = HEADER;
+    let mut offset = 0;
+    for k in 0..3 {
+        let s = if k == 0 { 1 } else { 2 };
+        let bytes = word(src,8+4*k) as usize;
+        let start = offset + (top/s)*(pitch/s) + left/s;
+        let end = offset + (pitch/s)*(rows/s);
+        restore_plane(&src[p..p+bytes],&mut dst[start..end],w/s,h/s,pitch/s);
+        offset = end;
+        p += bytes;
+    }
+}
+
+// All three spans are checked before the first byte of dst is changed.
+pub fn restore_into(src: &[u8], dst: &mut [u8], w: usize, h: usize,
+                    pitch: usize, rows: usize, left: usize, top: usize) -> usize {
+    if !region(w,h) || pitch < w || pitch > 2304 || rows < h || rows > 1336
+        || left > pitch-w || top > rows-h || (pitch|rows|left|top) & 1 != 0
+        || dst.len() < pitch*rows*3/2 || !valid(src,w,h) {
+        return 0;
+    }
+    restore_validated(src,dst,w,h,pitch,rows,left,top);
+    w*h*3/2
+}
+
+pub fn restore(src: &[u8], dst: &mut [u8], w: usize, h: usize) -> usize {
+    restore_into(src,dst,w,h,w,h,0,0)
+}
+
+#[derive(Clone, Copy)]
+pub struct Tile<'a> {
+    pub planar: &'a [u8],
+    pub w: usize,
+    pub h: usize,
+    pub render: u32,
+    pub encode_us: u32,
+    pub reset: u32,
+}
+
+// supply::report encodes a pressure sample on the first strip when requested.
+pub fn metered(render_us: u32, level: u32) -> u32 {
+    render_us.min(0x03ffffff) | (level << 26)
+}
+
+pub fn phase(monotonic: u64, initial_cpu: u64, used: u64, setup: u32, tasks: u32) -> [u32;5] {
+    let cpu = if initial_cpu != 0 && used >= initial_cpu {
+        (used-initial_cpu).min(0xfffffffe) as u32
+    } else {
+        0xffffffff
+    };
+    [monotonic as u32,(monotonic >> 32) as u32,cpu,setup,tasks]
+}
+
+#[inline(always)]
+fn tile_size_valid(w: usize, h: usize, planar: bool) -> bool {
+    if planar { w == 1920 && h >= 2 && h <= 1080 && h%2 == 0 } else { region(w,h) }
+}
+
+fn emit(tiles: &[Tile<'_>], dst: &mut [u8], id: u32, elapsed_us: u32,
+        stamp: Option<[u32;5]>, planar: bool) -> usize {
+    let count = tiles.len();
+    let limit = if planar { 1024 } else { 4 };
+    if count == 0 || count > limit { return 0; }
+    let header = 16+12*count;
+    let mut required = header;
+    let mut pixels = 0;
+    for i in 0..count {
+        let t = tiles[i];
+        if !tile_size_valid(t.w,t.h,planar) { return 0; }
+        pixels += t.w*t.h;
+        if pixels > 48000000 { return 0; }
+        let n = t.w*t.h*3/2;
+        if t.planar.len() < n { return 0; }
+        required += if !planar && t.reset & REQUEST != 0 { bound(n) } else { n };
+    }
+    if stamp.is_some() { required += 24; }
+    if dst.len() < required { return 0; }
+    let mut p = header;
+    for i in 0..count {
+        let t = tiles[i];
+        let n = t.w*t.h*3/2;
+        let mut bytes = n;
+        let mut encode = 0;
+        if !planar && t.reset & REQUEST != 0 {
+            let size = pack(t.planar,&mut dst[p..],t.w,t.h);
+            if size < n {
+                bytes = size;
+                encode = PACKED | t.encode_us.min(0x3fffffff);
+            }
+        }
+        if bytes == n { dst[p..p+n].copy_from_slice(&t.planar[..n]); }
+        put(dst,16+12*i,bytes as u32);
+        put(dst,20+12*i,t.render);
+        put(dst,24+12*i,encode);
+        p += bytes;
+    }
+    if let Some(fields) = stamp {
+        for j in 0..5 { put(dst,p+4*j,fields[j]); }
+        put(dst,p+20,PPR3);
+        p += 24;
+    }
+    put(dst,0,p as u32);
+    put(dst,4,id);
+    put(dst,8,count as u32);
+    put(dst,12,elapsed_us);
+    p
+}
+
+// Quality 104. Pack straight into the wire buffer, retaining the packet
+// only if it beats raw. No temporary allocation or payload relocation.
+pub fn batch(tiles: &[Tile<'_>], dst: &mut [u8], id: u32, elapsed_us: u32,
+             stamp: Option<[u32;5]>) -> usize {
+    emit(tiles,dst,id,elapsed_us,stamp,false)
+}
+
+// Quality 102 carries uncompressed full-width strips, with no phase trailer.
+pub fn planar_batch(tiles: &[Tile<'_>], dst: &mut [u8], id: u32, elapsed_us: u32) -> usize {
+    emit(tiles,dst,id,elapsed_us,None,true)
+}
+
+pub fn frame(planar: &[u8], dst: &mut [u8], w: usize, h: usize, params: [u32;5]) -> usize {
+    let tile = Tile { planar, w, h, render:params[2], encode_us:params[3], reset:params[4] };
+    batch(&[tile],dst,params[0],params[1],None)
+}
+
+// One region from the renderer, with caller-owned J420 scratch space.
+pub fn encode(rgb: &[u8], planar: &mut [u8], dst: &mut [u8], w: usize, h: usize,
+              params: [u32;5]) -> usize {
+    if !region(w,h) || convert(rgb,planar,w,h) == 0 { return 0; }
+    frame(planar,dst,w,h,params)
+}
+
+// Check every report, optional stamp and compressed span before committing
+// any tile. The frame dimensions are known from the original job request.
+fn read_reply(src: &[u8], dst: &mut [u8], sizes: &[[usize;2]], id: u32,
+              stamped: bool, planar: bool) -> usize {
+    let count = sizes.len();
+    let limit = if planar { 1024 } else { 4 };
+    if count == 0 || count > limit { return 0; }
+    let header = 16+12*count;
+    let trailer = if stamped { 24 } else { 0 };
+    if src.len() < header+trailer || src.len() != word(src,0) as usize
+        || word(src,4) != id || word(src,8) as usize != count {
+        return 0;
+    }
+    if stamped && word(src,src.len()-4) != PPR3 { return 0; }
+    let end = src.len()-trailer;
+    let mut p = header;
+    let mut n = 0;
+    for i in 0..count {
+        let w = sizes[i][0];
+        let h = sizes[i][1];
+        if !tile_size_valid(w,h,planar) { return 0; }
+        let raw = w*h*3/2;
+        if n+raw > 48000000*3/2 { return 0; }
+        let bytes = word(src,16+12*i) as usize;
+        let encode = word(src,24+12*i);
+        if bytes > end-p { return 0; }
+        if encode & PACKED != 0 {
+            if planar || encode & 0x80000000 != 0 || !valid(&src[p..p+bytes],w,h) { return 0; }
+        } else if bytes != raw || encode != 0 {
+            return 0;
+        }
+        p += bytes;
+        n += raw;
+    }
+    if p != end || n > dst.len() { return 0; }
+    p = header;
+    let mut at = 0;
+    for i in 0..count {
+        let w = sizes[i][0];
+        let h = sizes[i][1];
+        let raw = w*h*3/2;
+        let bytes = word(src,16+12*i) as usize;
+        let payload = &src[p..p+bytes];
+        if bytes == raw {
+            dst[at..at+raw].copy_from_slice(payload);
+        } else {
+            restore_validated(payload,&mut dst[at..at+raw],w,h,w,h,0,0);
+        }
+        p += bytes;
+        at += raw;
+    }
+    n
+}
+
+pub fn receive(src: &[u8], dst: &mut [u8], sizes: &[[usize;2]], id: u32, stamped: bool) -> usize {
+    read_reply(src,dst,sizes,id,stamped,false)
+}
+
+pub fn receive_planar(src: &[u8], dst: &mut [u8], sizes: &[[usize;2]], id: u32) -> usize {
+    read_reply(src,dst,sizes,id,false,true)
+}

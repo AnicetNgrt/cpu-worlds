@@ -1,0 +1,858 @@
+// Finite diffuser visibility for the rigid station and carrier manifests.
+// Intersect the actual offset plane of each source, then integrate its
+// visible fraction using the signed first moments of the source kernel.
+use crate::math::*;
+use crate::station::{Primitive,Point32,Loft};
+use crate::ship::RayTree;
+use crate::kalyx::{Aperture,Source};
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+#[inline(always)]
+fn keep(x:F,on:M)->F {on.select(x,f(0.0))}
+#[inline(always)]
+fn hi(a:F,b:F)->F {a.simd_gt(b).select(a,b)}
+#[inline(always)]
+fn lo(a:F,b:F)->F {a.simd_lt(b).select(a,b)}
+#[inline(always)]
+fn sign(x:F,y:F)->F {
+    let source=y.to_array();
+    let mut bits=[0i32;16];
+    for i in 0..16 {bits[i]=source[i].to_bits() as i32;}
+    I::from_array(bits).simd_lt(I::splat(0)).select(-x.abs(),x.abs())
+}
+#[inline(always)]
+fn guard(x:F,epsilon:f32)->F {sign(hi(f(epsilon),x.abs()),x)}
+#[inline(always)]
+fn neg(x:V)->V {v(-x.x,-x.y,-x.z)}
+#[inline(always)]
+fn abs(x:V)->V {v(x.x.abs(),x.y.abs(),x.z.abs())}
+#[inline(always)]
+fn peak(x:V)->F {hi(x.x,hi(x.y,x.z))}
+#[inline(always)]
+fn len(x:V)->F {dot(x,x).sqrt()}
+#[inline(always)]
+fn unit(x:V)->V {scale(x,f(1.0)/hi(f(1.0e-9),dot(x,x)).sqrt())}
+#[inline(always)]
+fn vector(q:Point32)->V {vec3(q.x,q.y,q.z)}
+#[inline(always)]
+fn splat(q:[f32;3])->V {vec3(q[0],q[1],q[2])}
+#[inline(always)]
+fn chart(b:&Primitive,a:V)->V {v(dot(a,vector(b.u)),dot(a,vector(b.v)),dot(a,vector(b.w)))}
+#[inline(always)]
+fn local(k:Loft,q:V)->V {v((q.x-q.y*f(k.ox))*f(k.x),q.y,(q.z-q.y*f(k.oz))*f(k.z))}
+
+#[derive(Clone,Copy)]
+struct Cone {plus:V,minus:V}
+impl Cone {
+    fn new(d:V,r:V)->Cone {
+        let inv=|a:F|f(1.0)/guard(a,1.0e-17);
+        let reciprocal=|a:V|v(inv(a.x),inv(a.y),inv(a.z));
+        Cone{plus:reciprocal(add(d,r)),minus:reciprocal(sub(d,r))}
+    }
+    fn meets(self,x:V,y:V,end:F)->M {
+        let mut first=f(0.0);
+        let mut last=end;
+        let mut slice=|a:F,b:F,far:F,near:F| {
+            let from=a*far;
+            let to=b*near;
+            first=hi(first,hi(far.simd_gt(f(0.0)).select(from,f(-1.0)),near.simd_lt(f(0.0)).select(to,f(-1.0))));
+            last=lo(last,lo(far.simd_lt(f(0.0)).select(from,f(2.0)),near.simd_gt(f(0.0)).select(to,f(2.0))));
+        };
+        slice(x.x,y.x,self.plus.x,self.minus.x);
+        slice(x.y,y.y,self.plus.y,self.minus.y);
+        slice(x.z,y.z,self.plus.z,self.minus.z);
+        first.simd_lt(last)
+    }
+}
+
+#[inline(always)]
+fn margin(p:V,d:V,r:V)->V {
+    scale(add(add(add(abs(p),abs(d)),r),gray(f(1.0))),f(0.000003))
+}
+
+struct Bundle {
+    p:V,d:V,u:V,v:V,end:F,live:F,
+    indices:Vec<usize>,
+}
+impl Bundle {
+    fn candidate(&mut self,b:&Primitive)->bool {
+        if b.kind==0 && (b.origin==5925374.0||b.origin== -5925375.0) {return false;}
+        let q=chart(b,sub(self.p,vector(b.p)));
+        let d=chart(b,self.d);
+        let r=add(abs(chart(b,self.u)),abs(chart(b,self.v)));
+        let eps=margin(q,d,r);
+        let low=sub(gray(f(-1.0)),q);
+        let high=sub(gray(f(1.0)),q);
+        let hit=Cone::new(d,add(r,eps)).meets(sub(low,eps),add(high,eps),self.live);
+        if !hit.any() {return false;}
+        if b.kind==0 {
+            let free=mul(sub(sub(abs(q),gray(f(1.0))),eps),vector(b.size));
+            let outside=peak(free).simd_gt(f(0.00076));
+            let full=Cone::new(d,sub(neg(r),eps)).meets(add(low,eps),sub(high,eps),self.end);
+            self.live=(full&outside).select(f(0.0),self.live);
+            let remaining=self.live.simd_gt(f(0.0));
+            if remaining.any() && !(hit&remaining).any() {return false;}
+        }
+        true
+    }
+    fn collect(&mut self,tree:&RayTree) {
+        let radius=add(abs(self.u),abs(self.v));
+        let eps=margin(self.p,self.d,radius);
+        let cone=Cone::new(self.d,add(radius,eps));
+        let mut i=0;
+        while i<tree.nodes.len() {
+            let node=tree.nodes[i];
+            let a=sub(sub(splat(node.bounds.low),self.p),eps);
+            let b=add(sub(splat(node.bounds.high),self.p),eps);
+            if !cone.meets(a,b,self.live).any() {
+                i=if node.count>0 {i+1} else {node.offset as usize};
+                continue;
+            }
+            for j in 0..node.count {
+                let index=(node.offset+j) as usize;
+                if !self.candidate(&tree.leaves[index]) {continue;}
+                if !self.live.simd_gt(f(0.0)).any() {self.indices.clear();return;}
+                self.indices.push(index);
+            }
+            i+=1;
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Plane {p:F,w:F,u:F,v:F}
+#[derive(Clone,Copy)]
+struct Edge {c:F,x:F,y:F,lanes:M}
+#[derive(Clone,Copy)]
+struct XY {x:F,y:F}
+struct Screen {edges:Vec<Edge>,possible:F}
+const EDGE_LIMIT:usize=100;
+
+// Area and moments of the half-plane cut for lanes crossing one edge.
+fn fraction(c:F,x:F,y:F,du:F,dv:F)->F {
+    let a=hi(x.abs(),y.abs());
+    let b=lo(x.abs(),y.abs());
+    let m=c.abs();
+    let s=hi(f(0.0),a+b-m);
+    let ia=f(1.0)/hi(f(1.0e-17),a);
+    let ib=f(1.0)/hi(f(1.0e-17),b);
+    let triangle=f(0.125)*sq(s)*ia*ib;
+    let tip=m.simd_gt(a-b);
+    let tail=tip.select(triangle,f(0.5)-f(0.5)*m*ia);
+    let mx=tip.select(triangle*(f(1.0)-s*ia*f(1.0/3.0)),
+                      f(0.25)*(f(1.0)-(sq(m)+sq(b)*f(1.0/3.0))*sq(ia)));
+    let my=tip.select(triangle*(f(1.0)-s*ib*f(1.0/3.0)),b*ia*f(1.0/6.0));
+    let swap=y.abs().simd_gt(x.abs());
+    let delta=du*sign(swap.select(my,mx),x)+dv*sign(swap.select(mx,my),y);
+    sat(c.simd_lt(f(0.0)).select(tail,f(1.0)-tail)+delta)
+}
+
+impl Screen {
+    fn new()->Screen {Screen{edges:Vec::new(),possible:f(0.0)}}
+    fn clip(&mut self,c:F,x:F,y:F,active:M)->bool {
+        let reach=x.abs()+y.abs();
+        let apply=active&self.possible.simd_gt(f(0.0))&c.simd_lt(reach);
+        if !apply.any() {return true;}
+        self.possible=(apply&(c+reach).simd_lt(f(0.0))).select(f(0.0),self.possible);
+        let possible=self.possible.simd_gt(f(0.0));
+        if !possible.any() {return false;}
+        let lanes=apply&possible;
+        if lanes.any() && self.edges.len()<EDGE_LIMIT {
+            self.edges.push(Edge{c,x,y,lanes});
+        }
+        true
+    }
+
+    // A cohort shares only its edge topology. All vertex coordinates
+    // and interpolations retain each receiver's own f32 values.
+    #[inline(never)]
+    fn polygon(&self,cohort:&mut M,du:F,dv:F)->F {
+        let mut a=[XY{x:f(0.0),y:f(0.0)};EDGE_LIMIT+4];
+        let mut b=a;
+        a[0]=XY{x:f(-1.0),y:f(-1.0)};
+        a[1]=XY{x:f(1.0),y:f(-1.0)};
+        a[2]=XY{x:f(1.0),y:f(1.0)};
+        a[3]=XY{x:f(-1.0),y:f(1.0)};
+        let mut input=&mut a;
+        let mut output=&mut b;
+        let mut n=4usize;
+        let pivot=cohort.to_bitmask().trailing_zeros() as usize;
+        let mut common=|lanes:M| {
+            let use_edge=lanes.to_bitmask()&(1u64<<pivot)!=0;
+            *cohort&=if use_edge {lanes} else {!lanes};
+            use_edge
+        };
+        for edge in &self.edges {
+            if !common(edge.lanes) {continue;}
+            let at=|q:XY|edge.c+q.x*edge.x+q.y*edge.y;
+            let mut last=input[n-1];
+            let mut prev=at(last);
+            let mut outside=common(prev.simd_lt(f(0.0)));
+            let mut m=0usize;
+            for k in 0..n {
+                let q=input[k];
+                let cur=at(q);
+                let next=common(cur.simd_lt(f(0.0)));
+                if outside!=next {
+                    let t=prev/(prev-cur);
+                    output[m]=XY{x:last.x+t*(q.x-last.x),y:last.y+t*(q.y-last.y)};
+                    m+=1;
+                }
+                if !next {output[m]=q;m+=1;}
+                last=q;prev=cur;outside=next;
+            }
+            if m<3 {return f(0.0);}
+            core::mem::swap(&mut input,&mut output);
+            n=m;
+        }
+        let mut sum=f(0.0);
+        let mut last=input[n-1];
+        for i in 0..n {
+            let cur=input[i];
+            let weight=last.x*cur.y-last.y*cur.x;
+            sum+=weight*(f(1.0)+(du*(last.x+cur.x)+dv*(last.y+cur.y))*f(1.0/3.0));
+            last=cur;
+        }
+        sat(f(0.125)*sum)
+    }
+
+    fn covered(&self,du:F,dv:F)->F {
+        if self.edges.is_empty() {return self.possible;}
+        let mut mixed=M::splat(false);
+        let mut seen=M::splat(false);
+        for edge in &self.edges {
+            mixed|=edge.lanes&seen;
+            seen|=edge.lanes;
+        }
+        seen&=self.possible.simd_gt(f(0.0));
+        mixed&=seen;
+        let single=seen&!mixed;
+        let mut result=self.possible;
+        if single.any() {
+            let mut q=self.edges[0];
+            for edge in &self.edges[1..] {
+                let mask=edge.lanes&single;
+                q.c=mask.select(edge.c,q.c);
+                q.x=mask.select(edge.x,q.x);
+                q.y=mask.select(edge.y,q.y);
+            }
+            result=single.select(fraction(q.c,q.x,q.y,du,dv),result);
+        }
+        while mixed.any() {
+            let mut cohort=mixed;
+            let w=self.polygon(&mut cohort,du,dv);
+            mixed&=!cohort;
+            result=cohort.select(w,result);
+        }
+        result
+    }
+
+    fn remember(&mut self,other:&Screen,lanes:M) {
+        for (i,&src) in other.edges.iter().enumerate() {
+            if i>=self.edges.len() {
+                self.edges.push(Edge{lanes:src.lanes&lanes,..src});
+            } else {
+                let dst=&mut self.edges[i];
+                dst.c=lanes.select(src.c,dst.c);
+                dst.x=lanes.select(src.x,dst.x);
+                dst.y=lanes.select(src.y,dst.y);
+                dst.lanes|=src.lanes&lanes;
+            }
+        }
+    }
+    fn intersection(&mut self,other:&Screen,lanes:M,du:F,dv:F)->F {
+        self.edges.extend_from_slice(&other.edges);
+        self.possible=keep(f(1.0),lanes);
+        self.covered(du,dv)
+    }
+    fn volume(&mut self,planes:&[Plane],end:F,envelope:bool)->bool {
+        let mut outside=if envelope {f(1.0)} else {f(0.0)};
+        for (i,&a) in planes.iter().enumerate() {
+            let front=a.p.simd_gt(f(0.0))&self.possible.simd_gt(f(0.0));
+            if !front.any() {continue;}
+            outside=front.select(f(1.0),outside);
+            if !self.clip(-a.p-end*a.w,-a.u*end,-a.v*end,front) {return false;}
+            for (j,&b) in planes.iter().enumerate() {
+                if i==j {continue;}
+                let edge=front&b.p.simd_lt(f(0.0));
+                if !edge.any() {continue;}
+                if !self.clip(b.p*a.w-a.p*b.w,b.p*a.u-a.p*b.u,b.p*a.v-a.p*b.v,edge) {return false;}
+            }
+        }
+        self.possible*=outside;
+        self.possible.simd_gt(f(0.0)).any()
+    }
+}
+
+// Clipped disks use the same angular polynomial as the lighting pass.
+fn sector(y:F,x:F)->F {
+    let a=y.abs();
+    let b=x.abs();
+    let r=lo(a,b)/hi(f(1.0e-25),hi(a,b));
+    let t=r/(f(1.0)+(f(1.0)+sq(r)).sqrt());
+    let q=sq(t);
+    let z=f(1.0/9.0)-q*(f(1.0/11.0)-q*f(1.0/13.0));
+    let u=f(1.0/5.0)-q*(f(1.0/7.0)-q*z);
+    let angle=f(2.0)*t*(f(1.0)-q*(f(1.0/3.0)-q*u));
+    let angle=a.simd_gt(b).select(f(1.570796327)-angle,angle);
+    sign(x.simd_lt(f(0.0)).select(f(3.141592654)-angle,angle),y)
+}
+
+#[derive(Clone,Copy)]
+struct Local {p:V,d:V,u:V,v:V}
+impl Local {
+    fn new(b:&Primitive,beam:&Bundle)->Local {
+        Local{p:chart(b,sub(beam.p,vector(b.p))),d:chart(b,beam.d),u:chart(b,beam.u),v:chart(b,beam.v)}
+    }
+    fn shear(self,k:Loft)->Local {
+        Local{p:local(k,self.p),d:local(k,self.d),u:local(k,self.u),v:local(k,self.v)}
+    }
+}
+
+impl Screen {
+    fn shaft(&mut self,q:Local)->bool {
+        let p=q.p;
+        let r=sq(p.x)+sq(p.z);
+        let width=hi(f(0.0),r-f(1.0)).sqrt();
+        let outside=r.simd_gt(f(1.0))&self.possible.simd_gt(f(0.0));
+        for s in [f(-1.0),f(1.0)] {
+            let n=v(-p.x-s*width*p.z,f(0.0),-p.z+s*width*p.x);
+            if !self.clip(dot(n,q.d),dot(n,q.u),dot(n,q.v),outside) {return false;}
+        }
+        true
+    }
+
+    fn ellipse(&mut self,q:Local)->bool {
+        let r=dot(q.p,q.p);
+        self.possible=keep(self.possible,r.simd_gt(f(1.0)));
+        if !self.possible.simd_gt(f(0.0)).any() {return false;}
+        let a=scale(neg(q.p),f(1.0)/hi(f(1.0),r).sqrt());
+        let first=unit(cross(a,q.u));
+        let first=select(dot(first,first).simd_gt(f(0.5)),first,unit(cross(a,q.v)));
+        let second=cross(first,a);
+        let s=f(1.0116771)*hi(f(0.0),r-f(1.0)).sqrt();
+        let x=scale(first,f(0.8660254));
+        let y=scale(second,f(0.8660254));
+        let h=scale(first,f(0.5));
+        let k=scale(second,f(0.5));
+        for b in [first,second,add(x,k),sub(x,k),add(y,h),sub(y,h)] {
+            for side in [f(-1.0),f(1.0)] {
+                let n=add(a,scale(b,s*side));
+                if !self.clip(dot(n,q.d),dot(n,q.u),dot(n,q.v),self.possible.simd_gt(f(0.0))) {return false;}
+            }
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn disk(&mut self,q:Local,end:F,du:F,dv:F)->F {
+        let w=cross(q.u,q.v);
+        let d=dot(w,q.d);
+        let z=-dot(w,q.p);
+        let rz=len(w);
+        let depth=z*sign(f(1.0),d);
+        let full=self.possible.simd_gt(f(0.0))&depth.simd_gt(rz*f(1.001))&(depth+rz).simd_lt(d.abs()*end);
+        if !full.any() {return f(0.0);}
+        let a=cross(q.v,q.d);
+        let b=cross(q.d,q.u);
+        let sx=-dot(a,q.p);
+        let sy=-dot(b,q.p);
+        let inv=f(1.0)/hi(f(1.0e-20),sq(z)-sq(rz));
+        let x=(sx*z-dot(w,a))*inv;
+        let y=(sy*z-dot(w,b))*inv;
+        let a=sub(a,scale(w,x));
+        let b=sub(b,scale(w,y));
+        let dx=sx-z*x;
+        let dy=sy-z*y;
+        let det=sq(d)*inv*(hi(f(0.0),dot(q.p,q.p)-f(1.0))*inv).sqrt();
+        let rx=hi(f(0.0),(dot(a,a)-sq(dx))*inv).sqrt();
+        let ry=hi(f(0.0),(dot(b,b)-sq(dy))*inv).sqrt();
+        let tilt=(dot(a,b)-dx*dy)*inv;
+        let full=full&hi(rx,ry).simd_lt(f(24.0))&det.simd_gt(f(1.0e-11));
+        self.possible=full.select(f(0.0),self.possible);
+        let hit=full&x.abs().simd_lt(f(1.0)+rx)&y.abs().simd_lt(f(1.0)+ry);
+        if !hit.any() {return f(0.0);}
+        let tie=|t:F|(t.abs()-f(1.0)).abs().simd_lt(f(1.0e-8)).select(sign(f(1.0000001192092896),t),t);
+        let x=tie(x);
+        let y=tie(y);
+        let mut area=keep(f(3.141592654),x.abs().simd_lt(f(1.0))&y.abs().simd_lt(f(1.0)));
+        let mut moment=f(0.0);
+        let mut edge=|cx:F,cy:F,radius:F,gu:F,gv:F| {
+            let cut=hit&(f(1.0)-cx).abs().simd_lt(radius);
+            if !cut.any() {return;}
+            let inv=f(1.0)/hi(f(1.0e-11),radius);
+            let h=(f(1.0)-cx)*inv;
+            let half=(f(1.0)-sq(h)).sqrt();
+            let shear=h*tilt*inv;
+            let factor=radius/hi(f(1.0e-11),det);
+            let low=hi(-half,(f(-1.0)-cy-shear)*factor);
+            let high=lo(half,(f(1.0)-cy-shear)*factor);
+            let span=high-low;
+            let live=cut&span.simd_gt(f(0.0));
+            if !live.any() {return;}
+            let chord=h*span;
+            let angle=sector(chord,sq(h)+low*high);
+            area+=keep(f(0.5)*(chord-angle),live);
+            let m=span*f(0.5)*(sq(h)-f(1.0)+(sq(low)+low*high+sq(high))*f(1.0/3.0));
+            moment+=keep(m*(gu*radius+gv*tilt*inv),live);
+        };
+        edge(x,y,rx,du,dv);
+        edge(-x,-y,rx,-du,-dv);
+        edge(y,x,ry,dv,du);
+        edge(-y,-x,ry,-dv,-du);
+        keep(sat(f(0.25)*det*(area*(f(1.0)+du*x+dv*y)+moment)),hit)
+    }
+
+    #[inline(never)]
+    fn shape(&mut self,b:&Primitive,beam:&Bundle,q:Local,end:F,live:F,du:F,dv:F)->F {
+        self.edges.clear();
+        self.possible=live;
+        if b.kind==0 {
+            let early=f(0.00072)/hi(f(0.001),len(beam.d)+len(beam.u)+len(beam.v));
+            let inner=add(abs(add(q.p,scale(q.d,early))),scale(add(abs(q.u),abs(q.v)),early));
+            self.possible=keep(self.possible,peak(inner).simd_gt(f(0.999999)));
+            if !self.possible.simd_gt(f(0.0)).any() {return f(0.0);}
+        }
+        let mut closed=f(0.0);
+        if b.kind==2 {
+            closed=self.disk(q,end,du,dv);
+            if !self.possible.simd_gt(f(0.0)).any() {return closed;}
+        }
+        if b.kind==3 {
+            let k=b.section;
+            let face=|x:f32,y:f32,z:f32,h:f32| {
+                let a=vec3(x,y,z);
+                Plane{p:dot(a,q.p)-f(h),w:dot(a,q.d),u:dot(a,q.u),v:dot(a,q.v)}
+            };
+            let mut faces=[face(0.0,1.0,0.0,1.0);10];
+            faces[1]=face(0.0,-1.0,0.0,1.0);
+            let mut i=2usize;
+            for x in [-1.0,1.0] {
+                faces[i]=face(x,-k.dx-k.ox*x,0.0,k.x);
+                faces[i+1]=face(0.0,-k.dz-k.oz*x,x,k.z);
+                i+=2;
+            }
+            for x in [-1.0,1.0] {
+                for z in [-1.0,1.0] {
+                    faces[i]=face(x,-k.dx-k.dz+k.dc-k.ox*x-k.oz*z,z,k.x+k.z-k.cut);
+                    i+=1;
+                }
+            }
+            if !self.volume(&faces,end,false) {return f(0.0);}
+        } else {
+            let face=|p:F,w:F,u:F,v:F|Plane{p:p-f(1.0),w,u,v};
+            let planes=[face(q.p.x,q.d.x,q.u.x,q.v.x),face(-q.p.x,-q.d.x,-q.u.x,-q.v.x),
+                        face(q.p.y,q.d.y,q.u.y,q.v.y),face(-q.p.y,-q.d.y,-q.u.y,-q.v.y),
+                        face(q.p.z,q.d.z,q.u.z,q.v.z),face(-q.p.z,-q.d.z,-q.u.z,-q.v.z)];
+            if !self.volume(&planes,end,b.kind!=0) {return closed;}
+            if b.kind==1 {
+                self.possible=keep(self.possible,(sq(q.p.x)+sq(q.p.z)).simd_gt(f(1.0))|q.p.y.abs().simd_gt(f(1.0)));
+                if !self.shaft(q) {return f(0.0);}
+            }
+            if b.kind==4 {
+                let k=b.section;
+                let a=k.dz.max(0.000001);
+                let centre=0.5*k.dx/a;
+                let inv=1.0/(k.cut+0.5*k.dx*centre).max(0.000001).sqrt();
+                let factor=vec3(inv,a.sqrt()*inv,inv);
+                let r=q.shear(k);
+                let r=Local{p:mul(sub(r.p,vec3(0.0,centre,0.0)),factor),
+                            d:mul(r.d,factor),u:mul(r.u,factor),v:mul(r.v,factor)};
+                let cap=self.possible;
+                let hit=self.ellipse(r);
+                self.possible=dot(r.p,r.p).simd_lt(f(1.0)).select(cap,self.possible);
+                if !hit && !self.possible.simd_gt(f(0.0)).any() {return f(0.0);}
+            } else if b.kind==2 && !self.ellipse(q) {return closed;}
+        }
+        closed+self.covered(du,dv)
+    }
+}
+
+// A horizontal slice of the emitter stores the union of all occluded
+// intervals. Each SIMD lane has its own interval ordering.
+#[derive(Clone,Copy)]
+struct Range {low:F,high:F}
+impl Range {
+    fn include(&mut self,t:F,hit:M) {
+        self.low=hit.select(lo(self.low,t),self.low);
+        self.high=hit.select(hi(self.high,t),self.high);
+    }
+}
+
+const ROWS:usize=8;
+#[inline(always)]
+fn ordinate(row:usize)->F {f((row as f32+0.5)*2.0/ROWS as f32-1.0)}
+
+struct Sections {
+    columns:Vec<[Range;ROWS]>,counts:[usize;ROWS],occupied:M,
+    bound:F,measured:F,goal:F,
+}
+impl Sections {
+    fn new()->Sections {
+        Sections{columns:Vec::new(),counts:[0;ROWS],occupied:M::splat(false),
+                 bound:f(0.0),measured:f(1.0),goal:f(1.0)}
+    }
+    fn insert(&mut self,row:usize,a:F,b:F) {
+        let live=b.simd_gt(a);
+        if !live.any() {return;}
+        self.occupied|=live;
+        let mut rest=Range{low:live.select(a,f(1.0)),high:live.select(b,f(1.0))};
+        let n=self.counts[row];
+        for i in 0..n {
+            let p=&mut self.columns[i][row];
+            let first=rest.low.simd_lt(p.low);
+            let old=*p;
+            *p=Range{low:lo(old.low,rest.low),high:first.select(rest.high,old.high)};
+            rest=Range{low:hi(old.low,rest.low),high:first.select(old.high,rest.high)};
+        }
+        if n==self.columns.len() {self.columns.push([rest;ROWS]);}
+        self.columns[n][row]=rest;
+        self.counts[row]+=1;
+    }
+
+    fn curved(&mut self,weight:F,section:impl Fn(F)->Range) {
+        for j in 0..ROWS {
+            let r=section(ordinate(j));
+            let trim=(r.high-r.low)*(f(0.5)-f(0.5)*weight);
+            self.insert(j,r.low+trim,weight.simd_gt(f(0.0)).select(r.high-trim,f(-1.0)));
+        }
+    }
+
+    #[inline(never)]
+    fn wall(&mut self,screen:&Screen,block:F,du:F,dv:F) {
+        self.occupied|=block.simd_gt(f(0.0));
+        let mut line=[Range{low:f(-1.0),high:f(1.0)};ROWS];
+        for edge in &screen.edges {
+            let live=edge.lanes&block.simd_gt(f(0.0));
+            if !live.any() {continue;}
+            let plus=live&edge.x.simd_gt(f(0.0));
+            let minus=live&edge.x.simd_lt(f(0.0));
+            let reach=edge.x.abs();
+            let inverse=f(-1.0)/guard(edge.x,1.0e-20);
+            for j in 0..ROWS {
+                let c=edge.c+edge.y*ordinate(j);
+                let cut=c*inverse;
+                let r=&mut line[j];
+                r.low=plus.select(hi(r.low,cut),r.low);
+                r.high=minus.select(lo(r.high,cut),r.high);
+                r.high=(live&reach.simd_lt(f(1.0e-18))&c.simd_lt(f(0.0))).select(f(-1.0),r.high);
+            }
+        }
+        let mut sample=f(0.0);
+        for j in 0..ROWS {
+            let a=lo(f(1.0),line[j].low);
+            let b=block.simd_gt(f(0.0)).select(hi(f(-1.0),line[j].high),f(-1.0));
+            sample+=hi(f(0.0),b-a)*(f(1.0)+dv*ordinate(j)+du*(a+b)*f(0.5));
+            self.insert(j,a,b);
+        }
+        self.bound=hi(self.bound,block);
+        self.measured*=f(1.0)-sat(sample*f(0.5/ROWS as f32));
+        self.goal*=f(1.0)-block;
+    }
+
+    fn covered(&self,du:F,dv:F)->F {
+        if self.columns.is_empty() {return hi(self.bound,f(1.0)-self.goal);}
+        let mut total=f(0.0);
+        for j in 0..ROWS {
+            let mut right=f(-1.0);
+            let base=f(1.0)+dv*ordinate(j);
+            let mut width=f(0.0);
+            for i in 0..self.counts[j] {
+                let r=self.columns[i][j];
+                let low=hi(r.low,right);
+                right=hi(right,r.high);
+                width+=hi(f(0.0),r.high-low)*(base+du*(low+r.high)*f(0.5));
+            }
+            total+=width;
+        }
+        let area=sat(total*f(0.5/ROWS as f32));
+        hi(self.bound,sat(area-(self.goal-self.measured)))
+    }
+}
+
+fn tangent(a:F,l:F,e:F,g:F,radius:F)->F {
+    let direct=(a-l).abs().simd_gt((a+l).abs());
+    let num=direct.select(a-l,g-radius*radius);
+    let den=direct.select(e,-l-a);
+    num/guard(den,1.0e-18)
+}
+
+// For parallel light and body axes the two cap depths are invariant.
+// Extremal samples occur at a cap or a common lateral tangent.
+#[inline(never)]
+fn parallel(sections:&mut Sections,b:&Primitive,q:Local,end:F,active:F,weight:F) {
+    let iv=f(1.0)/guard(q.d.y,1.0e-15);
+    let base=-q.p.y*iv;
+    let near=hi(f(0.0),base-iv.abs());
+    let far=lo(end,base+iv.abs());
+    let mut live=keep(active,far.simd_gt(near));
+    let from=f(1.0)/hi(f(1.0e-7),far);
+    let to=f(1.0)/hi(f(1.0e-7),near);
+    let section=b.section;
+    let (q,k,slope,radius)=match b.kind {
+        2=>(q,f(1.0),f(0.0),f(1.0)),
+        4=>(q.shear(section),f(section.dz),f(section.dx),f(section.cut)),
+        _=>(q,f(0.0),f(0.0),f(1.0)),
+    };
+    let a=radius+q.p.y*(slope-k*q.p.y);
+    let b0=q.d.y*(slope*f(0.5)-k*q.p.y);
+    let c= -k*sq(q.d.y);
+    let inv=f(1.0)/hi(f(1.0e-15),sq(q.u.x)+sq(q.u.z)).sqrt();
+    let axis=|t:V|(q.u.x*t.x+q.u.z*t.z)*inv;
+    let across=|t:V|(q.u.x*t.z-q.u.z*t.x)*inv;
+    let p=axis(q.p);
+    let r=across(q.p);
+    let x=axis(q.d);
+    let y=across(q.d);
+    let dx=axis(q.v);
+    let dy=across(q.v);
+    let e=a-sq(r);
+    let h=sq(p)-e;
+    live=keep(live,h.simd_gt(f(0.0))|q.p.y.abs().simd_gt(f(1.0)));
+    if b.kind==1 {
+        let span=|d:F,offset:F,width:F| {
+            let a=from*d+offset;
+            let b=to*d+offset;
+            let eps=f(0.000019)*(f(1.0)+offset.abs()+width);
+            let s=f(1.000019)*from+width+eps;
+            let t=f(1.000019)*to+width+eps;
+            (a.simd_lt(s)|b.simd_lt(t))&(a.simd_gt(-s)|b.simd_gt(-t))
+        };
+        live=keep(live,span(p,x,f(1.0)/inv+dx.abs())&span(r,y,dy.abs()));
+    }
+    if !live.simd_gt(f(0.0)).any() {return;}
+    sections.curved(weight,|row| {
+        let x=x+dx*row;
+        let z=y+dy*row;
+        let l=b0-r*z;
+        let g=c-z*z;
+        let d=sq(b0)-a*c-f(2.0)*b0*r*z+a*sq(z)+c*sq(r);
+        let rad=(hi(f(0.0),d)/hi(f(1.0e-17),h)).sqrt();
+        let side=|sign:F| {
+            let station=tangent(sign*p*rad,l,e,g,rad);
+            let interior=h.simd_gt(f(0.0))&(e.simd_lt(f(0.0))|(sign*p).simd_gt(f(0.0)));
+            let s=interior.select(lo(to,hi(from,station)),to);
+            let limit=(a*s+f(2.0)*b0)*s+c;
+            let r2=(s.simd_gt(from)&s.simd_lt(to)).select(sq(rad),limit-sq(z+r*s));
+            let value=(-(x+p*s)+sign*hi(r2,f(0.0)).sqrt())*inv;
+            (r2.simd_gt(f(0.0))&live.simd_gt(f(0.0))).select(value,-sign)
+        };
+        Range{low:hi(f(-1.0),side(f(-1.0))),high:lo(f(1.0),side(f(1.0)))}
+    });
+}
+
+// For oblique shafts and tanks the end caps can bound each ordinate
+// differently. Include both tangencies, both cap rims and both panel edges.
+#[inline(never)]
+fn tilted(sections:&mut Sections,b:&Primitive,mut q:Local,end:F,active:F,weight:F) {
+    let py=q.p.y;
+    let uy=q.u.y;
+    let base=q.d.y;
+    let dy=q.v.y;
+    let caps=b.kind!=2;
+    let (radius,low_cap,high_cap)=if b.kind==4 {
+        let k=b.section;
+        let z=k.dz.max(1.0e-7).sqrt();
+        q=q.shear(k);
+        q.p.y=q.p.y*f(z)-f(0.5*k.dx/z);
+        q.d.y*=f(z);
+        q.u.y*=f(z);
+        q.v.y*=f(z);
+        (f(k.cut+(0.25*k.dx*k.dx)/(z*z)),k.cut-k.dx-k.dz,k.cut+k.dx-k.dz)
+    } else {
+        if b.kind==1 {
+            q.p.y=f(0.0);
+            q.u.y=f(0.0);
+            q.v.y=f(0.0);
+            q.d.y=f(0.0);
+        }
+        (f(1.0),1.0,1.0)
+    };
+    let inv=f(1.0)/hi(f(1.0e-19),dot(q.u,q.u)).sqrt();
+    let axis=scale(q.u,inv);
+    let p=dot(q.p,axis);
+    let initial=dot(q.d,axis);
+    let dx=dot(q.v,axis);
+    let h=dot(q.p,q.p)-radius;
+    let origin=sub(q.p,scale(axis,p));
+    let offset=sub(q.d,scale(axis,initial));
+    let across=sub(q.v,scale(axis,dx));
+    let crossing=cross(axis,q.p);
+    let e=radius-dot(crossing,crossing);
+    let live=keep(active,h.simd_gt(f(0.0))|py.abs().simd_gt(f(1.0))).simd_gt(f(0.0));
+    if !live.any() {return;}
+    let lower=f(1.0)/hi(f(1.0e-10),end);
+    sections.curved(weight,|y| {
+        let x=initial+y*dx;
+        let w=base+y*dy;
+        let z=add(offset,scale(across,y));
+        let l= -dot(origin,z);
+        let g= -dot(z,z);
+        let delta= -radius*g-sq(dot(crossing,z));
+        let rad=(hi(f(0.0),delta)/hi(f(1.0e-17),h)).sqrt();
+        let mut r=Range{low:f(1.0),high:f(-1.0)};
+        for side in [f(-1.0),f(1.0)] {
+            let s=tangent(side*p*rad,l,e,g,rad);
+            let value=(-(x+p*s)+side*rad)*inv;
+            let mut active=s.simd_gt(lower)&delta.simd_gt(f(0.0))&h.simd_gt(f(0.0));
+            if caps {active&=(py*s+w+uy*value).abs().simd_lt(s);}
+            r.include(value,active);
+        }
+        let point=add(z,scale(origin,lower));
+        let limit=sq(lower)*radius-dot(point,point);
+        let width=hi(f(0.0),limit).sqrt();
+        let mut a=(-(x+p*lower)-width)*inv;
+        let mut b=(-(x+p*lower)+width)*inv;
+        if caps {
+            let iv=f(1.0)/guard(uy,1.0e-19);
+            let t=-(w+py*lower)*iv;
+            let reach=iv.abs()*lower;
+            a=hi(a,t-reach);
+            b=lo(b,t+reach);
+        }
+        let at=limit.simd_gt(f(0.0))&b.simd_gt(a);
+        r.include(a,at);
+        r.include(b,at);
+        if caps {
+            let g=add(q.d,scale(q.v,y));
+            for (side,r2) in [(f(-1.0),f(low_cap)),(f(1.0),f(high_cap))] {
+                let h=side-py;
+                let l=add(scale(q.u,h),scale(q.p,uy));
+                let m=add(scale(g,h),scale(q.p,w));
+                let a=sq(l.x)+sq(l.z)-r2*sq(uy);
+                let b=l.x*m.x+l.z*m.z-r2*uy*w;
+                let c=sq(m.x)+sq(m.z)-r2*sq(w);
+                let det=r2*(sq(l.x*w-m.x*uy)+sq(l.z*w-m.z*uy))-sq(l.x*m.z-l.z*m.x);
+                let root= -b-sign(hi(f(0.0),det).sqrt(),b);
+                for t in [root/guard(a,1.0e-20),c/guard(root,1.0e-20)] {
+                    let s=(w+t*uy)/guard(h,1.0e-14);
+                    r.include(t,s.simd_gt(lower)&det.simd_gt(f(0.0)));
+                }
+            }
+        }
+        if (e.simd_gt(f(0.0))&live).any() {
+            for side in [f(-1.0),f(1.0)] {
+                let velocity=add(add(q.d,scale(q.v,y)),scale(q.u,side));
+                let mut first=f(0.0);
+                let mut last=f(1.0)/lower;
+                if caps {
+                    let vertical=w+uy*side;
+                    let iv=f(1.0)/guard(vertical,1.0e-16);
+                    let t= -py*iv;
+                    first=hi(first,t-iv.abs());
+                    last=lo(last,t+iv.abs());
+                }
+                let t=lo(last,hi(first,-dot(velocity,q.p)/hi(f(1.0e-22),dot(velocity,velocity))));
+                let point=add(q.p,scale(velocity,t));
+                r.include(side,e.simd_gt(f(0.0))&last.simd_gt(first)&dot(point,point).simd_lt(radius));
+            }
+        }
+        Range{low:live.select(hi(f(-1.0),r.low),f(1.0)),high:live.select(lo(f(1.0),r.high),f(-1.0))}
+    });
+}
+
+fn integrate(tree:&RayTree,beam:&Bundle,source:Source)->F {
+    let inverse=f(-3.0)/hi(f(0.00001),dot(beam.d,beam.d)+f(0.125*source.breadth*source.breadth));
+    let du=dot(beam.u,beam.d)*inverse;
+    let dv=dot(beam.v,beam.d)*inverse;
+    let slope=f(1.0)/hi(f(1.0),du.abs()+dv.abs());
+    let du=du*slope;
+    let dv=dv*slope;
+    let end=f(1.0)-f(0.002)/hi(f(0.003),len(beam.d));
+    let mut through=beam.live;
+    let mut screen=Screen::new();
+    let mut first=Screen::new();
+    let mut sections=Sections::new();
+    let mut prior=f(0.0);
+    let slats=source.half>source.breadth*2.5;
+    for &index in &beam.indices {
+        let b=&tree.leaves[index];
+        let q=Local::new(b,beam);
+        if b.kind==1 || b.kind==2 || b.kind==4 {
+            let axial=b.kind==1 && !(sq(q.u.x)+sq(q.u.z)).simd_gt(f(1.0e-10)).any();
+            let mut weight=f(1.0);
+            let xx=dot(q.u,q.u);
+            let yy=dot(q.v,q.v);
+            if !axial && (yy.simd_gt(f(9.0))|xx.simd_lt(f(0.2116)*yy)).any() {
+                let at=sat(-dot(q.p,q.d)/hi(f(1.0e-14),dot(q.d,q.d)));
+                let plane=cross(q.d,q.u);
+                let tilt=hi(f(1.0e-15),dot(plane,plane));
+                let yy=lo(yy,sq(dot(q.v,plane))/tilt);
+                let density=sq(at)*yy;
+                let flat=smooth(0.34*0.34,0.46*0.46,xx/hi(f(1.0e-14),yy));
+                let spans=(f(1.0)-flat)*(f(1.0)-smooth(0.16,0.64,sq(at)*xx));
+                let factor=f(1.0)-(f(1.0)-spans)*(f(1.0)-smooth(9.0,25.0,density));
+                if (factor.simd_gt(f(0.0))&through.simd_gt(f(0.0))).any() {
+                    let block=screen.shape(b,beam,q,end,keep(f(1.0),through.simd_gt(f(0.0))),du,dv);
+                    let open=f(1.0)-factor*block;
+                    through*=open;
+                    weight=sat((f(1.0)-factor)/hi(f(0.00001),open));
+                    if !(weight.simd_gt(f(0.0))&through.simd_gt(f(0.0))).any() {continue;}
+                }
+            }
+            if !(q.u.y.abs()+q.v.y.abs()).simd_gt(f(0.0)).any() {
+                parallel(&mut sections,b,q,end,through,weight);
+                continue;
+            }
+            if !axial {
+                tilted(&mut sections,b,q,end,through,weight);
+                continue;
+            }
+        }
+        let block=screen.shape(b,beam,q,end,keep(f(1.0),through.simd_gt(f(0.0))),du,dv);
+        if !slats && (b.kind==0||b.kind==3) {
+            let partial=block.simd_gt(f(0.0))&block.simd_lt(f(1.0));
+            through=keep(through,block.simd_lt(f(1.0)));
+            if !through.simd_gt(f(0.0)).any() {break;}
+            let first_hit=partial&!prior.simd_gt(f(0.0));
+            let next=partial&prior.simd_gt(f(0.0));
+            if first_hit.any() {
+                first.remember(&screen,first_hit);
+                prior=first_hit.select(block,prior);
+            }
+            if next.any() {sections.wall(&screen,keep(block,next),du,dv);}
+            continue;
+        }
+        let mut open=f(1.0)-block;
+        if slats && b.kind==0 && beam.indices.len()>1 {
+            let partial=block.simd_gt(f(0.00001))&block.simd_lt(f(0.99999));
+            let save=partial&prior.simd_lt(f(0.00001));
+            let overlap=partial&prior.simd_gt(f(0.00001))&prior.simd_lt(f(0.99999));
+            if save.any() {
+                first.remember(&screen,save);
+                prior=save.select(block,prior);
+            }
+            if overlap.any() {
+                let both=screen.intersection(&first,overlap,du,dv);
+                let combined=sat((f(1.0)-prior-block+both)/hi(f(0.00001),f(1.0)-prior));
+                open=overlap.select(combined,open);
+                prior=overlap.select(f(1.0),prior);
+            }
+        }
+        through*=open;
+        if !through.simd_gt(f(0.0)).any() {break;}
+    }
+    if !slats && prior.simd_gt(f(0.0)).any() {
+        let joined=sections.occupied&prior.simd_gt(f(0.0));
+        if joined.any() {sections.wall(&first,keep(prior,joined),du,dv);}
+        through*=joined.select(f(1.0),f(1.0)-prior);
+    }
+    through*(f(1.0)-sections.covered(du,dv))
+}
+
+// Default finite illumination for orbital work lights. The moving tree
+// stores only rigid hulls, so no terrain or nursery paging is required.
+pub struct Finite;
+impl Aperture for Finite {
+    fn open(&self,tree:&RayTree,source:Source)->F {
+        let mut beam=Bundle{p:source.point,d:source.offset,
+            u:scale(source.axis,f(source.half)),
+            v:scale(cross(source.axis,source.normal),f(source.breadth)),
+            end:f(1.0)-f(0.0022)/hi(f(0.001),dot(source.offset,source.normal).abs()),
+            live:keep(f(1.0),source.live),indices:Vec::new()};
+        beam.collect(tree);
+        if beam.indices.is_empty() {return beam.live;}
+        integrate(tree,&beam,source)
+    }
+}

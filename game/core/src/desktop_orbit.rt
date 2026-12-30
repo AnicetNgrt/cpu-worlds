@@ -1,0 +1,98 @@
+// One pressure history lives in local_air. A camera borrows it for the
+// complete frame, including every scanline group and the station view.
+use crate::{fixed,pressure_fast,sun,survey,weather};
+use crate::window::Status;
+use std::io::Read;
+
+pub struct Camera {
+    optics:fixed::Fixed,
+    rings:u32,
+    samples:u32,
+    clear:weather::Weather,
+    receiver:crate::solar_transit::Receiver,
+}
+
+pub fn frame<'a>(slot:&'a mut Option<Box<Camera>>,gas:&'a mut weather::Weather,
+                 enabled:bool,rings:u32,samples:u32,wire:&[u8],
+                 view:&mut survey::View)->Status<weather::Frame<'a>> {
+    live_frame(slot,gas,enabled,rings,samples,wire,view,None)
+}
+
+pub fn live_frame<'a>(slot:&'a mut Option<Box<Camera>>,gas:&'a mut weather::Weather,
+                 enabled:bool,rings:u32,samples:u32,wire:&[u8],
+                 view:&mut survey::View,field:Option<weather::Published<'a>>)->Status<weather::Frame<'a>> {
+    // F8 can suspend a publication without discarding either time slice.
+    // A disabled camera uses the wire's ordinary stellar sensor and lens.
+    let rings=if enabled {rings} else {0};
+    let samples=if enabled {samples} else {0};
+    let replace=match slot.as_ref() {
+        Some(c)=>c.rings!=rings || c.samples!=samples,
+        None=>true,
+    };
+    if replace {
+        let optics=fixed::Fixed::new(rings,samples).ok_or("Unsupported orbital lens.")?;
+        *slot=Some(Box::new(Camera{optics,rings,samples,clear:weather::Weather::new(),
+            receiver:crate::solar_transit::Receiver::new()}));
+    }
+    let owner=slot.as_mut().ok_or("Missing orbital renderer.")?;
+    // One Box::deref_mut lets the three fields borrow independently.
+    let observer:&'a mut Camera=&mut **owner;
+    let state=if enabled {gas} else {&mut observer.clear};
+    if let Some(pair)=state.light(wire) {view.binary=sun::binary(&pair);}
+    let compact=state.compact_solar();
+    let frame=observer.optics.live_frame(wire,state,field).ok_or("Cannot build the pressure and ring view.")?;
+    match frame {
+        weather::Frame::Pressure(scene,field) if compact=>{
+            if let Some((group,mode))=observer.receiver.at(weather::solar_date(wire)) {
+                Ok(weather::Frame::Transit(scene,field,group,mode))
+            } else {Ok(weather::Frame::Pressure(scene,field))}
+        }
+        other=>Ok(other),
+    }
+}
+
+// The grouped desktop reader has already validated the PHR1 header, the
+// camera count and the body length. Cached publications use the worker's
+// original aircache/air-1-{unsigned version}.bin convention.
+pub fn control(state:&mut weather::Weather,id:u32,quality:u32,flags:u32,body:&[u8])->bool {
+    if id==0 {return false;}
+    if quality!=106 {return state.control(id,quality,flags,body);}
+    if flags!=1 || body.len()!=12 {return false;}
+    if let Some(data)=load(state,id) {state.cached_words(id,flags,body,data)}
+    else {false}
+}
+
+fn load(state: &mut weather::Weather, id: u32) -> Option<Vec<u32>> {
+    let head = b"aircache/air-1-";
+    let mut name = [0u8;29];
+    name[25..].copy_from_slice(b".bin");
+    let mut start = 25;
+    let mut value = id;
+    while value!=0 {
+        start-=1;
+        name[start] = b'0'+(value%10) as u8;
+        value/=10;
+    }
+    let first = start-head.len();
+    name[first..start].copy_from_slice(head);
+    let path = core::str::from_utf8(&name[first..]).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let info = file.metadata().ok()?;
+    let bytes = info.len();
+    if !info.is_file() || bytes>weather::MAX_BYTES as u64 || !weather::compatible(bytes as usize) {
+        return None;
+    }
+    let size = bytes as usize;
+    let mut field = state.pending_buffer();
+    field.resize(size/4,0);
+    let mut block = vec![0u8;65536];
+    let mut cursor = 0;
+    while cursor<size {
+        let n = (size-cursor).min(block.len());
+        file.read_exact(&mut block[..n]).ok()?;
+        pressure_fast::append(&mut field,cursor,&block[..n]);
+        cursor+=n;
+    }
+    if file.read(&mut block[..1]).ok()? != 0 { return None; }
+    Some(field)
+}

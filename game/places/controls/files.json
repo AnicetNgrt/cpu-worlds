@@ -1,0 +1,13 @@
+{
+"core.h": "scene/core.h",
+"place-seen.cpp": "places/controls/place-seen.cpp",
+"place-store.cpp": "places/controls/place-store.cpp",
+"places-table.cpp": "places/controls/places-table.cpp",
+"places.cpp": "places/controls/places.cpp",
+"render/civ-city-v10.hpp": "scene/render/civ-city-v10.hpp",
+"render/civ-city-v9.hpp": "scene/render/civ-city-v9.hpp",
+"render/civ-city.hpp": "places/controls/render/civ-city.hpp",
+"render/civ-dusk.hpp": "places/controls/render/civ-dusk.hpp",
+"render/civ-places.hpp": "scene/render/civ-places.hpp",
+"render/screen-size.hpp": "traffic/render/screen-size.hpp"
+}

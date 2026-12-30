@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Build the game's renderer: every place, the scene, the core and the worker program.
+
+  game/build.py                 everything, into ~/cpuw-build/worker
+  game/build.py scene gorge     only these objects, to try a change
+  game/build.py --list          the names of all objects
+
+Only what changed is compiled again. An object's name is a hash of its commands and of every file it can read."""
+import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+
+GAME = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.expanduser(os.environ.get('CPUW_BUILD', '~/cpuw-build'))
+# Every place brings its own copy of these, so that its memory can be counted per place.
+STORE = {'_Znwm': 'new', '_Znam': 'newv', '_ZnwmSt11align_val_t': 'newa', '_ZnamSt11align_val_t': 'newav',
+         'mmap': 'mmap', 'mmap64': 'mmap64', 'munmap': 'munmap', 'fread': 'fread', '_ZNSi4readEPcl': 'stream',
+         'getenv': 'getenv', 'exit': 'exit'}
+EXACT = ['-ffp-contract=off', '-fno-fast-math', '-fno-math-errno']
+HOST = ['g++', '-std=c++17', '-O3', *EXACT, '-mavx2', '-mfma', '-fopenmp']
+WORLD = ['-DPERI_SOLAR_WING', '-DPERI_GAS_ROWS', '-DPERI_COLUMNS', '-DPERI_SKY_REV=0x985723214b044a8aULL',
+         '-DPERI_WATERSHED_REV=0x9a84d5d6fad46157ULL', '-DPERI_CIVIC', '-DPERI_WEATHER', '-DPERI_NATIVE']
+RATTLE = os.path.expanduser(os.environ.get('RATTLE', '~/rattle-toolchain'))
+
+
+def run(cmd, cwd):
+    r = subprocess.run([str(c) for c in cmd], cwd=cwd, capture_output=True, text=True, env=dict(os.environ, LC_ALL='C', TMPDIR=cwd))
+    if r.returncode:
+        raise RuntimeError(f"{' '.join(map(str, cmd))[:400]}\n{r.stderr[-3000:]}")
+    return r.stdout
+
+
+def load(path):
+    with open(f'{GAME}/{path}', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def tree(folder, into=''):
+    """All files of a folder, as {name in the build folder: name in game/}."""
+    out = {}
+    for d, _, names in os.walk(f'{GAME}/{folder}'):
+        for n in names:
+            p = os.path.relpath(os.path.join(d, n), GAME)
+            out[os.path.normpath(os.path.join(into, os.path.relpath(p, folder)))] = p
+    return out
+
+
+def globals_of(obj, cwd):
+    return [p[-1] for p in map(str.split, run(['nm', '--defined-only', '-g', obj], cwd).splitlines()) if len(p) == 3 and p[1] == 'T']
+
+
+def keep_only(cwd, source, target, keep, rename=()):
+    """Join, rename and then hide all symbols except the kept ones."""
+    open(f'{cwd}/keep', 'w').write(''.join(k + '\n' for k in keep))
+    open(f'{cwd}/names', 'w').write(''.join(f'{a} {b}\n' for a, b in rename))
+    run(['ld', '-r', '--force-group-allocation', '-o', 'grouped.o', source], cwd)
+    if rename:
+        run(['objcopy', '--redefine-syms=names', 'grouped.o'], cwd)
+    run(['objcopy', '--keep-global-symbols=keep', 'grouped.o', target], cwd)
+
+
+def place(p, flags):
+    """One place. Its functions are found by name and version, and get the number of its slot."""
+    def make(cwd):
+        for i in p.get('includes', []):
+            os.makedirs(f'{cwd}/{i}', exist_ok=True)
+        cc, prefix = 'clang++-18', f"civ{p['slot']}_"
+        if 'paired' in p:
+            q, role = p['paired'], f"roles/{p['slot']}"
+            for side, half in (('old', 'plain'), ('new', 'market')):
+                for i in q['halves'][half]:
+                    os.makedirs(f'{cwd}/{i}', exist_ok=True)
+                os.makedirs(f'{cwd}/{side}')
+                work = f'{cwd}/{role}/{half}/source/tree/render'
+                run([cc, *flags, *(f'-I{cwd}/{i}' for i in q['halves'][half]), '-c', 'civ-city.cpp', '-o', f'{cwd}/{side}/abi.o'], work)
+                names = [(n, f'two_{side}_{n}') for n in sorted(q['public'])]
+                keep_only(f'{cwd}/{side}', 'abi.o', 'side.o', [b for _, b in names], names)
+            run([cc, '-std=c++17', '-march=x86-64-v3', '-O2', '-w', '-fno-exceptions', '-c', f'{role}/two.cpp', '-o', 'two.o'], cwd)
+            run(['ld', '-r', '-o', 'all.o', 'two.o', 'old/side.o', 'new/side.o'], cwd)
+            open(f'{cwd}/public', 'w').write(''.join(n + '\n' for n in sorted(q['public'])))
+            run(['objcopy', '--keep-global-symbols=public', 'all.o', 'city.o'], cwd)
+            return keep_only(cwd, 'city.o', 'out.o', q['keep'], q['rename'])
+        inc = [f'-I{i}' for i in p.get('includes', [])]
+        if 'units' in p:
+            for u in p['units']:
+                run([cc, *u['flags'], '-c', u['unit'], '-o', u['object']], cwd)
+            run(['ld', '-r', '-z', 'noexecstack', *(u['object'] for u in p['units']), '-o', 'city.o'], cwd)
+        else:
+            if 'generator' in p:
+                g = p['generator']
+                run([cc, *flags, *inc, 'generate.cpp', '-pthread', '-o', 'generate'], cwd)
+                run(['./generate'], cwd)
+                table = open(f"{cwd}/{g['out']}", 'rb').read()
+                with open(f"{cwd}/{g['include']}", 'w') as f:
+                    for i in range(0, len(table), 64):
+                        f.write('"' + ''.join(f'\\x{b:02x}' for b in table[i:i + 64]) + '"\n')
+            root = p.get('build_root', '.')
+            run([cc, *flags, *(f'-I{cwd}/{i}' if root != '.' else f'-I{i}' for i in p.get('includes', [])),
+                 '-c', f"{cwd}/{p['unit']}" if root != '.' else p['unit'], '-o', f'{cwd}/city.o'], f'{cwd}/{root}')
+        public = {}
+        for name in globals_of('city.o', cwd):
+            m = re.match(r'_ZN7civcity(?:2v9|3v9g|3v10|3v11)(\d+)([A-Za-z]+)', name)
+            method = m and m[2][:int(m[1])]
+            if method in p['exports'] and (method != 'blocked' or 'ERKNS0_4View' in name):
+                public[name] = prefix + method
+        missing = set(p['exports']) - {v[len(prefix):] for v in public.values()}
+        if missing:
+            raise RuntimeError(f"{p['name']} lacks {sorted(missing)}")
+        keep_only(cwd, 'city.o', 'out.o', public.values(), [*public.items(), *((k, prefix + v) for k, v in STORE.items())])
+    return make
+
+
+def steps():
+    """{name: (files, commands as text, function)}"""
+    s = {}
+    scene = [*HOST[:1], '-include', 'fstream', *WORLD, '-I.', *HOST[1:], '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-Ikit/extra',
+             '-march=x86-64-v4', '-w', '-c', 'render/scene.cpp', '-o', 'raw.o']
+    s['scene'] = tree('scene'), scene, lambda d: (run(scene, d), run(['objcopy', '--redefine-syms=scene.names', 'raw.o', 'out.o'], d))
+    entry = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/main.cpp', '-o', 'out.o']
+    s['entry'] = tree('worker'), entry, lambda d: run(entry, d)
+    traffic = [*HOST, '-w', '-Ilines-1', '-Istructure', '-c', 'render/traffic-draw.cpp', '-o', 'out.o']
+    s['traffic'] = {**tree('traffic'), 'core.h': 'scene/core.h', 'render/civ-lampvalue.hpp': 'scene/render/civ-lampvalue.hpp',
+                    'render/traffic.hpp': 'scene/render/traffic.hpp'}, traffic, lambda d: run(traffic, d)
+    cable = ['clang++-18', '-std=c++17', *EXACT, '-march=x86-64-v3', '-w', '-O2', '-pthread', '-Isrc', '-Ikit/civ/structure', '-Ikit/civ/history/shared6',
+             '-Ikit/civ/worlds/engine', '-Ikit/civ/fleet/engine', '-Ikit', '-c', 'src/civ-cable.cpp', '-o', 'raw.o']
+
+    def make_cable(d):
+        run(cable, d)
+        keep_only(d, 'raw.o', 'out.o', [n for n in globals_of('raw.o', d) if n.startswith('_ZN5cable2v1')])
+    s['cable'] = tree('cable'), cable, make_cable
+    t = load('places/places.json')
+    for c in t['controls']:
+        cmd = ['clang++-18', *c['flags'], '-c', c['source'], '-o', 'out.o']
+        s['places-' + c['source'][:-4]] = load('places/controls/files.json'), cmd, lambda d, cmd=cmd: run(cmd, d)
+    for p in t['places']:
+        files = load(f"places/{p['folder']}/files.json")
+        if 'paired' in p:
+            files = {k: v for k, v in files.items() if not k.startswith('roles/') or k.startswith(f"roles/{p['slot']}/")}
+        flags = p.get('flags', t['flags'])
+        s[p['name']] = files, [p, flags], place(p, flags)
+    s['core'] = tree('core'), ['rattle', RATTLE], make_core
+    return s
+
+
+def make_core(d):
+    """The part written in Rattle. out.o holds what the C++ side needs, out.rto goes into the last link."""
+    r = f'{RATTLE}/stage2/rattle'
+    for n in ('core', 'std'):
+        shutil.copy(f'{RATTLE}/stage3/{n}.interface', f'{d}/{n}.rti')
+        shutil.copy(f'{RATTLE}/stage3/{n}.codegen-interface', f'{d}/{n}.rtc')
+    libs = ('core', 'os', 'access', 'global', 'alloc', 'heap', 'std')
+    for n in libs:
+        shutil.copy(f'{RATTLE}/stage3/{n}.bodies', f'{d}/{n}.rtb')
+    run([r, 'bodies', '--crate-name', 'worker', '--threads', '1', '--output', 'worker.rtb', '--interface', 'core.rti', '--interface', 'std.rti',
+         '--codegen-interface', 'core.rtc', '--codegen-interface', 'std.rtc', '--export-output', 'worker.rtg', 'src/main.rt'], d)
+    run([r, 'object', '--crate-name', 'worker', '--threads', '1', '--output', 'out.rto', 'worker.rtb', *(f'{n}.rtb' for n in libs), '-O3', '--whole-program'], d)
+    run([r, 'imports', '--crate-name', 'worker', '--threads', '1', '--output', 'out.o', 'out.rto'], d)
+
+
+def build(name, step):
+    files, command, make = step
+    h = hashlib.sha256(json.dumps(command, sort_keys=True).encode())
+    for k in sorted(files):
+        with open(f'{GAME}/{files[k]}', 'rb') as f:
+            h.update(f'{k}\0'.encode() + hashlib.sha256(f.read()).digest())
+    target = f'{OUT}/objects/{name}-{h.hexdigest()[:24]}.o'
+    if os.path.exists(target):
+        os.utime(target)
+        return name, target, 0
+    began = time.time()
+    with tempfile.TemporaryDirectory(dir=f'{OUT}/work') as d:
+        for k, v in files.items():
+            os.makedirs(os.path.dirname(f'{d}/{k}'), exist_ok=True)
+            shutil.copyfile(f'{GAME}/{v}', f'{d}/{k}')
+        make(d)
+        if os.path.exists(f'{d}/out.rto'):
+            shutil.move(f'{d}/out.rto', target[:-2] + '.rto')
+        shutil.move(f'{d}/out.o', target)
+    return name, target, time.time() - began
+
+
+def link(objects, order):
+    first = [objects['entry'], objects['scene'], *(objects[n] for n in order), objects['cable'], objects['traffic'], objects['core']]
+    os.makedirs(f'{OUT}/link', exist_ok=True)
+    run([*HOST, '-pie', '-Wl,--no-relax', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *first, '-pthread',
+         '-lssl', '-lcrypto', '-lx264', '-lyuv', '-ljpeg', '-o', 'host.image'], f'{OUT}/link')
+    run([f'{RATTLE}/stage2/rattle', 'link', '--crate-name', 'worker', '--threads', '1', '--output', 'worker', '--unproved', '--image', 'host.image',
+         objects['core'][:-2] + '.rto', '--stack-size', '33554432'], f'{OUT}/link')
+    os.chmod(f'{OUT}/link/worker', 0o755)
+    os.replace(f'{OUT}/link/worker', f'{OUT}/worker')
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument('names', nargs='*')
+    a.add_argument('--list', action='store_true')
+    a.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, int(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2.5e9) or 1))
+    a = a.parse_args()
+    s = steps()
+    if a.list:
+        return print('\n'.join(s))
+    unknown = set(a.names) - set(s)
+    if unknown:
+        sys.exit(f"Unknown: {', '.join(sorted(unknown))}. See game/build.py --list")
+    for d in ('objects', 'work'):
+        os.makedirs(f'{OUT}/{d}', exist_ok=True)
+    began, objects, failed = time.time(), {}, 0
+    # The slowest first, so that no processor waits for one long job at the end.
+    wanted = sorted(a.names or s, key=lambda n: (n not in ('scene', 'core'), -len(s[n][0])))
+    with cf.ThreadPoolExecutor(a.jobs) as pool:
+        for job in cf.as_completed([pool.submit(build, n, s[n]) for n in wanted]):
+            try:
+                name, path, took = job.result()
+                objects[name] = path
+                if took:
+                    print(f'{name}  {took:.0f} s', flush=True)
+            except Exception as e:
+                failed += 1
+                print(f'FAILED  {e}', file=sys.stderr, flush=True)
+    if failed:
+        sys.exit(f'{failed} objects failed')
+    if not a.names:
+        t = load('places/places.json')
+        link(objects, [p['name'] for p in t['places']] + ['places-' + c['source'][:-4] for c in t['controls']])
+        print(f'{OUT}/worker')
+    print(f'{len(objects)} objects, {time.time() - began:.0f} s')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,52 @@
+#pragma once
+// Is a lamp hidden from a point? The same rays, the same body test and so the same answer as asking the whole tree ray by ray, only sooner. (shadowkeep, ac1fd94e49f5e7997)
+//   1. The body that hid this lamp last is asked first. If it hides it again, that IS the answer; if not, nothing has been decided. So what is remembered can change the time, never the picture.
+//   2. All rays to one lamp start in one point and end in a ball of a few cm. The tree is walked once, for the thin cone that holds them all, and only bodies in that cone meet the single rays.
+#include "steps.hpp"
+#include <cstdint>
+namespace civcity {
+namespace lampray {
+using civ::P;using civ::Solid;using civ::Copy;using civ::Part;using civ::Forest;
+constexpr double FROM=1e-3;                                        // where every shadow ray in civ-city.cpp starts
+constexpr int DEEP=14,MOST=48;
+struct Body {const Solid* what=nullptr;int deep=0;const Copy* by[DEEP];};  // a body and the copies it hangs in, outermost first
+inline void step(const Copy& e,P& o,P& d){const P r=o-e.at;o={r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz};d={d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz};}      // the very steps of Forest::trace, so the last bit is the same
+inline bool hits(const Body& b,P o,P d,double far){for(int i=0;i<b.deep;++i)step(*b.by[i],o,d);double t;P n;return civ::meet(*b.what,o,d,FROM,far,t,n);}
+constexpr int RAYS=7;
+struct Cone {
+    const Forest& f;int rays;double far[RAYS];                       // ray 0: the middle
+    unsigned shut=0;                                              // bit i: ray i is blocked
+    bool list=false,over=false;int count=0;Body found[MOST];         // list: note every body in the cone, for more rays afterwards
+    Body last;const Copy* by[DEEP];
+    unsigned all()const{return (1u<<rays)-1;}
+    // o, d: in this part's own frame. r: the cone's widest radius there. True: every ray is blocked.
+    bool walk(int which,P o,const P* d,double r,int deep){
+        const Part& q=f.part[size_t(which)];if(q.node.empty())return false;const auto inv=[](double e){return 1/(std::abs(e)<1e-14?1e-14:e);};const double ix=inv(d[0].x),iy=inv(d[0].y),iz=inv(d[0].z);int st[64],n=0;st[n++]=0;
+        while(n){
+            const auto& c=q.node[size_t(st[--n])];const double ax=(c.lo[0]-r-o.x)*ix,bx=(c.hi[0]+r-o.x)*ix,ay=(c.lo[1]-r-o.y)*iy,by_=(c.hi[1]+r-o.y)*iy,az=(c.lo[2]-r-o.z)*iz,bz=(c.hi[2]+r-o.z)*iz;
+            if(std::max({std::min(ax,bx),std::min(ay,by_),std::min(az,bz),0.})>std::min({std::max(ax,bx),std::max(ay,by_),std::max(az,bz),far[0]}))continue;
+            if(c.b>=0){st[n++]=c.b;st[n++]=c.a;continue;}
+            for(int i=c.a;i<c.a-c.b;++i){
+                const int k=q.order[size_t(i)];
+                if(k>=0){
+                    const Solid& s=q.solid[size_t(k)];bool any=false;for(int j=0;j<rays;++j)if(!(shut>>j&1)){double t;P m;if(civ::meet(s,o,d[j],FROM,far[j],t,m))shut|=1u<<j,any=true;}
+                    if(any||(list&&!over)){Body b;b.what=&s;b.deep=deep;for(int j=0;j<deep;++j)b.by[j]=by[j];if(any)last=b;if(list){if(count<MOST)found[count++]=b;else over=true;}}
+                    if(shut==all())return true;
+                }else{
+                    if(deep>=DEEP){over=true;deeper=true;continue;}
+                    const Copy& e=q.copy[size_t(-1-k)];P a=o,w[RAYS];for(int j=0;j<rays;++j){a=o;w[j]=d[j];step(e,a,w[j]);}
+                    by[deep]=&e;if(walk(e.part,a,w,r/std::min({e.sx,e.sy,e.sz}),deep+1))return true;
+                }
+            }
+        }
+        return false;
+    }
+    bool deeper=false;                                              // nested deeper than DEEP: the caller asks the old way
+    explicit Cone(const Forest& f_):f(f_){}
+};
+// What hid each lamp last, per thread. A wrong or old entry only costs one body test.
+struct Memory {static constexpr int SLOTS=1024;struct One {int lamp=-1;Body body;};std::vector<One> one=std::vector<One>(SLOTS);const void* town=nullptr;
+    One& of(const void* t,int lamp){if(t!=town){for(One& q:one)q.lamp=-1;town=t;}return one[size_t(lamp)&(SLOTS-1)];}};
+inline Memory& memory(){static thread_local Memory m;return m;}
+}
+}

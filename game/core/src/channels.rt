@@ -1,0 +1,2077 @@
+// Local watershed for Pelagos' static survey. The sphere is divided into
+// six cube faces. Rain and sediment travel between jittered 128 m knots.
+// Every 4096 m tile resolves the same downstream profile in an 18-knot halo.
+use crate::height;
+use std::sync::{Mutex, OnceLock};
+
+type D=[f64;3];
+type V=[f32;3];
+const R:f64=10000000.0;
+const SEA:f64=7790.0;
+const CELLS:i32=55243;
+const LIMIT:f64=7071104.0;
+const SCALE:f64=LIMIT*core::f64::consts::SQRT_2;
+const ROW:usize=68;
+const HALO:i32=18;
+const MISSING:usize=usize::MAX;
+
+fn fade(x:f64)->f64 {
+    let v=x.clamp(0.0,1.0);
+    v*v*(3.0-2.0*v)
+}
+fn noise(mut t:u32)->f64 {
+    t=(t^(t>>16)).wrapping_mul(0x7feb352d);
+    t=(t^(t>>15)).wrapping_mul(0x846ca68b);
+    ((t^(t>>16))>>8) as f64*(1.0/16777216.0)
+}
+fn dot(a:D,b:D)->f64 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
+fn length(a:D)->f64 { dot(a,a).sqrt() }
+fn diff(a:D,b:D)->D { [a[0]-b[0],a[1]-b[1],a[2]-b[2]] }
+fn cross(a:D,b:D)->D { [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]] }
+fn unit(v:D)->D { let r=1.0/length(v); v.map(|x|x*r) }
+fn whole(x:f64)->f32 { ((x/32.0).floor()*32.0) as f32 }
+fn project(u:f64,z:f64)->f64 { SCALE*u/(u*u+z*z).sqrt() }
+fn inner(a:V,b:V)->f32 { a[0]*b[0]+a[1]*b[1]+a[2]*b[2] }
+
+#[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
+struct Key { face:i32, x:i32, y:i32 }
+impl Key {
+    fn at(self,x:i32,y:i32)->Self { Self{face:self.face,x,y} }
+    fn adjacent(self,d:i32)->Self { self.at(self.x+d%3-1,self.y+d/3-1) }
+    fn locate(mut self)->(D,u32) {
+        for _ in 0..2 {
+            let first=self.x< -CELLS || self.x>=CELLS;
+            if !first && self.y>= -CELLS && self.y<CELLS {break;}
+            let edge=if first {self.x} else {self.y};
+            let over=if edge<0 {-CELLS-1-edge} else {edge-CELLS};
+            let replace=if self.face&1!=0 {-CELLS+over} else {CELLS-1-over};
+            self.face=2*((self.face/2+if first {1} else {2})%3)+(edge<0) as i32;
+            self=if first {self.at(self.y,replace)} else {self.at(replace,self.x)};
+        }
+        let code=(self.x as u32).wrapping_mul(0x793f5b77)
+            .wrapping_add((self.y as u32).wrapping_mul(0x62d2cbb3))
+            .wrapping_add((self.face as u32).wrapping_mul(0x27bb2ee7));
+        let a=(self.x as f64+0.5+0.552*(noise(code)-0.5))*128.0;
+        let b=(self.y as f64+0.5+0.552*(noise(code.wrapping_add(0x2da1982b))-0.5))*128.0;
+        let u=a/(SCALE*SCALE-a*a).sqrt();
+        let v=b/(SCALE*SCALE-b*b).sqrt();
+        let w=R/(1.0+u*u+v*v).sqrt();
+        let axis=(self.face/2) as usize;
+        let mut p=[0.0;3];
+        p[axis]=if self.face&1!=0 {-w} else {w};
+        p[(axis+1)%3]=u*w;
+        p[(axis+2)%3]=v*w;
+        (p,code)
+    }
+}
+
+#[derive(Clone,Copy,Default)]
+struct Station { point:D, code:u32, h:f64, rain:f64 }
+impl Station {
+    fn new(k:Key,map:&height::Plates)->Self {
+        let (point,code)=k.locate();
+        let h=height::catchment_datum(point,map);
+        let [x,y,z]=point.map(|v|v/R);
+        let latitude=(y+0.074*x-0.053*z+0.147*x*z+0.068*y*(x*x-z*z)).abs();
+        let heat=fade((latitude-0.211)/0.172)*fade((0.738-latitude)/0.233);
+        let equator=fade((0.169-latitude)/0.128);
+        let temperate=fade((latitude-0.628)/0.166)*fade((1.03-latitude)/0.162);
+        let lift=fade((h-SEA-571.0)/1410.0);
+        let supply=1.55+1.2*equator+1.24*temperate-heat*(1.41-0.146*lift);
+        let rain=if h<SEA {0.0} else {
+            (0.71+0.58*noise(code.wrapping_add(0x48a593d3)))*(1.15-0.7*point[1].abs()/R)*supply
+        };
+        Self{point,code,h,rain}
+    }
+}
+#[derive(Clone,Copy,Default)]
+struct Feed { q:f64, load:f64, cut:f64, deposit:f64, parent:i32, established:bool }
+#[derive(Clone,Copy,Default)]
+struct Drain {
+    base:Station, head:f64, slope:f64, drop:f64,
+    receiver:i32, incoming:u16, amount:Option<Feed>,
+}
+#[derive(Clone,Copy,Default)]
+struct Visit {
+    incoming:u16, via:i32, q:f64, load:f64, largest:f64, parent:i32, established:bool
+}
+impl Visit {
+    fn new(drain:Drain,via:i32)->Self {
+        Self{incoming:drain.incoming,via,parent:-1,..Default::default()}
+    }
+    fn add(&mut self,via:i32,source:Feed) {
+        if source.q>self.largest {self.parent=via;self.largest=source.q;}
+        self.established|=source.established;
+        self.q+=source.q;
+        self.load+=source.load;
+    }
+    fn finish(self,n:Drain)->Feed {
+        let q=n.base.rain+0.979*self.q;
+        let capacity=12.1*q.sqrt()*1.7_f64.min(n.slope);
+        let cut=(capacity-self.load).max(0.0)*0.61;
+        let deposit=if n.receiver<0 && n.base.h>SEA {self.load} else {(self.load-capacity).max(0.0)*0.67};
+        Feed{q,load:self.load+cut-deposit,cut,deposit,parent:self.parent,
+             established:q>=21.0 || (self.established && q>14.0)}
+    }
+}
+
+// Staggered pages give a 16 by 16 drain page its exact 8-knot border
+// from four cached height pages. Each flood pass advances one knot.
+// The two most recently inserted pages in each bucket survive. Long
+// catchments can release distant pages while a visit is still pending.
+struct Pages<T> {
+    slots:Vec<Option<(Key,Vec<T>)>>,
+    next:[bool;256],
+}
+impl<T> Default for Pages<T> {
+    fn default()->Self {Self{slots:(0..512).map(|_|None).collect(),next:[false;256]}}
+}
+impl<T> Pages<T> {
+    fn bucket(key:Key)->usize {((key.y&15)*16+(key.x&15)) as usize}
+    fn get(&self,key:Key)->Option<usize> {
+        let b=2*Self::bucket(key);
+        for i in [b,b+1] {
+            if let Some((k,_))=&self.slots[i] {
+                if key==*k {return Some(i);}
+            }
+        }
+        None
+    }
+    fn insert(&mut self,key:Key,page:Vec<T>)->usize {
+        let b=Self::bucket(key);
+        let i=2*b+self.next[b] as usize;
+        self.next[b]=!self.next[b];
+        self.slots[i]=Some((key,page));
+        i
+    }
+}
+
+#[derive(Default)]
+struct Watershed {
+    base:Pages<Station>,
+    pages:Pages<Drain>,
+    pending:Vec<(Key,Drain,Visit)>,
+}
+fn offset(t:usize,dir:i32,span:usize)->usize {
+    (t as i32 + dir%3-1+(dir/3-1)*span as i32) as usize
+}
+impl Watershed {
+    fn make_page(&mut self,key:Key,map:&height::Plates)->Vec<Drain> {
+        let mut grid=vec![Drain{receiver:-1,..Default::default()};1024];
+        let mut active=false;
+        for j in 0..2 {
+            for i in 0..2 {
+                let k=key.at(key.x+i-1,key.y+j-1);
+                let at=self.base.get(k).unwrap_or_else(||{
+                    let patch=(0..256).map(|p|Station::new(k.at(k.x*16+p%16,k.y*16+p/16),map)).collect();
+                    self.base.insert(k,patch)
+                });
+                let patch=&self.base.slots[at].as_ref().unwrap().1;
+                for (idx,&sample) in patch.iter().enumerate() {
+                    let t=idx%16+(i as usize)*16+(idx/16+(j as usize)*16)*32;
+                    grid[t].base=sample;
+                    grid[t].head=sample.h+36.0;
+                    active|=sample.h>SEA || sample.rain>0.0;
+                }
+            }
+        }
+        if !active {return Vec::new();}
+        let mut prior=[0.0_f64;1024];
+        let mut layer=[0.0_f64;1024];
+        for front in [[-31_i32,1,33],[-33,-1,31],[31,32,33],[-33,-32,-31]] {
+            for t in 0..1024 {prior[t]=grid[t].base.h;}
+            for border in 1..=6 {
+                for j in border..32-border {
+                    for t in j*32+border..(j+1)*32-border {
+                        let h=grid[t].base.h;
+                        let [a,b,c]=front.map(|d|prior[(t as i32+d) as usize]);
+                        layer[t]=if h<=SEA {h} else {h.max(a.min(b.min(c))+0.28515625)};
+                    }
+                }
+                std::mem::swap(&mut prior,&mut layer);
+            }
+            // Perimeter knots compete for the incoming streams of the
+            // 16x16 page. Include their neighbours in each flood head.
+            for j in 6..26 {
+                for t in j*32+6..j*32+26 {grid[t].head=grid[t].head.min(prior[t]);}
+            }
+        }
+        for y in 7..25 {
+            for t in y*32+7..y*32+25 {
+                let mut n=grid[t];
+                if n.base.h<=SEA { continue; }
+                for d in 0..9 {
+                    let m=grid[offset(t,d,32)];
+                    let drop=n.head-m.head;
+                    if drop<=0.0 { continue; }
+                    let dv=diff(n.base.point,m.base.point);
+                    let len2=dot(dv,dv);
+                    if drop*drop<n.slope*n.slope*len2*(1.0-1.0e-12) { continue; }
+                    let grade=drop/len2.sqrt();
+                    if grade>n.slope {n.receiver=d;n.slope=grade;n.drop=drop;}
+                }
+                grid[t]=n;
+            }
+        }
+        let mut result=Vec::with_capacity(256);
+        for y in 8..24 {
+            for t in y*32+8..y*32+24 {
+                let mut n=grid[t];
+                for d in 0..9 {
+                    if grid[offset(t,d,32)].receiver==8-d {n.incoming|=1<<d;}
+                }
+                result.push(n);
+            }
+        }
+        result
+    }
+    fn get(&mut self,k:Key,map:&height::Plates)->Option<&mut Drain> {
+        let x=k.x+8;
+        let y=k.y+8;
+        let key=k.at(x>>4,y>>4);
+        let at=self.pages.get(key).unwrap_or_else(||{
+            let page=self.make_page(key,map);
+            self.pages.insert(key,page)
+        });
+        self.pages.slots[at].as_mut()?.1.get_mut(((x&15)+(y&15)*16) as usize)
+    }
+    // A strict drop orders the graph. Explicit visits allow a long
+    // catchment to drain in canonical (northwest to southeast) order.
+    fn flux(&mut self,k:Key,map:&height::Plates)->Option<(Drain,Feed)> {
+        let root=*self.get(k,map)?;
+        if let Some(q)=root.amount {return Some((root,q));}
+        self.pending.push((k,root,Visit::new(root,-1)));
+        loop {
+            let (cell,drain,mut tip)=self.pending.pop()?;
+            if tip.incoming!=0 {
+                let via=tip.incoming.trailing_zeros() as i32;
+                tip.incoming&=tip.incoming-1;
+                let neighbor=cell.adjacent(via);
+                let child=*self.get(neighbor,map).expect("upstream knot has rainfall");
+                if let Some(source)=child.amount {
+                    tip.add(via,source);
+                    self.pending.push((cell,drain,tip));
+                } else {
+                    self.pending.push((cell,drain,tip));
+                    self.pending.push((neighbor,child,Visit::new(child,via)));
+                }
+            } else {
+                let result=tip.finish(drain);
+                self.get(cell,map)?.amount=Some(result);
+                if let Some(parent)=self.pending.last_mut() {
+                    parent.2.add(tip.via,result);
+                } else {return Some((root,result));}
+            }
+        }
+    }
+}
+
+#[derive(Clone,Copy,Default)]
+struct Node {
+    base:Station, head:f64, slope:f64, water:f64,
+    receiver:usize, parent:usize, feed:Feed,
+}
+impl Node {
+    fn make(t:usize,drain:Drain,feed:Feed)->Self {
+        let index=|d:i32|->usize {
+            if d<0 {return MISSING;}
+            let x=t as i32%ROW as i32+d%3-1;
+            let y=t as i32/ROW as i32+d/3-1;
+            if (x as usize)<ROW && (y as usize)<ROW {y as usize*ROW+x as usize} else {MISSING}
+        };
+        let loss=(0.677*drain.drop).min((feed.cut+0.46*feed.q.sqrt())
+            .max((0.192*drain.drop-2.7)*fade((feed.q-15.0)/13.0)));
+        Self{base:drain.base,head:drain.head,slope:drain.slope,
+            water:SEA.max(drain.head-4.5-loss),feed,
+            receiver:index(drain.receiver),parent:index(feed.parent)}
+    }
+}
+
+struct Arc {
+    base:V, rest:V, along:V, across:V,
+    len:f32, inv:f32, level:f32, dz:f32, flow:f32, df:f32, sediment:f32, ds:f32,
+    x:[f32;2], y:[f32;2], k0:f32, k1:f32, curve:f32, estuary:f32, order:u32,
+    jet:f32, d_jet:f32, opening:f32, rock:[f32;2], bank_dip:[f32;2],
+    sweep:f32, substrate:[f32;2], receiving:bool, seaward:bool, established:u8,
+    from:f64, to:f64, path:OnceLock<Profile>,
+}
+fn knot_point(point:D,delta:D,side:D,alpha:f64,shift:f64)->D {
+    core::array::from_fn(|i|point[i]+alpha*delta[i]+shift*side[i])
+}
+fn bend(t:f64,k0:f64,k1:f64,sweep:f64,curve:f64)->f64 {
+    let v=t*(1.0-t);
+    v*((1.0-t)*k0-t*k1+4.0*v*(sweep+curve*(2.0*t-1.0)))
+}
+fn aperture(q:f64,jet:f64)->f64 {
+    66.0_f64.min(19.0+3.72*jet*1.43*24.78_f64.min(5.21+0.936*q.sqrt()))
+}
+fn flow_end(start:f64,end:f64)->f64 { (1.17*start).min((0.86*start).max(end)) }
+
+impl Arc {
+    fn measure(key:Key,nodes:&[Node],layer:&mut [f64],t:usize,inside:bool,map:&height::Plates)->Option<(Self,f32)> {
+        let n=nodes[t];
+        let u=n.receiver;
+        if u==MISSING || n.feed.q<11.0 {return None;}
+        let m=nodes[u];
+        let p=n.base.point;
+        let delta=diff(m.base.point,p);
+        let len=length(delta);
+        let inv=1.0/len;
+        let along=delta.map(|x|x*inv);
+        let across=unit(cross(p,along));
+        let turn=|left:Node,right:Node| {
+            let v=diff(right.base.point,left.base.point);
+            len*(dot(v,across)/1.0_f64.max(length(v)+dot(v,along))).clamp(-0.91,0.91)
+        };
+        let sector=|source:usize,dir:f64|->(f64,f64) {
+            let mut c= -1.0_f64;
+            for d in 0..9 {
+                let i=offset(source,d,ROW);
+                if i==t || nodes[i].receiver!=source { continue; }
+                let v=diff(nodes[i].base.point,nodes[source].base.point);
+                c=c.max(dir*dot(v,along)/length(v));
+            }
+            if c<= -0.64 {return (len*2.7,2.7);}
+            let cone=((1.0-c)/(1.0+c)).max(0.0).sqrt();
+            ((0.31+0.58*fade((cone-0.18)/0.59))*len*cone,cone)
+        };
+        let (begin,_)=sector(t,1.0);
+        let (finish,opening)=sector(u,-1.0);
+        let limit=|v:f64,d:f64|v.clamp(-d,d);
+        let k0=if n.parent==MISSING {0.0} else {limit(turn(nodes[n.parent],n),begin.min(4.0*finish))};
+        let k1=if m.receiver==MISSING {0.0} else {limit(turn(m,nodes[m.receiver]),(4.0*begin).min(finish))};
+        let q=n.feed.q;
+        let sample=|s:f64,v:f64|height::catchment_datum(knot_point(p,delta,across,s,v),map);
+        let mut sweep=0.0;
+        let mut curve=0.0;
+        if begin.min(finish)>1.0 && q>=17.0 && n.base.h>SEA && m.base.h>SEA {
+            let radius=21.0_f64.min(1.43+0.936*q.sqrt());
+            let supply=fade((n.feed.deposit+0.48*m.feed.deposit)/(1.0+0.09*q.sqrt()));
+            let mobile=(0.59+0.41*supply)*(1.0-fade((n.slope-0.017)/0.085));
+            let width=((0.137+0.105*mobile)*len).min((0.064+0.057*mobile)*len+(0.77+0.53*mobile)*radius);
+            let seek=|a:f64| {
+                let l=(a*(1.0-a))*((1.0-a)*k0-a*k1);
+                let d=sample(a,l-width)-sample(a,l+width);
+                (0.91+0.071*mobile)*width*d/(0.69+(0.118-0.054*mobile)*width+d.abs())
+            };
+            let left=seek(1.0/3.0);
+            let right=seek(2.0/3.0);
+            sweep=(left+right)*(81.0/32.0);
+            curve=(right-left)*(243.0/32.0)*(0.61+0.09*mobile);
+        }
+        let entry=0.5*k0-0.25*k1;
+        let exit=0.25*k0-0.5*k1;
+        let front=limit(entry+sweep-curve,begin.min(1.5*finish));
+        let back=limit(exit+sweep+curve,(1.5*begin).min(finish));
+        sweep=0.5*((front-entry)+(back-exit));
+        curve=0.5*((back-exit)-(front-entry));
+        let jet=1.0-0.483*fade((n.slope-0.057)/0.303);
+        let d_jet=1.0-0.483*fade((m.slope-0.057)/0.303)-jet;
+        let q1=flow_end(q,m.feed.q);
+        let mut rock=[0.0;2];
+        let mut dip=[0.0;2];
+        let mut loss=0.0_f64.max(n.water-n.base.h).max(m.water-SEA.max(m.base.h));
+        let mouth=if m.base.h<SEA {5.0_f64.min(1.0+(SEA-m.base.h)/5.0_f64.max(n.head-SEA))} else {1.0};
+        if n.base.h>=SEA {
+            for i in 0..2 {
+                let a=(i+1) as f64/3.0;
+                let turn=bend(a,k0,k1,sweep,curve);
+                let radius=(jet+a*d_jet)*21.0_f64.min(1.43+0.936*(q+(q1-q)*a).sqrt());
+                let v=(a*mouth).clamp(0.0,1.0);
+                let fraction=v+0.48*v*(1.0-v)*(2.0*v-1.0);
+                let water=n.water+(m.water-n.water)*fraction;
+                let offset=0.69*radius+1.5;
+                let lo=sample(a,turn-offset);
+                let hi=sample(a,turn+offset);
+                dip[i]=(hi-lo) as f32;
+                rock[i]=lo.min(hi) as f32;
+                let draw=if m.water==SEA {0.08_f64.max(1.0-fraction)} else {1.0};
+                loss=loss.max((water-SEA.max(lo.min(hi)))/draw);
+            }
+        }
+        let desired=fade((q-11.0)/13.0)*82.0_f64.min(1.9+loss);
+        layer[t]=layer[t].max(desired);
+        layer[u]=layer[u].max(desired);
+        if !inside {return None;}
+        let axis=(key.face/2) as usize;
+        let support=aperture(q.max(q1),jet.max(jet+d_jet));
+        let bound=0.25*k0.abs().max(k1.abs())+0.25*sweep.abs()+0.073*curve.abs();
+        let bounds=|d:usize,origin:i32| {
+            let u=p[d];
+            let z=p[axis];
+            let inv=1.0/(u*u+z*z).sqrt();
+            let g=SCALE*(z*inv)*inv;
+            let cross=g*((z*inv)*across[d]-(u*inv)*across[axis]);
+            let extent=0.5*support*(g*g+3.0*cross*cross).sqrt()+bound*cross.abs();
+            let guard=(1.03*extent+0.02*len+4.0) as f32;
+            let a=SCALE*(u*inv)-(origin*4096) as f64;
+            let b=project(m.base.point[d],m.base.point[axis])-(origin*4096) as f64;
+            [a.min(b) as f32-guard,a.max(b) as f32+guard]
+        };
+        let x=bounds((axis+1)%3,key.x);
+        let y=bounds((axis+2)%3,key.y);
+        if x[1]< -202.0 || y[1]< -202.0 || x[0]>4298.0 || y[0]>4298.0 {return None;}
+        let mut established=n.feed.established as u8;
+        if n.feed.established && q>=21.0 {
+            let fed=(0..9).any(|d| {
+                let other=nodes[offset(t,d,ROW)];
+                other.receiver==t && flow_end(other.feed.q,q)>if other.feed.established {17.0} else {20.0}
+            });
+            if !fed {established=3;}
+        }
+        let mut outlet=mouth as f32 as f64;
+        if (m.water==SEA || (m.receiver==MISSING && m.water<SEA+83.0)) && n.water>SEA {
+            let mut last=n.base.h;
+            for l in 1..=4 {
+                let a=l as f64/4.0;
+                let h=sample(a,bend(a,k0,k1,sweep,curve));
+                if h<=SEA {
+                    let end=((l-1) as f64+((last-SEA)/(last-h).max(0.001)).clamp(0.0,1.0))/4.0;
+                    outlet=outlet.max(1.0/(end-0.016).max(0.125));
+                    break;
+                }
+                last=h;
+            }
+        }
+        let base=p.map(whole);
+        let rest=core::array::from_fn(|i|(p[i]-base[i] as f64) as f32);
+        let a=Self{base,rest,along:along.map(|v|v as f32),across:across.map(|v|v as f32),
+            len:len as f32,inv:inv as f32,level:0.0,dz:0.0,flow:q as f32,df:(q1-q) as f32,
+            sediment:n.feed.deposit as f32,ds:(m.feed.deposit-n.feed.deposit) as f32,
+            x,y,k0:k0 as f32,k1:k1 as f32,curve:curve as f32,estuary:mouth as f32,order:n.base.code,
+            jet:jet as f32,d_jet:d_jet as f32,opening:opening as f32,rock,bank_dip:dip,
+            sweep:sweep as f32,substrate:[n.base.h as f32,SEA.max(m.base.h) as f32],
+            receiving:false,seaward:false,established,from:0.0,to:0.0,path:OnceLock::new()};
+        Some((a,outlet as f32))
+    }
+}
+
+struct Tile { arcs:Vec<Arc>, bins:Mesh }
+
+impl Tile {
+    fn build(key:Key,basin:&mut Watershed,map:&height::Plates)->Self {
+        let start=key.at(key.x*32-HALO,key.y*32-HALO);
+        let mut nodes=vec![Node{receiver:MISSING,parent:MISSING,..Default::default()};ROW*ROW];
+        let mut wet=false;
+        for (t,node) in nodes.iter_mut().enumerate() {
+            let k=start.at(start.x+(t%ROW) as i32,start.y+(t/ROW) as i32);
+            if let Some((drain,feed))=basin.flux(k,map) {
+                *node=Node::make(t,drain,feed);
+                wet|=feed.q>0.0;
+            }
+        }
+        let mut arcs=Vec::new();
+        if !wet {return Self{arcs,bins:Mesh::default()};}
+        let mut heads=Vec::new();
+        let mut layer=vec![0.0_f64;ROW*ROW];
+        let mut prior=layer.clone();
+        let mut cuts=layer.clone();
+        for j in 1..ROW-1 {
+            for t in j*ROW+1..(j+1)*ROW-1 {layer[t]=(nodes[t].water-nodes[t].base.h+2.0).max(0.0);}
+        }
+        for y in 3..ROW-3 {
+            for x in 3..ROW-3 {
+                let t=y*ROW+x;
+                let inside=x>=12 && x<ROW-12 && y>=12 && y<ROW-12;
+                if let Some((arc,outlet))=Arc::measure(key,&nodes,&mut layer,t,inside,map) {
+                    arcs.push(arc);
+                    heads.push((t,outlet));
+                }
+            }
+        }
+        for _ in 0..2 {
+            cuts.copy_from_slice(&layer);
+            for j in 1..ROW-1 {
+                for t in j*ROW+1..(j+1)*ROW-1 {
+                    let n=&nodes[t];
+                    if n.receiver!=MISSING && n.feed.q>=11.0 {
+                        let delivered=layer[t]-0.68*(n.water-nodes[n.receiver].water);
+                        cuts[n.receiver]=cuts[n.receiver].max(delivered);
+                    }
+                }
+            }
+            std::mem::swap(&mut cuts,&mut layer);
+        }
+        for _ in 0..6 {
+            for j in 1..ROW-1 {
+                for t in j*ROW+1..(j+1)*ROW-1 {
+                    let n=&nodes[t];
+                    let u=n.receiver;
+                    let available=if u==MISSING {n.water-SEA} else {0.93*(n.water-nodes[u].water)+prior[u]};
+                    cuts[t]=if n.water<=SEA {0.0} else {layer[t].min(available).min(n.water-SEA)};
+                }
+            }
+            std::mem::swap(&mut cuts,&mut prior);
+        }
+        for (arc,(t,outlet)) in arcs.iter_mut().zip(heads) {
+            let u=nodes[t].receiver;
+            arc.from=nodes[t].water-prior[t];
+            arc.to=nodes[u].water-prior[u];
+            if arc.to==SEA && arc.from>arc.to {arc.estuary=outlet;}
+            arc.seaward=arc.to==SEA && arc.estuary>1.0;
+            arc.receiving=arc.to==SEA || nodes[u].receiver==MISSING;
+            arc.level=(arc.from-SEA) as f32;
+            arc.dz=(arc.to-arc.from) as f32;
+        }
+        arcs.sort_unstable_by_key(|a|a.order);
+        let bins=Mesh::new(&arcs);
+        Self{arcs,bins}
+    }
+}
+
+#[derive(Default)]
+struct Mesh { first:Vec<usize>, order:Vec<u16> }
+impl Mesh {
+    fn cell(x:f32)->usize {((x*(1.0/32.0)) as usize).min(127)}
+    fn new(arcs:&[Arc])->Self {
+        if arcs.is_empty() {return Self::default();}
+        let mut first=vec![0;128*128+1];
+        let visit=|add:&mut dyn FnMut(usize,u16)| {
+            for (j,a) in arcs.iter().enumerate() {
+                if a.flow+a.df.max(0.0)<=14.0 {continue;}
+                for y in Self::cell(a.y[0]-31.0)..=Self::cell(a.y[1]+31.0) {
+                    for x in Self::cell(a.x[0]-31.0)..=Self::cell(a.x[1]+31.0) {
+                        add(y*128+x,j as u16);
+                    }
+                }
+            }
+        };
+        visit(&mut |i,_|first[i+1]+=1);
+        for i in 1..first.len() {first[i]+=first[i-1];}
+        let mut order=vec![0;first[128*128]];
+        let mut next=first.clone();
+        visit(&mut |i,t|{order[next[i]]=t;next[i]+=1;});
+        Self{first,order}
+    }
+    fn at(&self,x:f32,y:f32)->&[u16] {
+        if self.first.is_empty() {return &[];}
+        let i=Self::cell(y)*128+Self::cell(x);
+        &self.order[self.first[i]..self.first[i+1]]
+    }
+}
+
+struct Chart { key:Key, x:f32, y:f32, base:V, rest:V, taper:f32, edge:bool }
+impl Chart {
+    fn new(p:D)->Self {
+        let [a,b,c]=p.map(|v|v.abs());
+        let axis=if a>b {if a>c {0} else {2}} else if b>c {1} else {2};
+        let u=project(p[(axis+1)%3],p[axis]);
+        let v=project(p[(axis+2)%3],p[axis]);
+        let key=Key{face:(axis*2) as i32+(p[axis]<0.0) as i32,
+                    x:(u/4096.0).floor() as i32,y:(v/4096.0).floor() as i32};
+        let x=(u-(key.x*4096) as f64) as f32;
+        let y=(v-(key.y*4096) as f64) as f32;
+        let base=p.map(whole);
+        let rest=core::array::from_fn(|i|(p[i]-base[i] as f64) as f32);
+        let taper=if u.abs().max(v.abs())>LIMIT-326000.0 {
+            let edge=((key.x*4096) as f64+x as f64).abs().min(((key.y*4096) as f64+y as f64).abs());
+            fade((LIMIT-edge-4270.0)/3160.0) as f32
+        } else {1.0};
+        Self{key,x,y,base,rest,taper,edge:u.abs().max(v.abs())>LIMIT-326000.0}
+    }
+}
+
+// Seven erosion passes over each arc's fifteen longitudinal samples.
+// The strongest separated drops carry the nonlinear part of the grade.
+pub(crate) struct Channel {
+    pub key:u32, pub head:f64, pub span:f64, pub width:f64,
+    pub dock:f64, pub leave:f64, pub critical:f64,
+    pub floor:[f64;6], pub sediment:f64, pub level:f64, pub wetted:bool,
+}
+impl Channel {
+    fn controls(&self)->(f64,Vec<[f64;4]>) {
+        self.controls_with(f64::cbrt)
+    }
+    // Both clients use this seven-pass solver. The pilot has separate
+    // cube-root rounding to match the server's binary64 hydraulics.
+    pub(crate) fn controls_with(&self,cube:fn(f64)->f64)->(f64,Vec<[f64;4]>) {
+        let head=self.head;
+        let size=self.span*(1.0-self.dock-self.leave);
+        let dx=size/15.0;
+        let hc=self.critical*self.critical/9.81;
+        let mut ledges=Vec::new();
+        if head<=0.00001 {return (head,ledges);}
+        let mut reach=[0.0;5];
+        let mut loss=0.0;
+        let mut rough=0.0;
+        for i in 0..5 {
+            reach[i]=(self.floor[i]-self.floor[i+1]).max(0.0);
+            loss+=reach[i];
+            if i>0 {rough+=(reach[i]-reach[i-1]).abs();}
+        }
+        let texture=fade(rough/(loss+3.0*hc));
+        let friction=0.032+0.025*texture+0.013*fade(self.sediment/27.0);
+        let drag=9.81*friction*friction/cube(hc);
+        let roughness=0.61+0.46*texture;
+        let pool=head.min(size*0.012_f64.min(0.0024+0.28*drag));
+        if head<=pool+0.00001 {return (head,ledges);}
+        let mut resistance=[0.0;15];
+        let mut drop=[0.0;15];
+        let mut rain=[0.0;15];
+        let mut power=[0.0;15];
+        let mut den=0.0;
+        for i in 0..15 {
+            let seed=self.key.wrapping_add((i as u32).wrapping_mul(0x3c6ef372));
+            let cell=i/3;
+            let measured=(reach[cell]+0.26*hc)/(loss+1.3*hc);
+            let fracture=noise(seed.wrapping_add(0x567947cd));
+            let bands=noise(self.key.wrapping_add((cell as u32).wrapping_mul(0xd6e8feb9)));
+            resistance[i]=0.53+0.67*bands+0.35*fracture;
+            rain[i]=(0.76+0.41*fracture)*drag;
+            drop[i]=(0.14/15.0+0.86*measured/3.0)*(0.76+0.31*fracture+0.17*bands);
+            den+=drop[i];
+        }
+        for d in &mut drop {*d*=head/den;}
+        for epoch in 0..7_u32 {
+            let mut erosion=[0.0;16];
+            let depth=hc*(0.78+0.73*noise(self.key.wrapping_add(epoch.wrapping_mul(0x89e18257))));
+            let mut carrying=0.053+0.43*fade(self.sediment/17.0);
+            let mut head0=1.5*depth;
+            for i in 0..15 {
+                let available=head0+drop[i];
+                let sink=(available-1.5*depth).min(dx*rain[i]);
+                let e=(available-sink)/depth;
+                let excess=(2.0*(e-1.5)).max(0.0).sqrt();
+                let first=excess*(0.579+(0.421*excess)/(excess+2.318));
+                let mut v=1.0+excess*((1.0+first)/(3.0+first)).sqrt();
+                for _ in 0..2 {
+                    let v2=v*v;
+                    let change=(0.5*v2+1.0/v-e)/(v-1.0/v2).max(0.00001);
+                    v=(v-change).max(1.0);
+                }
+                let mobile=depth/v;
+                let froude=v*v*v;
+                let conjugate=0.5*mobile*((1.0+8.0*froude).sqrt()-1.0);
+                let jump=conjugate-mobile;
+                let dissipated=(jump*jump*jump)/(4.0*mobile*conjugate);
+                let receiving=if i<14 {drop[i+1]} else {0.0};
+                let ready=fade((0.78*depth+0.87*drop[i]-receiving)/(1.11*depth+0.44*drop[i]));
+                let dissipation=dissipated*ready;
+                head0=(1.5*depth).max(available-sink-dissipation);
+                let shear=drop[i]/dx;
+                let impact=dissipation/depth;
+                let capacity=(0.135+0.81*shear+0.416*impact)*roughness;
+                let difference=capacity-carrying;
+                let rock=(0.061*difference.max(0.0)+0.09*impact)*1.35_f64.min(1.0/resistance[i]);
+                let settle=0.137*(-difference).max(0.0);
+                carrying=(carrying+rock-settle).max(0.0);
+                erosion[i+1]=depth*1.34_f64.min(rock-settle);
+                power[i]+=dissipation;
+            }
+            erosion[15]=0.0;
+            den=0.0;
+            for i in 0..15 {
+                drop[i]=(drop[i]+erosion[i+1]-erosion[i]).max(1.0e-7);
+                den+=drop[i];
+            }
+            for d in &mut drop {*d*=head/den;}
+        }
+        let mut peak=[0.0_f64;4];
+        let mut pos=[0.0_f64;4];
+        let mut count=0;
+        let at=|i:usize|(i as f64+0.5)*(1.0/15.0);
+        for k in 0..4 {
+            let mut best= -1.0;
+            let mut selected=0;
+            for i in 0..15 {
+                let mut value=drop[i]+0.116*power[i];
+                for &p in &pos[..count] {
+                    let separation=(at(i)-p).abs()*size;
+                    value*=fade((separation-0.52*self.width-1.6)/(0.97*self.width+2.2));
+                }
+                if value>best {best=value;selected=i;}
+            }
+            if k>0 && best<(0.27*peak[0]).max(0.69*hc).max(1.24*head/15.0) {break;}
+            peak[k]=best;
+            pos[k]=at(selected);
+            count+=1;
+        }
+        for i in 1..count {
+            for j in 0..i {
+                if pos[i]<pos[j] {pos.swap(i,j);peak.swap(i,j);}
+            }
+        }
+        let mut height=[0.0;4];
+        let mut moment=[0.0;4];
+        for i in 0..15 {
+            let t=at(i);
+            let mut k=0;
+            while k+1<count && t>0.5*(pos[k]+pos[k+1]) {k+=1;}
+            height[k]+=drop[i];
+            moment[k]+=t*drop[i];
+        }
+        let mut level=self.level;
+        for i in 0..count {
+            let h=height[i]*(1.0-pool/head);
+            let centre=0.68*pos[i]+0.32*moment[i]/height[i];
+            let a=if i==0 {0.0} else {0.5*(pos[i-1]+pos[i])};
+            let b=if i+1==count {1.0} else {0.5*(pos[i]+pos[i+1])};
+            let interval=(b-a)*size;
+            let focus=fade((peak[i]*15.0/head-1.14)/2.54);
+            let cell=((centre*5.0) as usize).min(4);
+            let steep=reach[cell];
+            let shoulder=0.5*(reach[cell.saturating_sub(1)]+reach[(cell+1).min(4)]);
+            let knick=fade((steep-shoulder)/(0.47*steep+hc));
+            let mut roll=fade((h/hc-1.23)/2.32)*fade((h/interval-0.072+0.053*focus)/0.163);
+            roll*=0.44+0.56*(0.23*focus+0.77*knick);
+            let jet=(0.351*h).max((1.08+0.17*focus)*self.critical*(2.0*h/9.81).sqrt());
+            let free=fade((roll-0.26)/0.33);
+            let speed=(1.0+2.0*h/hc).sqrt();
+            let capture=0.5*hc*((1.0+8.0*speed*speed*speed).sqrt()-1.0)/speed;
+            let mut run=(0.89*interval).min((1.0-free)*0.956*interval+free*(jet+0.61*capture));
+            if !self.wetted || (h as f32)<0.79 || (roll as f32)<0.59 {
+                run=(0.89*interval).min(run.max(h/(18.51*drag)));
+            }
+            let margin=(interval-run)*0.113/size;
+            let mut start=(centre-(0.68-0.24*roll)*run/size).clamp(a+margin,b-margin-run/size);
+            for j in 1..=4 {
+                let t=(j as f64/5.0-self.dock)*self.span/size;
+                if t<=a || t>=b {continue;}
+                let excess=level-pool*fade(t)-self.floor[j]-1.5*hc;
+                if excess<=0.0 {continue;}
+                let bound=t-(excess/h).min(1.0).sqrt()*run/size;
+                // A rounded relaxation can put start one ulp below the
+                // interval's lower edge. Keep the two projections ordered.
+                start+=fade(excess/(hc+0.075*h))*(bound.max(a+margin).min(start)-start);
+            }
+            level-=h;
+            ledges.push([self.dock+start*size/self.span,run/self.span,h,roll]);
+        }
+        (pool,ledges)
+    }
+}
+
+#[derive(Default)]
+struct Profile {
+    dock:f32, scale:f32, pool:f32, critical:f32, ledge:Vec<Rapid>, recover:f32,
+    split:f32, grade0:f32, grade1:f32, lower_pool:f32, approach:f32,
+    cut:f32, d_cut:f32, inlet:f32, recovery:f32,
+}
+#[derive(Default)]
+struct Rapid {
+    start:f32, inv:f32, drop:f32, roll:f32, speed:f32, adjust:f32, work:f32,
+    inlet:f32, outlet:f32, edge:f32, before:f32, after:f32, rim:Option<Box<Rim>>,
+}
+
+impl Arc {
+    fn incise(&self,map:&height::Plates)->Profile {
+        let mut path=Profile::default();
+        if self.flow+self.df.min(0.0)<29.0 {
+            path.cut=fade(((self.substrate[0] as f64-SEA-self.level as f64).abs()-5.0)/45.0) as f32;
+            path.d_cut=fade(((self.substrate[1] as f64-SEA-self.level as f64-self.dz as f64).abs()-5.0)/45.0) as f32-path.cut;
+        }
+        let q=self.flow as f64;
+        let s=q.sqrt();
+        let flux=q*(0.283+0.032*s);
+        let width=2.0*(self.jet as f64+0.5*self.d_jet as f64)*21.0_f64.min(1.43+0.936*s);
+        let critical=(9.81*flux/width).cbrt();
+        let span=self.len as f64/self.estuary as f64;
+        let head=(self.from-self.to).max(0.0);
+        let high=fade((head/span-0.022)/0.089);
+        let leave=0.52_f64.min(0.74_f64.max(0.94/(self.opening as f64).max(0.1))*width/span);
+        let dock=0.206_f64.min(1.05*width/span)*(0.91-0.57*high);
+        let room=1.0-dock-leave;
+        let wetted=fade((q+(self.df as f64).min(0.0)-14.0)/15.0)>0.94;
+        path.dock=dock as f32;
+        path.scale=(1.0/room) as f32;
+        path.critical=critical as f32;
+        path.lower_pool=if self.receiving {(1.0/leave) as f32} else {0.0};
+        path.recover=(span/(0.65*width)) as f32;
+        if head>0.0 {
+            let a=((self.from-self.rock[0] as f64+1.2)/head.max(0.001)).clamp(0.0,1.0);
+            let b=((self.from-self.rock[1] as f64+1.2)/head.max(0.001)).clamp(0.0,1.0);
+            path.split=(1.0/(1.76+0.118*width+0.193*head.sqrt())) as f32;
+            path.grade0=(-0.175*head-0.52*head*a) as f32;
+            path.grade1=(-0.557*head-0.36*head*b) as f32;
+            let mut floor=[self.substrate[0] as f64,0.0,0.0,0.0,0.0,self.substrate[1] as f64];
+            if head>0.0024*span*room {
+                for j in 1..=4 {
+                    let t=(j as f64/5.0)/self.estuary as f64;
+                    let shift=bend(t,self.k0 as f64,self.k1 as f64,self.sweep as f64,self.curve as f64);
+                    let p=core::array::from_fn(|i|
+                        self.base[i] as f64+self.rest[i] as f64+
+                        (t*self.len as f64)*self.along[i] as f64+shift*self.across[i] as f64);
+                    floor[j]=height::catchment_datum(p,map);
+                }
+            }
+            let channel=Channel{key:self.order,head,span,width,dock,leave,critical,floor,
+                                sediment:self.sediment as f64,level:self.from,wetted};
+            let (pool,steps)=channel.controls();
+            path.pool=pool as f32;
+            for [start,radius,drop,roll] in steps {
+                let run=radius*span;
+                let reach=(run*run+(1.21*width)*(1.21*width)).sqrt();
+                let adjust=span/reach;
+                let work=(run/reach).min(1.0)*(0.411+0.589*roll);
+                path.ledge.push(Rapid{
+                    start:start as f32,inv:(1.0/radius) as f32,drop:drop as f32,roll:roll as f32,
+                    speed:(19.62*drop).sqrt() as f32,adjust:adjust as f32,work:work as f32,
+                    ..Default::default()
+                });
+            }
+        }
+        let depth=critical*critical/9.81;
+        let slope=9.81*0.046*0.046/depth.cbrt();
+        path.approach=(path.pool as f64/(room*span*slope)).powf(0.3).clamp(0.24,0.84) as f32;
+        if wetted && width>0.0 {
+            for i in 0..path.ledge.len() {
+                let previous=if i==0 {dock} else {path.ledge[i-1].start as f64+1.0/path.ledge[i-1].inv as f64};
+                let next=if i+1<path.ledge.len() {path.ledge[i+1].start as f64} else {1.0-leave};
+                let step=&mut path.ledge[i];
+                if step.drop<0.79 || step.roll<0.59 {continue;}
+                let start=step.start as f64;
+                let inv=step.inv as f64;
+                let front=(0.39*(start-previous)*inv).clamp(0.0,0.89);
+                let tail=(0.39*((next-start)*inv-1.0)).clamp(0.0,0.89);
+                if front<0.021 || tail<0.021 {continue;}
+                let side=fade(3.0*start/self.estuary as f64-1.0);
+                let rise=self.bank_dip[0] as f64+side*(self.bank_dip[1]-self.bank_dip[0]) as f64;
+                let dip=rise/(0.167*width+0.48+rise.abs());
+                let key=self.order.wrapping_add((i as u32).wrapping_mul(0x761db52f));
+                let approach=path.approach as f64;
+                let launch=critical*(approach+(1.16-approach)*(0.51+0.49*step.roll as f64));
+                let rim=Rim::new(key,width,critical,step.drop as f64,front,tail,
+                                 (width*inv/span).min(2.64),dip,launch,span/inv);
+                if path.inlet==0.0 {path.inlet=(1.0/(start+rim.before as f64/inv).max(0.01)) as f32;}
+                path.recovery=(1.0/(1.0-start-rim.after as f64/inv).max(0.01)) as f32;
+                step.rim=Some(Box::new(rim));
+            }
+        }
+        for step in &mut path.ledge {
+            let edge=0.64*(1.0-step.adjust/step.inv);
+            step.edge=edge;
+            let run=span/step.inv as f64;
+            let cap=0.46*width;
+            let lead=(step.start as f64*span).min((0.5*run).max(cap));
+            let tail=((1.0-step.start as f64)*span-0.91*run).min((run/1.79).max(cap));
+            step.before=(run/lead.max(0.001)) as f32;
+            step.after=(run/tail.max(0.001)) as f32;
+            step.inlet=step.start-(1.24/step.inv).max((0.82+edge)/step.adjust).max(1.001/(step.before*step.inv));
+            step.outlet=step.start+(3.24/step.inv).max((2.97-edge)/step.adjust).max((0.91+1.001/step.after)/step.inv);
+        }
+        path
+    }
+}
+
+// Waterfall crests span 19 wet samples with 16 further wing knots at
+// each side. The support panel has twelve beds between crest and apron.
+const WING:usize=16;
+const LIP:usize=19;
+const SPAN:usize=53;
+pub(crate) struct Rim {
+    pub shift:[f32;SPAN], pub run:[f32;SPAN], pub ridge:[f32;SPAN], tributary:[f32;SPAN],
+    pub face:[f32;13*SPAN], throat:[f32;33], carry:[f32;21],
+    key:u32, reserve:f64, tail:f64, ratio:f64, dip:f64, stability:f64, length:f64,
+    pressure:f64, undercut:f64, pub scale:f32, pub before:f32, pub after:f32, pub relief:f32,
+    clock:f32, launch:f32, roller:f32, joint0:f32, joint1:f32,
+    contraction:f32, core_left:f32, core_right:f32,
+}
+fn seed(k:u32,i:usize,step:u32)->u32 {k.wrapping_add((i as u32).wrapping_mul(step))}
+impl Rim {
+    fn new(key:u32,width:f64,critical:f64,drop:f64,reserve:f64,tail:f64,ratio:f64,dip:f64,
+           speed:f64,length:f64)->Self {
+        Self::make::<false>(key,width,critical,drop,reserve,tail,ratio,dip,speed,length)
+    }
+
+    pub(crate) fn pilot(key:u32,width:f64,critical:f64,drop:f64,reserve:f64,tail:f64,ratio:f64,dip:f64)->Self {
+        Self::make::<true>(key,width,critical,drop,reserve,tail,ratio,dip,critical,1.0)
+    }
+
+    fn make<const PILOT:bool>(key:u32,width:f64,critical:f64,drop:f64,reserve:f64,tail:f64,
+            ratio:f64,dip:f64,speed:f64,length:f64)->Self {
+        let pressure=16.0*critical*critical/(9.81*width);
+        let undercut=0.069+0.23*fade((drop/width-0.31)/0.64);
+        let depth=(0.28*drop).min(critical*critical/9.81);
+        let stability=width/(width*width+4.0*drop*drop).sqrt();
+        let launch_ratio=(speed*(2.0*drop/9.81).sqrt()/length).clamp(0.64,1.0);
+        let a=1.0/launch_ratio-0.5;
+        let mut rim=Self{
+            shift:[0.0;SPAN],run:[0.0;SPAN],ridge:[0.0;SPAN],tributary:[0.0;SPAN],
+            face:[0.0;13*SPAN],throat:[0.0;33],carry:[0.0;21],
+            key,reserve,tail,ratio,dip,stability,length,pressure,undercut,
+            scale:(16.0/width) as f32, before:(-reserve-0.37*reserve.min(0.75)) as f32,
+            after:(1.0+tail+0.22*tail.min(0.75)) as f32,
+            relief:((0.92+0.17*width/(width+drop))*depth).min(0.21*drop) as f32,
+            clock:(1.0/launch_ratio) as f32,
+            launch:(length*launch_ratio/(2.0*drop/9.81).sqrt()) as f32,
+            roller:(1.0/(1.0-0.5*launch_ratio)) as f32,
+            joint0:(2.25-a) as f32, joint1:(4.5-3.0*a-a*a) as f32,
+            contraction:0.0,core_left:16.0,core_right:16.0,
+        };
+        rim.lower_lip::<PILOT>();
+        if !PILOT {
+            rim.condition();
+            rim.transport();
+        }
+        rim.spall();
+        rim
+    }
+
+    fn lower_lip<const PILOT:bool>(&mut self) {
+        let key=self.key;
+        let mut bed=[0.0;LIP];
+        let mut work=[0.0;LIP];
+        let mut cut=[0.0;LIP];
+        let mut crest=[0.0;LIP];
+        let mut change=[0.0;LIP];
+        let mut cement=[0.0;LIP];
+        let mut under=[0.0;LIP];
+        let grade=0.41*self.dip+0.18*(noise(key.wrapping_add(0xa75f20ae))-0.5);
+        let weather=0.064+0.132*noise(key.wrapping_add(0x9de451cb));
+        let amp=0.83+1.23*noise(key.wrapping_add(0x973b57d5));
+        let gouge=0.28+0.64*noise(key.wrapping_add(0x14df83bf));
+        let breakage=0.11+0.83*noise(key.wrapping_add(0x44f7ef0f));
+        let joint=0.148+0.374*noise(key.wrapping_add(0x34a7db61));
+        let phase=noise(key.wrapping_add(0x7e9bf12d));
+        let mut eta=0.0_f64;
+        for i in 0..LIP {
+            let code=seed(key,i,0x3c6ef372);
+            let x=(i as f64-9.0)*(1.0/8.0);
+            let site=i as f64*joint+phase;
+            let block=noise(seed(key,site as usize,0x761db52f));
+            let next=noise(seed(key,site as usize+1,0x761db52f));
+            let fault=0.31*noise(code.wrapping_add(0x56af892b))+0.69*(block+(next-block)*fade(site-site.floor()));
+            cement[i]=fade((fault-0.34)*2.87);
+            let thalweg=fade(1.0-16.9*x*x);
+            let knuckle=fade((fault-0.421)*4.41);
+            bed[i]=amp*(0.862*x*x*x*x+2.89*(fault-0.5)+0.89*x*grade);
+            bed[i]+=breakage*knuckle*2.35;
+            bed[i]+=thalweg*(-0.37-0.77*bed[i]);
+            work[i]=0.47+0.63*noise(code.wrapping_add(0xa8befaa1))+0.68*(1.0-cement[i])+0.14*thalweg;
+            eta=eta.max(bed[i]+1.0);
+        }
+        let low=bed[1..18].iter().copied().fold(bed[9],f64::min);
+        bed[9]=bed[9].min(low-0.12);
+        let face=(bed[10]-bed[8])+0.53*grade+0.31*(cement[10]-cement[8]);
+        let shift=0.25*face/(1.0+face.abs());
+        let armour=0.24+0.66/(1.0+self.pressure);
+        // The game pilot uses the older centre sill and erosion profile.
+        // The displayed channel adds pressure-driven failures and a final
+        // pass to constrain the centre three tributaries.
+        if PILOT {
+            bed[8]=bed[8].min(low+0.56);
+            bed[10]=bed[10].min(low+0.56);
+        } else {
+            bed[8]=bed[8].min(low+armour-shift);
+            bed[10]=bed[10].min(low+armour+shift);
+        }
+        for event in 0..12 {
+            let supply=16.0*if event>=10 {1.0} else {0.68+1.63*noise(seed(key,event,0x2da1982b))};
+            for _ in 0..6 {
+                let mut flux=0.0;
+                let mut sensitivity=0.0;
+                for &h in &bed {
+                    let head=(eta-h).max(0.0);
+                    let wave=head.sqrt();
+                    flux+=head*wave;
+                    sensitivity+=wave;
+                }
+                eta+=(supply-flux)/(1.5*sensitivity).max(1.0);
+            }
+            if event==11 || (PILOT && event==10) {break;}
+            if event==10 {
+                let sill=eta-0.46;
+                if bed[8].max(bed[9]).max(bed[10])<=sill {break;}
+                for j in 8..=10 {bed[j]=bed[j].min(sill);}
+                continue;
+            }
+            let mut debris=[0.0;LIP];
+            for i in 1..18 {
+                let head=(eta-bed[i]).max(0.0);
+                let stress=(head-0.14).max(0.0);
+                let abrasive=work[i]*stress/(1.0+0.416*stress);
+                let relax=(0.059-0.045*cement[i])*(bed[i-1]+bed[i+1]-2.0*bed[i]);
+                if PILOT {
+                    change[i]=relax-weather*abrasive;
+                    crest[i]=0.102*abrasive+0.057*(cut[i-1]+cut[i+1]-2.0*cut[i]);
+                    continue;
+                }
+                let left=(eta-bed[i-1]-head-0.12).max(0.0);
+                let right=(eta-bed[i+1]-head-0.12).max(0.0);
+                let torque=left/(1.0+0.43*left)+right/(1.0+0.43*right);
+                under[i]=0.96*under[i]+self.undercut*torque*self.pressure/(0.2+self.pressure);
+                let limit=0.52+0.36*cement[i]+0.14*joint;
+                let slump=if under[i]>limit {0.81*(left.max(right)-0.23*(1.0+cement[i])).max(0.0)} else {0.0};
+                if slump>0.0 {
+                    under[i]=0.2*limit;
+                    let rubble=0.16*slump/(left+right);
+                    debris[i-1]+=rubble*left;
+                    debris[i+1]+=rubble*right;
+                }
+                change[i]=relax-weather*abrasive-slump;
+                crest[i]=0.102*abrasive+0.093*slump+0.057*(cut[i-1]+cut[i+1]-2.0*cut[i]);
+            }
+            for i in 1..18 {bed[i]+=change[i]+debris[i]; cut[i]+=crest[i];}
+        }
+        let support=fade((self.stability-0.17)/0.57);
+        let mut mean=0.0;
+        for i in 1..18 {mean+=cut[i]*(1.0/17.0);}
+        for i in 0..LIP {
+            let head=eta-bed[i];
+            self.tributary[WING+i+1]=(head.max(0.0)*head.max(0.0).sqrt()) as f32;
+            let mut dist=if PILOT {(0.874*head.max(0.0).sqrt()).clamp(0.95,1.345)} else {
+                (0.25+0.75*head.max(0.0)).sqrt().clamp(0.73,1.39)*fade(head/0.9)+0.98*(1.0-fade(head/0.9))
+            };
+            let section=(i as f64-9.0)*(1.0/8.0);
+            let edge=fade((1.219-section.abs())/0.482);
+            let mut retreat=(mean-cut[i])*(0.149+0.061*self.ratio)-0.68*grade*section;
+            retreat+=gouge*(section*section-0.62);
+            retreat+=0.12*(1.0-dist)+0.079*(noise(seed(key,i,0x7be1545d))-0.5);
+            dist=1.0+edge*(dist-1.0);
+            dist=dist.min(1.0+(1.0-0.36*support)*(self.reserve+self.tail));
+            let room=1.0+self.reserve+self.tail-dist;
+            let mut foot=(edge*retreat).clamp(-self.reserve,(-self.reserve).max(room-self.reserve));
+            let rib=retreat+0.423*gouge+0.248*(cement[i]-0.5)-0.21*grade*section;
+            let scallop=0.5*room*(1.0+edge*rib/(0.079+rib*rib).sqrt())-self.reserve;
+            foot+=support*(scallop-foot);
+            self.shift[WING+i+1]=foot as f32;
+            self.run[WING+i+1]=dist as f32;
+            self.ridge[WING+i+1]=(0.33+edge*((0.18-head).clamp(-1.13,1.26)-0.33)) as f32;
+        }
+        if PILOT {
+            let leg=(0.382+0.23*support)*self.ratio/16.0;
+            for pass in 0..2 {
+                for j in 0..LIP-1 {
+                    let prev=WING+if pass==0 {j+1} else {LIP-j};
+                    let next=if pass==0 {prev+1} else {prev-1};
+                    let from=self.shift[prev] as f64;
+                    let to=from+self.run[prev] as f64;
+                    let shift=self.shift[next] as f64;
+                    let start=shift.clamp(from-leg,from+leg);
+                    let end=(shift+self.run[next] as f64).clamp(to-leg,to+leg);
+                    self.shift[next]=start as f32;
+                    self.run[next]=(end-start) as f32;
+                }
+            }
+        } else {
+            self.smooth_lip(support,&mut work,&mut cut,&mut crest,&mut change);
+        }
+        for v in [&mut self.shift,&mut self.run,&mut self.ridge] {
+            v[WING]=v[WING+1];v[WING+20]=v[WING+19];
+        }
+        self.wing(false);
+        self.wing(true);
+    }
+
+    fn smooth_lip(&mut self,support:f64,work:&mut [f64;LIP],cut:&mut [f64;LIP],
+            crest:&mut [f64;LIP],change:&mut [f64;LIP]) {
+        let leg=(0.382+0.23*support)*self.ratio/16.0*1.3;
+        for i in 0..LIP {
+            work[i]=self.shift[WING+i+1] as f64;
+            cut[i]=work[i]+self.run[WING+i+1] as f64;
+        }
+        for x in [&mut *work,&mut *cut] {
+            for _ in 0..2 {
+                let mut prev=0.0;
+                for i in 0..LIP {
+                    let g=if i<18 {x[i+1]-x[i]} else {0.0};
+                    let spread=0.24*(g-g.clamp(-leg,leg));
+                    x[i]+=spread-prev;
+                    prev=spread;
+                }
+            }
+            crest[0]=x[0];change[0]=x[0];
+            for i in 1..LIP {crest[i]=x[i].min(crest[i-1]+leg); change[i]=x[i].max(change[i-1]-leg);}
+            for i in (0..18).rev() {crest[i]=crest[i].min(crest[i+1]+leg); change[i]=change[i].max(change[i+1]-leg);}
+            for i in 0..LIP {x[i]=0.5*(crest[i]+change[i]);}
+        }
+        for i in 0..LIP {
+            self.shift[WING+i+1]=work[i] as f32;
+            self.run[WING+i+1]=(cut[i]-work[i]) as f32;
+        }
+    }
+
+    fn wing(&mut self,right:bool) {
+        let code=seed(self.key.wrapping_add(0x9fe5d24f),right as usize,0x3d7ac1a5);
+        let mut hard=[0.0;17];
+        let mut scar=[0.0_f64;17];
+        let mut weak=[0.0;17];
+        let mut tip=[0.0;17];
+        let joint=0.29+0.43*noise(code.wrapping_add(0x717ef2a9));
+        for j in 1..=WING {
+            let stone=noise(seed(code,j,0x633be772));
+            let member=noise(seed(code,j/3,0x32d41537));
+            hard[j]=0.29+0.76*(0.33*stone+0.67*member);
+            weak[j]=0.47+0.96*noise(seed(code,j,0xc118a221));
+        }
+        for flood in 0..9 {
+            let stage=0.57+0.92*noise(seed(code,flood,0x6a09e667));
+            for j in 1..=WING {
+                let next=(j+1).min(WING);
+                let head=stage/(1.0+(0.108+0.082*joint)*j as f64);
+                let bend=(0.5*(scar[j-1]+scar[next])-scar[j]).max(0.0);
+                let loss=0.086*weak[j]*(head-0.143*hard[j]).max(0.0);
+                let margin=tip[j]+loss+0.18*bend;
+                let limit=0.079+0.47*joint*hard[j]*hard[j];
+                let slump=if margin>limit {0.74*margin} else {0.0};
+                tip[j]=margin-slump;
+                scar[j]+=slump+0.163*loss;
+            }
+        }
+        let index=|j:usize|if right {WING+20+j} else {WING-j};
+        let step=(0.077*self.ratio).clamp(0.038,0.159);
+        let mut edge=self.shift[index(0)] as f64;
+        let mut toe=edge+self.run[index(0)] as f64;
+        for j in 1..=WING {
+            let k=index(j);
+            let sound=fade((hard[j]-0.21)*1.48);
+            let chip=(0.51*scar[j]+1.31*tip[j]).min(1.0);
+            let length=(0.959+0.263*(1.0-sound)+0.18*chip).min(1.0+self.reserve+self.tail);
+            let lag=0.578*sound+0.657*fade(j as f64*0.168)-1.127*chip;
+            let crest=lag.clamp(-self.reserve,(-self.reserve).max(1.0+self.tail-length));
+            let lip=crest.clamp(edge-step,edge+step);
+            let land=(crest+length).clamp(toe-step,toe+step).max(lip+0.958).min(1.0+self.tail);
+            self.shift[k]=lip as f32;
+            self.run[k]=(land-lip) as f32;
+            self.ridge[k]=(0.29+0.817*sound-0.23*chip) as f32;
+            edge=lip;toe=land;
+        }
+        for j in WING-1..=WING {
+            for v in [&mut self.shift,&mut self.run,&mut self.ridge] {v[index(j)]=v[index(j-1)];}
+        }
+    }
+
+    fn condition(&mut self) {
+        for dir in [-1,1] {
+            let at=|i:i32|self.ridge[(WING as i32+10+dir*i) as usize] as f64;
+            let mut open=1.0_f64;
+            let mut area=0.0;
+            for j in 0..8 {
+                let (a,b,c,d)=(at(j-1),at(j),at(j+1),at(j+2));
+                let mid=(a+d+23.0*(b+c))/48.0;
+                let end=(b+d+4.0*c)/6.0;
+                open=open.min(fade((-0.042-mid)/0.156));area+=open;
+                open=open.min(fade((-0.042-end)/0.156));area+=open;
+                self.throat[(16+dir*(2*j+1)) as usize]=(mid> -0.03) as u8 as f32;
+                self.throat[(16+dir*(2*j+2)) as usize]=(end> -0.03) as u8 as f32;
+            }
+            self.contraction=self.contraction.max((16.0/area.max(1.0)).ln() as f32);
+        }
+        let mut left=6;
+        let mut right=26;
+        while self.throat[left]!=0.0 {left+=1;}
+        while self.throat[right]!=0.0 {right-=1;}
+        self.core_left=left as f32;
+        self.core_right=right as f32;
+        let mut last= -32_i32;
+        for i in 0..=32 {
+            if self.throat[i]==0.0 {last=i as i32;}
+            self.throat[i]=(last-i as i32) as f32;
+        }
+        last=64;
+        for i in (0..=32).rev() {
+            if self.throat[i]==0.0 {last=i as i32;}
+            let delta=(last-i as i32) as f32;
+            if delta< -self.throat[i] || (delta== -self.throat[i] && i<16) {self.throat[i]=delta;}
+        }
+    }
+
+    fn transport(&mut self) {
+        let run=self.length*self.scale as f64;
+        let mut low=[0.0;LIP];
+        let mut high=[0.0;LIP];
+        let mut v=[0.0;LIP];
+        let cap=|i:usize| {
+            let k=(i as f64-9.0).abs();
+            (0.26*run).min(0.39*(k+0.85).min(8.0-k).max(0.0))
+        };
+        let q=|i:usize|self.tributary[WING+i+1] as f64;
+        let crest=|i:usize|self.shift[WING+i+1] as f64;
+        for i in 1..18 {
+            let c=cap(i);
+            if c==0.0 {continue;}
+            let cross=(q(i+1)-q(i-1))/(q(i+1)+q(i-1)+0.5*q(i)+0.5);
+            let tilt=0.5*run*(crest(i+1)-crest(i-1));
+            let wanted=run*(-0.11*cross-0.31*tilt-0.44*self.dip);
+            v[i]=c*wanted/(c*c+wanted*wanted).sqrt();
+        }
+        for _ in 0..5 {
+            for i in 1..18 {
+                let a=2.0*(0.15+q(i-1));
+                let b=1.0+0.8*q(i);
+                let c=2.0*(0.15+q(i+1));
+                low[i]=(v[i-1]*a+v[i]*b+v[i+1]*c)/(a+b+c);
+            }
+            for i in 1..18 {v[i]=low[i].clamp(-cap(i),cap(i));}
+        }
+        for i in 1..LIP {low[i]=v[i].min(low[i-1]+0.39);high[i]=v[i].max(high[i-1]-0.39);}
+        for i in (1..18).rev() {
+            low[i]=low[i].min(low[i+1]+0.39);
+            high[i]=high[i].max(high[i+1]-0.39);
+            self.carry[i+1]=(0.5*(low[i]+high[i])) as f32;
+        }
+    }
+
+    fn spall(&mut self) {
+        let mut previous=[0.0;SPAN];
+        let energy=0.52+0.43*fade(self.relief as f64*1.67);
+        for k in (1..12).rev() {
+            let layer=seed(self.key.wrapping_add(0x9be4e37b),k,0x7192fb25);
+            let joint=noise(layer.wrapping_add(0xdb1f778f));
+            let cement=0.23+0.59*noise(layer.wrapping_add(0xa926bd9b));
+            let mut saturation=0.0;
+            let pulse=0.67+0.31*noise(layer.wrapping_add(0x8c86a401));
+            for i in 0..SPAN {
+                let panel=i as f64*(0.18+0.31*joint)+0.17*noise(layer.wrapping_add(0xf26a230b));
+                let code=seed(layer,panel as usize,0x54d91c87);
+                let block=noise(code.wrapping_add(0xa0912be3));
+                let breakage=noise(seed(code,i,0xd6e8feb9));
+                let strength=0.63*cement+0.27*block+0.10*breakage;
+                let spill=fade(0.91-1.42*self.ridge[i] as f64);
+                saturation=0.52*saturation+0.48*spill;
+                let moment=0.61*previous[i]+0.13*(saturation+spill);
+                let mut wear=0.0;
+                let mut under=0.0;
+                for _ in 0..4 {
+                    let load=pulse*(0.29+0.79*energy)*(1.0+0.34*moment);
+                    let loss=(load-0.94*strength).max(0.0);
+                    under+=loss*(0.27+0.14*breakage);
+                    let pressure=moment+under;
+                    let collapse=if pressure>0.195+0.79*strength*strength {0.57*under} else {0.0};
+                    under-=collapse;
+                    wear+=collapse+0.029*loss;
+                }
+                previous[i]=wear+under;
+                let attack=0.19*(0.49-strength)+0.108*(wear+under-0.31);
+                let last=self.face[(k+1)*SPAN+i] as f64;
+                let step=0.399/12.0;
+                let limit=k as f64*step;
+                self.face[k*SPAN+i]=attack.clamp(last-step,last+step).clamp(-limit,limit) as f32;
+            }
+        }
+        for d in &mut self.face {*d=(*d as f64*self.stability) as f32;}
+    }
+}
+
+fn sat(x:f32)->f32 {x.clamp(0.0,1.0)}
+fn cubic(x:f32)->f32 {x*x*(3.0-2.0*x)}
+fn ramp(x:f32)->f32 {cubic(sat(x))}
+fn between(x:f32)->f32 {(x>0.0 && x<1.0) as u8 as f32}
+
+#[derive(Default)]
+struct Transfer {
+    take:f32, shift:f32, offset:f32, bypass:f32, aperture:f32, aperture_t:f32,
+    discharge:f32, transit:f32, carrier:f32, launch:f32, slew:f32,
+}
+#[derive(Default)]
+struct Sheet {
+    water:f32, neck:f32, release:f32, neck_t:f32, release_t:f32, fall:f32,
+    rapid:f32, roller:f32, air:f32, cross_t:f32, opening:f32, runout:f32, issued:f32,
+}
+struct Crest {
+    foot:f32, flight:f32, rock:f32, dx:f32, dt:f32, dr:f32, weight:f32,
+}
+fn spline(v:&[f32],i:usize,x:f32)->(f32,f32) {
+    let a=1.0-x;
+    let b=x*x;
+    let c=a*a;
+    let w0=(1.0/6.0)*a*c;
+    let w3=(1.0/6.0)*x*b;
+    let w2=(1.0/6.0)+0.5*x*(1.0+x*a);
+    let w1=1.0-w2-w0-w3;
+    let [u,v,w,z]=[v[i],v[i+1],v[i+2],v[i+3]];
+    (w0*u+w1*v+w2*w+w3*z,(w-v)*(1.0-0.5*(c+b))+0.5*((v-u)*c+(z-w)*b))
+}
+
+impl Rim {
+    fn sample(&self,across:f32)->Crest {
+        let u=9.0+self.scale*across;
+        let coord=u.clamp(-16.0,17.99999+16.0);
+        let x=coord-coord.floor();
+        let j=(coord.floor()+16.0) as usize;
+        let scale=self.scale*between((u+16.0)*(1.0/50.0));
+        let (foot,dx)=spline(&self.shift,j,x);
+        let (flight,dt)=spline(&self.run,j,x);
+        let (rock,dr)=spline(&self.ridge,j,x);
+        let (weight,_)=spline(&self.tributary,j,x);
+        Crest{foot,flight,rock,dx:scale*dx,dt:scale*dt,dr:scale*dr,weight}
+    }
+
+    fn spalled(&self,across:f32,pass:f32,p:&Crest)->[f32;3] {
+        let dry=sat((p.rock-0.178)*1.042);
+        if dry<=0.0 || pass<=0.0 || pass>=1.0 {return [0.0;3];}
+        let s=(26.0+self.scale*across).clamp(0.0,53.0-1.00001);
+        let t=(pass*12.0).clamp(0.0,12.0-0.00001);
+        let index=t.floor() as usize*SPAN+s.floor() as usize;
+        let x=s-s.floor();
+        let y=t-t.floor();
+        let u=cubic(x);
+        let v=cubic(y);
+        let [a,b,c,d]=[self.face[index],self.face[index+1],self.face[index+SPAN],self.face[index+SPAN+1]];
+        let top=a+(b-a)*u;
+        let bottom=c+(d-c)*u;
+        let raw=top+(bottom-top)*v;
+        let opacity=cubic(dry);
+        let side=((b-a)+((d-c)-(b-a))*v)*(6.0*self.scale)*x*(1.0-x);
+        [raw*opacity,(bottom-top)*72.0*y*(1.0-y)*opacity,side*opacity+raw*(6.0*1.042)*dry*(1.0-dry)*p.dr]
+    }
+
+    fn deflect(&self,pass:f32,across:f32)->[f32;4] {
+        let s=(9.0+self.scale*across).clamp(0.0,17.99999);
+        let (d,t)=spline(&self.carry,s as usize,s-s.floor());
+        let d=d*(1.0/self.scale);
+        let v=sat(pass);
+        let phase=cubic(v);
+        [across-phase*d,d,6.0*v*(1.0-v)*d,1.0-phase*t]
+    }
+
+    fn divert(&self,flux:&mut Transfer,across:f32,onset:f32,pulse:f32,blocked:f32,
+              slew:f32,rock:f32,normal:f32) {
+        let x=self.scale*across;
+        let p=(16.0+2.0*x).clamp(0.0,32.0);
+        let i=p.floor().min(31.0);
+        let j=i as usize;
+        let mut a=self.throat[j]+i;
+        let mut b=self.throat[j+1]+i+1.0;
+        if onset<0.50 {
+            let core=ramp((0.50-onset)*25.0);
+            let slot=|v:f32|v+core*(v.clamp(self.core_left,self.core_right)-v);
+            a=slot(a);b=slot(b);
+        }
+        let d=0.5*(a+(p-i)*(b-a)-16.0)-x;
+        let steer=ramp((d.abs()-0.25)*(1.0/0.21));
+        let impound=ramp((blocked-0.06)*(1.0/0.28));
+        let mut take=(steer*ramp(pulse*(1.0/0.31))).max(impound);
+        let active=ramp((onset-0.49)*(1.0/0.15))*ramp((pulse-0.34)*(1.0/0.14))*
+            (ramp((rock+0.24)*(1.0/0.16))*ramp((0.51-rock)*5.0));
+        let mut side=(0.66*take)*d/(0.0225+d*d).sqrt();
+        if active>0.0 {
+            let lock=ramp((blocked-0.025)*(1.0/0.275));
+            let steer_away=(0.0-normal)/(0.0025+normal*normal).sqrt();
+            take+=active*(0.64*lock-take);
+            side+=active*(0.57*steer_away*lock-side);
+            flux.bypass+=active*lock;
+        }
+        flux.take+=take;
+        flux.shift=flux.shift+side+(1.0-take)*slew;
+    }
+
+    fn widen(&self,flux:&mut Transfer,step:&Rapid,path:&Profile,v0:f32) {
+        let lead=path.recover.max(1.0/step.start);
+        let tail=path.recover.max(1.0/((1.0-step.start)-1.0/step.inv));
+        let radius=9.2/self.scale;
+        let begin=v0-step.start;
+        let end=1.0/step.inv-begin;
+        let a=sat(1.0+begin*lead);
+        let b=sat(1.0+end*tail);
+        let weight=cubic(a)*cubic(b);
+        let deficit=radius-flux.aperture;
+        let slope=6.0*(a*(1.0-a)*lead*cubic(b)-b*(1.0-b)*tail*cubic(a));
+        flux.aperture_t=flux.aperture_t*(1.0-weight)+deficit*slope;
+        flux.aperture+=deficit*weight;
+    }
+
+    fn spill(&self,arc:&Arc,path:&Profile,step:&Rapid,pass:f32,across:f32,
+             sheet:&mut Sheet,flux:&mut Transfer)->(f32,f32,f32) {
+        let [from,span,advance,area]=self.deflect(pass,across);
+        let p=self.sample(from);
+        let reciprocal=1.0/p.flight;
+        let [panel,along,side]=self.spalled(from,pass,&p);
+        let jet=((pass-p.foot)+panel)*reciprocal;
+        let x=sat(jet);
+        let elapsed=x*self.clock;
+        let half=elapsed.min(0.5);
+        let k=sat((1.0-x)*self.roller);
+        let contact=1.0-k;
+        let down=half*half+(0.75-k*k*k*(0.75+contact*(self.joint0+contact*self.joint1)));
+        let a=sat(1.0+pass/(-self.before));
+        let b=sat((self.after-pass)/(self.after-1.0));
+        let onset=cubic(a);
+        let out=cubic(b);
+        let pulse=onset*out;
+        let protrusion=self.relief*p.rock.max(0.0);
+        let gap0=sat((p.rock+0.069)*4.42);
+        let gap=cubic(gap0);
+        let bare=sat(2.0*pulse*gap-1.0);
+        let lift=cubic(bare);
+        sheet.water=sheet.water-step.drop*down+protrusion*lift;
+        let slope=k*k*(2.0*half*self.clock+contact*
+            (2.0*self.clock*(0.5+self.clock)+contact*(5.0*self.roller*self.joint1)));
+        let lateral=slope*(step.drop*reciprocal);
+        let pulse_t=6.0*(a*(1.0-a)*out/(-self.before)-b*(1.0-b)*onset/(self.after-1.0));
+        let lift_t=12.0*protrusion*bare*(1.0-bare);
+        let lip_slope=self.relief*lift*between(p.rock*0.5)+(6.0*4.42)*lift_t*pulse*gap0*(1.0-gap0);
+        let slope_y=lateral*((p.dx+x*p.dt)-side)+lip_slope*p.dr;
+        sheet.fall+=step.inv*(lateral*(1.0+along)-lift_t*gap*pulse_t+slope_y*advance);
+        sheet.cross_t+=slope_y*area;
+        let open=1.0-pulse*gap;
+        let slew=(advance/area)*(step.inv*arc.estuary*arc.inv);
+        self.divert(flux,from,onset,pulse,pulse*gap,slew,p.rock,p.dr*(1.0/self.scale));
+        let gate=ramp((pass-self.before)/(p.foot-self.before))*ramp(k)*(1.0-gap);
+        flux.carrier+=gate;
+        flux.launch+=gate*p.flight*self.launch;
+        flux.slew+=gate*slew;
+        let spread=ramp(p.foot+x*p.flight)-ramp(p.foot);
+        flux.offset+=pulse*spread*span;
+        let u=path.critical;
+        let dq=(u*u*u*(1.0/9.81))*p.weight*(area*pulse);
+        flux.discharge+=dq;
+        flux.transit+=dq*elapsed*(step.speed*(1.0/9.81));
+        sheet.opening*=open;
+        sheet.runout+=pulse*(p.flight-1.0);
+        sheet.issued+=pulse*x*p.flight*(1.0/(step.inv*arc.estuary));
+        (pass+(jet-pass)*pulse,open,elapsed.min(1.0))
+    }
+}
+
+impl Profile {
+    fn sheet(&self,arc:&Arc,v0:f32,across:f32)->(Sheet,Transfer) {
+        let interior=v0>0.0 && v0<1.0;
+        let across=if interior {across} else {0.0};
+        let pool=sat((v0-self.dock)*self.scale);
+        let mut flux=Transfer::default();
+        let mut s=Sheet{water:arc.level-self.pool*cubic(pool),opening:1.0,runout:1.0,
+            fall:(self.pool*self.scale*6.0)*pool*(1.0-pool),..Default::default()};
+        for step in &self.ledge {
+            let mut pass=(v0-step.start)*step.inv;
+            if v0<=step.inlet || v0>=step.outlet {
+                s.water-=step.drop*sat(pass);
+                continue;
+            }
+            let local=(v0-step.start)*step.adjust+step.edge;
+            let a0=sat(0.93+1.17*local);
+            let a1=sat(1.69*local-0.91);
+            let b0=sat(1.37*local-0.89);
+            let b1=sat(0.67*local-0.97);
+            s.neck+=step.work*(cubic(a0)-cubic(a1));
+            s.release+=step.work*(cubic(b0)-cubic(b1));
+            let f=step.work*step.adjust*6.0;
+            s.neck_t+=f*(1.17*a0*(1.0-a0)-1.69*a1*(1.0-a1));
+            s.release_t+=f*(1.37*b0*(1.0-b0)-0.67*b1*(1.0-b1));
+            if let Some(lip)=step.rim.as_ref() {
+                if interior {lip.widen(&mut flux,step,self,v0);}
+            }
+            let x=sat(pass);
+            let mut open=1.0;
+            let mut age=x;
+            if let Some(lip)=step.rim.as_ref().filter(|lip|pass>lip.before && pass<lip.after) {
+                (pass,open,age)=lip.spill(arc,self,step,pass,across,&mut s,&mut flux);
+            } else {
+                let l=x*x;
+                let lip=l*(1.0+(1.0-x)*(2.0*(1.0-step.roll)+step.roll*l*(9.0-7.0*x)));
+                s.water-=step.drop*lip;
+                let gradient=x*(1.0-x)*(6.0*(1.0-step.roll)+2.0*step.roll*(1.0-x)*(1.0+2.0*x+21.0*l));
+                s.fall+=(step.drop*step.inv)*gradient;
+            }
+            let pulse=(0.51+0.49*step.roll)*ramp(1.0+pass*step.before)*(1.0-ramp((pass-0.91)*step.after));
+            s.rapid+=(pulse-s.rapid).max(0.0);
+            let sink=ramp((pass-0.81)*5.92);
+            let spray=step.speed*sink/(1.0+1.81*(pass-1.0).max(0.0));
+            let recovery=1.0-ramp((pass-1.42)*0.561);
+            s.roller+=open*spray*recovery*(0.16+0.84*step.roll);
+            if step.rim.is_some() {s.air+=open*step.speed*age*(1.0-ramp((pass-1.0)*2.12));}
+        }
+        if !self.ledge.is_empty() {
+            let a=sat(v0*self.recover);
+            let b=sat((1.0-v0)*self.recover);
+            let envelope=cubic(a)*cubic(b);
+            let slope=(6.0*self.recover)*(a*(1.0-a)*cubic(b)-b*(1.0-b)*cubic(a));
+            s.neck_t=s.neck_t*envelope+s.neck*slope;
+            s.release_t=s.release_t*envelope+s.release*slope;
+            s.neck*=envelope;
+            s.release*=envelope;
+        }
+        if !interior {flux=Transfer::default();}
+        (s,flux)
+    }
+}
+
+// Contact accumulation measures displacement and all material derivatives
+// in the common chart basis. Normalize only after adding every tributary.
+#[derive(Clone,Copy,Default)]
+pub struct Flow {
+    pub delta:f32, pub cover:f32, pub gradient:V, pub wet:f32, pub stream:V,
+    pub deposit:f32, pub margin:f32, pub db:f32, pub plunge:f32, pub jet:f32,
+    pub direction:V, pub film_discharge:f32, pub film_transit:f32, pub suspension:f32,
+    pub trunk:f32, pub immersed:f32, pub impulse:f32, pub inundation:f32, pub sorted:f32,
+    pub column:f32, pub datum:f32, pub bed_d:f32, pub bank_span:f32,
+}
+
+#[derive(Default)]
+struct Contact {
+    z:f32, mass:f32, dry:f32, current:f32, crossing:f32, cleared:f32, carved:f32,
+    total_d:[f32;4], mass_d:[f32;4], dry_d:[f32;4], flow:Flow,
+}
+impl Contact {
+    fn finish(mut self,alpha:f32)->Flow {
+        let gain=1.0/(self.mass+6.25e-14);
+        let cover=(1.0-self.dry)*alpha;
+        let value=self.z*gain;
+        let out=&mut self.flow;
+        out.delta=value*cover;
+        out.cover=cover;
+        out.margin*=gain;
+        out.datum*=gain;
+        let slope=|i:usize|(self.total_d[i]-value*self.mass_d[i])*(gain*cover)-value*self.dry_d[i]*alpha;
+        out.gradient=core::array::from_fn(slope);
+        out.db=slope(3);
+        out.bed_d*=gain*cover;
+        out.wet*=alpha;
+        out.column*=gain;
+        out.bank_span*=gain;
+        if self.crossing>0.0 {
+            let contact=self.crossing*ramp((0.0-out.margin)*(1.0/0.23));
+            out.column+=contact*(self.carved-out.column).max(0.0);
+            out.margin-=contact*(self.cleared+out.margin).max(0.0);
+        }
+        let mix=cover/(self.current+6.25e-14);
+        out.stream=out.stream.map(|x|x*mix);
+        out.deposit*=mix;
+        out.plunge*=gain;
+        out.jet*=gain;
+        out.film_discharge*=gain;
+        out.film_transit*=gain;
+        out.direction=out.direction.map(|x|x*gain);
+        *out
+    }
+
+    fn sample(&mut self,arc:&Arc,v:V,bed:f32,banks:f32,map:&height::Plates,shade:bool) {
+        let e=arc.along;
+        let b=arc.across;
+        let projection=inner(v,e);
+        let station=projection*arc.inv;
+        let t=sat(station);
+        let s=t*(1.0-t);
+        let bow=(1.0-t)*arc.k0-t*arc.k1+4.0*s*(arc.sweep+arc.curve*(2.0*t-1.0));
+        let bend=s*bow;
+        let along=projection-t*arc.len;
+        let across=inner(v,b)-bend;
+        let r2=4.0*along*along+across*across;
+        if r2>=4356.0 {return;}
+        let distance=(0.01+r2).sqrt();
+        let q=arc.flow+arc.df*t;
+        if q<=14.0 {return;}
+        let root=q.sqrt();
+        let nominal=(1.43+0.936*root).min(21.0);
+        let spread=nominal+7.56*(sat(0.5+banks*(1.0/5.4))-0.5);
+        let jet=arc.jet+t*arc.d_jet;
+        let low_flow=arc.flow+arc.df.min(0.0)<29.0;
+        let flood=nominal+3.78;
+        let outer=if low_flow {flood} else {spread};
+        if 19.0+5.33*outer*jet-distance<=0.0 {
+            if arc.dz> -0.78 {return;}
+            let half=(arc.jet+0.5*arc.d_jet)*21.0_f32.min(1.43+0.936*arc.flow.sqrt());
+            if 19.01+4.3*half-distance<=0.0 {return;}
+        }
+        let path=arc.path.get_or_init(||arc.incise(map));
+        let v0=sat(t*arc.estuary);
+        let minimum=if arc.established!=0 {17.0} else {20.0};
+        let falloff=if arc.established!=0 {1.0/3.0} else {1.0/6.0};
+        let arrival=if low_flow {sat((q-14.0)*falloff)} else {1.0};
+        let strength=cubic(arrival);
+        let seep=if low_flow {sat(q-minimum)} else {1.0};
+        let throat=if low_flow {0.38*seep*seep*(3.0-2.0*seep)} else {0.0};
+        let surplus=if low_flow {sat((q-21.0)*(1.0/8.0))} else {1.0};
+        let liquid=cubic(surplus);
+        let low=if low_flow {sat((29.0-q)*(1.0/7.0))} else {0.0};
+        let reserve=cubic(low);
+        let scar=if low_flow {path.cut+path.d_cut*t} else {0.0};
+        let scour=scar*reserve;
+        let (sheet,diverted)=path.sheet(arc,v0,across);
+        let water=sheet.water;
+        let mut mouth=0.0;
+        let mut flare=0.0;
+        if path.lower_pool>0.0 {
+            let a=sat((1.0-v0)*path.lower_pool);
+            mouth=1.0-cubic(a);
+            flare=(6.0*0.37*path.lower_pool)*a*(1.0-a);
+        }
+        let change=sat(0.5+0.413*sheet.release-0.445*sheet.neck+0.37*mouth);
+        let breadth=0.57+0.86*change;
+        let mut radius=spread*jet*breadth;
+        let mut widening=0.0;
+        if path.inlet>0.0 {
+            let excess=(diverted.aperture-radius).max(0.0);
+            widening=sat(5.0*excess);
+            radius+=(excess-0.1*widening)*widening;
+        }
+        let full=flood*jet*1.43;
+        let rim=if low_flow {radius+scour*(full-radius)} else {radius};
+        let reach=(19.0+3.72*rim).min(66.0);
+        let bankfull=radius;
+        if low_flow {radius=bankfull*liquid+throat*(1.0-liquid);}
+        let mut emerged=1.0;
+        let mut source_t=0.0;
+        if arc.established==3 {
+            let rate=2.8_f32.max(0.23*path.recover).max(path.inlet);
+            let slot=0.38*(arc.flow/21.0).sqrt()*(0.75+0.25*arc.jet);
+            let a=sat(rate*v0);
+            emerged=cubic(a);
+            source_t=(6.0*rate*arc.estuary)*a*(1.0-a)*(radius-slot);
+            radius+=(1.0-emerged)*(slot-radius);
+        }
+        if reach-distance<=0.0 {return;}
+        let mobile=low_flow || arc.established==3;
+        let mobility=if mobile {radius/bankfull} else {1.0};
+        let turn= -arc.k0-arc.k1+4.0*(arc.sweep*(1.0-2.0*t)+arc.curve*(6.0*s-1.0));
+        let derivative=(1.0-2.0*t)*bow+s*turn;
+        let gate=ramp(station*33.0)*ramp((1.0-station)*33.0)*arc.inv;
+        let offset=4.0*along-across*derivative*gate;
+        let radial=1.0/distance;
+        let u:V=core::array::from_fn(|i|(offset*e[i]+across*b[i])*radial);
+        let tx=e.map(|x|x*gate);
+        let mut pond=sheet.opening;
+        let (amount,w);
+        if arc.estuary==1.0 && radius<=64.0 && distance<=radius-2.01 && arrival>=1.0 {
+            amount=1.0;
+            w=1.0/(0.0039063+r2);
+            self.z+=w*(water-bed);
+            self.mass+=w;
+            if !shade {self.dry=0.0;return;}
+            let weight_slope=(2.0*distance*w)/(0.1024+r2);
+            let slope=(0.0-sheet.fall)-derivative*sheet.cross_t;
+            for i in 0..3 {
+                let wx=0.0-u[i]*weight_slope;
+                let zx=slope*tx[i]+sheet.cross_t*b[i];
+                self.total_d[i]=self.total_d[i]+w*zx+wx*(water-bed);
+                self.mass_d[i]+=wx;
+            }
+            self.dry_d=[0.0;4];
+        } else {
+            let skirt=1.0/(reach-rim-0.42);
+            let a=sat((reach-distance)*skirt);
+            let shelf=sat((distance-rim-0.38)*(1.0/13.6));
+            let toe=0.37-0.3*scour;
+            let side=1.0-toe*shelf*shelf*(3.0-2.0*shelf);
+            let brim=cubic(a)*side;
+            amount=strength*brim;
+            let bank=(distance-radius).max(0.0);
+            let mut coast=1.0;
+            let mut coast_slope=0.0;
+            let mut marine=0.0;
+            let mut marine_slope=0.0;
+            let offshore=bed.min(0.0);
+            if arc.seaward {
+                let mouth=sat(water*(1.0/6.4));
+                coast=cubic(mouth);
+                let a=sat((t*arc.estuary-1.0)*4.0);
+                marine=cubic(a);
+                coast_slope=mouth*(1.0-mouth)*(6.0/6.4);
+                marine_slope=a*(1.0-a)*(24.0*arc.estuary);
+            }
+            let mut terrace=bank*(0.255+0.0047*bank+0.043*banks);
+            let mut recovery=0.0;
+            let mut bench_slope=0.0;
+            let mut cut_slope=0.0;
+            if path.split>0.0 {
+                let v=1.0-v0;
+                let wall=v0*(v*v*(3.0*path.grade0)+v0*(v*(3.0*path.grade1)+v0*arc.dz));
+                let relief=(arc.level-water)+wall;
+                let extent=0.45*relief.abs();
+                let split=path.split/(1.0+path.split*extent);
+                let g=bank*split;
+                let curve=1.0/(1.0+g*g);
+                recovery=g*g*curve;
+                terrace+=relief*recovery;
+                let wr=(3.0*path.grade0)*v*v+(6.0*(path.grade1-path.grade0))*v*v0+
+                    (3.0*(arc.dz-path.grade1))*v0*v0;
+                bench_slope=(2.0*split)*g*curve*curve*relief;
+                recovery*=1.0-2.0*extent*split*curve;
+                cut_slope=wr*between(v0);
+            }
+            let mut bank_gain=coast;
+            let mut coast_bed=0.0;
+            let mut toe_pressure=0.0;
+            let mut toe_slope=0.0;
+            let mut toe_bed=0.0;
+            if arc.receiving && !arc.seaward && arc.level+arc.dz>0.0 {
+                let height=terrace.max(0.0);
+                let inv=1.0/(0.84+0.85*height);
+                let depth=sat(((arc.level+arc.dz)-bed)*inv);
+                let submerged=cubic(depth);
+                let screen=sat(1.0+((arc.level+arc.dz)-water)*0.5);
+                let seat=cubic(screen);
+                coast=1.0-submerged*seat;
+                let h=(1.0/9.81)*path.critical*path.critical;
+                let slope=1.0/(0.84+3.0*h);
+                let apron=sat((bank-0.25)*slope);
+                let area=cubic(apron);
+                let room=((arc.level+arc.dz)-bed).max(0.0);
+                let share=h/(h+room);
+                let cut=room*share;
+                toe_pressure=area*cut;
+                toe_slope=(coast-1.0)*cut*apron*(1.0-apron)*(6.0*slope);
+                toe_bed=(1.0-coast)*area*share*share;
+                coast_slope=3.0*submerged*screen*(1.0-screen);
+                coast_bed=6.0*depth*(1.0-depth)*seat*inv;
+                let rising=if terrace>0.0 {height+toe_pressure} else {height};
+                bank_gain=coast+6.0*depth*depth*(1.0-depth)*seat*(0.85*rising*inv);
+            }
+            let target=water+terrace*coast+marine*offshore-(1.0-coast)*toe_pressure;
+            let inv=1.0/(0.0039063+r2);
+            let own=sat((1.25+(radius-distance))*(1.0/3.25));
+            let core=0.953125*own*own*own*(10.0+own*(6.0*own-15.0))*strength;
+            let base=0.046875+core;
+            let square=base*base;
+            let lock=square*square;
+            w=amount*lock*inv;
+            self.z+=w*(target-bed);
+            self.mass+=w;
+            if !shade {self.dry*=1.0-amount;return;}
+
+            let cl=arrival*(1.0-arrival)*(6.0*falloff*arc.df)*brim;
+            let g0= -6.0*a*(1.0-a)*strength*skirt*side;
+            let g1=(-6.0/13.6)*toe*shelf*(1.0-shelf)*strength*a*a*(3.0-2.0*a);
+            let gradient=g0+g1;
+            let width_slope= -g0*(a+3.72*(1.0-a)*between(reach*(1.0/66.0)))-g1;
+            let nominal_t=0.468*arc.df/root*between(root*(0.936/19.57));
+            let mut width_t=jet*nominal_t+spread*arc.d_jet;
+            let stretch=(0.86*arc.estuary)*between(change)*between(v0)*(0.413*sheet.release_t-0.445*sheet.neck_t+flare);
+            width_t=width_t*breadth+spread*jet*stretch;
+            let mut width_b=1.4*jet*breadth*between(0.5+banks*(1.0/5.4));
+            if path.inlet>0.0 {
+                width_t+=widening*(diverted.aperture_t*arc.estuary*between(v0)-width_t);
+                width_b*=1.0-widening;
+            }
+            let full_t=(nominal_t*jet+flood*arc.d_jet)*1.43;
+            let scour_t=path.d_cut*reserve-scar*low*(1.0-low)*((6.0/7.0)*arc.df);
+            let rim_t=width_t+scour*(full_t-width_t)+scour_t*(full-bankfull);
+            let toe_t=(0.3*scour_t)*shelf*shelf*(3.0-2.0*shelf)*strength*a*a*(3.0-2.0*a);
+            let weight_t=cl+width_slope*rim_t+toe_t;
+            let ab=width_slope*width_b*(1.0-scour);
+            let throat_t=seep*(1.0-seep)*(2.28*arc.df);
+            width_t=width_t*liquid+throat_t*(1.0-liquid)+
+                (bankfull-throat)*surplus*(1.0-surplus)*((6.0/8.0)*arc.df);
+            width_b*=liquid;
+            if arc.established==3 {
+                width_t=width_t*emerged+source_t;
+                width_b*=emerged;
+            }
+            let weight_slope=(2.0*distance*w)/(0.1024+r2);
+            let bind=(0.953125*120.0/3.25)*(base*square)*own*own*(1.0-own)*(1.0-own)*amount*inv*strength;
+            let supply=(4.0*core)*(base*square)*cl*inv;
+            let wb=ab*lock*inv+width_b*bind;
+            let bank_slope=toe_slope+bank_gain*sat(10.0*bank)*(0.255+0.0094*bank+0.043*banks+bench_slope);
+            let mut gradient_t=arc.estuary*(cut_slope*recovery*bank_gain-sheet.fall*
+                (1.0+coast_slope*(terrace+toe_pressure)-bank_gain*recovery))+marine_slope*offshore-bank_slope*width_t;
+            let azimuth=sheet.cross_t*(1.0+coast_slope*(terrace+toe_pressure)-bank_gain*recovery);
+            gradient_t-=derivative*azimuth;
+            let zb=bank_gain*0.043*bank-bank_slope*width_b;
+            self.total_d[3]=self.total_d[3]+w*zb+wb*(target-bed);
+            if arc.receiving {self.flow.bed_d+=w*((terrace+toe_pressure)*coast_bed+toe_bed);}
+            if arc.seaward && bed<0.0 {self.flow.bed_d+=w*marine;}
+            self.mass_d[3]+=wb;
+            self.dry_d[3]=self.dry_d[3]*(1.0-amount)-self.dry*ab;
+            for i in 0..3 {
+                let ax=gradient*u[i]+weight_t*tx[i];
+                let wx=ax*lock*inv-u[i]*weight_slope+(width_t*tx[i]-u[i])*bind+tx[i]*supply;
+                let zx=gradient_t*tx[i]+bank_slope*u[i]+azimuth*b[i];
+                self.total_d[i]=self.total_d[i]+w*zx+wx*(target-bed);
+                self.mass_d[i]+=wx;
+                self.dry_d[i]=self.dry_d[i]*(1.0-amount)-self.dry*ax;
+            }
+            pond=sheet.opening*(ramp((radius+0.22-distance)*(1.0/0.46))-ramp((0.22-radius-distance)*(1.0/0.46)));
+        }
+        let out=&mut self.flow;
+        self.crossing=self.crossing.max(out.wet*pond);
+        out.datum+=w*(water-bed);
+        out.wet=out.wet.max(pond);
+        self.cleared=self.cleared.max((radius-distance)*sheet.opening);
+        out.bank_span+=w*(radius*sheet.opening);
+        out.margin+=w*(distance-radius);
+        let mut yaw=derivative*arc.inv;
+        let cosine=1.0/(1.0+yaw*yaw).sqrt();
+        let bank=2.0*sat(0.5+0.5*across/radius.max(0.1))-1.0;
+        let second= -2.0*bow+2.0*(1.0-2.0*t)*turn+s*(-8.0*arc.sweep+24.0*arc.curve*(1.0-2.0*t));
+        let curvature=second*(arc.inv*arc.inv)*cosine*cosine*cosine;
+        let stress=2.0*sat(0.5+radius*curvature)-1.0;
+        let profile=1.2-0.6*bank*bank-0.41*stress*bank*(1.0-bank*bank);
+        let swift=path.approach+(1.16-path.approach)*sheet.rapid;
+        if radius-distance>0.0 {
+            let supply=q*(0.283+0.032*root);
+            let volume=supply/((1.44*bankfull*sheet.runout)*(path.critical*swift));
+            let depth=(0.64*radius).min(volume);
+            let section=(1.0-(0.01+r2)/(radius*radius+0.0000001)).max(0.0);
+            let hollow=depth*section*sheet.opening;
+            self.carved=self.carved.max(hollow);
+            out.column+=w*hollow;
+        }
+        let exit=1.0-mouth;
+        let mut speed=sheet.runout*path.critical*swift*profile*exit*cosine;
+        if mobile {speed*=mobility.max(0.0).sqrt();}
+        let boundary=0.92*sat(2.0*bank.abs());
+        let mut force=boundary*6.0*v0*(1.0-v0);
+        if path.inlet>0.0 {
+            let a=sat(path.inlet*v0);
+            let c=sat(path.recovery*(1.0-v0));
+            if between(a)>0.0 || between(c)>0.0 {
+                let mut power=0.0_f32;
+                for step in &path.ledge {
+                    if let Some(lip)=step.rim.as_ref() {power=power.max(lip.contraction);}
+                }
+                force+=(6.0*1.12*power)*(path.inlet*a*(1.0-a)-0.31*path.recovery*c*(1.0-c));
+            }
+        }
+        let lateral=(0.0-across)*force*(arc.estuary*arc.inv);
+        let skew=lateral*(1.0/0.87);
+        yaw+=lateral/(1.0+skew*skew).sqrt();
+        let mut wall=bank.abs();
+        if !arc.receiving && arc.estuary==1.0 && projection-arc.len>0.0 {
+            let ahead=2.0*(projection-arc.len).max(0.0)/radius.max(0.1);
+            wall=wall.max((bank*bank+ahead*ahead).sqrt());
+        }
+        let edge=(1.0-diverted.bypass)*ramp((wall-0.78)*(1.0/0.19));
+        let mut forward=(1.0-edge)*(1.0-diverted.take);
+        yaw=yaw*forward+diverted.shift*(1.0-edge)-0.72*edge*bank;
+        if !arc.receiving && arc.estuary==1.0 && v0>0.43 {
+            let depth=(1.52*radius+1.0).min(0.56*arc.len);
+            let remain=(1.0-v0)*arc.len;
+            if depth>remain {
+                let v=sat(remain/depth);
+                let inward=(0.0-6.0*0.58)*v*(1.0-v)*across*forward/depth;
+                let k=inward*(1.0/0.84);
+                yaw+=inward/(1.0+k*k).sqrt();
+            }
+        }
+        if diverted.carrier>0.0 {
+            let free=ramp((radius-distance)*(1.0/0.23));
+            speed+=free*(diverted.launch-diverted.carrier*speed);
+            forward+=free*diverted.carrier*(1.0-forward);
+            yaw+=free*(diverted.slew+diverted.carrier*(derivative*arc.inv-yaw));
+        }
+        let scale=0.44*bankfull;
+        let span=3.25_f32.max(2.25+0.48*radius);
+        let cone=sat((1.25+(radius-distance))/span);
+        let fringe=ramp(1.25+(radius-distance));
+        let feed=0.046875*fringe+0.953125*cone*cone*cone*(10.0+cone*(6.0*cone-15.0))*strength;
+        let square=feed*feed;
+        let mut advect=amount*(square*square)/(r2+0.16+scale*scale);
+        if mobile {advect=advect*mobility*mobility;}
+        advect=advect*radius*radius;
+        self.current+=advect;
+        for i in 0..3 {out.stream[i]+=advect*((e[i]*forward+b[i]*yaw)*speed);}
+        out.deposit+=advect*(arc.sediment+t*arc.ds)*fringe;
+        let focus=ramp((radius*0.937-distance)/(1.0+0.51*radius));
+        out.plunge+=w*sheet.roller*focus;
+        out.jet+=w*sheet.air;
+        out.film_discharge+=w*diverted.discharge;
+        out.film_transit+=w*diverted.transit;
+        if sheet.issued>0.0 {
+            let first=t-sheet.issued;
+            let p=first*(1.0-first);
+            let before=(1.0-first)*arc.k0-first*arc.k1+4.0*p*(arc.sweep+arc.curve*(2.0*first-1.0));
+            let reach=sheet.issued*arc.len;
+            let side=bend-p*before+diverted.offset;
+            for i in 0..3 {out.direction[i]+=w*(e[i]*reach+b[i]*side);}
+        }
+        self.dry*=1.0-amount;
+    }
+}
+
+// The built-in legacy plates are immutable for the life of a survey.
+// Limit the shared cache, and keep each camera's nearby tiles pinned
+// while many renderer workers read the same chart.
+type Shared=std::sync::Arc<Tile>;
+#[derive(Default)]
+struct Cache {
+    identity:(usize,usize),
+    basin:Watershed,
+    tiles:Vec<(Key,Shared)>,
+}
+fn fetch(key:Key,map:&height::Plates)->Shared {
+    static TABLE:OnceLock<Mutex<Cache>>=OnceLock::new();
+    let mut store=TABLE.get_or_init(||Mutex::new(Cache::default())).lock().unwrap_or_else(|p|p.into_inner());
+    let identity=(map.bed.as_ptr() as usize,map.bed.len());
+    if store.identity!=identity {*store=Cache{identity,..Default::default()};}
+    if let Some(i)=store.tiles.iter().position(|(k,_)|*k==key) {
+        let entry=store.tiles.remove(i);
+        let tile=entry.1.clone();
+        store.tiles.push(entry);
+        return tile;
+    }
+    if store.tiles.len()>=24 {store.tiles.remove(0);}
+    let tile=Shared::new(Tile::build(key,&mut store.basin,map));
+    store.tiles.push((key,tile.clone()));
+    tile
+}
+
+impl Tile {
+    fn sample(&self,chart:&Chart,x:f32,y:f32,p:V,bed:f32,alpha:f32,banks:f32,map:&height::Plates,shade:bool)->Flow {
+        if !(alpha>0.0) {return Flow::default();}
+        let mut out=Contact{dry:1.0,..Default::default()};
+        for &idx in self.bins.at(x,y) {
+            let a=&self.arcs[idx as usize];
+            if !(x>a.x[0] && x<a.x[1] && y>a.y[0] && y<a.y[1]) {continue;}
+            let delta=core::array::from_fn(|i|
+                ((chart.base[i]-a.base[i])+p[i])+(chart.rest[i]-a.rest[i]));
+            out.sample(a,delta,bed,banks,map,shade);
+        }
+        out.finish(alpha)
+    }
+}
+
+/// Physical contact on the legacy Pelagos chart, in metres above sea level.
+pub fn contact(point:D,bed:f32,banks:f32,map:&height::Plates)->Flow {
+    let c=Chart::new(point);
+    let alpha=c.taper*ramp((bed+60.0)*(1.0/45.0));
+    if !(alpha>0.0) {return Flow::default();}
+    fetch(c.key,map).sample(&c,c.x,c.y,[0.0;3],bed,alpha,banks,map,true)
+}
+
+/// The pilot and the shaded camera root use the same flow correction.
+pub fn ground(local:D,map:&height::Plates)->f64 {
+    let c=height::pelagos_column(local,map);
+    if !c.flowing {return c.finish(0.0,0.0);}
+    let water=contact(c.point,c.bed,c.banks,map);
+    c.finish(water.delta,water.cover)
+}
+
+struct Axis {
+    a:f32,b:f32,c:f32,d:f32,e:f32,first:f32,second:f32,inverse:f32,stretch:f32,
+}
+impl Axis {
+    fn new(u:f64,z:f64)->Self {
+        let rr=1.0/(u*u+z*z);
+        let k=SCALE*rr.sqrt()*rr;
+        Self{first:u as f32,second:z as f32,inverse:rr as f32,stretch:(SCALE*rr.sqrt()) as f32,
+            a:(k*z*z) as f32,b:(-k*u*z) as f32,c:(-1.5*k*rr*u*z*z) as f32,
+            d:(k*rr*z*(2.0*u*u-z*z)) as f32,e:(0.5*k*rr*u*(2.0*z*z-u*u)) as f32}
+    }
+    fn shift(&self,u:f32,z:f32)->f32 {
+        if u*u+z*z<=1.0e8 {return u*(self.a+self.c*u+self.d*z)+z*(self.b+self.e*z);}
+        let q=((2.0*self.first+u)*u+(2.0*self.second+z)*z)*self.inverse;
+        let d=(1.0+q).max(1.0e-6).sqrt();
+        (u-self.first*q/(1.0+d))*(self.stretch/d)
+    }
+}
+
+/// A camera-relative solver. Point is the surface anchor in metres, with
+/// the same double precision used for the height frame's local origin.
+pub struct Atlas<'a> {
+    map:height::Plates<'a>,
+    chart:Chart,
+    axes:[Axis;2],
+    nearby:[OnceLock<Shared>;49],
+    clear:OnceLock<f32>,
+}
+impl<'a> Atlas<'a> {
+    pub fn new(point:D,map:height::Plates<'a>)->Self {
+        let chart=Chart::new(point);
+        let i=(chart.key.face/2) as usize;
+        let axes=core::array::from_fn(|j|Axis::new(point[(i+j+1)%3],point[i]));
+        Self{map,chart,axes,nearby:core::array::from_fn(|_|OnceLock::new()),clear:OnceLock::new()}
+    }
+
+    /// Radius in metres inside which no stream can intersect the camera
+    /// chart. Shore sampling may omit channel geometry inside this disc.
+    pub fn empty(&self)->f32 {
+        *self.clear.get_or_init(||{
+            let c=&self.chart;
+            let distance=|x:f32,a:&Axis| {
+                (x.min(4096.0-x)+174.0)/((a.a*a.a+a.b*a.b).sqrt()+0.01)
+            };
+            let mut bound=(distance(c.x,&self.axes[0]).min(distance(c.y,&self.axes[1]))-2.0).max(0.0);
+            let tile=self.nearby[24].get_or_init(||fetch(c.key,&self.map));
+            for a in &tile.arcs {
+                let q=a.flow+a.df.max(0.0);
+                if q<=14.0 {continue;}
+                let radius=aperture(q as f64,a.jet.max(a.jet+a.d_jet) as f64) as f32;
+                let bend=0.25*a.k0.abs().max(a.k1.abs())+0.25*a.sweep.abs()+0.073*a.curve.abs();
+                let u=core::array::from_fn(|k|(c.base[k]-a.base[k])+(c.rest[k]-a.rest[k]));
+                let station=inner(u,a.along);
+                let along=station-station.clamp(0.0,a.len);
+                let across=(inner(u,a.across).abs()-bend).max(0.0);
+                let lower=(along*along+across*across).sqrt()-radius-1.0;
+                bound=bound.min(lower.max(0.0));
+                if bound==0.0 {break;}
+            }
+            bound
+        })
+    }
+    fn sample(&self,key:Key,x:f32,y:f32,p:V,bed:f32,alpha:f32,banks:f32,shade:bool)->Flow {
+        let dx=key.x-self.chart.key.x;
+        let dy=key.y-self.chart.key.y;
+        let run=|tile:&Tile|tile.sample(&self.chart,x,y,p,bed,alpha,banks,&self.map,shade);
+        if key.face==self.chart.key.face && dx.abs()<=3 && dy.abs()<=3 {
+            let at=((dy+3)*7+dx+3) as usize;
+            run(self.nearby[at].get_or_init(||fetch(key,&self.map)))
+        } else {
+            run(&fetch(key,&self.map))
+        }
+    }
+    fn lane(&self,p:V,range:f32,bed:f32,banks:f32,shade:bool)->Flow {
+        let c=&self.chart;
+        let gain=ramp((range-10300.0)*(1.0/(5800.0-10300.0)));
+        let base_alpha=gain*ramp((bed+60.0)*(1.0/45.0));
+        if !(base_alpha>0.0) || !p.iter().all(|q|q.is_finite()) {return Flow::default();}
+        let mut alpha=base_alpha;
+        let axis=(c.key.face/2) as usize;
+        let x=c.x+self.axes[0].shift(p[(axis+1)%3],p[axis]);
+        let y=c.y+self.axes[1].shift(p[(axis+2)%3],p[axis]);
+        if c.edge {
+            let limit=CELLS*128;
+            let u=((limit-c.key.x*4096) as f32-x).min((limit+c.key.x*4096) as f32+x);
+            let v=((limit-c.key.y*4096) as f32-y).min((limit+c.key.y*4096) as f32+y);
+            if u.min(v)< -150.0 {
+                let other=Chart::new(core::array::from_fn(|i|c.base[i] as f64+c.rest[i] as f64+p[i] as f64));
+                return self.sample(other.key,other.x,other.y,p,bed,base_alpha*other.taper,banks,shade);
+            }
+            alpha*=ramp((u.max(v)-4270.0)*(1.0/3160.0));
+        }
+        if !(alpha>0.0) || x.abs()>320000.0 || y.abs()>320000.0 {return Flow::default();}
+        let i=(x/4096.0).floor() as i32;
+        let j=(y/4096.0).floor() as i32;
+        let key=c.key.at(c.key.x+i,c.key.y+j);
+        self.sample(key,x-(i*4096) as f32,y-(j*4096) as f32,p,bed,alpha,banks,shade)
+    }
+}
+
+impl height::Channels for Atlas<'_> {
+    fn clear_radius(&self) -> f32 {self.empty()}
+
+    fn anchor(&self,c:&height::PelagosColumn)->(f32,f32) {
+        if !c.flowing {return (0.0,0.0);}
+        let flow=contact(c.point,c.bed,c.banks,&self.map);
+        (flow.delta,flow.cover)
+    }
+    fn flow(&self,p:crate::math::V,range:crate::math::F,bed:crate::math::F,
+            banks:crate::math::F,shade:bool)->height::Flow {
+        let mut out=height::Flow::zero();
+        for i in 0..16 {
+            if !(range[i]<10300.0 && bed[i]> -60.0) {continue;}
+            let q=self.lane([p.x[i],p.y[i],p.z[i]],range[i],bed[i],banks[i],shade);
+            out.delta[i]=q.delta;
+            out.cover[i]=q.cover;
+            if !shade {continue;}
+            out.gradient.x[i]=q.gradient[0];
+            out.gradient.y[i]=q.gradient[1];
+            out.gradient.z[i]=q.gradient[2];
+            out.wet[i]=q.wet;
+            out.stream.x[i]=q.stream[0];
+            out.stream.y[i]=q.stream[1];
+            out.stream.z[i]=q.stream[2];
+            out.deposit[i]=q.deposit;
+            out.margin[i]=q.margin;
+            out.db[i]=q.db;
+            out.plunge[i]=q.plunge;
+            out.jet[i]=q.jet;
+            out.direction.x[i]=q.direction[0];
+            out.direction.y[i]=q.direction[1];
+            out.direction.z[i]=q.direction[2];
+            out.film_discharge[i]=q.film_discharge;
+            out.film_transit[i]=q.film_transit;
+            out.suspension[i]=q.suspension;
+            out.trunk[i]=q.trunk;
+            out.immersed[i]=q.immersed;
+            out.impulse[i]=q.impulse;
+            out.inundation[i]=q.inundation;
+            out.sorted[i]=q.sorted;
+            out.column[i]=q.column;
+            out.datum[i]=q.datum;
+            out.bed_d[i]=q.bed_d;
+            out.bank_span[i]=q.bank_span;
+        }
+        out
+    }
+}
+
+// Shading bridge consumes the height tracer's postmapped flow values.
+pub fn material(flow:&height::Flow)->(crate::geology::Water,crate::surface::River) {
+    let water=crate::geology::Water{river_wet:flow.wet,river_cover:flow.cover,
+        margin:flow.margin,inundation:flow.inundation};
+    let river=crate::surface::River{bank_span:flow.bank_span,stream:flow.stream,
+        deposit:flow.deposit,plunge:flow.plunge,jet:flow.jet,column:flow.column,
+        suspension:flow.suspension,sorted:flow.sorted,issued:flow.direction,
+        film_discharge:flow.film_discharge,film_transit:flow.film_transit};
+    (water,river)
+}

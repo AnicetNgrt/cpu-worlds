@@ -1,0 +1,430 @@
+// Pelagos moving contact and projected river-light receivers.
+// The solid ground query still owns the original level and root bracket.
+use crate::{bounds,height,surface,water};
+use crate::math::*;
+use core::cell::Cell;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+
+#[inline(always)]
+fn hi(a:F,b:F)->F { a.simd_gt(b).select(a,b) }
+#[inline(always)]
+fn clamp(x:F)->F {
+    let m=hi(x,f(0.0));
+    m.simd_lt(f(1.0)).select(m,f(1.0))
+}
+#[inline(always)]
+fn display(p:V)->V {
+    v(hi(p.x,f(0.0)).sqrt(),hi(p.y,f(0.0)).sqrt(),hi(p.z,f(0.0)).sqrt())
+}
+#[inline(always)]
+fn inv(power:V)->V {
+    let floor=f(0.000001);
+    v(f(1.0)/hi(floor,power.x),f(1.0)/hi(floor,power.y),f(1.0)/hi(floor,power.z))
+}
+#[inline(always)]
+fn fraction(direct:V,power:V)->V {
+    let ratio=|p:F,q:F| clamp(p/hi(f(0.0000001),q));
+    v(ratio(direct.x,power.x),ratio(direct.y,power.y),ratio(direct.z,power.z))
+}
+
+// Camera-time phases are shared by all packets in the frame. The camera
+// passed to displace must be the one that supplied these stratum origins.
+#[derive(Clone,Copy)]
+pub struct Motion {
+    pub bands:[water::Band;2],
+    pub clock:water::ParcelClock,
+}
+
+#[derive(Clone,Copy)]
+pub struct Rain {
+    pub rain:F,pub snow:F,pub temperature:F,
+}
+
+// Rain and snow are receiver fallout in mm/h. Supply a local measurement
+// at the struck surface, independent of the observing camera's weather.
+pub trait Receiver {
+    fn sample(&self,radial:V,above_sea:F,seconds:f64)->Rain;
+}
+
+#[derive(Clone,Copy)]
+pub struct Sources<'a> {
+    pub receiver:Option<&'a dyn Receiver>,
+    pub pools:&'a [water::Pool<'a>],
+    pub wakes:Option<(&'a water::Atlas,&'a [f32])>,
+}
+
+impl Sources<'_> {
+    pub fn clear()->Self {Self{receiver:None,pools:&[],wakes:None}}
+}
+
+#[inline]
+pub fn rainfall(rain:Option<Rain>,sediment:F)->water::Runoff {
+    if let Some(q)=rain {
+        if (q.rain+q.snow).simd_gt(f(0.0)).any() {
+            return water::inflow(q.rain,q.snow,q.temperature,clamp(sediment*f(1.0/64.0)));
+        }
+    }
+    water::Runoff{speed:f(1.0),depth:f(1.0),load:f(1.0),turbid:f(0.0),runoff:f(0.0)}
+}
+
+impl Motion {
+    pub fn new(view:&height::Camera,phase:&surface::SeaPhase)->Self {
+        Self::at(view,phase.epoch)
+    }
+    pub fn at(view:&height::Camera,seconds:f64)->Self {
+        let layers=&view.frame.layers;
+        let band=|k:usize| {
+            let q=layers[k].chart;
+            water::Band{axes:q.axes,phase:q.phase,salt:q.salt,previous:layers[k-1].height as f32}
+        };
+        Motion{bands:[band(11),band(12)],clock:water::ParcelClock::at(seconds)}
+    }
+
+    // Called at the still-water root, after tangent refinement. The optical
+    // normal and the incident velocity can change even on grazing rays with
+    // zero translation. Preserve the pre-displacement radial direction.
+    pub fn correct(&self,level:f32,low:f32,dp:V,d:V,n:V,metres:F,
+                   hit:&mut height::Contact,flow:&mut height::Flow,sources:Sources<'_>)->(F,F) {
+        let mut state=water::Contact{normal:hit.gradient,stream:flow.stream,
+            wet:flow.wet,margin:flow.margin,raw:hit.raw,lake:hit.lake.head,bed:hit.bed,
+            aeration:f(0.0),plunge:flow.plunge};
+        let rain=sources.receiver.map(|receiver|
+            receiver.sample(n,state.raw+f(level-7790.0),self.clock.second));
+        let travel=water::displace(&mut state,&self.bands,&self.clock,level,low,dp,d,n,metres,
+            rainfall(rain,flow.deposit),sources.pools,sources.wakes);
+        hit.raw=state.raw;
+        hit.bed=state.bed;
+        hit.gradient=state.normal;
+        flow.stream=state.stream;
+        flow.plunge=state.plunge;
+        (travel,state.aeration)
+    }
+}
+
+impl height::WaterMotion for Motion {
+    fn displace(&self,view:&height::Camera,dp:V,d:V,n:V,metres:F,
+                contact:&mut height::Contact,flow:&mut height::Flow)->F {
+        self.correct(view.frame.surface as f32,view.frame.low,dp,d,n,metres,contact,flow,
+                     Sources::clear()).0
+    }
+}
+
+pub fn trace(view:&height::Camera,loc:&height::Location,map:&height::Plates,
+             d:V,pixel:F,horizon:Option<bounds::Bracket>,channels:&dyn height::Channels,
+             phase:&surface::SeaPhase)->(height::Hit,height::Flow) {
+    let motion=Motion::new(view,phase);
+    height::pelagos_channel_water_trace(view,loc,map,d,pixel,horizon,channels,&motion)
+}
+
+// The shared pressure cache is read-only. Aeration belongs to this packet,
+// so keep the mutable return slot local to trace_resolved.
+struct Resolved<'a> {
+    motion:&'a Motion,
+    sources:Sources<'a>,
+    aeration:Cell<F>,
+}
+impl height::WaterMotion for Resolved<'_> {
+    fn displace(&self,view:&height::Camera,dp:V,d:V,n:V,metres:F,
+                contact:&mut height::Contact,flow:&mut height::Flow)->F {
+        let (travel,air)=self.motion.correct(view.frame.surface as f32,view.frame.low,dp,d,n,
+            metres,contact,flow,self.sources);
+        self.aeration.set(air);
+        travel
+    }
+}
+
+pub fn trace_resolved(view:&height::Camera,loc:&height::Location,map:&height::Plates,
+                      d:V,pixel:F,horizon:Option<bounds::Bracket>,channels:&dyn height::Channels,
+                      motion:&Motion,sources:Sources<'_>)->(height::Hit,height::Flow,F) {
+    let query=Resolved{motion,sources,aeration:Cell::new(f(0.0))};
+    let (hit,flow)=height::pelagos_channel_water_trace(view,loc,map,d,pixel,horizon,channels,&query);
+    (hit,flow,query.aeration.get())
+}
+
+#[derive(Clone,Copy)]
+pub struct Projection {
+    pub detail:F,pub stream_detail:F,pub covered:M,pub stream:M,pub column:M,
+    pub active:bool,pub coupled:bool,pub water_only:bool,
+}
+
+// The coupled energy solver resolves a projected river well beyond the
+// surface-detail band. An unprojected legacy receiver keeps its own gate.
+pub fn projection(flow:&height::Flow,pixel_metres:F,footprint:F,height:F,shore:F,
+                  routed:F,column_mode:bool,coupled:bool)->Projection {
+    let detail=smooth(62.0,11.0,pixel_metres);
+    let stream_detail=water::projected(column_mode,flow.margin,flow.wet,flow.inundation,footprint,detail);
+    let covered=flow.cover.simd_gt(f(0.0));
+    let stream=covered&stream_detail.simd_gt(f(0.0));
+    let exposed=routed.simd_gt(f(-0.5)).select(routed,flow.wet);
+    let full=f(0.99999994);
+    let column=water::regional(column_mode,flow.jet).simd_gt(full)&exposed.simd_gt(full)
+        &flow.cover.simd_gt(f(0.0))&stream_detail.simd_gt(full)
+        &height.simd_gt(f(7791.83))&shore.simd_gt(f(0.0));
+    Projection{detail,stream_detail,covered,stream,column,coupled,
+        active:coupled&&(stream&shore.simd_gt(f(0.0))).any(),
+        water_only:coupled&&(column&flow.jet.simd_lt(f(0.08))).all()}
+}
+
+// Linear powers for the two stars and the full receiver, including diffuse
+// skylight. Each incidence is the cosine at the radial up vector.
+#[derive(Clone,Copy)]
+pub struct ColumnLight {
+    pub primary:V,pub secondary:V,pub power:V,pub key_cosine:F,pub warm_cosine:F,
+}
+
+#[derive(Clone,Copy)]
+pub struct ReceiverLight {
+    pub key:V,pub warm:V,pub sky:V,pub depth:F,
+    pub stand_gap:F,pub ground_bounce:V,pub soil:F,
+}
+
+impl Projection {
+    // The source is S9 terrain.hpp's coupled brook pass. An inactive packet
+    // retains the exact caller state, including submerged-view coverage.
+    pub fn stream_light(&self,ground:V,river:V,shore:F,t:F,resolved:F,current:ColumnLight,
+                        state:&mut ReceiverLight,submerged:Option<&mut F>)->V {
+        if !self.active || !resolved.simd_gt(f(0.0)).any() {return ground;}
+        if let Some(cover)=submerged {
+            *cover=*cover*shore*self.covered.select(self.stream_detail,f(0.0));
+        }
+        if self.column.any() {
+            let direct=scale(current.primary,clamp(current.key_cosine));
+            let amber=scale(current.secondary,clamp(current.warm_cosine));
+            state.key=select(self.column,fraction(direct,current.power),state.key);
+            state.warm=select(self.column,fraction(amber,current.power),state.warm);
+            state.depth=t;
+        }
+        let soil=mul(ground,ground);
+        let combined=display(blend(soil,mul(river,river),self.stream_detail));
+        let area=select(self.column,river,combined);
+        let dry=scale(soil,f(1.0)-self.stream_detail);
+        let fraction=select(self.column,gray(f(0.0)),mul(dry,inv(mul(area,area))));
+        state.sky=select(self.stream,mul(state.sky,fraction),state.sky);
+        select(self.stream,area,ground)
+    }
+
+    // Apply after stream_light, before pack ice or atmospheric transfer.
+    // water_key and water_warm are the incident fractions at the sea.
+    pub fn coast_light(&self,ground:V,sea:V,shore:F,water_key:V,water_warm:V,
+                       resolved:F,local_leaf:Option<V>,state:&mut ReceiverLight)->V {
+        if !shore.simd_gt(f(0.0)).any() {return sea;}
+        if !self.coupled {return surface::pelagos_shore(sea,ground,shore,false);}
+        if !resolved.simd_gt(f(0.0)).any() {return surface::pelagos_shore(sea,ground,shore,true);}
+        if shore.simd_lt(f(1.0)).any() {
+            let dry=scale(mul(ground,ground),shore);
+            let wet=mul(sea,sea);
+            let inverse=inv(add(dry,scale(wet,f(1.0)-shore)));
+            let parts=|land:V,ocean:V| {
+                let mixed=mul(add(mul(land,dry),mul(wet,ocean)),inverse);
+                select(shore.simd_gt(f(0.0)),select(shore.simd_lt(f(1.0)),mixed,land),ocean)
+            };
+            state.key=parts(state.key,water_key);
+            state.warm=parts(state.warm,water_warm);
+            state.sky=select(shore.simd_lt(f(1.0)),mul(mul(state.sky,dry),inverse),state.sky);
+        }
+        if let Some(leaf)=local_leaf {
+            let wet=self.column|resolved.simd_lt(f(1.0e-30));
+            state.stand_gap=wet.select(f(0.0),state.stand_gap);
+            state.ground_bounce=select(wet,leaf,state.ground_bounce);
+        }
+        state.soil=f(1.0);
+        surface::pelagos_shore(sea,ground,shore,true)
+    }
+}
+
+// Shoal pressure correction. At an estuary the geometric aperture hides a
+// portion of the flowing bed. A perched lake has its own pressure head.
+#[inline(always)]
+pub fn channel(raw:F,low:f32,lake:F,wet:F,column:F)->F {
+    let pressure=raw-f(low);
+    let area=smooth(0.9,1.0,wet)*smooth(0.15,0.018,pressure);
+    let remaining=hi(f(0.0),column+f(0.0).simd_lt(pressure).select(f(0.0),pressure));
+    lake.simd_gt(f(0.0)).select(f(0.0),area*remaining)
+}
+
+// The static ocean supplies a shelf transfer and no separate pressure
+// window, local breaker mesh, offshore weather train or coastal wind map.
+// The incident table and the material sample use the same camera phases.
+fn coastal_guess(view:&height::Camera,d:V,hit:&mut height::Hit,flow:&height::Flow,
+                 phase:&surface::SeaPhase,chart:&surface::Mountain,coast:Option<&dyn surface::PelagosCoast>) {
+    let n=hit.up;
+    let raw=hit.field.raw;
+    let lake=hit.field.lake.head;
+    let delta=(f(view.frame.surface as f32-7790.0)-lake)+raw
+        -channel(raw,view.frame.low,lake,flow.wet,flow.column);
+    let nv=clamp(-dot(d,n));
+    let cone=hit.t*f(view.projection*(1.0e6/2.52))/hi(f(0.141),nv);
+    if !(nv.simd_gt(f(0.038))&cone.simd_lt(f(9.0))).any() && hit.t.simd_gt(f(1.0e-10)).all() {
+        return;
+    }
+    let shore=smooth(0.659,0.336,delta)*smooth(-8.7,-3.8,delta);
+    let runout=shore*smooth(4.23,0.637,cone);
+    let influence=lake.simd_lt(f(0.1)).select(runout,f(0.0))
+        *smooth(0.04,0.193,nv)*smooth(0.658,0.082,delta);
+    if !(influence.simd_gt(f(0.0))&hit.alpha.simd_gt(f(0.0))).any() {return;}
+    let bed=hit.field.geology.bed_gradient;
+    let waves=surface::Waves{chart,phase,dp:hit.dp};
+    let wave=match coast {
+        Some(c)=>c.breaker(waves,n,delta,bed),
+        None=>surface::breaker(waves,n,delta,bed,f(1.42)),
+    };
+    let tangent=add(d,scale(n,nv));
+    let projected=nv+dot(tangent,wave.gradient);
+    let slope=f(0.5)*(projected+(sq(projected)+f(0.028)).sqrt());
+    let up=hi(delta,wave.height)-hi(f(0.0),delta);
+    let shift=-up*influence*nv/(f(0.017)+nv*slope);
+    let course=scale(tangent,f(view.radius/view.eye));
+    let drift=dot(bed,course);
+    let settled=smooth(0.164,0.032,(drift*shift).abs());
+    let shift=shift*(f(0.547)+f(0.453)*settled);
+    hit.t=hi(f(1.0e-11),hit.t+shift*f(1.0e-6));
+    hit.dp=add(hit.dp,scale(course,shift));
+    hit.field.raw=raw+drift*shift;
+}
+
+// Static S9 packice::contact is applied after the hydraulic root and before
+// opaque-depth comparisons. Floating ice is referenced to the original root
+// even on a packet with both ice and open water. Leave normals unchanged.
+pub fn contact(view:&height::Camera,d:V,hit:&mut height::Hit,flow:&height::Flow,
+               phase:&surface::SeaPhase,chart:&surface::Mountain)->surface::PreparedIce {
+    contact_with(view,d,hit,flow,phase,chart,None)
+}
+
+pub fn contact_with(view:&height::Camera,d:V,hit:&mut height::Hit,flow:&height::Flow,
+                    phase:&surface::SeaPhase,chart:&surface::Mountain,
+                    coast:Option<&dyn surface::PelagosCoast>)->surface::PreparedIce {
+    let projection=1.0e6*view.projection/2.52;
+    let width=hit.t*f(projection);
+    let lake=hit.field.lake.head;
+    let wet=(f(view.frame.surface as f32-7790.0)-lake)+hit.field.raw;
+    if !(width.simd_lt(f(22.0))&wet.simd_lt(f(0.68))&hit.alpha.simd_gt(f(0.0))).any() {
+        return surface::PreparedIce{ready:false,fraction:f(0.0),warmth:f(0.0)};
+    }
+    let pack=surface::sea_ice(hit.up,hit.field.geology.ridges,lake,0.0);
+    let base_t=hit.t;
+    let base_dp=hit.dp;
+    let base_raw=hit.field.raw;
+    coastal_guess(view,d,hit,flow,phase,chart,coast);
+    if !pack.fraction.simd_gt(f(0.0)).any(){return pack;}
+    let nv=clamp(-dot(d,hit.up));
+    let cone=width/hi(f(0.14),nv);
+    let cap=pack.fraction*smooth(0.3,-1.57,wet)*smooth(22.0,4.7,cone)*smooth(0.04,0.226,nv);
+    if !cap.simd_gt(f(0.0)).any(){return pack;}
+    let drift=surface::ice_relief(chart,10,base_dp,cone).0;
+    let sheet=surface::ice_relief(chart,9,base_dp,cone).0;
+    let height=f(0.194)+f(0.141)*sheet+f(0.078)*drift;
+    let tangent=scale(add(d,scale(hit.up,nv)),f(view.radius/view.eye));
+    let slip=height*(-nv)/(f(0.017)+nv*nv);
+    let raw=dot(hit.field.geology.bed_gradient,tangent);
+    hit.t=mix(hit.t,hi(f(1.0e-11),base_t+slip*f(1.0e-6)),cap);
+    hit.dp=blend(hit.dp,add(base_dp,scale(tangent,slip)),cap);
+    hit.field.raw=mix(hit.field.raw,base_raw+raw*slip,cap);
+    pack
+}
+
+pub fn ice(view:&height::Camera,d:V,_width:F,_horizon:Option<bounds::Bracket>,
+           hit:&mut height::Hit,flow:&mut height::Flow,phase:&surface::SeaPhase,
+           chart:&surface::Mountain)->surface::PreparedIce {
+    contact(view,d,hit,flow,phase,chart)
+}
+
+// The two conditional apertures of a flowing outlet into a lake. This pass
+// precedes the final estuary mouth remap. It never writes hydraulic head.
+#[derive(Clone,Copy)]
+pub struct Inlet {
+    pub elevation:F,pub shore:F,pub depth:F,pub height:F,pub routed:F,
+    pub upper_edge:F,pub upper_shore:F,pub buried:F,pub lower_edge:F,pub lower_shore:F,
+    pub delta:F,
+}
+
+#[inline(always)]
+fn lo(a:F,b:F)->F {a.simd_lt(b).select(a,b)}
+
+#[inline]
+pub fn free_surface(head:F,storage:F,occupied:F,velocity:V)->F {
+    let gravity=f(9.81)*storage;
+    let retained=gravity/hi(f(0.001),gravity+dot(velocity,velocity));
+    let column=storage/(storage+f(1.0))*clamp(occupied*f(2.0));
+    let coupling=f(0.15)+column*f(0.82)*retained;
+    let h=clamp((head-f(0.00390625))/(coupling-f(0.00390625)));
+    column.simd_gt(f(0.0)).select(sq(h)*(f(3.0)-f(2.0)*h),smooth(1.0/256.0,0.15,head))
+}
+
+pub fn inlet(raw:F,bed:F,lake:F,level:f32,low:f32,flow:&height::Flow,n:V,
+             delta:F,rise:F,span:F,significant:F,period:F)->Inlet {
+    let zero=f(0.0);
+    let one=f(1.0);
+    let elevation=(delta-rise)/span;
+    let shore=smooth(-1.0,1.0,elevation);
+    let moment=f(0.1875)*span*sq(clamp(one-sq(elevation)));
+    let depth=hi(zero,rise-delta+moment/hi(f(0.00001),one-shore));
+    let height=(f(level)+raw)+moment/hi(f(0.00001),shore);
+    let mut out=Inlet{elevation,shore,depth,height,routed:f(-1.0),upper_edge:elevation,
+        upper_shore:shore,buried:zero,lower_edge:zero,lower_shore:one,delta};
+    let head=bed-(f(low)+lake);
+    let inlet=lake.simd_gt(zero)&flow.wet.simd_gt(zero)&(shore.simd_lt(one)|head.simd_lt(one));
+    if !inlet.any(){return out;}
+    let channel=clamp(flow.wet);
+    let pressure=(head-rise)/span;
+    let above=smooth(-1.0,1.0,pressure);
+    let volume=hi(zero,flow.immersed);
+    let stored=volume/hi(f(0.0001),flow.trunk);
+    let detached=free_surface(head,stored,flow.trunk,flow.stream);
+    let free=channel*detached;
+    let flying=free*above;
+    let mixed_depth=hi(f(0.012),flow.column+volume/hi(f(0.0001),channel));
+    let along=sub(flow.stream,scale(n,dot(flow.stream,n)));
+    let drive=dot(along,along);
+    let wave=lo(f(0.56)*mixed_depth,significant);
+    let omega=f(6.28318530718)/hi(f(0.32),period);
+    let orbital=sq(f(0.25)*wave)*(sq(omega)+f(9.80665)/mixed_depth);
+    let decay=sq(f(0.24))+f(0.125*9.80665)*mixed_depth+orbital;
+    let mixed=drive/(drive+decay);
+    let mut current=channel*(one-detached)*(one-shore)*sq(mixed)*(f(3.0)-f(2.0)*mixed);
+    let mut dry=(one-free)*shore;
+    let occupied=lo(channel,hi(zero,flow.trunk));
+    let filled=inlet&volume.simd_gt(zero);
+    let tie=filled.select(occupied*(one-detached),zero);
+    let crown=filled.select(occupied*detached*hi(zero,one-above),zero);
+    if (tie+crown).simd_gt(zero).any() {
+        let transport=sq(mixed)*(f(3.0)-f(2.0)*mixed);
+        let column=volume/hi(f(0.0001),occupied);
+        let floor=lo(delta,head-column);
+        let below=(floor-rise)/span;
+        let solid=smooth(-1.0,1.0,below);
+        let flooded=tie*hi(zero,shore-solid);
+        dry=hi(zero,dry-flooded);
+        current=current+transport*flooded;
+        let basin=tie*(one-solid)*(one-transport);
+        let denominator=hi(f(1.0e-8),one-dry-(flying+current));
+        let mut share=clamp(basin/denominator);
+        let edge=hi(-one,lo(one,below));
+        let thickness=span*(hi(zero,-one-below)
+            +(f(0.25)*(one-edge)*(f(3.0)+edge))/(f(2.0)+edge));
+        let overflow=lo(one-share,crown/denominator);
+        let gain=hi(zero,thickness-depth);
+        let additional=delta-floor;
+        out.depth=depth+(share*gain+overflow*additional);
+        share=share+overflow;
+        let mean=out.depth/span;
+        let r=lo(one,mean);
+        let mixed_edge=(f(3.0)-f(8.0)*r)/(one+f(2.0)*r+f(2.0)*(one-r*(one-r)).sqrt());
+        let equivalent=mean.simd_gt(one).select(zero-mean,mixed_edge);
+        out.elevation=(share.simd_gt(zero)&floor.simd_lt(delta)).select(equivalent,elevation);
+        out.buried=floor.simd_lt(delta).select(share,zero);
+        out.lower_edge=below;
+        out.lower_shore=solid;
+        out.delta=delta+share*(floor-delta);
+    }
+    let mass=flying+current;
+    let area=clamp(dry+mass);
+    let ratio=mass/hi(f(1.0e-12),area);
+    let center=f(level)+bed+f(0.1875)*span*sq(clamp(one-sq(pressure)))/hi(f(0.00001),above);
+    let attached=f(7790.0)+lake+rise;
+    let moved=mix(attached,center,flying/hi(f(1.0e-12),mass));
+    out.height=inlet.select(mix(height,moved,ratio),height);
+    out.routed=inlet.select(ratio,out.routed);
+    out.shore=inlet.select(area,shore);
+    out
+}

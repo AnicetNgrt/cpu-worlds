@@ -1,0 +1,3455 @@
+// The Pelagos–Cinder spindle. Geometry stays in the measured cable frame
+// in metres. Convert a receiver to megametres only at the scene boundary.
+use crate::{deckguide,ship,station,transit};
+use crate::deckguide::{Cable,Release};
+use crate::math::{F,M,V,f,v,blend,select,sq,sat,smooth,mix};
+use crate::station::{Pt,pt,Surface};
+use crate::ship::{Axes,Kit,RayTree};
+use core::ops::{Add,Mul,Sub,Neg};
+use core::f64::consts::PI;
+use core::simd::prelude::*;
+use core::simd::StdFloat;
+use std::sync::OnceLock;
+
+const SEA:f64=10007790.;
+const MOON:f64=1427683.174;
+const RANGE:f64=21377558.32643195;
+const SPAN:f64=RANGE-SEA-MOON;
+const CW:i32=32;
+const CH:i32=24;
+const PITCH:f64=4.12;
+const RADIUS:f64=4.07;
+const LOW:f64= -5.95;
+const HIGH:f64=2.49;
+const TINY:f64=0.016;
+
+#[derive(Clone,Copy,Default)]
+struct D {x:f64,y:f64,z:f64}
+const fn p(x:f64,y:f64,z:f64)->D { D{x,y,z} }
+const X:D=p(-0.7071067811865476,0.,-0.7071067811865476);
+const Y:D=p(0.5613363236699855,0.6081143506424843,-0.5613363236699855);
+const Z:D=p(0.4300017810761546,-0.793849441986747,-0.4300017810761546);
+impl Add for D {type Output=D;fn add(self,a:D)->D {p(self.x+a.x,self.y+a.y,self.z+a.z)}}
+impl Sub for D {type Output=D;fn sub(self,a:D)->D {p(self.x-a.x,self.y-a.y,self.z-a.z)}}
+impl Mul<f64> for D {type Output=D;fn mul(self,a:f64)->D {p(self.x*a,self.y*a,self.z*a)}}
+impl D {
+    fn dot(self,a:D)->f64 {self.x*a.x+self.y*a.y+self.z*a.z}
+    fn len(self)->f64 {self.dot(self).sqrt()}
+    fn basis(self)->D {p(self.dot(X),self.dot(Y),self.dot(Z))}
+    fn single(self)->L {rgb(self.x as f32,self.y as f32,self.z as f32)}
+    fn pt(self)->Pt {pt(self.x,self.y,self.z)}
+}
+
+#[derive(Clone,Copy)]
+struct L {x:F,y:F,z:F}
+#[inline] fn l(x:F,y:F,z:F)->L {L{x,y,z}}
+#[inline] fn rgb(x:f32,y:f32,z:f32)->L {l(f(x),f(y),f(z))}
+#[inline] fn grey(x:f32)->L {rgb(x,x,x)}
+#[inline] fn only(x:F,mask:M)->F {mask.select(x,f(0.))}
+#[inline] fn high(a:F,b:F)->F {a.simd_gt(b).select(a,b)}
+#[inline] fn low(a:F,b:F)->F {a.simd_lt(b).select(a,b)}
+#[inline] fn root(a:F)->F {high(a,f(0.)).sqrt()}
+#[inline] fn frac(a:F)->F {a-a.floor()}
+#[inline] fn pick(t:M,a:L,b:L)->L {select(t,a.vec(),b.vec()).into()}
+#[inline] fn fade(a:L,b:L,t:F)->L {blend(a.vec(),b.vec(),t).into()}
+impl From<V> for L {fn from(a:V)->L {l(a.x,a.y,a.z)}}
+impl Add for L {type Output=L;fn add(self,a:L)->L {l(self.x+a.x,self.y+a.y,self.z+a.z)}}
+impl Sub for L {type Output=L;fn sub(self,a:L)->L {l(self.x-a.x,self.y-a.y,self.z-a.z)}}
+impl Mul for L {type Output=L;fn mul(self,a:L)->L {l(self.x*a.x,self.y*a.y,self.z*a.z)}}
+impl Mul<F> for L {type Output=L;fn mul(self,a:F)->L {l(self.x*a,self.y*a,self.z*a)}}
+impl Mul<f32> for L {type Output=L;fn mul(self,a:f32)->L {self*f(a)}}
+impl Neg for L {type Output=L;fn neg(self)->L {l(-self.x,-self.y,-self.z)}}
+impl L {
+    #[inline] fn vec(self)->V {v(self.x,self.y,self.z)}
+    #[inline] fn dot(self,a:L)->F {crate::math::dot(self.vec(),a.vec())}
+    #[inline] fn cross(self,a:L)->L {crate::math::cross(self.vec(),a.vec()).into()}
+    #[inline] fn frame(self)->L {l(self.dot(X.single()),self.dot(Y.single()),self.dot(Z.single()))}
+    #[inline] fn sqrt(self)->L {l(root(self.x),root(self.y),root(self.z))}
+    #[inline] fn norm(self)->L {self*(f(1.)/root(high(f(1e-9),self.dot(self))))}
+}
+
+fn index(c:&[u8],i:usize)->i32 {i32::from_le_bytes(c[i..i+4].try_into().unwrap())}
+fn number(c:&[u8],i:usize)->f64 {f32::from_bits(index(c,i) as u32) as f64}
+fn precise(c:&[u8],i:usize)->f64 {f64::from_le_bytes(c[i..i+8].try_into().unwrap())}
+fn triple(c:&[u8],i:usize)->D {p(number(c,i),number(c,i+4),number(c,i+8))}
+
+#[derive(Clone,Copy)]
+struct Lens {
+    eye:D,forward:D,right:D,up:D,zoom:f64,w:i32,h:i32,nx:i32,when:f64,others:usize,
+}
+#[derive(Clone,Copy)]
+struct Rect {left:i32,right:i32,top:i32,bottom:i32}
+impl Rect {
+    fn inside(self,x:i32,y:i32)->bool {
+        x/CW>=self.left && x/CW<=self.right && y/CH>=self.top && y/CH<=self.bottom
+    }
+}
+impl Lens {
+    fn read(c:&[u8])->Option<Lens> {
+        if c.len()<736 {return None;}
+        let (w,h)=(index(c,0),index(c,4));
+        let tan=number(c,12);
+        if !(1..=4096).contains(&w)||!(1..=8192).contains(&h)||tan<=0.||!tan.is_finite()
+           ||!(0.5*h as f32/tan as f32).is_finite() {return None;}
+        let origin=triple(c,16);
+        let exact=p(precise(c,712),precise(c,720),precise(c,728));
+        let world=match index(c,708) {
+            0=>p(-17.,-10.,36.)+exact,
+            2=>p(-5.,3.,24.)+exact,
+            -16|-1=>if exact.x as f32==origin.x as f32 && exact.y as f32==origin.y as f32
+                     && exact.z as f32==origin.z as f32 {exact} else {origin},
+            _=>origin,
+        };
+        let mut eye=(world*1e6-p(-17e6,-10e6,36e6)).basis();
+        eye.y-=SEA;
+        let forward=triple(c,28).basis();
+        let right=triple(c,40).basis();
+        let up=triple(c,52).basis();
+        if !eye.dot(eye).is_finite()||!forward.dot(forward).is_finite()
+           || !right.dot(right).is_finite() || !up.dot(up).is_finite()
+           || -eye.dot(forward)+0f64.max(SPAN*forward.y)< -600000. {return None;}
+        let others=index(c,64) as usize;
+        if others>16 {return None;}
+        let mut when=number(c,8);
+        if others<16 && matches!(index(c,704),0x31544f4d|0x31534d54) {
+            when+=number(c,680)+number(c,684);
+        }
+        if !when.is_finite(){return None;}
+        Some(Self{w,h,eye,right,up,forward,when,others,nx:(w+CW-1)/CW,zoom:0.5*h as f64/tan})
+    }
+    fn project(self,q:D)->D {p(q.dot(self.right),-q.dot(self.up),q.dot(self.forward))}
+    fn bounds(&self,a:D,b:D,r:f64)->Option<Rect> {
+        let (mut a,mut b)=(self.project(a),self.project(b));
+        if a.z>b.z {core::mem::swap(&mut a,&mut b);}
+        if b.z+r<TINY{return None;}
+        if a.z+r<TINY {a=a+(b-a)*((TINY-r-a.z)/(b.z-a.z));}
+        let axis=|l:f64,h:f64,n:i32,block:i32|{
+            let fix=|u:f64,z:f64|u/TINY.max(z-r.copysign(u));
+            let lo=0.5*n as f64-self.zoom*fix(r-l,a.z).max(fix(r-h,b.z))-2.;
+            let hi=0.5*n as f64+self.zoom*fix(r+l,a.z).max(fix(r+h,b.z))+2.;
+            if lo>n as f64||hi<0.{return None;}
+            let first=lo.max(0.) as i32/block;
+            let last=hi.min((n-1) as f64) as i32/block;
+            if first<=last {Some((first,last))}else{None}
+        };
+        let (left,right)=axis(a.x,b.x,self.w,CW)?;
+        let (top,bottom)=axis(a.y,b.y,self.h,CH)?;
+        Some(Rect{left,right,top,bottom})
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Car {s:f64,v:f64,a:f64}
+fn schedule(id:usize,t:f64)->Car {
+    let phase=(t+14080.*id as f64/12.)%14080.;
+    let reverse=phase>=7040.;
+    let elapsed=(phase-if reverse {7040.}else{0.}).min(6800.);
+    let rate=PI/6800.;
+    let approach=elapsed.min(6800.-elapsed);
+    if approach<28.75 {
+        let lunar=reverse!=(elapsed>3400.);
+        if approach<=8. {return Car{s:if lunar {SPAN-55.}else{55.},v:0.,a:0.};}
+        let delta=20.75;
+        let x=SPAN*0.5*(1.-(rate*28.75).cos())-55.;
+        let v=SPAN*0.5*rate*(rate*28.75).sin()*delta;
+        let a=SPAN*0.5*rate*rate*(rate*28.75).cos()*delta*delta;
+        let (b,c,d)=(10.*x-4.*v+0.5*a,-15.*x+7.*v-a,6.*x-3.*v+0.5*a);
+        let h=(approach-8.)/delta;
+        let height=55.+h*h*h*(b+h*(c+h*d));
+        let speed=h*h*(3.*b+h*(4.*c+h*5.*d))/delta;
+        let accel=h*(6.*b+h*(12.*c+h*20.*d))/(delta*delta);
+        return Car{s:if lunar {SPAN-height}else{height},v:if reverse {-speed}else{speed},a:if lunar {-accel}else{accel}};
+    }
+    let u=elapsed*rate;
+    let amp=SPAN*0.5*if reverse {-1.}else{1.};
+    Car{s:SPAN*0.5-amp*u.cos(),v:amp*rate*u.sin(),a:amp*rate*rate*u.cos()}
+}
+fn track(id:usize,t:f64)->f64 {
+    let phase=(t+14080.*id as f64/12.)%14080.;
+    let u=((phase%7040.-6860.)/120.).clamp(0.,1.);
+    (if phase<7040.{9.4}else{-9.4})*(1.-2.*u*u*u*(10.+u*(6.*u-15.)))
+}
+
+struct Line {
+    nodes:[D;257],area:[f64;257],clock:f64,
+}
+impl Line {
+    fn sample(t:f64,history:&[Cable])->Option<Self>{
+        if history.is_empty() || !t.is_finite(){return None;}
+        let split=history.partition_point(|q|q.at<=t);
+        let a=&history[split.saturating_sub(1)];
+        let b=&history[split.min(history.len()-1)];
+        let u=if b.at>a.at {(t-a.at)/(b.at-a.at)}else{0.};
+        let h=b.stamp-a.stamp;
+        let z=u*u*(3.-2.*u);
+        let left=h*u*(1.-u)*(1.-u);
+        let right=h*u*u*(u-1.);
+        let nodes=core::array::from_fn(|i|{
+            let x=a.nodes[i];let y=b.nodes[i];
+            let value=|k:usize| x[k] as f64+z*(y[k] as f64-x[k] as f64)
+                +left*x[k+3] as f64+right*y[k+3] as f64;
+            let k=i as f64/256.;
+            let base=SPAN*(0.23*k+0.385*(1.-(PI*k).cos()));
+            p(value(0),base+value(1),value(2))
+        });
+        let area=core::array::from_fn(|i|a.area[i] as f64+u*(b.area[i]-a.area[i]) as f64);
+        Some(Self{nodes,area,clock:a.stamp+h*u})
+    }
+    fn axis(&self,s:f64)->D {
+        let (mut lo,mut hi)=(0,256);
+        while hi-lo>1 {
+            let mid=(lo+hi)>>1;
+            if self.nodes[mid].y<s {lo=mid;}else{hi=mid;}
+        }
+        let a=self.nodes[lo];
+        let v=self.nodes[hi]-a;
+        a+v*((s-a.y)/v.y)
+    }
+    fn car(&self,id:usize)->(D,Car) {
+        let ride=schedule(id,self.clock);
+        let base=self.axis(ride.s.clamp(55.,SPAN-55.));
+        (base+p(track(id,self.clock),0.,0.),ride)
+    }
+}
+
+// Original tooling dimensions from wide/spindle-gallery.hpp. Material
+// numbers occupy the low six bits. A passenger owns the high bits.
+const COAL:i32=0;
+const CLAY:i32=1;
+const COPPER:i32=2;
+const BONE:i32=3;
+const ALUMINIUM:i32=4;
+const WALNUT:i32=5;
+const LEATHER:i32=6;
+const SEAL:i32=7;
+const BAKELITE:i32=8;
+const PEARL:i32=9;
+const COLD:i32=10;
+const INCANDESCENT:i32=11;
+const SIGNAL:i32=12;
+const LED:i32=13;
+const INK:i32=14;
+const RUBBER:i32=15;
+const FABRIC:i32=16;
+const HIDE:i32=17;
+const STITCH:i32=18;
+const WEAVE:i32=19;
+const ENAMEL:i32=20;
+const GRIP:i32=21;
+const REED:i32=22;
+const BRASS:i32=23;
+const BOLT:i32=24;
+const DISPLAY:i32=25;
+const EDGELIGHT:i32=26;
+const PLANTER:i32=27;
+const LEAF:i32=28;
+
+fn origin()->Axes {
+    Axes{base:pt(0.,0.,0.),x:pt(1.,0.,0.),y:pt(0.,1.,0.),z:pt(0.,0.,1.)}
+}
+fn kit()->Kit { Kit{parts:Vec::new(),identity:0,focal:0.} }
+
+fn portal(q:&mut Kit,bay:Axes,lock:Release) {
+    let length=0.53+1.353*lock.plate;
+    q.block(bay,BAKELITE,pt(0.,-1.659,3.456+0.5*length),pt(1.17,0.102,length));
+    q.block(bay,RUBBER,pt(0.,-1.608,3.456+0.5*length),pt(1.127,0.02,length-0.012));
+    for s in [-1.,1.] {
+        q.block(bay,LED,pt(s*0.536,-1.597,3.456+0.5*length),pt(0.018,0.006,length-0.026));
+    }
+    q.block(bay,BRASS,pt(0.,-1.603,3.426+length),pt(1.141,0.017,0.041));
+    for i in 1..=7 {
+        let z=3.456+length-i as f64*0.188;
+        for (paint,center,y,w,h,depth) in [(GRIP,z,-1.596,0.917,0.006,0.027),
+                                           (ALUMINIUM,z-0.032,-1.595,0.904,0.005,0.009)] {
+            let front=center+0.5*depth;
+            let back=3.948f64.max(center-0.5*depth);
+            if front>back+0.00001 {
+                q.block(bay,paint,pt(0.,y,0.5*(back+front)),pt(w,h,front-back));
+            }
+        }
+    }
+    for s in [-1.,1.] {
+        for i in 0..3 {
+            let z=3.553+0.132*i as f64;
+            let marker=bay.shift(pt(s*0.107,-1.591,z)).yaw(s*0.46);
+            q.block(marker,EDGELIGHT,pt(0.,0.,0.),pt(0.234,0.004,0.024));
+        }
+    }
+    for s in [-1.,1.] {
+        let leaf=bay.shift(pt(s*(0.343+0.692*lock.gate),0.,3.859-0.085*lock.gate));
+        q.block(leaf,ENAMEL,pt(0.,-1.281,0.),pt(0.684,0.62,0.107));
+        q.block(leaf,REED,pt(0.,-1.041,-0.052),pt(0.682,0.098,0.084));
+        q.block(leaf,BRASS,pt(0.,-0.993,-0.057),pt(0.682,0.013,0.081));
+        q.block(leaf,SEAL,pt(-s*0.326,-0.407,0.),pt(0.042,2.371,0.112));
+        q.block(leaf,ALUMINIUM,pt(-s*0.319,-0.422,-0.061),pt(0.02,2.251,0.017));
+        q.block(leaf,INK,pt(0.,-1.312,-0.06),pt(0.509,0.237,0.023));
+        for i in 0..4 {
+            q.block(leaf,ALUMINIUM,pt(0.,-1.382+i as f64*0.046,-0.074),pt(0.487,0.017,0.011));
+        }
+        q.shaft(leaf,BRASS,pt(-0.293,-0.591,-0.246),pt(0.293,-0.591,-0.246),0.024);
+        q.shaft(leaf,GRIP,pt(-0.178,-0.591,-0.246),pt(0.178,-0.591,-0.246),0.029);
+        for k in [-0.263,0.263] {
+            q.shaft(leaf,ALUMINIUM,pt(k,-0.591,-0.246),pt(k,-1.163,-0.053),0.019);
+        }
+        q.block(leaf,COAL,pt(0.,0.903,0.),pt(0.686,0.262,0.074));
+        let state=if lock.gate>0.961 {SIGNAL}else{INCANDESCENT};
+        q.block(leaf,state,pt(0.,0.871,-0.041),pt(0.472,0.029,0.012));
+    }
+}
+
+fn console(q:&mut Kit,bay:Axes,family:i32) {
+    let side=if family&1!=0 {-1.}else{1.};
+    let axis=bay.shift(pt(0.443*side,-0.478,3.79)).yaw(0.32*side).pitch(0.574);
+    q.shaft(bay,ALUMINIUM,pt(0.489*side,-1.12,3.782),pt(0.461*side,-0.515,3.844),0.045);
+    q.shaft(bay,BRASS,pt(0.434*side,-1.12,3.782),pt(0.432*side,-0.542,3.82),0.022);
+    q.oval(axis,COAL,pt(0.,0.,0.068),pt(0.174,0.115,0.127));
+    q.block(axis,REED,pt(0.,0.,0.018),pt(0.417,0.242,0.062));
+    q.block(axis,BRASS,pt(0.,0.,0.002),pt(0.409,0.233,0.041));
+    q.block(axis,COAL,pt(0.,0.,-0.013),pt(0.405,0.228,0.029));
+    q.block(axis,SEAL,pt(-0.014*side,0.01,-0.029),pt(0.337,0.177,0.008));
+    q.block(axis,DISPLAY,pt(-0.014*side,0.01,-0.034),pt(0.320,0.160,0.009));
+    for i in 0..5 {
+        let y=0.072-i as f64*0.034;
+        q.shaft(axis,BOLT,pt(0.176*side,y,-0.031),pt(0.176*side,y,-0.043),0.011);
+        let state=match i {1=>SIGNAL,3=>INCANDESCENT,_=>SEAL};
+        q.shaft(axis,state,pt(0.176*side,y,-0.042),pt(0.176*side,y,-0.046),0.006);
+    }
+    for x in [-0.188,0.188] {for y in [-0.099,0.099] {
+        q.shaft(axis,ALUMINIUM,pt(x,y,-0.027),pt(x,y,-0.031),0.0037);
+    }}
+    for n in 0..8 {
+        let i=n as f64;
+        q.block(axis,BOLT,pt(side*(-0.148+0.032*i),-0.091,-0.031),pt(0.024,0.012,0.008));
+        q.block(axis,if n==3 {SIGNAL}else{ALUMINIUM},pt(side*(-0.147+0.032*i),-0.091,-0.035),pt(0.015,0.002,0.001));
+    }
+    q.block(axis,EDGELIGHT,pt(0.121*side,-0.091,-0.03),pt(0.054,0.003,0.004));
+}
+
+fn chair(q:&mut Kit,bay:Axes,pad:i32) {
+    let chair=bay.shift(pt(0.,-1.118,1.411));
+    let pan=chair.shift(pt(0.,-0.092,0.066));
+    q.block(pan,BAKELITE,pt(0.,-0.183,-0.033),pt(0.674,0.153,0.61));
+    q.block(pan,ALUMINIUM,pt(0.,-0.117,0.04),pt(0.713,0.036,0.587));
+    q.skin(pan,LEATHER,&[
+    [-0.242,0.,-0.071,0.341,0.077,0.367],[0.206,0.,-0.025,0.379,0.098,0.336],
+    [0.296,0.,-0.046,0.34,0.079,0.517],[0.327,0.,-0.096,0.28,0.036,0.68]]);
+    let back=chair.shift(pt(0.,0.378,-0.119)).pitch(-0.11);
+    let vertical=Axes{base:back.base,x:back.x,y:back.z,z:back.y};
+    q.skin(vertical,BAKELITE,&[
+    [-0.46,0.,0.002,0.341,0.069,0.364],[0.15,0.,-0.014,0.344,0.104,0.449],
+    [0.492,0.,-0.014,0.369,0.111,0.561],[0.655,0.,-0.036,0.313,0.088,0.679],
+    [0.714,0.,-0.039,0.245,0.044,0.742]]);
+    for n in 0..7 {
+        let j=n as f64;
+        let y= -0.323+j*0.113;
+        let reach=0.107+0.038*(-0.71*(j-1.)*(j-1.)).exp();
+        let width=0.211+0.006*j.min(4.);
+        let cushion=back.shift(pt(0.,y,reach));
+        q.skin(cushion,pad,&[[-0.113,0.,0.,width,0.06,0.298],[0.018,0.,0.,width,0.055,0.275],
+        [0.036,0.,0.,width-0.026,0.043,0.384],[0.041,0.,0.,width-0.043,0.029,0.591]]);
+        q.shaft(cushion,STITCH,pt(-0.164,-0.034,0.039),pt(0.164,-0.034,0.039),0.0026);
+    }
+    let pillow=back.shift(pt(0.,0.,-0.069));
+    q.skin(pillow,LEATHER,&[[-0.018,0.,0.53,0.312,0.176,0.41],[0.101,0.,0.53,0.336,0.172,0.51],
+    [0.167,0.,0.525,0.287,0.142,0.54]]);
+    q.skin(pillow,pad,&[[0.139,0.,0.529,0.239,0.131,0.43],[0.191,0.,0.529,0.214,0.108,0.54],
+    [0.207,0.,0.529,0.18,0.072,0.69]]);
+    for s in [-1.,1.] {
+        q.oval(pan,pad,pt(s*0.152,0.035,0.086),pt(0.299,0.133,0.451));
+        let shoulder=vertical.shift(pt(s*0.267,0.11,0.)).roll(-s*0.314);
+        q.skin(shoulder,pad,&[[-0.41,0.,0.038,0.071,0.082,0.351],[-0.095,0.,0.053,0.085,0.084,0.294],
+        [0.237,0.,0.049,0.107,0.075,0.357],[0.393,0.,0.014,0.078,0.056,0.523]]);
+        q.shaft(back,ALUMINIUM,pt(s*0.305,-0.406,0.064),pt(s*0.33,0.393,0.021),0.021);
+        q.shaft(back,COPPER,pt(s*0.272,-0.183,0.246),pt(s*0.282,0.204,0.212),0.006);
+        let head=pillow.shift(pt(s*0.264,0.529,0.237)).yaw(-s*0.21);
+        q.oval(head,LEATHER,pt(0.,0.,0.),pt(0.135,0.268,0.268));
+        q.oval(head,ALUMINIUM,pt(s*0.037,0.012,-0.051),pt(0.085,0.15,0.184));
+        q.shaft(head,SEAL,pt(s*0.054,0.006,-0.047),pt(s*0.091,0.006,-0.047),0.061);
+        q.shaft(head,COPPER,pt(s*0.091,0.006,-0.047),pt(s*0.098,0.006,-0.047),0.033);
+        let arm=pan.shift(pt(s*0.351,0.192,0.141));
+        q.shaft(arm,ALUMINIUM,pt(0.,-0.302,0.01),pt(0.,-0.018,0.145),0.023);
+        q.shaft(arm,COPPER,pt(0.,-0.24,-0.082),pt(0.,-0.014,0.07),0.017);
+        q.skin(arm,BAKELITE,&[[-0.21,0.,-0.005,0.046,0.039,0.41],[0.12,0.,0.,0.052,0.044,0.42],
+        [0.214,0.,-0.044,0.044,0.029,0.53]]);
+        q.oval(arm,LEATHER,pt(0.,0.038,-0.014),pt(0.094,0.05,0.302));
+        q.block(arm,SIGNAL,pt(0.,0.014,0.171),pt(0.045,0.019,0.027));
+        q.block(arm,COPPER,pt(0.,-0.021,0.204),pt(0.069,0.016,0.018));
+        let strap=back.shift(pt(s*0.322,0.031,0.168)).roll(s*0.022);
+        q.block(strap,WEAVE,pt(0.,0.,0.),pt(0.055,0.726,0.012));
+        q.block(strap,STITCH,pt(s*0.022,0.,0.006),pt(0.002,0.718,0.002));
+        q.block(strap,ALUMINIUM,pt(0.,0.149,0.007),pt(0.076,0.046,0.021));
+        q.block(strap,WEAVE,pt(0.,0.151,0.02),pt(0.057,0.017,0.007));
+        q.block(strap,BAKELITE,pt(0.,-0.34,0.016),pt(0.079,0.104,0.04));
+        q.block(strap,CLAY,pt(0.,-0.328,0.041),pt(0.055,0.045,0.019));
+        q.shaft(strap,ALUMINIUM,pt(s*0.027,0.316,0.),pt(s*0.027,0.395,-0.097),0.009);
+    }
+    let panel=bay.shift(pt(0.,0.465,1.192));
+    q.block(panel,COPPER,pt(0.,0.,0.),pt(0.644,0.617,0.085));
+    q.block(panel,COAL,pt(0.,0.,0.052),pt(0.615,0.585,0.075));
+    q.block(panel,SEAL,pt(0.,0.017,0.098),pt(0.558,0.398,0.023));
+    q.block(panel.yaw(PI),DISPLAY,pt(0.,0.033,-0.113),pt(0.491,0.245,0.012));
+    q.block(panel,INCANDESCENT,pt(-0.194,-0.173,0.115),pt(0.101,0.012,0.007));
+    for j in 0..7 {
+        q.block(panel,if j%4!=0 {SEAL}else{CLAY},pt(-0.232+0.077*j as f64,-0.238,0.11),pt(0.043,0.038,0.053));
+        q.block(panel,if j%3!=0 {LED}else{SIGNAL},pt(-0.232+0.077*j as f64,-0.232,0.137),pt(0.026,0.004,0.002));
+    }
+    q.block(panel,LED,pt(0.16,-0.173,0.115),pt(0.13,0.006,0.007));
+}
+
+fn deck(q:&mut Kit,floor:i32,family:i32) {
+    let anchor=origin().shift(pt(0.,-PITCH*floor as f64,0.));
+    let sole=if floor!=0 {LOW+PITCH-0.008}else{-1.81};
+    let head=if floor!=0 {PITCH-1.802}else{HIGH+0.008};
+    q.shaft(anchor,COAL,pt(0.,sole,0.),pt(0.,-1.65,0.),4.18);
+    q.shaft(anchor,ALUMINIUM,pt(0.,-1.65,0.),pt(0.,-1.626,0.),3.91);
+    q.shaft(anchor,RUBBER,pt(0.,-1.626,0.),pt(0.,-1.606,0.),3.76);
+    q.shaft(anchor,WALNUT,pt(0.,-1.606,0.),pt(0.,-1.598,0.),3.33);
+    q.shaft(anchor,COAL,pt(0.,2.053,0.),pt(0.,head,0.),4.19);
+    q.shaft(anchor,ALUMINIUM,pt(0.,2.197,0.),pt(0.,2.273,0.),4.224);
+    q.shaft(anchor,COPPER,pt(0.,2.209,0.),pt(0.,2.234,0.),4.237);
+    q.shaft(anchor,BRASS,pt(0.,-1.794,0.),pt(0.,-1.736,0.),4.202);
+    q.shaft(anchor,BONE,pt(0.,2.007,0.),pt(0.,2.074,0.),3.62);
+    q.shaft(anchor,COPPER,pt(0.,1.951,0.),pt(0.,2.007,0.),2.31);
+    q.shaft(anchor,BAKELITE,pt(0.,1.902,0.),pt(0.,1.968,0.),2.18);
+    q.shaft(anchor,PEARL,pt(0.,1.888,0.),pt(0.,1.908,0.),1.97);
+    q.shaft(anchor,COAL,pt(0.,1.84,0.),pt(0.,1.895,0.),1.73);
+    q.shaft(anchor,LEATHER,pt(0.,-1.61,0.),pt(0.,1.893,0.),1.174);
+    q.shaft(anchor,BAKELITE,pt(0.,-1.59,0.),pt(0.,-1.204,0.),1.177);
+    q.shaft(anchor,COPPER,pt(0.,-1.269,0.),pt(0.,-1.195,0.),1.216);
+    q.shaft(anchor,ALUMINIUM,pt(0.,1.181,0.),pt(0.,1.893,0.),1.247);
+    q.shaft(anchor,INCANDESCENT,pt(0.,1.124,0.),pt(0.,1.187,0.),1.271);
+    q.shaft(anchor,COAL,pt(0.,0.93,0.),pt(0.,1.13,0.),1.27);
+    for i in 0..8 {
+        let rib=anchor.yaw(i as f64*PI*0.25);
+        let bay=anchor.yaw((i as f64+0.5)*PI*0.25);
+        for s in [-1.,1.] {
+            let dog=bay.yaw(0.136*s);
+            q.block(dog,COAL,pt(0.,2.172,4.204),pt(0.436,0.268,0.108));
+            q.block(dog,ENAMEL,pt(0.,2.172,4.263),pt(0.385,0.227,0.072));
+            q.block(dog,SEAL,pt(0.,2.183,4.305),pt(0.25,0.093,0.027));
+            q.block(dog,if s>0. {LED}else{EDGELIGHT},pt(0.,2.184,4.319),pt(0.176,0.034,0.014));
+            for u in [-0.15,0.15] {q.shaft(dog,BOLT,pt(u,2.174,4.285),pt(u,2.174,4.315),0.024);}
+        }
+        let exit=i==0 || i==4;
+        q.shaft(rib,COAL,pt(0.,-1.768,4.0),pt(0.,2.184,4.0),0.175);
+        q.shaft(rib,ALUMINIUM,pt(0.,-1.656,3.825),pt(0.,2.019,3.825),0.102);
+        q.shaft(rib,COPPER,pt(0.,-1.45,3.729),pt(0.,1.729,3.729),0.049);
+        for sign in [-1,1] {
+            let s=sign as f64;
+            let matte=if (i+sign)&2!=0 {BONE}else{ALUMINIUM};
+            q.shaft(rib,SEAL,pt(s*0.137,-1.62,3.91),pt(s*0.137,2.05,3.91),0.064);
+            q.shaft(rib,COPPER,pt(s*0.128,1.521,3.972),pt(s*0.299,2.037,3.514),0.059);
+            q.shaft(rib,ALUMINIUM,pt(s*0.036,-1.62,3.565),pt(s*0.127,-0.406,3.976),0.081);
+            q.block(rib,matte,pt(s*0.151,0.499,3.821),pt(0.038,1.76,0.051));
+        }
+        q.block(rib,BONE,pt(0.,1.541,3.604),pt(0.33,0.429,0.299));
+        q.block(rib,SEAL,pt(0.,1.437,3.446),pt(0.254,0.149,0.061));
+        q.block(rib,INCANDESCENT,pt(0.,1.421,3.406),pt(0.187,0.089,0.029));
+        q.block(rib,INK,pt(0.,0.91,3.643),pt(0.186,0.321,0.095));
+        q.block(rib,COLD,pt(0.,0.932,3.587),pt(0.079,0.229,0.018));
+        let mut arc=|mat:i32,r:f64,y:f64,w:f64,h:f64|{
+            let span=r*(PI*0.125).tan()+0.5*w;
+            if exit && y<0. {
+                for s in [-1.,1.] {
+                    q.block(bay,mat,pt(s*0.5*(span+0.693),y,r),pt(span-0.693,h,w));
+                }
+            }else{
+                q.block(bay,mat,pt(0.,y,r),pt(2.*span,h,w));
+            }
+        };
+        arc(ENAMEL,3.846,-1.37,0.213,0.604);
+        arc(BAKELITE,3.757,-1.108,0.248,0.082);
+        arc(REED,3.791,-1.041,0.238,0.075);
+        arc(BRASS,3.789,-1.006,0.243,0.012);
+        arc(SEAL,3.884,-0.981,0.059,0.022);
+        arc(COAL,3.861,1.902,0.358,0.39);
+        arc(INCANDESCENT,3.653,1.789,0.041,0.046);
+        arc(BONE,3.514,1.983,0.121,0.121);
+        arc(LED,3.457,-1.561,0.037,0.019);
+        let rail=3.57;
+        let length=rail*(PI*0.125).tan();
+        if exit {
+            q.block(bay,COAL,pt(0.,0.919,3.944),pt(1.725,0.303,0.196));
+            q.block(bay,EDGELIGHT,pt(0.,1.091,3.894),pt(1.443,0.019,0.091));
+            q.block(bay,BRASS,pt(0.,-1.614,3.697),pt(1.403,0.026,0.798));
+            for s in [-1.,1.] {
+                q.shaft(bay,BRASS,pt(s*0.843,-0.591,rail),pt(s*(length+0.025),-0.591,rail),0.025);
+                q.shaft(bay,BRASS,pt(s*0.843,-0.591,rail),pt(s*0.843,-0.591,3.772),0.025);
+                q.block(bay,SEAL,pt(s*0.752,-0.322,3.922),pt(0.108,2.556,0.155));
+                q.block(bay,EDGELIGHT,pt(s*0.708,-0.305,3.823),pt(0.016,2.46,0.019));
+            }
+        }else{
+            q.shaft(bay,BRASS,pt(-length-0.025,-0.591,rail),pt(length+0.025,-0.591,rail),0.025);
+            q.shaft(bay,GRIP,pt(-0.392,-0.591,rail),pt(0.392,-0.591,rail),0.030);
+        }
+        q.shaft(rib,SEAL,pt(0.,-0.591,3.67),pt(0.,-0.591,3.977),0.069);
+        if !exit {console(q,bay,family);}
+        for s in [-1.,1.] {
+            if !exit {
+                q.shaft(bay,BRASS,pt(s*0.384,-0.591,rail),pt(s*0.424,-0.591,rail),0.032);
+                q.shaft(bay,SEAL,pt(s*0.411,-0.591,rail),pt(s*0.419,-0.591,rail),0.034);
+            }
+            let mullion=bay.shift(pt(s*0.842,0.,3.907)).yaw(s*0.48);
+            q.block(mullion,COAL,pt(0.,0.38,0.),pt(0.108,2.808,0.098));
+            q.block(mullion,ALUMINIUM,pt(0.,0.38,-0.045),pt(0.089,2.766,0.054));
+            q.block(mullion,REED,pt(0.,0.378,-0.077),pt(0.059,2.691,0.044));
+            q.block(mullion,EDGELIGHT,pt(-s*0.036,0.485,-0.069),pt(0.005,2.476,0.009));
+            q.shaft(mullion,BRASS,pt(0.,-0.988,-0.078),pt(0.,-0.428,-0.175),0.019);
+            q.shaft(mullion,BRASS,pt(0.,-0.428,-0.175),pt(0.,0.117,-0.175),0.019);
+            q.shaft(mullion,GRIP,pt(0.,-0.383,-0.175),pt(0.,0.088,-0.175),0.025);
+            q.shaft(mullion,BRASS,pt(0.,0.117,-0.175),pt(0.,0.264,-0.08),0.019);
+            for y in [-0.426,0.117] {
+                q.oval(mullion,BRASS,pt(0.,y,-0.175),pt(0.047,0.048,0.048));
+                q.shaft(mullion,BOLT,pt(0.,y,-0.191),pt(0.,y,-0.203),0.008);
+            }
+            for y in [-0.842,0.343,0.896,1.456] {
+                q.shaft(mullion,BOLT,pt(0.,y,-0.09),pt(0.,y,-0.105),0.005);
+            }
+            q.block(bay,SEAL,pt(s*1.204,-0.599,rail),pt(0.073,0.081,0.072));
+            q.shaft(bay,ALUMINIUM,pt(s*1.204,-0.594,rail),pt(s*1.183,-1.179,3.778),0.032);
+            q.shaft(bay,BRASS,pt(s*1.204,-0.594,rail),pt(s*0.861,-0.876,3.811),0.016);
+        }
+        for s in [-1.,1.] {for j in (if exit {2}else{0})..3 {
+            let x=s*(0.235+j as f64*0.505);
+            q.block(bay,SEAL,pt(x,-1.376,3.735),pt(0.405,0.291,0.029));
+            let grille=bay.shift(pt(x,-1.376,3.713));
+            if family==1 {
+                for j in -2..=2 {
+                    let k=j as f64;
+                    q.block(grille,ALUMINIUM,pt(k*0.073,0.,0.),pt(0.023,0.245,0.02));
+                }
+            }else if family==2 {
+                let louver=grille.roll(s*0.204);
+                for j in -2..=2 {
+                    let k=j as f64;
+                    q.block(louver,ALUMINIUM,pt(0.,k*0.041,0.),pt(0.318,0.016,0.02));
+                }
+            }else if family==3 {
+                for j in -1..=1 {
+                    let k=j as f64;
+                    q.block(grille,ALUMINIUM,pt(0.,k*0.077,0.),pt(0.317,0.026,0.02));
+                }
+                for dx in [-0.174,0.174] {
+                    q.block(grille,BRASS,pt(dx,0.,0.),pt(0.018,0.223,0.02));
+                }
+            }else {
+                for j in 0..5 {
+                    let k=j as f64;
+                    q.block(grille,ALUMINIUM,pt(0.,-0.104+k*0.046,0.),pt(0.371,0.016,0.02));
+                }
+            }
+        }}
+        q.block(rib,SEAL,pt(0.,-1.6069,2.53),pt(0.027,0.019,2.24));
+        q.block(rib,COPPER,pt(0.037,-1.6079,2.53),pt(0.018,0.021,2.18));
+        q.block(rib,LED,pt(0.031,-1.6038,1.882),pt(0.092,0.014,0.286));
+        q.block(rib,ALUMINIUM,pt(0.,1.932,2.96),pt(0.317,0.173,2.147));
+        q.block(rib,COAL,pt(0.,1.823,2.977),pt(0.218,0.072,1.819));
+        q.block(rib,INCANDESCENT,pt(0.,1.767,3.183),pt(0.119,0.043,0.946));
+        chair(q,bay,if (i+floor+family)%3!=0 {HIDE}else{FABRIC});
+    }
+}
+
+// Preserve equal-depth ties in the cabin. Fixed fittings use the original
+// twelve-bin surface-area split, while moving occupants use the common
+// ship tree's midpoint split. Both produce the same traversal format.
+#[derive(Clone,Copy)]
+struct Range {lo:[f32;3],hi:[f32;3]}
+impl Range {
+    fn empty()->Self {Self{lo:[1e30;3],hi:[-1e30;3]}}
+    fn add(&mut self,other:Self) {
+        for j in 0..3 {
+            self.lo[j]=self.lo[j].min(other.lo[j]);
+            self.hi[j]=self.hi[j].max(other.hi[j]);
+        }
+    }
+    fn of(s:&station::Form)->Self {
+        let span=|a:f64,b:f64,c:f64|a.abs()*s.half.x+b.abs()*s.half.y+c.abs()*s.half.z+0.0025;
+        let x=span(s.u.x,s.v.x,s.w.x);
+        let y=span(s.u.y,s.v.y,s.w.y);
+        let z=span(s.u.z,s.v.z,s.w.z);
+        Self{lo:[(s.mid.x-x) as f32,(s.mid.y-y) as f32,(s.mid.z-z) as f32],
+             hi:[(s.mid.x+x) as f32,(s.mid.y+y) as f32,(s.mid.z+z) as f32]}
+    }
+    fn extent(self)->[f32;3] {core::array::from_fn(|i|self.hi[i]-self.lo[i])}
+    fn area(self)->f32 {let [x,y,z]=self.extent(); x*y+x*z+y*z}
+    fn split(self,order:&[usize],mid:&[[f32;3]],boxes:&[Range])->(usize,f32) {
+        let [x,y,z]=self.extent();
+        let mut axis=if x>y&&x>z {0}else if y>z {1}else{2};
+        let mut pivot=0.5*(self.lo[axis]+self.hi[axis]);
+        let mut best=1e30;
+        if order.len()>6 {for j in 0..3 {
+            let span=self.hi[j]-self.lo[j];
+            if span<=0.0002 {continue;}
+            let gain=12./span;
+            let mut bins=[Range::empty();12];
+            let mut n=[0usize;12];
+            for &k in order {
+                let b=(((mid[k][j]-self.lo[j])*gain) as usize).min(11);
+                bins[b].add(boxes[k]);n[b]+=1;
+            }
+            let mut right=Self::empty();
+            let mut mass=0;
+            let mut cost=[0.;12];
+            for i in (0..12).rev(){
+                if mass!=0 {cost[i]=right.area()*mass as f32;}
+                right.add(bins[i]);mass+=n[i];
+            }
+            let mut left=Self::empty();
+            mass=0;
+            for i in 0..11 {
+                if n[i]==0 {continue;}
+                left.add(bins[i]);mass+=n[i];
+                if mass==order.len(){break;}
+                let price=left.area()*mass as f32+cost[i];
+                if price<best {
+                    best=price;axis=j;
+                    pivot=self.lo[j]+span*(i+1) as f32/12.;
+                }
+            }
+        }}
+        (axis,pivot)
+    }
+}
+fn fixed_tree(forms:&[station::Form])->RayTree {
+    fn split(out:&mut RayTree,ids:&mut [usize],mid:&[[f32;3]],boxes:&[Range],
+             source:&[station::Form],depth:usize)->Range {
+        let at=out.nodes.len();
+        let mut range=Range::empty();
+        let mut node=ship::RayNode{bounds:ship::RayBox{low:range.lo,high:range.hi},offset:0,count:0};
+        out.nodes.push(node);
+        if ids.len()<=3||depth>43 {
+            node.offset=out.leaves.len() as u32;
+            node.count=ids.len() as u32;
+            for &k in ids.iter() {
+                range.add(boxes[k]);
+                out.leaves.push(station::secondary_primitive(source[k]));
+                out.original.push(k as u32);
+            }
+        }else{
+            let mut centers=Range::empty();
+            for &k in ids.iter(){centers.add(Range{lo:mid[k],hi:mid[k]});}
+            let (axis,pivot)=centers.split(ids,mid,boxes);
+            let mut lo=0;
+            let mut hi=ids.len();
+            while lo<hi {
+                while lo<hi&&mid[ids[lo]][axis]<pivot {lo+=1;}
+                while lo<hi&&mid[ids[hi-1]][axis]>=pivot {hi-=1;}
+                if lo<hi {ids.swap(lo,hi-1);lo+=1;hi-=1;}
+            }
+            if lo==0||lo==ids.len(){lo=ids.len()/2;}
+            range=split(out,&mut ids[..lo],mid,boxes,source,depth+1);
+            range.add(split(out,&mut ids[lo..],mid,boxes,source,depth+1));
+            node.offset=out.nodes.len() as u32;
+        }
+        node.bounds=ship::RayBox{low:range.lo,high:range.hi};
+        out.nodes[at]=node;
+        range
+    }
+    let mut ids:Vec<usize>=(0..forms.len()).filter(|&i|{
+        let v=forms[i].half;v.x>0.&&v.y>0.&&v.z>0.
+    }).collect();
+    let boxes:Vec<_>=forms.iter().map(Range::of).collect();
+    let mid:Vec<_>=forms.iter().map(|q|[q.mid.x as f32,q.mid.y as f32,q.mid.z as f32]).collect();
+    let mut out=RayTree{nodes:Vec::with_capacity(ids.len()*2),
+        leaves:Vec::with_capacity(ids.len()),original:Vec::with_capacity(ids.len())};
+    if !ids.is_empty(){split(&mut out,&mut ids,&mid,&boxes,forms,0);}
+    out
+}
+
+struct Radial {
+    radius:f32, height:f32, lip:f32,
+    blocker:Vec<f32>,
+}
+impl Radial {
+    const STRIDE:usize=177;
+    const SIZE:usize=193*177;
+    fn new(tree:&RayTree,radius:f32,height:f32,lip:f32)->Self {
+        let mut blocker=vec![0.;2*Self::SIZE];
+        for gate in 0..2 {for x in 0..177 {
+            let t=x as f32/176.;
+            let n=if gate>0 {rgb(t,0.,1.)}else{rgb(1.,0.,-t)}.norm();
+            let base=n*radius+rgb(0.,height,0.);
+            for j in (0..193).step_by(16) {
+                let y=j.min(177);
+                let u=F::from_array(core::array::from_fn(|i|(i+y) as f32*(2./192.)-1.));
+                let ray=(n*u+l(f(0.),u.abs()-f(1.),f(0.))).norm();
+                let h=tree.trace((base+ray*lip).vec(),ray.vec(),f(8.));
+                for k in 0..16 {
+                    blocker[gate*Self::SIZE+x+(y+k)*Self::STRIDE]=h.t[k]+lip;
+                }
+            }
+        }}
+        Self{radius,height,lip,blocker}
+    }
+    fn longitude(p:L)->F {
+        let (x,z)=(p.x.abs(),p.z.abs());
+        let r=low(x,z)/high(f(0.001),high(x,z));
+        (p.x*p.z*(x-z)).simd_gt(f(0.)).select((f(1.)-r)/(f(1.)+r),r)*f(176.)
+    }
+    fn open(&self,p:L,floor:F,radius:F,angle:F,distance:F,mu:F)->F {
+        let dx=radius-f(self.radius);let dy=f(self.height)+floor-p.y;
+        let u=high(f(0.),low(f(176.-0.0001),angle));
+        let v=high(f(0.),low(f(192.-0.0001),f(96.)*(f(1.)+dx/high(f(0.001),dx.abs()+high(f(0.001),dy)))));
+        let x=u.floor();let y=v.floor();
+        let gate=(p.x*p.z).simd_gt(f(0.))&p.x.abs().simd_lt(p.z.abs());
+        let ids=usizex16::from_array((y*f(177.)+x+only(f(Self::SIZE as f32),gate)).to_array().map(|lane|lane as usize));
+        let half=f(0.0029)+distance*f(0.0093);
+        let test=distance-half/high(f(0.156),sat(mu));
+        let at=|offset:usize|{
+            let t=F::gather_or(&self.blocker[offset..],ids,f(0.));
+            sat(f(0.5)+(t-test)/half)
+        };
+        mix(mix(at(0),at(1),u-x),mix(at(177),at(178),u-x),v-y)
+    }
+}
+
+struct Gallery {
+    tree:RayTree,inner:Radial,outer:Radial,lighting:SunCache,mirrors:Mirrors,
+}
+fn gallery(id:usize)->&'static Gallery {
+    static ALL:[OnceLock<Gallery>;4]=[const {OnceLock::new()};4];
+    let family=id&3;
+    ALL[family].get_or_init(||{
+        let mut q=kit();
+        for floor in 0..2 {deck(&mut q,floor,family as i32);}
+        let tree=fixed_tree(&q.parts);
+        Gallery{inner:Radial::new(&tree,1.848,1.846,0.078),
+                outer:Radial::new(&tree,3.546,1.702,0.061),mirrors:Mirrors::new(&tree),
+                tree,lighting:SunCache::default()}
+    })
+}
+
+struct Finish {colors:[[f32;64];3],run:f32,cross:f32}
+impl Finish {
+    fn new(id:usize)->Self {
+        const DYE:[[[f32;3];7];4]=[
+        [[0.279,0.183,0.131],[0.574,0.346,0.209],[0.097,0.147,0.157],[0.162,0.126,0.098],
+        [0.138,0.216,0.203],[0.361,0.202,0.145],[0.479,0.695,0.614]],
+        [[0.341,0.208,0.133],[0.614,0.439,0.234],[0.083,0.147,0.204],[0.129,0.126,0.109],
+        [0.113,0.238,0.318],[0.264,0.294,0.301],[0.672,0.728,0.694]],
+        [[0.361,0.283,0.202],[0.752,0.586,0.319],[0.181,0.171,0.154],[0.189,0.123,0.083],
+        [0.422,0.298,0.196],[0.217,0.275,0.246],[0.577,0.652,0.695]],
+        [[0.264,0.172,0.123],[0.479,0.292,0.173],[0.131,0.153,0.169],[0.128,0.113,0.115],
+        [0.324,0.166,0.174],[0.175,0.204,0.276],[0.597,0.542,0.419]]
+        ];
+        let base=DYE[id%4];
+        let batch=id/4;
+        let trim=DYE[(id+batch)%4];
+        let angle=(batch*2+(id&1)) as f64*PI*0.25;
+        let mut colors=[[0.;64];3];
+        for i in 0..64 {
+            let paint=match i as i32 {
+                CLAY=>[0.492,0.273,0.165], COPPER=>[0.757,0.551,0.361],
+                BONE=>[0.872,0.844,0.773],ALUMINIUM=>[0.714,0.766,0.821],
+                SEAL|RUBBER|INK=>[0.059,0.068,0.085],STITCH=>[0.623,0.512,0.356],
+                WEAVE=>[0.095,0.115,0.123],GRIP=>[0.117,0.164,0.151],
+                BRASS=>[0.715,0.485,0.274],BOLT=>[0.354,0.399,0.404],
+                WALNUT=>base[0],REED=>base[1],BAKELITE=>base[2],LEATHER=>base[3],
+                FABRIC=>trim[4],HIDE=>base[5],ENAMEL=>trim[6],
+                40=>[0.793,0.724,0.621],45=>[0.124,0.152,0.164],
+                46=>[0.192,0.334,0.305],47=>[0.469,0.246,0.201],
+                43=>[0.868,0.439,0.107],44=>[0.637,0.408,0.147],
+                42=>[0.779,0.856,0.849],54|55=>[0.107,0.085,0.073],56=>[0.571,0.662,0.659],
+                _=>if i<40 {[0.218,0.249,0.285]}else{[0.212,0.305,0.369]},
+            };
+            for k in 0..3 {colors[k][i]=paint[k];}
+        }
+        Self{colors,run:angle.cos() as f32,cross:angle.sin() as f32}
+    }
+    fn swatch(&self,skin:F)->L {
+        let keys=usizex16::from_array((high(f(0.),skin-f(1.)).cast::<u32>()&crate::math::U::splat(63)).to_array().map(|lane|lane as usize));
+        let q=|j:usize|F::gather_or(&self.colors[j],keys,f(0.));
+        l(q(0),q(1),q(2))
+    }
+}
+
+// Matrix display bolted to the moving frame. Positions, direction and
+// speed are computed from the same clock as the fitted pressure gates.
+struct Dial {levels:Vec<f32>,position:f32,down:bool}
+impl Dial {
+    fn pattern(k:u8)->u64 {
+        match k {
+            b'0'=>0x0e11131519110e,
+            b'1'=>0x040c040404040e,
+            b'2'=>0x0e11010204081f,
+            b'3'=>0x1e01010e01011e,
+            b'4'=>0x02060a121f0202,
+            b'5'=>0x1f10101e01011e,
+            b'6'=>0x0608101e11110e,
+            b'7'=>0x1f010204080808,
+            b'8'=>0x0e11110e11110e,
+            b'9'=>0x0e11110f01020c,
+            b'A'=>0x0e11111f111111,
+            b'C'=>0x0f10101010100f,
+            b'D'=>0x1e11111111111e,
+            b'E'=>0x1f10101e10101f,
+            b'K'=>0x11121418141211,
+            b'L'=>0x1010101010101f,
+            b'M'=>0x111b1515111111,
+            b'R'=>0x1e11111e141211,
+            b'S'=>0x0f10100e01011e,
+            b'T'=>0x1f040404040404,
+            b'/'=>0x01010204081010,
+            b'>'=>0x00100804081000,
+            b'<'=>0x00010204020100,
+            _=>0,
+        }
+    }
+    fn glyph(&mut self,x:usize,y:usize,k:u8,size:usize,level:f32) {
+        let bits=Self::pattern(k);
+        for j in 0..7*size {for i in 0..5*size {
+            if (bits>>((6-j/size)*8+4-i/size))&1!=0 {self.levels[(y+j)*128+x+i]=level;}
+        }}
+    }
+    fn label(&mut self,x:usize,y:usize,text:&[u8],brightness:f32) {
+        for (i,&k) in text.iter().enumerate(){self.glyph(x+6*i,y,k,1,brightness);}
+    }
+    fn number(&mut self,x:usize,y:usize,mut n:usize,digits:usize,size:usize) {
+        for i in (0..digits).rev(){self.glyph(x+6*i*size,y,b'0'+(n%10) as u8,size,1.);n/=10;}
+    }
+    fn new(id:usize,time:f64)->Self {
+        let car=schedule(id,time);
+        let down=(time+14080.*id as f64/12.)%14080.>=7040.;
+        let mut panel=Self{levels:vec![0.;128*64],position:(car.s/SPAN) as f32,down};
+        panel.label(7,5,b"ASTER",if down {1.}else{0.54});
+        panel.label(46,5,if down {b"< < <"}else{b"> > >"},1.);
+        panel.label(80,5,b"CALDERA",if down {0.54}else{1.});
+        panel.number(7,25,(car.s*0.001+0.5) as usize,4,2);
+        panel.label(58,32,b"KM",0.74);
+        panel.number(7,49,(car.v.abs()+0.5) as usize,4,1);
+        panel.label(35,49,b"M/S",0.72);
+        panel.label(86,49,b"CAR",0.72);
+        panel.number(110,49,id+1,2,1);
+        panel
+    }
+    fn display(&self,s:&Surface,width:F)->L {
+        let x=f(128.)*(f(0.5)+f(0.5)*s.coordinates.x/high(f(0.001),s.extents.x));
+        let y=f(64.)*(f(0.5)-f(0.5)*s.coordinates.y/high(f(0.001),s.extents.y));
+        let size=high(f(0.065),width*f(400.));
+        let u=low(f(127.),high(f(0.),x.floor()));
+        let z=low(f(63.),high(f(0.),y.floor()));
+        let entry=F::gather_or(&self.levels,usizex16::from_array((u+f(128.)*z).to_array().map(|lane|lane as usize)),f(0.));
+        let cover=|d:F|sat(f(0.5)-d/size);
+        let dots=cover(high((frac(x)-f(0.5)).abs(),(frac(y)-f(0.5)).abs())-f(0.437));
+        let text=entry*mix(dots,f(0.79),smooth(0.25,0.82,size));
+        let bar=cover((y-f(18.)).abs()-f(0.45))*cover((x-f(64.)).abs()-f(56.));
+        let cursor=cover((x-f(8.+112.*self.position)).abs()+(y-f(18.)).abs()-f(2.5));
+        let rule=cover((y-f(43.25)).abs()-f(0.15))*cover((x-f(64.)).abs()-f(58.));
+        let ticks=cover((frac((x-f(8.))*f(0.125))-f(0.5)).abs()*f(8.)-f(0.23))*cover((y-f(18.)).abs()-f(1.21));
+        let glow=cover((x-f(94.)).abs()-f(13.))*cover((y-f(31.)).abs()-f(7.));
+        let tip=(y-f(32.)-f(if self.down{1.}else{-1.})*(f(4.)-(x-f(94.)).abs()*f(0.67))).abs();
+        let arrow=cover(tip-f(0.77))*glow;
+        let amber=rgb(1.13,0.376,0.065);let ice=rgb(0.25,0.91,1.08);
+        let legend=pick(y.simd_lt(f(13.))&(x-f(54.)).abs().simd_lt(f(14.)),amber,
+                        pick(y.simd_gt(f(46.)),rgb(0.52,0.751,0.72),ice));
+        let radiance=rgb(0.002,0.011,0.017)+legend*text
+            +ice*(bar*f(0.24)+ticks*f(0.37)+rule*f(0.21))+amber*(cursor+arrow);
+        fade(radiance,rgb(0.04,0.092,0.106),smooth(0.83,2.4,size))
+    }
+}
+
+#[derive(Clone,Copy)]
+struct Rider {token:u32,feet:D,face:f64,speed:f32,phase:f32,sharing:f32}
+fn accustomed(p:D)->bool {
+    if p.y.abs().min((p.y+PITCH).abs())>0.025 || (p.x*p.x+p.z*p.z-3.1*3.1).abs()>0.16 {return false;}
+    let a=((p.z.atan2(p.x)*(4./PI)).floor()+0.5)*PI*0.25;
+    let (x,z)=(p.x-3.10*a.cos(),p.z-3.10*a.sin());
+    x*x+z*z<0.025*0.025
+}
+fn ease(u:f64)->f64 {let s=u.clamp(0.,1.);s*s*(3.-2.*s)}
+impl Lens {
+    fn passengers(&self,c:&[u8],id:usize,car:D,lock:Release,detail:f32,used:&mut u32)->(Vec<Rider>,f64) {
+        let moving=self.eye-car;
+        let stopped=lock.plate>0.;
+        let mut envelope:f64=if stopped{5.67}else{4.51};
+        let mut riders=Vec::new();
+        if moving.len()>=67012. {return (riders,envelope);}
+        for i in 0..self.others {
+            let at=68+40*i;
+            let tag=index(c,at+36) as u32;
+            if tag&(1<<30)==0 || *used&(1<<i)!=0 {continue;}
+            let motion=tag&(1<<28)!=0;
+            let up=triple(c,at+24);
+            let free=motion&&(4.0..=5.0).contains(&up.x);
+            let apron=free&&stopped&&detail>0.;
+            if motion&&(2.0..=9.0).contains(&up.x)&&!apron {continue;}
+            let q=moving+triple(c,at).basis()*1e6;
+            let landed=apron||(stopped&&motion&&-up.x>65548.&&-up.x<65549.);
+            let mark=65536+id as u32;
+            let walking=landed||(motion&&-up.x>=mark as f64&&-up.x<(mark+1) as f64);
+            if walking {
+                let r=q.x*q.x+q.z*q.z;
+                if apron&&(r<4.67*4.67||q.z.abs()<4.03) {continue;}
+                if r<6.97||r>(if landed{61.}else{27.64})
+                    ||q.y.abs().min((q.y+PITCH).abs())>(if apron{1.81}else{0.095}) {continue;}
+                envelope=envelope.max(r.sqrt()+0.76);
+            }else if !accustomed(q) {continue;}
+            *used|=1<<i;
+            let mut dir=triple(c,at+12).basis();
+            if dir.x*dir.x+dir.z*dir.z<1e-7 {dir=q;}
+            let floor=if apron{q.y}else if q.y< -2. {-PITCH}else{0.};
+            let face=if walking&&up.y>0.02 {up.z}else{dir.x.atan2(dir.z)};
+            let support=if landed{lock.support(q.x,q.z)}else{1.598};
+            let phase=if apron {up.x as f32-4.}else if walking {
+                deckguide::passenger_phase(tag,up.x as f32,if landed{65548}else{mark})
+            }else{0.};
+            riders.push(Rider{token:tag&65535,feet:p(q.x,floor-support,q.z),face,phase,
+                speed:if walking{up.y as f32}else{0.},sharing:0.});
+        }
+        let r2=moving.x*moving.x+moving.z*moving.z;
+        let on_floor=moving.y.abs().min((moving.y+PITCH).abs())<0.095 && r2>6.97 && r2<11.;
+        let observer=p(moving.x,moving.y-1.598,moving.z);
+        for i in 0..riders.len(){
+            let feet=riders[i].feet;
+            let mut gap=if on_floor{(feet-observer).len()}else{2.};
+            for j in 0..riders.len() {if i!=j {gap=gap.min((feet-riders[j].feet).len());}}
+            riders[i].sharing=ease((1.21-gap)/0.56) as f32;
+        }
+        (riders,envelope)
+    }
+}
+
+struct Room {
+    eye:D,rect:Rect,detail:f32,cabin:&'static Gallery,finish:Finish,dial:Dial,
+    lock:Release,passengers:RayTree,landing:bool,station:usize,shift:f32,
+    inner:Mobile,outer:Mobile,indexed:bool,sun:[OnceLock<SunChart>;2],
+}
+impl Room {
+    fn new(id:usize,time:f64,riders:&[Rider],eye:D,rect:Rect,detail:f32,landing:bool)->Self {
+        let lock=Release::at(id as u32,time);
+        let mut group=kit();
+        if !landing {
+            for j in 0..2 {for k in [0,3,5] {
+                let i=(k+id+j*3)%8;
+                let seat=origin().yaw((i as f64+0.5)*PI*0.25).shift(pt(0.,-1.598-PITCH*j as f64,1.661));
+                crate::pedestrian::cabin(&mut group,seat,(7000+17*id+8*j+i) as u32,true,0.,0.,0.,time/40.);
+            }}
+        }
+        for r in riders {
+            let a=origin().shift(r.feet.pt()).yaw(r.face);
+            crate::pedestrian::cabin(&mut group,a,65536+r.token,false,r.speed,r.phase,r.sharing,time/40.);
+        }
+        if !landing {
+            for j in [0,1] {for i in [0,4] {
+                let a=origin().yaw((i as f64+0.5)*PI*0.25).shift(pt(0.,-PITCH*j as f64,0.));
+                portal(&mut group,a,lock);
+            }}
+        }
+        let passengers=ship::ray_tree(&group.parts,false);
+        let mobile=|r,h|if landing {Mobile{occupied:[0;256]}}else{Mobile::new(&passengers,r,h)};
+        let inner=mobile(1.848,1.846);
+        let outer=mobile(3.546,1.702);
+        Self{eye,rect,detail,cabin:gallery(id),finish:Finish::new(id),dial:Dial::new(id,time),
+             lock,passengers,landing,station:0,shift:0.,inner,outer,indexed:false,
+             sun:[OnceLock::new(),OnceLock::new()]}
+    }
+    fn inside(&self)->bool {
+        let q=self.eye;
+        let r=q.x*q.x+q.z*q.z;
+        let y=if q.y< -1.88 {q.y+PITCH}else{q.y};
+        !self.landing&&r>1.38&&r<12.97&&y> -1.59&&y<1.836
+    }
+    fn first(&self,eye:L,d:L,depth:F)->Surface {
+        let mut h=station::surface(high(f(0.),depth*f(1e6)));
+        if !self.landing {self.cabin.tree.intersect(&mut h,eye.vec(),d.vec());}
+        self.passengers.intersect(&mut h,eye.vec(),d.vec());
+        h
+    }
+    fn transmitted(&self,pt:L,d:L,limit:F)->F {
+        let mut h=self.cabin.tree.trace(pt.vec(),d.vec(),limit);
+        if !h.skin.simd_gt(f(0.)).all(){self.passengers.intersect(&mut h,pt.vec(),d.vec());}
+        h.skin.simd_gt(f(0.)).select(f(0.),f(1.))
+    }
+    fn radial(&self,source:&Radial,eye:L,d:L,n:L,length:F,floor:F,radius:F,angle:F)->F {
+        let mu=n.dot(d);
+        if !mu.simd_gt(f(0.)).any(){return f(1.);}
+        let cutoff=high(f(0.001),length-f(source.lip));
+        if (eye.y.simd_gt(floor+f(source.height))&mu.simd_gt(f(0.))).any(){
+            return self.transmitted(eye,d,cutoff);
+        }
+        let power=source.open(eye,floor,radius,angle,length,mu);
+        let on=mu.simd_gt(f(0.))&power.simd_gt(f(0.));
+        if !on.any(){return power;}
+        let moving=if source.radius==1.848 {&self.inner}else{&self.outer};
+        let point=eye-n*0.0018;
+        let dx=radius-f(source.radius);
+        let dy=f(source.height)+floor-point.y;
+        let on=on&(moving.active(point,floor,dx,dy)|dy.simd_lt(f(0.))|radius.simd_lt(f(0.001)));
+        if !on.any(){return power;}
+        let h=self.passengers.trace(eye.vec(),d.vec(),only(cutoff,on));
+        h.skin.simd_gt(f(0.)).select(f(0.),power)
+    }
+    fn rings(&self,m:&mut ship::Metal,pt:L,n:L,floor:F,line:F,bounce:bool,mut energy:L)->L {
+        let start=pt+n*0.0018;
+        let spread=l(pt.x,f(0.),pt.z)*(f(1.)/high(f(0.00001),line));
+        let angle=if bounce {f(0.)}else{Radial::longitude(pt)};
+        let base=m.alpha2;
+        let rim=spread*1.848+l(f(0.),floor+f(1.846),f(0.));
+        let delta=rim-pt;
+        let d2=high(f(0.012),delta.dot(delta));
+        let dir=delta*(f(1.)/root(d2));
+        let gain=if bounce {f(1.)}else{self.radial(&self.cabin.inner,start,dir,n,root(d2),floor,line,angle)};
+        m.alpha2=high(base,f(0.021)/(d2+f(0.18)));
+        let direct=L::from(m.light(dir.vec()))*rgb(0.926,0.901,0.849);
+        energy=energy+direct*(gain*f(2.7)/(f(1.31)+d2));
+        let wall=spread*3.546+l(f(0.),floor+f(1.702),f(0.));
+        let beam=(wall-pt).norm();
+        let dist=high(f(0.001),(wall-pt).dot(wall-pt));
+        let vis=if bounce {f(1.)}else{self.radial(&self.cabin.outer,start,beam,n,root(dist),floor,line,angle)};
+        m.alpha2=high(base,f(0.014)/(dist+f(0.19)));
+        energy=energy+L::from(m.light(beam.vec()))*rgb(1.48,0.562,0.173)*(vis*f(1.18)/(f(0.84)+dist));
+        m.alpha2=base;
+        energy
+    }
+}
+
+#[inline] fn stripes(s:F,period:f32,duty:f32,spread:F)->F {
+    let energy=|t:F|t.floor()*f(duty)+low(frac(t),f(duty));
+    let x=frac(s*f(1./period));
+    let w=high(f(0.00012),low(f(32.),spread*f(1./period)));
+    mix(sat((energy(x+f(0.5)*w)-energy(x-f(0.5)*w))/w),f(duty),smooth(1.5,4.,w))
+}
+#[inline] fn test(k:F,style:i32)->M {(k-f(style as f32)).abs().simd_lt(f(0.25))}
+fn visibility(d:L,y:F)->F {
+    let r=root(sq(d.x)+sq(d.z));
+    let planet=(f(SEA as f32)+y)*r-f(SEA as f32);
+    let moon=(f((RANGE-SEA) as f32)-y)*r-f(MOON as f32);
+    d.y.simd_gt(f(0.)).select(smooth(-5000.,5000.,moon),smooth(-40000.,40000.,planet))
+}
+#[derive(Clone,Copy)]
+struct Lamps {key:L,fill:L}
+#[derive(Clone,Copy)]
+struct Light {lamps:Lamps,height:F,key:F,fill:F}
+impl Lamps {
+    fn new()->Self {
+        Self{key:rgb(-0.82,0.34,-0.085).norm().frame(),fill:rgb(-0.39,0.20,1.).norm().frame()}
+    }
+    fn at(self,height:F)->Light {
+        Light{lamps:self,height,key:visibility(self.key,height),fill:visibility(self.fill,height)}
+    }
+}
+
+impl Room {
+    fn platform(&self,m:ship::Metal,start:L,n:L,light:Light)->L {
+        let side=if self.station==2 {-1.}else{1.};
+        let signs=rgb(1.,side,side);
+        let base=(start+rgb(self.shift,0.,0.))*signs;
+        let beam=|axis:L,power:F,tint:L|{
+            if !(power.simd_gt(f(0.))&n.dot(axis).simd_gt(f(0.))).any(){return grey(0.);}
+            let mut h=station::surface(f(116.));
+            if self.station!=0 {
+                exchange(self.station).tree.intersect(&mut h,base.vec(),(axis*signs).vec());
+            }
+            if !self.landing&&!h.skin.simd_gt(f(0.)).all() {
+                self.cabin.tree.intersect(&mut h,start.vec(),axis.vec());
+            }
+            if !h.skin.simd_gt(f(0.)).all() {
+                self.passengers.intersect(&mut h,start.vec(),axis.vec());
+            }
+            L::from(m.light(axis.vec()))*tint*only(power,h.skin.simd_lt(f(0.5)))
+        };
+        let key=beam(light.lamps.key,light.key,rgb(1.34,1.26,1.16));
+        let fill=beam(light.lamps.fill,light.fill,rgb(0.24,0.164,0.088));
+        let ambient=rgb(0.096,0.137,0.171)*(f(0.52)+f(0.48)*sat(f(0.5)-f(0.5)*n.y*f(side)));
+        key+fill+L::from(m.albedo)*ambient
+    }
+    fn diffuse(&self,hit:&Surface,p:L,d:L,width:F,light:Light,bounce:bool)->L {
+        let mut n=L::from(hit.n).norm();
+        let mat=|finish:i32|test(hit.skin,1+finish);
+        let mut color=self.finish.swatch(hit.skin);
+        let person=hit.skin.simd_gt(f(64.));
+        if person.any() {
+            let region=f(-33000.)-hit.origin;
+            let face=(region.simd_gt(f(-0.5))&region.simd_lt(f(4.5)))|
+                     (region.simd_gt(f(31.5))&region.simd_lt(f(8223.5)));
+            let mut tint=pick(face,rgb(0.669,0.428,0.307),color);
+            tint=pick(test(region,1),rgb(0.122,0.092,0.067),tint);
+            tint=pick(test(region,2),rgb(0.473,0.224,0.187),tint);
+            tint=pick(test(region,3),rgb(0.804,0.776,0.743),tint);
+            tint=pick(test(region,4),rgb(0.104,0.108,0.091),tint);
+            color=pick(person,tint,color);
+        }
+        let garment=person&(hit.origin.simd_gt(f(-32999.5))|
+                    (hit.origin.simd_lt(f(-33006.5))&hit.origin.simd_gt(f(-33012.5))));
+        let cloth=mat(WEAVE)|mat(HIDE)|mat(FABRIC)|mat(LEATHER)|mat(GRIP)|garment;
+        if cloth.any()&&!bounce {
+            let warp=pick(garment,hit.coordinates.into(),p);
+            let normal=pick(garment,hit.normal.into(),n);
+            let ax=normal.x.abs();let az=normal.z.abs();
+            let u=ax.simd_gt(az).select(warp.z,warp.x);
+            let t=(ax+az).simd_lt(f(0.19)).select(warp.z,warp.y);
+            let w=high(f(0.000017),width*low(f(5.),f(1.)/high(f(0.013),-n.dot(d))));
+            let a=stripes(u+f(0.679)*t,0.00293,0.42,w);
+            let b=stripes(t-f(0.681)*u,0.00243,0.51,w);
+            let noise=(a-f(0.42))*(f(0.832)-b)+(b-f(0.51))*f(0.147);
+            let band=stripes(u*f(0.436)+t,0.039,0.069,w);
+            let curl=smooth(0.0081,0.00017,w);
+            let pigment=f(1.)+noise*f(0.324)+f(0.042)*(band-f(0.069));
+            color=pick(cloth,color*pigment,color);
+            let nap=sq(f(1.)-sat(-n.dot(d)));
+            color=pick(cloth,color+rgb(0.057,0.053,0.042)*(nap*curl),color);
+            let tangent=n.cross(pick(garment,hit.chart_v.into(),rgb(0.,1.,0.))).norm();
+            let slope=tangent*(a-f(0.42))+tangent.cross(n)*(b-f(0.51));
+            n=pick(cloth,(n+slope*(curl*f(0.169))).norm(),n);
+        }
+        let conductor=mat(COPPER)|mat(ALUMINIUM)|mat(COAL)|mat(BRASS)|mat(BOLT);
+        let mut metal=conductor.select(f(0.94),f(0.027));
+        let mut rough=mat(ALUMINIUM).select(f(0.229),mat(COPPER).select(f(0.18),
+            (mat(BAKELITE)|mat(INK)).select(f(0.151),f(0.498))));
+        rough=cloth.select(f(0.727),rough);
+        let wood=mat(WALNUT)|mat(REED);
+        if wood.any() {
+            let r=f(self.finish.run);let g=f(self.finish.cross);
+            let across=mat(WALNUT).select(p.z*r+p.x*g,p.y+f(0.043)*p.x);
+            let along=mat(WALNUT).select(p.x*r-p.z*g,p.x);
+            let plank=((across+f(0.04))*f(5.5)).floor();
+            let drift=across+f(0.01)*(along+f(0.12)*plank).abs()+f(0.001)*along*along;
+            let grain=stripes(drift+f(0.0613)*plank,0.011,0.34,width);
+            let darker=frac(f(0.7589)*plank)-f(0.5);
+            let gap=only(stripes(across+f(0.04),1./5.5,0.014,width),mat(WALNUT));
+            color=pick(wood,color*(f(1.06)+f(0.229)*darker-f(0.23)*grain-f(0.73)*gap),color);
+            rough=wood.select(f(0.23)+f(0.037)*grain+f(0.31)*gap,rough);
+        }
+        if !bounce&&person.any() {
+            let mut surface=color.vec();
+            let mut normal=n.vec();
+            crate::pedestrian::attire(hit,width,&mut normal,&mut surface,&mut metal,&mut rough);
+            color=surface.into();n=normal.into();
+        }
+        let dark=mat(INK)|mat(BAKELITE);
+        let fixture=mat(PEARL)|mat(COLD)|mat(INCANDESCENT)|mat(SIGNAL)|mat(LED)|mat(EDGELIGHT);
+        let mut lamp=pick(mat(INCANDESCENT),rgb(3.21,1.58,0.52),rgb(0.72,1.163,1.40));
+        lamp=pick(mat(SIGNAL),rgb(0.273,1.68,0.671),lamp);
+        lamp=pick(mat(LED),rgb(0.086,0.492,0.551),lamp);
+        lamp=pick(mat(EDGELIGHT),rgb(1.37,0.71,0.276),lamp);
+        let mut m=ship::metal(n.vec(),d.vec(),color.vec(),metal,rough,f(0.000025));
+        m.alpha2=high(f(0.00008),sq(sq(rough))+sq(low(f(0.012),width*f(0.1))));
+        let start=p+n*0.0018;
+        if self.landing {return self.platform(m,start,n,light);}
+        let mut energy=lamp*only(f(1.),fixture);
+        let mut readout=grey(0.);
+        if mat(DISPLAY).any() {
+            readout=if bounce {rgb(0.028,0.076,0.084)}
+                else {self.dial.display(hit,width/high(f(0.18),-n.dot(d)))};
+            if mat(DISPLAY).all(){return readout;}
+        }
+        let floor=p.y.simd_lt(f(-1.88)).select(f(-4.12),f(0.));
+        let line=root(sq(p.x)+sq(p.z));
+        energy=self.rings(&mut m,p,n,floor,line,bounce,energy);
+        let rings=energy;
+        for (source,axis,power,tint) in [(0,light.lamps.key,light.key,rgb(1.72,1.56,1.35)),
+                                          (1,light.lamps.fill,light.fill,rgb(0.201,0.118,0.078))] {
+            let front=n.dot(axis).simd_gt(f(0.));
+            if !(power.simd_gt(f(0.001))&front).any(){continue;}
+            let den=high(f(0.000001),sq(axis.x)+sq(axis.z));
+            let projection=p.x*axis.x+p.z*axis.z;
+            let gap=sq(f(RADIUS as f32))-sq(line);
+            let reach=(root(sq(projection)+den*gap)-projection)/den;
+            let y=p.y-floor+reach*axis.y;
+            let closest=low(high(f(0.),-projection/den),reach);
+            let offset=sq(p.x+closest*axis.x)+sq(p.z+closest*axis.z);
+            let window=y.simd_gt(f(-0.995))&y.simd_lt(f(1.864))&offset.simd_gt(f(1.169*1.169));
+            let exposed=window|line.simd_gt(f(3.98))|(p.y-floor).simd_gt(f(1.899))|(p.y-floor).simd_lt(f(-1.6));
+            let active=only(power,exposed&front);
+            if !active.simd_gt(f(0.001)).any() {continue;}
+            let range=only(f(13.),active.simd_gt(f(0.001)));
+            let open=if bounce {f(1.)}else{self.solar(source,start,axis,range)};
+            energy=energy+L::from(m.light(axis.vec()))*tint*(open*active);
+        }
+        let omega=sq(f(SEA as f32)/high(f(SEA as f32),f(SEA as f32)+light.height));
+        let phase=f(0.079)+f(0.921)*sat(f(0.5)+f(0.5)*light.lamps.key.y);
+        let daylight=omega*sat(f(0.5)-f(0.5)*n.y)*phase;
+        let irradiance=fade(rgb(0.109,0.074,0.052),rgb(0.074,0.124,0.162),sat(f(0.51)+f(0.49)*n.y));
+        let sky=rgb(0.107,0.269,0.47)*daylight;
+        let contact=smooth(0.98,1.81,line)*smooth(-1.707,-1.34,p.y-floor);
+        let bounce_light=rgb(0.248,0.151,0.077)*(f(0.18)+f(0.36)*sat(n.y));
+        energy=energy+L::from(m.albedo)*(irradiance+sky+bounce_light)
+            *((f(0.16)+f(0.84)*m.nonmetal)*(f(0.68)+f(0.32)*contact));
+        let reflected=d-n*(f(2.)*n.dot(d));
+        let ambient=fade(rgb(0.046,0.025,0.016),rgb(0.169,0.197,0.201),sat(f(0.51)+f(0.49)*reflected.y));
+        energy=energy+ambient*L::from(m.f0)*(f(0.46)+f(0.22)*contact);
+        let shiny=((conductor|wood|dark)&rough.simd_lt(f(0.455)))|mat(BRASS);
+        if !bounce&&shiny.any() {
+            let mut pair=self.cabin.tree.trace(start.vec(),reflected.vec(),only(f(14.),shiny));
+            self.passengers.intersect(&mut pair,start.vec(),reflected.vec());
+            let mut echo=sky*1.62+irradiance*0.15;
+            let solid=pair.skin.simd_gt(f(0.));
+            if (solid&shiny).any(){
+                let q=start+reflected*pair.t;
+                echo=pick(solid,self.diffuse(&pair,q,reflected,width+f(0.013),light,true),echo);
+            }
+            let peak=high(echo.x,high(echo.y,echo.z));
+            echo=echo*(f(1.)/(f(1.)+peak*(f(0.39)+f(2.56)*rough)));
+            let cylinder=test(hit.kind,1)&hit.normal.y.abs().simd_lt(f(0.2));
+            let arc=only(width/(high(f(0.14),m.nv)*high(f(0.002),hit.extents.x)),cylinder);
+            echo=fade(ambient*0.82,echo,f(1.)/(f(1.)+sq(arc*f(28.))));
+            let v=f(1.)-m.nv;
+            energy=energy+fade(m.f0.into(),grey(1.),v*sq(sq(v)))*echo*only(f(1.)-rough,shiny);
+        }
+        if self.station!=0&&(person&line.simd_gt(f(3.74))).any(){
+            let mut out=self.platform(m,start,n,light);
+            if !bounce {out=out+rings*(self.lock.gate as f32);}
+            energy=fade(energy,out,only(smooth(3.74,4.52,line),person));
+        }
+        pick(mat(DISPLAY),readout,energy)
+    }
+}
+
+const STRAND:i32=0;
+const LINE:i32=1;
+const SHIELD:i32=2;
+const FRAME:i32=3;
+const CERAMIC:i32=4;
+const WIRE_COPPER:i32=5;
+const CAB:i32=6;
+const BEACON:i32=7;
+const FLANGE:i32=8;
+const SPINE:i32=9;
+
+#[derive(Clone,Copy)]
+struct Tube {
+    axis:D,nearest:D,begin:f32,end:f32,radius:f32,phase:f32,weight:f32,style:i32,bore:f32,
+}
+struct Contact {t:F,opacity:F,u:F,style:F,range:F,beam:F,n:L}
+impl Contact {
+    fn new(depth:F)->Self {
+        Self{t:depth*f(1e6),opacity:f(0.),u:f(0.),style:f(0.),range:f(0.),beam:f(0.),n:grey(0.)}
+    }
+}
+fn inverse(y:F,eps:f32)->F {
+    f(1.)/y.abs().simd_gt(f(eps)).select(y,y.simd_lt(f(0.)).select(f(-eps),f(eps)))
+}
+impl Tube {
+    fn trace(&self,d:L,width:F,hit:&mut Contact,origin:Option<L>,valid:F,shadow:bool) {
+        let u=self.axis.single();
+        let mut r=self.nearest.single();
+        let mut delta=f(0.);
+        if let Some(q)=origin {delta=u.dot(q);r=r-q+u*delta;}
+        let y=u.dot(d);
+        let c=d.cross(u);
+        let h=f(1.)/root(high(f(1e-16),c.dot(c)));
+        let at=r.dot(d)*h*h;
+        let q=r.dot(c)*h;
+        let span=root(f(self.radius*self.radius)-sq(q))*h;
+        let inv=inverse(y,1e-10);
+        let a=inv*(f(self.begin)-delta);
+        let b=inv*(f(self.end)-delta);
+        let left=low(a,b);let right=high(a,b);
+        let near=high(left,at-span);let far=low(right,at+span);
+        let front=near.simd_gt(f(TINY as f32));
+        let mut t=front.select(near,far);
+        let mut choose=valid.simd_gt(f(0.))&t.simd_gt(f(TINY as f32))&t.simd_lt(hit.t)&
+                       (far-near).simd_gt(f(-1e-3));
+        let mut sleeve=M::splat(false);
+        if self.bore>0.&&choose.any() {
+            let gap=root(f(self.bore*self.bore)-sq(q))*h;
+            let l=low(far,at-gap);let r=high(near,at+gap);
+            let first=l.simd_gt(f(TINY as f32))&l.simd_gt(near);
+            let start=first.select(near,r);let end=first.select(l,far);
+            let cut=start.simd_gt(f(TINY as f32)).select(start,end);
+            let inside=q.abs().simd_lt(f(self.bore));
+            sleeve=inside&(cut-t).abs().simd_gt(f(0.00001));
+            t=inside.select(cut,t);
+            choose&=q.abs().simd_gt(f(self.bore))|
+                 (end.simd_gt(start)&t.simd_gt(f(TINY as f32))&t.simd_lt(hit.t));
+        }
+        if !choose.any(){return;}
+        let physical=high(f(0.00008),width*high(f(0.),t));
+        let alpha=low(sat((f(self.radius)-q.abs())/physical+f(0.5)),sat(f(2.*self.radius)/physical))*f(self.weight);
+        choose&=alpha.simd_gt(f(0.00001));
+        if !choose.any(){return;}
+        if shadow {hit.opacity=high(hit.opacity,only(alpha,choose));return;}
+        let c0=(low(f(self.radius),q+f(0.5)*physical)+high(f(-self.radius),q-f(0.5)*physical))*f(0.5/self.radius);
+        let c0=low(f(1.),high(f(-1.),c0));
+        let mut n=c*(-h*c0)+c.cross(u)*(front.select(h,-h)*root(f(1.)-sq(c0)));
+        let cap=(left.simd_gt(at-span)&front)|((at+span).simd_gt(right)&near.simd_lt(f(TINY as f32)));
+        n=pick(cap,u*y.simd_gt(f(0.)).select(f(-1.),f(1.))*front.select(f(1.),f(-1.)),n);
+        if self.bore>0. {
+            let bore=((d-u*y)*t-r).norm();
+            n=pick(sleeve,bore*bore.dot(d).simd_gt(f(0.)).select(f(-1.),f(1.)),n);
+        }
+        hit.n=pick(choose,n,hit.n);
+        hit.opacity=choose.select(alpha,hit.opacity);
+        hit.t=choose.select(t,hit.t);
+        hit.u=choose.select(t*y+(delta+f(self.phase)),hit.u);
+        hit.style=choose.select(f(self.style as f32),hit.style);
+        hit.range=choose.select(physical,hit.range);
+        hit.beam=choose.select(f(self.radius),hit.beam);
+    }
+}
+
+fn bounce(n:L,d:L,source:L,base:L,rough:F,glossy:F,power:F,tint:L)->L {
+    let incidence=sat(n.dot(source));let mu=sat(-n.dot(d));
+    let b=source-d;
+    let h=b*(f(1.)/root(high(f(1e-10),b.dot(b))));
+    let a=sq(rough);let k=sq(rough+f(1.))*f(0.125);
+    let dist=sq(a)/sq(f(1.)+(sq(a)-f(1.))*sq(sat(n.dot(h))));
+    let denom=(mu*(f(1.)-k)+k)*(incidence*(f(1.)-k)+k);
+    let v=f(1.)-sat(h.dot(source));
+    let f0=f(0.042)+glossy*f(0.31);
+    let fresnel=f0+(f(1.)-f0)*sq(sq(v))*v;
+    tint*(incidence*power)*(base*(f(1.)-glossy*f(0.64))+grey(1.)*(dist*fresnel*(f(0.25)/denom)))
+}
+impl Contact {
+    fn shade(&self,d:L,light:Light,echo:L,reflected:F)->L {
+        let n=self.n;let mu=sat(-n.dot(d));let s=self.u;
+        let w=self.range/high(f(0.10),mu);
+        let seam=stripes(s,12.,0.016,w);
+        let rib=stripes(s,1.5,0.087,w);
+        let rim=stripes(s,48.,0.065,w);
+        let ochre=stripes(s+f(41.8),384.,0.052,w);
+        let warning=stripes(s,12.,0.45,w);
+        let edge=smooth(0.74,0.91,n.x.abs());
+        let glazing=(f(1.)-rim)*(f(1.)-rib*f(0.95))*(f(1.)-seam);
+        let is=|style|test(self.style,style);
+        let screened=only(glazing*sat((f(1.)-edge)*f(1.17)),is(SHIELD));
+        let cab=only(stripes(s,6.,0.47,w)*(f(1.)-edge)*(f(1.)-rib),is(CAB));
+        let polish=sat(screened+cab);
+        let along=stripes(s+f(0.15),1.5,0.024,w);
+        let tracks=stripes(s+f(1.48),12.,0.032,w);
+        let bands=stripes(s+f(0.12),6.,0.22,w);
+        let mut metal=fade(rgb(0.075,0.098,0.117),rgb(0.52,0.526,0.492),
+            f(0.108)+f(0.52)*rim+f(0.11)*rib+f(0.258)*bands);
+        metal=pick(is(SPINE),rgb(0.135,0.163,0.25),metal);
+        metal=pick(is(LINE),rgb(0.07,0.096,0.11),metal);
+        metal=pick(is(STRAND),rgb(0.038,0.050,0.059),metal);
+        let ceramic=fade(rgb(0.53,0.52,0.47),rgb(0.29,0.30,0.29),bands)*(f(1.)-f(0.55)*rib);
+        metal=pick(is(CERAMIC)|is(CAB),ceramic,metal);
+        metal=fade(metal,rgb(0.67,0.152,0.032),ochre*(f(0.55)+warning*f(0.45)));
+        metal=pick(is(WIRE_COPPER),rgb(0.51,0.126,0.042),metal);
+        metal=pick(is(FLANGE),rgb(0.185,0.232,0.25),metal);
+        metal=fade(metal,rgb(0.014,0.039,0.05),polish);
+        metal=metal*(f(1.)-f(0.67)*seam-f(0.25)*along)*(f(1.)-f(0.73)*tracks);
+        let micro=sat(stripes(s+f(0.1),1.5,0.16,w)-f(0.16));
+        metal=metal*(f(1.)-f(0.34)*micro);
+        let rough=low(f(0.68),f(0.36)-f(0.2)*polish+f(0.12)*rim+sat(w*f(0.29))*f(0.16));
+        let conductive=f(0.48)+f(0.31)*polish;
+        let mut signal=bounce(n,d,light.lamps.key,metal,rough,conductive,light.key,rgb(1.,0.944,0.843));
+        signal=signal+bounce(n,d,light.lamps.fill,metal,rough,conductive,light.fill*f(0.112),rgb(1.33,0.863,0.527));
+        let grazing=sq(f(1.)-mu);
+        let moonview=sat(f(0.5)+f(0.5)*n.y);
+        let omega=sq(f(MOON as f32)/high(f(MOON as f32),f((RANGE-SEA) as f32)-light.height));
+        let surround=rgb(0.027,0.055,0.093)*(f(1.02)-moonview)+rgb(0.22,0.18,0.15)*(omega*moonview);
+        let spec=f(0.072)+grazing*f(0.59)+f(0.11)*polish;
+        signal=signal+metal*(surround+rgb(0.009,0.013,0.02))+fade(surround*grazing,echo,sat(reflected))*(spec*conductive);
+        let wrap=sq(sat(f(0.66)-f(0.28)*n.y-f(0.19)*n.z));
+        signal=signal+metal*rgb(0.096,0.194,0.31)*(wrap*stripes(s+f(2.),48.,0.295,w));
+        let guide=stripes(s,48.,0.035,w);
+        let joint=stripes(s,384.,0.042,w);
+        let lit=is(BEACON).select(f(0.96),only(f(0.58)*guide,is(LINE)));
+        signal=signal+rgb(0.19,0.8,1.15)*(lit*(f(1.)-joint))+rgb(1.7,0.28,0.06)*(joint*lit);
+        signal=signal+rgb(1.04,0.618,0.284)*(cab*f(0.74));
+        signal=signal+rgb(0.087,0.304,0.534)*(screened*(f(0.019)+f(0.075)*edge));
+        signal.sqrt()
+    }
+}
+
+fn wrap_phase(distance:f64)->f32 {
+    (distance-384.*(distance/384.).round_ties_even()) as f32
+}
+
+impl Room {
+    // All depth comparisons happen in camera metres. The surrounding
+    // scene holds megametres and is left intact in the clear panes.
+    fn draw(&self,d:L,width:F,light:Light,color:&mut L,depth:&mut F,prior:Option<&Surface>) {
+        let eye=self.eye.single();
+        let fallback;
+        let h=if let Some(value)=prior {value} else {
+            fallback=self.first(eye,d,*depth);
+            &fallback
+        };
+        let face=eye+d*h.t;
+        let visible=h.skin.simd_gt(f(0.))&h.t.simd_lt(*depth*f(1e6));
+        if visible.any() {
+            let flux=self.diffuse(h,face,d,width*h.t,light,false);
+            *color=pick(visible,ship::display(flux.vec()).into(),*color);
+            *depth=visible.select(h.t*f(1e-6),*depth);
+        }
+        if self.landing {return;}
+        let den=high(f(1e-8),sq(d.x)+sq(d.z));
+        let a=eye.x*d.x+eye.z*d.z;
+        let offset=sq(eye.x)+sq(eye.z)-f((RADIUS*RADIUS) as f32);
+        let disc=a*a-den*offset;
+        let t=(offset.simd_lt(f(0.)).select(f(1.),f(-1.))*root(disc)-a)/den;
+        let z=eye.y+d.y*t;
+        let row=z.simd_lt(f(-1.88)).select(z+f(PITCH as f32),z);
+        let mut pane=t.simd_gt(f(0.008))&t.simd_lt(*depth*f(1e6))&
+                     row.simd_gt(f(-0.995))&row.simd_lt(f(1.864))&disc.simd_gt(f(0.));
+        if self.lock.gate>0. {
+            let across=((eye.x+d.x*t)*f(0.92387953)-(eye.z+d.z*t)*f(0.38268343)).abs();
+            pane &= across.simd_gt(f((0.691*self.lock.gate) as f32))|row.simd_gt(f(0.781));
+        }
+        if !pane.any() {return;}
+        let glass=eye+d*only(t,pane);
+        let n=l(glass.x,f(0.),glass.z).norm()*offset.simd_lt(f(0.)).select(f(-1.),f(1.));
+        let ray=d-n*(f(2.)*n.dot(d));
+        let from=glass+n*0.002;
+        let mut hit=self.cabin.mirrors.cast(&self.cabin.tree,from,ray,only(f(13.),pane));
+        self.passengers.intersect(&mut hit,from.vec(),ray.vec());
+        let mut reflection=grey(0.);
+        if (pane&hit.skin.simd_gt(f(0.))).any() {
+            let p=from+ray*hit.t;
+            let flux=self.diffuse(&hit,p,ray,width*(t+hit.t),light,true);
+            reflection=pick(hit.skin.simd_gt(f(0.)),flux,reflection);
+        }
+        let cosine=f(1.)-sat(-n.dot(d));
+        let fresnel=f(0.009)+f(0.991)*(sq(sq(cosine))*cosine);
+        let view=(*color)*(*color)*rgb(0.925,0.962,0.97);
+        *color=pick(pane,fade(view,reflection,fresnel).sqrt(),*color);
+    }
+}
+
+impl D {
+    fn lo(self,b:D)->D {p(self.x.min(b.x),self.y.min(b.y),self.z.min(b.z))}
+    fn hi(self,b:D)->D {p(self.x.max(b.x),self.y.max(b.y),self.z.max(b.z))}
+    fn channel(self,k:usize)->f64 {if k==0 {self.x}else if k==1 {self.y}else{self.z}}
+}
+#[derive(Clone,Copy)]
+struct Extent {lo:D,hi:D,id:usize}
+struct Branch {lo:D,hi:D,from:usize,to:usize,next:usize}
+#[derive(Default)]
+struct Spatial {objects:Vec<Extent>,branches:Vec<Branch>}
+
+impl Spatial {
+    fn include(&mut self,id:usize,a:D,b:D,r:f64) {
+        let w=r+0.015;
+        let edge=p(w,w,w);
+        self.objects.push(Extent{lo:a.lo(b)-edge,hi:a.hi(b)+edge,id});
+    }
+    // Preserve the leaf order on a median partition. Shadow stop tests
+    // are packet-wide and can distinguish nearly coincident blockers.
+    fn arrange(objects:&mut [Extent],k:usize) {
+        let less=|a:Extent,b:Extent| {
+            let u=(a.lo+a.hi).channel(k);
+            let v=(b.lo+b.hi).channel(k);
+            u<v || (u==v&&a.id<b.id)
+        };
+        let (mut first,mut end)=(0,objects.len());
+        let target=end/2;
+        let mut depth=2*(usize::BITS-1-end.leading_zeros());
+        while end-first>3 {
+            if depth==0 {
+                let size=target-first+1;
+                let heap=&mut objects[first..end];
+                let sift=|items:&mut [Extent],mut slot:usize| {
+                    let value=items[slot];
+                    while 2*slot+1<size {
+                        let mut child=2*slot+1;
+                        if child+1<size&&less(items[child],items[child+1]) {child+=1;}
+                        if !less(value,items[child]) {break;}
+                        items[slot]=items[child];
+                        slot=child;
+                    }
+                    items[slot]=value;
+                };
+                for i in (0..size/2).rev() {sift(heap,i);}
+                for i in size..heap.len() {
+                    if less(heap[i],heap[0]) {heap.swap(i,0);sift(heap,0);}
+                }
+                heap.swap(0,size-1);
+                return;
+            }
+            depth-=1;
+            let (a,b,c)=(first+1,(first+end)/2,end-1);
+            let choose=if less(objects[a],objects[b]) {
+                if less(objects[b],objects[c]) {b}
+                else if less(objects[a],objects[c]) {c}else{a}
+            } else if less(objects[a],objects[c]) {a}
+              else if less(objects[b],objects[c]) {c}else{b};
+            objects.swap(first,choose);
+            let pivot=objects[first];
+            let (mut left,mut right)=(first+1,end);
+            loop {
+                while less(objects[left],pivot) {left+=1;}
+                right-=1;
+                while less(pivot,objects[right]) {right-=1;}
+                if left>=right {break;}
+                objects.swap(left,right);
+                left+=1;
+            }
+            if left<=target {first=left;}else{end=left;}
+        }
+        for i in first+1..end {
+            let mut j=i;
+            while j>first&&less(objects[j],objects[j-1]) {objects.swap(j,j-1);j-=1;}
+        }
+    }
+    fn split(&mut self,from:usize,to:usize) {
+        let Extent{mut lo,mut hi,..}=self.objects[from];
+        for e in &self.objects[from+1..to] {lo=lo.lo(e.lo);hi=hi.hi(e.hi);}
+        let id=self.branches.len();
+        self.branches.push(Branch{lo,hi,from,to,next:0});
+        if to-from>5 {
+            let v=hi-lo;
+            let k=if v.z>v.x.max(v.y) {2}else if v.x>v.y {0}else{1};
+            let mid=(from+to)/2;
+            Self::arrange(&mut self.objects[from..to],k);
+            self.branches[id].to=from;
+            self.split(from,mid);
+            self.split(mid,to);
+        }
+        self.branches[id].next=self.branches.len();
+    }
+    fn build(&mut self) {
+        let n=self.objects.len();
+        if n>0 {self.branches.reserve(n);self.split(0,n);}
+    }
+    fn cast(&self,tubes:&[Tube],p:L,d:L,width:F,best:&mut Contact,eligible:F,shadow:bool) {
+        let inv=l(inverse(d.x,1e-9),inverse(d.y,1e-9),inverse(d.z,1e-9));
+        let mut i=0;
+        while i<self.branches.len() {
+            let node=&self.branches[i];
+            let a=(node.lo.single()-p)*inv;
+            let b=(node.hi.single()-p)*inv;
+            let near=high(low(a.x,b.x),high(low(a.y,b.y),low(a.z,b.z)));
+            let far=low(high(a.x,b.x),low(high(a.y,b.y),high(a.z,b.z)));
+            let mut live=high(f(0.002),near).simd_lt(low(best.t,far))&eligible.simd_gt(f(0.));
+            if shadow {live &= best.opacity.simd_lt(f(0.995));}
+            if !live.any() {i=node.next;continue;}
+            for item in &self.objects[node.from..node.to] {
+                tubes[item.id].trace(d,width,best,Some(p),eligible,shadow);
+            }
+            i+=1;
+        }
+    }
+    fn disk(&self,tubes:&[Tube],p:L,n:L,mut light:Light,weight:F)->Light {
+        let shadow=|dir:L,power:F,cone:f32| {
+            let on=only(weight,n.dot(dir).simd_gt(f(0.002))&power.simd_gt(f(0.)));
+            if !on.simd_gt(f(0.)).any() {return power;}
+            let mut h=Contact::new(f(0.00026));
+            self.cast(tubes,p,dir,f(cone),&mut h,on,true);
+            power*(f(1.)-weight*h.opacity)
+        };
+        light.key=shadow(light.lamps.key,light.key,0.011);
+        light.fill=shadow(light.lamps.fill,light.fill,0.0058);
+        light
+    }
+}
+
+struct Span {a:D,b:D,radius:f64,style:i32,origin:f64,weight:f64,bore:f64}
+fn span(a:D,b:D,radius:f64,style:i32)->Span {
+    Span{a,b,radius,style,origin:0.,weight:1.,bore:0.}
+}
+impl Span {
+    fn gain(mut self,weight:f64)->Self {self.weight=weight;self}
+    fn core(mut self,bore:f64)->Self {self.bore=bore;self}
+    fn offset(mut self,origin:f64)->Self {self.origin=origin;self}
+    fn segment(&self,lens:Lens)->Option<(Tube,Option<Rect>,bool)> {
+        let a=self.a-lens.eye;
+        let b=self.b-lens.eye;
+        let r=b-a;
+        let len=r.len();
+        if !(len>1e-6&&self.radius>0.&&self.weight>1e-4) {return None;}
+        let axis=r*(1./len);
+        let h=a.dot(axis);
+        let nearest=a-axis*h;
+        let front=0f64.max(h).max(-h-len);
+        let away=(nearest.dot(nearest)+front*front).sqrt();
+        let pixels=2.*self.radius*lens.zoom/away.max(0.01);
+        if pixels<0.00015 {return None;}
+        let weight=self.weight*((pixels-0.00015)/0.00085).clamp(0.,1.);
+        let tiles=lens.bounds(a,b,self.radius);
+        let casts=away<6300.;
+        if tiles.is_none()&&!casts {return None;}
+        let pipe=Tube{axis,nearest,begin:h as f32,end:(h+len) as f32,radius:self.radius as f32,
+            phase:wrap_phase(self.origin-h),weight:weight as f32,style:self.style,bore:self.bore as f32};
+        Some((pipe,tiles,casts))
+    }
+}
+impl Rect {
+    fn extend(&mut self,other:Rect) {
+        self.left=self.left.min(other.left);self.right=self.right.max(other.right);
+        self.top=self.top.min(other.top);self.bottom=self.bottom.max(other.bottom);
+    }
+    fn cover(&self,nx:i32,tiles:&mut [Vec<u32>],object:usize) {
+        for j in self.top..=self.bottom {for i in self.left..=self.right {
+            tiles[(j*nx+i) as usize].push(object as u32);
+        }}
+    }
+}
+
+struct Dock {eye:D,rect:Rect,site:usize,weight:f32,people:[Option<usize>;2]}
+
+pub struct Frame {
+    lens:Lens,line:Line,lamps:Lamps,
+    swept:f64,lug_weight:f64,seated:D,direction:i32,
+    tubes:Vec<Tube>,spatial:Spatial,table:Vec<Vec<u32>>,
+    bands:Vec<Band>,cells:Vec<Vec<u32>>,film:Film,
+    docks:Vec<Dock>,stops:Vec<Vec<u32>>,
+    rooms:Vec<Room>,occupied:i32,manifest:u32,projection:Option<Projection>,isolated:bool,
+}
+
+impl Frame {
+    /// Build a separate immutable receiver for a 736-byte camera packet.
+    /// The caller can share it between the frame's rendering workers.
+    pub fn new(camera:&[u8])->Option<Self> {
+        Self::from_history(camera,transit::cable()?).filter(Self::visible)
+    }
+
+    /// Ephemeris variant. The supplied vectors are world-frame unit
+    /// directions, measured before transformation to the cable chart.
+    pub fn new_lit(camera:&[u8],key:[f32;3],amber:[f32;3])->Option<Self> {
+        let basis=|v:[f32;3]|rgb(v[0],v[1],v[2]).frame();
+        let lamps=Lamps{key:basis(key),fill:basis(amber)};
+        Self::prepare(camera,transit::cable()?,lamps).filter(Self::visible)
+    }
+
+    pub fn from_history(camera:&[u8],history:&[Cable])->Option<Self> {
+        Self::prepare(camera,history,Lamps::new())
+    }
+
+    fn prepare(camera:&[u8],history:&[Cable],lamps:Lamps)->Option<Self> {
+        let lens=Lens::read(camera)?;
+        let line=Line::sample(lens.when,history)?;
+        let tiles=(lens.nx*((lens.h+CH-1)/CH)) as usize;
+        let mut frame=Self{lens,line,lamps,
+            swept:0.,lug_weight:1.,seated:p(0.,0.,0.),direction:0,
+            tubes:Vec::with_capacity(2048),spatial:Spatial::default(),table:vec![Vec::new();tiles],
+            bands:Vec::new(),cells:Vec::new(),film:Film::new(tiles),
+            docks:Vec::new(),stops:Vec::new(),
+            rooms:Vec::new(),occupied:-1,manifest:0,projection:None,isolated:false};
+        for id in 0..12 {
+            let (at,ride)=frame.line.car(id);
+            let q=lens.eye-at;
+            if q.x*q.x+q.z*q.z>12.97||q.y< -5.7||q.y>1.8 {continue;}
+            frame.seated=q;
+            frame.direction=if track(id,frame.line.clock)>0. {1}else{-1};
+            frame.swept=ride.v.abs()*(40./120.);
+            frame.lug_weight=1.-ease((frame.swept-2.)/23.);
+            break;
+        }
+        frame.supports();
+        frame.anchor(false);
+        frame.anchor(true);
+        frame.dock(frame.line.axis(55.),1);
+        frame.dock(frame.line.axis(SPAN-55.),2);
+        frame.hoops();
+        frame.cabins(camera);
+        if frame.occupied>=0 {
+            let room=&mut frame.rooms[frame.occupied as usize];
+            room.indexed=true;
+            frame.projection=Some(Projection::new(lens,room));
+            frame.isolated=(0..lens.others).all(|i|{
+                if frame.manifest&(1<<i)!=0 {return true;}
+                if index(camera,708)== -2 {return false;}
+                let at=68+40*i;
+                let mut delta=triple(camera,at);
+                if index(camera,at+36)&(1<<30)==0 {delta=delta-triple(camera,16);}
+                delta.dot(delta)>128e-6*128e-6
+            });
+        }
+        if !frame.bands.is_empty() {
+            frame.cells.resize_with(tiles,Vec::new);
+            for (id,b) in frame.bands.iter().enumerate() {b.rect.cover(lens.nx,&mut frame.cells,id);}
+        }
+        if frame.docks.len()>12 {
+            frame.stops.resize_with(tiles,Vec::new);
+            for (id,dock) in frame.docks.iter().enumerate() {dock.rect.cover(lens.nx,&mut frame.stops,id);}
+        }
+        frame.spatial.build();
+        Some(frame)
+    }
+    fn visible(&self)->bool {
+        self.manifest!=0||!self.bands.is_empty()||!self.tubes.is_empty()||self.film.active
+            ||!self.rooms.is_empty()||!self.docks.is_empty()
+    }
+    /// Compact only the peer list seen by other scene layers. The original
+    /// request still carries the full scene time and viewpoint.
+    pub fn offboard(&self,cam:&mut [u8]) {
+        if self.manifest==0||cam.len()<736||index(cam,64) as usize!=self.lens.others {return;}
+        let mut count=0usize;
+        for i in 0..self.lens.others {
+            if self.manifest&(1<<i)!=0 {continue;}
+            cam.copy_within(68+40*i..108+40*i,68+40*count);
+            count+=1;
+        }
+        cam[64..68].copy_from_slice(&(count as i32).to_le_bytes());
+        if self.lens.others==16 {cam[668..708].fill(0);}
+    }
+    pub fn occupied(&self)->bool {self.occupied>=0}
+    pub fn isolated(&self)->bool {self.isolated}
+    pub fn in_vacuum(&self)->bool {self.lens.eye.y>256000.&&self.lens.eye.y<SPAN-64000.}
+    pub fn live_passage(&self)->bool {
+        if self.occupied() {return true;}
+        let eye=self.lens.eye;
+        if eye.y< -4096.||eye.y>SPAN+4096. {return false;}
+        if eye.x*eye.x+eye.z*eye.z<=4096.*4096. {return true;}
+        let delta=eye-self.line.axis(eye.y.clamp(0.,SPAN));
+        delta.dot(delta)<=512.*512.
+    }
+    fn add(&mut self,part:Span) {
+        if let Some((tube,rect,casts))=part.segment(self.lens) {
+            let id=self.tubes.len();
+            self.tubes.push(tube);
+            if casts {self.spatial.include(id,part.a-self.lens.eye,part.b-self.lens.eye,part.radius);}
+            if let Some(tiles)=rect {tiles.cover(self.lens.nx,&mut self.table,id);}
+        }
+    }
+    fn dock(&mut self,center:D,site:usize) {
+        let eye=self.lens.eye-center;
+        let scale=if site>0 {126.*0.39}else{68.*0.071};
+        let ratio=2.-eye.len()/self.lens.zoom/scale;
+        if ratio<=0. {return;}
+        let (lo,hi)=match site {1=>(-51.,66.),2=>(-66.,51.),_=>(-19.5,17.)};
+        if let Some(rect)=self.lens.bounds(p(0.,lo,0.)-eye,p(0.,hi,0.)-eye,48.) {
+            let weight=(ease(ratio)*if site>0 {1.}else{self.lug_weight}) as f32;
+            self.docks.push(Dock{eye,rect,site,weight,people:[None;2]});
+        }
+    }
+    fn attach(&mut self,site:usize,x:f32) {
+        let id=self.rooms.len()-1;
+        let room=&mut self.rooms[id];
+        room.station=site;
+        room.shift=x;
+        for dock in &mut self.docks {
+            if dock.site==site {dock.people[room.landing as usize]=Some(id);}
+        }
+    }
+    fn cabins(&mut self,c:&[u8]) {
+        let lens=self.lens;
+        let time=self.line.clock;
+        for id in 0..12 {
+            let (car,ride)=self.line.car(id);
+            let base=self.line.axis(ride.s.clamp(55.,SPAN-55.));
+            let detail=ease((6.4-(car-lens.eye).len()/lens.zoom)/5.1) as f32;
+            let lock=Release::at(id as u32,time);
+            let (riders,radius)=lens.passengers(c,id,car,lock,detail,&mut self.manifest);
+            if detail>0. {
+                if let Some(rect)=lens.bounds(car-lens.eye+p(0.,LOW,0.),car-lens.eye+p(0.,HIGH,0.),radius) {
+                    let room=Room::new(id,time,&riders,lens.eye-car,rect,detail,false);
+                    if room.inside(){self.occupied=self.rooms.len() as i32;}
+                    self.rooms.push(room);
+                    if lock.plate>0. {
+                        self.attach(if ride.s<SPAN*0.5 {1}else{2},(car.x-base.x) as f32);
+                    }
+                }
+            }else{
+                self.add(span(car+p(0.,LOW,0.),car+p(0.,HIGH,0.),RADIUS,CAB));
+            }
+            self.carriage(car);
+        }
+        for site in [1,2] {
+            let berth=self.line.axis(if site==1 {55.}else{SPAN-55.});
+            let mut visitors=Vec::new();
+            let mut rect=Rect{left:lens.nx,right:-1,top:(lens.h+CH-1)/CH,bottom:-1};
+            for i in 0..lens.others {
+                let at=68+40*i;
+                let id=index(c,at+36) as u32;
+                if self.manifest&(1<<i)!=0||id&(1<<30)==0||id&(1<<28)==0 {continue;}
+                let up=triple(c,at+24);
+                let free=(4.0..=5.0).contains(&up.x);
+                if !free&&(up.x> -65548.||up.x<= -65549.) {continue;}
+                let point=lens.eye+triple(c,at).basis()*1e6;
+                let q=point-berth;
+                let (x,z,dy)=if free {(15.7,6.9,1.81)}else{(14.7,5.9,0.095)};
+                if (free&&q.z.abs()<4.03)||q.x.abs()>x||q.z.abs()>z||
+                    q.y.abs().min((q.y+PITCH).abs())>dy {continue;}
+                self.manifest|=1<<i;
+                let dir=triple(c,at+12).basis();
+                let floor=if free {q.y}else if q.y< -2. {-PITCH}else{0.};
+                let face=if up.y>0.02 {up.z}else{dir.x.atan2(dir.z)};
+                let phase=if free {up.x as f32-4.}else{deckguide::passenger_phase(id,up.x as f32,65548)};
+                visitors.push(Rider{token:id&65535,feet:p(q.x,floor-1.61,q.z),face,
+                    speed:up.y as f32,phase,sharing:0.});
+                if let Some(r)=lens.bounds(point-lens.eye+p(0.,-1.62,0.),point-lens.eye+p(0.,0.57,0.),0.76) {
+                    rect.extend(r);
+                }
+            }
+            if rect.right>=rect.left {
+                self.rooms.push(Room::new(0,time,&visitors,lens.eye-berth,rect,1.,true));
+                self.attach(site,0.);
+            }
+        }
+    }
+    fn carriage(&mut self,car:D) {
+        let mut tube=|begin:f64,length:f64,r:f64,style:i32,x:f64,z:f64| {
+            let a=car+p(x,begin,z);
+            let b=a+p(0.,length,0.);
+            if x==0.&&z==0. {
+                if begin<LOW {self.add(span(a,a+p(0.,length.min(LOW-begin),0.),r,style));}
+                if begin+length>HIGH {
+                    self.add(span(b-p(0.,length.min(begin+length-HIGH),0.),b,r,style).offset(0f64.max(HIGH-begin)));
+                }
+            }else{self.add(span(a,b,r,style));}
+        };
+        tube(-49.,98.,2.93,FRAME,0.,0.);
+        tube(-48.,12.,3.7,FLANGE,0.,0.);
+        for j in 0..5 {
+            let t= -36.+j as f64*14.;
+            tube(t,13.,4.18,if j==0 {WIRE_COPPER}else{CAB},0.,0.);
+            tube(t+12.6,0.8,4.27,FLANGE,0.,0.);
+            tube(t+0.41,0.22,4.24,BEACON,0.,0.);
+        }
+        tube(34.,7.,3.94,CERAMIC,0.,0.);
+        tube(41.,5.,3.68,CERAMIC,0.,0.);
+        tube(46.,4.,3.24,FRAME,0.,0.);
+        for s in [-1.,1.] {
+            tube(-46.,90.,0.38,FLANGE,s*4.,0.);
+            tube(-43.,85.,0.22,WIRE_COPPER,0.,s*4.18);
+            tube(-49.,1.,0.43,BEACON,s*3.35,0.);
+        }
+    }
+}
+
+struct Ribbon {shift:D,radius:f64,style:i32}
+struct Cut {l:f64,r:f64,z:f64,style:i32}
+const FILM_PIXELS:usize=(CW*CH) as usize;
+struct FilmTile {data:[[f32;FILM_PIXELS];5]}
+struct Film {tiles:Vec<Option<Box<FilmTile>>>,active:bool}
+
+impl FilmTile {
+    fn add(&mut self,at:usize,weight:f64,distance:f64,c:D) {
+        let w=weight as f32;
+        self.data[0][at]+=c.x as f32*w;
+        self.data[1][at]+=c.y as f32*w;
+        self.data[2][at]+=c.z as f32*w;
+        self.data[3][at]+=w;
+        self.data[4][at]+=w*(distance*1e-6) as f32;
+    }
+    fn draw(&self,i:usize,color:&mut L,depth:&mut F) {
+        let load=|k:usize|F::from_slice(&self.data[k][i..i+16]);
+        let alpha=load(3);
+        let z=load(4)/high(alpha,f(1e-18));
+        let see=alpha.simd_gt(f(0.))&z.simd_lt(*depth);
+        if !see.any() {return;}
+        let energy=l(load(0),load(1),load(2));
+        let merged=(*color)*(*color)*high(f(0.),f(1.)-alpha)+energy*(f(1.)/high(f(1.),alpha));
+        *color=pick(see,merged.sqrt(),*color);
+        *depth=(see&alpha.simd_gt(f(0.5))).select(z,*depth);
+    }
+}
+impl Film {
+    fn new(total:usize)->Self {
+        Self{tiles:std::iter::repeat_with(||None).take(total).collect(),active:false}
+    }
+    fn draw(&self,tile:usize,x:i32,y:i32,color:&mut L,depth:&mut F) {
+        if let Some(ref block)=self.tiles[tile] {
+            block.draw(((y%CH)*CW+x%CW) as usize,color,depth);
+        }
+    }
+    fn ramp(mut a:f64,mut b:f64)->f64 {
+        if b<a {core::mem::swap(&mut a,&mut b);}
+        if a>=1. {return 1.;}
+        if b<=0. {return 0.;}
+        if a>=0.&&b<=1. {return 0.5*(a+b);}
+        let l=a.max(0.);
+        let h=b.min(1.);
+        (0.5*(h-l)*(h+l)+(b-1.).max(0.))/(b-a)
+    }
+    // Integrate the projected ribbon's exact overlap with each pixel.
+    fn record(&mut self,lens:Lens,a:D,b:D,normal:D,mut lo:f64,mut hi:f64,c:D,weight:f64) {
+        let mut p=lens.project(a);
+        let mut q=lens.project(b);
+        let mut n=lens.project(normal);
+        if p.z.max(q.z)<TINY {return;}
+        if p.z<TINY {p=p+(q-p)*((TINY-p.z)/(q.z-p.z));}
+        if q.z<TINY {q=q+(p-q)*((TINY-q.z)/(p.z-q.z));}
+        let zoom=lens.zoom;
+        let flip=(p.x*q.z-q.x*p.z).abs()<(p.y*q.z-q.y*p.z).abs();
+        let (w,h)=if flip {
+            core::mem::swap(&mut p.x,&mut p.y);
+            core::mem::swap(&mut q.x,&mut q.y);
+            core::mem::swap(&mut n.x,&mut n.y);
+            (lens.h as f64,lens.w as f64)
+        }else{(lens.w as f64,lens.h as f64)};
+        if p.x*q.z>q.x*p.z {core::mem::swap(&mut p,&mut q);}
+        let x0=0.5*w+zoom*p.x/p.z;
+        let x1=0.5*w+zoom*q.x/q.z;
+        if x0>=w||x1<=0.||x1-x0<=1e-11||n.y.abs()<1e-10 {return;}
+        let y0=0.5*h+zoom*p.y/p.z;
+        let y1=0.5*h+zoom*q.y/q.z;
+        let inv=1./(x1-x0);
+        if n.y<0. {core::mem::swap(&mut lo,&mut hi);}
+        let k=zoom/n.y;
+        let al=y0+lo*k/p.z;
+        let ah=y0+hi*k/p.z;
+        let bl=y1+lo*k/q.z;
+        let bh=y1+hi*k/q.z;
+        if al.min(bl)>=h||ah.max(bh)<=0. {return;}
+        for x in x0.max(0.) as i32..w.min(x1.ceil()) as i32 {
+            let l=(x as f64).max(x0);
+            let r=(x as f64+1.).min(x1);
+            let u=(l-x0)*inv;
+            let v=(r-x0)*inv;
+            let l0=al+(bl-al)*u;
+            let l1=al+(bl-al)*v;
+            let h0=ah+(bh-ah)*u;
+            let h1=ah+(bh-ah)*v;
+            let low=l0.min(l1);
+            let high=h0.max(h1);
+            if low>=h||high<=0. {continue;}
+            let m=0.5*(u+v);
+            let z=1./((1.-m)/p.z+m/q.z);
+            let sx=x as f64+0.5-0.5*w;
+            let sy=0.5*(low+high)-0.5*h;
+            let d=z*(1.+(sx*sx+sy*sy)/(zoom*zoom)).sqrt();
+            for y in low.max(0.) as i32..h.min(high.ceil()) as i32 {
+                let t=y as f64;
+                let coverage=(r-l)*(Self::ramp(h0-t,h1-t)-Self::ramp(l0-t,l1-t));
+                if coverage<=0. {continue;}
+                let (px,py)=if flip {(y,x)}else{(x,y)};
+                let id=(px/CW+lens.nx*(py/CH)) as usize;
+                let tile=self.tiles[id].get_or_insert_with(||Box::new(FilmTile{data:[[0.;FILM_PIXELS];5]}));
+                self.active=true;
+                tile.add(((py%CH)*CW+px%CW) as usize,coverage*weight,d,c);
+            }
+        }
+    }
+    fn resolve(&mut self,lens:Lens,lamps:Lamps,a:D,b:D,rails:&[Ribbon],weight:f64)->bool {
+        let u=(b-a)*(1./(b-a).len());
+        let v=a-u*a.dot(u);
+        if v.len()<64.||rails.len()>32 {return false;}
+        let v=v*(1./v.len());
+        let n=p(u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x);
+        let mut slices=Vec::with_capacity(rails.len());
+        let mut edges=Vec::with_capacity(2*rails.len());
+        for rail in rails {
+            let x=rail.shift.dot(n);
+            let l=x-rail.radius;
+            let r=x+rail.radius;
+            slices.push(Cut{l,r,z:rail.shift.dot(v),style:rail.style});
+            edges.push(l);edges.push(r);
+        }
+        edges.sort_unstable_by(f64::total_cmp);
+        let mid=(a+b)*0.5;
+        let dir=(mid*(1./mid.len())).single();
+        let light=lamps.at(f((mid.y+lens.eye.y) as f32));
+        let first=|index:usize| {
+            let mut lead:Option<usize>=None;
+            for (id,m) in slices.iter().enumerate() {
+                if m.l<=edges[index-1]&&m.r>=edges[index]&&lead.map_or(true,|j|m.z<slices[j].z) {
+                    lead=Some(id);
+                }
+            }
+            lead
+        };
+        let mut i=1;
+        while i<edges.len() {
+            let left=edges[i-1];
+            if edges[i]-left<1e-10 {i+=1;continue;}
+            let Some(j)=first(i) else{i+=1;continue;};
+            while i+1<edges.len()&&first(i+1)==Some(j) {i+=1;}
+            let right=edges[i];i+=1;
+            let q=&slices[j];
+            let s=(left+right-q.l-q.r)/(q.r-q.l);
+            let mut hit=Contact::new(f(0.));
+            hit.n=(n*s-v*0f64.max(1.-s*s).sqrt()).single();
+            hit.range=f(1920.);
+            hit.style=f(q.style as f32);
+            let out=hit.shade(dir,light,grey(0.),f(0.));
+            let out=out*out;
+            let energy=p(out.x[0] as f64,out.y[0] as f64,out.z[0] as f64);
+            self.record(lens,a,b,n,left,right,energy,weight);
+        }
+        true
+    }
+}
+impl Frame {
+    fn support(&mut self,a:D,b:D,rails:&[Ribbon]) {
+        if b.y<=a.y+0.00001 {return;}
+        let eye=self.lens.eye;
+        let delta=b-a;
+        let t=((eye-a).dot(delta)/delta.dot(delta)).clamp(0.,1.);
+        let distance=(a+delta*t-eye).len();
+        let mut blend=ease((distance/self.lens.zoom-1.6)/3.2);
+        if blend>0.&&!self.film.resolve(self.lens,self.lamps,a-eye,b-eye,rails,blend) {blend=0.;}
+        if blend<1. {
+            for m in rails {
+                self.add(span(a+m.shift,b+m.shift,m.radius,m.style).offset(a.y).gain(1.-blend));
+            }
+        }
+    }
+    fn supports(&mut self) {
+        let eye=self.lens.eye;
+        let mut rails=Vec::with_capacity(32);
+        for i in 1..=256 {
+            let a=if i==1 {self.line.axis(116.)}else{self.line.nodes[i-1]};
+            let b=if i==256 {self.line.axis(SPAN-116.)}else{self.line.nodes[i]};
+            let closest=b.y.min(a.y.max(eye.y));
+            let range=(self.line.axis(closest)-eye).len();
+            if range>6300.&&self.lens.bounds(a-eye,b-eye,24.).is_none() {continue;}
+            let taper=(self.line.area[i]/(8.*PI)).sqrt();
+            rails.clear();
+            let mut rail=|x,z,radius,style|rails.push(Ribbon{shift:p(x,0.,z),radius,style});
+            let atmosphere=b.y<218000.||a.y>SPAN-48000.;
+            for s in [-1.,1.] {
+                let x=9.4*s;
+                rail(x,0.,1.08,SPINE);
+                rail(x+5.33*s,0.,0.51,LINE);
+                rail(x-5.33*s,0.,0.44,FRAME);
+                for l in [-1.,1.] {
+                    rail(x,l*5.41,0.295,LINE);
+                    if atmosphere {
+                        rail(x,l*6.28,0.85,SHIELD);
+                        rail(x+6.17*s,l*0.47,0.61,CERAMIC);
+                    }
+                    rail(x+4.02*s,l*4.02,taper,STRAND);
+                    rail(x-4.02*s,l*4.02,taper,STRAND);
+                }
+            }
+            rail(-0.91,0.,0.47,WIRE_COPPER);
+            rail(0.91,0.,0.47,WIRE_COPPER);
+            let e=self.lens.zoom*5.;
+            if a.y<eye.y+e&&b.y>eye.y-e&&a.y<=b.y {
+                let start=self.line.axis((eye.y-e).clamp(a.y,b.y));
+                let stop=self.line.axis((eye.y+e).clamp(a.y,b.y));
+                self.support(a,start,&rails);self.support(start,stop,&rails);self.support(stop,b,&rails);
+            }else{self.support(a,b,&rails);}
+        }
+    }
+    fn anchor(&mut self,lunar:bool) {
+        let sign=if lunar {-1.}else{1.};
+        let at=self.line.axis(if lunar {SPAN-118.}else{118.});
+        let pos=|x,y,z|at+p(x,y*sign,z);
+        for s in [-1.,1.] {
+            let x=9.4*s;
+            for (a,b,r,style,bore) in [
+                (-2.71,1.04,6.79,FLANGE,4.71),(-2.81,-2.27,6.94,WIRE_COPPER,4.72),
+                (0.65,1.46,6.19,CERAMIC,4.72),(-0.86,-0.61,6.93,BEACON,6.72),
+                (-3.28,-1.92,1.093,FRAME,0.),(-3.58,-3.26,0.871,WIRE_COPPER,0.),
+                (-3.86,-3.56,0.469,CERAMIC,0.)] {
+                self.add(span(pos(x,a,0.),pos(x,b,0.),r,style).core(bore));
+            }
+            let foot=x-5.67*s;
+            self.add(span(pos(foot,-3.,0.),pos(0.91*s,-3.,0.),0.68,FRAME));
+            for z in [-1.,1.] {
+                self.add(span(pos(foot,-3.,0.),pos(foot,-1.19,6.12*z),0.462,FRAME));
+                self.add(span(pos(foot,-3.51,0.),pos(foot,-1.66,6.12*z),0.157,WIRE_COPPER));
+                self.add(span(pos(x,-3.,5.42*z),pos(x,-3.,6.51*z),0.52,FRAME));
+            }
+            self.add(span(pos(0.91*s,-3.67,0.),pos(0.91*s,1.07,0.),0.76,WIRE_COPPER));
+            self.add(span(pos(-15.,-0.45,6.12*s),pos(15.,-0.45,6.12*s),0.62,FRAME));
+        }
+    }
+}
+
+fn clamp_parts(k:i32,a:D,brace:D,top:D,range:f64,weight:f64,mut emit:impl FnMut(Span)) {
+    let gate=k%16==0;
+    let fade=|limit:f64|((limit-range)*3./limit).clamp(0.,1.);
+    let run=|p:D,q:D,r:f64,style:i32| span(a+p,a+q,r,style).gain(weight);
+    let stack=|x:f64,z:f64,y:f64,len:f64,r:f64,style:i32| {
+        let bore=if x.abs()==9.4&&z==0.&&r>5. {4.71}else{0.};
+        run(p(x,y,z),p(x,y+len,z),r,style).core(bore)
+    };
+    for z in [-5.82,5.82] {
+        emit(run(p(-15.,0.,z),p(15.,0.,z),0.37,FRAME));
+        if range<10. {
+            emit(run(p(-15.,-0.94,z),p(15.,-0.94,z),0.106,WIRE_COPPER).gain(weight*ease(fade(10.))));
+        }
+        for s in [-1.,1.] {
+            emit(run(p(0.,0.,z),brace+p(4.07*s,0.,0.),0.23,FRAME));
+            if range<6. {
+                emit(run(p(0.,-0.94,z),p(14.7*s,0.,z),0.075,LINE).gain(weight*ease(fade(6.))));
+            }
+        }
+    }
+    for s in [-1.,1.] {
+        let x=9.4*s;
+        emit(stack(x,0.,-1.23,2.1,5.83,FLANGE));
+        emit(stack(x,0.,-0.8,0.24,5.98,if k%4==0 {BEACON}else{WIRE_COPPER}));
+        emit(stack(x,0.,0.8,0.42,5.71,CERAMIC));
+        if range<11. {
+            let gain=weight*ease(fade(11.));
+            emit(run(p(x,0.,5.8),p(x,8.,5.4),0.27,WIRE_COPPER).gain(gain));
+            emit(run(p(x,0.,-5.8),p(x,8.,-5.4),0.27,WIRE_COPPER).gain(gain));
+            for dx in [3.6,-3.6] {for dz in [-4.4,4.4] {
+                emit(stack(x+dx,dz,-2.16,4.36,0.41,FRAME).gain(gain));
+            }}
+        }
+        if !gate {continue;}
+        emit(stack(x,0.,-10.,8.7,6.7,CERAMIC));
+        emit(stack(x,0.,-11.,1.9,6.92,FLANGE));
+        emit(stack(x,0.,-5.,0.56,6.96,WIRE_COPPER));
+        emit(run(p(x+5.25*s,-7.,0.),p(s*26.,-7.,0.),2.4,FRAME));
+        emit(stack(24.*s,0.,-19.,26.,4.3,CERAMIC));
+        emit(stack(24.*s,0.,-13.,4.,4.55,WIRE_COPPER));
+        emit(stack(24.*s,0.,-8.,2.,4.51,FLANGE));
+        emit(stack(24.*s,0.,7.,9.,2.9,FRAME));
+        emit(stack(24.*s,0.,16.,10.,0.5,FRAME));
+        emit(stack(24.*s,0.,26.,1.2,0.72,BEACON));
+        for z in [-1.,1.] {
+            let socket=top+p(x+4.02*s,0.,z*4.02);
+            emit(run(socket-p(0.,0.97,0.),socket+p(0.,0.98,0.),0.71,FLANGE));
+            emit(run(socket+p(0.,0.51,0.),socket+p(0.,0.72,0.),0.745,WIRE_COPPER));
+            emit(run(p(x+4.02*s,-7.,z*4.02),p(24.*s,-16.,z*3.62),0.45,FLANGE));
+            emit(run(socket,p(24.*s,-2.,z*3.62),0.52,FRAME));
+            emit(run(p(24.*s,-7.,0.),p(24.*s,-7.,z*18.),1.6,FRAME));
+            emit(stack(24.*s,z*16.,-12.,16.,3.8,FLANGE));
+            emit(stack(24.*s,z*16.,1.5,2.,4.1,CERAMIC));
+        }
+    }
+}
+
+struct Piece {tube:Tube,bounds:Rect}
+struct Band {
+    group:i32,mask:u32,rect:Rect,lo:D,hi:D,
+    port:OnceLock<Vec<Piece>>,common:OnceLock<Vec<Piece>>,
+}
+impl Frame {
+    fn mark(&mut self,k:i32,a:D,brace:D,top:D,rect:Rect) {
+        let group=k/8;
+        if self.bands.last().map_or(true,|x|x.group!=group) {
+            self.bands.push(Band{group,mask:0,rect,lo:a,hi:a,port:OnceLock::new(),common:OnceLock::new()});
+        }
+        let band=self.bands.last_mut().unwrap();
+        band.mask|=1<<(k%8);
+        band.rect.extend(rect);
+        for at in [a,a+brace,a+top] {band.lo=band.lo.lo(at);band.hi=band.hi.hi(at);}
+    }
+    fn hoops(&mut self) {
+        if self.lug_weight<=0. {return;}
+        let lens=self.lens;
+        let eye=lens.eye;
+        let begin=(eye.y-lens.zoom*41.).max(0.);
+        let end=(eye.y+lens.zoom*41.).min(SPAN);
+        let mut k=(begin/192.).floor() as i32;
+        let last=(end/192.).floor() as i32;
+        let (mut next,mut node)=(k,1);
+        let long=last-k>=1024;
+        let groups=long&&lens.forward.y.abs()>0.94&&(lens.w.max(lens.h) as f64)<0.2*lens.zoom;
+        while k<=last {
+            let h=k as f64*192.+32.;
+            if long&&k>=next {
+                while node<256&&self.line.nodes[node].y<h {node+=1;}
+                let finish=last.min(((self.line.nodes[node].y-32.)/192.).floor() as i32);
+                next=k.max(finish)+1;
+                let exit=finish as f64*192.+32.;
+                if finish>=k&&(h>eye.y+6400.||eye.y>exit+6400.)&&
+                    lens.bounds(self.line.axis(h)-eye,self.line.axis(exit)-eye,72.).is_none() {
+                    k=next;continue;
+                }
+            }
+            if h>=SPAN-116. {break;}
+            let key=k;k+=1;
+            if h<116. {continue;}
+            let a=self.line.axis(h);
+            let range=(a-eye).len()/lens.zoom;
+            if range>40. {continue;}
+            let gate=key%16==0;
+            if gate {self.dock(a,0);}
+            let weight=((40.-range)*0.15).clamp(0.,1.)*self.lug_weight;
+            let at=a-eye;
+            if range*lens.zoom>6300.&&lens.bounds(at,at,if gate {45.}else{23.}).is_none() {continue;}
+            let brace=self.line.axis(h+6.6)-a;
+            let top=if gate {self.line.axis(h+12.)-a}else{p(0.,0.,0.)};
+            if groups&&(h-eye.y).abs()>6500. {
+                if let Some(rect)=lens.bounds(at,at,42.+brace.len().max(top.len())) {
+                    self.mark(key,at,brace,top,rect);
+                }
+            }else{
+                clamp_parts(key,a,brace,top,range,weight,|part|self.add(part));
+            }
+        }
+    }
+    fn pieces(&self,group:i32,mut mask:u32)->Vec<Piece> {
+        let mut parts=Vec::new();
+        while mask!=0 {
+            let k=group*8+mask.trailing_zeros() as i32;
+            mask&=mask-1;
+            let h=k as f64*192.+32.;
+            let a=self.line.axis(h);
+            let brace=self.line.axis(h+6.6)-a;
+            let top=if k%16==0 {self.line.axis(h+12.)-a}else{p(0.,0.,0.)};
+            let range=(a-self.lens.eye).len()/self.lens.zoom;
+            let weight=((40.-range)*0.15).clamp(0.,1.)*self.lug_weight;
+            clamp_parts(k,a,brace,top,range,weight,|s|{
+                if let Some((tube,Some(bounds),_))=s.segment(self.lens) {
+                    parts.push(Piece{tube,bounds});
+                }
+            });
+        }
+        parts
+    }
+    fn scan(&self,tile:usize,x:i32,y:i32,d:L,width:F,best:&mut Contact) {
+        let ids=&self.cells[tile];
+        let ascending=d.y.simd_gt(f(0.84)).all();
+        let descending=(-d.y).simd_gt(f(0.84)).all();
+        let axial=ascending||descending;
+        let (sx,sz)=if axial {(d.x/d.y,d.z/d.y)}else{(f(0.),f(0.))};
+        for j in 0..ids.len() {
+            let b=&self.bands[ids[if descending{ids.len()-1-j}else{j}] as usize];
+            let gate=if b.group&1!=0 {0}else{b.mask&1};
+            let mut ordinary=true;
+            if axial {
+                let center=(b.lo+b.hi)*0.5;
+                let extent=(b.hi-b.lo)*0.5;
+                let by=center.y as f32;
+                let ry=extent.y as f32+76.;
+                if if ascending {by< -ry}else{by>ry} {continue;}
+                let mut live=best.t.simd_gt(f((center.y.abs()-extent.y) as f32-84.));
+                if !live.any() {break;}
+                let bx=center.x as f32;
+                let bz=center.z as f32;
+                let px=(sx*f(by)-f(bx)).abs();
+                let pz=(sz*f(by)-f(bz)).abs();
+                let pad=f(0.1875)+(f(0.62)*width+f(4e-7))*f((center.y.abs()+extent.y) as f32+84.)+
+                    f(0.000004)*(f(bx.abs()+bz.abs())+high(sx.abs(),sz.abs())*f(by.abs()));
+                let rx=f(extent.x as f32)+f(ry)*sx.abs()+pad;
+                let rz=f(extent.z as f32)+f(ry)*sz.abs()+pad;
+                live &= px.simd_lt(f(31.)+rx)&pz.simd_lt(f(22.)+rz);
+                if !live.any() {continue;}
+                let far=sq((px-f(9.4)).abs()+rx)+sq(pz+rz);
+                live &= far.simd_gt(f(2.8*2.8));
+                if !live.any() {continue;}
+                ordinary=(live&px.simd_lt(f(16.25)+rx)&pz.simd_lt(f(6.625)+rz)).any();
+                if !ordinary&&gate==0 {continue;}
+            }
+            let mut visit=|set:&OnceLock<Vec<Piece>>,members:u32| {
+                for part in set.get_or_init(||self.pieces(b.group,members)) {
+                    if part.bounds.inside(x,y) {part.tube.trace(d,width,best,None,f(1.),false);}
+                }
+            };
+            if gate!=0 {visit(&b.port,gate);}
+            if ordinary&&b.mask!=gate {visit(&b.common,b.mask^gate);}
+        }
+    }
+}
+
+impl Frame {
+    fn finish(&self,d:L,hit:&mut Contact,color:&mut L,depth:&mut F) {
+        if !hit.opacity.simd_gt(f(0.)).any() {return;}
+        let y=f(self.lens.eye.y as f32)+d.y*hit.t;
+        let mut light=self.lamps.at(y);
+        let shade=smooth(5200.,3400.,hit.t);
+        let mut echo=grey(0.);
+        let mut reflected=f(0.);
+        if (shade.simd_gt(f(0.))&hit.opacity.simd_gt(f(0.))).any() {
+            let at=d*hit.t+hit.n*0.024;
+            light=self.spatial.disk(&self.tubes,at,hit.n,light,shade);
+            let gloss=shade*smooth(3600.,2400.,hit.t);
+            if gloss.simd_gt(f(0.)).any() {
+                let ray=d-hit.n*(f(2.)*d.dot(hit.n));
+                let mut indirect=Contact::new(f(0.00026));
+                self.spatial.cast(&self.tubes,at,ray,f(0.063),&mut indirect,gloss,false);
+                reflected=indirect.opacity*gloss;
+                if reflected.simd_gt(f(0.)).any() {
+                    let light2=self.lamps.at(y+ray.y*indirect.t);
+                    let q=at+ray*indirect.t+indirect.n*0.024;
+                    let light2=self.spatial.disk(&self.tubes,q,indirect.n,light2,gloss);
+                    let signal=indirect.shade(ray,light2,grey(0.),f(0.));
+                    echo=signal*signal;
+                }
+            }
+        }
+        if self.swept>0. {hit.range=high(hit.range,f(self.swept as f32));}
+        let signal=hit.shade(d,light,echo,reflected);
+        let energy=fade((*color)*(*color),signal*signal,hit.opacity);
+        *color=pick(hit.opacity.simd_gt(f(0.)),energy.sqrt(),*color);
+        *depth=hit.opacity.simd_gt(f(0.5)).select(hit.t*f(1e-6),*depth);
+    }
+
+    // Integrate the crossings of the 192 m clamps and 3072 m service
+    // gantries over one shutter interval at the actual carriage speed.
+    fn sweep(&self,d:L,width:F,color:&mut L,depth:F) {
+        let local=self.seated.single();
+        let den=high(f(1e-6),sq(d.x)+sq(d.z));
+        let ax=local.x*d.x+local.z*d.z;
+        let offset=sq(local.x)+sq(local.z);
+        let travel=|r:f32| ((sq(ax)+den*(f(r*r)-offset)).sqrt()-ax)/den;
+        let t=travel(4.71);
+        let open=t.simd_lt(depth*f(1e6))&t.simd_lt(f(20.));
+        if !open.any() {return;}
+        let row=self.lens.eye.y-32.;
+        let phase=f((row-3072.*(row/3072.).round_ties_even()) as f32);
+        let sweep=f(self.swept as f32);
+        let cover=|a:F,b:F,from:F,to:F,period:f32| {
+            let size=low(f(period),to-from+(b-a).abs());
+            let u=phase+high(a,b)-from;
+            let primitive=|v:F| {
+                let k=(v*f(1./period)).floor();
+                k*size+low(size,v-k*f(period))
+            };
+            let dx=f(0.5)*sweep;
+            sat((primitive(u+dx)-primitive(u-dx))/sweep)
+        };
+        let a=t*d.y;
+        let b=travel(5.83)*d.y;
+        let c=travel(6.7)*d.y;
+        let clamp=cover(a,b,f(-1.23),f(1.22),192.);
+        let near_lo=f(-1.23)-high(a,b);
+        let near_hi=f(1.22)-low(a,b);
+        let gate_lo=f(-11.)-high(a,c);
+        let gate_hi=high(near_hi,f(-1.23)-low(a,c));
+        let gate=high(f(0.),cover(f(0.),f(0.),gate_lo,gate_hi,3072.)-
+            cover(f(0.),f(0.),near_lo,near_hi,3072.));
+        let light=cover(a,b,f(-0.8),f(-0.56),768.);
+        let mut drum=f(0.);
+        let mut tower=grey(0.);
+        let q=local+rgb(-14.6*self.direction as f32,0.,0.);
+        let base= -(q.x*d.x+q.z*d.z)/den;
+        let impact=(sq(q.x+base*d.x)+sq(q.z+base*d.z)).sqrt();
+        let pixel=high(f(1e-5),width*base);
+        let mut facing=base.simd_gt(f(0.))&base.simd_lt(depth*f(1e6))&
+            impact.simd_lt(f(4.88)+f(0.5)*pixel)&open;
+        let middle=base*d.y;
+        let center=phase+middle;
+        let axial=d.y.abs()*(f(1.)/den).sqrt();
+        let margin=f(27.2)+f(4.88)*axial;
+        let distance=(center-f(3072.)*(center*f(1./3072.)+f(0.5)).floor()).abs();
+        facing &= distance.simd_lt(margin+f((0.5*self.swept) as f32));
+        if facing.any() {
+            let outer=(facing&((middle+margin).simd_gt(f(192.)-near_hi)|
+                               (middle-margin).simd_lt(f(-192.)-near_lo))).any();
+            let visible=|lo:F,hi:F| {
+                let blocked=|enter:F,leave:F| {
+                    let start=high(lo,middle+enter);
+                    let stop=low(hi,middle+leave);
+                    cover(middle,middle,start,high(start,stop),3072.)
+                };
+                let mut shadow=blocked(gate_lo,gate_hi);
+                if outer {
+                    shadow=shadow+blocked(near_lo-f(192.),near_hi-f(192.))+
+                                  blocked(near_lo+f(192.),near_hi+f(192.));
+                }
+                high(f(0.),cover(middle,middle,lo,hi,3072.)-shadow)
+            };
+            let edge=|r:f32|only(sat(f(0.5)+(f(r)-impact)/pixel),facing);
+            let half=|r:f32|(high(f(0.),f(r*r)-impact*impact)/den).sqrt();
+            let tilt=d.y.abs();
+            let main=tilt*half(4.3);
+            let bezel=tilt*half(4.88);
+            let rim=tilt*half(4.55);
+            let band=tilt*half(4.51);
+            let top=f(6.57)+bezel;
+            let bottom=f(5.55)-bezel;
+            let lip=visible(bottom,top);
+            let line=low(bottom,f(2.02)-rim);
+            let glass=visible(line,bottom);
+            let collar=low(line,f(-13.)-rim);
+            let copper=visible(collar,low(line,f(-9.)+rim));
+            let from=low(line,high(f(-9.)+rim,f(-8.)-band));
+            let flange=visible(from,high(from,low(line,f(-6.)+band)));
+            let skyline=high(f(7.)+main,top);
+            let body=visible(low(collar,f(-19.)-main),skyline);
+            let ivory=high(f(0.),body-lip-glass-copper-flange)*edge(4.3)+lip*edge(4.88);
+            let pole=high(skyline,f(16.)+tilt*half(2.9));
+            let mast=visible(skyline,pole)*edge(2.9);
+            let cap=tilt*half(0.72);
+            let start=high(pole,f(26.)-cap);
+            let antenna=visible(pole,start)*edge(0.5);
+            let tip=visible(start,high(start,f(27.2)+cap))*edge(0.72);
+            let glass=glass*edge(4.55);
+            let copper=copper*edge(4.55);
+            let flange=flange*edge(4.51);
+            let steel=mast+antenna;
+            drum=ivory+glass+copper+flange+steel+tip;
+            if drum.simd_gt(f(0.)).any() {
+                let front=base-half(4.3);
+                let n=l(q.x+front*d.x,f(0.),q.z+front*d.z).norm();
+                let area=rgb(0.48,0.47,0.424)*ivory+rgb(0.049,0.073,0.096)*glass+
+                    rgb(0.51,0.126,0.042)*copper+rgb(0.185,0.232,0.25)*flange+
+                    rgb(0.115,0.135,0.16)*steel;
+                let radiance=self.lamps.at(f(self.lens.eye.y as f32));
+                let sky=radiance.key*sat(n.dot(self.lamps.key));
+                let red=radiance.fill*sat(n.dot(self.lamps.fill));
+                let power=rgb(0.023,0.041,0.067)+rgb(0.766,0.723,0.646)*sky+
+                          rgb(0.114,0.074,0.045)*red;
+                tower=area*power+rgb(0.19,0.8,1.15)*tip+rgb(0.039,0.028,0.017)*glass;
+            }
+        }
+        let weight=only(f((1.-self.lug_weight) as f32),open);
+        let alpha=weight*sat(clamp+gate+drum);
+        let signal=rgb(0.018,0.024,0.029)*clamp+rgb(0.041,0.047,0.051)*gate+
+                   rgb(0.15,0.407,0.604)*light+tower;
+        *color=pick(alpha.simd_gt(f(0.)),((*color)*(*color)*(f(1.)-alpha)+signal*weight).sqrt(),*color);
+    }
+
+    fn exterior(&self,x:i32,y:i32,d:L,width:F,color:&mut L,depth:&mut F) {
+        let tile=(y/CH*self.lens.nx+x/CW) as usize;
+        self.film.draw(tile,x,y,color,depth);
+        let group=&self.table[tile];
+        let distant=!self.cells.is_empty()&&!self.cells[tile].is_empty();
+        if !group.is_empty()||distant {
+            let mut best=Contact::new(*depth);
+            for &id in group {self.tubes[id as usize].trace(d,width,&mut best,None,f(1.),false);}
+            if distant {self.scan(tile,x,y,d,width,&mut best);}
+            self.finish(d,&mut best,color,depth);
+        }
+        if self.lug_weight<1. {self.sweep(d,width,color,*depth);}
+        let mut station=|site:&Dock| {
+            if site.site==0&&!(*depth*f(1e6)).simd_gt(f((site.eye.y.abs()-128.) as f32)).any() {return;}
+            let mut light=self.lamps.at(f((self.lens.eye.y-site.eye.y) as f32));
+            let side=if site.site==2 {-1.}else{1.};
+            let sign=rgb(1.,side,side);
+            light.lamps.key=light.lamps.key*sign;
+            light.lamps.fill=light.lamps.fill*sign;
+            let people=site.people.map(|id|id.map(|i|&self.rooms[i]));
+            exchange(site.site).draw(site.eye.single()*sign,d*sign,light,width,site.weight,color,depth,people);
+        };
+        if !self.stops.is_empty() {
+            for id in &self.stops[tile] {station(&self.docks[*id as usize]);}
+        }else{
+            for site in &self.docks {if site.rect.inside(x,y) {station(site);}}
+        }
+    }
+
+    fn layer(&self,room:&Room,d:L,width:F,color:&mut L,depth:&mut F,prior:Option<&Surface>) {
+        let light=self.lamps.at(f((self.lens.eye.y-room.eye.y) as f32));
+        let (mut shell,mut before)=(*color,*depth);
+        room.draw(d,width,light,color,depth,prior);
+        if room.detail<1. {
+            let low=LOW-room.eye.y;
+            let hull=Tube{axis:p(0.,1.,0.),nearest:p(-room.eye.x,0.,-room.eye.z),
+                begin:low as f32,end:(HIGH-room.eye.y) as f32,radius:RADIUS as f32,
+                phase:wrap_phase(-low),weight:1.,style:CAB,bore:0.};
+            let mut hit=Contact::new(before);
+            hull.trace(d,width,&mut hit,None,f(1.),false);
+            self.finish(d,&mut hit,&mut shell,&mut before);
+            *color=fade(shell*shell,(*color)*(*color),f(room.detail)).sqrt();
+            if room.detail<0.5 {*depth=before;}
+        }
+    }
+
+    fn primary(&self,x:i32,y:i32,room:&Room,d:L,depth:F)->Surface {
+        if let Some(lens)=&self.projection {
+            if x+16<=self.lens.w {return lens.primary(x,y,room,d,depth);}
+        }
+        room.first(room.eye.single(),d,depth)
+    }
+
+    /// Opaque interior packet before world tracing. Call only if an
+    /// isolated occupied cabin can safely hide other scene receivers.
+    pub fn enclosed(&self,x:i32,y:i32,d:V,width:F)->Option<V> {
+        if self.occupied<0||x<0||x>=self.lens.w||x%16!=0||y<0||y>=self.lens.h {return None;}
+        let room=&self.rooms[self.occupied as usize];
+        let dir=L::from(d).frame();
+        let hit=self.primary(x,y,room,dir,f(16e-6));
+        if !hit.skin.simd_gt(f(0.)).all() {return None;}
+        let point=room.eye.single()+dir*hit.t;
+        if !(sq(point.x)+sq(point.z)).simd_lt(f((RADIUS*RADIUS-0.0001) as f32)).all() {return None;}
+        let light=self.lamps.at(f((self.lens.eye.y-room.eye.y) as f32));
+        Some(ship::display(room.diffuse(&hit,point,dir,width*hit.t,light,false).vec()))
+    }
+
+    /// Composite sixteen adjacent samples, before the final scene transfer.
+    /// x is the packet's first pixel, y the scan line. Direction and cone
+    /// are those of the scene camera. Both input and output depth use Mm.
+    pub fn paint(&self,x:i32,y:i32,d:V,width:F,rgb:V,mut depth:F)->(V,F) {
+        if x<0||x>=self.lens.w||x%16!=0||y<0||y>=self.lens.h {return (rgb,depth);}
+        let d=L::from(d).frame();
+        let mut color=L::from(rgb);
+        let mut local=None;
+        if self.occupied>=0 {
+            let room=&self.rooms[self.occupied as usize];
+            let eye=room.eye.single();
+            let hit=self.primary(x,y,room,d,depth);
+            let q=eye+d*hit.t;
+            if (hit.skin.simd_gt(f(0.))&(sq(q.x)+sq(q.z)).simd_lt(f((RADIUS*RADIUS-0.0001) as f32))).all() {
+                if room.rect.inside(x,y) {self.layer(room,d,width,&mut color,&mut depth,Some(&hit));}
+                return (color.vec(),depth);
+            }
+            local=Some(hit);
+        }
+        self.exterior(x,y,d,width,&mut color,&mut depth);
+        for (i,room) in self.rooms.iter().enumerate() {
+            if i as i32!=self.occupied&&room.rect.inside(x,y) {self.layer(room,d,width,&mut color,&mut depth,None);}
+        }
+        if self.occupied>=0 {
+            let room=&self.rooms[self.occupied as usize];
+            if room.rect.inside(x,y) {self.layer(room,d,width,&mut color,&mut depth,local.as_ref());}
+        }
+        (color.vec(),depth)
+    }
+}
+
+// Station receiver. The terminal, service pods and notice boards share
+// one local material palette. Their primitives precede all onboard actors.
+const Y_COAL:i32=0;
+const Y_IVORY:i32=1;
+const Y_ENAMEL:i32=2;
+const Y_STEEL:i32=3;
+const Y_SEAL:i32=4;
+const Y_GOLD:i32=5;
+const Y_PATINA:i32=6;
+const Y_CERAMIC:i32=7;
+const Y_GLASS:i32=8;
+const Y_WARM:i32=9;
+const Y_COLD:i32=10;
+const Y_RED:i32=11;
+const Y_GRATE:i32=12;
+const Y_SUNSHADE:i32=13;
+const Y_WING:i32=14;
+const Y_SCREEN:i32=15;
+const Y_SHUTTER:i32=16;
+const Y_COPING:i32=17;
+const Y_FASCIA:i32=18;
+const Y_JACKET:i32=19;
+
+fn profile(q:&mut Kit,axes:Axes,material:i32,lo:Pt,hi:Pt,rx:f64,rz:f64,foot:f64,brow:f64,bulge:f64) {
+    if rx.min(rz).min(hi.y-lo.y)<0.004 {return;}
+    let foot=foot.clamp(0.021,1.);
+    let brow=brow.clamp(0.021,1.);
+    let bulge=bulge.clamp(0.014,1.);
+    let mid=pt((lo.x+hi.x)*0.5,(lo.y+hi.y)*0.5,(lo.z+hi.z)*0.5);
+    let delta=pt((hi.x-lo.x)*0.5,(hi.y-lo.y)*0.5,(hi.z-lo.z)*0.5);
+    let hx=rx+delta.x.abs();
+    let hz=rz+delta.z.abs();
+    let b=0.5*(brow*brow-foot*foot);
+    let c=0.5*(brow*brow+foot*foot)+bulge;
+    let crest=(0.5*b/bulge).clamp(-1.,1.);
+    let peak=(c+crest*(b-bulge*crest)).sqrt();
+    let section=station::Loft{x:(hx/rx*peak) as f32,z:(hz/rz*peak) as f32,dx:b as f32,dz:bulge as f32,
+        ox:(delta.x/hx) as f32,oz:(delta.z/hz) as f32,cut:c as f32,dc:0.};
+    q.parts.push(station::Form{mid:axes.at(mid),u:axes.x,v:axes.y,w:axes.z,half:pt(hx,delta.y,hz),
+        kind:4,skin:material+q.identity*64,section,origin:0.});
+}
+fn balcony(q:&mut Kit,a:Axes,extent:f64,lamp:i32,platform:bool) {
+    q.block(a,Y_COAL,pt(0.,-0.17,0.),pt(extent,0.34,2.38));
+    q.block(a,Y_STEEL,pt(0.,0.02,0.),pt(extent-0.043,0.06,2.23));
+    q.block(a,lamp,pt(0.,-0.096,1.204),pt(extent-0.017,0.086,0.041));
+    for y in [0.48,1.11] {
+        q.shaft(a,Y_STEEL,pt(-0.5*extent,y,1.07),pt(0.5*extent,y,1.07),0.034);
+    }
+    let n=2.max((extent/1.76) as i32);
+    for i in 0..=n {
+        let x=(i as f64/n as f64-0.5)*(extent-0.146);
+        q.shaft(a,Y_GOLD,pt(x,-0.19,1.07),pt(x,1.14,1.07),0.051);
+        let base=if platform {pt(x,-0.56,-1.51)}else{pt(x,-1.184,-1.05)};
+        q.shaft(a,Y_SEAL,pt(x,-0.189,1.06),base,0.093);
+        if i%4==0 {
+            q.block(a,lamp,pt(x,0.87,1.121),pt(0.107,0.194,0.042));
+        }
+    }
+}
+fn lantern(q:&mut Kit,at:Axes,r:f64,tint:i32,lamp:i32) {
+    profile(q,at,Y_SEAL,pt(0.,-3.87,0.),pt(0.,0.157,0.),r,r,0.97,0.99,0.049);
+    profile(q,at,Y_GLASS,pt(0.,-3.51,0.),pt(0.,-0.21,0.),r+0.14,r+0.14,0.985,0.99,0.035);
+    profile(q,at,tint,pt(0.,-0.39,0.),pt(0.,0.63,0.),r+0.47,r+0.47,1.,0.959,0.01);
+    profile(q,at,Y_GOLD,pt(0.,-0.54,0.),pt(0.,-0.39,0.),r+0.35,r+0.35,0.97,0.99,0.05);
+    profile(q,at,Y_COAL,pt(0.,-3.92,0.),pt(0.,-3.43,0.),r+0.42,r+0.42,0.98,1.,0.05);
+    for i in 0..14 {
+        let a=at.yaw(i as f64*PI/7.);
+        q.block(a,if i%3!=0 {tint}else{Y_GOLD},pt(0.,-1.93,r+0.127),pt(0.197,3.126,0.21));
+        q.block(a,if i%3!=0 {Y_SEAL}else{lamp},pt(0.,-1.098,r+0.246),pt(0.068,0.959,0.042));
+        let bay=a.yaw(PI/14.);
+        q.block(bay,lamp,pt(0.,-0.715,r+0.118),pt(0.246*r,0.087,0.045));
+        q.block(bay,Y_STEEL,pt(0.,-3.124,r+0.089),pt(0.44*r,0.118,0.123));
+        q.shaft(bay,Y_STEEL,pt(-0.134*r,-3.93,r+0.192),pt(-0.134*r,-4.73,r-0.012),0.083);
+    }
+}
+fn service(q:&mut Kit) {
+    for sign in [-1.,1.] {
+        let root=origin().yaw(if sign>0. {0.}else{PI});
+        let body=root.shift(pt(24.,0.,0.));
+        lantern(q,body.shift(pt(0.,5.94,0.)),4.41,Y_IVORY,Y_WARM);
+        profile(q,body,Y_ENAMEL,pt(0.,7.,0.),pt(0.,13.4,0.),3.862,3.92,1.,0.56,0.061);
+        profile(q,body,Y_COAL,pt(0.,12.76,0.),pt(0.,15.78,0.),3.19,3.12,0.97,0.87,0.073);
+        q.shaft(body,Y_GOLD,pt(0.,15.74,0.),pt(0.,15.94,0.),2.97);
+        for s in [-1.,1.] {
+            let face=body.yaw(if s>0. {0.}else{PI});
+            let drum=face.shift(pt(0.,1.65,16.));
+            lantern(q,drum,3.87,Y_PATINA,Y_COLD);
+            profile(q,drum,Y_CERAMIC,pt(0.,-13.68,0.),pt(0.,-11.23,0.),3.98,3.96,0.79,1.,0.095);
+            profile(q,drum,Y_SEAL,pt(0.,-14.5,0.),pt(0.,-13.66,0.),3.24,3.26,0.61,1.,0.021);
+            profile(q,drum,Y_GRATE,pt(0.,-11.71,0.),pt(0.,-7.38,0.),3.927,3.93,0.986,0.99,0.03);
+            for j in 0..9 {
+                let fin=drum.yaw((j as f64+(0.5*(sign+1.)))*(2.*PI/9.));
+                q.shaft(fin,Y_SEAL,pt(0.,-11.92,3.878),pt(0.,-5.22,3.97),0.139);
+                q.block(fin,Y_STEEL,pt(0.,-5.69,3.986),pt(0.34,1.43,0.2));
+                q.block(fin,if j%3!=0 {Y_IVORY}else{Y_RED},pt(0.,-5.59,4.102),pt(0.149,0.77,0.085));
+            }
+            q.skin(face,Y_STEEL,&[[3.4,0.,-1.637,1.49,1.667,0.39],[5.4,0.,-0.47,1.29,1.49,0.53],
+            [12.15,0.,-0.47,1.29,1.49,0.53],[13.6,0.,-1.33,1.49,1.67,0.33]]);
+            for k in 0..8 {
+                let z=5.28+0.924*k as f64;
+                q.block(face,Y_ENAMEL,pt(0.,0.727,z),pt(2.838,0.413,0.832));
+                for dx in [-1.28,1.28] {
+                    q.block(face,Y_GLASS,pt(dx,-0.231,z),pt(0.13,1.207,0.829));
+                    q.block(face,if k%3!=0 {Y_COLD}else{Y_GOLD},pt(dx*1.04,0.217,z),pt(0.058,0.061,0.771));
+                }
+            }
+            balcony(q,face.shift(pt(0.,-2.496,20.87)),5.84,Y_COLD,false);
+            let mast=body.shift(pt(0.,-7.,16.*s)).yaw(PI*0.5);
+            q.shaft(mast,Y_STEEL,pt(0.,0.,3.05),pt(0.,0.,15.4),0.386);
+            q.shaft(mast,Y_GOLD,pt(0.,-0.47,3.39),pt(0.,-0.47,15.33),0.131);
+            let bank=mast.shift(pt(0.,0.,5.57)).roll(s*0.42);
+            for k in 0..5 {
+                let station=1.03+k as f64*1.92;
+                for v in [-1.,1.] {
+                    q.block(bank,Y_SEAL,pt(0.,v*2.85,station),pt(0.18,4.43,1.9));
+                    q.block(bank,Y_WING,pt(0.,v*2.85,station),pt(0.21,4.27,1.71));
+                    q.block(bank,Y_GOLD,pt(0.,v*4.974,station),pt(0.231,0.063,1.925));
+                }
+                q.shaft(bank,Y_STEEL,pt(0.,-5.,station-0.879),pt(0.,5.,station-0.879),0.068);
+            }
+            q.shaft(mast,Y_RED,pt(0.,0.,15.23),pt(0.,0.,15.66),0.433);
+            q.shaft(root,Y_GOLD,pt(14.,-9.,s*3.1),pt(23.,-9.,s*13.9),0.212);
+            for u in [-1.,1.] {
+                q.shaft(root,Y_SEAL,pt(14.,-8.,s*3.2),pt(23.+u,-0.93,s*12.69),0.121);
+            }
+        }
+        let walk=body.yaw(PI*0.5);
+        balcony(q,walk.shift(pt(0.,-9.41,4.86)),7.67,Y_WARM,false);
+        for j in 0..8 {
+            let pod=body.yaw(j as f64*PI*0.25);
+            q.shaft(pod,Y_STEEL,pt(0.,-18.54,4.21),pt(0.,-9.76,4.54),0.133);
+            q.shaft(pod,Y_GOLD,pt(0.,-8.22,4.34),pt(0.,2.34,4.41),0.176);
+            q.block(pod,if j%3!=0 {Y_PATINA}else{Y_IVORY},pt(0.,-4.73,4.307),pt(1.177,3.775,0.413));
+        }
+    }
+}
+fn airlock(q:&mut Kit,face:Axes,shell:i32,light:i32) {
+    q.skin(face,Y_COAL,&[[-3.061,0.,1.581,1.029,1.77,0.13],
+    [-2.132,0.,1.581,1.217,1.77,0.13],
+    [-0.493,0.,1.581,1.864,1.77,0.16],[0.099,0.,1.581,1.864,1.77,0.16]]);
+    q.skin(face,shell,&[[-2.873,0.,1.674,1.076,1.621,0.19],
+    [-1.888,0.,1.674,1.298,1.621,0.19],
+    [-0.258,0.,1.674,1.755,1.621,0.19],[0.247,0.,1.674,1.755,1.621,0.19]]);
+    q.block(face,Y_SEAL,pt(0.,1.464,0.23),pt(2.661,2.978,0.169));
+    q.block(face,Y_STEEL,pt(0.,1.441,0.318),pt(2.574,2.919,0.089));
+    q.block(face,Y_COAL,pt(0.,1.44,0.375),pt(2.299,2.842,0.064));
+    q.block(face,Y_STEEL,pt(0.,0.056,0.572),pt(2.614,0.108,0.793));
+    q.block(face,Y_GRATE,pt(0.,0.112,0.731),pt(2.494,0.018,0.449));
+    q.block(face,Y_GOLD,pt(0.,0.127,0.953),pt(2.699,0.021,0.081));
+    q.block(face,Y_COAL,pt(0.,3.059,0.279),pt(2.304,0.284,0.104));
+    q.block(face,Y_SHUTTER,pt(0.,3.065,0.339),pt(1.488,0.186,0.028));
+    for s in [-1.,1.] {
+        let x=s*0.561;
+        q.block(face,shell,pt(x,1.453,0.411),pt(1.095,2.643,0.069));
+        q.block(face,Y_SEAL,pt(x,1.751,0.447),pt(0.78,0.831,0.051));
+        q.block(face,Y_SCREEN,pt(x,1.744,0.474),pt(0.702,0.747,0.023));
+        q.block(face,Y_STEEL,pt(x,0.384,0.449),pt(1.081,0.42,0.019));
+        q.block(face,Y_PATINA,pt(x,2.438,0.449),pt(1.076,0.163,0.023));
+        q.shaft(face,Y_GOLD,pt(s*0.124,0.895,0.482),pt(s*0.124,1.344,0.482),0.031);
+        for y in [0.907,1.331] {
+            q.shaft(face,Y_STEEL,pt(s*0.124,y,0.434),pt(s*0.124,y,0.49),0.039);
+        }
+        q.block(face,Y_SEAL,pt(s*1.454,1.378,0.285),pt(0.283,0.579,0.134));
+        q.block(face,light,pt(s*1.454,1.471,0.367),pt(0.192,0.229,0.046));
+        q.block(face,Y_RED,pt(s*1.454,1.226,0.363),pt(0.112,0.084,0.046));
+        q.block(face,light,pt(s*1.225,1.654,0.366),pt(0.04,2.334,0.041));
+        q.shaft(face,light,pt(s*1.02,2.962,0.363),pt(s*0.849,3.054,0.363),0.024);
+        q.shaft(face,light,pt(s*1.02,3.146,0.363),pt(s*0.849,3.054,0.363),0.024);
+        for z in [-0.39,-1.91,-2.889] {
+            let rib=if z< -2. {1.065}else if z< -1. {1.303}else{1.864};
+            q.block(face,Y_STEEL,pt(s*rib,1.595,z),pt(0.13,3.567,0.19));
+            q.block(face,light,pt(s*(rib+0.071),1.649,z),pt(0.024,2.733,0.052));
+        }
+    }
+}
+fn canopy(q:&mut Kit,hall:Axes,lunar:bool,shell:i32,lamp:i32) {
+    q.block(hall,Y_COPING,pt(0.,6.36,9.96),pt(42.04,1.22,9.18));
+    q.block(hall,Y_STEEL,pt(0.,5.823,14.558),pt(41.61,0.156,0.352));
+    q.block(hall,Y_SEAL,pt(0.,6.806,14.579),pt(41.87,0.303,0.267));
+    q.block(hall,Y_STEEL,pt(0.,6.974,14.643),pt(41.89,0.114,0.407));
+    q.block(hall,Y_GRATE,pt(0.,6.991,11.917),pt(40.25,0.056,1.106));
+    q.shaft(hall,Y_JACKET,pt(-21.,7.388,13.193),pt(21.,7.388,13.193),0.358);
+    for i in -6..=6 {
+        let x=2.83*i as f64;
+        let bay=hall.shift(pt(x,0.,0.));
+        q.block(bay,Y_FASCIA,pt(0.,6.272,14.574),pt(2.766,0.701,0.107));
+        q.block(bay,Y_COAL,pt(0.,6.251,14.627),pt(1.955,0.326,0.065));
+        q.block(bay,Y_GRATE,pt(0.,6.251,14.663),pt(1.847,0.269,0.031));
+        q.block(bay,shell,pt(0.,6.472,14.692),pt(2.071,0.079,0.257));
+        q.block(bay,lamp,pt(0.,6.731,14.723),pt(2.424,0.062,0.047));
+        q.block(bay,shell,pt(0.,6.997,8.489),pt(2.739,0.084,5.592));
+        q.block(bay,Y_STEEL,pt(1.393,7.049,8.476),pt(0.138,0.213,5.627));
+        q.block(bay,Y_SEAL,pt(1.395,7.154,8.461),pt(0.076,0.042,5.584));
+        for s in [-1.,1.] {
+            q.block(bay,Y_STEEL,pt(s*1.193,6.266,14.661),pt(0.12,0.666,0.141));
+            q.block(bay,if i==0 {Y_RED}else{lamp},pt(s*1.193,6.357,14.74),pt(0.083,0.184,0.033));
+            q.block(bay,Y_STEEL,pt(s*0.967,7.061,13.197),pt(0.314,0.219,1.19));
+            q.shaft(bay,Y_COAL,pt(s*0.863,7.388,13.193),pt(s*1.071,7.388,13.193),0.423);
+            q.shaft(bay,if lunar {Y_IVORY}else{Y_PATINA},pt(s*0.902,7.388,13.193),pt(s*1.032,7.388,13.193),0.449);
+            for z in [12.718,13.668] {
+                q.shaft(bay,Y_GOLD,pt(s*0.967,7.166,z),pt(s*0.967,7.242,z),0.061);
+            }
+        }
+    }
+}
+fn terminal(q:&mut Kit,lunar:bool) {
+    let floor=(if lunar {22.46}else{19.46})-55.;
+    let shell=if lunar {Y_CERAMIC}else{Y_ENAMEL};
+    let light=if lunar {Y_WARM}else{Y_COLD};
+    for j in [-1.,1.] {
+        let a=origin().yaw(if j>0. {0.}else{PI});
+        for y in [-47.,47.] {
+            q.shaft(a,Y_STEEL,pt(-21.,y,5.78),pt(21.,y,5.78),0.64);
+            q.shaft(a,Y_GOLD,pt(-21.,y+0.51,5.51),pt(21.,y+0.51,5.51),0.24);
+            q.shaft(a,Y_SEAL,pt(-21.,y-0.94,6.42),pt(21.,y-0.94,6.42),0.56);
+            for i in -4..=4 {
+                q.block(a,Y_STEEL,pt(4.48*i as f64,y,6.85),pt(0.36,2.59,1.34));
+                q.block(a,if i!=0 {light}else{Y_RED},pt(4.48*i as f64,y,7.53),pt(0.27,0.461,0.106));
+            }
+        }
+        for s in [-1.,1.] {
+            let x=20.23*s;
+            let pillar=a.shift(pt(x,0.,10.96));
+            profile(q,pillar,Y_COAL,pt(0.,floor-3.,0.),pt(0.,floor+5.,0.),4.06,5.45,0.998,0.785,0.04);
+            profile(q,pillar,shell,pt(0.,floor+3.,0.),pt(s*0.53,47.78,-1.73),3.57,4.49,0.91,0.72,0.066);
+            profile(q,pillar,Y_PATINA,pt(0.,45.,-1.67),pt(-s*6.05,64.16,-3.44),2.83,3.41,0.99,0.38,0.003);
+            q.shaft(pillar,Y_GOLD,pt(s*0.9,floor+2.,3.264),pt(s*1.41,46.94,2.1),0.319);
+            q.shaft(pillar,Y_STEEL,pt(-s*2.9,floor+0.29,0.37),pt(-s*2.65,43.58,-0.38),0.391);
+            q.shaft(pillar,Y_STEEL,pt(s*0.021,43.,-1.601),pt(-s*11.01,62.94,-4.76),1.176);
+            q.shaft(pillar,Y_GOLD,pt(s*0.55,43.,-1.11),pt(-s*10.48,63.44,-4.31),0.293);
+            q.shaft(pillar,Y_RED,pt(-s*6.05,64.02,-3.44),pt(-s*6.05,64.69,-3.44),0.65);
+            q.shaft(a,Y_SEAL,pt(x,46.,9.2),pt(x,-48.9,6.83),1.49);
+            q.shaft(a,Y_PATINA,pt(x,18.,13.4),pt(s*32.3,floor+0.083,18.41),1.17);
+            q.shaft(a,Y_GOLD,pt(x,24.34,13.9),pt(s*34.7,floor+0.03,20.41),0.347);
+            q.block(a,Y_COAL,pt(s*32.67,floor+0.74,18.92),pt(7.48,1.62,5.42));
+            for j in 0..17 {
+                let y=floor+5.23+j as f64*4.58;
+                q.block(pillar,Y_STEEL,pt(0.,y,3.97-0.026*y),pt(4.32,0.42,0.83));
+                q.block(pillar,if j%5!=0 {light}else{Y_RED},pt(0.,y-0.401,4.32-0.026*y),pt(2.57,0.149,0.22));
+            }
+            lantern(q,pillar.shift(pt(0.,2.04,1.01)),4.513,Y_IVORY,light);
+            lantern(q,pillar.shift(pt(0.,35.65,0.21)),4.086,Y_IVORY,light);
+            for j in 0..6 {
+                let y=floor+4.3+j as f64*5.412;
+                q.shaft(pillar,Y_STEEL,pt(0.,y,2.64),pt(s*3.4,y+2.,9.42),0.22);
+                profile(q,pillar,Y_SUNSHADE,pt(s*3.37,y+1.79,9.43),pt(s*3.37,y+2.22,9.43),4.13,6.09,0.98,0.89,0.124);
+                profile(q,pillar,Y_WING,pt(s*3.37,y+2.18,9.43),pt(s*3.37,y+2.29,9.43),3.89,5.88,0.96,0.93,0.112);
+            }
+        }
+        let lower= -1.598-if lunar {0.}else{PITCH};
+        let hall=a.shift(pt(0.,lower+1.598,0.));
+        for s in [-1.,1.] {for deck in [0.,1.] {
+            let up=if lunar {-1.}else{1.};
+            let ledge=a.shift(pt(s*9.4+up*2.094,-up*(1.61+deck*PITCH),0.));
+            q.block(ledge,Y_STEEL,pt(0.,-up*0.146,5.118),pt(1.482,0.24,1.391));
+            q.block(ledge,Y_GRATE,pt(0.,-up*0.015,5.118),pt(1.436,0.03,1.369));
+            let walkway=ledge.shift(pt(up*1.98,0.,0.));
+            q.block(walkway,Y_STEEL,pt(0.,-up*0.149,5.118),pt(2.54,0.244,1.391));
+            q.block(walkway,Y_GRATE,pt(0.,-up*0.015,5.118),pt(2.524,0.03,1.369));
+            q.block(walkway,Y_GOLD,pt(0.,-up*0.049,4.432),pt(2.524,0.061,0.084));
+            for x in [-0.849,0.849] {
+                q.shaft(walkway,Y_STEEL,pt(x,-up*0.187,4.569),pt(x,-up*0.404,5.977),0.065);
+            }
+            q.block(ledge,Y_GOLD,pt(0.,-up*0.049,4.432),pt(1.411,0.061,0.084));
+            for v in [-0.64,0.64] {
+                q.block(ledge,light,pt(v,-up*0.005,4.937),pt(0.028,0.012,0.893));
+                q.shaft(ledge,Y_STEEL,pt(v,-up*0.187,4.569),pt(v,-up*0.404,5.977),0.065);
+            }
+        }}
+        for y in [-1.598,2.522] {
+            q.block(hall,Y_STEEL,pt(0.,y-0.35,9.621),pt(41.,0.68,8.33));
+            q.block(hall,Y_IVORY,pt(0.,y-0.22,13.53),pt(39.14,0.469,1.15));
+            q.block(hall,light,pt(0.,y-0.238,14.116),pt(39.12,0.083,0.05));
+            q.block(hall,Y_GRATE,pt(0.,y+0.004,10.196),pt(39.06,0.023,1.407));
+            q.block(hall,Y_GOLD,pt(0.,y+0.012,10.987),pt(39.06,0.024,0.12));
+            q.block(hall,Y_COAL,pt(0.,y+3.256,10.445),pt(39.06,0.211,0.41));
+            q.block(hall,Y_WARM,pt(0.,y+3.139,10.445),pt(38.93,0.058,0.232));
+            for s in [-1.,1.] {airlock(q,hall.shift(pt(s*9.4,y,8.334)),shell,light);}
+            balcony(q,hall.shift(pt(0.,y,14.974)),37.71,light,true);
+            for i in -6..=6 {
+                let x=2.83*i as f64;
+                q.block(hall,Y_SEAL,pt(x,y+1.663,12.04),pt(0.164,3.4,0.327));
+                q.block(hall,if i%3==0 {Y_GOLD}else{Y_STEEL},pt(x,y+1.62,11.86),pt(0.106,3.261,0.09));
+                q.block(hall,Y_WARM,pt(x,y+3.03,12.18),pt(2.49,0.072,0.149));
+                q.block(hall,Y_STEEL,pt(x,y+3.162,10.241),pt(0.14,0.132,3.862));
+                q.block(hall,shell,pt(x,y+0.636,8.358),pt(0.244,1.28,0.287));
+                q.block(hall,Y_PATINA,pt(x,y+2.32,8.346),pt(0.11,2.34,0.173));
+                q.block(hall,Y_STEEL,pt(x,y+0.759,12.04),pt(0.233,0.217,0.34));
+                q.block(hall,light,pt(x,y+0.751,12.216),pt(0.158,0.071,0.061));
+            }
+        }
+        q.block(hall,Y_GLASS,pt(0.,1.968,8.28),pt(36.68,7.12,0.096));
+        q.block(hall,Y_STEEL,pt(0.,5.63,8.339),pt(36.68,0.46,0.461));
+        canopy(q,hall,lunar,shell,light);
+        for j in -2..=2 {
+            let x=7.6*j as f64;
+            q.shaft(hall,Y_STEEL,pt(x,-1.96,12.042),pt(x+2.57,2.336,12.042),0.108);
+            q.shaft(hall,Y_STEEL,pt(x,2.224,12.042),pt(x+2.57,6.79,12.042),0.108);
+            q.shaft(a,Y_GOLD,pt(x,6.09+lower+1.598,12.042),pt(x*0.62,16.71,9.464),0.283);
+            q.shaft(a,Y_STEEL,pt(x*0.62,16.71,9.464),pt(x,46.84,5.991),0.389);
+            q.oval(a,Y_PATINA,pt(x*0.62,16.71,9.464),pt(0.932,0.87,0.903));
+            q.shaft(a,Y_GOLD,pt(x*0.62,16.71,8.996),pt(x*0.62,16.71,9.963),0.296);
+        }
+    }
+}
+
+struct Exchange {site:usize,tree:RayTree,sign:[f32;1024]}
+fn exchange(site:usize)->&'static Exchange {
+    static STATIONS:[OnceLock<Exchange>;3]=[const{OnceLock::new()};3];
+    STATIONS[site].get_or_init(||{
+        let mut q=kit();
+        let mut sign=[0.;1024];
+        if site!=0 {
+            terminal(&mut q,site==2);
+            let mut legend=|floor:usize,s:&[u8]| {
+                let left=(65-6*s.len())/2;
+                for (col,&k) in s.iter().enumerate() {
+                    let shape=Dial::pattern(k);
+                    for j in 0..7 {for i in 0..5 {
+                        if shape>>((6-j)*8+4-i)&1!=0 {sign[(8*floor+j)*64+left+col*6+i]=1.;}
+                    }}
+                }
+            };
+            legend(0,if site==2 {b"CALDERA 01"}else{b"ASTER 02"});
+            legend(1,if site==2 {b"CALDERA 02"}else{b"ASTER 01"});
+        }else{service(&mut q);}
+        Exchange{site,tree:fixed_tree(&q.parts),sign}
+    })
+}
+impl Exchange {
+    fn lower(&self)->f64 {-1.598-if self.site==2 {0.}else{PITCH}}
+    fn pigment(&self,skin:F)->L {
+        let is=|mat|test(skin,mat+1);
+        let mut paint=rgb(0.133,0.158,0.169);
+        paint=pick(is(Y_IVORY),rgb(0.797,0.779,0.671),paint);
+        paint=pick(is(Y_ENAMEL),rgb(0.678,0.748,0.708),paint);
+        paint=pick(is(Y_STEEL),rgb(0.398,0.448,0.499),paint);
+        paint=pick(is(Y_CERAMIC),rgb(0.734,0.484,0.353),paint);
+        paint=pick(is(Y_GOLD),rgb(0.773,0.467,0.196),paint);
+        paint=pick(is(Y_PATINA),rgb(0.223,0.457,0.403),paint);
+        paint=pick(is(Y_SUNSHADE),rgb(0.331,0.413,0.406),paint);
+        paint=pick(is(Y_WING),rgb(0.137,0.196,0.272),paint);
+        paint=pick(is(Y_GLASS)|is(Y_SCREEN)|is(Y_SHUTTER),rgb(0.046,0.109,0.153),paint);
+        paint=pick(is(Y_COPING),if self.site==2 {rgb(0.662,0.445,0.361)}else{rgb(0.409,0.541,0.533)},paint);
+        paint=pick(is(Y_FASCIA),if self.site==2 {rgb(0.847,0.716,0.575)}else{rgb(0.783,0.79,0.737)},paint);
+        pick(is(Y_JACKET),rgb(0.892,0.582,0.267),paint)
+    }
+    fn emission(skin:F)->L {
+        let lamp=|mat|only(f(1.),test(skin,1+mat));
+        rgb(2.16,0.966,0.314)*lamp(Y_WARM)+rgb(0.319,1.17,1.52)*lamp(Y_COLD)+
+            rgb(2.47,0.085,0.021)*lamp(Y_RED)
+    }
+    fn returned(&self,hit:&Surface,at:L,ray:L,width:F,sky:L,sun:L,power:F)->L {
+        let is=|mat|test(hit.skin,1+mat);
+        let polished=is(Y_GLASS)|is(Y_JACKET)|is(Y_GOLD)|is(Y_STEEL);
+        let turn=only(width/high(f(0.001),hit.extents.x),hit.kind.simd_gt(f(0.5))&hit.kind.simd_lt(f(2.5)));
+        let sharp=only(smooth(0.073,0.023,width)*smooth(0.21,0.028,turn),polished);
+        if !sharp.simd_gt(f(0.)).any(){return sky;}
+        let other=self.tree.trace(at.vec(),ray.vec(),only(f(46.),sharp.simd_gt(f(0.))));
+        let found=other.skin.simd_gt(f(0.5));
+        if !found.any() {return sky;}
+        let albedo=self.pigment(other.skin);
+        let n=L::from(other.n).norm();
+        let mut diffuse=only(sat(n.dot(sun))*power,found);
+        if diffuse.simd_gt(f(0.001)).any() {
+            let from=at+ray*other.t+n*0.004;
+            let block=self.tree.trace(from.vec(),sun.vec(),only(f(116.),diffuse.simd_gt(f(0.001))));
+            diffuse=only(diffuse,block.skin.simd_lt(f(0.5)));
+        }
+        let mut light=albedo*albedo*(rgb(0.074,0.092,0.117)+rgb(1.19,1.08,0.96)*diffuse);
+        let fixture=Self::emission(other.skin);
+        let extent=other.t*(is(Y_GLASS).select(f(0.022),f(0.066))+turn);
+        light=light+fixture*(f(0.86)/(f(1.)+sq(f(6.7)*extent)));
+        let roll=only(sharp*smooth(46.,18.,other.t)/(f(1.)+f(0.17)*extent),found);
+        fade(sky,light,roll*f(0.82))
+    }
+    fn draw(&self,eye:L,d:L,light:Light,width:F,weight:f32,color:&mut L,depth:&mut F,
+            people:[Option<&Room>;2]) {
+        let hit=self.tree.trace(eye.vec(),d.vec(),*depth*f(1e6));
+        let visible=hit.skin.simd_gt(f(0.));
+        if !visible.any(){return;}
+        let is=|mat|test(hit.skin,mat+1);
+        let n=L::from(hit.n).norm();
+        let point=eye+d*hit.t;
+        let mu=sat(-n.dot(d));
+        let spread=width*hit.t/high(f(0.12),mu);
+        let mut paint=self.pigment(hit.skin);
+        let grooves=stripes(point.y,1.64,0.031,spread);
+        let grate=stripes(n.y.abs().simd_gt(f(0.67)).select(point.x,point.y),0.071,0.53,spread);
+        let solar=stripes(hit.coordinates.z,0.448,0.068,spread)+stripes(hit.coordinates.y,0.329,0.059,spread);
+        paint=pick(is(Y_WING),paint+rgb(0.192,0.184,0.121)*solar,paint);
+        paint=pick(is(Y_GRATE),paint*(f(0.64)+f(0.89)*grate),paint);
+        paint=paint*(f(1.)-f(0.34)*grooves-f(0.21)*smooth(0.031,0.0005,hit.bevel));
+        let metal=(is(Y_STEEL)|is(Y_GOLD)|is(Y_COAL)|is(Y_JACKET)).select(f(0.78),f(0.127));
+        let mut rough=(is(Y_GLASS)|is(Y_SCREEN)|is(Y_WING)).select(f(0.216),f(0.334)+f(0.166)*sat(spread));
+        if self.site!=0&&(is(Y_JACKET)|is(Y_FASCIA)|is(Y_COPING)).any() {
+            let band=stripes(point.x+f(0.029),0.7075,0.054,spread);
+            let foil=stripes(point.x,0.011,0.273,spread);
+            let seam=stripes(point.z.abs()+f(0.032),1.378,0.029,spread);
+            let rows=stripes(point.x+f(0.013),1.415,0.014,spread);
+            paint=pick(is(Y_JACKET),paint*(f(1.021)-f(0.41)*band-f(0.079)*foil),paint);
+            rough=is(Y_JACKET).select(f(0.217)+f(0.19)*band+f(0.114)*foil,rough);
+            paint=pick(is(Y_COPING),paint*(f(1.017)-f(0.49)*rows-f(0.31)*seam),paint);
+            paint=pick(is(Y_FASCIA),paint*(f(0.71)+f(0.29)*smooth(0.018,0.052,hit.bevel)),paint);
+        }
+        let mut m=ship::metal(n.vec(),d.vec(),paint.vec(),metal,rough,f(0.00073));
+        let beam=|axis:L,power:F,tint:L| {
+            if !(visible&n.dot(axis).simd_gt(f(0.))&power.simd_gt(f(0.))).any() {return grey(0.);}
+            let mut blocker=self.tree.trace((point+n*0.004).vec(),axis.vec(),f(116.));
+            for room in people.iter().flatten() {
+                if blocker.skin.simd_gt(f(0.)).all(){break;}
+                let side=if room.station==2 {-1.}else{1.};
+                let sign=rgb(1.,side,side);
+                let from=(point+n*0.004)*sign-rgb(room.shift,0.,0.);
+                room.passengers.intersect(&mut blocker,from.vec(),(axis*sign).vec());
+            }
+            L::from(m.light(axis.vec()))*tint*only(power,blocker.skin.simd_lt(f(0.5)))
+        };
+        let mut energy=beam(light.lamps.key,light.key,rgb(1.34,1.26,1.16))+
+                       beam(light.lamps.fill,light.fill,rgb(0.24,0.164,0.088));
+        if self.site!=0 {
+            let lower=f(self.lower() as f32);
+            let h=point.y-(lower+f(1.598)+f(6.731));
+            let z=point.z.abs()-f(14.723);
+            let apron=visible&h.abs().simd_lt(f(1.5))&point.x.abs().simd_lt(f(19.7))&
+                z.simd_gt(f(-0.276))&z.simd_lt(f(1.5));
+            if apron.any() {
+                let tint=if self.site==2 {rgb(1.72,0.789,0.327)}else{rgb(0.286,0.89,1.19)};
+                let bare=m.alpha2;
+                m.alpha2=high(bare,f(0.075));
+                let left=(point.x*f(1./2.83)).floor();
+                for j in 0..2 {
+                    let index=left+f(j as f32);
+                    let x=point.x-f(2.83)*index;
+                    let from=l(x-high(f(-1.212),low(f(1.212),x)),h,point.z.simd_lt(f(0.)).select(-z,z));
+                    let d2=from.dot(from);
+                    let on=apron&index.abs().simd_lt(f(6.5))&d2.simd_lt(f(2.25));
+                    if !on.any() {continue;}
+                    let drop=smooth(2.25,1.,d2)*smooth(0.276,0.023,-z);
+                    energy=energy+L::from(m.light((-from.norm()).vec()))*tint*only(drop*f(0.156)/(f(0.227)+d2),on);
+                }
+                m.alpha2=bare;
+            }
+            let deck=lower+point.y.simd_gt(lower+f(3.798)).select(f(4.12),f(0.));
+            let rise=point.y-deck;
+            let hall=visible&rise.simd_gt(f(-0.161))&rise.simd_lt(f(3.563))&point.x.abs().simd_lt(f(19.529))&
+                point.z.abs().simd_gt(f(8.193))&point.z.abs().simd_lt(f(16.171));
+            if hall.any() {
+                let beam=l(f(0.),f(3.12)-rise,point.z.simd_lt(f(0.)).select(f(-10.445),f(10.445))-point.z);
+                let d2=beam.dot(beam);
+                m.alpha2=high(f(0.047),m.alpha2);
+                let wash=L::from(m.light(beam.norm().vec()))*rgb(1.29,0.819,0.495);
+                let gain=smooth(16.171,13.71,point.z.abs())*smooth(19.529,18.3,point.x.abs());
+                energy=energy+wash*only(gain*f(2.85)/(f(1.04)+f(0.51)*d2),hall);
+                let dx=f(2.83)*(frac(point.x*f(1./2.83)+f(0.5))-f(0.5)).abs();
+                let foot=(sq(dx)+sq(point.z.abs()-f(12.04))).sqrt();
+                let shade=only(smooth(0.74,0.088,foot)*smooth(0.46,0.04,rise),hall&n.y.simd_gt(f(0.65)));
+                energy=energy*(f(1.)-f(0.66)*shade);
+            }
+        }
+        let r=d-n*(f(2.)*n.dot(d));
+        let mut env=fade(rgb(0.112,0.221,0.329),rgb(0.034,0.046,0.053),sat(f(0.51)+f(0.49)*r.y));
+        if self.site!=0 {env=self.returned(&hit,point+n*0.004,r,spread,env,light.lamps.key,light.key);}
+        let mut contact=f(1.);
+        if people.iter().any(Option::is_some) {
+            let side=if self.site==2 {-1.}else{1.};
+            let sign=rgb(1.,side,side);
+            let q=point*sign;
+            let level=low((q.y+f(1.61)).abs(),(q.y+f((1.61+PITCH) as f32)).abs());
+            let shoe=visible&(n.y*sign.y).simd_gt(f(0.73))&level.simd_lt(f(0.04))&q.x.abs().simd_lt(f(15.))&
+                q.z.abs().simd_gt(f(4.39))&q.z.abs().simd_lt(f(5.86));
+            if shoe.any() {
+                if let Some(room)=people[0] {
+                    if room.lock.gate>0. {
+                        let at=q-rgb(room.shift,0.,0.);
+                        let row=at.y.simd_lt(f(-1.88)).select(f(-PITCH as f32),f(0.));
+                        let line=root(sq(at.x)+sq(at.z));
+                        let mut deck=ship::metal((n*sign).vec(),(d*sign).vec(),paint.vec(),metal,rough,f(0.00073));
+                        let direct=room.rings(&mut deck,at,n*sign,row,line,false,grey(0.));
+                        energy=energy+direct*only(f(room.lock.gate as f32),shoe);
+                    }
+                }
+                for x in [-0.421,0.421] {for z in [-0.421,0.421] {
+                    let mut close=station::surface(only(f(0.41),shoe));
+                    for room in people.iter().flatten() {
+                        let start=q+rgb(-room.shift,0.002,0.);
+                        room.passengers.intersect(&mut close,start.vec(),rgb(x,0.8034,z).vec());
+                    }
+                    contact-=only(f(0.17)*smooth(0.41,0.019,close.t),close.skin.simd_gt(f(0.)));
+                }}
+            }
+        }
+        energy=energy+L::from(m.albedo)*rgb(0.096,0.137,0.171)*((f(0.52)+f(0.48)*sat(f(0.5)-f(0.5)*n.y))*contact);
+        let v=f(1.)-mu;
+        energy=energy+env*fade(m.f0.into(),grey(1.),v*sq(sq(v)));
+        if self.site!=0&&is(Y_SHUTTER).any() {
+            let x=f(32.)-f(32.)*hit.coordinates.x/high(f(0.001),hit.extents.x);
+            let y=f(4.)-f(4.)*hit.coordinates.y/high(f(0.001),hit.extents.y);
+            let level=point.y.simd_gt(f((self.lower()+PITCH) as f32)).select(f(8.),f(0.));
+            let key=low(f(63.),high(f(0.),x.floor()))+f(64.)*(level+low(f(7.),high(f(0.),y.floor())));
+            let word=F::gather_or(&self.sign,usizex16::from_array(key.to_array().map(|lane|lane as usize)),f(0.));
+            let tint=if self.site==2 {rgb(1.34,0.643,0.171)}else{rgb(0.279,0.972,1.17)};
+            energy=pick(is(Y_SHUTTER),rgb(0.007,0.013,0.018)+tint*mix(word,f(0.239),smooth(0.016,0.038,spread)),energy);
+        }
+        if is(Y_SCREEN).any() {
+            let reflection=sq(sat(f(0.59)+r.y*f(0.413)))*smooth(1.,0.31,mu);
+            let glazing=rgb(0.017,0.04,0.052)+rgb(0.262,0.293,0.327)*reflection;
+            let stripe=stripes(hit.coordinates.y-f(0.079),0.624,0.119,spread);
+            energy=pick(is(Y_SCREEN),glazing+rgb(0.106,0.068,0.048)*stripe,energy);
+        }
+        if is(Y_GLASS).any() {
+            if self.site!=0 {
+                let u=point.x-d.x*f(0.673)/high(f(0.371),d.z.abs());
+                let v=point.y-d.y*f(0.673)/high(f(0.371),d.z.abs());
+                let bay=((u+f(1.415))*f(1./2.83)).floor();
+                let lit=sat(f(0.54)+f(0.43)*crate::math::sine(f(3.41)*bay+f(0.81)));
+                let transom=stripes(v-f(self.lower() as f32)+f(0.97),4.12,0.067,spread);
+                let posts=stripes(u+f(0.47),0.9433,0.065,spread);
+                let shutters=stripes(v+f(0.126)*bay,0.179,0.217,spread);
+                let lamp=fade(rgb(0.197,0.471,0.583),rgb(0.628,0.387,0.195),sat(f(1.47)*lit));
+                let intensity=(f(0.044)+lit*(f(0.139)+f(0.19)*transom))*(f(1.)-f(0.93)*posts)*(f(1.)-f(0.71)*shutters);
+                energy=energy+pick(is(Y_GLASS),lamp*intensity,grey(0.));
+            }else{
+                let strip=stripes(point.y+f(0.063),0.591,0.33,spread);
+                let post=stripes(point.x.abs()+point.z.abs(),0.423,0.114,spread);
+                let lit=sat(f(0.71)+f(0.33)*crate::math::sine(point.x*f(7.7)-point.z*f(0.353)));
+                energy=energy+rgb(1.07,0.579,0.225)*only(lit*(f(0.048)+f(0.244)*strip)*(f(1.)-f(0.89)*post),is(Y_GLASS));
+            }
+        }
+        energy=energy+Self::emission(hit.skin);
+        let out=L::from(ship::display(energy.vec()));
+        *color=pick(visible,fade((*color)*(*color),out*out,f(weight)).sqrt(),*color);
+        if weight>0.5 {*depth=visible.select(hit.t*f(1e-6),*depth);}
+    }
+}
+
+// From each moving group, mark the angular range of the two decks
+// reached by rays from the circular diffuser above it.
+struct Mobile {occupied:[u32;256]}
+impl Mobile {
+    fn new(tree:&RayTree,radius:f32,height:f32)->Self {
+        let mut occupied=[0u32;256];
+        let angle=|x:f32,z:f32| {
+            let mut t=z.abs()/(x.abs()+z.abs()).max(0.00001);
+            if x<0. {t=2.-t;}
+            (if z<0. {4.-t}else{t})*32.
+        };
+        let bin=|dx:f32,dy:f32,bias:f32| {
+            if dx.abs()+dy<0.0001 {if bias<0.{0}else{31}}
+            else{((16.*(1.+dx/(dx.abs()+dy))+bias) as i32).clamp(0,31)}
+        };
+        let guard=0.0025;
+        for node in &tree.nodes {
+            if node.count==0 {continue;}
+            let a=node.bounds.low;
+            let b=node.bounds.high;
+            let x=a[0]-guard;
+            let z=a[2]-guard;
+            let xmax=b[0]+guard;
+            let zmax=b[2]+guard;
+            let lo_x=x.max(-xmax).max(0.);
+            let lo_z=z.max(-zmax).max(0.);
+            let hi_x=(-x).max(xmax);
+            let hi_z=(-z).max(zmax);
+            let near=(lo_x*lo_x+lo_z*lo_z).sqrt()-radius;
+            let far=(hi_x*hi_x+hi_z*hi_z).sqrt()-radius;
+            let (mut begin,mut end)=(0,127);
+            if x>0.||xmax<0.||z>0.||zmax<0. {
+                let center=angle(x+xmax,z+zmax);
+                let mut l=center;let mut r=center;
+                for u in [x,xmax] {for v in [z,zmax] {
+                    let t=angle(u,v);
+                    let m=if t-center>64. {t-128.}else if t-center< -64. {t+128.}else{t};
+                    l=l.min(m);r=r.max(m);
+                }}
+                begin=(l-0.001).floor() as i32;
+                end=(r+0.001).floor() as i32;
+            }
+            for deck in 0..2 {
+                let top=height-PITCH as f32*deck as f32;
+                if top<a[1]-guard||(deck==0&&b[1]+guard< -1.88){continue;}
+                let y=(top-b[1]-guard).max(0.);
+                let ymax=(top-a[1]+guard).max(0.);
+                let lo=bin(near,if near>0.{ymax}else{y},-0.001);
+                let hi=bin(far,if far>0.{y}else{ymax},0.001);
+                let arc=(!0u32<<lo)&(!0u32>>(31-hi));
+                for k in begin..=end {occupied[(k&127) as usize+deck*128]|=arc;}
+            }
+        }
+        Self{occupied}
+    }
+    fn active(&self,point:L,row:F,dx:F,dy:F)->M {
+        let u=point.z.abs()/high(f(1e-5),point.x.abs()+point.z.abs());
+        let u=point.x.simd_lt(f(0.)).select(f(2.)-u,u);
+        let x=low(f(128.-0.0001),point.z.simd_lt(f(0.)).select(f(4.)-u,u)*f(32.))
+              +only(f(128.),row.simd_lt(f(-1.)));
+        let slope=dx/high(f(0.0001),dx.abs()+high(f(0.),dy));
+        let bit=low(f(32.-0.0001),high(f(0.),f(16.)*(f(1.)+slope))).cast::<u32>();
+        let bits=crate::math::U::gather_or(&self.occupied,usizex16::from_array(x.to_array().map(|lane|lane as usize)),crate::math::U::splat(0));
+        let one=crate::math::U::splat(1);
+        (bits&(one<<bit)).simd_ne(crate::math::U::splat(0))
+    }
+}
+
+// Subdivide the two carriage meshes into 16 x 12 screen cells once per
+// occupied view. The ray iterator preserves tree order for equal hits.
+#[derive(Clone,Copy)]
+struct Point(f32,f32,f32);
+impl From<station::Point32> for Point {
+    fn from(a:station::Point32)->Self {Self(a.x,a.y,a.z)}
+}
+impl From<D> for Point {
+    fn from(a:D)->Self {Self(a.x as f32,a.y as f32,a.z as f32)}
+}
+impl From<[f32;3]> for Point {
+    fn from(a:[f32;3])->Self {Self(a[0],a[1],a[2])}
+}
+impl Sub for Point {
+    type Output=Point;
+    fn sub(self,b:Point)->Point {Point(self.0-b.0,self.1-b.1,self.2-b.2)}
+}
+impl Mul<f32> for Point {
+    type Output=Point;
+    fn mul(self,b:f32)->Point {Point(self.0*b,self.1*b,self.2*b)}
+}
+impl Point {
+    fn dot(self,b:Self)->f32 {self.0*b.0+self.1*b.1+self.2*b.2}
+    fn cross(self,b:Self)->Self {
+        Self(self.1*b.2-self.2*b.1,self.2*b.0-self.0*b.2,self.0*b.1-self.1*b.0)
+    }
+    fn length(self)->f32 {self.dot(self).sqrt()}
+    fn packet(self)->L {rgb(self.0,self.1,self.2)}
+}
+#[derive(Clone,Copy)]
+struct ScreenAxis {dir:Point,lo:f32,hi:f32}
+struct ScreenClips {min:f32,max:f32,left:[(f32,f32);9],right:[(f32,f32);9],nl:usize,nr:usize}
+struct ScreenItem {moving:bool,leaf:usize,range:f32,node:usize}
+struct ScreenNode {near:Point,far:Point}
+struct Projection {
+    nx:i32,ny:i32,eye:Point,zoom:f32,cx:f32,cy:f32,right:Point,up:Point,forward:Point,
+    nodes:Vec<ScreenNode>,items:Vec<ScreenItem>,start:Vec<usize>,list:Vec<u32>,
+}
+impl Projection {
+    fn plane(&self,v:Point,sign:f32,pad:f32)->(Point,Point) {
+        let z=self.right.cross(self.up);
+        let det=z.dot(self.forward);
+        let a=v*(sign*self.zoom)-z*(-pad);
+        let r=a.length();
+        let v=if det.abs()>0.1&&r>0. {a*(1./r).copysign(det)}else{Point(0.,0.,0.)};
+        (Point(v.0.min(0.),v.1.min(0.),v.2.min(0.)),Point(v.0.max(0.),v.1.max(0.),v.2.max(0.)))
+    }
+    fn trim(&self,s:&mut ScreenClips,n:Point)->bool {
+        let x=n.dot(self.right);
+        let y= -n.dot(self.up);
+        let mut z=self.zoom*n.dot(self.forward);
+        z+=x.abs()+y.abs();
+        let c=z+x*(if x>0. {self.cx}else{-self.cx});
+        if c+y.abs()*self.cy<0. {return false;}
+        if y>0. {s.min=s.min.max(self.cy-c/y);}
+        if y<0. {s.max=s.max.min(self.cy-c/y);}
+        if s.min>s.max {return false;}
+        if z-x.abs()*self.cx-y.abs()*self.cy<0.&&x.abs()>y.abs()*1e-5 {
+            let line=(self.cx-z/x,-y/x);
+            if x>0. {s.left[s.nl]=line;s.nl+=1;}else{s.right[s.nr]=line;s.nr+=1;}
+        }
+        true
+    }
+    fn project(&mut self,primitive:&station::Primitive,moving:bool,leaf:usize,
+               spans:&mut Vec<(u32,usize,usize)>,lengths:&mut [i32]) {
+        let delta=self.eye-Point::from(primitive.p);
+        let distance=delta.length();
+        let eps=0.00004*(1.+distance);
+        let axis=|v:station::Point32,size:f32| {
+            let n=Point::from(v);
+            let x=delta.dot(n);
+            let bias=1.+eps/size;
+            ScreenAxis{dir:n*(if x>0. {-1.}else{1.}),lo:x.abs()-bias,hi:x.abs()+bias}
+        };
+        let size=Point::from(primitive.size);
+        let axes=[axis(primitive.u,size.0),axis(primitive.v,size.1),axis(primitive.w,size.2)];
+        let mut clips=ScreenClips{min:0.,max:self.cy*2.,left:[(0.,0.);9],right:[(0.,0.);9],nl:0,nr:0};
+        for v in axes {if v.lo>0.&&!self.trim(&mut clips,v.dir) {return;}}
+        for (i,j) in [(0,1),(0,2),(1,2)] {
+            let (mut a,mut b)=(axes[i],axes[j]);
+            if a.lo<=0. {core::mem::swap(&mut a,&mut b);}
+            if a.lo<=0. {continue;}
+            if !self.trim(&mut clips,a.dir*b.hi-b.dir*a.lo) {return;}
+            if !self.trim(&mut clips,b.dir*(if b.lo>0.{a.hi}else{a.lo})-a.dir*b.lo) {return;}
+        }
+        let first=clips.min as i32/12;
+        let last=(self.ny-1).min(clips.max as i32/12);
+        let id=self.items.len() as u32;
+        let initial=spans.len();
+        for row in first..=last {
+            let y0=(row*12) as f32-self.cy;
+            let y1=y0+12.;
+            let mut l=0f32;let mut r=2.*self.cx-1.;
+            for &(base,d) in &clips.left[..clips.nl] {l=l.max(base+d*(if d>0. {y0}else{y1}));}
+            for &(base,d) in &clips.right[..clips.nr] {r=r.min(base+d*(if d>0. {y1}else{y0}));}
+            if l>r {continue;}
+            let x=(row*self.nx+l as i32/16) as usize;
+            let end=(row*self.nx+r as i32/16+1) as usize;
+            lengths[x]+=1;lengths[end]-=1;
+            spans.push((id,x,end));
+        }
+        if spans.len()>initial {
+            let bound=(axes[0].lo*size.0).max(axes[1].lo*size.1).max(axes[2].lo*size.2).max(distance-size.length());
+            self.items.push(ScreenItem{moving,leaf,range:(bound-0.006).max(0.),node:self.nodes.len()});
+        }
+    }
+    fn new(lens:Lens,room:&Room)->Self {
+        let nx=(lens.w+15)/16;
+        let ny=(lens.h+11)/12;
+        let mut out=Self{nx,ny,eye:room.eye.into(),zoom:lens.zoom as f32,
+            cx:lens.w as f32*0.5,cy:lens.h as f32*0.5,right:lens.right.into(),
+            up:lens.up.into(),forward:lens.forward.into(),nodes:Vec::new(),items:Vec::new(),
+            start:Vec::with_capacity((nx*ny) as usize+1),list:Vec::new()};
+        let mut lengths=vec![0;(nx*ny) as usize+1];
+        let mut spans=Vec::with_capacity(lens.h as usize*8);
+        let x=out.up.cross(out.forward);
+        let y=out.forward.cross(out.right);
+        let planes=[out.plane(x,1.,out.cx+2.),out.plane(x,-1.,out.cx+2.),
+                    out.plane(y,-1.,out.cy+2.),out.plane(y,1.,out.cy+2.)];
+        for (moving,tree) in [(false,&room.cabin.tree),(true,&room.passengers)] {
+            if tree.nodes.is_empty(){continue;}
+            let root=tree.nodes[0].bounds;
+            let a=Point::from(root.low)-out.eye;
+            let b=Point::from(root.high)-out.eye;
+            let margin=0.00016*(1.+(a.dot(a)+b.dot(b)).sqrt());
+            let mut i=0;
+            while i<tree.nodes.len() {
+                let branch=tree.nodes[i];i+=1;
+                let near=Point::from(branch.bounds.low)-out.eye;
+                let far=Point::from(branch.bounds.high)-out.eye;
+                if planes.iter().any(|&(neg,pos)|near.dot(neg)+far.dot(pos)< -margin) {
+                    if branch.count==0 {i=branch.offset as usize;}
+                    continue;
+                }
+                if branch.count==0 {continue;}
+                let n=out.items.len();
+                for j in branch.offset..branch.offset+branch.count {
+                    out.project(&tree.leaves[j as usize],moving,j as usize,&mut spans,&mut lengths);
+                }
+                if out.items.len()>n {out.nodes.push(ScreenNode{near,far});}
+            }
+        }
+        let mut live=0;
+        let mut total=0usize;
+        for delta in lengths {
+            live+=delta;
+            out.start.push(total);
+            total+=live as usize;
+        }
+        out.list.resize(total,0);
+        let mut head=out.start.clone();
+        for (id,begin,end) in spans {
+            for cursor in &mut head[begin..end] {out.list[*cursor]=id;*cursor+=1;}
+        }
+        out
+    }
+    fn primary(&self,x:i32,y:i32,room:&Room,d:L,depth:F)->Surface {
+        let key=((y/12)*self.nx+x/16) as usize;
+        let inv=|a:F| {
+            let m=high(a.abs(),f(1e-16));
+            f(1.)/signed_magnitude(a,m)
+        };
+        let scale=l(inv(d.x),inv(d.y),inv(d.z));
+        let mut hit=station::surface(high(f(0.),depth*f(1e6)));
+        let mut prior=usize::MAX;
+        let mut enter=f(0.);
+        let mut exit=f(0.);
+        let eye=self.eye.packet().vec();
+        for &id in &self.list[self.start[key]..self.start[key+1]] {
+            let item=&self.items[id as usize];
+            if !hit.t.simd_gt(f(item.range)).any() {continue;}
+            if prior!=item.node {
+                prior=item.node;
+                let node=&self.nodes[prior];
+                let a=node.near.packet()*scale;
+                let b=node.far.packet()*scale;
+                enter=high(low(a.x,b.x),high(low(a.y,b.y),low(a.z,b.z)));
+                exit=low(high(a.x,b.x),low(high(a.y,b.y),high(a.z,b.z)));
+            }
+            if !low(exit,hit.t).simd_gt(high(enter,f(0.00072))).any() {continue;}
+            let tree=if item.moving {&room.passengers}else{&room.cabin.tree};
+            station::reflect(&mut hit,&tree.leaves[item.leaf],eye,d.vec());
+        }
+        hit
+    }
+}
+
+// For a nearly parallel solar packet, index only the blockers intersecting
+// its projected 12.5 cm cell. Divergent packets retain full tree traversal.
+#[derive(Clone,Copy,PartialEq)]
+struct Bearing {axis:u8,u:f32,v:f32}
+impl Bearing {
+    fn new(d:L)->Self {
+        let v=Point(d.x[0],d.y[0],d.z[0]);
+        let x=v.0.abs();let y=v.1.abs();let z=v.2.abs();
+        let axis=if x>y&&x>z {0}else if y>z {1}else{2};
+        let mut b=Bearing{axis,u:0.,v:0.};
+        let c=b.turn(v);
+        b.u=(c.0/c.2*256.).round()/256.;
+        b.v=(c.1/c.2*256.).round()/256.;
+        b
+    }
+    fn turn(self,v:Point)->Point {
+        match self.axis {0=>Point(v.1,v.2,v.0),1=>Point(v.2,v.0,v.1),_=>v}
+    }
+    fn orient(self,v:L)->L {
+        match self.axis {0=>l(v.y,v.z,v.x),1=>l(v.z,v.x,v.y),_=>v}
+    }
+}
+#[derive(Clone,Copy,Default)]
+struct Blocker {leaf:u32,low:f32,high:f32}
+struct SunPath {key:Bearing,start:Vec<usize>,list:Vec<Blocker>}
+impl SunPath {
+    fn new(tree:&RayTree,key:Bearing)->Self {
+        let mut bounds=Vec::with_capacity(tree.leaves.len());
+        let mut start=vec![0usize;160*160+1];
+        for (id,m) in tree.leaves.iter().enumerate() {
+            let c=key.turn(m.p.into());
+            let x=c.0-key.u*c.2;
+            let y=c.1-key.v*c.2;
+            let (mut ex,mut ey,mut ez)=(0.,0.,0.);
+            for (axis,radius) in [(m.u,m.size.x),(m.v,m.size.y),(m.w,m.size.z)] {
+                let h=key.turn(axis.into());
+                let r=radius*radius;
+                ex+=r*(h.0-key.u*h.2).abs();
+                ey+=r*(h.1-key.v*h.2).abs();
+                ez+=r*h.2.abs();
+            }
+            let error=0.0051+0.046875+(c.2.abs()+ez)*(0.501/256.);
+            let cell=|s:f32| ((s/0.125+80.).floor() as i32).clamp(0,159) as usize;
+            let (left,right)=(cell(x-ex-error),cell(x+ex+error));
+            let (top,bottom)=(cell(y-ey-error),cell(y+ey+error));
+            bounds.push((left,right,top,bottom,Blocker{leaf:id as u32,low:c.2-ez-0.003,high:c.2+ez+0.003}));
+            for j in top..=bottom {for i in left..=right {start[1+j*160+i]+=1;}}
+        }
+        for i in 1..start.len() {start[i]+=start[i-1];}
+        let mut list=vec![Blocker::default();start[160*160]];
+        let mut head=start.clone();
+        for (left,right,top,bottom,b) in bounds {
+            for y in top..=bottom {for x in left..=right {
+                let at=&mut head[160*y+x];list[*at]=b;*at+=1;
+            }}
+        }
+        Self{key,start,list}
+    }
+    fn cast(&self,tree:&RayTree,hit:&mut Surface,start:L,dir:L,limit:F)->bool {
+        let a=self.key.orient(start);
+        let b=self.key.orient(dir);
+        let z=b.z[0];
+        if !(z.abs()>0.55) {return false;}
+        let u=b.x[0]/z;
+        let v=b.y[0]/z;
+        if (u-self.key.u).abs()>0.501/256.||(v-self.key.v).abs()>0.501/256. {return false;}
+        let x=a.x-f(u)*a.z;
+        let y=a.y-f(v)*a.z;
+        if !(x[0].abs()<10.&&y[0].abs()<10.) {return false;}
+        let i=((x[0]/0.125+80.) as usize).min(159);
+        let j=((y[0]/0.125+80.) as usize).min(159);
+        let active=limit.simd_gt(f(0.00072));
+        let dx=(x-f((i as f32+0.5-80.)*0.125)).abs();
+        let dy=(y-f((j as f32+0.5-80.)*0.125)).abs();
+        if (active&high(dx,dy).simd_gt(f(0.0625+0.046875))).any() {return false;}
+        let cell=j*160+i;
+        for block in &self.list[self.start[cell]..self.start[cell+1]] {
+            let visible=active&hit.skin.simd_lt(f(0.5));
+            if !visible.any(){break;}
+            let front=if z>0. {a.z.simd_lt(f(block.high))}else{a.z.simd_gt(f(block.low))};
+            if !(visible&front).any(){continue;}
+            station::reflect(hit,&tree.leaves[block.leaf as usize],start.vec(),dir.vec());
+        }
+        true
+    }
+}
+type SunCache=std::sync::Mutex<Vec<std::sync::Arc<SunPath>>>;
+struct SunChart {fixed:std::sync::Arc<SunPath>,moving:SunPath}
+impl Room {
+    fn solar(&self,index:usize,start:L,axis:L,limit:F)->F {
+        if !self.indexed {return self.transmitted(start,axis,limit);}
+        let map=self.sun[index].get_or_init(||{
+            let key=Bearing::new(axis);
+            let fixed={
+                let mut cache=self.cabin.lighting.lock().unwrap();
+                if let Some(path)=cache.iter().find(|q|q.key==key) {path.clone()}
+                else{
+                    let path=std::sync::Arc::new(SunPath::new(&self.cabin.tree,key));
+                    if cache.len()>=4 {cache.remove(0);}
+                    cache.push(path.clone());
+                    path
+                }
+            };
+            SunChart{fixed,moving:SunPath::new(&self.passengers,key)}
+        });
+        let mut hit=station::surface(limit);
+        if !map.fixed.cast(&self.cabin.tree,&mut hit,start,axis,limit) {
+            self.cabin.tree.intersect(&mut hit,start.vec(),axis.vec());
+        }
+        if (hit.skin.simd_lt(f(0.5))&limit.simd_gt(f(0.00072))).any()&&
+           !map.moving.cast(&self.passengers,&mut hit,start,axis,limit) {
+            self.passengers.intersect(&mut hit,start.vec(),axis.vec());
+        }
+        hit.skin.simd_gt(f(0.)).select(f(0.),f(1.))
+    }
+}
+
+// Eight near-first orders for the reflected window ray. One extra
+// representable distance lets an earlier equal-distance primitive win.
+struct Mirrors {fans:[Vec<ship::RayNode>;8]}
+impl Mirrors {
+    fn append(tree:&RayTree,index:usize,out:&mut Vec<ship::RayNode>,code:usize) {
+        let at=out.len();
+        let mut root=tree.nodes[index];
+        for i in 0..3 {
+            if code&(1<<i)!=0 {
+                core::mem::swap(&mut root.bounds.low[i],&mut root.bounds.high[i]);
+            }
+        }
+        out.push(root);
+        if root.count!=0 {return;}
+        let mut left=index+1;
+        let child=tree.nodes[left];
+        let mut right=if child.count!=0 {left+1}else{child.offset as usize};
+        let lo=child.bounds;
+        let hi=tree.nodes[right].bounds;
+        let mut separation=0.;
+        let mut flip=false;
+        for i in 0..3 {
+            let distance=(lo.low[i]+lo.high[i]-hi.low[i]-hi.high[i]).abs();
+            if distance<=separation {continue;}
+            flip=(code>>i&1!=0)!=(lo.low[i]+lo.high[i]>hi.low[i]+hi.high[i]);
+            separation=distance;
+        }
+        if flip {core::mem::swap(&mut left,&mut right);}
+        Self::append(tree,left,out,code);
+        Self::append(tree,right,out,code);
+        out[at].offset=out.len() as u32;
+    }
+    fn new(tree:&RayTree)->Self {
+        let fans=core::array::from_fn(|code|{
+            let mut fan=Vec::with_capacity(tree.nodes.len());
+            if !tree.nodes.is_empty() {Self::append(tree,0,&mut fan,code);}
+            fan
+        });
+        Self{fans}
+    }
+    fn cast(&self,tree:&RayTree,start:L,d:L,range:F)->Surface {
+        let inv=|a:F| {
+            let m=high(a.abs(),f(1e-16));
+            f(1.)/signed_magnitude(a,m)
+        };
+        let scale=l(inv(d.x),inv(d.y),inv(d.z));
+        let code=(scale.x[8]<0.) as usize+2*(scale.y[8]<0.) as usize+4*(scale.z[8]<0.) as usize;
+        let nodes=&self.fans[code];
+        let common=|x:F|x.simd_gt(f(0.)).all()||x.simd_lt(f(0.)).all();
+        let uniform=common(scale.x)&&common(scale.y)&&common(scale.z);
+        let mut hit=station::surface(range);
+        let next=|x:F|F::from_array(core::array::from_fn(|i|f32::from_bits(x[i].to_bits().wrapping_add(1))));
+        let mut limit=next(hit.t);
+        let mut previous=f(-1.);
+        let mut i=0;
+        while i<nodes.len() {
+            let node=nodes[i];
+            let a=(Point::from(node.bounds.low).packet()-start)*scale;
+            let b=(Point::from(node.bounds.high).packet()-start)*scale;
+            let (near,far)=if uniform {
+                (high(a.x,high(a.y,a.z)),low(b.x,low(b.y,b.z)))
+            }else{
+                (high(low(a.x,b.x),high(low(a.y,b.y),low(a.z,b.z))),
+                 low(high(a.x,b.x),low(high(a.y,b.y),high(a.z,b.z))))
+            };
+            if !low(far,limit).simd_gt(high(near,f(0.00072))).any() {
+                i=if node.count>0 {i+1}else{node.offset as usize};
+                continue;
+            }
+            for k in node.offset..node.offset+node.count {
+                let order=f(k as f32);
+                let best=hit.t;
+                let end=previous.simd_gt(order).select(limit,best);
+                hit.t=end;
+                station::reflect(&mut hit,&tree.leaves[k as usize],start.vec(),d.vec());
+                previous=hit.t.simd_lt(end).select(order,previous);
+                hit.t=low(best,hit.t);
+                limit=next(hit.t);
+            }
+            i+=1;
+        }
+        hit
+    }
+}
+
+// Preserve negative zero in the reciprocal direction. Ordered comparisons
+// against the original vector would miss the sign of zero and NaN.
+#[inline]
+fn signed_magnitude(a:F,m:F)->F {
+    use core::simd::prelude::*;
+    let sign=F::from_array(a.to_array().map(|x|1.0f32.copysign(x)));
+    sign.simd_lt(f(0.)).select(-m,m)
+}

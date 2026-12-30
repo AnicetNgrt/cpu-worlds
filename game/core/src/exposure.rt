@@ -1,0 +1,110 @@
+// A shutter owns one immutable manifest, light field and moving tree.
+// Worker crops own only their conservative primary projection and masks.
+use crate::math::{F,V,f,gray};
+use crate::station::{self,Camera,Projection,Aperture,Pt};
+use crate::ship::{self,RayTree,Radiance,Lighting,ShadowMap,AngularField};
+use crate::meridian::{self,Survey};
+use crate::kalyx::{self,Manifest,WorkLight};
+use crate::aperture::Finite;
+use crate::indirect::{Map,Observed};
+use core::simd::prelude::*;
+use std::sync::OnceLock;
+
+#[derive(Clone,Copy)]
+pub struct Star {pub direction:Pt,pub radius:f64}
+
+#[derive(Clone,Copy)]
+pub struct Setup {
+    pub camera:Camera,pub primary:Star,pub companion:Option<Star>,
+    pub key:V,pub main_flux:f32,pub tower:bool,pub drone:bool,
+    pub antialias:bool,pub paired:bool,pub taper:u32,
+}
+
+type Charts=(Option<ShadowMap>,Option<ShadowMap>);
+
+struct Transport {
+    primary:Charts,companion:Charts,
+    tree:RayTree,grid:Map,deck:WorkLight<Finite>,
+}
+
+pub struct Exposure<R:Radiance> {
+    models:Manifest,lens:Setup,sky:AngularField,radiance:R,
+    receiver_seconds:f64,
+    transport:OnceLock<Transport>,
+}
+
+pub struct Crop<'a,R:Radiance> {
+    owner:&'a Exposure<R>,
+    pub scene:Projection,
+    pub occupied:Vec<[u64;4]>,
+}
+
+impl<R:Radiance> Exposure<R> {
+    pub fn new(models:Manifest,lens:Setup,sky:AngularField,radiance:R)->Exposure<R> {
+        let receiver_seconds=models.time;
+        Exposure{models,lens,sky,radiance,receiver_seconds,transport:OnceLock::new()}
+    }
+
+    // The disabled-solar S9 clock keeps its epoch. Geometry still follows
+    // the precise shutter, but cabin instruments use ephemeris::time().
+    pub fn static_chart(models:Manifest,lens:Setup,sky:AngularField,radiance:R)->Exposure<R> {
+        let mut scene=Self::new(models,lens,sky,radiance);
+        scene.receiver_seconds=0.0;
+        scene
+    }
+
+    pub fn manifest(&self)->&Manifest {&self.models}
+
+    fn lighting(&self)->&Transport {
+        self.transport.get_or_init(||{
+            let m=&self.models;
+            let sun=self.lens.primary;
+            let primary=m.chart(sun.direction,sun.radius);
+            let companion=if let Some(source)=self.lens.companion {
+                m.chart(source.direction,source.radius)
+            } else {(None,None)};
+            let tree=ship::ray_tree(&m.parts,self.lens.paired);
+            Transport{primary,companion,tree,grid:Map::new(m.hub),deck:kalyx::work_light(m,Finite)}
+        })
+    }
+
+    pub fn initialized(&self)->bool {self.transport.get().is_some()}
+
+    pub fn crop(&self,window:Aperture)->Crop<'_,R> {
+        let scene=station::project(&self.models.parts,self.lens.camera,window,self.models.continuous,self.lens.taper);
+        let occupied=ship::hull_masks(&scene);
+        Crop{owner:self,scene,occupied}
+    }
+
+    // All coordinates are absolute pixel coordinates, even inside a crop.
+    pub fn draw(&self,scene:&Projection,x:i32,y:i32,d:V,width:F,rgb:V,depth:F)->(V,F) {
+        let list=station::list(scene,x as usize,y as usize);
+        if list.is_empty() {return (rgb,depth);}
+        let s=station::camera_hits(scene,x as usize,y as usize,d,depth);
+        if !s.skin.simd_gt(f(0.0)).any() {return (rgb,depth);}
+        let world=self;
+        let table=world.lighting();
+        let c=&world.lens;
+        let base=Survey{
+            sky:&world.sky,source:&world.radiance,rays:Some(&table.tree),
+            primary:[table.primary.0.as_ref(),table.primary.1.as_ref()],
+            companion:[table.companion.0.as_ref(),table.companion.1.as_ref()],
+            key:c.key,main_flux:c.main_flux,eye:gray(f(0.0)),seconds:world.receiver_seconds,
+            tower:c.tower,drone:c.drone,antialias:c.antialias,deck:&table.deck,
+        };
+        let observed=Observed{base:&base,map:&table.grid};
+        station::shade_hits(&s,observed.shade(x,y,&s,d,width),rgb,depth)
+    }
+}
+
+impl<R:Radiance> Crop<'_,R> {
+    pub fn draw(&self,x:i32,y:i32,d:V,width:F,rgb:V,depth:F)->(V,F) {
+        self.owner.draw(&self.scene,x,y,d,width,rgb,depth)
+    }
+
+    pub fn packet(&self,x:i32,y:i32,d:V,width:F,rgb:V,depth:F,inside:bool,sealed:bool,
+                  enclosed:bool,shipyard:bool,clear:f32,background:impl FnOnce(V,F)->(V,F,bool))->(V,F,bool,bool) {
+        meridian::scene_packet(&self.scene,x as usize,y as usize,rgb,depth,inside,sealed,enclosed,shipyard,clear,
+                               |color,z|self.draw(x,y,d,width,color,z),background)
+    }
+}

@@ -1,0 +1,749 @@
+// One selected city, with optional time-dependent geometry. The same District supplies both movement and
+// detector contacts. Chart points are planet-relative metres, motion is Mm.
+use crate::{bounds,civ,flight_ground,flight_ocean,isle_flight,motion,surface,survey,terrain};
+use crate::math::*;
+use crate::motion::Terrain;
+use crate::window::{Status,ns_at};
+
+use crate::atmosphere;
+
+// A file is one complete local city publication. PGW1 accompanies only
+// the prebuilt PCS1 path. Raw surveys supply their own ways and cuts.
+#[derive(Clone,Copy,PartialEq)]
+pub enum Source { Pcs, Survey, Archive }
+
+#[derive(Clone,Copy)]
+pub struct Profile {
+    pub source:Source,pub daylight:bool,pub horizon:bool,
+}
+
+impl Profile {
+    pub fn plain()->Self {
+        Profile{source:Source::Pcs,daylight:false,horizon:false}
+    }
+
+    fn open(self,path:&str)->Status<(Option<civ::ArchiveClock>,civ::Renderer)> {
+        let data=std::fs::read(path).map_err(|_|"Cannot read the city file.")?;
+        let mut file=&data[..];
+        let (clock,scene)=match self.source {
+            Source::Pcs=>{
+                let body=if data.starts_with(b"PCS1") {&data[..]}
+                    else if data.len()>=320 && ns_at(&data,0)==(data.len()-8) as u64 {&data[8..]}
+                    else {return Err("Expected PCS1 or a length-prefixed PCS1 file.");};
+                let renderer=civ::Renderer::open_district(body,true).map_err(|_|"Invalid PCS1 geometry or materials.")?;
+                (None,renderer)
+            },
+            Source::Survey=>{
+                let scene=read_place(&mut file).ok_or("Invalid lighting, settlement or plans.")?;
+                if !file.is_empty() {return Err("Trailing bytes after the settlement.");}
+                (None,scene)
+            },
+            Source::Archive=>{
+                let (clock,scene)=read_archive_city(&mut file).ok_or("Invalid PERICIV site or archive.")?;
+                if !file.is_empty() {return Err("Trailing bytes after the archive.");}
+                (Some(clock),scene)
+            },
+        };
+        if self.daylight && scene.mode.body!=0 {return Err("City daylight requires Pelagos.");}
+        Ok((clock,scene))
+    }
+}
+
+
+struct DistrictSite {
+    scene:civ::Renderer,
+    lamps:Option<civ::StreetLamps>,
+    clock:Option<civ::ArchiveClock>,
+    profile:Profile,
+}
+
+impl Profile {
+    fn district(self,path:&str,ways:Option<&str>,houses:bool)->Status<DistrictSite> {
+        if path.is_empty() { return Err("Missing settlement file"); }
+        let (clock,mut scene)=self.open(path)?;
+        let mut profile=self;
+        if self.source==Source::Pcs && scene.paints.is_empty() && (scene.flags & 1)==0 {
+            if !houses || scene.mode.body!=0 { return Err("Survey requires Pelagos house rendering"); }
+            use_survey_root(&mut scene).ok_or("Malformed survey placement")?;
+            profile.daylight=true;
+            profile.horizon=true;
+        }
+        if let Some(file)=ways {
+            let raw=std::fs::read(file).map_err(|_|"Cannot read the city ways file")?;
+            scene.attach_ways(&raw).map_err(|_|"The paving does not match the city")?;
+        }
+        let lamps=if ways.is_some() || profile.source==Source::Survey {
+            Some(civ::StreetLamps::new(&scene).map_err(|_|"Cannot initialize street lamps")?)
+        } else {None};
+        Ok(DistrictSite{scene,lamps,clock,profile})
+    }
+}
+
+// PCV1 represents multiple top-level copies. District::pack_city adds
+// precisely one identity record to carry a direct survey root. An extra
+// ascent through it would normalize the nearest normal a second time.
+fn use_survey_root(scene:&mut civ::Renderer)->Option<()> {
+    let root=scene.city.root;
+    if !scene.district.solids(root)?.is_empty() {return None;}
+    let entries=scene.district.copies(root)?;
+    if entries.len()!=1 {return None;}
+    let e=&entries[0];
+    if e.seed!=1 || e.name!=1 || e.dress!=0 || e.house!=0 {return None;}
+    let basis=[e.at.x,e.at.y,e.at.z,e.u.x,e.u.y,e.u.z,e.v.x,e.v.y,e.v.z,
+               e.w.x,e.w.y,e.w.z,e.sx,e.sy,e.sz];
+    if basis!=[0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0] {return None;}
+    scene.city.root=e.part;
+    Some(())
+}
+
+pub struct Ground {
+    others:Vec<DistrictSite>,
+    profile:Profile,
+    clock:Option<civ::ArchiveClock>,
+    pub scene:Option<civ::Renderer>,
+    rooms:Option<civ::Rooms>,
+    lamps:Option<civ::StreetLamps>,
+    pub game:Option<crate::outdoors::Active>,
+    indirect:bool,
+}
+
+fn metres(v:motion::D)->civ::P {civ::point(v[0]*1.0e6,v[1]*1.0e6,v[2]*1.0e6)}
+fn norm(v:motion::D)->f64 {(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt()}
+fn times(p:civ::P,a:f64)->civ::P {civ::point(p.x*a,p.y*a,p.z*a)}
+fn scalar(a:civ::P,b:civ::P)->f64 {a.x*b.x+a.y*b.y+a.z*b.z}
+fn shift(a:civ::P,d:civ::P,t:f64)->civ::P {civ::point(a.x+d.x*t,a.y+d.y*t,a.z+d.z*t)}
+fn unit(p:civ::P)->civ::P {times(p,1.0/scalar(p,p).sqrt().max(1e-16))}
+fn cross(a:civ::P,b:civ::P)->civ::P {civ::point(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)}
+fn components(p:civ::P)->motion::D {[p.x,p.y,p.z]}
+fn radius(id:usize)->f64 {if id==0 {10.0} else {1.42}}
+
+impl Ground {
+    // Only the hosted fixed PCS1 owner may share immutable state.
+    pub(crate) fn stationary(&self)->bool {
+        if self.game.is_some() || self.clock.is_some() {return false;}
+        for site in &self.others {
+            if site.clock.is_some() {return false;}
+        }
+        true
+    }
+
+    pub fn load(path:&Option<String>,houses:bool,game:bool,indirect:bool,ways:&Option<String>,profile:Profile,contacts:&crate::outdoors::Options)->Status<Ground> {
+        let game=if game {
+            let mut chart=flight_ocean::Ocean::new();
+            if let Some(active)=crate::physical::active() {chart=chart.with_profile(&active.pilot);}
+            if let Some(visible)=crate::isles::active() {
+                static SITES:std::sync::OnceLock<Option<isle_flight::Chart>>=std::sync::OnceLock::new();
+                let sites=SITES.get_or_init(||{
+                    let path=crate::direct::publication("PERI_ISLES")?;
+                    Some(isle_flight::Chart::parse(&std::fs::read_to_string(path).ok()?))
+                }).as_ref().ok_or("Cannot load the island pilot chart.")?;
+                if sites.islands.len()!=visible.islands.len() {
+                    return Err("The display and pilot island catalogues differ.");
+                }
+                chart=chart.with_isles(sites);
+            }
+            Some(chart)
+        } else {None};
+        let activate=|scene:Option<&civ::Renderer>|match game {
+            Some(world)=>crate::outdoors::Active::new(world,contacts,scene).map(Some),
+            None=>Ok(None),
+        };
+        let Some(path)=path else {
+            let game=activate(None)?;
+            return Ok(Ground{others:Vec::new(),scene:None,rooms:None,lamps:None,game,indirect,clock:None,profile});
+        };
+        
+        let paths=path.split(':').collect::<Vec<&str>>();
+        let streets=match ways {
+            Some(value)=>value.split(':').collect::<Vec<&str>>(),
+            None=>Vec::new(),
+        };
+        if !streets.is_empty() && streets.len()!=paths.len() {
+            return Err("The number of district and road files differs");
+        }
+        if contacts.exclusion.is_some() && paths.len()>1 {
+            return Err("The supplied tree exclusions cover only a single district");
+        }
+        let first=profile.district(paths[0],streets.first().copied(),houses)?;
+        let mut others=Vec::new();
+        for i in 1..paths.len() {
+            let site=profile.district(paths[i],streets.get(i).copied(),houses)?;
+            others.push(site);
+        }
+        if first.clock.is_some() && contacts.exclusion.is_some() {
+            return Err("Use fixed city geometry with G1 exclusions");
+        }
+        let game=activate(Some(&first.scene))?;
+        let rooms=if houses {Some(civ::Rooms::new(5).map_err(|_|"Cannot initialize city rooms")?)} else {None};
+        Ok(Ground{scene:Some(first.scene),rooms,lamps:first.lamps,game,indirect,profile:first.profile,clock:first.clock,others})
+
+    }
+
+    // Update before flight control, including any contact test. Advance
+    // publishes both the geometry and its acceleration structure together.
+    pub fn advance(&mut self,seconds:f64)->Status<()> {
+        if let Some(clock)=self.clock.as_mut() {
+            let city=self.scene.as_mut().ok_or("Missing city scene for this clock.")?;
+            clock.advance(city,seconds).map_err(|_|"Cannot advance the city to the camera time.")?;
+        }
+        
+        for site in &mut self.others {
+            if let Some(clock)=site.clock.as_mut() {
+                clock.advance(&mut site.scene,seconds).map_err(|_|"Cannot advance the city to the camera time")?;
+            }
+        }
+Ok(())
+    }
+
+
+    fn district(&self,id:usize,index:usize)->Option<&civ::Renderer> {
+        let scene=if index==0 {self.scene.as_ref()?} else {&self.others[index-1].scene};
+        if scene.mode.body as usize==id {Some(scene)} else {None}
+    }
+
+    fn city(&self,id:usize)->Option<&civ::Renderer> {
+        for k in 0..self.others.len()+1 {
+            if let Some(scene)=self.district(id,k) {return Some(scene);}
+        }
+        None
+    }
+
+
+    pub fn launch(&self,pilot:motion::State,id:usize,axis:Option<motion::D>,metres:f64)->Option<motion::State> {
+        if self.game.is_some() || self.city(id).is_some() {
+            return match axis {
+                Some(direction)=>motion::survey_launch_at(pilot,id,direction,metres,self),
+                None=>motion::survey_launch(pilot,id,metres,self),
+            };
+        }
+        match axis {
+            Some(direction)=>flight_ground::launch_at(pilot,id,direction,metres),
+            None=>flight_ground::launch(pilot,id,metres),
+        }
+    }
+
+    // At a site, hold chart X and Z fixed while solving the height of
+    // the camera over the highest supporting surface. The actual column
+    // follows the planetary radial and can change slightly with Y.
+    fn site(&self,id:usize,chart:civ::Chart,location:[f64;4],clearance:f64)->Status<civ::P> {
+        let origin=civ::world_point(chart,civ::point(location[0],0.0,location[2]));
+        let mut y=(radius(id)+0.025)*1e6-scalar(origin,chart.up);
+        let target=clearance.max(1.850001);
+        for _ in 0..10 {
+            let pos=shift(origin,chart.up,y);
+            let eye=components(times(pos,1e-6));
+            let h=norm(eye)-radius(id);
+            let slope=scalar(unit(pos),chart.up);
+            if !h.is_finite() || !(slope>0.1) {return Err("Invalid city projection basis.");}
+            let above=(h-self.height(id,eye,h-0.0178,false))*1e6;
+            if (above-target).abs()<0.00001 && above>=1.85 {return Ok(pos);}
+            y+=(target-above)/slope;
+        }
+        Err("Could not solve the requested ground clearance at this city site.")
+    }
+
+    pub fn start(&self,id:usize,mut pilot:motion::State,location:[f64;4],
+                 clearance:Option<f64>)->Status<motion::State> {
+        let scene=self.city(id).ok_or("Select the terrain matching the PCS1 city eye.")?;
+        let chart=scene.city.chart;
+        let pos=match clearance {
+            Some(agl)=>self.site(id,chart,location,agl)?,
+            None=>civ::world_point(chart,civ::point(location[0],location[1],location[2])),
+        };
+        let forward=civ::outside(chart,civ::point(location[3].sin(),0.0,location[3].cos()));
+        let eye=[pos.x*1e-6,pos.y*1e-6,pos.z*1e-6];
+        let center=bounds::WORLD[id].pos;
+        let r=norm(eye);
+        if !r.is_finite() || (r-radius(id)).abs()>0.5 {return Err("City eye is outside the ground region.");}
+        let agl=r-radius(id)-self.height(id,eye,r-radius(id)-0.0178,false);
+        if !agl.is_finite() || agl<1.85e-6 {return Err("City eye is below the 1.85 metre floor clearance.");}
+        pilot[3..6].copy_from_slice(&[forward.x,forward.y,forward.z]);
+        // Use the ordinary level-launch basis. Restore the exact input
+        // position so an elevated indoor start stays below its ceiling.
+        let mut state=motion::survey_launch_at(pilot,id,eye,2.0,&motion::ReferenceSphere)
+            .ok_or("Cannot orient the city launch.")?;
+        state[0]=center.x as f64+eye[0];
+        state[1]=center.y as f64+eye[1];
+        state[2]=center.z as f64+eye[2];
+        state[19]=r-radius(id);
+        state[20]=agl;
+        Ok(state)
+    }
+
+    pub fn step(&self,pilot:motion::State,msg:motion::Control,id:usize,clock:f64)->motion::State {
+        if self.city(id).is_none() && self.game.is_none() {return flight_ground::step(pilot,msg,id,clock);}
+        let mut next=motion::survey_step(pilot,msg,id,clock,self);
+        if self.city(id).is_none() || msg[0]<=0.0 {return next;}
+        let c=bounds::WORLD[id].pos;
+        let base=[pilot[0]-c.x as f64,pilot[1]-c.y as f64,pilot[2]-c.z as f64];
+        let delta=[next[0]-pilot[0],next[1]-pilot[1],next[2]-pilot[2]];
+        let span=norm(delta)*1e6;
+        // The ordinary terrain solver omits short steps proportional to
+        // ground clearance. Check nearby walls even during these ticks.
+        if span>0.0 && next[21]==id as f64 {
+            let velocity=civ::point(next[12],next[13],next[14]);
+            if let Some((travel,v))=self.clear_walls(id,base,metres(delta),velocity,span) {
+                let shift=components(travel);
+                let mut local=[0.0;3];
+                for i in 0..3 {
+                    next[i]=pilot[i]+shift[i]*1e-6;
+                    local[i]=base[i]+shift[i]*1e-6;
+                }
+                next[12..15].copy_from_slice(&components(v));
+                let alt=norm(local)-radius(id);
+                let agl=alt-self.height(id,local,alt-0.0178,false);
+                if agl<1.85e-6 {
+                    let rise=(1.85e-6-agl)/norm(local);
+                    for i in 0..3 {next[i]+=rise*local[i];}
+                }
+                let dt=msg[0].min(0.1);
+                for i in 0..3 {next[15+i]=(next[i]-pilot[i])*(1.0e6/dt);}
+                next[18]=norm([next[0]-pilot[0],next[1]-pilot[1],next[2]-pilot[2]])/dt;
+                let local=[next[0]-c.x as f64,next[1]-c.y as f64,next[2]-c.z as f64];
+                next[19]=norm(local)-radius(id);
+                next[20]=next[19]-self.height(id,local,next[19]-0.0178,false);
+            }
+        }
+        next
+    }
+
+    // Suspension can lift the eye during a horizontal drive. Cast both
+    // the actual motion and its tangent, and measure wall separation
+    // along the contact normal. Remove only inward motion so the pilot
+    // can keep rising or sliding along a wall after making contact.
+    fn clear_walls(&self,id:usize,base:motion::D,mut travel:civ::P,
+                   mut velocity:civ::P,span:f64)->Option<(civ::P,civ::P)> {
+        let mut changed=false;
+        for site in 0..self.others.len()+1 {
+            let Some(scene)=self.district(id,site) else {continue};
+        
+        let eye=metres(base);
+        let up=unit(eye);
+        let forward=unit(shift(travel,up,-scalar(up,travel)));
+        let side=cross(up,forward);
+        let rays=[unit(travel),forward,unit(shift(forward,side,1.0)),unit(shift(forward,side,-1.0))];
+        
+        for offset in [0.0,0.83,1.58] {
+            let origin=shift(eye,up,-offset);
+            for ray in rays {
+                if scalar(ray,ray)<0.9 {continue;}
+                let Some(hit)=scene.city.kit_touch(&scene.district,origin,ray,span+0.48) else {continue;};
+                let normal=unit(hit.n);
+                if scalar(normal,up)>=0.5 {continue;}
+                let gap=(-scalar(ray,normal)*hit.t).max(0.0);
+                if hit.t*hit.t-gap*gap>(span+0.24)*(span+0.24) {continue;}
+                let inward=-scalar(travel,normal);
+                let excess=inward-(gap-0.24).max(0.0);
+                if excess<=0.0 {continue;}
+                travel=shift(travel,normal,excess);
+                velocity=shift(velocity,normal,(-scalar(velocity,normal)).max(0.0));
+                changed=true;
+            }
+        }
+        }
+        if changed {Some((travel,velocity))} else {None}
+    }
+
+    fn wall(&self,id:usize,base:motion::D,delta:motion::D,far:f64)->f64 {
+        
+        let span=norm(delta);
+        if span<=0.0 {return far;}
+        let d=times(metres(delta),1e-6/span);
+        let up=times(metres(base),1e-6/norm(base));
+        let p=metres(base);
+        let mut stop=far;
+        for site in 0..self.others.len()+1 {
+            let Some(scene)=self.district(id,site) else {continue};
+        
+        for offset in [0.0,0.83,1.58] {
+            let origin=civ::point(p.x-up.x*offset,p.y-up.y*offset,p.z-up.z*offset);
+            if let Some(q)=scene.city.kit_touch(&scene.district,origin,d,stop) {
+                if scalar(q.n,up)<0.5 {stop=stop.min(q.t);}
+            }
+        }
+        }
+        stop
+    }
+}
+
+impl Terrain for Ground {
+    fn trunks(&self,before:motion::D,pos:&mut motion::D,velocity:&mut motion::D,right:motion::D,dt:f64) {
+        if let Some(game)=&self.game {game.terrain().trunks(before,pos,velocity,right,dt);}
+    }
+
+    fn cave_gap(&self,pos:motion::D,alt:f64,agl:f64)->f64 {
+        self.game.as_ref().map_or(agl,|g|g.terrain().cave_gap(pos,alt,agl))
+    }
+
+    fn cave_slide(&self,before:motion::D,pos:&mut motion::D,velocity:&mut motion::D,alt:f64)->bool {
+        self.game.as_ref().is_some_and(|g|g.terrain().cave_slide(before,pos,velocity,alt))
+    }
+
+    fn cave_exit(&self,pos:motion::D,alt:f64)->Option<Vec<motion::D>> {
+        self.game.as_ref()?.terrain().cave_exit(pos,alt)
+    }
+
+    fn slide(&self,id:usize,before:motion::D,pos:&mut motion::D,velocity:&mut motion::D,
+             agl:f64,level:bool,dt:f64) {
+        if let Some(game)=&self.game {game.terrain().slide(id,before,pos,velocity,agl,level,dt);}
+    }
+
+    fn height(&self,id:usize,local:motion::D,range:f64,bed:bool)->f64 {
+        let ground=if let Some(game)=&self.game {game.terrain().height(id,local,range,bed)}
+                   else {flight_ground::SURVEY.height(id,local,range,bed)};
+        if bed {return ground;}
+        let mut top:Option<f64>=None;
+        for i in 0..self.others.len()+1 {
+            let Some(scene)=self.district(id,i) else {continue};
+            if let Some(height)=district_height(scene,id,local,ground) {
+                top=Some(match top {Some(old)=>old.max(height),None=>height});
+            }
+        }
+        top.unwrap_or(ground)
+    }
+
+    fn obstruction(&self,id:usize,base:motion::D,delta:motion::D,clearance_m:f64)->f64 {
+        let span=norm(delta)*1e6;
+        if span==0.0 {return 1.0;}
+        let wall=self.wall(id,base,delta,span)/span;
+        if let Some(game)=&self.game {wall.min(game.terrain().obstruction(id,base,delta,clearance_m))}
+        else {wall}
+    }
+}
+
+fn street(p:civ::Lighting,a:&[F;90]) -> Option<[F;12]> {
+    let mode=surface::StreetMode{body:p.body,shade:p.shade,sheen:p.sheen,
+        primary:p.primary,warm:p.warm,bounce:p.bounce,planted_light:p.planted_light,
+        glass_lamp:p.glass_lamp,watts:f(p.watts)};
+    Some(surface::street_packet(mode,a))
+}
+
+
+pub struct Town<'a> {
+    layers:Vec<DistrictView<'a>>,
+}
+
+impl<'a> Town<'a> {
+    pub fn at(world:&'a terrain::Planet,tables:&'a atmosphere::Tables,city:&'a Ground,view:&survey::View)->Option<Town<'a>> {
+        let mut layers:Vec<DistrictView<'a>>=Vec::new();
+        let observer=metres(world.frame.eye(world.id));
+        for index in 0..city.others.len()+1 {
+            let Some(scene)=city.district(world.id,index) else {continue};
+            let (lamps,profile)=if index==0 {(city.lamps.as_ref(),city.profile)}
+                else {let item=&city.others[index-1]; (item.lamps.as_ref(),item.profile)};
+            let offset=shift(scene.city.chart.origin,observer,-1.0);
+            let range2=scalar(offset,offset);
+            let layer=DistrictView::at(world,tables,city,view,scene,lamps,profile,range2)?;
+            layers.push(layer);
+            let mut k=layers.len()-1;
+            while k>0 && layers[k-1].range2<layers[k].range2 {
+                layers.swap(k-1,k);
+                k-=1;
+            }
+        }
+        if layers.is_empty() {None} else {Some(Town{layers})}
+    }
+
+    pub fn paint(&self,id:usize,ray:V,w:F,c:V,t:F,a:F)->Option<(V,F,F)> {
+        let mut sample=(c,t,a);
+        for layer in &self.layers {
+            sample=layer.paint(id,ray,w,sample.0,sample.1,sample.2)?;
+        }
+        Some(sample)
+    }
+}
+
+struct DistrictView<'a> {
+    range2:f64,
+    world:&'a terrain::Planet,
+    tables:&'a atmosphere::Tables,
+    daylight:bool,
+    horizon:Option<std::sync::OnceLock<Option<Box<CityHorizon>>>>,
+    scene:&'a civ::Renderer,
+    eye:civ::Observer,
+    rooms:Option<civ::RoomView<'a>>,
+    lamps:Option<&'a civ::StreetLamps>,
+    zoom:f32,
+    light:Option<(civ::Projection,std::sync::OnceLock<Option<civ::CitySky<'a>>>)>,
+}
+
+impl<'a> DistrictView<'a> {
+    fn at(world:&'a terrain::Planet,tables:&'a atmosphere::Tables,city:&'a Ground,view:&survey::View,
+          scene:&'a civ::Renderer,lamps:Option<&'a civ::StreetLamps>,profile:Profile,range2:f64)->Option<DistrictView<'a>> {
+        let survey=world.survey();
+        let mut eye=civ::Observer::new(world.frame.eye(world.id),survey.view.up,survey.view.radius);
+        if profile.daylight {
+            let pair=&world.frame.lamps[0];
+            eye.stars=Some([pair.key,pair.rim]);
+        }
+        if scene.flags&civ::CINDER!=0 {
+            eye.stars=Some([survey.lamps.key,survey.lamps.sunlight]);
+            if world.frame.mode.solar {
+                let pair=world.frame.stellar[world.id];
+                eye.power=[pair.main_flux as f32,pair.amber_flux as f32];
+            }
+        }
+        let light=if city.indirect {
+            let sources=&world.frame.lamps[world.id];
+            eye.rays=4;
+            eye.reach=scene.diameter();
+            eye.discs=[sources.key_angle as f64,sources.rim_angle as f64];
+            eye.normalize_lamps=true;
+            let projection=civ::Projection::camera(scene.city.chart,view.forward,view.right,
+                view.up,view.tan,survey::WIDTH as i32,survey::HEIGHT as i32);
+            Some((projection,std::sync::OnceLock::new()))
+        } else {None};
+        let rooms=city.rooms.as_ref().map(|r|civ::RoomView::new(r,scene.hour(&eye)));
+        let horizon=if profile.horizon && world.has_horizon() && !world.frame.mode.solar {
+            Some(std::sync::OnceLock::new())
+        }else{None};
+        Some(DistrictView{range2,world,tables,horizon,daylight:profile.daylight,eye,scene,rooms,light,lamps,zoom:view.tan/0.55})
+    }
+
+    fn illuminate(&self,world:&terrain::Planet,tables:&atmosphere::Tables,q:&mut civ::Receiver) {
+        use core::simd::prelude::*;
+        let pair=&world.frame.lamps[0];
+        let mut sources=civ::DaySources::new(pair.primary,pair.amber);
+        let height=self.scene.elevation(&self.eye,q);
+        if let Some(frame)=world.frame.transfer.as_ref() {
+            let path=crate::haze::Transit{map:&tables.remote,frame};
+            let up=v(q.a[3],q.a[4],q.a[5]);
+            let h=height.simd_max(f(7790.0));
+            let (main,warm)=path.at(scale(up,f(10.0)+h*f(1.0e-6)));
+            sources.primary=mul(sources.primary,main);
+            sources.amber=mul(sources.amber,warm);
+        }
+        let (main,warm)=civ::pelagos_day(height,sources,&mut q.a,|z,m,r|
+            tables.sea.gas.both(z,m,r,pair.transit,pair.key_angle,pair.rim_angle));
+        q.mode.primary=main;
+        q.mode.warm=warm;
+    }
+
+    pub fn paint(&self,id:usize,ray:V,w:F,c:V,t:F,a:F)->Option<(V,F,F)> {
+        let world=self.world;
+        let tables=self.tables;
+        self.scene.layer(&self.eye,id,ray,w,c,t,a,|q|{
+            if let Some(rooms)=self.rooms {
+                    let projection=if let Some(source)=self.horizon.as_ref() {
+                        let chart=source.get_or_init(||CityHorizon::new(world).map(Box::new)).as_ref()?;
+                        let point=city_project(q,height::ray_frame(&world.survey().view));
+                        Some((chart,point))
+                    }else{None};
+                    if self.daylight {self.illuminate(world,tables,q);}
+                let mut samples=self.scene.house(&self.eye,q,civ::CITY_WEATHER,true,rooms)?;
+                if let Some((projection,cache))=self.light.as_ref() {
+                    let sky=cache.get_or_init(||
+                        civ::CitySky::new(self.scene,&self.eye,*projection,civ::STREET_SKY)
+                    ).as_ref()?;
+                    sky.receive(q,&samples)?;
+                }
+                    if let Some((chart,point))=projection {
+                        chart.receive(world.survey(),q,&mut samples,point)?;
+                    }
+                let edge=if let Some(lamps)=self.lamps {
+                    Some(lamps.receive(self.scene,&self.eye,q,&mut samples,self.zoom)?)
+                } else {None};
+                samples.light_lamps(q,edge,street)
+            } else {
+                if self.daylight {self.illuminate(world,tables,q);}
+                street(q.mode,&q.a)
+            }
+        })
+    }
+}
+
+// The text mode has the same lighting prefix as the geometry archive.
+// Every field is framed independently to support a streaming worker.
+fn read_city_blob<R:std::io::Read>(input:&mut R,minimum:u64)->Option<Vec<u8>> {
+    let mut tag=[0u8;8];
+    input.read_exact(&mut tag).ok()?;
+    let mut count=u64::from_le_bytes(tag);
+    if count<minimum || count>isize::MAX as u64 {return None;}
+    let mut data=Vec::new();
+    let mut part=[0u8;16384];
+    while count>0 {
+        let n=(count as usize).min(part.len());
+        input.read_exact(&mut part[..n]).ok()?;
+        data.extend_from_slice(&part[..n]);
+        count-=n as u64;
+    }
+    Some(data)
+}
+
+fn read_place<R:std::io::Read>(input:&mut R)->Option<civ::Renderer> {
+    let prefix=read_city_blob(input,296)?;
+    let map=read_city_blob(input,1)?;
+    let plans=read_city_blob(input,0)?;
+    civ::Renderer::settlement(&prefix,core::str::from_utf8(&map).ok()?,
+        core::str::from_utf8(&plans).ok()?).ok()
+}
+
+fn read_archive_city<R:std::io::Read>(input:&mut R)->Option<(civ::ArchiveClock,civ::Renderer)> {
+    let mut tag=[0u8;4];
+    input.read_exact(&mut tag).ok()?;
+    let prefix=read_city_blob(input,296)?;
+    let source=read_city_blob(input,128)?;
+    civ::ArchiveClock::bind(&prefix,source,u32::from_le_bytes(tag),0.0).ok()
+}
+
+// The same projection and ground receiver serve the game callback and the
+// isolated street tests. Geometry queries operate in the planet tangent frame.
+fn street_mode(p:civ::Lighting)->surface::StreetMode {
+    surface::StreetMode{body:p.body,shade:p.shade,sheen:p.sheen,
+        primary:p.primary,warm:p.warm,bounce:p.bounce,planted_light:p.planted_light,
+        glass_lamp:p.glass_lamp,watts:f(p.watts)}
+}
+
+fn city_project(q:&mut civ::Receiver,frame:bounds::Frame)->bounds::Point {
+    let dp=bounds::at(v(q.a[0],q.a[1],q.a[2]),q.metres,frame);
+    let up=vec3(frame.up.x,frame.up.y,frame.up.z);
+    let normal=crate::math::norm(add(up,scale(dp.dp,f(1.0/frame.r))));
+    q.a[3]=normal.x;
+    q.a[4]=normal.y;
+    q.a[5]=normal.z;
+    q.bearings=Some([[gray(f(0.0));2];3]);
+    dp
+}
+
+fn city_land(q:&mut civ::Receiver,coat:&mut civ::Coatings,frame:bounds::Frame,
+             point:bounds::Point,bed:F,nearby:impl Fn(V,F,F)->F,
+             shadow:impl Fn(usize,V,V,F,F,F)->(F,F))->Option<()> {
+    use core::simd::prelude::*;
+    let (field,hit)=surface::street_inputs(&q.a);
+    let mode=street_mode(q.mode);
+    let t=q.metres;
+    let base=point.delta+f(frame.clearance);
+    let level=base+q.local.lift.cast::<f32>();
+    let (main,open)=shadow(0,point.dp,hit.up,t,level,f(1.0));
+    let (second,_)=shadow(1,point.dp,hit.up,t,level,f(1.0));
+    let land=surface::StreetSky{main,second,open};
+    let ground=if mode.shade>1 {
+        let probe=surface::street_probe(hit,point.dp,t,base-bed,frame.projection);
+        let asked=probe.wants.select(f(1.0),f(0.0));
+        let axis=vec3(frame.up.x,frame.up.y,frame.up.z);
+        let mut taps=surface::StreetGround{vis:[f(1.0);2],open:[f(1.0);2]};
+        for i in 0..2 {
+            let dp=probe.sides[i];
+            let t=probe.metres;
+            let up=crate::math::norm(add(axis,scale(dp,f(1.0/frame.r))));
+            let height=nearby(dp,t,bounds::footprint(frame,t));
+            let (vis,open)=shadow(0,dp,up,t,height,asked);
+            taps.vis[i]=vis;
+            taps.open[i]=open;
+        }
+        Some(taps)
+    }else{None};
+    let rays=q.bearings.as_ref()?;
+    let source=|i:usize|surface::StreetSuns{main:rays[i][0],second:rays[i][1]};
+    let light=surface::StreetReturn{bounce:source(0),mirror:source(1),room:source(2)};
+    let (_,lit)=surface::street_receive(mode,field,hit,land,ground,None,light);
+    for (i,p) in [(66,lit.bounced),(69,lit.mirrored),(72,lit.room),(75,lit.ground)] {
+        q.a[i]=p.x;q.a[i+1]=p.y;q.a[i+2]=p.z;
+    }
+    q.a[84]=lit.main;q.a[85]=lit.second;
+    q.a[86]=lit.open;q.a[87]=lit.mirror;q.a[88]=lit.upper;
+    coat.main=coat.main.simd_min(main);
+    coat.second=coat.second.simd_min(second);
+    Some(())
+}
+
+// Steady Pelagos terrain pages use the same physical datum, watershed
+// anchor and 32 m change of shell as the ocean ground receiver.
+use crate::{channels,fields,geology,height,ocean,umbra};
+
+struct StreetBed {
+    view:height::Camera,
+    chart:height::Location,
+    plates:height::Plates<'static>,
+    rivers:channels::Atlas<'static>,
+}
+
+impl umbra::Bed for StreetBed {
+    fn elevation(&self)->f64 {self.view.frame.surface}
+    fn sample(&self,p:V,t:F,width:F)->F {
+        height::pelagos_channel_contact(&self.view,&self.chart,&self.plates,
+            p,t,width,f(1.0),false,&self.rivers).0.bed
+    }
+}
+
+struct CityHorizon {
+    chart:height::Location,
+    plates:height::Plates<'static>,
+    rivers:channels::Atlas<'static>,
+    lamps:[umbra::Chart;2],
+}
+
+impl CityHorizon {
+    fn new(world:&terrain::Planet)->Option<CityHorizon> {
+        let survey=world.survey();
+        let eye=world.frame.eye(0);
+        let camera=world.frame.charts.views[0];
+        let plates=ocean::island_plates()?;
+        let rivers=channels::Atlas::new(height::pelagos_point(eye),plates);
+        let (_,chart)=height::pelagos_channel_camera(eye,camera.tan_half,camera.h,&plates,&rivers);
+        let lamps=[umbra::Chart::at(survey,0,eye),umbra::Chart::at(survey,1,eye)];
+        Some(CityHorizon{chart,plates,rivers,lamps})
+    }
+
+    fn receive(&self,survey:&geology::Survey,q:&mut civ::Receiver,coat:&mut civ::Coatings,
+               p:bounds::Point)->Option<()> {
+        let lens=height::ray_frame(&survey.view);
+        let d=v(q.a[0],q.a[1],q.a[2]);
+        let width=q.width;
+        let floor=|dp,t,w|height::pelagos_channel_contact(&survey.view,&self.chart,&self.plates,
+            dp,t,w,f(1.0),false,&self.rivers).0;
+        let reference=floor(p.dp,q.metres,bounds::footprint(lens,q.metres));
+        let query=|emitter:usize,dp:V,up:V,t:F,level:F,coverage:F|{
+            let mut field=reference;
+            // A built surface has a measured height, with no uncertainty
+            // from the roughness of the rock that lies underneath it.
+            field.bed=level;
+            field.geology.height_variance=f(0.0);
+            let hit=height::Hit{t:t*f(1.0e-6),alpha:coverage,field,up,dp,normal:up,
+                footprint:bounds::footprint(lens,t),support:f(1.0),delta:level-f(lens.clearance)};
+            let contact=geology::Contact{hit,d,width,coverage};
+            let (vis,open,_)=self.lamps[emitter].receiver(survey,contact,coverage,f(0.0),|axis,pitch|{
+                let scale=if pitch>32.0 {fields::PLANETS[0][0]+0.031} else {1.0};
+                let pos=axis.map(|x|x*scale);
+                let plates=self.plates;
+                let rivers=channels::Atlas::new(height::pelagos_point(pos),plates);
+                let (view,chart)=height::pelagos_light_camera(pos,&plates,&rivers);
+                StreetBed{view,chart,plates,rivers}
+            });
+            (vis,open)
+        };
+        city_land(q,coat,lens,p,reference.bed,|dp,t,w|floor(dp,t,w).bed,query)
+    }
+}
+
+fn district_height(scene:&civ::Renderer,id:usize,local:motion::D,ground:f64)->Option<f64>{
+let r=norm(local);
+        let origin=metres(local);
+        let down=times(origin,-1e-6/r);
+        let far=(r-radius(id)-ground)*1e6;
+        // A street can lie below the uncut relief. Intersect the actual
+        // visible paving in this column, then refine the distance in f64.
+        // The kit's holds flag denotes a handhold for climbing. An upward
+        // pavement or metal deck also supports a grounded pilot.
+        if !scene.city.cuts.is_empty() {
+            let site=civ::city_point(scene.city.chart,shift(origin,down,far));
+            if scene.city.cuts.at(site.x,site.z).0<1.0e8 {
+                let ray=v(f(down.x as f32),f(down.y as f32),f(down.z as f32));
+                let hits=scene.city.visible(&scene.district,origin,ray,f(far.max(0.0) as f32),f(0.0));
+                let hit=hits.hits[0];
+                if hit.part>=0 {
+                    if let Some(q)=scene.city.kit_touch(&scene.district,origin,down,hit.t+0.02) {
+                        if scalar(q.n,down)< -0.5 {
+                            return Some(r-radius(id)-q.t*1e-6);
+                        }
+                    }
+                }
+            }
+        }
+        if far>0.001 {
+            if let Some(q)=scene.city.kit_touch(&scene.district,origin,down,far) {
+                if scalar(q.n,down)< -0.5 {return Some(r-radius(id)-q.t*1e-6);}
+            }
+        }
+    None
+}
