@@ -35,10 +35,11 @@ Players get the new page when they next load it. Flights go on: their connection
 - `feeds`: climate, water, air and the clock come from the live game, so both versions show the same world.
 - `data`: every machine gets the files of `game/data.json` that it lacks, from `~/game-data` on the builder. Each new file is checked by SHA-256 once. Files of a running version are never removed.
 - `build`: gateway parts, renderer and video joiner of this checkout. They belong together.
-- `start SLOT BANK...`, `add SLOT BANK...`, `ready SLOT`, `stop SLOT`: there are two slots, 0 and 1, so a new version can start while the one before still draws. BANK is the address of a VM that draws for it. `start` does `build` and `data` first, and `add` gives a running version more banks. The checkout lies in `~/cpuw/versions/COMMIT`, which gives the version its name. `ready` waits until all banks draw, and fails if they do not run the same program, because the strips of one picture come from many banks.
+- `start SLOT BANK...`, `add SLOT BANK...`, `ready SLOT`, `stop SLOT`: there are three slots, 0 to 2, so a new version can start while others still draw. BANK is the address of a VM that draws for it. `start` does `build` and `data` first, and `add` gives a running version more banks. The checkout lies in `~/cpuw/versions/COMMIT`, which gives the version its name. `ready` waits until all banks draw, and fails if they do not run the same program, because the strips of one picture come from many banks.
 - `places SLOT`: Chrome visits ten places. Pictures, and how many arrive per second.
 - `trial SLOT N link`: only N players move over. `players SLOT link` shows how it goes for each of them. `trial SLOT 0 link` sends them back, and only them.
 - `turn SLOT link`: everybody moves over. The old gateway writes down where everyone is and lets go, and the new one reads that when their pages knock, a moment later. `turn` to the other slot is the way back.
+- `guard`, all the time: every minute the share of its processor time that each machine loses to its host, and its memory, in `~/cpuw/machines.jsonl`. `machines-now.json` holds the newest state and the alarms (more than 10% lost). A worker with less than 3 GB left starts again, one at a time. A gateway that lost 45% gave six players 0.3 pictures per second, on a quiet VM 9.
 - `status link`: which version draws for the players, since when and why.
 
 ## Records

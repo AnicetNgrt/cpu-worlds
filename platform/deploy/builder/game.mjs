@@ -6,11 +6,12 @@
 //   game.mjs drop ADDRESS...    forgets VMs, before they are deleted. The next new one takes the free number
 //   game.mjs data              every machine gets the files of game/data.json that it lacks
 //   game.mjs build             the programs of the version this file belongs to
-//   game.mjs start SLOT BANK...   the version this file belongs to, beside what runs. SLOT 0 or 1, BANK an address that draws for it
+//   game.mjs start SLOT BANK...   the version this file belongs to, beside what runs. SLOT 0, 1 or 2, BANK an address that draws for it
 //   game.mjs add SLOT BANK...  more banks for the version that runs there. It must be the version this file belongs to
 //   game.mjs ready SLOT        waits until all its banks draw
 //   game.mjs places SLOT       flies to ten places on it in Chrome: a picture and the pictures per second of each, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. The way back: the other slot, or `live` for the old game
+//   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again
 //   game.mjs watch LINK        goes back by itself when many players wait for pictures
 //   game.mjs status LINK       which version draws for the players, since when and why, as in contracts/metrics.md
 //   game.mjs trial SLOT N LINK   moves only N players over, those who fly already first. N 0 sends them, and only them, back
@@ -27,6 +28,7 @@ const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KE
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
 const json = f => JSON.parse(readFileSync(f, 'utf8')), book = json(HOME + '/machines.json');
 const {front, workers, shared, feed, live} = book;
+const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
 const tell = (address, script, input, seconds = 600) => new Promise((yes, no) => {
@@ -94,9 +96,9 @@ async function feeds(...only) {
     await sync(GAME + '/feed', a, THERE + '/code', '--delete');
     await sync(GAME + '/server/helpers.mjs', a, THERE + '/code/server');
     await sync(GAME + '/server/meshwire.mjs', a, THERE + '/code/server');
-    await put(a, THERE + '/subscriptions.json', JSON.stringify({master: front, ports: [9450, 9550], sources: [2, 3, 4, 5, 6, 7, 8, 9].map(c => ({channel: c, host: from, port: 9460 + c, dir, name: 'gateway'}))}));
+    await put(a, THERE + '/subscriptions.json', JSON.stringify({master: front, ports: SLOTS.map(s => 9450 + 100 * s), sources: [2, 3, 4, 5, 6, 7, 8, 9].map(c => ({channel: c, host: from, port: 9460 + c, dir, name: 'gateway'}))}));
     const shared = `WorkingDirectory=${FULL}\nExecStartPre=/bin/sh -c 'for f in aircache flux; do mkdir -p -m 700 /dev/shm/cpuw-game/$f; ln -sfn /dev/shm/cpuw-game/$f $f; done'\n${quiet}\n${tee}`;
-    await unit(a, 'cpuw-air', `${shared}Environment=PERI_FLOW_TO=9445,9545 'PERI_FLOW_FROM={"port":9460,"dir":"${dir}","name":"gateway"}'\nExecStart=${NODE} code/feed/flow.mjs ${front} ${from} ${from}\nNice=10`);
+    await unit(a, 'cpuw-air', `${shared}Environment=PERI_FLOW_TO=${SLOTS.map(s => 9445 + 100 * s)} 'PERI_FLOW_FROM={"port":9460,"dir":"${dir}","name":"gateway"}'\nExecStart=${NODE} code/feed/flow.mjs ${front} ${from} ${from}\nNice=10`);
     await unit(a, 'cpuw-world', `${shared}Environment=PERI_MODEL_HOLD=1\nExecStart=${NODE} code/feed/receive-world.mjs\nNice=8`);
   }));
   if (!which.includes(front)) return;
@@ -165,18 +167,21 @@ async function start(slot, ...banks) {
 }
 
 async function add(slot, ...banks) {
-  const now = json(`${HOME}/slot${slot}.json`);
-  if (now.version !== VERSION) throw Error(`Slot ${slot} runs ${now.version}, not ${VERSION}`);
+  const now = read(slot);
+  if (now?.version !== VERSION) throw Error(`Slot ${slot} runs ${now?.version}, not ${VERSION}`);
   await Promise.all([build(), data(...banks)]);
   await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks: [...new Set([...now.banks, ...banks])]}));
 }
 
+const read = slot => existsSync(`${HOME}/slot${slot}.json`) ? json(`${HOME}/slot${slot}.json`) : null;
 const linked = slot => `cd ${FULL}/slot${slot}; for f in keys aircache flux; do ln -sfn ../$f $f; done`;
 async function draw(slot, s, at, banks) {
-  const other = `${HOME}/slot${1 - slot}.json`;
-  if (existsSync(other)) { const there = json(other); writeFileSync(other, JSON.stringify({...there, banks: there.banks.filter(b => !banks.includes(b))})); }
-  await stop(1 - slot, banks); // a bank has the memory for one version
+  for (const other of SLOTS.filter(o => o !== slot)) { // a bank has the memory for one version
+    const there = read(other);
+    if (there) writeFileSync(`${HOME}/slot${other}.json`, JSON.stringify({...there, banks: there.banks.filter(b => !banks.includes(b))}));
+    await stop(other, banks);
+  }
   await Promise.all(banks.map(async a => {
     await sync(BUILT + '/worker', a, at);
     // A bank of our own has room for all places in memory. Otherwise they go to its disk, and its worker waits for that
@@ -191,7 +196,7 @@ async function gateway(slot, s, at) {
   await sync(GAME + '/package.json', front, at);
   await sync(BUILT + '/join', front, at);
   await sync(GAME + '/config.json', front, at);
-  await put(front, at + '/env', settings('gateway', {PERI_BANK_DIRECTORY: '', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: `${FULL}/slot${1 - slot}:${FULL}/live` /* live: a copy of the old game's places while players move */}));
+  await put(front, at + '/env', settings('gateway', {PERI_BANK_DIRECTORY: '', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));
   await on(front, `${linked(slot)}; ln -sfn ../node_modules node_modules; ln -f ${HOME}/data/server/* server/; rm -f server/land*.node; for d in gravity ice; do mkdir -p $d; for f in ca.crt worker.crt worker.key; do ln -sfn ../../keys/$f $d/$f; done; echo 127.0.0.1 > $d/host; done`);
   await sync(BUILT + '/land.node', front, at + '/server');
   await unit(front, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`);
@@ -259,7 +264,7 @@ async function status(link = 'link') {
   const {version, since, before, why, by_itself} = last;
   console.log(JSON.stringify({version, since, machines: drawing(await health(slot)), before, why, by_itself}));
 }
-const ours = [0, 1].map(s => `tcp ${front} ${8101 + s}`);
+const ours = SLOTS.map(s => `tcp ${front} ${8101 + s}`);
 // Where players fly now: a slot, or 'live' for the old game, which every route names last
 const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.trim()).reduce((at, l) => at ?? (ours.includes(l) ? ours.indexOf(l) : l && !/^(page|some) /.test(l) ? 'live' : null), null);
 async function turn(slot, link = 'link', why = 'a new version was put in', by_itself = false) {
@@ -282,13 +287,41 @@ async function watch(link = 'link') {
     bad = waits >= 2 && waits * 2 > there.length ? bad + 1 : 0;
     if (bad < 15) continue;
     const why = `${waits} of ${there.length} players waited more than 10 s for a picture`;
-    if (trying) await trial(slot, 0, link); else await turn(existsSync(`${HOME}/slot${1 - slot}.json`) && turns(link).at(-1)?.before && drawing(await health(1 - slot).catch(() => ({connected: []}))) ? 1 - slot : 'live', link, why, true);
+    if (trying) await trial(slot, 0, link); else {
+      const before = SLOTS.find(s => s !== slot && read(s)?.version === turns(link).at(-1)?.before);
+      await turn(before !== undefined && drawing(await health(before).catch(() => ({connected: []}))) ? before : 'live', link, why, true);
+    }
     console.log('Back:', why);
     bad = 0;
   } catch (e) { console.error(e.message); }
 }
 
+// Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
+// ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
+// A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
+const LOW = 3000, STOLEN = 10;
+async function guard() {
+  const before = new Map;
+  for (let restarted = null; ; await sleep(60000)) try {
+    const slotOf = a => SLOTS.find(s => read(s)?.banks.includes(a)), at = new Date().toISOString().slice(0, 19) + 'Z';
+    const rows = (await Promise.all(alive().map(async (a, i) => {
+      const role = a === front ? 'gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
+      try {
+        const [cpu, free, rss, age] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmRSS/{print int($2/1024)}' /proc/$p/status 2>/dev/null || echo 0; ps -o etimes= -p $p 2>/dev/null || echo 0`)).split('\n');
+        const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
+        before.set(a, now);
+        return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
+      } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
+    })));
+    appendFileSync(HOME + '/machines.jsonl', rows.map(({address, ...r}) => JSON.stringify(r) + '\n').join(''));
+    writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
+    if (restarted && drawing(await health(restarted.slot).catch(() => ({connected: []}))) < read(restarted.slot).banks.length) continue;
+    restarted = rows.filter(r => r.role === 'drawing' && r.free_mb < LOW).sort((a, b) => a.free_mb - b.free_mb)[0] ?? null;
+    if (restarted) { console.log(`Machine ${restarted.machine} has ${restarted.free_mb} MB left: its worker starts again`); await on(restarted.address, `sudo systemctl restart cpuw-worker${restarted.slot}`); }
+  } catch (e) { console.error(e.message); }
+}
+
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, data, build, status, watch} ? {keys, feeds, bank, drop, data, build, status, watch}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](args[0] === 'live' ? 'live' : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, data, build, status, watch, guard} ? {keys, feeds, bank, drop, data, build, status, watch, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](args[0] === 'live' ? 'live' : +args[0], ...args.slice(1)));
 }
