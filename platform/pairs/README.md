@@ -1,0 +1,17 @@
+# Pairs from the real game
+
+```sh
+tools/pair "The dunes have sharp crests now" main~3 main "dunes 0 dune-field 3000 20 0 25"
+```
+
+Draws the same view with the programs of two commits, on the builder VM, and puts both on the front of the gallery with their CPU-seconds. The view is one line of [`game/draw/views.mjs`](../../game/draw/views.mjs).
+
+- Both sides get the same camera, hour, weather, sea, trains and people. Settings and gateway code are those of each commit.
+- Each side is drawn twice with 8 threads and the cheaper run counts. One pair is drawn at a time, others wait.
+- A commit that has not landed works too. Its program is built first, which takes minutes. The builder keeps the programs of the last 20 commits on `main`.
+
+| File | What |
+| --- | --- |
+| `keep.py`, `install` | The service `cpuw-pairs` on the builder VM: builds the draw program of every commit that lands. `install` puts a changed `keep.py` there |
+| `draw.py` | Sent along by `tools/pair`, draws both sides |
+| `live.mjs` | Flies to places on the live link and saves the picture players see, with its exact camera. `tools/pair` and `game/draw/draw.py` take that camera: `gorge camera gorge.json` |
