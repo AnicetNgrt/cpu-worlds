@@ -13,7 +13,7 @@ struct Spot {
     F steep;V fall;          // the size of that slope and the level direction straight downhill, of length 1 (0 on level ground)
     const double* origin()const{return eye.places.xyz;}      // the eye's foot from the middle of the planet, metres: for grids that stand still while the eye moves
 };
-struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f,sand=0.f,wet=0.f,dune=0.f;};      // metres, metres for a metre, the mean square of the slopes that are too fine to draw; how much of the ray meets snow, and how deep that is, metres; share of open beach sand, and how wet it is (these four only with grad)
+struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f,sand=0.f,wet=0.f,dune=0.f;};      // metres, metres for a metre, the mean square of the slopes that are too fine to draw; how much of the ray meets snow, and how deep that is, metres; share of open beach sand, and how wet it is (snow and depth only with grad, the last two without it only near); share of blown sand (only with grad)
 // All fine shapes together. One function for each kind, in a file of its own, called here in the order in which nature makes them: rock faces, stones, sand, and snow over all.
 //     template<bool grad> inline void add(const Spot& at,Detail& out);      // grad: slope and rough are asked for as well; the height must be the same to the bit without it
 // The first line of each one leaves at once where no ray can see it, by footprint, or where the cell has nothing of it.

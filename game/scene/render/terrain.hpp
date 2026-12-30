@@ -1424,6 +1424,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                         ours=land.shape;lit.sunlit=mix(lit.sunlit,land.bare.sunlit,land.shape);lit.open=mix(lit.open,land.bare.open,land.shape);unseen=mix(unseen,land.bare.rough,land.shape);
                         if(!seedbedLight::nearGround)seedbedLight::nearShare=F(0.f);seedbedLight::nearShare=hi(seedbedLight::nearShare,land.shape);seedbedLight::nearGround=true;
                     }
+                    if(!waterOnly&&any((s.washed>0.f)&(pixelMeters<.02f)))receiver=receiver*mix(V(1.f),landsheet::grit(frame.landSheet,hit.dp,sqrtF(pixelMeters*footprint),s.seaWet,k),s.coral*s.washed);
                     F mainPitch=visibility*lit.sunlit,secondPitch=amberVisible;
                     if(!waterOnly&&maySand){
                         soil.sand=bareSand*sat(1.f-column.frost)*(1.f-land.dune);      // the sheet has ripples of its own

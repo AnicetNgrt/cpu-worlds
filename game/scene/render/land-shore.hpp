@@ -24,9 +24,30 @@ template<bool grad> inline void strand(const Spot& at,Detail& out){
             out.slope=out.slope+(sea*((high-low)/(2.f*half))-at.slope)*share;
         }
     }
-    if constexpr(grad){const F z=at.height+out.height;out.sand=line.open(z)*(1.f-smooth(30.f,120.f,at.footprint));out.wet=F(line.rule.cover(far.v,z.v).wet);}
+    if(!grad&&!any(at.footprint<.1f))return;      // without slopes only the ripples ask for the sand
+    const F z=at.height+out.height;out.sand=line.open(z)*(1.f-smooth(30.f,120.f,at.footprint));out.wet=F(line.rule.cover(far.v,z.v).wet);
 }
 // Beach sand is what rivers and cliffs bring: mostly quartz, with some shell. Square roots of reflectance, dry, and the part that is left when it is wet.
 inline V beachSand(){return V(.700f,.640f,.535f);}
 inline V soaked(F wet){return mix(V(1.f),V(.72f,.695f,.66f),wet);}
+// What lies in that sand: bits of shell, small dark stones, coarse grains. The wash leaves them where it ends, so they lie thickest along the wet edge. Factors for the square roots of reflectance; each piece has its own light and shadow.
+// A piece is drawn only while the ray is narrower than it. Three sizes of cell, one piece in a cell or none.
+inline V grit(const Eye& eye,V p,F footprint,F wet,V sun){
+    V out(1.f);const Eye::Local& a=eye.local[0];const F edge=4.f*wet*(1.f-wet),x=dot(V(a.e),p),y=dot(V(a.f),p),su=dot(V(a.e),sun),sv=dot(V(a.f),sun);
+    static constexpr struct{float size,few,edge,small,large;}kind[3]={{.06f,.10f,.45f,.05f,.17f},{.016f,.28f,.35f,.09f,.21f},{.003f,1.f,0.f,.5f,.5f}};      // width of a cell, m; share of cells with a piece, away from and at the edge; radius against the cell
+    for(int l=0;l<3;l++){
+        const auto& q=kind[l];const F seen=smooth(.30f*q.size,.08f*q.size,footprint);if(!any(seen>0.f))break;
+        const int knots=int(active.list[0].cell/q.size);const F u=x*(a.inv[0]*float(knots))+a.part[0][0]*float(knots),v=y*(a.inv[0]*float(knots))+a.part[1][0]*float(knots),i=floorF(u),j=floorF(v);
+        const I h=hash(addi(muli(addi(toI(i),ivec(int(a.whole[0][0])*knots)),0x2c1b3c6d),addi(muli(addi(toI(j),ivec(int(a.whole[1][0])*knots)),0x297a2d39),ivec(l))));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(1.f/256);};
+        if(l==2){out=out*(1.f+seen*(1.f-sq(2.f*(u-i)-1.f))*(1.f-sq(2.f*(v-j)-1.f))*(.9f*(part(0)-.5f)));continue;}      // the coarsest grains of the sand itself
+        const I g=hash(addi(h,ivec(77)));const auto more=[&](int k){return toF(_mm512_and_si512(shr(g,8*k),ivec(255)))*(1.f/256);};
+        const F there=mask(seen,part(0)<q.few+q.edge*edge);if(!any(there>0.f))continue;
+        const F r=q.small+(q.large-q.small)*sq(part(1)),du=u-i-.38f-.24f*part(2),dv=v-j-.38f-.24f*part(3),long_=.55f+.45f*more(0),c=more(1)*2.f-1.f,s=sqrtF(1.f-c*c),ru=du*c+dv*s,rv=(dv*c-du*s)*(1.f/long_),soft=lo(r,footprint*(1.f/q.size))+.02f;
+        const auto disc=[&](F m,F n){return sat((r-sqrtF(m*m+n*n))/soft+.5f);};
+        const F piece=there*disc(ru,rv),su_=su*r,sv_=sv*r,shade=there*disc((du+su_)*c+(dv+sv_)*s,((dv+sv_)*c-(du+su_)*s)*(1.f/long_));
+        const F shell=mask(F(1.f),more(2)<.62f),dark=mask(F(1.f),more(2)>.80f);const V colour=mix(mix(V(1.05f,.90f,.76f),V(1.36f,1.38f,1.42f),shell),V(.40f,.41f,.44f),dark);
+        out=out*(1.f-.45f*shade*(1.f-piece));out=mix(out,colour*(1.f+.40f*(du*su+dv*sv)/r),piece);
+    }
+    return out;
+}
 }
