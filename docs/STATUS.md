@@ -35,16 +35,16 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Platform
 
-**One topic: the benchmark,** on the live game's own code, in five languages. Engine now has our own version of the game, its deployment and its drawing VMs.
-**C++:** one run of each of the 250 flights is on the page, with the right maps: 2.15 pictures per second over 225 of them at 20:33 UTC, on code of 19:44. It is replaced by the next round.
-**C++ against itself:** 128 flights draw the same twice, 64 only if the same towns are ready, 54 did not at all. The main cause, trees that read a ground value never set, is repaired (`3567306`); these flights fly again now.
-**Odin** draws the game: first two pictures equal to C++ in every pixel. **Rattle** draws it too; its last wrong pixels came from the traffic part, repaired, not yet measured again as a whole. Both build all towns now.
-**FTLC** gets all 41 towns ready since tonight and draws; comparison follows. **Blood:** two of 51 parts drew right pictures, the rest is being built. No speeds for these four yet.
-**Speed of the queue:** 35 runs a minute in the best 5 minutes on 97 VMs, about 9 dollars per 1,000 runs. A VM needs 11 minutes to start, and that is nearly all the loss. The next round lets a VM stay with one group of flights.
-**Beside the game:** no benchmark VM stays on a host computer that carries the game. The game's own VMs lost about 1% of their time while 97 ran. The number of VMs grows in steps, 160, 240, 370, only while the rate grows.
-**Maps:** a version does not start without every file of [`game/data.json`](../game/data.json) (`8fc0874`).
-**Rules:** a score only with right pictures; languages are compared by their ratio on the same VM, because other people's VMs take processor time.
-**Next:** the flights that did not repeat, then one round on a new fixed commit with every language that draws right.
+**One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
+**The round now,** as of 21:49 UTC: code `8218b7c`, the version for players, 250 flights with 10 runs each. 318 VMs at work of 400 wanted, 30.7 good runs a minute and rising; the last round did 8.7. About 75 dollars an hour.
+**C++:** 183 runs scored, 54 flights drawn twice, none of them failed. The trees that read a value never set were the main cause before (`3567306`).
+**FTLC:** first scores, 5 flights with right pictures, 96 with wrong ones. On those 5, C++ 5.12 and FTLC 2.34 pictures per second, still about 10% uncertain.
+**Odin** is being built for the queue; most of its flights tried so far are equal to C++, but it does not repeat itself everywhere. **Rattle** drew the aqueduct with the same bytes as C++; its program for this round is being built. **Blood** has no whole program yet.
+**It runs by itself:** a starter fills up the VMs, keeps them off host computers of the game, and starts the next round on new drawing code. A new program in `ports/LANGUAGE` on main is taken without a command.
+**Speed of the languages:** one agent each writes the hot parts by hand after [`ports/SPEED.md`](../ports/SPEED.md). Nothing has landed yet.
+**Beside the game:** its VMs lost 0.9% of their time to others with 169 benchmark VMs at work, 2.2% before.
+**Rules:** a score only with right pictures; languages are compared by their ratio on the same VM.
+**Next:** Odin and Rattle into the round, the cause of FTLC's soft patches on open ground, the table of processor models.
 
 **Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery with `tools/pair`.
 
