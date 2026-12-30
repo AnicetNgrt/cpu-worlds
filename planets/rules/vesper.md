@@ -93,6 +93,17 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 [`refine/lava.hpp`](../refine/lava.hpp). Flows 0.7 to 5.6 km wide run down the slope of the land (layers `lava_e`, `lava_n`). Each is built of lobes 3.5 times narrower that run in its direction and spread toward its edges, those of smaller lobes again, down to toes. Newer lies on older and fills its hollows. Thickness = 0.2 × √width in metres, less on steep ground. The edge of every lobe is a row of round fronts, and theirs again. Flows on slopes keep an empty channel between two banks. The newest flow in a place is up to 11 times younger than its oldest, so they differ in darkness.
 
+## In the live game
+
+Tools in `planets/live/`. They fill files the game already reads, so the game's code does not change.
+
+- `vesper_map`: the whole planet as the game's map of Vesper (PERI_VESPER). The game adds the map to 17 bands of noise and lets the map turn them down,
+  to 0.185 at the least. The band 15 km wide alone is 1,020 m high (root mean square, 40,000 points); our whole planet has 98 of 100 places within 1,630 m.
+  So the tool works out the wide bands at each cell and takes them off the map height. 2048 cells across (as the live file) hold bands down to 37 km, 8192 cells down to 15 km.
+  Finer bands stay, at 0.185: close to the ground their winding cliffs can still be seen.
+- `lava_squares`: squares of refined flows, put into PERI_RANGES (shape) and PERI_VOLCANO (age, heat, sulphur). A square holds our land minus all that the game draws there, so inside it no noise wider than two cells is left.
+- Places keep their ground. With 2048 cells the old cells are copied, and the ground within 34 km of four places is the same bit for bit (363,176 points each).
+
 ## What makes each of the 24 distances
 
 | Distance | What you see | Why |

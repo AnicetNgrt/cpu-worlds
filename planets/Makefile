@@ -22,4 +22,5 @@ include simulate/crust.mk
 include plants/plants.mk
 include simulate/gas.mk
 include simulate/lava.mk
+include live/live.mk
 include simulate/ice.mk
