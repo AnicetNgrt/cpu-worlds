@@ -131,6 +131,19 @@ Checked by `make snow` (neighbours equal, nothing lost) and `check/snow_real.py`
 
 "Same cells" flatters any rule: a height line fitted to each picture reaches 82 to 94%. "Pattern" is the correlation inside height bands of 100 m, where a height line has 0. Known faults: mountains do not yet shade each other, and slides stop too early below big faces.
 
+**In the live game** (`game/scene/render/snow.hpp`) one short rule decides at every pixel, without chance. It counts in degrees: snow lies where degrees are left.
+
+| Adds or takes | Degrees |
+| --- | --- |
+| The game's own share of snow for this date and place, and the true height | 5.5 a kilometre |
+| Side facing the sun | up to −3 |
+| Steepness | −2.7 at 45°; nothing holds above 62° |
+| A whole mountain face steeper than 40° | up to −2.8 at 60° |
+| Hollow or bump of the mountains | by its bend, + or − |
+| Stones and clods | 1.3 m of snow for each degree: what is higher stands out |
+
+The edge is only as soft as what the pixel cannot show. The numbers come from the same satellite pictures (`check/snow_degrees.py`), so this is a fit and not a prediction: 89 to 93% same cells and pattern 0.41 to 0.53, against 73 to 89% and 0.15 to 0.44 for the game's old noise. A fit on the Alps alone still reached 0.37 to 0.47 on the Eiger. Snow blown from windward to leeward changed the pictures by 0.1 to 0.4 degrees only, so it is left out.
+
 ## Coasts and water
 
 Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of coast with cells of 30 to 60 m, on top of land made by crust and rivers. The sea has stood near its present level for about 6,000 years, as after an ice age. Before that rivers cut valleys below it, so a new shore starts as flooded hills.

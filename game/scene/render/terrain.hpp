@@ -133,6 +133,7 @@ struct Intersection {
 #include "water-contact.hpp"
 #include "province.hpp"
 #include "terrestrial.hpp"
+#include "snow.hpp"
 #include "land-floor.hpp"
 #include "ranges-cover.hpp"
 #include "closure.hpp"
@@ -262,15 +263,6 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     c.sward=0.f;
     // Every inventory carries the shares of herb, soil and rock that the floor is mixed from, so every one has its sward.
     if(!any(c.cover>0.f))return soil;
-    if(!planted){
-        // Give the ground under scraps of snow back to its soil.
-        const F scraps=mask(c.frost-community::lasting(c.frost),c.cover>0.f);
-        if(any(scraps>0.f)){
-            const V freed=soil*soil+(c.soil*c.soil-c.snow*c.snow)*scraps;
-            soil=terrestrial::rootPower(V(hi(0.f,freed.x),hi(0.f,freed.y),hi(0.f,freed.z)));
-            c.frost=c.frost-scraps;c.soilCover=c.soilCover+scraps;
-        }
-    }
     auto leaf=community::field(n,h,c.guilds,c.guilds.tree(),water,support);
     F herb=c.grass+c.trees*cover::undergrowth;
     V old=c.herb*c.herb;
@@ -989,35 +981,9 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
                             }();
                         }
                     }else continent(column,exposed);
-                    if(id==0&&any(column.frost*s.bared>0.f)){      // the snow has slid off these faces: stone, not white paint
-                        const F off=column.frost*sat(s.bared);const auto some=off>0.f;
-                        column.frost=column.frost-off;column.rock=column.rock+off;
+                    if(id==0)if(const Mask some=snow::lay(column,frame,s,n,h,hit.dp,sqrtF(pixelMeters*footprint))){
                         column.albedo=sel(some,terrestrial::reflectance(column),column.albedo);
                         exposed=sel(some,terrestrial::rootPower(terrestrial::floorPower(column)),exposed);
-                    }
-                    if(id==0&&any(column.frost>0.f)){
-                        F local=len(g);
-                        if(any((column.frost>0.f)&(s.standing>.034f))){
-                            // The flanks of a standing block hide part of their slope from
-                            // the ground normal, up to .68 of the layer. Judge the snow by
-                            // the stone itself: it lies on the top and slides off the sides.
-                            // At the foot it stays banked, higher on the poleward side. On
-                            // lasting pack the drift has a surface of its own (joint-bed.hpp).
-                            const V tall=s.foldWide-n*dot(n,s.foldWide);
-                            const V pole(F(float(::ephemeris::polar.x)),F(float(::ephemeris::polar.y)),F(float(::ephemeris::polar.z)));
-                            const F tilt=dot(n,pole),shade=0.f-dot(tall,pole)*tilt*(1.f/sqrtF((tilt*tilt+.01f)*(dot(tall,tall)+.01f)));
-                            const F bank=.030f+.130f*smooth(-.30f,.60f,shade);
-                            const F clear=(s.standing-(hi(0.f,s.foldRise)+s.desertSand)*(1.f/1.18f)-bank)*(1.f/.050f);
-                            const F bareSide=ease(sat(clear))*(1.f-jointbed::snowSeal(n));
-                            local=mix(local,len(g+tall*(1.f-smooth(0.f,.68f,s.rock))),bareSide);
-                        }
-                        if(any((column.frost>0.f)&(local+sqrtF(1.5f*s.slopeVariance)>.95f))){
-                            const F bed=len(s.bedGradient-n*dot(n,s.bedGradient));
-                            const F off=column.frost*snowbed::release(bed,local,s.slopeVariance);
-                            column.frost=column.frost-off;column.rock=column.rock+off;const auto some=off>0.f;
-                            column.albedo=sel(some,terrestrial::reflectance(column),column.albedo);
-                            exposed=sel(some,terrestrial::rootPower(terrestrial::floorPower(column)),exposed);
-                        }
                     }
                     if(id==0&&any(s.scree>.01f)){
                         const F tongue=smooth(-.12f,.38f,landcover9::field(frame,hit.dp,41.,415,footprint)+.45f*landcover9::field(frame,hit.dp,11.,416,footprint)),bare=sat(1.15f*s.scree)*tongue,green=column.grass*bare,off=green+.8f*column.soilCover*bare;

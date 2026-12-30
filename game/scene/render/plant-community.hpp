@@ -214,11 +214,6 @@ template<class T> inline T kept(T herbs){return ramp((herbs-.02f)*14.f);}
 template<class T> inline T lawn(T herbs,T drought){
     return .92f*kept(herbs)*(1.f-parched(drought));
 }
-// A cold place is snowed in or it is not. A small yearly share of snow
-// does not lie about as white scraps in summer grass.
-template<class T> inline T lasting(T share){
-    return share*ramp((share-.22f)*3.3f);
-}
 template<class T> inline T standing(T herbs,T woodland,T dry,T grant){
     T shade=ramp((woodland-.032f)*1.76f);
     T stress=ramp((dry-.53f-.105f*shade)*2.18f);

@@ -3698,18 +3698,7 @@ struct Garden {
         r.up=site.up;
         if(settled>0.f)r.height+=civ::growth().lifted(dir,planets[0][0]*1.e6+elevation);      // on the level earth round a tree, not under it
         // Cache only the anchored habitat. The date belongs to shoot().
-            if(cover::active.roots){
-            const auto habitat=cover::sample({dir[0],dir[1],dir[2]},0.f);
-            const float snow=community::lasting(habitat.area[3]*(1.f/255.f));
-            if(snow>0.f){
-                const auto& at=site.crust.xyz;
-                const float patch=community::Grain(at[0]/23.,at[1]/23.,at[2]/23.).here();
-                const float tuft=community::Grain(at[0]/3.1,at[1]/3.1,at[2]/3.1).here();
-                const float heap=community::Grain(at[0]/.71,at[1]/.71,at[2]/.71).here();
-                const float detail=community::Grain(at[0]/.157,at[1]/.157,at[2]/.157).here();
-                r.snowShare=snowbed::boundary(F(snow),F(patch),F(tuft),F(heap),F(detail),F(0)).v[0];
-            }
-        }
+            if(cover::active.roots&&ecology::temperature(F(biosphere::latitude(site.up)),F(above)).v[0]<4.f)r.snowShare=snow::at(site,slope,ridge,elevation-7790.);
         const float coast=smooth1(lush*1.25f),verdant=std::max(coast,mown);      // turf of a warm coast: green and a little blue, not the red of dry scrub
         if((regional||verdant>0.f)&&r.shore==0.f){
             r.pigment=regional?heath::pack(guilds,biosphere::latitude(site.up)):0u;

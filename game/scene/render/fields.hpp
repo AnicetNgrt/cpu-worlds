@@ -2147,6 +2147,8 @@ template<bool grad,bool simple=false,bool pelagos=false,bool stationary=false,in
     }
     return {value,du,dv,dw,value};
 }
+// How much colder a hollow of one unit is in the bands of 1734, 516 and 134 m, degrees (snow.hpp).
+inline constexpr float snowBand[3]={.16f,.45f,.43f};
 struct Surface {
     V normal;
     F raw,bed,rock,grain,crust,ridges,dune,vein,sediment,fine;
@@ -2182,7 +2184,7 @@ struct Surface {
     F stepped=0,scree=0;      // lift of the rock steps in metres; share of fallen rock under their walls
     F islet=0;                                                       // share of an island of the deep sea
     F filmInset=0;
-    F bared=0;                                                       // share of block faces too steep for the lying snow (joint-bed.hpp)
+    F hollow=0;                                                      // hollows of 100 m to 2 km, in degrees that they are colder (snow.hpp)
     F standing=0;                                                    // height of a standing block, in parts of 1.18 m, level faces too
     V foldWorn=V(0);                                                 // foldWide of the same blocks with worn folds and split faces, for the light only
     F crack=0;                                                       // share of the sky that the blocks of a jointed wall hide here (ranges.hpp)
@@ -2377,7 +2379,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     const Frame::PressureOrigin datum=(id==0&&jointbed::enabled)?frame.parentBed:
         Frame::PressureOrigin{frame.deep,frame.low,frame.lowResidual,frame.headroom,0.f};
     F layer=datum.raw,banks=0,unresolvedRidge=0;
-    F mellow=0,loose=0,dry=1.f,ripple=0;
+    F mellow=0,loose=0,dry=1.f,ripple=0,hollow=0;
     F chipRelief=0,oldClast=0,buriedGrain=0;
     V chipSlope(0),grainSlope(0);
     V mantle(0);
@@ -2788,6 +2790,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
                 if(k==6)residual.z=q;
                 if(k==7)residual.z=residual.z+.348f*q;
             }
+            if(id==0&&k>=6&&k<=8)hollow=hollow-(value-spectra[0][k].mean)*(blend*snowBand[k-6]);
             if(id==2){
                 // Excavated roof depth, thrust-sheet relief, and
                 // deformation against the eroded parent in metres.
@@ -3198,7 +3201,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
         if constexpr(shading){tilt=tilt*free;g=g+tilt;bedGradient=bedGradient+tilt;}
     }
     jointbed::Relief joints;F skinBare=0.f;
-    F stoneRelief=0.f,bared=0.f;
+    F stoneRelief=0.f;
     V stoneGrade(0.f);
     if(jointbed::enabled){
         F stands(1.f);
@@ -3239,7 +3242,6 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
                                 corner(addi(t,ivec(pitchY))),corner(addi(t,ivec(pitchX+pitchY))),open,t};
                         });
                         retained=cover*(bank.h+slabHeight);
-                        if constexpr(shading)bared=cover*joints.frozen*active*(1.f-buried);
                         if constexpr(shading)normal=(V(s.axisU)*bank.x+V(s.axisV)*bank.y+V(s.axisW)*bank.z+
                             parentNormal*(.391f*bank.x-.277f*bank.y+.197f*bank.z)+slabSlope*(1.f-buried))*cover;
                     }
@@ -3525,7 +3527,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     rock=rock+(1-rock)*missing.rock;
     if constexpr(!shading)return Bed{layer,h,ground.pool.head};
     else {Surface out{g,layer-submerged,h,rock,grain,crust,ridges,dune,vein,sediment,fine,
-            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.coral=coral;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.bared=bared;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
+            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.coral=coral;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
 }
 template<int id> __attribute__((noinline)) inline void pressurePair(
         const Frame& frame,const PressureRay& a,const PressureRay& b,F& x,F& y){

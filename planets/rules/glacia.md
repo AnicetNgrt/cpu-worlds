@@ -109,3 +109,9 @@ Width of the picture and size of a pixel: as in [pelagos.md](pelagos.md).
 - **Balance:** snow and loss cancel to under 0.001 mm a year over the planet.
 - **Cracks:** 287,000, together 58 million km, the longest 7,200 km. In 2% of the cells the flow has pulled a band wider than 3 km open.
 - **Not simulated yet:** single plates in chaos, lines shifted along younger ones, wear of the rock islands by ice, wind-cut snow. Ground finer than the cells only gets smoothed.
+
+## In the live game
+
+- `live/glacia_lines.cpp` turns the cracks into PERI_GLACIA_LINES. The planet is unfolded into 2048 x 2048 cells of 17 km. Each cell keeps its two longest lines: where a line comes in and leaves, how wide, how dirty and how high it is. A line leaves one cell where it enters the next, so it stays whole and sharp at every distance.
+- `game/scene/render/lineae.hpp` draws them: brine 4 km to both sides, two ridges and a trough between them.
+- The heights and the colours of the ice between the lines are still those of the game's older map, so a line changes colour and light but not yet the ground.

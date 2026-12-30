@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <optional>
 #include "../state/tile.hpp"
 #include "../state/world.hpp"
@@ -320,6 +321,7 @@ void glacia(World& world) {
 
   // 5. The surface. A ridge grows for 10,000 years; then snow buries it or the dry wind takes it away.
   F line(N, 0), line_e(N, 0), line_n(N, 0), line_way(N, 0), line_wide(N, 0), age(N, EPOCHS * EPOCH), cause(N), snow(N, 0), tall(N, 0), stain(N, 0), swept(N, 0), rank(N, 0), crevasse(N, 0), split(N, 0), loose(N, 0), grain(N, 0), chaos(N, 0), kind(N);
+  std::ofstream lines(world.path("lines"), std::ios::binary);  // each piece of a line that still shows: where it is, its crack, height, width, dirt
   for (auto& q : cracks.all) {
     const float years = (EPOCHS - q.born) * EPOCH, reach = float(q.count) * 4000;
     for (int s = q.first; s + 1 < q.first + q.count; s++) {
@@ -331,6 +333,7 @@ void glacia(World& world) {
       const float open = std::clamp((rate[i0].ee * xe * xe + rate[i0].nn * xn * xn + 2 * rate[i0].en * xe * xn) * years * reach * 0.1f * ends, 0.0f, 30000.0f);
       if (left < 5 && open < 1000) continue;
       const float ridge = wide_of(std::max(left, 0.0f)), wide = ridge + open, dirt = 0.7f * ends * std::min(1.0f, reach / 8e5f) * (gain[i0] > 0 ? std::exp(-gain[i0] * std::max(0.0f, years - 10000) / 4) : 1);  // the working crack presses brine out, 4 km to both sides. Snow buries it later
+      const float piece[] = {float(a.x), float(a.y), float(a.z), float(b.x), float(b.y), float(b.z), float(&q - cracks.all.data()), reach, std::max(left, 0.0f), wide, dirt}; lines.write(reinterpret_cast<const char*>(piece), sizeof piece);
       const int parts = 1 + int(len / cell * 1.5), sides = int((wide / 2 + 4000) / cell);
       for (int m = 0; m < parts; m++) for (int k = -sides; k <= sides; k++) {
         V3 p = unit(a + d * ((m + 0.5) / parts) + x * (k * cell / R)); int i = c.find(p); if (rock[i] > 0) continue;

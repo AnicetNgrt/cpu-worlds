@@ -587,6 +587,7 @@
 ["maps/civ-61ce97ac7af23895137b5a8cb4a22e34be747a42e9b70ef02c1754f92d41ccf0/work-stair/rows.txt", 284513, "1f63de9aaaf7709ce9a7f1e5dc275a44504c21900d9883c26ab374257ce0400f", ["gateway", "worker"]],
 ["maps/civ-61ce97ac7af23895137b5a8cb4a22e34be747a42e9b70ef02c1754f92d41ccf0/work-stair/settings.txt", 1059, "09788b2b2e78b2e4449ffbb91ec6b00e36d0921390b03ca4d5191a1e2b3f53d7", ["gateway", "worker"]],
 ["maps/drainage-1d0a5b52736ddb2773da78dce8ec57aafd12e1de0f7a4a80aa94a304bd646710.pda", 676388144, "1d0a5b52736ddb2773da78dce8ec57aafd12e1de0f7a4a80aa94a304bd646710", ["gateway", "worker"]],
+["maps/f5948086009a58e3-glacia-lines.bin", 33620128, "f5948086009a58e3a331214e9a4c045ff1c4a6b44a7a36ea87a4482743d6797a", ["gateway", "worker"]],
 ["maps/solve-204a86f3a740cc705ccd2104d5b64ce8044189a49dbbddba90863f93e5628bca.pcv", 136655872, "204a86f3a740cc705ccd2104d5b64ce8044189a49dbbddba90863f93e5628bca", ["gateway", "worker"]],
 ["maps/solve-26ae87f1e3d9389ab6893121a79c1f1da13543105a31bba5ded032ccf84aed93.pga", 50430128, "26ae87f1e3d9389ab6893121a79c1f1da13543105a31bba5ded032ccf84aed93", ["gateway", "worker"]],
 ["maps/solve-2aedb10fbca5ab14cca8f06b5117ae34e012b5eccf2f07d0d02a55f8fc5bbb28.pga", 50430128, "2aedb10fbca5ab14cca8f06b5117ae34e012b5eccf2f07d0d02a55f8fc5bbb28", ["gateway", "worker"]],

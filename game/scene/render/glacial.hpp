@@ -228,7 +228,7 @@ inline V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footprint
     auto joint=mineral::read(frame,dp,footprint,2,0xa2878f3u,.53f*shelf.value);
     auto boundary=mineral::fracture(frame,dp,footprint,1,0x43f379abu,.93f*continent.value);
     F concentration=smooth(-.33f,.49f,.69f*continent.value+joint.value+.18f*grain+.67f*boundary.field);
-    F age,stress,rime,band,chaos,pressure;
+    F age=0,stress=0,rime=0,band=0,chaos=0,pressure=0;
     lineae::Ribbon track{};
     paleo::Chemistry layer{};
     const auto* cap=frame.evolution.table;
@@ -269,18 +269,9 @@ inline V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footprint
         pressure=sat(.291f*stress+.57f*track.rim+.29f*layer.strain+.13f*thawStrain);
         band=layer.salt;
         age=1.f-layer.activity;
-    }else{
-        auto radial=mineral::fracture(frame,dp,footprint,0,0x7613a63u,.23f*shelf.value);
-        F brackish=smooth(.012f,.28f,-s.crust);
-        F highIce=smooth(.025f,.255f,s.crust);
-        stress=boundary.aperture(.017f)*concentration+.39f*brackish;
-        rime=bell((boundary.gap-.062f)/(.014f+boundary.cone))*boundary.filter*concentration+.41f*highIce;
-        band=smooth(.07f,.42f,joint.value+.18f*shelf.value)*joint.weight;
-        chaos=radial.aperture(.013f)*(.44f+.61f*concentration);
-        pressure=sat(.784f*stress+.368f*band+.57f*chaos);
-        age=sat(.49f+.66f*continent.value+.26f*joint.value);
-        track=lineae::trace(frame,n,footprint,shelf.value,joint.value);
     }
+    const auto line=lineae::trace(float(frame.r),n,footprint*hi(.163f,-dot(d,ng)));
+    track.damage=hi(track.damage,line.damage);track.open=hi(track.open,line.open);track.stain=hi(track.stain,line.stain);track.rim=hi(track.rim,line.rim);track.rise=line.rise;
     // Unroofed ice is renewed on the uplifted shoulders. In a split the
     // depressions can collect older brine and expose optically thick
     // blue ice. Resolve both sides of the actual contact, from the buried
@@ -519,6 +510,7 @@ inline V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footprint
     // concentration and the original physical aperture of a lead.
     F stripping=sat(.279f+scour*.37f+.419f*bare+.317f*pressure);
     F snow=coat.sort(smooth(.105f,.857f,.5f+(deposit-0.579f)/sqrtF(1+1.88f*pigment)),stripping);
+    snow=snow*(1.f-.85f*line.stain);  // the working line keeps itself free of snow
     if(dunes::enabled(4)&&frame.desert.q)snow=mix(snow,F(1.f),smooth(.15f,1.6f,s.desertSand));
     // A snow grain backscatters near opposition and preferentially
     // returns sunlight traveling forward through its thin edges.

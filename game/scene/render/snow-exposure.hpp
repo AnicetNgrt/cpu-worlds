@@ -2,92 +2,9 @@
 // Snow drifts and the soil visible between them. The chart is
 // independent of vegetation, and never records a foreground layer.
 namespace snowbed {
-// Tread support on a broken wall. A planar face keeps its existing
-// adhesion curve. A flatter local facet recovers part of the projected
-// tread from the fall-line gradient it interrupts. Both gradients come
-// from the common contact solve. This partitions area, never snow mass.
-inline F release(F bed,F local,F variance){
-    constexpr float start=.95f;
-    const F span=hi(.0001f,bed-start);
-    auto shed=[&](F slope){
-        const F ledge=sat((bed-slope)/span)*newland::tread(bed,start);
-        return smooth(start,1.45f,slope)*(1.f-ledge);
-    };
-    // Integrate unresolved fall-line slope about the local facet. For
-    // isotropic unresolved slopes this component has half the variance.
-    const F spread=sqrtF(1.5f*variance);
-    const F centre=shed(local);
-    return sat(centre+(shed(absF(local-spread))+shed(local+spread)-2.f*centre)*(1.f/6.f));
-}
-    struct Chart {
-        double x=1.e300,y=0,z=0;
-        community::Grain patch{0,0,0},tuft{0,0,0};
-        void set(const double* p){
-            x=p[0];y=p[1];z=p[2];
-            patch=community::Grain(x/23.,y/23.,z/23.);
-            tuft=community::Grain(x/3.1,y/3.1,z/3.1);
-        }
-    };
 // Liquid-equivalent depth in the season ledger, the 14 mm e-fold of
 // season::detail::cover and the soil skin from jointbed::evaluate.
 inline constexpr float settled=.00285f,skin=.0065f;
-inline F contact(F r,F rank,F half){
-    // Integrate the unresolved relief at both ends of [0,1]. Reflection
-    // preserves the area integral for uniform ranks. Clipping the width
-    // to the nearest end instead leaves a razor edge on isolated islands.
-    F rate=.5f/half;
-    auto cdf=[&](F q){return ease(sat(.5f+q*rate));};
-    F area=cdf(r-rank)-cdf(-r-rank)+cdf(r+rank-2.f);
-    return sel(r>0.f,sel(r<1.f,sat(area),F(1.f)),F(0.f));
-}
-inline F boundary(F r,F terrain,F tuft,F heap,F crystal,F width,F axes=0.f){
-    // For independent corners and h(t)=t*t*(3-2*t), the mean of
-    // h*h+(1-h)*(1-h) is 26/35 and that of h'*h' is 6/5.
-    // Approximate the projected autocovariance by a Gaussian with the
-    // same curvature at the origin. Each pixel axis contributes length^2/12
-    // variance on each tangent axis. Fold residual power into the edge.
-    constexpr float var1=26.f/35.f;
-    constexpr float proj=1.2f/(6.f*var1);
-    auto keep=[&](float length){
-        // Preserve the actual projected covariance at grazing angles.
-        // For axes a,b and w^2=ab the determinant is
-        // (1+k*w^2)^2 + k*(a-b)^2. A root has zero axis difference.
-        const F q=width*(1.f/length),d=axes*(1.f/length);
-        return smooth(2.f*length,length,width)/sqrtF(sq(1.f+sq(q)*proj)+sq(d)*proj);
-    };
-    const F rough=keep(.71f),small=keep(.157f);
-    const F relief=terrain*.33f+tuft*.62f+heap*(rough*.45f)+crystal*(small*.23f);
-    const F z=relief*1.83f;
-    const F den=sqrtF(.426f+z*z);
-    const F rank=.5f+.5f*z/den;
-    constexpr float micro=(skin/(14.f*settled))*(skin/(14.f*settled))*(5.f/12.f);
-    constexpr float var3=var1*var1*var1/3.f;
-    // The two broadest scales are longer than the 2.35 m cutoff.
-    // Use their small-footprint limit to the same order in width^2.
-    const F grain=.45f*.45f*(1.f-sq(rough))+.23f*.23f*(1.f-sq(small))
-        +(sq(width)+.5f*sq(axes))*((.62f*.62f/(3.1f*3.1f)+.33f*.33f/(23.f*23.f))*2.f*proj);
-    const F jac=(.5f*.426f*1.83f)/(den*sq(den));
-    // Thin snow has no cut edge: over about a hand's breadth it thins out
-    // between the blades. The covered area stays the same.
-    constexpr float frayed=.13f*.13f;
-    const F span=lo(.50f,sqrtF(micro+frayed+sq(jac)*grain*(5.f*var3)));
-    return mix(r,contact(r,rank,span),smooth(2.35f,.71f,width));
-}
-struct Banks {
-    double x,y,z;
-    community::Grain heap,crystal;
-    explicit Banks(const double* v):x(v[0]),y(v[1]),z(v[2]),
-      heap(x/.71,y/.71,z/.71),crystal(x/.157,y/.157,z/.157){}
-};
-inline F blanket(const Chart& q,V at,F share,F pixel,F axes=0.f){
-    if(!any((share>0.f)&(share<1.f)&(pixel<2.35f)))return sat(share);
-    const double v[3]={q.x,q.y,q.z};
-    static thread_local Banks s(v);
-    if(!(s.x==q.x&&s.y==q.y&&s.z==q.z))s=Banks(v);
-    const F small=any(pixel<.314f)?s.crystal.along(at*(1.f/.157f)):F(0);
-    const F heap=any(pixel<1.42f)?s.heap.along(at*(1.f/.71f)):F(0);
-    return boundary(sat(share),q.patch.along(at*(1.f/23.f)),q.tuft.along(at*(1.f/3.1f)),heap,small,pixel,axes);
-}
 // Move along the axis between this soil and this snow in *linear*
 // reflectance. Do not recover the colour of the snow from the ratio
 // of two small differences, independently for each channel. Soil may
@@ -134,12 +51,9 @@ struct Margin {
         if(!any((maskSoil>0.f)&(c.grass+c.trees>0.f)))return sat(c.frost);
         const F span=sqrtF(hi(1.e-10f,width*footprint));
         if(!any(span<2.35f))return sat(c.frost);
-        const auto* o=f.crust.xyz;
-        static thread_local Chart q;
-        if(q.x!=o[0]||q.y!=o[1]||q.z!=o[2])q.set(o);
         const F frost=sat(c.frost);
         const F bare=maskSoil*smooth(0.f,.12f,c.grass+c.trees);
-        F snow=mix(frost,blanket(q,hit.dp,frost,span,footprint-width),bare);
+        F snow=frost;
         F soilGain=1.f;
         const F support=bare*smooth(.41f,.097f,span);
         if(any((support>0.f)&(snow>0.f)&(snow<1.f))){

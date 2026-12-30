@@ -150,10 +150,9 @@ inline V apply(terrestrial::Column& c,V exposed,const Frame& f,const Surface& s,
     sunny=sel(n.y>0.f,sunny,-sunny)*smooth(.08f,.5f,absF(lat));
     F dryness=sat(c.dry+.20f*sunny+.16f*crest-.34f*valley+.10f*n3+.07f*n03);
     F wet=1.f-dryness;
-    // cold by true height, not by the height of the coarse map; new snow lies only where the year stays well below freezing, the map says the rest
+    // cold by true height, not by the height of the coarse map
     F lapse=-.00553f*rel,T=c.temperature+lapse;
-    F hold=1.f-step(S,F(.95f)+.20f*n1+.16f*n03+.12f*n01,loose+.44f);
-    F frost=sat(c.frost+(smooth(-2.f,-8.f,T+1.6f*sunny+.9f*n1+.8f*n03+.7f*n01)-smooth(-2.f,-8.f,c.temperature))*(.45f+.55f*c.moisture))*hold;
+    const F frost=c.frost;      // laid by snow.hpp
     F alpine=smooth(4.f,-4.f,T);
     // rock and soil of this country, for this very spot (earth.hpp)
     auto spot=country(n,dryness);spot.slope=S;
@@ -185,7 +184,7 @@ inline V apply(terrestrial::Column& c,V exposed,const Frame& f,const Surface& s,
         bare=mix(bare,sat(cut->cliff+.35f*cut->bench*dryness),cut->weight);
         scree=mix(scree,cut->scree,cut->weight);
     }
-    F trees=c.trees*(1.f-.92f*face)*(1.f-sat(frost-before.frost));
+    F trees=c.trees*(1.f-.92f*face);
     if(cut)trees=trees*mix(F(1.f),cut->trees,cut->weight);
     F floor=hi(0.f,1.f-frost-trees);
     F rock=floor*bare,rest=floor-rock;
