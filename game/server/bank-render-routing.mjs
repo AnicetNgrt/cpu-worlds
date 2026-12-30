@@ -52,13 +52,6 @@ export function sentStrip(v,index){fleet?.sent(v,index)}
 // The physical slot selects the same scheduler until its last reply,
 // including old cohorts finishing a picture after the route has moved.
 export const standbySlot=id=>privateIds.has(id)
-// The physics query follows the same published route as a frame, including a return to the previous bank.
-export function stoneContactActive(){
-  return (fleet?.route?.revision??0)>=124
-}
-export function mossContactActive(){
-  return (fleet?.route?.revision??0)>=137
-}
 export function usingStandby(){
   return !!fleet && privateIds.has(fleet.route?.firstMember)
 }

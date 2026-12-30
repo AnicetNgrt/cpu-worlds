@@ -1,4 +1,4 @@
-// The one place where the server gets the added height of new landforms. Same files and same C++ code as the picture (land.node, built from render/ranges.hpp and render/dunes.hpp).
+// The one place where the server gets the added height of new landforms. Same files and same C++ code as the picture (land.node, which game/build.py makes from land/ and the ground in scene/).
 // The sediment budget is compiled into both the native module and renderer.
 import {createRequire} from 'node:module'
 import {readFileSync,openSync,readSync,closeSync,fstatSync} from 'node:fs'
@@ -6,11 +6,7 @@ const say=(k,w)=>{console.error(`landforms: ${k} left out: ${w}`);delete process
 // Looked at before the module opens the file itself: a broken file must never stop a running server
 if(process.env.PERI_RANGES)try{const f=openSync(process.env.PERI_RANGES,'r');try{const h=new Uint32Array(16);readSync(f,h,0,64,0);const size=fstatSync(f).size,r=new Uint32Array(32);if(h[0]!==0x31474e52||h[1]!==1||h[2]<1||h[2]>65535||size%4||size<64+128*h[2])throw Error('not a PERI_RANGES file');
   for(let k=0;k<h[2];k++){readSync(f,r,0,128,64+128*k);const n=r[1],l=r[2];if(n<64||n>8192||l<1||l>13||(n>>l-1)<4)throw Error('bad square '+k);let used=0;for(let i=0;i<l;i++)used+=(n>>i)**2;if(4*r[3]+2*used>size)throw Error('cut off in square '+k)}}finally{closeSync(f)}}catch(e){say('PERI_RANGES',e.message)}
-import {stoneContactActive,mossContactActive} from './bank-render-routing.mjs'
-const loadTerrain=createRequire(import.meta.url)
-const native=loadTerrain('./land.node')
-const stone=loadTerrain('./land-stone.node')
-const moss=loadTerrain('./land-moss.node')
+const native=createRequire(import.meta.url)('./land.node')
 export const landforms=native.state()
 // PERI_RANGES_BROOKS=1 only together with a picture that has the brook rule for new land (a3639's brooks-patch): new islands get brooks of their own, and brooks on new land cut less deep
 export const brooks=landforms.squares>0&&true
@@ -32,10 +28,8 @@ export function solvedLand(x,y,z){if(!solved)return false;const r=rise(0,x,y,z);
 // Borrowed scratch, valid only until the next landforms call.
 // Frame already ran the river, settled bed, scree, island and sand rules.
 export function terrainContact(x,y,z,range=0){
-  const surface=mossContactActive()?moss:stoneContactActive()?stone:native
-  if(!surface?.footing)return null
   place(0,x,y,z)
   p[6]=Number.isFinite(range)?range:0
-  surface.footing(p)
+  native.footing(p)
   return Number.isFinite(p[4])?p:null
 }

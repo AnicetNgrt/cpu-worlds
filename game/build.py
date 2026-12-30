@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the game's native programs: the worker (every place, the scene, the core) and the joiner.
+"""Build the game's native programs: the worker (every place, the scene, the core), the joiner, and the ground for the gateway.
 
-  game/build.py                 everything, into ~/cpuw-build/worker, draw and join
+  game/build.py                 everything, into ~/cpuw-build/worker, draw, join and land.node
   game/build.py scene gorge     only these objects, to try a change
   game/build.py --list          the names of all objects
 
@@ -120,6 +120,11 @@ def steps():
     s['draw'] = tree('worker'), draw, lambda d: run(draw, d)
     join = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-pthread']
     s['join'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, join, lambda d: run(join, d)
+    # The scene's own ground, so that players stand on what the picture shows. -I/usr/include/node: the headers of the system's Node.
+    land = ['g++', '-std=c++20', '-I/usr/include/node', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS',
+            *EXACT, '-O1', '-fPIC', '-fvisibility=hidden', '-fvisibility-inlines-hidden', '-fno-gnu-unique', '-Wl,-Bsymbolic-functions', '-w',
+            '-shared', 'land/land-node.cpp', '-o', 'out.o']
+    s['land'] = {**tree('scene'), **tree('land', 'land')}, land, lambda d: run(land, d)
     traffic = [*HOST, '-w', '-Ilines-1', '-Istructure', '-c', 'render/traffic-draw.cpp', '-o', 'out.o']
     s['traffic'] = {**tree('traffic'), 'core.h': 'scene/core.h', 'render/civ-lampvalue.hpp': 'scene/render/civ-lampvalue.hpp',
                     'render/traffic.hpp': 'scene/render/traffic.hpp'}, traffic, lambda d: run(traffic, d)
@@ -222,8 +227,10 @@ def main():
                 print(f'FAILED  {e}', file=sys.stderr, flush=True)
     if failed:
         sys.exit(f'{failed} objects failed')
-    if 'join' in objects:
-        shutil.copy(objects['join'], f'{OUT}/join')
+    for name, target in (('join', 'join'), ('land', 'land.node')):
+        if name in objects: # a new file each time: the old one may be in use
+            shutil.copy(objects[name], f'{OUT}/{target}.new')
+            os.replace(f'{OUT}/{target}.new', f'{OUT}/{target}')
     if not a.names:
         t = load('places/places.json')
         order = [p['name'] for p in t['places']] + ['places-' + c['source'][:-4] for c in t['controls']]

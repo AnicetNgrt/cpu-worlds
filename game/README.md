@@ -11,7 +11,7 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 | [`core/`](core/) | The part of the renderer written in Rattle: terrain heights, surfaces, haze, water. `entry.h` is its door |
 | [`places/`](places/) | Towns and ships, each compiled on its own. [`places.json`](places/places.json) lists them |
 | [`cable/`](cable/), [`traffic/`](traffic/) | The ring and its cars, and the traffic between towns |
-| [`land/`](land/) | The ground for the gateway, so that nobody walks through it |
+| [`land/`](land/) | The ground for the gateway, compiled from the scene's own files, so that players stand on what they see |
 | [`sim/`](sim/) | Weather, ice, tides, ships and people, running all the time on their own VM |
 | [`settings/`](settings/), [`config.json`](config.json) | Every setting that runs live. `{game}` is the game's folder, `{cache}` the worker's cache |
 | [`data.json`](data.json) | Data files with size and SHA-256. They stay on the VMs, 5 GB |
@@ -21,7 +21,7 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 On an Ubuntu 24.04 VM with g++ 13, clang 18, binutils 2.42 and the Rattle toolchain:
 
 ```sh
-game/build.py               # everything, into ~/cpuw-build/worker
+game/build.py               # everything, into ~/cpuw-build: worker, draw, join, land.node
 game/build.py scene gorge   # only these, to try a change
 ```
 
@@ -43,7 +43,7 @@ node game/test/travel.mjs                 # all 51 places in about a minute on 1
 node game/test/travel.mjs gorge --trace   # one place, two lines a second
 ```
 
-This runs the gateway's own movement code: menu trip, walk, dive from 3000 km and climb. It fails on a step through the ground, a stop on the way, 2 s without a way out, or a jump in speed. It needs the gateway's data files.
+This runs the gateway's own movement code: menu trip, walk, dive from 3000 km and climb. It fails on a step through the ground, a stop on the way, 2 s without a way out, or a jump in speed. It needs the gateway's data files, and `land.node` from `game/build.py land` in `server/`.
 
 ## Rules for the picture
 
