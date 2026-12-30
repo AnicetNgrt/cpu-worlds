@@ -19,4 +19,7 @@ Owner: platform. One JSON line per place and movement.
 - `null` means the game does not tell. Never fill in a guess.
 - A flight that fails has a line with `error`. A flight without a single picture or without all four parts, or an hour without a run, counts as failed.
 - A perfect run: ten flights, none failed, every picture shown, no gap over 250 ms.
+- Which renderer draws now is a line of its own, printed by [`renderer.py`](../platform/watch/renderer.py). A second version of the game gives the same line:
+  `{"version":"0.76.112","since":"2026-12-30T18:10:06Z","machines":19,"before":"0.76.201","why":"players waited too long for a whole picture","by_itself":true}`.
+  `why` is in plain words and follows "Changed from ...:". What is not known is `null`. When there is no certain answer, print nothing and fail: the dashboard then says "not known".
 - Lines are only ever added. Results stay on VMs and appear on the dashboard.

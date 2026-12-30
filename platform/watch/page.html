@@ -10,7 +10,7 @@ a{color:inherit}h2{font-size:15px;font-weight:600;margin:0 0 8px}.soft{color:var
 .wide{grid-column:1/-1}.old .ages{opacity:.35}
 svg{display:block;width:100%;height:220px;overflow:visible;touch-action:pan-y}svg text{fill:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{font-weight:400;white-space:nowrap;color:var(--soft);text-align:right;padding:4px 0 4px 8px}td{text-align:right;padding:6px 0 6px 8px;border-top:1px solid var(--grid)}th:first-child,td:first-child{text-align:left;padding-left:0}td+td{white-space:nowrap}
-td svg{display:inline-block;vertical-align:middle;width:110px;height:26px;margin-left:10px}.fail{font-weight:600}.fail::before{content:'✕ ';color:var(--bad)}
+td svg{display:inline-block;vertical-align:middle;width:110px;height:26px;margin-left:10px}.renderer{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline}.renderer b{font-size:22px}.fail{font-weight:600}.fail::before{content:'✕ ';color:var(--bad)}
 #tip{position:fixed;pointer-events:none;background:var(--card);box-shadow:0 0 0 1px var(--ring),0 6px 20px rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;font-size:13px;z-index:2}#tip td{border:0;padding:1px 0 1px 12px}#tip td:first-child{padding-left:0}
 @media(max-width:720px){.card{grid-column:1/-1}.tile{grid-column:span 6}.tile b{font-size:25px}th,td{font-size:12px;padding-left:4px}td svg{display:block;width:52px;height:20px;margin:2px 0 0 auto}}
 </style>
@@ -62,14 +62,16 @@ function draw(d) {
   if (now - d.built > 300) alarms.push(`⚠ This page stopped ${ago(now - d.built)} ago. Everything below is old.`);
   else if (checked > 300) alarms.push('⚠ Nobody checks if the game is up.');
   if (flown > LATE) alarms.push(last ? `⚠ The test flights stopped ${ago(flown)} ago. The speeds below are old.` : '⚠ No test flight yet.');
-  if (last?.switched) alarms.push(`⚠ The game switched to its other drawing machines and program, ${clock(last.switched)}.`);
   $('alarm').innerHTML = alarms.join('<br>'); document.body.classList.toggle('old', flown > LATE);
   const all = last ? Object.values(last.flights) : [], failed = last ? failures(last) : 0, of = key => middle(all.map(f => f[key])), at = last ? clock(last.at) : '';
   const state = checked > 300 ? ['--soft', 'Unknown'] : !d.up.up ? ['--bad', 'Down'] : ['--good', 'Up'];
   const vms = d.vms?.rows.sort((a, b) => b.dollars - a.dollars) ?? [], ours = vms.find(r => r.who === 'Game'), measured = runs.some(r => Object.values(r.flights).some(f => f.cpu != null));
   const tile = (name, value, small, cls = '') => `<section class="card tile ${cls}"><span class="soft">${name}</span><b>${value}</b><span class="soft">${small}</span></section>`;
   const flights = `middle of ${all.length - failed}${failed ? `, <span class="fail">${failed} failed</span>` : ''}<br>${at}`, time = t => t ? clock(t.at * 1000) : '';
+  const drawn = now - (d.renderer?.at ?? 0) < 300 ? d.renderer : null; // never an old answer
   $('main').innerHTML =
+    `<section class="card wide renderer"><span class="soft">Renderer</span><b>${drawn ? safe(drawn.version) : 'not known'}</b>` + (drawn ? `<span>since ${drawn.since ? clock(drawn.since) : 'not known'} · on ${drawn.machines} machines</span>
+      <span>${!drawn.why ? 'Why it changed: not known' : drawn.by_itself ? `<span class="fail">Went back by itself${drawn.before ? ` from ${safe(drawn.before)}` : ''}</span>: ${safe(drawn.why)}` : `Changed${drawn.before ? ` from ${safe(drawn.before)}` : ''}: ${safe(drawn.why)}`}</span><span class="soft">checked ${clock(drawn.at * 1000)}</span>` : '') + '</section>' +
     tile('Game', `<i style="background:var(${state[0]})"></i>${state[1]}`, d.up ? `since ${clock(d.up.since)}<br>checked ${clock(d.up.at)}` : '') +
     tile('Perfect runs in a row', `${flown > LATE ? 0 : d.row} of 10`, `every picture, gap to 0.25 s<br>${at}`) +
     tile('Pictures per second', num(of('fps')), flights, 'ages') + tile('Longest gap, seconds', num(of('gap')), flights, 'ages') +

@@ -9,13 +9,14 @@ Ten test flights on the live link every hour, a check every minute, and the dash
 | `up.py`, `up.service`, `up.timer` | Asks the live link for its page every minute, adds a line to `~/watch-data/up.jsonl` |
 | `page.html` | The dashboard |
 | `page.py` | Puts pages and records together |
+| `renderer.py` | Which renderer draws for the players now, since when, on how many machines, and why. Reads the gateway's own note and compares it with its log. Runs on the gateway's VM, sent there every minute |
 | `relay.py`, `dashboard.service` | `cpuw-dashboard.service` on the VM that holds the dashboard's link. That disk is full, so the service loads `relay.py` from the watch VM and keeps everything in memory. Every minute it sends the running VMs and the last deployments to the watch VM and gets the page back, over ssh |
 
 Everything but the relay runs on the watch VM. Data only moves over ssh. No port is open.
 
 The dashboard says so in red when no flight was recorded for 80 minutes, when nobody checked the game for 5, or when the page itself is older than 5.
 
-Private files, `~/watch-private/env`: `GAME_URL=...` on the watch VM, `WATCH_VM=...`, `BUILDER_VM=...` and `BENCH_URL=...` on the dashboard's VM. `/compiler-race/` is the page of the [benchmark](../../benchmark/README.md)'s queue, passed on from there.
+Private files, `~/watch-private/env`: `GAME_URL=...` and `RENDERER_VM=...` (the VM of the gateway that players use) on the watch VM, `WATCH_VM=...`, `BUILDER_VM=...` and `BENCH_URL=...` on the dashboard's VM. `/compiler-race/` is the page of the [benchmark](../../benchmark/README.md)'s queue, passed on from there.
 
 After landing a change, run `boat push <watch VM> . --to /home/user/cpu-worlds`. For the relay, also restart `cpuw-dashboard.service`.
 

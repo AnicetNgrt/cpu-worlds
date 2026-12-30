@@ -31,7 +31,6 @@ for r in lines('flights.jsonl', 40 << 20):
     if when(r['run']) < time.time() - DAYS * 86400: continue
     run = runs.setdefault(r['run'], {'at': r['run'], 'flights': {}})
     run['last'] = r['at']
-    if (r.get('cpu_pictures') or 0) < 0: run['switched'] = r['at']
     run['flights'].setdefault(r['flight'], {})[r['part']] = r
 
 def total(parts, key): return None if any(p.get(key) is None for p in parts) else sum(p[key] for p in parts)
@@ -80,5 +79,5 @@ for d in (known['deployments'] or {}).get('rows', []):
 json.dump({
     'page': read('page.html'),
     'data': {'built': time.time(), 'up': checks and {**checks[-1], 'since': since} or None, 'runs': history, 'row': row, 'routes': [[id, names[id]] for id in routes],
-             'vms': known['vms'], 'landings': known['deployments'] and {'at': known['deployments']['at'], 'rows': landings[-6:][::-1]}},
+             'vms': known['vms'], 'renderer': known.get('renderer'), 'landings': known['deployments'] and {'at': known['deployments']['at'], 'rows': landings[-6:][::-1]}},
 }, sys.stdout)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs on the VM that holds the dashboard's link. Every minute it sends the running VMs and the last deployments to the watch VM and gets the finished page back,
+"""Runs on the VM that holds the dashboard's link. Every minute it sends the running VMs, the last deployments and the renderer in use to the watch VM and gets the finished page back,
 over ssh. /compiler-race/ is the benchmark's own page, passed on from its queue through Boat's private link.
 Keeps everything in memory, itself included: this VM's disk is full. Listens on localhost, behind nginx."""
 import collections, http.cookiejar, json, os, shutil, subprocess, threading, time, urllib.error, urllib.request
@@ -28,11 +28,16 @@ def deployments():
     rows = [json.loads(l) for l in boat('ssh', BUILDER, 'tail -n 100 cpuw/deployments.jsonl').splitlines() if l.startswith('{"commit"')]
     return {'at': time.time(), 'rows': [{k: r.get(k) for k in ('landed', 'start', 'live', 'result', 'reason', 'page')} for r in rows]}
 
+def renderer():  # the watch VM knows which VM to ask, and what
+    vm, _, program = boat('ssh', WATCH, "sed -n 's/^RENDERER_VM=//p' watch-private/env; cat cpu-worlds/platform/watch/renderer.py").partition('\n')
+    return {**json.loads(boat('ssh', vm, 'nice -n 19 python3 -', input=program)), 'at': time.time()}
+
 def refresh():
     known = {'vms': None, 'deployments': None}
     while True:
         started = time.time()
-        for name, ask in (('vms', machines), ('deployments', deployments)):
+        known['renderer'] = None  # never an old answer
+        for name, ask in (('vms', machines), ('deployments', deployments), ('renderer', renderer)):
             try: known[name] = ask()
             except Exception as e: print(name, type(e).__name__, flush=True)
         try: latest.update(json.loads(boat('ssh', WATCH, 'python3 cpu-worlds/platform/watch/page.py', input=json.dumps(known))))
