@@ -205,6 +205,8 @@ def translate(name, step, made):
     with contextlib.suppress(FileNotFoundError):
         os.remove(link + '.new')
     os.symlink(f'../kept/{os.path.basename(done)}', link + '.new')
+    if os.path.isdir(link) and not os.path.islink(link):  # `cp -L`, `scp -r` and `rsync -L` make folders of links
+        raise RuntimeError(f'a real folder stands in the way: {link}. Only links belong there, remove it')
     os.replace(link + '.new', link)
     return name, time.time() - began
 
