@@ -104,8 +104,8 @@ template <class T, class Matrix> std::vector<T> solve(const Shape& s, const std:
     if constexpr (std::is_same_v<T, float>) return re; else return D(re, s.total([&](I i) { return double(std::imag(a[i] * b[i])); }));
   };
   s.each([&](I i) { p[i] = h[i] = r[i] / diagonal[i]; });
-  D rh = product(r, h); double goal = 1e-2 * std::sqrt(std::abs(rh));
-  for (int k = 0; k < 100 && goal > 0; k++) {
+  D rh = product(r, h); double goal = 2e-3 * std::sqrt(std::abs(rh));
+  for (int k = 0; k < 150 && goal > 0; k++) {
     s.each([&](I i) { q[i] = matrix(p, i); });
     T a = T(rh / product(p, q)); s.each([&](I i) { x[i] += a * p[i], r[i] -= a * q[i], h[i] = r[i] / diagonal[i]; });
     D next = product(r, h); if (std::sqrt(std::abs(next)) < goal) break;
@@ -390,12 +390,15 @@ struct Land {
   }
 };
 
-struct Input { Grid g; Floats start, uplift, hard, runoff, thirst; };
+struct Input { Grid g; Floats start, uplift, lift, hard, runoff, thirst; };
+// Metres that plates have lifted a cell by the time `left` years remain, out of `lift` in all. Ground that rises fast is young: it
+// started only as long ago as it needs to reach today's height at this speed.
+double lifted(double lift, double uplift, double left, double years) { return lift > 0 ? std::max(0.0, lift - uplift * left) : lift * (1 - left / years); }
 
-void settle(Land& land, const Shape& plate, double years, int steps) {
+void settle(Land& land, const Shape& plate, const Floats& lift, double all, double left, double years, int steps) {  // all: years of the whole history. left: years still to go
   const Shape& s = land.s; double dt = years / steps; const int every = 5;
   for (int k = 1; k <= steps; k++) {
-    s.each([&](I i) { float d = float(land.uplift[i] * dt); land.z[i] += d, land.still[i] += d; });
+    s.each([&](I i) { double u = land.uplift[i], was = std::max(0.0, left - (k - 1) * dt); float d = float(lifted(lift[i], u, std::max(0.0, was - dt), all) - lifted(lift[i], u, was, all)); land.z[i] += d, land.still[i] += d; });
     land.flood_sea(false); land.drain(); land.gather_flow(); land.wear_down(dt); land.fill_bowls(); land.slide(dt, 2);
     if (k % every && k < steps) continue;
     for (int pass = 0; pass < 2; pass++) land.fill_sea(dt * (k % every ? k % every : every), plate);  // what found no room spreads once more
@@ -410,7 +413,7 @@ void settle(Land& land, const Shape& plate, double years, int steps) {
 }
 
 void write(World& world, Land& land, double years) {
-  land.flood_sea(false); land.drain(); land.gather_flow();
+  land.slide(1, 30); land.flood_sea(false); land.drain(); land.gather_flow();
   const Shape& s = land.s; const Order& o = land.order; size_t m = o.size(); double cell = 1.5707963 * s.g.radius / s.g.n;
   auto out = [&](const char* name) { return world.field(name); };
   auto ground = out("ground"), water = out("water"), receiver = out("receiver"), discharge = out("discharge"), catchment = out("catchment"), fe = out("flow_e"), fn = out("flow_n"),
@@ -457,14 +460,18 @@ void rivers(World& world, const RiverRules& rules) {
   auto clock = [t = std::chrono::steady_clock::now()] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
   std::vector<Input> in; const Grid& g = world.grid;
   { auto take = [&](const char* f) { if (!world.has(f)) throw std::runtime_error(std::string("rivers needs ") + f); auto v = world.field(f); return Floats(v.begin(), v.end()); };
-    in.push_back({g, take("ground_start"), take("uplift"), take("hardness"), take("runoff"), {}});
+    in.push_back({g, take("ground_start"), take("uplift"), Floats(size_t(g.cells)), take("hardness"), take("runoff"), {}});
+#pragma omp parallel for
+    for (int64_t i = 0; i < g.cells; i++) {  // the crust gives today's height: go back to the ground before the last rise. The sea floor stays as it is
+      float& z = in[0].start[i]; double u = in[0].uplift[i]; in[0].lift[i] = z <= 0 ? 0 : float(std::min(u * rules.years, double(z))), z -= in[0].lift[i];
+    }
     if (world.has("warmth") && world.has("sunlight") && world.has("rain")) {
       auto warm = world.field("warmth"), sun = world.field("sunlight"), rain = world.field("rain"); Floats& t = in[0].thirst; t.resize(warm.size());
 #pragma omp parallel for
       for (size_t i = 0; i < t.size(); i++) t[i] = float(evaporation(warm[i], sun[i]) - rain[i] / 1000);
     } }
-  while (in.back().g.level > 1) { const Input& f = in.back(); in.push_back({Grid(g.planet, f.g.level - 1), coarser(f.g, f.start), coarser(f.g, f.uplift), coarser(f.g, f.hard), coarser(f.g, f.runoff), f.thirst.empty() ? Floats{} : coarser(f.g, f.thirst)}); }
-  const int threads = omp_get_max_threads(); int levels = int(in.size()); double years = rules.years * (levels > 1 ? 0.6 : 1); int steps = 80;
+  while (in.back().g.level > 1) { const Input& f = in.back(); in.push_back({Grid(g.planet, f.g.level - 1), coarser(f.g, f.start), coarser(f.g, f.uplift), coarser(f.g, f.lift), coarser(f.g, f.hard), coarser(f.g, f.runoff), f.thirst.empty() ? Floats{} : coarser(f.g, f.thirst)}); }
+  const int threads = omp_get_max_threads(); int levels = int(in.size()); double years = rules.years * (levels > 1 ? 0.6 : 1), left = rules.years; int steps = 80;
   std::unique_ptr<Land> land; std::unique_ptr<Shape> plate;
   while (!in.empty()) {
     Input now = std::move(in.back()); in.pop_back(); size_t n = size_t(now.g.cells);
@@ -484,7 +491,7 @@ void rivers(World& world, const RiverRules& rules) {
     double rain = land->s.total([&](I i) { return land->sea[i] ? 0.0 : double(land->runoff[i]) * land->s.area[i]; }), dry = land->s.total([&](I i) { return land->sea[i] ? 0.0 : double(land->s.area[i]); });
     land->runoff_mean = dry > 0 ? rain / dry : 1;
     if (now.g.level <= 1) plate = std::make_unique<Shape>(now.g);
-    settle(*land, *plate, years, steps);
+    settle(*land, *plate, now.lift, rules.years, left, years, steps); left -= years;
     double high = 0; for (float z : land->z) high = std::max(high, double(z));
     const Books& b = land->books; double way = land->s.total([&](I i) { return land->waiting[i]; }); printf("level %d: %.1f million years in %d steps, %.0f s so far. Highest %.0f m. Worn %.4g m3, laid down on land %.4g, in the sea %.4g, still on the way %.4g, lost %.2g of it\n", now.g.level, years / 1e6, steps, clock(), high, b.worn, b.on_land, b.in_sea, way, (b.worn - b.on_land - b.in_sea - way) / std::max(1.0, b.worn));
     fflush(stdout);

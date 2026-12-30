@@ -99,7 +99,7 @@ Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the
 
 **How it is worked out.** Each cell has one point, moved off its middle, where its river passes. Water runs to the steepest of 8 neighbours by real distance, so rivers do not follow the grid. On planes tilted every way, water met the neighbours across corners too often; their slope counts 0.945. Work starts at 31 km cells and goes on at 15, 8 and 4 km. Each step: the crust rises, water finds its way, rivers cut and lay down, slopes slide, the sea takes the load, the crust bends under what moved.
 
-**`uplift` is the push of the plates alone.** What erosion takes off floats the crust up by itself, so the rock rises several times faster than `uplift` where rivers cut deep.
+**How long the plates push.** `ground_start` is today's height if nothing had worn it down, `uplift` today's speed without the floating up that follows wear. A plate moves thousands of kilometres in 30 million years, so ground that rises fast is young: it starts to rise only as long ago as it needs to reach `ground_start` at that speed. Rivers cut it all the while, and what they take off lets the crust float up.
 
 **How it is checked.** `build/rivers-check` fails when water does not arrive, runs uphill or jumps a cell, when rain and river mouths differ by 0.1%, or when a slope is steeper than its material allows. The run prints the balance of moved rock. `rivers.statistics.py` compares the network with real basins.
 
