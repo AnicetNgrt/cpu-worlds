@@ -13,24 +13,27 @@ static V mul(V a, V b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; } static floa
 int main(int argc, char** argv) {
   if (argc < 9) return fprintf(stderr, "clouds block.air out.ppm x y z compass up angle [wide high]\n"), 2;
   const cw::AirBlock block = cw::AirBlock::read(argv[1]); const int64_t n = block.head.cells, m = block.head.layers;
-  const float dx = float(cw::RADIUS[block.head.planet] * M_PI / 2 / double(uint64_t(n) << block.head.level)), dz = float(block.head.step), floor_ = float(block.head.floor), top = floor_ + float(m) * dz;
+  const float dx = float(cw::RADIUS[block.head.planet] * M_PI / 2 / double(uint64_t(256) << block.head.level)), dz = float(block.head.step), floor_ = float(block.head.floor), top = floor_ + float(m) * dz;
   // Two fields: extinction, and how much of it is brown sulphide.
   std::vector<float> ext(size_t(n * n * m)), brown(ext.size());
 #pragma omp parallel for collapse(2)
-  for (int64_t k = 0; k < m; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { cw::Air a = block.at(float(i), float(j), float(k)); size_t c = size_t((k * n + j) * n + i); ext[c] = a.all(); brown[c] = a.part[cw::SULPHIDE]; }
+  for (int64_t k = 0; k < m; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { cw::Air a = block.at(float(i), float(j), float(k)); size_t c = size_t((k * n + j) * n + i); ext[c] = a.all(); brown[c] = a.part[cw::SULPHIDE] / std::max(ext[c], 1e-12f); }
+  // Extinction is mixed on a log scale, as in state/air.hpp.
+  std::vector<float> logs(ext.size()); for (size_t c = 0; c < ext.size(); c++) logs[c] = std::log2(ext[c] + 1e-7f);
   auto read = [&](const std::vector<float>& a, V p) {
     float x = p.x / dx - 0.5f, y = p.y / dx - 0.5f, z = (p.z - floor_) / dz - 0.5f; if (z < 0 || z >= float(m - 1)) return 0.f;
     float fx = std::floor(x), fy = std::floor(y); int64_t i = int64_t(fx) & (n - 1), j = int64_t(fy) & (n - 1), k = int64_t(z), i1 = (i + 1) & (n - 1), j1 = (j + 1) & (n - 1); x -= fx; y -= fy; z -= float(k);
     auto row = [&](int64_t kk, int64_t jj) { const float* q = &a[(kk * n + jj) * n]; return q[i] + x * (q[i1] - q[i]); };
     float lo = row(k, j) + y * (row(k, j1) - row(k, j)), hi = row(k + 1, j) + y * (row(k + 1, j1) - row(k + 1, j)); return lo + z * (hi - lo);
   };
+  auto thick = [&](V p) { return p.z < floor_ + 0.5f * dz || p.z > top - 0.6f * dz ? 0.f : std::max(0.f, std::exp2(read(logs, p)) - 1e-7f); };
   const V sun = unit({-0.75f, 0.35f, 0.38f});
   // Shade toward the sun for every cell, then read with the same smoothness as the clouds.
   std::vector<float> shade(ext.size());
 #pragma omp parallel for collapse(2) schedule(dynamic, 8)
   for (int64_t k = 0; k < m; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) {
     V p{(float(i) + .5f) * dx, (float(j) + .5f) * dx, floor_ + (float(k) + .5f) * dz}; float d = 0, s = 0.5f * dx;
-    for (int q = 0; q < 90 && d < 60; q++) { V a = p + sun * s; if (a.z > top) break; float w = 0.7f * dx * (1 + 0.03f * float(q)); d += read(ext, a) * w; s += w; }
+    for (int q = 0; q < 90 && d < 60; q++) { V a = p + sun * s; if (a.z > top) break; float w = 0.7f * dx * (1 + 0.03f * float(q)); d += thick(a) * w; s += w; }
     shade[(k * n + j) * n + i] = d;
   }
   // Share of the open sky seen from each cell: shade straight up, spread out.
@@ -50,9 +53,10 @@ int main(int argc, char** argv) {
     // Clear air: hydrogen scatters blue, 1.8e-7 per m in green at 1 bar.
     while (t < 2.5e6f && see.y > 0.004f) {
       V p = eye + d * t; float w = std::max(0.4f * dx, t * 0.004f); if (p.z < floor_ || p.z > top + 1) break;
-      float e = read(ext, p), air = std::exp(-p.z / 72e3f); V blue = V{0.75e-7f, 1.8e-7f, 4.2e-7f} * (air * w); float o = e * w;
+      float e = thick(p), air = std::exp(-p.z / 72e3f); V blue = V{0.75e-7f, 1.8e-7f, 4.2e-7f} * (air * w); float o = e * w;
       if (o > 0.7f) w *= 0.7f / o, w = std::max(w, 0.08f * dx), o = e * w;
-      float sh = read(shade, p), rf = read(roof, p), br = e > 0 ? read(brown, p) / e : 0;
+      float sh = 0; const float near = 0.6f * dx; if (e > 1e-6f) { for (int q = 0; q < 5; q++) sh += thick(p + sun * ((float(q) + .5f) * near)) * near; sh += read(shade, p + sun * (5 * near)); } else sh = read(shade, p);
+      float rf = read(roof, p), br = read(brown, p);
       V tint{1 - 0.10f * br, 1 - 0.32f * br, 1 - 0.55f * br};
       // Light that bounced many times gets deeper into the cloud than straight light (after Wrenninge 2013).
       float in = 0.25f * (p1 * std::exp(-sh) + 0.55f * p2 * std::exp(-0.25f * sh) + 0.6f * std::exp(-0.05f * sh)), sky = 0.16f / (1 + 0.12f * rf);

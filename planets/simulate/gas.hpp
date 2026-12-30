@@ -16,8 +16,8 @@ struct GasRules {
   double cooling = 200, drag = 500;            // rotations: loss of heat to space, magnetic drag in the deep
   double snowfall = 12, sunburn = 60;          // rotations: ice clouds settle to balance, sunlight browns haze
 };
-// Goes on from the fields in the world, or starts at rest with a tiny disturbance.
-void gas(World& world, const GasRules& rules, double rotations);
+// Goes on from the fields in the world, or starts at rest with a tiny disturbance. base: the same planet at level 0, home of the deep air.
+void gas(World& world, World& base, const GasRules& rules, double rotations);
 // The same air on cells half as wide.
 void gas_finer(World& from, World& to);
 }  // namespace cw

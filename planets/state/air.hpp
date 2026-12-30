@@ -1,4 +1,4 @@
-// Clouds, haze, snow and rain as volumes, for every planet with air. One block of air stands on one tile of the ground grid.
+// Clouds, haze, snow and rain as volumes, for every planet with air. A block of air stands on the cells of the ground grid.
 // File and meaning: contracts/planet-state.md. Ask with sample(position, time, size); a block never needs its neighbours.
 #pragma once
 #include <algorithm>
@@ -16,7 +16,7 @@ struct Air { float part[FLOATING]; float all() const { float s = 0; for (float p
 
 struct AirHead {
   char magic[8] = {'C', 'W', 'A', 'I', 'R', '0', '0', '1'};
-  uint8_t planet = 0, face = 0, level = 0, kinds = 0; uint32_t x = 0, y = 0;  // the ground tile it stands on; kinds: bit k is set when kind k is stored
+  uint8_t planet = 0, face = 0, level = 0, kinds = 0; uint32_t x = 0, y = 0;  // x, y: its first cell on the ground grid of that level; kinds: bit k is set when kind k is stored
   uint32_t cells = 256, layers = 0, blocks = 0;                                // blocks: how many bricks hold something
   double floor = 0, step = 0, time = 0;                                        // m above the planet's radius, m per layer, s
 };
@@ -31,14 +31,14 @@ class AirBlock {
   std::vector<int32_t> place;       // brick number, or -1 for clear air
   std::vector<uint8_t> dense;       // bricks * kinds * 729, log scale: extinction = 2^(v / 12 - 21), 0 is none
   std::vector<int8_t> wind;         // bricks * 3, m/s along x, y and up, in steps of 2: mean of the brick
-  static float open(int v) { return v ? std::exp2(float(v) / 12.f - 21.f) : 0.f; }
-  static uint8_t close(float e) { return e < 6e-7f ? 0 : uint8_t(std::clamp(std::lround(12 * (std::log2(e) + 21)), 1l, 255l)); }
+  static float open(float v) { return std::exp2(v / 12.f - 21.f) - 0x1p-21f; }
+  static uint8_t close(float e) { return e < 6e-7f ? 0 : uint8_t(std::clamp(std::lround(12 * (std::log2(e + 0x1p-21f) + 21)), 1l, 255l)); }
 
   void start(const AirHead& h) {
     head = h; nb = int(h.cells) / B; mb = (int(h.layers) + B - 1) / B; kind.clear();
     for (uint8_t k = 0; k < FLOATING; k++) if (h.kinds >> k & 1) kind.push_back(k);
     count = int(kind.size()); place.assign(size_t(nb * nb * mb), -1);
-    q_ = 4 / 3.14159265358979323846; n_ = double(uint64_t(h.cells) << h.level) / 2; ox_ = double(h.x) * h.cells; oy_ = double(h.y) * h.cells; radius_ = RADIUS[h.planet] + h.floor;
+    q_ = 4 / 3.14159265358979323846; n_ = double(uint64_t(256) << h.level) / 2; ox_ = h.x; oy_ = h.y; radius_ = RADIUS[h.planet] + h.floor;
   }
   // get(kind, x, y, layer) -> extinction, valid from 0 to cells and layers (one past the end); blow(x, y, layer, v) fills v[3]
   template <class Get, class Blow> void fill(const AirHead& h, Get get, Blow blow) {
@@ -63,8 +63,9 @@ class AirBlock {
     int i = int(x), j = int(y), k = int(z); int32_t b = place[size_t(((k / B) * nb + j / B) * nb + i / B)]; if (b < 0) return a;
     x -= float(i); y -= float(j); z -= float(k); const uint8_t* q = &dense[size_t(b) * size_t(count * VOLUME) + size_t(((k % B) * S + j % B) * S + i % B)];
     for (int c = 0; c < count; c++, q += VOLUME) {
-      auto edge = [&](int o) { float l = table()[q[o]], r = table()[q[o + 1]]; return l + x * (r - l); };
-      float l = edge(0), m = edge(S), n = edge(S * S), o = edge(S * S + S); l += y * (m - l); n += y * (o - n); a.part[kind[size_t(c)]] = l + z * (n - l);
+      // Mixed on the log scale: cloud edges stay round. Mixed as plain numbers they would turn into stairs, since cloud is a thousand times thicker than mist.
+      auto edge = [&](int o) { float l = q[o], r = q[o + 1]; return l + x * (r - l); };
+      float l = edge(0), m = edge(S), n = edge(S * S), o = edge(S * S + S); l += y * (m - l); n += y * (o - n); l += z * (n - l); a.part[kind[size_t(c)]] = l > 0 ? open(l) : 0;
     }
     return a;
   }
@@ -91,7 +92,6 @@ class AirBlock {
   }
  private:
   double q_ = 0, n_ = 0, ox_ = 0, oy_ = 0, radius_ = 0;
-  static const float* table() { static const auto t = [] { std::vector<float> a(256); for (int i = 0; i < 256; i++) a[size_t(i)] = open(i); return a; }(); return t.data(); }
 };
 
 // Two moments of the same air. Between them the clouds ride on their own wind, so they move and change instead of fading in place.
@@ -112,7 +112,7 @@ struct AirPair {
 struct AirStack {
   std::vector<AirPair> level;  // level[0] is the widest
   Air sample(V3 p, double time, double size) const {
-    const AirHead& h = level[0].from->head; double wide = RADIUS[h.planet] * 1.57079632679489661923 / double(uint64_t(h.cells) << h.level);
+    const AirHead& h = level[0].from->head; double wide = RADIUS[h.planet] * 1.57079632679489661923 / double(uint64_t(256) << h.level);
     float f = std::clamp(float(std::log2(wide / std::max(size, 1e-3))), 0.f, float(level.size() - 1)); int i = int(f); f -= float(i); Air a = level[size_t(i)].sample(p, time);
     if (f > 0.01f) { Air b = level[size_t(i) + 1].sample(p, time); for (int k = 0; k < FLOATING; k++) a.part[k] += f * (b.part[k] - a.part[k]); }
     return a;

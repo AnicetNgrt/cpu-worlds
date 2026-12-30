@@ -1,41 +1,29 @@
 // A block of Aurelia's air in three dimensions: towers, anvils, haze, falling snow. Science: rules/aurelia.md.
-// gas_clouds <folder> <cells along a side> <layers> <tile level> <hours> <shear in m/s>
-// Writes <folder>/clouds-<minute>.air, see state/air.hpp. Cells are as wide as those of the ground grid at that level.
+// gas_clouds start <folder> <cells along a side> <layers> <tile level> <minutes> <shear in m/s>
+// gas_clouds finer <parent folder> <minute> <x> <y> <folder> <minutes>: cells half as wide, over 128 x 128 cells of the parent from (x, y)
+// Writes every 10 minutes: clouds-<minute>.air for players (state/air.hpp) and state-<minute>.raw to go on from.
 // Anelastic flow: sound is left out, so steps can follow the wind. Sides are joined left to right and front to back.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <complex>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
 #include "../state/air.hpp"
+#include "fft.hpp"
 namespace {
-using std::vector; using C = std::complex<float>;
+using std::vector;
 constexpr double g = 7.78, Rg = 3436, cp = 11450, Lw = 2.5e6, BOTTOM = -225e3, SPIN = 1.54e-4 * 2;
 constexpr float HEAVY = 0.87f;  // water vapour weighs 7.4 times the hydrogen it replaces
 enum { U, V, W, HEAT, VAPOUR, CLOUD, SNOW, AMMONIA, SULPHIDE, NV };
 
-struct Fft {  // rows of `wide` numbers side by side, length n = power of two
-  int n; vector<C> turn; vector<int> back;
-  explicit Fft(int n_) : n(n_), turn(n_ / 2), back(n_) { for (int i = 0; i < n / 2; i++) turn[i] = C(float(std::cos(2 * M_PI * i / n)), float(-std::sin(2 * M_PI * i / n))); int bits = __builtin_ctz(n); for (int i = 0; i < n; i++) { int r = 0; for (int b = 0; b < bits; b++) r |= (i >> b & 1) << (bits - 1 - b); back[i] = r; } }
-  void run(float* re, float* im, int64_t wide, bool inverse) const {
-    for (int i = 0; i < n; i++) if (back[i] > i) for (int64_t k = 0; k < wide; k++) std::swap(re[i * wide + k], re[back[i] * wide + k]), std::swap(im[i * wide + k], im[back[i] * wide + k]);
-    for (int half = 1; half < n; half *= 2) for (int s = 0; s < n; s += 2 * half) for (int j = 0; j < half; j++) {
-      C t = turn[j * (n / 2 / half)]; float c = t.real(), d = inverse ? -t.imag() : t.imag(); float *ar = re + (s + j) * wide, *ai = im + (s + j) * wide, *br = ar + half * wide, *bi = ai + half * wide;
-#pragma omp simd
-      for (int64_t k = 0; k < wide; k++) { float x = br[k] * c - bi[k] * d, y = br[k] * d + bi[k] * c; br[k] = ar[k] - x; bi[k] = ai[k] - y; ar[k] += x; ai[k] += y; }
-    }
-  }
-};
-
 struct Block {
-  int64_t n, m, line, sheet; double dx, dz, shear; Fft fft;
+  int64_t n, m, line, sheet; int level; uint32_t x0, y0; double dx, dz, shear; cw::Fft fft;
   vector<float> now[NV], old[NV], push[NV], pressure;
   vector<double> T0, th0, p0, rho, rhow, pi, wind;  // the resting air at the middle of a layer; rhow at its floor
   static constexpr int H = 3;
-  Block(int64_t n_, int64_t m_, double cell, double shear_) : n(n_), m(m_), line(n + 2 * H), sheet(line * (n + 2 * H)), dx(cell), dz(375e3 / double(m_)), shear(shear_), fft(int(n_)), T0(m), th0(m), p0(m), rho(m), rhow(m + 1), pi(m), wind(m) {
+  Block(int64_t n_, int64_t m_, int level_, uint32_t x_, uint32_t y_, double shear_) : n(n_), m(m_), line(n + 2 * H), sheet(line * (n + 2 * H)), level(level_), x0(x_), y0(y_), dx(cw::RADIUS[cw::AURELIA] * M_PI / 2 / double(256 << level)), dz(375e3 / double(m_)), shear(shear_), fft(int(n_)), T0(m), th0(m), p0(m), rho(m), rhow(m + 1), pi(m), wind(m) {
     // Dry adiabat through 165 K at 1 bar, bending to 105 K at the top. Pressure from the weight of the air above.
     double lp = 0, z = 0; auto temp = [](double lnp) { double a = 165 * std::exp(0.30 * lnp); return std::pow(std::pow(a, 6) + std::pow(104.0, 6), 1 / 6.0); };
     while (z > BOTTOM) { lp += 10 * g / (Rg * temp(lp)); z -= 10; }
@@ -48,14 +36,18 @@ struct Block {
     }
     size_t all = size_t((m + 2 * H) * sheet); for (int v = 0; v < NV; v++) now[v].assign(all, 0), old[v].assign(all, 0), push[v].assign(all, 0);
     pressure.assign(size_t(m * n * n), 0);
-    // Before the outbreak: damp air below, held down by its own weight under air that has cooled for decades.
+  }
+  // Before the outbreak: damp air below, held down by its own weight under air that has cooled for decades.
+  void start() {
     each([&](int64_t i, int64_t j, int64_t k, int64_t a) {
-      double zc = height(k); bool low = zc < -198e3; const double wet = 0.037, cold = low ? 0 : -9.7 * std::clamp((20e3 - zc) / 100e3, 0.0, 1.0), T = T0[k] + cold * pi[k];
+      double zc = height(k); bool low = zc < -198e3; const double wet = 0.037, cold = low ? 0 : -(8.0 + 2.0 * hump(i, j)) * std::clamp((20e3 - zc) / 100e3, 0.0, 1.0), T = T0[k] + cold * pi[k];
       now[HEAT][a] = float(cold + 0.05 * cw::disturbance(7, int(k), i, j));
       now[VAPOUR][a] = float(low ? wet : std::min(wet * 0.25, 0.5 * saturated(k, T))); now[AMMONIA][a] = float(std::min(4.9e-3, 0.5 * frost(k, T))); now[SULPHIDE][a] = float(T > 232 ? 3e-3 : 0);
       now[U][a] = float(wind[k]);
     });
   }
+  // Stand-in until the globe gives it: the lid is weakest along a bent front.
+  double hump(int64_t i, int64_t j) const { double x = 2 * M_PI * double(i) / double(n), y = 2 * M_PI * double(j) / double(n), d = std::sin(0.5 * (y - 0.9 * std::sin(x) - 0.4 * std::sin(2 * x + 1) - M_PI)); return std::exp(-d * d * 30) * (0.75 + 0.25 * std::cos(x - 2)); }
   double height(int64_t k) const { return BOTTOM + (double(k) + 0.5) * dz; }
   int64_t at(int64_t i, int64_t j, int64_t k) const { return (k + H) * sheet + (j + H) * line + i + H; }
   // Shares by weight at which water and ammonia start to condense.
@@ -215,9 +207,9 @@ struct Block {
 #pragma omp parallel for reduction(max : s)
     for (int64_t a = H * sheet; a < (m + H) * sheet; a++) s = std::max<double>(s, (std::fabs(now[U][a]) + std::fabs(now[V][a])) / dx + std::fabs(now[W][a]) / dz);
     return s; }
-  void save(const std::string& path, int level, double time) {
+  void save(const std::string& folder, double time) {
     for (int v = 0; v < NV; v++) borders(now[v], v == W);
-    cw::AirHead h; h.planet = cw::AURELIA; h.face = 2; h.level = uint8_t(level); h.x = h.y = (1u << level) / 2 * 256 / uint32_t(n); h.cells = uint32_t(n); h.layers = uint32_t(m); h.floor = BOTTOM; h.step = dz; h.time = time;
+    cw::AirHead h; h.planet = cw::AURELIA; h.face = 2; h.level = uint8_t(level); h.x = x0; h.y = y0; h.cells = uint32_t(n); h.layers = uint32_t(m); h.floor = BOTTOM; h.step = dz; h.time = time;
     h.kinds = 1 << cw::DROPS | 1 << cw::ICE_CRYSTALS | 1 << cw::FALLING | 1 << cw::AMMONIA_ICE | 1 << cw::SULPHIDE;
     // Extinction = 1.5 * mass / (density of the grain * its radius). Most ammonia and sulphide grows into flakes and falls; a small part stays up.
     auto get = [&](int kind, int x, int y, int layer) {
@@ -230,15 +222,46 @@ struct Block {
         default: return T < 226 ? r * 0.02f * std::max(now[SULPHIDE][a], 0.f) / (1170 * 5e-6f) : 0.f;
       }
     };
-    cw::AirBlock b; b.fill(h, get, [&](int x, int y, int z, float* v) { int64_t a = at(std::min<int64_t>(x, n - 1), std::min<int64_t>(y, n - 1), std::min<int64_t>(z, m - 1)); v[0] = now[U][a]; v[1] = now[V][a]; v[2] = now[W][a]; }); b.write(path);
+    cw::AirBlock b; b.fill(h, get, [&](int x, int y, int z, float* v) { int64_t a = at(std::min<int64_t>(x, n - 1), std::min<int64_t>(y, n - 1), std::min<int64_t>(z, m - 1)); v[0] = now[U][a]; v[1] = now[V][a]; v[2] = now[W][a]; });
+    const std::string minute = std::to_string(int(time / 60 + 0.5)); b.write(folder + "/clouds-" + minute + ".air");
+    FILE* f = fopen((folder + "/state-" + minute + ".raw").c_str(), "wb"); if (!f) { perror(folder.c_str()); exit(1); }
+    double head[7] = {double(n), double(m), double(level), double(x0), double(y0), shear, time}; fwrite(head, 8, 7, f); for (auto& a : now) fwrite(a.data(), 4, a.size(), f); fclose(f);
+  }
+};
+Block read(const std::string& folder, int minute) {
+  FILE* f = fopen((folder + "/state-" + std::to_string(minute) + ".raw").c_str(), "rb"); double h[7]; if (!f || fread(h, 8, 7, f) != 7) { perror(folder.c_str()); exit(1); }
+  Block b(int64_t(h[0]), int64_t(h[1]), int(h[2]), uint32_t(h[3]), uint32_t(h[4]), h[5]); for (auto& a : b.now) if (fread(a.data(), 4, a.size(), f) != a.size()) { fprintf(stderr, "short state\n"); exit(1); } fclose(f); return b;
+}
+// What the wide block says at the cells of the fine one, at some moment between two saved ones.
+struct Parent {
+  std::string folder; int minute, x, y; Block a, b;
+  Parent(std::string f, int minute_, int x_, int y_) : folder(f), minute(minute_), x(x_), y(y_), a(read(f, minute_)), b(read(f, minute_ + 10)) {}
+  void pull(Block& c, double time, bool all) {  // all: fill the whole block; otherwise only a rim of 16 cells, softly inward
+    while (time > (minute + 10) * 60 + 1) { minute += 10; std::swap(a.now, b.now); Block next = read(folder, minute + 10); std::swap(b.now, next.now); }
+    const float w = float(time / 600 - minute / 10.0); const int64_t rim = 16;
+#pragma omp parallel for schedule(dynamic, 2)
+    for (int64_t k = 0; k < c.m; k++) for (int v = 0; v < NV; v++) for (int64_t j = 0; j < c.n; j++) for (int64_t i = 0; i < c.n; i++) {
+      int64_t in = std::min({i, j, c.n - 1 - i, c.n - 1 - j}); if (!all && in >= rim) { i = c.n - 1 - rim; continue; }
+      // Middles of fine cells lie a quarter of a wide cell off; winds live on walls.
+      double X = x + (double(i) + (v == U ? 0 : 0.5)) / 2 - (v == U ? 0 : 0.5), Y = y + (double(j) + (v == V ? 0 : 0.5)) / 2 - (v == V ? 0 : 0.5), Z = std::max(0.0, (double(k) + (v == W ? 0 : 0.5)) / 2 - (v == W ? 0 : 0.5));
+      int64_t p = int64_t(std::floor(X)), q = int64_t(std::floor(Y)), r = std::min(int64_t(Z), a.m - 2); float fx = float(X - double(p)), fy = float(Y - double(q)), fz = float(Z - double(r)), s = 0; p &= a.n - 1; q &= a.n - 1; int64_t o = a.at(p, q, r);
+      for (int z = 0; z < 2; z++) for (int t = 0; t < 2; t++) for (int u = 0; u < 2; u++) { int64_t e = o + u + t * a.line + z * a.sheet; s += (u ? fx : 1 - fx) * (t ? fy : 1 - fy) * (z ? fz : 1 - fz) * ((1 - w) * a.now[v][e] + w * b.now[v][e]); }
+      float& g = c.now[v][c.at(i, j, k)]; float m = all ? 1 : float(std::pow(1 - double(in) / rim, 2)); g += m * (s - g);
+    }
   }
 };
 }  // namespace
 int main(int argc, char** argv) {
-  if (argc != 7) return fprintf(stderr, "gas_clouds <folder> <cells along a side> <layers> <tile level> <hours> <shear in m/s>\n"), 2;
-  const int level = atoi(argv[4]); Block b(atoi(argv[2]), atoi(argv[3]), cw::RADIUS[cw::AURELIA] * M_PI / 2 / double(256 << level), atof(argv[6])); double end = atof(argv[5]) * 3600, t = 0, next = 0; auto clock = std::chrono::steady_clock::now();
+  const std::string what = argc > 1 ? argv[1] : ""; const bool finer = what == "finer";
+  if (argc != 8 || (!finer && what != "start")) return fprintf(stderr, "gas_clouds start <folder> <cells> <layers> <level> <minutes> <shear>\ngas_clouds finer <parent folder> <minute> <x> <y> <folder> <minutes>\n"), 2;
+  std::vector<Parent> parent; if (finer) { parent.emplace_back(argv[2], atoi(argv[3]), atoi(argv[4]), atoi(argv[5])); for (auto* p : {&parent[0].a, &parent[0].b}) for (int v = 0; v < NV; v++) p->borders(p->now[v], v == W); }
+  const std::string folder = finer ? argv[6] : argv[2]; const int level = finer ? parent[0].a.level + 1 : atoi(argv[5]);
+  Block b = finer ? Block(256, parent[0].a.m * 2, level, (parent[0].a.x0 + uint32_t(parent[0].x)) * 2, (parent[0].a.y0 + uint32_t(parent[0].y)) * 2, parent[0].a.shear)
+                  : Block(atoi(argv[3]), atoi(argv[4]), level, (128u << level) - uint32_t(atoi(argv[3])) / 2, (128u << level) - uint32_t(atoi(argv[3])) / 2, atof(argv[7]));
+  double t = finer ? atoi(argv[3]) * 60 : 0, end = t + atof(finer ? argv[7] : argv[6]) * 60, next = t; auto clock = std::chrono::steady_clock::now();
+  if (finer) parent[0].pull(b, t, true), b.project(); else b.start();
   while (true) {
-    if (t >= next - 1e-6) { double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count(); b.report(t, wall); b.save(std::string(argv[1]) + "/clouds-" + std::to_string(int(t / 60 + 0.5)) + ".air", level, t); next += 600; if (t >= end - 1e-6) break; }
-    double dt = std::min({20.0, 1.0 / std::max(b.fastest(), 1e-9), next - t}); b.step(dt); t += dt;
+    if (t >= next - 1e-6) { b.report(t, std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count()); b.save(folder, t); next += 600; if (t >= end - 1e-6) break; }
+    double dt = std::min({20.0, 1.0 / std::max(b.fastest(), 1e-9), next - t}); b.step(dt); t += dt; if (finer) parent[0].pull(b, t, false);
   }
 }

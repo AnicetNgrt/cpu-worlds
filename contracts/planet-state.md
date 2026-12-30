@@ -67,7 +67,7 @@ Rows go from small y to large y and include the border. Planets are numbered in 
 
 For all planets with air. Proposed by the gas planet; open to changes by climate and engine until the first picture uses it. In code, with reader, writer and sampler: [`planets/state/air.hpp`](../planets/state/air.hpp).
 
-- **A block of air stands on one ground tile** `(planet, face, level, x, y)`: 256 × 256 columns, any number of layers of equal height, from any floor. Coarser levels are averages of finer ones, as on the ground.
+- **A block of air stands on the cells of the ground grid** at one level: usually 256 × 256 columns, starting at any cell, with any number of layers of equal height, from any floor. A finer block lies inside a coarser one, and its outer 16 cells fade into it, so there is no seam.
 - **What it holds:** extinction in 1/m of up to six floating things: drops, ice crystals, falling snow and rain, ammonia ice, brown sulphide, haze or dust. One byte each, on a log scale from 6 × 10⁻⁷ to 1.2 per metre, steps of 6%. Colour and the way light scatters follow from the thing, in `planets/materials/`.
 - **Bricks** of 8 × 8 × 8 cells, stored with their far neighbours (9 × 9 × 9), so a sample reads one brick. Clear bricks are not stored.
 - **Time:** blocks come every 10 minutes of the planet, each with its wind. Between two, clouds ride on that wind.

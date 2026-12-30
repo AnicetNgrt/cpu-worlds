@@ -209,6 +209,25 @@ template <int T> struct Layer {
   }
 };
 
+// Reads a field of wide cells (borders filled) on cells `ratio` times narrower, borders included. Cubic, so that no edges of the wide cells remain.
+void spread(vector<float>& wide, int64_t n, vector<float>& fine, int64_t ratio) {
+  const int64_t W = n + 2 * H, m = n * ratio, M = m + 2 * H; fine.resize(6 * M * M);
+  struct Tap { int64_t at; float w[4]; }; vector<Tap> tap(M);
+  for (int64_t i = 0; i < M; i++) {
+    double x = (double(i - H) + 0.5) / double(ratio) - 0.5 + H, t = x - std::floor(x); tap[i].at = int64_t(std::floor(x)) - 1;
+    const double w[4] = {t * (-0.5 + t * (1 - 0.5 * t)), 1 + t * t * (-2.5 + 1.5 * t), t * (0.5 + t * (2 - 1.5 * t)), t * t * (-0.5 + 0.5 * t)}; for (int k = 0; k < 4; k++) tap[i].w[k] = float(w[k]);
+  }
+  for (int f = 0; f < 6; f++) for (int64_t j = 0; j < H; j++) for (int64_t i = 0; i < H; i++) for (int c = 0; c < 4; c++)  // the corners of the border belong to no face: nearest inside value
+    wide[f * W * W + (c & 2 ? n + H + j : j) * W + (c & 1 ? n + H + i : i)] = wide[f * W * W + (c & 2 ? n + H - 1 : H) * W + (c & 1 ? n + H - 1 : H)];
+#pragma omp parallel for collapse(2) schedule(dynamic, 16)
+  for (int f = 0; f < 6; f++) for (int64_t j = 0; j < M; j++) {
+    vector<float> row(W); const Tap& v = tap[j]; const float* q = &wide[(f * W + v.at) * W]; float* o = &fine[(f * M + j) * M];
+#pragma omp simd
+    for (int64_t i = 0; i < W; i++) row[i] = v.w[0] * q[i] + v.w[1] * q[W + i] + v.w[2] * q[2 * W + i] + v.w[3] * q[3 * W + i];
+    for (int64_t i = 0; i < M; i++) { const Tap& u = tap[i]; const float* r = &row[u.at]; o[i] = u.w[0] * r[0] + u.w[1] * r[1] + u.w[2] * r[2] + u.w[3] * r[3]; }
+  }
+}
+
 struct Storm { V3 at; double age, fuel; };
 enum { ICE = 4, HAZE, FUEL };
 constexpr const char* TOP[] = {"gas_thick", "gas_x", "gas_y", "gas_z", "gas_ice", "gas_haze", "gas_fuel"};
@@ -226,31 +245,42 @@ template <int T, class F> void around(Layer<T>& l, V3 c, double radius, F f) {
       }
   }
 }
+// A layer may be wider than the world it is kept in: it is spread on saving, and averaged on loading.
 template <int T> void load(Layer<T>& l, World& w, const char* const* names) {
-  for (int v = 0; v < 4 + T; v++) { auto a = w.field(names[v]); l.each([&, v](int, int64_t, int64_t, int64_t p, int64_t q) { l.P[v][p] = a[q]; }); }
+  const int64_t r = w.grid.n / l.n;
+  for (int v = 0; v < 4 + T; v++) { auto a = w.field(names[v]); l.each([&, v](int f, int64_t i, int64_t j, int64_t p, int64_t) { float s = 0; for (int64_t y = 0; y < r; y++) for (int64_t x = 0; x < r; x++) s += a[(f * w.grid.n + j * r + y) * w.grid.n + i * r + x]; l.P[v][p] = s / float(r * r); }); }
 }
 template <int T> void save(Layer<T>& l, World& w, const char* const* names) {
-  for (int v = 0; v < 4 + T; v++) { auto a = w.field(names[v]); l.each([&, v](int, int64_t, int64_t, int64_t p, int64_t q) { a[q] = l.P[v][p]; }); }
+  const int64_t n = w.grid.n, M = n + 2 * H; vector<float> fine;
+  for (int v = 0; v < 4 + T; v++) {
+    l.fill(l.P[v]); spread(l.P[v], l.n, fine, n / l.n); auto a = w.field(names[v]);
+#pragma omp parallel for
+    for (int64_t k = 0; k < 6 * n; k++) std::copy_n(&fine[(k / n * M + k % n + H) * M + H], n, &a[k * n]);
+  }
 }
 }  // namespace
 
-void gas(World& world, const GasRules& R, double rotations) {
+void gas(World& world, World& base, const GasRules& R, double rotations) {
   const int64_t n = world.grid.n; const double day = 2 * 3.14159265358979 / R.spin, radius = world.grid.radius;
   auto shape = std::make_shared<Shape>(n, radius);
-  Layer<3> top(shape, R.wave, R.spin); Layer<0> deep(shape, R.wave_deep, R.spin);
-  if (world.has(TOP[0])) { load(top, world, TOP); load(deep, world, DEEP); }
+  // The deep air is smooth and its waves are fast: wide cells are enough and save most of the time.
+  auto shape2 = std::make_shared<Shape>(world.grid.level ? 256 : 128, radius); Layer<3> top(shape, R.wave, R.spin); Layer<0> deep(shape2, R.wave_deep, R.spin);
+  if (world.has(TOP[0])) { load(top, world, TOP); load(deep, base, DEEP); }
   else {
-    top.each([&](int f, int64_t i, int64_t j, int64_t p, int64_t) { top.P[0][p] = 1; deep.P[0][p] = 1; top.P[ICE][p] = 0.5f; top.P[FUEL][p] = float(0.9 + 1e-3 * disturbance(1, f, i, j)); });
+    top.each([&](int f, int64_t i, int64_t j, int64_t p, int64_t) { top.P[0][p] = 1; top.P[ICE][p] = 0.5f; top.P[FUEL][p] = float(0.9 + 1e-3 * disturbance(1, f, i, j)); });
+    std::fill(deep.P[0].begin(), deep.P[0].end(), 1.f);
   }
   top.hill.assign(top.P[0].size(), 0);
-  const double cell = radius * 2 * Q / n / std::sqrt(2.0);
-  vector<Storm> storms; double time = 0, end = rotations * day, next = 0, heat = 0; int64_t steps = 0, born = 0; auto clock = std::chrono::steady_clock::now(); double fast = top.fastest(), fast2 = deep.fastest();
+  const double cell = radius * 2 * Q / n / std::sqrt(2.0), cell2 = cell * double(n) / double(deep.n);
+  vector<Storm> storms; double time = 0, end = rotations * day, next = 0, heat = 0, behind = 0; int64_t steps = 0, born = 0; auto clock = std::chrono::steady_clock::now(); double fast = top.fastest(), fast2 = deep.fastest();
   while (time < end) {
-    double dt = std::min(0.7 * cell / (R.wave * 1.5 + fast), end - time); int parts = int(std::ceil(dt * (R.wave_deep + fast2) / (0.72 * cell)));
-    for (int k = 0; k < parts; k++) deep.step(dt / parts);
-    deep.fill(deep.P[0]); const float c2 = float(R.wave_deep * R.wave_deep);
+    double dt = std::min(0.7 * cell / (R.wave * 1.5 + fast), end - time), most = 0.72 * cell2 / (R.wave_deep + fast2);
+    if (behind + dt > 0.5 * most) {  // the deep air catches up
+      behind += dt; int parts = int(std::ceil(behind / most)); for (int k = 0; k < parts; k++) deep.step(behind / parts);
+      behind = 0; deep.fill(deep.P[0]); spread(deep.P[0], deep.n, top.hill, n / deep.n); const float c2 = float(R.wave_deep * R.wave_deep);
 #pragma omp parallel for
-    for (int64_t a = 0; a < int64_t(top.hill.size()); a++) top.hill[a] = c2 * (deep.P[0][a] - 1);
+      for (int64_t a = 0; a < int64_t(top.hill.size()); a++) top.hill[a] = c2 * (top.hill[a] - 1);
+    } else behind += dt;
     top.step(dt); time += dt; steps++;
     // Storms rise. They carry air, fresh ice and momentum of the place they stand in, and use up its warm damp air.
 #pragma omp parallel for schedule(dynamic)
@@ -263,8 +293,9 @@ void gas(World& world, const GasRules& R, double rotations) {
         top.P[ICE][a] = (top.P[ICE][a] * h + dh) * m; top.P[HAZE][a] *= h * m; top.P[FUEL][a] *= float(1 - 4 * w * dt / (R.storm_time * day));
         go = go + V3{top.P[1][a], top.P[2][a], top.P[3][a]} * w; sum += w;
       });
-      around(deep, s.at, 2 * R.storm_radius, [&](int64_t a, double q) {
-        double w = (1 - q * q) * (1 - q * q);
+      // In the deep, air rises in the middle and sinks around it, in equal amounts: a storm stirs, it does not pump air from pole to pole.
+      around(deep, s.at, std::max(2 * R.storm_radius, 5 * 2 * Q * radius / double(deep.n)), [&](int64_t a, double q) {
+        double w = (1 - q * q) * (1 - q * q) * (1 - 4 * q * q);
 #pragma omp atomic
         deep.P[0][a] -= float(R.hurry * R.storm_deep * part * w);
       });
@@ -275,20 +306,22 @@ void gas(World& world, const GasRules& R, double rotations) {
     // Slow changes, and the search for the next storms: the most charged cell of every block of about one anvil.
     double m1 = 0, m2 = 0;
 #pragma omp parallel for collapse(2) reduction(+ : m1, m2)
-    for (int f = 0; f < 6; f++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { double a = 1 / shape->inv[j * n + i]; int64_t p = f * top.W * top.W + top.at(i, j); m1 += a * top.P[0][p]; m2 += a * deep.P[0][p]; }
+    for (int f = 0; f < 6; f++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { double a = 1 / shape->inv[j * n + i]; int64_t p = f * top.W * top.W + top.at(i, j); m1 += a * top.P[0][p]; }
+#pragma omp parallel for collapse(2) reduction(+ : m2)
+    for (int f = 0; f < 6; f++) for (int64_t j = 0; j < deep.n; j++) for (int64_t i = 0; i < deep.n; i++) m2 += deep.P[0][f * deep.W * deep.W + deep.at(i, j)] / shape2->inv[j * deep.n + i];
     const double all = 4 * 3.14159265358979 * radius * radius; m1 /= all; m2 /= all;
     const float cool = float(dt / day / R.cooling), drag = float(dt / day / R.drag), snow = float(dt / day / R.snowfall), sun = float(dt / day / R.sunburn), charge = float(dt / day / R.charge), over1 = float(1 - m1), over2 = float(1 - m2);
     top.each([&](int f, int64_t i, int64_t j, int64_t p, int64_t) {
       float h = top.P[0][p]; double ta = shape->tm[i + H], tb = shape->tm[j + H]; const V3 &N = FACE_N[f], &A = FACE_U[f], &B = FACE_V[f];
       float r2 = float(1 + ta * ta + tb * tb), z = float(N.z + A.z * ta + B.z * tb), sin2 = z * z / r2;
       top.P[0][p] = h + cool * (1 - h) + over1;
-      deep.P[0][p] += drag * (1 - deep.P[0][p]) + over2; for (int v = 1; v < 4; v++) deep.P[v][p] *= 1 - drag;
       // Thick layer: its top is high and cold, ammonia freezes. Thin layer: the air sank and warmed, the ice is gone.
       float want = std::min(std::max(0.5f + 1.1f * (h - 1), 0.f), 1.f);
       top.P[ICE][p] += snow * (want - top.P[ICE][p]);
       top.P[HAZE][p] += sun * std::sqrt(1 - sin2) * (1 - top.P[HAZE][p]);
       top.P[FUEL][p] += charge * (0.8f + 0.4f * sin2);  // more inner heat escapes near the poles, as on Jupiter
     });
+    deep.each([&](int, int64_t, int64_t, int64_t p, int64_t) { deep.P[0][p] += drag * (1 - deep.P[0][p]) + over2; for (int v = 1; v < 4; v++) deep.P[v][p] *= 1 - drag; });
     const int64_t block = std::max<int64_t>(2, int64_t(1.5 * R.storm_radius / (radius * 2 * Q / n))), many = n / block; vector<Storm> found(6 * many * many);
 #pragma omp parallel for schedule(static)
     for (int64_t k = 0; k < 6 * many * many; k++) {
@@ -310,36 +343,20 @@ void gas(World& world, const GasRules& R, double rotations) {
     }
     fast = top.fastest(); fast2 = deep.fastest();
     if (time >= next || time >= end) {
-      double e1 = 0, e2 = 0, z2 = 0; int64_t bands = 256; vector<double> zu(bands), zd(bands), zw(bands);
-      for (int f = 0; f < 6; f++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) {
-        V3 d = shape->dir(f, i, j), e = Grid::east(d); int64_t p = f * top.W * top.W + top.at(i, j); double a = 1 / shape->inv[j * n + i] / all; V3 u{top.P[1][p], top.P[2][p], top.P[3][p]}, v{deep.P[1][p], deep.P[2][p], deep.P[3][p]};
-        int b = std::clamp(int((d.z + 1) * bands / 2), 0, int(bands) - 1); zu[b] += a * dot(u, e); zd[b] += a * dot(v, e); zw[b] += a; e1 += a * dot(u, u); e2 += a * dot(v, v);
-      }
-      double lo = 0, hi = 0; int turns = 0; double last = 0; for (int b = 0; b < bands; b++) { double u = zd[b] / zw[b]; z2 += zw[b] * u * u; lo = std::min(lo, zu[b] / zw[b]); hi = std::max(hi, zu[b] / zw[b]); if (std::fabs(u) > 1) { if (u * last < 0) turns++; last = u; } }
+      double e1 = 0, e2 = 0, z2 = 0; int64_t bands = 256; vector<double> zu(bands), zd(bands), zw(bands), zv(bands);
+      auto sum = [&](auto& l, vector<double>& u, vector<double>& w, double& e) { for (int f = 0; f < 6; f++) for (int64_t j = 0; j < l.n; j++) for (int64_t i = 0; i < l.n; i++) {
+        V3 d = l.s->dir(f, i, j); int64_t p = f * l.W * l.W + l.at(i, j); double a = 1 / l.s->inv[j * l.n + i] / all; V3 v{l.P[1][p], l.P[2][p], l.P[3][p]};
+        int b = std::clamp(int((d.z + 1) * double(bands) / 2), 0, int(bands) - 1); u[b] += a * dot(v, Grid::east(d)); w[b] += a; e += a * dot(v, v);
+      } };
+      sum(top, zu, zw, e1); sum(deep, zd, zv, e2);
+      double lo = 0, hi = 0; int turns = 0; double last = 0; for (int b = 0; b < bands; b++) { double u = zd[b] / zv[b]; z2 += zv[b] * u * u; lo = std::min(lo, zu[b] / zw[b]); hi = std::max(hi, zu[b] / zw[b]); if (std::fabs(u) > 1) { if (u * last < 0) turns++; last = u; } }
       printf("rotation %7.1f  top %5.1f m/s rms %5.1f max, zonal %6.1f..%5.1f  deep %5.1f rms, zonal share %.2f, changes of side %d  storms %zu born %lld  mass %+.1e %+.1e  %.0f s\n", time / day, std::sqrt(e1), fast, lo, hi, std::sqrt(e2), z2 / std::max(e2, 1e-9), turns, storms.size(), (long long)born, m1 - 1, m2 - 1, std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count()); fflush(stdout);
-      next = time + std::max(day, end / 40); save(top, world, TOP); save(deep, world, DEEP);
+      next = time + std::max(day, end / 40); save(top, world, TOP); save(deep, base, DEEP);
     }
   }
 }
 
 void gas_finer(World& from, World& to) {
-  auto a = std::make_shared<Shape>(from.grid.n, from.grid.radius); const int64_t n = to.grid.n;
-  auto grow = [&]<int T>(Layer<T> l, const char* const* names) {
-    load(l, from, names);
-    for (int v = 0; v < 4 + T; v++) {
-      l.fill(l.P[v]); auto out = to.field(names[v]);
-      // Cubic, so that no edges of the wide cells remain. The empty corners of the border take the nearest inside value.
-      for (int f = 0; f < 6; f++) for (int64_t j = 0; j < H; j++) for (int64_t i = 0; i < H; i++) for (int c = 0; c < 4; c++) {
-        int64_t x = c & 1 ? l.n + i : -1 - i, y = c & 2 ? l.n + j : -1 - j; l.face(v, f)[l.at(x, y)] = l.face(v, f)[l.at(c & 1 ? l.n - 1 : 0, c & 2 ? l.n - 1 : 0)];
-      }
-#pragma omp parallel for
-      for (int64_t q = 0; q < to.grid.cells; q++) {
-        Cell c = to.grid.cell(q); int64_t x = c.x / 2 - (c.x % 2 == 0), y = c.y / 2 - (c.y % 2 == 0); static constexpr float w[4] = {-0.0703125f, 0.8671875f, 0.2265625f, -0.0234375f};
-        double s = 0; for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) s += w[c.y % 2 ? j : 3 - j] * w[c.x % 2 ? i : 3 - i] * l.face(v, c.face)[l.at(x - 1 + i, y - 1 + j)];
-        out[q] = float(s);
-      }
-    }
-  };
-  (void)n; grow(Layer<3>(a, 1, 1), TOP); grow(Layer<0>(a, 1, 1), DEEP);
+  Layer<3> l(std::make_shared<Shape>(from.grid.n, from.grid.radius), 1, 1); load(l, from, TOP); save(l, to, TOP);
 }
 }  // namespace cw
