@@ -299,9 +299,13 @@ class Function:
             return f'Mask::<i{w}, {n}>::splat({v(0)})' if e == 'i1' else f'sp::<{u}, {n}>({v(0)})'
         if c == 'extract':
             m, _ = parts(self.kind(args[0]))
+            if not m:  # one lane is no vector
+                return v(0)
             at = f'{int(args[1][2]) % m}usize' if args[1][0] == 'k' else f'{self.value(args[1])} as usize'
             x = self.value(args[0])
             return f'(({x}.to_bitmask() >> (({at}) & {m - 1}usize)) & 1u64 != 0u64)' if e == 'i1' else f'ex({x}, {at})'
+        if c == 'insert' and not n:
+            return self.value(args[1])
         if c == 'insert':
             at = f'{int(args[2][2]) % n}usize' if args[2][0] == 'k' else f'{self.value(args[2])} as usize'
             if e == 'i1':
@@ -309,6 +313,10 @@ class Function:
             return f'ins({v(0)}, {self.value(args[1])}, {at})'
         if c == 'shuffle':
             m, _ = parts(self.kind(args[0]))
+            if not m or not n:
+                lane = lambda i: self.value(args[max(i, 0) // max(m, 1)]) if not m else f'ex({self.value(args[max(i, 0) // m])}, {max(i, 0) % m}usize)'
+                text = ', '.join(map(lane, op['mask']))
+                return text if not n else f'Mask::<i{w}, {n}>::from_array([{text}])' if e == 'i1' else f'av([{text}])'
             last, mask = -1, []
             for i in op['mask']:  # a lane that nobody reads follows the one before it
                 last = i if i >= 0 else (last + 1) % (2 * m)
@@ -632,7 +640,7 @@ class Function:
         for k in sorted(self.top):
             self.say(f'let g{k}: u64 = at{self.base}({k});')
         for r in sorted(self.outside):
-            self.say(f'let mut r{r}: {self.type(r)}' + (f' = {self.value(["k", self.types[r], "0"], self.wide.get(r))};' if self.tangled else ';'))
+            self.say(f'let mut r{r}: {self.type(r)} = {self.value(["k", self.types[r], "0"], self.wide.get(r))};')  # without a value, the compiler follows each through all branches: minutes
         self.labels = set()
         if self.tangled:
             self.say(f'let mut at = {self.first}u32;')
