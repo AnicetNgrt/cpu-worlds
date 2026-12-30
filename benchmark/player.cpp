@@ -12,13 +12,58 @@
 // "raw_fps" is by the wall.
 #define CPUW_PLAYER
 #include "draw.cpp"
+#include <dirent.h>
+#include <execinfo.h>
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <cinttypes>
+#include <csignal>
 
 constexpr int LEAD = 8, RATE = 24, WARM = 2;
 constexpr double CLOCK = 3.83e9; // cycles per second of a busy core on a host that nobody else uses
+
+// A crash says where it was: the stack of the thread that died, then those of all others, one line each. +0x... are addresses in this program, which
+// line.py turns into names. place-store.cpp catches SIGSEGV and SIGBUS for its own pages and hands all others on to the handler that was there before: this one.
+extern "C" char __executable_start, etext;
+
+static void stack(const char* what, int number, const void* at) {
+    void* frames[24];
+    char line[900];
+    const int n = backtrace(frames, 24);
+    int used = std::snprintf(line, sizeof line, "%s %d at %p:", what, number, at);
+    for (int i = 2; i < n; ++i) { // without this function and the handler
+        const char* p = static_cast<char*>(frames[i]);
+        used += p >= &__executable_start && p < &etext ? std::snprintf(line + used, sizeof line - used, " +0x%zx", size_t(p - &__executable_start)) : std::snprintf(line + used, sizeof line - used, " lib");
+    }
+    line[used++] = '\n';
+    if (write(2, line, used) < 0) return;
+}
+
+static void died(int signal_, siginfo_t* info, void*) {
+    static std::atomic<int> first{0};
+    if (first.exchange(1)) for (;;) pause(); // another thread is telling already
+    stack("PLAYER died of signal", signal_, info ? info->si_addr : nullptr);
+    if (DIR* d = opendir("/proc/self/task")) {
+        while (const dirent* e = readdir(d))
+            if (const int id = atoi(e->d_name); id > 0 && id != syscall(SYS_gettid)) syscall(SYS_tgkill, getpid(), id, SIGUSR2);
+        closedir(d);
+    }
+    usleep(500000);
+    signal(signal_, SIG_DFL);
+    raise(signal_);
+}
+
+__attribute__((constructor(101))) static void listen() {
+    void* one[1];
+    backtrace(one, 1); // the first call loads a library, which a dying program cannot
+    struct sigaction a = {};
+    a.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK | SA_RESTART;
+    a.sa_sigaction = [](int, siginfo_t*, void*) { stack("PLAYER thread", int(syscall(SYS_gettid)), nullptr); };
+    sigaction(SIGUSR2, &a, nullptr);
+    a.sa_sigaction = died;
+    for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE}) sigaction(s, &a, nullptr);
+}
 
 struct Event { int tick; char kind; unsigned channel, seq, session, size, crc, reset; double at, length; };
 

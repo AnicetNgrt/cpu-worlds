@@ -4,7 +4,7 @@
 worker.py fetch LIST PROGRAM...   only brings this VM's files up to date and starts each program once, for the VM image.
 CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
-import concurrent.futures, hashlib, http.client, json, os, resource, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
+import concurrent.futures, hashlib, http.client, json, os, re, resource, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
 
 LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
 COOKIE = os.environ['CPUW_COOKIE']
@@ -16,6 +16,7 @@ STACK = 32 << 20  # bytes for each thread, as the game's worker gets from its se
 PATIENCE = 600  # seconds without a sensible answer of the queue until this VM gives up
 IDLE = 900  # seconds without work until this VM ends, whoever else is there. A VM that waits for checks hears another number, `stay`
 VM = socket.gethostname()
+NOTES = 20  # lines of one flight that are kept
 CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
 near = threading.local()  # one open connection per thread
 gone = False  # the queue did not answer for PATIENCE seconds
@@ -209,7 +210,7 @@ class Player:
         settings['PERI_CIV_PLACES'] = f'{os.path.dirname(index)}/some-{sha[:8]}.txt'
         open(settings['PERI_CIV_PLACES'], 'w').writelines(l for l in open(index) if l.split()[0] != 'place' or l.split()[1] in towns)
         self.it = subprocess.Popen([f'{folder}/player', f'{DATA}/world'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(self.errors, 'w'), text=True,
-                                   preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_STACK, (STACK, resource.getrlimit(resource.RLIMIT_STACK)[1])),
+                                   preexec_fn=lambda: (resource.setrlimit(resource.RLIMIT_STACK, (STACK, resource.getrlimit(resource.RLIMIT_STACK)[1])), resource.setrlimit(resource.RLIMIT_CORE, (0, 0))),
                                    env={**os.environ, **settings, 'LC_ALL': 'C', 'PERI_SKY_CACHE': f'{DATA}/cache', 'PERI_PLACE_FOLDER': f'{DATA}/world'})
         Player.all[sha] = self
 
@@ -244,7 +245,26 @@ class Player:
         while self.it.poll() is None and 'PLAYER ready' not in open(self.errors, errors='replace').read():
             time.sleep(1)
 
+    def notes(self, since):
+        """[picture, words] of the first lines that the program wrote as "NOTE words" from this place in its errors on. The number of a picture is written when it is done."""
+        out, new = [], []
+        with open(self.errors, errors='replace') as f:
+            f.seek(since)
+            for l in f:
+                if l.startswith('NOTE ') and len(out) + len(new) < NOTES:
+                    new.append(l[5:305].strip())
+                elif new and (done := re.match(r'PLAYER picture (\d+)', l)):
+                    out, new = out + [[int(done[1]), words] for words in new], []
+        return out + [[None, words] for words in new]
+
     def fly(self, line):
+        since = os.path.getsize(self.errors)
+        numbers = self.flown(line)
+        if notes := self.notes(since):
+            numbers['notes'] = notes
+        return numbers
+
+    def flown(self, line):
         try:
             self.it.stdin.write(line + '\n')
             self.it.stdin.flush()
@@ -252,9 +272,20 @@ class Player:
                 if said.startswith(('{"pictures"', '{"error"')):
                     return json.loads(said)
             raise OSError
-        except (OSError, ValueError):
+        except ValueError:
             self.stop()
-            return {'error': f'the player ended with {self.it.returncode}: ' + open(self.errors, errors='replace').read()[-300:]}
+            return {'error': f'the answer of the player cannot be read: {said[:600]}'}
+        except OSError:
+            try:
+                self.it.wait(10)  # it is ending by itself, and how it does is what we want to know
+            except subprocess.TimeoutExpired:
+                pass
+            self.stop()
+            said = open(self.errors, errors='replace').read()
+            crash = said.find('PLAYER died of signal')  # see player.cpp. Without that the system may still know where it was
+            if crash < 0 and self.it.returncode in (-7, -11):
+                said += subprocess.run("sudo journalctl -k --since -60s --no-pager -o cat | grep segfault | tail -n 1", shell=True, capture_output=True, text=True).stdout
+            return {'error': f'the player ended with {self.it.returncode}: ' + (said[max(0, crash - 200):crash + 6000] if crash >= 0 else said[-400:])}
 
     def stop(self):
         self.it.kill()

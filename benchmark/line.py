@@ -12,12 +12,13 @@ line.py worker                 worker.py beside this file is the one that VMs wo
 line.py state                  one line of JSON: runs waiting, running and done, VMs, seconds of work left
 line.py alarm WHY              what the page says is wrong ("" when it is over)
 line.py back VM...             their VMs stand on hosts of the live game and are deleted: their runs wait again
+line.py save ADDRESS           where a copy of queue.db goes every hour, over ssh
 line.py report SECONDS         how well the last SECONDS went
 
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, struct, subprocess, sys, threading, time, urllib.parse
+import fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
@@ -51,8 +52,8 @@ RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
 SIGNALS = (-4, -6, -7, -8, -11)  # how it ends when the fault is its own: a crash
-LONG = 240  # seconds after which a flight of a check is also given to another VM
-CHECKERS = 50  # VMs that fly a check. Its 250 flights take about 20,000 seconds, and getting towns ready takes up to 200: that is 8 to 10 minutes, with 25 it would be 15
+LONG = 150  # seconds after which a flight of a check is also given to another VM
+CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
 YOUNG = 9000  # A VM ends after 3 hours. One that is older than this is no longer kept for checks
@@ -60,6 +61,7 @@ CHECKS = 20  # checked versions that are remembered. Their runs have the languag
 SILENT = 60  # seconds without a word until a run counts as lost
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
+BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken
 CAMERA = 736  # bytes of one picture in a flight's file
 
 
@@ -214,7 +216,7 @@ def ahead(job):
 
 
 def check(job):
-    """A version of the game: every flight is flown once with its C++ program."""
+    """A version of the game: every flight is flown once with its C++ program. job['more'] {flight: times} flies some that often besides, as FLIGHT~1, FLIGHT~2 ..."""
     data, db, flights = list_of(job['maps']), database(), tracks()
     db.execute('begin immediate')
     db.execute('insert into version(name, committed, code, program, data, asked, began) values(?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time()))
@@ -223,10 +225,37 @@ def check(job):
         key = key_of(job['program'], job['program'], track)
         flown = db.execute("select 1 from result where flight=? and language in ('cpp', 'check') and key=? and n >= 0 limit 1", (flight, key)).fetchone()  # the very same program did it already
         db.execute('insert into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (flight, 'check', id, key, job['program'], track, towns, 'done' if flown else 'waiting'))
+    for flight, times in job.get('more', {}).items():
+        track, towns = flights[flight]
+        for k in range(1, times + 1):
+            db.execute('insert into run(flight, language, n, key, program, track, towns) values(?,?,?,?,?,?,?)', (f'{flight}~{k}', 'check', id, key_of(job['program'], job['program'], track), job['program'], track, towns))
     db.execute("delete from run where language='check' and n <= ?", (id - CHECKS,))
     db.execute('delete from version where id <= ?', (id - CHECKS,))
     db.execute('commit')
     tools(ahead={'at': time.time(), 'due': time.time(), **tools().get('ahead', {}), 'commit': job['commit'], 'data': data, 'program': job['program']})
+
+
+def crash(error):
+    """Whether the program ended itself by a signal."""
+    ended = re.match(r'the player ended with (-?\d+):', error or '')
+    return bool(ended) and int(ended[1]) in SIGNALS
+
+
+def name_places(program, at, vm):
+    """Puts the names of the functions into the stacks of a crash, with the symbols of the program that crashed."""
+    db = database()
+    row = db.execute('select rowid, numbers from unused where at=? and vm=?', (at, vm)).fetchone()
+    numbers = json.loads(row['numbers'])
+    places = sorted({*re.findall(r'\+(0x[0-9a-f]+)', numbers['error']), *re.findall(r'in player\[([0-9a-f]+),', numbers['error'])})
+    if not places:
+        return
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(['tar', 'xf', f'{HOME}/programs/{program}', '-C', d], check=True)
+        said = subprocess.run(['addr2line', '-Cfe', f'{d}/player', *places], check=True, capture_output=True, text=True).stdout.splitlines()[::2]
+    names = {p: re.sub(r'\(.*', '', n)[:80] for p, n in zip(places, said)}
+    numbers['error'] = re.sub(r'\+?(0x[0-9a-f]+)(?=[ \n])|(?<=in player\[)([0-9a-f]+)', lambda m: names.get(m[1] or m[2], m[0]), numbers['error'])
+    print(f'crash on {vm}: ' + next((l for l in numbers['error'].splitlines() if 'died of signal' in l or 'segfault' in l), ''), flush=True)
+    db.execute('update unused set numbers=? where rowid=?', (json.dumps(numbers), row['rowid']))
 
 
 def deaths(db, id):
@@ -234,11 +263,18 @@ def deaths(db, id):
     flight on two VMs, or a signal of the program's own on two VMs, whatever the flights. A rare crash seldom comes back on the same flight."""
     died, struck = {}, set()
     for r in db.execute("select flight, vm, json_extract(numbers, '$.error') as why from unused where language='check' and n=? and how='died' order by at", (id,)):
-        died.setdefault(r['flight'], []).append((r['vm'], r['why']))
-        if int(re.match(r'the player ended with (-?\d+):', r['why'])[1]) in SIGNALS:
+        died.setdefault(r['flight'].split('~')[0], []).append((r['vm'], r['why']))
+        if crash(r['why']):
             struck.add(r['vm'])
     out = [{'flight': f, 'picture': int((re.findall(r'PLAYER picture (\d+)', v[-1][1]) or [0])[-1]), 'why': v[-1][1], 'vms': len({vm for vm, _ in v})} for f, v in died.items()]  # picture: the last one that was drawn
     return out, len(struck) > 1 or any(d['vms'] > 1 for d in out)
+
+
+def notes(db, id):
+    """What the program noted in the flights of a check, see worker.py: how many lines, and the first of them."""
+    all_ = [{'flight': flight.split('~')[0], 'picture': picture, 'vm': vm, 'note': words} for flight, vm, found in db.execute('''select flight, vm, notes from (select at, flight, vm, json_extract(numbers, '$.notes') as notes from result where language='check' and n=?
+        union all select at, flight, vm, json_extract(numbers, '$.notes') from unused where language='check' and n=?) where notes is not null order by at''', (id, id)) for picture, words in json.loads(found)]
+    return {'count': len(all_), 'first': all_[:20]}
 
 
 def checks(db):
@@ -252,7 +288,7 @@ def checks(db):
         answered = v['answered'] or (time.time() if no or flown == len(states) else None)
         if answered != v['answered']:
             db.execute('update version set answered=? where id=?', (answered, v['id']))
-        out.append({'commit': v['name'], 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died, 'asked': v['asked'], 'began': v['began'],
+        out.append({'commit': v['name'], 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died if no else [], 'once': [] if no else died, 'notes': notes(db, v['id']), 'asked': v['asked'], 'began': v['began'],
                     'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed']})
     return out
 
@@ -275,7 +311,7 @@ def want(job):
             pictures = os.path.getsize(f'{HOME}/flights/{name}') // CAMERA - 8
             for n in range(-(-(-pictures // PIECE)), RUNS):  # below 0: the pieces of its film, not timed
                 db.execute('insert or ignore into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (name, language, n, key, program, track, towns, 'done' if n in done else 'waiting'))
-    db.execute(f'delete from run where flight not in ({",".join("?" * len(flights))})', list(flights))  # a flight that is gone is gone from the benchmark
+    db.execute(f'delete from run where language != \'check\' and flight not in ({",".join("?" * len(flights))})', list(flights))  # a flight that is gone is gone from the benchmark
     db.execute('commit')
     kept = {sha for sha, in db.execute("select json_extract(numbers, '$.kept') from result where language='cpp' and key in (select key from run)")}
     for old in set(os.listdir(f'{HOME}/right')) - kept if os.path.isdir(f'{HOME}/right') else ():
@@ -386,6 +422,19 @@ def speeds(db):
             if m == l and one is not None:
                 out[f][cpp][l][1] = one / math.sqrt(len(v))
     return out
+
+
+def save():
+    """Every hour a copy of queue.db goes to another VM. The last 24 stay there. This VM's key opens only that folder there."""
+    while True:
+        if to := tools().get('save'):
+            copy = f'{HOME}/queue-{time.strftime("%H", time.gmtime())}.db'
+            with sqlite3.connect(f'{HOME}/queue.db', timeout=30) as db, sqlite3.connect(copy) as out:
+                db.backup(out)
+            out.close()
+            done = subprocess.run(['rsync', '-az', '--remove-source-files', '-e', 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes', copy, f'user@[{to}]:./'], capture_output=True, text=True)
+            print(f'queue.db is saved: {done.stderr.strip() or "yes"}', flush=True)
+        time.sleep(3600 if to else 60)
 
 
 def page():
@@ -734,7 +783,26 @@ class Queue(http.server.BaseHTTPRequestHandler):
         db.execute('update handed set ended=?, how=? where job=? and flight=? and language=? and n=?', (now, how, job, *who))
         if how != 'done':
             db.execute('insert into unused values(?,?,?,?,?,?,?,?)', (now, *who, run['key'], vm, how, json.dumps(numbers)))
+            if crash(numbers.get('error')):
+                threading.Thread(target=name_places, args=(run['program'], now, vm), daemon=True).start()
+        else:
+            self.broken(db, run, vm, now)
         alone(db, job)
+
+    def broken(self, db, run, vm, now):
+        """This flight went well here. If the program crashed in it on another VM, and in other flights there too, that VM is broken: it gets no more
+        work, and what it brought in the last hour is flown again. The crashes stay written down and count in a check."""
+        for other, in db.execute("select distinct vm from unused where flight=? and key=? and vm != ? and json_extract(numbers, '$.error') is not null", (run['flight'], run['key'], vm)).fetchall():
+            if db.execute('select 1 from vm where name=? and back=2', (other,)).fetchone():
+                continue
+            flights = {(f, k) for f, k, why in db.execute("select flight, key, json_extract(numbers, '$.error') from unused where vm=? and how in ('died', 'failed')", (other,)) if crash(why)}
+            if sum(bool(db.execute('select 1 from result where flight=? and key=? and vm != ? limit 1', (f, k, other)).fetchone()) for f, k in flights) < BAD:
+                continue
+            print(f'{other} is broken: the program crashed there in {len(flights)} flights that went well elsewhere', flush=True)
+            db.execute('update vm set left=?, back=2 where name=?', (now, other))
+            for r in db.execute('select rowid, flight, language, n, key from result where vm=? and at > ?', (other, now - 3600)).fetchall():
+                db.execute("update run set state='waiting', vm=null where flight=? and language=? and n=? and key=? and state='done'", tuple(r)[1:])
+                db.execute('delete from result where rowid=?', (r['rowid'],))
 
     def off(self, numbers):
         """Why the pictures are not right, or ''. The worker compared them with the right ones, see right()."""
@@ -793,12 +861,12 @@ class Queue(http.server.BaseHTTPRequestHandler):
                     return [r]
             if mine not in groups:
                 seconds = {t[0]: t[-1] for t in known_towns()}
-                share = {t: sum(took.get(r['flight'], 80) for r in v) / (there.get(t, 0) + 1) for t, v in groups.items()}
+                share = {t: sum(took.get(r['flight'].split('~')[0], 80) for r in v) / (there.get(t, 0) + 1) for t, v in groups.items()}
                 share = {t: s for t, s in share.items() if t not in there or s > sum(seconds[town] for town in t.split(',')) / 6}  # others are done with it before this VM is ready
                 mine = max(share, key=share.get, default=None)
                 mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if mine else None
             if mine:
-                return [max(groups[mine], key=lambda r: (r['flight'] in died, took.get(r['flight'], 80)))]
+                return [max(groups[mine], key=lambda r: (r['flight'].split('~')[0] in died, took.get(r['flight'].split('~')[0], 80)))]
         if checker:
             return []
         speaks = dict(db.execute('select program, language from run where language != \'check\' group by program').fetchall())
@@ -887,6 +955,7 @@ if __name__ == '__main__':
         http.server.ThreadingHTTPServer.request_queue_size = 1024
         http.server.ThreadingHTTPServer.daemon_threads = True
         threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Queue).serve_forever, daemon=True).start()
+        threading.Thread(target=save, daemon=True).start()
         born = os.stat(__file__).st_mtime
         while os.stat(__file__).st_mtime == born:
             time.sleep(1)
@@ -915,6 +984,8 @@ if __name__ == '__main__':
         print('{}')
     elif do == 'alarm':
         print(json.dumps(tools(alarm=rest[0])))
+    elif do == 'save':
+        print(json.dumps(tools(save=rest[0])))
     elif do == 'report':
         report(float(rest[0]))
     else:

@@ -8,7 +8,7 @@ CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are ther
 limit in any case.
 A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
 """
-import base64, json, os, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
+import base64, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -172,7 +172,7 @@ class Releases:
             do(*args)
         except Exception as why:
             print(f'{name}: {why}', flush=True)
-            if 'does not build' in str(why):  # not tried again until something in it is new
+            if 'does not build' in str(why) or 'is no flight' in str(why):  # not tried again until something in it is new
                 self.bad[args[1:]] = str(why)
 
     def main(self, private):
@@ -189,6 +189,7 @@ class Releases:
         if self.sent != (tree := git('rev-parse', 'HEAD:benchmark').strip()):
             send(private['BENCH_VM'], 'HEAD', ['benchmark'], 'bench/source')
             line(private, 'worker')
+            line(private, 'save', address(private['BENCH_CHECK_VM']))
             self.sent = tree
 
     def turn(self):
@@ -210,7 +211,7 @@ class Releases:
                 break
         for c in checks:
             if f"{c['commit']}.ask" in files:
-                self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {k: c[k] for k in ('commit', 'passed', 'flown', 'died', 'asked', 'answered')}, files)
+                self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'asked', 'answered')}, files)
         now = line(private, 'state')['round']
         target = live if live and self.ours(live) else next((c['commit'] for c in checks if c['passed']), None)
         if target and code(target) != now['code']:
@@ -235,18 +236,24 @@ class Releases:
 
     def answer(self, private, commit, kind, what, files=()):
         """Writes what the check has found so far, if that is new."""
-        if self.told.get(commit) == (kind, what['flown'], len(what['died'])):
+        found = kind, what['flown'], what['died'], what.get('once'), what.get('notes')
+        if self.told.get(commit) == found:
             return
         there = f'~/cpuw/checks/{commit}'
         boat('ssh', private['BUILDER_VM'], f"cat > {there}.new && mv {there}.new {there}.{kind} && rm -f {there}.{'json' if kind == 'now' else 'now'}", input=json.dumps(what))
-        self.told[commit] = kind, what['flown'], len(what['died'])
+        self.told[commit] = found
 
     def check(self, private, commit, asked):
         print(f'{commit}: its check begins, {time.time() - asked:.0f} s after it was asked for', flush=True)
+        more = {}  # flights that are flown many times, from lines like "lookout-ark 50"
+        for flight, times in re.findall(r'^([a-z0-9-]+) +(\d+)\s*$', boat('ssh', private['BUILDER_VM'], f'cat ~/cpuw/checks/{commit}.ask'), re.M):
+            more[flight] = min(int(times), 200)
+        if wrong := set(more) - set(boat('ssh', private['BENCH_VM'], 'ls bench/flights').split()):
+            raise RuntimeError(f"{' '.join(wrong)} is no flight")
         self.begin('maps', lambda: line(private, 'ahead', commit=commit, maps=maps(private, commit), asked=asked))
         sha = program(private, 'cpp', commit)
         self.jobs['maps'].join()
-        line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked)
+        line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked, more=more)
         print(f'{commit} is built and queued, {time.time() - asked:.0f} s after it was asked for', flush=True)
         self.begin('image', self.image, private, sha)
 
