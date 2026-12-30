@@ -46,9 +46,10 @@ struct Trial {
     // Anything solid on the way from the last step to this one?
     if (w.kind != World::MOVING) for (double s = 0; s < far;) { double d = w.ask(before + move * (s / far), clock()).d; if (d <= 0) { t.through++; break; } s += std::max(d, 1e-4); }
     if (real <= 0 && w.kind != World::MOVING) t.through++;
-    if (w.kind == World::MOVING && real <= 0) {  // a floor that comes down to the ground leaves no room at all: not a fall
-      Vec l = w.local(p); bool low = false; for (auto& b : w.boxes) low |= b.at(clock()).y - b.h.y < 0.25 && b.at(clock()).y + b.h.y > l.y;
-      if (l.y > 0 && low) t.crushed++; else t.through++;
+    if (w.kind == World::MOVING && real <= 0) {  // two things that close to less than 25 cm leave no room at all: not a fall
+      Vec l = w.local(p); double first = l.y, second = INFINITY;
+      for (auto& b : w.boxes) { World one = w; one.boxes = {b}; one.kind = World::CAVES; one.pipes.clear(); double d = one.hit({l.x, l.y, l.z}, clock()).d; if (d == l.y) continue; if (d < first) second = first, first = d; else second = std::min(second, d); }
+      if (l.y > 0 && first + second < 0.25) t.crushed++; else t.through++;
     }
     if (check) {
       t.nearest = std::min(t.nearest, real); t.leap = std::max(t.leap, far / std::max(real, 0.1)); if (guessed) t.guess = std::max(t.guess, length(p - expected) / std::max(real, 0.1));
@@ -104,7 +105,7 @@ int main(int argc, char** argv) {
   auto line = [](const char* name, const Tally& t) { printf("%-14s %8ld %8ld %6ld %10ld %9.4f %9.4f %9.4f %9.4f %9.4f\n", name, t.runs, t.through, t.stuck, t.walk_stuck, t.nearest, t.leap, t.jerk, t.guess, t.turn / DEG); };
   for (int k = 0; k < World::KINDS; k++) line(World::NAMES[k], sum[k]), total.add(sum[k]);
   line("all", total); double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  printf("%ld steps squeezed between a floor that comes down and the ground\n", total.crushed);
+  printf("%ld steps squeezed between two things less than 25 cm apart\n", total.crushed);
   printf("%.0f km travelled, %ld steps in %.1f s, %.2f us of CPU per step\n", total.path / 1000, total.steps, s, s * std::thread::hardware_concurrency() * 1e6 / double(total.steps));
   return total.through || total.stuck;
 }
