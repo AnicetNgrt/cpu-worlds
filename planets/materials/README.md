@@ -26,3 +26,11 @@
 Numbers in the code without a source here are chosen by us: how fast rinds grow, how thick layers hide what is below, slope of small shapes.
 
 `make materials` prints the speed on one core and the colour of well-known grounds.
+
+## Water
+
+[`water.hpp`](water.hpp): make one `Sea` for each tile, one `Moment` for each picture with `sea.at(time, pixel)`, then `sea.look(moment, spot, look)` for every 16 pixels.
+
+- `height` is above still water. March to it, or move the flat surface by it. Then light it with `slope_x`, `slope_y` and `slope_variance`.
+- `below(look, ground)` is the light coming back out of the water. `mirrored(cosine, slope_variance)` is the share mirrored. Foam covers both, with colour `FOAM`.
+- `make water` prints the speed on one core. `build/water out.ppm 2 60 0.2 0` draws a test beach.

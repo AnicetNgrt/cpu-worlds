@@ -114,6 +114,22 @@ Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of
 
 What follows, without being put in: headlands take more power than bays, bays fill with curved beaches, valleys are cut off by sand bars and silt up, islands wear to stacks and shoals.
 
-**Checks.** Sand on the map changes only by what cliffs give. The wiggliness of the shore, [`check/shore.py`](../check/shore.py), is compared with real coasts.
+**The water you see**, [`materials/water.hpp`](../materials/water.hpp). Height, slope, foam and colour of the sea are a pure function of place, time and state, so every VM draws the same wave.
 
-**Not yet:** rivers' sand and river mouths, tides and inlets, currents that swing past headlands, dunes, reefs.
+| What | Rule | Source |
+| --- | --- | --- |
+| Waves | about 280 waves from 800 m to 2 cm, each moving at its own speed, ω² = g k + tension · k³. Short ones ride on long ones | linear wave theory; Gerstner for sharp crests |
+| Which way | narrow at the peak, wide for short waves | Hasselmann and others 1980 |
+| Short waves | mean squared slope 0.003 + 0.00512 · wind | Cox and Munk 1954 |
+| Waves smaller than a pixel | their squared slopes are summed and given to the light, so the sea does not change its brightness with distance | |
+| White caps | cover 3.84 × 10⁻⁶ · wind^3.41 | Monahan and O'Muircheartaigh 1980 |
+| Surf | crests lie where the travel time to the beach is equal. They stand up, lean forward and break at 0.78 of the depth | Abreu and others 2010 |
+| Wash | sheets of water thrown up the beach, falling back under gravity | Stockdon and others 2006 |
+| Colour | absorbed and scattered light of water, algae and mud, then the bottom through it | Pope and Fry 1997; Morel 1988; Babin and others 2003 |
+| Mirror | rough water near the horizon mirrors far less than a flat one | Bruneton and others 2010 |
+
+Water has no light of its own: at night it is dark except for what it mirrors.
+
+**Checks.** `make water` compares height, steepness and foam with what was asked and prints the time per pixel. Sand on the map changes only by what cliffs give. The wiggliness of the shore, [`check/shore.py`](../check/shore.py), is compared with real coasts.
+
+**Not yet:** flowing rivers and falls, rivers' sand and river mouths, tides and inlets, currents that swing past headlands, dunes, reefs.
