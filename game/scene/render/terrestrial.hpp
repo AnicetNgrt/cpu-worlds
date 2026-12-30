@@ -159,8 +159,8 @@ inline Column sample(V n,const climate::Air& air,const ecology::Field& g,const p
     V humus=mix(V(.064f,.055f,.042f),V(.112f,.084f,.060f),iron);
     F parched=smooth(.45f,.90f,c.dry),damp=smooth(.30f,.70f,c.moisture)*(1.f-parched);
     c.soil=rootPower(mix(mix(brown,dust,parched),humus,damp));
-    // Bare rock: grey where it breaks fresh, under a brown crust of iron and manganese where it has lain dry.
-    c.bedrock=rootPower(mix(V(.205f,.192f,.170f),mix(V(.222f,.186f,.144f),V(.200f,.154f,.114f),iron),parched*(.35f+.65f*old)));
+    // Bare rock has the warm skin of its weathered minerals, wet or dry. Only a fresh break is grey, and young slopes break most.
+    c.bedrock=rootPower(mix(V(.255f,.231f,.196f),mix(V(.304f,.235f,.164f),V(.289f,.212f,.139f),iron),.62f+.38f*hi(parched,old)));
     V herbs=V(.420f,.430f,.265f)*g.grass+V(.345f,.345f,.245f)*g.tundra+
             V(.405f,.380f,.275f)*g.scrub+V(.245f,.345f,.195f)*g.sedges;
     V litter=mix(V(.500f,.430f,.300f),V(.235f,.290f,.165f),c.moisture);
