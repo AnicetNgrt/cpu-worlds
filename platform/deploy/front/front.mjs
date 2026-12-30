@@ -27,7 +27,7 @@ async function start(r, p) {
   const shm = `/dev/shm/cpuw-${r}`;
   rmSync(shm, {recursive: true, force: true});
   mkdirSync(shm);
-  writeFileSync(`${RELEASES}/${r}/env`, `CPUW_PORT=${p}\nCPUW_SHM=${shm}\nCPUW_VERSION=${r}\nCPUW_LISTEN=${me}\n`);
+  writeFileSync(`${RELEASES}/${r}/env`, `CPUW_PORT=${p}\nCPUW_SHM=${shm}\nCPUW_VERSION=${r}\nCPUW_LISTEN=${me}\nCPUW_CACHE=${HOME}/cache\n`);
   if (!existsSync(HOME + '/workers') || !readFileSync(HOME + '/workers', 'utf8').trim()) writeFileSync(HOME + '/workers', me + '\n'); // without workers a front draws by itself
   run('sudo', 'systemctl', 'start', `cpuw-front@${r}`);
   for (let i = 0; i < 100; i++, await sleep(100)) try {
@@ -50,6 +50,8 @@ function change(r) {
   }
   const all = readdirSync(RELEASES).filter(x => x !== r && x !== before).sort((a, b) => statSync(`${RELEASES}/${b}`).mtimeMs - statSync(`${RELEASES}/${a}`).mtimeMs);
   for (const old of all.slice(KEEP - 2)) rmSync(`${RELEASES}/${old}`, {recursive: true, force: true});
+  mkdirSync(HOME + '/cache', {recursive: true});
+  run('find', HOME + '/cache', '-type', 'f', '-mtime', '+2', '-delete');
   const kept = new Set(readdirSync(RELEASES).map(x => 'cpuw-' + x));
   for (const f of readdirSync('/dev/shm')) if (/^cpuw-[0-9a-f]{10}$/.test(f) && !kept.has(f)) rmSync('/dev/shm/' + f, {recursive: true, force: true});
 }

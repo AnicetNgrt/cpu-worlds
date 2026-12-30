@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, rmSync, readdirSync, existsSync, cpSync, renameSync} from 'node:fs';
 import {browser, within} from './browser.mjs';
-import {HOME, SSH, run, on, copy} from './remote.mjs';
+import {HOME, SSH, run, on, copy, cache} from './remote.mjs';
 import {workers, equip} from '../pool/workers.mjs';
 
 const SOURCE = HOME + '/source', AREAS = ['engine', 'planets', 'platform'];
@@ -38,13 +38,20 @@ async function build(release) {
   for (const old of existsSync(HOME + '/out') ? readdirSync(HOME + '/out') : []) if (!history().slice(0, 6).includes(old)) rmSync(`${HOME}/out/${old}`, {recursive: true, force: true});
   const areas = AREAS.filter(a => existsSync(`${SOURCE}/${a}/build.sh`));
   record.areas = areas;
+  const alone = (name, folder, set, ...command) => // without network, and gone when this deployment is
+    run(260, 'sudo', 'systemd-run', '--quiet', '--collect', '--wait', '--pipe', '-p', 'User=user', '-p', 'BindsTo=cpuw-deployment.service', '-p', 'After=cpuw-deployment.service', '-p', 'PrivateNetwork=yes', '-p', 'RuntimeMaxSec=240', '-p', 'MemoryMax=24G',
+      '-p', `WorkingDirectory=${folder}`, '-E', 'HOME=/home/user', '-E', set, ...command).catch(e => { throw Error(`${name}: ${e.message}`); });
   await Promise.all(areas.map(area => {
     mkdirSync(`${out}/${area}`, {recursive: true});
-    return run(260, 'sudo', 'systemd-run', '--quiet', '--collect', '--wait', '--pipe', '-p', 'User=user', '-p', 'BindsTo=cpuw-deployment.service', '-p', 'After=cpuw-deployment.service', '-p', 'PrivateNetwork=yes', '-p', 'RuntimeMaxSec=240', '-p', 'MemoryMax=24G',
-      '-p', `WorkingDirectory=${SOURCE}/${area}`, '-E', 'CCACHE_DIR=/home/user/.cache/ccache', '-E', 'HOME=/home/user', 'sh', 'build.sh', `${out}/${area}`)
-      .catch(e => { throw Error(`${area}/build.sh: ${e.message}`); });
+    return alone(`${area}/build.sh`, `${SOURCE}/${area}`, 'CCACHE_DIR=/home/user/.cache/ccache', 'sh', 'build.sh', `${out}/${area}`);
   }));
   for (const f of ['platform/front', 'engine/engine']) if (!existsSync(`${out}/${f}`)) throw Error(`No ${f} was built`);
+  step('build');
+  mkdirSync(HOME + '/cache', {recursive: true});
+  await run(5, 'find', HOME + '/cache', '-type', 'f', '-mtime', '+1', '-delete'); // what is still needed is made again
+  writeFileSync(HOME + '/camera.json', JSON.stringify({planet: 0, time: 0, pos: [0, 0, 2e7], rot: [0, 0, 0, 1], fov_y: 1, world: 1}));
+  await alone('engine draw', out + '/engine', `CPUW_CACHE=${HOME}/cache`, out + '/engine/engine', 'draw', HOME + '/camera.json', '/tmp/cpuw-draw.png');
+  step('one picture without a front');
   return out;
 }
 
@@ -57,7 +64,7 @@ async function mark(out) {
 }
 const markOf = release => { try { return readFileSync(`${HOME}/out/${release}/mark`, 'utf8'); } catch { return ''; } };
 
-const send = (address, release, out) => out && copy(out + '/', address, `releases/${release}/`);
+const send = (address, release, out) => out && Promise.all([copy(out + '/', address, `releases/${release}/`), cache(address)]);
 const state = async address => JSON.parse(await front(address, 'state'));
 const change = async (address, release, port) => { await front(address, 'start', release, port); await front(address, 'switch', release); };
 
@@ -201,7 +208,6 @@ try {
     record.landed = await run(5, 'git', '-C', SOURCE, 'show', '-s', '--format=%cI', commit);
     const out = await build(release);
     rmSync(HOME + '/building', {force: true});
-    step('build');
     await goLive(release, out, true);
     if (record.result) process.exitCode = 0;
     else {
