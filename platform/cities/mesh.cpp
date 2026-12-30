@@ -3,6 +3,8 @@
 // and round things get as many sides as the error limit needs. Shells, groins and flares are cut with the Manifold library.
 // Usage: mesh RAW FOLDER NAME [error = 0.01]     error: share of a radius a flat side may be off, between 1 and 4 mm
 #include <manifold/manifold.h>
+#include "../../contracts/pattern.hpp"
+#include "../../contracts/room.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -37,18 +39,45 @@ static const char* const KIND[Kinds] = {"box", "cylinder", "oval", "loft", "curv
 static const char* const STUFF[] = {"lime", "sand", "dark metal", "rust", "white plaster", "leaf", "coated metal", "hull", "window", "rock", "bark", "paving", "skin", "copper", "ashlar", "ceramic", "timber", "cloth", "bronze", "plaster", "lamp", "shop window", "work window",
   "granite", "ochre plaster", "rose plaster", "pale plaster", "sage plaster", "brick", "concrete", "earth", "clay", "bone", "tuff", "plate", "stone slab", "skin", "skin", "wool", "indigo", "saffron", "olive", "hair", "cast stone", "sinter", "sheet", "sheet", "sheet", "sheet", "sheet",
   "quarry stone", "wall", "wall", "roof tile", "roof slate", "lava stone", "ash brick", "slag", "young lava", "cast basalt", "pale sinter", "envelope"};
-// Rows of stones, bricks, boards or plates: length along the row, height, how uneven, shift from row to row, joint, depth of the joint, how much the stones differ, brightness of the joint. up: rows stand upright.
-struct Courses { std::vector<int> stuff; double size[2], uneven, shift, joint, depth, vary, dark; bool up = false; };
-static const Courses COURSES[] = {{{28, 56}, {.25, .077}, .035, .5, .011, .004, .4, 1.25}, {{14}, {.95, .42}, .14, .5, .008, .006, .3, .55}, {{23}, {.62, .31}, .42, .5, .018, .014, .4, .5}, {{50}, {.52, .26}, .35, .5, .012, .012, .3, .5}, {{51, 52, 0, 1, 29}, {3.1, .16}, .12, .37, .004, .002, .1, .7},
-  {{35, 11}, {.86, .62}, .55, .5, .007, .002, .3, .75}, {{10, 16}, {2.7, .142}, .16, .41, .004, .004, .4, .35, true}, {{15, 53, 54}, {.24, .12}, 0, .5, .004, .003, .35, .5}, {{34}, {1.9, 1.1}, 0, .5, .006, .003, .25, .5}, {{2, 6, 7}, {1.5, .9}, 0, 0, .007, .002, .1, .55}, {{43, 59}, {17, 6.2}, .22, .37, .05, .05, .18, .6}};
-static const Courses* courses_of(int stuff) { for (const Courses& c : COURSES) if (std::find(c.stuff.begin(), c.stuff.end(), stuff) != c.stuff.end()) return &c; return nullptr; }
+// Patterns of the old materials, with the old numbers: stones, joints, and layers of grain {length, height, octaves, colour, relief}. See contracts/pattern.hpp.
+// joint: the joint's own colour, mixed with that of the wall by `own`: 1 takes nothing from the wall. upright: rows stand on end, like boards. washed: a coat of paint hides most of the differences.
+struct Rows { vector<int> stuff; cw::pattern::Pattern p; float own = 1; bool upright = false, washed = false; };
+static cw::pattern::Pattern stones(float w, float h, float uneven, float shift, float joint, float depth, float round, std::array<float, 3> colour, float vary, float warm, vector<cw::pattern::Layer> layer) {
+  cw::pattern::Pattern p; p.size[0] = w; p.size[1] = h; p.uneven = uneven; p.shift = shift; p.joint = joint; p.depth = depth; p.round = round; std::copy(colour.begin(), colour.end(), p.joint_colour); p.vary = vary; p.warm = warm; for (auto& l : layer) p.layer[p.layers++] = l; return p; }
+template <class F> static cw::pattern::Pattern with(cw::pattern::Pattern p, F f) { f(p); return p; }
+static const vector<Rows>& patterns() {
+  static const vector<Rows> all = [] { vector<Rows> r; auto also = [](cw::pattern::Pattern p, float odd, float bright, float tilt, float wobble) { p.odd[0] = odd; p.odd[1] = bright; p.tilt = tilt; p.wobble = wobble; return p; };
+    r.push_back({{28, 56}, also(stones(.25f, .077f, .035f, .5f, .011f, .0065f, .004f, {.285f, .262f, .225f}, .34f, .10f, {{{.05f, .05f}, 4, .5f, 0}, {{1.4f, 1.4f}, 3, .3f, 0}, {{.012f, .012f}, 2, 0, .0007f}}), .10f, .5f, .016f, .002f), .8f, false, true});
+    r.push_back({{14}, also(stones(.95f, .42f, .14f, .5f, .008f, .006f, .006f, {.30f, .28f, .24f}, .34f, .11f, {{{.22f, .22f}, 5, .5f, 0}, {{.4f, .4f}, 3, 0, .0025f}, {{.55f, .34f}, 1, .14f, 0}, {{.42f, 9}, 1, .16f, 0}, {{.012f, .012f}, 2, 0, .0016f}}), 0, 1, .004f, .0015f), .6f});
+    r.push_back({{23, 50, 55}, also(stones(.62f, .31f, .42f, .5f, .018f, .016f, .022f, {.30f, .28f, .24f}, .36f, .11f, {{{.24f, .24f}, 4, .5f, .030f}, {{.05f, .05f}, 1, .45f, 0}, {{.005f, .005f}, 1, .5f, .0012f}, {{.42f, 9}, 1, .16f, 0}}), 0, 1, .03f, .009f), .6f});
+    r.push_back({{51, 52, 0, 1, 9, 29}, stones(3.1f, .16f, .12f, .37f, .003f, .0016f, .003f, {.24f, .23f, .21f}, .09f, 0, {{{1.3f, 1.3f}, 6, .30f, .003f}, {{.55f, .0045f}, 1, .16f, .0011f}, {{1.4f, .021f}, 1, .13f, .0009f}, {{.42f, 9}, 1, .16f, 0}}), .4f});
+    r.push_back({{35, 11}, also(stones(.86f, .62f, .55f, .5f, .007f, .003f, .005f, {.19f, .155f, .10f}, .42f, .13f, {{{1.3f, .9f}, 2, .22f, 0}, {{.045f, .045f}, 1, .10f, .0004f}, {{.011f, .011f}, 2, .30f, .0004f}}), 0, 1, .0036f, .001f)});
+    r.push_back({{10, 16}, also(stones(2.7f, .142f, .16f, .41f, .0036f, .010f, .002f, {.05f, .035f, .025f}, .30f, .06f, {{{.55f, .0045f}, 1, 1.1f, .0016f}, {{1.4f, .021f}, 1, .9f, .0013f}, {{.5f, .5f}, 3, .25f, 0}}), 0, 1, .02f, 0), .8f, true});
+    r.push_back({{15}, also(stones(.24f, .12f, 0, .5f, .004f, .0022f, .0022f, {.30f, .285f, .25f}, .34f, .20f, {{{.05f, .05f}, 3, .35f, .0004f}}), 0, 1, .012f, 0)});
+    r.push_back({{53}, also(stones(.22f, .33f, 0, .5f, .012f, .012f, .010f, {.09f, .06f, .045f}, .30f, .16f, {{{.11f, .11f}, 3, .3f, .001f}, {{2.6f, 3.7f}, 2, .3f, 0}}), 0, 1, .05f, 0), .8f});
+    r.push_back({{54}, also(stones(.42f, .27f, .10f, .5f, .010f, .010f, .005f, {.07f, .07f, .07f}, .42f, .16f, {{{.11f, .11f}, 3, .3f, .001f}, {{2.6f, 3.7f}, 2, .3f, 0}}), 0, 1, .05f, 0), .8f});
+    r.push_back({{34}, also(stones(1.9f, .96f, 0, .5f, .005f, .0045f, .0035f, {.12f, .115f, .10f}, .13f, .05f, {{{.7f, 1.7f}, 4, .22f, 0}, {{.95f, .5f}, 1, 0, .008f}, {{.06f, .05f}, 3, .2f, .0004f}}), .055f, .7f, .006f, 0), .7f});
+    r.push_back({{2, 6, 7}, stones(1.5f, .9f, 0, 0, .007f, .004f, .004f, {.05f, .05f, .05f}, .12f, 0, {{{.7f, .7f}, 4, .12f, 0}, {{.9f, .6f}, 1, 0, .003f}}), .6f});
+    r.push_back({{43, 44, 59}, also(stones(2.4f, 1.2f, .05f, .5f, .008f, .006f, .008f, {.2f, .18f, .16f}, .16f, .04f, {{{13, 9}, 6, .42f, 0}, {{.5f, .5f}, 4, 0, .010f}, {{.9f, 38}, 1, .3f, 0}, {{.22f, 17}, 1, .2f, 0}}), 0, 1, .005f, 0), .6f});
+    const auto plaster = [](float cloud) { return stones(0, 0, 0, 0, 0, 0, .002f, {}, 0, 0, {{{1.9f, 1.9f}, 6, cloud, 0}, {{.09f, 1.3f}, 1, .05f, 0}, {{.7f, .7f}, 3, 0, .004f}, {{.4f, .016f}, 1, 0, .0005f}, {{.42f, 9}, 1, .14f, 0}, {{.008f, .008f}, 2, .18f, .0009f}}); };
+    r.push_back({{4, 19, 24, 25, 26, 27}, plaster(.20f)});
+    r.push_back({{30, 31, 32, 33}, also(stones(2.05f, .115f, .16f, .5f, 0, .0035f, .012f, {}, .15f, .16f, {{{2.7f, 2.7f}, 6, .26f, 0}, {{1.1f, 1.1f}, 3, 0, .010f}, {{.02f, .02f}, 3, .24f, .0022f}, {{.42f, 9}, 1, .16f, 0}}), 0, 1, .02f, 0)});
+    r.push_back({{3, 13, 18}, stones(0, 0, 0, 0, 0, 0, .002f, {}, 0, 0, {{{.8f, .8f}, 6, .4f, .0008f}, {{.05f, 2.2f}, 1, .15f, 0}})});
+    r.push_back({{17, 38, 39, 40, 41}, stones(0, 0, 0, 0, 0, 0, .002f, {}, 0, 0, {{{.12f, .12f}, 4, .3f, 0}, {{1.1f, 1.8f}, 3, .4f, 0}})});
+    r.push_back({{45, 46, 47, 48, 49}, with(stones(.836f, 2.35f, 0, 0, .004f, .001f, .002f, {.12f, .11f, .10f}, .16f, .04f, {{{.7f, 1.9f}, 5, .24f, 0}, {{.6f, .6f}, 2, 0, .003f}}), [](auto& p) { p.wave[0] = .076f; p.wave[1] = .018f; }), .6f});
+    return r; }();
+  return all; }
+static const Rows* rows_of(int stuff) { for (const Rows& r : patterns()) if (std::find(r.stuff.begin(), r.stuff.end(), stuff) != r.stuff.end()) return &r; return nullptr; }
 
 struct Look { float colour[3], rough, metal, evening[3], late[3]; int32_t seen; };
-struct Solid { int32_t kind, mat; V c, u, v, w, h; double k[8]; Look look; };
-struct Child { int32_t to; M m; };
-struct Shape { int32_t part; double count; vector<Solid> solid; vector<Child> child; double scale = 0; };
+struct Solid { int32_t kind, mat, stuff; V c, u, v, w, h; double k[8]; Look look; };
+struct Child { int32_t to; M m; size_t tone = 0; };
+struct Shape { int32_t part; uint32_t stuffs; double count; vector<Solid> solid; vector<Child> child; double scale = 0; };
 struct Lamp { float at[3], power[3], size, aim[3], edge, full; };
-struct Pane { M m; Look look; };                                                                     // one window as it stands in the town
+struct Tone { float colour[3]; };                                                                     // of one stuff in one copy of a shape
+struct Bar { float x0, x1, y0, y1; };
+struct Pane { V mid, right, up, out, frame_mid; double half[2], thick; int32_t room, frame, frame_mat; float at[2], scale[2], curtain[2], cloth[3], through; uint8_t change[6][4]; int32_t changes; Look look; };      // one sheet of glass, as in dump.cpp
+struct Room { double w, h, d; struct Light { V at; double r, flux; V tint; int32_t group; }; vector<Light> light; vector<Solid> solid; };
 
 // ---- one solid as a closed mesh in its own unit box. Corners: position in the unit box, normal in the unit box (a gradient: it still has to be scaled)
 struct Tri { V p[3], n[3]; };
@@ -238,31 +267,43 @@ static void tidy(vector<std::pair<int, Look*>>& all) {
 
 // ---- glTF
 struct Glb {
-  std::string bin, views, accessors, meshes, nodes, materials, lights; int view = 0, accessor = 0, mesh = 0, node = 0, light = 0, material = 0; std::map<std::array<int, 12>, int> known; vector<int> top; size_t stored = 0, drawn = 0, shared = 0;
+  std::string bin, views, accessors, meshes, nodes, materials, lights; int view = 0, accessor = 0, mesh = 0, node = 0, light = 0, material = 0; std::map<std::array<int, 12>, int> known; struct Kept { Look look; int mat, rows; }; vector<Kept> kept; std::string extras; vector<int> top; size_t stored = 0, drawn = 0, shared = 0;
   static void join(std::string& to, const std::string& s) { if (!to.empty()) to += ','; to += s; }
   static std::string num(double v) { char b[32]; snprintf(b, sizeof b, "%.9g", v); return b; }
   static std::string list(const vector<double>& v) { std::string s = "["; for (size_t i = 0; i < v.size(); i++) s += (i ? "," : "") + num(v[i]); return s + "]"; }
   // Colours are rounded to steps too small to see, so that one kind of wall is one material and not a thousand.
-  int material_of(const Look& l, int mat, const float* glow, bool lamp_body, bool rows = false) {
+  int material_of(const Look& l, int mat, const float* glow, bool lamp_body, int rows = 0) {      // rows: 0 plain, 1 grain only, 2 with stones
     std::array<int, 12> k{}; for (int i = 0; i < 3; i++) k[i] = int(std::lround(std::sqrt(std::clamp(l.colour[i], 0.f, 1.f)) * 128)); k[3] = int(std::lround(l.rough * 16)); k[4] = int(std::lround(l.metal * 8)); double most = glow ? std::max({glow[0], glow[1], glow[2]}) : 0; if (most > .5) { k[5] = 1 + int(std::lround(std::log(most) * 5)); for (int i = 0; i < 3; i++) k[6 + i] = int(std::lround(glow[i] / most * 16)); } k[9] = mat; k[10] = lamp_body; k[11] = rows;
-    auto [q, fresh] = known.insert({k, material}); if (!fresh) return q->second;
+    auto [q, fresh] = known.insert({k, material}); if (!fresh) return q->second; kept.push_back({l, mat, rows});
     std::string s = "{\"name\":\"" + std::string(mat >= 0 && mat < int(std::size(STUFF)) ? STUFF[mat] : "other") + "\",\"pbrMetallicRoughness\":{\"baseColorFactor\":" + list({k[0] * k[0] / 16384., k[1] * k[1] / 16384., k[2] * k[2] / 16384., 1}) + ",\"roughnessFactor\":" + num(std::clamp(k[3] / 16., .03, 1.)) + ",\"metallicFactor\":" + num(k[4] / 8.) + "}";
     if (k[5]) s += ",\"emissiveFactor\":" + list({k[6] / 16., k[7] / 16., k[8] / 16.}) + ",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":" + num(std::exp((k[5] - 1) / 5.)) + "}}"; if (lamp_body) s += ",\"extras\":{\"light_in_lamps\":true}";
-    if (rows) { const Courses& c = *courses_of(mat); s += ",\"extras\":{\"courses\":{\"size\":" + list({c.size[0], c.size[1]}) + ",\"uneven\":" + num(c.uneven) + ",\"shift\":" + num(c.shift) + ",\"joint\":" + num(c.joint) + ",\"depth\":" + num(c.depth) + ",\"vary\":" + num(c.vary) + ",\"joint_shade\":" + num(c.dark) + "}}"; }
+    if (rows) { const Rows& r = *rows_of(mat); cw::pattern::Pattern p = r.p; const double base[3] = {k[0] * k[0] / 16384., k[1] * k[1] / 16384., k[2] * k[2] / 16384.}; const bool washed = r.washed && base[0] < 2 * base[2]; uint32_t seed = 7; for (int q : k) seed = seed * 31 + uint32_t(q);
+      std::string e = "\"seed\":" + std::to_string(seed % 9973); auto one = [&](const char* n, double v, double usual) { if (v != usual) e += ",\"" + std::string(n) + "\":" + num(v); };
+      if (rows == 2) { e += ",\"size\":" + list({p.size[0], p.size[1]}); one("uneven", p.uneven, 0); one("shift", p.shift, 0); one("joint", p.joint, 0); one("depth", p.depth, 0); one("round", p.round, .002f); one("wobble", p.wobble, 0); one("vary", p.vary * (washed ? .3 : 1), 0); one("warm", washed ? 0 : p.warm, 0); one("tilt", p.tilt, 0); if (p.odd[0] > 0) e += ",\"odd\":" + list({p.odd[0], washed ? .93 : p.odd[1]});
+        if (p.joint > 0) { vector<double> j; for (int c = 0; c < 3; c++) j.push_back(washed ? base[c] * .86 : r.own * p.joint_colour[c] + (1 - r.own) * base[c]); if (r.own < 1) for (double& c : j) c *= .85; e += ",\"joint_colour\":" + list(j); }
+        if (p.wave[0] > 0) e += ",\"wave\":" + list({p.wave[0], p.wave[1]}); }
+      std::string layers; for (int i = 0; i < p.layers; i++) { const auto& l = p.layer[i]; join(layers, list({l.size[0], l.size[1], double(l.octaves), l.colour * (washed ? .5 : 1), l.relief})); } if (!layers.empty()) e += ",\"layers\":[" + layers + "]"; s += ",\"extras\":{\"pattern\":{" + e + "}}"; }
     join(materials, s + "}"); return material++;
   }
   int add_view(const void* p, size_t n) { while (bin.size() % 4) bin += '\0'; join(views, "{\"buffer\":0,\"byteOffset\":" + std::to_string(bin.size()) + ",\"byteLength\":" + std::to_string(n) + "}"); bin.append(static_cast<const char*>(p), n); return view++; }
   struct Out { vector<float> at, normal, along; vector<uint32_t> index; std::map<std::array<float, 8>, uint32_t> known; bool rows = false; };
   static void corner(Out& o, V p, V n, double a = 0, double b = 0) { std::array<float, 8> k{float(p.x), float(p.y), float(p.z), float(n.x), float(n.y), float(n.z), float(a), float(b)}; for (float& e : k) if (e == 0) e = 0; auto [q, fresh] = o.known.insert({k, uint32_t(o.at.size() / 3)}); if (fresh) for (int i = 0; i < 3; i++) o.at.push_back(k[i]), o.normal.push_back(k[3 + i]); if (fresh && o.rows) o.along.push_back(k[6]), o.along.push_back(k[7]); o.index.push_back(q->second); }
-  int add_mesh(std::map<int, Out>& by, size_t& triangles) {
+  // Keys of `by`: material * 128 + stuff + 1, so that every part of a mesh is of one stuff and can take another colour in another copy.
+  static int key_of(int material, int stuff) { return material * 128 + stuff + 1; }
+  int add_mesh(std::map<int, Out>& by, size_t& triangles, vector<int>* prims = nullptr) {
     std::string prim; triangles = 0; for (auto& [m, o] : by) { if (o.index.empty()) continue; double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30}; for (size_t i = 0; i < o.at.size(); i++) lo[i % 3] = std::min(lo[i % 3], double(o.at[i])), hi[i % 3] = std::max(hi[i % 3], double(o.at[i]));
       const std::string n = std::to_string(o.at.size() / 3); join(accessors, "{\"bufferView\":" + std::to_string(add_view(o.at.data(), o.at.size() * 4)) + ",\"componentType\":5126,\"count\":" + n + ",\"type\":\"VEC3\",\"min\":" + list({lo[0], lo[1], lo[2]}) + ",\"max\":" + list({hi[0], hi[1], hi[2]}) + "}"); join(accessors, "{\"bufferView\":" + std::to_string(add_view(o.normal.data(), o.normal.size() * 4)) + ",\"componentType\":5126,\"count\":" + n + ",\"type\":\"VEC3\"}");
       if (o.at.size() / 3 < 65536) { vector<uint16_t> small(o.index.begin(), o.index.end()); add_view(small.data(), small.size() * 2); } else add_view(o.index.data(), o.index.size() * 4);
       join(accessors, "{\"bufferView\":" + std::to_string(view - 1) + ",\"componentType\":" + (o.at.size() / 3 < 65536 ? "5123" : "5125") + ",\"count\":" + std::to_string(o.index.size()) + ",\"type\":\"SCALAR\"}");
-      join(prim, "{\"attributes\":{\"POSITION\":" + std::to_string(accessor) + ",\"NORMAL\":" + std::to_string(accessor + 1) + (o.rows ? ",\"TEXCOORD_0\":" + std::to_string(accessor + 3) : "") + "},\"indices\":" + std::to_string(accessor + 2) + ",\"material\":" + std::to_string(m) + "}"); accessor += 3; if (o.rows) { join(accessors, "{\"bufferView\":" + std::to_string(add_view(o.along.data(), o.along.size() * 4)) + ",\"componentType\":5126,\"count\":" + n + ",\"type\":\"VEC2\"}"); accessor++; } triangles += o.index.size() / 3; }
+      if (prims) prims->push_back(m); join(prim, "{\"attributes\":{\"POSITION\":" + std::to_string(accessor) + ",\"NORMAL\":" + std::to_string(accessor + 1) + (o.rows ? ",\"TEXCOORD_0\":" + std::to_string(accessor + 3) : "") + "},\"indices\":" + std::to_string(accessor + 2) + ",\"material\":" + std::to_string(m / 128) + "}"); accessor += 3; if (o.rows) { join(accessors, "{\"bufferView\":" + std::to_string(add_view(o.along.data(), o.along.size() * 4)) + ",\"componentType\":5126,\"count\":" + n + ",\"type\":\"VEC2\"}"); accessor++; } triangles += o.index.size() / 3; }
     if (prim.empty()) return -1; join(meshes, "{\"primitives\":[" + prim + "]}"); stored += triangles; return mesh++;
   }
   int add_node(const std::string& s) { join(nodes, "{" + s + "}"); return node++; }
+  // The same mesh in the colours of another copy: one material for each of its parts, or nothing if they are the first copy's.
+  std::string recolour(const vector<int>& prims, const Tone* mine, const Tone* first) {
+    bool other = false; vector<double> to; for (int p : prims) { int m = p / 128; const int stuff = p % 128 - 1; if (stuff >= 0 && mine != first) { Kept k = kept[size_t(m)]; double far = 0; for (int c = 0; c < 3; c++) { const double a = mine[stuff].colour[c], b = first[stuff].colour[c]; if (!(a > 0 && b > 0)) { far = 0; break; } far = std::max(far, std::fabs(std::sqrt(a) - std::sqrt(b))); const double v = std::round(std::sqrt(std::clamp(k.look.colour[c] * a / b, .01, .9)) * 48) / 48; k.look.colour[c] = float(v * v); }
+        if (far > .03) { m = material_of(k.look, k.mat, nullptr, false, k.rows); other = true; } } to.push_back(m); }
+    return other ? ",\"extras\":{\"materials\":" + list(to) + "}" : ""; }
   static std::string matrix(const M& m) { return "\"matrix\":" + list({m.u.x, m.u.y, m.u.z, 0, m.v.x, m.v.y, m.v.z, 0, m.w.x, m.w.y, m.w.z, 0, m.t.x, m.t.y, m.t.z, 1}); }
   void lamp(V p, V aim, const float* power, double edge, double full) {
     double most = std::max({power[0], power[1], power[2]}); if (!(most > 0)) return; const bool spot = edge > -.99 && len(aim) > 0; std::string s = "{\"type\":\"" + std::string(spot ? "spot" : "point") + "\",\"color\":" + list({power[0] / most, power[1] / most, power[2] / most}) + ",\"intensity\":" + num(most * 250);
@@ -272,45 +313,57 @@ struct Glb {
   size_t write(const std::string& path) {
     while (bin.size() % 4) bin += '\0'; std::string roots; for (int i : top) join(roots, std::to_string(i));
     std::string j = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"cpu-worlds cities\"},\"extensionsUsed\":[\"KHR_lights_punctual\",\"KHR_materials_emissive_strength\"],\"scene\":0,\"scenes\":[{\"nodes\":[" + roots + "]}],\"nodes\":[" + nodes + "],\"meshes\":[" + meshes + "],\"materials\":[" + materials + "],\"accessors\":[" + accessors + "],\"bufferViews\":[" + views + "],\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}]";
-    if (light) j += ",\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[" + lights + "]}}"; j += "}"; while (j.size() % 4) j += ' ';
+    if (!extras.empty()) j += ",\"extras\":{" + extras + "}"; if (light) j += ",\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[" + lights + "]}}"; j += "}"; while (j.size() % 4) j += ' ';
     FILE* f = fopen(path.c_str(), "wb"); if (!f) throw std::runtime_error("cannot write " + path); auto u = [&](uint32_t v) { fwrite(&v, 4, 1, f); }; if (28 + j.size() + bin.size() > 0xffffffffu) throw std::runtime_error(path + ": over 4 GB"); fwrite("glTF", 4, 1, f); u(2); u(uint32_t(28 + j.size() + bin.size())); u(uint32_t(j.size())); fwrite("JSON", 4, 1, f); fwrite(j.data(), 1, j.size(), f); u(uint32_t(bin.size())); fwrite("BIN\0", 4, 1, f); fwrite(bin.data(), 1, bin.size(), f); if (fclose(f)) throw std::runtime_error("cannot write " + path); return 28 + j.size() + bin.size();
   }
 };
 
+// 2: stones and grain, on solids larger than one stone. 1: only grain. 0: nothing, on the smallest things and on bent ones.
+// Patterns lie in metres along the surface as in the old game: level on walls, along the longer side on floors.
+static int rows_on(const Solid& s, double scale) {
+  const Rows* c = rows_of(s.mat); if (!c || s.kind == Tube || s.kind == Oval || s.kind == Curve) return 0; double half[3] = {s.h.x * scale, s.h.y * scale, s.h.z * scale}; std::sort(half, half + 3); if (half[1] <= .02) return 0;
+  return c->p.size[0] > 0 && half[1] * 2 > 1.3 * c->p.size[1] && half[2] * 2 > .7 * c->p.size[0] ? 2 : 1;
+}
 // Turns solids into triangles of an object and keeps count.
 struct Count {
   double worst[Kinds] = {}; size_t kind[Kinds] = {}; std::map<std::string, size_t> failed;
   void join(const Count& o) { for (int i = 0; i < Kinds; i++) worst[i] = std::max(worst[i], o.worst[i]), kind[i] += o.kind[i]; for (auto& [w, n] : o.failed) failed[w] += n; }
-  void add(Glb& g, std::map<int, Glb::Out>& by, const Solid& s, double scale, V move) {
+  // flat: patterns may lie on it. Not on shapes that are stored once and stretched.
+  void add(Glb& g, std::map<int, Glb::Out>& by, const Solid& s, double scale, V move, bool flat = true) {
     Mesh m; try { m = mesh_of(s, scale); } catch (const std::exception& e) { failed[e.what()]++; return; } if (m.empty()) { failed["empty " + std::string(KIND[s.kind])]++; return; }
     worst[s.kind] = std::max(worst[s.kind], off(s, m, scale)); kind[s.kind]++;
-    // Rows show only on solids that are larger than one stone, and lie in metres along the surface as in the old game: level on walls, along the longer side on floors.
-    const Courses* c = courses_of(s.mat); double half[3] = {s.h.x * scale, s.h.y * scale, s.h.z * scale}; std::sort(half, half + 3); const bool rows = c && s.kind != Tube && s.kind != Oval && half[1] * 2 > 1.3 * c->size[1] && half[2] * 2 > .7 * c->size[0];
-    const int id = g.material_of(s.look, s.mat, s.look.evening, s.mat == 20, rows); Glb::Out& o = by[id]; o.rows = rows; const V longer = s.h.x * std::hypot(s.u.x, s.u.z) > s.h.z * std::hypot(s.w.x, s.w.z) ? s.u : s.w, level = unit({longer.x, 0, longer.z});
+    const Rows* c = rows_of(s.mat); const int rows = flat ? rows_on(s, scale) : 0;
+    const int id = g.material_of(s.look, s.mat, s.look.evening, s.mat == 20, rows); Glb::Out& o = by[Glb::key_of(id, s.stuff)]; o.rows = rows; const V longer = s.h.x * std::hypot(s.u.x, s.u.z) > s.h.z * std::hypot(s.w.x, s.w.z) ? s.u : s.w, level = unit({longer.x, 0, longer.z});
     const M place{s.u * s.h.x, s.v * s.h.y, s.w * s.h.z, s.c - move}, turn{s.u * (1 / s.h.x), s.v * (1 / s.h.y), s.w * (1 / s.h.z), {}}; const bool swap = det(place) < 0;
     for (Tri& t : m) { int k[3] = {0, swap ? 2 : 1, swap ? 1 : 2}; V p[3], N[3]; for (int i = 0; i < 3; i++) p[i] = at(place, t.p[k[i]]), N[i] = unit(dir(turn, t.n[k[i]])); const V face = cross(p[1] - p[0], p[2] - p[0]); for (V& n : N) if (!(dot(n, face) > 0)) n = unit(face); std::array<float, 3> r[3]; for (int i = 0; i < 3; i++) r[i] = {float(p[i].x), float(p[i].y), float(p[i].z)}; if (r[0] == r[1] || r[1] == r[2] || r[0] == r[2]) continue; 
       double a[3] = {}, b[3] = {}; if (rows) {
         const V n = unit(face), top = std::fabs(n.y) > .7 ? cross(level, V{0, 1, 0}) : V{0, 1, 0}, x = unit(cross(top, n)), y = cross(n, x); for (int i = 0; i < 3; i++) { const V q = p[i] + move; a[i] = dot(q, x) * scale; b[i] = dot(q, y) * scale; }
         if (s.kind == Cylinder && std::fabs(t.n[0].y) < .5) for (int i = 0; i < 3; i++) { const V q = t.p[k[i]]; double turn = std::atan2(q.z, q.x); if (i) turn += 2 * M_PI * std::round((a[0] / (s.h.x * scale) - turn) / (2 * M_PI)); a[i] = turn * s.h.x * scale; b[i] = q.y * s.h.y * scale; }
-        if (c->up && std::fabs(n.y) <= .7) for (int i = 0; i < 3; i++) std::swap(a[i], b[i]); }
+        if (c->upright && std::fabs(n.y) <= .7) for (int i = 0; i < 3; i++) std::swap(a[i], b[i]); }
       for (int i = 0; i < 3; i++) Glb::corner(o, p[i], N[i], a[i], b[i]); }
   }
 };
 
 int main(int argc, char** arg) try {
   if (argc < 4) return fprintf(stderr, "usage: mesh RAW FOLDER NAME [error]\n"), 2; if (argc > 4) share = atof(arg[4]);
-  FILE* f = fopen(arg[1], "rb"); if (!f) throw std::runtime_error("cannot read " + std::string(arg[1])); auto get = [&](auto& v) { if (fread(&v, sizeof v, 1, f) != 1) throw std::runtime_error("the raw file ends early"); }; char magic[8]; get(magic); if (memcmp(magic, "CITYRAW2", 8)) throw std::runtime_error("not a raw city of this version");
+  FILE* f = fopen(arg[1], "rb"); if (!f) throw std::runtime_error("cannot read " + std::string(arg[1])); auto get = [&](auto& v) { if (fread(&v, sizeof v, 1, f) != 1) throw std::runtime_error("the raw file ends early"); }; char magic[8]; get(magic); if (memcmp(magic, "CITYRAW3", 8)) throw std::runtime_error("not a raw city of this version");
   V frame[4]; for (V& v : frame) get(v); uint32_t n; get(n); vector<Shape> shape(n);
-  for (Shape& s : shape) { uint32_t a, b; get(s.part); get(a); get(b); get(s.count); s.solid.resize(a); s.child.resize(b); for (Solid& q : s.solid) { get(q.kind); get(q.mat); get(q.c); get(q.u); get(q.v); get(q.w); get(q.h); get(q.k); get(q.look); } for (Child& c : s.child) { get(c.to); get(c.m.t); get(c.m.u); get(c.m.v); get(c.m.w); } }
-  vector<Pane> pane; get(n); pane.resize(n); for (Pane& p : pane) { get(p.m.t); get(p.m.u); get(p.m.v); get(p.m.w); get(p.look); } vector<Lamp> lamp; get(n); lamp.resize(n); for (Lamp& l : lamp) { get(l.at); get(l.power); get(l.size); get(l.aim); get(l.edge); get(l.full); } fclose(f);
+  auto get_solid = [&](Solid& q) { get(q.kind); get(q.mat); get(q.stuff); get(q.c); get(q.u); get(q.v); get(q.w); get(q.h); get(q.k); get(q.look); }; auto many = [&](auto& v) { uint32_t n; get(n); v.resize(n); };
+  for (Shape& s : shape) { uint32_t a, b; get(s.part); get(a); get(b); get(s.stuffs); get(s.count); s.solid.resize(a); s.child.resize(b); for (Solid& q : s.solid) get_solid(q); for (Child& c : s.child) { get(c.to); get(c.m.t); get(c.m.u); get(c.m.v); get(c.m.w); } }
+  uint64_t tones; get(tones); vector<Tone> tone(tones); for (Tone& t : tone) get(t); for (Child& c : shape[0].child) { uint64_t t; get(t); c.tone = t; }
+  vector<vector<Bar>> bars; many(bars); for (auto& l : bars) { many(l); for (Bar& e : l) get(e); } vector<Pane> pane; many(pane); for (Pane& p : pane) get(p);
+  vector<Room> room; many(room); for (Room& r : room) { get(r.w); get(r.h); get(r.d); many(r.light); for (auto& l : r.light) { get(l.at); get(l.r); get(l.flux); get(l.tint); get(l.group); } many(r.solid); for (Solid& q : r.solid) get_solid(q); }
+  vector<Lamp> lamp; many(lamp); for (Lamp& l : lamp) { get(l.at); get(l.power); get(l.size); get(l.aim); get(l.edge); get(l.full); } fclose(f);
+  // Where the colours of each shape's first copy lie: its materials have those.
+  vector<size_t> origin(shape.size(), size_t(-1)); { std::function<void(int, size_t&)> pass = [&](int i, size_t& at) { if (origin[i] == size_t(-1)) origin[i] = at; at += shape[i].stuffs; for (Child& c : shape[i].child) pass(c.to, at); }; for (Child& c : shape[0].child) { size_t at = c.tone; pass(c.to, at); } }
 
-  { vector<std::pair<int, Look*>> all; for (Shape& q : shape) for (Solid& o : q.solid) all.push_back({o.mat, &o.look}); for (Pane& p : pane) all.push_back({8, &p.look}); tidy(all); }
+  { vector<std::pair<int, Look*>> all; for (Shape& q : shape) for (Solid& o : q.solid) all.push_back({o.mat, &o.look}); for (Pane& p : pane) all.push_back({8, &p.look}); tidy(all); all.clear(); for (Room& r : room) for (Solid& o : r.solid) all.push_back({o.mat, &o.look}); tidy(all); }
 
   // The city is cut into squares of 256 m. Each is an object with its own middle: the middle of the square, at the level where most of its paving lies.
   const double SIDE = 256; auto paved = [](const Solid& s) { return s.mat == 35 || s.mat == 11; }; auto median = [](vector<double>& v) { if (v.empty()) return 0.; std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
   V lo{1e30, 1e30, 1e30}, hi{-1e30, -1e30, -1e30}; vector<double> level; auto grow = [&](V p) { lo = {std::min(lo.x, p.x), 0, std::min(lo.z, p.z)}; hi = {std::max(hi.x, p.x), 0, std::max(hi.z, p.z)}; };
   for (Solid& s : shape[0].solid) { grow(s.c); if (paved(s)) level.push_back(s.c.y); } for (Child& c : shape[0].child) { grow(c.m.t); if (level.empty()) level.push_back(c.m.t.y); } if (level.empty()) for (Solid& s : shape[0].solid) level.push_back(s.c.y); const V middle{(lo.x + hi.x) / 2, median(level), (lo.z + hi.z) / 2};
-  struct Cell { vector<const Solid*> solid; vector<const Child*> child; vector<const Lamp*> lamp; vector<std::pair<const Pane*, bool>> pane; }; std::map<std::array<int, 2>, Cell> cells; auto cell = [&](V p) -> Cell& { return cells[{int(std::floor((p.x - middle.x) / SIDE + .5)), int(std::floor((p.z - middle.z) / SIDE + .5))}]; };
+  struct Cell { vector<const Solid*> solid; vector<const Child*> child; vector<const Lamp*> lamp; vector<std::pair<const Pane*, bool>> pane; vector<cw::room::Window> window; }; std::map<std::array<int, 2>, Cell> cells; auto cell = [&](V p) -> Cell& { return cells[{int(std::floor((p.x - middle.x) / SIDE + .5)), int(std::floor((p.z - middle.z) / SIDE + .5))}]; };
   for (Solid& s : shape[0].solid) cell(s.c).solid.push_back(&s); for (Child& c : shape[0].child) cell(c.m.t).child.push_back(&c); for (Lamp& l : lamp) cell({l.at[0], l.at[1], l.at[2]}).lamp.push_back(&l);
 
   // The largest size at which each shape stands anywhere decides how finely it is rounded.
@@ -319,13 +372,23 @@ int main(int argc, char** arg) try {
 
   // Windows: one box for each kind of light, placed as often as needed. Those that go dark before morning are objects of their own, because hours belong to a placement.
   const double off_at[3] = {22.5, 23.75, 25.25}; const Mesh unit_box = box(); size_t lit = 0, all_night = 0, dark = 0; double window_lumens = 0; auto bright = [](const float* q) { return .2126 * q[0] + .7152 * q[1] + .0722 * q[2]; };
-  auto put_pane = [&](Glb& o, std::map<int, int>& known, const Pane& p, bool on, V from) {
-    const int m = o.material_of(p.look, 8, on ? p.look.evening : nullptr, false); auto q = known.find(m); if (q == known.end()) { std::map<int, Glb::Out> by; for (const Tri& t : unit_box) for (int i = 0; i < 3; i++) Glb::corner(by[m], t.p[i], t.n[i]); size_t t; q = known.insert({m, o.add_mesh(by, t)}).first; }
-    M k = p.m; k.t = k.t - from; if (det(k) < 0) k.w = k.w * -1; o.drawn += 12; o.shared += 12; o.top.push_back(o.add_node(Glb::matrix(k) + ",\"mesh\":" + std::to_string(q->second))); };
-  vector<Glb> evening(3); vector<std::map<int, int>> evening_known(3);
-  for (Pane& p : pane) { const float* e = p.look.evening; const bool on = bright(e) > .5, stays = on && bright(p.look.late) > .3 * bright(e); uint64_t h = 0; for (double v : {p.m.t.x, p.m.t.y, p.m.t.z}) h = (h ^ uint64_t(int64_t(std::floor(v * 1000 + .5)))) * 0x9e3779b97f4a7c15ull, h ^= h >> 29;
-    if (on) { lit++; all_night += stays; const double a = len(p.m.u), b = len(p.m.v), c = len(p.m.w); window_lumens += M_PI * bright(e) * 4 * std::max({a * b, b * c, a * c}); } else dark++;
-    if (on && !stays) put_pane(evening[(h >> 7) % 3], evening_known[(h >> 7) % 3], p, true, middle); else cell(p.m.t).pane.push_back({&p, on}); }
+  struct Glazing { std::map<int, int> sheet; std::map<std::pair<int, int>, std::pair<int, size_t>> frame; vector<cw::room::Window> window; };
+  auto put_pane = [&](Glb& o, Glazing& known, const Pane& p, bool on, V from) {
+    const int m = o.material_of(p.look, 8, on ? p.look.evening : nullptr, false); auto q = known.sheet.find(m); if (q == known.sheet.end()) { std::map<int, Glb::Out> by; for (const Tri& t : unit_box) for (int i = 0; i < 3; i++) Glb::corner(by[Glb::key_of(m, -1)], t.p[i], t.n[i]); size_t t; q = known.sheet.insert({m, o.add_mesh(by, t)}).first; }
+    M k{p.right * p.half[0], p.up * p.half[1], p.out * p.thick, p.mid - from}; if (det(k) < 0) k.w = k.w * -1; std::string more; o.drawn += 12; o.shared += 12;
+    if (p.room >= 0) { more = ",\"extras\":{\"window\":" + std::to_string(known.window.size()) + "}"; cw::room::Window w{}; auto three = [](float* to, V v) { to[0] = float(v.x); to[1] = float(v.y); to[2] = float(v.z); }; three(w.mid, p.mid + p.out * p.thick - from); three(w.right, p.right); three(w.up, p.up); three(w.out, p.out); auto byte = [](double v) { return uint8_t(std::lround(std::clamp(v, 0., 1.) * 255)); };
+      for (int i = 0; i < 2; i++) w.half[i] = float(p.half[i]), w.at[i] = p.at[i], w.scale[i] = p.scale[i]; w.room = uint16_t(p.room); w.through = byte(p.through); for (int i = 0; i < 2; i++) w.curtain[i] = byte(p.curtain[i]); for (int i = 0; i < 3; i++) w.cloth[i] = byte(std::sqrt(p.cloth[i])); w.changes = uint8_t(p.changes); memcpy(w.change, p.change, sizeof w.change); known.window.push_back(w); }
+    o.top.push_back(o.add_node(Glb::matrix(k) + ",\"mesh\":" + std::to_string(q->second) + more)); };
+  // Bars and rims stand 1 cm out from the glass. Windows of one pattern share them.
+  auto put_frame = [&](Glb& o, Glazing& known, const Pane& p, V from) {
+    if (p.frame < 0) return; auto [q, fresh] = known.frame.insert({{p.frame, p.frame_mat}, {-1, 0}}); if (fresh) { static const std::map<int, std::array<float, 3>> paint = {{4, {.66f, .64f, .585f}}, {16, {.29f, .20f, .13f}}, {2, {.075f, .08f, .085f}}}; Look l{}; const auto c = paint.count(p.frame_mat) ? paint.at(p.frame_mat) : std::array<float, 3>{.25f, .2f, .15f}; std::copy(c.begin(), c.end(), l.colour); l.rough = .6f; l.seen = 1;
+      const int m = Glb::key_of(o.material_of(l, p.frame_mat, nullptr, false), -1); std::map<int, Glb::Out> by; for (const Bar& e : bars[size_t(p.frame)]) for (const Tri& t : unit_box) for (int i = 0; i < 3; i++) Glb::corner(by[m], {(e.x0 + e.x1) / 2 + t.p[i].x * (e.x1 - e.x0) / 2, (e.y0 + e.y1) / 2 + t.p[i].y * (e.y1 - e.y0) / 2, .003 + t.p[i].z * .009}, t.n[i]); q->second.first = o.add_mesh(by, q->second.second); }
+    if (q->second.first < 0) return; o.drawn += q->second.second; o.shared += q->second.second; o.top.push_back(o.add_node(Glb::matrix({p.right, p.up, p.out, p.frame_mid + p.out * p.thick - from}) + ",\"mesh\":" + std::to_string(q->second.first))); };
+  vector<Glb> evening(3); vector<Glazing> evening_known(3);
+  auto close = [](Glb& o, const Glazing& known) { if (known.window.empty()) return; const int v = o.add_view(known.window.data(), known.window.size() * sizeof(cw::room::Window)); Glb::join(o.extras, "\"windows\":{\"bufferView\":" + std::to_string(v) + ",\"count\":" + std::to_string(known.window.size()) + "}"); };
+  for (Pane& p : pane) { const float* e = p.look.evening; const bool on = bright(e) > .5, stays = on && bright(p.look.late) > .3 * bright(e); uint64_t h = 0; for (double v : {p.mid.x, p.mid.y, p.mid.z}) h = (h ^ uint64_t(int64_t(std::floor(v * 1000 + .5)))) * 0x9e3779b97f4a7c15ull, h ^= h >> 29;
+    if (on) { lit++; all_night += stays; window_lumens += M_PI * bright(e) * 4 * p.half[0] * p.half[1]; } else dark++;
+    if (on && !stays) { put_pane(evening[(h >> 7) % 3], evening_known[(h >> 7) % 3], p, true, middle); put_frame(evening[(h >> 7) % 3], evening_known[(h >> 7) % 3], p, middle); } else cell(p.mid).pane.push_back({&p, on}); }
 
   // Until planets give each city its ground: the engine's test site, in the middle of face 0. Up is +X, x is +Y, z is -Z.
   const std::string folder = std::string(arg[2]) + "/", name = arg[3]; std::map<std::string, std::string> places; std::mutex lock; Count sum; size_t bytes = 0, drawn = 0, stored = 0, shared = 0, materials = 0; const double R = 1e7, east = 620, north = -260;
@@ -333,40 +396,46 @@ int main(int argc, char** arg) try {
     if (!o.node) return; const size_t n = o.write(folder + id + ".glb"); const V d = from - middle; char b[512];
     snprintf(b, sizeof b, "  {\"id\": \"%s\", \"object\": \"%s.glb\", \"planet\": \"pelagos\", \"position\": [%.4f, %.4f, %.4f], \"rotation\": [0.7071067811865476, 0.7071067811865476, 0, 0], \"lamps_on\": [18, %g]}", id.c_str(), id.c_str(), std::sqrt(R * R - east * east - north * north) + 14 + d.y, east + d.x, north - d.z, until);
     std::lock_guard l(lock); places[id] = b; bytes += n; drawn += o.drawn; stored += o.stored; shared += o.shared; materials += o.material; };
-  for (int i = 0; i < 3; i++) place(evening[i], name + "-evening-" + std::to_string(i + 1), middle, std::fmod(off_at[i], 24));
+  for (int i = 0; i < 3; i++) close(evening[i], evening_known[i]), place(evening[i], name + "-evening-" + std::to_string(i + 1), middle, std::fmod(off_at[i], 24));
 
   auto make = [&](const std::array<int, 2>& key, const Cell& c) {
-    vector<double> level; for (auto* s : c.solid) if (paved(*s)) level.push_back(s->c.y); if (level.empty()) for (auto* q : c.child) level.push_back(q->m.t.y); if (level.empty()) for (auto* s : c.solid) level.push_back(s->c.y); if (level.empty()) for (auto& p : c.pane) level.push_back(p.first->m.t.y); if (level.empty()) for (auto* l : c.lamp) level.push_back(l->at[1]);
+    vector<double> level; for (auto* s : c.solid) if (paved(*s)) level.push_back(s->c.y); if (level.empty()) for (auto* q : c.child) level.push_back(q->m.t.y); if (level.empty()) for (auto* s : c.solid) level.push_back(s->c.y); if (level.empty()) for (auto& p : c.pane) level.push_back(p.first->mid.y); if (level.empty()) for (auto* l : c.lamp) level.push_back(l->at[1]);
     const V from{middle.x + key[0] * SIDE, median(level), middle.z + key[1] * SIDE}; Glb g; Count count;
     auto window = [](const Solid& s) { return s.mat == 8 || s.mat == 21 || s.mat == 22; };
     // Round shapes of many triangles that differ only in size, like lamp shades and fruit, are stored once in a box of size 1 and stretched where they stand.
-    struct Stored { int mesh = -1; size_t triangles = 0, times = 0; }; std::map<std::array<int64_t, 12>, Stored> round;
-    auto stretch = [&](const Solid& s, double scale) { const double most = std::max({s.h.x, s.h.y, s.h.z}) * scale; return s.kind != Box && s.kind != Loft && s.kind != Cylinder && s.kind != Tube && most > .02; };
-    auto put_round = [&](const Solid& s, double scale, V move, size_t times) {
-      const int64_t size = int64_t(std::ceil(std::log(std::max({s.h.x, s.h.y, s.h.z}) * scale) * 4)); const double side = det({s.u, s.v, s.w, {}}) < 0 ? -1 : 1; std::array<int64_t, 12> key{s.kind, int64_t(side), g.material_of(s.look, s.mat, s.look.evening, s.mat == 20), size}; for (int i = 0; i < 8; i++) key[4 + i] = std::llround(s.k[i] * 1e5);
-      auto [q, fresh] = round.insert({key, {}}); if (fresh) { Solid one = s; one.h = {1, 1, 1}; one.c = {}; one.u = {1, 0, 0}; one.v = {0, 1, 0}; one.w = {0, 0, side}; std::map<int, Glb::Out> by; count.add(g, by, one, std::exp(size / 4.), {}); q->second.mesh = g.add_mesh(by, q->second.triangles); }
-      if (q->second.mesh < 0) return -1; q->second.times += times; return g.add_node(Glb::matrix({s.u * s.h.x, s.v * s.h.y, s.w * (side * s.h.z), s.c - move}) + ",\"mesh\":" + std::to_string(q->second.mesh)); };
+    struct Stored { int mesh = -1; size_t triangles = 0, times = 0; vector<int> prims; }; std::map<std::array<int64_t, 12>, Stored> round;
+    auto stretch = [&](const Solid& s, double scale) { const double most = std::max({s.h.x, s.h.y, s.h.z}) * scale; return s.kind != Box && s.kind != Loft && s.kind != Cylinder && s.kind != Tube && most > .02 && rows_on(s, scale) != 2; };
+    auto put_round = [&](const Solid& s, double scale, V move, size_t times, const Tone* mine, const Tone* own) {
+      const int64_t size = int64_t(std::ceil(std::log(std::max({s.h.x, s.h.y, s.h.z}) * scale) * 4)); const double side = det({s.u, s.v, s.w, {}}) < 0 ? -1 : 1; std::array<int64_t, 12> key{s.kind, int64_t(side), Glb::key_of(g.material_of(s.look, s.mat, s.look.evening, s.mat == 20), s.stuff), size}; for (int i = 0; i < 8; i++) key[4 + i] = std::llround(s.k[i] * 1e5);
+      auto [q, fresh] = round.insert({key, {}}); if (fresh) { Solid one = s; one.h = {1, 1, 1}; one.c = {}; one.u = {1, 0, 0}; one.v = {0, 1, 0}; one.w = {0, 0, side}; std::map<int, Glb::Out> by; count.add(g, by, one, std::exp(size / 4.), {}, false); q->second.mesh = g.add_mesh(by, q->second.triangles, &q->second.prims); }
+      if (q->second.mesh < 0) return -1; q->second.times += times; return g.add_node(Glb::matrix({s.u * s.h.x, s.v * s.h.y, s.w * (side * s.h.z), s.c - move}) + ",\"mesh\":" + std::to_string(q->second.mesh) + g.recolour(q->second.prims, mine, own)); };
     // Things that stand only once are grouped in squares of 32 m.
     std::map<std::array<int, 2>, vector<const Solid*>> group;
-    for (auto* s : c.solid) if (!window(*s)) { if (stretch(*s, 1)) { const int id = put_round(*s, 1, from, 1); if (id >= 0) g.top.push_back(id); } else group[{int(std::floor((s->c.x - from.x) / 32)), int(std::floor((s->c.z - from.z) / 32))}].push_back(s); }
+    for (auto* s : c.solid) if (!window(*s)) { if (stretch(*s, 1)) { const int id = put_round(*s, 1, from, 1, nullptr, nullptr); if (id >= 0) g.top.push_back(id); } else group[{int(std::floor((s->c.x - from.x) / 32)), int(std::floor((s->c.z - from.z) / 32))}].push_back(s); }
     for (auto& [at, l] : group) { const V move{from.x + at[0] * 32 + 16, from.y, from.z + at[1] * 32 + 16}; std::map<int, Glb::Out> by; for (auto* s : l) count.add(g, by, *s, 1, move); size_t t; const int id = g.add_mesh(by, t); if (id < 0) continue; g.drawn += t; const V d = move - from; g.top.push_back(g.add_node("\"mesh\":" + std::to_string(id) + ",\"translation\":" + Glb::list({d.x, d.y, d.z}))); }
     // Copies
     std::map<int, Stored> used; std::function<void(int)> tally = [&](int i) { used[i].times++; for (const Child& k : shape[i].child) tally(k.to); }; for (auto* q : c.child) tally(q->to);
-    std::map<int, char> made; std::function<int(int, const M&)> put = [&](int i, const M& m) {
+    std::map<int, char> made; std::function<int(int, const M&, size_t&)> put = [&](int i, const M& m, size_t& next) {      // next: the colours of this copy, then those of its parts
+      const Tone *mine = tone.data() + next, *own = tone.data() + origin[i]; next += shape[i].stuffs;
       Stored& u = used[i]; const double scale = shape[i].scale; const bool apart = u.times < 4;      // in a house that stands here more often, its round things are part of its mesh
-      if (made.insert({i, 1}).second) { std::map<int, Glb::Out> by; for (const Solid& s : shape[i].solid) if (!window(s) && !(apart && stretch(s, scale))) count.add(g, by, s, scale, {}); if (!by.empty()) u.mesh = g.add_mesh(by, u.triangles); }
-      std::string kids; auto kid = [&](int id) { if (id >= 0) Glb::join(kids, std::to_string(id)); }; for (const Child& k : shape[i].child) kid(put(k.to, k.m)); if (apart) for (const Solid& s : shape[i].solid) if (!window(s) && stretch(s, scale)) kid(put_round(s, scale, {}, 1));
-      if (u.mesh < 0 && kids.empty()) return -1; std::string s = Glb::matrix(m); if (u.mesh >= 0) s += ",\"mesh\":" + std::to_string(u.mesh); if (!kids.empty()) s += ",\"children\":[" + kids + "]"; return g.add_node(s); };
-    for (auto* q : c.child) { M m = q->m; m.t = m.t - from; const int id = put(q->to, m); if (id >= 0) g.top.push_back(id); }
+      if (made.insert({i, 1}).second) { std::map<int, Glb::Out> by; for (const Solid& s : shape[i].solid) if (!window(s) && !(apart && stretch(s, scale))) count.add(g, by, s, scale, {}); if (!by.empty()) u.mesh = g.add_mesh(by, u.triangles, &u.prims); }
+      std::string kids; auto kid = [&](int id) { if (id >= 0) Glb::join(kids, std::to_string(id)); }; for (const Child& k : shape[i].child) kid(put(k.to, k.m, next)); if (apart) for (const Solid& s : shape[i].solid) if (!window(s) && stretch(s, scale)) kid(put_round(s, scale, {}, 1, mine, own));
+      if (u.mesh < 0 && kids.empty()) return -1; std::string s = Glb::matrix(m); if (u.mesh >= 0) s += ",\"mesh\":" + std::to_string(u.mesh) + g.recolour(u.prims, mine, own); if (!kids.empty()) s += ",\"children\":[" + kids + "]"; return g.add_node(s); };
+    for (auto* q : c.child) { M m = q->m; m.t = m.t - from; size_t next = q->tone; const int id = put(q->to, m, next); if (id >= 0) g.top.push_back(id); }
     auto tell = [&](const Stored& u) { g.drawn += u.times * u.triangles; if (u.times > 1) g.shared += u.times * u.triangles; }; for (auto& [i, u] : used) tell(u); for (auto& [k, u] : round) tell(u);
     // Lamps: just outside the body that shines
     for (auto* l : c.lamp) { const V p{l->at[0], l->at[1], l->at[2]}, aim{l->aim[0], l->aim[1], l->aim[2]}; const bool spot = l->edge > -.99; const V out = spot && len(aim) > 0 ? unit(aim) : V{0, -1, 0}; g.lamp(p + out * (l->size * 1.05 + .01) - from, aim, l->power, l->edge, l->full); }
-    std::map<int, int> known; for (auto& [p, on] : c.pane) put_pane(g, known, *p, on, from);
+    Glazing known; for (auto& [p, on] : c.pane) put_pane(g, known, *p, on, from), put_frame(g, known, *p, from); close(g, known);
     char id[32]; snprintf(id, sizeof id, "-%+d%+d", key[0], key[1]); place(g, cells.size() == 1 ? name : name + id, from, 6); std::lock_guard l(lock); sum.join(count); };
   vector<std::pair<std::array<int, 2>, const Cell*>> job; for (auto& [k, c] : cells) job.push_back({k, &c}); std::sort(job.begin(), job.end(), [](auto& a, auto& b) { return a.second->solid.size() + a.second->child.size() * 20 > b.second->solid.size() + b.second->child.size() * 20; });
   std::atomic<size_t> next{0}; std::string wrong; vector<std::thread> pool; for (unsigned i = 0; i < std::max(1u, std::thread::hardware_concurrency()); i++) pool.emplace_back([&] { for (size_t j; (j = next++) < job.size();) try { make(job[j].first, *job[j].second); } catch (const std::exception& e) { std::lock_guard l(lock); wrong = e.what(); } }); for (auto& t : pool) t.join(); if (!wrong.empty()) throw std::runtime_error(wrong);
 
-  FILE* out = fopen((folder + "places.json").c_str(), "w"); if (!out) throw std::runtime_error("cannot write places.json"); fputs("{\"version\": 1, \"places\": [\n", out); bool first = true; for (auto& [id, line] : places) { fprintf(out, "%s%s", first ? "" : ",\n", line.c_str()); first = false; } fputs("\n]}\n", out); if (fclose(out)) throw std::runtime_error("cannot write places.json");
+  // The rooms: one file, room i is mesh i with its lamps; z = 0 is the window wall, z grows inwards.
+  if (!room.empty()) { Glb g; Count count; std::string list; int lights = 0; for (const Room& r : room) { std::map<int, Glb::Out> by; for (Solid s : r.solid) { s.stuff = -1; if (s.mat == 20) for (int c = 0; c < 3; c++) s.look.evening[c] = 0; count.add(g, by, s, 1, {}); } size_t t; const int m = g.add_mesh(by, t); g.top.push_back(g.add_node("\"mesh\":" + std::to_string(m))); g.drawn += t;
+      std::string group; for (auto& l : r.light) { const float power[3] = {float(l.tint.x * l.flux / (4 * M_PI * 250)), float(l.tint.y * l.flux / (4 * M_PI * 250)), float(l.tint.z * l.flux / (4 * M_PI * 250))}; g.lamp(l.at, {}, power, -1, -1); Glb::join(group, Glb::list({double(l.group), l.r})); lights++; } Glb::join(list, "{\"size\":" + Glb::list({r.w, r.h, r.d}) + ",\"lamps\":[" + group + "]}"); }
+    g.extras = "\"rooms\":[" + list + "]"; bytes += g.write(folder + name + "-rooms.glb"); sum.join(count); fprintf(stderr, "%zu rooms, %zu triangles, %d lamps\n", room.size(), g.stored, lights); }
+
+  FILE* out = fopen((folder + "places.json").c_str(), "w"); if (!out) throw std::runtime_error("cannot write places.json"); fprintf(out, "{\"version\": 1, %s\"places\": [\n", room.empty() ? "" : ("\"rooms\": \"" + name + "-rooms.glb\", ").c_str()); bool first = true; for (auto& [id, line] : places) { fprintf(out, "%s%s", first ? "" : ",\n", line.c_str()); first = false; } fputs("\n]}\n", out); if (fclose(out)) throw std::runtime_error("cannot write places.json");
   double lumens = 0; for (Lamp& l : lamp) { const double a = std::clamp(double(l.edge), 0., .999), b = std::clamp(double(l.full), .001, 1.); lumens += 250 * bright(l.power) * 4 * M_PI * (l.edge > -.99 ? (1 - .5 * (a + b)) / 2 : 1); }
   const V home = frame[0] + frame[1] * middle.x + frame[2] * middle.y + frame[3] * middle.z;
   printf("{\"name\": \"%s\", \"old_position\": [%.3f, %.3f, %.3f], \"old_middle\": [%.6f, %.6f, %.6f], \"objects\": %zu, \"triangles_drawn\": %zu, \"triangles_stored\": %zu, \"share_repeated\": %.3f, \"largest_error_mm\": %.2f, \"lamps\": %zu, \"lamp_lumens\": %.0f, \"windows_lit_evening\": %zu, \"windows_lit_all_night\": %zu, \"windows_dark\": %zu, \"window_lumens\": %.0f, \"materials\": %zu, \"megabytes\": %.1f,\n \"solids\": {",
