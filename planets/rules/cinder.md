@@ -68,16 +68,29 @@ Large craters (over 4 km) are simulated one by one, oldest first: each digs out 
 
 Smaller craters are made on demand, also oldest first. Each one wipes out the smaller detail under it and then adds its own shape. The result depends only on the place, so all levels agree.
 
+## Dust, blocks, thrown rock
+
+- Small impacts turned the top into dust: 5 m deep on lava of 3.5 thousand million years, 16 m in the highlands (McKay 1991 gives 4 to 5 and 10 to 14). Middle grain 0.06 mm.
+- A crater deeper than the dust reaches rock and throws blocks out, 0.25 to 16 m wide. Half of them are gone after 60 million years, nearly all after 300 (Basilevsky and others 2013: 40 to 80, and 150 to 300). The largest is 0.25 · D^⅔ m (Moore 1971, from memory, not checked).
+- Fresh ground is bright and darkens with age (`dust_age`). Rays reach 12 radii and are gone after a thousand million years.
+- Rock thrown from a crater over 16 km wide digs about 2,800 craters of its own, in clusters 1.7 to 7 radii away. The largest are 5% as wide as the first one (Singer and others 2020: 4 to 6%).
+
 ## Checked against our Moon
 
-Middle slope between two points, from 6 highland and 6 lava places picked by chance, one tile of each level. Real values: Rosenburg 2011 for 17 m.
+Middle slope between two points. Near: 6 highland and 6 lava places picked by chance, one tile of each level; the Moon from Rosenburg 2011. Far: 60 highland windows of the whole-moon map, and 48 far-side windows of SLDEM2015.
 
-| | 17 m, Cinder | 17 m, Moon |
-| --- | --- | --- |
-| Highlands | 7.8° | 7.5° |
-| Lava plains | 1.6° | 2.0° |
+| | 17 m | 545 m | 2.2 km | 8.7 km | 35 km |
+| --- | --- | --- | --- | --- | --- |
+| Cinder, highlands | 7.9° | 4.1° | 3.9° | 3.2° | 1.9° |
+| Moon, highlands | 7.5° | 4.4 to 4.8° | 3.7 to 4.1° | 2.7 to 3.1° | 1.4 to 1.8° |
+| Cinder, lava | 1.7° | 0.2° | | | |
+| Moon, lava | 2.0° | | | | |
 
-Still missing: groups of craters made by thrown rock, rays, single rocks, wrinkles and cracks in the lava. Highlands are too smooth over 200 m to 1 km.
+Depth to width, measured in the finished ground for 23 craters younger than 700 million years: 0.17 to 0.20 up to 14 km wide (Pike 0.196), 0.045 to 0.07 from 57 to 113 km (Pike 0.044 to 0.071).
+
+One tile of 272 × 272 takes 17 to 21 ms on one core.
+
+Still missing: wrinkles and cracks in the lava, pools of melt, cracked floors.
 
 ## What each of the 24 distances shows
 
@@ -95,9 +108,12 @@ Still missing: groups of craters made by thrown rock, rays, single rocks, wrinkl
 
 ## Sources
 
-- Neukum, Ivanov, Hartmann 2001, Cratering records in the inner solar system. Space Science Reviews 96.
+- Neukum, Ivanov, Hartmann 2001, Cratering records in the inner solar system. Space Science Reviews 96. Coefficients checked against [Craterstats](https://github.com/ggmichael/craterstats).
 - Pike 1977, Size dependence in the shape of fresh impact craters on the Moon.
 - Holsapple 1993, The scaling of impact processes in planetary sciences. Melosh 1989, Impact cratering.
 - Fassett and Thomson 2014, [Crater degradation on the lunar maria](https://ui.adsabs.harvard.edu/abs/2014JGRE..119.2255F). Minton and others 2019, [The equilibrium size-frequency distribution of small craters](https://arxiv.org/abs/1902.07746).
 - Baker and others 2011, [The transition from complex crater to peak-ring basin on the Moon](https://ui.adsabs.harvard.edu/abs/2011Icar..214..377B).
+- Singer, Jolliff and McKinnon 2020, [Lunar secondary craters and estimated ejecta block sizes](https://arxiv.org/abs/2008.10132).
+- Basilevsky, Head, Horz and Ramsley 2013, [Survival times of meter-sized rock boulders on the surface of the Moon](https://ui.adsabs.harvard.edu/abs/2013P%26SS...89..118B). McKay and others 1991, The lunar regolith, in Lunar Sourcebook.
+- SLDEM2015: Barker and others 2016, a map of the Moon from LOLA and Kaguya.
 - Rosenburg and others 2011, Global surface slopes and roughness of the Moon: middle slope over 17 m is 7.5° in highlands and 2.0° in maria.

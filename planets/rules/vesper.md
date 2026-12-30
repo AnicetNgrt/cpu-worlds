@@ -56,9 +56,12 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 | Rule | Formula | On Vesper | Source |
 | --- | --- | --- | --- |
-| Movement | sheet of a fluid with strength (Bingham): flux = density · g · slope · depth³ / (3 · viscosity) · (1 − 1.5y + 0.5y³), y = strength / (density · g · depth · slope) | | Dragoni 1986; MAGFLOW, Vicari 2007 |
-| Thickness at rest | strength / (density × gravity × slope) | at 5,000 Pa: 20 m on 0.3°, 6 m on 1°, 2 m on 3°, 1 m on 6°. All 1.8 times thinner than on Earth | Hulme 1974 |
-| Banks (levees) | width = strength / (2 · density · g · slope²) | 170 m on 1°, 19 m on 3°, 5 m on 6° | Hulme 1974 |
+| Growth of a flow | lobe by lobe. Each runs down the steepest way until its front is cold; the next takes the lowest ground left | hundreds of lobes in one eruption | Walker 1972; de' Michieli Vitturi and Tarquini 2018 |
+| Reach of a lobe | 540 m × (m³/s)^0.47 | 14 km at 1,000 m³/s | Walker 1973 |
+| Tubes | below 800 m³/s (chosen) a channel grows a roof. Lava stays hot, and breaks out where height of the vent − height there − 0.012 × distance is largest | up to 80 km, where it has cooled by 100 K | Keszthelyi 1995 |
+| Lakes | a hollow fills level until it spills at its lowest edge | caldera floors are flat | |
+| Thickness at rest | strength / (density × gravity × slope) | at 6,000 Pa: 24 m on 0.3°, 7 m on 1°, 2.4 m on 3°, 1.2 m on 6°. All 1.8 times thinner than on Earth | Hulme 1974 |
+| Banks (levees) | width = strength / (2 · density · g · slope²) | 200 m on 1°, 23 m on 3°, 6 m on 6° | Hulme 1974 |
 | Strength | grows by e for every 22 K of cooling, plus the strength of the crust × its share of the depth | 10 Pa at the vent, 10⁴ Pa at the front | Dragoni 1989; Griffiths 2000 |
 | Crust | thickness = 1.3 mm × √seconds: 8 cm after an hour, 0.4 m after a day, 2.1 m after a month | the crust carries the cooling: a covered flow travels far | Hon 1994 |
 | Rope or rubble | slow flow with whole skin stays smooth (pahoehoe). Fast or cool, stiff flow tears its skin into rubble (aa). The border is a line of strength against shear | both on one flow | Peterson and Tilling 1980 |
@@ -103,12 +106,12 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 ## How it is checked
 
-- `make lava-check` pours the same lava on slopes turned to six angles. It must run straight down (now at most 0.9° off, was 8.0°), equally far (lengths differ by at most 15%, was 22%), and no lava may get lost (now under 0.05%).
-- Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). Directions of the fine texture against the grid: 0.94 to 1.09 of the mean with cells of 500 m, 0.92 to 1.13 on the Galápagos. Roughness at 750 m: 3.6 m, on the Galápagos 8.2 m, so ours is still too smooth.
+- `make lava-check` pours the same lava on slopes turned to six angles. It must run straight down (at most 2.8° off), equally far (within 2%, with cells of 125 m or 250 m), and no lava may get lost (under 0.01%).
+- Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). With cells of 250 m, directions of the fine texture against the grid are 0.90 to 1.15 of the mean, on the Galápagos 0.92 to 1.13. Roughness at 750 m is 4.8 m, on the Galápagos 8.2 m, where gravity is half as strong.
 - For the large scale: Io and Venus. Not done yet.
 
 ## What is simulated now
 
-[`lava.cpp`](../simulate/lava.cpp) grows several volcanoes together on 160 km of ground that starts flat within half a metre: first in cells of 1 km, then each finer layer of lava in cells half as wide. Run it with `make vesper`, then `build/vesper <folder> 160000 1000 3000 2500 1200`.
+[`lava.cpp`](../simulate/lava.cpp) grows several volcanoes together on 160 km of ground that starts flat within half a metre: first in cells of 1 km, then each finer layer of lava in cells half as wide. Run it with `make volcano`, then `build/volcano <folder> 160000 1000 3000 2500 1200`: 2,100 eruptions in 16 seconds.
 
 Still missing: the whole planet, ash, sulphur, frost, rain, gas plains, and the step from 125 m to 24 cm.

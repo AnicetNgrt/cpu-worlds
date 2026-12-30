@@ -84,19 +84,30 @@ void Sheet::flow() {
   }
 }
 
+// One row of the solver below, 16 cells at once. A black cell reads only white ones, which keep their value.
+static void relax(int n, int W, int white, float push, float edge, float* s, const float* x, const float* y, const float* known, const float* one, const float* floor) {
+  const float *up = s - W, *down = s + W, *y2 = y + W;
+#pragma GCC ivdep
+  for (int i = 0; i < n; i++) {
+    const float want = (known[i] + x[i] * s[i - 1] + x[i + 1] * s[i + 1] + y[i] * up[i] + y2[i] * down[i]) * one[i], next = s[i] + (i == 0 || i == n - 1 ? edge : push) * (want - s[i]), top = next > floor[i] ? next : floor[i];
+    s[i] = (i & 1) == white ? top : s[i];
+  }
+}
+
 // The surface at the end of a step of dt years: what flows in and out follows that surface itself, and it never lies below the bed.
 // Gauss-Seidel on a chessboard, overshooting by 1.6 at first; the last sweeps do not, which wipes out the chessboard itself.
 void Sheet::settle_surface(float dt) {
-  each([&](int i) { dropped[i] = area[i] / dt * (surface[i] + gain[i] * dt) + qx[i] - qx[i + 1] + qy[i] - qy[i + W]; });
+  each([&](int i) {
+    give[i] = 1 / (area[i] / dt + kx[i] + kx[i + 1] + ky[i] + ky[i + W]);
+    dropped[i] = area[i] / dt * (surface[i] + gain[i] * dt) + qx[i] - qx[i + 1] + qy[i] - qy[i + W];
+  });
   for (int sweep = 0; sweep < 2 * SWEEPS; sweep++) {
     const float push = sweep < 2 * SWEEPS - 12 ? 1.6f : 1;
-#pragma omp parallel for
+#pragma omp parallel for schedule(static)
     for (int r = 0; r < faces * n; r++) {
-      const int row = at(r / n, 0, r % n);
-      for (int i = row + (r % n + sweep) % 2; i < row + n; i += 2) {
-        const float want = (dropped[i] + kx[i] * surface[i - 1] + kx[i + 1] * surface[i + 1] + ky[i] * surface[i - W] + ky[i + W] * surface[i + W]) / (area[i] / dt + kx[i] + kx[i + 1] + ky[i] + ky[i + W]);
-        surface[i] = std::max(bed[i], surface[i] + push * (want - surface[i]));
-      }
+      const int row = at(r / n, 0, r % n), white = (r % n + sweep) % 2;
+      const float edge = planet ? 1 : push;  // across a cube edge the chessboard does not continue, so there the step is not overshot
+      relax(n, W, white, r % n == 0 || r % n == n - 1 ? edge : push, edge, &surface[row], &kx[row], &ky[row], &dropped[row], &give[row], &bed[row]);
     }
     if (planet) copy_rim(surface);
   }
@@ -110,7 +121,7 @@ void Sheet::settle_surface(float dt) {
 
 void Sheet::run(double years, double hurry) {
   // Bed temperature: the air above plus the heat of the ground kept in by the ice, 2.4 K for each 100 m, up to melting. `thaw` is the thawed share.
-  double left = years, since = 0, grinding = years / std::max(1.0, std::ceil(years / 50));
+  double left = years, since = 0, grinding = hurry > 0 ? years / std::max(1.0, std::ceil(years / 50)) : years;
   while (left > 1e-6) {
     if (since == 0) { each([&](int i) { float t = air.warmth[i] - 273.15f - LAPSE * (bed[i] + ice[i] - air.height[i]) - chill + 0.024f * ice[i]; thaw[i] = std::clamp(1 + t / 4, 0.0f, 1.0f); }); copy_rim(thaw); copy_rim(bed); }
     float dt = float(std::min({cell / 250.0, left, grinding - since}));
@@ -225,10 +236,11 @@ void ice_sheets(World& world, double years) {
     auto put = [&](std::vector<float>& to, const char* name, float missing) { auto v = coarse(name, level, missing); for (int f = 0; f < 6; f++) for (int y = 0; y < n; y++) std::copy_n(&v[size_t((f * n + y) * n)], n, &to[size_t(s.at(f, 0, y))]); };
     put(s.bed, "ground", 0); put(s.loose, "loose", 0); put(s.hardness, "hardness", 0.5f); put(s.air.warmth, "warmth", 273.15f); put(s.air.swing, "warmth_swing", 0); put(s.air.rain, "rain", 0);
     std::vector<float> old_ice(s.size), dry = s.bed;
+    put(old_ice, "ice", 0); for (size_t i = 0; i < s.size; i++) s.bed[i] = dry[i] += sink * old_ice[i];  // ground as it was before earlier ice pressed it down
     s.air.height = s.bed;
     for (int f = 0; f < 6; f++) for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) if (before) { int m = before; old_ice[size_t(s.at(f, x, y))] = older[size_t((f * m + y / 2) * m + x / 2)]; }
     s.ice = old_ice;
-    const double span = before ? years / 10 : years; const int parts = before ? 4 : 40;
+    const double span = before ? years / 10 : years; const int parts = before ? 4 : 20;
     for (int p = 0; p < parts; p++) {
       s.calve(); s.weather(0); s.run(span / parts, 0);
       for (size_t i = 0; i < s.size; i++) s.bed[i] += (dry[i] - sink * s.ice[i] - s.bed[i]) * 0.5f;
@@ -236,6 +248,7 @@ void ice_sheets(World& world, double years) {
     s.calve(); before = n; older.assign(size_t(6) * n * n, 0); double volume = 0, covered = 0, all = 0; float thick = 0;
     for (int64_t i = 0; i < here.cells; i++) { float h = s.ice[size_t(s.at(int(i / n / n), int(i % n), int(i / n % n)))]; older[size_t(i)] = h; double a = here.area(i); volume += h * a; covered += h > 10 ? a : 0; all += a; thick = std::max(thick, h); }
     printf("level %d: ice on %.2f%% of the planet, %.2f million km3, thickest %.0f m, solver error %.2f%% of the snow\n", level, 100 * covered / all, volume / 1e15, thick, 100 * s.drifted / s.fallen);
+    fflush(stdout);
     if (level < g.level) continue;
     s.finish();
     auto get = [&](const char* name, const std::vector<float>& from) { auto f = world.field(name); for (int face = 0; face < 6; face++) for (int y = 0; y < n; y++) std::copy_n(&from[size_t(s.at(face, 0, y))], n, &f[size_t((face * int64_t(n) + y) * n)]); };

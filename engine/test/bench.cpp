@@ -1,15 +1,16 @@
 // Flies test flights with one method and measures it. One JSON line per picture on standard output.
-// bench --scene PLACES.json [--flight NAME] [--at SECONDS] [--fps 24] [--png FOLDER] [--share I/N] [--cold] [--threads N] [--cache FOLDER]
+// bench --scene PLACES.json [--flight NAME] [--at SECONDS] [--from SECONDS] [--to SECONDS] [--fps 24] [--png FOLDER] [--share I/N] [--cold] [--threads N] [--cache FOLDER]
 #include <sys/resource.h>
 #include <algorithm>
 #include "../shared/method.hpp"
+#include "../shared/iris.hpp"
 #include "flights.hpp"
 using namespace cw;
 int main(int argc, char** argv) try {
-  std::string scene, only, png, cache = "/dev/shm"; double at = -1, fps = 24; int share = 0, shares = 1, threads = int(std::thread::hardware_concurrency()); bool cold = false;
+  std::string scene, only, png, cache = "/dev/shm"; double at = -1, from = 0, to = 1e9, fps = 24; int share = 0, shares = 1, threads = int(std::thread::hardware_concurrency()); bool cold = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i]; auto next = [&] { if (++i >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[i]); };
-    if (a == "--scene") scene = next(); else if (a == "--flight") only = next(); else if (a == "--at") at = std::stod(next()); else if (a == "--fps") fps = std::stod(next()); else if (a == "--png") png = next();
+    if (a == "--scene") scene = next(); else if (a == "--flight") only = next(); else if (a == "--at") at = std::stod(next()); else if (a == "--from") from = std::stod(next()); else if (a == "--to") to = std::stod(next()); else if (a == "--fps") fps = std::stod(next()); else if (a == "--png") png = next();
     else if (a == "--share") { if (sscanf(next().c_str(), "%d/%d", &share, &shares) != 2) throw std::runtime_error("--share I/N"); } else if (a == "--cold") cold = true; else if (a == "--threads") threads = std::stoi(next()); else if (a == "--cache") cache = next(); else throw std::runtime_error("unknown " + a);
   }
   Pool pool(threads); tick_seconds(); Scene city = scene.empty() ? Scene{} : read_scene(scene); std::unique_ptr<Standin> world; std::unique_ptr<Method> method;
@@ -20,10 +21,13 @@ int main(int argc, char** argv) try {
   for (auto& f : FLIGHTS) {
     if (!only.empty() && only != f.name) continue;
     if (cold) open();
-    double end = f.keys.back().t;
-    for (double t = at >= 0 ? at : 0; t <= end + 1e-9; t += 1 / fps) {
+    Iris eye; bool first = true; double end = std::min(to, f.keys.back().t);
+    for (double t = at >= 0 ? at : from; t <= end + 1e-9; t += 1 / fps) {
       View v; double hour; v.camera = camera_at(f, t, *world, hour); v.hour = float(hour); v.sun = sun_direction(hour);
-      double lift = dot(v.sun, unit(v.camera.at)), day = std::clamp((lift + 0.12) / 0.32, 0.0, 1.0); v.exposure = float(0.18 / (0.35 * std::pow(9000 / 0.35, day)));  // until the engine measures light itself
+      v.exposure = eye.look(out.meter.data(), first ? -1 : 1 / fps);
+      if (first) for (int k = 0; k < 2; k++) { method->draw(v, tiles, out, pool); v.exposure = eye.look(out.meter.data(), -1); }  // let the eye settle, not measured
+      if (first && cold) open();
+      first = false; pool.take_seconds();
       int again = at >= 0 && !cold ? 5 : 1; std::vector<double> best; double wall = 1e9, used = 0;
       for (int k = 0; k < again; k++) { double c = cpu(), w = now(); method->draw(v, tiles, out, pool); w = now() - w; c = cpu() - c; auto s = pool.take_seconds(); if (w < wall) wall = w, used = c, best = s; }
       double sum = 0; printf("{\"flight\":\"%s\",\"t\":%.3f,\"share\":\"%d/%d\",\"ms\":%.2f,\"cpu_s\":%.4f,\"stages\":{", f.name, t, share, shares, wall * 1000, used);

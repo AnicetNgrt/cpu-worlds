@@ -12,9 +12,10 @@ int main(int argc, char** argv) {
   if (argc == 3) { impacts(world, {{{3.8, -2300}, {3.5, -1900}, {3.1, -1850}}}); return 0; }
   double lon = atof(argv[3]) * M_PI / 180, lat = atof(argv[4]) * M_PI / 180; FacePoint p = locate({std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)});
   double fx = (p.a + 1) / 2, fy = (p.b + 1) / 2; Tile t; t.id = {CINDER, uint8_t(p.face), uint8_t(g.level), uint32_t(fx * (1 << g.level)), uint32_t(fy * (1 << g.level))};
+  t.base = std::floor(double(world.field("ground")[g.index({p.face, int64_t(t.id.x) * CELLS + CELLS / 2, int64_t(t.id.y) * CELLS + CELLS / 2})]));
   for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < CELLS + BORDER; x++) {
     int64_t i = g.index(wrap(g.n, {p.face, int64_t(t.id.x) * CELLS + x, int64_t(t.id.y) * CELLS + y})); int c = Tile::at(x, y);
-    t.set(L::ground, c, world.field("ground")[i]); t.set(L::impacts, c, world.field("impacts")[i]); t.set(L::surface_age, c, world.field("surface_age")[i]); t.set(L::rock, c, world.field("rock")[i]); t.set(L::cause, c, world.field("rock")[i] == 2 ? 2 : 3);
+    for (auto& l : LAYERS) if (world.has(l.name)) t.set(l.id, c, world.field(l.name)[i] - (l.id == L::ground ? t.base : 0));
   }
   double seconds = 0; int count = 0;
   for (;;) {

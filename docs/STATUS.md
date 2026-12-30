@@ -4,9 +4,11 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Engine
 
-- Landed: frame and scene contracts version 1, import check, stand-in planet and city block, ten test flights, measuring program with the six stage costs.
-- Measured: VMs of one player must share a region (0.5 to 1 ms, against 6 to 30 ms). Hardware counters work on the VMs.
-- Now: triangles and voxels side by side on the same flights. Air and water, and splitting between VMs, are built for either.
+- Landed: triangles and voxels both draw all ten test flights: ground, grass, forest, sea, clouds, city by day and night. Exposure adapts like an eye.
+- Measured on one 8-core VM, triangles, six views standing still: 0.75 to 1.42 CPU-seconds per picture (city by day 0.75, dive 1.02, night city 1.42). The goal is 2. Moving flights are being measured.
+- Voxels at the grass view: 4.2 CPU-seconds, triangles 1.4 to 1.8.
+- Weak: clouds look like popcorn, day shadows are too black, grass blades look plastic up close.
+- Next: many VMs drawing together on the live link, then the choice between the two.
 
 ## Planets
 

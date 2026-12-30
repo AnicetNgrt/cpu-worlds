@@ -191,6 +191,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
   static thread_local F p(PP), c(CC);
   for (L l : parent.layers()) {
     if (l == L::ground || l == L::drains_to || l == L::river_x || l == L::river_y || l == L::river_height || l == L::catchment || l == L::bed_height || l == L::ledge) continue;
+    if (child.id.planet == CINDER && made_here(l)) continue;
     if (whole(l)) {
       const uint8_t* a = parent.raw<uint8_t>(l); uint8_t* b = child.raw<uint8_t>(l);
       for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) b[y * SIDE + x] = a[(y0 + (y + BORDER) / 2) * SIDE + x0 + (x + BORDER) / 2];
@@ -201,6 +202,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
     bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::flow_e && l != L::flow_n && l != L::bed_height;
     store(child, l, c.data(), amount);
   }
+  if (child.id.planet == CINDER) { craters(parent, qx, qy, child); return child; }  // no water: the impacts make the shape
   static thread_local Parent r; static thread_local Lines lines; static thread_local F smooth(CC), change(CC); const float unit = step(child.id.level);
   static thread_local F hardness(PP), to(PP); const bool known = parent.has(L::drains_to);
   auto read = [&](L l, F& into, float missing) { if (parent.has(l)) load(parent, l, x0, y0, into.data()); else std::fill(into.begin(), into.end(), missing); };
@@ -244,8 +246,6 @@ Tile refine(const Tile& parent, int qx, int qy) {
     int i = (y + BORDER) * C + x + BORDER, j = y * SIDE + x, d = lines.to[i] - i, to = 0; while (DY[to] * C + DX[to] != d) to++;
     child.set(L::drains_to, j, to); child.set(L::river_x, j, lines.x[i]); child.set(L::river_y, j, lines.y[i]); child.set(L::river_height, j, lines.height[i]); child.set(L::catchment, j, std::log2(double(lines.area[i])));
   }
-  if (child.id.planet == CINDER) craters(parent, qx, qy, child);
-  if (child.id.planet == CINDER) craters(parent, qx, qy, child);
   return child;
 }
 }  // namespace cw
