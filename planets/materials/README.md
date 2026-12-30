@@ -1,0 +1,28 @@
+# Materials
+
+`look(spot, look)` in [`material.hpp`](material.hpp) turns the state of 16 spots into colour, roughness, small shape, light let through and glow. Header only, no libraries.
+
+## For the engine
+
+- Give each layer in the unit of [`layers.def`](../state/layers.def). Blend numbers between cells, but take the nearest cell for `rock`, `plant` and `cause`. Leave the rest at 0 with `Spot s{}`.
+- `pixel` is the width of the pixel on the surface in metres. `x y z` is the place in planet axes in 1/64 m, plus the rest from 0 to 1. This is exact to 1/1000 mm anywhere on every planet.
+- `plants_drawn` is the share of plants you draw as geometry. The rest is mixed into the ground colour, so nothing changes when geometry takes over.
+- `roughness` already includes `slope_variance`. Do not add it twice.
+- Glow is in cd/m². Water deeper than a film is not part of this: the `water` layer is drawn by its own rule.
+- Compile with `-ffp-contract=off` for the same bits everywhere.
+
+## Rules
+
+| What | Rule | Source |
+| --- | --- | --- |
+| Powder, soil, rock, snow, ice | R = 1 + k − √(k² + 2k), k = absorption / scattering. k of a mix is the mean of the k's | Kubelka and Munk 1931 |
+| Things side by side, layers on top | Colours mixed by area. A layer hides 1 − e^(−depth / full depth) | |
+| Grain size | k grows with size^0.6 | Fitted to the USGS olivine and chlorite size series |
+| Rock colours | Minerals mixed by volume, from measured spectra: fresh, weathered, and as sand | [`make_table.py`](make_table.py) |
+| Wet ground | k × 3.2 when pores are full. Sand at 0.26 falls to 0.12; USGS measured 0.26 to 0.13 | Twomey 1986 |
+| Snow and bubbly ice | k = 6.5 × absorption × grain size, plus dust | Warren and Wiscombe 1980, Kokhanovsky and Zege 2004 |
+| Glow | Planck's law | |
+
+Numbers in the code without a source here are chosen by us: how fast rinds grow, how thick layers hide what is below, slope of small shapes.
+
+`make materials` prints the speed on one core and the colour of well-known grounds.
