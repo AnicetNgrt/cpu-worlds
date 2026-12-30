@@ -678,6 +678,40 @@ bool Procedure::intrinsic(IntrinsicInst& I) {
         emit("permute", one(&I).r, {one(args[0]), one(args[1])}); return true;
     case Intrinsic::x86_avx512_vpermi2var_ps_512: case Intrinsic::x86_avx512_vpermi2var_d_512: case Intrinsic::x86_avx512_vpermi2var_pd_512: case Intrinsic::x86_avx512_vpermi2var_q_512:
         emit("permute2", one(&I).r, {one(args[0]), one(args[2]), one(args[1])}); return true;
+    case Intrinsic::lround: case Intrinsic::llround: { // as the C library on this processor: away from zero, and what does not fit becomes the smallest number
+        Atom x = one(args[0]);
+        if (name(I.getType()) != "i64" || isvec(x.type)) return false;
+        emit("fptosi.x86", one(&I).r, {temp("round", x.type, {x})}); return true;
+    }
+    case Intrinsic::x86_avx512_mask_cvtpd2ps_512:
+        return constantly(3) == 4 && masked(temp("fptrunc", name(I.getType()), {one(args[0])}), 1, 2);
+    case Intrinsic::x86_sse2_min_sd: case Intrinsic::x86_sse2_max_sd: {
+        const S v = name(I.getType()), t = element(v);
+        const Atom a = temp("extract", t, {one(args[0]), K("i64", 0)}), b = temp("extract", t, {one(args[1]), K("i64", 0)});
+        emit("insert", one(&I).r, {one(args[0]), temp("select", t, {temp(id == Intrinsic::x86_sse2_min_sd ? "fcmp.olt" : "fcmp.ogt", "i1", {a, b}), a, b}), K("i64", 0)}); return true;
+    }
+    // Shifts where a count too large gives 0.
+    case Intrinsic::x86_avx2_psllv_d: case Intrinsic::x86_avx2_psllv_d_256: case Intrinsic::x86_avx512_psllv_d_512: case Intrinsic::x86_avx2_psrlv_d: case Intrinsic::x86_avx2_psrlv_d_256: case Intrinsic::x86_avx512_psrlv_d_512:
+    case Intrinsic::x86_avx512_psrli_d_512: case Intrinsic::x86_avx512_pslli_d_512: {
+        const S t = name(I.getType());
+        const bool left = id == Intrinsic::x86_avx2_psllv_d || id == Intrinsic::x86_avx2_psllv_d_256 || id == Intrinsic::x86_avx512_psllv_d_512 || id == Intrinsic::x86_avx512_pslli_d_512;
+        Atom by = one(args[1]);
+        if (!isvec(by.type)) by = by.kind == 1 ? K(t, by.bits[0]) : temp("splat", t, {by});
+        emit("select", one(&I).r, {temp("icmp.ult", wide(lanes(t), "i1"), {by, K(t, 32)}), temp(left ? "shl" : "lshr", t, {one(args[0]), by}), K(t, 0)}); return true;
+    }
+    case Intrinsic::x86_avx512_mask_compress: case Intrinsic::x86_avx512_mask_expand:
+        if (!fine(3)) return false;
+        emit(id == Intrinsic::x86_avx512_mask_compress ? "compress" : "expand", one(&I).r, {one(args[0]), one(args[2]), one(args[1])}); return true;
+    case Intrinsic::masked_compressstore:
+        if (name(args[0]->getType()).empty()) return false;
+        emit("mstore.compress", -1, {one(args[1]), one(args[2]), one(args[0])}); return true;
+    case Intrinsic::masked_expandload:
+        if (name(I.getType()).empty()) return false;
+        emit("mload.expand", one(&I).r, {one(args[0]), one(args[1]), one(args[2])}); return true;
+    case Intrinsic::x86_ssse3_pshuf_b_128: case Intrinsic::x86_avx2_pshuf_b: case Intrinsic::x86_avx512_pshuf_b_512:
+        emit("permute.bytes", one(&I).r, {one(args[0]), one(args[1])}); return true;
+    case Intrinsic::x86_avx512_mask_scalef_ps_512:
+        return constantly(4) == 4 && masked(temp("scalef", name(I.getType()), {one(args[0]), one(args[1])}), 2, 3);
     default: break;
     }
     // The processor's gathers: address + index * scale, and a mask in the signs or in bits.

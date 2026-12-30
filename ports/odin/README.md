@@ -2,7 +2,18 @@
 
 Build `dev-2026-12a` of 24 December 2026 from [Odin's releases](https://github.com/odin-lang/Odin/releases/download/dev-2026-12a/odin-linux-amd64-dev-2026-12a-christmas.tar.gz), sha256 `891edd28dd430925b1d22de0d73e731eb9a74d049bf16ee50244e970b94c00c3`. It is one archive without an installer. It links with the system's Clang.
 
-**Speed:** as C++, within 6% with 8 and with 16 lanes.
+```
+ports/odin/build.sh OUT        # OUT/player and OUT/worker.json, run like the C++ player
+```
+
+| File | What |
+| --- | --- |
+| `install.sh` | The compiler, with its checksum |
+| `build.py` | Runs [`../translate`](../translate/README.md), writes Odin, compiles about 1,600 files at once and links them. Only what changed is compiled again |
+| `emit.py` | One function of the stream as one Odin procedure: registers are variables, lanes are `#simd`, jumps are labelled blocks and loops |
+| `stack.c` | 32 MB of stack for each thread, as in the C++ program |
+
+The whole renderer runs in Odin, also the part that is written in Rattle for the live game. The bridges beside it, in C++, only reach the operating system and the C and C++ libraries.
 
 **Limits and traps**
 
@@ -11,3 +22,6 @@ Build `dev-2026-12a` of 24 December 2026 from [Odin's releases](https://github.c
 - Wake-ups in `core:sync` stay inside one process. Across processes they are lost without an error, which cost 100 ms per picture. Use `linux.futex` with no flags.
 - A conversion to a vector type needs brackets: `(#simd[N]f32)(x)`.
 - `#assert(size_of(...))` on every struct of `frame.h` found a wrong size at once. Keep them.
+- The parser ends at 100 levels. A labelled block takes 2, a labelled loop 3. The game has jumps that nest up to 82 blocks deep, so `emit.py` lets half of them meet in one `switch`. One `switch` for the whole function would also work, but LLVM then takes minutes.
+- `transmute` gives no constant. Write `f32(0h3f800000)`.
+- LLVM's own functions can be called with `@(link_name="llvm.sqrt.v16f32")` in a `foreign` block with the calling convention `none`.

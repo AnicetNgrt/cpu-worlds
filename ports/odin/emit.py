@@ -139,10 +139,10 @@ def layout(graph):
 
 
 class Function:
-    def __init__(self, fn, signatures, base, globals_):
+    def __init__(self, fn, signatures, symbols, base, globals_):
         self.fn, self.types, self.blocks = fn, fn['types'], fn['blocks']
-        self.name, self.signatures, self.base, self.globals = fn['name'], signatures, base, globals_
-        self.foreign, self.calls, self.data, self.table = {}, set(), set(), False
+        self.name, self.signatures, self.symbols, self.base, self.globals = fn['name'], signatures, symbols, base, globals_
+        self.foreign, self.calls, self.data, self.table, self.features = {}, set(), set(), False, set()
         self.scopes, self.picks = {}, False
         self.ops = sum(len(b['ops']) for b in self.blocks)
 
@@ -246,6 +246,9 @@ class Function:
         if op == 'bitcast':
             if s == d:
                 return v
+            if 'i1' in (es, ed) and s[0] == d[0] == 'v':  # lanes of bits to lanes of bytes, and back
+                whole = f'i{lanes(s) * BITS[es]}'
+                return self.cast(op, whole, d, self.cast(op, s, whole, v))
             if es == 'i1' and not many:
                 return self.bits(s, d, v)
             if ed == 'i1' and s[0] != 'v':
@@ -351,6 +354,8 @@ class Function:
             if element(d) == 'p':
                 return f'transmute({odin(d)})(#simd[{lanes(d)}]u64)(u64(uintptr({v[0]})))'
             return f'({odin(d)})({v[0]})'
+        if op in ('extract', 'insert') and t[0][0] != 'v':  # one lane is a plain value
+            return v[0] if op == 'extract' else v[1]
         if op in ('extract', 'insert'):
             i = args[-1]
             index = str(int(i[2]) % lanes(t[0])) if i[0] == 'k' else f'uint({v[-1]})'
@@ -360,6 +365,11 @@ class Function:
                     return f'rawptr(uintptr(intrinsics.simd_extract(transmute({u})({v[0]}), {index})))'
                 return f'transmute({odin(d)})intrinsics.simd_replace(transmute({u})({v[0]}), {index}, u64(uintptr({v[1]})))'
             return f'intrinsics.simd_extract({v[0]}, {index})' if op == 'extract' else f'intrinsics.simd_replace({v[0]}, {index}, {v[1]})'
+        if op == 'shuffle' and t[0][0] != 'v':
+            return self.expression({'op': 'splat', 'args': args[:1]}, d) if many and max(ins['mask']) == 0 else self.each(d, lambda k: v[max(0, ins['mask'][k])]) if many else v[max(0, ins['mask'][0])]
+        if op == 'shuffle' and not many:
+            k = max(0, ins['mask'][0])
+            return self.expression({'op': 'extract', 'args': [args[k // lanes(t[0])], ['k', 'i32', k % lanes(t[0])]]}, d)
         if op == 'shuffle':
             picks = ', '.join(str(max(0, m)) for m in ins['mask'])
             as_ = {'p': 'i64', 'i1': 'i8'}.get(element(d))
@@ -370,10 +380,18 @@ class Function:
                 return f'transmute({odin(d)}){x}' if as_ == 'i64' else self.flags(d, x)
             return f'intrinsics.simd_shuffle({v[0]}, {v[1]}, {picks})'
         if op == 'permute':
+            if d == 'v64i8':
+                self.features.add('avx512vbmi')
             i = odin(t[1])
             return f'{self.llvm("x86." + PERMUTE[d], [odin(d), i], odin(d))}({v[0]}, {v[1]})'
         if op == 'permute2':
             return f'{self.llvm("x86." + PERMUTE2[d], [odin(d), odin(t[2]), odin(d)], odin(d))}({v[0]}, {v[2]}, {v[1]})'
+        if op == 'permute.bytes':
+            return f'{self.llvm("x86." + {16: "ssse3.pshuf.b.128", 32: "avx2.pshuf.b", 64: "avx512.pshuf.b.512"}[lanes(d)], [odin(d)] * 2, odin(d))}({v[0]}, {v[1]})'
+        if op in ('compress', 'expand'):
+            return f'{self.llvm(f"x86.avx512.mask.{op}.{suffix(d)}", [odin(d), odin(d), odin(t[1])], odin(d))}({v[0]}, {v[2]}, {v[1]})'
+        if op == 'scalef':
+            return f'{self.llvm("x86.avx512.mask.scalef.ps.512", [odin(d)] * 3 + ["u16", "i32"], odin(d))}({v[0]}, {v[1]}, {odin(d)}{{}}, max(u16), 4)'
         if op.startswith('reduce.'):
             how = op[7:]
             if how in ('fadd', 'fmul'):
@@ -397,8 +415,8 @@ class Function:
             return f'rawptr(intrinsics.ptr_offset((^u8)({v[0]}), {by}))'
         if op == 'load':
             return self.load(d, v[0], ins['align'])
-        if op in ('mload', 'gather'):
-            return f'intrinsics.simd_{"masked_load" if op == "mload" else "gather"}({v[0]}, {v[2]}, {v[1]})'
+        if op in ('mload', 'gather', 'mload.expand'):
+            return f'intrinsics.simd_{ {"mload": "masked_load", "mload.expand": "masked_expand_load"}.get(op, op)}({v[0]}, {v[2]}, {v[1]})'
         if op.startswith('atomic.'):
             return self.atomic(op[7:], d, v, ORDER[ins['order']])
         return self.cast(op, t[0], d, v[0])
@@ -432,7 +450,7 @@ class Function:
         t = 'u8' if d == 'i1' else 'uintptr' if d == 'p' else odin(d)
         to = (lambda x: x) if t == odin(d) else (lambda x: f'{t}({x})')
         back = (lambda x: x) if t == odin(d) else (lambda x: f'({x} != 0)') if d == 'i1' else (lambda x: f'rawptr({x})')
-        at = f'(^{t})({v[0]})'
+        at = f'(^{t})(at({v[0]}))'
         if op == 'load':
             return back(f'intrinsics.atomic_load_explicit({at}, .{order})')
         name = {'xchg': 'exchange'}.get(op, op)
@@ -458,7 +476,7 @@ class Function:
             x = f'(transmute({sign})({args[-1]}))({", ".join(args[:-1])})'
         else:
             if name[:3] == 'pxc':
-                symbol = ins.get('symbol')
+                symbol = self.symbols.get(name)
                 own = name
                 if symbol and not {'i1', 'i8', 'i16'} & {*types, r}:
                     own = 'c_' + re.sub(r'\W', '_', symbol)
@@ -489,8 +507,8 @@ class Function:
             return [x] if d < 0 else [f'r{d}{self.define(d)}{x}']
         if op == 'store':
             return [self.store(t(1), v(0), v(1), ins['align'])]
-        if op in ('mstore', 'scatter'):
-            return [f'intrinsics.simd_{"masked_store" if op == "mstore" else "scatter"}({v(0)}, {v(2)}, {v(1)})']
+        if op in ('mstore', 'scatter', 'mstore.compress'):
+            return [f'intrinsics.simd_{ {"mstore": "masked_store", "mstore.compress": "masked_compress_store"}.get(op, op)}({v(0)}, {v(2)}, {v(1)})']
         if op == 'memcpy':
             return [f'intrinsics.mem_copy_non_overlapping({v(0)}, {v(1)}, int({v(2)}))']
         if op == 'memmove':
@@ -501,7 +519,7 @@ class Function:
             s = t(1)
             u = 'u8' if s == 'i1' else 'uintptr' if s == 'p' else odin(s)
             x = v(1) if u == odin(s) else f'{u}({v(1)})'
-            return [f'intrinsics.atomic_store_explicit((^{u})({v(0)}), {x}, .{ORDER[ins["order"]]})']
+            return [f'intrinsics.atomic_store_explicit((^{u})(at({v(0)})), {x}, .{ORDER[ins["order"]]})']
         if op == 'fence':
             return [f'intrinsics.atomic_thread_fence(.{ORDER[ins["order"]]})']
         if op == 'trap':
@@ -509,7 +527,7 @@ class Function:
         if op == 'atomic.cmpxchg':
             s, order = self.types[d], ORDER[ins['order']]
             u = 'uintptr' if s == 'p' else odin(s)
-            x = f'intrinsics.atomic_compare_exchange_strong_explicit((^{u})({v(0)}), {u}({v(1)}), {u}({v(2)}), .{order}, .{ {"Release": "Relaxed", "Acq_Rel": "Acquire"}.get(order, order)})'
+            x = f'intrinsics.atomic_compare_exchange_strong_explicit((^{u})(at({v(0)})), {u}({v(1)}), {u}({v(2)}), .{order}, .{ {"Release": "Relaxed", "Acq_Rel": "Acquire"}.get(order, order)})'
             return [f'o{d}, _ := {x}', f'r{d}{self.define(d)}{odin(s)}(o{d})']
         x = self.expression(ins, self.types[d])
         return [f'r{d}{self.define(d)}{x}']
@@ -634,7 +652,8 @@ class Function:
                     rows.append(f'r{i} := a{i} & 1 != 0')
             elif i not in self.local:
                 rows.append(f'r{i}: {odin(t)} = ---')
-        return '\n'.join(['@(export)' if visible else '@(private)', self.head() + ' #no_bounds_check {', *rows, *body, '}', ''])
+        marks = ['@(export)' if visible else '@(private)', *(f'@(enable_target_feature="{f}")' for f in sorted(self.features))]
+        return '\n'.join([*marks, self.head() + ' #no_bounds_check {', *rows, *body, '}', ''])
 
 
 def signature(name, args, rets, export):
@@ -666,4 +685,5 @@ def module(package, functions, visible, signatures, base, count):
     for n in sorted(calls - own):
         s = signatures[n]
         out.append(signature(n, s['args'], s['rets'], s['export']) + ' ---')
-    return '\n'.join([*out, '}', *bodies])
+    out.append('}\nat :: #force_inline proc "contextless" (p: rawptr) -> rawptr { return p }  // hides from Odin that data is declared as bytes')
+    return '\n'.join([*out, *bodies])

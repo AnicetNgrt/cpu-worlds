@@ -18,7 +18,7 @@ Every unit becomes two things: a **stream**, all its functions in a form that is
 | `functions.jsonl.zst` | The stream: one function a line, as JSON |
 | `parts.tsv` | Pieces of the stream that can be unpacked alone, for work in parallel: first function, count, offset and length in the file, about how long it is unpacked, `base` and `cpu` |
 | `signatures.jsonl` | Every function of the stream: `name`, `args`, `rets`, `export`, `ops` (how long it is) |
-| `imports.jsonl` | Every function of the bridge that the stream calls: `name`, `args`, `ret`, and `symbol` if it only hands on to a plain C function |
+| `imports.jsonl` | Every function of the bridge that the stream calls: `name`, `args`, `ret`, and `symbol` if it only hands on to a plain C function that can be called from outside |
 | `globals.jsonl` | The unit's data, by `base` and `index` |
 | `bridge.o` | Data, C++ calling conventions, calls into the system. Has the unit's public C++ names. Calls the functions with `"export": true` |
 | `input*.bc` | The LLVM code that all this was made from, one for each C++ file of the unit |
@@ -60,6 +60,10 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `splat` x, `extract` v, i, `insert` v, x, i | i is an `i64` |
 | `shuffle` a, b, with `mask` | Lane k is lane `mask[k]` of a followed by b, -1 any. The result can have another number of lanes |
 | `permute` v, idx and `permute2` a, b, idx | Lanes picked at run time, idx modulo the lanes there are |
+| `permute.bytes` v, idx | In each 16 bytes for itself: byte `idx & 15`, or 0 if the highest bit of idx is set |
+| `compress expand` x, mask, other | The lanes of the mask move together to lane 0, 1, ..., or from there to their places. `other` fills the rest |
+| `mload.expand` p, mask, other; `mstore.compress` p, mask, x | The same from and to memory. Only as many lanes as the mask has touch it |
+| `scalef` x, y | x times 2 to the power of floor(y) |
 | `reduce.add mul and or xor smin smax umin umax minnum maxnum`, `reduce.fadd fmul` start, v | All lanes to one value. The last two in order, from lane 0 |
 | `ptradd` p, i64 | Bytes further. Also lanes of both |
 | `frame` | `bytes` of room on the stack until the function returns, `align`. All stand at the start |
@@ -68,7 +72,7 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `gather` ps, mask, other; `scatter` ps, mask, x | The same with an address for each lane |
 | `memcpy memmove` to, from, n; `memset` to, byte, n | |
 | `atomic.load store add sub and or xor xchg cmpxchg`, `fence` | `order`. `cmpxchg` p, old, new gives what was there |
-| `call` | `name` of a function here or in the bridge. Several results go to `dsts`. If there is a `symbol`, this plain C function can be called instead, with the same arguments |
+| `call` | `name` of a function here or in the bridge. Several results go to `dsts`. If `imports.jsonl` has a `symbol` for that name, this plain C function can be called instead, with the same arguments |
 | `calli` | Calls the C function whose address is the last argument. Or call the bridge function `name` with all arguments |
 | `trap` | Ends the program |
 

@@ -9,14 +9,14 @@ import argparse, collections, concurrent.futures as cf, hashlib, json, os, re, s
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
-sys.path[:0] = [HERE, f'{TOP}/game']
+sys.path[:0] = [f'{TOP}/game', HERE]
 import build as game
 import emit
 
 ODIN = '/opt/cpuw/odin/odin'
 UNITS = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate')) + '/units'
 KEEP = os.path.expanduser(os.environ.get('CPUW_ODIN', '~/cpuw-odin'))
-FLAGS = ['-file', '-build-mode:obj', '-no-entry-point', '-bedrock', '-thread-count:1', '-o:speed', '-use-single-module', '-reloc-mode:pic', '-integer-division-by-zero:zero', '-no-bounds-check', '-ignore-warnings']
+FLAGS = ['-file', '-build-mode:obj', '-no-entry-point', '-bedrock', '-thread-count:1', '-o:speed', '-use-single-module', '-reloc-mode:pic', '-integer-division-by-zero:zero', '-no-bounds-check', '-ignore-warnings', '-microarch:x86-64-v4']
 SIZE = 30_000  # ops in one source file
 
 
@@ -29,12 +29,13 @@ def generate(unit, index):
     """One piece of a unit's stream as source files, without knowing yet which functions the others call."""
     d = f'{UNITS}/{unit}'
     with open(f'{d}/parts.tsv') as f:
-        _, count, offset, size, _, base, cpu = f.read().splitlines()[1 + index].split('\t')
+        _, count, offset, size, _, base, _ = f.read().splitlines()[1 + index].split('\t')
     with open(f'{d}/functions.jsonl.zst', 'rb') as f:
         f.seek(int(offset))
         text = subprocess.run(['zstd', '-qdc'], input=f.read(int(size)), capture_output=True, check=True).stdout
     globals_ = [g['symbol'] for g in rows(f'{d}/globals.jsonl') if g['base'] == base]
     signatures = {s['name']: s for s in rows(f'{d}/signatures.jsonl')}
+    symbols = {i['name']: i['symbol'] for i in rows(f'{d}/imports.jsonl') if 'symbol' in i}
     out, group, ops = [], [], 0
     stats = collections.Counter()
     def close():
@@ -47,10 +48,10 @@ def generate(unit, index):
             path = f'{KEEP}/work/{unit}/{package}.odin'
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(source)
-            out.append({'path': path, 'own': sorted(own), 'inner': sorted(f.name for f in group if not f.fn['export']), 'calls': sorted(set().union(*(f.calls for f in group)) - own), 'cpu': cpu, 'ops': ops})
+            out.append({'path': path, 'own': sorted(own), 'inner': sorted(f.name for f in group if not f.fn['export']), 'calls': sorted(set().union(*(f.calls for f in group)) - own)})
         group, ops = [], 0
     for line in text.splitlines():
-        f = emit.Function(json.loads(line), signatures, base, globals_)
+        f = emit.Function(json.loads(line), signatures, symbols, base, globals_)
         group.append(f)
         ops += f.ops
         if ops > SIZE:
@@ -65,14 +66,13 @@ def finish(file, outside):
     with open(file['path'], encoding='utf-8') as f:
         text = f.read()
     text = re.sub(r'@\(export\)\n(pxf\d+) ::', lambda m: f'@(private)\n{m[1]} ::' if m[1] in inner else m[0], text)
-    flags = [*FLAGS, f'-microarch:{file["cpu"]}']
-    key = hashlib.sha256(json.dumps([flags, COMPILER]).encode() + text.encode()).hexdigest()[:24]
+    key = hashlib.sha256(json.dumps([FLAGS, COMPILER]).encode() + text.encode()).hexdigest()[:24]
     target = f'{KEEP}/objects/{key}.o'
     if not os.path.exists(target):
         with open(file['path'], 'w', encoding='utf-8') as f:
             f.write(text)
         new = file['path'][:-5] + '.o'
-        r = subprocess.run([ODIN, 'build', file['path'], *flags, f'-out:{new}'], capture_output=True, text=True, cwd=os.path.dirname(file['path']))
+        r = subprocess.run([ODIN, 'build', file['path'], *FLAGS, f'-out:{new}'], capture_output=True, text=True, cwd=os.path.dirname(file['path']))
         if r.returncode or not os.path.exists(new):
             raise RuntimeError(f"{file['path']}: {(r.stdout + r.stderr)[:1500] or r.returncode}")
         os.rename(new, target)
@@ -115,19 +115,18 @@ def compile_units(units, jobs):
             except Exception as e:
                 failed += 1
                 print(f'FAILED  {e}', file=sys.stderr, flush=True)
-            if not left[u]:
+            if not left[u] and len(objects[u]) == len(files[u]):
+                with open(f'{KEEP}/{u}.rsp', 'w') as f:  # what the linker needs of this unit
+                    f.write('\n'.join([f'{UNITS}/{u}/bridge.o', *sorted(objects[u])]))
                 print(f'{u}  {time.time() - began:.0f} s', flush=True)
     if failed:
         sys.exit(f'{failed} files failed')
-    return objects
 
 
-def link(objects, out):
+def link(out):
     t = game.load('places/places.json')
     order = ['player', 'scene', *(p['name'] for p in t['places']), *('places-' + c['source'][:-4] for c in t['controls']), 'cable', 'traffic', 'core']
-    with open(f'{KEEP}/link.rsp', 'w') as f:
-        f.write('\n'.join(o for u in order for o in (f'{UNITS}/{u}/bridge.o', *sorted(objects[u]))))
-    game.run([*game.HOST, '-pie', '-Wl,-z,noexecstack', '-Wl,--build-id=none', f'@{KEEP}/link.rsp', f'{HERE}/stack.c', '-pthread', '-lssl', '-lcrypto', '-lyuv', '-ljpeg', '-ldl', '-o', f'{out}/player.new'], KEEP)
+    game.run([*game.HOST, '-pie', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *(f'@{KEEP}/{u}.rsp' for u in order), f'{HERE}/stack.c', '-pthread', '-lssl', '-lcrypto', '-lyuv', '-ljpeg', '-ldl', '-o', f'{out}/player.new'], KEEP)
     os.replace(f'{out}/player.new', f'{out}/player')
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
 
@@ -144,7 +143,8 @@ def main():
         sys.exit(__doc__)
     subprocess.run([sys.executable, f'{TOP}/ports/translate/translate.py'], check=True)
     os.makedirs(a.out, exist_ok=True)
-    link(compile_units(sorted(os.listdir(UNITS)), a.jobs), os.path.abspath(a.out))
+    compile_units(sorted(os.listdir(UNITS)), a.jobs)
+    link(os.path.abspath(a.out))
 
 
 if __name__ == '__main__':

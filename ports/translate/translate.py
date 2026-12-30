@@ -108,7 +108,7 @@ game.run = instead
 def steps():
     s = {n: v for n, v in game.steps().items() if n not in ('entry', 'draw', 'join', 'land', 'core')}
     s['player'] = game.player()
-    s['core'] = game.tree('core'), ['core', open(f'{HERE}/core.py').read()], core
+    s['core'] = game.tree('core'), ['core', *(open(f'{HERE}/{n}').read() for n in ('core.py', 'memory.c'))], core
     return s
 
 
@@ -119,8 +119,12 @@ def core(d):
     now.unit['parts'].append(work)
     rust.build(d, work, run)
     bridge(work, '50', 'x86-64-v4', f'{d}/raw.o')
-    run(['ld', '-r', '--gc-sections', *(w for n in EXPORTS for w in ('-u', n)), 'raw.o', '--start-group', *rust.library(d, run), '--end-group', '-o', 'all.o'], d)
-    run(['objcopy', '-w', *(f'--keep-global-symbol={n}' for n in (*EXPORTS, *VISIBLE)), 'all.o', 'out.o'], d)
+    run(['gcc', '-O2', '-fPIC', '-c', f'{HERE}/memory.c', '-o', 'memory.o'], d)
+    run(['ld', '-r', '--gc-sections', *(w for n in EXPORTS for w in ('-u', n)), 'raw.o', 'memory.o', '--start-group', *rust.library(d, run), '--end-group', '-o', 'all.o'], d)
+    called = {json.loads(l).get('symbol') for l in open(f'{work}/imports.jsonl')} - {None}  # the stream calls these by their own names
+    with open(f'{d}/keep', 'w') as f:
+        f.write('\n'.join([*EXPORTS, *VISIBLE, *(re.sub(r'([$*?\[\]\\])', r'\\\1', n) for n in sorted(called))]))
+    run(['objcopy', '-w', '--keep-global-symbols=keep', 'all.o', 'out.o'], d)
 
 
 # clang takes the lanes' instruction sets for the whole file, where GNU C++ reads them from a pragma. The scene has part of the
@@ -154,6 +158,17 @@ def join(unit, to):
         open(f'{to}/{f}', 'w').write(''.join(r + '\n' for r in rows))
 
 
+def reachable(d):
+    """Some C functions of a bridge are renamed, hidden or (weak) perhaps nowhere. Those can only be called through the bridge."""
+    plain = {l.split()[-1] for l in run(['nm', 'bridge.o'], d).splitlines() if l.split()[-2] in 'UTDBRWV'}
+    calls = [json.loads(l) for l in open(f'{d}/imports.jsonl')]
+    with open(f'{d}/imports.jsonl', 'w') as f:
+        for c in calls:
+            if c.get('symbol') not in plain:
+                c.pop('symbol', None)
+            f.write(json.dumps(c, separators=(',', ':')) + '\n')
+
+
 def translate(name, step, made, slots):
     files, command, make = step
     h = hashlib.sha256(json.dumps([command, sorted(made.values())], sort_keys=True).encode() + open(__file__, 'rb').read())
@@ -173,6 +188,7 @@ def translate(name, step, made, slots):
             make(f'{work}/source')
             join(now.unit, f'{work}/done')
             shutil.move(f'{work}/source/out.o', f'{work}/done/bridge.o')
+            reachable(f'{work}/done')
         finally:
             now.unit = None
         os.makedirs(f'{OUT}/kept', exist_ok=True)
