@@ -14,7 +14,7 @@ struct CloudKind {
   float color[3];        // share of light a drop gives back
 };
 inline constexpr CloudKind CLOUDS[PLANETS] = {
-  {900, 5200, 0.42f, 0.5f, 1500, 0.045f, 9, {1, 1, 1}},
+  {900, 5200, 0.30f, 0.5f, 1500, 0.045f, 9, {1, 1, 1}},
   {20000, 95000, 0.75f, 1.0f, 26000, 0.0012f, 60, {0.998f, 0.990f, 0.965f}},
   {0, 0, 0, 0, 1000, 0, 0, {1, 1, 1}},
   {2500, 11000, 0.55f, 0.3f, 3500, 0.02f, 14, {0.985f, 0.975f, 0.96f}},
@@ -34,9 +34,9 @@ struct Weather { F16 cover, base, top; };  // cover 0..1; base and top as a shar
 inline Weather weather(const CloudKind& k, V16 d) {  // d: unit direction in the turning frame of the clouds
   F16 bx = value_noise(d * 2.3f, 1), by = value_noise(d * 2.3f, 2), bz = value_noise(d * 2.3f, 3); V16 bend{bx, by, bz}, p = d + bend * 0.35f;
   V16 q = p + V16{value_noise(p * 7.f, 4), value_noise(p * 7.f, 5), value_noise(p * 7.f, 6)} * 0.12f;  // twice bent, so fronts curl
-  F16 sum = 0.f, gain = 0.55f, scale = 3.1f; for (int o = 0; o < 8; o++) { sum = mad(value_noise(q * scale, 10 + o), gain, sum); gain = gain * 0.62f; scale = scale * 2.03f; }
+  F16 sum = 0.f, gain = 0.5f, scale = 3.1f; for (int o = 0; o < 9; o++) { sum = mad(value_noise(q * scale, 10 + o), gain, sum); gain = gain * 0.68f; scale = scale * 2.03f; }
   F16 lat = abs(d.z), belt = exp((lat - 0.08f) * (lat - 0.08f) * -90.f) * 0.5f + exp((lat - 0.78f) * (lat - 0.78f) * -14.f) * 0.55f - 0.32f;  // rain at the equator, storms at 50 degrees, dry between
-  F16 cover = clamp(F16(k.cover) + sum * 1.5f + belt * k.bands, 0.f, 1.f), kind = clamp(value_noise(q * 9.f, 30) * 1.3f + sum * 0.8f + 0.42f, 0.f, 1.f);
+  F16 cover = clamp(F16(k.cover) + sum * 1.9f + belt * k.bands, 0.f, 1.f), kind = clamp(value_noise(q * 9.f, 30) * 1.3f + sum * 0.8f + 0.42f, 0.f, 1.f);
   return {cover, clamp(value_noise(q * 5.f, 31) * 0.12f + 0.08f, 0.f, 0.3f), mad(kind * kind, 0.62f, 0.38f)};
 }
 }  // namespace cw

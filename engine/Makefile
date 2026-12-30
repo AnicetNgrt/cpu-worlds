@@ -10,5 +10,10 @@ $(OUT)/bench-grey: test/bench.cpp test/grey.cpp $(SHARED); @mkdir -p $(OUT); $(C
 AIR = $(wildcard air/*.cpp)
 $(OUT)/air-%.o: air/%.cpp $(wildcard air/*.hpp) $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) -c $< -o $@
 $(OUT)/bench-air: $(AIR:air/%.cpp=$(OUT)/air-%.o); $(CXX) $(FLAGS) $^ -o $@
+$(OUT)/bench.o: test/bench.cpp $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) -c $< -o $@
+$(OUT)/voxels.o: voxels/draw.cpp $(wildcard voxels/*.hpp) air/air.hpp $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) -c $< -o $@
+$(OUT)/bench-voxels: $(OUT)/bench.o $(OUT)/voxels.o $(patsubst air/%.cpp,$(OUT)/air-%.o,$(filter-out air/bench.cpp,$(AIR))); $(CXX) $(FLAGS) $^ -o $@
+$(OUT)/triangles.o: triangles/triangles.cpp $(wildcard triangles/*.hpp) air/air.hpp $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) -c $< -o $@
+$(OUT)/bench-triangles: $(OUT)/bench.o $(OUT)/triangles.o $(patsubst air/%.cpp,$(OUT)/air-%.o,$(filter-out air/bench.cpp,$(AIR))); $(CXX) $(FLAGS) $^ -o $@
 $(OUT)/block/places.json: test/plainblock.py; python3 test/plainblock.py $(OUT)/block
 check: all; $(OUT)/import $(OUT)/block/places.json
