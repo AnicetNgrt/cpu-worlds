@@ -10,7 +10,11 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-Not started.
+**On main:** the [planet state format](../contracts/planet-state.md), version 1, with readers in C++ and Python, sample tiles (`cd planets && make sample`), whole-planet storage, and a tool that cuts a planet into tiles.
+**Live for players:** nothing yet.
+**Numbers:** 11 sample tiles from 240 m to 24 cm cells. Children average back to their parents within 2 mm, and borders match exactly.
+**Still fake:** the sample shows the grid in its valleys, and refining only smooths.
+**Next:** 13 topics run in parallel. First whole Pelagos in grey, then one region at all 24 distances.
 
 ## Platform
 
