@@ -5,7 +5,7 @@ from pathlib import Path
 directive=re.compile(r'^[ \t]*#pragma[ \t]+omp[ \t]+([^\n]*)\n',re.M)
 body_token=re.compile(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]''',re.S)
 loop=re.compile(r'\s*for\s*\(\s*(int|unsigned)\s+(\w+)\s*=\s*([^;]+);'
-                r'\s*\2\s*<\s*([^;]+);\s*([^;{}]+?)\s*\)\s*(?=\{)')
+                r'\s*\2\s*<\s*([^;]+);\s*([^;{}()]+?)\s*\)\s*(?=\{|for\b)')
 def close(text,pos):
     if text[pos]!='{':raise ValueError('braced parallel body required')
     pending=0
@@ -23,6 +23,7 @@ def lower(text,sites):
         if op=='simd':continue
         op=re.sub(r' num_threads\(\w+\)','',op)
         op=re.sub(r'dynamic,\d+','dynamic,1',op)
+        if op=='parallel for':op+=' schedule(static)'
         parallel=op=='parallel'
         if not parallel and op not in ('parallel for schedule(static)','parallel for schedule(dynamic,1)',
                                         'for schedule(static)','for schedule(static) nowait'):
@@ -47,7 +48,7 @@ def lower(text,sites):
         inc=''.join(inc.split())
         if inc.startswith(iv+'+='):step=inc[len(iv)+2:]
         elif inc not in (iv+'++','++'+iv):raise ValueError('unexpected loop increment '+inc)
-        after=close(text,m.end())
+        after=close(text,text.index('{',m.end()))  # of a loop right inside this one, if there is one
         if 'dynamic' in op:
             prefix=('{std::atomic<'+ty+'> ftl_next{'+ty+'('+first+')};'
                     'const '+ty+' ftl_stop='+ty+'('+last+');\n'+run+'{\n'

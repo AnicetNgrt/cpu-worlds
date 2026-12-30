@@ -34,7 +34,7 @@ def calls(text):
 def player(name, text):
     """The player: the worker's network side stays out, only drawing uses several threads."""
     if name == 'draw.cpp':
-        text = text.replace('omp_set_num_threads(threads); omp_set_dynamic(0);', 'ftlc_work::configure(threads);')
+        text = text.replace('omp_set_num_threads(threads); omp_set_dynamic(0);', 'ftlc_work::configure(threads);').replace('omp_get_thread_num()', 'ftlc_work::active->rank')
         text = re.sub(r'(#pragma omp parallel num_threads\(threads\)\n)(.*?\n    \})\n    return !bad', r'\1{\n\2\n}\n    return !bad', text, flags=re.S)
     elif name in ('main.cpp', 'coder.hpp', 'worker-landings-full.hpp'):
         text = re.sub(r'^\s*#pragma omp.*\n', '', text, flags=re.M)
@@ -195,7 +195,7 @@ def main(out):
     jobs['traffic'] = part, 'traffic', steps['traffic'][0], adapt.city, flags_of(steps['traffic'][1]), 'render/traffic-draw.cpp', ('civ', 'craft')
     jobs['cable'] = part, 'cable', steps['cable'][0], adapt.city, ['-O2', '-std=c++17', *game.EXACT, '-march=x86-64-v3', '-w', '-Isrc', '-Ikit/civ/structure', '-Ikit/civ/history/shared6',
                      '-Ikit/civ/worlds/engine', '-Ikit/civ/fleet/engine', '-Ikit'], 'src/civ-cable.cpp', ('civ', 'craft', 'peri_fine', 'civtree', 'wheelstore')
-    jobs['player'] = part, 'player', {**steps['draw'][0], 'server/player.cpp': '../benchmark/player.cpp'}, player, [*flags_of(draw), '-I.', f'-I{libraries()}'], 'server/player.cpp'
+    jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{libraries()}'], 'server/player.cpp'
     jobs['core'] = part, 'core', {'core.cpp': '../ports/ftlc/core.cpp'}, adapt.city, ['-O2'], 'core.cpp'
     only = os.environ.get('ONLY')
     objects, failed = {}, 0

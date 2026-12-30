@@ -69,6 +69,7 @@ static inline int trim_heap_if_available(size_t pad) {
             'const T v=_mm512_add_pd(offset,_mm512_mul_pd(offset,signedLike(_mm512_mask_blend_pd(lower,b,_mm512_sub_pd(one,a)),z)));')
     if name=='civ-city-draw.hpp':
         text=replace_once(text,'light=foliage::Field{};','light=foliage::Field();')
+        text+='\nextern "C" double ftl_land_height(int body,double x,double y,double z){return civcity::landHeight(body,x,y,z);}\n'  # for the towns, see city()
     if name=='civic-herb.hpp':
         text=replace_once(text,'const double cell=spacing(l);','const double cell=Parcel::spacing(l);')
         text=replace_once(text,'wide()?"wide store"', 'Kept::wide()?"wide store"')
@@ -199,4 +200,7 @@ def city(name,text):
     text=text.replace('__builtin_elementwise_sqrt','ftl_sqrt').replace('__builtin_elementwise_floor','ftl_floor').replace('__builtin_reduce_or','ftl_any').replace('__builtin_reduce_max','ftl_most').replace('__builtin_reduce_min','ftl_least')
     if name in ('people.hpp','crowd.hpp'):text=re.sub(r'(?<![\w.>])(?<!::)noise\(\{','noise(V{',text)
     if name=='footing.hpp':text=text.replace('const Foot& f=','const auto& f=')
+    if name=='moon-ground.hpp':  # each town has a namespace of its own here, and a weak function that nobody defines there is silently none
+        text=replace_once(text,'__attribute__((weak)) double landHeight(int body,double x,double y,double z);',
+            'extern "C" double ftl_land_height(int,double,double,double);static double (*const landHeight)(int,double,double,double)=ftl_land_height;')
     return text

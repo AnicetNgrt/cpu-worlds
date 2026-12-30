@@ -7,7 +7,7 @@ It stays until all is done and puts new VMs in the place of lost ones. Without t
 VMs switch themselves off when nothing is left, and end by their time limit in any case. "more" queues nothing and only
 starts VMs for what waits. A round of runs belongs to one state of the code. The next one starts when it is done, or at once with "now" at the end. CPUW_VMS sets the most VMs, 25 if not set.
 """
-import base64, hashlib, json, math, os, subprocess, sys, tarfile, tempfile, time, urllib.parse
+import base64, hashlib, json, math, os, shlex, subprocess, sys, tarfile, tempfile, time, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -15,11 +15,15 @@ BOAT = os.path.expanduser('~/.ascii/bin/boat')
 STEP = 25  # VMs started at once
 ACCOUNT = 520  # VMs of the whole account, also those of others
 DOLLARS = 225  # for one round
+GAME = ('GAME_VM', 'GAME_BACKEND_VM', 'GALLERY_VM', 'DASHBOARD_VM', 'BUILDER_VM', 'FRONT_VMS', 'BENCH_VM')  # no benchmark on a host of these
 START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\nsudo poweroff\n'  # whatever happens, this VM ends
 
 
 def boat(*args, **more):
-    return subprocess.run([BOAT, *args], check=True, capture_output=True, text=True, **more).stdout
+    r = subprocess.run([BOAT, *args], capture_output=True, text=True, **more)
+    if r.returncode:
+        raise RuntimeError(f'boat {args[0]} ended with {r.returncode}: {r.stdout[-1000:]}{r.stderr[-1000:]}')
+    return r.stdout
 
 
 def send(vm):
@@ -54,8 +58,8 @@ def maps(queue, builder):
 
 
 def image(needs, host, cookie):
-    """Puts the maps and programs into the VM image, so that hundreds of VMs need not fetch them from the queue at once."""
-    vm = json.loads(boat('new', '--json', '--from', 'cpuw-bench', '--type', 'default', '--no-env', '--no-monitoring', '--ttl', '1200',
+    """Puts the maps, the programs and what those make when they get ready into the VM image, so that hundreds of VMs need not."""
+    vm = json.loads(boat('new', '--json', '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-monitoring', '--ttl', '1200',
                          '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-image').strip().splitlines()[-1])
     vm = vm.get('id') or vm['sandbox']['id']
     try:
@@ -64,6 +68,22 @@ def image(needs, host, cookie):
         boat('snapshot', vm, 'cpuw-bench')
     finally:
         boat('delete', vm, '--yes')
+
+
+def host(vm):
+    """The machine that a VM lives on: VMs on one machine share the first half of their address."""
+    return ':'.join(vm['ip'].split(':')[:4])
+
+
+def guarded(vms, private):
+    """The hosts of the live game and of others who must not be disturbed. The benchmark never shares a host with them."""
+    ids = {id for name in GAME for id in private[name].split()}
+    names, labels = tuple(private['BENCH_AWAY_NAMES'].split()), [l.split('=', 1) for l in private['BENCH_AWAY_LABELS'].split()]
+    off = ids - {v['id'] for v in vms}
+    if off:
+        print(f'{len(off)} of the {len(ids)} VMs of the game are not on', flush=True)
+    return {host(v) for v in vms if v['ip'] and v['labels'].get('job') != 'bench-worker'
+            and (v['id'] in ids or v['name'].startswith(names) or any(v['labels'].get(k) == x for k, x in labels))}
 
 
 def main():
@@ -76,7 +96,7 @@ def main():
     language = args[1] if len(args) > 1 and not args[1].isdigit() else 'all'
     runs = int(args[-1]) if args[-1].isdigit() else 10
     with open(f'{PRIVATE}/env') as f:
-        private = {k: v.strip('"\'') for k, v in (l.strip().split('=', 1) for l in f if '=' in l and not l.startswith('#'))}
+        private = dict(w.split('=', 1) for l in f for w in shlex.split(l, comments=True) if '=' in w)
     queue = private['BENCH_VM']
 
     began = time.time()
@@ -98,19 +118,32 @@ def main():
         image(now['needs'], link.hostname, cookie)
         boat('ssh', queue, 'cat > bench/image.json', input=json.dumps(now['needs']))
         print(f'{time.time() - began:.0f} s: the image holds the programs', flush=True)
-    most, made = int(os.environ.get('CPUW_VMS', 25)), []
-    while now['waiting'] + now['running']:
+    most, made, away, hosts = int(os.environ.get('CPUW_VMS', 25)), [], {}, set()
+    while now['waiting'] + now['running'] + now['vms']:  # until the last VM has left: none may stand beside the game
         there = json.loads(boat('list', '--json', '--label', 'job=bench-worker'))['sandboxes']
         over = [v['id'] for v in there if v['subdomain'] in now['gone'] or v['state'] == 'error']
         for id in over:  # switched off already, but they count until they are deleted
             subprocess.Popen([BOAT, 'delete', id, '--yes'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
+        apart = guarded(everyone, private)
+        near = [v for v in there if v['ip'] and host(v) in apart and v['id'] not in away]
+        if near:
+            for v in near:
+                away[v['id']] = time.time()
+                subprocess.Popen([BOAT, 'delete', v['id'], '--yes'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            boat('ssh', queue, 'python3 bench/source/benchmark/line.py back ' + ' '.join(v['subdomain'] for v in near))
+        stay = [v for v in there if v['ip'] and v['id'] not in away and v['id'] not in over]
+        hosts |= {host(v) for v in stay}
         # Each VM gets a few minutes of work at least: it needs one or two to get ready.
         if now['brake']:
             raise SystemExit(now['brake'])
         need = min(most, now['waiting'] + now['running'], math.ceil(now['work_s'] / 300)) - len(there)
         made = [m for m in made if m[0] > time.time() - 300]
-        need = min(need, STEP, most - sum(m[1] for m in made))  # in 5 minutes never more than one new VM for each
-        if need > 0 and len(json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']) + need > ACCOUNT:
+        new, lately = sum(m[1] for m in made), sum(t > time.time() - 300 for t in away.values())
+        need = min(need, STEP, 2 * most - new)  # in 5 minutes each is replaced once at most. The queue sends VMs with a bad place back
+        if lately * 2 > new:  # most come to hosts of the game: Boat has few others, so only a few are tried, once a minute
+            need = min(need, 5) if not made or made[-1][0] < time.time() - 60 else 0
+        if need > 0 and len(everyone) + need > ACCOUNT:
             print(f'The account would pass {ACCOUNT} VMs, no more are started', flush=True)
             need = 0
         if now['dollars'] > DOLLARS:
@@ -124,7 +157,7 @@ def main():
                 boat('new', '--json', '--count', str(need), '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '3600',
                      '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
                      '-e', f'CPUW_QUEUE=https://{link.hostname}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
-        print(f"{time.time() - began:.0f} s: {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['failed']} failed, handed out and ended {now['handed']}, {now['dollars']} dollars, {now['vms']} VMs at work of {len(there) - len(over)}, {max(need, 0)} asked for", flush=True)
+        print(f"{time.time() - began:.0f} s: {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['failed']} failed, handed out and ended {now['handed']}, {now['dollars']} dollars, {now['vms']} VMs at work of {len(stay)} on {len({host(v) for v in stay})} hosts, {len(hosts)} hosts so far, {len(away)} deleted from hosts of the game, {max(need, 0)} asked for", flush=True)
         time.sleep(15)
         now = json.loads(boat('ssh', queue, 'python3 bench/source/benchmark/line.py state'))
 

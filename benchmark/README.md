@@ -20,7 +20,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 
 `ports/<language>/build.sh OUT` puts a program `player` and the settings `worker.json` into OUT. The program behaves like `player.cpp`:
 
-- `player WORLD` starts with the settings of `worker.json` as its environment. `PERI_CIV_PLACES` names the list of towns to get ready. The queue shortens that list to what the VM's flights need, so nothing may count on a town that is not in it.
+- `player WORLD` starts with the settings of `worker.json` as its environment. `PERI_CIV_PLACES` names the list of towns to get ready. The queue shortens that list to the towns of the flight's worlds, so nothing may count on a town that is not in it.
 - When it is ready it writes a line with `PLAYER ready` to its error output. A VM holds up to three players, C++ and two other languages, and only one of them draws or gets ready at a time.
 - It then reads flights from its input, one per line, and answers each with one line of JSON. It lives until its input ends. Lines that do not start with `{"pictures"` or `{"error"` are skipped.
 - `TRACK 30 FILE` times 30 pictures, spread over the flight, with 2 untimed ones before each, and afterwards writes the 30 into FILE: three bytes for each pixel, one picture after the other. `TRACK 0-120 FILE.mp4` draws those pictures of the flight into a film and times nothing.
@@ -33,12 +33,17 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 - A VM flies one flight in C++ and in the other languages that it holds, one after the other, in random order. The speed of another language is the C++ speed of that flight times the mean ratio of such pairs. C++ runs that are only there for a pair add to the C++ mean.
 - A round belongs to one state of the code. A flight's old speed stays until the new round has flown it.
 - A run belongs to the C++ program, its language's program and the flight. If none of them changed, it is never done again. New C++ makes everything run again.
-- The first C++ run of a flight has all towns ready, and its 30 pictures are the right ones. They are kept without loss on the queue's VM. All other runs, in every language, have only the towns of the worlds that the flight visits, and are compared with them.
-- A picture is right when at most 2% of its pixels differ by more than 2 of 255 in any colour, and in no square of 16 x 16 pixels more than half do. The first allows scattered pixels, the second finds a thing that is missing. A run with one wrong picture does not count and is done again with all towns. `unsteady` names the flights that C++ itself does not draw twice the same.
+- The first C++ run of a flight makes its 30 right pictures. They are kept without loss on the queue's VM, and all other runs, in every language, are compared with them.
+- All runs of a flight have exactly the same towns ready: those of the worlds that its camera visits. One town more can change a few pixels. Getting towns ready takes minutes, so a VM stays with the flights of its towns until none waits, and then goes where most work waits for each VM.
+- A picture is right when, against the first C++ run, at most 2% of its pixels differ at all, each colour by at most 2 of 255, no more than 4 changed pixels touch each other, also at the corners, and in no square of 32 x 32 pixels, wherever it lies, more than 5% differ. The four numbers of every picture stay with every run, `off`, also with those that did not count. A run with one wrong picture does not count and is done again.
+- A flight that C++ does not draw twice within that rule has no speed in any language, until the cause is repaired. `unsteady` names it.
 - No run is taken again more than twice, whatever the reason. Then it stays failed, and the page's data say why.
-- A VM draws only with the maps that `game/data.json` names. `run` brings new ones from the builder to the queue's VM and into the VM image, and a VM fetches what it still lacks. The program itself does not start without all of them.
+- A VM draws only with the maps that `game/data.json` names. `run` brings new ones from the builder to the queue's VM and into the VM image, and a VM compares all of them with their SHA-256 before its first player starts, and fetches what differs. The program itself does not start without all of them.
+- A new VM first works for 6 seconds on all cores. If its host gives it less than 70% of them, or already has two of our VMs, it goes back before it prepares anything and another one comes. At most twice as many go back as stay; later nobody leaves for a busy host. In a round with 97 VMs 24 stood on two hosts, and those were not ready after 20 minutes. A VM that lost much time early lost much later too (correlation 0.85).
+- The benchmark never shares a host with the live game. `run` looks every 15 seconds where all VMs of the account stand, by the first half of their address, and deletes each of its own that stands beside one of the game's or of others who must not be disturbed, also when that one comes later. Their names are in the private `env`. The run goes back to the queue at once and this does not count as a try. When most new VMs come to such hosts, `run` asks for only 5 a minute: the hosts free of the game are the true limit.
+- A VM whose `worker.py` is older than the queue's leaves after its run, and a new one takes its place.
 - When 20 runs in a row fail, the queue hands out nothing more until `run` asks for them again.
-- VMs take runs at random, but first those that they are ready for. A VM that says nothing for 20 s loses its run to another.
+- Among the flights of its towns a VM takes runs at random, first those that it has not flown. A VM that says nothing for 20 s loses its run to another.
 - New results replace those of older code. Repeats are averaged. No run is dropped for its speed. One whose host took more than a quarter of the cores is taken again, but the third counts as it is. The page says how many were.
 - Pieces of 120 pictures, drawn by different VMs, make one video per flight and language. They are not timed.
 

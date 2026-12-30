@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """One benchmark VM: takes a run, does it, sends the numbers and gets the next one in the same answer. Its VM switches off when this ends.
 
-worker.py fetch LIST PROGRAM...   only brings this VM's files up to date, for the VM image.
+worker.py fetch LIST PROGRAM...   only brings this VM's files up to date and starts each program once, for the VM image.
 CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
-import hashlib, http.client, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse
+import concurrent.futures, hashlib, http.client, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse
 
 LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
 COOKIE = os.environ['CPUW_COOKIE']
@@ -13,6 +13,7 @@ DATA = os.path.expanduser('~/bench-data')  # from the VM image: data/ is the gam
 MOST = 3  # players that fit in the memory at once
 PATIENCE = 300  # seconds without the queue until this VM gives up
 VM = socket.gethostname()
+CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
 near = threading.local()  # one open connection per thread
 gone = False  # the queue did not answer for PATIENCE seconds
 
@@ -62,19 +63,32 @@ def keep(kind, sha, unpack=False):
     return path
 
 
+def same(path, sha):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while part := f.read(1 << 22):
+            h.update(part)
+    return h.hexdigest() == sha
+
+
+checked = {}  # {list: the maps in it}
 def maps(list):
-    """Fetches the maps that are missing here: the game starts without some of them and draws a world without its lakes."""
-    with open(keep('programs', list)) as f:
-        for path, size, sha in json.load(f):
-            path = f'{DATA}/data/{path}'
-            if os.path.exists(path) and os.path.getsize(path) == size:
-                continue
+    """Makes this VM's maps those of the list, compared byte for byte once. The game starts without some of them and draws a
+    world without its lakes, so no player starts before this."""
+    if list in checked:
+        return
+    def one(path, size, sha):
+        path = f'{DATA}/data/{path}'
+        if not os.path.exists(path) or not same(path, sha):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             data = ask(f'/data/{sha}')
             if data is None or hashlib.sha256(data).hexdigest() != sha:
-                raise SystemExit(f'{path} did not arrive')
+                raise RuntimeError(f'{path} is not the map that the game uses')
             with open(path, 'wb') as f:
                 f.write(data)
+        return path
+    with open(keep('programs', list)) as f, concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        checked[list] = set(pool.map(lambda row: one(*row), json.load(f)))
 
 
 class Player:
@@ -83,8 +97,8 @@ class Player:
 
     def __init__(self, sha, towns, folder):
         settings = {k: v.replace('{game}', f'{DATA}/data').replace('{cache}', f'{DATA}/cache') for k, v in json.load(open(f'{folder}/worker.json')).items()}
-        self.sha, self.towns, self.errors = sha, set(towns), f'{KEEP}/errors-{sha[:8]}'
-        # Only the towns that its flights need: all of them take minutes and most of the memory.
+        self.sha, self.towns, self.errors = sha, towns, f'{KEEP}/errors-{sha[:8]}'
+        # Exactly the towns of the flight's worlds. All of them take minutes and most of the memory, and one more or less can change a few pixels.
         index = settings['PERI_CIV_PLACES']
         settings['PERI_CIV_PREPAREFIRST'] = ','.join(towns)
         settings['PERI_CIV_PLACES'] = f'{os.path.dirname(index)}/some-{sha[:8]}.txt'
@@ -116,19 +130,46 @@ class Player:
         Player.all.pop(self.sha, None)
 
 
+def group(far):
+    """Pixels in the largest connected group. Neighbours at the corners count."""
+    import numpy
+    step = numpy.diff(numpy.pad(far, ((0, 0), (1, 1))).astype(numpy.int8), axis=1)
+    rows, starts = numpy.nonzero(step == 1)
+    ends = numpy.nonzero(step == -1)[1]
+    of, size = list(range(len(rows))), (ends - starts).tolist()  # one for each run of pixels in a row
+
+    def top(i):
+        while of[i] != i:
+            of[i] = i = of[of[i]]
+        return i
+    rows, starts, ends, above = rows.tolist(), starts.tolist(), ends.tolist(), 0
+    for i, y in enumerate(rows):
+        while rows[above] < y - 1 or rows[above] == y - 1 and ends[above] < starts[i]:
+            above += 1
+        j = above
+        while rows[j] == y - 1 and starts[j] <= ends[i]:
+            a, b = top(i), top(j)
+            if a != b:
+                of[b] = a
+                size[a] += size[b]
+            j += 1
+    return max(size, default=0)
+
+
 def differ(ours, right, size):
-    """For each picture the share of its pixels that differ from the right one by more than 2 of 255 in any colour, and the
-    highest such share in any square of 16 x 16 pixels."""
+    """For each picture how far it is from the right one: the share of its pixels that differ, the largest difference in one
+    colour, the pixels of the largest connected group of them, and the highest share in any square of 32 x 32."""
     import numpy
     w, h = size
     out = []
     with open(ours, 'rb') as f, open(right, 'rb') as g:
         while a := f.read(w * h * 3):
             a, b = (numpy.frombuffer(d, numpy.uint8).reshape(h, w, 3).astype(numpy.int16) for d in (a, g.read(w * h * 3)))
-            far = (abs(a - b) > 2).any(axis=2)
+            apart = abs(a - b).max(axis=2)
+            far = apart > 0
             sums = numpy.pad(far.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
-            squares = sums[16:, 16:] - sums[:-16, 16:] - sums[16:, :-16] + sums[:-16, :-16]
-            out.append([round(float(far.mean()), 5), round(float(squares.max()) / 256, 3)])
+            squares = sums[32:, 32:] - sums[:-32, 32:] - sums[32:, :-32] + sums[:-32, :-32]
+            out.append([round(float(far.mean()), 6), int(apart.max()), group(far), round(float(squares.max()) / 1024, 4)])
     return out
 
 
@@ -140,7 +181,7 @@ def compare(numbers, shown, job, run):
         with open(shown + '.mkv', 'rb') as f:
             return f.read()
     if numbers['marks'] == job['right']['marks']:
-        numbers['off'] = [[0, 0]] * len(numbers['marks'])
+        numbers['off'] = [[0, 0, 0, 0]] * len(numbers['marks'])
     elif packed := keep('right', job['right']['kept']):
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', packed, *raw[:4], shown + '.right'], check=True, stdin=subprocess.DEVNULL)
         numbers['off'] = differ(shown, shown + '.right', numbers['size'])
@@ -154,8 +195,10 @@ def do(job):
     left = list(runs)
 
     def still():  # tells the queue that this job lives, and stops it when its code is out of date
+        no = 0
         while not over.wait(5):
-            if not say('/still', runs=left).get('go') and left and not over.is_set():
+            no = 0 if say('/still', runs=left).get('go') else no + 1
+            if no > 1 and left and not over.is_set():  # one no may only mean that the result was faster than the question
                 for player in list(Player.all.values()):
                     player.it.kill()
                 return
@@ -165,14 +208,14 @@ def do(job):
         track = keep('tracks', runs[0]['track'])
         wanted = {run['program']: run for run in runs}
         for sha, player in list(Player.all.items()):
-            if sha in wanted and not set(wanted[sha]['towns']) <= player.towns or sha not in wanted and len({*Player.all, *wanted}) > MOST:
+            if sha in wanted and wanted[sha]['towns'] != player.towns or sha not in wanted and len({*Player.all, *wanted}) > MOST:
                 player.stop()
         for sha, run in wanted.items():
             if sha not in Player.all:
                 folder = keep('programs', sha, True)
                 if not (track and folder):
                     return False
-                Player(sha, run['load'], folder)
+                Player(sha, run['towns'], folder)
         for player in list(Player.all.values()):
             player.wait()
         for run in runs:
@@ -185,22 +228,49 @@ def do(job):
                 sent = compare(numbers, shown, job, run) if timed else open(film, 'rb').read()
             say('/result', sent, job=job['job'], run=run, numbers=numbers, took=time.time() - start)
             left.remove(run)
+    except RuntimeError as why:
+        for run in left:
+            say('/result', job=job['job'], run=run, numbers={'error': str(why)}, took=0)
     finally:
         over.set()
     return not gone
+
+
+def cores():
+    """The share of this VM's cores that its host really gives it, from a few seconds of full work."""
+    def now():
+        v = [int(x) for x in open('/proc/stat').readline().split()[1:9]]
+        return sum(v) - v[3] - v[4], v[7]
+    busy, stolen = now()
+    for one in [subprocess.Popen(['timeout', '6', 'sh', '-c', 'while :; do :; done']) for _ in range(os.cpu_count())]:
+        one.wait()
+    after = now()
+    return round(1 - (after[1] - stolen) / max(1, after[0] - busy), 3)
+
+
+def host():
+    """Where this VM lives: VMs on one machine have the same address but for its end."""
+    said = subprocess.run(['ip', '-6', '-o', 'addr', 'show', 'scope', 'global'], capture_output=True, text=True).stdout.split()
+    return said[3].split('/')[0].rsplit(':', 1)[0] if len(said) > 3 else ''
 
 
 os.makedirs(KEEP, exist_ok=True)
 os.makedirs(f'{DATA}/cache/heads', exist_ok=True)
 if sys.argv[1:2] == ['fetch']:
     maps(sys.argv[2])
-    for sha in sys.argv[3:]:
-        assert os.path.exists(keep('programs', sha, True) + '/player')
+    for sha in sys.argv[3:]:  # one start with all towns leaves in the cache what each VM would else make again for minutes
+        folder = keep('programs', sha, True)
+        index = json.load(open(f'{folder}/worker.json'))['PERI_CIV_PLACES'].replace('{game}', f'{DATA}/data')
+        player = Player(sha, [l.split()[1] for l in open(index) if l.split()[0] == 'place'], folder)
+        player.wait()
+        assert player.it.poll() is None, open(player.errors, errors='replace').read()[-500:]
+        player.stop()
     sys.exit(0)
 subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets the player count the engine's cycles
 cpu = next((l.split(':')[1].strip() for l in open('/proc/cpuinfo') if l.startswith('model name')), '')
+born = {'host': host(), 'cores': cores()}
 while True:
-    job = say('/next', players={sha: sorted(p.towns) for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=f'{cpu} x{os.cpu_count()}')
+    job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=f'{cpu} x{os.cpu_count()}', **born)
     if job.get('wait'):
         time.sleep(job['wait'])
     elif not job.get('runs') or not do(job):

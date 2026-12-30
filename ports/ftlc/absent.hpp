@@ -2,9 +2,6 @@
 // not use: drawing a flight never gets here.
 #define ABSENT { std::fputs("a library that FTLC does not have was called\n", stderr); std::abort(); }
 extern "C" {
-void x264_encoder_close(x264_t*) ABSENT
-void x264_picture_clean(x264_picture_t*) ABSENT
-int x264_encoder_encode(x264_t*, x264_nal_t**, int*, x264_picture_t*, x264_picture_t*) ABSENT
 int SSL_pending(const SSL*) ABSENT
 int SSL_get_fd(const SSL*) ABSENT
 long SSL_ctrl(SSL*, int, long, void*) ABSENT
