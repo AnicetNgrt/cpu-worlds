@@ -14,7 +14,7 @@ What gives the live game's nature away, worst first. Seen at full size on 30 Dec
 | 8 | waterfall-own | Waterfalls are flat strips with square ends, in tubes of wax | coasts, materials |
 | 9 | canyon-rim-own, volcano-own | Rock like melted wax: no joints, no blocks, no scree | materials, refinement |
 | 10 | cinder-ground, cinder-down, space-cinder | Smooth clay without dust. Small craters all one bowl, like bubbles from above. Large ones without terraces or thrown-out rock | impacts, materials |
-| 11 | snow-3km, snow-ground | Snow in soft random spots, not by height, slope and wind | ice |
+| 11 | waterfall-3km, snow-ground | Snow is a thin film: no depth, no drifts, dark web lines show through | ice, materials |
 | 12 | glacia-15, glacia-16, vesper-15, vesper-16 | A weave of squares along the grid, at 22 and 50 km. On Glacia also at 180 m | ice, volcanoes |
 | 13 | waterfall-3km, palm-island-1km | Rings and stripes like contour lines | refinement, coasts |
 | 14 | vesper-3km, vesper-08 to 13 | Glowing worm cracks, equally dense everywhere | volcanoes |
