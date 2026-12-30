@@ -17,7 +17,7 @@ STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
 DRAWN = ['game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # what a picture is made of. line.py has the same for each program
-IMAGE = 'cpuw-bench-new'  # Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
+IMAGE = 'cpuw-bench-new'  # made from BENCH_IMAGE_VM by Releases.image(). Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
 GAME = ('GAME_VM', 'GAME_BACKEND_VM', 'GALLERY_VM', 'DASHBOARD_VM', 'BUILDER_VM', 'FRONT_VMS', 'BENCH_VM')  # no benchmark on a host of these
 START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\nsudo poweroff\n'  # whatever happens, this VM ends
 
@@ -240,9 +240,23 @@ class Releases:
 
     def check(self, private, commit, asked):
         print(f'{commit}: its check begins, {time.time() - asked:.0f} s after it was asked for', flush=True)
+        self.begin('maps', lambda: line(private, 'ahead', commit=commit, maps=maps(private, commit)))
         sha = program(private, 'cpp', commit)
+        self.jobs['maps'].join()
         line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked)
         print(f'{commit} is built and queued, {time.time() - asked:.0f} s after it was asked for', flush=True)
+        self.begin('image', self.image, private, sha)
+
+    def image(self, private, sha):
+        """New VMs come with the maps and the C++ programs of the newest version and of the round."""
+        vm, queue = private['BENCH_IMAGE_VM'], private['BENCH_VM']
+        keep = {sha, line(private, 'state')['round']['program']}
+        boat('ssh', queue, f"cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t['ahead'], t['round']) for r in json.load(open('programs/' + d['data']))))\" | sort -u > image.txt && "
+             f"rsync -a --files-from=image.txt -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o BatchMode=yes' ./ 'user@[{address(vm)}]:bench-data/' && rsync -a -e 'ssh -i ~/.ssh/bench -o BatchMode=yes' {' '.join(f'programs/{p}' for p in keep)} 'user@[{address(vm)}]:kept/'")
+        boat('ssh', vm, 'cd kept && for p in ' + ' '.join(sorted(keep)) + '; do [ -d programs-$p ] || { mkdir -p new && tar xf $p -C new && mv new programs-$p; }; rm $p; done; '
+             'for d in programs-*; do case " ' + ' '.join(f'programs-{p}' for p in keep) + ' " in *" $d "*) ;; *) rm -rf $d ;; esac; done; sync')
+        boat('snapshot', vm, IMAGE)
+        print(f'New VMs come with {sha[:8]} and its maps', flush=True)
 
     def want(self, private, commit, programs, ports):
         line(private, 'want', commit=git('rev-parse', '--short=7', commit).strip(), committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), programs=programs, ports=ports, maps=maps(private, commit))
@@ -286,11 +300,14 @@ class Keeper:
         now = line(private, 'state')
         everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
         there = [v for v in everyone if v['labels'].get('job') == 'bench-worker']
-        over = [v for v in there if v['subdomain'] in now['gone'] or v['state'] == 'error']  # switched off already, but they stay until they are deleted
+        broken = [v for v in there if v['state'] == 'error']
+        if broken:
+            print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
+        over = [v for v in there if v['subdomain'] in now['gone']] + broken  # switched off already, but they stay until they are deleted
         apart = guarded(everyone, private)
         near = [v for v in there if v['ip'] and host(v) in apart and v['id'] not in self.away]
-        if near:
-            line(private, 'back', *(v['subdomain'] for v in near))
+        if near + broken:
+            line(private, 'back', *(v['subdomain'] for v in near + broken))
         self.away.update({v['id']: time.time() for v in near})
         delete(over + near)
         stay = [v for v in there if v['id'] not in self.away and v not in over]

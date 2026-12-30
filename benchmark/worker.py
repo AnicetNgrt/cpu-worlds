@@ -52,10 +52,17 @@ def whole(sha):
     return lambda data: data if hashlib.sha256(data).hexdigest() == sha else None
 
 
+one_at_a_time = threading.RLock()  # two threads never fetch the same file
+
+
 def keep(kind, sha, unpack=False):
     """A file or folder of the queue, fetched once."""
     path = f'{KEEP}/{kind}-{sha}'
-    if not os.path.exists(path):
+    if os.path.exists(path):
+        return path
+    with one_at_a_time:
+        if os.path.exists(path):
+            return path
         data = ask(f'/{kind}/{sha}', sense=whole(sha))
         if data is None:
             return None
@@ -86,18 +93,34 @@ checks = {}  # {list: the check of its maps, which goes on beside the first star
 
 def files(list):
     with open(keep('programs', list)) as f:
-        return [(f'{DATA}/data/{path}', size, sha) for path, size, sha in json.load(f)]
+        return [(f'{DATA}/data/{path}', size, sha, older) for path, size, sha, older in json.load(f)]
+
+
+def patched(sha, path, old):
+    """This map made from an older one that this VM has. A new map mostly differs in a few places from the one before it."""
+    path, patch = f'{DATA}/data/{path}', f'{KEEP}/patch-{sha}'
+    if not os.path.exists(path) or (path, old) not in sure and not same(path, old):
+        return None
+    data = ask(f'/patches/{sha}-{old}', sense=lambda data: data)
+    if data is None:
+        return None
+    with open(patch, 'wb') as f:
+        f.write(data)
+    data = subprocess.run(['zstd', '-dc', '--long=30', f'--patch-from={path}', patch], capture_output=True).stdout
+    os.remove(patch)
+    return data if hashlib.sha256(data).hexdigest() == sha else None
 
 
 def maps(list):
     """Makes this VM's maps those of the list, compared byte for byte. True if one was not right."""
-    def one(path, size, sha):
+    def one(path, size, sha, older):
         if (path, sha) in sure or os.path.exists(path) and same(path, sha):
             sure.add((path, sha))
             return False
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with few:
-            data = ask(f'/data/{sha}', sense=whole(sha))
+            data = patched(sha, *older) if older else None
+            data = data or ask(f'/data/{sha}', sense=whole(sha))
         if data is None:
             raise RuntimeError(f'{path} is not the map that the game uses')
         with open(path + '.new', 'wb') as f:
@@ -112,10 +135,23 @@ def maps(list):
 def check(list):
     """Begins the check of the maps, once for each list. The disk of a new VM comes over the network when it is read, so the check
     also brings the maps while the players get ready."""
-    if list not in checks:
-        files(list)  # here, so that two threads never fetch the list at once
-        checks[list] = concurrent.futures.ThreadPoolExecutor(1).submit(maps, list)
-    return checks[list]
+    with one_at_a_time:
+        if list not in checks:
+            checks[list] = concurrent.futures.ThreadPoolExecutor(1).submit(maps, list)
+        return checks[list]
+
+
+def prepare(said):
+    """Fetches what the next version of the game needs while this VM still flies the one of now."""
+    if ahead := said.get('ahead'):
+        check(ahead['data'])
+        if ahead['program'] and ahead['program'] not in begun:
+            begun.add(ahead['program'])
+            threading.Thread(target=keep, args=('programs', ahead['program'], True), daemon=True).start()
+    return said
+
+
+begun = set()  # programs that were fetched ahead
 
 
 class Player:
@@ -134,6 +170,32 @@ class Player:
                                    preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_STACK, (STACK, resource.getrlimit(resource.RLIMIT_STACK)[1])),
                                    env={**os.environ, **settings, 'LC_ALL': 'C', 'PERI_SKY_CACHE': f'{DATA}/cache', 'PERI_PLACE_FOLDER': f'{DATA}/world'})
         Player.all[sha] = self
+
+    @staticmethod
+    def hand_over():
+        """Writes down the players, so that the worker.py that takes this one's place in the same process goes on with them."""
+        rows = []
+        for player in Player.all.values():
+            for pipe in (player.it.stdin, player.it.stdout):
+                os.set_inheritable(pipe.fileno(), True)
+            rows.append([player.sha, player.towns, player.errors, player.it.pid, player.it.stdin.fileno(), player.it.stdout.fileno()])
+        with open(f'{KEEP}/players.json', 'w') as f:
+            json.dump([os.getpid(), rows], f)
+
+    @staticmethod
+    def take_over():
+        try:
+            with open(f'{KEEP}/players.json') as f:
+                mine, rows = json.load(f)
+            os.remove(f.name)
+        except FileNotFoundError:
+            return
+        for sha, towns, errors, pid, to, back in rows if mine == os.getpid() else ():
+            player, it = Player.__new__(Player), subprocess.Popen.__new__(subprocess.Popen)
+            it.args, it.pid, it.returncode, it._child_created, it._waitpid_lock, it.stderr = [], pid, None, True, threading.Lock(), None
+            it.stdin, it.stdout = os.fdopen(to, 'w'), os.fdopen(back)
+            player.sha, player.towns, player.errors, player.it = sha, towns, errors, it
+            Player.all[sha] = player
 
     def wait(self):
         """Until it is ready, so that it does not disturb another one that draws."""
@@ -229,7 +291,7 @@ def do(job):
     def still():  # tells the queue that this job lives, and stops it when its code is out of date
         no = 0
         while not over.wait(5):
-            no = 0 if say('/still', runs=left).get('go') else no + 1
+            no = 0 if prepare(say('/still', runs=left)).get('go') else no + 1
             if no > 1 and left and not over.is_set():  # one no may only mean that the result was faster than the question
                 for player in list(Player.all.values()):
                     player.it.kill()
@@ -237,7 +299,7 @@ def do(job):
     threading.Thread(target=still, daemon=True).start()
     try:
         right = check(job['data'])
-        if not all(os.path.exists(path) and os.path.getsize(path) == size for path, size, _ in files(job['data'])):
+        if not all(os.path.exists(path) and os.path.getsize(path) == size for path, size, *_ in files(job['data'])):
             right.result()  # players start beside the check only if every map is there with its right size
         beside = not right.done()
         track = keep('tracks', runs[0]['track'])
@@ -317,19 +379,20 @@ if sys.argv[1:2] == ['fetch']:
 subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets the player count the engine's cycles
 cpu = dict(map(str.strip, l.split(':', 1)) for l in open('/proc/cpuinfo') if ':' in l)
 cpu = f"{cpu.get('model name')} family {cpu.get('cpu family')} model {cpu.get('model')} stepping {cpu.get('stepping')} x{os.cpu_count()}"
-born = {'host': host(), 'cores': cores()}
+Player.take_over()
+born = {'host': host(), 'cores': 1 if Player.all else cores()}
 while True:
     job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, **born)
+    prepare(job)
     if job.get('wait'):
         time.sleep(job['wait'])
     elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
         code = ask('/worker', sense=whole(job['renew']))
         if code is None:
             break
-        for player in list(Player.all.values()):
-            player.stop()
         with open(f'{KEEP}/worker.py', 'wb') as f:
             f.write(code)
+        Player.hand_over()
         os.execv(sys.executable, [sys.executable, f.name])
     elif not job.get('runs') or not do(job):
         break
