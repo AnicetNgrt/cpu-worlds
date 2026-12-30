@@ -11,6 +11,14 @@ space-aurelia 1 20,0 30000000 90 0 45
 continent-dunes 0 dune-field 2500000 90 0 45
 continent-lakes 0 lake-shore 2500000 90 0 45
 
+# Coasts from high up, where they fray first. Count the specks with specks.py
+high-dunes-5000km 0 dune-field 5000000 90 0 45
+high-fjord-5000km 0 fjord 5000000 90 0 45
+high-fjord-2500km 0 fjord 2500000 90 0 45
+high-dunes-1000km 0 dune-field 1000000 90 0 45
+high-fjord-1000km 0 fjord 1000000 90 0 45
+high-coast-town-1000km 0 coast-town 1000000 90 0 45
+
 # The nine natural places: from 60 km, from 3 km, and as a player arrives
 birch-wood-60km 0 birch-wood 60000 40 0 30
 birch-wood-3km 0 birch-wood 3000 20 0 30

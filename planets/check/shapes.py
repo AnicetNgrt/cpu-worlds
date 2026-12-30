@@ -1,17 +1,17 @@
 """Bare grey land, ours beside a real range, to be judged blind by its shape alone. Needs numpy, scipy, rasterio, Pillow. Runs on a VM.
 shapes.py OURS.f32 SIDE CELL WIDTH OUT KEY [COUNT]    OURS: a square of heights in metres, CELL metres a cell. WIDTH: metres across each picture
-shapes.py numbers OURS.f32 SIDE CELL WIDTH    the numbers alone, for 24 such places of ours and 24 real ones. Ends with 1 if ours are outside what real land has
+shapes.py numbers OURS.f32 SIDE CELL WIDTH    the numbers alone, for 24 such places of ours and 48 real ones. Ends with 1 if ours are outside what real land has
 Both have the same cells, light and size, are turned and mirrored by chance, and are alike in relief and in their share of flat ground, so that neither gives the answer away. Shapes under four cells are taken out of both, so that sharpness and the faint grid of the maps do not either. Slopes are not matched, only printed, from the land before smoothing. KEY says on which side ours is.
 Real land, see docs/THIRD-PARTY.md: Copernicus GLO-30 for cells of 60 m and more, the USGS 10 m land for finer ones."""
 import heapq, json, math, os, pathlib, random, sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import numpy as np
 import rasterio
 from PIL import Image
 from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, maximum_filter
 
 os.environ.update(GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR', AWS_NO_SIGN_REQUEST='YES', GDAL_HTTP_MAX_RETRY='4', GDAL_HTTP_TIMEOUT='60')
 WIDE = {  # south, north, west, east: dry or young ranges, as beside the gulf
@@ -91,45 +91,76 @@ def picture(h, cell):
     return Image.fromarray((255 * np.clip(.06 + .88 * np.clip(lit, 0, 1), 0, 1) ** (1 / 1.8)).astype('u1'))
 
 
-def longest_valley(h, cell):
-    """Km of the longest way of water that no hollow deeper than a fiftieth of the relief breaks. Counted where at least a thousandth of the square drains."""
-    m = len(h) // 2; h = h.reshape(m, 2, m, 2).mean((1, 3)); limit = np.ptp(np.percentile(h, (5, 95))) / 50
-    low, full, into, order = h.ravel().tolist(), [None] * (m * m), [-1] * (m * m), []
+def flow(h):
+    """Where the water of each cell of a square runs when hollows fill up first: the height it rises to, the next cell, cells from the edge inwards, and how many cells drain through each."""
+    m = len(h); low, full, into, order = h.ravel().tolist(), [None] * (m * m), [-1] * (m * m), []
     todo = [(low[i], i) for i in range(m * m) if i % m in (0, m - 1) or i // m in (0, m - 1)]
     for z, i in todo: full[i] = z
     heapq.heapify(todo)
-    while todo:  # water rises from the edge inwards: every cell learns where it runs out
+    while todo:
         z, i = heapq.heappop(todo); order.append(i)
-        if i % m in (0, m - 1) or i // m in (0, m - 1): around = [j for j in (i - 1, i + 1, i - m, i + m) if 0 <= j < m * m and full[j] is None]
-        else: around = [j for j in (i - 1, i + 1, i - m, i + m, i - m - 1, i - m + 1, i + m - 1, i + m + 1) if full[j] is None]
-        for j in around: full[j] = max(low[j], z); into[j] = i; heapq.heappush(todo, (full[j], j))
-    drains, way = [1] * (m * m), [0.] * (m * m)
+        for j in (i - 1, i + 1, i - m, i + m, i - m - 1, i - m + 1, i + m - 1, i + m + 1):
+            if 0 <= j < m * m and abs(j % m - i % m) < 2 and full[j] is None: full[j] = max(low[j], z); into[j] = i; heapq.heappush(todo, (full[j], j))
+    drains = [1] * (m * m)
     for i in reversed(order):
         if into[i] >= 0: drains[into[i]] += drains[i]
+    return full, into, order, drains
+
+
+def longest_valley(h, cell):
+    """Km of the longest way of water that no hollow deeper than a fiftieth of the relief breaks. Counted where at least a thousandth of the square drains."""
+    m = len(h) // 2; h = h.reshape(m, 2, m, 2).mean((1, 3)); limit = np.ptp(np.percentile(h, (5, 95))) / 50
+    low, (full, into, order, drains), way = h.ravel().tolist(), flow(h), [0.] * (m * m)
     for i in order:
         if into[i] >= 0 and full[i] - low[i] <= limit: way[i] = way[into[i]] + (1 if abs(i - into[i]) in (1, m) else math.sqrt(2))
     return max(w for w, d in zip(way, drains) if d >= m * m / 1000) * 2 * cell / 1000
 
 
+def relief_by_size(h, cell):
+    """How the slope is shared out between shapes of each width, in %, of all from 3 to 400 cells wide."""
+    m = len(h); y, x = np.mgrid[:m, :m]; plane = np.c_[y.ravel(), x.ravel(), np.ones(m * m)]
+    level = h - (plane @ np.linalg.lstsq(plane, h.ravel(), rcond=None)[0]).reshape(m, m)
+    per = np.hypot(np.fft.fftfreq(m)[:, None], np.fft.fftfreq(m)[None])  # waves in a cell
+    power = np.abs(np.fft.fft2(level * np.hanning(m)[:, None] * np.hanning(m))) ** 2 * per ** 2
+    whole = power[(per > 1 / 400) & (per < .32)].sum()
+    return {f'% of slope in {w * cell:g}-{2 * w * cell:g} m': float(100 * power[(per < 1 / w) & (per >= .5 / w)].sum() / whole) for w in (3.125, 6.25, 12.5, 25, 50)}
+
+
+def lines(h, cell):
+    """Streams and crests, on the land as the pictures show it. A bend is the height missing to the ground four cells around, as a share of the mean slope."""
+    s, m, edge = gaussian_filter(h, 1.5), len(h), slice(24, -24)
+    y, x = np.gradient(s, cell); steep = np.hypot(x, y).mean()
+    (yy, yx), (_, xx) = np.gradient(y, cell), np.gradient(x, cell)
+    along = x * x + y * y + 1e-9; hollow = (xx * y * y - 2 * yx * x * y + yy * x * x) / (along * np.sqrt(1 + along)) * cell  # how sharply the contour lines turn
+    streams, crests = (np.array(flow(g)[3]).reshape(m, m)[edge, edge] >= least for g, least in ((s, 200), (-s, 400)))
+    soft = gaussian_filter(h, 2); bend = ((sum(np.roll(soft, 4 * t, a) for t in (1, -1) for a in (0, 1)) / 4 - soft) / (4 * cell) / steep)[edge, edge]
+    fine = gaussian_filter(h, 1.5) - gaussian_filter(h, 6); fy, fx = np.gradient(fine)
+    return {'streams, km in a km2': float(streams.mean() * 1.2 / cell * 1000), 'share of streams in a groove': float((maximum_filter(hollow, 3)[edge, edge] > .064)[streams].mean()),
+            'bend of crests': float(np.median(-bend[crests])), 'bend of stream beds': float(np.median(bend[streams])), 'bend anywhere': float(np.abs(bend).mean()),
+            'slopes along the 8 grid ways': float((np.cos(8 * np.arctan2(fy, fx)) * (fx * fx + fy * fy)).sum() / (fx * fx + fy * fy).sum())}  # 0 where no way is preferred
+
+
 def numbers(h, cell):
-    s, inner = slopes(h, cell), h[1:-1, 1:-1]
+    h = h.astype('f8'); s, inner = slopes(h, cell), h[1:-1, 1:-1]
     off = inner - (h[:-2, 1:-1] + h[2:, 1:-1] + h[1:-1, :-2] + h[1:-1, 2:]) / 4
     floor = (s < 5) & (h < gaussian_filter(h, len(h) / 16))  # nearly flat and lower than the land around it
     return {'share of flat valley floor': float(floor.mean()), 'longest unbroken valley, km': longest_valley(h, cell), 'mean slope': float(s.mean()), 'steepest twentieth': float(np.percentile(s, 95)), 'share of 40 to 46 degrees': float(((s > 40) & (s < 46)).mean()), 'share over 50 degrees': float((s > 50).mean()),
-            'rough from cell to cell': float(np.abs(off).mean() / cell / np.tan(np.radians(s)).mean())}  # height of a cell against its four neighbours, as a share of the slope
+            'rough from cell to cell': float(np.abs(off).mean() / cell / np.tan(np.radians(s)).mean()), **relief_by_size(h, cell), **lines(h, cell)}  # rough: height of a cell against its four neighbours, as a share of the slope
 
 
 def compare(places):
     def one(_):
         while True:
             s, t, w, e = RANGES[chance.choice(list(RANGES))]
-            if nature(h := real(chance.uniform(s, t), chance.uniform(w, e), n, cell), cell): return numbers(h, cell)
-    with ThreadPoolExecutor(8) as pool: there = list(pool.map(one, range(24)))
-    here, wrong = [numbers(np.array(ours[y:y + n, x:x + n]), cell) for y, x in chance.sample(places, min(len(places), 24))], 0
-    print(f'{len(here)} places of ours, {len(there)} real ones, {WIDTH / 1000:g} km wide, {cell:g} m a cell')
+            if nature(h := real(chance.uniform(s, t), chance.uniform(w, e), n, cell), cell): return h
+    with ThreadPoolExecutor(8) as pool: there = list(pool.map(one, range(48)))
+    here, wrong = [np.array(ours[y:y + n, x:x + n]) for y, x in chance.sample(places, min(len(places), 24))], 0
+    with ProcessPoolExecutor() as pool: here, there = (list(pool.map(numbers, squares, [cell] * len(squares))) for squares in (here, there))
+    print(f'{len(here)} places of ours, {len(there)} real ones, {WIDTH / 1000:g} km wide, {cell:g} m a cell. BROKEN: our middle is outside nine in ten real places. off: outside nine in ten middles of {len(here)} real places')
     for k in here[0]:
-        a, b = np.array([v[k] for v in here]), np.array([v[k] for v in there]); lo, hi = np.percentile(b, (5, 95)); bad = not lo <= np.median(a) <= hi; wrong += bad
-        print(f"{'BROKEN' if bad else 'fine':8}{k:28}ours {np.median(a):7.3f}   real {np.median(b):7.3f}, nine in ten from {lo:.3f} to {hi:.3f}")
+        a, b = np.median([v[k] for v in here]), np.array([v[k] for v in there]); lo, hi = np.percentile(b, (5, 95))
+        few, many = np.percentile(np.median(np.random.default_rng(1).choice(b, (2000, len(here))), 1), (5, 95)); bad = not lo <= a <= hi; wrong += bad
+        print(f"{'BROKEN' if bad else 'fine' if few <= a <= many else 'off':8}{k:32}ours {a:7.3f}   real {np.median(b):7.3f}, middles {few:.3f} to {many:.3f}, places {lo:.3f} to {hi:.3f}")
     return wrong > 0
 
 
