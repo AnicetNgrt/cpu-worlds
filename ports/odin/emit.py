@@ -142,7 +142,7 @@ class Function:
     def __init__(self, fn, signatures, symbols, base, globals_):
         self.fn, self.types, self.blocks = fn, fn['types'], fn['blocks']
         self.name, self.signatures, self.symbols, self.base, self.globals = fn['name'], signatures, symbols, base, globals_
-        self.foreign, self.calls, self.data, self.table, self.features = {}, set(), set(), False, set()
+        self.foreign, self.calls, self.data, self.table, self.features, self.helpers = {}, set(), set(), False, set(), {}
         self.scopes, self.picks = {}, False
         self.ops = sum(len(b['ops']) for b in self.blocks)
 
@@ -185,6 +185,25 @@ class Function:
         own = 'l_' + name.replace('.', '_')
         self.foreign[own] = f'@(link_name="llvm.{name}") {own} :: proc(' + ', '.join(f'a{i}: {a}' for i, a in enumerate(args)) + ')' + (f' -> {ret}' if ret else '') + ' ---'
         return own
+
+    def pack(self, op, d):
+        """The lanes of a mask moved together, or apart again. LLVM's own operation takes lanes of one bit, which Odin cannot
+        hand over, so the ranks of the lanes are worked out as half bytes: 11 instructions, none of them slow."""
+        n, name = lanes(d), f'{op}_{d}'
+        if n not in (8, 16) or d not in PERMUTE or '512' not in PERMUTE[d]:
+            raise ValueError(f'{op} of {d}')
+        to, index, size = odin(d), odin(f'v{n}i{512 // n}'), 512 // n
+        pext, pdep = (self.llvm(f'x86.bmi.{x}.64', ['u64', 'u64'], 'u64') for x in ('pext', 'pdep'))
+        permute = self.llvm('x86.' + PERMUTE[d], [to, index], to)
+        spread = f'{index}{{0..<8 = u32(r), 8..<16 = u32(r >> 32)}}' if n == 16 else f'{index}{{0..<8 = r}}'
+        many = f'u{size}(intrinsics.count_ones(mask))'
+        keep = f'intrinsics.simd_lanes_lt({index}{{{", ".join(map(str, range(n)))}}}, {index}{{0..<{n} = {many}}})' if op == 'compress' else \
+            f'intrinsics.simd_lanes_ne({index}{{0..<{n} = u{size}(mask)}} & {index}{{{", ".join(str(1 << i) for i in range(n))}}}, {index}{{}})'
+        self.helpers[name] = f'''{name} :: #force_inline proc "contextless" (v, rest: {to}, mask: u64) -> {to} {{
+r := {pext if op == 'compress' else pdep}(0xFEDCBA9876543210, {pdep}(mask, 0x1111111111111111) * 15)
+return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread}, {index}{{{", ".join(str(4 * (i % 8)) for i in range(n))}}})), rest)
+}}'''
+        return name
 
     # Ops
 
@@ -389,7 +408,8 @@ class Function:
         if op == 'permute.bytes':
             return f'{self.llvm("x86." + {16: "ssse3.pshuf.b.128", 32: "avx2.pshuf.b", 64: "avx512.pshuf.b.512"}[lanes(d)], [odin(d)] * 2, odin(d))}({v[0]}, {v[1]})'
         if op in ('compress', 'expand'):
-            return f'{self.llvm(f"x86.avx512.mask.{op}.{suffix(d)}", [odin(d), odin(d), odin(t[1])], odin(d))}({v[0]}, {v[2]}, {v[1]})'
+            mask = f'i{max(8, lanes(d))}'
+            return f'{self.pack(op, d)}({v[0]}, {v[2]}, u64({self.bits(t[1], mask, v[1])}))'
         if op == 'scalef':
             return f'{self.llvm("x86.avx512.mask.scalef.ps.512", [odin(d)] * 3 + ["u16", "i32"], odin(d))}({v[0]}, {v[1]}, {odin(d)}{{}}, max(u16), 4)'
         if op.startswith('reduce.'):
@@ -690,8 +710,9 @@ def module(package, functions, visible, signatures, base, count):
     """Functions as one source file. visible: those that other files call."""
     bodies = [f.source(f.fn['export'] or f.name in visible) for f in functions]
     own = {f.name for f in functions}
-    foreign, data, calls = {}, set(), set()
+    foreign, data, calls, helpers = {}, set(), set(), {}
     for f in functions:
+        helpers |= f.helpers
         for k, text in f.foreign.items():
             if foreign.setdefault(k, text) != text:
                 raise ValueError(f'{k} with two signatures')
@@ -706,4 +727,4 @@ def module(package, functions, visible, signatures, base, count):
         s = signatures[n]
         out.append(signature(n, s['args'], s['rets'], s['export']) + ' ---')
     out.append('}\nat :: #force_inline proc "contextless" (p: rawptr) -> rawptr { return p }  // hides from Odin that data is declared as bytes')
-    return '\n'.join([*out, *bodies])
+    return '\n'.join([*out, *helpers.values(), *bodies])
