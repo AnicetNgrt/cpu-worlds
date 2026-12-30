@@ -14,6 +14,18 @@ int main(int argc, char** argv) {
   constexpr float LIFT = 310;  // the game cuts all land below 100 m; the deepest floor must stand above that
   constexpr int FINE = 3;      // points on a side of a cell
   constexpr float BASALT = 2;  // state/rocks.def
+  // Impacts throw rock both ways over the edge of a lava plain: its colour fades within some 4 km (Li and Mustard 2000).
+  std::vector<float> dark(size_t(g.cells)), mixed(dark.size());
+#pragma omp parallel for
+  for (int64_t i = 0; i < g.cells; i++) dark[i] = rock[i] == BASALT;
+  for (int step : {1, 2, 4, 6, 1, 2, 4, 6}) {
+#pragma omp parallel for
+    for (int64_t i = 0; i < g.cells; i++) {
+      const int64_t f = i / (g.n * g.n), y = i / g.n % g.n, x = i % g.n; auto at = [&](int64_t a, int64_t b) { return dark[size_t(a >= 0 && b >= 0 && a < g.n && b < g.n ? (f * g.n + b) * g.n + a : g.index(wrap(g.n, {int(f), a, b})))]; };
+      mixed[size_t(i)] = 0.2f * (dark[size_t(i)] + at(x - step, y) + at(x + step, y) + at(x, y - step) + at(x, y + step));
+    }
+    dark.swap(mixed);
+  }
   struct Point { float height, clock, fresh, age, lava, soil; };
   auto look = [&](double u, double v) {  // the average over one cell
     Point s{};
@@ -25,8 +37,8 @@ int main(int argc, char** argv) {
       const FacePoint f = locate(unit(V3{b, a, y})); const double x = (f.a + 1) / 2 * double(g.n) - 0.5, z = (f.b + 1) / 2 * double(g.n) - 0.5, x0 = std::floor(x), z0 = std::floor(z);
       for (int c = 0; c < 4; c++) {
         const int64_t i = g.index(wrap(g.n, {f.face, int64_t(x0) + (c & 1), int64_t(z0) + (c >> 1)})); const float w = float((c & 1 ? x - x0 : 1 - (x - x0)) * (c >> 1 ? z - z0 : 1 - (z - z0))) / (FINE * FINE);
-        const float years = std::exp2(dust[i]) * 1e-9f, fresh = std::max(0.f, 1 - years / 1.1f);  // fresh dust darkens in about a thousand million years
-        s.height += w * ground[i]; s.clock += w * since[i]; s.fresh += w * fresh * fresh; s.age += w * std::min(1.f, years / 4.2f); s.lava += w * (rock[i] == BASALT); s.soil += w * std::min(1.f, loose[i] / 8);
+        const float years = std::exp2(dust[i]) * 1e-9f, fresh = std::exp(-years / 0.5f);  // dust darkens by e in 500 million years
+        s.height += w * ground[i]; s.clock += w * since[i]; s.fresh += w * fresh; s.age += w * std::min(1.f, years / 4.2f); s.lava += w * dark[size_t(i)]; s.soil += w * std::min(1.f, loose[i] / 8);
       }
     }
     return s;
@@ -37,12 +49,13 @@ int main(int argc, char** argv) {
   for (int64_t j = 0; j < side; j++) for (int64_t i = 0; i < side; i++) {
     const Point p = look(double(2 * i - 1) / double(n) - 1, double(2 * j - 1) / double(n) - 1); const size_t k = size_t(j * side + i);
     want[k] = p.height + LIFT; shape[k] = byte((p.clock + 17) / 15) << 16;
-    colour[k] = byte(p.lava) | byte(p.fresh) << 8 | byte(0.1f + 0.5f * p.fresh) << 16 | byte(0.1f + 0.75f * p.lava) << 24;
-    state[k] = byte(0) | byte(p.lava) << 8 | byte(p.age) << 16 | byte(p.soil * (1 - p.fresh)) << 24;
+    const float tone = 0.45f + 0.55f * std::clamp((0.92f - p.age) / 0.19f, 0.f, 1.f);  // older lava has taken up more pale dust from the land around it
+    colour[k] = byte(p.lava * tone) | byte(p.fresh) << 8 | byte(0.1f + 0.5f * p.fresh) << 16 | byte(0.1f + 0.75f * p.lava * tone) << 24;
+    state[k] = byte(0) | byte(p.lava * tone) << 8 | byte(p.age) << 16 | byte(p.soil * (1 - p.fresh)) << 24;
   }
   have = want;  // the game draws a quadratic spline through these numbers, which blurs them; so sharpen them until the spline passes through the land
   std::vector<float> next(have);
-  for (int round = 0; round < 6; round++) {
+  for (int round = 0; round < 2; round++) {
 #pragma omp parallel for
     for (int64_t j = 1; j < side - 1; j++) for (int64_t i = 1; i < side - 1; i++) {
       const float* h = &have[size_t(j * side + i)]; auto row = [&](int64_t d) { return (h[d - 1] + 6 * h[d] + h[d + 1]) / 8; };

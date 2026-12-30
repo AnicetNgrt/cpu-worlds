@@ -32,9 +32,9 @@ struct Shape {
     for (int k = 0, n = de > 200 ? 26 : complex ? 16 : 7; k < n; k++) { double at = 2 * PI * (k + chance()) / n, half = 0.2 + 0.4 * chance(), deep = (de > 200 ? 0.2 : complex ? 0.09 : 0.03) * chance(); for (int j = 0; j <= TURN; j++) { double u = apart(2 * PI * j / TURN, at) / half; if (u * u < 1) wide[j] = std::max(wide[j], float(deep * (1 - u * u))); } }
     for (int j = 0; j < TURN; j++) mean += wide[j] / TURN;
     for (float& w : wide) w -= float(mean);
-    if (complex && de < 200) for (int k = 0, n = std::clamp(int(26 + de / 4), 30, 80); k < n; k++) {
+    if (complex && de < 200) for (int k = 0, n = std::clamp(int(16 + de / 10), 18, 34); k < n; k++) {
       double at = 1.04 - 0.85 * k / n * (0.75 + 0.25 * chance()), size = std::pow(chance(), 1.3);  // from the rim down
-      slides.push_back({2 * PI * chance() - PI, 0.10 + 0.75 * size, at, (0.10 + 0.20 * chance()) * std::min(1.0, 0.55 + 12 / de), 0.45 + 0.5 * chance()});
+      slides.push_back({2 * PI * chance() - PI, 0.10 + 0.75 * size, at, (0.16 + 0.24 * chance()) * std::min(1.0, 0.55 + 12 / de), 0.3 + 0.5 * chance()});
     }
     auto block = [&](double at, double angle, double high, double slope) { double a = PI * chance(); blocks.push_back({at * std::cos(angle), at * std::sin(angle), high, high / slope, std::cos(a), std::sin(a), 1 + 1.2 * chance()}); };
     const double ring = 0.14 * std::pow(de, 1.21) / de, km = 1000 / r, wall = 1 - flat;
@@ -164,6 +164,8 @@ void impacts(World& world, const ImpactRules& rules) {
     }
     for (auto& o : own) loosened[o.i] = 0;
   };
+  // Dust darkens and reddens towards an end, by e in 500 million years. Where rays lay out a share of clean dust, the lightness mixes, not the age.
+  auto mixed = [](float old, float young, double share) { const double a = std::exp(-std::exp2(old) / 5e8), b = std::exp(-std::exp2(young) / 5e8), m = a + share * std::max(0.0, b - a); return m > 1e-4 ? std::min(old, float(std::log2(-5e8 * std::log(m)))) : old; };
   auto strike = [&](size_t k) {
     const Impact& im = list[k]; const Shape shape(im); const V3 c = im.at(), e = Grid::east(c), n = Grid::north(c); const std::vector<int>& blocks = touch[k]; const double unit_r = g.radius / shape.r; const float age = std::log2(im.u);
     const bool many = blocks.size() > 200;
@@ -196,7 +198,7 @@ void impacts(World& world, const ImpactRules& rules) {
       if (im.d > 2e5 && s < 0.8) thin[i] = 1;
       if (im.u >= 8.4e-4) dust[i] -= std::max(0.f, dust[i] - years_of(age)) * cover;
     });
-    if (im.u < 8.4e-4) each(12, [&](int64_t i, double x, double y, double s) { dust[i] -= std::max(0.f, dust[i] - years_of(age)) * float(shape.fresh(x, y, s)); });
+    if (im.u < 8.4e-4) each(12, [&](int64_t i, double x, double y, double s) { dust[i] = mixed(dust[i], years_of(age), shape.fresh(x, y, s)); });
   };
   auto strike_all = [&](size_t from, size_t to) {  // craters that do not touch are made at the same time; the order of the others stays
     std::vector<int> wave(size_t(planet.count)); std::vector<std::vector<size_t>> waves;
