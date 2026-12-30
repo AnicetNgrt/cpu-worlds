@@ -128,7 +128,8 @@ static const char* fly(const char* path, const char* pictures, const char* video
         if (!drawn[i]) continue;
         const uint64_t c = cycles();
         const double w = bench::seconds(CLOCK_MONOTONIC), p = bench::seconds(CLOCK_PROCESS_CPUTIME_ID);
-        if (!bench::draw(track[i], rgb.data(), threads, cost.data())) return "a picture failed";
+        bench::Spent beside;
+        if (!bench::draw(track[i], rgb.data(), threads, {}, cost.data(), beside)) return "a picture failed";
         const double wall = bench::seconds(CLOCK_MONOTONIC) - w, used = bench::seconds(CLOCK_PROCESS_CPUTIME_ID) - p;
         const uint64_t went = cycles() - c;
         fprintf(stderr, "PLAYER picture %d: %.2f s, %.1f CPU-seconds%s\n", i, wall, used, i >= LEAD && timed[i - LEAD] ? ", timed" : "");
