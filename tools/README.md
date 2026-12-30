@@ -18,5 +18,5 @@ Send PNG to `tools/show`, because small differences matter. Films: at most 5 min
 Run `fly.mjs` on a VM with Node 22 or newer and Chrome. The hourly run is in [`platform/watch`](../platform/watch/README.md).
 
 ```sh
-echo '{"url":"<game link>","out":"/dev/shm/fly","link":"preview"}' | node tools/fly.mjs
+echo '{"url":"<game link>","out":"/dev/shm/fly","flights":["garden-town","gorge"]}' | node tools/fly.mjs
 ```

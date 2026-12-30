@@ -6,88 +6,89 @@
 a{color:inherit}h2{font-size:15px;font-weight:600;margin:0 0 8px}.soft{color:var(--soft)}
 #alarm{background:var(--bad);color:#fff;border-radius:10px;padding:14px 16px;margin-bottom:16px;font-size:18px;font-weight:600}#alarm:empty{display:none}
 .grid{display:grid;gap:12px;grid-template-columns:repeat(12,minmax(0,1fr))}.card{background:var(--card);border-radius:10px;box-shadow:0 0 0 1px var(--ring);padding:14px 16px;grid-column:span 6;min-width:0}
-.tile{grid-column:span 3}.tile b{display:block;font-size:30px;font-weight:600;line-height:1.2;letter-spacing:-.01em}.tile i{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:8px}
+.tile{grid-column:span 2}.tile b{display:block;font-size:30px;font-weight:600;line-height:1.2;letter-spacing:-.01em}.tile i{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:8px}
 .wide{grid-column:1/-1}.old .ages{opacity:.35}
 svg{display:block;width:100%;height:220px;overflow:visible;touch-action:pan-y}svg text{fill:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{font-weight:400;white-space:nowrap;color:var(--soft);text-align:right;padding:4px 0 4px 8px}td{text-align:right;padding:6px 0 6px 8px;border-top:1px solid var(--grid)}th:first-child,td:first-child{text-align:left;padding-left:0}td+td{white-space:nowrap}
+td svg{display:inline-block;vertical-align:middle;width:110px;height:26px;margin-left:10px}.fail{font-weight:600}.fail::before{content:'✕ ';color:var(--bad)}
 #tip{position:fixed;pointer-events:none;background:var(--card);box-shadow:0 0 0 1px var(--ring),0 6px 20px rgba(0,0,0,.18);border-radius:8px;padding:8px 10px;font-size:13px;z-index:2}#tip td{border:0;padding:1px 0 1px 12px}#tip td:first-child{padding-left:0}
-@media(max-width:720px){.card{grid-column:1/-1}.tile{grid-column:span 6}.tile b{font-size:25px}th,td{font-size:13px;padding-left:4px}}
+@media(max-width:720px){.card{grid-column:1/-1}.tile{grid-column:span 6}.tile b{font-size:25px}th,td{font-size:12px;padding-left:4px}td svg{display:block;width:52px;height:20px;margin:2px 0 0 auto}}
 </style>
 <div id="alarm" role="alert"></div><main class="grid" id="main"></main><div id="tip" hidden></div>
 <script>
-const $ = id => document.getElementById(id), PARTS = [['route', 'Flight'], ['arrive', 'Arrive'], ['walk', 'Walk'], ['zoom', 'Zoom'], ['rest', 'Rest']];
-const LATE = 80 * 60; // a run starts every hour and takes 7 minutes
-const parts = f => PARTS.map(([p]) => f?.[p]).filter(p => p && p.fps !== null);
+const $ = id => document.getElementById(id), LATE = 80 * 60; // a run starts every hour and takes 7 minutes
 const middle = a => { a = a.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null; };
-const mean = f => { const p = parts(f); return p.length ? p.reduce((s, x) => s + x.fps * x.seconds, 0) / p.reduce((s, x) => s + x.seconds, 0) : null; };
-const gap = f => { const p = parts(f); return p.length ? Math.max(...p.map(x => x.longest_gap_ms)) / 1000 : null; };
-const lost = f => { const p = parts(f).filter(x => Number.isFinite(x.pictures_made)); return p.length ? p.reduce((s, x) => s + x.pictures_made - x.pictures_shown, 0) : null; };
-const cost = f => middle(parts(f).map(x => x.cpu_s_typical ?? NaN));
-const num = v => v === null ? '–' : v < 1 && v > 0 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('en');
-const sec = v => v === null ? '–' : (v < 1 ? v.toFixed(2) : v.toFixed(1)) + ' s';
+const num = v => v == null ? '–' : v < 1 && v > 0 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('en');
 const clock = t => new Date(t).toLocaleString('en-GB', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
 const ago = s => s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' days';
 const safe = t => String(t).replace(/[&<>"]/g, c => '&#' + c.charCodeAt() + ';');
+const scale = (top, low, from, to) => v => from + (to - from) * (low ? Math.log(Math.max(v, low) / low) / Math.log(top / low) : Math.min(v, top) / top);
+const path = (l, x, y) => { let d = '', pen = 'M'; l.forEach((v, i) => { if (v == null) pen = 'M'; else { d += pen + x(i).toFixed(1) + ' ' + y(v).toFixed(1); pen = 'L'; } }); return d; };
+const failures = run => Object.values(run.flights).filter(f => f.failed).length;
 
-function chart(box, runs, flights, value, show, top, goals, log) {
-  const W = box.clientWidth, H = 220, L = 34, R = 8, T = 10, B = 24, low = .1;
-  const times = runs.map(r => Date.parse(r.at)), from = times[0], span = Math.max(times.at(-1) - from, 6 * 36e5);
-  const x = t => L + (W - L - R) * (t - from) / span;
-  const y = v => T + (H - T - B) * (1 - (log ? Math.log(Math.max(v, low) / low) / Math.log(top / low) : Math.min(v, top) / top));
-  const lines = flights.map(([id]) => runs.map(r => value(r.flights[id]))), mid = runs.map((_, i) => middle(lines.map(l => l[i] ?? NaN)));
-  const path = l => { let d = '', pen = 'M'; l.forEach((v, i) => { if (v === null) pen = 'M'; else { d += pen + x(times[i]).toFixed(1) + ' ' + y(v).toFixed(1); pen = 'L'; } }); return d; };
-  const dots = (l, r, c) => l.map((v, i) => v === null || (runs.length > 12 && i < l.length - 1) ? '' : `<circle cx="${x(times[i])}" cy="${y(v)}" r="${r}" fill="var(${c})" stroke="var(--card)" stroke-width="${r < 4 ? 0 : 2}"/>`).join('');
-  let s = (log ? [.1, 1, 10] : [0]).map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
-  s += goals.map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--soft)" stroke-width="1" stroke-dasharray="6 4"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
-  for (let k = 0, n = W < 420 ? 2 : 4; k <= n; k++) { const t = from + span * k / n; s += `<text x="${x(t)}" y="${H - 4}" text-anchor="${k ? k === n ? 'end' : 'middle' : 'start'}">${span > 36 * 36e5 ? new Date(t).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'}) : new Date(t).toLocaleTimeString('en-GB', {hour: '2-digit', minute: '2-digit'})}</text>`; }
-  s += lines.map(l => `<path d="${path(l)}" fill="none" stroke="var(--one)" stroke-width="1.5"/>` + dots(l, 2.5, '--one')).join('');
-  s += `<path d="${path(mid)}" fill="none" stroke="var(--middle)" stroke-width="2" stroke-linejoin="round"/>` + dots(mid, 4, '--middle') + '<line class="cross" stroke="var(--axis)" visibility="hidden"/>';
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${safe(box.dataset.name)}">${s}</svg>`;
-  const svg = box.firstChild, cross = svg.querySelector('.cross');
+function spark(runs, id, key, top, low, goal) { // one route over time. A red mark is a failed flight
+  const W = 110, H = 26, x = i => 4 + (W - 8) * (runs.length > 1 ? i / (runs.length - 1) : 1), y = scale(top, low, H - 3, 3), l = runs.map(r => r.flights[id][key]);
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><line x1="0" x2="${W}" y1="${y(goal)}" y2="${y(goal)}" stroke="var(--soft)" stroke-dasharray="4 3" opacity=".6"/>
+    <path d="${path(l, x, y)}" fill="none" stroke="var(--middle)" stroke-width="2"/>${runs.map((r, i) => r.flights[id].failed ? `<rect x="${x(i) - 1.5}" y="2" width="3" height="${H - 4}" fill="var(--bad)"/>` : i === l.length - 1 && l[i] != null ? `<circle cx="${x(i)}" cy="${y(l[i])}" r="3" fill="var(--middle)"/>` : '').join('')}</svg>`;
+}
+
+function chart(box, runs, routes, key, top, goals, low) {
+  const W = box.clientWidth, H = 220, L = 34, R = 8, T = 10, B = 24, times = runs.map(r => Date.parse(r.at)), from = times[0], span = Math.max(times.at(-1) - from, 6 * 36e5);
+  const at = t => L + (W - L - R) * (t - from) / span, x = i => at(times[i]), y = scale(top, low, H - B, T);
+  const lines = routes.map(([id]) => runs.map(r => r.flights[id][key])), mid = runs.map((_, i) => middle(lines.map(l => l[i])));
+  const dots = (l, r, c) => l.map((v, i) => v == null || (runs.length > 12 && i < l.length - 1) ? '' : `<circle cx="${x(i)}" cy="${y(v)}" r="${r}" fill="var(${c})" stroke="var(--card)" stroke-width="${r < 4 ? 0 : 2}"/>`).join('');
+  const across = (v, more) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" ${more}/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  let s = (low ? [low, 1, 10] : [0]).map(v => across(v, 'stroke="var(--grid)"')).join('') + goals.map(v => across(v, 'stroke="var(--soft)" stroke-dasharray="6 4"')).join('');
+  for (let k = 0, n = W < 420 ? 2 : 4; k <= n; k++) { const t = from + span * k / n; s += `<text x="${at(t)}" y="${H - 4}" text-anchor="${k ? k === n ? 'end' : 'middle' : 'start'}">${new Date(t).toLocaleString('en-GB', span > 36 * 36e5 ? {day: 'numeric', month: 'short'} : {hour: '2-digit', minute: '2-digit'})}</text>`; }
+  s += lines.map(l => `<path d="${path(l, x, y)}" fill="none" stroke="var(--one)" stroke-width="1.5"/>` + dots(l, 2.5, '--one')).join('') +
+    `<path d="${path(mid, x, y)}" fill="none" stroke="var(--middle)" stroke-width="2" stroke-linejoin="round"/>` + dots(mid, 4, '--middle') +
+    runs.map((r, i) => failures(r) ? `<text x="${x(i)}" y="${T + 6}" text-anchor="middle" style="fill:var(--ink)"><tspan style="fill:var(--bad)">✕</tspan> ${failures(r)}</text>` : '').join('') + '<line class="cross" stroke="var(--axis)" visibility="hidden"/>';
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${safe(box.previousElementSibling.textContent)}">${s}</svg>`;
+  const svg = box.firstChild, cross = svg.querySelector('.cross'), tip = $('tip');
   svg.onpointermove = e => {
-    const px = e.clientX - svg.getBoundingClientRect().left, i = times.reduce((b, t, k) => Math.abs(x(t) - px) < Math.abs(x(times[b]) - px) ? k : b, 0), at = x(times[i]);
-    for (const [k, v] of Object.entries({x1: at, x2: at, y1: T, y2: H - B, visibility: 'visible'})) cross.setAttribute(k, v);
-    const more = Math.max(0, ...Object.values(runs[i].flights).flatMap(f => parts(f)).map(p => (p.players ?? 1) - 1));
-    $('tip').innerHTML = `<b>${clock(times[i])}</b>${more ? ` · ${more} other player${more > 1 ? 's' : ''}` : ''}<table><tr><td><b>Middle</b><td><b>${show(mid[i])}</b>` + flights.map(([id, n], k) => runs[i].flights[id] ? `<tr><td>${safe(n)}<td>${show(lines[k][i])}` : '').join('') + '</table>';
-    $('tip').hidden = false;
-    const t = $('tip').getBoundingClientRect();
-    $('tip').style.left = Math.max(8, Math.min(innerWidth - t.width - 8, e.clientX + 14)) + 'px'; $('tip').style.top = Math.max(8, Math.min(innerHeight - t.height - 8, e.clientY + 14)) + 'px';
+    const px = e.clientX - svg.getBoundingClientRect().left, i = times.reduce((b, _, k) => Math.abs(x(k) - px) < Math.abs(x(b) - px) ? k : b, 0), others = Math.max(...Object.values(runs[i].flights).map(f => f.others ?? 0));
+    for (const [k, v] of Object.entries({x1: x(i), x2: x(i), y1: T, y2: H - B, visibility: 'visible'})) cross.setAttribute(k, v);
+    tip.innerHTML = `<b>${clock(times[i])}</b>${others ? ` · ${others} other player${others > 1 ? 's' : ''}` : ''}<table><tr><td><b>Middle</b><td><b>${num(mid[i])}</b>` + routes.map(([id, n], k) => `<tr><td>${safe(n)}<td${runs[i].flights[id].failed ? ' class="fail">Failed' : '>' + num(lines[k][i])}`).join('') + '</table>';
+    tip.hidden = false;
+    const t = tip.getBoundingClientRect();
+    tip.style.left = Math.max(8, Math.min(innerWidth - t.width - 8, e.clientX + 14)) + 'px'; tip.style.top = Math.max(8, Math.min(innerHeight - t.height - 8, e.clientY + 14)) + 'px';
   };
-  svg.onpointerleave = () => { $('tip').hidden = true; cross.setAttribute('visibility', 'hidden'); };
+  svg.onpointerleave = () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); };
 }
 
 function draw(d) {
-  const runs = d.runs, last = runs.at(-1), now = d.now * 1000, flown = last ? (now - Date.parse(last.last)) / 1000 : Infinity;
-  const checked = d.up ? (now - Date.parse(d.up.at)) / 1000 : Infinity, picture = last && Object.values(last.flights).some(f => parts(f).length);
+  const runs = d.runs, last = runs.at(-1), now = d.now, flown = last ? now - Date.parse(last.last) / 1000 : Infinity, checked = d.up ? now - Date.parse(d.up.at) / 1000 : Infinity;
   const alarms = [];
-  if (now / 1000 - d.built > 300) alarms.push(`⚠ This page stopped ${ago(now / 1000 - d.built)} ago. Everything below is old.`);
+  if (now - d.built > 300) alarms.push(`⚠ This page stopped ${ago(now - d.built)} ago. Everything below is old.`);
   else if (checked > 300) alarms.push('⚠ Nobody checks if the game is up.');
   if (flown > LATE) alarms.push(last ? `⚠ The test flights stopped ${ago(flown)} ago. The speeds below are old.` : '⚠ No test flight yet.');
   $('alarm').innerHTML = alarms.join('<br>'); document.body.classList.toggle('old', flown > LATE);
-  const state = checked > 300 ? ['--soft', 'Unknown'] : !d.up.up ? ['--bad', 'Down'] : !picture ? ['--bad', 'No picture'] : ['--good', 'Up'];
-  const flights = Object.entries(d.names), shown = flights.filter(([id]) => last?.flights[id]), all = shown.map(([id]) => last.flights[id]), cpu = middle(all.map(f => cost(f) ?? NaN));
-  const vms = d.vms?.rows.sort((a, b) => b.dollars - a.dollars) ?? [], sum = k => vms.reduce((s, r) => s + r[k], 0), old = d.vms && now / 1000 - d.vms.at > 300;
-  const flew = PARTS.filter(([p]) => all.some(f => f[p])), counted = all.some(f => lost(f) !== null), failed = all.filter(f => !parts(f).length).length;
-  const measured = runs.some(r => Object.values(r.flights).some(f => cost(f) !== null));
+  const all = last ? Object.values(last.flights) : [], failed = last ? failures(last) : 0, of = key => middle(all.map(f => f[key])), at = last ? clock(last.at) : '';
+  const state = checked > 300 ? ['--soft', 'Unknown'] : !d.up.up ? ['--bad', 'Down'] : ['--good', 'Up'];
+  const vms = d.vms?.rows.sort((a, b) => b.dollars - a.dollars) ?? [], ours = vms.find(r => r.who === 'Game'), measured = runs.some(r => Object.values(r.flights).some(f => f.cpu != null));
   const tile = (name, value, small, cls = '') => `<section class="card tile ${cls}"><span class="soft">${name}</span><b>${value}</b><span class="soft">${small}</span></section>`;
+  const flights = `middle of ${all.length - failed}${failed ? `, <span class="fail">${failed} failed</span>` : ''}<br>${at}`, time = t => t ? clock(t.at * 1000) : '';
   $('main').innerHTML =
-    tile('Game', `<i style="background:var(${state[0]})"></i>${state[1]}`, d.up ? 'since ' + clock(d.up.since) : '') +
-    tile('Pictures per second', num(middle(all.map(f => mean(f) ?? NaN))), `middle of ${all.length - failed} flights${failed ? `, ${failed} failed` : ''}`, 'ages') +
-    tile('CPU-seconds per picture', cpu === null ? '–' : num(cpu), cpu === null ? 'not measured yet' : 'goal 2', 'ages') +
-    tile('Machines', d.vms ? sum('count').toLocaleString('en') : '–', d.vms ? `$${sum('dollars').toFixed(2)} per hour${old ? ', ' + clock(d.vms.at * 1000) : ''}` : 'unknown') +
-    (last ? `<section class="card ages"><h2>Pictures per second</h2><div id="fps" data-name="Pictures per second"></div></section><section class="card ages"><h2>Longest gap, seconds</h2><div id="gap" data-name="Longest gap"></div></section>` : '') +
-    (measured ? '<section class="card wide ages"><h2>CPU-seconds per picture</h2><div id="cpu" data-name="CPU-seconds per picture"></div></section>' : '') +
-    (last ? `<section class="card wide ages"><h2>${clock(last.at)}</h2><table><tr><th><th>${flew.map(p => p[1]).join('<th>')}<th>Gap, s${counted ? '<th>Lost' : ''}` + shown.map(([id, n]) => { const f = last.flights[id];
-      return `<tr><td>${safe(n)}` + flew.map(([p]) => `<td>${num(f[p]?.fps ?? null)}`).join('') + `<td>${num(gap(f))}${counted ? '<td>' + (lost(f) ?? '–') : ''}`; }).join('') + '</table></section>' : '') +
-    `<section class="card"><h2>Machines</h2><table><tr><th><th>Running<th>$ per hour` + vms.map(r => `<tr><td>${safe(r.who)}<td>${r.count}<td>${r.dollars.toFixed(2)}`).join('') + '</table></section>' +
-    `<section class="card"><h2>Deployments${all.some(f => f.route) ? '' : ', private preview'}</h2>${d.deployments ? '<table><tr><th><th>Result<th>Seconds' + d.deployments.rows.map(r => `<tr><td>${clock(r.start)}<td>${{live: 'Live', back: 'Went back', failed: 'Failed', stopped: 'Replaced'}[r.result] ?? safe(r.result)}<td>${r.visible_seconds ? Math.round(r.visible_seconds) : '–'}`).join('') + '</table>' : '<span class="soft">Unknown</span>'}<h2 style="margin-top:24px">Benchmark</h2><a href="compiler-race">369 of 1,270</a></section>`;
-  if (last) { chart($('fps'), runs, flights, mean, num, 64, [24, 60]); chart($('gap'), runs, flights, gap, sec, 30, [.25], true); }
-  if (measured) chart($('cpu'), runs, flights, cost, num, 16, [2]);
+    tile('Game', `<i style="background:var(${state[0]})"></i>${state[1]}`, d.up ? `since ${clock(d.up.since)}<br>checked ${clock(d.up.at)}` : '') +
+    tile('Perfect runs in a row', `${flown > LATE ? 0 : d.row} of 10`, `every picture, gap to 0.25 s<br>${at}`) +
+    tile('Pictures per second', num(of('fps')), flights, 'ages') + tile('Longest gap, seconds', num(of('gap')), flights, 'ages') +
+    tile('CPU-seconds per picture', num(of('cpu')), measured ? flights : 'not measured yet', 'ages') +
+    tile('Game machines', ours ? ours.count : '–', ours ? `goal 20 · $${ours.dollars.toFixed(2)} per hour<br>${time(d.vms)}` : 'unknown') +
+    (last ? '<section class="card ages"><h2>Pictures per second</h2><div id="fps"></div></section><section class="card ages"><h2>Longest gap, seconds</h2><div id="gap"></div></section>' : '') +
+    (measured ? '<section class="card wide ages"><h2>CPU-seconds per picture</h2><div id="cpu"></div></section>' : '') +
+    (last ? `<section class="card wide ages"><h2>${at}</h2><table><tr><th><th>Pictures/s<th>Gap, s<th>CPU-s<th>Delay, ms<th>Lost` + d.routes.map(([id, n]) => { const f = last.flights[id];
+      return `<tr><td>${safe(n)}<td>${f.failed ? `<span class="fail" title="${safe(f.failed)}">Failed</span>` : num(f.fps)}${spark(runs, id, 'fps', 64, 0, 24)}<td>${num(f.gap)}${spark(runs, id, 'gap', 30, .1, .25)}<td>${num(f.cpu)}<td>${f.delay ?? '–'}<td>${f.lost ?? '–'}`; }).join('') + '</table></section>' : '') +
+    `<section class="card"><h2>Machines <span class="soft">${time(d.vms)}</span></h2><table><tr><th><th>Running<th>$ per hour` + vms.map(r => `<tr><td>${safe(r.who)}<td>${r.count}<td>${r.dollars.toFixed(2)}`).join('') +
+      `<tr><td><b>All</b><td><b>${vms.reduce((s, r) => s + r.count, 0)}</b><td><b>${vms.reduce((s, r) => s + r.dollars, 0).toFixed(2)}</b></table></section>` +
+    `<section class="card"><h2>Landings <span class="soft">${time(d.landings)}</span></h2>${d.landings?.rows.length ? '<table><tr><th><th>Result<th>Minutes until live' + d.landings.rows.map(r => `<tr><td>${clock(r.at)}<td>${{live: 'Live', back: 'Went back', failed: 'Failed', stopped: 'Replaced'}[r.result] ?? safe(r.result)}<td>${num(r.minutes)}`).join('') + '</table>' : '<span class="soft">None recorded</span>'}<h2 style="margin-top:24px">Benchmark</h2><a href="compiler-race">369 of 1,270</a></section>`;
+  if (last) { chart($('fps'), runs, d.routes, 'fps', 64, [24, 60]); chart($('gap'), runs, d.routes, 'gap', 30, [.25], .1); }
+  if (measured) chart($('cpu'), runs, d.routes, 'cpu', 40, [2]);
 }
 let data, fetched;
+const show = () => draw({...data, now: data.now + (Date.now() - fetched) / 1000});
 async function load() {
   try { const r = await fetch('data.json'); if (r.ok) { data = await r.json(); fetched = Date.now(); } } catch {}
-  if (data) draw({...data, now: data.now + (Date.now() - fetched) / 1000}); else $('alarm').textContent = '⚠ No numbers: the page cannot reach its data.';
+  if (data) show(); else $('alarm').textContent = '⚠ No numbers: the page cannot reach its data.';
 }
-load(); setInterval(load, 60000); addEventListener('resize', () => data && draw({...data, now: data.now + (Date.now() - fetched) / 1000}));
+load(); setInterval(load, 60000); addEventListener('resize', () => data && show());
 </script></html>

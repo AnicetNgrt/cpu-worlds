@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs on the VM that holds the dashboard's link. Every minute it sends the running VMs and the last deployments to the watch VM and gets the finished page back,
-over ssh. Keeps it in memory only: this VM's disk is full. Listens on localhost, behind nginx."""
+over ssh. Keeps everything in memory, itself included: this VM's disk is full. Listens on localhost, behind nginx."""
 import collections, json, os, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -13,7 +13,7 @@ def boat(*command, **more):
 def owner(vm):
     label = vm['labels']
     if label.get('project') == 'cpu-worlds': return label.get('area', 'cpu-worlds').capitalize()
-    return 'Old game' if label.get('project') == 'perihelion' or vm['name'].startswith('perihelion') else 'No label'
+    return 'Game' if label.get('project') == 'perihelion' or vm['name'].startswith('perihelion') else 'No label'
 
 def machines():
     count = collections.defaultdict(lambda: [0, 0.0])
@@ -22,8 +22,8 @@ def machines():
     return {'at': time.time(), 'rows': [{'who': who, 'count': n, 'dollars': round(d, 3)} for who, (n, d) in count.items()]}
 
 def deployments():
-    rows = [json.loads(l) for l in boat('ssh', BUILDER, 'tail -n 5 cpuw/deployments.jsonl').splitlines() if l.startswith('{"commit"')]
-    return {'at': time.time(), 'rows': [{k: r.get(k) for k in ('start', 'result', 'visible_seconds')} for r in reversed(rows)]}
+    rows = [json.loads(l) for l in boat('ssh', BUILDER, 'tail -n 100 cpuw/deployments.jsonl').splitlines() if l.startswith('{"commit"')]
+    return {'at': time.time(), 'rows': [{k: r.get(k) for k in ('landed', 'start', 'live', 'result', 'reason', 'page')} for r in rows]}
 
 def refresh():
     known = {'vms': None, 'deployments': None}

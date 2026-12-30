@@ -3,16 +3,19 @@
 Owner: platform. One JSON line per place and movement.
 
 ```json
-{"at":"2026-12-30T14:38:00Z","run":"2026-12-30T14:36:10Z","commit":"abc1234","link":"live","vms":19,"players":1,"flight":"04-pelagos-walk","part":"route","seconds":30,"fps":24.1,"longest_gap_ms":61,"input_to_picture_ms":90,"cpu_s_typical":0.9,"cpu_s_worst":1.8,"stages":{"visible":0.3,"refine":0.2,"materials":0.3,"light":0.3,"air":0.2,"final":0.1},"pictures_made":720,"pictures_shown":720,"browser_cores":2.4}
+{"at":"2026-12-30T17:49:12Z","run":"2026-12-30T17:48:40Z","flight":"garden-town","part":"walk","seconds":8,"commit":"0.76.202","vms":17,"players":1,"fps":0.8,"longest_gap_ms":2271,"input_to_picture_ms":1778,"cpu_s":12.4,"cpu_pictures":7,"pictures_made":8,"pictures_shown":7,"browser_cores":0.6}
 ```
 
-- `fps` counts pictures a browser really showed, not pictures sent.
+- Only the live link is flown.
 - `run` is when the run of ten flights began. It ties its lines together.
-- `flight` is one of the [ten routes](../platform/play/flights). The previous game was flown to ids from [`places.json`](../content/places.json). `players` counts the robot too.
+- `flight` is an id from [`places.json`](../content/places.json), `part` is `arrive`, `walk`, `zoom` or `rest`. The hourly ten are in [`routes.json`](../platform/watch/routes.json).
+- `fps` counts pictures a browser really showed, not pictures sent.
 - `input_to_picture_ms` is the median age of the newest input a shown picture contains.
-- `browser_cores` is how many processor cores Chrome used, to prove that the browser is not the limit.
-- `null` means the game does not tell. Never fill in a guess. A flight without pictures has `error`.
-- `part` is `route`, or `walk` for the few seconds of steering after it. The previous game has `arrive`, `walk`, `zoom` and `rest`.
+- `cpu_s` is the mean of the CPU-seconds the workers reported per finished picture, over the `cpu_pictures` that the gateway finished in that time, for all players. Work a worker does in the background is not in it: read from `/proc` on every worker, the full cost was 1.4 to 1.6 times higher (30 December 2026, 170 and 81 pictures).
 - `pictures_made` comes from the picture numbers. It must equal `pictures_shown`.
-- One player at a time, unless the test is about several players.
+- `vms` is how many workers drew the last picture. `players` counts the robot too.
+- `browser_cores` is how many processor cores Chrome used, to prove that the browser is not the limit.
+- `null` means the game does not tell. Never fill in a guess.
+- A flight that fails has a line with `error`. A flight without all four parts, or an hour without a run, counts as failed.
+- A perfect run: ten flights, none failed, every picture shown, no gap over 250 ms.
 - Lines are only ever added. Results stay on VMs and appear on the dashboard.
