@@ -18,6 +18,7 @@ struct Spot {
   F wind_e, wind_n;           // strongest usual wind, m/s
   F bed_e, bed_n, bed_thickness, bed_height, crack_spacing;
   F trees, needles, bare_trees;  // share of the ground under tree crowns, a part of cover; share of the crowns with needles; share of the others without leaves. With trees at 0 the kind of plant says what the cover is
+  F worn;                     // 0-1, share of the sand that the wind has carried for so long that hardly a dark grain is left in it
   F stones_drawn;             // m: stones from this size up are drawn by the engine; 0 for none
   F plants_drawn;             // 0-1, share of the plants that the engine draws as geometry; the rest is mixed into the ground
   F sx, sy, sz;               // direction to the main light, for the shadows of stones; 0 0 0 for none
@@ -112,6 +113,7 @@ CW_IN F cut_by(F from, F half, F wide) { return clamp((lo(from + 0.5f * wide, ha
 }  // namespace detail
 
 namespace detail {
+constexpr int QUARTZITE = 10;  // in ROCK_COLOUR: 96% quartz
 inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two lattices; returns how sure that lattice is
   const F zero = f(0), one = f(1), per_m = 1 / s.pixel, kelvin = s.warmth > 1 ? s.warmth : f(280);
   // Rock: a rind grows with time, faster where it is warm and wet. Dry old rock gets a dark varnish.
@@ -125,7 +127,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   // Iron from weathering coats grains: red hematite where it is warm, yellow goethite where it is cool. Up to 26% in old warm wet ground.
   const F carried = covered(s.loose, 0.5f);  // deep loose ground was brought here from many rocks. Where it stays full of water the iron dissolves and the ground turns grey
   const F iron = rind * (0.25f + 0.95f * damp * damp) * step(kelvin, 255, 300) * (20 * mix(pick(RUSTS, s.rock), f(0.45f), carried)) * mix(one, f(0.12f), step(s.wetness, 0.55f, 0.95f)), red = 0.03f + step(kelvin, 287, 303) * 0.5f;
-  C fines_k = mix(rock(2, s.rock), rock(2, I{}), carried) * size_k + pigment(GOETHITE, iron * (1 - red)) + pigment(HEMATITE, iron * red) + stuff(humus) * (covered(s.soil, 0.35f) * mix(f(0.75f), f(0.25f), step(kelvin, 283, 300)) * mix(f(0.25f), one, step(s.rain, 300, 1300)));  // humus rots fast where it is warm, and little grows where it is dry
+  C fines_k = mix(mix(rock(2, s.rock), rock(2, I{}), carried), rock(0, I{} + QUARTZITE), s.worn) * size_k + pigment(GOETHITE, iron * (1 - red)) + pigment(HEMATITE, iron * red) + stuff(humus) * (covered(s.soil, 0.35f) * mix(f(0.75f), f(0.25f), step(kelvin, 283, 300)) * mix(f(0.25f), one, step(s.rain, 300, 1300)));  // humus rots fast where it is warm, and little grows where it is dry
   // Without air the sun's wind darkens old dust (nanometre iron).
   const F airless = s.rain + s.wetness > 0 ? zero : one, tanned = airless * step(s.surface_age, 15, 28);
   fines_k = fines_k + C{f(0.9f), f(1.0f), f(1.15f)} * (tanned * 1.6f);
@@ -237,7 +239,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   if (near) { s1 = mix(s1, small_faces.s1 * uneven, loose_here); s2 = mix(s2, small_faces.s2 * uneven, loose_here); height = mix(height, small_faces.height * uneven, loose_here); }
   F loose_all = LOOSE_FACES * uneven * uneven, loose_seen = clear_small * uneven * uneven;
   // Wind ripples, in clean dry sand: 300 grains apart, further where the wind is strong.
-  const F blown = step(size(middle + 1.6f), 1.9f, 1.1f) * step(s.sorting, 0.55f, 0.8f) * step(s.wetness, 0.35f, 0.15f) * covered(s.loose, 0.05f) * step(s.cover, 0.4f, 0.1f) * step(s.soil, 0.03f, 0.005f) * step(s.wind_e * s.wind_e + s.wind_n * s.wind_n, 16, 49) * (1 - airless) * step(level_n, 0.75f, 0.87f);
+  const F blown = step(size(middle + 1.6f), 1.9f, 1.1f) * step(s.sorting, 0.55f, 0.8f) * step(s.wetness, 0.35f, 0.15f) * covered(s.loose, 0.05f) * step(s.cover, 0.4f, 0.1f) * step(s.soil, 0.03f, 0.005f) * step(s.wind_e * s.wind_e + s.wind_n * s.wind_n, 16, 49) * (1 - airless) * step(level_n, 0.75f, 0.87f) * (1 - s.worn);  // who lays dunes draws their ripples too
   if (any(blown > 0)) {
     const F wave = 0.3f * exp2(middle) * (0.6f + 0.05f * root(s.wind_e * s.wind_e + s.wind_n * s.wind_n)), v = visible(wave * per_m) * blown;
     if (bare_near && any(v > 0)) { Ripples r = ripples(g, -1, w1, w2, wave * 2); s1 += r.slope * w1 * v * loose_here; s2 += r.slope * w2 * v * loose_here; height += r.height * wave * v * loose_here; bumps += r.height * wave * v * 8; }
@@ -478,6 +480,8 @@ CW_IN void sanded(Spot& s, F depth, F grass) {  // grass: 0-1, share of it that 
   s.loose = detail::mix(s.loose, depth + 3, w); s.grain = detail::mix(s.grain, detail::f(-2), w); s.sorting = detail::mix(s.sorting, detail::f(0.9f), w);
   s.roundness = detail::mix(s.roundness, detail::f(0.75f), w); s.soil *= 1 - w;
   const F stands = 1 - w * (1 - grass); s.cover *= stands; s.trees *= stands; s.lichen *= 1 - w;
+  s.worn = w;
+  s.surface_age = detail::mix(s.surface_age, detail::f(9), w);  // grains go round in a dune for centuries and get a thin coat of iron, on its flat parts as on its steep ones
 }
 // What a sheet of a region does not say, from what it says: how old the surface is, and how the plants stand in the season that the game shows.
 // swing: half the difference between the warmest and the coldest month, K. The game shows late winter: where it is cold then, grass is straw and broad leaves are off.

@@ -2429,20 +2429,20 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         V none;F fresh;const F z=frame.land.height<false>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,none,fresh);
         return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
     }
-    landsheet::Here known;landsheet::Reach river;F knownGround(0.f),knownLake(0.f),knownRough(0.f),knownSnow(0.f),knownSand(0.f),knownWet(0.f);V knownSlope(0.f);
+    landsheet::Here known;landsheet::Reach river;F knownGround(0.f),knownLake(0.f),knownRough(0.f),knownSnow(0.f),knownSand(0.f),knownWet(0.f),knownDune(0.f);V knownSlope(0.f);
     if constexpr(fixedId==0)if(landsheet::on()){
         known=frame.landSheet.at(p,footprint);
         if(any(known.inside>0.f)){
             knownGround=known.template height<true>(knownSlope);knownLake=known.lakes();
-            const auto fine=landsheet::detail<shading>(known,frame.landSheet,p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,knownSlope,knownGround+float(frame.landSheet.own)-knownLake);
-            knownGround=knownGround+fine.height;knownSlope=knownSlope+fine.slope;knownRough=fine.rough;knownSnow=fine.snow;knownSand=fine.sand;knownWet=fine.wet;river=landsheet::rivers<shading>(known,knownGround,knownSlope);
+            const auto fine=landsheet::detail<shading>(known,frame.landSheet,p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,distance,knownSlope,knownGround+float(frame.landSheet.own)-knownLake);
+            knownGround=knownGround+fine.height;knownSlope=knownSlope+fine.slope;knownRough=fine.rough;knownSnow=fine.snow;knownSand=fine.sand;knownWet=fine.wet;knownDune=fine.dune;river=landsheet::rivers<shading>(known,knownGround,knownSlope);
             knownGround=knownGround-frame.landSheet.fine+frame.landSheet.low(frame.level);
             if(all(known.inside>.9999f)){       // none of the older bands
                 const Mask flows=river.flows(knownLake);const F water=sel(flows,river.level,knownLake);
                 const Bed at{knownGround,lo(hi(knownGround,frame.low+hi(water,0.f)),frame.high),sel(flows,F(0.f),knownLake)};
                 if constexpr(!shading)return at;
                 else{
-                    Surface out=at;out.normal=out.bedGradient=out.rangeGradient=out.divideGradient=knownSlope;out.margin=1.e6f;out.slopeVariance=knownRough;out.snow=knownSnow;out.coral=knownSand;out.washed=mask(F(1.f),knownSand>0.f);out.seaWet=knownWet;
+                    Surface out=at;out.normal=out.bedGradient=out.rangeGradient=out.divideGradient=knownSlope;out.margin=1.e6f;out.slopeVariance=knownRough;out.snow=knownSnow;out.coral=knownSand;out.washed=mask(F(1.f),knownSand>0.f);out.seaWet=knownWet;out.desertSand=knownDune;
                     if(any(flows)){      // moving water, as brook.hpp draws it: white where it is fast for its depth
                         out.margin=sel(flows,river.away,out.margin);out.riverWet=out.riverCover=mask(sat(.5f-river.away/hi(.02f,footprint)),flows);const Mask wet=flows&(at.bed>at.raw);
                         out.riverDepth=mask(at.bed-at.raw,wet);out.stream=mask(river.along*river.speed(),wet);out.normal=sel(wet,river.along*(0.f-river.fall),out.normal);out.snow=sel(wet,F(0.f),out.snow);
@@ -3594,7 +3594,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 stream=stream*rest;riverWet=riverWet*rest;riverCover=riverCover*rest;riverDepth=riverDepth*rest;plunge=plunge*rest;jet=jet*rest;
                 hardBed=hardBed*rest;separation=separation*rest;separationSlope=separationSlope*rest;stepsRise=stepsRise*rest;stepsScree=stepsScree*rest;crack=crack*rest;
                 joints.h=joints.h*rest;joints.gradient=joints.gradient*rest;joints.amount=joints.amount*rest;joints.chip=joints.chip*rest;
-                desertSand=desertSand*rest;desertPan=desertPan*rest;desertRock=desertRock*rest;foldRise=foldRise*rest;foldTilt=foldTilt*rest;foldWide=foldWide*rest;foldWorn=foldWorn*rest;standing=standing*rest;hollow=hollow*rest;coral=coral*rest+knownSand*w;
+                desertSand=desertSand*rest+knownDune*w;desertPan=desertPan*rest;desertRock=desertRock*rest;foldRise=foldRise*rest;foldTilt=foldTilt*rest;foldWide=foldWide*rest;foldWorn=foldWorn*rest;standing=standing*rest;hollow=hollow*rest;coral=coral*rest+knownSand*w;
             }
         }
     }

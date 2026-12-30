@@ -298,9 +298,10 @@ Code: [`simulate/dunes.cpp`](../simulate/dunes.cpp) with the moving sand of [`re
 | Grass on dunes | stands 0.3 m of sand a year laid down or dug out, less where it is dry | after Durán and Herrmann 2006; chosen by the shape of the dunes |
 | Dry age | 85% of the time had half of today's rain and a quarter more wind; then today's climate | Stokes, Thomas and Washington 1997; the numbers are chosen |
 | Rivers and sea | from 1 m³/s on, water carries off the sand that dunes push into it | chosen |
-| Stony floor | where the wind took the sand, gravel of 6 mm stays and covers the ground | chosen |
+| Stony floor | where the wind took the sand, stones too heavy for it stay, half sunk in sand: 2 mm in the middle, badly sorted | chosen |
+| Sheet between dunes | up to 0.8 m of sand on its way from one dune to the next, closed where the land within about 400 m holds 2 m of sand on average, thinner toward bare gravel | chosen by photographs of the Namib and the Wahiba |
 | Steep side | slides to 34° after each step, so no face stands steeper | [`refine/sand.hpp`](../refine/sand.hpp) |
-| Ripples | 12 cm from crest to crest, 0.7 cm high, across the wind; the slope turns them, behind a crest they are lower and closer | Howard 1977; the size is chosen |
+| Ripples | 7 to 15 cm from crest to crest, farther where the wind is stronger, a fifteenth of that high, gentle toward the wind and steep behind; the slope turns them, behind a crest they are lower and closer | Howard 1977; the size is chosen |
 
 Wide cells (over 40 m) get only the mean depth of the sand and its way. Finer cells get the dunes. Where sand is thin only small dunes rise, and they need cells no wider than about ten times its depth: 0.9 m of sand stays flat on cells of 16 m and grows crescents up to 27 m high on cells of 4 m.
 

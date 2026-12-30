@@ -697,7 +697,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
     if(maySand){
             bareSand=sat(s.desertSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
         if(any(bareSand<1.f))dryLand=dunes::barren(n)*(1.f-bareSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
-    }
+    }else if(id==0&&landsheet::on())bareSand=sat(s.desertSand);      // dunes of the land sheet
     auto strataDetail=[&](){
         F level=(frame.level-7790.f)+s.raw;
         F visible=slopeMeters;
@@ -1221,7 +1221,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                 {const F rest=1.f-s.coral*s.washed;land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
                 if(any(land.share>0.f)){
                     const F old=1.f-land.shape,plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
-                    bareSand=bareSand*old;dryLand=dryLand*old;
+                    bareSand=hi(bareSand*old,land.dune);dryLand=dryLand*old;
                     column.trees=column.trees*old;column.crowns=column.crowns*old;column.grass=column.grass*old;column.frost=column.frost*old;
                     column.albedo=mix(column.albedo,root,mine);exposed=mix(exposed,root,land.share);column.soil=mix(column.soil,root,land.share);column.bedrock=mix(column.bedrock,root,land.share);
                 }
@@ -1426,7 +1426,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     }
                     F mainPitch=visibility*lit.sunlit,secondPitch=amberVisible;
                     if(!waterOnly&&maySand){
-                        soil.sand=bareSand*sat(1.f-column.frost);
+                        soil.sand=bareSand*sat(1.f-column.frost)*(1.f-land.dune);      // the sheet has ripples of its own
                         dunes::ripplepacket::illuminate(frame.desert,hit.dp,contactNormal,d,h,pixelMeters,
                                                  soil.sand,source.sun,source.amber,
                                                  pattern.slope,mainPitch,secondPitch);

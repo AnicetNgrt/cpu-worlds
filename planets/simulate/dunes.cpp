@@ -44,6 +44,16 @@ Field load(const std::vector<Place>& places, const std::string& name, float miss
 }
 void save(const Place& p, const std::string& name, const Field& f) { std::ofstream(p.folder + "/" + name + ".f32", std::ios::binary).write(reinterpret_cast<const char*>(f.data()), std::streamsize(f.size() * 4)); }
 Field halve(const Field& a) { const int n = int(std::lround(std::sqrt(double(a.size())))), m = n / 2; Field b(size_t(m) * m); for (int y = 0; y < m; y++) for (int x = 0; x < m; x++) { const float* p = &a[size_t(2 * y) * n + 2 * x]; b[size_t(y) * m + x] = (p[0] + p[1] + p[n] + p[n + 1]) / 4; } return b; }
+Field mean_around(Field a, int reach) {  // three means over a square, one after the other: soft on all sides. Beyond the edge lies what lies on it
+  const int n = int(std::lround(std::sqrt(double(a.size())))); Field b(a.size());
+  for (int pass = 0; pass < 6; pass++) {  // along the rows into columns, six times: each way three times
+#pragma omp parallel for schedule(static)
+    for (int y = 0; y < n; y++) { const float* row = &a[size_t(y) * n]; double sum = 0; for (int x = -reach; x <= reach; x++) sum += row[std::clamp(x, 0, n - 1)];
+      for (int x = 0; x < n; x++) b[size_t(x) * n + y] = float(sum / (2 * reach + 1)), sum += row[std::min(n - 1, x + reach + 1)] - row[std::max(0, x - reach)]; }
+    a.swap(b);
+  }
+  return a;
+}
 double smooth(double a, double b, double x) { const double t = std::clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3 - 2 * t); }
 
 constexpr double BEACH = 3;     // m of sand that the waves keep on a beach
@@ -59,7 +69,7 @@ constexpr double AGE = 0.5;      // rain of the dry age in which the dunes were 
 constexpr double WINDY = 1.25;  // its wind against today's (Stokes, Thomas and Washington 1997: the dunes of the Kalahari grew when it was windier, not only drier)
 constexpr double MEMORY = 30;   // years over which roots feel burying and digging
 constexpr double CLOSED = 0.6;  // share of ground under plants at which the wind moves no more sand
-constexpr float LEFT = 2.5f;    // log2 mm: the gravel that stays and covers the floor where the wind took the sand out of it
+constexpr float LEFT = 1, MIXED = 0.3f;  // log2 mm, and how well sorted: the floor where the wind took the sand is stones that were too heavy for it, half sunk in what sand is left between them
 constexpr int SLIDES = 24;      // more slides after each step: on tall dunes the wind brings more sand to the edge than the three of a step carry down
 constexpr double WASH = 1;      // m3/s, mean of the year: from here on a river carries off the sand that dunes push into it
 constexpr double LOAD = 3e-4;   // m3 of sand in a m3 of river water, laid down on its banks where they are of sand
@@ -67,6 +77,10 @@ constexpr double FULL = 2;      // m of sand, mean of a wide cell, at which sand
 constexpr double HARD = 2;      // hard ground throws grains back, so thin sand travels faster (Bagnold 1941): sand gathers on sand
 constexpr double HELD = 2;      // m of sand that roots hold where plants cover everything
 constexpr double WALL = 0.015;  // rise of a whole wide cell that halves what gets up
+
+constexpr double SHEET = 0.8;    // m of sand in the thin sheet between the dunes of a sand sea: grains on their way from one dune to the next
+constexpr double AROUND = 400;  // m: so far off lies the sand that feeds it
+constexpr double PLENTY = 2;    // m of sand, mean of the land around, from which the sheet is closed
 
 float height_of_grass(double grow) { return float(std::sqrt(CLOSED * grow / GROW)); }  // against full height, where the sand lies still: the rain sets how much of the ground it hides
 struct Month { double east, north, dry; };  // mean wind, m/s, and the share of the month in which sand is dry
@@ -204,12 +218,17 @@ int main(int argc, char** argv) try {
   p.settle(600), depth = p.depth;
   }
 
-  // 4. Written down.
+  // 4. Between the dunes.
+  if (!wide) { const Field mean = mean_around(depth, std::max(1, int(AROUND / CELL)));
+#pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < all; i++) depth[i] = std::max(depth[i], float(SHEET * smooth(0, PLENTY, mean[i]) * land.open[i] * (1 - land.sweep[i]))); }
+
+  // 5. Written down.
   double lies = 0, covered = 0, deepest = 0; Field sorting = layer("sorting"), round = layer("roundness");
 #pragma omp parallel for schedule(static) reduction(+ : lies, covered) reduction(max : deepest)
   for (size_t i = 0; i < all; i++) {
     const float d = depth[i], f = float(smooth(0.05, 0.5, d)); if (land.sweep[i] == 0) loose[i] = std::max(0.f, loose[i] - land.own[i] + d), ground[i] = land.floor[i] + d;
-    if (!wide) { const float left = float(smooth(0.1, 1, land.own[i] - d) * land.open[i]) * (1 - f); grain[i] += left * std::max(0.f, LEFT - grain[i]), sorting[i] += left * (0.4f - sorting[i]); }
+    if (!wide) { const float left = float(smooth(0.1, 1, land.own[i] - d) * land.open[i]) * (1 - f); grain[i] += left * std::max(0.f, LEFT - grain[i]), sorting[i] += left * (MIXED - sorting[i]); }
     grain[i] += f * (float(std::log2(1000 * sand.grain)) - grain[i]); sorting[i] += f * (0.9f - sorting[i]); round[i] += f * (0.8f - round[i]); lies += d, covered += d > 0.5f, deepest = std::max(deepest, double(d));
   }
   for (float& g : grass) g *= g;

@@ -93,7 +93,7 @@ int main(int argc, char** a) {
       s.rock[k] = int(rock[i + k]); s.plant[k] = int(plant[i + k]); s.pixel[k] = cell; s.water[k] = 0;      // the water has its own look; under it the sheet keeps the bed
       const float up = 1 / std::sqrt(1 + steep[i + k] * steep[i + k]); s.nx[k] = -east[i + k] * up; s.ny[k] = -north[i + k] * up; s.nz[k] = up; s.uz[k] = 1; half[k] = swing[i + k]; sand[k] = dunes[i + k]; green[k] = grass[i + k];
     }
-    Look l; sanded(s, sand, green); in_season(s, half); look(s, l);
+    Look l; in_season(s, half); sanded(s, sand, green); look(s, l);
     for (int k = 0; k < 16; k++) {
       const float c[3] = {l.red[k], l.green[k], l.blue[k]}; for (int o = 0; o < 3; o++) out[o][i + k] = std::round(std::min(1.f, c[o]) * 2048) / 2048;      // finer than the eye, and the files pack to a fifth
       const float sun = std::max(0.f, -0.61f * s.nx[k] + 0.61f * s.ny[k] + 0.5f * s.nz[k]) * 1.7f, deep = std::min(1.f, water[i + k] / 12), sea[3] = {0.01f, 0.035f, 0.06f}, sky[3] = {0.12f, 0.16f, 0.24f};

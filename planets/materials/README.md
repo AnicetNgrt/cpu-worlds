@@ -57,6 +57,7 @@ The shapes lie on a square grid that turns with the slope: flat ground, or one o
 | Iron | Natural rust is a very thin skin that colours about 20 times more than the same mass of coarse rust. Yellow goethite where it is cool, red hematite where it is warm | USGS mixes with 2% of 0.02 µm grains |
 | Shade between shapes | Light seen from above falls as (1 + 0.66 v) / (1 + 1.16 v), v = mean squared slope. Low sun is kept from being counted twice | Fitted to our own broken surface; Smith 1967 |
 | Rock colours | Minerals mixed by volume, from measured spectra: fresh, weathered, and as sand | [`make_table.py`](make_table.py) |
+| Blown sand | 96% quartz: long ways in the wind leave hardly a dark grain. With the thin iron coat of 500 years it sends back 0.47, 0.37, 0.28 of red, green, blue | the quartz mix of [`make_table.py`](make_table.py); the coat is chosen |
 | Wet ground | k × 3.2 when pores are full. Sand at 0.26 falls to 0.12; USGS measured 0.26 to 0.13 | Twomey 1986 |
 | Snow and bubbly ice | k = 6.5 × absorption × grain size, plus dust | Warren and Wiscombe 1980, Kokhanovsky and Zege 2004 |
 | Glow | Planck's law | |

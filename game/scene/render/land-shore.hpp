@@ -29,10 +29,4 @@ template<bool grad> inline void strand(const Spot& at,Detail& out){
 // Beach sand is what rivers and cliffs bring: mostly quartz, with some shell. Square roots of reflectance, dry, and the part that is left when it is wet.
 inline V beachSand(){return V(.700f,.640f,.535f);}
 inline V soaked(F wet){return mix(V(1.f),V(.72f,.695f,.66f),wet);}
-// The same at one point, for a plant or a stone that asks for its place.
-inline float openSand(const Eye& eye){
-    if(eye.inside<=0)return 0.f;
-    const auto here=eye.at(V(0.f),F(0.f));F far;if(!shoreNear(here,far))return 0.f;
-    return Strand(here,far).open(F(float(eye.ground()))).v[0];
-}
 }

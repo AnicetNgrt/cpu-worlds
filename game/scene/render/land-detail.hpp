@@ -8,11 +8,12 @@ namespace peri::landsheet {
 struct Spot {
     const Here& here;const Eye& eye;
     V p,up;F footprint;      // metres from the eye's foot; the vertical; the width of the ray here, in metres
+    F distance;              // from the eye to p, metres
     V slope;F height;        // of the sheet's ground, without any fine shape: metres for a metre; metres over the sea or lake
     F steep;V fall;          // the size of that slope and the level direction straight downhill, of length 1 (0 on level ground)
     const double* origin()const{return eye.places.xyz;}      // the eye's foot from the middle of the planet, metres: for grids that stand still while the eye moves
 };
-struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f,sand=0.f,wet=0.f;};      // metres, metres for a metre, the mean square of the slopes that are too fine to draw; how much of the ray meets snow, and how deep that is, metres; share of open beach sand, and how wet it is (these four only with grad)
+struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f,sand=0.f,wet=0.f,dune=0.f;};      // metres, metres for a metre, the mean square of the slopes that are too fine to draw; how much of the ray meets snow, and how deep that is, metres; share of open beach sand, and how wet it is (these four only with grad)
 // All fine shapes together. One function for each kind, in a file of its own, called here in the order in which nature makes them: rock faces, stones, sand, and snow over all.
 //     template<bool grad> inline void add(const Spot& at,Detail& out);      // grad: slope and rough are asked for as well; the height must be the same to the bit without it
 // The first line of each one leaves at once where no ray can see it, by footprint, or where the cell has nothing of it.
@@ -23,14 +24,14 @@ struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f,sand=0
 #include "land-snow.hpp"
 namespace peri::landsheet {
 template<bool grad> inline Detail detail(const Spot& at){Detail out;cliffs::add<grad>(at,out);strand<grad>(at,out);ripples<grad>(at,out);return snowed<grad>(at,out);}
-template<bool grad> inline Detail detail(const Here& here,const Eye& eye,V p,V up,F footprint,V slope,F height){
+template<bool grad> inline Detail detail(const Here& here,const Eye& eye,V p,V up,F footprint,F distance,V slope,F height){
     const V level=slope-up*dot(up,slope);const F steep=sqrtF(dot(level,level));
-    return detail<grad>(Spot{here,eye,p,up,footprint,level,height,steep,level*(-1.f/hi(steep,1.e-6f))});
+    return detail<grad>(Spot{here,eye,p,up,footprint,distance,level,height,steep,level*(-1.f/hi(steep,1.e-6f))});
 }
 // The eye stands on the fine shapes too, and on the water of a lake or river.
 inline void settle(Eye& eye,Vec up){
     if(eye.inside<=0)return;
-    const auto here=eye.at(V(0.f),F(0.f));V land(0.f);const F base=here.height<true>(land),lake=here.lakes();F all=base+detail<false>(here,eye,V(0.f),V(up),F(0.f),land,F(float(eye.own))-lake).height;
+    const auto here=eye.at(V(0.f),F(0.f));V land(0.f);const F base=here.height<true>(land),lake=here.lakes();F all=base+detail<false>(here,eye,V(0.f),V(up),F(0.f),F(0.f),land,F(float(eye.own))-lake).height;
     const Reach river=rivers<false>(here,all,land);const Mask flows=river.flows(lake);const auto one=[](F v){return _mm512_cvtss_f32(v.v);};
     eye.fine=one(all-base);const float stage=one(sel(flows,river.level,lake));eye.water=stage>0.f?std::max(0.f,float(double(stage)-eye.ground())):0.f;eye.river=(flows&1)&&eye.water>0.f?one(river.away):1.e6f;
 }
