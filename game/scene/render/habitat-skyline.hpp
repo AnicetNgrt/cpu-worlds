@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "spindle-view.hpp"
 #include "habitat-page-projection.hpp"
 #include "habitat-footfall.hpp"
@@ -253,7 +254,9 @@ struct Skyline {
             &&e.x==eye.x&&e.y==eye.y&&e.z==eye.z&&aperture.contains(crop)
             &&same(camera.forward,c.forward)&&same(camera.up,c.up)&&same(camera.right,c.right);
     }
-    static std::shared_ptr<const Skyline> prepare(const Camera& c){
+    IN_STREET static std::shared_ptr<const Skyline> prepare(const Camera& c)
+#ifdef PART_STREET
+    {
         if(!enabled()||!lift::projects(c))return {};
         const auto origin=lift::observer(c);
         int id=origin.y>.5*spindle::span?2:0;
@@ -342,6 +345,9 @@ struct Skyline {
         current=view;
         return view->tiles.empty()&&!(receiver()&3)?nullptr:view;
     }
+#else
+    ;
+#endif
     static constexpr double sqDistance(){return 128000.*128000.;}
     double fractionalRange()const{
         if(eye.dp(eye)<=79000.*79000.)return 0.;
@@ -670,7 +676,9 @@ struct Skyline {
             }
         }
     }
-    __attribute__((noinline)) void illuminate(){
+    IN_STREET void illuminate()
+#ifdef PART_STREET
+    {
         Camera datum=camera;datum.nearBody=body;
         auto star=::ephemeris::at(body,datum.preciseTime());
         auto aim=[&](auto v){
@@ -724,7 +732,12 @@ struct Skyline {
             }
         }
     }
-    std::array<F,2> groundVisibility(V d,F t,F width,V up,F alpha)const{
+#else
+    ;
+#endif
+    IN_STREET std::array<F,2> groundVisibility(V d,F t,F width,V up,F alpha)const
+#ifdef PART_STREET
+    {
         unsigned mode=receiver();
         std::array<F,2> energy{F(1),F(1)};
         if(!(mode&3)||(!rays.fixed&&!rays.secondary))return energy;
@@ -750,6 +763,9 @@ struct Skyline {
         }
         return energy;
     }
+#else
+    ;
+#endif
     static int waterMode(){
         static const int mode=[](){
             const char* p=std::getenv("PERI_WATER_CITY");
@@ -1063,7 +1079,9 @@ struct Skyline {
         if(f.started&&leaves(f.front,d,width,color,depth,illuminated,x,y,layer,glazed?&sheet:nullptr))return true;
         return glazed;
     }
-    __attribute__((noinline)) bool packet(int x,int y,unsigned first,unsigned end,V dir,F width,V& color,F& depth,F* illuminated,bool allRequired=false,foliage::Layers* layer=nullptr)const{
+    IN_STREET bool packet(int x,int y,unsigned first,unsigned end,V dir,F width,V& color,F& depth,F* illuminated,bool allRequired=false,foliage::Layers* layer=nullptr)const
+#ifdef PART_STREET
+    {
         V d=axes.local(dir);
         Surface hit(depth*1.e6f);
         colonies::nursery::Ordered crowns(width);
@@ -1152,6 +1170,9 @@ struct Skyline {
         if(vehicle.aboard)cabinGlass(d,width,color,depth);
         return true;
     }
+#else
+    ;
+#endif
     // Only definitive hits may suppress a whole background packet. A
     // partially covered packet, even one missing lane, follows the
     // ordinary path with its original ground, depth and atmosphere.

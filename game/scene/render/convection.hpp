@@ -2679,7 +2679,9 @@ __attribute__((noinline)) Transfer sheetField(Beam& cache,const Camera& cam,V d,
 }
 
 
-inline void integrate(Beam& a,const Camera& c,int x,int y,V d,F pixel,V& color,F& depth)const{
+IN_GIANT void integrate(Beam& a,const Camera& c,int x,int y,V d,F pixel,V& color,F& depth)const
+#ifdef PART_GIANT
+{
     // A fitted footprint over dark pressure columns cannot be applied
     // to the core of a finite star. Its source may still be visible
     // behind more than ten e-foldings of intervening extinction.
@@ -2697,6 +2699,9 @@ inline void integrate(Beam& a,const Camera& c,int x,int y,V d,F pixel,V& color,F
     }
     angular(a,c,x,y,d,pixel,color,depth);
 }
+#else
+;
+#endif
 // In the interior, feature size is bounded below by the physical
 // humidity and pressure covariance length. An eye displacement shifts
 // a feature at ray depth t by e(1/t-1/f). Its angular contrast gradient
@@ -3072,8 +3077,10 @@ struct SolarQueue {
 };
 #endif
 template<class Schedule>
-__attribute__((noinline)) void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
-                                       const Transfer* incoming,const Span* stage,int basis,bool stellar)const{
+void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
+                                       const Transfer* incoming,const Span* stage,int basis,bool stellar)const
+#ifdef PART_GIANT
+{
     const auto& f=atmosphere::fields[1];
     float tau=f.preciseFraction(pressureTime);
     const F center=-dot(o,d);
@@ -3840,6 +3847,9 @@ __attribute__((noinline)) void traverse(V d,F pixel,V& color,F& depth,Transfer* 
     color=sel(active,outgoing,color);
     depth=sel(opaque,lo(first,lower),first);
 }
+#else
+;
+#endif
 
 struct EclipsingBodies {
     struct Group: radiometry::Neighbours {

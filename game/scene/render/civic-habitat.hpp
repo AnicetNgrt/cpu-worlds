@@ -35,7 +35,9 @@ struct CivicHabitat {
         if(w.depth<=0.)return 0.f;
         return smooth1(float(1.-lift/w.depth));
     }
-    explicit CivicHabitat(const civ::Bed& b){
+    IN_PLANTING explicit CivicHabitat(const civ::Bed& b)
+#ifdef PART_PLANTING
+    {
         n=civ::unit(b.middle);
         up={float(n.x),float(n.y),float(n.z)};
         elevation=civ::dot(b.middle,n)-civ::RADIUS[0];
@@ -99,6 +101,9 @@ struct CivicHabitat {
         pasture=Pasture::sample(guilds);
         if(imported)last={origin,level,guilds,pasture,pigment,life,annual,airC,census,exposure};
     }
+#else
+    ;
+#endif
     // Bed walls can hold rain back; watering only replaces the unmet
     // part. The water attached to this point cannot migrate between
     // planted strata that happen to occupy the same surface chart.

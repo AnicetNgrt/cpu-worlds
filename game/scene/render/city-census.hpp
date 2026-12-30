@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "fields.hpp"
 #include "ephemeris.hpp"
 #include "city-corridors.hpp"
@@ -253,7 +254,9 @@ struct Plan {
             a.flow+=flow*(1.-a.flow);b.flow+=flow*(1.-b.flow);
         }
     }
-    void grow(Climate& site){
+    IN_TOWN void grow(Climate& site)
+#ifdef PART_TOWN
+    {
         Draw draw{site.seed^0x694fa93342de2903ull};
         double size=draw.u();
         int count=int(16.+(46.+252.*size*size*size*size)*(.51*site.rank+.49*site.trade));
@@ -341,5 +344,8 @@ struct Plan {
         }
         interchange();
     }
+#else
+    ;
+#endif
 };
 }

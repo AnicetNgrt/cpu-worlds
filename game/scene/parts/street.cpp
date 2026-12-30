@@ -1,0 +1,22 @@
+// The older towns as a ray meets them.
+#define PART_STREET
+#include "terrain.hpp"
+#include "ship.hpp"
+#include "station.hpp"
+#include "civ-old.hpp"
+#include "habitat-drydock.hpp"
+#include "aurelia.hpp"
+#include "catalogue.hpp"
+#include "spacetime.hpp"
+#include "orbit-map.hpp"
+#include "iris.hpp"
+#include "ring-path.hpp"
+#include "bounds.hpp"
+#include "garden.hpp"
+#include "habitat.hpp"
+#include "city-lights.hpp"
+#include "ship-points.hpp"
+#include "habitat-prime.hpp"
+#include "spindle-view.hpp"
+#include "habitat-skyline.hpp"
+template bool peri::metropolis::metro::Berths::train(const peri::metropolis::LotIndex&);

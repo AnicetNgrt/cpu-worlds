@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Rock of solved volcanoes: age, ash, heat and sulphur, on the grid of the range record that carries the shape (ranges.hpp).
 // File: 16 words head, then 16 words a record, then levels of one word per cell (age 8 bits, ash 8, heat 5, sulphur 4, form 7: 0 gully floor .. 64 slope .. 127 crest or fresh debris), each level the mean of the one before.
 // The footprint of the ray alone chooses the mean. PERI_VOLCANO unset: nothing is read and nothing changes.
@@ -10,7 +11,9 @@ namespace peri::volcano {
 struct Rec {int n=0,levels=0,start[14]{};std::vector<std::array<float,4>> mouths;const int* data=nullptr;};
 struct Book {
     std::vector<Rec> of;           // one entry for each range, n = 0: that range has no rock of its own
-    explicit Book(const char* path){
+    IN_FRAME explicit Book(const char* path)
+#ifdef PART_FRAME
+    {
         if(!path||!*path)return;
         size_t bytes=0;const uint32_t* h=ranges::Map::open(path,bytes);const size_t size=bytes/4;      // mapped like the heights: only squares somebody looks at are in memory
         uint32_t sum=h[3];if(const char* q=std::getenv("PERI_RANGES_CHECK");q&&*q=='1'){sum=0x811c9dc5u;for(size_t i=4;i<size;i++)sum=(sum^h[i])*0x01000193u;}
@@ -28,6 +31,9 @@ struct Book {
             for(size_t i=0;i<of.size();i++){const auto& a=ranges::active.list[i];if(a.body==int(r[0])&&a.n==q.n&&a.cell==d[0]&&a.c[0]==d[1]&&a.c[1]==d[2]&&a.c[2]==d[3])of[i]=q;}
         }
     }
+#else
+    ;
+#endif
 };
 inline const Book book(std::getenv("PERI_VOLCANO"));
 inline bool enabled(){return !book.of.empty();}

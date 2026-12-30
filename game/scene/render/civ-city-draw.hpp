@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -115,7 +116,9 @@ inline void lightAt(foliage::Field& q,V up,F metres,float seconds,const pelagic:
 // Pelagos stands in Cinder's sky and lights its nights. Without the shadow of mountains; the open share of the sky stands for it.
 inline V glowOf(V n,V up,F metres,float seconds){return home()==2?geo::planetglow::irradiance(seconds,n,up,metres):V(0);}
 // Before the first garden is made: closes the engine's ground for wild plants and stones where we build, and plants our beds.
-inline void settle(){
+IN_NEWCITY void settle()
+#ifdef PART_NEWCITY
+{
     if(!civcity::ready()){                                       // places are listed but not prepared: untouched nature; the picture tool prepares by itself
         const char* q=std::getenv("PERI_CIV_PREPARE");if(!q||*q!='1')return;civcity::prepareAll();
     }
@@ -132,15 +135,18 @@ inline void settle(){
     }();
     (void)done;
 }
+#else
+;
+#endif
 // Time for the engine's sky at every pixel, apart from looking up the store.
 // Numbers that many threads add to: each thread writes only its own block, so no line of memory wanders between them. A thread that ends hands its block on with what is in it; nothing is lost. load() adds up.
-namespace {
+inline namespace skytime {
 struct alignas(128) skyBlock {std::atomic<long long> n[1]{};skyBlock *next=nullptr,*idle=nullptr;};
 struct skyBook {std::mutex door;skyBlock *all=nullptr,*idle=nullptr;};
-skyBook& skybook(){static skyBook* const b=new skyBook;return *b;}
+inline skyBook& skybook(){static skyBook* const b=new skyBook;return *b;}
 struct skyLease {skyBlock* own;skyLease(){skyBook& b=skybook();std::lock_guard<std::mutex> hold(b.door);own=b.idle;if(own)b.idle=own->idle;else{own=new skyBlock;own->next=b.all;b.all=own;}}~skyLease(){skyBook& b=skybook();std::lock_guard<std::mutex> hold(b.door);own->idle=b.idle;b.idle=own;}};
-thread_local skyBlock* skymine=nullptr;
-__attribute__((noinline)) skyBlock& skyfirst(){static thread_local skyLease lease;skymine=lease.own;return *skymine;}
+inline thread_local skyBlock* skymine=nullptr;
+__attribute__((noinline)) inline skyBlock& skyfirst(){static thread_local skyLease lease;skymine=lease.own;return *skymine;}
 struct skyShare {
     int k;
     void operator+=(long long x){skyBlock* const b=skymine;std::atomic<long long>& n=(b?*b:skyfirst()).n[k];n.store(n.load(std::memory_order_relaxed)+x,std::memory_order_relaxed);}
@@ -634,7 +640,9 @@ struct City {
         flux.cast=[](const void* q,V a,F t,F w,V,F cover){return static_cast<const City*>(q)->ground(a,t,cover,w);};
         if(b.on)geo::Garden::civReceive(b.hit,depth,b.main,b.second,b.sky,F(0));
     }
-    void drawGas(V d,F width,V& color,F& depth)const{
+    IN_NEWCITY void drawGas(V d,F width,V& color,F& depth)const
+#ifdef PART_NEWCITY
+    {
         if(!gas)return;behind().on=false;here=body;vesperDome=skyOwn;shadeHere=shade;civcity::Rays r;pack(r,d,lo(1.e9f,depth*1.e6f),width);civcity::Hits h;std::memset(&h,0,sizeof h);const unsigned bits=civcity::trace(*view,r,lanes,h);if(!bits)return;
         alignas(64) float on[civcity::most];
 #if defined(__AVX512F__)
@@ -669,6 +677,9 @@ struct City {
             const auto part=[&](V q){return V(sat(q.x/hi(1.e-6f,lit.all.x)),sat(q.y/hi(1.e-6f,lit.all.y)),sat(q.z/hi(1.e-6f,lit.all.z)));};auto& b=behind();b={true,take(on),open,part(lit.main),part(lit.second),part(lit.diffuse)};
         }
     }
+#else
+    ;
+#endif
     // PERI_CIV_SHIPLAMPS=1: a ship works out its own lamps' light; leaves have to ask it. Only for leaves: soil and walls of the ship carry that light already.
     static bool shipLamps(){static const bool on=[]{const char* q="1";return q&&*q=='1';}();return on;}
     void fromShip(V p,V n,metropolis::LampFlux& sum)const{
@@ -728,7 +739,9 @@ struct City {
     // Camera, clock and suns are the same for every call of a picture. A call that finds a finished answer takes it. Nobody waits here:
     // a call that comes while the answer is still being made goes the whole way, where all threads share the work. What the way leaves in the thread is set here too.
     // Another world's places have their own store in remote().
-    static City get(const Camera& c,const pelagic::Eclipse& e,float now){
+    IN_NEWCITY static City get(const Camera& c,const pelagic::Eclipse& e,float now)
+#ifdef PART_NEWCITY
+    {
         if(civcity::elsewhere||!::civ::on()||c.nearBody<0||c.nearBody>4)return whole_(c,e,now);
         struct Whole {std::array<double,34> key;City city;std::vector<int> drawn;};static std::mutex door;static std::vector<std::weak_ptr<const Whole>> held;const V k_=key(),s_=sunlight();
         const std::array<double,34> mine{{c.nearEye[0],c.nearEye[1],c.nearEye[2],c.preciseTime(),double(now),double(c.nearBody),double(c.tanHalf),double(c.w),double(c.h),c.forward.x,c.forward.y,c.forward.z,c.up.x,c.up.y,c.up.z,c.right.x,c.right.y,c.right.z,k_.x.v[0],k_.y.v[0],k_.z.v[0],s_.x.v[0],s_.y.v[0],s_.z.v[0],
@@ -741,6 +754,9 @@ struct City {
         City t=whole_(c,e,now);auto w=std::make_shared<Whole>();w->key=mine;w->city=t;w->drawn=civcity::drawnNow;w->city.eclipse=nullptr;w->city.rooted=bedsoil::Eye{};for(City& o:w->city.others){o.eclipse=nullptr;o.rooted=bedsoil::Eye{};}
         {std::lock_guard<std::mutex> hold(door);if(!find()){for(size_t i=held.size();i--;)if(held[i].expired())held.erase(held.begin()+std::ptrdiff_t(i));held.push_back(w);}}t.whole=std::move(w);return t;
     }
+#else
+    ;
+#endif
     static City whole_(const Camera& c,const pelagic::Eclipse& e,float now){
         openSky={c.nearBody,c.preciseTime()};City t;if(c.nearBody==0)t.rooted.start(c);here=0;if(!::civ::on()||c.nearBody<0||c.nearBody>4)return t;
         alignas(64) float a[3][civcity::most],b[3][civcity::most];const V k=key(),s=sunlight();
@@ -989,7 +1005,9 @@ struct City {
             static std::mutex one;std::lock_guard<std::mutex> hold(one);std::fwrite(out,sizeof out,1,to);
         }
     }
-    void bodies(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held)const{
+    IN_NEWCITY void bodies(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held)const
+#ifdef PART_NEWCITY
+    {
         here=body;vesperDome=skyOwn;shadeHere=shade;civcity::Rays r;pack(r,d,depth*1.e6f,width);
         if((!held.made||std::memcmp(held.far,r.far,sizeof(float)*lanes))&&!known(r,held)){std::memset(&held.h,0,sizeof held.h);held.bits=civcity::trace(*view,r,lanes,held.h);}
         civcity::Hits& h=held.h;const unsigned bits=held.bits;if(!bits)return;
@@ -1191,6 +1209,9 @@ struct City {
         geo::Garden::civReceive(take(on),depth,part(lit.main),part(lit.second),part(lit.diffuse),bare);
         flux.receiverMask=sel(seen,shareLight?flux.receiverMask*bare:F(0),flux.receiverMask);                 // the ground's light field does not describe a wall above it
     }
+#else
+    ;
+#endif
     // Thin layers (rotors, cages, cables), after plants, air and rain: each stands in front of what is there with its own share, in linear light.
     // STAND-IN: they get no haze of their own yet (nothing within 150 m), the whole open sky, no light off walls and no shadow of the land.
     static bool veilAir(){static const bool on=[]{const char* q="1";return q&&*q=='1';}();return on;}      // PERI_CIV_VEILAIR=1: each layer behind the air of its own distance; through(color before the film, distance in Mm)
@@ -1462,7 +1483,9 @@ struct FarOne {
             kept->frame.camera(eye.nearBody,eye);if(eye.nearBody!=2){kept->dome=geo::skylight::Dome::forGround(kept->frame,eye.preciseTime());kept->frame.dome=kept->dome.get();}kept->horizon=geo::horizonFor(eye,kept->frame,&kept->frame.detector);});
         city=kept->city;city.eclipse=&e;return bool(city);
     }
-    void draw(V e,F width,F pixel,V& color,F& depth,const pelagic::Eclipse& eclipse,float now){
+    IN_NEWCITY void draw(V e,F width,F pixel,V& color,F& depth,const pelagic::Eclipse& eclipse,float now)
+#ifdef PART_NEWCITY
+    {
         const V way(m[0],m[1],m[2]),one(a[0],a[1],a[2]),two(b[0],b[1],b[2]);const F along=dot(e,way);const V off=e-way*along;const auto inside=(along>0.f)&(dot(off,off)<sine*sine);if(!any(inside))return;
         const float byFile=stored(width.v[0]);V fromFile(0.f);F fileCover(0.f),fileDeep(0.f);
         if(byFile>0){const F beyond=sel(depth<F(farT),depth*along-far+depth*(2.f*width)+F(3.e-5f),F(1.e3f));read(e,off,depth,width,way,one,two,sel(inside,near+beyond,F(-1.f))-near,fromFile,fileCover,fileDeep,eclipse,now);
@@ -1505,6 +1528,9 @@ struct FarOne {
         const F share=cover*(1.f/all);const V mixed=color*color*(1.f-share)+sum*(1.f/all);color=sel(some,V(sqrtF(hi(F(0.f),mixed.x)),sqrtF(hi(F(0.f),mixed.y)),sqrtF(hi(F(0.f),mixed.z))),color);
         depth=sel(share>.5f,lo(depth,far+deep/hi(cover,F(1.e-3f))),depth);
     }
+#else
+    ;
+#endif
 };
 // One other world with places in this picture.
 struct Remote {
@@ -1583,7 +1609,9 @@ inline float eyeShade(const City& city,const Camera& c,const geo::Frame& frame,c
 // DAYLIGHT IN A CLOSED HALL. The scene gives daylight in suns (white in full sun = 1.36, about 130,000 lux) and lamps so that white under 250 lux = 1: one linear picture, two scales, 382 apart. In the open the eye's own opening bridges them.
 // In a hall that the sun reaches only by an opening nothing did: 930 lux at noon were shown darker than 60 lux of lamps. For an eye in a closed hall all light of sun and sky on built things is therefore brought to the lamps' scale,
 // (x 382), and then EVERYTHING the eye sees there, daylight, lamps, glass, mist and the land behind, is dimmed alike by E = 1/(1+382 y/m), but never so far that sunlight is shown darker than in the open (382 E >= 1, softly): lamps and daylight keep their real ratio. The light of Pelagos on Cinder is left as it was: it is worked out without shadows and would paint hard patches into a shaft at night. y: mean daylight that comes to the eye from 384 fixed directions of the real scene, m: mean of a day picture. Depends on place and time only: same for every look, strip and player. The meter is told how bright the daylight in the hall is now shown (Iris::addLight, a70b), or the eye would open twice at dusk. Both factors go to 1 with the closedness of the room: no line at a door; nothing changes in the open.
-inline HallEye hallScale(const Camera& seenBy,const pelagic::Eclipse& eclipse,F width,F pixel,double closed){
+IN_NEWCITY HallEye hallScale(const Camera& seenBy,const pelagic::Eclipse& eclipse,F width,F pixel,double closed)
+#ifdef PART_NEWCITY
+{
     if(closed<=0.)return {};constexpr int rays=384;
     struct Seen {std::array<double,5> key;std::once_flag first;std::mutex door;City city;civcity::dusk::Suns suns;double y[2][rays]{};HallEye value;pieces::Crew crew;};static std::mutex gate;static std::vector<std::shared_ptr<Seen>> seen;
     const std::array<double,5> key{{seenBy.nearEye[0],seenBy.nearEye[1],seenBy.nearEye[2],seenBy.preciseTime(),double(seenBy.nearBody)}};std::shared_ptr<Seen> job;
@@ -1610,7 +1638,11 @@ inline HallEye hallScale(const Camera& seenBy,const pelagic::Eclipse& eclipse,F 
     job->value=value;std::lock_guard<std::mutex> hold(job->door);job->city=City{};});
     return job->value;
 }
+#else
+;
+#endif
 }
+#ifdef PART_NEWCITY
 // The renderer's own land for places that stand on it (moon agent): direction from the body's middle, any length; metres over the body's radius. Only while a place is built, not for rays.
 namespace civcity {double landHeight(int body,double x,double y,double z){const double r=std::sqrt(x*x+y*y+z*z);peri::geo::Frame f;f.init(body,x/r,y/r,z/r);return f.scalarHeight*1.e6;}}
 
@@ -1634,3 +1666,4 @@ extern "C" int periCivWaterAt(const double at[3],const float off[3],double time,
 extern "C" void periCivHulls(double time,int count,const washtrack::Track* all){
     using namespace peri::civwash;auto f=std::make_shared<Fleet>();f->time=time;f->all.assign(all,all+count);std::lock_guard<std::mutex> hold(fleetGate());auto& q=fleets();for(auto& e:q)if(e->time==time){e=std::move(f);return;}q.push_back(std::move(f));if(q.size()>12)q.erase(q.begin());
 }
+#endif

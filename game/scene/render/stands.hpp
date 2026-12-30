@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included as part of Garden. Render the same planet-fixed stands as
 // groves(), retaining the scatter seed, occupied cells and physical roots.
 // Tile geometry never depends on which camera caused the cache miss.
@@ -254,7 +255,9 @@ struct TreeRange{
             }
             return false;
         }
-        void generate(int ax,int sign,int x,int y,Vec){
+        IN_TREES void generate(int ax,int sign,int x,int y,Vec)
+#ifdef PART_TREES
+        {
             collars.reset();
             axis=ax;side=sign;i=x;j=y;
             const int a=(axis+1)%3,b=(axis+2)%3;
@@ -568,6 +571,9 @@ struct TreeRange{
             Vec delta=diff(high,center);
             bound=trees.empty()?0.f:std::sqrt(dot3(delta,delta))+78.f;
         }
+#else
+        ;
+#endif
     };
     // Independent pilots can cross the same chart residue while
     // observing entirely different stands. Keep a bounded set of
@@ -893,7 +899,9 @@ struct TreeRange{
         double x=std::abs(root[0]),y=std::abs(root[1]),z=std::abs(root[2]);
         return axis==(x>y?(x>z?0:2):(y>z?1:2));
     }
-    void init(const Garden& garden,const Camera& c,const Frame& frame){
+    IN_TREES void init(const Garden& garden,const Camera& c,const Frame& frame)
+#ifdef PART_TREES
+    {
         active=false;hasResolved=false;noted=false;
         const float scaleFactor=garden.lens.geometry;
         const float reach=scaleFactor*TreeRange::reach;
@@ -941,9 +949,14 @@ struct TreeRange{
         if(used)std::fill_n(visits,32*32,uint8_t(0));
         for(;faces;faces&=faces-1)projectChart(garden,c,frame,eye,d,__builtin_ctz(faces),shared,used,shell);
     }
+#else
+    ;
+#endif
     #include "grove-scope.hpp"
-    void projectChart(const Garden& garden,const Camera& c,const Frame& frame,
-                      const double* eye,double d,int axis,bool shared,uint8_t* used,const Inhabited& shell){
+    IN_TREES void projectChart(const Garden& garden,const Camera& c,const Frame& frame,
+                      const double* eye,double d,int axis,bool shared,uint8_t* used,const Inhabited& shell)
+#ifdef PART_TREES
+    {
         const float scaleFactor=garden.lens.geometry;
         const float reach=scaleFactor*TreeRange::reach;
         const double R=planets[0][0]*1.e6;
@@ -1193,6 +1206,9 @@ struct TreeRange{
             else if(used)spare_.push_back(held);
         }
     }
+#else
+    ;
+#endif
     // A distant tree is not made with the picture. One pass over the tiles
     // notes it in every block of the picture that it or its shadow can
     // reach. Whoever draws first in a block makes its trees, for this block
@@ -1234,7 +1250,9 @@ struct TreeRange{
         return active&&noted&&!blocks[(y/blockHeight)*blockColumns+x/blockWidth-blockOrigin]->notes.empty();
     }
     // The trees of the block that holds this pixel, or nothing.
-    const TreeRange* seen(const Garden& owner,int x,int y)const{
+    IN_TREES const TreeRange* seen(const Garden& owner,int x,int y)const
+#ifdef PART_TREES
+    {
         if(!active||!noted)return nullptr;
         const int i=x/blockWidth,j=y/blockHeight;
         Block& b=*blocks[j*blockColumns+i-blockOrigin];
@@ -1254,6 +1272,9 @@ struct TreeRange{
         }
         return b.stands.get();
     }
+#else
+    ;
+#endif
     bool note(const Garden& garden,const Camera& c,const Bough& q,Vec base,uint32_t tile,uint32_t tree){
         const float scaleFactor=garden.lens.geometry,reach=scaleFactor*TreeRange::reach;
         const float dist2=dot3(base,base);
@@ -1312,7 +1333,9 @@ struct TreeRange{
         }
         if(hasResolved)resolved->indexBranches();
     }
-    void plant(const Garden& garden,const Camera& c,const double* eye,const Tile* patch,const Bough& q,Vec relative,Vec pin){
+    IN_TREES void plant(const Garden& garden,const Camera& c,const double* eye,const Tile* patch,const Bough& q,Vec relative,Vec pin)
+#ifdef PART_TREES
+    {
         const float scaleFactor=garden.lens.geometry;
         const float reach=scaleFactor*TreeRange::reach;
         constexpr float near=65.f;
@@ -1706,6 +1729,9 @@ struct TreeRange{
         for(int y=top/8;y<=(bottom-1)/8;y++)for(int x=left/16;x<=(right-1)/16;x++)
             bins[binAt(x,y)].push_back(id);
     }
+#else
+    ;
+#endif
     struct Soil{
         F shade,shaft,light,alpha;
         V stem=V(0),stain=V(0);

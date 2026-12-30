@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -106,7 +107,9 @@ struct Directory {
     static double dp(const double* a,const double* b){
         return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
     }
-    Directory(){
+    IN_FRAME Directory()
+#ifdef PART_FRAME
+    {
 
         for(size_t i=0;i<active.list.size();++i){
             const auto& q=active.list[i];
@@ -133,6 +136,9 @@ struct Directory {
                 v.cells[key(x,y,z)].push_back(Row(i));
         }
     }
+#else
+    ;
+#endif
     const Rows& find(int body,double x,double y,double z,double reach=0.)const{
         if(body<0||body>=bodies)return none;
         const Entry& v=charts[body];
@@ -202,7 +208,9 @@ inline double tier(int k,int b,double h){      // how far block b of family k st
     return BLOCK[n&63]+(BLOCK[(n+13)&63]-BLOCK[n&63])*e;
 }
 constexpr float SLIP=45.f,FACE[BEDS]={-1.10f,-.85f,-.65f};
-inline double push(double u,double v,double h,double& slip){
+IN_FRAME double push(double u,double v,double h,double& slip)
+#ifdef PART_FRAME
+{
     typedef double D __attribute__((vector_size(64)));typedef int64_t L __attribute__((vector_size(64)));typedef int32_t N __attribute__((vector_size(32)));
     static_assert(JOINTS==8);
     struct Fixed {D c,s,g,slow,lean,tier,stand,open;double set[JOINTS][64][3];};      // set: turn of the face, depth of the crack behind it, phase of its tiers
@@ -225,6 +233,9 @@ inline double push(double u,double v,double h,double& slip){
     const D part=B+(A-B)*m-z.open*deep*(1.-r)*(1.-r);double out=0;for(int k=0;k<JOINTS;k++)out+=part[k];
     return out;
 }
+#else
+;
+#endif
 // Differential weathering of steep rock between the large joints and the
 // hand-scale clasts. Heights, spacing and retreat are in metres. Only the
 // excess over the mean contributes to the already eroded parent surface.
@@ -391,7 +402,9 @@ inline double contact(double x,double y,double z,double steep,int kind,int body)
 }
 
 // The contact in double precision, on the finest level.
-inline double height(const Range& q,double x,double y,double z,bool broken=true){      // broken: with the blocks and cracks of its walls
+IN_FRAME double height(const Range& q,double x,double y,double z,bool broken=true)
+#ifdef PART_FRAME
+{      // broken: with the blocks and cracks of its walls
     if(x*q.c[0]+y*q.c[1]+z*q.c[2]<=0)return 0.;
     double u=(x*q.e[0]+y*q.e[1]+z*q.e[2]+q.half)/q.cell-.5,v=(x*q.f[0]+y*q.f[1]+z*q.f[2]+q.half)/q.cell-.5;
     double i=std::floor(u),j=std::floor(v);
@@ -427,6 +440,9 @@ inline double height(const Range& q,double x,double y,double z,bool broken=true)
     const double exposure=broken?q.beds*sheer(g2):0.;
     return exposure>0.?surface+scarp::contact(U,W,surface+fold,exposure,int(q.kind),q.body):surface;
 }
+#else
+;
+#endif
 inline double height(int body,double x,double y,double z){
     double s=0;
     seek(body,x,y,z,0.,[&](const Range& q){s+=height(q,x,y,z);return false;});

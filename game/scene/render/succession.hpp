@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included by biomass.hpp in peri::geo.
 #include "stature.hpp"
 namespace succession {
@@ -15,7 +16,9 @@ inline uint32_t seed(uint32_t x){
 struct Forest {
     alignas(64) uint32_t cover[cells],wood[cells];
     uint32_t transfers=0,burns=0,growth=0,dead=0;
-    Forest(){
+    IN_FRAME Forest()
+#ifdef PART_FRAME
+    {
         using std::min;using std::max;
         auto field=[](){return std::vector<int>(cells,0);};
         auto rain=field(),heat=field(),temp=field();
@@ -89,6 +92,9 @@ struct Forest {
             cover[p]=a[p]|(b[p]<<8)|(c[p]<<16)|(uint32_t(litter[p])<<24);
         for(int p=0;p<cells;p++)wood[p]=a[p]+b[p]+c[p];
     }
+#else
+    ;
+#endif
 };
 inline const Forest& atlas(){static const Forest sites;return sites;}
 

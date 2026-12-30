@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-cargolight.hpp"
 #include "habitat-lamp.hpp"
 #include "metal.hpp"
@@ -302,7 +303,9 @@ struct Finish {
         paint=mix(paint,blue+metal,panel);
         rough=sel(panel>.5f,.163f+.08f*(1-inside),rough);
     }
-    V shade(const Surface& s,V d,F footprint,F visibility,bool incident=false,const paths::Contact* bounce=nullptr) {
+    IN_GLAZE V shade(const Surface& s,V d,F footprint,F visibility,bool incident=false,const paths::Contact* bounce=nullptr)
+#ifdef PART_GLAZE
+    {
         V p=s.coordinates,half=s.extents,n=unitOrZero(s.n);
         F code=hi(0,s.skin-1),id=floorF(code*(1.f/64.f)),skin=code-id*64;
         I index=muli(toI(skin),5);
@@ -706,5 +709,8 @@ struct Finish {
         if(incident)return (result+light*light)*(1.f/1.59f);
         return result+light;
     }
+#else
+    ;
+#endif
 };
 }

@@ -1,0 +1,15 @@
+// Animals.
+#define PART_FAUNA
+#include "terrain.hpp"
+#include "ship.hpp"
+#include "station.hpp"
+#include "habitat-window.hpp"
+#include "vents.hpp"
+#include "aurelia.hpp"
+#include "iris.hpp"
+#include "ring-path.hpp"
+#include "bounds.hpp"
+#include "garden.hpp"
+#include "outcrops.hpp"
+#include "loft.hpp"
+#include "fauna.hpp"

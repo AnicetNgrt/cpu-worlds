@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "fields.hpp"
 #include "shoal.hpp"
 #include "coast-travel.hpp"
@@ -1230,7 +1231,9 @@ struct Horizon {
     // and reflection still acquire each exact angular neighbour.
     struct Route { Key eye; int next,delta,count; };
     static inline Route& route(){static thread_local Route path{};return path;}
-    inline void prime(const Camera& c,int left,int right,int y,const PolarLens* detector=nullptr)const{
+    IN_GROUND void prime(const Camera& c,int left,int right,int y,const PolarLens* detector=nullptr)const
+#ifdef PART_GROUND
+    {
         if(key.lens.grid){
             auto sector=[&](int p){return std::clamp(int((detector?*detector:key.lens).column(p,y))/lanes,0,groups-1);};
             int first=sector(left),last=sector(right-1);
@@ -1255,7 +1258,12 @@ struct Horizon {
         if(count>groups/2+1)count=1;
         route()={key,head,advance,count};
     }
-    inline void ready(int group,int wanted=tiers-1)const{
+#else
+    ;
+#endif
+    IN_GROUND void ready(int group,int wanted=tiers-1)const
+#ifdef PART_GROUND
+    {
         int stop=2*std::min(wanted+1,levels);
         for(;;){
             auto state=status[group].load(std::memory_order_acquire);
@@ -1305,6 +1313,9 @@ struct Horizon {
             awaitTier(group,state);
         }
     }
+#else
+    ;
+#endif
     static inline F gather(const float* ptr,F offsets){
 #ifdef __AVX512F__
         return _mm512_i32gather_ps(toI(offsets),ptr,4);
@@ -1451,7 +1462,9 @@ struct Horizon {
         return mix(shade(l),shade(r),fraction);
     }
     struct Interval {F t0,t1,guess,alpha,fall,light,az,rank;};
-    inline Interval bracket(V ray,F pixel,F y,F* fraction=nullptr,int sx=-1,int sy=-1,const PolarLens* detector=nullptr){
+    IN_GROUND Interval bracket(V ray,F pixel,F y,F* fraction=nullptr,int sx=-1,int sy=-1,const PolarLens* detector=nullptr)
+#ifdef PART_GROUND
+    {
         F tx=dot(ray,V(a)),ty=dot(ray,V(b));
         F u=absF(ty)/hi(1e-8f,absF(tx)+absF(ty));
         u=sel(tx>0,u,2-u);
@@ -1727,6 +1740,9 @@ struct Horizon {
         if(parent)light=mix(parent->priorLight(a0,a1,phase,l,r,fract),light,arrival);
         return {t0,t1,guess,cov,drop,light,az,l+fract};
     }
+#else
+    ;
+#endif
     inline F relight(F az,F rank,F fraction)const{
         // A rounded rank cannot stand in for the fractional crossing.
         // Recover only its integral interval and use the exact weight
@@ -1760,7 +1776,9 @@ struct Horizon {
         return value;
     }
 };
-inline std::shared_ptr<Horizon> horizonFor(const Camera& c,const Frame& f,PolarLens* detector=nullptr){
+IN_GROUND std::shared_ptr<Horizon> horizonFor(const Camera& c,const Frame& f,PolarLens* detector=nullptr)
+#ifdef PART_GROUND
+{
     if(f.altitude>182000.f || f.clearance<=0)return {};
     Vec b=world[f.id].pos;
     Horizon::Key k{double(c.pos.x)-b.x,double(c.pos.y)-b.y,double(c.pos.z)-b.z,f.id,f.projection};
@@ -1833,4 +1851,7 @@ inline std::shared_ptr<Horizon> horizonFor(const Camera& c,const Frame& f,PolarL
     make(*seat,make);
     return seat->p;
 }
+#else
+;
+#endif
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // PERI_LAND_FLOOR=1: the colour of the light from below, see put-landfloor.py. Points of a cube grid on the planet, 16384 to a side (about 1 km), blended between the four around a place.
 // Included inside namespace peri::geo, as terrestrial.hpp before it.
 namespace landFloor {
@@ -11,7 +12,9 @@ inline V at(V n,V fixed){       // for the points themselves: the land's colour 
     return out;
 }
 struct Kept {int64_t name=-1;float c[3];};
-inline V colour(V n,V fixed){
+IN_FRAME V colour(V n,V fixed)
+#ifdef PART_FRAME
+{
     static thread_local std::vector<Kept> kept(1<<14);int64_t name[4][lanes];float part[4][lanes],c[4][lanes][3];int ask[4*lanes],asks=0;
 #ifdef __AVX512F__
     // Retain the scalar face convention (first axis wins ties) and
@@ -105,5 +108,8 @@ inline V colour(V n,V fixed){
     V out=fixed;for(int i=0;i<lanes;++i){if(name[0][i]<0)continue;float s[3]={0,0,0};for(int k=0;k<4;++k)for(int j=0;j<3;++j)s[j]+=part[k][i]*c[k][i][j];out.x.v[i]=s[0];out.y.v[i]=s[1];out.z.v[i]=s[2];}
     return out;
 }
+#else
+;
+#endif
 inline const bool on=[]{const char* q="1";const bool y=q&&*q=='1';if(y)foliage::Field::landFloor=&colour;return y;}();
 }

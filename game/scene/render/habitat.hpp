@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "retirement.hpp"
 #include "habitat-shutter.hpp"
 #include "habitat-wait.hpp"
@@ -76,7 +77,9 @@ struct District {
     static constexpr int page=5;
     Group list(int x,int y)const{return bins[y/ch].get(x/cw);}
     std::vector<std::array<uint64_t,4>> spans;
-    explicit District(const Camera& c,bool wait=true):camera(c),moons(c,true),coast(c.nearBody==0),eye(observer(c)),
+    IN_STREET explicit District(const Camera& c,bool wait=true)
+#ifdef PART_STREET
+    :camera(c),moons(c,true),coast(c.nearBody==0),eye(observer(c)),
         f(tangent(point(c.forward))),u(tangent(point(c.up))),r(tangent(point(c.right))),
         nx((c.w+cw-1)/cw),zoom(.5*c.h/c.tanHalf),city(metropolis::City::get(coast,c.nearBody)){
         aperture=colonies::workerFrame.cover(c.w,c.h);
@@ -169,6 +172,9 @@ struct District {
         tasks=(parallel?3:broad.rows.size()+fine.rows.size())+(bins.size()+page-1)/page;
         if(wait)complete();
     }
+#else
+    ;
+#endif
     void indexes(){
         const auto& c=camera;
         if(yard::paths::active()){
@@ -397,7 +403,9 @@ struct District {
         return all((p.x>-1052.f)&(p.x<671.f)&(p.z>-727.f)&(p.z<1450.f)&
                    (p.y>6.15f+.066f*hi(0.f,34.5f-p.z)));
     }
-    static std::shared_ptr<const District> get(const Camera& c){
+    IN_STREET static std::shared_ptr<const District> get(const Camera& c)
+#ifdef PART_STREET
+    {
         if(retirement::portsClosed())return {};
         if(c.nearBody==0&&!plates::pelagos().bed)return {};
         if((c.nearBody<0||c.nearBody>2)||c.w<32||c.h<24||c.w>4096||c.h>8192||c.tanHalf<=0||observer(c).size()>(c.nearBody==0?43800.:c.nearBody==2?63000.:94000.))return {};
@@ -419,6 +427,9 @@ struct District {
         recent=q;
         return q;
     }
+#else
+    ;
+#endif
     F lightAt(V p,V n,F width)const{
         if(fixed->side){
             F staticKey=fixed->visibility(p,n,width);
@@ -460,7 +471,9 @@ struct District {
         if(haze)vapor.apply(cell,d,s.t,color);
     }
 
-    __attribute__((noinline)) bool draw(int x,int y,V dir,F width,V& color,F& depth,bool verify=false,F* coverage=nullptr)const{
+    IN_STREET bool draw(int x,int y,V dir,F width,V& color,F& depth,bool verify=false,F* coverage=nullptr)const
+#ifdef PART_STREET
+    {
         if(camera.nearBody==2&&any(depth<.068f)){
             V p=V(eye.f())+tangent(dir)*(depth*1.e6f);
             auto onGrade=(absF(p.x)<1710.f)&(absF(p.z)<930.f)&(absF(p.y)<.42f);
@@ -515,6 +528,9 @@ struct District {
         depth=sel(z<depth,z,near);
         return true;
     }
+#else
+    ;
+#endif
 
 };
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Tailoring is independent of animation. Both environments use the exact
 // same rig, contacts and carried-object transforms. At normal focal ranges
 // the gait, shoulder line, hem and silhouette remain the first-order cues.
@@ -105,8 +106,10 @@ struct Clothes:Corpus {
         profile(along,mat,{0,0,0},{0,delta.size(),0},std::max(x,X),std::max(z,Z),
                 std::min(1.,1./ratio),std::min(1.,ratio),.046+.199*cut);
     }
-    void citizen(const Actor& person,double t,Pt eye,double seatHeight=.444,
-                 const Gesture& gesture=Gesture{}){
+    IN_CROWD void citizen(const Actor& person,double t,Pt eye,double seatHeight=.444,
+                 const Gesture& gesture=Gesture{})
+#ifdef PART_CROWD
+    {
         const double range=(metres(person.p)-eye).size();
         // A constrained seat still needs the two hinges. A straight
         // line from hip to ankle crosses the seat and its metal base.
@@ -556,5 +559,8 @@ struct Clothes:Corpus {
         equipment(rig,person,near,full);
         identity=previous;
     }
+#else
+    ;
+#endif
 };
 }

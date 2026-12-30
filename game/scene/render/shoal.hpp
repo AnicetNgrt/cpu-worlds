@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <memory>
 #include "fields.hpp"
 #include <array>
@@ -303,7 +304,9 @@ struct Response {
             signal[p]|=amplitude<<(8*k);
         }
     }
-    explicit Response(Key k):key(k){
+    IN_WATER explicit Response(Key k)
+#ifdef PART_WATER
+    :key(k){
         std::unique_ptr<Work> w(new Work);
         if(key.station){
             // A station ranges +/-16 cells about its nearest anchor.
@@ -318,6 +321,9 @@ struct Response {
             if(active)for(int k=0;k<4;k++)integrate<0>(*w,k);
         }
     }
+#else
+    ;
+#endif
     static std::shared_ptr<const Response> get(const Frame& f,bool station=false){
         if(f.id!=0||!f.chart.active||f.altitude>=7904.f||
            std::abs((f.level-7790.f)+f.raw)>147.f)return {};

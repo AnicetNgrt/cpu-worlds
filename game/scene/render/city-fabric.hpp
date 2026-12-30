@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "city-plan.hpp"
 #include "city-corridors.hpp"
 #include "city-exchange.hpp"
@@ -25,7 +26,9 @@ struct CityFabric:plan::Plan {
     std::vector<Deck> decks;
     std::vector<Street> streets;
     double built=0.,land=0.,floors=0.;
-    explicit CityFabric(int body):Plan(body){
+    IN_TOWN explicit CityFabric(int body)
+#ifdef PART_TOWN
+    :Plan(body){
         if(body!=0&&body!=2)throw std::invalid_argument("No tether on this world");
         if(id&&islands.size()!=std::size(plan::foundations))throw std::runtime_error("Run the Cinder foundation survey");
         lots.reserve(128000);decks.reserve(islands.size());streets.reserve(islands.size()*7);
@@ -33,6 +36,9 @@ struct CityFabric:plan::Plan {
         network=plan::Routes(*this);
         conurbation::exchange(*this,network);
     }
+#else
+    ;
+#endif
     void make(int i){
         const auto& d=islands[i];
         const auto& w=wards[d.ward];

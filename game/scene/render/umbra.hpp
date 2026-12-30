@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Planet-fixed coordinates for stellar visibility. A directed light ray
 // through a sphere stays in one solar meridian. A site at colatitude t
 // and elevation h covers projected radius (R+h) sin(t). Sweeping those
@@ -416,7 +417,9 @@ struct ReadyPage {std::shared_ptr<Page> p;};
 // the thread that prepares pages, so that no chain of requests can run on.
 inline thread_local int64_t stepAhead=0;
 inline void foresee(Address next,unsigned section);
-__attribute__((noinline)) inline const Page* loadPage(const Address& a,unsigned section,unsigned h,ReadyPage& local){
+IN_GROUND const Page* loadPage(const Address& a,unsigned section,unsigned h,ReadyPage& local)
+#ifdef PART_GROUND
+{
     struct Slot {std::shared_ptr<Page> p;uint64_t used=0;};
     struct Bucket {std::mutex guard;uint64_t stamp=0;Slot items[24];};
     static Bucket buckets[2048];
@@ -447,6 +450,9 @@ __attribute__((noinline)) inline const Page* loadPage(const Address& a,unsigned 
     }
     return local.p.get();
 }
+#else
+;
+#endif
 __attribute__((always_inline)) inline const Page* acquire(Address a,unsigned section=15){
     static thread_local ReadyPage hot[128];
     const unsigned h=a.hash();
@@ -1126,7 +1132,9 @@ inline Lighting lookupEpochPart(Channel part,const Receiver& cell,const Frame& f
 inline Lighting lookupEpoch(const Receiver& cell,const Frame& f,const Intersection& hit,const Horizon* horizon,int emitter,int64_t tick,bool reproject=false,unsigned forecast=0){
     return lookupEpochPart(Channel::both,cell,f,hit,horizon,emitter,tick,reproject,forecast);
 }
-inline Lighting queryPart(Channel part,const Frame& f,const Intersection& hit,const Horizon* horizon,int emitter=0,F receiver2=0.f,F film=0.f){
+IN_GROUND Lighting queryPart(Channel part,const Frame& f,const Intersection& hit,const Horizon* horizon,int emitter=0,F receiver2=0.f,F film=0.f)
+#ifdef PART_GROUND
+{
     F newCos=0,newSin=0;
     if(!emitter){
         newCos=dot(hit.up,key());
@@ -1232,6 +1240,9 @@ inline Lighting queryPart(Channel part,const Frame& f,const Intersection& hit,co
     return {finish(low.vis,near.vis,both.vis),
             finish(low.open,near.open,both.open),finish(low.hit,near.hit,both.hit)};
 }
+#else
+;
+#endif
 inline Lighting query(const Frame& f,const Intersection& hit,const Horizon* horizon,int emitter=0,F receiver2=0.f,F film=0.f){
     return queryPart(Channel::both,f,hit,horizon,emitter,receiver2,film);
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -64,7 +65,9 @@ struct Weather {
         F cells=noise(q*2.9f+V(body,.53f*body,-.6f*body));
         return liquid*1.50f-.397f+.42f*body*a+.268f*cells*b;
     }
-    Weather(const Camera& c,int planet):id(planet),R(world[planet].radius),
+    IN_AIR Weather(const Camera& c,int planet)
+#ifdef PART_AIR
+    :id(planet),R(world[planet].radius),
         inner(planet==1?.018f:planet==0?.0115f:.0145f),
         outer(planet==1?.093f:planet==0?.0225f:.027f),
         air(planet==1?.315f:.143f),light(ephemeris::enabled()?lightVector(ephemeris::at(planet,c.preciseTime()).key):key()),
@@ -130,6 +133,9 @@ struct Weather {
             closeCloud=cap*smooth(-.337f,.131f,density-.44f*(1-cap));
         }
     }
+#else
+    ;
+#endif
     // The humid aerosol layer is thin compared with the support of
     // the horizontal velocity cells. Anchor the whole column to the
     // densest parcel traversed by this ray, including from orbit.
@@ -182,7 +188,9 @@ struct Weather {
     }
     // Dynamic ocean columns already returned through pelagic::Medium.
     // Share shell traversal between static decks and the moving ice layer.
-    template<bool frost> inline void condensed(V d,F begin,F end,F pixel,V& radiance,F& background,F& range,F opening,F cutoff,bool aggregate,bool photosphere)const{
+    template<bool frost> void condensed(V d,F begin,F end,F pixel,V& radiance,F& background,F& range,F opening,F cutoff,bool aggregate,bool photosphere)const
+#ifdef PART_AIR
+    {
         const bool dynamic=frost||this->dynamic;
         const int id=frost?4:this->id;
         const F lenRay=mask(hi(0,end-begin),end-begin>.000001f);
@@ -475,6 +483,9 @@ struct Weather {
         background=background*remaining;
         range=mean+range*remaining;
     }
+#else
+    ;
+#endif
     // The projected angular footprint widens over a grazing column.
     // Fall back to the physical ray at the base silhouette, bright cores,
     // a clipped path, or a rapidly changing projected shell intersection.
@@ -648,7 +659,9 @@ struct Weather {
             chart=pair(chart,trace(d,pixel),direct);
         return chart;
     }
-    inline void apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams=nullptr,const Camera* camera=nullptr,int screenX=0,int screenY=0,F illuminated=0,F obscured=0,const daylight::LandSample* land=nullptr)const{
+    IN_AIR void apply(V d,F depth,F pixel,V& color,F celestial,pelagic::Beam* beams=nullptr,const Camera* camera=nullptr,int screenX=0,int screenY=0,F illuminated=0,F obscured=0,const daylight::LandSample* land=nullptr)const
+#ifdef PART_AIR
+    {
         const F t=-dot(p,d);
         const V q=p+d*t;
         const F r2=dot(q,q);
@@ -1094,5 +1107,8 @@ struct Weather {
         }
         color=color*background+mix(clouds,sky*(1-background),cloudAir*daylight);
     }
+#else
+    ;
+#endif
 };
 }

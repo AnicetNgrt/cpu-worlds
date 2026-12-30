@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "ephemeris.hpp"
 #include "crew-pieces.hpp"
 #include <mutex>
@@ -322,7 +323,9 @@ struct Curtains {
                equal(view.pos,c.pos)&&equal(view.up,c.up)&&equal(view.right,c.right)&&equal(view.forward,c.forward)&&
                view.nearBody==c.nearBody&&(!std::memcmp(view.nearEye,c.nearEye,sizeof(c.nearEye)));
     }
-    static std::shared_ptr<const Curtains> get(const Camera& c){
+    IN_LOFT static std::shared_ptr<const Curtains> get(const Camera& c)
+#ifdef PART_LOFT
+    {
         const auto& f=atmosphere::fields[0];
         if(!f.valid()||f.current.size()<atmosphere::boreal)return nullptr;
         float t=f.past.size()>=atmosphere::boreal?f.fraction(c.time):1;
@@ -349,6 +352,9 @@ struct Curtains {
         p->crew.run(6*runs,[&](int i){p->construct(i);},[&]{p->join();});
         return p;
     }
+#else
+    ;
+#endif
     static F integral(F z){
         F x=hi(-1,lo(1,z)),q=sq(x);
         return x*(1+q*(-4.f/3+q*(6.f/5+q*(-4.f/7+q*(1.f/9)))));
@@ -356,7 +362,9 @@ struct Curtains {
     static V illuminate(V color,V extra){
         return sel(maxComp(extra)>0,spectral::root(color*color+extra),color);
     }
-    V draw(int x,int y,V d,F depth,V& color)const{
+    IN_LOFT V draw(int x,int y,V d,F depth,V& color)const
+#ifdef PART_LOFT
+    {
         const auto& idx=bins[(y/ty)*stride+x/tx];
         if(idx.empty())return V(0);
         V foreground(0),distant(0);
@@ -403,5 +411,8 @@ struct Curtains {
         color=illuminate(color,distant);
         return foreground;
     }
+#else
+    ;
+#endif
 };
 }

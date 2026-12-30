@@ -13,7 +13,9 @@ inline double clamp(double a){return std::clamp(a,0.,1.);}
 inline F clamp(F a){return sat(a);}
 inline double ease1(double a){a=clamp(a);return a*a*(3.-2.*a);}
 inline F ease1(F a){return ease(sat(a));}
-inline Pools<double> region(double a,double b,double c){
+IN_FRAME Pools<double> region(double a,double b,double c)
+#ifdef PART_FRAME
+{
     const auto& data=biosphere::active;
     if(!data.header)return {};
     float isle[3];const bool live=biosphere::islandLife&&biosphere::islandLife(a,b,c,isle);
@@ -39,6 +41,9 @@ inline Pools<double> region(double a,double b,double c){
     else if(live)isles::settle<double>(out,double(isle[0]/std::max(1.e-6f,isle[1])),double(isle[1]));
     return out;
 }
+#else
+;
+#endif
 inline I word(const uint32_t* data,I index){
 #ifdef __AVX512F__
     return _mm512_i32gather_epi32(index,data,4);
@@ -84,7 +89,9 @@ struct Stencil {
         return f;
     }
 };
-inline Field region(V n){
+IN_FRAME Field region(V n)
+#ifdef PART_FRAME
+{
     Field f=ready()?Stencil(n).fetch<true>():Field{0,0,0,0,0,0,0,0};
     if(dunes::enabled()){
         const F w=1.f-.97f*dunes::barren(n);
@@ -93,6 +100,9 @@ inline Field region(V n){
     if(isles::on())isles::settle(n,f);
     return f;
 }
+#else
+;
+#endif
 template<class T> inline T canopy(const Pools<T>& field,T open){
     T trees=clamp(field.tree());
     T recruitment=ease1((trees-T(.013))*T(1.297));

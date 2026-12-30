@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "foliage-light.hpp"
 #include "habitat-lamp.hpp"
 #include "airlight.hpp"
@@ -417,7 +418,9 @@ struct Field {
     // the ground seen through them. Directions are in body axes.
     static inline V(*landFloor)(V n,V fixed)=nullptr;      // PERI_LAND_FLOOR, see land-floor.hpp
     const pelagic::Eclipse* aperture=nullptr;
-    inline void at(V n,F h,float seconds,const pelagic::Eclipse* eclipse,F footprintMetres=0,const float* cloud=nullptr){
+    IN_LIGHT void at(V n,F h,float seconds,const pelagic::Eclipse* eclipse,F footprintMetres=0,const float* cloud=nullptr)
+#ifdef PART_LIGHT
+    {
         aperture=eclipse;
         normal=n;sun=key();amber=sunlight();
         primary=warm=false;
@@ -561,6 +564,9 @@ struct Field {
             }
         }
     }
+#else
+    ;
+#endif
     // The local column is solved at the observer's ground position.
     // Once a resolved branch leaves that support it must sample the
     // weather at the branch itself, even against sky or a distant hill.

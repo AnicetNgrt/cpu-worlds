@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // The continuum rain extinction in Weather covers unresolved droplets.
 // Realize the optically important large-drop tail near a receiver as
 // finite, moving oblate drops. The emission sites are Eulerian
@@ -435,7 +436,9 @@ struct Sheet {
             if(!pass)table.finish();
         }
     }
-    inline void draw(int x,int y,F lanes,V d,F pixel,V& color,F depth,const foliage::Layers* layer=nullptr)const{
+    IN_LOFT void draw(int x,int y,F lanes,V d,F pixel,V& color,F depth,const foliage::Layers* layer=nullptr)const
+#ifdef PART_LOFT
+    {
         auto list=frame.bins[(y/step-top)*cols+(x/side-left)];
         if(list.empty())return;
         constexpr int count=sizeof(F)/sizeof(float);
@@ -555,7 +558,12 @@ struct Sheet {
             color=sel(tau>0.f,blended,color);
         }
     }
-    static std::shared_ptr<const Sheet> get(const Camera& c,const sunshower::Window& window,const Weather* air=nullptr){
+#else
+    ;
+#endif
+    IN_LOFT static std::shared_ptr<const Sheet> get(const Camera& c,const sunshower::Window& window,const Weather* air=nullptr)
+#ifdef PART_LOFT
+    {
         if(c.nearBody!=0||!resolved(window))return {};
         static std::mutex guard;
         static std::shared_ptr<Sheet> recent[8];
@@ -583,5 +591,8 @@ struct Sheet {
         if(item->drops.empty())return {};
         return item;
     }
+#else
+    ;
+#endif
 };
 } // namespace peri::geo::showers

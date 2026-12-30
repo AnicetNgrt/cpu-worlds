@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included from terrain.hpp within namespace peri::geo.
 // A short pair of overlapping flow histories carries turbulence. The
 // parcel resets only at zero weight, keeping sharp shear from stretching
@@ -364,7 +365,9 @@ inline void thin(const Frame& frame,V dp,V n,F footprint,Surface& s){
     const F covered=ease(sat(.5f+(-s.margin/half-.30f-.55f*rock)/(.30f+1.2f*footprint/half)));
     s.riverWet=s.riverWet*(1.f-steep*(1.f-covered));
 }
-inline F displace(const Frame& frame,V dp,V d,V n,F distance,Surface& s){
+IN_WATER F displace(const Frame& frame,V dp,V d,V n,F distance,Surface& s)
+#ifdef PART_WATER
+{
     V g=s.normal-n*dot(n,s.normal);
     F contact=dot(g-n,d);
     F amount=s.riverWet*smooth(-.21f,-1.62f,s.margin)*smooth(126.f,43.f,distance)
@@ -430,9 +433,14 @@ inline F displace(const Frame& frame,V dp,V d,V n,F distance,Surface& s){
     s.raw=s.raw+rise*independent;s.bed=s.bed+rise;
     return travel;
 }
+#else
+;
+#endif
 #include "nappe.hpp"
-inline V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pixel,
-        F diffuse,F visibility,F direct,F terminator,F grain,F time,const Horizon* horizon,F dry,Face& wall,const stormfilm::Coat& coat={},const Lamp* incident=nullptr,const climate::Air* basin=nullptr,F routed=-1.f){
+IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pixel,
+        F diffuse,F visibility,F direct,F terminator,F grain,F time,const Horizon* horizon,F dry,Face& wall,const stormfilm::Coat& coat={},const Lamp* incident=nullptr,const climate::Air* basin=nullptr,F routed=-1.f)
+#ifdef PART_WATER
+{
     const auto& s=hit.field;
     if(!any(s.riverCover>0.f))return ground;
     const V k=key(),n=hit.up;
@@ -1539,4 +1547,7 @@ inline V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pi
     }
     return finish(water);
 }
+#else
+;
+#endif
 }

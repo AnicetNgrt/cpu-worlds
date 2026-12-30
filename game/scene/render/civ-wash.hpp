@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // PERI_CIV_WASH=1: water and what people built in it act on each other. Included by civ-city-draw.hpp, renderer side. Off by default: no call, no memory, the same picture to the bit.
 // No list of places and nothing set by hand. Where a wall, pier, step, post or hull cuts the water is found by asking the city itself with short level rays at the height of the water
 // (civcity::blocked, the same in every interface version); how fast and from where the current comes is read from the engine's own river at that point.
@@ -283,8 +284,13 @@ struct Reader:Place {
         return any_;
     }
     struct Held {const void* of=nullptr;Key k{-1,0,0,0};std::shared_ptr<const Field> it;};
-    const Field* field(int x,int z,int y)const{                      // a plain pointer: the thread holds the field; counting owners for every ray would make all threads wait for each other
+    IN_NEWCITY const Field* field(int x,int z,int y)const
+#ifdef PART_NEWCITY
+    {                      // a plain pointer: the thread holds the field; counting owners for every ray would make all threads wait for each other
         static thread_local std::array<Held,16> held;const Key k{number,x,z,y};Held& h=held[size_t((x&3)|(z&3)<<2)];if(h.it&&h.k==k)return h.it.get();h.it=fields().get(k,limit()*3/4,[&]{return makeField(*this,k);});h.k=k;return h.it.get();}
+#else
+    ;
+#endif
     const Stream* tile(int kx,int kz,double y)const{                 // the river of a tile, remembered by the thread
         static thread_local std::array<std::pair<Key,std::shared_ptr<const Stream>>,16> held;const Key k{number,kx,kz,int(std::floor(y/8))};auto& h=held[size_t((kx&3)|(kz&3)<<2)];if(!h.second||!(h.first==k))h={k,stream(*this,kx,kz,y)};return h.second.get();}
     struct Near {float d=9.f,nx=0,nz=0,foam=0,lee=0;bool any=false;};
@@ -328,11 +334,16 @@ struct Reader:Place {
     }
     static constexpr float gone=.9f;                              // a pixel that covers more water than this shows none of it
     void say()const{if(!tells())return;static std::atomic<int> said{0};if(said++>=4)return;std::fprintf(stderr,"PLACE %d eye %.3f %.3f %.3f origin %.4f %.4f %.4f east %.9f %.9f %.9f up %.9f %.9f %.9f north %.9f %.9f %.9f\n",number,eye[0],eye[1],eye[2],origin[0],origin[1],origin[2],axes.east[0],axes.east[1],axes.east[2],axes.up[0],axes.up[1],axes.up[2],axes.north[0],axes.north[1],axes.north[2]);}
-    static bool touch(const void* o,V p,F width,wash::Touch& t){
+    IN_NEWCITY static bool touch(const void* o,V p,F width,wash::Touch& t)
+#ifdef PART_NEWCITY
+    {
         const Reader& r=*static_cast<const Reader*>(o);r.say();const F across=width;width=width/sqrtF(hi(.03f,absF(dot(p,r.up))/hi(.01f,len(p))));const auto fine=width<gone;if(!any(width<(r.trail.empty()?gone:3.f)))return false;(void)fine;const long long t0=timed()?stamp():0;unsigned which=0;double x[lanes],y[lanes],z[lanes];const F a=dot(p,r.east),b=dot(p,r.up),c=dot(p,r.north);
         for(int i=0;i<lanes;++i){which|=unsigned(width.v[i]<gone&&p.x.v[i]==p.x.v[i])<<i;x[i]=r.eye[0]+a.v[i];y[i]=r.eye[1]+b.v[i];z[i]=r.eye[2]+c.v[i];}
         bool q=r.look(x,y,z,which,t,t.out);q|=r.wakes(p,across,t);if(q){const F keep=smooth(gone,.45f*gone,width);t.foam=t.foam*keep;t.lee=t.lee*keep;t.push=t.push*keep;t.stir=t.stir*smooth(3.f,1.2f,width);}if(timed()){++clock.asked;clock.askTime+=stamp()-t0;}return q;
     }
+#else
+    ;
+#endif
     // The same for the sea and for lakes, in the words of the engine's own piers (fields.hpp, Anchorage). What the game's older harbours answer comes first.
     static geo::Anchorage ask(const void* o,V p,F width){
         const Reader& r=*static_cast<const Reader*>(o);geo::Anchorage q=r.before?r.before.sample(r.before.data,p,width):geo::Anchorage{};wash::Touch t;if(!touch(o,p,width,t))return q;

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "cloud-cells.hpp"
 #include <atomic>
 // Airborne material in metres, relative to a double precision eye.
@@ -761,7 +762,9 @@ struct Air {
         }
         if(id==2||id==3)grid.prepare(view,sources);
     }
-    static std::shared_ptr<const Air> get(const Camera& c,const Frame& f){
+    IN_LOFT static std::shared_ptr<const Air> get(const Camera& c,const Frame& f)
+#ifdef PART_LOFT
+    {
         if(c.nearBody<2||c.nearBody>4)return nullptr;
         bool sheet=c.nearBody==4&&glaciology::valid();
         if(!cloudcells::on()&&f.altitude>17800.f+(c.nearBody==3?4.*wavelength[2]:sheet?5.*wavelength[4]:8.38*cells[c.nearBody][4]))return nullptr;
@@ -797,6 +800,9 @@ struct Air {
         }else std::call_once(item->prepared,[&]{item->init(f);});
         return item;
     }
+#else
+    ;
+#endif
     // Normalized integral of (1-x^2)^2 between arbitrary depth bounds.
     static inline F cumulative(F a){
         F x=hi(-1,lo(1,a)),q=x*x;

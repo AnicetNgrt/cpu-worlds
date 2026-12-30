@@ -9,6 +9,7 @@
 // Load once, before the first network flight. Keep static constructors
 // lazy in all other executables. These objects depend only on immutable
 // world inputs, never the active pilot or the current simulation epoch.
+#ifdef PART_STREET
 void renderPrime(){
     using namespace peri;
     auto* raw=std::getenv("PERI_PRIME");
@@ -68,4 +69,5 @@ void renderPrime(){
         }
     }
 }
+#endif
 #endif

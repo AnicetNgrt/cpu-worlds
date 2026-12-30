@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-gait.hpp"
 namespace peri::metropolis {
 enum Fabric:int {
@@ -10,8 +11,10 @@ enum Fabric:int {
 #include "habitat-attire.hpp"
 namespace peri::metropolis {
 struct Crew:Clothes {
-    void person(const Actor& person,double t,Pt eye,bool protectedSpace=true,
-                double seatHeight=.444,const Gesture& gesture=Gesture{}){
+    IN_CROWD void person(const Actor& person,double t,Pt eye,bool protectedSpace=true,
+                double seatHeight=.444,const Gesture& gesture=Gesture{})
+#ifdef PART_CROWD
+    {
         const double range=(metres(person.p)-eye).size();
         if(range>591.){distant(person,seatHeight,false);return;}
         const auto rig=Rig(person,t,seatHeight,gesture,false,range>126.);
@@ -193,5 +196,8 @@ struct Crew:Clothes {
         equipment(rig,person,near,full);
         identity=previous;
     }
+#else
+    ;
+#endif
 };
 }

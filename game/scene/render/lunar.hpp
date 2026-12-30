@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "planetglow.hpp"
 #include "lunar-transit.hpp"
 #include "planet-bounce.hpp"
@@ -293,8 +294,10 @@ inline Floor read(const Frame& frame,V dp,V n){
             mix(q.activity,c.activity,w),mix(q.scour,c.scour,w),mix(q.strain,c.strain,w)};
 }
 }
-inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
-               F pixel,F visibility,F h,F slope,const Horizon* horizon,shadeworld::Lighting irradiance,F time,F companion=1){
+IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
+               F pixel,F visibility,F h,F slope,const Horizon* horizon,shadeworld::Lighting irradiance,F time,F companion=1)
+#ifdef PART_ROCKS
+{
     const auto& s=hit.field;
     const V surface=ng;
     V n=hit.up,k=key(),star=sunlight();
@@ -435,3 +438,6 @@ inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     }
     return regolith::response(energy);
 }
+#else
+;
+#endif

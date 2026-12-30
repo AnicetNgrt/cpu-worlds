@@ -1331,7 +1331,9 @@ struct Sprays {
             support=std::max(pools.support,std::sqrt(support)+.002f);
         }
     };
-    static const Relief* relief(int form,int variant,const Skeleton& tree){
+    IN_TREES static const Relief* relief(int form,int variant,const Skeleton& tree)
+#ifdef PART_TREES
+    {
         static std::once_flag done[variants*8];
         static std::unique_ptr<Relief> cache[variants*8];
         int slot=form*variants+variant;
@@ -1342,6 +1344,9 @@ struct Sprays {
         });
         return cache[slot].get();
     }
+#else
+    ;
+#endif
 
     // Divide a single optical column between its coarse crown
     // and its resolved shoots. At equal resolution each carries
@@ -1355,7 +1360,9 @@ struct Sprays {
         F small=half*(2.f*(1.f-fraction));
         return sat((area-small)/hi(.0000001f,1.f-small));
     }
-    static const Brick* brick(int species,int index){
+    IN_TREES static const Brick* brick(int species,int index)
+#ifdef PART_TREES
+    {
         static Brick atlas[8*variants];
         static std::once_flag done[8*variants];
         int slot=species*variants+(index&(variants-1));
@@ -1368,6 +1375,9 @@ struct Sprays {
         });
         return atlas+slot;
     }
+#else
+    ;
+#endif
     struct Field {
         I a,e,f,g;
         F left,midA,midB,low;

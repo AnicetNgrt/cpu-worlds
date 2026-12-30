@@ -6,7 +6,7 @@
   game/build.py --list          the names of all objects
 
 Only what changed is compiled again. An object's name is a hash of its commands and of every file it can read."""
-import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 GAME = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.expanduser(os.environ.get('CPUW_BUILD', '~/cpuw-build'))
@@ -18,6 +18,10 @@ EXACT = ['-ffp-contract=off', '-fno-fast-math', '-fno-math-errno']
 HOST = ['g++', '-std=c++17', '-O3', *EXACT, '-mavx2', '-mfma', '-fopenmp']
 WORLD = ['-DPERI_SOLAR_WING', '-DPERI_GAS_ROWS', '-DPERI_COLUMNS', '-DPERI_SKY_REV=0x985723214b044a8aULL',
          '-DPERI_WATERSHED_REV=0x9a84d5d6fad46157ULL', '-DPERI_CIVIC', '-DPERI_WEATHER', '-DPERI_NATIVE']
+SCENE = [*HOST[:1], '-include', 'fstream', *WORLD, '-I.', *HOST[1:], '-Irender', '-Iparts', '-Ikit/civ/history/shared6', '-Ikit', '-Ikit/extra',
+         '-march=x86-64-v4', '-w']
+JOBS = min(os.cpu_count() or 1, int(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2e9) or 1)
+ROOM = threading.BoundedSemaphore(JOBS)  # compilers at work, whoever asks
 RATTLE = os.path.expanduser(os.environ.get('RATTLE', '~/rattle-toolchain'))
 
 
@@ -133,12 +137,29 @@ def place(p, flags):
     return make
 
 
+def scene(step):
+    """The scene as one object. It is compiled in parts side by side, see scene/render/parts.hpp, and only those that a change reaches."""
+    sources = {'scene-main': 'render/scene.cpp', **{f'scene-{n[:-4]}': f'parts/{n}' for n in sorted(os.listdir(f'{GAME}/scene/parts')) if n.endswith('.cpp')}}
+    def part(name):
+        cmd = [*SCENE, '-c', sources[name], '-o', 'out.o']
+        read = run([*SCENE, '-E', '-P', sources[name]], f'{GAME}/scene')  # what the compiler reads after the preprocessor
+        return make_object(name, [cmd, read], step[0], lambda d: run(cmd, d))
+    with cf.ThreadPoolExecutor(len(sources)) as pool:
+        made = list(pool.map(part, sources))
+    paths = [p for _, p, _ in made]
+    def join(d):
+        run(['ld', '-r', '-z', 'noexecstack', '-o', 'raw.o', *paths], d)
+        run(['objcopy', '--redefine-syms=scene.names', 'raw.o', 'out.o'], d)
+    names = {'scene.names': 'scene/scene.names'}
+    return make_object('scene', [list(map(os.path.basename, paths)), open(f"{GAME}/scene/scene.names").read()], names, join)
+
+
 def steps():
     """{name: (files, commands as text, function)}"""
     s = {}
-    scene = [*HOST[:1], '-include', 'fstream', *WORLD, '-I.', *HOST[1:], '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-Ikit/extra',
-             '-march=x86-64-v4', '-w', '-c', 'render/scene.cpp', '-o', 'raw.o']
-    s['scene'] = tree('scene'), scene, lambda d: (run(scene, d), run(['objcopy', '--redefine-syms=scene.names', 'raw.o', 'out.o'], d))
+    # As one unit, for whoever translates it. build() makes the same from its parts.
+    whole = [*SCENE, '-DPART_ALL', '-c', 'render/scene.cpp', '-o', 'raw.o']
+    s['scene'] = tree('scene'), whole, lambda d: (run(whole, d), run(['objcopy', '--redefine-syms=scene.names', 'raw.o', 'out.o'], d))
     entry = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/main.cpp', '-o', 'out.o']
     s['entry'] = worker(), entry, lambda d: run(entry, d)
     draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
@@ -148,7 +169,7 @@ def steps():
     deal = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', '-Wextra', 'stream/deal.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
     s['deal'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, deal, lambda d: run(deal, d)
     # The scene's own ground, so that players stand on what the picture shows. -I/usr/include/node: the headers of the system's Node.
-    land = ['g++', '-std=c++20', '-I/usr/include/node', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS',
+    land = ['g++', '-std=c++20', '-I/usr/include/node', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL',
             *EXACT, '-O1', '-fPIC', '-fvisibility=hidden', '-fvisibility-inlines-hidden', '-fno-gnu-unique', '-Wl,-Bsymbolic-functions', '-w',
             '-shared', 'land/land-node.cpp', '-o', 'out.o']
     s['land'] = {**tree('scene'), **tree('land', 'land')}, land, lambda d: run(land, d)
@@ -193,17 +214,29 @@ def make_core(d):
 
 
 def build(name, step):
+    if name == 'scene':
+        began = time.time()
+        _, target, took = scene(step)
+        return name, target, took and time.time() - began
     files, command, make = step
-    h = hashlib.sha256(json.dumps(command, sort_keys=True).encode())
+    inputs = []
     for k in sorted(files):
         with open(f'{GAME}/{files[k]}', 'rb') as f:
-            h.update(f'{k}\0'.encode() + hashlib.sha256(f.read()).digest())
+            inputs.append(f'{k}\0'.encode() + hashlib.sha256(f.read()).digest())
+    return make_object(name, command, files, make, inputs)
+
+
+def make_object(name, command, files, make, inputs=()):
+    """The object, from an earlier build if command and inputs are the same."""
+    h = hashlib.sha256(json.dumps(command, sort_keys=True).encode())
+    for x in inputs:
+        h.update(x)
     target = f'{OUT}/objects/{name}-{h.hexdigest()[:24]}.o'
     if os.path.exists(target):
         os.utime(target)
         return name, target, 0
-    began = time.time()
-    with tempfile.TemporaryDirectory(dir=f'{OUT}/work') as d:
+    with ROOM, tempfile.TemporaryDirectory(dir=f'{OUT}/work') as d:
+        began = time.time()
         for k, v in files.items():
             os.makedirs(os.path.dirname(f'{d}/{k}'), exist_ok=True)
             shutil.copyfile(f'{GAME}/{v}', f'{d}/{k}')
@@ -226,11 +259,13 @@ def link(objects, order, entry, target):
 
 
 def main():
+    global ROOM
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('names', nargs='*')
     a.add_argument('--list', action='store_true')
-    a.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, int(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2.5e9) or 1))
+    a.add_argument('--jobs', type=int, default=JOBS)
     a = a.parse_args()
+    ROOM = threading.BoundedSemaphore(a.jobs)
     s = steps()
     if a.list:
         return print('\n'.join(s))

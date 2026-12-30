@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "irradiance.hpp"
 #include "city-lights.hpp"
 #include "weather.hpp"
@@ -130,7 +131,9 @@ struct PlanetProbe {
             XY=XY+L*(.9375*x*y);XZ=XZ+L*(.9375*x*z);YZ=YZ+L*(.9375*y*z);
         }
     }
-    __attribute__((noinline)) V trace(V ray,F pixel)const{
+    IN_YARD V trace(V ray,F pixel)const
+#ifdef PART_YARD
+    {
         F z=-dot(p,ray);
         V h=p+ray*z;
         F dist=sqrtF(dot(h,h));
@@ -163,6 +166,9 @@ struct PlanetProbe {
         auto valid=maskSky&(maxComp(value)<128.f);
         return mask(value*area,valid);
     }
+#else
+    ;
+#endif
     V other(V d,F pixel)const{
         V value(.00019f,.00034f,.00067f);
         if(id!=0&&id!=2)return value;

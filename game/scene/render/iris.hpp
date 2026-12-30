@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <array>
 #include <mutex>
 #include "photospheres.hpp"
@@ -857,7 +858,9 @@ struct SkyMeter {
         float key=0,rim=0,first=0,second=0;
         bool divided()const{return key>0.f||rim>0.f;}
     };
-    static double field(const Camera& c,int from,D local,double& surround,Aperture& aperture){
+    IN_AIR static double field(const Camera& c,int from,D local,double& surround,Aperture& aperture)
+#ifdef PART_AIR
+    {
         const double t=c.preciseTime();
         const auto origin=ephemeris::position(from,t);
         const D eye=origin.center+origin.local.forward(local)*1.e6;
@@ -917,6 +920,9 @@ struct SkyMeter {
         }
         return ambient+(aperture.key?0.:a.open*A)+(aperture.rim?0.:b.open*B);
     }
+#else
+    ;
+#endif
     static float read(const Camera& c,int observer,float& surround,Aperture& aperture){
         struct Cache {
             double t=0.;

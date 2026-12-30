@@ -1,10 +1,13 @@
 #pragma once
+#include "parts.hpp"
 // Included by terrain.hpp in namespace peri::geo, after terrestrial.hpp.
 // The stand inventory (PERI_COVER) was baked from terrestrial::regenerate for the older land and is bare in the open sea.
 // The cells under new land get the same bake here, in this process's private copy, before the first ray.
 namespace newland {
 // scour: the ice carried the soil away and left bare rounded rock between the trees.
-inline void bakeRoots(const cover::Index* at,int count,cover::Parent* out,const float* scour=nullptr,const uint8_t* fjord=nullptr){
+IN_FRAME void bakeRoots(const cover::Index* at,int count,cover::Parent* out,const float* scour=nullptr,const uint8_t* fjord=nullptr)
+#ifdef PART_FRAME
+{
     constexpr int lanes=sizeof(F)/sizeof(float);
     V n;
     for(int k=0;k<lanes;k++){
@@ -26,6 +29,9 @@ inline void bakeRoots(const cover::Index* at,int count,cover::Parent* out,const 
         out[k].reserve=byte(c.crowns.v[k]);
     }
 }
+#else
+;
+#endif
 inline std::vector<cover::Index> rootCells(){
     std::vector<cover::Index> list;
     if(!cover::active.roots)return list;

@@ -1,0 +1,18 @@
+// The spindle and its cabins.
+#define PART_LIFT
+#include "terrain.hpp"
+#include "ship.hpp"
+#include "station.hpp"
+#include "civ-old.hpp"
+#include "habitat-drydock.hpp"
+#include "aurelia.hpp"
+#include "catalogue.hpp"
+#include "spacetime.hpp"
+#include "orbit-map.hpp"
+#include "iris.hpp"
+#include "ring-path.hpp"
+#include "bounds.hpp"
+#include "garden.hpp"
+#include "habitat.hpp"
+#include "city-lights.hpp"
+#include "spindle-view.hpp"

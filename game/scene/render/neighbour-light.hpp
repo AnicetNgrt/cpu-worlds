@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "moment-shared.hpp"
 namespace peri::foliage {
 // Fit the measured broad aureole to equal projected-area sectors. The
@@ -213,7 +214,9 @@ void Palisade::prepare(const Frame& f,const Dose& q,float height){
         if(auto* team=momentshared::Team::mine())team->share(work);else work();
     }
 
-inline void neighbours(LandTransport& land,const Camera& eye,const geo::Frame& frame,float height){
+IN_LIGHT void neighbours(LandTransport& land,const Camera& eye,const geo::Frame& frame,float height)
+#ifdef PART_LIGHT
+{
     // Separate the broad giant and annulus from the smaller moons.
     // Their centres can lie in opposing directions at the same time.
     using D=::ephemeris::Vector;
@@ -254,4 +257,7 @@ inline void neighbours(LandTransport& land,const Camera& eye,const geo::Frame& f
         }
     }
 }
+#else
+;
+#endif
 }

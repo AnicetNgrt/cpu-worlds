@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "civ-ground.hpp"
 #include "civ-opencut.hpp"
 #include "civ-wallstore.hpp"
@@ -2010,10 +2011,12 @@ struct Garden {
         const float out=std::sqrt(dot3(side,side));
         return step(scale(squatUp,rise*squat),side,out>1.e-6f?laid(rise,out)/out:1.f);
     }
-    void sprout(Vec root,Vec up,Vec east,Vec north,Vec breeze,float size,
+    IN_GARDEN void sprout(Vec root,Vec up,Vec east,Vec north,Vec breeze,float size,
                 float patchTone,float fade,Dice dice,int layer,float distance,float marsh,float shore,
                 heath::Dye<float> dye,Vec site,float patchiness,bool aquatic=false,
-                const Colony::Trait* inherited=nullptr,const Verge* edge=nullptr){
+                const Colony::Trait* inherited=nullptr,const Verge* edge=nullptr)
+#ifdef PART_GARDEN
+    {
         if(!aquatic&&layer>0&&shore==0.f&&Colony::enabled()){
             auto trait=inherited?*inherited:Colony::choose(site,patchTone,marsh,patchiness,stress,dye,dice.h,layer);
             if(trait.habit!=Colony::absent){
@@ -2429,6 +2432,9 @@ struct Garden {
             }
         }
     }
+#else
+    ;
+#endif
     // Real wood segments and nested volumetric crowns. Branch radius
     // decreases as daughter limbs share the load of the primary stem.
     #include "woody.hpp"
@@ -2521,9 +2527,11 @@ struct Garden {
     // brings it near. Exactly 1 at the usual lens and when the part is off.
     static float footLens(const Camera& c){return std::min(1.f,c.tanHalf/.55f);}
     #include "birch-fallen.hpp"
-    void growTree(Vec base,Vec up,float height,float girth,float type,float amount,float fade,float dist,
+    IN_TREES void growTree(Vec base,Vec up,float height,float girth,float type,float amount,float fade,float dist,
                   Dice dice,int species,const Collar* roots=nullptr,float crownSpan=0.f,float leaning=1.f,
-                  const double* fixedRoot=nullptr){
+                  const double* fixedRoot=nullptr)
+#ifdef PART_TREES
+    {
         Vec east=unit(cross3(std::abs(up.y)>.96f?Vec{1,0,0}:Vec{0,1,0},up));
         Vec north=cross3(up,east);
         auto spin=[&](float a){return add(scale(east,std::cos(a)),scale(north,std::sin(a)));};
@@ -2810,6 +2818,9 @@ struct Garden {
         }
         collector.open=false;
     }
+#else
+    ;
+#endif
     // Grid clipping and scatter match trees.mjs, including the decision
     // order and seed consumed by every plant before its first branch.
     // Heaps (1) and gaps (0) of the sward over the ground of one clump, 8 by 8
@@ -2905,8 +2916,10 @@ struct Garden {
     // them in their still pose. A donor generates no pixels and never
     // asks for another donor. Do not admit or reject a donor by the
     // current camera rectangle: the map is kept for other pictures.
-    std::shared_ptr<const TreeKeep::Buds> stillTree(const double* root,Vec up,float height,float girth,float type,float amount,
-                                                    Dice born,int species,float spread,float leaning){
+    IN_TREES std::shared_ptr<const TreeKeep::Buds> stillTree(const double* root,Vec up,float height,float girth,float type,float amount,
+                                                    Dice born,int species,float spread,float leaning)
+#ifdef PART_TREES
+    {
         if(auto kept=TreeKeep::find(root,born.h))return kept;
         struct Still {
             Garden& g;
@@ -2931,6 +2944,9 @@ struct Garden {
         }
         return TreeKeep::keep(root,born.h,std::move(made));
     }
+#else
+    ;
+#endif
     // Gives the shoots of this tree their two maps. Those that do not exist
     // yet are only described here, see CrownKeep::wait.
     std::shared_ptr<CrownShade> crownShade(const double* origin,Vec up,float height,float girth,float type,float amount,
@@ -2960,7 +2976,9 @@ struct Garden {
         return job;
     }
     // On a Garden that draws nothing. Place, time and tree say it all.
-    void castShade(const CrownShade& job){
+    IN_GARDEN void castShade(const CrownShade& job)
+#ifdef PART_GARDEN
+    {
         std::shared_ptr<CrownKeep> kept[2];
         bool mine[2]{};
         for(int i=0;i<2;i++){kept[i]=job.kept[i].lock();mine[i]=bool(kept[i]);}
@@ -3041,6 +3059,9 @@ struct Garden {
         }
         for(int i=0;i<2;i++)if(mine[i])CrownKeep::settle(kept[i],true);
     }
+#else
+    ;
+#endif
     template<class Crosses> void neighbours(const double* origin,Vec middle,float receiving,Crosses&& crosses){
         constexpr float extent=48.f;
         const double d=std::sqrt(origin[0]*origin[0]+origin[1]*origin[1]+origin[2]*origin[2]);
@@ -4213,7 +4234,9 @@ struct Garden {
         if(open&&zone>0.f)q.culm=grassPigment(site);
     }
     // kept: where the strip of seeds keeps this plant, if it may be written.
-    void shoot(const Germ& record,const Camera& c,Vec donor={},double donorMetres=-1.,Stock* kept=nullptr){
+    IN_GARDEN void shoot(const Germ& record,const Camera& c,Vec donor={},double donorMetres=-1.,Stock* kept=nullptr)
+#ifdef PART_GARDEN
+    {
         const auto& site=record.site;
         auto& local=view;
         Vec base=record.base;
@@ -4409,6 +4432,9 @@ struct Garden {
             }
         }
     }
+#else
+    ;
+#endif
     #include "seed-column.hpp"
     #include "seed-shell.hpp"
     #include "civic-habitat.hpp"
@@ -4609,7 +4635,9 @@ struct Garden {
         for(int k=1;k<slices;++k)for(const auto& q:helper[k-1]->falls)
             cascade(q.site,q.base,q.dist,q.seed,c.preciseTime());
     }
-    void sow(const Camera& c,const Frame& frame,const bool rings){
+    IN_GARDEN void sow(const Camera& c,const Frame& frame,const bool rings)
+#ifdef PART_GARDEN
+    {
         falls.clear();
         soilDisks.clear();soilCount=0;
         const float lens=coverLens(c);struct Looks {float& v;~Looks(){v=1.f;}} looks_{lensed};lensed=lens;
@@ -4772,6 +4800,9 @@ struct Garden {
         measureSoil(frame);
         if(retain){planting.set(*this,c);lastStress=stress;}
     }
+#else
+    ;
+#endif
     #include "garden-shards.hpp"
     inline void drawLeaves(int x,int y,F lanes,V d,V& color,F& depth,unsigned leavesHere=~0u,unsigned distantHere=0u,bool woody=false,int turn=0)const{
         if(leavesHere==~0u)leavesHere=(1u<<nParts)-1;
@@ -5143,7 +5174,9 @@ struct Garden {
         return under;
     }
     std::vector<TalusSite> stones;
-    void talus(const Camera& c,const Frame& frame,const bool rings){
+    IN_GARDEN void talus(const Camera& c,const Frame& frame,const bool rings)
+#ifdef PART_GARDEN
+    {
         const float lens=coverLens(c);
         const bool blocks=body==0&&::peri::geo::canyonstrata::blocks();
         if(stones.empty())stones.resize(blocks?16384:2048);
@@ -5282,6 +5315,9 @@ struct Garden {
             }
         }
     }
+#else
+    ;
+#endif
     std::unique_ptr<ShoreForest> lakeTrees;
     void prepareReservoir(const Camera& c,const Frame& f){
         // chart.empty bounds the nearest river, not a standing lake.
@@ -5427,7 +5463,9 @@ struct Garden {
             }
         }
     }
-    void init(const Camera& c,const Frame& frame,int partition=0,int partitions=1,Layer subset=whole,TreeRange* external=nullptr){
+    IN_GARDEN void init(const Camera& c,const Frame& frame,int partition=0,int partitions=1,Layer subset=whole,TreeRange* external=nullptr)
+#ifdef PART_GARDEN
+    {
         // A quiescent part from a shallow split can return as a full
         // single-pass survey after the eye climbs above the near layers.
         if(subset!=rangeOnly)foreground=false;
@@ -5636,6 +5674,9 @@ struct Garden {
             }
         }
     }
+#else
+    ;
+#endif
     // A worker requests many disjoint scanline ranges of the same view.
     // The first callers build four disjoint pieces of the planet-fixed
     // scatter in parallel. There is deliberately no dependency on an
@@ -5690,7 +5731,9 @@ struct Garden {
     static bool holds(const GardenBand& a,const GardenBand& b){
         return a.first<=b.first&&a.last>=b.last&&a.left<=b.left&&a.right>=b.right;
     }
-    static Garden* forCamera(const Camera& c,const Frame* frames,bool extension=false){
+    IN_GARDEN static Garden* forCamera(const Camera& c,const Frame* frames,bool extension=false)
+#ifdef PART_GARDEN
+    {
         int id=c.nearBody;
         if(id<0 || id>=5 || id==1 || (id==0?!afloat&&TreeRange::above(frames[id],GroveLens(frames[id]).reach()):frames[id].clearance>104.f))return nullptr;
         if(id!=0&&id!=2){
@@ -6018,11 +6061,16 @@ struct Garden {
         }
         return job.parts;
     }
+#else
+    ;
+#endif
     // What a cell needs before its first ray: the blocks of distant trees
     // and the plots of plants that it covers, longest kind first. They are
     // items for every thread that comes to draw. Each item is asked for by
     // one cell, and is the same as if the first ray had made it.
-    void ready(int x0,int x1,int y0,int y1)const{
+    IN_GARDEN void ready(int x0,int x1,int y0,int y1)const
+#ifdef PART_GARDEN
+    {
         if(body||!crew)return;
         x0=std::max(x0,band.left);x1=std::min(x1,band.right);
         y0=std::max(y0,band.first);y1=std::min(y1,band.last);
@@ -6093,6 +6141,9 @@ struct Garden {
             }
         });
     }
+#else
+    ;
+#endif
     // An intersection of signed half spaces gives the first contact,
     // facet normal and silhouette of a tapered hexagonal crystal.
     inline void prism(const Blade& b,V center,V axis,V d,F pixel,V& color,F& depth,const Frame* terrain,const Horizon* horizon)const{
@@ -6826,7 +6877,9 @@ struct Garden {
         first=(1.f-sat(trunk.shade))*(1.f-stone)*canopy;
         second=(1.f-sat(trunk.amber))*(1.f-warm);
     }
-    inline void draw(int x,int y,F lanes,V d,F pixel,V& color,F& depth,const Frame* terrain=nullptr,const Horizon* horizon=nullptr,F* illuminated=nullptr,bool* splitMist=nullptr)const{
+    IN_LEAVES void draw(int x,int y,F lanes,V d,F pixel,V& color,F& depth,const Frame* terrain=nullptr,const Horizon* horizon=nullptr,F* illuminated=nullptr,bool* splitMist=nullptr)const
+#ifdef PART_LEAVES
+    {
         foliage::flux.coverage=0.f;foliage::flux.screened=1.f;
         foliage::flux.moment=0.f;foliage::flux.visible={};foliage::flux.adjusted=false;
         const Activity bank=activity(x,y);
@@ -7108,6 +7161,9 @@ struct Garden {
             if(illuminated)*illuminated=*illuminated+(1.f-*illuminated)*foliage::flux.coverage;
         }
     }
+#else
+    ;
+#endif
 };
 }
 // put-life.py

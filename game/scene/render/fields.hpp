@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "maps.hpp"
 #include "life-store.hpp"
 #include "terrace.hpp"
@@ -753,8 +754,10 @@ constexpr int pitchZ=1720413743;
 #include "scarps.hpp"
 #include "breakplane.hpp"
 struct SampleD {double h,u,v,w;};
-inline SampleD scalar(int kind,uint32_t seed,double x,double y,double z,double* raw=nullptr,
-                      scarp::talus::Record<double>* record=nullptr,bool block=false){
+IN_FRAME SampleD scalar(int kind,uint32_t seed,double x,double y,double z,double* raw=nullptr,
+                      scarp::talus::Record<double>* record=nullptr,bool block=false)
+#ifdef PART_FRAME
+{
     double a=corner(seed),b=corner(seed+pitchX),c=corner(seed+pitchY),d=corner(seed+pitchX+pitchY);
     if(kind==3||kind==4){
         double s=kind==4?3.78+.62*d:5.29+1.91*d;
@@ -847,6 +850,9 @@ inline SampleD scalar(int kind,uint32_t seed,double x,double y,double z,double* 
     }
     return {value,du,dv,dw};
 }
+#else
+;
+#endif
 // The same low-frequency continental plate coordinates feed the
 // collision surface and every level of rendered relief. Positive shelves
 // preserve the original land. Negative cells deepen into ocean basins.
@@ -1471,7 +1477,9 @@ struct Frame {
         init<false,void,true>(which,x,y,z);
     }
     template<bool rooting=false,class Source=void,bool pointOnly=rooting> void init(int which,double x,double y,double z,
-                                           const nursery::Roots* samples=nullptr,int lane=0){
+                                           const nursery::Roots* samples=nullptr,int lane=0)
+#if defined(PART_FRAME)||defined(PART_LOFT)
+    {
         id=rooting?0:which;
         offshore2=0.f;offshoreFocus2=0.f;isled=false;
         quadratics=false;
@@ -1844,6 +1852,9 @@ struct Frame {
         }
         clearance=float(h-surface);
     }
+#else
+    ;
+#endif
     void drift(double t){
         // Move each wavelet layer with its own phase velocity. Split
         // translation in double precision before entering the ray loop.
@@ -1865,7 +1876,9 @@ struct Frame {
         }
     }
     double glacierTime()const{return double(now)+(iceplates::enabled?sheet.residual:0.);}
-    void camera(int i,const Camera& c){
+    IN_FRAME void camera(int i,const Camera& c)
+#ifdef PART_FRAME
+    {
         if(i==4&&iceplates::enabled)sheet.residual=c.preciseTime()-double(c.time);
         dome=nullptr;emitters=nullptr;ashShadow=nullptr;wind=nullptr;now=c.time;shutter=c.motion();
         exposure=c.preciseTime();
@@ -1900,6 +1913,9 @@ struct Frame {
         }
         for(auto& layer:layers)layer.prepareCorners();
     }
+#else
+    ;
+#endif
 };
 struct Wave {F h,du,dv,dw,tint;};
 // The Pelagos path omits inactive families including impact trains,
@@ -2353,8 +2369,10 @@ template<int id> inline bool pressureEnd(int k,const Stratum& s,F footprint,F pi
 // A query never outlives this call, and no screen- or frame-space data is reused.
 struct PressureRay {V p;F range,foot;};
 struct PressurePrefix {F layer,rubble,cap[4];bool complete=false;};
-template<int id> inline void pressurePrefix(const Frame& f,const PressureRay& a,const PressureRay& b,
-                                            PressurePrefix& l,PressurePrefix& r) {
+template<int id> void pressurePrefix(const Frame& f,const PressureRay& a,const PressureRay& b,
+                                            PressurePrefix& l,PressurePrefix& r)
+#ifdef PART_BED
+{
     static_assert(id==2||id==3||id==4);
     F x=F(f.deep)+F(0),y=x,wx=0,wy=0,rx=0,ry=0;
     survey::Band la,lb;
@@ -2390,9 +2408,14 @@ template<int id> inline void pressurePrefix(const Frame& f,const PressureRay& a,
     }
     l.layer=x;l.rubble=rx;r.layer=y;r.rubble=ry;
 }
+#else
+;
+#endif
 template<bool shading,int fixedId,bool remote=false,bool pressureSupplied=false>
-__attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F distance,F footprint,F oblique=1,
-                                                     const PressurePrefix* prefix=nullptr){
+std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F distance,F footprint,F oblique=1,
+                                                     const PressurePrefix* prefix=nullptr)
+#if defined(PART_SURFACE)||defined(PART_BED)      // shading in surface.cpp, the rest in bed.cpp
+{
     // A ray starts far enough away to resolve every contributing
     // octave analytically. Specialize that common high-altitude case
     // before entering the monolithic material integrator.
@@ -3598,13 +3621,21 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     else {Surface out{g,layer-submerged,h,rock,grain,crust,ridges,dune,vein,sediment,fine,
             missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.coral=coral;out.washed=mask(F(1.f),knownSand>0.f);out.seaWet=knownWet;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;out.snow=knownSnow;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
 }
-template<int id> __attribute__((noinline)) inline void pressurePair(
-        const Frame& frame,const PressureRay& a,const PressureRay& b,F& x,F& y){
+#else
+;
+#endif
+template<int id> void pressurePair(
+        const Frame& frame,const PressureRay& a,const PressureRay& b,F& x,F& y)
+#ifdef PART_BED
+{
     PressurePrefix l,r;
     if(id!=2||!frame.land.only(a.p)||!frame.land.only(b.p))pressurePrefix<id>(frame,a,b,l,r);
     x=planetSurface<false,id,true,true>(frame,a.p,a.range,a.foot,1,&l).bed;
     y=planetSurface<false,id,true,true>(frame,b.p,b.range,b.foot,1,&r).bed;
 }
+#else
+;
+#endif
 template<bool shading>
 inline auto evaluate(const Frame& frame,V p,F distance,F footprint,F oblique=1){
     if(frame.id==0)return planetSurface<shading,0>(frame,p,distance,footprint,oblique);

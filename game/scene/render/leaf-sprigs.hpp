@@ -1,8 +1,10 @@
 // The last branchlet in every spray belongs to the same three-dimensional
 // skeleton at all scales. The field stores its tip locations. The close
 // view visits those tips to grow woody side shoots and individual leaves.
-void spraysNear(Vec center,Vec axis,float radius,float height,float fade,
-                float tint,int species,uint32_t code,Vec bearing,float skin,float shaft=0.f,float projected=0.f){
+IN_GARDEN void spraysNear(Vec center,Vec axis,float radius,float height,float fade,
+                float tint,int species,uint32_t code,Vec bearing,float skin,float shaft=0.f,float projected=0.f)
+#ifdef PART_GARDEN
+{
     if(fade<.001f||(skin>=12.8f&&projected<=.001f))return;
     auto pose=inBranch(axis,tint,species,code,bearing);
     const auto& skeleton=pose.shape->skeleton;
@@ -167,3 +169,6 @@ void spraysNear(Vec center,Vec axis,float radius,float height,float fade,
         }
     }
 }
+#else
+;
+#endif

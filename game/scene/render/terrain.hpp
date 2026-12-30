@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "canyon-beds.hpp"
 #include "crew-pieces.hpp"
 #include "earth.hpp"
@@ -387,8 +388,10 @@ inline V mineralFloor(terrestrial::Column& c,V exposed,V residue,V grains,F sand
 // The blended orbital trace must approach the same intersection as
 // the polar trace at its lower boundary. A single residual prediction
 // can be several detector widths from the signed contact on a scarp.
-inline F polarEndpoint(const Frame& frame,const Horizon& horizon,const Ray& ray,
-                       const Horizon::Interval& interval){
+IN_GROUND F polarEndpoint(const Frame& frame,const Horizon& horizon,const Ray& ray,
+                       const Horizon::Interval& interval)
+#ifdef PART_GROUND
+{
     F x=hi(.00001f,interval.guess);
     F dc=hi(.081f,interval.fall);
     Point p=ray.at(x);
@@ -420,8 +423,13 @@ inline F polarEndpoint(const Frame& frame,const Horizon& horizon,const Ray& ray,
     }
     return x;
 }
+#else
+;
+#endif
 // Expose the still-water root to the stationary-pose cache in metres.
-inline Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixel,F* still=nullptr,F* fraction=nullptr,int sx=-1,int sy=-1){
+IN_GROUND Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixel,F* still=nullptr,F* fraction=nullptr,int sx=-1,int sy=-1)
+#ifdef PART_GROUND
+{
     Ray ray(frame,d,pixel);
     auto interval=horizon.bracket(d,pixel,ray.cosine,fraction,sx,sy,&frame.detector);
     if(!any(interval.alpha>0))return {0,0,{},V(0),1,0,0,V(0)};
@@ -440,7 +448,12 @@ inline Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixel,F
     }
     return {x*1.e-6f,interval.alpha,field,radial,interval.light,interval.az,interval.rank,p.dp};
 }
-inline Intersection trace(const Frame& frame,V d,F pixel,Horizon* horizon,int sx=-1,int sy=-1){
+#else
+;
+#endif
+IN_GROUND Intersection trace(const Frame& frame,V d,F pixel,Horizon* horizon,int sx=-1,int sy=-1)
+#ifdef PART_GROUND
+{
     if(horizon && frame.altitude<=105000.f)return polarTrace(frame,*horizon,d,pixel,nullptr,nullptr,sx,sy);
     Ray ray(frame,d,pixel);
     F center=-ray.cosine*frame.eye;
@@ -556,6 +569,9 @@ inline Intersection trace(const Frame& frame,V d,F pixel,Horizon* horizon,int sx
     }
     return {x*1.e-6f,alpha,field,radial,1,0,0,p.dp};
 }
+#else
+;
+#endif
 // An immutable geometric contact can have a changing sky. Preserve
 // only its geological response and intrinsic pigments with live stars.
 // Keep the separately keyed fixed-light archive for static sessions.
@@ -580,8 +596,10 @@ struct DrySample {
     union {Fixed fixed;Intrinsic intrinsic;Relief relief;};
     DrySample() noexcept{}
 };
-inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,const Horizon* horizon,const sunshower::Window* storm=nullptr,DrySample* prior=nullptr,F cast=1,F companion=1,littoral::Surroundings district={},
-                  const packice::Prepared* sheet=nullptr,igneous::Ember* ember=nullptr,F skyClosure=0.f,daylight::LandSample* receipt=nullptr){
+IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,const Horizon* horizon,const sunshower::Window* storm=nullptr,DrySample* prior=nullptr,F cast=1,F companion=1,littoral::Surroundings district={},
+                  const packice::Prepared* sheet=nullptr,igneous::Ember* ember=nullptr,F skyClosure=0.f,daylight::LandSample* receipt=nullptr)
+#ifdef PART_GROUND
+{
     // Archive only the static-daylight path. A dry pixel can keep its
     // geometric intersection while the irradiance changes overhead.
     auto* archive=ephemeris::enabled()?prior:nullptr;
@@ -1591,6 +1609,9 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
     if(id==3)air=V(.618f,.229f,.172f);
     return mix(c,air*(.32f+.68f*terminator),mist*(id==2?.09f:.31f));
 }
+#else
+;
+#endif
 }
 // put-alone.py
 // put-wallface.py

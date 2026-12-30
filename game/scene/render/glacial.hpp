@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "iceflow.hpp"
 #include "firn.hpp"
 #include "lineae.hpp"
@@ -207,9 +208,11 @@ inline paleo::Chemistry iceColumnMean(const paleo::Archive& table,V n,V ray,F wi
     return {mean(&C::salt),mean(&C::ridge),mean(&C::trough),mean(&C::snow),
             mean(&C::heat),mean(&C::activity),mean(&C::scour),mean(&C::strain)};
 }
-inline V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footprint,
+IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footprint,
         F slope,F rough,F pigment,F veinNode,F veinWeight,F visibility,F terminator,
-        F diffuse,F direct,F light,F cast,F grain,F lamina,F h,F time,const Horizon* horizon,F skyClosure=0.f){
+        F diffuse,F direct,F light,F cast,F grain,F lamina,F h,F time,const Horizon* horizon,F skyClosure=0.f)
+#ifdef PART_ROCKS
+{
     (void)time;
     V n=hit.up,k=key(),dp=hit.dp;
     const F columnWidth=footprint*hi(.163f,-dot(d,ng))/frame.r;
@@ -813,3 +816,6 @@ inline V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footprint
     }
     return unlit;
 }
+#else
+;
+#endif

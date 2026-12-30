@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included after Intersection, inside peri::geo. All displacements and
 // optical lengths are in metres. The geometry anchor is the mean sphere.
 namespace littoral {
@@ -516,7 +517,9 @@ struct SeaState{
     // view of the bed into scales. The eye sees their mean: a blur.
     V hidden=V(0);F hiddenPower=0;
 };
-inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F incidence,const Anchorage* boundary=nullptr,F resolved=0){
+IN_WATER SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F incidence,const Anchorage* boundary=nullptr,F resolved=0)
+#ifdef PART_WATER
+{
     // Project the pixel cone to the mean tangent. A packet can span
     // thousands of ripples along the ray while still resolving those
     // across it. Each omitted wave transfers its slopes to the glint lobe.
@@ -779,6 +782,9 @@ inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F in
     all.stir=lo(2.6f,hi(1.4f,fineGain));all.hidden=hidden;all.hiddenPower=hiddenPower;
     all.shoreFoam=sel(hit.field.lake>0.f,F(0),front.foam);all.shoreAge=front.age;all.shoreShare=sel(hit.field.lake>0.f,F(0),front.share);all.shoreRun=sel(hit.field.lake>0.f,front.toward,front.toward*front.share);all.shoreSurge=front.surge;all.shoreSurging=front.surging;all.shoreEnergy=sel(hit.field.lake>0.f,F(1),front.energy);return all;
 }
+#else
+;
+#endif
 inline F attenuation(F optical){
     F t=1/(1+.125f*optical);
     return sq(sq(sq(t)));
@@ -1596,10 +1602,12 @@ inline LakeArea lakeArea(V n,V d,F pixel,float radius,F head,F bed,F span,F stre
     const auto active=use&(conflict<.5f)&(stage>0.f)&(stage+span+.73f>bed);
     return {sel(active,stage,head),sel(active,fraction,1.f)};
 }
-inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g,F pixel,
+IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g,F pixel,
                     F slopeMeters,F direct,F visibility,F terminator,F grain,const Horizon* horizon,
                     const climate::Air& air,const stormfilm::Coat& coat={},F amberVisibility=-1,Surroundings district={},F clearSky=-1,
-                    const foliage::Field* illumination=nullptr){
+                    const foliage::Field* illumination=nullptr)
+#ifdef PART_WATER
+{
     auto hit=incident;
     auto& s=hit.field;
     F h=frame.level+s.raw;
@@ -2556,6 +2564,9 @@ inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g
     }else surface=surface+V(.192f,.221f,.287f)*(coat.spray*terminator);
     return {surface,shore,h,wet,routed};
 }
+#else
+;
+#endif
 inline V wetSand(V ground,V ng,V d,F elevation,F damp,F roughness,F grain){
     F moisture=damp*smooth(7791.2f,7790.f,elevation);
     if(!any(moisture>0))return ground;

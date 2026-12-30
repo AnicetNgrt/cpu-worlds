@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Veneer and shadows query the same metre-scale branches in the local
 // leaf envelope. No texture, clock, eye direction or renderer identity
 // participates in plant generation.
@@ -345,7 +346,9 @@ struct Spray {
     // A shadow only consumes coverage. Retain the same geometric cuts
     // and filtering while omitting the unseen normal and pigment.
     template<bool filtered,bool cover=false,bool projection=false>
-    __attribute__((noinline)) static Record trace(Vec scale,float tag,V p,V w,F epsilon,F t,F radius){
+    static Record trace(Vec scale,float tag,V p,V w,F epsilon,F t,F radius)
+#ifdef PART_GLAZE
+    {
         static_assert(filtered||!cover);
         Record hit{t,F(0),F(0),V(0)};
         F dot2=hi(1.e-23f,dot(w,w));
@@ -652,5 +655,8 @@ struct Spray {
         }
         return hit;
     }
+#else
+    ;
+#endif
 };
 }

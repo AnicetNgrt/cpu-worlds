@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -141,7 +142,9 @@ struct Pose {
     Vector center;
     Frame local;
 };
-inline Pose positionSolar(int body,double t){
+IN_FRAME Pose positionSolar(int body,double t)
+#ifdef PART_FRAME
+{
     const int i=index(body);
     const Orbit& o=table[i];
     const double seconds=fast*t;
@@ -158,6 +161,9 @@ inline Pose positionSolar(int body,double t){
     if(i==0||i==2)return {orbit+spin.forward(lunar)*(i==2?moonRadius-armA:-armA),spin};
     return {orbit,spin};
 }
+#else
+;
+#endif
 inline Pose position(int body,double t){return positionSolar(body,solarTime(t));}
 struct Binary {Vector a,b;};
 inline Binary starsSolar(double t){

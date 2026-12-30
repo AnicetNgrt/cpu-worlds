@@ -322,7 +322,9 @@ struct CivVines {
             for(auto& l:leaves.open){const auto& h=heap[place(l,z)];if(h.m<=0)continue;const double mean=h.z/h.m;l.mass=float(h.m);l.ahead=float(mean-z);l.spread=float(std::sqrt(std::max(0.,h.zz/h.m-mean*mean)));}
         }
         // keep: gets the packed scan of the wall, empty if none was needed.
-        void sow(const civ::Vine& v,std::vector<uint8_t>* keep=nullptr){
+        IN_PLANTING void sow(const civ::Vine& v,std::vector<uint8_t>* keep=nullptr)
+#ifdef PART_PLANTING
+        {
             vine=&v;nodes.clear();leaves.clear();feet.clear();
             CivBeds::Climate here(v.root);
             if(CivicHabitat::managed()){
@@ -335,6 +337,9 @@ struct CivVines {
             if(keep){keep->clear();if(!scan.plain&&scan.across)scan.pack(*keep);}
             scan=civ::Scan{};nodes.shrink_to_fit();leaves.close();              // only growing needs the scan
         }
+#else
+        ;
+#endif
     };
     static float area(const Leaf& l){return 1.42f*l.size*l.size*l.broad;}       // of a leaf blade with this half width
     static size_t weigh(const Shoots& s){return sizeof(Shoots)+s.nodes.capacity()*sizeof(Node)+s.leaves.bytes()+(s.feet.capacity()+s.cover.capacity()+s.scan.depth.capacity()+s.scan.foot.capacity())*4+s.scan.free.capacity();}
@@ -383,7 +388,9 @@ struct Veil {
     static float dawn(float height){return smooth1((height+.043f)*5.7f);}
 };
 float civOwn=1.f;                                                                  // share of the sun's light for the leaves patch() makes next; 1 for all wild plants
-void civVines(const Camera& c,const Frame& frame){
+IN_PLANTING void civVines(const Camera& c,const Frame& frame)
+#ifdef PART_PLANTING
+{
     const auto& g=civ::growth();
     if(g.vines.empty()||DeepFloor::absent(frame))return;
     const civ::D3 e{c.nearEye[0]*1.e6,c.nearEye[1]*1.e6,c.nearEye[2]*1.e6};
@@ -463,6 +470,9 @@ void civVines(const Camera& c,const Frame& frame){
     }
     brush.strength=oldStrength;brush.hidden=oldHidden;stress=oldStress;civOwn=1.f;
 }
+#else
+;
+#endif
 // FAR LEVEL. One small map per wall: covered share in squares of 0.25 m, halved again and again for larger pixels. Made from the
 // very leaves that are drawn near by, kept for good (about 2 kB for a wall of 10 x 10 m), all made when the town is planted.
 struct CivFar {
@@ -619,7 +629,9 @@ struct CivFar {
     float leaves(const Veil& q)const{
         const float x=std::clamp(std::log(std::max(1e-6f,q.area/.5f))/std::log(1.5f),0.f,float(steps-1)-.001f);const int k=int(x);return q.day*(shade[k]+(shade[k+1]-shade[k])*(x-k));
     }
-    void make(const civ::Vine& v,std::vector<uint8_t>* keep=nullptr){
+    IN_PLANTING void make(const civ::Vine& v,std::vector<uint8_t>* keep=nullptr)
+#ifdef PART_PLANTING
+    {
         // File creation and validation require new geometry rays and the exact scan bytes.
         // On a draw use the same immutable grown plant as the near pass. Far-only
         // requests get the lowest retention priority in the existing bounded store.
@@ -648,6 +660,9 @@ struct CivFar {
         maps.push_back(m);
         coarser();
     }
+#else
+    ;
+#endif
     void coarser(){
         while(maps.back().across>1||maps.back().down>1){
             const Map& a=maps.back();Map b;b.across=(a.across+1)/2;b.down=(a.down+1)/2;b.cover.resize(size_t(b.across)*b.down);b.wood.resize(b.cover.size());
@@ -766,11 +781,16 @@ struct CivFar {
     }
 };
 // Once, after civ::publish() and before the first picture; civ::plant() calls it by itself. It only makes the empty places.
-static void civPrepare(){
+IN_PLANTING static void civPrepare()
+#ifdef PART_PLANTING
+{
     const auto& v=civ::growth().vines;auto& s=CivFar::store();if(s.count&&s.count==v.size())return;
     CivFar::relief();CivFar::rim(1.f);s.count=v.size();CivFar::ahead();if(std::getenv("PERI_CIV_PLANTSKY"))civ::PlantSky::prepare(civ::plantWorld(),CivFar::town());
     if(std::getenv("PERI_CIV_VINES"))std::atexit([]{auto& s=CivFar::store();std::fprintf(stderr,"PERI_CIV vines: %zu climber walls in the town, %zu far images made, %zu read, %.2f thread s; walls scanned: %zu from the file, %zu by rays, %zu missing\n",s.count,s.times.load(),s.read.load(),s.spent.load()*1e-6,CivFar::book().scans.load(),CivFar::book().rays.load(),CivFar::book().missing.load());});
 }
+#else
+;
+#endif
 inline static const bool civListens=(civ::afterPlanting()=&civPrepare,true);
 // Grows ahead what a viewer near this place will need: leaves of climbers, roots of beds and strips. place = planet metres, radius in metres
 // around it. Draws nothing, needs no camera, may run on spare threads while pictures are drawn; part of parts = this thread's share.

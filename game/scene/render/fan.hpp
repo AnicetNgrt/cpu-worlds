@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Inside peri::geo after lithosphere.hpp. A periodic steep catchment
 // with an imposed downhill head step at the wrap. Coordinates are
 // material coordinates, not screen coordinates. See server/fan.mjs.
@@ -22,7 +23,9 @@ inline int body(int x,int y,int span,uint32_t salt){
 struct Dataset {
     alignas(64) uint32_t rows[width*width];
     int64_t supplied=0,escaped=0,cut=0,retained=0,exported=0,creep=0,mean=0;
-    Dataset(){
+    IN_FRAME Dataset()
+#ifdef PART_FRAME
+    {
         std::vector<int> bed(size),land(size),runoff(size),water(size),mass(size),load(size),strength(size),rain(size);
         for(int y=0;y<N;y++)for(int x=0;x<N;x++){
             int i=index(x,y);
@@ -96,6 +99,9 @@ struct Dataset {
             rows[y*width+x]=uint32_t(h&4095)|(uint32_t(u&1023)<<12)|(uint32_t(v)<<22);
         }
     }
+#else
+    ;
+#endif
 };
 inline const Dataset& data(){static const Dataset d;return d;}
 inline double cubic(double t,double a,double b,double da,double db){

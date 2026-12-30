@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included inside peri::geo after terrane.hpp. Pelagos' shared lithosphere
 // is solved once on a closed, folded octahedral mesh. No camera, world
 // clock or random process participates in its construction.
@@ -118,7 +119,9 @@ struct Atlas {
     // An annual soil-water reserve carried forward by the final epoch.
     // The pilot and renderer reconstruct it from the very same drainage.
     alignas(64) uint32_t soil[width*width];
-    Atlas(){
+    IN_FRAME Atlas()
+#ifdef PART_FRAME
+    {
         std::vector<Node> mesh(count);
         for(int p=0;p<count;p++){
             auto& m=mesh[p];
@@ -346,6 +349,9 @@ struct Atlas {
         };
         for(int t=-1;t<=S;t++){ghost(t,-1);ghost(t,S);ghost(-1,t);ghost(S,t);}
     }
+#else
+    ;
+#endif
 };
 inline const Atlas& atlas(){static const Atlas a;return a;}
 

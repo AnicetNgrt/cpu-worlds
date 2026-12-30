@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included in peri::geo before Frame. Islands of the warm deep sea, from one list that the game server reads too (server/isles.mjs, same numbers).
 // A line of the list: x y z (unit direction) R (radius of the reef ring, m) H (height of the mountain, m; 0 = atoll) core (share of R that is mountain) seed.
 // All else follows from the seed: outline, passes, sand islets on the ring, sandbars, reef heads, valleys. Off (no list): nothing is asked.
@@ -93,7 +94,9 @@ struct Chart {
             widest=std::max(widest,g.r);groups.push_back(g);i=g.to;}
         std::sort(groups.begin(),groups.end(),[](const Group& a,const Group& b){return a.y<b.y;});
     }
-    Chart(){
+    IN_FRAME Chart()
+#ifdef PART_FRAME
+    {
         const char* name=std::getenv("PERI_ISLES");if(!name||!*name)return;std::FILE* f=std::fopen(name,"r");
         if(!f){std::fprintf(stderr,"PERI_ISLES: cannot read the list\n");return;}
         char line[400];lists.push_back({});cell.assign(6*N*N,0);
@@ -111,6 +114,9 @@ struct Chart {
         bundle();biosphere::islandLife=&living;
         std::fclose(f);std::fprintf(stderr,"PERI_ISLES: %zu islands in %zu cells\n",all.size(),lists.size()-1);
     }
+#else
+    ;
+#endif
 };
 inline const Chart& chart(){static const Chart c;return c;}
 inline bool on(){static const bool v=!chart().all.empty();return v;}
@@ -132,7 +138,9 @@ inline F grain(F x,F y,uint32_t salt){
 struct Ground {F h,w,sand,rib;};
 inline F share(F x){return x/(1.f+x);}
 // Height over the sea at (u,v) metres east and north of the middle.
-inline Ground ground(const Isle& s,F u,F v,F width,bool centre=false){
+IN_FRAME Ground ground(const Isle& s,F u,F v,F width,bool centre=false)
+#ifdef PART_FRAME
+{
     const auto n=[&](float size,uint32_t k){return grain(u*(1.f/size),v*(1.f/size),s.seed*2654435761u+k*0x3c6ef372u)*smooth(1.2f,.3f,width*(1.f/size));};
     const F r=sqrtF(sq(u)+sq(v)+1.f),c=u/r,t=v/r;F x=c,y=t,ring=0;
     for(int k=0;k<5;++k){const F a=x*c-y*t;y=x*t+y*c;x=a;ring=ring+(x*s.a[k]+y*s.b[k]);}
@@ -204,8 +212,13 @@ inline Ground ground(const Isle& s,F u,F v,F width,bool centre=false){
     if(any(d>0.f)){const F beach=hi(mountain,shoal);h=sel(d>0.f,mix(beach,lo(beach,F(-.45f)),creek),h);}
     return {h,w,w*smooth(5.6f,3.f,h)*(1.f-.8f*smooth(.12f,.5f,heads)*(1.f-bar))*(1.f-.6f*living),rib};
 }
+#else
+;
+#endif
 // An island of the cool sea: no reef grows, so the waves cut the rock itself. Cliffs on the weather side, bays where valleys drown, ledges of old lava flows, skerries and stacks before the shore.
-inline Ground crag(const Isle& s,F u,F v,F width,bool centre=false){
+IN_FRAME Ground crag(const Isle& s,F u,F v,F width,bool centre=false)
+#ifdef PART_FRAME
+{
     const auto n=[&](float size,uint32_t k){return grain(u*(1.f/size),v*(1.f/size),s.seed*2654435761u+k*0x3c6ef372u)*smooth(1.2f,.3f,width*(1.f/size));};
     const F r=sqrtF(sq(u)+sq(v)+1.f),c=u/r,t=v/r;F x=c,y=t,ring=c*s.c[0]*.6f+t*s.d[0]*.6f,run=c*s.d[0]*.6f-t*s.c[0]*.6f;
     for(int k=0;k<5;++k){const F a=x*c-y*t;y=x*t+y*c;x=a;ring=ring+(x*s.a[k]+y*s.b[k]);run=run+float(k+2)*(x*s.b[k]-y*s.a[k]);}
@@ -249,6 +262,9 @@ inline Ground crag(const Isle& s,F u,F v,F width,bool centre=false){
     }
     return {h,smooth(500.f+.8f*s.R+1500.f,500.f,e),F(0.f),rib};
 }
+#else
+;
+#endif
 // Sets the height of the ground (over the sea) where an island stands. head: the height without it. Returns the island's share.
 template<bool slopes> inline F raise(const double* xyz,V p,F width,F& head,V* g,F& sand,F* rib=nullptr,F* cool=nullptr){
     const auto& all=chart();

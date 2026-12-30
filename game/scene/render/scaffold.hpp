@@ -600,7 +600,9 @@ struct Scaffold {
         int habit=species==7&&birch::is(family)?8:species;
         return habit*diversity+int(code%diversity);
     }
-    static const Scaffold& model(int species,uint32_t code,uint8_t family=0){
+    IN_TREES static const Scaffold& model(int species,uint32_t code,uint8_t family=0)
+#ifdef PART_TREES
+    {
         static Scaffold shapes[models];
         static std::once_flag done[models];
         int i=modelIndex(species,code,family);
@@ -610,4 +612,7 @@ struct Scaffold {
         });
         return shapes[i];
     }
+#else
+    ;
+#endif
 };

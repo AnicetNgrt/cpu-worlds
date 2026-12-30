@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "fields.hpp"
 #include "yearly-rain.hpp"
 
@@ -9,7 +10,9 @@ struct Planet {
     std::vector<uint32_t> grid;
     static float ramp(float x){float q=std::clamp(x,0.f,1.f);return q*q*(3.f-2.f*q);}
     static unsigned byte(double v){return unsigned(255.*std::clamp(v,0.,1.)+.5);}
-    Planet() : grid(stride*height) {
+    IN_FRAME Planet()
+#ifdef PART_FRAME
+    : grid(stride*height) {
         constexpr double pi=3.14159265358979323846;
         for(int y=0;y<height;y++){
             for(int x=0;x<width;x++){
@@ -25,6 +28,9 @@ struct Planet {
             grid[y*stride+width]=grid[y*stride];
         }
     }
+#else
+    ;
+#endif
 
     struct State {float rain,temperature,sediment,convergence;};
     State at(int x,int y,int w,int h)const{

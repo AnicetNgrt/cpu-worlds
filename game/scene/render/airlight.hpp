@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "weather.hpp"
 #include "skyenergy.hpp"
 // Common radiometric quantities for terrain, water and solid materials.
@@ -49,7 +50,9 @@ inline V albedo(int body){
     if(body==3)return V(.155f,.091f,.059f);
     return V(.122f,.168f,.114f);
 }
-template<int body> inline F visibility(V n,F h,V sun,double time,const pelagic::Eclipse* eclipse){
+template<int body> F visibility(V n,F h,V sun,double time,const pelagic::Eclipse* eclipse)
+#ifdef PART_AIR
+{
     if(!atmosphere::fields[0].valid())return F(1);
     F mu=dot(n,sun);
     if constexpr(body==0){
@@ -87,6 +90,9 @@ template<int body> inline F visibility(V n,F h,V sun,double time,const pelagic::
     }
     return F(1);
 }
+#else
+;
+#endif
 template<int body> inline Irradiance sample(V n,F heightM,V sun,double time,bool secondary=false,
           const pelagic::Eclipse* eclipse=nullptr,V floor=albedo(body)){
     static_assert(body==0||body==3||body==4,"Use atmospheric bodies only");

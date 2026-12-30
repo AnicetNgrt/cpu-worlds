@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "plate-store.hpp"
 #include <cstdio>
 #include <cstring>
@@ -31,7 +32,9 @@ struct Cover {
     static float real(uint32_t w){float f;std::memcpy(&f,&w,4);return f;}
     static void need(bool ok){if(!ok)throw std::runtime_error("PERI_KARST schema or data mismatch");}
     void blend(const uint32_t* w,size_t n){for(size_t k=0;k<n;k++)digest=(digest^w[k])*0x01000193u;}
-    explicit Cover(const char* path){
+    IN_FRAME explicit Cover(const char* path)
+#ifdef PART_FRAME
+    {
         if(!path||!*path)return;
         const std::string name(path),folder=name.substr(0,name.find_last_of('/')+1);const Sheet list(name);const uint32_t* h=list.w;const auto* crust=plates::pelagos().header;
         need(h[0]==0x314c4b50u&&h[1]==1&&h[2]>0&&h[3]>0&&h[3]<=64&&list.n==32+32*size_t(h[3])&&crust&&h[4]==crust->check&&plates::check(h+32,list.n-32)==h[9]);
@@ -45,6 +48,9 @@ struct Cover {
             r.half=.5*double(real(q[9]));r.reach=real(q[13]);r.n=int(w[19]);r.share=reinterpret_cast<const float*>(w+64+plain);all.push_back(r);blend(w,64);
         }
     }
+#else
+    ;
+#endif
 };
 // Defined after plates::active, so that one is already loaded.
 inline const Cover active(std::getenv("PERI_KARST"));

@@ -90,7 +90,9 @@ struct StandOptics {
         std::vector<Group> groups;
         std::vector<Slots> membership;
         bool same(int x,int y,const Context& c)const{return i==x&&j==y&&axis==c.axis&&sign==c.sign;}
-        void generate(int x,int y,const Context& c,Vec sun){
+        IN_LEAVES void generate(int x,int y,const Context& c,Vec sun)
+#ifdef PART_LEAVES
+        {
             i=x;j=y;axis=c.axis;sign=c.sign;
             int a=(axis+1)%3,b=(axis+2)%3;
             auto origin=TreeRange::local(axis,sign,i,j,sun);
@@ -213,6 +215,9 @@ struct StandOptics {
                 pack.r2[j%width]=pack.l2[j%width]=1.f;
             }
         }
+#else
+        ;
+#endif
     };
     static const Page& page(int i,int j,const Context& c,Vec sun){
         // Spread horizontal and vertical strips across sets equally.
@@ -595,7 +600,9 @@ struct StandOptics {
         column.pigment.z.v[ray]=power.z*inv;
         return 0.f;
     }
-    __attribute__((noinline)) static void apply(const Garden& garden,V d,F pixel,V& color,F depth,TreeRange::Soil& receiver){
+    IN_LEAVES static void apply(const Garden& garden,V d,F pixel,V& color,F depth,TreeRange::Soil& receiver)
+#ifdef PART_LEAVES
+    {
         const auto& lens=garden.lens;
         F meters=depth*1.e6f;
         const bool sized=treeSize()>0.f;
@@ -683,4 +690,7 @@ struct StandOptics {
             color=foliage::flux.composite(color,power,column.alpha,receiverDepth);
         }
     }
+#else
+    ;
+#endif
 };

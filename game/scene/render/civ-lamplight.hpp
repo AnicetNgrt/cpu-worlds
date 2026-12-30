@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <atomic>
 #include <array>
 #include <chrono>
@@ -299,7 +300,9 @@ struct LampLight {
         if(rule){alignas(64) float m[civcity::most],k[civcity::most]{};std::memcpy(m,&away_,sizeof away_);bool some=false;for(int i=0;i<int(sizeof(F)/sizeof(float));++i)some|=(k[i]=civcity::asStar(m[i]))!=1;if(some){F lift;std::memcpy(&lift,k,sizeof lift);own=own*lift;}else if(!stored)return incidentAll(p,n,view,rough,receiver);}
         auto sum=incidentAll(p,n,view,rough,receiver);sum.front=sum.front*own;sum.back=sum.back*own;return sum;
     }
-    metropolis::LampFlux incidentAll(V p,V n,V,F,F receiver=F(-1))const{
+    IN_NEWCITY metropolis::LampFlux incidentAll(V p,V n,V,F,F receiver=F(-1))const
+#ifdef PART_NEWCITY
+    {
         const auto turn=[&](V v){return V(dot(v,V(x)),dot(v,V(y)),dot(v,V(z)));};const F away=len(p);const V at=turn(p)+V(eye),m=turn(n);metropolis::LampFlux sum;constexpr int lanes=int(sizeof(F)/4);
         // Compute the cell of each receiver once. Visit distinct cells
         // in increasing order of their first requested lane, as the
@@ -344,6 +347,9 @@ struct LampLight {
         if(average){const V more=average(rest,at,m),less=average(rest,at,-m);sum.front=sum.front+more;sum.back=sum.back+less;}
         return sum;
     }
+#else
+    ;
+#endif
     // Shadow ray to a lamp. It starts a little off the surface; aimed from there it ends in the lamp, with the surface's direction it would end beside it.
     F freeWay(V p,V n,F side,F start,V ray,F far,F body,V lamp,F live)const{
         static const bool aim=[]{const char* q="1";return !q||std::atoi(q)!=0;}();const V from=p+n*(like(F(1),side)*start);if(!aim)return blocked(scene,from,ray,far-body,live);

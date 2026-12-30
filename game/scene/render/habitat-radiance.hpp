@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-shutter.hpp"
 #include "habitat-craft.hpp"
 #include "habitat-indirect.hpp"
@@ -192,7 +193,9 @@ struct Observatory {
             return radiometry::positiveLight(low+V(jump)*visible(ray,n,a));
         }
     } horizon;
-    explicit Observatory(const Camera& c,bool local,const Axes* frame=nullptr){
+    IN_YARD explicit Observatory(const Camera& c,bool local,const Axes* frame=nullptr)
+#ifdef PART_YARD
+    {
         using namespace colonies;
         ::ephemeris::Scope clock(c.nearBody>=0?c.nearBody : ::ephemeris::body(),yard::shutter(c));
         primaryRadius=float(::ephemeris::sun().mainAngle);
@@ -346,6 +349,9 @@ struct Observatory {
             channel[count-1]=channel[pitch+1];
         }
     }
+#else
+    ;
+#endif
     inline V ambient(V n)const{
         V result=(linearX+quadX*n.x)*n.x+(linearY+quadY*n.y)*n.y+(linearZ+quadZ*n.z)*n.z;
         if(resolved)result=result+xy*(n.x*n.y)+xz*(n.x*n.z)+yz*(n.y*n.z);

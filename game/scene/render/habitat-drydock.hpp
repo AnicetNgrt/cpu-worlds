@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "retirement.hpp"
 #include "screen-size.hpp"
 #include "habitat-shutter.hpp"
@@ -200,8 +201,10 @@ struct Exposure {
     static bool referenceOnly(){
         return (::peri::retirement::active().mask&8u)!=0;
     }
-    explicit Exposure(const Camera& c,bool wait=true,colonies::Aperture view=colonies::workerFrame,
-                      std::shared_ptr<Exposure> owner={}):camera(c),frame(owner?owner->frame:meridianAxes(stationOffset(c))),
+    IN_YARD explicit Exposure(const Camera& c,bool wait=true,colonies::Aperture view=colonies::workerFrame,
+                      std::shared_ptr<Exposure> owner={})
+#ifdef PART_YARD
+    :camera(c),frame(owner?owner->frame:meridianAxes(stationOffset(c))),
         f(point(c.forward)),u(point(c.up)),r(point(c.right)),nx((c.w+cw-1)/cw),zoom(.5*c.h/c.tanHalf){
         aperture=view.cover(c.w,c.h);
         bins.resize((c.h+ch-1)/ch);
@@ -302,6 +305,9 @@ struct Exposure {
         illuminate();
         if(wait)complete();
     }
+#else
+    ;
+#endif
     void illuminate(){
         Hands::make(lighting,[&](){prepareLight();});
     }
@@ -657,7 +663,9 @@ struct Exposure {
                camera.nearEye[0]==c.nearEye[0]&&camera.nearEye[1]==c.nearEye[1]&&camera.nearEye[2]==c.nearEye[2];
     }
     bool matches(const Camera& c)const{return observer==::ephemeris::body()&&aperture.contains(colonies::workerFrame.cover(c.w,c.h))&&sameView(camera,c);}
-    static std::shared_ptr<const Exposure> get(const Camera& c){
+    IN_YARD static std::shared_ptr<const Exposure> get(const Camera& c)
+#ifdef PART_YARD
+    {
         if(c.w<32||c.h<24||c.w>4096||c.h>8192||c.tanHalf<=0||!potential(c))return {};
         // Only the camera key is published under the shared lock. Four
         // pilots can generate their hulls simultaneously. All workers on
@@ -712,6 +720,9 @@ struct Exposure {
         recent=q;
         return q;
     }
+#else
+    ;
+#endif
     F visibility(V hit,V n,F footprint)const{
         const auto& shared=inbound.local.side?inbound.local:occult;
         if(nearby.side){
@@ -722,7 +733,9 @@ struct Exposure {
         if(shared.side)return shared.visibility(hit,n,footprint);
         return fine.visibility(hit,n,broad.visibility(hit,n));
     }
-    __attribute__((noinline)) void draw(int x,int y,V d,F width,V& color,F& depth)const{
+    IN_YARD void draw(int x,int y,V d,F width,V& color,F& depth)const
+#ifdef PART_YARD
+    {
         auto group=list(x,y);
         if(group.empty())return;
         Surface s(depth*1.e6f);
@@ -742,5 +755,8 @@ struct Exposure {
         color=sel(hit,lit,color);
         depth=sel(hit,t*1.e-6f,depth);
     }
+#else
+    ;
+#endif
 };
 }

@@ -1,0 +1,17 @@
+// Light that the land returns to its plants.
+#define PART_LIGHT
+#include "terrain.hpp"
+#include "ship.hpp"
+#include "station.hpp"
+#include "civ-old.hpp"
+#include "habitat-drydock.hpp"
+#include "aurelia.hpp"
+#include "catalogue.hpp"
+#include "spacetime.hpp"
+#include "orbit-map.hpp"
+#include "iris.hpp"
+#include "ring-path.hpp"
+#include "bounds.hpp"
+#include "garden.hpp"
+#include "arbor-solve.hpp"
+#include "neighbour-light.hpp"

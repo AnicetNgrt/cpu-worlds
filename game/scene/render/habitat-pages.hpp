@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "retirement.hpp"
 #include "habitat-lots.hpp"
 #include "metro-live.hpp"
@@ -116,8 +117,10 @@ struct Page {
             world.parts.clear();world.parts.swap(staging);
         }
     }
-    explicit Page(const Parcel& lot,unsigned detail,const metro::Board::Group* traffic=nullptr,
-                  std::shared_ptr<const Page> building={}):level(detail),structure(std::move(building)){
+    IN_STREET explicit Page(const Parcel& lot,unsigned detail,const metro::Board::Group* traffic=nullptr,
+                  std::shared_ptr<const Page> building={})
+#ifdef PART_STREET
+    :level(detail),structure(std::move(building)){
         Parcel shape=lot;
         bool tagged=detail>=5;
         if(tagged)detail-=5;
@@ -177,6 +180,9 @@ struct Page {
             world.parts.clear();world.parts.swap(staging);
         }
     }
+#else
+    ;
+#endif
     std::vector<Lanterns::Lamp> standards;
     size_t bytes()const{
         return sizeof(*this)+alignment.bytes()+mesh.leaves.capacity()*sizeof(Primitive)+mesh.nodes.capacity()*sizeof(Tree::Node)

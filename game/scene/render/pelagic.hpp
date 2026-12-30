@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included inside peri after the spectral gas operators. Pressure, cloud
 // albedo, heat and diffuse light live on the same rotating 3D grid used by
 // the simulator. The pilot can clip its support but cannot move a layer.
@@ -928,7 +929,9 @@ struct Medium {
         auto site=nimbus::uv(pos+offset*.026f);
         return {advection.a,advection.b,macro,meso,site.u,site.v,shearPhase(height)};
     }
-    template<bool anchored=false,bool extinction=false> inline Parcel parcel(V pos,F height,F width,F segment,const Motion& motion,const Guide* g=nullptr)const{
+    template<bool anchored=false,bool extinction=false> Parcel parcel(V pos,F height,F width,F segment,const Motion& motion,const Guide* g=nullptr)const
+#ifdef PART_AIR
+    {
         // An exhausted lane is held on the pressure shell, with
         // segment length zero. It contributes no scattering or depth.
         const auto exposed=segment>0.f;
@@ -1442,6 +1445,9 @@ struct Medium {
         F bounce=mix(skyLight,.142f,.81f*polar);
         return {sigma,light,bounce,cover,billow};
     }
+#else
+    ;
+#endif
     struct Lamps {V companion;F whitePower,orangePower,phase,secondary;unsigned worlds=~0u;};
     inline Lamps incident(V d) const{
         const F mu=hi(-1,lo(1,dot(d,light)));
@@ -2262,8 +2268,10 @@ struct Medium {
         return !any(active&(hi(hi(dot(a,light),dot(b,light)),hi(dot(a,lamp.companion),dot(b,lamp.companion)))>limit));
     }
     template<bool direct=false,bool separate=false,bool terminal=false,bool focus=false>
-    inline void column(V d,F begin,F end,F pixel,V& radiance,F& background,F& range,Flux* record=nullptr,
-            F cutoff=.00012f,F pairedWeight=0.f,F pupilNormal=1.f,int interval=0,F aperture=F(0))const{
+    void column(V d,F begin,F end,F pixel,V& radiance,F& background,F& range,Flux* record=nullptr,
+            F cutoff=.00012f,F pairedWeight=0.f,F pupilNormal=1.f,int interval=0,F aperture=F(0))const
+#ifdef PART_AIR
+    {
         static_assert(!focus||(!direct&&!separate&&!terminal));
         if(!any(end>begin)){
             if(record)for(int j=0;j<=cells;j++)record[j]=Flux{V(0),F(1),F(0)};
@@ -2720,6 +2728,9 @@ struct Medium {
         background=background*remaining;
         range=moment+range*remaining;
     }
+#else
+    ;
+#endif
 };
 // Near a receiving surface, cache high-resolution directional
 // transport. Beyond that support, integrate the actual beam's projected
@@ -2750,7 +2761,9 @@ inline Eclipse::Footprint Eclipse::surface(V pos,F h,F cone)const{
     }
     return {far,projected};
 }
-inline F Eclipse::ground(V pos,F h,F baseline,F cone,Footprint footprint)const{
+#ifdef PART_AIR
+IN_AIR F Eclipse::ground(V pos,F h,F baseline,F cone,Footprint footprint)const
+{
     if(!(supportWeight>0))return baseline;
     F far=footprint.direct,projected=footprint.projected;
     F fine=baseline;
@@ -2798,6 +2811,7 @@ inline F Eclipse::ground(V pos,F h,F baseline,F cone,Footprint footprint)const{
     F broad=mix(baseline,visibility,smooth(-.04f,.084f,u*(1.f/radius)));
     return sel(active,sel(far<1.f,mix(fine,broad,far),broad),baseline);
 }
+#endif
 inline void Eclipse::Atlas::build(V beam,float radius,int requested,int previous){
     const float pitch=support[key.level];
     const int countZ=taps(key.level);
@@ -3884,8 +3898,10 @@ struct Beam {
         }
     };
     Kept<ShortPath> near;
-    inline void resolve(const Medium& air,const Camera& c,int x,int y,V d,F pixel,
-        F start,F finish,F center,F lower,F chord,F impact,F depth,V& clouds,F& clear,F& range){
+    IN_AIR void resolve(const Medium& air,const Camera& c,int x,int y,V d,F pixel,
+        F start,F finish,F center,F lower,F chord,F impact,F depth,V& clouds,F& clear,F& range)
+#ifdef PART_AIR
+    {
         if(c.nearBody==0&&air.volume.fresh&&c.w<=4096){
             F amount=mask(smooth(ShortPath::last,ShortPath::last*0.800000f,depth),
                     (finish>start)&(start<F(.0000001f)));
@@ -3903,9 +3919,14 @@ struct Beam {
         }
         transport(air,c,x,y,d,pixel,start,finish,center,lower,chord,impact,depth,clouds,clear,range);
     }
+#else
+    ;
+#endif
 
-    inline void transport(const Medium& air,const Camera& c,int x,int y,V d,F pixel,
-        F start,F finish,F center,F lower,F chord,F impact,F depth,V& clouds,F& clear,F& range){
+    IN_AIR void transport(const Medium& air,const Camera& c,int x,int y,V d,F pixel,
+        F start,F finish,F center,F lower,F chord,F impact,F depth,V& clouds,F& clear,F& range)
+#ifdef PART_AIR
+    {
         const Radial ray(air.R,air.eyeHeight,center);
         F end=sel((lower>0)&(center>0),ray.enter(Medium::shell[0],lower),ray.exit(Medium::shell[Medium::cells],chord));
         F clearance=depth-end;
@@ -3991,6 +4012,9 @@ struct Beam {
         clear=composite(clear,t.clear);
         range=composite(range,t.moment);
     }
+#else
+    ;
+#endif
 };
 
 

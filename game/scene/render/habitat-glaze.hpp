@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-crew.hpp"
 #include "habitat-portrait.hpp"
 #include "habitat-emitters.hpp"
@@ -113,7 +114,9 @@ struct Glaze {
         return mix(fine,thickness/step,smooth(.25f*step,.94f*step,size));
     }
     static F dice(F a,F b){return yard::Finish::dice(a,b);}
-    V shade(const colonies::Surface& s,V d,F footprint,F visibility,bool incident=false,const yard::paths::Contact* bounce=nullptr){
+    IN_GLAZE V shade(const colonies::Surface& s,V d,F footprint,F visibility,bool incident=false,const yard::paths::Contact* bounce=nullptr)
+#ifdef PART_GLAZE
+    {
         V p=s.coordinates,half=s.extents,n=unitOrZero(s.n);
         F code=hi(0,s.skin-1),id=floorF(code*(1.f/64.f)),skin=code-id*64;
         // The world normal faces the viewer on either side of the glass.
@@ -897,5 +900,8 @@ struct Glaze {
         V air=mix(V(.561f,.368f,.327f),V(.347f,.411f,.541f),smooth(-.14f,.23f,d.y));
         return mix(lit+emit,air,mist);
     }
+#else
+    ;
+#endif
 };
 }

@@ -14,7 +14,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **Repaired on main:** trees read a height that was never set and stood differently on every VM (`3567306`): all 101 views are now the same with 16 threads and with 1. Carved town repeats too (`a03b9f5`). Moon capital and Ocean capital from high up 1.3 to 1.4 times cheaper (`b611c13`).
 **Cost of one 1920 x 1080 picture,** one VM with 16 cores, all 101 views, main at `11314d9`, CPU-seconds: worst 64 (Gorge city by day), then Moon capital 60, Ark 57, Rock island 52, Wheel city 52, Cave foundry 50; middle 15; cheapest 2. The goal is 6 everywhere, then 4, then 2.
 **Stopped, with nothing on main:** a quarter of the points drawn (space 1.57 to 1.69, but stripes and flicker; nature and towns under 1.5). Ground kept in patches (branch `t3/engine-ground-shores-and-water-surface`, for Planets), plants (at most 1.14 times), triangles for towns, smaller tile shapes and huge memory pages (1 to 5%).
-**Not on main yet:** the scene compiled in 23 parts side by side, 115 s in place of 441 s on the same VM. The same bytes as main in 18 of 18 views so far, the rest is being drawn.
+**The scene compiles in 23 parts** side by side: after a change in the scene a full build takes 118 to 159 s on 16 cores, before 328 to 372 s. From an empty folder it is not faster, the towns fill all processors. All 101 views have the same bytes as before.
 
 ## Planets
 

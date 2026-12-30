@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included after erosion.hpp. Dry land of Pelagos shows its beds in its shape. Where a hard bed comes to the surface the slope stands steep, a soft one lies flatter: stepped valley walls, benches, tablelands.
 // WHERE: dry climate that is not frozen (biome-suitability.hpp: dryness, mean temperature of the year at that height) and land that is steep in the large (the slope of the bands from 94 km to 1.7 km, as for the gullies). Plains stay plains. No list, no coordinates. HOW: height is moved along the beds, never below what was there, before the rivers cut in; so every river, side valley and lone hill gets its steps from the land it already has.
 // The land runs on unchanged round everything built (erosion::Origin::free) and at lakes and the sea. One function for ray, foot, root and shadow.
@@ -14,7 +15,9 @@ constexpr int N=1024;constexpr float PERIOD=2048.f;      // the table of canyon-
 // rubble: share 0..1 of the slope under a wall that is fallen rock
 struct Table {
     alignas(64) float rise[N+1],rate[N+1],rubble[N+1];
-    Table(){
+    IN_FRAME Table()
+#ifdef PART_FRAME
+    {
         // The thick beds of canyon-beds.hpp are no single blocks: thin hard ledges run through the soft ones, soft seams through the hard ones, at uneven distances.
         using namespace canyonbeds;struct Part {double thick;bool hard;};std::vector<Part> list;uint32_t seed=0x2f6b1d35u;const auto draw=[&]{seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;return (seed>>8)/16777216.;};
         for(auto& b:TABLE){const bool hard=b.hard>.55f;double left=b.thick;while(left>0){
@@ -30,6 +33,9 @@ struct Table {
         for(int i=0;i<=N;i++)rise[i]=float(raw[i%N]-low);rubble[N]=rubble[0];
         for(int i=0;i<=N;i++)rate[i]=float((raw[(i+1)%N]-raw[i%N])*N/all);
     }
+#else
+    ;
+#endif
 };
 inline const Table& table(){static const Table t;return t;}
 inline F read(const float* p,F x){const F i=floorF(x),t=x-i;const I k=toI(lo(F(float(N-1)),hi(F(0.f),i)));
@@ -57,12 +63,17 @@ constexpr double DIP[3]={.0121,.0083,-.0073};      // beds lie almost level: 1.6
 struct Climate {
     static constexpr int C=1024,ROW=C+1;static constexpr float LAPSE=.00553f;std::vector<float> dry,sea;
     static double ease1(double a){const double t=std::min(1.,std::max(0.,(a-double(where().dry0))/double(where().dry1-where().dry0)));return t*t*(3-2*t);}
-    Climate():dry(size_t(ROW)*ROW),sea(size_t(ROW)*ROW){
+    IN_FRAME Climate()
+#ifdef PART_FRAME
+    :dry(size_t(ROW)*ROW),sea(size_t(ROW)*ROW){
         for(int j=0;j<ROW;j++)for(int i=0;i<ROW;i++){
             double x=2.*i/C-1,y=2.*j/C-1;const double z=1-std::abs(x)-std::abs(y),f=std::max(0.,-z);x+=x<0?f:-f;y+=y<0?f:-f;
             const double l=1/std::sqrt(x*x+y*y+z*z);const auto a=biome::suitability(x*l,y*l,z*l,1000.);dry[size_t(j)*ROW+i]=float(ease1(a.arid));sea[size_t(j)*ROW+i]=float(a.annualC+double(LAPSE)*1000.);
         }
     }
+#else
+    ;
+#endif
     void at(V n,F& dry_,F& sea_)const{
         const F s=F(1.f)/(absF(n.x)+absF(n.y)+absF(n.z)),z=n.z*s,f=hi(F(0.f),F(0.f)-z);F x=n.x*s,y=n.y*s;x=x+sel(x<0.f,f,F(0.f)-f);y=y+sel(y<0.f,f,F(0.f)-f);
         const F u=(x+1.f)*(.5f*C),v=(y+1.f)*(.5f*C),i=lo(F(float(C-1)),hi(F(0.f),floorF(u))),j=lo(F(float(C-1)),hi(F(0.f),floorF(v))),a=u-i,b=v-j;const I k=toI(j*float(ROW)+i);

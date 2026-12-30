@@ -16,7 +16,9 @@ struct CivBeds {
     // What the planet offers here: the same calls seedbed() makes. The bed adds water and soil, never a plant from elsewhere.
     struct Climate {
         Vec up;float dry,life,wet;uint32_t pigment=0;Pasture pasture{};
-        Climate(const civ::Bed& b){
+        IN_PLANTING Climate(const civ::Bed& b)
+#ifdef PART_PLANTING
+        {
             const civ::D3 n=civ::unit(b.middle);
             Frame site;site.init(0,n.x,n.y,n.z);
             const bool regional=cover::active.heath();
@@ -27,6 +29,9 @@ struct CivBeds {
             if(regional)pigment=heath::pack(guilds,biosphere::latitude(up));
             pasture=Pasture::sample(guilds);
         }
+#else
+        ;
+#endif
     };
     struct Seed {Root site;civ::D3 at;Dice dice;uint32_t code;float most=1e9f;Vec lean{0,0,0};uint32_t kin=0;float low=1e9f;};      // most, lean: see settle(); low: height of a low broad plant, most is then its width
     // How a small plant fits between the walls around it: it leans away from what stands beside it and grows no larger than the free
@@ -597,7 +602,9 @@ void civAlone(const Camera& c,const Frame& frame){
     civBeds(c,frame);civVines(c,frame);
 }
 // The small plants of all beds in sight, after meadow(): in the ground shards, split among them, in the engine's order of layers.
-void civBeds(const Camera& c,const Frame& frame){
+IN_PLANTING void civBeds(const Camera& c,const Frame& frame)
+#ifdef PART_PLANTING
+{
     const auto& g=civ::growth();
     const bool native=CivBeds::native();
     // Absence of the sea floor says nothing about a planted deck.
@@ -661,6 +668,9 @@ void civBeds(const Camera& c,const Frame& frame){
     }
     stress=before;lensed=1.f;bedStretch=1.f;cramped=lowly=1e9f;leaning={0,0,0};kinship=0;
 }
+#else
+;
+#endif
 // Lets leaves shade what people built. Call right before garden->draw, when buildings are already in color and depth.
 //   built = 1 where the visible surface is ours, key/warm = share (0..1 per colour) of its LINEAR light that comes straight
 //   from the white and the amber sun, as seedbed-light.hpp fills it for the soil. Lamps and sky stay out of both.

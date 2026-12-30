@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included after erosion.hpp. PERI_CRATERS=1: impacts of every size on a
 // body without air. Few large ones, many small ones, old ones worn flat,
 // young ones deep with a raised rim. Fixed to the planet; one smaller than
@@ -154,7 +155,9 @@ PERI_IMPACT_INLINE void grouped(Hit& o,F seen,const V& n,float m,F x,F y,F z,I k
     }
     spread(o,seen,n,m,x,y,z,keys);
 }
-inline __attribute__((noinline)) Hit evaluate(const double* xyz,const V& p,const V& n,F footprint){
+IN_FRAME Hit evaluate(const double* xyz,const V& p,const V& n,F footprint)
+#ifdef PART_FRAME
+{
     static thread_local Grid grid{};
     if(!grid.valid||grid.eye[0]!=xyz[0]||grid.eye[1]!=xyz[1]||grid.eye[2]!=xyz[2])grid.setup(xyz);
     Hit o;
@@ -190,6 +193,9 @@ inline __attribute__((noinline)) Hit evaluate(const double* xyz,const V& p,const
     }
     return o;
 }
+#else
+;
+#endif
 #undef PERI_IMPACT_INLINE
 } // namespace impact99
 inline Hit field(const double* xyz,V p,V n,F footprint){return impact99::evaluate(xyz,p,n,footprint);}

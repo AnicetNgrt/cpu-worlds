@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-craft.hpp"
 #include "habitat-material.hpp"
 #include "habitat-signs.hpp"
@@ -541,7 +542,9 @@ struct City:Waterfront {
     yard::paths::Tree mesh;
     Causeway avenue;
     colonies::sight::Index visible;
-    explicit City(bool coast=false,int world=1){
+    IN_TOWN explicit City(bool coast=false,int world=1)
+#ifdef PART_TOWN
+    {
         if(world==2){
             frontier::Ravel kit;
             kit.build();
@@ -584,6 +587,9 @@ struct City:Waterfront {
         else broad.build(parts,{0,0,-521},3072,.435);
         for(unsigned j=0;j<broad.rows.size();j++)broad.batch(parts,j);
     }
+#else
+    ;
+#endif
     static const City& get(bool coast=false,int world=1){
         if(world==2){static const City c(false,2);return c;}
         if(coast){static const City h(true,0);return h;}

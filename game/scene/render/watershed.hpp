@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included by fields.hpp in namespace peri::geo.
 // A tile carries the same solution whether built alone or beside a neighbour.
 // Nodes live on the solid sphere, not in the view. Grid distances and all
@@ -18,7 +19,9 @@ inline double random01(uint32_t t){
 // Drainage routing uses the nine resolved bands. The final receiving
 // section must instead see the physical bank, including the reservoir
 // sill and its full relief, before it can accept a tributary.
-template<bool receiver> inline double datum(double x,double y,double z){
+template<bool receiver> double datum(double x,double y,double z)
+#ifdef PART_FRAME
+{
     double scale=R/std::sqrt(x*x+y*y+z*z);
     x*=scale;y*=scale;z*=scale;
     double h=7590.,warp=0.,plate=0.,ridge=0.,summit=0.,apron=0.,weathering=0.;
@@ -65,6 +68,9 @@ template<bool receiver> inline double datum(double x,double y,double z){
     }
     return std::floor(h*256.+.5)/256.;
 }
+#else
+;
+#endif
 inline double elevation(double x,double y,double z){return datum<false>(x,y,z);}
 // The prepass samples four points per transect. Keep the 64-bit
 // lattice recurrence and quantise only the final height, like the pilot.
@@ -316,8 +322,10 @@ struct Cargo{double q=0.,load=0.;};
 // bedrock reach before compressing the persistent controls for ray use.
 // Index 0 is distributed bottom drag, 1 is the count of control points.
 // Each control retains its normalized position, run, drop and free fraction.
-inline std::array<double,18> controls(uint32_t key,double head,double length,double width,
-      double dock,double leave,double critical,const std::array<double,6>& rock,double load,double level,bool wetted){
+IN_FRAME std::array<double,18> controls(uint32_t key,double head,double length,double width,
+      double dock,double leave,double critical,const std::array<double,6>& rock,double load,double level,bool wetted)
+#ifdef PART_FRAME
+{
     constexpr int n=15;
     std::array<double,18> result{};
     if(head<=.00001){result[0]=head;return result;}
@@ -488,6 +496,9 @@ inline std::array<double,18> controls(uint32_t key,double head,double length,dou
     }
     return result;
 }
+#else
+;
+#endif
 #include "plunge.hpp"
 struct Rim {
     static constexpr int n=19;
@@ -768,7 +779,9 @@ struct Rim {
             if(last-j<-throat[j]||(last-j==-throat[j]&&j<16))throat[j]=float(last-j);
         }
     }
-    void lowerLip()const{
+    IN_FRAME void lowerLip()const
+#ifdef PART_FRAME
+    {
         float* shift=this->shift+wing;
         float* run=this->run+wing;
         float* ridge=this->ridge+wing;
@@ -1006,6 +1019,9 @@ struct Rim {
             }
         }
     }
+#else
+    ;
+#endif
 };
 struct Rapid {
     float start,inv,drop,roll,speed,adjust,work;
@@ -1060,7 +1076,9 @@ struct Arc {
         auto& state=*section;
         if(!state.ready.load(std::memory_order_acquire))commit(state);
     }
-    __attribute__((noinline)) void commit(Section& state)const{
+    IN_FRAME void commit(Section& state)const
+#ifdef PART_FRAME
+    {
         std::call_once(state.gate,[&]{
             state.path=Profile{};
             incise(state.from,state.to);
@@ -1068,6 +1086,9 @@ struct Arc {
             state.ready.store(true,std::memory_order_release);
         });
     }
+#else
+    ;
+#endif
     void incise(double from,double to)const{
         auto& path=section->path;
         if(flow+std::min(df,0.f)<29.f){
@@ -1994,7 +2015,9 @@ struct Tile {
 };
 // Each tile depends on a finite set of upstream nodes. Keep immutable
 // pages. The local hot reference avoids any mutex in the usual ray loop.
-inline const Tile& fetch(Key key){
+IN_FRAME const Tile& fetch(Key key)
+#ifdef PART_FRAME
+{
     // Within a 5 x 5 flight window, i+5*j is injective modulo 32.
     // Sixteen such windows can occupy these same 512 slots even as
     // they collect along a cube edge. Tags only reject candidates.
@@ -2038,6 +2061,9 @@ inline const Tile& fetch(Key key){
     p=std::move(ready);
     return *p;
 }
+#else
+;
+#endif
 struct Chart{
     int face=0,i=0,j=0;
     float x=0,y=0;

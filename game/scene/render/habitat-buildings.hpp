@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-parcel.hpp"
 #include "habitat-signs.hpp"
 #include <algorithm>
@@ -800,7 +801,9 @@ struct Builder {
         }
     }
     bool distinct(double base,double top);
-    void construct(bool ground=true){
+    IN_TOWN void construct(bool ground=true)
+#ifdef PART_TOWN
+    {
         if(std::min({w,d,h})<.12||!std::isfinite(w+d+h+lot.yaw+lot.occupancy))return;
         int prior=out.identity;
         out.identity=int(serial);
@@ -830,6 +833,9 @@ struct Builder {
         for(size_t i=first;i<out.parts.size();i++)if((out.parts[i].skin&63)!=letter)out.parts[i].origin=mark;
         out.identity=prior;
     }
+#else
+    ;
+#endif
 };
 }
 inline void developParcel(yard::Kit& out,const Parcel& lot){

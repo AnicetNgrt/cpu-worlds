@@ -130,8 +130,10 @@ void heading(Vec p,Vec up,Vec out,Vec breeze,float span,float fade,float distanc
     }
 }
 
-void litter(Vec root,Vec up,Vec east,Vec north,Vec breeze,float zone,float fade,
-            Dice dice,int layer,float distance,float marsh,float patchiness,plantHabit::Palette climate,heath::Dye<float> dye={},Pasture pasture={},Vec floor={},float cold=0.f,float room=9.f,float sward=0.f) {
+IN_GARDEN void litter(Vec root,Vec up,Vec east,Vec north,Vec breeze,float zone,float fade,
+            Dice dice,int layer,float distance,float marsh,float patchiness,plantHabit::Palette climate,heath::Dye<float> dye={},Pasture pasture={},Vec floor={},float cold=0.f,float room=9.f,float sward=0.f)
+#ifdef PART_GARDEN
+{
     constexpr float turn=2.39996323f;
     const bool tall=layer==4;
     float phase=dice()*6.283185f;
@@ -438,6 +440,9 @@ void litter(Vec root,Vec up,Vec east,Vec north,Vec breeze,float zone,float fade,
         curvedPatch(m,q,side,r,.00006f,middle,top,fade,phase+i,1,.518f,.482f,joint,end,bend,0,.146f*r,profile);
     }
 }
+#else
+;
+#endif
 
 // Coarse grass and its walkable shoots share a stand of tillers. The
 // volume is an integral of those bent blades, cached without any camera,

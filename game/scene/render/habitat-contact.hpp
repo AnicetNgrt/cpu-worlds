@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-rays.hpp"
 #include <atomic>
 #include <memory>
@@ -172,8 +173,10 @@ struct NearField {
         F openness=1.f,gloss=1.f,profile=0.f;
         V direction=V(0),diffuse=V(0),sunlit=V(0);
     };
-    __attribute__((noinline)) Field query(const Scene& scene,V p,V n,V reflected,
-                                           F rough,F extent,F valid,V key,V second,V primary,V companion)const{
+    IN_GLAZE Field query(const Scene& scene,V p,V n,V reflected,
+                                           F rough,F extent,F valid,V key,V second,V primary,V companion)const
+#ifdef PART_GLAZE
+    {
         Field f;
         F sum=0.f,largest=0.f,self=0.f,aperture=0.f;
         auto used=valid>.0001f;
@@ -411,5 +414,8 @@ struct NearField {
         f.sunlit=f.sunlit*scale;
         return f;
     }
+#else
+    ;
+#endif
 };
 }

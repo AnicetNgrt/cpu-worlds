@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Inside peri::geo. Active effusive volcanism, vesicular basalt, plumes
 // of glowing clinker and cooling skins. All lengths are in metres.
 namespace igneous {
@@ -57,9 +58,11 @@ struct Ember {
 #include "thermal.hpp"
 #include "rift.hpp"
 #include "spatter.hpp"
-template<bool radiationOnly=false> inline V lava(const Frame& frame,const Intersection& hit,V d,V ng,F footprint,
+template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection& hit,V d,V ng,F footprint,
         F slope,F rough,F pigment,F veinNode,F veinWeight,F visibility,F terminator,
-        F diffuse,F direct,F light,F specular,F grain,F lamina,F h,F time,const Horizon* horizon,F* fourth=nullptr, Ember* ember=nullptr,F amberOcclusion=1.f,F skyClosure=0.f){
+        F diffuse,F direct,F light,F specular,F grain,F lamina,F h,F time,const Horizon* horizon,F* fourth=nullptr, Ember* ember=nullptr,F amberOcclusion=1.f,F skyClosure=0.f)
+#ifdef PART_ROCKS
+{
     const auto& s=hit.field;
     auto read=[&](int k,F warp=0){return mineral::read(frame,hit.dp,footprint,k,0x4d736a23u,warp);};
     V n=hit.up,k=key();
@@ -980,4 +983,7 @@ template<bool radiationOnly=false> inline V lava(const Frame& frame,const Inters
     }
     return output;
 }
+#else
+;
+#endif
 } // namespace igneous

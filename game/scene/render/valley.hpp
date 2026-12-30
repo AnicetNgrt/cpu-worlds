@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "source-work.hpp"
 #include "cloud-cells.hpp"
 #include "civ-ground.hpp"
@@ -806,7 +807,9 @@ struct Bank {
         table.offset.back()=unsigned(write);
         table.ids.resize(write);
     }
-    inline void draw(int x,int y,V d,F width,V& color,F depth,const foliage::Layers* layer=nullptr)const{
+    IN_LOFT void draw(int x,int y,V d,F width,V& color,F depth,const foliage::Layers* layer=nullptr)const
+#ifdef PART_LOFT
+    {
         int bin=(y/loft::Air::binHeight)*volume.width+x/loft::Air::binWidth;
         F end=depth,stop=depth*1.e6f,opacity=0;
         if(layer&&ephemeris::enabled()){
@@ -826,6 +829,9 @@ struct Bank {
             else volume.draw(x,y,d,width,color,end);
         }
     }
+#else
+    ;
+#endif
     // Preserve unmodified sessions. Under accelerated light, rounding
     // the anchor to a float would magnify its residual by the new rate.
     static double exposureTime(const Camera& c){
@@ -879,7 +885,9 @@ struct Bank {
         }
         volume.partition();trim();
     }
-    static std::shared_ptr<const Bank> get(const Camera& c,const Frame& f){
+    IN_LOFT static std::shared_ptr<const Bank> get(const Camera& c,const Frame& f)
+#ifdef PART_LOFT
+    {
         if(c.nearBody!=0||(!cloudcells::on()&&f.altitude>17801.+10.43*pitch[3]))return {};
         static std::mutex guard;
         static std::shared_ptr<Bank> recent[8],casts[8];
@@ -920,5 +928,8 @@ struct Bank {
         if(item->volume.parcels.empty())return {};
         return item;
     }
+#else
+    ;
+#endif
 };
 }

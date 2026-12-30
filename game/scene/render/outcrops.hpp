@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "joint.hpp"
 #include "civ-opencut.hpp"
 #include "screen-size.hpp"
@@ -704,7 +705,9 @@ struct Outcrops {
         }
     };
 
-    static std::shared_ptr<Outcrops> get(const Camera& c,const Frame* frames){
+    IN_ROCKS static std::shared_ptr<Outcrops> get(const Camera& c,const Frame* frames)
+#ifdef PART_ROCKS
+    {
         if(c.nearBody<2||c.nearBody>4)return {};
         const auto& f=frames[c.nearBody];
         if(f.clearance>46000&&!(gain(f)>1.))return {};
@@ -743,6 +746,9 @@ struct Outcrops {
         flag->contribute(*out,c,f);
         return out;
     }
+#else
+    ;
+#endif
     inline V lithic(const Frame& f,const Horizon* h,V d,V normal,V local,V axis,F near,F far,F radius,F seed,
                   F alpha,F pixel,const Tile& tile,F owner,F time,F solarLoss,F diffuseLoss,bool shared)const{
         Ray ray(f,d,pixel);
@@ -1148,7 +1154,9 @@ struct Outcrops {
         const auto& tile=bins[(y/binHeight)*stride+x/binWidth];
         return 1.f-obstruction(tile,x,y,d,pixel,depth*1.e6f,F(-1),alpha);
     }
-    inline void draw(const Frame& frame,const Horizon* h,int x,int y,V d,F pixel,V& color,F& depth,F time)const{
+    IN_ROCKS void draw(const Frame& frame,const Horizon* h,int x,int y,V d,F pixel,V& color,F& depth,F time)const
+#ifdef PART_ROCKS
+    {
         const auto& tile=bins[(y/binHeight)*stride+x/binWidth];
         if(tile.solids.empty()&&tile.shadows.empty()&&tile.local.empty())return;
         const bool shared=metropolis::worldLamps(frame.id);
@@ -1282,6 +1290,9 @@ struct Outcrops {
         V background=frame.id==4?color:shadowed(color,terrain,-1.f,transmission,kept);
         color=sum+background*transmission;
     }
+#else
+    ;
+#endif
 };
 } // namespace peri::geo::strata
 

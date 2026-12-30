@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included by fields.hpp in namespace peri::geo, after the brook solver.
 // Plants on new land. The life map was solved for the older land and holds nothing in the open sea.
 // What grows there follows from the same solution: the mean cover the solver found on all land of the
@@ -115,7 +116,9 @@ inline const bool raised=[]{
 }();
 // Rock flour in the water of one land. Ice lies where the year's mean at that height stays below freezing and enough falls; its melt runs down the
 // solved ground to the water, stains it there and settles on the way out (half of it every 6 km). 0 where no ice drains to.
-inline std::vector<float> milk(const ranges::Range& q,const std::vector<uint8_t>& dry,const std::vector<float>& tall){
+IN_FRAME std::vector<float> milk(const ranges::Range& q,const std::vector<uint8_t>& dry,const std::vector<float>& tall)
+#ifdef PART_FRAME
+{
     constexpr int M=Shelter::M;const double cell=2.*q.half/M;const size_t all=size_t(M)*M;
     std::vector<float> ice(all),out(all);std::vector<int> to(all,-1),order;std::vector<uint8_t> seen(all);
     using Step=std::pair<float,int>;std::vector<Step> heap;const auto later=[](const Step& a,const Step& b){return a.first>b.first||(a.first==b.first&&a.second>b.second);};
@@ -158,6 +161,9 @@ inline std::vector<float> milk(const ranges::Range& q,const std::vector<uint8_t>
     }
     return out;
 }
+#else
+;
+#endif
 // How open each stretch of water lies (ranges-shelter.hpp).
 inline const bool sheltered=[]{
     constexpr int M=Shelter::M;auto& lands=shelter.lands;

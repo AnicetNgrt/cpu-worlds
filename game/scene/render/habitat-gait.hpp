@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-urban.hpp"
 namespace peri::metropolis {
 using civic::Action;
@@ -119,8 +120,10 @@ struct Rig {
     double attention,voice,tilt,sip=0.;
     bool seated,tool,load,reader,repair,drink;
     Axes tablet,cup;
-    explicit Rig(const Actor& person,double t,double seatHeight=.444,
-                 const Gesture& gesture=Gesture{},bool casual=false,bool outline=false){
+    IN_CROWD explicit Rig(const Actor& person,double t,double seatHeight=.444,
+                 const Gesture& gesture=Gesture{},bool casual=false,bool outline=false)
+#ifdef PART_CROWD
+    {
         int n=seed(person.id,81),trade=seed(person.variant+person.id,19);
         root=Axes::from(metres(person.p),metres(person.forward),metres(person.up));
         scale=(1.552+.370*((n%201)/200.))/1.810;
@@ -339,5 +342,8 @@ struct Rig {
             palm[k]=wrist[k]+reach;
         }
     }
+#else
+    ;
+#endif
 };
 }

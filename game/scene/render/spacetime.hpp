@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "null-rays.hpp"
 #include "catalogue.hpp"
 #include "transport.hpp"
@@ -103,7 +104,9 @@ inline F logarithm(F z){
 struct Spectrum {
     static constexpr int bins=1024;
     float profile[bins+1],red[bins+1],green[bins+1],blue[bins+1];
-    Spectrum(){
+    IN_AIR Spectrum()
+#ifdef PART_AIR
+    {
         constexpr double tmax=4320;
         double peak=0;
         for(int i=0;i<=bins;++i){
@@ -119,6 +122,9 @@ struct Spectrum {
         }
         for(float& val:profile)val=float(tmax*std::sqrt(std::sqrt(val/peak)));
     }
+#else
+    ;
+#endif
     inline F sample(const float* p,F u)const{
         F a=bins*sat(u);I i=toI(lo(a,bins-1));
         return mix(fetch(p,i),fetch(p,addi(i,ivec(1))),a-toF(i));

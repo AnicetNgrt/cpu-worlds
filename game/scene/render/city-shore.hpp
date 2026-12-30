@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "city-route.hpp"
 #include <utility>
 
@@ -159,7 +160,9 @@ struct Belt {
     // The limit on top of a caisson is set by the *local* spherical sea.
     // Avoid a common planar slab across a 60 km field. The smaller structures
     // use their home district's grade, not the roof of a passing transit link.
-    explicit Belt(int id){
+    IN_TOWN explicit Belt(int id)
+#ifdef PART_TOWN
+    {
         auto& f=fabric(id);auto& g=plan::routes(id);
         const auto& islands=f.islands;
         Allocation sites;
@@ -262,6 +265,9 @@ struct Belt {
         }
         first.push_back(unsigned(lots.size()));
     }
+#else
+    ;
+#endif
 };
 inline const Belt& foreshore(int id){
     if(id==2){static const Belt moon(2);return moon;}

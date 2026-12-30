@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "land-irradiance.hpp"
 #include "moment-shared.hpp"
 #include "crescent.hpp"
@@ -117,7 +118,9 @@ struct GroveReturn {
         const float response=soft((total-.000001f)/.00043f);
         return std::exp2(limit*std::tanh(loss/limit)*response)-1.f;
     }
-    void build(const Camera& c,const geo::Frame& f,const Field& light,Planet receiver){
+    IN_LIGHT void build(const Camera& c,const geo::Frame& f,const Field& light,Planet receiver)
+#ifdef PART_LIGHT
+    {
         const auto& eye=c.nearEye;
         land={};stand.reset();
         land.normal=f.up;
@@ -181,6 +184,9 @@ struct GroveReturn {
         // (received/total), so the cloud loss enters exactly once.
         land.adaptation=sensitivity(pass*std::clamp(received/total,0.f,1.f),s,total);
     }
+#else
+    ;
+#endif
 };
 inline void bindLand(const Camera& c,const geo::Frame& f,GroveReturn::Planet receiver=nullptr){
     if(!landEnabled()||f.altitude>=84000.f||c.nearBody!=0||!::ephemeris::enabled())return;

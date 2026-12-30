@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-parcel.hpp"
 #include "habitat-signs.hpp"
 #include "habitat-demand.hpp"
@@ -501,7 +502,9 @@ struct Builder {
         return demand.envelope(2.*X,2.*Z);
     }
     bool newSection();
-    void construct(bool ground=true){
+    IN_TOWN void construct(bool ground=true)
+#ifdef PART_TOWN
+    {
         if(std::min({X,Z,H})<.059||!std::isfinite(X+Z+H+lot.yaw+lot.occupancy))return;
         int previous=out.identity;
         out.identity=int(65536u+(pick(0)&0xffffu));
@@ -514,6 +517,9 @@ struct Builder {
         if(ground)tenancy::frontage(out,lot,a,demand);
         out.identity=previous;
     }
+#else
+    ;
+#endif
     void mount(){
         switch(language()){
             case 0:ravine();break;

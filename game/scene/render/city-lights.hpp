@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "screen-size.hpp"
 #include "retirement.hpp"
 #include "habitat-urban.hpp"
@@ -315,7 +316,9 @@ inline std::array<double,3> cityLights(int id,double x,double y,double z,double 
     if(w.unitPower!=1.f)for(auto& channel:rgb)channel*=w.unitPower;
     return rgb;
 }
-inline V unresolved(int id,V n,F footprint,V c,V ray,F distance){
+IN_STREET V unresolved(int id,V n,F footprint,V c,V ray,F distance)
+#ifdef PART_STREET
+{
     if(id<0||id==1||id>4)return c;
     static const bool pixels=::peri::screen::by("light");if(pixels)distance=F(0);      // the ground a pixel covers decides alone
     if((conurbation::policy()&2)&&ephemeris::enabled()&&Municipal::enabled()){
@@ -343,5 +346,8 @@ inline V unresolved(int id,V n,F footprint,V c,V ray,F distance){
     const F weight=hi(smooth(limit*.58f,limit*1.1f,footprint),far);
     return sel(((light.x>0)|(cover>0))&(weight>0),daylight::root(c*c*(1-cover*weight)+light*weight),c);
 }
+#else
+;
+#endif
 inline V unresolved(int id,V n,F footprint,V c){return unresolved(id,n,footprint,c,-n,F(0));}
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "retirement.hpp"
 #include "spindle-live.hpp"
 #include "spindle-gallery.hpp"
@@ -786,7 +787,9 @@ struct View {
             if(cam.count==16)offboard->ships[15]={};
         }
     }
-    View(const Camera& c,D origin,spindle::Segment snapshot):
+    IN_LIFT View(const Camera& c,D origin,spindle::Segment snapshot)
+#ifdef PART_LIFT
+    :
         eye(origin),right(basis(vec(c.right))),up(basis(vec(c.up))),forward(basis(vec(c.forward))),
         cam(c),nx((c.w+cw-1)/cw),ny((c.h+ch-1)/ch),
         zoom(.5*c.h/c.tanHalf),clock(snapshot.time()),table(nx*ny),used(ny),film(nx*ny){
@@ -828,6 +831,9 @@ struct View {
         cabinClear=isolated();
         spatial.build();
     }
+#else
+    ;
+#endif
     void cover(uint64_t* out,int y)const{
         for(int i=0;i<4;i++)out[i]|=used[y/ch][i];
     }
@@ -842,7 +848,9 @@ struct View {
            cam.w==c.w&&cam.h==c.h&&cam.tanHalf==c.tanHalf&&eye.x==at.x&&eye.y==at.y&&eye.z==at.z
            &&eq(c.forward,cam.forward)&&eq(c.right,cam.right)&&eq(c.up,cam.up);
     }
-    static std::shared_ptr<const View> get(const Camera& c){
+    IN_LIFT static std::shared_ptr<const View> get(const Camera& c)
+#ifdef PART_LIFT
+    {
         if(!spindle::history.samples||!lift::projects(c))return {};
         const auto s=spindle::sample(c.preciseTime());
         if(!s)return {};
@@ -868,6 +876,9 @@ struct View {
         recent=v;
         return v->empty()?nullptr:v;
     }
+#else
+    ;
+#endif
     bool empty()const{return !offboard&&!truss.count&&tubes.empty()&&!film.active&&rooms.empty()&&docks.empty();}
     inline void wires(int x,int y,V dir,F width,V& color,F& depth)const{
         int tile=(y/ch)*nx+x/cw;
@@ -1095,7 +1106,9 @@ struct View {
         if(lens.accepts(x,y))lens.primary(x,y,hit,d);
         else rooms[occupied].trip->cabin.first(*rooms[occupied].trip,hit,eyeLocal,d);
     }
-    bool enclosed(V dir,F width,V& color,Gallery::Hit& hit,int x=-1,int y=-1)const{
+    IN_LIFT bool enclosed(V dir,F width,V& color,Gallery::Hit& hit,int x=-1,int y=-1)const
+#ifdef PART_LIFT
+    {
         if(occupied<0)return false;
         const auto& room=rooms[occupied];
         const auto& gallery=room.trip->cabin;
@@ -1111,7 +1124,12 @@ struct View {
                            visibility(a,height),height,false));
         return true;
     }
-    inline void draw(int x,int y,V dir,F width,V& color,F& depth,const Gallery::Hit* prior=nullptr)const{
+#else
+    ;
+#endif
+    IN_LIFT void draw(int x,int y,V dir,F width,V& color,F& depth,const Gallery::Hit* prior=nullptr)const
+#ifdef PART_LIFT
+    {
         auto paint=[&](const Room& room,const Gallery::Hit* shot){
             if(x/cw<room.x0||x/cw>room.x1||y/ch<room.y0||y/ch>room.y1)return;
             V k=frame(key()),a=frame(sunlight());
@@ -1151,5 +1169,8 @@ struct View {
         for(int i=0;i<int(rooms.size());++i)if(i!=occupied)paint(rooms[i],nullptr);
         if(occupied>=0)paint(rooms[occupied],prior);
     }
+#else
+    ;
+#endif
 };
 }

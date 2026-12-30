@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "fauna-survey.hpp"
 #include "fauna-screen.hpp"
 
@@ -44,7 +45,9 @@ struct Menagerie:HabitatWater {
             &&!std::memcmp(&v.up,&c.up,sizeof(Vec))
             &&!std::memcmp(&v.right,&c.right,sizeof(Vec));
     }
-    static std::shared_ptr<const Menagerie> get(const Camera& c,const geo::Frame* local){
+    IN_FAUNA static std::shared_ptr<const Menagerie> get(const Camera& c,const geo::Frame* local)
+#ifdef PART_FAUNA
+    {
         if(!enabled()||c.nearBody<0||c.nearBody>4||c.w<1||c.h<1||!(c.tanHalf>0.))return {};
         const int id=c.nearBody;
         double clearance=0;
@@ -85,6 +88,9 @@ struct Menagerie:HabitatWater {
         if(!group->inhabited())return {};
         return group;
     }
+#else
+    ;
+#endif
     __attribute__((noinline)) V aerostat(const Surface& skin,const Aurelia& air,V p,V view,F maskSun,F maskAmber)const{
         V q=air.o+p*1.e-6f;
         F radius=len(q),h=radius-16.f;
@@ -156,9 +162,11 @@ struct Menagerie:HabitatWater {
         }
         return clear;
     }
-    __attribute__((noinline)) V illuminate(const geo::Frame* frames,const geo::Horizon* horizon,
+    IN_FAUNA V illuminate(const geo::Frame* frames,const geo::Horizon* horizon,
                     const Aurelia& giant,const pelagic::Eclipse& eclipse,bool garden,
-                    const Bin& bin,const Hit& hit,V d,F pixel)const{
+                    const Bin& bin,const Hit& hit,V d,F pixel)const
+#ifdef PART_FAUNA
+    {
         auto body=camera.nearBody;
         V view=-d;
         F metres=sel(hit.alpha>0.f,hit.t,F(.09f));
@@ -274,6 +282,9 @@ struct Menagerie:HabitatWater {
         }
         return mains+diffuse+dome.environment*(.024f*skin.gloss)+lampsOn();
     }
+#else
+    ;
+#endif
     // On dry planets keep sky and stellar apertures separate from
     // local emissions, ground bounce and artificial light.
     void occlude(int x,int y,V d,F pixel,F distance,F alpha,geo::littoral::LightAperture& path,
@@ -366,9 +377,11 @@ struct Menagerie:HabitatWater {
             path.visible.sky=sel(upper,path.visible.sky,base.sky);
         }
     }
-    __attribute__((noinline)) void packetDraw(const geo::Frame* frames,const geo::Horizon* horizon,
+    IN_FAUNA void packetDraw(const geo::Frame* frames,const geo::Horizon* horizon,
             const Aurelia& giant,const pelagic::Eclipse& eclipse,bool garden,const Bin& bin,
-            int x,int y,V d,F pixel,V& color,F& depth,F& illuminated,foliage::Layers& leaf)const{
+            int x,int y,V d,F pixel,V& color,F& depth,F& illuminated,foliage::Layers& leaf)const
+#ifdef PART_FAUNA
+    {
         int id=camera.nearBody;
         if(bin.casts&&id==0&&garden)intercept(bin,x,y,d,pixel,depth,color);
         auto receive=[&](const Hit& hit,bool solid){
@@ -401,6 +414,9 @@ struct Menagerie:HabitatWater {
             if(mist(bin,x,y,d,pixel,lo(limit,depth),spray))receive(spray,false);
         }
     }
+#else
+    ;
+#endif
     inline void draw(const geo::Frame* frames,const geo::Horizon* horizon,
             const Aurelia& giant,const pelagic::Eclipse& eclipse,bool garden,
             int x,int y,V d,F pixel,V& color,F& depth,F& illuminated,foliage::Layers& leaf)const{

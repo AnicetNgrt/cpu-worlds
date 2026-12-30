@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "retirement.hpp"
 #include "city-yard.hpp"
 #include "metro-circulator.hpp"
@@ -372,7 +373,9 @@ struct Unit {
         std::call_once(pose->ready,[&]{build();pose->parts.swap(local.parts);});
         return pose->parts;
     }
-    void draw(Kit& out,Pt origin,unsigned level,int body)const{
+    IN_TOWN void draw(Kit& out,Pt origin,unsigned level,int body)const
+#ifdef PART_TOWN
+    {
         int previous=out.identity;
         out.identity=int((id&32767)+1);
         auto frame=Axes{p-origin}.yaw(yaw).roll(grade);
@@ -437,6 +440,9 @@ struct Unit {
             if(!Carriage::lamp(out.parts[n].origin))out.parts[n].origin=float(marker);
         out.identity=previous;
     }
+#else
+    ;
+#endif
 };
 struct Board {
     using Group=std::vector<Unit>;

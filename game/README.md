@@ -7,7 +7,7 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 | [`page/`](page/) | What the browser loads: 13 files. `flight.js` steers, `tiles.js` shows the picture, `zoom.js` and `loadmap.js` are panels |
 | [`server/`](server/) | The gateway, `main.mjs`. It holds the players, moves them, gives work to the workers and sends pictures to the page |
 | [`worker/`](worker/) | The program on every drawing VM, `server/main.cpp`. It takes jobs, calls the renderer and encodes video |
-| [`scene/`](scene/) | The renderer: `render/scene.cpp` and about 680 headers. Land, sea, air, clouds, plants, rock, light |
+| [`scene/`](scene/) | The renderer: `render/scene.cpp` and about 680 headers. Land, sea, air, clouds, plants, rock, light. Compiled in 23 parts side by side: [`parts/`](scene/parts/), explained in [`parts.hpp`](scene/render/parts.hpp) |
 | [`core/`](core/) | The part of the renderer written in Rattle: terrain heights, surfaces, haze, water. `entry.h` is its door |
 | [`places/`](places/) | Towns and ships, each compiled on its own. [`places.json`](places/places.json) lists them |
 | [`cable/`](cable/), [`traffic/`](traffic/) | The ring and its cars, and the traffic between towns |
@@ -25,7 +25,7 @@ game/build.py               # everything, into ~/cpuw-build: worker, draw, join,
 game/build.py scene gorge   # only these, to try a change
 ```
 
-Unchanged parts are reused: a change in one place takes about 2 minutes, in the scene 7, and the link 4 seconds. The same source gives the same program, byte for byte.
+Unchanged parts are reused: a change in one place takes about 2 minutes, in the scene up to 3 (only the parts that the change reaches), and the link 4 seconds. The same source gives the same program, byte for byte.
 The core only needs its compiler when `core/` changes. Until then the builder VM has it ready.
 
 ## Look at it

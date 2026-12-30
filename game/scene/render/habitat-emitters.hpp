@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <cstring>
 #include "habitat-crew.hpp"
 #include "habitat-rays.hpp"
@@ -636,9 +637,11 @@ struct Lanterns {
 
     // The projected silhouette operates on the whole aperture. Keep
     // explicit 4x4 / 8x8 rays for validation.
-    __attribute__((noinline)) F aperture(const yard::paths::Scene& scene,V p,
+    IN_GLAZE F aperture(const yard::paths::Scene& scene,V p,
             const Lamp& source,V offset,V axis,V normal,V center,F distance,F active,
-            unsigned index=~0u,bool paged=false)const{
+            unsigned index=~0u,bool paged=false)const
+#ifdef PART_GLAZE
+    {
         auto alive=active>.5f;
         auto central=[&]{return mask(1.f,shadowOf(scene,p,center,mask(distance-.002f,alive),hint(source))>0);};
         float a=source.half,b=source.breadth;
@@ -809,6 +812,9 @@ struct Lanterns {
         }
         return visible/hi(1.e-11f,weights);
     }
+#else
+    ;
+#endif
     struct RoadSight {
         const Lanterns* area;
         F operator()(const yard::paths::Scene& scene,V p,V ray,F distance,const Causeway::Lamp& l,

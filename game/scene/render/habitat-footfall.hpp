@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "metro-live.hpp"
 #include <atomic>
 #if __has_include("habitat-terraces.hpp")
@@ -302,7 +303,9 @@ struct Berths {
             table.capacity()*sizeof(Begin)+people.capacity()*sizeof(uint16_t)+roads*sizeof(std::atomic<uint16_t>);
     }
     explicit Berths(int world):body(world){}
-    template<class City> bool train(const City& city){
+    template<class City> bool train(const City& city)
+#ifdef PART_STREET
+    {
         size_t n=city.lots.size();
         if(n>2000000||!n)return false;
         // A previous live roster gives only a capacity hint. It can
@@ -377,6 +380,9 @@ struct Berths {
         }
         return true;
     }
+#else
+    ;
+#endif
     template<class Visit,class Employee> void play(U id,Visit visit,Employee employee)const{
         auto span=table[id];auto end=table[id+1].event;
         for(U j=span.event;j<end;++j){

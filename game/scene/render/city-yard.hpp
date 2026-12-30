@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "metro.hpp"
 #include "metro-transfer.hpp"
 #include "city-shore.hpp"
@@ -65,7 +66,9 @@ struct QuayAddress {
         }
     }
 };
-inline std::vector<Parcel> lots(int id){
+IN_TOWN std::vector<Parcel> lots(int id)
+#ifdef PART_TOWN
+{
     auto& p=fabric(id);auto& network=plan::routes(id);
     if(id&&network.spans.size()!=std::size(plan::crossings))throw std::runtime_error("Invalid crossing count");
     std::vector<Parcel> result;result.reserve(p.lots.size()+p.decks.size()+p.streets.size()+3*network.spans.size()+128);
@@ -108,6 +111,9 @@ inline std::vector<Parcel> lots(int id){
     piazza::append(id,result);
     return result;
 }
+#else
+;
+#endif
 struct Construction {
     const Parcel& lot;
     Kit& kit;
@@ -920,7 +926,9 @@ struct Construction {
 };
 }
 inline std::vector<Parcel> districtLots(int id){return civil::lots(id);}
-inline void developSite(yard::Kit& out,const Parcel& lot){
+IN_TOWN void developSite(yard::Kit& out,const Parcel& lot)
+#ifdef PART_TOWN
+{
     if(lot.family<8){developParcel(out,lot);return;}
     if(lot.family==14||lot.family==15){conurbation::PublicWorks(out,lot).construct();return;}
     if(lot.family==13){piazza::Court(out,lot).construct();return;}
@@ -943,4 +951,7 @@ inline void developSite(yard::Kit& out,const Parcel& lot){
     }
     out.identity=prior;
 }
+#else
+;
+#endif
 }

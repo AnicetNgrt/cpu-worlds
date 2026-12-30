@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <cstdio>
 #include <array>
 // Ballistic exosphere of Cinder. Absolute coordinates are metres in a
@@ -427,7 +428,9 @@ struct Shower {
         });
     }
 
-    static std::shared_ptr<const Shower> get(const Camera& input){
+    IN_LOFT static std::shared_ptr<const Shower> get(const Camera& input)
+#ifdef PART_LOFT
+    {
         Camera view=input;
         if(view.nearBody!=2){
             view.nearBody=2;
@@ -460,7 +463,12 @@ struct Shower {
         item->assist();
         return item;
     }
-    inline void draw(int x,int y,V d,F width,V& color,F depth)const{
+#else
+    ;
+#endif
+    IN_LOFT void draw(int x,int y,V d,F width,V& color,F depth)const
+#ifdef PART_LOFT
+    {
         const auto group=channel.bins[(y/loft::Air::binHeight)*channel.width+x/loft::Air::binWidth];
         if(group.empty())return;
         V direct(0),glow(0);
@@ -526,5 +534,8 @@ struct Shower {
         color=sel(extinction>0,iceflow::display(energy),color);
 
     }
+#else
+    ;
+#endif
 };
 } // namespace peri::geo::meteoric

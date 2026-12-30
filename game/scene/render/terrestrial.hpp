@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Inside peri::geo after province.hpp. A vertical land column is an
 // intrinsic property of a geodetic direction. The only external state
 // is the common geological and ecological epoch. Neither the camera,
@@ -84,8 +85,10 @@ inline V reflectance(const Column& c){
 }
 struct BedWater { F dry,rain,water; };
 template<bool defer=false>
-inline Column sample(V n,const climate::Air& air,const ecology::Field& g,const province::Groundwater& b,
-                     bool rebuild=false,const BedWater* bed=nullptr){
+Column sample(V n,const climate::Air& air,const ecology::Field& g,const province::Groundwater& b,
+                     bool rebuild=false,const BedWater* bed=nullptr)
+#ifdef PART_FRAME
+{
     Column c{};
     c.air=air;c.guilds=g;c.elevation=b.elevation;
     // The latitude curve and lapse rate are the long-term terms of the
@@ -184,6 +187,9 @@ inline Column sample(V n,const climate::Air& air,const ecology::Field& g,const p
     }
     return c;
 }
+#else
+;
+#endif
 template<bool defer=false>
 inline Column sample(V n,const climate::Air& air,const ecology::Field& guilds){
     return sample<defer>(n,air,guilds,province::district7302(n));
