@@ -47,8 +47,9 @@ struct Header { // before each picture, 48 bytes. platform/web/page.js reads it
 };
 
 struct Shown { // from the page, for each picture it shows. Its only other binary message is CpuwIntent
+  uint32_t kind;    // 2
+  uint32_t waiting; // decoded pictures that still wait for the screen
   double number;
-  uint32_t waiting, pad; // decoded pictures that still wait for the screen
 };
 
 fs::path here; // the folder this program is in

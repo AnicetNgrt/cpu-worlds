@@ -4,6 +4,7 @@ import {screen} from './screen.js';
 import {webcodecs, media} from './video.js';
 
 const HEADER = 48;
+const MINE = new URL(import.meta.url).pathname.split('/').at(-2); // the release this program came with
 
 // Resolves once the first picture is on screen, rejects if there is none.
 export function start(keep, again) {
@@ -32,8 +33,9 @@ export function start(keep, again) {
 
     const tell = new DataView(new ArrayBuffer(16));
     const shown = (number, waiting) => {
-      tell.setFloat64(0, number, true);
-      tell.setUint32(8, waiting, true);
+      tell.setUint32(0, 2, true);
+      tell.setUint32(4, waiting, true);
+      tell.setFloat64(8, number, true);
       send(tell.buffer);
     };
     const here = setInterval(() => shown(0, 0), 20000);
@@ -70,6 +72,7 @@ export function start(keep, again) {
         const m = JSON.parse(data);
         if (m.hello) {
           version = m.hello;
+          if (version !== MINE) return lost(); // the release changed in between: load the new program first
           const config = {codec: m.codec, description: Uint8Array.from(m.avcc.match(/../g), h => parseInt(h, 16))};
           const events = {display, decoded: () => keep.decoded++, dropped: n => keep.dropped += n, key: () => send('key'), failed: lost};
           video = webcodecs(config, events) ?? media(config, events);

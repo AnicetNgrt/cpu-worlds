@@ -87,27 +87,27 @@ std::string header(std::string_view request, const char *name) {
 void answer(int fd, const Reply &r) {
   std::string head = "HTTP/1.1 " + std::to_string(r.status) + (r.status == 200 ? " OK" : " Not Found") + "\r\nContent-Type: " + r.type +
                      "\r\nContent-Length: " + std::to_string(r.body.size()) +
-                     "\r\nCache-Control: " + (r.keep ? "max-age=31536000, immutable" : "no-store") + "\r\n\r\n";
+                     "\r\nConnection: close\r\nCache-Control: " + (r.keep ? "max-age=31536000, immutable" : "no-store") + "\r\n\r\n";
   iovec v[2] = {{head.data(), head.size()}, {const_cast<char *>(r.body.data()), r.body.size()}};
   write_all(fd, v, 2);
 }
 
+// One request per connection. A connection that stays open would keep a page at the old release after a switch.
 void connection(const Server &server, int fd) {
   std::string in;
   char buffer[4096];
-  for (;;) {
-    size_t end;
-    while ((end = in.find("\r\n\r\n")) == in.npos) {
-      ssize_t n = in.size() < 65536 ? recv(fd, buffer, sizeof buffer, 0) : 0;
-      if (n <= 0) {
-        close(fd);
-        return;
-      }
-      in.append(buffer, size_t(n));
+  size_t end;
+  while ((end = in.find("\r\n\r\n")) == in.npos) {
+    ssize_t n = in.size() < 65536 ? recv(fd, buffer, sizeof buffer, 0) : 0;
+    if (n <= 0) {
+      close(fd);
+      return;
     }
-    std::string_view request(in.data(), end + 2);
-    size_t a = request.find(' '), b = request.find(' ', a + 1);
-    if (request.substr(0, a) != "GET" || b == request.npos) break;
+    in.append(buffer, size_t(n));
+  }
+  std::string_view request(in.data(), end + 2);
+  const size_t a = request.find(' '), b = request.find(' ', a + 1);
+  if (request.substr(0, a) == "GET" && b != request.npos) {
     std::string_view target = request.substr(a + 1, b - a - 1);
     std::string key = header(request, "Sec-WebSocket-Key");
     if (!key.empty()) {
@@ -119,7 +119,6 @@ void connection(const Server &server, int fd) {
       return;
     }
     answer(fd, server.get(target.substr(0, target.find('?'))));
-    in.erase(0, end + 4);
   }
   close(fd);
 }
