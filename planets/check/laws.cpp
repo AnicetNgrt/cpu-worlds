@@ -164,8 +164,9 @@ void whole(const std::string& data, Planet planet, int level) {
     }
     for (int64_t i = 0; i < g.cells; i++) if (!is_wet(i)) { const double a = g.area(i); land += a; if (!is_wet(end[i])) dry += a; const int64_t j = std::min(next(i), g.cells - 1); if (top(j) > top(i) + 0.01) up += a; }
     print("river_loops", loops); print("receivers_out_of_range", out_of_range); print("land_draining_to_dry_ends", dry / land); print("land_flowing_uphill", up / land);
-    if (w.has("discharge") && w.has("runoff")) { auto q = w.field("discharge"), r = w.field("runoff"); double in = 0, out = 0;  // both in m3/s, over land. What a land cell hands to water, or keeps for ever, is out
-      for (int64_t i = 0; i < g.cells; i++) if (!is_wet(i)) { in += double(r[i]) * g.area(i) / 3.156e7; const int64_t j = next(i); if (j == i || j >= g.cells || is_wet(j)) out += q[i]; }
+    if (w.has("discharge") && w.has("runoff")) { auto q = w.field("discharge"), r = w.field("runoff"); double in = 0, out = 0;  // both in m3/s. Out is what reaches the sea or a basin without a way out; lakes on the way pass it on
+      auto sea = [&](int64_t i) { return is_wet(i) && next(i) == i && q[i] <= 0; };
+      for (int64_t i = 0; i < g.cells; i++) if (!sea(i)) { in += double(r[i]) * g.area(i) / 3.156e7; const int64_t j = next(i); if (j == i || j >= g.cells || sea(j)) out += q[i]; }
       print("rain_to_rivers", in); print("rivers_to_ends", out); }
   }
   puts(" \"cells\": 1}");

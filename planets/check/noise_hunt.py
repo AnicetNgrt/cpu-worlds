@@ -9,15 +9,15 @@ sys.path[:0] = [str(HERE), str(HERE.parent / 'state')]
 from laws import ANYWHERE, RIVERS, run
 from spots import spots
 from tile import PLANETS
-SEED = 'mix(seed + 0x9e3779b97f4a7c15ull'
+SEED = 'inline uint64_t mix(uint64_t h) { '  # all chance goes through it: disturbances, and when and where impacts fall
 
 
 def grow(folder, shift, command):
     code = folder / 'planets'; shutil.rmtree(code, ignore_errors=True); shutil.copytree(HERE.parent, code, ignore=shutil.ignore_patterns('build', '__pycache__'))
     f = code / 'state/sphere.hpp'; text = f.read_text()
     if SEED not in text:
-        sys.exit('disturbance() has changed: teach noise_hunt.py where its seed is')
-    f.write_text(text.replace(SEED, f'mix(seed + {shift}ull + 0x9e3779b97f4a7c15ull'))
+        sys.exit('mix() has changed: teach noise_hunt.py how to shift it')
+    f.write_text(text.replace(SEED, f'{SEED}h += {shift}ull; '))
     (folder / 'data').mkdir(exist_ok=True); log = folder / 'log'
     if subprocess.run(command, shell=True, cwd=code, env=os.environ | {'DATA': str(folder / 'data')}, stdout=log.open('w'), stderr=subprocess.STDOUT).returncode:
         sys.exit(f'failed, see {log}')
