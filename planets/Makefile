@@ -1,6 +1,6 @@
 # Runs on a VM: make sample check
 CXX = g++
-FLAGS = -std=c++20 -O3 -march=x86-64-v4 -ffp-contract=off -Wall -Wextra -fopenmp
+FLAGS = -std=c++20 -O3 -march=x86-64-v4 -ffp-contract=off -fno-math-errno -fno-trapping-math -Wall -Wextra -fopenmp
 OUT ?= build
 STATE = $(wildcard state/*.hpp state/*.def) refine/refine.hpp
 .PHONY: sample check materials snow
@@ -12,5 +12,6 @@ $(OUT)/tiles-check: check/tiles.cpp refine/refine.cpp $(STATE); mkdir -p $(OUT) 
 materials: $(OUT)/materials-speed; $<
 $(OUT)/materials-speed: materials/speed.cpp materials/material.hpp materials/table.def; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 include check/check.mk
+include refine/sand.mk
 snow: $(OUT)/snow-check sample; $< $(OUT)/tiles/pelagos-0-8-140-190.tile
 $(OUT)/snow-check: check/snow.cpp refine/snow.hpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) check/snow.cpp refine/refine.cpp -o $@
