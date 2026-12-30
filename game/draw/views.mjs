@@ -20,12 +20,20 @@ const camera=c=>{const b=Buffer.alloc(736);b.writeUInt32LE(c.w,0);b.writeUInt32L
   const left=c.t-Math.fround(c.t),q=668;if(left){b.writeFloatLE(Math.fround(left),q+12);b.writeUInt32LE(0x31534d54,q+36)}
   if(c.dayStamp)putDaylight(b,q,0,c.dayStamp,false)
   b.writeInt32LE(c.body,708);c.eye.forEach((v,i)=>b.writeDoubleLE(v,712+8*i));return b}
+// What the eye is measured from, by the rule of cameras() in pool.mjs: a planet, the station, the ring that turns under the eye, or nothing.
+const seat=async c=>{
+  const near=(b,reach)=>Math.hypot(...sub(c.pos,b.pos))<reach
+  const planet=bodies.find(b=>near(b,b.radius+1.7));if(planet)return {body:planet.id,eye:sub(c.pos,planet.pos)}
+  const game=await import(S+'/flight.mjs'),station=game.bodies.find(b=>b.kind==='station'&&near(b,.12))
+  if(station)return {body:station.id,eye:sub(c.pos,station.pos)}
+  const ring=game.ringLocal(c);return ring?{body:1,eye:[...ring]}:{body:-1,eye:c.pos}
+}
 const chunks=[]
 for(const [name,where0,where,height,down,turn,sun,w=1920,h=1080] of lines){
   const label=()=>{const b=Buffer.alloc(64);b.write(name);return b}
   if(where0==='camera'){
-    const c=JSON.parse(readFileSync(where,'utf8')),body=bodies.find(b=>b.id===c.near&&Math.hypot(...sub(c.pos,b.pos))<b.radius+1.7)
-    chunks.push(label(),camera({w:1920,h:1080,...c,body:body?.id??-1,eye:body?sub(c.pos,body.pos):c.pos}));console.log(name,'time',Math.round(c.t),'as reported by the game');continue
+    const c=JSON.parse(readFileSync(where,'utf8'))
+    chunks.push(label(),camera({w:1920,h:1080,...c,...await seat(c)}));console.log(name,'time',Math.round(c.t),'as reported by the game');continue
   }
   const body=bodies[+where0],site=/^-?[\d.]+,/.test(where)?null:sites.find(where)
   if(!site&&!/^-?[\d.]+,/.test(where)){console.error('no place',where);continue}

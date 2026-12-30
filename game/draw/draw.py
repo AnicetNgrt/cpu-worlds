@@ -12,13 +12,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.expanduser(os.environ.get('CPUW_DATA', '~/cpuw-data'))
 
 
+# Centres of the planets in metres. Places are measured from their planet, cameras in space from the middle of the world.
+CENTRES = [[v * 1e6 for v in c] for c in ((-17, -10, 36), (24, 6, 69), (-5, 3, 24), (55, -22, -48), (-68, 24, -24))]
+
+
 def nearby(cameras, index, folder):
     """A list of places with only those that one of the cameras can see: preparing all of them takes minutes. Returns its path.
     A town 5 km wide is 5 pixels wide from 1000 km. The lights of all towns from afar stay."""
     eyes = []
     with open(cameras, 'rb') as f:
         while record := f.read(64 + 736):
-            eyes.append((struct.unpack_from('<i', record, 64 + 708)[0], [v * 1e6 for v in struct.unpack_from('<3d', record, 64 + 712)]))
+            eyes.append([v * 1e6 for v in struct.unpack_from('<3f', record, 64 + 16)])
     base, rows, lights = os.path.dirname(index), [], []
     with open(index, encoding='utf-8') as f:
         for kind, name, path, *more in map(str.split, f):
@@ -27,15 +31,15 @@ def nearby(cameras, index, folder):
             if kind != 'place':
                 lights.append(row)
                 continue
-            body, origin = 0, None
+            body = 0
             for line in open(path + '/settings.txt', encoding='utf-8'):
                 if line.startswith('PERI_CIV_BODY='):
                     body = int(line.split('=')[1])
             for line in open(path + '/place.txt', encoding='utf-8'):
                 if line.startswith('origin '):
-                    origin = list(map(float, line.split()[1:4]))
+                    origin = [c + float(v) for c, v in zip(CENTRES[body], line.split()[1:4])]
                     break
-            rows.append((min((math.dist(e, origin) for b, e in eyes if b == body), default=math.inf), row))
+            rows.append((min(math.dist(e, origin) for e in eyes), row))
     rows.sort()
     with open(f'{folder}/places.txt', 'w', encoding='utf-8') as f:
         f.write('\n'.join([r for i, (d, r) in enumerate(rows) if d < 1e6 or i == 0] + lights) + '\n')
