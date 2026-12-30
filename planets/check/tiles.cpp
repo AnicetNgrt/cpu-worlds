@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <tuple>
 #include "../refine/refine.hpp"
 using namespace cw;
 int bad = 0;
@@ -23,6 +24,27 @@ int main(int argc, char** argv) {
       worst = std::max(worst, std::fabs(m - t.height(Tile::at(x / 2, y / 2)))); }
     for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < BORDER; x++) {
       seam = std::max(seam, std::fabs(a.height(Tile::at(CELLS + x, y)) - b.height(Tile::at(x, y)))), seam = std::max(seam, std::fabs(a.height(Tile::at(y, CELLS + x)) - c.height(Tile::at(y, x)))); }
+    Tile e = refine(a, 1, 1), f = refine(b, 0, 1), high = t, low;
+    for (L l : {L::ground, L::river_height}) if (t.has(l)) for (int i = 0; i < AREA; i++) { float& v = high.raw<float>(l)[i]; v = std::nearbyint(v * 1024) / 1024; }  // whole steps, as in stored tiles
+    low = high; low.base -= 37; for (L l : {L::ground, L::river_height}) if (t.has(l)) for (int i = 0; i < AREA; i++) low.raw<float>(l)[i] += 37;
+    high = refine(high, 0, 0); low = refine(low, 0, 0); double far = 0, shift = 0;  // neighbours from two parents, and the same land counted from another base
+    for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < BORDER; x++) far = std::max(far, std::fabs(e.height(Tile::at(CELLS + x, y)) - f.height(Tile::at(x, y))));
+    for (int i = 0; i < AREA; i++) shift = std::max(shift, std::fabs(low.height(i) - high.height(i)));
+    EXPECT(far == 0, "%s: neighbours from two parents differ by %g m", name.c_str(), far); EXPECT(shift == 0, "%s: another base moves the land by %g m", name.c_str(), shift);
+    if (t.has(L::drains_to)) {  // the river tree
+      static const int DX[9] = {1, 1, 0, -1, -1, -1, 0, 1, 0}, DY[9] = {0, 1, 1, 1, 0, -1, -1, -1, 0}; int up = 0, lost = 0; double miss = 0;
+      auto next = [&](const Tile& q, int x, int y) { int k = int(q.get(L::drains_to, Tile::at(x, y))); return std::pair{x + DX[k], y + DY[k]}; };
+      for (int y = 0; y < CELLS; y += 2) for (int x = 0; x < CELLS; x += 2) {
+        double most = -1e9; auto [px, py] = next(t, x / 2, y / 2);
+        for (int k = 0; k < 4; k++) {
+          int u = x + k % 2, v = y + k / 2; auto [m, n] = next(a, u, v); up += a.get(L::river_height, Tile::at(m, n)) > a.get(L::river_height, Tile::at(u, v)); most = std::max(most, a.get(L::catchment, Tile::at(u, v)));
+          for (int s = 0; s < 5 && m >> 1 == x / 2 && n >> 1 == y / 2 && (m != u || n != v); s++) u = m, v = n, std::tie(m, n) = next(a, u, v);  // out of the parent cell
+          lost += m >> 1 != px || n >> 1 != py;
+        }
+        miss = std::max(miss, std::fabs(most - t.get(L::catchment, Tile::at(x / 2, y / 2))));
+      }
+      EXPECT(!up, "%s: %d streams run uphill", name.c_str(), up); EXPECT(!lost, "%s: %d cells drain to the wrong place", name.c_str(), lost); EXPECT(miss < 1e-4, "%s: water is lost, %g in log2", name.c_str(), miss);
+    }
     EXPECT(worst < 0.002, "%s: a child differs from its parent by %g m", name.c_str(), worst);
     EXPECT(seam == 0, "%s: neighbours differ by %g m", name.c_str(), seam);
   }

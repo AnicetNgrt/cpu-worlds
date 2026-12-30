@@ -14,7 +14,8 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | `noise_hunt.py` | Grows a planet twice from different starting disturbances. History must change, texture must not |
 | `photos.py` | Real photos of a place with the same width of ground as our pictures |
 | `globe.py`, `shade.py` | Quick grey looks at a World field or a single tile |
-| `tiles.cpp` | `make check`: promises of the format |
+| `tiles.cpp` | `make check`: promises of the format and of the river tree |
+| `build/refined`, `refined.py` | Makes real land coarse, refines it again and compares the two: slopes, bends, waves by length, grid directions, pictures |
 
 ```sh
 cd planets && make build/draw build/laws build/why sample

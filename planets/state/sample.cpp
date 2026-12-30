@@ -6,6 +6,7 @@
 #include <numeric>
 #include <queue>
 #include "../refine/refine.hpp"
+#include "world.hpp"
 using namespace cw;
 namespace {
 constexpr int N = SIDE;
@@ -77,6 +78,14 @@ int main(int argc, char** argv) {
     bool tree = warm > 276 && steep < 0.8 && sea == 0; t.set(L::plant, i, sea > 0 ? 0 : tree ? 2 : warm > 273 ? 12 : 0);
     t.set(L::cover, i, sea > 0 ? 0 : tree ? 0.8 * (1 - steep) : warm > 273 ? 0.6 * (1 - steep) : 0); t.set(L::plant_height, i, tree ? 4 : -3); t.set(L::plant_health, i, 0.8);
     t.set(L::cause, i, sea > 0 ? 15 : laid[i] > 1 ? 5 : flow > 1 ? 4 : slide[i] > 30 ? 6 : 7); t.set(L::cause2, i, 1); t.set(L::cause_share, i, 0.7);
+  }
+  std::vector<double> stream(AREA);
+  for (int i : o.list) {  // stream beds, from the sea up, so that none rises downstream
+    int x = i % N, y = i / N, d = o.down[i], k = 8; double hardness = t.get(L::hardness, i);
+    if (d >= 0 && z[i] > 0) for (k = 0; Grid::DX[k] != d % N - x || Grid::DY[k] != d / N - y;) k++;
+    stream[i] = std::min(z[i], filled[i]); if (k < 8) stream[i] = std::max(stream[d], z[i] - stream_depth((filled[i] - filled[d]) / o.run[i], RAIN * area[i], hardness, cell, RAIN, 9.81));
+    int64_t gx = int64_t(t.id.x) * CELLS + x - BORDER, gy = int64_t(t.id.y) * CELLS + y - BORDER;
+    t.set(L::drains_to, i, k); t.set(L::river_x, i, 0.4 * disturbance(101 + t.id.level, t.id.face, gx, gy)); t.set(L::river_y, i, 0.4 * disturbance(201 + t.id.level, t.id.face, gx, gy)); t.set(L::river_height, i, stream[i] - t.base);
   }
   int best = 0; for (int y = 100; y < 200; y++) for (int x = 60; x < 200; x++) if (int i = Tile::at(x, y); area[i] > area[best] && z[i] > 20) best = i;
   double fx = best % N - BORDER + 0.7, fy = best / N - BORDER + 0.7;  // the spot, in cells of the current tile

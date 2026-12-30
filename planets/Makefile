@@ -11,6 +11,7 @@ $(OUT)/pack: state/pack.cpp state/world.hpp $(STATE); mkdir -p $(OUT) && $(CXX) 
 $(OUT)/tiles-check: check/tiles.cpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) check/tiles.cpp refine/refine.cpp -o $@
 include materials/materials.mk
 include check/check.mk
+include refine/refine.mk
 include refine/sand.mk
 include simulate/coast.mk
 include simulate/cinder.mk

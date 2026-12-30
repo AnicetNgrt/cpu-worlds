@@ -36,6 +36,7 @@ Exact definitions, in code: [`planets/state/sphere.hpp`](../planets/state/sphere
 
 - **Stored levels** come from the big simulations and lie on VMs, named `planet-face-level-x-y.tile`.
 - **Refined levels** are computed when needed: [`refine(parent, quarter_x, quarter_y) → child`](../planets/refine/refine.hpp). Same input, same output, on every machine. The ground of four children averages back to their parent within 2 mm.
+- Streams and valleys go on in the child when the parent has `drains_to`, `catchment`, `river_x`, `river_y` and `river_height`. The program that makes a stored tile writes them, see [`refine.hpp`](../planets/refine/refine.hpp) and `sample.cpp`. Without them the child is only smooth.
 - Always refine from the finest stored tile, one level at a time. Never start from another place in the chain.
 - Caves, arches and overhangs will be extra volume blocks attached to a tile. Not in version 1.
 
@@ -72,7 +73,7 @@ make check                    # reads them back and checks the promises above
 
 C++: `#include "planets/state/tile.hpp"`, then `cw::Tile::read(path)`, `tile.height(cell)`, `tile.get(cw::L::snow, cell)` or `tile.raw<float>(cw::L::ground)` for the bare array. Python: [`tile.py`](../planets/state/tile.py).
 
-The sample settles the format, not the look. `refine` keeps its shape and today only smooths; detail arrives behind the same call.
+The sample settles the format, not the look. `refine` keeps its shape. It makes streams and their valleys; rock, stones and wide river beds arrive behind the same call.
 
 ## Cost
 
