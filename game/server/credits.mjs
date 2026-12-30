@@ -16,9 +16,10 @@ export function allowance(c,cfg){
     if(!c.cc)c.cc=creditState()
     return Math.max(2,Math.min(c.cc.cap,cfg.queue))
   }
-  if(!cfg.window||!c.minAck)return cfg.queue
-  const needed=Math.ceil((c.minAck+cfg.window)*cfg.fps/1000)
-  return Math.max(2,Math.min(cfg.queue,needed))
+  // As many pictures as the way and the page hold at the rate at which they now arrive, and cfg.window ms more, so the rate can always rise.
+  // A long way holds more than a short one. On a line that is too slow for the pictures the rate falls and so does their number.
+  if(!cfg.window||!c.minAck||!c.pageGap)return Math.min(4,cfg.queue)
+  return clip(Math.ceil((c.minAck+cfg.window)/c.pageGap),Math.min(4,cfg.queue),cfg.queue)
 }
 function minimum(q,now,v){
   while(q.length&&q.at(-1)[1]>=v)q.pop()
