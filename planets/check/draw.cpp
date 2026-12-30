@@ -100,19 +100,20 @@ struct Picture {
     return behind * fade(depth_so_far) + light * M_PI;
   }
   // Colour of the ground itself, from materials/. The rule for water here is only for judging pictures: what the bed sends back through the water.
-  void paint(const Hit& hit, V3& face, double width, Colour& albedo, double& mirror, double& rough, Colour& glow) {
+  void paint(const Hit& hit, V3& face, double width, Colour& albedo, double& mirror, double& rough, Colour& glow, double& lit, double& open) {
     double x, y; const Node& n = land.under(land.spot(hit.dir, hit.level), hit.level, x, y); const Tile& t = n.tile; const double fx = std::floor(x), fy = std::floor(y), ax = x - fx, ay = y - fy;
     const int c = Tile::at(int(fx), int(fy)), nearest = Tile::at(int(std::floor(x + 0.5)), int(std::floor(y + 0.5))); material::Spot s{}; material::Look out;
     auto mean = [&](L l) { return t.has(l) ? float((1 - ay) * ((1 - ax) * t.get(l, c) + ax * t.get(l, c + 1)) + ay * ((1 - ax) * t.get(l, c + SIDE) + ax * t.get(l, c + SIDE + 1))) : 0.f; };
-    V3 p = hit.dir * ((R + hit.height) * 64); auto put = [](material::F& f, double v) { f[0] = float(v); };
-    s.x[0] = int(std::floor(p.x)), s.y[0] = int(std::floor(p.y)), s.z[0] = int(std::floor(p.z)); put(s.fx, p.x - std::floor(p.x)), put(s.fy, p.y - std::floor(p.y)), put(s.fz, p.z - std::floor(p.z));
-    put(s.pixel, width), put(s.nx, face.x), put(s.ny, face.y), put(s.nz, face.z), put(s.ux, hit.dir.x), put(s.uy, hit.dir.y), put(s.uz, hit.dir.z);
-    s.rock[0] = int(t.get(L::rock, nearest)), s.plant[0] = int(t.get(L::plant, nearest)), s.cause[0] = int(t.get(L::cause, nearest));
+    V3 p = hit.dir * ((R + hit.height) * 64); auto put = [](material::F& f, double v) { f = f * 0 + float(v); };
+    s.x += int(std::floor(p.x)), s.y += int(std::floor(p.y)), s.z += int(std::floor(p.z)); put(s.fx, p.x - std::floor(p.x)), put(s.fy, p.y - std::floor(p.y)), put(s.fz, p.z - std::floor(p.z));
+    put(s.pixel, width), put(s.nx, face.x), put(s.ny, face.y), put(s.nz, face.z), put(s.ux, hit.dir.x), put(s.uy, hit.dir.y), put(s.uz, hit.dir.z), put(s.sx, sun.x), put(s.sy, sun.y), put(s.sz, sun.z);
+    s.rock += int(t.get(L::rock, nearest)), s.plant += int(t.get(L::plant, nearest)), s.cause += int(t.get(L::cause, nearest));
 #define TAKE(name) put(s.name, mean(L::name));
     TAKE(surface_age) TAKE(loose) TAKE(grain) TAKE(sorting) TAKE(roundness) TAKE(soil) TAKE(dust) TAKE(wetness) TAKE(snow) TAKE(snow_density) TAKE(snow_age) TAKE(ice) TAKE(warmth) TAKE(rain)
-    TAKE(cover) TAKE(plant_health) TAKE(lichen) TAKE(heat) TAKE(sulphur) TAKE(melt)
+    TAKE(cover) TAKE(plant_health) TAKE(lichen) TAKE(heat) TAKE(sulphur) TAKE(melt) TAKE(water) TAKE(wind_e) TAKE(wind_n) TAKE(bed_e) TAKE(bed_n) TAKE(bed_thickness) TAKE(bed_height) TAKE(crack_spacing)
+    put(s.crack_direction, t.has(L::crack_direction) ? t.get(L::crack_direction, nearest) : 0);
 #undef TAKE
-    material::look(s, out); albedo = {out.red[0], out.green[0], out.blue[0]}, mirror = out.mirror[0], rough = out.roughness[0], glow = Colour{out.glow_red[0], out.glow_green[0], out.glow_blue[0]} * 2e-5; face = unit({out.nx[0], out.ny[0], out.nz[0]});  // now with the small shapes
+    material::look(s, out); lit *= out.sunlit[0], open *= out.open[0]; albedo = {out.red[0], out.green[0], out.blue[0]}, mirror = out.mirror[0], rough = out.roughness[0], glow = Colour{out.glow_red[0], out.glow_green[0], out.glow_blue[0]} * 2e-5; face = unit({out.nx[0], out.ny[0], out.nz[0]});  // now with the small shapes
     if (double depth = mean(L::water); depth > 0) { Colour kept = fade(Colour{0.35, 0.07, 0.03} * (2 * depth)); albedo = albedo * kept + Colour{0.008, 0.025, 0.045} * Colour{1 - kept.r, 1 - kept.g, 1 - kept.b}; }
   }
   Colour look(double px, double py, Hit& hit, Colour* painted) {
@@ -122,13 +123,13 @@ struct Picture {
       const bool wet = land.wet(hit.dir, hit.level);
       V3 face = wet ? hit.dir : normal(hit.dir, hit.level); double lit = dot(face, sun) > -0.3 ? shine(hit.dir, hit.height, hit.level) : 0, open = sky(hit.dir, hit.height, face, hit.level);
       Colour from_sun = sunlight(hit.dir, hit.height), from_sky = skylight(hit.dir);
-      auto light = [&](V3 face) { return from_sun * (lit * std::max(0.0, dot(face, sun))) + from_sky * open + from_sun * (0.08 * (1 - open) * std::max(0.0, dot(hit.dir, sun))) + Colour{1, 1, 1} * (air ? 0 : 0.01 * open); };
+      auto light = [&](V3 face, double lit, double open) { return from_sun * (lit * std::max(0.0, dot(face, sun))) + from_sky * open + from_sun * (0.08 * (1 - open) * std::max(0.0, dot(hit.dir, sun))) + Colour{1, 1, 1} * (air ? 0 : 0.01 * open); };
       auto gloss = [&](V3 face, double base, double rough) {  // sun and sky mirrored
         V3 half = unit(sun - d); double tilt = 1 - std::pow(std::max(0.0, dot(half, face)), 2), a = std::max(0.02, rough * rough), fresnel = base + (1 - base) * std::pow(1 - std::max(0.0, -dot(d, face)), 5) * (1 - 0.8 * rough);
         return from_sky * (2 * fresnel * open) + from_sun * (std::exp(-tilt / a) / (4 * a) * std::min(fresnel, 0.3) * lit);
       };
-      c = light(face) * (wet ? 0.10 : 0.45); if (wet) c = c + gloss(face, 0.02, 0.2);
-      if (painted) { Colour albedo, glow; double mirror, rough; V3 small = face; paint(hit, small, std::max(hit.far * pixel, 1e-4), albedo, mirror, rough, glow); full = light(wet ? face : small) * albedo + glow + (wet ? gloss(face, 0.02, 0.2) : gloss(small, mirror, rough)); }
+      c = light(face, lit, open) * (wet ? 0.10 : 0.45); if (wet) c = c + gloss(face, 0.02, 0.2);
+      if (painted) { Colour albedo, glow; double mirror, rough, sunny = lit, clear = open; V3 small = face; paint(hit, small, std::max(hit.far * pixel, 1e-4) / std::sqrt(std::clamp(-dot(d, face), 0.05, 1.0)), albedo, mirror, rough, glow, sunny, clear); full = (wet ? light(face, lit, open) : light(small, sunny, clear)) * albedo + glow + (wet ? gloss(face, 0.02, 0.2) : gloss(small, mirror, rough)); }
     }
     if (painted) *painted = through_air(d, hit.land ? hit.far : 1e30, full);
     return through_air(d, hit.land ? hit.far : 1e30, c);

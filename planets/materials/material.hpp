@@ -119,9 +119,10 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   fines_k = fines_k + C{f(0.9f), f(1.0f), f(1.15f)} * (tanned * 1.6f);
   rock_k = rock_k + pigment(GOETHITE, iron * 0.15f * (1 - red)) + pigment(HEMATITE, iron * 0.15f * red);
   const I icy = (s.rock >= FIRST_ICE) & (s.rock <= LAST_ICE), layered = (s.rock >= 4) & (s.rock <= 9) & ((s.bed_height != 0) | (s.bed_thickness != 0)); const F bed = exp2(nearest(s.bed_thickness));
-  const F grain_m = exp2(middle) * 0.001f, loose_share = 1 - exp(s.loose / (-0.02f - grain_m)), ground_share = hi(loose_share, covered(s.soil, 0.03f));
+  const F grain_m = exp2(middle) * 0.001f, level_n = s.nx * s.ux + s.ny * s.uy + s.nz * s.uz,  // 1 flat, 0 a wall. Stones and sand roll off above about 40 degrees, soil held by roots above about 55
+    loose_share = (1 - exp(s.loose / (-0.02f - grain_m))) * step(level_n, 0.68f, 0.80f), ground_share = hi(loose_share, covered(s.soil, 0.03f) * step(level_n, 0.5f, 0.65f));
 
-  const F snowed = (1 - exp(-s.snow / (0.015f + 0.4f * grain_m * stony * loose_share))) * step(s.nx * s.ux + s.ny * s.uy + s.nz * s.uz, 0.55f, 0.75f);  // share of the ground under snow. It slides off where it is steeper than 50 degrees
+  const F snowed = (1 - exp(-s.snow / (0.015f + 0.4f * grain_m * stony * loose_share))) * step(level_n, 0.55f, 0.75f);  // share of the ground under snow. It slides off where it is steeper than 50 degrees
   // ---- Small shapes. Each class of things fades from single things to its average as pixels grow, so the average never changes.
   F s1 = zero, s2 = zero, height = zero, open = one, rank = f(0.5f), stones_left = one;  // slopes; place in the order from low to high, 0-1; ground without drawn stones
   Frame g{}; g.sure = one; const I afloat = (s.water > 0.2f) & (s.ice > 0) & (s.ice < 12); const bool near = any((s.pixel < (afloat ? f(32) : f(1.7f))) & (s.cover * (1 - s.plants_drawn) < 0.995f));
@@ -141,7 +142,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   }
   // The broken surface, from small faces to large. broken[n]: all sizes below 2^(n + FINEST) m.
   Rough broken[FACES + 1]; broken[0] = {zero, zero, zero, zero, zero}; F clear_faces = zero, clear_small = zero, spots = f(1e-12f), small_spots = spots, bumps_size = f(1e-9f), grit = zero, fine_grit = zero;
-  const F solid = 1 - ground_share; const bool rocky = bare_near && any(solid > 0.02f); const F worn = pick(ROUGH, s.rock) * mix(one, f(0.75f), rind) * (s.cause == 9 ? f(0.35f) : one);
+  const F solid = 1 - ground_share; const bool rocky = bare_near && any(solid > 0.02f); const F worn = pick(ROUGH, s.rock) * mix(one, f(0.75f), rind) * (s.cause == 9 ? f(0.5f) : one);
   if (!near) for (int n = 0; n < FACES; n++) broken[n + 1] = broken[0];
   else for (int n = 0; n < FACES; n++) {
     const int k = n + FINEST; const float c = cell_size(k), steep = STEEP[n]; const F v = step(c * per_m, 1.5f, 3.5f); Rough& r = broken[n + 1]; r = broken[n];
@@ -160,7 +161,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   C crystals = {one, one, one}; F rock_open = one, rock_sun = one;
   const F split = pick(SPLIT, s.rock), holes = pick(HOLES, s.rock);
   if (rocky) {
-    const I columnar = pick(SQUARE, s.rock) == 0, tall = columnar & (s.nx * s.ux + s.ny * s.uy + s.nz * s.uz < 0.6f); const F gap = exp2(s.crack_spacing), size_k = clamp(whole(s.crack_spacing + 0.5f), -6, 4), v = visible(gap * per_m);
+    const I columnar = pick(SQUARE, s.rock) == 0, tall = columnar & (level_n < 0.6f); const F gap = exp2(s.crack_spacing), size_k = clamp(whole(s.crack_spacing + 0.5f), -6, 4), v = visible(gap * per_m);
     for (int k = -6; k <= 4; k++) {
       const I mine = (size_k == float(k)) & (v > 0); if (!any(mine)) continue;
       const Rough& ragged = broken[std::max(0, std::min(k - 2 - FINEST, FACES))]; Place at = place(g, k);
@@ -225,7 +226,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
   if (near) { s1 = mix(s1, small_faces.s1 * uneven, loose_here); s2 = mix(s2, small_faces.s2 * uneven, loose_here); height = mix(height, small_faces.height * uneven, loose_here); }
   F loose_all = LOOSE_FACES * uneven * uneven, loose_seen = clear_small * uneven * uneven;
   // Wind ripples, in clean dry sand: 300 grains apart, further where the wind is strong.
-  const F blown = step(size(middle + 1.6f), 1.9f, 1.1f) * step(s.sorting, 0.55f, 0.8f) * step(s.wetness, 0.35f, 0.15f) * covered(s.loose, 0.05f) * step(s.cover, 0.4f, 0.1f) * step(s.soil, 0.03f, 0.005f) * step(s.wind_e * s.wind_e + s.wind_n * s.wind_n, 16, 49) * (1 - airless) * step(s.nx * s.ux + s.ny * s.uy + s.nz * s.uz, 0.75f, 0.87f);
+  const F blown = step(size(middle + 1.6f), 1.9f, 1.1f) * step(s.sorting, 0.55f, 0.8f) * step(s.wetness, 0.35f, 0.15f) * covered(s.loose, 0.05f) * step(s.cover, 0.4f, 0.1f) * step(s.soil, 0.03f, 0.005f) * step(s.wind_e * s.wind_e + s.wind_n * s.wind_n, 16, 49) * (1 - airless) * step(level_n, 0.75f, 0.87f);
   if (any(blown > 0)) {
     const F wave = 0.3f * exp2(middle) * (0.6f + 0.05f * root(s.wind_e * s.wind_e + s.wind_n * s.wind_n)), v = visible(wave * per_m) * blown;
     if (bare_near && any(v > 0)) { Ripples r = ripples(g, -1, w1, w2, wave * 2); s1 += r.slope * w1 * v * loose_here; s2 += r.slope * w2 * v * loose_here; height += r.height * wave * v * loose_here; bumps += r.height * wave * v * 8; }
@@ -331,7 +332,7 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
 
   // ---- What lies on top. Low places fill first: a layer that hides `share` of the ground hides the lowest `share` of it.
   const F crisp = clamp(0.01f / s.pixel, 0, 1);
-  auto lies = [&](F part) { return mix(part, clamp((part - rank) * 8 + 0.5f, 0, 1), crisp * step(part, 0, 0.08f) * step(part, 1, 0.92f)); };
+  auto lies = [&](F part) { return mix(part, clamp((part - rank) * (8 + 32 * crisp) + 0.5f, 0, 1), crisp * step(part, 0, 0.08f) * step(part, 1, 0.92f)); };
   F top = zero, flat = zero, rough = f(0.85f), mirror = f(0.04f), base = mix(f(0.06f), f(0.03f), ground_share);
   auto cover_with = [&](C colour, F part, float slope, F roughness, float reflect) {
     c = mix(c, colour, part); flat = mix(flat, one, part); base = mix(base, f(slope), part); rough = mix(rough, roughness, part); mirror = mix(mirror, f(reflect), part);

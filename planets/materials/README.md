@@ -6,7 +6,7 @@
 
 1. Include `materials/material.hpp`. Fill `cw::material::Spot s{}` for 16 pixels, call `cw::material::look(s, l)`, read `cw::material::Look l`. No setup, no memory, safe from any thread. Compile with `-ffp-contract=off` for the same bits everywhere.
 2. Pass the layers of a tile in the units of [`layers.def`](../state/layers.def), under the same names. Blend numbers between cells. Take the nearest cell for `rock`, `plant` and `cause`. A layer the tile does not have stays 0.
-3. `pixel`: true width of the pixel on the surface in metres. Things fade into their average before they are smaller than a pixel, so do no smoothing of your own.
+3. `pixel`: true width of the pixel on the surface in metres. Things fade into their average before they are smaller than a pixel, so do no smoothing of your own. Seen at a slant, divide the width by √(cosine between view and normal).
 4. `x y z`: place in planet axes, whole 1/64 m. `fx fy fz`: the rest, 0 to 1. Only needed where `pixel` is under 1.7 m; exact to 1/1000 mm on every planet.
 5. `nx ny nz`: normal of the ground as your tiles have it. `ux uy uz`: direction up. `sx sy sz`: direction to the main light, or 0 0 0. All of length 1, in planet axes.
 6. `plants_drawn`: share of the plants you draw as shapes, 0 to 1. The rest is mixed into the colour, so nothing changes when shapes take over.
