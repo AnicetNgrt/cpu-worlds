@@ -2,6 +2,8 @@
 // laws patch <planet> <data or -> <level of the World> <tiles or -> <latitude> <longitude> <cell size in metres>...   one line of numbers for each size
 // laws world <planet> <data> <level of the World>                                                                    water, balance and grid of the whole planet
 // laws chain <planet> <data or -> <level of the World> <tiles or -> <latitude> <longitude>                          each level against the one above
+// laws coarse <planet> <data or -> <level of the World> <tiles or -> <latitude> <longitude> <level> <out folder>    forgets all but this level of measured
+//                                                     land, finds its rivers and writes the tile, so that refine() can grow the rest and be compared with the truth
 #include <complex>
 #include <cstdlib>
 #include <cstring>
@@ -120,6 +122,27 @@ void patch(Land& land, V3 spot, double size) {
   fft2(f, n); const double whole = f[0].real(); double again = 0, where = 0; for (int y = 0; y < n / 2; y++) for (int x = 0; x < n; x++) { const double r = std::hypot(std::min(x, n - x), y); if (r > 24 && r < n / 2) if (double v = f[y * n + x].real() / whole; v > again) again = v, where = r * cell; }
   print("repeat", again); printf(" \"repeat_length\": %.4g}\n", where);
 }
+void coarse(Land& land, V3 spot, int level, const std::string& out) {
+  const Spot s = land.spot(spot, level); const int n = 1024; const int64_t all = int64_t(256) << level, x0 = std::clamp(int64_t(s.x) - n / 2, int64_t(0), all - n), y0 = std::clamp(int64_t(s.y) - n / 2, int64_t(0), all - n);
+  if (level < 2 || level > 6) throw std::runtime_error("the level must be 2 to 6: cell numbers of finer worlds do not fit");
+  std::vector<float> z(size_t(n) * n); std::vector<uint8_t> wet(z.size());
+#pragma omp parallel for schedule(dynamic, 16)
+  for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {  // a stream lies at the lowest place of its cell
+    float low = 1e9f; for (int k = 0; k < 16; k++) { double a, b; const Node& t = land.under({s.face, (x0 + x) * 4.0 + k % 4, (y0 + y) * 4.0 + k / 4}, level + 2, a, b); const int c = Tile::at(int(a), int(b)); low = std::min(low, float(t.tile.base + t.top[c])), wet[y * n + x] |= t.wet[c]; }
+    z[y * n + x] = low; }
+  const std::string folder = out + "/world"; std::filesystem::create_directories(out); const int64_t x1 = int64_t(s.x) >> 8, y1 = int64_t(s.y) >> 8;
+  { World w(folder, land.planet, level); auto ground = w.field("ground"), receiver = w.field("receiver"), discharge = w.field("discharge"), catchment = w.field("catchment"); const Drain d = drain(z, wet, n); std::vector<double> area(z.size(), land.cell(level) * land.cell(level));
+    for (size_t k = d.order.size(); k-- > 0;) {
+      const int i = d.order[k], j = d.down[i] < 0 ? i : d.down[i]; auto number = [&](int c) { return w.grid.index({s.face, x0 + c % n, y0 + c / n}); }; const int64_t c = number(i); if (j != i) area[j] += area[i];
+      ground[c] = d.filled[i], receiver[c] = std::bit_cast<float>(uint32_t(number(j))), discharge[c] = float(area[i] * 0.5 / river::YEAR), catchment[c] = float(std::log2(area[i])); }
+    for (int64_t ty = y1 - 1; ty <= y1 + 1; ty++) for (int64_t tx = x1 - 1; tx <= x1 + 1; tx++) {
+      if (tx * 256 - 9 < x0 || ty * 256 - 9 < y0 || tx * 256 + 265 >= x0 + n || ty * 256 + 265 >= y0 + n) continue;
+      Tile t; t.id = {uint8_t(land.planet), uint8_t(s.face), uint8_t(level), uint32_t(tx), uint32_t(ty)}; std::vector<int64_t> from(AREA); double low = 1e9;
+      for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < CELLS + BORDER; x++) { const int64_t c = w.grid.index({s.face, tx * 256 + x, ty * 256 + y}); from[Tile::at(x, y)] = c, low = std::min(low, double(ground[c])); }
+      t.base = std::floor(low); for (int i = 0; i < AREA; i++) t.set(L::catchment, i, catchment[from[i]]), t.set(L::hardness, i, 0.5); add_streams(w, from, 9.81, t);
+      t.write(out + "/" + NAME[land.planet] + "-" + std::to_string(s.face) + "-" + std::to_string(level) + "-" + std::to_string(tx) + "-" + std::to_string(ty) + ".tile"); } }
+  std::filesystem::remove_all(folder);  // this function made it, only to hold what add_streams reads
+}
 void whole(const std::string& data, Planet planet, int level) {
   World w(data, planet, level); const Grid& g = w.grid; auto ground = w.field("ground"); const bool sea = planet == PELAGOS || planet == EARTH, has_water = w.has("water"); std::span<float> water; if (has_water) water = w.field("water");
   auto top = [&](int64_t i) { return has_water ? ground[i] + water[i] : sea ? std::max(0.f, ground[i]) : ground[i]; }; auto is_wet = [&](int64_t i) { return has_water ? water[i] > 0 : sea && ground[i] <= 0; };
@@ -174,8 +197,9 @@ void chain(Land& land, V3 spot) {
 int main(int argc, char** argv) {
   const std::string what = argc > 4 ? argv[1] : ""; int planet = 0; while (what.size() && planet < PLANETS && strcmp(NAME[planet], argv[2])) planet++;
   if (what == "world" && planet < PLANETS) return whole(argv[3], Planet(planet), atoi(argv[4])), 0;
-  if ((what != "patch" && what != "chain") || argc < 8 || planet == PLANETS) return fprintf(stderr, "usage: see the top of laws.cpp\n"), 2;
+  if ((what != "patch" && what != "chain" && what != "coarse") || argc < (what == "coarse" ? 10 : 8) || planet == PLANETS) return fprintf(stderr, "usage: see the top of laws.cpp\n"), 2;
   auto folder = [&](int i) { return strcmp(argv[i], "-") ? std::string(argv[i]) : std::string(); }; Land land(Planet(planet), folder(3), atoi(argv[4]), folder(5));
   const double lat = atof(argv[6]) * RAD, lon = atof(argv[7]) * RAD; const V3 spot{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+  if (what == "coarse") return coarse(land, spot, atoi(argv[8]), argv[9]), 0;
   if (what == "chain") chain(land, spot); else for (int i = 8; i < argc; i++) patch(land, spot, atof(argv[i]));
 }

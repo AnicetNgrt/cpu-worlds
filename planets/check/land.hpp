@@ -8,6 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 #include "../refine/refine.hpp"
+#include "../refine/streams.hpp"
 #include "../state/world.hpp"
 namespace cw {
 struct Node {
@@ -24,6 +25,7 @@ class Land {
       if (!std::filesystem::exists(data + "/" + NAME[p] + "/" + std::to_string(level) + "/ground.f32")) throw std::runtime_error("no ground in " + data);
       world = std::make_unique<World>(data, p, level);
       for (auto& l : LAYERS) if (world->has(l.name)) fields.push_back({l.id, world->field(l.name)});
+      for (const char* name : {"receiver", "discharge", "runoff"}) if (world->has(name)) world->field(name);  // opened now, because opening is not safe from many threads
     }
     if (!tiles.empty()) for (auto& e : std::filesystem::directory_iterator(tiles)) {
       std::string name = e.path().filename(); unsigned f, l, x, y; size_t cut = name.find('-');
@@ -91,8 +93,13 @@ class Land {
         t.set(l, Tile::at(x, y), v);
       }
     }
+    if (planet == PELAGOS && !s) {  // as state/pack.cpp does
+      std::vector<int64_t> from(AREA); for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < CELLS + BORDER; x++) from[Tile::at(x, y)] = g.index(wrap(n, {id.face, int64_t(id.x) * CELLS + x, int64_t(id.y) * CELLS + y}));
+      t.base = std::floor(*std::min_element(t.raw<float>(L::ground), t.raw<float>(L::ground) + AREA)); for (int i = 0; i < AREA; i++) t.raw<float>(L::ground)[i] -= float(t.base);
+      add_streams(*world, from, 11.7, t);
+    }
     if ((planet == PELAGOS || planet == EARTH) && !t.has(L::water)) {  // the sea stands at 0 until the World knows its water
-      const float* ground = t.raw<float>(L::ground); std::vector<float> deep(AREA); for (int i = 0; i < AREA; i++) deep[i] = std::max(0.f, -ground[i]);
+      const float* ground = t.raw<float>(L::ground); std::vector<float> deep(AREA); for (int i = 0; i < AREA; i++) deep[i] = std::max(0.f, -ground[i] - float(t.base));
       memcpy(t.raw<float>(L::water), deep.data(), AREA * 4);
     }
   }

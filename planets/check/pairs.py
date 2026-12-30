@@ -23,8 +23,8 @@ def draw(planet, data, level, tiles, spot, at, view, sun, heading):
 
 def make(planet, data, level, tiles, real_data, real_tiles, out, key):
     from spots import spots
-    ours = spots(data, planet, level); places = json.loads((HERE / 'places.json').read_text()); like = LIKE[planet]; seed = secrets.randbits(64); lot = random.Random(seed)
-    kinds = [k for k in like if k in ours]; pairs = []
+    ours = spots(data, planet, level); places = json.loads((HERE / 'places.json').read_text()); like = {k: [n for n in v if any((pathlib.Path(real_tiles) / n).glob('*.tile'))] for k, v in LIKE[planet].items()}; seed = secrets.randbits(64); lot = random.Random(seed)
+    kinds = [k for k in like if k in ours and like[k]]; pairs = []
     for i in range(50):
         kind = kinds[i % len(kinds)]; name = lot.choice(like[kind]); p = places[name]
         finest = {int(f.name.split('-')[2]) for f in (pathlib.Path(real_tiles) / name).glob('*.tile')}; cell = {'earth': 6371000, 'moon': 1737400, 'mars': 3389500}[p['planet']] * math.pi / 512 / 2 ** max(finest)
