@@ -36,7 +36,7 @@ struct Worker {
       { std::lock_guard l(t.to->m); if (!t.to->alive) continue; }
       const size_t n = t.tiles.size(); auto spot = [](Rect r) { return size_t(r.y0 / 32 * (WIDTH / 32) + r.x0 / 32); }; for (size_t i = 0; i < n; i++) index[spot(t.tiles[i])] = int(i);  // stale entries are checked against the tile itself
       std::vector<std::atomic<char>> sent(n); std::vector<std::atomic<float>> cost(n);
-      auto post = [&](size_t i) { if (sent[i].exchange(1)) return; uint8_t packed[PACKED]; size_t size = pack_tile(picture.bytes.data(), t.tiles[i], packed); Drawn d{t.job.batch, uint32_t(i), 0}; send(*t.to, TILE, &d, sizeof d, packed, size); };
+      auto post = [&](size_t i) { if (sent[i].exchange(1)) return; uint8_t packed[PACKED]; size_t size = pack_tile(picture.bytes.data(), t.tiles[i], packed); Drawn d{t.job.batch, uint32_t(i), 0, {}}; each_meter(t.tiles[i], [&](int k, size_t c) { d.meter[k] = picture.meter[c]; }); send(*t.to, TILE, &d, sizeof d, packed, size); };
       picture.done = [&](Rect r) {  // may be more or less than one of our tiles
         float spent = float(double(__rdtsc() - Pool::job_since) * tick_seconds() / (r.x1 - r.x0) / (r.y1 - r.y0)); Pool::job_since = __rdtsc();
         for (int y = r.y0 & ~31; y < r.y1; y += 32) for (int x = r.x0 & ~31; x < r.x1; x += 32) {

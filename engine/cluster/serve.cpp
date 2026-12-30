@@ -16,12 +16,12 @@ constexpr size_t FLYING = 4;         // most pictures drawn at the same time
 template <class T> std::atomic_ref<T> atom(T& x) { return std::atomic_ref<T>(x); }
 
 struct Shot {  // a picture being drawn
-  uint64_t number = 0, camera = 0, input_ns = 0; Eye eye{}; Camera view; bool heatmap = false; double start = 0, plan = 0; int left = 0, vms = 0;
-  std::vector<Tiled> tiles; std::vector<char> have; std::vector<uint64_t> latest; std::vector<uint8_t> copies, pixels; std::vector<int> owner;  // latest: newest batch that holds the tile
+  uint64_t number = 0, camera = 0, input_ns = 0; Eye eye{}; Camera view; bool heatmap = false; double start = 0, total = 0, again = 0; bool orphans = false; int left = 0, vms = 0;
+  std::vector<Tiled> tiles; std::vector<char> have; std::vector<uint64_t> latest; std::vector<uint8_t> copies, pixels; std::vector<int> owner; std::vector<float> meter = std::vector<float>(METERS, -1e10f); bool blind = false;  // number counts beginnings. latest: newest batch that holds the tile. blind: only measures the light, never shown
 };
-struct Batch { uint64_t id; std::shared_ptr<Shot> shot; std::vector<int> tiles; std::vector<char> got, used; double work, due; bool extra; int player; };  // work: predicted seconds on that VM
+struct Batch { uint64_t id; std::shared_ptr<Shot> shot; std::vector<int> tiles; std::vector<char> got, used; double work, plain, due; bool extra; int player; };  // work: predicted seconds on that VM. plain: when its answer is computed to be here. due: when it is really expected
 struct Remote {
-  std::string host; Link link; bool wanted = true, connecting = false, ready = false; int cores = 8, player = -1, falls = 0; double speed = 1, busy = 0.8, trip = 0.001, retry = 0, heard = 0, free_at = 0, rest_until = 0, late = 0.001, taken = 0; std::deque<Batch> batches; uint32_t events = 0;
+  std::string host; Link link; bool wanted = true, connecting = false, ready = false; int cores = 8, player = -1, falls = 0; double speed = 1, busy = 0.8, trip = 0.001, retry = 0, heard = 0, free_at = 0, rest_until = 0, lag = 0.001, sway = 0.001, taken = 0; std::deque<Batch> batches; uint32_t events = 0;  // lag, sway: how much later than computed its answers usually are, and how much that varies
   double power() const { return speed * busy * cores; }                 // predicted CPU-seconds it does per second
   bool usable(double now) const { return ready && now >= rest_until; }
 };
@@ -41,7 +41,7 @@ struct Watched {  // the camera in shared memory, and a thread that wakes the lo
 };
 struct Player {
   std::string name; std::unique_ptr<Watched> watched; CpuwFrame* frame = nullptr; Regions regions; std::deque<std::shared_ptr<Shot>> flying; std::vector<std::vector<uint8_t>> spare;
-  Cells cost = Cells(GRID, 1.f / GRID), shown = Cells(GRID, 0.f), tint_u = Cells(GRID, 128.f), tint_v = Cells(GRID, 128.f); Camera seen_by; uint64_t learned = 0, next = 1, camera = 0; int lessons = 0; float brightest = 0;
+  Cells cost = Cells(GRID, 1.f / GRID), shown = Cells(GRID, 0.f), tint_u = Cells(GRID, 128.f), tint_v = Cells(GRID, 128.f); Camera seen_by; uint64_t learned = 0, begun = 0, shown_last = 0, camera = 0; Iris iris; float exposure = 1; bool settled = false; Eye last{}; double light_time = 0; int lessons = 0; float brightest = 0;
   double arrived = 0, interval = 1 / 60.0, few_since = 0, last_done = 0; int vms = 1; double cpu_s[STAGES] = {};
   int pictures = 0, extra = 0, lost = 0; double off = 0; int offs = 0; double gap = 0, useful = 0, spent = 0, delay = 0;  // since the last report
   ~Player() { if (frame) munmap(frame, sizeof(CpuwFrame)); }
@@ -64,7 +64,7 @@ struct Server {
   void listen_to(size_t i) { Remote& v = *vms[i]; uint32_t e = EPOLLIN | (v.connecting || !v.link.out.empty() ? uint32_t(EPOLLOUT) : 0); if (e == v.events) return; epoll_event ev{e, {.u64 = i + 1}}; epoll_ctl(poll, v.events ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, v.link.fd, &ev); v.events = e; }
   void fall(size_t i, const char* why) {  // the connection is gone; its tiles are given to others by catch_up
     Remote& v = *vms[i]; if (v.ready) { fprintf(stderr, "engine: lost %s: %s\n", v.host.c_str(), why); if (v.player >= 0 && players[size_t(v.player)]) players[size_t(v.player)]->lost++; v.falls = std::min(v.falls + 1, 4); }
-    v.link.close(); v.events = 0; v.ready = v.connecting = false; v.batches.clear(); v.retry = now + 0.1 * (1 << v.falls); v.player = -1;
+    v.link.close(); v.events = 0; v.ready = v.connecting = false; for (auto& b : v.batches) b.shot->orphans = true; v.batches.clear(); v.retry = now + 0.1 * (1 << v.falls); v.player = -1;
   }
   void connect_to(size_t i) {
     Remote& v = *vms[i]; sockaddr_in a = address(v.host); int s = socket(AF_INET, SOCK_STREAM, 0); v.link.open(s); v.heard = now; v.trip = 1; v.connecting = true;
@@ -78,7 +78,7 @@ struct Server {
     Drawn d; if (!take(d, data, size)) return false; auto b = std::find_if(v.batches.begin(), v.batches.end(), [&](const Batch& x) { return x.id == d.batch; }); if (b == v.batches.end()) return d.batch <= batches;  // its player has left
     if (type == TILE) {
       if (d.index >= b->tiles.size() || b->got[d.index]) return false; b->got[d.index] = 1; Shot& s = *b->shot; size_t t = size_t(b->tiles[d.index]); if (s.have[t]) return true;
-      if (!unpack_tile(data + sizeof d, size - sizeof d, s.pixels.data(), s.tiles[t].at)) return false; s.have[t] = 1; s.left--; b->used[d.index] = 1; return true;
+      if (!unpack_tile(data + sizeof d, size - sizeof d, s.pixels.data(), s.tiles[t].at)) return false; s.have[t] = 1; each_meter(s.tiles[t].at, [&](int k, size_t c) { if (d.meter[k] > -1e3f && d.meter[k] < 1e3f) s.meter[c] = d.meter[k]; }); s.left--; b->used[d.index] = 1; return true;
     }
     Done e; if (type != DONE || !take(e, data, size) || (e.count != b->tiles.size() && e.count) || size != sizeof e + e.count * sizeof(float)) return false;
     std::vector<float> cost(e.count); if (e.count) memcpy(cost.data(), data + sizeof e, e.count * sizeof(float)); for (float c : cost) if (!(c >= 0 && c < 100)) return false; for (float c : e.cpu_s) if (!(c >= 0 && c < 1e4)) return false;
@@ -87,7 +87,7 @@ struct Server {
   void learn(Remote& v, Batch& b, const Done& e, const std::vector<float>& cost) {
     Player& p = *players[size_t(b.player)]; Shot& s = *b.shot; double raw = 0, expected = 0; for (int i = 0; i < STAGES; i++) p.cpu_s[i] += e.cpu_s[i], p.spent += e.cpu_s[i];
     for (size_t i = 0; i < cost.size(); i++) { raw += cost[i]; expected += s.tiles[size_t(b.tiles[i])].cost; if (b.used[i]) p.useful += cost[i]; }
-    v.late += (std::max(0.0, now - b.due) - v.late) * 0.05;
+    const double after = std::clamp(now - b.plain, 0.0, 0.1); v.sway += (std::fabs(after - v.lag) - v.sway) * 0.1; v.lag += (after - v.lag) * 0.1;
     if (!b.extra) p.off += now - b.due, p.offs++;
     if (!b.extra && raw > 1e-6) { v.busy += (std::clamp(raw / (v.cores * std::max(1e-6, double(e.draw_s))), 0.1, 1.0) - v.busy) * 0.1; if (p.lessons > 3) v.speed *= std::pow(std::clamp(expected / raw / v.speed, 0.3, 3.0), 0.05); }
     if (s.number < p.learned) return; if (s.number > p.learned) { p.cost = turn(p.cost, p.seen_by, s.view); p.shown = turn(p.shown, p.seen_by, s.view); p.seen_by = s.view; p.lessons++; }
@@ -109,7 +109,7 @@ struct Server {
       int c = open((folder + "/" + n + "/camera").c_str(), O_RDONLY | O_CLOEXEC); struct stat s; if (c < 0) continue; if (fstat(c, &s) || s.st_size < off_t(sizeof(CpuwCamera))) { close(c); continue; }
       void* m = mmap(nullptr, sizeof(CpuwCamera), PROT_READ, MAP_SHARED, c, 0); close(c); if (m == MAP_FAILED) continue;
       auto p = std::make_unique<Player>(); p->name = n; p->watched = std::make_unique<Watched>(static_cast<CpuwCamera*>(m), wake); p->last_done = now;
-      if (!(p->frame = open_frame(folder + "/" + n + "/frame"))) continue; p->next = p->frame->newest + 1;
+      if (!(p->frame = open_frame(folder + "/" + n + "/frame"))) continue; p->shown_last = p->frame->newest; p->exposure = p->iris.look(std::vector<float>(METERS, -1e10f).data(), -1);
       auto hole = std::find(players.begin(), players.end(), nullptr); if (hole != players.end()) *hole = std::move(p); else players.push_back(std::move(p));
     }
   }
@@ -135,15 +135,15 @@ struct Server {
     int have = near ? near : there; if (asked > have) for (auto& w : want) if (w) w = std::max(1, int(w * have / asked));
     std::vector<size_t> order; for (size_t i = 0; i < vms.size(); i++) if (vms[i]) { if (vms[i]->usable(now) && (vms[i]->trip < NEAR || !near)) order.push_back(i); else vms[i]->player = -1; }
     // The steadiest first; the VMs in use have a small advantage, so the choice rests.
-    auto rank = [&](size_t i) { return vms[i]->late + vms[i]->trip - (vms[i]->player >= 0 ? 0.001 : 0); }; std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { double x = rank(a), y = rank(b); return x != y ? x < y : a < b; });
+    auto rank = [&](size_t i) { return vms[i]->lag + 2 * vms[i]->sway - (vms[i]->player >= 0 ? 0.001 : 0); }; std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { double x = rank(a), y = rank(b); return x != y ? x < y : a < b; });
     for (size_t k = 0; k < players.size(); k++) if (auto& p = players[k]) {
       // A VM joins only if the picture is done sooner with it: less work for each, but the wait is for the latest of them.
       double total = std::accumulate(p->cost.begin(), p->cost.end(), 0.0), power = 0, best = 1e30; int n = 0, good = 0, given = 0;
-      for (size_t i : order) if (vms[i]->player == int(k) || vms[i]->player < 0) { if (n >= want[k]) break; n++; power += vms[i]->power(); double done = total / power + vms[i]->late; if (done < best || n <= least[k]) best = std::min(best, done), good = n; }
+      for (size_t i : order) if (vms[i]->player == int(k) || vms[i]->player < 0) { if (n >= want[k]) break; n++; power += vms[i]->power(); double done = total / power + vms[i]->lag + 2 * vms[i]->sway; if (done < best || n <= least[k]) best = std::min(best, done), good = n; }
       for (size_t i : order) if (vms[i]->player == int(k) || vms[i]->player < 0) vms[i]->player = given < good ? given++, int(k) : -1;
       p->vms = std::max(1, given);
     }
-    for (auto& v : vms) if (v) v->late *= 0.998;  // so a VM that was left out is tried again
+    for (auto& v : vms) if (v && v->player < 0) v->lag *= 0.998, v->sway *= 0.998;  // so a VM that was left out is tried again
   }
 
   // Pictures
@@ -151,23 +151,28 @@ struct Server {
     Remote& v = *vms[i]; std::sort(tiles.begin(), tiles.end(), [&](int a, int b) { float x = s->tiles[size_t(a)].cost, y = s->tiles[size_t(b)].cost; return x != y ? x > y : a < b; });  // costly ones first, so the cores of the VM end together
     Job j{++batches, s->eye, extra, uint32_t(tiles.size())}; std::vector<Box> boxes; double cost = 0, most = 0;
     for (int t : tiles) { Tiled& q = s->tiles[size_t(t)]; Rect r = q.at; boxes.push_back({uint16_t(r.x0), uint16_t(r.y0), uint16_t(r.x1), uint16_t(r.y1)}); cost += q.cost; most = std::max(most, double(q.cost)); s->latest[size_t(t)] = j.batch; s->copies[size_t(t)]++; }
-    double work = std::max(cost / v.power(), most / v.speed), start = std::max(now + v.trip / 2, extra && !v.batches.empty() ? now + v.batches.front().work / 2 : v.free_at); v.free_at = std::max(v.free_at, now + v.trip / 2) + work; size_t n = tiles.size();
-    v.batches.push_back({j.batch, s, std::move(tiles), std::vector<char>(n), std::vector<char>(n), work, start + work + v.trip / 2 + 0.0005, extra, int(player)}); say(i, JOB, &j, sizeof j, boxes.data(), boxes.size() * sizeof(Box));
+    double work = std::max(cost / v.power(), most / v.speed), start = std::max(now + v.trip / 2, extra && !v.batches.empty() ? now + v.batches.front().work / 2 : v.free_at); v.free_at = std::max(v.free_at, now + v.trip / 2) + work; size_t n = tiles.size(); const double plain = start + work + v.trip / 2;
+    v.batches.push_back({j.batch, s, std::move(tiles), std::vector<char>(n), std::vector<char>(n), work, plain, plain + v.lag, extra, int(player)}); say(i, JOB, &j, sizeof j, boxes.data(), boxes.size() * sizeof(Box));
+  }
+  static bool jumped(const Eye& a, const Eye& b) {  // faster than anything flies, or another time or planet
+    double t = b.time - a.time, move = 0; for (int i = 0; i < 3; i++) move += (b.pos[i] - a.pos[i]) * (b.pos[i] - a.pos[i]); if (a.planet != b.planet || !(t >= 0 && t < 2)) return true;
+    double high = std::fabs(length(V3{a.pos[0], a.pos[1], a.pos[2]}) - RADIUS[a.planet]); return std::sqrt(move) > 50 + std::max(t, 0.05) * (5000 + 5 * high);
   }
   void begin(size_t k) {
     Player& p = *players[k]; CpuwCamera c; if (p.flying.size() >= FLYING || !p.watched->read(c)) return;
-    if (c.number == p.camera) return; Eye eye = eye_of(c); if (!sane(eye)) return; std::vector<size_t> mine; for (size_t i = 0; i < vms.size(); i++) if (vms[i] && vms[i]->ready && vms[i]->player == int(k)) mine.push_back(i); if (mine.empty()) return;
+    if (c.number == p.camera) return; Eye eye = eye_of(c); eye.exposure = p.exposure; if (!sane(eye)) return; if (jumped(p.last, eye)) p.settled = false;
+    if (!p.settled) { for (auto& s : p.flying) if (s->blind) return; } std::vector<size_t> mine; for (size_t i = 0; i < vms.size(); i++) if (vms[i] && vms[i]->ready && vms[i]->player == int(k)) mine.push_back(i); if (mine.empty()) return;
     // Start when half of the power is about to run out of work: earlier only adds delay, later leaves VMs idle. Late VMs hold nobody up.
     double idle = 0, power = 0; int cores = 0; for (size_t i : mine) { Remote& v = *vms[i]; if (v.batches.empty() || (v.free_at - now < v.trip + 0.0005 && now < v.batches.front().due)) idle += v.power(); power += v.power(); cores += v.cores; }
     if (!p.flying.empty() && idle < power * 0.5) return;
     if (p.camera && c.number > p.camera) p.interval += (std::clamp((now - p.arrived) / double(c.number - p.camera), 0.002, 0.2) - p.interval) * 0.05; p.camera = c.number; p.arrived = now;
-    auto s = std::make_shared<Shot>(); s->number = p.next++; s->camera = c.number; s->input_ns = c.input_ns; s->eye = eye; s->view = view_of(eye).camera; s->heatmap = c.heatmap == 1; s->start = now; s->vms = int(mine.size());
+    auto s = std::make_shared<Shot>(); p.last = eye; s->blind = !p.settled; s->number = ++p.begun; s->camera = c.number; s->input_ns = c.input_ns; s->eye = eye; s->view = view_of(eye).camera; s->heatmap = c.heatmap == 1; s->start = now; s->vms = int(mine.size());
     Cells cost = p.lessons ? turn(p.cost, p.seen_by, s->view) : p.cost; double total = std::accumulate(cost.begin(), cost.end(), 0.0); s->tiles = cut(cost, square == 32 ? float(total / (cores * 6)) : 1e30f);
     // A VM that still has much to do gets less. Small differences are left alone, so regions rest.
     std::vector<double> late(vms.size()), can(vms.size()), sorted; for (size_t i : mine) late[i] = vms[i]->batches.empty() ? 0 : std::max(0.0, vms[i]->free_at - now) + std::max(0.0, now - vms[i]->batches.front().due) * 2, sorted.push_back(late[i]);
     std::nth_element(sorted.begin(), sorted.begin() + long(sorted.size() / 2), sorted.end()); double middle = sorted[sorted.size() / 2], span = total / power; for (size_t i : mine) late[i] = std::fabs(late[i] - middle) < std::max(0.002, span * 0.2) ? 0 : std::max(0.0, late[i] - middle);
     double sum = 0; for (size_t i : mine) sum += can[i] = vms[i]->power() * std::max(0.3, 1 - 0.5 * late[i] / (span + 1e-6)); if (sum <= 0) for (size_t i : mine) sum += can[i] = 1; for (auto& x : can) x /= sum;
-    p.regions.give(s->tiles, can); s->plan = span; s->owner = p.regions.owner; size_t n = s->tiles.size(); s->left = int(n); s->have.assign(n, 0); s->latest.assign(n, 0); s->copies.assign(n, 0);
+    p.regions.give(s->tiles, can); s->total = total; s->owner = p.regions.owner; size_t n = s->tiles.size(); s->left = int(n); s->have.assign(n, 0); s->latest.assign(n, 0); s->copies.assign(n, 0);
     if (p.spare.empty()) p.spare.emplace_back(CPUW_PIXEL_BYTES); s->pixels = std::move(p.spare.back()); p.spare.pop_back(); p.flying.push_back(s);
     std::vector<std::vector<int>> parts(vms.size()); for (size_t t = 0; t < n; t++) parts[size_t(s->tiles[t].owner)].push_back(int(t)); for (size_t i : mine) if (!parts[i].empty() && vms[i]->ready) give(i, k, s, std::move(parts[i]), false);
   }
@@ -175,16 +180,17 @@ struct Server {
   void catch_up(size_t k) {
     Player& p = *players[k];
     for (auto& s : p.flying) {
-      if (!s->left) continue; std::vector<int> missing; double worst = 0; std::vector<uint64_t> fine;
-      for (auto& v : vms) if (v) for (auto& b : v->batches) if (b.shot == s) { double over = now - b.due; if (over > std::max(0.0015, 0.15 * b.work)) worst = std::max(worst, over); else fine.push_back(b.id); }
-      for (size_t t = 0; t < s->tiles.size(); t++) if (!s->have[t] && std::find(fine.begin(), fine.end(), s->latest[t]) == fine.end()) missing.push_back(int(t)); if (missing.empty()) continue;
+      if (!s->left) continue; double worst = 0; std::vector<uint64_t> fine;
+      for (auto& v : vms) if (v) for (auto& b : v->batches) if (b.shot == s) { double over = now - b.due; if (over > std::max(0.0015, 2.5 * v->sway)) worst = std::max(worst, over); else fine.push_back(b.id); }
+      if (worst == 0 && !s->orphans) continue; std::sort(fine.begin(), fine.end()); std::vector<int> missing; for (size_t t = 0; t < s->tiles.size(); t++) if (!s->have[t] && !std::binary_search(fine.begin(), fine.end(), s->latest[t])) missing.push_back(int(t));
+      if (missing.empty()) { s->orphans = false; continue; }
       struct Helper { size_t vm; double at; std::vector<int> tiles; }; std::vector<Helper> help;
       for (size_t i = 0; i < vms.size(); i++) if (auto& v = vms[i]; v && v->usable(now) && (v->player == int(k) || v->player < 0) && !std::any_of(v->batches.begin(), v->batches.end(), [&](Batch& b) { return now > b.due + 0.001 || (b.shot == s && b.extra); })) help.push_back({i, v->trip + (v->batches.empty() ? 0 : std::max(0.0, v->batches.front().due - now)), {}});
       if (help.empty()) continue; std::sort(missing.begin(), missing.end(), [&](int a, int b) { return s->tiles[size_t(a)].cost > s->tiles[size_t(b)].cost; });
       for (int t : missing) {
         if (s->copies[size_t(t)] >= 6) continue; bool alone = true; for (auto& v : vms) if (v) for (auto& b : v->batches) if (b.shot == s && b.id == s->latest[size_t(t)]) alone = false;
         double cost = s->tiles[size_t(t)].cost; Helper* best = nullptr; for (auto& h : help) if (!best || h.at < best->at) best = &h;
-        if (!alone && best->at + cost > std::max(0.004, worst * 2)) continue;  // it will probably arrive before a second copy would
+        if (!alone) { if (best->at + cost > std::max(0.004, worst * 2) || s->again > 0.12 * s->total) continue; s->again += cost; }  // it will probably arrive before a second copy would. And second copies must not eat the VMs
         best->tiles.push_back(t); best->at += cost / vms[best->vm]->power();
       }
       for (auto& h : help) if (!h.tiles.empty()) { p.extra += int(h.tiles.size()); give(h.vm, k, s, std::move(h.tiles), true); }
@@ -195,10 +201,13 @@ struct Server {
   void finish(size_t k) {
     Player& p = *players[k];
     while (!p.flying.empty() && !p.flying.front()->left) {
-      auto s = p.flying.front(); p.flying.pop_front(); CpuwSlot& o = p.frame->slot[s->number % CPUW_SLOTS]; atom(o.number).store(0); std::atomic_thread_fence(std::memory_order_seq_cst); now = now_s();
+      auto s = p.flying.front(); p.flying.pop_front();
+      if (s->blind || p.settled) { p.exposure = p.iris.look(s->meter.data(), s->blind ? -1 : std::clamp(s->eye.time - p.light_time, 0.0, 1.0)); p.light_time = s->eye.time; p.settled = true; }
+      if (s->blind) { p.camera = 0; p.spare.push_back(std::move(s->pixels)); continue; }  // draw it again, with the right exposure
+      const uint64_t number = ++p.shown_last; CpuwSlot& o = p.frame->slot[number % CPUW_SLOTS]; atom(o.number).store(0); std::atomic_thread_fence(std::memory_order_seq_cst); now = now_s();
       double pace = std::clamp(now - p.last_done, 0.0, 1.0); ease(p, *s, pace); if (s->heatmap) paint(p, o.pixels); else memcpy(o.pixels, s->pixels.data(), CPUW_PIXEL_BYTES);
       o.camera = s->camera; o.input_ns = s->input_ns; o.time = s->eye.time; o.vms = uint32_t(s->vms); for (int i = 0; i < STAGES; i++) o.cpu_s[i] = float(p.cpu_s[i]), p.cpu_s[i] = 0;  // everything the VMs reported since the last picture, second copies too
-      o.done_ns = now_ns(); atom(o.number).store(s->number); atom(p.frame->newest).store(s->number); atom(p.frame->wake).fetch_add(1); syscall(SYS_futex, &p.frame->wake, FUTEX_WAKE, 1 << 30, nullptr, nullptr, 0);
+      o.done_ns = now_ns(); atom(o.number).store(number); atom(p.frame->newest).store(number); atom(p.frame->wake).fetch_add(1); syscall(SYS_futex, &p.frame->wake, FUTEX_WAKE, 1 << 30, nullptr, nullptr, 0);
       p.pictures++; p.gap = std::max(p.gap, pace); p.last_done = now; p.delay += now - s->start; p.spare.push_back(std::move(s->pixels));
       for (size_t i = 0; i < vms.size(); i++) if (vms[i]) { std::vector<uint64_t> drop; for (auto& b : vms[i]->batches) if (b.shot == s && std::find(b.got.begin(), b.got.end(), 0) != b.got.end()) drop.push_back(b.id); for (uint64_t id : drop) { Mark m{id}; say(i, DROP, &m, sizeof m); } }
     }

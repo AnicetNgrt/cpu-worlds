@@ -7,17 +7,18 @@
 #include <unistd.h>
 #include <cstddef>
 #include "../../contracts/frame.h"
+#include "../shared/iris.hpp"
 #include "../shared/method.hpp"
 namespace cw {
 inline constexpr uint32_t MAGIC = 0x57555043, WIRE_VERSION = 1, LONGEST = 64 << 10;  // longest message in bytes
 enum Message : uint32_t { HELLO = 1, JOB, TILE, DONE, DROP, PING, PONG };
 struct Head { uint32_t magic, type, size; };                                   // size: bytes after the head
 struct Hello { uint64_t build; uint32_t version, cores, square, zero; };       // worker, once. square: Method::square()
-struct Eye { double time, pos[3], rot[4], fov_y; uint32_t planet, world; };    // the part of CpuwCamera that changes the picture
+struct Eye { double time, pos[3], rot[4], fov_y; uint32_t planet, world; float exposure, zero; };  // everything that changes the picture: from CpuwCamera, and the exposure from Iris
 struct Box { uint16_t x0, y0, x1, y1; };
 struct Job { uint64_t batch; Eye eye; uint32_t urgent, count; };               // then count Box
 struct Done { uint64_t batch; float cpu_s[STAGES], draw_s; uint32_t count; };  // then count float: CPU-seconds of each tile
-struct Drawn { uint64_t batch; uint32_t index, zero; };                        // then the packed tile
+struct Drawn { uint64_t batch; uint32_t index, zero; float meter[4]; };        // then the packed tile. meter: Picture::meter of its quarters
 struct Mark { uint64_t value; };                                               // DROP: a batch nobody needs any more. PING: a time
 struct Pong { uint64_t value; float taken, zero; };                            // the time back, and the share of its CPU time the host gave to others
 
@@ -27,15 +28,14 @@ inline Eye eye_of(const CpuwCamera& c) { Eye e{}; e.time = c.time; memcpy(e.pos,
 inline bool sane(const Eye& e) {
   double q = 0; for (double r : e.rot) q += r * r;
   for (double p : e.pos) if (!(std::fabs(p) < 1e13)) return false;
-  return e.planet < CPUW_PLANETS && e.fov_y > 1e-7 && e.fov_y < 3.1 && std::fabs(q - 1) < 0.01 && std::fabs(e.time) < 1e15;
+  return e.planet < CPUW_PLANETS && e.fov_y > 1e-7 && e.fov_y < 3.1 && std::fabs(q - 1) < 0.01 && std::fabs(e.time) < 1e15 && e.exposure > 0 && e.exposure < 1e9f;
 }
 inline View view_of(const Eye& e) {
   View v; Camera& c = v.camera; double x = e.rot[0], y = e.rot[1], z = e.rot[2], w = e.rot[3], k = 2 / (x * x + y * y + z * z + w * w);
   c.at = {e.pos[0], e.pos[1], e.pos[2]}; c.fov_y = e.fov_y; c.time = e.time; c.planet = int(e.planet);
   c.right = {1 - k * (y * y + z * z), k * (x * y + z * w), k * (x * z - y * w)}; c.up = {k * (x * y - z * w), 1 - k * (x * x + z * z), k * (y * z + x * w)}; c.back = {k * (x * z + y * w), k * (y * z - x * w), 1 - k * (x * x + y * y)};
   double hour = std::fmod(e.time, 86400) / 3600, a = (hour - 12) * M_PI / 12, tilt = -0.42; v.hour = float(hour); v.sun = {std::cos(a) * std::cos(tilt), -std::sin(a) * std::cos(tilt), std::sin(tilt)};
-  double lift = dot(v.sun, unit(c.at)), day = std::clamp((lift + 0.12) / 0.32, 0.0, 1.0); v.exposure = float(0.18 / (0.35 * std::pow(9000 / 0.35, day)));  // as in test/bench.cpp until the engine measures light itself
-  return v;
+  v.exposure = e.exposure; return v;
 }
 
 // One plane of a tile: each byte minus the average around the byte above it, then 16 bytes at a time in as few bits as their largest needs.
@@ -69,6 +69,8 @@ inline const uint8_t* unpack_plane(const uint8_t* in, const uint8_t* end, uint8_
   }
   return in;
 }
+// The light meters of a tile, one per 32 x 32 pixels, in reading order.
+template <class Use> void each_meter(Rect t, Use use) { int k = 0; for (int y = t.y0 / 32; y * 32 < t.y1; y++) for (int x = t.x0 / 32; x * 32 < t.x1; x++) use(k++, size_t(y * (WIDTH / 32) + x)); }
 inline constexpr size_t PACKED = 64 * 64 * 2;  // more than any packed tile needs
 inline size_t pack_tile(const uint8_t* picture, Rect t, uint8_t* out) {
   const uint8_t *u = picture + WIDTH * HEIGHT, *v = u + WIDTH * HEIGHT / 4; int c = t.y0 / 2 * (WIDTH / 2) + t.x0 / 2, w = t.x1 - t.x0, h = t.y1 - t.y0; uint8_t* o = out;
