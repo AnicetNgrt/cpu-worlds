@@ -1,6 +1,7 @@
 """Is it a soup of grain? How the contrast inside one material is shared out between small and large shapes, for our pictures and for photographs. Needs numpy, scipy, Pillow.
 grain.py PICTURES...              one line each: % of the contrast in shapes 1-3, 3-10, 10-30 and 30-100 pixels wide, contrast in % of the brightness, number of patches, and where the grainiest lies
-grain.py flicker BEFORE AFTER     two pictures, or two folders with the same names, of a camera that turned by a few pixels: what else changed, in % of the contrast. Pictures that are the same to the bit give 0: the camera did not turn
+grain.py flicker LIST TURN A B     what else changes when only the camera turns, in % of the contrast. Folder A: the views of LIST (live-views.txt says how a line looks), folder B: the same with TURN more degrees
+                                  in the column TURN_DEG, 0.2 is good, but not the views with the height "own", whose angle is not in the list. Both are first turned by calculation to the camera half way between, so the stretching at the edges does not count
 grain.py photo-flicker PHOTOS...  the same for photographs, shrunk to half or less, twice with a shift between: the floor, what a good camera shows
 Patches are 256 pixels wide, as many as have one even mean colour, no white or black, and any contrast at all, so sky, borders and shadow edges stay out. A shape is half a wave.
 Pictures wider than 1920 are shrunk to 1920 by area. Narrower ones are left alone. Leave enlarged photographs out, they have no grain to count. Nothing is sharpened."""
@@ -8,9 +9,10 @@ import pathlib, sys
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, map_coordinates
 
 M, WIDTHS = 256, (1, 3, 10, 30, 100)
+HALF = .55  # tangent of half the height of the picture, as the game has it
 fy, fx = np.fft.fftfreq(M)[:, None], np.fft.fftfreq(M)[None]
 WAVE = .5 / np.maximum(np.hypot(fy, fx), 1e-9)  # pixels, half a wave
 WINDOW = np.hanning(M)[:, None] * np.hanning(M)
@@ -79,10 +81,23 @@ def change(a, b):
     return 100 * (c - d)[inner].std() / np.hypot(c[inner].std(), d[inner].std()) * 2 ** .5
 
 
-def flicker(pair):
-    a, b = (np.asarray(load(f), float) @ (.299, .587, .114) for f in pair)
-    found = [v for i, j, g in patches(np.asarray(load(pair[0]), float)) if (v := change(g, b[i:i + M, j:j + M])) is not None]
-    return pair[0], float(np.median(found)) if found else None, float(np.percentile(found, 90)) if found else None, len(found)
+def turned(a, down, turn):
+    """The picture that a camera sees that turned by so much round the vertical. down, turn: radians."""
+    h, w = a.shape; far = h / 2 / HALF; y, x = np.mgrid[:h, :w].astype(float); x = (x - (w - 1) / 2) / far; y = ((h - 1) / 2 - y) / far
+    c, s = np.cos(down), np.sin(down); ahead, high = c + y * s, y * c - s
+    ahead, x = ahead * np.cos(turn) - x * np.sin(turn), ahead * np.sin(turn) + x * np.cos(turn)
+    deep = ahead * c - high * s
+    return map_coordinates(a, [(h - 1) / 2 - (ahead * s + high * c) / deep * far, x / deep * far + (w - 1) / 2], order=5, mode='nearest')
+
+
+def flicker(job):
+    f, g, down, turn = job; a, b = (np.asarray(load(p), float) for p in (f, g)); grey = np.array((.299, .587, .114))
+    u, v = min(((turned(a @ grey, down, way * turn / 2), turned(b @ grey, down, -way * turn / 2)) for way in (1, -1)), key=lambda q: (q[0] - q[1])[80:-80, 80:-80].std())
+    found = []
+    for i, j, _ in patches(a):
+        if min(i, j) < 8 or i + M + 8 > a.shape[0] or j + M + 8 > a.shape[1]: continue  # the edge is only in one of them
+        p, q = (level(k[i:i + M, j:j + M]) for k in (u, v)); found.append(100 * (p - q).std() / np.hypot(p.std(), q.std()) * 2 ** .5)
+    return f, float(np.median(found)) if found else None, float(np.percentile(found, 90)) if found else None, len(found)
 
 
 def photo_flicker(f):
@@ -97,8 +112,9 @@ if __name__ == '__main__':
     way, rest = sys.argv[1], sys.argv[2:]
     with ProcessPoolExecutor() as pool:
         if way in ('flicker', 'photo-flicker'):
-            if way == 'flicker' and pathlib.Path(rest[0]).is_dir(): rest = [(str(f), f'{rest[1]}/{f.name}') for f in sorted(pathlib.Path(rest[0]).glob('*.png')) if (pathlib.Path(rest[1]) / f.name).exists()]
-            elif way == 'flicker': rest = [tuple(rest)]
+            if way == 'flicker':
+                lines = (l.split() for l in open(rest[0]) if l.strip() and l[0] != '#'); a, b = (pathlib.Path(f) for f in rest[2:4])
+                rest = [(str(a / f'{l[0]}.png'), str(b / f'{l[0]}.png'), np.radians(float(l[4])), np.radians(float(rest[1]))) for l in lines if (a / f'{l[0]}.png').exists() and (b / f'{l[0]}.png').exists()]
             for f, middle, bad, count in pool.map(flicker if way == 'flicker' else photo_flicker, rest):
                 print(f'{f:56}' + (f'changes {middle:5.1f} %   worst tenth of the patches over {bad:5.1f} %   {count} patches' if middle is not None else 'no patch of one material, or too small'))
         else:
