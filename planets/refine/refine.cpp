@@ -4,6 +4,7 @@
 // tile, and heights are whole numbers of steps, so their differences do not depend on the base of the tile.
 #include "refine.hpp"
 #include "craters.hpp"
+#include "shore.hpp"
 #include <limits>
 #include <type_traits>
 #include "../simulate/river_rules.hpp"
@@ -175,6 +176,36 @@ void carve(const Lines& c, const float* ground, const float* side, float cell, f
     for (int x = lo; x < hi; x++) o[x] = deep[x] * side[y * C + x] * cell + fill[x];
   }
 }
+// Water of the child. Its surface is smooth, not its depth: lakes and the sea stay flat, and the finer ground decides where they end.
+// A dry cell beside water could be reached by it, but never higher than the ground it has on average.
+void flood(const float* ground, const float* water, const float* fine, float* out) {
+  constexpr float NONE = -1e30f; static thread_local F top(PP);
+  for (int y = 1; y < P - 1; y++) for (int x = 1; x < P - 1; x++) {
+    const int i = y * P + x; float t = NONE; if (water[i] > 0) { top[i] = ground[i] + water[i]; continue; }
+    for (int d = 0; d < 8; d++) { const int j = i + DY[d] * P + DX[d]; if (water[j] > 0) t = std::max(t, ground[j] + water[j]); }
+    top[i] = std::min(t, ground[i]);
+  }
+  for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
+    const int cx = x + BORDER, cy = y + BORDER, i = cy / 2 * P + cx / 2, u = cx & 1 ? 1 : -1, v = cy & 1 ? P : -P; float sum = 0, all = 0;
+    auto add = [&](int j, float w) { if (top[j] > NONE) sum += w * (top[j] - top[i]), all += w; };
+    if (top[i] > NONE) add(i, 9), add(i + u, 3), add(i + v, 3), add(i + u + v, 1);
+    out[y * SIDE + x] = all > 0 ? std::max(0.0f, top[i] + sum / all - fine[y * SIDE + x]) : 0;
+  }
+}
+shore::Row shore_row(const F& all, int y, int x, int n) { const float* a = &all[size_t(y) * C + x]; return {a, a + CC, a + 2 * CC, a + 3 * CC, a + 4 * CC, a + 5 * CC, n}; }
+// The profile of the shore at the width of the child's cells. Its average over each parent cell is taken off again with that of the valleys.
+// `all` keeps what it was made from. False: no shore is near.
+bool add_shore(const Tile& parent, int x0, int y0, float cell, F& all, float* change) {
+  constexpr L LAYER[shore::FIELDS] = {L::shore, L::wash, L::beach, L::cliff, L::tide, L::hardness};
+  static thread_local F p(PP), row(C); if (!parent.has(L::shore)) return false;
+  load(parent, L::shore, x0, y0, p.data()); bool near = false; for (float v : p) near |= std::fabs(v) < shore::REACH; if (!near) return false;
+  for (int f = 0; f < shore::FIELDS; f++) {
+    if (parent.has(LAYER[f])) load(parent, LAYER[f], x0, y0, p.data()); else std::fill(p.begin(), p.end(), 0.0f);
+    spread(p.data(), &all[size_t(f) * CC], 2, P - 2, 0x1p-20f);
+  }
+  for (int y = 6; y < C - 6; y++) { shore::height(shore_row(all, y, 0, C), cell, row.data()); for (int x = 6; x < C - 6; x++) change[y * C + x] += row[x]; }
+  return true;
+}
 }  // namespace
 
 double stream_depth(double slope, double flow, double hardness, double cell, double runoff, double gravity) {
@@ -190,7 +221,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
   const float cell = float(child.id.cell_size()); const int x0 = qx * CELLS / 2, y0 = qy * CELLS / 2;
   static thread_local F p(PP), c(CC);
   for (L l : parent.layers()) {
-    if (l == L::ground || l == L::drains_to || l == L::river_x || l == L::river_y || l == L::river_height || l == L::catchment || l == L::bed_height || l == L::ledge) continue;
+    if (l == L::ground || l == L::water || l == L::drains_to || l == L::river_x || l == L::river_y || l == L::river_height || l == L::catchment || l == L::bed_height || l == L::ledge) continue;
     if (child.id.planet == CINDER && made_here(l)) continue;
     if (whole(l)) {
       const uint8_t* a = parent.raw<uint8_t>(l); uint8_t* b = child.raw<uint8_t>(l);
@@ -199,18 +230,18 @@ Tile refine(const Tile& parent, int qx, int qy) {
     }
     load(parent, l, x0, y0, p.data());
     spread(p.data(), c.data(), 4, P - 4, 0x1p-20f);
-    bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::flow_e && l != L::flow_n && l != L::bed_height;
+    bool amount = info(l).offset == 0 && info(l).type != Stored::i8 && l != L::flow_e && l != L::flow_n && l != L::bed_height && l != L::shore;
     store(child, l, c.data(), amount);
   }
   if (child.id.planet == CINDER) { craters(parent, qx, qy, child); return child; }  // no water: the impacts make the shape
   static thread_local Parent r; static thread_local Lines lines; static thread_local F smooth(CC), change(CC); const float unit = step(child.id.level);
-  static thread_local F hardness(PP), to(PP); const bool known = parent.has(L::drains_to);
+  static thread_local F hardness(PP), to(PP), water(PP); const bool known = parent.has(L::drains_to);
   auto read = [&](L l, F& into, float missing) { if (parent.has(l)) load(parent, l, x0, y0, into.data()); else std::fill(into.begin(), into.end(), missing); };
-  read(L::ground, r.ground, 0); read(L::catchment, r.area, 0); read(L::river_x, r.x, 0); read(L::river_y, r.y, 0); read(L::river_height, r.height, 0); read(L::hardness, hardness, 0.5f); read(L::drains_to, to, END); read(L::water, p, 0);
+  read(L::ground, r.ground, 0); read(L::catchment, r.area, 0); read(L::river_x, r.x, 0); read(L::river_y, r.y, 0); read(L::river_height, r.height, 0); read(L::hardness, hardness, 0.5f); read(L::drains_to, to, END); read(L::water, water, 0);
   float size[256]; for (int h = 0; h < 256; h++) size[h] = VALLEY_START * float(river::hill_size(river::wear(h / 255.0, 9.81), 1));
   for (int i = 0; i < PP; i++) {
     r.to[i] = int(to[i]); r.ground[i] = round_to(r.ground[i], unit); r.height[i] = known ? round_to(r.height[i], unit) : r.ground[i]; r.area[i] = std::exp2(r.area[i]);
-    float s = size[int(hardness[i] * 255 + 0.5f)]; r.start[i] = p[i] > 0 ? 1e30f : s * s;  // under water nothing is cut
+    float s = size[int(hardness[i] * 255 + 0.5f)]; r.start[i] = water[i] > 0 ? 1e30f : s * s;  // under water nothing is cut
   }
   for (int y = 1; y < P - 1; y++) for (int x = 1; x < P - 1; x++) {  // a V-shaped valley holds a quarter of its width times the slope of its sides
     int i = y * P + x; const float *g = &r.ground[i], tx = (g[1] - g[-1]) * 0.5f, ty = (g[P] - g[-P]) * 0.5f, tilt = (tx * tx + ty * ty) / (4 * cell * cell);
@@ -220,6 +251,7 @@ Tile refine(const Tile& parent, int qx, int qy) {
   grow(r, smooth.data(), cell, unit, int64_t(child.id.x) * CELLS - 2 * BORDER, int64_t(child.id.y) * CELLS - 2 * BORDER, child.id.level, lines);
   spread(r.side.data(), c.data(), 3, P - 3, 0x1p-20f);
   carve(lines, smooth.data(), c.data(), cell, change.data());
+  static thread_local F shores(size_t(CC) * shore::FIELDS); const bool coast = add_shore(parent, x0, y0, cell, shores, change.data());
   static thread_local F bed(CC), won(CC), ledges(CC), thick(CC), loose(CC); const bool layered = parent.has(L::bed_height) && parent.has(L::bed_thickness);
   if (layered) {  // steep in hard layers, gentle in soft ones
     static thread_local F q(PP); load(parent, L::bed_height, x0, y0, p.data()); read(L::ledge, q, 0); for (int i = 0; i < PP; i++) p[i] = round_to(p[i], unit), q[i] = round_to(q[i], unit);
@@ -242,6 +274,8 @@ Tile refine(const Tile& parent, int qx, int qy) {
   for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; ground[y * SIDE + x] = smooth[i] + change[i] + (layered ? ledges[i] : 0); won[i] += ledges[i]; }
   if (layered) { float* to = child.raw<float>(L::bed_height); for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) { int i = (y + BORDER) * C + x + BORDER; to[y * SIDE + x] = bed[i] + (ground[y * SIDE + x] - smooth[i]); }
     store(child, L::ledge, won.data(), false); }
+  if (parent.has(L::water)) flood(r.ground.data(), water.data(), ground, child.raw<float>(L::water));
+  if (coast) for (int y = 0; y < SIDE; y++) shore::dress(child, y * SIDE, shore_row(shores, y + BORDER, BORDER, SIDE), cell, true);
   if (known) for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
     int i = (y + BORDER) * C + x + BORDER, j = y * SIDE + x, d = lines.to[i] - i, to = 0; while (DY[to] * C + DX[to] != d) to++;
     child.set(L::drains_to, j, to); child.set(L::river_x, j, lines.x[i]); child.set(L::river_y, j, lines.y[i]); child.set(L::river_height, j, lines.height[i]); child.set(L::catchment, j, std::log2(double(lines.area[i])));

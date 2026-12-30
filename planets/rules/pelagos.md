@@ -145,6 +145,19 @@ Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of
 | Rubble | 15% of clay rocks and up to 60% of hard rocks stays as sand, the rest drifts off as mud | chosen |
 | Mud | up to 2.5 mm/year in calm water, up to the high tide line | salt marsh cores, 1 to 10 mm/year |
 
+**The shore zone at every distance**, [`refine/shore.hpp`](../refine/shore.hpp). The simulation stores the distance to the water line, how high waves wash, the share of sand, and the height of the cliff. From these one profile runs from deep water to the soil. Every level draws it averaged over its own cells, so no edge appears or jumps while you come closer.
+
+| What | Rule | Source |
+| --- | --- | --- |
+| Sea floor of sand | depth = 0.115 · distance^⅔, with a bar where storm waves break and one where usual waves break | Dean 1977; the bars are chosen |
+| Beach | rises 7.5% up to the highest wash, then almost flat | sand of 0.3 mm |
+| Dune | behind the beach, 1.3 times as high as the highest wash. Its sand is taken from the sea floor in front | chosen |
+| Wet sand | from the high tide line down; it dries over the height of the wash | |
+| Dune grass, then soil | begin where the beach ends, and on plains that the waves built | |
+| Cliff | as steep as its rock can stand: tangent 0.8 + 5 · hardness². Its ledges come from the rock layers | chosen |
+| Platform | falls 2% from just below low water | Trenhaile 2000 |
+| Water | its surface is smooth from cell to cell, not its depth, so finer ground decides where a lake or the sea ends | |
+
 What follows, without being put in: headlands take more power than bays, bays fill with curved beaches, valleys are cut off by sand bars and silt up, islands wear to stacks and shoals.
 
 **The water you see**, [`materials/water.hpp`](../materials/water.hpp). Height, slope, foam and colour of the sea are a pure function of place, time and state, so every VM draws the same wave.
@@ -165,7 +178,7 @@ Water has no light of its own: at night it is dark except for what it mirrors.
 
 **Checks.** `make water` compares height, steepness and foam with what was asked and prints the time per pixel. Sand on the map changes only by what cliffs give. The wiggliness of the shore, [`check/shore.py`](../check/shore.py), is compared with real coasts.
 
-**Not yet:** flowing rivers and falls, rivers' sand and river mouths, tides and inlets, currents that swing past headlands, dunes, reefs.
+**Not yet:** flowing rivers and falls, rivers' sand and river mouths, tides and inlets, currents that swing past headlands, reefs. Between 24 cm and 16 m sand is bare of ripples, cusps and shells. Edges of rock types still show the 60 m cells of the simulation.
 
 ## Plants
 
@@ -198,7 +211,7 @@ Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the seas
 - **Grass:** each tuft has a circle of influence; where two overlap, the larger takes most. Zone of influence model, Weiner and others (2001).
 - **Check:** open-grown trees of 50 to 70 years come out 17 to 19 m tall with trunks of 40 to 68 cm and 2.5 to 6.8 layers of leaves. These have been compared with photos by eye, not yet with measured tables.
 
-**Not yet:** rivers' sand and river mouths, tides and inlets, currents that swing past headlands, dunes, reefs.
+**Not yet:** rivers' sand and river mouths, tides and inlets, currents that swing past headlands, reefs. Between 24 cm and 16 m sand is bare of ripples, cusps and shells. Edges of rock types still show the 60 m cells of the simulation.
 
 ## Ice
 

@@ -17,11 +17,15 @@ struct Coast {
   double ground(int i) const { return double(rock[i]) + mud[i] + sand[i]; }
   void waves();              // the wave field over the present ground
   void run(double years);    // waves cut, carry and lay down
+  // What finer levels need to draw the shore. Made by outline().
+  std::vector<float> shore, shore_time;    // distance to the still water line, m, positive at sea; s a wave needs to reach it
+  std::vector<float> cliff, wash, beach;  // at the nearest shore: height of the land behind it, m; highest reach of waves, m; share of sand, 0-1
+  void outline();
   struct { double cut = 0, to_sand = 0, to_mud = 0, washed_out = 0; } moved;  // m3
  private:
   struct Sea { std::vector<float> flux, total, high, p, x, y, hit, swash; };  // one kind of weather
   std::vector<Sea> seas;
-  std::vector<float> top, notch, hit, reach, swash;  // cliff top m, share of the cell already cut, power on the cliff W/m, highest wash m, equilibrium scale
+  std::vector<float> top, notch, hit, swash;  // cliff top m, share of the cell already cut, power on the cliff W/m, highest wash m
   void cut(double years); void carry(double years); void settle(double years); void slide();
 };
 

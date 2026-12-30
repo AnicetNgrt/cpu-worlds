@@ -28,7 +28,7 @@ struct Speeds {
 }  // namespace
 
 Coast::Coast(int nx, int ny, double cell) : nx(nx), ny(ny), cell(cell), gravity(11.7), tide(1.5) {
-  for (auto* f : {&rock, &mud, &sand, &hardness, &wave_height, &power, &drift_x, &drift_y, &grain, &notch, &hit, &reach, &swash}) f->assign(size_t(nx) * ny, 0.f);
+  for (auto* f : {&rock, &mud, &sand, &hardness, &wave_height, &power, &drift_x, &drift_y, &grain, &notch, &hit, &swash}) f->assign(size_t(nx) * ny, 0.f);
   std::fill(grain.begin(), grain.end(), 0.3f);
 }
 
@@ -234,31 +234,123 @@ void Coast::slide() {
   }
 }
 
+// The still water line as a smooth distance, with the travel time of waves and the height of the cliff carried outward from the nearest point of the line.
+void Coast::outline() {
+  const int cells = nx * ny; const float far = 1e9f, reach = 3000; std::vector<float> z(cells); std::vector<char> sea(cells); std::vector<int> open;
+  for (int i = 0; i < cells; i++) { z[i] = float(ground(i)); int x = i % nx, y = i / nx; if ((x == 0 || y == 0 || x == nx - 1 || y == ny - 1) && z[i] < -8) sea[i] = 1, open.push_back(i); }
+  while (!open.empty()) { int i = open.back(), x = i % nx, y = i / nx; open.pop_back(); for (int k = 0; k < 4; k++) { int u = x + (k == 0) - (k == 1), v = y + (k == 2) - (k == 3), j = v * nx + u; if (u >= 0 && v >= 0 && u < nx && v < ny && !sea[j] && z[j] < 0) sea[j] = 1, open.push_back(j); } }
+  shore.assign(cells, far); shore_time.assign(cells, far); for (auto* f : {&cliff, &wash, &beach}) f->assign(cells, 0); std::vector<float> speed(cells);
+  for (int i = 0; i < cells; i++) speed[i] = std::min(12.f, std::sqrt(float(gravity) * std::max(0.3f, -z[i])));
+  for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) {  // cells beside the line: how far it is, by the heights on both sides
+    int i = y * nx + x; float sum = 0; bool beside = false;
+    for (int axis : {1, nx}) { float best = far; for (int j : {i - axis, i + axis}) if (sea[j] != sea[i]) { float a = std::fabs(z[i]), b = std::fabs(z[j]); a = std::min(a, 4.f), b = std::min(b, 4.f); best = std::min(best, float(cell) * a / (a + b + 1e-3f)), beside = true; } if (best < far) sum += 1 / (best * best + 1e-2f); }
+    if (!beside) continue;
+    shore[i] = 1 / std::sqrt(sum); shore_time[i] = shore[i] / speed[i]; float loose = 0; int count = 0;
+    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) { int j = i + dy * nx + dx; if (!sea[j]) cliff[i] = std::max(cliff[i], z[j]); wash[i] = std::max(wash[i], swash[j]); if (std::fabs(z[j]) < 4) loose += sand[j], count++; }
+    beach[i] = count ? std::clamp((loose / count - 0.3f) / 1.5f, 0.f, 1.f) : 0; wash[i] = std::max(wash[i], 0.3f);
+  }
+  const std::vector<float> given = shore;
+  for (int round = 0; round < 2; round++) for (int q = 0; q < 4; q++) for (int yy = 0; yy < ny; yy++) for (int xx = 0; xx < nx; xx++) {  // fast sweeping, Zhao 2005
+    const int x = q & 1 ? nx - 1 - xx : xx, y = q & 2 ? ny - 1 - yy : yy, i = y * nx + x; if (given[i] < far) continue;
+    auto side = [&](const std::vector<float>& f, int a, int b, bool ia, bool ib) { float u = ia && sea[a] == sea[i] ? f[a] : far, v = ib && sea[b] == sea[i] ? f[b] : far; return std::min(u, v); };
+    auto solve = [&](std::vector<float>& f, float cost) {
+      float a = side(f, i - 1, i + 1, x > 0, x < nx - 1), b = side(f, i - nx, i + nx, y > 0, y < ny - 1), lo = std::min(a, b), hi = std::max(a, b); if (lo >= far) return false;
+      float t = hi - lo >= cost ? lo + cost : 0.5f * (a + b + std::sqrt(2 * cost * cost - (a - b) * (a - b))); if (t >= f[i]) return false; f[i] = t; return true;
+    };
+    if (solve(shore, float(cell))) { int from = -1; for (int j : {x > 0 ? i - 1 : i, x < nx - 1 ? i + 1 : i, y > 0 ? i - nx : i, y < ny - 1 ? i + nx : i}) if (j != i && sea[j] == sea[i] && (from < 0 || shore[j] < shore[from])) from = j; if (from >= 0) for (auto* f : {&cliff, &wash, &beach}) (*f)[i] = (*f)[from]; }
+    if (sea[i]) solve(shore_time, float(cell) / speed[i]);
+  }
+  for (int i = 0; i < cells; i++) shore[i] = std::min(shore[i], reach) * (sea[i] ? 1 : -1), shore_time[i] = sea[i] ? std::min(shore_time[i], 1300.f) : 0;
+  std::vector<float> other(cells);
+  for (auto* f : {&shore, &shore, &shore_time, &cliff, &cliff, &cliff, &wash, &wash, &wash, &beach, &beach, &beach}) {  // the grid's own steps are not part of the shore
+    other = *f; for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) { int i = y * nx + x; const auto& v = other; (*f)[i] = 0.25f * v[i] + 0.125f * (v[i - 1] + v[i + 1] + v[i - nx] + v[i + nx]) + 0.0625f * (v[i - nx - 1] + v[i - nx + 1] + v[i + nx - 1] + v[i + nx + 1]); }
+  }
+}
+
 void Coast::run(double years) {
   const double step = 10; top = rock; std::fill(notch.begin(), notch.end(), 0.f);
   for (double t = 0; t < years; t += step) { waves(); cut(step); slide(); carry(step); settle(step); }
-  waves();
+  waves(); outline();
 }
 }  // namespace cw
 
 #ifdef COAST_MAIN
-// coast <folder> <nx> <ny> <cell m> <years> <wind_x> <wind_y> <wind turn 0-1> <fetch m> <tide m>
-// Reads rock.f32, sand.f32, hardness.f32 and writes them back with mud, wave_height, power.
+// Works on a block of stored tiles: coast <in> <out> <planet> <face> <level> <x> <y> <tiles along x> <along y> <years> <fetch m>
+// Needs ground, hardness, wind_e, wind_n; uses loose, wind_turn and tide. The outermost tiles should lie well away from what matters.
+#include "../refine/shore.hpp"
+using namespace cw;
 int main(int argc, char** argv) {
-  if (argc != 11) return fprintf(stderr, "usage: see the end of coast.cpp\n"), 2;
-  std::string dir = std::string(argv[1]) + "/"; cw::Coast c(atoi(argv[2]), atoi(argv[3]), atof(argv[4])); c.tide = atof(argv[10]);
-  c.climate = cw::sea_climate(atof(argv[6]), atof(argv[7]), atof(argv[8]), atof(argv[9]), c.tide, c.gravity);
-  auto file = [&](const char* name, std::vector<float>& f, bool write) {
-    FILE* p = fopen((dir + name + ".f32").c_str(), write ? "wb" : "rb"); if (!p) return fprintf(stderr, "no %s\n", name), exit(1);
-    size_t n = write ? fwrite(f.data(), 4, f.size(), p) : fread(f.data(), 4, f.size(), p); fclose(p); if (n != f.size()) fprintf(stderr, "%s has the wrong size\n", name), exit(1);
-  };
-  file("rock", c.rock, false); file("sand", c.sand, false); file("hardness", c.hardness, false);
-  double before = 0, after = 0; for (float s : c.sand) before += s;
-  for (auto& s : c.climate) if (s.share > 0.1) printf("waves %.1f m, %.1f s, level %+.1f m, %.0f%% of the year\n", s.height, s.period, s.level, 100 * s.share);
-  c.run(atof(argv[5]));
-  for (float s : c.sand) after += s;
-  const double a = c.cell * c.cell * 1e-6;
-  printf("cut %.1f, became sand %.1f, mud %.1f; sand on the map %.1f -> %.1f (million m3)\n", c.moved.cut * 1e-6, c.moved.to_sand * 1e-6, c.moved.to_mud * 1e-6, before * a, after * a);
-  file("rock_after", c.rock, true); file("sand_after", c.sand, true); file("mud_after", c.mud, true); file("wave_height", c.wave_height, true); file("power", c.power, true);
+  if (argc != 12) return fprintf(stderr, "usage: coast <in> <out> <planet> <face> <level> <x> <y> <w> <h> <years> <fetch>\n"), 2;
+  int planet = 0; while (planet < PLANETS && std::string(argv[3]) != NAME[planet]) planet++;
+  const int face = atoi(argv[4]), level = atoi(argv[5]), x0 = atoi(argv[6]), y0 = atoi(argv[7]), w = atoi(argv[8]), h = atoi(argv[9]), nx = w * CELLS, ny = h * CELLS;
+  std::vector<Tile> tiles; auto name = [&](const char* folder, int i) { char s[96]; snprintf(s, sizeof s, "/%s-%d-%d-%d-%d.tile", argv[3], face, level, x0 + i % w, y0 + i / w); return folder + std::string(s); };
+  for (int i = 0; i < w * h; i++) tiles.push_back(Tile::read(name(argv[1], i)));
+  const double cell = tiles[0].id.cell_size(); Coast c(nx, ny, cell); double wind_e = 0, wind_n = 0, turn = 0, tide = 0, sea = 0;
+  auto place = [&](int x, int y, int& t) { t = y / CELLS * w + x / CELLS; return Tile::at(x % CELLS, y % CELLS); };
+  std::vector<float> before(size_t(nx) * ny), deep_loose(before.size());
+  #pragma omp parallel for reduction(+ : wind_e, wind_n, turn, tide, sea)
+  for (int y = 0; y < ny; y++) for (int x = 0; x < nx; x++) {
+    int t, k = place(x, y, t), i = y * nx + x; const Tile& f = tiles[t]; const float z = float(f.height(k)), loose = float(f.get(L::loose, k)), take = z < 20 ? loose : 0;
+    before[i] = z; deep_loose[i] = loose - take; c.sand[i] = take; c.rock[i] = z - take; c.hardness[i] = float(f.get(L::hardness, k));
+    if (z < 0) wind_e += f.get(L::wind_e, k), wind_n += f.get(L::wind_n, k), turn += f.get(L::wind_turn, k), tide += f.get(L::tide, k), sea++;
+  }
+  if (!sea) return puts("no sea here"), 0;
+  const double n = double(int64_t(256) << level), a = (2 * (x0 + w * 0.5) * CELLS) / n - 1, b = (2 * (y0 + h * 0.5) * CELLS) / n - 1; const V3 m = direction(face, a, b), along = unit(direction(face, a + 1e-5, b) - m);
+  const double r = std::hypot(m.x, m.y); const V3 east{-m.y / r, m.x / r, 0}, v = east * (wind_e / sea) + cross(m, east) * (wind_n / sea);
+  c.tide = tide / sea; c.climate = sea_climate(dot(v, along), dot(v, cross(m, along)), turn / sea, atof(argv[11]), c.tide, c.gravity);
+  double calm = 0, period = 0; for (auto& s : c.climate) calm += s.share * s.height, period += s.share * s.period; printf("mean waves %.1f m, %.1f s, tide %.1f m\n", calm, period, c.tide);
+  double had = 0, has = 0; for (float s : c.sand) had += s;
+  c.run(atof(argv[10]));
+  for (float s : c.sand) has += s;
+  // A cell of 60 m holds a cliff or a beach only as an average. Put the average of the smooth shore there, and keep what the simulation knows beyond it.
+  std::vector<float> plain(before.size()), rest(before.size()), dune(before.size()); double blown = 0, open_sand = 0;
+  std::vector<float> tides(before.size(), float(c.tide));
+  auto row = [&](int i, int n) { return shore::Row{&c.shore[i], &c.wash[i], &c.beach[i], &c.cliff[i], &tides[i], &c.hardness[i], n}; };
+  #pragma omp parallel for reduction(+ : blown, open_sand)
+  for (int y = 0; y < ny; y++) {
+    shore::height(row(y * nx, nx), float(cell), &plain[y * nx], &dune[y * nx]);
+    for (int i = y * nx; i < (y + 1) * nx; i++) {
+      plain[i] -= dune[i]; rest[i] = (float(c.ground(i)) - plain[i]) * (c.shore[i] > 0 ? 1 - shore::ramp(c.shore[i], 500, 1400) : 1 - shore::ramp(-c.shore[i], 150, 500));
+      blown += dune[i]; if (c.shore[i] > 100) open_sand += std::min(c.sand[i], 1.f);
+    }
+  }
+  auto soften = [&](std::vector<float>& f, int passes) { for (; passes; passes--) { const std::vector<float> v = f; for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) { int i = y * nx + x; f[i] = 0.25f * v[i] + 0.125f * (v[i - 1] + v[i + 1] + v[i - nx] + v[i + nx]) + 0.0625f * (v[i - nx - 1] + v[i - nx + 1] + v[i + nx - 1] + v[i + nx + 1]); } } };
+  std::vector<float> smooth = rest; soften(smooth, 4);
+  const float share = float(blown / std::max(open_sand, blown)); double lifted = 0;  // the sand of the dunes comes from the sea floor in front
+  for (int i = 0; i < nx * ny; i++) {
+    const float change = smooth[i] - rest[i] + dune[i] - (c.shore[i] > 100 ? share * std::min(c.sand[i], 1.f) : 0);
+    const float sand = std::max(0.f, c.sand[i] + change); c.rock[i] += c.sand[i] + change - sand; c.sand[i] = sand; lifted += change;
+  }
+  printf("dunes hold %.1f million m3; smoothing changed the total by %.2f million m3\n", blown * cell * cell * 1e-6, lifted * cell * cell * 1e-6);
+  const double area = cell * cell * 1e-6; printf("cut %.1f, became sand %.1f, mud %.1f; sand on the map %.1f -> %.1f (million m3)\n", c.moved.cut * 1e-6, c.moved.to_sand * 1e-6, c.moved.to_mud * 1e-6, had * area, has * area);
+  std::vector<float> muddy(before.size()); for (int i = 0; i < nx * ny; i++) muddy[i] = shore::ramp(c.mud[i], 0, 0.5f) * (1 - shore::ramp(c.sand[i], 0.2f, 0.8f));
+  soften(muddy, 3);
+  #pragma omp parallel for schedule(dynamic)
+  for (int t = 0; t < w * h; t++) {
+    Tile& f = tiles[t]; std::vector<float> z(AREA); float low = 1e9f;
+    auto from = [&](int x, int y) { return std::clamp(t / w * CELLS + y, 0, ny - 1) * nx + std::clamp(t % w * CELLS + x, 0, nx - 1); };
+    for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < CELLS + BORDER; x++) low = std::min(low, z[Tile::at(x, y)] = std::nearbyint(float(c.ground(from(x, y))) * 0x1p10f) * 0x1p-10f);  // whole steps, so that every tile knows the same height
+    f.base = std::floor(low);
+    for (int y = -BORDER; y < CELLS + BORDER; y++) for (int x = -BORDER; x < CELLS + BORDER; x++) {
+      const int k = Tile::at(x, y), i = from(x, y); const float moved = z[k] - before[i];
+      f.set(L::ground, k, z[k] - f.base); f.set(L::bed_height, k, f.get(L::bed_height, k) + moved); f.set(L::loose, k, c.sand[i] + c.mud[i] + deep_loose[i]);
+      if (c.shore[i] > 0 || before[i] < 0) f.set(L::water, k, std::max(0.f, -z[k]));
+      auto give = [&](L l, double v, double share) { f.set(l, k, f.get(l, k) + (v - f.get(l, k)) * share); };
+      if (before[i] < 0 || std::fabs(moved) > 0.05f) give(L::wetness, 1 - 0.9 * shore::ramp(z[k], 0.2f, 3), 1);  // new land: as wet as it is low
+      give(L::grain, -6, muddy[i]), give(L::sorting, 0.6, muddy[i]), give(L::soil, 0.3, muddy[i]), give(L::cover, z[k] > 0 ? 0.9 : 0, muddy[i]);
+      if (before[i] < 0 && z[k] > 0) give(L::soil, 0.12, 1 - muddy[i]), give(L::cover, 0.75, 1 - muddy[i]), f.set(L::plant, k, 14), f.set(L::cause, k, 12);  // a plain of sand that the waves built: young soil and dune grass
+      if (muddy[i] > 0.5f) f.set(L::cause, k, 5), f.set(L::plant, k, z[k] > 0 ? 11 : 0);
+      f.set(L::wave_height, k, c.wave_height[i]); f.set(L::wave_period, k, period); f.set(L::tide, k, c.tide); f.set(L::shore, k, c.shore[i]); f.set(L::shore_time, k, c.shore_time[i]);
+      f.set(L::cliff, k, c.cliff[i]); f.set(L::wash, k, c.wash[i]); f.set(L::beach, k, c.beach[i]);
+      f.set(L::sediment, k, c.shore[i] > 0 ? std::log2(0.3 + 0.4 * std::min(c.power[i], 50.f)) : -6);  // mud and sand stirred up by breaking waves
+    }
+    std::vector<float> v(SIDE * shore::FIELDS);
+    for (int y = -BORDER; y < CELLS + BORDER; y++) {
+      const std::vector<float>* field[] = {&c.shore, &c.wash, &c.beach, &c.cliff, &tides, &c.hardness}; const float* a = v.data();
+      for (int l = 0; l < shore::FIELDS; l++) for (int x = 0; x < SIDE; x++) v[l * SIDE + x] = (*field[l])[from(x - BORDER, y)];
+      shore::dress(f, Tile::at(-BORDER, y), {a, a + SIDE, a + 2 * SIDE, a + 3 * SIDE, a + 4 * SIDE, a + 5 * SIDE, SIDE}, float(cell), false);
+    }
+    f.write(name(argv[2], t));
+  }
 }
 #endif
