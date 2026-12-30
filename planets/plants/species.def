@@ -1,0 +1,31 @@
+// Trees and the numbers that make them. FIELD(type, name, meaning), then one TREE(...) with these values in order.
+#ifdef FIELD
+FIELD(const char*, name, )
+FIELD(Leaf, leaf, BROAD or NEEDLES)
+FIELD(int, most, growth units of the trunk in a fully lit year)
+FIELD(int, whorl, side buds at the end of a yearly shoot; 0 is one at every unit)
+FIELD(float, step, metres of one unit)
+FIELD(float, branch, speed of branches against the trunk)
+FIELD(float, side, speed at which a resting side bud gathers strength against a growing one)
+FIELD(float, angle, degrees between a side bud and its branch)
+FIELD(float, flat, 0-1: side shoots of branches lie in a flat spray)
+FIELD(float, turn, how strongly shoots bend to the light)
+FIELD(float, wander, uneven growth of a shoot)
+FIELD(Three, up, bending upward of the trunk and of branches and of everything thinner)
+FIELD(float, shade, leaf layers that one unit puts into a 40 cm square after clumping: leaves in bunches let more light by)
+FIELD(float, shed, mean light on its leaves under which a branch dies)
+FIELD(float, eaten, height below which animals and snow take branches in m)
+FIELD(float, tip, radius of a new shoot in m)
+FIELD(float, pipe, exponent of the pipe model)
+FIELD(float, leaf_length, m)
+FIELD(float, leaf_width, m)
+FIELD(int, leaves, for each unit)
+FIELD(int, leaf_years, years that wood keeps leaves)
+FIELD(float, twiglet, length of the short shoots that hold the leaves in m)
+FIELD(float, hang, 0-1: how far leaves and short shoots hang down)
+#endif
+#ifdef TREE
+TREE("birch",  BROAD,   4, 0, 0.20, 0.60, 0.50, 40, 0.0, 0.08, 0.10, {0.30, 0.10, -0.50}, 0.065, 0.14, 1.8, 0.0030, 2.25, 0.050, 0.038, 34, 8, 0.09, 0.70)
+TREE("oak",    BROAD,   3, 0, 0.18, 0.70, 0.40, 50, 0.0, 0.15, 0.24, {0.40, 0.06, 0.03},  0.140, 0.14, 2.2, 0.0035, 2.20, 0.110, 0.060, 18, 3, 0.12, 0.25)
+TREE("spruce", NEEDLES, 4, 5, 0.16, 0.36, 0.90, 85, 0.9, 0.00, 0.05, {0.60, 0.00, -0.12}, 0.035, 0.05, 0.3, 0.0030, 2.30, 0.017, 0.0012, 1600, 10, 0.18, 0.45)
+#endif

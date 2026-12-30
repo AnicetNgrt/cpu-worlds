@@ -133,3 +133,14 @@ Water has no light of its own: at night it is dark except for what it mirrors.
 **Checks.** `make water` compares height, steepness and foam with what was asked and prints the time per pixel. Sand on the map changes only by what cliffs give. The wiggliness of the shore, [`check/shore.py`](../check/shore.py), is compared with real coasts.
 
 **Not yet:** flowing rivers and falls, rivers' sand and river mouths, tides and inlets, currents that swing past headlands, dunes, reefs.
+
+## Plants
+
+What is computed so far: single trees and grass. Zones, stands and soil follow.
+
+- **Shoots:** growth in a year = light × speed, in whole units. Light = exp(−0.5 × leaf layers above), from shade that widens downward. After Palubicki and others, "Self-organizing tree models" (2009). Each branch lives from its own leaves: Sprugel and others, "The theory and practice of branch autonomy" (1991).
+- **Height:** yearly growth falls in proportion to height and ends at the greatest height the site allows, because water has to be lifted.
+- **Thickness:** radius^p = sum of the radii^p it feeds, p = 2.2 to 2.3, including lost branches. Pipe model, Shinozaki and others (1964).
+- **Bending:** moment × length / (stiffness × π/4 × radius⁴), green wood of 9 GPa and 900 kg/m³, gravity 11.7 m/s². Divided by 2.5 (chosen), because new wood sets in the bent shape.
+- **Grass:** each tuft has a circle of influence; where two overlap, the larger takes most. Zone of influence model, Weiner and others (2001).
+- **Check:** open-grown trees of 50 to 70 years come out 17 to 19 m tall with trunks of 40 to 68 cm and 2.5 to 6.8 layers of leaves. These have been compared with photos by eye, not yet with measured tables.

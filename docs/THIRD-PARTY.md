@@ -17,3 +17,4 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | Manifold 3.2.1 | https://github.com/elalish/manifold | Apache-2.0 | `platform/cities/mesh.cpp`, only on the VM that exports cities. Not copied here |
 | Scanned grounds to compare our pictures with. Not in the repository | [Poly Haven](https://polyhaven.com/license) | CC0 | Pictures of `planets/materials` |
 | How rough broken surfaces are at each size, one number | Bouchaud 1997, Journal of Physics: Condensed Matter 9 | Published fact | `planets/materials/shapes.hpp` |
+| Photos of a birch, an oak, a spruce and oat grass, by AnRo0002 | Wikimedia Commons: 20160816Betula pendula1, 20250806Quercus robur, 20130816Picea abies, 20170609Arrhenatherum elatius | CC0 | Comparison pictures in the gallery. Not in this repository |
