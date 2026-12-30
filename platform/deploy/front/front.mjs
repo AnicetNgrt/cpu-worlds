@@ -56,7 +56,10 @@ function change(r) {
 
 function state() {
   const r = live(), n = u => r ? +run('systemctl', 'show', '-p', 'NRestarts', '--value', `${u}@${r}`) : 0;
-  console.log(JSON.stringify({live: r, port: port(r), restarts: n('cpuw-front') + n('cpuw-engine') + n('cpuw-work')}));
+  // The engine starts its own process again after a crash, and says so
+  const since = r && run('systemctl', 'show', '-p', 'ActiveEnterTimestamp', '--value', '--timestamp=unix', `cpuw-front@${r}`);
+  const again = since ? run('sudo', 'journalctl', '-q', '-o', 'cat', '--since', since, ...['engine', 'work'].map(u => `_SYSTEMD_UNIT=cpuw-${u}@${r}.service`)).split('starting again').length - 1 : 0;
+  console.log(JSON.stringify({live: r, port: port(r), restarts: n('cpuw-front') + n('cpuw-engine') + n('cpuw-work') + again}));
 }
 
 // The engine also reports its speed every second, as JSON: those lines are left out
