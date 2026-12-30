@@ -34,6 +34,9 @@ Objects are kept by a hash of their source and of everything that makes objects 
 - `simd<f32, 16>` and wider work, with `+ - * / < &`, `read` and `write`, and become AVX-512. Only the library's functions (`select`, `splat`, `lane`) stop at 8 lanes of `f32` and 4 of `f64`. `emit.py` writes the missing ones.
 - `f32x8.to_i32` goes lane by lane. `sqrt` is fine.
 - At most 512 levels of nesting, and each variable in sight counts as one. `emit.py` moves registers into a struct where that is not enough.
+- `let a = b` gives lanes (`simd`) a second name, not a copy. A later write to `a` is then in `b` too, so a loop started its second round with the values that the first had left. `a = b` copies. `emit.py` writes `let a = 0`, then `a = b`. Whole numbers and floats are copied by `let` as well.
+- An argument of 16 lanes goes to a function by address. If it is a field of a struct, LLVM keeps the whole struct in memory: a large function then took 144 s to compile instead of 32. `emit.py` copies such a field out first.
+- A function declared to touch no memory must return its result. If it writes the result through an address, LLVM drops the write.
 - A `defer` costs work after every call, for when the program fails. `emit.py` writes none.
 - C++ does not say what becomes of a float that does not fit into a whole number, and the game has such numbers: a negative time as an unsigned one. Blood gives the nearest number, the processor something else, and not the same with AVX-512 as without. `emit.py` writes what g++ makes for the unit's processor.
 - A shared mapping can only be written one word at a time. Pictures go into it with `pwrite` on its file, which is one copy more.

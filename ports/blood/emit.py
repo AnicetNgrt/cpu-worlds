@@ -1156,6 +1156,7 @@ class Function:
         code, falls = self.place(0, None, [], False)
         again = lambda m: f'{m[1]}{m[2]} = ' if int(m[2][1:]) in self.hoisted else m[0]
         code = [re.sub(r'^( *)let! ', r'\1let ', re.sub(r'^( *)let (r\d+) = ', again, l)) for l in code]
+        code = [q for l in code for q in self.own(l)]
         out = []
         if self.f.get('noinline'):
             out.append('@inline(never)')
@@ -1174,6 +1175,13 @@ class Function:
             code = code + [self.never()] + self.nothing()
         shape, lines = self.shelf(body + flat(code))
         return shape + out + ['    ' + l for l in lines] + ['}', '']
+
+    def own(self, line):
+        """`let a = b` gives lanes a second name, not a copy: what is written to `a` later is in `b` as well. `a = b` copies."""
+        m = re.match(r'( *)let ([rh]\d+) = r(\d+)$', line)
+        if not m or lanes(self.types[int(m[3])]) == 1:
+            return [line]
+        return [f'{m[1]}let {m[2]} = {self.zero(self.types[int(m[3])])}', f'{m[1]}{m[2]} = r{m[3]}']
 
     def shelf(self, lines):
         """Blood nests 512 deep at most, and every variable in sight counts as one, so does every change from `let` to other statements, and a
@@ -1200,11 +1208,11 @@ class Function:
         fields = {f'r{r}' for r in put}
         name = 'Shelf' + self.f['name'][3:]
 
-        def own(m):  # lanes go to other functions by address. One into `z` would keep all of it in memory
+        def apart(m):  # lanes go to other functions by address. One into `z` would keep all of it in memory
             t = self.types[int(m[1])]
             return m[0] if lanes(t) == 1 else f"{self.k.helper(f'own_{t}', f'v: {ty(t)}', ty(t), 'v')}({m[0]})"
         move = lambda l: re.sub(r'\br\d+\b', lambda m: 'z.' + m[0] if m[0] in fields else m[0], re.sub(r'^( *)let (r\d+) = ', lambda m: f'{m[1]}{m[2]} = ' if m[2] in fields else m[0], l))
-        change = lambda l: re.sub(r'\bz\.r(\d+)\b(?! = )', own, move(l)) if re.search(r'\bpx[fc]\d+\(', l) else move(l)
+        change = lambda l: re.sub(r'\bz\.r(\d+)\b(?! = )', apart, move(l)) if re.search(r'\bpx[fc]\d+\(', l) else move(l)
         shape = [f'pub struct {name} {{ ' + ', '.join(f'r{r}: {ty(self.types[r])}' for r in put) + ' }']
         return shape, [f'let z = {name} {{ ' + ', '.join(f'r{r}: {self.zero(self.types[r])}' for r in put) + ' }'] + [change(l) for l in lines]
 

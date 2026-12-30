@@ -129,8 +129,8 @@ def machine(text, own, foreign):
             if helped:
                 out.append(helped)
                 continue
-        elif line.startswith('declare') and (m := re.search(r'@(pxc\d+)\(', line)) and m[1] in own['steady']:  # once per function is enough
-            line = re.sub(r'( #\d+)?$', r' nounwind willreturn memory(none)\1', line, count=1)
+        elif line.startswith('declare') and (m := re.search(r'@(pxc\d+)\(', line)) and m[1] in own['steady'] and not line.startswith('declare void'):
+            line = re.sub(r'( #\d+)?$', r' nounwind willreturn memory(none)\1', line, count=1)  # once per function is enough. A void one writes its result to a place
         if 'fastcc' in line:
             for n in set(re.findall(r'@(px[ef]\d+)\(', line)):
                 if n in own['exports'] or n in foreign and foreign[n]:
@@ -297,7 +297,8 @@ def link(out):
     t = game.load('places/places.json')
     order = ['player', 'scene', *(p['name'] for p in t['places']), *('places-' + c['source'][:-4] for c in t['controls']), 'cable', 'traffic', 'core']
     os.makedirs(out, exist_ok=True)
-    run([*game.HOST, '-pie', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *(f'{OUT}/units/{n}.o' for n in order), f'{HERE}/runtime.c',
+    run(['gcc', '-O2', '-fPIC', '-c', f'{HERE}/runtime.c', '-o', f'{OUT}/runtime.o'], OUT)
+    run([*game.HOST, '-pie', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *(f'{OUT}/units/{n}.o' for n in order), f'{OUT}/runtime.o',
          '-pthread', '-lssl', '-lcrypto', '-lyuv', '-ljpeg', '-ldl', '-o', f'{out}/player.new'], OUT)
     os.replace(f'{out}/player.new', f'{out}/player')
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
