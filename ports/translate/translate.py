@@ -12,6 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, f'{TOP}/game')
 import build as game
+import dice
 
 OUT = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate'))
 TOOLS = f'{OUT}/tools'
@@ -219,6 +220,9 @@ def main():
         return print('\n'.join(s))
     if unknown := set(a.names) - set(s):
         sys.exit(f"Unknown: {', '.join(sorted(unknown))}. See --list")
+    # clang builds the towns in C++ too, so only the units of g++ can differ. See dice.py.
+    for line in dice.find({f'{game.GAME}/{v}' for n in a.names or s if s[n][1][0] == 'g++' for v in s[n][0].values() if v.endswith(('.hpp', '.cpp', '.h', '.inc'))}):
+        print(f'WARNING two arguments of one call throw the same dice, g++ and clang differ: {line}', file=sys.stderr, flush=True)
     made, began, failed = tools(), time.time(), 0
     wanted = sorted(a.names or s, key=lambda n: (n not in ('scene', 'player', 'core'), -len(s[n][0])))
     with cf.ThreadPoolExecutor(a.jobs) as pool:

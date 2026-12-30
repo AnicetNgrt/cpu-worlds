@@ -83,6 +83,8 @@ The scene has the stars and part of the sky twice, as assembly and as C++. The s
 
 C++ exceptions end the program. Vectors are the source's own: clang's vectorizer and unroller are off, that is the language's work.
 
+g++ builds the scene of the C++ player, and clang makes the stream. Where C++ leaves the result open, the two differ. `translate.py` prints a `WARNING` with file and line where two arguments of one call throw the same dice, see [`dice.py`](dice.py). The repair belongs in the game: give each throw a name before the call, the rightmost first, as g++ does it.
+
 ## What the bridge may do
 
 Convert calls and reach the operating system and the C and C++ libraries. `services.tsv` shows what goes there. If something that draws shows up, add it to `stream.cpp` as an op.
