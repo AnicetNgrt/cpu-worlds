@@ -47,7 +47,7 @@ def player(name, text):
     elif name == 'memory-keeper.hpp':
         text = text.replace('process_vm_readv(', 'syscall(310,')
     if name == 'player.cpp':
-        text = '#include "../ftlc_work.hpp"\ninline int backtrace(void**, int) { return 0; }  // FTLC has none: a crash leaves only its signal and address\n' + text + f'\n#include "{HERE}/absent.hpp"\nvoid ftl_table_ready();\nstatic const int ftl_started = (ftl_table_ready(), 0);\n'
+        text = '#include "../ftlc_work.hpp"\n' + text + f'\n#include "{HERE}/absent.hpp"\nvoid ftl_table_ready();\nstatic const int ftl_started = (ftl_table_ready(), 0);\n'
     if name == 'flight-memory.hpp':  # only one form of each: the others lead to these or to a pair of their own
         text = re.sub(r'(?m)^void\*? operator (new|delete)(\[\])?\([^)]*,[^)]*\)\s*noexcept\{.*\n|^void\* operator new(\[\])?\([^)]*,[^)]*\)\{.*\n', '', text)
     return adapt.adapt(name, text)
