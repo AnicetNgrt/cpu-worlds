@@ -17,7 +17,7 @@ line.py report SECONDS         how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, struct, subprocess, sys, threading, time, urllib.parse
+import fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, struct, subprocess, sys, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
@@ -146,6 +146,8 @@ def made(db, top, language):
 
 def make(top, language):
     """Builds a language's program. It may take 20 GB and 90 minutes, so this runs on a VM of its own and not beside the queue."""
+    lock = open(f'{HOME}/{language}.lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)  # after a new start of the keeper the build that it had begun goes on, and this one waits for it
     db = database()
     sha = made(db, top, language)
     if not sha:
