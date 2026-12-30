@@ -1,6 +1,6 @@
 // Where snow lies, at one scale. The same rule runs at every level: a level takes the drift of its parent, moves the snow
 // that its own finer ground lets it move, and hands it on. What a ridge of 2 km does is settled at coarse levels, a gully at fine ones.
-//   1. Snow deeper than a slope can hold slides to the lower neighbours.
+//   1. Snow deeper than a slope can hold slides down until the ground, or the pile in front of it, is flatter than 15 degrees.
 //   2. Wind takes snow from windward sides and bumps and drops it in lee sides and hollows, until hollows are full.
 //   3. A year of snowfall, warmth and sun decides what is left on the day shown.
 // No chance enters. Formulas, sources and checks: rules/pelagos.md, "Snow".
@@ -17,6 +17,7 @@ inline float& date() { static float day = 0.44f; return day; }  // the day shown
 inline constexpr float PACKED = 350;       // kg/m3, winter snow after wind and weight
 inline constexpr float GRAVITY[PLANETS] = {11.7f, 0, 0, 0, 11.1f};  // m/s2; only where snow falls
 inline constexpr float GRIP = 1480, REST = 0.577f;  // Pa and tan 30 degrees: with these a slope holds what Bernhardt and Schulz (2010) measured
+inline constexpr float STOP = 0.268f;      // tan 15 degrees: snow that slides comes to rest on ground flatter than this
 
 // How one step along x and y of the window runs over the ground, in metres.
 struct Frame { float xe, xn, ye, yn; };
@@ -49,14 +50,18 @@ struct Sun {
   }
   static double when(int s) { return date() + (s + 0.5) / STEPS; }  // the year that ends on the day shown
 };
-inline const Sun& sun() { static const Sun s(1340, 24 * M_PI / 180); return s; }
+inline Sun& sun() { static Sun s(1340, 24 * M_PI / 180); return s; }  // W/m2 above the air, and how far the planet leans. Another planet or time: sun() = Sun(...)
+inline float& days() { static float n = 380; return n; }               // in a year
 
 inline float above(float t, float spread) { return 0.5f * (1 + t / std::sqrt(t * t + spread * spread)); }          // share of days above 0
 
 // Air through the year. In the south the seasons are half a year apart; the change between the halves is gradual.
 struct Seasons {
-  std::array<float, STEPS> wave;
-  Seasons() { for (int s = 0; s < STEPS; s++) wave[s] = float(-std::cos(2 * M_PI * (Sun::when(s) - 0.07))); }  // warmest 25 days after midsummer
+  std::array<float, STEPS> wave; int since[2];  // since: the first step after the warmest one, north and south
+  Seasons() {
+    for (int s = 0; s < STEPS; s++) wave[s] = float(-std::cos(2 * M_PI * (Sun::when(s) - 0.07)));  // warmest 25 days after midsummer
+    since[0] = int(std::max_element(wave.begin(), wave.end()) - wave.begin()) % (STEPS - 1); since[1] = int(std::min_element(wave.begin(), wave.end()) - wave.begin()) % (STEPS - 1);  // midsummer today: the snow of the whole year
+  }
 };
 inline const Seasons& seasons() { static const Seasons s; return s; }
 inline float limit(float v, float low, float high) { return v < low ? low : v > high ? high : v; }
@@ -64,57 +69,75 @@ inline float raise(float v) { v = 1 + v / 64; v *= v; v *= v; v *= v; v *= v; v 
 inline float half(float latitude) { return std::clamp(latitude * 6, -1.0f, 1.0f); }
 
 // drift: on entry the parent's drift carried down, on exit this level's. 1 = as much snow as fell, 3 = three times as much.
-// Valid for cells at least REACH from the edge of the window. slides: more than 1 only for simulations that have no edge.
+// Valid for cells at least REACH from the edge of the window. slides: how many cells a slide can run; more than 1 only for simulations that have no edge.
 inline void settle(const Window& in, std::vector<float>& drift, int slides = 1) {
   const int w = in.w, h = in.h, n = w * h;
   std::vector<float> fall(n), z(n), gx(n), gy(n), pull(n), share(n), next(n), dry(n), moves(n);
   const Seasons& year = seasons();
-  for (int i = 0; i < n; i++) {  // depth of a year's snowfall, packed
-    float t = in.warmth[i] - 274.15f, a = in.swing[i] * half(in.latitude[i]), cold = 0, frozen = 0;
-    for (int s = 0; s < STEPS; s++) { float c = 1 - above(t + a * year.wave[s], 5); cold += c; frozen += c * (1 - above(t + 5 + a * year.wave[s], 4)); }
+#pragma omp parallel for
+  for (int i = 0; i < n; i++) {  // depth of the snow that fell since the last height of summer, packed
+    float t = in.warmth[i] - 274.15f, a = in.swing[i] * half(in.latitude[i]), cold = 0, frozen = 0; const int first = year.since[in.latitude[i] < 0];
+    for (int s = first; s < STEPS; s++) { float c = 1 - above(t + a * year.wave[s], 5); cold += c; frozen += c * (1 - above(t + 5 + a * year.wave[s], 4)); }
     dry[i] = frozen / (cold + 1e-6f);  // share of the snow that falls below -4 degrees; wetter snow sticks and the wind cannot move it
     fall[i] = std::max(in.rain[i] * cold / STEPS / PACKED, 1e-3f);
     z[i] = in.ground[i] + drift[i] * fall[i];
   }
-  for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++) {  // slope of the snow's surface toward east and north
-    int i = y * w + x; const Frame& f = in.frame[i];
-    float dx = (z[i + 1] - z[i - 1]) / 2, dy = (z[i + w] - z[i - w]) / 2, det = f.xe * f.yn - f.xn * f.ye;
-    gx[i] = (dx * f.yn - dy * f.xn) / det; gy[i] = (dy * f.xe - dx * f.ye) / det;
-  }
-  next = drift;
-  std::vector<float> &over = share, &down = pull;
+  const auto slopes = [&] {  // of the snow's surface, toward east and north
+#pragma omp parallel for
+    for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++) {
+      int i = y * w + x; const Frame& f = in.frame[i];
+      float dx = (z[i + 1] - z[i - 1]) / 2, dy = (z[i + w] - z[i - w]) / 2, det = f.xe * f.yn - f.xn * f.ye;
+      gx[i] = (dx * f.yn - dy * f.xn) / det; gy[i] = (dy * f.xe - dx * f.ye) / det;
+    }
+  };
+  slopes(); next = drift;
+  std::vector<float> &over = share, &down = pull, fallen(n);  // fallen: metres that slid into this cell
   for (int pass = 0; pass < slides; pass++) {
+#pragma omp parallel for
     for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++) {
       int i = y * w + x; float g2 = gx[i] * gx[i] + gy[i] * gy[i], load = PACKED * in.gravity * (std::sqrt(g2) - REST) / std::sqrt(1 + g2);
       over[i] = down[i] = 0;
-      if (load <= 0) continue;
-      for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) if (a | b) down[i] += std::max(0.0f, z[i] - z[i + b * w + a]) / (a && b ? 2 : 1);
-      over[i] = std::min(std::max(0.0f, next[i] * fall[i] - GRIP / load), down[i] / 12);  // a slide stops when it has levelled the step below it; down is about 3 such steps
+      if (load <= 0 && fallen[i] <= 0) continue;
+      float drop = 0; for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) if (a | b) { float d = std::max(0.0f, z[i] - z[i + b * w + a]) / (a && b ? 2 : 1); down[i] += d; drop = std::max(drop, d * (a && b ? 1.414f : 1)); }
+      const float cell = std::sqrt(std::fabs(in.frame[i].xe * in.frame[i].yn - in.frame[i].xn * in.frame[i].ye));
+      // Snow that lay breaks off only as far as it levels the step below it (down is about 3 such steps). Snow that has slid goes on until its pile is flat enough.
+      over[i] = std::max(load > 0 ? std::min(next[i] * fall[i] - GRIP / load, down[i] / 12) : 0, std::min(fallen[i], (drop - STOP * cell) / 2));
+      over[i] = std::max(0.0f, over[i]);
     }
-    std::vector<float> before = next;
+    std::vector<float> before = next; double moved = 0;
+#pragma omp parallel for reduction(+ : moved)
     for (int y = 2; y < h - 2; y++) for (int x = 2; x < w - 2; x++) {
-      int i = y * w + x; float got = -over[i];
+      int i = y * w + x; float got = 0;
       for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) { int j = i + b * w + a; if ((a | b) && over[j] > 0) got += over[j] * std::max(0.0f, z[j] - z[i]) / (a && b ? 2 : 1) / down[j]; }
-      next[i] = before[i] + got / fall[i];
+      next[i] = before[i] + (got - over[i]) / fall[i]; fallen[i] = std::max(0.0f, fallen[i] - over[i]) + got; moved += got;
     }
+    if (pass + 1 == slides || moved < 1e-4 * n) break;
+#pragma omp parallel for
+    for (int i = 0; i < n; i++) z[i] = in.ground[i] + next[i] * fall[i];
+    slopes();
   }
-  constexpr float K[3] = {0.25f, 0.5f, 0.25f};
+  constexpr float K[3] = {0.25f, 0.5f, 0.25f}; const std::vector<float> top = z; std::vector<float>& gust = z;
+#pragma omp parallel for
   for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++) {
     int i = y * w + x; const Frame& f = in.frame[i];
-    float mean = 0; for (int b = 0; b < 3; b++) for (int a = 0; a < 3; a++) mean += K[a] * K[b] * z[i + (b - 1) * w + a - 1];
+    float mean = 0; for (int b = 0; b < 3; b++) for (int a = 0; a < 3; a++) mean += K[a] * K[b] * top[i + (b - 1) * w + a - 1];
     float cell = std::sqrt(std::fabs(f.xe * f.yn - f.xn * f.ye)), speed = std::sqrt(in.wind_e[i] * in.wind_e[i] + in.wind_n[i] * in.wind_n[i]) + 1e-3f;
     float lee = -(gx[i] * in.wind_e[i] + gy[i] * in.wind_n[i]) / speed * (1 - in.wind_turn[i]);
     // Speed over a hill rises with its steepness and falls behind it, and snow moved goes with the 4th power of speed (Liston and Elder 2006).
     // Small shapes are filled only until the snow is level: never more than cell / depth.
     float deep = cell / (drift[i] * fall[i] + 0.01f);
-    pull[i] = raise(limit(lee, -1, 1) * limit(deep, 0, 1.2f) + limit((mean - z[i]) / cell, -1, 1) * limit(deep, 0, 6.8f));
+    const float hollow = (mean - top[i]) / cell * limit(deep, 0, 6.8f * std::sqrt(std::max(1.0f, cell / 16)));
+    const float sheltered = limit(lee, -1, 1) * limit(deep, 0, 1.2f) + hollow / (1 + std::fabs(hollow));
+    pull[i] = raise(sheltered); gust[i] = speed * (1 - limit(sheltered, -1, 1) / 2);  // over a crest the wind is up to half as fast again
   }
+#pragma omp parallel for
   for (int y = 2; y < h - 2; y++) for (int x = 2; x < w - 2; x++) {
     int i = y * w + x; float sum = 0;
     for (int b = 0; b < 3; b++) for (int a = 0; a < 3; a++) sum += K[a] * K[b] * pull[i + (b - 1) * w + a - 1];
     // Dry snow starts to move at 4 to 5 m/s, 10 m above the ground. moves[] is the part each cell gives to the wind.
-    moves[i] = dry[i] * limit((std::sqrt(in.wind_e[i] * in.wind_e[i] + in.wind_n[i] * in.wind_n[i]) - 4) / 12, 0, 0.8f) * next[i] * fall[i]; share[i] = moves[i] / sum;
+    moves[i] = dry[i] * limit((gust[i] - 4) / 12, 0, 0.95f) * next[i] * fall[i]; share[i] = moves[i] / sum;
   }
+#pragma omp parallel for
   for (int y = REACH; y < h - REACH; y++) for (int x = REACH; x < w - REACH; x++) {
     int i = y * w + x; float got = 0;
     for (int b = 0; b < 3; b++) for (int a = 0; a < 3; a++) got += K[a] * K[b] * share[i + (b - 1) * w + a - 1];
@@ -125,7 +148,7 @@ inline void settle(const Window& in, std::vector<float>& drift, int slides = 1) 
 // Snow that falls and could melt in each step of a year at cell i, mm of water. Ground reach: 1 cell.
 struct Year { float falls[STEPS], melts[STEPS]; };
 inline Year year_of(const Window& in, int i, float drift) {
-  const Seasons& year = seasons(); static const Sun& light = sun(); const Frame& f = in.frame[i]; const float* g = in.ground + i; const int w = in.w;
+  const Seasons& year = seasons(); const Sun& light = sun(); const Frame& f = in.frame[i]; const float* g = in.ground + i; const int w = in.w;
   float dx = (g[1] - g[-1]) / 2, dy = (g[w] - g[-w]) / 2, det = f.xe * f.yn - f.xn * f.ye, ge = (dx * f.yn - dy * f.xn) / det, gn = (dy * f.xe - dx * f.ye) / det;
   float up = 1 / std::sqrt(1 + ge * ge + gn * gn), e = -ge * up, n = -gn * up;
   float at = (in.latitude[i] / float(M_PI) + 0.5f) * (Sun::ROWS - 1); int r = std::clamp(int(at), 0, Sun::ROWS - 2); at -= r;
@@ -133,7 +156,7 @@ inline Year year_of(const Window& in, int i, float drift) {
   const auto &p = light.k[r], &q = light.k[r + 1];
   const float c[7] = {1, n, up, e * e, n * n, up * up, n * up}; float shine[STEPS] = {};
   for (int j = 0; j < 7; j++) for (int s = 0; s < STEPS; s++) shine[s] += c[j] * (p[j][s] + (q[j][s] - p[j][s]) * at);
-  Year out; const float falls = drift * in.rain[i] / STEPS; constexpr float DAYS = 380.0f / STEPS;
+  Year out; const float falls = drift * in.rain[i] / STEPS; const float DAYS = days() / STEPS;
   for (int s = 0; s < STEPS; s++) {
     // mm of water a day (Pellicciotti and others 2005): 1.2 for each degree, 0.226 for each absorbed W/m2 on days above freezing.
     // Cold snow takes in 20% of the sunlight, wet old snow 50%. Counted for each square metre of slope, as is the snow that wind drives onto it.
@@ -147,6 +170,7 @@ inline Year year_of(const Window& in, int i, float drift) {
 // What is left on the day shown: metres of snow, its density in kg/m3 and its age in days.
 inline void melt(const Window& in, const std::vector<float>& drift, std::vector<float>& depth, std::vector<float>& density, std::vector<float>& age) {
   depth.assign(size_t(in.w) * in.h, 0); density = age = depth;
+#pragma omp parallel for
   for (int y = 1; y < in.h - 1; y++) for (int x = 1; x < in.w - 1; x++) {
     int i = y * in.w + x; Year c = year_of(in, i, drift[i]); float left = 0;
     for (int s = 0; s < STEPS; s++) left = std::max(0.0f, left + c.falls[s] - c.melts[s]);
@@ -157,14 +181,14 @@ inline void melt(const Window& in, const std::vector<float>& drift, std::vector<
   }
 }
 
-// What a year adds to a glacier or takes from it, metres of ice. Ground reach: 1 cell. Bare ice is darker than snow and melts 1.4 times faster.
-inline void yearly(const Window& in, const std::vector<float>& drift, std::vector<float>& ice) {
-  ice.assign(size_t(in.w) * in.h, 0);
+// What a year adds to a glacier or takes from it, metres of ice, and the share of the year's snow that melts. Ground reach: 1 cell. Bare ice is darker than snow and melts 1.4 times faster.
+inline void yearly(const Window& in, const std::vector<float>& drift, std::vector<float>& ice, std::vector<float>& soaked) {
+  ice.assign(size_t(in.w) * in.h, 0); soaked = ice;
 #pragma omp parallel for
   for (int y = 1; y < in.h - 1; y++) for (int x = 1; x < in.w - 1; x++) {
     int i = y * in.w + x; Year c = year_of(in, i, drift[i]); float snow = 0, sun = 0;
     for (int s = 0; s < STEPS; s++) snow += c.falls[s], sun += c.melts[s];
-    ice[i] = (snow > sun ? snow - sun : 1.4f * (snow - sun)) / 917;
+    ice[i] = (snow > sun ? snow - sun : 1.4f * (snow - sun)) / 917; soaked[i] = std::min(1.0f, sun / std::max(snow, 1.0f));
   }
 }
 

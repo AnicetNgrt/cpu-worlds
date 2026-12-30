@@ -37,3 +37,5 @@ $(OUT)/region_climate: live/region_climate.cpp live/frame.hpp live/slope_sun.hpp
 .PHONY: shore-square
 shore-square: $(OUT)/shore_square
 $(OUT)/shore_square: live/shore_square.cpp simulate/coast.cpp simulate/coast.hpp refine/shore.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/shore_square.cpp simulate/coast.cpp -o $@
+# Glaciers and snow of a square of new land
+$(OUT)/gulf-ice: live/gulf_ice.cpp live/frame.hpp live/squares.hpp simulate/ice.cpp simulate/ice.hpp simulate/river_rules.hpp refine/snow.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/gulf_ice.cpp simulate/ice.cpp -o $@

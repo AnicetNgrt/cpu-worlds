@@ -24,6 +24,10 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 - It writes the shore layers and a new `ground`, keeps the one it got as `ground_before_coasts`, and leads the rivers on across land that is new.
 - With 0 years only the profile of the shore is drawn. Use that for a finer square whose coast line comes from a wider one.
 
+## Snow and ice of a square
+
+`make gulf-ice` builds `gulf-ice`. It takes a folder of layers of a square with today's climate and, for the ice, the climate of the ice age (`ice_*`). Rules: [`pelagos.md`](../rules/pelagos.md), "Snow" and "Ice". The first lines of [`gulf_ice.cpp`](gulf_ice.cpp) say how to call it.
+
 ## What the land is: the sheet
 
 `sheet` writes the file `PERI_LAND` from the plain layers of a region, `sheet_check` reads it back as the game does. The format and how to ask it: [`land-sheet.hpp`](../../game/scene/render/land-sheet.hpp). Layers and units: [`layers.def`](../state/layers.def).

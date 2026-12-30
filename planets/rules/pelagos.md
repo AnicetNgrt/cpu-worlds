@@ -114,9 +114,9 @@ Code: [`refine/snow.hpp`](../refine/snow.hpp), the same rule at every level. A l
 
 | Step | Rule | Source |
 | --- | --- | --- |
-| Snowfall | Share of days below 1 °C, days spread ±5 K round the season's mean. Packed to 350 kg/m³ | |
-| Slides | A slope of angle θ holds the depth c / (ρ g (sin θ − tan 30° cos θ)), c = 1,480 Pa. On Earth 2.1 m at 40°, 1.1 m at 50°, 0.75 m at 60°; measured 2.0, 1.3 and 0.9. Pelagos pulls 1.2 times harder, so it holds 0.84 of that. The rest goes to the lower neighbours | Bernhardt and Schulz 2010, the measured depths |
-| Wind | Speed rises on bumps and windward sides and falls behind them. Snow moved goes with its 4th power. Hollows fill until the snow is level. Only snow that fell below −4 °C moves | Liston and Elder 2006 |
+| Snowfall | Share of days below 1 °C, days spread ±5 K round the season's mean. Packed to 350 kg/m³. For wind and slides only what fell since the last height of summer counts | |
+| Slides | A slope of angle θ holds the depth c / (ρ g (sin θ − tan 30° cos θ)), c = 1,480 Pa. On Earth 2.1 m at 40°, 1.1 m at 50°, 0.75 m at 60°; measured 2.0, 1.3 and 0.9. Pelagos pulls 1.2 times harder, so it holds 0.84 of that. The rest slides on until the ground, or the pile in front of it, is flatter than 15° | Bernhardt and Schulz 2010, the measured depths |
+| Wind | Speed rises on bumps and windward sides and falls behind them. Snow moved goes with its 4th power. Hollows fill until the snow is level. Over a crest the wind is up to half as fast again and behind it half as fast. Only snow that fell below −4 °C moves | Liston and Elder 2006 |
 | Melt | 1.2 mm a day for each degree above freezing, 0.226 mm for each W/m² taken in. Cold snow takes in 20% of the sun, wet old snow 50% | Pellicciotti and others 2005 |
 | Sun | Beam and sky light on the slope over the day, in 16 steps of the year | Ramamoorthi and Hanrahan 2001, the cosine in three terms |
 
@@ -126,10 +126,14 @@ Checked by `make snow` (neighbours equal, nothing lost) and `check/snow_real.py`
 
 | | Covered, real | Covered, ours | Same cells | Pattern |
 | --- | --- | --- | --- | --- |
-| Eiger, 8 km, cells of 16 m | 63, 54, 42% | 73, 47, 33% | 86, 88, 83% | 0.32, 0.30, 0.27 |
-| Alps, 61 km, cells of 30 m | 45, 33, 15% | 60, 27, 12% | 82, 87, 91% | 0.23, 0.27, 0.35 |
+| Eiger, 8 km, cells of 16 m | 63, 54, 42% | 74, 48, 33% | 86, 89, 84% | 0.29, 0.33, 0.29 |
+| Alps, 61 km, cells of 30 m | 45, 33, 15% | 59, 26, 12% | 81, 84, 90% | 0.21, 0.25, 0.32 |
 
-"Same cells" flatters any rule: a height line fitted to each picture reaches 82 to 94%. "Pattern" is the correlation inside height bands of 100 m, where a height line has 0. Known faults: mountains do not yet shade each other, and slides stop too early below big faces.
+"Same cells" flatters any rule: a height line fitted to each picture reaches 82 to 94%. "Pattern" is the correlation inside height bands of 100 m, where a height line has 0. Known fault: mountains do not yet shade each other.
+
+Wind that bares a fifth of the high ground looks right on photographs of dry ranges, but fits these pictures worse: 80 to 81% same cells in the Alps on 25 April and 30 May, pattern 0.15 to 0.20. So most bare rock has to come from steep faces.
+
+**On new land** `gulf-ice snow` ([`live/gulf_ice.cpp`](../live/gulf_ice.cpp)) runs this rule on a square of cells, each finer square going on from the drift of the wider one. How much of a cell is white, measured on 16 m snow inside cells of 128 m: 1 − exp(−(depth / 7 cm)^1.6). Below 16 m the picture itself fills hollows and lays drifts (`game/scene/render/land-snow.hpp`).
 
 **In the live game** (`game/scene/render/snow.hpp`) one short rule decides at every pixel, without chance. It counts in degrees: snow lies where degrees are left.
 
@@ -260,14 +264,16 @@ Code: [`simulate/ice.cpp`](../simulate/ice.cpp), for the whole planet or for one
 | --- | --- | --- |
 | Gain and loss | The snow rule over a year: what does not melt becomes ice. Wind and slides feed the hollows under ridges. Bare ice melts 1.4 times faster than snow | above |
 | Flow | Glen: speed goes with the 3rd power of the pull on the bed, ρ g × depth × slope, and with depth. A = 2.4 × 10⁻²⁴ Pa⁻³ s⁻¹ at melting, a tenth when cold | Cuffey and Paterson 2010 |
-| Sliding | 2.7 × 10⁻⁹ m/year for each Pa² of pull, only where the bed is thawed. Ground heat adds 2.4 K for each 100 m of ice | |
+| Sliding | 2.7 × 10⁻⁹ m/year for each Pa² of pull, only where the bed is thawed. Ground heat adds 2.4 K for each 100 m of ice, and summer water that freezes again in the snow adds 159 K × the share of the snow that melts. Speed is evened out over 300 m, for ice pulls and holds the ice beside it | 334 kJ/kg of melting over 2.1 kJ/kg K; Kamb and Echelmeyer 1986 |
 | Walls | The pull shrinks by 1 + depth × curvature of the bed across the valley | Nye 1965, after his table for parabolas |
-| Wear | 2.7 × 10⁻⁷ × sliding², m/year. Loose stones 10 times faster, hard rock slower | Herman and others 2015 |
+| Wear | 2.7 × 10⁻⁷ × sliding², m/year. Loose stones 10 times faster, hard rock slower. It ends where the bed rises 1.5 times steeper than the ice falls: water freezes there and stones settle | Herman and others 2015; Alley and others 2003 |
 | Walls fall | Rock cut steeper than it can stand falls on the ice | [`river_rules.hpp`](../simulate/river_rules.hpp) |
 | Moraines | The ice carries the stones and drops them where it melts. A quarter stays, the meltwater takes the rest | |
 | Crevasses | Where the surface is stretched beyond 1 bar. Depth 2 × tension / (ρ g), square to the stretch | Nye 1955 |
 
 The surface is solved for the end of each step, never below the bed, so a step is half a year at 120 m. Rock may wear faster than the clock (`hurry`): ice settles in 1,000 years, valleys take 100,000.
+
+**The ice age of the Dune Gulf** ([`live/gulf_ice.cpp`](../live/gulf_ice.cpp)). Pelagos leans 24° instead of today's angle, so summers are cool. The climate program makes the air 9.5 K colder above 3,000 m; it was read one year after the change, while snow and sea ice still grew, and 3 K more stand for the rest of the way: 12.5 K in all. At the height of the last ice age the uplands and mountains of central Europe were 8 to 15 K colder (quoted in Becker and others 2016). The ice wears for 180,000 years, as in several ice ages one after the other, then the cold goes in three steps and today's ice is left. Cells are 128 m or finer: with 512 m only pits of one cell come.
 
 Checked on real river-cut mountains without old ice (middle of Taiwan, 61 km, cells of 120 m), 9 K colder, 500,000 years of wear, then today's climate again, 44 s on 4 cores. [`check/valleys.py`](../check/valleys.py), same 400 lines across the valleys before and after:
 

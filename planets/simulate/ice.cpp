@@ -8,10 +8,33 @@ template <class F> void Sheet::each(F f) const {
   for (int r = 0; r < faces * n; r++) { int row = at(r / n, 0, r % n); for (int x = 0; x < n; x++) f(row + x); }
 }
 
+// The same, but only where ice stands or can form, and a little round it.
+template <class F> void Sheet::busy(F f) const {
+#pragma omp parallel for schedule(dynamic, 16) num_threads(workers)
+  for (int r = 0; r < faces * n; r++) { const int row = at(r / n, 0, r % n); for (int x = spans[r].first; x < spans[r].second; x++) f(row + x); }
+}
+
+// Finds those parts of the rows. Ice moves on by one cell in a step at most, so they hold for `steps` steps.
+void Sheet::find_spans(int steps) {
+  const int reach = steps + 2; std::vector<std::pair<int, int>> own(faces * n);
+  if (planet) { spans.assign(faces * n, {0, n}); workers = omp_get_max_threads(); return; }
+  spans = own;
+#pragma omp parallel for
+  for (int y = 0; y < n; y++) { const int row = at(0, 0, y); int a = n, b = 0; for (int x = 0; x < n; x++) if (ice[row + x] > 0 || gain[row + x] > 0) a = std::min(a, x), b = x + 1; own[y] = {a, b}; }
+  for (int y = 0; y < n; y++) {
+    int a = n, b = 0; for (int k = std::max(0, y - reach); k <= std::min(n - 1, y + reach); k++) if (own[k].second) a = std::min(a, own[k].first), b = std::max(b, own[k].second);
+    if (b) spans[y] = {std::max(0, a - reach) & ~1, std::min(n, b + reach)};
+  }
+  size_t cells = 0; for (auto [a, b] : spans) cells += b - a;
+  workers = std::clamp(int(cells / 8000), 1, omp_get_max_threads());
+  each([&](int i) { surface[i] = bed[i] + ice[i]; next_load[i] = 0; share[i] = 0; give[i] = 1; });
+  for (auto* v : {&qx, &qy, &kx, &ky}) std::fill(v->begin(), v->end(), 0.0f);
+}
+
 void Sheet::allocate() {
   W = n + 4; size = size_t(faces) * W * W;
   omp_set_num_threads(std::clamp(int(size / 60000), 1, omp_get_num_procs()));  // more threads than this wait for each other longer than they work
-  for (auto* v : {&bed, &ice, &loose, &load, &gain, &slide, &speed_e, &speed_n, &crevasse, &crevasse_direction, &worn, &xx, &xy, &yy, &area, &qx, &qy, &kx, &ky, &surface, &thaw, &dropped, &next_ice, &next_load, &share, &give}) v->assign(size, 0);
+  for (auto* v : {&bed, &ice, &loose, &load, &gain, &soaked, &slide, &speed_e, &speed_n, &crevasse, &crevasse_direction, &worn, &xx, &xy, &yy, &area, &qx, &qy, &kx, &ky, &surface, &thaw, &dropped, &next_ice, &next_load, &share, &give, &cut}) v->assign(size, 0);
   hardness.assign(size, 0.5f); frame.resize(size);
   for (auto* v : {&air.warmth, &air.swing, &air.rain, &air.wind_e, &air.wind_n, &air.wind_turn, &air.latitude, &air.height}) v->assign(size, 0);
 }
@@ -53,20 +76,20 @@ void Sheet::weather(float colder) {
   for (auto* v : {&warm, &air.swing, &air.rain, &air.wind_e, &air.wind_n, &air.wind_turn, &air.latitude}) copy_rim(*v);
   snow::Window in{W, W * faces, gravity, surface.data(), warm.data(), air.swing.data(), air.rain.data(), air.wind_e.data(), air.wind_n.data(), air.wind_turn.data(), air.latitude.data(), frame.data()};
   if (cell < 1000) snow::settle(in, drift, 4);  // wind and slides feed the hollows under ridges: that is where a glacier starts
-  snow::yearly(in, drift, gain);
+  snow::yearly(in, drift, gain, soaked);
 }
 
 void Sheet::flow() {
-  each([&](int i) { surface[i] = bed[i] + ice[i]; }); copy_rim(surface); copy_rim(ice);
+  busy([&](int i) { surface[i] = bed[i] + ice[i]; }); copy_rim(surface); copy_rim(ice);
   if (!planet) for (auto [to, from] : rim) ice[to] = 0, surface[to] = bed[from];  // ice that reaches the edge of a region leaves it
   const float weight = DENSITY * gravity;
-#pragma omp parallel for schedule(dynamic, 16)
+#pragma omp parallel for schedule(dynamic, 16) num_threads(workers)
   for (int r = 0; r < faces * n; r++) {
     int f = r / n, y = r % n;
     for (int side = 0; side < (y == n - 1 ? 3 : 2); side++) {  // 0: between x - 1 and x, 1: between y - 1 and y, 2: the last row's far side
       const int step = side ? W : 1, across = side ? 1 : W; std::vector<float>&q = side ? qy : qx, &lead = side ? ky : kx; const auto& straight = side ? yy : xx;
-      const int row = at(f, 0, y) + (side == 2 ? W : 0), end = row + n + (side ? 0 : 1);
-      for (int i = row; i < end; i++) {
+      const int row = at(f, 0, y) + (side == 2 ? W : 0), end = row + spans[r].second + (side ? 0 : 1);
+      if (spans[r].second) for (int i = row + spans[r].first; i < end; i++) {
         const int j = i - step; const float past = lead[i]; q[i] = lead[i] = 0;
         if (ice[i] + ice[j] <= 0) continue;
         const float s = surface[i] - surface[j], t = (surface[i + across] - surface[i - across] + surface[j + across] - surface[j - across]) / 4;
@@ -85,11 +108,11 @@ void Sheet::flow() {
 }
 
 // One row of the solver below, 16 cells at once. A black cell reads only white ones, which keep their value.
-static void relax(int n, int W, int white, float push, float edge, float* s, const float* x, const float* y, const float* known, const float* one, const float* floor) {
+static void relax(int n, int W, int white, float push, float left, float right, float* s, const float* x, const float* y, const float* known, const float* one, const float* floor) {
   const float *up = s - W, *down = s + W, *y2 = y + W;
 #pragma GCC ivdep
   for (int i = 0; i < n; i++) {
-    const float want = (known[i] + x[i] * s[i - 1] + x[i + 1] * s[i + 1] + y[i] * up[i] + y2[i] * down[i]) * one[i], next = s[i] + (i == 0 || i == n - 1 ? edge : push) * (want - s[i]), top = next > floor[i] ? next : floor[i];
+    const float want = (known[i] + x[i] * s[i - 1] + x[i + 1] * s[i + 1] + y[i] * up[i] + y2[i] * down[i]) * one[i], next = s[i] + (i == 0 ? left : i == n - 1 ? right : push) * (want - s[i]), top = next > floor[i] ? next : floor[i];
     s[i] = (i & 1) == white ? top : s[i];
   }
 }
@@ -97,46 +120,49 @@ static void relax(int n, int W, int white, float push, float edge, float* s, con
 // The surface at the end of a step of dt years: what flows in and out follows that surface itself, and it never lies below the bed.
 // Gauss-Seidel on a chessboard, overshooting by 1.6 at first; the last sweeps do not, which wipes out the chessboard itself.
 void Sheet::settle_surface(float dt) {
-  each([&](int i) {
+  busy([&](int i) {
     give[i] = 1 / (area[i] / dt + kx[i] + kx[i + 1] + ky[i] + ky[i + W]);
     dropped[i] = area[i] / dt * (surface[i] + gain[i] * dt) + qx[i] - qx[i + 1] + qy[i] - qy[i + W];
   });
   for (int sweep = 0; sweep < 2 * SWEEPS; sweep++) {
     const float push = sweep < 2 * SWEEPS - 12 ? 1.6f : 1;
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) num_threads(workers)
     for (int r = 0; r < faces * n; r++) {
-      const int row = at(r / n, 0, r % n), white = (r % n + sweep) % 2;
+      const auto [a, b] = spans[r]; if (b <= a) continue;
+      const int row = at(r / n, 0, r % n) + a, white = (r % n + sweep) % 2;
       const float edge = planet ? 1 : push;  // across a cube edge the chessboard does not continue, so there the step is not overshot
-      relax(n, W, white, r % n == 0 || r % n == n - 1 ? edge : push, edge, &surface[row], &kx[row], &ky[row], &dropped[row], &give[row], &bed[row]);
+      const float inner = r % n == 0 || r % n == n - 1 ? edge : push;
+      relax(b - a, W, white, inner, a ? inner : edge, b < n ? inner : edge, &surface[row], &kx[row], &ky[row], &dropped[row], &give[row], &bed[row]);
     }
     if (planet) copy_rim(surface);
   }
-#pragma omp parallel for
+#pragma omp parallel for num_threads(workers)
   for (int r = 0; r < faces * n; r++) {
-    const int row = at(r / n, 0, r % n);
-    for (int i = row; i <= row + n; i++) qx[i] -= kx[i] * (surface[i] - surface[i - 1]);
-    for (int i = row; i < row + n; i++) { qy[i] -= ky[i] * (surface[i] - surface[i - W]); if (r % n == n - 1) qy[i + W] -= ky[i + W] * (surface[i + W] - surface[i]); }
+    const int row = at(r / n, 0, r % n), from = row + spans[r].first, to = row + spans[r].second; if (to <= from) continue;
+    for (int i = from; i <= to; i++) qx[i] -= kx[i] * (surface[i] - surface[i - 1]);
+    for (int i = from; i < to; i++) { qy[i] -= ky[i] * (surface[i] - surface[i - W]); if (r % n == n - 1) qy[i + W] -= ky[i + W] * (surface[i + W] - surface[i]); }
   }
 }
 
 void Sheet::run(double years, double hurry) {
-  // Bed temperature: the air above plus the heat of the ground kept in by the ice, 2.4 K for each 100 m, up to melting. `thaw` is the thawed share.
+  // Bed temperature: the air above, the heat of summer water that freezes in the snow, and the heat of the ground kept in by the ice, 2.4 K for each 100 m, up to melting. `thaw` is the thawed share.
   double left = years, since = 0, grinding = hurry > 0 ? years / std::max(1.0, std::ceil(years / 50)) : years;
-  while (left > 1e-6) {
-    if (since == 0) { each([&](int i) { float t = air.warmth[i] - 273.15f - LAPSE * (bed[i] + ice[i] - air.height[i]) - chill + 0.024f * ice[i]; thaw[i] = std::clamp(1 + t / 4, 0.0f, 1.0f); }); copy_rim(thaw); copy_rim(bed); }
+  for (int step = 0; left > 1e-6; step++) {
+    if (step % 16 == 0 || since == 0) find_spans(16), step = 0;
+    if (since == 0) { each([&](int i) { float t = air.warmth[i] - 273.15f - LAPSE * (bed[i] + ice[i] - air.height[i]) - chill + REFREEZE * soaked[i] + 0.024f * ice[i]; thaw[i] = std::clamp(1 + t / 4, 0.0f, 1.0f); }); copy_rim(thaw); copy_rim(bed); }
     float dt = float(std::min({cell / 250.0, left, grinding - since}));
     flow(); settle_surface(dt);
     // No cell gives more ice than it has and gets. Then the load travels with the ice; `next_load` holds it as a share of that ice.
-    each([&](int i) {
+    busy([&](int i) {
       const float a = qx[i], b = -qx[i + 1], c = qy[i], d = -qy[i + W], in = std::max(0.0f, a) + std::max(0.0f, b) + std::max(0.0f, c) + std::max(0.0f, d), out = in - (a + b + c + d);
       const float have = ice[i] * area[i] + in * dt; give[i] = out * dt > have ? have / (out * dt) : 1; next_load[i] = have > 0.001f * area[i] ? load[i] * area[i] / have : 0;
     });
     copy_rim(give); copy_rim(next_load); std::swap(next_load, share);
     double snowed = 0, thawed = 0, rivers = 0, error = 0;
-#pragma omp parallel for reduction(+ : snowed, thawed, rivers, error)
+#pragma omp parallel for reduction(+ : snowed, thawed, rivers, error) num_threads(workers)
     for (int r = 0; r < faces * n; r++) {
       const int row = at(r / n, 0, r % n);
-      for (int i = row; i < row + n; i++) {
+      for (int i = row + spans[r].first; i < row + spans[r].second; i++) {
         float in = 0, carried = 0;
         auto side = [&](float q, int j) { const int from = q > 0 ? j : i; q *= give[from]; in += q; carried += q * share[from]; };
         side(qx[i], i - 1); side(-qx[i + 1], i + 1); side(qy[i], i - W); side(-qy[i + W], i + W);
@@ -148,26 +174,38 @@ void Sheet::run(double years, double hurry) {
         (gain[i] > 0 ? snowed : thawed) += gain[i] > 0 ? gain[i] * dt * area[i] : std::max(0.0f, ice[i] + in * dt / area[i] - after) * area[i]; rivers += lost * (1 - STAYS) * area[i];
       }
     }
-    each([&](int i) { ice[i] = next_ice[i]; load[i] = next_load[i]; bed[i] += dropped[i] * STAYS; loose[i] += dropped[i] * STAYS; });
+    busy([&](int i) { ice[i] = next_ice[i]; load[i] = next_load[i]; bed[i] += dropped[i] * STAYS; loose[i] += dropped[i] * STAYS; });
     fallen += snowed; melted += thawed; gone_to_rivers += rivers; drifted += error; since += dt; left -= dt;
     if (since > grinding - 1e-6) { grind(since * hurry); crumble(); since = 0; }
   }
 }
 
 // Pull on the bed and the two parts of the speed at cell i. Slope from the neighbours on both sides.
-struct Sheet::Motion { float east, north, pull, bed, top; };
+struct Sheet::Motion { float east, north, pull, bed, top, wears; };
 Sheet::Motion Sheet::motion(int i) const {
   const snow::Frame& f = frame[i]; const float dx = (surface[i + 1] - surface[i - 1]) / 2, dy = (surface[i + W] - surface[i - W]) / 2, det = f.xe * f.yn - f.xn * f.ye;
   const float e = (dx * f.yn - dy * f.xn) / det, no = (dy * f.xe - dx * f.ye) / det, slope = std::sqrt(e * e + no * no) + 1e-9f, thick = ice[i];
   const float hollow = std::max(0.0f, (bed[i + 2] + bed[i - 2] + bed[i + 2 * W] + bed[i - 2 * W] - 4 * bed[i]) / (4 * area[i]));
   const float pull = DENSITY * gravity * thick * std::min(1.0f, slope) / (1 + thick * hollow);
-  return {-e / slope, -no / slope, pull, std::min(FASTEST, SLIDING * pull * pull * thaw[i]), std::min(FASTEST, 0.5f * SOFTNESS * (0.1f + 0.9f * thaw[i]) * pull * pull * pull * thick)};
+  const float bx = (bed[i + 1] - bed[i - 1]) / 2, by = (bed[i + W] - bed[i - W]) / 2, climb = -((bx * f.yn - by * f.xn) * e + (by * f.xe - bx * f.ye) * no) / det / slope;
+  return {-e / slope, -no / slope, pull, std::min(FASTEST, SLIDING * pull * pull * thaw[i]), std::min(FASTEST, 0.5f * SOFTNESS * (0.1f + 0.9f * thaw[i]) * pull * pull * pull * thick), std::clamp(2 * (CLIMBS - climb / slope), 0.0f, 1.0f)};
 }
 
 void Sheet::grind(double years) {
   each([&](int i) { surface[i] = bed[i] + ice[i]; }); copy_rim(surface); copy_rim(bed);
   each([&](int i) {
-    slide[i] = ice[i] > 1 ? motion(i).bed : 0;
+    const Motion m = motion(i); slide[i] = ice[i] > 1 ? m.bed * std::sqrt(m.wears) : 0;
+  });
+  for (int pass = std::min(12, int(2 * REACHES * REACHES / cell / cell + 0.5f)); pass > 0; pass--) {
+    copy_rim(slide);
+    each([&](int i) {
+      if (ice[i] <= 1) { give[i] = 0; return; }
+      float sum = 0, all = 0; for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) { const int j = i + b * W + a; if (ice[j] > 1) { const float k = (a ? 1 : 2) * (b ? 1 : 2); sum += k * slide[j]; all += k; } }
+      give[i] = sum / all;
+    });
+    std::swap(slide, give);
+  }
+  each([&](int i) {
     // Loose stones go ten times faster than rock.
     float can = std::min(5.0, WEAR * slide[i] * slide[i] * years), soft = std::min(loose[i], 10 * can), rock = (can - soft / 10) * std::exp(-2.37f * (hardness[i] - 0.5f));
     dropped[i] = soft + rock; loose[i] -= soft; load[i] += soft + rock; worn[i] += rock;
@@ -175,21 +213,22 @@ void Sheet::grind(double years) {
   each([&](int i) { bed[i] -= dropped[i]; });
 }
 
-// Walls that the ice has cut too steep fall down, onto the ice or onto the ground below.
+// Walls that the ice has cut too steep fall down, onto the ice or onto the ground below. Land that no ice has touched keeps the slopes that rivers gave it.
 void Sheet::crumble() {
   if (cell > 1000) return;
+  each([&](int i) { if (ice[i] > 5) cut[i] = 1; }); copy_rim(cut);
   for (int pass = 0; pass < 4; pass++) {
     copy_rim(bed); copy_rim(loose);
     each([&](int i) {
       float sum = 0;
       for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) if (a | b) {
         const int j = i + b * W + a, high = bed[i] > bed[j] ? i : j; const float over = std::fabs(bed[i] - bed[j]) - float(river::rest_slope(hardness[high], loose[high])) * cell * (a && b ? 1.4142f : 1);
-        if (over > 0) sum += high == i ? -0.1f * over : 0.1f * over;
+        if (over > 0 && (cut[i] > 0 || cut[j] > 0)) sum += high == i ? -0.1f * over : 0.1f * over;
       }
       dropped[i] = sum;
     });
     each([&](int i) {
-      float d = dropped[i];
+      float d = dropped[i]; if (d < 0) cut[i] = 1;
       if (d > 0 && ice[i] > 5) load[i] += d; else { bed[i] += d; worn[i] += std::max(0.0f, -d - loose[i]); loose[i] = std::max(0.0f, loose[i] + d); }
     });
   }
