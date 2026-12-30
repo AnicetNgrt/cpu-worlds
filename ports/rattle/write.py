@@ -659,12 +659,14 @@ class Function:
         if c in ('mstore', 'scatter'):
             m, f = parts(self.kind(args[2]))
             return f'{"storem" if c == "mstore" else "scatter"}::<{INT.get(f, f)}, {m}>({x[0]}, {on}, {x[2]})'
-        if c in ('compress', 'expand'):
-            return f'{c}({x[0]}, {on}, {x[2]})'
-        if c == 'mload.expand':
-            return f'loadx::<{u}, {n}>({x[0]}, {on}, {x[2]})'
-        if c == 'mstore.compress':
-            return f'storec({x[0]}, {on}, {x[2]})'
+        if c in ('compress', 'expand', 'mload.expand', 'mstore.compress'):
+            way = {'mload.expand': 'loadx', 'mstore.compress': 'storec'}.get(c, c)
+            m, f = parts(self.kind(args[2]))
+            if m != 16 or BITS[f] != 32:
+                return f'{way}({x[0]}, {on}, {x[2]})'
+            whole = lambda y: f'bc::<_, Simd<u32, 16>>({y})'
+            given = f'{x[0] if c[0] == "m" else whole(x[0])}, {on}, {whole(x[2])}'
+            return f'{way}16({given})' if way == 'storec' else f'bc::<_, {rust(t)}>({way}16({given}))'
         if c == 'permute.bytes':
             return f'pickb({x[0]}, {x[1]})'
         if c == 'scalef':
@@ -1033,17 +1035,20 @@ class Program:
 
     def by_hand(self, names):
         """A function that by-hand/ has becomes one call into that crate. In parts.tsv the C++ names of data may follow the part's
-        name. Their addresses come after the arguments."""
+        name, also of data that each thread has for itself. Their addresses come after the arguments."""
         for unit, found in by_hand.parts('rattle', names).items():
             with open(f'{UNITS}/{unit}/globals.jsonl') as f:
-                index = {(g['base'], g.get('name')): g['index'] for g in map(json.loads, f)}
+                index = {(g['base'], g.get('name')): f'd{g["index"]}' for g in map(json.loads, f)}
+            with open(f'{UNITS}/{unit}/services.tsv') as f:
+                asked = {p[3]: f'f{p[0]}' for p in (l.rstrip('\n').split('\t') for l in f) if p[2] == 'constant'}
             for name, (part, *data) in ((n, p.split()) for n, p in found.items()):
                 args, rets = self.signature[name]
-                given = [f'a{i}' for i in range(len(args))] + [f'@{i}@' for i in range(len(data))]
-                text = f'{head("@n@", args, rets)} {{ by_hand::{part}({", ".join(given)}) }}\n'
+                refs = [index.get((name[3:-5], d)) or asked[d] for d in data]
+                given = [f'a{i}' for i in range(len(args))] + [f'@{i}@' + '()' * (r[0] == 'f') for i, r in enumerate(refs)]
+                text = f'{head("@n@", args, rets)} {{\nby_hand::{part}({", ".join(given)})\n}}\n'
                 shape = hashlib.sha256(text.encode()).digest()
                 self.text[shape] = text
-                self.all[name] = F(name, unit, 1, 0, shape, [f'd{index[name[3:-5], d]}' for d in data])
+                self.all[name] = F(name, unit, 1, 0, shape, refs)
 
     def classes(self):
         """Two functions are the same if their text is, and what they call is the same or a C function with the same arguments.

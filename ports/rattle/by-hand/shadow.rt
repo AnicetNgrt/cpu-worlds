@@ -1,0 +1,153 @@
+// The shadow of the ground's relief on 16 points: peri::geo::shadeworld::samplePagePart of game/scene/render/umbra.hpp.
+//
+// C++ looks for a small window that all 16 points share and picks the corners out of it with permutes. Those are dear with 8
+// lanes, so each point reads its own two pairs of neighbours, 8 bytes each. Where they lie is worked out once for all maps
+// of the page. Each half of 8 points is on its own: it leaves early if all its points are in full light or full shadow. The sums
+// are those of C++ in the same order, so the light is the same to the last bit.
+use core::simd::prelude::*;
+use core::simd::{Simd, StdFloat};
+use px::*;
+
+type F = Simd<f32, 8>;
+
+const ROW: u64 = 33 * 4;
+const MAP: u64 = 33 * ROW;
+// Where things stand in Page
+const BODY: u64 = 12;
+const EMITTER: u64 = 16;
+const ORIGIN: u64 = 88;
+const BEDSHADE: u64 = 96;
+const CEILING: u64 = BEDSHADE + MAP;
+const REACH: u64 = CEILING + MAP;
+const SKY: u64 = BEDSHADE + 5 * MAP;
+const MAIN_ANGLE: u64 = 64; // in ephemeris::Light, the other star's angle is the next number
+// Channel
+const BEAM: u32 = 1;
+const ONLY_SKY: u32 = 2;
+
+#[inline(always)]
+fn all(x: f32) -> F { F::splat(x) }
+#[inline(always)]
+fn low(a: F, b: F) -> F { a.simd_lt(b).select(a, b) }
+#[inline(always)]
+fn high(a: F, b: F) -> F { a.simd_gt(b).select(a, b) }
+#[inline(always)]
+fn mix(a: F, b: F, t: F) -> F { a + (b - a) * t }
+#[inline(always)]
+fn sat(x: F) -> F { low(high(x, all(0.0)), all(1.0)) }
+#[inline(always)]
+fn smooth(a: f32, b: f32, t: F) -> F {
+    let x = sat((t - all(a)) * all(1.0 / (b - a)));
+    x * x * (all(3.0) - all(2.0) * x)
+}
+
+/// Where 8 points lie in a page: the first corner of each one's cell, and how far it is into the cell.
+struct Cells { at: [u64; 4], x: F, y: F }
+
+#[inline(always)]
+fn cells(x: F, y: F) -> Cells {
+    let (u, v) = (low(all(31.0), x.floor()), low(all(31.0), y.floor()));
+    let at: Simd<u32, 8> = bc::<F, Simd<u32, 8>>(v.mul_add(all(33.0), u) + all(8388608.0)) & Simd::splat(0xffffu32);
+    Cells { at: bc(at), x: x - u, y: y - v }
+}
+#[inline(always)]
+fn pairs(p: u64, at: &[u64; 4]) -> (F, F) {
+    let near = |w: u64| ld::<u64>(p.wrapping_add((w as u32 as u64).wrapping_mul(4)));
+    let next = |w: u64| ld::<u64>(p.wrapping_add((w >> 32u32).wrapping_mul(4)));
+    let a: F = bc(av::<u64, 4>([near(at[0]), next(at[0]), near(at[2]), next(at[2])]));
+    let b: F = bc(av::<u64, 4>([near(at[1]), next(at[1]), near(at[3]), next(at[3])]));
+    (simd_swizzle!(a, b, [0, 2, 8, 10, 4, 6, 12, 14]), simd_swizzle!(a, b, [1, 3, 9, 11, 5, 7, 13, 15]))
+}
+#[inline(always)]
+fn read(map: u64, c: &Cells) -> F {
+    let (a, b) = pairs(map, &c.at);
+    let (d, e) = pairs(map.wrapping_add(ROW), &c.at);
+    mix(mix(a, b, c.x), mix(d, e, c.x), c.y)
+}
+/// The open sky and the light that comes back share a number: 10 bits and 14 bits.
+#[inline(always)]
+fn sky(map: u64, c: &Cells) -> (F, F) {
+    let apart = |v: F| {
+        let open = (v * all(1.0 / 16384.0)).floor();
+        (open * all(1.0 / 1023.0), (v - open * all(16384.0)) * all(1.0 / 16383.0))
+    };
+    let (a, b) = pairs(map, &c.at);
+    let ((a, i), (b, j)) = (apart(a), apart(b));
+    let (open, back) = (mix(a, b, c.x), mix(i, j, c.x));
+    let (a, b) = pairs(map.wrapping_add(ROW), &c.at);
+    let ((a, i), (b, j)) = (apart(a), apart(b));
+    (mix(open, mix(a, b, c.x), c.y), mix(back, mix(i, j, c.x), c.y))
+}
+
+/// How much of the pressure of two waves that a film of water shares with its shadow is the same.
+#[inline(always)]
+fn pressure(k: f32, length: F) -> F {
+    let kl = all(k) * length;
+    let x = low(all(1.0), kl);
+    let z = x * x;
+    let inner = all(1.0) + z * all(1.0 / 52.0) * (all(-84.0) + z * (all(70.0) + x * (all(-21.0) + x * (all(-14.0) + all(6.0) * x))));
+    let a = sat(all(2.0) - kl);
+    let u = a * a;
+    let tail = a * (u * u) * all(1.0 / 52.0) * (all(21.0) + a * (all(-14.0) + all(2.0) * a));
+    kl.simd_gt(all(1.0)).select(tail, inner)
+}
+
+struct Light { page: u64, motion: u64, lift: f32, pitch: f32, size: f32, tolerance: f32 }
+
+#[inline(always)]
+fn beam(l: &Light, c: &Cells, sine: F, h: F, receiver: F, film: F, half: u64) -> F {
+    let p = l.pitch;
+    let cap = read(l.page.wrapping_add(CEILING), c);
+    let length = read(l.page.wrapping_add(REACH), c);
+    let ray = (h + all(l.lift)) * sine;
+    let mut common = all(0.63) * smooth(4.7 * p, 1.75 * p, length);
+    if (film.simd_gt(all(0.0)) & length.simd_lt(all(2.5 * p))).any() {
+        const SLOW: f32 = 0.0317 * 0.0317;
+        const FAST: f32 = 0.0095 * 0.0095;
+        let same = film * mix(pressure((1.0f64 / 1.85) as f32, length), pressure((1.0f64 / 0.432) as f32, length), all(FAST / (SLOW + FAST))) * smooth(2.5 * p, 1.25 * p, length);
+        common = common + (all(1.0) - common) * same;
+    }
+    let mut cap = cap;
+    if common.simd_gt(all(0.0)).any() {
+        cap = cap + common * (ray - read(l.page.wrapping_add(BEDSHADE), c) * sine);
+    }
+    let mut apart = ray - cap;
+    let mut sine = sine;
+    if l.motion != 0u64 {
+        let scale: F = ld(l.motion.wrapping_add(half));
+        apart = apart * scale + length * ld::<F>(l.motion.wrapping_add(64u64 + half));
+        sine = sine * scale;
+    }
+    let gap = apart - all(0.0057 * p);
+    let slant = high(all(0.23), sine);
+    let clear = (slant * (gap.abs() - all(0.0198 * p + 1.001 * l.tolerance))).simd_gt((all(1.001 * l.size) * length).abs());
+    let wide = receiver.simd_gt(all(0.0));
+    if (clear & !wide).all() {
+        return gap.simd_gt(all(0.0)).select(all(1.0), all(0.0));
+    }
+    let radius = all(l.size) * length / slant;
+    let blur = all(0.01679 * p) * smooth(10.0 * p, p, length);
+    let still = all((0.01022 * p) * (0.01022 * p));
+    let width = high(blur * blur + still + radius * radius + all(l.tolerance * l.tolerance) + receiver, all(0.0)).sqrt();
+    let s = high(all(-1.0), low(all(1.0), gap / width));
+    let u = s * s;
+    all(0.5) + s * (all(0.5) + (all(1.0) - u) * (all(0.13293457) + all(0.05236816) * u))
+}
+
+/// `clock` is this thread's ephemeris::tick, which begins with the light of the stars.
+pub fn shadow_page(to: u64, part: u32, page: u64, x: Simd<f32, 16>, y: Simd<f32, 16>, sine: Simd<f32, 16>, h: Simd<f32, 16>, elevation: f64, pitch: f32, motion: u64, piece: u32, receiver: Simd<f32, 16>, film: Simd<f32, 16>, clock: u64) {
+    let near = |half: u64, c: Cells, sine: F, h: F, receiver: F, film: F, l: &Light| {
+        let (mut open, mut back) = (all(1.0), all(0.0));
+        if part != BEAM { (open, back) = sky(page.wrapping_add(SKY), &c); }
+        st::<F>(to.wrapping_add(64u64 + half), open);
+        st::<F>(to.wrapping_add(128u64 + half), back);
+        st::<F>(to.wrapping_add(half), if part == ONLY_SKY { all(1.0) } else { beam(l, &c, sine, h, receiver, film, half) });
+    };
+    let emitter = ld::<u32>(page.wrapping_add(EMITTER));
+    let size = if emitter == 2u32 { 0.234 } else { ld::<f64>(clock.wrapping_add(MAIN_ANGLE + if emitter == 1u32 { 8u64 } else { 0u64 })) as f32 };
+    let nominal = (if ld::<u32>(page.wrapping_add(BODY)) == 0u32 { 0.0026f32 } else { 0.000728f32 }) * 0.71;
+    let bound = 0.154 * pitch;
+    let l = Light { page, motion, lift: (elevation - ld::<f64>(page.wrapping_add(ORIGIN))) as f32, pitch, size, tolerance: if bound < nominal { bound } else { nominal } };
+    near(0u64, cells(lo(x), lo(y)), lo(sine), lo(h), lo(receiver), lo(film), &l);
+    near(32u64, cells(hi(x), hi(y)), hi(sine), hi(h), hi(receiver), hi(film), &l);
+}

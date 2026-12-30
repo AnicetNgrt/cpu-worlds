@@ -1,0 +1,474 @@
+// The sand of a dune field under 16 points of a picture: peri::dunes::bedpacket::process of game/scene/render/fields.hpp.
+//
+// C++ reads the maps with permutes of 16 lanes. Here each half of 8 points is on its own. Each point has its own level of
+// detail and its own maps, as addresses that are worked out once and read for all three corners of a cell. So there is no
+// second way for points of different levels. The sums are those of C++ in the same order, and what C++ keeps in double precision
+// is so here too: the sand is the same to the last bit.
+use core::simd::prelude::*;
+use core::simd::{Simd, StdFloat};
+use px::*;
+
+type F = Simd<f32, 8>;
+type D = Simd<f64, 8>;
+type U = Simd<u32, 8>;
+type M = Mask<i32, 8>;
+
+const HASH_A: u32 = 0x7feb_352d;
+const HASH_B: u32 = 0x846c_a68b;
+const LAST: u32 = 8; // the coarsest map
+const COARSE: u32 = 3; // from this one on the maps are kept by the amount of sand
+const BANDS: f32 = 12.0;
+const SIZE: u32 = 1024;
+// Where things stand in dunes::Bed and dunes::Station
+const MEAN: u64 = 216;
+const FILL: u64 = 224;
+const SLICES: u64 = 736;
+const SLICE: u64 = 336;
+const SCALE: u64 = 56;
+const AREA: u64 = 24;
+const FRACTION: u64 = 5 * SCALE + 48;
+const BED: u64 = 5104;
+const FIRST_BED: u64 = 56;
+
+#[inline(always)]
+fn all(x: f32) -> F { F::splat(x) }
+#[inline(always)]
+fn ints(x: u32) -> U { U::splat(x) }
+#[inline(always)]
+fn low(a: F, b: F) -> F { a.simd_lt(b).select(a, b) }
+#[inline(always)]
+fn high(a: F, b: F) -> F { a.simd_gt(b).select(a, b) }
+#[inline(always)]
+fn sat(a: F) -> F { low(high(a, all(0.0)), all(1.0)) }
+#[inline(always)]
+fn mix(a: F, b: F, t: F) -> F { a + (b - a) * t }
+#[inline(always)]
+fn ease(x: F) -> F { x * x * (all(3.0) - all(2.0) * x) }
+#[inline(always)]
+fn whole(x: F) -> U { whole2i(x) }
+#[inline(always)]
+fn under(a: U, b: U) -> M { bc(bc::<_, Simd<i32, 8>>(a).simd_lt(bc::<_, Simd<i32, 8>>(b))) }
+
+#[inline(always)]
+fn hash(v: U) -> U {
+    let v = (v ^ (v >> ints(16))) * ints(HASH_A);
+    let v = (v ^ (v >> ints(15))) * ints(HASH_B);
+    v ^ (v >> ints(16))
+}
+#[inline(always)]
+fn hash1(v: u32) -> u32 {
+    let v = (v ^ (v >> 16u32)).wrapping_mul(HASH_A);
+    let v = (v ^ (v >> 15u32)).wrapping_mul(HASH_B);
+    v ^ (v >> 16u32)
+}
+/// A random number from -0.5 to 0.5
+#[inline(always)]
+fn noise(v: U) -> F { u2f(hash(v) >> ints(8)).mul_add(all(5.960464478e-8), all(-0.5)) }
+#[inline(always)]
+fn noise1(v: u32) -> f32 { ((hash1(v) >> 8u32) as i32 as f32) * 5.960464478e-8f32 - 0.5f32 }
+
+#[inline(always)]
+fn two(x: f64) -> D { D::splat(x) }
+/// The cell of each point, and its place in the cell
+#[inline(always)]
+fn cell(x: D) -> (U, F) {
+    let whole = x.floor();
+    let bits: Simd<u32, 16> = bc(whole + two(6755399441055744.0)); // the number stands in the low half then
+    (bits.swizzle([0, 2, 4, 6, 8, 10, 12, 14]), d2f(x - whole))
+}
+
+/// Four weights of a cubic and those of its slope
+#[inline(always)]
+fn weights<const SHADE: bool>(t: F, bent: F) -> ([F; 4], [F; 4]) {
+    let (s, sixth) = (all(1.0) - t, all(1.0 / 6.0));
+    let (a, b) = (s * s, t * t);
+    let w = [
+        s * a * sixth,
+        ((all(4.0) - all(6.0) * b) + all(3.0) * b * t) * sixth,
+        ((all(4.0) - all(6.0) * a) + all(3.0) * a * s) * sixth,
+        t * b * sixth,
+    ];
+    if !SHADE {
+        return (w, w);
+    }
+    let r = high(all(0.0), all(0.25) - (s - t).abs());
+    let k = bent * (low(a, b) - r * r);
+    let g = [
+        k - all(0.5) * a,
+        t * (all(1.5) * t - all(2.0)) - all(3.0) * k,
+        s * (all(2.0) - all(1.5) * s) + all(3.0) * k,
+        all(0.5) * b - k,
+    ];
+    (w, g)
+}
+#[inline(always)]
+fn sum(x: &[F; 4], w: &[F; 4]) -> F {
+    (x[0] * w[0] + x[2] * w[2]) + (x[1] * w[1] + x[3] * w[3])
+}
+
+/// What a level of detail reads: for each point its maps, and how they are laid out
+struct Level {
+    maps: [[u64; 8]; 4], // heights for the two nearest amounts of sand, then the covered shares
+    pitch: [u64; 8],
+    pitches: U,
+    inside: U, // width - 1
+    inv: F,
+    bent: F,
+    one: bool,    // all points read the same maps
+    slices: bool, // some point reads maps by the amount of sand
+    fine: M,      // points that do not
+    far: M,       // points beyond the coarsest map
+    t: F,
+    lift: F, // added to what was read
+    fly: D,  // inv for places
+    share: F,
+}
+
+struct Sand {
+    stock: F,
+    pixel: F,
+    levels: U,
+    cutoff: F,
+    bin: [u32; 8],
+    t: F,
+    extra: F,
+    buried: F,
+}
+
+#[inline(always)]
+fn at(bed: u64, bin: u32) -> u64 { bed.wrapping_add(SLICES).wrapping_add((bin as u64).wrapping_mul(SLICE)) }
+
+#[inline(always)]
+fn sand(bed: u64, stock: F, pixel: F) -> Sand {
+    let mean = ld::<f32>(bed.wrapping_add(MEAN));
+    let exponent: Simd<i32, 8> = bc::<_, Simd<i32, 8>>(pixel) >> Simd::splat(23);
+    let levels: U = bc((exponent - Simd::splat(127)).simd_max(Simd::splat(0)).simd_min(Simd::splat(LAST as i32 + 1)));
+    let part = sat(stock / all(mean));
+    let u = part.sqrt() * all(127.0);
+    let i = low(u.floor(), all(126.0));
+    let k: [u32; 8] = whole(i).to_array();
+    let fill = |n: usize| ld::<Simd<f32, 2>>(bed.wrapping_add(FILL).wrapping_add((k[n] & 127u32) as u64 * 4u64)).to_array();
+    let f = [fill(0), fill(1), fill(2), fill(3), fill(4), fill(5), fill(6), fill(7)];
+    let a: F = av([f[0][0], f[1][0], f[2][0], f[3][0], f[4][0], f[5][0], f[6][0], f[7][0]]);
+    let b: F = av([f[0][1], f[1][1], f[2][1], f[3][1], f[4][1], f[5][1], f[6][1], f[7][1]]);
+    let cutoff = stock.simd_lt(all(mean)).select(mix(a, b, u - i), all(mean) - stock);
+    let u = part * all(BANDS * BANDS);
+    let bin = low(u.sqrt().floor(), all(BANDS - 1.0));
+    let extra = high(all(0.0), stock - all(mean));
+    Sand {
+        stock,
+        pixel,
+        levels,
+        cutoff,
+        bin: whole(bin).to_array(),
+        t: sat((u - bin * bin) / (all(2.0) * bin + all(1.0))),
+        extra,
+        buried: sat(extra * all(4.0)),
+    }
+}
+
+#[inline(never)]
+fn level<const SHADE: bool>(bed: u64, s: &Sand, more: u32) -> Level {
+    let wanted = s.levels + ints(more);
+    let l = wanted.simd_min(ints(LAST));
+    let fine = under(l, ints(COARSE));
+    let far = under(ints(LAST), wanted);
+    let width = ints(SIZE) >> l;
+    let pitches = width + ints(3);
+    let (each, wide) = (l.to_array(), pitches.to_array());
+    let (mut maps, mut pitch) = ([[0u64; 8]; 4], [0u64; 8]);
+    let mut k = 0usize;
+    while k < 8 {
+        pitch[k] = wide[k] as u64 * 4u64;
+        if each[k] < COARSE {
+            let map = ld::<u64>(bed.wrapping_add(each[k] as u64 * 24u64));
+            maps[0][k] = map;
+            maps[1][k] = map;
+            maps[2][k] = map;
+            maps[3][k] = map;
+        } else {
+            let step = (each[k] - COARSE) as u64 * SCALE;
+            let (a, b) = (at(bed, s.bin[k]).wrapping_add(step), at(bed, s.bin[k] + 1u32).wrapping_add(step));
+            maps[0][k] = ld::<u64>(a);
+            maps[1][k] = ld::<u64>(b);
+            maps[2][k] = ld::<u64>(a.wrapping_add(AREA));
+            maps[3][k] = ld::<u64>(b.wrapping_add(AREA));
+        }
+        k += 1;
+    }
+    let mut share = all(0.0);
+    if SHADE && far.any() {
+        let part = |n: usize, m: u32| ld::<f32>(at(bed, s.bin[n] + m).wrapping_add(FRACTION));
+        let both = |m: u32| -> F { av([part(0, m), part(1, m), part(2, m), part(3, m), part(4, m), part(5, m), part(6, m), part(7, m)]) };
+        share = mix(both(0), both(1), s.t);
+    }
+    let inv: F = bc((ints(127) - l) << ints(23));
+    let bent = if SHADE {
+        let first: M = bc(l.simd_eq(ints(1)));
+        let middle: M = bc(fine & bc::<_, M>(l.simd_gt(ints(0))));
+        middle.select(first.select(ease(sat((s.pixel - all(1.25)) * all(2.0))), all(1.0)) * all(0.5), all(0.0))
+    } else {
+        all(0.0)
+    };
+    Level {
+        maps,
+        pitch,
+        pitches,
+        inside: width - ints(1),
+        inv,
+        fly: f2d(inv),
+        bent,
+        one: l.simd_eq(ints(each[0])).all() && (each[0] < COARSE || U::from_array(s.bin).simd_eq(ints(s.bin[0])).all()),
+        slices: !fine.all(),
+        fine,
+        far,
+        t: fine.select(all(0.0), s.t),
+        lift: fine.select(all(0.0) - s.cutoff, s.extra),
+        share,
+    }
+}
+
+/// The four rows of 4 numbers under two points, k and k + 4
+#[inline(always)]
+fn rows(map: &[u64; 8], index: &[u64; 8], pitch: &[u64; 8], k: usize) -> [F; 4] {
+    let (p, q) = (map[k].wrapping_add(index[k]), map[k + 4].wrapping_add(index[k + 4]));
+    let (n, m) = (pitch[k], pitch[k + 4]);
+    let row = |i: u64| -> F { bc([ld::<Simd<f32, 4>>(p.wrapping_add(n.wrapping_mul(i))), ld::<Simd<f32, 4>>(q.wrapping_add(m.wrapping_mul(i)))]) };
+    [row(0), row(1), row(2), row(3)]
+}
+macro_rules! lanes { ($w:expr, $k:literal) => { [$w[0].swizzle([$k, $k, $k, $k, $k + 4, $k + 4, $k + 4, $k + 4]), $w[1].swizzle([$k, $k, $k, $k, $k + 4, $k + 4, $k + 4, $k + 4]), $w[2].swizzle([$k, $k, $k, $k, $k + 4, $k + 4, $k + 4, $k + 4]), $w[3].swizzle([$k, $k, $k, $k, $k + 4, $k + 4, $k + 4, $k + 4])] }; }
+#[inline(always)]
+fn turned(x: [F; 4]) -> [F; 4] {
+    let (a, b) = (x[0].shuffle(x[1], [0, 8, 1, 9, 4, 12, 5, 13]), x[0].shuffle(x[1], [2, 10, 3, 11, 6, 14, 7, 15]));
+    let (c, d) = (x[2].shuffle(x[3], [0, 8, 1, 9, 4, 12, 5, 13]), x[2].shuffle(x[3], [2, 10, 3, 11, 6, 14, 7, 15]));
+    [a.shuffle(c, [0, 1, 8, 9, 4, 5, 12, 13]), a.shuffle(c, [2, 3, 10, 11, 6, 7, 14, 15]), b.shuffle(d, [0, 1, 8, 9, 4, 5, 12, 13]), b.shuffle(d, [2, 3, 10, 11, 6, 7, 14, 15])]
+}
+
+struct Kernel {
+    u: [F; 4],
+    v: [F; 4],
+    du: [F; 4],
+    dv: [F; 4],
+    index: [u64; 8],
+    one: bool, // all points stand in the same cell of the same map
+}
+
+/// Height, and with SLOPE its two slopes in cells
+#[inline(always)]
+fn tap<const SLOPE: bool>(map: &[u64; 8], l: &Level, k: &Kernel) -> (F, F, F) {
+    if k.one {
+        let (p, n) = (map[0].wrapping_add(k.index[0]), l.pitch[0]);
+        let texel = |i: u64, j: u64| all(ld::<f32>(p.wrapping_add(n.wrapping_mul(j)).wrapping_add(4u64 * i)));
+        let column = |i: u64| [texel(i, 0), texel(i, 1), texel(i, 2), texel(i, 3)];
+        let c = [column(0), column(1), column(2), column(3)];
+        let z = [sum(&c[0], &k.v), sum(&c[1], &k.v), sum(&c[2], &k.v), sum(&c[3], &k.v)];
+        if !SLOPE {
+            return (sum(&z, &k.u), all(0.0), all(0.0));
+        }
+        let g = [sum(&c[0], &k.dv), sum(&c[1], &k.dv), sum(&c[2], &k.dv), sum(&c[3], &k.dv)];
+        return (sum(&z, &k.u), sum(&z, &k.du), sum(&g, &k.u));
+    }
+    let a = rows(map, &k.index, &l.pitch, 0);
+    let b = rows(map, &k.index, &l.pitch, 1);
+    let c = rows(map, &k.index, &l.pitch, 2);
+    let d = rows(map, &k.index, &l.pitch, 3);
+    let z = turned([sum(&a, &lanes!(k.v, 0)), sum(&b, &lanes!(k.v, 1)), sum(&c, &lanes!(k.v, 2)), sum(&d, &lanes!(k.v, 3))]);
+    if !SLOPE {
+        return (sum(&z, &k.u), all(0.0), all(0.0));
+    }
+    let g = turned([sum(&a, &lanes!(k.dv, 0)), sum(&b, &lanes!(k.dv, 1)), sum(&c, &lanes!(k.dv, 2)), sum(&d, &lanes!(k.dv, 3))]);
+    (sum(&z, &k.u), sum(&z, &k.du), sum(&g, &k.u))
+}
+
+#[derive(Clone, Copy)]
+struct Value {
+    z: F,
+    dx: F,
+    dy: F,
+    cover: F,
+}
+
+#[inline(never)]
+fn exposure<const SHADE: bool>(s: &Sand, l: &Level, x: &D, y: &D) -> Value {
+    let ((i, u), (j, v)) = (cell(*x * l.fly - two(0.5)), cell(*y * l.fly - two(0.5)));
+    let (u, du) = weights::<SHADE>(u, l.bent);
+    let (v, dv) = weights::<SHADE>(v, l.bent);
+    let cells = (i & l.inside) + (j & l.inside) * l.pitches;
+    let c: [u32; 8] = (cells << ints(2)).to_array();
+    let index = [c[0] as u64, c[1] as u64, c[2] as u64, c[3] as u64, c[4] as u64, c[5] as u64, c[6] as u64, c[7] as u64];
+    let k = Kernel { u, v, du, dv, index, one: l.one && cells.simd_eq(ints(cells.to_array()[0])).all() };
+    let (mut z, mut dx, mut dy) = tap::<SHADE>(&l.maps[0], l, &k);
+    z = z + l.lift;
+    if SHADE {
+        dx = dx * l.inv;
+        dy = dy * l.inv;
+    }
+    let mut cover = all(0.0);
+    if l.slices {
+        let more = tap::<SHADE>(&l.maps[1], l, &k);
+        z = mix(z, more.0 + l.lift, l.t);
+        if SHADE {
+            dx = mix(dx, more.1 * l.inv, l.t);
+            dy = mix(dy, more.2 * l.inv, l.t);
+            cover = mix(tap::<false>(&l.maps[2], l, &k).0, tap::<false>(&l.maps[3], l, &k).0, l.t);
+        }
+    }
+    let seen = z.simd_gt(all(0.0)) | !l.fine;
+    z = seen.select(z, all(0.0));
+    if SHADE {
+        dx = seen.select(dx, all(0.0));
+        dy = seen.select(dy, all(0.0));
+        cover = l.far.select(l.share, cover);
+        cover = l.fine.select(sat(z * all(4.0)), cover + (all(1.0) - cover) * s.buried);
+        dx = l.far.select(all(0.0), dx);
+        dy = l.far.select(all(0.0), dy);
+    }
+    Value { z: l.far.select(s.stock, z), dx, dy, cover }
+}
+
+/// The bent paths of the dunes: each of four waves of random shifts moves the points along its crests
+struct Path {
+    x: D,
+    y: D,
+    turn: [F; 4],
+}
+#[inline(always)]
+fn push<const SHADE: bool>(p: &mut Path, a: f32, b: f32, length: f32, change: f32, key: u32) {
+    let (cells, t) = cell((p.x * two(a as f64) + p.y * two(b as f64)) / two(length as f64));
+    let s = all(1.0) - t;
+    let c = cells.to_array()[0];
+    let [e, f, g, h] = if cells.simd_eq(ints(c)).all() {
+        [all(noise1(c.wrapping_sub(1u32) ^ key)), all(noise1(c ^ key)), all(noise1(c.wrapping_add(1u32) ^ key)), all(noise1(c.wrapping_add(2u32) ^ key))]
+    } else {
+        [noise((cells - ints(1)) ^ ints(key)), noise(cells ^ ints(key)), noise((cells + ints(1)) ^ ints(key)), noise((cells + ints(2)) ^ ints(key))]
+    };
+    let (ss, tt) = (s * s, t * t);
+    let q = ss * s * e + (all(4.0) + tt * (all(3.0) * t - all(6.0))) * f + (all(4.0) + ss * (all(3.0) * s - all(6.0))) * g + tt * t * h;
+    let slide = f2d(q * all(length * change * (1.0f32 / 6.0f32)));
+    p.x = p.x + slide * two(b as f64);
+    p.y = p.y - slide * two(a as f64);
+    if SHADE {
+        let rate = (ss * (f - e) + tt * (h - g) + (all(1.0) + all(2.0) * t * s) * (g - f)) * all(0.5f32 * change);
+        let [xx, xy, yx, yy] = p.turn;
+        let (dx, dy) = (rate * (all(a) * xx + all(b) * yx), rate * (all(a) * xy + all(b) * yy));
+        p.turn = [xx + all(b) * dx, xy + all(b) * dy, yx - all(a) * dx, yy - all(a) * dy];
+    }
+}
+
+/// 8 of the 16 points
+#[inline(always)]
+fn half<const SHADE: bool>(site: u64, points: u64, stock: F, pixel: F, first_bed: u64) -> Value {
+    let bed = first_bed.wrapping_add((ld::<u32>(site.wrapping_add(132u64)) as u64).wrapping_mul(BED));
+    let s = sand(bed, stock, pixel);
+    let here = pixel.simd_lt(all(512.0));
+    let none = Value { z: stock, dx: all(0.0), dy: all(0.0), cover: all(0.0) };
+    if !SHADE && !here.any() {
+        return none;
+    }
+    let l = level::<SHADE>(bed, &s, 0);
+    if !here.any() {
+        return Value { cover: l.share + (all(1.0) - l.share) * s.buried, ..none };
+    }
+    let more = pixel.simd_gt(all(1.0)).any();
+    let next = level::<SHADE>(bed, &s, if more { 1u32 } else { 0u32 });
+    let inv = ld::<f32>(site.wrapping_add(116u64));
+    let often = two(10000000.0f64 * inv as f64);
+    let along = |axis: u64, shift: u64| {
+        let part = |i: u64| ld::<D>(points.wrapping_add(128u64 * i)) * two(ld::<f64>(site.wrapping_add(axis + 8u64 * i)));
+        (part(0) + part(1) + part(2)) * often + two(ld::<f32>(site.wrapping_add(shift)) as f64)
+    };
+    let mut p = Path { x: along(48, 120), y: along(72, 124), turn: [all(1.0), all(0.0), all(0.0), all(1.0)] };
+    let turn = 0.86f32 + 0.30f32 * (1.0f32 - ld::<f32>(site.wrapping_add(108u64)));
+    let key = ld::<u32>(site.wrapping_add(128u64));
+    push::<SHADE>(&mut p, 0.24253563, 0.9701425, 1579.0, 0.43f32 * turn, key);
+    push::<SHADE>(&mut p, 0.9510565, -0.309017, 1073.0, 0.36f32 * turn, key.wrapping_add(45545u32));
+    push::<SHADE>(&mut p, 0.66143783, 0.75, 437.0, 0.20f32 * turn, key.wrapping_add(98329u32));
+    push::<SHADE>(&mut p, -0.4472136, 0.8944272, 179.0, 0.14f32 * turn, key.wrapping_add(15517u32));
+
+    // Three patches of the sand map around each point, each shifted by chance, blend into one another
+    const INV: f32 = 0.001548;
+    const A: f32 = 0.57735026919;
+    let (i, u) = cell((p.x - p.y * two(A as f64)) * two(INV as f64));
+    let (j, v) = cell((p.y * two(2.0f64 * A as f64)) * two(INV as f64));
+    let flip = (u + v).simd_gt(all(1.0));
+    let one = flip.select(ints(1), ints(0));
+    let (i, j) = (i + one, j + one);
+    let sign = flip.select(all(-1.0), all(1.0));
+    let step = flip.select(ints(0xffff_ffff), ints(1));
+    let (u, v) = (flip.select(all(1.0) - u, u), flip.select(all(1.0) - v, v));
+    let (px, py) = (u + all(0.5) * v, all(0.866025403784) * v);
+    let blend = if more { ease(sat(pixel * l.inv - all(1.0))) } else { all(0.0) };
+    let sharp: M = bc(bc::<_, M>(l.fine) & bc::<_, M>(s.levels.simd_gt(ints(0))));
+    let sloped = sharp.select(blend * (all(1.0) - all(2.0) * blend * (all(1.0) - blend)), blend);
+    let mut out = Value { z: all(0.0), dx: all(0.0), dy: all(0.0), cover: all(0.0) };
+    let (mut norm, mut gx, mut gy) = (all(0.0), all(0.0), all(0.0));
+    let mut k = 0u32;
+    while k < 3u32 {
+        let hx = px - all(if k == 1u32 { 1.0f32 } else if k == 2u32 { 0.5f32 } else { 0.0f32 });
+        let hy = py - all(if k == 2u32 { 0.866025403784f32 } else { 0.0f32 });
+        let f = high(all(0.75) - hx * hx - hy * hy, all(0.0));
+        if f.simd_gt(all(0.0)).any() {
+            let area = f * f * f;
+            let a = if k == 1u32 { i + step } else { i };
+            let b = if k == 2u32 { j + step } else { j };
+            let h = hash(ints(key) ^ (a * ints(0x85eb_ca77)) ^ (b * ints(0xc2b2_ae3d)));
+            let (sx, sy) = (p.x + f2d(small(h & ints(65535)) * all(1.0 / 64.0)), p.y + f2d(small(h >> ints(16)) * all(1.0 / 64.0)));
+            let mut r = exposure::<SHADE>(&s, &l, &sx, &sy);
+            if more {
+                let q = exposure::<SHADE>(&s, &next, &sx, &sy);
+                r.z = mix(r.z, q.z, blend);
+                if SHADE {
+                    r.dx = mix(r.dx, q.dx, sloped);
+                    r.dy = mix(r.dy, q.dy, sloped);
+                    r.cover = mix(r.cover, q.cover, blend);
+                }
+            }
+            out.z = out.z + r.z * area;
+            norm = norm + area;
+            if SHADE {
+                let d = all(-6.0f32 * INV) * sign * f * f;
+                let (ex, ey) = (hx * d, hy * d);
+                out.dx = out.dx + (r.dx * area + ex * r.z);
+                out.dy = out.dy + (r.dy * area + ey * r.z);
+                gx = gx + ex;
+                gy = gy + ey;
+                out.cover = out.cover + r.cover * area;
+            }
+        }
+        k += 1u32;
+    }
+    let part = all(1.0) / norm;
+    out.z = here.select(out.z * part, stock);
+    if SHADE {
+        let (dx, dy) = ((out.dx - out.z * gx) * part, (out.dy - out.z * gy) * part);
+        let scale = all((ld::<f32>(site.wrapping_add(112u64)) * 0.865f32) * inv);
+        out.dx = here.select(scale * (p.turn[0] * dx + p.turn[2] * dy), all(0.0));
+        out.dy = here.select(scale * (p.turn[1] * dx + p.turn[3] * dy), all(0.0));
+        out.cover = here.select(out.cover * part, l.share + (all(1.0) - l.share) * s.buried);
+    }
+    out
+}
+/// Whole numbers under 2^23
+#[inline(always)]
+fn small(x: U) -> F { bc::<_, F>(x | ints(0x4B00_0000)) - all(8388608.0) }
+
+pub fn dunes_process_shade(to: u64, site: u64, points: u64, stock: Simd<f32, 16>, pixel: Simd<f32, 16>, active: u64) {
+    let (stock, pixel): ([F; 2], [F; 2]) = (bc(stock), bc(pixel));
+    let mut h = 0usize;
+    while h < 2 {
+        let v = half::<true>(site, points.wrapping_add(64u64 * h as u64), stock[h], pixel[h], active.wrapping_add(FIRST_BED));
+        let to = to.wrapping_add(32u64 * h as u64);
+        st(to, v.z);
+        st(to.wrapping_add(64u64), v.dx);
+        st(to.wrapping_add(128u64), v.dy);
+        st(to.wrapping_add(192u64), v.cover);
+        h += 1;
+    }
+}
+pub fn dunes_process_height(site: u64, points: u64, stock: Simd<f32, 16>, pixel: Simd<f32, 16>, active: u64) -> Simd<f32, 16> {
+    let (stock, pixel): ([F; 2], [F; 2]) = (bc(stock), bc(pixel));
+    let first = active.wrapping_add(FIRST_BED);
+    let a = half::<false>(site, points, stock[0], pixel[0], first).z;
+    let b = half::<false>(site, points.wrapping_add(64u64), stock[1], pixel[1], first).z;
+    bc([a, b])
+}

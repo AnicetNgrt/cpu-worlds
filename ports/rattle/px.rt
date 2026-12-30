@@ -184,14 +184,16 @@ pub fn scatter<T: Lanes<N>, const N: usize>(at: Simd<u64, N>, on: u64, v: Simd<T
 }
 #[inline(always)]
 pub fn loadm<T: Lanes<N>, const N: usize>(p: u64, on: u64, or: Simd<T, N>) -> Simd<T, N> where LaneCount<N>: SupportedLaneCount {
-    let mut to = or.to_array();
+    if on == u64::MAX >> (64usize - N) { return ld(p); }
+    let (mut to, other) = (or.to_array(), &or as *const Simd<T, N> as usize as u64);
     let size = core::mem::size_of::<T>() as u64;
     let mut k = 0usize;
-    while k < N { if (on >> k) & 1u64 != 0u64 { to[k] = ld::<T>(p.wrapping_add(k as u64 * size)); } k += 1; }
+    while k < N { to[k] = ld::<T>((if (on >> k) & 1u64 != 0u64 { p } else { other }).wrapping_add(k as u64 * size)); k += 1; }
     Simd::from_array(to)
 }
 #[inline(always)]
 pub fn storem<T: Lanes<N>, const N: usize>(p: u64, on: u64, v: Simd<T, N>) where LaneCount<N>: SupportedLaneCount {
+    if on == u64::MAX >> (64usize - N) { st(p, v); return; }
     let from = v.to_array();
     let size = core::mem::size_of::<T>() as u64;
     let mut k = 0usize;
@@ -247,6 +249,88 @@ pub fn storec<T: Lanes<N>, const N: usize>(p: u64, on: u64, v: Simd<T, N>) where
     let size = core::mem::size_of::<T>() as u64;
     let (mut k, mut j) = (0usize, 0u64);
     while k < N { if (on >> k) & 1u64 != 0u64 { st::<T>(p.wrapping_add(j * size), from[k]); j += 1; } k += 1; }
+}
+// The same for 16 lanes of 32 bits without a branch for each lane: bytes move within each 4 lanes, and 4 lanes go to where they begin.
+const fn four(apart: bool) -> [[u8; 16]; 16] {
+    let mut t = [[128u8; 16]; 16];
+    let mut on = 0usize;
+    while on < 16usize {
+        let (mut k, mut j) = (0usize, 0usize);
+        while k < 4usize {
+            if (on >> k) & 1usize != 0usize {
+                let (to, from) = if apart { (k, j) } else { (j, k) };
+                let mut b = 0usize;
+                while b < 4usize { t[on][4usize * to + b] = (4usize * from + b) as u8; b += 1usize; }
+                j += 1usize;
+            }
+            k += 1usize;
+        }
+        on += 1usize;
+    }
+    t
+}
+static TOGETHER: [[u8; 16]; 16] = four(false);
+static APART: [[u8; 16]; 16] = four(true);
+#[inline(always)]
+fn moved(v: Simd<u8, 16>, table: &[[u8; 16]; 16], on: u64) -> Simd<u8, 16> { v.swizzle_dyn(ld::<Simd<u8, 16>>(&table[(on & 15u64) as usize] as *const [u8; 16] as usize as u64)) }
+#[inline(always)]
+fn before(on: u64, k: u64) -> u64 { 4u64 * (on & ((1u64 << k) - 1u64)).count_ones() as u64 }
+#[inline(always)]
+fn lanes_on(on: u64) -> Mask<i32, 16> {
+    let bit = av::<u32, 8>([1u32, 2u32, 4u32, 8u32, 16u32, 32u32, 64u32, 128u32]);
+    let half = |on: u64| bc::<Mask<i32, 8>, Simd<u32, 8>>((sp::<u32, 8>(on as u32) & bit).simd_eq(bit));
+    bc::<Simd<u32, 16>, Mask<i32, 16>>(cat(half(on), half(on >> 8u32)))
+}
+/// `n` numbers of 32 bits, at most 16, and not a byte beyond them.
+#[inline(always)]
+fn copy_some(to: u64, from: u64, n: u64) {
+    let end = 4u64 * n;
+    if n >= 8u64 { let (a, b) = (ld::<Simd<u32, 8>>(from), ld::<Simd<u32, 8>>(from + end - 32u64)); st(to, a); st(to + end - 32u64, b); }
+    else if n >= 4u64 { let (a, b) = (ld::<Simd<u32, 4>>(from), ld::<Simd<u32, 4>>(from + end - 16u64)); st(to, a); st(to + end - 16u64, b); }
+    else if n >= 2u64 { let (a, b) = (ld::<u64>(from), ld::<u64>(from + end - 8u64)); st(to, a); st(to + end - 8u64, b); }
+    else if n == 1u64 { st(to, ld::<u32>(from)); }
+}
+#[inline(always)]
+fn together(v: [u64; 8], on: u64, room: u64) {
+    let from = &v as *const [u64; 8] as usize as u64;
+    st(room, moved(ld(from), &TOGETHER, on));
+    st(room + before(on, 4u64), moved(ld(from + 16u64), &TOGETHER, on >> 4u32));
+    st(room + before(on, 8u64), moved(ld(from + 32u64), &TOGETHER, on >> 8u32));
+    st(room + before(on, 12u64), moved(ld(from + 48u64), &TOGETHER, on >> 12u32));
+}
+#[inline(always)]
+fn apart(from: u64, on: u64, or: Simd<u32, 16>) -> Simd<u32, 16> {
+    let a = moved(ld(from), &APART, on);
+    let b = moved(ld(from + before(on, 4u64)), &APART, on >> 4u32);
+    let c = moved(ld(from + before(on, 8u64)), &APART, on >> 8u32);
+    let d = moved(ld(from + before(on, 12u64)), &APART, on >> 12u32);
+    lanes_on(on).select(bc::<[Simd<u8, 16>; 4], Simd<u32, 16>>([a, b, c, d]), or)
+}
+#[inline(always)]
+pub fn compress16(v: Simd<u32, 16>, on: u64, or: Simd<u32, 16>) -> Simd<u32, 16> {
+    let mut room = [0u32; 20];
+    together(bc(v), on, &raw mut room as usize as u64);
+    lanes_on((1u64 << (on & 65535u64).count_ones()) - 1u64).select(ld(&raw const room as usize as u64), or)
+}
+#[inline(always)]
+pub fn storec16(p: u64, on: u64, v: Simd<u32, 16>) {
+    let mut room = [0u32; 20];
+    together(bc(v), on, &raw mut room as usize as u64);
+    copy_some(p, &raw const room as usize as u64, (on & 65535u64).count_ones() as u64);
+}
+#[inline(always)]
+pub fn expand16(v: Simd<u32, 16>, on: u64, or: Simd<u32, 16>) -> Simd<u32, 16> {
+    let mut room = [0u32; 20];
+    st(&raw mut room as usize as u64, v);
+    apart(&raw const room as usize as u64, on, or)
+}
+#[inline(always)]
+pub fn loadx16(p: u64, on: u64, or: Simd<u32, 16>) -> Simd<u32, 16> {
+    if on & 65535u64 == 0u64 { return or; }
+    if p & 4095u64 <= 4096u64 - 64u64 { return apart(p, on, or); } // the first one is there, so its whole page is
+    let mut room = [0u32; 20];
+    copy_some(&raw mut room as usize as u64, p, (on & 65535u64).count_ones() as u64);
+    apart(&raw const room as usize as u64, on, or)
 }
 // Bytes picked within each 16 for itself, 0 where the index has its highest bit.
 #[inline(always)]

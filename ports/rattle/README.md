@@ -16,7 +16,9 @@ The part of the game that is written in Rattle, `game/core`, is used as it is, n
 
 **State:** all units and towns run in Rattle. `build.sh` takes about 20 minutes on 16 cores and 9 GB of memory. The flight arrival-aqueduct has all 30 pictures equal to C++ in every pixel when only its own town is ready. With the town `gorge` three are wrong, in Odin the same pixels with the same values, so the fault lies in the shared translation. On that flight 93.5% of the processor's time is Rattle code, see `share.py`, and 1.1% C++ code of the program. The rest is C++ that sets up threads, files and the encoder, the bridge's own functions, the C library and the kernel.
 
-Parts written by hand belong in `by-hand/`, see [SPEED.md](../SPEED.md). `write.py` puts a call of them in place of the translated function. There is none yet.
+Parts written by hand are in `by-hand/`, see [SPEED.md](../SPEED.md): the sand of dune fields, the pages of shadows and the craters. `write.py` puts a call of them in place of the translated function. Each does the sums of C++ in the same order, and a `mul_add` only where C++ has one. The first versions did not, were hardly faster, and put pictures over the limits.
+
+Tried and left out, because the time did not fall: loops written out by clang, more inlining by clang, joining products and sums in the whole program, constants read from memory at each use, another order of lines inside a block, and the crests of ridges by hand.
 
 ## Limits and traps
 

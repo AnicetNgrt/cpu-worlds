@@ -1,0 +1,9 @@
+//! Parts of the renderer that are written by hand. parts.tsv says which C++ function each one stands for, see ../../SPEED.md.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+mod craters;
+mod dunes;
+mod shadow;
+pub use craters::craters_evaluate;
+pub use dunes::{dunes_process_height, dunes_process_shade};
+pub use shadow::shadow_page;
