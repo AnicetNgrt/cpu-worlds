@@ -4,6 +4,13 @@
 #include "clouds.hpp"
 #include "planets.hpp"
 namespace cw {
+// Open sea as a sum of waves with random directions, from 200 m to 5 cm long. Each wave belongs to a field of the planet and fades out at its border.
+struct Waves {
+  static constexpr int COUNT = 80;
+  struct Wave { float k, share, turn; F3 way; float phase, strength, east, north; } wave[COUNT]; F3 east, north;  // 1/m; its share of ln k; direction; now at the camera; 0..1
+  void open(int planet);
+  void begin(const AirState& s);
+};
 struct Spot { V16 up; F16 h, r, sun; };  // local up, height above the planet's radius, distance from its centre, sine of the sun's height
 struct AirState {
   int planet = 0; Gas gas{}; float R = 1, span = 1;  // span: height covered by the tables
@@ -13,7 +20,7 @@ struct AirState {
   Rows view;     // side, height around the horizon, distance: air seen from the camera
   Camera camera; F3 up, sun, side; float h = 0, r = 1, sun_up = 0, horizon = 0, highest = 1, pixel = 0, hour = 12;
 
-  Clouds clouds;
+  Clouds clouds; Waves waves;
 
   V16 ray(F16 px, F16 py) const {  // unit direction through these pixel coordinates
     F16 a = (px - WIDTH / 2.f) * pixel, b = (F16(HEIGHT / 2.f) - py) * pixel; const V3 &e = camera.right, &u = camera.up, &k = camera.back;

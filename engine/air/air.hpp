@@ -9,6 +9,8 @@
 namespace cw {
 struct Rgb16 { F16 r, g, b; };
 struct AirState;
+// Water as someone else's waves describe it, for example planets/materials/water.hpp.
+struct Water16 { F16 nx, ny, nz; F16 spread, foam, depth; Rgb16 absorb, scatter; };  // normal; mean squared slope of waves smaller than the pixel; share under foam; metres; per metre
 struct Air {
   std::shared_ptr<AirState> state;
   void open(int planet, Pool& pool);            // tables that depend on the planet only
@@ -25,7 +27,8 @@ struct Air {
   // Puts air and clouds between the camera and a surface: seen = seen * through + added.
   void between(F16 x, F16 y, F16 z, F16 px, F16 py, Rgb16& seen) const;
   // Colour of open water. Surface point, water depth below it and wind in m/s; the ground seen through it when shallow (cd/m2 as if dry),
-  // sun_shadow 0..1, other light in lux from lamps. `width` is the size of a pixel on the surface: waves smaller than that become roughness.
+  // sun_shadow 0..1, other light in lux from lamps. `width` is the size of a pixel at that distance, across the view: waves smaller than that become roughness.
   Rgb16 water(F16 x, F16 y, F16 z, F16 depth, F16 wind_y, F16 wind_z, F16 width, Rgb16 ground, F16 sun_shadow, Rgb16 lamps) const;
+  Rgb16 water(F16 x, F16 y, F16 z, const Water16& surface, Rgb16 ground, F16 sun_shadow, Rgb16 lamps) const;  // the same light on given waves
 };
 }  // namespace cw
