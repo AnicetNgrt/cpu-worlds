@@ -14,7 +14,6 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | Mars height map, MGS MOLA, 463 m | [USGS Astrogeology](https://astrogeology.usgs.gov/search/map/mars_mgs_mola_dem_463m) | Public domain | `planets/check`, downloaded on VMs, not in Git |
 | swissALTI3D, ground at 2 m | [swisstopo](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) | Open data, name the source: "© swisstopo" | Snow check; not in the repository |
 | Sentinel-2 pictures | [AWS open data](https://registry.opendata.aws/sentinel-2-l2a-cogs/) | Free, name the source: "Contains modified Copernicus Sentinel data" | Snow check; not in the repository |
-| Manifold 3.2.1 | https://github.com/elalish/manifold | Apache-2.0 | `platform/cities/mesh.cpp`, only on the VM that exports cities. Not copied here |
 | Scanned grounds to compare our pictures with. Not in the repository | [Poly Haven](https://polyhaven.com/license) | CC0 | Pictures of `planets/materials` |
 | How rough broken surfaces are at each size, one number | Bouchaud 1997, Journal of Physics: Condensed Matter 9 | Published fact | `planets/materials/shapes.hpp` |
 | How steep the dust of the Moon is at millimetres to centimetres, one number | Helfenstein and Shepard 1999, Icarus 141 | Published fact | `planets/materials/material.hpp` |

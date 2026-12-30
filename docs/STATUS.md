@@ -21,11 +21,11 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Platform
 
-**For players:** the user's link still shows the previous game. The new game with the real engine is on a private preview link, and every landing goes there by itself.
-**To beat, previous game, 16:05 UTC:** 1.4 pictures per second in the middle of ten places, longest gap 5.5 s.
-**Deployment:** 84 s from landing to visible for the newest release, 20 to 48 s for smaller ones. Failed releases went back by themselves.
-**Space to ground on Pelagos**, simple grey method, one flight each: 3.1 to 4.1 pictures per second without workers, 10.5 with one, 15.2 with two, 19.6 with three. Near the ground 0.4, 1.0, 2.0 and 2.6: there one picture costs 20 to 34 CPU-seconds, the contract allows 2.
-**Video:** one stream, every picture shown (12,552 of 12,552 over ten flights with the stand-in engine), longest gap 297 ms. Not tried on a real iPhone.
-**Wrong now:** near the ground the camera can be under the terrain. With more players than VMs, the extra players get no picture.
-**Cities:** the first block of Garden town is exported with bricks, paving, lamps and shops behind glass, and looks close to the previous game by day and night. Not in the game yet.
-**Next:** ten landings in a row that players do not notice, all of Garden town and Gorge city, the flights again with triangles.
+**One game:** the old, live game is edited in place. Its complete source (0.76.202) is in [`game/`](../game/README.md): page, gateway, worker, renderer, core, 42 places, simulation, settings.
+**Proof so far:** `game/build.py` builds the whole program. Scene, core, ring and traffic are byte for byte the live ones, and so are the two places tried with their original texts. The other places differ by the folder names we took out. Bow city lost its recorded profile and is built plainly. Twenty views against the live link are next.
+**Live on the user's link, 30 December 18:29 CET:** the line at the bottom says how to go up and down. It took 15 s from landing to link, and 3 s to go back. Only the page goes live by itself so far, the gateway and renderer do not.
+**To beat, live game, 17:05 UTC:** 0.25 to 1.9 pictures per second at the first five places, longest gap 8.1 s. One of the later flights failed.
+**Build times:** a place 2 minutes, the scene 7.5 minutes in one file, the link 4 s. The scene breaks the 5 minute goal until it is split.
+**Benchmark:** at today's speed all flights in C++, Odin, FTLC and Blood would take about 28 hours on 400 VMs. Rattle has never finished one. So 30 of 720 pictures per flight get timed first, starting with C++.
+**Wrong now:** 47 VMs are connected, the goal is 20. The certificates of the drawing VMs end on 3 January, new ones are planned before that.
+**Next:** a second gateway beside the live one, so that renderer changes go live by themselves; one video stream instead of 12 strips; movement test over all places.
