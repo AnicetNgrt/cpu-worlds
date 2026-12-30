@@ -716,6 +716,7 @@ inline void illuminate(const Origin& o,V p,V normal,V d,F h,F pitch,F sand,V sun
 #include "biome-suitability.hpp"
 #include "volcano.hpp"
 #include "erosion.hpp"
+#include "land-detail.hpp"
 #include "ground-relief.hpp"
 #include "rock-steps.hpp"
 #include "craters.hpp"
@@ -1288,7 +1289,7 @@ struct Frame {
     fan::Coordinates eroded{};
     dunes::Origin desert{};
     float desertRise=0.f;
-    ranges::Origin solved{};valleys::Origin valley{};landsheet::Eye landSheet{};
+    ranges::Origin solved{};valleys::Origin valley{};landsheet::Eye landSheet{};float sheetShift=0.f;
     erosion::Origin gullies{};rocksteps::Origin steps{};relief::Origin reliefOrigin{};Vec reliefTilt{};
     float pits=0.f;
     double erosionDry=0.;
@@ -1529,7 +1530,7 @@ struct Frame {
         double sea=std::max(100.,planets[id][2]);
         solvedRise=0.f;fineOwn=fineOwn8=fineOwn9=0.f;if(id==0){fineOwn8=float(layers[8].origin*height[8]);for(int k=9;k<=12;k++)fineOwn9+=float(layers[k].origin*height[k]);fineOwn=float(fineOwn8*crust.amplitude)+fineOwn9;}
         const double range=ranges::enabled()?solved.init(id,x*scale,y*scale,z*scale,!rooting):0.;
-        if(id==0){valley.init(x*scale,y*scale,z*scale);landSheet.init(x*scale,y*scale,z*scale);}
+        if(id==0){valley.init(x*scale,y*scale,z*scale);landSheet.init(x*scale,y*scale,z*scale);landsheet::settle(landSheet,up);}
         capHeight=0;
         if((id==2||id==3)&&paleo::archive(id)){
             double bench=cuesta::anchor(id,x*scale,y*scale,z*scale,foldDepth,olderUnit,youngUnit);
@@ -1818,11 +1819,21 @@ struct Frame {
             }
             surface=std::min(17800.,surface+double(desertRise));
         }
+        // Where the land is known (land-sheet.hpp) its ground takes the place of everything above. The older rules keep their own datum: sheetShift leads from it to the new one.
+        const double former=surface;sheetShift=0.f;
+        if(id==0&&landSheet.inside>0.){
+            const double w=landSheet.inside,keep=1.-w,now=7790.+landSheet.ground();
+            const double floor=(surface+bedOffset)*keep+now*w,stage=w>.5?(landSheet.water>0.f?now+landSheet.water:sea):7790.+double(lakeStage)*keep;
+            surface=std::clamp(std::max(floor,stage),sea,17800.);bedOffset=float(std::min(0.,floor-surface));sheetShift=float(former-surface);
+            riverWet*=float(keep);riverCover*=float(keep);riverDepth*=float(keep);riverRise*=float(keep);plunge*=float(keep);riverJet*=float(keep);desertRise*=float(keep);
+            lakeStage=landSheet.water>0.f&&w>.5?float(surface-7790.):lakeStage*float(keep);
+            if(keep<=0.){riverMargin=riverEdge=1.e6f;riverSlope=riverCourse={};trunkImmersion=0.f;}
+        }
         scalarHeight=surface*1.e-6;
         if(id==4){const double q=(radius+surface)/len;iceSpot[0]=x*q;iceSpot[1]=y*q;iceSpot[2]=z*q;iceSpot[3]=surface;}
         level=float(surface);
         headroom=float(surface-8047.);
-        deep=float(ground-surface);raw=isled?float(built-surface):deep;      // everything that asks for the depth under the camera means the island
+        deep=float(ground-former);raw=float((isled?built:ground)*(1.-landSheet.inside)+(7790.+landSheet.ground())*landSheet.inside-surface);      // everything that asks for the depth under the camera means the island
         low=float(sea-surface);high=float(17800.-surface);
         lowResidual=id?0.f:float((sea-surface)-double(low));
         if(id==0&&jointbed::enabled){
@@ -2392,9 +2403,23 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
         V none;F fresh;const F z=frame.land.height<false>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,none,fresh);
         return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
     }
+    landsheet::Here known;F knownGround(0.f),knownLake(0.f),knownRough(0.f);V knownSlope(0.f);
+    if constexpr(fixedId==0)if(landsheet::on()){
+        known=frame.landSheet.at(p,footprint);
+        if(any(known.inside>0.f)){
+            knownGround=known.template height<true>(knownSlope);knownLake=known.lakes();
+            const auto fine=landsheet::detail<shading>(known,frame.landSheet,p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,knownSlope,knownGround+float(frame.landSheet.own)-knownLake);
+            knownGround=knownGround+(fine.height-frame.landSheet.fine)+frame.landSheet.low(frame.level);knownSlope=knownSlope+fine.slope;knownRough=fine.rough;
+            if(all(known.inside>.9999f)){       // none of the older bands
+                const Bed at{knownGround,lo(hi(knownGround,frame.low+hi(knownLake,0.f)),frame.high),knownLake};
+                if constexpr(!shading)return at;
+                else{Surface out=at;out.normal=out.bedGradient=out.rangeGradient=out.divideGradient=knownSlope;out.margin=1.e6f;out.slopeVariance=knownRough;return out;}
+            }
+        }
+    }
     F pitch=projectedPitch(frame,p,distance,footprint);
     const Frame::PressureOrigin datum=(id==0&&jointbed::enabled)?frame.parentBed:
-        Frame::PressureOrigin{frame.deep,frame.low,frame.lowResidual,frame.headroom,0.f};
+        Frame::PressureOrigin{frame.deep,frame.low-frame.sheetShift,frame.lowResidual,frame.headroom,0.f};
     F layer=datum.raw,banks=0,unresolvedRidge=0;
     F mellow=0,loose=0,dry=1.f,ripple=0,hollow=0;
     F chipRelief=0,oldClast=0,buriedGrain=0;
@@ -3375,7 +3400,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
         V tilt(0);F sand=0,dried=0;
         const F bare=layer-frame.desert.rise;
         F resolved=0;const F worked=frame.solved.count?hi(riverCover,frame.solved.inside(p,true)):riverCover;
-        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low+ground.pool.head,F(-1.e6f)),margin,worked,g,desertPan,dried,desertRock,&resolved);
+        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low-frame.sheetShift+ground.pool.head,F(-1.e6f)),margin,worked,g,desertPan,dried,desertRock,&resolved);
         // A pair at elevations +/-a shares 2H of mobile sand. Each
         // contact gets H - clamp(a,-H,H). Deep sand conceals the local
         // clast relief and its gradient, leaving broader land intact.
@@ -3519,6 +3544,22 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
             missing.height=missing.height*rest;missing.slope=missing.slope*rest+.004f*sand;missing.vein=missing.vein*rest;missing.pigment=missing.pigment*rest;
             grain=grain*rest;fine=fine*rest;sediment=sediment*rest;crust=crust*rest;ridges=ridges*rest;vein=vein*rest;dune=dune*rest;rock=rock*rest;missing.rock=missing.rock*rest;
             joints.h=joints.h*rest;joints.amount=joints.amount*rest;joints.chip=joints.chip*rest;joints.gradient=joints.gradient*rest;
+        }
+    }
+    if constexpr(fixedId==0){
+        layer=layer+frame.sheetShift;
+        if(any(known.inside>0.f)){
+            const F w=known.inside,rest=1.f-w;layer=layer*rest+knownGround*w;ground.pool.head=sel(w>.5f,knownLake,ground.pool.head*rest);
+            submerged=submerged*rest;
+            if constexpr(shading){
+                g=mix(g,knownSlope,w);bedGradient=mix(bedGradient,knownSlope,w);rangeGradient=mix(rangeGradient,knownSlope,w);divideGradient=mix(divideGradient,knownSlope,w);
+                missing.height=missing.height*rest;missing.slope=missing.slope*rest+knownRough*w;missing.vein=missing.vein*rest;missing.pigment=missing.pigment*rest;missing.rock=missing.rock*rest;
+                rock=rock*rest;grain=grain*rest;crust=crust*rest;ridges=ridges*rest;dune=dune*rest;vein=vein*rest;sediment=sediment*rest;fine=fine*rest;residual=residual*rest;
+                stream=stream*rest;riverWet=riverWet*rest;riverCover=riverCover*rest;riverDepth=riverDepth*rest;plunge=plunge*rest;jet=jet*rest;
+                hardBed=hardBed*rest;separation=separation*rest;separationSlope=separationSlope*rest;stepsRise=stepsRise*rest;stepsScree=stepsScree*rest;crack=crack*rest;
+                joints.h=joints.h*rest;joints.gradient=joints.gradient*rest;joints.amount=joints.amount*rest;joints.chip=joints.chip*rest;
+                desertSand=desertSand*rest;desertPan=desertPan*rest;desertRock=desertRock*rest;foldRise=foldRise*rest;foldTilt=foldTilt*rest;foldWide=foldWide*rest;foldWorn=foldWorn*rest;standing=standing*rest;hollow=hollow*rest;coral=coral*rest;
+            }
         }
     }
     F h=lo(hi(layer,frame.low+ground.pool.head),frame.high);

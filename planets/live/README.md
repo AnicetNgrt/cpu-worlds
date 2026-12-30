@@ -25,6 +25,8 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 
 - A folder holds `<layer>.f32` (in the unit of the layer) or `<layer>.u8` (as stored). Missing layers are left out. A layer may have 2, 4, 8 ... times wider cells than the square.
 - A finer square lies inside a wider one and takes over from its edge to a 32nd of its width inside.
+- The writer makes three layers itself: `lake` and `lake_level` (still water is level, the ground draws its shore) and `known` (how far the new land counts against the old one: 1 inside, 0 at the edge, over some 50 km of uneven width).
+- Inside, the sheet's ground replaces every older band of relief, for rays, feet and server alike. Built places keep their own ground, to 9 km round them. Shapes finer than a cell go into `detail()` in [`land-detail.hpp`](../../game/scene/render/land-detail.hpp).
 - In the game every frame has `frame.landSheet`: `const auto here=frame.landSheet.at(p,footprint);` then `here.inside`, `here(landsheet::snow)`, `here.id(landsheet::rock)`, `here.colour()`.
 
 ## Valleys of the whole planet
