@@ -14,3 +14,19 @@ Shapes wider than 15 km stay, everything finer is new: valleys that join, ridges
 
 A square must not touch a place: `heights pick` tells how far the next one is.
 `heights points` before and after shows whether ground stayed the same to the bit, `heights rays` whether rays and feet agree.
+
+## What the land is: the sheet
+
+`sheet` writes the file `PERI_LAND` from the plain layers of a region, `sheet_check` reads it back as the game does. The format and how to ask it: [`land-sheet.hpp`](../../game/scene/render/land-sheet.hpp). Layers and units: [`layers.def`](../state/layers.def).
+
+    make sheet
+    build/sheet out.land LATITUDE LONGITUDE CELLS CELL_M FOLDER [the same five for a finer square inside]
+    PERI_LAND=out.land build/sheet_check LATITUDE LONGITUDE CELLS CELL_M FOLDER
+
+- A folder holds `<layer>.f32` (in the unit of the layer) or `<layer>.u8` (as stored). Missing layers are left out. A layer may have 2, 4, 8 ... times wider cells than the square.
+- A finer square lies inside a wider one and takes over from its edge to a 32nd of its width inside.
+- In the game every frame has `frame.landSheet`: `const auto here=frame.landSheet.at(p,footprint);` then `here.inside`, `here(landsheet::snow)`, `here.id(landsheet::rock)`, `here.colour()`.
+
+## Valleys of the whole planet
+
+`valleys` makes the file `PERI_VALLEYS` ([`valley-file.hpp`](../../game/scene/render/valley-file.hpp)), `valley_check` compares the game's fast reader with the plain one.

@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include "places-keep.hpp"
+#include "places-free.hpp"
 // Included in fields.hpp. PERI_EROSION=1. The land between the gullies was
 // lifted, the gully floors stayed: water kept cutting them down to the level
 // they have today. So the rule only ADDS height. No point gets lower, and no
@@ -16,37 +16,6 @@ namespace peri::erosion {
 inline bool on(){static const bool v=[]{const char* q="1";return q&&*q=='1';}();return v;}
 constexpr int GULLIES=5;
 constexpr float WIDTH[GULLIES]={1150.f,480.f,195.f,81.f,34.f},DEPTH[GULLIES]={.105f,.095f,.085f,.070f,.055f};
-constexpr int PLACES=int(sizeof(PLACE)/sizeof(PLACE[0]));
-constexpr float KEEP=3000.f;          // metres beyond the last house
-// Distances to built places use their projections on the datum.
-struct Projection {
-    double radius[PLACES],scale[PLACES];
-    Projection(){
-        for(int i=0;i<PLACES;i++){
-            const auto& q=PLACE[i];
-            radius[i]=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);
-            scale[i]=1.e7/radius[i];
-        }
-    }
-};
-inline const Projection& projection(){static const Projection p;return p;}
-struct Origin {
-    double xyz[3]{};Vec to[PLACES]{};float reach[PLACES]{};int count=0;float own=0.f;
-    void init(double x,double y,double z){
-        xyz[0]=x;xyz[1]=y;xyz[2]=z;count=0;own=0.f;
-        const auto& scale=projection().scale;
-        for(int i=0;i<PLACES;i++){
-            const auto& q=PLACE[i];
-            const double k=scale[i],a=q[0]*k-x,b=q[1]*k-y,c=q[2]*k-z; // the list holds real heights, distances are taken on the datum sphere
-            if(a*a+b*b+c*c<3.e5*3.e5){reach[count]=float(q[3])+KEEP;to[count++]={float(a),float(b),float(c)};}
-        }
-    }
-    F free(V p)const{
-        F w(1.f);
-        for(int k=0;k<count;k++){V d=V(to[k])-p;w=w*smooth(reach[k],reach[k]+6000.f,sqrtF(dot(d,d)));}
-        return w;
-    }
-};
 struct Cut {F value;V grad;};
 // One size of gullies: in every cell a set of parallel furrows across side,
 // blended with those of the neighbouring cells.

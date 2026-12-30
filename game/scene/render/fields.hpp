@@ -693,6 +693,8 @@ inline void illuminate(const Origin& o,V p,V normal,V d,F h,F pitch,F sand,V sun
 } // namespace peri::dunes::ripplepacket
 #include "earth.hpp"
 #include "ranges.hpp"
+#include "valleys.hpp"
+#include "land-sheet.hpp"
 #include "biome-suitability.hpp"
 #include "volcano.hpp"
 #include "erosion.hpp"
@@ -1268,12 +1270,12 @@ struct Frame {
     fan::Coordinates eroded{};
     dunes::Origin desert{};
     float desertRise=0.f;
-    ranges::Origin solved{};
+    ranges::Origin solved{};valleys::Origin valley{};landsheet::Eye landSheet{};
     erosion::Origin gullies{};rocksteps::Origin steps{};relief::Origin reliefOrigin{};Vec reliefTilt{};
     float pits=0.f;
     double erosionDry=0.;
     // slope of the rock steps alone, at this place
-    Vec stepsSlope()const{Vec q{};for(int k=2;k<=7;k++){const float w=k>2?float(crust.amplitude):1.f;const auto& g=layers[k].gradient;q.x+=g.x*w;q.y+=g.y*w;q.z+=g.z*w;}return {q.x*steps.steep+steps.extra.x,q.y*steps.steep+steps.extra.y,q.z*steps.steep+steps.extra.z};}
+    Vec stepsSlope()const{Vec q=valley.tilt;for(int k=2;k<=7;k++){const float w=k>2?float(crust.amplitude):1.f;const auto& g=layers[k].gradient;q.x+=g.x*w;q.y+=g.y*w;q.z+=g.z*w;}return {q.x*steps.steep+steps.extra.x,q.y*steps.steep+steps.extra.y,q.z*steps.steep+steps.extra.z};}
     float solvedRise=0.f,fineOwn=0.f,fineOwn8=0.f,fineOwn9=0.f;
     Stratum layers[octaves];
     // Soil and crystal grain occupy a volume through the contact, not
@@ -1509,6 +1511,7 @@ struct Frame {
         double sea=std::max(100.,planets[id][2]);
         solvedRise=0.f;fineOwn=fineOwn8=fineOwn9=0.f;if(id==0){fineOwn8=float(layers[8].origin*height[8]);for(int k=9;k<=12;k++)fineOwn9+=float(layers[k].origin*height[k]);fineOwn=float(fineOwn8*crust.amplitude)+fineOwn9;}
         const double range=ranges::enabled()?solved.init(id,x*scale,y*scale,z*scale,!rooting):0.;
+        if(id==0){valley.init(x*scale,y*scale,z*scale);landSheet.init(x*scale,y*scale,z*scale);}
         capHeight=0;
         if((id==2||id==3)&&paleo::archive(id)){
             double bench=cuesta::anchor(id,x*scale,y*scale,z*scale,foldDepth,olderUnit,youngUnit);
@@ -1527,7 +1530,7 @@ struct Frame {
         if(id==4&&iceplates::enabled)ground+=sheet.init(x*scale,y*scale,z*scale);
         double stands=1.,exposedSkin=0.;
         if(id==0&&jointbed::enabled){
-            Vec t{0.f,0.f,0.f};for(int k=2;k<=6;k++){const float a=k>2?float(crust.amplitude):1.f;const auto& q=layers[k].gradient;t.x+=q.x*a;t.y+=q.y*a;t.z+=q.z*a;}
+            Vec t=valley.tilt;for(int k=2;k<=6;k++){const float a=k>2?float(crust.amplitude):1.f;const auto& q=layers[k].gradient;t.x+=q.x*a;t.y+=q.y*a;t.z+=q.z*a;}
             const double d=double(t.x)*up.x+double(t.y)*up.y+double(t.z)*up.z,s=std::sqrt(std::max(0.,double(t.x)*t.x+double(t.y)*t.y+double(t.z)*t.z-d*d));
             const double wall=ranges::enabled()?ranges::inside(0,x*scale,y*scale,z*scale):0.;
             const double natural=jointbed::bare(s);
@@ -1553,7 +1556,8 @@ struct Frame {
         auto pool=id==0 ? basin::get(x,y,z,crust.evolved) : basin::Pool{};
         if(id==0&&basin::lakeShore)built-=basin::settle(pool,built-7790.-pool.stage,(ridge-summit)/height[6]);
         if(id==0&&fan::incision::drainage)built-=fan::incision::scour(built,pool);
-        // The solved range stands on the older, already drained land.
+        // New valleys are cut into the drained land; every rule below follows them. The solved range stands on that.
+        if(id==0){built+=valley.rise;ground+=valley.rise;}
         if(ranges::enabled()&&id==0){built+=range;ground+=range;solvedRise=float(range);}
         // Expose the resistant bed on the incised parent. Keep the
         // pressure of the older drainage survey independent of this
@@ -1562,13 +1566,13 @@ struct Frame {
             built+=hardbed::height(ridge-summit,apron,weathering,crust.evolved);
         if(erosion::on()&&id==0){
             gullies.init(x*scale,y*scale,z*scale);
-            V guide(0.f);for(int k=2;k<=6;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
+            V guide(valley.tilt);for(int k=2;k<=6;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
             V tilt(0.f);F cut=erosion::cut(gullies,V(0.f),guide,V(up),F(0.f),F(float(built-range-7790.-pool.head)),F(float(ranges::inside(0,x*scale,y*scale,z*scale))),V(0.f),tilt);
             alignas(64) float own[sizeof(F)/4];__builtin_memcpy(own,&cut.v,sizeof(F));
             erosionDry=built-range-7790.-pool.head;gullies.own=own[0];built+=own[0];ground+=own[0];solvedRise+=own[0];
         }
         if(id==0&&plates::pelagos().bed){
-            steps.init<pointOnly>(x*scale,y*scale,z*scale);V none(0.f),guide(0.f);for(int k=2;k<=6;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
+            steps.init<pointOnly>(x*scale,y*scale,z*scale);V none(0.f),guide(valley.tilt);for(int k=2;k<=6;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
             F dry_,sea_;const bool may=rocksteps::possible(V(up),dry_,sea_);const F up_=!may?F(0.f):rocksteps::rise(steps,V(0.f),guide,V(up),dry_,sea_,F(0.f),F(float(built-range-7790.)),F(float(pool.head)),F(float(ranges::inside(0,x*scale,y*scale,z*scale))),V(0.f),F(fineOwn),V(0.f),none);
             alignas(64) float own[sizeof(F)/4];__builtin_memcpy(own,&up_.v,sizeof(F));steps.own=own[0];built+=own[0];ground+=own[0];solvedRise+=own[0];
             if(rooting||own[0]!=0.f){      // the slope at this place with the steps: asked with no land slope and with one, the rule is linear in it
@@ -1711,7 +1715,7 @@ struct Frame {
         if(id==0&&relief::on()&&plates::pelagos().bed&&!isled){
             const double free=basin::ramp(1.-2.*riverCover);
             if(free>0.){
-                V guide(0.f),none(0.f),whole(0.f),beds(0.f);for(int k=2;k<=7;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
+                V guide(valley.tilt),none(0.f),whole(valley.tilt),beds(0.f);for(int k=2;k<=7;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
                 for(int k=0;k<=9;k++)whole=whole+V(layers[k].gradient)*(k>=3&&k<=8?float(crust.amplitude):1.f);for(int k=6;k<=8;k++)beds=beds+V(layers[k].gradient)*(k==6?.13f:.53f);
                 const F own=relief::shape(reliefOrigin,V(0.f),V(up),guide,F(0.f),F(float(surface-7790.)),F(float(pool.head)),F(float(.13*(ridge-summit)+.53*apron+.42*spectra[0][9].mean*height[9])),beds,F(float(weathering-double(spectra[0][9].mean)*height[9])),V(layers[9].gradient),relief::terrace(F(layers[8].originTint),V(layers[8].gradient)*float(crust.amplitude),F(float(height[8]*crust.amplitude)*.221f),F(0.f)),whole,F(float(crust.evolved)),F(float(1.+eroded.fraction*eroded.sheet.mantle.inherited)),gullies.free(V(0.f)),none);
                 const auto lane=[&](F v){alignas(64) float q[sizeof(F)/4];__builtin_memcpy(q,&v.v,sizeof(F));return float(free)*q[0];};reliefTilt={lane(none.x),lane(none.y),lane(none.z)};      // stones and tufts sit on this slope
@@ -2932,7 +2936,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
         }
         V runoff(0);
         if constexpr(shading)foldSlope=g-bedGradient;
-        layer=layer+frame.eroded.change<shading>(layer+(datum.headroom-frame.solvedRise),p,footprint,mid,rim,middleSlope,rimSlope,g,runoff,missing,ground.modern,ground.dm,layer-datum.raw,&deposit);
+        layer=layer+frame.eroded.change<shading>(layer+(datum.headroom-frame.solvedRise-float(frame.valley.rise)),p,footprint,mid,rim,middleSlope,rimSlope,g,runoff,missing,ground.modern,ground.dm,layer-datum.raw,&deposit);
         if constexpr(shading){
             g=g+runoff;
             bedGradient=bedGradient+runoff;
@@ -2954,7 +2958,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     }
     if(id==0&&fan::incision::drainage&&any(ground.pool.brim>257.f)){
         F reserve=hi(0.f,ground.pool.brim-257.f);
-        F q=mask(sat((layer+(datum.headroom-frame.solvedRise))/hi(reserve,1.e-6f)),reserve>0);
+        F q=mask(sat((layer+(datum.headroom-frame.solvedRise-float(frame.valley.rise)))/hi(reserve,1.e-6f)),reserve>0);
         F scale=reserve*float(fan::incision::subsidence)*ease(q);
         layer=layer-scale*(1-ground.pool.rim);
         if constexpr(shading){
@@ -2973,6 +2977,12 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
             g=g+hardSlope;
             bedGradient=bedGradient+hardSlope;
         }
+    }
+    if(id==0&&valleys::on()){
+        V tilt(0.f);
+        if(shading||guided){frame.valley.add<true>(p,footprint,layer,tilt);carveGuide=carveGuide+tilt;shapeGuide=shapeGuide+tilt;}
+        else frame.valley.add<false>(p,footprint,layer,tilt);
+        if constexpr(shading){g=g+tilt;bedGradient=bedGradient+tilt;rangeGradient=rangeGradient+tilt;divideGradient=divideGradient+tilt;}
     }
     // Range coverage is a function of position alone. Erosion, rock
     // steps and exposed joints all read it before or after changing layer.

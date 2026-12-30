@@ -1,0 +1,185 @@
+#pragma once
+#include "simd.hpp"
+#include "ranges.hpp"
+#include "places-free.hpp"
+// What the land is, wherever it was worked out step by step (crust, climate, rivers, ice, coast, wind, plants): the file PERI_LAND.
+// Written by planets/live/sheet.cpp. Layers, units and meaning: planets/state/layers.def. Inside, nothing else decides rock, sand, snow, wetness, plants or colour.
+//
+//     const auto here=frame.landSheet.at(p,footprint);       // p: metres from the eye's foot, as in planetSurface; footprint: metres a ray covers
+//     if(any(here.inside>0.f)){                              // 0 outside, 1 inside, in between at the edge and round places
+//         const F snow=here(landsheet::snow);                // m, the mean over the footprint, smooth
+//         const auto rock=here.id(landsheet::rock);          // .kind: the number from rocks.def, .share: how much of this spot it holds, 1/4 to 1
+//         const V colour=here.colour();                      // mean share of light sent back, for footprints wider than the shapes a look can draw
+//     }
+//
+// A layer that a square does not have comes from the wider square round it, else it is 0. here.has(layer) asks for the eye's surroundings.
+namespace peri::landsheet {
+enum Layer:int {ground=1,water=2,ice=3,rock=10,hardness=11,bed_e=12,bed_n=13,bed_thickness=14,bed_height=15,crack_direction=16,crack_spacing=17,
+    loose=20,grain=21,sorting=22,roundness=23,soil=24,dust=25,flow_e=30,flow_n=31,catchment=32,wetness=33,wave_height=34,tide=36,
+    snow=40,snow_age=42,ice_flow_e=43,ice_flow_n=44,crevasse=47,crevasse_direction=48,warmth=50,warmth_swing=51,rain=52,wind_e=53,wind_n=54,wind_turn=55,sunlight=56,
+    plant=60,cover=61,plant_height=62,plant_health=63,lichen=65,tree_cover=66,shore=91,wash=93,beach=94,cliff=95,red=96,green=97,blue=98};
+constexpr int LAYERS=100,LEVELS=14,SQUARES=8;
+constexpr uint32_t MAGIC=0x444e414c,VERSION=1;      // "LAND"
+enum Type:uint32_t {U8=1,I8=2,U16=3,I16=4,F32=5};     // F32 only for ground: coefficients of a cubic B-spline, metres over the sea
+// File, little-endian: 16 words {MAGIC, VERSION, squares, rows, ...}; then 32 words for each square, the widest first: {cells along a side, first row, rows, 0, double cell, c[3], e[3], f[3]};
+// then a Row for each layer of each square; then the data: the cells row by row, then the means of 2 x 2, 4 x 4 ... (for kinds the most common one). x runs along e, y along f, as in ranges.hpp.
+struct Row {uint32_t layer,type,n,levels;float scale,offset;uint64_t at;uint64_t start[LEVELS];};      // at: byte in the file; start: byte of each level after that. value = stored * scale + offset
+struct Square {
+    int n=0;double cell=0,c[3]{},e[3]{},f[3]{},half=0;const Row* of[LAYERS]{};const char* file=nullptr;
+    const char* data(const Row& r,int level)const{return file+r.at+r.start[level];}
+};
+struct Map {
+    int count=0;Square list[SQUARES];
+    explicit Map(const char* path){
+        if(!path||!*path)return;
+        size_t bytes=0;const uint32_t* h=ranges::Map::open(path,bytes);const auto wrong=[]{throw std::runtime_error("PERI_LAND is not a sheet of this version");};
+        if(bytes<4096||h[0]!=MAGIC||h[1]!=VERSION||h[2]<1||h[2]>SQUARES||bytes<64+size_t(h[2])*128+size_t(h[3])*sizeof(Row))wrong();
+        const Row* rows=reinterpret_cast<const Row*>(h+16+h[2]*32);
+        for(uint32_t k=0;k<h[2];k++){
+            const uint32_t* w=h+16+k*32;Square& q=list[k];q.n=int(w[0]);q.file=reinterpret_cast<const char*>(h);double d[10];std::memcpy(d,w+4,sizeof d);
+            q.cell=d[0];for(int j=0;j<3;j++)q.c[j]=d[1+j],q.e[j]=d[4+j],q.f[j]=d[7+j];q.half=.5*q.n*q.cell;
+            if(q.n<64||q.n>8192||(q.n&(q.n-1))||w[1]+w[2]>h[3]||!(q.cell>0))wrong();
+            for(uint32_t r=w[1];r<w[1]+w[2];r++){
+                const Row& a=rows[r];if(a.layer>=LAYERS||a.type<U8||a.type>F32||(a.type==F32)!=(a.layer==ground)||a.levels<1||a.levels>LEVELS||a.n<4||a.n>uint32_t(q.n)||(a.n&(a.n-1))||(a.n>>(a.levels-1))<4)wrong();
+                const size_t side=a.n>>(a.levels-1),one=a.type==F32?4:a.type>=U16?2:1;if(a.at+a.start[a.levels-1]+side*side*one>bytes)wrong();
+                q.of[a.layer]=&a;
+            }
+        }
+        count=int(h[2]);
+    }
+};
+inline const Map active(std::getenv("PERI_LAND"));
+inline bool on(){return active.count>0;}
+// How far a point of a square counts: 0 on its edge, 1 from a 32nd of its width inside.
+template<class T> inline T ramp(const Square& q,T u,T v){
+    const float width=float(q.half/16);
+    if constexpr(sizeof(T)==8){const double t=std::clamp((q.half-std::max(std::abs(u),std::abs(v)))/width,0.,1.);return t*t*(3-2*t);}
+    else return ease(sat((float(q.half)-hi(absF(u),absF(v)))*(1.f/width)));
+}
+// The ground at a point in metres over the sea, and how much it counts there. For feet and for everything that needs one exact height.
+inline double height(double x,double y,double z,double& inside){
+    double rest=1,sum=0;inside=0;
+    for(int k=active.count-1;k>=0;k--){
+        const Square& q=active.list[k];const Row* r=q.of[ground];if(!r||x*q.c[0]+y*q.c[1]+z*q.c[2]<=0)continue;
+        const double u=x*q.e[0]+y*q.e[1]+z*q.e[2],v=x*q.f[0]+y*q.f[1]+z*q.f[2],w=ramp(q,u,v);if(w<=0)continue;
+        const int n=int(r->n);const double s=n/(2*q.half),a=(u+q.half)*s-.5,b=(v+q.half)*s-.5,i=std::floor(a),j=std::floor(b);double wx[4],wy[4],h=0;ranges::weights(a-i,wx);ranges::weights(b-j,wy);
+        const float* p=reinterpret_cast<const float*>(q.data(*r,0));const auto at=[&](double c,int m){return std::clamp(int(c)-1+m,0,n-1);};
+        for(int m=0;m<4;m++)for(int l=0;l<4;l++)h+=wx[l]*wy[m]*double(p[size_t(at(j,m))*n+at(i,l)]);
+        sum+=rest*w*h;rest*=1-w;
+    }
+    if(rest>=1)return 0;
+    const double r=1.e7/std::sqrt(x*x+y*y+z*z);inside=(1-rest)*erosion::free(x*r,y*r,z*r);return sum/(1-rest);
+}
+struct Eye;
+struct Kind {I kind;F share;};
+struct Here {
+    const Eye* eye=nullptr;F inside=0.f,footprint=0.f;int count=0;
+    struct Part {int square;F du,dv,weight;} part[SQUARES];      // the finest square first
+    F operator()(Layer layer)const;
+    Kind id(Layer layer)const;
+    V colour()const{return V((*this)(red),(*this)(green),(*this)(blue));}
+    bool has(Layer layer)const{for(int k=0;k<count;k++)if(active.list[part[k].square].of[layer])return true;return false;}
+    template<bool grad> F height(V& slope)const;      // of the ground, metres over the eye's own, and its slope
+};
+// One eye and the packets of rays around it.
+struct Eye {
+    struct Local {float whole[2][LEVELS],part[2][LEVELS],inv[LEVELS],u,v;Vec e,f;bool near=false;} local[SQUARES];
+    erosion::Origin places{};int count=0;double inside=0,own=0;      // own: metres over the sea of the ground at the eye's foot
+    void init(double x,double y,double z){      // metres from the middle of the planet, on its datum
+        count=0;inside=own=0;if(!on())return;
+        places.init(x,y,z);own=height(x,y,z,inside);
+        for(int k=0;k<active.count;k++){
+            const Square& q=active.list[k];Local& a=local[k];a.near=x*q.c[0]+y*q.c[1]+z*q.c[2]>0;if(!a.near)continue;count=k+1;
+            const double at[2]={x*q.e[0]+y*q.e[1]+z*q.e[2],x*q.f[0]+y*q.f[1]+z*q.f[2]};a.u=float(at[0]);a.v=float(at[1]);
+            for(int l=0;(q.n>>l)>=4&&l<LEVELS;l++){const double s=(q.n>>l)/(2*q.half);a.inv[l]=float(s);for(int d=0;d<2;d++){const double w=(at[d]+q.half)*s-.5;a.whole[d][l]=float(std::floor(w));a.part[d][l]=float(w-std::floor(w));}}
+            a.e={float(q.e[0]),float(q.e[1]),float(q.e[2])};a.f={float(q.f[0]),float(q.f[1]),float(q.f[2])};
+        }
+    }
+    Here at(V p,F footprint)const{
+        Here out;out.eye=this;out.footprint=footprint;F rest(1.f);
+        for(int k=count-1;k>=0;k--){
+            const Local& a=local[k];if(!a.near)continue;
+            const F du=dot(V(a.e),p),dv=dot(V(a.f),p),w=ramp(active.list[k],du+a.u,dv+a.v);if(!any(w>0.f))continue;
+            out.part[out.count++]={k,du,dv,w};rest=rest*(1.f-w);
+        }
+        out.inside=1.f-rest;if(out.count)out.inside=out.inside*places.free(p);return out;
+    }
+};
+// Calls use(level, share of each ray) for the one or two levels of a layer whose cells are as wide as the ray.
+template<class Use> inline void levels(F footprint,const Square& q,const Row& r,Use&& use){
+    const float top=float(r.levels-1);F l=0.f,part=0.f;const F wide=footprint*float(1.25*r.n/(2*q.half));
+    if(any(wide>1.f)){F w=hi(1.f,wide),e=0.f;for(int z=0;z<int(top);z++){const auto big=w>1.9999999f;w=sel(big,w*.5f,w);e=sel(big,e+1.f,e);}l=e;part=sel(e>top-.5f,F(0.f),lo(1.f,w-1.f));}
+    for(int k=0;k<int(r.levels);k++){const F w=mask(1.f-part,absF(l-float(k))<.5f)+mask(part,absF(l-float(k-1))<.5f);if(any(w>0.f))use(k,w);}
+}
+inline I load(const void* base,I at,int scale){return scale==1?_mm512_i32gather_epi32(at,base,1):scale==2?_mm512_i32gather_epi32(at,base,2):_mm512_i32gather_epi32(at,base,4);}
+// Number `slot` of the cells that one word holds, as it is stored.
+inline F pick(I word,uint32_t type,int slot){
+    if(type==U8)return toF(_mm512_srli_epi32(_mm512_slli_epi32(word,unsigned(24-8*slot)),24));
+    if(type==I8)return toF(_mm512_srai_epi32(_mm512_slli_epi32(word,unsigned(24-8*slot)),24));
+    if(type==U16)return toF(_mm512_srli_epi32(_mm512_slli_epi32(word,unsigned(16-16*slot)),16));
+    return toF(_mm512_srai_epi32(_mm512_slli_epi32(word,unsigned(16-16*slot)),16));
+}
+inline int shift(const Square& q,const Row& r){return __builtin_ctz(unsigned(q.n))-__builtin_ctz(r.n);}      // levels between the cells of the square and those of the layer
+// Smooth mean of a layer: a quadratic B-spline over 3 x 3 cells.
+inline F Here::operator()(Layer layer)const{
+    F rest(1.f),sum(0.f);
+    for(int k=0;k<count;k++){
+        const Square& q=active.list[part[k].square];const Row* r=q.of[layer];if(!r)continue;
+        const Eye::Local& a=eye->local[part[k].square];const int s=shift(q,*r);F value(0.f);
+        levels(footprint,q,*r,[&](int l,F w){
+            const int n=int(r->n>>l),z=l+s;const char* data=q.data(*r,l);
+            const F x=part[k].du*a.inv[z]+a.part[0][z]+.5f,y=part[k].dv*a.inv[z]+a.part[1][z]+.5f,i=floorF(x),j=floorF(y),t=x-i-.5f,v=y-j-.5f;
+            const F wx[3]={.5f*sq(.5f-t),.75f-t*t,.5f*sq(.5f+t)},wy[3]={.5f*sq(.5f-v),.75f-v*v,.5f*sq(.5f+v)};
+            const I row=toI(hi(1.f,lo(float(n-2),j+a.whole[1][z]))),col=toI(hi(1.f,lo(float(n-2),i+a.whole[0][z])));I at=addi(muli(addi(row,ivec(-1)),n),addi(col,ivec(-1)));F h(0.f);
+            for(int m=0;m<3;m++){
+                F c[3];if(r->type<=I8){const I b=load(data,at,1);for(int d=0;d<3;d++)c[d]=pick(b,r->type,d);}
+                else{const I b=load(data,at,2),e=load(data,addi(at,ivec(2)),2);c[0]=pick(b,r->type,0);c[1]=pick(b,r->type,1);c[2]=pick(e,r->type,0);}
+                h=h+wy[m]*(wx[0]*c[0]+wx[1]*c[1]+wx[2]*c[2]);at=addi(at,ivec(n));
+            }
+            value=value+w*h;
+        });
+        const F w=part[k].weight*rest;sum=sum+w*(value*r->scale+r->offset);rest=rest*(1.f-part[k].weight);
+    }
+    return sum/hi(1.f-rest,1.e-6f);
+}
+// The kind that holds most of a spot: the four cells round it vote with their nearness, so borders are lines and no steps.
+inline Kind Here::id(Layer layer)const{
+    Kind out{_mm512_setzero_si512(),F(0.f)};F open(1.f);
+    for(int k=0;k<count;k++){
+        const Square& q=active.list[part[k].square];const Row* r=q.of[layer];if(!r)continue;
+        const Eye::Local& a=eye->local[part[k].square];const int s=shift(q,*r);
+        levels(footprint,q,*r,[&](int l,F share){
+            const F here=mask(open,(part[k].weight>.5f)&(share>.4999f));if(!any(here>0.f))return;
+            const int n=int(r->n>>l),z=l+s;const char* data=q.data(*r,l);
+            const F x=part[k].du*a.inv[z]+a.part[0][z],y=part[k].dv*a.inv[z]+a.part[1][z],i=floorF(x),j=floorF(y),t=x-i,v=y-j;
+            const I at=addi(muli(toI(hi(0.f,lo(float(n-2),j+a.whole[1][z]))),n),toI(hi(0.f,lo(float(n-2),i+a.whole[0][z])))),low=load(data,at,1),high=load(data,addi(at,ivec(n)),1);
+            const F c[4]={pick(low,U8,0),pick(low,U8,1),pick(high,U8,0),pick(high,U8,1)},w[4]={(1.f-t)*(1.f-v),t*(1.f-v),(1.f-t)*v,t*v};F best(-1.f),kind(0.f);
+            for(int m=0;m<4;m++){F all(0.f);for(int o=0;o<4;o++)all=all+mask(w[o],absF(c[o]-c[m])<.5f);const auto more=all>best;kind=sel(more,c[m],kind);best=sel(more,all,best);}
+            const auto mine=here>0.f;out.kind=toI(sel(mine,kind,toF(out.kind)));out.share=sel(mine,best,out.share);open=sel(mine,F(0.f),open);
+        });
+    }
+    return out;
+}
+template<bool grad> inline F Here::height(V& slope)const{
+    F rest(1.f),sum(0.f);V tilt(0.f);const float low=float(eye->own);
+    for(int k=0;k<count;k++){
+        const Square& q=active.list[part[k].square];const Row* r=q.of[ground];if(!r)continue;
+        const Eye::Local& a=eye->local[part[k].square];const int s=shift(q,*r);F value(0.f),gu(0.f),gv(0.f);
+        levels(footprint,q,*r,[&](int l,F w){
+            const int n=int(r->n>>l),z=l+s;const char* data=q.data(*r,l);
+            const F x=part[k].du*a.inv[z]+a.part[0][z],y=part[k].dv*a.inv[z]+a.part[1][z],i=floorF(x),j=floorF(y),t=x-i,v=y-j,t1=1.f-t,v1=1.f-v;
+            I at=addi(muli(toI(hi(0.f,lo(float(n-4),j+a.whole[1][z]-1.f))),n),toI(hi(0.f,lo(float(n-4),i+a.whole[0][z]-1.f))));
+            F wx[4]={t1*t1*t1*(1.f/6),(4.f-6.f*t*t+3.f*t*t*t)*(1.f/6),0.f,t*t*t*(1.f/6)};wx[2]=1.f-wx[0]-wx[1]-wx[3];
+            F wy[4]={v1*v1*v1*(1.f/6),(4.f-6.f*v*v+3.f*v*v*v)*(1.f/6),0.f,v*v*v*(1.f/6)};wy[2]=1.f-wy[0]-wy[1]-wy[3];
+            const F dx[4]={-.5f*t1*t1,1.5f*t*t-2.f*t,.5f+t-1.5f*t*t,.5f*t*t},dy[4]={-.5f*v1*v1,1.5f*v*v-2.f*v,.5f+v-1.5f*v*v,.5f*v*v};F h(0.f),hu(0.f),hv(0.f);
+            for(int m=0;m<4;m++){
+                F line(0.f),side(0.f);for(int d=0;d<4;d++){const F c=F(_mm512_i32gather_ps(addi(at,ivec(d)),data,4))-low;line=line+wx[d]*c;if constexpr(grad)side=side+dx[d]*c;}
+                h=h+wy[m]*line;if constexpr(grad){hu=hu+wy[m]*side;hv=hv+dy[m]*line;}at=addi(at,ivec(n));
+            }
+            value=value+w*h;if constexpr(grad){gu=gu+w*hu*a.inv[z];gv=gv+w*hv*a.inv[z];}
+        });
+        const F w=part[k].weight*rest;sum=sum+w*value;rest=rest*(1.f-part[k].weight);if constexpr(grad)tilt=tilt+(V(a.e)*gu+V(a.f)*gv)*w;
+    }
+    const F whole=1.f/hi(1.f-rest,1.e-6f);if constexpr(grad)slope=tilt*whole;return sum*whole;
+}
+}

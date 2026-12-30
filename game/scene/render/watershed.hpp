@@ -56,6 +56,7 @@ template<bool receiver> inline double datum(double x,double y,double z){
     const bool settled=receiver&&basin::lakeShore;
     if(fan::incision::drainage&&h>8047.)
         h-=fan::incision::scour(h,settled?shore:basin::get(x,y,z,evolved));
+    h+=valleys::height(x,y,z);
     if(ranges::enabled())h+=ranges::risen(h-sea,x,y,z);
     if constexpr(receiver){
         if(plates::pelagos().bed)h+=hardbed::height(ridge-summit,apron,weathering,evolved);
@@ -196,6 +197,7 @@ template<class D,class Q,class S> struct Row{
             if(fan::incision::drainage&&h[i]>8047.)
                 h[i]-=fan::incision::scour(h[i],basin::get(x[i],y[i],z[i],evolved[i]));
         }
+        if(valleys::on())for(int i=0;i<lanes;i++)h[i]+=valleys::height(x[i],y[i],z[i]);
         if(ranges::enabled())for(int i=0;i<lanes;i++)h[i]+=ranges::risen(h[i]-sea,x[i],y[i],z[i]);
         if(authority)*authority=evolved;
         return floor4(h*256.+.5)/256.;
@@ -1634,16 +1636,16 @@ struct Tile {
             if(channel->arcs.empty())channel.reset();
         }
 #ifdef PERI_WATERSHED_REV
+        Node middle;middle.locate(k.face,k.i*side+side/2,k.j*side+side/2);
+        const bool cut=valleys::stands(middle.x,middle.y,middle.z,width);
         if(drainageArchive.restore(*this)){
-            if(!ranges::enabled())return;
             // The archive knows this page as open sea, or as it was before its land was refined. Solve it if new land stands here.
-            Node middle;middle.locate(k.face,k.i*side+side/2,k.j*side+side/2);
-            if(!ranges::covers(0,middle.x,middle.y,middle.z,.75*width,!arcs.empty()))return;
+            if(!cut&&!ranges::covers(0,middle.x,middle.y,middle.z,.75*width,!arcs.empty()))return;
             arcs.clear();sections.reset();
             local=Mesh<32,31>();wide=Mesh<128,176>();
         }
         // Written once for the new land (PERI_RANGES_RIVERS); without the file the page is solved here.
-        if(ranges::enabled()&&rangeRivers.restore(*this))return;
+        if(!cut&&ranges::enabled()&&rangeRivers.restore(*this))return;
 #endif
         auto nodes=std::make_unique<Node[]>(row*row);
         auto now=std::make_unique<Cargo[]>(row*row);

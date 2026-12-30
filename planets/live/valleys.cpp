@@ -1,5 +1,5 @@
 // Real valleys for the whole live Pelagos: valleys <places> <folder> <first level> <last level> <out>
-// Takes the live land as it is, lets rivers.cpp run on it square by square and writes what changed as a Relief file (relief.hpp).
+// Takes the live land as it is, lets rivers.cpp run on it square by square and writes what changed as a Relief file (valley-file.hpp).
 // The first level (3.8 km cells at 4) runs for 10 million years, each finer one goes on from it for 2 more. Work files of each level stay in <folder> and are used again.
 // The sea, lakes with water, big rivers, places and the solved squares of the game keep their ground: the new valleys end at them.
 #include <algorithm>
@@ -10,7 +10,7 @@
 #include <omp.h>
 #include "balance.hpp"
 #include "terrain.hpp"
-#include "relief.hpp"
+#include "valley-file.hpp"
 #include "../simulate/rivers.hpp"
 using namespace cw;
 namespace game = peri::geo;
