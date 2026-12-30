@@ -17,3 +17,8 @@ cinder-map: $(OUT)/cinder-map
 $(OUT)/cinder-map: live/cinder-map.cpp $(STATE) state/world.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/cinder-map.cpp -o $@
 $(OUT)/live_lakes: live/lakes.cpp live/balance.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/live_valleys: live/valleys.cpp live/balance.hpp live/relief.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/valleys.cpp simulate/rivers.cpp -o $@
+# New land in squares, see live/README.md
+.PHONY: squares
+squares: $(OUT)/squares $(OUT)/heights $(OUT)/added
+$(OUT)/squares: live/squares.cpp live/squares.hpp refine/region.cpp refine/region.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/squares.cpp refine/region.cpp -o $@
+$(OUT)/heights $(OUT)/added: $(OUT)/%: live/%.cpp live/squares.hpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -O2 -ffp-contract=off $< -o $@

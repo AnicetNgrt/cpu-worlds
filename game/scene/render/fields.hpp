@@ -1713,7 +1713,7 @@ struct Frame {
             if(free>0.){
                 V guide(0.f),none(0.f),whole(0.f),beds(0.f);for(int k=2;k<=7;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
                 for(int k=0;k<=9;k++)whole=whole+V(layers[k].gradient)*(k>=3&&k<=8?float(crust.amplitude):1.f);for(int k=6;k<=8;k++)beds=beds+V(layers[k].gradient)*(k==6?.13f:.53f);
-                const F own=relief::shape(reliefOrigin,V(0.f),V(up),guide,F(0.f),F(float(surface-7790.)),F(float(pool.head)),F(float(.13*(ridge-summit)+.53*apron+.42*spectra[0][9].mean*height[9])),beds,F(float(weathering-double(spectra[0][9].mean)*height[9])),V(layers[9].gradient),whole,F(float(crust.evolved)),F(float(1.+eroded.fraction*eroded.sheet.mantle.inherited)),none);
+                const F own=relief::shape(reliefOrigin,V(0.f),V(up),guide,F(0.f),F(float(surface-7790.)),F(float(pool.head)),F(float(.13*(ridge-summit)+.53*apron+.42*spectra[0][9].mean*height[9])),beds,F(float(weathering-double(spectra[0][9].mean)*height[9])),V(layers[9].gradient),relief::terrace(F(layers[8].originTint),V(layers[8].gradient)*float(crust.amplitude),F(float(height[8]*crust.amplitude)*.221f),F(0.f)),whole,F(float(crust.evolved)),F(float(1.+eroded.fraction*eroded.sheet.mantle.inherited)),gullies.free(V(0.f)),none);
                 const auto lane=[&](F v){alignas(64) float q[sizeof(F)/4];__builtin_memcpy(q,&v.v,sizeof(F));return float(free)*q[0];};reliefTilt={lane(none.x),lane(none.y),lane(none.z)};      // stones and tufts sit on this slope
                 alignas(64) float one[sizeof(F)/4];__builtin_memcpy(one,&own.v,sizeof(F));
                 const double add=free*double(one[0]);surface=std::clamp(surface+add,sea,17800.);built+=add;
@@ -1771,7 +1771,9 @@ struct Frame {
         if(dunes::enabled(id)&&(id>=3||(id==0&&jointbed::enabled))){
             desert.init(id,x*scale,y*scale,z*scale);
             if constexpr(!rooting)desert.look();
-            desertRise=float(id==0?desert.stand(surface-7790.,lakeStage,riverMargin,riverCover):desert.stand(surface-7790.));
+            // Sand of the old dune map does not lie on land that rivers have worked out anew: its hills and valleys are not where the map thinks.
+            const double worked=id==0&&ranges::enabled()?std::max(double(riverCover),ranges::inside(0,x*scale,y*scale,z*scale,true)):riverCover;
+            desertRise=float(id==0?desert.stand(surface-7790.,lakeStage,riverMargin,worked):desert.stand(surface-7790.));
             // Average over a crest and its complementary hollow. Both
             // receive the same column budget in aggregate. The rigid crest
             // can emerge from a thin drift. A deep drift shares one surface.
@@ -1782,9 +1784,9 @@ struct Frame {
                 for(int k=10;k<=12;k++)relief+=height[k]*(layers[k].origin-double(spectra[0][k].mean));
                 const double inherited=fan::incision::drainage?eroded.fraction*eroded.sheet.mantle.inherited:0.;
                 const float stone=float((beforeDesert-beforeClasts)+relief*(1.+inherited));
-                const float room=dunes::room(float(beforeDesert-7790.),lakeStage,riverMargin,riverCover);
+                const float room=dunes::room(float(beforeDesert-7790.),lakeStage,riverMargin,float(worked));
                 const float spare=std::min(desertRise,std::max(0.f,room-desertRise));
-                const float mobile=dunes::curve(1.f-2.f*riverCover);
+                const float mobile=dunes::curve(1.f-2.f*float(worked));
                 desertRise-=mobile*std::clamp(stone,-spare,spare);
                 if(desert.openSquare<=0.f)
             desertRise=dunes::setback::constrain<false>(id,desert.eye,desertRise).depth;
@@ -2438,7 +2440,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     const bool carve=id==0&&(::peri::erosion::on()||stepsHere);
     const bool tilted=carve||(id==0&&jointbed::enabled&&any(footprint<.375f*float(wavelength[11])));
     V carveGuide(0.f),carvePrior(0.f),carveGrad(0.f);
-    const bool shaped=id==0&&lastFold==8&&relief::on()&&any(footprint<48.f),guided=tilted||shaped;const int guides=shaped?7:6;V shapeGuide(0.f),shapeTilt(0.f),shapeDip(0.f);F shapeParent(0.f),shapeHump(0.f);
+    const bool shaped=id==0&&lastFold==8&&relief::on()&&any(footprint<48.f),guided=tilted||shaped;const int guides=shaped?7:6;V shapeGuide(0.f),shapeTilt(0.f),shapeDip(0.f);F shapeParent(0.f),shapeHump(0.f),shapeBench(0.f);::peri::relief::Terrace shapeSteps{F(0.f),V(0.f)};
     survey::Band saved;
     if constexpr(fixedId==2)saved.at(V(frame.grade.offset)+p);
     F rock=0,grain=0,crust=0,ridges=0,dune=0,vein=0,prior=0,older=0,sediment=0,fine=0;
@@ -2559,6 +2561,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
         V grad;
         F delta,value,tint=s.originTint;
         V erosion(0);
+        F stepsAt(s.originTint);
         V guideNear(s.gradient);
         if(!full){
             grad=guideNear;
@@ -2626,6 +2629,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
                 erosion=(V(s.axisU)*erosion.x+V(s.axisV)*erosion.y+V(s.axisW)*erosion.z+
                          priorGradient*link)*s.amp;
             }
+            if(shaped&&k==8)stepsAt=a.tint;
             F actual=(a.h-s.origin)*s.amp;
             if(guided&&k<=guides){F link=.391f*a.du-.277f*a.dv+.197f*a.dw;carveGrad=(V(s.axisU)*a.du+V(s.axisV)*a.dv+V(s.axisW)*a.dw+carvePrior*link)*s.amp;if(shaped&&s.kind==7){const F f7=frac(a.tint*3.1f),t7=sat((f7-.281f)*2.21f),q7=2.21f*6.f*t7*(1.f-t7)-1.f;carveGrad=carveGrad*((1.f+.6851f*q7)/(1.f+.1922f*q7));}}
             V dg(0);
@@ -2680,7 +2684,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
                     const F cosine=sqrtF(sq(lower)/hi(1.e-12f,sq(distance)*normal2));
                     pitch=lo(pitch,footprint*(1.f+.83f*smooth(.65f,.129f,cosine)));
                 }
-                shapeParent=separation+.42f*float(spectra[0][9].mean)*s.amp;if constexpr(shading)shapeTilt=separationSlope;shapeHump=(s.origin*s.amp+delta-float(spectra[0][9].mean)*s.amp)*blend;if constexpr(shading)shapeDip=grad*blend;}
+                shapeBench=ground.modern*blend;shapeParent=separation+.42f*float(spectra[0][9].mean)*s.amp;if constexpr(shading)shapeTilt=separationSlope;shapeHump=(s.origin*s.amp+delta-float(spectra[0][9].mean)*s.amp)*blend;if constexpr(shading)shapeDip=grad*blend;}
             separation=separation+(s.origin*s.amp+delta)*coefficient;
             if constexpr(shading)separationSlope=separationSlope+grad*coefficient;
             if(k==9){
@@ -2697,6 +2701,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
                 }
             }
         }
+        if(shaped&&k==8)shapeSteps=::peri::relief::terrace(stepsAt,shading?grad*(blend*ground.rough):V(0.f),(.221f*s.amp)*blend*ground.rough,footprint);
         if(guided&&k<=guides){
             if(!active&&!shaped)carveGrad=V(s.gradient);
             if(k>=2){
@@ -3190,7 +3195,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     }
     if(shaped&&any((islet<.0001f)&(dry>0.f))){
         V tilt(0.f);const F free=mask(dry,islet<.0001f);
-        layer=layer+free*relief::shape(frame.reliefOrigin,p,surfaceAxis,shapeGuide,footprint,layer-datum.low,ground.pool.head,shapeParent,shapeTilt,shapeHump,shapeDip,g,ground.modern,1.f+deposit.inherited,tilt);
+        layer=layer+free*relief::shape(frame.reliefOrigin,p,surfaceAxis,shapeGuide,footprint,layer-datum.low,ground.pool.head,shapeParent,shapeTilt,shapeHump,shapeDip,shapeSteps,g,shapeBench,1.f+deposit.inherited,frame.gullies.free(p),tilt);
         if constexpr(shading){tilt=tilt*free;g=g+tilt;bedGradient=bedGradient+tilt;}
     }
     jointbed::Relief joints;F skinBare=0.f;
@@ -3341,8 +3346,8 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
     if(dunes::enabled(0)&&id==0&&frame.desert.possible(p)){
         V tilt(0);F sand=0,dried=0;
         const F bare=layer-frame.desert.rise;
-        F resolved=0;
-        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low+ground.pool.head,F(-1.e6f)),margin,riverCover,g,desertPan,dried,desertRock,&resolved);
+        F resolved=0;const F worked=frame.solved.count?hi(riverCover,frame.solved.inside(p,true)):riverCover;
+        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low+ground.pool.head,F(-1.e6f)),margin,worked,g,desertPan,dried,desertRock,&resolved);
         // A pair at elevations +/-a shares 2H of mobile sand. Each
         // contact gets H - clamp(a,-H,H). Deep sand conceals the local
         // clast relief and its gradient, leaving broader land intact.
@@ -3353,7 +3358,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
             const F z=bare+float(frame.desert.raw+frame.desert.rise);
             const F high=.43f*hi(0.f,(z-ground.pool.head)-.75f);
             const F toe=lo(high,.34f*hi(0.f,margin-1.f));
-            const F flood=sat(riverCover);
+            const F flood=sat(worked);
             const F space=(high+(toe-high)*ease(flood))*(1.f-flood)*ease(sat((3800.f-z)*(1.f/1600.f)));
             const F spare=lo(pile,hi(0.f,space-pile));
             const F mobile=ease(sat(1.f-2.f*flood));

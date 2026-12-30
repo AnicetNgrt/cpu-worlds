@@ -1635,10 +1635,11 @@ struct Tile {
         }
 #ifdef PERI_WATERSHED_REV
         if(drainageArchive.restore(*this)){
-            if(!arcs.empty()||!ranges::enabled())return;
-            // The archive knows this page as open sea. Solve it if new land stands here.
+            if(!ranges::enabled())return;
+            // The archive knows this page as open sea, or as it was before its land was refined. Solve it if new land stands here.
             Node middle;middle.locate(k.face,k.i*side+side/2,k.j*side+side/2);
-            if(!ranges::covers(0,middle.x,middle.y,middle.z,.75*width))return;
+            if(!ranges::covers(0,middle.x,middle.y,middle.z,.75*width,!arcs.empty()))return;
+            arcs.clear();sections.reset();
             local=Mesh<32,31>();wide=Mesh<128,176>();
         }
         // Written once for the new land (PERI_RANGES_RIVERS); without the file the page is solved here.

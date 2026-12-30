@@ -62,11 +62,20 @@ struct Origin {
         return w;
     }
 };
-// The hard bed of fields.hpp (hardbed::Contact, same numbers): step height and its change with depth.
+// Two sizes of the land were cut into steps along their own lines of equal value, not along level beds: the 134 m band into terraces (kind 7), and the
+// hard bed of fields.hpp into a ridge beside a trough. Every bump and hollow got rings like contour lines. Soil has no such steps and real beds lie
+// level (rock-steps.hpp), so both go here, everywhere but at places.
+// Terrace: metres the 134 m band stands above (+) or below its own smooth form, and what the steps add to its slope. at: the band's smooth value, grad: slope with steps
+struct Terrace {F height;V slope;};
+inline Terrace terrace(F at,V grad,F metres,F footprint){
+    const F q=at*3.1f,f=q-floorF(q),t=sat((f-.281f)*2.21f),rate=mix(F(.062f*3.1f),F(.221f*3.1f),smooth(.125f,.018f,footprint*(1.f/134.f)))*(2.21f*6.f*t*(1.f-t)-1.f),fade=smooth(47.f,24.f,footprint);
+    return {(t*t*(3.f-2.f*t)-f)*(metres*fade),grad*(rate/(1.f+rate)*fade)};
+}
+// The hard bed (hardbed::Contact, same numbers): step height and its change with depth.
 struct Bed {F depth,u2,gate;explicit Bed(F at):depth(at-19.03006f),u2(sq(depth*(1.f/14.f))),gate(hi(0.f,1.f-u2)){}F relief()const{return (1.24f*depth)*(gate*gate*gate);}F slope()const{return 1.24f*(gate*gate)*(1.f-7.f*u2);}};
 // guide: slope of the bands from 94 km to 516 m (the short steps of the 134 m band are steep on every plain and say nothing about soil). high: metres over the sea, head: level of the lake here, both on the finished land.
-// parent, tilt: depth in the folded beds without the 30 m band, and its slope; bench: strength of the hard bed. lifted: metres of finished land for a metre of this size, more than one on uplifted hills. hump, dip: today's 30 m band about its mean, and its slope. land: the slope before this.
-inline F shape(const Origin& o,V p,V n,V guide,F footprint,F high,F head,F parent,V tilt,F hump,V dip,V land,F bench,F lifted,V& slope){
+// parent, tilt: depth in the folded beds without the 30 m band, and its slope; bench: strength of the hard bed. steps: terraces of the 134 m band. wild: 0 at a place, which keeps its steps and with them its ground to the bit. lifted: metres of finished land for a metre of this size, more than one on uplifted hills. hump, dip: today's 30 m band about its mean, and its slope. land: the slope before this.
+inline F shape(const Origin& o,V p,V n,V guide,F footprint,F high,F head,F parent,V tilt,F hump,V dip,const Terrace& steps,V land,F bench,F lifted,F wild,V& slope){
     slope=V(0.f);const F lift=(high-head-1.f)*(1.f/9.f),q0=sat(lift),foot=q0*q0*(3.f-2.f*q0);F h(0.f);
     if(!any(foot>0.f)||!any(footprint<48.f))return h;
     V edge;const V g=guide-n*dot(n,guide);const F S=sqrtF(dot(g,g)+1.e-8f),rock=smooth(.50f,.90f,S),free=o.free(p,edge),keep=free*foot;
@@ -75,9 +84,9 @@ inline F shape(const Origin& o,V p,V n,V guide,F footprint,F high,F head,F paren
     h=(share-1.f)*hump*lifted;
     slope=dip*((share-1.f)*lifted);
     // The hard bed is cut by the same 30 m size and prints its round patches a second time as little steps: it takes the calmed size too.
-    const Bed was(parent+.42f*hump),now(parent+.42f*share*hump);
-    h=h+bench*(now.relief()-was.relief());
-    slope=slope+((tilt+dip*(.42f*share))*now.slope()-(tilt+dip*.42f)*was.slope())*bench;
+    const Bed was(parent+.42f*hump),now(parent+.42f*share*hump);const F left=1.f-wild;
+    h=h+bench*(now.relief()*left-was.relief())-steps.height*(lifted*wild);
+    slope=slope+((tilt+dip*(.42f*share))*(now.slope()*left)-(tilt+dip*.42f)*was.slope())*bench-steps.slope*(lifted*wild);
     slope=slope*keep+edge*(h*foot);slope=slope+land*(h*free*(6.f/9.f)*q0*(1.f-q0));slope=slope-n*dot(n,slope);
     return h*keep;
 }

@@ -434,10 +434,11 @@ inline double height(int body,double x,double y,double z){
 }
 // How far inside the solved squares a point lies: 0 outside, 1 from 3 km inside the edge. Other rules of relief stay out there.
 constexpr double INNER=3000;
-inline double inside(int body,double x,double y,double z){
+constexpr uint32_t REFINED=3;      // land worked out anew by rivers and slopes, planets/live/squares.cpp
+inline double inside(int body,double x,double y,double z,bool refined=false){      // refined: only land of that kind
     double out=1;
     seek(body,x,y,z,0.,[&](const Range& q){
-        if(x*q.c[0]+y*q.c[1]+z*q.c[2]<=0.)return false;
+        if((refined&&q.kind!=REFINED)||x*q.c[0]+y*q.c[1]+z*q.c[2]<=0.)return false;
         const double u=x*q.e[0]+y*q.e[1]+z*q.e[2],v=x*q.f[0]+y*q.f[1]+z*q.f[2];
         const double t=std::min(1.,std::max(0.,(q.half-std::max(std::abs(u),std::abs(v)))/INNER));
         out*=1-t*t*(3-2*t);
@@ -456,10 +457,14 @@ inline double soaked(double x,double y,double z){
 }
 // The same water in fewer beds: how much more a brook needs there before it cuts a bed of its own.
 inline double gathered(double x,double y,double z){return 1.+10.*(soaked(x,y,z)-1.);}
-// New land out of the open sea of Pelagos, for the solver of its brooks. depth: height of the older ground over the sea.
-inline double risen(double depth,double x,double y,double z){return depth<0.?height(0,x,y,z):0.;}
-inline bool covers(int body,double x,double y,double z,double reach){
-    return seek(body,x,y,z,reach,[&](const Range& q){return x*q.c[0]+y*q.c[1]+z*q.c[2]>0&&std::abs(x*q.e[0]+y*q.e[1]+z*q.e[2])<q.half+reach&&std::abs(x*q.f[0]+y*q.f[1]+z*q.f[2])<q.half+reach;});
+// New land of Pelagos for the solver of its brooks: out of the open sea, and refined land (kind 3), whose valleys carry their own brooks.
+// depth: height of the older ground over the sea.
+inline double risen(double depth,double x,double y,double z){
+    if(depth<0.)return height(0,x,y,z);
+    double s=0;seek(0,x,y,z,0.,[&](const Range& q){if(q.kind==REFINED)s+=height(q,x,y,z);return false;});return s;
+}
+inline bool covers(int body,double x,double y,double z,double reach,bool refined=false){      // refined: only land of that kind
+    return seek(body,x,y,z,reach,[&](const Range& q){return (!refined||q.kind==REFINED)&&x*q.c[0]+y*q.c[1]+z*q.c[2]>0&&std::abs(x*q.e[0]+y*q.e[1]+z*q.e[2])<q.half+reach&&std::abs(x*q.f[0]+y*q.f[1]+z*q.f[2])<q.half+reach;});
 }
 // One eye (or one probe) and the packets of rays around it.
 struct Origin {
@@ -696,9 +701,10 @@ struct Origin {
     static I mull(I a,I b){return _mm512_mullo_epi32(a,b);}
 #endif
     // The same measure as inside() above, for the points of a packet.
-    F inside(V p)const{
+    F inside(V p,bool refined=false)const{
         F out(1.f);
         each(p,[&](const Local& a,F du,F dv){
+            if(refined&&a.q->kind!=REFINED)return;
             F u=absF(F(a.ou)+du),v=absF(F(a.ov)+dv);
             out=out*(1.f-ease(sat((F(float(a.q->half))-hi(u,v))*float(1/INNER))));
         });
