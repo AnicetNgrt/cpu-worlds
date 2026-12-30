@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,re,workshare,json
 
-SORTS=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue)\b')  # see same.hpp
+SORTS=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue|make_heap|push_heap|pop_heap|partition)\b')  # see same.hpp
 
 # FTLC stops inlining into a function whose frame passes 64 KB, unless it must. The scene's large functions pass that with their
 # first few hundred vectors, and then every sum of 16 lanes was a call that takes and gives its numbers through memory.
@@ -27,6 +27,33 @@ def world_state(text):
 def adapt(name,text):
     text=SORTS.sub(r'ftl_same::\1',text)
     if name=='simd.hpp':text=SMALL.sub(r'\1inline __attribute__((always_inline)) ',text)
+    if name=='simd.hpp':  # GNU vectors and Intel's are two types to FTLC. The game takes them for one, so the 16 lanes turn into either
+        text=replace_once(text,'''struct F {
+    __m512 v;
+''','''using Gnu=float __attribute__((vector_size(64)));
+struct Lanes : __m512 {
+    Lanes()=default;
+    Lanes& operator=(__m512 x){static_cast<__m512&>(*this)=x;return *this;}
+    operator Gnu() const {Gnu x;__builtin_memcpy(&x,this,sizeof x);return x;}
+    float& operator[](int i){return reinterpret_cast<float*>(this)[i];}
+    float operator[](int i) const {return reinterpret_cast<const float*>(this)[i];}
+};
+struct F {
+    Lanes v;
+''')
+        # Set on every way that can be taken, but not on one that only looks possible: there FTLC gives the value of an earlier turn of the loop. So none starts without a value.
+        text=replace_once(text,'    F() = default;\n','    F() {v=_mm512_setzero_ps();}\n')
+        text=replace_once(text,'    F(float x): v(_mm512_set1_ps(x)) {}\n','    F(float x) {v=_mm512_set1_ps(x);}\n')
+        text=replace_once(text,'    F(__m512 x): v(x) {}\n','''    F(__m512 x) {v=x;}
+    F(Gnu x) {__builtin_memcpy(&v,&x,sizeof v);}
+''')
+    if name=='vector.hpp' and 'namespace cw::material' in text:
+        wide=lambda s:re.sub(r'\b([abcv])\b(?=[,)])',r'ftl_packet<__m512>(\1)',s)
+        for a in ('_mm512_fmadd_ps(a, b, c)','_mm512_sqrt_ps(v)'):text=replace_once(text,'return '+a,'return ftl_packet<F>('+wide(a)+')')
+        text=replace_once(text,'return _mm512_permutex2var_ps(_mm512_loadu_ps(table), (__m512i)i, _mm512_loadu_ps(table + 16));',
+            'return ftl_packet<F>(_mm512_permutex2var_ps(_mm512_loadu_ps(table), ftl_packet<__m512i>(i), _mm512_loadu_ps(table + 16)));')
+        text=replace_once(text,'_mm512_test_epi32_mask((__m512i)mask, (__m512i)mask)','_mm512_test_epi32_mask(ftl_packet<__m512i>(mask), ftl_packet<__m512i>(mask))')
+        for a,b in (('a < b ? a : b','min'),('a > b ? a : b','max')):text=replace_once(text,'return '+a,'return ftl_packet<F>('+wide(f'_mm512_{b}_ps(a, b)')+')')
     if name=='world-state.hpp':text=world_state(text)
     if name=='civ-trim.hpp':
         text=replace_once(text,'#include <malloc.h>','''#include <malloc.h>

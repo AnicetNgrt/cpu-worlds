@@ -1,4 +1,7 @@
 #pragma once
+#ifndef MADV_POPULATE_READ
+#define MADV_POPULATE_READ 22  // Linux 5.14, missing in FTLC's headers
+#endif
 // Sorting that leaves equal elements where GNU's C++ library leaves them. The standard does not say where that is, FTLC's own
 // library puts them elsewhere, and then the towns choose other houses, lamps and boxes. Written from the description of the
 // methods: introsort with the median of three and runs of 16, heaps with a hole that sinks to the bottom first.
@@ -66,6 +69,17 @@ template<class I, class L = std::less<>> void nth_element(I first, I nth, I last
     insertion(first, last, less);
 }
 template<class I, class L = std::less<>> void partial_sort(I first, I middle, I last, L less = {}) { if (first != middle) partial(first, middle, last, less); }
+template<class I, class L = std::less<>> void make_heap(I first, I last, L less = {}) { heap(first, last, less); }
+template<class I, class L = std::less<>> void push_heap(I first, I last, L less = {}) { Thing<I> thing = std::move(*(last - 1)); rise(first, last - first - 1, Way<I>(0), std::move(thing), less); }
+template<class I, class L = std::less<>> void pop_heap(I first, I last, L less = {}) { if (last - first > 1) take(first, last - 1, last - 1, less); }
+template<class I, class P> I partition(I first, I last, P chosen) {
+    for (;; ++first) {
+        while (first != last && chosen(*first)) ++first;
+        if (first == last) return first;
+        do if (first == --last) return first; while (!chosen(*last));
+        std::iter_swap(first, last);
+    }
+}
 
 template<class T, class C = std::vector<T>, class L = std::less<typename C::value_type>> class priority_queue {
     C all; L less;

@@ -10,7 +10,7 @@ import concurrent.futures as cf, json, os, re, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [f'{TOP}/game', HERE]
-import adapt, build as game, order, workshare
+import adapt, build as game, order, twins, workshare
 
 FTLC = os.environ.get('FTLC', '/opt/cpuw/ftlc/ftlc')
 WORK = f'{game.OUT}/ftlc'
@@ -21,6 +21,7 @@ OWN = ('civ', 'civcity', 'peri', 'craft', 'ephemeris', 'building', 'fair', 'lit_
 FASTER = {'nanite.cpp': 'city/kit/civ/structure/steps.hpp', 'lazy_share.cpp': 'city/render/civ-farlazy.hpp'}
 # The controls and the traffic read this one from the settings, the scene has it fixed. All units are one program here, and of equal names FTLC takes the first.
 SCREEN = '-Dscreen=screen_{}'
+UNITS = {}  # what was compiled, for twins.py
 WRAP = f"""
 #include "{HERE}/erase.hpp"
 #define FTL_OUT(NAME,F) extern "C" void* const NAME=(void*)&ftl_erase::As<F>::go;
@@ -69,6 +70,7 @@ def put(folder, files, change, parallel=False):
 
 
 def compile(name, folder, flags, unit):
+    UNITS[name] = folder, unit, flags
     out = f'{WORK}/{name}.o'
     r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', *(f for f in flags if f not in DROP), '-c', unit, '-o', out],
                        cwd=folder, capture_output=True, text=True)
@@ -209,17 +211,18 @@ def main(out):
     jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{libraries()}'], 'server/player.cpp'
     jobs['core'] = part, 'core', {'core.cpp': '../ports/ftlc/core.cpp'}, adapt.city, ['-O2'], 'core.cpp'
     only = os.environ.get('ONLY')
-    objects, failed = {}, 0
+    objects, failed = {}, []
     with cf.ThreadPoolExecutor(min(os.cpu_count(), 14)) as pool:
         running = {pool.submit(*j): n for n, j in jobs.items() if not only or n in only.split(',')}
         for job in cf.as_completed(running):
             try:
                 objects[running[job]] = job.result()
             except Exception as e:
-                failed += 1
-                print(f'FAILED {running[job]} {e}', file=sys.stderr, flush=True)
+                failed.append(f'FAILED {running[job]} {e}')
     if failed:
-        sys.exit(f'{failed} parts failed')
+        sys.exit('\n'.join(failed))  # last, whoever reads the log sees only its end
+    if twice := twins.differ(UNITS, f'{TOP}/game/settings/worker.json'):
+        sys.exit('\n'.join([*twice, 'FTLC would take the first for both. Give one a name of its own, see SCREEN.']))
     # The controls first: a town asks for its settings while the program starts, and that needs the table of all towns.
     # The scene before the traffic, as in the C++ link: they share headers, and the scene's are the ones that count.
     first = ['controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
