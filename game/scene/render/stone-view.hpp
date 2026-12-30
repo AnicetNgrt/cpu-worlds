@@ -8,7 +8,7 @@ struct StoneView {
     // Euler's bound on the edges of a 14-face convex polyhedron.
     Edge edges[36];
     Vec ground;
-    float inverse;
+    float inverse,brightest=1.35f;      // most that the heaped soil is lit more than the ground round it
     int count=0;
     StoneView(Vec axis,Vec normal,float r,float h,float seed):ground(normal),inverse(1.f/r){
         // Clip each pairwise line once in the canonical stone chart.
@@ -59,7 +59,7 @@ struct StoneView {
         V out=p-n*dot(p,n);out=out*(1.f/sqrtF(dot(out,out)+1.e-6f));const F down=dot(out,fall)*(1.f/S);
         const F lean=near*(.13f+grade*(.36f*hi(0.f,-down)-.44f*hi(0.f,down))),flat=hi(.16f,dot(n,sun));
         const F turned=hi(0.f,(flat+lean*dot(out,sun))*(1.f/(flat*sqrtF(1.f+lean*lean))));
-        color=color*(lo(F(1.35f),hi(F(.62f),1.f+.60f*(turned-1.f)))*(1.f-.16f*smooth(.16f,.0f,gap)*near));
+        color=color*(lo(F(brightest),hi(F(.62f),1.f+.60f*(turned-1.f)))*(1.f-.16f*smooth(.16f,.0f,gap)*near));
     }
     inline F projected(V delta)const{
         V p=delta*inverse;

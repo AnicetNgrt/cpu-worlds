@@ -8,7 +8,7 @@
     static double plantCell(int layer){return layer==5?1.779:layer==3?.139:layer==4?.674:layer==0?.227:layer==1?.713:1.63;}
     static double plantRange(int layer){return layer==5?111.:layer==3?6.8:layer==4?38.:layer==0?9.8:layer==1?(Colony::enabled()?27.:18.):(Colony::enabled()?62.:34.);}
     static double stoneCell(int layer){return layer==4?61.:layer==3?14.7:layer==2?3.72:layer==1?.978:.319;}
-    static double stoneRange(int layer){return layer==4?1900.:layer==3?340.:layer==2?72.:layer==1?23.:9.7;}
+    static double stoneRange(int layer,bool known=false){return stones::range(layer,known);}
     // Square pixels one cell of ground must fill before its plant is worth a visit, and from where it stands in full.
     static constexpr double cellFrom=8.,cellFull=24.;
     static float cellShare(const Camera& c,double cell,Vec base,Vec up,Vec slope,float real,float range){
@@ -60,7 +60,7 @@
         void look(const Camera& c,const Frame& f,Table* found,int y)const{
             const float lens=c.tanHalf/.55f;const double R=planets[f.id][0]*1.e6;
             const bool blocks=body==0&&::peri::geo::canyonstrata::blocks();const int kinds=6+(blocks&&::peri::geo::canyonstrata::blockLevel()>1?5:3);
-            double most=0;for(int k=0;k<kinds;k++)most=std::max(most,k<6?plantRange(k):stoneRange(k-6));
+            double most=0;for(int k=0;k<kinds;k++)most=std::max(most,k<6?plantRange(k):stoneRange(k-6,f.landSheet.inside>.5));
             if(std::max(0.,double(f.clearance)-10010.)*lens>most)return;
             constexpr int across=16,down=8,lanes=sizeof(F)/sizeof(float);const float px=2.f*c.tanHalf/c.h;
             const double eye[3]={c.nearEye[0]*1.e6,c.nearEye[1]*1.e6,c.nearEye[2]*1.e6};
@@ -84,7 +84,7 @@
                     const Vec along=unit(step(ray,n,-dot3(ray,n))),side=cross3(n,along);
                     const double grain=double(far)*px,wide=.75*across*grain,deep=.75*down*grain/s;
                     for(int k=0;k<kinds;k++){
-                        const double cell=k<6?plantCell(k):stoneCell(k-6),range=k<6?plantRange(k):stoneRange(k-6);
+                        const double cell=k<6?plantCell(k):stoneCell(k-6),range=k<6?plantRange(k):stoneRange(k-6,f.landSheet.inside>.5);
                         const double pad=(k==5?2.4:1.)*cell;
                         if(far*lens>range+(deep+pad)*lens||far+deep+pad<range)continue;
                         if(cell*cell*s<.5*cellFrom*grain*grain&&far>1.5*range)continue;

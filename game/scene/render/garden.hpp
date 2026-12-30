@@ -8,6 +8,7 @@
 #include "blade-bank.hpp"
 #include "foliage-path.hpp"
 #include "seedbed.hpp"
+#include "stones.hpp"
 #include "habitat-bank.hpp"
 #include "city-canopy.hpp"
 #include "void-store.hpp"
@@ -4929,6 +4930,7 @@ struct Garden {
         bool coral=false,nearOpening=false;
         uint32_t detritus=0;
         float gravel=0.f,depth=0.f;int rock=-1;
+        bool known=false;float round=0.f;int more=0;      // the land is known step by step: stones.hpp says what lies here
         Vec current{};float drop=0;bool lava=false;
     };
     #include "stone-light.hpp"
@@ -4967,9 +4969,27 @@ struct Garden {
             for(const auto& item:tiles[i])m.pieces.emplace_back(i,item);
         m.key.set(*this,c);
     }
+    // The same where the land is known: every size in its own share, one stone at a seed.
+    static bool rest(TalusSite& site,const stones::Bed& land,int layer,double cell,const double* dir,float age,float onset){
+        const double R=planets[0][0]*1.e6;const auto lot=stones::lot(land,.9f*(layer?float(stoneCell(layer-1)):.09f),.9f*float(cell),age);
+        const float chance=std::min(.92f,lot.count*float(cell*cell));
+        if(onset>chance||lot.width<1.2f*land.snow)return false;
+        Frame sample;sample.atSite(0,dir[0],dir[1],dir[2]);
+        const double elevation=sample.scalarHeight*1.e6;const float size=.5f*lot.width;
+        if(elevation+sample.bedOffset<7790.012||civ::growth().occupied(dir,R+elevation,2.6f*size,1.))return false;
+        if(opencut::gone(0,dir[0]*(R+elevation),dir[1]*(R+elevation),dir[2]*(R+elevation),size,&site.nearOpening))return false;
+        site.known=true;site.round=land.round;{const float left=std::min(3.f,lot.count*float(cell*cell)/chance-1.f),part=onset/chance*37.f;site.more=int(left+part-std::floor(part));}site.rock=stones::OWN+stones::rockOf(land,onset/chance);site.gravel=0.f;site.coral=site.lava=false;
+        site.elevation=elevation;site.size=size;site.depth=clastDepth(sample)+.6f*land.snow;site.shore=site.riverWet=site.drop=0.f;site.thermal=.5f;site.current={};
+        site.detritus=detritusAt(sample,biomassAt(sample),0.f);site.up=sample.up;site.ground=unit(step(sample.up,land.slope,-1.f));
+        return true;
+    }
     // Whether a stone lies at this seed and which: a function of the place alone, asked by talus() and by every root near it.
     static bool settle(TalusSite& site,int body,int layer,double cell,const double* dir,float age,float onset,bool blocks){
         const double R=planets[body][0]*1.e6;const bool moon=body==2,volcanic=body==3;
+                        if(body==0&&::peri::landsheet::on()){
+                            const auto land=stones::bed(dir[0]*R,dir[1]*R,dir[2]*R);
+                            if(land.inside>.5f)return rest(site,land,layer,cell,dir,age,onset);
+                        }
                         float foot=blocks?::peri::geo::canyonstrata::foot(dir,R):0.f;
                         if(layer>2&&onset>.8f*foot)return false;
                         Frame sample;
@@ -5085,14 +5105,14 @@ struct Garden {
         const bool blocks=::peri::geo::canyonstrata::blocks();const double R=planets[0][0]*1.e6;
         struct Known{TalusSite site;bool lies=false;};static thread_local std::vector<Known> known;if(known.empty())known.resize(1024);
         const int axis=std::abs(at[0])>std::abs(at[1])?(std::abs(at[0])>std::abs(at[2])?0:2):(std::abs(at[1])>std::abs(at[2])?1:2),a=(axis+1)%3,b=(axis+2)%3;
-        bool under=false;
+        bool under=false;const bool known_=::peri::landsheet::on()&&stones::bed(at[0]*R,at[1]*R,at[2]*R).inside>.5f;
         for(int layer=blocks&&::peri::geo::canyonstrata::blockLevel()>1?4:2;layer>=0&&!under;--layer){
             const double cell=layer==4?61.:layer==3?14.7:layer==2?3.72:layer==1?.978:.319;
             const int i0=int(std::floor(at[a]*R/cell)),j0=int(std::floor(at[b]*R/cell));
             for(int j=j0-2;j<=j0+2&&!under;j++)SeedShell::visit<true>(axis,a,b,at[axis],R,cell,i0-2,i0+2,1,j,layer,0,[&](const int* index,const double* dir,Dice dice,float onset){
                 if(under)return;
                 const uint32_t slot=dice.h;const float age=dice();
-                const float most=float(cell)*1.67f*(layer>2?.055f+.20f*age*age*age:layer==2?.061f+.191f*age*age:layer==1?.043f+.147f*age*age:.037f+.109f*age*age);
+                const float most=known_?.46f*float(cell):float(cell)*1.67f*(layer>2?.055f+.20f*age*age*age:layer==2?.061f+.191f*age*age:layer==1?.043f+.147f*age*age:.037f+.109f*age*age);
                 Vec away{float((at[0]-dir[0])*R),float((at[1]-dir[1])*R),float((at[2]-dir[2])*R)};
                 if(most<.03f||dot3(away,away)>6.25f*most*most)return;
                 auto& k=known[slot&1023u];
@@ -5102,7 +5122,7 @@ struct Garden {
                 if(!k.lies)return;
                 const Vec up=k.site.up,east=unit(cross3(std::abs(up.y)<.96f?Vec{0,1,0}:Vec{1,0,0},up)),north=cross3(up,east);
                 away=step(away,up,-dot3(away,up));
-                const float phase=dice()*6.283185f,pigment=dice();const int group=layer==2?3+int(4*dice()):1+int(2.31f*dice());
+                const float phase=dice()*6.283185f,pigment=dice();int group=layer==2?3+int(4*dice()):1+int(2.31f*dice());if(k.site.known)group=1;
                 for(int n=0;n<group;n++){
                     const float ang=phase+2.39996323f*n+(dice()-.5f)*.662f;const Vec side=add(scale(east,std::cos(ang)),scale(north,std::sin(ang)));
                     float r=k.site.size;Vec from=away;
@@ -5135,7 +5155,7 @@ struct Garden {
         bool moon=body==2,volcanic=body==3;
         for(int layer=blocks&&::peri::geo::canyonstrata::blockLevel()>1?4:2;layer>=0;--layer){
             double cell=layer==4?61.:layer==3?14.7:layer==2?3.72:layer==1?.978:.319;
-            double range=layer==4?1900.:layer==3?340.:layer==2?72.:layer==1?23.:9.7;
+            double range=stoneRange(layer,body==0&&frame.landSheet.inside>.5);
             const bool here=rings&&!(frame.clearance>range*1.73f);if(!here&&!coverFar(6+layer,7+layer))continue;
             int count=int(range/cell)+2;
             int i0=int(std::floor(eye[a]*R/(d*cell))),j0=int(std::floor(eye[b]*R/(d*cell)));
@@ -5168,11 +5188,12 @@ struct Garden {
                     if(!(share>0.f))return;
                     float fade=smooth1(float((range-distance*lens)/(.429*range)))*share;
                     float size=site.size,shore=site.shore,thermal=site.thermal;
+                    if(site.known){size*=fade;fade=1.f;}       // it sinks out of sight instead of turning to glass
                     Vec up=site.up,ground=site.ground;
                     Vec east=unit(cross3(std::abs(up.y)<.96f?Vec{0,1,0}:Vec{1,0,0},up));
                     Vec north=cross3(up,east);
                     float phase=dice()*6.283185f,pigment=dice();
-                    int group=layer==2?3+int(4*dice()):1+int(2.31f*dice());
+                    int group=layer==2?3+int(4*dice()):1+int(2.31f*dice());if(site.known)group=1+site.more;
                     for(int k=0;k<group;k++){
                         float ang=phase+2.39996323f*k+(dice()-.5f)*.662f;
                         Vec side=add(scale(east,std::cos(ang)),scale(north,std::sin(ang)));
@@ -5181,8 +5202,8 @@ struct Garden {
                         Vec root=base;
                         float r=size;
                         if(k>0){
-                            root=step(base,side,r*(.77f+1.21f*dice()));
-                            r*=.137f+.374f*dice();
+                            if(site.known){root=step(base,side,float(cell)*(.30f+.35f*dice()));r*=.45f+.60f*dice();}      // as many as the law asks for beyond one at a seed
+                            else{root=step(base,side,r*(.77f+1.21f*dice()));r*=.137f+.374f*dice();}
                             const double px=c.nearEye[0]+root.x*1.e-6,py=c.nearEye[1]+root.y*1.e-6,pz=c.nearEye[2]+root.z*1.e-6;
                             auto look=[&]{
                                 Frame anchor;
@@ -5192,7 +5213,7 @@ struct Garden {
                             };
                             const StoneSeat seat=body==0?surveyed<StoneSeat>(px,py,pz,look):look();
                             if(body==0&&seat.river>.055f&&dot3(seat.slope,seat.slope)>1.23f)continue;
-                            column=seat.column;
+                            column=site.known?site.depth:seat.column;
                             if(body==0){
                                 wet=seat.wet;
                                 if(wet>.23f){
@@ -5226,11 +5247,11 @@ struct Garden {
                         if(site.lava)tone+=3.f;            // basalt: the painter reads it from the seed
                         size_t first=list.size();
                         addBlade(view,center,tilt,r,h,fade,site.rock>=0&&material==14?tone+4.f*float(1+site.rock):tone,material);
-                        if(body==0&&list.size()>first)list[first].rind=source;
+                        if(body==0&&list.size()>first){list[first].rind=source;if(site.known)list[first].drought=site.round;}
                         if(body==0&&ephemeris::enabled()){
                             size_t before=list.size();
                             addBlade(view,center,ground,r*2.5f,r*2.5f,fade,float(horizons.size()),-8);
-                            if(list.size()>before)horizons.emplace_back(tilt,ground,r,h,tone);
+                            if(list.size()>before){horizons.emplace_back(tilt,ground,r,h,tone);if(site.known)horizons.back().brightest=1.10f;}
                         }else addBlade(view,root,up,r*1.49f,r*1.49f,fade,tone,-1);
                         if(body==0){
                             if(direct>-.11f)castStone(center,tilt,r,h,tone,fade,direct,sun,false);
@@ -6099,19 +6120,30 @@ struct Garden {
             low=sel(front,limit,low);high=sel(back,limit,high);
         };
         if(b.kind>=14){
-            float turn=b.seed*3.13f-.899f;
+            const float shape=b.seed>=4.f*(1+stones::OWN)?b.seed-4.f*std::floor(b.seed*.25f):b.seed;      // above it stands the rock
+            float turn=shape*3.13f-.899f;
             east=(east*(1.f-turn*turn)+north*(2.f*turn))*(1.f/(1.f+turn*turn));
             north=cross(axis,east);
-            float a=.56f+.38f*b.seed;
+            float a=.56f+.38f*shape;
             pair(east,b.radius*.942f);
             pair(north,b.radius*a);
-            pair(east*.78f+north*.62578f,b.radius*(.891f-.174f*b.seed));
-            pair(east*.5145f-north*.85749f,b.radius*(.623f+.219f*b.seed));
+            const float worn=body==0&&b.seed>=4.f*(1+stones::OWN)?1.f+.45f*b.drought:1.f;      // how far water has taken the corners back: its flat sides end inside the ellipsoid below
+            pair(east*.78f+north*.62578f,b.radius*(.891f-.174f*shape)*worn);
+            pair(east*.5145f-north*.85749f,b.radius*(.623f+.219f*shape)*worn);
             pair(axis,b.length*.94f);
-            cap(axis*.883f+east*.422f+north*.208f,b.length*.513f+b.radius*.208f);
-            cap(axis*.694f-east*.55f+north*.464f,b.length*(.603f-.35f*b.seed)+b.radius*.374f);
-            cap(axis*.782f-east*.202f-north*.59f,b.length*(.52f+.128f*b.seed)+b.radius*.171f);
-            cap(axis*.545f+east*.576f-north*.61f,b.length*.36f+b.radius*.467f);
+            cap(axis*.883f+east*.422f+north*.208f,(b.length*.513f+b.radius*.208f)*worn);
+            cap(axis*.694f-east*.55f+north*.464f,(b.length*(.603f-.35f*shape)+b.radius*.374f)*worn);
+            cap(axis*.782f-east*.202f-north*.59f,(b.length*(.52f+.128f*shape)+b.radius*.171f)*worn);
+            cap(axis*.545f+east*.576f-north*.61f,(b.length*.36f+b.radius*.467f)*worn);
+            // Water rolls a stone round: an ellipsoid takes its corners off, all of them on a river pebble.
+            if(body==0&&b.seed>=4.f*(1+stones::OWN)){
+                const float s=1.55f-.62f*std::min(1.f,b.drought);const V in(1.f/(b.radius*.942f*s),1.f/(b.radius*a*s),1.f/(b.length*.94f*s));
+                const V o=V(dot(center,east),dot(center,north),dot(center,axis))*in*-1.f,v=V(dot(d,east),dot(d,north),dot(d,axis))*in;
+                const F A=dot(v,v),B=dot(o,v),D=B*B-A*(dot(o,o)-1.f),root=sqrtF(hi(D,0.f)),near=(-B-root)/A,far=(-B+root)/A;
+                const V q=o+v*near;const auto front=(near>low)&(D>0.f);V n=(east*(q.x*in.x)+north*(q.y*in.y)+axis*(q.z*in.z));n=n*(1.f/sqrtF(hi(1.e-12f,dot(n,n))));
+                normal=sel(front,n,normal);nearIncidence=sel(front,1.f/hi(.05f,absF(dot(n,d))),nearIncidence);
+                low=sel(D>0.f,hi(low,near),1.e9f);high=sel(D>0.f,lo(high,far),-1.e9f);
+            }
         }else if(b.kind==4){
             V right=east;
             // Per-facet rotation. The azimuth is derived from the crystal
@@ -6219,7 +6251,7 @@ struct Garden {
             F feldspar=noise(grain*234.f+salt)*smooth(.0067f,.0015f,cone);
             F texture=.493f*lumps+.47f*chips+.212f*veins+.42f*feldspar;
             V radial=norm(p+axis*(dot(p,axis)*b.metric));
-            F eroded=b.kind==16?.69f:b.kind==15?.419f:.312f;
+            F eroded=body==0&&b.seed>=4.f*(1+stones::OWN)?.312f+.3f*b.drought:b.kind==16?.69f:b.kind==15?.419f:.312f;
             V n=norm(mix(normal,radial,eroded)+V(lumps,chips,veins)*.27f);
             F l=sat(dot(n,key()));
             F eye=sat(-dot(n,d));
@@ -6273,7 +6305,8 @@ struct Garden {
                     Shingle fabric(b.rind,b.radius,b.kind==16);
                     mat=fabric.albedo(granite,texture,tip,sky,lumps,chips,feldspar,rind,
                                       ridge,crack,crystals,saturation);
-                    if(b.seed>=4.f){V own=::peri::geo::canyonstrata::colour(int(b.seed*.25f)-1);F light_=mat.x*.3f+mat.y*.6f+mat.z*.1f;mat=mix(mat,own*(.55f+1.05f*light_),.88f);}
+                    if(b.seed>=4.f*(1+stones::OWN)){const Vec skin=stones::colour(int(b.seed*.25f)-1-stones::OWN);mat=V(std::sqrt(skin.x),std::sqrt(skin.y),std::sqrt(skin.z))*(.80f+.30f*seed_+.16f*texture);}
+                    else if(b.seed>=4.f){V own=::peri::geo::canyonstrata::colour(int(b.seed*.25f)-1);F light_=mat.x*.3f+mat.y*.6f+mat.z*.1f;mat=mix(mat,own*(.55f+1.05f*light_),.88f);}
                 }
                 if(body==0&&b.seed>=2.f&&!(volcano::enabled()&&b.seed>=3.f))mat=mix(V(.86f,.83f,.77f),V(.87f,.66f,.60f),b.seed-2.f)*(.86f+.14f*texture)*(1.f-.22f*saturation);
                 if(volcano::enabled()&&b.seed>=3.f&&b.seed<4.f)mat=mat*V(.50f,.49f,.53f);
