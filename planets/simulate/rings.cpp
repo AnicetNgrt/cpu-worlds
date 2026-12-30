@@ -6,9 +6,9 @@
 namespace cw {
 void Rings::simulate() {
   const double wide = 4000; const int64_t n = int64_t((outer - inner) / wide); std::vector<double> m(n), push(n + 1);
-  // The torn moon left most of its ice where it broke, at 1.95 radii. It spread as a broad heap.
+  // The torn moon left most of its ice where it broke, at 1.7 radii. It spread as a broad heap.
   auto at = [&](int64_t i) { return inner + (double(i) + 0.5) * wide; };
-  for (int64_t i = 0; i < n; i++) { double q = (at(i) - 31e6) / 6.5e6; m[i] = 2200 * std::exp(-q * q); }
+  for (int64_t i = 0; i < n; i++) { double q = (at(i) - 27e6) / 4.2e6; m[i] = 2200 * std::exp(-q * q); }
   // Pull of the moons, per kg/m2 of sheet, on every edge between two cells: N m / m. (Goldreich and Tremaine 1980)
   for (auto& s : moons) {
     const double ratio2 = std::pow(s.mass / planet, 2), hill = s.orbit * std::cbrt(s.mass / planet / 3);
@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
   const double fine = 500; std::vector<float> line; for (double x = r.inner; x < r.outer; x += fine) line.push_back(float(r.sample(x, 0, 0, fine)));
   fwrite(line.data(), 4, line.size(), f); fclose(f);
   bool in = false; for (size_t i = 0; i < r.sheet.size(); i++) if ((r.sheet[i] > 20) != in) { in = !in; printf("%s at %.0f km\n", in ? "ring starts" : "ring ends", (r.inner + double(i) * r.step) / 1e3); }
-  for (double km = 21000; km < 46000; km += 1500) { double s = r.sheet[size_t((km * 1e3 - r.inner) / r.step)]; printf("%.0f km: %.0f kg/m2, shade %.2f, clumps every %.0f m\n", km, s, s * r.cover(), 4 * Rings::PI * Rings::PI * Rings::G * s / std::pow(r.turn(km * 1e3), 2)); }
+  for (double km = 19500; km < 37000; km += 1000) { double s = r.sheet[size_t((km * 1e3 - r.inner) / r.step)]; printf("%.0f km: %.0f kg/m2, shade %.2f, clumps every %.0f m\n", km, s, s * r.cover(), 4 * Rings::PI * Rings::PI * Rings::G * s / std::pow(r.turn(km * 1e3), 2)); }
   auto t0 = std::chrono::steady_clock::now(); double sum = 0; const int many = 4'000'000; uint64_t h = 1;
   for (int i = 0; i < many; i++) { h = h * 6364136223846793005ull + 1442695040888963407ull; sum += r.sample(r.inner + double(h >> 40) * (r.outer - r.inner) / (1 << 24), double(h & 1023), 0, 100); }
   printf("one sample: %.0f ns (%.1f)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1e9 / many, sum / many);

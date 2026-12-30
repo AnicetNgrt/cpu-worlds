@@ -1,4 +1,4 @@
-// What turbulence does to air within one turn of its largest eddy: where every point of a cube came from. eddies <out file>
+// What turbulence does to air within one turn of its largest eddy: where every point of a cube came from. eddies <out file> <out file for the live game>
 // Clouds are simulated in cells of hundreds of metres. This cube holds the stirring of all smaller sizes; state/air.hpp carries cloud edges along it.
 // The equations of motion without weight in a cube that repeats on all sides (128 cells, waves instead of cells, Orszag and Patterson 1972).
 #include <algorithm>
@@ -31,7 +31,7 @@ template <class F> static void each(F f) {
   for (int64_t k = 0; k < N; k++) for (int64_t j = 0; j < N; j++) for (int64_t i = 0; i < N; i++) f(i, j, k, (k * N + j) * N + i);
 }
 int main(int argc, char** argv) {
-  if (argc != 2) return fprintf(stderr, "eddies <out file>\n"), 2;
+  if (argc != 3) return fprintf(stderr, "eddies <out file> <out file for the live game>\n"), 2;
   Waves u[3], was[3], push[3], a, b, c; vector<float> wind[3], from[3], next[3]; for (int v = 0; v < 3; v++) wind[v].resize(ALL), from[v].assign(ALL, 0), next[v].resize(ALL);
   // Two sets of smooth rolls across each other, and a tiny disturbance. The rolls bend each other and fall apart.
   each([&](int64_t i, int64_t j, int64_t k, int64_t o) { const double s = WIDE / double(N), x = s * double(i), y = s * double(j), z = s * double(k); u[0].re[o] = float(0.6 * (std::sin(z) + std::cos(y)) + 1.6 * std::sin(2 * x) * std::cos(2 * y) * std::cos(2 * z)); u[1].re[o] = float(0.6 * (std::sin(x) + std::cos(z)) + 1.6 * std::sin(2 * y) * std::cos(2 * z) * std::cos(2 * x)); u[2].re[o] = float(0.6 * (std::sin(y) + std::cos(x)) - 3.2 * std::sin(2 * z) * std::cos(2 * x) * std::cos(2 * y)); for (int v = 0; v < 3; v++) u[v].re[o] += float(1e-3 * cw::disturbance(11, v, i, k * N + j)); });
@@ -79,5 +79,12 @@ int main(int argc, char** argv) {
   }
   double far = 0, most = 0; for (auto& f : from) for (float x : f) far += x * x, most = std::max<double>(most, std::fabs(x)); printf("air moved %.3f cube widths, at most %.2f\n", std::sqrt(far / ALL), most);
   vector<int16_t> out(3 * ALL); for (int64_t o = 0; o < ALL; o++) for (int v = 0; v < 3; v++) out[3 * o + v] = int16_t(std::lround(std::clamp(from[v][o], -0.999f, 0.999f) * 32767));
-  FILE* f = fopen(argv[1], "wb"); if (!f || fwrite(out.data(), 2, out.size(), f) != out.size() || fclose(f)) return perror(argv[1]), 1;
+  // For the live game: half as fine, three numbers of 10 bits in a word. Read by live/aurelia.hpp.
+  const int64_t h = N / 2; std::vector<uint32_t> game(size_t(h * h * h));
+  for (int64_t c = 0; c < h * h * h; c++) for (int v = 0; v < 3; v++) {
+    double sum = 0; for (int k = 0; k < 8; k++) sum += out[size_t(((((c / h / h) * 2 + (k >> 2)) * N + (c / h % h) * 2 + (k >> 1 & 1)) * N + c % h * 2 + (k & 1)) * 3 + v)];
+    game[size_t(c)] |= uint32_t(sum / 8 / 32767 * 1023 + 512) << (10 * v);
+  }
+  auto save = [](const char* path, const void* data, size_t bytes) { FILE* f = fopen(path, "wb"); if (!f || fwrite(data, 1, bytes, f) != bytes || fclose(f)) { perror(path); exit(1); } };
+  save(argv[1], out.data(), out.size() * 2); save(argv[2], game.data(), game.size() * 4);
 }

@@ -43,3 +43,5 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `gas_fuel` | 1 | gas | warm damp air waiting below; near 1 a storm breaks out |
 | `born`, `vent` | year | vesper | when the lava on top came out; when a vent last opened here. Counted from the start of the simulation |
 | `supply` | 1 | vesper | how strongly hot rock rises below |
+
+**Aurelia for the live game:** `aurelia <data> sheet <level> <file>` writes the sheet its renderer reads, `eddies` the turbulence cube for [`live/aurelia.hpp`](../live/aurelia.hpp).

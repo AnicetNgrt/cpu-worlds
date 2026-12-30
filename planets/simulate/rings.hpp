@@ -8,8 +8,8 @@ namespace cw {
 struct Moon { double orbit, mass; };  // m, kg
 struct Rings {
   // Chosen: planet mass, edges at the start, ice density, block sizes, age. The rest follows.
-  double planet = 2.986e25, inner = 20.8e6, outer = 46e6, ice = 600, smallest = 0.01, largest = 8, age = 3.15e15;
-  std::vector<Moon> moons{{40.9e6, 3.6e15}, {45.8e6, 6e16}, {55.88e6, 3e18}};  // 10, 25 and 95 km in radius
+  double planet = 1.7156e25, inner = 18.75e6, outer = 37e6, ice = 600, smallest = 0.01, largest = 8, age = 3.15e15;
+  std::vector<Moon> moons{{32.79e6, 2e14}, {33.95e6, 6e13}, {38.15e6, 5e16}, {46.46e6, 1.8e18}};  // 4, 3, 27 and 90 km in radius
   double step = 2000;            // m between two values of `sheet`
   std::vector<float> sheet;      // kg of ice per m2, average around the ring
   struct Wave { double r, m, rate, speed, height, fade; };  // where it starts, arms, turns of the pattern, D / (4 pi G sigma r), growth, damping

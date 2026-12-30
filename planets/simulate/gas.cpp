@@ -268,6 +268,13 @@ void gas_spin_up(World& base, const GasRules& R, double rotations) {
   }
 }
 
+void gas_oval(World& base, const GasRules& R) {
+  const double a = R.oval_latitude * 3.14159265358979 / 180, rate = 2 * R.oval_wind / R.oval_radius * std::exp(0.5); const V3 at{std::cos(a), 0, std::sin(a)}; auto spin = base.field("gas_deep_spin"); double sum = 0;
+  // A round storm with wind rising to its rim and falling outside, and no spin in total.
+  for (int64_t c = 0; c < base.grid.cells; c++) { const V3 d = base.grid.middle(c); const double q = length(d - at) * base.grid.radius / R.oval_radius; if (dot(d, at) > 0) spin[c] -= float(rate * (1 - 0.5 * q * q) * std::exp(-0.5 * q * q)); sum += spin[c]; }
+  for (float& s : spin) s -= float(sum / double(base.grid.cells));
+}
+
 void gas(World& world, World& base, const GasRules& R, double rotations) {
   const int64_t n = world.grid.n; const double radius = world.grid.radius; Storms storms(R, radius); const double day = storms.day;
   auto shape = std::make_shared<Shape>(n, radius); Layer<3> top(shape, R.wave, R.spin); Deep deep(256, radius, R.spin); if (base.has("gas_deep_spin")) load(deep.spin, 256, base, "gas_deep_spin"); deep.wind(8);
@@ -331,6 +338,27 @@ void gas(World& world, World& base, const GasRules& R, double rotations) {
       next = time + std::max(day / 4, end / 40); for (int v = 0; v < 7; v++) save(*shape, top.P[v], world, TOP[v]); save(*deep.s, deep.spin, base, "gas_deep_spin");
     }
   }
+}
+
+// The game's sheet: longitude from -180 to 180 degrees with the first column again at the end, then latitude from south to north, middles of cells.
+void gas_sheet(World& w, const GasRules& R, const char* path) {
+  const Shape s(w.grid.n, w.grid.radius); vector<float> f[7]; for (int v = 0; v < 7; v++) f[v].resize(6 * s.W * s.W), load(f[v], s.n, w, TOP[v]), fill(s, f[v]);
+  vector<float> spin(f[0].size()); const int64_t W = s.W, n = s.n;
+#pragma omp parallel for collapse(2)
+  for (int k = 0; k < 6; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) {  // turning of the air: wind along the four walls, divided by the area
+    const int64_t c = (k * W + j + H) * W + H + i; auto wind = [&](int64_t a) { return V3{0.5 * (f[1][c] + f[1][a]), 0.5 * (f[2][c] + f[2][a]), 0.5 * (f[3][c] + f[3][a])}; };
+    auto corner = [&](int x, int y) { return unit(FACE_N[k] + FACE_U[k] * s.te[i + x] + FACE_V[k] * s.te[j + y]); }; const V3 a = corner(0, 0), b = corner(1, 0), d = corner(1, 1), e = corner(0, 1);
+    spin[c] = float(s.R * s.inv[j * n + i] * (dot(wind(c - W), b - a) + dot(wind(c + 1), d - b) + dot(wind(c + W), e - d) + dot(wind(c - 1), a - e)));
+  }
+  fill(s, spin); const int64_t wide = 2048, high = 1024; vector<uint32_t> out((wide + 1) * high);
+#pragma omp parallel for
+  for (int64_t j = 0; j < high; j++) for (int64_t i = 0; i <= wide; i++) {
+    const double pi = 3.14159265358979, east = double(i % wide) / double(wide) * 2 * pi - pi, north = (double(j) + 0.5) / double(high) * pi - pi / 2; const FacePoint p = locate({std::cos(north) * std::cos(east), std::cos(north) * std::sin(east), std::sin(north)});
+    const double x = (p.a + 1) * double(n) / 2 - 0.5 + H, y = (p.b + 1) * double(n) / 2 - 0.5 + H; const int64_t X = int64_t(x), Y = int64_t(y), c = (p.face * W + Y) * W + X; const float u = float(x - double(X)), v = float(y - double(Y));
+    auto read = [&](const vector<float>& a) { return (1 - v) * ((1 - u) * a[c] + u * a[c + 1]) + v * ((1 - u) * a[c + W] + u * a[c + W + 1]); }; auto byte = [](float q) { return uint32_t(std::clamp(q, 0.f, 1.f) * 255 + 0.5f); };
+    out[j * (wide + 1) + i] = byte(1.15f * read(f[ICE]) - 0.19f) | byte(1.1f * read(f[HAZE]) + 0.19f) << 8 | byte(0.5f + 0.5f * read(spin) / float(R.spin)) << 16 | byte(2.4f * (read(f[0]) - 1) + 0.32f) << 24;  // in the ranges its colours were made for
+  }
+  FILE* file = fopen(path, "wb"); if (!file || fwrite(out.data(), 4, out.size(), file) != out.size() || fclose(file)) throw std::runtime_error(std::string("cannot write ") + path);
 }
 
 void gas_finer(World& from, World& to) {

@@ -6,13 +6,13 @@ A small gas planet with rings: a mini-Neptune in size, a Jupiter in weather. Num
 
 | | Value | Why |
 | --- | --- | --- |
-| Radius | 16,000 km at 1 bar, 2.51 Earths | chosen, from the previous game |
-| Mass | 2.99 × 10²⁵ kg, 5.0 Earths | chosen |
-| Mean density | 1,740 kg/m³ | rock and iron core of about 1.6 Earth radii under a few per cent of hydrogen and helium [1] |
-| Gravity | 7.78 m/s² | G · mass / radius² |
-| Escape speed | 15.8 km/s | it keeps its hydrogen, far from the sun |
-| Day | 8 hours, spin Ω = 2.18 × 10⁻⁴ /s | chosen. It would fly apart at 2.5 hours |
-| Flattening | about 6%, not drawn yet | Ω² R³ / GM = 0.098. Jupiter has 0.089 and is 6.5% flat |
+| Radius | 16,000 km at 1 bar, 2.51 Earths | the live game |
+| Mass | 1.72 × 10²⁵ kg, 2.9 Earths | the live game |
+| Mean density | 1,000 kg/m³ | a core of rock and iron under several per cent of hydrogen and helium [1] |
+| Gravity | 4.47 m/s² | G · mass / radius² |
+| Escape speed | 12.0 km/s | it keeps its hydrogen, far from the sun |
+| Day | 9.97 hours, spin Ω = 1.75 × 10⁻⁴ /s | the live game. It would fly apart at 3.3 hours |
+| Flattening | about 7%, not drawn yet | Ω² R³ / GM = 0.110. Jupiter has 0.089 and is 6.5% flat |
 | Tilt | 26° | chosen: seasons, and ring shadows that move over the winter side |
 | Sunlight | 50 W/m² | chosen, as far out as Jupiter |
 | Inner heat | 5.5 W/m² | chosen, as Jupiter. With 34% of the light sent back, the planet glows at 125 K |
@@ -21,17 +21,17 @@ A small gas planet with rings: a mini-Neptune in size, a Jupiter in weather. Num
 
 ## Up and down
 
-T = 165 K · p^0.30 below 0.5 bar, and nearly 105 K above. Height from dz = −(gas constant · T / gravity) · dln p. Zero is at 1 bar. Warm air cools by 0.68 K per km as it rises. Pressure falls by e every 73 km at 1 bar: clouds stand five to nine times taller than on Earth, on a planet only 2.5 times larger. A storm tower is 1.5% of the radius high and can be seen on the edge of the globe.
+T = 165 K · p^0.30 below 0.5 bar, and nearly 105 K above. Height from dz = −(gas constant · T / gravity) · dln p. Zero is at 1 bar. Warm air cools by 0.39 K per km as it rises. Pressure falls by e every 127 km at 1 bar: clouds stand nine to fifteen times taller than on Earth, on a planet only 2.5 times larger. A storm tower is 2.6% of the radius high and can be seen on the edge of the globe.
 
 | Height | Pressure | Temperature | What is there |
 | --- | --- | --- | --- |
-| +164 km | 0.05 bar | 105 K | thin haze made by sunlight; tops of the greatest storms |
-| +97 km | 0.2 bar | 116 K | brown haze: ammonia and acetylene broken by sunlight [2, 3]. Usual anvil height |
-| +76 to +29 km | 0.3 to 0.66 bar | 124 to 149 K | **white deck**, ammonia ice, base at 0.66 bar |
+| +285 km | 0.05 bar | 105 K | thin haze made by sunlight; tops of the greatest storms |
+| +169 km | 0.2 bar | 116 K | brown haze: ammonia and acetylene broken by sunlight [2, 3]. Usual anvil height |
+| +132 to +50 km | 0.3 to 0.66 bar | 124 to 149 K | **white deck**, ammonia ice, base at 0.66 bar |
 | 0 | 1 bar | 167 K | clear air, blue in thick layers |
-| −50 to −87 km | 1.9 to 2.8 bar | 202 to 225 K | **brown deck**, ammonium hydrosulphide, base at 2.8 bar |
-| −130 to −200 km | 4.1 to 7.4 bar | 252 to 301 K | **water deck**: snow, rain and lightning, base at 7.4 bar. At 5.4 bar it is 0 °C |
-| −242 km | 10 bar | 329 K | hot, dark, clear. The deep air starts |
+| −87 to −151 km | 1.9 to 2.8 bar | 202 to 225 K | **brown deck**, ammonium hydrosulphide, base at 2.8 bar |
+| −226 to −348 km | 4.1 to 7.4 bar | 252 to 301 K | **water deck**: snow, rain and lightning, base at 7.4 bar. At 5.4 bar it is 0 °C |
+| −421 km | 10 bar | 329 K | hot, dark, clear. The deep air starts |
 
 A cloud starts where the share of a gas times the pressure reaches its limit: ammonia ln p = 10.53 − 2161/T − 86596/T² [4], hydrosulphide log₁₀(p · p) = 14.82 − 4705/T [5], water after Buck.
 
@@ -40,8 +40,8 @@ A cloud starts where the share of a gas times the pressure reaches its limit: am
 ## Storms
 
 - Damp air is *heavier* than dry hydrogen. Above 1.1% water by weight, warm wet air cannot rise until the air above has cooled for a long time. Then it breaks out all at once [6]. Aurelia has 3.7%: calm for long, then violent.
-- Heat of the water: 8.1 K. An updraft can reach √(2 · g · 60 km · 8.1/290) = 160 m/s.
-- The wet layer lets waves run at c = 126 m/s. **Deformation radius** c / f = 410 km at 45°: the usual half width of a vortex. At the equator √(cR/2Ω) = 2,150 km. Jupiter has the same ratio of radius to deformation radius, about 40.
+- Heat of the water: 8.1 K. An updraft can reach √(2 · g · 105 km · 8.1/290) = 160 m/s.
+- The wet layer lets waves run at c = 126 m/s. **Deformation radius** c / f = 510 km at 45°: the usual half width of a vortex. At the equator √(cR/2Ω) = 2,400 km. Jupiter has the same ratio of radius to deformation radius, about 30 to 40.
 - An anvil spreads as thick, slow-turning air: a high. Highs live long, lows are pulled apart. Highs are cloudy and white, or brown when old.
 
 ## Bands
@@ -50,9 +50,9 @@ Turbulence on a turning globe grows until the change of spin with latitude stops
 
 | Wind | Distance from one eastward jet to the next at 45° | Eastward jets from pole to pole, about |
 | --- | --- | --- |
-| 20 m/s | 6,400 km | 8 |
-| 40 m/s | 9,000 km | 6 |
-| 80 m/s | 12,800 km | 4 |
+| 20 m/s | 7,100 km | 7 |
+| 40 m/s | 10,100 km | 5 |
+| 80 m/s | 14,300 km | 4 |
 
 Jupiter, 4.5 times larger, has about 15. Aurelia must have fewer and relatively wider bands, or slower wind.
 
@@ -84,11 +84,17 @@ How much of the wind blows along bands, measured in the deep air:
 
 Exact answers for comparison (`make gas_deep`): a wave of degree 5 is off by 0.6, 0.2 and 0.1% after one rotation, on 64, 128 and 256 cells.
 
+## In the live game
+
+The game draws Aurelia from a sheet of 2,048 x 1,024 cells: ice, haze, turning, height. Its weather program filled it with sine-shaped bands, noise and 1,103 seeded vortices. `aurelia <data> sheet` writes the same sheet from the simulated cloud layer. `live/aurelia.hpp` reads it where the air came from, so folds of 100, 12 and 1.5 km grow out of real bands. The renderer's own noise, which drew herringbone hair over the whole planet, then only starts below a few kilometres.
+
+Seen from 9,000 to 30,000 km this looks like a gas planet for the first time. From 2,500 km it is still too soft: there the game of today shows more. The sheet does not move yet: the simulation has to run inside the weather program.
+
 Known limits: two layers only; storms are round when they are born; no flattening; like every model of this kind, the wind at the equator tends to blow west [10], on Jupiter it blows east.
 
 ## Clouds in depth: `simulate/gas_clouds.cpp`
 
-A block of air 393 km wide and 375 km high, on one tile of level 6 (cells of 1.5 km). The equations of motion in three dimensions without sound (anelastic), with vapour, cloud, snow, ammonia and sulphide carried along. It starts the moment before an outbreak: wet air under air that has cooled for decades and is 9.7 K colder than a rising bubble will be. Then:
+A block of air 393 km wide on one tile of level 6 (cells of 1.5 km), from 392 km below to 261 km above 1 bar. The equations of motion in three dimensions without sound (anelastic), with vapour, cloud, snow, ammonia and sulphide carried along. It starts the moment before an outbreak: wet air under air that has cooled for decades and is 9.7 K colder than a rising bubble will be. Then:
 
 - Damp air breaks through, freezes, drops its snow, gets lighter and shoots up. Strongest updraft in the first run: 175 m/s, against 160 m/s from the formula above.
 - Falling snow dries, cools the air and drags it down. The cold air spreads below and lifts the next towers.
@@ -102,22 +108,25 @@ A block of air 393 km wide and 375 km high, on one tile of level 6 (cells of 1.5
 
 ## Rings
 
-From 20,800 to 42,630 km from the centre, 1.30 to 2.66 radii. Ice with a density of 600 kg/m³ is pulled apart inside 3.5 radii (Roche: 2.456 R (1740/600)^⅓). The planet turns as fast as the ring at 34,700 km.
+From 18,750 to 35,280 km from the centre, 1.17 to 2.20 radii, as in the live game. Ice with a density of 600 kg/m³ is pulled apart inside 2.9 radii (Roche: 2.456 R (1000/600)^⅓). The planet turns as fast as the ring at 33,440 km.
 
 - **Origin**: an ice moon that came too close, 100 million years ago (chosen). Young, so still bright; the dust has browned the thin inner part most.
 - **Blocks** from 1 cm to 8 m, numbers falling as size⁻³. Collisions break the big ones and glue the small ones.
-- **Sheet**: 200 to 1,600 kg/m² of ice. Blocks bump at a few mm/s, so the sheet is only about 5 to 20 m thick, one million times wider than thick.
-- **Clumps**: the sheet's own gravity gathers blocks into long wakes, λ = 4π² G σ / ω² apart: 56 m apart in the middle of the dense ring, about 25 m in the outer one. They trail by 15 to 28° and break up again every orbit of 7 to 12 hours [11, 12].
+- **Sheet**: 120 to 1,300 kg/m² of ice. Blocks bump at a few mm/s, so the sheet is only about 5 to 20 m thick, one million times wider than thick.
+- **Clumps**: the sheet's own gravity gathers blocks into long wakes, λ = 4π² G σ / ω² apart: about 50 m apart in the middle of the dense ring, 20 m in the outer one. They trail by 15 to 28° and break up again every orbit of 4 to 11 hours [11, 12].
 
 | Moon (chosen) | Orbit | Does |
 | --- | --- | --- |
-| 10 km, inside the rings | 40,900 km | clears a gap 570 km wide and leaves ripples on both edges |
-| 25 km | 45,800 km | too light for gaps; starts many of the spiral waves |
-| 95 km | 55,880 km | two ring turns for one of the moon at 35,200 km: the inner ring ends there. Three for two at 42,640 km: the end of the rings |
+| 4 km, inside the rings | 32,790 km | clears a gap 98 km wide |
+| 3 km, inside the rings | 33,950 km | clears a gap 52 km wide |
+| 27 km | 38,150 km | nine ring turns for eight of the moon at 35,270 km: the end of the rings |
+| 90 km | 46,460 km | two ring turns for one of the moon at 29,270 km: the dense ring ends there |
 
-`simulate/rings.cpp` spreads the torn moon's ice for 100 million years: clumps and bumps push it outward and inward (stirring after Daisaka and others 2001), moons push back (Goldreich and Tremaine 1980). What comes out, not put in: a dense inner ring of up to 1,580 kg/m², a sharp edge at 35,214 km, a thin outer ring of 240 to 340 kg/m², a gap from 40,608 to 41,180 km, an end at 42,628 km. 18% of the ice fell into the planet. 97 spiral waves.
+`simulate/rings.cpp` spreads the torn moon's ice for 100 million years: clumps and bumps push it outward and inward (stirring after Daisaka and others 2001), moons push back (Goldreich and Tremaine 1980). What comes out, not put in: a dense inner ring of up to 1,300 kg/m², a sharp edge at 29,276 km, a thin outer ring of 120 to 270 kg/m², two gaps, an end at 35,276 km. 26% of the ice fell into the planet. 403 spiral waves.
 
-**Single blocks**: `simulate/ring_blocks.cpp` follows every block of a square piece of the ring down to a chosen size. Tides, their own pull and bumps that give back 40% of the speed. Measured with `check/ring_clumps.py`:
+**Not good enough for the live game.** Drawn side by side, its rings have a thin inner part, a wide dark division and hundreds of bold lines. Ours are smooth: only the spiral waves give lines. The edge at 29,276 km is within 4 km of the one drawn there by hand. What is missing: whatever makes the irregular lines of Saturn's dense ring, and the infall that keeps its inner ring thin.
+
+**Single blocks**: `simulate/ring_blocks.cpp` follows every block of a square piece of the ring down to a chosen size. Tides, their own pull and bumps that give back 40% of the speed. Measured with `check/ring_clumps.py` for a planet of 5 Earth masses, not yet repeated for 2.9:
 
 | Piece | Blocks | Clumps | They trail by | Sheet thickness |
 | --- | --- | --- | --- | --- |
@@ -138,9 +147,9 @@ Distance from the clouds, looking at them. "Now" says what the simulation really
 | 13,500 km | bands with wavy edges, festoons, ring shadow | waves on the jets | yes, from cells of 49 km |
 | 6,000 km | single vortices, wakes behind them | shear and mergers | yes |
 | 2,700 km | threads wound into spirals | stretching by the vortices | yes |
-| 1,200 km | one vortex fills the view, storm anvils in the belts | deformation radius, 410 km | yes |
+| 1,200 km | one vortex fills the view, storm anvils in the belts | deformation radius, 510 km | yes |
 | 550 km | storm groups, thickness of the decks, long shadows | gust fronts set off new towers | in blocks |
-| 245 km | towers 100 to 200 km high over the brown deck | heat of water, 160 m/s updrafts | in blocks |
+| 245 km | towers 170 to 350 km high over the brown deck | heat of water, 160 m/s updrafts | in blocks |
 | 110 km | anvils, overshooting tops, clear sinking rims | the cold lid at 0.1 bar | in blocks |
 | 50 km | heads of single towers, rolls along the wind | convection cells as wide as deep | in blocks, too smooth |
 | 22 km | knobs on the towers, holes between decks | mixing at the cloud edge | not yet |

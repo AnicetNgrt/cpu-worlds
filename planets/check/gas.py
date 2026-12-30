@@ -10,7 +10,7 @@ from globe import cells
 DEEP = np.array([0.50, 0.36, 0.23])          # ammonium hydrosulphide deck with sulphur, seen through clear air
 ICE = np.array([0.93, 0.90, 0.84])           # ammonia ice, slightly dirty
 HAZE = np.array([0.10, 0.42, 1.05])          # optical depth of the sun-made brown haze (after Carlson 2016)
-RING = 20.8 / 16, 500 / 16e6                 # inner edge and step of rings.f32, in planet radii
+RING = 18.75 / 16, 500 / 16e6                 # inner edge and step of rings.f32, in planet radii
 COVER = 1.04e-3                              # m2 of shade per kg of ring ice, see simulate/rings.hpp
 
 
