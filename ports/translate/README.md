@@ -19,7 +19,7 @@ Every unit becomes two things: a **stream**, all its functions in a form that is
 | `parts.tsv` | Pieces of the stream that can be unpacked alone, for work in parallel: first function, count, offset and length in the file, about how long it is unpacked, `base` and `cpu` |
 | `signatures.jsonl` | Every function of the stream: `name`, `args`, `rets`, `export`, `ops` (how long it is) |
 | `imports.jsonl` | Every function of the bridge that the stream calls: `name`, `args`, `ret`, and `symbol` if it only hands on to a plain C function that can be called from outside |
-| `globals.jsonl` | The unit's data, by `base` and `index` |
+| `globals.jsonl` | The unit's data, by `base` and `index`, with its C++ `name` and `mark`, a hash of what it starts with |
 | `bridge.o` | Data, C++ calling conventions, calls into the system. Has the unit's public C++ names. Calls the functions with `"export": true` |
 | `input*.bc` | The LLVM code that all this was made from, one for each C++ file of the unit |
 | `coverage.tsv`, `services.tsv` | Each function's C++ name and size. What each bridge function does, and how many places in the code call it |

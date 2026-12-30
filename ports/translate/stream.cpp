@@ -15,6 +15,7 @@
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/JSON.h"
+#include "llvm/Support/SHA256.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Transforms/Utils/Local.h"
 #include <zstd.h>
@@ -109,6 +110,32 @@ struct Compressed {
         if (!out) fatal("cannot write the stream");
     }
 };
+
+// A hash of what a global starts with, without the numbers that the compiler gives to names, so that by_hand.py sees a change of a table.
+static S mark(const GlobalVariable& g, const DataLayout& dl);
+static void content(raw_ostream& os, const Constant* k, const DataLayout& dl) {
+    auto own = [](StringRef n) { auto [head, tail] = n.rsplit('.'); return !tail.empty() && all_of(tail, isDigit) ? head : n; };
+    if (auto* g = dyn_cast<GlobalVariable>(k); g && g->hasPrivateLinkage() && g->hasInitializer()) { os << "{" << mark(*g, dl) << "}"; return; }
+    if (auto* g = dyn_cast<GlobalValue>(k)) { os << "@" << own(g->getName()); return; }
+    if (auto* d = dyn_cast<ConstantDataSequential>(k)) { os << "=" << d->getRawDataValues(); return; }
+    if (auto* i = dyn_cast<ConstantInt>(k)) { os << "i" << i->getBitWidth() << ":" << toString(i->getValue(), 16, false); return; }
+    if (auto* f = dyn_cast<ConstantFP>(k)) { os << "f:" << toString(f->getValueAPF().bitcastToAPInt(), 16, false); return; }
+    if (auto* e = dyn_cast<ConstantExpr>(k); e && e->getType()->isPointerTy()) {
+        APInt delta(64, 0);
+        if (auto* at = dyn_cast<Constant>(e->stripAndAccumulateConstantOffsets(dl, delta, true)); at && at != k) { content(os, at, dl), os << "+" << delta.getSExtValue(); return; }
+    }
+    os << "(" << (isa<ConstantExpr>(k) ? cast<ConstantExpr>(k)->getOpcodeName() : isa<UndefValue>(k) ? "any" : "") << dl.getTypeAllocSize(k->getType()).getFixedValue();
+    for (auto& o : k->operands()) os << ",", content(os, cast<Constant>(o), dl);
+    os << ")";
+}
+static S mark(const GlobalVariable& g, const DataLayout& dl) {
+    static std::unordered_map<const GlobalVariable*, S> known; // each once, however many others lead to it
+    if (auto [it, first] = known.emplace(&g, "itself"); !first) return it->second;
+    S text; raw_string_ostream os(text);
+    content(os, g.getInitializer(), dl);
+    os.flush();
+    return known[&g] = toHex(ArrayRef(SHA256::hash(arrayRefFromStringRef(text))).take_front(8), true);
+}
 
 // The C library's function of the same meaning. A name that ends with f takes f32.
 static const char* libm(Intrinsic::ID id) {
@@ -1091,12 +1118,17 @@ void Program::run() {
         // Where the data lies: one table, and for what belongs to this unit alone also its own name.
         std::ofstream out(dir + "globals.jsonl");
         std::vector<Constant*> row;
+        std::vector<S> about; // before any of them gets another name
+        for (auto& [k, i] : globals) {
+            auto* g = dyn_cast<GlobalVariable>(k);
+            about.push_back(",\"name\":" + quote(k->getName()) + ",\"mark\":\"" + (g && g->hasInitializer() ? mark(*g, dl) : "") + "\"");
+        }
         for (auto& [k, i] : globals) {
             row.push_back(k);
             S own;
             auto* g = dyn_cast<GlobalVariable>(k);
             if (g && g->hasLocalLinkage()) { own = number("pxd", i); g->setName(own); g->setLinkage(GlobalValue::ExternalLinkage); g->setVisibility(GlobalValue::HiddenVisibility); }
-            out << "{\"index\":" << i << ",\"symbol\":" << quote(own) << ",\"bytes\":" << (g && g->getValueType()->isSized() ? U(dl.getTypeAllocSize(g->getValueType())) : 0) << ",\"constant\":" << (g && g->isConstant() ? "true" : "false") << "}\n";
+            out << "{\"index\":" << i << ",\"symbol\":" << quote(own) << ",\"bytes\":" << (g && g->getValueType()->isSized() ? U(dl.getTypeAllocSize(g->getValueType())) : 0) << ",\"constant\":" << (g && g->isConstant() ? "true" : "false") << about[i] << "}\n";
         }
         auto* type = ArrayType::get(PointerType::getUnqual(c), row.size());
         auto* t = new GlobalVariable(m, type, true, GlobalValue::ExternalLinkage, ConstantArray::get(type, row), "pxt" + base);
