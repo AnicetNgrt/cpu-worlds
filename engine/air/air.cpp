@@ -200,6 +200,10 @@ Rgb16 Air::mirror(F16 x, F16 y, F16 z, F16 dx, F16 dy, F16 dz, F16 rough) const 
   }
   return {out[0], out[1], out[2]};
 }
+M16 Air::hidden(F16 x, F16 y, F16 z, F16 px, F16 py) const {
+  const AirState& s = *state; if (!s.clouds.any) return 0; M16 low = s.spot(x, y, z).h < s.clouds.kind.low; if (!low) return 0;
+  Haul h = s.clouds.pixels(s, px, py); return low & (h.left <= 0.f) & (mad(x, x, mad(y, y, z * z)) > h.back * h.back);
+}
 void Air::between(F16 x, F16 y, F16 z, F16 px, F16 py, Rgb16& seen) const {
   const AirState& s = *state; if (s.gas.top == 0) return;
   F16 d = sqrt(max(mad(x, x, mad(y, y, z * z)), 1e-12f)), k = F16(1.f) / d, dx = x * k, dy = y * k, dz = z * k, row[16]; s.air_row(dx, dy, dz, d, row);
@@ -208,7 +212,6 @@ void Air::between(F16 x, F16 y, F16 z, F16 px, F16 py, Rgb16& seen) const {
   if (!s.clouds.any) return;
   Haul h = s.clouds.pixels(s, px, py); F16 high = s.spot(x, y, z).h; M16 low = high < s.clouds.kind.low;
   M16 none = (d <= h.front) | (low & M16(s.h < s.clouds.kind.low ? 0xffff : 0)), part = ~none & ~low & (d < h.back);  // a point below the clouds has all of them in front, or none
- 
   if (part) { Haul p = s.clouds.march(s, {dx, dy, dz}, 0.f, d, s.pixel * 2); for (int c = 0; c < 3; c++) h.light[c] = pick(part, p.light[c], h.light[c]); h.left = pick(part, p.left, h.left); }
   h.left = pick(none, F16(1.f), h.left); for (auto& l : h.light) l = pick(none, F16(0.f), l);
   seen = {mad(seen.r, h.left, h.light[0]), mad(seen.g, h.left, h.light[1]), mad(seen.b, h.left, h.light[2])};

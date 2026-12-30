@@ -24,6 +24,8 @@ struct Air {
   Rgb16 beyond(F16 dx, F16 dy, F16 dz, F16 px, F16 py) const;
   // Light seen in a mirror at x, y, z looking along d: cheap, smooth, no sun disc. rough 0..1.
   Rgb16 mirror(F16 x, F16 y, F16 z, F16 dx, F16 dy, F16 dz, F16 rough) const;
+  // Where clouds let nothing of this surface through: no need to light it, between() will not look at `seen`.
+  M16 hidden(F16 x, F16 y, F16 z, F16 px, F16 py) const;
   // Puts air and clouds between the camera and a surface: seen = seen * through + added.
   void between(F16 x, F16 y, F16 z, F16 px, F16 py, Rgb16& seen) const;
   // Colour of open water. Surface point, water depth below it and wind in m/s; the ground seen through it when shallow (cd/m2 as if dry),

@@ -5,8 +5,8 @@
 #include "air.hpp"
 #include "tables.hpp"
 using namespace cw;
-enum Timed { BEYOND, BETWEEN, WATER, LIGHT_, PARTS };
-constexpr const char* PART[PARTS] = {"beyond", "between", "water", "sun+sky"};
+enum Timed { BEYOND, BETWEEN, WATER, LIGHT_, HIDDEN, PARTS };
+constexpr const char* PART[PARTS] = {"beyond", "between", "water", "sun+sky", "hidden"};
 int main(int argc, char** argv) try {
   std::string only, png; double at = -1, fps = 1, hour_set = -1; int planet = PELAGOS, threads = int(std::thread::hardware_concurrency());
   for (int i = 1; i < argc; i++) {
@@ -36,11 +36,13 @@ int main(int argc, char** argv) try {
             F16 b = (d.x * up.x + d.y * up.y + d.z * up.z) * r, disc = b * b - c; M16 hit = (b < 0.f) & (disc > 0.f); F16 s = F16(c) / max(sqrt(max(disc, 0.f)) - b, 1e-3f); Rgb16 L{0.f, 0.f, 0.f};
             if (M16(~hit)) { tick = __rdtsc(); L = air.beyond(d.x, d.y, d.z, px + 0.5f, py + 0.5f); lap(BEYOND, ~hit); }
             if (hit) {
-              V16 p = d * s; F16 e = p.y + to.y, n = p.z + to.z, shore = F16(-400.f) + F16(90.f) * (exp(-(n * n) * 1e-6f)), off = (shore - e) * 0.045f; M16 sea = hit & (off > 0.f) & M16(planet == PELAGOS ? 0xffff : 0); M16 land = hit & ~sea; Rgb16 g{0.f, 0.f, 0.f};
-              float rr = 1 / r; V16 nor = unit(V16{p.x * rr + up.x, p.y * rr + up.y, p.z * rr + up.z}); tick = __rdtsc(); Rgb16 su = air.sun(p.x, p.y, p.z), sk = air.sky(p.x, p.y, p.z, nor.x, nor.y, nor.z); lap(LIGHT_, hit);
+              V16 p = d * s; F16 e = p.y + to.y, n = p.z + to.z, shore = F16(-400.f) + F16(90.f) * (exp(-(n * n) * 1e-6f)), off = (shore - e) * 0.045f; M16 sea = hit & (off > 0.f) & M16(planet == PELAGOS ? 0xffff : 0); Rgb16 g{0.f, 0.f, 0.f}; tick = __rdtsc(); M16 seen = hit & ~air.hidden(p.x, p.y, p.z, px + 0.5f, py + 0.5f); lap(HIDDEN, hit); sea &= seen;
+              if (seen) {
+              float rr = 1 / r; V16 nor = unit(V16{p.x * rr + up.x, p.y * rr + up.y, p.z * rr + up.z}); tick = __rdtsc(); Rgb16 su = air.sun(p.x, p.y, p.z), sk = air.sky(p.x, p.y, p.z, nor.x, nor.y, nor.z); lap(LIGHT_, seen);
               F16 co = max(nor.x * float(v.sun.x) + nor.y * float(v.sun.y) + nor.z * float(v.sun.z), 0.f) * 0.318f; g = {(su.r * co + sk.r * 0.318f) * pick(sea, F16(0.4f), F16(0.10f)), (su.g * co + sk.g * 0.318f) * pick(sea, F16(0.36f), F16(0.13f)), (su.b * co + sk.b * 0.318f) * pick(sea, F16(0.28f), F16(0.05f))};
               if (sea) { tick = __rdtsc(); Rgb16 wa = air.water(p.x, p.y, p.z, min(off, 4000.f), 6.f, 3.f, s * float(v.camera.pixel()), g, 1.f, {0.f, 0.f, 0.f}); lap(WATER, sea); g = {pick(sea, wa.r, g.r), pick(sea, wa.g, g.g), pick(sea, wa.b, g.b)}; }
-              (void)land; tick = __rdtsc(); air.between(p.x, p.y, p.z, px + 0.5f, py + 0.5f, g); lap(BETWEEN, hit); L = {pick(hit, g.r, L.r), pick(hit, g.g, L.g), pick(hit, g.b, L.b)};
+              }
+              tick = __rdtsc(); air.between(p.x, p.y, p.z, px + 0.5f, py + 0.5f, g); lap(BETWEEN, hit); L = {pick(hit, g.r, L.r), pick(hit, g.g, L.g), pick(hit, g.b, L.b)};
             }
             int o = (y - q.y0) * 64 + x - q.x0; L.r.store(cr + o); L.g.store(cg + o); L.b.store(cb + o);
           }
