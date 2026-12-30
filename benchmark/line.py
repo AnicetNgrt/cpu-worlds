@@ -507,8 +507,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             return {'go': False}
         said = self.ahead(db, vm)
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
-            going = [self.mine(db, run, vm) for run in say['runs']]
-            for run in filter(None, going):
+            going = [run['language'] == 'check' or self.mine(db, run, vm) for run in say['runs']]
+            for run in (r for r in going if r and r is not True):
                 db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, run['flight'], run['language'], run['n']))
             return {'go': any(going), **said}
         if self.path == '/result':
@@ -583,6 +583,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
 
     def mine(self, db, run, vm):
         """The run as the queue knows it, if this VM may still bring its result."""
+        if run['language'] == 'check':  # two VMs may fly the same
+            return db.execute("select * from run where flight=? and language='check' and n=? and state in ('running', 'waiting')", (run['flight'], run['n'])).fetchone()
         return db.execute("select * from run where flight=? and language=? and n=? and key=? and (state='running' and vm=? or state in ('waiting', 'failed') and n != 0)",
                           (run['flight'], run['language'], run['n'], run['key'], vm)).fetchone()
 
@@ -607,7 +609,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
             how = 'died' if ended and int(ended[1]) not in NOT_ITS_FAULT else 'fault'
             print(f"check of {run['flight']} on {vm}: {numbers['error']}", flush=True)
             others = db.execute("select count(distinct vm) from unused where key=? and language='check' and how='died' and vm != ?", (run['key'], vm)).fetchone()[0]
-            db.execute("update run set state=?, vm=null, heard=?, tries=tries + 1, why=? where flight=? and language=? and n=?", ('failed' if how == 'died' and others else 'waiting', now, numbers['error'], *who))
+            if how == 'fault' and mine['vm'] != vm:
+                pass  # another VM flies it already
+            else:
+                db.execute("update run set state=?, vm=null, heard=?, tries=tries + 1, why=? where flight=? and language=? and n=?", ('failed' if how == 'died' and others else 'waiting', now, numbers['error'], *who))
         elif 'error' in numbers:
             ours = numbers['error'].startswith('Traceback')  # a fault of worker.py says nothing about the flight. brake() stops us if all have it
             how = 'fault' if ours else 'failed'
@@ -680,7 +685,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Then the second runs, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this."""
         ready = {p: ','.join(t) for p, t in players.items()}
-        checked = db.execute("select v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state='waiting' order by v.asked desc limit 1").fetchone()
+        checked = db.execute("select v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.asked desc limit 1").fetchone()
         if checked and (said or (tools().get('ahead') or {}).get('commit') != checked['name']):
             waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
             died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}  # these go first
@@ -689,12 +694,14 @@ class Queue(http.server.BaseHTTPRequestHandler):
             for r in waiting:
                 groups.setdefault(r['towns'], []).append(r)
             mine = ready.get(checked['program'])
-            if not waiting:
-                return []
+            slow = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='running' and towns=? and vm != ? order by (select max(at) from handed where flight=run.flight and language='check' and n=run.n)", (checked['id'], ready.get(checked['program']), vm))]
+            if not waiting and slow:  # this VM is ready for what a slow one has begun. Whoever is first counts
+                return slow[:1]
             for r in waiting:  # one that did not end well goes to a VM that has its towns ready, or after 20 seconds to any
                 if r['flight'] in died or r['tries'] and (r['towns'] == mine or r['heard'] < time.time() - 20):
                     return [r]
-            return [random.choice(groups.get(mine) or max(groups.values(), key=lambda v: len(v) / (there.get(v[0]['towns'], 0) + 1)))]
+            if waiting:
+                return [random.choice(groups.get(mine) or max(groups.values(), key=lambda v: len(v) / (there.get(v[0]['towns'], 0) + 1)))]
         speaks = dict(db.execute('select program, language from run where language != \'check\' group by program').fetchall())
         waiting = [dict(r) for r in db.execute("select flight, language, program, towns, n < 0 as film, n = 0 and language = 'cpp' as first, min(n) as level, count(*) as c from run where state='waiting' and language != 'check' group by 1, 2, 3, 4, 5, 6")]
         tried = {tuple(r) for r in db.execute("select flight, language from run where n=0 and state='done'")}  # the first run shows whether a language draws the flight right, the others wait for it
