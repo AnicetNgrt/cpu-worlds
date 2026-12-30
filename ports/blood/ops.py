@@ -3,6 +3,7 @@
 
   ports/blood/ops.py              results that differ, and the ops that need more instructions than LLVM's
   ports/blood/ops.py floor        only these
+  ports/blood/ops.py --v3 fptosi fptoui   these for a processor without AVX-512
   ports/blood/ops.py --long       with everything as Blood compiles it, without the short forms of lanes.py
 
 An op is a kind for each combination of types, and for `shuffle` each mask."""
@@ -12,6 +13,11 @@ from emit import BITS, element, lanes, size
 from lanes import ll, plain
 
 WORK = f'{blood.OUT}/ops'
+MARCH = 'x86-64-v3' if '--v3' in sys.argv else 'x86-64-v4'
+WHOLE = ('fptosi', 'fptoui', 'fptosi.x86')  # g++ says what is right, because LLVM does not define a number that does not fit
+C = {'f32': 'float', 'f64': 'double'}
+
+
 def look(job):
     """The kinds in one piece of a stream."""
     unit, offset, count = job
@@ -39,8 +45,6 @@ def given(op, i, t, d):
         return 'divisor'
     if op in ('extract', 'insert') and t == 'i64' and i == (1 if op == 'extract' else 2):
         return 'lane'
-    if op in ('fptosi', 'fptoui'):
-        return 'small'
     return 'bool' if e == 'i1' else 'float' if e[0] == 'f' else 'any'
 
 
@@ -53,7 +57,7 @@ def fill(kind, t):
     import struct
     if e[0] == 'f':
         special = [0.0, -0.0, 1.0, -1.0, 0.5, 2.5, -2.5, 3.5, 1e9, -3e9, 1e19, 1e30, float('inf'), -float('inf'), float('nan'), 1e-40]
-        x = [(r() * 100 if kind == 'small' else special[random.randrange(16)] if r() < .3 else (r() - .5) * 10 ** random.randrange(-3, 6)) for _ in range(n)]
+        x = [(special[random.randrange(16)] if r() < .3 else (r() - .5) * 10 ** random.randrange(-3, 21)) for _ in range(n)]
         return struct.pack(f'<{n}{"f" if w == 4 else "d"}', *x)
     if kind == 'count':
         return b''.join(random.randrange(8 * w).to_bytes(w, 'little') for _ in range(n))
@@ -129,6 +133,11 @@ def reference(i, kind, declared):
     return '\n  '.join(out) + '\n  ret void\n}\n'
 
 
+def reference_whole(i, kind):
+    op, d, ts, *_ = kind
+    return f'extern "C" void ref{i}(const {C[element(ts[0])]} *a, {"u" * (op == "fptoui")}int{BITS[element(d)]}_t *x) {{ for (int i = 0; i < {lanes(d)}; ++i) x[i] = ({"u" * (op == "fptoui")}int{BITS[element(d)]}_t)a[i]; }}\n'
+
+
 def compile_some(kinds, first, short):
     blood.SHORT = short
     fs, ss = zip(*(stream(first + i, x) for i, x in enumerate(kinds)))
@@ -136,14 +145,14 @@ def compile_some(kinds, first, short):
     u.signatures, u.imports, u.globals = {s['name']: s for s in ss}, {}, collections.defaultdict(dict)
     u.functions = lambda where: list(fs)
     blood.opened = lambda name: u
-    return blood.compile_one('ops', None, 'x86-64-v4')[0]
+    return blood.compile_one('ops', None, MARCH)[0]
 
 
 def main():
     blood.ready()
     os.makedirs(WORK, exist_ok=True)
     random.seed(1)
-    only, short = set(sys.argv[1:]) - {'--long'}, '--long' not in sys.argv
+    only, short = set(sys.argv[1:]) - {'--long', '--v3'}, '--long' not in sys.argv
     names = sorted(os.listdir(blood.STREAMS))
     now = [os.path.realpath(f'{blood.STREAMS}/{n}') for n in names]
     found = f'{WORK}/kinds.json'
@@ -156,19 +165,25 @@ def main():
         with open(found, 'w') as f:
             json.dump([now, kinds.most_common()], f)
     kinds = [((op, d, tuple(ts), align, tuple(mask)), n) for (op, d, ts, align, mask), n in json.load(open(found))[1]]
-    declared, texts, tested = set(), [], []
+    declared, texts, plus, tested = set(), [], [], []
     for kind, count in kinds:
         if only and kind[0] not in only:
             continue
-        text = reference(len(tested), kind, declared)
-        if text:
+        text = reference_whole(len(tested), kind) if kind[0] in WHOLE else reference(len(tested), kind, declared)
+        if text and kind[0] in WHOLE:
+            tested.append((kind, count))
+            plus.append(text)
+        elif text:
             tested.append((kind, count))
             texts.append(text)
         else:
             print('no reference for', *kind[:3])
     with open(f'{WORK}/ref.ll', 'w') as f:
         f.write('\n'.join(sorted(declared)) + '\n' + '\n'.join(texts))
-    blood.run([*blood.CC, '-march=x86-64-v4', '-c', 'ref.ll', '-o', 'ref.o'], WORK)
+    blood.run([*blood.CC, f'-march={MARCH}', '-c', 'ref.ll', '-o', 'ref.o'], WORK)
+    with open(f'{WORK}/whole.cpp', 'w') as f:
+        f.write('#include <cstdint>\n' + ''.join(plus))
+    blood.run(['g++', '-O1', f'-march={MARCH}', '-c', 'whole.cpp', '-o', 'whole.o'], WORK)
     step, objects = 150, []
     with cf.ProcessPoolExecutor(initializer=blood.ready) as pool:
         waiting = [pool.submit(compile_some, [k for k, _ in tested[i:i + step]], i, short) for i in range(0, len(tested), step)]
@@ -222,14 +237,14 @@ int main(int c, char **v) {
     }
 }
 ''')
-    blood.run(['clang-18', '-O1', '-w', 'check.c', 'ref.o', *objects, f'{blood.HERE}/runtime.c', '-lm', '-lpthread', '-o', 'check'], WORK)
+    blood.run(['clang-18', '-O1', '-w', 'check.c', 'ref.o', 'whole.o', *objects, f'{blood.HERE}/runtime.c', '-lm', '-lpthread', '-o', 'check'], WORK)
     bad = [l.split(' ', 1) for l in blood.run(['./check', 'numbers', str(rounds)], WORK).splitlines()]
     print(f'{len(tested)} kinds, {len(bad)} differ')
     for i, what in bad[:40]:
         k = tested[int(i)][0]
         print('DIFFERS', k[0], k[1], *k[2], 'align', k[3], *k[4], '\n   Blood/LLVM', what[:18 * 8])
     count = {}
-    for o in (*objects, 'ref.o'):
+    for o in (*objects, 'ref.o', 'whole.o'):
         for part in blood.run(['objdump', '-d', '--no-show-raw-insn', o], WORK).split('\n\n'):
             if m := re.search(r'<(pxf99|ref)(\d+)>:\n', part):
                 count[m[1], int(m[2])] = len(re.findall(r'^ +[0-9a-f]+:\t(?!nop|int3|ret|push|pop|xchg)', part[m.end():], re.M))

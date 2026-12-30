@@ -7,6 +7,8 @@ The installer at https://blood-lang.org/install.sh, read in full: it downloads t
 ```sh
 ports/blood/build.py --units traffic,cable    # these units as objects, in ~/cpuw-blood/units
 ports/blood/build.py OUT                      # translate everything, compile it, link OUT/player
+ports/blood/ops.py                            # every kind of op in the streams against LLVM and g++, on random numbers
+ports/blood/share.py PERF_DATA                # which share of the processor's time was Blood code
 ```
 
 **State:** units compile. The player has not drawn a picture yet, so there is no `build.sh`.
@@ -17,19 +19,23 @@ ports/blood/build.py OUT                      # translate everything, compile it
 2. `blood build --emit ir` compiles a package to LLVM code. A library with `@export` would put a wrapper with `setjmp` around every call.
 3. [`build.py`](build.py) puts the package's pieces together, gives the functions their plain names, and lets Blood's own C compiler and flags make the object.
 
-Step 3 also changes four things that Blood cannot say:
+Step 3 also changes what Blood cannot say:
 
 - Every read and write through an address checks for null. The check becomes a promise to LLVM that it is not null, as in C++.
 - The address of a local variable, of the game's data, and atomics on an address are small functions in LLVM code.
 - What C++ calls unreachable is unreachable, not a check.
 - A local variable whose address is taken stays in use until its function returns.
+- Gathers, permutes, masked loads, rounding of lanes and conversions are written lane by lane in `emit.py`, and [`lanes.py`](lanes.py) has the one instruction that each of them is. `ops.py --long` checks that both do the same.
+
+Objects are kept by a hash of their source and of everything that makes objects from it.
 
 ## Limits and traps
 
 - `simd<f32, 16>` and wider work, with `+ - * / < &`, `read` and `write`, and become AVX-512. Only the library's functions (`select`, `splat`, `lane`) stop at 8 lanes of `f32` and 4 of `f64`. `emit.py` writes the missing ones.
 - `f32x8.to_i32` goes lane by lane. `sqrt` is fine.
 - At most 512 levels of nesting, and each variable in sight counts as one. `emit.py` moves registers into a struct where that is not enough.
-- A `defer` costs work after every call, for when the program fails.
+- A `defer` costs work after every call, for when the program fails. `emit.py` writes none.
+- C++ does not say what becomes of a float that does not fit into a whole number, and the game has such numbers: a negative time as an unsigned one. Blood gives the nearest number, the processor something else, and not the same with AVX-512 as without. `emit.py` writes what g++ makes for the unit's processor.
 - A shared mapping can only be written one word at a time. Pictures go into it with `pwrite` on its file, which is one copy more.
 - No clock for the processor time of the process. The benchmark measures from outside.
 - `Fs.exists` can fail and needs `?`. No short names for types, and local names start with a small letter. No labels on loops.

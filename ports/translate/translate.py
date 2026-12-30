@@ -106,7 +106,7 @@ game.run = instead
 
 
 def steps():
-    s = {n: v for n, v in game.steps().items() if n not in ('entry', 'draw', 'join', 'land', 'core')}
+    s = {n: v for n, v in game.steps().items() if n not in ('entry', 'draw', 'join', 'deal', 'land', 'core')}
     s['player'] = game.player()
     s['core'] = game.tree('core'), ['core', *(open(f'{HERE}/{n}').read() for n in ('core.py', 'memory.c'))], core
     return s

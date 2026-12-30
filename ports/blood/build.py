@@ -90,8 +90,8 @@ def machine(text, own, foreign):
             continue
         if line.startswith('define'):
             m = re.search(r'\.(\w+)\$[0-9a-f]{32}"?\(', line)
-            if SHORT and m and m[1] in own['forms']:
-                code, declared = lanes.short(line, own['forms'][m[1]])
+            if SHORT and m and m[1] in own['forms'] and (form := lanes.short(line, own['forms'][m[1]])):
+                code, declared = form
                 out += code
                 extra |= declared
                 drop = True
@@ -209,7 +209,7 @@ def compile_one(unit, where, march):
     u = opened(unit)
     functions = u.functions(where)
     name = functions[0]['name'][1:]
-    p = emit.Package(name, functions, u.signatures, u.imports, u.globals)
+    p = emit.Package(name, functions, u.signatures, u.imports, u.globals, march)
     package, source, stubs = p.source()
     h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *CC, VERSION]).encode()).hexdigest()[:24]
     target = f'{OUT}/kept/{h}.o'
@@ -251,7 +251,7 @@ def ready():
     global VERSION
     for d in ('kept', 'work', 'units'):
         os.makedirs(f'{OUT}/{d}', exist_ok=True)
-    VERSION = ''.join(map(inspect.getsource, (machine, same_bits, service, lanes.short, lanes.plain, lanes.ll))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
+    VERSION = ''.join(map(inspect.getsource, (machine, same_bits, service, lanes))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
 
 
 def compile_units(names, jobs):

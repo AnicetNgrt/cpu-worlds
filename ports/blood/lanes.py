@@ -20,6 +20,45 @@ def name(t):
     return re.sub(r'\W', '', ll(t).replace('float', 'f32').replace('double', 'f64').replace(' x ', '')) if lanes(t) == 1 else f'v{lanes(t)}' + {'p': 'i64'}.get(element(t), element(t))
 
 
+# The instructions that make whole numbers of floats: their name, how many lanes go in, and how many come out.
+TRUNCATE = {
+    (0, 'f32', 'i32'): [('sse.cvttss2si', 1, 1), ('sse2.cvttps2dq', 4, 4), ('avx.cvtt.ps2dq.256', 8, 8), ('avx512.mask.cvttps2dq.512', 16, 16)],
+    (0, 'f64', 'i32'): [('sse2.cvttsd2si', 1, 1), ('sse2.cvttpd2dq', 2, 4), ('avx.cvtt.pd2dq.256', 4, 4), ('avx512.mask.cvttpd2dq.512', 8, 8)],
+    (0, 'f32', 'i64'): [('sse.cvttss2si64', 1, 1)],
+    (0, 'f64', 'i64'): [('sse2.cvttsd2si64', 1, 1), ('avx512.mask.cvttpd2qq.128', 2, 2), ('avx512.mask.cvttpd2qq.256', 4, 4), ('avx512.mask.cvttpd2qq.512', 8, 8)],
+    (1, 'f32', 'i32'): [('avx512.cvttss2usi', 1, 1), ('avx512.mask.cvttps2udq.128', 4, 4), ('avx512.mask.cvttps2udq.256', 8, 8), ('avx512.mask.cvttps2udq.512', 16, 16)],
+    (1, 'f64', 'i32'): [('avx512.cvttsd2usi', 1, 1), ('avx512.mask.cvttpd2udq.128', 2, 4), ('avx512.mask.cvttpd2udq.256', 4, 4), ('avx512.mask.cvttpd2udq.512', 8, 8)],
+    (1, 'f32', 'i64'): [('avx512.cvttss2usi64', 1, 1)],
+    (1, 'f64', 'i64'): [('avx512.cvttsd2usi64', 1, 1), ('avx512.mask.cvttpd2uqq.128', 2, 2), ('avx512.mask.cvttpd2uqq.256', 4, 4), ('avx512.mask.cvttpd2uqq.512', 8, 8)],
+}
+
+
+def whole(op, d, t, x, call):
+    """Floats as whole numbers, with the instruction itself: see `whole` in emit.py. None where there is no single one."""
+    a, b, n, v4 = element(t), element(d), lanes(d), op.endswith('.v4')
+    middle = 'i32' if BITS[b] < 32 else b  # shorter ones are cut off
+    fit = [f for f in TRUNCATE[op.startswith('fptoui') and middle == b, a, middle] if (n > 1) <= (f[1] > 1) and f[1] >= n and (v4 or 'avx512' not in f[0])]
+    if not fit:
+        return None
+    f, take, give = fit[0]
+    out, lane = [], ll(a)
+    if n == 1:
+        take = 4 if a == 'f32' else 2
+        out.append(f'%in = insertelement <{take} x {lane}> zeroinitializer, {x}, i64 0')
+    elif take > n:
+        out.append(f'%in = shufflevector {x}, {ll(t)} zeroinitializer, <{take} x i32> <{", ".join(f"i32 {min(i, n)}" for i in range(take))}>')
+    r = f'<{give} x {middle}>' if n > 1 else middle
+    more = [f'{r} zeroinitializer', f'i{max(take, 8)} -1'] if '.mask.' in f else []
+    if f.endswith('.512') or 'usi' in f:
+        more.append('i32 4')
+    out.append(f'%all = {call(f"llvm.x86.{f}", r, f"<{take} x {lane}> %in" if out else x, *more)}')
+    v = f'{r} %all'
+    if give > n > 1:
+        out.append(f'%some = shufflevector {v}, {r} poison, <{n} x i32> <{", ".join(f"i32 {i}" for i in range(n))}>')
+        v = f'<{n} x {middle}> %some'
+    return [*out, f'%x = {"trunc" if middle != b else "bitcast"} {v} to {ll(d)}']
+
+
 def plain(op, d, ts, align, mask, v, declared):
     """The op as LLVM code: lines, with %x as the result."""
     D, T = ll(d) if d != 'v' else '', [ll(t) for t in ts]
@@ -44,20 +83,14 @@ def plain(op, d, ts, align, mask, v, declared):
         return [f'%x = {op[:4]} {op[5:]} {a[0]}, {v[1]}']
     if op == 'select':
         return [f'%x = select {a[0]}, {a[1]}, {a[2]}']
-    if op in ('trunc', 'zext', 'sext', 'fptrunc', 'fpext', 'uitofp', 'sitofp', 'fptoui', 'fptosi', 'bitcast'):
+    if op in ('trunc', 'zext', 'sext', 'fptrunc', 'fpext', 'uitofp', 'sitofp', 'bitcast'):
         return [f'%x = {op} {a[0]} to {D}' if D != T[0] else f'%x = bitcast {a[0]} to {D}']
     if op in ('ptrtoint', 'inttoptr', 'copy'):
         return [f'%x = bitcast {a[0]} to {D}']
     if op in ('fptosi.sat', 'fptoui.sat'):
         return [f'%x = {call(f"llvm.{op}.{name(d)}.{name(ts[0])}", D, a[0])}']
-    if op == 'fptosi.x86':
-        low = {32: '-2147483648.0', 64: '-9223372036854775808.0'}[BITS[element(d)]]
-        n, e = lanes(d), ll(element(ts[0]))
-        vec = lambda x, e: f'<{", ".join([f"{e} {x}"] * n)}>' if n > 1 else x
-        least = str(-(1 << BITS[element(d)] - 1))
-        b = '<%d x i1>' % n if n > 1 else 'i1'
-        return [f'%p = fcmp oge {a[0]}, {vec(low, e)}', f'%q = fcmp olt {a[0]}, {vec(low[1:], e)}', f'%r = and {b} %p, %q', f'%s = select {b} %r, {a[0]}, {T[0]} zeroinitializer',
-                f'%t = fptosi {T[0]} %s to {D}', f'%x = select {b} %r, {D} %t, {D} {vec(least, ll(element(d)))}']
+    if op in ('fptosi', 'fptoui', 'fptosi.x86', 'fptosi.v4', 'fptoui.v4', 'fptosi.x86.v4'):
+        return whole(op, d, ts[0], a[0], call)
     if op == 'mask':
         return [f'%m = bitcast {a[0]} to i{lanes(ts[0])}', f'%x = zext i{lanes(ts[0])} %m to {D}' if lanes(ts[0]) < BITS[d] else f'%x = bitcast i{lanes(ts[0])} %m to {D}']
     if op == 'splat':
@@ -98,7 +131,7 @@ def plain(op, d, ts, align, mask, v, declared):
 
 
 def short(line, kind):
-    """A function of emit.each with the header `line` as that one op, or as few as LLVM needs."""
+    """A function of emit.each with the header `line` as that one op, or as few as LLVM needs. None if it is better as it stands."""
     op, d, ts, align, mask = kind
     m = re.match(r'define (.*?) ?(@"?blood\$[\w.]+\$[0-9a-f]{32}"?)\((.*)\) [^()]*\{$', line)
     ret = re.sub(r'\b(available_externally|hidden|internal|fastcc|noundef|nonnull)\b ?', '', m[1]).strip()
@@ -120,7 +153,10 @@ def short(line, kind):
         if element(t) == 'i1':
             out.append(f'%on{k} = trunc {ll(t, True)} %in{k} to {ll(t)}')
         v.append(f'%on{k}' if element(t) == 'i1' else f'%in{k}')
-    out += plain(op, d, ts, align, mask, v, declared)
+    code = plain(op, d, ts, align, mask, v, declared)
+    if code is None:
+        return None
+    out += code
     if d == 'v':
         return [*out, 'ret void' if ret == 'void' else f'ret {ret} 0', '}'], declared
     x = '%x'

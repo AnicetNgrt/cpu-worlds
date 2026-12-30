@@ -69,7 +69,8 @@ def number(e, bits):
 class Package:
     """Functions that are compiled together. `foreign`: signatures of functions of other packages, `imports`: those of the bridge."""
 
-    def __init__(self, name, functions, signatures, imports, globals_):
+    def __init__(self, name, functions, signatures, imports, globals_, march):
+        self.v4 = march == 'x86-64-v4'
         self.name, self.functions, self.signatures, self.imports, self.globals = name, functions, signatures, imports, globals_
         self.own = {f['name'] for f in functions}
         self.helpers, self.externs, self.stubs, self.rooms, self.addresses, self.forms = {}, {}, set(), set(), set(), {}
@@ -220,19 +221,29 @@ class Package:
             return f'{x}.to_i{BITS[a]}().to_{B}()'
         if k in ('fptosi.sat', 'fptoui.sat'):  # what Blood's own conversion does
             return f'{x}.to_{"i" if k[4] == "s" else "u"}{BITS[b]}()' + (f'.to_{B}()' if k[4] == 's' else '')
-        if k == 'fptosi':
-            return f'{x}.to_i{max(32, BITS[b])}().to_{B}()'
-        if k == 'fptosi.x86':
-            low = '-2147483648.0' if BITS[b] == 32 else '-9223372036854775808.0'
-            f = self.helper(f'x86_{a}_{b}', f'x: {A}', B, f'if x >= {low} && x < {low[1:]} {{ x.to_i{BITS[b]}().to_{B}() }} else {{ {1 << BITS[b] - 1}{B} }}')
-            return f'{f}({x})'
+        if k in ('fptosi', 'fptoui', 'fptosi.x86'):
+            return self.whole(k, a, b, x)
         return x if A == B else f'{x}.to_{B}()'
+
+    def whole(self, k, a, b, x):
+        """A float as a whole number, towards zero. C++ does not say what becomes of one that does not fit, and the game has such
+        numbers (a negative time as an unsigned one), so this is what the processor does, with the instructions that g++ and clang take."""
+        A, B, w, form = SCALAR[a], SCALAR[b], BITS[b], (k + '.v4' * self.v4, b, (a,), 0, ())
+        if w < 32:  # cut off a longer one
+            return f'{self.whole("fptosi", a, "i32", x)}.to_{B}()'
+        if k != 'fptoui':
+            f = self.helper(f'x86_{a}_{b}', f'x: {A}', B, f'if x >= -{1 << w - 1}.0 && x < {1 << w - 1}.0 {{ x.to_i{w}().to_{B}() }} else {{ {1 << w - 1}{B} }}', form)
+        elif self.v4:
+            f = self.helper(f'x86u_{a}_{b}', f'x: {A}', B, f'if x > -1.0 && x < {1 << w}.0 {{ x.to_{B}() }} else {{ {(1 << w) - 1}{B} }}', form)
+        elif w == 32:
+            return f'{self.whole("fptosi", a, "i64", x)}.to_u32()'
+        else:
+            f = self.helper(f'x86u_{a}_{b}', f'x: {A}', B, lambda: f'if x >= {1 << 63}.0 {{ {self.whole("fptosi", a, b, f"(x - {1 << 63}.0)")} ^ {1 << 63}u64 }} else {{ {self.whole("fptosi", a, b, "x")} }}')
+        return f'{f}({x})'
 
     def convert(self, k, a, b, x):
         n = lanes(b)
         if n == 1:
-            if k in ('fptosi', 'fptoui') and b != 'i1':
-                return f"{self.helper(f'{k}_{a}_{b}', f'x: {ty(a)}', ty(b), lambda: self.one(k, a, b, 'x'), (k, b, (a,), 0, ()))}({x})"
             return self.one(k, a, b, x)
         ea, eb = element(a), element(b)
         if ea == 'i1' and k in ('zext', 'sext', 'uitofp', 'sitofp'):
@@ -242,7 +253,8 @@ class Package:
             return f'({x} & {self.constant(["k", a, 1])}) != {self.constant(["k", a, 0])}'
         if ty(a) == ty(b):
             return x
-        return f"{self.each(f'{k.replace(chr(46), chr(95))}_{a}_{b}', [a], b, lambda i, v: self.one(k, ea, eb, v), (k, b, (a,), 0, ()))}({x})"
+        form = k + '.v4' if self.v4 and k in ('fptosi', 'fptoui', 'fptosi.x86') else k
+        return f"{self.each(f'{k.replace(chr(46), chr(95))}_{a}_{b}', [a], b, lambda i, v: self.one(k, ea, eb, v), (form, b, (a,), 0, ()))}({x})"
 
     def bits(self, a, b, x):
         """bitcast. A lane of i1 is one bit there, but one byte in Blood."""
