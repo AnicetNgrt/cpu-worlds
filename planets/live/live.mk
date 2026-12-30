@@ -11,6 +11,7 @@ $(OUT)/lava-squares: live/lava_squares.cpp live/vesper.hpp refine/refine.cpp $(S
 $(OUT)/live_land: live/land.cpp live/frame.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/land.cpp -o $@
 $(OUT)/live_coast: live/coast.cpp live/land.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/coast.cpp -o $@
 $(OUT)/live_drainage: live/drainage.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
+$(OUT)/fold_belt: live/fold_belt.cpp live/land.hpp live/squares.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/live_climate: live/climate.cpp live/frame.hpp simulate/climate.cpp simulate/climate.hpp simulate/climate_flow.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/climate.cpp simulate/climate.cpp -o $@
 $(OUT)/live_maps: live/maps.cpp live/frame.hpp simulate/plants.hpp plants/kinds.def $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 $(OUT)/live_cover: live/cover.cpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
