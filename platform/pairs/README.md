@@ -7,7 +7,7 @@ tools/pair "The dunes have sharp crests now" main~3 main "dunes 0 dune-field 300
 Draws the same view with the programs of two commits, on the builder VM, and puts both on the front of the gallery with their CPU-seconds. The view is one line of [`game/draw/views.mjs`](../../game/draw/views.mjs).
 
 - Both sides get the same camera, hour, weather, sea, trains and people. Settings and gateway code are those of each commit.
-- Each side is drawn twice with 4 threads and the cheaper run counts. Only the places within 1000 km of the camera are prepared. One pair is drawn at a time, others wait.
+- Each side is drawn twice with 4 threads and the cheaper run counts. Only the places that the camera can see are prepared, which changes no pixel. One pair is drawn at a time, others wait.
 - A commit that has not landed works too. Its program is built first, which takes minutes. The builder keeps the programs of the last 20 commits on `main`.
 
 | File | What |
