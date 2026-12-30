@@ -51,9 +51,9 @@ struct Voxels : Method {
   size_t memory() const override { size_t n = plants.bytes(); for (auto& g : grounds) n += g.second.what->bytes(); for (auto& w : woods) n += w.second.what->tree.bytes(); for (auto& c : cities) n += c->bytes(); return n; }
   void open(Standin& w, const Scene& scene, const std::string&, Pool& pool) override {
     auto now = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }; double t0 = now(); auto say = [&](const char* what) { if (getenv("VX")) fprintf(stderr, "%s %.2f s\n", what, now() - t0); };
-    world = &w; pool.run(12, REFINE, [&](int i, int, Costs&) { plants.grow_one(i); }); cover = {plants.grass[0]->look, plants.broad[0]->look, plants.needle[0]->look}; say("plants");
+    world = &w; pool.run(12, REFINE, [&](int i, int, Costs&) { plants.grow_one(i); }); cover = {plants.grass[0].looks[4], plants.broad[0]->look, plants.needle[0]->look}; say("plants");
     for (auto& o : scene.objects) cities.push_back(make_city(o, pool)); say("cities"); places = scene.places; air.open(PELAGOS, pool); say("air");
-    for (int i = 0; i < pool.size(); i++) { eyes.push_back(std::make_unique<Walk<false>>()); suns.push_back(std::make_unique<Walk<true>>()); for (int k = 0; k < 4; k++) eyes[i]->meadow[k] = suns[i]->meadow[k] = plants.grass[k].get(); }
+    for (int i = 0; i < pool.size(); i++) { eyes.push_back(std::make_unique<Walk<false>>()); suns.push_back(std::make_unique<Walk<true>>()); eyes[i]->meadow = plants.grass; }
   }
 
   // The camera as numbers for this picture.
@@ -120,72 +120,84 @@ struct Voxels : Method {
     F3 l = narrow(v.sun), lu = unit(cross(l, std::fabs(l.z) < 0.9f ? F3{0, 0, 1} : F3{1, 0, 0})), lv = cross(l, lu);
     pool.run(int(jobs.size()), VISIBLE, [&](int k, int th, Costs& costs) {
       const Job& j = jobs[k]; alignas(64) float r[64 * 64], g[64 * 64], b[64 * 64]; Painter p{*this, eye, *eyes[th], *suns[th], costs, l, lu, lv};
-      for (int y = j.part.y0 / 4 * 4; y < j.part.y1; y += 4) for (int x = j.part.x0 / 4 * 4; x < j.part.x1; x += 4) {
-        Rgb16 c = p.packet(x, y); alignas(64) float q[3][16]; c.r.store(q[0]); c.g.store(q[1]); c.b.store(q[2]);
-        for (int i = 0; i < 4 && y + i < j.y + 64; i++) { int o = (y + i - j.y) * 64 + x - j.x; memcpy(r + o, q[0] + i * 4, 16); memcpy(g + o, q[1] + i * 4, 16); memcpy(b + o, q[2] + i * 4, 16); }
-      }
-      if (getenv("VX")) { static std::atomic<long> eb, ep, sb, sp, n; eb += eyes[th]->bricks; ep += eyes[th]->parts; sb += suns[th]->bricks; sp += suns[th]->parts; eyes[th]->bricks = eyes[th]->parts = suns[th]->bricks = suns[th]->parts = 0; if (++n % 510 == 0) fprintf(stderr, "bricks %ld parts %ld sun bricks %ld parts %ld grounds %zu woods %zu\n", eb.exchange(0) / 130560, ep.exchange(0) / 130560, sb.exchange(0) / 130560, sp.exchange(0) / 130560, shown.size(), standing.size()); }
+      for (int y = j.part.y0 / 16 * 16; y < j.part.y1; y += 16) for (int x = j.part.x0 / 16 * 16; x < j.part.x1; x += 16) p.block(x, y, r + (y - j.y) * 64 + x - j.x, g + (y - j.y) * 64 + x - j.x, b + (y - j.y) * 64 + x - j.x);
+      if (getenv("VX")) { static std::atomic<long> q[14], n; auto take = [&](auto& w, int o) { for (long* v : {&w.bricks, &w.parts, &w.sets, &w.flats, &w.stamps, &w.dots, &w.lost}) q[o++] += *v, *v = 0; }; take(*eyes[th], 0); take(*suns[th], 7); if (++n % 510 == 0) { fprintf(stderr, "per block: bricks parts sets flats stamps dots lost | sun:"); for (auto& v : q) fprintf(stderr, " %.1f", v.exchange(0) / 8160.); fprintf(stderr, " grounds %zu woods %zu\n", shown.size(), standing.size()); } }
       costs.enter(FINAL); int o = (j.part.y0 - j.y) * 64 + j.part.x0 - j.x; finish(out, j.part, r + o, g + o, b + o, 64, v.exposure);
     });
   }
 
   struct Painter {
     Voxels& m; const Eye& eye; Walk<false>& w; Walk<true>& s; Costs& costs; F3 l, lu, lv;
-    Rgb16 packet(int x, int y) {
-      costs.enter(VISIBLE); float cx = float(x + 2 - WIDTH / 2), cy = float(y + 2 - HEIGHT / 2), k = 1 / eye.pixel; w.world = &m.roots; w.pixel = eye.pixel; w.limit = 1; w.camera_begin();
-      Frame& f = w.frames[w.frame_count++]; f.rows = _mm512_setr_ps(eye.x.x * k - cx * eye.z.x, eye.x.y * k - cx * eye.z.y, eye.x.z * k - cx * eye.z.z, 0, eye.y.x * k - cy * eye.z.x, eye.y.y * k - cy * eye.z.y, eye.y.z * k - cy * eye.z.z, 0, eye.z.x, eye.z.y, eye.z.z, 0, 0, 0, 0, 0);
-      f.turn[0] = _mm_setr_ps(1, 0, 0, 0); f.turn[1] = _mm_setr_ps(0, 1, 0, 0); f.turn[2] = _mm_setr_ps(0, 0, 1, 0); f.tint = _mm512_set1_ps(1); f.tree = &m.roots.tree; f.wind = nullptr; f.scale = 1; f.seed = 0;
-      w.node(0, 0); w.run();
-      // What the samples hit, joined per pixel.
-      struct Land { int frame; F16 weight, t; }; Land land[24]; int lands = 0; F16 open = w.left; M16 any = 0;
-      for (int q = 0; q < 4; q++) any |= w.near[q] > 0.f;
-      any &= w.left > 0.002f; F16 nearest = max(max(w.near[0], w.near[1]), max(w.near[2], w.near[3])); w.first = min(w.first, pick(any, F16(1.f) / max(nearest, 1e-30f), 1e30f));
-      if (any) for (int h = 0; h < w.hit_count; h++) {
-        F16 n = 0.f, z = 0.f; for (int q = 0; q < 4; q++) { M16 is = (w.who[q] == I16(h)) & any; n = _mm512_mask_add_ps(n.v, is, n.v, _mm512_set1_ps(1)); z = _mm512_mask_add_ps(z.v, is, z.v, w.near[q].v); }
-        M16 on = n > 0.f; if (!on) continue; F16 weight = n * 0.25f * w.left, t = pick(on, n / max(z, 1e-30f), 0.f); open = open - weight; const Hit& hit = w.hits[h];
-        if (hit.ground) { if (lands < 24) land[lands++] = {hit.frame, weight, t}; continue; }
-        alignas(64) float look[16]; memcpy(look, hit.look, 64); look[NORMAL] = hit.normal.x; look[NORMAL + 1] = hit.normal.y; look[NORMAL + 2] = hit.normal.z; look[OPEN] = hit.open; w.add(on, weight, t, w.shown(w.frames[hit.frame], look));
+    Layer a[2][16];
+    // Draws 16 x 16 pixels. r, g, b have 64 numbers per row.
+    void block(int x, int y, float* r, float* g, float* b) {
+      costs.enter(VISIBLE); const float bx = float(x + 8 - WIDTH / 2), by = float(y + 8 - HEIGHT / 2), k = 1 / eye.pixel; w.world = &m.roots; w.pixel = eye.pixel; w.limit = 1; w.camera_begin();
+      Frame& f = w.frames[w.frame_count++]; f.rows = _mm512_setr_ps(eye.x.x * k - bx * eye.z.x, eye.x.y * k - bx * eye.z.y, eye.x.z * k - bx * eye.z.z, 0, eye.y.x * k - by * eye.z.x, eye.y.y * k - by * eye.z.y, eye.y.z * k - by * eye.z.z, 0, eye.z.x, eye.z.y, eye.z.z, 0, 0, 0, 0, 0);
+      f.turn[0] = _mm_setr_ps(1, 0, 0, 0); f.turn[1] = _mm_setr_ps(0, 1, 0, 0); f.turn[2] = _mm_setr_ps(0, 0, 1, 0); f.tint = _mm512_set1_ps(1); f.tree = &m.roots.tree; f.wind = nullptr; f.scale = 1; f.seed = 0; f.root = 0;
+      w.node(0, 0, 0xffff); w.run();
+      F16 dx[16], dy[16], dz[16], qx[16], qy[16], inv[16]; Rgb16 c[16]; F16 open[16];
+      for (int s = 0; s < 16; s++) {
+        qx[s] = PX + (bx + float(s % 4 * 4 - 6)); qy[s] = PY + (by + float(s / 4 * 4 - 6)); dx[s] = mad(qx[s], eye.x.x * eye.pixel, mad(qy[s], eye.y.x * eye.pixel, eye.z.x)); dy[s] = mad(qx[s], eye.x.y * eye.pixel, mad(qy[s], eye.y.y * eye.pixel, eye.z.y)); dz[s] = mad(qx[s], eye.x.z * eye.pixel, mad(qy[s], eye.y.z * eye.pixel, eye.z.z));
+        inv[s] = F16(1.f) / sqrt(mad(dx[s], dx[s], mad(dy[s], dy[s], dz[s] * dz[s]))); qx[s] = qx[s] + WIDTH / 2.f; qy[s] = qy[s] + HEIGHT / 2.f;
+        int o = s * 16; struct Land { int id; F16 weight, t; }; Land land[24]; int lands = 0;
+        for (int p = o; p < o + 16; p++) w.blend(p);
+        F16 left = F16::load(w.left + o), sky = 0.f; I16 who[4]; for (int q = 0; q < 4; q++) who[q] = I16::load(w.who[q] + o), sky = _mm512_mask_add_ps(sky.v, who[q] == I16(-1), sky.v, _mm512_set1_ps(0.25f));
+        for (int q = 0; q < 4; q++) for (M16 more = ~(who[q] < I16(LAND)); more;) {
+          int id = w.who[q][o + __builtin_ctz(more)]; F16 n = 0.f, z = 0.f; for (int e = q; e < 4; e++) { M16 is = who[e] == I16(id); n = _mm512_mask_add_ps(n.v, is, n.v, _mm512_set1_ps(1)); z = _mm512_mask_add_ps(z.v, is, z.v, _mm512_load_ps(w.near[e] + o)); who[e] = pick(is, I16(-2), who[e]); if (e == q) more &= ~is; }
+          M16 has = n > 0.f; if (lands < 24) land[lands++] = {id - LAND, pick(has, n * 0.25f * left, 0.f), pick(has, n / max(z, 1e-30f), 0.f)};
+        }
+        open[s] = left * sky; costs.enter(MATERIALS);
+        for (int q = 0; q < 2; q++) { F16 t[16]; turn16(w.sum[q] + o, t); memcpy(static_cast<void*>(&a[q][s]), t, sizeof t); a[q][s].wet = a[q][s].depth = 0.f; }
+        for (int q = 0; q < lands; q++) soil(land[q].id, land[q].weight, land[q].t, F16::load(w.first + o), dx[s], dy[s], dz[s], a[0][s], a[1][s]);
+        c[s] = {0.f, 0.f, 0.f}; if (M16(open[s] > 0.004f)) { costs.enter(AIR); Rgb16 q = m.air.beyond(dx[s] * inv[s], dy[s] * inv[s], dz[s] * inv[s], qx[s], qy[s]); c[s] = {q.r * open[s], q.g * open[s], q.b * open[s]}; }
+        costs.enter(VISIBLE);
       }
-      open = max(open, 0.f); F16 qx = PX + cx, qy = PY + cy, dx = mad(qx, eye.x.x * eye.pixel, mad(qy, eye.y.x * eye.pixel, eye.z.x)), dy = mad(qx, eye.x.y * eye.pixel, mad(qy, eye.y.y * eye.pixel, eye.z.y)), dz = mad(qx, eye.x.z * eye.pixel, mad(qy, eye.y.z * eye.pixel, eye.z.z));
-      costs.enter(MATERIALS); Layer a[2]; for (int q = 0; q < 2; q++) { F16 o[16]; turn16(w.sum[q], o); memcpy(static_cast<void*>(&a[q]), o, sizeof o); a[q].wet = a[q].depth = 0.f; }
-      for (int q = 0; q < lands; q++) soil(land[q].frame, land[q].weight, land[q].t, dx, dy, dz, a);
-      Rgb16 c{0.f, 0.f, 0.f}; costs.enter(AIR); F16 long_ = sqrt(mad(dx, dx, mad(dy, dy, dz * dz))), inv = F16(1.f) / long_;
-      if (M16(open > 0.004f)) { Rgb16 q = m.air.beyond(dx * inv, dy * inv, dz * inv, qx + WIDTH / 2.f, qy + HEIGHT / 2.f); c = {q.r * open, q.g * open, q.b * open}; }
-      for (auto& q : a) if (M16 on = q.weight > 0.002f) shade(q, on, dx, dy, dz, inv, qx + WIDTH / 2.f, qy + HEIGHT / 2.f, c);
-      return c;
+      for (int q = 0; q < 2; q++) shade(a[q], dx, dy, dz, inv, qx, qy, c);
+      for (int s = 0; s < 16; s++) { alignas(64) float v[3][16]; c[s].r.store(v[0]); c[s].g.store(v[1]); c[s].b.store(v[2]); for (int i = 0; i < 4; i++) { int o = (s / 4 * 4 + i) * 64 + s % 4 * 4; if (y + s / 4 * 4 + i < (y / 64 + 1) * 64) memcpy(r + o, v[0] + i * 4, 16), memcpy(g + o, v[1] + i * 4, 16), memcpy(b + o, v[2] + i * 4, 16); } }
     }
-    void soil(int frame, F16 weight, F16 t, F16 dx, F16 dy, F16 dz, Layer* a) {
-      const Frame& f = w.frames[frame]; const Ground& g = *f.tree->ground; const Instance& in = instance_of(f); const float* m4 = in.m; F16 px = dx * t - m4[3], py = dy * t - m4[7], pz = dz * t - m4[11];
+    void soil(int root, F16 weight, F16 t, F16 first, F16 dx, F16 dy, F16 dz, Layer& near, Layer& far) {
+      const Instance& in = m.roots.tree.instances[root]; const Ground& g = *in.tree->ground; const float* m4 = in.m; F16 px = dx * t - m4[3], py = dy * t - m4[7], pz = dz * t - m4[11];
       auto back = [&](int k) { return mad(px, m4[k], mad(py, m4[4 + k], pz * m4[8 + k])); }; F16 u, v; g.cells(back(0), back(1), back(2), u, v); const float cell = float(g.id.cell_size()); F16 size = log2(max(t * (eye.pixel / cell * 1.4f), 0.01f)); Spot s = spot(g, u, v, size);
       Texels col = read(g.color, s, bytes_of), slope = read(g.slope, s, halves_of), more = read(g.extra, s, bytes_of);
       F3 e0{m4[0], m4[4], m4[8]}, e1{m4[1], m4[5], m4[9]}, up{m4[2], m4[6], m4[10]}; const float bend = 1 / float(RADIUS[PELAGOS]); F16 lx = back(0) * bend, ly = back(1) * bend, sx = lx - slope.v[0], sy = ly - slope.v[1], n = F16(1.f) / sqrt(mad(sx, sx, mad(sy, sy, 1.f))), wet = 0.f, depth = 0.f;
       if (g.wet) { depth = read(g.depth, s); F16 edge = max(t * eye.pixel * 0.05f, 0.004f); wet = clamp(depth / edge + 0.5f, 0.f, 1.f); depth = max(depth, 0.f); }
       F16 leaf = more.v[2], agree = n * mix(1.f, 0.6f, leaf), under = 1.f; if (g.grassy) { F16 stand = clamp((F16(m.roots.grass_until) - t) * (1 / (m.roots.grass_until - m.roots.grass_from)), 0.f, 1.f); under = F16(1.f) - stand * col.v[3] * 0.75f; }
-      M16 behind = t > w.first * 1.08f + 0.2f;
+      M16 behind = t > first * 1.08f + 0.2f;
       for (int k = 0; k < 2; k++) {
-        F16 q = pick(k ? behind : M16(~behind), weight, 0.f); Layer& o = a[k]; if (!M16(q > 0.f)) continue; for (int i = 0; i < 3; i++) o.base[i] = mad(col.v[i] * col.v[i], q, o.base[i]); o.rough = mad(more.v[1], q, o.rough);
+        F16 q = pick(k ? behind : M16(~behind), weight, 0.f); Layer& o = k ? far : near; if (!M16(q > 0.f)) continue; for (int i = 0; i < 3; i++) o.base[i] = mad(col.v[i] * col.v[i], q, o.base[i]); o.rough = mad(more.v[1], q, o.rough);
         F16 e = agree * q; o.n[0] = mad(mad(sx, e0.x, mad(sy, e1.x, up.x)), e, o.n[0]); o.n[1] = mad(mad(sx, e0.y, mad(sy, e1.y, up.y)), e, o.n[1]); o.n[2] = mad(mad(sx, e0.z, mad(sy, e1.z, up.z)), e, o.n[2]);
         o.open = mad(more.v[0] * under, q, o.open); o.weight = o.weight + q; o.t = mad(t, q, o.t); o.sunny = mad(under, q, o.sunny); o.leaf = mad(leaf, q, o.leaf); o.wet = mad(wet, q, o.wet); o.depth = mad(depth, q, o.depth);
       }
     }
-    const Instance& instance_of(const Frame& f) const { return m.roots.tree.instances[f.root]; }
-    // Share of the sun that reaches 16 points. Points far apart go in separate bundles, so a bundle never sweeps more than it needs.
-    F16 sunshine(F16 x, F16 y, F16 z, F16 foot, M16 on) {
-      F16 X = mad(x, lu.x, mad(y, lu.y, z * lu.z)), Y = mad(x, lv.x, mad(y, lv.y, z * lv.z)), Z = mad(x, l.x, mad(y, l.y, z * l.z)), result = 0.f; alignas(64) float fx[16], fy[16], ff[16]; X.store(fx); Y.store(fy); foot.store(ff);
-      while (on) {
-        int q = __builtin_ctz(on); F16 reach = ff[q] * 10; M16 group = on & (abs(X - fx[q]) < reach) & (abs(Y - fy[q]) < reach) & (foot < ff[q] * 1.6f); on &= ~group;
-        auto lo = [&](F16 v) { return _mm512_mask_reduce_min_ps(group, v.v); }; auto hi = [&](F16 v) { return _mm512_mask_reduce_max_ps(group, v.v); };
-        float x0 = lo(X), x1 = hi(X), y0 = lo(Y), y1 = hi(Y), mx = (x0 + x1) / 2, my = (y0 + y1) / 2, fp = lo(foot); s.world = &m.roots; s.sun_begin(); s.want = group; s.pixel = fp; s.limit = 1.5f; s.px = X - mx; s.py = Y - my; s.start = Z + foot * 1.5f; s.begin = lo(s.start); s.hx = (x1 - x0) / 2 + fp * 0.5f; s.hy = (y1 - y0) / 2 + fp * 0.5f;
-        Frame& f = s.frames[s.frame_count++]; f.rows = _mm512_setr_ps(lu.x, lu.y, lu.z, -mx, lv.x, lv.y, lv.z, -my, l.x, l.y, l.z, 0, 0, 0, 0, 0); f.turn[0] = f.turn[1] = f.turn[2] = _mm_setzero_ps(); f.tint = _mm512_set1_ps(1); f.tree = &m.roots.tree; f.wind = nullptr; f.scale = 1; f.seed = 0;
-        s.node(0, 0); s.run(); F16 open = 0.f; for (auto b : s.blocked) open = _mm512_mask_add_ps(open.v, M16(~b), open.v, _mm512_set1_ps(0.25f)); result = pick(group, open * s.left, result);
+    // Share of the sun that reaches the points of 16 packets. Points far apart go in separate bundles, so a bundle never sweeps more than it needs.
+    void sunshine(const F16* x, const F16* y, const F16* z, const F16* foot, const F16* leaf, const M16* need, F16* result) {
+      struct Bundle { int packet; M16 points; float x, y, foot; }; Bundle list[256]; int count = 0; F16 X[16], Y[16], Z[16]; alignas(64) float fx[16], fy[16], ff[16];
+      for (int i = 0; i < 16; i++) {
+        result[i] = 0.f; M16 on = need[i]; if (!on) continue; X[i] = mad(x[i], lu.x, mad(y[i], lu.y, z[i] * lu.z)); Y[i] = mad(x[i], lv.x, mad(y[i], lv.y, z[i] * lv.z)); Z[i] = mad(x[i], l.x, mad(y[i], l.y, z[i] * l.z)); X[i].store(fx); Y[i].store(fy); foot[i].store(ff);
+        while (on) { int q = __builtin_ctz(on); float reach = ff[q] * 12; M16 group = on & (abs(X[i] - fx[q]) < reach) & (abs(Y[i] - fy[q]) < reach) & (foot[i] < ff[q] * 1.6f) & (foot[i] > ff[q] * 0.6f); on &= ~group; list[count++] = {i, group, fx[q], fy[q], ff[q]}; }
       }
-      return result;
+      for (int from = 0; from < count; from++) {
+        if (list[from].packet < 0) continue; const Bundle head = list[from]; float reach = head.foot * 48; int in[16], n = 0;
+        for (int k = from; k < count && n < 16; k++) { Bundle& b = list[k]; if (b.packet >= 0 && std::fabs(b.x - head.x) < reach && std::fabs(b.y - head.y) < reach && b.foot < head.foot * 1.6f && b.foot > head.foot * 0.6f) in[n++] = k; }
+        s.world = &m.roots; s.pixel = head.foot; s.limit = 1.5f;
+        for (int k = 0; k < n; k++) { const Bundle& b = list[in[k]]; s.px[k] = X[b.packet] - head.x; s.py[k] = Y[b.packet] - head.y; s.start[k] = Z[b.packet] + foot[b.packet] * mad(leaf[b.packet], 3.f, 1.5f); s.want[k] = b.points; }
+        s.sun_begin(n); s.first_frame(lu, lv, l, head.x, head.y); s.node(0, 0, s.alive); s.run();
+        for (int k = 0; k < n; k++) { Bundle& b = list[in[k]]; F16 open = 0.f; for (auto& q : s.blocked) open = _mm512_mask_add_ps(open.v, M16(~q[k]), open.v, _mm512_set1_ps(0.25f)); result[b.packet] = pick(b.points, open * s.open[k], result[b.packet]); b.packet = -1; }
+      }
     }
-    void shade(Layer& a, M16 on, F16 dx, F16 dy, F16 dz, F16 inv, F16 qx, F16 qy, Rgb16& out) {
-      costs.enter(LIGHT); F16 k = F16(1.f) / max(a.weight, 1e-6f); for (F16* p : {&a.base[0], &a.base[1], &a.base[2], &a.rough, &a.n[0], &a.n[1], &a.n[2], &a.open, &a.t, &a.sunny, &a.leaf, &a.emit[0], &a.emit[1], &a.emit[2], &a.metal, &a.wet, &a.depth}) *p = *p * k;
-      F16 x = dx * a.t, y = dy * a.t, z = dz * a.t, agree = sqrt(mad(a.n[0], a.n[0], mad(a.n[1], a.n[1], a.n[2] * a.n[2]))), ni = F16(1.f) / max(agree, 1e-4f), nx = a.n[0] * ni, ny = a.n[1] * ni, nz = a.n[2] * ni; agree = min(agree, 1.f);
-      F16 e = mad(a.n[0], l.x, mad(a.n[1], l.y, a.n[2] * l.z)), front = lit(e, agree), back = lit(-e, agree) * a.leaf; Rgb16 sun = m.air.sun(x, y, z), sky = m.air.sky(x, y, z, nx, ny, nz); F16 foot = a.t * eye.pixel;
-      M16 need = on & ((front + back) > 0.01f) & (sun.g > 0.5f); F16 shine = 0.f; if (need) shine = pick(need, sunshine(mad(nx, foot * 1.5f, x), mad(ny, foot * 1.5f, y), mad(nz, foot * 1.5f, z), foot, need), 0.f) * a.sunny;
+    void shade(Layer* all, const F16* dx, const F16* dy, const F16* dz, const F16* inv, const F16* qx, const F16* qy, Rgb16* out) {
+      costs.enter(LIGHT); M16 on[16], need[16]; F16 x[16], y[16], z[16], sx[16], sy[16], sz[16], foot[16], leaf[16], shine[16]; Rgb16 sun[16]; bool any = false, dark = true;
+      for (int i = 0; i < 16; i++) {
+        Layer& a = all[i]; need[i] = 0; on[i] = a.weight > 0.002f; if (!on[i]) continue; any = true; F16 k = F16(1.f) / max(a.weight, 1e-6f); for (F16* p : {&a.base[0], &a.base[1], &a.base[2], &a.rough, &a.n[0], &a.n[1], &a.n[2], &a.open, &a.t, &a.sunny, &a.leaf, &a.emit[0], &a.emit[1], &a.emit[2], &a.metal, &a.wet, &a.depth}) *p = *p * k;
+        x[i] = dx[i] * a.t; y[i] = dy[i] * a.t; z[i] = dz[i] * a.t; F16 agree = sqrt(mad(a.n[0], a.n[0], mad(a.n[1], a.n[1], a.n[2] * a.n[2]))), e = mad(a.n[0], l.x, mad(a.n[1], l.y, a.n[2] * l.z)); foot[i] = a.t * eye.pixel; leaf[i] = a.leaf; F16 off = foot[i] * 1.5f / max(agree, 1e-4f);
+        sx[i] = mad(a.n[0], off, x[i]); sy[i] = mad(a.n[1], off, y[i]); sz[i] = mad(a.n[2], off, z[i]); agree = min(agree, 1.f); sun[i] = m.air.sun(x[i], y[i], z[i]); need[i] = on[i] & (lit(e, agree) + lit(-e, agree) * a.leaf > 0.01f) & (sun[i].g > 0.5f); if (need[i]) dark = false;
+      }
+      if (!any) return; if (dark) for (auto& q : shine) q = 0.f; else sunshine(sx, sy, sz, foot, leaf, need, shine);
+      for (int i = 0; i < 16; i++) if (on[i]) color(all[i], on[i], x[i], y[i], z[i], dx[i], dy[i], dz[i], inv[i], qx[i], qy[i], foot[i], sun[i], shine[i] * all[i].sunny, out[i]);
+    }
+    void color(Layer& a, M16 on, F16 x, F16 y, F16 z, F16 dx, F16 dy, F16 dz, F16 inv, F16 qx, F16 qy, F16 foot, Rgb16 sun, F16 shine, Rgb16& out) {
+      costs.enter(LIGHT); F16 agree = sqrt(mad(a.n[0], a.n[0], mad(a.n[1], a.n[1], a.n[2] * a.n[2]))), ni = F16(1.f) / max(agree, 1e-4f), nx = a.n[0] * ni, ny = a.n[1] * ni, nz = a.n[2] * ni; agree = min(agree, 1.f);
+      F16 e = mad(a.n[0], l.x, mad(a.n[1], l.y, a.n[2] * l.z)), front = lit(e, agree), back = lit(-e, agree) * a.leaf; Rgb16 sky = m.air.sky(x, y, z, nx, ny, nz);
       costs.enter(MATERIALS); const float pi = 0.31830989f; F16 vx = -dx * inv, vy = -dy * inv, vz = -dz * inv, dull = (F16(1.f) - a.metal) * pi; Rgb16 c;
       F16* s3[3] = {&sun.r, &sun.g, &sun.b}; F16* k3[3] = {&sky.r, &sky.g, &sky.b}; F16* c3[3] = {&c.r, &c.g, &c.b}; F3 up = narrow(unit(eye.at)); F16 down = mad(mad(nx, up.x, mad(ny, up.y, nz * up.z)), -0.5f, 0.5f), direct = mad(back, 0.7f, front) * shine;
       for (int i = 0; i < 3; i++) { F16 round = mad(a.open, 0.35f, 0.15f) * down * (*s3[i] * 0.10f + *k3[i] * 0.25f); *c3[i] = a.base[i] * dull * (*s3[i] * direct + *k3[i] * a.open + round); }

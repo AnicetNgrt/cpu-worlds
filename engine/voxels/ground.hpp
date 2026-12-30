@@ -54,15 +54,13 @@ inline std::shared_ptr<Ground> make_ground(const Tile& t, const Cover& cover) {
   // Skirts close the cracks between tiles of different levels.
   const float drop = cell * 3; tr.materials.push_back(Look{});
   for (int s = 0; s < 4; s++) {
-    Brick strip[16];
+    Brick strip[16]; Polygons p; memset(&p, 0, sizeof p); p.two_sided = true;
     for (int m = 0; m < 16; m++) {
-      Polygons p; memset(&p, 0, sizeof p); p.two_sided = true; p.count = 16;
-      for (int i = 0; i < 8; i++) {
-        auto at = [&](int k) { int o = s == 0 ? k : s == 1 ? (G - 1) * G + k : s == 2 ? k * G : k * G + G - 1; return F3{X[o], Y[o], Z[o]}; }; F3 a = at(m * 8 + i), b = at(m * 8 + i + 1), d{0, 0, -drop}, quad[6] = {a, b, b + d, a, b + d, a + d};
-        for (int k = 0; k < 6; k++) { int w = i * 2 + k / 3; p.v[k % 3][0][w] = quad[k].x; p.v[k % 3][1][w] = quad[k].y; p.v[k % 3][2][w] = quad[k].z; strip[m].box.add(quad[k]); }
-      }
-      tr.polygons.push_back(p); strip[m].child = child_of(POLYGONS, tr.polygons.size() - 1, true); strip[m].size = 1e18f;
+      auto at = [&](int k) { int o = s == 0 ? k : s == 1 ? (G - 1) * G + k : s == 2 ? k * G : k * G + G - 1; return F3{X[o], Y[o], Z[o]}; }; float dip = 0; F3 a = at(m * 8), b = at(m * 8 + 8), d{0, 0, -drop};  // one piece for eight squares: its top edge stays below them
+      for (int k = 1; k < 8; k++) dip = std::min(dip, at(m * 8 + k).z - a.z - (b.z - a.z) * k / 8); a.z += dip; b.z += dip; F3 q[4] = {a, b, b + d, a + d}; for (int k = 0; k < 4; k++) p.v[k][0][m] = q[k].x, p.v[k][1][m] = q[k].y, p.v[k][2][m] = q[k].z, strip[m].box.add(q[k]);
+      strip[m].child = child_of(POLYGONS, tr.polygons.size(), true); strip[m].size = 1e18f;
     }
+    tr.polygons.push_back(p);
     size_t node = new_node(tr); put(tr, root, slot++, over(strip, 16, node)); for (auto& b : strip) tr.box.add(b.box);
   }
   // Small pictures of colour and slope, each with one more cell around it.
