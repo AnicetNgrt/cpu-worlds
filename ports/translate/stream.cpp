@@ -472,6 +472,25 @@ struct Procedure {
             emit(op, to[i].r, g, more);
         }
     }
+    // Lane after lane where the processor has no conversion for all of them.
+    Atom cvtt(Atom x, const S& t) {
+        static const std::set<S> has = {"v4f32v4i32", "v8f32v8i32", "v16f32v16i32", "v4f64v4i32", "v8f64v8i32"};
+        if (!isvec(t) || has.count(x.type + t)) return temp("fptosi.x86", t, {x});
+        Atom all = K(t, 0);
+        for (unsigned i = 0; i < lanes(t); ++i) all = temp("insert", t, {all, temp("fptosi.x86", element(t), {temp("extract", element(x.type), {x, K("i64", i)})}), K("i64", i)});
+        return all;
+    }
+    // A number to a whole one where C++ promises nothing if it does not fit, as a negative one to an unsigned type. The C++
+    // program does have a result there, by the instructions that its compiler takes, and pictures show it.
+    Atom whole(Atom x, const S& t) {
+        const unsigned n = lanes(t); const S e = element(t);
+        if (e == "i8" || e == "i16") return temp("trunc", t, {cvtt(x, wide(n, "i32"))});
+        if (e == "i32" && n == 1) return temp("trunc", t, {cvtt(x, "i64")});
+        const bool one = element(x.type) == "f32", far = e == "i64";
+        const Atom half = K(x.type, one ? (far ? 0x5f000000u : 0x4f000000u) : (far ? 0x43e0000000000000ull : 0x41e0000000000000ull)); // 2^63 or 2^31
+        const Atom low = cvtt(x, t), high = cvtt(temp("fsub", x.type, {x, half}), t);
+        return temp("or", t, {low, temp("and", t, {high, temp("ashr", t, {low, K(t, far ? 63 : 31)})})});
+    }
     bool known(Type* t) { return !name(t->getScalarType()).empty(); }
     void gep(GetElementPtrInst& I) {
         const S t = name(I.getType()), i = wide(lanes(t), "i64");
@@ -844,7 +863,17 @@ void Procedure::instruction(Instruction& I) {
     }
     if (isa<BinaryOperator>(I) && known(I.getType())) return each(I, I.getOpcodeName(), {I.getOperand(0), I.getOperand(1)});
     if (I.getOpcode() == Instruction::FNeg && known(I.getType())) return each(I, "fneg", {I.getOperand(0)});
-    if (auto* cast = dyn_cast<CastInst>(&I); cast && known(cast->getSrcTy()) && known(cast->getDestTy()) && get(I.getOperand(0)).size() == get(&I).size()) return each(I, I.getOpcodeName(), {I.getOperand(0)});
+    if (auto* cast = dyn_cast<CastInst>(&I); cast && known(cast->getSrcTy()) && known(cast->getDestTy()) && get(I.getOperand(0)).size() == get(&I).size()) {
+        const auto e = I.getType()->getScalarType()->isIntegerTy() ? I.getType()->getScalarType()->getIntegerBitWidth() : 0;
+        const bool narrow = (isa<FPToUIInst>(I) || isa<FPToSIInst>(I)) && (e == 8 || e == 16);
+        const bool wraps = isa<FPToUIInst>(I) && (e == 32 || e == 64) && !I.getFunction()->getFnAttribute("target-features").getValueAsString().contains("+avx512f");
+        if (narrow || wraps) {
+            const auto from = get(I.getOperand(0)), to = get(&I);
+            for (unsigned i = 0; i < to.size(); ++i) emit("copy", to[i].r, {whole(from[i], to[i].type)});
+            return;
+        }
+        return each(I, I.getOpcodeName(), {I.getOperand(0)});
+    }
     service(I);
 }
 

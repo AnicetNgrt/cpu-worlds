@@ -44,7 +44,7 @@ Names: `pxf` functions, `pxe` a way in from C++ for a `pxf` whose own signature 
 
 ## Ops
 
-Lane by lane if the types have lanes. No contraction, no fast math, denormals stay. Where C++ has no defined result (a shift too far, a conversion that does not fit), any result is right.
+Lane by lane if the types have lanes. No contraction, no fast math, denormals stay. Where C++ has no defined result (a shift too far), any result is right, except in `fptoui`.
 
 | Op | What |
 | --- | --- |
@@ -54,6 +54,7 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `icmp.eq ne ult ule ugt uge slt sle sgt sge`, `fcmp.oeq ogt oge olt ole one ord ueq ugt uge ult ule une uno` | Gives `i1`. `o`: false if one is no number, `u`: true |
 | `select` cond, a, b | cond is one `i1` for all, or lanes |
 | `trunc zext sext fptrunc fpext uitofp sitofp fptoui fptosi ptrtoint inttoptr bitcast copy` | `bitcast` keeps the bits, also between `v16i1` and `i16`: lane 0 is the lowest bit |
+| `fptoui` | What does not fit, as a negative number, becomes the largest number. That is what the processor's AVX-512 instruction gives. C++ promises nothing there, but pictures show it. Where the C++ program has no AVX-512, the stream spells out in other ops what it does instead |
 | `fptosi.x86` | To `i32` or `i64` towards zero, and what does not fit becomes the smallest number |
 | `fptosi.sat fptoui.sat` | Towards zero, and what does not fit becomes the nearest number there is. No number becomes 0 |
 | `mask` | `v8i1` to the lowest bits of a wider whole number, the rest 0 |
