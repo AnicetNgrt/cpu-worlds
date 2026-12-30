@@ -1,5 +1,5 @@
 #!/bin/sh
-# Draws one view of the game at two commits with the real renderer, on the builder VM, and puts both in the gallery with their CPU-seconds.
+# Draws one view of the game at two commits with the real renderer, on a VM of its own, and puts both in the gallery with their CPU-seconds.
 set -eu
 [ $# -eq 4 ] || { echo 'usage: tools/pair "what to look at" BEFORE AFTER "VIEW"
   BEFORE, AFTER  commits, also ones that have not landed: main~3, main, HEAD
@@ -7,6 +7,7 @@ set -eu
                  or a camera saved from the live game: "dunes camera FILE.json"' >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 . "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
+[ -n "${PAIRS_VM:-}" ] || { echo "Pairs are off: two builds at once filled the memory of the builder VM, which watches over the players. They need a VM of their own first, PAIRS_VM in the private env, see platform/pairs/README.md" >&2; exit 1; }
 boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
 note=$1; view=$4
 [ "$(echo "$view" | wc -w)" -ge 3 ] || { echo "Not a view: $view" >&2; exit 2; }
@@ -15,7 +16,7 @@ commits=
 for c in "$2" "$3"; do
   h=$(git -C "$here" rev-parse --verify -q "$c^{commit}") || { echo "No such commit: $c" >&2; exit 2; }
   git -C "$here" merge-base --is-ancestor "$h" main ||
-    GIT_SSH="$here/tools/boat-ssh" GIT_SSH_VARIANT=simple git -C "$here" push -qf --no-verify "$BUILDER_VM:cpuw/main.git" "$h:refs/pairs/$h"
+    GIT_SSH="$here/tools/boat-ssh" GIT_SSH_VARIANT=simple git -C "$here" push -qf --no-verify "$PAIRS_VM:cpuw/main.git" "$h:refs/pairs/$h"
   commits="$commits $h"
 done
 set -- $view
@@ -25,7 +26,7 @@ if [ "$2" = camera ]; then
 fi
 echo "$view" > "$box/in/view"
 cp "$here/platform/pairs/draw.py" "$here/platform/pairs/keep.py" "$box/in/"; cp -r "$here/game/draw" "$box/in/draw"
-if COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$box/in" . | "$boat" ssh "$BUILDER_VM" "d=\$(mktemp -d /dev/shm/pair-XXXXXX) && trap 'rm -r \$d' EXIT && tar -xf - -C \$d && mkdir \$d/out && sed -i \"s#CAMERA#\$d/camera.json#\" \$d/view && python3 \$d/draw.py \$d/out$commits < \$d/view > \$d/out/numbers && tar -cf - -C \$d/out before/view.png after/view.png numbers" 2> "$box/errors" > "$box/out.tar"
+if COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$box/in" . | "$boat" ssh "$PAIRS_VM" "d=\$(mktemp -d /dev/shm/pair-XXXXXX) && trap 'rm -r \$d' EXIT && tar -xf - -C \$d && mkdir \$d/out && sed -i \"s#CAMERA#\$d/camera.json#\" \$d/view && python3 \$d/draw.py \$d/out$commits < \$d/view > \$d/out/numbers && tar -cf - -C \$d/out before/view.png after/view.png numbers" 2> "$box/errors" > "$box/out.tar"
 then tar -xf "$box/out.tar" -C "$box/out"
 else grep -v '^{"error":"ssh command exited' "$box/errors" >&2; exit 1
 fi

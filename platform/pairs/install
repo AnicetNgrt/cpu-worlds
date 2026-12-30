@@ -1,9 +1,9 @@
 #!/bin/sh
-# From the laptop: platform/pairs/install   Sets up cpuw-pairs on the builder VM, or updates it. Only needed after changing keep.py.
+# From the laptop: platform/pairs/install   Sets up cpuw-pairs on the VM PAIRS_VM, or updates it. Only needed after changing keep.py.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
-"$(command -v boat || echo "$HOME/.ascii/bin/boat")" ssh "$BUILDER_VM" 'set -e
+"$(command -v boat || echo "$HOME/.ascii/bin/boat")" ssh "${PAIRS_VM:?}" 'set -e
 mkdir -p ~/cpuw/pairs; cat > ~/cpuw/pairs/keep.py
 sudo tee /etc/systemd/system/cpuw-pairs.service >/dev/null <<UNIT
 [Unit]
