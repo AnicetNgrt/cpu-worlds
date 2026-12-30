@@ -1242,7 +1242,7 @@ void releaseRibbon(const Profile& q,const Ledge& event,const Station& station,co
         if(d<68.f&&glint>=.01f){
             float close=smooth1((68.f-d)*.06f);
             for(int fringe=0;fringe<3;fringe++){
-                Vec delta=step(scale(cross,toss()-.5f),axis,toss());
+                const float along=toss(),over=toss()-.5f;Vec delta=step(scale(cross,over),axis,along);
                 Vec side=step(p,delta,1.65f*broaden);
                 float r=diameter*(.37f+.71f*toss());
                 float spreading=(spread/broaden)*(.067f+.18f*rate+.062f*(slip+spent*slipRate));
@@ -1269,7 +1269,8 @@ void releaseRibbon(const Profile& q,const Ledge& event,const Station& station,co
         float a=float(stamp-generation);
         Dice dice{mixBits(key^uint32_t(k)*0x765bece1u^uint32_t(generation)*uint32_t(pitchY))};
         float lift=(.22f+.51f*dice())*9.81f*duration;
-        Vec v=step(step(scale(up,lift),axis,1.63f*dice()),cross,(dice()-.5f)*2.21f);
+        const float over=(dice()-.5f)*2.21f,along=1.63f*dice();
+        Vec v=step(step(scale(up,lift),axis,along),cross,over);
         float dt=life*a;
         Vec wind=step(scale(transportWind,.48f),axis,.57f);
         constexpr float drag=3.12f;

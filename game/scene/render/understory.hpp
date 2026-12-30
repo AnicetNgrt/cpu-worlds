@@ -692,7 +692,8 @@ struct Sward {
                 float unfurl=limit(.314f+.237f*age+.173f*float(j)+.351f*breadth);
                 float width=(.0131f+.0467f*breadth)*form.width*(.619f+.373f*unfurl);
                 float tone=roll();
-                Vec across=unit(step(step(normal,dir,1.537f*(roll()-.5f)),{0,1,0},.834f*(roll()-.5f)));
+                const float rollUp=.834f*(roll()-.5f),rollOut=1.537f*(roll()-.5f);
+                Vec across=unit(step(step(normal,dir,rollOut),{0,1,0},rollUp));
                 // The broadest outer sheaths are a parent and an
                 // emerging daughter. Both draw on the same initial
                 // span. They open at the ligule and splay distally.

@@ -130,7 +130,8 @@ void iceAir(const Camera& c,const Frame& f){
                     Dice toss{mixBits((key^salt)+uint32_t(k)*uint32_t(pitchZ)+uint32_t(period)*0x9d8f35b1u)};
                     const float gate=weight*share*smooth1(u*12.f)*smooth1((1.f-u)*12.f);
                     if(gate<.004f)continue;
-                    Vec p=step(step(step(step(pool,way,u),normal,4.f*rise*u*(1.f-u)*(.7f+.6f*toss())),a.along,4.f*bow*u*(1.f-u)*(.65f+.7f*toss())),a.across,(toss()-.5f)*(.8f*width+.05f*far));
+                    const float over=(toss()-.5f)*(.8f*width+.05f*far),onward=4.f*bow*u*(1.f-u)*(.65f+.7f*toss()),lift=4.f*rise*u*(1.f-u)*(.7f+.6f*toss());
+                    Vec p=step(step(step(step(pool,way,u),normal,lift),a.along,onward),a.across,over);
                     Vec v=step(step(scale(way,1.f/time),normal,4.f*rise*(1.f-2.f*u)/time),a.along,4.f*bow*(1.f-2.f*u)/time);
                     float wide=(.42f*width+.6f*far/count+.02f*far)*(.75f+.5f*toss()),thin=gate*(.40f+.25f*toss())*smooth1(line*3.f+.35f);
                     soften(wide,thin);

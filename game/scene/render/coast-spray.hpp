@@ -41,7 +41,7 @@ void coastSpray(const Camera& c,const Frame& f){
         for(int y=0;y<core;++y)for(int x=0;x<core;++x){const int index=(y+hem)*extent+x+hem;const float deep_=tile->data[deep][index],T=tile->data[windsea][index];if(deep_<-.6f||deep_>4.2f||T>16.f)continue;
             for(int sub=0;sub<4;++sub){const uint32_t hash=mixBits(uint32_t((k.i*core+x)*4+sub)*0x9E3779B1u^uint32_t(k.j*core+y)*0x85EBCA77u^uint32_t(k.face)*0xC2B2AE3Du);
                 if(hash%uint32_t(shards)!=uint32_t(shard))continue;
-                Dice dice{hash};double site[3];place(site,k,k.i*core+x+(sub&1)*.5+.5*dice(),k.j*core+y+(sub>>1)*.5+.5*dice());
+                Dice dice{hash};double site[3];const double down=k.j*core+y+(sub>>1)*.5+.5*dice(),over=k.i*core+x+(sub&1)*.5+.5*dice();place(site,k,over,down);
                 Source s;s.pos={float(site[0]*ratio-eye[0]),float(site[1]*ratio-eye[1]),float(site[2]*ratio-eye[2])};const float dist=std::sqrt(dot3(s.pos,s.pos));if(dist>=range||outside(s.pos,4.7f))continue;
                 s.up={float(site[0]*1.e-7),float(site[1]*1.e-7),float(site[2]*1.e-7)};s.hash=hash;const double stride=.55+.25*dice(),stamp=now/stride+dice(),turn=std::floor(stamp);
                 for(int m2=0;m2<2;++m2){s.age=float((stamp-turn+m2)*stride);if(s.age>1.3f)continue;s.turn=turn-m2;

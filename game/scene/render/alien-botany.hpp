@@ -440,8 +440,9 @@ struct Colony {
                     Vec foot=out.hinge(knee,step(scale(radial,.222f*length),up,.196f*length),
                                          scale(breeze,.061f*length));
                     out.shaft(knee,foot,.031f*s,.017f*s,rind(baseTone,radial,1));
-                    Vec throat=out.hinge(foot,step(scale(up,length*(.971f+.291f*d())),
-                                                 radial,(.233f+.227f*d())*length),
+                    const float throatOut=(.233f+.227f*d())*length,throatUp=length*(.971f+.291f*d());
+                    Vec throat=out.hinge(foot,step(scale(up,throatUp),
+                                                 radial,throatOut),
                                          scale(breeze,.299f*length));
                     float spread=length*(.113f+.087f*d()-.051f*sleep+.193f*flex);
                     Vec stalk=diff(throat,foot);
@@ -459,16 +460,18 @@ struct Colony {
                         // Exposed lateral flags hang from the margin of
                         // the vent and lean out of the air channel.
                         if(!windward&&d()>.31f+.62f*age)continue;
-                        Vec flag=out.hinge(rib,step(scale(radial,length*(.166f+.181f*d())),
-                                                   side,sign*length*(.062f+.098f*d())),
+                        const float flagSide=sign*length*(.062f+.098f*d()),flagOut=length*(.166f+.181f*d());
+                        Vec flag=out.hinge(rib,step(scale(radial,flagOut),
+                                                   side,flagSide),
                                            step(scale(breeze,.136f*length),up,.051f*length*out.flutter(rib,t)));
                         Vec bend=step(blend(rib,flag,.5f),up,length*(.136f+.042f*d()));
                         Vec normal=unit(step(side,up,.32f*sign));
                         Vec dayColor=windward?bright:blend(bright,sheath,.471f);
                         leaf(rib,flag,bend,normal,.041f*length,.003f*s,color,tipTone,dayColor,t+.39f*sign,12);
                     }
-                    Vec toe=out.hinge(knee,step(scale(radial,length*(.484f+.227f*d())),
-                                             up,length*(.111f+.086f*d())),scale(breeze,.102f*length));
+                    const float toeUp=length*(.111f+.086f*d()),toeOut=length*(.484f+.227f*d());
+                    Vec toe=out.hinge(knee,step(scale(radial,toeOut),
+                                             up,toeUp),scale(breeze,.102f*length));
                     Vec elbow=step(blend(knee,toe,.5f),up,.254f*length);
                     leaf(knee,toe,elbow,side,.108f*length,.005f*s,baseTone,sheath,sterile,t+.891f,12);
                     // Short basal crooks open into a long beak on
@@ -602,8 +605,9 @@ struct Colony {
                 Vec flex=step(step(scale(axis,reach),transverse,shift),up,-droop);
                 Vec point=out.hinge(mount,flex,
                          step(scale(breeze,reach*.183f),transverse,.079f*reach*bend));
-                Vec mid=step(step(blend(mount,point,.5f),up,reach*(lower?.212f+.078f*d():.077f*outside)),
-                              transverse,sign*reach*(.051f+.144f*d()));
+                const float midSide=sign*reach*(.051f+.144f*d()),midUp=reach*(lower?.212f+.078f*d():.077f*outside);
+                Vec mid=step(step(blend(mount,point,.5f),up,midUp),
+                              transverse,midSide);
                 Vec blade=blend(wax,blade0,(lower?.334f:.041f)+.173f*crease+.129f*outside);
                 Vec end=blend(tips,sterile,(lower?.307f:.03f)+.33f*crease);
                 if(lower||j!=2+(pairs-3)/2||age<.52f||awake<.22f){

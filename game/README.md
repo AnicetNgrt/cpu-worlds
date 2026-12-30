@@ -48,4 +48,5 @@ This runs the gateway's own movement code: menu trip, walk, dive from 3000 km an
 ## Rules for the picture
 
 - The renderer must give the same picture on every VM, because one picture is drawn by several. So no `-ffast-math`, no random numbers without a fixed seed, no clock.
+- Never two draws from the same dice inside one call or one expression. C++ leaves their order open, and two compilers draw two different meadows. Give each draw a name first.
 - A place is one unit with its own `files.json`: the name the code includes, then the file in `game/`. Places share many files. Before you edit one, look up who else uses it: `grep -l <file> game/places/*/files.json`.

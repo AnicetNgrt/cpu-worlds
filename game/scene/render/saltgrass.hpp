@@ -20,7 +20,8 @@ template<class Arch> void saltGrass(Vec root,Vec up,Vec east,Vec north,Vec breez
             Vec side=unit(step(cross3(v,up),up,(dice()-.5f)*1.12f));
             float length=size*(.481f+.514f*dice());
             Vec p=step(step(root,v,.043f*size*dice()),up,-.0052f);
-            Vec knee=step(step(step(p,v,length*.39f),across,length*(dice()-.5f)*.41f),up,length*(.119f+.094f*dice()));
+            const float kneeUp=length*(.119f+.094f*dice()),kneeOver=length*(dice()-.5f)*.41f;
+            Vec knee=step(step(step(p,v,length*.39f),across,kneeOver),up,kneeUp);
             Vec end=step(step(p,v,length),up,length*(.026f+.094f*dice()));
             float width=length*(.074f+.079f*dice());
             Vec pale=blend(wet,{.681f,.378f,.121f},.47f*dice());
