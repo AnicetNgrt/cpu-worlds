@@ -29,6 +29,7 @@ inline F transmit(F optical){
 #include "pelagic.hpp"
 #include "sunshower.hpp"
 #include "smoke.hpp"
+#include "poles.hpp"
 struct Weather {
     sunshower::Window weather;
     pelagic::Eclipse eclipse;

@@ -1733,6 +1733,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
 
 void renderBeamBegin(const Camera* c,int count){const civtrim::Scope atWork;
     const ephemeris::SolarScope solarClock(count>0?ephemeris::solarFrame(*c):ephemeris::SolarFrame{});
+    peri::poles::settle();
     peri::sharedviews::begin(c,count);
     peri::staging::begin(c,count);
     peri::Aurelia::SharedBeams::begin(c,count);

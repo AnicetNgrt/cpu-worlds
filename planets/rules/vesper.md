@@ -95,6 +95,8 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 ## In the live game
 
+The air of Vesper is solved in cells of longitude and latitude, which shrink to slivers at the poles. `game/scene/render/poles.hpp` evens out each new state once, before the first tile of a picture, over the width of a cell at the equator, and spreads the heat of the volcanic sheet to neighbouring cells. Without it a star stands on the poles and squares glow on the night side. Vents still read their own cell. Within 1,500 km of the pole the clouds keep some rays.
+
 Tools in `planets/live/`. They fill files the game already reads, so the game's code does not change.
 
 - `vesper_map`: the whole planet as the game's map of Vesper (PERI_VESPER). The game adds the map to 17 bands of noise and lets the map turn them down,

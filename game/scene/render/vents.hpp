@@ -235,7 +235,7 @@ struct Eruptions {
             float activity=fade((random(hash+43219u)+.37f*heat-.46f)*1.67f);
             if(activity<=0.f)continue;
             if(volcanism::valid()){
-                auto state=volcanism::sample(V(root.up),view.preciseTime());
+                auto state=volcanism::sample<true>(V(root.up),view.preciseTime());
                 float rate=state.discharge().v[0];
                 // Preserve trajectories and birth clocks. Only the mass
                 // of suspended ash and the glowing fraction respond.

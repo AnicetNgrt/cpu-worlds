@@ -4,10 +4,10 @@
 // uses MPa. Flux is kg per square metre of active conduit per second.
 // Atmospheric and deposited masses refer to the full spherical cell area.
 namespace peri::volcanism {
-inline bool valid(){
-    const auto& f=atmosphere::fields[0];
-    return f.valid()&&f.current.size()>=atmosphere::molten;
-}
+// The sheet as wide air and ground feel it. Its cells open one by one, here their heat has spread to the neighbours.
+struct Wide {std::vector<uint32_t> past,current;};
+inline Wide wide;
+inline bool valid(){return !wide.current.empty();}
 struct Sheet {
     F pressure,gate,flux,liquid,skin,ash,haze,deposit;
     Sheet blend(const Sheet& b,F t)const{
@@ -36,7 +36,8 @@ inline Sheet unpack(I a,I b){
             275.f+lower(b)*(1260.f*z),sq(second(b))*(.004f*z*z),
             .000287f*x/hi(.001f,1.f-x),sq(upper(b))*(.164f*z*z)};
 }
-inline Sheet read(V n,float alpha){
+// `vent`: the state of the one cell a vent stands in, not what has spread around it.
+template<bool vent=false> inline Sheet read(V n,float alpha){
     using namespace atmosphere;
     const auto& f=fields[0];
     constexpr auto s=basaltFlow;
@@ -47,14 +48,14 @@ inline Sheet read(V n,float alpha){
     F u=x-i,v=y-j;
     auto scan=[&](const std::vector<uint32_t>& image){
         auto load=[&](int offset){
-            const auto* src=image.data()+s.offset+offset;
+            const auto* src=image.data()+(vent?s.offset:0)+offset;
             return unpack(met::word(src,slot),met::word(src+s.plane(),slot));
         };
         auto row=[&](int offset){return load(offset).blend(load(offset+1),u);};
         return row(0).blend(row(s.stride()),v);
     };
-    auto now=scan(f.current);
-    return alpha<1.f&&f.past.size()>=molten?scan(f.past).blend(now,alpha):now;
+    auto now=scan(vent?f.current:wide.current);
+    return alpha<1.f&&f.past.size()>=molten?scan(vent?f.past:wide.past).blend(now,alpha):now;
 }
-inline Sheet sample(V n,double time){return read(n,atmosphere::fields[0].preciseFraction(time));}
+template<bool vent=false> inline Sheet sample(V n,double time){return read<vent>(n,atmosphere::fields[0].preciseFraction(time));}
 }
