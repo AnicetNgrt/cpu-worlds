@@ -10,10 +10,11 @@ Commit [`3237c14`](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d
 | `px.rt` | What the generated code calls: memory, lanes, conversions, rounding |
 | `start.cpp` | Hands each unit the addresses of its data before any other code runs |
 | `build.py` | Compiles all parts at the same time and keeps what did not change |
+| `share.py` | Which share of the processor's time runs in Rattle code, from a `perf` recording |
 
 The part of the game that is written in Rattle, `game/core`, is used as it is, not translated.
 
-**State:** the smallest unit, `traffic`, compiles. No picture has been drawn yet, so there is no `build.sh` and Rattle is not in the benchmark.
+**State:** `traffic` and `cable` run in Rattle inside the C++ player, and its pictures of one flight are the same as those of C++. The whole program does not run yet, so there is no `build.sh` and Rattle is not in the benchmark.
 
 ## Limits and traps
 
@@ -26,3 +27,5 @@ The part of the game that is written in Rattle, `game/core`, is used as it is, n
 - A mutable vector that is indexed lives on the stack. Use `to_array()[i]`.
 - `unsafe { f() } & 1` at the start of a block is read as two statements. Put it in brackets.
 - The library's atomics have no `from_ptr`.
+- A variable declared without a value makes the front end follow it through all branches. The largest function took 190 s that way and takes 15 s with a value.
+- What is declared in a block ends with it, also a buffer whose address went elsewhere. All frames stand at the top of their function.

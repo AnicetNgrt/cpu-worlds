@@ -541,11 +541,7 @@ class Function:
 
     def assign(self, op):
         if op['op'] == 'frame':
-            r, n, align = op['to'][0], op['bytes'], op['align']
-            more = align if align > 64 else 0
-            at = f'f{r}.as_mut_ptr() as usize as u64'
-            self.say(f'let mut f{r}: MaybeUninit<Room<{n + more}>> = MaybeUninit::uninit();')
-            return self.say(f'{"" if r in self.outside else "let "}r{r} = ' + (f'(({at}).wrapping_add({align - 1}u64) & !{align - 1}u64);' if more else at + ';'))
+            return
         text, to = self.operation(op), op['to']
         if not to:
             self.say(text + ';')
@@ -639,6 +635,14 @@ class Function:
         self.say(f'{head(self.name, self.types[:self.nargs], f["rets"], "r")} {{')
         for k in sorted(self.top):
             self.say(f'let g{k}: u64 = at{self.base}({k});')
+        frames = [op for b in self.order for op in self.blocks[b]['ops'] if op['op'] == 'frame']
+        for op in frames:  # here, because what is declared in a block ends with it
+            r, n, align = op['to'][0], op['bytes'], op['align']
+            more = align if align > 64 else 0
+            at = f'f{r}.as_mut_ptr() as usize as u64'
+            self.say(f'let mut f{r}: MaybeUninit<Room<{n + more}>> = MaybeUninit::uninit();')
+            self.say(f'let r{r}: u64 = ' + (f'(({at}).wrapping_add({align - 1}u64) & !{align - 1}u64);' if more else at + ';'))
+            self.outside.discard(r)
         for r in sorted(self.outside):
             self.say(f'let mut r{r}: {self.type(r)} = {self.value(["k", self.types[r], "0"], self.wide.get(r))};')  # without a value, the compiler follows each through all branches: minutes
         self.labels = set()
