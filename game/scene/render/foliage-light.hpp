@@ -21,7 +21,9 @@ inline Membrane membrane(V color,F incidence,F damp,F wax){
     F edge=pow4(1.f-incidence)*(1.f-incidence);
     F coat=(.042f+.039f*wet+.184f*edge)*gloss;
     F path=(.383f+.617f*incidence)*(1.f-.226f*wet);
-    V tau=(V(1)-rho)*rho*V(.429f,.739f,.301f)*(path*(1.f-coat));
+    // The green in a living leaf tints what comes through. Where red is over green that pigment is gone, and straw lets through its own colour.
+    const V sieve=mix(V(.560f,.530f,.440f),V(.429f,.739f,.301f),smooth(-.050f,0.f,pigment.y-pigment.x));
+    V tau=(V(1)-rho)*rho*sieve*(path*(1.f-coat));
     return {rho*(1.f-coat)+V(1)*(coat*(.44f+.56f*edge)),tau};
 }
 // Averaged pigment is already an area-weighted diffuse material.
