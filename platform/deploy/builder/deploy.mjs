@@ -107,19 +107,23 @@ async function goLive(release, out, look) {
   switched = true;
   await Promise.all([front(fronts[0], 'switch', release), others(a => front(a, 'switch', release))]);
   try {
-    if (!player) { player = await chrome.player('http://127.0.0.1:9000/'); await player.firstPicture(); await player.fly(); }
-    await player.shows(release);
-    record.live = new Date().toISOString();
-    record.visible_seconds = +((Date.now() - started) / 1000).toFixed(1);
-    step('visible');
-    let now = await player.speed(look ? 15 : 3);
-    if (from) record.switch_gap_ms = await player.longestGap(from);
-    if (!now.fps || now.fps < FALL * old?.fps) { // a page from before may not get along with the new release. Then a new page decides
-      record.old_page = now;
+    const visible = () => { record.live = new Date().toISOString(); record.visible_seconds = +((Date.now() - started) / 1000).toFixed(1); step('visible'); };
+    const fresh = async () => { player = await chrome.player('http://127.0.0.1:9000/'); await player.firstPicture(); await player.fly(); await player.shows(release); };
+    let now;
+    if (player) try {
+      await player.shows(release);
+      visible();
+      now = await player.speed(look ? 15 : 3);
+      record.switch_gap_ms = await player.longestGap(from);
+      if (!now.fps || now.fps < FALL * old?.fps) throw Error(`${now.fps} pictures per second`);
+    } catch (e) { // a page from before may not get along with the new release. Then a new page decides
+      record.old_page = e.message;
       await player.close();
-      player = await chrome.player('http://127.0.0.1:9000/');
-      await player.firstPicture();
-      await player.fly();
+      player = null;
+    }
+    if (!player) {
+      await fresh();
+      if (!record.live) visible();
       now = await player.speed(5);
     }
     const {restarts} = JSON.parse(await front(fronts[0], 'state'));

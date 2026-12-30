@@ -11,8 +11,8 @@ import tls from 'node:tls';
 import {readFileSync} from 'node:fs';
 
 const FILE = '/home/user/cpuw/route';
-let text = '', route = [], cut;
-const pipes = new Map; // browser's socket -> {line: where it was sent, busy: when something last came back}
+let text = '', route = [], changed = 0;
+const pipes = new Map; // browser's socket -> {line: where it was sent, busy: when something last came back, spare}
 
 function parse(line) {
   const [kind, host, port, folder] = line.split(/\s+/);
@@ -35,10 +35,8 @@ function look() {
     route = next;
   } catch (e) { return console.error('Ignored:', e.message); }
   console.log('Now to', route[0].line.split(/\s+/).slice(0, 3).join(' '));
-  clearTimeout(cut);
-  const leave = quiet => { for (const [browser, p] of pipes) if (p.line !== route[0].line && Date.now() - p.busy >= quiet) browser.destroy(); };
-  leave(300);
-  cut = setTimeout(leave, 6000, 0);
+  changed = Date.now();
+  for (const p of pipes.values()) p.spare = false;
 }
 
 function serve(browser, places = route) {
@@ -61,7 +59,7 @@ function serve(browser, places = route) {
     clearTimeout(limit);
     if (browser.destroyed) return there.destroy();
     state = 'open';
-    const pipe = {line: place.line, busy: Date.now()};
+    const pipe = {line: place.line, busy: Date.now(), spare: place !== route[0]}; // spare: the first place did not answer
     pipes.set(browser, pipe);
     there.on('data', () => { pipe.busy = Date.now(); });
     for (const s of [browser, there]) { s.setNoDelay(true); s.setKeepAlive(true, 8000); }
@@ -71,7 +69,12 @@ function serve(browser, places = route) {
   });
 }
 
+function leave() {
+  const quiet = Date.now() - changed > 6000 ? 0 : 300;
+  for (const [browser, p] of pipes) if (p.line !== route[0].line && !p.spare && Date.now() - p.busy >= quiet) browser.destroy();
+}
+
 look();
-setInterval(look, 100);
+setInterval(() => { look(); leave(); }, 100);
 for (let fd = 3; fd < 3 + Number(process.env.LISTEN_FDS); fd++)
   net.createServer({allowHalfOpen: false}, s => { s.on('error', () => s.destroy()); serve(s); }).listen({fd});
