@@ -67,8 +67,15 @@ Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the
 | River bed | width = 7.2 · Q^0.5, depth = 0.27 · Q^0.3, both × (gravity / 9.81)^−0.2 | [Moody and Troutman 2002](https://doi.org/10.1002/esp.403), numbers from memory |
 | Bends | one wave is 11 widths long, radius 2.4 widths | Leopold and Wolman 1960 |
 | Stones | the river moves stones up to depth × slope / 0.074; they wear smaller and rounder on the way | Shields 1936, Sternberg 1875 |
-| Sea shelf | deepens 1.5 m per km to 130 m, then falls at 3.4° | chosen from Earth's shelves |
+| Sea | a river that brings more than 0.5 million m³ a year beyond what waves carry off builds land. The rest spreads as a cloud and settles where there is room: within 50 km on the shelf, 300 km in deep water. The shelf deepens 1.5 m per km down to 130 m. Loose sea floor slides above 3.4° | chosen from Earth's shelves and margins |
+| Fans | running water builds no bed steeper than 3° | chosen from Earth's alluvial fans |
 | Crust bends | a 25 km plate floating on the mantle | Turcotte and Schubert |
+
+**How it is worked out.** Each cell has one point, moved off its middle, where its river passes. Water runs to the steepest of 8 neighbours by real distance, so rivers do not follow the grid. Work starts at 31 km cells and goes on at 15, 8 and 4 km. Each step: the crust rises, water finds its way, rivers cut and lay down, slopes slide, the sea takes the load, the crust bends under what moved.
+
+**`uplift` is the push of the plates alone.** What erosion takes off floats the crust up by itself, so the rock rises several times faster than `uplift` where rivers cut deep.
+
+**How it is checked.** `build/rivers-check` fails when water does not arrive, runs uphill or jumps a cell, when rain and river mouths differ by 0.1%, or when a slope is steeper than its material allows. The run prints the balance of moved rock. `rivers.statistics.py` compares the network with real basins.
 
 ## Snow
 

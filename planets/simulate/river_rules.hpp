@@ -23,11 +23,15 @@ inline double wear_covered(double hardness, double loose, double gravity) {
   double rock = wear(hardness, gravity), soft = LOOSE_WEAR * wear(0.5, gravity);
   return rock >= soft ? rock : soft + (rock - soft) * std::exp(-loose / COVER);
 }
-// Height lost to the river in one step, solved for the end of the step, so any step length is stable.
-// below: the water level or ground it runs down to, `run` metres away. laid: metres dropped in this step. Never steeper than `rest`.
+// Height at the end of a step of a river bed that is cut and laid upon, solved for the end of the step, so any step length is
+// stable. below: the water level or ground it runs down to, `run` metres away. laid: metres the river would like to drop; it
+// drops no more than makes the bed as steep as a FAN, the rest travels on. Never steeper than `rest`.
+inline constexpr double FAN = 0.05;          // steepest slope that running water builds, 3 degrees
 inline double cut(double height, double below, double run, double wear, double flow, double years, double laid, double rest) {
-  double f = wear * std::sqrt(flow) * years / run;
-  return std::min((height + laid + f * below) / (1 + f), below + rest * run);
+  laid = std::clamp(below + FAN * run - height, 0.0, laid);
+  double top = height + laid, f = wear * std::sqrt(flow) * years / run;
+  below = std::min(below, top);  // water never lifts the ground
+  return std::min((top + f * below) / (1 + f), below + rest * run);
 }
 // Share of the passing load that a river drops within an area. flow: m3/year. runoff: m/year, planet's mean.
 inline double drop_share(double area, double flow, double runoff) { return std::min(1.0, LAY * area * runoff / flow); }
@@ -56,10 +60,13 @@ inline double moved_stone(double depth, double slope) { return depth * slope / (
 inline double stone_left(double hardness, double travel) { return std::exp(-travel * 6e-5 * std::exp(-3.5 * hardness)); }
 inline double roundness(double hardness, double travel) { return 0.1 + 0.85 * (1 - std::exp(-travel * 3e-4 * std::exp(-2.5 * hardness))); }
 
-// The sea takes the load. Waves keep the shelf shallow; what they carry past its edge slides down to deep water.
-inline constexpr double SHELF_SLOPE = 0.0015, SHELF_EDGE = 130, SEA_REST = 0.06;  // m/m, m deep, m/m
-inline constexpr double DEEP_SHARE = 0.25, DEEP_RUN = 300'000;  // share of the load that runs on to deep water, and how far, m
-inline double shelf_height(double from_shore) { double z = -2 - SHELF_SLOPE * from_shore, edge = (SHELF_EDGE - 2) / SHELF_SLOPE; return z - std::max(0.0, from_shore - edge) * (SEA_REST - SHELF_SLOPE); }
+// The sea takes the load. It spreads from the river mouths as a cloud and settles where waves do not lift it again: on the
+// shelf below its profile, and more slowly in deep water, where it runs far.
+inline constexpr double WAVES = 5e5;         // m3/year, load that waves carry away from one river mouth. Only more than this builds a delta
+inline constexpr double SHELF_SLOPE = 0.0015, SHELF_EDGE = 130, CALM = 10, SEA_REST = 0.06;  // m/m, m deep, m deep where storms still let some mud rest, m/m
+inline constexpr double PLANE = 1e-4;        // m/year, rock that waves take off a shoal
+inline constexpr double SHELF_RUN = 50'000, DEEP_RUN = 300'000;  // m, how far the cloud gets before most of it has settled
+inline double shelf_height(double from_shore) { return -std::min(SHELF_EDGE, 2 + SHELF_SLOPE * from_shore); }
 
 // Bending of the crust under a load. stiff: m of crust that acts as a spring plate.
 inline constexpr double PLATE = 25'000, MANTLE = 3300, CRUST = 2700;
