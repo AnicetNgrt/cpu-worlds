@@ -124,8 +124,8 @@ async function feeds(...only) {
 
 // ---- data: files are only ever added, so a version that runs keeps its own
 const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
-const NETWORK = 60000; // KB/s for one file. With 120 MB/s from this VM the gateway and the commands from here got no answer for 30 s
-// One copy at a time leaves this VM. A drawing VM that has just got its copy offers it to the next ones, on its address in the private network, until all have it.
+const NETWORK = 50000; // KB/s for one file. With 120 MB/s from this VM the gateway and the commands from here got no answer for 30 s
+// Two copies at a time leave this VM: with one, a single VM with a bad way held up all others. A drawing VM that has just got its copy offers it to the next ones, on its address in the private network, until all have it.
 // All by plain HTTP: over ssh to a VM 35 ms away a copy came with 10 MB/s, this way with 60. FROM_HERE and THERE_TOO are the folders on this VM and on the others,
 // TAKE(address of an offer, to) copies, GOOD(to, waiting) checks a copy and says whether it is all that the others wait for
 const HUB = '10.88.0.1';
@@ -145,7 +145,7 @@ async function relay(waiting, fromHere, thereToo, take, good) {
     }
     await Promise.all(further);
   };
-  try { await pass(HUB); } finally { here.kill(); await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${port}'; true`))); }
+  try { await Promise.all([pass(HUB), pass(HUB)]); } finally { here.kill(); await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${port}'; true`))); }
 }
 async function data(...only) {
   const files = json(GAME + '/data.json'), begun = Date.now(), sent = {}, lacks = new Map;
@@ -156,7 +156,7 @@ async function data(...only) {
     if (names.size) lacks.set(address, mine.filter(f => names.has(f[0])));
   }));
   const list = to => lacks.get(to).map(f => f[0] + '\n').join('');
-  await relay([...lacks.keys()], DATA, DATA_THERE, (from, to) => tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -P 4 -I {} curl -sf --limit-rate ${NETWORK}k --create-dirs -o {} ${from}/{}`, list(to), 1800), async (to, waiting) => {
+  await relay([...lacks.keys()], DATA, DATA_THERE, (from, to) => tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -I {} curl -sf --limit-rate ${NETWORK}k --create-dirs -o {} ${from}/{}`, list(to), 1800), async (to, waiting) => {
     await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, lacks.get(to).map(f => `${f[2]}  ${f[0]}\n`).join(''));
     return waiting.every(a => lacks.get(a).every(f => lacks.get(to).includes(f)));
   });
