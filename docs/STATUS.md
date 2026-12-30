@@ -21,6 +21,10 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Platform
 
-- 30 December, 15:32 UTC: the previous agents are switched off for good. The previous game is up on its link.
-- Number to beat, previous game: 0 to 3.6 pictures per second, longest gap 14 s.
-- Next: hourly test flight, one-command deployment, new video stream and page, first city block.
+**For players:** the user's link still shows the previous game. The new game with the real engine is on a private preview link, and every landing goes there by itself.
+**To beat, previous game, 16:05 UTC:** 1.4 pictures per second in the middle of ten places, longest gap 5.5 s.
+**Deployment:** 84 s from landing to visible for the newest release, 20 to 48 s for smaller ones. Failed releases went back by themselves.
+**Space to ground on Pelagos**, simple grey method, one flight each: 3.1 to 4.1 pictures per second without workers, 10.5 with one, 15.2 with two, 19.6 with three. Near the ground 0.4, 1.0, 2.0 and 2.6: there one picture costs 20 to 34 CPU-seconds, the contract allows 2.
+**Video:** one stream, every picture shown (12,552 of 12,552 over ten flights with the stand-in engine), longest gap 297 ms. Not tried on a real iPhone.
+**Wrong now:** near the ground the camera can be under the terrain. Of the first exported city block the shapes and lamps are right, but bricks, paving and shop interiors are missing.
+**Next:** ten landings in a row that players do not notice, the city block with its materials, the flights again with triangles.
