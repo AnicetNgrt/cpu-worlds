@@ -235,7 +235,7 @@ class Releases:
         if self.told.get(commit) == (kind, what['flown'], len(what['died'])):
             return
         there = f'~/cpuw/checks/{commit}'
-        boat('ssh', private['BUILDER_VM'], f'cat > {there}.new && mv {there}.new {there}.{kind}', input=json.dumps(what))
+        boat('ssh', private['BUILDER_VM'], f"cat > {there}.new && mv {there}.new {there}.{kind} && rm -f {there}.{'json' if kind == 'now' else 'now'}", input=json.dumps(what))
         self.told[commit] = kind, what['flown'], len(what['died'])
 
     def check(self, private, commit, asked):

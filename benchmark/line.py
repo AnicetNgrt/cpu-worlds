@@ -48,6 +48,7 @@ AHEAD = 2  # Every flight gets its first run in all languages, then its second, 
 OTHERS = 2  # languages that a VM holds beside C++. More do not fit in its memory
 RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
+NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
 CHECKERS = 100  # VMs that fly a check. More would wait longer for the files of the new version than they save
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost
@@ -220,8 +221,8 @@ def checks(db):
     """The last versions, the newest first, with what the check of each has found."""
     out = []
     for v in db.execute('select * from version order by asked desc').fetchall():
-        runs = db.execute("select flight, state, why, tries from run where language='check' and n=? order by heard", (v['id'],)).fetchall()
-        died = [{'flight': r['flight'], 'picture': int((re.findall(r'PLAYER picture (\d+)', r['why']) or [0])[-1]), 'why': r['why']} for r in runs if r['state'] == 'failed']  # picture: the last one that was drawn
+        runs = db.execute("select flight, key, state, why from run where language='check' and n=? order by heard", (v['id'],)).fetchall()
+        died = [{'flight': r['flight'], 'picture': int((re.findall(r'PLAYER picture (\d+)', r['why']) or [0])[-1]), 'why': r['why'], 'vms': db.execute("select count(distinct vm) from unused where flight=? and key=? and language='check' and how='died'", (r['flight'], r['key'])).fetchone()[0]} for r in runs if r['state'] == 'failed']  # picture: the last one that was drawn
         if not runs:
             continue
         flown = sum(r['state'] in ('done', 'failed') for r in runs)
@@ -519,7 +520,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and vm.heard < ? and ? > ?', (now - SILENT, now - SILENT, Queue.since)).fetchall():
             db.execute("update handed set ended=?, how='lost' where job=? and flight=? and language=? and n=?", (now, *tuple(r)[:4]))
             if db.execute("select 1 from run where flight=? and language=? and n=? and vm=? and state='running'", tuple(r)[1:]).fetchone():
-                again(db, tuple(r)[1:4], 'its VM went silent', 2 * AGAIN)  # mostly the VM's fault, but a run may also end its VM
+                again(db, tuple(r)[1:4], 'its VM went silent', math.inf if r['language'] == 'check' else 2 * AGAIN)  # mostly the VM's fault, but a run may also end its VM
             alone(db, r['job'])
         if Queue.since < now - 180:  # who says nothing for so long while others do is switched off or broken: `run` deletes it
             db.execute('update vm set left=? where left is null and heard < ?', (now, now - 180))
@@ -601,10 +602,12 @@ class Queue(http.server.BaseHTTPRequestHandler):
         right = right and not right['other'] and right
         if not mine:
             how = 'late'
-        elif 'error' in numbers and run['language'] == 'check' and 'player ended with' in numbers['error'] and 'ended with -9:' not in numbers['error']:
-            how = 'died'  # -9 is this VM's own doing or its memory, so that one is flown again
-            print(f"{run['flight']} died on {vm}: {numbers['error']}", flush=True)
-            db.execute("update run set state='failed', why=? where flight=? and language=? and n=?", (numbers['error'], *who))
+        elif 'error' in numbers and run['language'] == 'check':
+            ended = re.match(r'the player ended with (-?\d+):', numbers['error'])
+            how = 'died' if ended and int(ended[1]) not in NOT_ITS_FAULT else 'fault'
+            print(f"check of {run['flight']} on {vm}: {numbers['error']}", flush=True)
+            others = db.execute("select count(distinct vm) from unused where key=? and language='check' and how='died' and vm != ?", (run['key'], vm)).fetchone()[0]
+            db.execute("update run set state=?, vm=null, heard=?, tries=tries + 1, why=? where flight=? and language=? and n=?", ('failed' if how == 'died' and others else 'waiting', now, numbers['error'], *who))
         elif 'error' in numbers:
             ours = numbers['error'].startswith('Traceback')  # a fault of worker.py says nothing about the flight. brake() stops us if all have it
             how = 'fault' if ours else 'failed'
@@ -679,15 +682,17 @@ class Queue(http.server.BaseHTTPRequestHandler):
         ready = {p: ','.join(t) for p, t in players.items()}
         checked = db.execute("select v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state='waiting' order by v.asked desc limit 1").fetchone()
         if checked and (said or (tools().get('ahead') or {}).get('commit') != checked['name']):
+            waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
             died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}  # these go first
-            waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting'", (checked['id'],))]
             there = dict(db.execute("select towns, count(*) from run where language='check' and n=? and state='running' group by towns", (checked['id'],)).fetchall())
             groups = {}
             for r in waiting:
                 groups.setdefault(r['towns'], []).append(r)
             mine = ready.get(checked['program'])
-            for r in waiting:
-                if r['flight'] in died:
+            if not waiting:
+                return []
+            for r in waiting:  # one that did not end well goes to a VM that has its towns ready, or after 20 seconds to any
+                if r['flight'] in died or r['tries'] and (r['towns'] == mine or r['heard'] < time.time() - 20):
                     return [r]
             return [random.choice(groups.get(mine) or max(groups.values(), key=lambda v: len(v) / (there.get(v[0]['towns'], 0) + 1)))]
         speaks = dict(db.execute('select program, language from run where language != \'check\' group by program').fetchall())
