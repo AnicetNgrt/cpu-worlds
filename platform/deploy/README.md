@@ -9,7 +9,7 @@ Landing on `main` puts it live by itself. VM names and links come from `env` in 
 | `old` | The previous game on the user's link, at once |
 | `link new` | The live release on the user's link |
 | `builder/install` | Sets up or updates the builder and the fronts. Only needed after changing `builder.mjs`, `router.mjs` or `install` |
-| `pool/pool` | How many engine workers there are, below |
+| `pool/pool want N` | N engine workers, below |
 | `net/net` | The private network, below |
 
 ## What happens to a landing
@@ -38,7 +38,9 @@ On the builder VM, in `/home/user/cpuw`:
 
 ## Engine workers
 
-`pool/pool want 8` asks for eight workers, `pool/pool limits 2 20` sets the least and the most. The builder starts or deletes VMs until the number is right. A worker starts from a saved image, joins the private network, and is only kept if it is within 3 ms of the front. Then it gets the live release's `engine` and its address goes into the file that `engine serve --workers` reads. `pool/pool image` saves a new image.
+`pool/pool want 8` makes or deletes VMs until there are eight. A worker starts from a saved image, joins the private network, and is only kept if it is within 3 ms of the front. Then it gets the live release's `engine`, and its address goes into the file that `engine serve --workers` reads. A worker that goes silent is taken out of that file within 40 seconds. `pool/pool image` saves a new image.
+
+It runs from the laptop, because Boat does not let a VM make VMs. Growing and shrinking without a laptop needs a Boat key on the builder that may create and delete VMs.
 
 `pool.jsonl` on the builder has one line per started worker: seconds until the VM was there, joined and ready.
 

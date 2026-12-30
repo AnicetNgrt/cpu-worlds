@@ -1,15 +1,40 @@
 #!/bin/sh
-# From the laptop: the engine's worker VMs.
-#   pool                 the numbers, and who is there
-#   pool want N          this many workers, within the limits
-#   pool limits MIN MAX
-#   pool image           save a new image for workers, from a fresh VM. Needed after changing net.mjs or this file
+# From the laptop: the engine's worker VMs. It makes and deletes them, because VMs may not make VMs.
+#   pool            who is there
+#   pool want N     N workers, 0 to 20. Each ends by itself after 12 hours
+#   pool image      save a new image for workers, from a fresh VM. Needed after changing net.mjs
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 private=${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}; . "$private/env"
 boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
-if [ "${1:-}" != image ]; then exec $boat ssh "$BUILDER_VM" "node cpuw/good/pool/pool.mjs $*"; fi
-vm=$($boat new --type xlarge --ttl 3600 --label project=cpu-worlds --label area=platform --name cpuw-worker-image --json | grep -oE 'bx_[a-z0-9]+' | head -1)
-trap '$boat delete "$vm" --yes >/dev/null' EXIT
-"$here/net/net" prepare "$vm" >/dev/null
-$boat snapshot "$vm" cpuw-worker
+builder() { $boat ssh "$BUILDER_VM" "node cpuw/good/pool/pool.mjs $*"; }
+delete() { $boat delete "$1" --yes >/dev/null && echo "deleted $1"; }
+add() {
+  config=$(mktemp); from=$(date +%s)
+  builder place > "$config"
+  name=$(sed 's/.*"name":"\([^"]*\)".*/\1/' "$config")
+  vm=$($boat new --from cpuw-worker --type xlarge --ttl 43200 --label project=cpu-worlds --label area=engine --label role=worker --name "cpuw-$name" \
+    --file "/home/user/cpuw/net.json=$config" --json | grep -oE 'bx_[a-z0-9]+' | head -1) || true
+  rm -f "$config"
+  if [ -z "$vm" ]; then echo "Boat made no VM"; return; fi
+  builder welcome "$name" "$vm" $(($(date +%s) - from)) || delete "$vm"
+}
+case "${1:-}" in
+  '') builder list ;;
+  want)
+    [ "$2" -ge 0 ] && [ "$2" -le 20 ]
+    for round in 1 2 3 4 5 6; do # some land in a data centre that is too far away and are deleted again
+      ready=$(builder list | grep -c ' ready$' || true); missing=$(($2 - ready))
+      [ $missing -gt 0 ] || break
+      while [ $missing -gt 0 ]; do add & missing=$((missing - 1)); done
+      wait
+    done
+    for vm in $(builder leave "$2"); do delete "$vm"; done
+    builder list ;;
+  image)
+    vm=$($boat new --type xlarge --ttl 3600 --label project=cpu-worlds --label area=platform --name cpuw-worker-image --json | grep -oE 'bx_[a-z0-9]+' | head -1)
+    trap 'delete "$vm"' EXIT
+    "$here/net/net" prepare "$vm" >/dev/null
+    $boat snapshot "$vm" cpuw-worker ;;
+  *) sed -n '3,5p' "$0"; exit 1 ;;
+esac
