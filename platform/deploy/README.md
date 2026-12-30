@@ -1,6 +1,39 @@
 # Deployment
 
-VM names and links come from `env` in the private folder. Everything here runs from the laptop, the work happens on VMs.
+Landing on `main` puts it live by itself. VM names and links come from `env` in the private folder. The commands run from the laptop, the work happens on VMs.
+
+| Command | Does |
+| --- | --- |
+| `deploy [COMMIT]` | The same by hand, for any commit on GitHub |
+| `back` | Players return to the release before this one |
+| `old` | The previous game on the user's link, at once |
+| `link new` | The live release on the user's link |
+| `builder/install` | Sets up or updates the builder and the fronts. Only needed after changing `builder.mjs`, `router.mjs` or `install` |
+| `net/net` | The private network, below |
+
+## What happens to a landing
+
+1. The builder VM asks GitHub every 3 seconds. A new commit starts a deployment and stops one that is still building.
+2. Every `<area>/build.sh` runs at the same time, with ccache and without network.
+3. The release starts on the front VMs beside the running one.
+4. Chrome plays it: a first picture, five full-size test pictures in five places, then its speed next to the running release at the same moment.
+5. The router sends players to it. The old front tells its pages to move over, so they see no break.
+6. For 15 seconds the browser keeps playing. No pictures, 20% fewer pictures per second, an error in the page or a crash: back to the release before, which was never stopped until then.
+
+Nothing can hold it up: each step has a time limit, the whole deployment ends after 10 minutes, and until step 5 nothing that players use is touched. `deploy.mjs` runs from the commit that goes live, so a broken one only fails itself.
+
+## Records
+
+On the builder VM, in `/home/user/cpuw`:
+
+- `deployments.jsonl`: one line per deployment, only ever added. `commit`, `landed`, `start`, `live`, `visible_seconds` (from start until a browser showed it), `seconds` (with the watch), `result` (`live`, `back`, `failed`, `stopped`), `reason`, `steps`, `fps_new`, `fps_old`, `fps_live`.
+- `pictures/<release>/1.jpg` to `5.jpg`: the test pictures.
+- `live.json`: releases that went live, newest first.
+- `sudo journalctl -u cpuw-builder -u cpuw-deployment` tells the rest.
+
+## Router
+
+`router/router.mjs` holds port 8080 behind a link and pipes every connection to the place in `~/cpuw/route`. It runs on the link VM and on every front. systemd holds the port, so it stays open while the router restarts. `router/install VM` installs it.
 
 ## Private network between VMs
 
@@ -15,5 +48,5 @@ net/net remove NAME
 ```
 
 - New members know everyone within 3 seconds. Distances are measured every 25 seconds.
-- Programs listen on their `10.88.` address only, never on `0.0.0.0` or `::`.
+- Programs listen on their `10.88.` address or on `127.0.0.1`, never on `0.0.0.0` or `::`.
 - VMs made by one `boat new --count N` usually land in the same data centre. Check with `near`.

@@ -103,6 +103,7 @@ function add(name) {
   b.members[name] = {address, key: pub};
   save(BOOK, b);
   peer(pub, address);
+  try { run('runuser', ['-u', 'user', '--', 'ssh-keygen', '-R', address]); } catch {} // it may be another machine now
   console.log(JSON.stringify({name, address, key, hub: {key: b.public, endpoint: b.endpoint}, ssh: run('cat', ['/home/user/.ssh/cpuw.pub'])}));
 }
 function remove(name) {

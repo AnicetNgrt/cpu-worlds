@@ -1,0 +1,13 @@
+[Unit]
+Description=CPU Worlds front, release %i
+Wants=cpuw-engine@%i.service
+After=cpuw-engine@%i.service
+StartLimitIntervalSec=0
+[Service]
+User=user
+EnvironmentFile=/home/user/cpuw/releases/%i/env
+ExecStart=/home/user/cpuw/releases/%i/platform/front
+Restart=always
+RestartSec=0.2
+TimeoutStopSec=20
+Nice=-5

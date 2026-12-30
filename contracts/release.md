@@ -12,7 +12,10 @@ The engine's `OUT` holds one program, `engine`:
 | --- | --- |
 | `engine serve --workers FILE` | On the joining VM. Watches `/dev/shm/cpuw/*/camera`, writes `frame`, answers `surface`. `FILE` has one address per line and may change at any time |
 | `engine work --listen ADDRESS` | On each other VM |
-| `engine draw CAMERA.json PICTURE.png` | One picture, no network. Used for the five test pictures and the benchmark |
+| `engine draw CAMERA.json PICTURE.png` | One picture, no network. Used for the benchmark |
 
 - Addresses are on the private encrypted network that platform sets up between VMs. Two releases run beside each other for a minute, so take the port and the `/dev/shm` folder from `CPUW_PORT` and `CPUW_SHM`.
-- A release goes back by itself if a test picture fails or is empty, if no picture reaches the test browser, or if pictures per second fall by more than 20%.
+- The platform's `OUT` holds `front`, `standin` (used until there is an `engine`) and `web/`. The page gives the test browser `window.cpuw`: `stats()`, `samples()` and `send()`.
+- The builder plays every release in Chrome before players get it. It takes five test pictures through the whole chain: `go` to 20,000 km, 8 km and 300 m above Pelagos, 40,000 km above Aurelia and 2 km above Glacia.
+- A release does not go live, or goes back by itself, if a test picture is empty, if no picture reaches the browser, if a program crashes, or if pictures per second fall by more than 20% against the running release at the same moment.
+- How it works, and where the record of every deployment is: [`platform/deploy`](../platform/deploy/README.md).

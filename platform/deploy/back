@@ -1,0 +1,3 @@
+#!/bin/sh
+# From the laptop: platform/deploy/back   Players return to the release before this one, in seconds.
+exec "$(dirname "$0")/ask" back

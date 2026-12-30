@@ -1,0 +1,44 @@
+#!/bin/sh
+# From the laptop: router/install VM   Puts the router on a VM, or updates it there.
+# It takes 127.0.0.1:8080 (what a private link reaches) and port 8080 on the private network.
+# It needs a file ~/cpuw/route on the VM, and only starts if port 8080 is free.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
+$boat scp "$here/router.mjs" "$1:cpuw/router.mjs" >/dev/null
+$boat ssh "$1" 'set -e
+[ -s ~/cpuw/route ] || { echo "No ~/cpuw/route here" >&2; exit 1; }
+inside=$(node -p "JSON.parse(fs.readFileSync(os.homedir()+\"/cpuw/net.json\")).address")
+sudo tee /etc/systemd/system/cpuw-router.socket >/dev/null <<UNIT
+[Unit]
+Description=Port 8080 of CPU Worlds
+[Socket]
+ListenStream=127.0.0.1:8080
+ListenStream=$inside:8080
+FreeBind=yes
+Backlog=1024
+NoDelay=yes
+[Install]
+WantedBy=sockets.target
+UNIT
+sudo tee /etc/systemd/system/cpuw-router.service >/dev/null <<UNIT
+[Unit]
+Description=CPU Worlds router
+Requires=cpuw-router.socket
+After=cpuw-router.socket
+StartLimitIntervalSec=0
+[Service]
+User=user
+ExecStart=/usr/local/bin/node /home/user/cpuw/router.mjs
+Restart=always
+RestartSec=0.2
+LimitNOFILE=65536
+Nice=-5
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable -q cpuw-router.socket cpuw-router.service
+sudo systemctl start cpuw-router.socket
+sudo systemctl restart cpuw-router.service
+sleep .5; systemctl is-active cpuw-router.service'

@@ -1,0 +1,60 @@
+// Runs on a front VM, called by the builder over the private network.
+//   start RELEASE    start it beside the one that players use. Prints its port once it answers
+//   switch RELEASE   send players to it. The other one tells its pages to move over, then ends
+//   state            the release players use, and how often its programs were restarted, as JSON
+import {execFileSync} from 'node:child_process';
+import {readFileSync, writeFileSync, renameSync, readdirSync, rmSync, statSync, existsSync, mkdirSync, utimesSync} from 'node:fs';
+
+const HOME = '/home/user/cpuw', RELEASES = HOME + '/releases', KEEP = 6;
+const run = (...a) => execFileSync(a[0], a.slice(1), {encoding: 'utf8', timeout: 30000}).trim();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const port = r => { try { return +readFileSync(`${RELEASES}/${r}/env`, 'utf8').match(/CPUW_PORT=(\d+)/)[1]; } catch { return 0; } };
+const running = () => [...run('systemctl', 'list-units', '--plain', '--no-legend', 'cpuw-front@*').matchAll(/^cpuw-front@(\S+)\.service\s+\S+\s+(\S+)/gm)]
+  .filter(m => m[2] !== 'inactive').map(m => m[1]);
+const live = () => {
+  const to = +(readFileSync(HOME + '/route', 'utf8').match(/^tcp 127\.0\.0\.1 (\d+)/)?.[1] ?? 0);
+  return running().find(r => port(r) === to);
+};
+
+async function start(r) {
+  const here = import.meta.dirname, now = live();
+  if (r === now) return console.log(port(r));
+  run('sudo', 'cp', `${here}/cpuw-front@.service`, `${here}/cpuw-engine@.service`, '/etc/systemd/system/');
+  run('sudo', 'systemctl', 'daemon-reload');
+  for (const other of running()) if (other !== now) try { run('sudo', 'systemctl', 'kill', '-s', 'KILL', `cpuw-front@${other}`); } catch {} finally { run('sudo', 'systemctl', 'stop', `cpuw-front@${other}`); }
+  let p = 8101;
+  while (p === port(now)) p++;
+  const shm = `/dev/shm/cpuw-${r}`;
+  rmSync(shm, {recursive: true, force: true});
+  mkdirSync(shm);
+  writeFileSync(`${RELEASES}/${r}/env`, `CPUW_PORT=${p}\nCPUW_SHM=${shm}\nCPUW_VERSION=${r}\n`);
+  if (!existsSync(HOME + '/workers')) writeFileSync(HOME + '/workers', '');
+  run('sudo', 'systemctl', 'start', `cpuw-front@${r}`);
+  for (let i = 0; i < 100; i++, await sleep(100)) try {
+    if (await (await fetch(`http://127.0.0.1:${p}/version`, {signal: AbortSignal.timeout(1000)})).text() === r) return console.log(p);
+  } catch {}
+  throw Error('The front does not answer: ' + run('sudo', 'journalctl', '-u', `cpuw-front@${r}`, '-n', '3', '-o', 'cat'));
+}
+
+function change(r) {
+  const before = live();
+  if (r === before) return;
+  if (!running().includes(r)) throw Error('Not running: ' + r);
+  writeFileSync(HOME + '/route.new', `tcp 127.0.0.1 ${port(r)}\n`);
+  renameSync(HOME + '/route.new', HOME + '/route');
+  utimesSync(`${RELEASES}/${r}`, new Date, new Date);
+  if (before) run('sudo', 'systemctl', 'stop', '--no-block', `cpuw-front@${before}`);
+  const all = readdirSync(RELEASES).filter(x => x !== r && x !== before).sort((a, b) => statSync(`${RELEASES}/${b}`).mtimeMs - statSync(`${RELEASES}/${a}`).mtimeMs);
+  for (const old of all.slice(KEEP - 2)) rmSync(`${RELEASES}/${old}`, {recursive: true, force: true});
+  const kept = new Set(readdirSync(RELEASES).map(x => 'cpuw-' + x));
+  for (const f of readdirSync('/dev/shm')) if (/^cpuw-[0-9a-f]{10}$/.test(f) && !kept.has(f)) rmSync('/dev/shm/' + f, {recursive: true, force: true});
+}
+
+function state() {
+  const r = live(), n = u => r ? +run('systemctl', 'show', '-p', 'NRestarts', '--value', `${u}@${r}`) : 0;
+  console.log(JSON.stringify({live: r, restarts: n('cpuw-front') + n('cpuw-engine')}));
+}
+
+const [what, r] = process.argv.slice(2);
+if (r && !/^[0-9a-f]{10}$/.test(r)) throw Error('Not a release: ' + r);
+try { await {start, switch: change, state}[what](r); } catch (e) { console.error(e.message); process.exit(1); }

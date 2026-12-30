@@ -1,0 +1,7 @@
+#!/bin/sh
+# Used by deploy and back: hands one line to the builder and shows its work until the result.
+set -eu
+private=${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}; . "$private/env"
+boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
+$boat ssh "$BUILDER_VM" "cd cpuw; touch deployments.jsonl; n=\$(wc -l < deployments.jsonl); from=\$(date +%s); echo '$*' > ask.new; mv ask.new ask
+for i in \$(seq 600); do sleep 1; [ -e ask ] || { new=\$(tail -n +\$((n+1)) deployments.jsonl | tail -1); case \"\$new\" in ''|*'\"result\":\"stopped\"'*) ;; *) sudo journalctl -u cpuw-deployment --since @\$from -o cat --no-pager | grep -E '^ +[0-9.]+ '; echo \"\$new\"; exit ;; esac; }; done"

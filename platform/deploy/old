@@ -1,0 +1,3 @@
+#!/bin/sh
+# From the laptop: the previous game on the user's link, at once.
+exec "$(dirname "$0")/link" old
