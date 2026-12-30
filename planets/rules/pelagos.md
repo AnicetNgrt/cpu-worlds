@@ -17,3 +17,36 @@ Rock, oceans, air and life. Numbers marked "chosen" are ours. Everything else fo
 | Age | 4.0 thousand million years | chosen |
 
 Each topic adds its own section below: what it computes, the formulas, the sources, the numbers that follow, and how they are checked.
+
+## What each distance shows, and which process makes it
+
+Seen straight down with a 60° view, the picture is about 1.15 times as wide as the distance, and one pixel is the distance divided by 1,660. Tile levels are those whose cells are about one pixel.
+
+| Distance | Pixel | Level | What you see | What makes it |
+| --- | --- | --- | --- | --- |
+| 30,000 km | 18 km | 2 | The whole globe: oceans, continents, polar ice, bands of cloud | Plates; sunlight by latitude; three wind cells set by the 28-hour day |
+| 13,500 km | 8 km | 3 | Mountain belts along edges, dry belts near 25°, green tropics | Collisions; sinking dry air; rain where air rises |
+| 6,000 km | 3.6 km | 4 | Continents with shelves, ridges on the sea floor, cyclones | Crust floating by thickness; spreading; warm meets cold air |
+| 2,700 km | 1.6 km | 5 | One mountain belt, its dry side, great river basins | Rain shadow; rivers gathering water |
+| 1,200 km | 720 m | 6 | Ranges and plateaus, inland seas, sand seas, cloud fronts | Folded and faulted crust; closed basins; wind carrying sand |
+| 550 km | 330 m | 8 | Main valleys, deltas, forest and steppe borders | River wear; sediment meeting the sea; water balance |
+| 245 km | 150 m | 9 | Side valleys at even spacing, glaciers, giant dunes | Creep against river wear sets valley spacing; ice flow; height of the mixed air |
+| 110 km | 66 m | 10 | Ridges, fans at the mountain foot, bays and capes | Slides to the resting angle; sudden loss of slope; waves against hard and soft rock |
+| 50 km | 30 m | 11 | River bends, lakes, fields of dunes, snow on shaded sides | Bend growth at 10 to 14 widths; ice-dug hollows; sun angle |
+| 22 km | 13 m | 12 | Gullies, terraces, moraines, forest edges, single large dunes | Stream heads; rivers cutting down in steps; ice margins; fire, wind and soil |
+| 10 km | 6 m | 13 | Cliff bands, rubble cones, sandbars, streets of cloud | Hard and soft layers; rockfall; sediment sorted by flow |
+| 4.5 km | 2.7 m | 14 | Cliffs, crevasses, surf zone, single tree crowns | Cracks; stretched ice; breaking depth of waves; competition for light |
+| 2 km | 1.2 m | 15 | Cracks in rock faces, landslide scars, small streams, canopy gaps | Crack spacing by layer thickness; wet soil on steep ground; fallen trees |
+| 900 m | 54 cm | 16 | Blocks under cliffs, pools and riffles, shrubs, drifts behind ridges | Rockfall sorted by size; steps every 5 to 7 widths; wind behind obstacles |
+| 405 m | 24 cm | 18 | Boulders, branches, beach berms and cusps, snow cornices | Flow strong enough to move each size; swash; wind over an edge |
+| 180 m | 11 cm | stones and plants | Rock ledges, tall grass clumps, wave crests | Layers of different hardness; water and seed distance; wind over water |
+| 82 m | 5 cm | same | Cobbles, tree bark ridges, sand ripples, foam | River sorting; growth of the trunk; grains hitting grains; breaking waves |
+| 37 m | 2.2 cm | same | Leaves, single grass blades, gravel, mud plates | Light and branching; drying and shrinking |
+| 16 m | 1 cm | same | Leaf shape, small stones pressed into soil, lichen spots | Species; rain washing out fines; slow growth in circles |
+| 7.4 m | 4 mm | materials | Needles, gravel faces, rock grain, wet edges at water | Breakage along crystals; water rising in pores |
+| 3.3 m | 2 mm | materials | Coarse sand, moss, cracks in rock, bubbles | Weathering along cracks; shade and damp |
+| 1.5 m | 0.9 mm | materials | Crystals in granite, blade veins, snow grains | Slow cooling; age and warmth of snow |
+| 67 cm | 0.4 mm | materials | Single sand grains, droplets, roots, humus crumbs | Wear in river or wind; cooling at night; soil life |
+| 30 cm | 0.2 mm | materials | Grain colours, crystal faces, hairs on leaves, water between grains | Minerals of the source rock; wetness |
+
+Below 24 cm nothing is stored: stones, plants and the materials function continue from the state of the cell.

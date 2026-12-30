@@ -12,7 +12,7 @@ Simulates five planets from the crust up, and refines them down to 30 cm. Out: [
 
 1. **Whole planet**, cells of 3.8 km on Pelagos: the topics in [`simulate/`](simulate/README.md) work on one `World`, in nature's order, repeated until settled.
 2. **Tiles**: `state/pack.cpp` cuts the world into stored tiles.
-3. **Refinement**: `refine(parent, x, y)` makes a child twice as fine, down to 24 cm. It is a small simulation, not decoration:
+3. **Refinement**: `refine(parent, x, y)` makes a child twice as fine, down to 24 cm. What each distance must show: [Pelagos](rules/pelagos.md). It is a small simulation, not decoration:
    - The rivers of the child follow the rivers of the parent. The four children of a cell drain, in the end, into the cell their parent drains into. New side streams start where enough water gathers.
    - Heights between rivers follow from wear, creep, sliding and the rock underneath.
    - Every rule reaches only a few cells, so the border of 8 is enough and neighbours match bit for bit.
