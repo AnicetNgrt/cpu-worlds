@@ -1,0 +1,64 @@
+# The fixed views that judge every change to the ground of the live game. Draw them before and after with game/draw/draw.py.
+# NAME PLANET PLACE_or_LAT,LON HEIGHT_M DOWN_DEG TURN_DEG SUN_DEG      planets: 0 Pelagos 1 Aurelia 2 Cinder 3 Vesper 4 Glacia
+
+# Whole planets, and two continents
+space-pelagos 0 dune-field 14000000 90 0 45
+space-pelagos-far-side 0 volcano 14000000 90 0 45
+space-cinder 2 10,30 2300000 90 0 45
+space-vesper 3 45,20 19000000 90 0 45
+space-glacia 4 -30,60 15000000 90 0 45
+space-aurelia 1 20,0 30000000 90 0 45
+continent-dunes 0 dune-field 2500000 90 0 45
+continent-lakes 0 lake-shore 2500000 90 0 45
+
+# The nine natural places: from 60 km, from 3 km, and as a player arrives
+birch-wood-60km 0 birch-wood 60000 40 0 30
+birch-wood-3km 0 birch-wood 3000 20 0 30
+birch-wood-own 0 birch-wood own 0 0 30
+dune-field-60km 0 dune-field 60000 40 0 30
+dune-field-3km 0 dune-field 3000 20 0 30
+dune-field-own 0 dune-field own 0 0 30
+fjord-60km 0 fjord 60000 40 0 30
+fjord-3km 0 fjord 3000 20 0 30
+fjord-own 0 fjord own 0 0 30
+waterfall-60km 0 waterfall 60000 40 0 30
+waterfall-3km 0 waterfall 3000 20 0 30
+waterfall-own 0 waterfall own 0 0 30
+canyon-rim-60km 0 canyon-rim 60000 40 0 30
+canyon-rim-3km 0 canyon-rim 3000 20 0 30
+canyon-rim-own 0 canyon-rim own 0 0 30
+lake-shore-60km 0 lake-shore 60000 40 0 30
+lake-shore-3km 0 lake-shore 3000 20 0 30
+lake-shore-own 0 lake-shore own 0 0 30
+volcano-60km 0 volcano 60000 40 0 30
+volcano-3km 0 volcano 3000 20 0 30
+volcano-own 0 volcano own 0 0 30
+pack-ice-60km 0 pack-ice 60000 40 0 15
+pack-ice-3km 0 pack-ice 3000 20 0 15
+pack-ice-own 0 pack-ice own 0 0 15
+palm-island-60km 0 palm-island 60000 40 0 30
+palm-island-3km 0 palm-island 3000 20 0 30
+palm-island-own 0 palm-island own 0 0 30
+
+# A snowy range, and the other solid planets
+snow-60km 0 0.35,114.54 60000 40 0 30
+snow-3km 0 0.35,114.54 3000 20 0 30
+snow-ground 0 0.35,114.54 3 5 0 30
+cinder-60km 2 10,30 60000 40 0 30
+cinder-3km 2 10,30 3000 20 0 30
+cinder-ground 2 10,30 3 5 0 30
+vesper-60km 3 12,40 60000 40 0 30
+vesper-3km 3 12,40 3000 20 0 30
+vesper-ground 3 12,40 3 5 0 30
+glacia-60km 4 -30,60 60000 40 0 30
+glacia-3km 4 -30,60 3000 20 0 30
+glacia-ground 4 -30,60 3 5 0 30
+vesper-cone-own 3 volcano-vesper own 0 0 30
+
+# Straight down, where the pattern of the ground shows best
+dunes-down 0 dune-field 10000 90 0 25
+rivers-down 0 waterfall 10000 90 0 25
+canyon-down 0 canyon-rim 12000 90 0 25
+reef-down 0 palm-island 5000 90 0 40
+cinder-down 2 10,30 12000 90 0 25
+vesper-pole 3 89,0 3000000 90 0 5
