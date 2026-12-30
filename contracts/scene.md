@@ -9,6 +9,8 @@ One glTF 2.0 binary (`.glb`) per object. Metres, Y up, origin at its own centre,
 - **Triangles only**, indexed, with normals. Counter-clockwise seen from outside.
 - **Repeated parts are nodes that share one mesh**, never copies. This is what keeps a city small.
 - **Materials:** `baseColorFactor` (linear, 0 to 1), `roughnessFactor`, `metallicFactor`, `doubleSided`. Fine patterns are geometry or their own material, not painted light or shadow. No textures in version 1.
+- **Bricks, slabs, boards, plates** (proposed by platform, optional): a material may carry `"extras": {"courses": {"size": [0.25, 0.077], "uneven": 0.035, "shift": 0.5, "joint": 0.011, "depth": 0.004, "vary": 0.4, "joint_shade": 1.25}}`. Its corners then have `TEXCOORD_0` in metres along the surface: x along a row, y across the rows. A reader that skips it still sees the right mean colour.
+  - `size`: length and height of one stone. `uneven`: 0 machine-made to 0.5 rubble. `shift`: how far each row moves on, in stones. `joint`: width, `depth`: how far it lies back, both metres. `vary`: stones are up to half of this brighter or darker. `joint_shade`: brightness of the joint against the stone.
 - **Surfaces that shine** (windows, signs): `emissiveFactor` × `KHR_materials_emissive_strength`, in cd/m². They light their surroundings like lamps do.
 - **Lamps:** `KHR_lights_punctual`, `point` or `spot`, intensity in candela. A point lamp of L lumens has L / 12.57 candela. A lamp node sits just outside its housing.
 

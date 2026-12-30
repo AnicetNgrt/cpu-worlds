@@ -37,6 +37,12 @@ static const char* const KIND[Kinds] = {"box", "cylinder", "oval", "loft", "curv
 static const char* const STUFF[] = {"lime", "sand", "dark metal", "rust", "white plaster", "leaf", "coated metal", "hull", "window", "rock", "bark", "paving", "skin", "copper", "ashlar", "ceramic", "timber", "cloth", "bronze", "plaster", "lamp", "shop window", "work window",
   "granite", "ochre plaster", "rose plaster", "pale plaster", "sage plaster", "brick", "concrete", "earth", "clay", "bone", "tuff", "plate", "stone slab", "skin", "skin", "wool", "indigo", "saffron", "olive", "hair", "cast stone", "sinter", "sheet", "sheet", "sheet", "sheet", "sheet",
   "quarry stone", "wall", "wall", "roof tile", "roof slate", "lava stone", "ash brick", "slag", "young lava", "cast basalt", "pale sinter", "envelope"};
+// Rows of stones, bricks, boards or plates: length along the row, height, how uneven, shift from row to row, joint, depth of the joint, how much the stones differ, brightness of the joint. up: rows stand upright.
+struct Courses { std::vector<int> stuff; double size[2], uneven, shift, joint, depth, vary, dark; bool up = false; };
+static const Courses COURSES[] = {{{28, 56}, {.25, .077}, .035, .5, .011, .004, .4, 1.25}, {{14}, {.95, .42}, .14, .5, .008, .006, .3, .55}, {{23}, {.62, .31}, .42, .5, .018, .014, .4, .5}, {{50}, {.52, .26}, .35, .5, .012, .012, .3, .5}, {{51, 52, 0, 1, 29}, {3.1, .16}, .12, .37, .004, .002, .1, .7},
+  {{35, 11}, {.86, .62}, .55, .5, .007, .002, .3, .75}, {{10, 16}, {2.7, .142}, .16, .41, .004, .004, .4, .35, true}, {{15, 53, 54}, {.24, .12}, 0, .5, .004, .003, .35, .5}, {{34}, {1.9, 1.1}, 0, .5, .006, .003, .25, .5}, {{2, 6, 7}, {1.5, .9}, 0, 0, .007, .002, .1, .55}, {{43, 59}, {17, 6.2}, .22, .37, .05, .05, .18, .6}};
+static const Courses* courses_of(int stuff) { for (const Courses& c : COURSES) if (std::find(c.stuff.begin(), c.stuff.end(), stuff) != c.stuff.end()) return &c; return nullptr; }
+
 struct Look { float colour[3], rough, metal, evening[3], late[3]; int32_t seen; };
 struct Solid { int32_t kind, mat; V c, u, v, w, h; double k[8]; Look look; };
 struct Child { int32_t to; M m; };
@@ -237,22 +243,23 @@ struct Glb {
   static std::string num(double v) { char b[32]; snprintf(b, sizeof b, "%.9g", v); return b; }
   static std::string list(const vector<double>& v) { std::string s = "["; for (size_t i = 0; i < v.size(); i++) s += (i ? "," : "") + num(v[i]); return s + "]"; }
   // Colours are rounded to steps too small to see, so that one kind of wall is one material and not a thousand.
-  int material_of(const Look& l, int mat, const float* glow, bool lamp_body) {
-    std::array<int, 12> k{}; for (int i = 0; i < 3; i++) k[i] = int(std::lround(std::sqrt(std::clamp(l.colour[i], 0.f, 1.f)) * 128)); k[3] = int(std::lround(l.rough * 16)); k[4] = int(std::lround(l.metal * 8)); double most = glow ? std::max({glow[0], glow[1], glow[2]}) : 0; if (most > .5) { k[5] = 1 + int(std::lround(std::log(most) * 5)); for (int i = 0; i < 3; i++) k[6 + i] = int(std::lround(glow[i] / most * 16)); } k[9] = mat; k[10] = lamp_body;
+  int material_of(const Look& l, int mat, const float* glow, bool lamp_body, bool rows = false) {
+    std::array<int, 12> k{}; for (int i = 0; i < 3; i++) k[i] = int(std::lround(std::sqrt(std::clamp(l.colour[i], 0.f, 1.f)) * 128)); k[3] = int(std::lround(l.rough * 16)); k[4] = int(std::lround(l.metal * 8)); double most = glow ? std::max({glow[0], glow[1], glow[2]}) : 0; if (most > .5) { k[5] = 1 + int(std::lround(std::log(most) * 5)); for (int i = 0; i < 3; i++) k[6 + i] = int(std::lround(glow[i] / most * 16)); } k[9] = mat; k[10] = lamp_body; k[11] = rows;
     auto [q, fresh] = known.insert({k, material}); if (!fresh) return q->second;
     std::string s = "{\"name\":\"" + std::string(mat >= 0 && mat < int(std::size(STUFF)) ? STUFF[mat] : "other") + "\",\"pbrMetallicRoughness\":{\"baseColorFactor\":" + list({k[0] * k[0] / 16384., k[1] * k[1] / 16384., k[2] * k[2] / 16384., 1}) + ",\"roughnessFactor\":" + num(std::clamp(k[3] / 16., .03, 1.)) + ",\"metallicFactor\":" + num(k[4] / 8.) + "}";
     if (k[5]) s += ",\"emissiveFactor\":" + list({k[6] / 16., k[7] / 16., k[8] / 16.}) + ",\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":" + num(std::exp((k[5] - 1) / 5.)) + "}}"; if (lamp_body) s += ",\"extras\":{\"light_in_lamps\":true}";
+    if (rows) { const Courses& c = *courses_of(mat); s += ",\"extras\":{\"courses\":{\"size\":" + list({c.size[0], c.size[1]}) + ",\"uneven\":" + num(c.uneven) + ",\"shift\":" + num(c.shift) + ",\"joint\":" + num(c.joint) + ",\"depth\":" + num(c.depth) + ",\"vary\":" + num(c.vary) + ",\"joint_shade\":" + num(c.dark) + "}}"; }
     join(materials, s + "}"); return material++;
   }
   int add_view(const void* p, size_t n) { while (bin.size() % 4) bin += '\0'; join(views, "{\"buffer\":0,\"byteOffset\":" + std::to_string(bin.size()) + ",\"byteLength\":" + std::to_string(n) + "}"); bin.append(static_cast<const char*>(p), n); return view++; }
-  struct Out { vector<float> at, normal; vector<uint32_t> index; std::map<std::array<float, 6>, uint32_t> known; };
-  static void corner(Out& o, V p, V n) { std::array<float, 6> k{float(p.x), float(p.y), float(p.z), float(n.x), float(n.y), float(n.z)}; for (float& e : k) if (e == 0) e = 0; auto [q, fresh] = o.known.insert({k, uint32_t(o.at.size() / 3)}); if (fresh) for (int i = 0; i < 3; i++) o.at.push_back(k[i]), o.normal.push_back(k[3 + i]); o.index.push_back(q->second); }
+  struct Out { vector<float> at, normal, along; vector<uint32_t> index; std::map<std::array<float, 8>, uint32_t> known; bool rows = false; };
+  static void corner(Out& o, V p, V n, double a = 0, double b = 0) { std::array<float, 8> k{float(p.x), float(p.y), float(p.z), float(n.x), float(n.y), float(n.z), float(a), float(b)}; for (float& e : k) if (e == 0) e = 0; auto [q, fresh] = o.known.insert({k, uint32_t(o.at.size() / 3)}); if (fresh) for (int i = 0; i < 3; i++) o.at.push_back(k[i]), o.normal.push_back(k[3 + i]); if (fresh && o.rows) o.along.push_back(k[6]), o.along.push_back(k[7]); o.index.push_back(q->second); }
   int add_mesh(std::map<int, Out>& by, size_t& triangles) {
     std::string prim; triangles = 0; for (auto& [m, o] : by) { if (o.index.empty()) continue; double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30}; for (size_t i = 0; i < o.at.size(); i++) lo[i % 3] = std::min(lo[i % 3], double(o.at[i])), hi[i % 3] = std::max(hi[i % 3], double(o.at[i]));
       const std::string n = std::to_string(o.at.size() / 3); join(accessors, "{\"bufferView\":" + std::to_string(add_view(o.at.data(), o.at.size() * 4)) + ",\"componentType\":5126,\"count\":" + n + ",\"type\":\"VEC3\",\"min\":" + list({lo[0], lo[1], lo[2]}) + ",\"max\":" + list({hi[0], hi[1], hi[2]}) + "}"); join(accessors, "{\"bufferView\":" + std::to_string(add_view(o.normal.data(), o.normal.size() * 4)) + ",\"componentType\":5126,\"count\":" + n + ",\"type\":\"VEC3\"}");
       if (o.at.size() / 3 < 65536) { vector<uint16_t> small(o.index.begin(), o.index.end()); add_view(small.data(), small.size() * 2); } else add_view(o.index.data(), o.index.size() * 4);
       join(accessors, "{\"bufferView\":" + std::to_string(view - 1) + ",\"componentType\":" + (o.at.size() / 3 < 65536 ? "5123" : "5125") + ",\"count\":" + std::to_string(o.index.size()) + ",\"type\":\"SCALAR\"}");
-      join(prim, "{\"attributes\":{\"POSITION\":" + std::to_string(accessor) + ",\"NORMAL\":" + std::to_string(accessor + 1) + "},\"indices\":" + std::to_string(accessor + 2) + ",\"material\":" + std::to_string(m) + "}"); accessor += 3; triangles += o.index.size() / 3; }
+      join(prim, "{\"attributes\":{\"POSITION\":" + std::to_string(accessor) + ",\"NORMAL\":" + std::to_string(accessor + 1) + (o.rows ? ",\"TEXCOORD_0\":" + std::to_string(accessor + 3) : "") + "},\"indices\":" + std::to_string(accessor + 2) + ",\"material\":" + std::to_string(m) + "}"); accessor += 3; if (o.rows) { join(accessors, "{\"bufferView\":" + std::to_string(add_view(o.along.data(), o.along.size() * 4)) + ",\"componentType\":5126,\"count\":" + n + ",\"type\":\"VEC2\"}"); accessor++; } triangles += o.index.size() / 3; }
     if (prim.empty()) return -1; join(meshes, "{\"primitives\":[" + prim + "]}"); stored += triangles; return mesh++;
   }
   int add_node(const std::string& s) { join(nodes, "{" + s + "}"); return node++; }
@@ -276,9 +283,17 @@ struct Count {
   void join(const Count& o) { for (int i = 0; i < Kinds; i++) worst[i] = std::max(worst[i], o.worst[i]), kind[i] += o.kind[i]; for (auto& [w, n] : o.failed) failed[w] += n; }
   void add(Glb& g, std::map<int, Glb::Out>& by, const Solid& s, double scale, V move) {
     Mesh m; try { m = mesh_of(s, scale); } catch (const std::exception& e) { failed[e.what()]++; return; } if (m.empty()) { failed["empty " + std::string(KIND[s.kind])]++; return; }
-    worst[s.kind] = std::max(worst[s.kind], off(s, m, scale)); kind[s.kind]++; Glb::Out& o = by[g.material_of(s.look, s.mat, s.look.evening, s.mat == 20)];
+    worst[s.kind] = std::max(worst[s.kind], off(s, m, scale)); kind[s.kind]++;
+    // Rows show only on solids that are larger than one stone, and lie in metres along the surface as in the old game: level on walls, along the longer side on floors.
+    const Courses* c = courses_of(s.mat); double half[3] = {s.h.x * scale, s.h.y * scale, s.h.z * scale}; std::sort(half, half + 3); const bool rows = c && s.kind != Tube && s.kind != Oval && half[1] * 2 > 1.3 * c->size[1] && half[2] * 2 > .7 * c->size[0];
+    const int id = g.material_of(s.look, s.mat, s.look.evening, s.mat == 20, rows); Glb::Out& o = by[id]; o.rows = rows; const V longer = s.h.x * std::hypot(s.u.x, s.u.z) > s.h.z * std::hypot(s.w.x, s.w.z) ? s.u : s.w, level = unit({longer.x, 0, longer.z});
     const M place{s.u * s.h.x, s.v * s.h.y, s.w * s.h.z, s.c - move}, turn{s.u * (1 / s.h.x), s.v * (1 / s.h.y), s.w * (1 / s.h.z), {}}; const bool swap = det(place) < 0;
-    for (Tri& t : m) { int k[3] = {0, swap ? 2 : 1, swap ? 1 : 2}; V p[3], N[3]; for (int i = 0; i < 3; i++) p[i] = at(place, t.p[k[i]]), N[i] = unit(dir(turn, t.n[k[i]])); const V face = cross(p[1] - p[0], p[2] - p[0]); for (V& n : N) if (!(dot(n, face) > 0)) n = unit(face); std::array<float, 3> r[3]; for (int i = 0; i < 3; i++) r[i] = {float(p[i].x), float(p[i].y), float(p[i].z)}; if (r[0] == r[1] || r[1] == r[2] || r[0] == r[2]) continue; for (int i = 0; i < 3; i++) Glb::corner(o, p[i], N[i]); }
+    for (Tri& t : m) { int k[3] = {0, swap ? 2 : 1, swap ? 1 : 2}; V p[3], N[3]; for (int i = 0; i < 3; i++) p[i] = at(place, t.p[k[i]]), N[i] = unit(dir(turn, t.n[k[i]])); const V face = cross(p[1] - p[0], p[2] - p[0]); for (V& n : N) if (!(dot(n, face) > 0)) n = unit(face); std::array<float, 3> r[3]; for (int i = 0; i < 3; i++) r[i] = {float(p[i].x), float(p[i].y), float(p[i].z)}; if (r[0] == r[1] || r[1] == r[2] || r[0] == r[2]) continue; 
+      double a[3] = {}, b[3] = {}; if (rows) {
+        const V n = unit(face), top = std::fabs(n.y) > .7 ? cross(level, V{0, 1, 0}) : V{0, 1, 0}, x = unit(cross(top, n)), y = cross(n, x); for (int i = 0; i < 3; i++) { const V q = p[i] + move; a[i] = dot(q, x) * scale; b[i] = dot(q, y) * scale; }
+        if (s.kind == Cylinder && std::fabs(t.n[0].y) < .5) for (int i = 0; i < 3; i++) { const V q = t.p[k[i]]; double turn = std::atan2(q.z, q.x); if (i) turn += 2 * M_PI * std::round((a[0] / (s.h.x * scale) - turn) / (2 * M_PI)); a[i] = turn * s.h.x * scale; b[i] = q.y * s.h.y * scale; }
+        if (c->up && std::fabs(n.y) <= .7) for (int i = 0; i < 3; i++) std::swap(a[i], b[i]); }
+      for (int i = 0; i < 3; i++) Glb::corner(o, p[i], N[i], a[i], b[i]); }
   }
 };
 
