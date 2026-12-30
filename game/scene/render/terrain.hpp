@@ -1263,10 +1263,9 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     const F keep=1.f-.93f*dryLand;
                     soil.carpet=soil.carpet*keep;soil.herb=soil.herb*keep;
                 }
-                if(cutWall){const F keep=1.f-cutFace.share;soil.coverage=soil.coverage*keep;soil.carpet=soil.carpet*keep;soil.herb=soil.herb*keep;soil.polish=soil.polish*keep;soil.unresolved=soil.unresolved*keep;soil.normal=soil.normal*keep;}
+                if(cutWall)soil.thin(1.f-cutFace.share);
                 if(any(bareSand>0.f)){
-                    const F keep=1.f-bareSand;
-                    soil.coverage=soil.coverage*keep;soil.carpet=soil.carpet*keep;soil.herb=soil.herb*keep;soil.polish=soil.polish*keep;soil.unresolved=soil.unresolved*keep;soil.normal=soil.normal*keep;
+                    soil.thin(1.f-bareSand);
                     if(!coupled)ground=mix(ground,background,bareSand);
                 }
                 if(!coupled){
@@ -1419,7 +1418,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     if(any(land.shape>0.f)){
                         const F old=1.f-land.shape;const auto fade=[&](F& v){v=v*old;};
                         const F shown=soil.exposed*old+land.shape;soil.mineral=(soil.mineral*(soil.exposed*old)+land.bare.colour*land.shape)*(1.f/hi(shown,1.e-6f));soil.exposed=shown;
-                        fade(soil.coverage);fade(soil.carpet);fade(soil.herb);fade(soil.powder);fade(soil.slab);fade(soil.rind);fade(soil.polish);fade(pattern.cavity);
+                        soil.thin(old);fade(soil.powder);fade(soil.slab);fade(soil.rind);fade(pattern.cavity);
                         pattern.gain=mix(pattern.gain,V(1.f),land.shape);pattern.slope=mix(pattern.slope,land.bare.tilt,land.shape);contactNormal=norm(mix(contactNormal,ng,land.shape));receiver=mix(receiver,terrestrial::rootPower(land.bare.colour),land.shape);
                         ours=land.shape;lit.sunlit=mix(lit.sunlit,land.bare.sunlit,land.shape);lit.open=mix(lit.open,land.bare.open,land.shape);unseen=mix(unseen,land.bare.rough,land.shape);
                         if(!seedbedLight::nearGround)seedbedLight::nearShare=F(0.f);seedbedLight::nearShare=hi(seedbedLight::nearShare,land.shape);seedbedLight::nearGround=true;

@@ -17,6 +17,8 @@ struct Patch {
     F powder=0,pitch=0,sand=0;
     F slab=0;
     F rind=0; // dry, exposed canyon rock through the weathered surface
+    // Something lies over a part of the bed: `keep` of it still shows. The light of the textured part goes with its area, or the rest of the ground counts twice.
+    void thin(F keep){coverage=coverage*keep;transfer=transfer*keep;carpet=carpet*keep;herb=herb*keep;polish=polish*keep;unresolved=unresolved*keep;}
 };
 // A bed in a place has its own lamps, sky aperture and nearby walls.
 // Pass its linear powers back before publishing a natural ground hit.
