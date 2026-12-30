@@ -31,5 +31,5 @@ if __name__ == '__main__':
         pics.append((pathlib.Path(name).stem, ours))
     cols = min(4, len(pics)); rows = -(-len(pics) // cols); sheet = Image.new('RGB', (cols * (side + 4), rows * (side + 18)))
     for i, (title, v) in enumerate(pics):
-        at = (i % cols * (side + 4), i // cols * (side + 18)); sheet.paste(show(v, .55 / max(.12, float(v.mean()))), (at[0], at[1] + 14)); ImageDraw.Draw(sheet).text(at, f'{title}  {pixel * 1000:g} mm per pixel', fill='white')
+        at = (i % cols * (side + 4), i // cols * (side + 18)); sheet.paste(show(v, 2.2), (at[0], at[1] + 14)); ImageDraw.Draw(sheet).text(at, f'{title}  {pixel * 1000:g} mm per pixel', fill='white')
     sheet.save(out, quality=92)

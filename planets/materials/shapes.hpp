@@ -8,7 +8,9 @@ namespace cw::material::detail {
 // coefficients (1/32), so its cells are exact and have no seams between tiles. It is the same for about 1,000 km, then turns with the planet.
 // On cliffs it stands upright and faces one of 8 compass directions. Close to a switch `sure` falls from 1 to 0.5: there look() draws the ground
 // on both lattices (other = the second one) and lets the higher shape win.
+struct Turned { I u, v; F fu, fv, m11, m12, m21, m22, back; };  // back: 1 / determinant of m
 struct Frame {
+  Turned turned[5];            // the lattice in five turns, see place()
   I u, v; F fu, fv;            // place on the lattice: 1/2048 m and rest
   F uu, vu, vv;                // true metres on the ground = (uu * du, vu * du + vv * dv)
   F lean;                      // lattice area for each true area
@@ -23,18 +25,30 @@ CW_IN V plus(V a, V b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 CW_IN V unit(V a) { return sized(a, 1 / root(along(a, a) + 1e-12f)); }
 CW_IN V choose(I c, V a, V b) { return {c ? a.x : b.x, c ? a.y : b.y, c ? a.z : b.z}; }
 CW_IN F nearest(F v) { return whole(v + 0.5f); }
+// The lattice for things of 2^k metres. Each size has its own turn, so that no direction stands out.
+inline constexpr int TURN_A[5] = {31, 26, 17, 7, -5}, TURN_B[5] = {8, 19, 27, 31, 32};
+CW_IN void turn_all(Frame& g, F back) {
+  for (int t = 0; t < 5; t++) {
+    const int a = TURN_A[t], b = TURN_B[t]; Turned& q = g.turned[t]; F fu = float(a) * g.fu + float(b) * g.fv, fv = float(a) * g.fv - float(b) * g.fu, wu = whole(fu), wv = whole(fv);
+    q.u = g.u * a + g.v * b + __builtin_convertvector(wu, I); q.v = g.v * a - g.u * b + __builtin_convertvector(wv, I); q.fu = fu - wu; q.fv = fv - wv;
+    const float l = 32 / float(a * a + b * b), c = float(a) * l, d = float(b) * l; q.m11 = g.uu * c; q.m12 = g.uu * -d; q.m21 = g.vu * c + g.vv * d; q.m22 = g.vv * c - g.vu * d; q.back = back * (float(a * a + b * b) * (1 / 1024.f));  // back to the frame
+  }
+}
 CW_IN Frame make_frame(I x, I y, I z, F fx, F fy, F fz, V n, V up, bool other) {
   up = unit({nearest(up.x * 8), nearest(up.y * 8), nearest(up.z * 8)});
   V a = unit(choose(size(up.z) > 0.95f, V{f(0), f(1), f(0)}, V{-up.y, up.x, f(0)})), b = turned(up, a);
-  F steep = along(n, up), ha = along(n, a), hb = along(n, b), hl = 1 / root(ha * ha + hb * hb + 1e-9f); I cliff = steep < 0.6f;
-  ha *= hl; hb *= hl; F qa = nearest(ha * 1.2f), qb = nearest(hb * 1.2f);
-  F to_cliff = size(steep - 0.6f) * 25, to_a = cliff ? size(size(ha) - 0.41667f) * 20 : f(9), to_b = cliff ? size(size(hb) - 0.41667f) * 20 : f(9), closest = lo(to_cliff, lo(to_a, to_b));
-  if (other) {
-    I flip = to_cliff <= closest, flip_a = ~flip & (to_a <= closest), flip_b = ~flip & ~flip_a; cliff ^= flip;
-    qa = flip_a ? (qa != 0 ? f(0) : ha < 0 ? f(-1) : f(1)) : qa; qb = flip_b ? (qb != 0 ? f(0) : hb < 0 ? f(-1) : f(1)) : qb;
+  F steep = along(n, up), closest = f(9); I cliff = steep < 0.6f;
+  if (any(steep < 0.65f)) {
+    F ha = along(n, a), hb = along(n, b), hl = 1 / root(ha * ha + hb * hb + 1e-9f);
+    ha *= hl; hb *= hl; F qa = nearest(ha * 1.2f), qb = nearest(hb * 1.2f);
+    F to_cliff = size(steep - 0.6f) * 25, to_a = cliff ? size(size(ha) - 0.41667f) * 20 : f(9), to_b = cliff ? size(size(hb) - 0.41667f) * 20 : f(9); closest = lo(to_cliff, lo(to_a, to_b));
+    if (other) {
+      I flip = to_cliff <= closest, flip_a = ~flip & (to_a <= closest), flip_b = ~flip & ~flip_a; cliff ^= flip;
+      qa = flip_a ? (qa != 0 ? f(0) : ha < 0 ? f(-1) : f(1)) : qa; qb = flip_b ? (qb != 0 ? f(0) : hb < 0 ? f(-1) : f(1)) : qb;
+    }
+    V face = plus(sized(a, qa), sized(b, qb));
+    a = choose(cliff, unit(turned(up, face)), a); b = choose(cliff, up, b);
   }
-  V face = plus(sized(a, qa), sized(b, qb));
-  a = choose(cliff, unit(turned(up, face)), a); b = choose(cliff, up, b);
   a = sized(a, f(32)); b = sized(b, f(32)); a = {nearest(a.x), nearest(a.y), nearest(a.z)}; b = {nearest(b.x), nearest(b.y), nearest(b.z)};
   Frame g; g.sure = lo(0.5f + 0.5f * closest, f(1)); auto to_int = [](F v) { return __builtin_convertvector(v, I); }; V rest{fx, fy, fz};
   F ru = along(a, rest), rv = along(b, rest), wu = whole(ru), wv = whole(rv); g.fu = ru - wu; g.fv = rv - wv;
@@ -42,18 +56,17 @@ CW_IN Frame make_frame(I x, I y, I z, F fx, F fy, F fz, V n, V up, bool other) {
   a = sized(a, f(1 / 32.f)); b = sized(b, f(1 / 32.f));
   V t1 = unit(plus(a, sized(n, -along(n, a)))), t2 = turned(n, t1);
   g.uu = 1 / along(a, t1); g.vv = 1 / along(b, t2); g.vu = -along(b, t1) * g.uu * g.vv; g.lean = size(along(a, t1) * along(b, t2));
-  g.ax = t1.x; g.ay = t1.y; g.az = t1.z; g.bx = t2.x; g.by = t2.y; g.bz = t2.z; return g;
+  g.ax = t1.x; g.ay = t1.y; g.az = t1.z; g.bx = t2.x; g.by = t2.y; g.bz = t2.z; turn_all(g, along(a, t1) * along(b, t2)); return g;
 }
-// The lattice for things of 2^k metres. Each size has its own turn, so that no direction stands out.
-struct Place { I u, v; F du, dv, m11, m12, m21, m22; };  // cell, place inside it 0-1, and (du, dv) in cells -> flat place in cells
+struct Place { I u, v; F du, dv, m11, m12, m21, m22, back; };  // cell, place inside it 0-1, and (du, dv) in cells -> flat place in cells
 CW_IN Place place(const Frame& g, int k) {
-  static constexpr int A[5] = {31, 26, 17, 7, -5}, B[5] = {8, 19, 27, 31, 32}; const int t = (k + 20) % 5, a = A[t], b = B[t], s = k + 16;
-  F fu = float(a) * g.fu + float(b) * g.fv, fv = float(a) * g.fv - float(b) * g.fu, wu = whole(fu), wv = whole(fv); Place q;
-  I u = g.u * a + g.v * b + __builtin_convertvector(wu, I), v = g.v * a - g.u * b + __builtin_convertvector(wv, I);
-  const float m = 1 / float(1 << s); const int mask = (1 << s) - 1;
-  q.u = u >> s; q.v = v >> s; q.du = (real(u & mask) + (fu - wu)) * m; q.dv = (real(v & mask) + (fv - wv)) * m;
-  const float l = 32 / float(a * a + b * b), c = float(a) * l, d = float(b) * l;  // back to the frame
-  q.m11 = g.uu * c; q.m12 = g.uu * -d; q.m21 = g.vu * c + g.vv * d; q.m22 = g.vv * c - g.vu * d; return q;
+  const Turned& t = g.turned[(k + 20) % 5]; const int s = k + 16, mask = (1 << s) - 1; const float m = 1 / float(1 << s);
+  return {t.u >> s, t.v >> s, (real(t.u & mask) + t.fu) * m, (real(t.v & mask) + t.fv) * m, t.m11, t.m12, t.m21, t.m22, t.back};
+}
+// Straight along the frame, and 8 times as tall where `tall`: columns on a cliff.
+CW_IN Place upright(const Frame& g, int k, I tall) {
+  const int s = k + 11; I sv = I{} + s + (tall & 3), mask = ((I{} + 1) << sv) - 1; const float m = 1 / float(1 << s);
+  return {g.u >> s, g.v >> sv, (real(g.u & ((1 << s) - 1)) + g.fu) * m, (real(g.v & mask) + g.fv) * (tall ? f(m / 8) : f(m)), g.uu, f(0), g.vu, g.vv, f(0)};
 }
 CW_IN U shuffle(U h) { h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; return h ^ (h >> 15); }
 inline constexpr uint32_t STEP_U = 0x9e3779b1u, STEP_V = 0x85ebca77u;  // the name of the cell (u + a, v + b) is shuffle(key + a * STEP_U + b * STEP_V)
@@ -71,8 +84,8 @@ CW_IN void settle(Place& q) {  // back into its cell after a push of less than o
   q.u += du; q.v += dv; q.du -= real(du); q.dv -= real(dv);
 }
 // The same place, pushed sideways by a slow, smooth amount, so that outlines are not straight or perfectly round, and by the broken surface.
-CW_IN Place bent(const Frame& g, int k, float push, uint32_t seed, const Rough& r) {
-  Place q = place(g, k); const float per = 1 / cell_size(k); F a = q.du * q.du * (3 - 2 * q.du), b = q.dv * q.dv * (3 - 2 * q.dv); seed ^= 0x5bd1e995u;
+CW_IN Place bent(Place q, int k, float push, uint32_t seed, const Rough& r) {
+  const float per = 1 / cell_size(k); F a = q.du * q.du * (3 - 2 * q.du), b = q.dv * q.dv * (3 - 2 * q.dv); seed ^= 0x5bd1e995u;
   U key = key_of(q.u, q.v, seed), h00 = shuffle(key), h10 = shuffle(key + STEP_U), h01 = shuffle(key + STEP_V), h11 = shuffle(key + STEP_U + STEP_V);
   auto push_by = [&](int n) { return (mix(mix(byte(h00, n), byte(h10, n), a), mix(byte(h01, n), byte(h11, n), a), b) - 0.5f) * (2 * push); };
   q.du += push_by(0) + r.p1 * per; q.dv += push_by(1) + r.p2 * per; settle(q); return q;
@@ -92,27 +105,28 @@ inline constexpr Turns TURNS = make_turns();
 CW_IN U next(U h) { return (h ^ (h >> 13)) * 0x5bd1e995u; }
 
 struct Stones { F mask, height, slope1, slope2, tone, hue, lot, seam; };  // seam: 1 where it touches the next stone
-struct Shadow { F x[4], y[4], z[4], sx[4], sy[4], sz[4]; F top; };  // to cast shadows afterwards; z is huge where there is no stone
+struct Shadow { F x[4], y[4], z[4], sx[4], sy[4], low[4]; F top; };  // to cast shadows afterwards; z is huge where there is no stone
 // filled: how many of the cells hold a stone, 0-1.
 CW_IN Stones stones(const Frame& g, int k, F filled, F roundness, F pixel, F s1, F s2, const Rough& ragged, Shadow& shadow) {
-  const uint32_t seed = uint32_t(k * 0x6c8e9cf5 + 17); const float c = cell_size(k);
-  Place q = bent(g, k, 0.16f, seed, ragged); I left = q.du < 0.5f, below = q.dv < 0.5f;  // -1 where true
+  const uint32_t seed = (uint32_t(k) * 0x6c8e9cf5u + 17); const float c = cell_size(k);
+  Place q = place(g, k); q.du += ragged.p1 * (1 / c); q.dv += ragged.p2 * (1 / c); settle(q); I left = q.du < 0.5f, below = q.dv < 0.5f;  // -1 where true
   U key = key_of(q.u + left, q.v + below, seed); F u0 = left ? q.du + 1 : q.du, v0 = below ? q.dv + 1 : q.dv;
   U names[4]; I here[4], some{}; for (int n = 0; n < 4; n++) { names[n] = shuffle(key + (n & 1) * STEP_U + (n >> 1) * STEP_V); here[n] = byte(next(names[n]) ^ names[n], 2) * 0.996f < filled; some |= here[n]; }
-  if (!any(some)) { for (int n = 0; n < 4; n++) shadow.z[n] = f(1e3f), shadow.x[n] = shadow.y[n] = shadow.sx[n] = shadow.sy[n] = f(0), shadow.sz[n] = f(1); shadow.top = f(-1); return Stones{}; }
+  if (!any(some)) { for (int n = 0; n < 4; n++) shadow.z[n] = f(1e3f), shadow.x[n] = shadow.y[n] = shadow.sx[n] = shadow.sy[n] = f(0), shadow.low[n] = f(1); shadow.top = f(-1); return Stones{}; }
   // The one on top, roughly.
   F best = f(-1e9f), second = best, X{}, Y{}, ia{}, ib{}, flat{}, sunk{}, tx{}, ty{}; U h{}; shadow.top = f(-1);
   for (int n = 0; n < 4; n++) {
     U a = names[n], b = next(a);
     F du = u0 - float(n & 1) - byte(a, 0), dv = v0 - float(n >> 1) - byte(a, 1);  // in cells
     F p1 = mad(q.m11, du, q.m12 * dv), p2 = mad(q.m21, du, q.m22 * dv); I turn = (I)(b >> 27);
-    F nx = pick(TURNS.x, turn), ny = pick(TURNS.y, turn), na = 2 + 2 * byte(a, 2), nb = na * (1 + 0.55f * byte(b, 0)), nf = (0.085f + 0.045f * byte(b, 1)) * 5.8f / na;
+    F nx = pick(TURNS.x, turn), ny = pick(TURNS.y, turn), na = 2 + 2 * byte(a, 2), nb = na * (1 + 0.55f * byte(b, 0)), r1 = byte(a, 2), r2 = byte(b, 1), nf = (0.49f + 0.26f * r2) * (0.49f - 0.25f * r1);  // turned to its long side, how many times smaller than a cell each way, and how flat
     F Xn = mad(p1, nx, p2 * ny) * na, Yn = mad(p2, nx, -p1 * ny) * nb, deep = mad(byte(a, 3), 0.4f * byte(b, 2), f(0.05f)), rise = (1 - deep - mad(Xn, Xn, Yn * Yn)) * nf;
     I there = here[n]; rise = there ? rise : f(-1e9f);
-    shadow.x[n] = Xn; shadow.y[n] = Yn; shadow.z[n] = there ? deep : f(1e3f); shadow.sx[n] = mad(s1, nx, s2 * ny) * na * nf; shadow.sy[n] = mad(s2, nx, -s1 * ny) * nb * nf; shadow.sz[n] = nf;
+    shadow.x[n] = Xn; shadow.y[n] = Yn; shadow.z[n] = there ? deep : f(1e3f); shadow.sx[n] = mad(s1, nx, s2 * ny) * na * nf; shadow.sy[n] = mad(s2, nx, -s1 * ny) * nb * nf; shadow.low[n] = (2.04f + r2 * (0.30f * r2 - 1.00f)) * (2.04f + r1 * (0.67f + 1.46f * r1));
     I in = rise > best; second = in ? best : hi(second, rise); best = in ? rise : best; X = in ? Xn : X; Y = in ? Yn : Y; ia = in ? na : ia; ib = in ? nb : ib; flat = in ? nf : flat; sunk = in ? deep : sunk; tx = in ? nx : tx; ty = in ? ny : ty; h = in ? b : h;
     shadow.top = in ? f(float(n)) : shadow.top;
   }
+  if (!any(best > -0.1f)) return Stones{};  // all pixels lie between stones
   // Its shape. Broken stone: a top and six breaks, some steep, some cutting far across the top. Worn stone: a dome.
   U h2 = next(h), h3 = next(h2), h4 = next(h3);
   F zx = (byte(h2, 0) - 0.5f) * 0.9f, zy = (byte(h2, 1) - 0.5f) * 0.9f, z = 0.72f + zx * X + zy * Y;
@@ -121,21 +135,25 @@ CW_IN Stones stones(const Frame& g, int k, F filled, F roundness, F pixel, F s1,
     F w = reach * (foot - size(t)); reach = minus ? -reach : reach; I in = w < z; z = in ? w : z; zx = in ? -ex * reach : zx; zy = in ? -ey * reach : zy;
   };
   side(1, 0, byte(h3, 0), byte(h3, 1)); side(0.42f, 0.907f, byte(h3, 2), byte(h3, 3)); side(-0.6f, 0.8f, byte(h4, 0), byte(h4, 1));
+  Y *= 1 + (byte(h2, 2) - 0.5f) * 0.7f * X;  // worn stones are eggs
   F m = X * X + Y * Y, dome = root(hi(1 - m, f(0.004f))), id = 1 / dome;
+  // Metres to the outline, for a soft edge: of the breaks, and of the dome.
+  F fx = zx * ia, fy = zy * ib, to_break = (z - sunk) * c / (root(fx * fx + fy * fy) + 0.2f); fx = X * ia; fy = Y * ib;
+  F edge = mix(to_break, (1 - sunk * sunk - m) * c * 0.5f / root(fx * fx + fy * fy + 0.05f), roundness);
   z = mix(z, m < 1 ? dome : 1 - m, roundness); zx = mix(zx, -X * id, roundness); zy = mix(zy, -Y * id, roundness);
   F d1 = zx * ia * flat, d2 = zy * ib * flat, steep = root(d1 * d1 + d2 * d2) + 0.3f, limit = lo(f(1), 2.5f / steep);
   Stones r; r.slope1 = (d1 * tx - d2 * ty) * limit; r.slope2 = (d1 * ty + d2 * tx) * limit;
-  F tall = best > -1e8f ? (z - sunk) * flat * c : f(-1e3f); r.mask = clamp(tall / (steep * pixel) + 0.5f, 0, 1); r.height = hi(tall, f(0));
+  F tall = (z - sunk) * flat * c; r.mask = best > -1e8f ? clamp(edge / pixel + 0.40f, 0, 1) : f(0); r.height = hi(tall, f(0));
   r.tone = byte(h4, 2) * 2 - 1; r.hue = byte(h4, 3) * 2 - 1; r.lot = byte(h, 3); r.seam = 1 - step((best - second) * c / (0.012f * c + 0.5f * pixel), 0, 1); return r;
 }
-// Light from the sun that reaches a point `height` metres above the ground, past the stones of one class.
-CW_IN F past_stones(const Shadow& s, int k, F height, I own) {
+// Light from the sun that reaches a point `height` metres above the ground, past the stones of one class. tall: square of their size, 0-1.
+CW_IN F past_stones(const Shadow& s, int k, F height, I own, F tall) {
   const float ic = 1 / cell_size(k); F most = f(-1);
   for (int n = 0; n < 4; n++) {
-    F Z = height * ic / s.sz[n] + s.z[n], b = mad(s.x[n], s.sx[n], mad(s.y[n], s.sy[n], Z)), d = mad(s.sx[n], s.sx[n], mad(s.sy[n], s.sy[n], f(1))), c = mad(s.x[n], s.x[n], mad(s.y[n], s.y[n], mad(Z, Z, f(-0.88f))));
-    F cut = (b * b - d * c) / d; cut = own & (s.top == float(n)) ? f(-1) : cut; most = b < 0 ? hi(most, cut) : most;
+    F Z = height * ic * s.low[n] + s.z[n], b = mad(s.x[n], s.sx[n], mad(s.y[n], s.sy[n], Z)), d = mad(s.sx[n], s.sx[n], mad(s.sy[n], s.sy[n], f(1))), c = mad(s.x[n], s.x[n], mad(s.y[n], s.y[n], mad(Z, Z, -tall)));
+    F cut = b * b - d * c; cut = own & (s.top == float(n)) ? f(-1) : cut; most = b < 0 ? hi(most, cut) : most;
   }
-  return 1 - step(most, 0, 0.12f);
+  return 1 - step(most, 0, 0.16f);
 }
 
 // Plates of a broken surface: the pieces of rock between joints and old breaks, mud between drying cracks, crystals.
@@ -145,9 +163,9 @@ struct Plates {
   F to1, to2;           // direction toward the neighbour
   F a, b, c, other;     // four numbers of this plate, 0-1; the first number of the neighbour
 };
-CW_IN Plates plates(const Frame& g, int k, F square, F d1, F d2, int salt, const Rough& ragged) {
-  const uint32_t seed = uint32_t(k * 0x6c8e9cf5 + salt);
-  Place q = bent(g, k, 0.22f, seed, ragged); F m1 = f(1e9f), m2 = f(1e9f), x1 = f(0), y1 = f(0), x2 = f(0), y2 = f(0); U n1{}, n2{};
+CW_IN Plates plates(Place at, int k, F square, F d1, F d2, int salt, const Rough& ragged) {
+  const uint32_t seed = (uint32_t(k) * 0x6c8e9cf5u + salt);
+  Place q = bent(at, k, 0.22f, seed, ragged); F m1 = f(1e9f), m2 = f(1e9f), x1 = f(0), y1 = f(0), x2 = f(0), y2 = f(0); U n1{}, n2{};
   U key = key_of(q.u, q.v, seed);
   for (int n = 0; n < 9; n++) {
     U h = shuffle(key + uint32_t(n % 3 - 1) * STEP_U + uint32_t(n / 3 - 1) * STEP_V);
@@ -158,14 +176,19 @@ CW_IN Plates plates(const Frame& g, int k, F square, F d1, F d2, int salt, const
     m2 = in ? m1 : closer ? m : m2; x2 = in ? x1 : closer ? p1 : x2; y2 = in ? y1 : closer ? p2 : y2; n2 = in ? n1 : closer ? h : n2;
     m1 = in ? m : m1; x1 = in ? p1 : x1; y1 = in ? p2 : y1; n1 = in ? h : n1;
   }
-  Plates r; F tx = x1 - x2, ty = y1 - y2, il = 1 / root(tx * tx + ty * ty + 1e-4f); r.to1 = tx * il; r.to2 = ty * il;
-  r.edge = (m2 - m1) * 0.5f * il; r.a = byte(n1, 2); r.b = byte(n1, 3); r.c = byte(next(n1), 3); r.other = byte(n2, 2);
+  // Distance to the border: how much further the second middle is, by how fast that changes.
+  auto pull = [&](F x, F y, F& gx, F& gy) {
+    F X = mad(x, d1, y * d2), Y = mad(y, d1, -x * d2) * (1.35f * 1.35f); I along_x = size(X) * 1.35f > size(Y);
+    gx = mix(x, along_x ? X * d1 : -Y * d2, square); gy = mix(y, along_x ? X * d2 : Y * d1, square);
+  };
+  F gx, gy, hx, hy; pull(x1, y1, gx, gy); pull(x2, y2, hx, hy); gx -= hx; gy -= hy;
+  Plates r; F il = 1 / root(gx * gx + gy * gy + 1e-4f); r.to1 = gx * il; r.to2 = gy * il; r.edge = (m2 - m1) * 0.5f * il; r.a = byte(n1, 2); r.b = byte(n1, 3); r.c = byte(next(n1), 3); r.other = byte(n2, 2);
   return r;
 }
 // Facets: a broken surface is made of small faces of every size. Real breaks are rough at all scales with the same law
 // (height grows with size^0.8, Bouchaud 1997), so slopes grow slowly toward small sizes. Height, slope and push for a cell of 1.
 CW_IN Rough facets(const Frame& g, int k, const Rough& finer) {
-  const uint32_t seed = uint32_t(k * 0x6c8e9cf5 + 0x2f1b); const float per = 1 / cell_size(k); Place q = place(g, k); q.du += finer.p1 * per; q.dv += finer.p2 * per; settle(q);
+  const uint32_t seed = (uint32_t(k) * 0x6c8e9cf5u + 0x2f1b); const float per = 1 / cell_size(k); Place q = place(g, k); q.du += finer.p1 * per; q.dv += finer.p2 * per; settle(q);
   U key = key_of(q.u, q.v, seed), n00 = shuffle(key), n10 = shuffle(key + STEP_U), n01 = shuffle(key + STEP_V), n11 = shuffle(key + STEP_U + STEP_V);
   F h00 = byte(n00, 2), h10 = byte(n10, 2), h01 = byte(n01, 2), h11 = byte(n11, 2);
   // Two triangles, split along the flatter diagonal.
@@ -174,21 +197,31 @@ CW_IN Rough facets(const Frame& g, int k, const Rough& finer) {
     hu = by_u ? c10 - c00 : c11 - c01; hv = low ? c11 - c10 : c01 - c00;
     return one ? c00 + hu * q.du + hv * q.dv : low ? c11 + hu * (q.du - 1) + hv * (q.dv - 1) : c00 + hu * q.du + hv * q.dv;
   };
-  Rough r; F hu, hv, u, v, det = 1 / (q.m11 * q.m22 - q.m12 * q.m21); r.height = at(h00, h10, h01, h11, hu, hv) - 0.5f; r.s1 = (hu * q.m22 - hv * q.m21) * det; r.s2 = (hv * q.m11 - hu * q.m12) * det;
-  r.p1 = at(byte(n00, 1), byte(n10, 1), byte(n01, 1), byte(n11, 1), u, v) - 0.5f; r.p2 = at(byte(n00, 0), byte(n10, 0), byte(n01, 0), byte(n11, 0), u, v) - 0.5f; return r;
+  Rough r; F hu, hv, u, v; r.height = at(h00, h10, h01, h11, hu, hv) - 0.5f; r.s1 = (hu * q.m22 - hv * q.m21) * q.back; r.s2 = (hv * q.m11 - hu * q.m12) * q.back;
+  r.p1 = at(byte(n00, 1), byte(n10, 1), byte(n01, 1), byte(n11, 1), u, v) - 0.5f; r.p2 = r.height; return r;
 }
-// Ledges: plates of broken rock lie at different heights and lean a little; between them stands a steep face.
-struct Ledges { F height, slope1, slope2, tone, stain; };
-CW_IN Ledges ledges(const Frame& g, int k, F square, F d1, F d2, F drop, const Rough& ragged) {  // drop: greatest step, in cells
-  Plates t = plates(g, k, square, d1, d2, 31, ragged);
-  F rise = t.other - t.a; rise = rise * rise * rise * drop; F wide = size(rise) * clamp(0.6f + ragged.p1 * (9 / cell_size(k)), 0, 1.4f), face = clamp((wide - t.edge) * 40 + 0.5f, 0, 1), steep = (rise < 0 ? f(-0.8f) : f(0.8f));
-  Ledges r; r.slope1 = mix((t.b - 0.5f) * drop * 0.6f, steep * t.to1, face); r.slope2 = mix((t.c - 0.5f) * drop * 0.6f, steep * t.to2, face);
-  r.height = (t.a - 0.5f) * drop; r.tone = t.b * 2 - 1; r.stain = t.c * 2 - 1; return r;
+// One round thing in each cell, too far apart to touch: gas holes, lichens, drops, sparkling crystals. Cheap: one cell is enough.
+struct Round { F far, x, y, chance, kind; U name; };  // far: 0 middle, 1 border, more outside; x, y: place inside it; chance and kind: two numbers of the thing, 0-1
+inline constexpr float ROUND_SHARE = 0.1395f;       // of the ground when every cell has one: the mean of pi r^2
+CW_IN Round rounds(const Frame& g, int k, uint32_t salt, const Rough& ragged) {
+  const float per = 1 / cell_size(k); Place q = place(g, k); q.du += ragged.p1 * per; q.dv += ragged.p2 * per; settle(q);
+  U a = shuffle(key_of(q.u, q.v, uint32_t(k) * 0x6c8e9cf5u + salt)), b = next(a); F r = byte(a, 3); r = 0.10f + 0.28f * r * r; const F room = 0.98f - 2 * r;
+  F du = (q.du - r - 0.01f - room * byte(a, 0)) / r, dv = (q.dv - r - 0.01f - room * byte(a, 1)) / r;
+  return {root(du * du + dv * dv), q.m11 * du + q.m12 * dv, q.m21 * du + q.m22 * dv, byte(a, 2), byte(b, 3), b};
+}
+// Layers: rock splits along them, so worn ground is a stair and cliffs are ribbed. `at` counts layers upward, `slope` is how fast the ground crosses them, `blur` how many
+// layers one pixel crosses. Gives how much steeper the ground is here than its mean, tone, and how the edge of the layer above stands out. mean of `steeper` is 0.
+struct Layers { F steeper, tone, hard; };
+CW_IN Layers layers(F at, F slope, F blur, I rock, uint32_t salt) {
+  const F index = whole(at), part = at - index; const I n = __builtin_convertvector(index, I); const U one = shuffle(key_of(n, rock, salt)), up = shuffle(key_of(n + 1, rock, salt));
+  const F a = byte(one, 0) - 0.5f, wide = clamp(slope * (0.35f + 0.7f * byte(one, 1)), 0.05f, 0.5f), soft = 1 / hi(blur, f(0.02f));  // the riser takes this share of the layer: on gentle ground it is narrow
+  const F riser = lo(clamp((part - 1 + wide) * soft + 0.5f, 0, 1), clamp((1 - part) * soft + 0.5f, 0, 1));
+  return {riser / wide - 1, byte(one, 2) - 0.5f, (byte(up, 0) - 0.5f - a) * step(part, 0.7f, 1)};
 }
 // Wind ripples: patches of even waves across the wind, each with its own place and phase. Where two patches meet, crests join or end, as in real sand.
 struct Ripples { F height, slope; };  // for waves 1 m apart; the slope is along the wind
 CW_IN Ripples ripples(const Frame& g, int k, F w1, F w2, F per_wave) {  // w1, w2: where the wind blows to; per_wave: cells of 2^k m in one wave
-  const uint32_t seed = uint32_t(k * 0x6c8e9cf5 + 91); Place q = place(g, k); I left = q.du < 0.5f, below = q.dv < 0.5f; U key = key_of(q.u + left, q.v + below, seed);
+  const uint32_t seed = (uint32_t(k) * 0x6c8e9cf5u + 91); Place q = place(g, k); I left = q.du < 0.5f, below = q.dv < 0.5f; U key = key_of(q.u + left, q.v + below, seed);
   F u0 = left ? q.du + 1 : q.du, v0 = below ? q.dv + 1 : q.dv, co = f(0), si = f(0);
   for (int n = 0; n < 4; n++) {
     U h = shuffle(key + (n & 1) * STEP_U + (n >> 1) * STEP_V); F du = u0 - float(n & 1) - byte(h, 0), dv = v0 - float(n >> 1) - byte(h, 1), p1 = mad(q.m11, du, q.m12 * dv), p2 = mad(q.m21, du, q.m22 * dv);

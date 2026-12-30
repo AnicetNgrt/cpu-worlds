@@ -27,7 +27,7 @@ int main(int n, char** a) {
         if (a * a + b * b > 1) empty |= 1 << i;
       }
       for (int c = 0; c < 3; c++) p[c] = ((1.0e7 + h) * up[c] + e * east[c] + t * north[c]) * 64;
-      if (base.bed_thickness[0] != 0) s.bed_height[i] = float(100 + h + 0.1 * e);
+      if (base.bed_thickness[0] != 0) s.bed_height[i] = float(base.bed_height[0] + h + 0.1 * e);
       s.x[i] = int(floor(p[0])); s.y[i] = int(floor(p[1])); s.z[i] = int(floor(p[2])); s.fx[i] = float(p[0] - floor(p[0])); s.fy[i] = float(p[1] - floor(p[1])); s.fz[i] = float(p[2] - floor(p[2]));
       s.ux[i] = float(up[0]); s.uy[i] = float(up[1]); s.uz[i] = float(up[2]); s.nx[i] = float(normal[0]); s.ny[i] = float(normal[1]); s.nz[i] = float(normal[2]); s.pixel[i] = pixel;
       double d[3]; for (int c = 0; c < 3; c++) d[c] = sun[0] * east[c] + sun[1] * north[c] + sun[2] * up[c];
