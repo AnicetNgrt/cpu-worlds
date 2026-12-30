@@ -50,3 +50,22 @@ Seen straight down with a 60° view, the picture is about 1.15 times as wide as 
 | 30 cm | 0.2 mm | materials | Grain colours, crystal faces, hairs on leaves, water between grains | Minerals of the source rock; wetness |
 
 Below 24 cm nothing is stored: stones, plants and the materials function continue from the state of the cell.
+
+## Rivers and slopes
+
+Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the whole planet and for every refinement.
+
+| Rule | Formula | Source |
+| --- | --- | --- |
+| Rivers cut | speed = wear × √(yearly flow) × slope, solved for the end of the step | Braun and Willett 2013 |
+| Wear of rock | 1.28 × 10⁻⁵ · e^(−2.37 · hardness) · gravity / 9.81 | chosen inside the wide range measured on Earth. Shear on the bed grows with gravity |
+| Rivers drop their load | share dropped = `LAY` × area × mean runoff / flow | Yuan and others 2019. `LAY` = 1 is chosen; [Guerit and others 2019](https://doi.org/10.1130/G46356.1) call rivers above 0.4 load-bound |
+| Lakes and passes | graph of basins, lowest pass first | [Cordonnier, Bovy and Braun 2019](https://doi.org/10.5194/esurf-7-549-2019) |
+| Slides | nothing loose stands above 33°, solid rock stands steeper the harder it is | Coulomb friction |
+| Creep | 0.01 m²/year × slope, growing without limit toward 33° | Roering and others 1999 |
+| Soil | made at 0.1 mm/year on bare rock, slowed e times by each 0.5 m of cover | Heimsath and others 1997 |
+| River bed | width = 7.2 · Q^0.5, depth = 0.27 · Q^0.3, both × (gravity / 9.81)^−0.2 | [Moody and Troutman 2002](https://doi.org/10.1002/esp.403), numbers from memory |
+| Bends | one wave is 11 widths long, radius 2.4 widths | Leopold and Wolman 1960 |
+| Stones | the river moves stones up to depth × slope / 0.074; they wear smaller and rounder on the way | Shields 1936, Sternberg 1875 |
+| Sea shelf | deepens 1.5 m per km to 130 m, then falls at 3.4° | chosen from Earth's shelves |
+| Crust bends | a 25 km plate floating on the mantle | Turcotte and Schubert |
