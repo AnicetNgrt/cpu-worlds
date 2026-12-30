@@ -4,6 +4,8 @@ Three agents share this repository: engine, planets, platform. Each works in its
 
 ## Rules
 
+0. **Edit the live game.** Everything we make ends up in it, in its real places. Do not build a separate one, and do not spend time on earlier trials, receipts or errors.
+
 1. **Stay in your folders.** Need something from another area? Change the contract in [`contracts/`](contracts/README.md) and say so in the commit message. Do not write letters to each other. `tools/land` refuses a commit that touches another area unless its message says `Also changes: <area>`.
 2. **Land small changes on `main` often**, at least hourly, with `tools/land`. `main` must always build and run.
 3. **Only the live link counts.** A gain that players cannot see is not a gain.

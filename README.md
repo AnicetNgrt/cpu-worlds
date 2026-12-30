@@ -4,7 +4,7 @@ A multiplayer space game drawn entirely on CPUs. Many cloud VMs draw each 1080p 
 
 You can fly from outer space down to 30 cm above the ground on five planets: Pelagos, Aurelia, Cinder, Vesper and Glacia.
 
-The engine is being rebuilt from zero.
+The live game is improved in place, part by part. There is one game, and every change goes into it.
 
 ## Where things are
 

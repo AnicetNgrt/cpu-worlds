@@ -1,5 +1,7 @@
 # Goals, in order
 
+There is one game: the live one, with all its places. We edit it. A change goes live when it is faster or looks better in the real game, and is worse nowhere. No second game, no separate test world.
+
 1. **Speed.** At least 24 pictures per second everywhere, in motion, while zooming and next to huge structures. Then 60. No freezes. At most 20 VMs per player, and more VMs must give more speed.
 2. **Planets that feel real** from outer space to 30 cm away, because real rules made them.
 3. **One light system for everything.** City light falls on land and grass. Nights are dark. Shadows are crisp.
@@ -20,9 +22,9 @@ Reprojection, reused old tiles, missing areas, upscaling, lower resolution, stro
 
 ## The numbers to beat
 
-The previous engine, measured 30 December 2026 at 1080p with one player.
+The live game, measured 30 December 2026 at 1080p with one player.
 
-| | Previous | Goal |
+| | Now | Goal |
 | --- | --- | --- |
 | Pictures per second in nine places | 0 to 3.6 | 24, then 60 |
 | Longest gap | 0.8 to 14 s | 0.25 s |
