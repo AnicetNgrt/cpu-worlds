@@ -1,5 +1,5 @@
 // A million random dives, walks and wall runs, with answers that arrive 0 to 50 ms late and some that never do.
-// test [runs] [seed] [v: name every bad run]. 20,000 runs take seconds, a million a few minutes.
+// test [runs] [seed] [number of one world, or -] [v: name every bad run]. 20,000 runs take seconds, a million a few minutes.
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -13,8 +13,8 @@ using Rng = std::mt19937_64;
 constexpr double STEP = 1. / 120;
 
 struct Tally {
-  long runs = 0, steps = 0, through = 0, stuck = 0, walk_stuck = 0; double nearest = INFINITY, leap = 0, turn = 0, guess = 0, jerk = 0, path = 0;
-  void add(const Tally& o) { runs += o.runs; steps += o.steps; through += o.through; stuck += o.stuck; walk_stuck += o.walk_stuck; nearest = std::min(nearest, o.nearest); leap = std::max(leap, o.leap); turn = std::max(turn, o.turn); guess = std::max(guess, o.guess); jerk = std::max(jerk, o.jerk); path += o.path; }
+  long runs = 0, steps = 0, through = 0, stuck = 0, walk_stuck = 0, crushed = 0; double nearest = INFINITY, leap = 0, turn = 0, guess = 0, jerk = 0, path = 0;
+  void add(const Tally& o) { runs += o.runs; steps += o.steps; through += o.through; stuck += o.stuck; walk_stuck += o.walk_stuck; crushed += o.crushed; nearest = std::min(nearest, o.nearest); leap = std::max(leap, o.leap); turn = std::max(turn, o.turn); guess = std::max(guess, o.guess); jerk = std::max(jerk, o.jerk); path += o.path; }
 };
 
 struct Trial {
@@ -46,7 +46,10 @@ struct Trial {
     // Anything solid on the way from the last step to this one?
     if (w.kind != World::MOVING) for (double s = 0; s < far;) { double d = w.ask(before + move * (s / far), clock()).d; if (d <= 0) { t.through++; break; } s += std::max(d, 1e-4); }
     if (real <= 0 && w.kind != World::MOVING) t.through++;
-    if (w.kind == World::MOVING && real <= 0) t.through++;
+    if (w.kind == World::MOVING && real <= 0) {  // a floor that comes down to the ground leaves no room at all: not a fall
+      Vec l = w.local(p); bool low = false; for (auto& b : w.boxes) low |= b.at(clock()).y - b.h.y < 0.25 && b.at(clock()).y + b.h.y > l.y;
+      if (l.y > 0 && low) t.crushed++; else t.through++;
+    }
     if (check) {
       t.nearest = std::min(t.nearest, real); t.leap = std::max(t.leap, far / std::max(real, 0.1)); if (guessed) t.guess = std::max(t.guess, length(p - expected) / std::max(real, 0.1));
       t.path += far; Vec v = move * (1 / STEP); if (!first) t.jerk = std::max(t.jerk, length(v - speed) * STEP / std::max(real, 0.1)); speed = v; first = false;
@@ -88,12 +91,12 @@ Tally trial(const Planets& all, World::Kind kind, Rng& g) {
 }
 
 int main(int argc, char** argv) {
-  long runs = argc > 1 ? atol(argv[1]) : 20'000; uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1; Planets all = load_planets("planets.json");
+  long runs = argc > 1 ? atol(argv[1]) : 20'000; uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 10) : 1; int only = argc > 3 && argv[3][0] != '-' ? atoi(argv[3]) : -1; Planets all = load_planets("planets.json");
   auto t0 = std::chrono::steady_clock::now(); std::array<Tally, World::KINDS> sum; std::mutex lock; std::atomic<long> next = 0; std::vector<std::thread> pool;
   for (unsigned i = 0; i < std::thread::hardware_concurrency(); i++) pool.emplace_back([&] {
     std::array<Tally, World::KINDS> mine;
-    for (long n; (n = next++) < runs;) { Rng g(seed * 1'000'003 + uint64_t(n)); int k = int(n % World::KINDS); Tally t = trial(all, World::Kind(k), g); mine[k].add(t);
-      if (argc > 3 && (t.through || t.stuck)) printf("run %ld %s through %ld stuck %ld\n", n, World::NAMES[k], t.through, t.stuck); }
+    for (long n; (n = next++) < runs;) { Rng g(seed * 1'000'003 + uint64_t(n)); int k = only >= 0 ? only : int(n % World::KINDS); Tally t = trial(all, World::Kind(k), g); mine[k].add(t);
+      if (argc > 4 && (t.through || t.stuck)) printf("run %ld %s through %ld stuck %ld\n", n, World::NAMES[k], t.through, t.stuck); }
     std::lock_guard l(lock); for (int k = 0; k < World::KINDS; k++) sum[k].add(mine[k]);
   });
   for (auto& t : pool) t.join();
@@ -101,6 +104,7 @@ int main(int argc, char** argv) {
   auto line = [](const char* name, const Tally& t) { printf("%-14s %8ld %8ld %6ld %10ld %9.4f %9.4f %9.4f %9.4f %9.4f\n", name, t.runs, t.through, t.stuck, t.walk_stuck, t.nearest, t.leap, t.jerk, t.guess, t.turn / DEG); };
   for (int k = 0; k < World::KINDS; k++) line(World::NAMES[k], sum[k]), total.add(sum[k]);
   line("all", total); double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  printf("%ld steps squeezed between a floor that comes down and the ground\n", total.crushed);
   printf("%.0f km travelled, %ld steps in %.1f s, %.2f us of CPU per step\n", total.path / 1000, total.steps, s, s * std::thread::hardware_concurrency() * 1e6 / double(total.steps));
   return total.through || total.stuck;
 }

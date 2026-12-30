@@ -13,8 +13,8 @@ Vec keep_off(Vec v, Vec at, const Air& air, double now, double room, double hurr
   std::array<const Ball*, 24> wall; size_t n = 0; Vec up = unit(at);
   for (const Ball& b : air.all()) {
     if (n == wall.size()) break;
-    double c = length(at - b.centre(now)), h = b.height(at, now), tilt = dot(b.n, up);
-    if (c > 0.6 * std::fabs(b.d) + 0.02 || tilt < least_up || tilt > most_up || std::fabs(now - b.t) > 0.5) continue;
+    double h = b.height(at, now), tilt = dot(b.n, up);
+    if (!air.tells(b, at, now) || tilt < least_up || tilt > most_up || std::fabs(now - b.t) > 0.5) continue;
     if (dot(v - b.speed, b.n) < -hurry * (h - room)) wall[n++] = &b;
   }
   for (int round = 0; round < 6; round++)
@@ -189,11 +189,12 @@ void Pilot::step(double dt, double now, const Air& air, const Planets& all) {
   turn(held.turn[0] * rate, held.turn[1] * rate, held.turn[2] * dt);
   zoom = std::clamp(zoom + held.zooming * 2.5 * dt, 0., MOST_ZOOM);
   Vec before = unit(pos);
-  const Ball* b = air.nearest(pos, now);
-  double room = b ? b->height(pos, now) : INFINITY;
-  if (b && room < HARD && std::fabs(now - b->t) < 0.3) {  // something moved into us, or the world changed: out, the short way
-    trapped += dt;
-    pos += b->speed * dt + b->n * std::min(HARD + 0.02 - room, 8 * dt);
+  const Ball* b = air.tightest(pos, now); double room = b ? b->height(pos, now) : INFINITY;
+  if (room < HARD) {  // something moved into us, or the world changed: out, the short way, but never into what stands still
+    trapped += dt; Vec push = b->speed * dt + b->n * std::min(HARD + 0.02 - room, 8 * dt);
+    if (b->kind == 4) for (const Ball& w : air.all())
+      if (w.kind != 4 && air.tells(w, pos, now) && w.height(pos + push, now) < HARD && dot(push, w.n) < 0) push = without(push, w.n);
+    if (b->kind != 4 || trapped < 0.1) pos += push;  // squeezed: wait, then back to where there was room
     if (trapped > 0.5 && length(safe) > 0) pos = safe, safe = vel = carry = {};
   } else {
     trapped = 0;

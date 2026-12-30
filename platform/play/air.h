@@ -19,7 +19,10 @@ struct Ball {
 };
 struct Air {
   std::array<Ball, 96> balls; size_t next = 0, count = 0;
-  void add(const Ball& b) { balls[next] = b; next = (next + 1) % balls.size(); if (count < balls.size()) count++; }
+  void add(const Ball& b) {  // where nothing moves, in place of an older answer from almost the same spot. Else of the oldest
+    if (b.closing == 0 && length(b.speed) == 0) for (Ball& o : std::span(balls.data(), count)) if (Vec c = o.p - b.p; dot(c, c) < 0.01 * o.d * o.d && o.t <= b.t && o.closing == 0) { o = b; return; }
+    balls[next] = b; next = (next + 1) % balls.size(); if (count < balls.size()) count++;
+  }
   void clear() { next = count = 0; }
   std::span<const Ball> all() const { return {balls.data(), count}; }
 
@@ -48,6 +51,16 @@ struct Air {
       w.length = best * (1 - 1e-12);
     }
     return w;
+  }
+  bool tells(const Ball& b, Vec q, double now) const { return length(q - b.centre(now)) < 0.6 * std::fabs(b.d) + 0.02 + length(b.speed) * std::fabs(now - b.t); }  // is its surface flat enough from q
+  // The surface that leaves least room at q, among those seen from close by and just now.
+  const Ball* tightest(Vec q, double now) const {
+    const Ball* best = nullptr; double least = INFINITY;
+    for (const Ball& b : all()) {
+      if (std::fabs(now - b.t) > 0.15 || !tells(b, q, now)) continue;
+      if (double h = b.height(q, now); h < least) least = h, best = &b;
+    }
+    return best;
   }
   const Ball* nearest(Vec q, double now) const {  // the answer that says most about q
     const Ball* best = nullptr; double least = INFINITY;
