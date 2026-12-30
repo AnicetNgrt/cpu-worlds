@@ -4,7 +4,7 @@ import {screen} from './screen.js';
 import {webcodecs, media} from './video.js';
 
 const HEADER = 48;
-const MINE = new URL(import.meta.url).pathname.split('/').at(-2); // the release this program came with
+const MINE = new URL(import.meta.url).pathname.split('/').at(-3); // the release this program came with
 
 // Resolves once the first picture is on screen, rejects if there is none.
 export function start(keep, again) {

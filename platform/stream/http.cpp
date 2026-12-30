@@ -197,6 +197,9 @@ void Server::serve(int port) {
     if (fd < 0) continue;
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    timeval quiet{60, 0}; // a page says something at least every 20 seconds
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &quiet, sizeof quiet);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &quiet, sizeof quiet);
     std::thread([this, fd] { connection(*this, fd); }).detach();
   }
 }

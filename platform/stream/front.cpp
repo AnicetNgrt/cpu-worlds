@@ -153,6 +153,11 @@ class Player {
       }
       const uint32_t wake = atom(frame->wake).load();
       const uint64_t newest = atom(frame->newest).load(std::memory_order_acquire);
+      if (newest < last) { // the engine started again and counts from the beginning
+        last = newest;
+        std::lock_guard g(m);
+        made = shown = newest;
+      }
       if (newest == last) {
         futex_wait(frame->wake, wake, 100 * MS);
         continue;
@@ -354,6 +359,7 @@ public:
       std::lock_guard g(m);
       gone = true;
     }
+    socket->close();
     more.notify_all();
     a.join();
     b.join();
@@ -478,10 +484,10 @@ int main() {
   }).detach();
 
   Server server;
-  const std::string own = "/" + version + "/"; // files under the version's name never change
+  const std::string own = "/" + version + "/"; // /VERSION/ANYTHING/file never changes
   server.get = [&](std::string_view path) {
     const bool keep = path.starts_with(own);
-    auto f = files.find(keep ? path.substr(own.size() - 1) : path);
+    auto f = files.find(keep ? path.substr(path.rfind('/')) : path);
     if (f == files.end()) return Reply{404, "text/plain", "not here"};
     Reply r = f->second;
     r.keep = keep;
