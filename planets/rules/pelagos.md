@@ -64,7 +64,7 @@ Code: [`simulate/crust.cpp`](../simulate/crust.cpp). `make crust`, then `build/c
 | New sea floor | Crust 5.9 km thick today: melting starts at a given pressure, so it goes as 1/gravity | Klein and Langmuir 1987 |
 | Depth of the sea floor | 350 m · √(age in million years) below the ridge, levelling off after 70. Gravity cancels out | Parsons and Sclater 1977 |
 | Who dives | The side that floats lower over some 300 km. A slab that already hangs keeps its side | |
-| Volcanic arcs | Water leaves the slab at a given pressure, 84 km deep here, 145 km behind the trench. 0.9 km³ of rock per km² of slab, twice that at the hot start. Arcs stop at 40 km, dense roots drop off | Reymer and Schubert 1984; Jicha and Jagoutz 2015 find up to twice as much |
+| Volcanic arcs | Water leaves the slab at a given pressure, 84 km deep here, 145 km behind the trench. 1.8 km³ of rock per km² of slab, twice that at the hot start. Arcs stop at 40 km, dense roots drop off | Jicha and Jagoutz 2015; Reymer and Schubert 1984 had half as much |
 | Collisions | Crust too light to dive piles up, 65% on the upper side, until it is as thick as rock can carry, 53 km: a plain 4.2 km above normal land, 5 km × 9.81 / 11.7. Then the plain widens. What finds no room slides under the other plate and stays, and the two plates jam | England and McKenzie 1982; Molnar and Lyon-Caen 1988 |
 | Hot spots | Where hot rock rises from the deep, lava breaks through the plate above, 0.1 km³ a year | Hawaii |
 | Floating | Every column floats: crust 2,830, sediment 2,400, mantle 3,300, water 1,030 kg/m³ | Airy |
