@@ -802,6 +802,12 @@ inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F in
         F steep=smooth(.009f,.058f,front.tilt+.21f*compress);
         breaking=sat(steep+.146f*smooth(.212f,.637f,front.height));
         depleted=smooth(.0081f,.051f,front.previous);
+        if(any(fresh)){
+            // Lake water breaks where a crest falls away faster than a third of gravity: 'tilt' is that share. Waves too small to see widen the limit, so one patch of water breaks as much from near as from far.
+            const F blur=2.2f*sqrtF(basin.residual+.0009f);
+            const auto broken=[&](F fall){return ease(sat(.5f+.5f*(fall-.33f)/blur));};
+            breaking=sel(fresh,broken(front.tilt),breaking);depleted=sel(fresh,broken(front.previous),depleted);
+        }
         compress=compress*storm+front.tilt;
         delay=delay*storm;scatter=scatter*sq(storm);
         height=height*storm+front.height;
@@ -1704,6 +1710,7 @@ inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g
         sea.gradient=sel(inland,train_+rest_,sea.gradient);sea.trainSlope=sel(inland,train_,sea.trainSlope);
         sea.hidden=sel(inland,sea.hidden*cross_,sea.hidden);sea.hiddenPower=sel(inland,sea.hiddenPower*sq(cross_),sea.hiddenPower);
         sea.height=sel(inland,sea.height*long_,sea.height);sea.compression=sel(inland,sea.compression*long_,sea.compression);
+        const F whole_=lo(1.f,sq(long_));sea.breaking=sel(inland,sea.breaking*whole_,sea.breaking);sea.depleted=sel(inland,sea.depleted*whole_,sea.depleted);
         sea.variance=sel(inland,sea.variance*(.30f+.95f*gust),sea.variance);
     }
     V residual=sea.gradient-sea.trainSlope-wall.wakeGradient;
@@ -2168,7 +2175,7 @@ inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g
         if(any(close>0.f)){
             const V q=sea.parcel+sea.gradient*.12f,wind_=V(frame.wind?frame.wind->flow:Vec{.617f,-.13f,.64f}),run=norm(wind_-n*dot(n,wind_)+d*.0001f)*.25f;
             const F crest=sea.height/hi(.03f,.25f*sea.energy)+2.4f*(froth(frame,9,q,spread)+froth(frame,10,q,spread)),edge_=4.0f-1.5f*smooth(.5f,7.f,sea.energy);
-            const F caps=close*smooth(1.34f,6.34f,depth)*smooth(.3f,1.5f,sea.energy)*smooth(-.6f,1.1f,crest-edge_);
+            const F caps=close*sel(s.lake>0.f,smooth(.2f,1.2f,depth)*sat(sea.breaking+.6f*sea.depleted),smooth(1.34f,6.34f,depth)*smooth(.3f,1.5f,sea.energy)*smooth(-.6f,1.1f,crest-edge_));
             foam.coverage=foam.coverage*(1.f-close);
             if(any(caps>.0005f)){
                 const auto w=whitewater::foam([&](int k,V o){auto layer=frame.layers[k];layer.kind=0;layer.salt=int32_t(uint32_t(layer.salt)+0x3ad90c41u);return sample<false>(layer,q+o,-frame.layers[k-1].origin).h*2.7027f;},
