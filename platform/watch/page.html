@@ -82,12 +82,13 @@ function draw(d) {
       return `<tr><td>${safe(n)}<td>${f.failed ? `<span class="fail" title="${safe(f.failed)}">Failed</span>` : num(f.fps)}${spark(runs, id, 'fps', 64, 0, 24)}<td>${num(f.gap)}${spark(runs, id, 'gap', 30, .1, .25)}<td>${f.delay ?? '–'}<td>${f.lost ?? '–'}`; }).join('') + '</table></section>' : '') +
     `<section class="card"><h2>Machines <span class="soft">${time(d.vms)}</span></h2><table><tr><th><th>Running<th>$ per hour` + vms.map(r => `<tr><td>${safe(r.who)}<td>${r.count}<td>${r.dollars.toFixed(2)}`).join('') +
       `<tr><td><b>All</b><td><b>${vms.reduce((s, r) => s + r.count, 0)}</b><td><b>${vms.reduce((s, r) => s + r.dollars, 0).toFixed(2)}</b></table></section>` +
-    `<section class="card"><h2>Landings <span class="soft">${time(d.landings)}</span></h2>${d.landings?.rows.length ? '<table><tr><th><th>Result<th>Minutes until live' + d.landings.rows.map(r => `<tr><td>${clock(r.at)}<td>${{live: 'Live', back: 'Went back', failed: 'Failed', stopped: 'Replaced'}[r.result] ?? safe(r.result)}<td>${num(r.minutes)}`).join('') + '</table>' : '<span class="soft">None recorded</span>'}<h2 style="margin-top:24px">Benchmark</h2><a href="compiler-race">369 of 1,270</a></section>`;
+    `<section class="card"><h2>Landings <span class="soft">${time(d.landings)}</span></h2>${d.landings?.rows.length ? '<table><tr><th><th>Result<th>Minutes until live' + d.landings.rows.map(r => `<tr><td>${clock(r.at)}<td>${{live: 'Live', back: 'Went back', failed: 'Failed', stopped: 'Replaced'}[r.result] ?? safe(r.result)}<td>${num(r.minutes)}`).join('') + '</table>' : '<span class="soft">None recorded</span>'}<h2 style="margin-top:24px">Benchmark</h2><a href="compiler-race">${bench ? `${bench.done.toLocaleString('en')} of ${bench.runs.toLocaleString('en')} runs, ${Math.round(bench.rate * 60)} per hour` : 'Not known'}</a></section>`;
   if (last) { chart($('fps'), runs, d.routes, 'fps', 64, [24, 60]); chart($('gap'), runs, d.routes, 'gap', 30, [.25], .1); }
 }
-let data, fetched;
+let data, fetched, bench;
 const show = () => draw({...data, now: data.now + (Date.now() - fetched) / 1000});
 async function load() {
+  try { const r = await fetch('compiler-race/data.json'); bench = r.ok ? await r.json() : null; } catch { bench = null; }
   try { const r = await fetch('data.json'); if (r.ok) { data = await r.json(); fetched = Date.now(); } } catch {}
   if (data) show(); else $('alarm').textContent = '⚠ No numbers: the page cannot reach its data.';
 }
