@@ -51,6 +51,14 @@ inline Lot lot(const Bed& b,float from,float to,float u){
     float left=u*all;int i=0;while(i<parts-1&&left>many[i])left-=many[i++];
     out.width=.001f*std::exp2(low+(i+std::clamp(left/many[i],0.f,1.f))*step);return out;
 }
+// Share of the ground that lies under stones wider than 6 cm: nothing takes root there. dir: of length 1.
+inline float paved(const landsheet::Eye& eye,const double* dir){
+    if(!(eye.inside>.5))return 0.f;
+    const double x=dir[0]*1.e7,y=dir[1]*1.e7,z=dir[2]*1.e7;const float middle=value(x,y,z,landsheet::grain);if(middle<1.f)return 0.f;
+    const float mixed=1.f-value(x,y,z,landsheet::sorting),fine=.35f+3.2f*mixed,coarse=.35f+1.2f*mixed,at=5.9f-middle;
+    const float wider=at>0.f?coarse*std::erfc(at/(1.41421f*coarse)):fine+coarse-fine*std::erfc(-at/(1.41421f*fine));
+    return wider/(fine+coarse)*(1.f-std::exp(-value(x,y,z,landsheet::loose)/(.02f+.001f*std::exp2(middle))));
+}
 // River stones have travelled, so some come from other rocks: quartzite, basalt, sandstone.
 inline int rockOf(const Bed& b,float u){const float foreign=.5f*b.round;const int others[3]={10,2,6};return u<foreign?others[std::min(2,int(3.f*u/foreign))]:b.rock;}
 // Share of light sent back by the weathered skin of each rock of rocks.def, as in planets/materials/table.hpp.

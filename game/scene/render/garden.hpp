@@ -3488,7 +3488,7 @@ struct Garden {
         const uint32_t grain=uint32_t(int64_t(dir[0]*4.e9))*501125321u+uint32_t(int64_t(dir[1]*4.e9))*1136930381u+uint32_t(int64_t(dir[2]*4.e9));
         const float barren=!drift&&site.desert.q?std::max(site.desert.over,float(dunes::barren(dir[0],dir[1],dir[2]))*(1.f-landplants::inside(dir))):0.f,lot=1.f-dunes::chance(grain);
         const bool withered=lot>community::standing(barren,0.f);
-        if((withered&&layer<3)||landsheet::openSand(site.landSheet)>lot)return;
+        if((withered&&layer<3)||std::max(landsheet::openSand(site.landSheet),stones::paved(site.landSheet,dir))>lot)return;
         const float marsh=site.riverCover*smooth1((4.8f-site.riverMargin)*.259f);
         const float bank=community::bank(float(site.riverCover),float(site.riverMargin));
         float shaded=0.f;if(withered&&layer>=3)cover::herbs(dir,1.f,&shaded,true);      // trees on this ground, see underwood()
