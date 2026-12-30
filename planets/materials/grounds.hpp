@@ -8,7 +8,7 @@ inline bool ground(const char* name, Spot& s) {
   auto is = [&](const char* n) { return !strcmp(name, n); };
   auto set = [](auto& to, float v) { to = to * 0 + v; };
   auto loose = [&](int rock, float mm, float sorting, float roundness) { s.rock = I{} + rock; set(s.loose, 3); set(s.grain, std::log2(mm)); set(s.sorting, sorting); set(s.roundness, roundness); set(s.surface_age, 9); };
-  set(s.warmth, 285); set(s.rain, 600);
+  set(s.warmth, 285); set(s.rain, 600); set(s.wind_e, 7); set(s.wind_n, 3);
   if (is("river_pebbles")) loose(3, 40, 0.75f, 1);
   else if (is("gravel")) loose(8, 14, 0.5f, 0.35f);
   else if (is("scree")) { loose(1, 90, 0.45f, 0); set(s.surface_age, 12); }
