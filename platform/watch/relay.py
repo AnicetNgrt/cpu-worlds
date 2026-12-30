@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Runs on the VM that holds the dashboard's link. Every minute it sends the list of running VMs to the watch VM and gets the finished page back,
+"""Runs on the VM that holds the dashboard's link. Every minute it sends the running VMs and the last deployments to the watch VM and gets the finished page back,
 over ssh. Keeps it in memory only: this VM's disk is full. Listens on localhost, behind nginx."""
 import collections, json, os, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-WATCH = os.environ['WATCH_VM']
+WATCH, BUILDER = os.environ['WATCH_VM'], os.environ['BUILDER_VM']
 latest = {}
 
 def boat(*command, **more):
@@ -21,13 +21,18 @@ def machines():
         row = count[owner(vm)]; row[0] += 1; row[1] += vm['billingMultiplier'] * 3600 / 100_000  # Boat's meter: 100,000 units are one dollar
     return {'at': time.time(), 'rows': [{'who': who, 'count': n, 'dollars': round(d, 3)} for who, (n, d) in count.items()]}
 
+def deployments():
+    rows = [json.loads(l) for l in boat('ssh', BUILDER, 'tail -n 5 cpuw/deployments.jsonl').splitlines() if l.startswith('{"commit"')]
+    return {'at': time.time(), 'rows': [{k: r.get(k) for k in ('start', 'result', 'visible_seconds')} for r in reversed(rows)]}
+
 def refresh():
-    vms = None
+    known = {'vms': None, 'deployments': None}
     while True:
         started = time.time()
-        try: vms = machines()
-        except Exception as e: print('VM list:', type(e).__name__, flush=True)
-        try: latest.update(json.loads(boat('ssh', WATCH, 'python3 cpu-worlds/platform/watch/page.py', input=json.dumps(vms))))
+        for name, ask in (('vms', machines), ('deployments', deployments)):
+            try: known[name] = ask()
+            except Exception as e: print(name, type(e).__name__, flush=True)
+        try: latest.update(json.loads(boat('ssh', WATCH, 'python3 cpu-worlds/platform/watch/page.py', input=json.dumps(known))))
         except Exception as e: print('Watch VM:', type(e).__name__, flush=True)
         time.sleep(max(5, 60 - (time.time() - started)))
 

@@ -1,12 +1,5 @@
 #!/bin/sh
 # One run of the test flights on the live link. Lines are only added to flights.jsonl. Screenshots go to one folder per run.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd); data=$HOME/watch-data
-. "$HOME/watch-private/env"; export GAME_URL
-mkdir -p "$data"
-python3 - "$here" "$data/pictures/$(date -u +%Y%m%dT%H%M%SZ)" <<'P' | node "$here/../../tools/fly.mjs" >> "$data/flights.jsonl"
-import json, os, sys
-here, out = sys.argv[1:]
-names = {p['id']: p['name'] for p in json.load(open(here + '/../../content/places.json'))}
-print(json.dumps({'url': os.environ['GAME_URL'], 'out': out, 'flights': [{'id': i, 'name': names[i]} for i in json.load(open(here + '/flights.json'))]}))
-P
+data=$HOME/watch-data; mkdir -p "$data"
+printf '{"url": "%s", "out": "%s"}' "$GAME_URL" "$data/pictures/$(date -u +%Y%m%dT%H%M%SZ)" | node "$(dirname "$0")/../../tools/fly.mjs" >> "$data/flights.jsonl"

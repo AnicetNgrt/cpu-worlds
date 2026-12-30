@@ -8,5 +8,6 @@ Type=oneshot
 User=user
 WorkingDirectory=/home/user/cpu-worlds
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/home/user/watch-private/env
 ExecStart=/home/user/cpu-worlds/platform/watch/hourly
 TimeoutStartSec=840

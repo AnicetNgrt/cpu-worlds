@@ -15,12 +15,13 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{f
 </style>
 <div id="alarm" role="alert"></div><main class="grid" id="main"></main><div id="tip" hidden></div>
 <script>
-const $ = id => document.getElementById(id), PARTS = [['arrive', 'Arrive'], ['walk', 'Walk'], ['zoom', 'Zoom'], ['rest', 'Rest']];
+const $ = id => document.getElementById(id), PARTS = [['route', 'Flight'], ['arrive', 'Arrive'], ['walk', 'Walk'], ['zoom', 'Zoom'], ['rest', 'Rest']];
 const LATE = 80 * 60; // a run starts every hour and takes 7 minutes
 const parts = f => PARTS.map(([p]) => f?.[p]).filter(p => p && p.fps !== null);
 const middle = a => { a = a.filter(Number.isFinite).sort((x, y) => x - y); return a.length ? (a[(a.length - 1) >> 1] + a[a.length >> 1]) / 2 : null; };
 const mean = f => { const p = parts(f); return p.length ? p.reduce((s, x) => s + x.fps * x.seconds, 0) / p.reduce((s, x) => s + x.seconds, 0) : null; };
 const gap = f => { const p = parts(f); return p.length ? Math.max(...p.map(x => x.longest_gap_ms)) / 1000 : null; };
+const lost = f => { const p = parts(f).filter(x => Number.isFinite(x.pictures_made)); return p.length ? p.reduce((s, x) => s + x.pictures_made - x.pictures_shown, 0) : null; };
 const cost = f => middle(parts(f).map(x => x.cpu_s_typical ?? NaN));
 const num = v => v === null ? '–' : v < 1 && v > 0 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString('en');
 const sec = v => v === null ? '–' : (v < 1 ? v.toFixed(2) : v.toFixed(1)) + ' s';
@@ -47,7 +48,7 @@ function chart(box, runs, flights, value, show, top, goals, log) {
     const px = e.clientX - svg.getBoundingClientRect().left, i = times.reduce((b, t, k) => Math.abs(x(t) - px) < Math.abs(x(times[b]) - px) ? k : b, 0), at = x(times[i]);
     for (const [k, v] of Object.entries({x1: at, x2: at, y1: T, y2: H - B, visibility: 'visible'})) cross.setAttribute(k, v);
     const more = Math.max(0, ...Object.values(runs[i].flights).flatMap(f => parts(f)).map(p => (p.players ?? 1) - 1));
-    $('tip').innerHTML = `<b>${clock(times[i])}</b>${more ? ` · ${more} other player${more > 1 ? 's' : ''}` : ''}<table><tr><td><b>Middle</b><td><b>${show(mid[i])}</b>` + flights.map(([, n], k) => `<tr><td>${safe(n)}<td>${show(lines[k][i])}`).join('') + '</table>';
+    $('tip').innerHTML = `<b>${clock(times[i])}</b>${more ? ` · ${more} other player${more > 1 ? 's' : ''}` : ''}<table><tr><td><b>Middle</b><td><b>${show(mid[i])}</b>` + flights.map(([id, n], k) => runs[i].flights[id] ? `<tr><td>${safe(n)}<td>${show(lines[k][i])}` : '').join('') + '</table>';
     $('tip').hidden = false;
     const t = $('tip').getBoundingClientRect();
     $('tip').style.left = Math.max(8, Math.min(innerWidth - t.width - 8, e.clientX + 14)) + 'px'; $('tip').style.top = Math.max(8, Math.min(innerHeight - t.height - 8, e.clientY + 14)) + 'px';
@@ -64,8 +65,9 @@ function draw(d) {
   if (flown > LATE) alarms.push(last ? `⚠ The test flights stopped ${ago(flown)} ago. The speeds below are old.` : '⚠ No test flight yet.');
   $('alarm').innerHTML = alarms.join('<br>'); document.body.classList.toggle('old', flown > LATE);
   const state = checked > 300 ? ['--soft', 'Unknown'] : !d.up.up ? ['--bad', 'Down'] : !picture ? ['--bad', 'No picture'] : ['--good', 'Up'];
-  const all = last ? d.flights.map(([id]) => last.flights[id]) : [], cpu = middle(all.map(f => cost(f) ?? NaN));
+  const flights = Object.entries(d.names), shown = flights.filter(([id]) => last?.flights[id]), all = shown.map(([id]) => last.flights[id]), cpu = middle(all.map(f => cost(f) ?? NaN));
   const vms = d.vms?.rows.sort((a, b) => b.dollars - a.dollars) ?? [], sum = k => vms.reduce((s, r) => s + r[k], 0), old = d.vms && now / 1000 - d.vms.at > 300;
+  const flew = PARTS.filter(([p]) => all.some(f => f[p])), counted = all.some(f => lost(f) !== null);
   const measured = runs.some(r => Object.values(r.flights).some(f => cost(f) !== null));
   const tile = (name, value, small, cls = '') => `<section class="card tile ${cls}"><span class="soft">${name}</span><b>${value}</b><span class="soft">${small}</span></section>`;
   $('main').innerHTML =
@@ -75,12 +77,12 @@ function draw(d) {
     tile('Machines', d.vms ? sum('count').toLocaleString('en') : '–', d.vms ? `$${sum('dollars').toFixed(2)} per hour${old ? ', ' + clock(d.vms.at * 1000) : ''}` : 'unknown') +
     (last ? `<section class="card ages"><h2>Pictures per second</h2><div id="fps" data-name="Pictures per second"></div></section><section class="card ages"><h2>Longest gap, seconds</h2><div id="gap" data-name="Longest gap"></div></section>` : '') +
     (measured ? '<section class="card wide ages"><h2>CPU-seconds per picture</h2><div id="cpu" data-name="CPU-seconds per picture"></div></section>' : '') +
-    (last ? `<section class="card wide ages"><h2>${clock(last.at)}</h2><table><tr><th><th>${PARTS.map(p => p[1]).join('<th>')}<th>Gap, s` + d.flights.map(([id, n]) => { const f = last.flights[id];
-      return `<tr><td>${safe(n)}` + PARTS.map(([p]) => `<td>${num(f?.[p]?.fps ?? null)}`).join('') + `<td>${num(gap(f))}`; }).join('') + '</table></section>' : '') +
+    (last ? `<section class="card wide ages"><h2>${clock(last.at)}</h2><table><tr><th><th>${flew.map(p => p[1]).join('<th>')}<th>Gap, s${counted ? '<th>Lost' : ''}` + shown.map(([id, n]) => { const f = last.flights[id];
+      return `<tr><td>${safe(n)}` + flew.map(([p]) => `<td>${num(f[p]?.fps ?? null)}`).join('') + `<td>${num(gap(f))}${counted ? '<td>' + (lost(f) ?? '–') : ''}`; }).join('') + '</table></section>' : '') +
     `<section class="card"><h2>Machines</h2><table><tr><th><th>Running<th>$ per hour` + vms.map(r => `<tr><td>${safe(r.who)}<td>${r.count}<td>${r.dollars.toFixed(2)}`).join('') + '</table></section>' +
-    '<section class="card"><h2>Deployments</h2><span class="soft">None recorded yet</span><h2 style="margin-top:24px">Benchmark</h2><a href="compiler-race">369 of 1,270</a></section>';
-  if (last) { chart($('fps'), runs, d.flights, mean, num, 64, [24, 60]); chart($('gap'), runs, d.flights, gap, sec, 30, [.25], true); }
-  if (measured) chart($('cpu'), runs, d.flights, cost, num, 16, [2]);
+    `<section class="card"><h2>Deployments${all.some(f => f.route) ? '' : ', private preview'}</h2>${d.deployments ? '<table><tr><th><th>Result<th>Seconds' + d.deployments.rows.map(r => `<tr><td>${clock(r.start)}<td>${{live: 'Live', back: 'Went back', failed: 'Failed', stopped: 'Replaced'}[r.result] ?? safe(r.result)}<td>${r.visible_seconds ? Math.round(r.visible_seconds) : '–'}`).join('') + '</table>' : '<span class="soft">Unknown</span>'}<h2 style="margin-top:24px">Benchmark</h2><a href="compiler-race">369 of 1,270</a></section>`;
+  if (last) { chart($('fps'), runs, flights, mean, num, 64, [24, 60]); chart($('gap'), runs, flights, gap, sec, 30, [.25], true); }
+  if (measured) chart($('cpu'), runs, flights, cost, num, 16, [2]);
 }
 let data, fetched;
 async function load() {

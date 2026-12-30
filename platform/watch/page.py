@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds everything the dashboard shows from the records on this VM. stdin: running VMs, from relay.py. stdout: one JSON object."""
+"""Builds everything the dashboard shows from the records on this VM. stdin: running VMs and last deployments, from relay.py. stdout: one JSON object."""
 import json, os, sys, time
 
 HERE, DATA = os.path.dirname(os.path.abspath(__file__)), os.path.expanduser('~/watch-data/')
@@ -23,10 +23,10 @@ def read(name):
 
 runs, oldest = {}, time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - DAYS * 86400))
 for r in lines('flights.jsonl', 40 << 20):
-    if r['run'] < oldest: continue
+    if r['run'] < oldest or r['link'] != 'live': continue
     run = runs.setdefault(r['run'], {'at': r['run'], 'flights': {}})
     run['last'] = r['at']
-    run['flights'].setdefault(r['flight'], {})[r['part']] = {k: r.get(k) for k in ('seconds', 'fps', 'longest_gap_ms', 'cpu_s_typical', 'cpu_s_worst', 'players', 'vms', 'commit', 'error')}
+    run['flights'].setdefault(r['flight'], {})[r['part']] = {k: r.get(k) for k in ('seconds', 'fps', 'longest_gap_ms', 'cpu_s_typical', 'players', 'pictures_made', 'pictures_shown')}
 
 checks = lines('up.jsonl', 4 << 20)
 since = None
@@ -35,8 +35,10 @@ for c in reversed(checks):
     since = c['at']
 
 names = {p['id']: p['name'] for p in json.loads(read('../../content/places.json'))}
+for f in sorted(os.listdir(os.path.join(HERE, '../play/flights'))):
+    f = json.loads(read('../play/flights/' + f)); names[f['id']] = f['name']
 json.dump({
     'page': read('page.html'), 'race': read('compiler-race.html'),
     'data': {'built': time.time(), 'up': checks and {**checks[-1], 'since': since} or None, 'runs': list(runs.values()),
-             'flights': [[i, names[i]] for i in json.loads(read('flights.json'))], 'vms': json.load(sys.stdin)},
+             'names': {f: names.get(f, f) for r in runs.values() for f in r['flights']}, **json.load(sys.stdin)},
 }, sys.stdout)
