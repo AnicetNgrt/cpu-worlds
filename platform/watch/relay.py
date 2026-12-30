@@ -38,12 +38,19 @@ def renderer():  # the watch VM knows which VM to ask, and what
 READ = "for p in $(pgrep -x worker); do echo $p $(readlink /proc/$p/exe) $(awk '{print $22, $14 + $15}' /proc/$p/stat); done"
 STATE = "cat /home/user/peri/.renderer*/current.json && echo && curl -s -m 5 localhost:8080/health"
 
+def read(vm, tries=3):
+    try: return boat('ssh', vm, READ)
+    except subprocess.SubprocessError:
+        if tries == 1: raise
+    time.sleep(2)
+    return read(vm, tries - 1)
+
 def clocks():
     """Finished pictures, the time, and the CPU-seconds of every worker process in use. Any VM that does not answer makes it fail."""
     vms = [v['id'] for v in json.loads(boat('list', '--json'))['sandboxes'] if v['name'].startswith(('perihelion-sweep', 'perihelion-release-bank'))]
     gateway = boat('ssh', WATCH, "sed -n 's/^RENDERER_VM=//p' watch-private/env").strip()
     with ThreadPoolExecutor(24) as pool:
-        answers = pool.map(lambda vm: boat('ssh', vm, READ), vms)
+        answers = list(pool.map(read, vms))
         state, health = (json.loads(l) for l in boat('ssh', gateway, STATE).splitlines() if l.startswith('{'))
         at, rows = time.time(), [(vm, *l.split()) for vm, text in zip(vms, answers) for l in text.splitlines()]
     image = '/images/' + state['to']['image']
