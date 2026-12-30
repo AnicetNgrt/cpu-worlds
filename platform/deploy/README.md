@@ -40,7 +40,7 @@ Players get the new page when they next load it. Flights go on: their connection
 - `trial SLOT N link`: only N players move over. `players SLOT link` shows how it goes for each of them. `trial SLOT 0 link` sends them back, and only them.
 - `turn SLOT link`: everybody moves over. The old gateway writes down where everyone is and lets go, and the new one reads that when their pages knock, a moment later. `turn` to the other slot is the way back.
 - `guard`, all the time: every minute the share of its processor time that each machine loses to its host, and its memory, in `~/cpuw/machines.jsonl`. `machines-now.json` holds the newest state and the alarms (more than 10% lost). A worker with less than 3 GB left starts again, one at a time. A gateway that lost 45% gave six players 0.3 pictures per second, on a quiet VM 9.
-- `spare ADDRESS`: a quiet VM gets all that the gateway's VM has: keys, feeds, data and every version. `swap`: it takes the place and the address of the gateway's VM, with the places of the players, so no worker loads again. The VM that was replaced does not become the next spare.
+- `spare ADDRESS`: a quiet VM gets all that the gateway's VM has: keys, feeds, data and every version. `swap`: it takes the place and the address of the gateway's VM, with the places of the players, so no worker loads again. The players see no new picture for about 40 s and keep their places. The old VM must still answer. The VM that was replaced does not become the next spare.
 - `status link`: which version draws for the players, since when and why.
 
 ## Records

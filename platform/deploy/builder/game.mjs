@@ -164,6 +164,7 @@ async function spare(address) {
 async function swap() {
   const there = book.spare, begun = Date.now(), all = ['cpuw-air', 'cpuw-world', 'cpuw-orbits', ...SLOTS.map(s => 'cpuw-gateway' + s)].join(' ');
   if (!there) throw Error('No spare stands ready');
+  for (const name of Object.keys(LINKS)) if (/^some /m.test(await LINKS[name].read())) throw Error('Players on trial would fall to the old game and lose their places. End the trial first');
   const [is, was, active] = await Promise.all([on(front, 'cat cpuw/net.json'), on(there, 'cat cpuw/net.json'), on(front, `for u in ${all}; do systemctl is-active -q $u && echo $u; done; true`)]), running = active.split('\n');
   await run(120, 'ssh', ...SSH, 'user@' + there, `cat $(find -L ${THERE}/slot* ${DATA_THERE} -type f) > /dev/null; true`); // from memory a gateway starts in 20 s, from the disk in 40
   // The old game does not know where our players are. So for this time no link names it as the second choice, and the pages try again until our gateway is back
