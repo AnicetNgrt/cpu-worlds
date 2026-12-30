@@ -331,6 +331,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     lock = threading.Lock()
     db = None
+    last = since = 0  # when a VM was last heard, and since when there was no pause of all of them: that is a fault of the queue or its link, and no VM is lost by it
 
     def log_message(self, *a):
         pass
@@ -409,6 +410,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
 
     def hear(self, db, say, video, size, now):
         vm = say['vm']
+        if now - Queue.last > SILENT / 2:
+            Queue.since = now
+        Queue.last = now
         if 'host' in say:
             say['host'] = ':'.join(say['host'].split(':')[:4])  # the same for all VMs of one machine, see benchmark/run
         new = not db.execute('select 1 from vm where name=?', (vm,)).fetchone()
@@ -428,14 +432,13 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if say.get('leaving'):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
-        for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and vm.heard < ?', (now - SILENT,)).fetchall():
+        for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and vm.heard < ? and ? > ?', (now - SILENT, now - SILENT, Queue.since)).fetchall():
             db.execute("update handed set ended=?, how='lost' where job=? and flight=? and language=? and n=?", (now, *tuple(r)[:4]))
             if db.execute("select 1 from run where flight=? and language=? and n=? and vm=? and state='running'", tuple(r)[1:]).fetchone():
                 again(db, tuple(r)[1:4], 'its VM went silent')
             alone(db, r['job'])
-        if say.get('code') != json.load(open(f'{HOME}/tools.json'))['worker']:  # its worker.py is not the one of now: a new VM takes its place
-            db.execute('update vm set left=? where name=?', (now, vm))
-            return {'go': False}
+        if say.get('code') != (code := json.load(open(f'{HOME}/tools.json'))['worker']):  # it fetches the worker.py of now and starts again with it
+            return {'renew': code}
         if new and self.poor(db, say, now):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
             return {'go': False}

@@ -11,15 +11,15 @@ COOKIE = os.environ['CPUW_COOKIE']
 KEEP = os.path.expanduser('~/kept')
 DATA = os.path.expanduser('~/bench-data')  # from the VM image: data/ is the game's maps, world/ the recorded world, cache/ what the game derives from them
 MOST = 3  # players that fit in the memory at once
-PATIENCE = 300  # seconds without the queue until this VM gives up
+PATIENCE = 600  # seconds without a sensible answer of the queue until this VM gives up
 VM = socket.gethostname()
 CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
 near = threading.local()  # one open connection per thread
 gone = False  # the queue did not answer for PATIENCE seconds
 
 
-def ask(path, body=None):
-    """GET or POST, tried again for PATIENCE seconds. None if the queue is gone."""
+def ask(path, body=None, sense=lambda data: data):
+    """GET or POST, tried again for PATIENCE seconds, also when `sense` fails on the answer or gives None. None if the queue is gone."""
     global gone
     until, pause = time.time() + PATIENCE, 0.2
     while not gone:
@@ -29,10 +29,10 @@ def ask(path, body=None):
             near.line.request('POST' if body is not None else 'GET', path, body, {'Cookie': COOKIE, 'User-Agent': 'cpuw'})
             answer = near.line.getresponse()
             data = answer.read()
-            if answer.status == 200:
-                return data
-            raise OSError(answer.status)
-        except (OSError, http.client.HTTPException):
+            if answer.status == 200 and (made := sense(data)) is not None:
+                return made
+            raise OSError(f'{path}: {answer.status} {data[:80]}')
+        except (OSError, ValueError, http.client.HTTPException):
             near.line = None
             gone = time.time() > until
             time.sleep(pause)
@@ -40,8 +40,10 @@ def ask(path, body=None):
 
 
 def say(path, video=b'', **what):
-    data = ask(path, json.dumps({'vm': VM, **what}).encode() + b'\n' + video)
-    return json.loads(data) if data else {'go': False}
+    def sense(data):  # something between here and the queue may answer in its place
+        said = json.loads(data)
+        return said if isinstance(said, dict) and (path == '/result' or said.keys() & {'go', 'wait', 'runs', 'renew'}) else None
+    return ask(path, json.dumps({'vm': VM, **what}).encode() + b'\n' + video, sense) or {'go': False}
 
 
 def keep(kind, sha, unpack=False):
@@ -299,6 +301,15 @@ while True:
     job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=f'{cpu} x{os.cpu_count()}', **born)
     if job.get('wait'):
         time.sleep(job['wait'])
+    elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
+        code = ask('/worker', sense=lambda data: data if hashlib.sha256(data).hexdigest() == job['renew'] else None)
+        if code is None:
+            break
+        for player in list(Player.all.values()):
+            player.stop()
+        with open(f'{KEEP}/worker.py', 'wb') as f:
+            f.write(code)
+        os.execv(sys.executable, [sys.executable, f.name])
     elif not job.get('runs') or not do(job):
         break
 say('/next', leaving=True)
