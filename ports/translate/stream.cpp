@@ -621,7 +621,7 @@ bool Procedure::intrinsic(IntrinsicInst& I) {
     }
     case Intrinsic::masked_store: {
         if (name(args[0]->getType()).empty()) return false;
-        emit("mstore", -1, {one(args[1]), one(args[2]), one(args[0])}, al(constantly(2))); return true;
+        emit("mstore", -1, {one(args[1]), one(args[3]), one(args[0])}, al(constantly(2))); return true;
     }
     case Intrinsic::masked_gather: {
         if (name(I.getType()).empty()) return false;
