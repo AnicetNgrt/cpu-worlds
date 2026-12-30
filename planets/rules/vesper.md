@@ -1,0 +1,112 @@
+# Vesper
+
+A planet of lava. Numbers marked "chosen" are ours. Everything else follows from them. The code reads the same numbers from [`lava.hpp`](../simulate/lava.hpp).
+
+## The planet
+
+| | Value | Why |
+| --- | --- | --- |
+| Radius | 14,000 km | chosen, from the previous game |
+| Mean density | 4,600 kg/m³ | chosen: rock without an iron core, and about a quarter of its mass is water dissolved in deep magma. Pure rock of this size would be near 7,400 (Zeng 2016, 2017) |
+| Gravity | 18.0 m/s² | 4/3 · π · G · density · radius, 1.8 times Earth |
+| Mass | 5.3 × 10²⁵ kg | 8.9 Earths |
+| Day, tilt | 17 hours, 38° | chosen: the great impact left it spinning fast and leaning |
+| Sunlight | 900 W/m², 35% reflected by sulphur haze | chosen. Without air it would be 225 K |
+| Air | 2.5 × 10⁵ Pa: carbon dioxide, nitrogen, steam, 3% sulphur dioxide | chosen. Warms the ground by 95 K |
+| Mean warmth at the plains | 320 K, colder by up to 21 K for each km of height | dry limit = gravity / heat capacity. Summits above 2.5 km can hold frost where the ground is not warm |
+| Height over which air thins by e | 3.7 km | R · T / (molar mass · gravity) |
+| Moons | two, 300 km and 90 km wide | chosen: left over from the impact. Too small to heat the planet by tides |
+
+## Why it is so hot
+
+Vesper formed with the other planets 4 thousand million years ago. 1.2 thousand million years ago (chosen) another planet hit it. The impact released enough energy to melt all of it, and the crust that formed since keeps the heat in. Heat leaving today, 0.60 W/m² (Earth 0.09, Io about 2.5):
+
+| Source | W/m² | Check over 1.2 thousand million years |
+| --- | --- | --- |
+| Cooling | 0.35 | the inside cools by 510 K |
+| Freezing of deep magma | 0.12 | half the mass freezes |
+| Radioactive decay | 0.13 | 6 × 10⁻¹² W/kg, close to Earth's rock |
+
+## How the heat gets out
+
+Like Io, through pipes of magma and not through moving plates (O'Reilly and Davies 1981; Moore and Webb 2013). 80% leaves as lava (chosen).
+
+- **Eruption rate** = heat / (density × (heat capacity × cooling + heat of freezing)) = **3.0 mm of lava per year** over the whole planet: 7,300 km³ a year, 230,000 m³/s. Earth makes about 25 km³ a year.
+- **Crust:** each year's lava pushes the older lava down. Temperature below grows as exp(depth / 8.5 km), so the crust stays cold to a great depth and is **11 km** thick. The upper 7.5 km are stiff.
+- Crust melts again from below after 3.8 million years. No ground is older, except blocks that float. Buried minerals carry water and sulphur back down, so no ocean gathers.
+- There are no plates, so no long mountain chains. Relief comes from volcanoes, from sinking under their weight, and from blocks pushed up where sinking crust is squeezed (as on Io, Schenk and Bulmer 1998).
+
+## Volcanoes
+
+| Rule | Formula | On Vesper | Source |
+| --- | --- | --- | --- |
+| Greatest height | (rock − melt density) / melt density × depth of the source | 6.5 km for melt from 35 km | Eaton and Murata 1960 |
+| Sinking | an elastic plate on soft rock, bending length (4D / (density × gravity))^¼ | bending length 20 km. Shields wider than about 100 km sink until 12% of their pile stands out. A moat forms around them and fills with lava | Turcotte and Schubert |
+| Slope of a shield | equals the pressure lost along a dyke per metre: 12 · viscosity · speed / (width² · density · gravity). When the top is steeper than this, lava comes out on the flank | 0.05, or 3°, for dykes 0.7 m wide in cold rock. A third of that where older dykes keep the rock warm | Lister and Kerr 1991 |
+| Where the next vent opens | where height + loss along the way + squeeze by older dykes is smallest. A dyke squeezes the rock beside it and pulls at the rock ahead, and it warms its way, so old ways are used again | rift zones, two or three on each volcano | crack stress: Westergaard 1939. Fiske and Jackson 1972 |
+| Size of an eruption | how much the magma store swells for each metre of pressure × (squeeze + strength) | 1.4 to 18 km³ (Laki 1783: 15). A store gives 0.02 km³ for each metre of magma pressure (chosen: large stores, because so much melt arrives) | Wadge 1981 |
+| Flow from the vent | falls as exp(−time / 10 days). A fissure closes to one vent within a day or two | 1,000 to 20,000 m³/s at the start | Wadge 1981; Bruce and Huppert 1990 |
+| Caldera | when low vents drain the store, its roof drops as a piston. Width is that of the hot, much intruded roof: depth × 1 to 2 | 3 to 8 km wide, filled again by later lava. Walls crumble to 45° | Geshi 2014 |
+| Cones | fountains throw spatter as far as speed² / gravity, and it rests at 33° | half as wide as on Earth. 0.2% of the lava (chosen) | Wilson and Head 1981 |
+| Distance between volcanoes | each store gathers melt from about 45 km around it, so no other opens near it | 60 to 100 km | ten Brink 1991 |
+
+## Lava
+
+Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
+
+| Rule | Formula | On Vesper | Source |
+| --- | --- | --- | --- |
+| Movement | sheet of a fluid with strength (Bingham): flux = density · g · slope · depth³ / (3 · viscosity) · (1 − 1.5y + 0.5y³), y = strength / (density · g · depth · slope) | | Dragoni 1986; MAGFLOW, Vicari 2007 |
+| Thickness at rest | strength / (density × gravity × slope) | at 5,000 Pa: 20 m on 0.3°, 6 m on 1°, 2 m on 3°, 1 m on 6°. All 1.8 times thinner than on Earth | Hulme 1974 |
+| Banks (levees) | width = strength / (2 · density · g · slope²) | 170 m on 1°, 19 m on 3°, 5 m on 6° | Hulme 1974 |
+| Strength | grows by e for every 22 K of cooling, plus the strength of the crust × its share of the depth | 10 Pa at the vent, 10⁴ Pa at the front | Dragoni 1989; Griffiths 2000 |
+| Crust | thickness = 1.3 mm × √seconds: 8 cm after an hour, 0.4 m after a day, 2.1 m after a month | the crust carries the cooling: a covered flow travels far | Hon 1994 |
+| Rope or rubble | slow flow with whole skin stays smooth (pahoehoe). Fast or cool, stiff flow tears its skin into rubble (aa). The border is a line of strength against shear | both on one flow | Peterson and Tilling 1980 |
+| Cracks | cooling pulls rock apart. Column width grows as the square of the skin's cooling time | 0.3 to 2 m in flows of 2 to 20 m | Goehring 2009 |
+| Glow | temperature on top = warmth of heat led through the crust and radiated away: heat · ΔT / crust = 5.67 × 10⁻⁸ × T⁴ | dark after minutes. Only cracks, vents and falls stay red | |
+
+## Sulphur, ash and wear
+
+- Gas leaves magma at the vent. Sulphur settles where the ground is cooler than 388 K, its melting point, so it makes rings around hot vents, not on them. Where buried sulphur melts it flows and leaves yellow to brown sheets.
+- Heavy air (2.5 bar) holds fountains low and lets ash fall close: settling speed × rise height / wind speed gives the distance. Ash lies downwind only.
+- Sulphuric rain falls on slopes that make air rise, eats glass first and leaves white silica and salts. Lava dries it off for years. Mean time between two flows at one place is thickness / rate = about 1,000 years, so active land is black and sharp, and only quiet land has valleys.
+- Heavy gas (carbon dioxide and sulphur dioxide) gathers in closed hollows on calm nights: the gas plains.
+
+## What makes each of the 24 distances
+
+| Distance | What you see | Why |
+| --- | --- | --- |
+| 30 cm | bubbles, glass skin, crystals, threads of glass | gas leaving, time to cool |
+| 67 cm | ropes on smooth lava, spines on rubble | skin folded by the flow below; torn skin |
+| 1.5 m | cracks between columns, ash in hollows | shrinking; settling and wind |
+| 3.3 m | toes and small lobes | skin holds until pressure breaks it |
+| 7.4 m | plates, pressure ridges, squeeze-ups | crust of days pushed by the flow |
+| 16 m | edge of a flow as a step; skylights | strength / (density · g · slope); roof falls |
+| 37 m | banks on both sides of a channel | edges stop first |
+| 82 m | swollen sheets with sunken pits | crust lifted by lava under it |
+| 180 m | channels, tubes with a low ridge above | flow gathers where it is hottest |
+| 405 m | cones, lines of vents | fountains along a dyke |
+| 900 m | fronts and arms of one flow | front cools, lava breaks out behind it |
+| 2 km | several flows of different age and darkness | each fills the low ground the last one left |
+| 4.5 km | pit craters, caldera walls with cut layers | roof of the magma store fell |
+| 10 km | caldera floor, lava lake, sulphur ring | store drained and refilled; gas |
+| 22 km | fans of flows from one rift zone | dykes line up |
+| 50 km | whole flank, ash field on one side | slope = pressure loss in dykes; wind |
+| 110 km | a shield with its rift zones and moat | sinking under its weight |
+| 245 km | neighbouring shields that dam each other's flows | rising magma is shared between them |
+| 550 km | plains of long flows between shields; gas plains | thin lava runs far on flat ground |
+| 1,200 km | provinces: active black, quiet grey and white | hot currents below move and die |
+| 2,700 km | raised blocks and basins | squeezed crust |
+| 6,000 km | belts of volcanoes, frost on high cold ground | currents in the mantle; sunlight and height |
+| 13,500 km | dark plains, yellow haze, glowing points at night | everything above |
+| 30,000 km | disc with bright cloud and dark land | everything above |
+
+## How it is checked
+
+Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). Numbers compared: slope at each height, roughness against distance, thickness of flows against slope, length against width, number of vents against direction. For the large scale: Io and Venus.
+
+## What is simulated now
+
+[`lava.cpp`](../simulate/lava.cpp) grows several volcanoes together on 160 km of ground that starts flat within half a metre: first in cells of 1 km, then each finer layer of lava in cells half as wide. Run it with `make vesper`, then `build/vesper <folder> 160000 1000 6000 1000 300`.
+
+Still missing: the whole planet, ash, sulphur, frost, rain, gas plains, and the step from 125 m to 24 cm.
