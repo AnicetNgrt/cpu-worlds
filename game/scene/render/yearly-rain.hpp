@@ -47,6 +47,8 @@ inline const Map& map(){static const Map m;return m;}
 // Rain against thirst: under a twentieth is hyper-arid (UNEP 1997). That plants close the ground from two fifths is chosen.
 // Rain runs through deep sand: it keeps 70 mm of water for roots where loam keeps 170 (FAO), so plants live there as if less had fallen.
 inline double dryness(double rain,double evaporation,double sandy){const double t=std::min(1.,std::max(0.,(.40-rain*(1.-.6*sandy)/std::max(1.,evaporation))/.35));return t*t*(3.-2.*t);}
+// What the land lets run off, mm in a year: the rain that neither ground nor plants give back to the air (Budyko 1974).
+inline double runoff(double rain,double evaporation){const double d=std::max(1.,evaporation)/std::max(1.,rain);return rain*(1.-std::sqrt(d*std::tanh(1./d)*(1.-std::exp(-d))));}
 
 // Nine cells weighed by a quadratic spline: no lines or squares of the grid can be seen.
 inline Year<double> yearly(double x,double y,double z){

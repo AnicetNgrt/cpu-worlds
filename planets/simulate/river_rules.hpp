@@ -39,9 +39,10 @@ inline double drop_share(double area, double flow, double runoff) { return std::
 // Steepest slope a hillside keeps. Solid rock stands steeper than its own rubble; under loose cover the rubble decides.
 // run: metres over which the slope is measured. A mountain side of kilometres is cracked and wet inside and gives way at 20 degrees.
 inline constexpr double MASSIF = 0.36;       // tangent of 20 degrees
+inline constexpr double HILLSIDE = 900;      // m, a cell on a hillside of this length is no steeper on average, however small the cell
 inline double rest_slope(double hardness, double loose, double run = 0) {
   double rock = REST + 0.7 * hardness, near = REST + (rock - REST) * std::exp(-loose / 2);
-  return MASSIF + (near - MASSIF) * std::exp(-run / 2000);
+  return MASSIF + (near - MASSIF) * std::exp(-(run > 0 ? std::max(run, HILLSIDE) : 0) / 2000);
 }
 // Highest upright cliff of cracked rock, m. strength: MPa of an unbroken piece (rocks.def); cracks leave about 5% of it.
 inline double cliff_height(double strength, double density, double gravity) { return 4 * (0.05 * strength * 1e6 / 4) / (density * gravity); }
@@ -74,6 +75,10 @@ inline double evaporation(double warmth, double sunlight) {
 // The sea takes the load. It spreads from the river mouths as a cloud and settles where waves do not lift it again: on the
 // shelf below its profile, and more slowly in deep water, where it runs far.
 inline constexpr double DELTA = 0.4;         // share of the load, its sand, that stays at the mouth when the river is stronger than the waves
+inline constexpr double STORM_REACH = 3e7;   // m2, land that one storm wets. Hills in dry land are cut by such floods, which sink into the river beds further down
+inline constexpr double SEA_STANDS = 8000;   // years since the sea rose to its level. Deltas are no older
+inline constexpr double LAKE_LIFE = 5e4;     // years. A lake that its rivers fill in less than this is a flat valley floor today
+inline constexpr double SMALL_LAKE = 2e7, SHALLOW = 30;  // m2, m. A lake with less water is full of mud after some thousand years, and a flat floor is left
 inline constexpr double WAVES = 5e5;         // m3/year, load that waves carry away from one river mouth. Only more than this builds a delta
 inline constexpr double SHELF_SLOPE = 0.0015, SHELF_EDGE = 130, CALM = 10, SEA_REST = 0.06;  // m/m, m deep, m deep where storms still let some mud rest, m/m
 inline constexpr double PLANE = 1e-4;        // m/year, rock that waves take off a shoal

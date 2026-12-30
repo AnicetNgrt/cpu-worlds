@@ -92,6 +92,7 @@ static void run(World& w, World* rough, const Places& places) {
     const Valley v = valleys(g, q.corner, BITS, h, stay, hard, runoff, rules, start); const double guard = (SIDE - core) / 2 - RAMP / 2.;
 #pragma omp critical
     {
+      for (size_t i = 0; i < n; i++) if (!std::isfinite(v.ground[i])) { fprintf(stderr, "not a number on face %d at %lld, %lld. Nothing is written\n", q.corner.face, (long long)(q.corner.x + int64_t(i) % SIDE), (long long)(q.corner.y + int64_t(i) / SIDE)); exit(1); }
       for (int64_t i = 0; i < int64_t(n); i++) if (at[size_t(i)] >= 0 && h[size_t(i)] > 0) {
         const double x = double(i % SIDE), y = double(i / SIDE); auto in = [&](double a) { return smooth((std::min(a, SIDE - 1 - a) - guard) / RAMP); }; const float s = float(in(x) * in(y));
         if (s > 0) sum[size_t(at[size_t(i)])] += s * (v.ground[size_t(i)] - h[size_t(i)]), weight[size_t(at[size_t(i)])] += s;
@@ -116,6 +117,7 @@ static void write(World& w, const Places& places, uint32_t land, const char* pat
     value[size_t(i)] = float(std::max(change[size_t(i)] * places.free(d) * smooth(corner / WAY_OUT - .25), std::min(0.0, 2 - lowest)));  // new land never sinks below the sea
     double* p = &part[size_t(row) * 4]; const double a = g.area(i); p[0] += a, p[1] += a * ground[size_t(i)], p[2] += a * value[size_t(i)], p[3] += a * std::fabs(value[size_t(i)]);
   }
+  for (size_t i = 0; i < value.size(); i++) if (!(std::fabs(value[i]) < 8000)) throw std::runtime_error("level " + std::to_string(g.level) + ": a change of " + std::to_string(value[i]) + " m at cell " + std::to_string(i) + ". Nothing is written");  // also catches what is not a number
   double t[4]{}; for (size_t k = 0; k < part.size(); k++) t[k % 4] += part[k];
   printf("level %d: %.1f million km2 of free land, mean height %.0f m, now %+.1f m, changed by %.0f m on average\n", g.level, t[0] / 1e12, t[1] / t[0], t[2] / t[0], t[3] / t[0]);
   // From values to coefficients: the inverse of (1 4 1) / 6 along x, then along y, on each face with a border from its neighbours
@@ -126,7 +128,7 @@ static void write(World& w, const Places& places, uint32_t land, const char* pat
     for (int64_t y = 0; y < wide; y++) for (int64_t x = 0; x < wide; x++) a[size_t(y * wide + x)] = value[size_t(g.index(wrap(g.n, {f, x - B, y - B})))];
     auto pass = [&](const Floats& in, Floats& out, int64_t step) { for (int64_t y = 0; y < wide; y++) for (int64_t x = 0; x < wide; x++) { const int64_t c = y * wide + x, p = step == 1 ? x : y; double s = k[0] * in[size_t(c)]; for (int i = 1; i < B; i++) if (p >= i && p + i < wide) s += k[i] * (double(in[size_t(c - i * step)]) + in[size_t(c + i * step)]); out[size_t(c)] = float(s); } };
     pass(a, b, 1), pass(b, a, wide);
-    for (int64_t y = 0; y < g.n; y++) for (int64_t x = 0; x < g.n; x++) top[size_t(g.index({f, x, y}))] = a[size_t((y + B) * wide + x + B)];
+    for (int64_t y = 0; y < g.n; y++) for (int64_t x = 0; x < g.n; x++) { const int64_t i = g.index({f, x, y}); top[size_t(i)] = places.free(g.middle(i)) <= 0 ? 0 : a[size_t((y + B) * wide + x + B)]; }  // the curve swings on for some cells; under places it is exactly 0
   }
   std::vector<uint32_t> index; std::vector<int16_t> data; Floats now = std::move(top); int levels = 0; uint32_t count = 0;
   for (int l = g.level; l >= 0; l--, levels++) {
@@ -147,6 +149,7 @@ static void write(World& w, const Places& places, uint32_t land, const char* pat
   std::vector<char> file(head.data + data.size() * 2); std::memcpy(file.data(), &head, sizeof head), std::memcpy(file.data() + sizeof head, index.data(), index.size() * 4), std::memcpy(file.data() + head.data, data.data(), data.size() * 2);
   FILE* f = fopen(path, "wb"); if (!f || fwrite(file.data(), 1, file.size(), f) != file.size() || fclose(f)) throw std::runtime_error("cannot write the relief file");
   Relief r; if (!r.open(file.data(), file.size(), land)) throw std::runtime_error("the relief file does not open");
+
   double worst = 0, edge = 0, kept = 0;  // read back: the middle of a cell gives its value, both faces agree on their edge, places stay
 #pragma omp parallel for reduction(max : worst, edge, kept) schedule(static)
   for (int64_t i = 0; i < g.cells; i += 97) { const V3 d = g.middle(i); const double p[3] = {d.x, d.y, d.z}; const double v = r.add(p, 0); worst = std::max(worst, std::fabs(v - value[size_t(i)])); if (places.free(d) <= 0) kept = std::max(kept, std::fabs(v)); }
