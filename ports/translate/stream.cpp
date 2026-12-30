@@ -1231,13 +1231,15 @@ struct Wide {
 };
 
 int main(int argc, char** argv) {
-    if (argc != 4) return errs() << "stream input.bc OUT BASE\n", 2;
+    if (argc != 5) return errs() << "stream input.bc OUT BASE ELSEWHERE\n", 2;
     LLVMContext ctx;
     SMDiagnostic e;
     auto m = parseIRFile(argv[1], e, ctx);
     if (!m) return e.print(argv[0], errs()), 2;
     if (auto ec = sys::fs::create_directories(argv[2])) fatal(ec.message());
     if (m->getDataLayout().isBigEndian() || m->getDataLayout().getPointerSize() != 8) fatal("not a 64-bit machine");
+    std::ifstream elsewhere(argv[4]);
+    for (S name; std::getline(elsewhere, name);) if (auto* f = m->getFunction(name)) f->deleteBody(), f->setComdat(nullptr); // another file of the unit has the one that counts
     for (auto& F : *m) Wide().run(F);
     Program(*m, argv[2], argv[3]).run();
 }

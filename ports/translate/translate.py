@@ -59,17 +59,28 @@ def compile_one(command, cwd):
     # The other language's compiler chooses its own lanes: what is a vector here is one in the source.
     run(['clang++-18', '-isystem', f'{TOOLS}/include', '-fno-vectorize', '-fno-slp-vectorize', '-fno-unroll-loops', *unit['more'], *flags, '-w', '-ferror-limit=20',
          '-fno-asynchronous-unwind-tables', '-emit-llvm', '-c', '-o', f'{d}/input.bc'], cwd)
-    bridge(d, base, march, out)
+    unit['open'].append((d, base, march, out))
+
+
+def bridges():
+    """Before anything is linked. Where a file has a function weakly and one beside it strongly, the linker takes the strong one for both."""
+    files, now.unit['open'] = now.unit['open'], []
+    names = [{w[-1]: w[-2] for w in map(str.split, run(['llvm-nm-18', '--defined-only', '-g', 'input.bc'], d).splitlines())} for d, *_ in files]
+    for one, (d, base, march, out) in zip(names, files):
+        with open(f'{d}/elsewhere', 'w') as f:
+            f.write(''.join(n + '\n' for n, kind in one.items() if kind == 'W' and any(o.get(n) == 'T' for o in names)))
+        bridge(d, base, march, out)
 
 
 def bridge(d, base, march, out):
     objects = []
+    open(f'{d}/elsewhere', 'a').close()
     if subprocess.run([now.tools['jump'], '--audit', 'input.bc'], cwd=d, capture_output=True).returncode:  # setjmp needs its own frame to stay
         run([now.tools['jump'], 'input.bc', base, 'program.bc', 'guard.bc'], d)
         os.replace(f'{d}/program.bc', f'{d}/input.bc')
         run(['llc-18', '-filetype=obj', '-relocation-model=pic', '-O2', 'guard.bc', '-o', 'guard.o'], d)
         objects.append('guard.o')
-    run([now.tools['stream'], 'input.bc', '.', base], d)
+    run([now.tools['stream'], 'input.bc', '.', base, 'elsewhere'], d)
     run(['llc-18', '-filetype=asm', '-relocation-model=pic', '-O2', f'-mcpu={march}', '-o', 'abi.s', 'bridge.bc'], d)
     with open(f'{d}/all.s', 'w') as f:
         for part in ('module.s', 'abi.s'):
@@ -82,7 +93,7 @@ def bridge(d, base, march, out):
         run(['objcopy', '-w', '--localize-symbol=__kmpc_*', 'with.o', 'abi.o'], d)
     run(['ld', '-r', *objects, '-o', out], d)
     json.dump({'base': base, 'cpu': march}, open(f'{d}/part.json', 'w'))
-    for f in ('abi.s', 'all.s', 'abi.o', 'with.o', 'guard.o', 'guard.bc', 'bridge.bc', 'module.s'):
+    for f in ('abi.s', 'all.s', 'abi.o', 'with.o', 'guard.o', 'guard.bc', 'bridge.bc', 'module.s', 'elsewhere'):
         with contextlib.suppress(FileNotFoundError):
             os.remove(f'{d}/{f}')
 
@@ -93,6 +104,7 @@ def instead(command, cwd):
     if getattr(now, 'unit', None):
         if '-c' in command and command[0] in ('g++', 'clang++-18'):
             return compile_one(command, cwd)
+        bridges()
         if command[0] == 'objcopy':
             for i, w in enumerate(command):
                 if w.startswith('--keep-global-symbols='):
@@ -186,12 +198,13 @@ def translate(name, step, made):
         work = f'{OUT}/work/{name}'
         shutil.rmtree(work, ignore_errors=True)
         os.makedirs(f'{work}/source')
-        now.unit, now.tools = {'first': FIRST.get(name) or 10 + slots()[name], 'parts': [], 'work': work, 'more': MORE.get(name, [])}, made
+        now.unit, now.tools = {'first': FIRST.get(name) or 10 + slots()[name], 'parts': [], 'open': [], 'work': work, 'more': MORE.get(name, [])}, made
         try:
             for k, v in files.items():
                 os.makedirs(os.path.dirname(f'{work}/source/{k}'), exist_ok=True)
                 shutil.copyfile(f'{game.GAME}/{v}', f'{work}/source/{k}')
             make(f'{work}/source')
+            bridges()
             join(now.unit, f'{work}/done')
             shutil.move(f'{work}/source/out.o', f'{work}/done/bridge.o')
             reachable(f'{work}/done')

@@ -42,6 +42,8 @@ Names: `pxf` functions, `pxe` a way in from C++ for a `pxf` whose own signature 
 
 **Ends of blocks:** `ret`, `br` with `edge`, `cbr` with `cond`, `yes`, `no`, `switch` with `cond`, `cases` `[[value, edge]...]` and `default`, `unreachable`. An edge has `to` and `copies` `[[register, value]...]`. All copies happen at once: read all values, then write.
 
+A unit can have several source files, and two of them can hold different functions of one name: one weak, from a header, and one strong, usually a faster one. The linker takes the strong one for the whole unit, so the stream has only that one, and the other file calls it through the bridge.
+
 ## Ops
 
 Lane by lane if the types have lanes. No contraction, no fast math, denormals stay. Where C++ has no defined result (a shift too far), any result is right, except in `fptoui`.
