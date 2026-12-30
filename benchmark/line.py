@@ -182,10 +182,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
         run = say.get('run')
         if run:
             who = (run['flight'], run['language'], run['n'], run['key'], vm)
-            mine = db.execute("select * from run where flight=? and language=? and n=? and key=? and vm=? and state='running'", who).fetchone()
+            # A run that was given up while its VM could not be heard is still welcome, unless another VM has it by now.
+            mine = db.execute("select * from run where flight=? and language=? and n=? and key=? and (state='running' and vm=? or state='waiting')", who).fetchone()
             if self.path == '/still':
                 if mine:
-                    db.execute('update run set heard=? where flight=? and language=? and n=?', (now, *who[:3]))
+                    db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, *who[:3]))
                 return {'go': bool(mine)}
             if mine and 'error' in say['numbers']:
                 tries = mine['tries'] + 1
@@ -242,10 +243,16 @@ if __name__ == '__main__':
     do, *rest = sys.argv[1:] or ['']
     if do == 'serve':
         random.seed()
-        database().close()
+        db = database()
+        db.execute("update run set heard=? where state='running'", (time.time(),))  # nobody could be heard while this was off
+        db.close()
         http.server.ThreadingHTTPServer.request_queue_size = 1024
         http.server.ThreadingHTTPServer.daemon_threads = True
-        http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Queue).serve_forever()
+        threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Queue).serve_forever, daemon=True).start()
+        born = os.stat(__file__).st_mtime
+        while os.stat(__file__).st_mtime == born:
+            time.sleep(1)
+        # A new version of this file has come. The service starts again with it.
     elif do == 'want':
         want(rest[0], rest[1], rest[2], int(rest[3]))
     elif do == 'state':
