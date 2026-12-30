@@ -1,22 +1,12 @@
 #!/bin/sh
-# From the laptop: builder/install   Sets up the builder (BUILDER_VM) and the fronts (FRONT_VMS), or updates them.
-# Run it after changing builder.mjs, router.mjs or this file. Everything else goes live by landing it.
+# From the laptop: builder/install   Sets up the builder (BUILDER_VM), or updates it.
+# Only needed after changing builder.mjs or this file. deploy.mjs runs from the commit that goes live.
 set -eu
-here=$(cd "$(dirname "$0")/.." && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
 private=${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}; . "$private/env"
 boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
-for vm in $FRONT_VMS; do
-  { $boat ssh "$vm" 'mkdir -p ~/cpuw/releases; [ -s ~/cpuw/route ] || echo "tcp 127.0.0.1 8101" > ~/cpuw/route'; "$here/router/install" "$vm"; } &
-done
-wait
-addresses=
-for vm in $FRONT_VMS; do
-  addresses="$addresses$($boat ssh "$vm" 'node -p "JSON.parse(fs.readFileSync(os.homedir()+\"/cpuw/net.json\")).address"')
-"
-done
-$boat scp "$here/builder/builder.mjs" "$BUILDER_VM:cpuw/builder.mjs" >/dev/null
-printf %s "$addresses" | $boat ssh "$BUILDER_VM" 'set -e; cat > ~/cpuw/fronts
-{ command -v ccache && command -v nasm && [ -f /usr/include/x264.h ]; } >/dev/null || { sudo apt-get -qq update; sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ccache nasm libx264-dev >/dev/null 2>&1; }
+$boat scp "$here/builder.mjs" "$BUILDER_VM:cpuw/builder.mjs" >/dev/null
+$boat ssh "$BUILDER_VM" 'set -e
 [ -d ~/cpuw/main.git ] || git init -q --bare -b main ~/cpuw/main.git
 [ -d ~/cpuw/source ] || git init -q ~/cpuw/source
 git -C ~/cpuw/source config remote.origin.url ~/cpuw/main.git
@@ -33,17 +23,4 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNIT
-sudo tee /etc/systemd/system/cpuw-pool.service >/dev/null <<UNIT
-[Unit]
-Description=CPU Worlds pool of engine workers
-After=cpuw-net.service
-StartLimitIntervalSec=0
-[Service]
-User=user
-ExecStart=/usr/local/bin/node /home/user/cpuw/good/pool/pool.mjs service
-Restart=always
-RestartSec=5
-[Install]
-WantedBy=multi-user.target
-UNIT
-sudo systemctl daemon-reload; sudo systemctl enable -q --now cpuw-pool; sudo systemctl enable -q cpuw-builder; sudo systemctl restart cpuw-builder; sleep 1; systemctl is-active cpuw-builder'
+sudo systemctl daemon-reload; sudo systemctl enable -q cpuw-builder; sudo systemctl restart cpuw-builder; sleep 1; systemctl is-active cpuw-builder'

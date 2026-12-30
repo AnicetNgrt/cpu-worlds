@@ -12,7 +12,7 @@ player's browser ── private link ── router (link VM) ── encrypted ne
 | `play/` | Game state, controls, collisions, several players. A C++ library, no network code |
 | `stream/` | The front program: web server, H.264 encoder, stand-in engine |
 | `web/` | The page |
-| `deploy/` | Router, encrypted network between VMs, builder, switch and go back |
+| `deploy/` | Router, page server, encrypted network between VMs, builder, go back |
 | `watch/` | Hourly test flights, dashboard |
 | `gallery/` | Posting pictures and before/after pairs |
 | `cities/` | Turns the previous game's cities into the [scene](../contracts/scene.md) format |

@@ -1,9 +1,0 @@
-#!/bin/sh
-# From the laptop: what the user's link shows. Takes effect at once, the link itself never changes.
-#   platform/deploy/link old   the previous game
-#   platform/deploy/link new   the live release. If no front answers, the previous game
-set -eu
-case "${1:-}" in old|new) ;; *) sed -n '2,4p' "$0"; exit 1 ;; esac
-private=${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}; . "$private/env"
-boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
-$boat ssh "$GAME_VM" "cd cpuw; cp places/$1 route.new && mv route.new route; sleep .3; cut -d' ' -f1-3 route"

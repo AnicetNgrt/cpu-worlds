@@ -1,3 +1,3 @@
 #!/bin/sh
-# From the laptop: platform/deploy/back   Players return to the release before this one, in seconds.
+# From the laptop: platform/deploy/back   The page before this one, in seconds. Flights go on.
 exec "$(dirname "$0")/ask" back

@@ -1,7 +1,7 @@
 // Runs for ever on the builder VM. Every second it looks at main in ~/cpuw/main.git, where `tools/land` puts it, and at ~/cpuw/ask,
 // and starts one deployment at a time as its own systemd unit, which ends after 10 minutes whatever happens.
 // It may only replace one that is still building, and only once in a row, so frequent landings cannot keep each other
-// from going live. Otherwise the newest waits for the running one, less than a minute.
+// from going live. Otherwise the newest waits for the running one.
 // ~/cpuw/ask holds `deploy COMMIT` or `back`, written by the commands on the laptop.
 import {execFile} from 'node:child_process';
 import {readFileSync, writeFileSync, renameSync, appendFileSync} from 'node:fs';
@@ -28,25 +28,14 @@ async function start(what, commit = '') {
   await finished();
   doing = {commit, started: Date.now(), replaced};
   writeFileSync(HOME + '/building', commit); // the deployment removes it once everything is built
-  const program = what === 'back' ? `exec node ${HOME}/good/builder/deploy.mjs back ${doing.started}`
+  const program = what === 'back' ? `exec node ${HOME}/source/platform/deploy/builder/deploy.mjs back ${doing.started}`
     : `cd ${HOME}/source && { git cat-file -e ${commit} 2>/dev/null || timeout 60 git fetch -q origin main; } && git checkout -qf ${commit} && git clean -ffdxq && exec node platform/deploy/builder/deploy.mjs deploy ${commit} ${doing.started}`;
   await run(20, 'sudo', 'systemd-run', '--quiet', '--collect', '--unit', UNIT, '-p', 'User=user', '-p', `RuntimeMaxSec=${LIMIT}`, '-p', 'KillMode=mixed', '-p', 'TimeoutStopSec=60',
     '-E', 'HOME=/home/user', 'bash', '-c', program);
 }
 
-// A release that crashes again and again, long after its deployment, goes back too
-let looked = 0;
-async function crashing() {
-  if (doing || Date.now() - looked < 15000) return false;
-  looked = Date.now();
-  const front = read('fronts').split('\n')[0];
-  const state = await run(10, 'ssh', '-i', '/home/user/.ssh/cpuw', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', 'user@' + front, 'node', 'cpuw/front/front.mjs', 'state');
-  return JSON.parse(state ?? '{}').restarts > 2;
-}
-
 for (;; await sleep(1000)) try {
   await finished();
-  if (await crashing()) { await start('back'); continue; }
   if (read('ask')) {
     renameSync(HOME + '/ask', HOME + '/asked');
     const [what, commit] = read('asked').split(' ');

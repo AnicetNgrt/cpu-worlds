@@ -13,7 +13,6 @@ import {phaseStats} from './phase.mjs'
 import {climate,worldReport,epoch,climateData} from './climate.mjs'
 import http from 'node:http'
 import {readFileSync as file,existsSync} from 'node:fs'
-import {readFile as load} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {reports} from './results.mjs'
 import {performance} from 'node:perf_hooks'
@@ -36,9 +35,10 @@ import {delta} from './delta.mjs'
 import {Encoder,avcAvailable} from './video.mjs'
 import {dispatch,lanes,wantsVideo} from './dispatch.mjs'
 import {allowance,observe,noteCPU,due,submitted} from './credits.mjs'
-import {shell} from './shell.mjs'
+import {pages,guard} from './page.mjs'
+import {grouped} from './kinds.mjs'
 import * as newSites from './sites.mjs'
-import '../web/metadata.js'
+import '../page/metadata.js'
 import {offer,attach,unlink,clearPath,choose,timedOut} from './paths.mjs'
 import {travel,paths} from './transit.mjs'
 import {regionsFor,jpegTeam,jpegComplete} from './elastic.mjs'
@@ -60,7 +60,7 @@ import {regionLimit} from './windows.mjs'
 const defaults={w:1920,h:1080,quality:91,grain:6,bands:2,fps:60,depth:2,queue:5,version:'0.3.0',mask:[],history:history(),merge:true,reuse:true}
 let cfg={...defaults}
 shareSettings(()=>cfg)
-let cockpit
+let page
 function configure(initial=false){
   try {
     const next={...defaults,...JSON.parse(file('config.json'))}
@@ -72,7 +72,7 @@ function configure(initial=false){
     if(!initial&&!!next.parkFirst!==!!cfg.parkFirst)throw Error('Change parkFirst only during gateway handoff')
     checkProfile(next,surveyed)
     next.avc=avcAvailable(next)
-    cockpit=next.bundle?shell():null
+    page=pages({folder:'page',sites:newSites.enabled,grouped})
     const scoped=!!(next.localOrbits&&next.travel&&process.env.PERI_TRAVEL==='1'&&process.env.PERI_SOLAR==='1')
     if(!scoped&&localUpdates())for(const n of everyone(nodes)){followIce(n);followTrack(n)}
     scopeUpdates(scoped)
@@ -87,7 +87,6 @@ function configure(initial=false){
 if(existsSync('config.json'))configure(true)
 else checkProfile(cfg,surveyed)
 process.on('SIGHUP',()=>{if(!transfer?.busy)configure()})
-const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',woff2:'font/woff2',txt:'text/plain',png:'image/png',jpg:'image/jpeg',webp:'image/webp'}
 const pilots=new Set()
 const daylight=dayControl({pilots,now:()=>worldSecond(now()*.001),
   enabled:cfg.daylight===true&&process.env.PERI_SOLAR==='1'&&process.env.LEGACY_CAMERA!=='1',
@@ -126,39 +125,16 @@ const transfer=handoff({dir:process.env.PERI_HANDOFF_DIR||(existsSync('.flight/e
       (!cfg.solvers||models?.length===cfg.solvers.groups.length&&models.every(m=>m.seq&&m.receivers>=needed))&&
       (!cfg.mechanics||orbitStats()!=null)&&(!cfg.ice||iceStats()!=null)
   }})
-// A mixed install must not start a second ordinary game during preparation.
-// This is a startup compatibility check only. No change to connection policy.
-const flightShell=['wake.html','wake.js','flight.js'].every(name=>{
-  try{return file('web/'+name,'utf8').includes('peri-flight-shell/v1')}
-  catch{return false}
-})
 const server=http.createServer((req,res)=>{
-  res.setHeader('Referrer-Policy','no-referrer')
-  res.setHeader('X-Content-Type-Options','nosniff')
-  res.setHeader('Cache-Control','no-store')
-  res.setHeader('Content-Security-Policy',"default-src 'self'; connect-src 'self' wss: ws:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'")
-  let path=req.url.split('?')[0]
-// Every window a browser opens at the plain address gets the outer frame, so that it renews itself after a release.
-// Never change an upgrade or a child URL. /index.html stays the way past the frame.
-  if(flightShell&&req.method==='GET'){
-    const dest=req.headers['sec-fetch-dest']
-    if((path==='/'||path==='/index.html')&&(!dest||dest==='document')){
-      const args=new URLSearchParams(req.url.slice(path.length)).getAll('stay')
-      if(path==='/'&&dest==='document'||args.length===1&&args[0]==='1')path='/wake.html'
-    }else if(path==='/wake-stage.html'&&(!dest||dest==='iframe')){
-      // No matching bundle on an old gateway, so never start a second pilot.
-      const args=new URLSearchParams(req.url.slice(path.length)).getAll('v')
-      if(args.length===1&&args[0]===String(cfg.version))path='/index.html'
-    }
-  }
-  if(cockpit&&(path==='/'||path==='/index.html'))return cockpit(req,res)
+  if(page(req,res,cfg.version))return
+  guard(res)
+  const path=req.url.split('?')[0]
   if(path==='/fleet'){
     res.setHeader('Content-Type','application/json')
     const snapshot=fleet&&Date.now()-fleet.at<1400?fleet:{at:Date.now(),frames:[]}
     const tracks=req.url.startsWith('/fleet?duet=')?duet.read(live(),now(),Number(req.url.slice(12))):undefined
     return res.end(JSON.stringify({...snapshot,online:available().map(n=>({id:n.id,cores:n.cores,path:travel(n,now())})),tracks}))
   }
-  if(path==='/research.html')res.setHeader('Content-Security-Policy',res.getHeader('Content-Security-Policy')+"; script-src 'sha256-AV/DPCjInLo9SUCGatevyPwqKVM3E3Eh9cu0qbSP2Yo='")
   if(path.startsWith('/climate/'))return climateData(req,res)
   if(path==='/ringfield')return iceView(res)
   const mask=retirement?.retired??0
@@ -188,15 +164,6 @@ const server=http.createServer((req,res)=>{
     const laneInfo=c=>({worker:c.lane?.id??0,ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length})
     const streams=live().map(c=>({fps:c.fps,format:c.tiles?.live?'bands':c.lane?'native':c.encoder?'avc':'jpeg',...laneInfo(c),side:c.side?laneInfo(c.side):null,client:c.client,sendPeak:Math.max(...c.sendPeaks),overlap:leadStats(c.tiles),elastic:c.elastic?c.allocation:undefined}))
     return res.end(JSON.stringify({version:cfg.version,landing,...(cfg.shareRows?{sharing}:{}),...(cfg.parkFirst===true?{parkFirst:true,parkRefused,parkIssued}:{}),retirement,dayClock:daylight.state(),handoff:transfer?.info(),world:worldReport(),solvers:solverStats(),gravity:orbitStats(),ice:iceStats(),hourly:cfg.hourly,batch,failed,inflight,pilots:pilots.size,reserved:people.reserved,resilience,streams,connected:[...nodes.values()].sort((a,b)=>a.id-b.id).map(n=>({id:n.id,syncing:!!n.syncing,weather:!!n.weatherWaiting,solver:!!n.solving,late:!!n.late,fields:n.activeFields,orders:n.jobs.size})),nodes:available().map(n=>({id:n.id,cores:n.cores,queue:n.jobs.size,relative:cfg.relativeRate===true&&cfg.phaseReport===true?relativeSnapshot(n,cfg,now()):undefined,calibration:cfg.regionQueue?.probe?rateInfo(n,cfg):undefined,vcpu:n.supply?{lost:Math.round(n.supply.mean*1000)/10,reads:n.supply.reads,ms:Math.round(now()-n.supply.at),rest:n.supply.until>now()}:undefined,reply:replyStats(n),phase:cfg.phaseReport===true?phaseStats(n,now()):undefined,path:travel(n,now()),delayMs:Math.round(n.delay||0),off:n.skipUntil>now()}))}))
-  }
-  const name=path==='/'?'index.html':path==='/favicon.ico'?'mark.svg':path.slice(1)
-  if(/^[A-Za-z0-9._-]+$/.test(name)&&types[name.split('.').at(-1)]){
-    load('web/'+name).then(data=>{
-      res.setHeader('Content-Type',types[name.split('.').at(-1)])
-      if(/\.(woff2|png|svg)$/.test(name))res.setHeader('Cache-Control','private, max-age=120')
-      return res.end(data)
-    },()=>res.writeHead(404).end())
-    return
   }
   res.writeHead(404).end()
 })

@@ -1,0 +1,29 @@
+#!/bin/sh
+# From the laptop: page/install VM   Puts the page server on the VM behind the link, or updates it there. It listens on
+# 127.0.0.1:18100 and serves ~/cpuw/page/current. The router sends pages to it once ~/cpuw/route has the line
+#   page tcp 127.0.0.1 18100
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
+$boat scp "$here/page.mjs" "$1:cpuw/page.mjs" >/dev/null
+$boat ssh "$1" 'set -e
+mkdir -p ~/cpuw/page
+inside=$(node -p "JSON.parse(fs.readFileSync(os.homedir()+\"/cpuw/net.json\")).address")
+sudo tee /etc/systemd/system/cpuw-page.service >/dev/null <<UNIT
+[Unit]
+Description=CPU Worlds page server
+After=cpuw-net.service cpuw-router.service
+StartLimitIntervalSec=0
+[Service]
+User=user
+ExecStart=/usr/local/bin/node /home/user/cpuw/page.mjs /home/user/cpuw/page 18100 $inside 8088
+Restart=always
+RestartSec=0.2
+MemoryMax=1G
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable -q cpuw-page
+sudo systemctl restart cpuw-page
+sleep 1; systemctl is-active cpuw-page'
