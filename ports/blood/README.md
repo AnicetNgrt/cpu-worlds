@@ -8,6 +8,7 @@ The installer at https://blood-lang.org/install.sh, read in full: it downloads t
 ports/blood/build.py --units traffic,cable    # these units as objects, in ~/cpuw-blood/units
 ports/blood/build.py OUT                      # translate everything, compile it, link OUT/player
 ports/blood/ops.py                            # every kind of op in the streams against LLVM and g++, on random numbers
+ports/blood/copies.py                         # copies of lanes are copies, see the traps below
 ports/blood/share.py PERF_DATA                # which share of the processor's time was Blood code
 ```
 
@@ -22,7 +23,7 @@ ports/blood/share.py PERF_DATA                # which share of the processor's t
 Step 3 also changes what Blood cannot say:
 
 - Every read and write through an address checks for null. The check becomes a promise to LLVM that it is not null, as in C++.
-- The address of a local variable, of the game's data, and atomics on an address are small functions in LLVM code.
+- The address of a local variable, of the game's data, of a thread's own data, and atomics on an address are small functions in LLVM code.
 - What C++ calls unreachable is unreachable, not a check.
 - A local variable whose address is taken stays in use until its function returns.
 - Gathers, permutes, masked loads, rounding of lanes and conversions are written lane by lane in `emit.py`, and [`lanes.py`](lanes.py) has the one instruction that each of them is. `ops.py --long` checks that both do the same.
@@ -36,7 +37,6 @@ Objects are kept by a hash of their source and of everything that makes objects 
 - At most 512 levels of nesting, and each variable in sight counts as one. `emit.py` moves registers into a struct where that is not enough.
 - `let a = b` gives lanes (`simd`) a second name, not a copy. A later write to `a` is then in `b` too, so a loop started its second round with the values that the first had left. `a = b` copies. `emit.py` writes `let a = 0`, then `a = b`. Whole numbers and floats are copied by `let` as well.
 - An argument of 16 lanes goes to a function by address. If it is a field of a struct, LLVM keeps the whole struct in memory: a large function then took 144 s to compile instead of 32. `emit.py` copies such a field out first.
-- A function declared to touch no memory must return its result. If it writes the result through an address, LLVM drops the write.
 - A `defer` costs work after every call, for when the program fails. `emit.py` writes none.
 - C++ does not say what becomes of a float that does not fit into a whole number, and the game has such numbers: a negative time as an unsigned one. Blood gives the nearest number, the processor something else, and not the same with AVX-512 as without. `emit.py` writes what g++ makes for the unit's processor.
 - A shared mapping can only be written one word at a time. Pictures go into it with `pwrite` on its file, which is one copy more.

@@ -914,6 +914,9 @@ class Function:
         types = [self.tp(a) for a in o['args']]
         byte = lambda x, t: f'(if {x} {{ 1u8 }} else {{ 0u8 }})' if t == 'i1' else x
         ret = self.types[d] if d >= 0 else 'v'
+        if 'thread' in o:
+            x = f"Native.{K.extern('blood_thread_' + o['thread'], [], 'p')}()"
+            return [f'let r{d} = {x}' if self.uses[d] else K.drop('p', x)]
         if name.startswith('pxc'):
             s = K.imports[name]
             K.extern(name, s['args'], s['ret'], s['symbol'] if s.get('symbol') in MATH else None)
@@ -1156,7 +1159,6 @@ class Function:
         code, falls = self.place(0, None, [], False)
         again = lambda m: f'{m[1]}{m[2]} = ' if int(m[2][1:]) in self.hoisted else m[0]
         code = [re.sub(r'^( *)let! ', r'\1let ', re.sub(r'^( *)let (r\d+) = ', again, l)) for l in code]
-        code = [q for l in code for q in self.own(l)]
         out = []
         if self.f.get('noinline'):
             out.append('@inline(never)')
@@ -1173,15 +1175,17 @@ class Function:
             body.append('let go = 0u32')
         if falls or (code and code[-1] == '}'):  # never reached, but the compiler wants a value here
             code = code + [self.never()] + self.nothing()
-        shape, lines = self.shelf(body + flat(code))
+        shape, lines = self.shelf([q for l in body + flat(code) for q in self.own(l)])
         return shape + out + ['    ' + l for l in lines] + ['}', '']
 
     def own(self, line):
-        """`let a = b` gives lanes a second name, not a copy: what is written to `a` later is in `b` as well. `a = b` copies."""
-        m = re.match(r'( *)let ([rh]\d+) = r(\d+)$', line)
-        if not m or lanes(self.types[int(m[3])]) == 1:
+        """`let a = b` gives lanes a second name, not a copy: what is written to `a` later is in `b` as well. `a = b` copies.
+        So this stands for every `let` whose right side is only a name: another register, an argument, or one of several results."""
+        m = re.match(r'( *)let (r(\d+)|h\d+) = (r(\d+)|a\d+|t\d+\.\d+)$', line)
+        t = m and self.types[int(m[3] or m[5])]
+        if not m or lanes(t) == 1:
             return [line]
-        return [f'{m[1]}let {m[2]} = {self.zero(self.types[int(m[3])])}', f'{m[1]}{m[2]} = r{m[3]}']
+        return [f'{m[1]}let {m[2]} = {self.zero(t)}', f'{m[1]}{m[2]} = {m[4]}']
 
     def shelf(self, lines):
         """Blood nests 512 deep at most, and every variable in sight counts as one, so does every change from `let` to other statements, and a

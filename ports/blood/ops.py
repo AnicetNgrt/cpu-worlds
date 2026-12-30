@@ -156,7 +156,7 @@ def compile_some(kinds, first, short):
     blood.SHORT = short
     fs, ss = zip(*(stream(first + i, x) for i, x in enumerate(kinds)))
     u = type('Ops', (), {})()
-    u.signatures, u.imports, u.globals, u.steady = {s['name']: s for s in ss}, {}, collections.defaultdict(dict), set()
+    u.signatures, u.imports, u.globals = {s['name']: s for s in ss}, {}, collections.defaultdict(dict)
     u.functions = lambda where: list(fs)
     blood.opened = lambda name: u
     return blood.compile_one('ops', None, MARCH)[0]

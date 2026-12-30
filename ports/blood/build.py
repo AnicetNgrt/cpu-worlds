@@ -44,8 +44,6 @@ class Unit:
             self.globals[g['base']][g['index']] = g['symbol']
 
         self.order = list(self.signatures.values())
-        # Those that give the address of a variable that each thread has for itself.
-        self.steady = {l.split('\t')[0] for l in open(f'{self.dir}/services.tsv') if l.split('\t')[2] == 'constant'}
 
     def packages(self):
         """(where in the stream, march) one after another. The lists follow the stream, so nothing has to be unpacked here."""
@@ -129,8 +127,6 @@ def machine(text, own, foreign):
             if helped:
                 out.append(helped)
                 continue
-        elif line.startswith('declare') and (m := re.search(r'@(pxc\d+)\(', line)) and m[1] in own['steady'] and not line.startswith('declare void'):
-            line = re.sub(r'( #\d+)?$', r' nounwind willreturn memory(none)\1', line, count=1)  # once per function is enough. A void one writes its result to a place
         if 'fastcc' in line:
             for n in set(re.findall(r'@(px[ef]\d+)\(', line)):
                 if n in own['exports'] or n in foreign and foreign[n]:
@@ -152,6 +148,8 @@ def machine(text, own, foreign):
     text += ''.join(f'\n{d}' for d in sorted(extra) if f'{d.split("(")[0]}(' not in text) + '\n'
     if '@llvm.assume(' in text and 'declare void @llvm.assume' not in text:
         text += '\ndeclare void @llvm.assume(i1 noundef)\n'
+    if '@llvm.thread.pointer(' in text:
+        text += '\ndeclare ptr @llvm.thread.pointer()\n'
     for t in ('start', 'end'):
         if f'@llvm.lifetime.{t}.p0(' in text and f'declare void @llvm.lifetime.{t}.p0' not in text:
             text += f'\ndeclare void @llvm.lifetime.{t}.p0(i64 immarg, ptr nocapture)\n'
@@ -186,6 +184,9 @@ def service(name):
         return f'define internal i64 @{name}(ptr %p) alwaysinline nounwind {{\n  call void @llvm.lifetime.end.p0(i64 {m[1]}, ptr %p)\n  call void @llvm.lifetime.start.p0(i64 {m[1]}, ptr %p)\n  %i = ptrtoint ptr %p to i64\n  ret i64 %i\n}}'
     if m := re.match(r'blood_at_(\w+)$', name):
         return f'@{m[1]} = external hidden global i8\ndefine internal i64 @{name}() alwaysinline nounwind {{ ret i64 ptrtoint (ptr @{m[1]} to i64) }}'
+    if m := re.match(r'blood_thread_(\w+)$', name):  # a thread's own data lies at the same distance from the thread's address in every thread
+        return (f'@{m[1]} = external hidden constant i32\ndefine internal i64 @{name}() alwaysinline nounwind {{\n  %t = call ptr @llvm.thread.pointer()\n'
+                f'  %f = load i32, ptr @{m[1]}\n  %d = sext i32 %f to i64\n  %a = getelementptr i8, ptr %t, i64 %d\n  %i = ptrtoint ptr %a to i64\n  ret i64 %i\n}}')
     if name == 'blood_nothing':
         return 'define internal i64 @blood_nothing() alwaysinline nounwind { ret i64 0 }'
     if name == 'blood_never':  # C++ says that this place is not reached
@@ -233,7 +234,7 @@ def compile_one(unit, where, march):
         run([BLOOD, 'build', f'{name}.main', '--release', '--emit', 'ir', '-o', f'{d}/ir'], f'{d}/{name}',
             env={**os.environ, 'BLOOD_TOOLCHAIN': 'local', 'BLOOD_DB': f'{d}/db', 'XDG_CACHE_HOME': d, 'BLOOD_CPU': march, 'BLOOD_JOBS': '1'})
         blood = time.time()
-        own = {'forms': p.forms, 'steady': u.steady, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
+        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
         foreign = {n: u.signatures[n]['export'] for n in stubs}
         # As one module, so that LLVM can put every function where it is called.
         run(['llvm-link-18', '-S', '-o', f'{d}/raw.ll', *(f'{d}/ir/{f}' for f in sorted(os.listdir(f'{d}/ir')) if re.fullmatch(r'\d+-shard_\d+\.ll', f))], d)
