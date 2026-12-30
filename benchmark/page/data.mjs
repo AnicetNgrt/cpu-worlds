@@ -35,7 +35,7 @@ export function project(data, list) {
     const [id, role] = d.split(' in ')
     return (title.get(id) ?? id) + ' in ' + (names[role] ?? role)
   })
-  return {rows, started, completed, points, all, drawing, vms: data.vms, running: data.running, rate: data.rate, stages: {
+  return {rows, started, completed, points, all, drawing, vms: data.vms, running: data.running, rate: data.rate, waiting: Math.max(0, data.runs - data.done - (data.running ?? 0)), stages: {
     'Setup': {done: started.size, total: roles.length},
     'Game inputs': {done: data.known, total: list.length},
     'Reference': {done: filmed, total: list.length},

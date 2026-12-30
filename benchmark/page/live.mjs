@@ -123,7 +123,8 @@ el('lookup').addEventListener('input',order)
 function waiting(){
   if(!live)return 'Waiting for the first numbers'
   if(live.drawing.length)return 'No score yet. Running now: '+live.drawing[0]
-  return live.completed?'No score yet, and nothing is running at the moment':'No runs yet. Nothing is running at the moment'
+  if(live.waiting)return 'No score yet. '+fmt(live.waiting)+(live.waiting===1?' run waits':' runs wait')+' for a VM'
+  return 'No score yet. Nothing is running at the moment'
 }
 function redraw(){draw(graph,live?.points||[],waiting())}
 function summary(connected){
