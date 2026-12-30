@@ -164,6 +164,9 @@ function wedgeStop(p,old,b,dt){
   // straight up and down is never taken away: whoever stands jammed between slab and slope sinks clear as before
   p.pos=add(old,mul(up,dot(step,up)));p.velocity=mul(up,dot(speed,up));guardHull(p,old,b,dt)
 }
+// Speed in m/s near a surface: 1.5 plus 1.5 times the free height each second, 4.8 times that with the fast key.
+// At eye height that is a walk of 4 m/s. The same rule holds up to orbit, so an approach always takes about the same time.
+const FOOT=1.5e-6,RISE=1.5
 // PERI_CIV_DECK_PACE=1: speed over a drawn floor as over land at the same height. Where a floor begins or ends the limit glides from the speed he has:
 // down by a factor e in .4 s at most (at once to his own speed: who has landed and stands does not shoot off again), up by a factor e in .8 s at most, until the free speed is reached again.
 const deckPace=process.env.PERI_CIV_DECK_PACE==='1',paced=new WeakMap()
@@ -182,7 +185,7 @@ function paceOver(p,speed,fast,dt){
       }
     }
   }
-  const want=over<40?Math.min(speed,(12+2.35*over)*1e-6/Math.max(1e-9,1-smooth((over-10)/30))):speed
+  const want=over<40?Math.min(speed,(FOOT+RISE*over*1e-6)/Math.max(1e-9,1-smooth((over-10)/30))):speed
   const own=length(p.velocity)/(fast?4.8:1)
   let now=paced.get(p)
   if(now===undefined){
@@ -191,7 +194,7 @@ function paceOver(p,speed,fast,dt){
   }
   now=want<now?Math.max(want,Math.min(own,now*Math.exp(-dt/.4))):Math.min(want,now*Math.exp(dt/.8))
   if(now>=speed){paced.delete(p);floors.delete(p);return speed}
-  paced.set(p,now);floors.set(p,Math.max(0,(now-12e-6)/2.35))
+  paced.set(p,now);floors.set(p,Math.max(0,(now-FOOT)/RISE))
   return now
 }
 if(detailed)for(const b of bodies)if(b.id<5)b.descent=b.id===1?'clouds':'ground'
@@ -1343,7 +1346,7 @@ function leaveColumn(p,others){
   p.mode='approach'
   p.velocity=ZERO
 }
-const curvePlan=(p,town)=>curve.need(lanes?p:{...p,lane:0},town,bodies,p.instrumentTime,p.clockPace??1,freeRadius(p.pos,p),(id,n)=>id===1?0:surfaceHeight(id,n[0],n[1],n[2],null,1))
+const curvePlan=(p,town)=>curve.need(lanes?p:{...p,lane:0},town,bodies,p.instrumentTime,freeRadius(p.pos,p),(id,n)=>id===1?0:surfaceHeight(id,n[0],n[1],n[2],null,1))
 function curved(p,lift){
   if(!p.town?.site||p.town.straight||p.ride||outer(p)||lift&&(lift.blocked||lift.street||lift.passage))return false
   const key=(p.order?.site||p.order?.view)&&curve.done(p.order)?p.order:p.town
@@ -2293,7 +2296,12 @@ function manual(p,dt,x,y,z,fast,guide) {
   const room=manualLimit/4.8-19
   const extra=travel&&!p.outer&&gap>32?room*Math.tanh(1.12*(gap-32)/room):0
   const cruise=Math.min(19+extra,.55+2.55*Math.max(0,gap))
-  let speed=terrain?Math.min(cruise,12e-6+2.35*Math.max(0,p.agl)):cruise
+  let speed=terrain?Math.min(cruise,FOOT+RISE*Math.max(0,p.agl)):cruise
+  // Far from everything the way out ends softly, between 500 and 900 Mm from the nearest world. All other directions stay free.
+  if(travel&&!p.outer&&gap>500){
+    const out=dot(direction,unit(sub(p.pos,bodies[p.near].reference?binary.pos:bodies[p.near].pos)))
+    speed*=1-smooth((gap-500)/400)*smooth(out/.3)
+  }
   if(!reference&&detailed&&p.autoLevel!==false&&p.near===5&&gap>.36&&speed<15){
     // The local wheel is tiny on the scale of a wide flyby. Its closest
     // point along the commanded ray determines whether to slow down.
@@ -2728,6 +2736,24 @@ function sweepGround(p,from,b,planned){
   const contact=unit(along(along(mul(up,2*eps),side,-rise),across,-bank))
   const rate=dot(p.velocity,contact)
   if(rate<0)p.velocity=along(p.velocity,contact,-rate)
+}
+
+// Whoever is carried up a slope by the ground goes no faster than he wants to: the whole step counts, the climb included.
+// Without this a walk against a steep face lifted the eye by a metre in one step.
+function climbPace(p,from,b,want){
+  if(p.agl>4e-6||length(sub(p.pos,from))<=want+.02e-6)return
+  const a=sub(from,b.pos),move=sub(p.pos,from),height=length(a)
+  if(length(sub(p.pos,b.pos))<=height)return
+  const at=t=>{
+    const q=along(a,move,t),h=length(q),floor=b.radius+ground(b,q,h-b.radius-.0178)+eyeClearance
+    return add(b.pos,h<floor?mul(q,floor/h):q)
+  }
+  let lo=0,hi=1,best=from
+  for(let i=0;i<7;i++){
+    const t=(lo+hi)/2,q=at(t)
+    if(length(sub(q,from))<=want+.02e-6){lo=t;best=q}else hi=t
+  }
+  p.pos=best
 }
 
 // Only the terrain floor is authoritative here. The cave atlas adds
@@ -3898,7 +3924,10 @@ function fly(p,dt,others,time) {
   const walking=thresholds&&detailed&&p.mode==='manual'&&!p.plan&&!p.ride&&!p.passenger&&!p.platform&&!p.outer&&
     p.near===0&&p.agl<.0198&&thresholds.nearby(0,...sub(old,bodies[0].pos))&&nearWalk(thresholds,p,bodies[0],old)
   if(rooms&&detailed)keepRoom(p,old)
-  if(detailed&&!p.plan&&!p.ride&&!p.passenger&&!p.platform&&bodies[p.near]?.descent==='ground')sweepGround(p,old,bodies[p.near],planned)
+  if(detailed&&!p.plan&&!p.ride&&!p.passenger&&!p.platform&&bodies[p.near]?.descent==='ground'){
+    sweepGround(p,old,bodies[p.near],planned)
+    if(sweep)climbPace(p,old,bodies[p.near],Math.max(length(steered)*dt,length(sub(planned,old)),onward?length(onward):0))
+  }
   const supported=p.pos
   if(detailed&&p.near===0&&slideCaves(p,old,bodies[0])&&p.plan)detach(p)
   if(p.ride&&!p.plan)flotilla.protect(p,old)

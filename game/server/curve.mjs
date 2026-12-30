@@ -37,7 +37,7 @@ const frame0=(id,t)=>{const q=position(domain(id),t);return {c:q.center,l:q.loca
 // For planning: the same from a few moments of the trip, with straight lines between them. Both ends of every comparison use the same.
 function sky(){
   const kept=new Map()
-  return (id,t,pace)=>{
+  return (id,t)=>{
     id=domain(id);const gap=.125,x=t/gap,i=Math.floor(x),f=x-i,at=k=>{const n=id+' '+k;let q=kept.get(n);if(!q)kept.set(n,q=frame0(id,k*gap));return q}
     const a=at(i),b=at(i+1);return {c:mix(a.c,b.c,f),l:a.l.map((v,k)=>unit(mix(v,b.l[k],f)))}
   }
@@ -142,7 +142,7 @@ function place(c,tab,t,A,B){                                             // amon
   if(c.slip&&w<1)p=add(p,forward(A.l,c.slip),1-w)
   return p
 }
-const at=(c,t)=>c.clock+c.pace*t
+const at=(c,t)=>c.clock+t
 // Does the way pass opposite the goal, as seen from the middle of the goal's planet? Then the short side changes there within a few steps and the planet leaps in the picture.
 // Only such a way goes by way of a direction in the planet's axes that is chosen here once: of six round the goal's side the one that turns most evenly.
 function leap(way,mid){                                                   // the most the planet turns from one sample to the next, beyond what it does shortly before and after
@@ -165,9 +165,9 @@ function* oneSide(c,tab,frame){
 }
 // ---- the view, as one table over the whole trip: forward and up in the axes of A before the middle of the passage, of B after it.
 function* look(c,tab,frame){
-  const f=[],up=[],F0=frame(c.from,at(c,0),c.pace),first=forward(F0.l,c.f)
+  const f=[],up=[],F0=frame(c.from,at(c,0)),first=forward(F0.l,c.f)
   const goal=[]
-  for(let i=0;i<=N;i++){const t=i/N*c.T,A=frame(c.from,at(c,t),c.pace),B=c.same?A:frame(c.to,at(c,t),c.pace);goal.push(unit(add(out(B,c.aim),place(c,tab,t,A,B),-1)));if(i%50===49)yield 2}
+  for(let i=0;i<=N;i++){const t=i/N*c.T,A=frame(c.from,at(c,t)),B=c.same?A:frame(c.to,at(c,t));goal.push(unit(add(out(B,c.aim),place(c,tab,t,A,B),-1)));if(i%50===49)yield 2}
   // Turn once, straight to where the place will be when the turn is done, not after it while it still moves. The shortest such turn within the limits.
   // Is the place outside the picture at the start, this turn alone may be faster, so that it comes into the picture within SEEN seconds.
   const need=a=>{
@@ -184,11 +184,11 @@ function* look(c,tab,frame){
   yield 3;c.first=long;yield* smooth(f,c,goal)
   // The head: carried along from the start, and carried back from the arrival. Both differ by one angle, which is taken out over the trip.
   up.push(forward(F0.l,c.u));for(let i=1;i<=N;i++)up.push(carry(up[i-1],f[i-1],f[i]))
-  const E=frame(c.to,at(c,c.T),c.pace),last=forward(E.l,c.head),roll=Math.atan2(dot(cross(up[N],last),f[N]),dot(up[N],last))
+  const E=frame(c.to,at(c,c.T)),last=forward(E.l,c.head),roll=Math.atan2(dot(cross(up[N],last),f[N]),dot(up[N],last))
   const turned=[]
   for(let i=0;i<=N;i++){const t=i/N;turned.push(spin(up[i],f[i],roll*ease((t-.06)/.74,.4,.4)))}
   yield 4
-  const side=id=>{const q=Array.from({length:N+1},(_,i)=>frame(id,at(c,i/N*c.T),c.pace).l);return [f,turned].map(v=>v.map((x,i)=>inverse(q[i],x)))}
+  const side=id=>{const q=Array.from({length:N+1},(_,i)=>frame(id,at(c,i/N*c.T)).l);return [f,turned].map(v=>v.map((x,i)=>inverse(q[i],x)))}
   const [fa,ua]=side(c.from),[fb,ub]=c.same?[fa,ua]:side(c.to)
   return {fa,ua,fb,ub}
 }
@@ -233,10 +233,10 @@ const answer=(v,ground)=>Array.isArray(v)?v.map(a=>ground(a.b,a.n)):undefined
 const drain=(g,ground)=>{let r=g.next();while(!r.done)r=g.next(answer(r.value,ground));return r.value}
 
 // ---- start. visit: arrival as from sites.mjs. room: free metres around the pilot. Returns the plan's part, or null
-export function* plan(p,visit,bodies,time,pace,room,ground){
+export function* plan(p,visit,bodies,time,room,ground){
   const from=p.sector??0,to=domain(visit.body),near=bodies[p.near],goal=bodies[visit.body],m=(x,o)=>mul(add(x,o,-1),1e6)
   const fromC=m(near.pos,bodies[from].pos),toC=m(goal.pos,bodies[to].pos),off=m(p.pos,near.pos),end=m(visit.eye,goal.pos)
-  const c={site:visit.site,near:p.near,goal:visit.body,from,to,same:near===goal&&from===to,clock:time,pace,fromC,toC,n0:unit(off),n1:unit(end),r0:len(off),r1:len(end),
+  const c={site:visit.site,near:p.near,goal:visit.body,from,to,same:near===goal&&from===to,clock:time,fromC,toC,n0:unit(off),n1:unit(end),r0:len(off),r1:len(end),
     aim:m(visit.aim,bodies[to].pos),f:p.forward.slice(),u:p.up.slice(),head:visit.up.slice(),t:0,push:[],about:null}
   if(p.lane)c.lanes=(p.lane&1?1:-1)*Math.ceil(p.lane/2)*LANE
   const F=unit(add(c.aim,add(toC,end),-1));c.head=unit(add(c.head,F,-dot(c.head,F)))
@@ -265,7 +265,7 @@ export function* plan(p,visit,bodies,time,pace,room,ground){
   // The last swing, from the place below to the place ahead, gets the time it needs.
   const swing=angle(mul(c.n1,-1),F);c.last=clamp(swing/DEG/26,1.4,3.4)+(in1?1.2:0)
   c.up=.7+c.k0/3.8;c.down=.4+c.k1/3.1+c.last*.5
-  const slow=()=>cost()>SOFT*share,dead=()=>cost()>LIMIT*share&&!why.force,heaven=sky(),frame=(id,t)=>heaven(id,t,pace)
+  const slow=()=>cost()>SOFT*share,dead=()=>cost()>LIMIT*share&&!why.force,heaven=sky(),frame=heaven
   const set=()=>{
     c.soft=Math.min(.62,c.last/c.down)
     c.T=Math.max(c.up*.7+c.down*.82+c.lane,2.6);if(c.T>LONGEST){const k=LONGEST/c.T;c.up*=k;c.down*=k;c.T=LONGEST}
@@ -365,7 +365,7 @@ export function* plan(p,visit,bodies,time,pace,room,ground){
   why.tried=[[c.strain,c.hard,c.T]];let best=c.strain;for(let mode=1;mode<4&&best>1.3&&cost()<(SOFT+8)*share;mode++){
     const was=c.mode??0;c.mode=mode;cache.delete(c);yield* tablesSoft(c,heaven);why.tried.push([c.strain,c.hard,c.T]);if(c.strain<best)best=c.strain;else{c.mode=was;cache.delete(c);yield* tablesSoft(c,heaven)}
   }
-  why.last=c.stuck?'elevator':c.strain>1.35?'view '+c.strain.toFixed(2):dead()?'time':same?'':yield* clear(c,yield* tablesSoft(c,heaven),frame,bodies,ground,dead)
+  why.last=c.stuck?'elevator':c.strain>2.4?'view '+c.strain.toFixed(2):dead()?'time':same?'':yield* clear(c,yield* tablesSoft(c,heaven),frame,bodies,ground,dead)
   why.cost=+cost().toFixed(1)
   if(why.last&&!why.force)return null
   // Every comparison with NaN is false, so no limit above would notice one.
@@ -373,7 +373,7 @@ export function* plan(p,visit,bodies,time,pace,room,ground){
   return c
 }
 // The same without a break, for tests and for the start of the server.
-export function begin(...a){const w=[used,since];used=0;since=performance.now();try{return drain(plan(...a),a[6])}finally{[used,since]=w}}
+export function begin(...a){const w=[used,since];used=0;since=performance.now();try{return drain(plan(...a),a[5])}finally{[used,since]=w}}
 // The planning runs beside the server's loop, in a thread with this same file. It gets plain numbers and sends plain numbers. When it has to know the
 // height of the ground it asks, and the loop answers: a server's ground is much too large to have twice.
 const jobs=new WeakMap(),open_=new Map()
@@ -403,7 +403,7 @@ function start(){
 export function ready(key,time,make){
   let j=jobs.get(key);if(j)return j.done&&!(j.due>time)?(j.open=true,j.result):undefined
   const a=make();j={done:!a,result:null,ground:a?.ground,due:a?.lead?time+a.lead:0};jobs.set(key,j);if(!a)return null
-  if(INLINE){j.done=true;j.result=begin(a.p,a.visit,a.bodies,a.time,a.pace,a.room,a.ground);return j.result}
+  if(INLINE){j.done=true;j.result=begin(a.p,a.visit,a.bodies,a.time,a.room,a.ground);return j.result}
   if(!start()){j.done=true;return null}
   const {ground,...rest}=a;j.sent=performance.now();open_.set(j.id=++count,j);thread.postMessage({id:j.id,...rest})
 }
@@ -418,7 +418,7 @@ if(!isMainThread&&workerData?.curve){
     while(queue.length){
       const m=queue.shift();let c=null
       try{
-        share=Math.max(1,3/(1+queue.length/3));used=0;since=performance.now();const g=plan(m.p,m.visit,m.bodies,m.time,m.pace,m.room,true);let r=g.next()
+        share=Math.max(1,3/(1+queue.length/3));used=0;since=performance.now();const g=plan(m.p,m.visit,m.bodies,m.time,m.room,true);let r=g.next()
         while(!r.done){
           if(!Array.isArray(r.value)){r=g.next();continue}
           used+=performance.now()-since;parentPort.postMessage({id:m.id,asks:r.value.map(({b,n})=>({b,n}))})
@@ -446,8 +446,8 @@ const coast=(p,s)=>{
   if(d*h<-1e-4){const r=1/(1-d*h);left=r**(s/h);far=h*r*(1-left)/(1-r)}else if(d>0){const m=Math.min(1,d*s);left=1+m;far=s*(1+m/2)}
   return {go:add(mul(w,far),q,most*most/2),v:add(mul(w,left),q,most)}
 }
-export const need=(p,visit,bodies,time,pace,room,ground,s=lead(p,bodies,room),run=s?coast(p,s):null)=>({p:{sector:p.sector,near:p.near,pos:s?add(p.pos,run.go):p.pos,forward:p.forward,up:p.up,...(s||moves(p)===p.went?{motion:s?run.v:p.went,velocity:null}:{motion:p.motion,velocity:p.velocity}),speed:p.speed,agl:p.agl,lane:p.lane},
-  visit:{site:visit.site,body:visit.body,eye:visit.eye,aim:visit.aim,up:visit.up,view:!!visit.end},lead:s,bodies:bodies.map(b=>({id:b.id,pos:b.pos,radius:b.radius})),time,pace,room,ground})
+export const need=(p,visit,bodies,time,room,ground,s=lead(p,bodies,room),run=s?coast(p,s):null)=>({p:{sector:p.sector,near:p.near,pos:s?add(p.pos,run.go):p.pos,forward:p.forward,up:p.up,...(s||moves(p)===p.went?{motion:s?run.v:p.went,velocity:null}:{motion:p.motion,velocity:p.velocity}),speed:p.speed,agl:p.agl,lane:p.lane},
+  visit:{site:visit.site,body:visit.body,eye:visit.eye,aim:visit.aim,up:visit.up,view:!!visit.end},lead:s,bodies:bodies.map(b=>({id:b.id,pos:b.pos,radius:b.radius})),time,room,ground})
 export const done=key=>{const j=jobs.get(key);return j?.done&&(!j.due||j.open)}
 export const pending=()=>open_.size
 if(enabled&&isMainThread&&!INLINE)start()                               // there before the first player
@@ -480,7 +480,7 @@ export function adjust(p,c,bodies){
 export function warm(pilot,visits,bodies,ground){
   if(known&&!reach){known.then(()=>warm(pilot,visits,bodies,ground));return}
   const from=performance.now(),force=why.force
-  try{why.force=true;for(let n=0;n<4&&performance.now()-from<1500;n++)for(const v of visits)begin(pilot(),v,bodies,20000+n*97,1,.05,ground)}catch{}
+  try{why.force=true;for(let n=0;n<4&&performance.now()-from<1500;n++)for(const v of visits)begin(pilot(),v,bodies,20000+n*97,.05,ground)}catch{}
   why.force=force;why.last=''
 }
 const closest=(a,b)=>{const d=add(b,a,-1),l=dot(d,d);return l?add(a,d,clamp(-dot(a,d)/l)):a}      // the point of a stretch that is nearest to the middle

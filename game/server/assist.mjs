@@ -133,7 +133,8 @@ function intersection(p,target,boost){
 
 // A cable is a slender moving line, not a series of concentric speed
 // limits. Follow its bend when climbing, leave the parallel axis open
-// and brake only closing motion against the wire or the approaching dock.
+// and brake only closing motion against the wire. Its two ends stand on
+// the ground, and the ground has its own rule.
 function cable(p,target,held,boost,gain){
   if(!tether.active(p))return target
   const [x,y,z]=tether.toLocal(p.pos),span=tether.span
@@ -147,17 +148,11 @@ function cable(p,target,held,boost,gain){
   const magnitude=Math.max(1e-14,length(target))
   const edge=Math.min(y,span-y),pad=tether.lineOnly?18:55+145*smooth((500-edge)/500)
   const fast=1+3.8*boost,scale=gain*fast*1e-6
-  const dock=Math.max(0,Math.abs(edge)-12)
-  const lateralScale=Math.min(46+1.22*radius,14+1.28*dock+1.1*Math.max(0,radius-31500))
+  const lateralScale=46+1.22*radius
   const climbScale=(84+1.3*radius)*Math.exp(Math.min(12,1.55*held))
   const sign=axial<0?-1:1
-  const available=Math.max(0,sign<0?y:span-y)
-  const arrival=(5+available*(1.06+1.4*boost))*1e-6
-  const climb=sign*Math.min(Math.abs(axial)*Math.min(1,climbScale*scale/magnitude),arrival)
+  const climb=axial*Math.min(1,climbScale*scale/magnitude)
   const lateral=mul(side,Math.min(1,lateralScale*scale/magnitude))
-  const closing=dot(p.velocity,axis)
-  const room=Math.max(0,closing<0?y:span-y)
-  p.velocity=brake(p.velocity,mul(axis,closing<0?1:-1),(8+room*(1.45+1.77*boost))*1e-6)
   // Keep the conservative pad for a tap or an axial pass. A sustained
   // lateral approach can use the space up to the nearest actual tower,
   // service gallery or track, then settle to the same inspection speed.
@@ -221,7 +216,7 @@ export function drive(p,bodies,dir,requested,fast,down,dt){
   // held input let its range open continuously as clearance increases.
   // Climbing out can still traverse many scales. Brake without delay.
   if(terrain&&p.thrustTime>0&&p.thrustScale>0){
-    const rise=1.05+2.7*smooth((climb-.08)/.61)
+    const rise=.9+(.7+boost)*smooth((climb-.08)/.61)
     speed=Math.min(speed,p.thrustScale*Math.exp(dt*rise))
   }
   p.thrustScale=terrain?speed:0

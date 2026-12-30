@@ -36,6 +36,15 @@ game/draw/draw.py views.txt pictures/     # one view a line: dunes 0 dune-field 
 
 This draws with the real renderer, without a gateway, and prints CPU-seconds per picture. The line above reads: name, planet, place (or `lat,lon`), metres above ground, degrees down, degrees turned, height of the sun. See [`draw/views.mjs`](draw/views.mjs).
 
+## Fly it without pictures
+
+```sh
+node game/test/travel.mjs                 # all 51 places in about a minute on 16 CPUs with 32 GB
+node game/test/travel.mjs gorge --trace   # one place, two lines a second
+```
+
+This runs the gateway's own movement code: menu trip, walk, dive from 3000 km and climb. It fails on a step through the ground, a stop on the way, 2 s without a way out, or a jump in speed. It needs the gateway's data files.
+
 ## Rules for the picture
 
 - The renderer must give the same picture on every VM, because one picture is drawn by several. So no `-ffast-math`, no random numbers without a fixed seed, no clock.

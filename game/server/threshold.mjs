@@ -129,6 +129,9 @@ export function crossThreshold(field,p,body,from,dt,others,space){
       }
     }
   }
+  // A doorstep is climbed no faster than he walks: straight up first, then on, with his speed kept.
+  const pace=Math.max(run,.5*dt),climbing=y>Math.max(rise,0)+pace
+  if(climbing)motion=mul(up,Math.max(rise,0)+pace)
   const candidate=add(from,motion,1e-6)
   for(const other of others)if(other!==p){
     const gap=space(other)
@@ -140,7 +143,7 @@ export function crossThreshold(field,p,body,from,dt,others,space){
   const post=add(candidate,body.pos,-1),above=length(post)-body.radius
   const lift=(above-field.level(body.id,post[0],post[1],post[2],above))*1e6
   if(lift<eye-.0001){p.pos=from;p.velocity=[0,0,0];return}
-  if(limit<1||Math.abs(rise-y)>.0005){
+  if(!climbing&&(limit<1||Math.abs(rise-y)>.0005)){
     // Motion into a wall cannot survive as hidden kinetic energy.
     const expiry=1e-6/dt,permitted=mul(motion,expiry)
     const actual=dot(permitted,up)
