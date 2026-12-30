@@ -2,6 +2,8 @@
 from pathlib import Path
 import hashlib,re,workshare,json
 
+SORTS=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue)\b')  # see same.hpp
+
 def replace_once(text,before,after):
     if text.count(before)!=1:
         raise ValueError('review changed production expression '+repr(before[:110]))
@@ -19,6 +21,7 @@ def world_state(text):
             std::memcpy(&root,&packet,sizeof(root));''')
 
 def adapt(name,text):
+    text=SORTS.sub(r'ftl_same::\1',text)
     if name=='world-state.hpp':text=world_state(text)
     if name=='civ-trim.hpp':
         text=replace_once(text,'#include <malloc.h>','''#include <malloc.h>
@@ -197,6 +200,7 @@ template<class To,class From> inline To ftl_packet(const From& x) {
 
 def city(name,text):
     """The towns, the cable, the traffic: written for clang."""
+    text=SORTS.sub(r'ftl_same::\1',text)
     text=text.replace('__builtin_elementwise_sqrt','ftl_sqrt').replace('__builtin_elementwise_floor','ftl_floor').replace('__builtin_reduce_or','ftl_any').replace('__builtin_reduce_max','ftl_most').replace('__builtin_reduce_min','ftl_least')
     if name in ('people.hpp','crowd.hpp'):text=re.sub(r'(?<![\w.>])(?<!::)noise\(\{','noise(V{',text)
     if name=='footing.hpp':text=text.replace('const Foot& f=','const auto& f=')

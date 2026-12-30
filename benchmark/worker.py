@@ -71,24 +71,38 @@ def same(path, sha):
     return h.hexdigest() == sha
 
 
-checked = {}  # {list: the maps in it}
+checks = {}  # {list: the check of its maps, which goes on beside the first start}
+
+
+def files(list):
+    with open(keep('programs', list)) as f:
+        return [(f'{DATA}/data/{path}', size, sha) for path, size, sha in json.load(f)]
+
+
 def maps(list):
-    """Makes this VM's maps those of the list, compared byte for byte once. The game starts without some of them and draws a
-    world without its lakes, so no player starts before this."""
-    if list in checked:
-        return
+    """Makes this VM's maps those of the list, compared byte for byte. True if one was not right."""
     def one(path, size, sha):
-        path = f'{DATA}/data/{path}'
-        if not os.path.exists(path) or not same(path, sha):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            data = ask(f'/data/{sha}')
-            if data is None or hashlib.sha256(data).hexdigest() != sha:
-                raise RuntimeError(f'{path} is not the map that the game uses')
-            with open(path, 'wb') as f:
-                f.write(data)
-        return path
-    with open(keep('programs', list)) as f, concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        checked[list] = set(pool.map(lambda row: one(*row), json.load(f)))
+        if os.path.exists(path) and same(path, sha):
+            return False
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = ask(f'/data/{sha}')
+        if data is None or hashlib.sha256(data).hexdigest() != sha:
+            raise RuntimeError(f'{path} is not the map that the game uses')
+        with open(path, 'wb') as f:
+            f.write(data)
+        return True
+    with concurrent.futures.ThreadPoolExecutor(32) as pool:
+        return any([*pool.map(lambda row: one(*row), files(list))])
+
+
+def check(list):
+    """Begins the check of the maps, once for each list. The disk of a new VM comes over the network when it is read, so the check
+    also brings the maps while the players get ready. They start beside it only if every map is there with its right size."""
+    if list not in checks:
+        checks[list] = concurrent.futures.ThreadPoolExecutor(1).submit(maps, list)
+        if not all(os.path.exists(path) and os.path.getsize(path) == size for path, size, _ in files(list)):
+            checks[list].result()
+    return checks[list]
 
 
 class Player:
@@ -204,20 +218,27 @@ def do(job):
                 return
     threading.Thread(target=still, daemon=True).start()
     try:
-        maps(job['data'])
+        right = check(job['data'])
+        beside = not right.done()
         track = keep('tracks', runs[0]['track'])
         wanted = {run['program']: run for run in runs}
         for sha, player in list(Player.all.items()):
             if sha in wanted and wanted[sha]['towns'] != player.towns or sha not in wanted and len({*Player.all, *wanted}) > MOST:
                 player.stop()
-        for sha, run in wanted.items():
-            if sha not in Player.all:
-                folder = keep('programs', sha, True)
-                if not (track and folder):
-                    return False
-                Player(sha, run['towns'], folder)
-        for player in list(Player.all.values()):
-            player.wait()
+        while True:
+            for sha, run in wanted.items():
+                if sha not in Player.all:
+                    folder = keep('programs', sha, True)
+                    if not (track and folder):
+                        return False
+                    Player(sha, run['towns'], folder)
+            for player in list(Player.all.values()):
+                player.wait()
+            if not (right.result() and beside):
+                break
+            beside = False  # a map was not right, and a player may have read it
+            for player in list(Player.all.values()):
+                player.stop()
         for run in runs:
             start, timed, sent = time.time(), run['n'] >= 0, b''
             player = Player.all.get(run['program'])
@@ -258,6 +279,11 @@ os.makedirs(KEEP, exist_ok=True)
 os.makedirs(f'{DATA}/cache/heads', exist_ok=True)
 if sys.argv[1:2] == ['fetch']:
     maps(sys.argv[2])
+    keeps = {path for path, *_ in files(sys.argv[2])}
+    for folder, _, names in os.walk(f'{DATA}/data'):  # what the game no longer reads
+        for name in names:
+            if f'{folder}/{name}' not in keeps:
+                os.remove(f'{folder}/{name}')
     for sha in sys.argv[3:]:  # one start with all towns leaves in the cache what each VM would else make again for minutes
         folder = keep('programs', sha, True)
         index = json.load(open(f'{folder}/worker.json'))['PERI_CIV_PLACES'].replace('{game}', f'{DATA}/data')

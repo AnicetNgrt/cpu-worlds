@@ -1,0 +1,82 @@
+#pragma once
+// Sorting that leaves equal elements where GNU's C++ library leaves them. The standard does not say where that is, FTLC's own
+// library puts them elsewhere, and then the towns choose other houses, lamps and boxes. Written from the description of the
+// methods: introsort with the median of three and runs of 16, heaps with a hole that sinks to the bottom first.
+#include <cstddef>
+#include <functional>
+#include <iterator>
+#include <utility>
+#include <vector>
+namespace ftl_same {
+template<class I> using Way = typename std::iterator_traits<I>::difference_type;
+template<class I> using Thing = typename std::iterator_traits<I>::value_type;
+
+template<class I, class T, class L> void rise(I first, Way<I> hole, Way<I> top, T thing, L& less) {
+    for (Way<I> parent = (hole - 1) / 2; hole > top && less(first[parent], thing); parent = (hole - 1) / 2) { first[hole] = std::move(first[parent]); hole = parent; }
+    first[hole] = std::move(thing);
+}
+template<class I, class T, class L> void sink(I first, Way<I> hole, Way<I> count, T thing, L& less) {
+    const Way<I> top = hole; Way<I> child = hole;
+    while (child < (count - 1) / 2) { child = 2 * (child + 1); if (less(first[child], first[child - 1])) --child; first[hole] = std::move(first[child]); hole = child; }
+    if (count % 2 == 0 && child == (count - 2) / 2) { child = 2 * (child + 1); first[hole] = std::move(first[child - 1]); hole = child - 1; }
+    rise(first, hole, top, std::move(thing), less);
+}
+template<class I, class L> void heap(I first, I last, L& less) {
+    const Way<I> count = last - first;
+    if (count > 1) for (Way<I> parent = (count - 2) / 2;; --parent) { Thing<I> thing = std::move(first[parent]); sink(first, parent, count, std::move(thing), less); if (!parent) return; }
+}
+// The first of the heap goes to `to`, and what stood there into the heap.
+template<class I, class L> void take(I first, I last, I to, L& less) { Thing<I> thing = std::move(*to); *to = std::move(*first); sink(first, Way<I>(0), last - first, std::move(thing), less); }
+template<class I, class L> void choose(I first, I middle, I last, L& less) { heap(first, middle, less); for (I i = middle; i < last; ++i) if (less(*i, *first)) take(first, middle, i, less); }
+template<class I, class L> void partial(I first, I middle, I last, L& less) { choose(first, middle, last, less); for (; middle - first > 1;) { --middle; take(first, middle, middle, less); } }
+
+template<class I, class L> void back(I at, L& less) { Thing<I> thing = std::move(*at); for (I before = at - 1; less(thing, *before); --before) { *at = std::move(*before); at = before; } *at = std::move(thing); }
+template<class I, class L> void insertion(I first, I last, L& less) {
+    if (first == last) return;
+    for (I i = first + 1; i != last; ++i)
+        if (less(*i, *first)) { Thing<I> thing = std::move(*i); for (I j = i; j != first; --j) *j = std::move(*(j - 1)); *first = std::move(thing); } else back(i, less);
+}
+template<class I, class L> I cut(I first, I last, L& less) {
+    const I a = first + 1, b = first + (last - first) / 2, c = last - 1;
+    std::iter_swap(first, less(*a, *b) ? less(*b, *c) ? b : less(*a, *c) ? c : a : less(*a, *c) ? a : less(*b, *c) ? c : b);
+    for (I low = first + 1, high = last;; ++low) {
+        while (less(*low, *first)) ++low;
+        --high; while (less(*first, *high)) --high;
+        if (!(low < high)) return low;
+        std::iter_swap(low, high);
+    }
+}
+template<class N> int depth(N count) { int bits = 0; while (count > 1) { count /= 2; ++bits; } return 2 * bits; }
+template<class I, class L> void halves(I first, I last, int depth, L& less) {
+    while (last - first > 16) { if (!depth--) return partial(first, last, last, less); const I middle = cut(first, last, less); halves(middle, last, depth, less); last = middle; }
+}
+
+template<class I, class L = std::less<>> void sort(I first, I last, L less = {}) {
+    if (first == last) return;
+    halves(first, last, depth(last - first), less);
+    if (last - first > 16) { insertion(first, first + 16, less); for (I i = first + 16; i != last; ++i) back(i, less); } else insertion(first, last, less);
+}
+template<class I, class L = std::less<>> void nth_element(I first, I nth, I last, L less = {}) {
+    if (first == last || nth == last) return;
+    for (int left = depth(last - first); last - first > 3;) {
+        if (!left--) { choose(first, nth + 1, last, less); std::iter_swap(first, nth); return; }
+        const I middle = cut(first, last, less);
+        if (middle <= nth) first = middle; else last = middle;
+    }
+    insertion(first, last, less);
+}
+template<class I, class L = std::less<>> void partial_sort(I first, I middle, I last, L less = {}) { if (first != middle) partial(first, middle, last, less); }
+
+template<class T, class C = std::vector<T>, class L = std::less<typename C::value_type>> class priority_queue {
+    C all; L less;
+public:
+    priority_queue() = default;
+    explicit priority_queue(const L& l) : less(l) {}
+    bool empty() const { return all.empty(); }
+    size_t size() const { return all.size(); }
+    const T& top() const { return all.front(); }
+    template<class... A> void emplace(A&&... a) { all.emplace_back(std::forward<A>(a)...); T thing = std::move(all.back()); rise(all.begin(), std::ptrdiff_t(all.size()) - 1, std::ptrdiff_t(0), std::move(thing), less); }
+    void push(T thing) { emplace(std::move(thing)); }
+    void pop() { if (all.size() > 1) take(all.begin(), all.end() - 1, all.end() - 1, less); all.pop_back(); }
+};
+}

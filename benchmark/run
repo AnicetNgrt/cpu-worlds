@@ -57,19 +57,6 @@ def maps(queue, builder):
         boat('ssh', queue, "sed -i '/ cpuw-maps$/d' ~/.ssh/authorized_keys")
 
 
-def image(needs, host, cookie):
-    """Puts the maps, the programs and what those make when they get ready into the VM image, so that hundreds of VMs need not."""
-    vm = json.loads(boat('new', '--json', '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-monitoring', '--ttl', '1200',
-                         '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-image').strip().splitlines()[-1])
-    vm = vm.get('id') or vm['sandbox']['id']
-    try:
-        boat('ssh', vm, 'bash -s', input='set -e\nsudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-numpy\n'
-             f"cd; rm -rf kept; export CPUW_QUEUE=https://{host} CPUW_COOKIE='{cookie}'; curl -fsS -b \"$CPUW_COOKIE\" $CPUW_QUEUE/worker -o /tmp/worker.py; python3 /tmp/worker.py fetch {' '.join(needs)}; sync\n")
-        boat('snapshot', vm, 'cpuw-bench')
-    finally:
-        boat('delete', vm, '--yes')
-
-
 def host(vm):
     """The machine that a VM lives on: VMs on one machine share the first half of their address."""
     return ':'.join(vm['ip'].split(':')[:4])
@@ -84,6 +71,24 @@ def guarded(vms, private):
         print(f'{len(off)} of the {len(ids)} VMs of the game are not on', flush=True)
     return {host(v) for v in vms if v['ip'] and v['labels'].get('job') != 'bench-worker'
             and (v['id'] in ids or v['name'].startswith(names) or any(v['labels'].get(k) == x for k, x in labels))}
+
+
+def image(needs, private, link, cookie):
+    """Puts the maps, the programs and what those make when they get ready into the VM image, so that hundreds of VMs need not."""
+    for _ in range(10):
+        vm = json.loads(boat('new', '--json', '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-monitoring', '--ttl', '1800',
+                             '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-image').strip().splitlines()[-1])
+        vm = vm.get('id') or vm['sandbox']['id']
+        try:
+            everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
+            if any(v['id'] == vm and v['ip'] and host(v) in guarded(everyone, private) for v in everyone):
+                continue
+            boat('ssh', vm, 'bash -s', input='set -e\nsudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-numpy\n'
+                 f"cd; rm -rf kept bench-data/cache/heads; export CPUW_QUEUE=https://{link} CPUW_COOKIE='{cookie}'; curl -fsS -b \"$CPUW_COOKIE\" $CPUW_QUEUE/worker -o /tmp/worker.py; python3 /tmp/worker.py fetch {' '.join(needs)}; sync\n")
+            return boat('snapshot', vm, 'cpuw-bench')
+        finally:
+            boat('delete', vm, '--yes')
+    raise SystemExit('Ten VMs in a row stood on hosts of the game. There is no image.')
 
 
 def main():
@@ -115,7 +120,7 @@ def main():
     # What Boat's page would set after opening the private link once.
     cookie = '_port_auth=' + '.'.join(base64.urlsafe_b64encode(urllib.parse.parse_qs(link.query)[k][0].encode()).decode().rstrip('=') for k in ('_generation', '_token'))
     if now['waiting'] and not set(now['needs']) <= set(now['image']):
-        image(now['needs'], link.hostname, cookie)
+        image(now['needs'], private, link.hostname, cookie)
         boat('ssh', queue, 'cat > bench/image.json', input=json.dumps(now['needs']))
         print(f'{time.time() - began:.0f} s: the image holds the programs', flush=True)
     most, made, away, hosts = int(os.environ.get('CPUW_VMS', 25)), [], {}, set()
@@ -154,7 +159,7 @@ def main():
             with tempfile.NamedTemporaryFile('w', suffix='.sh') as f:
                 f.write(START)
                 f.flush()
-                boat('new', '--json', '--count', str(need), '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '3600',
+                boat('new', '--json', '--count', str(need), '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '10800',
                      '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
                      '-e', f'CPUW_QUEUE=https://{link.hostname}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
         print(f"{time.time() - began:.0f} s: {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['failed']} failed, handed out and ended {now['handed']}, {now['dollars']} dollars, {now['vms']} VMs at work of {len(stay)} on {len({host(v) for v in stay})} hosts, {len(hosts)} hosts so far, {len(away)} deleted from hosts of the game, {max(need, 0)} asked for", flush=True)

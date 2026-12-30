@@ -9,7 +9,7 @@ import concurrent.futures as cf, json, os, re, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [f'{TOP}/game', HERE]
-import adapt, build as game, workshare
+import adapt, build as game, order, workshare
 
 FTLC = os.environ.get('FTLC', '/opt/cpuw/ftlc/ftlc')
 WORK = f'{game.OUT}/ftlc'
@@ -67,7 +67,7 @@ def put(folder, files, change, parallel=False):
 
 def compile(name, folder, flags, unit):
     out = f'{WORK}/{name}.o'
-    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', *(f for f in flags if f not in DROP), '-c', unit, '-o', out],
+    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', *(f for f in flags if f not in DROP), '-c', unit, '-o', out],
                        cwd=folder, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f'{name}: {r.stderr[-2500:]}')
@@ -97,11 +97,11 @@ def town(p, flags):
             files[header] = files[unit]
         with open(f"{game.GAME}/{main_steps}") as f:
             rest = 'namespace civ {\nstruct Build:Kit' + f.read().split('struct Build:Kit', 1)[1]
-    def change(n, text):
+    def arrange(n, text):
         if 'units' in p and n in ('steps.hpp', 'civ-farlazy.hpp'):
             text = '#pragma once\n' + text + (rest if n == 'steps.hpp' else '')
-        return adapt.city(n, text)
-    put(top, files, change)
+        return text
+    put(top, files, arrange)
     if not os.path.exists(f'{top}/core.h'):
         shutil.copy(f'{game.GAME}/scene/core.h', top)
     if 'generator' in p:  # a table that the town's own source makes
@@ -110,21 +110,28 @@ def town(p, flags):
         game.run(['./generate'], top)
         table = open(f"{top}/{g['out']}", 'rb').read()
         open(f"{top}/{g['include']}", 'w').write(''.join('"' + ''.join(f'\\x{b:02x}' for b in table[i:i + 64]) + '"\n' for i in range(0, len(table), 64)))
-    own = [f'-D{n}={n}_{slot}' for n in OWN]
     if 'units' in p:
         main = p['units'][0]
         if {u['unit'] for u in p['units'][1:]} != set(FASTER):
             raise RuntimeError(f'{name}: its units changed, see FASTER')
-        extra, flags, unit, root, includes = [], main['flags'], f"{top}/{main['unit']}", top, []
+        flags, unit, root, includes = main['flags'], f"{top}/{main['unit']}", top, []
     elif 'paired' in p:
-        extra, root, includes = [], f'{top}/roles/{slot}/market/source/tree/render', p['paired']['halves']['market']
+        root, includes = f'{top}/roles/{slot}/market/source/tree/render', p['paired']['halves']['market']
         unit = f'{root}/civ-city.cpp'
     else:
-        extra, root, includes = [], os.path.normpath(f"{top}/{p.get('build_root', '.')}"), p.get('includes', [])
+        root, includes = os.path.normpath(f"{top}/{p.get('build_root', '.')}"), p.get('includes', [])
         unit = f"{top}/{p['unit']}"
+    flags = [*flags, *(f'-I{top}/{i}' for i in includes)]
+    calls = order.find(order.tool(WORK), os.path.realpath(top), unit, root, flags)
+    for n in files:  # now as FTLC takes it
+        if n.endswith(('.h', '.hpp', '.cpp', '.inc')):
+            with open(f'{top}/{n}', 'rb') as f:
+                data = order.fix(f.read(), calls.get(os.path.realpath(f'{top}/{n}'), []))
+            with open(f'{top}/{n}', 'wb') as f:
+                f.write(adapt.city(os.path.basename(n), data.decode(errors='surrogateescape')).encode(errors='surrogateescape'))
     with open(f'{unit}.town.cpp', 'w') as f:
         f.write(outside(p, os.path.basename(unit)))
-    return [compile(name, root, [*flags, *own, *(f'-I{top}/{i}' for i in includes)], f'{unit}.town.cpp'), *extra]
+    return [compile(name, root, [*flags, *(f'-D{n}={n}_{slot}' for n in OWN)], f'{unit}.town.cpp')]
 
 
 def part(name, folder_files, change, flags, unit, own=()):
@@ -189,6 +196,7 @@ def main(out):
     os.makedirs(WORK, exist_ok=True)
     steps, t = game.steps(), game.load('places/places.json')
     draw = steps['draw'][1]
+    order.tool(WORK)
     jobs = {p['name']: (town, p, p.get('flags', t['flags'])) for p in t['places']}
     jobs['controls'] = (controls,)
     jobs['scene'] = part, 'scene', steps['scene'][0], adapt.adapt, [*flags_of(steps['scene'][1]), '-DPERI_SKY_ASM_OFF'], 'render/scene.cpp'
@@ -209,10 +217,10 @@ def main(out):
                 print(f'FAILED {running[job]} {e}', file=sys.stderr, flush=True)
     if failed:
         sys.exit(f'{failed} parts failed')
-    # controls first: a town asks for its settings while the program starts, and that needs the table of all towns.
-    order = ['controls', *(p['name'] for p in t['places']), 'cable', 'traffic', 'core', 'scene', 'player']
+    # The controls first: a town asks for its settings while the program starts, and that needs the table of all towns.
+    first = ['controls', *(p['name'] for p in t['places']), 'cable', 'traffic', 'core', 'scene', 'player']
     os.makedirs(out, exist_ok=True)
-    r = subprocess.run([FTLC, '-O3', '-ferror-limit=400', *(o for n in order for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
+    r = subprocess.run([FTLC, '-O3', '-ferror-limit=400', *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-60000:])
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
