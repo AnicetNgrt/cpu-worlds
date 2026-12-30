@@ -13,4 +13,5 @@ $(OUT)/live_cover: live/cover.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 .PHONY: cinder-map
 cinder-map: $(OUT)/cinder-map
 $(OUT)/cinder-map: live/cinder-map.cpp $(STATE) state/world.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/cinder-map.cpp -o $@
-$(OUT)/live_lakes: live/lakes.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
+$(OUT)/live_lakes: live/lakes.cpp live/balance.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
+$(OUT)/live_valleys: live/valleys.cpp live/balance.hpp live/relief.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/valleys.cpp simulate/rivers.cpp -o $@

@@ -26,7 +26,7 @@ struct Shape {  // neighbours and distances of the cells of a whole level, or of
   Grid g; bool whole; Cell corner; int bits; int64_t rows, cells; std::vector<float> px, py, pz, area;
   explicit Shape(Grid grid) : Shape(grid, {0, 0, 0}, 8 + grid.level, 6 * grid.n) {}
   Shape(Grid grid, Cell from, int side_bits) : Shape(grid, from, side_bits, int64_t(1) << side_bits) {}
-  int64_t at(I i) const { return whole ? int64_t(i) : g.index({corner.face, corner.x + (i & ((I(1) << bits) - 1)), corner.y + (i >> bits)}); }  // number of the cell in the grid
+  int64_t at(I i) const { return whole ? int64_t(i) : g.index(wrap(g.n, {corner.face, corner.x + int64_t(i & ((I(1) << bits) - 1)), corner.y + int64_t(i >> bits)})); }  // number of the cell in the grid
   double run(I a, I b) const { double x = double(px[a]) - px[b], y = double(py[a]) - py[b], z = double(pz[a]) - pz[b]; return g.radius * std::sqrt(x * x + y * y + z * z); }
  private:
   Shape(Grid grid, Cell from, int side_bits, int64_t all_rows) : g(grid), whole(all_rows == 6 * grid.n), corner(from), bits(side_bits), rows(all_rows), cells(rows << bits), px(cells), py(cells), pz(cells), area(cells) {
@@ -489,21 +489,21 @@ void write(World& world, Land& land, double years) {
     age[i] = float(std::log2(std::clamp(1 / std::max(1e-9, double(land.cut_[i] + land.laid_[i] + land.slid_[i]) / years), 1.0, 1e9)));
   });
 }
-// Mean over some `reach` cells around each cell of a square piece, counting only cells with weight. Three passes of a moving mean.
-Floats around(const Shape& s, Floats v, Floats weight, int reach) {
-  const int64_t n = int64_t(1) << s.bits; s.each([&](I i) { v[i] *= weight[i]; });
-  auto pass = [&](Floats& f, int64_t step, int64_t line) {
+// Mean over a square of 2 * reach + 1 cells around each cell of a square piece, three times: a smooth hill. Zero beyond the edge.
+Floats around(const Shape& s, Floats v, int reach) {
+  const int64_t n = int64_t(1) << s.bits, block = 32; const double even = 1.0 / (2 * reach + 1);
+  for (int k = 0; k < 3; k++) {
 #pragma omp parallel for schedule(static)
-    for (int64_t l = 0; l < n; l++) {
-      std::vector<double> sum(size_t(n) + 1); float* a = &f[size_t(l * line)];
-      for (int64_t k = 0; k < n; k++) sum[k + 1] = sum[k] + a[k * step];
-      for (int64_t k = 0; k < n; k++) a[k * step] = float(sum[std::min(n, k + reach + 1)] - sum[std::max<int64_t>(0, k - reach)]);
+    for (int64_t y = 0; y < n; y++) {
+      std::vector<double> sum(size_t(n) + 1); float* a = &v[size_t(y * n)]; for (int64_t x = 0; x < n; x++) sum[x + 1] = sum[x] + a[x];
+      for (int64_t x = 0; x < n; x++) a[x] = float((sum[std::min(n, x + reach + 1)] - sum[std::max<int64_t>(0, x - reach)]) * even);
     }
-  };
-  for (int k = 0; k < 3; k++) for (Floats* f : {&v, &weight}) {
-    pass(*f, 1, n), pass(*f, n, 1); const float even = float(1.0 / ((2.0 * reach + 1) * (2 * reach + 1))); s.each([&](I i) { (*f)[i] *= even; });
+#pragma omp parallel for schedule(static)
+    for (int64_t x = 0; x < n; x += block) {
+      std::vector<double> sum(size_t((n + 1) * block)); for (int64_t y = 0; y < n; y++) for (int64_t b = 0; b < block; b++) sum[(y + 1) * block + b] = sum[y * block + b] + v[size_t(y * n + x + b)];
+      for (int64_t y = 0; y < n; y++) { const double *p = &sum[std::min(n, y + reach + 1) * block], *q = &sum[std::max<int64_t>(0, y - reach) * block]; for (int64_t b = 0; b < block; b++) v[size_t(y * n + x + b)] = float((p[b] - q[b]) * even); }
+    }
   }
-  s.each([&](I i) { v[i] = weight[i] > 1e-6f ? v[i] / weight[i] : 0; });
   return v;
 }
 }  // namespace
@@ -554,9 +554,9 @@ void rivers(World& world, const RiverRules& rules) {
   write(world, *land, years);
 }
 
-Valley valleys(const Grid& g, Cell corner, int side_bits, const std::vector<float>& ground, const std::vector<uint8_t>& keep, const std::vector<float>& hardness, const std::vector<float>& runoff, const ValleyRules& rules) {
+Valley valleys(const Grid& g, Cell corner, int side_bits, const std::vector<float>& ground, const std::vector<uint8_t>& keep, const std::vector<float>& hardness, const std::vector<float>& runoff, const ValleyRules& rules, const std::vector<float>& start) {
   Land land(Shape(g, corner, side_bits), rules.gravity); const Shape& s = land.s; const size_t n = land.cells(); const int64_t side = int64_t(1) << side_bits;
-  land.z = ground, land.hard = hardness, land.runoff = runoff, land.loose.assign(n, 0), land.load.assign(n, 0), land.cut_.assign(n, 0), land.laid_.assign(n, 0), land.slid_.assign(n, 0), land.waiting.assign(n, 0), land.sea.assign(n, 0);
+  land.z = start.empty() ? ground : start, land.hard = hardness, land.runoff = runoff, land.loose.assign(n, 0), land.load.assign(n, 0), land.cut_.assign(n, 0), land.laid_.assign(n, 0), land.slid_.assign(n, 0), land.waiting.assign(n, 0), land.sea.assign(n, 0);
   const int reach = std::max(1, int(rules.country / 2 / (1.5707963 * g.radius / g.n))); const double dt = rules.years / rules.steps;
   std::vector<uint8_t> seen(n);  // low ground is sea when it is wider than the averages below, otherwise a hollow that rivers fill or drain
   for (I start = 0; start < n; start++) if (ground[start] <= 0 && !seen[start]) {
@@ -564,12 +564,14 @@ Valley valleys(const Grid& g, Cell corner, int side_bits, const std::vector<floa
     for (size_t k = 0; k < part.size(); k++) { s.near(part[k], nb); for (I j : nb) if (j != NONE && ground[j] <= 0 && !seen[j]) seen[j] = 1, part.push_back(j); }
     if (part.size() > size_t(reach) * reach) for (I i : part) land.sea[i] = 1;
   }
-  s.each([&](I i) { if (!land.sea[i] && keep[i]) land.sea[i] = 2; });
-  Floats free(n), rise(n); s.each([&](I i) { free[i] = land.sea[i] != 1; }); const Floats country = around(s, ground, free, reach);
-  s.each([&](I i) { int64_t x = i % side, y = i / side; if (!land.sea[i] && (x == 0 || y == 0 || x == side - 1 || y == side - 1)) land.sea[i] = 2, land.z[i] = std::max(1.f, country[i]); free[i] = !land.sea[i]; });
+  s.each([&](I i) { if (!land.sea[i] && keep[i]) land.sea[i] = 2; if (land.sea[i]) land.z[i] = ground[i]; });
+  Floats free(n), rise(n); s.each([&](I i) { free[i] = land.sea[i] != 1; }); const Floats all = around(s, free, reach);
+  auto mean = [&](const Floats& z) { Floats v(n); s.each([&](I i) { v[i] = z[i] * free[i]; }); v = around(s, std::move(v), reach); s.each([&](I i) { v[i] = all[i] > 1e-6f ? v[i] / all[i] : 0; }); return v; };
+  const Floats country = mean(ground);
+  s.each([&](I i) { int64_t x = i % side, y = i / side; if (!land.sea[i] && (x == 0 || y == 0 || x == side - 1 || y == side - 1)) land.sea[i] = 2, land.z[i] = std::max(1.f, start.empty() ? country[i] : start[i]); });
   double rain = s.total([&](I i) { return double(runoff[i]) * s.area[i]; }); land.runoff_mean = rain / s.total([&](I i) { return double(s.area[i]); });
   for (int k = 0; k < rules.steps; k++) {
-    Floats now = around(s, land.z, free, reach);  // the plates push where the country stands lower than it did
+    const Floats now = mean(land.z);  // the plates push where the country stands lower than it did
     s.each([&](I i) { rise[i] = float(std::clamp(double(country[i]) - now[i], 0.0, rules.push * dt)); if (!land.sea[i]) land.z[i] += rise[i]; });
     land.drain(), land.gather_flow(), land.wear_down(dt), land.slide(dt, 2);
   }

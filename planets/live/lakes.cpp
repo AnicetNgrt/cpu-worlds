@@ -5,14 +5,14 @@
 #include <fstream>
 #include "core.h"
 #include "terrain.hpp"
-#include "rainfall.hpp"
+#include "balance.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <numeric>
 #include <omp.h>
 #include <queue>
 #include <vector>
-using namespace peri::geo;
+using namespace peri::geo; using cw::live::Air;
 struct P { double x, y, z; };
 static int n, width;
 static P unfold(double u, double v) {  // from the flat map to the unit sphere; u, v outside -1..1 come back over the fold
@@ -29,13 +29,7 @@ static int home(int k) {  // the inner corner that a corner on the rim repeats
   if (j < 1 || j > n) j = j < 1 ? 1 - j : 2 * n + 1 - j, i = n + 1 - i;
   return std::clamp(j, 1, n) * width + std::clamp(i, 1, n);
 }
-struct Air { double rain, loss, runoff; };  // metres a year: rain, evaporation from open water, what the land lets run off
-static Air air(P p) {
-  const auto& map = climate::annual(); const float fx = map.width * (.5 + std::atan2(p.x, p.z) / (2 * M_PI)), fy = (map.height - 1) * (.5 + std::atan2(p.y, std::hypot(p.x, p.z)) / M_PI);
-  const auto s = map.at(std::clamp(fx, 0.f, float(map.width)), std::clamp(fy, 0.f, float(map.height - 1)));
-  const double rain = 2.4 * std::pow(double(s.rain), 1.5), loss = .25 + 1.5 * s.temperature, d = loss / std::max(rain, 1e-3);  // d: dryness
-  return {rain, loss, rain * (1 - std::sqrt(d * std::tanh(1 / d) * (1 - std::exp(-d))))};  // Budyko: how much of the rain a land gives back to the air
-}
+static Air air(P p) { return cw::live::air(p.x, p.y, p.z); }
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const auto& chart = peri::plates::pelagos(); if (!chart.channels) return 1;
