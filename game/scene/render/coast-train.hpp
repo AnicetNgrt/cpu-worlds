@@ -49,7 +49,7 @@ template<bool Foam=true,bool Run=false> inline CoastWave coastWave(const Frame& 
         for(int j=0;j<3;++j){const double r=rate[j]/P,t=f.sea.epoch*r+seed[b][j];const F x=frac(F(float(t-std::floor(t)))+(at.time[b]-ago)*float(r)+shift[0]*skew[b][j]+shift[1]*bend_[b][j]+.5f)-.5f;re=re+sinus(.25f-absF(x))*share[j];im=im+sinus(x)*share[j];}
         const F group=sqrtF(sq(re)+sq(im)+1.e-6f),x=turn(im,re);
         // As high as the water under it carries, and no higher.
-        const F H=tall*group*1.41f*hi(.35f,1.f+.55f*shift[1]),ratio=H/(.62f*deep),broken=smooth(.72f,1.18f,ratio),high=H/sqrtF(sqrtF(1.f+sq(sq(ratio))));
+        const F H=lo(at.limit,tall*group*1.41f*hi(.35f,1.f+.55f*shift[1])),ratio=H/(.62f*deep),broken=smooth(.72f,1.18f,ratio),high=H/sqrtF(sqrtF(1.f+sq(sq(ratio))));
         if constexpr(!Run){const F steep=lo(1.f,.25f*ratio+.55f*broken);
         // Sharp crest, long trough, and the front steeper than the back.
         const F lean=x+steep*.075f*sinus(x),l=frac(lean+.5f)-.5f,c1=sinus(.25f-absF(l)),s1=sinus(l),two=frac(2.f*l+.5f)-.5f,c2=sinus(.25f-absF(two)),s2=sinus(two);
@@ -63,8 +63,8 @@ template<bool Foam=true,bool Run=false> inline CoastWave coastWave(const Frame& 
         // Foam: the roller on the front, then the sheet it leaves behind, thinner every second. How wide it is follows from the speed of the wave.
         const F front=frac(x+1.f+torn*(.45f/P)),after=front*P,before=(1.f-front)*P;
         const F edge=.35f+lo(.2f*P,2.f*P*sqrtF(span)),rise=ease(sat(after/edge));
-        const float life=b?1.9f:3.1f;
-        const F rate=lo(3.2f,hi(.35f,1.f+1.7f*torn))*(1.f/life);
+        const F lost=lo(2.f,hi(0.f,H-high)),life=(b?1.9f:3.1f)*(1.f+.9f*lost),left=.46f+.20f*lost;      // the more height it loses, the deeper and longer the water stays white
+        const F rate=lo(3.2f,hi(.35f,1.f+1.7f*torn))/life;
         auto tail=[](F t){return 1.f/(1.f+t*(1.f+t*(.5f+t*(.16666667f+.0416667f*t))));};
         // The last sheet drains while its successor forms. At a crest
         // both sides carry exactly tail(P*rate) of the previous sheet.
@@ -79,17 +79,17 @@ template<bool Foam=true,bool Run=false> inline CoastWave coastWave(const Frame& 
         const F rollerTime=entry+trailing*(after+.30f);
         const F strength=.80f*lo(1.f,hi(.15f,.85f-1.3f*torn));
         const F work=broken*smooth(.03f,.20f,high);
-        const F local=strength*roller+.46f*sheet;
-        const F moment=strength*rollerTime+.46f*(after*sheet+P*prior);
+        const F local=strength*roller+left*sheet;
+        const F moment=strength*rollerTime+left*(after*sheet+P*prior);
         const F now=sat(work*local);
         const F age=moment/hi(.000001f,local);
         // Unresolved foam must have an unresolved age too. Integrate
         // the same roller and exponential lifetime over one period.
-        const float decay=std::exp(-P/life);
-        const float meanSheet=life*(1.f-decay);
+        const F decay=tail(P/life);
+        const F meanSheet=life*(1.f-decay);
         constexpr float meanRollAge=(.15f*(.50f*.50f+.90f*.90f)+.05f*.275f+.30f*.45f)/.75f;
-        const F average=work*((.80f*.72f+.46f*meanSheet)/P);
-        const F averageMoment=work*((.80f*.72f*meanRollAge+.46f*life*(meanSheet-P*decay))/P);
+        const F average=work*((.80f*.72f+left*meanSheet)*(1.f/P));
+        const F averageMoment=work*((.80f*.72f*meanRollAge+left*life*(meanSheet-P*decay))*(1.f/P));
         const F sharp=smooth(.30f,.03f,span);
         const F covered=mix(average,now,sharp);
         weight_=weight_+covered;

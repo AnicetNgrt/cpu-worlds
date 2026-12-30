@@ -95,7 +95,7 @@ inline const std::array<float,4096>& slowness(int band){
         return t;}();
     return table[band];
 }
-enum {swell=0,windsea=1,reach=2,deep=3,channels=4};
+enum {swell=0,windsea=1,reach=2,deep=3,limit=4,channels=5};      // limit: metres, the highest wave that is left after all the shallows on its way here
 struct Tile {
     bool shore=false;                                             // is there both land and water here
     std::vector<float> data[channels];                            // empty where no shore is near: there the open sea has its own waves
@@ -138,10 +138,18 @@ struct Tile {
             float best=0;if(i&&h[p-1]>0.f)best=far[p-1];if(i<n-1&&h[p+1]>0.f)best=std::max(best,far[p+1]);if(j&&h[p-n]>0.f)best=std::max(best,far[p-n]);if(j<n-1&&h[p+n]>0.f)best=std::max(best,far[p+n]);
             best-=.5f*float(dx)*pace[std::clamp(int(h[p]*20.f),0,4095)];if(best>far[p]+.01f){far[p]=best;changed=true;}}}if(!changed)break;}
         for(int pass=0;pass<3;++pass){std::vector<float> was(far);for(int y=1;y<n-1;++y)for(int x=1;x<n-1;++x){const int p=y*n+x;if(h[p]<=0.f)continue;float sum=0,mass=0;for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i)if(h[p+j*n+i]>0.f){sum+=was[p+j*n+i];mass+=1.f;}far[p]=sum/mass;}}
+        // A breaking wave loses height until it is .4 of the depth (Dally, Dean and Dalrymple 1985). So a reef takes the sea at its outer edge and
+        // only low waves cross the flat behind it, while on a beach, where every step is shallower than the last, waves break all the way in.
+        std::vector<float> left(n*n,4.f);{std::vector<int> order;order.reserve(n*n);for(int p=0;p<n*n;++p)if(h[p]>0.f)order.push_back(p);
+            std::sort(order.begin(),order.end(),[&](int a,int b){return T[0][a]!=T[0][b]?T[0][a]>T[0][b]:a<b;});      // from the sea towards the shore
+            for(int p:order){const int x=p%n,y=p/n;float sum=0,mass=0;const auto from=[&](int q){const float w=h[q]>0.f?std::max(0.f,T[0][q]-T[0][p]):0.f;sum+=w*left[q];mass+=w;};
+                if(x)from(p-1);if(x<n-1)from(p+1);if(y)from(p-n);if(y<n-1)from(p+n);
+                const float in=mass>0.f?sum/mass:4.f,rest=.4f*h[p];left[p]=in>rest?rest+(in-rest)*std::exp(-.06f*float(dx)/std::max(.1f,h[p])):in;}
+            for(int p=0;p<n*n;++p)if(h[p]<=0.f)left[p]=0.f;}
         // Land next to the water takes the value of its wet neighbours, for the water that runs up the beach.
-        for(int pass=0;pass<4;++pass){std::vector<float> was(far);for(int y=1;y<n-1;++y)for(int x=1;x<n-1;++x){const int p=y*n+x;if(h[p]>0.f||was[p]>0.f)continue;float best=0;for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i)best=std::max(best,was[p+j*n+i]);far[p]=best;}}
+        for(auto* field:{&far,&left})for(int pass=0;pass<4;++pass){std::vector<float> was(*field);for(int y=1;y<n-1;++y)for(int x=1;x<n-1;++x){const int p=y*n+x;if(h[p]>0.f||was[p]>0.f)continue;float best=0;for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i)best=std::max(best,was[p+j*n+i]);(*field)[p]=best;}}
         for(auto& d:data)d.resize(extent*extent);
-        for(int y=0;y<extent;++y)for(int x=0;x<extent;++x){const int p=(y+rim-hem)*n+x+rim-hem,q=y*extent+x;data[swell][q]=T[0][p];data[windsea][q]=T[1][p];data[reach][q]=far[p];data[deep][q]=h[p];}
+        for(int y=0;y<extent;++y)for(int x=0;x<extent;++x){const int p=(y+rim-hem)*n+x+rim-hem,q=y*extent+x;data[swell][q]=T[0][p];data[windsea][q]=T[1][p];data[reach][q]=far[p];data[deep][q]=h[p];data[limit][q]=left[p];}
         // Whether the open sea reaches in here is known to the wide map; written into the fine one, a pixel near the shore needs only this one.
         if(!k.level){constexpr int ratio=4;std::shared_ptr<const Tile> last;Key at{-1,0,0,0};
             for(int y=0;y<extent;++y)for(int x=0;x<extent;++x){
@@ -228,7 +236,7 @@ struct Ahead {
         }
     }
 };
-struct Look {F time[2],reach,deep,trust;V slope[2];};
+struct Look {F time[2],reach,deep,limit,trust;V slope[2];};
 inline F fetch(const float* p,I at){
 #ifdef __AVX512F__
     return _mm512_i32gather_ps(at,p,4);
@@ -277,7 +285,7 @@ struct Field {
         const F want=mask(broad,w<1.f);const bool wide=any(want>0.f)&&level(1,p,want,s,gs,hs);if(!wide&&!close)return false;
         const auto alone=(hs<.5f)&(hq>0.f);w=sel(alone,fine,w);out.trust=sel(hs>0.f,broad,w);
         for(int c=0;c<2;++c){const V g=close?gs[c]+(gq[c]-gs[c])*w:gs[c];out.slope[c]=g-n*dot(n,g);out.time[c]=close?mix(s[c],q[c],w):s[c];}
-        out.reach=close?mix(s[reach],q[reach],w):s[reach];out.deep=close?mix(s[deep],q[deep],w):s[deep];
+        out.reach=close?mix(s[reach],q[reach],w):s[reach];out.deep=close?mix(s[deep],q[deep],w):s[deep];out.limit=close?mix(s[limit],q[limit],w):s[limit];
         return any(out.trust>0.f);
     }
 };

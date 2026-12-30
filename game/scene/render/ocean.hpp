@@ -18,19 +18,6 @@ inline F froth(const Frame& f,int i,V p,F footprint){
     if(!any(weight>0))return 0;
     return sample<false>(layer,p,-f.layers[i-1].origin).h*weight;
 }
-// A breaking crest carries a fine layer of bubbles on top of the
-// underlying refracted water. Resolve its curvature when the facet is
-// visible and carry subpixel bubble contrast into the grazing sheen.
-struct Suds {F noise;V gradient;};
-inline Suds lather(const Frame& f,int index,V p,F span,float warp,F shift){
-    auto layer=f.layers[index];
-    F gate=smooth(.697f,.177f,span*layer.scale);
-    if(!any(gate>0.f))return {0,V(0)};
-    layer.salt=int32_t(uint32_t(layer.salt)+0x2a233875u);
-    auto a=sample<true,true>(layer,p,warp*shift-f.layers[index-1].origin);
-    V tangent=V(layer.axisU)*a.du+V(layer.axisV)*a.dv+V(layer.axisW)*a.dw;
-    return {a.h*gate,tangent*(gate*layer.wavelengthMeters)};
-}
 // A translated eye sweeps the ray footprint along the tangent during
 // the exposure. Only the component normal to a given crest blurs it.
 // This derivative is taken at fixed direction, since the wire shutter
@@ -517,38 +504,10 @@ inline Offshore train(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta,F l
     both.resolvedSwell=sel(fresh,F(0),b.resolvedSwell);
     both.foam=b.foam;both.energy=b.energy;both.age=b.age;both.share=b.share;both.surge=b.surge;both.surging=b.surging;both.toward=b.toward;return both;
 }
-// Surface bubbles are fed over time, including between frames. Follow the
-// local parcel through the short waves and integrate a decaying population
-// of young bubbles. For a carrier cos(phi-omega*t), averaging backwards
-// with lifetime tau gives (cos(phi) - u*sin(phi))/(1+u*u), u=omega*tau.
-// Retain the lost power for the nonlinear entrainment threshold. The long
-// wave roller and the transported air in the shore solver remain resolved.
-struct Scud{
-    float loss,delay;
-    static constexpr Scud band(int i){
-        constexpr double seconds=0.78;
-        double u=6.283185307179586*seconds*seaModes[i].rate;
-        return {float((u*u)/(1.+u*u)),float(u/(1.+u*u))};
-    }
-    static inline F entrained(F compression,F variance){
-        // Three normal quadrature nodes exactly recover the second and
-        // fourth moments of the unresolved part of the wave ensemble.
-        F wing=sqrtF(hi(0.f,variance)*3.f);
-        auto feed=[](F x){return smooth(.037f,.145f,x);};
-        F center=feed(compression);
-        return center+(feed(compression-wing)+feed(compression+wing)-2.f*center)*(1.f/6.f);
-    }
-};
-inline constexpr auto scudResponse=[]{
-    std::array<Scud,12> bands{};
-    for(int i=0;i<12;++i)bands[i]=Scud::band(i);
-    return bands;
-}();
 struct SeaState{
     V gradient,where;
     F height,variance,compression,energy,windFraction,breaking,depleted;
     V parcel,trainSlope;
-    F delay,scatter;
     F east,north;
     F lakePeriod=0,lakeSteepness=0;V lakeCourse=V(0);
     F shoreFoam=0,shoreEnergy=1,shoreAge=0,shoreShare=0,shoreSurge=0,shoreSurging=0;V shoreRun=V(0);
@@ -645,7 +604,6 @@ inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F in
         p=p+drift-tangent*((1.f-resolved)*front.height*incidence/(.018f+sq(incidence)));
     }
     F height=0,compress=0;
-    F delay=0,scatter=0;
     V transport(0);
     // Waves shorter than 3 m carry their own gain: the wind sets their
     // slope, while height, drift, foam and the long waves keep the sea's.
@@ -727,9 +685,6 @@ inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F in
             transport=transport+axis*(weight*m.height*s);
             height=height+c*m.height;
             compress=compress+c*m.slope;
-            auto young=scudResponse[i];
-            delay=delay-(c*(young.loss*m.slope)+s*(steep*young.delay));
-            scatter=scatter+sq(steep)*(.5f*young.loss);
         }
         if(j==0){
             // Correct the short waves for the displacement of the long
@@ -786,7 +741,6 @@ inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F in
             target=target*sq(factor);amplitude=amplitude*factor;fineGain=fineGain*factor;
             significant=significant*sqrtF(.065f+.935f*boundary->action);
             compress=compress*factor;height=height*factor;
-            delay=delay*factor;scatter=scatter*sq(factor);
         }
         slope=slope*amplitude+fine*fineGain+front.gradient;
         // Gaussian slope variance is broader than the median core
@@ -809,7 +763,6 @@ inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F in
             breaking=sel(fresh,broken(front.tilt),breaking);depleted=sel(fresh,broken(front.previous),depleted);
         }
         compress=compress*storm+front.tilt;
-        delay=delay*storm;scatter=scatter*sq(storm);
         height=height*storm+front.height;
     }else{
         // Without a weather record a light breeze of 4 m/s blows.
@@ -822,7 +775,7 @@ inline SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F in
     F carried=hi(open,smooth(-.1f,-.6f,delta));
     V hidden=veiled*fineGain;F hiddenPower=veiledPower*sq(fineGain);
     if(shortWater()&1)shortCrests(f,d,n,p,pixel,incidence,boundary,hit.field.lake,compress,shortSea,slope,variance,carried,east,north,hidden,hiddenPower,deep);
-    SeaState all{slope,p,height,variance,compress,significant,shortSea,breaking,depleted,hit.dp+front.drift,front.gradient,delay,scatter,east,north,basin.period,basin.steepness,basin.course*(1.f/hi(1.e-16f,basin.power))};
+    SeaState all{slope,p,height,variance,compress,significant,shortSea,breaking,depleted,hit.dp+front.drift,front.gradient,east,north,basin.period,basin.steepness,basin.course*(1.f/hi(1.e-16f,basin.power))};
     all.stir=lo(2.6f,hi(1.4f,fineGain));all.hidden=hidden;all.hiddenPower=hiddenPower;
     all.shoreFoam=sel(hit.field.lake>0.f,F(0),front.foam);all.shoreAge=front.age;all.shoreShare=sel(hit.field.lake>0.f,F(0),front.share);all.shoreRun=sel(hit.field.lake>0.f,front.toward,front.toward*front.share);all.shoreSurge=front.surge;all.shoreSurging=front.surging;all.shoreEnergy=sel(hit.field.lake>0.f,F(1),front.energy);return all;
 }
@@ -1703,7 +1656,7 @@ inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g
     F stir_(0.f);
     if(lakeWaves()&&any(s.lake>0.f)){
         // Wind comes in gusts and waves in groups: the long train swells and dies within some lengths, the short crossing waves follow the gusts, and between them the water lies smooth.
-        const F far_=pixel/hi(.02f,nv);stir_=froth(frame,8,hit.dp,far_)+.8f*froth(frame,7,hit.dp,far_)+.6f*froth(frame,9,hit.dp,far_);const F gust=smooth(-.45f,.50f,stir_);
+        const F far_=pixel/hi(.02f,nv);stir_=froth(frame,8,hit.dp,far_)+.8f*froth(frame,7,hit.dp,far_)+.6f*froth(frame,9,hit.dp,far_);const F gust=.5f+.5f*stir_/sqrtF(.35f+sq(stir_));
         const F group=smooth(-.40f,.45f,froth(frame,9,sea.parcel,far_)+.7f*froth(frame,10,sea.parcel,far_));
         const F long_=.22f+.95f*group*(.35f+.65f*gust),cross_=.35f+1.15f*gust;
         const V train_=sea.trainSlope*long_,rest_=(sea.gradient-sea.trainSlope)*cross_;
@@ -1721,7 +1674,7 @@ inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g
         // so a patch looks the same whether its ripples are resolved.
         const auto salt=s.lake<.0000001f;const F far_=pixel/hi(.02f,nv);
         const F air_=froth(frame,9,sea.parcel,far_)+.8f*froth(frame,8,sea.parcel,far_)+.5f*froth(frame,10,sea.parcel,far_);
-        const F breath=.30f+1.32f*smooth(-.50f,.55f,air_);
+        const F breath=.96f+.42f*air_/sqrtF(1.f+sq(air_));      // soft: the edges of a gust are hundreds of metres wide, no line on the water
         residual=sel(salt,residual*breath,residual);
         sea.hidden=sel(salt,sea.hidden*breath,sea.hidden);sea.hiddenPower=sel(salt,sea.hiddenPower*sq(breath),sea.hiddenPower);
         sea.gradient=sel(salt,sea.trainSlope+wall.wakeGradient+residual,sea.gradient);
@@ -2391,8 +2344,8 @@ inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g
     }
     if(frame.sea.weather.active){
         F whitecaps=foam.coverage;
-        V light=V(.772f,.906f,.915f)*(.143f+.213f*terminator+.789f*direct*visibility*shadeworld::displayGain());
-        light=litWater?V(.772f,.906f,.915f)*field.transfer(wave):light*response;
+        V light=V(.885f,.925f,.93f)*(.143f+.213f*terminator+.789f*direct*visibility*shadeworld::displayGain());
+        light=litWater?V(.885f,.925f,.93f)*field.transfer(wave):light*response;
         if(coastal::on()||reefFoam)light=light*sqrtF(foamLight);
         surface=root(mix(surface*surface,light*light,whitecaps));
         if(retain){
@@ -2405,140 +2358,6 @@ inline Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V g
     auto active=s.lake>0.f;
     F fresh=mask(F(1),active);
     lakeBreak::Gas lakeGas;
-    // Entrained air follows the actual moving sheet. The edge of the
-    // bottom-limited breaker profile cannot also bound this suspended
-    // volume. Its high-frequency pores survive where the angular
-    // aperture still resolves them, even over a deep trough.
-    const bool carry=ShorePatch::policy()&32;
-    F suspended=carry?hi(plunging,white*.83f):F(0);
-    auto resolvedAir=(spread<.11f)&(resolved>0.f)&(suspended>0.f);
-    if(any(((depth<3.12f)|resolvedAir)&(spread<1.5f)&(fresh<.5f))){
-        V before=surface;
-        F crest=sea.compression+sel(s.lake>0.f,F(0),sea.delay);
-        F flood=smooth(.018f,.16f,rise+.41f*crest);
-        F wash=smooth(.41f,.026f,depth-.152f*flood);
-        F supply=Scud::entrained(crest,sel(s.lake>0.f,F(0),sea.scatter));
-        // Follow the advancing waterline in the wave coordinate system.
-        // Limit the source by incident height over depth,
-        // slope of the submerged bed and the phase of the wave.
-        const V grade=s.bedGradient-n*dot(n,s.bedGradient);
-        const F shoalSlope=smooth(.008f,.19f,len(grade));
-        const F supplyHeight=hi(.03f,lo(2.4f,sea.energy));
-        const F frontPhase=smooth(-.06f,.21f,velocity+.34f*crest+.19f*rise);
-        const F shallow=smooth(.29f,.92f,supplyHeight/hi(.10f,depth));
-        const F sourceAir=sat(hi(hi(white,plunging),sea.shoreFoam)
-            +shallow*(.16f+.84f*shoalSlope)*frontPhase*smooth(.018f,.35f,sea.energy));
-        // The packet-level depth shortcut may only skip lanes for which
-        // the complete response is zero. Fade each lane before that bound.
-        const F foamReach_=smooth(3.12f,1.08f,depth)*smooth(1.5f,.98f,spread)*
-            smooth(.5f,.06f,fresh);
-        const F roller=sourceAir*foamReach_*smooth(.007f,.085f,depth)*(1.f-sat(routed));
-        F pressure=1.f-(1.f-sat(supply*smooth(1.46f,.09f,depth)))*(1.f-.89f*roller);
-        V swirl=hit.dp+(sea.where-hit.dp)*.31f+sea.gradient*(.093f-.041f*wash);
-        // Carry aerated water with the front. During backwash, surface
-        // tension stretches the foam along locally rotating shear lines.
-        F excursion=runup*(.332f-.278f*velocity);
-        V along=cross(n,front);
-        swirl=swirl-front*excursion;
-        F pocket=froth(frame,10,swirl,spread);
-        F ribbonNoise=froth(frame,11,swirl,spread);
-        V shear=along*(.238f*ribbonNoise-.12f*pocket)-front*(.149f*ribbonNoise+.253f*pocket);
-        swirl=swirl+shear*forced;
-        F sheet=froth(frame,12,swirl,spread);
-        F film=froth(frame,13,swirl,spread);
-        F bead=froth(frame,14,swirl,spread);
-        F fleck=froth(frame,15,swirl,spread);
-        F crisp=smooth(.11f,.008f,spread);
-        F front=absF(depth-.083f-.049f*sheet-.018f*film);
-        F ribbon=smooth(.098f,.003f,front);
-        F foam=sat(.34f*wash+.74f*pressure+.46f*flood*wash+.41f*ribbon);
-        F curl=.76f*sheet+.67f*film+.49f*bead+.33f*fleck;
-        F lace=smooth(.34f,.65f,foam+.72f*curl);
-        F bubble=smooth(.24f,.014f,absF(curl+.13f*sheet))*.46f;
-        const F quiet=isles::on()||warmcoast::on()?1.f-.9f*s.coral:F(1);
-        F layer=foam*mix(.59f,.116f+.64f*lace+bubble,crisp)*smooth(1.5f,.14f,spread)*quiet;
-        V frothColor=V(.876f,.951f,.937f)*(litWater?field.transfer(wave):monoWater(.18f+.13f*terminator+.79f*direct*visibility));
-        if(any(forced>0.f)){
-            F close=smooth(.72f,.113f,spread);
-            F breaker=white*smooth(2.98f,1.08f,depth);
-            F agitated=smooth(.006f,.124f,absF(crest));
-            F stripe=smooth(.068f,.011f,absF(depth-.051f-.023f*sheet-.028f*film));
-            F recede=smooth(.332f,.056f,depth-.092f*pressure+.163f*velocity);
-            F fizz=smooth(.59f,.016f,depth+.019f*pressure-.144f*runup)*agitated;
-            // The crest pushes bubbles out of a dark trough. The
-            // drained sheet left behind is thinner, more transparent
-            // and breaks into disconnected pockets around fast jets.
-            F fine=.876f*sqrtF(pixel*spread);
-            V q=mix(hit.dp,swirl,.491f)+along*(.011f*film)+sea.gradient*.027f;
-            auto cell=lather(frame,13,q,fine,.697f,sheet);
-            auto froth=lather(frame,14,q,fine,.516f,cell.noise);
-            F pores=.538f*cell.noise+.691f*froth.noise+.279f*bead+.214f*fleck;
-            F crossflow=.814f*ribbonNoise+.451f*pocket-.341f*sheet+.229f*film;
-            F jet=smooth(.052f,.393f,velocity+.182f*pressure+.24f*crest);
-            F face=smooth(-.31f,.29f,velocity)*smooth(1.47f,.176f,depth);
-            F debris=sat(.489f*recede+.183f*fizz+.376f*stripe+.744f*breaker);
-            F gust=sat(.864f*breaker+.349f*pressure+.336f*ribbon+.221f*stripe);
-            F body=sat(.571f*debris+.493f*gust+.062f*face);
-            F streak=.469f*crossflow+.348f*sheet+.226f*film+.136f*pores;
-            F air=sat(body*(.993f+streak)+.092f*streak);
-            F cover=smooth(.169f,.837f,air+.153f*pores+.106f*crossflow);
-            F beads=smooth(.183f,.719f,.776f*pores+.286f*sheet+.321f*cell.noise);
-            F density=sat(.097f*body+.655f*cover+.192f*air+.146f*beads*body+.078f*jet*air);
-            F edge=smooth(3.12f,2.52f,depth)*smooth(1.5f,.98f,spread)*quiet;
-            F weight=sat(mix(.518f*body,density,close)*edge*(.891f+.097f*jet));
-            V facets=cell.gradient*.135f+froth.gradient*.194f;
-            V foamNormal=norm(wave-facets+n*dot(n,facets));
-            F shade=terminator*visibility*sqrtF(sat(dot(foamNormal,k)+.091f));
-            F glint=pow16(sat(dot(foamNormal,norm(k-d))));
-            F deep=smooth(.073f,.726f,depth-.152f*jet);
-            F bleach=sat(.27f+.397f*cover+.191f*jet+.149f*beads-.09f*deep);
-            F back=sat(dot(n,foamNormal)+.096f*pores+.051f*sheet-.131f*deep);
-            V bounce=V(.158f,.191f,.213f)*terminator+V(.117f);
-            V keyLight=V(1.041f,.983f,.886f)*(.412f*direct*visibility+.364f*shade)*shadeworld::displayGain();
-            V pale=mix(V(.518f,.764f,.716f),V(.987f,1.016f,1.08f),bleach);
-            V lit=pale*(bounce+keyLight)*(.567f+.432f*back+.074f*pores);
-            lit=lit+V(.83f,.942f,1.02f)*(glint*shade*(.071f+.173f*beads))*shadeworld::displayGain();
-            if(litWater)lit=pale*field.transfer(foamNormal)*(.567f+.432f*back+.074f*pores);
-            frothColor=mix(frothColor,lit,forced);
-            layer=mix(layer,weight,forced);
-        }
-        frothColor=frothColor*response;
-        if(carry){
-            // The broad sheet obtains its optical depth from local
-            // breaker work and the convected air reservoir. Near the bed
-            // individual pores dominate. Leave the leading edge clear.
-            F water=smooth(.004f,.056f,depth);
-            F mass=suspended;
-            F boil=sat(.28f+.47f*mass+.34f*smooth(-.19f,.42f,velocity));
-            F filmEdge=smooth(.32f,.92f,foam+.71f*curl+.33f*mass);
-            F holes=smooth(.12f,.018f,absF(curl-.07f))*mass;
-            F stirred=layer*((1.f-crisp)*.71f+crisp*boil)+
-                .47f*crisp*filmEdge*mass+.21f*crisp*holes;
-            layer=mix(layer,water*stirred,resolved);
-        }
-        if(foamReach())layer=layer*footShare(depth,s.bedGradient-n*dot(n,s.bedGradient),12.f);      // bubbles live for seconds: where the bed is flat, the zone of shallow water is wider than foam can travel
-        if(foamReach()&&any(layer>.02f)){
-            // Foam on the shallows is a torn net with holes that open while it drains, never a closed white sheet; only where a wave has just broken does it lie dense.
-            const V q=sea.parcel+sea.gradient*.12f,rise_=s.bedGradient-n*dot(n,s.bedGradient),run=norm(rise_+cross(n,rise_)*.4f+d*.00001f)*.25f;
-            const auto w=whitewater::foam([&](int k,V o){auto part=frame.layers[k];part.kind=0;part.salt=int32_t(uint32_t(part.salt)+0x3ad90c41u);return sample<false>(part,q+o,-frame.layers[k-1].origin).h*2.7027f;},
-                [&](int k){return frame.layers[k].wavelengthMeters;},.74f*sat(layer),1.2f+3.6f*(1.f-sat(sea.compression*6.f)),run,norm(key()-n*dot(n,key())),spread);
-            layer=.93f*w.cover;frothColor=frothColor*sqrtF(w.shade);
-        }
-        // Active breaking and draining bubbles occupy the same surface.
-        // Preserve the fraction already covered instead of adding white
-        // twice where the mobile foam field intersects the breaker.
-        const F bore=roller*smooth(1.5f,.14f,spread)*
-            mix(F(.39f),sat(.21f+.72f*lace+.25f*flood),crisp);
-        F alpha=1.f-(1.f-sat(layer))*(1.f-sat(bore));
-        if(coastal::on())alpha=alpha*smooth(.012f,.51f,sea.shoreEnergy);
-        V covered=mix(surface,frothColor,alpha);
-        if(any(forced>0.f)){
-            V optical=root(mix(surface*surface,frothColor*frothColor,alpha));
-            covered=mix(covered,optical,forced*.548f);
-        }
-        surface=litWater?root(mix(surface*surface,frothColor*frothColor,alpha)):covered;
-        surface=sel(active,before,surface);
-    }
     if(frame.boundary&&any((wall.turbulence>0)|(wall.jet>0))){
         V q=sea.parcel+sea.gradient*.314f;
         F fold=froth(frame,11,q,spread);
