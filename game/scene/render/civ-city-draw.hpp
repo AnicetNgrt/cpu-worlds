@@ -925,9 +925,9 @@ struct City {
         const auto frame=groundOf(civcity::numberOf(*view),body,m,far,c);
         homeGround=frame;for(int k=0;k<3;++k)homeShift[k]=float((c.nearEye[k]/eye-m[k]/far)*radius);homeAbove=float(eye*1.e6-radius-frame->scalarHeight*1.e6);
     }
-    F groundUnder(const geo::Frame& f,V d,F width,F pixel,F depth,const Held& held)const{
-        here=body;vesperDome=skyOwn;civcity::Rays r;pack(r,d,depth*1.e6f,width);if(held.made&&!std::memcmp(held.far,r.far,sizeof(float)*lanes))return depth;      // traced before the ground was looked for
-        pack(r,d,depth*1.e6f+4000.f,width);civcity::Hits h;std::memset(&h,0,sizeof h);const unsigned bits=civcity::trace(*view,r,lanes,h);if(!bits)return depth;
+    F groundUnder(const geo::Frame& f,V d,F width,F pixel,F depth,Held& held)const{
+        here=body;vesperDome=skyOwn;shadeHere=shade;civcity::Rays r;pack(r,d,depth*1.e6f,width);if(held.made&&!std::memcmp(held.far,r.far,sizeof(float)*lanes))return depth;      // traced before the ground was looked for
+        pack(r,d,depth*1.e6f+4000.f,width);std::memset(&held.h,0,sizeof held.h);const unsigned bits=held.bits=civcity::trace(*view,r,lanes,held.h);std::memcpy(held.far,r.far,sizeof(float)*lanes);held.made=true;if(!bits)return depth;
         alignas(64) float on[civcity::most]{};for(int i=0;i<lanes;++i)on[i]=bits>>i&1?1.f:0.f;
         const geo::Ray ray(f,d,pixel);const F down=0.f-ray.cosine;const geo::Frame& own=*homeGround;const V shift(homeShift[0],homeShift[1],homeShift[2]);
         const auto over_=[&](const geo::Point& at,F wide){const V q=at.dp+shift;return F(homeAbove)+at.delta-geo::evaluate<false>(own,q,sqrtF(dot(q,q)+F(3.6e7f)),wide).bed;};F x=depth*1.e6f;geo::Point p=ray.at(x);F g=over_(p,ray.footprint(x));
@@ -943,9 +943,14 @@ struct City {
         }
         return sel(use>.5f,x*1.e-6f,depth);
     }
+    // What groundUnder() found, seen only as far as the ground: the nearest wall in front of it stays the nearest, one behind it is gone.
+    static void upTo(V d,F width,F ground,Held& held){
+        civcity::Rays r;pack(r,d,ground*1.e6f,width);for(int i=0;i<lanes;++i)if(!(held.h.t[i]<r.far[i]))held.bits&=~(1u<<i);
+        std::memcpy(held.far,r.far,sizeof(float)*lanes);
+    }
     void first(const geo::Frame& f,const geo::Horizon* horizon,V d,F width,F pixel,V& color,F& depth,Held& held)const{
         if(homeGround&&f.altitude>landFrom()){
-            const F ground=groundUnder(f,d,width,pixel,depth,held);F mine=ground;bodies(f,horizon,d,width,pixel,color,mine,held);
+            const F ground=groundUnder(f,d,width,pixel,depth,held);F mine=ground;upTo(d,width,ground,held);bodies(f,horizon,d,width,pixel,color,mine,held);
             if(dots)points(*view,clearAir,d,width,color,ground,mine,held.bits,false,false);
             depth=sel(mine<ground,mine,depth);return;
         }
