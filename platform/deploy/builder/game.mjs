@@ -4,6 +4,8 @@
 //   game.mjs feeds             the receivers of the running world on all machines
 //   game.mjs bank ADDRESS...    takes new VMs of the private network in: keys, feeds, data, and the baked heads that every version shares
 //   game.mjs drop ADDRESS...    forgets VMs, before they are deleted. The next new one takes the free number
+//   game.mjs spare ADDRESS     a quiet VM that is not drawing gets all that the front has, and stays ready to take its place
+//   game.mjs swap              the spare takes the place of the front, with its address, so no worker has to load again. Players come back after about 25 s
 //   game.mjs data              every machine gets the files of game/data.json that it lacks
 //   game.mjs build             the programs of the version this file belongs to
 //   game.mjs start SLOT BANK...   the version this file belongs to, beside what runs. SLOT 0, 1 or 2, BANK an address that draws for it
@@ -27,7 +29,7 @@ import {HOME, SSH, run, on} from './remote.mjs';
 const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
 const json = f => JSON.parse(readFileSync(f, 'utf8')), book = json(HOME + '/machines.json');
-const {front, workers, shared, feed, live} = book;
+const {front, workers, shared, feed, live} = book; // book.spare: the VM that can take the place of the front
 const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
@@ -79,9 +81,9 @@ async function keys() {
 }
 
 // ---- services on the machines
-const unit = async (address, name, text) => {
+const unit = async (address, name, text, run = true) => {
   await put(address, `/tmp/${name}.service`, `[Unit]\nDescription=CPU Worlds: ${name}\nAfter=cpuw-net.service\nStartLimitIntervalSec=0\n[Service]\nUser=user\nRestart=always\nRestartSec=1\nLimitNOFILE=16384\n${text}\n[Install]\nWantedBy=multi-user.target\n`);
-  await on(address, `sudo mv /tmp/${name}.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable -q ${name} && sudo systemctl restart ${name}`);
+  await on(address, `sudo mv /tmp/${name}.service /etc/systemd/system/ && sudo systemctl daemon-reload` + (run ? ` && sudo systemctl enable -q ${name} && sudo systemctl restart ${name}` : ''));
 };
 const quiet = 'CPUWeight=20\nMemoryMax=3G'; // the old game's feeds on the same VM come first
 
@@ -111,8 +113,8 @@ const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
 async function data(...only) {
   const files = json(GAME + '/data.json'), begun = Date.now();
   const sent = {};
-  await Promise.all((only.length ? only : alive()).map(async address => {
-    const mine = files.filter(f => f[3].includes(address === front ? 'gateway' : 'worker'));
+  await Promise.all((only.length ? only : [...alive(), book.spare].filter(Boolean)).map(async address => {
+    const mine = files.filter(f => f[3].includes([front, book.spare].includes(address) ? 'gateway' : 'worker'));
     const lacks = (await tell(address, `mkdir -p ${DATA_THERE}/maps ${THERE}; ln -sfnT ../data/maps ${THERE}/maps; cd ${DATA_THERE}; while read -r size path; do [ "$(stat -Lc %s "$path" 2>/dev/null)" = "$size" ] || echo "$path"; done`, mine.map(f => `${f[1]} ${f[0]}\n`).join(''))).split('\n').filter(Boolean);
     sent[address] = lacks.length;
     if (!lacks.length) return;
@@ -141,6 +143,35 @@ async function bank(...added) {
 function drop(...gone) {
   for (const [i, a] of workers.entries()) if (gone.includes(a)) workers[i] = null;
   writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
+}
+
+async function spare(address) {
+  drop(address);
+  book.spare = address;
+  writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
+  const kept = HOME + '/front', from = async (path, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), `user@${front}:${path}/`, `${kept}/${path.split('/').at(-1)}/`);
+  mkdirSync(kept, {recursive: true, mode: 0o700});
+  await on(address, `sudo systemctl disable -q --now cpuw-air cpuw-world ${SLOTS.map(s => 'cpuw-worker' + s).join(' ')} 2>/dev/null; mkdir -p ${DATA_THERE}/server ${THERE}/live; ln -sfnT ../data/maps ${THERE}/maps`);
+  await Promise.all([data(address), from(THERE, '--delete', '--exclude=/worker'), from(DATA_THERE + '/server'), from('/etc/systemd/system', '--include=cpuw-air.service', '--include=cpuw-world.service', '--include=cpuw-orbits.service', '--include=cpuw-gateway?.service', '--exclude=*')]);
+  await Promise.all([sync(kept + '/game/', address, THERE), sync(kept + '/server/', address, DATA_THERE + '/server'), sync(kept + '/system/', address, 'cpuw/units')]);
+  await on(address, 'sudo cp cpuw/units/*.service /etc/systemd/system/ && sudo systemctl daemon-reload');
+  console.log(JSON.stringify({spare: address}));
+}
+// Both VMs change their name in the private network by themselves, since their connection to here goes away
+async function swap() {
+  const there = book.spare, begun = Date.now(), all = ['cpuw-air', 'cpuw-world', 'cpuw-orbits', ...SLOTS.map(s => 'cpuw-gateway' + s)].join(' ');
+  if (!there) throw Error('No spare stands ready');
+  const [is, was, running] = await Promise.all([on(front, 'cat cpuw/net.json'), on(there, 'cat cpuw/net.json'), on(front, `for u in ${all}; do systemctl is-active -q $u && echo $u; done; true`)]);
+  await Promise.all([put(there, 'cpuw/net.next', is, '600'), put(front, 'cpuw/net.next', was, '600')]);
+  const become = (a, then) => on(a, `(sudo setsid nohup sh -c 'sleep 1; mv /home/user/cpuw/net.next /home/user/cpuw/net.json; systemctl restart cpuw-net; ${then}' >/dev/null 2>&1 &)`);
+  await on(front, `sudo systemctl disable -q --now ${all} 2>/dev/null; true`);
+  // The places of all players come along
+  for (const s of SLOTS) for (const f of ['.kept-flights-v1.bin', '.daylight-v1.json']) await run(20, 'sh', '-c', `ssh ${SSH.join(' ')} user@${front} 'cat ${THERE}/slot${s}/${f} 2>/dev/null || exit 9' > ${HOME}/front/moved && ssh ${SSH.join(' ')} user@${there} 'umask 077; cat > ${THERE}/slot${s}/${f}' < ${HOME}/front/moved || true`);
+  await Promise.all([become(front, ':'), become(there, `sleep 1; systemctl enable -q --now ${running.split('\n').join(' ')}`)]);
+  for (const a of [front, there]) await run(5, 'ssh-keygen', '-R', a).catch(() => {}); // the same addresses, the other machines
+  delete book.spare; // the VM that was the front is not good enough to be the spare
+  writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
+  console.log(JSON.stringify({swapped: (Date.now() - begun) / 1000, running: running.split('\n')}));
 }
 
 // ---- one version
@@ -191,15 +222,16 @@ async function draw(slot, s, at, banks) {
     await unit(a, `cpuw-worker${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${FULL}/slot${slot}/worker ${front} ${9443 + s} 16\nLimitSTACK=32M\nLimitCORE=0\nSlice=cpuw.slice\nMemoryMax=${shared.includes(a) ? 24 : 30}G\nMemorySwapMax=0`);
   }));
 }
-async function gateway(slot, s, at) {
-  for (const f of ['server', 'page']) await sync(`${GAME}/${f}/`, front, `${at}/${f}`, '--delete', '--exclude=*.node', '--exclude=strands.bin');
-  await sync(GAME + '/package.json', front, at);
-  await sync(BUILT + '/join', front, at);
-  await sync(GAME + '/config.json', front, at);
-  await put(front, at + '/env', settings('gateway', {PERI_BANK_DIRECTORY: '', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));
-  await on(front, `${linked(slot)}; ln -sfn ../node_modules node_modules; ln -f ${HOME}/data/server/* server/; rm -f server/land*.node; for d in gravity ice; do mkdir -p $d; for f in ca.crt worker.crt worker.key; do ln -sfn ../../keys/$f $d/$f; done; echo 127.0.0.1 > $d/host; done`);
-  await sync(BUILT + '/land.node', front, at + '/server');
-  await unit(front, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`);
+const gateway = (slot, s, at) => Promise.all([front, book.spare].filter(Boolean).map(a => gatewayOn(a, slot, s, at)));
+async function gatewayOn(a, slot, s, at) {
+  for (const f of ['server', 'page']) await sync(`${GAME}/${f}/`, a, `${at}/${f}`, '--delete', '--exclude=*.node', '--exclude=strands.bin');
+  await sync(GAME + '/package.json', a, at);
+  await sync(BUILT + '/join', a, at);
+  await sync(GAME + '/config.json', a, at);
+  await put(a, at + '/env', settings('gateway', {PERI_BANK_DIRECTORY: '', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));
+  await on(a, `${linked(slot)}; ln -sfn ../node_modules node_modules; ln -f ${HOME}/data/server/* server/; rm -f server/land*.node; for d in gravity ice; do mkdir -p $d; for f in ca.crt worker.crt worker.key; do ln -sfn ../../keys/$f $d/$f; done; echo 127.0.0.1 > $d/host; done`);
+  await sync(BUILT + '/land.node', a, at + '/server');
+  await unit(a, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`, a === front);
 }
 
 const url = slot => `http://${front}:${8101 + slot}/`, sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -304,15 +336,16 @@ async function guard() {
   const before = new Map;
   for (let restarted = null; ; await sleep(60000)) try {
     const slotOf = a => SLOTS.find(s => read(s)?.banks.includes(a)), at = new Date().toISOString().slice(0, 19) + 'Z';
-    const rows = (await Promise.all(alive().map(async (a, i) => {
-      const role = a === front ? 'gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
+    const rows = (await Promise.all([...machines, book.spare].map(async (a, i) => {
+      if (!a) return;
+      const role = a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
       try {
         const [cpu, free, rss, age] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmRSS/{print int($2/1024)}' /proc/$p/status 2>/dev/null || echo 0; ps -o etimes= -p $p 2>/dev/null || echo 0`)).split('\n');
         const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
         before.set(a, now);
         return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
-    })));
+    }))).filter(Boolean);
     appendFileSync(HOME + '/machines.jsonl', rows.map(({address, ...r}) => JSON.stringify(r) + '\n').join(''));
     writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
     if (restarted && drawing(await health(restarted.slot).catch(() => ({connected: []}))) < read(restarted.slot).banks.length) continue;
@@ -323,5 +356,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, data, build, status, watch, guard} ? {keys, feeds, bank, drop, data, build, status, watch, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](args[0] === 'live' ? 'live' : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, watch, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, watch, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](args[0] === 'live' ? 'live' : +args[0], ...args.slice(1)));
 }
