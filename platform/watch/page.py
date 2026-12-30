@@ -76,7 +76,7 @@ for d in (known['deployments'] or {}).get('rows', []):
     landings.append({'at': d['start'], 'result': d['result'], 'minutes': seconds and seconds.total_seconds() / 60})
 
 json.dump({
-    'page': read('page.html'), 'race': read('compiler-race.html'),
+    'page': read('page.html'),
     'data': {'built': time.time(), 'up': checks and {**checks[-1], 'since': since} or None, 'runs': history, 'row': row, 'routes': [[id, names[id]] for id in routes],
              'vms': known['vms'], 'landings': known['deployments'] and {'at': known['deployments']['at'], 'rows': landings[-6:][::-1]}},
 }, sys.stdout)

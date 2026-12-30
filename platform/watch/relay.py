@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Runs on the VM that holds the dashboard's link. Every minute it sends the running VMs and the last deployments to the watch VM and gets the finished page back,
-over ssh. Keeps everything in memory, itself included: this VM's disk is full. Listens on localhost, behind nginx."""
-import collections, json, os, subprocess, threading, time
+over ssh. /compiler-race/ is the benchmark's own page, passed on from its queue through Boat's private link.
+Keeps everything in memory, itself included: this VM's disk is full. Listens on localhost, behind nginx."""
+import collections, http.cookiejar, json, os, shutil, subprocess, threading, time, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WATCH, BUILDER = os.environ['WATCH_VM'], os.environ['BUILDER_VM']
+BENCH, _, BENCH_KEY = os.environ['BENCH_URL'].partition('?')
+bench = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 latest = {}
 
 def boat(*command, **more):
@@ -38,16 +41,35 @@ def refresh():
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def benchmark(self, path):
+        ask = urllib.request.Request(f'{BENCH.rstrip("/")}/page/{path}?{BENCH_KEY}', headers={k: v for k in ('Range', 'If-None-Match') if (v := self.headers.get(k))})
+        try: r = bench.open(ask, timeout=20)
+        except urllib.error.HTTPError as e: r = e
+        except OSError: r = None
+        if not r or r.status >= 500:
+            return self.answer(503, 'text/html', '<meta http-equiv="refresh" content="20"><title>Benchmark</title><p style="font:16px system-ui;margin:48px">The benchmark\'s machine does not answer. This page tries again every 20 seconds.')
+        with r:
+            self.send_response(r.status)
+            for k in ('Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag', 'Cache-Control'):
+                if v := r.headers.get(k): self.send_header(k, v)
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.end_headers()
+            shutil.copyfileobj(r, self.wfile)
     def do_GET(self):
         path = self.path.split('?')[0]
-        body = {'/': latest.get('page'), '/compiler-race': latest.get('race'), '/data.json': latest and json.dumps({**latest['data'], 'now': time.time()})}.get(path, 0)
+        if path == '/compiler-race':
+            self.send_response(302); self.send_header('Location', '/compiler-race/'); self.send_header('Content-Length', '0'); self.end_headers(); return
+        if path.startswith('/compiler-race/'): return self.benchmark(self.path.split('?')[0].removeprefix('/compiler-race/'))
+        body = {'/': latest.get('page'), '/data.json': latest and json.dumps({**latest['data'], 'now': time.time()})}.get(path, 0)
         code = 404 if body == 0 else 200 if body else 503
+        self.answer(code, 'application/json' if path == '/data.json' else 'text/html', body or ('Not found' if code == 404 else 'No numbers: the VM that measures does not answer.'))
+    def answer(self, code, kind, body):
         self.send_response(code)
-        self.send_header('Content-Type', ('application/json' if path == '/data.json' else 'text/html') + '; charset=utf-8')
+        self.send_header('Content-Type', kind + '; charset=utf-8')
         self.send_header('Cache-Control', 'private, no-store')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.end_headers()
-        self.wfile.write((body or ('Not found' if code == 404 else 'No numbers: the VM that measures does not answer.')).encode())
+        self.wfile.write(body.encode())
 
 threading.Thread(target=refresh, daemon=True).start()
 ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('PORT', 8791))), Handler).serve_forever()
