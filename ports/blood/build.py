@@ -89,6 +89,10 @@ def machine(text, own, foreign):
             drop = line != '}'
             continue
         if line.startswith('define'):
+            if short := same_bits(line):
+                out += short
+                drop = True
+                continue
             m = re.search(r'@(px[ef]\d+)\(', line)
             if m and m[1] in foreign:
                 line = re.sub(r'^define (available_externally )?((internal|hidden) )?', 'declare hidden ', line).rsplit(' {', 1)[0]
@@ -140,6 +144,28 @@ def machine(text, own, foreign):
         if f'@llvm.lifetime.{t}.p0(' in text and f'declare void @llvm.lifetime.{t}.p0' not in text:
             text += f'\ndeclare void @llvm.lifetime.{t}.p0(i64 immarg, ptr nocapture)\n'
     return text
+
+
+def same_bits(line):
+    """The short form of a function of emit.cast."""
+    m = re.match(r'define (.*?) ?(@"?blood\$[\w.]+\.as(\d+)_\w+\$[0-9a-f]{32}"?)\((.*)\) [^()]*\{$', line)
+    if not m:
+        return None
+    ret = re.sub(r'\b(available_externally|hidden|internal|fastcc|noundef|nonnull)\b ?', '', m[1]).strip()
+    size, args = m[3], m[4]
+    into = '%__sret' if '%__sret' in args else None
+    from_ = re.search(r'(?:^|sret\(.*?\) [^%]*%__sret, )(.*) (%arg_0)$', args)
+    if not from_ or (ret == 'void') != bool(into):
+        raise ValueError(f'a cast in an unknown form: {line}')
+    out = [f'define internal fastcc {ret} {m[2]}({args}) alwaysinline nounwind {{']
+    if from_[1].startswith('ptr'):
+        at = '%arg_0'
+    else:
+        at = '%s'
+        out += [f'  %s = alloca [{size} x i8], align 64', f"  store {from_[1].replace('noundef', '').strip()} %arg_0, ptr %s, align 64"]
+    if into:
+        return out + [f'  call void @llvm.memcpy.p0.p0.i64(ptr {into}, ptr {at}, i64 {size}, i1 false)', '  ret void', '}']
+    return out + [f'  %x = load {ret}, ptr {at}, align 1', f'  ret {ret} %x', '}']
 
 
 def service(name):
@@ -229,6 +255,7 @@ def compile_units(names, jobs):
             for where, march, first in Unit(n).packages():
                 waiting[pool.submit(compile_one, n, where, march)] = n, first
                 left[n] = left.get(n, 0) + 1
+        whole = dict(left)
         for job in cf.as_completed(waiting):
             n, first = waiting[job]
             left[n] -= 1
@@ -243,14 +270,14 @@ def compile_units(names, jobs):
                 failed += 1
                 print(f'FAILED {n} {first}: {type(e).__name__} {str(e)[:1500]}', flush=True)
             if not left[n]:
+                if len(objects[n]) == whole[n]:
+                    out = f'{OUT}/units/{n}.o'
+                    run(['ld', '-r', '-o', out + '.new', f'{STREAMS}/{n}/bridge.o', *sorted(objects[n])], OUT)
+                    os.replace(out + '.new', out)
                 print(f'{n}  {time.time() - began:.0f} s', flush=True)
     print(f'{len(waiting)} packages, {failed} failed, {time.time() - began:.0f} s; CPU: writing {spent[0]:.0f} s, Blood {spent[1]:.0f} s, LLVM {spent[2]:.0f} s', flush=True)
     if failed:
         raise SystemExit(1)
-    for n in names:
-        out = f'{OUT}/units/{n}.o'
-        run(['ld', '-r', '-o', out + '.new', f'{STREAMS}/{n}/bridge.o', *sorted(objects[n])], OUT)
-        os.replace(out + '.new', out)
 
 
 def link(out):

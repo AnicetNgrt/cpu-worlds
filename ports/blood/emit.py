@@ -15,6 +15,8 @@ BINARY = {'add': '+', 'sub': '-', 'mul': '*', 'and': '&', 'or': '|', 'xor': '^',
 COMPARE = {'eq': '==', 'ne': '!=', 'gt': '>', 'ge': '>=', 'lt': '<', 'le': '<='}
 UNARY = {'sqrt': 'sqrt', 'floor': 'floor', 'ceil': 'ceil', 'ftrunc': 'trunc', 'rint': 'round_ties_even', 'round': 'round', 'fabs': 'abs'}
 COUNT = {'ctlz': 'leading_zeros', 'cttz': 'trailing_zeros', 'ctpop': 'popcount', 'bswap': 'swap_bytes', 'bitreverse': 'reverse_bits'}
+# Functions of the C library that are the same for everybody. All others are called through the bridge: a town can have its own.
+MATH = {n + f for n in ('sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sinh', 'cosh', 'tanh', 'exp', 'exp2', 'expm1', 'log', 'log2', 'log10', 'log1p', 'pow', 'cbrt', 'hypot') for f in ('', 'f')}
 IMPURE = ('store', 'mstore', 'scatter', 'mem', 'atomic', 'fence', 'call', 'trap', 'frame')
 FFI = ' needs { Native, std.Unsafe }'
 
@@ -85,10 +87,14 @@ class Package:
         return f'{bytes_}a{align}'
 
     def cast(self, a, b, bytes_):
-        """The same bits as another type, by way of memory that LLVM then removes."""
-        name = 'as_' + re.sub(r'\W+', '_', f'{a}_to_{b}').strip('_')
+        """The same bits as another type, by way of memory. build.py writes the same in two lines of LLVM code, because there are so many."""
+        name = f'as{bytes_}_' + re.sub(r'\W+', '_', f'{a}_to_{b}').strip('_')
         r = self.room(bytes_)
         return self.helper(name, f'x: {a}', b, f'let s = Room{r} {{ b: [0; {bytes_}] }}\n    let p = Native.room{r}(mut s)\n    std.ffi.MutPtr.from_raw<{a}>(p).write(x)\n    let y = std.ffi.Ptr.from_raw<{b}>(p).read()\n    y')
+
+    def drop(self, t, x):
+        """A result that nobody reads. `let _` would count as a variable, see shelf."""
+        return f"{self.helper(f'drop_{t}', f'_x: {ty(t)}', '', '')}({x})"
 
     def bitcast(self, x, a, b):
         return x if ty(a) == ty(b) else f'{self.cast(ty(a), ty(b), size(a))}({x})'
@@ -543,9 +549,7 @@ class Function:
         elif k in COUNT:
             x = f'{a}.{COUNT[k]}()' if n == 1 else K.each(f'{k}_{out}', [out], out, lambda i, q: f'{q}.{COUNT[k]}()') + f'({a})'
         elif k in ('uadd.sat', 'usub.sat', 'sadd.sat', 'ssub.sat'):
-            name = 'saturating_' + k[1:4]
-            f = (lambda p, q: f'{p}.{name}({q})') if k[0] == 'u' else (lambda p, q: K.unsigned(element(out), f'{K.signed(element(out), p)}.{name}({K.signed(element(out), q)})'))
-            x = f(a, b) if n == 1 else K.each(f'{k.replace(".", "_")}_{out}', [out] * 2, out, lambda i, p, q: f(p, q)) + f'({a}, {b})'
+            x = f'{self.saturate(k, out)}({a}, {b})'
         elif k in ('fshl', 'fshr'):
             w = BITS[element(out)]
             u = SCALAR[element(out)]
@@ -605,7 +609,7 @@ class Function:
             return self.masked_store(k, o, v)
         elif k in ('memcpy', 'memmove', 'memset'):
             name = K.extern(f'c_{k}', ['p', 'i32' if k == 'memset' else 'p', 'i64'], 'p', k)
-            return [f'let _ = Native.{name}({a}, {b + ".to_u32()" if k == "memset" else b}, {c})']
+            return [K.drop('p', f'Native.{name}({a}, {b + ".to_u32()" if k == "memset" else b}, {c})')]
         elif k == 'fence':
             return [f"Native.{K.extern('blood_fence', [], 'v')}()"]
         elif k.startswith('atomic.'):
@@ -617,8 +621,24 @@ class Function:
         else:
             raise ValueError(f'unknown op {k}')
         if d >= 0 and not self.uses[d]:
-            return [f'let _ = {x}']
+            return [K.drop(out, x)]
         return [f'let r{d} = {x}']
+
+    def saturate(self, k, t):
+        K, e, n, how = self.k, element(t), lanes(t), k[1:4]
+        if k[0] == 'u':  # in the form that LLVM knows
+            body = f'{K.extreme("umax", t, "a", "b")} - b' if how == 'sub' else f'a + {K.extreme("umin", t, "b", "(a ^ " + K.constant(["k", t, (1 << BITS[e]) - 1]) + ")")}'
+            return K.helper(f'u{how}_{t}', f'a: {ty(t)}, b: {ty(t)}', ty(t), body)
+        w = BITS[e]
+        if w > 32:
+            raise ValueError(f'{k} {t}')
+
+        def one(i, p, q):
+            wide = lambda z: f'{z}.to_i{w}().to_i64()'
+            return f'({wide(p)} {"+" if how == "add" else "-"} {wide(q)}).max(-{1 << w - 1}i64).min({(1 << w - 1) - 1}i64).to_{SCALAR[e]}()'
+        if n == 1:
+            return K.helper(f's{how}_{t}', f'a: {ty(t)}, b: {ty(t)}', ty(t), lambda: one(0, 'a', 'b'))
+        return K.each(f's{how}_{t}', [t, t], t, one)
 
     def lane(self, t, v, i):
         w, e = word(t), element(t)
@@ -770,7 +790,7 @@ class Function:
         if k == 'store':
             return [x]
         x = f'std.{t}.from_bits({x})' if t[0] == 'f' else f'{x} != 0u8' if t == 'i1' else x
-        return [f'let r{d} = {x}' if self.uses[d] else f'let _ = {x}']
+        return [f'let r{d} = {x}' if self.uses[d] else self.k.drop(t, x)]
 
     def call(self, o, d, v):
         K, name = self.k, o['name']
@@ -779,7 +799,7 @@ class Function:
         ret = self.types[d] if d >= 0 else 'v'
         if name.startswith('pxc'):
             s = K.imports[name]
-            K.extern(name, s['args'], s['ret'], s['symbol'] if re.fullmatch(r'\w+', s.get('symbol') or '') else None)  # Rust's own names have a $
+            K.extern(name, s['args'], s['ret'], s['symbol'] if s.get('symbol') in MATH else None)
             x = f'Native.{name}({", ".join(map(byte, v, types))})'
             out = s['ret'] == 'i1'
         else:
@@ -788,13 +808,15 @@ class Function:
                 K.stubs.add(name)
             x = f'{name}({", ".join(map(byte, v, types) if s["export"] else v)})'
             out = s['export'] and ret == 'i1'
+        given = s['rets'] if 'rets' in s else [s['ret']]
+        drop = K.drop('i8' if given[0] == 'i1' and (s.get('export') or 'ret' in s) else given[0], x) if len(given) == 1 and given[0] != 'v' else f'let _ = {x}'
         if o.get('dsts'):
             self.temp += 1
             return [f'let t{self.temp} = {x}'] + [f'let r{r} = t{self.temp}.{i}' for i, r in enumerate(o['dsts']) if self.uses[r]]
         if d < 0:
-            return [x] if not s.get('rets') and s.get('ret', 'v') == 'v' else [f'let _ = {x}']
+            return [x] if not s.get('rets') and s.get('ret', 'v') == 'v' else [drop]
         if not self.uses[d]:
-            return [f'let _ = {x}']
+            return [drop]
         return [f'let r{d} = {x}' + (' != 0u8' if out else '')]
 
     # Control.

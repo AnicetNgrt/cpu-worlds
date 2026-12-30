@@ -9,7 +9,7 @@
 #define END(NAME) _Noreturn void NAME(const char* where) { fprintf(stderr, "%s %s\n", #NAME, where ? where : ""); abort(); }
 END(__blood_trap_requires_violation)
 END(__blood_trap_assertion_failed)
-END(__blood_trap_bounds)
+END(__blood_trap_bounds_check)
 void __blood_blame(const void* a, const void* b, int c) { (void)a, (void)b, (void)c; }
 
 // The game's threads need more room for their stacks than Linux gives by itself: 32 MB, as in the C++ program.
