@@ -12,6 +12,7 @@ import {replyStats} from './reply.mjs'
 import {phaseStats} from './phase.mjs'
 import {climate,worldReport,epoch,climateData} from './climate.mjs'
 import http from 'node:http'
+import {createHash} from 'node:crypto'
 import {readFileSync as file,existsSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {reports} from './results.mjs'
@@ -155,7 +156,7 @@ const server=http.createServer((req,res)=>{
   }
   if(path==='/health'){
     res.setHeader('Content-Type','application/json')
-    const streams=live().map(c=>({fps:c.fps,format:c.tiles?'video':'jpeg',ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length,client:c.client,sendPeak:Math.max(...c.sendPeaks),elastic:c.allocation}))
+    const streams=live().map(c=>({fps:c.fps,format:c.tiles?'video':'jpeg',ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length,client:c.client,player:c.socket.player,sinceShown:c.wholeAt?Math.round(now()-c.wholeAt):null,sendPeak:Math.max(...c.sendPeaks),elastic:c.allocation}))
     return res.end(JSON.stringify({version:cfg.version,landing,pictures,...(cfg.shareRows?{sharing}:{}),...(cfg.parkFirst===true?{parkFirst:true,parkRefused,parkIssued}:{}),retirement,dayClock:daylight.state(),handoff:transfer?.info(),world:worldReport(),solvers:solverStats(),gravity:orbitStats(),ice:iceStats(),hourly:cfg.hourly,batch,failed,inflight,pilots:pilots.size,reserved:people.reserved,resilience,streams,connected:[...nodes.values()].sort((a,b)=>a.id-b.id).map(n=>({id:n.id,syncing:!!n.syncing,weather:!!n.weatherWaiting,solver:!!n.solving,late:!!n.late,fields:n.activeFields,orders:n.jobs.size})),nodes:available().map(n=>({id:n.id,cores:n.cores,queue:n.jobs.size,relative:cfg.relativeRate===true&&cfg.phaseReport===true?relativeSnapshot(n,cfg,now()):undefined,calibration:cfg.regionQueue?.probe?rateInfo(n,cfg):undefined,vcpu:n.supply?{lost:Math.round(n.supply.mean*1000)/10,reads:n.supply.reads,ms:Math.round(now()-n.supply.at),rest:n.supply.until>now()}:undefined,reply:replyStats(n),phase:cfg.phaseReport===true?phaseStats(n,now()):undefined,path:travel(n,now()),delayMs:Math.round(n.delay||0),off:n.skipUntil>now()}))}))
   }
   res.writeHead(404).end()
@@ -173,7 +174,9 @@ server.on('upgrade',(req,sock,head)=>{
       if(!hosts.includes(origin.host))return sock.destroy()
     }
   }catch{return sock.destroy()}
-  ws.handleUpgrade(req,sock,head,c=>resume?transfer.attach(c,req.headers.origin):returning?people.attach(c,req.headers.origin):join(c,req.headers.origin))
+  // The same short hash of address and browser as in platform/deploy/router, so that a trial can be watched per player without a name
+  const player=createHash('sha256').update(['cf-connecting-ip','x-forwarded-for','user-agent'].map(n=>req.headers[n]).join()).digest('hex').slice(0,6)
+  ws.handleUpgrade(req,sock,head,c=>(c.player=player,resume)?transfer.attach(c,req.headers.origin):returning?people.attach(c,req.headers.origin):join(c,req.headers.origin))
 })
 const live=()=>[...pilots].filter(x=>!x.pause)
 const residents=()=>people.members(transfer?.residents())

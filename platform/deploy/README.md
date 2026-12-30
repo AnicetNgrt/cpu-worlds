@@ -6,6 +6,7 @@ A landing on `main` that changes the game's page goes live on the user's link by
 | --- | --- |
 | `deploy [COMMIT]` | The same by hand, for any commit that landed |
 | `back` | The page before this one, in seconds |
+| `banks COUNT [HOURS]` | New drawing VMs, ready for a version. VMs on a busy host are deleted after one minute of measuring |
 | `builder/install`, `page/install VM`, `router/install VM` | Set up or update the three programs below. A landing does not do that |
 | `net/net` | The private network, below |
 
@@ -23,6 +24,7 @@ Players get the new page when they next load it. Flights go on: their connection
 ## The way into the game
 
 - `router/router.mjs` holds `127.0.0.1:8080` behind the link. The first request of a connection decides: a WebSocket is a flight and goes straight to the game, everything else goes to the page server. Port 8088 on the private network always leads to the game. Places are in `~/cpuw/route`, and if one does not answer, the next one does. systemd holds the ports, so they stay open while the router restarts, but open connections are cut. So restart it only while nobody flies.
+- A trial: the line `some 3 tcp ADDRESS PORT` lets three players fly at that place, those who fly already first. Nobody else notices. Without the line they go back. Who flies where is in `~/cpuw/route-players.json`: a short hash per player, no name or address.
 - `page/page.mjs` serves `~/cpuw/page/current` and asks the game for all it does not know. If it is gone, the game answers with its own page.
 
 ## A second version beside the live one
@@ -32,7 +34,11 @@ Players get the new page when they next load it. Flights go on: their connection
 - `keys`: all keys are made here. The live game knows one of them, as one more reader of its feeds.
 - `feeds`: climate, water, air and the clock come from the live game, so both versions show the same world.
 - `data`: every machine gets the files of `game/data.json` that it lacks, from `~/game-data` on the builder. Each new file is checked by SHA-256 once. Files of a running version are never removed.
-- `start SLOT`, `stop SLOT`: there are two slots, 0 and 1, so a new version can start while the one before still draws. `start` does `data` first.
+- `build`: gateway parts, renderer and video joiner of this checkout. They belong together.
+- `start SLOT BANK...`, `ready SLOT`, `stop SLOT`: there are two slots, 0 and 1, so a new version can start while the one before still draws. BANK is the address of a VM that draws for it. `start` does `build` and `data` first. `ready` waits until all banks draw, and fails if they do not run the same program, because the strips of one picture come from many banks.
+- `places SLOT`: Chrome visits ten places. Pictures, and how many arrive per second.
+- `trial SLOT N link`: only N players move over. `players SLOT link` shows how it goes for each of them. `trial SLOT 0 link` sends them back, and only them.
+- `turn SLOT link`: everybody moves over. The old gateway writes down where everyone is and lets go, and the new one reads that when their pages knock, a moment later. `turn` to the other slot is the way back.
 
 ## Records
 

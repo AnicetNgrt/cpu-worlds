@@ -1,11 +1,11 @@
-// The page server, on the VM behind the link: page.mjs FOLDER PORT ADDRESS PORT
+// The page server, on the VM behind the link: page.mjs FOLDER PORT ADDRESS PORT [ADDRESS PORT for flights]
 // FOLDER/current points to the release of the page to serve, made by the builder. A changed pointer counts within 0.1 s,
 // and no connection is cut. All it does not know, such as /health or the list of places, it asks the game at ADDRESS PORT.
 import http from 'node:http';
 import net from 'node:net';
 import {readFileSync, realpathSync} from 'node:fs';
 
-const [folder, port, host, game] = process.argv.slice(2);
+const [folder, port, host, game, router = host, entrance = game] = process.argv.slice(2);
 const agent = new http.Agent({keepAlive: true, maxSockets: 32, timeout: 30000});
 let at = '', page;
 
@@ -42,9 +42,10 @@ const server = http.createServer((req, res) => {
     r.statusCode === 200 && page(req, res, url.searchParams.get('v')) || pass(req, res);
   }, () => res.writeHead(502).end()).end();
 });
-// Normally the router keeps flights away from here. A link that sends one down a used connection still works
+// Normally the router keeps flights away from here. A link that sends one down a used connection brings it here: back to the router,
+// which knows where each player flies
 server.on('upgrade', (req, browser, head) => {
-  const there = net.connect(game, host, () => {
+  const there = net.connect(entrance, router, () => {
     there.write(`${req.method} ${req.url} HTTP/1.1\r\n${req.rawHeaders.map((x, i) => i % 2 ? x + '\r\n' : x + ': ').join('')}\r\n`);
     there.write(head);
     browser.setNoDelay(true); there.setNoDelay(true);

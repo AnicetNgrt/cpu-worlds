@@ -9,6 +9,8 @@
 //   game.mjs ready SLOT        waits until all its banks draw
 //   game.mjs places SLOT       flies to ten places on it in Chrome: a picture and the pictures per second of each, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK    moves the players over, LINK link or test. Turning to the other slot is the way back
+//   game.mjs trial SLOT N LINK   moves only N players over, those who fly already first. N 0 sends them, and only them, back
+//   game.mjs players SLOT LINK   how it goes for each player on trial, without names
 //   game.mjs stop SLOT
 // ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game, "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game}
 import {readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, symlinkSync} from 'node:fs';
@@ -132,7 +134,8 @@ async function build() {
   const begun = Date.now();
   mkdirSync(BUILT, {recursive: true});
   if (!existsSync(BUILT + '/objects')) symlinkSync(HOME + '/../cpuw-build/objects', BUILT + '/objects');
-  await run(1500, 'env', 'CPUW_BUILD=' + BUILT, 'nice', '-n', '5', 'python3', GAME + '/build.py');
+  // One build at a time: cpuw-pairs builds every landing too, and the second one finds the objects of the first
+  await run(1500, 'env', 'CPUW_BUILD=' + BUILT, 'flock', HOME + '/pairs/building', 'nice', '-n', '5', 'python3', GAME + '/build.py');
   console.log(JSON.stringify({built: (Date.now() - begun) / 1000}));
 }
 
@@ -207,12 +210,25 @@ async function places(slot, at = url(slot)) {
 // ---- the players
 // The route changes first, so whoever knocks from now on knocks at the new version. Then the old one writes down where
 // everyone is and lets go of them: their pages knock again within 0.2 s and go on from the same place.
+const LINKS = {link: {read: more => on('10.88.0.4', 'cat cpuw/route' + (more ?? '')), write: text => put('10.88.0.4', 'cpuw/route', text)},
+  test: {read: more => readFileSync(HOME + '/test-route' + (more ?? ''), 'utf8'), write: text => writeFileSync(HOME + '/test-route', text)}};
+async function trial(slot, count, link = 'link') {
+  const lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('some '));
+  await LINKS[link].write([...lines, ...(+count ? [`some ${+count} tcp ${front} ${8101 + slot}`] : [])].join('\n') + '\n');
+  console.log(JSON.stringify({trial: slot, players: +count, link}));
+}
+async function players(slot, link = 'link') {
+  const [there, h] = await Promise.all([(async () => JSON.parse(await LINKS[link].read('-players.json')))(), health(slot)]);
+  console.table(there.map(p => {
+    const s = h.streams.find(s => s.player === p.player);
+    return {player: p.player, 'on trial': p.trial, 'pictures/s': s?.fps ?? '', 'longest gap ms': s?.client?.gapMax ?? '', 'last picture ms ago': s?.sinceShown ?? '', reconnections: p.connections - 1, 'here for min': p.minutes};
+  }));
+}
 async function turn(slot, link = 'link') {
-  const file = link === 'link' ? 'cpuw/route' : HOME + '/test-route', old = 1 - slot;
-  const read = () => link === 'link' ? on('10.88.0.4', 'cat ' + file) : readFileSync(file, 'utf8');
-  const mine = [slot, old].map(s => `tcp ${front} ${8101 + s}`), others = (await read()).split('\n').map(l => l.trim()).filter(l => l && !mine.includes(l));
+  const old = 1 - slot;
+  const mine = [slot, old].map(s => `tcp ${front} ${8101 + s}`), others = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(l => l && !mine.includes(l) && !l.startsWith('some '));
   const text = [...others.filter(l => l.startsWith('page ')), mine[0], ...others.filter(l => !l.startsWith('page '))].join('\n') + '\n';
-  if (link === 'link') await put('10.88.0.4', file, text); else writeFileSync(file, text);
+  await LINKS[link].write(text);
   await sleep(150);
   await on(front, `systemctl is-active -q cpuw-gateway${old} && sudo systemctl kill -s USR2 --kill-whom=main cpuw-gateway${old}; true`);
   console.log(JSON.stringify({turned: slot, link}));
@@ -220,5 +236,5 @@ async function turn(slot, link = 'link') {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, data, build} ? {keys, feeds, bank, data, build}[what](...args) : {start, ready, places, turn, stop: s => stop(s)}[what](+args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, data, build} ? {keys, feeds, bank, data, build}[what](...args) : {start, ready, places, turn, trial, players, stop: s => stop(s)}[what](+args[0], ...args.slice(1)));
 }

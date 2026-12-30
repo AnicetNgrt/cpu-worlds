@@ -16,7 +16,7 @@ After=cpuw-net.service cpuw-router.service
 StartLimitIntervalSec=0
 [Service]
 User=user
-ExecStart=/usr/local/bin/node /home/user/cpuw/page.mjs /home/user/cpuw/page 18100 $inside 8088
+ExecStart=/usr/local/bin/node /home/user/cpuw/page.mjs /home/user/cpuw/page 18100 $inside 8088 127.0.0.1 8080
 Restart=always
 RestartSec=0.2
 MemoryMax=1G

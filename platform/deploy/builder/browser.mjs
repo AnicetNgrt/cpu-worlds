@@ -25,7 +25,8 @@ export async function browser() {
   };
   const call = (method, params = {}, sessionId, ms = 20000) => within(ms, method, new Promise((yes, no) => { open.set(++last, [yes, no]); ws.send(JSON.stringify({id: last, method, params, sessionId})); }));
 
-  async function player(url) {
+  // NAME: what the browser calls itself, so that the router can tell players on one VM apart
+  async function player(url, name) {
     const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow: true, width: 1920, height: 1080});
     const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true}), wrong = [];
     errors.set(sessionId, wrong);
@@ -37,6 +38,7 @@ export async function browser() {
     await call('Runtime.enable', {}, sessionId);
     await call('Log.enable', {}, sessionId);
     await call('Emulation.setDeviceMetricsOverride', {width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false}, sessionId);
+    if (name) await call('Emulation.setUserAgentOverride', {userAgent: name}, sessionId);
     await call('Page.navigate', {url}, sessionId);
     return {
       errors: wrong,
