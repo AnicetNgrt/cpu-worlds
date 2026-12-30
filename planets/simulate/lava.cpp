@@ -1,16 +1,13 @@
 #include "lava.hpp"
 #include <algorithm>
-#include <bit>
 #include <cmath>
 #include <complex>
+#include <queue>
 #include <utility>
 namespace cw {
 namespace {
 constexpr double PI = 3.14159265358979323846;
-inline float exp_fast(float v) {  // within 0.2%, and the same on every machine
-  v = std::clamp(v * 1.442695f, -60.f, 60.f); float f = std::floor(v), t = v - f;
-  return std::bit_cast<float>(int32_t(f + 127) << 23) * (1 + t * (0.695556f + t * (0.226173f + t * 0.0781455f)));
-}
+const struct Circle { double c[16], s[16]; Circle() { for (int k = 0; k < 16; k++) c[k] = std::cos(k * PI / 8), s[k] = std::sin(k * PI / 8); } } CIRCLE;
 std::vector<float> doubled(const std::vector<float>& p, int n, bool smooth) {  // twice as fine; smooth keeps the mean of every old cell
   std::vector<float> c(size_t(4) * n * n);
 #pragma omp parallel for
@@ -76,8 +73,7 @@ void Crust::sink() {
 }
 
 void Volcano::size() {
-  next_a.assign(g.n, 0); next_b = next_a;
-  for (auto* f : {&loss, &h, &temp, &crust, &h2, &temp2, &crust2, &qx, &qy, &qp, &qq, &moving, &most}) f->assign(size_t(g.n) * g.n, 0);
+  loss.assign(size_t(g.n) * g.n, 0); seen.assign(loss.size(), 0); outlet.assign(loss.size(), 0); filled = outlet;
 }
 void Volcano::refine() { int n = g.n / 2; stress = doubled(stress, n, true); hot = doubled(hot, n, true); size(); }
 
@@ -157,91 +153,73 @@ void Volcano::fountain(int cell, double volume) {
   settle(cells, 0.65, true);
 }
 
-// Lava runs from the vents until it stands still. A thin sheet with strength: Bingham flow with cooling and a growing crust.
-double Volcano::flow(const std::vector<int>& crack, int vent, double volume) {
-  const int n = g.n; const double area = g.cell * g.cell, end = 4 * r.outflow, day = 86400;
-  std::vector<int> a(n, n), b(n, 0); int y1 = n, y2 = 0;  // cells a..b-1 of a row may hold lava
-  auto wake = [&](int i) { int x = i % n, y = i / n; y1 = std::min(y1, y); y2 = std::max(y2, y + 1); a[y] = std::min(a[y], x); b[y] = std::max(b[y], x + 1); };
-  for (int i : crack) wake(i);
-  wake(vent);
-  const float *z = g.height.data(); float *X = qx.data(), *Y = qy.data(), *P = qp.data(), *Q = qq.data(), *M = moving.data(), *D = most.data();
-  const float weight = float(r.rock * r.gravity), per = float(1 / g.cell);
-  const float r_mix = float(r.mixing), melted = float(r.hot), solid = float(r.solid), air = float(r.air), stiff = float(r.stiffening), runny = float(3 * r.viscosity), strong = float(r.strength), skin = float(r.crust_strength), conduct = float(r.conduct);
-  double time = 0, dt = 0;
-  for (bool runs = true; runs; time += dt) {
-    double rate = volume / r.outflow * std::exp(-time / r.outflow);  // m3/s. Weak flows need fewer steps
-    dt = 0.0024 * area * std::clamp(600 / rate, 1.0, 5.0);
-    const float cool = float(dt / (r.rock * r.heat)), grow = float(r.crusting * dt), turn = float(dt / g.cell), cap = float(0.13 * area / dt), all = float(0.2 * area / dt);
-    float *H = h.data(), *T = temp.data(), *C = crust.data(), *H2 = h2.data(), *T2 = temp2.data(), *C2 = crust2.data();
-    if (time < end) {
-      double add = volume / area * (std::exp(-time / r.outflow) - std::exp(-(time + dt) / r.outflow)) / (1 - std::exp(-end / r.outflow)), open = std::max(0.0, 1 - time / (2 * day));
-      auto pour = [&](int i, float d) { if (d > 0) T[i] = (T[i] * H[i] + melted * d) / (H[i] + d), H[i] += d, C[i] = std::min(C[i], 0.05f); };
-      for (int i : crack) pour(i, float(add * open / crack.size()));
-      pour(vent, float(add * (1 - open)));
-    }
-    y1 = std::max(2, y1 - 1); y2 = std::min(n - 2, y2 + 1); bool wide = y2 - y1 > 150;
-#pragma omp parallel for schedule(static) if (wide)
-    for (int y = y1 - 1; y < y2 + 1; y++) {  // how easily each cell lets lava go: m2/s for a slope of 1
-      int from = std::max(1, a[y] - 1), to = std::min(n - 1, b[y] + 1);
-#pragma omp simd
-      for (int x = from; x < to; x++) {
-        int i = y * n + x; auto s = [&](int k) { return z[k] + H[k]; };
-        float ue = s(i + n + 1), uw = s(i + n - 1), de = s(i - n + 1), dw = s(i - n - 1), sx = (2 * (s(i + 1) - s(i - 1)) + ue - uw + de - dw) * per * 0.125f, sy = (2 * (s(i + n) - s(i - n)) + ue - de + uw - dw) * per * 0.125f;
-        float depth = H[i] - C[i], e = exp_fast(stiff * (melted - T[i])), slope = std::sqrt(sx * sx + sy * sy) + 1e-9f, thick = H[i] + 1e-6f, y = std::min(1.f, (strong * e + skin * C[i] / thick) / (weight * thick * slope));
-        float k = std::min(weight * depth * depth * depth / (runny * e) * (1 - 1.5f * y + 0.5f * y * y * y), cap);
-        M[i] = depth > 0.02f ? k : 0.f; D[i] = all * std::max(depth, 0.f);
-      }
-    }
-#pragma omp parallel for schedule(static) if (wide)
-    for (int y = y1 - 1; y < y2; y++) {
-      int from = std::max(1, std::min({a[y], a[y + 1]}) - 2), to = std::min(n - 2, std::max({b[y], b[y + 1]}) + 2);
-#pragma omp simd
-      for (int x = from; x < to; x++) {
-        // Eight ways out, weighted so that a round heap spreads round: 2/3 through the sides, 1/6 over the corners.
-        int i = y * n + x; float here = z[i] + H[i];
-        auto go = [&](int to, float share) { float d = here - z[to] - H[to]; return share * (d > 0 ? std::min(M[i] * d, D[i]) : std::max(M[to] * d, -D[to])); };
-        X[i] = go(i + 1, 0.6666667f * per); Y[i] = go(i + n, 0.6666667f * per); P[i] = go(i + n + 1, 0.1666667f * per); Q[i] = go(i + n - 1, 0.1666667f * per);
-      }
-    }
-#pragma omp parallel for schedule(static) if (wide)
-    for (int y = y1 - 1; y < y2 + 1; y++) for (int x = std::max(1, a[y] - 3), to = std::min(n - 2, b[y] + 3); x < to; x++) { int i = y * n + x; M[i] = std::fabs(X[i]) + std::fabs(Y[i]) + std::fabs(P[i]) + std::fabs(Q[i]); }
-    float fastest = 0;
-#pragma omp parallel for schedule(static) reduction(max : fastest) if (wide)
-    for (int y = y1; y < y2; y++) {
-      int from = std::max(2, std::min({a[y], a[y - 1], a[y + 1]}) - 1), to = std::min(n - 2, std::max({b[y], b[y - 1], b[y + 1]}) + 1);
-#pragma omp simd reduction(max : fastest)
-      for (int x = from; x < to; x++) {
-        int i = y * n + x; const int from8[8] = {i - 1, i + 1, i - n, i + n, i - n - 1, i + n + 1, i - n + 1, i + n - 1};
-        const float gain[8] = {X[i - 1], -X[i], Y[i - n], -Y[i], P[i - n - 1], -P[i], Q[i - n + 1], -Q[i]};
-        float leave = 0, in = 0, warm = 0, c = 0;
-#pragma GCC unroll 8
-        for (int k = 0; k < 8; k++) { float a = std::max(gain[k], 0.f) * turn; int j = from8[k]; leave += a - gain[k] * turn; in += a; warm += a * T[j]; c += a * C[j] / (H[j] + 1e-6f); }
-        for (int k = 0; k < 4; k++) { int j = from8[k]; float a = r_mix * std::min(M[i], M[j]) * turn; warm += a * (T[j] - T[i]); c += a * (C[j] / (H[j] + 1e-6f) - C[i] / (H[i] + 1e-6f)); }  // streams side by side mix
-        float left = H[i] - leave, now = left + in; warm += left * T[i]; c += left * C[i] / (H[i] + 1e-6f);
-        bool lava = now > 1e-4f; float t = lava ? warm / now : 0.f, speed = leave / turn / (now + 0.1f), torn = 0.1f * speed / (speed + 1);  // fast lava tears its skin
-        c = std::min(std::sqrt(c * c + grow), now);
-        float lost = conduct * (t - air) / (c + 0.01f) + torn * 5.67e-8f * t * t * t * t; t = std::max(t - cool * lost / (now + 0.05f), solid);
-        H2[i] = lava ? now : 0.f; T2[i] = lava ? t : 0.f; C2[i] = !lava ? 0.f : t <= solid ? now : c;
-        g.way_x[i] += X[i] + 0.7071f * (P[i] - Q[i]); g.way_y[i] += Y[i] + 0.7071f * (P[i] + Q[i]); fastest = std::max(fastest, leave);
-      }
-    }
-    for (int y = y1; y < y2; y++) {  // the rows that hold lava now
-      int from = std::max(2, std::min({a[y], a[y - 1], a[y + 1]}) - 1), to = std::min(n - 2, std::max({b[y], b[y - 1], b[y + 1]}) + 1);
-      while (from < to && H2[y * n + from] == 0) from++;
-      while (to > from && H2[y * n + to - 1] == 0) to--;
-      next_a[y] = from < to ? from : n; next_b[y] = from < to ? to : 0;
-    }
-    int first = n, last = 0;
-    for (int y = y1; y < y2; y++) { a[y] = next_a[y], b[y] = next_b[y]; if (b[y]) first = std::min(first, y), last = y + 1; }
-    y1 = first; y2 = last;
-    h.swap(h2); temp.swap(temp2); crust.swap(crust2);
-    runs = time < end || (fastest > 1e-5f * dt && time < end + 60 * day);
+// A hollow fills with a level lake until it spills or the lava ends. Returns the cell where it spills, or -1.
+int Volcano::lake(int from, double& left) {
+  const int n = g.n; const double area = g.cell * g.cell; auto& z = g.height; using Q = std::pair<float, int>;
+  std::priority_queue<Q, std::vector<Q>, std::greater<>> edge; std::vector<int> wet, touched{from}; edge.push({z[from], from}); seen[from] = 1; float level = z[from]; int spill = -1; double room = 0;
+  while (!edge.empty()) {
+    auto [h, i] = edge.top(); edge.pop(); int x = i % n, y = i / n;
+    if (h < level - 0.5f || x < 3 || y < 3 || x > n - 4 || y > n - 4) { spill = i; break; }
+    if (h > level) { double more = (h - level) * area * wet.size(); if (room + more > left) break; room += more; level = h; }
+    wet.push_back(i);
+    for (int d : {1, -1, n, -n}) if (!seen[i + d]) seen[i + d] = 1, touched.push_back(i + d), edge.push({z[i + d], i + d});
   }
-  double covered = 0;
-  for (int y = std::max(0, y1 - 2); y < std::min(n, y2 + 2); y++) for (int x = 0; x < n; x++) {
-    int i = y * n + x; float d = h[i];
-    if (d > 0.05f) { g.height[i] += d; g.thick[i] = d; g.born[i] = float(count); g.cause[i] = 2; g.loose[i] = 0; covered += area; }
-    h[i] = temp[i] = crust[i] = h2[i] = temp2[i] = crust2[i] = 0; X[i] = Y[i] = P[i] = Q[i] = M[i] = D[i] = 0;
+  for (int i : touched) seen[i] = 0;
+  if (spill < 0) level += float((left - room) / (area * wet.size()));
+  for (int i : wet) outlet[i] = spill, filled[i] = count;
+  for (int i : wet) if (float add = level - z[i]; add > 0) { left -= add * area; if (g.born[i] != float(count)) g.born[i] = float(count), g.thick[i] = 0, g.way_x[i] = g.way_y[i] = 0, g.loose[i] = 0, g.cause[i] = 2; g.thick[i] += add; z[i] = level; }
+  if (spill < 0) left = 0;
+  return spill;
+}
+
+// A lava field is built lobe by lobe. A lobe runs down the steepest way, as thick as its strength holds on that slope, until its front is too cold.
+// Behind it lava stays hot in a covered tube, and breaks out again where it presses hardest: height of the vent - height there - loss on the way.
+double Volcano::flow(const std::vector<int>& crack, int vent, double volume) {
+  const int n = g.n; const double cell = g.cell, area = cell * cell; float* z = g.height.data(); double covered = 0, left = volume;
+  auto height = [&](double x, double y) {
+    x = std::clamp(x / cell - 0.5, 0.0, n - 1.001); y = std::clamp(y / cell - 0.5, 0.0, n - 1.001); int i = int(x), j = int(y); double u = x - i, v = y - j; const float* q = z + size_t(j) * n + i;
+    return (q[0] * (1 - u) + q[1] * u) * (1 - v) + (q[n] * (1 - u) + q[n + 1] * u) * v; };
+  auto inside = [&](double x, double y) { return x > 3 * cell && y > 3 * cell && x < (n - 3) * cell && y < (n - 3) * cell; };
+  struct Point { double x, y, far; }; std::vector<Point> tube; bool settled = false;
+  const double start = volume / r.outflow;
+  for (int lobe = 0; left > 0 && lobe < 200000; lobe++) {
+    double rate = std::max(start * left / volume, 5.0), reach = r.reach * std::pow(rate, 0.47);  // m3/s falling with the pressure; Walker's rule for the length
+    bool open = left > 0.7 * volume;  // at first the whole crack gives lava, later one vent and its tube
+    if (open || !settled || rate > r.roofed) { int i = open ? crack[lobe % crack.size()] : vent; tube.assign(1, {(i % n + 0.5) * cell, (i / n + 0.5) * cell, 0}); settled = !open; }  // strong lava keeps its channel open and starts again from the vent
+    else {
+      size_t from = 0; double most = -1e30;
+      for (size_t k = 0; k < tube.size() && tube[k].far < r.tube_end; k++) { double press = -height(tube[k].x, tube[k].y) - r.tube_loss * tube[k].far; if (press > most) most = press, from = k; }
+      tube.resize(from + 1); }
+    double x = tube.back().x, y = tube.back().y, far = tube.back().far, ran = 0, dx = 0, dy = 0;
+    while (left > 0 && ran < reach) {
+      if (int i = int(y / cell) * n + int(x / cell); filled[i] == count && z[outlet[i]] < z[i] + 1) {  // a lake that is full already
+        i = outlet[i]; x = (i % n + 0.5) * cell; y = (i / n + 0.5) * cell; far += cell; ran += cell; tube.push_back({x, y, far}); if (!inside(x, y)) break; }
+      double look = std::max(1.5 * cell, 150.0), gx = 0, gy = 0, here = height(x, y), lowest = 1e30; int way = 0;
+      for (int k = 0; k < 16; k++) { double q = height(x + look * CIRCLE.c[k], y + look * CIRCLE.s[k]); if (q < lowest) lowest = q, way = k; gx += q * CIRCLE.c[k]; gy += q * CIRCLE.s[k]; }
+      gx /= 8 * look; gy /= 8 * look; double slope = std::hypot(gx, gy), drop = (here - lowest) / look, step;
+      if (drop > 2 * slope) gx = -drop * CIRCLE.c[way], gy = -drop * CIRCLE.s[way], slope = drop;  // from a top or a saddle, out by the lowest side
+      double grade = std::max(slope, 1e-3), thick = std::clamp(r.front / (r.rock * r.gravity * grade), 0.7, r.deepest), wide = std::clamp(thick / grade + rate / (2 * thick), 4 * thick, 4000.0);  // two banks and the channel between them
+      if (slope > 1e-5) { double ux = -gx / slope, uy = -gy / slope, keep = 0.5; ux += keep * dx; uy += keep * dy; double l = std::hypot(ux, uy) + 1e-9; dx = ux / l; dy = uy / l; }
+      if (drop < 1e-5) {
+        int i = lake(int(y / cell) * n + int(x / cell), left); if (i < 0) break;
+        x = (i % n + 0.5) * cell; y = (i / n + 0.5) * cell; far += look; ran += look; tube.push_back({x, y, far}); if (!inside(x, y)) break;
+        continue; }
+      step = std::max(0.5 * cell, 0.25 * wide); double stays = std::min(1.0, 0.1 + ran / (0.3 * reach)), give = std::min(left, thick * wide * step * stays);  // near the vent the channel runs empty in the end
+      const double radius = std::max(0.5 * wide, 0.8 * cell); int x1 = std::max(1, int((x - radius) / cell)), x2 = std::min(n - 2, int((x + radius) / cell)), y1 = std::max(1, int((y - radius) / cell)), y2 = std::min(n - 2, int((y + radius) / cell));
+      double sum = 0; marks.clear(); float low = 1e30f;
+      for (int j = y1; j <= y2; j++) for (int i = x1; i <= x2; i++) {
+        double px = (i + 0.5) * cell - x, py = (j + 0.5) * cell - y, q = (px * px + py * py) / (radius * radius); if (q >= 1) continue;
+        double w = std::sqrt(1 - q); marks.push_back({j * n + i, float(w)}); sum += w; low = std::min(low, z[j * n + i]); }
+      if (sum == 0) break;
+      // Lava lies level across: hollows under the lobe fill first.
+      double level = here + thick, room = 0; for (auto& m : marks) { m.second *= float(std::max(level - z[m.first], 0.1 * thick)); room += m.second; }
+      for (auto& m : marks) { float add = float(give / area * m.second / room); int i = m.first; z[i] += add;
+        if (g.born[i] != float(count)) g.born[i] = float(count), g.thick[i] = 0, g.way_x[i] = g.way_y[i] = 0, g.loose[i] = 0, g.cause[i] = 2, covered += area;
+        g.thick[i] += add; g.way_x[i] += float(dx * add); g.way_y[i] += float(dy * add); }
+      left -= give; ran += step; far += step;
+      x += dx * step; y += dy * step; if (!inside(x, y)) { left -= thick * wide * std::max(reach - ran, 0.0); break; }  // the rest runs out of the picture
+      tube.push_back({x, y, far});
+    }
   }
   return covered;
 }

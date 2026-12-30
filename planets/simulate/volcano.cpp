@@ -1,5 +1,5 @@
 // Volcanoes on Vesper, built flow by flow from almost flat ground.
-// Usage: vesper <folder> <width m> <cell m> <km3> [km3...] [in <width m> <km3>...]
+// Usage: volcano <folder> <width m> <cell m> <km3> [km3...] [in <width m> <km3>...]
 // Each further amount of lava runs on cells half as wide as before. "in" goes on with only a square around the first volcano.
 #include <chrono>
 #include <cmath>
@@ -11,7 +11,7 @@
 #include "lava.hpp"
 using namespace cw;
 int main(int argc, char** argv) {
-  if (argc < 5) return puts("vesper <folder> <width m> <cell m> <km3> [km3...] [in <width m> <km3>...]"), 1;
+  if (argc < 5) return puts("volcano <folder> <width m> <cell m> <km3> [km3...] [in <width m> <km3>...]"), 1;
   std::string folder = argv[1]; double width = atof(argv[2]), cell = atof(argv[3]); int n = int(width / cell);
   Ground g(n, cell); LavaRules rules;
   for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) g.height[y * n + x] = g.first[y * n + x] = float(0.5 * disturbance(7, 0, int64_t(x * cell / 1000), int64_t(y * cell / 1000)));  // half a metre, all the chance there is
