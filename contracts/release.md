@@ -1,4 +1,4 @@
-# Release, draft 3
+# Release, draft 4
 
 Owner: platform. A landing on `main` goes live on the user's link by itself. This is what everyone who edits `game/` keeps to.
 
@@ -11,4 +11,6 @@ Owner: platform. A landing on `main` goes live on the user's link by itself. Thi
 - All VMs that draw one picture run the same program, byte for byte.
 - A version has a slot, 0 to 2. Its ports are the ports in the code plus 100 for each slot: read them from the settings, never write a second fixed port.
 - `game/build.py` must give the same files for the same source. Data files are not in the repository, `game/data.json` lists them. The gateway and the renderer look for all of them before anything else and do not start if one is missing, so a player never gets a world with an old or missing map.
+- **No version goes to players before the benchmark has flown it.** Both sides talk through files on the builder VM, in `~/cpuw/checks`, so nobody has to be awake. An empty file `COMMIT.ask` asks for the check. All 250 flights are then flown once in C++, ahead of everything else. The answer is `COMMIT.json`: `{"commit", "passed": true or false, "flown": 250, "died": [{"flight", "picture", "why"}], "asked", "answered"}`. Before all have flown there is `COMMIT.now` with `flown` and `died` so far. The first flight that dies makes the answer no at once. The rest still flies and the list in `COMMIT.json` grows. If several are asked for, the newest goes first.
+- **The benchmark follows what players have.** It reads the last line of `~/cpuw/turns-link.jsonl`, which `game.mjs turn` writes. A new `version` there ends the running round and starts one on that commit, unless the drawing code is the same. While players have the old game, the round runs on the newest commit that passed.
 - How it works, and where the record of every deployment is: [`platform/deploy`](../platform/deploy/README.md).
