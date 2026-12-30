@@ -16,10 +16,19 @@ export function allowance(c,cfg){
     if(!c.cc)c.cc=creditState()
     return Math.max(2,Math.min(c.cc.cap,cfg.queue))
   }
-  // As many pictures as the way and the page hold at the rate at which they now arrive, and cfg.window ms more, so the rate can always rise.
+  // As many pictures as drawing, coding, the way and the page hold at the rate at which they now arrive, and cfg.window ms more, so the rate can always rise.
   // A long way holds more than a short one. On a line that is too slow for the pictures the rate falls and so does their number.
-  if(!cfg.window||!c.minAck||!c.pageGap)return Math.min(4,cfg.queue)
-  return clip(Math.ceil((c.minAck+cfg.window)/c.pageGap),Math.min(4,cfg.queue),cfg.queue)
+  if(!cfg.window||!c.minAck||!c.gap)return Math.min(4,cfg.queue)
+  return clip(Math.ceil(((c.made||0)+c.minAck+cfg.window)/c.gap),Math.min(4,cfg.queue),cfg.queue)
+}
+// n more pictures are on the page. The time between two is a mean over the last second, longer than any way there and back: from the last few alone
+// one pause would lower the allowance, that would make the next pause, and so on.
+export function received(c,n,at){
+  const q=c.receipts??=[]
+  q.push([at,n])
+  while(q.length>2&&q[1][0]<at-1000)q.shift()
+  const count=q.reduce((sum,[,k])=>sum+k,0)-q[0][1]
+  if(count)c.gap=(at-q[0][0])/count
 }
 function minimum(q,now,v){
   while(q.length&&q.at(-1)[1]>=v)q.pop()

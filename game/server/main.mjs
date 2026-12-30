@@ -36,7 +36,7 @@ import {history} from './partition.mjs'
 import {mergeJPEG} from './jpeg.mjs'
 import {delta} from './delta.mjs'
 import {Joiner} from './join.mjs'
-import {allowance,observe,noteCPU,due,submitted} from './credits.mjs'
+import {allowance,received,observe,noteCPU,due,submitted} from './credits.mjs'
 import {pages,guard} from './page.mjs'
 import {grouped} from './kinds.mjs'
 import * as newSites from './sites.mjs'
@@ -281,6 +281,7 @@ function acknowledge(c,msg){
           c.minAck=Math.min(age,(c.minAck??age)+.012)
           c.ackDelay=c.ackDelay ? .9*c.ackDelay+.1*age : age
           c.late=age>145?(c.late||0)+1:Math.max(0,(c.late||0)-1)
+          received(c,completed,c.ackAt)
           pageTook(c,msg.pageOwn,completed)
         }
       }
@@ -315,6 +316,8 @@ function view(c,clients,t){
     ...(mode==='habitat'&&(p.landedSite||retirement?.portsClosed)?
        {place:p.landedSite?newSites.find(p.landedSite)?.name??'':'Settlement'}:null)}
 }
+// Pictures under way from their start until the page has them. Those still drawn or coded count too: else more start than may be under way, then none for a while, and so on.
+function occupied(c){return c.outstanding.length+Math.max(c.waiting,c.coding.size)}
 function capacity(c){
   return fewer(c,allowance(c,cfg))
 }
@@ -332,7 +335,7 @@ function pageTook(c,own,n){      // a page opened before this field says nothing
 // No receipt for so long: one is taken for lost and the next picture goes out all the same. A page that is behind is slow, nothing is lost: there three times its own time between two pictures, at most 5 s.
 function patience(c){return c.pageBehind?Math.max(600,Math.min(5000,3*c.pageGap)):600}
 function fewer(c,most){
-  return c.pageBehind?Math.max(2,Math.min(most,Math.ceil((Math.max(0,(c.ackDelay||0)-c.pageMs)+c.pageGap)/c.pageGap))):most
+  return c.pageBehind?Math.max(2,Math.min(most,Math.ceil(((c.made||0)+Math.max(0,(c.ackDelay||0)-c.pageMs)+c.pageGap)/c.pageGap))):most
 }
 function deliver(c,v,strips,workers,ms){
   const socket=c.socket
@@ -382,6 +385,7 @@ const joiner=new Joiner(process.env.PERI_JOINER||'./join',{
     for(const k of c.coding.keys()){if(k>p.picture)break;if(k<p.picture)pictures.passed++;c.coding.delete(k)}      // the joiner was started anew: these are gone
     if(p.key)c.cut=false
     if(!told||c.pause||c.socket.readyState!==1||c.cut){if(!c.cut){c.cut=true;joiner.key(stream)}return}      // the page did not get this one: the next it gets stands alone
+    c.made=c.made?.9*c.made+.1*(now()-told.at):now()-told.at      // ms from its start until it is coded
     const {v,made}=told,strips=made.map(m=>m.strip),workers=[...new Map(made.map(m=>[m.stat.id,m.stat])).values()]
     send(c,{...v,merged:true,native:true,codec:'h264',key:p.key,avc:avcName(p,c),config:p.config.length,light:p.lights.length,
       ms:Math.max(0,...made.map(m=>m.ms)),gatherMs:p.gather,codeMs:p.code,workers,strips,contributors:made.every(m=>m.by)?[...new Set(made.flatMap(m=>m.by))]:null,
@@ -395,7 +399,7 @@ const video={
   begin(c,v){
     const tiles=c.tiles,layout=tiles.renderGeneration
     for(const p of c.coding.values())if(p.tiles!==tiles||p.layout!==layout)video.drop(c,p.v)      // the strips changed: nobody draws the rest of these
-    c.coding.set(v.frame,{v,tiles,layout,made:null});joiner.begin(c.stream,v.frame,{w:v.w,h:v.h,crf:cfg.videoCrf})
+    c.coding.set(v.frame,{v,tiles,layout,made:null,at:now()});joiner.begin(c.stream,v.frame,{w:v.w,h:v.h,crf:cfg.videoCrf})
   },
   strip(c,v,at,data){joiner.piece(c.stream,v.frame,at,data)},
   drop(c,v){if(c.coding.get(v.frame)?.made===null){c.coding.delete(v.frame);joiner.drop(c.stream,v.frame)}},
@@ -509,7 +513,6 @@ function schedule(){
   }
   if(cfg.solvers)alignSolvers(time)
   rendererRelease?.step()
-  const occupied=c=>c.outstanding.length+c.waiting
   const writable=c=>!c.pause&&c.socket.readyState===1&&c.socket.bufferedAmount<5e5&&
     (occupied(c)<capacity(c)||time-c.ackAt>patience(c))
   const workers=paths(drawing(),cfg.fleetPaths,time)

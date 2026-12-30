@@ -7,7 +7,7 @@
   "scheme": "predict",
   "version": "0.76.202",
   "fps": 60,
-  "queue": 16,
+  "queue": 32,
   "reuse": true,
   "hedge": 38,
   "delta": true,
