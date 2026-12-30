@@ -9,7 +9,8 @@ main=$(git worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} /^bran
 [ -n "$main" ] || { echo "No folder has main checked out." >&2; exit 1; }
 for try in 1 2 3; do
   git rebase -q main || { git rebase --abort; echo "Conflict with main. Run 'git rebase main', solve it, then land again." >&2; exit 1; }
-  tools/check && tools/check-secrets --all
+  tools/check
+  tools/check-secrets --all
   if git -C "$main" merge -q --ff-only "$mine"; then
     echo "Landed $(git rev-parse --short HEAD) on main."
     git -C "$main" push -q origin main || { echo "Landed, but the push failed. Run: git -C $main push origin main" >&2; exit 1; }

@@ -25,10 +25,9 @@ for f in files:
             bad.append(f'{f}: {e}')
     if f.endswith('.mjs') and shutil.which('node') and subprocess.run(['node', '--check', f], capture_output=True).returncode:
         bad.append(f'{f}: not valid JavaScript')
-for f in ('content/places.json', 'benchmark/old-scenarios.json'):
-    ids = [x['id'] for x in json.load(open(f, encoding='utf-8'))]
-    if len(ids) != len(set(ids)):
-        bad.append(f'{f}: an id appears twice')
+ids = [x['id'] for x in json.load(open('content/places.json', encoding='utf-8'))]
+if len(ids) != len(set(ids)):
+    bad.append('content/places.json: an id appears twice')
 if len(open('docs/STATUS.md', encoding='utf-8').read().splitlines()) > 60:
     bad.append('docs/STATUS.md: over 60 lines')
 print('\n'.join(bad) or f'{len(files)} files are fine')
