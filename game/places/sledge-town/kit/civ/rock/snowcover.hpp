@@ -23,13 +23,14 @@ struct SnowCover {
         double depth(P p)const{if(field)return soft((p.x-x0)/step,(p.z-z0)/step)-FLOOR;if(round)return map(deep,(p.x-x0)/step,(std::atan2(p.z/Z,p.y/R)-turn0)/turn);return map(deep,(p.x-x0)/step,(p.z-z0)/step);}
         // Height above the snow, about in metres; negative inside.
         // The plain ground pieces and the roofs do the same sums as below side by side, in the same order: the same number to the last bit.
-        double over(P p)const{
-            if(!round&&!field){
+        double over(P p)const{return !round&&!field?overGround(p):overOther(p);}
+        __attribute__((always_inline)) inline double overGround(P p)const{
                 const __m128d a=_mm_div_pd(_mm_sub_pd(_mm_set_pd(p.z,p.x),_mm_set_pd(z0,x0)),_mm_set1_pd(step)),c=_mm_min_pd(_mm_max_pd(a,_mm_setzero_pd()),_mm_set_pd(nz-1.001,nx-1.001));const __m128i k=_mm_cvttpd_epi32(c);
                 const __m128d s=_mm_sub_pd(c,_mm_cvtepi32_pd(k)),r=_mm_sub_pd(_mm_set1_pd(1.),s),along=_mm_unpacklo_pd(r,s),across=_mm_unpackhi_pd(r,s);const size_t q=size_t(_mm_extract_epi32(k,1))*nx+_mm_cvtsi128_si32(k);
                 const auto four=[&](size_t at){return _mm256_cvtps_pd(_mm_loadh_pi(_mm_loadl_pi(_mm_setzero_ps(),reinterpret_cast<const __m64*>(base.data()+at)),reinterpret_cast<const __m64*>(deep.data()+at)));};
                 const __m256d A=_mm256_set_m128d(along,along),h=_mm256_mul_pd(_mm256_hadd_pd(_mm256_mul_pd(four(q),A),_mm256_mul_pd(four(q+nx),A)),_mm256_set_m128d(across,across));const __m128d both=_mm_hadd_pd(_mm256_castpd256_pd128(h),_mm256_extractf128_pd(h,1));
                 return p.y-_mm_cvtsd_f64(both)-_mm_cvtsd_f64(_mm_unpackhi_pd(both,both));}
+        double overOther(P p)const{
             if(!round){const double a=(p.x-x0)/step,b=(p.z-z0)/step;return p.y-map(base,a,b)-(field?soft(a,b):map(deep,a,b));}
             if(snowQuick()){const __m128d size=_mm_set_pd(R,Z),ab=_mm_div_pd(_mm_set_pd(p.y,p.z),size),ce=_mm_div_pd(ab,size),rg=_mm_sqrt_pd(_mm_hadd_pd(_mm_mul_pd(ab,ab),_mm_mul_pd(ce,ce)));const double a=_mm_cvtsd_f64(ab),b=_mm_cvtsd_f64(_mm_unpackhi_pd(ab,ab)),r=_mm_cvtsd_f64(rg),g=_mm_cvtsd_f64(_mm_unpackhi_pd(rg,rg));return r<1e-6?-1:(r-1)*r/std::max(1e-6,g)-map(deep,(p.x-x0)/step,(quickAngle(a,b)-turn0)/turn);}
             const double r=std::hypot(p.z/Z,p.y/R),g=std::hypot(p.z/(Z*Z),p.y/(R*R));return r<1e-6?-1:(r-1)*r/std::max(1e-6,g)-depth(p);}
@@ -87,6 +88,10 @@ struct SnowCover {
                 for(int i=0;i<3;++i){t0=std::max(t0,a[i]);t1=std::min(t1,b[i]);}if(t0>t1)return false;}
             if(round&&snowQuick()){const double az=o.z/Z,ay=o.y/R,bz=d.z/Z,by=d.y/R,A=bz*bz+by*by,B=az*bz+ay*by,C=az*az+ay*ay-outer*outer;if(A<1e-12){if(C>0)return false;}else{const double q=B*B-A*C;if(q<=0)return false;const double e=std::sqrt(q);t0=std::max(t0,(-B-e)/A);t1=std::min(t1,(-B+e)/A);if(t0>t1)return false;}}
             if(t0>lim||clear(o,d,t0,t1,pixel,seen))return false;
+            // For the eye on plain ground the height is worked out in place: a call at every step sent the point through memory. Light rays take fewer steps and gain nothing by it.
+            return seen&&!round&&!field?steps(o,d,t0,t1,from,pixel,seen,lim,h,[&](P p)__attribute__((always_inline)){return overGround(p);}):steps(o,d,t0,t1,from,pixel,seen,lim,h,[&](P p)__attribute__((always_inline)){return over(p);});
+        }
+        template<class Over> __attribute__((always_inline)) inline bool steps(P o,P d,double t0,double t1,double from,double pixel,bool seen,double lim,Found& h,const Over& over)const{
             double t=t0,was=t0,f=over(o+d*t),fw=f;if(f<=0){if(t0>from+1e-9){if(!seen)return true;}else{t+=.02;f=over(o+d*t);if(f<=0)return false;}}
             if(!seen&&!round&&!field){
 #ifdef CIV_SUNTEST
