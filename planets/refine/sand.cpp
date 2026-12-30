@@ -21,14 +21,19 @@ void SandPatch::Plane::join() {
   for (int y = 0; y < n; y++) { float* r = row(y); for (int e = 0; e < EDGE; e++) r[-1 - e] = r[n - 1 - e], r[n + e] = r[e]; }
   for (int e = 0; e < EDGE; e++) std::copy_n(row(n - 1 - e) - EDGE, stride, row(-1 - e) - EDGE), std::copy_n(row(e) - EDGE, stride, row(n + e) - EDGE);
 }
-SandPatch::SandPatch(int n, double cell, Sand s, std::vector<Wind> winds)
-    : n(n), cell(cell), sand(s), rock(size_t(n) * n), depth(size_t(n) * n), year(std::move(winds)), load(year.size(), std::vector<float>(size_t(n) * n)) {
+SandPatch::SandPatch(int n, double cell, Sand s, const std::vector<Wind>& seasons) : n(n), cell(cell), sand(s), rock(size_t(n) * n), depth(size_t(n) * n) {
+  blow(seasons);
   unit_depth = 0.1 * cell; carried = unit_depth * HOP * PASSES; stride = n + 2 * EDGE;
   for (Plane* p : {&height, &cover, &press, &next}) *p = plane(n);
   new_depth.resize(depth.size()); new_load.resize(depth.size());
   for (int m = n; m >= 4 && cell * n / m < 4 * s.layer; m /= 2) small.push_back(plane(m)), sum.push_back(plane(m));
 }
+void SandPatch::blow(const std::vector<Wind>& seasons) {
+  year.clear(); for (const Wind& w : seasons) for (int side : {-1, 0, 1}) year.push_back({w.toward + side * w.swing, w.moves / 3, w.speed, 0});
+  load.assign(year.size(), std::vector<float>(depth.size()));
+}
 double SandPatch::total() const { double t = 0; for (float d : depth) t += d; return t * cell * cell; }
+double SandPatch::uneven() const { double a = 0, b = 0; for (float d : depth) a += d, b += double(d) * d; a /= double(depth.size()); return std::sqrt(std::max(0.0, b / double(depth.size()) - a * a)) / a; }
 
 // The surface the wind feels: the ground, bridged behind steep faces. Highest line falling at LEE from any point upwind.
 void SandPatch::shelter(double ux, double uy) {
@@ -63,7 +68,8 @@ void SandPatch::pressure() {
     c.join();
   }
   for (int j = top; j >= 0; j--) {
-    double wide = cell * (j ? 0.5 * std::sqrt(std::pow(4.0, j) * 1.75 - 1) : 0.45); float w = float(0.553 * wide * std::exp(-0.5 * wide * wide / (sand.layer * sand.layer)));
+    double wide = 0.5 * cell * std::sqrt(std::pow(4.0, j) * 1.75 - 1), far = 3 * wide / sand.layer;  // width of this blur, and how much of it lies above the mixed layer
+    float w = float(j ? 0.7355 * wide * std::exp(-0.5 * far * far) : 0.65 * cell);                 // fitted: 0.85 to 1.07 of the exact sum from 6 cells up
     Plane &s = sum[j], &f = small[j];
     for (int y = 0; y < s.n; y++) { float* to = s.row(y); const float* own = f.row(y);
       if (j == top) { for (int x = 0; x < s.n; x++) to[x] = w * own[x]; continue; }
@@ -80,8 +86,7 @@ void SandPatch::lift() {
   height.join();
 }
 // Works on blocks that fit in the cache, each with a rim as wide as the reach of all passes together.
-void SandPatch::move(int k) {
-  const Wind* wind = k < 0 ? nullptr : &year[k];
+void SandPatch::move(int k, const Wind* wind) {
   constexpr int RIM = 8, IN = 128, W = IN + 2 * RIM; const int block = std::min(IN, n), mask = n - 1;
   const double turn = wind ? wind->toward * 0.01745329251994329577 : 0; const float ux = float(std::cos(turn)), uy = float(std::sin(turn));
   const float still = wind ? float(1 / (wind->speed * wind->speed)) : 0, per = float(1 / cell), hop = float(HOP), steep = float(1 / sand.rest), rest = float(sand.rest * cell);
@@ -100,7 +105,8 @@ void SandPatch::move(int k) {
         float along = -k * (ux * ux * xx + 2 * ux * uy * xy + uy * uy * yy), across = -k * (ux * uy * (yy - xx) + (ux * ux - uy * uy) * xy);
         float ne = c[i + W + 1] - c[i - W - 1], se = c[i - W + 1] - c[i + W - 1];
         float gx = 0.125f * per * (2 * (c[i + 1] - c[i - 1]) + ne + se), gy = 0.125f * per * (2 * (c[i + W] - c[i - W]) + ne - se), up = ux * gx + uy * gy;
-        float stress = std::clamp(1 + PUSH * along + LEAD * up, 0.f, 3.f), open = std::max(0.f, 1 - (c[i] - h[i]) * per * 20);
+        float part = std::clamp(1 + 0.25f * (PUSH * along + LEAD * up), 0.f, 1.5f), stress = part * part * part * part;  // small dunes disturb the wind that the big ones leave, so effects multiply
+        float open = std::max(0.f, 1 - (c[i] - h[i]) * per * 20);
         to[i] = open * std::max(0.f, stress - still) * (std::sqrt(stress) + calm) * full;  // Kawamura: cube of the wind speed
         float veer = std::clamp(PUSH * across / std::max(stress, 0.3f), -0.8f, 0.8f), len = hop / std::sqrt(1 + veer * veer);
         tx[i] = len * (ux - veer * uy); ty[i] = len * (uy + veer * ux);
@@ -128,13 +134,14 @@ void SandPatch::move(int k) {
   }
   std::swap(depth, new_depth); if (wind) std::swap(load[k], new_load);
 }
-void SandPatch::settle(int passes) { for (; passes > 0; passes -= 3) move(-1); }
-void SandPatch::step(int k) {
-  const double turn = year[k].toward * 0.01745329251994329577, ux = std::cos(turn), uy = std::sin(turn);
-  lift(); shelter(ux, uy); pressure(); move(k);
+void SandPatch::settle(int passes) { for (; passes > 0; passes -= 3) move(0, nullptr); }
+void SandPatch::step(int k) {  // gales and breezes in an order without a period
+  const double even = double(++days) * 0.5497004779; Wind today = year[k]; today.speed = 1 + (today.speed - 1) * (0.5 + even - std::floor(even));
+  const double turn = today.toward * 0.01745329251994329577, ux = std::cos(turn), uy = std::sin(turn);
+  lift(); shelter(ux, uy); pressure(); move(k, &today);
 }
 SandPatch SandPatch::finer() const {
-  SandPatch f(2 * n, cell / 2, sand, year); f.clock = clock; const int mask = n - 1;
+  SandPatch f(2 * n, cell / 2, sand, {}); f.year = year; f.load.assign(year.size(), std::vector<float>(f.depth.size())); f.clock = clock; f.days = days; const int mask = n - 1;
   auto up = [&](const std::vector<float>& a, std::vector<float>& b, float scale) {
     for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
       auto at = [&](int i, int j) { return a[size_t((y + j) & mask) * n + ((x + i) & mask)]; };
