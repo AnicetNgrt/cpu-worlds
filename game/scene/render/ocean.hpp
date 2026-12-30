@@ -82,9 +82,9 @@ inline float seaCut(int which){static const float v[3]={[]{const char* q=std::ge
 __attribute__((noinline)) inline void shortCrests(const Frame& f,V d,V n,V p,F pixel,F incidence,
         const Anchorage* wall,F lake,F compression,F chop,V& slope,F& variance,
         F offshore,F east,F north,V& hidden,F& hiddenPower,F deep){
-    if(!any(pixel<1.71f))return;
+    if(!any(pixel<6.84f))return;
     F enable=smooth(.471f,.105f,pixel);
-    F sea=mask(smooth(1.71f,.428f,pixel)*offshore,lake<.0000001f);
+    F sea=mask(smooth(6.84f,1.71f,pixel)*offshore,lake<.0000001f);
     if(!any((enable>0.f)|(sea>0.f)))return;
     F inv=1.f/hi(.023f,incidence);
     V tangent=(d+n*incidence)*inv;
@@ -99,7 +99,7 @@ __attribute__((noinline)) inline void shortCrests(const Frame& f,V d,V n,V p,F p
     F available(0),recovered(0);
     const auto& phases=f.sea.capillary;
     const auto* table=CapillarySea::bank();
-    constexpr float amplitude[CapillarySea::bands]={0,0,.0211f,.0198f,.0161f,.0143f,.0112f};
+    constexpr float amplitude[CapillarySea::bands]={0,0,0,0,.0211f,.0198f,.0161f,.0143f,.0112f};
     V gust=f.wind?V(f.wind->flow):V(0);
     // Each log-frequency interval of the short gravity spectrum has
     // equal slope energy. A sine contributes 1/2, a plane projected on
@@ -158,8 +158,10 @@ __attribute__((noinline)) inline void shortCrests(const Frame& f,V d,V n,V p,F p
             V axis(k.v),surface=axis-n*dot(axis,n);
             F plane=dot(surface,surface);
             F spread=sq(rate)*(plane+sq(dot(axis,tangent)))*seaCut(0);
-            if(!any((plane>.084f)&(spread<.231f)&(gate>0.f)))continue;
-            F transfer=gate*smooth(.231f,.04f,spread)*smooth(.084f,.317f,plane);
+            // The sun turns the few planes of the longest waves into a weave well before two pixels a wave: these go between seven and three.
+            const bool broad=band<CapillarySea::added-2;const float gone=broad?.11f:.231f;
+            if(!any((plane>.084f)&(spread<gone)&(gate>0.f)))continue;
+            F transfer=gate*smooth(gone,broad?.02f:.04f,spread)*smooth(.084f,.317f,plane);
             F travel=k.exposure;
             if(motion||inland){
                 F cycles=dot(surface,sweep)*k.cycles;
@@ -662,7 +664,7 @@ IN_WATER SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F 
             if(motion)weight=weight*temporalWeight(dot(axis,sweep)*m.frequency);
             if(!any(weight>0.f))continue;
             if(i<4)weight=weight*.271f;
-            if(weather.active)weight=weight*(1.f-.782f*open);
+            if(weather.active)weight=weight*(1.f-open);      // the open sea has a whole fan of them instead, shortCrests
             F x=phase(f,i,p);
             F s=sinus(x);
             F steep=m.slope*weight;
@@ -809,18 +811,19 @@ inline F caustic(const Frame& f,V entry,V n,V k,F depth,F pixel,F stir=F(1.5f),c
     const auto& phases=f.sea.capillary;
     const auto* table=CapillarySea::bank();
     if(phases.local)p=p-V(phases.origin);
-    constexpr float reach[CapillarySea::bands]={11.3f,4.76f,2.f,.84f,.353f,.148f,.062f};
-    struct Ray {F u,v,phase,bend;} rays[CapillarySea::bands*CapillarySea::rays];
+    constexpr int first=CapillarySea::added-2,bands=CapillarySea::bands-first;      // longer waves focus too deep to be seen
+    constexpr float reach[bands]={11.3f,4.76f,2.f,.84f,.353f,.148f,.062f};
+    struct Ray {F u,v,phase,bend;} rays[bands*CapillarySea::rays];
     int count=0;
     const F focus=.34f*smooth(.02f,.30f,depth)*(.80f+.12f*stir);
     // Two sizes over each other: the waves that focus at this depth, and
     // fainter ones a third as long. Each wave comes and goes by its own
     // length, so no depth is left with loops of one size.
     F centre(.5f);
-    for(int b=0;b+1<CapillarySea::bands;b++)centre=centre+sat((reach[b]-depth)*(1.f/(reach[b]-reach[b+1])));
-    for(int b=0;b<CapillarySea::bands;b++){
+    for(int b=0;b+1<bands;b++)centre=centre+sat((reach[b]-depth)*(1.f/(reach[b]-reach[b+1])));
+    for(int b=0;b<bands;b++){
         for(int j=0;j<CapillarySea::rays;j++){
-            const int i=b*CapillarySea::rays+j;
+            const int i=(first+b)*CapillarySea::rays+j;
             const F away=float(b)+(float(j)+.31f)*(1.f/CapillarySea::rays)-centre;
             const F part=.76f*ease(sat((.66f-absF(away))*(1.f/.32f)))+.75f*ease(sat((.36f-absF(away-1.55f))*(1.f/.16f)));
             const F power=focus*sqrtF(part)*smooth(.29f,.031f,(pixel+.0055f*depth)*table[i].cycles);

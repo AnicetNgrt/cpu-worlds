@@ -11,9 +11,9 @@ inline unsigned shortWater(){
     return mode;
 }
 struct CapillarySea {
-    // Extend the optical tail down to the last metre-scale modes.
+    // Extend the optical tail to the chop of 8 m: a third of the slope that the wind gives the sea lies in waves of 2 to 13 m.
     // The phase seeds of all previously sampled waves remain fixed.
-    static constexpr int added=2,bands=added+5,rays=7;
+    static constexpr int added=4,bands=added+5,rays=7;
     static constexpr double tau=6.283185307179586;
     struct Wavelet {
         Vec v;
