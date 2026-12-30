@@ -1128,7 +1128,7 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
                             if(coupled){
                                 V receiver=sel(column.trees>0.f,exposed,column.albedo);
                                 new(&archive->relief) DrySample::Relief{receiver,column.foliage,h,grit,
-                                    lamina,column.crowns,{gainToday,slopeToday,pattern.cavity,pattern.joint},column.rock,column.soilCover,column.snow,wildGrass,wildSward,wildRock,wildSoil,wildFrost};
+                                    lamina,column.crowns,{gainToday,slopeToday,pattern.cavity},column.rock,column.soilCover,column.snow,wildGrass,wildSward,wildRock,wildSoil,wildFrost};
                                 archive->state.store(4,std::memory_order_release);
                             }else{
                                 new(&archive->intrinsic) DrySample::Intrinsic{column.albedo,column.foliage,column.snow,
@@ -1372,22 +1372,6 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
                         if(any(full>0.f)){if(!seedbedLight::nearGround)seedbedLight::nearShare=F(0.f);seedbedLight::nearShare=hi(seedbedLight::nearShare,full);seedbedLight::nearGround=true;}
                     }
                     if(cutWall&&!waterOnly){if(!seedbedLight::nearGround)seedbedLight::nearShare=F(0.f);seedbedLight::nearShare=mix(seedbedLight::nearShare,F(1.f),cutFace.share);seedbedLight::nearGround=true;}
-                    if(!waterOnly&&any((column.rock>.30f)&(resolved>0.f))){
-                        // The mineral film can replace the whole column. Both
-                        // branches receive the same linear pigment contrast,
-                        // with no change to the physical contact or horizon.
-                        F open=mask(sat(roomToRoot)*sat(shore)*sat(resolved)
-                              *sat(1.f-soil.slab-bareSand-seaRock-s.coral)
-                              *sat(1.f-snowHere-column.trees-column.grass)
-                              *sat(1.f-s.riverWet-s.jet-s.inundation),(hit.cutDown<0.f)&(column.rock>.30f));
-                        if(volcano::enabled())open=open*sat(1.f-volcano::openRock);
-                        if(canyonstrata::on())open=open*(1.f-shareHere());
-                        const F power=1.f+open*pattern.joint.pigment;
-                        const Mask altered=absF(power-1.f)>0.f;
-                        pattern.gain=sel(altered,pattern.gain*sqrtF(power),pattern.gain);
-                        soil.mineral=sel(altered,foliage::saturate(soil.mineral*power),soil.mineral);
-                        pattern.slope=sel(open>0.f,pattern.slope-pattern.joint.slope*open,pattern.slope);
-                    }
                     soil.pitch=sqrtF(hi(0.f,pixelMeters*footprint));
                     if(jointbed::enabled&&jointbed::landForms&&!waterOnly&&any(snowHere>0.f)){
                         soil.powder=snowHere*smooth(.45f,.019f,soil.pitch);

@@ -13,7 +13,7 @@ struct Texture{
 // surfaces and harder tetrahedral fracture planes. Broaden the transition
 // across a shared face according to its projected width before evaluating
 // the solar response. Every knot and corner coincides in the two bases.
-inline Texture detail(const Frame& f,int octave,V dp,F warp,F band,V strain=V(0),F* plane=nullptr){
+inline Texture detail(const Frame& f,int octave,V dp,F warp,F band,V strain=V(0)){
     const auto& layer=f.layers[octave];
     F offset=warp-f.layers[octave-1].origin;
     F a=dot(V(layer.axisU),dp)+layer.phaseX+.391f*offset;
@@ -39,14 +39,6 @@ inline Texture detail(const Frame& f,int octave,V dp,F warp,F band,V strain=V(0)
     // envelope in ridges(). Retain the height and differentiable
     // gradient for warping, stratification and the coarser slope.
     if(!any(band<.294f))return {h,gradient,V(0),F(0)};
-    if(plane){
-        // The signed mineral coordinate inside this tetrahedron. Its
-        // four weights meet continuously across both face and cube edges.
-        const F high=hi(x,hi(y,z)),low=lo(x,lo(y,z)),mid=x+y+z-high-low;
-        const F first=sel(x<high,sel(y<high,t4,t2),t1);
-        const F last=sel(x>low,sel(y>low,t3,t5),t6);
-        *plane=(1.f-high)*t0+(high-mid)*first+(mid-low)*last+low*t7;
-    }
     F inv=1.f/(.016f+1.81f*band);
     // Compare barycentric coordinates to select the tetrahedron. Lerp the
     // adjacent gradients over the projector's finite angular aperture.
@@ -72,17 +64,14 @@ inline F sectionExtent(V n,V ng,V d,V slope){
     V g=u-ng*dot(u,ng);
     return sqrtF(.0025f+dot(g,g)+sq(dot(g,d)/hi(.049f,-dot(ng,d))));
 }
-struct Cleavage {V slope=V(0);F pigment=0.f;};
 struct Stripes{
     F cut,rock,variation,fold,fault,trace;
     V facets,crown;
     F canopy,channel,wall;
     V slope,fracture;
     F vein,regional,rough,wash;
-    Cleavage joint;
 };
-inline Stripes ridges(const Frame& f,const Intersection& hit,V along,V d,V ng,F width,F zwidth,F height,F bare=0.f){
-    Cleavage joint;
+inline Stripes ridges(const Frame& f,const Intersection& hit,V along,V d,V ng,F width,F zwidth,F height){
     F q=0,cut=0,rock=0,variation=0,fold=0,trees=0,fault=0,trace=0;
     V n=hit.up,facets(0),woody(0);
     F channel=0,wall=0;
@@ -120,10 +109,7 @@ inline Stripes ridges(const Frame& f,const Intersection& hit,V along,V d,V ng,F 
         const auto& layer=f.layers[j];
         F band=width*layer.scale;
         if(!any(band<.85f))break;
-        const Mask faces=j<7?Mask(0):Mask((bare>0.f)&(band<.294f));
-        const bool broken=any(faces);
-        F planeValue=0.f;
-        Texture a=detail(f,j,j<7?solidPoint(f,hit):volume,.63f*q,band,strain,broken?&planeValue:nullptr);
+        Texture a=detail(f,j,j<7?solidPoint(f,hit):volume,.63f*q,band,strain);
         // Strata inherit strain from the surrounding coarser rock.
         V move=V(a.height,older.x,older.y);
         // Preserve the outer drift without multiplying gradient
@@ -147,33 +133,6 @@ inline Stripes ridges(const Frame& f,const Intersection& hit,V along,V d,V ng,F 
         V tangent=a.gradient-plane*dot(plane,a.gradient);
         V flake=a.flake-plane*dot(plane,a.flake);
         F split=smooth(.294f,.112f,band);
-        if(broken){
-            // Weathering opens a V at the displaced mineral contact.
-            // Fine breaks inherit their parent's strain. The sediment-rich
-            // part of the bed recedes farther into the two shoulders.
-            const F x=planeValue+.196f*q;
-            const F radius=.17f+.074f*sat(.5f+.75f*q+.42f*s.sediment);
-            // A pixel can straddle two planes. The bevel loses slope
-            // there, so include the continuous grade and a share of the
-            // unresolved shear projected along the viewing direction.
-            const F face2=dot(flake,flake)+sq(dot(flake,d)*inv);
-            const F bed2=dot(tangent,tangent)+sq(dot(tangent,d)*inv);
-            const F cone2=sq(band)*(.625f+.25f*sq(inv)+.50f*face2+.25f*bed2);
-            // The aperture has density 6t(1-t), zero at both ends.
-            // Match the physical shoulder's variance and add the pixel
-            // variance. A width of 2.86 pitches puts its first zero at
-            // Nyquist for the estimated local phase gradient.
-            const F invWidth=1.f/sqrtF(.067f*.067f*(5.f/3.f)+8.183f*cone2);
-            auto area=[&](F p){return ease(sat(.5f+p*invWidth));};
-            const F left=area(x+radius),right=area(x-radius);
-            const F inside=area(x+.5f*radius)-area(x-.5f*radius);
-            // Integrate the two face slopes over the pixel. The darker
-            // centre and both newly exposed shoulders exchange exactly
-            // equal areas before mixing with the surrounding mineral.
-            const F seen=split*smooth(.3025f,.0441f,cone2)*(j==7?.35f:j==8?.49f:j==9?.79f:1.f);
-            joint.slope=joint.slope+mask(flake*((2.f*area(x)-left-right)*seen),faces);
-            joint.pigment=joint.pigment+mask((left-right-2.f*inside)*seen,faces);
-        }
         // A broken hand specimen is bounded by the parent fault.
         // Fine joints add pore variance, not a second mountain slope.
         F bandWeight=j<7?.57f:j<9?.718f:.564f;
@@ -255,7 +214,7 @@ inline Stripes ridges(const Frame& f,const Intersection& hit,V along,V d,V ng,F 
             woody=woody+tangent*(stem*high);
         }
     }
-    return {cut,rock,variation,fold,fault,trace,facets,woody,trees,channel,wall,slope,fracture,vein,regional,rough,wash,joint};
+    return {cut,rock,variation,fold,fault,trace,facets,woody,trees,channel,wall,slope,fracture,vein,regional,rough,wash};
 }
 // A footprint sees fragments of the same rock, weathered soil, herbs,
 // tree crowns and snow as the regional chart. Project local inclination,
@@ -283,7 +242,7 @@ inline V tone(V power){
 inline V divide(V x,V y){
     return V(x.x/hi(.001f,y.x),x.y/hi(.001f,y.y),x.z/hi(.001f,y.z));
 }
-struct Fragment {V gain=V(1),slope=V(0);F cavity=0.f;Cleavage joint;};
+struct Fragment {V gain=V(1),slope=V(0);F cavity=0.f;};
 __attribute__((flatten)) inline V shade(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F pixel,F footprint,
                F visibility,F terminator,F grain,const terrestrial::Column& column,Fragment* sample=nullptr,bool legacy=true){
     if(!sample&&!legacy)return ground;
@@ -299,8 +258,7 @@ __attribute__((flatten)) inline V shade(const Frame& f,const Intersection& hit,V
     V along=bed*(1.f/sqrtF(.036f+sq(slope)));
     F width=.74f*pixel+.26f*sqrtF(footprint*pixel);
     F zwidth=width*sectionExtent(n,ng,d,s.sectionSlope);
-    const F bare=mask(smooth(.30f,.82f,column.rock)*smooth(.12f,.64f,slope),transition>0.f);
-    auto a=ridges(f,hit,along,d,ng,width,zwidth,h,sample?bare:F(0.f));
+    auto a=ridges(f,hit,along,d,ng,width,zwidth,h);
     // Fluvial incision follows the actual gravitational fall and the
     // break between a crest, lee slope, and its sediment apron.
     // A flat pair of slopes is unloaded. Angular decorrelation
@@ -450,13 +408,6 @@ __attribute__((flatten)) inline V shade(const Frame& f,const Intersection& hit,V
         const V under=soil+rock+herb+snow,ratio=divide(local,under);const F even=dot(local,photopic)/hi(.00001f,dot(under,photopic));
         // Beyond a pixel of 60 m these marks are smaller than what the relief itself shows, and fade to their mean.
         sample->gain=mix(V(1),tone(mix(V(even,even,even),ratio,.25f)),transition*(1.f-.8f*smooth(60.f,300.f,width)));
-        const Mask exposed=bare>0.f;
-        if(any(exposed)){
-            const F share=transition*bare*(.68f+.32f*broken);
-            const V g=a.joint.slope;
-            sample->joint.slope=mask(g*(.56f*share/sqrtF(1.f+1.1f*dot(g,g))),exposed);
-            sample->joint.pigment=mask(.35f*share*closed(a.joint.pigment),exposed);
-        }
         V slope=loose*(litter+column.frost*openFloor)+plate*(column.rock*openFloor)+leaf*grazing+ng*column.crowns;
         // Fibres settle into recesses of the bed. The tilted rock plate
         // and unmatted earth retain their own inclination.
