@@ -1,7 +1,8 @@
 #!/bin/sh
 # From the laptop: the engine's worker VMs. It makes and deletes them, because VMs may not make VMs.
 #   pool            who is there
-#   pool want N     N workers, 0 to 20. Each ends by itself after 12 hours
+#   pool want N     N workers, 0 to 20. Each ends by itself after 12 hours. Tries for at most 15 minutes and never
+#                   takes platform over its limit of 10 VMs, so near the limit it takes longer
 #   pool image      save a new image for workers, from a fresh VM. Needed after changing net.mjs
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -9,11 +10,18 @@ private=${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}; . "$private/env"
 boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
 builder() { $boat ssh "$BUILDER_VM" "node cpuw/good/pool/pool.mjs $*"; }
 delete() { $boat delete "$1" --yes >/dev/null && echo "deleted $1"; }
+# VMs of the platform, or with 'role=worker' only the workers: id and name
+vms() { $boat list --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin); d = d if isinstance(d, list) else next(v for v in d.values() if isinstance(v, list))
+for v in d:
+    l = v.get("labels") or {}
+    if l.get("project") == "cpu-worlds" and (l.get("area") == "platform" if sys.argv[1] == "all" else l.get("role") == "worker"): print(v["id"], v["name"])' "$1"; }
 add() {
   config=$(mktemp); from=$(date +%s)
   builder place > "$config"
   name=$(sed 's/.*"name":"\([^"]*\)".*/\1/' "$config")
-  made=$($boat new --from cpuw-worker --type xlarge --ttl 43200 --label project=cpu-worlds --label area=engine --label role=worker --name "cpuw-$name" \
+  made=$($boat new --from cpuw-worker --type xlarge --ttl 43200 --label project=cpu-worlds --label area=platform --label role=worker --name "cpuw-$name" \
     --file "/home/user/cpuw/net.json=$config" --json) || true
   rm -f "$config"
   vm=$(echo "$made" | grep -oE 'bx_[a-z0-9]+' | head -1); ip=$(echo "$made" | grep -oE '"ip":"[^"]+' | tail -1 | cut -d'"' -f4)
@@ -24,10 +32,16 @@ case "${1:-}" in
   '') builder list ;;
   want)
     [ "$2" -ge 0 ] && [ "$2" -le 20 ]
-    for round in 1 2 3 4 5 6; do # most land in a data centre that is too far away and are deleted again, so try three for each
+    known=$(builder list)
+    vms workers | while read -r vm name; do # left behind when this program was interrupted
+      echo "$known" | grep -q "^${name#cpuw-} .* ready$" || delete "$vm"
+    done
+    end=$(($(date +%s) + 900))
+    while [ "$(date +%s)" -lt $end ]; do # most land in a data centre that is too far away and are deleted again
       ready=$(builder list | grep -c ' ready$' || true); missing=$(($2 - ready))
       [ $missing -gt 0 ] || break
-      tries=$((missing * 3)); [ $tries -le 20 ] || tries=20
+      tries=$((missing * 5)); room=$((10 - $(vms all | wc -l))); [ $tries -le $room ] || tries=$room
+      [ $tries -gt 0 ] || { echo "Platform has all its 10 VMs"; break; }
       while [ $tries -gt 0 ]; do add & tries=$((tries - 1)); done
       wait
     done

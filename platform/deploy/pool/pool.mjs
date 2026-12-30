@@ -10,7 +10,7 @@ import {execFileSync} from 'node:child_process';
 import {HOME, run, on} from '../builder/remote.mjs';
 import {equip} from './workers.mjs';
 
-const NEAR = 8; // ms to the front and back. Boat chooses the data centre: 27% of VMs were this near, 4% within 2 ms
+const NEAR = 3; // ms to the front and back. The engine leaves out VMs beyond 2 ms while it has nearer ones. Boat chooses the data centre: 4% of VMs were within 2 ms
 const net = (...a) => run(20, 'sudo', 'node', HOME + '/net.mjs', ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const read = (f, or) => { try { return JSON.parse(readFileSync(`${HOME}/${f}`, 'utf8')); } catch { return or; } };
