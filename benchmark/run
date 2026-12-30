@@ -119,8 +119,9 @@ def port(language):
 
 
 def program(private, language, commit):
-    """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. C++ has a build VM of its own, so a check never waits for another language."""
-    vm, at = private['BENCH_CHECK_VM' if language == 'cpp' else 'BENCH_BUILD_VM'], f'bench/at/{language}'
+    """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. Each language has a build VM of its own, so none waits for another."""
+    vm, at = private['BENCH_CHECK_VM' if language == 'cpp' else f'BENCH_BUILD_VM_{language.upper()}'], f'bench/at/{language}'
+    boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
     send(vm, commit, ['game'], at)
     send(vm, 'HEAD', ['benchmark', 'ports'], at)
     sha = json.loads(boat('ssh', vm, f'python3 {at}/benchmark/line.py make /home/user/{at} {language}').strip().splitlines()[-1])['program']
@@ -157,7 +158,7 @@ class Releases:
 
     def __init__(self):
         self.jobs, self.told, self.bad, self.checked, self.sent = {}, {}, {}, 0, None  # jobs: threads by name; bad: {what did not build: why}
-        self.ready, self.took = set(), {}  # what is built, and the seconds that a language's build took
+        self.ready = set()  # what is built
 
     def begin(self, name, do, *args):
         """One thread for each name. False if the last one still works."""
@@ -222,13 +223,16 @@ class Releases:
         for c in checks:
             if c['code'] == now['code']:
                 break
-            newer += [c['commit']] if c['passed'] is not False else []
-        commit = (newer or [now['commit']])[0]
-        for l in sorted((d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()), key=lambda l: self.took.get(l, 0)):  # the quick ones first
+            newer += [c] if c['passed'] is not False else []
+        wanted = [c['commit'] for c in newer if c['passed']][:1] + [now['commit']] * (not any(c['passed'] for c in newer)) + [c['commit'] for c in newer if not c['passed']][:1]
+        for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'}:
+            if f'BENCH_BUILD_VM_{l.upper()}' not in private:
+                continue
             at = port(l)
-            if l != 'cpp' and (l, commit, at) not in self.bad and ((l, commit, at) not in self.ready or commit == now['commit'] and now['ports'].get(l) != at):
-                self.begin('languages', self.join, private, l, commit, at)
-                break
+            for commit in wanted:  # what players get next or have, before what is still being checked
+                if (l, commit, at) not in self.bad and ((l, commit, at) not in self.ready or commit == now['commit'] and now['ports'].get(l) != at):
+                    self.begin(l, self.join, private, l, commit, at)
+                    break
 
     def ours(self, commit):
         """Whether players have a version of this repository, and not the old game."""
@@ -291,7 +295,6 @@ class Releases:
         if os.path.exists(said):
             os.remove(said)
         self.ready.add((language, commit, at))
-        self.took[language] = max(self.took.get(language, 0), time.time() - began)
         now = line(private, 'state')['round']
         joins = now['commit'] == commit
         if joins:
