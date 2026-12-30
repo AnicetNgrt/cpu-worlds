@@ -1,7 +1,8 @@
 // Flies the live game in Chrome on a VM and measures the pictures a player really sees.
 // Usage: node tools/fly.mjs < input.json > lines.jsonl      input: {"url", "flights": [{"id", "name"}], "out": folder for screenshots}
 // Prints one JSON line per flight and movement, as in contracts/metrics.md. Progress goes to stderr.
-// Chrome needs three things, or it fails: SwiftShader flags; every question goes to the inner frame; navigation is not awaited before the frame exists.
+// Chrome draws without a GPU: it shows a local 1080p stream at 60 per second with 1.3 cores. With SwiftShader it only reached 36 to 52.
+// Two things are needed, or it fails: every question goes to the inner frame; navigation is not awaited before the frame exists.
 import {spawn} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -13,7 +14,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const say = (...a) => console.error(((Date.now() - started) / 1000).toFixed(1), ...a);
 mkdirSync(out, {recursive: true});
 const profile = mkdtempSync(tmpdir() + '/fly-');
-const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
   '--no-first-run', '--disable-component-update', '--disable-background-networking', '--window-size=1920,1080', '--remote-debugging-port=' + PORT,
   '--user-data-dir=' + profile, 'about:blank'], {stdio: 'ignore'});
 
