@@ -99,10 +99,10 @@ const people=presence(pilots,join,now,{
 let fleet=null
 const duet=duetFeed()
 let batch=0, inflight=0, lastStart=0, nextID=0, failed=0
-const rendererRelease=process.env.PERI_BANK_DIRECTORY&&startGateway({
+const rendererRelease=process.env.PERI_BANK_DIRECTORY?startGateway({
   directory:process.env.PERI_BANK_DIRECTORY,primary:nodes,standby:bankHelpers,
   reference:1,statesFor,drawsSame,drawnBus,at:()=>worldSecond(now()*.001)
-})
+}):null
 const available=(group=nodes)=>[...group.values()].filter(n=>!n.syncing&&(!cfg.mechanics||n.kestrel)&&(!cfg.ice||n.ice)&&(!cfg.mask.length||cfg.mask.includes(n.id))).sort((a,b)=>a.id-b.id)
 const drawing=()=>{const group=available(servingNodes(nodes));return cfg.parkFirst===true?group.filter(n=>canDraw(n,cfg)):group}
 const labReports=reports()

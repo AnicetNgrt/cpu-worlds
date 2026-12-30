@@ -2,22 +2,25 @@
 // world from the live game's feeds. Keys are made here and are only ours; the only thing the live game knows is one feed member.
 //   game.mjs keys              keys for all machines in ~/cpuw/machines.json, and what the live game's list needs
 //   game.mjs feeds             the receivers of the running world on all machines
-//   game.mjs start SLOT        the version in ~/cpuw/source beside what runs, SLOT 0 or 1
+//   game.mjs data              every machine gets the files of game/data.json that it lacks
+//   game.mjs start SLOT        the version this file belongs to, beside what runs, SLOT 0 or 1
 //   game.mjs stop SLOT
 // ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game}
 import {readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, readdirSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
 import {HOME, SSH, run, on} from './remote.mjs';
 
-const GAME = HOME + '/source/game', KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
+const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
 const {front, workers, feed, live} = JSON.parse(readFileSync(HOME + '/machines.json', 'utf8'));
 const machines = [front, ...workers]; // machine N is node-N of the game, the front is node-1, as in the live game
 const json = f => JSON.parse(readFileSync(f, 'utf8'));
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
-const put = (address, path, text, mode = '644') => new Promise((yes, no) => {
-  const p = execFileSync('ssh', [...SSH, 'user@' + address, `mkdir -p $(dirname ${path}) && cat > ${path}.new && chmod ${mode} ${path}.new && mv ${path}.new ${path}`], {input: text, timeout: 20000});
-  yes(p);
+const tell = (address, script, input, seconds = 600) => new Promise((yes, no) => {
+  const p = execFile('ssh', [...SSH, 'user@' + address, script], {timeout: seconds * 1000, maxBuffer: 1 << 26}, (e, out, err) => e ? no(Error(`${address}: ${(err || e.message).trim()}`)) : yes(out.trim()));
+  p.stdin.on('error', () => {}); // the answer says what went wrong
+  p.stdin.end(input);
 });
+const put = (address, path, text, mode = '644') => tell(address, `mkdir -p $(dirname ${path}) && cat > ${path}.new && chmod ${mode} ${path}.new && mv ${path}.new ${path}`, text, 20);
 
 // ---- keys
 const ssl = (...a) => execFileSync('openssl', a, {stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8'});
@@ -83,6 +86,24 @@ async function feeds() {
   await unit(front, 'cpuw-orbits', `WorkingDirectory=${FULL}\nExecStart=${NODE} orbits.mjs ${live.http}\n${quiet}`);
 }
 
+// ---- data: files are only ever added, so a version that runs keeps its own
+const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
+async function data() {
+  const files = json(GAME + '/data.json'), begun = Date.now();
+  const sent = await Promise.all(machines.map(async (address, i) => {
+    const mine = files.filter(f => f[3].includes(i ? 'worker' : 'gateway'));
+    const lacks = (await tell(address, `mkdir -p ${DATA_THERE}/maps ${THERE}; ln -sfnT ../data/maps ${THERE}/maps; cd ${DATA_THERE}; while read -r size path; do [ "$(stat -Lc %s "$path" 2>/dev/null)" = "$size" ] || echo "$path"; done`, mine.map(f => `${f[1]} ${f[0]}\n`).join(''))).split('\n').filter(Boolean);
+    if (!lacks.length) return 0;
+    const list = `/tmp/cpuw-data-${address}`, wanted = new Set(lacks);
+    writeFileSync(list, lacks.join('\n') + '\n');
+    await run(1500, 'rsync', '-aL', '--files-from=' + list, '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${address}:${DATA_THERE}/`);
+    const sums = mine.filter(f => wanted.has(f[0])).map(f => `${f[2]}  ${f[0]}\n`).join('');
+    await tell(address, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, sums);
+    return lacks.length;
+  }));
+  console.log(JSON.stringify({data: Object.fromEntries(machines.map((a, i) => [a, sent[i]])), seconds: (Date.now() - begun) / 1000}));
+}
+
 // ---- one version
 const settings = (kind, extra) => Object.entries({...json(`${GAME}/settings/${kind}.json`), ...extra})
   .map(([k, v]) => `${k}="${String(v).replaceAll('{game}', FULL).replaceAll('{cache}', FULL + '/cache').replace(/["\\$`]/g, '\\$&')}"\n`).join('');
@@ -91,7 +112,7 @@ async function start(slot) {
   const s = 100 * slot, at = `${THERE}/slot${slot}`, linked = `cd ${FULL}/slot${slot}; for f in keys aircache flux; do ln -sfn ../$f $f; done`;
   const config = {...json(GAME + '/config.json')};
   config.solvers = {...config.solvers, nodes: machines.length}; // how many must hold a state of the world before it counts
-  await Promise.all([stop(slot), sync(HOME + '/../cpuw-build/worker', front, THERE).catch(() => {})]);
+  await Promise.all([stop(slot), data()]);
   await Promise.all(workers.map(async a => {
     await sync(HOME + '/../cpuw-build/worker', a, at);
     await put(a, at + '/env', settings('worker', {}));
@@ -109,5 +130,5 @@ const stop = slot => Promise.all([[front, 'gateway'], ...workers.map(w => [w, 'w
 
 if (process.argv[1] === import.meta.filename) {
   const [what, slot] = process.argv.slice(2);
-  await ({keys, feeds, start: () => start(+slot), stop: () => stop(+slot)})[what]();
+  await ({keys, feeds, data, start: () => start(+slot), stop: () => stop(+slot)})[what]();
 }

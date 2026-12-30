@@ -9,11 +9,11 @@ A landing on `main` that changes the game's page goes live on the user's link by
 | `builder/install`, `page/install VM`, `router/install VM` | Set up or update the three programs below. A landing does not do that |
 | `net/net` | The private network, below |
 
-**Not yet:** a landing that changes the gateway, the renderer or the simulation in `game/` does not go live by itself. Those still run as version 0.76.202 on their VMs.
+**Not yet:** a landing that changes the gateway, the renderer or the simulation in `game/` does not go live by itself. Those still run as version 0.76.202 on their VMs. `builder/game.mjs` can start the version of any commit beside it, see below.
 
 ## What happens to a landing
 
-1. `tools/land` puts `main` in a private Git repository on the builder VM, `~/cpuw/main.git`. Nothing goes to GitHub. The builder looks there every second. A new commit starts a deployment. It replaces one that is still building, but only once in a row, so frequent landings cannot block each other.
+1. `tools/land` puts `main` in a private Git repository on the builder VM, `~/cpuw/main.git`, and then on GitHub, after a check for private tokens and names. Deployment never waits for GitHub: the builder looks in its own repository every second. A new commit starts a deployment. It replaces one that is still building, but only once in a row, so frequent landings cannot block each other.
 2. `builder/page.mjs` puts the page together: `game/page`, and `game/server/page.mjs` and `shell.mjs` that answer the browser. The name of a release is a hash of its files. If it is the one that is live, nothing is switched.
 3. Chrome on the builder plays the new page with the real game behind it, before any player gets it. Four pictures must arrive within 30 seconds, without an error in the page.
 4. The files go to the VM behind the link and one pointer changes. The link must then answer with exactly the page that was tested, three times. Otherwise the pointer goes back.
@@ -24,6 +24,15 @@ Players get the new page when they next load it. Flights go on: their connection
 
 - `router/router.mjs` holds `127.0.0.1:8080` behind the link. The first request of a connection decides: a WebSocket is a flight and goes straight to the game, everything else goes to the page server. Port 8088 on the private network always leads to the game. Places are in `~/cpuw/route`, and if one does not answer, the next one does. systemd holds the ports, so they stay open while the router restarts, but open connections are cut. So restart it only while nobody flies.
 - `page/page.mjs` serves `~/cpuw/page/current` and asks the game for all it does not know. If it is gone, the game answers with its own page.
+
+## A second version beside the live one
+
+`builder/game.mjs` runs on the builder VM and starts the version of the checkout it is in. Its gateway runs on a front, its renderer on workers, all on the private network. The VMs are in `~/cpuw/machines.json`.
+
+- `keys`: all keys are made here. The live game knows one of them, as one more reader of its feeds.
+- `feeds`: climate, water, air and the clock come from the live game, so both versions show the same world.
+- `data`: every machine gets the files of `game/data.json` that it lacks, from `~/game-data` on the builder. Each new file is checked by SHA-256 once. Files of a running version are never removed.
+- `start SLOT`, `stop SLOT`: there are two slots, 0 and 1, so a new version can start while the one before still draws. `start` does `data` first.
 
 ## Records
 
