@@ -25,7 +25,16 @@ game/build.py               # everything, into ~/cpuw-build/worker
 game/build.py scene gorge   # only these, to try a change
 ```
 
-Unchanged parts are reused. The same source gives the same program, byte for byte.
+Unchanged parts are reused: a change in one place takes about 2 minutes, in the scene 7, and the link 4 seconds. The same source gives the same program, byte for byte.
+The core only needs its compiler when `core/` changes. Until then the builder VM has it ready.
+
+## Look at it
+
+```sh
+game/draw/draw.py views.txt pictures/     # one view a line: dunes 0 dune-field 3000 20 0 25
+```
+
+This draws with the real renderer, without a gateway, and prints CPU-seconds per picture. The line above reads: name, planet, place (or `lat,lon`), metres above ground, degrees down, degrees turned, height of the sun. See [`draw/views.mjs`](draw/views.mjs).
 
 ## Rules for the picture
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the game's renderer: every place, the scene, the core and the worker program.
 
-  game/build.py                 everything, into ~/cpuw-build/worker
+  game/build.py                 everything, into ~/cpuw-build/worker and ~/cpuw-build/draw
   game/build.py scene gorge     only these objects, to try a change
   game/build.py --list          the names of all objects
 
@@ -116,6 +116,8 @@ def steps():
     s['scene'] = tree('scene'), scene, lambda d: (run(scene, d), run(['objcopy', '--redefine-syms=scene.names', 'raw.o', 'out.o'], d))
     entry = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/main.cpp', '-o', 'out.o']
     s['entry'] = tree('worker'), entry, lambda d: run(entry, d)
+    draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
+    s['draw'] = tree('worker'), draw, lambda d: run(draw, d)
     traffic = [*HOST, '-w', '-Ilines-1', '-Istructure', '-c', 'render/traffic-draw.cpp', '-o', 'out.o']
     s['traffic'] = {**tree('traffic'), 'core.h': 'scene/core.h', 'render/civ-lampvalue.hpp': 'scene/render/civ-lampvalue.hpp',
                     'render/traffic.hpp': 'scene/render/traffic.hpp'}, traffic, lambda d: run(traffic, d)
@@ -136,7 +138,7 @@ def steps():
             files = {k: v for k, v in files.items() if not k.startswith('roles/') or k.startswith(f"roles/{p['slot']}/")}
         flags = p.get('flags', t['flags'])
         s[p['name']] = files, [p, flags], place(p, flags)
-    s['core'] = tree('core'), ['rattle', RATTLE], make_core
+    s['core'] = tree('core'), ['rattle'], make_core
     return s
 
 
@@ -177,15 +179,15 @@ def build(name, step):
     return name, target, time.time() - began
 
 
-def link(objects, order):
-    first = [objects['entry'], objects['scene'], *(objects[n] for n in order), objects['cable'], objects['traffic'], objects['core']]
+def link(objects, order, entry, target):
+    first = [objects[entry], objects['scene'], *(objects[n] for n in order), objects['cable'], objects['traffic'], objects['core']]
     os.makedirs(f'{OUT}/link', exist_ok=True)
     run([*HOST, '-pie', '-Wl,--no-relax', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *first, '-pthread',
          '-lssl', '-lcrypto', '-lx264', '-lyuv', '-ljpeg', '-o', 'host.image'], f'{OUT}/link')
     run([f'{RATTLE}/stage2/rattle', 'link', '--crate-name', 'worker', '--threads', '1', '--output', 'worker', '--unproved', '--image', 'host.image',
          objects['core'][:-2] + '.rto', '--stack-size', '33554432'], f'{OUT}/link')
     os.chmod(f'{OUT}/link/worker', 0o755)
-    os.replace(f'{OUT}/link/worker', f'{OUT}/worker')
+    os.replace(f'{OUT}/link/worker', f'{OUT}/{target}')
 
 
 def main():
@@ -219,8 +221,10 @@ def main():
         sys.exit(f'{failed} objects failed')
     if not a.names:
         t = load('places/places.json')
-        link(objects, [p['name'] for p in t['places']] + ['places-' + c['source'][:-4] for c in t['controls']])
-        print(f'{OUT}/worker')
+        order = [p['name'] for p in t['places']] + ['places-' + c['source'][:-4] for c in t['controls']]
+        for entry, target in (('entry', 'worker'), ('draw', 'draw')):
+            link(objects, order, entry, target)
+            print(f'{OUT}/{target}')
     print(f'{len(objects)} objects, {time.time() - began:.0f} s')
 
 
