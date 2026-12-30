@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <immintrin.h>
 #include <linux/futex.h>
 #include <string>
 #include <sys/mman.h>
@@ -25,6 +26,7 @@ Rows rows8, rows16; // draws two rows of pixels, 2*pair and 2*pair+1
 #define JOIN2(a, b) a##b
 #define JOIN(a, b) JOIN2(a, b)
 #define L static inline __attribute__((always_inline))
+namespace { // the two builds give these names different types
 typedef float V __attribute__((vector_size(LANES * 4)));
 typedef int I __attribute__((vector_size(LANES * 4)));
 typedef unsigned U __attribute__((vector_size(LANES * 4)));
@@ -32,10 +34,15 @@ struct V3 { V x, y, z; };
 
 L V all(float a) { return a - (V){}; }
 L V pick(I m, V a, V b) { return (V)((m & (I)a) | (~m & (I)b)); }
-L V root(V a) { return __builtin_elementwise_sqrt(a); }
+#if LANES == 16
+L V root(V a) { return (V)_mm512_sqrt_ps((__m512)a); }
+L bool any(I m) { return _mm512_test_epi32_mask((__m512i)m, (__m512i)m) != 0; }
+#else
+L V root(V a) { return (V)_mm256_sqrt_ps((__m256)a); }
+L bool any(I m) { return _mm256_movemask_ps((__m256)m) != 0; }
+#endif
 L V clamp01(V a) { a = pick(a > 0, a, all(0)); return pick(a < 1, a, all(1)); }
 L V dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-L bool any(I m) { return __builtin_reduce_or(m) != 0; }
 
 // Value at a lattice corner, 0 to 1.
 L V corner(U x, U y, U z) {
@@ -62,6 +69,7 @@ L V noise(V3 p, V3 &slope) {
   slope.z = 6 * z * (1 - z) * (k3 + k6 * u + k5 * v + k7 * u * v);
   return a + k1 * u + k2 * v + k3 * w + k4 * u * v + k5 * v * w + k6 * w * u + k7 * u * v * w;
 }
+} // namespace
 
 void JOIN(rows, LANES)(const CpuwCamera &cam, uint8_t *out, int pair) {
   // The camera's axes, and its place in units of the planet's radius.
