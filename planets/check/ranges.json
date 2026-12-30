@@ -83,30 +83,35 @@
  },
  "moon": {
   "2400": {
-   "grid4": [0.0121, 0.0187, "marsland", "highlands"],
-   "grid8": [0.0044, 0.0141, "highlands", "tycho"],
-   "repeat": [0.0187, 0.0338, "imbrium", "marsland"],
-   "spectrum_bump": [0.5112, 0.8873, "imbrium", "highlands"],
-   "pits_per_1000": [17.904, 24.769, "marsland", "tycho"],
-   "detail": [0.0151, 0.0547, "marsland", "highlands"],
-   "slope_steepest_1pc": [0.166, 0.3792, "marsland", "highlands"],
-   "spectrum": [2.6763, 2.8823, "imbrium", "highlands"],
-   "valley_ridge_skew": [-0.0871, -0.0776, "imbrium", "marsland"],
-   "hollow_sizes": [-1.8856, -1.7697, "imbrium", "highlands"],
-   "hollow_depth": [0.0073, 0.0391, "marsland", "highlands"]
+   "grid4": [0.0131, 0.0242, "humorum", "crisium"],
+   "grid8": [0.0044, 0.0141, "farside2", "tranquility"],
+   "repeat": [0.0187, 0.0275, "humorum", "farside4"],
+   "spectrum_bump": [0.5112, 0.8873, "humorum", "highlands"],
+   "pits_per_1000": [24.245, 28.364, "farside2", "farside4"],
+   "detail": [0.0331, 0.0547, "humorum", "highlands"],
+   "slope_steepest_1pc": [0.2868, 0.3792, "humorum", "highlands"],
+   "spectrum": [2.4874, 2.9182, "northern", "farside5"],
+   "valley_ridge_skew": [-0.0898, -0.0565, "farside5", "orientale"],
+   "hollow_sizes": [-1.8856, -1.6477, "humorum", "crisium"],
+   "hollow_depth": [0.0092, 0.0391, "humorum", "highlands"]
   },
   "300": {
-   "grid4": [0.0014, 0.0569, "tycho", "imbrium"],
-   "grid8": [0.0002, 0.0186, "marsland", "imbrium"],
-   "repeat": [0.0188, 0.113, "highlands", "imbrium"],
-   "spectrum_bump": [0.3391, 1.2486, "highlands", "imbrium"],
-   "pits_per_1000": [3.484, 28.911, "marsland", "imbrium"],
-   "detail": [0.0105, 0.0365, "imbrium", "tycho"],
-   "slope_steepest_1pc": [0.0904, 0.5029, "imbrium", "highlands"],
-   "spectrum": [2.9136, 4.5453, "imbrium", "marsland"],
-   "valley_ridge_skew": [-0.022, -0.0093, "marsland", "highlands"],
-   "hollow_sizes": [-1.5703, -1.2145, "highlands", "tycho"],
-   "hollow_depth": [0.0052, 0.033, "marsland", "tycho"]
-  }
+   "grid4": [0.0033, 0.0569, "orientale", "imbrium"],
+   "grid8": [0.0006, 0.0186, "humorum", "imbrium"],
+   "repeat": [0.0184, 0.1678, "descartes", "serenity"],
+   "spectrum_bump": [0.351, 1.1576, "farside1", "farside3"],
+   "pits_per_1000": [6.5602, 28.911, "farside3", "imbrium"],
+   "detail": [0.0105, 0.0354, "imbrium", "descartes"],
+   "slope_steepest_1pc": [0.0914, 0.5029, "serenity", "highlands"],
+   "spectrum": [2.8996, 4.3747, "serenity", "farside3"],
+   "valley_ridge_skew": [-0.0253, 0.0085, "ptolemaeus", "crisium"],
+   "hollow_sizes": [-1.7833, -1.2021, "orientale", "farside5"],
+   "hollow_depth": [0.0054, 0.0406, "imbrium", "farside1"]
+  },
+  "38": {}
+ },
+ "mars": {
+  "2400": {},
+  "300": {}
  }
 }

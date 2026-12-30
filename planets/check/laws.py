@@ -28,7 +28,7 @@ def size_of(cell):
 
 
 def ranges(data, tiles):
-    places = {k: v for k, v in json.loads((HERE / 'places.json').read_text()).items() if (pathlib.Path(tiles) / k).is_dir()}; rows = []
+    places = {k: v for k, v in json.loads((HERE / 'places.json').read_text()).items() if any((pathlib.Path(tiles) / k).glob('*.tile'))}; rows = []
 
     def one(item):
         name, p = item; folder = pathlib.Path(tiles) / name; have = {int(f.name.split('-')[2]) for f in folder.glob('*.tile')}
@@ -43,7 +43,7 @@ def ranges(data, tiles):
             for k in {**ANYWHERE, **RIVERS, **CRATERS}:
                 if (v := r.get(k, -999)) != -999 and (k not in RIVERS or p.get('rivers')) and (k not in CRATERS or p['planet'] == 'moon'):
                     seen.setdefault(p['planet'], {}).setdefault(str(size_of(r['cell'])), {}).setdefault(k, []).append((abs(v) if k in SAME_SIGN else v, name))
-        return {w: {s: {k: edges(v) for k, v in ks.items()} for s, ks in d.items()} for w, d in seen.items()}
+        return {w: {s: {k: edges(v) for k, v in ks.items() if len(v) >= 5} for s, ks in d.items()} for w, d in seen.items()}
     known = gather(rows); text = re.sub(r'\[\s+([^\]]*?)\s+\]', lambda m: '[' + ' '.join(m[1].split()) + ']', json.dumps(known, indent=1))
     (HERE / 'ranges.json').write_text(text + '\n')
     false, asked = {}, {}  # how often the laws are wrong: every real place against the ranges of all others
@@ -55,7 +55,7 @@ def ranges(data, tiles):
 
 
 def edges(v):
-    """Lowest and highest with their places. With 8 places or more the outermost one is left out: maps have faults too."""
+    """Lowest and highest with their places. From 8 places on the outermost one is left out: maps have faults too. Fewer than 5 places make no range."""
     v = sorted(v); v = v[1:-1] if len(v) >= 8 else v
     return [round(v[0][0], 4), round(v[-1][0], 4), v[0][1], v[-1][1]]
 
