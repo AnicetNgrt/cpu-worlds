@@ -58,7 +58,7 @@ void iceAir(const Camera& c,const Frame& f){
         const double dir[3]={x*inv,y*inv,z*inv};
         if(::peri::geo::newland::within(dir)<.5f)return;
         for(const auto& a:tile.arcs){
-            if(!wallFall(a)||a.level<2.f)continue;
+            if(!wallFall(a)||a.level<2.f||replaced(a.base,a.rest))continue;
             Vec origin=add(diff(a.base,chart.base),diff(a.rest,chart.rest));
             Vec half=step(origin,a.along,.5f*a.length);
             half=step(half,f.up,a.level+.5f*a.dz-(f.altitude-7790.f)-dot3(half,f.up)-dot3(half,half)*5.e-8f);

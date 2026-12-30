@@ -100,6 +100,11 @@ const Garden& fallsFor(F depth,const Frame* f)const{
     }
     return *r.list;
 }
+// A known land has rivers of its own. Those of the planet's old map lie buried under it or hang in the air over it: they spray nothing there.
+template<class Base,class Rest> static bool replaced(const Base& base,const Rest& rest){
+    const double x=double(base.x)+rest.x,y=double(base.y)+rest.y,z=double(base.z)+rest.z,inv=1./std::sqrt(x*x+y*y+z*z),dir[3]={x*inv,y*inv,z*inv};
+    return landplants::inside(dir)>.5f;
+}
 float lensRange()const{return bySize()?std::max(.25f,focal*(.55f/540.f)):1.f;}
 // Visit every drainage page the lens can see, nearest or not. The
 // order and the choice depend on the place, never on sampled rays.
@@ -1321,7 +1326,7 @@ void fallAir(const Camera& c,const Frame& f){
         }
         for(const auto& a:tile.arcs){
             if(a.flow<14.f||a.level<2.f||a.dz>-1.38f)continue;
-            if(cutByIce&&wallFall(a))continue;      // iceAir() below
+            if((cutByIce&&wallFall(a))||replaced(a.base,a.rest))continue;      // iceAir() below
             Vec origin=add(diff(a.base,chart.base),diff(a.rest,chart.rest));
             Vec half=step(origin,a.along,.5f*a.length);
             half=step(half,f.up,a.level+.5f*a.dz-(f.altitude-7790.f)-dot3(half,f.up)-dot3(half,half)*5.e-8f);
@@ -1505,6 +1510,7 @@ IN_GARDEN void fallingWater(const Camera& c,const Frame& f)
         if(a.flow<26.f||a.level<2.f)continue;
         const float rim0=21.f+98.f*reach;
         if(a.x0>chart.x+rim0||a.y0>chart.y+rim0||a.x1<chart.x-rim0||a.y1<chart.y-rim0)continue;
+        if(replaced(a.base,a.rest))continue;
         a.resolve();
         if(a.section->path.count==0)continue;
         Vec origin=add(diff(a.base,chart.base),diff(a.rest,chart.rest));

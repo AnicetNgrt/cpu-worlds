@@ -1,5 +1,6 @@
 [
 ["encoder", 17944, "f31725bd076cd6711ce9c71067166423aea794d2862ac1e05c0229dc3106236d", ["gateway"]],
+["maps/3891d8166b410096-dune-gulf.land", 3814440960, "3891d8166b41009690135a69add5bf7704bf7cf04f155f7e1605f890b5a64c5c", ["gateway", "worker"]],
 ["maps/4d7f0668560add06-pelagos.rain", 78766256, "4d7f0668560add0658b47fa2b2701f58568662ac425c3daa9c079a4b5f9a5a1f", ["gateway", "worker"]],
 ["maps/62ed173ff1214eb9-pelagos.pcv", 136655872, "62ed173ff1214eb93d4c89eea46b72eddb525be8367d653b991e7471052b145a", ["gateway", "worker"]],
 ["maps/7ce965125e357451-pelagos.pve", 50430128, "7ce965125e3574517d8332a7cf7f3143beec07a17f6e6ccea618258ddef89ffc", ["gateway", "worker"]],

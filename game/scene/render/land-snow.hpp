@@ -54,10 +54,11 @@ template<bool grad> inline Detail snowed(const Spot& at,Detail out){      // out
         const Eye::Local& wide=at.eye.local[0];const V blows=V(wide.e)*at.here(Layer::wind_e)+V(wide.f)*at.here(Layer::wind_n),level=blows-at.up*dot(at.up,blows);const F speed=len(level);const V wind=level*(1.f/hi(speed,.1f)),beside=cross(at.up,wind);
         const V north=V(0.f,1.f,0.f)-at.up*at.up.y;const F shines=sel(at.up.y<0.f,F(1.f),F(-1.f))*at.steep*dot(at.fall,north);      // above 0 where the ground leans to the equator
         F packed=smooth(1.15f,.6f,at.here(Layer::snow_drift))*smooth(3.f,8.f,speed);const F melts=smooth(.12f,.35f,shines)*smooth(266.f,271.f,at.here(Layer::warmth)-at.here(Layer::warmth_swing));
+        const F holds=smooth(.12f,.5f,deep);      // the wind shapes only snow that is deep enough for it. Thin snow lies as the ground lets it: were its drifts to bare the ground between them, a plain would be striped
         F crest(1.f);
         for(int k=0;k<5;k++){
             const Form& f=FORMS[k];const F there=k<2?smooth(.35f*f.length,1.4f*f.length,cell):k==2?.2f+.8f*packed:k==3?packed*crest:hi(packed,melts)*crest;
-            const F high=lo(f.share*hi(deep,0.f)+(k<2?F(.07f):.02f*packed),F(f.most))*there*smooth(0.f,.03f,lies),seen=smooth(.5f*f.length,.25f*f.length,at.footprint);
+            const F high=lo(f.share*hi(deep,0.f)+(k<2?F(.07f):.02f*packed),F(f.most))*there*holds,seen=smooth(.5f*f.length,.25f*f.length,at.footprint);
             if constexpr(grad){const F gone=1.f-seen*seen;unseen=unseen+.5f*high*high*gone;blur=blur+sq(high*(4.4f/f.length))*gone;}
             if(!any(seen*high>1.e-4f)){if(k<2)packed=packed*mix(F(1.f),F(.6f),there);continue;}
             V flow=k==2?wind:beside;if(k==4&&any(melts>0.f)){const V down=cross(at.up,at.fall);flow=flow+(down-flow)*melts;}

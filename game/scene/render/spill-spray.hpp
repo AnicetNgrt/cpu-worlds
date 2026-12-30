@@ -348,7 +348,7 @@ void surveySpray(const Camera& c,const Frame& f,bool awake){
         // A region lookup is a cache lease. Copy only surviving
         // controls before consulting any neighboring region.
         for(const auto& r:tile->arcs){
-            if(!r.spill)continue;
+            if(!r.spill||replaced(r.base,r))continue;
             const auto& k=tile->spills[r.spill-1];
             Vec p=add(diff(r.base,chart.base),diff({float(r.x),float(r.y),float(r.z)},chart.rest));
             p=step(p,Vec{r.ex,r.ey,r.ez},float(.5*r.length));

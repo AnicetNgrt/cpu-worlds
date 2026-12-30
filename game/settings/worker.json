@@ -258,7 +258,7 @@
  "PERI_LAKE_WAVES": "1",
  "PERI_LAKES": "{game}/maps/8c1712b7b6e5def3-pelagos.lakes",
  "PERI_LAMP_DEPTH": "1",
- "PERI_LAND": "",
+ "PERI_LAND": "{game}/maps/3891d8166b410096-dune-gulf.land",
  "PERI_LAND_FLOOR": "1",
  "PERI_LAND_LIGHT": "1",
  "PERI_LAND_MATERIAL": "1",
