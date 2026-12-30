@@ -8,18 +8,17 @@
 #include <sstream>
 #include <string>
 
-struct Input { // what the player wants, since the last one
-  float right, up, forward; // -1 to 1, held until the next one
-  float yaw, pitch, roll;   // radians to turn now, right, up and clockwise are positive
-  float zoom;               // doublings to zoom now
-  uint32_t buttons;         // held. 1: fast
-};
+typedef struct { // copied from platform/play/game.h
+  uint32_t number, buttons;
+  double at;
+  float move[3], turn[3], look[2], zoom, zooming;
+} CpuwIntent;
 
 class Game {
   struct Player {
     double pos[3]{}, q[4] = {0, 0, 0, 1}, zoom = 0;
     uint32_t planet = 0, heatmap = 0, min_vms = 1, max_vms = 20;
-    Input in{};
+    CpuwIntent in{};
     uint64_t number = 0;
   };
   std::map<uint32_t, Player> players;
@@ -58,13 +57,12 @@ public:
     s << ' ' << p.zoom;
     return s.str();
   }
-  void input(uint32_t id, const Input &in) {
+  void input(uint32_t id, const CpuwIntent &in) {
     Player &p = players[id];
     p.in = in;
-    const double k = exp2(-p.zoom);
-    turn(p.q, 0, 1, 0, -in.yaw * k);
-    turn(p.q, 1, 0, 0, in.pitch * k);
-    turn(p.q, 0, 0, 1, -in.roll);
+    const double k = M_PI / 3 * exp2(-p.zoom);
+    turn(p.q, 0, 1, 0, -in.look[0] * k);
+    turn(p.q, 1, 0, 0, in.look[1] * k);
     p.zoom = std::clamp(p.zoom + double(in.zoom), 0.0, log2(1000.0));
   }
   void command(uint32_t id, const std::string &text) {
@@ -89,7 +87,11 @@ public:
     for (auto &[id, p] : players) {
       const double R = cw::RADIUS[p.planet], r = sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
       const double speed = std::max(r - R, 2.0) * (p.in.buttons & 1 ? 3 : 1);
-      const double v[3] = {p.in.right, p.in.up, -p.in.forward};
+      const double v[3] = {p.in.move[0], p.in.move[1], -p.in.move[2]}, k = dt * exp2(-p.zoom);
+      turn(p.q, 0, 1, 0, -p.in.turn[0] * k);
+      turn(p.q, 1, 0, 0, p.in.turn[1] * k);
+      turn(p.q, 0, 0, 1, -p.in.turn[2] * dt);
+      p.zoom = std::clamp(p.zoom + p.in.zooming * 2.5 * dt, 0.0, log2(1000.0));
       double w[3];
       rotate(p.q, v, w);
       for (int i = 0; i < 3; i++) p.pos[i] += w[i] * speed * dt;

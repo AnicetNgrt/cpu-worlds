@@ -1,12 +1,14 @@
 // Plays in a real browser and measures what reached the screen. Needs Playwright, found through NODE_PATH.
 // node measure.mjs '{"url": "...", "browser": "chrome", "seconds": 40, "code": true, "shot": "/tmp/a.png", "go": "go 0 300"}'
+// without: hide something from the page, "VideoDecoder" tests the fallback for older browsers.
 // code: read the stand-in's bar code from every drawn picture, to prove that each number was really on the canvas.
 import {createRequire} from 'node:module';
 const {chromium, webkit, firefox} = createRequire(process.env.NODE_PATH + '/')('playwright');
-const {url, browser = 'chrome', seconds = 40, code = false, shot, go = 'go 0 300', size = [1920, 1080]} = JSON.parse(process.argv[2]);
+const {url, browser = 'chrome', seconds = 40, code = false, shot, go = 'go 0 300', without, size = [1920, 1080]} = JSON.parse(process.argv[2]);
 const b = browser === 'chrome' ? await chromium.launch({channel: 'chrome', args: ['--enable-unsafe-swiftshader']}) : await {webkit, firefox}[browser].launch();
 const page = await b.newPage({viewport: {width: size[0], height: size[1]}});
 page.on('pageerror', e => console.error('page error:', e.message));
+if (without) await page.addInitScript(name => { delete window[name]; }, without); // as in a browser that lacks it
 if (code) await page.addInitScript(() => {
   window.codes = [];
   const strip = Object.assign(document.createElement('canvas'), {width: 480, height: 12}).getContext('2d', {willReadFrequently: true});
@@ -60,7 +62,7 @@ const r = await page.evaluate(({at, stats: a}) => {
   if (window.codes) { const c = window.codes; codes = {read: c.length, notInARow: c.slice(1).filter((n, i) => n !== c[i] + 1).length, first: c[0], last: c.at(-1)}; }
   return {decoder: b.decoder, version: b.version, seconds: +span.toFixed(1), fps: +((b.displayed - a.displayed) / span).toFixed(2), longestGapMs: Math.round(gap),
     received: b.received - a.received, decoded: b.decoded - a.decoded, displayed: b.displayed - a.displayed, dropped: b.dropped, gaps: b.gaps, missed: b.missed, numbersNotInARow: wrong, codes,
-    inputToPictureMs: spread(x => x.inputToPicture), receivedToShownMs: spread(x => x.at - x.received), drawMs: spread(x => x.draw), waitMs: spread(x => x.wait), encodeMs: spread(x => x.encode),
+    inputToPictureMs: spread(x => x.inputToPicture), receivedToShownMs: spread(x => x.at - x.received), decodeMs: spread(x => x.decoded - x.received), waiting: spread(x => x.waiting), drawMs: spread(x => x.draw), waitMs: spread(x => x.wait), encodeMs: spread(x => x.encode),
     kilobytes: spread(x => x.bytes / 1000), mbitPerSecond: +(s.reduce((n, x) => n + x.bytes, 0) * 8e-6 / span).toFixed(1), players: b.players};
 }, from);
 console.log(JSON.stringify({browser, firstPictureMs: first, ...r}, null, 1));

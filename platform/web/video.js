@@ -27,6 +27,7 @@ export function webcodecs({codec, description}, on) {
         inside.delete(image.timestamp);
         if (ended || !picture) return image.close();
         on.decoded();
+        picture.decoded = performance.now();
         ready.push({image, picture});
         frame ||= requestAnimationFrame(paint);
       },

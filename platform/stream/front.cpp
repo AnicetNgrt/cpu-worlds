@@ -23,7 +23,7 @@ namespace fs = std::filesystem;
 constexpr uint64_t MS = 1000000;
 constexpr double RATE = 60;            // most pictures per second asked of the engine
 constexpr uint64_t SLACK = 80 * MS;    // a network may lag this much behind its best before fewer pictures are asked for
-constexpr int ENCODER_THREADS = 8;
+constexpr int ENCODER_THREADS = 4;
 
 struct Picture {
   uint64_t number, camera, done, collected;
@@ -34,14 +34,13 @@ struct Picture {
 
 struct Header { // before each picture, 48 bytes. platform/web/page.js reads it
   uint32_t key, vms;
-  double number, camera, input_at; // input_at: the page's own clock when it sent the newest input this picture shows
+  double number, camera, input_at; // input_at: the page's own clock, in seconds, when it sent the newest input this picture shows
   float draw_ms, wait_ms, encode_ms, cpu_s;
 };
 
-struct FromPage { // everything binary that a page sends
-  uint32_t kind, extra; // 1 input, extra: buttons. 2 shown, extra: decoded pictures still waiting
-  double value;         // 1: the page's clock in ms. 2: number of the picture shown
-  float axes[7];        // input only: right up forward yaw pitch roll zoom
+struct Shown { // from the page, for each picture it shows. Its only other binary message is CpuwIntent
+  double number;
+  uint32_t waiting, pad; // decoded pictures that still wait for the screen
 };
 
 std::mutex game_lock;
@@ -77,7 +76,7 @@ class Player {
   uint64_t done[RING]{}; // when each picture was finished
   bool alone[RING]{};    // it was the only one under way, so its delay is the network's own
   uint64_t made = 0, missed = 0, shown = 0, best = 0;
-  uint32_t least_waiting = 0;
+  uint32_t waited = 0, reports = 0;
   uint64_t waiting_since = 0;
   bool skip = false;
 
@@ -176,9 +175,9 @@ class Player {
       const uint64_t took = now - done[number % RING];
       if (!best || took < best || alone[number % RING]) best = took;
     }
-    // The page shows one picture per screen refresh. One that always waits there is pure delay: leave one out before it is drawn
-    least_waiting = std::min(least_waiting, waiting);
-    if (now - waiting_since > 500 * MS) skip = least_waiting > 0, least_waiting = ~0u, waiting_since = now;
+    // The page shows one picture per screen refresh. One that usually waits there is pure delay: leave one out before it is drawn
+    waited += waiting, reports++;
+    if (now - waiting_since > 250 * MS) skip = waited * 2 > reports, waited = reports = 0, waiting_since = now;
   }
 
 public:
@@ -206,15 +205,16 @@ public:
         }
         continue;
       }
-      FromPage f{};
-      memcpy(&f, text.data(), std::min(text.size(), sizeof f));
-      if (f.kind == 2) on_shown(uint64_t(std::max(f.value, 0.0)), f.extra);
-      if (f.kind == 1 && text.size() >= 44) {
-        for (float &x : f.axes)
-          if (!std::isfinite(x)) x = 0;
+      if (text.size() == sizeof(Shown)) {
+        Shown v;
+        memcpy(&v, text.data(), sizeof v);
+        on_shown(uint64_t(std::max(v.number, 0.0)), v.waiting);
+      } else if (text.size() == sizeof(CpuwIntent)) {
+        CpuwIntent v;
+        memcpy(&v, text.data(), sizeof v);
         std::lock_guard g(game_lock);
-        input_at = f.value, input_ns = now_ns();
-        game.input(id, {f.axes[0], f.axes[1], f.axes[2], f.axes[3], f.axes[4], f.axes[5], f.axes[6], f.extra});
+        input_at = v.at, input_ns = now_ns();
+        game.input(id, v);
       }
     }
     {

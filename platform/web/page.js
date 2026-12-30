@@ -32,9 +32,8 @@ export function start(keep, again) {
 
     const tell = new DataView(new ArrayBuffer(16));
     const shown = (number, waiting) => {
-      tell.setUint32(0, 2, true);
-      tell.setUint32(4, waiting, true);
-      tell.setFloat64(8, number, true);
+      tell.setFloat64(0, number, true);
+      tell.setUint32(8, waiting, true);
       send(tell.buffer);
     };
     const here = setInterval(() => shown(0, 0), 20000);
@@ -48,7 +47,7 @@ export function start(keep, again) {
       keep.displayed++;
       let delay;
       if (p.inputAt > lastInput) { lastInput = p.inputAt; keep.delay = delay = at - p.inputAt; }
-      keep.shown.push({at, number: p.number, received: p.received, bytes: p.bytes, inputToPicture: delay, draw: p.draw, wait: p.wait, encode: p.encode, cpu: p.cpu, vms: p.vms, waiting});
+      keep.shown.push({at, number: p.number, received: p.received, decoded: p.decoded, bytes: p.bytes, inputToPicture: delay, draw: p.draw, wait: p.wait, encode: p.encode, cpu: p.cpu, vms: p.vms, waiting});
       if (keep.shown.length > 40000) keep.shown.splice(0, 10000);
       if (live) return;
       live = true;
@@ -85,7 +84,7 @@ export function start(keep, again) {
       }
       keep.received++;
       const v = new DataView(data);
-      video?.add({key: v.getUint32(0, true) === 1, vms: v.getUint32(4, true), number: v.getFloat64(8, true), inputAt: v.getFloat64(24, true),
+      video?.add({key: v.getUint32(0, true) === 1, vms: v.getUint32(4, true), number: v.getFloat64(8, true), inputAt: v.getFloat64(24, true) * 1000,
         draw: v.getFloat32(32, true), wait: v.getFloat32(36, true), encode: v.getFloat32(40, true), cpu: v.getFloat32(44, true),
         received: performance.now(), bytes: data.byteLength - HEADER, data: new Uint8Array(data, HEADER)});
     };
