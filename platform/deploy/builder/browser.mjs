@@ -20,14 +20,14 @@ export async function browser() {
     if (m.id) { const [yes, no] = open.get(m.id); open.delete(m.id); m.error ? no(Error(m.error.message)) : yes(m.result); }
     else if (m.method === 'Runtime.exceptionThrown') errors.get(m.sessionId)?.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   };
-  const call = (method, params = {}, sessionId) => within(20000, method, new Promise((yes, no) => { open.set(++last, [yes, no]); ws.send(JSON.stringify({id: last, method, params, sessionId})); }));
+  const call = (method, params = {}, sessionId, ms = 20000) => within(ms, method, new Promise((yes, no) => { open.set(++last, [yes, no]); ws.send(JSON.stringify({id: last, method, params, sessionId})); }));
 
   async function player(url) {
     const {targetId} = await call('Target.createTarget', {url: 'about:blank', newWindow: true, width: 1920, height: 1080});
     const {sessionId} = await call('Target.attachToTarget', {targetId, flatten: true}), wrong = [];
     errors.set(sessionId, wrong);
-    const ask = async expression => {
-      const r = await call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, sessionId);
+    const ask = async (expression, ms) => {
+      const r = await call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, sessionId, ms);
       if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       return r.result.value;
     };
@@ -73,7 +73,7 @@ export async function browser() {
           const p = small.getImageData(0, 0, 96, 54).data;
           const varies = [0, 1, 2].map(c => { const l = p.filter((_, i) => i % 4 === c), mean = l.reduce((a, b) => a + b) / l.length; return Math.sqrt(l.reduce((a, b) => a + (b - mean) ** 2, 0) / l.length); });
           return {jpeg: c.toDataURL('image/jpeg', .9), varies: Math.max(...varies)};
-        })()`);
+        })()`, 65000);
         writeFileSync(file, Buffer.from(jpeg.split(',')[1], 'base64'));
         return varies;
       },
