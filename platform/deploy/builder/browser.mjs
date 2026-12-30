@@ -67,6 +67,11 @@ export async function browser(secure) {
         }
       },
       ask: x => ask(x.replaceAll('GAME', GAME)),
+      // Holds a key, such as KeyW, as a hand does
+      async hold(code, ms) {
+        const press = type => call('Input.dispatchKeyEvent', {type, code, key: code === 'Space' ? ' ' : code.replace('Key', '').toLowerCase(), windowsVirtualKeyCode: {Space: 32, ArrowLeft: 37, ArrowRight: 39}[code] ?? code.charCodeAt(3)}, sessionId);
+        await press('keyDown'); await sleep(ms); await press('keyUp');
+      },
       async screen(file) { writeFileSync(file, Buffer.from((await call('Page.captureScreenshot', {format: 'jpeg', quality: 90}, sessionId)).data, 'base64')); },
     };
   }

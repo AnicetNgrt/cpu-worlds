@@ -1,8 +1,10 @@
 // The hourly train: the newest commit of main goes to all players when it has passed. The systemd timer cpuw-train starts it every hour, one at a time.
 //   train.mjs prepare    at 12 past: the version players have is put on the free VMs too, so that old and new are measured on the same ones
-//   train.mjs go [COMMIT]   at half past: build, load, four checks, sheet, and at the full hour the players. COMMIT instead of main leaves a bad one out
+//   train.mjs go [COMMIT]   at half past: build, load, five checks, sheet, and at the full hour the players. COMMIT instead of main leaves a bad one out
 // Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks); ten places under the same sun with together at least LEAST of the
-// pictures per second that players have now, where one place under SLOW is measured once more and is a no if it stays there and takes DEARER times the processor time; a test player who keeps the place through the move. Then a sheet of all places, old beside new, in ~/cpuw/trains/COMMIT/sheet.jpg.
+// pictures per second that players have now, where one place under SLOW is measured once more and is a no if it stays there and takes DEARER times the processor time;
+// a test player who walks, turns, climbs and rides as before (controls.mjs), and one who keeps the place through the move. Then a sheet of all places, old beside new, in
+// ~/cpuw/trains/COMMIT/sheet.jpg.
 // ~/cpuw/trains/COMMIT/no stops it: a text with the reason. Without one for LOOK minutes the answer is yes.
 // Every step is a line in ~/cpuw/trains.jsonl, the last one says `live` or `stays`. The version before stays loaded, follow.mjs goes back to it by itself.
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync} from 'node:fs';
@@ -101,6 +103,10 @@ try {
       if (dear.length) throw Error(`Under ${100 * SLOW}% twice, with ${DEARER} times the processor time: ${dear.join(', ')}`);
     }
     say('the test player moved', await moved());
+    // A machine without load gives the same steps every time, a busy one may miss one: twice wrong is a no
+    let hands; for (let n = 0; n < 2 && hands?.wrong.length !== 0; n++) hands = JSON.parse((await run(400, 'node', import.meta.dirname + '/controls.mjs', `http://${front}:${8101 + free}/`)).split('\n').at(-1));
+    say('stood, walked, turned, climbed and rode', hands);
+    if (hands.wrong.length) throw Error('The controls: ' + hands.wrong.join(', '));
     const wrong = await flights;
     if (wrong) throw wrong;
     const hour = Math.ceil(Date.now() / 3600000) * 3600000, leaves = Math.max(looked, hour - looked < 1800000 ? hour : 0), no = `${HOME}/trains/${commit}/no`;
