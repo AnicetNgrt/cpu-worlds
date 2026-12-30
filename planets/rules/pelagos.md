@@ -51,6 +51,31 @@ Seen straight down with a 60° view, the picture is about 1.15 times as wide as 
 
 Below 24 cm nothing is stored: stones, plants and the materials function continue from the state of the cell.
 
+## Crust and rock
+
+Code: [`simulate/crust.cpp`](../simulate/crust.cpp). `make crust`, then `build/crust <data> <level>`. Pictures and numbers: [`simulate/crust.py`](../simulate/crust.py). Nothing is drawn: a young hot mantle gets a disturbance of at most 1 K, and 4 thousand million years follow.
+
+| Step | Rule | Source |
+| --- | --- | --- |
+| Mantle flow | Slow flow of a 6,100 km deep shell in 3D, viscosity changing with depth, solved exactly for 63 harmonics. Heat is carried, led and made by decay. Continents let out 30% of the heat, so it gathers below them | Hager and O'Connell 1981 |
+| Where plates break | The shell moves in the way that costs least: rubbing against the flow, c/2 · (flow − plate)², plus tearing, strength · slip. The cheapest cut is found, not drawn. The same rule makes the first plates, later rifts and trenches, and welds plates | plastic limit analysis, Strang 1983; Chambolle and Pock 2011 |
+| Strength | Sea floor 0.9 × 10¹³ N/m at 80 million years, growing with √age. Continents 0.4 to 1.4 × 10¹³, weak in their youngest belts. Less on the hot young planet | order of size from Earth; the exact numbers are chosen |
+| How plates turn | Each plate turns so that mantle drag, slab pull (5 × 10¹² N/m) and the push of collisions add up to nothing | Gable, O'Connell and Travis 1991; Forsyth and Uyeda 1975 |
+| New sea floor | Crust 5.9 km thick today: melting starts at a given pressure, so it goes as 1/gravity | Klein and Langmuir 1987 |
+| Depth of the sea floor | 350 m · √(age in million years) below the ridge, levelling off after 70. Gravity cancels out | Parsons and Sclater 1977 |
+| Who dives | The side that floats lower over some 300 km. A slab that already hangs keeps its side | |
+| Volcanic arcs | Water leaves the slab at a given pressure, 84 km deep here, 145 km behind the trench. 1.8 km³ of rock per km² of slab, four times that at the hot start. Arcs stop at 40 km, dense roots drop off | rates: Jicha and Jagoutz 2015 |
+| Collisions | Crust too light to dive piles up, 65% on the upper side, until it is as thick as rock can carry, 53 km: a plain 4.2 km above normal land, 5 km × 9.81 / 11.7. Then the plain widens. What finds no room sinks | England and McKenzie 1982; Molnar and Lyon-Caen 1988 |
+| Hot spots | Where hot rock rises from the deep, lava breaks through the plate above, 0.1 km³ a year | Hawaii |
+| Floating | Every column floats: crust 2,830, sediment 2,400, mantle 3,300, water 1,030 kg/m³ | Airy |
+| Wear, coarsely | 0.17 mm a year at 5 km as in high mountains, falling as height², so 0.007 mm at 1 km as on old shields. Mud runs downhill and fills shelves and basins | |
+| Rock at the surface | Sea floor is basalt. Thick sediment is sandstone on land, limestone in warm shallows, shale below. Otherwise by the rock already worn off: andesite or slate, then granite or schist below 3 km, gneiss below 9 km | metamorphic depth |
+| Bending | A plate 4.2 km · √(age in million years) stiff carries lava poured on it and sinks into a trench under the slab, 2.5 × 10¹² N/m at 80 million years | Watts 2001; Turcotte and Schubert |
+| Layers | Sediment piled up while the sea rose and fell: sandstone near the shore, limestone in warm shallows, shale below. The height in the pile says which one is at the surface. Squeezed layers buckle in waves of 38 km, only on grids finer than 6 km | Biot 1961 |
+| Cracks | As far apart as the bed is thick, along the squeeze | Bai and Pollard 2000 |
+
+**Still wrong or missing:** mountains do not yet press down the land in front of them; ridges have no transform faults of their own; folds are untested on the whole planet; the strength of plates, the viscosity of the mantle and the growth of arcs are chosen inside the range known from Earth.
+
 ## Rivers and slopes
 
 Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the whole planet and for every refinement.

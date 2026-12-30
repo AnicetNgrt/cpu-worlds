@@ -17,6 +17,7 @@ include simulate/coast.mk
 include simulate/climate.mk
 include simulate/rivers.mk
 include simulate/cinder.mk
+include simulate/crust.mk
 include plants/plants.mk
 include simulate/gas.mk
 include simulate/lava.mk
