@@ -33,7 +33,7 @@ int main(int argc, char** argv) try {
     while (!stop) {
       double hour, t = std::fmod(now_s() - begin, f_end * 2); t = still || spin != 0 ? f_end * 0.4 : t > f_end ? 2 * f_end - t : t; Camera a = camera_at(*f, t, world, hour);
       if (spin != 0) { double w = (now_s() - begin) * spin * M_PI / 180; V3 u = unit(a.at); auto turn = [&](V3 v) { return v * std::cos(w) + cross(u, v) * std::sin(w) + u * (dot(u, v) * (1 - std::cos(w))); }; a.right = turn(a.right); a.up = turn(a.up); a.back = turn(a.back); }
-      uint32_t l = atom(cam->lock).fetch_add(1) + 1; std::atomic_thread_fence(std::memory_order_seq_cst); cam->magic = 0x57555043; cam->version = 1; cam->planet = PELAGOS; cam->number = ++number; cam->input_ns = now_ns(); cam->time = hour * 3600 + double(number) * 0.001; cam->pos[0] = a.at.x; cam->pos[1] = a.at.y; cam->pos[2] = a.at.z; set_rotation(*cam, a); cam->fov_y = a.fov_y; cam->world = 1; cam->heatmap = heatmap; cam->min_vms = low; cam->max_vms = high; cam->mover_count = 0;
+      uint32_t l = atom(cam->lock).fetch_add(1) + 1; std::atomic_thread_fence(std::memory_order_seq_cst); cam->magic = 0x43505557; cam->version = 1; cam->planet = PELAGOS; cam->number = ++number; cam->input_ns = now_ns(); cam->time = hour * 3600 + double(number) * 0.001; cam->pos[0] = a.at.x; cam->pos[1] = a.at.y; cam->pos[2] = a.at.z; set_rotation(*cam, a); cam->fov_y = a.fov_y; cam->world = 1; cam->heatmap = heatmap; cam->min_vms = low; cam->max_vms = high; cam->mover_count = 0;
       atom(cam->lock).store(l + 1); syscall(SYS_futex, &cam->lock, FUTEX_WAKE, 1 << 30, nullptr, nullptr, 0);
       due += 1 / fps; double wait = due - now_s(); if (wait > 0) usleep(useconds_t(wait * 1e6)); else due = now_s();
     }
