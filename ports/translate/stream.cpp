@@ -1,0 +1,1050 @@
+// Writes one unit of LLVM IR as a typed stream of functions that other languages turn into their own source, and the bridge that
+// is left: the unit's data, the C++ calling conventions and the calls into the system. README.md has the format.
+//   stream input.bc OUT BASE
+#include "llvm/ADT/MapVector.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/GetElementPtrTypeIterator.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/IntrinsicsX86.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/IRReader/IRReader.h"
+#include "llvm/Bitcode/BitcodeWriter.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Transforms/Utils/Local.h"
+#include <zstd.h>
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+using namespace llvm;
+using S = std::string;
+using U = uint64_t;
+using Types = std::vector<S>;
+static Function* active = nullptr;
+
+[[noreturn]] static void fatal(const Twine& what, const Value* v = nullptr) {
+    errs() << "stream: " << what;
+    if (active) errs() << " in " << active->getName();
+    if (v) errs() << " at " << *v;
+    errs() << "\n";
+    std::exit(1);
+}
+static U up(U a, U n) { return (a + n - 1) & ~(n - 1); }
+static S str(U i) { return std::to_string(i); }
+static S quote(StringRef s) { S out; raw_string_ostream os(out); os << json::Value(s); return os.str(); }
+static S list(const Types& ts) { S s = "["; for (auto& t : ts) s += (s.size() > 1 ? ",\"" : "\"") + t + "\""; return s + "]"; }
+
+// The name of a type that languages know: a scalar, or 2 to 64 lanes of one ("v16f32"). "" for all others.
+static S name(Type* t) {
+    if (t->isPointerTy()) return "p";
+    if (t->isFloatTy()) return "f32";
+    if (t->isDoubleTy()) return "f64";
+    if (auto* i = dyn_cast<IntegerType>(t)) switch (i->getBitWidth()) { case 1: case 8: case 16: case 32: case 64: return "i" + str(i->getBitWidth()); }
+    if (auto* v = dyn_cast<FixedVectorType>(t)) {
+        const unsigned n = v->getNumElements();
+        const S e = name(v->getElementType());
+        if (n >= 2 && n <= 64 && !(n & (n - 1)) && !e.empty()) return "v" + str(n) + e;
+    }
+    return "";
+}
+static bool isvec(const S& t) { return t[0] == 'v' && t.size() > 1; }
+static unsigned lanes(const S& t) { return isvec(t) ? std::stoul(t.substr(1)) : 1; }
+static S element(const S& t) { return isvec(t) ? t.substr(t.find_first_not_of("0123456789", 1)) : t; }
+static S wide(unsigned n, const S& e) { return n == 1 ? e : "v" + str(n) + e; }
+static unsigned width(const S& t) {
+    const S e = element(t);
+    return lanes(t) * (e == "i1" || e == "i8" ? 1 : e == "i16" ? 2 : e == "i32" || e == "f32" ? 4 : 8);
+}
+static unsigned arity(Type* t) {
+    if (auto* s = dyn_cast<StructType>(t)) return s->getNumElements();
+    if (auto* a = dyn_cast<ArrayType>(t)) return a->getNumElements();
+    if (auto* v = dyn_cast<FixedVectorType>(t)) return v->getNumElements();
+    return 0;
+}
+static Type* field(Type* t, unsigned i) {
+    if (auto* s = dyn_cast<StructType>(t)) return s->getElementType(i);
+    if (auto* a = dyn_cast<ArrayType>(t)) return a->getElementType();
+    return cast<FixedVectorType>(t)->getElementType();
+}
+
+struct Slot { S type; U offset; };
+using Layout = std::vector<Slot>;
+// A function reached through the C calling convention. Vectors go by address, and so do several results: "p" first.
+struct Door { S name; Types args; S ret = "v"; Layout result; U size = 0; std::vector<char> address; S symbol; };
+struct Native { S name, door; Types args, rets; bool outside = false; };
+
+struct Atom { int kind; int r = -1; S type; std::vector<U> bits; }; // kind: 0 register, 1 constant, 2 address of a global
+using Group = std::vector<Atom>;
+static Atom K(const S& t, U n) { return {1, -1, t, {n}}; }
+static void put(raw_ostream& os, const Atom& a) {
+    if (a.kind == 0) os << "[\"r\"," << a.r << "]";
+    else if (a.kind == 2) os << "[\"g\"," << a.r << "]";
+    else if (a.bits.size() == 1) os << "[\"k\",\"" << a.type << "\",\"" << a.bits[0] << "\"]";
+    else { os << "[\"k\",\"" << a.type << "\",["; for (size_t i = 0; i < a.bits.size(); ++i) os << (i ? ",\"" : "\"") << a.bits[i] << "\""; os << "]]"; }
+}
+static void put(raw_ostream& os, ArrayRef<Atom> g) { os << '['; bool c = false; for (auto& a : g) { if (c) os << ','; put(os, a); c = true; } os << ']'; }
+
+struct Compressed {
+    std::ofstream out;
+    ZSTD_CCtx* ctx = ZSTD_createCCtx();
+    std::vector<char> buffer = std::vector<char>(ZSTD_CStreamOutSize());
+    Compressed(S path) : out(path, std::ios::binary) { ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, 3); }
+    void write(StringRef text, bool final = false) {
+        ZSTD_inBuffer in = {text.data(), text.size(), 0};
+        size_t left;
+        do {
+            ZSTD_outBuffer o = {buffer.data(), buffer.size(), 0};
+            left = ZSTD_compressStream2(ctx, &o, &in, final ? ZSTD_e_end : ZSTD_e_continue);
+            if (ZSTD_isError(left)) fatal(ZSTD_getErrorName(left));
+            out.write(buffer.data(), o.pos);
+        } while (in.pos < in.size || (final && left));
+        if (!out) fatal("cannot write the stream");
+    }
+};
+
+// The C library's function of the same meaning. A name that ends with f takes f32.
+static const char* libm(Intrinsic::ID id) {
+    switch (id) {
+    case Intrinsic::sin: return "sin"; case Intrinsic::cos: return "cos"; case Intrinsic::exp: return "exp"; case Intrinsic::exp2: return "exp2"; case Intrinsic::pow: return "pow";
+    case Intrinsic::log: return "log"; case Intrinsic::log2: return "log2"; case Intrinsic::log10: return "log10";
+    case Intrinsic::lround: return "lround"; case Intrinsic::llround: return "llround"; case Intrinsic::lrint: return "lrint"; case Intrinsic::llrint: return "llrint";
+    default: return nullptr;
+    }
+}
+static void lanewise(Function& f) { // the C library knows no vectors
+    for (auto& i : make_early_inc_range(instructions(f))) {
+        auto* call = dyn_cast<IntrinsicInst>(&i);
+        auto* v = call && libm(call->getIntrinsicID()) ? dyn_cast<FixedVectorType>(call->getType()) : nullptr;
+        if (!v) continue;
+        IRBuilder<> b(call);
+        Value* out = PoisonValue::get(v);
+        for (unsigned k = 0; k < v->getNumElements(); ++k) {
+            std::vector<Value*> args;
+            for (auto& a : call->args()) args.push_back(b.CreateExtractElement(a, k));
+            out = b.CreateInsertElement(out, b.CreateIntrinsic(v->getElementType(), call->getIntrinsicID(), args), k);
+        }
+        call->replaceAllUsesWith(out);
+        call->eraseFromParent();
+    }
+}
+
+struct Program {
+    Module& m;
+    LLVMContext& c;
+    const DataLayout& dl;
+    S dir, base;
+    U next = 0;
+    std::map<Type*, Layout> layouts;
+    MapVector<Function*, Native> native;
+    std::unordered_map<S, Door> services;
+    std::map<S, U> used; // calls into the bridge, as they stand in the code
+    std::map<S, S> what;
+    MapVector<Constant*, unsigned> globals;
+    std::unordered_map<Constant*, Door> constants;
+
+    Program(Module& m, S dir, S base) : m(m), c(m.getContext()), dl(m.getDataLayout()), dir(dir + "/"), base(base) {}
+    S number(const char* kind, U n) { S s = str(n); return kind + base + S(s.size() < 5 ? 5 - s.size() : 0, '0') + s; }
+
+    Type* abi(const S& t) {
+        if (t == "v") return Type::getVoidTy(c);
+        if (t == "f32") return Type::getFloatTy(c);
+        if (t == "f64") return Type::getDoubleTy(c);
+        if (t == "p") return PointerType::getUnqual(c);
+        return Type::getIntNTy(c, t == "i1" ? 8 : std::stoul(t.substr(1)));
+    }
+    Type* real(const S& t) { // as the unit itself has it
+        Type* e = element(t) == "i1" ? Type::getInt1Ty(c) : abi(element(t));
+        return isvec(t) ? FixedVectorType::get(e, lanes(t)) : e;
+    }
+    const Layout& shape(Type* t) {
+        auto [it, fresh] = layouts.try_emplace(t);
+        Layout v;
+        if (!fresh || t->isVoidTy()) return it->second;
+        if (const S s = name(t); !s.empty()) v.push_back({s, 0});
+        else if (t->isIntegerTy() || t->isFloatingPointTy()) {
+            const U n = dl.getTypeSizeInBits(t);
+            for (U i = 0; i < n; i += 64) v.push_back({n - i <= 8 ? "i8" : n - i <= 16 ? "i16" : n - i <= 32 ? "i32" : "i64", i / 8});
+        } else if (arity(t) || t->isAggregateType()) {
+            for (unsigned i = 0; i < arity(t); ++i) {
+                Type* e = field(t, i);
+                const U at = isa<StructType>(t) ? U(dl.getStructLayout(cast<StructType>(t))->getElementOffset(i)) : i * U(dl.getTypeAllocSize(e));
+                for (auto& s : shape(e)) v.push_back({s.type, s.offset + at});
+            }
+        } else fatal("a type without a shape");
+        return layouts[t] = v;
+    }
+    Door door(S name, Layout result, ArrayRef<S> args) {
+        Door d; d.name = name; d.result = result;
+        if (result.size() == 1 && !isvec(result[0].type)) d.ret = result[0].type;
+        else if (!result.empty()) {
+            d.args.push_back("p"), d.address.push_back(0);
+            for (auto& q : d.result) q.offset = up(d.size, width(q.type)), d.size = q.offset + width(q.type);
+        }
+        for (auto& a : args) d.args.push_back(isvec(a) ? "p" : a), d.address.push_back(isvec(a));
+        return d;
+    }
+    Function* declare(const Door& d) {
+        std::vector<Type*> args;
+        for (auto& a : d.args) args.push_back(abi(a));
+        auto* f = Function::Create(FunctionType::get(abi(d.ret), args, false), GlobalValue::ExternalLinkage, d.name, m);
+        if (f->getName() != d.name) fatal("a name twice: " + d.name);
+        f->setDoesNotThrow();
+        if (active) for (auto* a : {"target-features", "target-cpu", "tune-cpu", "min-legal-vector-width"}) if (active->hasFnAttribute(a)) f->addFnAttr(active->getFnAttribute(a));
+        return f;
+    }
+    // A value into its pieces and back.
+    void split(IRBuilder<>& b, Value* v, std::vector<Value*>& out) {
+        Type* t = v->getType();
+        if (t->isVoidTy()) return;
+        if (!name(t).empty()) { out.push_back(v); return; }
+        if (t->isIntegerTy() || t->isFloatingPointTy()) {
+            v = b.CreateBitCast(v, b.getIntNTy(dl.getTypeSizeInBits(t)));
+            for (auto& s : shape(t)) out.push_back(b.CreateZExtOrTrunc(s.offset ? b.CreateLShr(v, s.offset * 8) : v, abi(s.type)));
+            return;
+        }
+        for (unsigned i = 0; i < arity(t); ++i) split(b, t->isVectorTy() ? b.CreateExtractElement(v, i) : b.CreateExtractValue(v, {i}), out);
+    }
+    Value* join(IRBuilder<>& b, Type* t, ArrayRef<Value*>& in) {
+        if (t->isVoidTy()) return nullptr;
+        if (!name(t).empty()) { auto* v = in.front(); in = in.drop_front(); return v; }
+        if (t->isIntegerTy() || t->isFloatingPointTy()) {
+            Type* i = b.getIntNTy(dl.getTypeSizeInBits(t));
+            Value* u = ConstantInt::get(i, 0);
+            for (auto& s : shape(t)) { auto* part = b.CreateZExtOrTrunc(in.front(), i); in = in.drop_front(); u = b.CreateOr(u, s.offset ? b.CreateShl(part, s.offset * 8) : part); }
+            return b.CreateBitCast(u, t);
+        }
+        Value* v = PoisonValue::get(t);
+        for (unsigned i = 0; i < arity(t); ++i) {
+            Value* e = join(b, field(t, i), in);
+            v = t->isVectorTy() ? b.CreateInsertElement(v, e, U(i)) : b.CreateInsertValue(v, e, {i});
+        }
+        return v;
+    }
+    // A vector of i1 lies in memory as one byte for each lane.
+    void store(IRBuilder<>& b, Value* v, Value* at, U align) {
+        if (v->getType()->isIntOrIntVectorTy(1)) v = b.CreateZExt(v, v->getType()->getWithNewBitWidth(8));
+        b.CreateAlignedStore(v, at, Align(align));
+    }
+    Value* load(IRBuilder<>& b, const S& t, Value* at, U align) {
+        Type* r = real(t);
+        if (element(t) != "i1") return b.CreateAlignedLoad(r, at, Align(align));
+        return b.CreateTrunc(b.CreateAlignedLoad(r->getWithNewBitWidth(8), at, Align(align)), r);
+    }
+    static U aligned(const Slot& q) { return commonAlignment(Align(64), q.offset).value(); }
+    // The end of a bridge function: gives v back the way the door says.
+    void finish(IRBuilder<>& b, Function* f, const Door& d, Value* v) {
+        std::vector<Value*> out;
+        split(b, v, out);
+        if (d.ret == "v") {
+            for (unsigned i = 0; i < out.size(); ++i) store(b, out[i], b.CreateConstGEP1_64(b.getInt8Ty(), f->getArg(0), d.result[i].offset), aligned(d.result[i]));
+            b.CreateRetVoid();
+        } else b.CreateRet(d.ret == "i1" ? b.CreateZExt(out[0], b.getInt8Ty()) : out[0]);
+    }
+    std::vector<Value*> arrived(IRBuilder<>& b, Function* f, const Door& d, ArrayRef<S> types) {
+        std::vector<Value*> v;
+        const unsigned skip = d.args.size() - types.size();
+        for (unsigned i = 0; i < types.size(); ++i) {
+            Value* a = f->getArg(i + skip);
+            v.push_back(isvec(types[i]) ? load(b, types[i], a, 64) : types[i] == "i1" ? b.CreateTrunc(a, b.getInt1Ty()) : a);
+        }
+        return v;
+    }
+    unsigned global(Constant* k) { return globals.insert({k, unsigned(globals.size())}).first->second; }
+    const Door& constant(Constant* k) {
+        auto it = constants.find(k);
+        if (it != constants.end()) return it->second;
+        Door d = door(number("pxc", next++), shape(k->getType()), {});
+        auto* f = declare(d);
+        IRBuilder<> b(BasicBlock::Create(c, "", f));
+        finish(b, f, d, k);
+        what[d.name] = "constant\t" + k->getName().str();
+        return constants.emplace(k, d).first->second;
+    }
+    const Door& service(Instruction& I, std::vector<Value*>& vals) {
+        auto* call = dyn_cast<CallInst>(&I);
+        S key; raw_string_ostream os(key);
+        os << I.getOpcode() << ":" << (void*)I.getType() << ":";
+        S kind = "machine", label = I.getOpcodeName();
+        if (call) {
+            auto* callee = call->getCalledFunction();
+            kind = call->isInlineAsm() ? "asm" : !callee ? "indirect" : callee->isIntrinsic() ? "intrinsic" : native.count(callee) ? "own" : "external";
+            if (callee) label = callee->getName().str();
+            if (call->getIntrinsicID() == Intrinsic::vastart || call->getIntrinsicID() == Intrinsic::vaend) fatal("varargs", call);
+            os << call->getCallingConv() << ":" << (void*)call->getFunctionType() << ":";
+            call->getAttributes().print(os);
+            if (call->hasOperandBundles()) os << "bundle" << (void*)call;
+        } else os << (void*)&I;
+        std::vector<unsigned> dynamic;
+        Types args;
+        for (unsigned j = 0; j < I.getNumOperands(); ++j) {
+            Value* v = I.getOperand(j);
+            const bool pinned = isa<InlineAsm>(v) || v->getType()->isMetadataTy() || isa<Function>(v) ||
+                (call && j < call->arg_size() && call->paramHasAttr(j, Attribute::ImmArg)) || (call && call->isInlineAsm() && isa<ConstantInt>(v));
+            if (pinned) { os << "#" << (void*)v; continue; }
+            os << "@" << (void*)v->getType();
+            dynamic.push_back(j), vals.push_back(v);
+            for (auto& q : shape(v->getType())) args.push_back(q.type);
+        }
+        auto it = services.find(os.str());
+        if (it != services.end()) return it->second;
+        Door d = door(number("pxc", next++), shape(I.getType()), args);
+        // A plain C function of the system can be called without the bridge.
+        if (call && kind == "external" && !call->getFunctionType()->isVarArg() && call->getCallingConv() == CallingConv::C && !call->hasOperandBundles()) {
+            bool plain = d.args.size() == call->arg_size() && dynamic.size() == call->arg_size() && shape(I.getType()).size() <= 1;
+            for (unsigned j = 0; j < call->arg_size(); ++j) if (call->isByValArgument(j) || name(call->getArgOperand(j)->getType()).empty() || call->getArgOperand(j)->getType()->isIntegerTy(1)) plain = false;
+            if (plain && d.ret != "i1") d.symbol = label;
+        }
+        if (kind == "intrinsic") if (auto* n = libm(call->getIntrinsicID()); n && !I.getType()->isVectorTy()) d.symbol = n + S(call->getArgOperand(0)->getType()->isFloatTy() ? "f" : "");
+        auto* f = declare(d);
+        f->removeFnAttr(Attribute::NoUnwind);
+        IRBuilder<> b(BasicBlock::Create(c, "", f));
+        auto raw = arrived(b, f, d, args);
+        ArrayRef<Value*> in(raw);
+        auto* clone = I.clone();
+        clone->dropUnknownNonDebugMetadata();
+        clone->setDebugLoc(DebugLoc());
+        if (auto* ci = dyn_cast<CallInst>(clone)) ci->setTailCallKind(CallInst::TCK_None);
+        for (auto j : dynamic) clone->setOperand(j, join(b, I.getOperand(j)->getType(), in));
+        b.Insert(clone);
+        finish(b, f, d, clone);
+        what[d.name] = kind + "\t" + label;
+        return services.emplace(os.str(), d).first->second;
+    }
+    void wrapper(Function* f, const Native& n) {
+        Types args;
+        for (auto& a : f->args()) for (auto& q : shape(a.getType())) args.push_back(q.type);
+        Door d = door(n.door, shape(f->getReturnType()), args);
+        active = f;
+        auto* nf = declare(d);
+        IRBuilder<> b(BasicBlock::Create(c, "", f));
+        std::vector<Value*> pieces, in;
+        Value* room = nullptr;
+        if (d.size) { auto* a = b.CreateAlloca(b.getInt8Ty(), b.getInt64(d.size)); a->setAlignment(Align(64)); in.push_back(room = a); }
+        for (auto& a : f->args()) split(b, &a, pieces);
+        for (auto* v : pieces) {
+            if (v->getType()->isVectorTy()) { auto* a = b.CreateAlloca(b.getInt8Ty(), b.getInt64(64 * 8)); a->setAlignment(Align(64)); store(b, v, a, 64); v = a; }
+            else if (v->getType()->isIntegerTy(1)) v = b.CreateZExt(v, b.getInt8Ty());
+            in.push_back(v);
+        }
+        auto* call = b.CreateCall(nf, in);
+        std::vector<Value*> out;
+        if (d.size) for (auto& q : d.result) out.push_back(load(b, q.type, b.CreateConstGEP1_64(b.getInt8Ty(), room, q.offset), aligned(q)));
+        else if (d.ret != "v") out.push_back(d.ret == "i1" ? b.CreateTrunc(call, b.getInt1Ty()) : (Value*)call);
+        ArrayRef<Value*> parts(out);
+        if (f->getReturnType()->isVoidTy()) b.CreateRetVoid(); else b.CreateRet(join(b, f->getReturnType(), parts));
+        active = nullptr;
+    }
+    void run();
+};
+
+// Calls that the languages make among themselves, without the C calling convention.
+static bool direct(const CallBase* call, const Function* f) {
+    if (call->getCalledOperand() != f || call->hasOperandBundles() || f->isVarArg() || call->getFunctionType() != f->getFunctionType()) return false;
+    for (unsigned i = 0; i < call->arg_size(); ++i) if (call->isByValArgument(i) != f->hasParamAttribute(i, Attribute::ByVal)) return false;
+    return true;
+}
+
+struct Procedure {
+    Program& p; Function& f; const Native& n;
+    std::unordered_map<Value*, Group> slots;
+    std::unordered_map<BasicBlock*, unsigned> ids;
+    Types types;
+    S body, setup, frames;
+    raw_string_ostream os{body}, first{setup};
+    bool pre = false, comma = false, setupcomma = false;
+    int scratch = -1; U room = 0, count = 0;
+
+    Procedure(Program& p, Function& f) : p(p), f(f), n(p.native.find(&f)->second) {}
+    Atom reg(const S& t) { types.push_back(t); return {0, int(types.size()) - 1, t, {}}; }
+    Group reserve(Type* t) { Group g; for (auto& q : p.shape(t)) g.push_back(reg(q.type)); return g; }
+    void emit(StringRef op, int dst, ArrayRef<Atom> args, const S& more = "") {
+        auto& o = pre ? first : os; bool& sep = pre ? setupcomma : comma;
+        if (sep) o << ',';
+        sep = true;
+        o << "{\"op\":\"" << op << "\",\"dst\":" << dst << ",\"args\":";
+        put(o, args);
+        o << more << "}";
+        ++count;
+    }
+    Atom temp(StringRef op, const S& t, ArrayRef<Atom> args, const S& more = "") { auto a = reg(t); emit(op, a.r, args, more); return a; }
+    static S al(U a) { return ",\"align\":" + str(a); }
+    Atom offset(Atom at, U delta) { return delta ? temp("ptradd", "p", {at, K("i64", delta)}) : at; }
+    Atom frame(U bytes, U align) {
+        auto a = reg("p");
+        frames += (frames.empty() ? "" : ",") + S("{\"op\":\"frame\",\"dst\":") + str(a.r) + ",\"args\":[],\"bytes\":" + str(std::max<U>(1, bytes)) + ",\"align\":" + str(align) + "}";
+        ++count;
+        return a;
+    }
+    Atom area() { if (scratch < 0) scratch = reg("p").r; return {0, scratch, "p", {}}; }
+    // A call through the C calling convention.
+    void outside(const Door& d, const Group& args, const Group& result, StringRef op = "call") {
+        Group in; U at = 0;
+        const unsigned skip = d.args.size() - args.size();
+        if (d.size) in.push_back(area()), at = up(d.size, 64);
+        for (unsigned i = 0; i < args.size(); ++i) {
+            if (!d.address[i + skip]) { in.push_back(args[i]); continue; }
+            auto a = offset(area(), at);
+            emit("store", -1, {a, args[i]}, al(64));
+            in.push_back(a), at = up(at + width(args[i].type), 64);
+        }
+        room = std::max(room, at);
+        S more = ",\"name\":\"" + d.name + "\"";
+        if (!d.symbol.empty()) more += ",\"symbol\":" + quote(d.symbol);
+        ++p.used[d.name];
+        emit(op, d.ret == "v" ? -1 : result.at(0).r, in, more);
+        if (d.size) for (unsigned i = 0; i < result.size(); ++i) emit("load", result[i].r, {offset(area(), d.result[i].offset)}, al(Program::aligned(d.result[i])));
+    }
+    void service(Instruction& I) {
+        std::vector<Value*> vals;
+        auto& d = p.service(I, vals);
+        Group args;
+        for (auto* v : vals) for (auto& a : get(v)) args.push_back(a);
+        auto* call = dyn_cast<CallInst>(&I);
+        bool pointer = call && !call->getCalledFunction() && !call->isInlineAsm() && !call->getFunctionType()->isVarArg() && !d.size && call->getCallingConv() == CallingConv::C && !call->hasOperandBundles();
+        if (pointer) for (unsigned i = 0; i < d.address.size(); ++i) if (d.address[i]) pointer = false;
+        if (pointer) for (unsigned i = 0; i < call->arg_size(); ++i) if (call->isByValArgument(i) || name(call->getArgOperand(i)->getType()).empty()) pointer = false;
+        outside(d, args, get(&I), pointer ? "calli" : "call"); // calli: its last argument is the C function to call
+    }
+    U bitsof(Constant* k) { return isa<ConstantInt>(k) ? cast<ConstantInt>(k)->getZExtValue() : cast<ConstantFP>(k)->getValueAPF().bitcastToAPInt().getZExtValue(); }
+    Group constant(Constant* k) {
+        Type* t = k->getType();
+        Group g;
+        if (isa<UndefValue>(k) || k->isNullValue()) { for (auto& q : p.shape(t)) g.push_back(K(q.type, 0)); return g; }
+        if (const S s = name(t); isvec(s)) {
+            Atom a{1, -1, s, {}};
+            for (unsigned i = 0; i < lanes(s); ++i) {
+                auto* e = k->getAggregateElement(i);
+                if (e && (isa<UndefValue>(e) || e->isNullValue())) a.bits.push_back(0);
+                else if (e && (isa<ConstantInt>(e) || isa<ConstantFP>(e))) a.bits.push_back(bitsof(e));
+                else { a.bits.clear(); break; }
+            }
+            if (!a.bits.empty()) { if (std::set<U>(a.bits.begin(), a.bits.end()).size() == 1) a.bits.resize(1); return {a}; }
+        } else if (isa<ConstantInt>(k) || isa<ConstantFP>(k)) {
+            const APInt bits = isa<ConstantInt>(k) ? cast<ConstantInt>(k)->getValue() : cast<ConstantFP>(k)->getValueAPF().bitcastToAPInt();
+            for (auto& q : p.shape(t)) g.push_back(K(q.type, bits.lshr(q.offset * 8).zextOrTrunc(64).getZExtValue()));
+            return g;
+        } else if (arity(t)) {
+            for (unsigned i = 0; i < arity(t); ++i) for (auto& a : get(k->getAggregateElement(i))) g.push_back(a);
+            return g;
+        } else if (t->isPointerTy()) {
+            APInt delta(64, 0);
+            auto* at = k->stripAndAccumulateConstantOffsets(p.dl, delta, true);
+            if (isa<GlobalValue>(at) && !(isa<GlobalVariable>(at) && cast<GlobalVariable>(at)->isThreadLocal())) {
+                Atom a{2, int(p.global(cast<Constant>(at))), "p", {}};
+                const bool old = pre; pre = true;
+                a = offset(a, delta.getZExtValue());
+                pre = old;
+                return {a};
+            }
+        }
+        g = reserve(t);
+        const bool old = pre; pre = true;
+        outside(p.constant(k), {}, g);
+        pre = old;
+        return g;
+    }
+    const Group& get(Value* v) {
+        auto i = slots.find(v);
+        if (i != slots.end()) return i->second;
+        if (auto* k = dyn_cast<Constant>(v)) { Group g = constant(k); return slots.emplace(v, g).first->second; }
+        fatal("an unknown value", v);
+    }
+    Atom one(Value* v) { auto& g = get(v); if (g.size() != 1) fatal("not one value", v); return g[0]; }
+    void copy(const Group& to, const Group& from) {
+        if (to.size() != from.size()) fatal("copy of another shape");
+        for (unsigned i = 0; i < to.size(); ++i) emit("copy", to[i].r, {from[i]});
+    }
+    // One op for each piece: one for a scalar or a vector, several for the lanes of an odd vector.
+    void each(Instruction& I, const S& op, ArrayRef<Value*> in, const S& more = "") {
+        auto to = get(&I);
+        std::vector<Group> args;
+        for (auto* v : in) args.push_back(get(v));
+        for (unsigned i = 0; i < to.size(); ++i) {
+            Group g;
+            for (auto& a : args) g.push_back(a.at(a.size() == 1 ? 0 : i));
+            emit(op, to[i].r, g, more);
+        }
+    }
+    bool known(Type* t) { return !name(t->getScalarType()).empty(); }
+    void gep(GetElementPtrInst& I) {
+        const S t = name(I.getType()), i = wide(lanes(t), "i64");
+        if (t.empty()) fatal("an address of odd lanes", &I);
+        Atom sum{-1}; U fixed = 0;
+        for (auto j = gep_type_begin(I); j != gep_type_end(I); ++j) {
+            auto* idx = j.getOperand();
+            if (j.isStruct()) { auto* k = cast<Constant>(idx); if (k->getType()->isVectorTy()) k = k->getSplatValue(); fixed += p.dl.getStructLayout(j.getStructType())->getElementOffset(cast<ConstantInt>(k)->getZExtValue()); continue; }
+            const U stride = j.getSequentialElementStride(p.dl);
+            auto* k = dyn_cast<Constant>(idx);
+            if (k && k->getType()->isVectorTy()) k = k->getSplatValue();
+            if (k && isa<ConstantInt>(k)) { fixed += cast<ConstantInt>(k)->getSExtValue() * stride; continue; }
+            Atom a = one(idx);
+            if (element(a.type) != "i64") a = temp("sext", wide(lanes(a.type), "i64"), {a});
+            if (lanes(a.type) != lanes(t)) a = temp("splat", i, {a});
+            if (stride != 1) a = temp("mul", i, {a, K(i, stride)});
+            sum = sum.kind < 0 ? a : temp("add", i, {sum, a});
+        }
+        Atom at = one(I.getPointerOperand());
+        if (lanes(at.type) != lanes(t)) at = temp("splat", t, {at});
+        if (sum.kind >= 0) at = fixed ? temp("ptradd", t, {at, sum}) : (emit("ptradd", one(&I).r, {at, sum}), at);
+        if (fixed) emit("ptradd", one(&I).r, {at, K(i, fixed)});
+        else if (sum.kind < 0) copy(get(&I), {at});
+    }
+    // Whether a value lies in memory as its pieces do.
+    bool simple(Type* t) {
+        if (t->isVectorTy()) return known(t) && !t->getScalarType()->isIntegerTy(1);
+        if (known(t)) return true;
+        if (!t->isAggregateType()) return false;
+        for (unsigned i = 0; i < arity(t); ++i) if (!simple(field(t, i))) return false;
+        return true;
+    }
+    void memory(Instruction& I, bool write, Value* at, Value* v, U align) {
+        Type* t = v->getType();
+        if (t->isVectorTy() && t->getScalarType()->isIntegerTy(1) && !name(t).empty() && lanes(name(t)) >= 8) { // a bit for each lane
+            const S i = "i" + str(lanes(name(t)));
+            if (write) emit("store", -1, {one(at), temp("bitcast", i, {one(v)})}, al(align));
+            else emit("bitcast", one(v).r, {temp("load", i, {one(at)}, al(align))});
+            return;
+        }
+        if (!simple(t)) { service(I); return; }
+        auto g = get(v); auto shape = p.shape(t); auto from = one(at);
+        for (unsigned i = 0; i < g.size(); ++i) {
+            const Atom x = offset(from, shape[i].offset);
+            const S a = al(commonAlignment(Align(align), shape[i].offset).value());
+            if (write) emit("store", -1, {x, g[i]}, a); else emit("load", g[i].r, {x}, a);
+        }
+    }
+    unsigned index(Type* t, ArrayRef<unsigned> at) {
+        unsigned n = 0;
+        for (unsigned j : at) { for (unsigned k = 0; k < j; ++k) n += p.shape(field(t, k)).size(); t = field(t, j); }
+        return n;
+    }
+    static S order(AtomicOrdering o) { return ",\"order\":\"" + S(toIRString(o)) + "\""; }
+    bool intrinsic(IntrinsicInst& I);
+    void instruction(Instruction& I);
+    S edge(BasicBlock* from, BasicBlock* to);
+    void block(BasicBlock& bb);
+    void write(Compressed& out);
+};
+
+bool Procedure::intrinsic(IntrinsicInst& I) {
+    const auto id = I.getIntrinsicID();
+    std::vector<Value*> args(I.arg_begin(), I.arg_end());
+    auto constantly = [&](unsigned i) { return cast<ConstantInt>(args[i])->getZExtValue(); };
+    static const std::map<unsigned, std::pair<const char*, unsigned>> same = { // the op of the same meaning, and how many arguments count
+        {Intrinsic::sqrt, {"sqrt", 1}}, {Intrinsic::fabs, {"fabs", 1}}, {Intrinsic::floor, {"floor", 1}}, {Intrinsic::ceil, {"ceil", 1}}, {Intrinsic::trunc, {"ftrunc", 1}},
+        {Intrinsic::rint, {"rint", 1}}, {Intrinsic::nearbyint, {"rint", 1}}, {Intrinsic::roundeven, {"rint", 1}}, {Intrinsic::round, {"round", 1}},
+        {Intrinsic::ctlz, {"ctlz", 1}}, {Intrinsic::cttz, {"cttz", 1}}, {Intrinsic::ctpop, {"ctpop", 1}}, {Intrinsic::bswap, {"bswap", 1}}, {Intrinsic::bitreverse, {"bitreverse", 1}},
+        {Intrinsic::copysign, {"copysign", 2}}, {Intrinsic::minnum, {"minnum", 2}}, {Intrinsic::maxnum, {"maxnum", 2}},
+        {Intrinsic::smin, {"smin", 2}}, {Intrinsic::smax, {"smax", 2}}, {Intrinsic::umin, {"umin", 2}}, {Intrinsic::umax, {"umax", 2}},
+        {Intrinsic::uadd_sat, {"uadd.sat", 2}}, {Intrinsic::usub_sat, {"usub.sat", 2}}, {Intrinsic::sadd_sat, {"sadd.sat", 2}}, {Intrinsic::ssub_sat, {"ssub.sat", 2}},
+        {Intrinsic::fma, {"fma", 3}}, {Intrinsic::fshl, {"fshl", 3}}, {Intrinsic::fshr, {"fshr", 3}},
+        {Intrinsic::x86_avx512_sqrt_ps_512, {"sqrt", 1}}, {Intrinsic::x86_avx512_sqrt_pd_512, {"sqrt", 1}},
+    };
+    static const std::map<unsigned, const char*> folds = {
+        {Intrinsic::vector_reduce_add, "add"}, {Intrinsic::vector_reduce_mul, "mul"}, {Intrinsic::vector_reduce_and, "and"}, {Intrinsic::vector_reduce_or, "or"}, {Intrinsic::vector_reduce_xor, "xor"},
+        {Intrinsic::vector_reduce_smin, "smin"}, {Intrinsic::vector_reduce_smax, "smax"}, {Intrinsic::vector_reduce_umin, "umin"}, {Intrinsic::vector_reduce_umax, "umax"},
+        {Intrinsic::vector_reduce_fmin, "minnum"}, {Intrinsic::vector_reduce_fmax, "maxnum"}, {Intrinsic::vector_reduce_fadd, "fadd"}, {Intrinsic::vector_reduce_fmul, "fmul"},
+    };
+    auto fine = [&](unsigned n) { for (unsigned i = 0; i < n; ++i) if (!known(args[i]->getType())) return false; return known(I.getType()); };
+    if (auto it = same.find(id); it != same.end() && fine(it->second.second)) { each(I, it->second.first, ArrayRef(args).take_front(it->second.second)); return true; }
+    if (auto it = folds.find(id); it != folds.end() && fine(1) && !name(args.back()->getType()).empty()) {
+        Group g; for (auto* a : args) g.push_back(one(a));
+        emit(S("reduce.") + it->second, one(&I).r, g); // fadd and fmul: the start first, then lane after lane in order
+        return true;
+    }
+    auto both = [&](const char* cmp) { // a cmp b ? a : b, what the processor's own min and max do
+        auto a = one(args[0]), b = one(args[1]);
+        emit("select", one(&I).r, {temp(cmp, wide(lanes(a.type), "i1"), {a, b}), a, b});
+        return true;
+    };
+    auto masked = [&](Atom x, unsigned pass, unsigned mask) { // keep x where the bits of an integer mask say so
+        const Atom m = one(args[mask]);
+        if (m.kind == 1 && isa<Constant>(args[mask]) && cast<Constant>(args[mask])->isAllOnesValue()) { emit("copy", one(&I).r, {x}); return true; }
+        Atom bits = m;
+        if (!isvec(m.type)) { bits = temp("bitcast", "v" + m.type.substr(1) + "i1", {m});
+            if (lanes(bits.type) != lanes(x.type)) { S k; for (unsigned i = 0; i < lanes(x.type); ++i) k += (i ? "," : "") + str(i); bits = temp("shuffle", wide(lanes(x.type), "i1"), {bits, bits}, ",\"mask\":[" + k + "]"); } }
+        emit("select", one(&I).r, {bits, x, one(args[pass])});
+        return true;
+    };
+    auto rounded = [&](Atom x, U how) -> Atom { // how: the processor's number. 0 nearest, 1 down, 2 up, 3 to zero, 4 as set, which is nearest
+        static const char* names[] = {"rint", "floor", "ceil", "ftrunc", "rint", "rint", "rint", "rint"};
+        return temp(names[how & 7], x.type, {x});
+    };
+    switch (id) {
+    case Intrinsic::lifetime_start: case Intrinsic::lifetime_end: case Intrinsic::assume: case Intrinsic::experimental_noalias_scope_decl: case Intrinsic::prefetch:
+    case Intrinsic::dbg_declare: case Intrinsic::dbg_value: case Intrinsic::dbg_assign: case Intrinsic::dbg_label: case Intrinsic::invariant_start: case Intrinsic::invariant_end:
+        return true;
+    case Intrinsic::expect: case Intrinsic::expect_with_probability: case Intrinsic::launder_invariant_group: case Intrinsic::strip_invariant_group: case Intrinsic::ssa_copy:
+        copy(get(&I), get(args[0])); return true;
+    case Intrinsic::abs: {
+        const S t = name(args[0]->getType());
+        if (t.empty()) return false;
+        emit("smax", one(&I).r, {one(args[0]), temp("sub", t, {K(t, 0), one(args[0])})}); return true;
+    }
+    case Intrinsic::trap: emit("trap", -1, {}); return true;
+    case Intrinsic::memcpy: case Intrinsic::memmove: case Intrinsic::memset: case Intrinsic::memcpy_inline: case Intrinsic::memset_inline: {
+        if (cast<MemIntrinsic>(I).isVolatile()) return false;
+        Atom n = one(args[2]);
+        if (n.type != "i64") n = n.kind == 1 ? K("i64", n.bits[0]) : temp("zext", "i64", {n});
+        emit(isa<MemSetInst>(I) ? "memset" : isa<MemMoveInst>(I) ? "memmove" : "memcpy", -1, {one(args[0]), one(args[1]), n});
+        return true;
+    }
+    case Intrinsic::uadd_with_overflow: case Intrinsic::usub_with_overflow: case Intrinsic::sadd_with_overflow: case Intrinsic::ssub_with_overflow: case Intrinsic::umul_with_overflow: case Intrinsic::smul_with_overflow: {
+        const S t = name(args[0]->getType());
+        if (t.empty()) return false;
+        const S b1 = wide(lanes(t), "i1");
+        const Atom a = one(args[0]), b = one(args[1]), zero = K(t, 0);
+        auto out = get(&I);
+        const bool add = id == Intrinsic::uadd_with_overflow || id == Intrinsic::sadd_with_overflow, sub = id == Intrinsic::usub_with_overflow || id == Intrinsic::ssub_with_overflow;
+        const Atom r = temp(add ? "add" : sub ? "sub" : "mul", t, {a, b});
+        if (id == Intrinsic::uadd_with_overflow) emit("icmp.ult", out[1].r, {r, a});
+        else if (id == Intrinsic::usub_with_overflow) emit("icmp.ult", out[1].r, {a, b});
+        else if (add) emit("icmp.slt", out[1].r, {temp("and", t, {temp("xor", t, {r, a}), temp("xor", t, {r, b})}), zero});
+        else if (sub) emit("icmp.slt", out[1].r, {temp("and", t, {temp("xor", t, {a, b}), temp("xor", t, {r, a})}), zero});
+        else if (id == Intrinsic::umul_with_overflow) { // a / 0 is 0 in the stream
+            emit("and", out[1].r, {temp("icmp.ne", b1, {a, zero}), temp("icmp.ne", b1, {temp("udiv", t, {r, a}), b})});
+        } else return false;
+        emit("copy", out[0].r, {r});
+        return true;
+    }
+    case Intrinsic::masked_load: {
+        if (!fine(1) || name(I.getType()).empty()) return false;
+        emit("mload", one(&I).r, {one(args[0]), one(args[2]), one(args[3])}, al(constantly(1))); return true;
+    }
+    case Intrinsic::masked_store: {
+        if (name(args[0]->getType()).empty()) return false;
+        emit("mstore", -1, {one(args[1]), one(args[2]), one(args[0])}, al(constantly(2))); return true;
+    }
+    case Intrinsic::masked_gather: {
+        if (name(I.getType()).empty()) return false;
+        emit("gather", one(&I).r, {one(args[0]), one(args[2]), one(args[3])}, al(std::max<U>(1, constantly(1)))); return true;
+    }
+    case Intrinsic::masked_scatter: {
+        if (name(args[0]->getType()).empty()) return false;
+        emit("scatter", -1, {one(args[1]), one(args[3]), one(args[0])}, al(std::max<U>(1, constantly(2)))); return true;
+    }
+    case Intrinsic::x86_sse_max_ps: case Intrinsic::x86_sse2_max_pd: case Intrinsic::x86_avx_max_ps_256: case Intrinsic::x86_avx_max_pd_256: return both("fcmp.ogt");
+    case Intrinsic::x86_sse_min_ps: case Intrinsic::x86_sse2_min_pd: case Intrinsic::x86_avx_min_ps_256: case Intrinsic::x86_avx_min_pd_256: return both("fcmp.olt");
+    case Intrinsic::x86_avx512_max_ps_512: case Intrinsic::x86_avx512_max_pd_512: return constantly(2) == 4 && both("fcmp.ogt");
+    case Intrinsic::x86_avx512_min_ps_512: case Intrinsic::x86_avx512_min_pd_512: return constantly(2) == 4 && both("fcmp.olt");
+    case Intrinsic::x86_sse41_round_ps: case Intrinsic::x86_sse41_round_pd: case Intrinsic::x86_avx_round_ps_256: case Intrinsic::x86_avx_round_pd_256:
+        emit("copy", one(&I).r, {rounded(one(args[0]), constantly(1))}); return true;
+    case Intrinsic::x86_avx512_mask_rndscale_ps_512: case Intrinsic::x86_avx512_mask_rndscale_pd_512:
+        if (constantly(1) >> 4) return false;
+        return masked(rounded(one(args[0]), constantly(1)), 2, 3);
+    case Intrinsic::x86_avx512_mask_rndscale_ps_256: case Intrinsic::x86_avx512_mask_rndscale_pd_256: case Intrinsic::x86_avx512_mask_rndscale_ps_128: case Intrinsic::x86_avx512_mask_rndscale_pd_128:
+        if (constantly(1) >> 4) return false;
+        return masked(rounded(one(args[0]), constantly(1)), 2, 3);
+    // The processor's conversion to i32: what does not fit becomes 0x80000000.
+    case Intrinsic::x86_sse2_cvttps2dq: case Intrinsic::x86_avx_cvtt_ps2dq_256: case Intrinsic::x86_sse_cvttss2si: case Intrinsic::x86_sse_cvttss2si64: case Intrinsic::x86_sse2_cvttsd2si: case Intrinsic::x86_sse2_cvttsd2si64:
+    case Intrinsic::x86_avx_cvtt_pd2dq_256: case Intrinsic::x86_sse2_cvtps2dq: case Intrinsic::x86_avx_cvt_ps2dq_256: case Intrinsic::x86_avx_cvt_pd2_ps_256: {
+        if (id == Intrinsic::x86_avx_cvt_pd2_ps_256) { emit("fptrunc", one(&I).r, {one(args[0])}); return true; }
+        Atom x = one(args[0]);
+        if (!isvec(name(I.getType()))) x = temp("extract", element(x.type), {x, K("i64", 0)});
+        if (id == Intrinsic::x86_sse2_cvtps2dq || id == Intrinsic::x86_avx_cvt_ps2dq_256) x = temp("rint", x.type, {x});
+        emit("fptosi.x86", one(&I).r, {x}); return true;
+    }
+    case Intrinsic::x86_avx512_mask_cvttps2dq_512: case Intrinsic::x86_avx512_mask_cvttpd2dq_512: case Intrinsic::x86_avx512_mask_cvtps2dq_512: {
+        Atom x = one(args[0]);
+        const U how = constantly(3);
+        if (id == Intrinsic::x86_avx512_mask_cvtps2dq_512) x = rounded(x, how == 4 ? 0 : how & 3);
+        return masked(temp("fptosi.x86", name(I.getType()), {x}), 1, 2);
+    }
+    // The sign of every lane, as the bits of an integer.
+    case Intrinsic::x86_sse_movmsk_ps: case Intrinsic::x86_sse2_movmsk_pd: case Intrinsic::x86_avx_movmsk_ps_256: case Intrinsic::x86_avx_movmsk_pd_256: case Intrinsic::x86_sse2_pmovmskb_128: case Intrinsic::x86_avx2_pmovmskb: {
+        Atom x = one(args[0]);
+        const unsigned k = lanes(x.type);
+        const S i = "i" + str(width(x.type) * 8 / k), ints = wide(k, i);
+        if (element(x.type)[0] == 'f') x = temp("bitcast", ints, {x});
+        emit("mask", one(&I).r, {temp("icmp.slt", wide(k, "i1"), {x, K(ints, 0)})}); return true;
+    }
+    case Intrinsic::x86_avx_blendv_ps_256: case Intrinsic::x86_sse41_blendvps: case Intrinsic::x86_avx_blendv_pd_256: case Intrinsic::x86_sse41_blendvpd: case Intrinsic::x86_avx2_pblendvb: case Intrinsic::x86_sse41_pblendvb: {
+        Atom x = one(args[2]);
+        const unsigned k = lanes(x.type);
+        const S ints = wide(k, "i" + str(width(x.type) * 8 / k));
+        if (element(x.type)[0] == 'f') x = temp("bitcast", ints, {x});
+        emit("select", one(&I).r, {temp("icmp.slt", wide(k, "i1"), {x, K(ints, 0)}), one(args[1]), one(args[0])}); return true;
+    }
+    // Lanes picked by an index of each lane, counted modulo the lanes there are.
+    case Intrinsic::x86_avx512_permvar_sf_512: case Intrinsic::x86_avx512_permvar_si_512: case Intrinsic::x86_avx2_permps: case Intrinsic::x86_avx2_permd: case Intrinsic::x86_avx512_permvar_df_512: case Intrinsic::x86_avx512_permvar_di_512: case Intrinsic::x86_avx512_permvar_qi_512: case Intrinsic::x86_avx512_permvar_hi_512:
+        emit("permute", one(&I).r, {one(args[0]), one(args[1])}); return true;
+    case Intrinsic::x86_avx512_vpermi2var_ps_512: case Intrinsic::x86_avx512_vpermi2var_d_512: case Intrinsic::x86_avx512_vpermi2var_pd_512: case Intrinsic::x86_avx512_vpermi2var_q_512:
+        emit("permute2", one(&I).r, {one(args[0]), one(args[2]), one(args[1])}); return true;
+    default: break;
+    }
+    // The processor's gathers: address + index * scale, and a mask in the signs or in bits.
+    const StringRef called = I.getCalledFunction()->getName();
+    if (called.starts_with("llvm.x86.avx2.gather.") || called.starts_with("llvm.x86.avx512.mask.gather.")) {
+        const S t = name(I.getType()), v = name(args[2]->getType());
+        if (t.empty() || lanes(t) != lanes(v)) return false;
+        const S i = wide(lanes(t), "i64"), ps = wide(lanes(t), "p"), b1 = wide(lanes(t), "i1");
+        Atom at = one(args[2]);
+        if (element(v) != "i64") at = temp("sext", i, {at});
+        at = temp("ptradd", ps, {temp("splat", ps, {one(args[1])}), temp("mul", i, {at, K(i, constantly(4))})});
+        Atom on = one(args[3]);
+        if (element(on.type) != "i1") {
+            const S ints = wide(lanes(t), "i" + str(width(t) * 8 / lanes(t)));
+            if (element(on.type)[0] == 'f') on = on.kind == 1 ? Atom{1, -1, ints, on.bits} : temp("bitcast", ints, {on});
+            on = temp("icmp.slt", b1, {on, K(ints, 0)});
+        }
+        emit("gather", one(&I).r, {at, on, one(args[0])}, al(1));
+        return true;
+    }
+    return false;
+}
+
+void Procedure::instruction(Instruction& I) {
+    if (isa<PHINode>(I) || isa<AllocaInst>(I)) return;
+    if (auto* g = dyn_cast<GetElementPtrInst>(&I)) return gep(*g);
+    if (auto* l = dyn_cast<LoadInst>(&I)) {
+        if (l->isSimple()) return memory(I, false, l->getPointerOperand(), l, l->getAlign().value());
+        if (l->isAtomic() && !l->isVolatile() && !name(l->getType()).empty()) return emit("atomic.load", one(l).r, {one(l->getPointerOperand())}, order(l->getOrdering()));
+        return service(I);
+    }
+    if (auto* s = dyn_cast<StoreInst>(&I)) {
+        if (s->isSimple()) return memory(I, true, s->getPointerOperand(), s->getValueOperand(), s->getAlign().value());
+        if (s->isAtomic() && !s->isVolatile() && !name(s->getValueOperand()->getType()).empty()) return emit("atomic.store", -1, {one(s->getPointerOperand()), one(s->getValueOperand())}, order(s->getOrdering()));
+        return service(I);
+    }
+    if (auto* a = dyn_cast<AtomicRMWInst>(&I)) {
+        static const std::map<AtomicRMWInst::BinOp, const char*> ops = {{AtomicRMWInst::Xchg, "xchg"}, {AtomicRMWInst::Add, "add"}, {AtomicRMWInst::Sub, "sub"}, {AtomicRMWInst::And, "and"}, {AtomicRMWInst::Or, "or"}, {AtomicRMWInst::Xor, "xor"}};
+        auto op = ops.find(a->getOperation());
+        if (op == ops.end() || a->getType()->isFloatingPointTy()) return service(I);
+        return emit(S("atomic.") + op->second, one(a).r, {one(a->getPointerOperand()), one(a->getValOperand())}, order(a->getOrdering()));
+    }
+    if (auto* a = dyn_cast<AtomicCmpXchgInst>(&I)) {
+        if (a->isVolatile() || name(a->getCompareOperand()->getType()).empty()) return service(I);
+        auto out = get(a);
+        emit("atomic.cmpxchg", out[0].r, {one(a->getPointerOperand()), one(a->getCompareOperand()), one(a->getNewValOperand())}, order(a->getMergedOrdering()));
+        return emit("icmp.eq", out[1].r, {out[0], one(a->getCompareOperand())});
+    }
+    if (auto* f = dyn_cast<FenceInst>(&I)) return emit("fence", -1, {}, order(f->getOrdering()));
+    if (auto* call = dyn_cast<CallInst>(&I)) {
+        if (auto* ii = dyn_cast<IntrinsicInst>(call)) if (intrinsic(*ii)) return;
+        auto* callee = call->getCalledFunction();
+        if (callee && p.native.count(callee) && direct(call, callee)) {
+            Group args;
+            for (unsigned i = 0; i < call->arg_size(); ++i) {
+                if (call->isByValArgument(i)) { // what is handed over by value lies in memory: the caller makes the copy
+                    const U n = p.dl.getTypeAllocSize(call->getParamByValType(i));
+                    const Atom room = frame(n, std::max<U>(16, call->getParamAlign(i).valueOrOne().value()));
+                    emit("memcpy", -1, {room, one(call->getArgOperand(i)), K("i64", n)});
+                    args.push_back(room);
+                } else for (auto& a : get(call->getArgOperand(i))) args.push_back(a);
+            }
+            auto out = get(call);
+            S more = ",\"name\":\"" + p.native.find(callee)->second.name + "\"";
+            if (out.size() > 1) { more += ",\"dsts\":["; for (unsigned i = 0; i < out.size(); ++i) more += (i ? "," : "") + str(out[i].r); more += "]"; }
+            return emit("call", out.size() == 1 ? out[0].r : -1, args, more);
+        }
+        return service(I);
+    }
+    if (auto* l = dyn_cast<ExtractValueInst>(&I)) {
+        auto from = get(l->getAggregateOperand()); auto out = get(l);
+        const auto n = index(l->getAggregateOperand()->getType(), l->getIndices());
+        return copy(out, Group(from.begin() + n, from.begin() + n + out.size()));
+    }
+    if (auto* l = dyn_cast<InsertValueInst>(&I)) {
+        auto to = get(l->getAggregateOperand()), in = get(l->getInsertedValueOperand());
+        std::copy(in.begin(), in.end(), to.begin() + index(l->getAggregateOperand()->getType(), l->getIndices()));
+        return copy(get(l), to);
+    }
+    auto lane = [&](Value* v) { Atom i = one(v); return i.type == "i64" ? i : i.kind == 1 ? K("i64", i.bits[0]) : temp("zext", "i64", {i}); };
+    if (auto* l = dyn_cast<ExtractElementInst>(&I)) {
+        auto from = get(l->getVectorOperand());
+        if (from.size() == 1) return emit("extract", one(l).r, {from[0], lane(l->getIndexOperand())});
+        if (auto* k = dyn_cast<ConstantInt>(l->getIndexOperand()); k && known(l->getType())) return copy(get(l), {from.at(k->getZExtValue())});
+        return service(I);
+    }
+    if (auto* l = dyn_cast<InsertElementInst>(&I)) {
+        auto to = get(l->getOperand(0));
+        if (to.size() == 1) return emit("insert", one(l).r, {to[0], one(l->getOperand(1)), lane(l->getOperand(2))});
+        if (auto* k = dyn_cast<ConstantInt>(l->getOperand(2)); k && known(l->getType())) { to.at(k->getZExtValue()) = one(l->getOperand(1)); return copy(get(l), to); }
+        return service(I);
+    }
+    if (auto* l = dyn_cast<ShuffleVectorInst>(&I); l && known(l->getType())) {
+        auto a = get(l->getOperand(0)), b = get(l->getOperand(1)), out = get(l);
+        const auto mask = l->getShuffleMask();
+        const int from = arity(l->getOperand(0)->getType());
+        if (l->isZeroEltSplat() && a.size() == 1 && out.size() == 1) {
+            auto* in = dyn_cast<InsertElementInst>(l->getOperand(0));
+            const bool put0 = in && isa<ConstantInt>(in->getOperand(2)) && cast<ConstantInt>(in->getOperand(2))->isZero();
+            return emit("splat", out[0].r, {put0 ? one(in->getOperand(1)) : temp("extract", element(a[0].type), {a[0], K("i64", 0)})});
+        }
+        if (a.size() == 1 && out.size() == 1) {
+            S k; for (int i : mask) k += (k.empty() ? "" : ",") + std::to_string(i);
+            return emit("shuffle", out[0].r, {a[0], b[0]}, ",\"mask\":[" + k + "]");
+        }
+        const S e = name(l->getType()->getScalarType());
+        auto pick = [&](int i) -> Atom {
+            if (i < 0) return K(e, 0);
+            auto& g = i < from ? a : b;
+            i %= from;
+            return g.size() == 1 && from > 1 ? temp("extract", e, {g[0], K("i64", i)}) : g.at(i);
+        };
+        Group lanes;
+        for (int i : mask) lanes.push_back(pick(i));
+        if (out.size() == lanes.size()) return copy(out, lanes);
+        Atom v = K(out[0].type, 0);
+        for (unsigned i = 0; i < lanes.size(); ++i) if (mask[i] >= 0) v = temp("insert", out[0].type, {v, lanes[i], K("i64", i)});
+        return emit("copy", out[0].r, {v});
+    }
+    if (isa<FreezeInst>(I)) return copy(get(&I), get(I.getOperand(0)));
+    if (isa<SelectInst>(I)) {
+        auto c = get(I.getOperand(0)); auto out = get(&I);
+        if (c.size() == 1 || c.size() == out.size()) return each(I, "select", {I.getOperand(0), I.getOperand(1), I.getOperand(2)});
+        return service(I);
+    }
+    if (auto* cmp = dyn_cast<CmpInst>(&I); cmp && known(cmp->getOperand(0)->getType())) {
+        const auto pred = cmp->getPredicate();
+        if (pred == CmpInst::FCMP_FALSE || pred == CmpInst::FCMP_TRUE) { Group g; for (auto& a : get(&I)) g.push_back(K(a.type, pred == CmpInst::FCMP_TRUE)); return copy(get(&I), g); }
+        return each(I, S(I.getOpcodeName()) + "." + CmpInst::getPredicateName(pred).str(), {I.getOperand(0), I.getOperand(1)});
+    }
+    if (isa<BinaryOperator>(I) && known(I.getType())) return each(I, I.getOpcodeName(), {I.getOperand(0), I.getOperand(1)});
+    if (I.getOpcode() == Instruction::FNeg && known(I.getType())) return each(I, "fneg", {I.getOperand(0)});
+    if (auto* cast = dyn_cast<CastInst>(&I); cast && known(cast->getSrcTy()) && known(cast->getDestTy()) && get(I.getOperand(0)).size() == get(&I).size()) return each(I, I.getOpcodeName(), {I.getOperand(0)});
+    service(I);
+}
+
+S Procedure::edge(BasicBlock* from, BasicBlock* to) {
+    S out = "{\"to\":" + str(ids.at(to)) + ",\"copies\":[";
+    raw_string_ostream o(out);
+    bool sep = false;
+    for (auto& phi : to->phis()) {
+        auto& r = get(&phi); auto& v = get(phi.getIncomingValueForBlock(from));
+        for (unsigned i = 0; i < r.size(); ++i) {
+            if (v[i].kind == 0 && r[i].r == v[i].r) continue;
+            o << (sep ? "," : "") << '[' << r[i].r << ',';
+            put(o, v[i]);
+            o << ']', sep = true;
+        }
+    }
+    o << "]}";
+    return o.str();
+}
+
+void Procedure::block(BasicBlock& bb) {
+    const auto id = ids.at(&bb);
+    comma = false;
+    if (id) os << ",{\"id\":" << id << ",\"ops\":[";
+    for (auto& i : bb) if (!i.isTerminator()) instruction(i);
+    auto* t = bb.getTerminator();
+    if (auto* r = dyn_cast<ReturnInst>(t)) {
+        Group g;
+        if (auto* v = r->getReturnValue()) g = get(v);
+        os << "],\"term\":{\"op\":\"ret\",\"args\":";
+        put(os, g);
+    } else if (auto* b = dyn_cast<BranchInst>(t); b && b->isUnconditional()) os << "],\"term\":{\"op\":\"br\",\"edge\":" << edge(&bb, b->getSuccessor(0));
+    else if (b) {
+        const Atom c = one(b->getCondition());
+        os << "],\"term\":{\"op\":\"cbr\",\"cond\":";
+        put(os, c);
+        os << ",\"yes\":" << edge(&bb, b->getSuccessor(0)) << ",\"no\":" << edge(&bb, b->getSuccessor(1));
+    } else if (auto* s = dyn_cast<SwitchInst>(t)) {
+        const Atom c = one(s->getCondition());
+        os << "],\"term\":{\"op\":\"switch\",\"cond\":";
+        put(os, c);
+        os << ",\"cases\":[";
+        bool sep = false;
+        for (auto& k : s->cases()) { os << (sep ? ",[\"" : "[\"") << k.getCaseValue()->getZExtValue() << "\"," << edge(&bb, k.getCaseSuccessor()) << "]"; sep = true; }
+        os << "],\"default\":" << edge(&bb, s->getDefaultDest());
+    } else if (isa<UnreachableInst>(t)) os << "],\"term\":{\"op\":\"unreachable\"";
+    else fatal("an unknown end of a block", t);
+    os << "}}";
+}
+
+void Procedure::write(Compressed& out) {
+    for (auto& a : f.args()) slots[&a] = reserve(a.getType());
+    for (auto& bb : f) {
+        const unsigned id = ids.size();
+        ids[&bb] = id;
+        for (auto& i : bb) {
+            if (auto* a = dyn_cast<AllocaInst>(&i)) {
+                auto* len = dyn_cast<ConstantInt>(a->getArraySize());
+                if (!len) fatal("room on the stack of a size that is not known", a);
+                slots[a] = {frame(p.dl.getTypeAllocSize(a->getAllocatedType()) * len->getZExtValue(), a->getAlign().value())};
+            } else slots[&i] = reserve(i.getType());
+        }
+    }
+    for (auto& bb : f) block(bb);
+    if (scratch >= 0) frames += (frames.empty() ? "" : ",") + S("{\"op\":\"frame\",\"dst\":") + str(scratch) + ",\"args\":[],\"bytes\":" + str(room) + ",\"align\":64}";
+    first.flush(), os.flush();
+    S head = "{\"name\":\"" + n.name + "\",\"export\":" + (n.door == n.name ? "true" : "false");
+    if (f.hasFnAttribute(Attribute::NoInline)) head += ",\"noinline\":true";
+    if (f.hasFnAttribute(Attribute::Cold)) head += ",\"cold\":true";
+    head += ",\"original\":" + quote(f.getName()) + ",\"rets\":" + list(n.rets) + ",\"nargs\":" + str(n.args.size()) + ",\"types\":" + list(types) + ",\"blocks\":[{\"id\":0,\"ops\":[";
+    const bool empty = body.empty() || body[0] == ']';
+    head += frames;
+    if (!setup.empty()) head += (frames.empty() ? "" : ",") + setup;
+    if (!empty && (!frames.empty() || !setup.empty())) head += ",";
+    out.write(head), out.write(body), out.write("]}\n");
+}
+
+// The way in from C++ for a function whose own signature has vectors or several results.
+static S way(Program& p, Function* f, const Native& n) {
+    const Door d = p.door(n.door, p.shape(f->getReturnType()), n.args);
+    const unsigned skip = d.args.size() - n.args.size();
+    Types types = d.args;
+    S ops, args, dsts;
+    auto add = [&](const S& s) { ops += (ops.empty() ? "" : ",") + s; };
+    for (unsigned i = 0; i < n.args.size(); ++i) {
+        unsigned r = i + skip;
+        if (d.address[r]) { add("{\"op\":\"load\",\"dst\":" + str(types.size()) + ",\"args\":[[\"r\"," + str(r) + "]],\"align\":64}"); r = types.size(); types.push_back(n.args[i]); }
+        args += (i ? ",[\"r\"," : "[\"r\",") + str(r) + "]";
+    }
+    const unsigned at = types.size();
+    for (auto& t : n.rets) { dsts += (dsts.empty() ? "" : ",") + str(types.size()); types.push_back(t); }
+    add("{\"op\":\"call\",\"dst\":" + (n.rets.size() == 1 ? str(at) : S("-1")) + ",\"args\":[" + args + "],\"name\":\"" + n.name + "\"" + (n.rets.size() > 1 ? ",\"dsts\":[" + dsts + "]" : "") + "}");
+    S ret;
+    if (d.size) for (unsigned i = 0; i < n.rets.size(); ++i) {
+        add("{\"op\":\"ptradd\",\"dst\":" + str(types.size()) + ",\"args\":[[\"r\",0],[\"k\",\"i64\",\"" + str(d.result[i].offset) + "\"]]}");
+        add("{\"op\":\"store\",\"dst\":-1,\"args\":[[\"r\"," + str(types.size()) + "],[\"r\"," + str(at + i) + "]],\"align\":" + str(Program::aligned(d.result[i])) + "}");
+        types.push_back("p");
+    } else if (n.rets.size()) ret = "[\"r\"," + str(at) + "]";
+    return "{\"name\":\"" + n.door + "\",\"export\":true,\"original\":" + quote(f->getName()) + ",\"rets\":" + (d.ret == "v" ? "[]" : "[\"" + d.ret + "\"]") + ",\"nargs\":" + str(d.args.size()) + ",\"types\":" + list(types) +
+        ",\"blocks\":[{\"id\":0,\"ops\":[" + ops + "],\"term\":{\"op\":\"ret\",\"args\":[" + ret + "]}}]}\n";
+}
+
+// std::to_string for numbers with a point takes its room on the stack at run time and hands on a va_list. Only these two stay in
+// the bridge, the function itself does not.
+static Function* formatter(Function* f) {
+    if (!f->isVarArg() || !f->getName().starts_with("_ZN9__gnu_cxx12__to_xstringI")) return f;
+    auto& ctx = f->getContext(); auto& m = *f->getParent();
+    auto* ptr = PointerType::getUnqual(ctx);
+    AllocaInst* buffer = nullptr;
+    IntrinsicInst *start = nullptr, *finish = nullptr;
+    for (auto& i : instructions(*f)) {
+        if (auto* a = dyn_cast<AllocaInst>(&i); a && !isa<ConstantInt>(a->getArraySize())) buffer = a;
+        if (auto* ii = dyn_cast<IntrinsicInst>(&i)) { if (ii->getIntrinsicID() == Intrinsic::vastart) start = ii; if (ii->getIntrinsicID() == Intrinsic::vaend) finish = ii; }
+    }
+    auto* state = start ? dyn_cast<AllocaInst>(start->getArgOperand(0)) : nullptr;
+    if (!buffer || !finish || !state || f->arg_size() != 4 || buffer->getArraySize() != f->getArg(2)) fatal("std::to_string looks different now");
+    std::vector<Type*> types;
+    for (auto& a : f->args()) types.push_back(a.getType());
+    types.push_back(ptr), types.push_back(ptr);
+    auto* body = Function::Create(FunctionType::get(f->getReturnType(), types, false), Function::InternalLinkage, f->getName() + ".typed", m);
+    body->copyAttributesFrom(f);
+    body->setLinkage(Function::InternalLinkage), body->setComdat(nullptr);
+    body->splice(body->end(), f);
+    for (unsigned i = 0; i < 4; i++) f->getArg(i)->replaceAllUsesWith(body->getArg(i));
+    IRBuilder<> b(BasicBlock::Create(ctx, "", f));
+    auto* storage = b.CreateAlloca(state->getAllocatedType()); storage->setAlignment(state->getAlign());
+    auto* bytes = b.CreateAlloca(buffer->getAllocatedType(), f->getArg(2)); bytes->setAlignment(buffer->getAlign());
+    b.CreateCall(start->getCalledFunction(), {storage});
+    b.CreateCall(body, {f->getArg(0), f->getArg(1), f->getArg(2), f->getArg(3), bytes, storage});
+    b.CreateCall(finish->getCalledFunction(), {storage});
+    b.CreateRetVoid();
+    start->eraseFromParent(), finish->eraseFromParent();
+    buffer->replaceAllUsesWith(body->getArg(4)), buffer->eraseFromParent();
+    state->replaceAllUsesWith(body->getArg(5)), state->eraseFromParent();
+    return body;
+}
+
+void Program::run() {
+    if (!m.getModuleInlineAsm().empty()) {
+        std::ofstream(dir + "module.s") << m.getModuleInlineAsm() << "\n.section .note.GNU-stack,\"\",@progbits\n";
+        m.setModuleInlineAsm("");
+    }
+    std::vector<Function*> own;
+    for (auto& f : m) if (!f.isDeclaration()) own.push_back(&f);
+    for (auto& f : own) f = formatter(f);
+    U number_ = 0;
+    for (auto* f : own) {
+        active = f;
+        std::vector<InvokeInst*> inv;
+        for (auto& bb : *f) if (auto* i = dyn_cast<InvokeInst>(bb.getTerminator())) inv.push_back(i);
+        for (auto* i : inv) changeToCall(i); // no C++ exceptions: they end the program
+        removeUnreachableBlocks(*f);
+        lanewise(*f);
+        Native n;
+        n.name = number("pxf", number_++);
+        for (auto& a : f->args()) for (auto& q : shape(a.getType())) n.args.push_back(q.type);
+        for (auto& q : shape(f->getReturnType())) n.rets.push_back(q.type);
+        native.insert({f, n});
+    }
+    for (auto& [f, n] : native) {
+        n.outside = !f->hasLocalLinkage() && !f->hasLinkOnceLinkage();
+        for (auto* u : f->users()) { auto* call = dyn_cast<CallInst>(u); if (!call || !native.count(call->getFunction()) || !direct(call, f) || is_contained(call->args(), f)) n.outside = true; }
+        bool plain = n.rets.size() <= 1;
+        for (auto& t : n.args) plain &= !isvec(t);
+        for (auto& t : n.rets) plain &= !isvec(t);
+        if (n.outside) n.door = plain ? n.name : "pxe" + n.name.substr(3);
+    }
+    std::ofstream signatures(dir + "signatures.jsonl"), coverage(dir + "coverage.tsv"), parts(dir + "parts.tsv");
+    coverage << "name\tblocks\tregisters\toperations\toriginal\n";
+    parts << "start\tcount\toffset\tbytes\tdecoded\n";
+    {
+        Compressed out(dir + "functions.jsonl.zst");
+        U begin = 0, at = 0, raw = 0, pos = 0;
+        auto close = [&] { out.write("", true); const U end = out.out.tellp(); parts << begin << "\t" << at - begin << "\t" << pos << "\t" << end - pos << "\t" << raw << "\n"; pos = end, begin = at, raw = 0; };
+        for (auto& [f, n] : native) {
+            active = f;
+            Procedure one(*this, *f);
+            one.write(out);
+            raw += one.body.size() + 4096, ++at;
+            signatures << "{\"name\":\"" << n.name << "\",\"args\":" << list(n.args) << ",\"rets\":" << list(n.rets) << ",\"export\":" << (n.door == n.name ? "true" : "false") << ",\"ops\":" << one.count << "}\n";
+            coverage << n.name << "\t" << f->size() << "\t" << one.types.size() << "\t" << one.count << "\t" << f->getName().str() << "\n";
+            if (!n.door.empty() && n.door != n.name) {
+                out.write(way(*this, f, n)), ++at;
+                const Door d = door(n.door, shape(f->getReturnType()), n.args);
+                signatures << "{\"name\":\"" << n.door << "\",\"args\":" << list(d.args) << ",\"rets\":" << (d.ret == "v" ? "[]" : "[\"" + d.ret + "\"]") << ",\"export\":true,\"ops\":" << 2 * d.args.size() << "}\n";
+            }
+            if (raw > 4 << 20) close();
+        }
+        if (at > begin) close();
+    }
+    active = nullptr;
+    {
+        std::vector<const Door*> all;
+        for (auto& [k, d] : services) all.push_back(&d);
+        for (auto& [k, d] : constants) all.push_back(&d);
+        std::sort(all.begin(), all.end(), [](auto* a, auto* b) { return a->name < b->name; });
+        std::ofstream imports(dir + "imports.jsonl"), table(dir + "services.tsv");
+        table << "name\tcalls\tkind\tsource\n";
+        for (auto* d : all) {
+            imports << "{\"name\":\"" << d->name << "\",\"args\":" << list(d->args) << ",\"ret\":\"" << d->ret << "\"" << (d->symbol.empty() ? "" : ",\"symbol\":" + quote(d->symbol)) << "}\n";
+            table << d->name << "\t" << used[d->name] << "\t" << what[d->name] << "\n";
+        }
+    }
+    for (auto& [f, n] : native) { auto link = f->getLinkage(); auto vis = f->getVisibility(); auto* comdat = f->getComdat(); f->deleteBody(); f->setLinkage(link), f->setVisibility(vis), f->setComdat(comdat); }
+    for (auto& [f, n] : native) { f->setPersonalityFn(nullptr); if (n.outside) wrapper(f, n); else if (f->use_empty()) f->eraseFromParent(); else fatal("still used: " + f->getName()); }
+    {
+        // Where the data lies: one table, and for what belongs to this unit alone also its own name.
+        std::ofstream out(dir + "globals.jsonl");
+        std::vector<Constant*> row;
+        for (auto& [k, i] : globals) {
+            row.push_back(k);
+            S own;
+            auto* g = dyn_cast<GlobalVariable>(k);
+            if (g && g->hasLocalLinkage()) { own = number("pxd", i); g->setName(own); g->setLinkage(GlobalValue::ExternalLinkage); g->setVisibility(GlobalValue::HiddenVisibility); }
+            out << "{\"index\":" << i << ",\"symbol\":" << quote(own) << ",\"bytes\":" << (g && g->getValueType()->isSized() ? U(dl.getTypeAllocSize(g->getValueType())) : 0) << ",\"constant\":" << (g && g->isConstant() ? "true" : "false") << "}\n";
+        }
+        auto* type = ArrayType::get(PointerType::getUnqual(c), row.size());
+        auto* t = new GlobalVariable(m, type, true, GlobalValue::ExternalLinkage, ConstantArray::get(type, row), "pxt" + base);
+        t->setVisibility(GlobalValue::HiddenVisibility);
+        auto* f = Function::Create(FunctionType::get(PointerType::getUnqual(c), false), GlobalValue::ExternalLinkage, "pxa" + base, m);
+        IRBuilder<>(BasicBlock::Create(c, "", f)).CreateRet(t);
+    }
+    if (verifyModule(m, &errs())) fatal("the bridge is not valid");
+    std::error_code ec;
+    raw_fd_ostream os(dir + "bridge.bc", ec, sys::fs::OF_None);
+    WriteBitcodeToFile(m, os);
+}
+
+int main(int argc, char** argv) {
+    if (argc != 4) return errs() << "stream input.bc OUT BASE\n", 2;
+    LLVMContext ctx;
+    SMDiagnostic e;
+    auto m = parseIRFile(argv[1], e, ctx);
+    if (!m) return e.print(argv[0], errs()), 2;
+    if (auto ec = sys::fs::create_directories(argv[2])) fatal(ec.message());
+    if (m->getDataLayout().isBigEndian() || m->getDataLayout().getPointerSize() != 8) fatal("not a 64-bit machine");
+    Program(*m, argv[2], argv[3]).run();
+}
