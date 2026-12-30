@@ -15,7 +15,9 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
     // Stony ground that low plants leave open, a gravel bar or a scree, is packed with stones of every size: the rules draw that bed however near it is, and the large ones stand on it as bodies (stones.hpp).
     // Crowns hide nothing of it from below, what grows on it stands there as shapes of the game, and snow buries it.
     const F crowns=here(Layer::tree_cover),low=sat((here(Layer::cover)-crowns)*(1.f/hi(1.f-crowns,.05f)));
-    const F stony=smooth(3.f,5.f,here(Layer::grain))*smooth(.02f,.2f,here(Layer::loose))*smooth(.75f,.35f,low)*smooth(.7f,.2f,snowy),hand=hi(smooth(.03f,.10f,width),stony);auto& bare=out.bare;const F cell=here.cell();
+    // Where no river washes it off, soil deeper than the stones buries them.
+    const F grain=here(Layer::grain),earth=here(Layer::soil)*hi(0.f,1.f-2.f*here(Layer::roundness))*F(rules::detail::exp2((9.9658f-grain).v));
+    const F stony=smooth(3.f,5.f,grain)*smooth(1.6f,.4f,earth)*smooth(.02f,.2f,here(Layer::loose))*smooth(.75f,.35f,low)*smooth(.7f,.2f,snowy),hand=hi(smooth(.03f,.10f,width),stony);auto& bare=out.bare;const F cell=here.cell();
     const F near=here.has(Layer::red)?smooth(1.5f,.5f,width/cell)*hi(hand,out.dune):F(0.f),swing=here(Layer::warmth_swing),warmth=here(Layer::warmth);
     // Crowns stand above the snow, and needles hide what lies under them.
     const F woods=here(Layer::tree_cover)*(1.f-standing),white=snowy*(1.f-woods*mix(F(.3f),F(.8f),here(Layer::needle_share)));

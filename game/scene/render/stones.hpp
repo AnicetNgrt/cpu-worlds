@@ -5,7 +5,7 @@
 // Grains of loose ground spread over sizes like a bell on a scale of doublings (log-normal), round the middle `grain`, wide where the sorting is poor.
 // The coarse side is steeper than the fine one, which runs down to sand: a river that moves the middle stone leaves few much larger ones. How steep is chosen by eye, not measured.
 namespace peri::stones {
-struct Bed {float inside=0.f,cover=0.f,middle=0.f,fine=1.f,coarse=1.f,round=0.f,snow=0.f;int rock=0;Vec slope{};};      // cover: share of the ground that is loose; middle: log2 mm; fine, coarse: doublings to that side
+struct Bed {float inside=0.f,cover=0.f,middle=0.f,fine=1.f,coarse=1.f,round=0.f,snow=0.f,earth=0.f;int rock=0;Vec slope{};};      // earth: depth of the soil that lies over them, metres; cover: share of the ground that is loose; middle: log2 mm; fine, coarse: doublings to that side
 inline float stored(const landsheet::Square& q,const landsheet::Row& r,int i,int j){
     const char* at=q.data(r,0);const size_t k=size_t(j)*r.n+size_t(i);
     const float v=r.type==landsheet::U8?float(reinterpret_cast<const uint8_t*>(at)[k]):r.type==landsheet::I8?float(reinterpret_cast<const int8_t*>(at)[k]):
@@ -30,6 +30,7 @@ inline Bed bed(double x,double y,double z){
     const float loose=value(x,y,z,landsheet::loose);if(loose<=.005f)return b;
     b.middle=value(x,y,z,landsheet::grain);{const float mixed=1.f-value(x,y,z,landsheet::sorting);b.fine=.35f+3.2f*mixed;b.coarse=.35f+1.2f*mixed;}b.round=value(x,y,z,landsheet::roundness);
     b.snow=value(x,y,z,landsheet::snow);b.rock=int(value(x,y,z,landsheet::rock,true));
+    b.earth=value(x,y,z,landsheet::soil)*std::max(0.f,1.f-2.f*b.round);      // a river washes the soil off its stones
     const double r=std::sqrt(x*x+y*y+z*z),n[3]={x/r,y/r,z/r},step=2.;double g[3];
     for(int k=0;k<3;k++){double p[3]={x,y,z},there=0;p[k]+=step;const double h=landsheet::height(p[0],p[1],p[2],there);g[k]=there>0?(h-own)/step:0.;}
     const double up=g[0]*n[0]+g[1]*n[1]+g[2]*n[2];b.slope={float(g[0]-up*n[0]),float(g[1]-up*n[1]),float(g[2]-up*n[2])};

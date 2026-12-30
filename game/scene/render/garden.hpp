@@ -5008,7 +5008,7 @@ struct Garden {
     static bool rest(TalusSite& site,const stones::Bed& land,int layer,double cell,const double* dir,float age,float onset){
         const double R=planets[0][0]*1.e6;const auto lot=stones::lot(land,.9f*(layer?float(stoneCell(layer-1)):.09f),.9f*float(cell),age);
         const float chance=std::min(.92f,lot.count*float(cell*cell));
-        if(onset>chance||lot.width<1.2f*land.snow)return false;
+        if(onset>chance*std::exp(-2.f*land.earth/std::max(.01f,lot.width))||lot.width<1.2f*land.snow)return false;
         Frame sample;sample.atSite(0,dir[0],dir[1],dir[2]);
         const double elevation=sample.scalarHeight*1.e6;const float size=.5f*lot.width;
         if(::peri::landsheet::openSand(sample.landSheet)>.5f)return false;      // the waves keep their beach clean
@@ -5018,6 +5018,12 @@ struct Garden {
         site.elevation=elevation;site.size=size;site.depth=clastDepth(sample)+.6f*land.snow;site.shore=site.riverWet=site.drop=0.f;site.thermal=.5f;site.current={};
         site.detritus=detritusAt(sample,biomassAt(sample),0.f);site.up=sample.up;site.ground=unit(step(sample.up,land.slope,-1.f));
         return true;
+    }
+    // How a stone lies: flat on the ground, a little askew. Where the land is known, a river has laid it like a roof tile, against the one before it, its flat side turned upstream.
+    static Vec laid(const TalusSite& site,Vec side,float askew){
+        if(!site.known)return unit(step(site.ground,side,askew*.787f));
+        const Vec down=step(site.ground,site.up,-dot3(site.ground,site.up));const float steep=std::sqrt(dot3(down,down));
+        return unit(step(step(site.ground,side,askew*(.787f-.45f*site.round)),down,-.45f*site.round/std::max(.01f,steep)));
     }
     // Whether a stone lies at this seed and which: a function of the place alone, asked by talus() and by every root near it.
     static bool settle(TalusSite& site,int body,int layer,double cell,const double* dir,float age,float onset,bool blocks){
@@ -5165,7 +5171,7 @@ struct Garden {
                     if(n>0){from=step(away,side,-r*(.77f+1.21f*dice()));r*=.137f+.374f*dice();}
                     float tone=.55f*pigment+.45f*dice();if(k.site.coral)tone+=2.f;
                     dice();                                       // its height
-                    const Vec tilt=unit(step(k.site.ground,side,(dice()-.5f)*.787f));dice();
+                    const Vec tilt=laid(k.site,side,dice()-.5f);dice();
                     if(k.site.lava)tone+=3.f;
                     if(r<.03f)continue;
                     const float turn=tone*3.13f-.899f,f=1.f/(1.f+turn*turn);
@@ -5240,7 +5246,7 @@ struct Garden {
                         Vec root=base;
                         float r=size;
                         if(k>0){
-                            if(site.known){root=step(base,side,float(cell)*(.30f+.35f*dice()));r*=.45f+.60f*dice();}      // as many as the law asks for beyond one at a seed
+                            if(site.known){const float gap=dice();r*=.45f+.60f*dice();root=step(base,side,(size+r)*(.72f+.30f*gap));}      // as many as the law asks for beyond one at a seed: they lean on it
                             else{root=step(base,side,r*(.77f+1.21f*dice()));r*=.137f+.374f*dice();}
                             const double px=c.nearEye[0]+root.x*1.e-6,py=c.nearEye[1]+root.y*1.e-6,pz=c.nearEye[2]+root.z*1.e-6;
                             auto look=[&]{
@@ -5264,7 +5270,7 @@ struct Garden {
                         float tone=.55f*pigment+.45f*dice();
                         if(site.coral)tone+=2.f;
                         float h=r*(.37f+.49f*dice());
-                        Vec tilt=unit(step(ground,side,(dice()-.5f)*.787f));
+                        Vec tilt=laid(site,side,dice()-.5f);
                         float direct=dot3(ground,sun);
                         float support=h*(.041f+.29f*dice()-.33f*wet)-(body==0?.34f*h*(1.f-std::min(1.f,wet)):0.f);      // widest at the ground, not above it: a block that lies there for long has sunk in
                         // A displaced fragment can cross a lip even when its
@@ -6362,7 +6368,14 @@ struct Garden {
                     Shingle fabric(b.rind,b.radius,b.kind==16);
                     mat=fabric.albedo(granite,texture,tip,sky,lumps,chips,feldspar,rind,
                                       ridge,crack,crystals,saturation);
-                    if(b.seed>=4.f*(1+stones::OWN)){const Vec skin=stones::colour(int(b.seed*.25f)-1-stones::OWN);mat=V(std::sqrt(skin.x),std::sqrt(skin.y),std::sqrt(skin.z))*((.82f+.30f*seed_+.18f*texture+.05f*feldspar)*(1.f-.13f*rind));}      // mineral grains and stains of the weather
+                    if(b.seed>=4.f*(1+stones::OWN)){const Vec skin=stones::colour(int(b.seed*.25f)-1-stones::OWN);
+                        // Grain of the rock and, in one of three, veins of quartz: flat sheets that cut right through it. What is thinner than a pixel goes into the mean.
+                        const float lot=seed_*17.31f-std::floor(seed_*17.31f),wide=.022f*b.radius*(.4f+2.f*lot);
+                        mat=V(std::sqrt(skin.x),std::sqrt(skin.y),std::sqrt(skin.z))*((.86f+.26f*seed_+.05f*lumps+.09f*chips+.13f*feldspar)*(1.f-.10f*rind));
+                        if(lot<.33f){
+                            const F off=dot(grain,V(.62f-1.9f*lot,.71f,.35f))-b.radius*(.55f*lot-.09f)+lumps*(.05f*b.radius),line=cone+wide;
+                            const F vein=sat((line-absF(off))*(1.f/hi(cone,.35f*wide)))*(wide*(1.f/line));mat=mix(mat,V(.80f,.79f,.75f),vein*.75f);
+                        }}
                     else if(b.seed>=4.f){V own=::peri::geo::canyonstrata::colour(int(b.seed*.25f)-1);F light_=mat.x*.3f+mat.y*.6f+mat.z*.1f;mat=mix(mat,own*(.55f+1.05f*light_),.88f);}
                 }
                 if(body==0&&b.seed>=2.f&&!(volcano::enabled()&&b.seed>=3.f))mat=mix(V(.86f,.83f,.77f),V(.87f,.66f,.60f),b.seed-2.f)*(.86f+.14f*texture)*(1.f-.22f*saturation);
@@ -6371,7 +6384,7 @@ struct Garden {
                 V wet=V(.761f,.827f,.934f)*((b.kind==16?.42f:.143f)*glint+.16f*pow4(1.f-eye));
                 paint=(mat*(.32f+.827f*lighting)+haze+wet)*(daylight*shade);
                 if(body==0&&terrain){
-                    const metropolis::LampWanted lampsFor_(valid,4);paint=summit::facets(*terrain,d,normal,n,mat,sel(valid,low,0.f),saturation,shade);
+                    const metropolis::LampWanted lampsFor_(valid,4);paint=summit::facets(*terrain,d,normal,n,mat,sel(valid,low,0.f),saturation,shade,b.seed>=4.f*(1+stones::OWN));
                 }else if(body==0){
                     const metropolis::LampWanted lampsFor_(valid,4);paint=foliage::display(foliage::flux.shade<0>(mat,n,-d,d*low,shade,.37f));
                 }

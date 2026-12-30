@@ -161,7 +161,8 @@ struct FacetPair {
         return sel(soft,2.f*c*disc(u)*share,area);
     }
 };
-inline V facets(const Frame& f,V d,V base,V relief,V mat,F depth,F wet,F height){
+// deep: under crowns it gets the same light as the ground and the leaves there, with what comes through the crowns and back from the ground.
+inline V facets(const Frame& f,V d,V base,V relief,V mat,F depth,F wet,F height,bool deep=false){
     auto p=Ray(f,d,0.f).at(depth);
     V up=norm(V(f.up)+p.dp*(1.f/f.r));
     auto& field=foliage::flux;
@@ -198,7 +199,7 @@ inline V facets(const Frame& f,V d,V base,V relief,V mat,F depth,F wet,F height)
             // Preserve the slope pair's projected area. Only replace
             // the blocked upper hemisphere by the foliage seen there.
             F cover=local->closure(point);
-            V leaf(local->leaf);
+            V leaf(local->leaf);if(deep)leaf=incident.understorey(leaf,cover);
             F top=sat(.5f+.5f*dot(n,incident.normal));
             V low=incident.down*(facet.c*(1.f-top));
             diffuse=diffuse+(leaf*(facet.c*top)-foliage::positive(diffuse-low))*cover;
