@@ -248,10 +248,10 @@ class Releases:
         self.begin('image', self.image, private, sha)
 
     def image(self, private, sha):
-        """New VMs come with the maps and the C++ programs of the newest version and of the round."""
+        """New VMs come with the maps and the C++ programs of the newest version and of the round. Not with maps above 1 GB: other VMs give those faster than the disk of a new VM comes."""
         vm, queue = private['BENCH_IMAGE_VM'], private['BENCH_VM']
         keep = {sha, line(private, 'state')['round']['program']}
-        names = boat('ssh', queue, "cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t.get('ahead', t['round']), t['round']) for r in json.load(open('programs/' + d['data']))))\" | LC_ALL=C sort -u | tee image.txt")
+        names = boat('ssh', queue, "cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t.get('ahead', t['round']), t['round']) for r in json.load(open('programs/' + d['data'])) if r[1] < 1 << 30))\" | LC_ALL=C sort -u | tee image.txt")
         boat('ssh', queue, f"cd bench && rsync -a --files-from=image.txt -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o BatchMode=yes' ./ 'user@[{address(vm)}]:bench-data/' && rsync -a -e 'ssh -i ~/.ssh/bench -o BatchMode=yes' {' '.join(f'programs/{p}' for p in keep)} 'user@[{address(vm)}]:kept/'")
         boat('ssh', vm, "cat > image.txt; cd bench-data && find data -type f | LC_ALL=C sort | LC_ALL=C comm -23 - ../image.txt | xargs -d '\\n' -r rm", input=names)  # what neither version reads
         boat('ssh', vm, 'cd kept && for p in ' + ' '.join(sorted(keep)) + '; do [ -d programs-$p ] || { mkdir -p new && tar xf $p -C new && mv new programs-$p; }; rm $p; done; '

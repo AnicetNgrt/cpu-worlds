@@ -44,7 +44,7 @@ def ask(path, body=None, sense=lambda data: data):
 def say(path, video=b'', **what):
     def sense(data):  # something between here and the queue may answer in its place
         said = json.loads(data)
-        return said if isinstance(said, dict) and (path == '/result' or said.keys() & {'go', 'wait', 'runs', 'renew'}) else None
+        return said if isinstance(said, dict) and (path in ('/result', '/pass') or said.keys() & {'go', 'wait', 'runs', 'renew'}) else None
     return ask(path, json.dumps({'vm': VM, **what}).encode() + b'\n' + video, sense) or {'go': False}
 
 
@@ -64,18 +64,21 @@ def keep(kind, sha, unpack=False):
     with one_at_a_time:
         if os.path.exists(path):
             return path
+        if unpack:
+            def use(file):
+                if same(file, sha):
+                    os.makedirs(path + '.out', exist_ok=True)
+                    return not subprocess.run(['tar', 'xf', file, '-C', path + '.out']).returncode
+            if not passed(sha, use):
+                return None
+            os.rename(path + '.out', path)
+            return path
         data = ask(f'/{kind}/{sha}', sense=whole(sha))
         if data is None:
             return None
-        open(path + '.new', 'wb').write(data)
-        if unpack:
-            os.makedirs(path + '.out', exist_ok=True)
-            subprocess.run(['tar', 'xf', path + '.new', '-C', path + '.out'], check=True)
-            os.remove(path + '.new')
-            os.rename(path + '.out', path)
-        else:
-            os.chmod(path + '.new', 0o755)
-            os.rename(path + '.new', path)
+        with open(path + '.new', 'wb') as f:
+            f.write(data)
+        os.rename(path + '.new', path)
     return path
 
 
@@ -98,19 +101,55 @@ def files(list):
         return [(f'{DATA}/data/{path}', size, sha, older) for path, size, sha, older in json.load(f)]
 
 
-def patched(sha, path, old):
-    """This map made from an older one that this VM has. A new map mostly differs in a few places from the one before it."""
-    path, patch = f'{DATA}/data/{path}', f'{KEEP}/patch-{sha}'
-    if not os.path.exists(path) or (path, old) not in sure and not same(path, old):
-        return None
-    data = ask(f'/patches/{sha}-{old}', sense=lambda data: data)
-    if data is None:
-        return None
-    with open(patch, 'wb') as f:
-        f.write(data)
-    data = subprocess.run(['zstd', '-dc', '--long=30', f'--patch-from={path}', patch], capture_output=True).stdout
-    os.remove(patch)
-    return data if hashlib.sha256(data).hexdigest() == sha else None
+def learn():
+    """The key with which VMs pass patches on to each other. It opens nothing but this folder of patches."""
+    pair = ask('/key', sense=json.loads)
+    os.makedirs(f'{KEEP}/patches', exist_ok=True)
+    with open(f'{KEEP}/pass', 'w', opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+        f.write(pair['key'])
+    with open(os.path.expanduser('~/.ssh/authorized_keys'), 'a+') as f:
+        f.seek(0)
+        if pair['public'] not in f.read():
+            f.write(f'\nrestrict,command="cd {KEEP}/patches && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; exec cat \\"$SSH_ORIGINAL_COMMAND\\"" ' + pair['public'] + '\n')
+
+
+def passed(name, use):
+    """Brings a patch or a program, by its name in the queue's folder, and gives it on to other VMs. The queue says which VM has it. use(file) checks it
+    and makes of it what this VM needs. Whether it was right."""
+    file, bad, until = f'{KEEP}/patches/{name}', None, time.time() + PATIENCE
+    while time.time() < until and not gone:
+        said = say('/pass', name=name, address=address, bad=bad)
+        if 'from' not in said:
+            time.sleep(said.get('wait', 1))
+            continue
+        with open(file + '.new', 'wb') as f:
+            took = subprocess.run(['timeout', '280', 'ssh', '-i', f'{KEEP}/pass', '-c', 'aes128-ctr', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=no',
+                                   '-o', 'UserKnownHostsFile=/dev/null', '-o', 'IdentitiesOnly=yes', f"user@{said['from']}", name], stdout=f, stderr=subprocess.DEVNULL)  # its sha256 says whether it was the right one
+        if not took.returncode and use(file + '.new'):
+            os.rename(file + '.new', file)
+            say('/pass', name=name, address=address, got=True)
+            return True
+        bad = said['from']
+    return False
+
+
+def patched(sha, path, old_path, old):
+    """Makes the new map from an older one that this VM has, or from nothing, with a patch. True if it is right. A map can be bigger
+    than the memory that the players leave, so nothing here holds a whole one."""
+    old_path = old_path and f'{DATA}/data/{old_path}'
+    if old_path and not (os.path.exists(old_path) and same(old_path, old)):
+        return False
+
+    def use(patch):
+        h = hashlib.sha256()
+        with subprocess.Popen(['zstd', '-dcq', '--long=30', *([f'--patch-from={old_path}'] if old_path else []), patch], stdout=subprocess.PIPE) as made, open(path + '.new', 'wb') as f:
+            while part := made.stdout.read(1 << 22):
+                h.update(part)
+                f.write(part)
+        if h.hexdigest() == sha:
+            os.rename(path + '.new', path)
+            return True
+    return passed(f'{sha}-{old}', use)
 
 
 def maps(list):
@@ -121,13 +160,13 @@ def maps(list):
             return False
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with few:
-            data = patched(sha, *older) if older else None
-            data = data or ask(f'/data/{sha}', sense=whole(sha))
-        if data is None:
-            raise RuntimeError(f'{path} is not the map that the game uses')
-        with open(path + '.new', 'wb') as f:
-            f.write(data)
-        os.rename(path + '.new', path)
+            if not (older and patched(sha, path, *older)):
+                data = ask(f'/data/{sha}', sense=whole(sha))
+                if data is None:
+                    raise RuntimeError(f'{path} is not the map that the game uses')
+                with open(path + '.new', 'wb') as f:
+                    f.write(data)
+                os.rename(path + '.new', path)
         sure.add((path, sha))
         return True
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
@@ -293,7 +332,7 @@ def do(job):
     def still():  # tells the queue that this VM lives, until the job is over, and stops the players when the job's code is out of date
         no = 0
         while not over.wait(5):
-            no = 0 if prepare(say('/still', runs=left)).get('go') else no + 1
+            no = 0 if prepare(say('/still', runs=left, code=CODE)).get('go') else no + 1
             if no == 2 and left and not over.is_set():  # one no may only mean that the result was faster than the question
                 for player in list(Player.all.values()):
                     player.it.kill()
@@ -354,14 +393,16 @@ def cores():
     return round(1 - (after[1] - stolen) / max(1, after[0] - busy), 3)
 
 
-def host():
-    """Where this VM lives: VMs on one machine have the same address but for its end."""
+def lives():
+    """This VM's address. VMs on one machine have the same one but for its end."""
     said = subprocess.run(['ip', '-6', '-o', 'addr', 'show', 'scope', 'global'], capture_output=True, text=True).stdout.split()
-    return said[3].split('/')[0].rsplit(':', 1)[0] if len(said) > 3 else ''
+    return said[3].split('/')[0] if len(said) > 3 else ''
 
 
 os.makedirs(KEEP, exist_ok=True)
 os.makedirs(f'{DATA}/cache/heads', exist_ok=True)
+address = lives()
+learn()
 if sys.argv[1:2] == ['fetch']:
     maps(sys.argv[2])
     keeps = {path for path, *_ in files(sys.argv[2])}
@@ -381,7 +422,7 @@ subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets
 cpu = dict(map(str.strip, l.split(':', 1)) for l in open('/proc/cpuinfo') if ':' in l)
 cpu = f"{cpu.get('model name')} family {cpu.get('cpu family')} model {cpu.get('model')} stepping {cpu.get('stepping')} x{os.cpu_count()}"
 Player.take_over()
-born = {'host': host(), 'cores': 1 if Player.all else cores()}
+born = {'host': address.rsplit(':', 1)[0], 'cores': 1 if Player.all else cores()}
 worked = float(os.environ.get('CPUW_WORKED') or time.time())  # when this VM last had work
 while True:
     job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, **born)

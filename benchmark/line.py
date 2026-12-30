@@ -50,13 +50,14 @@ RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
 LONG = 240  # seconds after which a flight of a check is also given to another VM
-CHECKERS = 100  # VMs that fly a check. Its 250 flights take 19,000 seconds, and getting towns ready takes up to 200: with 100 VMs that is 5 minutes, with 25 it would be 15
+CHECKERS = 50  # VMs that fly a check. Its 250 flights take about 20,000 seconds, and getting towns ready takes up to 200: that is 8 to 10 minutes, with 25 it would be 15
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
 YOUNG = 9000  # A VM ends after 3 hours. One that is older than this is no longer kept for checks
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
+GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
 CAMERA = 736  # bytes of one picture in a flight's file
 
 
@@ -111,21 +112,23 @@ def list_of(maps):
 
 
 def older(name, size, sha, maps):
-    """A new map's forerunner in the round that runs, [path, sha256], with the patch that makes one from the other. None if a patch does not pay."""
+    """How a VM gets a new map: [path, sha256] of its forerunner in the round that runs, with the patch that makes one from the other. ['', '0'] if
+    the patch is just the new map packed, which big ones always are. None if neither pays: the VM fetches it as it is."""
     before = json.load(open(f"{HOME}/programs/{tools()['round']['data']}"))
     gone = {row[0]: row for row in before if row[0] not in {m[0] for m in maps}}
     if size < 1 << 20 or sha in {row[2] for row in before}:
         return None
-    alike = [row for row in gone.values() if row[0].rsplit('.', 1)[-1] == name.rsplit('.', 1)[-1]]
-    if not alike:
-        return None
-    old = min(alike, key=lambda row: abs(row[1] - size))
     os.makedirs(f'{HOME}/patches', exist_ok=True)
-    path = f'{HOME}/patches/{sha}-{old[2]}'
-    if not os.path.exists(path):
-        subprocess.run(['nice', 'zstd', '-q', '-f', '-T6', '-3', '--long=30', f'--patch-from={HOME}/data/{old[0]}', f'{HOME}/data/{name}', '-o', path + '.new'], check=True)
-        os.rename(path + '.new', path)
-    return [old[0], old[2]] if os.path.getsize(path) < 0.7 * size else None
+
+    def pack(old, sha_, most, *how):
+        path = f'{HOME}/patches/{sha}-{sha_}'
+        if not os.path.exists(path):
+            subprocess.run(['nice', 'zstd', '-q', '-f', '-T0', '-3', *how, f'{HOME}/data/{name}', '-o', path + '.new'], check=True)
+            os.rename(path + '.new', path)
+        return [old, sha_] if os.path.getsize(path) < most * size else None
+    alike = [row for row in gone.values() if row[0].rsplit('.', 1)[-1] == name.rsplit('.', 1)[-1] and max(row[1], size) < 1 << 30]
+    old = min(alike, key=lambda row: abs(row[1] - size), default=None)
+    return old and pack(old[0], old[2], 0.7, '--long=30', f'--patch-from={HOME}/data/{old[0]}') or pack('', '0', 2 if size > 64 << 20 else 0.9)
 
 
 def source_of(top, folders):
@@ -420,10 +423,20 @@ def page():
     return {'alarm': alarm, 'behind': behind, 'languages': list(LANGUAGES), 'flights': out, 'totals': totals, 'shared': len(shared), 'done': done or 0, 'runs': all_, 'rate': rate, 'running': running, 'vms': vms, 'repeated': more['repeated'], 'left_s': more['left_s'], 'round': more['round'], 'unsteady': twice, 'drawing': drawing, 'known': known, 'timed': PICTURES}
 
 
+def pass_key():
+    """VMs pass programs and patches on to each other over ssh. The key opens nothing but these files, and only who may talk to the queue gets it."""
+    path = f'{HOME}/pass'
+    if not os.path.exists(path):
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'cpuw-pass', '-f', path], check=True)
+    with open(path) as f, open(path + '.pub') as g:
+        return {'key': f.read(), 'public': g.read().strip()}
+
+
 class Queue(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     lock = threading.Lock()
     db = None
+    passing, have, here = threading.Lock(), {}, ''  # have: {patch or program: {address of who has it: {VM that takes it from there now: since when}}}
     last = since = 0  # when a VM was last heard, and since when there was no pause of all of them: that is a fault of the queue or its link, and no VM is lost by it
 
     def log_message(self, *a):
@@ -475,6 +488,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 return shutil.copyfileobj(f, self.wfile, 1 << 20)
         if path == '/page/data.json':
             return self.answer(page())
+        if path == '/key':
+            return self.answer(pass_key())
         folder, _, name = path.strip('/').partition('/')
         file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'page', name or 'index.html')
         if folder == 'page' and os.path.dirname(name) == '' and not name.startswith('.') and os.path.isfile(file):
@@ -489,6 +504,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
         head, _, video = body.partition(b'\n')
         say = json.loads(head)
         now = time.time()
+        if self.path == '/pass':
+            return self.answer(self.giver(say, now))
         with Queue.lock:
             db = Queue.db = Queue.db or sqlite3.connect(f'{HOME}/queue.db', timeout=30, isolation_level=None, check_same_thread=False)
             db.row_factory = sqlite3.Row
@@ -500,6 +517,25 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 db.execute('rollback')
                 raise
         self.answer(reply)
+
+    def giver(self, say, now):
+        """Who gives this patch or program to the VM that asks: the queue's VM or another one that has it, each to two at once. So those that have it double with every copy."""
+        with Queue.passing:
+            have = Queue.have.setdefault(say['name'], {Queue.here: {}})
+            for taking in have.values():
+                for vm in [vm for vm, since in taking.items() if vm == say['vm'] or since < now - 300]:
+                    del taking[vm]
+            if say.get('got'):
+                have[say['address']] = {}
+                return {}
+            if say.get('bad') and say['bad'] != Queue.here:
+                have.pop(say['bad'], None)
+            free = [a for a, taking in have.items() if len(taking) < 2]
+            if not free:
+                return {'wait': 1}
+            one = min(free, key=lambda a: (len(have[a]), a == Queue.here))
+            have[one][say['vm']] = now
+            return {'from': one}
 
     def hear(self, db, say, video, size, now):
         vm = say['vm']
@@ -515,7 +551,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
         checker = self.checker(db, vm, now)
-        said = self.ahead(db, vm, checker, now)
+        said = self.ahead(db, vm, checker, now) if say.get('code') == tools()['worker'] else {}  # an older worker.py may not know how to fetch it
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
             going = [run['language'] == 'check' or self.mine(db, run, vm) for run in say['runs']]
             for run in (r for r in going if r and r is not True):
@@ -828,6 +864,10 @@ if __name__ == '__main__':
         db = database()
         db.execute('update vm set heard=? where name in (select vm from handed where ended is null)', (time.time(),))  # nobody could be heard while this was off
         db.close()
+        Queue.here = subprocess.run("ip -6 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}'", shell=True, capture_output=True, text=True).stdout.strip()
+        with open(os.path.expanduser('~/.ssh/authorized_keys'), 'r+') as f:
+            if (public := pass_key()['public']) not in f.read():
+                f.write(GIVE.format(HOME) + public + '\n')
         http.server.ThreadingHTTPServer.request_queue_size = 1024
         http.server.ThreadingHTTPServer.daemon_threads = True
         threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Queue).serve_forever, daemon=True).start()
