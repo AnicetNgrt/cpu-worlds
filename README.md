@@ -10,7 +10,7 @@ The live game is improved in place, part by part. There is one game, and every c
 
 | Folder | What | Owner |
 | --- | --- | --- |
-| [`engine/`](engine/README.md) | Draws the picture: detail, geometry, light, splitting work between VMs | Engine |
+| [`game/`](game/README.md) | The live game: page, gateway, worker, places, and the renderer in `game/scene` that draws the picture | All three, each its part |
 | [`planets/`](planets/README.md) | Simulates the planets and everything natural on them | Planets |
 | [`platform/`](platform/README.md) | Live game around the engine: controls, video stream, web page, deployment, gallery | Platform |
 | [`benchmark/`](benchmark/README.md), [`ports/`](ports/README.md) | The same game core in C++, Odin, FTLC, Rattle and Blood, timed on the same flights | Platform |

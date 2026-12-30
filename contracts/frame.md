@@ -22,7 +22,7 @@ Rules both sides follow:
 - A side that finds another magic, version or size writes one line with the word `layout` to its error output at once. The deployment looks for it every second and refuses the release with that line.
 - Platform makes the player's folder and `camera`. The engine makes `frame` beside it. When the player leaves, platform deletes the folder and the engine lets go.
 - One camera, at most one picture. No new camera, no new picture. This is how platform asks for fewer pictures when a player's network is slow.
-- Every player gets pictures, however many players there are. With more players than VMs, VMs are shared and all get fewer pictures. Nobody waits more than 1 second for the first picture, and a player who joins causes no gap over 250 ms for the others. (Proposed by platform. Measured 30 December with 2 workers and 5 players: two had 29 and 13 pictures per second, three never got one, because `share_out` in `cluster/serve.cpp` gives each VM to one player. Someone joining cost another player 436 ms once.)
+- Every player gets pictures, however many players there are. With more players than VMs, VMs are shared and all get fewer pictures. Nobody waits more than 1 second for the first picture, and a player who joins causes no gap over 250 ms for the others. (Proposed by platform. Measured 30 December with 2 workers and 5 players: two had 29 and 13 pictures per second, three never got one, because each VM was given to one player. Someone joining cost another player 436 ms once.)
 
 ## Cost of the worst picture, in CPU-seconds
 
@@ -50,4 +50,4 @@ So uncompressed pictures fit at 24 per second and not at 60. Before 60, compress
 
 ## Check
 
-`cd engine && make check` on a VM. The test flights are in [`engine/test/flights.hpp`](../engine/test/flights.hpp).
+`game/build.py`, then `game/draw/draw.py` draws any view with the real renderer and prints its cost.
