@@ -185,7 +185,8 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
     // and their projected material inherit one community response.
     if(rebuild||cover::active.heath())c.herb=heath::colony(g,latitude).apply(c.herb);
     if(any(known>0.f))c.herb=mix(c.herb,V(.500f,.455f,.365f),known*(1.f-today.green)*(g.grass+g.sedges+.6f*g.tundra)/hi(.001f,meadow));      // straw stands where grass sleeps
-    c.snow=mix(V(.682f,.773f,.839f),V(.938f,.962f,.996f),sat(.30f+.627f*deposit));
+    // Snow is white. Only old coarse snow swallows a little red (Warren 1982).
+    c.snow=mix(V(.752f,.761f,.775f),V(.956f,.959f,.963f),sat(.30f+.627f*deposit));
     if(!defer||!cover::active.roots){
         F h=7790.f+c.elevation;
         auto forest=stand(c,n,h,rebuild||cover::active.regional(),rebuild||cover::active.grouped());

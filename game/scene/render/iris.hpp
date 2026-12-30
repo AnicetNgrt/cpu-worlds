@@ -1112,9 +1112,10 @@ struct Iris {
         // Bound only beyond display white, before squaring hot stellar rays.
         auto safe=[](F q){return lo(hi(q,0.f),4096.f);};
         const V exposed(safe(color.x),safe(color.y),safe(color.z));
-        // Daylight white is the main star, preserving its luminance.
-        constexpr float keyY=.2126f+.944f*.7152f+.843f*.0722f;
-        V power=exposed*exposed*V(keyY,keyY/.944f,keyY/.843f);
+        // White is daylight on the ground, preserving its luminance.
+        using White=radiometry::Daylight;
+        constexpr float whiteY=.2126f*White::red+.7152f*White::green+.0722f*White::blue;
+        V power=exposed*exposed*V(whiteY/White::red,whiteY/White::green,whiteY/White::blue);
         F y=power.x*.2126f+power.y*.7152f+power.z*.0722f;
         // Rods take over below about a tenth of a candela per square metre: colour goes, red goes first, and
         // what is left looks bluish. By day they are blind, so deep shade keeps its colour.

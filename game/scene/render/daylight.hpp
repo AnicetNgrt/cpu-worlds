@@ -153,10 +153,11 @@ struct LandSample {
         if(!any(open>0.f))return radiance;
         const F column=1.f-transmission(hi(0.f,height)*(1.f/float(gas.hm)));
         F amount=open*column*sat(dot(through,V(.2126f,.7152f,.0722f)));
-        // In the main-star white balance of Iris::developNeutral,
+        // In the daylight white balance of Iris::developNeutral,
         // restore the bank's original luminance after removing part
         // of its airlight. The vapour and wet powers cancel identically.
-        const V observer(.2126f,.7152f/.944f,.0722f/.843f);
+        using White=radiometry::Daylight;
+        const V observer(.2126f/White::red,.7152f/White::green,.0722f/White::blue);
         V land=surface*part,veil=path*area;
         F bed=dot(land,observer),air=dot(veil,observer);
         F scale=amount/hi(1.e-12f,bed+(1.f-amount)*air);

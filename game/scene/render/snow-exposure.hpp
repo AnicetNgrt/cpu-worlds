@@ -70,7 +70,7 @@ struct Margin {
             const V base=mix(c.soil*c.soil*soilGain,c.bedrock*c.bedrock,stone);
             // Archived rays can carry a premixed floor without the
             // terrestrial palette. They use the neutral granular limit.
-            const V clean=sel(c.snow.y>.3f,c.snow,V(.865f,.916f,.962f));
+            const V clean=sel(c.snow.y>.3f,c.snow,V(.903f,.909f,.917f));
             F drift;
             V rho=separate(receiver*receiver,base,clean*clean,frost,snow,drift);
             const F remain=1.f-mask(drift,vary);

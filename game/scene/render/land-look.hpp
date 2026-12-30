@@ -4,9 +4,8 @@
 #pragma once
 namespace landlook {
 using landsheet::Layer;
-// The sun of this game is warm, and its picture has no white balance: a white sheet comes out as 230, 209, 192. The game's own snow and ground were painted bluer to make up for it.
-// The rules give true colours, so they get the same correction here, once and for all of them. It goes when the camera has a white balance.
-const V WHITE(.83f,.985f,1.10f);
+// The air of this game takes a little more blue out of the light than it gives back, so true white comes out pink from above. This small rest goes when the air is repaired.
+const V WHITE(.93f,1.f,1.02f);
 struct Surface {F share=F(0.f),shape=F(0.f);madeof::Bare bare{V(0.f),V(0.f),F(1.f),F(1.f),F(0.f)};};      // share: how far the colour is that of such a land. shape: how far its small shapes are too
 // snowy: share of the pixel that meets snow (land-snow.hpp). high: metres over the sea. up: the local vertical. face: the ground with every shape that the relief draws. drawn, standing: 0 to 1, share of the low plants and of the trees that stand here as shapes of their own.
 inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F standing,F snowy){

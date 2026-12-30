@@ -9,6 +9,9 @@
 // Both discs share physical column density and differ only in angle.
 // Constructed once, before frame work. Units are Mm and inverse Mm.
 namespace peri::radiometry {
+// What the eye calls white: sun and sky together on level ground by day, 5500 K (CIE D55), as a camera set to daylight.
+// Light under the air of Pelagos at 45 degrees is the same to 2 %. The bare star above the air is bluer.
+struct Daylight {static constexpr float red=1.f,green=.894f,blue=.745f;};
 inline V primary(){
     const V c(1,.944f,.843f);
     return ephemeris::enabled()?c*float(ephemeris::sun().mainFlux):c;
