@@ -39,7 +39,7 @@ async function build(release) {
   record.areas = areas;
   await Promise.all(areas.map(area => {
     mkdirSync(`${out}/${area}`, {recursive: true});
-    return run(260, 'sudo', 'systemd-run', '--quiet', '--collect', '--wait', '--pipe', '-p', 'User=user', '-p', 'PrivateNetwork=yes', '-p', 'RuntimeMaxSec=240', '-p', 'MemoryMax=24G',
+    return run(260, 'sudo', 'systemd-run', '--quiet', '--collect', '--wait', '--pipe', '-p', 'User=user', '-p', 'BindsTo=cpuw-deployment.service', '-p', 'After=cpuw-deployment.service', '-p', 'PrivateNetwork=yes', '-p', 'RuntimeMaxSec=240', '-p', 'MemoryMax=24G',
       '-p', `WorkingDirectory=${SOURCE}/${area}`, '-E', 'CCACHE_DIR=/home/user/.cache/ccache', '-E', 'HOME=/home/user', 'sh', 'build.sh', `${out}/${area}`)
       .catch(e => { throw Error(`${area}/build.sh: ${e.message}`); });
   }));
