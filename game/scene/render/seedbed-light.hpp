@@ -151,7 +151,8 @@ inline V receive(const Frame& f,const Intersection& hit,V d,V ng,V prior,
     const V occluded=primary*keyShade+secondaryWall*redShade;
     const V neighbour=surroundings*.54f+rho*incidentWall*.46f;
     const F wallAngle=sat(facing+.82f*enclosure+.54f*(1.f-toward));
-    const F lateral=sat(opening)*(.41f+.38f*wallAngle);
+    // Slopes in the sun fill only the part of the view that slopes hide. The open sky is counted on its own.
+    const F lateral=enclosure*(.41f+.38f*wallAngle);
     // Neighbouring illuminated patches include pale stone and foliage.
     // The local horizon weights the portion facing the receiver.
     const V soilLight=foliage::positive(field.rim+field.down*.54f);
