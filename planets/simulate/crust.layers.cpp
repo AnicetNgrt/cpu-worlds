@@ -29,7 +29,7 @@ void bend(World& w, const CrustRules& R, const Columns& c) {
   for (int64_t i = 0; i < s.cells; i++) { int64_t x = i % s.n, y = i / s.n % s.n, face = i / (s.n * s.n); double k = 1.0 / double(f * f);
     for (int64_t b = 0; b < f; b++) for (int64_t a = 0; a < f; a++) { size_t j = size_t(g.index({int(face), x * f + a, y * f + b}));
         // lava poured on sea floor lies on the plate; the roots of arcs and continents grew from below and float
-        root[size_t(i)] += k * R.crust / R.mantle * (1 - part[j]) * std::max(0.f, crust[j] - 6000);
+        root[size_t(i)] += k * R.crust / R.mantle * std::max(0.f, 1 - part[j] / 0.3f) * std::max(0.f, crust[j] - 6000);
         // stiff thickness: sea floor down to 450 degrees; old quiet continents 60 km, fresh hot belts 12 km (Watts 2001)
         double sea_floor = 4200 * std::sqrt(std::clamp(age[j] / 1e6, 1.0, 90.0)), land = 12e3 + 48e3 * (1 - std::exp(-c.quiet[j] / 400e6)); stiff[size_t(i)] += k * (part[j] * land + (1 - part[j]) * sea_floor); } }
   constexpr int STEPS = 400; constexpr double REACH = 6; static const auto shape = dent(STEPS, REACH); std::vector<float> change(size_t(s.cells));

@@ -99,10 +99,14 @@ inline Cut break_plate(const Sheet& fine, const Sheet& coarse, const std::vector
   std::vector<char> known = cm;  // coarse cells that the plate only touches go with their neighbours
   for (int k = 0; k < 6; k++) { auto was = known; std::vector<float> sum(coarse.size()), n(coarse.size()); for (size_t i = 0; i < known.size(); i++) for (int j : {coarse.xp[i], coarse.yp[i]}) { if (was[i] && !was[j]) sum[j] += best.side[i], n[j]++; if (was[j] && !was[i]) sum[i] += best.side[j], n[i]++; }
     for (size_t i = 0; i < known.size(); i++) if (n[i] > 0) best.side[i] = sum[i] / n[i], known[i] = 1; }
+  for (int k = 0; k < 10; k++) {  // the coarse border runs in steps of 245 km; round it before looking closer
+    std::vector<float> sum(coarse.size()), n(coarse.size()); for (size_t i = 0; i < sum.size(); i++) { sum[i] += 2 * best.side[i]; n[i] += 2; for (int j : {coarse.xp[i], coarse.yp[i]}) sum[i] += best.side[j], n[i]++, sum[j] += best.side[i], n[j]++; }
+    for (size_t i = 0; i < sum.size(); i++) best.side[i] = sum[i] / n[i];
+  }
   Cut full; full.side.resize(fine.size()); for (size_t i = 0; i < fine.size(); i++) {  // also around the plate, for its edges hidden under others
     const int m = coarse.n; FacePoint q = locate(fine.d[i]); double x = (q.a + 1) / 2 * m - 0.5, y = (q.b + 1) / 2 * m - 0.5; int64_t a0 = int64_t(std::floor(x)), b0 = int64_t(std::floor(y)); double s = 0;
     for (int e = 0; e < 4; e++) { Cell k = wrap(m, {q.face, a0 + e % 2, b0 + e / 2}); s += (e % 2 ? x - double(a0) : 1 - x + double(a0)) * (e / 2 ? y - double(b0) : 1 - y + double(b0)) * best.side[size_t((k.face * m + k.y) * m + k.x)]; }
-    full.side[i] = float(s);
+    full.side[i] = s > 0.5;
   }
   std::vector<char> close(coarse.size()); std::vector<int> work;  // some 600 km on both sides of the coarse cut
   for (int i : cin) for (int j : {coarse.xp[i], coarse.yp[i]}) if (cm[j] && (best.side[i] > 0.5f) != (best.side[j] > 0.5f)) close[i] = close[j] = 1;
