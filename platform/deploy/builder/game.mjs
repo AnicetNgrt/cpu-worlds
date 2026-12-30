@@ -21,7 +21,7 @@
 //   game.mjs stop SLOT
 // ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game, "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game,
 //  "relays": the near VMs that hand the running world on, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
-import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, rmSync} from 'node:fs';
+import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, renameSync, rmSync} from 'node:fs';
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {basename} from 'node:path';
 import {measure} from './measure.mjs';
@@ -404,6 +404,7 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
 // A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
+// The hosts under all these VMs, as the first four groups of their IPv6 address, are in ~/cpuw/hosts-away.json: heavy jobs of the project stay off them.
 const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19;
 // Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
 // than the middle one, or has a bad line (see `lines`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
@@ -433,17 +434,20 @@ async function exchange(rows) {
   say({slot, joins: machines.indexOf(waiting[0]) + 1, waiting: waiting.length - 1});
   await run(900, 'node', `${HOME}/versions/${read(slot).version}/platform/deploy/builder/game.mjs`, 'add', String(slot), waiting[0]).catch(e => say({slot, stays_out: machines.indexOf(waiting[0]) + 1, why: e.message.slice(-300)}));
 }
+const HOST = `awk '$4=="00"{print substr($1,1,16); exit}' /proc/net/if_inet6`, dotted = h => h.match(/.{4}/g).join(':');
 async function guard() {
-  const before = new Map;
+  const before = new Map, hosts = new Map;
+  for (const [a, asked] of [[HUB, run(9, 'sh', '-c', HOST)], ['10.88.0.4', on('10.88.0.4', HOST)]]) await asked.then(h => h.trim() && hosts.set(a, h.trim())).catch(e => console.error(e.message));
   for (let restarted = null; ; await sleep(60000)) try {
     const slotOf = a => SLOTS.find(s => read(s)?.banks.includes(a)), at = new Date().toISOString().slice(0, 19) + 'Z';
     const rows = (await Promise.all([...machines, book.spare].map(async (a, i) => {
       if (!a) return;
       const role = a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
       try {
-        const [cpu, free, rss, age] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmRSS/{print int($2/1024)}' /proc/$p/status 2>/dev/null || echo 0; ps -o etimes= -p $p 2>/dev/null || echo 0`)).split('\n');
+        const [cpu, free, rss, age, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmRSS/{print int($2/1024)}' /proc/$p/status 2>/dev/null || echo 0; ps -o etimes= -p $p 2>/dev/null || echo 0; ${HOST}`)).split('\n');
         const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
         before.set(a, now);
+        if (host) hosts.set(a, host.trim());
         return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
@@ -459,6 +463,8 @@ async function guard() {
     }
     appendFileSync(HOME + '/machines.jsonl', rows.map(({address, ...r}) => JSON.stringify(r) + '\n').join(''));
     writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
+    writeFileSync(HOME + '/hosts-away.new', JSON.stringify({at: Math.floor(Date.now() / 1000), hosts: [...new Set([...hosts.values()].map(dotted))].sort()}));
+    renameSync(HOME + '/hosts-away.new', HOME + '/hosts-away.json');
     await exchange(rows);
     if (restarted && drawing(await health(restarted.slot).catch(() => ({connected: []}))) < read(restarted.slot).banks.length) continue;
     restarted = rows.filter(r => r.role === 'drawing' && r.free_mb < LOW).sort((a, b) => a.free_mb - b.free_mb)[0] ?? null;
