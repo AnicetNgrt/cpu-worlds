@@ -30,6 +30,7 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `receiver` | cell number, as the bits of a uint32 | rivers | the neighbour this cell drains into; itself at the end |
 | `sand` | m | wind | depth of loose sand |
 | `ice_slide` | m/year | ice | speed of the ice over its bed; 0 where it is frozen on |
+| `rain_swing` | -1 to 1 | climate | season of the rain: rain of a month = mean × (1 + swing × cosine), 1 when it all falls in the warm half of the year, -1 in the cold half |
 | `ground_start` | m | crust | ground before rain, ice and wind worked on it |
 | `gas_thick`, `gas_deep_thick` | 1 | gas | thickness of the cloud layer and of the deep air, against their mean |
 | `gas_x` `gas_y` `gas_z`, `gas_deep_x` ... | m/s | gas | wind as a vector in space, not east and north |

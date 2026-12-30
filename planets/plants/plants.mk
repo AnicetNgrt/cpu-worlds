@@ -4,3 +4,5 @@ PLANTS_USE = $(wildcard plants/*.hpp plants/*.def) state/sphere.hpp materials/ta
 plants: $(OUT)/plants-check; $<
 $(OUT)/plants-draw: plants/draw.cpp $(PLANTS) $(PLANTS_USE); mkdir -p $(OUT) && $(CXX) $(FLAGS) plants/draw.cpp $(PLANTS) -o $@
 $(OUT)/plants-check: plants/check.cpp $(PLANTS) $(PLANTS_USE); mkdir -p $(OUT) && $(CXX) $(FLAGS) plants/check.cpp $(PLANTS) -o $@
+$(OUT)/earth: plants/earth.cpp simulate/plants.hpp plants/kinds.def state/world.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) plants/earth.cpp -o $@
+$(OUT)/plants: simulate/plants.cpp simulate/plants.hpp plants/kinds.def state/plants.def state/world.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) simulate/plants.cpp -o $@

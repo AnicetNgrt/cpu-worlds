@@ -1,0 +1,14 @@
+// KIND(name, tallest m, coldest month it survives C, coldest month above which it fails C, warm sum it needs (degree days over 5 C), warmest month it needs C,
+//      dryness limit and full growth (water used / water wanted by the air), waterlogging it stands 0-1, rank in competition for light, years to grow up, years it lives, share killed by a fire)
+// Limits of climate start from Prentice and others 1992 (BIOME) and were fitted within 30% to the western half of the Earth; see rules/pelagos.md. Rank, ages and fire loss are chosen from forestry handbooks' order: birch comes first, spruce and beech replace it.
+KIND(needle, 32, -45, 3, 330, 10, 0.5, 0.88, 0.80, 0.80, 70, 250, 0.75)
+KIND(birch, 20, -60, 4, 350, 9, 0.55, 0.8, 0.85, 0.45, 30, 90, 0.85)
+KIND(broad, 30, -14, 14, 850, 15, 0.6, 0.95, 0.70, 1.00, 80, 250, 0.60)
+KIND(evergreen, 42, 15, 99, 3000, 18, 0.65, 0.83, 0.85, 1.20, 60, 200, 0.95)
+KIND(dry_tree, 13, 12, 99, 3000, 20, 0.35, 0.45, 0.50, 0.60, 30, 120, 0.25)
+KIND(hard_shrub, 2.5, 1, 15, 1200, 18, 0.28, 0.54, 0.40, 0.25, 12, 60, 0.60)
+KIND(cool_grass, 0.5, -99, 15, 350, 9, 0.18, 0.35, 0.80, 0.12, 2, 10, 0.05)
+KIND(hot_grass, 1.2, 3, 99, 2000, 21, 0.15, 0.42, 0.70, 0.13, 2, 10, 0.05)
+KIND(cold_shrub, 0.3, -99, 1, 30, 4, 0.25, 0.50, 0.95, 0.06, 15, 60, 0.90)
+KIND(moss, 0.06, -99, 6, 0, 1, 0.55, 0.90, 1.00, 0.02, 20, 200, 0.90)
+KIND(desert_bush, 0.8, -25, 99, 500, 17, 0.04, 0.12, 0.20, 0.05, 15, 80, 0.80)
