@@ -127,12 +127,12 @@ def height(place, d, cell):
     if place['planet'] != 'earth':
         out = np.full(lon.shape, np.nan)
         for s in place.get('fine', []):
-            if cell > s['metres'] * 0.6 and cell < s['metres'] * 40:
+            if cell > s['metres'] * 0.6 and cell < s.get('to', s['metres'] * 40):
                 out = np.where(np.isnan(out), raster(s['url'], lon, lat, cell) + s.get('add', 0), out)
         return np.where(np.isnan(out), raster(str(RAW / f"{place['planet']}.tif"), lon, lat, cell), out) if np.isnan(out).any() else out
     out = np.full(lon.shape, np.nan)
     for s in place.get('fine', []):
-        if cell > s['metres'] * 0.6 and cell < s['metres'] * 40 and np.isnan(out).any():
+        if cell > s['metres'] * 0.6 and cell < s.get('to', s['metres'] * 40) and np.isnan(out).any():
             out = np.where(np.isnan(out), raster(s['url'], lon, lat, cell) + s.get('add', 0), out)
     if np.isnan(out).any() and 17 < cell < 90:
         v = copernicus(lon, lat, cell)
@@ -169,7 +169,7 @@ def tiles(place, out):
         place['fine'] = [{'url': '/vsicurl/' + i['downloadURL'], 'metres': 1} for i in found if place['usgs'] in i['downloadURL']]
     for s in place.get('fine', []):  # one download, not thousands of small reads
         if s['url'].startswith('https://'):
-            s['url'] = str(fetch(s['url'], RAW / 'fine' / s['url'].rsplit('/', 1)[1]))
+            s['url'] = str(fetch(s['url'], RAW / 'fine' / s['url'].rsplit('/', 1)[1]) or sys.exit(f"no answer from {s['url']}"))
     finest = min([s['metres'] for s in place.get('fine', [])] + [{'earth': 28, 'moon': 118, 'mars': 463}[planet]])
     jobs = []
     for level in range(5, 19):

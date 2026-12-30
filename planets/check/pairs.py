@@ -31,7 +31,8 @@ def make(planet, data, level, tiles, real_data, real_tiles, out, key):
     for i in range(50):
         kind = kinds[i % len(kinds)]; name = lot.choice(like[kind]); p = places[name]
         finest = {int(f.name.split('-')[2]) for f in (pathlib.Path(real_tiles) / name).glob('*.tile')}; cell = PLANETS[p['planet']] * math.pi / 512 / 2 ** max(finest)
-        far = [j for j, d in enumerate(METRES, 1) if d * 0.83 / 500 > cell * 0.7 and d < 0.3 * min(PLANETS[planet], PLANETS[p['planet']])]  # from where the map is as fine as a pixel to where the curve of the planet would tell
+        gap = [(s['to'], {'earth': 28, 'moon': 118}[p['planet']]) for s in p.get('fine', []) if 'to' in s]  # pixels too wide for a narrow strip and too fine for the map around it
+        far = [j for j, d in enumerate(METRES, 1) if d * 0.83 / 500 > cell * 0.7 and not any(a < d * 0.83 / 500 * 1.5 and d * 0.83 / 500 < b * 0.7 for a, b in gap) and d < 0.3 * min(PLANETS[planet], PLANETS[p['planet']])]  # from where the map is as fine as a pixel to where the curve of the planet would tell
         pairs.append(dict(kind=kind, spot=ours[kind][i // len(kinds) % 10], real=name, at=lot.choice(far), view=lot.choice(['down', 'slant']), sun=f'{lot.choice([300, 315, 330])},{lot.choice([15, 25, 35])}', heading=lot.randrange(0, 360, 45), ours=lot.choice(['left', 'right'])))
 
     def one(q):
