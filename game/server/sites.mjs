@@ -51,6 +51,13 @@ if((releasePlaces||more.length)&&rows.length!==want.length)throw Error('Missing 
 export const enabled=rows.length>0
 const byId=new Map(rows.map(s=>[s.id,s]))
 export const find=id=>typeof id==='string'?byId.get(id)??null:null
+/** The place of the list that is nearest to this position on that world, and how far it is. */
+export function nearest(pos,body){
+  if(!body)return null
+  const here=add(pos,body.pos,-1);let best=null
+  for(const s of rows)if(s.body===body.id){const d=len(add(here,s.aim,-1));if(!best||d<best.d)best={s,d}}
+  return best&&{id:best.s.id,metres:Math.round(best.d*1e6)}
+}
 // PERI_RING_SIDES=1: eight points around the shaft of the elevator, all looking at the middle of the ring. A trip there gets the one
 // whose side of the ring has the most light of both suns from arrival (15 s) to two minutes later. Whoever sets out again within two
 // minutes gets the same one. An eclipse darkens all eight alike.

@@ -26,6 +26,7 @@ import {handoff} from './handoff.mjs'
 import {axes,fields as zoomFields} from './zoom.mjs'
 import {townSurvey} from './settlements.mjs'
 import {presence} from './occupancy.mjs'
+import * as visits from './visits.mjs'
 import {listen,nodes,renderBatch,resilience,canDraw,parkIssued,parkRefused,sharing} from './pool.mjs'
 import {shareSettings} from './share.mjs'
 import {seen} from './surround.mjs'
@@ -180,6 +181,7 @@ server.on('upgrade',(req,sock,head)=>{
   ws.handleUpgrade(req,sock,head,c=>(c.player=player,resume)?transfer.attach(c,req.headers.origin):returning?people.attach(c,req.headers.origin):join(c,req.headers.origin))
 })
 const live=()=>[...pilots].filter(x=>!x.pause)
+const endVisit=visits.notes(pilots,bodies,now)
 const residents=()=>people.members(transfer?.residents())
 let streams=0
 function join(socket,origin,restored,pause=false,returning=false){
@@ -192,10 +194,12 @@ function join(socket,origin,restored,pause=false,returning=false){
   c.opening=now()      // also one who comes back: a whole JPEG would keep the machines from their first real picture
   if(!restored){c.landAt=c.opening;landing.opened++}
   pilots.add(c)
+  visits.begin(c,c.opening)
   daylight.join(c)
   socket.on('close',code=>{
     if(code===1000||code===1001)c.departing=true
     pilots.delete(c)
+    endVisit(c,code)
     if(c.triedCells&&globalThis.periPilotTrial?.id===p.id)globalThis.periPilotTrial=null
     watch(p.id,null)
     daylight.drop(c)
@@ -254,6 +258,7 @@ function join(socket,origin,restored,pause=false,returning=false){
     if(typeof msg.pause==='boolean'){
       if(c.pause&&!msg.pause)joiner.key(c.stream)      // a page that was hidden has closed its decoder
       c.pause=msg.pause
+      if(c.pause)visits.hidden(c)
     }
     acknowledge(c,msg)
     c.lastInput=now()
@@ -316,7 +321,7 @@ function capacity(c){
 // THE PAGE IS BEHIND. The page says with every receipt how long the picture took there from its LAST strip to being whole (pageOwn; media holds the spread of the machines too). That time over the time between two
 // whole pictures is the number of pictures lying in the page. More on the way make every picture older and none quicker: then only as many as the way itself holds, one of them being decoded.
 function pageTook(c,own,n){      // a page opened before this field says nothing: everything as without this rule
-  const t=c.ackAt,gap=c.wholeAt?Math.min(10000,t-c.wholeAt)/Math.max(1,n):0;c.wholeAt=t
+  const t=c.ackAt,gap=c.wholeAt?Math.min(10000,t-c.wholeAt)/Math.max(1,n):0;c.wholeAt=t;visits.picture(c,t,n)
   if(!gap||!Number.isFinite(own)||own<0)return
   own=Math.min(own,20000)
   c.pageGap=c.pageGap?.8*c.pageGap+.2*gap:gap;c.pageMs=c.pageMs==null?own:.8*c.pageMs+.2*own

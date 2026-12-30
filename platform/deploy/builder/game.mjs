@@ -13,7 +13,8 @@
 //   game.mjs ready SLOT        waits until all its banks draw
 //   game.mjs places SLOT       flies to ten places on it in Chrome: a picture and the pictures per second of each, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. The way back: the other slot, or `live` for the old game
-//   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again
+//   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
+//                              and a VM that loses too much time to its host is exchanged while nobody flies
 //   game.mjs watch LINK        goes back by itself when many players wait for pictures
 //   game.mjs status LINK       which version draws for the players, since when and why, as in contracts/metrics.md
 //   game.mjs trial SLOT N LINK   moves only N players over, those who fly already first. N 0 sends them, and only them, back
@@ -360,6 +361,38 @@ async function watch(link = 'link') {
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
 // A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
 const LOW = 3000, STOLEN = 10;
+// A drawing VM that lost more than STOLEN % to its host over five minutes makes way for one from ~/cpuw/waiting.json (addresses of VMs that `bank` took in and that have nothing to do).
+// Only in versions that the link leads to, only while nobody flies there, and it goes on drawing until the new one draws. What was found and done is in ~/cpuw/exchanges.jsonl
+const lately = new Map;
+let change = null;
+async function exchange(rows) {
+  const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
+  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), r.stolen].slice(-5)); else lately.delete(r.address);
+  const list = HOME + '/waiting.json', number = a => machines.indexOf(a) + 1;
+  if (change) {
+    const {slot, old, next, until} = change, h = await health(slot);
+    if (h.connected.some(c => c.id === number(next) && !c.syncing)) {
+      if (h.pilots) return;
+      await stop(slot, [old]);
+      const now = read(slot);
+      writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => a !== old)}));
+      say({slot, machine: number(old), left_for: number(next)});
+    } else if (Date.now() < until) return;
+    else say({slot, machine: number(old), still_waits_for: number(next)});
+    change = null;
+    return;
+  }
+  const route = await LINKS.link.read(), lost = r => lately.get(r.address).reduce((x, v) => x + v, 0) / 5;
+  const noisy = rows.filter(r => r.role === 'drawing' && route.includes(ours[r.slot]) && lately.get(r.address).length === 5 && lost(r) > STOLEN).sort((a, b) => lost(b) - lost(a))[0];
+  if (!noisy) return;
+  const {pilots} = await health(noisy.slot), waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [], next = pilots ? null : waiting[0];
+  say({slot: noisy.slot, machine: noisy.machine, lost: +lost(noisy).toFixed(1), players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
+  lately.delete(noisy.address); // said again after five more minutes
+  if (!next) return;
+  writeFileSync(list, JSON.stringify(waiting.slice(1)));
+  change = {slot: noisy.slot, old: noisy.address, next, until: Date.now() + 1500000};
+  await run(1500, 'node', `${HOME}/versions/${read(noisy.slot).version}/platform/deploy/builder/game.mjs`, 'add', String(noisy.slot), next);
+}
 async function guard() {
   const before = new Map;
   for (let restarted = null; ; await sleep(60000)) try {
@@ -376,6 +409,7 @@ async function guard() {
     }))).filter(Boolean);
     appendFileSync(HOME + '/machines.jsonl', rows.map(({address, ...r}) => JSON.stringify(r) + '\n').join(''));
     writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
+    await exchange(rows);
     if (restarted && drawing(await health(restarted.slot).catch(() => ({connected: []}))) < read(restarted.slot).banks.length) continue;
     restarted = rows.filter(r => r.role === 'drawing' && r.free_mb < LOW).sort((a, b) => a.free_mb - b.free_mb)[0] ?? null;
     if (restarted) { console.log(`Machine ${restarted.machine} has ${restarted.free_mb} MB left: its worker starts again`); await on(restarted.address, `sudo systemctl restart cpuw-worker${restarted.slot}`); }
