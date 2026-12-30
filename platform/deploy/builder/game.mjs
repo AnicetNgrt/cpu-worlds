@@ -110,17 +110,18 @@ async function feeds(...only) {
 
 // ---- data: files are only ever added, so a version that runs keeps its own
 const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
+const NETWORK = 30000; // KB/s for all copies together. At full speed (120 MB/s) the gateway and the commands from here got no answer for 30 s
 async function data(...only) {
   const files = json(GAME + '/data.json'), begun = Date.now();
-  const sent = {};
-  await Promise.all((only.length ? only : [...alive(), book.spare].filter(Boolean)).map(async address => {
+  const sent = {}, to = only.length ? only : [...alive(), book.spare].filter(Boolean), most = to.length;
+  await Promise.all(to.map(async address => {
     const mine = files.filter(f => f[3].includes([front, book.spare].includes(address) ? 'gateway' : 'worker'));
     const lacks = (await tell(address, `mkdir -p ${DATA_THERE}/maps ${THERE}; ln -sfnT ../data/maps ${THERE}/maps; cd ${DATA_THERE}; while read -r size path; do [ "$(stat -Lc %s "$path" 2>/dev/null)" = "$size" ] || echo "$path"; done`, mine.map(f => `${f[1]} ${f[0]}\n`).join(''))).split('\n').filter(Boolean);
     sent[address] = lacks.length;
     if (!lacks.length) return;
     const list = `/tmp/cpuw-data-${address}`, wanted = new Set(lacks);
     writeFileSync(list, lacks.join('\n') + '\n');
-    await run(1500, 'rsync', '-aL', '--files-from=' + list, '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${address}:${DATA_THERE}/`);
+    await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + Math.ceil(NETWORK / most), '--files-from=' + list, '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${address}:${DATA_THERE}/`);
     const sums = mine.filter(f => wanted.has(f[0])).map(f => `${f[2]}  ${f[0]}\n`).join('');
     await tell(address, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, sums);
   }));
