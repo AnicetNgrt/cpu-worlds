@@ -72,7 +72,7 @@ For all planets with air. Proposed by the gas planet; open to changes by climate
 - **Bricks** of 8 × 8 × 8 cells, stored with one cell more on every side (10 × 10 × 10), so a sample reads one brick. A sample is a smooth curve through 27 cells; straight lines show every layer as a stripe. Clear bricks are not stored.
 - **Below the size of a cell:** `Eddies`, one cube of simulated turbulence (128³, 12.6 MB) for all planets. It says where each bit of air was one turn of the eddy earlier. `AirBlock::stir` moves a sample back along it, at sizes 12 times smaller each time, down to the size of the sample. How much, comes from the shear and layering of the block.
 - **Time:** blocks come every 10 minutes of the planet, each with its wind. Between two, clouds ride on that wind.
-- **Clouds from a climate model** with layers go in the same way: height of base and top, water and ice per layer become extinction = 1.5 · mass / (grain density · grain radius).
+- **Pelagos, whole planet** ([`simulate/clouds.cpp`](../planets/simulate/clouds.cpp), proposed): blocks on every ground tile of level 1 or 2, drops and ice crystals, 72 layers of 250 m from sea level to 18 km, wind along the tile. A new moment about every hour, 48 minutes on the Earth test. Level 1 is 139 MB for each moment of the planet. Extinction = 1.5 · mass / (grain density · grain radius), drops of 10 µm, crystals of 35 µm. It holds storms, fronts, decks and streaks. Nothing is finer than 15 km yet.
 
 `AirStack::sample(position, time, size)` gives the average over a ball of `size` metres. Cost on one core of a VM that lost a third of its time to neighbours, 2 million samples along rays:
 

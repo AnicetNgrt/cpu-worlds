@@ -24,6 +24,7 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `fold` | 1 | crust | how strongly the layers were squeezed |
 | `runoff` | m/year | climate | rain and melt that reach the rivers |
 | `warmth_1` to `warmth_12` | K | climate | mean air temperature of each twelfth of the year; 1 starts 79 days before the northern spring |
+| `cloud_thick`, `cloud_top` | 1, m | clouds | how thick the clouds are from top to bottom (light left = exp(-thick)) and how high their upper side lies, at the last moment |
 | `rain_1` to `rain_12` | mm/year | climate | rain and snow of that twelfth, as a yearly rate |
 | `wind_e_1`, `wind_n_1` to 12 | m/s | climate | mean wind of that twelfth, 10 m above the ground |
 | `discharge` | m3/s | rivers | water leaving the cell, yearly mean |

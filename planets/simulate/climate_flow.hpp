@@ -54,6 +54,12 @@ struct Flow {
       for (Vec* x : {&now, &old}) (*x)[(s * NF + 3 * L) * 2 + c] -= (h - was[2 * s + c]) / (R * 270);
     }
   }
+  void take(const Flow& o) {  // the same air on another number of waves
+    std::fill(now.begin(), now.end(), 0); old = now; std::fill(hills.begin(), hills.end(), 0);
+    for (int m = 0; m <= std::min(M, o.M); m++) for (int n = m; n <= std::min(M, o.M); n++) {
+      const size_t a = size_t(mode(m, n)), b = size_t(o.mode(m, n)); for (int c = 0; c < 2 * NF; c++) { now[a * 2 * NF + c] = o.now[b * 2 * NF + c]; old[a * 2 * NF + c] = o.now[b * 2 * NF + c]; } for (int c = 0; c < 2; c++) hills[2 * a + c] = o.hills[2 * b + c]; }
+    mean_lnp = o.mean_lnp;
+  }
   Vec smooth_hills(double gravity) { Vec g(size_t(nlat) * nlon); grid(hills, g); for (double& x : g) x /= gravity; return g; }
 
   void step(const Physics& tend) {

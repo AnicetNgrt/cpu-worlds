@@ -264,6 +264,8 @@ Code: [`climate.cpp`](../simulate/climate.cpp) (columns of air, ground and sea),
 | Vapour | Read where the air came from; one factor for the planet keeps the total exact | Staniforth and Côté 1991 |
 | Ground | Holds 150 mm of water. The fuller it is, the more rain runs off. Snow whitens it and melts into it | Manabe 1969 |
 | Sea | 40 m follow the seasons. Wind turns great gyres, with a narrow warm current on their west side; wind along a coast pushes the top layer away and cold water rises | Stommel 1948; Ekman 1905 |
+| Low decks | Over sea, cover grows by 5.7% for each K the air at 3 km is warmer than the water, both brought to sea level | Klein and Hartmann 1993 |
+| Warm layer of the sea | Wind piles warm water up at the far coast until its slope pushes back, so cold water comes up mainly on the other side | slope × buoyancy × depth = push / density |
 | Sea ice | Grows by the heat that leaks through it, whitens the sea | Semtner 1976 |
 | Rain on single mountains | Wet wind that climbs makes drops; they need about 1,000 s to form and 1,000 s to fall, so rain lands past the slope and the far side stays dry | Smith and Barstad 2004 |
 
@@ -271,14 +273,31 @@ What follows for Pelagos: the turning at the ground is 1.17 times slower than on
 
 Six numbers are not from first principles: how much heat and how much sunlight dry air and vapour hold back, how white clouds are, and how much heat they hold. They are set once on the real Earth, where the answer is known, and then used unchanged.
 
-**Check.** [`check/climate.py`](../check/climate.py) puts the real heights of Earth in, and compares with WorldClim 2.1 on land and NOAA everywhere. First version, 21 waves, fourth year from rest, cells of 20 km, weighted by area:
+**Checked on the real Earth** (real heights, 21 waves, mean of years 12 to 15, 20 km cells) against WorldClim 2.1 on land and NOAA (CPC and GPCP rain, NCEP winds) everywhere. [`check/climate.py`](../check/climate.py):
 
 | | Ours | Measured | Correlation |
 | --- | --- | --- | --- |
-| Warmth on land | 16.5 °C | 13.1 °C | 0.98 |
-| Half swing of the year on land | 11.6 K | 9.7 K | 0.88 |
-| Rain on land | 755 mm/year | 795 mm/year | 0.55; 0.68 for its square root |
-| Rain everywhere | 943 mm/year | 983 mm/year | 0.29 |
-| Wind to the east over sea, January and July | | | 0.47 and 0.59 |
+| Warmth on land | 12.3 °C | 13.1 °C | 0.95 |
+| Half the swing over the year, land | 10.8 K | 9.7 K | 0.85 |
+| Rain on land | 694 mm/year | 795 mm/year | 0.61 (was 0.55 without low decks and warm layer) |
+| Rain everywhere | 930 mm/year | 983 mm/year | 0.42 (was 0.29) |
+| East wind over sea, January / July | | | 0.75 / 0.70 (was 0.47 / 0.59) |
 
-Known faults: the tropics are too warm, the rain belt over the sea sits on the equator instead of 5° to 8° north of it, and dry seas west of continents are not dry enough.
+Rain and evaporation agree within 0.5%. The same input gives the same bits on 2 and on 5 threads (checked on the first version).
+
+Known faults: the poles are too cold, sea ice covers 13% of the globe instead of about 5%, and the planet still cooled by 0.3 K a year at the end of the check. Summer rain on land is the weakest part (0.33 in July: monsoons too weak). With 42 waves the rain belt at the equator splits in two and rain on land fits worse (0.38), so 21 waves is the default.
+
+### Clouds
+
+Code: [`clouds.cpp`](../simulate/clouds.cpp), whole planet. The climate goes on with day and night and up to 170 waves, and writes its air about every hour (`weather`). 24 sheets of heat and water ride on that wind over the cells of the planet, so fronts and spirals are drawn out much finer than the wind itself.
+
+| Part | Rule | Source |
+| --- | --- | --- |
+| Cover inside a cell | Water varies by 8% (chosen) around its mean; the part above 100% is cloud | Smith 1990 |
+| Towers | A wet parcel rises from the ground for as long as it is warmer than the air around it, and spreads its water below its top. Its rain cools the air at the ground | parcel test; speeds chosen |
+| Ice | Below 248 K crystals sink at 0.7 m/s into the sheet below | chosen |
+| Memory | Sheets lean back to the climate's own air within 1.5 days, four times faster near the ground | chosen |
+
+Checked on the Earth, 3.2 days at 170 waves, 15 km cells: clouds thicker than 0.3 cover 69%, satellites see about 67%. A cyclone with an eye, fronts and streaks in the trade winds appear by themselves. The volume blocks hold the thickness of the field with a correlation of 0.9999, and neighbours store the same numbers at their shared edge. Read back through the smooth curve of `AirBlock::at`, clouds of one layer lose thickness: correlation 0.97.
+
+Known faults: nothing is finer than 15 km, so near clouds are smooth. Parallel bands east of the Andes may be ripples of the 170 waves and not waves behind mountains.
