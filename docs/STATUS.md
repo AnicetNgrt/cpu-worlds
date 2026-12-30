@@ -5,11 +5,13 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 ## Engine
 
 **One topic since 20:00 CET on 30 December:** pictures per second, as the player on the link sees them. Only changes count that give at least 1.5 times as many for the whole picture, over all places of a kind, looking as good in motion.
-**Live for players:** nothing of ours yet. They see the old renderer 0.76.112. First job: bring them to our own version, a few first, with their saved place, and with a way back. It runs beside the live one on 13 quiet drawing VMs, test players only.
+**Live for players:** nothing of ours yet. They see the old renderer 0.76.112: 1.01 pictures per second in the middle of ten places (19:05 UTC, 19 VMs, 6 players).
+**Our own version** runs beside it, test players only. Six test players went over and back at 19:40 UTC: first picture after 1.3 to 4.05 s, back after 2.0 to 7.8 s, everybody's place kept. They had 0.93 to 2.19 pictures per second each, 9.4 together, on 12 VMs. Missing before the first two real players: every map checked on every VM, the ten places with 1 and 6 players, the same move with the newest version.
+**Biggest find:** the VM of our gateway lost 45% of its processor time to its host. On a quiet VM six test players went from 0.1 to 0.5 pictures per second together to 8.3 to 9.1. A guard now watches this on every machine.
 **Cost of one 1920 x 1080 picture,** one VM with 16 cores, all 101 views (51 places, day and night), main at `11314d9`, the cheaper of two drawings, CPU-seconds: worst 64 (Gorge city by day), then Moon capital 60, Ark 57, Rock island 52, Wheel city 52, Cave foundry 50; middle 15; cheapest 2. The goal is 6 everywhere, then 4, then 2.
-**Bets, all unproven unless a number stands here:** drawing VMs that never wait for each other (0.33 and 0.50 before, 0.83 pictures per second after, Garden town, two VMs, short flights; not in the game). A quarter of the points drawn, the full picture rebuilt from the last ones. Haze and clouds once per picture (45 to 60% of nature views today). Light kept on the walls of towns.
+**Bets, none proven in the game:** a quarter of the points drawn, the full picture rebuilt from the last ones. Haze and clouds once per picture (45 to 60% of nature views today). Light kept on the walls of towns. Drawing VMs that never wait for each other: 7 VMs stand idle 30 to 56% of the time with one player, 21 to 25% with six, so at most about 2 times for one player in nature and 1.2 times for six; one comparison in the real game decides.
 **Repaired:** the new eye laid a veil over views from the air by day and washed out lava places at night.
-**Stopped, with nothing on main:** ground kept in patches fixed to the planet (branch `t3/engine-ground-shores-and-water-surface`, for Planets, final state never drawn), smaller tile shapes and huge memory pages (1 to 5%).
+**Stopped, with nothing on main:** ground kept in patches fixed to the planet (branch `t3/engine-ground-shores-and-water-surface`, for Planets, final state never drawn), plants (at most 1.14 times), triangles for towns, smaller tile shapes and huge memory pages (1 to 5%).
 
 ## Planets
 
