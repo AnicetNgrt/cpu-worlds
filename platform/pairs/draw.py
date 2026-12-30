@@ -3,6 +3,7 @@ usage: draw.py OUT_DIR BEFORE AFTER < one line for game/draw/views.mjs
 Prints one JSON line with the CPU-seconds of both. The pictures are OUT_DIR/before/view.png and OUT_DIR/after/view.png.
 Both get the same camera and the same drawing script, the caller's own from draw/ beside this file. Settings and gateway code are the commit's."""
 import fcntl, json, os, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 
 THREADS = 4  # for each of the two, the builder also builds releases
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +31,10 @@ def main():
         with open(work + '/views', 'w') as f:
             f.write(f'view {line.split(None, 1)[1]}\n')
         # Both prepare at the same time, then they draw one after the other.
-        sides = [Renderer(work + '/views', f'{out}/{name}', THREADS, program, folder + '/game') for name, (folder, program) in zip(('before', 'after'), both)]
+        def side(name, folder, program):
+            return Renderer(work + '/views', f'{out}/{name}', THREADS, program, folder + '/game')
+        with ThreadPoolExecutor() as pool:
+            sides = list(pool.map(side, ('before', 'after'), *zip(*both)))
         prepared = max(s.ready() for s in sides)
         runs = [min(row['cpu_s'] for row in s.draw('view', repeat=2)) for s in sides]
         for s in sides:

@@ -12,17 +12,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.expanduser(os.environ.get('CPUW_DATA', '~/cpuw-data'))
 
 
-# Centres of the planets in metres. Places are measured from their planet, cameras in space from the middle of the world.
-CENTRES = [[v * 1e6 for v in c] for c in ((-17, -10, 36), (24, 6, 69), (-5, 3, 24), (55, -22, -48), (-68, 24, -24))]
+# Centre and radius of the planets in metres. Places are measured from their planet, cameras from the middle of the world.
+PLANETS = [([v * 1e6 for v in c], r * 1e6) for c, r in (((-17, -10, 36), 10), ((24, 6, 69), 16), ((-5, 3, 24), 1.42), ((55, -22, -48), 14), ((-68, 24, -24), 11))]
+SIZE, TALL, FAR = 50e3, 5e3, 1000e3  # no place is wider or taller; from far away it is a few pixels, which its light from afar draws
 
 
-def nearby(cameras, index, folder):
-    """A list of places with only those that one of the cameras can see: preparing all of them takes minutes. Returns its path.
-    A town 5 km wide is 5 pixels wide from 1000 km. The lights of all towns from afar stay."""
-    eyes = []
+def seen(camera, place, planet):
+    """Can this camera see the place? Not from far away, not behind the horizon, not outside the picture."""
+    w, h, _, tan, *v = struct.unpack_from('<2I2f6f', camera)
+    eye, forward, (centre, radius) = [x * 1e6 for x in v[:3]], v[3:], planet
+    away = math.dist(eye, place)
+    if away < SIZE:
+        return True
+    horizon = sum(math.sqrt(2 * radius * max(0, math.dist(p, centre) - radius + up)) for p, up in ((eye, 0), (place, TALL)))
+    side = math.acos(max(-1, min(1, sum(f * (p - e) for f, p, e in zip(forward, place, eye)) / away)))
+    return away < min(FAR, horizon + SIZE) and side < math.atan(tan * math.hypot(1, w / h)) + math.asin(SIZE / away)
+
+
+def visible(cameras, index, folder):
+    """Writes a list with only the places that one of the cameras can see, and returns its path: preparing all of them takes minutes."""
     with open(cameras, 'rb') as f:
-        while record := f.read(64 + 736):
-            eyes.append([v * 1e6 for v in struct.unpack_from('<3f', record, 64 + 16)])
+        eyes = [r[64:] for r in iter(lambda: f.read(64 + 736), b'')]
     base, rows, lights = os.path.dirname(index), [], []
     with open(index, encoding='utf-8') as f:
         for kind, name, path, *more in map(str.split, f):
@@ -31,18 +41,15 @@ def nearby(cameras, index, folder):
             if kind != 'place':
                 lights.append(row)
                 continue
-            body = 0
-            for line in open(path + '/settings.txt', encoding='utf-8'):
-                if line.startswith('PERI_CIV_BODY='):
-                    body = int(line.split('=')[1])
-            for line in open(path + '/place.txt', encoding='utf-8'):
-                if line.startswith('origin '):
-                    origin = [c + float(v) for c, v in zip(CENTRES[body], line.split()[1:4])]
-                    break
-            rows.append((min(math.dist(e, origin) for e in eyes), row))
-    rows.sort()
+            with open(path + '/settings.txt', encoding='utf-8') as s:
+                planet = PLANETS[int(dict(line.strip().split('=', 1) for line in s if '=' in line).get('PERI_CIV_BODY', 0))]
+            with open(path + '/place.txt', encoding='utf-8') as s:
+                origin = next(line for line in s if line.startswith('origin ')).split()[1:4]
+            place = [c + float(v) for c, v in zip(planet[0], origin)]
+            if any(seen(e, place, planet) for e in eyes):
+                rows.append(row)
     with open(f'{folder}/places.txt', 'w', encoding='utf-8') as f:
-        f.write('\n'.join([r for i, (d, r) in enumerate(rows) if d < 1e6 or i == 0] + lights) + '\n')
+        f.write('\n'.join(rows + lights) + '\n')
     return f'{folder}/places.txt'
 
 
@@ -81,7 +88,7 @@ class Renderer:
         subprocess.run(['node', f'{HERE}/views.mjs', f'{work}/cameras', now, os.path.abspath(views)], check=True, cwd=DATA, stdout=sys.stderr,
                        env={**base, **self.settings('gateway'), 'PERI_SITES': ','.join(cities), 'GAME_SERVER': f'{work}/server'})
         env = {**base, **self.settings('worker'), 'PERI_PLACE_FOLDER': work, 'PERI_SKY_CACHE': self.cache}
-        env['PERI_CIV_PLACES'] = nearby(f'{work}/cameras', env['PERI_CIV_PLACES'], work)
+        env['PERI_CIV_PLACES'] = visible(f'{work}/cameras', env['PERI_CIV_PLACES'], work)
         self.errors = open(f'{self.out}/errors.txt', 'w')
         self.program = subprocess.Popen([os.path.expanduser(program), f'{work}/cameras', str(threads)], cwd=work, env=env, stderr=self.errors,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
