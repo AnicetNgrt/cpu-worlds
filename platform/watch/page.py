@@ -31,6 +31,7 @@ for r in lines('flights.jsonl', 40 << 20):
     if when(r['run']) < time.time() - DAYS * 86400: continue
     run = runs.setdefault(r['run'], {'at': r['run'], 'flights': {}})
     run['last'] = r['at']
+    if (r.get('cpu_pictures') or 0) < 0: run['switched'] = r['at']
     run['flights'].setdefault(r['flight'], {})[r['part']] = r
 
 def total(parts, key): return None if any(p.get(key) is None for p in parts) else sum(p[key] for p in parts)
@@ -40,8 +41,9 @@ def flight(parts):
     error = next((p['error'] for p in parts.values() if 'error' in p), None)
     if error or len(parts) < 4: return {'failed': error or 'it did not finish'}
     parts = list(parts.values())
+    if not any(p['fps'] for p in parts): return {'failed': 'no picture'}
     delays = sorted(p['input_to_picture_ms'] for p in parts if p['input_to_picture_ms'] is not None)
-    made, shown, drawn = total(parts, 'pictures_made'), total(parts, 'pictures_shown'), sum(p.get('cpu_pictures') or 0 for p in parts)
+    made, shown, drawn = total(parts, 'pictures_made'), total(parts, 'pictures_shown'), sum(max(p.get('cpu_pictures') or 0, 0) for p in parts)
     return {'fps': sum(p['fps'] * p['seconds'] for p in parts) / sum(p['seconds'] for p in parts), 'gap': max(p['longest_gap_ms'] for p in parts) / 1000,
             'delay': delays[len(delays) // 2] if delays else None, 'lost': None if made is None or shown is None else made - shown,
             'cpu': sum((p['cpu_s'] or 0) * p['cpu_pictures'] for p in parts if p.get('cpu_pictures')) / drawn if drawn else None,

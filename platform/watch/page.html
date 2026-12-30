@@ -62,6 +62,7 @@ function draw(d) {
   if (now - d.built > 300) alarms.push(`⚠ This page stopped ${ago(now - d.built)} ago. Everything below is old.`);
   else if (checked > 300) alarms.push('⚠ Nobody checks if the game is up.');
   if (flown > LATE) alarms.push(last ? `⚠ The test flights stopped ${ago(flown)} ago. The speeds below are old.` : '⚠ No test flight yet.');
+  if (last?.switched) alarms.push(`⚠ The game switched to its other drawing machines and program, ${clock(last.switched)}.`);
   $('alarm').innerHTML = alarms.join('<br>'); document.body.classList.toggle('old', flown > LATE);
   const all = last ? Object.values(last.flights) : [], failed = last ? failures(last) : 0, of = key => middle(all.map(f => f[key])), at = last ? clock(last.at) : '';
   const state = checked > 300 ? ['--soft', 'Unknown'] : !d.up.up ? ['--bad', 'Down'] : ['--good', 'Up'];
