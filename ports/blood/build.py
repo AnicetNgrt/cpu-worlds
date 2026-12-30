@@ -7,7 +7,7 @@
 A unit's stream is cut into packages. `blood build --emit ir` compiles each to LLVM code, and Blood's own C compiler and flags make
 the object. So functions of different packages call each other directly, without the wrapper that Blood puts around every @export.
 A package is only compiled again if its source or the compiler changed."""
-import argparse, collections, concurrent.futures as cf, functools, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, collections, concurrent.futures as cf, functools, hashlib, inspect, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
@@ -154,7 +154,7 @@ def same_bits(line):
     ret = re.sub(r'\b(available_externally|hidden|internal|fastcc|noundef|nonnull)\b ?', '', m[1]).strip()
     size, args = m[3], m[4]
     into = '%__sret' if '%__sret' in args else None
-    from_ = re.search(r'(?:^|sret\(.*?\) [^%]*%__sret, )(.*) (%arg_0)$', args)
+    from_ = re.search(r'^(.*) (%arg_0)$', args.split('%__sret, ')[-1])
     if not from_ or (ret == 'void') != bool(into):
         raise ValueError(f'a cast in an unknown form: {line}')
     out = [f'define internal fastcc {ret} {m[2]}({args}) alwaysinline nounwind {{']
@@ -203,7 +203,7 @@ def compile_one(unit, where, march):
     name = functions[0]['name'][1:]
     p = emit.Package(name, functions, u.signatures, u.imports, u.globals)
     package, source, stubs = p.source()
-    h = hashlib.sha256('\0'.join([package, source, march, *CC, open(__file__).read(), VERSION]).encode()).hexdigest()[:24]
+    h = hashlib.sha256('\0'.join([package, source, march, *CC, VERSION]).encode()).hexdigest()[:24]
     target = f'{OUT}/kept/{h}.o'
     if os.path.exists(target):
         os.utime(target)
@@ -235,14 +235,14 @@ def compile_one(unit, where, march):
     return target, (sum(u.signatures[f['name']]['ops'] for f in functions), wrote - began, blood - wrote, time.time() - blood)
 
 
-VERSION = ''
+VERSION = ''  # of what turns Blood source into objects
 
 
 def ready():
     global VERSION
     for d in ('kept', 'work', 'units'):
         os.makedirs(f'{OUT}/{d}', exist_ok=True)
-    VERSION = run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
+    VERSION = ''.join(map(inspect.getsource, (machine, same_bits, service))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
 
 
 def compile_units(names, jobs):
@@ -268,7 +268,7 @@ def compile_units(names, jobs):
                         print(f'slow: {n} {first}, {took[0]} ops, Blood {took[2]:.0f} s, LLVM {took[3]:.0f} s', flush=True)
             except Exception as e:
                 failed += 1
-                print(f'FAILED {n} {first}: {type(e).__name__} {str(e)[:1500]}', flush=True)
+                print(f'FAILED {n} {first}: {type(e).__name__} {str(e)[:900]}', flush=True)
             if not left[n]:
                 if len(objects[n]) == whole[n]:
                     out = f'{OUT}/units/{n}.o'

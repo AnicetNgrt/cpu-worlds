@@ -635,7 +635,8 @@ class Function:
 
         def one(i, p, q):
             wide = lambda z: f'{z}.to_i{w}().to_i64()'
-            return f'({wide(p)} {"+" if how == "add" else "-"} {wide(q)}).max(-{1 << w - 1}i64).min({(1 << w - 1) - 1}i64).to_{SCALAR[e]}()'
+            keep = K.helper(f'keep_i{w}', 'x: i64', 'i64', f'if x < -{1 << w - 1}i64 {{ -{1 << w - 1}i64 }} else {{ if x > {(1 << w - 1) - 1}i64 {{ {(1 << w - 1) - 1}i64 }} else {{ x }} }}')
+            return f'{keep}({wide(p)} {"+" if how == "add" else "-"} {wide(q)}).to_{SCALAR[e]}()'
         if n == 1:
             return K.helper(f's{how}_{t}', f'a: {ty(t)}, b: {ty(t)}', ty(t), lambda: one(0, 'a', 'b'))
         return K.each(f's{how}_{t}', [t, t], t, one)
