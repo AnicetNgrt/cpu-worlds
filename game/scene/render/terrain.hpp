@@ -1218,6 +1218,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             landlook::Surface land;
             if(!waterOnly&&id==0&&landsheet::on()){
                 land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),smooth(2140.f,1274.f,hit.t*1.e6f),s.snow);
+                {const F rest=1.f-s.coral*s.washed;land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
                 if(any(land.share>0.f)){
                     const F old=1.f-land.shape,plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
                     bareSand=bareSand*old;dryLand=dryLand*old;
