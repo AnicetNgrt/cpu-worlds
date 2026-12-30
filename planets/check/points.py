@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""The number that counts: which share of points chosen by chance looks natural. Runs on a VM with the draw program, see game/README.md. Needs pillow.
+
+  points.py draw WORLD N OUT [--seed S] [--kind KIND]   N points of a world (points.mjs chooses them), drawn, with a sheet. For a check before landing: 12 points of a kind, before and after, with the same seed
+  points.py blind OUT KEY JUDGES PER_JUDGE SHARED PHOTOS DRAWN...   numbered pictures for judges who know nothing: folders OUT/1, OUT/2 ... with drawn pictures and photographs in random order.
+                                                         SHARED pictures go to two judges, to see how far eyes agree. PHOTOS: a folder with WORLD-DISTANCE-*.jpg. KEY tells what each picture is
+  points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"01": {"natural": true, "kind": "...", "fault": "five words"}, ...}. Prints the shares by world, distance and kind
+  points.py worst RESULT OUT.jpg [N]                     the worst pictures as one sheet, with what gives them away"""
+import argparse, collections, json, os, pathlib, random, subprocess, sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def draw(world, n, out, seed, kind, program, threads):
+    sys.path.insert(0, str(HERE / '../../game/draw'))
+    import draw as game
+    out = pathlib.Path(out).absolute()
+    out.mkdir(parents=True, exist_ok=True)
+    maker = game.Renderer.__new__(game.Renderer)      # only its settings
+    maker.game, maker.cache = str(HERE / '../../game'), os.path.expanduser('~/.cache/cpuw-draw')
+    cities = json.loads((HERE / '../../game/config.json').read_text())['cities']
+    server = out / '.server'
+    subprocess.run(['rm', '-rf', server], check=True)
+    subprocess.run(['cp', '-r', HERE / '../../game/server', server], check=True)
+    built = pathlib.Path(os.path.expanduser(program)).parent / 'land.node'
+    for f in [built, *pathlib.Path(game.DATA, 'server').iterdir()]:
+        if f.exists() and not (server / f.name).exists():
+            (server / f.name).symlink_to(f)
+    env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'LC_ALL': 'C', **maker.settings('gateway'), 'PERI_SITES': ','.join(cities), 'GAME_SERVER': str(server),
+           'NOW': pathlib.Path(game.DATA, 'world/time').read_text().strip(), 'CAMERAS': str(out / 'cameras')}
+    views = subprocess.run(['node', HERE / 'points.mjs', world, str(n), str(seed if seed is not None else random.SystemRandom().randrange(10**9)), *([kind] if kind else [])], cwd=game.DATA, env=env, check=True, stdout=subprocess.PIPE, text=True).stdout
+    (out / 'views.txt').write_text(views)
+    subprocess.run(['rm', '-rf', server], check=True)
+    print(views.splitlines()[0])
+    with open(out / 'numbers.txt', 'w') as f:
+        r = game.Renderer(out / 'views.txt', out, threads, program)
+        r.ready()
+        names = [x.split()[0] for x in views.splitlines() if x[0] != '#']
+        for name in names:
+            f.write(json.dumps(r.draw(name)[0]) + '\n')
+            f.flush()
+        r.close()
+    sheet([out / f'{x}.png' for i in range(8) for x in names[i::8]], out / 'sheet.jpg', across=max(4, -(-n // 8)))      # one row for each distance
+
+
+def sheet(files, out, labels=None, across=4):
+    from PIL import Image, ImageDraw
+    w, h, line = 480, 270, 18
+    page = Image.new('RGB', (across * (w + 4), -(-len(files) // across) * (h + line + 4)), 'white')
+    pen = ImageDraw.Draw(page)
+    for i, f in enumerate(files):
+        x, y = i % across * (w + 4), i // across * (h + line + 4)
+        page.paste(Image.open(f).convert('RGB').resize((w, h), Image.LANCZOS), (x, y))
+        pen.text((x + 3, y + h + 3), labels[i] if labels else pathlib.Path(f).stem, 'black')
+    page.save(out, quality=90)
+
+
+def blind(out, key, judges, each, shared, photos, drawn):
+    from PIL import Image, ImageOps
+    chance, out = random.SystemRandom(), pathlib.Path(out)
+    ours = [p for d in drawn for p in sorted(pathlib.Path(d).glob('*.png'))]
+    real = sorted(pathlib.Path(photos).glob('*.jpg'))
+    chance.shuffle(ours)
+    chance.shuffle(real)
+    room = judges * each - shared      # places for different pictures
+    real = real[:room - min(len(ours), room)]
+    both = [(p, 'game') for p in ours[:room]] + [(p, 'photo') for p in real]
+    chance.shuffle(both)
+    twice = chance.sample(range(len(both)), min(shared, len(both)))
+    piles = [[] for _ in range(judges)]
+    for i in range(len(both)):
+        piles[i % judges].append(i)
+    for i in twice:
+        pile = min((p for p in piles if i not in p), key=len)
+        pile.append(i)
+    found = {}
+    for j, pile in enumerate(piles, 1):
+        chance.shuffle(pile)
+        (out / str(j)).mkdir(parents=True, exist_ok=True)
+        for n, i in enumerate(pile, 1):
+            f, what = both[i]
+            ImageOps.fit(Image.open(f).convert('RGB'), (1280, 720), Image.LANCZOS).save(out / str(j) / f'{n:03d}.jpg', quality=90)
+            found[f'{j}/{n:03d}'] = {'what': what, 'file': str(f)}
+    pathlib.Path(key).write_text(json.dumps(found, indent=1))
+    print(f'{len(both)} pictures, {len(ours[:room])} of the game, {len(real)} photographs, {len(twice)} seen by two; piles of {[len(p) for p in piles]}')
+
+
+def score(key, answers):
+    key, rows = json.loads(pathlib.Path(key).read_text()), []
+    for j, a in enumerate(answers, 1):
+        for n, r in json.loads(pathlib.Path(a).read_text()).items():
+            k = key[f'{j}/{int(n):03d}']
+            world, _, rest = pathlib.Path(k['file']).stem.partition('-')
+            rows.append({**k, 'judge': j, 'world': world, 'distance': rest.rpartition('-')[0], **r})
+    def share(some):
+        some = list(some)
+        return f'{sum(r["natural"] for r in some)} of {len(some)}' if some else '-'
+    game = [r for r in rows if r['what'] == 'game']
+    seen = collections.defaultdict(list)
+    for r in rows:
+        seen[r['file']].append(r['natural'])
+    pairs = [v for v in seen.values() if len(v) > 1]
+    say = lambda *a: print(*a, file=sys.stderr)
+    say('photographs called natural:', share(r for r in rows if r['what'] == 'photo'), '| two judges agree on', sum(v[0] == v[1] for v in pairs), 'of', len(pairs))
+    for world in dict.fromkeys(r['world'] for r in game):
+        mine = [r for r in game if r['world'] == world]
+        say(f'{world}: {share(mine)} natural |', ', '.join(f'{d} {share(r for r in mine if r["distance"] == d)}' for d in dict.fromkeys(r['distance'] for r in mine)))
+        say('   by kind:', ', '.join(f'{k} {share(r for r in mine if r["kind"] == k)}' for k in sorted({r['kind'] for r in mine})))
+    print(json.dumps(rows, indent=1))
+
+
+def worst(result, out, n):
+    rows = [r for r in json.loads(pathlib.Path(result).read_text()) if r['what'] == 'game' and not r['natural']]
+    rows.sort(key=lambda r: -r.get('fake', 5))      # how sure the judge was, 1 to 5
+    rows = list({r['file']: r for r in reversed(rows)}.values())[::-1][:n]
+    sheet([r['file'] for r in rows], out, [f"{pathlib.Path(r['file']).stem}: {r['fault']}"[:80] for r in rows])
+
+
+if __name__ == '__main__':
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    to = a.add_subparsers(dest='what', required=True)
+    p = to.add_parser('draw')
+    p.add_argument('world'); p.add_argument('n', type=int); p.add_argument('out'); p.add_argument('--seed', type=int); p.add_argument('--kind')
+    p.add_argument('--program', default='~/cpuw-build/draw'); p.add_argument('--threads', type=int, default=os.cpu_count())
+    p = to.add_parser('blind')
+    p.add_argument('out'); p.add_argument('key'); p.add_argument('judges', type=int); p.add_argument('each', type=int); p.add_argument('shared', type=int); p.add_argument('photos'); p.add_argument('drawn', nargs='+')
+    p = to.add_parser('score')
+    p.add_argument('key'); p.add_argument('answers', nargs='+')
+    p = to.add_parser('worst')
+    p.add_argument('result'); p.add_argument('out'); p.add_argument('n', type=int, nargs='?', default=20)
+    a = a.parse_args()
+    if a.what == 'draw': draw(a.world, a.n, a.out, a.seed, a.kind, a.program, a.threads)
+    elif a.what == 'blind': blind(a.out, a.key, a.judges, a.each, a.shared, a.photos, a.drawn)
+    elif a.what == 'score': score(a.key, a.answers)
+    else: worst(a.result, a.out, a.n)

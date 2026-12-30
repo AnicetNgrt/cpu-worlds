@@ -4,6 +4,7 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 
 | Tool | What it does |
 | --- | --- |
+| `points.py`, [`points.mjs`](points.mjs) | **The number that counts.** Points chosen by chance on a world, evenly by area, by day, at 8 distances from the globe to 2 m; drawn by the live game's renderer. Then numbered pictures, mixed with photographs, for judges who know nothing, and the share that looks natural. Before landing: `points.py draw WORLD 12 OUT --kind KIND --seed 7` on main and on your version, 2 minutes each |
 | `build/draw` | Draws a spot from the 24 distances, straight down and at a slant, in grey and in colour. 1 to 3 s a picture on 16 cores |
 | [`live-views.txt`](live-views.txt), `live.py` | The live game: 59 fixed views, the 24 distances, and a comparison of two drawings of the same views with their CPU-seconds |
 | `shapes.py` | Bare grey land, ours beside a real range alike in relief, to be judged blind by its shape alone. With the keys of earlier tests it takes the same real places. `shapes.py numbers`: slopes, relief by size, streams, crests, valley floors and grid directions of a height grid beside 48 real places, in 20 s; ends with 1 if ours are outside |
