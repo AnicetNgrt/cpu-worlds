@@ -49,6 +49,7 @@ OTHERS = 2  # languages that a VM holds beside C++. More do not fit in its memor
 RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
+LONG = 480  # seconds after which a flight of a check is also given to another VM
 CHECKERS = 100  # VMs that fly a check. More would wait longer for the files of the new version than they save
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost
@@ -696,9 +697,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
             for r in waiting:
                 groups.setdefault(r['towns'], []).append(r)
             mine = ready.get(checked['program'])
-            slow = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='running' and towns=? and vm != ? order by (select max(at) from handed where flight=run.flight and language='check' and n=run.n)", (checked['id'], ready.get(checked['program']), vm))]
-            if not waiting and slow:  # this VM is ready for what a slow one has begun. Whoever is first counts
-                return slow[:1]
+            slow = [dict(r) for r in db.execute("select *, (select max(at) from handed where flight=run.flight and language='check' and n=run.n) as given from run where language='check' and n=? and state='running' and vm != ? order by given", (checked['id'], vm))]
+            again_ = db.execute("select 1 from handed where vm=? and language='check' and n=? and how='done'", (vm, checked['id'])).fetchone()
+            for r in slow if not waiting else ():  # this VM is ready for what a slow one has begun, or has read the program at least. Whoever is first counts
+                if r['towns'] == mine or again_ and r['given'] < time.time() - LONG:
+                    return [r]
             for r in waiting:  # one that did not end well goes to a VM that has its towns ready, or after 20 seconds to any
                 if r['flight'] in died or r['tries'] and (r['towns'] == mine or r['heard'] < time.time() - 20):
                     return [r]
