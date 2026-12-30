@@ -1281,10 +1281,7 @@
       "quick": true
     },
     "players": 4,
-    "quiet": true,
-    "undrawnFor": [
-      "31c2e6871fe9464cfbd7bcec6d8ad2dd"
-    ]
+    "quiet": true
   },
   "regionMask": [],
   "elasticFloor": 12

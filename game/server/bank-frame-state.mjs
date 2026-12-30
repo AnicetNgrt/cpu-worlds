@@ -119,9 +119,8 @@ export function rejected(packet){
   if(u(packet,0)!==16||u(packet,12)<1||u(packet,12)>8)fail('refusal')
   return {batch:u(packet,4),reason:u(packet,12)}
 }
-// Bind the feature to the real worker, even when its scheduling alias is shared.
-const programs=new Set(['70ae0fc1eed2f13f7d84e9fa4bc7bb71','00a8fdc6cb88fdb3102a0ba09ab0e490','a61e881f5b720ceeadf75501add2bd0b','d61ea5812aa5295da30d1a411a717b46','88768ab0c3d8d9ce1f6c6839b3530b47','3180cb9b5e848d716a3da57a373c5a1e','d9e5d10f3b371b06747821719073c79f','ad63ed405822a6a885967b58ade2ec06','3c0da91bbbd27a9430b1986109c2c6ea','ea543384ec89afe82d3733273ed24cd3','14fa70a746344baebcc6d88b3976eb6e','04b22a7d2f4f51f7e49d8517ec89d4b6','24f57524e8223850381a4d868d292f4f','64e7574ed8e93cc3037d4520f3c3d3d0','e603e651867e4094755fc349eb701045','6938f7eaf74cc3c5b1371205836ef6d8','0de7ad682c159da505300eef091202b2','5ee97170b761043cedd9a2116f47ee0f','4d95e98f8d29456fbfaf3c08ad3edd2c','e287ec248f2ba702350ec1cad72511b4','5dff2ac4ad6a45914e4685ba1839e565'])
-export const acceptsProof=n=>programs.has(n?.realPrint??n?.print)
+// The gateway and its workers come from one commit, so every worker that has said what it runs can do this.
+export const acceptsProof=n=>!!(n?.realPrint??n?.print)
 export const frameStats={owners:0,retries:0,helpers:0,pictures:0,missing:0,mismatch:0,declined:0,unpaired:0,invalid:0,refused:0,by:{},reasons:{},nulls:{},restarted:0,resynced:0}
 const pictures=new WeakMap(),declines=new WeakMap()
 const identity=n=>n.realPrint??n.print

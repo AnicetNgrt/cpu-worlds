@@ -13,7 +13,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import {readFileSync} from 'node:fs';
 
-const FILE = '/home/user/cpuw/route';
+const FILE = process.argv[2] ?? '/home/user/cpuw/route';
 let text = '', route = [], page = null, changed = 0;
 const pipes = new Map; // browser's socket -> {line: where it was sent, busy: when something last came back, spare}
 

@@ -85,7 +85,10 @@ const daylight=dayControl({pilots,now:()=>worldSecond(now()*.001),
 const people=presence(pilots,join,now,{
   check:()=>cfg.returnLiveness===true,
   blocked:()=>!!transfer?.busy,
-  file:resolve('.kept-flights-v1.bin'),world:()=>flightWorld()
+  file:resolve('.kept-flights-v1.bin'),world:()=>flightWorld(),
+  // The folder of the version that ran before, or that runs beside this one
+  beside:process.env.PERI_BESIDE&&resolve(process.env.PERI_BESIDE,'.kept-flights-v1.bin'),
+  found:group=>{daylight.takeOver(resolve(process.env.PERI_BESIDE,'.daylight-v1.json'));if(group.length)restoreFlights(group)}
 })
 let fleet=null
 const duet=duetFeed()
@@ -589,9 +592,11 @@ if(transfer){
 }
 // Places of players whose connection ended with the previous process.
 const returned=people.restore()
-if(returned.some(p=>p.near===0||p.townBerth||p.plan?.town||p.town))await townSurvey
+if(process.env.PERI_BESIDE||returned.some(p=>p.near===0||p.townBerth||p.plan?.town||p.town))await townSurvey
 if(returned.length)restoreFlights(returned)
 setInterval(people.save,2000).unref()
+// The next version takes the players: their places are in the file before their pages lose this one and knock there
+process.on('SIGUSR2',()=>{people.handOver();for(const c of ws.clients)c.close(1012,'Release ready')})
 process.once('SIGTERM',()=>{people.saveNow();lastLines();process.kill(process.pid,'SIGTERM')})
 listen(9443+beside)
 if(process.env.PERI_REPLAY==='1') (await import('../lab/replay.mjs')).startLab(pilots)

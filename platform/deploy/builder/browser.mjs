@@ -10,6 +10,7 @@ export async function browser() {
   const home = mkdtempSync('/tmp/cpuw-chrome-');
   const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run',
     '--disable-background-networking', '--disable-component-update', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling',
+    '--ignore-certificate-errors', // the test link signs for itself
     '--remote-debugging-port=0', '--user-data-dir=' + home, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
   const address = await within(20000, 'Chrome', new Promise(r => { let s = ''; chrome.stderr.on('data', d => { const m = (s += d).match(/ws:\/\/\S+/); if (m) r(m[0]); }); }));
   const ws = new WebSocket(address);
@@ -46,6 +47,22 @@ export async function browser() {
         for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(50)) if (await ask(`${GAME}?.stats().displayed >= ${count}`).catch(() => false)) return;
         throw Error(`Fewer than ${count} pictures in the browser after ${seconds} s${wrong.length ? '. Page: ' + wrong[0].slice(0, 200) : ''}`);
       },
+      // Travels like a player who picks the place from the list, and waits until the camera stands still there
+      async visit(place) {
+        const page = '(window.perihelion ? window : frames[0])', where = () => ask(`(()=>{const c=${GAME}.current();return c&&[c.t,...c.pos,...c.forward]})()`);
+        if (!await ask(`(()=>{const b=${page}.document.querySelector('#newPlaces button[data-site="${place}"]');b?.click();return !!b})()`)) throw Error('Not in the list of places: ' + place);
+        await sleep(5000);
+        // Only two different pictures can say that the camera stands still
+        for (let still = 0, a = await where(), end = Date.now() + 60000; still < 2;) {
+          if (Date.now() > end) throw Error('Did not arrive: ' + place);
+          await sleep(200);
+          const b = await where();
+          if (!a || !b || b[0] === a[0]) { a ??= b; continue; }
+          still = Math.hypot(...b.slice(1).map((v, i) => v - a[i + 1])) < 1e-6 ? still + 1 : 0;
+          a = b;
+        }
+      },
+      ask: x => ask(x.replaceAll('GAME', GAME)),
       async screen(file) { writeFileSync(file, Buffer.from((await call('Page.captureScreenshot', {format: 'jpeg', quality: 90}, sessionId)).data, 'base64')); },
     };
   }

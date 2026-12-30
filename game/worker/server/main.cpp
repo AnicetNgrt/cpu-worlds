@@ -1772,8 +1772,11 @@ int main(int argc,char** argv){
     SSL_CTX_set_verify(ctx,SSL_VERIFY_PEER,nullptr);
     addrinfo hints{},*addrs;
     hints.ai_socktype=SOCK_STREAM;
-    if(getaddrinfo(argv[1],argv[2],&hints,&addrs))return 1;
     for(;;){
+        // The next version of the gateway takes a running worker over by writing its port here and ending the connection.
+        std::string port=argv[2];
+        std::ifstream("gateway")>>port;
+        if(getaddrinfo(argv[1],port.c_str(),&hints,&addrs))addrs=nullptr;
         for(auto* a=addrs;a;a=a->ai_next){
             int fd=socket(a->ai_family,SOCK_STREAM,0);
             if(fd<0)continue;
@@ -1793,6 +1796,7 @@ int main(int argc,char** argv){
             }
             close(fd);
         }
+        if(addrs)freeaddrinfo(addrs);
         this_thread::sleep_for(chrono::milliseconds(400));
     }
 }

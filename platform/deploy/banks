@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""New drawing VMs for the game, from nothing to ready for a version.
+
+  platform/deploy/banks COUNT [HOURS]     prints their private addresses. HOURS: how long they live, 3 if not given
+
+Each VM starts from the saved image with the game's data. For one minute all its processors work, and /proc/stat says how
+much of that its host gave to others. A VM that loses more than 4% is deleted at once and replaced, up to 4 rounds.
+The quiet ones join the private network and get keys, feeds and data. `builder/game.mjs start` then gives them a version."""
+import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, time
+
+MOST, HELD = 4, 20  # percent of processor time lost, and VMs at the same time
+if len(sys.argv) not in (2, 3): sys.exit(__doc__)
+count, hours = int(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) == 3 else 3
+here = pathlib.Path(__file__).resolve().parent
+private = pathlib.Path(os.environ.get('CPU_WORLDS_PRIVATE') or pathlib.Path.home() / 'cpu-worlds-private')
+builder = re.search(r'''^(?:export )?BUILDER_VM=["']?([\w-]+)''', (private / 'env').read_text(), re.M)[1]
+BOAT = os.environ.get('BOAT', os.path.expanduser('~/.ascii/bin/boat'))
+LABELS = ['--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bank']
+
+def run(*command, limit=120):
+    r = subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=limit)
+    if r.returncode: raise RuntimeError(f'{command[1]}: {(r.stderr or r.stdout).strip()[-400:]}')
+    return r.stdout.strip()
+
+def stolen(vm):
+    """Percent of the processor time that the host gave to others while all processors work."""
+    for _ in range(40):
+        try: run(BOAT, 'ssh', vm, 'true', limit=20); break
+        except Exception: time.sleep(3)
+    return float(run(BOAT, 'ssh', vm, '''read -r a <<< "$(grep '^cpu ' /proc/stat)"
+for i in $(seq $(nproc)); do timeout 60 sh -c 'while :; do :; done' & done; sleep 60; read -r b <<< "$(grep '^cpu ' /proc/stat)"
+echo "$a
+$b" | awk '{for (i = 2; i <= 9; i++) t[NR] += $i; s[NR] = $9} END {printf "%.1f\\n", 100 * (s[2] - s[1]) / (t[2] - t[1])}' ''', limit=110).split()[-1])
+
+def drop(vm): run(BOAT, 'delete', vm, '--yes')
+
+quiet, began, everyone = [], time.time(), cf.ThreadPoolExecutor(HELD)
+say = lambda *a: print(f'{time.time() - began:4.0f} s ', *a, flush=True)
+for _ in range(4):
+    need = min(count - len(quiet), HELD - len(quiet))
+    if need <= 0: break
+    made = re.findall(r'\bbx_\w+', run(BOAT, 'new', '--json', '--count', need, '--from', 'cpuw-bench', '--type', 'xlarge', '--no-env', '--no-snapshots',
+                                       '--no-monitoring', '--ttl', int(hours * 3600), '--name', 'cpuw-platform-deploy-bank', *LABELS))
+    made = list(dict.fromkeys(made))
+    say(len(made), 'VMs made')
+    jobs = {everyone.submit(stolen, vm): vm for vm in made}
+    for job in cf.as_completed(jobs):
+        try: lost = job.result()
+        except Exception as e: lost = f'no answer, {e}'
+        good = isinstance(lost, float) and lost <= MOST
+        say(jobs[job], f'{lost}% lost' if isinstance(lost, float) else lost, '' if good else '-> deleted')
+        if good: quiet.append(jobs[job])
+        else: drop(jobs[job])
+
+def join(vm): return run(here / 'net/net', 'join', vm, vm.replace('_', '-'), limit=200).split()[-1]
+addresses = list(everyone.map(join, quiet))
+say(len(addresses), 'in the private network')
+print(run(BOAT, 'ssh', builder, f'node ~/cpuw/source/platform/deploy/builder/game.mjs bank {" ".join(addresses)}', limit=1500))
+say('ready for a version:', ' '.join(addresses))

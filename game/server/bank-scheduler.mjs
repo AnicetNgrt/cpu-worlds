@@ -1120,9 +1120,7 @@ function quickTable(c,F,fee,borders,rows){
 // floor: the earliest end as mixstep.mjs works it out, with a fee for every piece. least: the same without fees, as judgeLayout measures (it knows none): no layout is judged better than that.
 // A piece of 32 x 8 goes out in four bands of two rows, each to another thread (worker.cpp, LONE-PIECES): it holds its machine up only as long as its longest band, up to .31 of it. All larger pieces
 // are still one thread's work. quickstep.mjs counts the same.
-// Only programs with that split (SPLIT, by their print): for all others BAND is 1 and everything counts as before. Set for every layout anew.
-const SPLIT=new Set(['81854499731a5fb7f5a8f4d455a556e7','304f90e7031e2888d3fabdc9f51ed719','70ae0fc1eed2f13f7d84e9fa4bc7bb71','00a8fdc6cb88fdb3102a0ba09ab0e490','a61e881f5b720ceeadf75501add2bd0b','d61ea5812aa5295da30d1a411a717b46','88768ab0c3d8d9ce1f6c6839b3530b47','3180cb9b5e848d716a3da57a373c5a1e','d9e5d10f3b371b06747821719073c79f','ad63ed405822a6a885967b58ade2ec06','3c0da91bbbd27a9430b1986109c2c6ea','ea543384ec89afe82d3733273ed24cd3','14fa70a746344baebcc6d88b3976eb6e','04b22a7d2f4f51f7e49d8517ec89d4b6','24f57524e8223850381a4d868d292f4f','64e7574ed8e93cc3037d4520f3c3d3d0','e603e651867e4094755fc349eb701045','6938f7eaf74cc3c5b1371205836ef6d8','0de7ad682c159da505300eef091202b2','5ee97170b761043cedd9a2116f47ee0f','4d95e98f8d29456fbfaf3c08ad3edd2c','e287ec248f2ba702350ec1cad72511b4','5dff2ac4ad6a45914e4685ba1839e565'])
-let BAND=1
+const BAND=.31
 const held1=(R,i,v)=>R.w[i]===32&&R.h[i]===8?BAND*v:v
 function idealEnd(heat,speed,extra,seat,fee){
   let work=0,hot=0,free=0;for(let r=0;r<135;r++){const k0=(r*8/CELL|0)*GW;for(let c=0;c<60;c++){const v=.5*(heat[k0+2*c]+heat[k0+2*c+1]);work+=v;if(v+fee>hot)hot=v+fee}free+=60*fee/(r>=132?12:16)}
@@ -1948,7 +1946,7 @@ function partPlan(q,p){
   if(q.held&&newTeam(p.who)&&list.some(n=>!q.held.ids.includes(n.id)))q.held=undefined      // cfg.vmChoice: machines the player has just added get their part at once, not only when a new layout is clearly better
   // With the camera at rest the costs are averaged over more and more pictures, and the borders only move if a new layout wins several pictures in a row
   // by more than the scatter measured here. While the camera moves, and in the first picture of every movement, the borders follow at once.
-  BAND=SPLIT.has(p.node.realPrint??p.node.print)?.31:1;polygon.band=BAND
+  polygon.band=BAND
   const R=q.rest??={n:0,wins:0,k:0,m:0,v:0,skip:false},times=q.times??=[],was=q.calm;let still=false,calm=false
   // Two maps. While the eye moves the plan runs on the quick one (learnHeat), and the settled one (heat.mjs) learns beside it. When the eye has stood for two pictures the settled one takes over, with the whole
   // team (below); when it moves again the quick one starts from what the settled one knows.
@@ -3300,7 +3298,6 @@ function lateCell(d,w,h,u,r){
 }
 // All strips of a picture are out: how long after half.
 // Only this worker understands a batch-local stop for inline helpers.
-const inlineStopMarks=new Set(['d9e5d10f3b371b06747821719073c79f','ad63ed405822a6a885967b58ade2ec06','3c0da91bbbd27a9430b1986109c2c6ea','ea543384ec89afe82d3733273ed24cd3','14fa70a746344baebcc6d88b3976eb6e','04b22a7d2f4f51f7e49d8517ec89d4b6','24f57524e8223850381a4d868d292f4f','64e7574ed8e93cc3037d4520f3c3d3d0','e603e651867e4094755fc349eb701045','6938f7eaf74cc3c5b1371205836ef6d8','0de7ad682c159da505300eef091202b2','5ee97170b761043cedd9a2116f47ee0f','4d95e98f8d29456fbfaf3c08ad3edd2c','e287ec248f2ba702350ec1cad72511b4','5dff2ac4ad6a45914e4685ba1839e565'])
 function stopFinishedHelpers(part){
   if(!part.full||part.cutOver||part.stopSent||part.streams?.size!==12||
      part.completedStreams?.size!==12||!part.first?.job?.frameStamp)return
@@ -3311,7 +3308,7 @@ function stopFinishedHelpers(part){
     const n=h.node
     if(h.part!==part||h.who!==part.who||!h.units.size||h.alone||h.solo||h.desk||h.probe||
        h.cellTrial||h.stopped||h.race||h.again||!h.inlineSocket||h.inlineSocket!==n.sock||
-       n.sock.destroyed||nodes.get(n.id)!==n||!inlineStopMarks.has(n.realPrint??n.print))continue
+       n.sock.destroyed||nodes.get(n.id)!==n||!(n.realPrint??n.print))continue
     h.stopped=ms()
     polygon.stopped=(polygon.stopped??0)+1
     polygon.stoppedPieces=(polygon.stoppedPieces??0)+h.units.size
@@ -3727,7 +3724,7 @@ function liveTarget(p,part){
     p.fields===one.fields&&p.world===one.world&&s&&one.job?.frameStamp&&s.equals(one.job.frameStamp)&&
     !p.past&&!p.other&&!p.later&&!p.filled_&&!p.repeat85&&
     open.get(p.batch)===p&&m.jobs.get(p.batch)===p.job&&nodes.get(m.id)===m&&
-    inlineStopMarks.has(m.realPrint??m.print)&&!m.syncing&&!m.sock.destroyed
+    !!(m.realPrint??m.print)&&!m.syncing&&!m.sock.destroyed
 }
 function raceOwn(n,part,now,raced,way){
   if(!part.full||part.fills||part.stripOnly||!n.shares||n.queue?.length||n.partMute||

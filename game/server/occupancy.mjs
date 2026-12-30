@@ -155,7 +155,7 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
   const codes=new Map(),active=new WeakMap(),away=new Set()
   // Places without a seat, by the hash of their key. The file holds no key.
   const kept=new Map()
-  let writing=false,again=false,told=false
+  let writing=false,again=false,told=false,gone=false,readAt=0
   function put(proof,seat){
     kept.delete(proof)
     kept.set(proof,seat)
@@ -199,8 +199,7 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
       const bytes=snapshot()
       if(bytes){
         await writeFile(policy.file+'.new',bytes,{mode:0o600})
-        await rename(policy.file+'.new',policy.file)
-        owned=true
+        if(!gone){await rename(policy.file+'.new',policy.file);owned=true}
       }else if(owned&&existsSync(policy.file)){unlinkSync(policy.file);owned=false}
     }catch(error){trouble(error)}
     writing=false
@@ -216,15 +215,37 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
       renameSync(policy.file+'.end',policy.file)
     }catch(error){trouble(error)}
   }
+  // Another gateway goes on with these flights. It finds the places in the file when their pages knock there, so nothing is
+  // held or written here from now on, and whoever still knocks here is sent to knock again.
+  function handOver(){
+    saveNow()
+    gone=true
+    owned=false
+    kept.clear()
+    for(const a of away)forget(a)
+    for(const c of pilots){codes.delete(active.get(c));active.delete(c)}
+  }
+  // The places of the gateway that ran before, or runs beside this one, as they are now.
+  function takeOver(){
+    try{
+      const at=lstatSync(policy.beside).mtimeMs
+      if(at===readAt)return
+      readAt=at
+    }catch{return}
+    const found=restore(policy.beside)
+    gone=false
+    policy.found?.(found)
+  }
   // A file of another world stays untouched until this process has a place
   // of its own to write: the version it belongs to may be started again.
   let owned=false
-  function restore(){
-    if(!policy.file||!existsSync(policy.file))return []
+  function restore(file=policy.file){
+    if(!file||!existsSync(file))return []
+    const found=[]
     try{
-      const s=lstatSync(policy.file)
+      const s=lstatSync(file)
       if(!s.isFile()||s.size>size||(process.getuid&&(s.uid!==process.getuid()||s.mode&0o077)))throw Error('file refused')
-      const w=policy.world(),data=deserialize(readFileSync(policy.file)),at=Date.now()
+      const w=policy.world(),data=deserialize(readFileSync(file)),at=Date.now()
       if(data.schema!==1||data.clock!==w.clock||data.features!==w.features||!Array.isArray(data.seats)||
          !rebind(data,w.catalog))throw Error('another world')
       const ids=new Set()
@@ -232,16 +253,19 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
         if(!sound(p)||ids.has(p.id)||typeof origin!=='string'||!origin.startsWith('https://')||!/^[0-9a-f]{64}$/.test(proof)||
            !Number.isSafeInteger(left)||left>at||!(until>at)||until>left+keep)continue
         ids.add(p.id)
+        if(kept.get(proof)?.left>=left)continue
         restoreZoom(p)
         put(proof,{p,origin,left,until})
+        found.push(p)
       }
-      owned=true
-      console.log('Places kept across the restart:',kept.size)
-    }catch(error){kept.clear();console.warn('Kept places not taken over:',error.message)}
-    return [...kept.values()].map(s=>s.p)
+      if(file===policy.file)owned=true
+      console.log('Places kept across the restart:',found.length)
+    }catch(error){console.warn('Kept places not taken over:',error.message)}
+    return found
   }
   function issue(c){
     if(c.departing||c.socket.readyState!==1||active.has(c)||!c.origin?.startsWith('https://'))return
+    gone=false
     const key=randomBytes(32).toString('base64url')
     active.set(c,key)
     codes.set(key,c)
@@ -386,8 +410,10 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
         sweep()
         const a=codes.get(key)
         if(!a){
+          if(policy.beside)takeOver()
           expireKept()
           const proof=digest(key),s=kept.get(proof)
+          if(gone)return retry()
           if(!s||s.origin!==origin)return deny()
           if(socket.readyState!==1)return
           // Its body may still be in the world, in somebody's view.
@@ -399,6 +425,7 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
           settle(s.p,age)
           const others=[...pilots,...away].map(c=>c.p)
           while(others.some(q=>q.slot===s.p.slot))s.p.slot++
+          if(others.some(q=>q.id===s.p.id))s.p.id=1+Math.max(...others.map(q=>q.id),...[...kept.values()].map(k=>k.p.id))
           if(was)console.log('A place on a ship:',reboard(s.p,was,worldSecond(now()*.001),age,others))
           return seat(s.p,body)
         }
@@ -421,7 +448,7 @@ export function presence(pilots,join,now=()=>performance.now(),policy={}){
       claim()
     })
   }
-  return {issue,attach,leave,sweep,save,saveNow,restore,
+  return {issue,attach,leave,sweep,save,saveNow,restore,handOver,
     // Numbers of saved ships are not given to newcomers.
     get top(){let n=0;for(const s of kept.values())n=Math.max(n,s.p.id);return n},
     get kept(){return kept.size},

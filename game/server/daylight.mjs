@@ -146,6 +146,16 @@ export function dayControl({pilots,now,enabled,origin,path,clock=skyClock}){
       if(!owner&&t>=clock.current.at+ease)due=false
       return save(t)
     },
+    // From the gateway that ran before: the sun goes on where players saw it last
+    takeOver(path){
+      if(!enabled||owner)return
+      let s
+      try{s=JSON.parse(readFileSync(path,'utf8'))}catch{return}
+      if(s.schema!==1||s.origin!==origin||s.offset===clock.offset(now()))return
+      clock.restore(s.offset,Math.max(s.revision,clock.revision+1))
+      for(const pilot of pilots)send(pilot,now())
+      return save?.(now())
+    },
     state(){return enabled?info(null,now()):undefined}
   }
 }

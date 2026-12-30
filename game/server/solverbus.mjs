@@ -186,21 +186,15 @@ let controller,undrawn=[],coupled=[],wanted=[]
 // shareRows.undrawn (off by default): channels no machine of this pool draws: the closed cities 2,6,7,8,9 (PERI_RETIRE=127) and the old elevator 5 (PERI_RETIRE
 // with PERI_CIV_CABLE=1, scene.cpp getLift). They are delivered as before, but a machine that lags on them alone stays in the pool, and they do not count when
 // two machines' worlds are compared. Weather (3,4) is always drawn and is refused here.
-let undrawnNow=()=>null,seenList=null,provenFor=[]
-// The list counts only for machines whose fingerprint (program and all PERI_ settings, sent once by the worker) is named in shareRows.undrawnFor: whoever
-// changes a setting or the program changes the fingerprint and the list falls away by itself. ['any'] is for the lab only. Missing = the list does not count.
-// The replacement cable still samples model 5. The old city feeds alone
-// are unused by this exact renderer with PERI_RETIRE=127.
-const cityOnlyPrints=new Set(['304f90e7031e2888d3fabdc9f51ed719','81854499731a5fb7f5a8f4d455a556e7','70ae0fc1eed2f13f7d84e9fa4bc7bb71','00a8fdc6cb88fdb3102a0ba09ab0e490','a61e881f5b720ceeadf75501add2bd0b','d61ea5812aa5295da30d1a411a717b46','88768ab0c3d8d9ce1f6c6839b3530b47','3180cb9b5e848d716a3da57a373c5a1e','d9e5d10f3b371b06747821719073c79f','ad63ed405822a6a885967b58ade2ec06','3c0da91bbbd27a9430b1986109c2c6ea','ea543384ec89afe82d3733273ed24cd3','14fa70a746344baebcc6d88b3976eb6e','04b22a7d2f4f51f7e49d8517ec89d4b6','24f57524e8223850381a4d868d292f4f','64e7574ed8e93cc3037d4520f3c3d3d0','e603e651867e4094755fc349eb701045','6938f7eaf74cc3c5b1371205836ef6d8','0de7ad682c159da505300eef091202b2','5ee97170b761043cedd9a2116f47ee0f','4d95e98f8d29456fbfaf3c08ad3edd2c','e287ec248f2ba702350ec1cad72511b4','5dff2ac4ad6a45914e4685ba1839e565'])
+let undrawnNow=()=>null,seenList=null
+// The replacement cable still samples model 5. The old city feeds alone are unused by the renderer with PERI_RETIRE=127.
 const cityOnlyChannels=new Set([2,6,7,8,9])
 function shut(n,i){
   if(!undrawn[i])return false
-  const key=n.realPrint??n.print
-  if(cityOnlyPrints.has(key))return coupled[i].every(c=>cityOnlyChannels.has(c))
-  return provenFor.includes(key)||provenFor[0]==='any'
+  return !!(n.realPrint??n.print)&&coupled[i].every(c=>cityOnlyChannels.has(c))
 }
 export const undrawnFrom=f=>{undrawnNow=f}                               // share.mjs hands over the live settings: a change of config.json counts at once
-function lookUndrawn(){const q=undrawnNow()??null;if(q===seenList)return;seenList=q;provenFor=Array.isArray(q?.undrawnFor)?q.undrawnFor:[];setUndrawn(q?.undrawn)}
+function lookUndrawn(){const q=undrawnNow()??null;if(q===seenList)return;seenList=q;setUndrawn(q?.undrawn)}
 function setUndrawn(list){
   let l=Array.isArray(list)?list:[];if(!l.every(c=>c===5||transit(c))){console.error('shareRows.undrawn refused: only city channels and 5');l=[]}
   wanted=l;undrawn=coupled.map(g=>g.every(c=>l.includes(c)))
