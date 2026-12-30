@@ -25,7 +25,7 @@ Finished values, not causes. A pixel must not mix rock, soil, rain and wind agai
 
 **Causes for the patch maker:** rock kind, grain, cracks and wind at 16 m, about 6 bytes for each cell. No pixel reads them.
 
-**How fine:** stored down to 16 m, and 4 m where a simulation really made it. From 16 m to 25 cm the drawing VM makes the shape once for each patch, by one rule ([`land-detail.hpp`](../game/scene/render/land-detail.hpp)), and keeps it as a tile of the same kind. Finer than 25 cm: grass and stones are things, grains are only roughness.
+**How fine:** causes are stored down to 16 m, and 4 m where a simulation really made it. From 16 m to 25 cm the drawing VM makes the shape once for each patch, by one rule ([`land-detail.hpp`](../game/scene/render/land-detail.hpp)), and keeps it as a tile of the same kind. Finer than 25 cm: grass and stones are things, grains are only roughness.
 
 **Air tile:** `CWAIR003`, plus the means of 2 × 2 × 2 cells, 4 × 4 × 4 and so on, and the highest value in each block for skipping. **Cloud shadow tile:** share of sunlight that reaches the ground and three heights above it, on the ground grid, one for each moment.
 
@@ -52,6 +52,32 @@ Finished values, not causes. A pixel must not mix rock, soil, rain and wind agai
 - **Planets:** the programs that fill the tiles, from their simulations; colour and looks; how small shapes inside a cell vary.
 - **Engine:** list, state number, road, memory, the walk of a ray through the tiles, light on them.
 - **First test:** square B1 of the Dune Gulf, 65 km wide with 16 m cells, and one moment of clouds from [`clouds.cpp`](../planets/simulate/clouds.cpp), one drawing VM. Whole picture against main in five nature views. Under 1.5 times for land and air together: stop and change the method.
+
+## The whole globe, and every world
+
+Land no longer travels inside a version. One region of 524 km is a file of 3.8 GB, and Pelagos has 4,600 times its area. So tiles are split by how wide their cells are. Sizes are for Pelagos (radius 10,000 km), at 0.3 MB for a packed tile, measured on fine tiles.
+
+| Levels | Cell | Tiles | Packed | Where, and when made |
+| --- | --- | --- | --- | --- |
+| 0 to 4 | 61 to 3.8 km | 2,046 | 0.6 GB | In the version. 0 to 3 always in the memory of every drawing VM |
+| 5 to 8 | 1.9 km to 240 m | 522,000 | 157 GB | In the store, whole globe, made ahead once: 8 hours of one core at 55 ms a tile |
+| 9 to 18 | 120 m to 23 cm | too many | what players visit | In the store, made by background VMs when a player comes near, then kept |
+
+Other worlds the same: in the version down to cells of 4 km, in the store down to 250 m, finer near players. All worlds together stay under 1 GB in the version.
+
+**Two kinds of tiles, same grid, same names, same file, same store:**
+- **Causes**, from planets: ground, rock, soil, rivers, climate, wind, snow, plants. The whole globe at 1 km, finer wherever a simulation was run. Only background VMs read them. A finer piece carries the share `known`, so it joins the wider one without a seam.
+- **Finished tiles**, 24 bytes a cell as above, made from causes by one rule. Only these go to drawing VMs. The gateway reads their heights for feet and wheels, so foot and picture agree.
+
+**A tile's name in the store** is the sum of all that decides it: world, face, level, x, y, the rule's version, and the sums of the causes it read. So a better region or rule gives new names only to the tiles it changes, two versions of the game share all the others, and going back needs no copying. Any background VM makes the same bytes.
+
+**The rule may only read** the place and the causes within 8 cells of the tile's border at the cause's own level. No simulation runs while a player waits: what flows over long distances (rivers, ice, sand, climate) is in the causes before.
+
+**Coming near.** The gateway names the tiles for where a player will be in the next 10 s, coarse ones first. Background VMs make what is missing, drawing VMs fetch it and pass it on to each other. A picture never waits: it draws the finest level it has, and a finer one fades in. A trip from the menu asks for its goal's tiles when it starts.
+
+**The store** is a folder of files on several VMs in the private network, every tile on two of them. Finest tiles that nobody read for 30 days may be deleted, they can be made again.
+
+**Until drawing from tiles is live**, the old file `PERI_LAND` stays, at 4 GB at most for all regions together, because every drawing VM holds it in memory. New regions go into the store as causes and wait there.
 
 ## Open
 
