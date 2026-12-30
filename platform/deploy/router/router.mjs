@@ -2,8 +2,9 @@
 // One place per line, best first. If one does not answer, the next is tried:
 //   tcp ADDRESS PORT
 //   tls ADDRESS PORT FOLDER     mutual TLS, with ca.crt, worker.crt and worker.key in FOLDER
-// A changed file counts within 0.1 s for new connections. Pages have 6 s to move over by themselves, then
-// connections to any other place are cut. A file that makes no sense is ignored.
+// A changed file counts within 0.1 s. Connections to any other place are cut: idle ones at once, or the page would ask
+// the old place for the new program, and those that carry pictures after 6 s, so pages can move over by themselves.
+// A file that makes no sense is ignored.
 // systemd holds the port (cpuw-router.socket), so it stays open even while this program restarts.
 import net from 'node:net';
 import tls from 'node:tls';
@@ -11,7 +12,7 @@ import {readFileSync} from 'node:fs';
 
 const FILE = '/home/user/cpuw/route';
 let text = '', route = [], cut;
-const pipes = new Map; // browser's socket -> the line it was sent to
+const pipes = new Map; // browser's socket -> {line: where it was sent, busy: when something last came back}
 
 function parse(line) {
   const [kind, host, port, folder] = line.split(/\s+/);
@@ -35,7 +36,9 @@ function look() {
   } catch (e) { return console.error('Ignored:', e.message); }
   console.log('Now to', route[0].line.split(/\s+/).slice(0, 3).join(' '));
   clearTimeout(cut);
-  cut = setTimeout(() => { for (const [browser, line] of pipes) if (line !== route[0].line) browser.destroy(); }, 6000);
+  const leave = quiet => { for (const [browser, p] of pipes) if (p.line !== route[0].line && Date.now() - p.busy >= quiet) browser.destroy(); };
+  leave(300);
+  cut = setTimeout(leave, 6000, 0);
 }
 
 function serve(browser, places = route) {
@@ -58,7 +61,9 @@ function serve(browser, places = route) {
     clearTimeout(limit);
     if (browser.destroyed) return there.destroy();
     state = 'open';
-    pipes.set(browser, place.line);
+    const pipe = {line: place.line, busy: Date.now()};
+    pipes.set(browser, pipe);
+    there.on('data', () => { pipe.busy = Date.now(); });
     for (const s of [browser, there]) { s.setNoDelay(true); s.setKeepAlive(true, 8000); }
     browser.once('close', () => { pipes.delete(browser); there.destroy(); });
     there.once('close', () => { if (!browser.writableEnded) browser.end(); });

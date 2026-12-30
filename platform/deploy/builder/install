@@ -5,10 +5,12 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 private=${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}; . "$private/env"
 boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
+for vm in $FRONT_VMS; do
+  { $boat ssh "$vm" 'mkdir -p ~/cpuw/releases; [ -s ~/cpuw/route ] || echo "tcp 127.0.0.1 8101" > ~/cpuw/route'; "$here/router/install" "$vm"; } &
+done
+wait
 addresses=
 for vm in $FRONT_VMS; do
-  $boat ssh "$vm" 'mkdir -p ~/cpuw/releases; [ -s ~/cpuw/route ] || echo "tcp 127.0.0.1 8101" > ~/cpuw/route'
-  "$here/router/install" "$vm"
   addresses="$addresses$($boat ssh "$vm" 'node -p "JSON.parse(fs.readFileSync(os.homedir()+\"/cpuw/net.json\")).address"')
 "
 done
