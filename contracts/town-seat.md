@@ -58,19 +58,20 @@ end
 | `lift` | i32 | cm, before rounding |
 | `ground` | i32 | cm in the frame: the finished ground under and round the town |
 | `made` | i16 x 2 | cm that people added (+) or took away (-), and how: 0 wild, 1 levelled, 2 cut, 3 fill, 4 dam, 5 street, 6 drain, 7 dug water. Runs out to 0 before the edge |
-| `part` | i32 | id, kind, stone, x z (cm), turn (1/65536), half length, half width (cm), y (25 cm), lift (25 cm), foot (cm under y), y at the far end of a slope (cm) |
+| `part` | i32 | id, kind, of, form, stone, x z (cm), turn (1/65536), half length, half width (cm), y (25 cm from the town's origin), lift (25 cm), foot, low, top (cm from its y), y at the far end of a slope (cm) |
 | `line` | i32 | part it belongs to, x y z (cm): outline of quays, course of drains |
 | `start` | i32 | x y z (cm), turn: where people arrive |
 
-**Part kinds:** 1 building, 2 street, 3 stair, 4 wall, 5 square, 6 pad, 7 quay, 8 pier, 9 bridge, 10 drain, 11 garden. **`id`** is the number of the line in the town's plan, or the maker's own count, and stays the same as long as the plan does. **Stone** is the number that the places already use for materials; what it looks like belongs to "stone and weather of the place".
+**Part kinds:** 1 building, 2 street, 3 stair, 4 wall, 5 square, 6 pad, 7 quay, 8 pier, 9 bridge, 10 drain, 11 garden, 12 foundation. A foundation, a wall and the steps to a door are bodies and rows of their own, never part of the building.
+**`id`** is a fixed number written into the line of the plan. A line that goes takes its number with it, no other changes. A ray that hits a part gives the same number back (`Found::house`). **`of`** is the part it belongs to, or 0. **`form`** is a hash of all it is built from except its seat: line, seed, stone, version of the maker. Equal form, equal bricks. **`low`** and **`top`** count roofs, masts and signs. **`stone`** is the material number that the places use; its looks belong to "stone and weather of the place".
 
 ## Who reads what
 
-- **Bricks:** a building whose row changed only in `y` and `lift` is moved by whole steps. Changed `foot`: only its foundation is made again. Streets, stairs and walls are made again when their row changes.
+- **Bricks:** a building whose row changed only in `y` and `lift` is moved by whole steps. A foundation is made again when its own row changes. Streets, stairs and walls are made again when their row changes.
 - **Exact shapes:** the town's own files, written from the seat in the same run.
 - **Ground tiles:** land without the town, plus `made`. The rule for finished tiles adds it; the causes stay as nature left them.
 - **Feet:** `ground`, then the floors, cuts and walls written from the seat.
 
 ## Check, for anybody
 
-`game/places/seat/check.py [NAME...]` prints for each town, in a few minutes for all: largest gap under a building, deepest burial of a door, steepest street, largest step at the edge of the kept land, people above or below their floor. The first column is the game before the seats.
+`game/places/seat/check [NAME...]` prints for each town, in a few minutes for all: largest gap under a building, deepest burial of a door, steepest street, largest step at the edge of the kept land, people above or below their floor. The first column is the game before the seats.
