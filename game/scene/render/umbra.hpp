@@ -546,7 +546,10 @@ inline void Page::build(unsigned section){
     const Page* base=chain?nullptr:parent();
     constexpr int width=48,height=64,ox=7,oy=23;
     constexpr int half=edge/2;
-    alignas(64) float h[width*height],irradiance[width*height];
+    // A page asks for its parent, up to 26 levels inside each other. So what a level works on lies on the heap: on the stack it filled the 4 MB of a thread.
+    struct Work {alignas(64) float h[width*height],irradiance[width*height];Frame local;};
+    const std::unique_ptr<Work> work(new Work);
+    float *const h=work->h,*const irradiance=work->irradiance;
     const int id=address.id;
     const auto& pole=sourcePole(id,address.emitter,address.tick);
     const auto& solar=pole.direction;
@@ -559,7 +562,7 @@ inline void Page::build(unsigned section){
     const double cp=std::cos(phi),sp=std::sin(phi),ct=std::cos(theta),st=std::sin(theta);
     D meridian=axisA*cp+axisB*sp,east=axisA*(-sp)+axisB*cp;
     D origin=solar*ct+meridian*st,south=meridian*ct-solar*st;
-    Frame local;
+    Frame& local=work->local;
     // Ground farther than the local channel resolution samples the
     // envelope of the valley. Initialize outside the hydraulic shell
     // so distant pages never solve river tiles finer than their pitch.
