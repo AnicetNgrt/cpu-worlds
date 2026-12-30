@@ -7,6 +7,7 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | `build/draw` | Draws a spot from the 24 distances, straight down and at a slant, in grey and in colour. 1 to 3 s a picture on 16 cores |
 | [`live-views.txt`](live-views.txt), `live.py` | The live game: 59 fixed views, the 24 distances, and a comparison of two drawings of the same views with their CPU-seconds |
 | `shapes.py` | Bare grey land, ours beside a real range alike in relief, to be judged blind by its shape alone. `shapes.py numbers`: slopes, relief by size, streams, crests, valley floors and grid directions of a height grid beside 48 real places, in 20 s; ends with 1 if ours are outside |
+| `grain.py` | Is it a soup of grain? Inside patches of one material: how the contrast is shared out between shapes of 1-3, 3-10, 10-30 and 30-100 pixels, how unevenly the grain lies and how far shapes join into lines. `grain.py flicker`: what else changes when the camera turns a little. The same for photographs. 10 s for 50 pictures |
 | `specks.py` | Single specks of land or water, under 4 pixels, in pictures from high up. For every change to a coast, before and after, in the `space-`, `continent-` and `high-` views |
 | `sheet.py` | Puts pictures side by side |
 | `laws.py` | Checks what must hold: water, balance, slopes, rivers, grid directions, repeats, level against level. The allowed ranges are measured from real land by the same code: [`ranges.json`](ranges.json) |
