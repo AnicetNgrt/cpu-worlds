@@ -1,0 +1,14 @@
+# Contracts
+
+What one part gives another. These are first drafts, meant to be improved quickly by their owner.
+
+| Contract | Owner | Used by |
+| --- | --- | --- |
+| [`planet-state.md`](planet-state.md): what the planet is at any spot and scale | Planets | Engine, platform |
+| [`scene.md`](scene.md): cities, ships, moving things, lights | Engine | Platform |
+| [`frame.md`](frame.md): camera in, finished picture out, and its cost | Engine | Platform |
+| [`metrics.md`](metrics.md): how we record speed | Platform | Everyone |
+
+- Only the owner changes a contract. Others propose the change on `main` in one commit. The owner answers within the hour.
+- Prefer adding to changing. A breaking change raises the version number and updates every user in the same landing.
+- Every contract has one small sample and one check that reads it.

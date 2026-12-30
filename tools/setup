@@ -1,0 +1,14 @@
+#!/bin/sh
+# Turns on the safety checks in this clone. Safe to run again.
+set -eu
+cd "$(dirname "$0")/.."
+git config core.hooksPath tools/hooks
+command -v gitleaks >/dev/null || { echo "Install gitleaks first: brew install gitleaks" >&2; exit 1; }
+case "$(git config user.email || true)" in
+  *noreply*) ;;
+  *) echo "Set a private commit address first, for example:" >&2
+     echo "  git config user.email <id>+<login>@users.noreply.github.com" >&2; exit 1 ;;
+esac
+tools/check
+tools/check-secrets --all
+echo "Ready."

@@ -1,0 +1,18 @@
+# Tools
+
+| Command | What it does |
+| --- | --- |
+| `tools/setup` | Turns on the safety checks and a private commit address. Run once per clone |
+| `tools/check` | Data files, links between documents, scripts, file sizes |
+| `tools/check-secrets` | Looks for keys, private links, VM ids and personal data. `--staged`, `--all` (whole history) |
+| `tools/land` | From an agent's worktree: rebase on `main`, run all checks, move `main` forward. Does not publish |
+| `tools/show "note" file...` | Puts pictures or films in the gallery with a note. `--check` only tests access |
+| `tools/fly.mjs` | Flies the live game in Chrome on a VM and prints pictures per second and gaps |
+
+`tools/show` reads VM names from `env` in the private folder: `$CPU_WORLDS_PRIVATE`, or `~/cpu-worlds-private`.
+
+Run `fly.mjs` on a VM with Node 22 or newer and Chrome:
+
+```sh
+echo '{"url":"<game link>","places":["Birch wood","Gorge city"],"out":"/dev/shm/fly"}' | node tools/fly.mjs
+```

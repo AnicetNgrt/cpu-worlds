@@ -1,0 +1,20 @@
+#!/bin/sh
+# Puts pictures or films in the gallery. The gallery's key never leaves its VM.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+. "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
+boat=$(command -v boat || echo "$HOME/.ascii/bin/boat")
+dir=/dev/shm/show-$$
+[ $# -ge 1 ] || { echo 'usage: tools/show "note" file...   or   tools/show --check' >&2; exit 2; }
+"$boat" ssh "$GALLERY_VM" "mkdir -p $dir" >/dev/null
+trap '"$boat" ssh "$GALLERY_VM" "rm -r $dir" >/dev/null' EXIT
+"$boat" scp "$here/platform/gallery/post.py" "$GALLERY_VM:$dir/post.py" >/dev/null
+if [ "$1" = --check ]; then "$boat" ssh "$GALLERY_VM" "python3 -I $dir/post.py --check"; exit; fi
+note=$1; shift
+printf '%s' "$note" > "${TMPDIR:-/tmp}/show-note-$$"
+"$boat" scp "${TMPDIR:-/tmp}/show-note-$$" "$GALLERY_VM:$dir/note" >/dev/null; rm "${TMPDIR:-/tmp}/show-note-$$"
+for f in "$@"; do
+  name=$(basename "$f" | tr -c 'A-Za-z0-9._\n-' '-')
+  "$boat" scp "$f" "$GALLERY_VM:$dir/$name" >/dev/null
+  "$boat" ssh "$GALLERY_VM" "python3 -I $dir/post.py $dir/note $dir/$name"
+done

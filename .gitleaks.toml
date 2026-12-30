@@ -1,0 +1,57 @@
+title = "CPU Worlds"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "boat-private-link"
+description = "Private boat.dev link"
+regex = '''box-node-[0-9a-f]{8,}'''
+
+[[rules]]
+id = "boat-vm-id"
+description = "boat.dev VM id"
+regex = '''\bbx_[a-z0-9]{8}\b'''
+
+[[rules]]
+id = "link-token"
+description = "Token in a link"
+regex = '''[?&]_token=[A-Za-z0-9._~-]{6,}'''
+
+[[rules]]
+id = "home-folder"
+description = "Home folder that names a person"
+regex = '''(?i)(?:/Users/|/home/|C:\\Users\\)(?:[a-z][a-z0-9._-]+)'''
+[[rules.allowlists]]
+regexes = ['''/home/user\b''']
+
+[[rules]]
+id = "email-address"
+description = "Personal email address"
+regex = '''[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.(?:com|dev|io|net|org|fr|ai|co)\b'''
+[[rules.allowlists]]
+regexes = ['''noreply''']
+
+[[rules]]
+id = "tailscale-address"
+description = "Tailscale address"
+regex = '''\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b'''
+
+[[rules]]
+id = "claude-key"
+description = "Claude key or login"
+regex = '''sk-ant-[A-Za-z0-9_-]{16,}'''
+
+[[rules]]
+id = "boat-share-code"
+description = "boat.dev share code"
+regex = '''\bbsh_[A-Za-z0-9]{6,}'''
+
+[[rules]]
+id = "private-key-block"
+description = "Private key"
+regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----'''
+
+[[rules]]
+id = "boat-api-key"
+description = "boat.dev API key"
+regex = '''\b(?:boat|box)_[A-Za-z0-9]{16,}\b'''

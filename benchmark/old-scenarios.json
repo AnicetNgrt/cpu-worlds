@@ -1,0 +1,1526 @@
+[
+ {
+  "id": "arrival-aqueduct",
+  "title": "Twin rows of arches",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-ark",
+  "title": "The travelling gardens",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "soundings-cinder-soil",
+  "title": "Land on Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "crescent-aurelia",
+  "title": "Track the limb of Aurelia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "ringline-aurelia-rings",
+  "title": "Enter the rings of Aurelia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-pass-town",
+  "title": "The toll at the mountain pass",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-pilgrim-ship",
+  "title": "A ship above the hills",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-gate-bridge",
+  "title": "The four bridge towers",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nadir-pelagos",
+  "title": "Look down on Pelagos from orbit",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-watershed-forest",
+  "title": "Find a vantage point at Pelagos · the forest edge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-volcano-vesper",
+  "title": "A volcano on glowing ground",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-freight-giant",
+  "title": "A freighter and its cranes",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-ocean-capital",
+  "title": "The capital on deep water",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "outlook-cinder",
+  "title": "Watch Cinder turn below",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "drift-pelagos-soil",
+  "title": "Cross the ground on Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-dune-field",
+  "title": "Sand beyond the crest",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-breakers-wreck",
+  "title": "The wreck above the lava",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-sulphur-works",
+  "title": "Furnaces over cooling lava",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lowpoint-vesper",
+  "title": "Run low over Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-wheel",
+  "title": "A valley in a wheel",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-mast-town",
+  "title": "Highland masts and cables",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waypoint-watershed-shore",
+  "title": "Sunrise at the Pelagos shore",
+  "light": "Dawn",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-carved-town",
+  "title": "Halls in the canyon wall",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-moon-capital",
+  "title": "Cables over a lunar crater",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "glider-glacia",
+  "title": "Follow the horizon over Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-shipstreet",
+  "title": "A street through a ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "groundwork-watershed-cave",
+  "title": "Widen the view at Pelagos · the cave entrance",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-harbour-tropic",
+  "title": "Houses over the lagoon",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-elevator-ring",
+  "title": "The suspended hoop",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-birch-wood",
+  "title": "White trunks on the hillside",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nadir-cinder",
+  "title": "Look down on Cinder from orbit",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waterfront-passage",
+  "title": "Across Pelagos from the gorge to the capital",
+  "light": "Day",
+  "seconds": 300.0
+ },
+ {
+  "id": "flightline-glacia-soil",
+  "title": "A low pass and landing on Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-rim-city",
+  "title": "A city on the crater wall",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-boulder-village",
+  "title": "The abandoned stop",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-gorge",
+  "title": "Gorge city terraces",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "outlook-vesper",
+  "title": "Watch Vesper turn below",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-ring-yard",
+  "title": "A ship under construction",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-walk-town",
+  "title": "The walking mine",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "soundings-watershed-lake",
+  "title": "Sunset at the lake on Pelagos",
+  "light": "Dusk",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-pack-ice",
+  "title": "The shelf ice edge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-harbour-ship",
+  "title": "A harbour in orbit",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lowpoint-glacia",
+  "title": "Run low over Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-fjord",
+  "title": "A narrow sea inlet",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-vesper-soil",
+  "title": "A closer look at the surface of Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-town-16158",
+  "title": "Farms at the river mouth",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-cloud-ring",
+  "title": "A loop above the clouds",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "slingshot-pelagos",
+  "title": "Drop from high orbit over Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-monolith-street",
+  "title": "Block houses along the track",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-glacia-soil",
+  "title": "A closer look at the surface of Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-cave-foundry",
+  "title": "Furnaces in a lava tube",
+  "light": "Low sun",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-bell-city",
+  "title": "Tents in the ice cleft",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-skylight-city",
+  "title": "The city beneath a skylight",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "outlook-glacia",
+  "title": "Watch Glacia turn below",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-raft-city",
+  "title": "Decks above a gas giant",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-lake-shore",
+  "title": "The deep lake",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "drift-watershed-lake",
+  "title": "Follow the terrain at Pelagos · the lake basin",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-bow",
+  "title": "A wall against the lava",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "glider-pelagos",
+  "title": "Follow the horizon over Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-hanging-city",
+  "title": "Gardens in open air",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-river-dam",
+  "title": "The broken dam",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waypoint-vesper-soil",
+  "title": "The horizon on Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-great-stair",
+  "title": "Gates along the stairway",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-cloud-mast",
+  "title": "A mast in open sky",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "slingshot-cinder",
+  "title": "Drop from high orbit over Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-waterfall",
+  "title": "The mountain falls",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "groundwork-cinder-soil",
+  "title": "A wider view of Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-palm-island",
+  "title": "A beach inside the reef",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-bell-city",
+  "title": "A closer look at the hanging tent city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "inset-vesper",
+  "title": "Survey the illuminated side of Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-garden-town",
+  "title": "Town gardens",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-raft-city",
+  "title": "From orbit to Raft city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-volcano",
+  "title": "The smoking cone",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "flightline-watershed-forest",
+  "title": "Land after a close pass at Pelagos · the forest edge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-monolith-town",
+  "title": "Gardens on terraces",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lowpoint-pelagos",
+  "title": "Run low over Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-hanging-city",
+  "title": "Pull back from the hanging city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-coast-town",
+  "title": "Where the coast roads meet",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "soundings-pelagos-soil",
+  "title": "Land on Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-sledge-town",
+  "title": "Back to the town on sledges",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-cloud-mast",
+  "title": "Slip alongside the hanging mast",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "glider-cinder",
+  "title": "Follow the horizon over Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-lava-bridge",
+  "title": "The molten lake crossing",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-watershed-shore",
+  "title": "Find a vantage point at Pelagos · the shore",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-canyon-rim",
+  "title": "A drop into the river canyon",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-ark",
+  "title": "From orbit, inspect the Ark",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "slingshot-vesper",
+  "title": "Drop from high orbit over Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "brightarc-aurelia-rings",
+  "title": "Watch the ring plane draw nearer",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-rock-island",
+  "title": "The heated island",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-pilgrim-ship",
+  "title": "Fly towards the pilgrim ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-hamlet",
+  "title": "The stone vaults",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "drift-watershed-cave",
+  "title": "Follow the terrain at Pelagos · the cave entrance",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "inset-glacia",
+  "title": "Survey the illuminated side of Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-birch-wood",
+  "title": "A closer look at the birch wood",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "architects-of-the-sky",
+  "title": "Ships, suspended cities and planetary rings",
+  "light": "Day",
+  "seconds": 300.0
+ },
+ {
+  "id": "portside-freight-giant",
+  "title": "Drop in from orbit at the giant freighter",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-rim-city",
+  "title": "From orbit to the lunar terraces",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "drift-cinder-soil",
+  "title": "Cross the ground on Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-gorge",
+  "title": "Widen the view over the terraces above the falls",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "glider-vesper",
+  "title": "Follow the horizon over Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-breakers-wreck",
+  "title": "Approach the stranded ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-walk-town",
+  "title": "Slip alongside the walking town on Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waypoint-watershed-forest",
+  "title": "Follow the horizon at Pelagos · the forest edge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-pack-ice",
+  "title": "Descend for a closer view of the frozen sea",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-wheel",
+  "title": "A closer look at Wheel city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "slingshot-glacia",
+  "title": "Drop from high orbit over Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-fjord",
+  "title": "Close in on the northern fjord",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-moon-capital",
+  "title": "From orbit to the moon capital",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-town-16158",
+  "title": "Drop in from orbit at River Town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waypoint-glacia-soil",
+  "title": "The horizon on Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "inset-aurelia",
+  "title": "Survey the illuminated side of Aurelia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-monolith-street",
+  "title": "Fly in to Monolith street",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-elevator-ring",
+  "title": "Night at the elevator ring",
+  "light": "Night",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-cave-foundry",
+  "title": "Inspect the cave foundry",
+  "light": "Low sun",
+  "seconds": 30.0
+ },
+ {
+  "id": "groundwork-watershed-lake",
+  "title": "Widen the view at Pelagos · the lake basin",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "climb-pelagos",
+  "title": "Climb back into orbit above Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-skylight-city",
+  "title": "Leave orbit for the moon’s cavern city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-boulder-village",
+  "title": "Pass beside Boulder village",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-lake-shore",
+  "title": "Widen the view over the lakeshore",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "groundwork-pelagos-soil",
+  "title": "A wider view of Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-bow",
+  "title": "Pass beside Bow city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-ring-yard",
+  "title": "From orbit, zoom in on the orbital shipyard",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "coast-cinder",
+  "title": "Watch the local surface slip by on Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-river-dam",
+  "title": "Descend for a closer view of the remains of the river dam",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-harbour-ship",
+  "title": "Close in on the harbour ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-great-stair",
+  "title": "Fly towards the great stair",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "flightline-watershed-shore",
+  "title": "Land after a close pass at Pelagos · the shore",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "inset-pelagos",
+  "title": "Survey the illuminated side of Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-waterfall",
+  "title": "Drop in from orbit at the waterfall",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-cloud-ring",
+  "title": "On the way down to the cloud city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-palm-island",
+  "title": "Approach the palm island",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "climb-cinder",
+  "title": "Climb back into orbit above Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "flightline-vesper-soil",
+  "title": "A low pass and landing on Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-garden-town",
+  "title": "A closer look at the garden town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-boulder-village",
+  "title": "Leave orbit for Boulder village",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-volcano",
+  "title": "From orbit to the Pelagos volcano",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "coast-vesper",
+  "title": "Watch the local surface slip by on Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-ring-yard",
+  "title": "Pull back from the orbital shipyard",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-monolith-town",
+  "title": "Pull back from Monolith town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-cinder-soil",
+  "title": "A closer look at the surface of Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-coast-town",
+  "title": "Pass beside the coastal farm town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-harbour-ship",
+  "title": "Pass beside the harbour ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-sledge-town",
+  "title": "Descend for a closer view of the ice harbour",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "dive-glacia",
+  "title": "From orbit down to Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waypoint-cinder-soil",
+  "title": "The horizon on Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-lava-bridge",
+  "title": "Close in on the lava bridge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-cloud-ring",
+  "title": "Descend for a closer view of the cloud city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-canyon-rim",
+  "title": "On the way down to the canyon rim",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "inset-cinder",
+  "title": "Survey the illuminated side of Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "flightline-cinder-soil",
+  "title": "A low pass and landing on Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-rock-island",
+  "title": "Approach the town in the ice",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-bell-city",
+  "title": "Fly towards the hanging tent city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-hamlet",
+  "title": "Zoom in on the vaulted hamlet",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "climb-vesper",
+  "title": "Climb back into orbit above Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-raft-city",
+  "title": "Approach from orbit and survey Raft city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-aqueduct",
+  "title": "Leave orbit for the aqueduct",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "soundings-glacia-soil",
+  "title": "Land on Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "ice-to-fire",
+  "title": "Ice, a rocky moon and the lava fields",
+  "light": "Day",
+  "seconds": 300.0
+ },
+ {
+  "id": "breadth-pass-town",
+  "title": "Widen the view over the toll town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-hanging-city",
+  "title": "Fly in to the hanging city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "coast-glacia",
+  "title": "Watch the local surface slip by on Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-gate-bridge",
+  "title": "Track past the gorge bridge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "drift-glacia-soil",
+  "title": "Cross the ground on Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-volcano-vesper",
+  "title": "From orbit, zoom in on the Vesper volcano",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-cloud-mast",
+  "title": "Inspect the hanging mast",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-ocean-capital",
+  "title": "Fly towards the ocean capital",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "crescent-pelagos",
+  "title": "Track the limb of Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "groundwork-glacia-soil",
+  "title": "A wider view of Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-dune-field",
+  "title": "Approach from orbit and survey the dune field",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-ark",
+  "title": "From orbit to the Ark",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-sulphur-works",
+  "title": "Fly in to the sulphur works",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "climb-glacia",
+  "title": "Climb back into orbit above Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "ringwall-aurelia-rings",
+  "title": "Follow the illuminated face of the rings",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-pilgrim-ship",
+  "title": "Open the view over the pilgrim ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-mast-town",
+  "title": "Zoom in on the highland town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-pelagos-soil",
+  "title": "A closer look at the surface of Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-carved-town",
+  "title": "Leave orbit for the rock carvers’ town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "dive-pelagos",
+  "title": "From orbit down to Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-freight-giant",
+  "title": "Pass beside the giant freighter",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-shipstreet",
+  "title": "Pull back from Ship street",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waypoint-pelagos-soil",
+  "title": "The horizon on Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-harbour-tropic",
+  "title": "Pass beside the tropical harbour",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-breakers-wreck",
+  "title": "From orbit, inspect the stranded ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "crescent-cinder",
+  "title": "Track the limb of Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-bow",
+  "title": "Leave orbit for Bow city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "flightline-pelagos-soil",
+  "title": "A low pass and landing on Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-river-dam",
+  "title": "Open the view over the remains of the river dam",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-wheel",
+  "title": "Fly towards Wheel city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-great-stair",
+  "title": "Track past the great stair",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nadir-vesper",
+  "title": "Look down on Vesper from orbit",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-moon-capital",
+  "title": "Approach from orbit and survey the moon capital",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-waterfall",
+  "title": "From orbit, zoom in on the waterfall",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "soundings-vesper-soil",
+  "title": "Land on Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-palm-island",
+  "title": "Follow the approach to the palm island",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "coast-pelagos",
+  "title": "Watch the local surface slip by on Pelagos",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-elevator-ring",
+  "title": "Approach the elevator ring",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-garden-town",
+  "title": "On the way down to the garden town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "drift-vesper-soil",
+  "title": "Cross the ground on Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-volcano",
+  "title": "Approach the Pelagos volcano",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-ark",
+  "title": "Approach from orbit and survey the Ark",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "dive-cinder",
+  "title": "From orbit down to Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-monolith-town",
+  "title": "Zoom in on Monolith town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "groundwork-vesper-soil",
+  "title": "A wider view of Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-coast-town",
+  "title": "Leave orbit for the coastal farm town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-pilgrim-ship",
+  "title": "Head for the pilgrim ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "crescent-vesper",
+  "title": "Track the limb of Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-sledge-town",
+  "title": "Open the view over the ice harbour",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-freight-giant",
+  "title": "Zoom in on the giant freighter",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-lava-bridge",
+  "title": "Pass beside the lava bridge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "soundings-watershed-cave",
+  "title": "Descend into Pelagos · the cave entrance",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-canyon-rim",
+  "title": "Descend for a closer view of the canyon rim",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nadir-glacia",
+  "title": "Look down on Glacia from orbit",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-bell-city",
+  "title": "Head for the hanging tent city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-rock-island",
+  "title": "Follow the approach to the town in the ice",
+  "light": "Low sun",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-watershed-cave",
+  "title": "Find a vantage point at Pelagos · the cave entrance",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-hamlet",
+  "title": "Drop in from orbit at the vaulted hamlet",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "outlook-aurelia",
+  "title": "Watch Aurelia turn below",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-raft-city",
+  "title": "Inspect Raft city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-canyon-rim",
+  "title": "Open the view over the canyon rim",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "waypoint-watershed-cave",
+  "title": "Follow the horizon at Pelagos · the cave entrance",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "five-worlds-crossing",
+  "title": "A crossing of five worlds",
+  "light": "Day",
+  "seconds": 300.0
+ },
+ {
+  "id": "parallax-rock-island",
+  "title": "Slip alongside the town in the ice",
+  "light": "Low sun",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-hanging-city",
+  "title": "Leave orbit for the hanging city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "dive-vesper",
+  "title": "From orbit down to Vesper",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-hamlet",
+  "title": "From orbit, zoom in on the vaulted hamlet",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-boulder-village",
+  "title": "Zoom in on Boulder village",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-aqueduct",
+  "title": "Close in on the aqueduct",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "flightline-watershed-cave",
+  "title": "Land after a close pass at Pelagos · the cave entrance",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "crescent-glacia",
+  "title": "Track the limb of Glacia",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-pass-town",
+  "title": "Approach from orbit and survey the toll town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-ring-yard",
+  "title": "Leave orbit for the orbital shipyard",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-gate-bridge",
+  "title": "Head for the gorge bridge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "soundings-watershed-forest",
+  "title": "Descend into Pelagos · the forest edge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "facades-volcano-vesper",
+  "title": "Zoom in on the Vesper volcano",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nadir-aurelia",
+  "title": "Look down on Aurelia from orbit",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-harbour-ship",
+  "title": "Pull back from the harbour ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-ocean-capital",
+  "title": "Descend to the ocean capital",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "drift-watershed-forest",
+  "title": "Follow the terrain at Pelagos · the forest edge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-dune-field",
+  "title": "Widen the view over the dune field",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "overlook-breakers-wreck",
+  "title": "From orbit to the stranded ship",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "outlook-pelagos",
+  "title": "Watch Pelagos turn below",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-sulphur-works",
+  "title": "Pass beside the sulphur works",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-wheel",
+  "title": "Open the view over Wheel city",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-mast-town",
+  "title": "From orbit, zoom in on the highland town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "groundwork-watershed-forest",
+  "title": "Widen the view at Pelagos · the forest edge",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lowpoint-cinder",
+  "title": "Run low over Cinder",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "nearfield-carved-town",
+  "title": "Close in on the rock carvers’ town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-moon-capital",
+  "title": "Slip alongside the moon capital",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "portside-shipstreet",
+  "title": "Drop in from orbit at Ship street",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "shelter-watershed-lake",
+  "title": "Find a vantage point at Pelagos · the lake basin",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "arrival-harbour-tropic",
+  "title": "Fly in to the tropical harbour",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "breadth-cloud-mast",
+  "title": "Widen the view over the hanging mast",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "parallax-carved-town",
+  "title": "Pass beside the rock carvers’ town",
+  "light": "Day",
+  "seconds": 30.0
+ },
+ {
+  "id": "lookout-shipstreet",
+  "title": "From orbit, zoom in on Ship street",
+  "light": "Day",
+  "seconds": 30.0
+ }
+]

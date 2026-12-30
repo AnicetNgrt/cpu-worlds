@@ -1,0 +1,359 @@
+[
+ {
+  "id": "gorge",
+  "name": "Gorge city",
+  "planet": "Pelagos",
+  "about": "Tundra · carver · energy · 1,545,400 people",
+  "inside_ship": true
+ },
+ {
+  "id": "harbour-ship",
+  "name": "Harbour ship",
+  "planet": "Pelagos",
+  "about": "Orbit · shipwright · harbour · 38,108 people",
+  "inside_ship": true
+ },
+ {
+  "id": "ocean-capital",
+  "name": "Ocean capital",
+  "planet": "Pelagos",
+  "about": "Open sea · neon · capital · 300,000,000 people",
+  "inside_ship": true
+ },
+ {
+  "id": "ark",
+  "name": "Ark",
+  "planet": "Pelagos",
+  "about": "On board · terrace · trade · 17,640 people",
+  "inside_ship": true
+ },
+ {
+  "id": "elevator-ring",
+  "name": "Elevator ring",
+  "planet": "Pelagos",
+  "about": "Orbit · disc · harbour · 1,665,560 people",
+  "inside_ship": true
+ },
+ {
+  "id": "pass-town",
+  "name": "Toll town",
+  "planet": "Pelagos",
+  "about": "Tundra · vault · trade · 13,955 people",
+  "inside_ship": true
+ },
+ {
+  "id": "garden-town",
+  "name": "Garden town",
+  "planet": "Pelagos",
+  "about": "Town with gardens",
+  "inside_ship": true
+ },
+ {
+  "id": "shipstreet",
+  "name": "Ship street",
+  "planet": "Pelagos",
+  "about": "Pelagos · Ship street",
+  "inside_ship": true
+ },
+ {
+  "id": "harbour-tropic",
+  "name": "Tropic harbour town",
+  "planet": "Pelagos",
+  "about": "Lagoon · piers · fishing",
+  "inside_ship": true
+ },
+ {
+  "id": "monolith-street",
+  "name": "Monolith street",
+  "planet": "Pelagos",
+  "about": "Tundra · monolith · trade",
+  "inside_ship": true
+ },
+ {
+  "id": "carved-town",
+  "name": "Rock carvers' town",
+  "planet": "Pelagos",
+  "about": "Canyon · carver · halls in the rock",
+  "inside_ship": true
+ },
+ {
+  "id": "hamlet",
+  "name": "Vaulted hamlet",
+  "planet": "Pelagos",
+  "about": "Tundra · terrace · farm · 330 people",
+  "inside_ship": true
+ },
+ {
+  "id": "monolith-town",
+  "name": "Monolith town",
+  "planet": "Pelagos",
+  "about": "Grassland · monolith · homes",
+  "inside_ship": true
+ },
+ {
+  "id": "waterfall",
+  "name": "High waterfall",
+  "planet": "Pelagos",
+  "about": "Nature · mountains",
+  "inside_ship": true
+ },
+ {
+  "id": "canyon-rim",
+  "name": "Canyon rim",
+  "planet": "Pelagos",
+  "about": "Nature · desert",
+  "inside_ship": true
+ },
+ {
+  "id": "great-stair",
+  "name": "Great stair",
+  "planet": "Pelagos",
+  "about": "Tundra · great works",
+  "inside_ship": true
+ },
+ {
+  "id": "gate-bridge",
+  "name": "Gate bridge",
+  "planet": "Pelagos",
+  "about": "Tundra · great works",
+  "inside_ship": true
+ },
+ {
+  "id": "aqueduct",
+  "name": "Aqueduct",
+  "planet": "Pelagos",
+  "about": "Tundra · great works",
+  "inside_ship": true
+ },
+ {
+  "id": "river-dam",
+  "name": "River dam",
+  "planet": "Pelagos",
+  "about": "Grassland · great works",
+  "inside_ship": true
+ },
+ {
+  "id": "birch-wood",
+  "name": "Birch wood",
+  "planet": "Pelagos",
+  "about": "Nature · hills",
+  "inside_ship": true
+ },
+ {
+  "id": "lake-shore",
+  "name": "Lake shore",
+  "planet": "Pelagos",
+  "about": "Nature · lake",
+  "inside_ship": true
+ },
+ {
+  "id": "dune-field",
+  "name": "Dune field",
+  "planet": "Pelagos",
+  "about": "Nature · desert",
+  "inside_ship": true
+ },
+ {
+  "id": "palm-island",
+  "name": "Palm island",
+  "planet": "Pelagos",
+  "about": "Nature · island",
+  "inside_ship": true
+ },
+ {
+  "id": "fjord",
+  "name": "Fjord",
+  "planet": "Pelagos",
+  "about": "Nature · fjord",
+  "inside_ship": true
+ },
+ {
+  "id": "volcano",
+  "name": "Volcano",
+  "planet": "Pelagos",
+  "about": "Nature · volcano",
+  "inside_ship": true
+ },
+ {
+  "id": "pack-ice",
+  "name": "Pack ice",
+  "planet": "Pelagos",
+  "about": "Nature · polar sea",
+  "inside_ship": true
+ },
+ {
+  "id": "pilgrim-ship",
+  "name": "Pilgrim ship",
+  "planet": "Pelagos",
+  "about": "Sky · giant ship · pilgrims · 1,562 people",
+  "inside_ship": true
+ },
+ {
+  "id": "freight-giant",
+  "name": "Freight giant",
+  "planet": "Pelagos",
+  "about": "Sky · giant ship · carriers · 295 people",
+  "inside_ship": true
+ },
+ {
+  "id": "mast-town",
+  "name": "Highland mast town",
+  "planet": "Pelagos",
+  "about": "Highlands · masts and cables · pilgrimage · 1,218 people",
+  "inside_ship": true
+ },
+ {
+  "id": "coast-town",
+  "name": "Coast farm town",
+  "planet": "Pelagos",
+  "about": "Coast · vaults · farm · 894 people",
+  "inside_ship": true
+ },
+ {
+  "id": "town-16158",
+  "name": "River Town",
+  "planet": "Pelagos",
+  "about": "Lakeshore · terrace farms · 2,962 people",
+  "inside_ship": false
+ },
+ {
+  "id": "cloud-ring",
+  "name": "Cloud city",
+  "planet": "Aurelia",
+  "about": "Clouds · cable · harbour",
+  "inside_ship": true
+ },
+ {
+  "id": "wheel",
+  "name": "Wheel city",
+  "planet": "Aurelia",
+  "about": "Planet rings · shipwright · homes and gardens · 35,001 people",
+  "inside_ship": true
+ },
+ {
+  "id": "ring-yard",
+  "name": "Shipyard",
+  "planet": "Aurelia",
+  "about": "Planet rings · cable · shipyard · 3,000 people",
+  "inside_ship": true
+ },
+ {
+  "id": "boulder-village",
+  "name": "Boulder village",
+  "planet": "Aurelia",
+  "about": "Planet rings · neon · trade · abandoned",
+  "inside_ship": true
+ },
+ {
+  "id": "cloud-mast",
+  "name": "Hanging mast",
+  "planet": "Aurelia",
+  "about": "Clouds · cable · homes and docks",
+  "inside_ship": true
+ },
+ {
+  "id": "raft-city",
+  "name": "Raft city",
+  "planet": "Aurelia",
+  "about": "Clouds · decks · homes and docks",
+  "inside_ship": true
+ },
+ {
+  "id": "hanging-city",
+  "name": "Hanging city",
+  "planet": "Aurelia",
+  "about": "Clouds · bridges · gardens · docks",
+  "inside_ship": true
+ },
+ {
+  "id": "moon-capital",
+  "name": "Moon capital",
+  "planet": "Cinder",
+  "about": "Crater · carver · capital · 3,118,801 people",
+  "inside_ship": true
+ },
+ {
+  "id": "walk-town",
+  "name": "Walking mine town",
+  "planet": "Cinder",
+  "about": "Moon Cinder · a town on twenty legs",
+  "inside_ship": true
+ },
+ {
+  "id": "rim-city",
+  "name": "Crater wall city",
+  "planet": "Cinder",
+  "about": "Moon · terraces · glass streets",
+  "inside_ship": true
+ },
+ {
+  "id": "skylight-city",
+  "name": "Skylight city",
+  "planet": "Cinder",
+  "about": "Moon · lava tube · hanging towers · garden",
+  "inside_ship": true
+ },
+ {
+  "id": "lava-bridge",
+  "name": "Lava bridge",
+  "planet": "Vesper",
+  "about": "Lava lake · vault · trade · 8,800 people",
+  "inside_ship": true
+ },
+ {
+  "id": "bow",
+  "name": "Bow city",
+  "planet": "Vesper",
+  "about": "Lava flow · vault · mine",
+  "inside_ship": true
+ },
+ {
+  "id": "cave-foundry",
+  "name": "Cave foundry",
+  "planet": "Vesper",
+  "about": "Lava tube · carver · mine · 330 people",
+  "inside_ship": true
+ },
+ {
+  "id": "breakers-wreck",
+  "name": "Breakers' wreck",
+  "planet": "Vesper",
+  "about": "Lava plain · wreck · breakers · 1,370 people",
+  "inside_ship": true
+ },
+ {
+  "id": "sulphur-works",
+  "name": "Sulphur works",
+  "planet": "Vesper",
+  "about": "Lava bed · furnaces · homes",
+  "inside_ship": true
+ },
+ {
+  "id": "volcano-vesper",
+  "name": "Volcano on Vesper",
+  "planet": "Vesper",
+  "about": "Nature · volcano",
+  "inside_ship": true
+ },
+ {
+  "id": "sledge-town",
+  "name": "Sledge town",
+  "planet": "Glacia",
+  "about": "Ice · shipwright · harbour · 550 people",
+  "inside_ship": true
+ },
+ {
+  "id": "rock-island",
+  "name": "Rock island",
+  "planet": "Glacia",
+  "about": "Ice · carver · energy · 2,400 people",
+  "inside_ship": true
+ },
+ {
+  "id": "bell-city",
+  "name": "Hanging tent city",
+  "planet": "Glacia",
+  "about": "Ice cleft · rope · felt",
+  "inside_ship": true
+ }
+]

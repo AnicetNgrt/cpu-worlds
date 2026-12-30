@@ -1,0 +1,2 @@
+#!/bin/sh
+tools/check && exec tools/check-secrets --all
