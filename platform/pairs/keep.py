@@ -40,21 +40,24 @@ def ready(commit, waited_for=True):
     if not k:
         sys.exit(f'{commit[:8]} has no game/worker/server/draw.cpp, so it cannot draw')
     program, folder = f'{HOME}/programs/{k}', f'{HOME}/commits/{commit}'
-    if not os.path.exists(program):
+    if not os.path.exists(folder):
+        unpack(commit, folder, 'game/server', 'game/settings', 'game/config.json')
+    land = folder + '/game/server/land.node'  # the ground as the gateway's own code asks for it
+    if not os.path.exists(program) or not os.path.exists(land):
         with open(HOME + '/waiting', 'w') as waiting, open(HOME + '/building', 'w') as lock:
             if waited_for:
                 fcntl.flock(waiting, fcntl.LOCK_SH)
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not os.path.exists(program):
-                build(commit, k, program)
-    if not os.path.exists(folder):
-        unpack(commit, folder, 'game/server', 'game/settings', 'game/config.json')
+                build(commit, k, 'draw', program)
+            if not os.path.exists(land):
+                build(commit, k, 'land.node', land, 'land')
     os.utime(folder)
     os.utime(program)
     return folder, program
 
 
-def build(commit, k, program):
+def build(commit, k, made, to, *names):
     began, out = time.time(), HOME + '/build'
     os.makedirs(out, exist_ok=True)
     shared = os.path.expanduser('~/cpuw-build/objects')  # the same objects as every other build on this VM
@@ -62,14 +65,14 @@ def build(commit, k, program):
     if not os.path.islink(out + '/objects'):
         os.symlink(shared, out + '/objects')
     unpack(commit, HOME + '/source', 'game')
-    log = f'{HOME}/log-{k}.txt'
+    log = f'{HOME}/log-{k}-{made}.txt'
     with open(log, 'w') as f:
-        r = subprocess.run(['nice', 'python3', HOME + '/source/game/build.py', '--jobs', str(JOBS)], stdout=f, stderr=f, env={**os.environ, 'CPUW_BUILD': out})
+        r = subprocess.run(['nice', 'python3', HOME + '/source/game/build.py', '--jobs', str(JOBS), *names], stdout=f, stderr=f, env={**os.environ, 'CPUW_BUILD': out})
     if r.returncode:
         tail = open(log).read()[-1500:]
         sys.exit(f'{commit[:8]} does not build:\n{tail}')
-    os.rename(out + '/draw', program)
-    print(f'{commit[:8]} built in {time.time() - began:.0f} s', file=sys.stderr, flush=True)
+    shutil.move(f'{out}/{made}', to)
+    print(f'{made} of {commit[:8]} built in {time.time() - began:.0f} s', file=sys.stderr, flush=True)
 
 
 def prune(commits):

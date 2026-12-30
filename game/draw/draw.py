@@ -81,9 +81,12 @@ class Renderer:
             cities = json.load(f)['cities']
         for folder in ('flux', 'aircache'):
             os.symlink(f'{DATA}/world/{folder}', f'{work}/{folder}')
-        # The gateway's compiled parts and tables are data, and it wants them beside its code.
+        # The gateway's compiled parts and tables are data, and it wants them beside its code. The ground is built with the program: an old one lacks what the code asks.
         shutil.copytree(f'{game}/server', f'{work}/server')
-        for n in os.listdir(f'{DATA}/server'):
+        built = os.path.expanduser(os.path.dirname(program) + '/land.node')
+        if not os.path.exists(f'{work}/server/land.node') and os.path.exists(built):
+            os.symlink(os.path.abspath(built), f'{work}/server/land.node')
+        for n in set(os.listdir(f'{DATA}/server')) - set(os.listdir(f'{work}/server')):
             os.symlink(f'{DATA}/server/{n}', f'{work}/server/{n}')
         subprocess.run(['node', f'{HERE}/views.mjs', f'{work}/cameras', now, os.path.abspath(views)], check=True, cwd=DATA, stdout=sys.stderr,
                        env={**base, **self.settings('gateway'), 'PERI_SITES': ','.join(cities), 'GAME_SERVER': f'{work}/server'})
