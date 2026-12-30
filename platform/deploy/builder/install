@@ -17,7 +17,9 @@ done
 $boat scp "$here/builder/builder.mjs" "$BUILDER_VM:cpuw/builder.mjs" >/dev/null
 printf %s "$addresses" | $boat ssh "$BUILDER_VM" 'set -e; cat > ~/cpuw/fronts
 { command -v ccache && command -v nasm && [ -f /usr/include/x264.h ]; } >/dev/null || { sudo apt-get -qq update; sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ccache nasm libx264-dev >/dev/null 2>&1; }
-[ -d ~/cpuw/source ] || git clone -q https://github.com/AnicetNgrt/cpu-worlds ~/cpuw/source
+[ -d ~/cpuw/main.git ] || git init -q --bare -b main ~/cpuw/main.git
+[ -d ~/cpuw/source ] || git init -q ~/cpuw/source
+git -C ~/cpuw/source config remote.origin.url ~/cpuw/main.git
 sudo tee /etc/systemd/system/cpuw-builder.service >/dev/null <<UNIT
 [Unit]
 Description=CPU Worlds builder: main goes live by itself

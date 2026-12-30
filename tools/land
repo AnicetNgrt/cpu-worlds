@@ -1,5 +1,5 @@
 #!/bin/sh
-# From an agent's worktree: put its commits on main and push main. The builder VM then makes it live.
+# From an agent's worktree: put its commits on main and share main through the builder VM, which then makes it live.
 set -eu
 top=$(git rev-parse --show-toplevel); cd "$top"
 mine=$(git branch --show-current)
@@ -13,7 +13,7 @@ for try in 1 2 3; do
   tools/check-secrets --all
   if git -C "$main" merge -q --ff-only "$mine"; then
     echo "Landed $(git rev-parse --short HEAD) on main."
-    git -C "$main" push -q origin main || { echo "Landed, but the push failed. Run: git -C $main push origin main" >&2; exit 1; }
+    tools/share || { echo "Landed, but the builder did not get it. Run: tools/share" >&2; exit 1; }
     exit 0
   fi
   sleep 2

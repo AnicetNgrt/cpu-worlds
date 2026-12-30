@@ -1,0 +1,3 @@
+#!/bin/sh
+# Git's way to a VM: boat-ssh VM COMMAND
+exec "$(command -v boat || echo "$HOME/.ascii/bin/boat")" --no-update ssh "$1" "$2"

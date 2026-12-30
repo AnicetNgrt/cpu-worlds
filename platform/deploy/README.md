@@ -4,7 +4,7 @@ Landing on `main` puts it live by itself. VM names and links come from `env` in 
 
 | Command | Does |
 | --- | --- |
-| `deploy [COMMIT]` | The same by hand, for any commit on GitHub |
+| `deploy [COMMIT]` | The same by hand, for any commit that landed |
 | `back` | Players return to the release before this one |
 | `old` | The previous game on the user's link, at once |
 | `link new` | The live release on the user's link |
@@ -14,7 +14,7 @@ Landing on `main` puts it live by itself. VM names and links come from `env` in 
 
 ## What happens to a landing
 
-1. The builder VM asks GitHub every 3 seconds. A new commit starts a deployment. It replaces one that is still building, but only once in a row, so frequent landings cannot block each other. Otherwise the newest waits for the running one.
+1. `tools/land` puts `main` in a private Git repository on the builder VM, `~/cpuw/main.git`. Nothing goes to GitHub. The builder looks there every second. A new commit starts a deployment. It replaces one that is still building, but only once in a row, so frequent landings cannot block each other. Otherwise the newest waits for the running one.
 2. Every `<area>/build.sh` runs at the same time, with ccache and without network. The new engine then draws one picture on the builder. That finds an engine that crashes, and prepares the models it keeps in `CPUW_CACHE`, 50 seconds when they changed. Every front and worker gets those files with the release. If the built files are the same as the running release's, nothing is switched, and it counts as live at once.
 3. **Rehearsal on the spare front**, which runs the same release as the players' front but has no players. Chrome looks at the new release: a first picture, five full-size test pictures in five places, then its speed near the ground next to the running one at the same moment. Then the spare front switches while a page is open, exactly as players will see it.
 4. The release starts on the players' front, and the router sends players to it. The old front tells its pages to move over, so they see no break. If someone plays, their own pictures show that the release works; otherwise Chrome opens a page there. Five seconds later the spare is free for the next one.

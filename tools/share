@@ -1,0 +1,7 @@
+#!/bin/sh
+# Sends main to its private Git repository on the builder VM. Nothing goes to GitHub. `tools/land` runs this.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+. "${CPU_WORLDS_PRIVATE:-$HOME/cpu-worlds-private}/env"
+main=$(git worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} /^branch refs\/heads\/main$/{print w}')
+GIT_SSH="$here/boat-ssh" GIT_SSH_VARIANT=simple git -C "$main" push -q "$BUILDER_VM:cpuw/main.git" main

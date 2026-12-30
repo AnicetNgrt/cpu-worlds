@@ -1,2 +1,8 @@
 #!/bin/sh
+# main goes to the private repository on the builder VM and nowhere else, above all not to GitHub
+case "$2" in
+  *github*|http*|git://*) echo "Refused: this repository stays private. Use tools/land, it shares main through the builder VM." >&2; exit 1 ;;
+  *:cpuw/main.git) ;;
+  *) echo "Refused: only tools/share may push, to the builder VM." >&2; exit 1 ;;
+esac
 tools/check && exec tools/check-secrets --all
