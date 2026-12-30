@@ -62,6 +62,7 @@ LAYER(65, lichen, u8, 0.00392156862745098, 0, 0-1, share of bare rock covered by
 LAYER(66, tree_cover, u8, 0.00392156862745098, 0, 0-1, share of ground under the crowns of trees; shrubs count as low plants)
 LAYER(67, needle_share, u8, 0.00392156862745098, 0, 0-1, share of the tree crowns that are needle trees)
 LAYER(68, shrub_share, u8, 0.00392156862745098, 0, 0-1, share of the low plants that are shrubs)
+LAYER(69, sand, u16, 0.002, 0, m, depth of clean sand that the wind laid here; written by wind)
 LAYER(70, cause, u8, 1, 0, id, process that shaped this place most; see causes.def)
 LAYER(71, cause2, u8, 1, 0, id, second process)
 LAYER(72, cause_share, u8, 0.00392156862745098, 0, 0-1, share of the first process against the second)

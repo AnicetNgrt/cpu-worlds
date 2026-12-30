@@ -2,6 +2,8 @@
 
 `look(spot, look)` in [`material.hpp`](material.hpp) turns the state of 16 spots into colour, roughness, small shape, light let through and glow. Header only, no libraries.
 
+The headers live with the game's renderer, in `game/scene/render/materials/`. The names here are links to them. The live game asks for them in `game/scene/render/made-of.hpp`, which turns what the game knows of a place into a state.
+
 ## For the engine
 
 1. Include `materials/material.hpp`. Fill `cw::material::Spot s{}` for 16 pixels, call `cw::material::look(s, l)`, read `cw::material::Look l`. No setup, no memory, safe from any thread. Compile with `-ffp-contract=off` for the same bits everywhere.
@@ -15,6 +17,10 @@
 9. `height`: how far small shapes stand out, m, for silhouettes. `glow_*`: cd/m², add it as it is.
 10. Water deeper than a film is not in here: see Water below. Sea ice is: where `water` and `ice` are both there and the ice is under 12 m, draw this and not the sea. Bark of trees you draw as shapes: `bark()` in [`bark.hpp`](bark.hpp).
 
+## A region worked out step by step
+
+[`region.cpp`](region.cpp) runs the same rules once for every cell of a sheet and writes `red`, `green` and `blue`: what the ground looks like from far, as a mean. The game reads them in `game/scene/render/land-look.hpp`. A pixel narrower than a cell runs the rules on the cell it stands in, a wider one takes the stored colour. Snow is in none of the three: it lies on top, by its depth. The files are built with `make build/region`, use: `region <out> <picture.ppm>`, then `<layers> <latitude> <longitude> <n> <cell>` for the square and for each wider one round it.
+
 ## Small shapes
 
 Nothing is painted. Each stone, clod, crystal, block, layer, gas hole, lichen, crack and mud plate is one thing with a place, size and turn that follow from its place on the planet ([`shapes.hpp`](shapes.hpp)).
@@ -24,7 +30,7 @@ Nothing is painted. Each stone, clod, crystal, block, layer, gas hole, lichen, c
 | Stones and grains, 1 mm to 2 m | Bell curve around `grain`, as wide as `sorting` says. `roundness` goes from broken faces to pebbles. Round stones have travelled, so they come from several rocks |
 | Clods | Soil with humus, dry enough to crumble |
 | Broken surface | Faces of every size from 1 mm to 50 cm. Height grows with size^0.8, as measured on real breaks (Bouchaud 1997). The faces are triangles, so no right angles show. Dust of an airless world slopes 17 degrees; close-up pictures of the Moon's gave 16 to 25 at 0.1 to 85 mm (Helfenstein and Shepard 1999, numbers taken from a later review). Every larger thing is drawn on top of it, so stones, blocks and cracks have ragged edges |
-| Blocks and columns | `crack_spacing` and `crack_direction`. Granite, gneiss and layered rock break into square blocks, lava into many-sided columns, tall on cliffs. The table is `SQUARE` |
+| Blocks and columns | `crack_spacing`. Most rock breaks along two sets of straight joints, plumb and level on cliffs. The older set runs on, the younger ends at it. Every eighth joint is a large one that cuts a whole cliff. Lava breaks into many-sided columns, tall on cliffs. The table is `COLUMNS` |
 | Rock layers | `bed_height`, `bed_thickness` and tilt; thin sheets inside them in slate, shale and schist (`SPLIT`, `LEAF`). Flat ground is a stair of layers, cliffs are ribbed |
 | Colour of layers | Iron from the time each formation of 16 layers was laid down: pale, yellow, orange or red |
 | Gas holes, crystals | Holes in lava, 1 to 20 mm. Dark, grey and pink crystals in granite and its kin, 1 to 8 mm |

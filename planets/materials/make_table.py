@@ -61,7 +61,7 @@ OTHER = {
     'humus': to_r(.3 * to_k(spectrum['soot']) + .7 * to_k(lib.mean('(Willow_Dead|wrack_DWV3)'))), 'dust': mix(mud=75, white_clay=10, quartz=15), 'ash': mix(tuff=35, basalt=65), 'moon_dust': mix(pale=30, grey=18, augite=25, iron=27),
     'sulphur_crust': mix(sulfur=97, gypsum=3), 'salt_crust': mix(halite=60, gypsum=38, clay=2), 'varnish': lib.mean('Desert_Varnish'), 'lava_glass': np.full(36, .045),
     'lichen_grey': lib.mean('Lichen_Xanthoparmelia'), 'lichen_dark': lib.mean('Lichen_Licedea'), 'lichen_yellow': lib.mean('Lichen_Acarospora'), 'lichen_orange': lib.mean('Lichen_Xanthoria'),
-    'leaf': lib.mean('(Aspen_Leaf|Maple_Leaves|Oak-Leaf-1)'), 'needle': lib.mean('(Blue_Spruce|ES-Needls|LP-Needles-3)'), 'grass': lib.mean('Lawn_Grass_GDS91_green'), 'dry_grass': lib.mean('(Grass_Golden|Grass_AETR)'),
+    'leaf': lib.mean('(Aspen_Leaf|Maple_Leaves|Oak-Leaf-1)'), 'needle': lib.mean('(Blue_Spruce|ES-Needls|LP-Needles-3)'), 'grass': lib.mean('Lawn_Grass_GDS91_green'), 'dry_grass': lib.mean('Grass_Golden'),
     'litter': lib.mean('(Willow_Dead|wrack_DWV3|LP-Needles-2)'), 'forest': lib.mean('(YNP-LP|YNP-DF|YNP-SF|YNP-AS)')}
 OTHER['moss'] = to_r(.75 * to_k(OTHER['grass']) + .25 * to_k(OTHER['litter']))
 

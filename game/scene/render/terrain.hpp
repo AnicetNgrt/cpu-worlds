@@ -43,6 +43,7 @@
 #include "riparian.hpp"
 #include "submerged.hpp"
 #include "wash-scope.hpp"
+#include "materials/material.hpp"
 namespace peri::geo {
 struct Point {
     V dp;
@@ -127,6 +128,8 @@ struct Intersection {
 #include "glacial.hpp"
 #endif
 #include "lunar.hpp"
+#include "made-of.hpp"
+#include "land-look.hpp"
 #include "rain-film.hpp"
 #include "whitewater.hpp"
 #include "ocean.hpp"
@@ -1191,6 +1194,18 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
         const F mantle=there*(1.f-sat(column.rock)*(1.f-sat(column.frost)));
         {const F even=.30f*pattern.gain.x+.59f*pattern.gain.y+.11f*pattern.gain.z;pattern.gain=mix(pattern.gain,V(even,even,even),(.28f*mantle)*smooth(14.f,5.f,pixelMeters));}      // clouds of colour with no cause: only their light and dark stays
             pattern.gain=pattern.gain*mix(V(1.f),g.hue*g.light,there);pattern.slope=pattern.slope*mix(F(1.f),g.calm,mantle)-g.tilt*there;}      // the common bumps, round and of one size, make way for the grit
+            F ours(0.f),unseen(0.f);struct{F sunlit=1.f,open=1.f;}lit;      // how far the small shapes, their light and their roughness are those of the known land
+            // Where the land is known step by step, its sheet says the colour, and from about a metre wide on all the rest: no old rule adds plants, snow or shapes there.
+            landlook::Surface land;
+            if(!waterOnly&&id==0&&landsheet::on()){
+                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),s.snow);
+                if(any(land.share>0.f)){
+                    const F old=1.f-land.shape,plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
+                    bareSand=bareSand*old;dryLand=dryLand*old;
+                    column.trees=column.trees*old;column.crowns=column.crowns*old;column.grass=column.grass*old;column.frost=column.frost*old;
+                    column.albedo=mix(column.albedo,root,mine);exposed=mix(exposed,root,land.share);column.soil=mix(column.soil,root,land.share);column.bedrock=mix(column.bedrock,root,land.share);
+                }
+            }
             if(volcano::enabled()){volcano::openRock=F(0);volcano::blackSand=id==0&&waterOnly&&frame.solved.count?volcano::at(frame.solved,hit.dp,footprint).cover:F(0);}
             if(isles::on()&&isles::chart().anyCool)volcano::blackSand=hi(volcano::enabled()?volcano::blackSand:F(0),id==0?isles::cool(frame.crust.xyz,hit.dp+V(frame.up)*frame.clearance):F(0));      // the sea grinds dark sand from dark rock
             if(volcano::enabled()&&id==0&&!waterOnly&&frame.solved.count){
@@ -1376,7 +1391,15 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
                     if(jointbed::enabled&&jointbed::landForms&&!waterOnly&&any(snowHere>0.f)){
                         soil.powder=snowHere*smooth(.45f,.019f,soil.pitch);
                     }
-                    F mainPitch=visibility,secondPitch=amberVisible;
+                    if(any(land.shape>0.f)){
+                        const F old=1.f-land.shape;const auto fade=[&](F& v){v=v*old;};
+                        const F shown=soil.exposed*old+land.shape;soil.mineral=(soil.mineral*(soil.exposed*old)+land.bare.colour*land.shape)*(1.f/hi(shown,1.e-6f));soil.exposed=shown;
+                        fade(soil.coverage);fade(soil.carpet);fade(soil.herb);fade(soil.powder);fade(soil.slab);fade(soil.rind);fade(soil.polish);fade(pattern.cavity);
+                        pattern.gain=mix(pattern.gain,V(1.f),land.shape);pattern.slope=mix(pattern.slope,land.bare.tilt,land.shape);contactNormal=norm(mix(contactNormal,ng,land.shape));receiver=mix(receiver,terrestrial::rootPower(land.bare.colour),land.shape);
+                        ours=land.shape;lit.sunlit=mix(lit.sunlit,land.bare.sunlit,land.shape);lit.open=mix(lit.open,land.bare.open,land.shape);unseen=mix(unseen,land.bare.rough,land.shape);
+                        if(!seedbedLight::nearGround)seedbedLight::nearShare=F(0.f);seedbedLight::nearShare=hi(seedbedLight::nearShare,land.shape);seedbedLight::nearGround=true;
+                    }
+                    F mainPitch=visibility*lit.sunlit,secondPitch=amberVisible;
                     if(!waterOnly&&maySand){
                         soil.sand=bareSand*sat(1.f-column.frost);
                         dunes::ripplepacket::illuminate(frame.desert,hit.dp,contactNormal,d,h,pixelMeters,
@@ -1384,8 +1407,8 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
                                                  pattern.slope,mainPitch,secondPitch);
                     }
                     if(!waterOnly)ground=seedbedLight::receive(frame,hit,d,contactNormal,coupled?V(0):ground,receiver,resolved,soil,pattern,
-                                grain,grit,lamina,outcrop,rough,coupled?hi(sea.wet,coat.damp):F(coat.damp),mainPitch,secondPitch,
-                                radiance.open,radiance.hit,h,optical,ocular,remote,scattering,spectral,source,profile,district,shore,
+                                grain*(1.f-ours),mix(grit,F(.5f),ours),lamina*(1.f-ours),outcrop,rough+unseen,coupled?hi(sea.wet,coat.damp):F(coat.damp),mainPitch,secondPitch,
+                                radiance.open*lit.open,radiance.hit,h,optical,ocular,remote,scattering,spectral,source,profile,district,shore,
                                 column.grass+.61f*column.trees+.53f*column.frost);
                     // The shared field is also the sky and wet-film input to
                     // projected foliage. A full stream skips the substrate

@@ -18,8 +18,8 @@ inline bool ground(const char* name, Spot& s) {
   else if (is("red_sand")) { loose(6, 0.3f, 0.95f, 0.9f); set(s.surface_age, 17); set(s.warmth, 298); set(s.rain, 100); }
   else if (is("mud")) { loose(7, 0.01f, 0.8f, 0.5f); set(s.loose, 0.4f); s.cause = I{} + 5; }
   else if (is("farm_soil")) { loose(7, 0.05f, 0.3f, 0.3f); set(s.soil, 0.4f); set(s.surface_age, 13); }
-  else if (is("granite") || is("granite_snow")) { s.rock = I{} + 1; set(s.surface_age, 10); set(s.crack_spacing, 0.5f); set(s.crack_direction, 25); set(s.loose, 0.003f); set(s.grain, 1); set(s.lichen, 0.15f); if (is("granite_snow")) { set(s.snow, 0.01f); set(s.warmth, 265); } }
-  else if (is("basalt")) { s.rock = I{} + 2; set(s.surface_age, 8); set(s.crack_spacing, -0.7f); set(s.crack_direction, 60); }
+  else if (is("granite") || is("granite_snow")) { s.rock = I{} + 1; set(s.surface_age, 10); set(s.crack_spacing, 0.5f); set(s.loose, 0.003f); set(s.grain, 1); set(s.lichen, 0.15f); if (is("granite_snow")) { set(s.snow, 0.01f); set(s.warmth, 265); } }
+  else if (is("basalt")) { s.rock = I{} + 2; set(s.surface_age, 8); set(s.crack_spacing, -0.7f); }
   else if (is("sandstone")) { s.rock = I{} + 6; set(s.surface_age, 12); set(s.crack_spacing, 1); }
   else if (is("snow")) { s.rock = I{} + 1; set(s.snow, 1); set(s.warmth, 262); set(s.snow_age, 5); }
   else if (is("moon")) { loose(17, 0.07f, 0.1f, 0.1f); set(s.warmth, 250); set(s.rain, 0); set(s.surface_age, 29); s.cause = I{} + 3; }
