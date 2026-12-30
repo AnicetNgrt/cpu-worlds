@@ -3,7 +3,7 @@
 import tls from 'node:tls'
 import {readFileSync as file} from 'node:fs'
 import {spawn} from 'node:child_process'
-import {encode,bytes,extended,radiant,magic,gusted,frozen,swells,molten,boreal,maritime,transported,precipitating} from './frames.mjs'
+import {encode,bytes,extended,radiant,magic,gusted,frozen,swells,molten,boreal,maritime,transported,precipitating} from '../feed/frames.mjs'
 const [name,nodes]=process.argv.slice(2)
 if(!['0','1'].includes(name)||!(Number(nodes)>0))throw Error('Invalid solver parameters')
 const channel=Number(name)

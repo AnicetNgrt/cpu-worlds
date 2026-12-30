@@ -7,13 +7,15 @@ import {readFileSync as file,mkdirSync,writeFileSync,renameSync,unlinkSync,readd
 import {performance} from 'node:perf_hooks'
 import {check,decode,key,headerSize,lagWindow,catchUp} from './frames.mjs'
 const [master,...sources]=process.argv.slice(2)
+// The gateways on that machine: normally one, two while a new version starts beside the old one
+const ports=(process.env.PERI_FLOW_TO||'9445').split(',').map(Number)
 if(!master||sources.length!==2)throw Error('Invalid field endpoints')
 mkdirSync('aircache',{recursive:true,mode:0o700})
 const old=readdirSync('aircache').filter(n=>/^air-[01]-\d+\.bin$/.test(n)).map(n=>'aircache/'+n)
 const reports=[[],[]]
 const joined=[0,1].map(()=>catchUp(()=>performance.now()))
 const links=[null,null]
-let control
+const controls=new Set()
 function connect(host,port,path,open,retry,name='gateway'){
   const socket=tls.connect({host,port,servername:name,
     key:file(path+'/worker.key'),cert:file(path+'/worker.crt'),ca:file(path+'/ca.crt'),
@@ -23,11 +25,11 @@ function connect(host,port,path,open,retry,name='gateway'){
     open(socket)
   })
   socket.on('error',()=>socket.destroy())
-  socket.on('close',()=>{if(control===socket)control=null;setTimeout(retry,1600)})
+  socket.on('close',()=>{controls.delete(socket);setTimeout(retry,1600)})
 }
-function report(){
-  connect(master,9445,'keys',s=>{
-    control=s
+function report(port){
+  connect(master,port,'keys',s=>{
+    controls.add(s)
     // Echo a 48-byte path sample over the control socket. Serializing
     // complete messages also protects reports when TLS splits a probe.
     let b=Buffer.allocUnsafe(48),have=0
@@ -54,7 +56,7 @@ function report(){
       }
     })
     for(const row of reports)for(const h of row.slice(-3))s.write(h)
-  },report)
+  },()=>report(port))
 }
 function store(i,h,v){
   const file=key(i,v.id)
@@ -62,7 +64,7 @@ function store(i,h,v){
   renameSync(file+'.tmp',file)
   const list=reports[i]
   list.push(h)
-  if(control?.writable)control.write(h)
+  for(const s of controls)if(s.writable)s.write(h)
   while(list.length>9){
     const gone=key(i,list.shift().readUInt32LE(8))
     if(gone!==file)try{unlinkSync(gone)}catch{}
@@ -124,5 +126,5 @@ function attach(i){
     })
   },()=>attach(i),up.name)
 }
-report()
+ports.forEach(report)
 attach(0);attach(1)

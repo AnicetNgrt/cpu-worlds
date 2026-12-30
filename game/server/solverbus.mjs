@@ -248,7 +248,7 @@ export async function streetState(req,res,channel=2){
     if(!res.destroyed)res.writeHead(503).end()
   }
 }
-export function attachSolvers(nodes,plan){
+export function attachSolvers(nodes,plan,port){
   const groups=plan.groups.map(ch=>new Sequence(ch))
   coupled=groups.map(g=>g.channels);setUndrawn(wanted)
   const channels=new Set(groups.flatMap(g=>g.channels))
@@ -328,5 +328,5 @@ export function attachSolvers(nodes,plan){
     }
   },1100)
   listen.on('close',()=>{clearInterval(timer);clearInterval(receipts)})
-  return listen.listen(9450,'::')
+  return listen.listen(port,'::')
 }

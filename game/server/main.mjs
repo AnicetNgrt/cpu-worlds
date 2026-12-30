@@ -99,7 +99,7 @@ const people=presence(pilots,join,now,{
 let fleet=null
 const duet=duetFeed()
 let batch=0, inflight=0, lastStart=0, nextID=0, failed=0
-const rendererRelease=startGateway({
+const rendererRelease=process.env.PERI_BANK_DIRECTORY&&startGateway({
   directory:process.env.PERI_BANK_DIRECTORY,primary:nodes,standby:bankHelpers,
   reference:1,statesFor,drawsSame,drawnBus,at:()=>worldSecond(now()*.001)
 })
@@ -682,10 +682,12 @@ function schedule(){
 }
 setInterval(schedule,2)
 setInterval(()=>tellMachines(pilots,cfg),250)
-if(process.env.PERI_SIM==='1')climate(nodes)
+// PERI_PORTS: added to every port that workers and receivers come to, so a new version can run beside the old one
+const beside=+(process.env.PERI_PORTS||0)
+if(process.env.PERI_SIM==='1')climate(nodes,9445+beside)
 if(cfg.mechanics){mechanics(nodes);enableBinary(orbitObjects)}
 if(cfg.ice)attachIce(nodes)
-if(cfg.solvers)attachSolvers(nodes,cfg.solvers)
+if(cfg.solvers)attachSolvers(nodes,cfg.solvers,9450+beside)
 if(process.env.PERI_CIV_PIN==='1'||process.env.PERI_CIV_PIN==='2'){
   const {settleCharts}=await import('./civ-ready.mjs')
   await settleCharts()
@@ -707,6 +709,6 @@ if(returned.some(p=>p.near===0||p.townBerth||p.plan?.town||p.town))await townSur
 if(returned.length)restoreFlights(returned)
 setInterval(people.save,2000).unref()
 process.once('SIGTERM',()=>{people.saveNow();lastLines();process.kill(process.pid,'SIGTERM')})
-listen(+(process.env.POOL_PORT||9443))
+listen(9443+beside)
 if(process.env.PERI_REPLAY==='1') (await import('../lab/replay.mjs')).startLab(pilots)
-server.listen(+(process.env.PORT||8080),'127.0.0.1',()=>console.log('Flight deck ready'))
+server.listen(+(process.env.PORT||8080),process.env.PERI_LISTEN||'127.0.0.1',()=>console.log('Flight deck ready'))
