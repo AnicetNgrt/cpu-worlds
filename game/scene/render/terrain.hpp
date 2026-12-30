@@ -1201,11 +1201,11 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             }
             if(cutWall)growth=growth*(1.f-cutFace.share);
             if(any(bareSand+dryLand>0.f))growth=growth*(1.f-bareSand)*(1.f-.93f*dryLand);
-        if(any(bareSand>0.f)){
+        if(const F buried=hi(bareSand,s.coral*s.washed);any(buried>0.f)){
             // Unsorted clasts stop showing through when buried. Retain
             // the actual microfacet variance from the exposed material.
-            const F exposedFraction=1.f-bareSand;
-            pattern.gain=mix(pattern.gain,V(1.f),bareSand);
+            const F exposedFraction=1.f-buried;
+            pattern.gain=mix(pattern.gain,V(1.f),buried);
             pattern.slope=pattern.slope*exposedFraction;
             pattern.cavity=pattern.cavity*exposedFraction;
         }
