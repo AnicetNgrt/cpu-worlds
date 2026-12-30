@@ -16,7 +16,7 @@ using std::vector;
 struct Sky {
   Planet planet;
   double g, gas, cp;             // m/s2, J/kg/K, J/kg/K
-  double turn;                   // 1/s, twice the spin times the sine of the latitude
+  double spin, turn;             // 1/s, of the planet; and twice that times the sine of the latitude
   double zero;                   // Pa at height 0
   double bottom, height;         // m, floor of the block and how high it is
   double (*temperature)(double);  // K at ln(pressure / 1 bar), the resting air

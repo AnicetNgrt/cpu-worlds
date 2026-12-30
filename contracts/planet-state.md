@@ -74,18 +74,18 @@ For all planets with air. Proposed by the gas planet; open to changes by climate
 - **Time:** blocks come every 10 minutes of the planet, each with its wind. Between two, clouds ride on that wind.
 - **Clouds from a climate model** with layers go in the same way: height of base and top, water and ice per layer become extinction = 1.5 · mass / (grain density · grain radius).
 
-`AirStack::sample(position, time, size)` gives the average over a ball of `size` metres. Cost on one core of our VMs, 2 million samples along rays through a test cloud with much clear air (dense blocks and `Eddies` are not measured yet):
+`AirStack::sample(position, time, size)` gives the average over a ball of `size` metres. Cost on one core of a VM that lost a third of its time to neighbours, 2 million samples along rays:
 
-| Sample | Cost |
-| --- | --- |
-| Place already in cells, one moment, clear air | 5 ns |
-| From a position in space, one moment | 23 ns |
-| Between two moments | 74 ns |
-| Between two moments and two sizes | 127 ns |
+| Sample | Test cloud, mostly clear | Storm of 786 km, half the bricks full |
+| --- | --- | --- |
+| Place already in cells, one moment | 6 ns | 49 ns |
+| From a position in space, one moment | 34 ns | 176 ns |
+| Between two moments | 159 ns | 407 ns |
+| With eddies down to 500 m, 50 m, 1 m | - | 995, 1,119, 1,584 ns |
 
-For the budget of 1 µs per pixel a ray can afford about 30 samples. So walk in cells, not in space, and skip clear bricks. `make air` in `planets/` measures it again and checks the promises.
+That is too slow for 1 µs per pixel. So walk in cells, not in space, skip clear bricks, and use eddies only near the edge of a cloud. `make air` in `planets/` measures it again and checks the promises.
 
-File `CWAIR002`: head of 56 bytes (`AirHead`), brick numbers (i32, −1 is clear), wind (4 × i8 for every brick, also clear ones: x, y, up in steps of 2 m/s, and turns of the small eddies in steps of 1%), bricks (i8). Little-endian.
+File `CWAIR003`: head of 56 bytes (`AirHead`), brick numbers (i32, −1 is clear), wind (4 × i8 for every brick, also clear ones: x, y, up in steps of 2 m/s, and turns of the small eddies in steps of 1%), bricks (i8, the kinds of one cell side by side) and 8 bytes of padding. Little-endian.
 
 ## Rings, proposed
 

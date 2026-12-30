@@ -1,4 +1,4 @@
-// Checks the promises of state/air.hpp and measures what one sample costs. air [block.air later.air]: with real blocks instead of a test cloud.
+// Checks the promises of state/air.hpp and measures what one sample costs. air [block.air later.air eddies.i16]: with real blocks instead of a test cloud.
 #include <chrono>
 #include <cstdlib>
 #include "../state/air.hpp"
@@ -27,6 +27,7 @@ int main(int argc, char** argv) {
   auto time = [&](const char* what, auto f) { double s = 0; auto t0 = std::chrono::steady_clock::now(); for (auto& p : at) s += double(f(p).all()); printf("%-42s %5.0f ns  (sum %.3g)\n", what, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1e9 / double(at.size()), s); };
   time("one block, place already in cells", [&](V3 p) { return a.at(float(std::fabs(p.x) * 1e-4) - floorf(float(std::fabs(p.x) * 1e-4) / 256) * 256, 100, 30); });
   time("one block, from a position", [&](V3 p) { float x, y, z; return a.locate_cell(p, x, y, z) ? a.at(x, y, z) : Air{}; });
-  time("between two moments", [&](V3 p) { return pair.sample(p, 200); }); if (argc <= 2) time("between two moments and two sizes", [&](V3 p) { return stack.sample(p, 200, 1100); });
+  time("between two moments", [&](V3 p) { return pair.sample(p, a.head.time + 200); }); if (argc <= 2) time("between two moments and two sizes", [&](V3 p) { return stack.sample(p, 200, 1100); });
+  if (argc > 3) { const Eddies e = Eddies::read(argv[3]); pair.eddies = &e; for (double size : {500., 50., 1.}) { char what[64]; snprintf(what, sizeof what, "with eddies down to %.0f m", size); time(what, [&](V3 p) { return pair.sample(p, a.head.time + 200, size); }); } }
   printf("%u of %zu bricks hold something, %.1f MB\n", a.head.blocks, a.place.size(), double(a.dense.size()) / 1e6); return bad != 0;
 }

@@ -98,7 +98,7 @@ A block of air 393 km wide and 375 km high, on one tile of level 6 (cells of 1.5
 
 **Eddies too small for the cells**: `simulate/eddies.cpp` simulates turbulence in a cube of 128³ and notes where each bit of air was one turn of the largest eddy earlier. Air moved 0.22 cube widths on average. `state/air.hpp` moves every sample of the clouds back along it, at sizes 12 times smaller each time. So cloud edges are folded by simulated stirring, not by painted noise. The cube is 12 cells wide at first, because the clouds hold no eddies smaller than about 6 cells. Shear switches it on, light air above heavy air switches it off.
 
-Which part of the globe looks like which moment of such a block is the next step: the fuel, thickness and shear of the globe set the start of the block.
+**Where it starts**: at the place of the globe that is most ready for an outbreak. The lid is 10 K cold where the fuel of the globe is just enough, less where it is not, and the shear between the clouds and the deep air is the wind the towers lean in. First block from the globe: 21° south, cells of 3 km, 786 km wide. Storms of 100 to 200 km stand in rows with flat anvils and clear air between them. Strongest updraft 330 m/s after 50 minutes, twice as fast as in cells of 1.5 km (150 to 199 m/s): wide cells mix too little dry air into the towers.
 
 ## Rings
 

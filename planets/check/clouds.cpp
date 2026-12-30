@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
   const float dx = float(cw::RADIUS[block.head.planet] * M_PI / 2 / double(uint64_t(256) << block.head.level)), dz = float(block.head.step), floor_ = float(block.head.floor), top = floor_ + float(m) * dz;
   auto turn = [&](float x) { if (!tiled) return x; x = std::fmod(x, float(n)); return x < 0 ? x + float(n) : x; };
   auto air = [&](V p) { return block.at(turn(p.x / dx), turn(p.y / dx), (p.z - floor_) / dz); };
-  auto fine = [&](V p, float size) { float x = turn(p.x / dx), y = turn(p.y / dx), z = (p.z - floor_) / dz, v[4]; block.blow(x, y, z, v); block.stir(eddies, x, y, z, size, v[3]); return block.at(turn(x), turn(y), z); };
+  auto fine = [&](V p, float size) { float x = turn(p.x / dx), y = turn(p.y / dx), z = (p.z - floor_) / dz, v[4]; block.blow(x, y, z, v); block.stir(eddies, x, y, z, v, block.head.time, size); return block.at(turn(x), turn(y), z); };
   // Bricks with cloud in them or beside them; eddies move air by 5 cells at most. Everywhere else a ray takes long steps.
   const int nb = block.nb, mb = block.mb; std::vector<uint8_t> busy(block.place.size());
   for (int k = 0; k < mb; k++) for (int j = 0; j < nb; j++) for (int i = 0; i < nb; i++) if (block.place[size_t((k * nb + j) * nb + i)] >= 0)
