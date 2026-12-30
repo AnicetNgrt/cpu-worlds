@@ -1,5 +1,6 @@
 // What a version costs: one test player goes to each place and stands there. For every place the pictures per second, the longest gap, the processor seconds of all
-// drawing VMs for one picture, the drawing and the waiting time of the slowest VM, the way, and a picture. Two versions compare only on the same VMs, one after the other
+// drawing VMs for one picture, the drawing and the waiting time of the slowest VM, the way, how old pictures are at the player and until the answer to them comes, how many may be
+// under way, and a picture. Two versions compare only on the same VMs, one after the other
 import {mkdirSync} from 'node:fs';
 import {browser} from './browser.mjs';
 import {on} from './remote.mjs';
@@ -30,7 +31,8 @@ export async function measure(url, banks, places, out, {seconds = 15, stop = () 
       const {n, s, gap} = await player.ask(`(()=>{const t=${from.t},u=performance.now(),at=GAME.samples(t).map(x=>x.at).filter(a=>a<=u);let gap=0;[t,...at,u].reduce((p,q)=>(gap=Math.max(gap,q-p),q));return {n:GAME.stats().displayed-${from.n},s:(u-t)/1000,gap}})()`);
       const elastic = seen.map(h => h.streams[0].elastic), ways = seen.at(-1)?.nodes.map(m => m.path?.ms) ?? [];
       found[place] = {pos: from.pos, pictures_per_second: round(n / s, 2), gap_s: round(gap / 1000, 1), cpu_s_per_picture: n ? round(after.reduce((x, a, i) => x + a.own - before[i].own, 0) / n, 2) : null,
-        drawing_ms: middle(elastic.map(e => e?.ms)), waiting_ms: middle(elastic.map(e => e?.queue)), way_ms: Math.max(...ways.filter(Boolean)), vms: seen.at(-1)?.nodes.length,
+        drawing_ms: middle(elastic.map(e => e?.ms)), waiting_ms: middle(elastic.map(e => e?.queue)), way_ms: Math.max(...ways.filter(Boolean)),
+        ack_ms: middle(seen.map(h => h.streams[0].ack)), age_ms: middle(seen.map(h => h.streams[0].client?.age95)), under_way: middle(seen.map(h => h.streams[0].capacity)), vms: seen.at(-1)?.nodes.length,
         lost_percent: round(middle(after.map((a, i) => 100 * (a.lost - before[i].lost) / (a.all - before[i].all))), 1)};
       await player.screen(`${out}/${place}.jpg`);
       console.log(JSON.stringify({place, ...found[place], pos: undefined}));
