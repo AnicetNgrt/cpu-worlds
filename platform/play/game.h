@@ -20,7 +20,7 @@
 #include <vector>
 #include "../../contracts/frame.h"
 
-// One message from the player's page. 56 bytes, little endian, written by controls.mjs. Mouse, keyboard, touch and
+// One message from the player's page. 56 bytes, little endian, written by platform/web/input.js. Mouse, keyboard, touch and
 // gamepad all end up here. "Held" values stay until the next message. "Since" values are what happened since the last one.
 typedef struct {
   uint32_t number;   // rises by 1

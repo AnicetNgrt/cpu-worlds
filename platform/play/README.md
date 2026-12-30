@@ -44,4 +44,4 @@ The game itself: players, one clock, movement, places, fixed flights. A C++20 li
 
 ## Test
 
-`make -j4 test` on a VM. `build/rules` checks one promise after another. `build/test 1000000` does a million random dives, walks and wall runs in eight small worlds, with answers 0 to 50 ms late and 1% lost. `node tests/controls.mjs` checks the bytes of [`controls.mjs`](controls.mjs).
+`make -j4 test` on a VM. `build/rules` checks one promise after another. `build/test 1000000` does a million random dives, walks and wall runs in eight small worlds, with answers 0 to 50 ms late and 1% lost.
