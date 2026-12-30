@@ -10,7 +10,7 @@ import base64, json, math, os, subprocess, sys, time, urllib.parse
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
 BOAT = os.path.expanduser('~/.ascii/bin/boat')
-START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && exec sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\n'
+START = '#!/bin/sh\ncurl -fsS --retry 20 --retry-all-errors --retry-delay 1 -b "$CPUW_COOKIE" "$CPUW_QUEUE/worker" -o /tmp/worker.py && sudo -u user --preserve-env=CPUW_QUEUE,CPUW_COOKIE,CPUW_STARTED env HOME=/home/user python3 /tmp/worker.py >/tmp/worker.log 2>&1\npoweroff\n'  # whatever happens, this VM ends
 
 
 def boat(*args, **more):

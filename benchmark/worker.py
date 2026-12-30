@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One benchmark VM: takes a run, does it, sends the numbers and gets the next one in the same answer. Then switches itself off.
+"""One benchmark VM: takes a run, does it, sends the numbers and gets the next one in the same answer. Its VM switches off when this ends.
 
 CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
@@ -97,4 +97,3 @@ while job.get('run') or job.get('wait'):
         break
     job = say('/next', video, run=job['run'], numbers=numbers, took=time.time() - start)
 say('/next', leaving=True)
-subprocess.run(['sudo', 'poweroff'])
