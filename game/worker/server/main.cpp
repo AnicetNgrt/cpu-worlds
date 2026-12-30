@@ -1773,6 +1773,7 @@ int main(int argc,char** argv){
     SSL_CTX_set_verify(ctx,SSL_VERIFY_PEER,nullptr);
     addrinfo hints{},*addrs;
     hints.ai_socktype=SOCK_STREAM;
+    int refused=0;                       // times in a row that the gateway ended the connection at once: it does not know this machine's key (yet)
     for(;;){
         // The next version of the gateway takes a running worker over by writing its port here and ending the connection.
         std::string port=argv[2];
@@ -1791,14 +1792,18 @@ int main(int argc,char** argv){
                 SSL_set_fd(s,fd);
                 SSL_set1_host(s,"gateway");
                 reply::offer(s,share::enabled());
-                if(SSL_connect(s)==1)work(s,cores,ctx,a);
+                if(SSL_connect(s)==1){
+                    const auto begun=chrono::steady_clock::now();
+                    work(s,cores,ctx,a);
+                    refused=chrono::steady_clock::now()-begun<chrono::seconds(2)?refused+1:0;
+                }
                 else ERR_print_errors_fp(stderr);
                 SSL_free(s);
             }
             close(fd);
         }
         if(addrs)freeaddrinfo(addrs);
-        this_thread::sleep_for(chrono::milliseconds(400));
+        this_thread::sleep_for(chrono::milliseconds(refused?min(30000,1000<<min(refused-1,5)):400));
     }
 }
 #endif

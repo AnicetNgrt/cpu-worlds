@@ -1,7 +1,7 @@
 // Receiver sidecar. Unpack into local shared memory, then announce the
 // complete immutable snapshot. The user input socket never carries the grid.
 import tls from 'node:tls'
-import {Tee,hand} from './tee.mjs'
+import {Tee,hand,patience} from './tee.mjs'
 import {constants,zstdCompressSync} from 'node:zlib'
 import {lifetime} from './retain.mjs'
 import {readFileSync as file,writeFileSync,renameSync,unlinkSync,readdirSync,mkdirSync} from 'node:fs'
@@ -20,15 +20,16 @@ if(process.env.PERI_TEE==='1')for(const {channel:c}of sources){
   hand(tee,9460+c,{key:file(k+'.key'),cert:file(k+'.crt'),protocols:transit(c)?[civicProtocol]:undefined,dir:process.env.PERI_TEE_AT||'::'});outlets.set(c,tee)
 }
 function connect(host,port,dir,handler,delta=false,name='gateway'){
-  const sock=tls.connect({host,port,servername:name,minVersion:'TLSv1.3',rejectUnauthorized:true,
+  const next=patience(host+' '+port),sock=tls.connect({host,port,servername:name,minVersion:'TLSv1.3',rejectUnauthorized:true,
     ALPNProtocols:delta?[civicProtocol]:undefined,
     key:file(dir+'/worker.key'),cert:file(dir+'/worker.crt'),ca:file(dir+'/ca.crt')},()=>{
+    next.opened()
     sock.setNoDelay(true);sock.setKeepAlive(true,4000);handler(sock)
   })
   sock.on('error',()=>sock.destroy())
   sock.on('close',()=>{
     outputs.delete(sock)
-    setTimeout(()=>connect(host,port,dir,handler,delta,name),950)
+    setTimeout(()=>connect(host,port,dir,handler,delta,name),next.wait(950))
   })
 }
 function release(path){try{unlinkSync(path)}catch(e){if(e.code!=='ENOENT')throw e}}

@@ -1,7 +1,7 @@
 // One low-priority receiver per rendering VM. The CPU worker never
 // decompresses or copies network chunks while servicing flight commands.
 import tls from 'node:tls'
-import {Tee,hand} from './tee.mjs'
+import {Tee,hand,patience} from './tee.mjs'
 import {encode} from './frames.mjs'
 import {readFileSync as file,mkdirSync,writeFileSync,renameSync,unlinkSync,readdirSync} from 'node:fs'
 import {performance} from 'node:perf_hooks'
@@ -17,15 +17,16 @@ const joined=[0,1].map(()=>catchUp(()=>performance.now()))
 const links=[null,null]
 const controls=new Set()
 function connect(host,port,path,open,retry,name='gateway'){
-  const socket=tls.connect({host,port,servername:name,
+  const next=patience(host+' '+port),socket=tls.connect({host,port,servername:name,
     key:file(path+'/worker.key'),cert:file(path+'/worker.crt'),ca:file(path+'/ca.crt'),
     minVersion:'TLSv1.3',rejectUnauthorized:true},()=>{
+    next.opened()
     socket.setNoDelay(true)
     socket.setKeepAlive(true,6000)
     open(socket)
   })
   socket.on('error',()=>socket.destroy())
-  socket.on('close',()=>{controls.delete(socket);setTimeout(retry,1600)})
+  socket.on('close',()=>{controls.delete(socket);setTimeout(retry,next.wait(1600))})
 }
 function report(port){
   connect(master,port,'keys',s=>{

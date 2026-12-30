@@ -33,3 +33,16 @@ export function hand(tee,port,{key,cert,protocols,dir='::'}){
   })
   return server.listen(port,dir)
 }
+// How long to wait before the next try: a server that ends a connection at once does not know this machine's key (yet). It is asked again after 1 s, then 2, 4, up to 30.
+const refusals=new Map()
+export function patience(server){
+  let begun=null
+  return {
+    opened(){begun=Date.now()},
+    wait(usual){
+      const times=begun!==null&&Date.now()-begun<2000?(refusals.get(server)??0)+1:0
+      refusals.set(server,times)
+      return times?Math.min(30000,1000*2**(times-1)):usual
+    }
+  }
+}

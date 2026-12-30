@@ -5,8 +5,8 @@ let kernelMinimum=null
 try { kernelMinimum=requireSocket(import.meta.url)('./resend.node').again }
 catch { console.error('Per-connection resend timing unavailable') }
 function setLocalTiming(sock,id){
-  if(!kernelMinimum||!Number.isInteger(id)||id<1||id>29&&(id<135||id>153))return
-  const minUs=id>29?90000:45000
+  if(!kernelMinimum)return
+  const minUs=45000
   const fd=[sock._parent?._handle?.fd,sock._handle?.fd].find(v=>Number.isInteger(v)&&v>=0)
   if(fd===undefined)return
   const value=kernelMinimum(fd,minUs)

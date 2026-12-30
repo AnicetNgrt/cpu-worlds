@@ -75,7 +75,7 @@ async function keys() {
   const guest = identity('m1/live', 'guest', 'node-' + live.member, 'worker');
   writeFileSync(KEYS + '/m1/live/ca.crt', cat(KEYS + '/live-ca.crt'));
   writeFileSync(KEYS + '/m1/feeds.crt', cat(KEYS + '/feeds.crt'));
-  writeFileSync(KEYS + '/m1/helpers.json', JSON.stringify({base: 29, from: 30, to: 500, authorities: ['keys/feeds.crt'], members}));
+  writeFileSync(KEYS + '/m1/helpers.json', JSON.stringify({base: 99, from: 100, to: 500, authorities: ['keys/feeds.crt'], members}));
   await Promise.all(machines.map((a, i) => a && sync(`${KEYS}/m${i + 1}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600')));
   console.log(JSON.stringify({member: live.member, fingerprint: print(guest)}));
 }
