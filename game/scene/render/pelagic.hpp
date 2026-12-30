@@ -2812,56 +2812,6 @@ IN_AIR F Eclipse::ground(V pos,F h,F baseline,F cone,Footprint footprint)const
     return sel(active,sel(far<1.f,mix(fine,broad,far),broad),baseline);
 }
 #endif
-inline void Eclipse::Atlas::build(V beam,float radius,int requested,int previous){
-    const float pitch=support[key.level];
-    const int countZ=taps(key.level);
-    Medium air{radius,key.phase,key.time,V(0),beam};
-    constexpr int width=sizeof(F)/sizeof(float);
-    for(int q=0;q<count;q+=width){
-        F x,y;
-        for(int j=0;j<width;j++){
-            x.v[j]=float(key.x+(q+j)%side);
-            y.v[j]=float(key.y+(q+j)/side);
-        }
-        V anchor=normal(x*(pitch/chartRadius),y*(pitch/chartRadius))*(radius+reference);
-        V base=anchor-beam*dot(anchor,beam);
-        F r2=dot(base,base);
-        F incoming=1;
-        auto put=[&](int level,F value){
-            std::memcpy(trans+level*count+q,&value,sizeof(F));
-        };
-        constexpr int layers=Medium::cells;
-        int top=std::min(layers*countZ,previous);
-        if(top==layers*countZ)put(top,incoming);
-        else std::memcpy(&incoming,trans+top*count+q,sizeof(F));
-        auto rise=[&](float h){return sqrtF(sq(radius+h)-r2);};
-        auto motion=air.motion(norm(base+beam*rise(.016f)));
-        F last=rise(Medium::shell[Medium::cells]);
-        F contact=rise(Medium::shell[0]);
-        F maximum=air.volume.fresh?bracket(base+beam*(.5f*(last+contact)),last-contact):F(100.f);
-        // The requested interpolation interval consumes only two rows.
-        // Transmission arriving at its lower endpoint is independent
-        // of every sample between that endpoint and the ground.
-        int start=(top-1)/countZ;
-        if(start+1<layers)last=rise(Medium::shell[start+1]);
-        for(int j=start;j>=0&&j>=requested/countZ;j--){
-            F next=rise(Medium::shell[j]);
-            F ds=(last-next)*(1.f/countZ);
-            int endIndex=std::min(countZ,(j+1)*countZ-requested);
-            for(int s=std::max(0,(j+1)*countZ-top);s<endIndex;s++){
-                V pos=base+beam*(last-(s+.5f)*ds);
-                F altitude=len(pos)-radius;
-                if(!all(altitude>maximum)){
-                    auto cell=air.parcel<false,true>(pos,altitude,pitch*.586f,ds,motion);
-                    incoming=incoming*sq(sq(transmit(.25f*ds*cell.sigma)));
-                }
-                put((j+1)*countZ-1-s,incoming);
-            }
-            last=next;
-        }
-    }
-}
-
 // Angular quadrature through the cloud only, cut at a geometry or
 // pressure boundary. Surface geometry,
 // sunlight attenuation, particulate weather, molecular atmosphere and the
@@ -2871,6 +2821,11 @@ struct Beam {
     // include parallax at this observer. Valid for this render call.
     const LightTransport::Binary* observatory=nullptr;
     strata::Lane strataBank[2],depthBank[8],photosphere[2];
+    airbank::Bank* air=nullptr;Camera airOf{};
+    airbank::Bank& bank(const Camera& c){
+        if(!air||std::memcmp(&airOf,&c,sizeof c)){air=airbank::find(c);airOf=c;}
+        return *air;
+    }
     static constexpr int lanes=sizeof(F)/sizeof(float),nx=4,ny=4;
     using Transfer=Flux;
     // A generation word publishes each shared cell. Keep transfer
@@ -3322,6 +3277,7 @@ struct Beam {
     }
     static void begin(const Camera* c,int count){
         Eclipse::begin();
+        airbank::begin();
         strata::Lane::begin(c,count);
         nimbus::Horizon::begin();
         Bank* slots=banks();
