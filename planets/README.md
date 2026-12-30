@@ -26,7 +26,7 @@ Simulates five planets from the crust up, and refines them down to 30 cm. Out: [
 | Crust and rock | `simulate/crust.*`, `state/rocks.def` |
 | Climate and air | `simulate/climate.*`, `simulate/clouds.*` |
 | Rivers and slopes | `simulate/rivers.*` |
-| Ice and snow, Glacia | `simulate/ice.*`, `simulate/snow.*`, `simulate/glacia.cpp`, `rules/glacia.md` |
+| Ice and snow, Glacia | `simulate/ice.*`, `simulate/snow.*`, `refine/snow.hpp`, `check/snow*`, `simulate/glacia.cpp`, `rules/glacia.md` |
 | Wind and sand | `simulate/wind.*` |
 | Coasts and water | `simulate/coast.*`, `materials/water.*` |
 | Volcanoes, Vesper | `simulate/lava.*`, `simulate/vesper.cpp`, `rules/vesper.md` |

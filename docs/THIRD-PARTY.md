@@ -12,3 +12,5 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | USGS 3DEP, 1 m laser scans | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | same |
 | Moon height map, LRO LOLA, 118 m | [USGS Astrogeology](https://astrogeology.usgs.gov/search/map/moon_lro_lola_dem_118m) | Public domain | same |
 | Mars height map, MGS MOLA, 463 m | [USGS Astrogeology](https://astrogeology.usgs.gov/search/map/mars_mgs_mola_dem_463m) | Public domain | same |
+| swissALTI3D, ground at 2 m | [swisstopo](https://www.swisstopo.admin.ch/en/height-model-swissalti3d) | Open data, name the source: "© swisstopo" | Snow check; not in the repository |
+| Sentinel-2 pictures | [AWS open data](https://registry.opendata.aws/sentinel-2-l2a-cogs/) | Free, name the source: "Contains modified Copernicus Sentinel data" | Snow check; not in the repository |

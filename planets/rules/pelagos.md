@@ -69,3 +69,26 @@ Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the
 | Stones | the river moves stones up to depth × slope / 0.074; they wear smaller and rounder on the way | Shields 1936, Sternberg 1875 |
 | Sea shelf | deepens 1.5 m per km to 130 m, then falls at 3.4° | chosen from Earth's shelves |
 | Crust bends | a 25 km plate floating on the mantle | Turcotte and Schubert |
+
+## Snow
+
+Code: [`refine/snow.hpp`](../refine/snow.hpp), the same rule at every level. A level takes the drift of its parent, moves the snow its own finer ground lets it move, and hands it on. Drift 1 means as much snow as fell. No chance enters.
+
+| Step | Rule | Source |
+| --- | --- | --- |
+| Snowfall | Share of days below 1 °C, days spread ±5 K round the season's mean. Packed to 350 kg/m³ | |
+| Slides | A slope of angle θ holds the depth c / (ρ g (sin θ − tan 30° cos θ)), c = 1,480 Pa. On Earth 2.1 m at 40°, 1.1 m at 50°, 0.75 m at 60°; measured 2.0, 1.3 and 0.9. Pelagos pulls 1.2 times harder, so it holds 0.84 of that. The rest goes to the lower neighbours | Bernhardt and Schulz 2010, the measured depths |
+| Wind | Speed rises on bumps and windward sides and falls behind them. Snow moved goes with its 4th power. Hollows fill until the snow is level. Only snow that fell below −4 °C moves | Liston and Elder 2006 |
+| Melt | 1.2 mm a day for each degree above freezing, 0.226 mm for each W/m² taken in. Cold snow takes in 20% of the sun, wet old snow 50% | Pellicciotti and others 2005 |
+| Sun | Beam and sky light on the slope over the day, in 16 steps of the year | Ramamoorthi and Hanrahan 2001, the cosine in three terms |
+
+The day shown is early June: snow left in gullies, on ledges and shaded sides, rock bare on ribs and faces.
+
+Checked by `make snow` (neighbours equal, nothing lost) and `check/snow_real.py`: real Swiss ground, climate of two weather stations, no fitting to the pictures. Snow against satellite pictures of three days in spring:
+
+| | Covered, real | Covered, ours | Same cells | Pattern |
+| --- | --- | --- | --- | --- |
+| Eiger, 8 km, cells of 16 m | 63, 54, 42% | 73, 47, 33% | 86, 88, 83% | 0.32, 0.30, 0.27 |
+| Alps, 61 km, cells of 30 m | 45, 33, 15% | 60, 27, 12% | 82, 87, 91% | 0.23, 0.27, 0.35 |
+
+"Same cells" flatters any rule: a height line fitted to each picture reaches 82 to 94%. "Pattern" is the correlation inside height bands of 100 m, where a height line has 0. Known faults: mountains do not yet shade each other, and slides stop too early below big faces.
