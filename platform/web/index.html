@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000">
+<link rel="icon" href="data:,">
+<title>CPU Worlds</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+</style>
+<body>
+<script type="module">
+// Loads the page's program in the version that the server has now. The program calls `again` to be replaced
+// by a fresh start, which takes the screen over only once it shows a picture. `keep` lives as long as the tab.
+const keep = {shown: [], displayed: 0, decoded: 0, received: 0, dropped: 0, gaps: 0, delay: 0, ticket: ''};
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let last;
+async function again() {
+  for (let pause = 100; ; pause = Math.min(pause * 1.5, 2000)) {
+    try {
+      const r = await fetch('version', {cache: 'no-store'});
+      if (!r.ok) throw r.status;
+      const {start} = await import(`./${await r.text()}/page.js`);
+      const old = last;
+      last = await start(keep, again);
+      old?.stop();
+      return;
+    } catch { await wait(pause); }
+  }
+}
+again();
+</script>

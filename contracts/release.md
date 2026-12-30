@@ -3,7 +3,7 @@
 Owner: platform. Whatever is on `main` goes live by itself. This is what each area provides for that.
 
 - `<area>/build.sh OUT` builds on Linux x86-64 and puts everything the live game needs in the folder `OUT`. It must finish in 2 minutes with a warm cache. An area without `build.sh` is skipped.
-- The builder has clang, cmake, ninja, ccache and the CPU features `x86-64-v3`. Choose wider code at run time.
+- The builder has clang, cmake, ninja, ccache, `libx264-dev` and the CPU features `x86-64-v3`. Choose wider code at run time.
 - No network use during the build. Large data is not built: list it in `<area>/data.txt`, one `name sha256` per line, and hand the file to platform's store with `platform/deploy/data put`.
 
 The engine's `OUT` holds one program, `engine`:

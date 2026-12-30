@@ -1,0 +1,5 @@
+add_executable(front front.cpp http.cpp video.cpp)
+target_link_libraries(front PRIVATE x264 Threads::Threads)
+add_executable(standin standin.cpp)
+target_compile_options(standin PRIVATE -ffast-math)
+target_link_libraries(standin PRIVATE Threads::Threads)

@@ -14,6 +14,12 @@ The engine also answers `distance and direction to the nearest surface at this p
 
 Byte layout of both sides: [`frame.h`](frame.h). A stand-in engine that follows it is `platform/stream/standin`.
 
+Rules both sides follow:
+
+- `magic` is the C constant `'CPUW'` or `'CPUF'`, so 0x43505557 and 0x43505546. It is written last.
+- Platform makes the player's folder and `camera`. The engine makes `frame` beside it. When the player leaves, platform deletes the folder and the engine lets go.
+- One camera, at most one picture. No new camera, no new picture. This is how platform asks for fewer pictures when a player's network is slow.
+
 ## Cost of the worst picture, in CPU-seconds
 
 | Stage | Limit |
