@@ -240,7 +240,7 @@ class Releases:
 
     def check(self, private, commit, asked):
         print(f'{commit}: its check begins, {time.time() - asked:.0f} s after it was asked for', flush=True)
-        self.begin('maps', lambda: line(private, 'ahead', commit=commit, maps=maps(private, commit)))
+        self.begin('maps', lambda: line(private, 'ahead', commit=commit, maps=maps(private, commit), asked=asked))
         sha = program(private, 'cpp', commit)
         self.jobs['maps'].join()
         line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked)
@@ -251,8 +251,9 @@ class Releases:
         """New VMs come with the maps and the C++ programs of the newest version and of the round."""
         vm, queue = private['BENCH_IMAGE_VM'], private['BENCH_VM']
         keep = {sha, line(private, 'state')['round']['program']}
-        boat('ssh', queue, f"cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t['ahead'], t['round']) for r in json.load(open('programs/' + d['data']))))\" | sort -u > image.txt && "
-             f"rsync -a --files-from=image.txt -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o BatchMode=yes' ./ 'user@[{address(vm)}]:bench-data/' && rsync -a -e 'ssh -i ~/.ssh/bench -o BatchMode=yes' {' '.join(f'programs/{p}' for p in keep)} 'user@[{address(vm)}]:kept/'")
+        names = boat('ssh', queue, "cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t.get('ahead', t['round']), t['round']) for r in json.load(open('programs/' + d['data']))))\" | LC_ALL=C sort -u | tee image.txt")
+        boat('ssh', queue, f"cd bench && rsync -a --files-from=image.txt -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o BatchMode=yes' ./ 'user@[{address(vm)}]:bench-data/' && rsync -a -e 'ssh -i ~/.ssh/bench -o BatchMode=yes' {' '.join(f'programs/{p}' for p in keep)} 'user@[{address(vm)}]:kept/'")
+        boat('ssh', vm, "cat > image.txt; cd bench-data && find data -type f | LC_ALL=C sort | LC_ALL=C comm -23 - ../image.txt | xargs -d '\\n' -r rm", input=names)  # what neither version reads
         boat('ssh', vm, 'cd kept && for p in ' + ' '.join(sorted(keep)) + '; do [ -d programs-$p ] || { mkdir -p new && tar xf $p -C new && mv new programs-$p; }; rm $p; done; '
              'for d in programs-*; do case " ' + ' '.join(f'programs-{p}' for p in keep) + ' " in *" $d "*) ;; *) rm -rf $d ;; esac; done; sync')
         boat('snapshot', vm, IMAGE)
@@ -315,7 +316,7 @@ class Keeper:
         self.hosts |= placed
         if self.step is None:  # this process has just begun: it goes on with the VMs that are there
             self.step = next((i for i, n in enumerate(STEPS) if n >= 0.9 * len(stay)), len(STEPS) - 1)
-        most = min(STEPS[self.step], now['ahead'] + now['waiting'] + now['running'], max(20, now['ahead'], int(now['work_s'] / 120)))  # for 2 minutes of work no VM is started
+        most = min(STEPS[self.step], max(now['least'], min(now['waiting'] + now['running'], max(20, int(now['work_s'] / 120)))))  # for 2 minutes of work no VM is started
         self.made = [m for m in self.made if m[0] > time.time() - 300]
         lately, back = sum(n for _, n in self.made), sum(t > time.time() - 300 for t in self.away.values())
         need = max(0, min(most - len(stay), 3 * most - lately))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back

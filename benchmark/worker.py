@@ -13,6 +13,7 @@ DATA = os.path.expanduser('~/bench-data')  # from the VM image: data/ is the gam
 MOST = 3  # players that fit in the memory at once
 STACK = 32 << 20  # bytes for each thread, as the game's worker gets from its service, see platform/deploy/builder/game.mjs
 PATIENCE = 600  # seconds without a sensible answer of the queue until this VM gives up
+IDLE = 900  # seconds without work until this VM ends, whoever else is there. A VM that waits for checks hears another number, `stay`
 VM = socket.gethostname()
 CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
 near = threading.local()  # one open connection per thread
@@ -89,6 +90,7 @@ def same(path, sha):
 sure = set()  # maps that were compared already
 few = threading.Semaphore(2)  # maps fetched at once: 380 VMs with 32 each brought the queue's link from 190 to 8 MB/s
 checks = {}  # {list: the check of its maps, which goes on beside the first start}
+beginning = threading.Lock()  # for `checks`
 
 
 def files(list):
@@ -135,7 +137,7 @@ def maps(list):
 def check(list):
     """Begins the check of the maps, once for each list. The disk of a new VM comes over the network when it is read, so the check
     also brings the maps while the players get ready."""
-    with one_at_a_time:
+    with beginning:
         if list not in checks:
             checks[list] = concurrent.futures.ThreadPoolExecutor(1).submit(maps, list)
         return checks[list]
@@ -288,14 +290,13 @@ def do(job):
     runs, film, shown, over = job['runs'], f'{KEEP}/film.mp4', f'{KEEP}/shown', threading.Event()
     left = list(runs)
 
-    def still():  # tells the queue that this job lives, and stops it when its code is out of date
+    def still():  # tells the queue that this VM lives, until the job is over, and stops the players when the job's code is out of date
         no = 0
         while not over.wait(5):
             no = 0 if prepare(say('/still', runs=left)).get('go') else no + 1
-            if no > 1 and left and not over.is_set():  # one no may only mean that the result was faster than the question
+            if no == 2 and left and not over.is_set():  # one no may only mean that the result was faster than the question
                 for player in list(Player.all.values()):
                     player.it.kill()
-                return
     threading.Thread(target=still, daemon=True).start()
     try:
         right = check(job['data'])
@@ -381,10 +382,13 @@ cpu = dict(map(str.strip, l.split(':', 1)) for l in open('/proc/cpuinfo') if ':'
 cpu = f"{cpu.get('model name')} family {cpu.get('cpu family')} model {cpu.get('model')} stepping {cpu.get('stepping')} x{os.cpu_count()}"
 Player.take_over()
 born = {'host': host(), 'cores': 1 if Player.all else cores()}
+worked = float(os.environ.get('CPUW_WORKED') or time.time())  # when this VM last had work
 while True:
     job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, **born)
     prepare(job)
     if job.get('wait'):
+        if time.time() - worked > job.get('stay', IDLE):
+            break
         time.sleep(job['wait'])
     elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
         code = ask('/worker', sense=whole(job['renew']))
@@ -393,7 +397,10 @@ while True:
         with open(f'{KEEP}/worker.py', 'wb') as f:
             f.write(code)
         Player.hand_over()
+        os.environ['CPUW_WORKED'] = str(worked)
         os.execv(sys.executable, [sys.executable, f.name])
     elif not job.get('runs') or not do(job):
         break
+    else:
+        worked = time.time()
 say('/next', leaving=True)
