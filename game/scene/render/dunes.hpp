@@ -311,7 +311,7 @@ struct Bed {
 
 struct Station {
     Axis across{},along{},u{},v{};
-    float thickness=0,aridity=0,fines=0,flow=0,coherence=0;
+    float thickness=0,fines=0,flow=0,coherence=0;  // thickness: what planets/live/land.cpp starts from. How deep sand lies is rain::sand()
     float dx=0,inv=0,shiftU=0,shiftV=0;
     uint32_t drift=0;
     unsigned form=0;
@@ -331,11 +331,19 @@ inline Region locate(Axis p){
     double u=.5*K+stretch*p.get(major==0?1:0);
     double t=.5*K+stretch*p.get(major==2?1:2);
     int i=std::clamp(int(u),0,K-1),j=std::clamp(int(t),0,K-1);
-    return {(face*Stride+j)*Stride+i,curve(float(u-i)),curve(float(t-j)),true};
+    return {(face*Stride+j)*Stride+i,float(u-i),float(t-j),true};
 }
+inline Axis direction(int k){
+    const int a=2*(k%Stride)-K,b=2*((k/Stride)%Stride)-K,face=k/(Stride*Stride),m=(face&1)?-K:K;
+    return Axis{double(face<2?m:a),double(face<2?a:face<4?m:b),double(face>=4?m:b)}.direction();
+}
+// How much of a point's sand has the shape made by one wind, from its bilinear share. Close up the winds
+// change within a short belt; from far, where dunes are finer than a pixel, colours pass evenly.
+template<class T> inline T share(T w,T far){const T cube=w*w*w;return w*(cube+(T(1.f)-cube)*far);}
 struct State {
     static constexpr int total=6*Stride*Stride;
     std::vector<Station> sites;
+    std::vector<uint8_t> sandy;  // cells with sand somewhere: the others are skipped
     uint32_t occupied=0;
     std::array<Bed,depot::count> layer;
     State():sites(total){
@@ -346,22 +354,40 @@ struct State {
         // chronological wind rose was measured. Work is integrated Q/dx^2.
         static constexpr double net[]={2.674225732325,-2.070540296346,-0.663748871245,2.803650823379,1.858049345359,-3.113429481595};
         static constexpr double work[]={4147.499344,4776.149109,4398.135469,4449.895031,4601.223375,2387.932500};
+        struct Rose{float metres=0;unsigned code=0;float fines=0,flow=0,coherence=0;bool known=false;};
+        std::vector<Rose> rose(total);
         for(int k=0;k<total;++k){
             if(!(mask[k>>3]&(1u<<(k&7))))continue;
-            Station& s=sites[k];
-            const unsigned h=src.half(),code=src.half();
-            s.thickness=(h/4096.f)*(h/4096.f);
+            const unsigned h=src.half(),code=src.half();src.byte();
+            Rose& s=rose[k];s.metres=(h/4096.f)*(h/4096.f);s.code=code;s.known=h>0;
+            s.fines=src.byte()*(1.f/255.f);s.flow=src.byte()*(1.f/255.f);s.coherence=src.byte()*(1.f/255.f);
             occupied+=h>0;
-            s.form=code>>10;
-            if(s.form>=depot::count)throw std::runtime_error("invalid transport history");
-            s.aridity=src.byte()*(1.f/255.f);
-            s.fines=src.byte()*(1.f/255.f);
-            s.flow=src.byte()*(1.f/255.f);
-            s.coherence=src.byte()*(1.f/255.f);
+            if(code>>10>=depot::count)throw std::runtime_error("invalid transport history");
+        }
+        // Where no wind was measured blows the nearest one, up to three stations away, so that sand can end between two.
+        const auto known=rose;
+        for(int k=0;k<total;++k){
+            if(known[k].known)continue;
+            const Axis d=direction(k),side=(d.x*d.x+d.z*d.z>.1?Axis{d.z,0.,-d.x}:Axis{0.,d.z,-d.y}).direction(),up=d.perpendicular(side);
+            double best=-1.;
+            for(int step=1;step<4&&best<0.;++step)for(int i=0;i<8;++i){
+                const double turn=i*.7853981633974483,x=step*std::cos(turn)/(.6*K),y=step*std::sin(turn)/(.6*K);
+                const Region r=locate(d+side*x+up*y);
+                for(int c:{0,1,Stride,Stride+1})if(known[r.a+c].known){
+                    const double near=d.inner(direction(r.a+c));
+                    if(near>best){best=near;rose[k]=known[r.a+c];rose[k].metres=0.f;}
+                }
+            }
+        }
+        for(int k=0;k<total;++k){
+            if(!rose[k].known)continue;
+            Station& s=sites[k];
+            const unsigned code=rose[k].code;
+            s.form=code>>10;s.thickness=rose[k].metres;s.fines=rose[k].fines;s.flow=rose[k].flow;s.coherence=rose[k].coherence;
             const int a=2*(k%Stride)-K,b=2*((k/Stride)%Stride)-K;
             const int face=k/(Stride*Stride),m=(face&1)?-K:K;
             const int ix=face<2?m:a,iy=face<2?a:face<4?m:b,iz=face>=4?m:b;
-            auto n=Axis{double(ix),double(iy),double(iz)}.direction();
+            const Axis n=direction(k);
             Axis east=Axis{n.z,0.,-n.x}.direction();
             if(!ix&&!iz)east={1.,0.,0.};
             const Axis north=n.perpendicular(east);
@@ -380,6 +406,11 @@ struct State {
             s.shiftU=W*chance(key+1);s.shiftV=W*chance(key+2);
         }
         for(auto& f:layer)f.read(src);
+        sandy.assign(total,0);
+        for(int j=1;j<=rain::Map::N;++j)for(int i=1;i<=rain::Map::N;++i){
+            if(!(rain::map().bed[size_t(j)*rain::Map::W+i]&65535u))continue;
+            for(int k=0;k<9;++k){double d[3];rain::middle(i+2*(k%3-1),j+2*(k/3-1),d);sandy[locate({d[0],d[1],d[2]}).a]=1;}
+        }
         if(*src.data)throw std::runtime_error("trailing bytes in transport history");
     }
 };
@@ -392,14 +423,8 @@ template<class Fn> inline void weights(Region r,Fn f){
     f(p[Stride],(1.f-r.x)*r.y);
     f(p[Stride+1],r.x*r.y);
 }
-struct Supply {float metres{},dry{},fine{},dose{};};
-inline Supply budget(Region r){
-    Supply res;
-    if(r.valid)weights(r,[&](const Station& a,float w){
-        res.metres+=w*a.thickness;res.dry+=w*a.aridity;res.fine+=w*a.fines;res.dose+=w*a.flow;
-    });
-    return res;
-}
+using Supply=rain::Sand<float>;
+inline Supply budget(Axis p,Region r){return r.valid&&active.sandy[r.a]?rain::sand(p.x,p.y,p.z):Supply{0.f,0.f,0.f};}
 // How bare the climate leaves the ground: rain::yearly(), 0 on the other worlds.
 inline double barren(double x,double y,double z,int body=0){return enabled(body)?rain::yearly(x,y,z).dryness:0.;}
 inline F barren(V n,int body=0){return enabled(body)?rain::yearly(n).dryness:F(0.f);}
@@ -491,8 +516,7 @@ template<bool normal=true> inline Reading deposit(Axis p,Region r,const Supply& 
     float total=0.f,w4[4];
     int k=0;
     weights(r,[&](const Station& a,float w){
-        float w2=w*w;
-        float count=w2*w2*std::min(1.f,a.thickness*4.f);
+        const float count=a.dx>0.f?share(w,unitValue((width*a.inv-32.f)*(1.f/96.f))):0.f;
         w4[k++]=count;
         total+=count;
     });
@@ -539,7 +563,7 @@ template<bool normal=true> inline Reading deposit(Axis p,Region r,const Supply& 
     if constexpr(normal){
         result.tilt=result.tilt-n*result.tilt.inner(n);
         float exposed=curve((result.windward+.33f)*1.6f);
-        result.activity=unitValue(q.dose*exposed);
+        result.activity=unitValue(q.flow*exposed);
     }
     return result;
 }
@@ -3638,7 +3662,7 @@ inline double beforeSetback(int body,double x,double y,double z,double ground,do
     if(!(space>0.f))return 0.;
     const Axis n{x,y,z};
     Region r=locate(n);
-    return depth(deposit<false>(n,r,budget(r),0.f).depth,space);
+    return depth(deposit<false>(n,r,budget(n,r),0.f).depth,space);
 }
 inline double height(int body,double x,double y,double z,double ground,double water=0.,double river=1.e6,double cover=0.){
     const double h=beforeSetback(body,x,y,z,ground,water,river,cover);
@@ -3662,9 +3686,7 @@ struct Origin {
         if(!q)return;
         Region r=locate(eye);
         if(!r.valid)return;
-        bool blank=true;
-        weights(r,[&](const Station& a,float){blank&=a.thickness==0.f&&a.aridity==0.f;});
-        if(!blank)return;
+        if(active.sandy[r.a])return;
         // A lower bound on intersection with any of the four face planes.
         int axis=(r.a/(Stride*Stride))/2;
         double scale=std::abs(eye.get(axis));
@@ -3693,8 +3715,8 @@ struct Origin {
         if(!possible(p))return h;
         for(int i=0;i<int(sizeof(F)/4);i++){
             auto xyz=site(p,i);auto r=locate(xyz);
-            auto b=budget(r);auto read=deposit(xyz,r,b,width.v[i]);
-            h.sand.v[i]=read.depth;h.pan.v[i]=b.fine;
+            auto b=budget(xyz,r);auto read=deposit(xyz,r,b,width.v[i]);
+            h.sand.v[i]=read.depth;h.pan.v[i]=b.fines;
             h.activity.v[i]=read.activity;h.windward.v[i]=read.windward;
         }
         return h;
@@ -3710,7 +3732,7 @@ struct Origin {
             if(!(cap>0.f))continue;
             const auto v=site(p,i);
             const auto r=locate(v);
-            const auto b=budget(r);
+            const auto b=budget(v,r);
             if(!(b.metres>.0001f))continue;
             const auto h=deposit<shade>(v,r,b,std::max(width.v[i],0.f));
             float top=depth(h.depth,cap);
@@ -3718,7 +3740,7 @@ struct Origin {
             if constexpr(shade){
                 const float f=curve((top-.02f)/.72f);
                 if(exposed)exposed->v[i]=h.cover;
-                sand.v[i]=f;pan.v[i]=b.fine;along.v[i]=h.activity;
+                sand.v[i]=f;pan.v[i]=b.fines;along.v[i]=h.activity;
                 if(f>0.f){
                     const float u=top/std::max(h.depth,1.e-6f);
                     const float scale=u*u*u/std::max(f,.05f);
@@ -3742,7 +3764,7 @@ inline Shelter shelter(Axis site,float rise){
     Shelter result;
     if(!(rise>.02f))return result;
     const auto r=locate(site);
-    const auto b=budget(r);
+    const auto b=budget(site,r);
     if(!(b.metres>.01f))return result;
     const auto local=deposit(site,r,b,0.f);
     if(!(local.depth>.01f))return result;
@@ -3761,15 +3783,15 @@ inline Shelter shelter(Axis site,float rise){
     const float stable=curve((.38f-slope)/.29f);
     // Finer fractions retain water. The root reserve comes only from
     // catchment and precipitation. Existing vegetation does not seed it.
-    const float rain=1.f-unitValue(b.dry);
-    const float supply=rain*(.38f+.62f*b.fine);
+    const float damp=1.f-float(rain::yearly(site.x,site.y,site.z).dryness);
+    const float supply=damp*(.38f+.62f*b.fines);
     const float liquid=unitValue(supply*(1.f+2.f*pocket+drain));
     if(!(liquid*stable>0.f))return result;
     // Equilibrium of dh/dt=V(1-h/H)-|dz/dt| (Duran and Herrmann).
     // Reverse the archived dose/(dose+mean) transform. The dose and
     // wind scales are nondimensional. Both refer to the same event.
     const float work=local.activity/std::max(.033f,1.f-local.activity);
-    const float forcing=std::expm1(5.f*b.dose)/std::expm1(5.f);
+    const float forcing=std::expm1(5.f*b.flow)/std::expm1(5.f);
     const float change=work*forcing;
     const float growth=liquid*stable*pocket;
     const float hold=unitValue(1.f-change/std::max(1.e-6f,growth));
@@ -11518,8 +11540,7 @@ inline Face solve(Axis position,Vec3 normal,Vec3 sight,float height,float pixel,
     float magnitude=0.f;
     float strength[4];int k=0;
     weights(region,[&](const Station& a,float w){
-        const float fraction=w*a.thickness;
-        const float weight=fraction*fraction;
+        const float weight=w*w*float(a.dx>0.f);
         strength[k++]=weight;
         magnitude+=weight*weight;
     });

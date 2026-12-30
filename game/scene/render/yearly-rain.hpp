@@ -17,6 +17,7 @@
 //   peri::rain::Year<F> r = peri::rain::yearly(n);          16 points, n of any length
 //   peri::rain::Year<double> r = peri::rain::yearly(x,y,z);  one point, the same numbers
 //
+// Sand has its own layer: peri::rain::sand(...) says how deep it lies and how fine it is, from the same file.
 // A lake can stand where rain > evaporation. Desert is where dryness is near 1.
 namespace peri::rain {
 template<class T> struct Year {
@@ -30,17 +31,18 @@ template<class T> struct Year {
 struct Map {
     static constexpr int N=2560,W=N+2;  // an octahedron folded flat, one cell more all round: 15 km a cell
     const uint32_t* water=nullptr;      // rain | evaporation<<16, mm
+    const uint32_t* bed=nullptr;        // sand: 4096 sqrt(m) | share of fine grains<<16 | how much the wind moves<<24
     const uint32_t* air=nullptr;        // (warmth+64 C)*2 | mud<<8 | cloud<<16 | sandy ground<<24
     Map(){
         const char* path=std::getenv("PERI_RAIN");
-        const size_t bytes=(32+2*size_t(W)*W)*4;
+        const size_t bytes=(32+3*size_t(W)*W)*4;
         const int fd=open(path?path:"maps/pelagos.rain",O_RDONLY|O_CLOEXEC);
         struct stat s{};
         void* p=fd>=0&&!fstat(fd,&s)&&size_t(s.st_size)==bytes?mmap(nullptr,bytes,PROT_READ,MAP_PRIVATE,fd,0):MAP_FAILED;
         if(fd>=0)close(fd);
-        if(p==MAP_FAILED||std::memcmp(p,"RAIN",4)||static_cast<const uint32_t*>(p)[1]!=1||static_cast<const uint32_t*>(p)[2]!=N)
+        if(p==MAP_FAILED||std::memcmp(p,"RAIN",4)||static_cast<const uint32_t*>(p)[1]!=2||static_cast<const uint32_t*>(p)[2]!=N)
             throw std::runtime_error("PERI_RAIN missing or not a map of yearly rain");
-        water=static_cast<const uint32_t*>(p)+32;air=water+size_t(W)*W;
+        water=static_cast<const uint32_t*>(p)+32;air=water+size_t(W)*W;bed=air+size_t(W)*W;
     }
 };
 inline const Map& map(){static const Map m;return m;}
@@ -78,5 +80,27 @@ inline Year<F> yearly(V n){
     }
     const F t=sat((.40f-s[0]*(1.f-(.6f/255.f)*s[5])/hi(1.f,s[1]))*(1.f/.35f));
     return {s[0],s[1],t*t*(3.f-2.f*t),.5f*s[2]-64.f,s[3]*(1.f/255.f),s[4]*(1.f/255.f)};
+}
+
+// Where sand lies. One smooth field: no cell of the map can be seen, and every reader gets the same depth.
+template<class T> struct Sand{T metres,fines,flow;};
+template<class T,class Read> inline Sand<T> sand(T a,T b,Read read){
+    const T p[3]={.5f*(.5f-a)*(.5f-a),.75f-a*a,.5f*(.5f+a)*(.5f+a)},q[3]={.5f*(.5f-b)*(.5f-b),.75f-b*b,.5f*(.5f+b)*(.5f+b)};
+    Sand<T> s{T(0.f),T(0.f),T(0.f)};
+    for(int k=0;k<9;k++){const Sand<T> c=read(k%3+k/3*Map::W);const T w=p[k%3]*q[k/3];
+        s.metres=s.metres+w*(c.metres*c.metres);s.fines=s.fines+w*c.fines;s.flow=s.flow+w*c.flow;}
+    return {s.metres*(1.f/16777216.f),s.fines*(1.f/255.f),s.flow*(1.f/255.f)};
+}
+inline Sand<float> sand(double x,double y,double z){
+    constexpr int N=Map::N;const double r=1./(std::abs(x)+std::abs(y)+std::abs(z)),f=.5*(std::abs(y)-y);
+    const double u=(1.+(x<0.?x-f:x+f)*r)*(.5*N)+.5,v=(1.+(z<0.?z-f:z+f)*r)*(.5*N)+.5;
+    const double i=std::min(double(N),std::max(1.,std::floor(u+.5))),j=std::min(double(N),std::max(1.,std::floor(v+.5)));
+    const uint32_t* first=map().bed+(size_t(j)-1)*Map::W+size_t(i)-1;
+    return sand<float>(float(u-i),float(v-j),[&](int k){const uint32_t c=first[k];return Sand<float>{float(c&65535u),float((c>>16)&255u),float(c>>24)};});
+}
+// The middle of a cell as a direction, not of length one.
+inline void middle(double i,double j,double* d){
+    const double u=(i-.5)*(2./Map::N)-1.,v=(j-.5)*(2./Map::N)-1.,y=1.-std::abs(u)-std::abs(v);
+    d[0]=y<0.?(1.-std::abs(v))*(u<0.?-1.:1.):u;d[1]=y;d[2]=y<0.?(1.-std::abs(u))*(v<0.?-1.:1.):v;
 }
 }

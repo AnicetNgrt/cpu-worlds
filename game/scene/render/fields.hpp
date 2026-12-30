@@ -450,9 +450,27 @@ inline bool cell(const Position& p,int& id,F* w){
     int i=id%Stride,j=(id/Stride)%Stride;
     D a=D::fixed(i),b=D::fixed(j);
     if((i&&!a.atMost(u))||(j&&!b.atMost(v))||(i<K-1&&!u.below(D::fixed(i+1)))||(j<K-1&&!v.below(D::fixed(j+1))))return false;
-    F x=ease(sat((u-a).single())),y=ease(sat((v-b).single()));
+    F x=sat((u-a).single()),y=sat((v-b).single());
     w[0]=(1.f-x)*(1.f-y);w[1]=x*(1.f-y);w[2]=(1.f-x)*y;w[3]=x*y;
     return true;
+}
+// rain::sand() for 16 points, with the same steps.
+inline rain::Sand<F> supply(const Position& p){
+    constexpr int N=rain::Map::N;
+    const D one=D::fixed(1.),ay=p.y.absolute(),r=one/(p.x.absolute()+ay+p.z.absolute()),f=(ay-p.y)*.5;
+    const auto fold=[&](D a){
+        const auto side=[](D8 a,D8 f){return _mm512_mask_sub_pd(_mm512_add_pd(a,f),_mm512_cmp_pd_mask(a,_mm512_setzero_pd(),_CMP_LT_OQ),a,f);};
+        return (one+D{side(a.lo,f.lo),side(a.hi,f.hi)}*r)*(.5*N)+D::fixed(.5);
+    };
+    const auto cell=[](D u){
+        const auto at=[](D8 u){return _mm512_min_pd(_mm512_set1_pd(N),_mm512_max_pd(_mm512_set1_pd(1.),_mm512_floor_pd(_mm512_add_pd(u,_mm512_set1_pd(.5)))));};
+        return D{at(u.lo),at(u.hi)};
+    };
+    const D u=fold(p.x),v=fold(p.z),i=cell(u),j=cell(v);
+    const I first=addi(toI(i.single()-1.f),muli(toI(j.single()-1.f),rain::Map::W));
+    return rain::sand<F>((u-i).single(),(v-j).single(),[&](int k){
+        const I c=_mm512_i32gather_epi32(addi(first,ivec(k)),rain::map().bed,4);
+        return rain::Sand<F>{toF(c&ivec(65535)),toF(shr(c,16)&ivec(255)),toF(shr(c,24))};});
 }
 template<bool shade>
 inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,F width,F& layer,V& tilt,F& sand,
@@ -467,12 +485,12 @@ inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,F width
     F w[4];int id;
     if(!cell(q,id,w))return false;
     auto site=[&](int i)->const Station&{return active.sites[id+(i&1)+(i>>1)*Stride];};
-    F mass=0,fine=0,dose=0,total=0;
+    if(!active.sandy[id]){layer=base;return true;}
+    const auto [mass,fine,dose]=supply(q);
+    F total=0;
     for(int k=0;k<4;k++){
         const auto& s=site(k);
-        mass=mass+w[k]*s.thickness;
-        if constexpr(shade){fine=fine+w[k]*s.fines;dose=dose+w[k]*s.flow;}
-        w[k]=sq(sq(w[k]))*std::min(1.f,s.thickness*4.f);
+        w[k]=s.dx>0.f?share(w[k],sat((width*s.inv-32.f)*(1.f/96.f))):F(0.f);
         total=total+w[k];
     }
     land&=mass>1.e-4f;

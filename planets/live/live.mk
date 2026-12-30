@@ -29,3 +29,4 @@ $(OUT)/sheet $(OUT)/sheet_check: $(OUT)/%: live/%.cpp live/squares.hpp state/lay
 # Soil and plants of a square of land from its layers
 $(OUT)/live_plants: live/plants.cpp live/frame.hpp live/squares.hpp simulate/plants.hpp plants/kinds.def state/layers.def; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 $(OUT)/live_region: live/region.cpp live/balance.hpp live/squares.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/region.cpp simulate/rivers.cpp -o $@
+$(OUT)/region_climate: live/region_climate.cpp live/frame.hpp live/slope_sun.hpp live/squares.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@

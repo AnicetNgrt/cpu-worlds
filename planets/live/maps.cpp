@@ -13,16 +13,6 @@ float unit_step(float x) { x = std::clamp(x, 0.f, 1.f); return x * x * (3 - 2 * 
 uint32_t byte(float x) { return uint32_t(255 * std::clamp(x, 0.f, 1.f) + 0.5f); }
 uint32_t pack(float a, float b, float c, float d) { return byte(a) | byte(b) << 8 | byte(c) << 16 | byte(d) << 24; }
 uint32_t check(const uint32_t* w, size_t n) { uint32_t c = 0x811c9dc5; for (size_t i = 0; i < n; i++) c = (c ^ w[i]) * 0x01000193; return c; }
-// Water the sunlight could lift in a year, mm (Priestley and Taylor 1972), month by month: a leaning planet dries in summer.
-float thirst(float warmth, float swing, float sunlight, float latitude, const ClimateRules& r) {
-  const double la = std::fabs(latitude), tilt = r.tilt * M_PI / 180; double light[12], mean = 1e-6, sum = 0;
-  for (int m = 0; m < 12; m++) { const double d = -tilt * std::cos(M_PI / 6 * m), h = std::acos(std::clamp(-std::tan(std::min(la, 1.5)) * std::tan(d), -1.0, 1.0)); light[m] = std::max(0.0, h * std::sin(la) * std::sin(d) + std::cos(la) * std::cos(d) * std::sin(h)); mean += light[m] / 12; }
-  for (int m = 0; m < 12; m++) {
-    const double t = warmth - 273.15 - swing * std::cos(M_PI / 6 * (m - 0.7)), rise = 2.503e6 * std::exp(17.27 * t / (t + 237.3)) / ((t + 237.3) * (t + 237.3)), share = rise / (rise + 66 * r.pressure / 1.013e5);
-    if (t > -5) sum += 1.26 * share * std::max(0.0, 0.8 * sunlight * light[m] / mean - 0.6 * (107 - t)) * r.year / 12 / 2.45e6;  // light kept, less the heat a half clear sky lets out
-  }
-  return float(std::max(20.0, sum));
-}
 V3 corner(int x, int y, int n) {  // of an octahedron n cells wide, in the game's axes
   double u = (x - 0.5) / (n / 2.) - 1, v = (y - 0.5) / (n / 2.) - 1;
   auto fold = [](double& a, double& b, double lim) { if (std::fabs(a) > lim) { a = (a > 0 ? 2 : -2) - a; b = -b; } }; fold(u, v, 1); fold(v, u, 1);
@@ -30,12 +20,36 @@ V3 corner(int x, int y, int n) {  // of an octahedron n cells wide, in the game'
   return unit(V3{a, up, c});
 }
 struct Fields {
-  World& w; const Grid& g; std::span<float> ground, water, warmth, swing, rain, season, runoff, sun, frozen, clouds, east, north, sand;
-  explicit Fields(World& x) : w(x), g(x.grid) { const char* n[] = {"ground", "water", "warmth", "warmth_swing", "rain", "rain_swing", "runoff", "sunlight", "frozen_days", "cloudiness", "wind_e", "wind_n", "sand"}; std::span<float>* f[] = {&ground, &water, &warmth, &swing, &rain, &season, &runoff, &sun, &frozen, &clouds, &east, &north, &sand}; for (int i = 0; i < 13; i++) *f[i] = w.field(n[i]); }
+  World& w; const Grid& g; std::span<float> ground, water, warmth, swing, rain, season, runoff, sun, frozen, clouds, east, north, sand, fines, flow;
+  explicit Fields(World& x) : w(x), g(x.grid) { const char* n[] = {"ground", "water", "warmth", "warmth_swing", "rain", "rain_swing", "runoff", "sunlight", "frozen_days", "cloudiness", "wind_e", "wind_n", "sand", "sand_fines", "sand_flow"}; std::span<float>* f[] = {&ground, &water, &warmth, &swing, &rain, &season, &runoff, &sun, &frozen, &clouds, &east, &north, &sand, &fines, &flow}; for (int i = 0; i < 15; i++) *f[i] = w.field(n[i]); }
   int64_t cell(V3 game) const { const FacePoint p = locate(live::from_game(game)); auto k = [&](double a) { return std::clamp(int64_t((a + 1) / 2 * double(g.n)), int64_t(0), g.n - 1); }; return g.index({p.face, k(p.a), k(p.b)}); }
   bool sea(int64_t c) const { return water[c] > 1 && ground[c] < 0; }
   float level_warmth(int64_t c) const { return warmth[c] + 0.00553f * std::max(0.f, ground[c]); }  // brought down to the sea
 };
+struct Bed { std::vector<float> metres, fines, flow; };
+// Where sand lies. The old map gives how much there is around; the squares it came in are gone after spreading, and dry ground and hollows decide the rest.
+Bed settle(const Fields& f, const std::vector<float>& want) {
+  const Grid& g = f.g; const size_t n = size_t(g.cells); auto spread = [&](std::vector<float>& v, int steps) {  // about 11 km times the root of the steps
+    std::vector<float> next(n);
+    for (int s = 0; s < steps; s++) {
+#pragma omp parallel for schedule(static)
+      for (int64_t c = 0; c < g.cells; c++) { float sum = 4 * v[size_t(c)]; for (int k = 0; k < 8; k++) sum += (k & 1 ? 1.f : 2.f) * v[size_t(g.neighbour(c, k))]; next[size_t(c)] = sum / 16; }
+      v.swap(next); } };
+  std::vector<float> depth(f.sand.begin(), f.sand.end()), fine(n), flow(n), high(n), pull(n), fall(n), dry(n);
+  for (size_t c = 0; c < n; c++) fine[c] = depth[c] * f.fines[c], flow[c] = depth[c] * f.flow[c], high[c] = std::max(0.f, f.ground[c]);
+  for (auto* v : {&depth, &fine, &flow}) spread(*v, 24);
+  spread(high, 24); const std::vector<float> top = high; spread(high, 400);  // basins some 100 km wide, not single hollows
+  for (size_t c = 0; c < n; c++) pull[c] = std::exp(-std::clamp((top[c] - high[c]) / 400, -1.2f, 3.f)), fall[c] = depth[c] * pull[c];
+  std::vector<float> stock = depth; spread(stock, 200); spread(fall, 200);
+  for (size_t c = 0; c < n; c++) { const double x = std::clamp((0.40 - 0.4 * f.rain[c] / std::max(1.f, want[c])) / 0.35, 0.0, 1.0); dry[c] = f.sea(int64_t(c)) ? 0 : float(x * x * (3 - 2 * x)); }  // dryness of ground that is all sand, as in yearly-rain.hpp
+  spread(dry, 16); Bed b{std::vector<float>(n), std::vector<float>(n), std::vector<float>(n)}; double before = 0, after = 0, volume[2] = {0, 0};
+  for (size_t c = 0; c < n; c++) {
+    const float all = depth[c] * pull[c] * std::min(4.f, stock[c] / std::max(1e-3f, fall[c])) * dry[c], part = 1 / std::max(1e-4f, depth[c]); b.metres[c] = std::max(0.f, all - 0.05f); b.fines[c] = fine[c] * part; b.flow[c] = flow[c] * part;
+    volume[0] += g.area(int64_t(c)) * f.sand[c] * !f.sea(int64_t(c)); volume[1] += g.area(int64_t(c)) * b.metres[c];
+  }
+  for (size_t c = 0; c < n; c++) { b.metres[c] *= float(volume[0] / volume[1]); const double a = g.area(int64_t(c)); before += a * (f.sand[c] > 0.3f && !f.sea(int64_t(c))); after += a * (b.metres[c] > 0.3f); }  // wind and rivers took it from wet land to dry, none was lost
+  printf("sand deeper than 0.3 m: %.2f million km2, was %.2f\n", after / 1e12, before / 1e12); return b;
+}
 void yearly(const Fields& f, const ClimateRules& rules, const std::string& path) {
   const size_t count = size_t(W) * H; std::vector<float> size(count, 0), land(count, 0), high(count, 0), run(count, 0), e(count, 0), n(count, 0);
   auto at = [&](int x, int y) { return size_t(std::clamp(y, 0, H - 1)) * W + size_t((x % W + W) % W); };
@@ -56,14 +70,19 @@ void yearly(const Fields& f, const ClimateRules& rules, const std::string& path)
   load = mud;
   for (int step = 0; step < 7; step++) { for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { const size_t o = at(x, y); const float all = std::max(0.1f, std::fabs(e[o]) + std::fabs(n[o])), a = 0.8f * std::fabs(e[o]) / all;
       next[o] = std::max(load[o], 0.76f * (a * mud[at(x + (e[o] > 0 ? -1 : 1), y)] + (0.8f - a) * mud[at(x, y + (n[o] > 0 ? -1 : 1))] + 0.2f * mud[o])); } mud.swap(next); }
-  const size_t row = R + 2; std::vector<uint32_t> file(32 + 2 * row * row, 0); file[0] = 0x4e494152; file[1] = 1; file[2] = R; double sums[4] = {0, 0, 0, 0};
+  std::vector<float> wants(size_t(f.g.cells));
+#pragma omp parallel for schedule(static)
+  for (int64_t c = 0; c < f.g.cells; c++) wants[size_t(c)] = live::thirst(f.warmth[c], f.swing[c], f.sun[c], float(Grid::latitude(f.g.middle(c))), rules);
+  const Bed bed = settle(f, wants);
+  const size_t row = R + 2; std::vector<uint32_t> file(32 + 3 * row * row, 0); file[0] = 0x4e494152; file[1] = 2; file[2] = R; double sums[4] = {0, 0, 0, 0};
 #pragma omp parallel for schedule(dynamic, 1024) reduction(+ : sums)
   for (size_t i = 0; i < row * row; i++) {
-    const V3 d = corner(int(i % row), int(i / row), R); const int64_t c = f.cell(d); const float want = thirst(f.warmth[c], f.swing[c], f.sun[c], float(Grid::latitude(live::from_game(d))), rules);
+    const V3 d = corner(int(i % row), int(i / row), R); const int64_t c = f.cell(d); const float want = wants[size_t(c)];
     const double x = W * (0.5 + std::atan2(d.x, d.z) / (2 * M_PI)), y = (H - 1) * (0.5 + std::asin(std::clamp(d.y, -1.0, 1.0)) / M_PI), fx = x - std::floor(x), fy = y - std::floor(y); const int x0 = int(std::floor(x)), y0 = int(y);
     const double dirt = (1 - fy) * ((1 - fx) * mud[at(x0, y0)] + fx * mud[at(x0 + 1, y0)]) + fy * ((1 - fx) * mud[at(x0, y0 + 1)] + fx * mud[at(x0 + 1, y0 + 1)]);
     file[32 + i] = uint32_t(std::clamp(f.rain[c], 0.f, 65535.f) + 0.5f) | uint32_t(std::min(want, 65535.f) + 0.5f) << 16;
-    file[32 + row * row + i] = uint32_t(std::clamp(2 * (f.level_warmth(c) - 273.15f + 64) + 0.5f, 0.f, 255.f)) | byte(float(dirt)) << 8 | byte(f.clouds[c]) << 16 | byte(unit_step(f.sand[c] / 2)) << 24;
+    file[32 + row * row + i] = uint32_t(std::clamp(2 * (f.level_warmth(c) - 273.15f + 64) + 0.5f, 0.f, 255.f)) | byte(float(dirt)) << 8 | byte(f.clouds[c]) << 16 | byte(unit_step(bed.metres[size_t(c)] / 2)) << 24;
+    file[32 + 2 * row * row + i] = uint32_t(std::min(65535.f, 4096 * std::sqrt(bed.metres[size_t(c)]) + 0.5f)) | byte(bed.fines[size_t(c)]) << 16 | byte(bed.flow[size_t(c)]) << 24;
     if (!f.sea(c)) { sums[0]++; sums[1] += f.rain[c]; sums[2] += want; sums[3] += f.rain[c] < 0.2f * want; }
   }
   printf("land: rain %.0f mm, open water would lose %.0f mm, desert %.0f%%\n", sums[1] / sums[0], sums[2] / sums[0], 100 * sums[3] / sums[0]);

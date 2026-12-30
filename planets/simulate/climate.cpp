@@ -16,7 +16,7 @@ inline double quick_exp(double x) {
   return two * (1 + y * (1 + y * (0.5 + y * (1.0 / 6 + y * (1.0 / 24 + y * (1.0 / 120 + y * (1.0 / 720 + y * (1.0 / 5040 + y / 40320))))))));
 }
 
-struct Month { float warm = 0, warm2 = 0, rain = 0, snow = 0, runoff = 0, e = 0, n = 0, speed = 0, speed2 = 0, sun = 0, wet_e = 0, wet_n = 0, wet = 0, lapse = 0, vapour = 0, cloud = 0; };  // sums over the steps of a month
+struct Month { float warm = 0, warm2 = 0, rain = 0, snow = 0, runoff = 0, e = 0, n = 0, speed = 0, speed2 = 0, sun = 0, wet_e = 0, wet_n = 0, wet = 0, lapse = 0, vapour = 0, cloud = 0, mid = 0, high = 0; };  // sums over the steps of a month
 
 struct Air {
   const ClimateRules& r; const double radius; Flow f; int nlat, nlon, L; size_t cells; double g, kappa, eps, dt, time = 0;
@@ -181,7 +181,8 @@ struct Air {
       double low = std::log(10 / 0.05) / std::log(std::max(z[B], 30.0) / (sealand ? 0.0005 : 0.05)); if (sealand) low = std::log(10 / 0.0005) / std::log(z[B] / 0.0005);
       double e = u[B] * low, n = v[B] * low, s = std::hypot(e, n), two_m = 0.5 * near + 0.5 * ts[c]; int a = L - 3;
       m.warm += two_m; m.warm2 += (two_m - 273) * (two_m - 273); m.rain += fall; m.snow += near < r.freezing + 1 ? fall : 0; m.runoff += out; m.e += e; m.n += n; m.speed += s; m.speed2 += s * s; m.sun += down;
-      m.wet_e += fall * u[a]; m.wet_n += fall * v[a]; m.wet += fall; m.lapse += (t[a] - near) / (z[a] - 2); double all = 0; for (int k = 0; k < L; k++) all += w[k] * mass[k]; m.vapour += all; m.cloud += cover;
+      m.wet_e += fall * u[a]; m.wet_n += fall * v[a]; m.wet += fall; m.lapse += (t[a] - near) / (z[a] - 2);
+      { const double hill = height[c]; auto free = [&](double up) { int k = L - 1; while (k > 1 && hill + z[k - 1] < up) k--; return t[k] + (t[k - 1] - t[k]) * (up - hill - z[k]) / (z[k - 1] - z[k]); }; m.mid += free(2500); m.high += free(5000); } double all = 0; for (int k = 0; k < L; k++) all += w[k] * mass[k]; m.vapour += all; m.cloud += cover;
     }
   }
 
@@ -365,7 +366,7 @@ void climate(World& world, const ClimateRules& r, int waves, int years, bool mon
 
   auto out = [&](const char* n) { return world.field(n); };
   auto warmth = out("warmth"), swing = out("warmth_swing"), rain = out("rain"), runoff = out("runoff"), we = out("wind_e"), wn = out("wind_n"), turn = out("wind_turn"), light = out("sunlight"), frozen = out("frozen_days"), season = out("rain_swing"), clouds = out("cloudiness");
-  std::vector<std::span<float>> by[4]; if (months) for (int m = 1; m <= MONTHS; m++) { const char* names[4] = {"warmth_", "rain_", "wind_e_", "wind_n_"}; for (int k = 0; k < 4; k++) by[k].push_back(world.field(names[k] + std::to_string(m))); }
+  std::vector<std::span<float>> by[7]; if (months) for (int m = 1; m <= MONTHS; m++) { const char* names[7] = {"warmth_", "rain_", "wind_e_", "wind_n_", "wind_square_", "air_2500_", "air_5000_"}; for (int k = 0; k < 7; k++) by[k].push_back(world.field(names[k] + std::to_string(m))); }
   std::vector<float> hottest(N, -1e9f), coldest(N, 1e9f), speed(N, 0), strong(N, 0), wet(N, 0), sweep(N), next(N), lift(N), gain(N), now(N), feed(4 * N); std::vector<V3> blow(N);
   for (auto f : {warmth, rain, runoff, we, wn, light, frozen, season, clouds}) std::fill(f.begin(), f.end(), 0);
   Fine fine(air); const double cell = M_PI / 2 / grid.n * grid.radius;
@@ -374,16 +375,16 @@ void climate(World& world, const ClimateRules& r, int waves, int years, bool mon
 #pragma omp parallel for schedule(static)
     for (int64_t c = 0; c < N; c++) {
       V3 d = grid.middle(c); auto sp = fine.spot(d); const bool sea = water[c] > 1 && ground[c] < 0; const double top = std::max(0.0f, ground[c] + ice[c]);
-      double sw = 0, t = 0, t2 = 0, sun = 0, la = 0, all = 0, rn = 0, e = 0, n = 0, sv = 0, we_ = 0, wn_ = 0, ww = 0, ro = 0, vap = 0, hill = 0, shade = 0;
+      double sw = 0, t = 0, t2 = 0, sun = 0, la = 0, all = 0, rn = 0, e = 0, n = 0, sv = 0, s2 = 0, we_ = 0, wn_ = 0, ww = 0, ro = 0, vap = 0, hill = 0, shade = 0, mid = 0, high = 0;
       for (int k = 0; k < 16; k++) { size_t o = sp.c[k]; const Month& x = s[o]; float w = sp.w[k], same = w * ((air.land[o] > 0.5) == !sea ? 1.0f : 0.02f); double l = std::clamp(-double(x.lapse) * per, 0.003, 0.0098);
-        sw += same; t += same * (x.warm * per + 0.0060 * smooth[o]); t2 += same * std::max(0.0, x.warm2 * per - std::pow(x.warm * per - 273.0, 2)); la += same * l; e += same * x.e * per; n += same * x.n * per; sv += same * x.speed * per; ro += same * x.runoff; ww += same * x.wet;
-        all += w; rn += w * x.rain * per; sun += w * x.sun * per; we_ += w * x.wet_e; wn_ += w * x.wet_n; vap += w * x.vapour * per; shade += w * x.cloud * per; hill += w * smooth[o]; }
+        sw += same; t += same * (x.warm * per + 0.0060 * smooth[o]); t2 += same * std::max(0.0, x.warm2 * per - std::pow(x.warm * per - 273.0, 2)); la += same * l; e += same * x.e * per; n += same * x.n * per; sv += same * x.speed * per; s2 += same * x.speed2 * per; ro += same * x.runoff; ww += same * x.wet;
+        all += w; rn += w * x.rain * per; sun += w * x.sun * per; we_ += w * x.wet_e; wn_ += w * x.wet_n; vap += w * x.vapour * per; shade += w * x.cloud * per; hill += w * smooth[o]; mid += w * x.mid * per; high += w * x.high * per; }
       t = t / sw - 0.0060 * top; double sd = std::sqrt(t2 / sw + 4), x = (r.freezing - t) / sd; e /= sw; n /= sw; sv /= sw;
       warmth[c] += float(t / MONTHS); hottest[c] = std::max(hottest[c], float(t)); coldest[c] = std::min(coldest[c], float(t)); frozen[c] += float(0.5 * std::erfc(-x / std::sqrt(2.0)) * r.year / 86400 / MONTHS); light[c] += float(sun / MONTHS); clouds[c] += float(shade / MONTHS);
       we[c] += float(e * sv / MONTHS); wn[c] += float(n * sv / MONTHS); speed[c] += float(sv / MONTHS); strong[c] += float(sv * sv / MONTHS);
       double sum = std::max(1e-12, double(0)); for (int k = 0; k < 16; k++) sum += sp.w[k] * s[sp.c[k]].wet; blow[c] = Grid::east(d) * (we_ / sum) + Grid::north(d) * (wn_ / sum);
       next[c] = float(rn); wet[c] = float(sw > 0 && ww > 0 ? std::clamp(ro / ww, 0.0, 1.0) : 0); lift[c] = float(top - hill);
-      if (months) { by[0][m][c] = float(t); by[2][m][c] = float(e); by[3][m][c] = float(n); }
+      if (months) { by[0][m][c] = float(t); by[2][m][c] = float(e); by[3][m][c] = float(n); by[4][m][c] = float(s2 / sw); by[5][m][c] = float(mid); by[6][m][c] = float(high); }
     }
     // Rain drifts while it forms and falls (Smith and Barstad 2004): more where the wet wind climbs, less where it comes down.
 #pragma omp parallel
