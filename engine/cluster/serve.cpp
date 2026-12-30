@@ -12,7 +12,7 @@
 namespace cw {
 namespace {
 constexpr double NEAR = 0.002;       // seconds. VMs further away than this only help when there are no others
-constexpr size_t FLYING = 3;         // most pictures drawn at the same time
+constexpr size_t FLYING = 4;         // most pictures drawn at the same time
 template <class T> std::atomic_ref<T> atom(T& x) { return std::atomic_ref<T>(x); }
 
 struct Shot {  // a picture being drawn
