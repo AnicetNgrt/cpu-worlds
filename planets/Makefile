@@ -24,3 +24,4 @@ include simulate/gas.mk
 include simulate/lava.mk
 include live/live.mk
 include simulate/ice.mk
+include world/world.mk

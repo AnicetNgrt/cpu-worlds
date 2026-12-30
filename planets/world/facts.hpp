@@ -1,0 +1,35 @@
+// What a law may know about a world: the numbers of worlds.def, and the questions that follow from them. A law asks these, never which world it is.
+#pragma once
+#include <array>
+#include "../state/sphere.hpp"
+namespace cw {
+struct Liquid { double density = 0, freezes = 0, boils = 0, latent = 0, vapour = 0, melting = 0; };  // kg/m3; K, at the ground's pressure; J/kg; gas constant of its vapour, J/kg/K; J/kg
+struct Facts {
+  double radius = 0, gravity = 0, day = 0, tilt = 0, year = 0, sunlight = 0;  // m, m/s2, s, degrees, days, W/m2 above the air
+  double warmth = 0, age = 0, inner_heat = 0;                // K, mean at the ground; years since the ground could last; W/m2 from inside
+  double pressure = 0, gas = 0, heat = 0;                    // Pa at the ground; J/kg/K, gas constant and heat capacity of the air
+  double grey_dry = 0, grey_wet = 0, sun_dry = 0, sun_wet = 0;  // heat and sunlight that the air holds back, see ClimateRules
+  double sea = 0; Liquid liquid{};                           // m of liquid spread over the whole world; what it is
+  std::array<double, 17> sea_warmth{};                       // C, yearly, at even steps of the squared sine of latitude, where it is known; all 0: not known
+  bool plates = false, life = false, no_ground = false;      // does the crust move in plates; are there plants; is it gas all the way down
+  double crust = 0, mantle = 0, cold_crust = 0, hot_layer = 0;  // kg/m3, kg/m3; m; m
+  double lava_per_year = 0, lava = 0, lava_warmth = 0;       // m, mean of the globe; kg/m3; K when it comes out
+  double grain = 0, grain_density = 0, rests = 0, mixed = 0;  // of sand: m, kg/m3, slope at rest; m, height of the mixed layer of air
+  double air() const { return gas > 0 ? pressure / (gas * warmth) : 0; }  // kg/m3 at the ground
+  bool blows() const { return !no_ground && pressure > 1000; }            // wind strong enough to carry something
+  bool rains() const { return blows() && sea > 0 && warmth > liquid.freezes; }
+  bool shell() const { return !no_ground && sea > 0 && warmth < liquid.freezes; }  // the sea is under ice everywhere
+  bool scarred() const { return !no_ground && pressure < 1000; }          // no air stops impacts, and nothing wipes them away
+  bool erupts() const { return !no_ground && lava_per_year > 1e-3; }      // lava buries the ground faster than anything else works on it
+};
+inline const Facts& facts(Planet p) {
+  static const auto all = [] {
+    std::array<Facts, PLANETS> f{};
+#define WORLD(name, ...) f[name] = Facts{__VA_ARGS__}, f[name].radius = RADIUS[name];
+#include "../worlds.def"
+#undef WORLD
+    return f;
+  }();
+  return all[p];
+}
+}  // namespace cw
