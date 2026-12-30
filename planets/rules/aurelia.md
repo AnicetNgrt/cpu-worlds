@@ -60,18 +60,29 @@ The jets reach thousands of kilometres down, as Juno found on Jupiter [8]. In a 
 
 ## The simulation: `simulate/gas.cpp`
 
-Shallow water on the sphere, twice, on the six faces of the cube:
+Two layers of air on the six faces of the cube:
 
-- **Deep air**: thickness changes run at 1,000 m/s, so its jets are free to be wide. Storms take air out of it, which makes it spin. Magnetic drag slows it.
-- **Cloud layer**: c = 126 m/s. It feels the pressure of the deep air below. Storms put that air into it.
+- **Deep air** (`gas_deep.hpp`), thousands of km thick. Its surface cannot move, so only its spin ζ counts: ∂ζ/∂t + u·∇(ζ + f) = storms − drag, with u = k × ∇ψ and ∇²ψ = ζ. Cells of 98 km. Storms draw this air together and it turns faster, like a skater. As much sinks around a storm as rises in it.
+- **Cloud layer** (`gas.cpp`): shallow water with c = 126 m/s, on top of the pressure of the deep air. ∂h/∂t + ∇·(h u) = storms − cooling, and ∂u/∂t + (u·∇)u + f k × u = −∇(c² h + deep pressure), with f = 2Ω sin(latitude). Finite volumes, fifth order. Air moved out of one cell arrives in the next.
 
-Both: ∂h/∂t + ∇·(h u) = storms − cooling, and ∂u/∂t + (u·∇)u + 2Ω sin(latitude) k × u = −∇(c² h + deep pressure). Finite volumes, fifth order. Air moved out of one cell arrives in the next.
+On top of that:
 
 - **Fuel** gathers in every cell from inner heat and drifts with the wind. A thick cold lid holds it back. The most charged places break out first, never more than the heat can pay for. An outbreak uses up the fuel around it, so the next one happens elsewhere. No dice.
-- **Ice** comes up in storms and settles toward the balance of its height. **Haze** grows in sunlight and is wiped out by fresh air.
+- **Bright and brown bands**: friction above the clouds slows the winds there. Air then rises slowly where it turns against the planet, and sinks where it turns with it [14]. Cloud cover gained = lift · (−ζ/f). Rising air brings white ammonia ice, sinking air dries out and shows the brown deck. The strength, lift = 10, is chosen: it says that cloud particles live about 7 times longer than friction needs to stop the wind.
+- **Ice** comes up in storms and settles toward its balance. **Haze** grows in sunlight, less where fresh air rises.
 - Chance enters once: a disturbance of 0.1% of the fuel at the start.
-- **Hurry**: a real planet needs centuries to spin up its jets. The simulation has far more storms than 5.5 W/m² can pay for, to get there in hours.
+- **Hurry**: a real planet needs centuries to gather its jets from weak storms. The deep air first runs with storms that stir it 9 times harder, then with 1 times. Eddies fade within weeks, jets stay: they only feel the drag, 5,000 rotations long.
 - Coarse first, then twice as fine again and again. The state goes on, and finer threads grow out of it.
+
+How much of the wind blows along bands, measured in the deep air:
+
+| Run | Mean wind | Share in bands | Eastward jets faster than 2 m/s |
+| --- | --- | --- | --- |
+| 1,350 rotations, hurry 9, drag of 500 rotations | 12.9 m/s | 0.42, no longer growing | 2 |
+| 375 more with a drag of 5,000 | 18.6 m/s | 0.62 | 3 |
+| 60 more with hurry 1 | 18.8 m/s | 0.69 | 3, from -10 to +45 m/s |
+
+Exact answers for comparison (`make gas_deep`): a wave of degree 5 is off by 0.6, 0.2 and 0.1% after one rotation, on 64, 128 and 256 cells.
 
 Known limits: two layers only; storms are round when they are born; no flattening; like every model of this kind, the wind at the equator tends to blow west [10], on Jupiter it blows east.
 
@@ -83,6 +94,10 @@ A block of air 393 km wide and 375 km high, on one tile of level 6 (cells of 1.5
 - Falling snow dries, cools the air and drags it down. The cold air spreads below and lifts the next towers.
 - Shape, size, spacing and life of the clouds are results. Nothing draws them.
 
+**Finer blocks**: `gas_clouds finer` takes a quarter of a block and goes on with cells half as wide. The wide block gives the state at the start and the air at the rim all the time. Everything in between grows by itself.
+
+**Eddies too small for the cells**: `simulate/eddies.cpp` simulates turbulence in a cube of 128³ and notes where each bit of air was one turn of the largest eddy earlier. Air moved 0.22 cube widths on average. `state/air.hpp` moves every sample of the clouds back along it, at sizes 12 times smaller each time. So cloud edges are folded by simulated stirring, not by painted noise. The cube is 12 cells wide at first, because the clouds hold no eddies smaller than about 6 cells. Shear switches it on, light air above heavy air switches it off.
+
 Which part of the globe looks like which moment of such a block is the next step: the fuel, thickness and shear of the globe set the start of the block.
 
 ## Rings
@@ -92,7 +107,7 @@ From 20,800 to 42,630 km from the centre, 1.30 to 2.66 radii. Ice with a density
 - **Origin**: an ice moon that came too close, 100 million years ago (chosen). Young, so still bright; the dust has browned the thin inner part most.
 - **Blocks** from 1 cm to 8 m, numbers falling as size⁻³. Collisions break the big ones and glue the small ones.
 - **Sheet**: 200 to 1,600 kg/m² of ice. Blocks bump at a few mm/s, so the sheet is only about 5 to 20 m thick, one million times wider than thick.
-- **Clumps**: the sheet's own gravity gathers blocks into long wakes, λ = 4π² G σ / ω² apart: 56 m apart in the middle of the dense ring, about 25 m in the outer one. They trail by 20 to 25° and break up again every orbit of 7 to 12 hours [11, 12].
+- **Clumps**: the sheet's own gravity gathers blocks into long wakes, λ = 4π² G σ / ω² apart: 56 m apart in the middle of the dense ring, about 25 m in the outer one. They trail by 15 to 28° and break up again every orbit of 7 to 12 hours [11, 12].
 
 | Moon (chosen) | Orbit | Does |
 | --- | --- | --- |
@@ -102,23 +117,32 @@ From 20,800 to 42,630 km from the centre, 1.30 to 2.66 radii. Ice with a density
 
 `simulate/rings.cpp` spreads the torn moon's ice for 100 million years: clumps and bumps push it outward and inward (stirring after Daisaka and others 2001), moons push back (Goldreich and Tremaine 1980). What comes out, not put in: a dense inner ring of up to 1,580 kg/m², a sharp edge at 35,214 km, a thin outer ring of 240 to 340 kg/m², a gap from 40,608 to 41,180 km, an end at 42,628 km. 18% of the ice fell into the planet. 97 spiral waves.
 
+**Single blocks**: `simulate/ring_blocks.cpp` follows every block of a square piece of the ring down to a chosen size. Tides, their own pull and bumps that give back 40% of the speed. Measured with `check/ring_clumps.py`:
+
+| Piece | Blocks | Clumps | They trail by | Sheet thickness |
+| --- | --- | --- | --- | --- |
+| Dense ring, 30,000 km, 1,400 kg/m², 256 m wide, 3 orbits | 18,012 from 0.5 to 4 m | about 35 m apart; the formula for the fastest growing says 50 m | 23° | 16 m |
+| Outer ring, 38,000 km, 340 kg/m², 128 m wide, 4 orbits | 4,426 from 0.25 to 4 m | none that stand out from the grain of single blocks | - | 16 m |
+
+The outer ring stays even because blocks of 4 m stir a light sheet more than its own pull can gather it.
+
 A resonance of moon and ring lies at r = a · ((m − 1)/m)^⅔. Each one starts a spiral wave with a spacing that shrinks as it runs away: λ(x) = 4π² G σ r / (3 (m − 1) ω² x) [13]. These waves are most of the fine lines of the outer rings.
 
 ## The 24 distances
 
-Distance from the clouds, looking at them. "Now" says what the simulation really holds today.
+Distance from the clouds, looking at them. "Now" says what the simulation really holds today. "In blocks" means only inside a block of clouds, not yet over the whole globe.
 
 | Distance | What you see | What makes it | Now |
 | --- | --- | --- | --- |
-| 30,000 km | whole globe, bands, great vortices, rings with gaps | jets at the Rhines scale; resonances | rings: yes. Vortices: yes. Bands: still weak |
-| 13,500 km | bands with wavy edges, festoons, ring shadow | waves on the jets | ring shadow only |
+| 30,000 km | whole globe, bands, great vortices, rings with gaps | jets at the Rhines scale; resonances | yes: see the numbers above |
+| 13,500 km | bands with wavy edges, festoons, ring shadow | waves on the jets | yes, from cells of 49 km |
 | 6,000 km | single vortices, wakes behind them | shear and mergers | yes |
 | 2,700 km | threads wound into spirals | stretching by the vortices | yes |
 | 1,200 km | one vortex fills the view, storm anvils in the belts | deformation radius, 410 km | yes |
-| 550 km | storm groups, thickness of the decks, long shadows | gust fronts set off new towers | not yet |
-| 245 km | towers 100 to 200 km high over the brown deck | heat of water, 160 m/s updrafts | not yet |
-| 110 km | anvils, overshooting tops, clear sinking rims | the cold lid at 0.1 bar | not yet |
-| 50 km | heads of single towers, rolls along the wind | convection cells as wide as deep | not yet |
+| 550 km | storm groups, thickness of the decks, long shadows | gust fronts set off new towers | in blocks |
+| 245 km | towers 100 to 200 km high over the brown deck | heat of water, 160 m/s updrafts | in blocks |
+| 110 km | anvils, overshooting tops, clear sinking rims | the cold lid at 0.1 bar | in blocks |
+| 50 km | heads of single towers, rolls along the wind | convection cells as wide as deep | in blocks, too smooth |
 | 22 km | knobs on the towers, holes between decks | mixing at the cloud edge | not yet |
 | 10 km | wave clouds, curtains of falling snow | shear, falling ice | not yet |
 | 4.5 km | billows on the edge of layers | Kelvin-Helmholtz waves | not yet |
@@ -143,5 +167,6 @@ Distance from the clouds, looking at them. "Now" says what the simulation really
 11. Hedman and others 2007, [clumps in Saturn's A ring](https://www.usgs.gov/publications/self-gravity-wake-structures-saturns-a-ring-revealed-cassini-vims)
 12. Michikoshi and others 2015, [slant of the clumps](https://arxiv.org/abs/1509.03933)
 13. Shu 1984, Waves in planetary rings
+14. Gierasch, Conrath and Magalhaes 1986, Zonal mean properties of Jupiter's upper troposphere
 
-Sources 4, 5, 7, 8 and 13 are quoted from memory and were not opened again.
+Sources 4, 5, 7, 8, 13 and 14 are quoted from memory and were not opened again.

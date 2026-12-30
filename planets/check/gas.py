@@ -1,5 +1,5 @@
-"""Pictures of the gas planet from its fields. gas.py <data> <level> out.png [real_map.jpg]
-Top: the whole planet as a map, and a real one (same projection) when given. Below: globes, the first with rings when <data>/rings.f32 is there.
+"""Pictures of the gas planet from its fields. gas.py <data> <level> out.png [real_map.jpg real_ringed_planet.jpg]
+Top: the whole planet as a map, and a real one (same projection) when given. Below: the globe with its rings (when <data>/rings.f32 is there), beside a real one when given, then three globes.
 Colour comes from the cloud decks and the haze, not from a colour table."""
 import os, sys
 import numpy as np
@@ -67,6 +67,9 @@ if __name__ == '__main__':
     rows = [picture(map_of(shade, wide))]
     if len(sys.argv) > 4:
         rows.append(np.asarray(Image.open(sys.argv[4]).convert('RGB').resize((wide, wide // 2), Image.LANCZOS)))
-    rows.append(picture(globe(shade, 40, 14, wide, wide * 2 // 5, 1.25, (0.6, 0.35, 1), ring)))
+    high = wide // 4; ours = picture(globe(shade, 40, 14, wide // 2, high, 1.45, (0.6, 0.35, 1), ring)); real = np.zeros_like(ours)
+    if len(sys.argv) > 5:
+        pic = Image.open(sys.argv[5]).convert('RGB'); pic.thumbnail((wide // 2, high), Image.LANCZOS); y, x = (high - pic.height) // 2, (wide // 2 - pic.width) // 2; real[y:y + pic.height, x:x + pic.width] = np.asarray(pic)
+    rows.append(np.hstack([ours, real]))
     rows.append(np.hstack([picture(globe(shade, *v, third, third, 1.05, (0.35, 0.15, 1))) for v in ((0, 5), (140, -25), (0, 88))]))
     Image.fromarray(np.vstack(rows)).save(out)

@@ -32,7 +32,8 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `ice_slide` | m/year | ice | speed of the ice over its bed; 0 where it is frozen on |
 | `rain_swing` | -1 to 1 | climate | season of the rain: rain of a month = mean × (1 + swing × cosine), 1 when it all falls in the warm half of the year, -1 in the cold half |
 | `ground_start` | m | crust | ground before rain, ice and wind worked on it |
-| `gas_thick`, `gas_deep_thick` | 1 | gas | thickness of the cloud layer and of the deep air, against their mean |
-| `gas_x` `gas_y` `gas_z`, `gas_deep_x` ... | m/s | gas | wind as a vector in space, not east and north |
+| `gas_thick` | 1 | gas | thickness of the cloud layer, against its mean |
+| `gas_deep_spin` | 1/s | gas | how fast the deep air turns, counted from the turning planet; level 0 only, its wind follows from it |
+| `gas_x` `gas_y` `gas_z` | m/s | gas | wind as a vector in space, not east and north |
 | `gas_ice`, `gas_haze` | 0-1 | gas | ammonia ice of the white deck; brown haze made by sunlight |
 | `gas_fuel` | 1 | gas | warm damp air waiting below; near 1 a storm breaks out |

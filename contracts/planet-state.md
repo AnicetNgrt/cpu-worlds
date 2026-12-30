@@ -68,23 +68,24 @@ Rows go from small y to large y and include the border. Planets are numbered in 
 For all planets with air. Proposed by the gas planet; open to changes by climate and engine until the first picture uses it. In code, with reader, writer and sampler: [`planets/state/air.hpp`](../planets/state/air.hpp).
 
 - **A block of air stands on the cells of the ground grid** at one level: usually 256 × 256 columns, starting at any cell, with any number of layers of equal height, from any floor. A finer block lies inside a coarser one, and its outer 16 cells fade into it, so there is no seam.
-- **What it holds:** extinction in 1/m of up to six floating things: drops, ice crystals, falling snow and rain, ammonia ice, brown sulphide, haze or dust. One byte each, on a log scale from 6 × 10⁻⁷ to 1.2 per metre, steps of 6%. Colour and the way light scatters follow from the thing, in `planets/materials/`.
-- **Bricks** of 8 × 8 × 8 cells, stored with their far neighbours (9 × 9 × 9), so a sample reads one brick. Clear bricks are not stored.
+- **What it holds:** extinction in 1/m of up to six floating things: drops, ice crystals, falling snow and rain, ammonia ice, brown sulphide, haze or dust. One byte each: extinction = (v / 120)⁴ for v above 0, up to 1.25 per metre. Below 0 the air is clear, and v says how far it is from making cloud. So a cloud edge lies where the curve crosses 0, not at a row of cells. Colour and the way light scatters follow from the thing, in `planets/materials/`.
+- **Bricks** of 8 × 8 × 8 cells, stored with one cell more on every side (10 × 10 × 10), so a sample reads one brick. A sample is a smooth curve through 27 cells; straight lines show every layer as a stripe. Clear bricks are not stored.
+- **Below the size of a cell:** `Eddies`, one cube of simulated turbulence (128³, 12.6 MB) for all planets. It says where each bit of air was one turn of the eddy earlier. `AirBlock::stir` moves a sample back along it, at sizes 12 times smaller each time, down to the size of the sample. How much, comes from the shear and layering of the block.
 - **Time:** blocks come every 10 minutes of the planet, each with its wind. Between two, clouds ride on that wind.
 - **Clouds from a climate model** with layers go in the same way: height of base and top, water and ice per layer become extinction = 1.5 · mass / (grain density · grain radius).
 
-`AirStack::sample(position, time, size)` gives the average over a ball of `size` metres. Cost on one core of our VMs, 2 million samples along rays:
+`AirStack::sample(position, time, size)` gives the average over a ball of `size` metres. Cost on one core of our VMs, 2 million samples along rays through a test cloud with much clear air (dense blocks and `Eddies` are not measured yet):
 
 | Sample | Cost |
 | --- | --- |
-| Place already in cells, one moment, clear air | 8 ns |
-| From a position in space, one moment | 38 ns |
-| Between two moments | 56 ns |
-| Between two moments and two sizes | 104 ns |
+| Place already in cells, one moment, clear air | 5 ns |
+| From a position in space, one moment | 23 ns |
+| Between two moments | 74 ns |
+| Between two moments and two sizes | 127 ns |
 
 For the budget of 1 µs per pixel a ray can afford about 30 samples. So walk in cells, not in space, and skip clear bricks. `make air` in `planets/` measures it again and checks the promises.
 
-File `CWAIR001`: head of 56 bytes (`AirHead`), brick numbers (i32, −1 is clear), wind (3 × i8 per brick, steps of 2 m/s), bricks (u8). Little-endian.
+File `CWAIR002`: head of 56 bytes (`AirHead`), brick numbers (i32, −1 is clear), wind (4 × i8 for every brick, also clear ones: x, y, up in steps of 2 m/s, and turns of the small eddies in steps of 1%), bricks (i8). Little-endian.
 
 ## Rings, proposed
 

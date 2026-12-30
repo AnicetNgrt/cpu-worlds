@@ -8,7 +8,7 @@ int main(int argc, char** argv) {
   auto make = [](int level, int shift, double time) {  // a round cloud, 20 km across, drifting at 40 m/s
     AirHead h; h.planet = AURELIA; h.face = 2; h.level = uint8_t(level); h.kinds = 1 << DROPS | 1 << AMMONIA_ICE; h.x = (20u * 256) << shift; h.y = (30u * 256) << shift; h.layers = 64; h.floor = -30e3; h.step = 1000; h.time = time;
     AirBlock b; double cell = RADIUS[AURELIA] * 1.5707963 / double(256u << level);
-    b.fill(h, [&](int k, int x, int y, int z) { double X = x * cell - 60e3 - 40 * time, Y = y * cell - 60e3, Z = z * 1000. - 30e3, r = std::sqrt(X * X + Y * Y + Z * Z); return float((k == DROPS ? 2e-3 : 1e-3) * std::clamp((10e3 - r) / 4e3, 0., 1.)); }, [](int, int, int, float* v) { v[0] = 40; v[1] = v[2] = 0; });
+    b.fill(h, [&](int k, int x, int y, int z) { double X = x * cell - 60e3 - 40 * time, Y = y * cell - 60e3, Z = z * 1000. - 30e3, r = std::sqrt(X * X + Y * Y + Z * Z); return float((k == DROPS ? 2e-3 : 1e-3) * std::clamp((10e3 - r) / 4e3, 0., 1.)); }, [](int, int, int, float* v) { v[0] = 40; v[1] = v[2] = v[3] = 0; });
     return b;
   };
   AirBlock a = argc > 2 ? AirBlock::read(argv[1]) : make(6, 0, 0), b = argc > 2 ? AirBlock::read(argv[2]) : make(6, 0, 600), c = make(7, 1, 0), d = make(7, 1, 600);
