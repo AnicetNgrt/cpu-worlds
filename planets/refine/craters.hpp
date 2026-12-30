@@ -31,26 +31,26 @@ inline void gather(const Ground& g, int size, std::vector<Impact>& list, double 
 }
 // Rock thrown out by a crater over 16 km wide lands in clumps and digs clusters and chains of its own, from 1.7 to 7 radii away. The largest are
 // 0.05 D wide (Singer 2020: 4 to 6%); each half size is eight times as many, down to an eighth. Which directions get more is chance, set by the first cracks in the rock.
-inline void gather_thrown(const Ground& g, double cell, std::vector<Impact>& list) {
-  constexpr int RINGS = 9, TURNS = 72; const ImpactLaws& laws = ImpactLaws::get(); std::vector<Impact> parents;
-  const V3 at = cell_direction(g.n, {g.face, g.x + g.w / 2, g.y + g.h / 2}); const double half = 0.75 * cell * std::max(g.w, g.h);
-  for (int size = 14; size < ImpactLaws::LAST; size++) gather(g, size, parents, 7);
-  for (const Impact& p : parents) {
-    const V3 c = p.at(), e = Grid::east(c), n = Grid::north(c); const double r = p.d / 2, radius = RADIUS[CINDER], most = 0.05 * p.d; if (length(at - c) * radius > 7.2 * r + half) continue;
-    for (int ring = 0; ring < RINGS; ring++) for (int turn = 0; turn < TURNS; turn++) {
-      uint64_t h = mix(mix(p.id ^ uint64_t(ring * TURNS + turn + 1) * 0x9e3779b97f4a7c15ull)); auto chance = [&] { h += 0x9e3779b97f4a7c15ull; return double(mix(h) >> 11) * 0x1p-53; };
-      const double low = 1.7 * std::exp(ring * 0.155), away = low * (1 + 0.16 * chance()), angle = 2 * 3.14159265358979 * (turn + chance()) / TURNS; auto place = [&](double s, double a) { double q = s * r / radius; return unit(c * std::cos(q) + (e * std::cos(a) + n * std::sin(a)) * std::sin(q)); };
-      if (length(place(away, angle) - at) * radius > 0.4 * low * r + half) continue;
-      const double mean = 59 * std::pow(chance(), 4.0) * std::exp(-0.35 * ring);  // most patches are poor, a few are crowded; 2,800 in all, 5 of them of the largest size
-      for (double t = -std::log(1 - chance()); t < mean; t -= std::log(1 - chance())) {
-        double d = most / 8 / std::cbrt(1 - chance() * (1 - 1 / 512.0)), along = 0.13 * (chance() + chance() - 1), side = 0.035 * (chance() + chance() - 1); uint64_t id = mix(h);
-        if (d < 0.7 * cell || d >= std::ldexp(1.0, STORED_CRATERS)) continue;
-        double worn = laws.wear(d) * p.u * 4 / (d * d); if (worn > ImpactLaws::GONE) continue;
-        FacePoint f = locate(place(away * (1 + along), angle + side)); double q = 0.78539816339744830962;
-        list.push_back({f.face, f.a, f.b, std::tan(q * f.a), std::tan(q * f.b), float(d), p.u, float(worn), 0.55f, id});
-      }
+// Calls made(crater) for those from `small` to `large` m wide that land closer than `half` m to `at`.
+template <class F> void thrown(const Impact& p, V3 at, double half, double small, double large, F&& made) {
+  constexpr int RINGS = 9, TURNS = 72; constexpr double PI = 3.14159265358979323846; const ImpactLaws& laws = ImpactLaws::get();
+  const V3 c = p.at(), e = Grid::east(c), n = Grid::north(c); const double r = p.d / 2, radius = RADIUS[CINDER], most = 0.05 * p.d; if (most < small || most / 8 > large || length(at - c) * radius > 7.2 * r + half) return;
+  auto place = [&](double s, double a) { double q = s * r / radius; return unit(c * std::cos(q) + (e * std::cos(a) + n * std::sin(a)) * std::sin(q)); };
+  for (int ring = 0; ring < RINGS; ring++) for (int turn = 0; turn < TURNS; turn++) {
+    uint64_t h = mix(mix(p.id ^ uint64_t(ring * TURNS + turn + 1) * 0x9e3779b97f4a7c15ull)); auto chance = [&] { h += 0x9e3779b97f4a7c15ull; return double(mix(h) >> 11) * 0x1p-53; };
+    const double low = 1.7 * std::exp(ring * 0.155), away = low * (1 + 0.16 * chance()), angle = 2 * PI * (turn + chance()) / TURNS; if (length(place(away, angle) - at) * radius > 0.4 * low * r + half) continue;
+    const double mean = 59 * std::pow(chance(), 4.0) * std::exp(-0.35 * ring);  // most patches are poor, a few are crowded; 2,800 in all, 5 of them of the largest size
+    for (double t = -std::log(1 - chance()); t < mean; t -= std::log(1 - chance())) {
+      double d = most / 8 / std::cbrt(1 - chance() * (1 - 1 / 512.0)), along = 0.13 * (chance() + chance() - 1), side = 0.035 * (chance() + chance() - 1); uint64_t id = mix(h); if (d < small || d >= large) continue;
+      double worn = laws.wear(d) * p.u * 4 / (d * d); FacePoint f = locate(place(away * (1 + along), angle + side)); const double q = PI / 4;
+      made(Impact{f.face, f.a, f.b, std::tan(q * f.a), std::tan(q * f.b), float(d), p.u * (1 - 0x1p-20f), float(worn), 0.55f, id});
     }
   }
+}
+inline void gather_thrown(const Ground& g, double cell, std::vector<Impact>& list) {
+  std::vector<Impact> parents; for (int size = 14; size < ImpactLaws::LAST; size++) gather(g, size, parents, 7);
+  const V3 at = cell_direction(g.n, {g.face, g.x + g.w / 2, g.y + g.h / 2});
+  for (const Impact& p : parents) thrown(p, at, 0.75 * cell * std::max(g.w, g.h), 0.7 * cell, std::ldexp(1.0, STORED_CRATERS), [&](const Impact& i) { if (i.worn < ImpactLaws::GONE) list.push_back(i); });
 }
 
 // A young crater that dug through the rubble into rock, and threw blocks. Half are gone after 60 million years, nearly all after 300 (Basilevsky 2013).

@@ -48,7 +48,9 @@ With De = D × 1.31 / 1.62, the lunar size that behaves alike (collapse starts w
 | Central peak height | 0.032 · De^0.9, from D = 25 km | Hale and Grieve 1982 |
 | Peak ring width | 0.14 · De^1.21, from D = 250 km | Baker and others 2011 |
 | Blanket outside | rim height × (r/R)^−p. p is solved so that what was dug out equals what lies outside, about 3 to 4 | McGetchin 1973 gives 3 |
-| Terraces | the wall of craters over 20 km slides in 2 to 5 steps | Pike 1980 |
+| Terraces | from 14 km the wall slides down in 30 to 80 slices, each at its own place, width and height, with a level top. Over 200 km there are no slices but mountains of broken crust along the rim | seen on SLDEM2015: Aristarchus, Jackson, Petavius |
+| Outline | the rim breaks away in bites, which leaves corners | same |
+| Lumps and streaks | the blanket lands in clumps: round near the rim, long further out, a few jets reach 12 radii. Larger impacts break rock into relatively smaller pieces | Oberbeck 1975, Singer 2020 |
 
 ## Wear
 
@@ -58,13 +60,15 @@ Every small impact pushes dust downhill a little. Many of them act like slow dif
 
 C is set by one measurement: 5.5 m² per million years for craters near 1 km on our maria over 3 thousand million years (Fassett and Thomson 2014). It gives k from 0.02 m²/My at 1 m to 1 at 100 m and 30 at 10 km.
 
-**Check, nothing tuned:** a bowl is gone (depth under 2% of width) at s = 0.72. Counting craters not yet gone gives 1.04 to 1.10 times the number seen on our Moon where the ground is full of craters, 0.079 · D^−2 per m² (Trask 1966), for all sizes from 1 to 30 m. Young ground fills up to a size that grows with its age: 100 to 200 m on lava of 3.5 thousand million years.
+Two limits, found by looking at old craters beside ours: only craters narrower than a shape wear it evenly, and solid rock wears four times slower than dust (chosen: old rims on the Moon are round over about 1 km, ours were over 2.5 km).
+
+**Check of the wear in dust, nothing tuned:** a bowl is gone (depth under 2% of width) at s = 0.72. Counting craters not yet gone gives 1.04 to 1.10 times the number seen on our Moon where the ground is full of craters, 0.079 · D^−2 per m² (Trask 1966), for all sizes from 1 to 30 m. Young ground fills up to a size that grows with its age: 100 to 200 m on lava of 3.5 thousand million years.
 
 A cell of the map is an average. Averaging over a cell of size c equals wear by c²/24, so the same formula also draws craters smaller than two cells correctly.
 
 ## Overlap
 
-Large craters (over 4 km) are simulated one by one, oldest first: each digs out what stood there and lays its blanket on its neighbours. Lava rises inside basins, where the crust is broken, to one level for the whole moon, and runs into all lower ground it can reach. It came 3.8, 3.5 and 3.1 thousand million years ago (chosen).
+Large craters (over 4 km) are simulated one by one, oldest first: each digs out what stood there and lays its blanket on its neighbours. Landing debris makes a layer as thick as the blanket run downhill until it lies at 1 degree, so floors of older craters fill up flat and high ground keeps its edges. Lava rises inside basins, where the crust is broken, to one level for the whole moon, and runs into all lower ground it can reach. It came 3.8, 3.5 and 3.1 thousand million years ago (chosen).
 
 Smaller craters are made on demand, also oldest first. Each one wipes out the smaller detail under it and then adds its own shape. The result depends only on the place, so all levels agree.
 
@@ -73,7 +77,7 @@ Smaller craters are made on demand, also oldest first. Each one wipes out the sm
 - Small impacts turned the top into dust: 5 m deep on lava of 3.5 thousand million years, 16 m in the highlands (McKay 1991 gives 4 to 5 and 10 to 14). Middle grain 0.06 mm.
 - A crater deeper than the dust reaches rock and throws blocks out, 0.25 to 16 m wide. Half of them are gone after 60 million years, nearly all after 300 (Basilevsky and others 2013: 40 to 80, and 150 to 300). The largest is 0.25 · D^⅔ m (Moore 1971, from memory, not checked).
 - Fresh ground is bright and darkens with age (`dust_age`). Rays reach 12 radii and are gone after a thousand million years.
-- Rock thrown from a crater over 16 km wide digs about 2,800 craters of its own, in clusters 1.7 to 7 radii away. The largest are 5% as wide as the first one (Singer and others 2020: 4 to 6%).
+- Rock thrown from a crater over 16 km wide digs about 2,800 craters of its own, in clusters 1.7 to 7 radii away. The largest are 5% as wide as the first one (Singer and others 2020: 4 to 6%). 58,000 of them are over 4 km wide, from basins, and are part of the history.
 
 ## Checked against our Moon
 
@@ -81,14 +85,16 @@ Middle slope between two points. Near: 6 highland and 6 lava places picked by ch
 
 | | 17 m | 545 m | 2.2 km | 8.7 km | 35 km |
 | --- | --- | --- | --- | --- | --- |
-| Cinder, highlands | 7.9° | 4.1° | 3.9° | 3.2° | 1.9° |
+| Cinder, highlands | 8.8° | 3.7° | 3.5° | 3.0° | 1.8° |
 | Moon, highlands | 7.5° | 4.4 to 4.8° | 3.7 to 4.1° | 2.7 to 3.1° | 1.4 to 1.8° |
-| Cinder, lava | 1.7° | 0.2° | | | |
+| Cinder, lava | 1.3° | 0.4° | | | |
 | Moon, lava | 2.0° | | | | |
 
-Depth to width, measured in the finished ground for 23 craters younger than 700 million years: 0.17 to 0.20 up to 14 km wide (Pike 0.196), 0.045 to 0.07 from 57 to 113 km (Pike 0.044 to 0.071).
+Depth to width, measured in the finished ground for 19 craters younger than 700 million years: 0.18 to 0.20 up to 14 km wide (Pike 0.196), 0.12 to 0.14 near 30 to 40 km (Pike 0.094 to 0.115, ours too deep), 0.046 to 0.086 from 63 to 113 km (Pike 0.044 to 0.067).
 
-One tile of 272 × 272 takes 17 to 21 ms on one core.
+Still wrong, by `laws.py` at 2.2 km cells: hollows 0.05 to 0.064 of their width deep (Moon 0.009 to 0.039), too few small ones (exponent -1.42 to -1.55, Moon -1.65 to -1.89), steepest slopes 0.44 to 0.45 (Moon 0.29 to 0.38). Old craters near basins still look too soft.
+
+One tile of 272 × 272 takes 17 to 19 ms on one core.
 
 Still missing: wrinkles and cracks in the lava, pools of melt, cracked floors.
 
