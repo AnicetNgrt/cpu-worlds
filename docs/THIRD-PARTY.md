@@ -24,3 +24,4 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | NAIP air photos | [USGS](https://www.usgs.gov/centers/eros/science/usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip) | Public domain | `planets/check`, downloaded on VMs, not in Git |
 | Sentinel-2 pictures, 10 m | [Copernicus](https://sentinels.copernicus.eu/web/sentinel/terms-conditions) | Free with credit: contains modified Copernicus Sentinel data | `planets/check`, downloaded on VMs, not in Git |
 | Blue Marble | [NASA](https://earthobservatory.nasa.gov/features/BlueMarble) | Public domain | `planets/check`, downloaded on VMs, not in Git |
+| Cassini map of Jupiter PIA07782 and other pictures of Jupiter and Saturn, to compare with. Not in the repository | [NASA Photojournal](https://photojournal.jpl.nasa.gov/catalog/PIA07782) | Free to use, name the source: NASA/JPL/Space Science Institute | Pictures of `planets/check/gas.py` |

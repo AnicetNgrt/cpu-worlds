@@ -27,3 +27,7 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `receiver` | cell number, as the bits of a uint32 | rivers | the neighbour this cell drains into; itself at the end |
 | `sand` | m | wind | depth of loose sand |
 | `ground_start` | m | crust | ground before rain, ice and wind worked on it |
+| `gas_thick`, `gas_deep_thick` | 1 | gas | thickness of the cloud layer and of the deep air, against their mean |
+| `gas_x` `gas_y` `gas_z`, `gas_deep_x` ... | m/s | gas | wind as a vector in space, not east and north |
+| `gas_ice`, `gas_haze` | 0-1 | gas | ammonia ice of the white deck; brown haze made by sunlight |
+| `gas_fuel` | 1 | gas | warm damp air waiting below; near 1 a storm breaks out |

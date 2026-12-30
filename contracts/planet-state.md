@@ -46,7 +46,7 @@ Every layer, its unit and its number: [`planets/state/layers.def`](../planets/st
 
 Colour, roughness and small bumps are computed from these values by one shared function in `planets/materials/`. No separate texture is painted on top.
 
-Clouds, haze and storms use the same tiles with height layers, at coarser levels, and change over time. Not in version 1.
+Clouds, haze and storms: see [Air](#air-proposed).
 
 ## File
 
@@ -62,6 +62,33 @@ Little-endian. A head of 40 bytes, then 32 bytes for each layer, then the layers
 | number of layers, start of the first | 2 × u32 | | |
 
 Rows go from small y to large y and include the border. Planets are numbered in the order of the table above, from 0. Numbers 5, 6 and 7 are Earth, the Moon and Mars: measured land in the same format, only to compare with.
+
+## Air, proposed
+
+For all planets with air. Proposed by the gas planet; open to changes by climate and engine until the first picture uses it. In code, with reader, writer and sampler: [`planets/state/air.hpp`](../planets/state/air.hpp).
+
+- **A block of air stands on one ground tile** `(planet, face, level, x, y)`: 256 × 256 columns, any number of layers of equal height, from any floor. Coarser levels are averages of finer ones, as on the ground.
+- **What it holds:** extinction in 1/m of up to six floating things: drops, ice crystals, falling snow and rain, ammonia ice, brown sulphide, haze or dust. One byte each, on a log scale from 6 × 10⁻⁷ to 1.2 per metre, steps of 6%. Colour and the way light scatters follow from the thing, in `planets/materials/`.
+- **Bricks** of 8 × 8 × 8 cells, stored with their far neighbours (9 × 9 × 9), so a sample reads one brick. Clear bricks are not stored.
+- **Time:** blocks come every 10 minutes of the planet, each with its wind. Between two, clouds ride on that wind.
+- **Clouds from a climate model** with layers go in the same way: height of base and top, water and ice per layer become extinction = 1.5 · mass / (grain density · grain radius).
+
+`AirStack::sample(position, time, size)` gives the average over a ball of `size` metres. Cost on one core of our VMs, 2 million samples along rays:
+
+| Sample | Cost |
+| --- | --- |
+| Place already in cells, one moment, clear air | 8 ns |
+| From a position in space, one moment | 38 ns |
+| Between two moments | 56 ns |
+| Between two moments and two sizes | 104 ns |
+
+For the budget of 1 µs per pixel a ray can afford about 30 samples. So walk in cells, not in space, and skip clear bricks. `make air` in `planets/` measures it again and checks the promises.
+
+File `CWAIR001`: head of 56 bytes (`AirHead`), brick numbers (i32, −1 is clear), wind (3 × i8 per brick, steps of 2 m/s), bricks (u8). Little-endian.
+
+## Rings, proposed
+
+`Rings::sample(distance, angle, time, size)` in [`planets/simulate/rings.hpp`](../planets/simulate/rings.hpp) gives kg of ice per m², spiral waves included, in about 35 ns. Shade straight through is `exp(-mass × cover())`.
 
 ## Read one
 
