@@ -13,13 +13,13 @@ using Rng = std::mt19937_64;
 constexpr double STEP = 1. / 120;
 
 struct Tally {
-  long runs = 0, steps = 0, through = 0, stuck = 0, walk_stuck = 0, crushed = 0; double nearest = INFINITY, leap = 0, turn = 0, guess = 0, jerk = 0, path = 0;
-  void add(const Tally& o) { runs += o.runs; steps += o.steps; through += o.through; stuck += o.stuck; walk_stuck += o.walk_stuck; crushed += o.crushed; nearest = std::min(nearest, o.nearest); leap = std::max(leap, o.leap); turn = std::max(turn, o.turn); guess = std::max(guess, o.guess); jerk = std::max(jerk, o.jerk); path += o.path; }
+  long runs = 0, steps = 0, through = 0, stuck = 0, walk_stuck = 0, crushed = 0; double nearest = INFINITY, leap = 0, turn = 0, guess = 0, jerk = 0, path = 0, longest = 0;
+  void add(const Tally& o) { runs += o.runs; steps += o.steps; through += o.through; stuck += o.stuck; walk_stuck += o.walk_stuck; crushed += o.crushed; nearest = std::min(nearest, o.nearest); leap = std::max(leap, o.leap); turn = std::max(turn, o.turn); guess = std::max(guess, o.guess); jerk = std::max(jerk, o.jerk); path += o.path; longest = std::max(longest, o.longest); }
 };
 
 struct Trial {
   const World& w; Rng& g; Game game; uint64_t now = 1'000'000'000; uint32_t me, number = 0; CpuwIntent in{}; Tally t;
-  struct Late { uint64_t at; CpuwAnswer a; }; std::deque<Late> late; uint64_t arrives = 0; Vec before, speed; bool first = true, asked_look = false;
+  struct Late { uint64_t at; CpuwAnswer a; }; std::deque<Late> late; uint64_t arrives = 0; Vec before, speed; bool first = true, asked_look = false; double squeezed = 0;
   double r(double a, double b) { return std::uniform_real_distribution<>(a, b)(g); }
   Trial(const Planets& all, const World& w, Vec start, bool walks, Rng& g) : w(w), g(g), game(all, {{"a", "a", 0, 0, 0, 1e7, 0, 0, 1, NAN}}, 1000) {
     Vec p = w.place(start); Quat q = looking(unit(p), r(-PI, PI), 0); char s[400];
@@ -49,8 +49,8 @@ struct Trial {
     if (w.kind == World::MOVING && real <= 0) {  // two things that close to less than 25 cm leave no room at all: not a fall
       Vec l = w.local(p); double first = l.y, second = INFINITY;
       for (auto& b : w.boxes) { World one = w; one.boxes = {b}; one.kind = World::CAVES; one.pipes.clear(); double d = one.hit({l.x, l.y, l.z}, clock()).d; if (d == l.y) continue; if (d < first) second = first, first = d; else second = std::min(second, d); }
-      if (l.y > 0 && first + second < 0.25) t.crushed++; else t.through++;
-    }
+      if (l.y > 0 && (first + second < 0.25 || squeezed > 0)) t.crushed++, t.longest = std::max(t.longest, squeezed += STEP); else t.through++;
+    } else squeezed = 0;
     if (check) {
       t.nearest = std::min(t.nearest, real); t.leap = std::max(t.leap, far / std::max(real, 0.1)); if (guessed) t.guess = std::max(t.guess, length(p - expected) / std::max(real, 0.1));
       t.path += far; Vec v = move * (1 / STEP); if (!first) t.jerk = std::max(t.jerk, length(v - speed) * STEP / std::max(real, 0.1)); speed = v; first = false;
@@ -62,8 +62,9 @@ struct Trial {
   // Tries every way out. A player that cannot get 30 cm away by any of them is stuck.
   bool free_way(bool walking) {
     Vec from = before;
-    for (int i = 0; i < 14; i++) {
-      in = {}; in.look[0] = 0.8f; in.look[1] = float(walking ? 0 : i % 7 == 0 ? 4 : i % 7 == 1 ? -8 : r(-1, 1)); in.move[2] = 1; if (!walking) in.move[1] = i % 3 == 0 ? 1.f : i % 3 == 1 ? -.4f : 0.f; send();
+    for (int i = 0; i < 18; i++) {  // level all around, sloping up all around, straight up, straight down
+      in = {}; in.look[0] = 0.75f; if (!walking) { in.look[1] = -8; send(); in.look[1] = i < 8 ? 1.5f : i < 16 ? 2.f : 0.f; }
+      in.move[2] = i < 16; in.move[1] = walking || i < 16 ? 0.f : i == 16 ? 1.f : -.4f; send();
       for (double s = 0; s < 0.6; s += STEP) { step(false); if (length(before - from) > 0.3) return true; }
     }
     return false;
@@ -105,7 +106,7 @@ int main(int argc, char** argv) {
   auto line = [](const char* name, const Tally& t) { printf("%-14s %8ld %8ld %6ld %10ld %9.4f %9.4f %9.4f %9.4f %9.4f\n", name, t.runs, t.through, t.stuck, t.walk_stuck, t.nearest, t.leap, t.jerk, t.guess, t.turn / DEG); };
   for (int k = 0; k < World::KINDS; k++) line(World::NAMES[k], sum[k]), total.add(sum[k]);
   line("all", total); double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  printf("%ld steps squeezed between two things less than 25 cm apart\n", total.crushed);
+  printf("%ld steps squeezed between two things less than 25 cm apart, longest %.2f s\n", total.crushed, total.longest);
   printf("%.0f km travelled, %ld steps in %.1f s, %.2f us of CPU per step\n", total.path / 1000, total.steps, s, s * std::thread::hardware_concurrency() * 1e6 / double(total.steps));
   return total.through || total.stuck;
 }

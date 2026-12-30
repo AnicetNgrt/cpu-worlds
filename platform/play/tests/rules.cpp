@@ -77,6 +77,14 @@ int main() {
     for (int i = 0; i < 1200; i++) { t.step(); double v = t.game.status(me).speed; worst = std::max(worst, was - v); was = v; }
     Vec e = t.eye(me); double h = length(e) - all[0].radius - hill(unit(e)); check(was < 0.5 && h > 0, "no answers for 10 s in a fast dive: stops after %.0f m, still %.0f m above the ground", length(e - p), h);
   }
+  {  // down to the feet and up again, from any small tilt
+    std::mt19937_64 g(5); auto r = [&](double a, double b) { return std::uniform_real_distribution<>(a, b)(g); }; double worst = 0;
+    for (int n = 0; n < 200; n++) {
+      Table t({spot(0, r(-1, 1), r(-3, 3), 3000, r(-1, 1))}); uint32_t me = t.game.join("a", t.now); t.run(0.05); CpuwIntent i = keys(0, 0, 0); i.turn[2] = float(r(-1, 1)); send(t, me, i); t.run(r(0.02, 0.2));
+      i = keys(0, 0, 0); i.look[0] = float(r(-1, 1)); i.look[1] = -8; send(t, me, i); t.run(r(0, 0.3)); i = keys(0, 0, 0); i.look[1] = 1.5f; send(t, me, i); Vec u = unit(t.eye(me)); worst = std::max(worst, std::fabs(std::asin(dot(rotate({t.c.rot[0], t.c.rot[1], t.c.rot[2], t.c.rot[3]}, {0, 0, -1}), u)) / DEG));
+    }
+    check(worst < 20, "looking at the feet and 90 deg up again, 200 times with some roll: at most %.1f deg off the horizon", worst);
+  }
   {  // standing still is still, at 1000 times
     Table t({spot(0, 0.2, 1, 1.7, 0)}); uint32_t me = t.game.join("a", t.now); t.game.go(me, "p"); t.run(3); CpuwIntent i = keys(0, 0, 0); i.zoom = 10; send(t, me, i); t.run(0.5); Vec p = t.eye(me); double most = 0; for (int n = 0; n < 600; n++) { t.step(); most = std::max(most, length(t.eye(me) - p)); }
     check(t.game.status(me).walking && most == 0 && std::fabs(t.game.status(me).zoom - 1000) < 0.01, "standing for 5 s at %.0f times: the eye moves %g m", t.game.status(me).zoom, most);

@@ -78,9 +78,9 @@ void Pilot::find_upright(const Planets& all) {
 void Pilot::turn(double right, double up, double roll) {
   if (right == 0 && up == 0 && roll == 0) return;
   Vec y = rotate(rot, {0, 1, 0}), u = unit(pos); double side = dot(y, u) < 0 ? -1 : 1;
-  if (upright > 0.3) {  // near the ground, looking up stops at the zenith
-    double now = std::asin(std::clamp(dot(rotate(rot, {0, 0, -1}), u), -1., 1.)), most = 89.5 * DEG;
-    up = (std::clamp(now + up * side, -std::max(most, -now), std::max(most, now)) - now) * side;
+  if (upright > 0.3) {  // near the ground, looking up stops at the zenith and down at the feet, and never turns over
+    double most = 89.5 * DEG, now = std::atan2(dot(rotate(rot, {0, 0, -1}), u), dot(y, u));
+    up = std::clamp(now + up, std::min(-most, now), std::max(most, now)) - now;
   }
   Vec axis = unit(y * (1 - upright) + u * (side * upright));
   rot = unit(about(axis, -right) * rot * about({1, 0, 0}, up) * about({0, 0, 1}, -roll));
@@ -197,7 +197,11 @@ void Pilot::step(double dt, double now, const Air& air, const Planets& all) {
     trapped += dt; Vec push = b->speed * dt + b->n * std::min(HARD + 0.02 - room, 8 * dt);
     if (b->kind == 4) for (const Ball& w : air.all())
       if (w.kind != 4 && air.tells(w, pos, now) && w.height(pos + push, now) < HARD && dot(push, w.n) < 0) push = without(push, w.n);
-    if (b->kind != 4 || trapped < 0.1) pos += push;  // squeezed: wait, then back to where there was room
+    if (b->kind != 4 || trapped < 0.1) pos += push;
+    else for (const Ball& w : air.all()) {  // squeezed: wait for a spot with room that touches the surface we are in
+      Vec there = w.centre(now); double far = length(there - pos);
+      if (std::fabs(now - w.t) < 0.1 && w.d >= HARD && far < 1 && dot(there - pos, b->n) > 0.9 * far && w.d >= far + room - 0.03) { pos = there; break; }
+    }
     if (trapped > 0.5 && length(safe) > 0) pos = safe, safe = vel = carry = {};
   } else {
     trapped = 0;
@@ -211,16 +215,17 @@ void Pilot::step(double dt, double now, const Air& air, const Planets& all) {
 size_t Pilot::questions(double now, double ahead, const Air& air, std::array<Vec, 8>& out) const {
   size_t n = 0; Vec u = unit(pos), w = wish(), here = pos + (vel + carry) * ahead; double then = now + ahead;
   out[n++] = here;
-  const Ball* b = air.nearest(here, then); if (!b) return n;
+  const Ball* b = air.nearest(here, then); if (const Ball* in = air.tightest(here, then); in && in->height(here, then) < HARD) b = in;
+  if (!b) return n;
   double room = b->height(here, then); Vec dir = length(w) > 0 ? unit(w) : length(vel) > 0.01 ? unit(vel) : Vec{};
   bool moving = length(dir) > 0;
   if (moving) out[n++] = here + dir * std::max(0.6 * room, 0.12);
-  if (room < 0.5) out[n++] = here + b->n * 0.2;
+  if (room < 0.5) out[n++] = here + b->n * std::max(0.2, 0.12 - room);
   bool near_floor = mode == WALK || mode == LAND || held.move[1] < 0;
   if (!near_floor || room > 60) return n;
   double reach = TALL + STEP + std::max(0., -dot(vel, u)) * 0.3;
   for (int i = 0; i < (moving ? 2 : 1); i++) {
-    Vec at = i ? here + without(dir, u) * 0.25 : here; Floor f = floor_below(air, at, u, reach, then);
+    Vec at = i ? here + without(dir, u) * 0.35 : here; Floor f = floor_below(air, at, u, reach, then);
     double end = std::min(f.depth, reach) - 0.15;
     out[n++] = at - u * std::max(end, 0.1);
     if (n < out.size()) out[n++] = at - u * std::max(0.3, std::min(floor, TALL) - STEP - 0.1);
