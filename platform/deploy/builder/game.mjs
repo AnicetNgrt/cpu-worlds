@@ -246,7 +246,20 @@ const settings = (kind, extra) => Object.entries({...json(`${GAME}/settings/${ki
 
 const stop = (slot, at = alive()) => Promise.all(at.map(a => on(a, `sudo systemctl disable -q --now cpuw-${a === front ? 'gateway' : 'worker'}${slot} 2>/dev/null; true`)));
 
-async function start(slot, ...banks) {
+// The gateway asks each a hundred times in ten seconds. Every picture waits for its slowest VM: one that lost 9% of its packets held up all pictures of a player
+const LOST = 3, FAR = 5; // percent, ms
+async function lines(banks) {
+  const told = await tell(front, `for a in ${banks.join(' ')}; do (echo $a $(ping -c 100 -i .1 -s 1200 -q $a | sed -nE 's/.* ([0-9.]+)% packet loss.*/\\1/p; s/^rtt [^=]*= [0-9.]*\\/([0-9.]*).*/\\1/p')) & done; wait`, '', 40);
+  return new Map(told.split('\n').map(l => l.split(' ')).map(([a, lost, ms]) => [a, {packets_lost: +lost, way_ms: +(ms ?? 999)}]));
+}
+async function fit(banks) {
+  const ways = await lines(banks), good = banks.filter(a => ways.get(a)?.packets_lost <= LOST && ways.get(a).way_ms <= FAR), bad = banks.filter(a => !good.includes(a));
+  if (bad.length) console.log(JSON.stringify({bad_line: Object.fromEntries(bad.map(a => [a, ways.get(a) ?? 'silent']))}));
+  if (!good.length) throw Error('None of these VMs has a good line to the gateway');
+  return good;
+}
+async function start(slot, ...asked) {
+  const banks = await fit(asked);
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
   await Promise.all([build(), data(...[front, book.spare].filter(Boolean), ...banks)]);
   await stop(slot);
@@ -254,9 +267,10 @@ async function start(slot, ...banks) {
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks}));
 }
 
-async function add(slot, ...banks) {
+async function add(slot, ...asked) {
   const now = read(slot);
   if (now?.version !== VERSION) throw Error(`Slot ${slot} runs ${now?.version}, not ${VERSION}`);
+  const banks = await fit(asked);
   await Promise.all([build(), data(...banks)]);
   await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks: [...new Set([...now.banks, ...banks])]}));
@@ -390,39 +404,34 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
 // A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
-const LOW = 3000, STOLEN = 10, LATE = 20, LOST = 3;
-// Every picture waits for its slowest VM. One that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later than the middle one of its version,
-// or loses more than LOST % of the packets on its way to the gateway, or does not draw at all because the running world reaches it too late,
-// makes way for one from ~/cpuw/waiting.json (addresses of VMs that `bank` took in and that have nothing to do). Only in versions that the link leads to, one at a time, also while
-// somebody flies: it goes on drawing until the new one draws, and the others take over what it had begun. What was found and done is in ~/cpuw/exchanges.jsonl
+const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19;
+// Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
+// than the middle one, or has a bad line (see `lines`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
+// over what it had begun, as long as ENOUGH of them draw. Then the version is filled up to WANT from ~/cpuw/waiting.json, addresses of VMs that `bank` took in and that have nothing
+// to do. A player gets at most ENOUGH, so the rest stands ready, loaded with this version. What was found and done is in ~/cpuw/exchanges.jsonl
 const lately = new Map;
-let change = null;
 async function exchange(rows) {
   const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
-  for (const r of rows) if (r.role === 'drawing') lately.set(r.address, [...(lately.get(r.address) ?? []), {stolen: r.stolen, late: r.late, away: r.away, packets: r.packets_lost}].slice(-3)); else lately.delete(r.address);
-  const list = HOME + '/waiting.json', number = a => machines.indexOf(a) + 1;
-  if (change) {
-    const {slot, old, next, until} = change, h = await health(slot);
-    if (h.connected.some(c => c.id === number(next) && !c.syncing)) {
-      await stop(slot, [old]);
+  const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
+  if (slot === 'live' || slot === null) return;
+  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), faults = r => r.silent ? ['silent'] : [r.away && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.late > LATE && 'late'].filter(Boolean);
+  for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
+  for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
+  const bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => v.every(x => x.includes(f))); });
+  if (bad) {
+    const others = mine.filter(r => r !== bad && !r.silent && !r.away).length, {address, at, role, busy, free_mb, worker_mb, worker_s, ...what} = bad;
+    lately.delete(address); // said again after three more minutes
+    say({...what, why: faults(bad), others, ended: others >= ENOUGH, waiting: waiting.length});
+    if (others >= ENOUGH) {
+      await stop(slot, [address]).catch(() => {}); // a silent one does not hear it
       const now = read(slot);
-      writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => a !== old)}));
-      say({slot, machine: number(old), left_for: number(next)});
-    } else if (Date.now() < until) return;
-    else say({slot, machine: number(old), still_waits_for: number(next)});
-    change = null;
-    return;
+      writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => a !== address)}));
+    }
   }
-  const at = await serving('link'), long = (r, what, over) => { const v = lately.get(r.address); return v.length === 3 && v.every(x => x[what] > over); };
-  const noisy = rows.filter(r => r.role === 'drawing' && r.slot === at && (long(r, 'away', 0) || long(r, 'packets', LOST) || long(r, 'stolen', STOLEN) || long(r, 'late', LATE))).sort((a, b) => b.away - a.away || b.packets_lost - a.packets_lost || b.stolen - a.stolen || b.late - a.late)[0];
-  if (!noisy) return;
-  const {pilots} = await health(noisy.slot), waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [], next = waiting[0];
-  say({slot: noisy.slot, machine: noisy.machine, lost: noisy.stolen, late: noisy.late, away: noisy.away, packets_lost: noisy.packets_lost, players: pilots, waiting: waiting.length, ...(next ? {next: number(next)} : {})});
-  lately.delete(noisy.address); // said again after three more minutes
-  if (!next) return;
+  if (!waiting.length || read(slot).banks.length >= WANT) return;
   writeFileSync(list, JSON.stringify(waiting.slice(1)));
-  change = {slot: noisy.slot, old: noisy.address, next, until: Date.now() + 1500000};
-  await run(1500, 'node', `${HOME}/versions/${read(noisy.slot).version}/platform/deploy/builder/game.mjs`, 'add', String(noisy.slot), next);
+  say({slot, joins: machines.indexOf(waiting[0]) + 1, waiting: waiting.length - 1});
+  await run(900, 'node', `${HOME}/versions/${read(slot).version}/platform/deploy/builder/game.mjs`, 'add', String(slot), waiting[0]).catch(e => say({slot, stays_out: machines.indexOf(waiting[0]) + 1, why: e.message.slice(-300)}));
 }
 async function guard() {
   const before = new Map;
@@ -438,9 +447,8 @@ async function guard() {
         return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
-    // The gateway asks every drawing VM a hundred times in ten seconds
-    const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), ways = await on(front, `for a in ${drawn.map(r => r.address).join(' ')}; do (echo $a $(ping -c 100 -i .1 -s 1200 -q $a | grep -oE '[0-9.]+% packet loss')) & done; wait`).catch(() => '');
-    for (const [a, lost] of ways.split('\n').map(l => l.split(' '))) { const r = drawn.find(r => r.address === a); if (r && lost) r.packets_lost = parseFloat(lost); }
+    const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), ways = await lines(drawn.map(r => r.address)).catch(() => new Map);
+    for (const r of drawn) Object.assign(r, ways.get(r.address));
     // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
     for (const s of SLOTS) {
       const h = await health(s).catch(() => null), delays = h?.pilots ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
