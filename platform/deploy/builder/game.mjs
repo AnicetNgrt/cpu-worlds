@@ -20,7 +20,7 @@
 //   game.mjs players SLOT LINK   how it goes for each player on trial, without names
 //   game.mjs stop SLOT
 // ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game, "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game,
-//  "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
+//  "relay": ADDRESS of the near VM that hands the running world on, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, rmSync} from 'node:fs';
 import {execFile, execFileSync} from 'node:child_process';
 import {basename} from 'node:path';
@@ -31,6 +31,7 @@ const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KE
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
 const json = f => JSON.parse(readFileSync(f, 'utf8')), book = json(HOME + '/machines.json');
 const {front, workers, shared, feed, live} = book; // book.spare: the VM that can take the place of the front
+const relayed = book.relay; // takes the running world from the front once and hands it to all others: 2 MB/s each, with 49 VMs that filled the line of the front, and pictures came late
 const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
@@ -71,12 +72,15 @@ async function keys() {
     writeFileSync(`${KEYS}/m${n}/ca.crt`, cat(KEYS + '/nodes.crt'));
     writeFileSync(`${KEYS}/m${n}/feed/ca.crt`, cat(KEYS + '/nodes.crt'));
   }
-  identity('m1', 'nodes', 'gateway');
   // What the live game must let in: one member of an authority that has no other
   const guest = identity('m1/live', 'guest', 'node-' + live.member, 'worker');
   writeFileSync(KEYS + '/m1/live/ca.crt', cat(KEYS + '/live-ca.crt'));
-  writeFileSync(KEYS + '/m1/feeds.crt', cat(KEYS + '/feeds.crt'));
-  writeFileSync(KEYS + '/m1/helpers.json', JSON.stringify({base: 99, from: 100, to: 500, authorities: ['keys/feeds.crt'], members}));
+  for (const a of [front, relayed].filter(Boolean)) { // those who hand the running world on, and to whom
+    const m = 'm' + (machines.indexOf(a) + 1);
+    identity(m, 'nodes', 'gateway');
+    writeFileSync(`${KEYS}/${m}/feeds.crt`, cat(KEYS + '/feeds.crt'));
+    writeFileSync(`${KEYS}/${m}/helpers.json`, JSON.stringify({base: 99, from: 100, to: 500, authorities: ['keys/feeds.crt'], members}));
+  }
   await Promise.all(machines.map((a, i) => a && sync(`${KEYS}/m${i + 1}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600')));
   console.log(JSON.stringify({member: live.member, fingerprint: print(guest)}));
 }
@@ -95,7 +99,7 @@ async function feeds(...only) {
     await unit(feed, 'cpuw-line', `ExecStart=${NODE} ${FULL}/line.mjs ${feed} ${live.feeds} 9460 9469\n${quiet}`);
   }
   await Promise.all(which.map(async a => {
-    const i = machines.indexOf(a), from = i ? front : feed, dir = i ? 'keys/feed' : 'keys/live', tee = i ? '' : 'Environment=PERI_TEE=1 PERI_HELPERS=1 PERI_TEE_KEYS=keys/gateway\n';
+    const i = machines.indexOf(a), from = !i ? feed : a === relayed || !relayed ? front : relayed, dir = i ? 'keys/feed' : 'keys/live', tee = i && a !== relayed ? '' : 'Environment=PERI_TEE=1 PERI_HELPERS=1 PERI_TEE_KEYS=keys/gateway\n';
     await sync(GAME + '/feed', a, THERE + '/code', '--delete');
     await sync(GAME + '/server/helpers.mjs', a, THERE + '/code/server');
     await sync(GAME + '/server/meshwire.mjs', a, THERE + '/code/server');
