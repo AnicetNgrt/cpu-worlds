@@ -27,8 +27,18 @@ def ramp(v, lo, hi):
     t = np.clip((v - lo) / (hi - lo), 0, 1); return np.uint8(255 * np.stack([t ** .6, t ** 1.3, .35 + .3 * np.sin(3 * t)], -1))
 
 
+def spread(curves):  # how much of each planet lies at each height
+    import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(W / 100, H / 100), dpi=100)
+    for name, h, share, colour in curves:
+        bars, edge = np.histogram(h, np.arange(-10000, 9001, 200), weights=share); ax.plot((edge[1:] + edge[:-1]) / 2, 100 * bars, color=colour, lw=3)
+        at = np.argmax(bars * (edge[1:] > 0) if name == 'Earth' else bars * (edge[1:] <= 0)); ax.annotate(name, (edge[at] + 100, 100 * bars[at]), (8, 8), textcoords='offset points', color=colour, fontsize=20)
+    ax.axvline(0, color='#999', lw=1); ax.set_xlabel('height above the sea, m', fontsize=16); ax.set_ylabel('% of the planet per 200 m', fontsize=16); ax.set_ylim(0); ax.tick_params(labelsize=14); ax.spines[['top', 'right']].set_visible(False)
+    fig.tight_layout(); fig.canvas.draw(); out = np.asarray(fig.canvas.buffer_rgba())[..., :3].copy(); plt.close(fig); return out
+
+
 def heights(name, h, share):
-    land = h > 0; print(f'{name}: land {100 * share[land].sum():.1f}%, mean {(h * share)[land].sum() / share[land].sum():.0f} m, sea {-(h * share)[~land].sum() / share[~land].sum():.0f} m, highest {h.max():.0f}, deepest {h.min():.0f}')
+    land = h > 0; print(f'{name}: land {100 * share[land].sum():.1f}%, mean {(h * share)[land].sum() / share[land].sum():.0f} m, {100 * share[h > 1000].sum() / share[land].sum():.0f}% of it above 1 km and {100 * share[h > 2000].sum() / share[land].sum():.0f}% above 2 km, sea {-(h * share)[~land].sum() / share[~land].sum():.0f} m, highest {h.max():.0f}, deepest {h.min():.0f}')
     bars, edge = np.histogram(h, np.arange(-10000, 8001, 500), weights=share); print('  share of the planet per 500 m:', ' '.join(f'{int(e)}:{100 * b:.1f}' for e, b in zip(edge, bars) if b > 5e-4))
 
 
@@ -46,7 +56,7 @@ if __name__ == '__main__':
     if earth:
         from osgeo import gdal
         e = gdal.Open(earth[0]).ReadAsArray(buf_xsize=5400, buf_ysize=2700).astype(float); lat = np.pi / 2 - (np.arange(2700) + .5) / 2700 * np.pi
-        heights('Earth', e.ravel(), np.repeat(np.cos(lat) / np.cos(lat).sum() / 5400, 5400))
+        es = np.repeat(np.cos(lat) / np.cos(lat).sum() / 5400, 5400); heights('Earth', e.ravel(), es)
         y = np.clip(((np.pi / 2 - np.arcsin(1 - 2 * (np.arange(H) + .5) / H)) / np.pi * 2700).astype(int), 0, 2699); x = ((np.arange(W) + .5) / W * 5400).astype(int)
-        rows.insert(0, np.hstack([relief(e[np.ix_(y, x)]), np.zeros((H, W, 3), np.uint8)]))
+        rows.insert(0, np.hstack([relief(e[np.ix_(y, x)]), spread([('Earth', e.ravel(), es, '#2a78b8'), ('Pelagos', h, share, '#d0552b')])]))
     Image.fromarray(np.vstack(rows)).save(out)
