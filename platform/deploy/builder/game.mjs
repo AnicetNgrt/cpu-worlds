@@ -234,7 +234,7 @@ async function build() {
   if (!at || at === '10.88.0.1') throw Error('No VM to build on: name one as "build" in machines.json');
   await on(at, `mkdir -p cpuw/versions ${there} cpuw-build/objects; ln -sfn ~/cpuw-build/objects ${there}/objects`);
   await Promise.all([sync(import.meta.dirname.replace(/platform.deploy.builder$/, ''), at, 'cpuw/versions/' + VERSION, '--delete'), sync(tools, at, 'rattle-toolchain'),
-    tell(at, 'dpkg -s libyuv-dev >/dev/null 2>&1 || { sudo apt-get update -q; sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq libyuv-dev; } >/dev/null', '', 180)]);
+    tell(at, 'dpkg -s libyuv-dev libx264-dev >/dev/null 2>&1 || { sudo apt-get update -q; sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq libyuv-dev libx264-dev; } >/dev/null', '', 180)]);
   await tell(at, `CPUW_BUILD=~/${there} python3 cpuw/versions/${VERSION}/game/build.py`, '', 1500);
   mkdirSync(BUILT, {recursive: true});
   await run(300, 'rsync', '-aL', '--exclude=objects', '--exclude=work', '--exclude=link', '--bwlimit=' + NETWORK, '-e', 'ssh ' + SSH.join(' '), `user@${at}:${there}/`, BUILT + '/');
