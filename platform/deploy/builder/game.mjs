@@ -3,7 +3,7 @@
 //   game.mjs keys              keys for all machines in ~/cpuw/machines.json, and what the live game's list needs
 //   game.mjs feeds             the receivers of the running world on all machines
 //   game.mjs bank ADDRESS...    takes new VMs of the private network in: keys, feeds, data, and the baked heads that every version shares
-//   game.mjs drop ADDRESS...    forgets VMs, before they are deleted. The next new one takes the free number
+//   game.mjs drop ADDRESS...    forgets VMs, also in their slot, before they are deleted. The next new one takes the free number
 //   game.mjs spare ADDRESS     a quiet VM that is not drawing gets all that the front has, and stays ready to take its place
 //   game.mjs swap              the spare takes the place of the front, with its address, so no worker has to load again. Players come back after about 25 s
 //   game.mjs data              every machine gets the files of game/data.json that it lacks
@@ -142,6 +142,7 @@ async function bank(...added) {
 
 function drop(...gone) {
   for (const [i, a] of workers.entries()) if (gone.includes(a)) workers[i] = null;
+  for (const s of SLOTS) if (read(s)) writeFileSync(`${HOME}/slot${s}.json`, JSON.stringify({...read(s), banks: read(s).banks.filter(a => !gone.includes(a))}));
   writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
 }
 
