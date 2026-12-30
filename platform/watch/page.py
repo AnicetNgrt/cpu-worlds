@@ -42,10 +42,9 @@ def flight(parts):
     parts = list(parts.values())
     if not any(p['fps'] for p in parts): return {'failed': 'no picture'}
     delays = sorted(p['input_to_picture_ms'] for p in parts if p['input_to_picture_ms'] is not None)
-    made, shown, drawn = total(parts, 'pictures_made'), total(parts, 'pictures_shown'), sum(max(p.get('cpu_pictures') or 0, 0) for p in parts)
+    made, shown = total(parts, 'pictures_made'), total(parts, 'pictures_shown')
     return {'fps': sum(p['fps'] * p['seconds'] for p in parts) / sum(p['seconds'] for p in parts), 'gap': max(p['longest_gap_ms'] for p in parts) / 1000,
             'delay': delays[len(delays) // 2] if delays else None, 'lost': None if made is None or shown is None else made - shown,
-            'cpu': sum((p['cpu_s'] or 0) * p['cpu_pictures'] for p in parts if p.get('cpu_pictures')) / drawn if drawn else None,
             'others': max((p.get('players') or 1) - 1 for p in parts)}
 
 history = []

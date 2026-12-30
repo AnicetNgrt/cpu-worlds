@@ -3,7 +3,7 @@
 Owner: platform. One JSON line per place and movement.
 
 ```json
-{"at":"2026-12-30T17:49:12Z","run":"2026-12-30T17:48:40Z","flight":"garden-town","part":"walk","seconds":8,"commit":"0.76.202","vms":17,"players":1,"fps":0.8,"longest_gap_ms":2271,"input_to_picture_ms":1778,"cpu_s":12.4,"cpu_pictures":7,"pictures_made":8,"pictures_shown":7,"browser_cores":0.6}
+{"at":"2026-12-30T17:49:12Z","run":"2026-12-30T17:48:40Z","flight":"garden-town","part":"walk","seconds":8,"commit":"0.76.202","vms":17,"players":1,"fps":0.8,"longest_gap_ms":2271,"input_to_picture_ms":1778,"pictures_made":8,"pictures_shown":7,"browser_cores":0.6}
 ```
 
 - Only the live link is flown.
@@ -11,8 +11,7 @@ Owner: platform. One JSON line per place and movement.
 - `flight` is an id from [`places.json`](../content/places.json), `part` is `arrive`, `walk`, `zoom` or `rest`. The hourly ten are in [`routes.json`](../platform/watch/routes.json).
 - `fps` counts pictures a browser really showed, not pictures sent.
 - `input_to_picture_ms` is the median age of the newest input a shown picture contains.
-- `cpu_s` is the mean of the CPU-seconds the workers reported per finished picture, over the `cpu_pictures` that the gateway finished in that time, for all players. Work a worker does in the background is not in it: read from `/proc` on every worker, the full cost was 1.4 to 1.6 times higher (30 December 2026, 170 and 81 pictures).
-- A negative `cpu_pictures` means that the gateway's totals started again: it switched to its other group of workers, which may run another version of the renderer. It does that by itself when no player gets a whole picture for 12 seconds. `cpu_s` is `null` then.
+- CPU-seconds per picture are not in these lines. Lines before 30 December 2026, 19:00 UTC, have `cpu_s` and `cpu_pictures`: wrong, do not use. They came from the gateway's counters, which add up the clock of the whole worker process from order to answer for every strip, so work for other players and overlapping pictures counts several times.
 - `pictures_made` comes from the picture numbers. It must equal `pictures_shown`.
 - `vms` is how many workers drew the last picture. `players` counts the robot too.
 - `browser_cores` is how many processor cores Chrome used, to prove that the browser is not the limit.

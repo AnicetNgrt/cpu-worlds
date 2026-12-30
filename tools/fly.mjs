@@ -68,22 +68,18 @@ async function zoom(seconds) { // in for half the time, about 86 times, then bac
 }
 const key = type => cdp('Input.dispatchKeyEvent', {type, code: 'KeyW', key: 'w', windowsVirtualKeyCode: 87});
 
-// The gateway adds up its finished pictures and the CPU time that the workers reported for them. Its totals are read before and after.
 async function measure(seconds) {
   const cpu = chromeCpu(), t = Date.now();
   const r = await ask(`(async () => {
-    const totals = async () => (await (await fetch('/health', {cache: 'no-store'})).json()).sharing.poly.phase62;
-    const P = perihelion, work = await totals(), t = performance.now(), before = P.stats();
+    const P = perihelion, t = performance.now(), before = P.stats();
     await new Promise(r => setTimeout(r, ${seconds * 1000}));
-    const u = performance.now(), s = P.stats(), worked = await totals(), all = P.samples(t).filter(x => x.at <= u), shown = all.map(x => x.at), whole = v => v === undefined ? null : Math.round(v);
+    const u = performance.now(), s = P.stats(), all = P.samples(t).filter(x => x.at <= u), shown = all.map(x => x.at), whole = v => v === undefined ? null : Math.round(v);
     const middle = f => { const a = all.map(f).filter(Number.isFinite).sort((p, q) => p - q); return a[a.length >> 1]; };
     let gap = 0; [t, ...shown, u].reduce((p, q) => (gap = Math.max(gap, q - p), q));
     let last = before.frame, made = 0; // numbers start at 1 again after a new connection
     for (const x of all) { made += x.frame > last ? x.frame - last : 1; last = x.frame; }
-    const pictures = worked.cpuN - work.cpuN;
     return {commit: s.version ?? null, vms: P.current()?.workers?.length ?? null, players: s.pilotCount ?? null,
-      fps: +(shown.length / (u - t) * 1000).toFixed(2), longest_gap_ms: Math.round(gap), input_to_picture_ms: whole(middle(x => x.inputAge)),
-      cpu_s: pictures > 0 ? +((worked.cpu - work.cpu) / pictures / 1e6).toFixed(2) : null, cpu_pictures: pictures, pictures_made: made, pictures_shown: all.length}})()`);
+      fps: +(shown.length / (u - t) * 1000).toFixed(2), longest_gap_ms: Math.round(gap), input_to_picture_ms: whole(middle(x => x.inputAge)), pictures_made: made, pictures_shown: all.length}})()`);
   return r && {...r, browser_cores: +((chromeCpu() - cpu) / ((Date.now() - t) / 1000)).toFixed(1)};
 }
 const recorded = new Set;
