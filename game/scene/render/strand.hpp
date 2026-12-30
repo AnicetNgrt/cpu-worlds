@@ -38,10 +38,10 @@ inline V strand(const Intersection& hit,V d,V ng,V ground,F z,F width,
     V heavy=mix(V(.11f,.068f,.047f),V(.517f,.39f,.313f),coarse);
     V grains=mix(silica,heavy,.18f+.13f*seam+.127f*strandline+.174f*wrack);
     const F reefSand=isles::on()||warmcoast::on()?s.coral:F(0);
-    if(any(reefSand>0.f)){chips.tone=mix(chips.tone,hi(chips.tone,F(.86f)),reefSand);capillary=mix(capillary,smooth(.40f,.08f,z+.06f*bed.value+.03f*patch.value),reefSand);}
+    if(any(reefSand>0.f)){chips.tone=mix(chips.tone,hi(chips.tone,F(.86f)),reefSand);capillary=mix(capillary,mix(smooth(.40f,.08f,z+.06f*bed.value+.03f*patch.value),s.seaWet,s.washed),reefSand);}
     if(any(reefSand>0.f)){
         const auto& chalk=earth::ROCK[earth::CHALK].sand;const F rose=smooth(-.35f,.75f,bed.value+.5f*patch.value);
-        const V white(sqrtF(F(chalk[0])),sqrtF(F(chalk[1])),sqrtF(F(chalk[2])));
+        const V white=mix(V(sqrtF(F(chalk[0])),sqrtF(F(chalk[1])),sqrtF(F(chalk[2]))),landsheet::beachSand(),s.washed);
         const V reef=white*mix(V(1.06f),V(1.07f,.955f,.955f),.28f*rose)*(.965f+.025f*bleach);grains=mix(grains,reef,.97f*reefSand);basalt=basalt*(1.f-.95f*reefSand);}
     grains=mix(grains,V(.968f,.928f,.791f),shells*(.477f+.41f*wrack)*(1.f-.85f*reefSand));
     V rock=mix(V(.074f,.068f,.081f),V(.429f,.483f,.497f),
@@ -118,6 +118,7 @@ inline V strand(const Intersection& hit,V d,V ng,V ground,F z,F width,
     albedo=albedo*(V(1)*(1.f+coarseGrain*(1.f-.75f*reefSand))-inclusion);
     // Sharp chips are carried within the same mineral cells as upland
     // quartz. The swash rounds and coats them at the foot of the beach.
+    chips.quartz=chips.quartz*(1.f-.85f*reefSand*s.washed);      // waves have rounded them
     V shard=mix(V(.178f,.132f,.109f),V(.947f,.891f,.752f),chips.tone);
     albedo=mix(albedo,shard,sat(chips.quartz)*(.81f+.19f*exposure));
     shells=sat(shells+.84f*chips.quartz);
@@ -130,7 +131,7 @@ inline V strand(const Intersection& hit,V d,V ng,V ground,F z,F width,
         mark=sat(mark);
         albedo=mix(albedo,mix(V(.30f,.22f,.14f),V(.46f,.38f,.22f),smooth(-.3f,.3f,frond.value))*(1.f+.22f*thread.value),.86f*mark*clumps*reefSand*flat);
         const F bits=smooth(.40f,.62f,.58f*thread.value+.50f*speck.value+.32f*mark)*smooth(.021f,.006f,width)*reefSand;
-        albedo=mix(albedo,mix(V(.93f,.90f,.86f),V(.90f,.62f,.56f),smooth(-.3f,.3f,frond.value)),.7f*bits);
+        albedo=mix(albedo,mix(V(.93f,.90f,.86f),mix(V(.90f,.62f,.56f),V(.88f,.82f,.70f),s.washed),smooth(-.3f,.3f,frond.value)),.7f*bits);
     }
     ridges=ridges+driftAxis*(deposit*.014f*(pocket-washout));
     V grainslope=frond.gradient*.047f+thread.gradient*.134f+speck.gradient*.205f;

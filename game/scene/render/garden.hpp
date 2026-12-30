@@ -3464,7 +3464,7 @@ struct Garden {
         const uint32_t grain=uint32_t(int64_t(dir[0]*4.e9))*501125321u+uint32_t(int64_t(dir[1]*4.e9))*1136930381u+uint32_t(int64_t(dir[2]*4.e9));
         const float barren=!drift&&site.desert.q?std::max(site.desert.over,float(dunes::barren(dir[0],dir[1],dir[2]))):0.f,lot=1.f-dunes::chance(grain);
         const bool withered=lot>community::standing(barren,0.f);
-        if(withered&&layer<3)return;
+        if((withered&&layer<3)||landsheet::openSand(site.landSheet)>lot)return;
         const float marsh=site.riverCover*smooth1((4.8f-site.riverMargin)*.259f);
         const float bank=community::bank(float(site.riverCover),float(site.riverMargin));
         float shaded=0.f;if(withered&&layer>=3)cover::herbs(dir,1.f,&shaded,true);      // trees on this ground, see underwood()
@@ -4976,6 +4976,7 @@ struct Garden {
         if(onset>chance||lot.width<1.2f*land.snow)return false;
         Frame sample;sample.atSite(0,dir[0],dir[1],dir[2]);
         const double elevation=sample.scalarHeight*1.e6;const float size=.5f*lot.width;
+        if(::peri::landsheet::openSand(sample.landSheet)>.5f)return false;      // the waves keep their beach clean
         if(elevation+sample.bedOffset<7790.012||civ::growth().occupied(dir,R+elevation,2.6f*size,1.))return false;
         if(opencut::gone(0,dir[0]*(R+elevation),dir[1]*(R+elevation),dir[2]*(R+elevation),size,&site.nearOpening))return false;
         site.known=true;site.round=land.round;{const float left=std::min(3.f,lot.count*float(cell*cell)/chance-1.f),part=onset/chance*37.f;site.more=int(left+part-std::floor(part));}site.rock=stones::OWN+stones::rockOf(land,onset/chance);site.gravel=0.f;site.coral=site.lava=false;
@@ -5597,6 +5598,7 @@ struct Garden {
                 Frame site;
                 site.init(body,dir[0],dir[1],dir[2]);
                 if(site.riverWet>.15f)continue;
+                if(const float sand=landsheet::openSand(site.landSheet);sand>0.f&&sand>rand())continue;
                 if(body==0&&site.desert.q&&site.desert.rise>.02f&&site.riverCover<.5f)continue;
                 if(dunes::enabled()&&!site.desert.keeps(uint32_t(int64_t(dir[0]*4.e9))*501125321u+uint32_t(int64_t(dir[1]*4.e9))*1136930381u+uint32_t(int64_t(dir[2]*4.e9)),dir[0],dir[1],dir[2],.035f))continue;
                 double elevation=site.scalarHeight*1.e6;

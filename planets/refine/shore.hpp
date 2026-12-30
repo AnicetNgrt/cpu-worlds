@@ -7,59 +7,16 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include "../materials/vector.hpp"
+#include "../../game/scene/render/materials/strand.hpp"
 #include "../state/tile.hpp"
 namespace cw::shore {
-using namespace material; using namespace material::detail;
-inline constexpr float REACH = 600;   // m from the water line; beyond it nothing here applies
-
 // What the rule reads: the layers of these names.
 inline constexpr int FIELDS = 6;
 struct Row { const float *distance, *wash, *beach, *cliff, *tide, *hardness; int n; };
 CW_IN F at(const float* p, int i) { F v; __builtin_memcpy(&v, p + i, sizeof v); return v; }
 CW_IN void put(float* p, int i, F v) { __builtin_memcpy(p + i, &v, sizeof v); }
 
-inline float ramp(float v, float a, float b) { float t = std::clamp((v - a) / (b - a), 0.f, 1.f); return t * t * (3 - 2 * t); }
-CW_IN F ramp(F v, F a, F b) { F t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
-CW_IN F hill(F v) { F t = hi(1 - 0.25f * v * v, f(0)); t *= t; return t * t; }  // close to exp(-v * v), but it ends at 2
-
-// Sand. At sea Dean's curve with two bars where storm and usual waves break; on land the beach face up to the crest, then a dune that wind built from the dry sand.
-struct Beach {
-  static constexpr float A = 0.115f, FACE = 0.075f, FROM = 1.0682f, START = 0.12017f;  // Dean's factor for 0.3 mm sand, m^(1/3); slope of the face; where Dean's curve is as steep as the face, m; its depth there
-  F wash, bar, crest, foot, dune;  // reach of the waves, m; distances from the water line in m: outer bar; on land beach crest, dune foot, dune top
-  CW_IN explicit Beach(F reach) { wash = hi(reach, f(0.3f)); F q = 0.9f / A * wash; bar = q * root(q); crest = wash / FACE; foot = crest + 12 + 5 * wash; dune = foot + 6 * wash; }
-  CW_IN F dune_height(F x) const { const F d = x - dune; return 1.3f * wash * hill(d / (wash * (d < 0 ? f(3.3f) : f(9)))) * ramp(x, crest, dune); }  // steep toward the sea, gentle behind; it ends in the land
-  CW_IN F height(F s, bool dunes = true) const {
-    const F q = s / bar, x = -s, rise = FACE * x, flat = wash - 0.012f * lo(hi(x - crest, f(0)), foot - crest);
-    const F sea = START - A * exp2(log2(hi(s, f(0)) + FROM) * (2 / 3.f)) + wash * (0.20f * hill((q - 1) * 6.25f) - 0.12f * hill((q - 0.70f) * 6.25f) + 0.10f * hill((q - 0.32f) * 17.4f) - 0.07f * hill((q - 0.198f) * 17.4f));
-    return s > 0 ? sea : 0.5f * (rise + flat - root((rise - flat) * (rise - flat) + 0.02f)) + (dunes ? dune_height(x) : f(0));  // round crest
-  }
-};
-
-// Rock. A platform near low water, then a cliff as steep as its rock can stand. The steps of its layers come from rock.hpp.
-struct Cliff {
-  F low, steep, top;
-  CW_IN Cliff(F cliff, F tide, F hardness) : low(-0.3f * tide), steep(0.8f + 5 * hardness * hardness), top(hi(cliff, f(0.5f))) {}
-  CW_IN F height(F s) const {
-    const F up = low - steep * s, round = 0.05f * top;
-    return up > low ? 0.5f * (up + top - root((up - top) * (up - top) + round * round)) : low - clamp(0.02f * s, 0, 8);
-  }
-};
-
-// Sand and rock together. On low land the beach and its dunes run on into the soil. In front of a cliff higher than the waves reach there is a beach as wide as its share of sand, or none.
-struct Shore {
-  Beach b; Cliff c; F sand, high, width;  // 0-1; 0-1, a real cliff; m, of the beach in front of it
-  CW_IN Shore(const Row& r, int i) : b(at(r.wash, i)), c(at(r.cliff, i), at(r.tide, i), at(r.hardness, i)), sand(clamp(at(r.beach, i), 0, 1)), high(ramp(c.top, b.wash, 3 * b.wash)), width(sand * b.foot) {}
-  CW_IN F height(F s) const {
-    F low{}, tall{}; const F shelf = hi(b.height(s, false), f(-40));
-    if (any(high < 1)) low = sand * (shelf + b.dune_height(-s)) + (1 - sand) * c.height(s);
-    if (any(high > 0)) tall = s > 0 ? sand * shelf + (1 - sand) * c.height(s) : hi(width > 1 ? shelf : f(-40), c.height(s + width));
-    return high >= 1 ? tall : high > 0 ? mix(low, tall, high) : low;  // never touches a side that was not computed: the result must not depend on the cells beside it
-  }
-  CW_IN F sandy(F s) const {  // 0-1, how much of the ground here is sand of the beach. Soil takes over behind the dune
-    const F x = -s; return s > 0 ? sand * (1 - step(s, 0.5f * REACH, REACH)) : mix(sand * (1 - ramp(x, b.dune, b.dune + 25 + 12 * b.wash)), 1 - ramp(x, width - 2, width), high);
-  }
-};
+CW_IN Shore read(const Row& r, int i) { return {at(r.wash, i), at(r.beach, i), at(r.cliff, i), at(r.tide, i), at(r.hardness, i)}; }
 inline float fade(float distance) { return 1 - ramp(std::fabs(distance), 0.6f * REACH, REACH); }
 
 inline constexpr float WIDEST = 250;  // m, cells wider than this cannot show a shore
@@ -70,11 +27,11 @@ inline void height(const Row& r, float width, float* out, float* dune = nullptr)
   const int N = samples(width); const float part = 1.f / float(N);
   for (int i = 0; i < r.n; i += LANES) {
     const F s0 = at(r.distance, i); F sum{}, blown{};
-    if (any(size(s0) < REACH + 6 * width)) { const Shore v(r, i); for (int n = 0; n < N; n++) { const F s = s0 + width * ((float(n) + 0.5f) * part - 0.5f); sum += v.height(s); if (dune) blown += v.sand * (1 - v.high) * v.b.dune_height(-s); } }
+    if (any(size(s0) < REACH + 6 * width)) { const Shore v = read(r, i); for (int n = 0; n < N; n++) { const F s = s0 + width * ((float(n) + 0.5f) * part - 0.5f); sum += v.height(s); if (dune) blown += v.sand * (1 - v.high) * v.b.dune_height(-s); } }
     put(out, i, size(s0) < REACH + 6 * width ? sum * part : f(0)); if (dune) put(dune, i, blown * part);
   }
 }
-inline void sandy(const Row& r, float* out) { for (int i = 0; i < r.n; i += LANES) put(out, i, Shore(r, i).sandy(at(r.distance, i))); }
+inline void sandy(const Row& r, float* out) { for (int i = 0; i < r.n; i += LANES) put(out, i, read(r, i).sandy(at(r.distance, i))); }
 
 // Distance to the line where `z` changes its sign, in cells, for a square of P x P cells: exact up to 2, never more. Same sign as -z: positive at sea.
 // The line is straight inside each square between four middles. Cells closer than 2 to the edge stay unset.
@@ -121,14 +78,12 @@ inline void dress(Tile& t, int start, const Row& r, float width, bool finer) {
   float *share = v.data(), *wet = share + n, *grain = wet + n, *loose = grain + n, *plants = loose + n, *soil = plants + n, *kept = soil + n, *height = kept + n; const float* ground = t.raw<float>(L::ground) + start;
   bool touched = false;
   for (int i = 0; i < n; i += LANES) {
-    const Shore v(r, i); const Beach& b = v.b; const F here = at(ground, i) + base, sand = v.sand, flood = 0.5f * at(r.tide, i), behind = b.dune + 25 + 12 * b.wash, rocky = hi(v.c.top / v.c.steep, 6 * b.wash);
+    const Shore v = read(r, i); const Beach& b = v.b; const F here = at(ground, i) + base, sand = v.sand, rocky = hi(v.c.top / v.c.steep, 6 * b.wash);
     const auto inside = size(at(r.distance, i)) < REACH; F sum[6] = {}; put(height, i, here); touched |= any(inside);
     for (int k = 0; k < N; k++) {
-      const F s = at(r.distance, i) + width * ((float(k) + 0.5f) * part - 0.5f), x = -s, z = N > 1 ? b.height(s, false) : here, old = ramp(x, b.dune, behind);
+      const F s = at(r.distance, i) + width * ((float(k) + 0.5f) * part - 0.5f), z = N > 1 ? b.height(s, false) : here;
       sum[0] += v.sandy(s);
-      sum[1] += s > 0 ? f(1) : 0.04f + 0.96f * (1 - ramp(z, flood * 0.6f, flood + 0.55f * b.wash)) * (1 - ramp(x, 0.7f * b.crest, b.foot));  // no wave gets past the crest
-      sum[2] += -1.7f + 1.2f * hill(s / (0.4f * b.crest)) - 0.6f * ramp(x, b.crest, b.foot) - 1.6f * ramp(s, b.bar, 6 * b.bar);  // coarse where waves break on the beach, fine in dunes and deep water
-      sum[3] += 2 + 1.3f * b.wash * ramp(x, b.crest, b.dune); sum[4] += 0.75f * ramp(x, b.foot - 3, b.dune + 8); sum[5] += 0.12f * old;
+      const Shore::Cover on = v.cover(s, z); sum[1] += on.wet, sum[2] += on.grain, sum[3] += on.loose, sum[4] += on.plants, sum[5] += on.soil;
     }
     sum[0] = inside ? sum[0] : f(0); for (int k = 0; k < 6; k++) put(share + k * n, i, sum[k] * part);
     auto covered = [&](float wide) {  // share of the ground that is not bare rock

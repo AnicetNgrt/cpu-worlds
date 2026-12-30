@@ -1190,7 +1190,7 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
             pattern.slope=pattern.slope*exposedFraction;
             pattern.cavity=pattern.cavity*exposedFraction;
         }
-            if(!waterOnly&&id==0&&any((bareSand<1.f)&(pixelMeters<14.f))){const auto g=landcover::gravel(frame,s,column,n,hit.dp,sqrtF(pixelMeters*footprint),k,visibility);const F there=1.f-bareSand;
+            if(!waterOnly&&id==0&&any((bareSand<1.f)&(pixelMeters<14.f))){const auto g=landcover::gravel(frame,s,column,n,hit.dp,sqrtF(pixelMeters*footprint),k,visibility);const F there=(1.f-bareSand)*(1.f-s.coral*s.washed);
         const F mantle=there*(1.f-sat(column.rock)*(1.f-sat(column.frost)));
         {const F even=.30f*pattern.gain.x+.59f*pattern.gain.y+.11f*pattern.gain.z;pattern.gain=mix(pattern.gain,V(even,even,even),(.28f*mantle)*smooth(14.f,5.f,pixelMeters));}      // clouds of colour with no cause: only their light and dark stays
             pattern.gain=pattern.gain*mix(V(1.f),g.hue*g.light,there);pattern.slope=pattern.slope*mix(F(1.f),g.calm,mantle)-g.tilt*there;}      // the common bumps, round and of one size, make way for the grit
@@ -1228,6 +1228,11 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
                     column.herb=mix(column.herb,stone,bare);column.foliage=mix(column.foliage,stone,bare);
                     const F left=1.f-bare;column.sward=column.sward*left;column.grass=column.grass*left;column.trees=column.trees*left;column.crowns=column.crowns*left;column.cover=column.cover*left;growth=growth*left;column.frost=column.frost*(1.f-bare);column.snow=column.snow*(1.f-bare);      // young ash and lava are warm and dark: snow does not stay
                 }
+            }
+            if(any(s.washed>0.f)){      // a beach: the waves decide what lies there, not the soil and plants round it
+                const F open=s.coral*s.washed,rest=1.f-open;const V sand=landsheet::beachSand()*landsheet::soaked(s.seaWet);
+                column.grass=column.grass*rest;column.trees=column.trees*rest;column.crowns=column.crowns*rest;column.sward=column.sward*rest;column.cover=column.cover*rest;column.rock=column.rock*rest;growth=growth*rest;recruitment=recruitment*rest;
+                column.soilCover=mix(column.soilCover,1.f-column.frost,open);column.soil=mix(column.soil,sand,open);column.albedo=mix(column.albedo,sand,open);exposed=mix(exposed,sand,open);
             }
     if(!waterOnly&&any(detailWeight>0.f)){
                 F nominal=t*frame.pixelScale();
