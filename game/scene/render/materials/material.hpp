@@ -18,6 +18,7 @@ struct Spot {
   F wind_e, wind_n;           // strongest usual wind, m/s
   F bed_e, bed_n, bed_thickness, bed_height, crack_spacing;
   F trees, needles, bare_trees;  // share of the ground under tree crowns, a part of cover; share of the crowns with needles; share of the others without leaves. With trees at 0 the kind of plant says what the cover is
+  F shrubs;                   // share of the low plants that are shrubs
   F worn;                     // 0-1, share of the sand that the wind has carried for so long that hardly a dark grain is left in it
   F stones_drawn;             // m: stones from this size up are drawn by the engine; 0 for none
   F plants_drawn;             // 0-1, share of the plants that the engine draws as geometry; the rest is mixed into the ground
@@ -396,9 +397,15 @@ inline F look_on(const Spot& s, Look& out, bool other) {  // on one of two latti
     }
     // Grass and herbs stand in tufts, darker between them.
     const F tufts = patches(low, 0, -7, 1), high = clamp(1 + 0.35f * (tuft - 1 + low), 0.3f, 1.7f), seen_tufts = tufts * step(s.pixel, 0.12f, 0.03f);
-    cover_with(mix(seen(dry_grass), green, s.plant_health) * (woods ? f(0.42f) : mix(f(0.95f), f(0.8f), s.plant_health)) * mix(one, high, step(s.pixel, 0.12f, 0.03f)), tufts, 0.35f, f(0.6f), 0.04f);
+    // Dead grass is gold where it is hot, pale where it is dry and cool, red-brown on cold heights, dark in a marsh. The climate says which, not the kind of plant: kinds have borders.
+    // Shrubs keep small hard leaves: grey-green where it is dry, olive where they drink, grey twigs where the winter is cold.
+    const F hot = step(kelvin, 286, 295), arid = step(s.rain, 700, 250), cold = step(kelvin, 277, 270) * step(s.rain, 1, 50);
+    C tint = mix(mix(C{one, one, one}, C{f(0.95f), f(1.03f), f(1.16f)}, arid), C{f(1.12f), f(1.02f), f(0.80f)}, hot); tint = mix(tint, C{f(0.68f), f(0.63f), f(0.72f)}, cold); green = mix(green, seen(moss), cold * 0.6f);
+    const F soaked = 1 - 0.3f * step(s.wetness, 0.35f, 0.8f); const C dead = seen(dry_grass) * soaked, straw = {dead.r * tint.r, dead.g * tint.g, dead.b * tint.b};
+    const C hard = mix(C{f(0.125f), f(0.122f), f(0.088f)}, C{f(0.058f), f(0.070f), f(0.038f)}, s.plant_health), shrub = mix(hard, C{f(0.115f), f(0.100f), f(0.082f)}, s.bare_trees * 0.8f);
+    cover_with(mix(mix(straw, green, s.plant_health), shrub, s.shrubs) * (woods ? f(0.42f) : mix(f(0.95f), f(0.8f), s.plant_health)) * mix(one, high, step(s.pixel, 0.12f, 0.03f)), tufts, 0.35f, f(0.6f), 0.04f);
     tilt1 = mix(tilt1, tuft1 * 0.08f, seen_tufts); tilt2 = mix(tilt2, tuft2 * 0.08f, seen_tufts);
-    cover_with(mix(mix(seen(leaf) * f(0.42f), seen(litter) * f(0.6f), s.bare_trees), seen(needle) * f(0.42f), s.needles), crowns * mix(f(1), f(0.7f), s.bare_trees * (1 - s.needles)), 0.35f, f(0.6f), 0.04f);  // twigs without leaves let the ground show
+    cover_with(mix(mix(seen(leaf) * f(0.42f), C{f(0.110f), f(0.087f), f(0.066f)}, s.bare_trees), seen(needle) * f(0.42f), s.needles), crowns * mix(f(1), f(0.7f), s.bare_trees * (1 - s.needles)), 0.35f, f(0.6f), 0.04f);  // twigs without leaves let the ground show
     through = green * (leaves * s.plant_health * 0.9f); reach = leaves * 0.0002f;
   }
   // Sea ice: floes drift apart and press together. Wide leads around floes of 64 m, narrower cracks every 16 m. Thin ice lets the dark sea shine through.
@@ -479,7 +486,7 @@ CW_IN void sanded(Spot& s, F depth, F grass) {  // grass: 0-1, share of it that 
   const F w = detail::covered(depth, 0.8f);  // a mean over a wide cell: thin sand lies in patches
   s.loose = detail::mix(s.loose, depth + 3, w); s.grain = detail::mix(s.grain, detail::f(-2), w); s.sorting = detail::mix(s.sorting, detail::f(0.9f), w);
   s.roundness = detail::mix(s.roundness, detail::f(0.75f), w); s.soil *= 1 - w;
-  const F stands = 1 - w * (1 - grass); s.cover *= stands; s.trees *= stands; s.lichen *= 1 - w;
+  const F stands = 1 - w * (1 - grass); s.cover *= stands; s.trees *= stands; s.shrubs *= 1 - w; s.lichen *= 1 - w;
   s.worn = w;
   s.surface_age = detail::mix(s.surface_age, detail::f(9), w);  // grains go round in a dune for centuries and get a thin coat of iron, on its flat parts as on its steep ones
 }
@@ -489,7 +496,7 @@ CW_IN void in_season(Spot& s, F swing) {
   using namespace detail; const F level = clamp(s.nx * s.ux + s.ny * s.uy + s.nz * s.uz, 0.05f, 1), steep = root(1 / (level * level) - 1), mild = step(s.warmth - swing, 277, 289);
   s.loose *= covered(s.loose, 0.5f);  // a mean over a wide cell too: where the cover is thin it has holes
   s.surface_age = 14 - 6 * step(steep, 0.4f, 1.1f) - (3 + 6 * exp(s.soil * -25)) * step(steep, 0.12f, 0.02f) * step(s.loose, 0.5f, 4);  // log2 years: walls lose their skin soon, rivers bring new ground to the plains, and where no soil has grown yet it is a few years old
-  s.plant = ((s.plant == 2) | (s.plant == 3) | (s.plant == 4) | (s.plant == 8) | (s.plant == 13)) ? I{} + 6 : s.plant;  // a sheet knows the share of trees: between them stands grass
-  s.swing = swing; s.bare_trees = 1 - mild; s.plant_health *= 0.15f + 0.85f * mild;
+  s.plant = s.plant > 0 ? I{} + 5 : s.plant;  // a sheet knows the shares of trees and shrubs and the climate: between the trees stands grass
+  s.swing = swing; s.bare_trees = 1 - mild; s.plant_health = hi(s.plant_health * (0.15f + 0.85f * mild), 0.5f * step(s.wetness, 0.6f, 0.9f) * step(s.warmth - swing, 270, 276));  // over ground water it wakes first
 }
 }  // namespace cw::material

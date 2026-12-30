@@ -26,7 +26,7 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
     if(any(near>0.f)){
         rules::Spot s{};const auto put=[&](rules::F& to,Layer layer){to=here(layer).v;};
         put(s.loose,Layer::loose);put(s.grain,Layer::grain);put(s.sorting,Layer::sorting);put(s.roundness,Layer::roundness);put(s.soil,Layer::soil);put(s.dust,Layer::dust);put(s.wetness,Layer::wetness);put(s.ice,Layer::ice);put(s.rain,Layer::rain);
-        put(s.cover,Layer::cover);put(s.plant_health,Layer::plant_health);put(s.lichen,Layer::lichen);s.trees=woods.v;s.cover=s.cover-(here(Layer::tree_cover)-woods).v;put(s.needles,Layer::needle_share);put(s.wind_e,Layer::wind_e);put(s.wind_n,Layer::wind_n);
+        put(s.cover,Layer::cover);put(s.plant_health,Layer::plant_health);put(s.lichen,Layer::lichen);s.trees=woods.v;s.cover=s.cover-(here(Layer::tree_cover)-woods).v;put(s.needles,Layer::needle_share);put(s.shrubs,Layer::shrub_share);put(s.wind_e,Layer::wind_e);put(s.wind_n,Layer::wind_n);
         put(s.bed_e,Layer::bed_e);put(s.bed_n,Layer::bed_n);put(s.bed_thickness,Layer::bed_thickness);put(s.bed_height,Layer::bed_height);put(s.crack_spacing,Layer::crack_spacing);
         V no;s.bed_height=s.bed_height+(high-float(f.landSheet.own)-here.height<false>(no)).v;      // the beds stay level where the relief inside a cell cuts through them
         s.warmth=warmth.v;s.rock=rules::I(here.id(Layer::rock).kind);s.plant=rules::I(here.id(Layer::plant).kind);s.plants_drawn=hi(drawn,stony*smooth(.10f,.03f,width)).v;s.stones_drawn=madeof::lanes(.45f);

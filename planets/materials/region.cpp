@@ -79,9 +79,9 @@ int main(int argc, char** a) {
   const Field* fields[] = {&water, &warmth, &rain, &wetness, &soil, &cover, &need("bed_e", none), &need("bed_n", none), &need("bed_thickness", none), &need("bed_height", none), &need("crack_spacing", none),
     &need("loose", [&](size_t i) { return 8 * plain(i) + 1.5f * ramp(steep[i], 0.75f, 0.2f); }), &need("grain", [&](size_t i) { return 5.f - 7.f * plain(i) - 6 * ramp(soil[i], 0.02f, 0.25f) * (1 - plain(i)); }),
     &need("sorting", [&](size_t i) { return 0.3f + 0.6f * plain(i); }), &need("roundness", [&](size_t i) { return 0.15f + 0.6f * plain(i); }), &need("dust", none),
-    &need("plant_health", [&](size_t i) { return std::min(0.9f, 0.12f + 0.7f * ramp(rain[i], 300, 1300) + 0.5f * wetness[i]); }), &need("lichen", [&](size_t i) { return 0.45f * ramp(rain[i], 150, 900) * ramp(warmth[i], 262, 272); }), &need("tree_cover", none), &need("needle_share", none)};
+    &need("plant_health", [&](size_t i) { return std::min(0.9f, 0.12f + 0.7f * ramp(rain[i], 300, 1300) + 0.5f * wetness[i]); }), &need("lichen", [&](size_t i) { return 0.45f * ramp(rain[i], 150, 900) * ramp(warmth[i], 262, 272); }), &need("tree_cover", none), &need("needle_share", none), &need("shrub_share", none)};
   F Spot::*const real_to[] = {&Spot::water, &Spot::warmth, &Spot::rain, &Spot::wetness, &Spot::soil, &Spot::cover, &Spot::bed_e, &Spot::bed_n, &Spot::bed_thickness, &Spot::bed_height, &Spot::crack_spacing, &Spot::loose, &Spot::grain,
-    &Spot::sorting, &Spot::roundness, &Spot::dust, &Spot::plant_health, &Spot::lichen, &Spot::trees, &Spot::needles};
+    &Spot::sorting, &Spot::roundness, &Spot::dust, &Spot::plant_health, &Spot::lichen, &Spot::trees, &Spot::needles, &Spot::shrubs};
   const Field &dunes = need("sand", none), &grass = need("sand_grass", none);
   const Field &rock = need("rock", none), &plant = need("plant", [&](size_t i) { return cover[i] < 0.02f ? 0.f : warmth[i] < 276 ? 12.f : rain[i] > 900 ? 5.f : 6.f; });
   Field out[3]; for (auto& o : out) o.resize(cells); std::vector<unsigned char> picture(cells * 3);
