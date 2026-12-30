@@ -86,16 +86,15 @@ async function rehearse(chrome, spare, release, port, before) {
   };
   await Promise.race([fresh.firstPicture(), refused()]).finally(() => waiting = false);
   step('first picture');
-  const shown = r => { try { return JSON.parse(readFileSync(`${HOME}/pictures/${r}/varies.json`, 'utf8')); } catch { return []; } }, varies = [];
+  const empty = [];
   mkdirSync(`${HOME}/pictures/${release}`, {recursive: true});
   for (const [i, [planet, height]] of PLACES.entries())
-    varies.push(+(await fresh.picture(planet, height, `${HOME}/pictures/${release}/${i + 1}.jpg`)).toFixed(1));
-  writeFileSync(`${HOME}/pictures/${release}/varies.json`, JSON.stringify(varies));
-  const lost = varies.findIndex((v, i) => v < 1 && shown(before)[i] >= 1); // an engine may not know every planet yet, but it may not forget one
-  if (lost >= 0) throw Error(`Test picture ${lost + 1} is empty, the running release shows something there`);
-  if (varies.every(v => v < 1)) throw Error('All test pictures are empty');
+    if (await fresh.picture(planet, height, `${HOME}/pictures/${release}/${i + 1}.jpg`) < 1) empty.push(i);
+  if (empty.length === PLACES.length) throw Error('All test pictures are empty');
   step('five pictures');
   const page = before && await play(chrome, 9000);
+  for (const i of page ? empty : []) // the place depends on the hour, so it can be inside a hill, and an engine may not know every planet yet
+    if (await page.picture(...PLACES[i], `/tmp/cpuw-before-${i + 1}.jpg`) >= 1) throw Error(`Test picture ${i + 1} is empty, the running release shows something there`);
   await Promise.all([fresh.fly(), page?.fly()]);
   let now, old;
   for (let again = 0; again < 2; again++) { // both at the same moment, so whatever else slows the VM hits both
