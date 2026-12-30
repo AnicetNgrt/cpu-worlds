@@ -66,6 +66,9 @@ struct Garden {
     }
     Vec dryLeaves(Vec p)const{return colorLeaves(p,stress);}
     V dryLeaves(V p,float dry)const{
+        using namespace crownPopulation;
+        if(dry<0.f)return mix(p,V(HELD[0],HELD[1],HELD[2]),F(-.62f*dry));
+        if(dry>1.f)return mix(dryLeaves(p,1.f),V(TWIGS[0],TWIGS[1],TWIGS[2]),F(std::min(1.f,dry-1.f)));
         if(dry<.001f)return p;
         F age=ease(sat(.17f+(p.y-.76f*p.x-.21f*p.z)*5.f));
         return mix(p,V(p.x+.679f*p.y,.872f*p.y+.139f*p.x,.571f*p.z+.186f*p.y),dry*age);
@@ -1070,7 +1073,7 @@ struct Garden {
         // Keep the tissue colour continuous when one chord divides.
         // Senescence is nonlinear. Apply it at the two original ends
         // of a grass blade or dry fibre, before subdividing the pigment.
-        const bool graded=((outline>=13&&outline<=17)||outline==24||outline==25)&&kind<7&&stress>=.001f;
+        const bool graded=((outline>=13&&outline<=17)||outline==24||outline==25)&&kind<7&&std::abs(stress)>=.001f;
         if(graded){low=dryLeaves(low);high=dryLeaves(high);}
         Vec m=step(blend(a,b,.5f),diff(d0,d1),.125f*coarse);
         Vec dm=step(scale(diff(b,a),1.5f),add(d0,d1),-.25f);
@@ -3483,7 +3486,7 @@ struct Garden {
         // The desert map takes plants away by its dryness alone, four in five on a dry coast that the
         // plant map shows green. Kept turf takes grass back below, see community::standing().
         const uint32_t grain=uint32_t(int64_t(dir[0]*4.e9))*501125321u+uint32_t(int64_t(dir[1]*4.e9))*1136930381u+uint32_t(int64_t(dir[2]*4.e9));
-        const float barren=!drift&&site.desert.q?std::max(site.desert.over,float(dunes::barren(dir[0],dir[1],dir[2]))):0.f,lot=1.f-dunes::chance(grain);
+        const float barren=!drift&&site.desert.q?std::max(site.desert.over,float(dunes::barren(dir[0],dir[1],dir[2]))*(1.f-landplants::inside(dir))):0.f,lot=1.f-dunes::chance(grain);
         const bool withered=lot>community::standing(barren,0.f);
         if((withered&&layer<3)||landsheet::openSand(site.landSheet)>lot)return;
         const float marsh=site.riverCover*smooth1((4.8f-site.riverMargin)*.259f);
@@ -3534,15 +3537,16 @@ struct Garden {
         }
         ridge=step(ridge,site.up,-dot3(ridge,site.up));
         float cliff=smooth1((std::sqrt(dot3(ridge,ridge))-.38f)/.92f);
+        const float high=landplants::alpine(dir,float(elevation));
         float habitat=(1.f-.63f*cliff)*smooth1((float(elevation)-7790.16f)*.31f)*
-            smooth1((11110.f-float(elevation))/1310.f)*smooth1((.942f-std::abs(biosphere::latitude(site.up)))/.138f);
-        float drySeason=biosphere::seasonal()?float(ecology::drought(guilds)):climate::annual().drought(site.up);
+            high*smooth1((.942f-std::abs(biosphere::latitude(site.up)))/.138f);
+        const float drySeason=biosphere::seasonal()?float(ecology::drought(guilds)):climate::annual().drought(site.up);
         r.aridity=drySeason*waterStress(site,marsh);
         float dry=r.aridity;
         // Perennial stands hold dry culms after seed set. A proportion
         // survives the current dry spell but not a true desert. Succession
         // cannot create shoots outside the archived population.
-        const float place=(1.f-.63f*cliff)*smooth1((11110.f-float(elevation))/1310.f)*
+        const float place=(1.f-.63f*cliff)*high*
             smooth1((.942f-std::abs(biosphere::latitude(site.up)))/.138f);      // height above the sea: see salt below
         habitat=perennial(habitat,dry,layer);
         float woodland=0.f;
@@ -3715,7 +3719,7 @@ struct Garden {
             if(!cohort(r,layer,survival,population,zone,edge,reservoir,family))return;
             zone=std::max(zone,soiled*std::max(.34f*std::max({lush,lawn,under}),layer==5?.18f*fed:0.f));      // a root of the turf lives: without vigour it had neither body nor heads
         }else r.patchiness=site.layers[11].origin+.43f*site.layers[10].origin;
-        r.zone=zone;r.marsh=marsh;r.height=elevation;
+        r.zone=zone;r.marsh=marsh;r.height=elevation;r.aridity=landplants::asleep(site.up,r.aridity,drySeason);
         if(stoneOver(dir)){r.zone=-1.f;return;}
         r.up=site.up;
         if(settled>0.f)r.height+=civ::growth().lifted(dir,planets[0][0]*1.e6+elevation);      // on the level earth round a tree, not under it
@@ -5482,7 +5486,7 @@ struct Garden {
         stress=dormancy=body==0?climate::annual().drought(frame.up):0.f;
         if(body==0&&ecology::ready()){
             auto g=ecology::region(frame.up.x,frame.up.y,frame.up.z);
-            stress=dormancy=biosphere::seasonal()?float(ecology::drought(g)):.329f*dormancy+.671f*float(ecology::drought(g));
+            stress=dormancy=landplants::asleep(frame.up,biosphere::seasonal()?float(ecology::drought(g)):.329f*dormancy+.671f*float(ecology::drought(g)));
         }
         // Distant crowns need the same projection, meteorology and root
         // seed as a grove. They write disjoint storage. Give the worker
@@ -6266,7 +6270,7 @@ struct Garden {
             exposed=norm(exposed*hi(.36f,1.f-total)+adjacent);
             brook::Lamina layer;
             brook::Face bank;
-            F dry=F(b.drought)*(1.f-.62f*(float(b.rind&255u)*(1.f/255.f)));
+            F dry=F(std::clamp(b.drought,0.f,1.f))*(1.f-.62f*(float(b.rind&255u)*(1.f/255.f)));
             brook::schist(f,rock,d,exposed,rock.up,V(0),footprint,
                           F(0),F(0),F(0),dry,bank,nullptr,&layer);
             V stone=summit::facets(f,d,exposed,layer.normal,layer.color,range,

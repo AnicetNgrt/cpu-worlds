@@ -207,7 +207,11 @@ inline Vec tint(int form,float hue,uint8_t family=0){
     Vec a=base[form&3],b=adapt(pigment(form,hue),form,family);
     return {a.x*b.x,a.y*b.y,a.z*b.z};
 }
+// What a day makes of the colour of leaves. dry: 0 to 1 thirst, on to 2 leaves that have fallen and bare twigs, below 0 snow on the boughs.
+inline constexpr float TWIGS[3]={.330f,.300f,.265f},HELD[3]={.760f,.790f,.820f};
 inline Vec senesce(Vec p,float dry){
+    if(dry<0.f){const float a=-.62f*dry;return {p.x+a*(HELD[0]-p.x),p.y+a*(HELD[1]-p.y),p.z+a*(HELD[2]-p.z)};}
+    if(dry>1.f){const float a=std::min(1.f,dry-1.f);p=senesce(p,1.f);return {p.x+a*(TWIGS[0]-p.x),p.y+a*(TWIGS[1]-p.y),p.z+a*(TWIGS[2]-p.z)};}
     if(dry<.001f)return p;
     float a=dry*ease1(.17f+(p.y-.76f*p.x-.21f*p.z)*5.f);
     return {p.x+a*((p.x+.679f*p.y)-p.x),p.y+a*((.872f*p.y+.139f*p.x)-p.y),

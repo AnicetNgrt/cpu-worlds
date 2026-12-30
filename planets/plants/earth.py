@@ -21,7 +21,7 @@ biome = read('biome.tif').astype(int); land &= (biome > 0) & np.isfinite(sun) & 
 lat = np.radians(90 - (np.arange(rows) + 0.5) * 180 / rows)[:, None] * np.ones(cols)
 zero = np.zeros_like(warm)
 season = np.sign(bio(18) - bio(19)) * np.clip(bio(15) / 70.7, 0, 1)  # spread over the year, and whether the warm or the cold quarter is wetter
-place = np.stack([warm + 273.15, (bio(10) - bio(11)) * 0.52, rain, sun, lat, zero + 1, zero, zero, zero, season], -1)[land].astype('<f4')
+place = np.stack([warm + 273.15, (bio(10) - bio(11)) * 0.52, rain, sun, lat, zero + 1, zero, zero, zero, season, zero + 1e9], -1)[land].astype('<f4')
 place.tofile(build / 'earth.in'); subprocess.run([build / 'earth', build / 'earth.in', build / 'earth.out'], check=True)
 res = np.fromfile(build / 'earth.out', '<f4').reshape(len(place), -1); ours = res[:, 0].astype(int)
 

@@ -191,7 +191,7 @@ inline F read(I i,const uint32_t* field){
 inline F amount(const Frame& f,V dp,F opening){
     V n=V(f.up)+dp*(1.f/f.r);
     if(biosphere::ready()){
-        auto g=ecology::Stencil(n).fetch<false>();if(isles::on())isles::settle(n,g);
+        auto g=ecology::Stencil(n).fetch<false>();if(isles::on())isles::settle(n,g);ecology::settle(n,g);
         F cover=ecology::canopy(g,opening);
         F wild=1;
         for(const auto& site:brood){

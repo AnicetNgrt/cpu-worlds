@@ -9,6 +9,13 @@ template<class T> struct Pools {
     T shrubs()const{return grass+tundra+scrub+sedges;}
 };
 using Field=Pools<F>;
+// Inside the land sheet its own plants stand, and no other rule about plants holds.
+inline void settle(V n,Field& f,F footprint=0.f){
+    if(!landsheet::on())return;
+    const auto c=landplants::cover(n,footprint);if(!any(c.inside>0.f))return;
+    const F from[8]={c.conifer,c.deciduous,c.humid,c.savanna,c.grass,c.tundra,c.scrub,c.sedges};F* to[8]={&f.conifer,&f.deciduous,&f.humid,&f.savanna,&f.grass,&f.tundra,&f.scrub,&f.sedges};
+    for(int k=0;k<8;k++)*to[k]=mix(*to[k],from[k],c.inside);
+}
 inline double clamp(double a){return std::clamp(a,0.,1.);}
 inline F clamp(F a){return sat(a);}
 inline double ease1(double a){a=clamp(a);return a*a*(3.-2.*a);}
@@ -39,6 +46,11 @@ IN_FRAME Pools<double> region(double a,double b,double c)
     }
     if(live&&biosphere::islandCool){const double l=biosphere::latitude(a,b,c);isles::settleCool<double>(out,double(isle[0]/std::max(1.e-6f,isle[1])),double(isle[1]),l*l);}
     else if(live)isles::settle<double>(out,double(isle[0]/std::max(1.e-6f,isle[1])),double(isle[1]));
+    if(landsheet::on()){
+        const double l=1./std::sqrt(a*a+b*b+c*c);double* to[8]={&out.conifer,&out.deciduous,&out.humid,&out.savanna,&out.grass,&out.tundra,&out.scrub,&out.sedges};Field f{};F* q[8]={&f.conifer,&f.deciduous,&f.humid,&f.savanna,&f.grass,&f.tundra,&f.scrub,&f.sedges};
+        for(int k=0;k<8;k++)*q[k]=float(*to[k]);
+        settle(V(F(float(a*l)),F(float(b*l)),F(float(c*l))),f);for(int k=0;k<8;k++)*to[k]=q[k]->v[0];
+    }
     return out;
 }
 #else
@@ -89,7 +101,7 @@ struct Stencil {
         return f;
     }
 };
-IN_FRAME Field region(V n)
+IN_FRAME Field region(V n,F footprint=0.f)
 #ifdef PART_FRAME
 {
     Field f=ready()?Stencil(n).fetch<true>():Field{0,0,0,0,0,0,0,0};
@@ -98,6 +110,7 @@ IN_FRAME Field region(V n)
         for(F* v:{&f.conifer,&f.deciduous,&f.humid,&f.savanna,&f.grass,&f.tundra,&f.scrub,&f.sedges})*v=*v*w;
     }
     if(isles::on())isles::settle(n,f);
+    settle(n,f,footprint);
     return f;
 }
 #else

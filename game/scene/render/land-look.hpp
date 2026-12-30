@@ -8,14 +8,14 @@ using landsheet::Layer;
 // The rules give true colours, so they get the same correction here, once and for all of them. It goes when the camera has a white balance.
 const V WHITE(.83f,.985f,1.10f);
 struct Surface {F share=F(0.f),shape=F(0.f);madeof::Bare bare{V(0.f),V(0.f),F(1.f),F(1.f),F(0.f)};};      // share: how far the colour is that of such a land. shape: how far its small shapes are too
-// snowy: share of the pixel that meets snow (land-snow.hpp). high: metres over the sea. up: the local vertical. face: the ground with every shape that the relief draws. drawn: 0 to 1, share of the plants that stand here as shapes of their own.
-inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F snowy){
+// snowy: share of the pixel that meets snow (land-snow.hpp). high: metres over the sea. up: the local vertical. face: the ground with every shape that the relief draws. drawn, standing: 0 to 1, share of the low plants and of the trees that stand here as shapes of their own.
+inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F standing,F snowy){
     namespace rules=cw::material;
     Surface out;const auto here=f.landSheet.at(p,width);if(!any(here.inside>0.f))return out;
     out.share=here.inside;const F hand=smooth(.03f,.10f,width);auto& bare=out.bare;const float cell=float(landsheet::active.list[here.part[0].square].cell);
     const F near=here.has(Layer::red)?smooth(cell*1.5f,cell*.5f,width)*hand:F(0.f),swing=here(Layer::warmth_swing),warmth=here(Layer::warmth);
     // Crowns stand above the snow, and needles hide what lies under them.
-    const F white=snowy*(1.f-here(Layer::tree_cover)*mix(F(.3f),F(.8f),here(Layer::needle_share)));
+    const F woods=here(Layer::tree_cover)*(1.f-standing),white=snowy*(1.f-woods*mix(F(.3f),F(.8f),here(Layer::needle_share)));
     out.shape=here.inside*hi(smooth(.5f,2.f,width),hand*white);      // until the rules draw grass and stones as well as the game does, they stay the game's own up to a metre wide, but not on snow
     if(any(near<1.f)){
         const V far=here.colour();bare.colour=V(hi(far.x,0.f),hi(far.y,0.f),hi(far.z,0.f));
@@ -23,7 +23,7 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
     if(any(near>0.f)){
         rules::Spot s{};const auto put=[&](rules::F& to,Layer layer){to=here(layer).v;};
         put(s.loose,Layer::loose);put(s.grain,Layer::grain);put(s.sorting,Layer::sorting);put(s.roundness,Layer::roundness);put(s.soil,Layer::soil);put(s.dust,Layer::dust);put(s.wetness,Layer::wetness);put(s.ice,Layer::ice);put(s.rain,Layer::rain);
-        put(s.cover,Layer::cover);put(s.plant_health,Layer::plant_health);put(s.lichen,Layer::lichen);put(s.trees,Layer::tree_cover);put(s.needles,Layer::needle_share);put(s.wind_e,Layer::wind_e);put(s.wind_n,Layer::wind_n);
+        put(s.cover,Layer::cover);put(s.plant_health,Layer::plant_health);put(s.lichen,Layer::lichen);s.trees=woods.v;s.cover=s.cover-(here(Layer::tree_cover)-woods).v;put(s.needles,Layer::needle_share);put(s.wind_e,Layer::wind_e);put(s.wind_n,Layer::wind_n);
         put(s.bed_e,Layer::bed_e);put(s.bed_n,Layer::bed_n);put(s.bed_thickness,Layer::bed_thickness);put(s.bed_height,Layer::bed_height);put(s.crack_spacing,Layer::crack_spacing);
         V no;s.bed_height=s.bed_height+(high-float(f.landSheet.own)-here.height<false>(no)).v;      // the beds stay level where the relief inside a cell cuts through them
         s.warmth=warmth.v;s.rock=rules::I(here.id(Layer::rock).kind);s.plant=rules::I(here.id(Layer::plant).kind);s.plants_drawn=drawn.v;s.stones_drawn=madeof::lanes(.08f);

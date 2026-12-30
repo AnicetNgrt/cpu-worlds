@@ -31,7 +31,7 @@ struct TreeRange{
     // after publication. Every convex plot is contained in its group
     // sphere; reserve an extra metre for the bed surface and rounding.
     struct Inhabited {
-        float bottom=7790.f,top=10390.f;
+        float bottom=7790.f,top=landsheet::on()?13300.f:10390.f;      // trees of the land sheet climb as high as its summers allow
         bool planted=false;
     };
     static Inhabited inhabited(const Frame& frame,double reach){
@@ -50,7 +50,7 @@ struct TreeRange{
         return district;
     }
     static bool above(const Frame& frame,float reach){
-        return frame.altitude>10420.f+reach&&
+        return frame.altitude>Inhabited{}.top+30.f+reach&&
                frame.altitude>inhabited(frame,reach).top+30.f+reach;
     }
     // Ask a larger copy of the exact tile admission test on the equal-area
@@ -310,14 +310,15 @@ struct TreeRange{
                     uint32_t tree=root.key;
                     // This seed test uses only planet direction and tree
                     // identity. Preserve the nursery batches and lanes.
-                    if(dunes::enabled()&&dunes::barren(dir[0],dir[1],dir[2])*1.03>.03+.97*double(dunes::chance(tree)))continue;
+                    const float known=landplants::inside(dir);
+                    if(dunes::enabled()&&dunes::barren(dir[0],dir[1],dir[2])*(1.-known)*1.03>.03+.97*double(dunes::chance(tree)))continue;
                     Dice dice=root.dice;
                     Frame site;
                     site.init<true>(0,dir[0],dir[1],dir[2],bulk,n);
                     // The upper habitat factor is zero at 10390 m. Above
                     // 10220 m even saturated banks provide no recruitment.
                     const double soil=site.scalarHeight*1.e6;
-                    if(soil>=10390.||(soil>=10220.&&acceptance>occupancy*ceiling))continue;
+                    if(known<=0.f&&(soil>=10390.||(soil>=10220.&&acceptance>occupancy*ceiling)))continue;
                     float isle[3]{};const bool ocean=biosphere::islandLife&&biosphere::islandLife(dir[0],dir[1],dir[2],isle)&&isle[1]>.5f;
                     if(ocean?!(isle[0]>0.f):site.riverWet>.15f)continue;
                     if(site.desert.q&&site.desert.rise>.02f&&site.riverWet<.15f&&site.riverCover<.5f)continue;
@@ -341,7 +342,7 @@ struct TreeRange{
                     if(acceptance>occupancy*ceiling)continue;
                     double elevation=site.scalarHeight*1.e6;
                     const double lift=ocean?17.*isle[0]:0.;
-                    float habitat=smooth1(float((elevation-7791.+lift)/19.))*smooth1(float((10390.-elevation)/923.));
+                    float habitat=smooth1(float((elevation-7791.+lift)/19.))*(known+(1.f-known)*smooth1(float((10390.-elevation)/923.)));
                     const double probability=occupancy*habitat*rooted;
                     if(!(probability>0.)||acceptance>probability*ceiling)continue;
                     if(town&&metropolis::conurbation::reclaimed(*town,dir,elevation))continue;
@@ -440,6 +441,11 @@ struct TreeRange{
                     // one frame. Preserve its own drought on every path.
                     float drought=civDrought(site.up,state);
                     float aridity=drought*waterStress(site,site.riverCover*smooth1((14.f-site.riverMargin)*.0833f));
+                    if(known>0.f){      // broad leaves are off in the cold weeks, but for the evergreen ones; needles hold snow while it freezes
+                        const auto today=landplants::day(V(site.up));const float bare=known*(1.f-today.leaves.v[0]),held=known*today.held.v[0];
+                        const double broad=parent.deciduous+parent.savanna,green=parent.humid;
+                        if(!pine&&!palm&&bare>0.f&&draw(0x51c0de07u)*(broad+green)<broad)aridity=1.f+bare;else if(held>aridity)aridity=-held;
+                    }
                     int form=pale?birch::form():Arboretum::choose(state,type,age,elevation,tree,exposure);
                     if(palm)form=2;
                     if(canyonTree)form=canyonTree;

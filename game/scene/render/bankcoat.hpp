@@ -53,7 +53,7 @@ inline V roots(terrestrial::Column& c,V exposed,const Frame& f,const Surface& s,
     V bed=exposed*exposed+(terrestrial::floorPower(c)-old);
     bed=V(hi(0.f,bed.x),hi(0.f,bed.y),hi(0.f,bed.z));
     auto stand=terrestrial::stand(c,n,h);
-    F crowns=terrestrial::projected(c.guilds,c.trees,terrestrial::shelter(h,biosphere::latitude(n)),stand.section);
+    F crowns=terrestrial::projected(c.guilds,c.trees,terrestrial::shelter(n,h),stand.section);
     F transfer=smooth(0.f,.21f,sat(gain+r.loss));
     c.crowns=mix(c.crowns,crowns,transfer);
     c.foliage=mix(c.foliage,stand.pigment,transfer);

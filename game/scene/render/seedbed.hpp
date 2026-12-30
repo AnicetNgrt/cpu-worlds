@@ -1,6 +1,7 @@
 #pragma once
 #include "life-store.hpp"
 #include "smooth.hpp"
+#include "land-plants.hpp"
 namespace peri::cover {
 // Integrate at the physical support of the specimen. This is a fixed
 // world length, independent of observer, quality tier and receiver.
@@ -10,8 +11,11 @@ inline Block frontier(double x,double y,double z,int depth){
         if(biosphere::islandCool){const double l=biosphere::latitude(x,y,z),t=28.7-14.9*l*l-35.3*l*l*l*l-.0055*isle[2],w=std::clamp((t-9.)/6.,0.,1.);const float wood=float(w*w*(3.-2.*w));return Block{.30f-.12f*isle[0],(.72f-.30f*wood)*isle[0],.34f*wood*isle[0]*[](float x){x=std::clamp((.34f-x)*(1.f/.22f),0.f,1.f);return x*x*(3.f-2.f*x);}(biosphere::islandRib),0.f};}
         const float g=isle[0],up=std::clamp((isle[2]-3.f)*.12f,0.f,1.f);const auto grove=biosphere::islandGrove(x,y,z,isle[2]);const float near=float(grove.low-grove.share),in=isle[1]*float(grove.share);
         return Block{.02f+.03f*g,.20f*g,g*(.20f+.42f*up)*(1.f-.6f*near)+.5f*in,0.f};}
-    auto q=map({x,y,z});
-    return populations().filter(q,depth).area*(1.f/255.f);
+    const Block own=populations().filter(map({x,y,z}),depth).area*(1.f/255.f);
+    if(!landsheet::on())return own;
+    const double l=1./std::sqrt(x*x+y*y+z*z);const auto c=landplants::cover(V(F(float(x*l)),F(float(y*l)),F(float(z*l))));const float in=c.inside.v[0];if(!(in>0.f))return own;
+    const float wood=landplants::rooted(c.trees()).v[0],frost=c.frost.v[0],free=(1.f-wood)*(1.f-frost);
+    return own*(1.f-in)+Block{c.rock.v[0]*free,c.low().v[0]*free,wood,frost*(1.f-wood)}*in;      // trees stand in the snow
 }
 // The same root threshold enters the collision sampler, explicit trees
 // and the integral over the stand. Keep the double-precision threshold

@@ -58,7 +58,7 @@ inline Mask lay(terrestrial::Column& c,const Frame& f,const Surface& s,V n,F h,V
     const V bed=s.bedGradient-n*dot(n,s.bedGradient),all=s.normal-n*dot(n,s.normal);
     Ground q{n,(bed+all)*.5f,len(bed)};
     q.tilts=s.slopeVariance;q.heights=s.heightVariance;q.pixel=pixel;q.rise=s.foldRise+1.18f*s.standing;
-    const F old=c.frost,degrees=spare(q,old,c.temperature,h-7790.f-c.elevation);
+    F stay(0.f);const F old=c.frost,degrees=spare(q,old,c.temperature,h-7790.f-c.elevation);
     const F map=smooth(3000.f,12000.f,pixel);         // a pixel as wide as a cell of the map shows what the map says
     const Mask land=(h>7790.f)&(map<1.f);
     landsheet::Here here;if(landsheet::on())here=f.landSheet.at(p,pixel);
@@ -66,10 +66,10 @@ inline Mask lay(terrestrial::Column& c,const Frame& f,const Surface& s,V n,F h,V
     if(any(land&(degrees>-4.f)&(degrees<8.f)))q.bend=BEND*curve(f,p,pixel)+s.hollow;
     c.frost=sel(land,mix(cover(q,degrees),old,map),old);
     if(any(here.inside>0.f)){      // the sheet says how deep it lies in the cell: a thin fall leaves gaps, and it slides off steep ground
-        c.frost=mix(c.frost,mask(s.snow,h>7790.f),here.inside);
+        c.frost=mix(c.frost,mask(s.snow*(1.f-c.trees),h>7790.f),here.inside);c.white=mix(c.white,s.snow,here.inside);stay=here.inside;
     }
-    const F open=(1.f-c.frost)/hi(.04f,1.f-old),steep=smooth(.5f,1.f,len(q.slope));
-    c.trees=c.trees*open;c.grass=c.grass*open;c.sward=c.sward*open;c.crowns=lo(1.f,c.crowns*open);c.rock=c.rock*open;c.cover=c.trees+c.grass;
+    const F wood=stay*c.trees,open=hi(0.f,1.f-c.frost-wood)/hi(.04f,1.f-old-wood),stems=mix(open,F(1.f),stay),steep=smooth(.5f,1.f,len(q.slope));
+    c.trees=c.trees*stems;c.grass=c.grass*open;c.sward=c.sward*open;c.crowns=lo(1.f,c.crowns*stems);c.rock=c.rock*open;c.cover=c.trees+c.grass;
     const F bare=hi(0.f,1.f-c.frost-c.cover-c.rock);      // where the map knew only snow there is rock on steep ground and soil on level ground
     const F fresh=hi(0.f,bare-c.soilCover*open);c.rock=c.rock+fresh*steep;c.soilCover=bare-fresh*steep;
     return land&(absF(c.frost-old)>0.f);

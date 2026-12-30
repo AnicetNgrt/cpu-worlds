@@ -2,7 +2,7 @@
 // Included after terrestrial.hpp inside peri::geo. No view-specific
 // reassignment of soil, rock, grass, canopy or snow is permitted here.
 namespace terrestrial {
-inline V close(Column& column,const Frame& frame,V dp,F footprint,F ground){
+inline V archived(Column& column,const Frame& frame,V dp,F footprint,F ground){
     if(!cover::active.roots)return rootPower(floorPower(column));
     const auto* origin=frame.crust.xyz;
     auto& cache=cover::pages();
@@ -128,7 +128,7 @@ inline V close(Column& column,const Frame& frame,V dp,F footprint,F ground){
         V n=V(frame.up)+dp*(1.f/frame.r);
         F h=7790.f+column.elevation;
         auto forest=stand(column,n,h);
-        column.crowns=projected(column.guilds,column.trees,shelter(h,n.y),forest.section);
+        column.crowns=projected(column.guilds,column.trees,shelter(n,h),forest.section);
         column.foliage=forest.pigment;
         column.albedo=rootPower(mix(bed,column.foliage*column.foliage,column.crowns));
         return rootPower(bed);
@@ -142,5 +142,12 @@ inline V close(Column& column,const Frame& frame,V dp,F footprint,F ground){
     V floor=bed*(1.f/hi(.000001f,open));
     if(any(open<.000001f))floor=sel(open<.000001f,floorPower(column),floor);
     return rootPower(floor);
+}
+// The archive holds the planet's cover in cells of 8.7 km. Where the land sheet knows better, the column stays as it was sampled there.
+inline V close(Column& column,const Frame& frame,V dp,F footprint,F ground){
+    const V n=V(frame.up)+dp*(1.f/frame.r);const F known=landplants::inside(n);Column own=column;V floor=archived(column,frame,dp,footprint,ground);if(!any(known>0.f))return floor;
+    const F h=7790.f+own.elevation;const auto forest=stand(own,n,h);own.foliage=forest.pigment;own.crowns=projected(own.guilds,own.trees,shelter(n,h),forest.section);
+    F Column::* const shares[]={&Column::rock,&Column::grass,&Column::trees,&Column::frost,&Column::crowns,&Column::cover,&Column::soilCover};for(auto s:shares)column.*s=mix(column.*s,own.*s,known);
+    column.foliage=mix(column.foliage,own.foliage,known);floor=mix(floor,rootPower(floorPower(own)),known);column.albedo=rootPower(mix(floor*floor,column.foliage*column.foliage,column.crowns));return floor;
 }
 }

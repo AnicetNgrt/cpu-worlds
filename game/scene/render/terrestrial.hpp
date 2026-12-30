@@ -11,14 +11,15 @@ struct Column {
     ecology::Field guilds;
     F elevation,temperature,moisture,dry;
     F frost,trees,grass,rock,soilCover,cover,crowns,sward;
+    F bare,white,held;      // broad crowns without leaves this day, snow on the ground between trunks, snow that the crowns still hold
     V soil,bedrock,herb,foliage,snow,albedo;
 };
 inline V rootPower(V q){return V(sqrtF(q.x),sqrtF(q.y),sqrtF(q.z));}
 inline F climateDrought(const climate::Air& air){
     return smooth(.419f,.07f,air.rain)*smooth(.334f,.625f,air.temperature);
 }
-inline F shelter(F h,F latitude){
-    return smooth(7791.f,7810.f,h)*smooth(10390.f,9467.f,h)*smooth(biosphere::active.treeEnd,biosphere::active.treeBegin,absF(latitude));
+inline F shelter(V n,F h){
+    return smooth(7791.f,7810.f,h)*landplants::under(n,h)*smooth(biosphere::active.treeEnd,biosphere::active.treeBegin,absF(biosphere::latitude(n)));
 }
 inline F acceptedSection(const ecology::Field& g,F support,F opening){
     F amount=ecology::canopy(g,opening);
@@ -60,12 +61,15 @@ inline F conditioned(const ecology::Field& g,F area,F cover,F opening,F section,
 }
 inline crownPopulation::Stand stand(const Column& c,V n,F h,bool regional=cover::active.regional(),bool grouped=cover::active.grouped()){
     F drought=biosphere::seasonal()?ecology::drought(c.guilds):climateDrought(c.air);
-    return crownPopulation::estimate(c.guilds,biosphere::latitude(n),h,drought,regional,grouped);
+    auto o=crownPopulation::estimate(c.guilds,biosphere::latitude(n),h,drought,regional,grouped);
+    if(any(c.bare>0.f)){const F twigs=c.bare*(c.guilds.deciduous+c.guilds.savanna)/hi(.001f,c.guilds.tree());o.pigment=mix(o.pigment,V(.360f,.330f,.295f),twigs);o.section=o.section*(1.f-.45f*twigs);}
+    if(any(c.held>0.f))o.pigment=mix(o.pigment,c.snow,.62f*c.held);
+    return o;
 }
 inline V floorPower(const Column& c){
     V loam=c.soil*c.soil,herb=c.herb*c.herb;
     return loam*c.soilCover+c.bedrock*c.bedrock*c.rock+herb*c.grass+c.snow*c.snow*c.frost
-           +mix(loam,herb,cover::undergrowth)*c.trees;
+           +mix(mix(loam,herb,cover::undergrowth),c.snow*c.snow,c.white)*c.trees;
 }
 // Trodden or dug earth, as a root of reflectance like every colour here. The place's own soil sets the hue; its reflectance stays that
 // of real earth: 5 to 13 % when wet, up to 30 % when dry, and no more colourful than earth is, unless the wild land here is as red.
@@ -127,7 +131,10 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
         c.dry=bed->dry;
         c.frost=c.frost*sat(bed->rain);
     }
-    F open=1.f-c.frost;
+    const auto today=landplants::day(n);const F known=today.inside;      // here the pools are measured shares of ground
+    if(any(known>0.f)){c.dry=mix(c.dry,hi(ecology::drought(g),1.f-today.green),known);today.dress(c);c.moisture=mix(c.moisture,reserve,known);}
+    F open=1.f-c.frost;const F wood=landplants::rooted(timber);
+    c.frost=mix(c.frost,today.white*(1.f-wood),known);      // trees stand in the snow, grass lies under it
     // The land available to woody roots is independent of the projected
     // area. Overhanging branches can shade an adjacent meadow.
     F habitat=smooth(1.f,20.f,b.elevation)*smooth(2600.f,1677.f,b.elevation)
@@ -135,8 +142,8 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
     F seed=ecology::canopy(g,F(.437f));
     F occupied=habitat*(.013f+.845f*seed);
     F exposed=sat(.506f*young+.376f*smooth(1100.f,3040.f,b.elevation)-.283f*timber);
-    c.trees=open*sat(occupied*(1.f-.59f*exposed));
-    F floor=hi(0.f,open-c.trees);
+    c.trees=mix(open*sat(occupied*(1.f-.59f*exposed)),wood,known);
+    F floor=hi(0.f,1.f-c.frost-c.trees);
     // Structural rock is the inherited exposed core of a young
     // fold. Slope transport removes soil on the remaining ground.
     // Estimate that additional area from 8.654 km geodesic patches
@@ -150,8 +157,8 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
               +.0077f*young+.1367f*divide-.0114f*c.moisture+.0276f*b.rain;
     F stripped=exposed+(1.f-exposed)*sat(exposure);
     c.rock=floor*stripped;
-    F herb=sat(meadow+.34f*timber+.206f*reserve);
-    c.grass=(floor-c.rock)*herb;
+    F herb=mix(sat(meadow+.34f*timber+.206f*reserve),meadow,known);
+    c.rock=lo(c.rock,floor*(1.f-meadow*known));c.grass=(floor-c.rock)*mix(herb,meadow*floor/hi(.001f,floor-c.rock),known);
     c.soilCover=hi(0.f,floor-c.rock-c.grass);
     c.cover=c.grass+c.trees;
     // Soil by its water, warmth and age. Linear reflectance, from the greyer half of real soils: the step to the screen adds a third to
@@ -177,12 +184,13 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
     // Shaded woodland keeps its sheltered litter. Open living blades
     // and their projected material inherit one community response.
     if(rebuild||cover::active.heath())c.herb=heath::colony(g,latitude).apply(c.herb);
+    if(any(known>0.f))c.herb=mix(c.herb,V(.500f,.455f,.365f),known*(1.f-today.green)*(g.grass+g.sedges+.6f*g.tundra)/hi(.001f,meadow));      // straw stands where grass sleeps
     c.snow=mix(V(.682f,.773f,.839f),V(.938f,.962f,.996f),sat(.30f+.627f*deposit));
     if(!defer||!cover::active.roots){
         F h=7790.f+c.elevation;
         auto forest=stand(c,n,h,rebuild||cover::active.regional(),rebuild||cover::active.grouped());
         c.foliage=forest.pigment;
-        c.crowns=projected(g,c.trees,shelter(h,latitude),forest.section);
+        c.crowns=projected(g,c.trees,shelter(n,h),forest.section);
         c.albedo=reflectance(c);
     }
     return c;

@@ -344,7 +344,7 @@ inline void update(const Frame& f,const Intersection& hit,V view,V n,F h,F pitch
         F width=alluvial::occupiedWidth(form.width,recruit);
         F accepted=lo(.858f,cover::recruitment(area,opening));
         F amount=ecology::canopy(g,opening);
-        F probability=(accepted*standRatio)*terrestrial::shelter(h,latitude)*
+        F probability=(accepted*standRatio)*terrestrial::shelter(n,h)*
                       smooth(1.228f,.709f,len(slope))*smooth(.15f,.0f,hit.field.riverWet)/sq(width);
         constexpr float cell=6.125f;
         F radius2=trees.section*sq(.769f+.431f*amount)*sq(width)*profile.fill*

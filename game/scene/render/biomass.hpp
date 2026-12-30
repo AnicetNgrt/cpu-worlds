@@ -2,6 +2,7 @@
 #include "fields.hpp"
 #include "riparian.hpp"
 #include "life-store.hpp"
+#include "land-plants.hpp"
 #include "inventory.hpp"
 namespace peri::geo {
 #include "ecology.hpp"
@@ -171,7 +172,7 @@ inline V canopy(V ground,F density,F cosineUp,F sunExposure,F eyeDotSun,F metres
     if(!frame||all(metres<104.f))return meadow;
     F trees=woodland(*frame,dp,footprint);
     F collar=smooth(biosphere::active.treeEnd,biosphere::active.treeBegin,absF(biosphere::latitude(V(frame->up))+biosphere::latitude(dp)/frame->r));
-    F cover=(.013f+.845f*trees)*collar*smooth(7791.f,7810.f,h)*smooth(10390.f,9467.f,h);
+    F cover=(.013f+.845f*trees)*collar*smooth(7791.f,7810.f,h)*landplants::under(V(frame->up)+dp*(1.f/frame->r),h);
     F canopy=sat(cover*(.716f+.58f*sq(1-cosineUp)));
     F forestLight=(.31f+.77f*sunExposure+.14f*grain)*(.11f+.89f*terminator);
     V forest=V(.107f,.233f,.149f)*forestLight;

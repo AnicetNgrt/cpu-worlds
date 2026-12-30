@@ -246,7 +246,7 @@ inline F woodlandArea(F cover,const Intersection& hit,F h,F width=F(0.f)){
     // normals. Reduce cover on actual cliffs and across the wet channel.
     F rooted=smooth(1.228f,.709f,len(tangent));
     F wet=smooth(.15f,.0f,hit.field.riverWet);
-    const F local=occupiedCrown(cover,rooted*wet*smooth(7791.f,7810.f,h)*smooth(10390.f,9467.f,h));
+    const F local=occupiedCrown(cover,rooted*wet*smooth(7791.f,7810.f,h)*landplants::under(hit.up,h));
     if(!::peri::cover::active.projected())return local;
     // The first coarse mip already integrates the treeline, dry banks
     // and root acceptance. One height cannot veto an entire valley.
@@ -300,7 +300,7 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
         const F turf_=community::turfed(sandy,any(sandy>0.f)?community::lump(frame.crust.xyz,hit.dp,support):F(0.f))*community::unsalted(above,river);
         const F under=turf_*community::underwood(hi(c.trees,c.guilds.tree()),biosphere::seasonal()?ecology::drought(c.guilds):c.dry)*limit;
         const F kept=hi(hi(hi(coast,town),community::bank(hit.field.riverCover,hit.field.margin)),under);
-        if(dunes::enabled()&&frame.id==0)c.sward=c.sward*community::standing(dunes::barren(n),kept);
+        if(dunes::enabled()&&frame.id==0)c.sward=c.sward*community::standing(dunes::barren(n)*(1.f-landplants::inside(n)),kept);
         c.sward=hi(c.sward,lo(ground,.95f*kept)*smooth(1.34f,.384f,slope2)*smooth(.56f,.051f,hit.field.riverWet));
     }
     // The map stores cover and the botanical spectrum, independent of geometry.
@@ -323,7 +323,7 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     // Resolve the seasonal drought once. Mean storage is the root
     // survey at its neutral detail level, not the rainfall map again.
     const F season=planted?c.dry:drought*((1.f-.87f*community::ramp(.229f))*(1.f-.917f*water));
-    const F stress=mix(season,lo(season,.10f),verdant);
+    const F stress=landplants::asleep(n,mix(season,lo(season,.10f),verdant));
     const F patch=leaf.vigor()-.5f;
     const F moist=community::shootWater(stress,water,patch);
     const F richness=sat((g.grass+.60f*g.tundra+.37f*g.scrub+g.sedges)*(255.f/193.f));
@@ -893,7 +893,8 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     // Every field of the column has its value here, as after sample(). What the
                     // slot does not hold follows from the place alone. A new field belongs here too.
                     column.air=air;column.elevation=archive->elevation;
-                    column.guilds=ecology::region(n);
+                    column.guilds=ecology::region(n,footprint);
+                    landplants::day(n,footprint).dress(column);
                     recruitment=alluvial::restore(column.guilds,frame,s,n,h,hit.dp,hit.t*1.e6f);
                     seeded=recruitment;fromStore=true;
                     if(maySand)recruitment=recruitment*(1.f-bareSand);
@@ -912,7 +913,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     }
                 }else{
                     strataDetail();
-                    auto guilds=ecology::region(n);
+                    auto guilds=ecology::region(n,footprint);
                     const auto continent=[&](terrestrial::Column& column,V& exposed){
                         column=terrestrial::sample<true>(n,air,guilds);
                         exposed=terrestrial::close(column,frame,hit.dp,sqrtF(pixelMeters*footprint),shore);
@@ -1216,7 +1217,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             // Where the land is known step by step, its sheet says the colour, and from about a metre wide on all the rest: no old rule adds plants, snow or shapes there.
             landlook::Surface land;
             if(!waterOnly&&id==0&&landsheet::on()){
-                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),s.snow);
+                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),smooth(2140.f,1274.f,hit.t*1.e6f),s.snow);
                 if(any(land.share>0.f)){
                     const F old=1.f-land.shape,plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
                     bareSand=bareSand*old;dryLand=dryLand*old;
