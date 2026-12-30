@@ -194,12 +194,13 @@ def differ(ours, right, size):
 
 
 def compare(numbers, shown, job, run):
-    """Sets numbers['off'], see differ(). Without right pictures for this VM's processor model a run of C++ makes them: returns them, packed without loss."""
+    """Sets numbers['off'], see differ(). Without right pictures for this VM's processor model
+    a run of C++ makes them: returns them, packed without loss, unless they are the same as another model's."""
     raw, right, there = ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '{}x{}'.format(*numbers['size'])], job['right'], shown + '.right'
-    if not right and run['language'] == 'cpp':
+    if run['language'] == 'cpp' and (not right or right['other'] and numbers['marks'] != right['marks']):
         subprocess.run(['ffmpeg', '-v', 'error', '-y', *raw, '-i', shown, '-c:v', 'libx264rgb', '-qp', '0', '-preset', 'fast', shown + '.mkv'], check=True, stdin=subprocess.DEVNULL)
         os.rename(shown, there)  # for the other languages of this job
-        job['right'] = {'marks': numbers['marks'], 'kept': None}
+        job['right'] = {'marks': numbers['marks'], 'kept': None, 'other': False}
         with open(shown + '.mkv', 'rb') as f:
             return f.read()
     if right and numbers['marks'] == right['marks']:

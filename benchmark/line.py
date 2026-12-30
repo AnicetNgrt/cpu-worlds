@@ -470,7 +470,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         runs = [] if brake(db) else self.pick(db, say.get('players', {}), vm)
         if runs:
             job, right = f'{vm}-{now:.0f}', self.right(db, runs[0], say.get('cpu'))
-            if not right:
+            if not right or right['other']:
                 runs.sort(key=lambda r: r['language'] != 'cpp')  # C++ makes the right pictures for the others
             for r in runs:
                 db.execute('insert into handed values(?,?,?,?,?,?,null,null)', (job, now, r['flight'], r['language'], r['n'], vm))
@@ -507,18 +507,19 @@ class Queue(http.server.BaseHTTPRequestHandler):
                           (run['flight'], run['language'], run['n'], run['key'], vm)).fetchone()
 
     def right(self, db, run, cpu):
-        """The flight's right pictures: those of the first good run of C++ on the same model of processor. Two models round a few
-        colours differently. Their marks, and the name under which they are kept."""
-        model = re.search(r' family \d+ model \d+ ', cpu or '')
-        first = db.execute("select numbers from result where flight=? and language='cpp' and n >= 0 and substr(key, 4, 12)=? and json_extract(numbers, '$.kept') is not null and json_extract(numbers, '$.cpu') like ? order by at limit 1",
-                           (run['flight'], run['key'][3:15], f"%{model[0] if model else ''}%")).fetchone()
-        return first and {k: json.loads(first[0]).get(k) for k in ('marks', 'kept')}
+        """The flight's right pictures: those of the first good run of C++ on the same model of processor, or on another one while this model has
+        none (`other`: a run of C++ then shows whether this model draws the same). Their marks, and the name under which they are kept."""
+        mine = re.search(r' family \d+ model \d+ ', cpu or '')
+        have = [json.loads(n) for n, in db.execute("select numbers from result where flight=? and language='cpp' and n >= 0 and substr(key, 4, 12)=? and json_extract(numbers, '$.kept') is not null order by at", (run['flight'], run['key'][3:15]))]
+        own = [n for n in have if mine and mine[0] in n.get('cpu', '')]
+        return {**{k: (own or have)[0][k] for k in ('marks', 'kept')}, 'other': not own} if have else None
 
     def take(self, db, run, job, numbers, took, vm, video, size, now):
         who, how = (run['flight'], run['language'], run['n']), 'done'
         mine = run['n'] >= BESIDE or self.mine(db, run, vm)
         first = run['language'] == 'cpp' and run['n'] >= 0 and video  # it had nothing to compare with
         right = first and self.right(db, run, numbers.get('cpu'))
+        right = right and not right['other'] and right
         if not mine:
             how = 'late'
         elif 'error' in numbers:
