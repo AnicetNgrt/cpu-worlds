@@ -1,4 +1,5 @@
 #include "sand.hpp"
+#include "../state/sphere.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -9,6 +10,11 @@ double Sand::threshold() const { return 0.1 * 0.8 * std::sqrt((grain_density - a
 double Sand::lag() const { return 2.2 * grain_density / air * grain; }
 // Kawamura: cube of the wind speed above the threshold. 0.6 is the share of solid in settled sand.
 double Sand::flux(double u) const { double t = threshold(); return u <= t ? 0 : 2.6 * air / gravity / (0.6 * grain_density) * (u - t) * (u + t) * (u + t); }
+
+Sand planet_sand(int planet) {  // gravity, air, grain density, grain, height of the mixed layer, resting slope
+  if (planet == PELAGOS) return {11.7, 1.4, 2650, 0.00025, 1300, 0.65};
+  return {9.81, 1.2, 2650, 0.00025, 1500, 0.65};  // Earth, to compare with
+}
 
 namespace {
 constexpr float PUSH = 3.6f, LEAD = 1.8f;  // stress over a hump: in phase with it, and ahead of it (Hunt, Leibovich and Richards 1988; Andreotti and others 2010)
@@ -117,10 +123,14 @@ void SandPatch::move(int k, const Wind* wind) {
     alignas(64) static thread_local float h[W * W], c[W * W], p[W * W], r[W * W], s[W * W], q[W * W], to[W * W], tx[W * W], ty[W * W], fx[W * W], fy[W * W], wx[W * W], wy[W * W], rate[W * W], grow[W * W];
     auto get = [&](float* out, auto&& line) { for (int y = 0; y < W; y++) { const float* in = line((by + y - RIM) & mask); for (int x = 0; x < W;) { int from = (bx + x - RIM) & mask, some = std::min(W - x, n - from); std::memcpy(out + y * W + x, in + from, size_t(some) * 4); x += some; } } };
     get(r, [&](int y) { return &rock[size_t(y) * n]; }); get(s, [&](int y) { return &depth[size_t(y) * n]; }); 
+    if (wind) local(k, by - RIM, bx - RIM, W, float(tx0), float(ty0), wx, wy, rate, grow);
+    if (std::all_of(s, s + W * W, [](float d) { return d == 0; }) || (wind && std::all_of(grow, grow + W * W, [](float g) { return g == 0; }))) {  // nothing moves here
+      for (int y = 0; y < block; y++) { std::memcpy(&new_depth[size_t(by + y) * n + bx], s + (y + RIM) * W + RIM, size_t(block) * 4); if (wind) std::memcpy(&new_load[size_t(by + y) * n + bx], &load[k][size_t(by + y) * n + bx], size_t(block) * 4); }
+      continue;
+    }
     int m = 1;  // rows and columns at the rim that are out of date
     if (wind) {
       get(q, [&](int y) { return &load[k][size_t(y) * n]; }); get(c, [&](int y) { return cover.row(y); }); get(p, [&](int y) { return press.row(y); }); get(h, [&](int y) { return height.row(y); });
-      local(k, by - RIM, bx - RIM, W, float(tx0), float(ty0), wx, wy, rate, grow);
       for (int y = 1; y < W - 1; y++) for (int i = y * W + 1, end = i + W - 2; i < end; i++) {
         const float ux = wx[i], uy = wy[i];
         float xx = p[i + 1] - 2 * p[i] + p[i - 1], yy = p[i + W] - 2 * p[i] + p[i - W], xy = 0.25f * (p[i + W + 1] - p[i + W - 1] - p[i - W + 1] + p[i - W - 1]), k = per * per;

@@ -58,13 +58,13 @@ void wind(World& w, const WindRules& r) {
   // 2. The cells that matter: those with moving sand, and their neighbours, which may catch it.
   std::vector<int32_t> place(size_t(N), -1); std::vector<int64_t> cells;
   for (int64_t i = 0; i < N; i++) { bool near = drift[i] > 0; for (int k = 0; k < 8 && !near; k += 2) near = drift[g.neighbour(i, k)] > 0; if (near) place[size_t(i)] = int32_t(cells.size()), cells.push_back(i); }
-  const size_t size = cells.size(); const int64_t A = int64_t(size); std::vector<double> depth(size), stock(size), lifted(size), area(size); std::vector<float> speed(size * 4), wash(size), out(size * 4); std::vector<int32_t> from(size * 4, -1);  // from: which outflow comes in on this side
+  const size_t size = cells.size(); const int64_t A = int64_t(size); std::vector<double> depth(size), stock(size), lifted(size), area(size); std::vector<float> speed(size * 4), wash(size), out(size * 4); std::vector<float> wall(size * 4); std::vector<int32_t> beyond(size * 4), from(size * 4, -1);  // from: which outflow comes in on this side
 #pragma omp parallel for schedule(static)
   for (int64_t a = 0; a < A; a++) {
     int64_t i = cells[size_t(a)]; V3 d = g.middle(i), east = Grid::east(d), north = Grid::north(d); area[size_t(a)] = g.area(i);
     for (int k = 0; k < 4; k++) {
-      int64_t j = g.neighbour(i, 2 * k); V3 way = g.middle(j) - d; double run = length(way), x = dot(way, east) / run, y = dot(way, north) / run, up = std::max(0.f, ground[j] - ground[i]) / (run * g.radius) / WALL;
-      double v = std::max(0.0, de[i] * x + dn[i] * y) / (run * g.radius) / (1 + up * up); if (int32_t p = place[size_t(j)]; p >= 0) for (int q = 0; q < 4; q++) if (g.neighbour(j, 2 * q) == i) from[size_t(4 * a + k)] = 4 * p + q;
+      int64_t j = g.neighbour(i, 2 * k); V3 way = g.middle(j) - d; double run = length(way), x = dot(way, east) / run, y = dot(way, north) / run, v = std::max(0.0, de[i] * x + dn[i] * y) / (run * g.radius);
+      wall[size_t(4 * a + k)] = float(1 / (run * g.radius * WALL)); beyond[size_t(4 * a + k)] = place[size_t(j)]; if (int32_t p = place[size_t(j)]; p >= 0) for (int q = 0; q < 4; q++) if (g.neighbour(j, 2 * q) == i) from[size_t(4 * a + k)] = 4 * p + q;
       speed[size_t(4 * a + k)] = float(v);
     }
     bool wet = water[i] > 0.5;
@@ -73,12 +73,16 @@ void wind(World& w, const WindRules& r) {
 
   // 3. A long time of wind. What leaves one cell enters the next; seas, lakes and rivers keep what falls in.
   constexpr int STEPS = 1000; const double years = r.years / STEPS, opens = 1 - std::exp(-10.0 / STEPS); double in_water = 0, in_rivers = 0, given = 0;
+  std::vector<float> pile(size);  // height won or lost so far
   for (int s = 0; s < STEPS; s++) {
+#pragma omp parallel for schedule(static)
+    for (int64_t a = 0; a < A; a++) pile[size_t(a)] = float(depth[size_t(a)] - lifted[size_t(a)]);
 #pragma omp parallel for schedule(static) reduction(+ : in_rivers, given)
     for (int64_t a = 0; a < A; a++) {
       size_t c = size_t(a); double fresh = drift[cells[c]] > 0 ? stock[c] * opens : 0; stock[c] -= fresh; lifted[c] += fresh; given += fresh * area[c]; depth[c] += fresh;
       double lost = depth[c] * (1 - std::exp(-wash[c] * years / std::max(depth[c], FULL))); depth[c] -= lost; in_rivers += lost * area[c];
-      const float* v = &speed[4 * c]; double f = std::min(1.0, depth[c] / FULL), all = double(v[0]) + v[1] + v[2] + v[3], go = all * years * (1 + HARD * (1 - f)) / std::max(depth[c], FULL);  // share of the sand that wants to leave
+      double v[4]; for (size_t k = 0; k < 4; k++) { int32_t b = beyond[4 * c + k]; double up = b < 0 || speed[4 * c + k] == 0 ? 0 : std::max(0.f, ground[cells[size_t(b)]] + pile[size_t(b)] - ground[cells[c]] - pile[c]) * wall[4 * c + k]; v[k] = speed[4 * c + k] / (1 + up * up); }  // sand can bury a wall
+      double f = std::min(1.0, depth[c] / FULL), all = v[0] + v[1] + v[2] + v[3], go = all * years * (1 + HARD * (1 - f)) / std::max(depth[c], FULL);  // share of the sand that wants to leave
       double leaves = go > 0 ? depth[c] * (1 - std::exp(-go)) : 0; for (size_t k = 0; k < 4; k++) out[4 * c + k] = leaves > 0 ? float(leaves * v[k] / all * area[c]) : 0;  // it cannot leave faster than it is there
     }
 #pragma omp parallel for schedule(static) reduction(+ : in_water)
@@ -111,7 +115,7 @@ void wind(World& w, const WindRules& r) {
 int main(int argc, char** argv) {
   if (argc < 4) return fprintf(stderr, "usage: wind <data> pelagos|earth <level> [years]\n"), 2;
   const bool earth = argv[2] == std::string("earth"); cw::World world(argv[1], earth ? cw::EARTH : cw::PELAGOS, atoi(argv[3])); cw::WindRules rules;
-  if (earth) rules.sand.gravity = 9.81, rules.sand.air = 1.2, rules.sand.layer = 1500;
+  if (earth) rules.sand = cw::planet_sand(cw::EARTH);
   if (argc > 4) rules.years = atof(argv[4]);
   cw::wind(world, rules);
 }

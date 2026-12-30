@@ -5,7 +5,7 @@
 #include "../state/world.hpp"
 namespace cw {
 struct WindRules {
-  Sand sand{11.7, 1.4, 2650, 0.00025, 1300, 0.65};  // gravity m/s2, air kg/m3, grain kg/m3, grain m, height of the mixed layer m, resting slope
+  Sand sand = planet_sand(PELAGOS);
   double gas = 287;        // J/kg/K
   double gusts = 2.6;      // m/s, how much each part of the wind changes from day to day
   double rough = 0.002;    // m, roughness of dry open ground: sets how much of the wind reaches the sand

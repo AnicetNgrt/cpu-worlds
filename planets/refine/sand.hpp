@@ -14,6 +14,8 @@ struct Sand {  // what the planet gives
   double lag() const;        // distance the sand flux needs to follow the wind, m
   double flux(double friction_speed) const;  // sand moved by a steady wind over flat sand, m2/s of settled sand
 };
+// The sand of a planet.
+Sand planet_sand(int planet);
 struct Wind { double toward, moves, speed, swing = 25; };  // a season. Degrees from +x toward +y; sand it moves in a year, m2; friction speed over the threshold; spread of the direction from day to day, degrees
 
 // One thread for each patch: many patches at once are far faster than many threads on one.
