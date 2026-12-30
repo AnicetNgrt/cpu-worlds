@@ -171,6 +171,7 @@ Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of
 | Firm rock | hardness, or land that rises more than 3 to 20 m within 750 m of the water: soft ground would not stand | the idea of rock strength from slope: Selby 1980; the numbers are chosen |
 | Falling edges | ground slides only where waves made it steeper than its rock can stand and steeper than it was | |
 | River mouths | large rivers leave their sand at the mouth, the waves carry it on along the shore | |
+| Lagoons | mud under a coastal plain packs together by a tenth of its thickness, with firm land under it at 1 in 50. Waves keep the beach ridge up, rivers the ground beside them. What sinks below 0.3 m between them fills with water | that plains of young mud sink by packing: Törnqvist and others 2008; the numbers are chosen |
 | Rivers on new land | they reach the new shore in bends, course angle = sine along the river, and cut their bed | Langbein and Leopold 1966 |
 
 **The shore zone at every distance**, [`refine/shore.hpp`](../refine/shore.hpp). The simulation stores the distance to the water line, how high waves wash, the share of sand, and the height of the cliff. From these one profile runs from deep water to the soil. Every level draws it averaged over its own cells, so no edge appears or jumps while you come closer.

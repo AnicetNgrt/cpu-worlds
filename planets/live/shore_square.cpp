@@ -124,6 +124,17 @@ static int extend(Rivers& r, Floats& ground, const Floats& came, const Coast& d,
   }
   return count;
 }
+// Lagoons. The mud under a coastal plain packs together, here by a tenth of its thickness; firm land goes on under it with 1 in 50 (both chosen).
+// Waves keep the ridge of the beach up, and rivers the ground beside them with new mud. What sinks between the two fills with water, a little above the sea: rain and spray come in, and the sand of the ridge lets it out slowly.
+static void sink(Floats& ground, const Floats& came, const Floats& shore, const Floats& hard, const Floats& area, float cell) {
+  const bool rivers = !area.empty(); const auto from = [&](float least) { return distance(cell, [&](size_t i) { return rivers && ground[i] > 0 && area[i] > least; }); };
+  const Floats firm = distance(cell, [&](size_t i) { return came[i] > 9 || (came[i] > 0 && hard[i] > 0.4f); }), large = from(27), small = from(23);  // rivers of 134 and of 8 km2
+#pragma omp parallel for
+  for (size_t i = 0; i < ground.size(); i++) {
+    const float a = large[i] / 700, b = small[i] / 200, kept = std::max(std::exp(-a * a), std::exp(-b * b));
+    ground[i] -= 0.1f * std::min(30.f, firm[i] / 50) * (1 - kept) * shore::ramp(-shore[i], 250, 700) * (1 - shore::ramp(ground[i], 2.5f, 6));
+  }
+}
 int main(int argc, char** argv) try {
   if (argc < 9) return fprintf(stderr, "usage: shore_square <folder> <cells> <cell m> <years> <fetch km> <swell m> <s> <from> [most cells]\n"), 2;
   folder = argv[1], n = atoi(argv[2]); const double cell = atof(argv[3]), years = atof(argv[4]), fetch = atof(argv[5]) * 1000, swell = atof(argv[6]), long_ = atof(argv[7]), from = (90 - atof(argv[8])) * 0.017453292519943295; const int most = argc > 9 ? atoi(argv[9]) : 1024; const size_t all = size_t(n) * n;
@@ -195,6 +206,7 @@ int main(int argc, char** argv) try {
       }
     }
   }
+  if (n * cell > 100e3) sink(result, came, d.shore, hard, r.area, float(cell));  // a smaller square is cut from the larger one
   if (rivers) {
     printf("%d rivers cross new land\n", extend(r, result, came, d, ends, float(cell)));
     for (auto [l, v] : {std::pair{L::catchment, &r.area}, {L::drains_to, &r.to}, {L::river_x, &r.x}, {L::river_y, &r.y}, {L::river_height, &r.bed}, {L::flow_e, &r.east}, {L::flow_n, &r.north}}) save(std::string(info(l).name) + ".f32", v->data(), all * 4);
@@ -202,7 +214,9 @@ int main(int argc, char** argv) try {
   }
   if (FILE* old = fopen((folder + "/ground_before_coasts.f32").c_str(), "rb")) fclose(old); else save("ground_before_coasts.f32", came.data(), all * 4);
   if (!wet) water.assign(all, 0.f);
-  for (size_t i = 0; i < all; i++) if (came[i] < 0 || result[i] < 0) water[i] = std::max(0.f, -result[i]);
+  const float still = 0.3f, back = std::max(40.f, 1.5f * float(cell)); size_t lagoon = 0;
+  for (size_t i = 0; i < all; i++) if (d.shore[i] < -back && result[i] < still) water[i] = still - result[i], lagoon++; else if (came[i] < 0 || result[i] < 0) water[i] = std::max(0.f, -result[i]);
+  printf("lagoons and ponds behind the beach: %.0f km2\n", double(lagoon) * cell * cell * 1e-6);
   store(L::ground, result), store(L::loose, loose), store(L::water, water), store(L::wave_height, waves), store(L::wave_period, Floats(all, float(period))), store(L::tide, tides);
   store(L::shore, d.shore), store(L::shore_time, d.shore_time), store(L::wash, d.wash), store(L::beach, d.beach), store(L::cliff, d.cliff);
   double sandy = 0, line = 0; for (size_t i = 0; i < all; i++) if (std::fabs(d.shore[i]) < cell) line++, sandy += d.beach[i];

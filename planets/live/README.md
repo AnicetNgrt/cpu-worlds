@@ -17,7 +17,7 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 
 ## The shore of a square
 
-`make shore-square` builds `shore_square`: waves, cliffs, sand along the coast, deltas, then beach and bars in the cells. It takes a folder of layers and comes after the rivers. Rules: [`pelagos.md`](../rules/pelagos.md), "Coasts and water".
+`make shore-square` builds `shore_square`: waves, cliffs, sand along the coast, deltas, lagoons behind the beach, then beach and bars in the cells. It takes a folder of layers and comes after the rivers. Rules: [`pelagos.md`](../rules/pelagos.md), "Coasts and water".
 
     build/shore_square FOLDER CELLS CELL_M YEARS FETCH_KM SWELL_M SWELL_S SWELL_FROM_DEGREES
 
