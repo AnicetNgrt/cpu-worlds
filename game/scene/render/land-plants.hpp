@@ -26,7 +26,9 @@ inline float alpine(const double* d,float h){const float old=std::clamp((11110.f
 inline Cover cover(V n,F footprint=0.f){
     using namespace landsheet;Cover o{};if(!on())return o;
     const Here here=at(n,footprint);o.inside=here.inside;if(!any(o.inside>0.f)||!here.has(landsheet::cover))return o.inside=0.f,o;
-    const F all=here(landsheet::cover),crowns=lo(all,here(tree_cover)),needles=here(needle_share),shrubs=here(shrub_share),dry=1.f-here(plant_health),warm=here(warmth),winter=warm-here(warmth_swing);
+    // On blown sand only the plants stand that grew on it (planets/simulate/dunes.cpp).
+    const F kept=here.has(sand)?1.f-smooth(.1f,.5f,here(sand))*(1.f-here(sand_grass)):F(1.f);
+    const F all=kept*here(landsheet::cover),crowns=lo(all,kept*here(tree_cover)),needles=here(needle_share),shrubs=here(shrub_share),dry=1.f-here(plant_health),warm=here(warmth),winter=warm-here(warmth_swing);
     const F leaves=crowns*(1.f-needles),green=smooth(283.f,291.f,winter)*smooth(.6f,.3f,dry),thorn=(1.f-green)*smooth(288.f,295.f,warm)*smooth(.45f,.75f,dry);
     o.conifer=crowns*needles;o.humid=leaves*green;o.savanna=leaves*thorn;o.deciduous=leaves*(1.f-green-thorn);
     const F open=(all-crowns)/hi(.05f,1.f-crowns),blades=open*(1.f-shrubs),cold=smooth(276.f,271.f,warm),wet=smooth(.55f,.85f,here(wetness));
@@ -37,9 +39,11 @@ inline Cover cover(V n,F footprint=0.f){
 struct Yearly {float air,leaf;};
 inline std::atomic<double> date{0.};      // of the newest picture. Threads that grow trees ahead have no clock of their own
 inline Yearly yearly(double solar){
+    using namespace ephemeris;
+    static const double year=tau*std::sqrt(std::pow(sea.a*au,3.)/totalMu)/fast,weeks=year*(3./55.);      // seconds of the game's clock. A year is 55 weeks
     static thread_local struct {double at=-1.;Yearly value{};} last;
-    const auto side=[](double t){return float(ephemeris::sampleSolar(0,t).key.dot(ephemeris::polar)/.656);};
-    if(last.at!=solar)last={solar,{side(solar-1.95e6),side(solar-3.9e6)}};
+    const auto side=[](double t){return float(sampleSolar(0,t).key.dot(polar)/.656);};
+    if(last.at!=solar)last={solar,{side(solar-weeks),side(solar-2.*weeks)}};
     return last.value;
 }
 // Roots and buds wake with the warmth of these weeks, each at a share of what its own summer brings, and earlier over ground water. In the heat the water that falls is soon gone, and grass turns to straw.
