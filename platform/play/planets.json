@@ -1,0 +1,15 @@
+{
+ "star": {"mass_kg": 2.01e30, "radius_m": 7.0e8, "power_w": 4.0e26},
+ "planets": [
+  {"name": "Pelagos", "radius_m": 10000000, "top_m": 30000, "density": 4200, "day_hours": 28, "tilt_deg": 24, "lean_deg": 0,
+   "around": "star", "orbit_m": 1.541e11, "incline_deg": 0, "node_deg": 0, "phase_deg": 0},
+  {"name": "Aurelia", "radius_m": 16000000, "top_m": 100000, "density": 1300, "day_hours": 10.6, "tilt_deg": 17, "lean_deg": 40,
+   "around": "star", "orbit_m": 5.2e11, "incline_deg": 1.3, "node_deg": 100, "phase_deg": 35},
+  {"name": "Cinder", "radius_m": 1420000, "top_m": 15000, "density": 3300, "day_hours": "locked", "tilt_deg": 0, "lean_deg": 0,
+   "around": "Pelagos", "orbit_m": 1.2e8, "incline_deg": 5, "node_deg": 60, "phase_deg": 150},
+  {"name": "Vesper", "radius_m": 14000000, "top_m": 40000, "density": 3600, "day_hours": 61, "tilt_deg": 4, "lean_deg": 200,
+   "around": "star", "orbit_m": 9.2e10, "incline_deg": 2.1, "node_deg": 20, "phase_deg": 300},
+  {"name": "Glacia", "radius_m": 11000000, "top_m": 30000, "density": 1900, "day_hours": 19, "tilt_deg": 31, "lean_deg": 310,
+   "around": "star", "orbit_m": 2.9e11, "incline_deg": 0.8, "node_deg": 250, "phase_deg": 60}
+ ]
+}
