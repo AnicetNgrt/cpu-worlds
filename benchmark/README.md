@@ -48,7 +48,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 - A VM whose `worker.py` is older than the queue's gets the new one after its run and goes on with it.
 - When the queue does not answer, or something else answers in its place, a VM asks again for 10 minutes before it switches off. No run counts as lost while no VM at all can be heard.
 - When 20 runs in a row fail, the queue hands out nothing more until new runs are queued.
-- Among the flights of its towns a VM takes runs at random, first those that it has not flown. A VM that says nothing for 20 s loses its run to another.
+- Among the flights of its towns a VM takes runs at random, first those that it has not flown. A VM that says nothing for 60 s loses its run to another.
 - New results replace those of older code. Repeats are averaged. No run is dropped for its speed. One whose host took more than a quarter of the cores is taken again, but the third counts as it is. The page says how many were.
 - Pieces of 120 pictures, drawn by different VMs, make one video per flight and language. They are not timed.
 
@@ -75,7 +75,7 @@ The queue serves the files of `page/` at `/page/`, with `data.json` and `videos/
 | --- | --- |
 | `flights[]` | `id`, `fps` `{language: speed}`, `unsure` `{language: ± percent, from 2 runs on}`, `runs` `{language: [done, wanted]}`, `first` (speed of the first C++ on this flight), `video` `{language: file in videos/}` |
 | `totals` | `{language: [speed, ± percent]}` over the `shared` flights that all languages with a result have flown |
-| `done`, `runs`, `rate`, `running`, `vms` | Runs done, runs wanted, runs per minute over the last 10 minutes, runs being drawn, VMs heard in the last 20 s |
+| `done`, `runs`, `rate`, `running`, `vms` | Runs done, runs wanted, runs per minute over the last 10 minutes, runs being drawn, VMs heard in the last 60 s |
 | `flights[].why` | `{language: why it has no speed}` |
 | `repeated` | Runs done again because the host took too much, and C++ runs that only served a pair |
 | `left_s` | Seconds until all is done with the VMs that are there |

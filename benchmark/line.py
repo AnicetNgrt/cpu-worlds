@@ -42,7 +42,7 @@ ALONE = 0.5  # The same for those that find only one to three of ours: one VM on
 START = 240  # seconds that getting other towns ready takes. A VM does not change to towns for which others will be done sooner
 OTHERS = 2  # languages that a VM holds beside C++. More do not fit in its memory
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
-SILENT = 20  # seconds without a word until a run counts as lost
+SILENT = 60  # seconds without a word until a run counts as lost
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 CAMERA = 736  # bytes of one picture in a flight's file
 
@@ -214,7 +214,8 @@ def state(db):
     repeated = db.execute(f'''select (select count(*) from unused join run using(flight, language, n, key) where how='stolen')
         + (select count(*) from result where n >= {BESIDE} and key in (select key from run))''').fetchone()[0]
     about = tools().get('round', {})
-    hours = db.execute('select coalesce(sum(coalesce(left, heard) - coalesce(started, first)), 0) from vm where coalesce(started, first) > ?', (about.get('began', now),)).fetchone()[0] / 3600
+    began = about.get('began', now)
+    hours = db.execute('select coalesce(sum(coalesce(left, heard) - max(coalesce(started, first), ?)), 0) from vm where coalesce(left, heard) > ?', (began, began)).fetchone()[0] / 3600
     how = dict(db.execute('select how, count(*) from handed where ended is not null and at > ? group by how', (about.get('began', now),)).fetchall())
     needs = [tools()['data'], *sorted(p for p, in db.execute("select distinct program from run where state='waiting'"))]
     rate = db.execute('select count(*) from result where n >= 0 and at > ?', (now - 180,)).fetchone()[0] / 3
@@ -271,19 +272,22 @@ def unsteady(db):
 
 
 def speeds(db, flights):
-    """Of flights that C++ draws the same twice: {(flight, language): [pictures per second, its standard error as a share or None, key]} of the newest code.
+    """Of flights that C++ draws the same twice: {(flight, language): [pictures per second, its standard error as a share or None, key]} of the newest code that has them.
     C++: the mean of its runs. Another language: that, times how fast it was beside C++ on the same VM. Hosts differ and
     are shared with strangers, and this way they hit both alike. Only runs with right pictures are in the table."""
-    new, jobs = {}, {}
-    flights = set(flights) - unsteady(db)
+    all_, jobs, new = {}, {}, {}
     for f, l, key, fps, job in db.execute('''select flight, language, key, json_extract(numbers, '$.fps'), job from result as r where n >= 0
-            and exists (select 1 from result where n=0 and flight=r.flight and language='cpp' and substr(key, 4, 12)=substr(r.key, 4, 12)) order by at'''):
-        if f in flights:
-            if new.get((f, l), ('',))[0] != key:
-                new[f, l] = key, []
-            new[f, l][1].append((fps, job))
-            if l == 'cpp' and job:
-                jobs[job] = key, fps
+            and exists (select 1 from result where n=0 and flight=r.flight and language='cpp' and substr(key, 4, 12)=substr(r.key, 4, 12)) order by at desc'''):
+        all_.setdefault((f, l), {}).setdefault(key, []).append((fps, job))
+        if l == 'cpp' and job:
+            jobs[job] = key, fps
+    wrong = {tuple(r) for r in db.execute("select distinct flight, key from unused where how='wrong' and language='cpp'")}
+    for f in flights:  # until new code has two runs of a flight, the older one counts
+        key = next((k for k, runs in all_.get((f, 'cpp'), {}).items() if len(runs) > 1 or (f, k) in wrong), None)
+        if key and (f, key) not in wrong:
+            for l in LANGUAGES:
+                if mine := next((k for k in all_.get((f, l), ()) if k[3:15] == key[3:15]), None):
+                    new[f, l] = mine, all_[f, l][mine]
     out, logs = {}, {}
     for (f, l), (key, runs) in new.items():
         if l == 'cpp':
@@ -428,7 +432,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
 
     def hear(self, db, say, video, size, now):
         vm = say['vm']
-        if now - Queue.last > SILENT / 2:
+        if now - Queue.last > 10:
             Queue.since = now
         Queue.last = now
         if 'host' in say:
@@ -455,6 +459,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             if db.execute("select 1 from run where flight=? and language=? and n=? and vm=? and state='running'", tuple(r)[1:]).fetchone():
                 again(db, tuple(r)[1:4], 'its VM went silent')
             alone(db, r['job'])
+        if Queue.since < now - 180:  # who says nothing for so long while others do is switched off or broken: `run` deletes it
+            db.execute('update vm set left=? where left is null and heard < ?', (now, now - 180))
         if say.get('code') != (code := tools()['worker']):  # it fetches the worker.py of now and starts again with it
             return {'renew': code}
         if new and self.poor(db, say, now):

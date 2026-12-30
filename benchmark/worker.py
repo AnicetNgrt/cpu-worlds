@@ -4,7 +4,7 @@
 worker.py fetch LIST PROGRAM...   only brings this VM's files up to date and starts each program once, for the VM image.
 CPUW_QUEUE is the queue's link, CPUW_COOKIE what opens it, CPUW_STARTED the time its VM was asked for.
 """
-import concurrent.futures, hashlib, http.client, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse
+import concurrent.futures, hashlib, http.client, json, os, socket, ssl, subprocess, sys, threading, time, traceback, urllib.parse
 
 LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
 COOKIE = os.environ['CPUW_COOKIE']
@@ -46,11 +46,16 @@ def say(path, video=b'', **what):
     return ask(path, json.dumps({'vm': VM, **what}).encode() + b'\n' + video, sense) or {'go': False}
 
 
+def whole(sha):
+    """Takes only the file of this name. A link that breaks can end a file early without an error."""
+    return lambda data: data if hashlib.sha256(data).hexdigest() == sha else None
+
+
 def keep(kind, sha, unpack=False):
     """A file or folder of the queue, fetched once."""
     path = f'{KEEP}/{kind}-{sha}'
     if not os.path.exists(path):
-        data = ask(f'/{kind}/{sha}')
+        data = ask(f'/{kind}/{sha}', sense=whole(sha))
         if data is None:
             return None
         open(path + '.new', 'wb').write(data)
@@ -87,8 +92,8 @@ def maps(list):
         if os.path.exists(path) and same(path, sha):
             return False
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        data = ask(f'/data/{sha}')
-        if data is None or hashlib.sha256(data).hexdigest() != sha:
+        data = ask(f'/data/{sha}', sense=whole(sha))
+        if data is None:
             raise RuntimeError(f'{path} is not the map that the game uses')
         with open(path, 'wb') as f:
             f.write(data)
@@ -255,9 +260,10 @@ def do(job):
                 sent = compare(numbers, shown, job, run) if timed else open(film, 'rb').read()
             say('/result', sent, job=job['job'], run=run, numbers=numbers, took=time.time() - start)
             left.remove(run)
-    except RuntimeError as why:
-        for run in left:
-            say('/result', job=job['job'], run=run, numbers={'error': str(why)}, took=0)
+    except Exception:  # whatever it is, the queue hears it and the VM goes on
+        why = traceback.format_exc()[-1500:]
+        for run in list(left):
+            say('/result', job=job['job'], run=run, numbers={'error': why}, took=0)
     finally:
         over.set()
     return not gone
@@ -309,7 +315,7 @@ while True:
             check(job['data'])
         time.sleep(job['wait'])
     elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
-        code = ask('/worker', sense=lambda data: data if hashlib.sha256(data).hexdigest() == job['renew'] else None)
+        code = ask('/worker', sense=whole(job['renew']))
         if code is None:
             break
         for player in list(Player.all.values()):
