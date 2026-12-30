@@ -15,7 +15,8 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 **Direction:** all work goes into the live game's own renderer in [`game/scene`](../game/README.md). The simulations in `planets/` now fill its data files and replace its noise, one part at a time.
 **Live for players:** nothing yet.
-**Works since 18:45 CET:** 13 specialists each build and draw the real game with its live data, without towns: compile 4.6 min, link 6 s, start 20 to 28 s, then about 1 s per picture on 16 cores.
+**Works since 18:55 CET:** 13 specialists each build and draw the real game with its live data, without towns: compile 3 minutes with clang, link 6 s, start 20 to 28 s, then about 1 s per picture on 16 cores. Clang and g++ pictures differ in up to 5% of the pixels, in near grass, not visible by eye.
+**Tried and kept out:** a first square of new land (too flat), dunes that form a net seen from 6 km, a Vesper with volcanoes like beads on strings.
 **Worst in the live game,** seen by eye: rivers and lakes ignore the rain, so deserts are full of lakes of one size; sand shows as yellow squares from space; dunes have no wind direction; cliffs look like wax; Aurelia looks like woven cloth from far; Cinder's ground has a fish-scale pattern.
 **Found:** the live game's rain belts turn around an axis 37 degrees away from the one its seasons use.
 **First in line:** Aurelia from space, Cinder's ground, Vesper's map, then rain, lakes and sand on Pelagos.
