@@ -152,8 +152,10 @@ async function data(...only) {
   }));
   const list = to => lacks.get(to).map(f => f[0] + '\n').join('');
   await relay([...lacks.keys()], DATA_THERE, async to => {
-    writeFileSync('/tmp/cpuw-data-list', list(to));
-    await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + NETWORK, '--files-from=/tmp/cpuw-data-list', '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${to}:${DATA_THERE}/`);
+    const names = `/tmp/cpuw-data-list-${process.pid}`; // two copies may run at once
+    writeFileSync(names, list(to));
+    await run(7200, 'rsync', '-aL', '--partial', '--bwlimit=' + NETWORK, '--files-from=' + names, '-e', 'ssh ' + SSH.join(' '), DATA + '/', `user@${to}:${DATA_THERE}/`);
+    rmSync(names);
   }, (from, to) => tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -P 4 -I {} curl -sf --create-dirs -o {} ${from}/{}`, list(to), 1800), async (to, waiting) => {
     await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, lacks.get(to).map(f => `${f[2]}  ${f[0]}\n`).join(''));
     return waiting.every(a => lacks.get(a).every(f => lacks.get(to).includes(f)));
@@ -246,7 +248,7 @@ const stop = (slot, at = alive()) => Promise.all(at.map(a => on(a, `sudo systemc
 
 async function start(slot, ...banks) {
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
-  await Promise.all([build(), data()]);
+  await Promise.all([build(), data(...[front, book.spare].filter(Boolean), ...banks)]);
   await stop(slot);
   await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks)]);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks}));
