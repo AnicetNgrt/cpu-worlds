@@ -1123,10 +1123,16 @@ struct Iris {
         }
         // Foot, middle and shoulder. By night the middle lifts what lamps light, while land without lamps stays
         // dark on the foot, and the shoulder is long: a lit square, the lamp above it and its wall all keep their shape.
+        // By day the foot is long and deep, so haze, far hills and deep water keep their contrast, and only deep shade is lifted.
         auto between=[&](float night,float day){return night+(day-night)*daylight;};
-        const float lift=between(3.f,1.f),foot=between(.010f,.02f),start=between(.36f,.6f)*foot,shoulder=between(2.76f,1.f);
-        const F exposure=gain*gain*compensation*between(1.f,1.28f)*lift,seen=y*exposure;
-        const F bend=(seen+start*lift)/(seen+foot*lift),light=seen*bend;
+        const float lift=between(3.f,1.f),foot=between(.010f,2.28f),start=between(.36f,.135f)*foot,shoulder=between(2.4f,1.85f);
+        const F exposure=gain*gain*compensation*between(1.f,3.14f)*lift,seen=y*exposure;
+        F bend=(seen+start*lift)/(seen+foot*lift),light=seen*bend;
+        if(dark>0.f){
+            // Where it is bright at night the eye there closes: lava fields and lit halls keep their colour.
+            const F v=1.f+light*(dark*(1.f/.15f)),root=sqrtF(v),held=1.f/(root*sqrtF(sqrtF(root)));      // v to the power -5/8
+            bend=bend*held;light=light*held;
+        }
         const Mask bright=light>1.f;
         if(__builtin_expect(any(bright),0))
             peri_glow::collect(power,exposure*bend,light,bright,x,py,count,area);

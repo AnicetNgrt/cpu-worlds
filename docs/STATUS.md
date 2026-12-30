@@ -4,13 +4,12 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Engine
 
-- The separate test world is stopped. All work is in the live game's renderer, in its real places.
-- The real renderer draws all 101 views (51 places, day and night) on our VMs, without a gateway.
-- **Cost of one 1920 x 1080 picture, first drawing after the start, one VM with 16 cores, 30 December evening** (CPU-seconds, and billions of instructions, which neighbours on the same machine do not change): Gorge city at night 51 (231) and by day 47 (224), Ocean capital 28 (174), Garden town at night 26 (159), Birch wood 18 (87), Hanging city at night 17 (121), a coast at night 10 (54), fjord 9 (44), dunes 8 (33), volcano 8 (38), canyon rim 7 (38), waterfall 6 (29), pack ice 3.5 (23). The goal is 6 CPU-seconds everywhere, about 30 billion instructions, then 4, then 2. The numbers here before were too high: the measuring tool itself slowed the program.
-- **On main:** haze keeps its memory from tile to tile. Same pictures to the byte, 22 to 38% fewer CPU-seconds in ten nature views.
-- **Where it goes:** in nature 45 to 60% is haze and clouds, 13 to 24% ground. In cities it is spread evenly over finding walls, thin layers, light from the sky, suns and lamps, wall materials and plants: no function takes more than 7%, so parts must be replaced, not tuned.
-- **Being replaced now, side by side:** haze and clouds; one shared core that finds every town's walls (today 34 versions); light and materials kept on the walls; plants; ground and water; splitting over VMs; a scene that compiles in under a minute (today 8).
-- **Next:** first gains on the live link.
+**One topic since 20:00 CET on 30 December:** pictures per second, as the player on the link sees them. Only changes count that give at least 1.5 times as many for the whole picture, over all places of a kind, looking as good in motion.
+**Live for players:** nothing of ours yet. They see the old renderer 0.76.112. First job: bring them to our own version, a few first, with their saved place, and with a way back. It runs beside the live one on 13 quiet drawing VMs, test players only.
+**Cost of one 1920 x 1080 picture,** one VM with 16 cores, all 101 views (51 places, day and night), main at `11314d9`, the cheaper of two drawings, CPU-seconds: worst 64 (Gorge city by day), then Moon capital 60, Ark 57, Rock island 52, Wheel city 52, Cave foundry 50; middle 15; cheapest 2. The goal is 6 everywhere, then 4, then 2.
+**Bets, all unproven unless a number stands here:** drawing VMs that never wait for each other (0.33 and 0.50 before, 0.83 pictures per second after, Garden town, two VMs, short flights; not in the game). A quarter of the points drawn, the full picture rebuilt from the last ones. Haze and clouds once per picture (45 to 60% of nature views today). Light kept on the walls of towns.
+**Repaired:** the new eye laid a veil over views from the air by day and washed out lava places at night.
+**Stopped, with nothing on main:** ground kept in patches fixed to the planet (branch `t3/engine-ground-shores-and-water-surface`, for Planets, final state never drawn), smaller tile shapes and huge memory pages (1 to 5%).
 
 ## Planets
 
