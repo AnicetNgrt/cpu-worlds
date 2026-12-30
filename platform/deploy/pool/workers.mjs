@@ -8,7 +8,7 @@ export const workers = () => { try { return JSON.parse(readFileSync(HOME + '/wor
 export async function equip({address}, release, port, keep = '') {
   if (![release, keep].every(r => /^([0-9a-f]{10})?$/.test(r))) throw Error('Not a release');
   await copy(`${HOME}/out/${release}/engine`, address, `releases/${release}/`);
-  await copy(import.meta.dirname + '/../front/cpuw-work@.service', address, 'cpuw-work@.service');
+  await copy(import.meta.dirname + '/cpuw-work@.service', address, 'cpuw-work@.service');
   await on(address, `set -e; cd cpuw
     printf 'CPUW_PORT=%s\\nCPUW_LISTEN=%s\\n' ${port} ${address} > releases/${release}/env
     cmp -s cpuw-work@.service /etc/systemd/system/cpuw-work@.service || { sudo cp cpuw-work@.service /etc/systemd/system/; sudo systemctl daemon-reload; }

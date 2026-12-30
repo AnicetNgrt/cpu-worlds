@@ -34,19 +34,8 @@ async function start(what, commit = '') {
     '-E', 'HOME=/home/user', 'bash', '-c', program);
 }
 
-// A release that crashes again and again, long after its deployment, goes back too
-let looked = 0;
-async function crashing() {
-  if (doing || Date.now() - looked < 15000) return false;
-  looked = Date.now();
-  const front = read('fronts').split('\n')[0];
-  const state = await run(10, 'ssh', '-i', '/home/user/.ssh/cpuw', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', 'user@' + front, 'node', 'cpuw/front/front.mjs', 'state');
-  return JSON.parse(state ?? '{}').restarts > 2;
-}
-
 for (;; await sleep(3000)) try {
   await finished();
-  if (await crashing()) { await start('back'); continue; }
   if (read('ask')) {
     renameSync(HOME + '/ask', HOME + '/asked');
     const [what, commit] = read('asked').split(' ');

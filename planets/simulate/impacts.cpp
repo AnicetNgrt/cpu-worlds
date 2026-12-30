@@ -6,16 +6,13 @@
 namespace cw {
 namespace {
 constexpr double PI = 3.14159265358979323846;
-constexpr double SHRINK = 0.045;  // lava loses this share of its depth as it cools and its gas holes close, so buried rims show through
 constexpr int BLOCK = 64, TURN = 720;  // cells along a block, steps around a rim
 
 // One large crater ready to be drawn: height / radius from the middle out, changed around the rim.
 struct Shape {
   ImpactLaws::Profile profile; double r, flat, terrace; bool complex; int steps;
-  std::array<float, TURN + 1> wide, slide, spray, ray;   // rim position, terrace shift, blanket thickness and bright rays by direction
-  struct Block { double x, y, high, base; }; std::vector<Block> blocks;  // the peak, the ring and the broken rim, in radii
-  static constexpr int BINS = 40; std::vector<std::vector<Block>> bin{BINS * BINS};  // the blocks that reach each part of a square 1.4 radii to each side
-  static int part(double x) { return std::clamp(int((x + 1.4) / 2.8 * BINS), 0, BINS - 1); }
+  std::array<float, TURN + 1> wide, slide, spray;        // rim position, terrace shift, blanket thickness by direction
+  struct Block { double x, y, high, base; }; std::vector<Block> blocks;  // the peak or the ring, in radii
   explicit Shape(const Impact& i) : profile(ImpactLaws::fresh(i.d)), r(i.d / 2) {
     uint64_t h = i.id; auto chance = [&] { h += 0x9e3779b97f4a7c15ull; return double(mix(h) >> 11) * 0x1p-53; };
     const double de = ImpactLaws::lunar_size(i.d); complex = de > 14; flat = de < 10.9 ? 0.05 : std::min(0.75, 0.187 * std::pow(de, 0.249));
@@ -24,7 +21,7 @@ struct Shape {
       t.fill(0); double sum = 0; for (int m = from; m <= to; m++) sum += std::pow(double(from) / m, 2 * fall) / 2;
       for (int m = from; m <= to; m++) { double a = size / std::sqrt(sum) * std::pow(double(from) / m, fall), p = 2 * PI * chance(); for (int k = 0; k <= TURN; k++) t[k] += float(a * std::cos(m * 2 * PI * k / TURN + p)); }
     };
-    waves(wide, 2, complex ? 30 : 9, de > 200 ? 0.045 : complex ? 0.03 : 0.012, de > 200 ? 1.3 : 0.8); waves(slide, 1, 14, 1.3, 0.5); waves(spray, 5, 90, 0.35, 0.35); waves(ray, 3, 60, 1, 0.3);
+    waves(wide, 2, complex ? 30 : 9, de > 200 ? 0.045 : complex ? 0.03 : 0.012, de > 200 ? 1.3 : 0.8); waves(slide, 1, 14, 1.3, 0.5); waves(spray, 5, 90, 0.35, 0.35);
     auto block = [&](double at, double angle, double high, double slope) { blocks.push_back({at * std::cos(angle), at * std::sin(angle), high, high / slope}); };
     const double ring = 0.14 * std::pow(de, 1.21) / de, km = 1000 / r;
     if (de > 200) {  // a ring of mountains, and broken blocks of crust along the rim
@@ -32,15 +29,8 @@ struct Shape {
       int n = 26; for (int k = 0; k < n; k++) block(ring * (0.93 + 0.14 * chance()), 2 * PI * (k + 0.9 * chance()) / n, km * std::min(2.2, 0.7 + de / 400) * (0.5 + 0.7 * chance()), 0.22);
     }
     else if (de > 20) { int n = 4 + int(5 * chance()); double high = 0.032 * std::pow(de, 0.9) * km; for (int k = 0; k < n; k++) block(0.13 * std::sqrt(chance()), 2 * PI * chance(), high * (k ? 0.35 + 0.6 * chance() : 1), 0.38); }
-    for (auto& b : blocks) for (int v = part(b.y - b.base); v <= part(b.y + b.base); v++) for (int u = part(b.x - b.base); u <= part(b.x + b.base); u++) bin[v * BINS + u].push_back(b);
   }
   static float turn(const std::array<float, TURN + 1>& t, double k) { int i = int(k); return t[i] + (t[i + 1] - t[i]) * float(k - i); }
-  // Fresh dust: whole blanket to 2 radii, then rays, thinner and more broken with distance (Oberbeck 1975). 0-1.
-  double fresh(double x, double y, double s) const {
-    if (s < 2) return 1;
-    double k = std::clamp((std::atan2(y, x) / (2 * PI) + 0.5) * TURN, 0.0, TURN - 1e-6), far = std::log2(s / 2), t = turn(ray, k), clumps = 0.65 + 0.35 * std::sin(9 * far + 5 * turn(slide, k));
-    return std::clamp(1 - far / 2.6, 0.0, 1.0) * std::clamp(1 - far * 2 + 2 * std::max(0.0, t - 0.25 * far) * clumps, 0.0, 1.0);
-  }
   // x, y in radii. Gives height / radius.
   double height(double x, double y, double s) const {
     double k = (std::atan2(y, x) / (2 * PI) + 0.5) * TURN; k = std::clamp(k, 0.0, TURN - 1e-6);
@@ -50,7 +40,7 @@ struct Shape {
     }
     double j = std::min(q * ImpactLaws::STEPS, ImpactLaws::WIDTH - 1.001); int i = int(j); double z = profile[i] + (profile[i + 1] - profile[i]) * (j - i);
     if (q > 1) z *= 1 + std::clamp(q - 1, 0.0, 1.0) * std::max(-0.9f, turn(spray, k));
-    if (s < 1.4) { double m = 0; for (auto& b : bin[part(y) * BINS + part(x)]) { double u = std::hypot(x - b.x, y - b.y) / b.base; if (u < 1) m = std::max(m, b.high * (1 - u) * (1 + 0.5 * u)); } z += m; }
+    if (s < 0.4 || blocks.size() > 30) { double m = 0; for (auto& b : blocks) { double u = std::hypot(x - b.x, y - b.y) / b.base; if (u < 1) m = std::max(m, b.high * (1 - u) * (1 + 0.5 * u)); } z += m; }
     return z;
   }
 };
@@ -80,9 +70,9 @@ double total(const Grid& g, std::span<const float> h) {
 
 void impacts(World& world, const ImpactRules& rules) {
   const Grid& g = world.grid; const ImpactLaws& laws = ImpactLaws::get(); const Planet3 planet(g); const double cell = g.radius * PI / 2 / double(g.n);
-  auto ground = world.field("ground"), since = world.field("impacts"), rock = world.field("rock"), surface = world.field("surface_age"), dust = world.field("dust_age"), loose = world.field("loose"), grain = world.field("grain"), sorting = world.field("sorting"), roundness = world.field("roundness"); std::vector<float> other(size_t(g.cells));
+  auto ground = world.field("ground"), since = world.field("impacts"), rock = world.field("rock"), surface = world.field("surface_age"); std::vector<float> other(size_t(g.cells));
 #pragma omp parallel for
-  for (int64_t i = 0; i < g.cells; i++) ground[i] = 0, since[i] = float(std::log2(ImpactLaws::CRUST)), rock[i] = 16, dust[i] = years_of(since[i]), sorting[i] = 0.1f, roundness[i] = 0.1f;
+  for (int64_t i = 0; i < g.cells; i++) ground[i] = 0, since[i] = float(std::log2(ImpactLaws::CRUST)), rock[i] = 16;
 
   std::vector<uint8_t> thin(size_t(g.cells));  // crust broken by a basin: lava finds its way up here
 
@@ -96,13 +86,12 @@ void impacts(World& world, const ImpactRules& rules) {
   std::sort(list.begin(), list.end(), [](const Impact& a, const Impact& b) { return a.u != b.u ? a.u > b.u : a.id < b.id; });
   float widest = 0; for (auto& i : list) widest = std::max(widest, i.d);
   printf("%zu impacts over %.1f km, the widest %.0f km\n", list.size(), std::ldexp(1.0, STORED_CRATERS) / 1000, widest / 1000);
-  auto reach = [](const Impact& i) { return i.u < 8.4e-4 ? 12.0 : double(ImpactLaws::REACH); };  // rays fade in a thousand million years
   std::vector<std::vector<int>> touch(list.size());
 #pragma omp parallel for schedule(dynamic, 64)
-  for (size_t k = 0; k < list.size(); k++) touch[k] = planet.touching(list[k].at(), reach(list[k]) * list[k].d / 2);
+  for (size_t k = 0; k < list.size(); k++) touch[k] = planet.touching(list[k].at, ImpactLaws::REACH * list[k].d / 2);
 
   auto strike = [&](size_t k) {
-    const Impact& im = list[k]; const Shape shape(im); const V3 c = im.at(), e = Grid::east(c), n = Grid::north(c); const std::vector<int>& blocks = touch[k]; const double unit_r = g.radius / shape.r; const float age = std::log2(im.u);
+    const Impact& im = list[k]; const Shape shape(im); const V3 c = im.at, e = Grid::east(c), n = Grid::north(c); const std::vector<int>& blocks = touch[k]; const double unit_r = g.radius / shape.r; const float age = std::log2(im.u);
     const bool many = blocks.size() > 200;
     auto each = [&](double far, auto&& f) {  // every cell closer than `far` radii: number, x, y, distance
       const double limit = 2 * std::sin(std::min(far / unit_r, PI) / 2);
@@ -125,9 +114,7 @@ void impacts(World& world, const ImpactRules& rules) {
       double old = ground[i]; ground[i] = float(old + gone * (mid + tx * x + ty * y - old) + relax * shape.r * shape.height(x, y, s));
       double c = std::clamp((1.8 - s) / 0.9, 0.0, 1.0); float cover = float(c * c * (3 - 2 * c)); since[i] -= std::max(0.f, since[i] - age) * cover;
       if (im.d > 2e5 && s < 0.8) thin[i] = 1;
-      if (im.u >= 8.4e-4) dust[i] -= std::max(0.f, dust[i] - years_of(age)) * cover;
     });
-    if (im.u < 8.4e-4) each(12, [&](int64_t i, double x, double y, double s) { dust[i] -= std::max(0.f, dust[i] - years_of(age)) * float(shape.fresh(x, y, s)); });
   };
   auto strike_all = [&](size_t from, size_t to) {  // craters that do not touch are made at the same time; the order of the others stays
     std::vector<int> wave(size_t(planet.count)); std::vector<std::vector<size_t>> waves;
@@ -160,7 +147,7 @@ void impacts(World& world, const ImpactRules& rules) {
       std::vector<int64_t> front; std::vector<uint8_t> wet(size_t(g.cells)); auto pour = [&](int64_t i) { if (!wet[i] && ground[i] < level) { wet[i] = 1; front.push_back(i); } };
       for (int64_t i = 0; i < g.cells; i++) if (thin[i]) pour(i);  // it rises to one level everywhere, and runs into all lower ground it can reach
       while (!front.empty()) {
-        int64_t i = front.back(); front.pop_back(); double a = g.area(i), deep = level - ground[i]; volume += deep * a; area += a; ground[i] = float(level - SHRINK * deep); since[i] = age; dust[i] = years_of(age); rock[i] = 2;
+        int64_t i = front.back(); front.pop_back(); double a = g.area(i); volume += (level - ground[i]) * a; area += a; ground[i] = level; since[i] = age; rock[i] = 2;
         for (int k = 0; k < 8; k += 2) pour(g.neighbour(i, k));
       }
       printf("lava %.1f Gyr ago: %.1f%% of the moon, %.0f m deep on average\n", stop.flood->age, 100 * area / (4 * PI * g.radius * g.radius), volume / std::max(area, 1.0));
@@ -171,12 +158,10 @@ void impacts(World& world, const ImpactRules& rules) {
   const int small = int(std::floor(std::log2(cell))) - 1; const int64_t tiles = g.n / 256;  // now the sizes that refinement will draw again, finer
 #pragma omp parallel for schedule(dynamic) collapse(3)
   for (int f = 0; f < 6; f++) for (int64_t ty = 0; ty < tiles; ty++) for (int64_t tx = 0; tx < tiles; tx++) {
-    std::vector<float> h(256 * 256), s(256 * 256), d(256 * 256), r(256 * 256), solid(256 * 256); auto at = [&](int y) { return size_t((f * g.n + ty * 256 + y) * g.n + tx * 256); };
-    for (int y = 0; y < 256; y++) std::copy_n(&since[at(y)], 256, &s[y * 256]), std::copy_n(&dust[at(y)], 256, &d[y * 256]);
-    Ground w{f, g.n, tx * 256, ty * 256, 256, 256, h.data(), s.data(), d.data(), r.data(), solid.data()}; add_craters(w, small, STORED_CRATERS - 1);
-    for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) {
-      size_t i = at(y) + x; int c = y * 256 + x; ground[i] += h[c], surface[i] = d[c], grain[i] = grain_of(r[c]), loose[i] = loose_of(s[c], r[c], 0);
-    }
+    std::vector<float> h(256 * 256), s(256 * 256); auto at = [&](int y) { return size_t((f * g.n + ty * 256 + y) * g.n + tx * 256); };
+    for (int y = 0; y < 256; y++) std::copy_n(&since[at(y)], 256, &s[y * 256]);
+    Ground w{f, g.n, tx * 256, ty * 256, 256, 256, h.data(), s.data()}; add_craters(w, small, STORED_CRATERS - 1);
+    for (int y = 0; y < 256; y++) for (int x = 0; x < 256; x++) ground[at(y) + x] += h[y * 256 + x], surface[at(y) + x] = years_of(s[y * 256 + x]);
   }
 }
 }  // namespace cw

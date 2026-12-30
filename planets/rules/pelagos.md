@@ -86,6 +86,7 @@ Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the
 | Wear of rock | 1.28 × 10⁻⁵ · e^(−2.37 · hardness) · gravity / 9.81 | chosen inside the wide range measured on Earth. Shear on the bed grows with gravity |
 | Rivers drop their load | share dropped = `LAY` × area × mean runoff / flow | Yuan and others 2019. `LAY` = 1 is chosen; [Guerit and others 2019](https://doi.org/10.1130/G46356.1) call rivers above 0.4 load-bound |
 | Lakes and passes | graph of basins, lowest pass first | [Cordonnier, Bovy and Braun 2019](https://doi.org/10.5194/esurf-7-549-2019) |
+| Dry basins | a lake loses water by warmth and sunlight. If it loses more than it gets before it can overflow, its basin stays closed, holds a salt lake and fills up flat | Priestley and Taylor 1972 |
 | Slides | nothing loose stands above 33°, solid rock stands steeper the harder it is | Coulomb friction |
 | Creep | 0.01 m²/year × slope, growing without limit toward 33° | Roering and others 1999 |
 | Soil | made at 0.1 mm/year on bare rock, slowed e times by each 0.5 m of cover | Heimsath and others 1997 |
@@ -96,7 +97,7 @@ Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the
 | Fans | running water builds no bed steeper than 3° | chosen from Earth's alluvial fans |
 | Crust bends | a 25 km plate floating on the mantle | Turcotte and Schubert |
 
-**How it is worked out.** Each cell has one point, moved off its middle, where its river passes. Water runs to the steepest of 8 neighbours by real distance, so rivers do not follow the grid. Work starts at 31 km cells and goes on at 15, 8 and 4 km. Each step: the crust rises, water finds its way, rivers cut and lay down, slopes slide, the sea takes the load, the crust bends under what moved.
+**How it is worked out.** Each cell has one point, moved off its middle, where its river passes. Water runs to the steepest of 8 neighbours by real distance, so rivers do not follow the grid. On planes tilted every way, water met the neighbours across corners too often; their slope counts 0.945. Work starts at 31 km cells and goes on at 15, 8 and 4 km. Each step: the crust rises, water finds its way, rivers cut and lay down, slopes slide, the sea takes the load, the crust bends under what moved.
 
 **`uplift` is the push of the plates alone.** What erosion takes off floats the crust up by itself, so the rock rises several times faster than `uplift` where rivers cut deep.
 

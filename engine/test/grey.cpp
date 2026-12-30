@@ -5,7 +5,6 @@ struct Grey : Method {
   Standin* world = nullptr;
   void open(Standin& w, const Scene&, const std::string&, Pool&) override { world = &w; }
   size_t memory() const override { return 0; }
-  int square() const override { return 32; }
   void draw(const View& v, const std::vector<Rect>& tiles, Picture& out, Pool& pool) override {
     pool.run(int(tiles.size()), VISIBLE, [&](int k, int, Costs& costs) {
       Rect t = tiles[k]; alignas(64) float r[64 * 64], g[64 * 64], b[64 * 64]; const double R = RADIUS[PELAGOS];

@@ -16,14 +16,14 @@ def main():
     order = land[np.argsort(area[land], kind='stable')]  # upstream first
     flows = to[land] != land
 
-    # direction over 6 cells downstream, inside one face, against the axes of the grid
-    far = me
-    for _ in range(6): far = to[far]
-    big = land[a[land] > 20 * cell ** 2]
-    def lean(end, k):
-        s = big[(end[big] != big) & (end[big] // (n * n) == big // (n * n))]; e = end[s]
-        t = np.arctan2(e // n % n - s // n % n, e % n - s % n); return np.cos(k * t).mean()
-    print(f'lean of rivers toward the grid (0 none, 1 all, below 0 away from it): its 4 sides {lean(far, 4):.3f}, its 8 ways {lean(far, 8):.3f}')
+    # direction over 6 and 24 cells downstream, inside one face, against the axes of the grid
+    big = land[a[land] > 20 * cell ** 2]; far = big
+    for steps in range(1, 25):
+        far = to[far]
+        if steps not in (6, 24): continue
+        on = far // (n * n) == big // (n * n); s, e = big[on], far[on]; dx, dy = e % n - s % n, e // n % n - s // n % n
+        t = np.arctan2(dy, dx)[np.hypot(dx, dy) > steps / 2]
+        print(f'lean of rivers toward the grid over {steps} cells (0 none, 1 all, below 0 away from it): its 4 sides {np.cos(4 * t).mean():.3f}, its 8 ways {np.cos(8 * t).mean():.3f}')
 
     # branching: Strahler numbers, in layers from the springs down
     rank = np.ones(z.size, np.int8); long = np.zeros(z.size); left = np.bincount(to[land][flows], minlength=z.size); top = np.zeros(z.size, np.int8); twice = np.zeros(z.size, bool)

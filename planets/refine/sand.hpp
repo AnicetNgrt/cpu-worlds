@@ -14,7 +14,7 @@ struct Sand {  // what the planet gives
   double lag() const;        // distance the sand flux needs to follow the wind, m
   double flux(double friction_speed) const;  // sand moved by a steady wind over flat sand, m2/s of settled sand
 };
-struct Wind { double toward, moves, speed, swing = 25; };  // a season. Degrees from +x toward +y; sand it moves in a year, m2; friction speed over the threshold; spread of the direction from day to day, degrees
+struct Wind { double toward, moves, speed; };  // degrees from +x toward +y; sand it moves in a year, m2; friction speed over the threshold
 
 // One thread for each patch: many patches at once are far faster than many threads on one.
 class SandPatch {  // n x n cells, n a power of two; its edges are joined, which does not matter beyond the reach of the steps
@@ -23,10 +23,8 @@ class SandPatch {  // n x n cells, n a power of two; its edges are joined, which
   std::vector<float> rock, depth;  // height of the hard floor and depth of sand on it, m; (y * n + x)
   std::vector<Wind> year;                // the winds that take turns
   std::vector<std::vector<float>> load;  // how full of sand each of them was when it last blew, 1 = as over flat sand
-  SandPatch(int n, double cell, Sand sand, const std::vector<Wind>& seasons);
-  void blow(const std::vector<Wind>& seasons);  // from now on. In each season the wind comes from three sides, `swing` apart
+  SandPatch(int n, double cell, Sand sand, std::vector<Wind> year);
   void run(int steps);       // the winds change as often as a year of them moves the sand of a step
-  double uneven() const;     // spread of the depth over its mean: 0 for a flat bed, 0.6 to 1 in real dune fields rich in sand, 2 in poor ones
   SandPatch finer() const;   // the same land on cells half as wide, with the same sand in every old cell
   void settle(int passes);   // slides only
   double step_sand() const { return carried * cell; }  // m2 of sand that crosses a line during one step at full flux
@@ -38,13 +36,13 @@ class SandPatch {  // n x n cells, n a power of two; its edges are joined, which
   struct Plane { int n, stride; std::vector<float> v; float* row(int y) { return v.data() + (y + EDGE) * stride + EDGE; } void join(); };
   Plane height, cover, press, next;
   std::vector<float> new_depth, new_load;
-  double clock = 0; uint64_t days = 0;   // part of the year, and steps so far
+  double clock = 0;                      // part of the year
   std::vector<Plane> small, sum;
   Plane plane(int size) const;
   void lift();                         // height = rock + sand
   void shelter(double ux, double uy);
   void pressure();
-  void step(int season);
-  void move(int season, const Wind* today);  // sand in motion, then slides; no wind: only slides
+  void step(int wind);
+  void move(int wind);                 // sand in motion, then slides; -1: only slides
 };
 }  // namespace cw

@@ -83,17 +83,17 @@
  },
  "moon": {
   "2400": {
-   "grid4": [0.0131, 0.0242, "apollo16", "crisium"],
+   "grid4": [0.0131, 0.0242, "humorum", "crisium"],
    "grid8": [0.0044, 0.0141, "farside2", "tranquility"],
-   "repeat": [0.0187, 0.0275, "apollo16", "farside4"],
-   "spectrum_bump": [0.5112, 0.8873, "apollo16", "highlands"],
+   "repeat": [0.0187, 0.0275, "humorum", "farside4"],
+   "spectrum_bump": [0.5112, 0.8873, "humorum", "highlands"],
    "pits_per_1000": [24.245, 28.364, "farside2", "farside4"],
-   "detail": [0.0331, 0.0547, "apollo16", "highlands"],
-   "slope_steepest_1pc": [0.2868, 0.3792, "apollo16", "highlands"],
+   "detail": [0.0331, 0.0547, "humorum", "highlands"],
+   "slope_steepest_1pc": [0.2868, 0.3792, "humorum", "highlands"],
    "spectrum": [2.4874, 2.9182, "northern", "farside5"],
    "valley_ridge_skew": [-0.0898, -0.0565, "farside5", "orientale"],
-   "hollow_sizes": [-1.8856, -1.6477, "apollo16", "crisium"],
-   "hollow_depth": [0.0092, 0.0391, "apollo16", "highlands"]
+   "hollow_sizes": [-1.8856, -1.6477, "humorum", "crisium"],
+   "hollow_depth": [0.0092, 0.0391, "humorum", "highlands"]
   },
   "300": {
    "grid4": [0.0033, 0.0569, "orientale", "imbrium"],
@@ -101,16 +101,14 @@
    "repeat": [0.0184, 0.1678, "descartes", "serenity"],
    "spectrum_bump": [0.351, 1.1576, "farside1", "farside3"],
    "pits_per_1000": [6.5602, 28.911, "farside3", "imbrium"],
-   "detail": [0.0105, 0.0361, "imbrium", "apollo16"],
-   "slope_steepest_1pc": [0.0914, 0.5075, "serenity", "apollo16"],
+   "detail": [0.0105, 0.0354, "imbrium", "descartes"],
+   "slope_steepest_1pc": [0.0914, 0.5029, "serenity", "highlands"],
    "spectrum": [2.8996, 4.3747, "serenity", "farside3"],
    "valley_ridge_skew": [-0.0253, 0.0085, "ptolemaeus", "crisium"],
-   "hollow_sizes": [-1.79, -1.2021, "apollo11", "farside5"],
+   "hollow_sizes": [-1.7833, -1.2021, "orientale", "farside5"],
    "hollow_depth": [0.0054, 0.0406, "imbrium", "farside1"]
   },
-  "38": {},
-  "9.5": {},
-  "2.4": {}
+  "38": {}
  },
  "mars": {
   "2400": {},

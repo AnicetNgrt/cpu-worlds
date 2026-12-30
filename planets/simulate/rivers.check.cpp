@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
   auto z = w.field("ground"), water = w.field("water"), to = w.field("receiver"), q = w.field("discharge"), hard = w.field("hardness"), loose = w.field("loose"), rain = w.field("runoff");
   auto law = [&](bool ok, const char* name, double number, const char* unit) { printf("%s  %s: %g %s\n", ok ? "ok    " : "BROKEN", name, number, unit); bad += !ok; };
   auto next = [&](int64_t i) { return int64_t(std::bit_cast<uint32_t>(to[i])); };
-  auto sea = [&](int64_t i) { return z[i] <= 0 && water[i] > 0 && next(i) == i; };
+  auto sea = [&](int64_t i) { return z[i] <= 0 && next(i) == i && q[i] == 0; };  // a salt lake below the sea still has a river
   std::vector<uint8_t> known(g.cells); std::vector<int64_t> path; int64_t land = 0, lost = 0, ends = 0, uphill = 0, steep = 0, not_near = 0; double fell = 0, came = 0, worst = 0;
   for (int64_t i = 0; i < g.cells; i++) {  // known: 1 being walked, 2 ends well, 3 runs in a circle
     if (sea(i)) { known[i] = 2; continue; }

@@ -19,6 +19,7 @@ using Floats = std::vector<float>;
 using I = uint32_t;
 constexpr I NONE = ~0u;
 constexpr double NO_LAKE = -1e9;
+constexpr double CORNER = 0.945;  // neighbours across a corner are met too often on this mesh. With this, water on planes tilted any way runs true on average
 constexpr size_t SMALL = 30'000;  // cells that one thread does faster than several can agree on
 
 struct Shape {  // neighbours and distances of one level
@@ -141,6 +142,8 @@ struct Land {
   std::vector<double> waiting;                        // m3 of load that reached the sea or found no room yet
   Floats off;                                         // m from the shore, 1e9 beyond the shelf
   Floats before = Floats(cells());                    // m3 settled in the sea in this step
+  Floats thirst;                                      // m/year that a lake here loses to the air beyond what rains on it
+  struct Bowl { I end; float rim; size_t from, to; }; std::vector<Bowl> bowls; std::vector<I> floor;  // closed basins: their end, and their cells from the lowest up
   Floats still;                                       // z if no water had moved anything since the crust last bent
   Land(Grid g, double gravity) : s(g), gravity(gravity) {}
   size_t cells() const { return size_t(s.g.cells); }
@@ -179,11 +182,11 @@ struct Land {
 
   // Every land cell gets the neighbour its water runs to. Hollows overflow at their lowest pass, found on the graph of basins.
   void drain() {
-    to.resize(cells()); label.resize(cells()); lake.assign(cells(), float(NO_LAKE));
+    bowls.clear(), floor.clear(); to.resize(cells()); label.resize(cells()); lake.assign(cells(), float(NO_LAKE));
     s.each([&](I i) {
       to[i] = i; if (sea[i]) return;
       I nb[8]; s.near(i, nb); double best = 0;
-      for (I j : nb) if (j != NONE) { double fall = z[i] - top(j); if (fall > 0 && (fall /= s.run(i, j)) > best) best = fall, to[i] = j; }
+      for (int k = 0; k < 8; k++) if (I j = nb[k]; j != NONE) { double fall = z[i] - top(j); if (fall > 0 && (fall *= (k & 1 ? CORNER : 1) / s.run(i, j)) > best) best = fall, to[i] = j; }
     });
     std::vector<I> roots = mouths(); order.build(s, to, roots);
     std::vector<I> pit{NONE}, mark(order.size());
@@ -211,15 +214,16 @@ struct Land {
     I sum = 0; for (I& a : at) { I c = a; a = sum; sum += c; }
     { std::vector<I> fill = at; for (I e = 0; e < pass.size(); e++) edges[fill[pass[e].a]++] = e, edges[fill[pass[e].b]++] = e; }
     using Q = std::pair<float, uint64_t>; std::priority_queue<Q, std::vector<Q>, std::greater<>> open;  // height, then edge and side
-    std::vector<float> level(pit.size(), float(NO_LAKE)); std::vector<I> way(pit.size(), NONE); std::vector<uint8_t> done(pit.size());
+    std::vector<float> level(pit.size(), float(NO_LAKE)); std::vector<I> way(pit.size(), NONE); std::vector<uint8_t> done(pit.size()); std::vector<I> reached;
     auto reach = [&](I b) { done[b] = 1; for (I k = at[b]; k < at[b + 1]; k++) { const Pass& p = pass[edges[k]]; I o = p.a == b ? p.b : p.a; if (!done[o]) open.push({p.h, uint64_t(edges[k]) << 1 | (o == p.b)}); } };
-    auto spread = [&] { while (!open.empty()) { auto [h, e] = open.top(); open.pop(); const Pass& p = pass[e >> 1]; I b = e & 1 ? p.b : p.a, from = e & 1 ? p.a : p.b; if (done[b]) continue; way[b] = I(e >> 1); level[b] = std::max(h, level[from]); reach(b); } };
+    auto spread = [&] { while (!open.empty()) { auto [h, e] = open.top(); open.pop(); const Pass& p = pass[e >> 1]; I b = e & 1 ? p.b : p.a, from = e & 1 ? p.a : p.b; if (done[b]) continue; way[b] = I(e >> 1); level[b] = std::max(h, level[from]); reached.push_back(b); reach(b); } };
     reach(0); spread();
     for (;;) {  // land without any sea: the lowest hollow keeps the water
       I low = NONE; for (I b = 1; b < pit.size(); b++) if (!done[b] && (low == NONE || z[pit[b]] < z[pit[low]])) low = b;
       if (low == NONE) break;
       reach(low), spread();
     }
+    dry_up(pit, level, reached, [&](I b) { const Pass& p = pass[way[b]]; return p.a == b ? p.b : p.a; }, [&](I b) { return pass[way[b]].h; }, way);
 #pragma omp parallel for schedule(dynamic, 256)
     for (I b = 1; b < pit.size(); b++) if (way[b] != NONE) {  // turn the path from the pass to the bottom around
       const Pass& p = pass[way[b]]; I c = p.a == b ? p.i : p.j, next = p.a == b ? p.j : p.i;
@@ -227,6 +231,40 @@ struct Land {
     }
     s.each([&](I i) { if (!sea[i] && label[i] && z[i] < level[label[i]]) lake[i] = level[label[i]]; });
     order.build(s, to, mouths());
+  }
+
+  // Lakes that lose more to the air than reaches them never overflow: their basin stays closed. pit, level, way: lowest cell, water
+  // level and way out of each basin, in the order `reached`, downstream first. next: the basin it spills into. pass: how high its way out is.
+  template <class Next, class Height> void dry_up(const std::vector<I>& pit, std::vector<float>& level, const std::vector<I>& reached, Next next, Height pass, std::vector<I>& way) {
+    if (thirst.empty()) return;
+    std::vector<std::vector<I>> parts{size_t(omp_get_max_threads())};
+#pragma omp parallel for schedule(static)
+    for (int64_t i = 0; i < s.g.cells; i++) if (!sea[i] && label[i] && z[i] < level[label[i]]) parts[size_t(omp_get_thread_num())].push_back(I(i));
+    for (auto& p : parts) floor.insert(floor.end(), p.begin(), p.end());
+    __gnu_parallel::sort(floor.begin(), floor.end(), [&](I a, I b) { return std::tie(label[a], z[a], a) < std::tie(label[b], z[b], b); });
+    std::vector<size_t> at(pit.size() + 1); for (I i : floor) at[label[i] + 1]++; for (size_t b = 1; b < at.size(); b++) at[b] += at[b - 1];
+    gather_flow(); std::vector<double> in(pit.size()); for (size_t p = 0; p < order.layer[1]; p++) if (I i = order.cell[p]; !sea[i]) in[label[i]] = flow[p];
+    for (size_t k = reached.size(); k-- > 0;) {
+      I b = reached[k]; double lost = 0, had = in[b]; size_t c = at[b]; for (; c < at[b + 1] && lost <= had; c++) lost += std::max(0.f, thirst[floor[c]]) * s.area[floor[c]];
+      if (lost > had) { bowls.push_back({pit[b], level[b], at[b], at[b + 1]}); way[b] = NONE, level[b] = z[floor[c - 1]]; } else in[next(b)] += had - lost;
+    }
+    for (I b : reached) if (way[b] != NONE) level[b] = std::max(pass(b), level[next(b)]);
+  }
+  // What a river brings to the end of a closed basin fills it flat from the bottom.
+  void fill_bowls() {
+#pragma omp parallel for schedule(dynamic, 16)
+    for (size_t k = 0; k < bowls.size(); k++) {
+      const Bowl& b = bowls[k]; double left = waiting[b.end], a = 0; size_t c = b.from; if (left <= 0) continue;
+      std::sort(floor.begin() + long(b.from), floor.begin() + long(b.to), [&](I x, I y) { return std::tie(z[x], x) < std::tie(z[y], y); });
+      double top = z[floor[c]];
+      while (left > 0 && c < b.to) {  // the flat bottom rises to the next higher cell and takes it in
+        a += s.area[floor[c++]]; double next = std::max(top, double(c < b.to ? z[floor[c]] : b.rim)), need = a * (next - top);
+        if (need > left) top += left / a, left = 0; else top = next, left -= need;
+      }
+      double laid = 0; for (size_t j = b.from; j < c; j++) { I i = floor[j]; float h = float(std::max(0.0, top - z[i])); z[i] += h, loose[i] += h, laid_[i] += h, before[i] = float(h * s.area[i]), laid += before[i]; }
+      waiting[b.end] = std::max(0.0, waiting[b.end] - laid);
+    }
+    books.on_land += s.total([&](I i) { double v = sea[i] ? 0 : before[i]; if (!sea[i]) before[i] = 0; return v; });
   }
 
   void gather_flow() {
@@ -253,8 +291,8 @@ struct Land {
         I i = order.cell[p]; double sum = sea[i] ? 0 : waiting[i]; for (I c = order.first[p]; c < order.first[p + 1]; c++) sum += out[c];
         in[p] = float(sum); if (sea[i]) { out[p] = 0; return; }
         double a = s.area[i], most = old[p] + sum / a;
-        if (order.parent[p] == NONE) now[p] = float(most);
-        else if (old[p] < water[p]) now[p] = float(std::min(double(water[p]), most));
+        if (order.parent[p] == NONE) { out[p] = 0; return; }
+        if (old[p] < water[p]) now[p] = float(std::min(double(water[p]), most));
         else if (now[p] > most) now[p] = float(most);
         out[p] = float(std::max(0.0, sum + (double(old[p]) - now[p]) * a));
       });
@@ -262,7 +300,7 @@ struct Land {
     double worn = 0, laid = 0;
     Order::span(0, m, [&](size_t p) {
       I i = order.cell[p]; load[i] = float(in[p] / years); if (sea[i]) { waiting[i] += in[p]; return; }
-      waiting[i] = 0;
+      waiting[i] = order.parent[p] == NONE ? in[p] : 0;
       double d = double(now[p]) - old[p]; z[i] = now[p]; loose[i] = float(std::max(0.0, loose[i] + d)); if (d < 0) cut_[i] -= float(d); else laid_[i] += float(d);
     });
     for (size_t p = 0; p < m; p++) { I i = order.cell[p]; if (!sea[i]) { double d = (double(now[p]) - old[p]) * s.area[i]; if (d < 0) worn -= d; else laid += d; } }
@@ -352,13 +390,13 @@ struct Land {
   }
 };
 
-struct Input { Grid g; Floats start, uplift, hard, runoff; };
+struct Input { Grid g; Floats start, uplift, hard, runoff, thirst; };
 
 void settle(Land& land, const Shape& plate, double years, int steps) {
   const Shape& s = land.s; double dt = years / steps; const int every = 5;
   for (int k = 1; k <= steps; k++) {
     s.each([&](I i) { float d = float(land.uplift[i] * dt); land.z[i] += d, land.still[i] += d; });
-    land.flood_sea(false); land.drain(); land.gather_flow(); land.wear_down(dt); land.slide(dt, 2);
+    land.flood_sea(false); land.drain(); land.gather_flow(); land.wear_down(dt); land.fill_bowls(); land.slide(dt, 2);
     if (k % every && k < steps) continue;
     for (int pass = 0; pass < 2; pass++) land.fill_sea(dt * (k % every ? k % every : every), plate);  // what found no room spreads once more
     Floats w(land.cells());
@@ -419,15 +457,20 @@ void rivers(World& world, const RiverRules& rules) {
   auto clock = [t = std::chrono::steady_clock::now()] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
   std::vector<Input> in; const Grid& g = world.grid;
   { auto take = [&](const char* f) { if (!world.has(f)) throw std::runtime_error(std::string("rivers needs ") + f); auto v = world.field(f); return Floats(v.begin(), v.end()); };
-    in.push_back({g, take("ground_start"), take("uplift"), take("hardness"), take("runoff")}); }
-  while (in.back().g.level > 1) { const Input& f = in.back(); in.push_back({Grid(g.planet, f.g.level - 1), coarser(f.g, f.start), coarser(f.g, f.uplift), coarser(f.g, f.hard), coarser(f.g, f.runoff)}); }
+    in.push_back({g, take("ground_start"), take("uplift"), take("hardness"), take("runoff"), {}});
+    if (world.has("warmth") && world.has("sunlight") && world.has("rain")) {
+      auto warm = world.field("warmth"), sun = world.field("sunlight"), rain = world.field("rain"); Floats& t = in[0].thirst; t.resize(warm.size());
+#pragma omp parallel for
+      for (size_t i = 0; i < t.size(); i++) t[i] = float(evaporation(warm[i], sun[i]) - rain[i] / 1000);
+    } }
+  while (in.back().g.level > 1) { const Input& f = in.back(); in.push_back({Grid(g.planet, f.g.level - 1), coarser(f.g, f.start), coarser(f.g, f.uplift), coarser(f.g, f.hard), coarser(f.g, f.runoff), f.thirst.empty() ? Floats{} : coarser(f.g, f.thirst)}); }
   const int threads = omp_get_max_threads(); int levels = int(in.size()); double years = rules.years * (levels > 1 ? 0.6 : 1); int steps = 80;
   std::unique_ptr<Land> land; std::unique_ptr<Shape> plate;
   while (!in.empty()) {
     Input now = std::move(in.back()); in.pop_back(); size_t n = size_t(now.g.cells);
     omp_set_num_threads(int(std::clamp<size_t>(n / 400'000, 1, size_t(threads))));  // the result is the same for any number
     auto next = std::make_unique<Land>(now.g, rules.gravity);
-    next->hard = now.hard, next->uplift = now.uplift, next->runoff = now.runoff; next->cut_.assign(n, 0), next->laid_.assign(n, 0), next->slid_.assign(n, 0), next->waiting.assign(n, 0);
+    next->hard = now.hard, next->uplift = now.uplift, next->runoff = now.runoff, next->thirst = now.thirst; next->cut_.assign(n, 0), next->laid_.assign(n, 0), next->slid_.assign(n, 0), next->waiting.assign(n, 0);
     if (!land) next->z = now.start, next->loose.assign(n, 0), next->load.assign(n, 0);
     else {  // the land so far, spread smoothly, with the finer detail of the start where it is not yet buried or worn away
       const Grid& c = land->s.g; Floats smooth = finer(c, coarser(now.g, now.start)), gone = finer(c, land->cut_); next->z = finer(c, land->z); next->loose = finer(c, land->loose); next->load = finer(c, land->load); next->books = land->books;

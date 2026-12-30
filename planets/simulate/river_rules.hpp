@@ -60,6 +60,12 @@ inline double moved_stone(double depth, double slope) { return depth * slope / (
 inline double stone_left(double hardness, double travel) { return std::exp(-travel * 6e-5 * std::exp(-3.5 * hardness)); }
 inline double roundness(double hardness, double travel) { return 0.1 + 0.85 * (1 - std::exp(-travel * 3e-4 * std::exp(-2.5 * hardness))); }
 
+// Water that a lake loses to the air, m/year, from its warmth (K) and the sunlight on it (W/m2). Priestley and Taylor 1972.
+inline double evaporation(double warmth, double sunlight) {
+  double c = warmth - 273.15, full = 0.6108 * std::exp(17.27 * c / (c + 237.3)), rise = 4098 * full / ((c + 237.3) * (c + 237.3));
+  return 1.26 * rise / (rise + 0.066) * std::max(0.0, 0.93 * sunlight - 60) / (2.45e6 * WATER) * YEAR;
+}
+
 // The sea takes the load. It spreads from the river mouths as a cloud and settles where waves do not lift it again: on the
 // shelf below its profile, and more slowly in deep water, where it runs far.
 inline constexpr double WAVES = 5e5;         // m3/year, load that waves carry away from one river mouth. Only more than this builds a delta

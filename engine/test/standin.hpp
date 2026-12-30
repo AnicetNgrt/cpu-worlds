@@ -23,19 +23,13 @@ class Standin {
   double height(V3 direction) const { float h, w; double y[1] = {direction.y}, z[1] = {direction.z}, x[1] = {direction.x}; ground(x, y, z, 1, 0.24, &h, &w); return h; }  // above the radius, finest detail
   // Trees standing on a tile of level 16 (240 m on Pelagos). Always the same ones.
   std::vector<Tree> trees(TileId id) const {
-    std::vector<Tree> r; const int N = 40; if (id.planet != PELAGOS) return r; double n = double(1u << id.level); struct Seed { uint64_t h; V3 d; double f; }; std::vector<Seed> seeds;
-    auto part = [](uint64_t h, int k) { return double(h >> (k * 12) & 4095) / 4096; };
+    std::vector<Tree> r; const int N = 40; if (id.planet != PELAGOS) return r; double n = double(1u << id.level);
     for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
-      uint64_t h = cw::mix(cw::mix(uint64_t(id.x) * N + i + (uint64_t(id.face) << 60)) ^ (uint64_t(id.y) * N + j));
-      V3 d = direction(id.face, 2 * (id.x + (i + 0.1 + 0.8 * part(h, 0)) / N) / n - 1, 2 * (id.y + (j + 0.1 + 0.8 * part(h, 1)) / N) / n - 1);
-      double f = forest(d); if (part(h, 2) < f) seeds.push_back({h, d, f});
-    }
-    for (size_t from = 0; from < seeds.size(); from += 256) {  // heights many at a time
-      int count = int(std::min<size_t>(256, seeds.size() - from)); double x[256], y[256], z[256]; float high[SIDE + 16], rough[SIDE + 16]; for (int i = 0; i < count; i++) { V3 d = seeds[from + i].d; x[i] = d.x, y[i] = d.y, z[i] = d.z; } ground(x, y, z, count, 0.24, high, rough);
-      for (int i = 0; i < count; i++) {
-        auto [h, d, f] = seeds[from + i]; double g = high[i]; if (g < 1.5 || g > 1700) continue;
-        int kind = g + 400 * (part(h, 4) - 0.5) > 500 || part(h, 4) > 0.8; r.push_back({d * (RADIUS[PELAGOS] + g - 0.05), float((kind ? 14 : 11) * (0.6 + 0.7 * part(h, 3)) * (0.5 + 0.5 * f)), float(part(h, 4) * 6.2832), kind});
-      }
+      uint64_t h = cw::mix(cw::mix(uint64_t(id.x) * N + i + (uint64_t(id.face) << 60)) ^ (uint64_t(id.y) * N + j)); auto part = [&](int k) { return double(h >> (k * 12) & 4095) / 4096; };
+      V3 d = direction(id.face, 2 * (id.x + (i + 0.1 + 0.8 * part(0)) / N) / n - 1, 2 * (id.y + (j + 0.1 + 0.8 * part(1)) / N) / n - 1);
+      double f = forest(d); if (part(2) >= f) continue;
+      double g = height(d); if (g < 1.5 || g > 1700) continue;
+      int kind = g + 400 * (part(4) - 0.5) > 500 || part(4) > 0.8; r.push_back({d * (RADIUS[PELAGOS] + g - 0.05), float((kind ? 14 : 11) * (0.6 + 0.7 * part(3)) * (0.5 + 0.5 * f)), float(part(4) * 6.2832), kind});
     }
     return r;
   }
@@ -93,24 +87,22 @@ class Standin {
   }
   static Tile make(TileId id) {
     Tile t; t.id = id; const double q = 0.78539816339744830962, n = 256.0 * double(1u << id.level), cell = id.cell_size(); alignas(64) double x[SIDE + 16], y[SIDE + 16], z[SIDE + 16], ta[SIDE];
-    std::vector<float> h(AREA), rough(AREA); std::vector<double> dx(AREA), dy(AREA), dz(AREA); for (int i = 0; i < SIDE; i++) ta[i] = std::tan(q * ((2.0 * (double(id.x) * 256 + i - BORDER) + 1) / n - 1));
+    std::vector<float> h(AREA), rough(AREA); for (int i = 0; i < SIDE; i++) ta[i] = std::tan(q * ((2.0 * (double(id.x) * 256 + i - BORDER) + 1) / n - 1));
     for (int j = 0; j < SIDE; j++) {
       double tb = std::tan(q * ((2.0 * (double(id.y) * 256 + j - BORDER) + 1) / n - 1));
-      for (int i = 0; i < SIDE; i++) { V3 d = unit(FACE_N[id.face] + FACE_U[id.face] * ta[i] + FACE_V[id.face] * tb); dx[j * SIDE + i] = x[i] = d.x, dy[j * SIDE + i] = y[i] = d.y, dz[j * SIDE + i] = z[i] = d.z; }
+      for (int i = 0; i < SIDE; i++) { V3 d = unit(FACE_N[id.face] + FACE_U[id.face] * ta[i] + FACE_V[id.face] * tb); x[i] = d.x, y[i] = d.y, z[i] = d.z; }
       ground(x, y, z, SIDE, cell, &h[j * SIDE], &rough[j * SIDE]);
     }
     float low = *std::min_element(h.begin(), h.end()); t.base = std::floor(low);
     float *g = t.raw<float>(L::ground), *w = t.raw<float>(L::water); t.raw<float>(L::loose); for (L l : {L::rock, L::plant, L::cover, L::plant_height, L::plant_health, L::wetness, L::soil, L::snow}) t.raw<uint8_t>(l);
-    float* loose = t.raw<float>(L::loose); uint16_t* deep = t.raw<uint16_t>(L::snow); struct Fast { uint8_t* p; double scale, offset; void operator()(int c, double v) const { p[c] = uint8_t(std::lround(std::clamp((v - offset) / scale, 0.0, 255.0))); } };  // as Tile::set, found once
-    auto fast = [&](L l) { return Fast{t.raw<uint8_t>(l), info(l).scale, info(l).offset}; }; const Fast rock = fast(L::rock), plant = fast(L::plant), cover = fast(L::cover), plant_height = fast(L::plant_height), plant_health = fast(L::plant_health), wetness = fast(L::wetness), soil = fast(L::soil); const LayerInfo &li = info(L::loose), &si = info(L::snow);
-    double seen = -1, tall = 0; for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
+    for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
       int c = j * SIDE + i, a = std::min(i, SIDE - 2), b = std::min(j, SIDE - 2) * SIDE; double e = h[b + a + 1] - h[b + a], f = h[b + SIDE + a] - h[b + a], slope = std::hypot(e, f) / cell, H = h[c];
       g[c] = float(H - t.base); w[c] = H < 0 ? float(-H) : 0;
       double cold = std::fabs(double(id.face == 4 || id.face == 5)) * 1200, steep = smooth(0.55, 0.95, slope), snow = smooth(1500, 1900, H + cold) * (1 - steep), beach = smooth(3.0, 1.2, H), green = H > 0 ? (1 - steep) * (1 - beach) * smooth(1700, 1300, H + cold) : 0;
-      V3 d{dx[c], dy[c], dz[c]}; double town = d.x > 0.99 ? city(d.y * RADIUS[0], d.z * RADIUS[0]) : 0, wood = forest(d);
+      V3 d = direction(id.face, (2 * (double(id.x) * 256 + i - BORDER) + 1) / n - 1, (2 * (double(id.y) * 256 + j - BORDER) + 1) / n - 1); double town = d.x > 0.99 ? city(d.y * RADIUS[0], d.z * RADIUS[0]) : 0, wood = forest(d);
       green *= 1 - smooth(0.4, 0.6, town);
-      rock(c, 1); loose[c] = float((2 * (1 - steep) - li.offset) / li.scale); soil(c, 0.8 * green); plant(c, green > 0.05 ? (wood > 0.4 ? 4 : 5) : 0); cover(c, green); if (wood != seen) seen = wood, tall = std::log2(0.42 * (1 - 0.6 * wood)); plant_height(c, tall); plant_health(c, 0.8);
-      wetness(c, std::max(0.25, smooth(0.8, 0.1, H))); deep[c] = uint16_t(std::lround(std::clamp((snow * 1.2 - si.offset) / si.scale, 0.0, 65535.0)));
+      t.set(L::rock, c, 1); t.set(L::loose, c, 2 * (1 - steep)); t.set(L::soil, c, 0.8 * green); t.set(L::plant, c, green > 0.05 ? (wood > 0.4 ? 4 : 5) : 0); t.set(L::cover, c, green); t.set(L::plant_height, c, std::log2(0.42 * (1 - 0.6 * wood))); t.set(L::plant_health, c, 0.8);
+      t.set(L::wetness, c, std::max(0.25, smooth(0.8, 0.1, H))); t.set(L::snow, c, snow * 1.2);
     }
     return t;
   }

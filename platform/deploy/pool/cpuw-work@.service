@@ -1,6 +1,5 @@
 [Unit]
 Description=CPU Worlds engine worker, release %i
-PartOf=cpuw-engine@%i.service
 StartLimitIntervalSec=0
 [Service]
 User=user
