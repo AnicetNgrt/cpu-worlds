@@ -11,25 +11,6 @@ inline F airborne(const Surface& g){
     F mapped=sat(g.trunk/hi(.0001f,g.riverWet));
     return sel((g.filmDischarge>0.f)&(g.filmTransit>0.f),F(1.f),mapped);
 }
-// The pressure solver weights airborne momentum by the open
-// fraction of an eroded slot. Recover speed in the exposed part
-// for the falling film before applying its area to the detector.
-// Do not extrapolate into a submerged roller or a channel bank.
-inline F falling(const Surface& g){
-    auto slot=(g.filmDischarge>0.f)&(g.filmTransit>0.f)&(g.jet>0.f)
-             &(g.riverWet>0.f)&(g.riverWet<g.riverCover)
-             &(g.trunk<.00001f)&(g.lake<.00001f)&(g.plunge<.012f);
-    F speed=g.jet;
-    if(any(slot)){
-        F open=g.riverWet/hi(.00001f,g.riverCover);
-        F limit=gravity*g.filmTransit/hi(.00000001f,g.filmDischarge);
-        F physical=lo(limit,g.jet/hi(.00001f,open));
-        F slotWidth=smooth(0.f,.23f,absF(g.filmInset))*smooth(0.f,.23f,-g.margin);
-        F weight=mask(slotWidth*smooth(.012f,0.f,g.plunge),slot);
-        speed=speed+weight*hi(0.f,physical-speed);
-    }
-    return speed;
-}
 // The depth below is measured normal to the chute. Project the
 // horizontal velocity onto the inclined stream line and the gravity
 // onto the normal. Wood / Chanson's uniform limit is 0.9 sin(theta).
@@ -482,6 +463,10 @@ inline V cascade(const Frame& f,const Intersection& hit,V d,V ng,V across,V velo
             F rim=sat(.5f+(reach+sel(s.filmInset<0.f,-motion,motion))/span);
             F detached=released*freeAir*(edge/span)*slot;
             fringe=fringe+detached*(lo(fringe,rim)-fringe);
+            // The free side of the jet comes apart too: tongues that reach further in the longer the water has been falling.
+            const F loose=half*(.04f+.5f*released+.6f*tall);
+            const F tongues=sat(room/hi(.08f,loose)+.55f*nozzle*root11+.42f*rib*support+.45f*pulse*phase10+.35f*band*drop12a+.35f*twist*phase11);
+            fringe=mix(fringe,lo(fringe,tongues),slot*released*freeAir);
         }
         // A long drop is torn into tongues, not faded evenly.
         fringe=sat(fringe+tall*1.1f*(fringe-.42f));
@@ -514,7 +499,7 @@ inline V cascade(const Frame& f,const Intersection& hit,V d,V ng,V across,V velo
             F inv=1.f/(x+y+z+u+v);
             F known=(x*sq(gain9)+y*sq(phase10)+z*sq(phase11)+sq(chord)*(u*sq(drop12a)+v*sq(drop12b)))*inv;
             F value=-strain*sqrtF((13.f/(42.f*.13665f))*inv);
-            F gaps=.42f*released*freeAir*sq(sigma9);
+            F gaps=released*freeAir*(.42f*sq(sigma9)+.25f*tall);
             body=body*(1.f-whitewater::cover(gaps,value,known));
             // Conserve the liquid column in the surviving strands.
             packing=1.f/(1.f-gaps);

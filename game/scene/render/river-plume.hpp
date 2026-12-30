@@ -1405,7 +1405,7 @@ void fallAir(const Camera& c,const Frame& f){
                     const float breakup=5.591076f*std::pow(line,.314f);
                     const float broken=smooth1((event.drop/breakup-.35f)*.62f);
                     if(broken<=.001f)continue;
-                    const float power=2.5e-4f*broken/(1.f+line)*(.5f*line*span*event.speed*event.speed);
+                    const float power=2.e-3f*broken/(1.f+line)*(.5f*line*span*event.speed*event.speed);
                     // Four families of packets, each a quarter of the mist and
                     // wider than its strip: no single ball stands out.
                     for(uint32_t family=0;family<4;++family)
@@ -1442,7 +1442,7 @@ void fallAir(const Camera& c,const Frame& f){
                         v=step(v,wind.flow,torn);
                         if(wind.changing)v=step(v,wind.acceleration,lag);
                         const float r=(.52f*span+.05f*event.drop*down+.8f*event.drop/parts)*(.7f+.6f*toss());
-                        const float volume=line*span*(1.35f*stop/parts)*(.017f/(1.f+.4f*line))*(1.f+2.6f*apart);
+                        const float volume=line*span*(1.35f*stop/parts)*(.085f/(1.f+.4f*line))*(1.f+2.6f*apart);
                         const float area=volume*(.75f/.0013f)*.118f*(.45f-.30f*apart+(1.1f+.6f*apart)*toss());
                         float wide=r,thin=area*(3.5f/3.14159265f)/(r*r)*gate;
                         soften(wide,thin);

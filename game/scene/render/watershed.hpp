@@ -2494,7 +2494,8 @@ template<bool material,class T> inline Stage<T> sheetAt(const Arc& arc,T v0,T ac
             T spray=step.speed*sink/(1.f+1.81f*nonnegative(pass-1.f));
             T recovery=1.f-ramp((pass-1.42f)*.561f);
             roller=roller+jetOpen*spray*recovery*(.16f+.84f*step.roll);
-            if(step.rim)air=air+jetOpen*step.speed*age*(1.f-ramp((pass-1.f)*2.12f));
+            // The speed of the fall at this height, also over the rock beside the water: that rock gets its spray.
+            if(step.rim)air=air+step.speed*age*(1.f-ramp((pass-1.f)*2.12f));
         }
     }
     if(path.count){

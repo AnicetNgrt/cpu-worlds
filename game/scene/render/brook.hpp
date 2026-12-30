@@ -568,7 +568,7 @@ inline V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pi
         // Spray keeps the rock beside a fall wet: darker, and wider the
         // faster the water comes down.
         F soaked=smooth(1.2f,7.f,s.jet+.5f*s.plunge)*smooth(1.f,.25f,(s.margin-.2f)/(1.8f+.55f*(s.jet+s.plunge)));
-        bank=bank*(V(1.f)-V(.52f,.47f,.42f)*(soaked*smooth(-1.1f,.1f,s.margin)));
+        bank=bank*(V(1.f)-V(.34f,.31f,.27f)*soaked);
     }
     if(ranges::enabled()&&!newland::shelter.lands.empty()&&any(s.trunk<.00001f)){
         // Beside a fall on land cut by ice lies no gravel: the wall itself, wet, with the strands that run down it (ranges-rock.hpp).
@@ -599,7 +599,7 @@ inline V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pi
     F pressure=smooth(.018f,.456f,grade+.24f*sq(cobble)+.38f*plunge);
     F face=sat(-dot(ng,d));
     F width=pixel/hi(.116f,face);
-    F fallSpeed=nappe::falling(s);
+    F fallSpeed=s.jet;
     F curtain=smooth(.30f,1.32f,vertical)*smooth(.28f,2.95f,fallSpeed);
     F feed=0,attached=0;
     if(any((s.filmDischarge>0.f)|((fallSpeed>0.f)&(s.trunk>0.f)))){
@@ -641,6 +641,8 @@ inline V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F pi
         F sheet=hi(curtain,detached*(1.f-receiving))*descent;
         sheet=sel(potential>0.f,sheet*release,sheet);
         curtain=curtain+feed*(sheet-curtain);
+        // Water that drops steeper than about 60 degrees, and further than it is thick, has left the rock: nothing of it still slides.
+        curtain=curtain+feed*smooth(1.f,2.2f,vertical)*smooth(.63f,4.f,drop/thickness)*descent*(1.f-curtain);
         // At a split lip, descent pressure survives over the dry ribs.
         // Only the discharged part owns free-sheet transmission. A mapped
         // channel can still carry attached water under such a dry slot.
