@@ -199,17 +199,19 @@ struct LampTown {
     void lists(){const auto t0=std::chrono::steady_clock::now();listsDo();if(const char* e=std::getenv("PERI_CIV_LAMPTELL");!e||*e!='1')return;
         const double s=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();uint64_t sum=1469598103934665603ull;const auto eat=[&](const auto& v){const auto* b=reinterpret_cast<const unsigned char*>(v.data());const size_t n=v.size()*sizeof(v[0]);for(size_t i=0;i<n;++i)sum=(sum^b[i])*1099511628211ull;sum=(sum^v.size())*1099511628211ull;};
         for(const auto& l:list){const std::vector<uint32_t> two{l.at,uint32_t(l.count)};eat(two);}eat(id);eat(table);eat(key);if(slim()){eat(brief);eat(near);}std::fprintf(stderr,"LAMPLISTS %zu lamps %zu cells %zu ids by %d in %.3f s, checksum %016llx\n",lamp.size(),slim()?brief.size():list.size(),slim()?near.size():id.size(),crew(),s,static_cast<unsigned long long>(sum));}
+    // When each of the first `end` lamps goes out, worked out once: take() asks for it up to 24 times for every lamp in every cell.
+    std::vector<double> ends(int end)const{std::vector<double> t;t.reserve(size_t(end));for(int n=0;n<end;++n)t.push_back(civcity::dusk::until(lamp[size_t(n)].rank));return t;}
     void listsDo(){if(visibleCells())return;if(crew()>1&&lamp.size()>=256){listsWide(crew());return;}Sorting s;add(s,int(lamp.size()));finish(s);}
     // Lamps come in rising order, so a copy of a sorting of the first lamps goes on exactly where it stopped: the same lists as from the beginning.
     void add(Sorting& on,int end){
         // Only the best "most" of a cell are kept while going through the lamps. They come in rising order, so among equals the earlier lamp stays in front.
         table.swap(on.table);key.swap(on.key);std::vector<Best>& best=on.best;size_t& pairs=on.pairs;if(table.empty()){table.assign(1024,-1);key.assign(1024,-1);}
         const auto grow=[&]{std::vector<int> t(table.size()*2,-1);std::vector<int64_t> q(key.size()*2,-1);t.swap(table);q.swap(key);for(size_t i=0;i<q.size();i++)if(q[i]!=-1){const size_t s=slot(q[i]);key[s]=q[i];table[s]=t[i];}};
-        for(int n=on.upto;n<end;n++){const Lamp& l=lamp[n];const int r=int(std::ceil(l.reach/cell));const int c[3]={int(std::floor(l.at.x/cell)),int(std::floor(l.at.y/cell)),int(std::floor(l.at.z/cell))};const float p=std::max({l.power.x,l.power.y,l.power.z});
+        const std::vector<double> till=ends(end);for(int n=on.upto;n<end;n++){const Lamp& l=lamp[n];const int r=int(std::ceil(l.reach/cell));const int c[3]={int(std::floor(l.at.x/cell)),int(std::floor(l.at.y/cell)),int(std::floor(l.at.z/cell))};const float p=std::max({l.power.x,l.power.y,l.power.z});
             for(int k=-r;k<=r;k++)for(int j=-r;j<=r;j++)for(int i=-r;i<=r;i++){const auto off=[&](int e,float v){const float a=(e)*cell;return std::max(0.f,std::max(a-v,v-a-cell));};const float dx=off(c[0]+i,l.at.x),dy=off(c[1]+j,l.at.y),dz=off(c[2]+k,l.at.z),rr=dx*dx+dy*dy+dz*dz;if(!(rr<l.reach*l.reach))continue;
                 const int64_t name=keyOf(c[0]+i,c[1]+j,c[2]+k);const float w=p/(rr+16);size_t s=slot(name);pairs++;
                 if(key[s]==-1){if(best.size()*2+4>table.size()){grow();s=slot(name);}key[s]=name;table[s]=int(best.size());best.push_back({});}
-                best[size_t(table[s])].take(w,n,[&](int e_){return civcity::dusk::until(lamp[size_t(e_)].rank);});}}
+                best[size_t(table[s])].take(w,n,[&](int e_){return till[size_t(e_)];});}}
         on.upto=std::max(on.upto,end);table.swap(on.table);key.swap(on.key);
     }
     void finish(Sorting& on){
@@ -232,13 +234,13 @@ struct LampTown {
         struct Part {Pages<Best> best;Pages<uint64_t> first;Pages<int64_t> name,key;Pages<int> table,ids;Pages<uint16_t> count;size_t pairs=0,spare=0;std::exception_ptr bad;
             size_t slot(int64_t k)const{const size_t m=table.size()-1;size_t i=LampTown::bucket(k,m);while(key[i]!=-1&&key[i]!=k)i=(i+1)&m;return i;}
             void grow(){Pages<int> t(table.size()*2,-1);Pages<int64_t> q(key.size()*2,-1);t.swap(table);q.swap(key);for(size_t i=0;i<q.size();i++)if(q[i]!=-1){const size_t s=slot(q[i]);key[s]=q[i];table[s]=t[i];}}};
-        std::vector<Part> part(static_cast<size_t>(many));const int room=most;
+        std::vector<Part> part(static_cast<size_t>(many));const int room=most;const std::vector<double> till=ends(int(lamp.size()));
         const auto work=[&](int me){Part& m=part[size_t(me)];try{m.table.assign(1024,-1);m.key.assign(1024,-1);
             for(int n=0;n<int(lamp.size());n++){const Lamp& l=lamp[n];const int r=int(std::ceil(l.reach/cell));const int c[3]={int(std::floor(l.at.x/cell)),int(std::floor(l.at.y/cell)),int(std::floor(l.at.z/cell))};const float p=std::max({l.power.x,l.power.y,l.power.z});const uint64_t side=uint64_t(2*int64_t(r)+1);
                 for(int k=-r;k<=r;k++){if(((c[2]+k)%many+many)%many!=me)continue;for(int j=-r;j<=r;j++)for(int i=-r;i<=r;i++){const auto off=[&](int e,float v){const float a=(e)*cell;return std::max(0.f,std::max(a-v,v-a-cell));};const float dx=off(c[0]+i,l.at.x),dy=off(c[1]+j,l.at.y),dz=off(c[2]+k,l.at.z),rr=dx*dx+dy*dy+dz*dz;if(!(rr<l.reach*l.reach))continue;
                     const int64_t name=keyOf(c[0]+i,c[1]+j,c[2]+k);const float w=p/(rr+16);size_t s=m.slot(name);m.pairs++;
                     if(m.key[s]==-1){if(m.best.size()*2+4>m.table.size()){m.grow();s=m.slot(name);}m.key[s]=name;m.table[s]=int(m.best.size());m.best.push_back({});m.name.push_back(name);m.first.push_back((uint64_t(n)<<36)|((uint64_t(k+r)*side+uint64_t(j+r))*side+uint64_t(i+r)));}
-                    m.best[size_t(m.table[s])].take(w,n,[&](int e_){return civcity::dusk::until(lamp[size_t(e_)].rank);});}}}
+                    m.best[size_t(m.table[s])].take(w,n,[&](int e_){return till[size_t(e_)];});}}}
             Pages<int>().swap(m.table);Pages<int64_t>().swap(m.key);size_t all=0;for(const Best& b:m.best)all+=size_t(b.count);m.ids.reserve(all);m.count.reserve(m.best.size());for(const Best& b:m.best){b.give(m.ids);m.count.push_back(uint16_t(b.count));}m.spare=m.best.capacity()*sizeof(Best);Pages<Best>().swap(m.best);}catch(...){m.bad=std::current_exception();}};
         {std::vector<std::thread> team;struct Join {std::vector<std::thread>& t;~Join(){for(auto& q:t)if(q.joinable())q.join();}} join{team};team.reserve(size_t(many));for(int k=1;k<many;++k)team.emplace_back(work,k);work(0);}
         for(const Part& m:part)if(m.bad)std::rethrow_exception(m.bad);

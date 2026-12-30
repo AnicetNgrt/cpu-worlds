@@ -3,14 +3,22 @@
 // climbing against what stands in its way. One height field per place; the maker of the city and the picture use the same plan.
 #include "ground.hpp"
 #include <functional>
+#include <immintrin.h>
 #include <memory>
 #include <mutex>
 #include <thread>
 namespace civ::rock {
-inline double noise3(double x,double y,double z,unsigned seed){      // smooth, 0..1, one wave per metre
-    const auto h=[&](int64_t i,int64_t j,int64_t k){uint64_t q=uint64_t(i)*0x9e3779b97f4a7c15ull^uint64_t(j)*0xc2b2ae3d27d4eb4full^uint64_t(k)*0x165667b19e3779f9ull^uint64_t(seed)*0x27d4eb2f165667c5ull;q=(q^(q>>31))*0xbf58476d1ce4e5b9ull;q^=q>>29;q*=0x94d049bb133111ebull;return double((q^(q>>32))>>11)*0x1p-53;};
-    const double fx=std::floor(x),fy=std::floor(y),fz=std::floor(z);const auto e=[](double t){return t*t*(3-2*t);};const double a=e(x-fx),b=e(y-fy),c=e(z-fz);const int64_t i=int64_t(fx),j=int64_t(fy),k=int64_t(fz);const auto m=[](double p,double q,double t){return p+(q-p)*t;};
-    return m(m(m(h(i,j,k),h(i+1,j,k),a),m(h(i,j+1,k),h(i+1,j+1,k),a),b),m(m(h(i,j,k+1),h(i+1,j,k+1),a),m(h(i,j+1,k+1),h(i+1,j+1,k+1),a),b),c);
+// The eight corners of the cube are hashed side by side: the same steps in the same order as one after another, so the same number to the last bit.
+__attribute__((target("avx512f,avx512dq"))) inline double noise3(double x,double y,double z,unsigned seed){      // smooth, 0..1, one wave per metre
+    const uint64_t A=0x9e3779b97f4a7c15ull,B=0xc2b2ae3d27d4eb4full,C=0x165667b19e3779f9ull;
+    const double fx=std::floor(x),fy=std::floor(y),fz=std::floor(z);const auto e=[](double t){return t*t*(3-2*t);};const double a=e(x-fx),b=e(y-fy),c=e(z-fz);
+    const uint64_t i=uint64_t(int64_t(fx))*A,j=uint64_t(int64_t(fy))*B,k=uint64_t(int64_t(fz))*C^uint64_t(seed)*0x27d4eb2f165667c5ull,l=(uint64_t(int64_t(fz))*C+C)^uint64_t(seed)*0x27d4eb2f165667c5ull,I=i+A,J=j+B;
+    // Lanes 0..3 the near corners in x, 4..7 the far ones; in each four: y, y+1, y, y+1 at z, z, z+1, z+1.
+    __m512i q=_mm512_xor_si512(_mm512_setr_epi64(i,i,i,i,I,I,I,I),_mm512_xor_si512(_mm512_setr_epi64(j,J,j,J,j,J,j,J),_mm512_setr_epi64(k,k,l,l,k,k,l,l)));
+    q=_mm512_mullo_epi64(_mm512_xor_si512(q,_mm512_srli_epi64(q,31)),_mm512_set1_epi64(0xbf58476d1ce4e5b9ull));q=_mm512_mullo_epi64(_mm512_xor_si512(q,_mm512_srli_epi64(q,29)),_mm512_set1_epi64(0x94d049bb133111ebull));
+    const __m512d h=_mm512_mul_pd(_mm512_cvtepu64_pd(_mm512_srli_epi64(_mm512_xor_si512(q,_mm512_srli_epi64(q,32)),11)),_mm512_set1_pd(0x1p-53));
+    const __m256d p=_mm512_castpd512_pd256(h),r=_mm256_add_pd(p,_mm256_mul_pd(_mm256_sub_pd(_mm512_extractf64x4_pd(h,1),p),_mm256_set1_pd(a)));
+    alignas(32) double s[4];_mm256_store_pd(s,r);const double u=s[0]+(s[1]-s[0])*b,v=s[2]+(s[3]-s[2])*b;return u+(v-u)*c;
 }
 // Relief of the frozen skin at one point, metres, mean near 0. Plates of about `size`; how: 0 broken plates, 1 ropes.
 struct Skin {double h=0,crack=0,rope=0,pick=0,edge=0,x=0,z=0,along=0;};      // pick: this plate's own number; edge: metres to its rim; x, z: from its middle; along: its slope
