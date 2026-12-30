@@ -93,12 +93,14 @@ def want(top, languages, flights, runs):
     subprocess.run(['/opt/cpuw/llvm/bin/clang++', '-std=c++20', '-O3', '-march=x86-64-v3', '-static-libstdc++', f'-I{top}/contracts',
                     f'{top}/benchmark/player.cpp', '-o', f'{HOME}/player'], check=True)
     player = put(f'{HOME}/player', 'programs')
+    subprocess.run(['make', '-s', '-j', '-C', f'{top}/platform/play', 'build/flight'], check=True)
     worker = put(f'{top}/benchmark/worker.py', 'programs')
     with ThreadPoolExecutor() as pool:
         programs = dict(zip(have, pool.map(lambda l: build(top, l), have)))
     tracks = {}
     os.makedirs(f'{HOME}/tracks', exist_ok=True)
-    for name, data in maker.tracks(None if flights == 'all' else flights.split(',')):
+    hidden = [f'{HOME}/hidden/{f}' for f in sorted(os.listdir(f'{HOME}/hidden'))]
+    for name, data in maker.tracks(f'{top}/platform/play/build/flight', None if flights == 'all' else flights.split(','), hidden):
         open(f'{HOME}/track', 'wb').write(data)
         tracks[name] = put(f'{HOME}/track', 'tracks'), len(data) // maker.RECORD
     db = database()
@@ -236,7 +238,7 @@ def report(seconds):
 
 
 if __name__ == '__main__':
-    os.makedirs(HOME, exist_ok=True)
+    os.makedirs(f'{HOME}/hidden', exist_ok=True)
     do, *rest = sys.argv[1:] or ['']
     if do == 'serve':
         random.seed()

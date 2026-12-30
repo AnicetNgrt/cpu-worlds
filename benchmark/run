@@ -29,6 +29,8 @@ def main():
 
     began = time.time()
     boat('push', queue, TOP, '--to', '/home/user/bench/source')
+    if os.path.isdir(f'{PRIVATE}/hidden-flights'):
+        boat('push', queue, f'{PRIVATE}/hidden-flights', '--to', '/home/user/bench/hidden')
     said = boat('ssh', queue, f'python3 bench/source/benchmark/line.py want /home/user/bench/source {language} {flight} {runs}')
     now = json.loads(said.strip().splitlines()[-1])
     print(now, flush=True)

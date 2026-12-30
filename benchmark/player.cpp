@@ -1,6 +1,8 @@
 // Plays the platform's side of contracts/frame.h for one flight, as fast as the engine can draw it, on one VM.
 //   player ENGINE FLIGHT [VIDEO]   FLIGHT holds one CpuwCamera after another, without movers
 // Shows a camera, waits for its picture, shows the next. Only that wait counts. Prints one line of JSON.
+// "fps" is what 16 cores of our own would give: hosts are shared, and a VM often gets half of its cores' time or less.
+// The clock that the engine's threads really got (cycles / seconds on a core) is set right to CLOCK. "raw_fps" is by the wall.
 // VIDEO gets a quarter of the size in both directions, made after the last picture so it costs no speed.
 #include "frame.h"
 #include <algorithm>
@@ -25,6 +27,7 @@
 
 constexpr size_t RECORD = offsetof(CpuwCamera, movers);
 constexpr int W = CPUW_WIDTH / 4, H = CPUW_HEIGHT / 4 / 2 * 2, SMALL = W * H * 3 / 2, RATE = 24;
+constexpr double CLOCK = 3.83e9;  // cycles per second of a busy core on a host that nobody else uses
 
 static double now() {
   timespec t;
@@ -170,7 +173,9 @@ int main(int argc, char **argv) {
 
   double sum = 0;
   for (double w : waits) sum += w;
-  printf("{\"pictures\":%zu,\"seconds\":%.4f,\"fps\":%.3f,\"first_s\":%.3f,\"cpu_s\":%.4f,\"video_s\":%.3f,\"stolen_s\":%.2f,\"cycles\":%.5g,\"instructions\":%.5g,\"each_s\":[", waits.size(), sum, waits.size() / sum, first, cpu / count, now() - drawn, lost, read_count(cycles) / count, read_count(instructions) / count);
+  const double cycled = read_count(cycles), scale = cycled > 0 && cpu > 0 ? cycled / cpu / CLOCK : 1;
+  for (double &w : waits) w *= scale;
+  printf("{\"pictures\":%zu,\"seconds\":%.4f,\"fps\":%.3f,\"raw_fps\":%.3f,\"first_s\":%.3f,\"cpu_s\":%.4f,\"video_s\":%.3f,\"stolen_s\":%.2f,\"cycles\":%.5g,\"instructions\":%.5g,\"each_s\":[", waits.size(), sum, waits.size() / sum / scale, waits.size() / sum, first, cpu / count, now() - drawn, lost, cycled / count, read_count(instructions) / count);
   for (size_t i = 0; i < waits.size(); i += RATE) { // pictures per second in each second of the flight
     double part = 0;
     size_t n = std::min<size_t>(RATE, waits.size() - i);
