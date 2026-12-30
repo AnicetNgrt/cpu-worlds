@@ -85,11 +85,12 @@ struct Pack {
     // any: only whether rock stands in the way, not where. Two programs of the same text, so each keeps only its own questions and a profile tells them apart.
     bool trace(V3 o,V3 d,double from,double far,double pixel,double& t,double& cell,int& face,bool any=false)const{return any?march<true>(o,d,from,far,pixel,t,cell,face):march<false>(o,d,from,far,pixel,t,cell,face);}
     template<bool any> [[gnu::noinline]] bool march(V3 o,V3 d,double from,double far,double pixel,double& t,double& cell,int& face)const{
-        double a=from,b=far;int in=0;for(int k=0;k<3;++k){if(std::abs(d[k])<1e-12){if(o[k]<lo[k]||o[k]>hi[k])return false;continue;}double u=(lo[k]-o[k])/d[k],v=(hi[k]-o[k])/d[k];if(u>v)std::swap(u,v);if(u>a){a=u;in=d[k]>0?-(k+1):k+1;}b=std::min(b,v);}
-        if(!(a<b))return false;
+        double a=from,out_=1e30;int in=0;for(int k=0;k<3;++k){if(std::abs(d[k])<1e-12){if(o[k]<lo[k]||o[k]>hi[k])return false;continue;}double u=(lo[k]-o[k])/d[k],v=(hi[k]-o[k])/d[k];if(u>v)std::swap(u,v);if(u>a){a=u;in=d[k]>0?-(k+1):k+1;}out_=std::min(out_,v);}
+        const double b=std::min(far,out_);if(!(a<b))return false;
         const V3 inv{std::abs(d.x)>1e-12?1/d.x:0,std::abs(d.y)>1e-12?1/d.y:0,std::abs(d.z)>1e-12?1/d.z:0};const double fine=pixel>.1?.01:2e-5;      // rays that only gather light: 1 cm is enough
         double s=a+1e-5,was=s,held=1e-3;bool air=false,held_=false;Spot q{};V3 top;face=0;
-        for(int n=0;n<2000&&s<b;++n){
+        // The nearest rock is looked for up to the first step beyond `far`, and then compared with `far`: whoever asks further finds the same rock at the same place.
+        for(int n=0;n<2000&&(any?s<b:s<out_&&was<b);++n){
             const V3 p=o+d*s;
 #ifdef STEPS
             ++steps[any?1:0][0];
@@ -101,7 +102,7 @@ struct Pack {
             if(held_)top=q.lo+V3{q.size,q.size,q.size};}      // steps inside one brick need no new search
             if(!held_){
                 double out=1e30;if(inv.x!=0)out=((inv.x>0?q.lo.x+q.size:q.lo.x)-p.x)*inv.x;if(inv.y!=0)out=std::min(out,((inv.y>0?q.lo.y+q.size:q.lo.y)-p.y)*inv.y);if(inv.z!=0)out=std::min(out,((inv.z>0?q.lo.z+q.size:q.lo.z)-p.z)*inv.z);out=std::max(out,0.)+1e-5;
-                const double v=emptyD(q.ref);if(v<0){if(!air&&in){t=a;cell=q.size/CELLS;face=in;return true;}if(air){t=s;cell=q.size/CELLS;return true;}was=s;s+=out;continue;}      // a start inside rock looks on until it comes out
+                const double v=emptyD(q.ref);if(v<0){if(!air&&in){t=a;cell=q.size/CELLS;face=in;return true;}if(air){t=s;cell=q.size/CELLS;return t<b;}was=s;s+=out;continue;}      // a start inside rock looks on until it comes out
                 air=true;was=s;held=v;const V3 c=q.lo+V3{q.size/2,q.size/2,q.size/2};s+=std::max(out,v-(p-c).size());continue;
             }
             cell=q.size/CELLS;const double v=value(q,p);
