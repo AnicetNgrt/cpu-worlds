@@ -75,7 +75,7 @@ function draw(d) {
     tile('Game', `<i style="background:var(${state[0]})"></i>${state[1]}`, d.up ? `since ${clock(d.up.since)}<br>checked ${clock(d.up.at)}` : '') +
     tile('Perfect runs in a row', `${flown > LATE ? 0 : d.row} of 10`, `every picture, gap to 0.25 s<br>${at}`) +
     tile('Pictures per second', num(of('fps')), flights, 'ages') + tile('Longest gap, seconds', num(of('gap')), flights, 'ages') +
-    tile('CPU-seconds per picture', 'not known', `${clock('2026-12-30T18:55:00Z')}: the numbers shown here before were wrong`) +
+    tile('CPU-seconds per picture', last?.cpu ? num(last.cpu.cpu_s / last.cpu.pictures) : 'not known', (last?.cpu ? `${last.cpu.pictures} pictures, all players<br>${clock(last.cpu.at)}<br>` : '') + `numbers shown before ${clock('2026-12-30T18:49:00Z')} were wrong`, 'ages') +
     tile('Game machines', ours ? ours.count : '–', ours ? `goal 20 · $${ours.dollars.toFixed(2)} per hour<br>${time(d.vms)}` : 'unknown') +
     (last ? '<section class="card ages"><h2>Pictures per second</h2><div id="fps"></div></section><section class="card ages"><h2>Longest gap, seconds</h2><div id="gap"></div></section>' : '') +
     (last ? `<section class="card wide ages"><h2>${at}</h2><table><tr><th><th>Pictures/s<th>Gap, s<th>Delay, ms<th>Lost` + d.routes.map(([id, n]) => { const f = last.flights[id];

@@ -12,6 +12,7 @@ Owner: platform. One JSON line per place and movement.
 - `fps` counts pictures a browser really showed, not pictures sent.
 - `input_to_picture_ms` is the median age of the newest input a shown picture contains.
 - CPU-seconds per picture are not in these lines. Lines before 30 December 2026, 19:00 UTC, have `cpu_s` and `cpu_pictures`: wrong, do not use. They came from the gateway's counters, which add up the clock of the whole worker process from order to answer for every strip, so work for other players and overlapping pictures counts several times.
+- The true number is one line per run in `cpu.jsonl`, for all players together: `{"at":"2026-12-30T19:05:30Z","seconds":352.1,"cpu_s":5120.4,"pictures":310,"vms":20}`. `cpu_s` is the processor time that the worker programs in use took on all drawing VMs, read from `/proc` before and after, with their background work. `pictures` are the whole pictures the gateway finished in those seconds. When one VM does not answer or the drawing group changes, there is no line.
 - `pictures_made` comes from the picture numbers. It must equal `pictures_shown`.
 - `vms` is how many workers drew the last picture. `players` counts the robot too.
 - `browser_cores` is how many processor cores Chrome used, to prove that the browser is not the limit.

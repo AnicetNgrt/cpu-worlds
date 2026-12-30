@@ -3,6 +3,7 @@
 over ssh. /compiler-race/ is the benchmark's own page, passed on from its queue through Boat's private link.
 Keeps everything in memory, itself included: this VM's disk is full. Listens on localhost, behind nginx."""
 import collections, http.cookiejar, json, os, shutil, subprocess, threading, time, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WATCH, BUILDER = os.environ['WATCH_VM'], os.environ['BUILDER_VM']
@@ -31,6 +32,35 @@ def deployments():
 def renderer():  # the watch VM knows which VM to ask, and what
     vm, _, program = boat('ssh', WATCH, "sed -n 's/^RENDERER_VM=//p' watch-private/env; cat cpu-worlds/platform/watch/renderer.py").partition('\n')
     return {**json.loads(boat('ssh', vm, 'nice -n 19 python3 -', input=program)), 'at': time.time()}
+
+# CPU-seconds per picture: what the worker programs of the drawing group in use have used on all their VMs between two reads during the hourly
+# flights, divided by the whole pictures the gateway finished for all players in the same time. A read is one short command per VM, 0.02 s of CPU.
+READ = "for p in $(pgrep -x worker); do echo $p $(readlink /proc/$p/exe) $(awk '{print $22, $14 + $15}' /proc/$p/stat); done"
+STATE = "cat /home/user/peri/.renderer*/current.json && echo && curl -s -m 5 localhost:8080/health"
+
+def clocks():
+    """Finished pictures, the time, and the CPU-seconds of every worker process in use. Any VM that does not answer makes it fail."""
+    vms = [v['id'] for v in json.loads(boat('list', '--json'))['sandboxes'] if v['name'].startswith(('perihelion-sweep', 'perihelion-release-bank'))]
+    gateway = boat('ssh', WATCH, "sed -n 's/^RENDERER_VM=//p' watch-private/env").strip()
+    with ThreadPoolExecutor(24) as pool:
+        answers = pool.map(lambda vm: boat('ssh', vm, READ), vms)
+        state, health = (json.loads(l) for l in boat('ssh', gateway, STATE).splitlines() if l.startswith('{'))
+        at, rows = time.time(), [(vm, *l.split()) for vm, text in zip(vms, answers) for l in text.splitlines()]
+    image = '/images/' + state['to']['image']
+    mine = [r for r in rows if image in r[2]] or [r for r in rows if r[2] == '/home/user/peri/worker']  # the older version has no folder of its own
+    return state['epoch'], health['sharing']['poly']['phase62']['complete'], at, {(vm, pid, born): int(ticks) / 100 for vm, pid, _, born, ticks in mine}
+
+def cost():
+    while True:
+        try:
+            time.sleep((330 - time.time()) % 3600)  # the flights begin 5 minutes past the hour and take 7
+            before = clocks(); time.sleep(350); after = clocks()
+            pictures, seconds = after[1] - before[1], after[2] - before[2]
+            if before[0] != after[0] or before[3].keys() != after[3].keys() or pictures < 1: raise ValueError('The drawing group changed')
+            used = sum(after[3].values()) - sum(before[3].values())
+            row = {'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(before[2])), 'seconds': round(seconds, 1), 'cpu_s': round(used, 1), 'pictures': pictures, 'vms': len(after[3])}
+            boat('ssh', WATCH, 'cat >> watch-data/cpu.jsonl', input=json.dumps(row) + '\n')
+        except Exception as e: print('CPU:', type(e).__name__, e, flush=True)
 
 def refresh():
     known = {'vms': None, 'deployments': None}
@@ -77,4 +107,5 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
 threading.Thread(target=refresh, daemon=True).start()
+threading.Thread(target=cost, daemon=True).start()
 ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('PORT', 8791))), Handler).serve_forever()

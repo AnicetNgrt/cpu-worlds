@@ -62,6 +62,10 @@ for run in reversed(history):
     if not perfect(run): break
     row += 1
 
+cost = lines('cpu.jsonl', 1 << 20)
+for run in history:
+    run['cpu'] = next((c for c in cost if 0 <= when(c['at']) - when(run['at']) < 600), None)
+
 checks = lines('up.jsonl', 4 << 20)
 since = None
 for c in reversed(checks):

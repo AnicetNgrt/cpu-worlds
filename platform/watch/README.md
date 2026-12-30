@@ -10,7 +10,7 @@ Ten test flights on the live link every hour, a check every minute, and the dash
 | `page.html` | The dashboard |
 | `page.py` | Puts pages and records together |
 | `renderer.py` | Which renderer draws for the players now, since when, on how many machines, and why. Reads the gateway's own note and compares it with its log. Runs on the gateway's VM, sent there every minute |
-| `relay.py`, `dashboard.service` | `cpuw-dashboard.service` on the VM that holds the dashboard's link. That disk is full, so the service loads `relay.py` from the watch VM and keeps everything in memory. Every minute it sends the running VMs and the last deployments to the watch VM and gets the page back, over ssh |
+| `relay.py`, `dashboard.service` | `cpuw-dashboard.service` on the VM that holds the dashboard's link. That disk is full, so the service loads `relay.py` from the watch VM and keeps everything in memory. Once an hour it also reads the processor time of the drawing programs, as in [metrics](../../contracts/metrics.md). Every minute it sends the running VMs and the last deployments to the watch VM and gets the page back, over ssh |
 
 Everything but the relay runs on the watch VM. Data only moves over ssh. No port is open.
 
