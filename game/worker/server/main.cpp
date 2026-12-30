@@ -60,6 +60,8 @@ void renderBeamBegin(const Camera*,int);
 using namespace std;
 using Clock=chrono::steady_clock;
 using Bytes=vector<uint8_t>;
+// A thread's stack holds its thread_local tables too, 5 MB of the usual 8, and a deep call in the rest ends the program. Room for both, taken only where it is used.
+static const int stackRoom=[]{pthread_attr_t a;pthread_attr_init(&a);pthread_attr_setstacksize(&a,size_t(64)<<20);const int bad=pthread_setattr_default_np(&a);pthread_attr_destroy(&a);return bad;}();
 static uint32_t us(Clock::time_point t){return chrono::duration_cast<chrono::microseconds>(Clock::now()-t).count();}
 namespace glow_packet {
 using peri_glow::Grid;
