@@ -22,6 +22,7 @@ function islandAt(x,y,z){
 function downhill(unit,east,north,reach,level,here){
   return [east,north].map(w=>{const p=unit.map((v,k)=>v+w[k]*reach/radius),l=1/Math.hypot(...p);return (level(p[0]*l,p[1]*l,p[2]*l)-here)/reach})
 }
+const standOf=([,,,,,,,,amount,wild,mature,pine,broad,pioneer,soil,litter,dry,grant])=>({amount,wild,mature,pine,broad,pioneer,soil,litter,dry,grant})
 const isPalm=code=>code%48>=40
 // Twin of biosphere::islandGrove in render/life-store.hpp.
 function grove(x,y,z,h){
@@ -154,27 +155,18 @@ function trunkField(eye,range,seed,time,live,track=null){
       }
       let climb=isle?downhill(unit,...axes(),12,(a,b,c)=>islandAt(a,b,c)?.head??-4000,isle.head):null
       const opening=woodland(pointOnSphere,seed)
-      let stand=settle(lithosphere.soil,...pointOnSphere,opening,undefined,isle)
-      let amount=stand.amount
-      let presence=(isle?min(.858,max(0,(isle.green*(.20+.42*min(1,max(0,(isle.head-3)*.12)))*(1-.6*isle.near)+.5*isle.in)*1.146*(1+.569*(opening-.437)))):occupied(unit,opening,amount))*collar
       const connected=shoreCover&&Boolean(life)&&!isle
-      if(!(presence>0)||(!connected&&acceptance>presence))continue
-      const field=connected?rootGround(...unit).slice():{}
+      const field=connected?rootGround(opening,...unit).slice():{}      // the picture's own rule for this seed
+      const stand=connected?standOf(field):settle(lithosphere.soil,...pointOnSphere,opening,isle)
+      const amount=stand.amount
+      const presence=(connected?field[3]:isle?min(.858,max(0,(isle.green*(.20+.42*min(1,max(0,(isle.head-3)*.12)))*(1-.6*isle.near)+.5*isle.in)*1.146*(1+.569*(opening-.437)))):occupied(unit,opening,amount))*collar
+      const turnover=connected&&field[6]>0
+      const ceiling=turnover?1.42:1
+      if(!(presence>0)||acceptance>presence*ceiling)continue
       const h=connected?field[0]:surfaceHeight(0,...unit,field)*1e6
       if(!isle&&(connected?field[1]:field.wet)>.15)continue
       const rooted=isle?smooth((1.30-Math.hypot(...climb))/.55):connected?field[2]:rooting(...unit,h)
-      const turnover=connected&&field[6]>0
-      const ceiling=turnover?1.42:1
-      if(connected){
-        const pressure={available:field[3],loss:field[4],reed:field[5]}
-        if(pressure.available+pressure.loss+pressure.reed>0){
-          stand=settle(lithosphere.soil,...pointOnSphere,opening,pressure)
-          amount=stand.amount
-          presence=occupied(unit,opening,amount,pressure)*collar
-        }
-        if(acceptance>presence*ceiling)continue
-      }
-      const habitat=smooth((h-7791+(isle?17*isle.green:0))/19)*smooth((10390-h)/923)
+      const habitat=smooth((h-7791+(isle?17*isle.green:0))/19)*(connected?field[4]:smooth((10390-h)/923))
       // Match the native stem test even for an exactly zero dice roll.
       const probability=presence*habitat*rooted
       if(!(probability>0)||acceptance>probability*ceiling)continue

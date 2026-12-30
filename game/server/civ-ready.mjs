@@ -35,6 +35,6 @@ export async function settleCharts(){
   // Read only stationary survey bearings, before releasing the portal.
   if(prime?.some(p=>p.id===0)){
     const {rootGround}=await import('./landforms.mjs')
-    for(const p of prime)if(p.id===0)rootGround(...p.way)
+    for(const p of prime)if(p.id===0)rootGround(.5,...p.way)
   }
 }

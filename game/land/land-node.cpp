@@ -2,7 +2,7 @@
 //   rise(p)  p: Float64Array(8). In: p[0] body, p[1..3] the point in metres from the planet's centre (unit direction times radius).
 //            Out: p[4] metres of solved land (PERI_RANGES, PERI_VALLEYS) and, on Cinder, of craters (PERI_CRATERS=1), p[5] how far inside a solved square, 0 to 1
 //   sand(p)  In: p[0..3], p[6] ground, p[8] lake stage, p[9] bank margin in metres, p[10] water cover. Out: p[7] metres of sand (PERI_RAIN)
-//   dryness(p)  In: p[0..3]. Out: p[4] how bare the yearly climate leaves the ground of Pelagos, 0 to 1 (PERI_RAIN)
+//   dryness(p)  In: p[0..3]. Out: p[4] how bare the yearly climate leaves the ground of Pelagos, 0 to 1 (PERI_RAIN). Not where the land sheet has plants of its own
 #include <node_api.h>
 #include <algorithm>
 #include <cmath>
@@ -36,7 +36,7 @@ static napi_value sand(napi_env e,napi_callback_info i){double* p=asked(e,i,11);
     return nullptr;}
 static napi_value dryness(napi_env e,napi_callback_info i){double* p=asked(e,i);if(!p)return nullptr;const double k=1/std::hypot(p[1],p[2],p[3]);
 #ifdef WITH_DUNES
-    p[4]=peri::dunes::barren(p[1]*k,p[2]*k,p[3]*k);
+    const double d[3]={p[1]*k,p[2]*k,p[3]*k};p[4]=peri::dunes::barren(d[0],d[1],d[2])*(1.-peri::landplants::inside(d));
 #else
     p[4]=0;
 #endif
@@ -61,27 +61,37 @@ static napi_value footing(napi_env e,napi_callback_info i){
     p[8]=h->riverCover;p[9]=h->riverDepth;p[10]=h->riverWet;p[11]=h->lakeStage;      // of the still water here, metres over the sea; 0: none
     return nullptr;
 }
-// The ground under one tree, with the picture's own functions in the order of stands.hpp.
-//   roots(p)  In: p[1..3] the point. Out: p[0] height, m, p[1] wet, p[2] footing, p[3..5] what the river gives and takes: room, loss, reed, p[6..7] share and age of gaps
+// One seed of a tree, with the picture's own functions in the order of stands.hpp.
+//   roots(p)  In: p[0] how open the wood is here, p[1..3] the point. Out: p[0] height, m, p[1] wet, p[2] footing, p[3] the chance of a tree, 0: none, and nothing else is told,
+//             p[4] what the height leaves of it, p[6..7] share and age of gaps, p[8..17] the stand, succession::Site
 static napi_value roots(napi_env e,napi_callback_info i){
-    double* p=asked(e,i); if(!p)return nullptr;
+    double* p=asked(e,i,18); if(!p)return nullptr;
     using namespace peri;using namespace peri::geo;
-    const double k=1/std::hypot(p[1],p[2],p[3]),d[3]={p[1]*k,p[2]*k,p[3]*k};constexpr double R=planets[0][0]*1.e6;
+    const double k=1/std::hypot(p[1],p[2],p[3]),d[3]={p[1]*k,p[2]*k,p[3]*k},opening=p[0];constexpr double R=planets[0][0]*1.e6;
+    auto stand=succession::settle(d[0]*R,d[1]*R,d[2]*R,opening);
+    double chance=cover::rooted(d,opening,stand.amount);
+    p[3]=chance;p[6]=p[7]=0;
+    if(!(chance>0.))return nullptr;
     static thread_local auto site=std::make_unique<Frame>();
     site->init<true>(0,d[0],d[1],d[2]);
     p[0]=site->scalarHeight*1.e6;p[1]=site->riverWet;
     const float footing=alluvial::rooting(*site)*newland::stand(*site,d);
-    p[2]=footing;p[3]=p[4]=p[5]=p[6]=p[7]=0;
+    p[2]=footing;
     alluvial::Site<double> ward{};
     if(cover::active.roots&&alluvial::active()){
         auto supply=alluvial::at(*site);
         alluvial::substrate(supply,double(footing),p[0]);
-        if(supply.change()>0.){p[3]=supply.available;p[4]=supply.loss;p[5]=supply.reed;auto guilds=ecology::region(d[0]*R,d[1]*R,d[2]*R);ward=alluvial::establish(guilds,supply);}
+        if(supply.change()>0.){
+            auto guilds=ecology::region(d[0]*R,d[1]*R,d[2]*R);ward=alluvial::establish(guilds,supply);
+            p[3]=cover::alluvialChance(d,opening,ward.available,ward.loss);
+            if(ward.change()>0.)stand=succession::settle(d[0]*R,d[1]*R,d[2]*R,opening,&ward);
+        }
     }
-    if(cover::active.roots&&regrowth::active()){
-        const auto stand=succession::settle(d[0]*R,d[1]*R,d[2]*R,.5,ward.change()>0.?&ward:nullptr);
-        const auto gaps=regrowth::sample(*site,float(stand.dry),float(ward.available));p[6]=gaps.share;p[7]=gaps.gap;
-    }
+    const float known=landplants::inside(d);
+    const float t=std::clamp(float((10390.-p[0])/923.),0.f,1.f);p[4]=known+(1.f-known)*(t*t*(3.f-2.f*t));      // the sheet knows its own tree line
+    if(cover::active.roots&&regrowth::active()){const auto gaps=regrowth::sample(*site,float(stand.dry),float(ward.available));p[6]=gaps.share;p[7]=gaps.gap;}
+    const double all[]={stand.amount,stand.wild,stand.mature,stand.pine,stand.broad,stand.pioneer,stand.soil,stand.litter,stand.dry,stand.grant};
+    std::copy(all,all+10,p+8);
     return nullptr;
 }
 static napi_value state(napi_env e,napi_callback_info){napi_value o,v;napi_create_object(e,&o);napi_create_uint32(e,uint32_t(peri::ranges::active.list.size()),&v);napi_set_named_property(e,o,"squares",v);

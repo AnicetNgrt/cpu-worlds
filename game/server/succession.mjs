@@ -1,5 +1,4 @@
 import {life} from './life-store.mjs'
-import {assemble} from './alluvial.mjs'
 import {dryness} from './landforms.mjs'
 // The canopy model lives in planetary material coordinates. Four dry
 // matter pools occupy each site. Decomposition releases minerals into
@@ -96,7 +95,7 @@ const ramp=v=>v<0?0:v>1?1:v*v*(3-2*v)
 const blend=(a,b,t)=>a+(b-a)*t
 const clamp=v=>min(1,max(0,v))
 const cover=life?null:grow()
-export function settle(reserve,x,y,z,opening,bank,isle){
+export function settle(reserve,x,y,z,opening,isle){
   // Conserved roost terraces. The present nesting generation keeps
   // its old supports while forest succession proceeds outside it.
   let wild=1
@@ -123,10 +122,6 @@ export function settle(reserve,x,y,z,opening,bank,isle){
       const {green,share}=isle,put=(v,want)=>v+(green/Math.max(1e-6,share)*want-v)*share
       conifer=put(conifer,0);deciduous=put(deciduous,.06);humid=put(humid,.76);savanna=put(savanna,.05);grass=put(grass,.10);tundra=put(tundra,0);scrub=put(scrub,.02);sedges=put(sedges,.06)
     }
-    if(bank){
-      const adjusted=assemble({conifer,deciduous,humid,savanna,grass,tundra,scrub,sedges},bank)
-      ;({conifer,deciduous,humid,savanna,grass,tundra,scrub,sedges}=adjusted)
-    }
     const timber=conifer+deciduous+humid+savanna
     const recruitment=ramp((clamp(timber)-.013)*1.297)
     const spacing=clamp(.387+1.044*opening+.261*clamp(timber))
@@ -137,7 +132,7 @@ export function settle(reserve,x,y,z,opening,bank,isle){
     const mature=ramp((timber-.117)/.615)
     const dry=clamp(.041+scrub*1.35+grass*.47+savanna*1.04-humid*.51)
     const litter=clamp(grass+tundra+scrub+sedges+.311*timber)*255
-    return {amount,wild,mature,pine,broad,pioneer,soil,litter,dry,grant:bank?.available||0}
+    return {amount,wild,mature,pine,broad,pioneer,soil,litter,dry}
   }
   const u=(1+(x+(x<0?-f:f))*r)*176+.5,v=(1+(z+(z<0?-f:f))*r)*176+.5
   const i=floor(u),j=floor(v),q=i+j*354

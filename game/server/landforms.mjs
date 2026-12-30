@@ -10,7 +10,7 @@ const native=createRequire(import.meta.url)('./land.node')
 export const landforms=native.state()
 // PERI_RANGES_BROOKS=1 only together with a picture that has the brook rule for new land (a3639's brooks-patch): new islands get brooks of their own, and brooks on new land cut less deep
 export const brooks=landforms.squares>0&&true
-const solved=landforms.squares>0,valleys=landforms.valleys>0,pits=landforms.craters>0,dry=landforms.deserts>0,p=new Float64Array(12),RADIUS=[1e7,1.6e7,1.42e6,1.4e7,1.1e7]
+const solved=landforms.squares>0,valleys=landforms.valleys>0,pits=landforms.craters>0,dry=landforms.deserts>0,p=new Float64Array(18),RADIUS=[1e7,1.6e7,1.42e6,1.4e7,1.1e7]
 function place(body,x,y,z){const k=RADIUS[body]/Math.sqrt(x*x+y*y+z*z);p[0]=body;p[1]=x*k;p[2]=y*k;p[3]=z*k}
 // Metres of solved land at this direction; `inside` afterwards: 0 outside, 1 well inside a solved square, where other rules of relief stay out
 export let inside=0
@@ -24,8 +24,8 @@ export function gathered(x,y,z){if(!jointed)return 1;place(0,x,y,z);native.brook
 export function sand(body,x,y,z,land,lake=0,margin=1e6,cover=0){if(!dry)return 0;place(body,x,y,z);p[6]=land;p[8]=lake;p[9]=margin;p[10]=cover;native.sand(p);return p[7]}
 // How bare the yearly climate leaves the ground of Pelagos, 0 to 1
 export function dryness(x,y,z){place(0,x,y,z);native.dryness(p);return p[4]}
-// The ground under a tree: height in metres, wet, footing, room, loss and reed by the river, share and age of gaps. Valid until the next call
-export function rootGround(x,y,z){place(0,x,y,z);native.roots(p);return p}
+// One seed of a tree where the wood is this open: height in metres, wet, footing, chance, what the height leaves of it, share and age of gaps, the stand. Valid until the next call
+export function rootGround(opening,x,y,z){place(0,x,y,z);p[0]=opening;native.roots(p);return p}
 // Does this point of Pelagos lie on land that was solved anew?
 export function solvedLand(x,y,z){if(!solved)return false;const r=rise(0,x,y,z);return r!==0||inside>0}
 
