@@ -1,5 +1,5 @@
 // Stands in for the platform: moves a camera, takes every finished picture, checks it, measures. One JSON line at the end.
-// meter [--player NAME] [--fps 24] [--seconds 10] [--skip 2] [--flight NAME | --turn DEGREES_PER_SECOND | --still] [--min N] [--max N] [--heatmap] [--check] [--save FILE.i420] [--each]
+// meter [--player NAME] [--fps 24] [--seconds 10] [--skip 2] [--flight NAME | --turn DEGREES_PER_SECOND | --still] [--min N] [--max N] [--heatmap] [--check] [--save FILE.i420 (and its camera, FILE.i420.json)] [--each]
 #include <linux/futex.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -39,20 +39,23 @@ int main(int argc, char** argv) try {
     }
   });
   CpuwFrame* frame = nullptr; while (!frame && now_s() - begin < 20) { int ff = open((folder + "/frame").c_str(), O_RDONLY); struct stat s; if (ff >= 0 && !fstat(ff, &s) && s.st_size == off_t(sizeof(CpuwFrame))) frame = static_cast<CpuwFrame*>(mmap(nullptr, sizeof(CpuwFrame), PROT_READ, MAP_SHARED, ff, 0)); else usleep(20000); if (ff >= 0) close(ff); } if (!frame) throw std::runtime_error("the engine made no frame");
-  std::vector<double> gaps, delays, cpus, fresh; std::vector<uint8_t> copy(CPUW_PIXEL_BYTES), row(WIDTH); uint64_t seen = atom(frame->newest).load(), missed = 0, wrong = 0; double last = 0, from = 0, end = 0, vms = 0; int pictures = 0;
+  std::vector<double> gaps, delays, cpus, fresh; std::vector<uint8_t> copy(CPUW_PIXEL_BYTES), row(WIDTH); uint64_t seen = atom(frame->newest).load(), missed = 0, wrong = 0; double last = 0, from = 0, end = 0, vms = 0, time_of = 0; int pictures = 0;
   while (now_s() - begin < seconds + skip) {
     uint32_t w = atom(frame->wake).load(); uint64_t newest = atom(frame->newest).load(); if (newest <= seen) { timespec t{0, 100000000}; syscall(SYS_futex, &frame->wake, FUTEX_WAIT, w, &t, nullptr, 0); continue; }
     if (newest - seen > 3) missed += newest - seen - 3, seen = newest - 3;
     for (uint64_t n = seen + 1; n <= newest; n++) {
       const CpuwSlot& s = frame->slot[n % CPUW_SLOTS]; memcpy(copy.data(), s.pixels, CPUW_PIXEL_BYTES); double time = s.time, done = double(s.done_ns) * 1e-9, input = double(s.input_ns) * 1e-9, cpu = 0; for (float c : s.cpu_s) cpu += c; uint32_t used = s.vms; std::atomic_thread_fence(std::memory_order_seq_cst);
       if (atom(const_cast<uint64_t&>(s.number)).load() != n) { missed++; continue; }
+      time_of = time;
       if (check) { bool good = true; for (int y = 0; y < HEIGHT && good; y++) { burn_row(time, y, 0, WIDTH, row.data()); good = !memcmp(row.data(), &copy[size_t(y * WIDTH)], WIDTH); } for (int y = 0; y < HEIGHT / 2 && good; y++) { memset(row.data(), burn_tint(time, y), WIDTH / 2); good = !memcmp(row.data(), &copy[size_t(WIDTH * HEIGHT + y * WIDTH / 2)], WIDTH / 2); } wrong += !good; }
       if (each) fprintf(stderr, "%.4f gap %.1f delay %.1f cpu %.3f vms %u\n", done - begin, last > 0 ? (done - last) * 1000 : 0, (done - input) * 1000, cpu, used);
       if (done - begin > skip) { if (from > 0) gaps.push_back(done - last), pictures++, cpus.push_back(cpu), vms += used; else from = done; delays.push_back(done - input); end = done; } last = done;
     }
     seen = newest;
   }
-  stop = true; mover.join(); if (!save.empty()) { FILE* o = fopen(save.c_str(), "wb"); if (o) fwrite(copy.data(), 1, copy.size(), o), fclose(o); }
+  stop = true; mover.join(); if (!save.empty()) { FILE* o = fopen(save.c_str(), "wb"); if (o) fwrite(copy.data(), 1, copy.size(), o), fclose(o);
+    o = fopen((save + ".json").c_str(), "w"); if (o) fprintf(o, "{\"planet\":0,\"world\":1,\"time\":%.17g,\"fov_y\":%.17g,\"pos\":[%.17g,%.17g,%.17g],\"rot\":[%.17g,%.17g,%.17g,%.17g]}\n", time_of, cam->fov_y, cam->pos[0], cam->pos[1], cam->pos[2], cam->rot[0], cam->rot[1], cam->rot[2], cam->rot[3]), fclose(o);  // right for a resting camera
+  }
   if (gaps.empty()) throw std::runtime_error("no pictures"); gaps.push_back(now_s() - last); std::sort(gaps.begin(), gaps.end()); std::sort(delays.begin(), delays.end()); std::sort(cpus.begin(), cpus.end()); double cpu = 0; for (double c : cpus) cpu += c; auto at = [](auto& v, double q) { return v[std::min(v.size() - 1, size_t(q * double(v.size())))] * 1000; };
   printf("{\"asked_fps\":%.0f,\"fps\":%.1f,\"longest_gap_ms\":%.1f,\"gap_99_ms\":%.1f,\"delay_ms\":%.1f,\"delay_99_ms\":%.1f,\"vms\":%.1f,\"cpu_s_per_picture\":%.3f,\"cpu_s_per_s\":%.1f,\"pictures\":%d,\"not_read_in_time\":%lu,\"wrong\":%lu}\n", fps, pictures / (end - from), gaps.back() * 1000, at(gaps, 0.99), at(delays, 0.5), at(delays, 0.99), vms / pictures, cpu / pictures, cpu / (end - from), pictures, missed, wrong);
   return wrong ? 1 : 0;

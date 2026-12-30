@@ -48,7 +48,7 @@ struct Player {
 };
 
 struct Server {
-  std::string list, folder = shared_folder(); int poll = epoll_create1(0), wake = eventfd(0, EFD_NONBLOCK); std::vector<std::unique_ptr<Remote>> vms; std::vector<std::unique_ptr<Player>> players; uint64_t batches = 0; struct stat known{}; double now = now_s();
+  std::string list, folder = shared_folder(); int poll = epoll_create1(0), wake = eventfd(0, EFD_NONBLOCK); std::vector<std::unique_ptr<Remote>> vms; std::vector<std::unique_ptr<Player>> players; uint64_t batches = 0; int square = 64; struct stat known{}; double now = now_s();
 
   // VMs: the list, connections, messages
   void read_list() {
@@ -73,7 +73,7 @@ struct Server {
   void say(size_t i, uint32_t type, const void* a, size_t na, const void* b = nullptr, size_t nb = 0) { if (!vms[i]->ready) return; if (!vms[i]->link.say(type, a, na, b, nb)) fall(i, "cannot send"); else listen_to(i); }
   bool hear(size_t i, uint32_t type, const uint8_t* data, size_t size) {  // false: this makes no sense, drop the connection
     Remote& v = *vms[i];
-    if (type == HELLO) { Hello h; if (v.ready || size != sizeof h || !take(h, data, size) || h.version != WIRE_VERSION || h.build != build_number() || h.cores < 1 || h.cores > 1024) return false; v.cores = int(h.cores); v.ready = true; v.speed = 1; v.busy = 0.8; v.free_at = now; ping(i); return true; }
+    if (type == HELLO) { Hello h; if (v.ready || size != sizeof h || !take(h, data, size) || h.version != WIRE_VERSION || h.build != build_number() || h.cores < 1 || h.cores > 1024 || (h.square != 32 && h.square != 64)) return false; v.cores = int(h.cores); square = int(h.square); v.ready = true; v.speed = 1; v.busy = 0.8; v.free_at = now; ping(i); return true; }
     if (!v.ready) return false; Pong pong; if (type == PONG) { if (size != sizeof pong || !take(pong, data, size) || !(pong.taken >= 0 && pong.taken <= 1)) return false; v.taken = pong.taken; double t = now_s() - double(pong.value) * 1e-9; v.trip = std::clamp(std::min(v.trip * 1.0005, t), 1e-5, 1.0); return true; }
     Drawn d; if (!take(d, data, size)) return false; auto b = std::find_if(v.batches.begin(), v.batches.end(), [&](const Batch& x) { return x.id == d.batch; }); if (b == v.batches.end()) return d.batch <= batches;  // its player has left
     if (type == TILE) {
@@ -91,9 +91,10 @@ struct Server {
     if (!b.extra) p.off += now - b.due, p.offs++;
     if (!b.extra && raw > 1e-6) { v.busy += (std::clamp(raw / (v.cores * std::max(1e-6, double(e.draw_s))), 0.1, 1.0) - v.busy) * 0.1; if (p.lessons > 3) v.speed *= std::pow(std::clamp(expected / raw / v.speed, 0.3, 3.0), 0.05); }
     if (s.number < p.learned) return; if (s.number > p.learned) { p.cost = turn(p.cost, p.seen_by, s.view); p.shown = turn(p.shown, p.seen_by, s.view); p.seen_by = s.view; p.lessons++; }
+    const bool moved = raw * v.speed > 1.6 * expected || raw * v.speed < 0.6 * expected;  // the view changed. A single costly tile is more often a core the host took away for a moment
     for (size_t i = 0; i < cost.size(); i++) {
       const Rect r = s.tiles[size_t(b.tiles[i])].at; float sum = 1e-9f, is = float(cost[i] * v.speed); int n = 0; each_cell(r, [&](int c) { sum += p.cost[size_t(c)]; n++; });
-      float go = p.lessons < 2 ? 1 : is > 2 * sum || is < 0.5f * sum ? 0.6f : 0.25f, to = sum + (is - sum) * go; each_cell(r, [&](int c) { float& q = p.cost[size_t(c)]; q = to * (0.9f * q / sum + 0.1f / float(n)); });
+      float go = p.lessons < 2 ? 1 : moved ? 0.6f : 0.25f, to = sum + ((go < 0.3f ? std::min(is, 2 * sum) : is) - sum) * go; each_cell(r, [&](int c) { float& q = p.cost[size_t(c)]; q = to * (0.9f * q / sum + 0.1f / float(n)); });
     }
     p.learned = s.number;
   }
@@ -161,7 +162,7 @@ struct Server {
     if (!p.flying.empty() && idle < power * 0.5) return;
     if (p.camera && c.number > p.camera) p.interval += (std::clamp((now - p.arrived) / double(c.number - p.camera), 0.002, 0.2) - p.interval) * 0.05; p.camera = c.number; p.arrived = now;
     auto s = std::make_shared<Shot>(); s->number = p.next++; s->camera = c.number; s->input_ns = c.input_ns; s->eye = eye; s->view = view_of(eye).camera; s->heatmap = c.heatmap == 1; s->start = now; s->vms = int(mine.size());
-    Cells cost = p.lessons ? turn(p.cost, p.seen_by, s->view) : p.cost; double total = std::accumulate(cost.begin(), cost.end(), 0.0); s->tiles = cut(cost, float(total / (cores * 6)));
+    Cells cost = p.lessons ? turn(p.cost, p.seen_by, s->view) : p.cost; double total = std::accumulate(cost.begin(), cost.end(), 0.0); s->tiles = cut(cost, square == 32 ? float(total / (cores * 6)) : 1e30f);
     // A VM that still has much to do gets less. Small differences are left alone, so regions rest.
     std::vector<double> late(vms.size()), can(vms.size()), sorted; for (size_t i : mine) late[i] = vms[i]->batches.empty() ? 0 : std::max(0.0, vms[i]->free_at - now) + std::max(0.0, now - vms[i]->batches.front().due) * 2, sorted.push_back(late[i]);
     std::nth_element(sorted.begin(), sorted.begin() + long(sorted.size() / 2), sorted.end()); double middle = sorted[sorted.size() / 2], span = total / power; for (size_t i : mine) late[i] = std::fabs(late[i] - middle) < std::max(0.002, span * 0.2) ? 0 : std::max(0.0, late[i] - middle);
@@ -212,7 +213,10 @@ struct Server {
     p.brightest = p.brightest > 0 ? p.brightest + (top - p.brightest) * slow : top;
   }
   static void paint(const Player& p, uint8_t* out) {
-    Cells light(GRID); for (size_t i = 0; i < GRID; i++) light[i] = 50 + 165 * std::sqrt(std::min(1.f, p.shown[i] / p.brightest));
+    Cells light(GRID);
+    for (int y = 0; y < DOWN; y++) for (int x = 0; x < ACROSS; x++) {  // soft, so one odd cell does not sparkle
+      float sum = 0; for (int j = -1; j < 2; j++) for (int i = -1; i < 2; i++) sum += p.shown[size_t(std::clamp(y + j, 0, DOWN - 1) * ACROSS + std::clamp(x + i, 0, ACROSS - 1))] * float((2 - j * j) * (2 - i * i)) / 16; light[size_t(y * ACROSS + x)] = 50 + 165 * std::sqrt(std::min(1.f, sum / p.brightest));
+    }
     auto spread = [](const Cells& from, uint8_t* to, int wide, int high, int step) {  // smooth between the middles of the cells
       std::vector<float> a(size_t(wide) * DOWN); for (int y = 0; y < DOWN; y++) for (int x = 0; x < wide; x++) { float f = std::clamp((float(x) + 0.5f) / float(step) - 0.5f, 0.f, ACROSS - 1.001f); size_t i = size_t(y * ACROSS + int(f)); f -= std::floor(f); a[size_t(y * wide + x)] = from[i] * (1 - f) + from[i + 1] * f; }
       for (int y = 0; y < high; y++) { float f = std::clamp((float(y) + 0.5f) / float(step) - 0.5f, 0.f, DOWN - 1.001f); const float *r = &a[size_t(int(f) * wide)], *q = r + wide; f -= std::floor(f); for (int x = 0; x < wide; x++) to[y * wide + x] = uint8_t(r[x] * (1 - f) + q[x] * f + 0.5f); }

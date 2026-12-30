@@ -1,4 +1,4 @@
-// engine serve --workers FILE | engine work --listen ADDRESS | engine draw CAMERA.json PICTURE.png      See contracts/release.md.
+// engine serve --workers FILE | engine work --listen ADDRESS | engine draw CAMERA.json PICTURE.png (or .i420)      See contracts/release.md.
 // CPUW_PORT (7400), CPUW_SHM (/dev/shm/cpuw), CPUW_SCENE (places.json; default: world/places.json beside the program), CPUW_CACHE (/dev/shm)
 #include <signal.h>
 #include <sys/prctl.h>
@@ -15,7 +15,8 @@ static int draw(const std::string& camera, const std::string& picture) {  // the
   Json j = Json::parse(read_file(camera)); Eye e{}; e.planet = uint32_t(j["planet"].num(0)); e.world = uint32_t(j["world"].num(0)); e.time = j["time"].num(0); e.fov_y = j["fov_y"].num(1); for (int i = 0; i < 3; i++) e.pos[i] = j["pos"][i].num(0); for (int i = 0; i < 4; i++) e.rot[i] = j["rot"][i].num(0);
   if (!sane(e)) throw std::runtime_error(camera + ": not a camera");
   Pool pool; World world; world.open(pool); std::vector<Rect> tiles; for (int y = 0; y < HEIGHT; y += 64) for (int x = 0; x < WIDTH; x += 64) tiles.push_back({x, y, x + 64, std::min(y + 64, HEIGHT)});
-  Picture out; world.method->draw(view_of(e), tiles, out, pool); write_png(picture, out); return 0;
+  Picture out; world.method->draw(view_of(e), tiles, out, pool); if (picture.ends_with(".i420")) { FILE* f = fopen(picture.c_str(), "wb"); if (!f || fwrite(out.y(), 1, CPUW_PIXEL_BYTES, f) != CPUW_PIXEL_BYTES || fclose(f)) throw std::runtime_error("cannot write " + picture); } else write_png(picture, out);
+  return 0;
 }
 // Runs `job` in a child process and starts it again whenever it ends, sooner or later but at most every 0.2 s.
 template <class F> int keep_alive(F job) {

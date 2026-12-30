@@ -34,16 +34,21 @@ struct Worker {
     for (;;) {
       Task t; { std::unique_lock l(m); more.wait(l, [&] { return !urgent.empty() || !normal.empty(); }); auto& q = urgent.empty() ? normal : urgent; t = std::move(q.front()); q.pop_front(); }
       { std::lock_guard l(t.to->m); if (!t.to->alive) continue; }
-      const size_t n = t.tiles.size(); auto spot = [](Rect r) { return size_t(r.y0 / 32 * (WIDTH / 32) + r.x0 / 32); }; for (size_t i = 0; i < n; i++) index[spot(t.tiles[i])] = int(i);
-      std::vector<std::atomic<char>> sent(n);
+      const size_t n = t.tiles.size(); auto spot = [](Rect r) { return size_t(r.y0 / 32 * (WIDTH / 32) + r.x0 / 32); }; for (size_t i = 0; i < n; i++) index[spot(t.tiles[i])] = int(i);  // stale entries are checked against the tile itself
+      std::vector<std::atomic<char>> sent(n); std::vector<std::atomic<float>> cost(n);
       auto post = [&](size_t i) { if (sent[i].exchange(1)) return; uint8_t packed[PACKED]; size_t size = pack_tile(picture.bytes.data(), t.tiles[i], packed); Drawn d{t.job.batch, uint32_t(i), 0}; send(*t.to, TILE, &d, sizeof d, packed, size); };
-      picture.done = [&](Rect r) { size_t i = size_t(index[spot(r)]); if (i < n && !memcmp(&t.tiles[i], &r, sizeof r)) post(i); };
-      pool.per_tile.assign(n, 0); double from = now_s(); world.method->draw(view_of(t.job.eye), t.tiles, picture, pool); double took = now_s() - from; picture.done = nullptr;
+      picture.done = [&](Rect r) {  // may be more or less than one of our tiles
+        float spent = float(double(__rdtsc() - Pool::job_since) * tick_seconds() / (r.x1 - r.x0) / (r.y1 - r.y0)); Pool::job_since = __rdtsc();
+        for (int y = r.y0 & ~31; y < r.y1; y += 32) for (int x = r.x0 & ~31; x < r.x1; x += 32) {
+          size_t i = size_t(index[spot({x, y, 0, 0})]); if (i >= n) continue; const Rect& q = t.tiles[i]; if (q.x0 != x || q.y0 != y) continue;
+          int w = std::min(r.x1, q.x1) - std::max(r.x0, q.x0), h = std::min(r.y1, q.y1) - std::max(r.y0, q.y0); if (w > 0 && h > 0) cost[i] += spent * float(w * h); if (r.x0 <= q.x0 && r.y0 <= q.y0 && r.x1 >= q.x1 && r.y1 >= q.y1) post(i);
+        }
+      };
+      double from = now_s(); world.method->draw(view_of(t.job.eye), t.tiles, picture, pool); double took = now_s() - from; picture.done = nullptr;
       for (size_t i = 0; i < n; i++) post(i);
       Done d{t.job.batch, {}, float(took), uint32_t(n)}; auto stages = pool.take_seconds(); double all = 0, known = 0; for (int s = 0; s < STAGES; s++) d.cpu_s[s] = float(stages[size_t(s)]), all += stages[size_t(s)];
-      std::vector<float> cost(n); for (size_t i = 0; i < n; i++) known += cost[i] = float(double(pool.per_tile[i]) * tick_seconds());
-      for (auto& c : cost) c += float(std::max(0.0, all - known) / double(n));  // work that belongs to no single tile
-      send(*t.to, DONE, &d, sizeof d, cost.data(), n * sizeof(float));
+      for (auto& c : cost) known += c; std::vector<float> each(n); for (size_t i = 0; i < n; i++) each[i] = cost[i] + float(std::max(0.0, all - known) / double(n));  // the rest belongs to no single tile
+      send(*t.to, DONE, &d, sizeof d, each.data(), n * sizeof(float));
     }
   }
 };
@@ -68,7 +73,7 @@ int work(const std::string& listen_on) {
     std::erase_if(clients, [](auto& c) { std::lock_guard l(c->m); return !c->alive; });
     if (p[0].revents) if (int s = accept(door, nullptr, nullptr); s >= 0) {
       if (clients.size() >= 32) { close(s); continue; }
-      auto c = std::make_shared<Client>(); c->link.open(s); Hello h{build_number(), WIRE_VERSION, uint32_t(pool.size())}; c->alive = c->link.say(HELLO, &h, sizeof h); clients.push_back(c);
+      auto c = std::make_shared<Client>(); c->link.open(s); Hello h{build_number(), WIRE_VERSION, uint32_t(pool.size()), uint32_t(world.method->square()), 0}; c->alive = c->link.say(HELLO, &h, sizeof h); clients.push_back(c);
     }
   }
 }

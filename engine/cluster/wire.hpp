@@ -12,7 +12,7 @@ namespace cw {
 inline constexpr uint32_t MAGIC = 0x57555043, WIRE_VERSION = 1, LONGEST = 64 << 10;  // longest message in bytes
 enum Message : uint32_t { HELLO = 1, JOB, TILE, DONE, DROP, PING, PONG };
 struct Head { uint32_t magic, type, size; };                                   // size: bytes after the head
-struct Hello { uint64_t build; uint32_t version, cores; };                     // worker, once
+struct Hello { uint64_t build; uint32_t version, cores, square, zero; };       // worker, once. square: Method::square()
 struct Eye { double time, pos[3], rot[4], fov_y; uint32_t planet, world; };    // the part of CpuwCamera that changes the picture
 struct Box { uint16_t x0, y0, x1, y1; };
 struct Job { uint64_t batch; Eye eye; uint32_t urgent, count; };               // then count Box

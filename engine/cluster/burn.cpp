@@ -5,6 +5,7 @@ struct Burn : Method {
   double total = getenv("CPUW_BURN") ? atof(getenv("CPUW_BURN")) : 1;  // CPU-seconds per picture
   void open(Standin&, const Scene&, const std::string&, Pool&) override {}
   size_t memory() const override { return 0; }
+  int square() const override { return getenv("CPUW_BURN_64") ? 64 : 32; }
   static double heat(F3 d) { d = unit(d); double a = std::max(0.f, dot(d, unit(F3{0.9f, 0.4f, 0.2f}))), b = std::max(0.f, dot(d, unit(F3{0.5f, -0.3f, 0.8f}))), c = 0.5 + 0.5 * std::sin(d.y * 9) * std::sin(d.z * 11); return 0.25 + 6 * std::pow(a, 40) + 4 * std::pow(b, 90) + c * c; }
   void draw(const View& v, const std::vector<Rect>& tiles, Picture& out, Pool& pool) override {
     pool.run(int(tiles.size()), LIGHT, [&](int k, int, Costs&) {
