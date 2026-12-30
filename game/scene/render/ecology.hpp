@@ -87,7 +87,7 @@ struct Stencil {
 inline Field region(V n){
     Field f=ready()?Stencil(n).fetch<true>():Field{0,0,0,0,0,0,0,0};
     if(dunes::enabled()){
-        const F w=1.f-.97f*dunes::bedpacket::aridity(n);
+        const F w=1.f-.97f*dunes::barren(n);
         for(F* v:{&f.conifer,&f.deciduous,&f.humid,&f.savanna,&f.grass,&f.tundra,&f.scrub,&f.sedges})*v=*v*w;
     }
     if(isles::on())isles::settle(n,f);

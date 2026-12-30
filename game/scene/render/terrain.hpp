@@ -296,7 +296,7 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
         const F turf_=community::turfed(sandy,any(sandy>0.f)?community::lump(frame.crust.xyz,hit.dp,support):F(0.f))*community::unsalted(above,river);
         const F under=turf_*community::underwood(hi(c.trees,c.guilds.tree()),biosphere::seasonal()?ecology::drought(c.guilds):c.dry)*limit;
         const F kept=hi(hi(hi(coast,town),community::bank(hit.field.riverCover,hit.field.margin)),under);
-        if(dunes::enabled()&&frame.id==0)c.sward=c.sward*community::standing(dunes::bedpacket::aridity(n),kept);
+        if(dunes::enabled()&&frame.id==0)c.sward=c.sward*community::standing(dunes::barren(n),kept);
         c.sward=hi(c.sward,lo(ground,.95f*kept)*smooth(1.34f,.384f,slope2)*smooth(.56f,.051f,hit.field.riverWet));
     }
     // The map stores cover and the botanical spectrum, independent of geometry.
@@ -674,7 +674,7 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
     const bool maySand=dunes::enabled(0)&&id==0&&frame.desert.possible(hit.dp);
     if(maySand){
             bareSand=sat(s.desertSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
-        if(any(bareSand<1.f))dryLand=dunes::bedpacket::aridity(n)*(1.f-bareSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
+        if(any(bareSand<1.f))dryLand=dunes::barren(n)*(1.f-bareSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
     }
     auto strataDetail=[&](){
         F level=(frame.level-7790.f)+s.raw;

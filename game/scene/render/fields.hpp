@@ -454,13 +454,6 @@ inline bool cell(const Position& p,int& id,F* w){
     w[0]=(1.f-x)*(1.f-y);w[1]=x*(1.f-y);w[2]=(1.f-x)*y;w[3]=x*y;
     return true;
 }
-inline F aridity(V n){
-    F w[4];int id;
-    if(!cell({D::from(n.x),D::from(n.y),D::from(n.z)},id,w))return barren(n);
-    F dry=0.f;
-    for(int k=0;k<4;k++)dry=dry+w[k]*active.sites[id+(k&1)+(k>>1)*Stride].aridity;
-    return sat(dry);
-}
 template<bool shade>
 inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,F width,F& layer,V& tilt,F& sand,
                      F lake,F margin,F flood,const V& original,F& pan,F& along,F* exposed){

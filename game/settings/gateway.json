@@ -216,6 +216,7 @@
  "PERI_PRIME_SHOOTS": "1",
  "PERI_PROJECTED_AIR": "1",
  "PERI_PUPIL_TRANSIT": "1",
+ "PERI_RAIN": "{game}/maps/3e7d357a7411680e-pelagos.rain",
  "PERI_RAIN_DEFER": "1",
  "PERI_RAIN_PARCEL": "1",
  "PERI_RAIN_TRANSIT": "1",

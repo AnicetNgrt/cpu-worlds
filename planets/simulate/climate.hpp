@@ -1,5 +1,6 @@
 // Climate: moving air, sea and rain, from sunlight, rotation, land and ice. The method: rules/pelagos.md.
 #pragma once
+#include <vector>
 #include "../state/world.hpp"
 namespace cw {
 struct ClimateRules {
@@ -10,6 +11,8 @@ struct ClimateRules {
   double sun_dry = 0.35, sun_wet = 25;       // sunlight the air takes, same units
   double cloud_white = 0.245, cloud_grey = 0.3;  // light a full cover sends back, and heat a cloudy layer holds. Set on the real Earth
   double mixed_layer = 40;                   // m of sea that follow the seasons
+  std::vector<double> known_sea = {};        // C, yearly warmth of the sea where it is known, at even steps of the squared sine of latitude. Empty: the sea finds its own
+  double deep = 40;                          // W/m2 for each K away from it (Haney 1971): warmth that the currents of the deep sea bring, which this climate does not follow
   double disturbance = 0.01;                 // K, at the start only
   uint64_t seed = 1;
 };
@@ -17,7 +20,7 @@ inline ClimateRules earth_climate() { ClimateRules r; r.gravity = 9.81; r.day = 
 
 // Reads ground, water, ice. Writes warmth, warmth_swing, rain, rain_swing, runoff, wind_e, wind_n, wind_turn, sunlight, frozen_days, cloudiness,
 // and twelve months of warmth_1..12, rain_1..12, wind_e_1..12, wind_n_1..12 when `months` is set.
-// `waves` is the finest wave number of the air; `years` are simulated, and the mean of the later half is written down.
+// `waves` is the finest wave number of the air; `years` are simulated, and their mean is written down, without the first half when the air starts from rest.
 // The state of air and sea is kept beside the fields: the next call starts from it, so one year is enough after the land changed.
 void climate(World& world, const ClimateRules& rules, int waves = 21, int years = 6, bool months = false);
 

@@ -1,6 +1,7 @@
 [
 ["encoder", 17944, "f31725bd076cd6711ce9c71067166423aea794d2862ac1e05c0229dc3106236d", ["gateway"]],
 ["maps/48b21f1a1d0056b7-pelagos.lakes", 793560, "48b21f1a1d0056b782799394659fc73424e1c8698ebd19df066a57cc6e153adc", ["gateway", "worker"]],
+["maps/3e7d357a7411680e-pelagos.rain", 52510880, "3e7d357a7411680e834935de5710356ae27dd4ea78d0246ac35b68a1be659cb1", ["gateway", "worker"]],
 ["maps/civ-13b87540ecc439b7ad2fe5c1dca4925017fbce1b2bab46e8a461683f31e22c4f/index111.txt", 4312, "fa80495f9315f3c5d7cb78814ab98eecb2ef088da71ffc0c8124d1d3efeef03e", ["gateway", "worker"]],
 ["maps/civ-13b87540ecc439b7ad2fe5c1dca4925017fbce1b2bab46e8a461683f31e22c4f/selected111/cave-foundry/extra.txt", 425, "69b82af10fd70aa86fd244226ab2b8f3cce721b334354d51cc42b1c735968f8b", ["gateway", "worker"]],
 ["maps/civ-13b87540ecc439b7ad2fe5c1dca4925017fbce1b2bab46e8a461683f31e22c4f/selected111/cave-foundry/ground.rec", 192134, "a8bc03600d54f6a61fe0e57a8351f2f6d3b422d677a9d8109eada4ca00072b9d", ["gateway", "worker"]],

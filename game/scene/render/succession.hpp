@@ -219,9 +219,7 @@ inline F amount(const Frame& f,V dp,F opening){
     F timber=mix(mix(row(y0,z0),row(y1,z0),Y),mix(row(y0,z1),row(y1,z1),Y),Z);
     F mature=smooth(122.f,213.f,timber);
     F cover=sat(.24f*opening+.816f*smooth(.502f,1.322f,.687f*opening+.653f*mature+.476f*soil));
-    // The dry belt follows the same convergence latitude as rainfall.hpp.
-    F belt=absF(n.y+.074f*n.x-.053f*n.z+.147f*n.x*n.z+.068f*n.y*(sq(n.x)-sq(n.z)));
-    F dry=smooth(.241f,.053f,absF(belt-.456f))*smooth(.988f,.551f,soil);
+    F dry=rain::yearly(n).dryness*smooth(.988f,.551f,soil);
     cover=cover*(1.f-.872f*dry);
     F wild=1;
     for(const auto& site:brood){

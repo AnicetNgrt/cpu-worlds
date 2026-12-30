@@ -311,7 +311,10 @@ The live Pelagos turns once in 5.49 hours, leans 41 degrees and spins around an 
 
 - `live_land` writes the game's own height, sea and land in our cells. No ground moves.
 - `live_climate` runs the air on it. Its sunlight is 1400 W/m2. The suns as drawn would give 1850: then the ground was at 36 C after 46 days and still took in 71 W/m2 more than it lost.
-- `live_maps` packs two files: the yearly climate (384 x 193 cells: rain against thirst of the air, warmth at the height of the sea, mud, cloud) and the plants (2048 x 2048 cells, from the plant rules above).
+- `live_maps` packs two files. One is the plants (2048 x 2048 cells, from the plant rules above). The other is the year: rain, water an open pool would lose, warmth at the height of the sea, mud and cloud, on 2560 x 2560 cells (more than 1024 along each side of a cube).
+- The game reads the year with one function, `peri::rain::yearly(point)` in [`yearly-rain.hpp`](../../game/scene/render/yearly-rain.hpp). It is smooth everywhere. Rain on the picture, the sand of the dune fields and the damp of the ground all ask it, so a desert is dry for all of them.
+- Dryness is 0 where rain gives 40% of what the air can take and 1 where it gives 5%, with a smooth curve between. UNEP calls land arid below 20%. Deep sand keeps 40% of the water that loam keeps for roots (FAO: 70 and 170 mm for each metre), so there plants live as if 40% of the rain had fallen. `live_land` reads how deep the game's sand is: when the sand changes, run it and `live_maps` again.
+- The sea is pulled to the warmth the game already gives each latitude, with 40 W/m2 for each degree (Haney 1971). Our own slab of sea has no currents and got too warm at the equator (33 C, the game has 29) and too cold at the poles (-16 C, the game has -7).
 - `live_cover` makes the fine list of ground cover again with the game's own colour rule. The game refuses the list when the plant map has changed.
 
 Fast spin makes small storms and carries less warmth to the poles, so 42 waves are too few and the step may not be longer than half a radian of the turning wind: 786 s. With 0.7 radians the air blew up.

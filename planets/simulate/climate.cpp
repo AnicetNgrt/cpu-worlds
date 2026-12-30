@@ -37,6 +37,10 @@ struct Air {
     land.assign(cells, 0); height = glacier = ts = sea = ice = soil = snow = stress_e = stress_n = gyre = land; q.assign(cells * L, 0); qn = tp = up = vp = pu = pv = pt = q; sums.resize(MONTHS * cells);
     for (int k = 0; k < L; k++) { exner[k] = std::pow(f.mid[k], -kappa); climb[k] = k + 1 < L ? std::log(f.mid[k] / f.mid[k + 1]) : 0; step_up[k] = std::exp(kappa * climb[k]); }
   }
+  double brought(int j, double sea_now) const {  // W/m2 from the deep sea
+    if (r.known_sea.empty()) return 0;
+    const double x = f.mu[j] * f.mu[j] * double(r.known_sea.size() - 1); const size_t k = std::min(r.known_sea.size() - 2, size_t(x)); return r.deep * (std::max(r.freezing - 1.8, r.freezing + r.known_sea[k] + (x - double(k)) * (r.known_sea[k + 1] - r.known_sea[k])) - sea_now);
+  }
   double latitude(int j) const { return std::asin(f.mu[j]); }
   double saturation(double t, double p) const { double e = 610.78 * quick_exp(r.latent / r.vapour * (1 / r.freezing - 1 / t)); return e >= p ? 1 : eps * e / (p - (1 - eps) * e); }
 
@@ -106,11 +110,11 @@ struct Air {
     double warmth = trade * r.heat * (ts[c] - warm), gain = net + back - SIGMA * ts[c] * ts[c] * ts[c] * ts[c] - warmth - r.latent * rise;
     double stiff = 4 * SIGMA * ts[c] * ts[c] * ts[c] + trade * (r.heat + r.latent * wetness * slope), change = 0, out = 0;
     if (sealand && ice[c] <= 0) {
-      double cap = SEA * CSEA * r.mixed_layer; change = dt * gain / (cap + dt * stiff); sea[c] += change; ts[c] = sea[c];
+      double cap = SEA * CSEA * r.mixed_layer; change = dt * (gain + brought(j, sea[c])) / (cap + dt * stiff); sea[c] += change; ts[c] = sea[c];
       if (sea[c] < r.freezing - 1.8) { ice[c] = (r.freezing - 1.8 - sea[c]) * cap / (ICE * r.melting); sea[c] = r.freezing - 1.8; }
     } else if (sealand) {
       double cap = ICE * 2100 * std::clamp(ice[c], 0.1, 0.5), lead = CONDUCT / std::max(ice[c], 0.1), tf = r.freezing - 1.8, from = lead * (tf - ts[c]);
-      change = dt * (gain + from) / (cap + dt * (stiff + lead)); ts[c] += change; from -= lead * change; ice[c] += dt * from / (ICE * r.melting);
+      change = dt * (gain + from) / (cap + dt * (stiff + lead)); ts[c] += change; from -= lead * change; ice[c] += dt * (from - brought(j, sea[c])) / (ICE * r.melting);
       if (ts[c] > r.freezing) { ice[c] -= (ts[c] - r.freezing) * cap / (ICE * r.melting); ts[c] = r.freezing; }
       double cs = SEA * CSEA * r.mixed_layer; ice[c] -= (sea[c] - tf) * cs / (ICE * r.melting); sea[c] = tf;
       if (ice[c] <= 0) { sea[c] = tf - ice[c] * ICE * r.melting / cs; ice[c] = 0; ts[c] = sea[c]; }
@@ -356,7 +360,7 @@ void climate(World& world, const ClimateRules& r, int waves, int years, bool mon
   const bool warm = resume(air, world); if (!warm) air.begin();
   Vec smooth = air.f.smooth_hills(r.gravity);
   printf("air: %d waves, %d x %d x %d, step %.0f s, %s\n", waves, air.nlat, air.nlon, air.L, air.dt, warm ? "from the kept state" : "from rest"); fflush(stdout);
-  const int last = std::max(1, years / 2); if (years > last) air.run(years - last, false);
+  const int last = warm ? years : std::max(1, years / 2); if (years > last) air.run(years - last, false);
   air.run(last, true); air.save(world.path("climate_state"));
 
   auto out = [&](const char* n) { return world.field(n); };
