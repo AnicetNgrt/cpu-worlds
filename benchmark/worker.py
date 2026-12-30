@@ -10,7 +10,8 @@ LINK = urllib.parse.urlparse(os.environ['CPUW_QUEUE'])
 COOKIE = os.environ['CPUW_COOKIE']
 KEEP = os.path.expanduser('~/kept')
 DATA = os.path.expanduser('~/bench-data')  # from the VM image: data/ is the game's maps, world/ the recorded world, cache/ what the game derives from them
-MOST = 3  # players that fit in the memory at once
+MOST = 3  # players that fit in the memory at once,
+HEAVY = 15  # but only two with so many towns: 25 of them take 7 to 11 GB, and 17 while they get ready. Up to 10 towns take 6 to 8. The VM has 31, and wants 4 for the land file
 STACK = 32 << 20  # bytes for each thread, as the game's worker gets from its service, see platform/deploy/builder/game.mjs
 PATIENCE = 600  # seconds without a sensible answer of the queue until this VM gives up
 IDLE = 900  # seconds without work until this VM ends, whoever else is there. A VM that waits for checks hears another number, `stay`
@@ -345,7 +346,8 @@ def do(job):
         track = keep('tracks', runs[0]['track'])
         wanted = {run['program']: run for run in runs}
         for sha, player in list(Player.all.items()):
-            if sha in wanted and wanted[sha]['towns'] != player.towns or sha not in wanted and len({*Player.all, *wanted}) > MOST:
+            most = 2 if any(len(towns) >= HEAVY for towns in [run['towns'] for run in runs] + [p.towns for p in Player.all.values()]) else MOST
+            if sha in wanted and wanted[sha]['towns'] != player.towns or sha not in wanted and len({*Player.all, *wanted}) > most:
                 player.stop()
         while True:
             for sha, run in wanted.items():

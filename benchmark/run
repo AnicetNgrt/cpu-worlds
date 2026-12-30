@@ -6,6 +6,7 @@ is flown once before players get it, and the round of runs belongs to the versio
 version from ports/ of main. It starts VMs as long as work waits and puts new ones in the place of those that end.
 CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are there go on until no run is left, and end by their time
 limit in any case.
+A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
 """
 import base64, json, os, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
@@ -13,6 +14,8 @@ TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
 BOAT = os.path.expanduser('~/.ascii/bin/boat')
 MOST = int(os.environ.get('CPUW_VMS', 400))  # VMs
+TRIAL = os.environ.get('CPUW_TRIAL')
+JOB = f'bench-trial-{TRIAL}' if TRIAL else 'bench-worker'  # the label of its VMs
 STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
@@ -86,7 +89,7 @@ def guarded(vms, private):
     off = ids - {v['id'] for v in vms}
     if off:
         print(f'{len(off)} of the {len(ids)} VMs of the game are not on', flush=True)
-    return set(private.get('BENCH_AWAY_HOSTS', '').split()) | {host(v) for v in vms if v['ip'] and v['labels'].get('job') != 'bench-worker'
+    return set(private.get('BENCH_AWAY_HOSTS', '').split()) | {host(v) for v in vms if v['ip'] and not v['labels'].get('job', '').startswith(('bench-worker', 'bench-trial'))
             and (v['id'] in ids or v['name'].startswith(names) or any(v['labels'].get(k) == x for k, x in labels))}
 
 
@@ -132,7 +135,7 @@ def new(count, private):
         f.write(START)
         f.flush()
         boat('new', '--json', '--count', str(count), '--from', IMAGE, '--type', 'xlarge', '--no-env', '--no-snapshots', '--no-monitoring', '--ttl', '10800',
-             '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', 'job=bench-worker',
+             '--name', 'cpuw-platform-bench', '--label', 'project=cpu-worlds', '--label', 'area=platform', '--label', f'job={JOB}',
              '-e', f'CPUW_QUEUE=https://{link}', '-e', f'CPUW_COOKIE={cookie}', '-e', f'CPUW_STARTED={time.time():.0f}', '--setup-file', f.name)
 
 
@@ -300,7 +303,7 @@ class Keeper:
         private = settings()
         now = line(private, 'state')
         everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
-        there = [v for v in everyone if v['labels'].get('job') == 'bench-worker']
+        there = [v for v in everyone if v['labels'].get('job') == JOB]
         broken = [v for v in there if v['state'] == 'error']
         if broken:
             print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
@@ -367,6 +370,8 @@ def forever(turn, pause):
 
 if sys.argv[1:] != ['keep']:
     raise SystemExit(__doc__)
+if TRIAL:
+    threading.Timer(3600, os._exit, (0,)).start()
 threading.Thread(target=forever, args=(Keeper().turn, 15), daemon=True).start()
 releases = Releases()
 forever(lambda: releases.turn() or True, 5)

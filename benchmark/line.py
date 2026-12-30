@@ -45,7 +45,8 @@ CHANGE = 2  # At most this many times as many go back as stay. The rest stay, wh
 ALONE = 0.5  # The same for those that find only one to three of ours: one VM on each host is best, but many at work are better
 START = 240  # seconds that getting other towns ready takes. A VM does not change to towns for which others will be done sooner
 AHEAD = 2  # Every flight gets its first run in all languages, then its second, and so on. A VM goes this many runs ahead before it changes towns
-OTHERS = 2  # languages that a VM holds beside C++. More do not fit in its memory
+OTHERS = 2  # languages that a VM holds beside C++. More do not fit in its memory,
+HEAVY = 15  # and only one when the flights need so many towns, see worker.py
 RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
@@ -563,7 +564,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if say.get('leaving'):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
-        for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and vm.heard < ? and ? > ?', (now - SILENT, now - SILENT, Queue.since)).fetchall():
+        # Runs of VMs that went silent, and of this one: who asks for work has none, so its worker.py has begun anew.
+        for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and (vm=? or vm.heard < ? and ? > ?)', (vm, now - SILENT, now - SILENT, Queue.since)).fetchall():
             db.execute("update handed set ended=?, how='lost' where job=? and flight=? and language=? and n=?", (now, *tuple(r)[:4]))
             if db.execute("select 1 from run where flight=? and language=? and n=? and vm=? and state='running'", tuple(r)[1:]).fetchone():
                 again(db, tuple(r)[1:4], 'its VM went silent', math.inf if r['language'] == 'check' else 2 * AGAIN)  # mostly the VM's fault, but a run may also end its VM
@@ -818,10 +820,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
             low[r['language']] = min(r['level'], low.get(r['language'], r['level']))
         held = min((low[l] for l in holds if l in low), default=math.inf)
         others = {l: sum(r['c'] for r in waiting if r['language'] == l) for l, n in low.items() if l not in {'cpp', *holds} and n < held}  # these are behind
+        fit = 1 if group.count(',') + 1 >= HEAVY else OTHERS
         if others or held == math.inf:
-            if len(holds - {'cpp'}) >= OTHERS and (held == math.inf or min(low[l] for l in others) + AHEAD < held):
+            if len(holds - {'cpp'}) >= fit and (held == math.inf or min(low[l] for l in others) + AHEAD < held):
                 holds = set()
-            room = OTHERS - len(holds - {'cpp'})
+            room = fit - len(holds - {'cpp'})
             holds |= {'cpp', *sorted(others, key=lambda l: random.random() ** (1 / others[l]))[len(others) - min(room, len(others)):]}
         flown = {f for f, in db.execute('select flight from handed where vm=? and n >= 0', (vm,))}  # also what its busy host spoilt: another VM may do better
         waiting = [r for r in waiting if r['language'] in holds]
