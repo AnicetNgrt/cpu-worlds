@@ -1,9 +1,35 @@
-# Scene, draft 0
+# Scene, version 1
 
 Owner: engine. Everything that is not planet: cities, bridges, ships, trains, people, lamps.
 
-- **Exchange format:** glTF 2.0 binary (`.glb`), metres, one file per object, origin at its own centre. Repeated parts are instances, never copies.
-- **Materials:** base colour, roughness, metalness, emitted light in real units (cd/m²). Fine patterns are geometry or material parameters, not painted light or shadow.
-- **Lamps:** position, colour, power in lumens, direction, and when they are on. Windows count as lamps.
-- **Placement list:** object, planet, 64-bit position, rotation, id. Moving things add a path that is a function of game time, so every VM agrees.
-- **Import step:** one offline tool turns this into the engine's own format, with all coarser levels built in. A coarser level keeps the total light and the average colour of what it replaces.
+## Objects
+
+One glTF 2.0 binary (`.glb`) per object. Metres, Y up, origin at its own centre, at most 20 km from it.
+
+- **Triangles only**, indexed, with normals. Counter-clockwise seen from outside.
+- **Repeated parts are nodes that share one mesh**, never copies. This is what keeps a city small.
+- **Materials:** `baseColorFactor` (linear, 0 to 1), `roughnessFactor`, `metallicFactor`, `doubleSided`. Fine patterns are geometry or their own material, not painted light or shadow. No textures in version 1.
+- **Surfaces that shine** (windows, signs): `emissiveFactor` × `KHR_materials_emissive_strength`, in cd/m². They light their surroundings like lamps do.
+- **Lamps:** `KHR_lights_punctual`, `point` or `spot`, intensity in candela. A point lamp of L lumens has L / 12.57 candela. A lamp node sits just outside its housing.
+
+## Placement list
+
+`places.json`, beside the `.glb` files:
+
+```json
+{"version": 1, "places": [{"id": "block-0", "object": "block.glb", "planet": "pelagos",
+  "position": [9999990.4, 620, -260], "rotation": [0.7071067811865476, 0.7071067811865476, 0, 0], "lamps_on": [18, 6]}]}
+```
+
+- `position`: 64-bit metres from the planet's centre. `rotation`: x y z w, from object axes to planet axes.
+- `lamps_on`: local hour on, local hour off. Surfaces that shine follow it too.
+- Things that move are `movers` in [`frame.h`](frame.h).
+
+## Import
+
+```sh
+cd engine && make && build/import FOLDER/places.json   # checks and prints triangles, parts, lamps, lumens, size
+python3 test/plainblock.py FOLDER                       # writes a small sample: one dense block with lamps
+```
+
+The engine builds all coarser levels from this by itself. A coarser level keeps the total light and the average colour of what it replaces.

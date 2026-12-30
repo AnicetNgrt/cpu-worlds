@@ -11,8 +11,8 @@
 
 `tools/show` reads VM names from `env` in the private folder: `$CPU_WORLDS_PRIVATE`, or `~/cpu-worlds-private`.
 
-Run `fly.mjs` on a VM with Node 22 or newer and Chrome. The hourly run is in [`platform/watch`](../platform/watch/README.md).
+Run `fly.mjs` on a VM with Node 22 or newer and Chrome:
 
 ```sh
-echo '{"url":"<game link>","flights":[{"id":"birch-wood","name":"Birch wood"}],"out":"/dev/shm/fly"}' | node tools/fly.mjs
+echo '{"url":"<game link>","places":["Birch wood","Gorge city"],"out":"/dev/shm/fly"}' | node tools/fly.mjs
 ```
