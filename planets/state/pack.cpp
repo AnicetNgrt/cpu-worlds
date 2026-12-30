@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include "tile.hpp"
 #include "world.hpp"
+#include "../refine/streams.hpp"
 using namespace cw;
 int main(int argc, char** argv) {
   if (argc != 5 && argc != 8) return fprintf(stderr, "usage: pack <data> <planet> <level> <out> [face x y]\n"), 2;
@@ -21,6 +22,7 @@ int main(int argc, char** argv) {
       if (l == L::ground) { float low = f[from[0]]; for (int64_t i : from) low = std::min(low, f[i]); t.base = std::floor(low); }
       for (int i = 0; i < AREA; i++) t.set(l, i, l == L::ground ? f[from[i]] - t.base : f[from[i]]);
     }
+    if (planet == PELAGOS) add_streams(w, from, 11.7, t);
     char name[96]; snprintf(name, sizeof name, "/%s-%d-%d-%d-%d.tile", NAME[planet], face, g.level, tx, ty); t.write(argv[4] + std::string(name));
   };
   if (argc == 8) return pack(atoi(argv[5]), atoi(argv[6]), atoi(argv[7])), 0;

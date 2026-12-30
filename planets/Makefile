@@ -7,7 +7,7 @@ STATE = $(wildcard state/*.hpp state/*.def) refine/refine.hpp refine/craters.hpp
 sample: $(OUT)/sample; mkdir -p $(OUT)/tiles && $< $(OUT)/tiles
 check: $(OUT)/tiles-check sample; $< $(OUT)/tiles
 $(OUT)/sample: state/sample.cpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) state/sample.cpp refine/refine.cpp -o $@
-$(OUT)/pack: state/pack.cpp state/world.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) state/pack.cpp -o $@
+$(OUT)/pack: state/pack.cpp state/world.hpp refine/streams.hpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) state/pack.cpp refine/refine.cpp -o $@
 $(OUT)/tiles-check: check/tiles.cpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) check/tiles.cpp refine/refine.cpp -o $@
 include materials/materials.mk
 include check/check.mk
