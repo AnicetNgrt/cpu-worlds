@@ -8,6 +8,7 @@ all: $(OUT)/import $(OUT)/bench-grey $(OUT)/block/places.json
 $(OUT)/import: import/import.cpp $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) $< -o $@
 $(OUT)/bench-grey: test/bench.cpp test/grey.cpp $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) test/bench.cpp test/grey.cpp -o $@
 AIR = $(wildcard air/*.cpp)
-$(OUT)/bench-air: $(AIR) $(wildcard air/*.hpp) $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) $(AIR) -o $@
+$(OUT)/air-%.o: air/%.cpp $(wildcard air/*.hpp) $(SHARED); @mkdir -p $(OUT); $(CXX) $(FLAGS) -c $< -o $@
+$(OUT)/bench-air: $(AIR:air/%.cpp=$(OUT)/air-%.o); $(CXX) $(FLAGS) $^ -o $@
 $(OUT)/block/places.json: test/plainblock.py; python3 test/plainblock.py $(OUT)/block
 check: all; $(OUT)/import $(OUT)/block/places.json

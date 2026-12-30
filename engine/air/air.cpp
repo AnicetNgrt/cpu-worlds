@@ -37,7 +37,7 @@ template <class Each> void march(const AirState& s, float h, float r, F16 mu, fl
     F16 q = t * (mu * (2 * r) + t), far = sqrt(max(F16(r * r) + q, 1.f)), here = q / (far + r) + h, row[16];
     s.sun_row((t * toward + r * sun) / far, here, row); Matter m = matter(s.gas, here);
     for (int c = 0; c < 3; c++) {
-      F16 thin = m.thin * s.gas.thin[c], haze = m.haze * s.gas.haze[c], fade = max(fading(s.gas, m, c), 1e-14f), left = exp(-fade * step), sum = g.left[c] * (F16(1.f) - left) / fade * SUNLIGHT[c];
+      F16 thin = m.thin * s.gas.thin[c], haze = m.haze * s.gas.haze[c], fade = max(fading(s.gas, m, c), 1e-14f), left = exp(-fade * step), sum = g.left[c] * (F16(1.f) - left) / fade * (SUNLIGHT[c] * s.gas.sun);
       g.even[c] = mad(sum, mad(thin * phase, row[c], (thin + haze) * (again ? row[3 + c] : F16(0.f))), g.even[c]);
       g.haze[c] = mad(sum, haze * row[c], g.haze[c]); g.left[c] = g.left[c] * left;
     }
@@ -54,6 +54,7 @@ F16 cos_side(float nx) { F16 u = (to_float(STEPS)) * (1 / nx); return F16(1.f) -
 void AirState::sun_row(F16 sun_height, F16 h, F16 out[16]) const {
   through.read(sun_index(sun_height, horizon_at(h, R), SUNS, DARK), sqrt(clamp(h * (1 / span), 0.f, 1.f)) * float(HEIGHTS - 1), 0.f, out);
 }
+void AirState::light_row(F16 sun_height, F16 h, F16 out[16]) const { light.read(sun_index(sun_height, horizon_at(h, R), SUNS, DARK), sqrt(clamp(h * (1 / span), 0.f, 1.f)) * float(LIGHT_HEIGHTS - 1), 0.f, out); }
 void AirState::air_row(F16 dx, F16 dy, F16 dz, F16 distance, F16 out[16]) const {
   F16 mu = mad(dx, up.x, mad(dy, up.y, dz * up.z)), flat = sqrt(max(F16(1.f) - mu * mu, 1e-12f)), c = mad(dx, side.x, mad(dy, side.y, dz * side.z)) / flat;
   Path p = path(*this, h, r, mu); F16 v = pick(p.ground, F16(float(HALF - 1)) - sqrt(clamp((F16(horizon) - mu) / (horizon + 1), 0.f, 1.f)) * float(HALF - 1), F16(float(HALF)) + sqrt(clamp((mu - horizon) / (highest - horizon), 0.f, 1.f)) * float(HALF - 1));
@@ -62,7 +63,7 @@ void AirState::air_row(F16 dx, F16 dy, F16 dz, F16 distance, F16 out[16]) const 
 }
 
 void Air::open(int planet, Pool& pool) {
-  state = std::make_shared<AirState>(); AirState& s = *state; s.planet = planet; s.gas = GAS[planet]; s.R = float(RADIUS[planet]); s.span = std::max(s.gas.top, 1000.f);
+  state = std::make_shared<AirState>(); AirState& s = *state; s.planet = planet; s.gas = GAS[planet]; s.R = float(RADIUS[planet]); s.span = std::max(s.gas.top, 1000.f); s.clouds.open(planet, pool);
   if (s.gas.top == 0) s.gas.thin_scale = s.gas.haze_scale = 1;
   s.through.size(SUNS, HEIGHTS);
   auto height = [&](int j, int n) { float a = float(j) / float(n - 1); return s.span * a * a; };
@@ -132,7 +133,7 @@ void Air::begin(const View& v, Pool& pool) {
   double r = length(v.camera.at); s.h = std::max(float(r - RADIUS[s.planet]), 0.5f); s.r = s.R + s.h; s.sun_up = dot(s.up, s.sun);
   F3 side = s.sun - s.up * s.sun_up; s.side = dot(side, side) > 1e-10f ? unit(side) : unit(cross(s.up, F3{0.3f, 0.5f, 0.8f}));
   s.horizon = -std::sqrt(s.h * (s.h + 2 * s.R)) / s.r; double t = (RADIUS[s.planet] + s.span) / r; s.highest = t >= 1 ? 1 : float(-std::sqrt(1 - t * t)); s.highest = std::max(s.highest, s.horizon + 1e-5f);
-  if (s.gas.top == 0) return;
+  s.clouds.begin(s); if (s.gas.top == 0) return;
   if (s.view.rows.empty()) s.view.size(SIDES, 2 * HALF, FAR);
   float flat = std::sqrt(std::max(0.f, 1 - s.sun_up * s.sun_up));
   pool.run(2 * HALF, AIR, [&](int j, int, Costs&) {
@@ -146,10 +147,13 @@ void Air::begin(const View& v, Pool& pool) {
   });
 }
 
-Rgb16 Air::sun(F16 x, F16 y, F16 z) const { const AirState& s = *state; Spot p = s.spot(x, y, z); F16 row[16]; s.sun_row(p.sun, p.h, row); return {row[0] * SUNLIGHT[0], row[1] * SUNLIGHT[1], row[2] * SUNLIGHT[2]}; }
+Rgb16 Air::sun(F16 x, F16 y, F16 z) const {
+  const AirState& s = *state; Spot p = s.spot(x, y, z); F16 row[16]; s.sun_row(p.sun, p.h, row);
+  F16 k = s.clouds.shade(s, x, y, z, sqrt(mad(x, x, mad(y, y, z * z))) * s.pixel) * s.gas.sun; return {row[0] * k * SUNLIGHT[0], row[1] * k * SUNLIGHT[1], row[2] * k * SUNLIGHT[2]};
+}
 Rgb16 Air::sky(F16 x, F16 y, F16 z, F16 nx, F16 ny, F16 nz) const {
   const AirState& s = *state; Spot p = s.spot(x, y, z); F16 row[16], out[3], lift = dot(V16{nx, ny, nz}, p.up), side = (mad(nx, s.sun.x, mad(ny, s.sun.y, nz * s.sun.z)) - lift * p.sun) / sqrt(max(F16(1.f) - p.sun * p.sun, 1e-6f));
-  s.light.read(sun_index(p.sun, horizon_at(p.h, s.R), SUNS, DARK), sqrt(clamp(p.h * (1 / s.span), 0.f, 1.f)) * float(LIGHT_HEIGHTS - 1), 0.f, row);
+  s.light_row(p.sun, p.h, row);
   for (int c = 0; c < 3; c++) out[c] = max(mad(row[3 + c], side, mad(row[6 + c], lift, row[c])), 0.f) + mad(lift, 0.5f, 0.5f) * (s.gas.top > 0 ? NIGHT[c] * float(M_PI) : NIGHT[c]);
   return {out[0], out[1], out[2]};
 }
@@ -169,7 +173,7 @@ void stars(const AirState& s, F16 dx, F16 dy, F16 dz, F16 out[3]) {
 }
 }  // namespace
 
-Rgb16 Air::beyond(F16 dx, F16 dy, F16 dz, F16, F16) const {
+Rgb16 Air::beyond(F16 dx, F16 dy, F16 dz, F16 px, F16 py) const {
   const AirState& s = *state; F16 out[3] = {0.f, 0.f, 0.f}, left[3] = {1.f, 1.f, 1.f}, mu = mad(dx, s.up.x, mad(dy, s.up.y, dz * s.up.z)); M16 open = mu > s.horizon;
   if (s.gas.top > 0) {
     F16 row[16]; s.air_row(dx, dy, dz, -1.f, row); F16 phase = haze_phase(mad(dx, s.sun.x, mad(dy, s.sun.y, dz * s.sun.z)), s.gas.haze_forward); M16 hit = mu < s.highest;
@@ -177,7 +181,8 @@ Rgb16 Air::beyond(F16 dx, F16 dy, F16 dz, F16, F16) const {
   }
   if (_mm512_reduce_max_ps(out[1].v) < 40 && open) { F16 star[3]; stars(s, dx, dy, dz, star); for (int c = 0; c < 3; c++) out[c] = pick(open, mad(star[c], left[c], out[c] + left[c] * NIGHT[c]), out[c]); }
   F16 ex = dx - s.sun.x, ey = dy - s.sun.y, ez = dz - s.sun.z, d = sqrt(mad(ex, ex, mad(ey, ey, ez * ez))); float edge = std::max(s.pixel, SUN_RADIUS * 0.02f); M16 disc = (d < SUN_RADIUS + edge) & open;
-  if (disc) { F16 q = min(d * (1 / SUN_RADIUS), 1.f), dim = mad(sqrt(max(F16(1.f) - q * q, 0.f)), 0.6f, 0.4f) * 1.25f * clamp((F16(SUN_RADIUS) - d) * (1 / edge) + 0.5f, 0.f, 1.f) * (1 / (float(M_PI) * SUN_RADIUS * SUN_RADIUS)); for (int c = 0; c < 3; c++) out[c] = pick(disc, mad(dim * left[c], SUNLIGHT[c], out[c]), out[c]); }
+  if (disc) { F16 q = min(d * (1 / SUN_RADIUS), 1.f), dim = mad(sqrt(max(F16(1.f) - q * q, 0.f)), 0.6f, 0.4f) * 1.25f * clamp((F16(SUN_RADIUS) - d) * (1 / edge) + 0.5f, 0.f, 1.f) * (1 / (float(M_PI) * SUN_RADIUS * SUN_RADIUS)); for (int c = 0; c < 3; c++) out[c] = pick(disc, mad(dim * left[c], SUNLIGHT[c] * s.gas.sun, out[c]), out[c]); }
+  if (s.clouds.any) { Haul h = s.clouds.pixels(s, px, py); for (int c = 0; c < 3; c++) out[c] = mad(out[c], h.left, h.light[c]); }
   return {out[0], out[1], out[2]};
 }
 Rgb16 Air::mirror(F16 x, F16 y, F16 z, F16 dx, F16 dy, F16 dz, F16 rough) const {
@@ -186,10 +191,15 @@ Rgb16 Air::mirror(F16 x, F16 y, F16 z, F16 dx, F16 dy, F16 dz, F16 rough) const 
   s.glow.read(sqrt(clamp((F16(1.f) - c) * 0.5f, 0.f, 1.f)) * float(GLOW_SIDES - 1), sqrt(mu) * float(GLOW_UPS - 1), sun_index(p.sun, 0.f, GLOW_SUNS, GLOW_DARK), row);
   F16 phase = haze_phase(toward, (F16(1.f) - rough * 0.6f) * s.gas.haze_forward); return {mad(row[3], phase, row[0]) + NIGHT[0], mad(row[4], phase, row[1]) + NIGHT[1], mad(row[5], phase, row[2]) + NIGHT[2]};
 }
-void Air::between(F16 x, F16 y, F16 z, F16, F16, Rgb16& seen) const {
+void Air::between(F16 x, F16 y, F16 z, F16 px, F16 py, Rgb16& seen) const {
   const AirState& s = *state; if (s.gas.top == 0) return;
   F16 d = sqrt(max(mad(x, x, mad(y, y, z * z)), 1e-12f)), k = F16(1.f) / d, dx = x * k, dy = y * k, dz = z * k, row[16]; s.air_row(dx, dy, dz, d, row);
   F16 phase = haze_phase(mad(dx, s.sun.x, mad(dy, s.sun.y, dz * s.sun.z)), s.gas.haze_forward);
   seen.r = mad(seen.r, row[6], mad(row[3], phase, row[0])); seen.g = mad(seen.g, row[7], mad(row[4], phase, row[1])); seen.b = mad(seen.b, row[8], mad(row[5], phase, row[2]));
+  if (!s.clouds.any) return;
+  Haul h = s.clouds.pixels(s, px, py); M16 part = (d > h.front) & (d < h.back), none = d <= h.front;
+  if (part) { Haul p = s.clouds.march(s, {dx, dy, dz}, 0.f, d, s.pixel * 2); for (int c = 0; c < 3; c++) h.light[c] = pick(part, p.light[c], h.light[c]); h.left = pick(part, p.left, h.left); }
+  h.left = pick(none, F16(1.f), h.left); for (auto& l : h.light) l = pick(none, F16(0.f), l);
+  seen = {mad(seen.r, h.left, h.light[0]), mad(seen.g, h.left, h.light[1]), mad(seen.b, h.left, h.light[2])};
 }
 }  // namespace cw

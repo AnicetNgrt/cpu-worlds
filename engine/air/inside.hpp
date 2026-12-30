@@ -1,8 +1,8 @@
 // What the parts of engine/air share. Not for callers: they use air.hpp.
 #pragma once
 #include "air.hpp"
+#include "clouds.hpp"
 #include "planets.hpp"
-#include "tables.hpp"
 namespace cw {
 struct Spot { V16 up; F16 h, r, sun; };  // local up, height above the planet's radius, distance from its centre, sine of the sun's height
 struct AirState {
@@ -13,6 +13,12 @@ struct AirState {
   Rows view;     // side, height around the horizon, distance: air seen from the camera
   Camera camera; F3 up, sun, side; float h = 0, r = 1, sun_up = 0, horizon = 0, highest = 1, pixel = 0, hour = 12;
 
+  Clouds clouds;
+
+  V16 ray(F16 px, F16 py) const {  // unit direction through these pixel coordinates
+    F16 a = (px - WIDTH / 2.f) * pixel, b = (F16(HEIGHT / 2.f) - py) * pixel; const V3 &e = camera.right, &u = camera.up, &k = camera.back;
+    return unit(V16{mad(a, float(e.x), mad(b, float(u.x), float(-k.x))), mad(a, float(e.y), mad(b, float(u.y), float(-k.y))), mad(a, float(e.z), mad(b, float(u.z), float(-k.z)))});
+  }
   Spot spot(F16 x, F16 y, F16 z) const {  // of a point relative to the camera
     F16 q = mad(F16(2 * r), mad(x, up.x, mad(y, up.y, z * up.z)), mad(x, x, mad(y, y, z * z)));
     F16 far = sqrt(max(F16(r * r) + q, 1.f)), k = F16(1.f) / far;
@@ -20,6 +26,7 @@ struct AirState {
     return {u, q / (far + r) + h, far, mad(u.x, sun.x, mad(u.y, sun.y, u.z * sun.z))};
   }
   void sun_row(F16 sun_height, F16 h, F16 out[16]) const;
+  void light_row(F16 sun_height, F16 h, F16 out[16]) const;
   void air_row(F16 dx, F16 dy, F16 dz, F16 distance, F16 out[16]) const;  // distance below 0: to the end
 };
 // Share of light scattered toward an angle with cosine c by haze (Cornette-Shanks), per steradian.
