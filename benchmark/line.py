@@ -578,9 +578,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         """A job for this VM: one flight in each language that it holds. players: {program: towns that are ready}.
         Getting towns ready takes minutes, and only runs with the same towns ready give the same pictures. So a VM stays with the flights of its towns until none waits.
         Then it goes where most work waits for each VM. Of those flights the first C++ runs come first and alone: they make the right pictures, and without those no other can be flown.
-        Then flights that this VM has not flown. Films come last. Among equals it is random."""
+        Then the second runs, which show whether a flight repeats. Then flights that this VM has not flown. Films come last. Among equals it is random."""
         speaks = dict(db.execute('select program, language from run group by program').fetchall())
-        waiting = [dict(r) for r in db.execute("select flight, language, program, towns, n < 0 as film, n = 0 and language = 'cpp' as first, count(*) as c from run where state='waiting' group by 1, 2, 3, 4, 5, 6")]
+        waiting = [dict(r) for r in db.execute("select flight, language, program, towns, n < 0 as film, n = 0 and language = 'cpp' as first, min(n) > 1 as later, count(*) as c from run where state='waiting' group by 1, 2, 3, 4, 5, 6")]
         tried = {tuple(r) for r in db.execute("select flight, language from run where n=0 and state='done'")}  # the first run shows whether a language draws the flight right, the others wait for it
         waiting = [r for r in waiting if r['language'] == 'cpp' or (r['flight'], r['language']) in tried or not r['film'] and db.execute("select 1 from run where flight=? and language=? and n=0 and state='waiting'", (r['flight'], r['language'])).fetchone()]
         towns = dict(db.execute('select flight, towns from run group by flight').fetchall())
@@ -611,8 +611,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
         waiting = [r for r in waiting if r['language'] in holds]
         if not waiting:
             return []
-        best = min((not r['first'], r['flight'] in flown) for r in waiting)
-        equal = [r for r in waiting if (not r['first'], r['flight'] in flown) == best]
+        best = min((not r['first'], r['later'], r['flight'] in flown) for r in waiting)
+        equal = [r for r in waiting if (not r['first'], r['later'], r['flight'] in flown) == best]
         one = random.choices(equal, [r['c'] for r in equal])[0]
         find = "select * from run where state='waiting' and flight=? and language=? and (n < 0)=? order by n limit 1"
         if film or one['first']:

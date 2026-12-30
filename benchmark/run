@@ -153,7 +153,7 @@ class Keeper:
 
     def follow(self, private, now):
         """Goes with main. Starts the next round, or hands in the programs that are new there."""
-        if time.time() - self.checked < 60 or self.busy.is_alive():
+        if time.time() - self.checked < 60 or self.busy.is_alive() or now['building']:
             return
         self.checked = time.time()
         old = git('rev-parse', 'HEAD')
