@@ -283,26 +283,21 @@ inline V response(V energy){return iceflow::display(energy);}
 // The airless body has no atmospheric rim. A low secondary source and
 // light returned from Pelagos keep the deepest shadows legible.
 namespace uplands {
-struct Floor {
-    F basalt,fresh,glass,iron,fault,mare,age,soil;
-    F weight;
-};
+struct Floor {F basalt,fresh,glass,iron,fault,mare,age,soil;};
 inline Floor read(const Frame& frame,V dp,V n){
-    auto q=paleo::sample(*frame.evolution.table,n);
-    V p=V(frame.evolution.reserve)+dp;
-    F gain=smooth(8000.f,53600.f,sqrtF(dot(p,p)));
-    return {q.salt,q.ridge,q.trough,q.snow,q.heat,q.activity,q.scour,q.strain,gain};
+    V turn;const F w=frame.land.share<false>(dp,turn);
+    paleo::Chemistry c{},q{};
+    if(any(w>0.f))c=paleo::sample(cinder::atlas,n);
+    if(any(w<1.f)&&frame.evolution.table)q=paleo::sample(*frame.evolution.table,n);
+    return {mix(q.salt,c.salt,w),mix(q.ridge,c.ridge,w),mix(q.trough,c.trough,w),mix(q.snow,c.snow,w),mix(q.heat,c.heat,w),
+            mix(q.activity,c.activity,w),mix(q.scour,c.scour,w),mix(q.strain,c.strain,w)};
 }
 }
 inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
-               F pixel,F visibility,F h,F grain,F grit,F lamina,F detail,
-               F slope,F outcrop,const Horizon* horizon,shadeworld::Lighting irradiance,F time,F companion=1){
+               F pixel,F visibility,F h,F slope,const Horizon* horizon,shadeworld::Lighting irradiance,F time,F companion=1){
     const auto& s=hit.field;
     const V surface=ng;
     V n=hit.up,k=key(),star=sunlight();
-    // Broad mineral beds, feldspar chips and fine regolith. The pigment
-    // phases are independent of the height warp. Filter both its analytic
-    // slopes and its albedo over the actual projected contact footprint.
     F range=hit.t*1.e6f;
     F width=range*pixel*(1+.68f*smooth(.65f,.091f,absF(dot(n,d))));
     // At low eye height a pixel integrates a long, narrow strip of
@@ -312,116 +307,20 @@ inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     F track=range*pixel/hi(.016f,approach);
     const F grade=frame.grade.weight(hit.dp);
     F integrated=grade*smooth(.365f,.078f,approach)*smooth(.028f,.42f,track);
-    width=mix(width,sqrtF(width*track),integrated);
-    V bump(0);
-    F iron=0,silica=0;
-    // The ancient mare is a broad, dark, iron-rich basalt plain.
-    // Young ejecta can cross its boundary without changing direction.
-    const V solid=solidPoint(frame,hit);
-    auto province=mineral::read(frame,solid,width,0,0);
-    auto scarp=mineral::read(frame,solid,width,2,0x35489d58u,.39f*province.value);
-    auto flint=mineral::read(frame,solid,width,4,0x741bc11bu,.57f*scarp.value);
-    F lava=smooth(-1.f,1.f,(-383.f-.29f*(h-7550.f)-3021.f*province.value-413.f*s.ridges+781.f*scarp.value+433.f*flint.value+131.f*grain)/
-                       sqrtF(816.f*816.f+.419f*s.heightVariance));
-    F rays=excavation::fan(frame.up,n,width,flint.value,grain);
-    rays=sqrtF(rays)*.86f+.36f*rays;
-    // Identify the substrate at the same bed contacts as the signed
-    // distance field. The conduit floor is pulverized basalt. A fresh
-    // fault exhumes feldspathic rock with fewer dark metallic inclusions.
-    F collapse=smooth(39.f,394.f,s.residual.x);
-    F escarpment=smooth(21.f,184.f,s.residual.y);
-    F deformation=smooth(13.f,79.f,absF(s.residual.z));
-    F relief=sat(.49f*escarpment+.36f*deformation+.74f*smooth(.113f,.739f,slope));
-    // Impact breccia breaks across the mineral beds. The split between
-    // adjacent blocks traps dark fines. Exposed chips follow the slope
-    // of the fracture shoulder, rising away from the opening.
-    V shards(0);
-    F clastBalance=0,cavity=0,screened=0;
-    const F incidenceBed=dot(surface,k);
-    // Grading removes the scarps but leaves much of the broken aggregate.
-    const F scarpShare=1.f-.88f*grade,chipShare=1.f-.28f*grade;
-    F lost=2.f*(sq(scarpShare)+sq(chipShare));
-    auto fracture=[&](int layer,F parent){
-        V bevel(0);
-        auto block=mineral::fracture(frame,solid,width,layer,0x972d19abu,.73f*parent,&bevel);
-        if(!any(block.filter>0.f))return;
-        // Convolve a 0.14-wide opening in stress space with the ray.
-        // The derivative loses another factor of width / projected width.
-        F inv=1/sqrtF(.0196f+1.49f*sq(block.cone));
-        F q=block.gap*inv,retain=.14f*inv;
-        F pocket=retain*bell(q);
-        F loose=.39f+.61f*sat(.46f+.62f*parent-.48f*block.field);
-        F standing=layer<9?scarpShare:chipShare;
-        lost=lost-sq(standing*block.filter*retain)*retain;
-        F lip=pocket*loose*standing;
-        shards=shards+bevel*(.226f*q*retain*lip);
-        // A deep pocket hides both more sky and more of a low source.
-        // Overlapping fractures share the strongest local horizon.
-        F wallSlope=.48f*absF(dot(bevel,k)-incidenceBed*dot(bevel,surface));
-        F opening=lip*block.filter*pocket;
-        cavity=hi(cavity,opening);
-        screened=hi(screened,opening*sat(.5f+3.f*(wallSlope-hi(0.f,incidenceBed))));
-        // Subtract the approximate mean fill for this aperture and cone.
-        // The signed field retains the composition of the whole clast.
-        F split=block.filter*(.328f-.325f*block.cone-pocket);
-        clastBalance=clastBalance+(.35f*block.field+.47f*split)*(.5f+.5f*standing)*(layer==5?.63f:1.f);
-    };
-    fracture(5,flint.value);
-    F glass=0,disturb=0,chipDust=0;
-    for(int j:{6,8,10,11,12,13,14,15}){
-        Stratum stratum=frame.layers[j];
-        F weight=smooth(.779f,.161f,width*stratum.scale);
-        if(!any(weight>0))break;
-        F unwarp=-frame.layers[j-1].origin*(stratum.kind>=9?.075f:1.f);
-        stratum.salt=int32_t(uint32_t(stratum.salt)+0x4ab127ddu);
-        stratum.kind=0;
-        F perturb=unwarp+.819f*disturb;
-        Wave dust;
-        const V place=j<12?solid:hit.dp; // the height is exact to half a millimetre only
-        if(j==6||j==11||j==14){
-            // Stagger compact radial supports in the talus, gravel and
-            // coarse dust bands. Carry the normalized slope of the same
-            // mineral mixture so that opposing light does not resolve a
-            // regular grid of bright centres across the regolith.
-            F x=dot(V(stratum.axisU),place)+stratum.phaseX+.391f*perturb;
-            F y=dot(V(stratum.axisV),place)+stratum.phaseY-.277f*perturb;
-            F z=dot(V(stratum.axisW),place)+stratum.phaseZ+.197f*perturb;
-            F i=floorF(x),k=floorF(y),l=floorF(z);
-            I seed=addi(addi(muli(toI(i),pitchX),muli(toI(k),pitchY)),addi(muli(toI(l),pitchZ),ivec(stratum.salt)));
-            auto a=arete::crest<true>(seed,x-i,y-k,z-l,true);
-            constexpr float gain=1.f/.434f;
-            dust={a.tint,a.x*gain,a.y*gain,a.z*gain,a.tint};
-        }else dust=sample<true,true,false,true>(stratum,place,perturb);
-        if(j<=10)fracture(j+1,dust.h);
-        disturb=dust.h;
-        // The last sampled octave depends on the widest active lane.
-        // Transfer feldspar tint using this ray's own resolved weight.
-        chipDust=mix(chipDust,dust.h,weight);
-        V derivative=V(stratum.axisU)*dust.du+V(stratum.axisV)*dust.dv+V(stratum.axisW)*dust.dw;
-        F edge=dust.h/sqrtF(.0031f+.19f*sq(width*stratum.scale)+sq(dust.h));
-        F exposed=(j>=11?.079f:j==8?.021f:.049f)*weight*(.86f+.48f*relief-.34f*edge);
-        bump=bump+derivative*(stratum.wavelengthMeters*exposed);
-        iron=iron+dust.h*weight*((j&1)?.36f:-.32f);
-        silica=silica+(sq(dust.h)-.1367f)*weight;
-        glass=glass+smooth(.491f,.841f,dust.h+.177f*grain+.168f*lamina)*weight;
-    }
-    F damage=.69f+.31f*sat(relief+.53f*rays+.45f*s.vein+.25f*outcrop);
-    F broken=damage*(1.f-.63f*sat(glass));
-    bump=bump+shards*broken;
-    // Carry unresolved flank slope into the existing visibility model.
-    // Each intact band has about .0047 mean squared tangent slope.
-    F grainGain=.991f+.79f*sat(s.rock);
-    rough=rough+.0047f*hi(0.f,lost)*sq(grainGain*broken);
-    ng=norm(ng+(n*dot(n,bump)-bump)*grainGain);
-    grit=sat(grit+.213f*iron+.228f*silica);
-    F natural=0.f;
-    if(frame.carved.live&&any(width<.313f)){
-        survey::Band region;
-        region.at(V(frame.grade.offset)+hit.dp);
-        natural=(1.f-region.old)*(1.f-grade);
-    }
+    const F foot=sqrtF(width*track);          // a round spot with the area of the long one
+    width=mix(width,foot,integrated);
+    rough=cinder::Land::rough(foot);
+    // Craters too small for the shape of the ground: they turn the light and keep their own shadow.
+    V landEdge;const F older=1.f-frame.land.share<false>(hit.dp,landEdge);
+    const V away=k-surface*dot(k,surface);
+    const F flat=sqrtF(hi(1.e-6f,dot(away,away)));
+    const cinder::Sun low{away*(1.f/flat),dot(k,surface)/flat};
+    const auto pits=frame.land.craters<true>(hit.dp,n,foot,F(1.f),cinder::PAINT,cinder::ALL,&low);
+    const F wild=1.f-grade;
+    ng=norm(ng-(pits.slope-n*dot(n,pits.slope))*wild);
+    visibility=visibility*(1.f-pits.shadow*wild);
     BedFace drift(s,d,surface,width,.0047f);
-    auto grains=regolith::granules(frame,hit.dp,n,d,ng,width,s.sediment,drift,natural);
+    auto grains=regolith::granules(frame,hit.dp,n,d,ng,width,s.sediment,drift,0.f);
     rough=rough+.068f*grains.cover*(1-grains.cover);
     V granular=grains.normal;
     auto active=grains.cover>0;
@@ -452,7 +351,7 @@ inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     F sd=sqrtF(.5f*rough*sat(1-sq(solar)));
     mu0=mu0*.68f+.16f*(sat(solar-1.732f*sd)+sat(solar+1.732f*sd));
     F lightSide=smooth(-.087f,.039f,up);
-    F solarExposure=visibility*lightSide*(1.f-.375f*screened*broken);
+    F solarExposure=visibility*lightSide;
     if(frame.ashShadow&&any(solarExposure>0.f))
         solarExposure=solarExposure*sq(frame.ashShadow->integrate<3>(d,range));
     if(frame.emitters&&!frame.emitters->exposure.dust.empty()&&any(solarExposure>0.f))
@@ -461,75 +360,20 @@ inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     // Solar-chart occlusion is resolved on the same planet-fixed tiles
     // as direct lighting, at scales from local grit to broad basins.
     (void)horizon;
-    F microOcclusion=(1.f-.1875f*cavity*broken)/(1+.29f*rough+.21f*s.rock+.23f*sat(-s.crust));
-    F ao=occult*microOcclusion;
-    F basin=sat(-s.crust+.41f*s.ridges);
-    F mare=sat(smooth(.155f,.877f,lava+.195f*basin+.531f*collapse)
-                +.153f*basin-.239f*relief);
-    F ejected=sat(.883f*s.vein*(1.027f+.23f*detail+.24f*silica)+.164f*hi(0,s.crust)
-                   +1.14f*rays+.188f*relief);
-    F titanium=sat(.45f+.81f*scarp.value+.413f*flint.value+.248f*iron);
-    const auto* chart=frame.evolution.table;
-    uplands::Floor bed{};
-    if(chart){
-        bed=uplands::read(frame,hit.dp,n);
-        F regional=bed.weight;
-        F age=bed.age;
-        // Flooded basins remain iron enriched beneath the bright,
-        // shallow veneers excavated by the later craters.
-        F reservoir=sat(.038f+.481f*bed.basalt+.326f*bed.mare+.273f*bed.iron-.169f*age);
-        F fingers=.081f*grain+.073f*flint.value+.14f*scarp.value;
-        F mixed=smooth(.08f,.817f,reservoir+fingers*.42f-.073f*relief);
-        mare=mix(mare,.274f*reservoir+.479f*mixed+.131f*lava,regional*.982f);
-        // The archive stores the surviving fine blanket. Newly
-        // excavated rays and local rim deposits overprint that layer.
-        // Treat their union as areal coverage to keep dark mare visible
-        // between pale radial fans at every ground sampling distance.
-        F plume=smooth(.021f,.569f,bed.fresh*(.97f+.173f*grain+.114f*silica+.187f*flint.value));
-        F erosion=sat(.49f*bed.soil+.41f*slope+.29f*mare-.26f*flint.value);
-        F rim=sat(.247f*relief+.141f*hi(0,s.crust)+.521f*s.vein);
-        F virgin=1-(1-plume*(.63f-.38f*erosion))*(1-rim)*(1-(.69f-.27f*erosion)*sat(rays));
-        ejected=mix(ejected,virgin,regional);
-        titanium=mix(titanium,sat(.566f*bed.iron+.158f*bed.glass+.18f*scarp.value+.11f*silica),regional*.881f);
-        glass=mix(glass,sat(.513f*bed.glass+.29f*glass+.19f*relief),regional);
-    }
-    // Titanium-rich flows absorb more strongly than the pale
-    // highlands. Iron-bearing fines accumulate in mature soils.
-    F fresh=sat(.71f*ejected+.26f*outcrop+.43f*absF(s.crust));
-    V basalt=mix(V(.325f,.239f,.183f),V(.113f,.177f,.239f),titanium);
-    V feldspar=mix(V(.394f,.368f,.333f),V(.827f,.818f,.789f),grit);
-    V stone=mix(feldspar,basalt,mare);
-    V breccia=mix(V(.271f,.263f,.278f),V(.732f,.712f,.707f),sat(.51f+.271f*grain+.48f*lamina));
-    stone=mix(stone,breccia,outcrop*.39f*(1.f-.43f*mare));
-    stone=mix(stone,V(.589f,.369f,.221f),.273f*smooth(.28f,.863f,iron+grain*.32f));
-    F facets=sat(.34f+.863f*lamina+grain*.29f+.19f*iron+.51f*relief);
-    F deposit=.923f+.116f*detail+.115f*grain+.172f*flint.value+.112f*scarp.value;
-    stone=stone*hi(.37f,deposit-.29f*s.rock-.074f*slope+.176f*silica+.134f*iron
-                         -.157f*glass+.072f*facets+.091f*relief);
-    stone=stone*mix(V(1.021f,.962f,.927f),V(.916f,.982f,1.116f),fresh);
-    // A raised joint sheds its weathered skin. Even a complete ejecta
-    // blanket contains fragments of local wall rock in its troughs.
-    F exposure=(clastBalance+7.f*s.jointed)*damage*(1.f-.25f*sat(glass));
-    F freshFace=lo(.48f,hi(-.56f,exposure));
-    V fines=mix(basalt,stone,.375f);
-    V blanket=mix(V(.996f,1.034f,1.127f),fines,hi(0.f,-freshFace));
-    stone=mix(stone*(1.f+.94f*freshFace),blanket,ejected);
-    if(chart){
-        // Nanophase iron darkens old pulverized ejecta. Recently reset
-        // grains retain a high single-scatter response at opposition.
-        F mature=bed.age*bed.soil;
-        V red=V(1.026f,.99f,.956f);
-        V glassy=V(.974f,.989f,1.063f);
-        V coat=mix(red,glassy,sat(bed.glass+.63f*bed.fresh+.18f*silica));
-        F dark=hi(.49f,1.097f-.142f*bed.iron-.292f*mature-.117f*bed.mare+.115f*bed.fresh);
-        F hue=dot(stone,V(.242f,.637f,.121f));
-        V matureSoil=mix(stone,V(hue,hue,hue),.527f);
-        stone=mix(stone,matureSoil*coat*dark,bed.weight);
-    }
-    // Mature fines hide the underside of pale feldspar. The emerged
-    // side catches a smaller contrast on iron-rich mare deposits.
-    V sorting=mix(V(.083f,.102f,.136f),V(.086f,.056f,.044f),mare);
-    stone=stone*(V(1.f)+sorting*drift.relief-V(.009f,.004f,.003f)*drift.edge);
+    F ao=occult*(1.f/(1.f+.29f*rough));
+    // What the ground is made of comes from the history of the moon: dark iron-rich lava in the basins, pale feldspar
+    // around them, and light fresh rock where a young impact or a steep wall has shed the old dust.
+    const auto bed=uplands::read(frame,hit.dp,n);
+    const F steep=smooth(.35f,.8f,slope);
+    F mare=.24f*bed.basalt+.22f*bed.mare+.14f*bed.iron+.42f*smooth(.08f,.817f,.038f+.481f*bed.basalt+.326f*bed.mare+.273f*bed.iron-.169f*bed.age);
+    mare=sat(mare)*(1.f-.5f*steep);
+    F rays(0.f);
+    if(any(older>0.f)){rays=excavation::fan(frame.up,n,width,F(0.f),F(0.f));rays=(sqrtF(rays)*.86f+.36f*rays)*older;}
+    F ejected=1.f-(1.f-.5f*smooth(.021f,.569f,bed.fresh))*(1.f-.45f*sat(rays))*(1.f-.45f*sat(s.vein))*(1.f-.30f*steep)*(1.f-.25f*pits.fresh*wild);
+    const F glass=sat(.5f*bed.glass+.2f*ejected);
+    V stone=mix(mix(V(.575f,.566f,.552f),V(.310f,.306f,.306f),mare),V(.860f,.855f,.845f),ejected);
+    // Sun and small impacts darken and redden the oldest dust.
+    stone=stone*mix(V(1.f),V(.900f,.882f,.862f),sat(bed.age*bed.soil)*(1.f-ejected));
     // Hapke-style local particulate scattering. Bright, young material
     // exposes cleaner grains, older iron-rich mare suppresses the diffuse
     // return. Dustier particles hide short shadows near opposition. The
@@ -537,33 +381,17 @@ inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     V brecciaDust=stone*(.473f*grains.cover+.617f*grains.fresh)+
                     V(.122f,.117f,.112f)*(grains.cover+.381f*grains.fresh);
     stone=(stone*(1-grains.cover)+brecciaDust)*hi(.83f,1-.136f*grains.shadow);
-    if(frame.carved.live&&any(width<.313f)){
-        // Immature rim material stays bright. A cavity sees less of
-        // the surrounding irradiance and self-shadows at low phase.
-        V toLight=k-n*dot(k,n);
-        F elevation=dot(n,k)-dot(hit.field.bedGradient,toLight);
-        auto crater=frame.carved.read<2,false,true>(frame.layers,hit.dp,width,toLight,elevation);
-        F rock=natural;
-        F edge=rock*crater.lip;
-        F voids=rock*crater.bowl;
-        F chip=rock*crater.chip;
-        F felsic=sat(.481f+.594f*silica+.667f*chipDust-.31f*iron+.481f*s.fine);
-        stone=stone*hi(.23f,1.f+(.091f+.071f*lamina)*edge-.051f*voids+(.684f*felsic-.324f)*chip);
-        ejected=sat(ejected+.183f*edge+.22f*chip*felsic);
-        ao=ao*(1.f-.293f*voids);
-        solarExposure=solarExposure*(1.f-.947f*rock*crater.shadow);
-    }
     V melt(0);
     if(frame.emitters&&!frame.emitters->exposure.marks.empty())
-        melt=beacons::blanket(frame.emitters->exposure,d*range,width,grain,stone,ejected);
+        melt=beacons::blanket(frame.emitters->exposure,d*range,width,F(0.f),stone,ejected);
     F lum=sat(dot(stone,V(.242f,.637f,.121f)));
     F single=.091f+.277f*lum+.306f*sq(lum);
-    F back=sat(.726f+.087f*ejected-.163f*mare+.042f*grain);
+    F back=sat(.726f+.087f*ejected-.163f*mare);
     F distribution=.247f+.056f*mare-.021f*ejected;
     // Smith masking of unresolved facets. Shares the variance already
     // removed by filtering the SDF. A per-material floor models
     // unresolved gaps between grains in an optically thick layer.
-    F variance=.0081f+.047f*relief+.61f*rough;
+    F variance=.0081f+.61f*rough;
     // A footprint samples both sides of the visibility horizon. For
     // a uniform projected slope of half-width b, the mean of the
     // positive cosine is mu + max(0,b-mu)^2/(4b). Match its moment
@@ -585,7 +413,7 @@ inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     V local=V(1.041f,1.016f,.989f)*direct;
     // A broad dielectric reflection from vitrified droplets. Use the
     // distribution moments above to broaden the lobe as detail recedes.
-    F gloss=sat(.527f*glass+.413f*facets+.24f*collapse-.193f*ejected);
+    F gloss=sat(.527f*glass-.193f*ejected);
     F alpha2=hi(.091f,.271f-.144f*gloss+.47f*variance);
     F nh=sat(dot(ng,norm(k-d)));
     F distributionG=alpha2/sq(1+(alpha2-1)*sq(nh));
@@ -599,10 +427,10 @@ inline V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
              V(1.031f,1.012f,.991f)*interface*shadeworld::watts()*through;
     if(frame.emitters&&!frame.emitters->lights.empty()){
         F grainRoughness=.46f+.26f*sat(rough+grains.cover);
-        energy=energy+beacons::illuminate(frame,-d,ng,range,width,stone*stone,grainRoughness)*microOcclusion;
+        energy=energy+beacons::illuminate(frame,-d,ng,range,width,stone*stone,grainRoughness);
     }
     if(metropolis::worldLamps(2)){
-        V extra=mineralLight::stone(d,range,ng,.46f+.26f*sat(rough+grains.cover),stone*stone)*microOcclusion;
+        V extra=mineralLight::stone(d,range,ng,.46f+.26f*sat(rough+grains.cover),stone*stone);
         return mineralLight::retain(hit.t,regolith::response(energy),regolith::response(energy+extra));
     }
     return regolith::response(energy);

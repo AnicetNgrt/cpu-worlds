@@ -10,3 +10,6 @@ $(OUT)/live_land: live/land.cpp live/frame.hpp $(STATE); mkdir -p $(OUT) && $(CX
 $(OUT)/live_climate: live/climate.cpp live/frame.hpp simulate/climate.cpp simulate/climate.hpp simulate/climate_flow.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/climate.cpp simulate/climate.cpp -o $@
 $(OUT)/live_maps: live/maps.cpp live/frame.hpp simulate/plants.hpp plants/kinds.def $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 $(OUT)/live_cover: live/cover.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
+.PHONY: cinder-map
+cinder-map: $(OUT)/cinder-map
+$(OUT)/cinder-map: live/cinder-map.cpp $(STATE) state/world.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/cinder-map.cpp -o $@

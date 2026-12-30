@@ -824,11 +824,11 @@ struct Outcrops {
             F mare=.47f-.32f*section.age;
             F reset=.52f*coat.lens+.18f*section.age;
             F maturity=.36f;
-            if(f.evolution.table){
+            if(f.evolution.table||cinder::Land::on()){
                 auto bed=uplands::read(f,contact.dp,contact.up);
-                mare=mix(mare,bed.mare,bed.weight);
-                reset=sat(reset+(.83f*bed.fresh+.19f*bed.fault)*bed.weight);
-                maturity=mix(maturity,bed.soil*bed.age+.42f*bed.iron,bed.weight);
+                mare=bed.mare;
+                reset=sat(reset+.83f*bed.fresh+.19f*bed.fault);
+                maturity=bed.soil*bed.age+.42f*bed.iron;
             }
             F mature=maturity*(.38f+.62f*dust);
             F fresh=sat(.71f*reset+.43f*coat.lens+.306f*chips-.42f*mature);

@@ -34,6 +34,8 @@ PERI_IMPACT_INLINE void impact(Hit& o,F seen,const V& n,float metres,F dx,F dy,F
     F v=sel(x<1.f,(deep+rim)*inside-deep,rim*skirt);
     F dv=sel(x<1.f,(deep+rim)*(2.5f*x-x*x*x),rim*-4.f*outer*outer);
     F scale=r*metres*there;
+    // Falling blocks and small impacts have rounded the rims of the old ones. Only the light sees it: the height stays.
+    dv=dv*ease(sat(absF(x-1.f)/(.03f+.40f*(1.f-age))));
     v=mask(v,x<1.75f);dv=mask(dv,x<1.75f);
     o.height=o.height+v*scale;
     F weight=dv*there/q;

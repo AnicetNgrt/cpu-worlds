@@ -8,7 +8,7 @@ constexpr double tau=shadeworld::tau;
 constexpr int faces=14;
 constexpr double spacing[7]={8.25,36.75,171.25,802.5,3.22,.921,.281};
 constexpr unsigned lithicSeed[5]={0,0,2081u,9973u,7621u};
-constexpr double chance[5][7]={{},{},{.102,.074,.058,.044,.456,.534,.672},{.126,.083,.061,.048,.314,.446,.575},{.111,.087,.068,.054,.116,.169,.241}};
+constexpr double chance[5][7]={{},{},{.6,.1,0.,0.,.64,.64,.64},{.126,.083,.061,.048,.314,.446,.575},{.111,.087,.068,.054,.116,.169,.241}};
 inline uint32_t mixHash(uint32_t s){
     s=(s^(s>>16))*0x7feb352du;
     s=(s^(s>>15))*0x846ca68bu;
@@ -63,6 +63,12 @@ inline double substrate(int id,D point,uint32_t key){
     }
     return e.surface;
 }
+// How much of the ground here a young crater of Cinder threw out, 0 to 1.
+inline double young(D up,double r){
+    const double at[3]={up.x*r,up.y*r,up.z*r};
+    const F share=::peri::craters::field(at,V(0.f),V(Vec{float(up.x),float(up.y),float(up.z)}),F(0.f)).fresh;
+    return _mm512_cvtss_f32(share.v);
+}
 struct Site {
     uint32_t hash;
     D up,east{},north;
@@ -92,10 +98,12 @@ struct Site {
         Province p;
         p.read(id,up,r);
         damage=satD(.58*p.rupture+.19*p.ridge+.14*p.vein+.09*p.scar);
-        double density=id==2?.372+1.414*damage+.473*p.vein:
+        // On Cinder stones lie where a young impact threw them. Small impacts have ground the older ones to dust.
+        const double fresh=id==2?young(up,r):0.;
+        double density=id==2?.015+1.5*fresh:
                        id==3?.275+1.163*damage+.43*p.flow+.41*p.vein:
                        (.166+2.099*stress)*(.72+.75*damage+.46*p.vein);
-        if(id!=4){
+        if(id==3){
             // Narrow strips on a fault flank, broad quiet ground between them.
             // A coarse pressure seam carries remnants through multiple levels.
             D p=up*(r/(k==3?4170.:k>=4?40.63:472.8));
@@ -120,7 +128,7 @@ struct Site {
         facies=satD(.138*sample01(hash+42)+.621*fabric+.241*damage);
         const double state=sample01(hash+11),breakup=sample01(hash+12);
         if(id==2){
-            family=state<.074+.463*damage+.122*p.vein+.366*facies?1:breakup<.27+.35*p.crust?2:0;
+            family=breakup<.3?2:0;          // loose blocks only: no ledges on a moon ground to dust
         }else if(id==3){
             family=state<(.08+.301*p.flow+.202*p.ridge)*(.198+.921*facies)?3:breakup<.149+.251*damage+.13*p.vein+.177*facies?4:5;
         }else{
@@ -128,7 +136,6 @@ struct Site {
         }
         if(k>=4){
             // Grains and recent falls retain their parent chemistry.
-            if(id==2&&breakup>.36*damage)family=0;
             if(id==3&&family==3)family=4;
             if(id==4&&state>.56*damage+.33*stress)family=8;
         }
@@ -157,7 +164,7 @@ struct Site {
         east=fall.cross(up).unit();
         north=up.cross(east);
         // At the angle of repose loose clasts give way to rooted ledges.
-        if(grade>.71&&family==0)family=1;
+        if(grade>.71&&family==0&&body!=2)family=1;
         dip=(sample01(hash+8)-.5)*(.133+.481*damage)-std::min(.367,.578*grade);
     }
 };

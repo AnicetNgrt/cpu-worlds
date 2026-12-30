@@ -841,6 +841,7 @@ inline constexpr double basinRange=.54,basinEdge=-.32,basinDepth=3200.;
 #include "terrane.hpp"
 #include "lithosphere.hpp"
 #include "paleo.hpp"
+#include "cinder.hpp"
 #include "arete.hpp"
 #include "fan.hpp"
 // Convert the constant lattice frame once. Retain the original
@@ -1406,6 +1407,7 @@ struct Frame {
     SeaPhase sea;
     terrace::Grade grade;
     paleo::Front evolution;
+    cinder::Land land;
     float capHeight=0;
     iceplates::Sheet sheet;
     // Width of the proven deep-water interval for the two or three
@@ -1550,7 +1552,9 @@ struct Frame {
             for(int k=11;k<octaves;++k)if(k!=13)
                 fracture-=part.seal*height[k]*(layers[k].origin-double(spectra[0][k].mean));
         }
-        double built=id>=2?grade.init(id,x/len,y/len,z/len,ground+fracture,rubble):ground;
+        double older=ground+fracture;
+        if(id==2)older=land.init(x*scale,y*scale,z*scale,older);
+        double built=id>=2?grade.init(id,x/len,y/len,z/len,older,rubble):ground;
         // Build the dry sill first. Reapplying it to the solved
         // river would lift the free surface at each crossing.
         auto pool=id==0 ? basin::get(x,y,z,crust.evolved) : basin::Pool{};
@@ -2365,6 +2369,10 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
             return planetSurface<shading,fixedId,true>(frame,p,distance,footprint,oblique);
     }
     const int id=fixedId>=0?fixedId:frame.id;
+    if constexpr(fixedId==2&&!shading)if(frame.land.only(p)){       // a ray on new land needs none of the older bands
+        V none;F fresh;const F z=frame.land.height<false>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,none,fresh);
+        return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
+    }
     F pitch=projectedPitch(frame,p,distance,footprint);
     const Frame::PressureOrigin datum=(id==0&&jointbed::enabled)?frame.parentBed:
         Frame::PressureOrigin{frame.deep,frame.low,frame.lowResidual,frame.headroom,0.f};
@@ -2795,7 +2803,8 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
                 if(k==6)residual.y=(value-.371f*tint)*blend;
                 if(k==8)residual.z=(value-.466f*tint)*blend;
             }
-            const F normalWeight=blend;
+            // The ripples under 60 m of the older Cinder look like fish scales: they stay in its height, under the places, and out of the light.
+            const F normalWeight=id==2&&k>=9?F(0.f):blend;
             const F band=footprint*(s.scale*oblique);
             const bool soil=id==0&&k==11;
             // Skip a suffix-moment update only when every weight
@@ -3415,7 +3424,8 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
         }
     }
     if(id==2||id==3)layer=layer+(capGrowth-frame.capHeight);
-    if(id>=2)frame.evolution.apply<shading>(p,frame.raw,layer,g,bedGradient,missing.height,missing.slope);
+    const bool past=id!=2||!frame.land.only(p);       // some of these rays are on the older land
+    if(id>=2&&past)frame.evolution.apply<shading>(p,frame.raw,layer,g,bedGradient,missing.height,missing.slope);
     if constexpr(fixedId==4)if(iceplates::enabled){
         // Body 0 uses this vector for the drainage divide. On body 4
         // carry the actual undercut, ice ridge and age of the same slab.
@@ -3447,12 +3457,12 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
             joints.chip=joints.chip*exposed;
         }
     }
-    if constexpr(fixedId==2||fixedId==3)
+    if constexpr(fixedId==2||fixedId==3)if(past)
         frame.carved.apply<fixedId,shading>(frame.layers,p,footprint,layer,g,saved);
-    if(id==2&&::peri::craters::on()){
+    if(id==2&&::peri::craters::on()&&past){
         const auto hit=::peri::craters::field(frame.crust.xyz,p,norm(V(frame.up)+p*(1.f/frame.r)),footprint);
         layer=layer+(hit.height-frame.pits);
-        if constexpr(shading){g=g+hit.grad;bedGradient=bedGradient+hit.grad;}
+        if constexpr(shading){g=g+hit.grad;bedGradient=bedGradient+hit.grad;vein=hit.fresh;}
     }
     if(id>=2&&ranges::enabled()&&frame.solved.count){
         V tilt(0);
@@ -3462,6 +3472,13 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
             bedGradient=bedGradient+tilt;
             rangeGradient=rangeGradient+tilt;
             divideGradient=divideGradient+tilt;
+        }
+    }
+    if constexpr(fixedId==2){
+        F kept,fresh;frame.land.join<shading>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,layer,g,bedGradient,missing.height,missing.slope,kept,fresh);
+        if constexpr(shading){          // what the older bands say of their own craters and faults ends with them
+            vein=vein*kept+fresh;crust=crust*kept;ridges=ridges*kept;rock=rock*kept;residual=residual*kept;missing.vein=missing.vein*kept;missing.rock=missing.rock*kept;
+            joints.h=joints.h*kept;joints.amount=joints.amount*kept;joints.chip=joints.chip*kept;joints.gradient=joints.gradient*kept;
         }
     }
     if(id>=2)frame.grade.apply<shading>(p,frame.level,layer,rubble,rubbleSlope,g,bedGradient,missing.height,missing.slope);
@@ -3513,7 +3530,7 @@ __attribute__((noinline)) inline auto planetSurface(const Frame& frame,V p,F dis
 template<int id> __attribute__((noinline)) inline void pressurePair(
         const Frame& frame,const PressureRay& a,const PressureRay& b,F& x,F& y){
     PressurePrefix l,r;
-    pressurePrefix<id>(frame,a,b,l,r);
+    if(id!=2||!frame.land.only(a.p)||!frame.land.only(b.p))pressurePrefix<id>(frame,a,b,l,r);
     x=planetSurface<false,id,true,true>(frame,a.p,a.range,a.foot,1,&l).bed;
     y=planetSurface<false,id,true,true>(frame,b.p,b.range,b.foot,1,&r).bed;
 }

@@ -651,6 +651,7 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
     F bronze=smooth(-.32f,.34f,s.sediment);
     F spots=sat(.5f+(-.03f+.44f*grain+.36f*s.sediment)/sqrtF(1+2.7f*pigment));
     F h=frame.level+s.raw;
+    if(id==2)return lunar(frame,hit,d,ng,rough,pixel,visibility,h,slope,horizon,radiance,time,companion);
     F e=sat(.47f+(h-7700.f)*.000205f);
     const bool cutWall=id==0&&any(hit.cutDown>0.f);cutearth::Face cutFace;
     F pixelMeters=hi(.00001f,pixel*t*1.e6f);
@@ -1540,15 +1541,6 @@ inline V material(const Frame& frame,const Intersection& hit,V d,F pixel,F time,
             c=c*mix(V(1),tint,dose*(1.f-resolved));
         }
         if(!coupled)c=c+V(.068f,.415f,.991f)*fres*(.13f+.21f*day)+V(.692f,.796f,.991f)*(.17f*warm+.061f*sq(fres));
-    }else if(id==2){
-        V grey=lunar(frame,hit,d,ng,rough,pixel,visibility,h,grain,grit,lamina,detail,slope,outcrop,horizon,radiance,time,companion);
-        if(::peri::craters::on()){
-            // dark lava plains fill the wide low land, dust-free slopes and young impacts are light
-            F wide=pixel*t*1.e6f,plain=.60f*landcover9::field(frame,hit.dp,210000.,21,wide)+.34f*landcover9::field(frame,hit.dp,64000.,22,wide)+.16f*landcover9::field(frame,hit.dp,17000.,23,wide)+.07f*landcover9::field(frame,hit.dp,4200.,24,wide);
-            F dark=smooth(-.02f,.26f,plain)*smooth(1.25f,.60f,slope),young=::peri::craters::field(frame.crust.xyz,hit.dp,n,wide).fresh;
-            grey=grey*mix(V(1.10f,1.09f,1.07f),V(.70f,.71f,.74f),dark)*(1.f+.16f*smooth(.35f,.8f,slope)+.24f*young);
-        }
-        return grey;
     }else if(id==3){
         c=igneous::lava(frame,hit,d,ng,footprint,slope,rough,pigment,veinNode,veinWeight,visibility,terminator,diffuse,direct,light,specular,grain,lamina,h,time,horizon,nullptr,ember,companion,skyClosure);
     }else{

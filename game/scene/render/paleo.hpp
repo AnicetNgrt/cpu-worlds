@@ -138,9 +138,9 @@ struct Front {
     float x0=0,y0=0,startHeight=0,startRatio=0,amplitude=0,startGain=0;
     Vec du{},dv{},ds{},origin{},reserve{},startSide{};
     float a0=0,c0=0,d0=0;
-    float localCut=0,guard=0;
-    double init(int id,double x,double y,double z,double ground){
-        table=archive(id);
+    float localCut=0,guard=0;double tall=0;
+    double init(int id,double x,double y,double z,double ground,const Archive* from=nullptr){
+        table=from?from:archive(id);
         if(!table)return ground;
         auto& lot=terrace::sites[id-2];
         double rr=1./(std::abs(x)+std::abs(y)+std::abs(z));
@@ -170,7 +170,7 @@ struct Front {
         double r=roughness.load(words,table->stride,t,w,[this,n](uint32_t m,int x,int z){return rock.weight(m,i+x,j+z,n);});
         double relief=ground-planets[id][1];
         amplitude=float(relief);
-        startHeight=float(h);startRatio=float(r);startGain=float(gain);
+        tall=h;startHeight=float(h);startRatio=float(r);startGain=float(gain);
         // Conservative lower bound on distance to a chart fold or the
         // next polynomial. Filter with the exact geometric offset below.
         double bound=std::min({std::abs(x),std::abs(y),std::abs(z),
@@ -178,14 +178,12 @@ struct Front {
         localCut=float(std::max(0.,bound-.25));
         return ground+gain*(h+(r-1.)*relief);
     }
-    template<bool grad> inline void apply(V p,float raw,F& layer,V& g,V& bed,F& variance,F& rough)const{
-        if(!table)return;
+    // Height and roughness against the point under the eye, and their slopes along the two axes of the chart.
+    template<bool grad> inline void reach(V p,F& rise,F& ratio,V& ex,V& ez,F& hu,F& hv,F& ru,F& rv)const{
         F linear=1/hi(.01f,1+dot(V(ds),p));
         F u=dot(V(du),p)*linear,v=dot(V(dv),p)*linear;
-        F hu=0,hv=0,ru=0,rv=0;
-        F rise=altitude.change<grad>(u,v,hu,hv);
-        F ratio=roughness.change<grad>(u,v,ru,rv);
-        V ex(0),ez(0);
+        rise=altitude.change<grad>(u,v,hu,hv);
+        ratio=roughness.change<grad>(u,v,ru,rv);
         if constexpr(grad){
             ex=(V(du)-V(ds)*u)*linear;
             ez=(V(dv)-V(ds)*v)*linear;
@@ -238,6 +236,12 @@ struct Front {
                 }
             }
         }
+    }
+    template<bool grad> inline void apply(V p,float raw,F& layer,V& g,V& bed,F& variance,F& rough)const{
+        if(!table)return;
+        F rise,ratio,hu=0,hv=0,ru=0,rv=0;V ex(0),ez(0);
+        reach<grad>(p,rise,ratio,ex,ez,hu,hv,ru,rv);
+        const F d2=dot(p,p);
         F gain=1.f;V blend(0);
         if(guard==0||any(d2>guard*guard)){
             V d=p+V(reserve);

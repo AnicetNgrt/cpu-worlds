@@ -5,7 +5,7 @@ import {surfaceHeight} from './surface.mjs'
 import {civHall} from './civ-land.mjs'
 const spacing=[8.25,36.75,171.25,802.5,3.22,.921,.281]
 const lithicSeed=[0,0,2081,9973,7621]
-const chance=[[],[],[.102,.074,.058,.044,.456,.534,.672],[.126,.083,.061,.048,.314,.446,.575],[.111,.087,.068,.054,.116,.169,.241]]
+const chance=[[],[],[.6,.1,0,0,.64,.64,.64],[.126,.083,.061,.048,.314,.446,.575],[.111,.087,.068,.054,.116,.169,.241]]
 const pitchX=501125321,pitchY=1136930381,pitchZ=1720413743
 const imul=Math.imul
 const sample01=s=>{
@@ -46,6 +46,23 @@ function province(id,n,r){
     vein:at(state,id===2?0:24),scar:at(state,16),flow:at(state,8)
   }
 }
+// How much of the ground here a young crater of Cinder threw out, 0 to 1: `fresh` of craters.hpp.
+function young(n,r){
+  let most=0
+  for(const m of [17000,6400,2400,900,340,128,48]){
+    const at=n.map(v=>v*r/m-.5),cell=at.map(Math.floor),f=at.map((v,a)=>v-cell[a])
+    const key=imul(cell[0]&0xfffffff,0x1f123bb5)+imul(cell[1]&0xfffffff,0x5a3b9c71)+imul(cell[2]&0xfffffff,0x2c8f1d49)+0x7fffffff
+    for(let c=0;c<8;c++){
+      const corner=[c&1,c>>1&1,c>>2]
+      let h=(key+imul(corner[0],0x1f123bb5)+imul(corner[1],0x5a3b9c71)+imul(corner[2],0x2c8f1d49))|0
+      const roll=()=>{h=imul(h+(h>>>15),0x5bd1e995);h=imul(h+(h>>>13),0x2545f491);return (h>>>12)/1048575}
+      const d=corner.map((v,a)=>f[a]-v-(roll()-.5)*.36),wide=.13+.29*roll()**2,age=roll()
+      const off=dot(d,n),x=Math.sqrt(Math.max(0,dot(d,d)-off*off))/wide
+      most=Math.max(most,ease(sat((.5-Math.abs(off))/.1))*ease(sat((age-.8)/.18))*ease(sat((1.75-x)/1.05)))
+    }
+  }
+  return most
+}
 function site(id,k,i,j,z,r){
   const hash=(imul(i,pitchX)+imul(j,pitchY)+imul(z,pitchZ)+imul(lithicSeed[id]+k*17,0x4ab127dd))>>>0
   const draw=sample01(hash),rate=chance[id][k]
@@ -68,10 +85,11 @@ function site(id,k,i,j,z,r){
   const m=1/length,up=[x*m,y*m,depth*m]
   const p=province(id,up,r)
   const damage=sat(.58*p.rupture+.19*p.ridge+.14*p.vein+.09*p.scar)
-  let density=id===2?.372+1.414*damage+.473*p.vein:
+  const fresh=id===2?young(up,r):0
+  let density=id===2?.015+1.5*fresh:
                 id===3?.275+1.163*damage+.43*p.flow+.41*p.vein:
                 (.166+2.099*stress)*(.72+.75*damage+.46*p.vein)
-  if(id!==4){
+  if(id===3){
     const scale=r/(k===3?4170:k>=4?40.63:472.8)
     const field=value(up[0]*scale,up[1]*scale,up[2]*scale)
     const shear=ease(sat((.39-Math.abs(field+.152*damage))/.33))
@@ -86,11 +104,10 @@ function site(id,k,i,j,z,r){
   const facies=sat(.138*sample01(hash+42)+.621*fabric+.241*damage)
   const state=sample01(hash+11),breakup=sample01(hash+12)
   let family
-  if(id===2)family=state<.074+.463*damage+.122*p.vein+.366*facies?1:breakup<.27+.35*p.crust?2:0
+  if(id===2)family=breakup<.3?2:0
   else if(id===3)family=state<(.08+.301*p.flow+.202*p.ridge)*(.198+.921*facies)?3:breakup<.149+.251*damage+.13*p.vein+.177*facies?4:5
   else family=state<.136+.367*stress+.347*damage+.159*p.vein+.163*facies?7:breakup<.51+.37*p.crust?6:8
   if(k>=4){
-    if(id===2&&breakup>.36*damage)family=0
     if(id===3&&family===3)family=4
     if(id===4&&state>.56*damage+.33*stress)family=8
   }
@@ -115,7 +132,7 @@ function orient(s,r){
   const fall=add(downhill,add(scale(u,Math.cos(az)),v,Math.sin(az)),.017)
   s.east=unit(cross(fall,up))
   s.north=cross(up,s.east)
-  if(grade>.71&&s.family===0)s.family=1
+  if(grade>.71&&s.family===0&&s.id!==2)s.family=1
   s.dip=(sample01(hash+8)-.5)*(.133+.481*s.damage)-Math.min(.367,.578*grade)
 }
 function form(s,j,r,piece){
