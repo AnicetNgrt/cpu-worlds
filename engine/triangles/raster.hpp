@@ -104,7 +104,7 @@ inline bool Square::draw(const Arena& a, int first, int verts, const uint32_t* c
     I16 xl = lo3(x0, x1, x2), xh = hi3(x0, x1, x2), yl = lo3(y0, y1, y2), yh = hi3(y0, y1, y2);
     I16 px0 = _mm512_max_epi32(_mm512_srai_epi32((xl + I16(255 - hi)).v, 8), _mm512_setzero_si512()), px1 = _mm512_min_epi32(_mm512_srai_epi32((xh - I16(lo)).v, 8), _mm512_set1_epi32(N - 1));
     I16 py0 = _mm512_max_epi32(_mm512_srai_epi32((yl + I16(255 - hi)).v, 8), _mm512_setzero_si512()), py1 = _mm512_min_epi32(_mm512_srai_epi32((yh - I16(lo)).v, 8), _mm512_set1_epi32(N - 1));
-    M16 big = (I16(1 << 14) < (xh - xl)) | (I16(1 << 14) < (yh - yl));
+    M16 big = (I16(100 * 256) < (xh - xl)) | (I16(100 * 256) < (yh - yl));
     M16 near = big; if (big) near &= (I16(20000000) < xh) | ((xl < I16(N * 256)) & (I16(-1) < xh) & (yl < I16(N * 256)) & (I16(-1) < yh));
     for (M16 m = near & on; m; m &= m - 1) {
       int i = __builtin_ctz(m); uint32_t q = corners[t + i]; int p[3] = {int(q & 255), int(q >> 8 & 255), int(q >> 16 & 255)};
@@ -119,8 +119,8 @@ inline bool Square::draw(const Arena& a, int first, int verts, const uint32_t* c
     F16 inv = F16(1.f) / to_float(area), d1 = w1 - w0, d2 = w2 - w0, fx1 = to_float(dx1), fy1 = to_float(dy1), fx2 = to_float(dx2), fy2 = to_float(dy2), gx = (d1 * fy2 - d2 * fy1) * inv, gy = (d2 * fx1 - d1 * fx2) * inv;
     alignas(64) int A[3][16], B[3][16], C[3][16], X0[16], X1[16], Y0[16], Y1[16]; alignas(64) float GX[16], GY[16], G0[16], WL[16], WH[16], EM[3][16], IA[3][16];
     auto edge = [&](int e, I16 ax, I16 ay, I16 bx, I16 by) {
-      I16 p = ay - by, q = bx - ax, r = I16(0) - (p * ax + q * ay); M16 owner = (I16(0) < p) | ((p == I16(0)) & (I16(0) < q)); r = r - pick(owner, I16(0), I16(1));
-      p.store(A[e]); q.store(B[e]); r = r + ((p * px0 + q * py0) << 8); r.store(C[e]);
+      I16 p = ay - by, q = bx - ax, r = p * ((px0 << 8) - ax) + q * ((py0 << 8) - ay); M16 owner = (I16(0) < p) | ((p == I16(0)) & (I16(0) < q)); r = r - pick(owner, I16(0), I16(1));
+      p.store(A[e]); q.store(B[e]); r.store(C[e]);
       to_float(r + I16(_mm512_max_epi32((p * I16(lo)).v, (p * I16(hi)).v)) + I16(_mm512_max_epi32((q * I16(lo)).v, (q * I16(hi)).v))).store(EM[e]); (F16(-1 / 256.f) / to_float(p)).store(IA[e]);
     };
     edge(0, x0, y0, x1, y1); edge(1, x1, y1, x2, y2); edge(2, x2, y2, x0, y0);

@@ -14,7 +14,7 @@ struct Shadows {
     uint64_t key = mix(uint64_t(px) * 0x9e3779b97f4a7c15ull ^ mix(uint64_t(py) + 0x1234567)) ^ mix(uint64_t(pz) * 64 + level);
     return pages.get(key, [&] {
       double q = double(FINE) * std::ldexp(1.0, level); Eye e; e.parallel = true; e.right = right; e.down = down; e.ahead = ahead; e.scale = float(1 / (4 * q)); double x = (double(px) * STEP - 2) * q, y = (double(py) * STEP - 2) * q, z = double(pz) * q * 1048576; e.at = r * x + d * y + a * z;
-      walk.start(w, e, 0, 0, 0.25f, 0, c, LIGHT); walk.run(); auto p = std::make_unique<Page>(); memcpy(p->near, walk.square.depth, sizeof p->near); return p;
+      walk.start(w, e, 0, 0, 0.6f, 0, c, LIGHT); walk.run(); auto p = std::make_unique<Page>(); memcpy(p->near, walk.square.depth, sizeof p->near); return p;
     });
   }
 };
@@ -33,10 +33,16 @@ struct Shader {
   static F16 unpack(I16 v, int s) { F16 c = to_float((v >> s) & I16(255)) * (1 / 255.f); return c * c; }
   static void unpack_unit(I16 v, F16& x, F16& y, F16& z) { x = mad(to_float(v & I16(2047)), 2 / 2047.f, -1.f); y = mad(to_float((v >> 11) & I16(2047)), 2 / 2047.f, -1.f); z = mad(to_float(v >> 22), 2 / 1023.f, -1.f); }
   static void unpack_light(I16 v, F16& r, F16& g, F16& b) { F16 k = exp2(to_float(v >> 27) - 24.f); r = to_float(v & I16(511)) * k; g = to_float((v >> 9) & I16(511)) * k; b = to_float((v >> 18) & I16(511)) * k; }
+  // 0 .. 0.7, smooth over a few tiles or pages, repeating every 64.
+  static F16 stagger(F16 x, F16 y) { auto wave = [](F16 a) { a = a - floor(a); a = abs(a - 0.5f) * 2.f; return a * a * mad(a, -2.f, 3.f); }; return (wave(x * (11 / 64.f) + y * (7 / 64.f)) + wave(x * (-5 / 64.f) + y * (13 / 64.f))) * 0.35f; }
   // How much of the sun arrives, 0 .. 1.
   F16 sunlight(const Batch& s, M16 on, F16 nl, F16 more) {
-    F16 far = s.width * clamp(nl, 0.3f, 0.7f) * (0.9f / Shadows::FINE); I16 level = _mm512_max_epi32(_mm512_cvttps_epi32(_mm512_roundscale_ps(log2(max(far, 1e-3f)).v, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC)), _mm512_setzero_si512());
-    alignas(64) int L[16]; level.store(L); F16 result = 0.f; costs->enter(LIGHT);
+    F16 far = s.width * clamp(nl, 0.3f, 0.7f) * (0.9f / Shadows::FINE); F16 want = max(log2(max(far, 1e-3f)), 0.f), below = floor(want), part = want - below; I16 level = to_int(below); costs->enter(LIGHT);
+    { // The finer page serves until its turn comes to be replaced, a different moment from place to place.
+      alignas(64) int B[16]; level.store(B); F16 late = 0.f; const Shadows& S = *shadows; for (M16 m = on; m;) { int l = B[__builtin_ctz(m)]; M16 same = m & (level == I16(l)); m &= ~same; double size = double(Shadows::FINE) * std::ldexp(1.0, l) * Shadows::STEP; float k = float(1 / size);
+        F16 X = mad(s.x, S.right.x * k, mad(s.y, S.right.y * k, mad(s.z, S.right.z * k, float(std::fmod(dot(S.r, eye.at) / size, 64.0))))), Y = mad(s.x, S.down.x * k, mad(s.y, S.down.y * k, mad(s.z, S.down.z * k, float(std::fmod(dot(S.d, eye.at) / size, 64.0))))); late = pick(same, stagger(X, Y), late); }
+      level = pick(M16(part > late), level + I16(1), level); }
+    alignas(64) int L[16]; level.store(L); F16 result = 0.f;
     while (on) {
       int l = L[__builtin_ctz(on)]; M16 m = on & (level == I16(l)); on &= ~m; double q = double(Shadows::FINE) * std::ldexp(1.0, l), size = q * Shadows::STEP; const Shadows& S = *shadows;
       double ex = dot(S.r, eye.at) / size, ey = dot(S.d, eye.at) / size, ez = dot(S.a, eye.at) / (q * 1048576), fx = std::floor(ex), fy = std::floor(ey), fz = std::floor(ez); float k = float(1 / size);
@@ -121,17 +127,20 @@ struct Shader {
     turn(rx * z, ry * z, z, s.x, s.y, s.z); s.px = px + ox; s.py = py + oy; F16 far = sqrt(s.x * s.x + s.y * s.y + s.z * s.z); s.width = far * (1 / eye.scale); F16 zero = 0.f; s.er = s.eg = s.eb = s.gr = s.gg = s.gb = s.metal = s.leaf = zero; s.sky = s.lamp = 1.f; F16 water = zero, depth = zero, open = 1.f, loose = zero;
     if (kind == GROUND) {
       F16 u = get(A.u, i0) * w0 + get(A.u, i1) * w1 + get(A.u, i2) * w2, v = get(A.v, i0) * w0 + get(A.v, i1) * w1 + get(A.v, i2) * w2; Soil g{}; for (F16* f : {&g.r, &g.g, &g.b, &g.rough, &g.nx, &g.ny, &g.nz, &g.grass, &g.trees, &g.depth, &g.dry}) *f = zero;
-      Soil a = g, b = g; alignas(64) int LV[16], GX[16], GY[16], WANT[16], FC[16]; const float finest = float(RADIUS[world->body] * 1.5707963 / 256); F16 lod = clamp(log2(F16(finest) / (s.width * 1.8f)), 0.f, float(FINEST) - 0.001f), whole = floor(lod), part = lod - whole; to_int(whole).store(WANT);
+      Soil a = g, b = g; F16 finer = zero; alignas(64) int LV[16], GX[16], GY[16], WANT[16], FC[16]; const float finest = float(RADIUS[world->body] * 1.5707963 / 256); F16 lod = clamp(log2(F16(finest) / (s.width * 1.8f)), 0.f, float(FINEST) - 0.001f), whole = floor(lod), part = lod - whole; to_int(whole).store(WANT);
       for (int i = 0; i < 16; i++) { const Skin* k = w.drawn[p[i < n ? i : 0].name >> 8].skin; LV[i] = k->id.level; GX[i] = int(k->id.x); GY[i] = int(k->id.y); FC[i] = k->id.face; }
-      for (M16 m = s.on; m;) { int i = __builtin_ctz(m); M16 same = m & (I16::load(LV) == I16(LV[i])) & (I16::load(WANT) == I16(WANT[i])) & (I16::load(FC) == I16(FC[i])); m &= ~same; soil(same, u, v, GX, GY, LV[i], FC[i], WANT[i], a); soil(same, u, v, GX, GY, LV[i], FC[i], WANT[i] + 1, b); }
-      auto two = [&](F16 q, F16 r) { return mix(q, r, part); }; s.r = two(a.r, b.r); s.g = two(a.g, b.g); s.b = two(a.b, b.b); s.rough = two(a.rough, b.rough); s.nx = two(a.nx, b.nx); s.ny = two(a.ny, b.ny); s.nz = two(a.nz, b.nz); F16 grass = two(a.grass, b.grass), trees = two(a.trees, b.trees), dry = two(a.dry, b.dry); depth = max(two(a.depth, b.depth), 0.f); water = pick(depth > 0.f, F16(1.f), F16(0.f));
+      for (M16 m = s.on; m;) { int i = __builtin_ctz(m); M16 same = m & (I16::load(LV) == I16(LV[i])) & (I16::load(WANT) == I16(WANT[i])) & (I16::load(FC) == I16(FC[i])); m &= ~same; soil(same, u, v, GX, GY, LV[i], FC[i], WANT[i], a);
+        // The next finer level comes in at a different moment from place to place, so its tiles are not all needed in the same picture.
+        float k = std::ldexp(1.f, WANT[i] - LV[i]) / CELLS; auto along = [&](const int* gc, F16 c) { return (to_float(I16::load(gc)) - float(gc[i])) * (k * CELLS) + float(std::fmod(std::ldexp(double(gc[i]), WANT[i] - LV[i]), 64.0)) + c * k; };
+        F16 late = stagger(along(GX, u), along(GY, v)), in = clamp((part - late) * 4.f, 0.f, 1.f); M16 more = same & (in > 0.f); finer = pick(same, in, finer); if (more) soil(more, u, v, GX, GY, LV[i], FC[i], WANT[i] + 1, b); }
+      auto two = [&](F16 q, F16 r) { return mix(q, r, finer); }; s.r = two(a.r, b.r); s.g = two(a.g, b.g); s.b = two(a.b, b.b); s.rough = two(a.rough, b.rough); s.nx = two(a.nx, b.nx); s.ny = two(a.ny, b.ny); s.nz = two(a.nz, b.nz); F16 grass = two(a.grass, b.grass), trees = two(a.trees, b.trees), dry = two(a.dry, b.dry); depth = max(two(a.depth, b.depth), 0.f); water = pick(depth > 0.f, F16(1.f), F16(0.f));
       // Seen from near, grass is blades and the ground between them is dark; from afar the blades' mean color takes over as they shrink.
-      F16 blades = clamp((F16(GRASS_RANGE) - far) * (1 / GRASS_FADE), 0.f, 1.f), gr = mad(dry, 0.055f, GRASS.x), gg = mad(dry, 0.030f, GRASS.y), gb = mad(dry, 0.012f, GRASS.z), under = mix(1.f, 0.42f, blades), k = grass * mad(blades, -0.25f, 1.f); s.r = mix(s.r, gr * under, k); s.g = mix(s.g, gg * under, k); s.b = mix(s.b, gb * under, k); s.sky = mad(grass * blades, -0.45f, 1.f); s.rough = mix(s.rough, 0.95f, grass);
-      F16 crown = clamp((far - (TREE_RANGE - TREE_FADE)) * (1 / TREE_FADE), 0.f, 1.f) * trees; F16 tone = mad(dry, 0.7f, 0.55f); s.r = mix(s.r, tone * WOOD.x, crown); s.g = mix(s.g, tone * WOOD.y, crown); s.b = mix(s.b, tone * WOOD.z, crown); s.sky = s.sky * mad(crown, -0.25f, 1.f) * mad(trees * (F16(1.f) - crown), -0.35f, 1.f);
+      F16 blades = clamp((F16((GRASS_RANGE * w.reach)) - far) * (1 / (GRASS_FADE * w.reach)), 0.f, 1.f), gr = mad(dry, 0.055f, GRASS.x), gg = mad(dry, 0.030f, GRASS.y), gb = mad(dry, 0.012f, GRASS.z), under = mix(1.f, 0.42f, blades), k = grass * mad(blades, -0.25f, 1.f); s.r = mix(s.r, gr * under, k); s.g = mix(s.g, gg * under, k); s.b = mix(s.b, gb * under, k); s.sky = mad(grass * blades, -0.45f, 1.f); s.rough = mix(s.rough, 0.95f, grass);
+      F16 crown = clamp((far - ((TREE_RANGE * w.reach) - (TREE_FADE * w.reach))) * (1 / (TREE_FADE * w.reach)), 0.f, 1.f) * trees; F16 tone = mad(dry, 0.7f, 0.55f); s.r = mix(s.r, tone * WOOD.x, crown); s.g = mix(s.g, tone * WOOD.y, crown); s.b = mix(s.b, tone * WOOD.z, crown); s.sky = s.sky * mad(crown, -0.25f, 1.f) * mad(trees * (F16(1.f) - crown), -0.35f, 1.f);
       loose = s.width * 2.f + crown * 6.f; M16 sea = water > 0.f; s.r = pick(sea, SAND.x * 0.8f, s.r); s.g = pick(sea, SAND.y * 0.8f, s.g); s.b = pick(sea, SAND.z * 0.8f, s.b); { F16 vx = s.x + float(eye.at.x), vy = s.y + float(eye.at.y), vz = s.z + float(eye.at.z), l = F16(1.f) / sqrt(vx * vx + vy * vy + vz * vz); s.nx = pick(sea, vx * l, s.nx); s.ny = pick(sea, vy * l, s.ny); s.nz = pick(sea, vz * l, s.nz); }
     } else if (kind == BLADE) {
       F16 h = get(A.u, i0) * w0 + get(A.u, i1) * w1 + get(A.u, i2) * w2, mark = get(A.v, i0), id = floor(mark), dry = (mark - id) * 1.0101f, tone = mad(id, 0.55f / 255, 0.78f); F16 l = F16(1.f) / sqrt(m2); F16 fx = mx * l, fy = my * l, fz = mz * l; F16 flip = pick((fx * rx + fy * ry + fz) > 0.f, F16(-1.f), F16(1.f)); turn(fx * flip, fy * flip, fz * flip, s.nx, s.ny, s.nz);
-      F3 up = narrow(unit(eye.at)); F16 far1 = clamp(far * (1 / 60.f), 0.35f, 0.85f); s.nx = mix(s.nx, up.x, far1); s.ny = mix(s.ny, up.y, far1); s.nz = mix(s.nz, up.z, far1);
+      F3 up = narrow(unit(eye.at)); F16 far1 = clamp(far * (1 / (60 * w.reach)), 0.35f, 0.85f); s.nx = mix(s.nx, up.x, far1); s.ny = mix(s.ny, up.y, far1); s.nz = mix(s.nz, up.z, far1);
       s.r = mad(dry, 0.075f, GRASS.x * 1.25f) * tone * mad(h, 0.45f, 0.78f); s.g = mad(dry, 0.045f, GRASS.y * 1.30f) * tone * mad(h, 0.35f, 0.82f); s.b = mad(dry, 0.014f, GRASS.z * 1.15f) * tone; s.rough = 0.5f; s.leaf = 1.f; s.sky = mad(h, 0.72f, 0.28f); open = mad(h, 0.55f, 0.45f);
     } else {
       I16 W[16], M[16]; for (int i = 0; i < 16; i++) { const Drawn& d = w.drawn[p[i < n ? i : 0].name >> 8]; W[i] = _mm512_maskz_loadu_epi32(0x0fff, &d.model->info[T[i]]); M[i] = _mm512_maskz_loadu_epi32(0x01ff, d.what->row); } flip(W); flip(M);

@@ -1,4 +1,5 @@
 // Method A: triangles. Every square of 64 x 64 pixels is drawn alone: walk the detail trees, keep the nearest surface per sample, shade each surface once.
+#include <malloc.h>
 #include <cstdlib>
 #include <numeric>
 #include "shade.hpp"
@@ -7,7 +8,8 @@ using namespace tri;
 struct Triangles : Method {
   World world; Sky air; Shadows shadows; Lamps lamps; struct Desk { Walk walk, pages; std::vector<Shader::Piece> pieces[4]; }; std::vector<std::unique_ptr<Desk>> desks; bool talk = getenv("TRI_TALK") != nullptr;
   void open(Standin& planet, const Scene& scene, const std::string& cache, Pool& pool) override {
-    world.planet = &planet; world.models.resize(scene.objects.size()); auto name = [&](uint64_t key) { char b[40]; snprintf(b, sizeof b, "/tri-%s-%016llx", key < 5000 ? "tree4" : "city6", (unsigned long long)key); return cache + b; };
+    mallopt(M_MMAP_THRESHOLD, 1 << 30); mallopt(M_TRIM_THRESHOLD, 2147483647); mallopt(M_TOP_PAD, 64 << 20);  // tiles come and go all the time: keep their memory instead of asking the system for zeroed pages again
+    world.planet = &planet; world.models.resize(scene.objects.size()); auto name = [&](uint64_t key) { char b[40]; snprintf(b, sizeof b, "/tri-%s-%016llx", key < 5000 ? "tree6" : "city6", (unsigned long long)key); return cache + b; };
     for (size_t i = 0; i < scene.objects.size(); i++) {
       const Object& o = scene.objects[i]; uint64_t key = 5; auto add = [&](const void* p, size_t n) { const unsigned char* b = static_cast<const unsigned char*>(p); for (; n >= 8; n -= 8, b += 8) { uint64_t v; memcpy(&v, b, 8); key = mix(key ^ v) + 1; } for (; n; n--) key = mix(key ^ *b++) + 1; };
       for (auto& m : o.meshes) add(m.at.data(), m.at.size() * 12), add(m.normal.data(), m.normal.size() * 12), add(m.index.data(), m.index.size() * 4), add(m.material.data(), m.material.size() * 2);
@@ -45,9 +47,9 @@ struct Triangles : Method {
         }
         // A pixel full of leaves or blades: the three largest stand for all of them, with the same total weight.
         if (count > 3) {
-          std::sort(some, some + count, [](const Shader::Piece& a, const Shader::Piece& b) { return a.weight > b.weight || (a.weight == b.weight && a.name < b.name); }); int kept = 0, small = 0; float all = 0, taken = 0;
-          for (int k = 0; k < count; k++) if (w.drawn[some[k].name >> 8].kind >= LEAF) { all += some[k].weight; if (++small <= 3) taken += some[k].weight; }
-          small = 0; for (int k = 0; k < count; k++) { bool leaf = w.drawn[some[k].name >> 8].kind >= LEAF; if (leaf && ++small > 3) continue; some[kept] = some[k]; if (leaf) some[kept].weight *= all / taken; kept++; } count = kept;
+          int best[3] = {-1, -1, -1}, small = 0, kept = 0; float all = 0, taken = 0; auto more = [&](int a, int b) { return b < 0 || some[a].weight > some[b].weight; };
+          for (int k = 0; k < count; k++) if (w.drawn[some[k].name >> 8].kind >= LEAF) { all += some[k].weight; small++; if (more(k, best[0])) best[2] = best[1], best[1] = best[0], best[0] = k; else if (more(k, best[1])) best[2] = best[1], best[1] = k; else if (more(k, best[2])) best[2] = k; }
+          if (small > 3) { for (int b : best) taken += some[b].weight; for (int k = 0; k < count; k++) { bool leaf = w.drawn[some[k].name >> 8].kind >= LEAF; if (leaf && k != best[0] && k != best[1] && k != best[2]) continue; Shader::Piece p = some[k]; if (leaf) p.weight *= all / taken; some[kept++] = p; } count = kept; }
         }
         for (int k = 0; k < count; k++) desk.pieces[w.drawn[some[k].name >> 8].kind].push_back(some[k]);
       }
@@ -63,7 +65,7 @@ struct Triangles : Method {
       costs.enter(FINAL); finish(out, {x0, y0, x0 + N, std::min(y0 + N, HEIGHT)}, light[0], light[1], light[2], N, exposure);
     });
     if (talk) { Walk::Tally a{}, b{}; for (auto& d : desks) { auto add = [](Walk::Tally& t, const Walk::Tally& s) { t.chunks += s.chunks; t.clusters += s.clusters; t.triangles += s.triangles; t.blades += s.blades; t.items += s.items; t.trees += s.trees; }; add(a, d->walk.tally); add(b, d->pages.tally); }
-      fprintf(stderr, "camera: %lu items %lu chunks %lu clusters %.2fM triangles %.2fM blades %lu trees; %.2fM pieces; pages %d: %lu chunks %lu clusters %.2fM triangles; %d new tiles, %d new groves, %d lamp cells\n", a.items, a.chunks, a.clusters, a.triangles / 1e6, a.blades / 1e6, a.trees, pieces / 1e6, shadows.pages.made.load(), b.chunks, b.clusters, b.triangles / 1e6, world.skins.made.load(), world.groves.made.load(), lamps.cells.made.load()); }
+      fprintf(stderr, "camera: %lu items %lu chunks %lu clusters %.2fM triangles %.2fM blades %lu trees; %.2fM pieces; pages %d: %lu items %lu trees %lu chunks %lu clusters %.2fM triangles; %d new tiles, %d new groves, %d lamp cells\n", a.items, a.chunks, a.clusters, a.triangles / 1e6, a.blades / 1e6, a.trees, pieces / 1e6, shadows.pages.made.load(), b.items, b.trees, b.chunks, b.clusters, b.triangles / 1e6, world.skins.made.load(), world.groves.made.load(), lamps.cells.made.load()); }
   }
 };
 Method* make_method() { return new Triangles; }

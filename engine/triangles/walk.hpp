@@ -4,7 +4,8 @@
 #include "ground.hpp"
 #include "plants.hpp"
 namespace cw::tri {
-inline constexpr float TREE_RANGE = 2600, TREE_FADE = 700, GRASS_RANGE = 170, GRASS_FADE = 90;
+// How far trees and blades reach, in metres for an eye with 935 pixels per unit (60 degrees); zooming in carries them farther.
+inline constexpr float TREE_RANGE = 2600, TREE_FADE = 700, GRASS_RANGE = 170, GRASS_FADE = 90, PLAIN_SCALE = 935, TREE_TEXELS = 0.2f;  // shadow pages with fewer pixels per metre hold no trees
 struct Instance { V3 at; F3 row[3]; float scale; const Model* model; float sway, turn; F3 up; int place; };  // row: model axes to planet axes, with scale. place: -1 for plants
 struct Grove { std::vector<Instance> trees; F3 at; V3 center; float radius; struct Part { F3 at; float radius; int from, to; }; std::vector<Part> parts; };
 struct World {
@@ -36,7 +37,7 @@ enum Kind : uint8_t { GROUND, BUILT, LEAF, BLADE };
 struct Drawn { Kind kind; uint8_t place; int first; const Skin* skin; const Cluster* cluster; const Model* model; const Instance* what; int cx, cy; };
 struct Look3 { F3 row[3]; F3 move; };  // model axes to view space
 struct Walk {
-  Square square; Arena arena; std::vector<Drawn> drawn; World* world = nullptr; Eye eye; float limit = 0.7f; double time = 0; float px0 = 0, py0 = 0; Costs* costs = nullptr; int stage = VISIBLE; double planet_low = 0; std::vector<int> tris;
+  Square square; Arena arena; std::vector<Drawn> drawn; World* world = nullptr; Eye eye; float reach = 1, limit = 0.7f; double time = 0; float px0 = 0, py0 = 0; Costs* costs = nullptr; int stage = VISIBLE; double planet_low = 0; std::vector<int> tris;
   struct Item { float w; int kind; const void* a; int b, c, d; }; std::vector<Item> heap; std::vector<Look3> looks;
   struct Tally { uint64_t chunks = 0, clusters = 0, triangles = 0, blades = 0, items = 0, trees = 0; } tally;
   bool before(const Item& a, const Item& b) const { return a.w < b.w; }
@@ -57,7 +58,7 @@ struct Walk {
   float on_screen(float size, F3 c, float r) const { return eye.parallel ? size * eye.scale : size * eye.scale / std::max(std::sqrt(dot(c, c)) - r, NEAR); }
   F3 view(V3 p) const { return eye.turn(narrow(p - eye.at)); }
   void start(World& w, const Eye& e, float axis_x, float axis_y, float allowed, double t, Costs& c, int s) {
-    world = &w; eye = e; limit = allowed; time = t; costs = &c; stage = s; square.start(eye, axis_x, axis_y); arena.used = 0; drawn.clear(); { V3 up = unit(e.at + V3{1e-9, 0, 0}), east = unit(cross(V3{0, 0, 1}, up)); breeze = eye.turn(narrow(east * 0.93 + cross(up, east) * 0.36)); } heap.clear(); looks.clear(); looks.reserve(65536);
+    world = &w; eye = e; reach = e.scale / PLAIN_SCALE; limit = allowed; time = t; costs = &c; stage = s; square.start(eye, axis_x, axis_y); arena.used = 0; drawn.clear(); { V3 up = unit(e.at + V3{1e-9, 0, 0}), east = unit(cross(V3{0, 0, 1}, up)); breeze = eye.turn(narrow(east * 0.93 + cross(up, east) * 0.36)); } heap.clear(); looks.clear(); looks.reserve(65536);
     lx = -axis_x / e.scale; hx = (N - axis_x) / e.scale; ly = -axis_y / e.scale; hy = (N - axis_y) / e.scale; ln = 1 / std::sqrt(1 + lx * lx); hn = 1 / std::sqrt(1 + hx * hx); lm = 1 / std::sqrt(1 + ly * ly); hm = 1 / std::sqrt(1 + hy * hy);
   }
   // A place is below the horizon when the smooth ball of the planet covers it.
@@ -103,7 +104,7 @@ struct Walk {
     const Grove& g = *static_cast<const Grove*>(it.a); float w; if (it.b < 0) { for (size_t p = 0; p < g.parts.size(); p++) if (sees(view(g.center) + eye.turn(g.parts[p].at), g.parts[p].radius, w)) push({w, 3, it.a, int(p), 0, 0}); return; }
     const auto& p = g.parts[it.b]; if (!sees(view(g.center) + eye.turn(p.at), p.radius, w)) return;
     for (int i = p.from; i < p.to; i++) {
-      const Instance& n = g.trees[i]; F3 c = view(n.at) + eye.turn(F3{dot(n.row[0], n.model->at), dot(n.row[1], n.model->at), dot(n.row[2], n.model->at)}); float d = tree_distance(n.at); if (d > TREE_RANGE - TREE_FADE * n.turn) continue;
+      const Instance& n = g.trees[i]; F3 c = view(n.at) + eye.turn(F3{dot(n.row[0], n.model->at), dot(n.row[1], n.model->at), dot(n.row[2], n.model->at)}); float d = tree_distance(n.at); if (d > (TREE_RANGE * reach) - (TREE_FADE * reach) * n.turn) continue;
       if (sees(c, (n.model->radius + 0.3f) * n.scale, w)) tally.trees++, plant(n, w);
     }
   }
@@ -113,8 +114,8 @@ struct Walk {
     int L = it.b, face = it.c >> 28 & 7, cx = it.c & 0xfffffff, cy = it.d; TileId id{uint8_t(world->body), uint8_t(face), uint8_t(L), uint32_t(cx) / CHUNKS, uint32_t(cy) / CHUNKS}; const Skin* s = world->skin(id, *costs, stage);
     int ix = cx % CHUNKS, iy = cy % CHUNKS; const Bound& b = s->bound[iy * CHUNKS + ix]; F3 base = view(s->center), c = base + eye.turn(b.at); float w; if (!sees(c, b.radius + (b.canopy ? 10 : 0) + b.error * 2, w)) return;
     float side = s->cell * CHUNK, away = std::max(std::sqrt(dot(c, c)) - b.radius, 0.f);
-    if (L == 11 && (eye.parallel ? eye.scale > 0.05f : away < TREE_RANGE)) { const Grove* g = world->grove(face, uint32_t(cx), uint32_t(cy), *costs, stage); if (g->radius > 0 && sees(view(g->center) + eye.turn(g->at), g->radius, w)) push({w, 3, g, -1, 0, 0}); }
-    bool blades = !eye.parallel && b.grass > 8 && away < GRASS_RANGE, deeper = L < FINEST && (on_screen(b.error, c, b.radius) > limit || (L < 11 && (eye.parallel ? eye.scale > 0.05f : away < TREE_RANGE)) || (blades && side > std::max(4.f, away * 0.3f)));
+    if (L == 11 && (eye.parallel ? eye.scale > TREE_TEXELS : away < (TREE_RANGE * reach))) { const Grove* g = world->grove(face, uint32_t(cx), uint32_t(cy), *costs, stage); if (g->radius > 0 && sees(view(g->center) + eye.turn(g->at), g->radius, w)) push({w, 3, g, -1, 0, 0}); }
+    bool blades = !eye.parallel && b.grass > 8 && away < (GRASS_RANGE * reach), deeper = L < FINEST && (on_screen(b.error, c, b.radius) > limit || (L < 11 && (eye.parallel ? eye.scale > TREE_TEXELS : away < (TREE_RANGE * reach))) || (blades && side > std::max(4.f, away * 0.3f)));
     const int k0 = (iy * CORNERS + ix) * CHUNK;
     if (deeper) {
       for (int q = 0; q < 4; q++) {
@@ -123,10 +124,10 @@ struct Walk {
       }
       return;
     }
-    arena.need(128); int first = arena.used; float *X = &arena.x[first], *Y = &arena.y[first], *Z = &arena.z[first], *U = &arena.u[first], *V = &arena.v[first]; F3 up = eye.turn(s->up), &r0 = eye.right, &r1 = eye.down, &r2 = eye.ahead; const M16 nine = 0x1ff; bool raise = !eye.parallel && b.canopy && away + 2 * b.radius > TREE_RANGE - TREE_FADE;
+    arena.need(128); int first = arena.used; float *X = &arena.x[first], *Y = &arena.y[first], *Z = &arena.z[first], *U = &arena.u[first], *V = &arena.v[first]; F3 up = eye.turn(s->up), &r0 = eye.right, &r1 = eye.down, &r2 = eye.ahead; const M16 nine = 0x1ff; bool raise = !eye.parallel && b.canopy && away + 2 * b.radius > (TREE_RANGE * reach) - (TREE_FADE * reach);
     for (int j = 0; j <= CHUNK; j++) {
       int k = k0 + j * CORNERS; F16 x = F16::load(&s->x[k]), y = F16::load(&s->y[k]), z = F16::load(&s->z[k]), a = mad(x, r0.x, mad(y, r0.y, mad(z, r0.z, base.x))), e = mad(x, r1.x, mad(y, r1.y, mad(z, r1.z, base.y))), d = mad(x, r2.x, mad(y, r2.y, mad(z, r2.z, base.z)));
-      if (raise) { F16 t = clamp((sqrt(a * a + e * e + d * d) - (TREE_RANGE - TREE_FADE)) * (1 / TREE_FADE), 0.f, 1.f) * F16::load(&s->tall[k]) * 0.85f; a = mad(t, up.x, a); e = mad(t, up.y, e); d = mad(t, up.z, d); }
+      if (raise) { F16 t = clamp((sqrt(a * a + e * e + d * d) - ((TREE_RANGE * reach) - (TREE_FADE * reach))) * (1 / (TREE_FADE * reach)), 0.f, 1.f) * F16::load(&s->tall[k]) * 0.85f; a = mad(t, up.x, a); e = mad(t, up.y, e); d = mad(t, up.z, d); }
       _mm512_mask_storeu_ps(X + j * 9, nine, a.v); _mm512_mask_storeu_ps(Y + j * 9, nine, e.v); _mm512_mask_storeu_ps(Z + j * 9, nine, d.v); _mm512_mask_storeu_ps(U + j * 9, nine, (to_float(STEPS) + float(ix * CHUNK)).v); _mm512_mask_storeu_ps(V + j * 9, nine, _mm512_set1_ps(float(iy * CHUNK + j)));
     }
     bool under = false; for (auto& m : world->built) { V3 q = s->center + V3{b.at.x, b.at.y, b.at.z} - m.at; under |= length(q) < m.model->radius * m.scale * 1.1 + b.radius; }
@@ -140,8 +141,8 @@ struct Walk {
   static constexpr int GRIDS = 5, BLADE_LEVEL = FINEST + 3;
   void grass(const Skin* s, int first, int L, int cx, int cy, int ix, int iy, float u0, float v0, float size, F3 up) {
     auto foot = [&](float u, float v) { int i = std::min(int(u), 7), j = std::min(int(v), 7), a = first + j * 9 + i; float p = u - i, q = v - j; auto m = [&](const float* k) { return (k[a] * (1 - p) + k[a + 1] * p) * (1 - q) + (k[a + 9] * (1 - p) + k[a + 10] * p) * q; }; return F3{m(arena.x.data()), m(arena.y.data()), m(arena.z.data())}; };
-    float side = size * s->cell; F3 root = foot(u0 + size / 2, v0 + size / 2), mid = root + up * 0.24f + breeze * 0.12f; float w, h = side * 0.72f + 0.26f; if (!sees(mid, std::sqrt(h * h + 0.09f), w)) return; float away = std::max(std::sqrt(dot(root, root)) - side * 0.72f, 0.05f); if (away > GRASS_RANGE) return;
-    float share = std::min(0.7f, 1.9f / away); int J = 0; while (J < GRIDS - 1 && share < std::pow(0.25f, float(J + 1))) J++;  // grids finer than J hold no blade here
+    float side = size * s->cell; F3 root = foot(u0 + size / 2, v0 + size / 2), mid = root + up * 0.24f + breeze * 0.12f; float w, h = side * 0.72f + 0.26f; if (!sees(mid, std::sqrt(h * h + 0.09f), w)) return; float away = std::max(std::sqrt(dot(root, root)) - side * 0.72f, 0.05f); if (away > (GRASS_RANGE * reach)) return;
+    float share = std::min(0.7f, 1.9f * reach / away); int J = 0; while (J < GRIDS - 1 && share < std::pow(0.25f, float(J + 1))) J++;  // grids finer than J hold no blade here
     float cells = std::ldexp(size, BLADE_LEVEL - L - J); if (cells > 8.5f) { size *= 0.5f; float du[4] = {0, size, 0, size}, dv[4] = {0, 0, size, size}; int order[4] = {0, 1, 2, 3}; float z[4]; for (int i = 0; i < 4; i++) { F3 p = foot(u0 + du[i] + size / 2, v0 + dv[i] + size / 2); z[i] = dot(p, p); } std::sort(order, order + 4, [&](int a, int b) { return z[a] < z[b]; }); for (int i : order) grass(s, first, L, cx, cy, ix, iy, u0 + du[i], v0 + dv[i], size, up); return; }
     // The corners of this patch in units of the finest grid.
     for (int j = J; j < GRIDS; j++) {
@@ -160,10 +161,10 @@ struct Walk {
       I16 i = _mm512_min_epi32(to_int(max(u, 0.f)).v, _mm512_set1_epi32(7)), j = _mm512_min_epi32(to_int(max(v, 0.f)).v, _mm512_set1_epi32(7)), a = I16(first) + j * I16(9) + i; F16 p = u - to_float(i), q = v - to_float(j);
       auto lerp = [&](const float* f) { F16 f0 = gather(f, a), f1 = gather(f + 1, a), f2 = gather(f + 9, a), f3 = gather(f + 10, a); return mix(mix(f0, f1, p), mix(f2, f3, p), q); }; F16 x = lerp(arena.x.data()), y = lerp(arena.y.data()), z = lerp(arena.z.data());
       I16 tex = (I16(iy + BORDER) + j) * I16(SIDE) + I16(ix + BORDER) + i, more = gather(reinterpret_cast<const int*>(s->more.data()), tex); F16 cover = to_float(more & I16(0xf8)) * (1 / 248.f), dry = to_float(more & I16(7)) * (1 / 7.f);
-      F16 d = sqrt(x * x + y * y + z * z), share = min(F16(1.9f) / max(d, 0.1f), 0.7f), full = std::pow(0.25f, float(grid));
+      F16 d = sqrt(x * x + y * y + z * z), share = min(F16(1.9f * reach) / max(d, 0.1f), 0.7f), full = std::pow(0.25f, float(grid));
       // Grids coarser than this one hold a third as many blades together; this grid gives what is missing.
-      F16 have = full * (1 / 3.f), want = max(share * (4 / 3.f) - have * (grid == GRIDS - 1 ? 0.f : 1.f), 0.f) / full; F16 grown = clamp((want - rank) * 6.f, 0.f, 1.f); on &= grown > 0.02f; F16 chance = bits(g, 0); on &= chance < cover * 1.05f; on &= d < GRASS_RANGE; if (!on) continue;
-      F16 fade = clamp((F16(GRASS_RANGE) - d) * (1 / GRASS_FADE), 0.f, 1.f), tall = (mad(bits(g, 10), 0.24f, 0.24f) + dry * 0.10f) * mix(0.45f, 1.f, cover) * fade * mix(0.35f, 1.f, grown), wide = min(F16(0.0042f) / share, 0.16f) * mix(0.4f, 1.f, grown);
+      F16 have = full * (1 / 3.f), want = max(share * (4 / 3.f) - have * (grid == GRIDS - 1 ? 0.f : 1.f), 0.f) / full; F16 grown = clamp((want - rank) * 6.f, 0.f, 1.f); on &= grown > 0.02f; F16 chance = bits(g, 0); on &= chance < cover * 1.05f; on &= d < (GRASS_RANGE * reach); if (!on) continue;
+      F16 fade = clamp((F16((GRASS_RANGE * reach)) - d) * (1 / (GRASS_FADE * reach)), 0.f, 1.f), tall = (mad(bits(g, 10), 0.24f, 0.24f) + dry * 0.10f) * mix(0.45f, 1.f, cover) * fade * mix(0.35f, 1.f, grown), wide = min(F16(0.0042f) / share, 0.16f) * mix(0.4f, 1.f, grown);
       F16 turn = bits(g, 20) * 6.2831853f; alignas(64) float T[16], S[16], C[16]; turn.store(T); for (int l = 0; l < 16; l++) S[l] = std::sin(T[l]), C[l] = std::cos(T[l]); F16 sn = F16::load(S), cs = F16::load(C);
       F16 E = (to_float(I16(int(uint32_t(gx)) & 0xffffff) + col) + 0.5f) * float(s->cell * step), Nn = (to_float(I16(int(uint32_t(gy)) & 0xffffff) + row) + 0.5f) * float(s->cell * step); float t = float(std::fmod(time, 4096.0));
       auto wave = [](F16 x) { F16 f = x * 0.15915494f; f = f - floor(f) - 0.5f; F16 q = f * (F16(8.f) - abs(f) * 16.f); return -q; };  // a parabola close to a sine
@@ -171,7 +172,7 @@ struct Walk {
       F16 lean = mad(bits(h, 5), 0.45f, 0.12f), le = cs * lean + push * 0.93f, ln_ = sn * lean + push * 0.36f, l2 = le * le + ln_ * ln_, rise = F16(1.f) / sqrt(l2 + 1.f);  // horizontal way of the tip for each metre up
       F16 tipx = (F16(up.x) + le * e.x + ln_ * no.x) * rise * tall, tipy = (F16(up.y) + le * e.y + ln_ * no.y) * rise * tall, tipz = (F16(up.z) + le * e.z + ln_ * no.z) * rise * tall;
       F16 sx = F16(e.x) * -sn + F16(no.x) * cs, sy = F16(e.y) * -sn + F16(no.y) * cs, sz = F16(e.z) * -sn + F16(no.z) * cs;  // across the blade
-      { F16 cxx = tipy * z - tipz * y, cyy = tipz * x - tipx * z, czz = tipx * y - tipy * x, len = F16(1.f) / max(sqrt(cxx * cxx + cyy * cyy + czz * czz), 1e-9f), f = clamp((d - 2.f) * 0.10f, 0.f, 0.75f); cxx = cxx * len; cyy = cyy * len; czz = czz * len; F16 same = pick((cxx * sx + cyy * sy + czz * sz) < 0.f, F16(-1.f), F16(1.f)); sx = mix(sx, cxx * same, f); sy = mix(sy, cyy * same, f); sz = mix(sz, czz * same, f); }
+      { F16 cxx = tipy * z - tipz * y, cyy = tipz * x - tipx * z, czz = tipx * y - tipy * x, len = F16(1.f) / max(sqrt(cxx * cxx + cyy * cyy + czz * czz), 1e-9f), f = clamp((d - 2.f) * (0.10f / reach), 0.f, 0.75f); cxx = cxx * len; cyy = cyy * len; czz = czz * len; F16 same = pick((cxx * sx + cyy * sy + czz * sz) < 0.f, F16(-1.f), F16(1.f)); sx = mix(sx, cxx * same, f); sy = mix(sy, cyy * same, f); sz = mix(sz, czz * same, f); }
       if (!eye.parallel) {  // blades that miss the square go before they become triangles
         F16 x1 = x + tipx * 1.0f, y1 = y + tipy, z1 = z + tipz, x2 = x + F16(up.x) * tall, y2 = y + F16(up.y) * tall, z2 = z + F16(up.z) * tall, pad = wide + 0.01f; auto off = [&](F16 a, F16 b, F16 c) { return M16((a < -pad) & (b < -pad) & (c < -pad)); };
         on &= ~(off((x - z * lx) * ln, (x1 - z1 * lx) * ln, (x2 - z2 * lx) * ln) | off((z * hx - x) * hn, (z1 * hx - x1) * hn, (z2 * hx - x2) * hn) | off((y - z * ly) * lm, (y1 - z1 * ly) * lm, (y2 - z2 * ly) * lm) | off((z * hy - y) * hm, (z1 * hy - y1) * hm, (z2 * hy - y2) * hm)); if (!on) continue;

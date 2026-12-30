@@ -23,13 +23,19 @@ class Standin {
   double height(V3 direction) const { float h, w; double y[1] = {direction.y}, z[1] = {direction.z}, x[1] = {direction.x}; ground(x, y, z, 1, 0.24, &h, &w); return h; }  // above the radius, finest detail
   // Trees standing on a tile of level 16 (240 m on Pelagos). Always the same ones.
   std::vector<Tree> trees(TileId id) const {
-    std::vector<Tree> r; const int N = 40; if (id.planet != PELAGOS) return r; double n = double(1u << id.level);
+    std::vector<Tree> r; const int N = 40; if (id.planet != PELAGOS) return r; double n = double(1u << id.level); struct Seed { uint64_t h; V3 d; double f; }; std::vector<Seed> seeds;
+    auto part = [](uint64_t h, int k) { return double(h >> (k * 12) & 4095) / 4096; };
     for (int j = 0; j < N; j++) for (int i = 0; i < N; i++) {
-      uint64_t h = cw::mix(cw::mix(uint64_t(id.x) * N + i + (uint64_t(id.face) << 60)) ^ (uint64_t(id.y) * N + j)); auto part = [&](int k) { return double(h >> (k * 12) & 4095) / 4096; };
-      V3 d = direction(id.face, 2 * (id.x + (i + 0.1 + 0.8 * part(0)) / N) / n - 1, 2 * (id.y + (j + 0.1 + 0.8 * part(1)) / N) / n - 1);
-      double f = forest(d); if (part(2) >= f) continue;
-      double g = height(d); if (g < 1.5 || g > 1700) continue;
-      int kind = g + 400 * (part(4) - 0.5) > 500 || part(4) > 0.8; r.push_back({d * (RADIUS[PELAGOS] + g - 0.05), float((kind ? 14 : 11) * (0.6 + 0.7 * part(3)) * (0.5 + 0.5 * f)), float(part(4) * 6.2832), kind});
+      uint64_t h = cw::mix(cw::mix(uint64_t(id.x) * N + i + (uint64_t(id.face) << 60)) ^ (uint64_t(id.y) * N + j));
+      V3 d = direction(id.face, 2 * (id.x + (i + 0.1 + 0.8 * part(h, 0)) / N) / n - 1, 2 * (id.y + (j + 0.1 + 0.8 * part(h, 1)) / N) / n - 1);
+      double f = forest(d); if (part(h, 2) < f) seeds.push_back({h, d, f});
+    }
+    for (size_t from = 0; from < seeds.size(); from += 256) {  // heights many at a time
+      int count = int(std::min<size_t>(256, seeds.size() - from)); double x[256], y[256], z[256]; float high[SIDE + 16], rough[SIDE + 16]; for (int i = 0; i < count; i++) { V3 d = seeds[from + i].d; x[i] = d.x, y[i] = d.y, z[i] = d.z; } ground(x, y, z, count, 0.24, high, rough);
+      for (int i = 0; i < count; i++) {
+        auto [h, d, f] = seeds[from + i]; double g = high[i]; if (g < 1.5 || g > 1700) continue;
+        int kind = g + 400 * (part(h, 4) - 0.5) > 500 || part(h, 4) > 0.8; r.push_back({d * (RADIUS[PELAGOS] + g - 0.05), float((kind ? 14 : 11) * (0.6 + 0.7 * part(h, 3)) * (0.5 + 0.5 * f)), float(part(h, 4) * 6.2832), kind});
+      }
     }
     return r;
   }

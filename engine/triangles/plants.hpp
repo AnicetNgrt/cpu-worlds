@@ -16,6 +16,7 @@ inline void tube(std::vector<Face>& out, F3 a, F3 b, float ra, float rb, int sid
 struct Leaf { F3 at, along, side, normal, color; float size, sky; };
 inline void put_leaf(std::vector<Face>& out, const Leaf& l, float slim) {
   F3 a = l.at - l.along * l.size, c = l.at + l.along * l.size, b = l.at + l.side * (l.size * slim), d = l.at - l.side * (l.size * slim); Face f{}; f.color = l.color; f.rough = 0.55f; f.open = 1; f.leaf = 1; for (int k = 0; k < 3; k++) f.n[k] = l.normal, f.sky[k] = l.sky, f.lamp[k] = 1;
+  if (l.size > 0.3f) { F3 low = l.at - l.along * (l.size * 0.67f); f.p[0] = l.at + l.along * (l.size * 1.33f); f.p[1] = low - l.side * (l.size * slim); f.p[2] = low + l.side * (l.size * slim); out.push_back(f); return; }  // far leaves: one triangle of the same area
   f.p[0] = a; f.p[1] = b; f.p[2] = c; out.push_back(f); f.p[1] = c; f.p[2] = d; out.push_back(f);
 }
 inline Model grow(int kind, int variant, Pool& pool) {
@@ -43,7 +44,7 @@ inline Model grow(int kind, int variant, Pool& pool) {
       leaves.push_back({at, along, side, n, F3{.038f, .075f, .030f} * tone, r(.07f, .11f), std::clamp(0.12f + 0.88f * k * k, 0.05f, 1.f)});
     }
   }
-  Builder b; simplify_all(b, std::move(wood), pool); for (auto& c : b.model.clusters) c.up_error = std::min(c.up_error, 0.6f), c.up_radius = std::min(c.up_radius, 12.f);  // wood thinner than a pixel is left out
+  Builder b; simplify_all(b, std::move(wood), pool); for (auto& c : b.model.clusters) c.up_error = std::min(c.up_error, 0.3f), c.up_radius = std::min(c.up_radius, 12.f);  // wood thinner than a pixel is left out
   const float slim = kind ? 0.30f : 0.62f; std::vector<int> items(leaves.size()); for (size_t i = 0; i < items.size(); i++) items[i] = int(i); std::vector<std::pair<int, int>> runs; divide(items, 0, COUNT, 64, 0.5f, [&](int i) { return leaves[i].at; }, runs);
   struct Bunch { std::vector<Leaf> leaves; Builder::Work w; }; auto add = [&](Bunch& u, bool first) { u.w.faces.clear(); for (auto& l : u.leaves) put_leaf(u.w.faces, l, slim); u.w.ball = Builder::ball_of(u.w.faces); if (first) u.w.own = u.w.ball, u.w.error = 0; b.add(u.w, true); };
   std::vector<Bunch> now; for (auto [p, q] : runs) { Bunch u; for (int i = p; i < q; i++) u.leaves.push_back(leaves[items[i]]); add(u, true); now.push_back(std::move(u)); }
@@ -52,7 +53,7 @@ inline Model grow(int kind, int variant, Pool& pool) {
     for (size_t i = 0; i < now.size(); i += 2) {
       Bunch u; std::vector<Leaf> both = now[i].leaves; std::vector<Ball> balls{now[i].w.own, now[i].w.ball}; float error = now[i].w.error; if (!one && i + 1 < now.size()) { auto& o = now[i + 1]; both.insert(both.end(), o.leaves.begin(), o.leaves.end()); balls.push_back(o.w.own); balls.push_back(o.w.ball); error = std::max(error, o.w.error); }
       Dice pickr{mix(i * 7919 + both.size() + size_t(error * 1e6f))}; for (size_t k = 0; k + 1 < both.size(); k += 2) { size_t c = k + (pickr() < 0.5f); Leaf l = both[c], o = both[c ^ 1]; l.size = std::sqrt(l.size * l.size + o.size * o.size); l.color = (l.color + o.color) * 0.5f; l.sky = (l.sky + o.sky) * 0.5f; l.normal = unit(l.normal + o.normal); u.leaves.push_back(l); }
-      float size = 0; for (auto& l : u.leaves) size = std::max(size, l.size); Ball ball = around(balls); error = std::max(error * 1.05f, size * 0.35f); b.replaced_by(now[i].w, ball, error); if (!one && i + 1 < now.size()) b.replaced_by(now[i + 1].w, ball, error); u.w.own = ball; u.w.error = error; add(u, false); next.push_back(std::move(u));
+      float size = 0; for (auto& l : u.leaves) size = std::max(size, l.size); Ball ball = around(balls); error = std::max(error * 1.05f, size * 0.26f); b.replaced_by(now[i].w, ball, error); if (!one && i + 1 < now.size()) b.replaced_by(now[i + 1].w, ball, error); u.w.own = ball; u.w.error = error; add(u, false); next.push_back(std::move(u));
     }
     now = std::move(next);
   }
