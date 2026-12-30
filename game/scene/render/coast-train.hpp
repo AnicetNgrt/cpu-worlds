@@ -48,8 +48,8 @@ template<bool Foam=true,bool Run=false> inline CoastWave coastWave(const Frame& 
         F re=0,im=0;
         for(int j=0;j<3;++j){const double r=rate[j]/P,t=f.sea.epoch*r+seed[b][j];const F x=frac(F(float(t-std::floor(t)))+(at.time[b]-ago)*float(r)+shift[0]*skew[b][j]+shift[1]*bend_[b][j]+.5f)-.5f;re=re+sinus(.25f-absF(x))*share[j];im=im+sinus(x)*share[j];}
         const F group=sqrtF(sq(re)+sq(im)+1.e-6f),x=turn(im,re);
-        // As high as the water under it carries, and no higher.
-        const F H=lo(at.limit,tall*group*1.41f*hi(.35f,1.f+.55f*shift[1])),ratio=H/(.62f*deep),broken=smooth(.72f,1.18f,ratio),high=H/sqrtF(sqrtF(1.f+sq(sq(ratio))));
+        // The three together have the energy of the open sea: a root mean square height of .71 of the significant one. As high as the water under it carries, and no higher.
+        const F H=lo(at.limit,tall*group*.707f*hi(.35f,1.f+.55f*shift[1])),ratio=H/(.62f*deep),broken=smooth(.68f,1.f,ratio),high=H/sqrtF(sqrtF(1.f+sq(sq(ratio))));
         if constexpr(!Run){const F steep=lo(1.f,.25f*ratio+.55f*broken);
         // Sharp crest, long trough, and the front steeper than the back.
         const F lean=x+steep*.075f*sinus(x),l=frac(lean+.5f)-.5f,c1=sinus(.25f-absF(l)),s1=sinus(l),two=frac(2.f*l+.5f)-.5f,c2=sinus(.25f-absF(two)),s2=sinus(two);
