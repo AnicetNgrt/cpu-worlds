@@ -1,5 +1,5 @@
 """Bare grey land, ours beside a real range, to be judged blind by its shape alone. Needs numpy, scipy, rasterio, Pillow. Runs on a VM.
-shapes.py OURS.f32 SIDE CELL WIDTH OUT KEY [COUNT]    OURS: a square of heights in metres, CELL metres a cell. WIDTH: metres across each picture
+shapes.py OURS.f32 SIDE CELL WIDTH OUT KEY [COUNT [OLD_KEYS...]]    OURS: a square of heights in metres, CELL metres a cell. WIDTH: metres across each picture. OLD_KEYS: take the real places of earlier tests, each once
 shapes.py numbers OURS.f32 SIDE CELL WIDTH    the numbers alone, for 24 such places of ours and 48 real ones. Ends with 1 if ours are outside what real land has
 Both have the same cells, light and size, are turned and mirrored by chance, and are alike in relief and in their share of flat ground, so that neither gives the answer away. Shapes under four cells are taken out of both, so that sharpness and the faint grid of the maps do not either. Slopes are not matched, only printed, from the land before smoothing. KEY says on which side ours is.
 Real land, see docs/THIRD-PARTY.md: Copernicus GLO-30 for cells of 60 m and more, the USGS 10 m land for finer ones."""
@@ -57,22 +57,29 @@ def alike(a, b):
     return b and max(a[0] / b[0], b[0] / a[0]) < 1.4 and abs(a[1] - b[1]) < .12
 
 
+def anywhere():
+    for _ in range(300):
+        name = chance.choice(list(RANGES)); s, t, w, e = RANGES[name]
+        yield name, round(chance.uniform(s, t), 3), round(chance.uniform(w, e), 3)
+
+
+def known():
+    return chance.sample(old, len(old))
+
+
 def pair(job):
     i, (y, x), ours_left = job
     a = np.array(ours[y:y + n, x:x + n])
     rough, whole = nature(a[::4, ::4], 4 * cell), nature(a, cell)
-    for _ in range(300):
-        name = chance.choice(list(RANGES))
-        s, t, w, e = RANGES[name]
-        lat, lon = round(chance.uniform(s, t), 3), round(chance.uniform(w, e), 3)
-        if (not rough or alike(rough, nature(real(lat, lon, n // 4, 4 * cell), 4 * cell))) and alike(whole, nature(b := real(lat, lon, n, cell), cell)): break
+    for name, lat, lon in known() if old else anywhere():
+        if (not rough or alike(rough, nature(real(lat, lon, n // 4, 4 * cell), 4 * cell))) and alike(whole, nature(b := real(lat, lon, n, cell), cell)) and (name, lat, lon) not in used: used.add((name, lat, lon)); break
     else:
         return print(i, 'nothing real is like it', whole, flush=True)
     sheet = Image.new('L', (2 * SHOWN + 16, SHOWN), 255)
     for h, left in ((a, ours_left), (b, not ours_left)):
         sheet.paste(picture(turned(h), cell), (0 if left else SHOWN + 16, 0))
     sheet.save(out / f'{i:02d}.jpg', quality=93)
-    row = {who: {'relief m': round(nature(h, cell)[0]), 'flat': round(nature(h, cell)[1], 2), **{k: round(v, 3) for k, v in numbers(h, cell).items()}} for who, h in (('ours', a), ('real', b))}
+    row = {who: {'relief m': round(nature(h, cell)[0]), 'flat': round(nature(h, cell)[1], 2), **{k: round(v, 3) for k, v in job.result().items()}} for who, h, job in [(who, h, crunch.submit(numbers, h, cell)) for who, h in (('ours', a), ('real', b))]}
     print(i, name, row, flush=True)
     return f'{i:02d}', {'ours': 'left' if ours_left else 'right', 'ours from cell': [int(x), int(y)], 'range': f'{name} {lat},{lon}', 'numbers': row}
 
@@ -179,10 +186,12 @@ if __name__ == '__main__':
     if alone: sys.exit(compare(spots))
     out, key, count = pathlib.Path(sys.argv[5]), pathlib.Path(sys.argv[6]), int(sys.argv[7]) if len(sys.argv) > 7 else 12
     out.mkdir(parents=True, exist_ok=True)
+    old, used = [(name, *map(float, at.split(','))) for f in sys.argv[8:] for r in json.loads(pathlib.Path(f).read_text()).values() for name, at in [r['range'].rsplit(' ', 1)]], set()
     chance.shuffle(spots)
     apart = []
     for y, x in spots:
         if all(abs(y - a) >= n or abs(x - b) >= n for a, b in apart): apart.append((y, x))
-    with ThreadPoolExecutor(8) as pool: found = dict(filter(None, pool.map(pair, zip(range(1, count + 1), apart, chance.sample(([True, False] * count)[:count], count)))))
+    apart += [p for p in spots if p not in apart]  # then those that share up to half of their land with another
+    with ProcessPoolExecutor() as crunch, ThreadPoolExecutor(8) as pool: found = dict(filter(None, pool.map(pair, zip(range(1, count + 1), apart, chance.sample(([True, False] * count)[:count], count)))))
     key.write_text(json.dumps(found, indent=1))
     print(f'{len(found)} sheets of {WIDTH / 1000:g} km, from {len(spots)} places of ours')
