@@ -1,8 +1,12 @@
-# Tools that fill the live game's data files. GAME: folder of the game's scene source (it holds core.h and out/wide)
-GAME ?= $(HOME)/live/engines/cpp/scene
-LIVE = $(FLAGS) -w -include fstream -DPERI_CIVIC -DPERI_WEATHER -DPERI_NATIVE -DPERI_COLUMNS -I$(GAME) -I$(GAME)/out/wide -I$(GAME)/kit -I$(GAME)/kit/extra -I$(GAME)/kit/civ/history/shared6
+# Tools that fill the live game's data files. GAME: folder of the game's scene source (it holds core.h and render)
+GAME ?= ../game/scene
+LIVE = $(FLAGS) -w -include fstream -DPERI_CIVIC -DPERI_WEATHER -DPERI_NATIVE -DPERI_COLUMNS -DPERI_GAS_ROWS -DPERI_SOLAR_WING -DPERI_SKY_REV=0x985723214b044a8aULL -DPERI_WATERSHED_REV=0x9a84d5d6fad46157ULL -I$(GAME) -I$(GAME)/render -I$(GAME)/kit -I$(GAME)/kit/extra -I$(GAME)/kit/civ/history/shared6
 .PHONY: vesper-map lava-squares
 vesper-map: $(OUT)/vesper-map
 lava-squares: $(OUT)/lava-squares
 $(OUT)/vesper-map: live/vesper_map.cpp live/vesper.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) -DPERI_EROSION_BAKE live/vesper_map.cpp -o $@
 $(OUT)/lava-squares: live/lava_squares.cpp live/vesper.hpp refine/refine.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/lava_squares.cpp refine/refine.cpp -o $@
+$(OUT)/live_land: live/land.cpp live/frame.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/land.cpp -o $@
+$(OUT)/live_climate: live/climate.cpp live/frame.hpp simulate/climate.cpp simulate/climate.hpp simulate/climate_flow.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/climate.cpp simulate/climate.cpp -o $@
+$(OUT)/live_maps: live/maps.cpp live/frame.hpp simulate/plants.hpp plants/kinds.def $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+$(OUT)/live_cover: live/cover.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@

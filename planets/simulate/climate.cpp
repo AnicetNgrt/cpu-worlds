@@ -16,7 +16,7 @@ inline double quick_exp(double x) {
   return two * (1 + y * (1 + y * (0.5 + y * (1.0 / 6 + y * (1.0 / 24 + y * (1.0 / 120 + y * (1.0 / 720 + y * (1.0 / 5040 + y / 40320))))))));
 }
 
-struct Month { float warm = 0, warm2 = 0, rain = 0, snow = 0, runoff = 0, e = 0, n = 0, speed = 0, speed2 = 0, sun = 0, wet_e = 0, wet_n = 0, wet = 0, lapse = 0, vapour = 0; };  // sums over the steps of a month
+struct Month { float warm = 0, warm2 = 0, rain = 0, snow = 0, runoff = 0, e = 0, n = 0, speed = 0, speed2 = 0, sun = 0, wet_e = 0, wet_n = 0, wet = 0, lapse = 0, vapour = 0, cloud = 0; };  // sums over the steps of a month
 
 struct Air {
   const ClimateRules& r; const double radius; Flow f; int nlat, nlon, L; size_t cells; double g, kappa, eps, dt, time = 0;
@@ -32,7 +32,7 @@ struct Air {
   double energy_in = 0, energy_out = 0, rained = 0, rose = 0;
 
   Air(const ClimateRules& rules, double radius_, int waves)
-      : r(rules), radius(radius_), f(waves, LAYERS, radius_, 2 * M_PI * (1 / rules.day + 1 / rules.year), rules.gas, rules.gas / rules.heat, std::floor(radius_ / (waves * 105.0))),
+      : r(rules), radius(radius_), f(waves, LAYERS, radius_, 2 * M_PI * (1 / rules.day + 1 / rules.year), rules.gas, rules.gas / rules.heat, std::floor(std::min(radius_ / (waves * 105.0), 0.5 * rules.day / (4 * M_PI)))),  // the step must also be short beside the turning of the wind
         nlat(f.nlat), nlon(f.nlon), L(LAYERS), cells(size_t(nlat) * nlon), g(rules.gravity), kappa(rules.gas / rules.heat), eps(rules.gas / rules.vapour), dt(f.dt) {
     land.assign(cells, 0); height = glacier = ts = sea = ice = soil = snow = stress_e = stress_n = gyre = land; q.assign(cells * L, 0); qn = tp = up = vp = pu = pv = pt = q; sums.resize(MONTHS * cells);
     for (int k = 0; k < L; k++) { exner[k] = std::pow(f.mid[k], -kappa); climb[k] = k + 1 < L ? std::log(f.mid[k] / f.mid[k + 1]) : 0; step_up[k] = std::exp(kappa * climb[k]); }
@@ -177,7 +177,7 @@ struct Air {
       double low = std::log(10 / 0.05) / std::log(std::max(z[B], 30.0) / (sealand ? 0.0005 : 0.05)); if (sealand) low = std::log(10 / 0.0005) / std::log(z[B] / 0.0005);
       double e = u[B] * low, n = v[B] * low, s = std::hypot(e, n), two_m = 0.5 * near + 0.5 * ts[c]; int a = L - 3;
       m.warm += two_m; m.warm2 += (two_m - 273) * (two_m - 273); m.rain += fall; m.snow += near < r.freezing + 1 ? fall : 0; m.runoff += out; m.e += e; m.n += n; m.speed += s; m.speed2 += s * s; m.sun += down;
-      m.wet_e += fall * u[a]; m.wet_n += fall * v[a]; m.wet += fall; m.lapse += (t[a] - near) / (z[a] - 2); double all = 0; for (int k = 0; k < L; k++) all += w[k] * mass[k]; m.vapour += all;
+      m.wet_e += fall * u[a]; m.wet_n += fall * v[a]; m.wet += fall; m.lapse += (t[a] - near) / (z[a] - 2); double all = 0; for (int k = 0; k < L; k++) all += w[k] * mass[k]; m.vapour += all; m.cloud += cover;
     }
   }
 
@@ -339,6 +339,13 @@ void look(Air& air, World& world) {
     bool isle = !(water[c] > 1 && ground[c] < 0); size[o] += w; dry[o] += isle * w; top[o] += std::max(0.0f, ground[c] + ice[c]) * w * isle; cold[o] += (ice[c] > 50) * w; }
   for (size_t c = 0; c < air.cells; c++) if (size[c] > 0) { air.land[c] = dry[c] > 0.5 * size[c]; air.height[c] = top[c] / size[c]; air.glacier[c] = cold[c] > 0.5 * size[c]; }
 }
+// Goes on from the kept state, also from one of another number of waves. False when there is none.
+bool resume(Air& air, World& world) {
+  const std::string path = world.path("climate_state"); const int kept = Air::kept_waves(path);
+  if (kept && kept != air.f.M) { Air coarse(air.r, world.grid.radius, kept); look(coarse, world); coarse.load(path); air.take(coarse); }
+  else if (!air.load(path)) return false;
+  air.f.ground(air.height, air.r.gravity); return true;
+}
 }  // namespace
 
 void climate(World& world, const ClimateRules& r, int waves, int years, bool months) {
@@ -346,30 +353,29 @@ void climate(World& world, const ClimateRules& r, int waves, int years, bool mon
   auto ground = world.field("ground"), water = world.field("water"), ice = world.field("ice");
   Air air(r, grid.radius, waves);
   look(air, world);
-  const std::string kept = world.path("climate_state"); const bool warm = air.load(kept);
-  if (warm) air.f.ground(air.height, r.gravity); else air.begin();
+  const bool warm = resume(air, world); if (!warm) air.begin();
   Vec smooth = air.f.smooth_hills(r.gravity);
   printf("air: %d waves, %d x %d x %d, step %.0f s, %s\n", waves, air.nlat, air.nlon, air.L, air.dt, warm ? "from the kept state" : "from rest"); fflush(stdout);
   const int last = std::max(1, years / 2); if (years > last) air.run(years - last, false);
-  air.run(last, true); air.save(kept);
+  air.run(last, true); air.save(world.path("climate_state"));
 
   auto out = [&](const char* n) { return world.field(n); };
-  auto warmth = out("warmth"), swing = out("warmth_swing"), rain = out("rain"), runoff = out("runoff"), we = out("wind_e"), wn = out("wind_n"), turn = out("wind_turn"), light = out("sunlight"), frozen = out("frozen_days"), season = out("rain_swing");
+  auto warmth = out("warmth"), swing = out("warmth_swing"), rain = out("rain"), runoff = out("runoff"), we = out("wind_e"), wn = out("wind_n"), turn = out("wind_turn"), light = out("sunlight"), frozen = out("frozen_days"), season = out("rain_swing"), clouds = out("cloudiness");
   std::vector<std::span<float>> by[4]; if (months) for (int m = 1; m <= MONTHS; m++) { const char* names[4] = {"warmth_", "rain_", "wind_e_", "wind_n_"}; for (int k = 0; k < 4; k++) by[k].push_back(world.field(names[k] + std::to_string(m))); }
   std::vector<float> hottest(N, -1e9f), coldest(N, 1e9f), speed(N, 0), strong(N, 0), wet(N, 0), sweep(N), next(N), lift(N), gain(N), now(N), feed(4 * N); std::vector<V3> blow(N);
-  for (auto f : {warmth, rain, runoff, we, wn, light, frozen, season}) std::fill(f.begin(), f.end(), 0);
+  for (auto f : {warmth, rain, runoff, we, wn, light, frozen, season, clouds}) std::fill(f.begin(), f.end(), 0);
   Fine fine(air); const double cell = M_PI / 2 / grid.n * grid.radius;
   for (int m = 0; m < MONTHS; m++) {
     const Month* s = &air.sums[size_t(m) * air.cells]; const float per = float(1 / std::max(1.0, air.steps[m]));
 #pragma omp parallel for schedule(static)
     for (int64_t c = 0; c < N; c++) {
       V3 d = grid.middle(c); auto sp = fine.spot(d); const bool sea = water[c] > 1 && ground[c] < 0; const double top = std::max(0.0f, ground[c] + ice[c]);
-      double sw = 0, t = 0, t2 = 0, sun = 0, la = 0, all = 0, rn = 0, e = 0, n = 0, sv = 0, we_ = 0, wn_ = 0, ww = 0, ro = 0, vap = 0, hill = 0;
+      double sw = 0, t = 0, t2 = 0, sun = 0, la = 0, all = 0, rn = 0, e = 0, n = 0, sv = 0, we_ = 0, wn_ = 0, ww = 0, ro = 0, vap = 0, hill = 0, shade = 0;
       for (int k = 0; k < 16; k++) { size_t o = sp.c[k]; const Month& x = s[o]; float w = sp.w[k], same = w * ((air.land[o] > 0.5) == !sea ? 1.0f : 0.02f); double l = std::clamp(-double(x.lapse) * per, 0.003, 0.0098);
         sw += same; t += same * (x.warm * per + 0.0060 * smooth[o]); t2 += same * std::max(0.0, x.warm2 * per - std::pow(x.warm * per - 273.0, 2)); la += same * l; e += same * x.e * per; n += same * x.n * per; sv += same * x.speed * per; ro += same * x.runoff; ww += same * x.wet;
-        all += w; rn += w * x.rain * per; sun += w * x.sun * per; we_ += w * x.wet_e; wn_ += w * x.wet_n; vap += w * x.vapour * per; hill += w * smooth[o]; }
+        all += w; rn += w * x.rain * per; sun += w * x.sun * per; we_ += w * x.wet_e; wn_ += w * x.wet_n; vap += w * x.vapour * per; shade += w * x.cloud * per; hill += w * smooth[o]; }
       t = t / sw - 0.0060 * top; double sd = std::sqrt(t2 / sw + 4), x = (r.freezing - t) / sd; e /= sw; n /= sw; sv /= sw;
-      warmth[c] += float(t / MONTHS); hottest[c] = std::max(hottest[c], float(t)); coldest[c] = std::min(coldest[c], float(t)); frozen[c] += float(0.5 * std::erfc(-x / std::sqrt(2.0)) * r.year / 86400 / MONTHS); light[c] += float(sun / MONTHS);
+      warmth[c] += float(t / MONTHS); hottest[c] = std::max(hottest[c], float(t)); coldest[c] = std::min(coldest[c], float(t)); frozen[c] += float(0.5 * std::erfc(-x / std::sqrt(2.0)) * r.year / 86400 / MONTHS); light[c] += float(sun / MONTHS); clouds[c] += float(shade / MONTHS);
       we[c] += float(e * sv / MONTHS); wn[c] += float(n * sv / MONTHS); speed[c] += float(sv / MONTHS); strong[c] += float(sv * sv / MONTHS);
       double sum = std::max(1e-12, double(0)); for (int k = 0; k < 16; k++) sum += sp.w[k] * s[sp.c[k]].wet; blow[c] = Grid::east(d) * (we_ / sum) + Grid::north(d) * (wn_ / sum);
       next[c] = float(rn); wet[c] = float(sw > 0 && ww > 0 ? std::clamp(ro / ww, 0.0, 1.0) : 0); lift[c] = float(top - hill);
@@ -409,10 +415,8 @@ void climate(World& world, const ClimateRules& r, int waves, int years, bool mon
 }
 void weather(World& world, const ClimateRules& r, int waves, int count) {
   Air air(r, world.grid.radius, waves); look(air, world);
-  if (const int kept = Air::kept_waves(world.path("climate_state")); !kept) throw std::runtime_error("no kept state: run climate first");
-  else if (kept != waves) { Air coarse(r, world.grid.radius, kept); look(coarse, world); coarse.load(world.path("climate_state")); air.take(coarse); }
-  else air.load(world.path("climate_state"));
-  air.f.ground(air.height, r.gravity); air.days = true; const int64_t per = EVERY * std::max<int64_t>(1, std::lround(3600 / air.dt / EVERY));
+  if (!resume(air, world)) throw std::runtime_error("no kept state: run climate first");
+  air.days = true; const int64_t per = EVERY * std::max<int64_t>(1, std::lround(3600 / air.dt / EVERY));
   for (int h = 0; h <= count; h++) {
     if (h) air.run((double(per) + 0.5) * air.dt / r.year, false);
     std::ofstream out(weather_path(world, h), std::ios::binary); WeatherHead head; head.nlat = air.nlat; head.nlon = air.nlon; head.layers = air.L; head.time = air.time; out.write(reinterpret_cast<const char*>(&head), sizeof head);

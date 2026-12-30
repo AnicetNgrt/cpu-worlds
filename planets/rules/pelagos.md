@@ -290,6 +290,17 @@ Rain and evaporation agree within 0.5%. The same input gives the same bits on 2 
 
 Known faults: the poles are too cold, sea ice covers 13% of the globe instead of about 5%, and the planet still cooled by 0.3 K a year at the end of the check. Summer rain on land is the weakest part (0.33 in July: monsoons too weak). With 42 waves the rain belt at the equator splits in two and rain on land fits worse (0.38), so 21 waves is the default.
 
+### In the live game
+
+The live Pelagos turns once in 5.49 hours, leans 41 degrees and spins around an axis 37 degrees away from the y axis of its maps. `planets/live/` runs this same climate on the live land and sea:
+
+- `live_land` writes the game's own height, sea and land in our cells. No ground moves.
+- `live_climate` runs the air on it. Its sunlight is 1400 W/m2. The suns as drawn would give 1850: then the ground was at 36 C after 46 days and still took in 71 W/m2 more than it lost.
+- `live_maps` packs two files: the yearly climate (384 x 193 cells: rain against thirst of the air, warmth at the height of the sea, mud, cloud) and the plants (2048 x 2048 cells, from the plant rules above).
+- `live_cover` makes the fine list of ground cover again with the game's own colour rule. The game refuses the list when the plant map has changed.
+
+Fast spin makes small storms and carries less warmth to the poles, so 42 waves are too few and the step may not be longer than half a radian of the turning wind: 786 s. With 0.7 radians the air blew up.
+
 ### Clouds
 
 Code: [`clouds.cpp`](../simulate/clouds.cpp), whole planet. The climate goes on with day and night and up to 170 waves, and writes its air about every hour (`weather`). 24 sheets of heat and water ride on that wind over the cells of the planet, so fronts and spirals are drawn out much finer than the wind itself.

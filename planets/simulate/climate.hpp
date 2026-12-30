@@ -15,7 +15,7 @@ struct ClimateRules {
 };
 inline ClimateRules earth_climate() { ClimateRules r; r.gravity = 9.81; r.day = 86400; r.tilt = 23.44; r.year = 365.25 * 86400; r.sunlight = 1361; r.pressure = 1.0e5; return r; }
 
-// Reads ground, water, ice. Writes warmth, warmth_swing, rain, rain_swing, runoff, wind_e, wind_n, wind_turn, sunlight, frozen_days,
+// Reads ground, water, ice. Writes warmth, warmth_swing, rain, rain_swing, runoff, wind_e, wind_n, wind_turn, sunlight, frozen_days, cloudiness,
 // and twelve months of warmth_1..12, rain_1..12, wind_e_1..12, wind_n_1..12 when `months` is set.
 // `waves` is the finest wave number of the air; `years` are simulated, and the mean of the later half is written down.
 // The state of air and sea is kept beside the fields: the next call starts from it, so one year is enough after the land changed.
