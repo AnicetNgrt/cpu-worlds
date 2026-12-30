@@ -1,0 +1,29 @@
+# Simulations
+
+Each topic is one function `void topic(World&, const Rules&)` in its own file, declared in its own header, with a small `main` for running it alone. A planet is a program that calls the topics in nature's order and repeats them until the land settles: `pelagos.cpp`, `glacia.cpp`, `vesper.cpp`, `cinder.cpp`, `aurelia.cpp`.
+
+Topics talk only through the fields of a [`World`](../state/world.hpp): plain float files on a VM. Start coarse (level 1 or 2, minutes), then repeat at level 4 (Pelagos: 3.8 km, 100 million cells).
+
+Rules for all of them:
+
+- Chance enters only through `disturbance()` at the start, and stays tiny.
+- Rivers, cracks and flows must not follow the grid. Use `Grid::point()` and real distances.
+- What is taken away somewhere is put down somewhere else. Print the balance.
+- Same input, same output, whatever the number of threads.
+
+## Fields besides the layers
+
+Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
+
+| Field | Unit | Written by | Meaning |
+| --- | --- | --- | --- |
+| `uplift` | m/year | crust | speed at which the rock rises or sinks |
+| `crust` | m | crust | thickness of the crust |
+| `continent` | 0-1 | crust | share of light continental rock |
+| `crust_age` | years | crust | time since this piece of crust formed |
+| `fold` | 1 | crust | how strongly the layers were squeezed |
+| `runoff` | m/year | climate | rain and melt that reach the rivers |
+| `discharge` | m3/s | rivers | water leaving the cell, yearly mean |
+| `receiver` | cell number, as the bits of a uint32 | rivers | the neighbour this cell drains into; itself at the end |
+| `sand` | m | wind | depth of loose sand |
+| `ground_start` | m | crust | ground before rain, ice and wind worked on it |
