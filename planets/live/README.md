@@ -15,6 +15,15 @@ Shapes wider than 15 km stay, everything finer is new: valleys that join, ridges
 A square must not touch a place: `heights pick` tells how far the next one is.
 `heights points` before and after shows whether ground stayed the same to the bit, `heights rays` whether rays and feet agree.
 
+## The shore of a square
+
+`make shore-square` builds `shore_square`: waves, cliffs, sand along the coast, deltas, then beach and bars in the cells. It takes a folder of layers and comes after the rivers. Rules: [`pelagos.md`](../rules/pelagos.md), "Coasts and water".
+
+    build/shore_square FOLDER CELLS CELL_M YEARS FETCH_KM SWELL_M SWELL_S SWELL_FROM_DEGREES
+
+- It writes the shore layers and a new `ground`, keeps the one it got as `ground_before_coasts`, and leads the rivers on across land that is new.
+- With 0 years only the profile of the shore is drawn. Use that for a finer square whose coast line comes from a wider one.
+
 ## What the land is: the sheet
 
 `sheet` writes the file `PERI_LAND` from the plain layers of a region, `sheet_check` reads it back as the game does. The format and how to ask it: [`land-sheet.hpp`](../../game/scene/render/land-sheet.hpp). Layers and units: [`layers.def`](../state/layers.def).

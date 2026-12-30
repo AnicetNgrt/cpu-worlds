@@ -163,6 +163,16 @@ Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of
 | Rubble | 15% of clay rocks and up to 60% of hard rocks stays as sand, the rest drifts off as mud | chosen |
 | Mud | up to 2.5 mm/year in calm water, up to the high tide line | salt marsh cores, 1 to 10 mm/year |
 
+**The coast of a region**, [`live/shore_square.cpp`](../live/shore_square.cpp), on the land that the rivers left:
+
+| What | Rule | Source |
+| --- | --- | --- |
+| Shelf | sand and mud lie in front of the land with depth 0.12 · distance^⅔, then 1 in 25. It is as wide as 2 million years of river load can fill | the load, 50 m³ a year for each km² of basin, is chosen inside the range of Milliman and Syvitski 1992 |
+| Firm rock | hardness, or land that rises more than 3 to 20 m within 750 m of the water: soft ground would not stand | the idea of rock strength from slope: Selby 1980; the numbers are chosen |
+| Falling edges | ground slides only where waves made it steeper than its rock can stand and steeper than it was | |
+| River mouths | large rivers leave their sand at the mouth, the waves carry it on along the shore | |
+| Rivers on new land | they reach the new shore in bends, course angle = sine along the river, and cut their bed | Langbein and Leopold 1966 |
+
 **The shore zone at every distance**, [`refine/shore.hpp`](../refine/shore.hpp). The simulation stores the distance to the water line, how high waves wash, the share of sand, and the height of the cliff. From these one profile runs from deep water to the soil. Every level draws it averaged over its own cells, so no edge appears or jumps while you come closer.
 
 The water line itself is found again in the ground of every level, so coarse land gets a shore too. Coarser than 50 m it is taken as it is; finer, it moves only half way to the measured place, so it stays a smooth curve and never takes the shape of the cells. Nothing here reaches more than 600 m from the line, and islands of one or two cells stay bare until they are larger (both chosen). Streams and rock ledges do not cut loose sand.

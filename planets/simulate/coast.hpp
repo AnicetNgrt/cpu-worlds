@@ -13,6 +13,9 @@ struct Coast {
   std::vector<float> rock, mud, sand, hardness;           // top of solid rock m; thickness of mud and of sand m; 0-1
   std::vector<float> wave_height, power, drift_x, drift_y;  // made by waves(): mean height m, power lost W/m2, and its direction
   std::vector<float> grain;                               // middle sand grain, mm
+  struct Mouth { int at; double load; };                  // where a river meets the sea, and the m3 of sand and mud it leaves there each year
+  std::vector<Mouth> mouths;
+  std::vector<float> swash;                               // highest wash that reached this cell, m
   Coast(int nx, int ny, double cell);
   double ground(int i) const { return double(rock[i]) + mud[i] + sand[i]; }
   void waves();              // the wave field over the present ground
@@ -23,9 +26,10 @@ struct Coast {
   void outline();
   struct { double cut = 0, to_sand = 0, to_mud = 0, washed_out = 0; } moved;  // m3
  private:
+  void deltas(double years, int turn);
   struct Sea { std::vector<float> flux, total, high, p, x, y, hit, swash; };  // one kind of weather
   std::vector<Sea> seas;
-  std::vector<float> top, notch, hit, swash;  // cliff top m, share of the cell already cut, power on the cliff W/m, highest wash m
+  std::vector<float> stood, top, notch, hit;  // ground at the start m, cliff top m, share of the cell already cut, power on the cliff W/m
   void cut(double years); void carry(double years); void settle(double years); void slide();
 };
 

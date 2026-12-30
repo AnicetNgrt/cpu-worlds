@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <numbers>
 #include <string>
 namespace cw {
@@ -150,7 +151,7 @@ void Coast::cut(double years) {
 // Across the shore, waves push sand up and its weight pulls it back, so that a beach settles into Dean's shape: depth = A × distance^(2/3).
 void Coast::carry(double years) {
   const int cells = nx * ny; const float per_push = float(0.77 * YEAR / ((GRAIN - SEA) * gravity * (1 - PORES)));  // m2/year of sand for each W/m2
-  const double dt = 0.02; const float settle_speed = float(0.2 * cell * cell / dt);
+  const double dt = 0.02 * std::max(1.0, cell / 64); const float settle_speed = float(0.2 * cell * cell / dt);
   std::vector<float> z(cells), smooth(cells), other(cells), lx(cells), ly(cells), nx_(cells), ny_(cells), k(cells), fx(cells), fy(cells);
   for (int i = 0; i < cells; i++) z[i] = smooth[i] = float(ground(i));
   auto blur = [&](std::vector<float>& f, int times) {
@@ -219,14 +220,14 @@ void Coast::settle(double years) {
   }
 }
 
-// Ground steeper than its rock can bear slides: 27 degrees for clay, 75 for the hardest rock.
+// Ground that waves have made steeper than its rock can bear slides: 27 degrees for clay, 75 for the hardest rock. A slope that already stood steeper stays.
 void Coast::slide() {
   const float area = float(cell * cell);
   for (int pass = 0; pass < 4; pass++) for (int y = 1; y < ny - 1; y++) for (int x = 1; x < nx - 1; x++) {
     int i = y * nx + x; if (rock[i] < 1) continue;
     float steep = 0.5f + 3.2f * hardness[i] * hardness[i];
     for (int j : {i - 1, i + 1, i - nx, i + nx}) {
-      float over = float(ground(i) - ground(j)) - steep * float(cell); if (over <= 0) continue;
+      float over = float(ground(i) - ground(j)) - std::max(steep * float(cell), stood[i] - stood[j]); if (over <= 0) continue;
       float m = std::min(over * 0.25f, rock[i]), keep = 0.15f + 0.45f * std::min(1.f, hardness[i] * 1.5f);
       rock[i] -= m; top[i] = notch[i] < 0.99f ? (rock[i] + float(0.4 * tide) * notch[i]) / (1 - notch[i]) : rock[i]; sand[j] += m * keep;
       moved.cut += m * area; moved.to_sand += m * keep * area; moved.to_mud += m * (1 - keep) * area;
@@ -267,9 +268,32 @@ void Coast::outline() {
   }
 }
 
+// A river fills the sea in front of its mouth up to a plain that falls by 1 in 10,000. When one arm has grown long the river breaks out to another side, so a delta grows in lobes.
+// Three parts in ten of what it lays down are sand, on top; the rest is mud (the middle of large deltas).
+void Coast::deltas(double years, int turn) {
+  std::vector<std::pair<float, int>> open; std::vector<char> seen(mouths.empty() ? 0 : rock.size(), 0); std::vector<int> touched;
+  for (const Mouth& m : mouths) {
+    double left = m.load * years / (cell * cell); const double side = 2.39996 * turn + m.at; const int mx = m.at % nx, my = m.at / nx;  // the golden angle: never the same side twice
+    open.assign(1, {0.f, m.at}); seen[size_t(m.at)] = 1; touched.assign(1, m.at);
+    while (!open.empty() && left > 0 && touched.size() < 60'000) {
+      std::pop_heap(open.begin(), open.end(), std::greater<>()); const int i = open.back().second; open.pop_back(); const int x = i % nx, y = i / nx; if (x < 2 || y < 2 || x > nx - 3 || y > ny - 3) continue;
+      const double way = std::hypot(x - mx, y - my) * cell, fill = std::clamp(0.4 * tide + 0.5 - 1e-4 * way - ground(i), 0.0, left); mud[size_t(i)] += float(0.7 * fill), sand[size_t(i)] += float(0.3 * fill), left -= fill;
+      for (int j : {i - 1, i + 1, i - nx, i + nx}) if (!seen[size_t(j)] && ground(j) < 0.4 * tide + 2.5) {  // over its own plain and through low beach ridges
+        seen[size_t(j)] = 1; touched.push_back(j); const double u = j % nx - mx, v = j / nx - my, far = std::hypot(u, v);
+        open.push_back({float(far * (1 - 0.55 * (u * std::cos(side) + v * std::sin(side)) / std::max(far, 1.0))), j}); std::push_heap(open.begin(), open.end(), std::greater<>());
+      }
+    }
+    for (int i : touched) seen[size_t(i)] = 0;
+  }
+}
+
 void Coast::run(double years) {
-  const double step = 10; top = rock; std::fill(notch.begin(), notch.end(), 0.f);
-  for (double t = 0; t < years; t += step) { waves(); cut(step); slide(); carry(step); settle(step); }
+  const double step = 10 * std::max(1.0, cell / 64); outline(); top = rock; stood.resize(rock.size()); for (size_t i = 0; i < stood.size(); i++) stood[i] = float(ground(int(i)));
+  std::fill(notch.begin(), notch.end(), 0.f);
+  for (double t = 0; t < years; t += step) {
+    waves(); cut(step); slide(); carry(step); settle(step);
+    deltas(step, int(t / step));
+  }
   waves(); outline();
 }
 }  // namespace cw
