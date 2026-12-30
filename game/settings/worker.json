@@ -175,7 +175,6 @@
  "PERI_CROWN_RECEIVER": "1",
  "PERI_CRUST": "{game}/maps/solve-7846ee3fab95a487621b1ef215628ce6f0a0f518a6ae755e6831409c606be08e.pcr",
  "PERI_DAYLIGHT": "1",
- "PERI_DEFER_ENCODERS": "1",
  "PERI_DRAINAGE_ARCHIVE": "{game}/maps/drainage-1d0a5b52736ddb2773da78dce8ec57aafd12e1de0f7a4a80aa94a304bd646710.pda",
  "PERI_DRAINAGE_PREFETCH_MIB": "64",
  "PERI_DUNES": "{game}/maps/civ-61ce97ac7af23895137b5a8cb4a22e34be747a42e9b70ef02c1754f92d41ccf0/pelagos6.sands",

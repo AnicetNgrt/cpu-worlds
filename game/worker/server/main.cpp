@@ -43,13 +43,12 @@ extern "C" const uint32_t* peri_live_annual(size_t*);
 #include <jpeglib.h>
 #include <omp.h>
 #include "reply.hpp"
-#include "egress.hpp"
 #include "memory-keeper.hpp"
 #include "../render/retirement.hpp"
 #ifdef PERI_NATIVE
 #include "native.hpp"
 #include "live-rattle.hpp"
-#include "packed420.hpp"
+#include "strip.hpp"
 #ifdef __linux__
 #include "flight-memory.hpp"
 #endif
@@ -86,40 +85,6 @@ static void suffix(Bytes& part,const Grid& light){
     std::memcpy(part.data(),&n,4);
     uint32_t took;std::memcpy(&took,part.data()+12,4);
     took+=min(us(before),~took);std::memcpy(part.data()+12,&took,4);
-}
-// H.264 user_data_unregistered. Emulation prevention applies to all of
-// the RBSP, never to the start code. Size counts unescaped payload bytes.
-static void sei(Bytes& out,const Bytes& record){
-    if(record.empty())return;
-    static constexpr uint8_t uuid[]={0x50,0x45,0x52,0x49,0x47,0x4c,0x4f,0x57,0x80,0x31,0x53,0x45,0x31,0x48,0x44,0x52};
-    out.insert(out.end(),{0,0,0,1,6});
-    unsigned zeros=0;
-    const auto rbsp=[&](uint8_t v){
-        if(zeros==2&&v<=3){out.push_back(3);zeros=0;}
-        out.push_back(v);zeros=v?0:zeros+1;
-    };
-    rbsp(5);
-    size_t n=sizeof(uuid)+record.size();
-    while(n>=255){rbsp(255);n-=255;}
-    rbsp(uint8_t(n));
-    for(auto b:uuid)rbsp(b);
-    for(auto b:record)rbsp(b);
-    rbsp(0x80);
-}
-// Each atlas rectangle is anchored at the camera origin, never in the
-// stacked image. Leave AUD, SPS, PPS and any encoder SEI in their order.
-static void attach(Bytes& video,const std::vector<Grid>& panels){
-    Bytes extra;
-    for(const auto& g:panels)if(!g.empty())sei(extra,g.encode());
-    if(extra.empty())return;
-    for(size_t i=2;i+1<video.size();++i){
-        if(video[i]!=1||video[i-1]||video[i-2])continue;
-        const unsigned kind=video[i+1]&31u;
-        if(kind<1||kind>5)continue;
-        const size_t start=i-(i>=3&&video[i-3]==0?3:2);
-        video.insert(video.begin()+start,extra.begin(),extra.end());
-        return;
-    }
 }
 } // namespace glow_packet
 
@@ -213,7 +178,6 @@ static void compress(Block& b,int width,int height,int quality){
 #include "demand.hpp"
 #include "share-bands.hpp"
 #include "frame-state.hpp"
-#include "coder.hpp"
 #include <deque>
 #include <fcntl.h>
 #include <poll.h>
@@ -363,27 +327,24 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
     braid::timeline.reset();
     hello[1]|=0x00080000u; // phased snapshots of sliding ice
     hello[1]|=0x00100000u; // time-stamped binary ephemerides
-    egress::Route route;
 #ifdef PERI_WEATHER
     hello[1]|=0x0c000000u;
 #endif
 #ifdef PERI_NATIVE
-    hello[1]|=0xb0000000u; // native AVC, planar I420, independent regions
+    hello[1]|=0xb0000000u; // native strips, planar I420, independent regions
 #ifdef PERI_COLUMNS
     hello[1]|=0x03000000u; // rectangular cuts and early batch replies
-    hello[1]|=0x00800000u; // multiple non-adjacent cuts per coding surface
-    hello[1]|=0x00400000u; // variable visible columns in a fixed AVC surface
-    hello[1]|=0x00040000u; // compare shared RGB guard zones between camera samples
-    if(route.configured())hello[1]|=egress::capable;
+    hello[1]|=0x00800000u; // multiple non-adjacent cuts per strip
+    hello[1]|=0x00400000u; // variable visible columns in a fixed surface
 #endif
     NativePool lanes;
-    NativeParams options[4];
+    uint32_t numbers[4];                                 // of the strips: the same strip of the next picture has the same number
     Lane* contexts[4]={};
 #endif
     if(SSL_write(s,hello,sizeof(hello))!=sizeof(hello))return;
     if(share::enabled()&&reply::rows(s)){
         const auto mark=share::fingerprint();
-        uint32_t card[8]={32,0,share::part|share::who,(cut::enabled()?2u:0u)|coder::can};std::memcpy(card+4,&mark,16);
+        uint32_t card[8]={32,0,share::part|share::who,cut::enabled()?2u:0u};std::memcpy(card+4,&mark,16);
         if(SSL_write(s,card,32)!=32)return;
     }
     vector<Block> out;
@@ -513,65 +474,9 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         if(kind==share::back&&m.tiles%4==0){std::vector<uint32_t> list(m.tiles/4);if(m.tiles)memcpy(list.data(),parcel.data(),m.tiles);share::board.abandon(m.id,list);return true;}
         return kind==share::landed;
     };
-    struct Area {uint32_t id;Camera eye;std::vector<uint32_t> words;Clock::time_point since;};
-    std::deque<Area> areas;                              // orders to draw and code an area (coder.hpp), in the order they came
-    // The rest of such a message. in work: the number of the order and of the area, and the flag that ends it. False: the connection is over.
-    const auto areaMessage=[&](const Cmd& m,uint32_t id,uint32_t area,std::atomic<uint32_t>* stop){
-        if(m.cams){
-            if(!m.tiles||m.tiles>coder::most||areas.size()>=64)return false;
-            Area a{m.id,{},std::vector<uint32_t>(m.tiles),{}};if(!receive(s,&a.eye,sizeof a.eye)||!receive(s,a.words.data(),int(4*a.words.size())))return false;
-            a.since=Clock::now();areas.push_back(std::move(a));return true;
-        }
-        if(m.tiles%4||m.tiles>4096)return false;
-        std::vector<uint32_t> list(m.tiles/4);if(m.tiles&&!receive(s,list.data(),int(m.tiles)))return false;
-        const auto meant=[&](uint32_t n,uint32_t k){return n==m.id&&(list.empty()||std::find(list.begin(),list.end(),k)!=list.end());};
-        if(stop&&meant(id,area))*stop=coder::dropped;
-        for(auto a=areas.begin();a!=areas.end();){
-            const uint32_t k=a->words.size()>1?a->words[1]:0;if(!meant(a->id,k)){++a;continue;}
-            const auto r=coder::without(a->id,k,{coder::dropped,0},us(a->since));a=areas.erase(a);if(SSL_write(s,r.data(),int(r.size()))!=int(r.size()))return false;
-        }
-        return true;
-    };
     Cmd held{};bool holding=false;                       // a foreign message met by the reader: the next one of this loop
     auto next=[&]{if(holding){q=held;holding=false;return true;}return receive(s,&q,sizeof(q));};
-    while(!areas.empty()||next()){
-        if(areas.empty()&&q.magic==magic&&q.quality==coder::order&&q.cams<=1){if(!areaMessage(q,0,0,nullptr))return;continue;}
-        if(!areas.empty()){
-            // An area that is drawn and coded here.
-            const auto a=std::move(areas.front());areas.pop_front();coder::Order area;views.assign(1,a.eye);auto& eye=views[0];
-            auto wrong=coder::read(a.words,area);if(!wrong.code&&(eye.w!=1920||eye.h!=1080||eye.count<0||eye.count>16))wrong={coder::value,uint32_t(a.words.size())};
-            const auto old=[&]{return area.until&&us(a.since)/1000>=area.until;};if(!wrong.code&&old())wrong={coder::late,13};
-            if(wrong.code){const auto m=coder::without(a.id,a.words.size()>1?a.words[1]:0,wrong,us(a.since));if(SSL_write(s,m.data(),int(m.size()))!=int(m.size()))return;continue;}
-            air87::begin(coder::order);
-            eye.w/=area.shrink;eye.h/=area.shrink;
-#ifdef PERI_WEATHER
-            static const bool beams=[]{const char* v="1";return !v||(v[0]=='1'&&!v[1]);}();
-            renderBeamBegin(views.data(),beams?1:0);
-#endif
-            static coder::Pool pool;std::mutex line;std::atomic<bool> failed{false},deaf{holding};std::atomic<uint32_t> stop{0};      // line: reading and writing; deaf: a message of another kind waits, nothing behind it is read
-            const bool whole=coder::run(area,a.id,pool,[&](int x,int y,int wide,int rows,uint8_t* to,int stride,const coder::Part& part){
-                peri::colonies::Aperture all{};all.include({0,eye.w,0,eye.h});
-                peri::colonies::workerFrame=all;peri::geo::gardenPieces={};peri::geo::gardenBand={part.first,part.last,part.left,part.right};
-                renderStrided(eye,x,x+wide,y,y+rows,to,stride);
-                peri::geo::gardenPieces={};peri::geo::gardenBand={};peri::colonies::workerFrame={};
-            },[](const uint8_t* from,int stride,uint8_t* y,int ys,uint8_t* u,int us,uint8_t* v,int vs,int wide,int rows){peri_live_convert(from,stride,y,ys,u,us,v,vs,wide,rows);},
-            [&](const auto& message){std::lock_guard l(line);const auto m=message(us(a.since));if(!failed&&SSL_write(s,m.data(),int(m.size()))!=int(m.size()))failed=true;},
-            []{return chrono::duration_cast<chrono::microseconds>(Clock::now().time_since_epoch()).count();},
-            [&]{
-                if(old()){uint32_t none=0;stop.compare_exchange_strong(none,coder::late);return;}
-                if(deaf.load(std::memory_order_relaxed))return;
-                std::unique_lock l(line,std::try_to_lock);if(!l||deaf||failed)return;
-                for(;;){
-                    pollfd p{SSL_get_fd(s),POLLIN,0};if(!SSL_pending(s)&&::poll(&p,1,0)<=0)return;
-                    Cmd m;if(!receive(s,&m,sizeof m)){failed=true;return;}
-                    if(m.magic==magic&&m.quality==coder::order&&m.cams<=1){if(!areaMessage(m,a.id,area.area,&stop)){failed=true;return;}continue;}
-                    held=m;holding=true;deaf=true;return;
-                }
-            },failed,stop);
-            if(failed)return;
-            if(!whole){const auto m=coder::without(a.id,area.area,{stop.load(),0},us(a.since));if(SSL_write(s,m.data(),int(m.size()))!=int(m.size()))return;}
-            continue;
-        }
+    while(next()){
         // Zero-camera 105 carries a weather commit on this same stream.
         const bool aiding=q.cams&&share::enabled()&&q.quality==105;
         if(aiding)q.quality=103;
@@ -629,28 +534,20 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             }else return;
             continue;
         }
-        // 104 has the 103 camera and cut ABI, with one inline packed J420
-        // plane set per rectangle. No detached, early or worker-side AVC.
-        const bool rawRegion=q.quality==104;
-        const bool region=q.quality==103||rawRegion;
-        const bool remotePort=(q.grain&egress::flag)!=0;
-        if(remotePort&&(q.quality!=103||!(hello[1]&egress::capable)))return;
-        const unsigned packed=(q.grain&~egress::flag)>>16;
-        const unsigned mode=optional&&q.quality==103&&(packed&0xfffu)==2?(packed>>12):0;
-        if(mode>4||(rawRegion&&packed!=2))return;
-#ifndef PERI_COLUMNS
-        if(rawRegion)return;
-#endif
+        const bool region=q.quality==103;
+        const unsigned packed=q.grain>>16;
+        const unsigned mode=optional&&region&&(packed&0xfffu)==2?(packed>>12):0;
+        if(mode>4)return;
         const unsigned policy=mode?2:packed;
         const bool meter=(q.grain&0x8000u)!=0;
         const bool stamped=(q.grain&0x4000u)!=0;
         if(stamped&&(protocol<3||!region))return;
         const bool guardedOrder=(q.grain&picture_state::flag)!=0;
-        if(guardedOrder&&(!region||remotePort||q.tiles!=1||q.cams!=1))return;
+        if(guardedOrder&&(!region||q.tiles!=1||q.cams!=1))return;
         q.grain &= 0x1fff;
-        if(q.magic!=magic||q.cams>16||!q.cams||q.tiles>1024||!q.tiles||q.grain<1||q.grain>2048||q.quality<1||q.quality>104)return;
+        if(q.magic!=magic||q.cams>16||!q.cams||q.tiles>1024||!q.tiles||q.grain<1||q.grain>2048||q.quality<1||q.quality>103)return;
         picture_state::State::Error refusal=picture_state::State::ok;
-        const bool direct=q.quality==101||region;
+        const bool direct=region;
         const bool planar=q.quality==102;
         views.resize(q.cams);
         tiles.resize(q.tiles);
@@ -664,17 +561,9 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         struct Patch {uint32_t x,y,h;};
         Patch patches[4][8];
         unsigned counts[4]={},offset[4][8]={};
-        std::atomic<bool> openFailed{false};
 #ifdef PERI_NATIVE
-        static const bool stageOpen=[](){
-            const char* p=std::getenv("PERI_DEFER_ENCODERS");
-            return p&&p[0]=='1'&&!p[1];
-        }();
-        const bool overlapOpen=stageOpen&&q.quality==103&&cores>=2&&(policy==2||policy==5);
-        NativePool::Pending opening[4];
-        size_t plane[4]={};
         if(direct){
-            if(q.tiles>4||q.grain%2||!receive(s,options,q.tiles*sizeof(NativeParams)))return;
+            if(q.tiles>4||q.grain%2||!receive(s,numbers,q.tiles*sizeof *numbers))return;
             if(guardedOrder){
                 picture_state::Stamp ticket{};
                 if(!receive(s,ticket.data(),sizeof ticket))return;
@@ -725,7 +614,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                         skipRight[k]=((flags>>16)&255u)*16;
                     }else counts[k]=flags>>8;
                     tiles[k].view&=255;
-                    if(counts[k]>8||counts[k]==1||(rawRegion&&counts[k]))return;
+                    if(counts[k]>8||counts[k]==1)return;
                 }
                 // High bits are reserved in the legacy row-only protocol.
                 // Preserve both the camera ABI and the ordering of options.
@@ -746,7 +635,6 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                     (camera.w-1920)%96==0&&(camera.w-1920)/96==(camera.h-1080)/64&&
                     (camera.h-1080)%64==0&&width[k]<1920;
                 if((!margin&&!normal)||left[k]+width[k]>unsigned(camera.w))return;
-                if(q.quality==101&&(t.y||t.h!=1080))return;
                 if(t.y>unsigned(camera.h)||t.h<32||t.h>1080||t.y+t.h>unsigned(camera.h)||((t.y|t.h)&1))return;
                 if(counts[k]){
                     // Same width and origin in encoded memory, distinct
@@ -762,18 +650,8 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                     }
                     if(total!=t.h)return;
                 }
-                for(unsigned j=0;j<k;j++)if(options[k].stream==options[j].stream)return;
-                if(!rawRegion&&!aiding&&!refusal)contexts[k]=lanes.get(options[k],t.h,width[k],overlapOpen?opening+k:nullptr);
-            }
-            if(rawRegion){
-                // Reserve the final packet once. Every row producer owns
-                // disjoint Y and chroma spans up to the optional trailer.
-                size_t size=16+sizeof(Report)*q.tiles;
-                for(unsigned k=0;k<q.tiles;++k){
-                    plane[k]=size;
-                    size+=width[k]*tiles[k].h*3/2;
-                }
-                wire.resize(size+trailer);
+                for(unsigned j=0;j<k;j++)if(numbers[k]==numbers[j])return;
+                if(!aiding&&!refusal)contexts[k]=lanes.get(numbers[k],t.h,width[k]);
             }
         }
 #else
@@ -782,11 +660,11 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         std::vector<uint32_t> errand;                    // the rectangles to draw for somebody else
         if(aiding){
             uint32_t n=0;
-            if(!region||rawRegion||remotePort||mode||q.tiles!=1||counts[0]||!receive(s,&n,4)||!n||n>8192)return;
+            if(!region||mode||q.tiles!=1||counts[0]||!receive(s,&n,4)||!n||n>8192)return;
             errand.resize(n);if(!receive(s,errand.data(),int(4*n)))return;
         }
         if(guardedOrder&&refusal){
-            // Drain the variable-length helper list first. No encoder session
+            // Drain the variable-length helper list first. No strip
             // has been opened, and no work has been offered to another thread.
             assigned.erase(q.id);
             const uint32_t reply[4]={16,q.id,picture_state::refusal,uint32_t(refusal)};
@@ -798,7 +676,6 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         share::Assignment task;bool given=false;             // what the gateway assigned for this order
         if(const auto it=assigned.find(q.id);!aiding&&it!=assigned.end()){task=std::move(it->second);assigned.erase(it);given=true;}
         chart.id=0;chart.at.clear();kept.clear();halves.clear();const bool asked=given;
-        if(remotePort&&!route.read(q.tiles,[&](void* p,unsigned n){return receive(s,p,n);}))return;
 #ifdef PERI_WEATHER
         static const bool cacheEnabled=[]{
             const char* v="1";
@@ -836,7 +713,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         // A fresh light grid per real source rectangle, even for an atlas.
         // Old CUT pixels never carry the previous frame's light across a turn.
         std::vector<glow_packet::Grid> stripGlow[4];
-        const bool collectGlow=direct&&!rawRegion&&!aiding;
+        const bool collectGlow=direct&&!aiding;
         for(int i=0;i<int(q.tiles);i++){
             auto t=tiles[i];
             if(t.view>=views.size())return;
@@ -885,7 +762,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                     for(unsigned s=0;s<patches[i][j].h;s+=q.grain)jobs.emplace_back(i,(j<<16)|s);
             }
 #if defined(PERI_COLUMNS) && defined(PERI_NATIVE)
-            else if(given&&!i&&share::enabled()&&rectangles&&direct&&region&&!rawRegion&&(policy==2||policy==5)&&!mode&&!remotePort&&q.grain==8&&q.tiles==1&&
+            else if(given&&!i&&share::enabled()&&rectangles&&direct&&region&&(policy==2||policy==5)&&!mode&&q.grain==8&&q.tiles==1&&
                     !skipLeft[i]&&!skipRight[i]&&!t.view&&views.size()==1&&c.w==1920&&c.h==1080&&!(t.y%8)&&!(t.h%8)&&t.h>=64&&[&]{
                         // The rectangles of the assignment, if they cover the strip exactly once; else it draws as if there were none.
                         std::vector<work_grid::Task> list;std::vector<Spot> spots;std::vector<uint32_t> names;std::vector<uint8_t> cell(size_t(row/16)*((t.h+7)/8),0);size_t area=0;
@@ -903,7 +780,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                         std::sort(by.begin(),by.end(),[&](unsigned a,unsigned b){return list[a].second!=list[b].second?list[a].second<list[b].second:list[a].x0<list[b].x0;});
                         for(unsigned k=0;k<by.size();++k){spots[by[k]].j=k;chart.at[names[by[k]]]=spots[by[k]];}
                         for(auto& v:task.own)v=chart.at[v].j;
-                        chart.half=!(options[i].reset&2u);chart.id=q.id;jobs.insert(jobs.end(),list.begin(),list.end());return true;
+                        chart.half=true;chart.id=q.id;jobs.insert(jobs.end(),list.begin(),list.end());return true;
                     }()){}
             else if(rectangles&&direct&&region&&(policy==2||policy==5)&&q.grain==8&&
                     grid.append(jobs,i,left[i]+skipLeft[i],left[i]+row-skipRight[i],t.h,cores)){
@@ -928,45 +805,20 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         auto encode=[&](int i){
             if(meter&&i==0)out[0].stat.render=supply::report(out[0].stat.render,level);
 #ifdef PERI_NATIVE
-            if(rawRegion||planar){
-                out[i].stat.bytes=rawRegion?width[i]*tiles[i].h*3/2:out[i].jpg.size();
-                if(rawRegion&&(options[i].reset&packed420::request)&&packed420::available()&&
-                   width[i]<=1920&&tiles[i].h<=1080){
-                    const auto before=Clock::now();
-                    auto& b=out[i];
-                    b.jpg.resize(packed420::bound(b.stat.bytes));
-                    const unsigned n=packed420::pack(wire.data()+plane[i],b.jpg.data(),width[i],tiles[i].h);
-                    if(n<b.stat.bytes){
-                        b.stat.bytes=n;
-                        b.stat.encode=packed420::flag|std::min(us(before),0x3fffffffu);
-                    }
-                }
-                return;
-            }
+            if(planar){out[i].stat.bytes=out[i].jpg.size();return;}
             if(direct){
-                auto before=Clock::now();
-                bool key=contexts[i]->encode(options[i].reset&1u,out[i].jpg);
-                glow_packet::attach(out[i].jpg,stripGlow[i]);
+                const auto before=Clock::now();
+                strip::write(out[i].jpg,contexts[i]->planes.data(),width[i],tiles[i].h);
+                for(const auto& g:stripGlow[i])if(!g.empty())strip::light(out[i].jpg,g.encode());
                 if(cut::enabled()){std::lock_guard l(contexts[i]->past.gate);contexts[i]->past.id=0;}      // a strip drawn with rectangles by name says so itself, below
                 out[i].stat.bytes=out[i].jpg.size();
-                uint32_t extra=0;
-                if(options[i].reset&2u){
-                    const auto grade=contexts[i]->boundary.measure(out[i].rgb.data(),width[i],tiles[i].h,key);
-                    extra=0x40000000u|(grade<<22);
-                }else contexts[i]->boundary.forget();
-                out[i].stat.encode=min<uint32_t>(us(before),extra?0x003fffffu:0x3fffffffu)|extra|(key?0x80000000u:0);
+                out[i].stat.encode=min<uint32_t>(us(before),0x3fffffffu);
                 return;
             }
 #endif
             compress(out[i],views[tiles[i].view].w,tiles[i].h,q.quality);
         };
 #ifdef PERI_NATIVE
-        auto convert=[&](int i,uint8_t* src,unsigned dy,unsigned rows){
-            if(!rawRegion){contexts[i]->convert(src,dy,rows);return;}
-            const unsigned w=width[i],n=w*tiles[i].h;
-            auto y=wire.data()+plane[i],u=y+n,v=u+n/4;
-            peri_live_convert(src,3*w,y+dy*w,w,u+dy*w/4,w/2,v+dy*w/4,w/2,w,rows);
-        };
 #endif
         auto draw=[&](int i,unsigned dy,unsigned height){
             auto t=tiles[i];
@@ -1003,7 +855,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             peri::geo::gardenPieces={};peri::geo::gardenBand={};
             peri::colonies::workerFrame={};
 #ifdef PERI_NATIVE
-            if(direct)convert(i,dst,base+dy,min(t.h-dy,height));
+            if(direct)contexts[i]->convert(dst,base+dy,min(t.h-dy,height));
             if(planar){
                 auto y=out[i].jpg.data(),u=y+c.w*t.h,v=u+c.w*t.h/4;
                 peri_live_convert(out[i].rgb.data()+dy*c.w*3,c.w*3,y+dy*c.w,c.w,
@@ -1014,15 +866,6 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             __atomic_fetch_add(&out[i].stat.render,duration,__ATOMIC_RELAXED);
         };
         const unsigned renderTasks=unsigned(jobs.size());
-#ifdef PERI_NATIVE
-        // A newly opened encoder is one more producer. Enqueue it first
-        // and publish it through the same release counter as the last RGB
-        // writer. The other threads immediately begin ordinary pixel work.
-        if(overlapOpen)for(int i=int(q.tiles)-1;i>=0;i--)if(opening[i].needed){
-            jobs.emplace(jobs.begin(),i,-1);
-            ++out[i].remaining;
-        }
-#endif
         auto rowsDone=[&](int i,const work_grid::Task& task){
 #if defined(PERI_COLUMNS) && defined(PERI_NATIVE)
             const unsigned dy=task.second,stride=width[i],band=dy-dy%work_grid::Queue::dy;
@@ -1033,7 +876,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                 memset(row,0,skipLeft[i]*3);
                 memset(row+(stride-skipRight[i])*3,0,skipRight[i]*3);
             }
-            convert(i,start,band,count);
+            contexts[i]->convert(start,band,count);
             // Rectangles that were not waited for. All that touch this band are settled by now; the others are not looked into.
             if(!i)for(const auto& b:kept){const unsigned y0=std::max(b.y,band),y1=min(b.y+b.h,band+count);if(y0<y1&&!b.data.empty())contexts[0]->putOld(b,y0,y1);}
             // Rectangles that came as 4:2:0 go in after it. All that touch this band have landed by now; the others are not looked into.
@@ -1046,7 +889,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         };
         // A finished rectangle: publish every band of 32 rows it was the last one for.
         const auto publish=[&](int i,const work_grid::Task& a){
-            if(chart.at.empty()||a.second<0){if(grid.ready(a))rowsDone(i,a);return;}
+            if(chart.at.empty()){if(grid.ready(a))rowsDone(i,a);return;}
             for(unsigned b=a.band;b*32<unsigned(a.second)+a.height;++b){work_grid::Task whole=a;whole.band=b;whole.second=int(b*32);if(grid.ready(whole))rowsDone(i,whole);}
         };
         // One rectangle for all this process draws of a picture: its own pieces and those for others.
@@ -1075,13 +918,6 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             peri::colonies::workerFrame=projections[view];peri::geo::gardenPieces={};peri::geo::gardenBand=strip;
         };
         auto dispatch=[&](const work_grid::Task& task){
-#ifdef PERI_NATIVE
-            if(task.second<0){
-                const int i=task.first;
-                if(!opening[i].begin(*contexts[i]))openFailed.store(true,std::memory_order_relaxed);
-                return;
-            }
-#endif
             const int i=task.first;
             const unsigned dy=task.second;
 #if defined(PERI_COLUMNS) && defined(PERI_NATIVE)
@@ -1119,8 +955,8 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             memcpy(wire.data()+wire.size()-sizeof(sample),&sample,sizeof(sample));
         };
 #if defined(PERI_COLUMNS) && defined(PERI_NATIVE)
-        // One piece, several machines. Only pieces cut into whole rectangles; the opening of an encoder stays with the owner.
-        const bool shareable=share::enabled()&&region&&!rawRegion&&q.tiles==1&&!counts[0]&&(policy==2||policy==5)&&
+        // One piece, several machines. Only pieces cut into whole rectangles.
+        const bool shareable=share::enabled()&&region&&q.tiles==1&&!counts[0]&&(policy==2||policy==5)&&
            
             std::all_of(jobs.begin(),jobs.end(),[](const work_grid::Task& a){return a.second<0||a.x1;});
         if(chart.at.empty())given=false;
@@ -1132,7 +968,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             peri::geo::gardenPieces={};peri::geo::gardenBand={};peri::colonies::workerFrame={};
         };
         // PERI_SHARE_HALF: a finished message {head, RGB} becomes {head, 4:2:0}. The conversion only looks inside 2x2 blocks, so a rectangle alone gives the bytes of the whole band.
-        const bool slims=share::half()&&direct&&region&&!rawRegion&&!(options[0].reset&2u);
+        const bool slims=share::half()&&direct;
         const auto slim=[&](std::vector<uint8_t>& data,const share::Rect& r){
             if(!slims)return;
             const size_t n=size_t(r.w)*r.h;std::vector<uint8_t> half(16+n*3/2);auto* y=half.data()+16;
@@ -1281,7 +1117,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             std::vector<uint8_t> m(16+sizeof(Report));const uint32_t head[]={uint32_t(m.size()),task.batch,1,us(start)};Report r{};r.render=sent;
             memcpy(m.data(),head,16);memcpy(m.data()+16,&r,sizeof r);return m;
         };
-        const bool abroad=given&&(share::race()||!task.units.empty())&&shareable&&plan.size()>=8&&!openFailed.load(std::memory_order_relaxed);
+        const bool abroad=given&&(share::race()||!task.units.empty())&&shareable&&plan.size()>=8;
         // cannot be done here: say so at once. ~0 = the assignment was refused (it does not cover the strip exactly once), said even without foreign units if they have a batch number; 0 = accepted, but nothing for others
         const bool refused=asked&&chart.at.empty();
         if((refused&&task.batch)||(asked&&!task.units.empty()&&!abroad)){const auto m=through(refused?~0u:0u);if(SSL_write(s,m.data(),int(m.size()))!=int(m.size()))return;}
@@ -1319,7 +1155,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                 if(tight.valid())tight=common(views[t.view],tight);
                 framed=true;
             }
-            const bool remembers=cut::enabled()&&given&&contexts[0]&&!(options[0].reset&2u);
+            const bool remembers=cut::enabled()&&given&&contexts[0];
             letGo=0;uint32_t before=0;
             if(remembers){
                 auto& past=contexts[0]->past;past.keep(contexts[0]->image(),cut::View::of(views[tiles[0].view]),left[0],tiles[0].y,width[0],tiles[0].h);before=past.id;
@@ -1386,7 +1222,6 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
             const auto seal=[&]{
                 cutOwn();
                 if(!abroad||!opened||!share::board.whole()||sealed.exchange(true))return;
-                if(openFailed.load(std::memory_order_relaxed)){lost=true;return;}
                 if(share::tiles()&&reply::rows(s)){const auto l=clockList();const auto* p=reinterpret_cast<const uint8_t*>(l.data());send({p,p+4*l.size()});}
                 report();encode(0);out[0].remaining=0;packet();send(wire);remember();
             };
@@ -1663,10 +1498,8 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                 if(SSL_write(s,list.data(),int(4*list.size()))!=int(4*list.size()))return;
             }
             report();
-            if(openFailed.load(std::memory_order_relaxed))return;
             encode(0);out[0].remaining=0;
             if(policy==5){
-                if(remotePort)route.emit(0,out[0],us(start));
                 packet();
                 if(SSL_write(s,wire.data(),int(wire.size()))!=int(wire.size()))return;
                 stripWay=std::max(1u,us(start)-coded);
@@ -1685,12 +1518,11 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                 const auto& task=jobs[j];
                 const int i=task.first;
                 dispatch(task);
-                if(__atomic_sub_fetch(&out[i].remaining,1,__ATOMIC_ACQ_REL)!=0||openFailed.load(std::memory_order_relaxed))continue;
+                if(__atomic_sub_fetch(&out[i].remaining,1,__ATOMIC_ACQ_REL)!=0)continue;
                 encode(i);
                 #pragma omp critical(early_reply)
                 {
                     if(!failed){
-                        if(remotePort)route.emit(i,out[i],us(start));
                         const auto& b=out[i];
                         uint32_t size=uint32_t(16+sizeof(Report)+b.jpg.size()+trailer);
                         wire.resize(size);
@@ -1703,7 +1535,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                     }
                 }
             }
-            if(failed||openFailed.load(std::memory_order_relaxed))return;
+            if(failed)return;
             continue;
         }else if(policy==1){
             // Tile fusion keeps all RGB work in one core's cache.
@@ -1720,7 +1552,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                 const auto& task=jobs[policy==2?j:jobs.size()-1-j];
                 const int i=task.first;
                 dispatch(task);
-                if(__atomic_sub_fetch(&out[i].remaining,1,__ATOMIC_ACQ_REL)==0&&!openFailed.load(std::memory_order_relaxed))encode(i);
+                if(__atomic_sub_fetch(&out[i].remaining,1,__ATOMIC_ACQ_REL)==0)encode(i);
             }
         }else{
             #pragma omp parallel
@@ -1736,34 +1568,15 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
                 for(int i=0;i<int(q.tiles);i++)encode(i);
             }
         }
-        if(openFailed.load(std::memory_order_relaxed))return;
-        if(remotePort)for(unsigned i=0;i<q.tiles;++i)route.emit(i,out[i],us(start));
-#ifdef PERI_NATIVE
-        if(rawRegion){
-            // A packed part is always shorter. Move subsequent raw spans
-            // forward only after all parallel row producers have finished.
-            size_t dest=16+sizeof(Report)*q.tiles;
-            for(unsigned i=0;i<q.tiles;++i){
-                const auto& b=out[i];
-                if(b.stat.encode&packed420::flag)std::memcpy(wire.data()+dest,b.jpg.data(),b.stat.bytes);
-                else if(dest!=plane[i])std::memmove(wire.data()+dest,wire.data()+plane[i],b.stat.bytes);
-                dest+=b.stat.bytes;
-            }
-            wire.resize(dest+trailer);
-        }
-#endif
-        if(!rawRegion){
-            size_t size=16+sizeof(Report)*q.tiles+trailer;
-            for(auto& b:out)size+=b.jpg.size();
-            wire.resize(size);
-        }
-        const size_t size=wire.size();
+        size_t size=16+sizeof(Report)*q.tiles+trailer;
+        for(auto& b:out)size+=b.jpg.size();
+        wire.resize(size);
         if(stamped)stamp();
         uint32_t header[]={uint32_t(size),q.id,q.tiles,us(start)};
         memcpy(wire.data(),header,16);
         auto p=wire.data()+16;
         for(auto& b:out){memcpy(p,&b.stat,sizeof(Report));p+=sizeof(Report);}
-        if(!rawRegion)for(auto& b:out)if(!b.jpg.empty()){memcpy(p,b.jpg.data(),b.jpg.size());p+=b.jpg.size();}
+        for(auto& b:out)if(!b.jpg.empty()){memcpy(p,b.jpg.data(),b.jpg.size());p+=b.jpg.size();}
         if(SSL_write(s,wire.data(),int(size))!=int(size))return;
         if(mode){
             if(!companion){

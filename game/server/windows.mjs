@@ -1,12 +1,7 @@
 // Visible rectangles in global image coordinates. Decode guard pixels on
 // each available edge, then crop them out before presentation.
 export const MAX_REGIONS=64
-export function regionLimit(cfg,c){
-  // A wide grid requires logical lane multiplexing. Never surprise a
-  // legacy browser with dozens of new transports or decoder contexts.
-  const limit=!c||c.regionCapacity===MAX_REGIONS&&c.regionMux?MAX_REGIONS:c.regionCapacity===29?29:24
-  return Number.isInteger(cfg.regionLimit)?Math.max(2,Math.min(limit,cfg.regionLimit)):8
-}
+export const regionLimit=cfg=>Number.isInteger(cfg.regionLimit)?Math.max(2,Math.min(MAX_REGIONS,cfg.regionLimit)):8
 // All counts must survive a membership change including non-factorable
 // counts. Split relative to the cumulative number of cells so the shorter
 // rows receive proportionally fewer scan lines. Grid boundaries lie on

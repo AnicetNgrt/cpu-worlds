@@ -19,7 +19,6 @@ import {advanceMixed as advanceQuick} from './quickstep.mjs'
 import {owes} from './supply.mjs'
 import {turned,unpack as openPiece,list as oldViews,pixels as opened,matrix as viewMatrix,shift as viewShift} from './turn.mjs'
 import {createRequire} from 'node:module'
-import {tellHoles} from './holes.mjs'
 import * as guard from './guard.mjs'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
@@ -2240,7 +2239,7 @@ function deskOrders(q,part,jobs){for(const e of jobs)calm_(()=>deskOrder(q,part,
 function deskOrder(q,part,e){
   const t=ms(),one=part.first,why=n=>nodes.get(n.id)!==n||n.sock.destroyed?'gone':n.syncing?'syncing':n.jobs.size?'strip':n.help||n.partNext||n.partNow&&!n.partNow.race&&!n.partNow.again?'busy':!n.shares||n.print!==one.node.print||!same(n,one)?'world':!may(n,t)||!mayDraw(part.who,n)?'not allowed':null
   const no=q.desk.has(e.key)?'row':guardSplit(part,e.codes)?'guard':e.team.map(why).find(x=>x);if(no){const d=desk_();(d.no??={})[no]=(d.no[no]??0)+1;return}
-  const d=desk_(),plain=!!(one.packet.readUInt32LE(792)&2),job={key:e.key,late:e.late,codes:new Set(e.codes),part,q,at:t,left:SLICES,plain,pieces:new Map(e.codes.map(c=>[c,{b:Buffer.allocUnsafe(768),rows:0,us:0}]))}
+  const d=desk_(),job={key:e.key,late:e.late,codes:new Set(e.codes),part,q,at:t,left:SLICES,pieces:new Map(e.codes.map(c=>[c,{b:Buffer.allocUnsafe(768),rows:0,us:0}]))}
   q.desk.set(e.key,job);d.rows++;if(e.ms>d.dearest)d.dearest=Math.round(e.ms)
   e.team.forEach((n,k)=>{
     const a=e.areas[k],l=[...a.cells.keys()],batch=nextNumber(),o=Buffer.concat([one.packet,words([l.length]),words(l)]);o.writeUInt32LE(batch,4);o.writeUInt32LE(105,16);o.writeUInt32LE((a.x0<<12|a.y0)>>>0,764);o.writeUInt32LE((a.w<<12|a.h)>>>0,768)
@@ -2266,7 +2265,7 @@ function toHalf(b){
   return o
 }
 function sliceDone(j,code,z,node){
-  const d=desk_(),q=j.q,t=ms(),now=q.part,was=j.part;let b;if(j.plain){b=Buffer.allocUnsafe(16+768);z.b.copy(b,16)}else b=toHalf(z.b);const form=j.plain?0:HALF
+  const d=desk_(),q=j.q,t=ms(),now=q.part,was=j.part;let b=toHalf(z.b);const form=HALF
   d.done++;d.waitMs+=t-j.at;dearSeen(was.who,code,z.us/1e3,t);{const e=q.dear?.get(code);if(e)e.turn=t}if((was.leap??0)===(q.leaps??0))partHeat(q,rectOf(code),z.us/1e3);j.codes.delete(code)      // the cost stays known: else the next layouts would join this place to larger pieces again
   for(const h of helps.values())if(h.desk===j)h.units.delete(code)
   if(!now||now.nobody||now.place!==was.place){d.past++;return}      // a jump since: nothing of the place before is taken in
@@ -3223,13 +3222,13 @@ function sendFilled(p,c,d){
 function lateFirst(part,codes){if(part.turnFirst||!turnAll||codes.length<2)return false;turnFirst(part,[{away:codes}]);later.lateFirst=(later.lateFirst??0)+1;return true}
 function stripClose(p){
   const part=p.part,s=p.node.sock;if(open.get(p.batch)!==p||!p.away?.size||s.destroyed||p.later)return
-  const q=views_.get(p.who),got=part.filled??=new Map(),none=[],keep_=[],holes=[],mine=lateFirst(part,[...p.away].filter(c=>!got.has(c)))
+  const q=views_.get(p.who),got=part.filled??=new Map(),none=[],keep_=[],mine=lateFirst(part,[...p.away].filter(c=>!got.has(c)))
   for(const c of [...p.away]){
     let d=got.get(c);if(d===undefined){d=filmFill(part,c);if(d){d={...d,data:Buffer.from(d.data)};if(d.age){later.filled++;later[d.how]++}else later.here++;if(d.age>1)later.twice++;if(d.age>later.oldest)later.oldest=d.age;if(d.age>(part.oldest??0))part.oldest=d.age;const [,,w,h]=rectOf(c);if(d.age)later.area+=w*h;if(d.was){part.was=(part.was??0)+d.was;later.fromBefore=(later.fromBefore??0)+1}else if(d.age)keep_.push([c,d.drawn??d])}else later.nothing++;got.set(c,d)}
     if(!d&&part.still&&owed(part,c)){later.stillWait++;continue}if(!d&&part.still)later.stillBack++;if(d&&part.still&&!d.was){if(d.view!==part.view)later.otherView++;if(d.age){later.stillOld++;later.stillOldest=Math.max(later.stillOldest,d.age)}}
     if(q&&part.still&&d?.age>=SOLOAGE)(q.oldNow??=new Map()).set(c,d.age)
     if(q&&d?.age)(q.missed??=new Map()).set(c,Math.max(d.age,q.missed.get(c)??0))
-    p.away.delete(c);if(!d){none.push([{p,j:c}]);continue}if(d.blank)holes.push(...d.blank);      // never seen here: its machine draws it at once
+    p.away.delete(c);if(!d){none.push([{p,j:c}]);continue}      // never seen here: its machine draws it at once
     sendFilled(p,c,d)
     // drawn first in the next picture
     if(q){const [x,y,w,h]=rectOf(c),o=q.cutOld??=new Set();for(let r=y>>4;r<=(y+h-1)>>4;r++)for(let u=x>>4;u<(x+w)>>4;u++)o.add(r*GW+u)}
@@ -3240,7 +3239,6 @@ function stripClose(p){
       filmPut(part,(0x800000|x/32+u|(y/8+r)<<6)>>>0,HALF,b,0,Math.min(250,Math.max(1,age)),view)}
   }
   if(mine)part.turnFirst=undefined
-  if(holes.length)tellHoles(part,holes)
   const rest=none.length?heapOut(p,none.flat()):none;
   unload(s);if(rest.length)giveBack(rest,CALL);if(!p.away.size)speak(p)
 }

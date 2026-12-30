@@ -12,7 +12,7 @@ const count=xs=>new Set(xs).size
 const sum=xs=>xs.reduce((a,b)=>a+b,0)
 const clip=(x,l,h)=>Math.max(l,Math.min(x,h))
 const round=x=>Math.round(x*100)/100
-const armed=(c,cfg)=>cfg.elastic&&c.elastic&&c.tiles?.live&&!c.pause&&!c.side&&!c.owner
+const armed=(c,cfg)=>cfg.elastic&&c.tiles?.live&&!c.pause
 const weight=node=>node.cores**.92
 const cost=(entry,pool)=>sum(entry.work)/sum(pool.map(weight))
 function work(r){
@@ -168,7 +168,7 @@ export function assist(entries,budget,opt={}){
 // nominees with the actual team before sizing the opening picture.
 // Extra backup hosts follow the primary owners.
 function nominate(r,team){
-  if(r.demand||r.prediction||r.parts.some(p=>!p.reset||p.waiting||p.handoff||p.encoderNode))return
+  if(r.demand||r.prediction||r.parts.some(p=>!p.reset||p.waiting||p.handoff))return
   const free=new Set(team.slice(0,r.count)),missing=[]
   for(const p of r.parts)if(!free.delete(p.node))missing.push(p)
   let i=0
@@ -186,9 +186,9 @@ function plan(table,entries,pool,cfg,now){
   const bands=entries[0].r.count
   const wide=opt.openingWide===true&&(bands===16||bands===18)
   const opening=(wide||bands===12&&opt.opening===true)&&mode==='hybrid'&&!warm&&!opt.overlap&&entries.length>=2&&
-    cfg.elasticStart>=bands&&pool.length>=entries.length*12&&pool.every(n=>n.windows)&&
-    !cfg.regionLead&&!cfg.regionFlow&&!cfg.regionMosaic&&entries.every(({r})=>r.count===bands&&
-      r.parts.length===bands&&!r.guard&&!r.crop&&!r.ports&&!r.banks&&!r.shelter&&!r.flex&&
+    cfg.elasticStart>=bands&&pool.length>=entries.length*12&&pool.every(n=>n.windows)
+&&entries.every(({r})=>r.count===bands&&
+      r.parts.length===bands&&
       (!wide||r.cuts?.length===bands&&r.cuts.every(c=>c.w&&!c.atlas)))
   const split=entries.length>=2&&pool.length>=entries.length&&(opening||warm&&
     (mode==='fixed'||mode==='quota'||mode==='spill'||mode==='balanced'||mode==='affinity'||mode==='assist'||mode==='hybrid'&&(skew||hot)))

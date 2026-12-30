@@ -47,7 +47,7 @@ export function integral(estimate){
 }
 export const fixed=[[0,0,640,544],[640,0,640,544],[1280,0,640,544],[0,544,640,536],[640,544,640,536],[1280,544,640,536]]
 export const belt=[[0,0,1264,544],[1264,0,240,544],[1504,0,416,544],[0,544,1280,536],[1280,544,288,536],[1568,544,352,536]]
-export function padded(f,rect,pad=16){
+export function padded(f,rect,pad=0){
   const [x,y,w,h]=rect,l=Math.max(0,x-pad),u=Math.max(0,y-pad)
   return f(l,u,Math.min(x+w+pad,1920)-l,Math.min(y+h+pad,1080)-u)
 }
@@ -56,7 +56,7 @@ export function normalized(grid,flat=0){
   return (x,y,w,h)=>t*grid.area(x,y,w,h)+u*w*h
 }
 export function price(rectangles,weight,o={}){
-  const guard=o.guard??16,penalty=o.area??.07
+  const guard=o.guard??0,penalty=o.area??.07
   let peak=0,sum=0,total=0
   for(const r of rectangles){
     const value=padded(weight,r,guard)

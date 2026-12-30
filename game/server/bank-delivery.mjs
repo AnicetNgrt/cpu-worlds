@@ -48,7 +48,7 @@ export class Delivery {
     const now=this.#clock()
     let stalled=false
     for(const [r,d]of this.#active){
-      const c=d.c,player=c.main??c
+      const c=d.c,player=c
       if(!r.live||c.tiles!==r||player.pause||c.pause||player.socket?.readyState!==1||
         (now-d.last>1000&&!c.waiting&&!r.parts?.some(s=>s.waiting))){
         this.#active.delete(r)

@@ -13,17 +13,7 @@ const clip=(x,l,h)=>Math.max(l,Math.min(h,x))
 const mix=(s,x,a)=>s==null?x:s+(x-s)*a
 const round=x=>Math.round(x*100)/100
 const count=arr=>new Set(arr).size
-const enabled=(c,cfg)=>cfg.elastic&&c.elastic&&!c.side&&!c.owner
-export function regionsFor(c,n,cfg,pool){
-  if(n!==0||!enabled(c,cfg)||!cfg.regions||!c.h264||c.codec==='jpeg'||c.wantPair)return n
-  const usable=pool.filter(x=>x.regions&&(!cfg.regionMask?.length||cfg.regionMask.includes(x.id)))
-  // The number of streams is a codec layout, independent of how many
-  // VMs can host them at any instant. Preserve it through network dips.
-  const cap=cfg.fleetPaths&&usable.length>=2?usable.length*3:usable.length
-  const size=Math.min(cfg.autoBands??4,cap,regionLimit(cfg,c))
-  return size>=2?size:0
-}
-
+const enabled=(c,cfg)=>cfg.elastic
 export function controller(initial,at=0){
   return {frames:0,limit:initial,pressure:1,reason:'sampling',active:initial,
     last:at,changed:at,planned:at,checks:0,times:[],high:0,low:0,work:[],
@@ -298,7 +288,7 @@ export function completeBand(packet,c,cfg,slot,tile,stat,threads,elapsed,now){
   if(cfg.regionQueue?.tail&&packet.queue)progress(packet,slot,elapsed,cfg,now)
   packet.service=Math.max(packet.service,stat.ms)
   if(--packet.left||!enabled(c,cfg))return
-  if(s!==c.tiles?.demand&&!c.tiles?.banks?.pipelines.some(t=>t===packet.track&&t.demand===s))return
+  if(s!==c.tiles?.demand)return
   if(sample(s,c,cfg,now,{...packet,elapsed})){
     if(packet.relative)observeRelativeFrame(packet.track,cfg,now,packet.relative)
     if(packet.heat)observeHeat(packet.track,cfg,now,packet.heat)
@@ -313,7 +303,7 @@ export function repackLease(lease,pool,now,cfg){
   const opt=cfg.regionRescue?.packLease
   if(!opt||!lease||lease.snapshot?.plan!=='exclusive'||lease.loan||lease.shared||lease.pair)return
   const r=lease.r,st=r.demand,n=pool.length
-  if(r.flex||r.guard||r.ports||n<2||n>4||!st||r.parts.length!==6||st.limit!==n||st.frames<2||
+  if(n<2||n>4||!st||r.parts.length!==6||st.limit!==n||st.frames<2||
     st.work.length!==6||st.work.some(x=>!Number.isFinite(x)||x<=0)||
     r.parts.some(s=>s.waiting||s.handoff)||
     pool.some(w=>w.syncing||w.sock.destroyed||w.skipUntil>now))return

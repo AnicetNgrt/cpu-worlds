@@ -144,7 +144,7 @@ export function ownMachines(c,allowed,cfg,t){
 }
 let faults_=0
 function own_(c,allowed,cfg,t){
-  if(!cfg.shareRows?.poly?.part||!c.tiles||c.side||c.owner||!allowed.length)return null
+  if(!cfg.shareRows?.poly?.part||!c.tiles||!allowed.length)return null
   const who=c.p.id,before=lots.size;let e=lots.get(who);if(!e)lots.set(who,e={w:1,need:0,turn:true});let left=false
   e.c=c;e.seen=t;e.list=allowed.filter(n=>!cfg.shareRows.not?.includes(n.id));if(!e.list.length)e.list=allowed
   for(const [k,x] of lots)if(k!==who&&!drawing_(x,t)){lots.delete(k);left=true;for(const [n,w] of homes)if(w===k)homes.delete(n)}

@@ -38,7 +38,7 @@ function inside(S,axis,a0,a1,caps,least,most){
 }
 const sizes=(n,span)=>[Math.max(4,Math.ceil(.45*span/n)),Math.min(span,Math.ceil(2*span/n))]
 export function propose(now,heat,caps,cols=4){
-  const S=sums(heat),plain=windows(now.length,{regionColumns:cols,regionPad:16}),list=[];from(now,'');if(plain&&plain.some((c,i)=>!same(c,now[i])))from(plain,', from the plain grid');return list      // the plain grid too: a layout can have run into a corner its own pattern does not lead out of
+  const S=sums(heat),plain=windows(now.length,{regionColumns:cols,regionPad:0}),list=[];from(now,'');if(plain&&plain.some((c,i)=>!same(c,now[i])))from(plain,', from the plain grid');return list      // the plain grid too: a layout can have run into a corner its own pattern does not lead out of
   function from(cuts,tail){
   const free=true
   for(const axis of [0,1]){
@@ -47,7 +47,7 @@ export function propose(now,heat,caps,cols=4){
     const memo=new Map(),one=(j,x0,x1)=>{const k=j*16384+x0*128+x1;let r=memo.get(k);if(r===undefined)memo.set(k,r=inside(S,axis,x0,x1,C[j],...lim[j]));return r}
     let E=[0,...G.map(l=>Math.min(span,Math.ceil((l[0][a]+l[0][s])/16)))];const value=e=>{const p=[];for(let j=0;j<g;j++){if(e[j+1]-e[j]<least&&free||e[j+1]<=e[j])return null;const r=one(j,e[j],e[j+1]);if(!r)return null;p.push(r.peak)}return {top:Math.max(...p),sum:p.reduce((x,y)=>x+y*y,0)}}
     const add=(e,k)=>{const v=value(e);if(!v)return;const rects=Array(cuts.length);for(const [j,l] of G.entries()){const r=one(j,e[j],e[j+1]);for(const [i,c] of l.entries()){const p=16*e[j],q=(j===g-1?(axis?1080:1920):16*e[j+1])-p,u=16*r.edges[i],w=(i===l.length-1?(axis?1920:1080):16*r.edges[i+1])-u;rects[c.index]=axis?[u,p,w,q]:[p,u,q,w]}}
-      const made=windows(cuts.length,{regionWindows:rects,regionPad:16});if(!made)return;const peak=Math.max(...made.map((c,i)=>price(S,c)/caps[i])),changed=made.filter((c,i)=>!same(c,now[i])).length;list.push({cuts:made,peak,changed,way:k+tail})}
+      const made=windows(cuts.length,{regionWindows:rects,regionPad:0});if(!made)return;const peak=Math.max(...made.map((c,i)=>price(S,c)/caps[i])),changed=made.filter((c,i)=>!same(c,now[i])).length;list.push({cuts:made,peak,changed,way:k+tail})}
     add(E,axis?'rows, inner borders':'columns, inner borders')
     if(g<2||!free)continue
     // Widths: first the share of the work each group can take, then every border step by step as long as the slowest group gets faster.
@@ -65,7 +65,7 @@ const note=k=>{restStats[k]=(restStats[k]??0)+1}
 // null: today's rule decides. false: at rest, nothing to do. true: new borders are in r.cuts.
 export function restFit(c,r,v,cfg,time){
   const o=cfg.cutBalance.rest,d=r.demand,n=r.count;if(!o||drawsPolygons(c.p?.id)){r.resting=r.moving=null;return null}
-  if(n!==12&&n!==24||!r.resize||!(n===24?c.resizeTwentyFour&&cfg.cutBalance.wide:c.resizeTwelve)||r.guard||r.banks||r.flex||r.ports||r.shelter||r.crop||cfg.regionFlow||cfg.regionLead||cfg.regionMosaic||cfg.regionWindows||cfg.regionLayout||(cfg.regionPad??16)!==16||
+  if(n!==12&&n!==24||!r.resize||n===24&&!cfg.cutBalance.wide||(cfg.regionPad??16)!==16||
      v.w!==1920||v.h!==1080||r.cuts?.length!==n||r.cuts.some(s=>!s.w||s.atlas)||r.parts.length!==n)return null
   const s=r.resting??={cost:null,trust:1},cam=camera(v);if(!still(s.cam,cam)){Object.assign(s,{cam,speed:new Map(),since:time,pictures:0,list:[],took:[],heat:null,best:null,strict:0,trial:null,frame:d?.frame,key:null,owners:null,governs:false});if(!o.move)return null}      // measured against the view the rest began with: slow drift ends it too
   if(r.prediction?.trial&&!s.governs)return null

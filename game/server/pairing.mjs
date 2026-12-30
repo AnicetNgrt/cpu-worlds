@@ -99,7 +99,7 @@ export function nearDue(active,clients,cfg,now){
   const ms=Math.min(cfg.pilotSchedule?.gather||0,4)
   if(!(ms>0)||active.length!==1||clients.length!==2)return false
   const a=active[0],b=clients.find(c=>c!==a)
-  if(!a.tiles?.live||!b?.tiles?.live||b.pause||!a.elastic||!b.elastic)return false
+  if(!a.tiles?.live||!b?.tiles?.live||b.pause)return false
   const r=a.tiles
   if(r.heldFrame!==a.frame){
     r.heldFrame=a.frame

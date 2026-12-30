@@ -1,32 +1,27 @@
 // The strips of a picture on their way from a worker to the joiner: 4:2:0 without loss.
 // {tag, w, h, bytes of Y, U and V}, the three planes, then the lights of the strip, each as {bytes, record}.
 #pragma once
-#include "../worker/server/packed420.hpp"
+#include "packed420.hpp"
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace strip {
 using Byte = uint8_t;
 constexpr uint32_t plain = 0x31574152u; // RAW1: the planes as they are. packed420::magic: packed
 
-// Takes planes with a stride, as the renderer leaves them.
-inline void write(std::vector<Byte> &out, const Byte *const plane[3], const int stride[3], unsigned w, unsigned h) {
-  thread_local std::vector<Byte> tight;
+// Takes the planes without gaps.
+inline void write(std::vector<Byte> &out, const Byte *planes, unsigned w, unsigned h) {
   const unsigned n = w * h * 3 / 2;
-  tight.resize(n);
-  Byte *to = tight.data();
-  for (int k = 0; k < 3; k++) {
-    const unsigned d = k ? 2 : 1;
-    for (unsigned r = 0; r < h / d; r++, to += w / d) std::memcpy(to, plane[k] + size_t(r) * stride[k], w / d);
-  }
   if (packed420::available()) {
     out.resize(packed420::bound(n));
-    const unsigned size = packed420::pack(tight.data(), out.data(), w, h);
+    const unsigned size = packed420::pack(planes, out.data(), w, h);
     if (size < n) return out.resize(size);
   }
   const packed420::Header head{plain, uint16_t(w), uint16_t(h), {w * h, w * h / 4, w * h / 4}};
   out.resize(sizeof head + n);
   std::memcpy(out.data(), &head, sizeof head);
-  std::memcpy(out.data() + sizeof head, tight.data(), n);
+  std::memcpy(out.data() + sizeof head, planes, n);
 }
 
 inline void light(std::vector<Byte> &out, const std::vector<Byte> &record) {

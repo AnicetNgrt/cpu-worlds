@@ -121,9 +121,10 @@ async function start(slot) {
   }));
   for (const f of ['server', 'page']) await sync(`${GAME}/${f}/`, front, `${at}/${f}`, '--delete', '--exclude=*.node', '--exclude=strands.bin');
   await sync(GAME + '/package.json', front, at);
+  await sync(HOME + '/../cpuw-build/join', front, at);
   await put(front, at + '/config.json', JSON.stringify(config));
   await put(front, at + '/env', settings('gateway', {PERI_BANK_DIRECTORY: '', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_HANDOFF_WORKERS: workers.length}));
-  await on(front, `${linked}; ln -sfn ../node_modules node_modules; ln -f ${HOME}/data/server/* server/; ln -f ${HOME}/data/encoder encoder; for d in gravity ice; do mkdir -p $d; for f in ca.crt worker.crt worker.key; do ln -sfn ../../keys/$f $d/$f; done; echo 127.0.0.1 > $d/host; done`);
+  await on(front, `${linked}; ln -sfn ../node_modules node_modules; ln -f ${HOME}/data/server/* server/; for d in gravity ice; do mkdir -p $d; for f in ca.crt worker.crt worker.key; do ln -sfn ../../keys/$f $d/$f; done; echo 127.0.0.1 > $d/host; done`);
   await unit(front, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`);
 }
 const stop = slot => Promise.all([[front, 'gateway'], ...workers.map(w => [w, 'worker'])].map(([a, what]) => on(a, `sudo systemctl disable -q --now cpuw-${what}${slot} 2>/dev/null; true`)));

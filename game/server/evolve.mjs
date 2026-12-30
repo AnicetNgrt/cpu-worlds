@@ -496,11 +496,10 @@ function ampleMedia(state,p,o,now,period){
 export function evolve(c,r,v,cfg,now,forecast){
   const o=cfg.cutBalance,d=r.demand,n=r.count
   if(!o?.evolve||!r.resize||!d||d.frames<finite(o.samples,2,1,6)||!Number.isSafeInteger(d.frame)||d.work?.length!==n||
-      !d.work.every(yes)||!(n===12?c.resizeTwelve:n===24?c.resizeTwentyFour:
-        n>24&&n<=64&&(c.resizeWide||n===29&&c.resizeTwentyNine))||
-      v.w!==1920||v.h!==1080||r.guard||r.banks||r.ports||r.flex||r.shelter||
-      cfg.regionFlow||cfg.regionLead||cfg.regionMosaic||cfg.regionLayout||cfg.regionWindows||
-      cfg.regionDepth!==1||r.cuts?.length!==n||r.cuts.some(x=>!x.w||x.atlas)||
+      !d.work.every(yes)||!(n===12||n>=24&&n<=64)||
+      v.w!==1920||v.h!==1080||
+
+cfg.regionDepth!==1||r.cuts?.length!==n||r.cuts.some(x=>!x.w||x.atlas)||
       r.parts?.length!==n||r.parts.some(s=>!s.node?.windows))return false
   const state=r.evolution??={changes:0,probes:0,resets:0,locks:[],budget:4,after:0}
   if(r.parts.some(s=>s.waiting||s.handoff)){

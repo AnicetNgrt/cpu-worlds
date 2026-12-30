@@ -38,9 +38,9 @@ function decision(v,current,o){
 }
 export function repartition(c,r,v,cfg,now){
   const policy=cfg.partition
-  if(!policy||r.count!==6||r.guard||r.flex||r.ports||r.shelter||!c.resizeRegions||
-      v.w!==1920||v.h!==1080||!v.bodies?.[1]||cfg.regionLead||cfg.regionFlow||
-      r.cuts.length!==6||!r.cuts.every(s=>s.w&&!s.atlas)||r.parts.some(s=>s.waiting))return false
+  if(!policy||r.count!==6||
+v.w!==1920||v.h!==1080||!v.bodies?.[1]||
+r.cuts.length!==6||!r.cuts.every(s=>s.w&&!s.atlas)||r.parts.some(s=>s.waiting))return false
   const s=r.shaping??={changes:0,probes:0,last:-Infinity,next:-Infinity,repeat:0,first:true}
   if(s.next>now)return false
   const period=clip(policy.interval??270,80,2400)

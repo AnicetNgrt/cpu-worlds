@@ -6,7 +6,7 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | --- | --- | --- | --- |
 | Reflectance of rocks, minerals, sands, snow, lichens and leaves; only derived colours are kept here | [USGS Spectral Library 7](https://doi.org/10.5066/F7RR1WDJ), Kokaly and others 2017 | Public domain (US government) | `planets/materials/table.hpp` |
 | How much light ice absorbs, three numbers | Warren and Brandt 2008, Journal of Geophysical Research 113 | Published facts | `planets/materials/material.hpp` |
-| x264, H.264 encoder | Ubuntu 24.04 package `libx264-dev` 0.164, https://www.videolan.org/developers/x264.html | GPL 2 or later. Linked, not copied here | `platform/stream` |
+| x264, H.264 encoder | Ubuntu 24.04 package `libx264-dev` 0.164, https://www.videolan.org/developers/x264.html | GPL 2 or later. Linked, not copied here | `platform/stream`, `game/stream` |
 | Terrain Tiles (elevation and sea floor of Earth) | [Registry of Open Data](https://registry.opendata.aws/terrain-tiles/) | [Many open sources, credit asked](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) | `planets/check`, downloaded on VMs, not in Git |
 | Copernicus DEM GLO-30 | [Registry of Open Data](https://registry.opendata.aws/copernicus-dem/) | Free with credit: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA | `planets/check`, downloaded on VMs, not in Git |
 | USGS 3DEP, 1 m laser scans | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | `planets/check`, downloaded on VMs, not in Git |

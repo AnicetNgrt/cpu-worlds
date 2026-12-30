@@ -4,8 +4,8 @@ import {here} from './interplanetary.mjs'
 const hot=new WeakMap()
 export function cityAt(v,r,cfg){
   if(!Array.isArray(cfg.cityCommands)||!cfg.civ||cfg.renderOptions?.CIV!==1||
-      !Array.isArray(cfg.cities)||!r.live||r.banks||r.ports||r.guard||r.flex||
-      cfg.regionDepth!==1||cfg.regionLead||![12,24].includes(r.count))return
+      !Array.isArray(cfg.cities)||!r.live||
+cfg.regionDepth!==1||![12,24].includes(r.count))return
   let choice,approach,best=Infinity
   for(const s of cfg.cityCommands){
     if(!s||!cfg.cities.includes(s.id)||!Number.isInteger(s.body)||s.body<0||

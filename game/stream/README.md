@@ -1,9 +1,16 @@
-# From strips to one video stream
+# From pieces to one video stream
 
-Every picture is drawn in strips by several workers. A worker packs its strip without loss (`strip.hpp`, 0.9 to 1.9 MB per whole picture at 1080p),
-the gateway hands it to the joiner (`server/join.mjs`), and the joiner (`join.cpp`, a program of its own on the gateway's machine) puts the strips
-together and codes one H.264 stream per player (`video.hpp`). A picture is coded when its last strip is there and leaves at once. There is no frame rate.
+Every picture is drawn in pieces by several workers. A worker packs its piece without loss (`worker/server/strip.hpp`, 0.9 to 1.9 MB per whole picture at 1080p).
+The gateway hands it to the joiner, and the joiner puts the pieces together and codes one H.264 stream per player (`video.hpp`). A picture is coded when it is whole and leaves at once. There is no frame rate.
 
-    g++ -std=c++20 -O2 -march=x86-64-v4 game/stream/join.cpp -o join -lx264 -pthread
+- `join.hpp`: all of it. A native program can use `join::Player` directly.
+- `join.cpp`: the same as a child of the gateway, pieces on stdin, coded pictures on stdout. `server/join.mjs` is its other end. `game/build.py join` makes it, as `~/cpuw-build/join`. It must lie beside the gateway's `server` folder, or `PERI_JOINER` says where.
 
-The lights of a picture (for lens glare) travel beside the video, in front of its NAL units.
+Rules:
+
+- `begin` starts a picture. Pictures are shown in the order in which they begin. Up to three per player may be under way.
+- Pieces come in any order, from any machine. Width is a multiple of 16, height is even, both at least 32. The picture is whole when they cover it. Of two answers for one place the first counts. An empty piece keeps the pixels of the picture before.
+- A whole picture waits until the older ones are whole or dropped. So `drop` a picture as soon as it is clear that it will not be finished.
+- A key picture comes only when asked for, since the connection to the page loses nothing.
+
+A packet to the page has a header in JSON with `config`, `light` and the camera, then the decoder description (`config` bytes, key pictures only), the lights for the glow (`light` bytes), and the NAL units with their lengths in front. `page/video.js` shows it.

@@ -1,4 +1,3 @@
-import {encoderOrder} from './avc-reference.mjs'
 import {prepareRegion,rejected,countRefusal,declined,acceptedState,acceptsProof,frameMoved} from './bank-frame-state.mjs'
 import {servingNodes} from './bank-render-routing.mjs'
 import {createRequire as requireSocket} from 'node:module'
@@ -27,7 +26,6 @@ import {primeTrack,followTrack} from './kestrel.mjs'
 import {primeSolver} from './solverbus.mjs'
 import {localUpdates,demand} from './interest.mjs'
 import {primeIce,followIce} from './ice.mjs'
-import {preambles} from './edge.mjs'
 import {worldSecond} from './clock.mjs'
 import {putDaylight} from './daylight.mjs'
 import tls from 'node:tls'
@@ -43,7 +41,7 @@ import {distant,offset} from './horizon.mjs'
 
 import {bodies,ringLocal} from './flight.mjs'
 
-const magic=0x31524850, spatialSize=736,legacySize=708
+const magic=0x31524850, stripTags=new Set([0x31504152,0x31574152]), spatialSize=736,legacySize=708
 const ms=()=>performance.now()
 const rounded=x=>Math.round(x*100)/100
 export const nodes=new Map()
@@ -72,38 +70,24 @@ function refusedRegion(node,packet){
   return true
 }
 export function measure(node,packet){
-  const id=packet.readUInt32LE(4), code=packet.readUInt32LE(8), time=packet.readUInt32LE(12)/1e3
+  const id=packet.readUInt32LE(4), n=packet.readUInt32LE(8), time=packet.readUInt32LE(12)/1e3
   const job=node.jobs.get(id)
-  const early=code>>>31, index=code&0x7fffffff, n=early?1:code
-  if(!job||!!early!==!!job.replies||(early?index>=job.tiles.length||job.replies[index].sent:job.tiles.length!==n)||
-     packet.length<16+12*n)throw Error('Invalid assignment')
+  if(!job||job.tiles.length!==n||packet.length<16+12*n)throw Error('Invalid assignment')
   let off=16+12*n, pixels=0, compute=0
   for(let i=0;i<n;++i){
-    const ordinal=early?index:i
-    const t=job.tiles[ordinal], base=16+i*12
+    const t=job.tiles[i], base=16+i*12
     t.n=packet.readUInt32LE(base)
     const raw=packet.readUInt32LE(base+4)
-    t.ms=rounded((!ordinal&&job.meter?account(node,raw,ms()):raw)/1e3)
+    t.ms=rounded((!i&&job.meter?account(node,raw,ms()):raw)/1e3)
     const encoded=packet.readUInt32LE(base+8)
-    if(job.direct)t.key=!!(encoded>>>31)
-    if(job.direct&&node.boundary&&(encoded&0x40000000)){
-      t.edges=(encoded>>>22)&255
-      t.encode=rounded((encoded&0x003fffff)/1e3)
-    }else t.encode=rounded((encoded&0x7fffffff)/1e3)
-    compute+=t.ms+t.encode*(job.direct?job.direct[ordinal].threads:1)
-    if(t.n>>>31){
-      t.n&=0x7fffffff
-      if(!job.direct?.[ordinal]?.emit||t.n<5||t.n>4194304)throw Error('Unexpected egress marker')
-      t.detached=true
-      t.data=Buffer.alloc(0)
-    }else{
-      t.data=packet.subarray(off,off+t.n)
-      if(t.data.length!==t.n||t.n<5)throw Error('Invalid strip length')
-      if(job.direct){
-        if(t.data.readUInt32BE()!==1)throw Error('Invalid AVC payload')
-      }else if(t.data[0]!==255||t.data[1]!==216)throw Error('Invalid JPEG size')
-      off+=t.n
-    }
+    t.encode=rounded((encoded&0x7fffffff)/1e3)
+    compute+=t.ms+t.encode*(job.direct?job.direct[i].threads:1)
+    t.data=packet.subarray(off,off+t.n)
+    if(t.data.length!==t.n||t.n<20)throw Error('Invalid strip length')
+    if(job.direct){
+      if(!stripTags.has(t.data.readUInt32LE()))throw Error('Invalid strip')
+    }else if(t.data[0]!==255||t.data[1]!==216)throw Error('Invalid JPEG size')
+    off+=t.n
     pixels+=t.h*(t.w||job.width)
   }
   if(off+(job.stamped?phaseLength:0)!==packet.length)throw Error('Invalid packet length')
@@ -117,15 +101,7 @@ export function measure(node,packet){
   const stat={id:node.id,cores:node.cores,ms:rounded(time),rtt:rounded(elapsed),
     load:Math.min(1,rounded(sum('compute')/(window*node.cores))),mp:rounded(sum('pixels')/(1000*window)),players:job.players}
   if(job.stamped)Object.defineProperty(stat,'phase',{value:readPhase(node,job,packet,time,now)})
-  if(watching()&&!job.coarse)drawn(node,job,stat.ms,early?index:-1,early?null:rectangles(id,node))
-  if(early){
-    const part=job.replies[index]
-    part.sent=true
-    stat.reply=job.tiles.length-(--job.pending)
-    stat.replies=job.tiles.length
-    part.resolve({stat,tiles:[job.tiles[index]]})
-    if(job.pending)return
-  }
+  if(watching()&&!job.coarse)drawn(node,job,stat.ms,-1,rectangles(id,node))
   if(job.frameStamp)acceptedState(node)
   job.cityWitness?.('reply',time,stat.phase)
   node.jobs.delete(id)
@@ -188,13 +164,9 @@ function accept(sock){
           node.phaseCapable=node.shares||sock.alpnProtocol===phaseProtocol
           node.replyCapable=node.phaseCapable||sock.alpnProtocol===replyProtocol
           node.windows=Boolean(flags&0x02000000)
-          node.early=Boolean(flags&0x01000000)
           node.mosaic=Boolean(flags&0x00800000)
-          node.flex=Boolean(flags&0x00400000)
-          node.egress=Boolean(flags&0x00200000)
           node.kestrel=Boolean(flags&0x00100000)
           node.ice=Boolean(flags&0x00080000)
-          node.boundary=Boolean(flags&0x00040000)
           if(process.env.PERI_SIM==='1'&&!node.volumes)throw Error('Missing world protocol')
           if(process.env.PERI_DIRECT_WORLD==='1'&&!node.cached)throw Error('Missing local field protocol')
           node.solver=Boolean(flags&0x00020000)
@@ -373,15 +345,13 @@ function assign(node,cams,tiles,views,cfg,direct=null){
   const batch=request=(request+1)>>>0
   const extra=tiles.reduce((v,t)=>v+(t.segments?.length||0),0)
   if(extra&&(!node.mosaic||!cfg.regionRequest||!direct))throw Error('Unsupported atlas')
-  const buf=Buffer.allocUnsafe(24+cams.length+(direct?36:12)*tiles.length+12*extra)
+  const buf=Buffer.allocUnsafe(24+cams.length+(direct?16:12)*tiles.length+12*extra)
   let p=0
-  const detached=!!(direct&&direct.some(d=>d.emit))
-  if(detached&&(!node.egress||!cfg.regionRequest))throw Error('Worker port unavailable')
-  const mode=direct&&!detached?replyMode(node,cfg):0
+  const mode=direct?replyMode(node,cfg):0
   const meter=!!(node.meter&&cfg.cpuSupply)
   const stamped=!!(node.phaseCapable&&cfg.phaseReport===true&&direct&&cfg.regionRequest)
   const flags=cfg.grain|(meter?0x8000:0)|(stamped?phaseFlag:0)|((cfg.policy||0)<<16)|(mode<<28)
-  for(const i of [magic,batch,views.length,tiles.length,direct?(cfg.regionRequest?103:101):cfg.quality,flags])p=buf.writeUInt32LE(i,p)
+  for(const i of [magic,batch,views.length,tiles.length,direct?103:cfg.quality,flags])p=buf.writeUInt32LE(i,p)
   p+=cams.copy(buf,p)
   const players=[]
   for(const tile of tiles){
@@ -393,13 +363,6 @@ function assign(node,cams,tiles,views,cfg,direct=null){
     if(n&&(n<2||n>8||tile.x||tile.y||tile.segments.reduce((s,t)=>s+t[2],0)!==tile.h))
       throw Error('Invalid atlas')
     let order=tile.view+256*n
-    if(tile.trim){
-      const {l,r}=tile.trim
-      if(!node.flex||!crop||n||![l,r].every(x=>Number.isSafeInteger(x)&&x>=0&&x%16===0)||
-         l+r+32>tile.w||!tile.visible||tile.x+l>tile.visible.x||tile.x+tile.w-r<tile.visible.x+tile.visible.w)
-        throw Error('Invalid adaptive columns')
-      order+=0x80000000+l*16+r*4096
-    }
     for(const v of [order,tile.y+(crop?tile.x*4096:0),tile.h+(crop?tile.w*4096:0)])p=buf.writeUInt32LE(v,p)
     const {me:id,name}=views[tile.view]
     let entry=players.find(p=>p.id===id)
@@ -410,22 +373,17 @@ function assign(node,cams,tiles,views,cfg,direct=null){
       entry.rows+=part.h*(part.w?part.w/1920:1)
     }
   }
-  if(direct)for(const d of direct){
-    const audit=node.boundary&&d.boundary?2:0
-    for(const v of [d.stream,d.crf,d.kbps,d.threads,d.preset,+d.reset+audit])p=buf.writeUInt32LE(v,p)
-  }
+  if(direct)for(const d of direct)p=buf.writeUInt32LE(d.stream,p)
   if(extra)for(const t of tiles)for(const part of t.segments||[]){
     if(part.length!==3||!part.every(Number.isSafeInteger)||part[0]<0||part[0]%16||part[0]+t.w>1920||
         part[1]<0||part[2]<32||(part[1]|part[2])&1||part[1]+part[2]>1080)throw Error('Invalid atlas geometry')
     for(const v of part)p=buf.writeUInt32LE(v,p)
   }
   if(p!==buf.length)throw Error('Wrong command size')
-  const suffix=detached?preambles(direct,players,!!cfg.replies):null
-  if(suffix)buf.writeUInt32LE((buf.readUInt32LE(20)|0x08000000)>>>0,20)
-  const packet=suffix?Buffer.concat([buf,suffix]):buf
+  const packet=buf
   let frameProof
   if(direct&&cfg.regionRequest&&acceptsProof(node)&&cfg.coarse!==true){
-    if(detached||views.length!==1||tiles.length!==1||cfg.replies)return Promise.reject(frameMoved())
+    if(views.length!==1||tiles.length!==1)return Promise.reject(frameMoved())
     frameProof=prepareRegion(node,views[0],packet,tiles[0].rescuedFrom!=null)
     if(frameProof===null)return Promise.reject(frameMoved())
   }
@@ -434,7 +392,7 @@ function assign(node,cams,tiles,views,cfg,direct=null){
   return new Promise((resolve,reject)=>{
     const city=direct?.length===1&&direct[0].city
     const job={tiles,owners:tiles.map(t=>views[t.view].me),players,replyMode:mode,meter,stamped,pendingAtSend:node.jobs.size,
-      replyGate:direct?gatedReply(node,cfg):null,unqueued:!node.jobs.size,start:ms(),resolve,reject,width:views[0].w,direct,replies:cfg.replies,pending:tiles.length}
+      replyGate:direct?gatedReply(node,cfg):null,unqueued:!node.jobs.size,start:ms(),resolve,reject,width:views[0].w,direct}
     if(cfg.patientJobs===true)job.patient=true
     if(cfg.coarse===true)job.coarse=true
     if(drawsAll)job.guard_=views
@@ -448,7 +406,7 @@ function assign(node,cams,tiles,views,cfg,direct=null){
     if(fillMissed(batch,node)){clearTimeout(job.deadline);if(job.city)finished(node,job);reject(Error('Spot held back'));return}
     // Single ordinary owner only. ordered() has already copied the
     // unmodified command for helpers. Ask for the existing v3 trailer.
-    if(direct&&cfg.regionRequest&&tiles.length===1&&!detached&&!mode&&!cfg.replies&&!job.coarse){
+    if(direct&&cfg.regionRequest&&tiles.length===1&&!mode&&!job.coarse){
       if(node.phaseCapable&&!job.stamped){
         packet.writeUInt32LE((packet.readUInt32LE(20)|phaseFlag)>>>0,20)
         job.stamped=true
@@ -458,7 +416,6 @@ function assign(node,cams,tiles,views,cfg,direct=null){
     node.jobs.set(batch,job)
     if(cfg.parkFirst===true)parkIssued[node.id]=(parkIssued[node.id]??0)+1
     // ordered keeps the unchanged 796-byte camera. Only the wire carries the stamp.
-    if(direct&&cfg.regionRequest)encoderOrder(node,views,tiles,direct)
     const wire=frameProof?.wire??packet
     if(frameProof&&job.stamped)wire.writeUInt32LE((wire.readUInt32LE(20)|phaseFlag)>>>0,20)
     if(typeof cfg.testWrite==='function')cfg.testWrite(node,wire)
@@ -467,36 +424,11 @@ function assign(node,cams,tiles,views,cfg,direct=null){
 }
 // One band of the wide coarse picture (surround.mjs), coded as JPEG by the machine itself. It is no strip: no helpers, no layout and no picture of the load hear of it.
 export function coarseDraw(node,v,tile,cfg){return assign(node,cameras([v],!!node.spatial),[tile],[v],{...cfg,regionRequest:false,patientJobs:true,coarse:true}).then(stat=>({ms:stat.ms,data:tile.data}))}
-export async function renderDirect(node,views,settings,cfg){
-  if(!node.native||views.length>4||views.length!==settings.length)throw Error('Incompatible video assignment')
-  const tiles=views.map((v,view)=>({worker:node.id,view,y:0,h:v.h}))
-  const options={...cfg,grain:Math.max(2,cfg.grain&~1),policy:2}
-  const stat=await assign(node,cameras(views),tiles,views,options,settings)
-  return {stat,tiles}
-}
-
 export async function renderRegions(node,views,tiles,settings,cfg){
   if(!node.regions||tiles.length>4||!tiles.length||tiles.length!==settings.length)throw Error('Invalid regional job')
   const options={...cfg,grain:Math.max(2,cfg.grain&~1),policy:2,regionRequest:true}
   const stat=await assign(node,cameras(views,true),tiles,views,options,settings)
   return {stat,tiles}
-}
-// One worker command, separate completion times and per-cut rescue leases.
-// The outer job remains visible to backpressure until its final tile exits.
-export function renderEarly(node,views,tiles,settings,cfg){
-  if(!node.early||!node.regions||tiles.length<2||tiles.length>4||
-      views.length!==tiles.length||tiles.length!==settings.length)throw Error('Invalid early batch')
-  const replies=[]
-  const promises=tiles.map(()=>new Promise((resolve,reject)=>replies.push({resolve,reject,sent:false})))
-  const options={...cfg,grain:Math.max(2,cfg.grain&~1),policy:5,regionRequest:true,replies}
-  try{
-    assign(node,cameras(views,true),tiles,views,options,settings).catch(err=>{
-      for(const r of replies)if(!r.sent)r.reject(err)
-    })
-  }catch(err){
-    for(const r of replies)r.reject(err)
-  }
-  return promises
 }
 export const resilience={hedges:0,replaced:0,late:0,reconnects:0}
 function isolate(node){

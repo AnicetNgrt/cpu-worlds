@@ -128,8 +128,8 @@ export function rebalance(c,r,v,cfg,now){
   const o=cfg.cutBalance,d=r.demand,n=r.count
   if(o?.strategy==='predictive'&&o.evolve===true)return evolve(c,r,v,cfg,now,cfg.regionHeat===true?heatmap:undefined)
   if(o?.strategy==='predictive')return (o.rest?restFit(c,r,v,cfg,now):null)??predictive(c,r,v,cfg,now)
-  if(!o||n!==12||r.columns!==4||!c.resizeTwelve||r.guard||r.banks||r.flex||r.ports||r.shelter||
-      v.w!==1920||v.h!==1080||cfg.regionLead||cfg.regionFlow||!d||d.frames<8||
+  if(!o||n!==12||r.columns!==4||
+v.w!==1920||v.h!==1080||!d||d.frames<8||
       r.cuts.length!==n||r.cuts.some(s=>!s.w||s.atlas)||r.parts.some(s=>s.waiting||s.handoff))return false
   const s=r.shaping??={changes:0,probes:0,last:-Infinity,next:-Infinity,repeat:0,first:true}
   if(s.next>now)return false

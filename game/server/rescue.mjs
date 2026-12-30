@@ -1,10 +1,7 @@
 import {currentRate,observeRelativeRace} from './relative-rate.mjs'
 /**
- * Race a late video job without crossing two interframe reference chains.
- * The second encoder is on another VM and always starts with an IDR. Both
- * contenders receive identical cameras, geometry, sample density and CRF.
- * Depth one means no successor can have started against the losing picture.
- * A winning VM keeps the next delta unless the scheduler moves the cut.
+ * Race a late strip on a second machine. Both contenders receive identical
+ * cameras, geometry and sample density. Whoever answers first is shown.
  */
 import {performance} from 'node:perf_hooks'
 import {activeStrip,parts} from './share.mjs'
@@ -261,9 +258,8 @@ export function raceRegionJob({cfg,home,items,pool,wide,policy:opt,start,submit,
       let work
       try{work=submit(node,backup)}catch(err){work=Promise.reject(err)}
       Promise.resolve(work).then(result=>{
-        if(backup&&result.tiles.some(t=>!t.key))throw Error('Missing rescue IDR')
         if(cfg?.relativeRate===true&&launched&&result.tiles.length===items.length&&
-           !items.some(x=>x.edges||x.r.flex||x.cut.atlas)){
+           !items.some(x=>x.cut.atlas)){
           // A complete, immutable worker command is the comparison unit.
           // Keep the losing contender's CPU evidence after forwarding.
           let ms=0
@@ -439,7 +435,7 @@ export function raceRegionJob({cfg,home,items,pool,wide,policy:opt,start,submit,
     race(home,false)
     // When the world's other copies have advanced, retrying an old picture
     // cannot reconstruct it. Keep the last complete picture on screen.
-    if(opt.again&&singleStream!=null&&items.length===1&&!probe&&cfg.regionDepth===1&&!cfg.regionLead){
+    if(opt.again&&singleStream!=null&&items.length===1&&!probe&&cfg.regionDepth===1){
       const x=items[0],{c,r,s,v}=x,run=r.run
       const watch=()=>{
         if(finished||!active()||r.run!==run||c.frame!==v.frame||!c.ack||s.order!==x||

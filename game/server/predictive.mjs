@@ -127,7 +127,7 @@ function pairedOpening(f){
   if(!tmp)return
   const rects=Array(24)
   for(const c of tmp)rects[order[c.index]]=[c.x,c.y,c.w,c.h]
-  return windows(24,{regionWindows:rects,regionPad:16})
+  return windows(24,{regionWindows:rects,regionPad:0})
 }
 // With a full calibrated team and no reference pictures yet, fit a
 // conservative uniform-density first picture. There is no preceding
@@ -238,7 +238,7 @@ function changingOwners(r,cfg,time){
   const moves=d.moves??0,changes=d.changes??0
   const a=s.assignment??={moves:0,changes:0,active:d.active}
   if(moves!==a.moves||changes!==a.changes||d.active!==a.active||
-     r.parts.some(p=>p.handoff||p.encoderNode&&p.encoderNode!==p.node)){
+     r.parts.some(p=>p.handoff)){
     s.assignment={moves,changes,active:d.active,
       frames:d.frames+3,after:time+finite(cfg.elasticTau,235,0,500)}
     s.votes=0
@@ -250,16 +250,15 @@ function changingOwners(r,cfg,time){
 export function predictive(c,r,v,cfg,time){
   const o=cfg.cutBalance,d=r.demand,n=r.count
   if(o?.strategy==='predictive'&&o.settle===true&&changingOwners(r,cfg,time))return false
-  if(o?.strategy!=='predictive'||(n!==12&&!(n===24&&o.wide))||r.guard||r.banks||r.flex||r.ports||r.shelter||
-      cfg.regionFlow||cfg.regionLead||cfg.regionMosaic||cfg.regionWindows||cfg.regionLayout||
-      v.w!==1920||v.h!==1080||!vec(v.forward)||r.cuts?.length!==n||
+  if(o?.strategy!=='predictive'||(n!==12&&!(n===24&&o.wide))||
+
+v.w!==1920||v.h!==1080||!vec(v.forward)||r.cuts?.length!==n||
       r.cuts.some(s=>!s.w||s.atlas)||r.parts.length!==n||
       r.parts.some(s=>s.waiting||s.handoff||!s.node?.windows))return false
   const fresh=!r.prediction
   const s=r.prediction??={probes:0,changes:0,next:0,until:0,votes:0}
-  const cold=fresh&&!d&&r.parts.every(p=>p.reset&&!p.encoderNode)
-  const permitted=n===24?c.resizeTwentyFour:c.resizeTwelve
-  if(!cold&&(!r.resize||!permitted||time<s.next||time<s.until||!d||d.frames<3||
+  const cold=fresh&&!d&&r.parts.every(p=>p.reset)
+  if(!cold&&(!r.resize||time<s.next||time<s.until||!d||d.frames<3||
       d.frame===s.frame||!Number.isSafeInteger(d.frame)))return false
   const previous=s.pose
   s.pose=pose(v)
@@ -278,7 +277,7 @@ export function predictive(c,r,v,cfg,time){
   const rates=!cold&&ownerRates(r,cfg,time)
   if(moved&&rates){s.votes=0;return false}
   let pick
-  if(cold&&permitted)pick=seed(r,cfg,time,limb)
+  if(cold)pick=seed(r,cfg,time,limb)
   if(o.verify&&s.trial){
     pick=review(s,d,v,time)
     if(!pick)return false

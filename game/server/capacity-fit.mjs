@@ -81,5 +81,5 @@ export function fitColumns(f,n,paired,fixed=false){
     rects[j]=[x,0,w,y]
     rects[j+cols]=[x,y,w,1080-y]
   }
-  return windows(n,{regionWindows:rects,regionPad:16})
+  return windows(n,{regionWindows:rects,regionPad:0})
 }

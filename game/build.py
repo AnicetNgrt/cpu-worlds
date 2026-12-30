@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the game's renderer: every place, the scene, the core and the worker program.
+"""Build the game's native programs: the worker (every place, the scene, the core) and the joiner.
 
-  game/build.py                 everything, into ~/cpuw-build/worker and ~/cpuw-build/draw
+  game/build.py                 everything, into ~/cpuw-build/worker, draw and join
   game/build.py scene gorge     only these objects, to try a change
   game/build.py --list          the names of all objects
 
@@ -118,6 +118,8 @@ def steps():
     s['entry'] = tree('worker'), entry, lambda d: run(entry, d)
     draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
     s['draw'] = tree('worker'), draw, lambda d: run(draw, d)
+    join = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-pthread']
+    s['join'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, join, lambda d: run(join, d)
     traffic = [*HOST, '-w', '-Ilines-1', '-Istructure', '-c', 'render/traffic-draw.cpp', '-o', 'out.o']
     s['traffic'] = {**tree('traffic'), 'core.h': 'scene/core.h', 'render/civ-lampvalue.hpp': 'scene/render/civ-lampvalue.hpp',
                     'render/traffic.hpp': 'scene/render/traffic.hpp'}, traffic, lambda d: run(traffic, d)
@@ -184,7 +186,7 @@ def link(objects, order, entry, target):
     first = [objects[entry], objects['scene'], *(objects[n] for n in order), objects['cable'], objects['traffic'], objects['core']]
     os.makedirs(f'{OUT}/link', exist_ok=True)
     run([*HOST, '-pie', '-Wl,--no-relax', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *first, '-pthread',
-         '-lssl', '-lcrypto', '-lx264', '-lyuv', '-ljpeg', '-o', 'host.image'], f'{OUT}/link')
+         '-lssl', '-lcrypto', '-lyuv', '-ljpeg', '-o', 'host.image'], f'{OUT}/link')
     run([f'{RATTLE}/stage2/rattle', 'link', '--crate-name', 'worker', '--threads', '1', '--output', 'worker', '--unproved', '--image', 'host.image',
          objects['core'][:-2] + '.rto', '--stack-size', '33554432'], f'{OUT}/link')
     os.chmod(f'{OUT}/link/worker', 0o755)
@@ -220,6 +222,8 @@ def main():
                 print(f'FAILED  {e}', file=sys.stderr, flush=True)
     if failed:
         sys.exit(f'{failed} objects failed')
+    if 'join' in objects:
+        shutil.copy(objects['join'], f'{OUT}/join')
     if not a.names:
         t = load('places/places.json')
         order = [p['name'] for p in t['places']] + ['places-' + c['source'][:-4] for c in t['controls']]

@@ -4,7 +4,7 @@
 import {crc32} from 'node:zlib'
 
 const magic=0x31524850,version=0x31534650,required=0x3b,flag=0x2000
-const base=796,size=184,refusal=0x40fffffc
+const base=776,size=184,refusal=0x40fffffc
 const kindField=0x344c4341,kindModel=0x31564c53
 const journal=new WeakMap()
 const u=(b,i)=>b.readUInt32LE(i)
@@ -102,7 +102,7 @@ export function capture(socket,print,packet){
 }
 
 // Compare before assignment and again on the worker after ordered commits.
-// The original 796 bytes remain the scheduler's canonical camera packet.
+// The original 776 bytes remain the scheduler's canonical camera packet.
 // Pass the result only to the final write, never to the geometry parser.
 export function guarded(socket,print,packet,stamp){
   if(!Buffer.isBuffer(stamp)||stamp.length!==size||!capture(socket,print,packet)?.equals(stamp))
@@ -172,7 +172,7 @@ export function prepareRegion(n,view,packet,retry){
       if(retry)return notReady(n,'unpaired')
       const stamp=capture(n.sock,identity(n),packet)
       if(!stamp)return notReady(n,'missing')
-      first={stamp,frame:view.frame,packet:Buffer.from(packet.subarray(0,796))}
+      first={stamp,frame:view.frame,packet:Buffer.from(packet.subarray(0,base))}
       pictures.set(view,first)
       ++frameStats.pictures
     }

@@ -8,7 +8,6 @@ export function duetFeed(){
   let observedUntil=-1,serial=0
   function observe(c,v,time){
     if(time>=observedUntil||!v.strips?.length)return
-    c=c.owner||c
     let s=states.get(c)
     if(!s){s={seat:++serial,open:new Map(),events:[]};states.set(c,s)}
     let data=s.open.get(v.frame)

@@ -1,11 +1,11 @@
 extern "C" void peri_live_convert(const uint8_t*,int,uint8_t*,int,uint8_t*,int,uint8_t*,int,int,int);
 #pragma once
-#include <x264.h>
+#include <immintrin.h>
 #include <libyuv/convert.h>
 #include <memory>
 #include <map>
-#include <stdexcept>
-#include "boundary.hpp"
+#include <algorithm>
+#include <vector>
 #include "cut.hpp"
 #include <cstring>
 namespace native420 {
@@ -78,134 +78,53 @@ inline void convert(const byte* src,int stride,byte* y,int ys,byte* u,int us,byt
 }
 }
 
-/** Private, per-view AVC context. The same 1080p AVX kernel writes RGB.
- * Convert an even number of rows while they are hot in L2. Each render task
- * owns complete 2x2 chroma footprints. No intermediate JPEG or extra sampler.
- */
-struct NativeParams {
-    uint32_t stream,crf,kbps,threads,preset,reset;
-};
-static_assert(sizeof(NativeParams)==24);
+// The 4:2:0 picture of one strip, Y, U and V without gaps. Render tasks convert an even number of rows while they are hot in L2.
+// Each owns complete 2x2 chroma footprints.
 class Lane {
-    x264_t* encoder=nullptr;
-    x264_picture_t frame{};
-    NativeParams params{};
-    int64_t index=0;
-    int rows=0,columns=1920;
-    bool ok=false;
+    int rows,columns;
 public:
-    BoundaryHistory boundary;
+    struct Image {uint8_t* plane[3];int i_stride[3];};
+    std::vector<uint8_t> planes;
     cut::Past past;                                           // PERI_SHARE_CUT only
-    const x264_image_t& image()const{return frame.img;}
-    // Rows y0 to y1 of a rectangle that kept old pixels (Y, U, V without gaps) into the encoder's picture.
+    uint64_t stamp=0;
+    Lane(int height,int width):rows(height),columns(width),planes(size_t(width)*height*3/2+64){}
+    Image image(){
+        const int n=rows*columns;auto* p=planes.data();
+        return {{p,p+n,p+n+n/4},{columns,columns/2,columns/2}};
+    }
+    // Rows y0 to y1 of a rectangle that kept old pixels (Y, U, V without gaps).
     void putOld(const cut::Kept& b,unsigned y0,unsigned y1){
-        auto& m=frame.img;const uint8_t* p=b.data.data();
+        const auto m=image();const uint8_t* p=b.data.data();
         for(int k=0;k<3;++k){const unsigned d=k?2:1;for(unsigned r=(y0-b.y)/d;r<(y1-b.y)/d;++r)std::memcpy(m.plane[k]+size_t(b.y/d+r)*m.i_stride[k]+b.x/d,p+size_t(r)*(b.w/d),b.w/d);p+=size_t(b.w/d)*(b.h/d);}
     }
-    uint64_t stamp=0;
-    Lane()=default;
-    Lane(const Lane&)=delete;
-    Lane& operator=(const Lane&)=delete;
-    ~Lane(){
-        if(encoder)x264_encoder_close(encoder);
-        if(ok)x264_picture_clean(&frame);
-    }
-    void open(NativeParams p,void(*tune)(x264_param_t&)=nullptr,const char* profile="baseline",int height=1080,int width=1920,x264_param_t* deferred=nullptr){
-        if(height<32||height>1080||height%2)throw std::runtime_error("Invalid region height");
-        if(width<32||width>1920||width%16)throw std::runtime_error("Invalid region width");
-        rows=height;columns=width;
-        x264_param_t storage;
-        auto& xp=deferred?*deferred:storage;
-        const char* presets[]={"ultrafast","superfast","veryfast"};
-        if(p.preset>2||p.threads>16||p.threads<1||p.crf<8||p.crf>31||p.kbps>160000)
-            throw std::runtime_error("Invalid AVC configuration");
-        if(x264_param_default_preset(&xp,presets[p.preset],"zerolatency")<0)throw std::runtime_error("Preset error");
-        xp.i_width=width;xp.i_height=height;xp.i_csp=X264_CSP_I420;
-        xp.i_fps_num=60;xp.i_fps_den=1;
-        xp.i_timebase_num=1;xp.i_timebase_den=60;
-        xp.i_keyint_max=600;xp.i_keyint_min=1;xp.i_scenecut_threshold=0;
-        xp.i_threads=p.threads;xp.b_sliced_threads=1;
-        xp.rc.i_rc_method=X264_RC_CRF;xp.rc.f_rf_constant=p.crf;
-        xp.rc.i_vbv_max_bitrate=p.kbps;xp.rc.i_vbv_buffer_size=p.kbps/4;
-        xp.b_annexb=1;xp.b_repeat_headers=1;xp.i_bframe=0;xp.b_vfr_input=0;
-        xp.vui.b_fullrange=1;xp.vui.i_colmatrix=6;
-        xp.vui.i_colorprim=1;xp.vui.i_transfer=1;
-        xp.i_level_idc=42;xp.i_log_level=X264_LOG_ERROR;
-        if(tune)tune(xp);
-        if(x264_param_apply_profile(&xp,profile))throw std::runtime_error("AVC profile error");
-        // Construction of the encoder uses no picture data. Allocate its
-        // destination now, so disjoint RGB tasks can convert immediately.
-        if(!deferred)encoder=x264_encoder_open(&xp);
-        if((!deferred&&!encoder)||x264_picture_alloc(&frame,X264_CSP_I420,width,height))throw std::runtime_error("AVC init error");
-        params=p;
-        ok=true;
-    }
-    bool finishOpen(x264_param_t& xp){
-        encoder=x264_encoder_open(&xp);
-        return encoder!=nullptr;
-    }
-    bool matches(const NativeParams& p,int height=1080,int width=1920)const{
-        return ok&&width==columns&&height==rows&&params.crf==p.crf&&params.kbps==p.kbps&&params.threads==p.threads&&params.preset==p.preset;
-    }
+    bool matches(int height,int width)const{return width==columns&&height==rows;}
     void convert(const uint8_t* src,int offset,int h){
-        auto& m=frame.img;
+        const auto m=image();
         peri_live_convert(src,columns*3,m.plane[0]+offset*m.i_stride[0],m.i_stride[0],
             m.plane[1]+offset/2*m.i_stride[1],m.i_stride[1],
             m.plane[2]+offset/2*m.i_stride[2],m.i_stride[2],columns,h);
     }
     // A rectangle that is 4:2:0 already; x, row, w and h even.
     void place(const uint8_t* y,const uint8_t* u,const uint8_t* v,int w,int x,int row,int h){
-        auto& m=frame.img;
+        const auto m=image();
         for(int r=0;r<h;++r)std::memcpy(m.plane[0]+(row+r)*m.i_stride[0]+x,y+r*w,w);
         for(int r=0;r<h/2;++r){
             std::memcpy(m.plane[1]+(row/2+r)*m.i_stride[1]+x/2,u+r*(w/2),w/2);
             std::memcpy(m.plane[2]+(row/2+r)*m.i_stride[2]+x/2,v+r*(w/2),w/2);
         }
     }
-    bool encode(bool reset,std::vector<uint8_t>& dest,x264_picture_t* evidence=nullptr){
-        frame.i_type=!index||reset?X264_TYPE_IDR:X264_TYPE_AUTO;
-        frame.i_pts=index++;
-        int n=0;x264_nal_t *nals=nullptr;x264_picture_t out;
-        const int bytes=x264_encoder_encode(encoder,&nals,&n,&frame,&out);
-        if(bytes<=0||!n)throw std::runtime_error("AVC output failure");
-        if(evidence)*evidence=out;
-        dest.assign(nals[0].p_payload,nals[0].p_payload+bytes);
-        return out.b_keyframe;
-    }
 };
-// Bounded number of reference chains. A context evicted between requests
-// always starts on a fresh IDR, never a delta against somebody else's view.
+// The strips this connection draws, by number. The one not used for longest goes first.
 struct NativePool {
-    struct Pending {
-        x264_param_t params;
-        std::unique_ptr<Lane> retired;
-        bool needed=false;
-        bool begin(Lane& lane){
-            retired.reset();
-            return lane.finishOpen(params);
-        }
-    };
     std::map<unsigned,std::unique_ptr<Lane>> streams;
     uint64_t sequence=0;
-    Lane* get(const NativeParams& p,int height=1080,int width=1920,Pending* opening=nullptr){
-        // A pilot can own several cropped bands on one VM. Keep those
-        // independent reference chains warm when a second pilot joins.
-        if(!streams.count(p.stream)&&streams.size()>=12){
-            auto victim=std::min_element(streams.begin(),streams.end(),[](auto& a,auto& b){
+    Lane* get(unsigned stream,int height,int width){
+        if(!streams.count(stream)&&streams.size()>=12)
+            streams.erase(std::min_element(streams.begin(),streams.end(),[](auto& a,auto& b){
                 return a.second->stamp<b.second->stamp;
-            });
-            if(opening)opening->retired=std::move(victim->second);
-            streams.erase(victim);
-        }
-        auto& l=streams[p.stream];
-        if(!l||!l->matches(p,height,width)){
-            if(opening){
-                if(l)opening->retired=std::move(l);
-                opening->needed=true;
-            }
-            l=std::make_unique<Lane>();
-            l->open(p,nullptr,"baseline",height,width,opening?&opening->params:nullptr);
-        }
+            }));
+        auto& l=streams[stream];
+        if(!l||!l->matches(height,width))l=std::make_unique<Lane>(height,width);
         l->stamp=++sequence;
         return l.get();
     }

@@ -3,8 +3,8 @@
 // path. Charge that rate only after excess delay has actually appeared.
 export function referenceCost(r,cfg,time){
   const p=r?.pulse,b=p?.budget
-  if(cfg.feedback?.reference!==true||!cfg.feedback.mediaBudget||!r.live||r.banks||r.ports||
-      b?.cfg!==cfg||p.acks<3||!(b.byteCost>0)||!(b.period>0)||
+  if(cfg.feedback?.reference!==true||!cfg.feedback.mediaBudget||!r.live||
+b?.cfg!==cfg||p.acks<3||!(b.byteCost>0)||!(b.period>0)||
       !(time>=b.sample&&time-b.sample<=1500))return
   const pressure=b.until>time||p.lag>Math.max(24,.25*p.base)
   return {pressure,perByte:b.byteCost,keyDensity:.16,headroom:Math.min(120,Math.max(50,b.period))}

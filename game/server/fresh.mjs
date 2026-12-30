@@ -15,8 +15,7 @@ const recent=new WeakMap()
 const clip=(x,l,h)=>Math.max(l,Math.min(x,h))
 const sum=a=>a.reduce((s,n)=>s+n,0)
 function extent(r,b){
-  const pad=r.crop?.pad===16?16:Infinity
-  const width=(b.w||1920)+Math.min(pad,b.left||0)+Math.min(pad,b.right||0)
+  const width=(b.w||1920)+(b.left||0)+(b.right||0)
   return width*(b.h+(b.top||0)+(b.bottom||0))
 }
 const priorRate=(n,cfg)=>clip(staticRate(n,cfg)??1,.35,2.4)
@@ -51,8 +50,8 @@ function criticalOwner(q,cfg,t){
 // four outside either team's rescue set. Partition that idle reserve
 // without taking an owner from a peer or increasing the primary count.
 export function reserveTeams(entries,pool,teams,cfg,now){
-  if(!cfg.regionQueue?.reserve||!entries.every(({r})=>trackQueue(r,cfg)&&
-      !r.guard&&!r.crop&&!r.flex&&!r.shelter&&!r.cuts?.some(c=>c.atlas)))return
+  if(!cfg.regionQueue?.reserve||!entries.every(({r})=>trackQueue(r,cfg)
+&&!r.cuts?.some(c=>c.atlas)))return
   const claimed=new Set(teams.flat())
   const free=pool.filter(n=>!claimed.has(n)&&!n.jobs.size&&!n.syncing&&!n.sock.destroyed&&!(n.skipUntil>now))
   if(!free.length)return
@@ -77,7 +76,7 @@ export function reserveTeams(entries,pool,teams,cfg,now){
   }
 }
 export function trackQueue(r,cfg){
-  return cfg.regionQueue?.placement&&cfg.regionDepth===1&&!cfg.regionLead&&!r.banks&&!r.ports&&
+  return cfg.regionQueue?.placement&&cfg.regionDepth===1&&
     r.count>=2&&r.count<=64&&r.parts.length===r.count
 }
 export function observeFrame(packet,cfg,t){
@@ -90,7 +89,7 @@ export function observeFrame(packet,cfg,t){
   if(value.length!==r.count||value.some(v=>!Number.isFinite(v)||v<=0))return
   if(cfg.regionQueue.critical&&q.ends)criticalOwner(q,cfg,t)
   let m=models.get(r)
-  if(m?.cfg!==cfg||m.cuts!==r.cuts&&!r.crop||t-m.at>1500)m={cfg,next:0,samples:0}
+  if(m?.cfg!==cfg||m.cuts!==r.cuts&&!t-m.at>1500)m={cfg,next:0,samples:0}
   m.cuts=r.cuts
   m.rev=packet.rev
   m.frame=packet.frame
@@ -176,8 +175,8 @@ export function progress(packet,slot,elapsed,cfg,now){
 export function tailPlan(home,items,cfg,start){
   const {sample,r}=items[0],m=models.get(r),opt=cfg.regionQueue
   if(!opt?.tail||!sample?.queue||m?.cfg!==cfg||m.cuts!==r.cuts||m.samples<3||
-      start-m.at>1000||r.banks||r.ports||r.shelter||r.guard||r.flex||r.crop||
-      items.some(x=>x.sample!==sample||x.s.handoff||x.refresh||x.cut.atlas))return
+      start-m.at>1000||
+items.some(x=>x.sample!==sample||x.s.handoff||x.refresh||x.cut.atlas))return
   const work=sum(items.map(x=>m.work[x.s.index]))
   if(!Number.isFinite(work)||work<=0)return
   const compute=work/capacity(home,cfg,start),lag=pathCost(home,start)
@@ -318,8 +317,8 @@ export function refine(r,pool,cfg,now,reservations){
 export function retainOwners(r,next,cfg,now,reservations){
   const m=models.get(r)
   if(!cfg.regionQueue?.retain||m?.cfg!==cfg||m.cuts!==r.cuts||now-m.at>1000||
-      r.banks||r.ports||r.guard||r.flex||r.crop||r.shelter||
-      r.parts.some(s=>s.waiting||s.handoff)||r.cuts.some(c=>c.atlas))return
+      
+r.parts.some(s=>s.waiting||s.handoff)||r.cuts.some(c=>c.atlas))return
   const pool=[...new Set(next)]
   if(pool.length<2||pool.some(n=>n.syncing||n.sock.destroyed||n.skipUntil>now))return
   const old=r.parts.map(p=>pool.indexOf(p.node)),base=next.map(n=>pool.indexOf(n))
@@ -471,7 +470,7 @@ export function calibration(jobs,cfg,now){
     if(group.length!==1||home.jobs.size)continue
     const item=group[0],{s,r,allowed,sample,cut}=item,m=models.get(r)
     if(!sample?.queue||m?.cfg!==cfg||m.cuts!==r.cuts||m.samples<2||m.at<now-1000||
-        r.flex||r.crop||r.guard||r.banks||r.ports||cut.atlas||r.shelter||item.refresh||
+        cut.atlas||item.refresh||
         s.handoff||s.node!==home||s.waiting!==1||sample.state.active!==r.count||!allowed.includes(home))continue
     const work=m.work[s.index],cost=work/capacity(home,cfg,now)
     if(!Number.isFinite(cost)||cost<1000/cfg.fps||m.credit<work)continue
@@ -507,11 +506,11 @@ export function calibration(jobs,cfg,now){
 // tick samples the latest controls. Keep the existing per-pilot admission
 // order unless the whole regional pool is working, or a new simultaneous
 // arrival cannot fit even at four cuts per command.
-const fair=c=>c.tiles?.live&&c.elastic&&!c.pause&&!c.side&&!c.owner&&!c.tiles.ports&&!c.tiles.banks
+const fair=c=>c.tiles?.live&&!c.pause
 export function admitPilots(active,clients,workers,cfg,t){
   const opt=cfg.regionQueue
-  if(!opt?.admission||!cfg.asynchronous||!cfg.elastic||cfg.regionDepth!==1||cfg.regionLead||
-      !cfg.pilotSchedule||cfg.pilotSchedule.mode!=='hybrid'||!active.some(fair))return active
+  if(!opt?.admission||!cfg.asynchronous||!cfg.elastic||cfg.regionDepth!==1||
+!cfg.pilotSchedule||cfg.pilotSchedule.mode!=='hybrid'||!active.some(fair))return active
   const candidates=active.filter(fair)
   const eligible=workers.filter(n=>n.regions&&!n.syncing&&!n.sock.destroyed&&
     (!cfg.regionMask?.length||cfg.regionMask.includes(n.id))&&(!cfg.mask?.length||cfg.mask.includes(n.id)))

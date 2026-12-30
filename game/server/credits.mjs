@@ -1,5 +1,3 @@
-import {performance} from 'node:perf_hooks'
-import {cameraAllowance} from './media-budget.mjs'
 /** Feedback in units of complete frames, per pilot.
  *
  * The gateway can't see the outside of its HTTPS proxy. A write callback
@@ -12,17 +10,7 @@ const filter=(v,x,a)=>v==null?x:v+a*(x-v)
 export function creditState(){
   return {cap:3,window:[],decoder:[],ticks:0,heavy:0,clean:0,progress:0,last:0,adjust:0}
 }
-export function allowance(c,cfg,time){
-  const cap=windowAllowance(c,cfg)
-  const repair=c.tiles?.repair?.allowance?.()??cap
-  if(!cfg.feedback?.mediaBudget)return Math.min(cap,repair)
-  const flight=Math.min(cap,repair,c.tiles?.repair?.byteCeiling?.(cfg)??Infinity)
-  if(c.tiles?.repair?.allowOverlap?.(cfg))return flight
-  return Math.min(flight,cameraAllowance(c,cfg,time??performance.now()))
-}
-function windowAllowance(c,cfg){
-  if(cfg.feedback?.flow&&c.tiles?.live&&!c.tiles.ports)
-    return clip(c.tiles.pulse?.cap??4,2,cfg.queue)
+export function allowance(c,cfg){
   if(cfg.credits==='budget')return clip(c.cc?.cap||Math.min(4,cfg.queue),2,cfg.queue)
   if(cfg.credits){
     if(!c.cc)c.cc=creditState()
@@ -120,7 +108,6 @@ export function due(c,cfg,time){
 }
 export function submitted(c,cfg,time){
   if(!cfg.asynchronous){c.due=0;return}
-  const extra=cfg.feedback?.flow&&c.tiles?.live?(c.tiles.pulse?.wait||0):0
-  const period=(cfg.credits==='budget'&&c.cc?.pace||1000/cfg.fps)+extra
+  const period=cfg.credits==='budget'&&c.cc?.pace||1000/cfg.fps
   c.due=Math.max(c.due||0,time-1.6)+period
 }
