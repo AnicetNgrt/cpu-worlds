@@ -34,14 +34,24 @@ Players get the new page when they next load it. Flights go on: their connection
 - `keys`: all keys are made here. The live game knows one of them, as one more reader of its feeds.
 - `feeds`: climate, water, air and the clock come from the live game, so both versions show the same world.
 - `data`: every machine gets the files of `game/data.json` that it lacks, from `~/game-data` on the builder. Each new file is checked by SHA-256 once. Files of a running version are never removed.
-- `build`: gateway parts, renderer and video joiner of this checkout. They belong together.
+- `build`: gateway parts, renderer and video joiner of this checkout. They belong together. It compiles on the VM named `build` in `machines.json`, never on the builder: that one watches over the players, and two builds at once filled its memory.
 - `start SLOT BANK...`, `add SLOT BANK...`, `ready SLOT`, `stop SLOT`: there are three slots, 0 to 2, so a new version can start while others still draw. BANK is the address of a VM that draws for it. `start` does `build` and `data` first, and `add` gives a running version more banks. The checkout lies in `~/cpuw/versions/COMMIT`, which gives the version its name. `ready` waits until all banks draw, and fails if they do not run the same program, because the strips of one picture come from many banks.
-- `places SLOT`: Chrome visits ten places. Pictures, and how many arrive per second.
+- `places SLOT`: Chrome visits ten places. For each a picture, the pictures per second and the processor seconds of all VMs for one picture. It stops when it costs the players anything.
 - `trial SLOT N link`: only N players move over. `players SLOT link` shows how it goes for each of them. `trial SLOT 0 link` sends them back, and only them.
-- `turn SLOT link`: everybody moves over. The old gateway writes down where everyone is and lets go, and the new one reads that when their pages knock, a moment later. `turn` to the other slot is the way back.
+- `turn SLOT link`: everybody moves over. The old gateway writes down where everyone is and lets go, and the new one reads that when their pages knock, a moment later. `turn` to the other slot is the way back. A version that players never had needs the benchmark's yes first, see [the contract](../../contracts/release.md).
 - `guard`, all the time: every minute the share of its processor time that each machine loses to its host, and its memory, in `~/cpuw/machines.jsonl`. `machines-now.json` holds the newest state and the alarms (more than 10% lost). A worker with less than 3 GB left starts again, one at a time. A gateway that lost 45% gave six players 0.3 pictures per second, on a quiet VM 9.
 - `spare ADDRESS`: a quiet VM gets all that the gateway's VM has: keys, feeds, data and every version. `swap`: it takes the place and the address of the gateway's VM, with the places of the players, so no worker loads again. The players see no new picture for about 40 s and keep their places. The old VM must still answer. The VM that was replaced does not become the next spare.
 - `status link`: which version draws for the players, since when and why.
+
+## The hourly train
+
+`builder/install` sets up three services on the builder.
+
+- `cpuw-train-prepare`, at 12 past: the version that players have is also loaded on the free VMs, so that old and new are measured on the same ones.
+- `cpuw-train`, at half past: takes the newest `main`, builds it, loads it on the free VMs, and checks four things: all maps in place and one program everywhere, the benchmark's 250 flights, at least 90% of the pictures per second at ten places, and a test player who keeps the place through the move. Then it makes a sheet of the places, old beside new, and waits 15 minutes. A file `~/cpuw/trains/COMMIT/no` with a reason stops it. Otherwise all players move at the full hour, or as soon as the last check has passed. `node train.mjs go COMMIT` takes another commit, for example `main` without the change that failed.
+- `cpuw-follow`, always: watches the version that the link leads to and sends everybody back to the one before when most of them suffer.
+
+`~/cpuw/trains.jsonl` has a line for every step.
 
 ## Records
 

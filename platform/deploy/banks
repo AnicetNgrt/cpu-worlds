@@ -3,12 +3,13 @@
 
   platform/deploy/banks COUNT [HOURS]     prints their private addresses. HOURS: how long they live, 3 if not given
 
-Each VM starts from the saved image with the game's data. Four things are asked of it, and a VM that lacks one is deleted at once and
+Each VM starts from the saved image with the game's data. Three things are asked of it, and a VM that lacks one is deleted at once and
 replaced, up to 6 rounds:
 - near: less than 2 ms to the gateway and back. Every picture waits for its slowest VM, and other data centres are 9 to 45 ms away.
-- fast: processor family 26 model 2. Measured on 150 VMs it draws 1.15 times as fast as the mean and loses 1.7% to its host, the common 26/68 17.5%.
 - alone: no other VM of this project on its host.
 - quiet: at most 4% of the time lost to its host during a minute in which all its processors work.
+Of those that have all three, processor family 26 model 2 comes first: measured on 150 VMs it draws 1.15 times as fast as the mean. Only 1 VM in 40 is
+near and has it, so it is not asked for.
 The quiet ones join the private network and get keys, feeds and data. `builder/game.mjs start` then gives them a version."""
 import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, time
 
@@ -69,13 +70,13 @@ for _ in range(6):
     known = vms()
     far, taken = ways(made), {host(vm) for vm in known if vm not in made}
     fit = []
-    for vm in made:
-        if far.get(vm, 99) < WAY and models[vm] == MODEL and host(vm) not in taken: fit.append(vm); taken.add(host(vm))
-    say(len(made), 'made,', sum(far.get(vm, 99) < WAY for vm in made), 'near,', sum(m == MODEL for m in models.values()), 'fast,', len(fit), 'near, fast and alone')
+    for vm in sorted(made, key=lambda vm: models[vm] != MODEL):
+        if far.get(vm, 99) < WAY and host(vm) not in taken: fit.append(vm); taken.add(host(vm))
+    say(len(made), 'made,', sum(far.get(vm, 99) < WAY for vm in made), 'near,', sum(m == MODEL for m in models.values()), 'fast,', len(fit), 'near and alone')
     list(everyone.map(drop, [vm for vm in made if vm not in fit]))
     for vm, lost in zip(fit, everyone.map(lambda vm: stolen(vm), fit)):
         good = lost <= MOST and len(quiet) < count
-        say(vm, f'{lost}% lost, {far[vm]} ms', '' if good else '-> deleted')
+        say(vm, models[vm], f'{lost}% lost, {far[vm]} ms', '' if good else '-> deleted')
         if good: quiet.append(vm)
         else: drop(vm)
 

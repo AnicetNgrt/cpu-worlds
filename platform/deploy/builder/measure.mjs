@@ -1,0 +1,41 @@
+// What a version costs: one test player goes to each place and stands there. For every place the pictures per second, the longest gap, the processor seconds of all
+// drawing VMs for one picture, the drawing and the waiting time of the slowest VM, the way, and a picture. Two versions compare only on the same VMs, one after the other
+import {mkdirSync} from 'node:fs';
+import {browser} from './browser.mjs';
+import {on} from './remote.mjs';
+
+const sleep = ms => new Promise(r => setTimeout(r, ms)), middle = a => { const v = a.filter(x => x != null).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : null; };
+const round = (v, n) => v == null ? null : +v.toFixed(n);
+
+// URL of the gateway, BANKS that draw for it, OUT a folder for the pictures. STOP() is asked after every place; a text ends it
+export async function measure(url, banks, places, out, {seconds = 15, stop = () => null} = {}) {
+  mkdirSync(out, {recursive: true});
+  const health = () => fetch(url + 'health', {signal: AbortSignal.timeout(4000)}).then(r => r.json()).catch(() => null);
+  const used = async () => (await Promise.all(banks.map(b => on(b, `cut -d' ' -f14,15 /proc/$(pgrep -xo worker)/stat; grep '^cpu ' /proc/stat | cut -d' ' -f3-10`).then(o => {
+    const [own, all] = o.split('\n').map(l => l.split(' ').map(Number));
+    return {own: (own[0] + own[1]) / 100, lost: all[7], all: all.reduce((a, b) => a + b, 0)};
+  }))));
+  const chrome = await browser(url), found = {};
+  try {
+    const player = await chrome.player(url, 'measure');
+    await player.pictures(1, 60);
+    for (const place of places) {
+      const why = await stop();
+      if (why) throw Error('Stopped: ' + why);
+      await player.visit(place);
+      await sleep(1500);
+      const before = await used(), from = await player.ask('(()=>{const s=GAME.stats(),c=GAME.current();return {t:performance.now(),n:s.displayed,pos:c.pos}})()'), seen = [];
+      for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(700)) { const h = await health(); if (h?.streams[0]) seen.push(h); }
+      const after = await used();
+      const {n, s, gap} = await player.ask(`(()=>{const t=${from.t},u=performance.now(),at=GAME.samples(t).map(x=>x.at).filter(a=>a<=u);let gap=0;[t,...at,u].reduce((p,q)=>(gap=Math.max(gap,q-p),q));return {n:GAME.stats().displayed-${from.n},s:(u-t)/1000,gap}})()`);
+      const elastic = seen.map(h => h.streams[0].elastic), ways = seen.at(-1)?.nodes.map(m => m.path?.ms) ?? [];
+      found[place] = {pos: from.pos, pictures_per_second: round(n / s, 2), gap_s: round(gap / 1000, 1), cpu_s_per_picture: n ? round(after.reduce((x, a, i) => x + a.own - before[i].own, 0) / n, 2) : null,
+        drawing_ms: middle(elastic.map(e => e?.ms)), waiting_ms: middle(elastic.map(e => e?.queue)), way_ms: Math.max(...ways.filter(Boolean)), vms: seen.at(-1)?.nodes.length,
+        lost_percent: round(middle(after.map((a, i) => 100 * (a.lost - before[i].lost) / (a.all - before[i].all))), 1)};
+      await player.screen(`${out}/${place}.jpg`);
+      console.log(JSON.stringify({place, ...found[place], pos: undefined}));
+    }
+    if (player.errors.length) throw Error('Error in the page: ' + player.errors[0].slice(0, 300));
+  } finally { chrome.close(); }
+  return found;
+}

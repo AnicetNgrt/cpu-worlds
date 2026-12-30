@@ -269,6 +269,8 @@ def main():
     s = steps()
     if a.list:
         return print('\n'.join(s))
+    if os.path.exists(os.path.expanduser('~/cpuw/machines.json')):
+        sys.exit('This VM watches over the players. Two builds at once took all its memory. Build on another one, see platform/deploy/README.md')
     unknown = set(a.names) - set(s)
     if unknown:
         sys.exit(f"Unknown: {', '.join(sorted(unknown))}. See game/build.py --list")

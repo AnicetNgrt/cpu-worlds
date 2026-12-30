@@ -11,20 +11,20 @@
 //   game.mjs start SLOT BANK...   the version this file belongs to, beside what runs. SLOT 0, 1 or 2, BANK an address that draws for it
 //   game.mjs add SLOT BANK...  more banks for the version that runs there. It must be the version this file belongs to
 //   game.mjs ready SLOT        waits until all its banks draw
-//   game.mjs places SLOT       flies to ten places on it in Chrome: a picture and the pictures per second of each, in ~/cpuw/pictures
+//   game.mjs places SLOT       flies to ten places on it in Chrome: a picture of each and what it costs, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. The way back: the other slot, or `live` for the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
 //                              and a VM that loses too much time to its host is exchanged while nobody flies
-//   game.mjs watch LINK        goes back by itself when many players wait for pictures
 //   game.mjs status LINK       which version draws for the players, since when and why, as in contracts/metrics.md
 //   game.mjs trial SLOT N LINK   moves only N players over, those who fly already first. N 0 sends them, and only them, back
 //   game.mjs players SLOT LINK   how it goes for each player on trial, without names
 //   game.mjs stop SLOT
-// ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game, "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game}
-import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, rmSync, symlinkSync} from 'node:fs';
+// ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game, "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game,
+//  "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
+import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, rmSync} from 'node:fs';
 import {execFile, execFileSync} from 'node:child_process';
 import {basename} from 'node:path';
-import {browser} from './browser.mjs';
+import {measure} from './measure.mjs';
 import {HOME, SSH, run, on} from './remote.mjs';
 
 const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
@@ -204,11 +204,17 @@ async function swapped(there, all, is, was, running) {
 
 // ---- one version
 const BUILT = `${HOME}/built/${VERSION}`; // gateway, workers and joiner of one commit belong together. Objects that did not change are taken from earlier builds
+// Never here: this VM watches over the players, and two builds at once took all its memory. book.build is a VM that does nothing else
 async function build() {
-  const begun = Date.now();
+  const begun = Date.now(), at = book.build, there = `cpuw/built/${VERSION}`, tools = HOME + '/../rattle-toolchain/';
+  if (existsSync(BUILT + '/worker') && existsSync(BUILT + '/join')) return; // the same commit always gives the same files
+  if (!at || at === '10.88.0.1') throw Error('No VM to build on: name one as "build" in machines.json');
+  await on(at, `mkdir -p cpuw/versions ${there} cpuw-build/objects; ln -sfn ~/cpuw-build/objects ${there}/objects`);
+  await Promise.all([sync(import.meta.dirname.replace(/platform.deploy.builder$/, ''), at, 'cpuw/versions/' + VERSION, '--delete'), sync(tools, at, 'rattle-toolchain'),
+    tell(at, 'dpkg -s libyuv-dev >/dev/null 2>&1 || { sudo apt-get update -q; sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq libyuv-dev; } >/dev/null', '', 180)]);
+  await tell(at, `CPUW_BUILD=~/${there} python3 cpuw/versions/${VERSION}/game/build.py`, '', 1500);
   mkdirSync(BUILT, {recursive: true});
-  if (!existsSync(BUILT + '/objects')) symlinkSync(HOME + '/../cpuw-build/objects', BUILT + '/objects');
-  await run(1500, 'env', 'CPUW_BUILD=' + BUILT, 'nice', '-n', '2', 'python3', GAME + '/build.py');
+  await run(300, 'rsync', '-aL', '--exclude=objects', '--exclude=work', '--exclude=link', '--bwlimit=' + NETWORK, '-e', 'ssh ' + SSH.join(' '), `user@${at}:${there}/`, BUILT + '/');
   console.log(JSON.stringify({built: (Date.now() - begun) / 1000}));
 }
 
@@ -282,23 +288,21 @@ async function ready(slot, limit = 900) {
 
 // ---- ten places, as a player sees them
 const PLACES = ['sledge-town', 'garden-town', 'moon-capital', 'ocean-capital', 'monolith-street', 'canyon-rim', 'gorge', 'pass-town', 'cloud-ring', 'rock-island'];
-async function places(slot, at = url(slot)) {
-  const chrome = await browser(at), out = `${HOME}/pictures/places-${slot}`, seen = {};
-  mkdirSync(out, {recursive: true});
-  try {
-    const player = await chrome.player(at);
-    await player.pictures(2, 60);
-    for (const place of PLACES) {
-      await player.visit(place);
-      const a = await player.stats(), t = Date.now();
-      await sleep(6000);
-      const b = await player.stats();
-      seen[place] = +((b.displayed - a.displayed) * 1000 / (Date.now() - t)).toFixed(2);
-      await player.screen(`${out}/${place}.jpg`);
-    }
-    if (player.errors.length) throw Error('Error in the page: ' + player.errors[0].slice(0, 300));
-  } finally { chrome.close(); }
-  console.log(JSON.stringify({places: slot, pictures_per_second: seen}));
+async function places(slot, name = `places-${slot}`) {
+  const {banks} = read(slot), out = `${HOME}/pictures/${name}`;
+  writeFileSync(out + '.json', JSON.stringify(await measure(url(slot), banks, PLACES, out, {stop: () => spared(slot)})));
+}
+// Tests on the front may not cost the players anything: more than half busy, or 10% fewer pictures for those who fly on the version of the link than a minute before
+let usual;
+async function spared(slot) {
+  const at = await serving('link');
+  if (at === 'live' || at === slot) return null;
+  const rate = async () => { const v = []; for (let i = 0; i < 15; i++, await sleep(1000)) for (const s of (await health(at).catch(() => ({streams: []}))).streams) if (s.client?.fps != null) v.push(s.client.fps); return v.length ? v.reduce((a, b) => a + b) / v.length : null; };
+  const idle = +(await on(front, 'top -bn2 -d2 | grep "Cpu(s)" | tail -1')).match(/([\d.]+) id/)[1], now = await rate();
+  if (idle < 50) return `the gateway's VM is ${100 - idle}% busy`;
+  if (usual && now !== null && now < .9 * usual) return `players get ${now.toFixed(2)} pictures per second, ${usual.toFixed(2)} before`;
+  usual ??= now;
+  return null;
 }
 
 // ---- the players
@@ -328,33 +332,18 @@ async function status(link = 'link') {
 const ours = SLOTS.map(s => `tcp ${front} ${8101 + s}`);
 // Where players fly now: a slot, or 'live' for the old game, which every route names last
 const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.trim()).reduce((at, l) => at ?? (ours.includes(l) ? ours.indexOf(l) : l && !/^(page|some) /.test(l) ? 'live' : null), null);
+// Whoever flies on a version of ours that the link named until now is let go, also from a trial. Who flies in the old game stays there until they leave.
+// On the players' link a version needs the benchmark's yes in ~/cpuw/checks, unless players had it before or it is the emergency version (book.safe): the way back is always open.
 async function turn(slot, link = 'link', why = 'a new version was put in', by_itself = false) {
-  const old = await serving(link), others = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(l => l && !ours.includes(l) && !l.startsWith('some '));
+  const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
+  const known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
+  if (link === 'link' && version && !known && answer(`${HOME}/checks/${version}.json`).passed !== true) throw Error(`${version} has not passed the benchmark's flights`);
+  const real = link === 'link' ? null : await serving('link'), old = SLOTS.filter(s => s !== slot && s !== real /* a test lets no real player go */ && lines.some(l => l.endsWith(ours[s]))), others = lines.filter(l => !ours.includes(l) && !l.startsWith('some '));
   await LINKS[link].write([...others.filter(l => l.startsWith('page ')), ...(slot === 'live' ? [] : [ours[slot]]), ...others.filter(l => !l.startsWith('page '))].join('\n') + '\n');
-  appendFileSync(`${HOME}/turns-${link}.jsonl`, JSON.stringify({slot, version: slot === 'live' ? null : json(`${HOME}/slot${slot}.json`).version, since: new Date().toISOString().slice(0, 19) + 'Z', before: turns(link).at(-1)?.version ?? null, why, by_itself}) + '\n');
+  appendFileSync(`${HOME}/turns-${link}.jsonl`, JSON.stringify({slot, version, since: new Date().toISOString().slice(0, 19) + 'Z', before: turns(link).at(-1)?.version ?? null, why, by_itself}) + '\n');
   await sleep(150);
-  if (old !== slot && old !== 'live') await on(front, `curl -s -m 2 -o /dev/null http://${front}:${8101 + old}/health && sudo systemctl kill -s USR2 --kill-whom=main cpuw-gateway${old}; true`);
+  for (const s of old) await on(front, `curl -s -m 2 -o /dev/null http://${front}:${8101 + s}/health && sudo systemctl kill -s USR2 --kill-whom=main cpuw-gateway${s}; true`);
   console.log(JSON.stringify({turned: slot, from: old, link, why}));
-}
-
-// Goes back by itself, but only when many players suffer: at least two, and more than half, without a new picture for 10 s, 15 s long.
-// One slow player moves nobody.
-async function watch(link = 'link') {
-  for (let bad = 0; ; await sleep(1000)) try {
-    const at = await serving(link), trying = (await LINKS[link].read()).match(/^some \d+ (tcp \S+ \d+)$/m)?.[1], slot = trying ? ours.indexOf(trying) : at;
-    if (slot === 'live' || slot < 0) { bad = 0; continue; }
-    const there = JSON.parse(await LINKS[link].read('-players.json')).filter(p => (trying ? p.trial : true) && p.minutes > .2), h = await health(slot).catch(() => null);
-    const waits = there.filter(p => { const s = h?.streams.find(s => s.player === p.player); return !s || !(s.sinceShown < 10000); }).length;
-    bad = waits >= 2 && waits * 2 > there.length ? bad + 1 : 0;
-    if (bad < 15) continue;
-    const why = `${waits} of ${there.length} players waited more than 10 s for a picture`;
-    if (trying) await trial(slot, 0, link); else {
-      const before = SLOTS.find(s => s !== slot && read(s)?.version === turns(link).at(-1)?.before);
-      await turn(before !== undefined && drawing(await health(before).catch(() => ({connected: []}))) ? before : 'live', link, why, true);
-    }
-    console.log('Back:', why);
-    bad = 0;
-  } catch (e) { console.error(e.message); }
 }
 
 // Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
@@ -418,5 +407,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, watch, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, watch, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](args[0] === 'live' ? 'live' : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](args[0] === 'live' ? 'live' : +args[0], ...args.slice(1)));
 }
