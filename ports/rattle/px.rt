@@ -102,20 +102,18 @@ by_lane!(l2d, i64 => f64, a => a as f64);
 by_lane!(ul2d, u64 => f64, a => a as f64);
 by_lane!(l2f, i64 => f32, a => a as f32);
 by_lane!(ul2f, u64 => f32, a => a as f32);
-by_lane!(d2i, f64 => u32, a => unsafe { a.to_int_unchecked::<i32>() } as u32);
+by_lane!(d2i, f64 => u32, a => x86_f64_i32(a));
 // To 64 bits without a sign. C++ leaves negative numbers undefined here, but the game has some, so this gives what an x86-64-v3 processor gives: they wrap.
 #[inline(always)]
 pub fn wrap64(a: f64) -> u64 {
-    let low = unsafe { a.to_int_unchecked::<i64>() };
-    let high = unsafe { (a - 9223372036854775808.0f64).to_int_unchecked::<i64>() };
-    (low | (high & (low >> 63u32))) as u64
+    if a < 9223372036854775808.0f64 { a as i64 as u64 } else { x86_f64_i64(a - 9223372036854775808.0f64) | 0x8000000000000000u64 }
 }
 by_lane!(d2ul, f64 => u64, a => wrap64(a));
 by_lane!(f2ul, f32 => u64, a => wrap64(a as f64));
-by_lane!(d2l, f64 => u64, a => unsafe { a.to_int_unchecked::<i64>() } as u64);
-by_lane!(f2l, f32 => u64, a => unsafe { a.to_int_unchecked::<i64>() } as u64);
-by_lane!(f2u, f32 => u32, a => unsafe { a.to_int_unchecked::<i64>() } as u32);
-by_lane!(d2u, f64 => u32, a => unsafe { a.to_int_unchecked::<i64>() } as u32);
+by_lane!(d2l, f64 => u64, a => x86_f64_i64(a));
+by_lane!(f2l, f32 => u64, a => x86_f32_i64(a));
+by_lane!(f2u, f32 => u32, a => x86_f32_i64(a) as u32);
+by_lane!(d2u, f64 => u32, a => x86_f64_i64(a) as u32);
 
 // ---- Rounding to the nearest, halves to even
 #[inline(always)]
@@ -179,6 +177,55 @@ pub fn storem<T: Lanes<N>, const N: usize>(p: u64, on: u64, v: Simd<T, N>) where
     while k < N { if (on >> k) & 1u64 != 0u64 { st::<T>(p.wrapping_add(k as u64 * size), from[k]); } k += 1; }
 }
 
+// The lanes that are on move together to the front, or from there to their places.
+#[inline(always)]
+pub fn compress<T: Lanes<N>, const N: usize>(v: Simd<T, N>, on: u64, or: Simd<T, N>) -> Simd<T, N> where LaneCount<N>: SupportedLaneCount {
+    let from = v.to_array();
+    let mut to = or.to_array();
+    let (mut k, mut j) = (0usize, 0usize);
+    while k < N { if (on >> k) & 1u64 != 0u64 { to[j] = from[k]; j += 1; } k += 1; }
+    Simd::from_array(to)
+}
+#[inline(always)]
+pub fn expand<T: Lanes<N>, const N: usize>(v: Simd<T, N>, on: u64, or: Simd<T, N>) -> Simd<T, N> where LaneCount<N>: SupportedLaneCount {
+    let from = v.to_array();
+    let mut to = or.to_array();
+    let (mut k, mut j) = (0usize, 0usize);
+    while k < N { if (on >> k) & 1u64 != 0u64 { to[k] = from[j]; j += 1; } k += 1; }
+    Simd::from_array(to)
+}
+#[inline(always)]
+pub fn loadx<T: Lanes<N>, const N: usize>(p: u64, on: u64, or: Simd<T, N>) -> Simd<T, N> where LaneCount<N>: SupportedLaneCount {
+    let mut to = or.to_array();
+    let size = core::mem::size_of::<T>() as u64;
+    let (mut k, mut j) = (0usize, 0u64);
+    while k < N { if (on >> k) & 1u64 != 0u64 { to[k] = ld::<T>(p.wrapping_add(j * size)); j += 1; } k += 1; }
+    Simd::from_array(to)
+}
+#[inline(always)]
+pub fn storec<T: Lanes<N>, const N: usize>(p: u64, on: u64, v: Simd<T, N>) where LaneCount<N>: SupportedLaneCount {
+    let from = v.to_array();
+    let size = core::mem::size_of::<T>() as u64;
+    let (mut k, mut j) = (0usize, 0u64);
+    while k < N { if (on >> k) & 1u64 != 0u64 { st::<T>(p.wrapping_add(j * size), from[k]); j += 1; } k += 1; }
+}
+// Bytes picked within each 16 for itself, 0 where the index has its highest bit.
+#[inline(always)]
+pub fn pickb<const N: usize>(v: Simd<u8, N>, i: Simd<u8, N>) -> Simd<u8, N> where LaneCount<N>: SupportedLaneCount {
+    let (from, i) = (v.to_array(), i.to_array());
+    let mut to = [0u8; N];
+    let mut k = 0usize;
+    while k < N { if i[k] < 128u8 { to[k] = from[(k & !15usize) + (i[k] & 15u8) as usize]; } k += 1; }
+    Simd::from_array(to)
+}
+// x times 2 to the power of floor(y), rounded once.
+#[inline(always)]
+pub fn scalef(x: f32, y: f32) -> f32 {
+    if y != y { return y; }
+    let n = y.floor().max(-1000.0f32).min(1000.0f32) as i64;
+    (x as f64 * f64::from_bits(((n + 1023i64) as u64) << 52u32)) as f32
+}
+
 // Data of C++ has no name here, so its addresses come from a table, which start.cpp fills before anything runs.
 pub struct Table<const N: usize>(pub UnsafeCell<[u64; N]>);
 unsafe impl<const N: usize> Sync for Table<N> {}
@@ -205,11 +252,11 @@ divide!(u16 i16 udiv_i16 urem_i16 sdiv_i16 srem_i16);
 divide!(u32 i32 udiv_i32 urem_i32 sdiv_i32 srem_i32);
 divide!(u64 i64 udiv_i64 urem_i64 sdiv_i64 srem_i64);
 
-// ---- x86's own way from numbers with a point to whole ones: what does not fit becomes the smallest
+// ---- x86's own way from numbers with a point to whole ones: what does not fit becomes the smallest. Rattle's casts, also `to_int_unchecked`, give the nearest that fits
 macro_rules! x86 {
     ($one:ident $all:ident $F:ident $I:ident $U:ident $end:literal) => {
         #[inline(always)]
-        pub fn $one(x: $F) -> $U { if x >= -$end && x < $end { unsafe { x.to_int_unchecked::<$I>() as $U } } else { $I::MIN as $U } }
+        pub fn $one(x: $F) -> $U { if x < $end { x as $I as $U } else { $I::MIN as $U } }
         #[inline(always)]
         pub fn $all<const N: usize>(v: Simd<$F, N>) -> Simd<$U, N> where LaneCount<N>: SupportedLaneCount {
             let from = v.to_array();

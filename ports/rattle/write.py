@@ -410,8 +410,8 @@ class Function:
             if c in ('fptosi', 'fptoui'):
                 if c == 'fptoui' and e == 'i64':
                     return f'wrap64({x})' if f == 'f64' else f'wrap64({x} as f64)'
-                i = 'i64' if c == 'fptoui' and e == 'i32' else 'i32' if BITS[e] < 32 else f'i{BITS[e]}'
-                return f'(unsafe {{ {x}.to_int_unchecked::<{i}>() }} as {u})'
+                i = 'i64' if e == 'i64' or c == 'fptoui' and e == 'i32' else 'i32'
+                return f'(x86_{f}_{i}({x}) as {u})'
             return f'({x} as {u})'
         if f == 'i1':
             if c == 'zext':
@@ -511,6 +511,16 @@ class Function:
         if c in ('mstore', 'scatter'):
             m, f = parts(self.kind(args[2]))
             return f'{"storem" if c == "mstore" else "scatter"}::<{INT.get(f, f)}, {m}>({x[0]}, {on}, {x[2]})'
+        if c in ('compress', 'expand'):
+            return f'{c}({x[0]}, {on}, {x[2]})'
+        if c == 'mload.expand':
+            return f'loadx::<{u}, {n}>({x[0]}, {on}, {x[2]})'
+        if c == 'mstore.compress':
+            return f'storec({x[0]}, {on}, {x[2]})'
+        if c == 'permute.bytes':
+            return f'pickb({x[0]}, {x[1]})'
+        if c == 'scalef':
+            return lanes('scalef($0, $1)') if n else f'scalef({x[0]}, {x[1]})'
         if c in ('permute', 'permute2'):
             k, i = len(args) - 1, INT[parts(self.kind(args[-1]))[1]]
             if e == 'i1':
