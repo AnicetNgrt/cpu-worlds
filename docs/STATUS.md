@@ -33,17 +33,18 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 ## Platform
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
-**The round now,** as of 21:49 UTC: code `8218b7c`, the version for players, 250 flights with 10 runs each. 318 VMs at work of 400 wanted, 30.7 good runs a minute and rising; the last round did 8.7. About 75 dollars an hour.
-**C++:** 183 runs scored, 54 flights drawn twice, none of them failed. The trees that read a value never set were the main cause before (`3567306`).
-**FTLC:** first scores, 5 flights with right pictures, 96 with wrong ones. On those 5, C++ 5.12 and FTLC 2.34 pictures per second, still about 10% uncertain.
-**Odin** is being built for the queue; most of its flights tried so far are equal to C++, but it does not repeat itself everywhere. **Rattle** drew the aqueduct with the same bytes as C++; its program for this round is being built. **Blood** has no whole program yet.
-**It runs by itself:** a starter fills up the VMs, keeps them off host computers of the game, and starts the next round on new drawing code. A new program in `ports/LANGUAGE` on main is taken without a command.
-**Speed of the languages:** one agent each writes the hot parts by hand after [`ports/SPEED.md`](../ports/SPEED.md). Nothing has landed yet.
-**Beside the game:** its VMs lost 0.9% of their time to others with 169 benchmark VMs at work, 2.2% before.
-**Rules:** a score only with right pictures; languages are compared by their ratio on the same VM.
-**Next:** Odin and Rattle into the round, the cause of FTLC's soft patches on open ground, the table of processor models.
+**New rule since 22:10 UTC:** every version flies all 250 flights before players get it, and the round follows the version that players have, see [release](../contracts/release.md). First version checked: `ffe2c77`, 250 of 250 without a crash at 22:57 UTC. The check took 45 minutes, the goal is 10; it has not run without a hand yet.
+**Found by it:** `8218b7c` ended itself over the dunes in three flights, the drawing threads had too little stack. Repaired in `3a8738f`, in place before any player got that version.
+**Last full comparison,** code `8218b7c`, 22:25 UTC: right pictures in 246 flights for C++, 158 for Odin, 43 for FTLC. On the 42 flights they share: C++ 3.36, Odin 3.11, FTLC 1.49 pictures per second.
+**The round now,** `dd1b0e6`, C++ only: about 30 flights do not repeat, it lacks the repair of the trees. `ffe2c77` has it and is next.
+**FTLC:** 13 to 22% less processor time on two flights (`bfe3222`), and the main cause of its wrong pictures repaired (`52c53a8`). It does not build on `ffe2c77` yet. **Rattle** is on main for all towns, without a score. **Blood** has no whole program.
+**g++ and clang draw different grass** from the same line of the game, so part of the wrong pictures is no fault of Odin or Rattle. The line is being searched.
+**Speed of the queue:** 130 to 155 good runs a minute with 390 VMs, about 78 dollars an hour. New VMs need 6 to 9 minutes to load their disk, so VMs now stay from one version to the next. Many VMs vanish, 322 in two hours, reason not known.
+**Beside the game:** its VMs lost 0.9% of their time to others at 22:01 UTC, 2.2% before the benchmark grew.
+**Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
+**Next:** a check without a hand in 10 minutes, then all languages on `ffe2c77`.
 
-**Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery with `tools/pair`.
+**Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery. `tools/pair` is off until it has a VM of its own.
 
 - Menu trips without the old stop-and-go route: branch `t3/controls-and-travel-in-the-live-game`. Missing: one trip flew through the moon Cinder, a dead stop in open space when a plan comes late twice, removal of the old route.
 - On `main`: at Bell city a player flying by hand goes from 242 to 45 m/s in one step. Dropping onto a deck at Rim city is not tested.
