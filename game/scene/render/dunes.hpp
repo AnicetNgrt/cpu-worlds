@@ -4,6 +4,7 @@
 // Its shapes are grown by planets/simulate/dune_kinds.cpp and laid out by the winds of the year, see dune-file.hpp.
 #include "simd.hpp"
 #include "dune-file.hpp"
+#include "footprint.hpp"
 #include "yearly-rain.hpp"
 #include <algorithm>
 #include <array>
@@ -64,10 +65,9 @@ struct Bed {
                 dst.resize(pitch*pitch);
                 const auto& src=mip[m-1];
                 int row=2*w+3;
-                for(int j=0;j<w;++j)for(int i=0;i<w;++i){
-                    int t=(j*2+1)*row+2*i+1;
-                    dst[(j+1)*pitch+i+1]=.25f*((src[t]+src[t+1])+(src[t+row]+src[t+row+1]));
-                }
+                footprint::reduce(2*w,2*w,
+                    [&](int i,int j){return src[(j+1)*row+i+1];},
+                    [&](int i,int j,float h){dst[(j+1)*pitch+i+1]=h;});
             }
         }
         integrate();

@@ -1,6 +1,7 @@
 #pragma once
 #include "voxel.hpp"
 #include "film-pack.hpp"
+#include "footprint.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -21,16 +22,18 @@
 //   ice, haze, turning, height (bytes), wind eastward and northward (1/64 m/s around 32768), threads of ice on cells half as wide.
 //   Cube: how far simulated turbulence (simulate/eddies.cpp) moves the air, 10 bits for x, y, z.
 //   Longitude runs from -180 to 180 degrees, latitude from south to north.
-// In memory a moment is: cells of 4 bytes, the same half as fine, four sizes in all; 1024 x 512 winds of 2 x 16 bits;
+// In memory a moment is: the area hierarchy of the four fields, 1024 x 512 winds of 2 x 16 bits;
 // then the ice with its threads, a byte for each fine cell, every row with its first cells once more at the end.
 namespace peri::met {
 struct Film {
-    static constexpr int cells=4096,sizes=4,winds=1024,eddies=64;
+    static constexpr int cells=4096,winds=1024,eddies=64;
+    using Fields=footprint::Field<cells>;
+    static constexpr int sizes=Fields::levels;
     // Mm, widths of the cube of eddies. The map holds nothing narrower than the wide one, wide eddies carry the small ones.
     static constexpr float wideFolds=.6f,folds=.1f;
     static constexpr float weather=40.f;                       // seconds of weather in a second of the game
     static constexpr int fine=2*cells,row=fine+4;               // bytes from one row of fine ice to the next
-    static constexpr size_t area=size_t(cells)*cells/2,windAt=area*85/64,iceAt=windAt+winds*winds/2,moment=iceAt+size_t(row)*cells/4;
+    static constexpr size_t windAt=Fields::space,iceAt=windAt+winds*winds/2,moment=iceAt+size_t(row)*cells/4;
     const uint32_t* first=nullptr;
     int count=0;
     float apart=1;
@@ -71,7 +74,7 @@ struct Film {
         together(many,[&](int k){
             uint32_t* here=to+k*moment;
             threaded(here);
-            for(int wide=cells;wide>cells>>(sizes-1);wide/=2){coarser(here,wide);here+=size_t(wide)*wide/2;}
+            Fields::build(here,reinterpret_cast<const uint8_t*>(here+iceAt),row);
         });
         munmap(at,bytes);
     }
@@ -87,7 +90,7 @@ private:
         Room(const char* packed,size_t size){
             const char* folder=std::getenv("PERI_AURELIA_CACHE");
             if(folder&&*folder){
-                name=std::string(folder)+"/"+std::filesystem::path(packed).filename().string()+".open";
+                name=std::string(folder)+"/"+std::filesystem::path(packed).filename().string()+".sums";
                 std::error_code none;
                 std::filesystem::create_directories(folder,none);
                 lock=open((name+".lock").c_str(),O_RDWR|O_CREAT|O_CLOEXEC,0644);
@@ -136,15 +139,6 @@ private:
                 west=here;here=east;
             }
             std::memcpy(line+fine,line,4);
-        }
-    }
-    static void coarser(uint32_t* from,int wide){
-        uint32_t* to=from+size_t(wide)*wide/2;
-        for(int y=0;y<wide/2;y+=2)for(int x=0;x<wide;x+=2){
-            const uint32_t* c=from+size_t(y)*wide+x;
-            uint32_t sum=0;
-            for(int k=0;k<32;k+=8)sum|=((c[0]>>k&255)+(c[1]>>k&255)+(c[wide]>>k&255)+(c[wide+1]>>k&255)+2)/4<<k;
-            *to++=sum;
         }
     }
 };
@@ -209,11 +203,12 @@ struct Transport {
         return mix(line(at),line(addi(at,ivec(Film::row))),y-j);
     }
     template<class Read> static inline auto sampled(int wide,F longitude,F latitude,const Read& read){
-        const F x=longitude*float(wide)-.5f,y=lo(wide/2-1.001f,hi(0,latitude*float(wide/2)-.5f));
+        const F x=longitude*float(wide)-.5f,y=wide==2?F(0):lo(wide/2-1.001f,hi(0,latitude*float(wide/2)-.5f));
         const F i=floorF(x),j=floorF(y);
         const I row=muli(toI(j),wide),left=toI(i)&ivec(wide-1),right=addi(toI(i),ivec(1))&ivec(wide-1);
         const F u=x-i;
         auto line=[&](I at){return read(addi(at,left)).lerp(read(addi(at,right)),u);};
+        if(wide==2)return line(row);
         return line(row).lerp(line(addi(row,ivec(wide))),y-j);
     }
     struct Pair {F a,b; inline Pair lerp(Pair q,F t)const{return {mix(a,q.a,t),mix(b,q.b,t)};}};
@@ -289,14 +284,24 @@ struct Transport {
                 const float cell=100.53f/wide;
                 const F coarser=k+1<Film::sizes?smooth(.7f*cell,1.4f*cell,width):F(0),take=left*(1-coarser);
                 if(any(take>0)){
+                    const size_t n=Film::Fields::count(k);
+                    const F scale=Film::Fields::weight(k);
                     const Tracer q=sampled(wide,x,y,[&](I at){
                         const I c=fetch(size,at);
-                        return Tracer{toF(c&ivec(255)),toF(shr(c,8)&ivec(255)),toF(shr(c,16)&ivec(255)),toF(shr(c,24))};});
+                        if(k==0){
+                            const F part=toF(bytes(size+n,at)&ivec(3))*.25f;
+                            return Tracer{toF(c&ivec(255))+part,toF(shr(c,8)&ivec(255)),toF(shr(c,16)&ivec(255)),toF(shr(c,24))};
+                        }
+                        const I d=fetch(size+n,at);
+                        if(k<=3)return Tracer{toF(c&ivec(65535))*scale,toF(shr(c,16))*scale,toF(d&ivec(65535))*scale,toF(shr(d,16))*scale};
+                        const auto value=[&](I v){return F(_mm512_cvtepu32_ps(v))*scale;};
+                        return Tracer{value(c),value(d),value(fetch(size+2*n,at)),value(fetch(size+3*n,at))};
+                    });
                     sum={sum.wet+take*q.wet,sum.soot+take*q.soot,sum.spin+take*q.spin,sum.top+take*q.top};
                 }
                 left=left*coarser;
                 if(!any(left>0))break;
-                size+=size_t(wide)*wide/2;
+                size+=Film::Fields::words(k);
             }
             const F thin=smooth(1.4f*50.265f/Film::cells,.7f*50.265f/Film::cells,width);
             if(any(thin>0))sum.wet=mix(sum.wet,threads(moment,x,y),thin);

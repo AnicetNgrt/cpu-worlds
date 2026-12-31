@@ -1,5 +1,6 @@
 #pragma once
 #include "inventory.hpp"
+#include "footprint.hpp"
 #include <memory>
 #include <type_traits>
 #if defined(__AVX512F__)
@@ -35,7 +36,7 @@ struct Spectrum {
         return from(x+(b.pair()-x)*t,crown+(b.crown-crown)*t);
     }
     Spectrum operator+(Spectrum b)const{return {area+b.area,power+b.power,crown+b.crown};}
-    Spectrum mean()const{return {area*.25f,power*.25f,crown*.25f};}
+    Spectrum operator*(float t)const{return {area*t,power*t,crown*t};}
 };
 static_assert(sizeof(Spectrum)==sizeof(Spectrum::Pair)+sizeof(Block));
 inline Block floorPower(Block soil,Block herbs){return soil+(herbs-soil)*undergrowth;}
@@ -73,7 +74,7 @@ inline Spectrum middle(const Spectrum& a,const Spectrum& b){
 struct Population {
     Block area;
     Population operator+(Population b)const{return {area+b.area};}
-    Population mean()const{return {area*.25f};}
+    Population operator*(float t)const{return {area*t};}
     Population blend(Population b,float t)const{return {area+(b.area-area)*t};}
 };
 inline Population middle(Population a,Population b){return {(a.area+b.area)*.5f};}
@@ -144,10 +145,9 @@ struct Orbit {
             const int n=size>>(k+1);
             mip[k].alloc(n);
             auto& prev=mip[k-1];
-            for(int y=0;y<n;y++)for(int x=0;x<n;x++){
-                int p=2*x+4*y*n;
-                mip[k].put(x+y*n,(prev.get(p)+prev.get(p+1)+prev.get(p+2*n)+prev.get(p+2*n+1)).mean());
-            }
+            footprint::reduce(2*n,2*n,
+                [&](int x,int y){return prev.get(x+y*2*n);},
+                [&](int x,int y,Spectrum cell){mip[k].put(x+y*n,cell);});
         }
     }
 };
@@ -264,10 +264,10 @@ struct alignas(64) PatchGrid {
                 v[3*y+x]={parts(active.at(neighbor(p.x+x-1,p.y+y-1,size)).seed)};
             else v[3*y+x]=raw(p.x+x-1,p.y+y-1);
         }
-        node[0]=(v[0]+v[1]+v[3]+v[4]).mean();
-        node[4]=(v[1]+v[2]+v[4]+v[5]).mean();
-        node[20]=(v[3]+v[4]+v[6]+v[7]).mean();
-        node[24]=(v[4]+v[5]+v[7]+v[8]).mean();
+        node[0]=footprint::mean(v[0],v[1],v[3],v[4]);
+        node[4]=footprint::mean(v[1],v[2],v[4],v[5]);
+        node[20]=footprint::mean(v[3],v[4],v[6],v[7]);
+        node[24]=footprint::mean(v[4],v[5],v[7],v[8]);
         node[2]=middle(v[1],v[4]);
         node[22]=middle(v[7],v[4]);
         node[10]=middle(v[3],v[4]);
