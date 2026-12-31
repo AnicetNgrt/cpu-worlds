@@ -7,28 +7,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
-#include <memory>
 #include <vector>
 #include <omp.h>
-#include "core.h"
-#include "frame.hpp"
-#include "terrain.hpp"
-namespace peri { using namespace std; }
-#include "simd.hpp"
-#include "ranges.hpp"
-#include "erosion.hpp"
-#include "craters.hpp"
-#include "dunes.hpp"
+#include "today.hpp"
 #include "../state/world.hpp"
 using namespace cw; namespace game = peri::geo;
-constexpr double R = 1e7, SEA = 7790, WHOLE = 4000, SOFT = 5000; constexpr int64_t BLOCK = 64; constexpr double AT_RIVER = 10'000; constexpr float LEAST = 5, HOLDS = 30;  // m; cells that are looked at together; m and m3/s: how far at most and how strong at least a river that a place lives from; m3/s, a weaker one is turned aside by land that rises
+constexpr double R = 1e7, WHOLE = 4000, SOFT = 5000; constexpr int64_t BLOCK = 64; constexpr double AT_RIVER = 10'000; constexpr float LEAST = 5, HOLDS = 30;  // m; cells that are looked at together; m and m3/s: how far at most and how strong at least a river that a place lives from; m3/s, a weaker one is turned aside by land that rises
 namespace trunks = game::hydro::trunks;
 // Today's rivers as the game stores them: a gauge every 130 to 180 m, each with the way to the next one
-// The ground that a player finds today, m over the sea; under water its bed
-double today(const V3& at) {
-  static thread_local auto frame = std::make_unique<peri::geo::Frame>(); const V3 p = unit(at) * 10.0178; frame->init(0, p.x, p.y, p.z);
-  return frame->scalarHeight * 1e6 - SEA - std::max(-double(frame->bedOffset), frame->riverWet > 0.5 ? double(frame->riverDepth) : 0.0);
-}
 struct Rivers {
   struct Gauge { V3 at; float high, flow; int next, above; };  // above: the strongest gauge that runs into it, -1 at a spring
   std::vector<Gauge> all;
@@ -63,7 +49,7 @@ int main(int argc, char** argv) {
     const V3 middle = at(BLOCK / 2, BLOCK / 2); double reach = 0; for (int k = 0; k < 4; k++) reach = std::max(reach, length(at(double(k & 1) * BLOCK, double(k >> 1) * BLOCK) - middle) * R); std::vector<Place> here; for (const Place& q : places) if (length(q.at - middle) * R < q.wide + WHOLE + SOFT + reach) here.push_back(q);
     if (!here.empty()) for (int64_t y = 0; y < BLOCK; y++) for (int64_t x = 0; x < BLOCK; x++) {
       const V3 d = at(double(x) + .5, double(y) + .5); double open = 1; for (const Place& q : here) open = std::min(open, soft((length(d - q.at) * R - q.wide - WHOLE) / SOFT)); if (open >= 1) continue;
-      const int64_t i = g.index({corner.face, corner.x + x, corner.y + y}); double sum = 0; for (int q = 0; q < 4; q++) sum += today(at(double(x) + .25 + .5 * (q & 1), double(y) + .25 + .5 * (q >> 1)));
+      const int64_t i = g.index({corner.face, corner.x + x, corner.y + y}); double sum = 0; for (int q = 0; q < 4; q++) sum += live::today(at(double(x) + .25 + .5 * (q & 1), double(y) + .25 + .5 * (q >> 1)));
       ground[size_t(i)] = float(sum / 4), held[size_t(i)] = float(1 - open), area += g.area(i); }
   }
   // A place that stands at a river keeps it: the whole course of today's river goes along, as a way from cell to cell

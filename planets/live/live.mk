@@ -14,7 +14,7 @@ $(OUT)/specks: live/specks.cpp live/squares.hpp $(wildcard $(GAME)/render/*.hpp)
 $(OUT)/live_drainage: live/drainage.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/fold_belt: live/fold_belt.cpp live/land.hpp live/squares.hpp state/beds.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 # What the law of rock keeps of the live land
-$(OUT)/live_old_land: live/old_land.cpp live/frame.hpp live/land.hpp live/plates.hpp simulate/plates.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
+$(OUT)/live_old_land: live/old_land.cpp live/today.hpp live/frame.hpp live/plates.hpp simulate/plates.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -ffp-contract=off $< -o $@
 $(OUT)/live_climate: live/climate.cpp live/frame.hpp simulate/climate.cpp simulate/climate.hpp simulate/climate_flow.hpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/climate.cpp simulate/climate.cpp -o $@
 $(OUT)/live_weather: live/weather.cpp live/frame.hpp simulate/climate.cpp simulate/climate.hpp simulate/climate_flow.hpp simulate/clouds.cpp simulate/clouds.hpp state/air.hpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) -DPART_FRAME -I$(GAME) live/weather.cpp simulate/climate.cpp simulate/clouds.cpp -o $@
 $(OUT)/live_maps: live/maps.cpp live/frame.hpp simulate/plants.hpp plants/kinds.def $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@

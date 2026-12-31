@@ -1,15 +1,11 @@
 // What the law of rock (simulate/bedrock.cpp) keeps of today's Pelagos: live_old_land <places.txt> <data>   Needs the game's maps, named as in its settings.
 // Writes into <data>/pelagos: plates.txt (middle and turn), places.txt (middle, m around it, mean height there), and at level 4 the fields old_coast (m to the coast, below 0 in the sea), old_land (the same without small islands and inner seas) and old_high (m, the land over some 70 km). All in the frame whose z is the axis the world turns round.
 #include <fstream>
-#include "core.h"
-#include "terrain.hpp"
-#include "frame.hpp"
-#include "land.hpp"
+#include "today.hpp"
 #include "plates.hpp"
 #include <queue>
 using namespace cw; using namespace cw::live;
 constexpr double R = RADIUS[PELAGOS], SMALL = 5e10, INNER = 2.5e12;  // m2: islands smaller than this go, except those with a place on them, and seas inside the land; the law makes its own
-double today(V3 d) { const auto q = peri::geo::layers_at(d.x, d.y, d.z, 4); return q.whole + lith::adjust(R * d.x, R * d.y, R * d.z, q.ridge); }
 int main(int argc, char** argv) {
   if (argc != 3) return fprintf(stderr, "usage: live_old_land <places.txt> <data>\n"), 2;
   World w(argv[2], PELAGOS, 4); const Grid& g = w.grid; const std::string to = std::string(argv[2]) + "/pelagos/"; const size_t all = size_t(g.cells); auto coast = w.field("old_coast"), land = w.field("old_land"), high = w.field("old_high");
