@@ -380,6 +380,7 @@
  "PERI_TWILIGHT": "1",
  "PERI_VALLEYS": "",
  "PERI_VESPER": "{game}/maps/solve-2aedb10fbca5ab14cca8f06b5117ae34e012b5eccf2f07d0d02a55f8fc5bbb28.pga",
+ "PERI_VESPER_FLOWS": "{game}/maps/72f0914333387bd7-vesper-flows.bin",
  "PERI_VOIDS": "{game}/maps/2b331b440d087cac-pelagos.pcv",
  "PERI_VOLCANIC_RIM": "1",
  "PERI_VOLCANO": "{game}/maps/civ-61ce97ac7af23895137b5a8cb4a22e34be747a42e9b70ef02c1754f92d41ccf0/volcano/volcanoes-24.vol",

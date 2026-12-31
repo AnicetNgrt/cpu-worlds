@@ -109,17 +109,25 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 ## In the live game
 
-The look, in `game/scene/render/flows.hpp` and `igneous.hpp`:
+The flows are simulated on the game's own ground by [`live/vesper_flows.cpp`](../live/vesper_flows.cpp), 3.3 million eruptions in 1.5 million years. The game reads the result as a map (PERI_VESPER_FLOWS, 8192 x 8192 cells of 6 km, 313 MB, made in 5 minutes on 16 cores). The ground itself does not change.
 
-- The ground is a stack of lava sheets. Sources stand 320 km apart, in a lattice of cells in space, so no side or pole is special. A sheet runs down the slope of the map over 120 km. It is made of lobes four times narrower, and so on over nine sizes down to 5 m.
-- A sheet's age is what the map calls recent, 2^(17 (1 - recent)) years, times -3 ln(rank). Banks are 0.25 times the root of their width high (gravity 11.35 m/s²).
-- Heat: only sheets younger than about 200 years, and in them the newest lobes, in a channel in the middle, along fronts and banks. A field younger than a year glows at most of its lobes.
-- Colour: black glass, grey-brown after about 100 years, rust after some thousands, then dust. No two flows have the same tone. It weathers in patches, and last where the basins filled, so black stays between the rust. Ash is dark, as basalt is. Sulphur frost lies where gas comes up and on high old ground.
+- Volcanoes: 23,500, at least 160 km apart. Most of the lava comes out where melt rises (the map's "vents") and the crust is torn (troughs of the map). There the rift opens along the trough, up to 700 km long. Older than 60,000 years, lava came evenly from all volcanoes, as the mantle turns over in some 100,000 years (chosen).
+- Rate: 3 mm a year over the planet, as in the simulation of the whole planet. One eruption: 10 to 30,000 km³. A flow is 3 to 14 m thick, strength / (weight · slope).
+- Way: lava takes the ground that is easiest to reach. A slope of 1 in 900 makes the way down e times easier, so steep land gets long tongues and level land wide sheets. What lies there leads the next flow around it.
+- The map keeps the flow on top: its age, the way it ran, its number. Cells 2, 4, 8 ... times wider keep the mean age and the share that still glows, for views from afar.
+
+The look, in `game/scene/render/flows.hpp`, `flow-map.hpp` and `igneous.hpp`:
+
+- Each cell of the map is one lobe of its flow, the youngest on top. It is made of lobes four times narrower that run in its direction, over six sizes down to 6 m. Between two flows stands a bank 0.25 times the root of its width high (gravity 11.35 m/s²), between lobes of one flow a fifth of that. Dust buries both after a million years.
+- Heat: half of a flow is dark after 24 years. Then melt lies open in a channel in the middle of the newest lobes and along their fronts. Small vents burn and smoke only on lava younger than some hundred years.
+- Colour: black glass, grey after a thousand years, rust after ten thousand, with dust on it after some hundred thousand. No two flows have the same tone, and each weathers in patches.
+- Sulphur frost lies where the lava is young for 100 km around, since volcanoes that work breathe it out, on flows that are cold: yellow close to them, white farther off.
 
 The air of Vesper is solved in cells of longitude and latitude, which shrink to slivers at the poles. `game/scene/render/poles.hpp` evens out each new state once, before the first tile of a picture, over the width of a cell at the equator, and spreads the heat of the volcanic sheet to neighbouring cells. Without it a star stands on the poles and squares glow on the night side. Vents still read their own cell. Within 1,500 km of the pole the clouds keep some rays.
 
-Tools in `planets/live/`. They fill files the game already reads, so the game's code does not change.
+Tools in `planets/live/`. 
 
+- `vesper_flows`: the lava flows, see above.
 - `vesper_map`: the whole planet as the game's map of Vesper (PERI_VESPER). The game adds the map to 17 bands of noise and lets the map turn them down,
   to 0.185 at the least. The band 15 km wide alone is 1,020 m high (root mean square, 40,000 points); our whole planet has 98 of 100 places within 1,630 m.
   So the tool works out the wide bands at each cell and takes them off the map height. 2048 cells across (as the live file) hold bands down to 37 km, 8192 cells down to 15 km.

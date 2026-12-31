@@ -234,7 +234,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     if(resolveBed){
         conduit=frame.carved.read<3,false,true>(frame.layers,hit.dp,frontal);
         natural=1.f-frame.grade.weight(hit.dp);
-        conduit.glow=conduit.glow*natural;
+        conduit.glow=conduit.glow*natural*(chart?lay.works:F(1.f));
         conduit.lip=conduit.lip*natural;
         conduit.bowl=conduit.bowl*natural;
     }
@@ -362,7 +362,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         cell=cell+float((j&2)?-.449f:.49f)*layer.value;
         parent=crust.field;
     }
-    F ventHeat=smooth(.038f,.881f,s.dune);
+    F ventHeat=smooth(.038f,.881f,s.dune)*(chart?lay.works:F(1.f));
     F apron=smooth(.063f,.711f,s.crust);
     F flow=smooth(1.045f,.106f,flowGrade);
     // Only young lava glows: in its channel, at its fronts, between its newest lobes. The rest is rock, however low it lies.
@@ -503,6 +503,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         fracture=fracture+(high+low-2*fracture)*(1.f/6);
     }
     F exposed=sat(supply*(.236f*vent+.815f*fracture+.14f*opening+.157f*ventHeat)+.196f*third*(1-plates));
+    exposed=hi(exposed,lay.fed*(.50f+.45f*sat(.5f+grain)));      // a lava river is open melt with rafts of crust on it
     F film=sat((.191f+.909f*supply)*ribbon*(.43f+.817f*shear+.193f*grain+.162f*glaze));
     exposed=hi(exposed,film*sat(.79f+.216f*shear+.23f*grain));
     // Conductive skin growth. A shared stream of cooling parcels feeds
@@ -628,21 +629,18 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     basalt=basalt*(sat(.683f+.351f*chilledFold-.327f*crustFracture+.134f*clinker)*1.35f);
     F bloom=0,glassy=0;
     if(chart){
-        // Fresh lava is black glass. Its iron rusts in thousands of years, then dust and sulphur make it pale.
-        // Sulphur frost gathers near vents that breathe, and on high old ground, where it is cold.
-        const F weather=sat(.5f+.45f*grain+.24f*lamina+.25f*clinkerAge+.17f*cell);
-        const F old=.40f*(1.f-rock.snow)+.35f*lay.tone+1.3f*(weather-.5f)-.30f*(cover-.35f);      // it weathers in patches, last where the basins filled: black glass stays between the rust
-        V stone=mix(V(.024f,.020f,.020f),V(.050f,.040f,.037f),smooth(.08f,.36f,old));
-        stone=mix(stone,V(.122f,.058f,.036f),smooth(.34f,.62f,old));
-        stone=mix(stone,V(.140f,.086f,.057f),smooth(.70f,1.05f,old));
+        // Fresh lava is black glass, grey after a thousand years. Then its iron rusts, and dust gathers on the oldest plains. No two flows weather alike.
+        // Volcanoes that still work breathe sulphur: it settles as frost on every flow around them that is cold.
+        const F weather=sat(.5f+.45f*grain+.24f*lamina+.25f*clinkerAge+.17f*cell),old=flows::log2F(lay.years+1.f)+2.4f*lay.tone+3.2f*(weather-.5f);
+        V stone=mix(V(.017f,.015f,.016f),V(.046f,.041f,.040f),smooth(5.f,10.5f,old));
+        stone=mix(stone,V(.076f,.036f,.024f),smooth(10.5f,14.f,old));
+        stone=mix(stone,V(.190f,.106f,.059f),smooth(15.5f,18.5f,old));
         const F safe=(1.f-sat(.88f*stream+1.57f*exposed+.59f*tear))*(1.f-smooth(593.f,886.f,skin));
-        const F sharp=1.f/sqrtF(.0289f+.164f*pigment);
-        const F gas=.62f*rock.activity+.38f*rock.heat+.45f*smooth(.0f,.6f,.76f*mantle.value+.40f*graben.field),cold=smooth(8150.f,9300.f,lay.high+90.f*lay.tone)*smooth(.30f,.62f,1.f-rock.snow);
-        const F frost=smooth(-1.f,1.f,(.62f*gas+.42f*cold+.20f*weather+.16f*lay.tone-.24f*slope-1.f)*sharp*.5f);
-        bloom=frost*safe*smooth(.16f,.40f,1.f-rock.snow);
-        glassy=sat(1.f-2.6f*old)*sat(1.11f-.72f*clinker-.48f*voids);
-        stone=stone*hi(.35f,.62f+.76f*weather+.12f*glaze-.35f*tear-.30f*voids)*hi(.4f,1.f+.75f*lay.tone);
-        const V ash=mix(V(.560f,.430f,.170f),V(.600f,.560f,.440f),cold);
+        const F frost=smooth(.25f,1.25f,1.15f*lay.gas+.40f*(weather-.5f)+.45f*lay.tone-.25f*slope);
+        bloom=.72f*frost*safe*smooth(5.5f,8.5f,flows::log2F(lay.years+1.f)+1.5f*lay.tone+(weather-.5f));
+        glassy=sat(1.6f-.16f*old)*sat(1.11f-.72f*clinker-.48f*voids);
+        stone=stone*hi(.35f,.72f+.56f*weather+.12f*glaze-.35f*tear-.30f*voids);
+        const V ash=mix(V(.600f,.560f,.440f),V(.560f,.430f,.170f),smooth(.5f,.95f,lay.gas));
         basalt=skylight::display(mix(stone,ash*(.70f+.45f*weather),bloom*.86f));
     }
     if(live){

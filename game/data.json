@@ -7,6 +7,7 @@
 ["maps/4d7f0668560add06-pelagos.rain", 78766256, "4d7f0668560add0658b47fa2b2701f58568662ac425c3daa9c079a4b5f9a5a1f", ["gateway", "worker"]],
 ["maps/50e328979a85f8bf-pelagos.pco", 335544448, "50e328979a85f8bff76bb4578ed465db3745d055da28cad7efe045894e0a1384", ["gateway", "worker"]],
 ["maps/6ffc47f1a1c68ce7-pelagos.rov", 48479348, "6ffc47f1a1c68ce7957b748a992a24dc9086153ab02f5680136adbb06a3347a6", ["gateway", "worker"]],
+["maps/72f0914333387bd7-vesper-flows.bin", 313172096, "72f0914333387bd753e829ab71d4b7001e3233f7aac9e3a3ba572cea6576d4e3", ["worker"]],
 ["maps/763382bef9629acb-clouds-of-aurelia.pack", 98539680, "763382bef9629acb0021ebbfcb2650a7f811c386f2a160298ee61d428caefd71", ["worker"]],
 ["maps/7660180f450280ad-pelagos.snow", 13127816, "7660180f450280ad5f49dfe6225e2deae5a3f3583ae67fbe5f5bcc374f9615f9", ["gateway", "worker"]],
 ["maps/800555ac30c46640-pelagos.pda", 581250992, "800555ac30c46640a1949b762adacb79b935551c32f58ee9cd2e97df380a8a59", ["gateway", "worker"]],
