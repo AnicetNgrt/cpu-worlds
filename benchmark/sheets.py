@@ -3,11 +3,13 @@
 
 sheets.py OLD NEW   the checks of two versions, by their commits. Runs on the queue's VM, beside the queue and slower than it
 
-It reads the pictures that both checks kept, see look() in line.py, and writes into sheets/NEW: lists.json, which goes into the check's
-answer, a sheet with an old and a new picture side by side for each flight of the lists, and index.html that shows them all.
+It reads the pictures that both checks kept, see look() in line.py, each flight as soon as it is there, while the others still fly. In sheets/NEW
+it keeps index.html, which grows meanwhile, with a sheet for each flight on it: an old and a new picture side by side. When all have flown it writes
+lists.json, which goes into the check's answer.
 
 changed   the flights that changed most as one sees it. A picture is made of squares of 16 pixels, each with its mean colour. The number is the
-          difference in colour of the largest changed area, times the root of its share of the picture. The groups of groups() are always there
+          difference in colour of the largest changed area, times the root of its share of the picture. The groups of groups() are always there, but of the flights at night only
+          those that changed most have a sheet
 glaring   what no version should bring: squares of pure white, pure black or a colour at the end of the scale, and hard edges on the lines between
           squares of 16 pixels, that the old picture does not have there. The number is their share of the picture in thousandths
 pixels    how far each flight's pictures are from the old ones, exactly. Two versions that should draw the same have no flight here
@@ -17,7 +19,8 @@ import concurrent.futures, html, json, math, os, shutil, sqlite3, struct, subpro
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import line
 
-MOST = 20  # flights in each list
+MOST = 20  # flights in each list,
+NIGHT = 30  # and of those at night that have a sheet
 HIGH = 20_000  # metres above the lowest place that any flight has at this world, from where a flight is one from high up
 SUN = -.39, .2, 1  # where the light comes from, see sunDir in game/scene/core.h
 ASKED = 'harbour-ship', 'lookout-ark', 'watershed'  # parts of the names of flights that people want to see each time
@@ -105,19 +108,25 @@ def glare(old, new):
     return [round((sum(out[:3]) + 2 * out[3]) * 1000 / whole, 2), *out]
 
 
-def compare(job):
-    flight, old, new, (w, h) = job
-    a, b = decode(old, w, h), decode(new, w, h)
+def compare(flight, old, new, size, folder):
+    """What changed in a flight, what glares, and a sheet for each."""
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(lambda kept: decode(kept, *size), (old, new))
     changed = max(([*seen(p, q), i] for i, (p, q) in enumerate(zip(a, b))), key=lambda r: (r[0], r[3]))  # the last one if none changed so that one sees it
     glaring = max(([*glare(p, q), i] for i, (p, q) in enumerate(zip(a, b))), key=lambda r: r[0])
+    for name, (number, *_, i) in (('changed', changed), ('glaring', glaring)):
+        if name == 'changed' or number:
+            sheet(a[i], b[i], f'{folder}/{name}-{flight}.jpg', f'{flight}   picture {i + 1}   {number}')
     return flight, changed, glaring
 
 
-def sheet(old, new, size, picture, path, words):
-    w, h = size
-    pair = [f'[{i}:v]select=eq(n\\,{picture}),drawtext=text={t}:x=24:y=24:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=10[{t}]' for i, t in enumerate(('old', 'new'))]
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', f'{line.HOME}/right/{old}', '-i', f'{line.HOME}/right/{new}', '-filter_complex',
-                    ';'.join(pair) + f";[old][new]hstack,pad=iw:ih+56:0:56:black,drawtext=text='{words}':x=24:y=10:fontsize=36:fontcolor=white", '-frames:v', '1', '-q:v', '2', path], check=True, stdin=subprocess.DEVNULL)
+def sheet(old, new, path, words):
+    import numpy
+    h, w = old.shape[1:]
+    text = "drawtext=text='{}':x={}:y={}:fontsize=36:fontcolor=white"
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gbrp', '-s', f'{2 * w}x{h}', '-i', '-', '-vf',
+                    ','.join([text.format(t, x, 24) + ':box=1:boxcolor=black@0.6:boxborderw=10' for t, x in (('old', 24), ('new', w + 24))] + ['pad=iw:ih+56:0:56:black', text.format(words, 24, 10)]),
+                    '-frames:v', '1', '-q:v', '2', path], check=True, input=numpy.concatenate((old, new), axis=2).tobytes())
 
 
 def groups(tracks):
@@ -137,59 +146,76 @@ def groups(tracks):
                                             ('at night', places[-1][0] >= 0 and places[-1][2] < 0)) if yes] for flight, places in at.items()}
 
 
+def lists_of(found, why):
+    """The lists, from the flights that were compared so far."""
+    found = sorted(found, key=lambda f: -f[1][0])
+    why = {f: ['changed most'] * (i < MOST) + why[f] for i, (f, *_) in enumerate(found)}
+    drawn = {f for f, w in why.items() if w and w != ['at night']} | set([f for f, w in why.items() if 'at night' in w][:NIGHT])
+    return {'glaring': [{'flight': f, 'number': g[0], 'white': g[1], 'black': g[2], 'loud': g[3], 'edges': g[4], 'picture': g[5] + 1, 'sheet': f'glaring-{f}.jpg'}
+                        for f, _, g in sorted((f for f in found if f[2][0] > 0), key=lambda f: -f[2][0])[:MOST]],
+            'changed': [{'flight': f, 'number': c[0], 'area': c[1], 'colour': c[2], 'picture': c[3] + 1, 'groups': why[f], 'sheet': f'changed-{f}.jpg' if f in drawn else None} for f, c, _ in found if why[f]]}
+
+
+def show(folder, old, new, lists, why, same, of, over):
+    """index.html, and the sheets it shows."""
+    rows = [*lists['glaring'], *lists['changed']]
+    sheets = {r['sheet'] for r in rows if r['sheet']}
+    for past in set(f for f in os.listdir(folder) if f.endswith('.jpg')) - sheets:
+        os.remove(f'{folder}/{past}')
+    for name in sheets:
+        if not os.path.exists(f'{folder}/{name}'):
+            os.link(f'{folder}.all/{name}', f'{folder}/{name}')
+    parts = [('White, black, loud colours or edges of squares that the old version does not have', lists['glaring'], [])]
+    parts += [(name.capitalize(), [r for r in lists['changed'] if name in r['groups']], sorted(f for f in same if name in why[f])) for name in ('changed most', 'asked for', 'from high up', 'at night')]
+    page = [f'<!doctype html><meta charset=utf-8><title>{new} beside {old}</title><style>body{{background:#111;color:#eee;font:16px system-ui;margin:24px}}a{{color:#8cf}}img{{width:100%;display:block;margin:4px 0 28px}}</style>',
+            '' if over else '<meta http-equiv=refresh content=30>',
+            f"<h1>{new} beside {old}</h1><p>Old on the left, new on the right. {len(same)} of {of} flights draw the same. {over or 'The others are still coming: this page grows.'}",
+            *(f'<p><a href=#{i}>{words}: {len(rows)}</a>' for i, (words, rows, _) in enumerate(parts))]
+    for i, (words, rows, alike) in enumerate(parts):
+        page.append(f'<h2 id={i}>{words}</h2>' + (f"<p>The same as before: {', '.join(alike)}" if alike else ''))
+        page += [f"<p>{html.escape(r['flight'])}, picture {r['picture']}, number {r['number']}<img loading=lazy src='{r['sheet']}'>" for r in rows if r['sheet']]
+        if small := [f"{r['flight']} {r['number']}" for r in rows if not r['sheet']]:
+            page.append(f"<p>Changed less, as numbers: {', '.join(small)}")
+    with open(f'{folder}/index.new', 'w') as f:
+        f.write(''.join(page))
+    os.rename(f'{folder}/index.new', f'{folder}/index.html')
+
+
 def make(old, new):
     db = sqlite3.connect(f'file:{line.HOME}/queue.db?mode=ro', uri=True)
     db.row_factory = sqlite3.Row
-    begun, same, pixels, pair, jobs = set(), [], [], {}, []
+    folder, same, pixels, jobs, why, before = f'{line.HOME}/sheets/{new}', [], [], {}, None, None
+    for d in (folder, folder + '.all'):
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
     with concurrent.futures.ProcessPoolExecutor(8) as pool:
-        while True:  # beside the flights: each is compared when it is there
+        while True:
             runs = db.execute("select flight, track, state from run join version on version.id=run.n where language='check' and name=? and flight not like '%~%'", (new,)).fetchall()
+            why = why or groups({r['flight']: r['track'] for r in runs})
             for r in runs:
-                if r['state'] != 'done' or r['flight'] in begun:
+                if r['state'] != 'done' or r['flight'] in jobs or r['flight'] in same:
                     continue
-                begun.add(r['flight'])
                 a, b = (line.look(db, v, r['flight'], r['track']) for v in (old, new))
                 if a and b and a['marks'] == b['marks']:
                     same.append(r['flight'])
                 elif a and b:
                     numbers = json.loads(db.execute("select numbers from result join version on version.id=result.n where language='check' and name=? and flight=? and json_extract(numbers, '$.kept')=? limit 1", (new, r['flight'], b['kept'])).fetchone()['numbers'])
-                    pair[r['flight']] = a['kept'], b['kept'], numbers['size']
-                    jobs.append(pool.submit(compare, (r['flight'], *pair[r['flight']])))
+                    jobs[r['flight']] = pool.submit(compare, r['flight'], a['kept'], b['kept'], numbers['size'], folder + '.all')
                     if off := [o for o in numbers.get('off') or [] if o[0]]:
                         pixels.append({'flight': r['flight'], 'pictures': len(off), 'share': max(o[0] for o in off), 'colour': max(o[1] for o in off), 'group': max(o[2] for o in off)})
-            if all(r['state'] in ('done', 'failed') for r in runs):
+            over = all(r['state'] in ('done', 'failed') for r in runs) and all(j.done() for j in jobs.values())
+            found, missing = [j.result() for j in jobs.values() if j.done()], len(runs) - len(same) - len(jobs)
+            if over or (len(found), len(same)) != before:
+                before, lists = (len(found), len(same)), lists_of(found, why)
+                show(folder, old, new, lists, why, same, len(runs), over and f'{len(jobs)} do not, {missing} have no pictures to compare.')
+            if over:
                 break
             time.sleep(3)
-        found = [j.result() for j in jobs]
-    missing = len(runs) - len(same) - len(jobs)
-    why = groups({r['flight']: r['track'] for r in runs})
-    found.sort(key=lambda f: -f[1][0])
-    for flight, *_ in found[:MOST]:
-        why[flight].insert(0, 'changed most')
-    changed = [f for f in found if why[f[0]]]
-    glaring = sorted((f for f in found if f[2][0] > 0), key=lambda f: -f[2][0])[:MOST]
-    lists = {'pictures': {'against': old, 'same': len(same), 'differ': len(jobs), 'without': missing},
-             'changed': [{'flight': f, 'number': c[0], 'area': c[1], 'colour': c[2], 'picture': c[3] + 1, 'groups': why[f], 'sheet': f'changed-{f}.jpg'} for f, c, _ in changed],
-             'glaring': [{'flight': f, 'number': g[0], 'white': g[1], 'black': g[2], 'loud': g[3], 'edges': g[4], 'picture': g[5] + 1, 'sheet': f'glaring-{f}.jpg'} for f, _, g in glaring],
-             'pixels': sorted(pixels, key=lambda p: -p['share'])}
-    folder = f'{line.HOME}/sheets/{new}'
-    shutil.rmtree(folder + '.new', ignore_errors=True)
-    os.makedirs(folder + '.new')
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        list(pool.map(lambda r: sheet(*pair[r['flight']], r['picture'] - 1, f"{folder}.new/{r['sheet']}", f"{r['flight']}   picture {r['picture']}   {r['number']}"), lists['changed'] + lists['glaring']))
-    with open(f'{folder}.new/lists.json', 'w') as f:
+    shutil.rmtree(folder + '.all')
+    lists.update(pictures={'against': old, 'same': len(same), 'differ': len(jobs), 'without': missing}, pixels=sorted(pixels, key=lambda p: -p['share']))
+    with open(f'{folder}/lists.new', 'w') as f:
         json.dump(lists, f)
-    with open(f'{folder}.new/index.html', 'w') as f:
-        f.write(f'<!doctype html><meta charset=utf-8><title>{new} beside {old}</title><style>body{{background:#111;color:#eee;font:16px system-ui;margin:24px}}img{{width:100%;display:block;margin:4px 0 28px}}</style>'
-                f'<h1>{new} beside {old}</h1><p>Old on the left, new on the right. {len(same)} of {len(runs)} flights draw the same, {len(jobs)} do not, {missing} have no pictures to compare.')
-        parts = [('White, black, loud colours or edges of squares that the old version does not have', lists['glaring'], [])]
-        parts += [(name.capitalize(), [r for r in lists['changed'] if name in r['groups']], sorted(f for f in same if name in why[f])) for name in ('changed most', 'asked for', 'from high up', 'at night')]
-        for i, (words, rows, alike) in enumerate(parts):
-            f.write(f'<p><a style=color:#8cf href=#{i}>{words}: {len(rows)}</a>')
-        for i, (words, rows, alike) in enumerate(parts):
-            f.write(f'<h2 id={i}>{words}</h2>' + (f"<p>The same as before: {', '.join(alike)}" if alike else '') + ''.join(f"<p>{html.escape(r['flight'])}, picture {r['picture']}, number {r['number']}<img loading=lazy src='{r['sheet']}'>" for r in rows))
-    shutil.rmtree(folder, ignore_errors=True)
-    os.rename(folder + '.new', folder)
+    os.rename(f'{folder}/lists.new', f'{folder}/lists.json')
     for past in sorted((os.path.join(line.HOME, 'sheets', d) for d in os.listdir(f'{line.HOME}/sheets')), key=os.path.getmtime)[:-line.CHECKS]:
         shutil.rmtree(past)
     print(json.dumps({**lists, 'pixels': len(pixels)}))
