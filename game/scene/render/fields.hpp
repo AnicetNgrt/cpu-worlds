@@ -1744,7 +1744,7 @@ struct Frame {
                 double relief=0.;
                 for(int k=10;k<=12;k++)relief+=height[k]*(layers[k].origin-double(spectra[0][k].mean));
                 const double inherited=fan::incision::drainage?eroded.fraction*eroded.sheet.mantle.inherited:0.;
-                const float stone=float((beforeDesert-beforeClasts)+relief*(1.+inherited));
+                const float stone=float((beforeDesert-beforeClasts)+relief*(1.-rolled+inherited));
                 const float room=dunes::room(float(beforeDesert-7790.),lakeStage,riverMargin,float(worked));
                 const float spare=std::min(desertRise,std::max(0.f,room-desertRise));
                 const float mobile=dunes::curve(1.f-2.f*float(worked));
@@ -2403,7 +2403,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     F separation=0,hardBed=0;
     V separationSlope(0),hardSlope(0);
     F drift=0,mid=0,rim=0,small=0;V smallSlope(0);
-    F shoreLand=0,shoreSoil=0,shoreGrain=0;V shoreSlope(0),shoreTilt(0),shoreRough(0),shoreBand(0),shoreRange(0);      // relief that waves take away near the sea, see shoreline.hpp
+    F shoreLand=0,shoreSoil=0,shoreGrain=0;V shoreSlope(0),shoreTilt(0),shoreBand(0),shoreRange(0);      // relief that waves take away near the sea, see shoreline.hpp
     F foldDepth=0,capGrowth=0;
     V capSlope(0),parentSlope(0);F olderUnit=0;
     V middleSlope(0),rimSlope(0);
@@ -2793,7 +2793,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         else layer=layer+delta*blend-retired;
         if(id==0&&k>=6&&k<=12){
             const F over=(value-spectra[0][k].mean)*(blend*s.amp);
-            if(k<9){shoreLand=shoreLand+over*ground.rough;if constexpr(shading)shoreSlope=shoreSlope+grad*(blend*ground.rough);}else if(k==9){shoreSoil=over;if constexpr(shading)shoreTilt=grad*blend;}else{shoreGrain=shoreGrain+over;if constexpr(shading)shoreRough=shoreRough+grad*blend;}
+            if(k<9){shoreLand=shoreLand+over*ground.rough;if constexpr(shading)shoreSlope=shoreSlope+grad*(blend*ground.rough);}else if(k==9){shoreSoil=over;if constexpr(shading)shoreTilt=grad*blend;}else shoreGrain=shoreGrain+over;
         }
         const V gBefore=g;if(id==0&&k>=8&&k<=12)small=small+(folds?(delta*blend-retired)*ground.rough:delta*blend-retired);
         if constexpr(shading){if(id==0&&k>=11)foldRise=foldRise+(delta*blend-retired+s.originOffset);if(id==0&&k==10){foldWide=grad*blend;recentWide=recent;}}
@@ -3220,8 +3220,11 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     }
     if constexpr(fixedId==0){
         const F open=mask(dry,(islet<.0001f)&(ground.pool.head<.0001f));
-        if(any(open>0.f)){V tilt=g;const F gone=shoreline::worn<shading>(frame.reliefOrigin,p,surfaceAxis,layer-datum.low-riverCut,shoreLand,shoreSoil,shoreGrain,ground.rough,open,carveGuide-shoreBand+shoreRange,shoreSlope,shoreTilt,shoreRough,tilt,&quartz,&rolled);
-            layer=layer-gone;if constexpr(shading){const auto here=absF(gone)>0.f;tilt=mask(tilt,here);g=g+tilt;bedGradient=bedGradient+tilt;}}
+        if(any(open>0.f)){V tilt=g;const F gone=shoreline::worn<shading>(frame.reliefOrigin,p,surfaceAxis,layer-datum.low-riverCut,shoreLand,shoreSoil,shoreGrain,ground.rough,open,carveGuide-shoreBand+shoreRange,shoreSlope,shoreTilt,recentSlope,tilt,&quartz,&rolled);
+            layer=layer-gone;if constexpr(shading){const auto here=absF(gone)>0.f;tilt=mask(tilt,here);g=g+tilt;
+                // Stones and small humps that the waves have planed off are gone from every measure of them. bedGradient never held their slope (it ends at the band of 30 m), so it gives none back: else each stone leaves its negative, a pit with straight edges.
+                bedGradient=bedGradient+tilt+(recentSlope-surfaceAxis*dot(recentSlope,surfaceAxis))*rolled;
+                const F stay=1.f-rolled;standing=standing*stay;foldWide=foldWide*stay;foldWorn=foldWorn*stay;foldRise=foldRise*stay;rock=rock*stay;oldClast=oldClast*stay;}}
     }
     if constexpr(shading)if(id==0){       // the sand of open shores; none where a river lays down its mud. Shell and coral by a warm sea, quartz and bits of shell by a cool one
         const F over=layer-datum.low,loose=quartz;quartz=F(0.f);
@@ -3325,8 +3328,8 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         }
         // Restore the bed at the mean of the three fine bands (7.53,
         // 1.85, .432 m) with the same transfer as the exposed bank.
-        stoneRelief=recent*(1.f+deposit.inherited-unload)+active*loose;
-        if constexpr(shading)stoneGrade=recentSlope+foldTilt-g;
+        stoneRelief=recent*(1.f-rolled+deposit.inherited-unload)+active*loose;
+        if constexpr(shading)stoneGrade=recentSlope*(1.f-rolled)+foldTilt-g;
         layer=layer+active*loose-unload*recent;
         if constexpr(shading){foldRise=foldRise+active*loose-unload*(recent-recentWide);foldWide=foldWide*(1.f-unload);foldWorn=foldWorn*(1.f-unload);standing=standing*(1.f-unload);}
         if constexpr(shading){
