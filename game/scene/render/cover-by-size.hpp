@@ -9,6 +9,8 @@
     static double plantRange(int layer){return layer==5?111.:layer==3?6.8:layer==4?38.:layer==0?9.8:layer==1?(Colony::enabled()?27.:18.):(Colony::enabled()?62.:34.);}
     static double stoneCell(int layer){return layer==4?61.:layer==3?14.7:layer==2?3.72:layer==1?.978:.319;}
     static double stoneRange(int layer,bool known=false){return stones::range(layer,known);}
+    // How far beside the ground a ray saw the search still marks seeds, in metres. Kinds 0-5 are plants, 6-10 stones.
+    static double coverBeside(int kind){return kind==5?2.4*plantCell(5):kind<6?plantCell(kind):stoneCell(kind-6);}
     // Square pixels one cell of ground must fill before its plant is worth a visit, and from where it stands in full.
     static constexpr double cellFrom=8.,cellFull=24.;
     static float cellShare(const Camera& c,double cell,Vec base,Vec up,Vec slope,float real,float range){
@@ -85,7 +87,7 @@
                     const double grain=double(far)*px,wide=.75*across*grain,deep=.75*down*grain/s;
                     for(int k=0;k<kinds;k++){
                         const double cell=k<6?plantCell(k):stoneCell(k-6),range=k<6?plantRange(k):stoneRange(k-6,f.landSheet.inside>.5);
-                        const double pad=(k==5?2.4:1.)*cell;
+                        const double pad=coverBeside(k);
                         if(far*lens>range+(deep+pad)*lens||far+deep+pad<range)continue;
                         if(cell*cell*s<.5*cellFrom*grain*grain&&far>1.5*range)continue;
                         const double W=wide+pad,L=std::min(deep,40.*cell)+pad;const int nw=int(std::ceil(W/(.35*cell)/2)),nl=int(std::ceil(L/(.35*cell)/2));
@@ -138,10 +140,10 @@
         catch(...){std::lock_guard<std::mutex> hold(gate);for(auto& q:kept)if(q==yard)q.reset();yard.reset();throw;}
     }
     // The search always covers the whole picture, so that every piece of it, on whatever machine, knows the same plants. A piece
-    // leaves out only strips whose tallest plant, 3.2 m to any side, cannot reach it.
+    // leaves out only strips whose tallest plant, 3.2 m to any side, cannot reach it, wherever beside the seen ground it is rooted.
     // A stone's shadow reaches further than a plant (metres). The whole picture still decides with 3.2 m.
-    bool coverHere(const CoverStrip& q,float metres=3.2f)const{
-        const float scale=1.f/float(screen::metres(view,std::max(.5f,q.near))),room=16.f+3.2f*scale,far=16.f+metres*scale;
+    bool coverHere(const CoverStrip& q,int kind,float metres=3.2f)const{
+        const float scale=1.f/float(screen::metres(view,std::max(.5f,q.near))),room=16.f+3.2f*scale,far=16.f+(metres+float(coverBeside(kind)))*scale;
         return q.bottom+room>=0.f&&q.top-room<=view.h&&q.right+room>=0.f&&q.left-room<=view.w&&
                q.bottom+far>=band.first&&q.top-far<=band.last&&q.right+far>=band.left&&q.left-far<=band.right;
     }

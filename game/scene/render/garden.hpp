@@ -4791,8 +4791,9 @@ struct Garden {
                 sowRow(row,axis,a,b,j,lo,hi,0);
             }
             }
-            size_t farAt=0;
-            if(coverFar(layer,layer+1))for(const auto& q:yard->strips[layer])if(coverHere(q)&&(slice<0||int(farAt++%sowSlices)==slice)){
+            // The order of sowing shows in single pixels. So the place in the whole list decides who sows a strip, not how many of them
+            // this rectangle keeps, and every piece of the picture sows in the same order.
+            if(coverFar(layer,layer+1))for(const auto& q:yard->strips[layer])if((slice<0||int((&q-yard->strips[layer].data())%sowSlices)==slice)&&coverHere(q,layer)){
                 auto& row=distantRow;const int u=(q.axis+1)%3,v=(q.axis+2)%3;
                 row.start=q.x0;row.row=q.j;row.plants.clear();row.beds.clear();row.fences.clear();row.stocks.reset();
                 SeedShell::visit<false>(q.axis,u,v,q.back?-1.:1.,R,cell,q.x0+shard,q.x0+31,shards,q.j,layer,body,
@@ -5319,7 +5320,7 @@ struct Garden {
                 SeedShell::visit<true>(axis,a,b,eye[axis],R,cell,start,i0+count,shards,j,layer,body,
                 [&](const int* i_,const double* d_,Dice s_,float o_){lay(i_,d_,s_,o_,false);});
             }
-            if(coverFar(6+layer,7+layer))for(const auto& q:yard->strips[6+layer])if(coverHere(q,3.2f+5.f*float(cell))){
+            if(coverFar(6+layer,7+layer))for(const auto& q:yard->strips[6+layer])if(coverHere(q,6+layer,3.2f+5.f*float(cell))){
                 const int u=(q.axis+1)%3,v=(q.axis+2)%3;
                 SeedShell::visit<true>(q.axis,u,v,q.back?-1.:1.,R,cell,q.x0+shard,q.x0+31,shards,q.j,layer,body,
                 [&](const int* i_,const double* d_,Dice s_,float o_){if(q.mask>>(i_[u]-q.x0)&1u)lay(i_,d_,s_,o_,true);});
