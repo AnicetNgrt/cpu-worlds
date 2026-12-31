@@ -3314,8 +3314,10 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         if(any(((over<9.f)|(made.sand>0.f))&(over>-14.f)&(islet<.0001f))){
             const V at=V(float(frame.crust.xyz[0]),float(frame.crust.xyz[1]),float(frame.crust.xyz[2]))+p;const F lat2=sq(biosphere::latitude(at))/dot(at,at),warm=smooth(.27f,.17f,lat2);
             const F open=mask((1.f-sat(1.6f*riverCover))*smooth(-14.f,-4.f,over),(islet<.0001f)&(ground.pool.head<.0001f)),
-                shell=open*(.86f*warm*(made.sand+(1.f-made.share)*smooth(5.6f,3.f,over))),cool=open*(made.sand*(1.f-warm)*(.3f+.7f*smooth(-5.f,-.8f,over)));
-            coral=hi(coral,hi(shell,cool));quartz=cool/hi(shell+cool,1.e-4f);soaked=smooth(1.1f,.2f,over);
+                shell=open*warm*(made.sand+.86f*(1.f-made.share)*smooth(5.6f,3.f,over)),cool=open*(made.sand*(1.f-warm)*(.3f+.7f*smooth(-5.f,-.8f,over)));
+            // Shell and quartz occupy disjoint parts of the same deposit.
+            // A warm dry beach has the same extent as the ground under a root.
+            coral=hi(coral,sat(shell+cool));quartz=cool/hi(shell+cool,1.e-4f);soaked=smooth(1.1f,.2f,over);
         }
     }
     if(shaped&&any((islet<.0001f)&(dry>0.f))){

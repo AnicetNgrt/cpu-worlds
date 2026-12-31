@@ -224,7 +224,7 @@ inline V mirrored(V n,F altitude){
     }
     const Column c=sample<false>(n,climate::sample(n),ecology::region(n),supply);
     // The foot of the shore is bare: pale on warm coasts, the soil of the place elsewhere.
-    const V sand=warmcoast::on()?mix(c.soil,V(.905f,.862f,.775f),smooth(.27f,.17f,sq(biosphere::latitude(n)))):c.soil;
+    const V sand=warmcoast::on()?mix(c.soil,landsheet::coastSand(c.bedrock,F(0.f),F(0.f),F(0.f)),smooth(.27f,.17f,sq(biosphere::latitude(n)))):c.soil;
     return mix(c.albedo,sand,smooth(2.6f,.9f,altitude));
 }
 inline V illuminate(const Column& c,F diffuse,F direct,F visibility,F terminator){

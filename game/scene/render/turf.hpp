@@ -251,7 +251,11 @@ inline V surface(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F 
     // the inland material actually occupies its projected area.
     F level=(f.level-7790.f)+hit.field.raw;
     F channel=sel(hit.field.lake>.0001f,F(1),smooth(.04f,1.82f,level));
-    beach=beach*smooth(480.f,141.f,metres)*(1.f-channel*sat(hit.field.riverCover));
+    // Resolve the physical sand edge before weighting its grain detail.
+    // Using the strength of the detail as the amount of sand moves the
+    // edge across a pixel when only the size of that pixel has changed.
+    const F grainWeight=smooth(480.f,141.f,metres);
+    beach=mask(beach*(1.f-channel*sat(hit.field.riverCover)),grainWeight>0.f);
     if(planted)beach=F(0);
     if(!any((opacity>0.f)|(beach>0.f)))return ground;
     F width=.593f*pixel+.407f*sqrtF(footprint*pixel);
@@ -300,6 +304,7 @@ inline V surface(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F 
         turf=mix(turf,lawn,hit.field.coast);      // the law of the shore knows where its sand ends
         beach=beach*(1.f-mask(turf*hi(mix(mapped,smooth(0.f,.30f,column.sward),open),lawn),hit.field.islet<.0001f));
     }
+    beach=beach*grainWeight;
     V below=ground;
     seedbedLight::Patch sand;
     if(any(beach>0.f)){

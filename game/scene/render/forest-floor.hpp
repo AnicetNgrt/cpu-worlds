@@ -18,7 +18,8 @@ inline F coastTurf(const Frame& f,const Intersection& hit,const terrestrial::Col
     if(!any(air>0.f))return F(0.f);
     const F lush=(1.f-landplants::inside(hit.up))*air*community::coastal(sat(c.grass+c.trees*cover::undergrowth))*community::unsalted(above,hit.field.riverCover)*
         (1.f-community::parched(biosphere::seasonal()?ecology::drought(c.guilds):c.dry));
-    return community::ramp(lush*1.25f)*community::turfed(community::sandy(latitude2,above,hit.field.riverCover),community::lump(f.crust.xyz,hit.dp,width));
+    const F sandy=(1.f-hit.field.coast)*community::sandy(latitude2,above,hit.field.riverCover);
+    return community::ramp(lush*1.25f)*community::turfed(sandy,community::lump(f.crust.xyz,hit.dp,width))*(1.f-hit.field.beachSand());
 }
 // The kept grass between the houses of a town, as the seeds have it: no sand patches in it.
 inline F townTurf(const Frame& f,const Intersection& hit,F h){
@@ -428,10 +429,10 @@ inline void meadow(const Frame& f,const Intersection& hit,V d,const terrestrial:
     // Nor on a beach, where its seeds do not grow, on sand laid over the ground, on any pale sand or on rock.
     const F above=F(float(f.level))+hit.field.raw-hit.field.carved-7790.f,river=hit.field.riverCover;
     F land=community::unsalted(above,river);
-    const F sandy=warmcoast::on()?mask(community::sandy(sq(biosphere::latitude(hit.up)),above,river),hit.field.islet<1.f):F(0.f);
+    const F sandy=warmcoast::on()?mask((1.f-hit.field.coast)*community::sandy(sq(biosphere::latitude(hit.up)),above,river),hit.field.islet<1.f):F(0.f);
     if(any(sandy>0.f))land=land*community::turfed(sandy,community::lump(f.crust.xyz,hit.dp,sqrtF(pixel*footprint)));
     if(any(land<1.f))land=hi(land,hi(townTurf(f,hit,above+7790.f),community::bank(river,hit.field.margin)));
-    const F free=land*(1.f-sat(film.coverage)*smooth(.38f,.55f,film.albedo.y))*(1.f-smooth(.44f,.56f,receiver.y)*smooth(.50f,.60f,receiver.z/hi(.01f,receiver.x)))*
+    const F free=land*(1.f-hit.field.beachSand())*(1.f-sat(film.coverage)*smooth(.38f,.55f,film.albedo.y))*(1.f-smooth(.44f,.56f,receiver.y)*smooth(.50f,.60f,receiver.z/hi(.01f,receiver.x)))*
         (1.f-smooth(.45f,.85f,c.rock))*(1.f-smooth(.05f,.12f,hit.field.standing));
     const F area=mask(plants*free*.92f*from(11.6f,18.4f,5.f,9.5f)*smooth(.10f,.55f,sward)*sat(roots)*(1.f-sat(film.exposed))*
         (1.f-sat(c.frost))*smooth(.4f,.05f,hit.field.riverWet),resolved>0.f);
