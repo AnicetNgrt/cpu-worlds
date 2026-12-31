@@ -20,6 +20,8 @@ TRIAL = os.environ.get('CPUW_TRIAL')
 JOB = f'bench-trial-{TRIAL}' if TRIAL else 'bench-worker'  # the label of its VMs
 STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
 HAD = 2  # versions that players had last, whose pictures the queue never deletes: a step back is normal
+DRY = 1200  # seconds without a result after which only FEW VMs are kept until results come again. On 31 December 350 VMs brought nothing for two hours and cost 150 dollars
+FEW = 20
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
 BUILT = f'{PRIVATE}/benchmark-built.json'  # Releases.built, for the next start of this program
@@ -452,6 +454,7 @@ class Keeper:
         self.made, self.away, self.hosts, self.mute, self.leaving = [], {}, set(), set(), set()  # mute: whose worker never asked for work
         self.first = None  # the version of the round while it has first runs to do
         self.most = 0  # how many VMs were wanted when it looked last
+        self.fed = time.time()  # when results came last
         self.apart, self.asked, self.rest, self.harm = None, 0, 0, 0  # asked: when the last batch was; until when few VMs are asked for: after a bad batch, after plugs that harmed the game
 
     def turn(self):
@@ -479,7 +482,7 @@ class Keeper:
         placed = {host(v) for v in stay if v['ip']}
         self.hosts |= placed
         most = min(STEPS[self.step], max(now['least'], min(now['waiting'] + now['running'], max(20, int(now['work_s'] / 120)))))  # for 2 minutes of work no VM is started
-        self.most = most
+        most = self.most = self.fewer(now, most)
         self.made = [m for m in self.made if m[0] > time.time() - 300]
         if len(stay) >= most or self.rest > time.time() or self.harm > time.time():
             plugs = []
@@ -515,6 +518,12 @@ class Keeper:
         self.pace(private, now, most, len(plugs))
         return most
 
+    def fewer(self, now, most):
+        """How many VMs are worth their money: a few when many bring nothing."""
+        if (now['rate'] or 0) >= 1 or not now['vms'] or not (now['waiting'] or now['running']):
+            self.fed = time.time()
+        return min(most, FEW) if time.time() - self.fed > DRY else most
+
     def pace(self, private, now, most, plugs):
         """Goes a step up when most VMs work and a step down when the game suffers. Says it on the page when too few work."""
         lost, t = stolen(private), time.time()
@@ -527,6 +536,8 @@ class Keeper:
         elif lost > self.quiet + HARM and self.step and t - self.since > 180:
             self.step, self.since = self.step - 1, t
             print(f'The game loses {lost:.1f}% to its hosts, {self.quiet:.1f}% before: one step down to {STEPS[self.step]} VMs', flush=True)
+        if t - self.fed > DRY:
+            why = why or f'No run came back for {DRY // 60} minutes, so only {FEW} VMs are kept.'
         if now['vms'] < 0.8 * most:
             self.low, self.since = self.low or t, t
             if t - self.low > LATE:
