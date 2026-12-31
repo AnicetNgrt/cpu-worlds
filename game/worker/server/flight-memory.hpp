@@ -10,6 +10,11 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
+#include <map>
+#include <set>
+#include <thread>
+#include <utility>
+#include <vector>
 #include <sys/mman.h>
 #include <pthread.h>
 #include <time.h>
@@ -33,9 +38,9 @@ struct Heap {
     size_t limit=0;
     std::atomic<size_t> next{0};
     std::atomic<unsigned> threads{0};
-    // Reserve for scene and traversal buffers. Keep bulk transfers,
-    // continuously mapped world data and tiny objects on the system heap.
-    static constexpr size_t smallest=128,largest=2u<<20;
+    // Reserve for scene and traversal buffers. Tiny objects stay on
+    // the system heap, blocks from 64 KiB on come from Large.
+    static constexpr size_t smallest=128,largest=65535;
     Bin bins[shards*classes];
     Byte* reserve(size_t n)noexcept{
         auto current=next.load(std::memory_order_relaxed);
@@ -100,10 +105,97 @@ struct Heap {
         return true;
     }
 };
-static std::atomic<Heap*> pool{nullptr};
-static size_t lazyAhead=0;
 // Pages are only asked for, never written: the part in question may already be in use.
 static bool wantPages(unsigned char* p,size_t n)noexcept{return ::madvise(p,n,23)==0;}      // MADV_POPULATE_WRITE; a system without it gives the pages at the first use
+// Blocks of 64 KiB and more that pictures need and give back, for the scene and for all towns. The system would clear every
+// page of such a block when it is touched, and stop all processors for a moment when it is given back, while the other
+// threads wait. So a free block keeps its pages and is used again. Free memory is ready (has its pages) or bare (has none).
+// All threads make `first` bytes ready at the start. After that one thread, beside the pictures, always keeps some ready,
+// and gives back what nobody needed for five seconds: much at once is needed only on arrival. Beyond `limit` a block comes
+// from where it came from before. The bytes of a new block are not zero.
+struct Large {
+    static constexpr size_t page=4096,smallest=65536,limit=size_t(8)<<30,piece=size_t(16)<<20,crumb=size_t(1)<<20,
+        first=size_t(1)<<30,least=size_t(128)<<20,most=size_t(256)<<20;      // ready and free: made up to `least`, kept up to `most`
+    struct Free {
+        std::map<size_t,size_t> byPlace;                   // offset -> length. Neighbours are one
+        std::set<std::pair<size_t,size_t>> bySize;         // length, offset
+        size_t all=0;
+        void cut(std::map<size_t,size_t>::iterator i){all-=i->second;bySize.erase({i->second,i->first});byPlace.erase(i);}
+        void put(size_t at,size_t n){byPlace.emplace(at,n);bySize.emplace(n,at);all+=n;}
+        void add(size_t at,size_t n){
+            const auto after=byPlace.lower_bound(at);
+            if(after!=byPlace.begin()){const auto before=std::prev(after);if(before->first+before->second==at){at=before->first;n+=before->second;cut(before);}}
+            if(after!=byPlace.end()&&after->first==at+n){n+=after->second;cut(after);}
+            put(at,n);
+        }
+        // The smallest that is long enough. False: there is none.
+        bool take(size_t n,size_t& at){
+            const auto q=bySize.lower_bound({n,0});if(q==bySize.end())return false;
+            const size_t length=q->first;at=q->second;
+            cut(byPlace.find(at));if(length>n)put(at+n,length-n);
+            return true;
+        }
+    };
+    Byte* start=nullptr;
+    std::mutex guard;
+    Free ready,bare;
+    size_t unused=0;                                       // the least that was ready and free since the thread looked last
+    std::vector<uint32_t> pages=std::vector<uint32_t>(limit/page);      // of the block that begins here
+    bool ours(const void* p)const noexcept{return uintptr_t(p)-uintptr_t(start)<limit;}
+    void* take(size_t n){
+        n=(n+page-1)&~(page-1);
+        std::lock_guard<std::mutex> hold(guard);
+        size_t at;if(!ready.take(n,at)&&!bare.take(n,at))return nullptr;
+        unused=std::min(unused,ready.all);
+        pages[at/page]=uint32_t(n/page);
+        return start+at;
+    }
+    void give(void* p){
+        const size_t at=uintptr_t(p)-uintptr_t(start);
+        std::lock_guard<std::mutex> hold(guard);
+        ready.add(at,size_t(pages[at/page])*page);
+    }
+    bool open(int workers){
+        auto* memory=static_cast<Byte*>(::mmap(nullptr,limit,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0));
+        if(memory==MAP_FAILED)return false;
+        std::atomic<size_t> next{0};std::vector<std::thread> all;
+        for(int k=0;k<workers;++k)all.emplace_back([&]{for(size_t at;(at=next.fetch_add(piece))<first;)wantPages(memory+at,piece);});
+        for(auto& t:all)t.join();
+        start=memory;ready.put(0,first);bare.put(first,limit-first);return true;
+    }
+    // A stretch is out of both lists while its pages come or go, so nobody else can have it.
+    void tend(){
+        for(unsigned round=1;;++round){
+            size_t at=0,surplus=0;bool more=false;
+            {
+                std::lock_guard<std::mutex> hold(guard);
+                more=ready.all<least&&bare.take(piece,at);
+                if(!more&&round%1000==0){surplus=unused>most?(unused-most)&~(page-1):0;unused=ready.all;}      // every five seconds
+            }
+            if(more){
+                if(!wantPages(start+at,piece))return;
+                std::lock_guard<std::mutex> hold(guard);ready.add(at,piece);continue;
+            }
+            while(surplus>=crumb){                         // the longest first: what is free lies in many parts
+                size_t n;
+                {
+                    std::lock_guard<std::mutex> hold(guard);
+                    if(ready.all<=most)break;
+                    n=std::min({piece,surplus,ready.bySize.rbegin()->first});
+                    if(n<crumb||!ready.take(n,at))break;
+                }
+                ::madvise(start+at,n,MADV_DONTNEED);surplus-=n;
+                {std::lock_guard<std::mutex> hold(guard);bare.add(at,n);}
+                rest();
+            }
+            rest();
+        }
+    }
+    static void rest(){timespec t{0,5000000};nanosleep(&t,nullptr);}
+};
+static std::atomic<Heap*> pool{nullptr};
+static std::atomic<Large*> large{nullptr};
+static size_t lazyAhead=0;
 static void* fillAhead(void* v){
     auto* h=static_cast<Heap*>(v);
     for(size_t done=lazyAhead;done<h->limit;){
@@ -137,9 +229,15 @@ static void prepare(int workers){
     lazyAhead=std::min<size_t>(n,size_t(128)<<20);      // MiB kept ready beyond what was handed out
     wantPages(memory,lazyAhead);
     pthread_t t;if(!pthread_create(&t,nullptr,fillAhead,p))pthread_detach(t);
+    auto* blocks=new Large;
+    if(blocks->open(workers)){large.store(blocks,std::memory_order_release);std::thread([blocks]{blocks->tend();}).detach();}
+    else delete blocks;
     pool.store(p,std::memory_order_release);
 }
 static void* allocate(size_t n,size_t align=alignof(std::max_align_t),bool fail=false){
+    if(n>=Large::smallest&&align<=Large::page)
+        if(auto* p=large.load(std::memory_order_acquire))
+            if(auto* q=p->take(n))return q;
     if(auto* p=pool.load(std::memory_order_acquire))
         if(auto* q=p->take(n,align))return q;
     if(!n)n=1;
@@ -170,12 +268,16 @@ static void* attempt(size_t n,size_t align=alignof(std::max_align_t))noexcept{
 }
 static void dispose(void* ptr)noexcept{
     if(!ptr)return;
+    if(auto* p=large.load(std::memory_order_acquire))
+        if(p->ours(ptr)){p->give(ptr);return;}
     if(placeTook&&placeTook(ptr))return;
     if(auto* p=pool.load(std::memory_order_acquire))
         if(p->give(ptr))return;
     std::free(ptr);
 }
 }
+// For the towns (place-store.cpp): a block they need after the start, or nothing when there is none.
+extern "C" void* largeBlock(std::size_t n)noexcept{auto* p=worker_memory::large.load(std::memory_order_acquire);return p?p->take(n):nullptr;}
 void* operator new(std::size_t n){return worker_memory::allocate(n);}
 void* operator new[](std::size_t n){return worker_memory::allocate(n);}
 void* operator new(std::size_t n,std::align_val_t a){return worker_memory::allocate(n,std::size_t(a));}
