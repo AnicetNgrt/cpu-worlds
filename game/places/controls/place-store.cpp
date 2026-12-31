@@ -403,10 +403,7 @@ struct Reading {Range* r=nullptr;Reading(const void* p,size_t n){if(!ours(p)||!n
     ~Reading(){if(r)--r->reads;}};
 extern "C" size_t placeRead(void* p,size_t a,size_t n,std::FILE* f){Reading hold(p,a*n);return std::fread(p,a,n,f);}
 extern "C" void* placeStream(void* i,char* p,long n){Reading hold(p,n>0?size_t(n):0);((std::istream*)i)->read(p,n);return i;}
-// What a town needs after the start comes and goes with the pictures: the drawing program has a store for such blocks (server/flight-memory.hpp).
-extern "C" void* largeBlock(size_t)noexcept __attribute__((weak));
 extern "C" void* placeNew(int k,size_t n,size_t al){
-    if(n>=LARGE&&al<=PAGE&&k<MOST&&largeBlock)if(void* p=largeBlock(n))return p;
     if(n>=LARGE&&al<=PAGE&&k<MOST&&begin()){if(void* p=take(k,n,PAGE))return p;}
     if(al>__STDCPP_DEFAULT_NEW_ALIGNMENT__)return ::operator new(n,std::align_val_t(al));return ::operator new(n);}
 extern "C" void* placeMap(int k,void* at,size_t n,int pr,int fl,int fd,off_t off){
