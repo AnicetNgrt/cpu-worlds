@@ -45,7 +45,7 @@ The light byte of a whole planet does not know the sun: it says how much a cloud
 
 | In the file, in this order | Meaning |
 | --- | --- |
-| Head: 8 numbers, uint32 | 0x31485343 (`CSH1`), low kinds L, widths W, columns S along the finest tile, steps T of a table, pieces P along a face, weather cells N along a face, width of a tile in m. Today 4, 7, 512, 64, 256, 1024, 122718. L may grow, so read it |
+| Head: 8 numbers, uint32 | 0x31485343 (`CSH1`), low kinds L, widths W, columns S along the finest tile, steps T of a table, pieces P along a face, weather cells N along a face, width of a tile in m. Today 5, 7, 512, 64, 256, 1024, 122718. L may grow, so read it |
 | L floats | weight that a piece of this kind loses for each metre |
 | W times, for columns of a tile / S (240 m), twice as wide ... 15.3 km: L + 1 tiles of S, S/2, S/4 ... columns a side, one byte, row 0 south | the low kinds, then ice. Low: rank of a column, the share of the tile that has better air, 256 for all. There is cloud where the rank is below the cover. Ice: the logarithm of its thickness, 0 thickest, 255 thinnest. x runs along the wind. A tile has the same width in m on every world, its sides are joined |
 | after each L + 1 tiles: `deep` for each of them, T covers x T ranks, float | thickness of this column for that of the weather |
