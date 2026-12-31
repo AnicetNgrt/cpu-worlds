@@ -2021,7 +2021,7 @@ struct Tile {
         fit();
         local.build(arcs);wide.build(arcs);
     }
-    // The archive keeps what the solver found; width and water of a true stream are put on it here, once for each page. Never wider than the solver's: the bins know an arc only as far as that. Steep rock has no soil to hold the first water: there the solver's falls stay.
+    // The archive keeps what the solver found; width and water of a true stream are put on it here, once for each page. Never wider than the solver's: the bins know an arc only as far as that. Steep rock has no loose ground: there the solver's falls stay.
     void fit(){
         if(arcs.empty())return;
         const double x=double(arcs[0].base.x)+arcs[0].rest.x,y=double(arcs[0].base.y)+arcs[0].rest.y,z=double(arcs[0].base.z)+arcs[0].rest.z;
@@ -2029,10 +2029,10 @@ struct Tile {
         const auto free=[&](Vec p){V edge;return double(value(built.free(V(p),edge)));};
         for(auto& a:arcs){
             const Vec p{float((double(a.base.x)-x)+a.rest.x),float((double(a.base.y)-y)+a.rest.y),float((double(a.base.z)-z)+a.rest.z)},e{p.x+a.length*a.along.x,p.y+a.length*a.along.y,p.z+a.length*a.along.z};
-            const double q=a.flow,r=double(a.flow)+a.df,soil=1.-fade((std::abs(double(a.dz))/a.length-.12)/.25),f=soil*free(p),g=soil*free(e),first=law::first(runoff(x+p.x,y+p.y,z+p.z,sea+a.level)),last=law::first(runoff(x+e.x,y+e.y,z+e.z,sea+a.level+a.dz));
+            const double q=a.flow,r=double(a.flow)+a.df,soil=1.-fade((std::abs(double(a.dz))/a.length-.12)/.25),f=soil*free(p)*law::coast(a.level),g=soil*free(e)*law::coast(double(a.level)+a.dz),first=law::first(runoff(x+p.x,y+p.y,z+p.z,sea+a.level)),last=law::first(runoff(x+e.x,y+e.y,z+e.z,sea+a.level+a.dz));
             const double w0=1.+f*(std::min(1.,law::narrow(q,first)*law::funnel(a.level))-1.),w1=1.+g*(std::min(1.,law::narrow(r,last)*law::funnel(double(a.level)+a.dz))-1.),s0=1.+f*(law::thin(q,first)-1.),s1=1.+g*(law::thin(r,last)-1.);
             const double j0=a.jet*w0,j1=(double(a.jet)+a.dJet)*w1;
-            const double o0=q+f*(law::open(q,first)-q),o1=r+g*(law::open(r,last)-r);
+            const double o0=q+f*(law::seep(q,first,a.substrate[0]-sea)-q),o1=r+g*(law::seep(r,last,a.substrate[1]-sea)-r);
             a.spare=float(a.jet-j0);a.dSpare=float(a.dJet-(j1-j0));a.jet=float(j0);a.dJet=float(j1-j0);a.share=float(s0);a.dShare=float(s1-s0);a.soil=float(f);a.dSoil=float(g-f);a.flow=float(o0);a.df=float(o1-o0);
         }
     }

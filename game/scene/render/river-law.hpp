@@ -2,21 +2,23 @@
 // Included by watershed.hpp in namespace peri::geo::hydro. How wide a stream is, and where its water may stand. One rule for every stream of Pelagos on
 // ground that nobody built on; places keep the rivers that their quays, bridges and mills were made for.
 namespace law {
+// The law gives a stream its shape, not its life: a stream that has started runs on to its hollow or down to the beach. It holds where a river comes down to the sea; inland, streams stay as they were solved. level: of the water over the sea, metres. It only falls on the way down, so no river changes more than once.
+inline double coast(double level){return 1.-fade((level-20.)/40.);}
 // Half the width of a bed full to its banks, metres, and the water it then carries, cubic metres a second, from the land that drains into it: width grows with the 0.38th power of the area, water with
 // the 0.8th (rivers of all climates: Leopold and Maddock 1953, Bieger and others 2015). flow: cells of 128 m, weighted by their rain.
 constexpr double CELL=.016384;      // square kilometres
 inline double half(double flow){return 1.6*std::pow(std::max(flow,1.)*CELL,.38);}
 inline double water(double flow){return .9*std::pow(std::max(flow,1.)*CELL,.8);}
-// The first of the water goes through the soil. The solver starts a bed at 14 cells, a strip of 128 m and two kilometres long, so on an even slope every strip had a stream of its own, side by side
-// like the teeth of a comb. A strip loses 2.1% of its water in each cell, so it never holds more than 48 cells of its own rain; more than that comes only from land that leads its water together.
-// There a stream starts.
-inline double first(double rain){return std::max(14.,60.*rain);}
-inline double open(double flow,double first){return std::max(1.,flow-(first-14.)*std::exp((first-flow)/(2.5*first)));}
-// About one strip in eight keeps a stream, and the water of the others comes to it on its way down: a stream starts with its own land and soon carries that of eight.
+// The solver starts a bed at 14 cells of rain. A strip of 128 m loses 2.1% of its water in each cell, so it fills up to 48 cells of its own rain and no further; more than 40 comes only where land leads its
+// water together. Below that a stream is the brook of its own strip. Above it soon carries the water of eight, for on its way down the brooks beside it join it.
+inline double first(double rain){return std::max(14.,40.*rain);}
+// Waves close the beach before a brook that has only the water of its own strip: it sinks into the sand behind it and seeps through to the sea. Streams that others have joined keep their mouths open.
+// land: height of the ground over the sea, metres. Returns the flow that still runs in the open.
+inline double seep(double flow,double first,double land){const double sunk=(1.-fade((land-2.)/2.5))*(1.-fade((flow/first-1.2)/.4));return flow+sunk*(1.-flow);}
 inline double gather(double flow,double first){return flow*(8.-7.*std::exp(-std::max(flow-first,0.)/first));}
 // The solver's own section is up to seven times as wide and carries a hundred times as much. Its shape stays; these are the shares of it that a true stream has.
-inline double narrow(double flow,double first){return half(gather(flow,first))/std::min(21.,1.43+.936*std::sqrt(open(flow,first)));}
-inline double thin(double flow,double first){const double q=open(flow,first);return water(gather(flow,first))/(q*(.283+.032*std::sqrt(q)));}
+inline double narrow(double flow,double first){return half(gather(flow,first))/std::min(21.,1.43+.936*std::sqrt(flow));}
+inline double thin(double flow,double first){return water(gather(flow,first))/(flow*(.283+.032*std::sqrt(flow)));}
 // Near the sea the tide comes in twice a day and leaves again, and the bed that carries both grows wide like a funnel. level: of the water over the sea, metres.
 inline double funnel(double level){return 1.+4.*std::exp(-std::max(level,0.)/.8);}
 template<class T> inline T most(T a,T b){if constexpr(std::is_same_v<T,F>)return hi(a,b);else return std::max(a,b);}
