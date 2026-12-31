@@ -294,8 +294,8 @@ class Releases:
             if c['code'] == now['code']:
                 break
             newer += [c['commit']] if c['passed'] and not c['trial'] else []
-        # A language is built for the version of the round and for the last one that passed its check: a version that is still being checked may never open
-        wanted = [now['commit']] * (now['commit'] == target or not target or not newer) + newer[:1]
+        # A language is built for the version of the round and for the last two that passed their check: one that is still being checked may never open
+        wanted = newer[:2][::-1] + [now['commit']] * (now['commit'] == target or not target or not newer)
         wrong = dict(w.split('=') for w in private.get('BENCH_BROKEN', '').split())  # {language: the commit of its own code that is known to be wrong}. It waits for the next one
         for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'}:
             if f'BENCH_BUILD_VM_{l.upper()}' not in private:
@@ -310,9 +310,9 @@ class Releases:
             if had_ and had_ != wrong.get(l) and now['commit'] in wanted and (now['ports'].get(l), programs.get(l)) != (had_, sha) and (not flies or not flown['first'] or programs[l] == sha):
                 self.want(private, now['commit'], {'cpp': now['program'], l: sha}, {l: had_})
                 print(f"{l} {had_} flies {now['commit']}{', with the same program as before' * (programs.get(l) == sha)}", flush=True)
-            # What players have goes before what is still being checked, but a language that flies already is first made ready for the next version
-            next_ = next((c for c in sorted(wanted, key=lambda c: (c == now['commit']) == flies) if at != wrong.get(l) and (l, c, at) not in self.bad and self.built.get(f'{l} {c}', [None])[0] != at), None)
-            if (busy := self.building.get(l)) and (busy not in wanted or next_ == now['commit'] != busy and not flies):
+            # The round goes first for a language that has flown nothing in it. The others are first made ready for the versions that players get next, in their order
+            next_ = next((c for c in sorted(wanted, key=lambda c: c != now['commit'] or l in programs) if at != wrong.get(l) and (l, c, at) not in self.bad and self.built.get(f'{l} {c}', [None])[0] != at), None)
+            if (busy := self.building.get(l)) and (busy not in wanted or next_ == now['commit'] != busy and l not in programs):
                 self.ended.add(l)
                 stop(private[f'BENCH_BUILD_VM_{l.upper()}'], l)
             elif next_:
