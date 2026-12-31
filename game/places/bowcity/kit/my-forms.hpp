@@ -75,7 +75,7 @@ struct CrustForm final:Form {
     }
     // Relief no finer than what shadow rays see of it (Crust::blocks: 12 cm).
     bool ground(double x,double z,P& at,P& flat)const override{if(part.size()!=1)return false;const auto& c=*part[0];if(std::abs(x-c.cx)>c.half-2*c.cell||std::abs(z-c.cz)>c.half-2*c.cell)return false;
-        double gx,gz;const double h=c.grid(x,z,&gx,&gz);double y=h;for(int i=0;i<4;++i)y=h+c.rough({x,y,z},.12);at={x,y,z};flat=P{-gx,1,-gz}.unit();return true;}
+        double gx,gz;const double h=c.grid(x,z,&gx,&gz);const auto fine=c.grain(.12);double y=h;for(int i=0;i<4;++i)y=h+c.rough({x,y,z},fine);at={x,y,z};flat=P{-gx,1,-gz}.unit();return true;}
     bool blocks(P o,P d,double from,double far,double pixel)const override{for(const auto& c:part)if(quick()?c->blocks(o,d,from,far,std::max(pixel,.004)):c->trace(o,d,from,far,std::max(pixel,.004),nullptr))return true;return false;}
     template<bool Bridge> static std::shared_ptr<const Form> make(unsigned seed,double){static std::mutex one;static std::map<std::string,std::shared_ptr<const Form>> all;std::lock_guard<std::mutex> hold(one);auto& q=all[civ::rock::siteKey(seed)];if(!q)q=std::make_shared<CrustForm>(Bridge,seed);return q;}
 };

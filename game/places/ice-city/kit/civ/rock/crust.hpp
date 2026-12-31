@@ -34,85 +34,11 @@ inline Skin skinAt(double x,double z,double size,double wave,unsigned seed){
 }
 // A floe's side: it rises over a few cells of the grid. A jump from one cell to the next would stand there as a comb of spikes.
 inline double rimUp(double in,double wide){const double t=std::clamp(in/wide,0.,1.);return t*t*(3-2*t);}
-struct Crust {
-    int N;double cell,half,cx,cz;std::vector<float> h,old;struct Range {float lo,hi;};std::vector<std::vector<Range>> level;double top=-1e9,low=1e9;unsigned seed;
-    struct Hit {double t;P at,flat,normal;double old,fine;};
-    // thick(x,z,age): height of the finished surface; age 0 fresh .. 1 old and grey. Below the ground or the lake it is simply not seen.
-    Crust(int n,double half_,double x,double z,unsigned s,const std::function<double(double,double,double&)>& height):N(n),cell(2*half_/n),half(half_),cx(x),cz(z),h(size_t(n)*n),old(size_t(n)*n),seed(s){
-        const auto part=[&](int a,int e){for(int j=a;j<e;++j)for(int i=0;i<N;++i){double age=0;h[size_t(j)*N+i]=float(height(cx-half+i*cell,cz-half+j*cell,age));old[size_t(j)*N+i]=float(age);}};
-        std::vector<std::thread> t;for(int k=0;k<8;++k)t.emplace_back(part,N*k/8,N*(k+1)/8);for(auto& q:t)q.join();
-        int m=N/4;std::vector<Range> leaf(size_t(m)*m);for(int j=0;j<m;++j)for(int i=0;i<m;++i){Range r{1e9f,-1e9f};for(int b=-1;b<6;++b)for(int a=-1;a<6;++a){const float v=h[size_t(std::clamp(4*j+b,0,N-1))*N+std::clamp(4*i+a,0,N-1)];r.lo=std::min(r.lo,v);r.hi=std::max(r.hi,v);}const float more=.27f*(r.hi-r.lo)+.25f;leaf[size_t(j)*m+i]={r.lo-more,r.hi+more};top=std::max(top,double(r.hi+more));low=std::min(low,double(r.lo-more));}
-        level.push_back(std::move(leaf));for(m/=2;m>=1;m/=2){const auto& p=level.back();std::vector<Range> q(size_t(m)*m);for(int j=0;j<m;++j)for(int i=0;i<m;++i){Range r{1e9f,-1e9f};for(int b=0;b<2;++b)for(int a=0;a<2;++a){const Range& e=p[size_t(2*j+b)*2*m+2*i+a];r.lo=std::min(r.lo,e.lo);r.hi=std::max(r.hi,e.hi);}q[size_t(j)*m+i]=r;}level.push_back(std::move(q));}
-    }
-    double grid(double x,double z,double* gx=nullptr,double* gz=nullptr,double* age=nullptr)const{
-        const double a=std::clamp((x-cx+half)/cell,1.,N-2.001),b=std::clamp((z-cz+half)/cell,1.,N-2.001);const int i=int(a),j=int(b);const double u=a-i,v=b-j;if(age)*age=old[size_t(j)*N+i];
-        const auto w=[](double t,double* q,double* g){q[0]=((2-t)*t-1)*t/2;q[1]=((3*t-5)*t*t+2)/2;q[2]=((4-3*t)*t+1)*t/2;q[3]=(t-1)*t*t/2;g[0]=(4*t-3*t*t-1)/2;g[1]=(9*t*t-10*t)/2;g[2]=(8*t-9*t*t+1)/2;g[3]=(3*t*t-2*t)/2;};
-        double wu[4],gu[4],wv[4],gv[4];w(u,wu,gu);w(v,wv,gv);double y=0,dx=0,dz=0;for(int q=0;q<4;++q){const float* p=&h[size_t(j+q-1)*N+i-1];double r=0,s=0;for(int k=0;k<4;++k){r+=p[k]*wu[k];s+=p[k]*gu[k];}y+=r*wv[q];dx+=s*wv[q];dz+=r*gv[q];}
-        if(gx)*gx=dx/cell;if(gz)*gz=dz/cell;return y;
-    }
-    // Finer than the grid: broken edges and blisters. Every octave leaves when it is finer than the pixel.
-    double rough(P p,double px)const{double s=0,size=std::max(.5,2*cell),a=.16*size;for(int i=0;i<7&&size>.006;++i){const double keep=std::clamp(1.6-2.2*px/size,0.,1.);if(keep<=0)break;const double n=noise3(p.x/size+i*13.7,p.y/size,p.z/size,seed+unsigned(i));s+=keep*a*(i<2?.5-std::abs(2*n-1):n-.5);size*=.45;a*=.47;}return s;}
-    double gap(P p,double px)const{const double y=p.y-grid(p.x,p.z);return std::abs(y)>.45?y:y-rough(p,px);}
-    // gap(p,px)<=0, the same answer without the whole relief: an octave is only computed while those still missing could turn it round. Every one lies within half its strength.
-    bool under(P p,double px)const{
-        const double y=p.y-grid(p.x,p.z);if(std::abs(y)>.45)return y<=0;
-        double size=std::max(.5,2*cell),a=.16*size,part[7],wide[7],rest=0;int n=0;for(int i=0;i<7&&size>.006;++i){const double keep=std::clamp(1.6-2.2*px/size,0.,1.);if(keep<=0)break;part[n]=keep*a;wide[n++]=size;rest+=keep*a*.5;size*=.45;a*=.47;}
-        double s=0;for(int i=0;i<n;++i){if(y>s+rest+1e-9)return false;if(y<s-rest-1e-9)return true;const double k=noise3(p.x/wide[i]+i*13.7,p.y/wide[i],p.z/wide[i],seed+unsigned(i));s+=part[i]*(i<2?.5-std::abs(2*k-1):k-.5);rest-=part[i]*.5;}
-        return y-s<=0;
-    }
-    bool trace(P o,P d,double from,double far,double pixel,Hit* out)const{
-        struct Item {int l,i,j;double a,b;};Item st[96];int n=0;const int top_=int(level.size())-1;const int M=N/4;const auto span=[&](int l,int i,int j,double& a,double& b){
-            const double s=4*cell*(1<<l);const Range& r=level[size_t(l)][size_t(j)*(M>>l)+i];const double lo[3]={cx-half+i*s,r.lo,cz-half+j*s},hi[3]={cx-half+(i+1)*s,r.hi,cz-half+(j+1)*s},p[3]={o.x,o.y,o.z},v[3]={d.x,d.y,d.z};a=from;b=far;
-            for(int k=0;k<3;++k){if(std::abs(v[k])<1e-12){if(p[k]<lo[k]||p[k]>hi[k])return false;continue;}double e=(lo[k]-p[k])/v[k],f=(hi[k]-p[k])/v[k];if(e>f)std::swap(e,f);a=std::max(a,e);b=std::min(b,f);}return a<=b;};
-        const auto over=[](double v){return 1/(std::abs(v)<1e-12?std::copysign(1e-12,v):v);};const double ix=over(d.x),iy=over(d.y),iz=over(d.z);Item root{top_,0,0,0,0};if(!span(top_,0,0,root.a,root.b))return false;st[n++]=root;const bool above=!under(o+d*from,pixel*from);
-        while(n){
-            Item q=st[--n];if(q.l>0){
-                // The four boxes below share their planes: three across x and three across z, one reciprocal each. A hair wider than exact; what a leaf really covers is asked exactly.
-                const int l=q.l-1;const double s=4*cell*(1<<l);double x[3],z[3];for(int k=0;k<3;++k){x[k]=(cx-half+(2*q.i+k)*s-o.x)*ix;z[k]=(cz-half+(2*q.j+k)*s-o.z)*iz;}
-                const Range* const at=&level[size_t(l)][size_t(2*q.j)*(M>>l)+2*q.i];Item c[4];int m=0;for(int k=0;k<4;++k){
-                    const int i=k&1,j=k>>1;const Range& r=at[size_t(j)*(M>>l)+i];const double y0=(r.lo-o.y)*iy,y1=(r.hi-o.y)*iy;
-                    const double e=std::max(std::max(std::min(x[i],x[i+1]),std::min(z[j],z[j+1])),std::max(std::min(y0,y1),from)),f=std::min(std::min(std::max(x[i],x[i+1]),std::max(z[j],z[j+1])),std::min(std::max(y0,y1),far));
-                    if(e<=f+1e-9*(1+std::abs(f))){int w=m++;while(w>0&&c[w-1].a<e){c[w]=c[w-1];--w;}c[w]=Item{l,2*q.i+i,2*q.j+j,e,f};}}
-                for(int k=0;k<m;++k)st[n++]=c[k];continue;}
-            if(!span(0,q.i,q.j,q.a,q.b))continue;
-            const double px=std::max(out?.002:.12,pixel*q.a);const int steps=out?std::clamp(int((q.b-q.a)/std::max(cell*.5,px))+2,3,px>.3?6:18):std::clamp(int((q.b-q.a)/(1.5*cell))+1,2,5);double a=q.a;bool ua=under(o+d*a,px);
-            if(above&&ua&&q.a>from+1e-6){if(out)fill(*out,o+d*a,a,px);return true;}     // came in below the surface: between two cells, so this is it
-            for(int k=1;k<=steps;++k){const double b=q.a+(q.b-q.a)*k/steps;const bool ub=under(o+d*b,px);
-                if(!ua&&ub){if(!out)return true;double p=a,r=b,gp=gap(o+d*a,px),gr=gap(o+d*b,px);for(int m=0;m<7;++m){const double t=p+(r-p)*std::clamp(gp/(gp-gr),.08,.92),g=gap(o+d*t,px);if(g>0){p=t;gp=g;}else{r=t;gr=g;}}if(out)fill(*out,o+d*r,r,px);return true;}
-                a=b;ua=ub;}
-        }
-        return false;
-    }
-    // Yes or no: is anything in the way? The same answer as trace(...,nullptr), for the nine of ten rays that only ask for shadow. The order does not matter, so
-    // the leaf that stopped the last ray of a similar direction comes first, and a ray that dips below everything a box holds has met its surface without looking further down.
-    bool blocks(P o,P d,double from,double far,double pixel)const{
-        const int M=N/4,top_=int(level.size())-1;const auto over=[](double v){return 1/(std::abs(v)<1e-12?std::copysign(1e-12,v):v);};const double ix=over(d.x),iy=over(d.y),iz=over(d.z);
-        {const double x0=(cx-half-o.x)*ix,x1=(cx+half-o.x)*ix,z0=(cz-half-o.z)*iz,z1=(cz+half-o.z)*iz,y0=(low-o.y)*iy,y1=(top-o.y)*iy;const double e=std::max(std::max(std::min(x0,x1),std::min(z0,z1)),std::max(std::min(y0,y1),from)),f=std::min(std::min(std::max(x0,x1),std::max(z0,z1)),std::min(std::max(y0,y1),far));if(e>f+1e-9*(1+std::abs(f)))return false;}
-        const bool above=!under(o+d*from,pixel*from);
-        const auto leaf=[&](int i,int j){
-            const double s=4*cell;const Range& r=level[0][size_t(j)*M+i];const double lo[3]={cx-half+i*s,r.lo,cz-half+j*s},hi[3]={cx-half+(i+1)*s,r.hi,cz-half+(j+1)*s},p[3]={o.x,o.y,o.z},v[3]={d.x,d.y,d.z};double a=from,b=far;
-            for(int k=0;k<3;++k){if(std::abs(v[k])<1e-12){if(p[k]<lo[k]||p[k]>hi[k])return false;continue;}double e=(lo[k]-p[k])/v[k],f=(hi[k]-p[k])/v[k];if(e>f)std::swap(e,f);a=std::max(a,e);b=std::min(b,f);}if(a>b)return false;
-            const double px=std::max(.12,pixel*a);const int steps=std::clamp(int((b-a)/(1.5*cell))+1,2,5);bool ua=under(o+d*a,px);if(above&&ua&&a>from+1e-6)return true;
-            for(int k=1;k<=steps;++k){const bool ub=under(o+d*(a+(b-a)*k/steps),px);if(!ua&&ub)return true;ua=ub;}return false;};
-        struct Last {const Crust* of=nullptr;int i=0,j=0;};static thread_local Last last[64];Last& was=last[(d.x>0)|(d.z>0)<<1|(std::abs(d.x)>std::abs(d.z))<<2|std::clamp(int(d.y*8),0,7)<<3];
-        if(was.of==this&&was.i<M&&was.j<M&&leaf(was.i,was.j))return true;
-        struct Item {int l,i,j;};Item st[96];int n=0;st[n++]={top_,0,0};
-        while(n){
-            const Item q=st[--n];if(!q.l){if(leaf(q.i,q.j)){was={this,q.i,q.j};return true;}continue;}
-            const int l=q.l-1;const double s=4*cell*(1<<l);double x[3],z[3];for(int k=0;k<3;++k){x[k]=(cx-half+(2*q.i+k)*s-o.x)*ix;z[k]=(cz-half+(2*q.j+k)*s-o.z)*iz;}
-            const Range* const at=&level[size_t(l)][size_t(2*q.j)*(M>>l)+2*q.i];for(int k=0;k<4;++k){
-                const int i=k&1,j=k>>1;const double e=std::max(std::max(std::min(x[i],x[i+1]),std::min(z[j],z[j+1])),from),f=std::min(std::min(std::max(x[i],x[i+1]),std::max(z[j],z[j+1])),far);if(e>f+1e-9*(1+std::abs(f)))continue;
-                const Range& r=at[size_t(j)*(M>>l)+i];const double ye=o.y+d.y*e,yf=o.y+d.y*f,least=std::min(ye,yf);if(least>r.hi+1e-6)continue;
-                if(least<r.lo-1e-6){if(above&&e<=f)return true;if(std::max(ye,yf)<r.lo-1e-6)continue;}
-                st[n++]={l,2*q.i+i,2*q.j+j};}
-        }
-        return false;
-    }
-    void fill(Hit& q,P p,double t,double px)const{
-        double gx,gz;grid(p.x,p.z,&gx,&gz,&q.old);q.t=t;q.at=p;q.flat=P{-gx,1,-gz}.unit();const double e=std::max(.008,px*.6),r=rough(p,px);q.fine=r;
-        const P g{(rough({p.x+e,p.y,p.z},px)-r)/e,(rough({p.x,p.y+e,p.z},px)-r)/e,(rough({p.x,p.y,p.z+e},px)-r)/e};q.normal=P{-gx-g.x,1-g.y,-gz-g.z}.unit();
-    }
-};
+// How the relief on it looks: soft bumps below the second size.
+constexpr bool crustEdges=false;constexpr double crustNear=0;      // and how near to the surface the search for the hit ends, in pixels
+}
+#include "crustbody.hpp"
+namespace civ::rock {
 // ---- the two feet of the lava bridge. Same numbers, in the same order, as the bridge itself draws them.
 struct BridgePlan {
     Dice d;double W,half,rib,zr,big,l,x1,x2,wall,foot;

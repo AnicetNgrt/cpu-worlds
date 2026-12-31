@@ -40,6 +40,7 @@
 "kit/civ/rock/cragform.hpp": "places/ice-city/kit/civ/rock/cragform.hpp",
 "kit/civ/rock/crevasse.hpp": "places/cave-foundry/kit/civ/rock/crevasse.hpp",
 "kit/civ/rock/crust.hpp": "places/ice-city/kit/civ/rock/crust.hpp",
+"kit/civ/rock/crustbody.hpp": "places/ice-city/kit/civ/rock/crustbody.hpp",
 "kit/civ/rock/driftlaw.hpp": "places/sledge-town/kit/civ/rock/driftlaw.hpp",
 "kit/civ/rock/glasstube.hpp": "places/ice-city/kit/civ/rock/glasstube.hpp",
 "kit/civ/rock/ground.hpp": "places/wreck/kit/civ/rock/ground.hpp",

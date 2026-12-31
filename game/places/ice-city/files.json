@@ -41,6 +41,7 @@
 "kit/civ/rock/crag.hpp": "places/ice-city/kit/civ/rock/crag.hpp",
 "kit/civ/rock/cragform.hpp": "places/ice-city/kit/civ/rock/cragform.hpp",
 "kit/civ/rock/crust.hpp": "places/ice-city/kit/civ/rock/crust.hpp",
+"kit/civ/rock/crustbody.hpp": "places/ice-city/kit/civ/rock/crustbody.hpp",
 "kit/civ/rock/glasstube.hpp": "places/ice-city/kit/civ/rock/glasstube.hpp",
 "kit/civ/rock/ground.hpp": "places/wreck/kit/civ/rock/ground.hpp",
 "kit/civ/rock/lavabridge.hpp": "places/ice-city/kit/civ/rock/lavabridge.hpp",

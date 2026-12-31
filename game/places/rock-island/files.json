@@ -49,6 +49,7 @@
 "kit/civ/rock/cragwide.hpp": "places/rock-island/kit/civ/rock/cragwide.hpp",
 "kit/civ/rock/crevasse.hpp": "places/cave-foundry/kit/civ/rock/crevasse.hpp",
 "kit/civ/rock/crust.hpp": "places/cave-foundry/kit/civ/rock/crust.hpp",
+"kit/civ/rock/crustbody.hpp": "places/ice-city/kit/civ/rock/crustbody.hpp",
 "kit/civ/rock/doorrooms.hpp": "places/cave-foundry/kit/civ/rock/doorrooms.hpp",
 "kit/civ/rock/glasstube.hpp": "places/ice-city/kit/civ/rock/glasstube.hpp",
 "kit/civ/rock/ground.hpp": "places/wreck/kit/civ/rock/ground.hpp",
