@@ -131,7 +131,7 @@ struct Sky {
     int count()const{return 6*line()*line();}
     const Place& place(int f,int x,int y)const{const int w=head.weather;return reinterpret_cast<const Place*>(data+head.map)[(size_t(f)*w+std::clamp(y,0,w-1))*w+std::clamp(x,0,w-1)];}
     // The piece of a cell, made when the first ray meets it. x, y count from the cell beyond the edge of the face.
-    // Two threads may make the same one: they write the same numbers, and the tag last.
+    // Write the tag last, after all the values that readers share.
     void make(int deck,int id)const{
         const int row=line(),f=id/(row*row),y=id/row%row,x=id%row,w=head.weather;Piece& out=pieces[size_t(deck)*size_t(count())+size_t(id)];
         // All cameras share the material map. Only one thread may publish a given cell.
@@ -140,7 +140,9 @@ struct Sky {
             while(!(__atomic_load_n(&out.tag,__ATOMIC_ACQUIRE)&0x80000000u))_mm_pause();
             return;
         }
-        const auto own=cube::locate(cube::direction(f,(2*x-1)/double(w)-1,(2*y-1)/double(w)-1));   // beyond an edge it is a cell of the next face
+        // Only the one-cell border needs a trip over the cube to locate its neighbour.
+        const double ax=(2*x-1)/double(w)-1,ay=(2*y-1)/double(w)-1;
+        const auto own=(x>=1&&x<=w&&y>=1&&y<=w)?cube::Spot{f,ax,ay}:cube::locate(cube::direction(f,ax,ay));
         const int X=std::clamp(int((own.a+1)*.5*w),0,w-1),Y=std::clamp(int((own.b+1)*.5*w),0,w-1);const Place& own_=place(own.face,X,Y);
         const int kind=deck?own_.kind>>4:own_.kind&15;
         const int span=kind<15?std::max(head.kind[kind].span,1):1,X0=X/span*span+span/2,Y0=Y/span*span+span/2;const Place& p=place(own.face,X0,Y0);
@@ -250,8 +252,18 @@ struct Round {
         const Piece* pieces=s.pieces+size_t(deck)*size_t(s.count());
         const float* from=reinterpret_cast<const float*>(pieces);
         alignas(64) int ids[16];_mm512_store_si512(ids,id);
-        for(unsigned b=m;b;b&=b-1){const int i=ids[__builtin_ctz(b)];const uint32_t tag=__atomic_load_n(&pieces[i].tag,__ATOMIC_ACQUIRE);if(!(tag&0x80000000u))s.make(deck,i);}
-        __m512 q[16];turned(from,_mm512_slli_epi32(id,4),m,q);for(int f=0;f<15;f++)h.q[f]=_mm512_mask_mov_ps(h.q[f].v,m,q[f]);
+        const auto ready=[&](int i){const uint32_t tag=__atomic_load_n(&pieces[i].tag,__ATOMIC_ACQUIRE);if(!(tag&0x80000000u))s.make(deck,i);};
+        // Most rays close to the ground enter one weather cell together. Read
+        // that piece once, retaining the same acquire as in the scattered case.
+        const int first=ids[__builtin_ctz(m)];__m512 q[16];
+        if(!(m&_mm512_cmpneq_epi32_mask(id,ivec(first)))){
+            ready(first);
+            for(int j=0;j<16;j++)q[j]=_mm512_set1_ps(from[16*first+j]);
+        }else{
+            for(unsigned b=m;b;b&=b-1)ready(ids[__builtin_ctz(b)]);
+            turned(from,_mm512_slli_epi32(id,4),m,q);
+        }
+        for(int f=0;f<15;f++)h.q[f]=_mm512_mask_mov_ps(h.q[f].v,m,q[f]);
         const I tag=_mm512_castps_si512(q[15]);h.kind=_mm512_mask_mov_epi32(h.kind,m,band(tag,ivec(15)));h.turn=_mm512_mask_mov_epi32(h.turn,m,band(_mm512_srli_epi32(tag,4),ivec(15)));
         // Advance the immutable phase to this ray's instant. Reduce the product modulo the power-of-two
         // tile period before restoring the low bits so long flights keep sub-metre precision.
@@ -307,15 +319,20 @@ static inline F cells(const Sky& s,I kind,I level,F x,F y,F z,Mask m,F& wet,I& b
 // strength, less with distance: the border bends from cell to cell and runs between clouds.
 struct Border {Mask same[4],mixed=0;F score[4][4],pull[4];};
 static inline Border border(const Sky& s,Round& r,int deck,int k,Mask m){
-    Border b;const float row=float(s.line());const F at=toF(r.cell),y=floorF((at+.5f)*(1/row)),fy=y-floorF((y+.5f)*(1/row))*row,x=at-y*row;
+    Border b;const auto& all=r.held[deck];
     for(int j=0;j<4;j++){
-        r.at(deck,j,m);const I id=addi(r.cell,ivec((j&1)+(j&2?s.line():0)));const F X=x+float(j&1),Y=fy+float(j>>1);
+        r.at(deck,j,m);
+        b.same[j]=_mm512_cmpeq_epi32_mask(all[j].kind,all[k].kind);b.mixed|=m&~b.same[j];
+    }
+    if(!b.mixed)return b;
+    const float row=float(s.line());const F at=toF(r.cell),y=floorF((at+.5f)*(1/row)),fy=y-floorF((y+.5f)*(1/row))*row,x=at-y*row;
+    for(int j=0;j<4;j++){
+        const I id=addi(r.cell,ivec((j&1)+(j&2?s.line():0)));const F X=x+float(j&1),Y=fy+float(j>>1);
         // Even at the edges of a face, where the same cell has another number on the next one.
         const I h=_mm512_mullo_epi32(_mm512_xor_si512(id,_mm512_srli_epi32(id,7)),ivec(int(0x9E3779B1u)));
         b.pull[j]=sel((X<1.5f)|(Y<1.5f)|(X>row-2.5f)|(Y>row-2.5f),1.f,.6f+toF(_mm512_srli_epi32(h,24))*(.8f/255));
     }
-    const auto& all=r.held[deck];for(int j=0;j<4;j++){b.same[j]=_mm512_cmpeq_epi32_mask(all[j].kind,all[k].kind);b.mixed|=m&~b.same[j];}
-    if(b.mixed)for(int i=0;i<4;i++)for(int j=0;j<4;j++)b.score[i][j]=mask(b.pull[j],_mm512_cmpeq_epi32_mask(all[i].kind,all[j].kind));
+    for(int i=0;i<4;i++)for(int j=0;j<4;j++)b.score[i][j]=mask(b.pull[j],_mm512_cmpeq_epi32_mask(all[i].kind,all[j].kind));
     return b;
 }
 static inline F held(const Border& b,const Round::Held* all,int k,F U,F V_){
