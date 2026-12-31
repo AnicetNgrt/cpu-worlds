@@ -36,21 +36,27 @@ NAMED = {
     's_log1p': [(r'\bR1 = ', 'Product P1 = '), ('R = R1 ', 'R = P1 '), (r's \* \(hfsq \+ R\)', 'N(s * (hfsq + R))')]}
 
 
+def fetched(places, name, check):
+    """A file from the first of these places that answers, if it is the one we know."""
+    for place in places:
+        try:
+            with urllib.request.urlopen(place + name, timeout=60) as f:
+                data = f.read()
+            break
+        except OSError as e:
+            failed = e
+    else:
+        raise failed
+    if hashlib.sha256(data).hexdigest() != check:
+        raise RuntimeError(f'{name} is not the one we know')
+    return data
+
+
 def source(folder):
     """The two folders of glibc's source that hold these functions, fetched once."""
     top = f'{folder}/glibc-{VERSION}'
     if not os.path.isdir(top):
-        for place in FROM:
-            try:
-                with urllib.request.urlopen(f'{place}glibc-{VERSION}.tar.xz', timeout=60) as f:
-                    data = f.read()
-                break
-            except OSError as e:
-                failed = e
-        else:
-            raise failed
-        if hashlib.sha256(data).hexdigest() != SUM:
-            raise RuntimeError(f'glibc-{VERSION}.tar.xz is not the one we know')
+        data = fetched(FROM, f'glibc-{VERSION}.tar.xz', SUM)
         new = f'{top}.{os.getpid()}'
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             for m in tar:

@@ -64,15 +64,6 @@ struct F {
         text=replace_once(text,'_mm512_test_epi32_mask((__m512i)mask, (__m512i)mask)','_mm512_test_epi32_mask(ftl_packet<__m512i>(mask), ftl_packet<__m512i>(mask))')
         for a,b in (('a < b ? a : b','min'),('a > b ? a : b','max')):text=replace_once(text,'return '+a,'return ftl_packet<F>('+wide(f'_mm512_{b}_ps(a, b)')+')')
     if name=='world-state.hpp':text=world_state(text)
-    if name=='civ-trim.hpp':
-        text=replace_once(text,'#include <malloc.h>','''#include <malloc.h>
-// The FTLC allocator need not implement this optional glibc extension.
-extern "C" int malloc_trim(size_t) __attribute__((weak));
-static inline int trim_heap_if_available(size_t pad) {
-    return malloc_trim ? malloc_trim(pad) : 0;
-}''')
-    if name in ('civ-trim.hpp','civ-prepare.hpp'):
-        text=text.replace('malloc_trim(0)','trim_heap_if_available(0)')
     if name=='cover-flux.hpp':
         text=replace_once(text,
             'if(_mm512_cmp_ps_mask(pa+pb,all(0.f),_CMP_NEQ_UQ)){',

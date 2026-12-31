@@ -96,6 +96,19 @@ def primes():
         f.write(game.run(['./ftl_primes'], d))
 
 
+def heap():
+    """malloc and free, see heap.cpp."""
+    d = f'{WORK}/heap'
+    os.makedirs(d, exist_ok=True)
+    if not os.path.exists(f'{d}/malloc.c'):
+        data = maths.fetched(['https://gee.cs.oswego.edu/pub/misc/'], 'malloc.c', 'be7be56b40b4b31417e74e77687f9b96127ea6cae534cf236aee40a4c739508d')
+        with open(f'{d}/malloc.new', 'wb') as f:
+            f.write(data)
+        os.rename(f'{d}/malloc.new', f'{d}/malloc.c')
+    game.run([FTLC, '-w', '-j', '1', '-O3', '-std=c++20', f'-I{d}', '-c', f'{HERE}/heap.cpp', '-o', f'{d}/heap.o'], d)
+    return [f'{d}/heap.o']
+
+
 def contents(*places):
     """One name for all that is in these files and folders."""
     h = hashlib.sha256()
@@ -295,9 +308,10 @@ def main(out):
     jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{headers}'], 'server/player.cpp'
     jobs['core'] = part, 'core', {'core.cpp': '../ports/ftlc/core.cpp'}, adapt.city, ['-O2'], 'core.cpp'
     jobs['maths'] = maths.objects, FTLC, game.OUT, f'{WORK}/maths'
+    jobs['heap'] = (heap,)
     objects, failed = {}, []
     with cf.ThreadPoolExecutor(min(os.cpu_count(), 14)) as pool:
-        running = {pool.submit(*j): n for n, j in jobs.items() if not only or n in (*only.split(','), 'maths')}
+        running = {pool.submit(*j): n for n, j in jobs.items() if not only or n in (*only.split(','), 'maths', 'heap')}
         for job in cf.as_completed(running):
             try:
                 objects[running[job]] = job.result()
@@ -310,7 +324,7 @@ def main(out):
     # The maths first: its tables are made while the program starts, and others work out their fixed values with them then.
     # The controls next: a town asks for its settings while the program starts, and that needs the table of all towns.
     # The scene before the traffic, as in the C++ link: they share headers, and the scene's are the ones that count.
-    first = ['maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
+    first = ['heap', 'maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
         objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')] if n == 'controls' else [f'{WORK}/{n}.o'])
     r = subprocess.run([*link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
