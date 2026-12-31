@@ -51,9 +51,15 @@ Players get the new page when they next load it. Flights go on: their connection
 
 - `cpuw-train`, every hour at half past: takes the newest `main`, asks the benchmark for its 250 flights, and does all the rest beside them on the free VMs: build, load, eleven places, a test player who walks, turns, climbs and rides in the cable car as before (`controls.mjs`), and one who keeps the place through the move. Ten minutes after the sheet of the places, old beside new, and after the last flight, all players move. It is a no when a flight died, when the flights cost more than 1.11 times the cycles, when the eleven places together stay under 90% of the pictures per second or one place costs more than 1.25 times the cycles, both measured twice, or when a file `~/cpuw/trains/COMMIT/no` holds a reason. `node train.mjs go COMMIT` takes another commit, for example `main` without the change that failed.
 - At its end the version that players have is loaded on the VMs that are then free. It is flown to the eleven places there, once, for the comparison with the next version, and lies ready as the reserve. `node train.mjs prepare` does only this.
-- `cpuw-follow`, always: watches the version that the link leads to and sends everybody back to the one before when most of them suffer. When one player gets under 5 pictures per second for 10 s, or none for 2 s, it writes the place and what each drawing VM was doing into `~/cpuw/alarms.jsonl`, at most once a minute for each of the two, and `ALARM` into its log (`builder/alarm.mjs`).
+- `cpuw-refill`, always: brings the players' version and the one behind it back to 14 drawing VMs, one at a time, from the `spares` in `machines.json`. A spare is tested, loads, and sees every town with a test player at the spare gateway. Only then it joins, while no person flies (`builder/refill.mjs`).
+- `cpuw-follow`, always: watches the version that the link leads to and sends everybody back to the one before when most of them suffer. When too few VMs draw, it waits 15 s if a whole set stands behind, a minute if only part of one does, and stays with an alarm if that one is down as well (`builder/dip.mjs`). When one player gets under 5 pictures per second for 10 s, or none for 2 s, it writes the place and what each drawing VM was doing into `~/cpuw/alarms.jsonl`, at most once a minute for each of the two, and `ALARM` into its log (`builder/alarm.mjs`).
 
 `~/cpuw/trains.jsonl` has a line for every step.
+
+## Hours without anybody
+
+- `limits [HOURS]`, from the laptop: every VM that the game needs lives at least that long, 72 hours if not given. When each ends is in `ends` in `machines.json`; `shortest_hours` in `machines-now.json` says how long the first one still has, and the guard raises an alarm a day before. The builder cannot renew them itself.
+- Tests carry a name that begins with `cpuw-` in the browser. The gateway passes it on as `robot`, and no test counts as a person: it holds up no opening and sends nobody back.
 
 ## Records
 

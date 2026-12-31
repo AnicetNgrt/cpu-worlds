@@ -9,7 +9,7 @@ const busy = async () => { const v = (await on(front, `grep '^cpu ' /proc/stat`)
 const cores = +await on(front, 'nproc'), chrome = await browser(url), found = {}, wrong = [], round = (v, n = 2) => v == null ? null : +v.toFixed(n);
 const len = v => Math.hypot(...v), metres = (a, b) => 1e6 * len(a.pos.map((v, i) => v - b.pos[i])), angle = (a, b) => Math.acos(Math.min(1, a.forward.reduce((s, v, i) => s + v * b.forward[i], 0)));
 try {
-  const player = await chrome.player(url, 'controls');
+  const player = await chrome.player(url, 'cpuw-controls');
   await player.pictures(2, 60);
   const now = () => player.ask('(()=>{const c=GAME.current();return {pos:c.pos,forward:c.forward,mode:c.mode,t:performance.now(),n:GAME.stats().displayed}})()');
   const step = async (name, act) => {

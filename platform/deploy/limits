@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""The time limits of the VMs that the game needs, from the laptop.
+
+  platform/deploy/limits [HOURS]     every VM that is in ~/cpuw/machines.json on the builder gets at least HOURS from now, 72 if not given
+
+Which ones: the drawing VMs of every loaded version, the spares, both gateways, the VMs that hand on or work out the running world, the one that compiles and the one that tests.
+Only VMs of this project that platform/deploy/banks made are touched. When each ends goes to "ends" in machines.json, and the watch raises an alarm a day before."""
+import concurrent.futures as cf, datetime, json, os, pathlib, re, subprocess, sys
+
+if len(sys.argv) > 2: sys.exit(__doc__)
+hours = float(sys.argv[1]) if len(sys.argv) == 2 else 72
+private = pathlib.Path(os.environ.get('CPU_WORLDS_PRIVATE') or pathlib.Path.home() / 'cpu-worlds-private')
+builder = re.search(r'''^(?:export )?BUILDER_VM=["']?([\w-]+)''', (private / 'env').read_text(), re.M)[1]
+BOAT = os.environ.get('BOAT', os.path.expanduser('~/.ascii/bin/boat'))
+def run(*command, limit=60, input=None):
+    r = subprocess.run([BOAT, *map(str, command)], capture_output=True, text=True, timeout=limit, input=input)
+    if r.returncode: raise RuntimeError((r.stderr or r.stdout).strip()[-300:])
+    return r.stdout.strip()
+def each(f, all):
+    with cf.ThreadPoolExecutor(12) as pool: return list(pool.map(f, all))
+
+needs = set(json.loads(run('ssh', builder, '''python3 - <<'E'
+import json, os
+H = os.path.expanduser('~/cpuw/'); b = json.load(open(H + 'machines.json')); need = [b['front'], b.get('spare'), b.get('build'), b.get('tester'), *b.get('relays', []), *b.get('worlds', []), *b.get('spares', [])]
+for s in range(3):
+    if os.path.exists(H + f'slot{s}.json'): need += json.load(open(H + f'slot{s}.json'))['banks']
+print(json.dumps(sorted({a for a in need if a})))
+E''')))
+listed = json.loads(run('list', '--json')); listed = listed if isinstance(listed, list) else listed.get('sandboxes') or listed.get('items')
+mine = [v for v in listed if (v.get('labels') or {}).get('project') == 'cpu-worlds' and (v.get('labels') or {}).get('job') == 'bank']
+def address(vm):
+    try: return run('ssh', vm['id'], "ip -4 -o addr | grep -oE '10\\.88\\.0\\.[0-9]+' | head -1", limit=30)
+    except Exception: return None
+when = lambda v: datetime.datetime.fromisoformat(v['archiveAfter'].replace('Z', '+00:00'))
+now, found = datetime.datetime.now(datetime.timezone.utc), {a: v for a, v in zip(each(address, mine), mine) if a in needs}
+def renew(item):
+    a, v = item
+    end = when(v)
+    if (end - now).total_seconds() < (hours - 1) * 3600:
+        run('extend', v['id'], '--hours', f'{hours:g}'); end = now + datetime.timedelta(hours=hours)
+    return a, end.strftime('%Y-%m-%dT%H:%M:%SZ')
+ends = dict(each(renew, found.items()))
+run('ssh', builder, '''python3 -c "
+import json, os, sys
+f = os.path.expanduser('~/cpuw/machines.json'); b = json.load(open(f)); b['ends'] = json.load(sys.stdin)
+json.dump(b, open(f + '.new', 'w'), indent=1); os.replace(f + '.new', f)"''', input=json.dumps(ends))
+missing = needs - set(ends)
+print(json.dumps({'renewed_or_long_enough': len(ends), 'shortest': min(ends.values(), default=None), 'not_found': len(missing)}))
+if missing: sys.exit(f'{len(missing)} VMs that the game needs were not found: they are not labelled job=bank, or do not answer')

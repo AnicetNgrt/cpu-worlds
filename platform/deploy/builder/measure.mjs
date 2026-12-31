@@ -27,7 +27,7 @@ export async function measure(url, banks, places, out, {seconds = 15, stop = () 
   }))));
   const chrome = await browser(url), found = {};
   try {
-    const player = await chrome.player(url, 'measure');
+    const player = await chrome.player(url, 'cpuw-measure');
     await player.pictures(1, 60);
     for (const place of places) {
       const why = await stop();

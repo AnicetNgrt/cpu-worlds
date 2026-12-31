@@ -18,18 +18,19 @@
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. SLOT `back`: to the version before, wherever it is loaded. `live`: the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
 //                              and a VM that loses too much time to its host is exchanged while nobody flies
+//   game.mjs fit SLOT          its VMs under full load once more, and the bad ones leave it: before a tour that decides something, and right before it opens
 //   game.mjs lighten LINK      the slowest drawing VMs of the version that LINK leads to stop drawing for it, as long as enough others do
 //   game.mjs status LINK       which version draws for the players, since when and why, as in contracts/metrics.md
 //   game.mjs trial SLOT N LINK   moves only N players over, those who fly already first. N 0 sends them, and only them, back
 //   game.mjs players SLOT LINK   how it goes for each player on trial, without names
 //   game.mjs stop SLOT
 // ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game,
-//  "relays": the near VMs that hand the running world on, "worlds": those that work it out, "clocks": the moments its states belong to, see game/sim/publish.mjs (a change makes the sky jump), "ends": {ADDRESS: day} on which a VM stops unless it is renewed, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
+//  "relays": the near VMs that hand the running world on, "worlds": those that work it out, "clocks": the moments its states belong to, see game/sim/publish.mjs (a change makes the sky jump), "ends": {ADDRESS: time} at which a VM stops unless it is renewed, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, renameSync, rmSync} from 'node:fs';
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {basename} from 'node:path';
 import {measure} from './measure.mjs';
-import {HOME, SSH, WARM, run, on, knock} from './remote.mjs';
+import {HOME, SSH, WARM, run, on, knock, robot} from './remote.mjs';
 
 const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
@@ -309,7 +310,8 @@ const settings = (kind, extra) => Object.entries({...json(`${GAME}/settings/${ki
 const stop = (slot, at = alive()) => Promise.all(at.map(a => run(60, 'ssh', ...SSH, 'user@' + a, `sudo systemctl disable -q --now cpuw-${a === front ? 'gateway' : 'worker'}${slot} 2>/dev/null; true`)));
 
 // The gateway asks each 200 times in ten seconds. Every picture waits for its slowest VM: one that lost 9% of its packets held up all pictures of a player
-const LOST = 3, FAR = 5, STOOD = 100; // percent, ms for the mean, and ms for the longest standstill of a VM and for the latest of its answers
+export const STOLEN = 5, ENOUGH = 12;
+const LOST = 1, FAR = 5, STOOD = 100; // percent, ms for the mean, and ms for the longest standstill of a VM and for the latest of its answers
 async function lines(banks, from = front) {
   const told = await tell(from, `for a in ${banks.join(' ')}; do (echo $a $(ping -c 200 -i .05 -s 1200 -q $a | sed -nE 's/.* ([0-9.]+)% packet loss.*/\\1/p; s/^rtt [^=]*= [0-9.]*\\/([0-9.]*)\\/([0-9.]*).*/\\1 \\2/p')) & done; wait`, '', 40);
   return new Map(told.split('\n').map(l => l.split(' ')).map(([a, lost, ms, latest]) => [a, {packets_lost: +lost, way_ms: +(ms ?? 999), latest_ms: +(latest ?? 999)}]));
@@ -319,16 +321,30 @@ const CLOCK = readFileSync(import.meta.dirname + '/../game/standstill.py', 'utf8
 const stood = async (banks, seconds) => new Map((await Promise.all(banks.map(a => tell(a, `sudo chrt -f 1 python3 - ${seconds}`, CLOCK, seconds + 20).then(t => [a, {stood_ms: +t.split(' ')[0], stood_often: +t.split(' ')[1], disk_mb_s: +t.split(' ')[2]}], () => null)))).filter(Boolean));
 // At rest a VM shows nothing of a busy host: four that lost 8 to 25 % as soon as a player came had passed
 const LOADED = readFileSync(import.meta.dirname + '/../game/loaded.py', 'utf8'), robbed = async banks => new Map(await Promise.all(banks.map(async a => [a, +await tell(a, 'python3 -', LOADED, 30).catch(() => 100)])));
-async function fit(asked) {
+export async function judged(banks) {
+  const [ways, still] = await Promise.all([lines(banks), stood(banks, 20)]), lost = await robbed(banks); // after the others: the load would spoil them
+  for (const [a, w] of ways) Object.assign(w, still.get(a), {stolen: lost.get(a)});
+  const good = banks.filter(a => { const w = ways.get(a); return w?.packets_lost <= LOST && w.way_ms <= FAR && w.latest_ms <= STOOD && w.stood_ms <= STOOD && w.stolen <= STOLEN; }), bad = banks.filter(a => !good.includes(a));
+  if (bad.length) console.log(JSON.stringify({bad_line: Object.fromEntries(bad.map(a => [machines.indexOf(a) + 1, ways.get(a) ?? 'silent']))}));
+  return {good, bad};
+}
+// Before a tour that decides something, and right before a version opens: its VMs under full load once more, and the bad ones leave it
+async function fit(slot) {
+  if (used(await health(slot))) throw Error('Somebody flies there, and the load would cost pictures');
+  const {banks} = read(slot), first = (await judged(banks)).bad, failed = [first]; // ten seconds say little: one with 3 of 200 packets lost and one that stood still for 105 ms had to load for five minutes again
+  for (let n = 0; n < 2 && first.length; n++) failed.push((await judged(first)).bad);
+  const bad = first.filter(a => failed.filter(f => f.includes(a)).length > 1), good = banks.filter(a => !bad.includes(a));
+  if (good.length < ENOUGH) throw Error(`Only ${good.length} of its VMs are good, it needs ${ENOUGH}`);
+  if (bad.length) await end(slot, ...bad);
+  console.log(JSON.stringify({good: good.length, ended: bad.map(a => machines.indexOf(a) + 1)}));
+}
+async function chosen(asked) {
   const library = cat(BUILT + '/library'), unlike = Object.fromEntries((await Promise.all(asked.map(async a => {
     const [its, ...lacks] = (await on(a, LIKE)).split('\n');
     return [a, [...(its === library ? [] : [`${its} instead of ${library}`]), ...lacks].join(', ')];
   }))).filter(([, why]) => why)), banks = asked.filter(a => !unlike[a]);
   if (banks.length < asked.length) console.log(JSON.stringify({refused: unlike}));
-  const [ways, still] = await Promise.all([lines(banks), stood(banks, 20)]), lost = await robbed(banks); // after the others: the load would spoil them
-  for (const [a, w] of ways) Object.assign(w, still.get(a), {stolen: lost.get(a)});
-  const good = banks.filter(a => { const w = ways.get(a); return w?.packets_lost <= LOST && w.way_ms <= FAR && w.latest_ms <= STOOD && w.stood_ms <= STOOD && w.stolen <= STOLEN; }), bad = banks.filter(a => !good.includes(a));
-  if (bad.length) console.log(JSON.stringify({bad_line: Object.fromEntries(bad.map(a => [a, ways.get(a) ?? 'silent']))}));
+  const {good} = await judged(banks);
   if (!good.length) throw Error('None of these VMs is good enough');
   return good;
 }
@@ -336,13 +352,14 @@ async function fit(asked) {
 async function leaves(slot, banks) {
   const mine = read(slot)?.banks ?? [], left = mine.filter(b => !banks.includes(b)).length;
   if (left === mine.length) return;
-  if (await serving('link') !== slot && left < ENOUGH && await back('link').catch(() => null) === slot) throw Error(`The way back would keep ${left} VMs, it needs ${ENOUGH}`);
+  const live = await serving('link') === slot;
+  if (!live && left < ENOUGH && await back('link').catch(() => null) === slot) throw Error(`The way back would keep ${left} VMs, it needs ${ENOUGH}`);
   const h = await health(slot).catch(() => null);
-  if (h && flying(h)) throw Error('Somebody flies on the version that some of these VMs draw for');
+  if (h && (live ? flying : used)(h)) throw Error('Somebody flies on the version that some of these VMs draw for');
 }
 async function start(slot, ...asked) {
   await build();
-  const banks = await fit(asked);
+  const banks = await chosen(asked);
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
   const gates = [front, book.spare].filter(Boolean), files = copies([...gates, ...banks]);
   await Promise.all(gates.map(files.has));
@@ -356,7 +373,7 @@ async function start(slot, ...asked) {
 async function add(slot, ...asked) {
   if (read(slot)?.version !== VERSION) throw Error(`Slot ${slot} runs ${read(slot)?.version}, not ${VERSION}`);
   await build();
-  const banks = await fit(asked);
+  const banks = await chosen(asked);
   await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks, copies(banks));
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), banks: [...new Set([...read(slot).banks, ...banks])]})); // the watch may have changed it meanwhile
 }
@@ -409,7 +426,8 @@ const gate = slot => read(slot)?.through ?? front, sleep = ms => new Promise(r =
 export const url = slot => `http://${gate(slot)}:${8101 + slot}/`;
 export const health = async slot => (await fetch(url(slot) + 'health', {signal: AbortSignal.timeout(4000)})).json();
 const drawing = h => h.connected.filter(c => !c.syncing).length;
-export const flying = h => h.pilots - h.streams.filter(s => s.player === WARM.player).length; // real players and tests, not the one that keeps the VMs warm
+export const flying = h => h.pilots - h.streams.filter(robot).length; // people
+export const used = h => h.pilots - h.streams.filter(s => s.player === WARM.player).length; // people and tests, not the one that keeps the VMs warm
 
 async function ready(slot, limit = 900) {
   const {banks} = json(`${HOME}/slot${slot}.json`), wanted = banks.length, begun = Date.now();
@@ -427,27 +445,75 @@ async function ready(slot, limit = 900) {
 // ---- tests through the spare gateway
 // A test player and a real one on the same gateway VM disturb each other: once all lines to the drawing VMs went from 3 to 170 ms, and the player waited 3 s for a picture.
 // So for the tests the drawing VMs of a slot find the spare VM under the address of the front. They connect again and keep everything they have loaded. A restart of a VM ends it
+function road(slot) {
+  const ports = [9443, 9445, 9446, 9450].map(p => p + 100 * slot), run = `/run/systemd/system/cpuw-gateway${slot}.service.d`, to = book.spare;
+  const rule = `OUTPUT -d ${front} -p tcp -m multiport --dports ${ports} -m comment --comment cpuw-through${slot} -j DNAT --to-destination ${to}`;
+  const straight = `for n in $(sudo iptables -t nat -L OUTPUT --line-numbers -n | grep cpuw-through${slot} | cut -d' ' -f1 | sort -rn); do sudo iptables -t nat -D OUTPUT $n; done`; // by its name: the rule of an earlier version may have other ports
+  const anew = `sudo ss -K 'dst ${front} and ( ${ports.map(p => 'dport = :' + p).join(' or ')} )' >/dev/null`;
+  return {
+    async open() {
+      await put(to, `${THERE}/slot${slot}/.daylight-v1.json`, await on(front, `cat ${THERE}/slot${slot}/.daylight-v1.json`), '600'); // the same hour as for the players
+      await on(to, `sudo mkdir -p ${run}; echo 'PERI_LISTEN="${to}"' > ${FULL}/slot${slot}/through; printf '[Service]\\nEnvironmentFile=${FULL}/slot${slot}/through\\n' | sudo tee ${run}/through.conf >/dev/null; sudo systemctl daemon-reload; ${straight}; sudo iptables -t nat -I ${rule}; sudo systemctl start cpuw-air cpuw-world cpuw-orbits; sudo systemctl restart cpuw-gateway${slot}`);
+      // From the disk it took 95 s until it listens
+      for (const end = Date.now() + 180000; ; await sleep(500)) { if (await fetch(`http://${to}:${8101 + slot}/health`, {signal: AbortSignal.timeout(2000)}).then(r => r.ok, () => false)) break; if (Date.now() > end) throw Error('The spare gateway does not start'); }
+    },
+    close: () => on(to, `sudo systemctl stop cpuw-gateway${slot}; ${straight}; sudo rm -rf ${run}; sudo systemctl daemon-reload; [ -n "$(ls -d /run/systemd/system/cpuw-gateway?.service.d 2>/dev/null)" ] || sudo systemctl stop cpuw-air cpuw-world cpuw-orbits; true`).catch(e => console.log('The spare gateway: ' + e.message)),
+    there: a => on(a, `${straight}; sudo iptables -t nat -I ${rule}; ${anew}; true`),
+    back: a => on(a, `${straight}; ${anew}; true`),
+  };
+}
 async function through(slot, where, wait = true) {
-  const {banks, ...there} = read(slot), to = where === 'spare' ? book.spare : front, ports = [9443, 9445, 9446, 9450].map(p => p + 100 * slot), run = `/run/systemd/system/cpuw-gateway${slot}.service.d`;
+  const {banks, ...there} = read(slot), to = where === 'spare' ? book.spare : front, way = road(slot);
   if (!to || !['spare', 'front'].includes(where)) throw Error('through SLOT spare|front, and a spare gateway');
   if (to !== front && await serving('link') === slot) throw Error('The players stay on the front');
   if (gate(slot) === to) return;
-  const rule = a => `OUTPUT -d ${front} -p tcp -m multiport --dports ${ports} -m comment --comment cpuw-through${slot} -j DNAT --to-destination ${a}`;
-  const straight = `for n in $(sudo iptables -t nat -L OUTPUT --line-numbers -n | grep cpuw-through${slot} | cut -d' ' -f1 | sort -rn); do sudo iptables -t nat -D OUTPUT $n; done`; // by its name: the rule of an earlier version may have other ports
-  const anew = `sudo ss -K 'dst ${front} and ( ${ports.map(p => 'dport = :' + p).join(' or ')} )' >/dev/null`;
   if (to !== front) {
-    await put(to, `${THERE}/slot${slot}/.daylight-v1.json`, await on(front, `cat ${THERE}/slot${slot}/.daylight-v1.json`), '600'); // the same hour as for the players
-    await on(to, `sudo mkdir -p ${run}; echo 'PERI_LISTEN="${to}"' > ${FULL}/slot${slot}/through; printf '[Service]\\nEnvironmentFile=${FULL}/slot${slot}/through\\n' | sudo tee ${run}/through.conf >/dev/null; sudo systemctl daemon-reload; ${straight}; sudo iptables -t nat -I ${rule(to)}; sudo systemctl start cpuw-air cpuw-world cpuw-orbits; sudo systemctl restart cpuw-gateway${slot}`);
-    // From the disk it takes 40 s until it listens
-    for (const end = Date.now() + 90000; ; await sleep(500)) { if (await fetch(`http://${to}:${8101 + slot}/health`, {signal: AbortSignal.timeout(2000)}).then(r => r.ok, () => false)) break; if (Date.now() > end) throw Error('The spare gateway does not start'); }
-    await Promise.all(banks.map(a => on(a, `${straight}; sudo iptables -t nat -I ${rule(to)}; ${anew}; true`)));
+    await way.open();
+    await Promise.all(banks.map(way.there));
   } else {
-    await Promise.all(banks.map(a => on(a, `${straight}; ${anew}; true`)));
-    await on(there.through, `sudo systemctl stop cpuw-gateway${slot}; ${straight}; sudo rm -rf ${run}; sudo systemctl daemon-reload; [ -n "$(ls -d /run/systemd/system/cpuw-gateway?.service.d 2>/dev/null)" ] || sudo systemctl stop cpuw-air cpuw-world cpuw-orbits; true`).catch(e => console.log('The spare gateway: ' + e.message));
+    await Promise.all(banks.map(way.back));
+    await way.close();
   }
   delete there.through;
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...there, banks, ...(to === front ? {} : {through: to})}));
   if (wait) await ready(slot, 120);
+}
+
+// ---- a set that lost VMs gets others, see refill.mjs
+// A spare gets what the others of the set have, and draws for the spare gateway alone. `tour` flies there. Only when it has seen everything, the spare goes over to the players' gateway.
+// Loaded and cold it would hold up the pictures: one that joined at 04:52 and had seen few towns made a picture take 6 s
+export async function refill(slot, a, tour) {
+  const {version, draws = version, banks, through: other} = read(slot), at = `${THERE}/slot${slot}`, name = `cpuw-worker${slot}`, way = road(slot), machine = machines.indexOf(a) + 1;
+  if (other) throw Error(`Slot ${slot} is in a test at the spare gateway`);
+  if (!workers.includes(a) || SLOTS.some(s => read(s)?.banks.includes(a))) throw Error(`Machine ${machine} is no spare`);
+  const file = `${HOME}/built/${draws}`, sum = (await run(60, 'sha256sum', file + '/worker')).slice(0, 64), same = async b => await on(b, `sha256sum ${at}/worker 2>/dev/null | cut -c1-64`) === sum, peer = banks[0];
+  if (!await same(peer)) throw Error('The set runs another program than the one of its version here');
+  try {
+    await run(900, 'node', `${HOME}/versions/${draws}/platform/deploy/builder/game.mjs`, 'data', a);
+    await stop(slot, [a]);
+    if (!await same(a)) await relay([a], file, at, (from, b, how) => tell(b, `mkdir -p ${at} && curl -sf ${how} -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300), same);
+    if (!await same(a)) throw Error('The program is not the same after the copy');
+    await put(a, at + '/env', await on(peer, `cat ${at}/env`));
+    await put(a, `/tmp/${name}.service`, await on(peer, `cat /etc/systemd/system/${name}.service`) + '\n');
+    await on(a, MEMORY);
+    await way.open();
+    await way.there(a); // before its program begins, so the players' gateway never hears of it
+    await on(a, `mkdir -p ${FULL}/cache/heads; ${linked(slot)}; printf '[Slice]\\nCPUWeight=10\\nIOWeight=10\\n' | sudo tee /etc/systemd/system/cpuw.slice >/dev/null; sudo mv /tmp/${name}.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable -q ${name} && sudo systemctl restart ${name}`);
+    const url = `http://${book.spare}:${8101 + slot}/`, draw = async () => (await (await fetch(url + 'health', {signal: AbortSignal.timeout(4000)})).json()).connected.some(c => c.id === machine && !c.syncing);
+    for (const end = Date.now() + LOADING * 1000; !await draw().catch(() => false); await sleep(1000)) if (Date.now() > end) throw Error(`It does not draw after ${LOADING} s`);
+    const places = await tour(url, version);
+    if (!(await judged([a])).good.length) throw Error('It is not good enough');
+    if (read(slot)?.version !== version) throw Error('The slot has another version now');
+    while (flying(await health(slot))) await sleep(1000); // hands off while a person flies
+    appendFileSync(HOME + '/drawn.jsonl', places.map(place => JSON.stringify({at: Math.floor(Date.now() / 1000), slot, version, place, machines: [machine]}) + '\n').join(''));
+    const now = read(slot);
+    writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: [...now.banks, a]}));
+    await way.back(a);
+  } catch (e) {
+    await stop(slot, [a]).catch(() => {});
+    await way.back(a).catch(() => {});
+    throw e;
+  } finally { if (!read(slot)?.through) await way.close(); }
 }
 
 // A version that changes nothing in the drawing program needs no other drawing VMs and no flights of the benchmark: its gateway takes the place of the one in the slot, in about a minute.
@@ -559,8 +625,8 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // A worker with less than LOW MB left starts again before the system kills it. One at a time: the others draw meanwhile. What the system calls available leaves out the 1 GB that
 // MEMORY keeps free, and half as much again: with 3000 a healthy VM of the players was started again in the middle of a visit. While somebody flies the limit is LEFT
 // The hosts under all these VMs, as the first four groups of their IPv6 address, are in ~/cpuw/hosts-away.json: heavy jobs of the project stay off them.
-const LOW = 1500, LEFT = 700, STOLEN = 5, LATE = 40, ENOUGH = 12, LOADING = 600, WHOLE = 29 * 1024; // LOADING: seconds that a worker may take from its start until it draws, usually 300
-// Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
+const LOW = 1500, LEFT = 700, LATE = 40, LOADING = 600, WHOLE = 29 * 1024; // LOADING: seconds that a worker may take from its start until it draws, usually 300
+// Every picture waits for its slowest VM. In every version that is loaded, also the one behind and the next one, a VM that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
 // than the middle one, or has a bad line (see `lines`), or stands still (see `stood`), or does not draw at all because the running world reaches it too late, is ended, as long as ENOUGH
 // go on drawing. While somebody flies only a silent one goes here, and `lighten` looks after slow pictures. No VM comes in: a new one has not drawn the towns yet, and then holds up
 // the pictures of whoever flies there. It comes with the next version, which is warmed as a whole (warm.mjs once). A player gets at most ENOUGH, so a version starts with more than that.
@@ -571,23 +637,23 @@ const LOW = 1500, LEFT = 700, STOLEN = 5, LATE = 40, ENOUGH = 12, LOADING = 600,
 const SHORT = ['stood still', 'late answers'], DRAWS = 500; // ms
 const lately = new Map;
 let went = 0;
-const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
+export const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
 // A gateway that stood still, or got late answers from most drawing VMs, twice in five rounds: an ALARM with the numbers. Nobody is sent to the other gateway by that
 const troubled = new Map, upset = r => r.stood_ms > STOOD || r.late_vms > r.asked_vms / 2;
 // A world VM that is not open for readers for two rounds: the other one goes on, but nobody stands behind it any more. Said again every half hour.
-// And a VM whose time limit ends within a week, once a day: "ends" in machines.json is {ADDRESS: the day}. 30 days is the most that a VM can get, so somebody has to renew it
+// And a VM whose time limit ends within a day, every hour: "ends" in machines.json is {ADDRESS: the time}, written by platform/deploy/limits, which also renews them. This VM cannot: it has no key for that
 const shut = new Map, told = new Map;
+const shortest = () => { const ends = Object.values(json(HOME + '/machines.json').ends ?? {}); return ends.length ? Math.floor((Math.min(...ends.map(e => Date.parse(e))) - Date.now()) / 36e5) : null; };
 function alarm(rows) {
-  const today = new Date().toISOString().slice(0, 10);
   for (const r of rows) if (r.role === 'world') {
     const n = r.silent ? (shut.get(r.address) ?? 0) + 1 : 0;
     shut.set(r.address, n);
     if (n % 30 === 2) say({ALARM: 'world', machine: r.machine, minutes: n, others_open: rows.filter(o => o.role === 'world' && !o.silent).length});
   }
-  for (const [a, day] of Object.entries(json(HOME + '/machines.json').ends ?? {})) if (Date.parse(day) - Date.now() < 7 * 864e5 && told.get(a) !== today) {
-    told.set(a, today);
+  for (const [a, end] of Object.entries(json(HOME + '/machines.json').ends ?? {})) if (Date.parse(end) - Date.now() < 864e5 && Date.now() - (told.get(a) ?? 0) > 36e5) {
+    told.set(a, Date.now());
     const r = rows.find(r => r.address === a);
-    say({ALARM: 'time limit', role: r?.role ?? (a === HUB ? 'builder' : 'other'), machine: r?.machine, ends: day});
+    say({ALARM: 'time limit', role: r?.role ?? (a === HUB ? 'builder' : 'other'), machine: r?.machine, ends: end});
   }
   for (const r of rows) if (r.role !== 'drawing' && r.role !== 'spare' && !r.silent) {
     const all = [...troubled.get(r.address) ?? [], r].slice(-5), bad = all.filter(upset);
@@ -619,18 +685,20 @@ async function lighten(link = 'link') {
   console.log(worst.length);
 }
 async function exchange(rows) {
-  const slot = await serving('link');
-  if (slot === 'live' || slot === null) return;
+  const live = await serving('link');
+  for (const slot of SLOTS) if (read(slot) && !read(slot).through) await look_at(slot, rows, slot === live);
+}
+async function look_at(slot, rows, live) {
   const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot).sort((a, b) => (a.model === FAST) - (b.model === FAST)), all_late = rows.some(r => r.role === 'gateway' && r.late_vms > r.asked_vms / 2), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > DRAWS && 'stood still', r.latest_ms > DRAWS && !all_late && 'late answers', r.late > LATE && 'late'].filter(Boolean);
-  for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
+  for (const a of lately.keys()) if (!rows.some(r => r.address === a && r.role === 'drawing')) lately.delete(a);
   for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
   const calm = Date.now() - went > 600000, bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => (calm || !SHORT.includes(f)) && v.every(x => x.includes(f))); });
   if (bad) {
     const others = mine.filter(r => r !== bad && !r.silent && !r.away).length, {address, at, role, busy, free_mb, worker_mb, worker_s, ...what} = bad;
     // Asked again now, not once a minute. Hands off while somebody flies: then only one that says nothing at all goes, and `lighten` looks after slow pictures
-    const flies = flying(await health(slot).catch(() => ({pilots: 1, streams: []}))) > 0, goes = others >= ENOUGH && (!flies || faults(bad).some(f => ['silent', 'away'].includes(f)));
+    const flies = (live ? flying : used)(await health(slot).catch(() => ({pilots: 1, streams: []}))) > 0, goes = others >= ENOUGH && (!flies || faults(bad).some(f => ['silent', 'away'].includes(f)));
     lately.delete(address); // said again after three more minutes
-    say({...what, why: faults(bad), others, ended: goes});
+    say({...what, set: live ? 'live' : 'behind', why: faults(bad), others, ended: goes});
     if (goes) {
       went = Date.now();
       await end(slot, address);
@@ -684,7 +752,7 @@ async function guard() {
       }
     }
     appendFileSync(HOME + '/machines.jsonl', rows.map(({address, ...r}) => JSON.stringify(r) + '\n').join(''));
-    writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
+    writeFileSync(HOME + '/machines-now.json', JSON.stringify({at, shortest_hours: shortest(), alarm: rows.filter(r => r.role !== 'spare' && (r.silent || r.stolen > STOLEN)).map(r => ({machine: r.machine, role: r.role, stolen: r.stolen ?? null})), machines: rows.map(({address, at, ...r}) => r)}));
     writeFileSync(HOME + '/hosts-away.new', JSON.stringify({at: Math.floor(Date.now() / 1000), hosts: [...new Set([...hosts.values()].map(dotted))].sort()}));
     renameSync(HOME + '/hosts-away.new', HOME + '/hosts-away.json');
     await exchange(rows);
@@ -696,5 +764,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, worlds: world, bank, drop, spare, swap, data, build, status, guard, lighten} ? {keys, feeds, worlds: world, bank, drop, spare, swap, data, build, status, guard, lighten}[what](...args) : {start, add, ready, through, gate: gate_only, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, worlds: world, bank, drop, spare, swap, data, build, status, guard, lighten} ? {keys, feeds, worlds: world, bank, drop, spare, swap, data, build, status, guard, lighten}[what](...args) : {start, add, ready, through, gate: gate_only, places, turn, trial, players, fit, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
 }

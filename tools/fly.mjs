@@ -16,7 +16,8 @@ const say = (...a) => console.error(((Date.now() - started) / 1000).toFixed(1), 
 mkdirSync(out, {recursive: true});
 const profile = mkdtempSync(tmpdir() + '/fly-');
 const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
-  '--no-first-run', '--disable-component-update', '--disable-background-networking', '--window-size=1920,1080', '--remote-debugging-port=0',
+  '--no-first-run', '--disable-component-update', '--disable-background-networking', '--window-size=1920,1080', '--user-agent=cpuw-flight', // a test, see platform/deploy/builder/remote.mjs
+  '--remote-debugging-port=0',
   '--user-data-dir=' + profile, 'about:blank'], {stdio: 'ignore'});
 
 function chromeCpu() { // CPU-seconds used so far by Chrome and all its children

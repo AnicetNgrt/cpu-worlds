@@ -9,7 +9,7 @@
 import {appendFileSync, readFileSync} from 'node:fs';
 import {TURN, browser} from './browser.mjs';
 import {HOME, WARM} from './remote.mjs';
-import {SLOTS, back, flying, health, read, serving, url} from './game.mjs';
+import {SLOTS, back, health, read, serving, url, used} from './game.mjs';
 
 const LINK = process.argv[2] ?? 'link', REST = 60000, PAUSE = 120000, ASK = 250, ROUND = 2 * Math.PI / TURN * 1000; // ms
 const sleep = ms => new Promise(r => setTimeout(r, ms)), say = what => appendFileSync(HOME + '/warm.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n');
@@ -70,7 +70,7 @@ async function watch() {
   for (let k = 0; ; k++, await sleep(ASK)) try {
     if (k % 12 === 0) live = await serving(LINK);
     // Twice in a row: for an instant the gateway counts a test player that leaves, but no longer names it. Taken for a real one, it once ended the round on the way back too
-    const was = seen; seen = typeof live !== 'number' || flying(await health(live)) > 0;
+    const was = seen; seen = typeof live !== 'number' || used(await health(live)) > 0;
     if (seen && was) busy = Date.now();
     for (const [which, leave] of here) if (!quiet(which)) leave();
   } catch (e) { busy = Date.now(); for (const leave of here.values()) leave(); console.error(e.message); }
