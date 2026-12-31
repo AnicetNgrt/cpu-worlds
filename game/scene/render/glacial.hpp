@@ -226,11 +226,23 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     F band(0.f);if(any(snow<1.f)){const V ways=frame.ice.on()?frame.ice.drawn(dp,n):norm(V(n.z,F(0.f),0.f-n.x));const F strong=len(ways);const V flows=ways*(1.f/hi(.001f,strong));band=geo::snow::bands(frame,dp,flows,cross(n,flows),footprint)*(.35f+.65f*strong);}
     const F bubbles=mix(F(.13f),F(.06f),clear)*sq(1.f+.7f*band)*(1.f+6.f*layer.strain+2.f*crushed)*(1.f+.35f*lamina+.25f*grain);      // turns for each metre
     const F salts=sat(track.stain+.9f*hi(0.f,layer.salt-.25f));
-    const V old=mix(iceflow::slab(hi(.04f,bubbles),F(9.f),mix(F(.15f),F(.05f),clear)).reflectance,V(.62f,.50f,.37f)*(.85f+.3f*hue_),.5f*salts);      // salt that dried out of brine lies on the ice as a brown crust
+    // The top layer transmits some light to the fractured ice below.
+    // Count the light that scatters there and comes back through the
+    // layer, including repeated returns between the two surfaces.
+    const auto slab=iceflow::slab(hi(.04f,bubbles),mix(F(6.f),F(3.2f),clear),mix(F(.14f),F(.032f),clear));
+    const V back=V(.65f,.84f,.92f)*(1.f-.35f*salts);
+    const V loss=V(1.f)-slab.reflectance*back;
+    const V returned=slab.transmittance*slab.transmittance*back*V(1.f/loss.x,1.f/loss.y,1.f/loss.z);
+    const V packed=slab.reflectance+returned;
+    const V old=mix(packed,V(.62f,.50f,.37f)*(.85f+.3f*hue_),.5f*salts);
     const F vein=frame.ice.on()&&any(snow<1.f)?frame.ice.veins(dp,footprint):F(0.f);
     const V body=mix(mix(old,V(.80f,.84f,.86f),geo::snow::frost(frame,dp,footprint,lies)*(1.f-.8f*shed)),V(.05f,.17f,.25f),.75f*vein);
     const V inside=hue*(solar*WHITE*(.8f*facing+.2f*level_))+fill;
-    V ice=body*inside;
+    // Clear walls also receive light through the exposed rim of the
+    // shelf. Red is absorbed along that path. A salt crust closes it.
+    const F edge=sat(.47f*cliff+.58f*shed+.4f*track.open)*(1.f-salts);
+    const V scattered=V(.018f,.24f,.37f)*slab.transmittance*edge;
+    V ice=body*inside+scattered*(fill+hue*(level_*sunlit*cast));
     // Its face reflects the sky. Broken and etched faces hide each other at low angles.
     const F grazing=1.f-mu,a2=sq(.09f)+iceRough*.53f,masked=2*mu/hi(.0001f,mu+sqrtF(sq(mu)+a2*sat(1-sq(mu))));
     const F fresnel=(.018f+.982f*pow4(grazing)*grazing)*masked/(1.f+3.f*sqrtF(iceRough));
