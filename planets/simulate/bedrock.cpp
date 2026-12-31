@@ -49,7 +49,7 @@ int64_t cell_of(const Grid& g, V3 m) { const FacePoint f = locate(m); auto i = [
 // --- Borders of plates, today and before. The unit of time is that of Plate::turn: at 1, a plate went about a radius.
 V3 turned(V3 d, V3 turn, double time) { const double l = length(turn), a = l * time; const V3 k = turn * (1 / l); return d * std::cos(a) + cross(k, d) * std::sin(a) + k * (dot(k, d) * (1 - std::cos(a))); }
 constexpr int AGES = 8; constexpr double AGO[] = {0, .09, .2, .36, .56, .8, 1.1, 1.5}, LEFT[] = {1, .6, .47, .4, .35, .31, .28, .25};  // the times that are looked at, and the share of the height that wear has left
-struct Border { double s, t, closing, real; int seed; V3 up; double steep; };  // m behind the front on the side that rides up, m along it, speed of closing, 0 to 1 how much it is a border here, way up the belt, growth of s for each m on the ground
+struct Border { double s, t, closing, real; int seed; V3 up; double steep, spread; };  // m behind the front on the side that rides up, m along it, speed of closing, 0 to 1 how much it is a border here, way up the belt, growth of s for each m on the ground, 0 to 1 how much new sea floor from it comes here
 struct Where { Border b[40]; int many = 0; double quiet = 1e9; };  // quiet: m to the nearest border that ever pushed or tore here
 // A plate that sinks bends down in bows, like a dented ball, so the front bulges toward the plate that goes down and meets in cusps. Old cold sea floor hangs steeply and gives long deep bows, young floor hardly bends and the front stays nearly straight: the size of the bows is that of the border.
 double bow(double t, int seed) {
@@ -69,11 +69,12 @@ Where history(V3 d0) {
     if (!e) for (size_t k = 0; k < P.size(); k++) if (k != here) edge = std::min(edge, (score[here] - score[k]) / length(P[k].middle - P[here].middle) * R);
     if (e == 1) fades = step(0, 1.4e5 * (1 + .8 * wander(d0, 72, 2.4e5).x), edge);  // an old belt was torn and worn where today's border cuts it, here more, there less
     for (size_t one = 0; one < P.size(); one++) if (mine[one] > 0) for (size_t k = 0; k < P.size(); k++) { if (k == one || (mine[k] > 0 && k < one)) continue; const size_t a = std::min(one, k), b = std::max(one, k); const double counts = (mine[a] + mine[b]) / all; const V3 n = P[b].middle - P[a].middle; const double s = (score[a] - score[b]) / length(n) * R; if (std::fabs(s) > 1.4e6 || w.many == 40) continue;
-      double other = -2; for (size_t q = 0; q < P.size(); q++) if (q != a && q != b) other = std::max(other, score[q]); const double real = counts * step(-7e4, 5e4, (std::min(score[a], score[b]) - other) * R); if (real <= 0) continue;
-      const V3 to = unit(n - d * dot(n, d)); const double closing = dot(cross(P[a].turn - P[b].turn, d), to); if (e < 3) w.quiet = std::min(w.quiet, std::fabs(s) + 1e6 * (1 - real * step(.04, .16, std::fabs(closing)) * (e ? step(0, 2e5, edge) : 1)));
+      double other = -2; for (size_t q = 0; q < P.size(); q++) if (q != a && q != b) other = std::max(other, score[q]); const double real = counts * step(-7e4, 5e4, (std::min(score[a], score[b]) - other) * R);
+      const V3 to = unit(n - d * dot(n, d)); const double closing = dot(cross(P[a].turn - P[b].turn, d), to); double spread = 0; if (!e && closing < 0) { const V3 foot = unit(d + to * (s / R)); double third = -2; for (size_t q = 0; q < P.size(); q++) if (q != a && q != b) third = std::max(third, dot(foot, P[q].middle)); spread = counts * step(-7e4, 5e4, (dot(foot, P[a].middle) - third) * R); }  // sea floor drifts far from the line where it was made, also to where a third plate is nearer than that line
+      if (real <= 0 && spread <= 0) continue; if (e < 3 && real > 0) w.quiet = std::min(w.quiet, std::fabs(s) + 1e6 * (1 - real * step(.04, .16, std::fabs(closing)) * (e ? step(0, 2e5, edge) : 1)));
       const V3 axis = unit(n), mid = unit(P[a].middle + P[b].middle), side = cross(axis, mid), back = turned(to, now[here].turn, AGO[e]);
       const double t = std::atan2(dot(d, side), dot(d, mid)) * R; const int seed = int(e * 4096 + a * 64 + b); const double behind = s + step(0, .3, closing) * bow(t, seed); if (e ? behind < -5e5 || behind > 6.6e5 : std::fabs(behind) > 1.3e6) continue;  // farther out nothing is left of it
-      w.b[w.many++] = {behind, t, closing, real * LEFT[e] * (e ? fades : 1), seed, back * -1., std::clamp(std::hypot(dot(back, ea), dot(back, eb)), .45, 2.2)}; } }
+      w.b[w.many++] = {behind, t, closing, real * LEFT[e] * (e ? fades : 1), seed, back * -1., std::clamp(std::hypot(dot(back, ea), dot(back, eb)), .45, 2.2), spread}; } }
   return w;
 }
 
@@ -109,14 +110,18 @@ Shape shape(V3 d, const Where& w, double lands) {  // lands: share of land over 
   Shape z; const double soft = wander(d, 30, 4.5e4).x, thick = wander(d, 31, 6e4).x, pile = 1 + .15 * wander(d, 32, 1.6e5).x;
   // Sea floor dives under land in a narrow belt. Where two lands meet, both crumple, the wider the faster they close in.
   const double both = step(.55, .95, lands), wider = 1 + .65 * wander(d, 41, 4.5e5).x; auto width = [&](const Border& q) { return (1 + both * (1.2 + 2.2 * step(.2, 1., q.closing))) * wider; };
-  double press[40], most = 0, folded = 0; for (int n = 0; n < w.many; n++) { const Border& q = w.b[n]; press[n] = step(.04, .55, q.closing) * q.real * std::exp(-std::pow(std::max({0., (q.s - 2.5e5) / std::max(1., width(q) / 2), -6e4 - q.s}) / 1e5, 2)); most = std::max(most, press[n]); }
+  double press[40], most = 0, folded = 0, young = 0; for (int n = 0; n < w.many; n++) { const Border& q = w.b[n]; press[n] = step(.04, .55, q.closing) * q.real * std::exp(-std::pow(std::max({0., (q.s - 2.5e5) / std::max(1., width(q) / 2), -6e4 - q.s}) / 1e5, 2)); most = std::max(most, press[n]); }
   for (int n = 0; n < w.many; n++) {
     const Border& q = w.b[n]; const double t = q.t; const int seed = q.seed * 128;
     const bool now = seed < 4096 * 128; if (const double part = step(.03, .5, -q.closing) * q.real * (now ? 1 : step(-.1, .3, chance(seed + 6, 0) + .5 * wander(d, 66, 5e5).x)), open = now ? part : .3 * part; part > 0) {  // plates part: the middle sinks along faults, hot rock lifts both shoulders. Most tears of old times gave up on their way, and what they left is filled and worn: the beds show it more than the land. The deep side changes from stretch to stretch, and between two of them a bar of rock is left
       const double at = t / 1.1e5 + .2 * soft, on = at - std::floor(at), deep = part * (.35 + .65 * step(0, .16, on) * step(1, .84, on)) * (.75 + .25 * chance(seed, int64_t(std::floor(at)))), side = chance(seed + 1, int64_t(std::floor(at))) > 0 ? 1 : -1, half = (1.9e4 + 7e3 * chance(seed + 2, int64_t(std::floor(at))) * step(0, .3, on) * step(1, .7, on)) * std::exp(.55 * wander(d, 67, 2.6e5).x + .5 * chance(seed + 7, 0)), across = side * q.s / half + .25 * soft, far = std::fabs(across);
       z.rift += open * 750 * step(.85, 1.15, far) * std::exp(-std::max(0., far - 1.1) * half / 6e4) * (across > 0 ? 1 : .55) - (now ? 1 : .3) * deep * step(1.12, .95, far) * (500 + 450 * std::clamp(across, -1., 1.)); z.broken = std::max(z.broken, part * std::exp(-std::fabs(far - 1.03) * half / 1.5e3)); z.stack += part * (700 * step(.9, 1.15, far) * std::exp(-std::max(0., far - 1.1) * half / 6e4) - 900 * step(1.12, .95, far)); }
-    if (q.closing < 0 && seed < 4096 * 128) {  // new sea floor is hot and stands high, a swell of a thousand kilometres. Its middle line is cut into pieces that lie beside each other, and the cuts stay in the floor as scars
-      const double at = t / 3.1e5 + .3 * chance(seed + 90, int64_t(std::floor(t / 3.1e5 + .5))), away = std::fabs(q.s - 1.1e5 * chance(seed + 91, int64_t(std::floor(at)))); z.floor += step(0, .3, -q.closing) * q.real * (2700 * std::exp(-std::pow(away / 4.6e5, 1.25)) - 700 * std::exp(-std::pow(away / 1.8e4, 2))); }
+    if (q.spread > 0) {  // New sea floor is hot and stands high; it cools and sinks with the root of its age (Parsons and Sclater 1977), so the swell is broad where plates part fast. The line where they part is cut into pieces of 50 to 350 km, each moved to the side; the cuts stay in the floor as steps and troughs far beyond the line
+      const double fast = step(.05, .6, -q.closing), reach = 7e5 + 5e5 * fast; auto cut = [&](int64_t i) { return (double(i) + .4 * chance(seed + 90, i)) * 1.8e5; };
+      auto line = [&](int64_t i) { const double x = .5 * (cut(i) + cut(i + 1)) / 1.2e6; const int64_t k = int64_t(std::floor(x)); const double on = step(0, 1, x - double(k)); return 2.4e5 * ((1 - on) * chance(seed + 95, k) + on * chance(seed + 95, k + 1)) + 6e4 * chance(seed + 91, i); };
+      auto floor_ = [&](double from) { const double away = std::fabs(q.s - from + 3e3 * soft), hill = (q.s - from) / 9e3; const int64_t k = int64_t(std::floor(hill)); const double on = step(0, 1, hill - double(k)); return 2750 * std::max(0., 1 - std::sqrt(away / reach)) - (1 - fast) * 1300 * std::exp(-std::pow(away / 1.3e4, 2)) + 260 * (1 - .6 * fast) * std::exp(-away / 5e5) * ((1 - on) * chance(seed + 96, k) + on * chance(seed + 96, k + 1)); };  // slow ones have a deep valley in the middle, and low hills run beside it for hundreds of km
+      int64_t i = int64_t(std::floor(t / 1.8e5)); if (t < cut(i)) i--; else if (t >= cut(i + 1)) i++; const double before = t - cut(i), after = cut(i + 1) - t, gap = std::min(before, after), mine = .5 + .5 * step(0, 6e3, gap), here = line(i), there = line(before < after ? i - 1 : i + 1);
+      young = std::max(young, step(0, .2, -q.closing) * q.spread * (mine * floor_(here) + (1 - mine) * floor_(there) - 1000 * std::min(1., std::fabs(here - there) / 6e4) * std::exp(-std::pow(gap / 8e3, 2) - std::fabs(q.s - here) / 7e5))); }
     const double b = step(.04, .55, q.closing) * q.real * step(.1, .8, press[n] / std::max(1e-9, most)) * (.55 + .5 * step(-.5, .2, wander(d, 40, 7e5).x)), all = b / std::max(.01, q.real) * std::min(1., q.real / LEFT[seed / 128 / 4096]);  // where an old belt lies under a stronger one, the stronger one made the land
     const double belt = width(q);
     // Great faults across the belt cut it every 300 km or so. Between two of them the weak layer and the pile are its own: here the front ran far out over the plain, there it hangs back, and the blocks behind it are broad or narrow, high or low.
@@ -152,7 +157,7 @@ Shape shape(V3 d, const Where& w, double lands) {  // lands: share of land over 
     const double out = std::max(0., -s) / std::min(1., q.steep) / 8.5e4, amp = std::min(1., 1.7 * all) * step(1.3e5, 3.5e4, s) * std::pow(std::max(0., 1 - out), 1.6) * (1 - .8 * torn); z.push = std::max(z.push, all * step(1.9e5, 6e4, s) * step(1, .75, out)), z.amp = std::max(z.amp, amp), z.fold += amp * amp * rows.fold, folded += amp;
     z.up = z.up + q.up * all;
   }
-  z.fold /= std::max(1e-9, folded) * std::max(1e-9, z.amp);
+  z.floor += young; z.fold /= std::max(1e-9, folded) * std::max(1e-9, z.amp);
   const double shield = step(3e5, 7e5, w.quiet), swell = wander(unit(d + wander(d, 42, 3.6e5) * (2.2e5 / R)), 33, 9e5).x;  // no belt ever stood here: where the old rock bulges, wear took all that lay on it; in the hollows between, the beds lie flat
   z.swell = shield * swell + (1 - shield) * .35 * swell + .12 * wander(d, 34, 2.2e5).x;
   // Crust never lies quite still: old blocks far below sag and rise a little for ever, and the beds bend with them.
@@ -190,18 +195,23 @@ Coast coast(V3 m, const Broad& b, const Shape& z) {
   at = far_ + near * (at - far_); return {at + keep * (between(b.coast, m) - at), raised * near * (1 - keep)};
 }
 // --- The law
-struct Ground { Shape z; double base, foot, h, inland, raised, cone; };  // base: the broad land without belts; foot: height of the foot of the quartzite; inland: m from the coast; cone: m of a volcano
+struct Ground { Shape z; double base = 0, foot = 0, h = 0, inland = 0, raised = 0; };  // base: the broad land without belts; foot: height of the foot of the quartzite; inland: m from the coast
 Ground bare(V3 m, const Broad& b, double cell) {
   Ground g; const Shape& z = g.z = shape(m, history(m), lands(b, m)); g.z.fold *= z.amp * std::clamp(1.6 - cell / 4.8e3, 0., 1.);  // cells of 8 km cannot show folds of 9 km
   const double was = 2000 * std::tanh(std::max(0., between(b.high, m)) / 2100) * (1 + .45 * z.swell); g.base = was * (.5 + .5 * step(150, 1900, was)) + (z.apron - z.sink) * step(0, 500, was) + 2300 * z.high, g.foot = .75 * g.base + z.stack + 1250 * z.fold; return g;
 }
 void raise(Ground& g, V3 m, const Broad& b) {
-  const Shape& z = g.z; const Coast c = coast(m, b, z); const double x = -c.land; g.inland = c.land, g.raised = c.raised;
+  const Shape& z = g.z; const Coast c = coast(m, b, z); const double x = -c.land + 6e5 * step(-2e5, -2.95e5, between(b.shore, m)); g.inland = c.land, g.raised = c.raised;  // the map of the shore knows 300 km; beyond them all is far
   g.base += z.arch * step(0, 1.2e5, c.land); const double belt = std::pow(step(-1.2e5, 3e4, c.land), 2) * (z.uplift + 180 * z.fold), old = z.old.hard;  // a range goes on into the sea for a while: its ridges are islands, its valleys straits
   if (x < 0) { g.h = std::max(g.base * step(0, 3.5e4 - 2.6e4 * std::clamp(2 * c.raised, -1., 1.), c.land) + z.rift * step(0, 6e4, c.land), 1 + 23 * step(0, 2e4, c.land) + 90 * step(0, 1.5e5, c.land)) + belt; }
-  else {  // the shelf, wide where a continent tore, narrow where sea floor dives; its slope; the deep sea as the plates shaped it
-    const double shelf = std::min(1.7e5, 8.5e4 * std::exp(1.6 * wander(m, 52, 6e5).x)) * (1 - .8 * z.active), deep = 4500 + 400 * wander(m, 54, 6e5).x, down = step(.85 * shelf, 1.6 * shelf + 3e4, x);
-    g.h = -1 - 130 * (1 - std::exp(-x / (.35 * shelf))) + std::min(0., -deep * down + step(.7 * shelf, 1.5 * shelf + 2e4, x) * z.floor) + belt; }
+  else {  // The shelf is what the sea covers of the land, and what rivers laid before it: 10 to 50 km where sea floor dives, 30 to 180 km where continents parted long ago, widest in great bays and where ice lay, almost none round islands and capes. Then the slope, cut by canyons, its foot of mud, and the deep sea as the plates shaped it
+    double shelf = 9e4, valley = 0; if (x < 1e6) {  // a point asks the shore that lies up the slope from it: so a shelf is as wide as its coast tells, and all points of one canyon come to one place
+      const V3 e = Grid::east(m), n = Grid::north(m); const double far = 3e4, here = between(b.shore, m); const V3 up = e * ((between(b.shore, unit(m + e * (far / R))) - here) / far) + n * ((between(b.shore, unit(m + n * (far / R))) - here) / far), top = unit(m + up * (std::max(0., -here) / std::max(.5, length(up)) / R));
+      const double bay = std::clamp((between(b.land, top) - between(b.shore, top)) / 4.5e4, -3., .8), quiet = std::clamp(8e4 * std::exp(2.6 * wander(top, 52, 1.5e6).x + 1.4 * wander(top, 53, 5e5).x), 3e4, 2.5e5) * (1 + .6 * step(.76, .9, std::fabs(top.z))), dives = 2.2e4 * std::exp(1.2 * wander(top, 53, 5e5).x);
+      const double wide = std::exp((1 - z.active) * std::log(quiet) + z.active * std::log(dives) + bay); shelf = 6e3 + wide / std::cbrt(1 + std::pow(wide / 1.75e5, 3)) * step(1.1e5, 3e4, -between(b.shore, top));  // in the middle between two coasts no way leads to a shore: there is no shelf
+      if (x > .5 * shelf && x < shelf + 1.6e5) { const V3 way = top + wander(m, 55, 3e4) * (4e3 / R); for (int i = 0; i < 2; i++) valley += (i ? .4 : 1) * std::pow(std::max(0., 1 - std::fabs(wander(way, 60 + i, i ? 2.4e4 : 7e4).x) / .16), 1.5); shelf -= std::min(.45 * shelf, 2.2e4 * valley); } }
+    const double deep = 4800 + 600 * wander(m, 54, 1.1e6).x + 150 * wander(m, 57, 2.6e5).x, down = .72 * step(shelf, shelf + 6.5e4, x) + .28 * (1 - std::exp(-std::max(0., x - shelf - 2e4) / 9e4));
+    g.h = -1 - 130 * (1 - std::exp(-x / (.35 * shelf))) + std::min(0., -deep * down + step(shelf, shelf + 1.6e5, x) * z.floor) + belt; }
   if (g.h > 0) g.h = std::max(1., worn(g.h, g.foot, g.h < g.base + z.roof, old, 520 * step(0, 450, g.h)));
 }
 
@@ -283,7 +293,7 @@ void bedrock(Piece& w, const Facts&) {
     if (fine > 1) { double some = 0, h = 0, foot = 0, lifted = 0, crushed = 0, far = 0, hard = 0; int votes[16] = {}; for (int i = 0; i < fine * fine; i++) { const double x = ((i % fine + .5) / fine - .5) * cell, y = ((i / fine + .5) / fine - .5) * cell; const V3 at = unit(m + (w.east(k) * x + w.north(k) * y) * (1 / R)); Ground one = bare(at, b, cell / fine); raise(one, at, b); lean[0] += x * one.foot, lean[1] += y * one.foot, far += x * x; if ((one.h > 0) != (here.h > 0)) continue; some++, h += one.h, foot += one.foot, lifted += one.z.uplift, crushed += std::min(1., one.z.broken); const beds::Bed v = bed_of(one); hard += v.hard(); if (++votes[v.rock & 15] > votes[most.rock & 15]) most = v; }
       lean[0] /= far, lean[1] /= far; if (some) here.h = h / some, here.foot = foot / some, here.z.uplift = lifted / some, here.z.broken = crushed / some, tough = hard / some; }
     else for (int i = 0; i < 2; i++) { const double run = std::max(1e3, cell); lean[i] = (bare(unit(m + (i ? w.north(k) : w.east(k)) * (run / R)), b, cell).foot - here.foot) / run; }
-    const auto& [z, base, foot, h0, inland, raised, cone_] = here;
+    const auto& [z, base, foot, h0, inland, raised] = here;
     double sum = 0, all = 0; for (const Place& q : b.places) if (const double far = length(m - q.at) * R; far < q.wide + 6e4) { const double a = step(q.wide + 6e4, q.wide + 5e3, far); sum += a * a * q.lift, all += a; }
     const double lifted = sum / std::max(1e-9, all), cone = flows.cone(m); double h = h0 + lifted + cone; const double melt = h > 0 ? flows.at(m, cell) : 0; h += melt; const bool wet = h <= 0, deep = h < -300;
     const double crushed = std::min(1., z.broken); ground[p] = float(round_(h, deep ? 1 / 16. : g.level > 6 ? 8 : 2)), uplift[p] = float(round_(z.uplift + z.rift + 2300 * z.high + cone, deep ? 1 / 16. : 2)), stack[p] = float(deep ? 0 : round_(foot + lifted, 2)), broken[p] = float(deep ? 0 : round_(crushed, 64));
