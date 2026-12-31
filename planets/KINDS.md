@@ -26,17 +26,17 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 | Canyon | river cuts beds of hard and soft rock while the land rises | rivers, cliffs | o | o | o | o | o | o | melted dough beside sharp rock |
 | Badlands | soft clay, rare hard rain, no plants | rivers | - | - | - | - | - | - | does not exist yet |
 | Karst | limestone dissolves: sinkholes, towers, springs | crust, rivers | - | - | - | - | - | - | does not exist yet |
-| River and floodplain | bends, bars, old arms, wet meadows | rivers, refine | o | o | G | G | G | o | rivers run parallel, one width, start and stop anywhere |
+| River and floodplain | bends, bars, old arms, wet meadows | rivers, refine | o | o | G | G | G | o | rivers start and stop abruptly, lie like ribbons or in a cut trench |
 | Delta and river mouth | mud settles where the river meets still water | rivers, coasts | o | o | G | G | - | - | flat fans without arms |
 | Wetland | water at the surface, reeds, peat | rivers, plants | - | - | - | - | - | - | does not exist yet |
-| Lake | basin of ice, rift or slide; shore by its waves | rivers, coasts | o | o | o | o | o | o | cut out like holes, spread evenly over the land |
+| Lake | basin of ice, rift or slide; shore by its waves | rivers, coasts | o | o | o | o | o | o | flat cutouts with an even outline |
 | Beach and bars | waves carry sand along and up | coasts | o | o | G | G | G | o | rows of surf too even |
 | Sea cliff | waves undercut hard rock | coasts, cliffs | o | o | o | o | o | o | soft like wax |
 | Tidal flat | tide over mud: creeks, ripples | coasts | - | - | - | - | - | - | does not exist yet |
 | Lagoon and reef | coral in warm clear water, sand ridge | coasts | o | o | G | o | o | o | reefs are smudged ovals |
 | Island | volcano that sinks and wears, or drowned hills | crust, coasts | n | o | o | o | o | o | one smooth cone from near |
 | Volcano and fresh lava | melt that cools as it flows | cliffs | o | o | o | o | o | o | not looked at yet |
-| Open sea | waves from wind over distance | coasts | o | o | o | n | n | n | sun glint in blotches; 1 of 6 pictures passes, at 100 m |
+| Open sea | waves from wind over distance | coasts | o | o | o | n | n | n | foam as torn flecks, glint a straight column; best of Pelagos, 11 of 40 pass |
 | Sea ice | sea below -1.8 C: floes, ridges, leads | ice | o | o | o | o | o | o | edge in blobs |
 | Snow on all of these | height, sun, wind, slope | ice | o | o | G | G | G | G | blurred spots from 3 km |
 | Clouds | rising and turning air of the simulated weather | clouds, climate | o | o | o | o | o | o | crumbs of one size from space: the first fault in every picture of the globe |
@@ -66,12 +66,12 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 
 | Kind | What makes it | Space | 60 km | 3 km | 200 m | 2 m | 30 cm | Worst fault |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lava plains and flows | thick melt, crust by the root of time | n | n | o | o | o | o | the glow: honeycomb from space, squiggles without flow near |
-| Shield volcanoes and calderas | one hot spot, many flows | n | o | o | o | o | o | many small cones alike; squiggles painted on slopes |
+| Lava plains and flows | thick melt, crust by the root of time | n | n | o | o | o | o | ground of even specks from space; lava strips and dotted sparks laid on the ground near |
+| Shield volcanoes and calderas | one hot spot, many flows | n | o | o | o | o | o | toy cones, all alike, strewn evenly |
 | Lava lakes and glowing cracks | melt that turns over | o | o | o | o | o | o | not looked at yet |
 | Sulphur plains and frost | gas settles by temperature | n | o | o | o | o | o | camouflage of round blobs from 300 km |
 | Ash dunes | dense gas moves ash | - | - | - | - | - | - | does not exist yet |
-| Ash and gas clouds | plumes in heavy air | o | o | o | o | o | o | smoke is separate balls that float over the ground |
+| Ash and gas clouds | plumes in heavy air | o | o | o | o | o | o | the same dark smoke ball again and again, floating |
 
 ## Aurelia: gas, with rings
 
@@ -88,14 +88,17 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 Points on each world chosen by chance, new ones each time, at 8 distances from space to the ground, by day. The share that looks natural among photographs, judged by eyes that know nothing of the game. Tool: [`check/points.py`](check/README.md); the question: [`check/judge.md`](check/judge.md).
 **Near** moves before the share does: 0 all surely computed, 50 nobody can tell, 100 all surely real.
 
-| World | Natural | Near | Kinds not seen yet |
-| --- | --- | --- | --- |
-| Pelagos | 1 of 40 | 8 | needle forest, delta, wetland, sea cliff, beach |
-| Glacia | 0 of 40 | 2 | rock islands |
-| Cinder | 6 of 40 | 18 | young crater with rays |
-| Vesper | 0 of 40 | 0 | lava lake |
-| Aurelia | 6.5 of 40 | 18 | storm |
-| Real photographs, mixed in | 30 of 30 | 100 | |
+| World | 0724b21e, 00:12 UTC, 40 points | near | 076e861c, live from 02:00 UTC, 168 points | near | What spoils most pictures alone |
+| --- | --- | --- | --- | --- | --- |
+| Pelagos | 1 | 8 | 15 (9%) | 12 | clouds 7, water 6, plants 3 |
+| Glacia | 0 | 2 | 11 (7%) | 8 | clouds 6, ice 2 |
+| Cinder | 6 | 18 | 48 (29%) | 28 | craters 36 |
+| Vesper | 0 | 0 | 0 | 4 | clouds 12; the ground is named in 136 |
+| Aurelia | 6.5 | 18 | 30.5 (18%) | 19 | clouds 39, gas bands 15, rings 8 |
+| All | 13.5 of 200 (7%) | | 104.5 of 840 (12%) | | clouds 64, craters 36 |
+| Photographs, mixed in | 30 of 30 | 100 | 100 of 100 | 100 | |
 
-Version 0724b21e, 31 December, 00:12 UTC; 5 judges; 20 pictures were seen by two of them, who agree on 19. From 3,000 km and farther: 0 of 46 on all worlds.
-What gives it away, in 203 answers "no", some with two: clouds and smoke 70, drawn or painted lines 53, smeared or blurred 47, repeats and stamps 43.
+**The rise is not proof of progress.** The points are different ones, and Cinder rose most although nothing of it changed. Only Vesper's rise is larger than chance in a place where the land changed. The next versions are counted on the same points.
+- Whole planets, 3,000 km and farther: 0 of 194. Pelagos: sea 11 of 40; land 0 of 87 and coast 0 of 37, once 4 pictures of nothing but cloud and fog are left out (they passed).
+- 18 pictures show nothing but fog or dark; without them 90.5 of 822 pass (11%).
+- Two judges agree on 55 of 60 pictures. Not seen near yet: delta, wetland, sea cliff, young crater with rays, lava lake.
