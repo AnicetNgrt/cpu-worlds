@@ -32,11 +32,16 @@ void coastSpray(const Camera& c,const Frame& f){
                 droplet(p,jet,size,alpha*(mist?1.f:1.481f),light,mist);}
         }
         count=0;};
+    std::vector<Key> seen;
     for(size_t at=0;at<list.size()&&at<96;++at){const Key k=list[at];double mid[3];place(mid,k,(k.i+.5)*core,(k.j+.5)*core);
         const Vec m{float(mid[0]*ratio-eye[0]),float(mid[1]*ratio-eye[1]),float(mid[2]*ratio-eye[2])},mu{float(mid[0]*1.e-7),float(mid[1]*1.e-7),float(mid[2]*1.e-7)};const float away=std::sqrt(dot3(m,m));constexpr float half=1240.f;
         if(at&&(away>range+half||outside(m,half)||(away>4.f*half&&dot3(m,mu)>.02f*away)))continue;
         for(int e=0;e<4;++e){const Key q{k.face,0,k.i+(e==0)-(e==1),k.j+(e==2)-(e==3)};bool known=false;for(const auto& o:list)known|=o==q;if(!known)list.push_back(q);}
-        if(away>range+half||outside(m,half))continue;
+        if(!(away>range+half||outside(m,half)))seen.push_back(k);
+    }
+    // Which tiles are needed does not depend on what is in them. So all threads make them side by side; every part begins with another one.
+    if(crew&&seen.size()>1)crew->run(seen.size(),[&](size_t i){(void)coastal::tiles().get(seen[(i+seen.size()*size_t(shard)/size_t(shards))%seen.size()]);});
+    for(const Key& k:seen){
         const auto tile=coastal::tiles().get(k);if(!tile->shore)continue;
         for(int y=0;y<core;++y)for(int x=0;x<core;++x){const int index=(y+hem)*extent+x+hem;const float deep_=tile->data[deep][index],T=tile->data[windsea][index];if(deep_<-.6f||deep_>4.2f||T>16.f)continue;
             for(int sub=0;sub<4;++sub){const uint32_t hash=mixBits(uint32_t((k.i*core+x)*4+sub)*0x9E3779B1u^uint32_t(k.j*core+y)*0x85EBCA77u^uint32_t(k.face)*0xC2B2AE3Du);
