@@ -31,6 +31,7 @@ STAGE = {}  # {language: what its build waits for}, for the log
 PLUG = 180  # seconds that a plug stays at most
 PLUGS = 20  # of them at once, among the MOST
 REST = 300  # seconds after a batch with fewer than one in ten on other hosts, until a big one is tried again
+NEARLY = 300  # fewer runs left than this, and new programs of the languages may join the round
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
 DRAWN = ['game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # what a picture is made of. line.py has the same for each program
 IMAGE = 'cpuw-bench-new'  # made from BENCH_IMAGE_VM by Releases.image(). Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
@@ -335,8 +336,8 @@ class Releases:
                 print(f'{l} {wrong[l]} is wrong and flies no more, the next one joins at once', flush=True)
             flies = l in programs and l not in flown['broken'] + flown['rests']
             had_, sha = self.built.get(f"{l} {now['commit']}", (None, None))
-            # Its runs in the round start again with a new program. That waits until every flight has flown once in each language, else the page's table never fills
-            if had_ and had_ != wrong.get(l) and now['commit'] in wanted and (now['ports'].get(l), programs.get(l)) != (had_, sha) and (not flies or not flown['first'] or programs[l] == sha):
+            # Its runs in the round start again with a new program. That waits until the round is all but done, else four languages that become faster every hour never let it end. All that are ready then join together
+            if had_ and had_ != wrong.get(l) and now['commit'] in wanted and (now['ports'].get(l), programs.get(l)) != (had_, sha) and (not flies or flown['waiting'] + flown['running'] < NEARLY or programs[l] == sha):
                 self.want(private, now['commit'], {'cpp': now['program'], l: sha}, {l: had_})
                 print(f"{l} {had_} flies {now['commit']}{', with the same program as before' * (programs.get(l) == sha)}", flush=True)
             # The round goes first for a language that has flown nothing in it. The others are first made ready for the versions that players get next, in their order

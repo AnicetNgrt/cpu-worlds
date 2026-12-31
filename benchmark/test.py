@@ -19,11 +19,11 @@ LANGUAGES, MINE = ('blood', 'odin'), 'own1'  # MINE: the newest commit of each l
 order = {'r': 1, 'a': 2, 'b': 3}  # versions, the oldest first
 
 
-def turn(what, does, joins, checks=(), asks='', built=None, building=None, first=0, broken=(), rests=(), wrong='', flies=LANGUAGES, live='r', on='r'):
+def turn(what, does, joins, checks=(), asks='', built=None, building=None, open_=0, broken=(), rests=(), wrong='', flies=LANGUAGES, live='r', on='r'):
     """One turn of Releases. checks: [version, passed], the newest first."""
     did, joined = [], []
     checks = [{'commit': v, 'code': v, 'passed': passed, 'trial': False, 'against': 'r', 'pictures': None, 'flown': 0, 'of': 250, 'died': [], 'once': [], 'notes': None, 'cost': None, 'asked': 1, 'answered': time.time() if passed is not None else None, 'program': v} for v, passed in checks]
-    state = {'round': {'commit': on, 'code': on, 'program': 'cpp', 'ports': {l: MINE for l in flies}}, 'programs': {'cpp': 'cpp', **{l: 'old' for l in flies}}, 'first': first, 'broken': list(broken), 'rests': list(rests)}
+    state = {'round': {'commit': on, 'code': on, 'program': 'cpp', 'ports': {l: MINE for l in flies}}, 'programs': {'cpp': 'cpp', **{l: 'old' for l in flies}}, 'waiting': open_, 'running': 0, 'broken': list(broken), 'rests': list(rests)}
 
     def line(private, do, *rest, **said):
         if do == 'want':
@@ -45,13 +45,14 @@ def turn(what, does, joins, checks=(), asks='', built=None, building=None, first
 old = {'blood r': [MINE, 'old'], 'odin r': [MINE, 'old']}
 new = {**old, 'odin r': ['own0', 'new']}  # built from another commit, and not the newest
 turn('all is done', [], [])
-turn('a new program waits for the first pass', ['odin r'], [], built=new, first=300)
-turn('it joins after the first pass', ['odin r'], ['odin'], built=new)
-turn('it joins at once if the one that flies draws most flights wrong', ['odin r'], ['odin'], built=new, first=300, broken=['odin'])
-turn('it joins at once if its bytes are the same', ['odin r'], ['odin'], built={**old, 'odin r': ['own0', 'old']}, first=300)
+turn('a new program waits for the end of the round', ['odin r'], [], built=new, open_=9000)
+turn('it joins when few runs are left', ['odin r'], ['odin'], built=new, open_=200)
+turn('those that are ready join together', ['blood r', 'odin r'], ['blood', 'odin'], built={**new, 'blood r': ['own0', 'new']})
+turn('it joins at once if the one that flies draws most flights wrong', ['odin r'], ['odin'], built=new, open_=9000, broken=['odin'])
+turn('it joins at once if its bytes are the same', ['odin r'], ['odin'], built={**old, 'odin r': ['own0', 'old']}, open_=9000)
 turn('a language that is wrong rests', ['odin rests'], [], wrong=f'odin={MINE}')
-turn('its next program joins at once', [], ['odin'], built={**old, 'odin r': ['own2', 'new']}, wrong=f'odin={MINE}', rests=['odin'], first=300)
-turn('a round has just begun: what is built joins, also from an older commit, and the newest is built', ['odin r'], ['blood', 'odin'], built=new, flies=(), first=1000)
+turn('its next program joins at once', [], ['odin'], built={**old, 'odin r': ['own2', 'new']}, wrong=f'odin={MINE}', rests=['odin'], open_=9000)
+turn('a round has just begun: what is built joins, also from an older commit, and the newest is built', ['odin r'], ['blood', 'odin'], built=new, flies=(), open_=9000)
 turn('no language is built for a version that is being checked', ['sheets a r'], [], checks=[('a', None), ('r', True)], asks='1 a.ask\n')
 turn('the versions that passed come next, the first of them first', ['blood a', 'odin a'], [], checks=[('b', True), ('a', True), ('r', True)])
 turn('then the last one', ['blood b', 'odin b'], [], checks=[('b', True), ('a', True), ('r', True)], built={**old, 'blood a': [MINE, 'x'], 'odin a': [MINE, 'x']})
