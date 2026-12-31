@@ -36,7 +36,7 @@ import {history} from './partition.mjs'
 import {mergeJPEG} from './jpeg.mjs'
 import {delta} from './delta.mjs'
 import {Joiner} from './join.mjs'
-import {allowance,received,observe,noteCPU,due,submitted} from './credits.mjs'
+import {allowance,received,way,observe,noteCPU,due,submitted} from './credits.mjs'
 import {pages,guard} from './page.mjs'
 import {grouped} from './kinds.mjs'
 import * as newSites from './sites.mjs'
@@ -278,7 +278,7 @@ function acknowledge(c,msg){
         if(id===c.ack){
           const age=c.ackAt-time
           observe(c,cfg,c.ackAt,age,completed,msg.media)
-          c.minAck=Math.min(age,(c.minAck??age)+.012)
+          way(c,age,c.ackAt,capacity(c),cfg.window)
           c.ackDelay=c.ackDelay ? .9*c.ackDelay+.1*age : age
           c.late=age>145?(c.late||0)+1:Math.max(0,(c.late||0)-1)
           received(c,completed,c.ackAt)
