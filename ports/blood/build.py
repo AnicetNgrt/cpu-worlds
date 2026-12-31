@@ -150,6 +150,9 @@ def machine(text, own, foreign):
         text += '\ndeclare void @llvm.assume(i1 noundef)\n'
     if '@llvm.thread.pointer(' in text:
         text += '\ndeclare ptr @llvm.thread.pointer()\n'
+    for f, t in (('memcpy.p0.p0', 'ptr'), ('memmove.p0.p0', 'ptr'), ('memset.p0', 'i8')):
+        if f'@llvm.{f}.i64(' in text and f'declare void @llvm.{f}.i64(' not in text:
+            text += f'\ndeclare void @llvm.{f}.i64(ptr, {t}, i64, i1 immarg)\n'
     for t in ('start', 'end'):
         if f'@llvm.lifetime.{t}.p0(' in text and f'declare void @llvm.lifetime.{t}.p0' not in text:
             text += f'\ndeclare void @llvm.lifetime.{t}.p0(i64 immarg, ptr nocapture)\n'
@@ -195,6 +198,11 @@ def service(name):
         return 'declare void @llvm.trap()\ndefine internal void @blood_stop() alwaysinline nounwind {\n  call void @llvm.trap()\n  ret void\n}'
     if name == 'blood_fence':
         return 'define internal void @blood_fence() alwaysinline nounwind {\n  fence seq_cst\n  ret void\n}'
+    if m := re.match(r'blood_(memcpy|memmove|memset)$', name):  # LLVM's own, which become a few moves where the length is known and small
+        if m[1] == 'memset':
+            return f'define internal void @{name}(i64 %a, i8 %b, i64 %n) alwaysinline nounwind {{\n  %p = inttoptr i64 %a to ptr\n  call void @llvm.memset.p0.i64(ptr %p, i8 %b, i64 %n, i1 false)\n  ret void\n}}'
+        return (f'define internal void @{name}(i64 %a, i64 %b, i64 %n) alwaysinline nounwind {{\n  %p = inttoptr i64 %a to ptr\n  %q = inttoptr i64 %b to ptr\n'
+                f'  call void @llvm.{m[1]}.p0.p0.i64(ptr %p, ptr %q, i64 %n, i1 false)\n  ret void\n}}')
     if m := re.match(r'blood_atomic_(\w+)_(i\d+|p)$', name):
         k, t = m[1], m[2]
         a = f'align {int(t[1:]) // 8}'

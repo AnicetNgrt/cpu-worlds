@@ -693,8 +693,8 @@ class Function:
         elif k in ('mstore', 'scatter'):
             return self.masked_store(k, o, v)
         elif k in ('memcpy', 'memmove', 'memset'):
-            name = K.extern(f'c_{k}', ['p', 'i32' if k == 'memset' else 'p', 'i64'], 'p', k)
-            return [K.drop('p', f'Native.{name}({a}, {b + ".to_u32()" if k == "memset" else b}, {c})')]
+            name = K.extern(f'blood_{k}', ['p', 'i8' if k == 'memset' else 'p', 'i64'], 'v')
+            return [f'Native.{name}({a}, {b}, {c})']
         elif k == 'fence':
             return [f"Native.{K.extern('blood_fence', [], 'v')}()"]
         elif k.startswith('atomic.'):

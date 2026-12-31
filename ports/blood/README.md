@@ -12,9 +12,9 @@ ports/blood/copies.py                         # copies of lanes are copies, see 
 ports/blood/share.py PERF_DATA                # which share of the processor's time was Blood code
 ```
 
-**State:** the whole player is Blood. On 13 kinds of flights (`8218b7c`) all 78 pictures were the same as those of C++ in every pixel, for 1.3 times its processor time. `build.sh` gives it to the benchmark. The parts in [`by-hand/`](by-hand/README.md) are not in it yet.
+**State:** the whole player is Blood. On 13 kinds of flights (`8218b7c`) all 78 pictures were the same as those of C++ in every pixel, for about 1.2 times its processor cycles. `build.sh` gives it to the benchmark. The parts in [`by-hand/`](by-hand/README.md) are not in it yet.
 
-A whole build takes up to 45 minutes on 16 cores, and 5 more for the translation. Objects of the last two days are kept in `~/cpuw-blood`, so the next one is shorter.
+A whole build takes 45 minutes on 16 cores and 15 GB of memory, the translation included. Objects of the last two days are kept in `~/cpuw-blood`, so the next one is shorter.
 
 ## From the stream to objects
 
@@ -39,6 +39,7 @@ Objects are kept by a hash of their source and of everything that makes objects 
 - At most 512 levels of nesting, and each variable in sight counts as one. `emit.py` moves registers into a struct where that is not enough.
 - `let a = b` gives lanes (`simd`) a second name, not a copy. A later write to `a` is then in `b` too, so a loop started its second round with the values that the first had left. `a = b` copies. `emit.py` writes `let a = 0`, then `a = b`. Whole numbers and floats are copied by `let` as well.
 - An argument of 16 lanes goes to a function by address. If it is a field of a struct, LLVM keeps the whole struct in memory: a large function then took 144 s to compile instead of 32. `emit.py` copies such a field out first.
+- `memcpy` declared as a C function with addresses as whole numbers is a real call, even for 24 bytes, because LLVM does not know it by that form. That took 12% of the time. `blood_memcpy` and its like in `build.py` are LLVM's own operations.
 - A `defer` costs work after every call, for when the program fails. `emit.py` writes none.
 - C++ does not say what becomes of a float that does not fit into a whole number, and the game has such numbers: a negative time as an unsigned one. Blood gives the nearest number, the processor something else, and not the same with AVX-512 as without. `emit.py` writes what g++ makes for the unit's processor.
 - A shared mapping can only be written one word at a time. Pictures go into it with `pwrite` on its file, which is one copy more.
