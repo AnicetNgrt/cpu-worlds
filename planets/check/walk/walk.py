@@ -122,15 +122,20 @@ KINDS = {
     'air': (12, 1, 'stands on nothing that the picture shows after {:.0f} of 20 stretches'), 'deep': (8, 1, 'stands more than 0.3 m inside what the picture shows after {:.0f} of 20 stretches'), 'fell': (15, 0, 'under the ground on {:.0f} of 20 stretches'), 'feet': (.6, 8, 'feet and picture more than 0.3 m apart at {:.0f}% of the points'), 'floating': (1.5, 1, '{:.1f}% of the houses stand in the air'),
     'buried': (1.5, 1, '{:.1f}% of the houses have ground over the door on all sides'), 'gap': (1.5, 1, 'under {:.1f}% of the built ground there is a gap too low to stand in'), 'flooded': (3, .5, 'water inside {:.1f}% of the built ground'),
     'sunk': (1, 1, '{:.1f}% of the paving under water'), 'covered': (.5, 2, '{:.1f}% of the paving under the ground'), 'steep': (.4, 2, '{:.1f}% of the paving steeper than 20 degrees'), 'nothing': (.8, 1, '{:.1f}% of the paving is a bridge over level dry ground'),
+    'doorlow': (1.5, 1, '{:.1f}% of the doors have ground over the threshold'), 'doorhigh': (1.5, 1, '{:.1f}% of the doors open over a drop'), 'doorshut': (1, 1, '{:.1f}% of the doors have no room for a body before them'),
+    'stairair': (1.5, 1, '{:.1f}% of the flights of stairs end in the air'), 'stairlow': (1.5, 1, '{:.1f}% of the flights of stairs end in the ground'), 'stairsteep': (.4, 1, '{:.1f}% of the flights of stairs steeper than 35 degrees'),
+    'pad': (4, 0, '{:.0f} landing pads off the ground, on a slope or under a roof'), 'berth': (4, 0, '{:.0f} berths on dry land or out of reach of a quay'),
     'dry': (15, 0, 'a town at the water without water at its quays')}
 HARBOURS = {'harbour-tropic', 'coast-town', 'ocean-capital'}
 
 
 def faults(d):
-    part = lambda a, b: round(100 * a / b, 1) if b else 0; spots, steps, s, c, h = d['spots'], d['steps'], d.get('streets') or {}, d.get('columns') or {}, d.get('houses') or {}; land = not d['floats']; h = h if h.get('all', 0) >= 20 else {}
+    part = lambda a, b: round(100 * a / b, 1) if b else 0; spots, steps, s, c, h = d['spots'], d['steps'], d.get('streets') or {}, d.get('columns') or {}, d.get('houses') or {}; land = not d['floats']; door, stair, pad, berth = (d.get(k) or {} for k in ('doors', 'stairs', 'pads', 'berths')); h = h if h.get('all', 0) >= 20 else {}
     f = {'air': sum(v > .3 for _, v in d['soles']), 'deep': sum(v < -.3 for _, v in d['soles']), 'inside': sum(bool(x['fault']) for x in spots), 'height': sum(x['room'] < .65 or land and not .9 < x['height'] < 400 for x in spots), 'stuck': sum(x['way'] < .3 and x['free'] < .3 for x in steps), 'fell': sum(x['lowest'] < .3 for x in steps),
          'feet': part(d['feet']['off'], d['feet']['points']) if d.get('feet', {}).get('points', 0) > 20 else 0, 'floating': part(h.get('floating', 0), h.get('all')), 'buried': part(h.get('buried', 0), h.get('all')), 'gap': part(c.get('low', 0), c.get('built')) if c.get('built', 0) > 50 else 0,
          'flooded': part(c.get('flooded', 0), c.get('built')) if c.get('built', 0) > 50 else 0, 'sunk': part(s.get('sunk', 0), s.get('metres')), 'covered': part(s.get('buried', 0), s.get('metres')), 'steep': part(s.get('steep', 0), s.get('metres')), 'nothing': part(s.get('nothing', 0), s.get('metres')),
+         'doorlow': part(door.get('under', 0), door.get('all')), 'doorhigh': part(door.get('over', 0), door.get('all')), 'doorshut': part(door.get('shut', 0), door.get('all')),
+         'stairair': part(stair.get('air', 0), stair.get('all')), 'stairlow': part(stair.get('ground', 0), stair.get('all')), 'stairsteep': part(stair.get('steep', 0), stair.get('all')), 'pad': len(pad.get('worst', [])) and pad['off'] + pad['tilted'] + pad['roof'], 'berth': berth.get('dry', 0) + berth.get('far', 0),
          'dry': int(d['id'] in HARBOURS and s.get('metres', 0) > 0 and s.get('water', 0) < 20)}
     return {k: v for k, v in f.items() if v}
 

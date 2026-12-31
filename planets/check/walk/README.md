@@ -13,10 +13,19 @@ check/walk/walk.py show ~/walk/after                                     # what 
 
 | File | What it does |
 | --- | --- |
-| `walk.mjs` | The gateway's own movement code goes there by menu, comes down and walks 20 stretches, 12 of them in streets drawn by lot. It asks the game's ground, floors and walls about every spot of the menu, the paving, the houses and 6,000 columns of ground under the town |
+| `walk.mjs` | The gateway's own movement code goes there by menu, comes down and walks 20 stretches, 12 of them in streets drawn by lot. It asks the game's ground, floors and walls about every spot of the menu, the paving, the houses and their doors, the stairs, the landing pads, the berths and 6,000 columns of ground under the town |
 | `look.cpp` | The game's own renderer, which also gives the distance of every pixel |
 | `walk.py` | Starts both and compares feet and picture: straight down from the eye after each stretch, and at up to 200 level points of floor around it. Writes `table.json` and a picture for every second stretch. `run --large` adds six pictures of 1920 x 1080: from 2 km, from 200 m by day and night, from the edge of the town, from a street by day and night |
 
 What counts as a fault, and how much it must change to count, stands in `KINDS` in `walk.py`. The same points are used for every version, so noise is small. A number is not a verdict: look at the picture that `table.json` names.
 
-What it does not know: doors (it takes a house whose ground lies half a metre over its street level on all four sides), and houses of towns that are one shape instead of a list. For these it counts gaps under walls that are too low to stand in. In towns that float it also takes water and garden beds for floor, so the feet of the wheel look worse than they are; only the change counts there.
+What the lists of a town name one by one, and what counts as wrong there:
+
+| Part | Where from | Wrong |
+| --- | --- | --- |
+| Doors | `house` in `place.txt`, on the side of the street | ground more than 0.5 m over the threshold, a drop of more than 0.6 m, no room for a body |
+| Stairs | `way` with an odd number | an end that meets no other way and lies more than 0.6 m over or under the ground, steeper than 35 degrees |
+| Landing pads | `air/flights.tab` | the ground round it 0.5 m off its level, a slope, a roof within 60 m |
+| Berths | `berths.tsv` | on dry land, no quay within 24 m |
+
+What it does not know: lifts, no town lists them. Doors and houses of towns that are one shape instead of a list: for these it counts gaps under walls that are too low to stand in. In towns that float it also takes water and garden beds for floor, so the feet of the wheel look worse than they are; only the change counts there.

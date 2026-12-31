@@ -116,23 +116,55 @@ for await (const id of createInterface(process.stdin)) {
   }
   const folder = (process.env.PERI_CIV_NEAR_OF ?? '').split(':')[(process.env.PERI_CIV_NEAR ?? '').split(':').findIndex(f => town?.file === f)]
   found.town = town ? {radius: Math.round(town.radius), parts: town.parts ?? 0} : null
-  const index = process.env.PERI_CIV_PLACES, houses = {all: 0, floating: 0, buried: 0, steps: 0, worst: []} // written down one by one in some towns: x, level of the street, z, turn, width, depth, foot of the foundation, height
+  // written down one by one in some towns: houses (x, level of the street, z, turn, width, depth, foot of the foundation, height; the door is on the side of -depth), ways (two ends, width, a number whose lowest bit says stairs), landing pads and berths
+  const index = process.env.PERI_CIV_PLACES, houses = {all: 0, floating: 0, buried: 0, worst: []}, doors = {all: 0, under: 0, over: 0, shut: 0, worst: []}, stairs = {all: 0, steep: 0, steepest: 0, ends: 0, air: 0, ground: 0, worst: []}, pads = {all: 0, off: 0, tilted: 0, roof: 0, worst: []}, berths = {all: 0, dry: 0, far: 0, worst: []}
+  const spot = at => at.map(v => round(v, 10)), above_ = (at, eye) => eye - floor(p0, body, add(at, unit(at), eye)) // metres from a point up to the floor there, seen from `eye` metres over the point
   if (index && solid(body)) for (const line of readFileSync(index, 'utf8').split('\n')) {
-    const [kind, , path] = line.split(' '); if (kind !== 'place') continue
-    let text; try { text = readFileSync(`${index.replace(/[^/]*$/, '')}${path}/place.txt`, 'utf8') } catch { continue }
+    const [kind, , path] = line.split(' '), home = `${index.replace(/[^/]*$/, '')}${path}/`; if (kind !== 'place') continue
+    const read = f => { try { return readFileSync(home + f, 'utf8') } catch { return '' } }, text = read('place.txt')
     const first = text.slice(0, 1200).split('\n'), o = first.find(l => l.startsWith('origin '))?.split(' ').slice(1, 4).map(Number), x = first.find(l => l.startsWith('axes '))?.split(' ').slice(1).map(Number)
     if (!o || !x || len(add(o, centre, -1)) > 9000) continue
-    const lines = text.split('\nhouse '), every = Math.max(1, Math.floor(lines.length / 3000))
-    for (let i = 1; i < lines.length; i += every) {
-      const v = lines[i].split('\n')[0].split(' ').map(Number), [hx, hy, hz, spin, w, d, low] = v, at = (a, b, y) => { const X = hx + a * Math.cos(spin) - b * Math.sin(spin), Z = hz + a * Math.sin(spin) + b * Math.cos(spin); return [0, 1, 2].map(k => o[k] + X * x[k] + y * x[3 + k] + Z * x[6 + k]) }
+    const world = (X, Y, Z) => [0, 1, 2].map(k => o[k] + X * x[k] + Y * x[3 + k] + Z * x[6 + k]), rows = k => text.split('\n' + k + ' ').slice(1).map(l => l.split('\n')[0].split(' ').map(Number))
+    const listed = rows('house')
+    for (let i = 0; i < listed.length; i += Math.max(1, Math.floor(listed.length / 3000))) {
+      const [hx, hy, hz, spin, w, d, low] = listed[i], at = (a, b, y) => world(hx + a * Math.cos(spin) + b * Math.sin(spin), y, hz - a * Math.sin(spin) + b * Math.cos(spin))
       if (!mine(at(0, 0, hy))) continue
       const under = [], round_ = []; for (const [a, b] of [[-.5, -.5], [.5, -.5], [-.5, .5], [.5, .5]]) { const q = at(a * w, b * d, low); under.push(len(q) - R(body) - land(body, q).h) }
-      for (const [a, b] of [[0, -.5], [0, .5], [-.5, 0], [.5, 0]]) { const q = at(a * w + Math.sign(a) * 1, b * d + Math.sign(b) * 1, hy + 2); round_.push(2 - F.heightAt(p0, q)) }
-      houses.all++; const air = Math.max(...under), over = Math.min(...round_)
-      if (air > .3) { houses.floating++; houses.worst.push([round(air), ...at(0, 0, hy).map(v => round(v, 10))]) }
-      if (over > .5) houses.buried++
+      for (const [a, b] of [[0, -.5], [0, .5], [-.5, 0], [.5, 0]]) round_.push(above_(at(a * w + Math.sign(a), b * d + Math.sign(b), hy), 2))
+      houses.all++; const air = Math.max(...under)
+      if (air > .3) { houses.floating++; houses.worst.push([round(air), ...spot(at(0, 0, hy))]) }
+      if (Math.min(...round_) > .5) houses.buried++
+      if (listed.length < 20) continue // a single one stands for the whole town
+      const door = at(0, -d / 2 - 1.2, hy), step = above_(door, 2); doors.all++
+      if (step > .5) doors.under++; else if (step < -.6) doors.over++; else if ((W.civGap(add(door, unit(door), Math.max(step, 0) + 1), body, 1)?.gap ?? 1) < .3) { doors.shut++; continue } else continue
+      doors.worst.push([round(step), ...spot(door)])
+    }
+    const ways = rows('way'), grid = new Map(), cell = (X, Z) => Math.floor(X / 4) * 65536 + Math.floor(Z / 4)
+    if (ways.some(v => v[7] & 1)) ways.forEach((v, i) => { const n = Math.max(1, Math.ceil(Math.hypot(v[3] - v[0], v[5] - v[2]))); for (let k = 0; k <= n; k++) { const t = k / n, q = [v[0] + (v[3] - v[0]) * t, v[1] + (v[4] - v[1]) * t, v[2] + (v[5] - v[2]) * t, v[6] / 2, i], c = cell(q[0], q[2]); grid.has(c) ? grid.get(c).push(q) : grid.set(c, [q]) } })
+    const flights = ways.map((v, i) => [v, i]).filter(([v]) => v[7] & 1), every = Math.max(1, Math.floor(flights.length / 4000))
+    for (let f = 0; f < flights.length; f += every) {
+      const [v, i] = flights[f], run = Math.hypot(v[3] - v[0], v[5] - v[2]), way = Math.atan2(Math.abs(v[4] - v[1]), run) / rad; if (!mine(world(v[0], v[1], v[2]))) continue
+      stairs.all++; if (way > 35) { stairs.steep++; if (way > stairs.steepest) stairs.steepest = round(way, 10) }
+      for (const [X, Y, Z, s] of [[v[0], v[1], v[2], -1], [v[3], v[4], v[5], 1]]) { // an end that meets no other way must meet the ground or a floor
+        let met = false; for (let a = -1; a < 2 && !met; a++) for (let b = -1; b < 2 && !met; b++) met = (grid.get(cell(X + 4 * a, Z + 4 * b)) ?? []).some(q => q[4] !== i && Math.abs(q[1] - Y) < .6 && Math.hypot(q[0] - X, q[2] - Z) < q[3] + 1)
+        if (met || run < .1) continue
+        const end = world(X + s * (v[3] - v[0]) / run, Y, Z + s * (v[5] - v[2]) / run), step = above_(end, 2); stairs.ends++
+        if (step < -.6) stairs.air++; else if (step > .6) stairs.ground++; else continue
+        stairs.worst.push([round(step), ...spot(end)])
+      }
+    }
+    for (const l of read('air/flights.tab').split('\n')) { const [k, X, Y, Z] = l.split(' '); if (k !== 'pad') continue
+      const at = world(+X, +Y, -Z); if (!mine(at)) continue // z runs to the south in this file
+      const u = unit(at), ring = [5, 9].flatMap(r => Array.from({length: 8}, (_, k) => above_(add(at, turned(u, k * .7854), r), 2))).sort((a, b) => a - b), level = ring[8], roof = (W.civWay(add(at, u, 12), body, u, 60) ?? 60) < 60; pads.all++ // round it: a craft may stand on it
+      if (Math.abs(level) > .5) pads.off++; else if (ring[12] - ring[4] > 1) pads.tilted++; else if (!roof) continue; if (roof) pads.roof++
+      pads.worst.push([round(level), ...spot(at)])
+    }
+    for (const l of read('berths.tsv').split('\n').slice(1)) { const v = l.split('\t').map(Number); if (v.length < 15) continue
+      const u = unit([v[4], v[5], v[6]]), at = u.map(k => k * (R(body) + SEA)), quay = unit([v[10], v[11], v[12]]); if (!mine(at)) continue
+      berths.all++; const dry = !land(body, at).wet, reach = Array.from({length: 24}, (_, k) => above_(add(at, quay, k + 1), 6)).some(h => h > .3 && h < 5.5); if (dry) berths.dry++; if (!reach) berths.far++; if (dry || !reach) berths.worst.push(spot(at))
     }
   }
+  for (const [n, d] of Object.entries({doors, stairs, pads, berths})) if (d.all) { d.worst = d.worst.sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).slice(0, 5); found[n] = d }
   if (houses.all) { houses.worst = houses.worst.sort((a, b) => b[0] - a[0]).slice(0, 5); found.houses = houses }
   // 4. The large pictures: at the hour whose sun stands 35 degrees high, and at night
   const hour = (sun, up) => { let best = 20000, off = 99; for (let k = 0; k < 4000; k++) for (const s of [1, -1]) { const t = 945571 + s * k * 30, high = Math.max(...directions(position(body, t)).map(d => dot(d, up))), e = Math.abs(Math.asin(Math.max(-1, Math.min(1, high))) / rad - sun); if (e < off - .01) { off = e; best = t } if (off < 1.5) return best } return best }
