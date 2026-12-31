@@ -4,6 +4,7 @@
 // Ice has 12 independently framed segments, asteroids one record. Never
 // splice a camera into a segment or publish an incomplete snapshot.
 import {performance} from 'node:perf_hooks'
+import {command} from './world-stamp.mjs'
 
 let enabled=false
 export function scopeUpdates(opt){enabled=opt===true}
@@ -54,7 +55,7 @@ export class TimelineFeed{
     }
     this.bytes+=b.length
     if(replay)this.replayed+=b.length
-    n.sock.write(b)
+    command(n.sock,b)
   }
   join(n){
     const state={last:-Infinity,open:-Infinity,behind:true,queue:null}

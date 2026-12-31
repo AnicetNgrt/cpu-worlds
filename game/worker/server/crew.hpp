@@ -1,5 +1,6 @@
-// All threads of a drawing VM. ask() lays down pieces of pictures. Every free thread takes the next tile of the first piece that has one,
-// so many threads share a piece, and none is idle while a piece waits.
+// All threads of a drawing VM. ask() lays down pieces of pictures. Every thread draws a piece of its own, tile by tile. Tiles side by side need
+// the same strip of the ground, and threads that need the same strip wait for each other. Only when all pieces are begun do threads share one,
+// so none is idle while a tile waits.
 // The renderer keeps tables for one camera and one state of the world. So the crew changes to the next picture when the last tile of the one
 // before is done, and only then the world may move.
 #pragma once
@@ -35,11 +36,12 @@ public:
   struct Work {
     std::function<bool(const Picture &)> turn; // nobody draws: bring the world and the tables to this picture. False: it cannot be drawn any more
     std::function<void(Piece &, unsigned x0, unsigned x1, unsigned y0, unsigned y1)> tile; // places in the picture
+    std::function<void(const Piece &)> begun; // a thread has it now
     std::function<void(Piece &)> done; // on the thread that drew the last tile
   };
 
   Crew(unsigned threads, Work w) : work(std::move(w)) {
-    for (unsigned k = 0; k < threads; k++) hands.emplace_back([this] { hand(); });
+    for (unsigned k = 0; k < threads; k++) hands.emplace_back([this, k] { hand(!k); });
   }
   ~Crew() {
     { std::lock_guard l(gate); over = true; }
@@ -106,10 +108,22 @@ private:
 
   static int64_t clock(clockid_t c) { timespec t; clock_gettime(c, &t); return t.tv_sec * 1000000ll + t.tv_nsec / 1000; }
 
-  void hand() {
+  // Of the pieces of this picture: the one that the thread has, else one that nobody has, else the one with the most tiles left.
+  auto pick(const Piece *mine) {
+    auto best = line.begin();
+    for (auto a = line.begin(); a != line.end() && (*a)->of == at; ++a) {
+      if (a->get() == mine) return a;
+      if ((*best)->next && (!(*a)->next || (*a)->tiles() - (*a)->next > (*best)->tiles() - (*best)->next)) best = a;
+    }
+    return best;
+  }
+
+  // turns: changes to the next picture. Always the same thread does, for each that ever did would keep a team of its own for it.
+  void hand(bool turns) {
+    std::shared_ptr<Piece> mine;
     std::unique_lock l(gate);
     for (;;) {
-      if (!over && !line.empty() && line.front()->of != at && !busy) {
+      if (turns && !over && !line.empty() && line.front()->of != at && !busy) {
         const Shown p = line.front()->of;
         busy = 1, at.reset(); // so nobody begins a tile meanwhile, also not of the picture before
         l.unlock();
@@ -117,21 +131,25 @@ private:
         l.lock();
         busy = 0, at = p, good = ok;
         wake.notify_all();
+        continue; // its pieces may have been taken back meanwhile, and nobody else changes to the next picture
       }
       if (over) return;
       if (line.empty() || line.front()->of != at) {
+        mine.reset();
         const int64_t since = clock(CLOCK_MONOTONIC);
         wake.wait(l);
         idle += clock(CLOCK_MONOTONIC) - since;
         continue;
       }
-      const auto a = line.front();
+      const auto next = pick(mine.get());
+      const auto a = mine = *next;
       const unsigned k = a->next++;
       if (!k) a->drawn = good, a->idle = idle, idle = 0;
-      if (a->next == a->tiles()) line.pop_front();
+      if (a->next == a->tiles()) line.erase(next);
       const bool draw = a->drawn;
       ++busy;
       l.unlock();
+      if (!k) work.begun(*a);
       const int64_t began = clock(CLOCK_THREAD_CPUTIME_ID);
       if (draw) {
         const unsigned x = a->x + k % a->across() * wide, y = a->y + k / a->across() * high;

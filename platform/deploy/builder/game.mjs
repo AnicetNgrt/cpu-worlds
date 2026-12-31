@@ -281,11 +281,11 @@ async function swapped(there, all, is, was, running) {
 // ---- one version
 // The last bit of sin, exp and others depends on the C library, and on FMA and AVX2. One strip from a VM with another one would not fit the strips beside it.
 const LIKE = `getconf GNU_LIBC_VERSION; for f in fma avx2; do grep -m1 '^flags' /proc/cpuinfo | grep -qw $f || echo "the processor lacks $f"; done`;
-const BUILT = `${HOME}/built/${VERSION}`; // gateway, workers and joiner of one commit belong together. Objects that did not change are taken from earlier builds
+const BUILT = `${HOME}/built/${VERSION}`; // gateway, workers and dealer of one commit belong together. Objects that did not change are taken from earlier builds
 // Never here: this VM watches over the players, and two builds at once took all its memory. book.build is a VM that does nothing else
 async function build() {
   const begun = Date.now(), at = book.build, there = `cpuw/built/${VERSION}`, tools = HOME + '/../rattle-toolchain/';
-  if (existsSync(BUILT + '/worker') && existsSync(BUILT + '/join')) return; // the same commit always gives the same files
+  if (existsSync(BUILT + '/worker') && existsSync(BUILT + '/deal')) return; // the same commit always gives the same files
   // The benchmark compiles the same commit for its flights, for 10 minutes and more: it hears of it now, not after this build
   mkdirSync(HOME + '/checks', {recursive: true});
   if (!['ask', 'json'].some(e => existsSync(`${HOME}/checks/${VERSION}.${e}`))) writeFileSync(`${HOME}/checks/${VERSION}.ask`, '');
@@ -414,9 +414,9 @@ async function gatewayOn(a, slot, s, at) {
   for (const f of ['server', 'page']) await sync(`${GAME}/${f}/`, a, `${at}/${f}`, '--delete', '--exclude=*.node', '--exclude=strands.bin');
   for (const f of ['package.json', 'data.json']) await sync(`${GAME}/${f}`, a, at);
   await sync(GAME + '/settings', a, at, '--delete');
-  await sync(BUILT + '/join', a, at);
+  await sync(BUILT + '/deal', a, at);
   await sync(GAME + '/config.json', a, at);
-  await put(a, at + '/env', settings('gateway', {PERI_BANK_DIRECTORY: '', PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));
+  await put(a, at + '/env', settings('gateway', {PERI_PORTS: s, PORT: 8101 + slot, PERI_LISTEN: front, PERI_BESIDE: [...SLOTS.filter(o => o !== slot).map(o => `${FULL}/slot${o}`), FULL + '/live'].join(':') /* live: a copy of the old game's places while players move */}));
   await on(a, `${linked(slot)}; ln -sfn ../node_modules node_modules; ln -f ${HOME}/data/server/* server/; rm -f server/land*.node; for d in gravity ice; do mkdir -p $d; for f in ca.crt worker.crt worker.key; do ln -sfn ../../keys/$f $d/$f; done; echo 127.0.0.1 > $d/host; done`);
   await sync(BUILT + '/land.node', a, at + '/server');
   await unit(a, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`, a === front);

@@ -1,6 +1,6 @@
 // The dealer as a child of the gateway (server/deal.mjs). The gateway only says what every player should see now. The drawing VMs connect
 // here for their pieces, and the coded pictures go back to the gateway.
-// deal ADDRESS PORT [WIDE HIGH AHEAD UNDER_WAY]
+// deal ADDRESS PORT [WIDE HIGH AHEAD MORE BUSY]
 #include "deal.hpp"
 #include <csignal>
 
@@ -11,15 +11,15 @@ struct Say { // from the gateway, all little endian
   uint32_t frame;             // see: the gateway's number of this view
   uint16_t w, h, quality;
   uint16_t most;              // see: never more VMs than so many for this player
-  uint16_t still, none;       // see: still 1 = a JPEG, quality is then that of the JPEG
+  uint16_t still, elsewhere;  // see: elsewhere 1 = he has not come there by flying, and it is a hurry too. still 1 = a JPEG, quality is then that of the JPEG
 };                            // see: then the state of the world and the camera
 static_assert(sizeof(Say) == 28);
-enum { see = 1, leave, key };
+enum { see = 1, leave, key, resume, hurry }; // hurry: the player has pressed or let go a key and see has just told what he sees now. resume: a player who was stopped looks at something else now
 struct Tell { // to the gateway, in front of a coded picture (join::Coded, its picture is the gateway's number) or alone
   uint32_t size, kind, player, frame;
   uint32_t took, cpu, count;  // begun: VMs start to draw this view. Views between it and the one begun before are never drawn. drawn: us from its start until all pieces were there, CPU-us of all VMs, then deal::Dealer::Area for each piece
 };
-enum { picture = 1, drawn, vms, begun };
+enum { picture = 1, drawn, vms, begun, stopped }; // stopped: two VMs were lost with the same piece of what this player sees. Nobody draws for him until resume
 
 static bool take(void *to, size_t n) {
   for (auto *p = static_cast<uint8_t *>(to); n;) {
@@ -67,7 +67,8 @@ int main(int argc, char **argv) {
   if (argc < 3) return 2;
   signal(SIGPIPE, SIG_IGN);
   deal::Settings set;
-  if (argc > 6) set.wide = unsigned(atoi(argv[3])), set.high = unsigned(atoi(argv[4])), set.ahead = atof(argv[5]), set.under_way = size_t(atoi(argv[6]));
+  if (argc > 6) set.wide = unsigned(atoi(argv[3])), set.high = unsigned(atoi(argv[4])), set.ahead = atof(argv[5]), set.more = atof(argv[6]);
+  if (argc > 7) set.busy = atof(argv[7]);
   static deal::Dealer dealer(set);
 
   const int door = socket(AF_INET, SOCK_STREAM, 0);
@@ -86,12 +87,16 @@ int main(int argc, char **argv) {
     }
   }).detach();
   std::thread([] { // what every VM did
-    struct Row { uint32_t number, cores, pieces; float cpu, idle; };
+    struct Row { uint32_t number, cores, pieces; float cpu, idle, oldest; };
     for (;; sleep(1)) {
       std::vector<Row> rows;
-      for (const auto &s : dealer.seen()) rows.push_back({s.number, s.cores, s.pieces, float(s.cpu), float(s.idle)});
+      for (const auto &s : dealer.seen()) rows.push_back({s.number, s.cores, s.pieces, float(s.cpu), float(s.idle), float(s.oldest)});
       const auto c = dealer.count();
-      tell(vms, 0, c.pictures, rows.data(), rows.size() * sizeof(Row), c.twice, c.refused, uint32_t(rows.size()));
+      Bytes body(rows.size() * sizeof(Row) + 8);
+      if (!rows.empty()) std::memcpy(body.data(), rows.data(), rows.size() * sizeof(Row));
+      const uint32_t more[] = {c.late, c.stuck}; // behind the rows
+      std::memcpy(body.data() + rows.size() * sizeof(Row), more, sizeof more);
+      tell(vms, c.wrong, c.pictures, body.data(), body.size(), c.twice, c.refused, uint32_t(rows.size()));
     }
   }).detach();
 
@@ -102,6 +107,8 @@ int main(int argc, char **argv) {
     if (!take(body.data(), body.size())) break;
     if (s.kind == leave) { dealer.leave(s.player); players.erase(s.player); }
     else if (s.kind == key) dealer.key(s.player);
+    else if (s.kind == resume) dealer.resume(s.player);
+    else if (s.kind == hurry) dealer.hurry(s.player, false);
     else if (s.kind == see) {
       auto &p = players[s.player];
       const bool fresh = !p;
@@ -109,14 +116,14 @@ int main(int argc, char **argv) {
       {
         std::lock_guard l(p->gate);
         p->frame = s.frame;
-        p->view = {s.w, s.h, s.quality, s.still == 1, std::move(body)};
+        p->view = {s.w, s.h, s.quality, s.still == 1, deal::Clock::now(), std::move(body)};
       }
       if (fresh) dealer.enter(s.player,
         [w = p, id = s.player](deal::View &v, uint32_t number) {
           std::lock_guard l(w->gate);
           if (w->frame == w->begun) return false; // nothing new to show
           v = w->view, w->begun = w->frame, w->frames[number] = w->frame;
-          while (w->frames.size() > 16) w->frames.erase(w->frames.begin());
+          while (w->frames.size() > 64) w->frames.erase(w->frames.begin());
           tell(begun, id, w->frame, nullptr, 0);
           return true;
         },
@@ -133,8 +140,10 @@ int main(int argc, char **argv) {
           const uint32_t frame = w->frames[number];
           l.unlock();
           tell(drawn, id, frame, areas.data(), areas.size() * sizeof areas[0], uint32_t(took * 1e6), uint32_t(cpu * 1e6), uint32_t(areas.size()));
-        });
+        },
+        [id = s.player] { tell(stopped, id, 0, nullptr, 0); });
       if (p->most != s.most) dealer.limit(s.player, p->most = s.most);
+      if (!fresh && s.elsewhere) dealer.hurry(s.player, true);
       if (!fresh) dealer.stir(s.player);
     }
     else return 1;

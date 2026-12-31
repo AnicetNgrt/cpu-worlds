@@ -1,5 +1,4 @@
-import {prepareRegion,rejected,countRefusal,declined,acceptedState,acceptsProof,frameMoved} from './bank-frame-state.mjs'
-import {servingNodes} from './bank-render-routing.mjs'
+// The drawing VMs. Each has a connection on which it hears of the world, in order. Its pieces it gets from the dealer (deal.mjs).
 import {createRequire as requireSocket} from 'node:module'
 let kernelMinimum=null
 try { kernelMinimum=requireSocket(import.meta.url)('./resend.node').again }
@@ -13,15 +12,7 @@ function setLocalTiming(sock,id){
   if(value!==minUs)console.error('Default resend timing retained for worker',id)
 }
 import {putCars,seated} from './cars.mjs'
-import {replyProtocol,replyHello,copyLimit,replyMode,gatedReply,completeReply,attachReply,detachReply} from './reply.mjs'
-import {watching,drawn} from './loadmap.mjs'
-import {stripHeld,wholeBarred,wholeHeld,wholeDone,fillMissed,passOrder,ordered,closed,taken,gone,sharing,rowsProtocol,rectangles} from './share.mjs'
-export {sharing}
 import {prime} from './climate.mjs'
-import {fieldReply} from './fields.mjs'
-import {account} from './supply.mjs'
-import {phaseFlag,phaseProtocol,phaseLength,readPhase} from './phase.mjs'
-import {noteRateOwner} from './worker-rate.mjs'
 import {primeTrack,followTrack} from './kestrel.mjs'
 import {primeSolver} from './solverbus.mjs'
 import {localUpdates,demand} from './interest.mjs'
@@ -32,89 +23,23 @@ import tls from 'node:tls'
 import {helpers,serve,known,everyone} from './helpers.mjs'
 import {readFileSync as file} from 'node:fs'
 import {performance} from 'node:perf_hooks'
-import {partition,learn} from './partition.mjs'
 import {here} from './interplanetary.mjs'
-import {started,finished,noteJob} from './city-commands.mjs'
 import {identity} from './retirement.mjs'
-import {cityTrace,traceCityJob} from './city-job-trace.mjs'
 import {distant,offset} from './horizon.mjs'
-
 import {bodies,ringLocal} from './flight.mjs'
 
-const magic=0x31524850, stripTags=new Set([0x31504152,0x31574152]), spatialSize=736,legacySize=708
-const ms=()=>performance.now()
-const rounded=x=>Math.round(x*100)/100
+const magic=0x31524850,dealer=0x4c414544,spatialSize=736,legacySize=708
 export const nodes=new Map()
-// Only camera commands are counted. Field subscriptions and physical readiness stay independent.
-export const canDraw=(node,cfg)=>cfg.parkFirst!==true||node.id!==1
-export const parkIssued={1:0}
-export let parkRefused=0
-// A rejected command is a lost assignment. It never completes a frame,
-// consumes a presentation credit or ends the physical worker connection.
-function refusedRegion(node,packet){
-  if(packet.length!==16)return false
-  const r=rejected(packet)
-  if(!r)return false
-  if(!acceptsProof(node))throw Error('Unexpected region refusal')
-  const id=r.batch,job=node.jobs.get(id)
-  countRefusal(node,r.reason)
-  if(!job){if(node.shares)taken(node,packet);return true}
-  if(!job.frameStamp)throw Error('Unmarked region refusal')
-  declined(node,job.frameStamp,r.reason)
-  node.jobs.delete(id)
-  clearTimeout(job.deadline)
-  if(node.shares)taken(node,packet)
-  job.cityWitness?.('closed')
-  if(job.city||node.jobs.size)finished(node,job)
-  job.reject(frameMoved())
-  return true
-}
-export function measure(node,packet){
-  const id=packet.readUInt32LE(4), n=packet.readUInt32LE(8), time=packet.readUInt32LE(12)/1e3
-  const job=node.jobs.get(id)
-  if(!job||job.tiles.length!==n||packet.length<16+12*n)throw Error('Invalid assignment')
-  let off=16+12*n, pixels=0, compute=0
-  for(let i=0;i<n;++i){
-    const t=job.tiles[i], base=16+i*12
-    t.n=packet.readUInt32LE(base)
-    const raw=packet.readUInt32LE(base+4)
-    t.ms=rounded((!i&&job.meter?account(node,raw,ms()):raw)/1e3)
-    const encoded=packet.readUInt32LE(base+8)
-    t.encode=rounded((encoded&0x7fffffff)/1e3)
-    compute+=t.ms+t.encode*(job.direct?job.direct[i].threads:1)
-    t.data=packet.subarray(off,off+t.n)
-    if(t.data.length!==t.n||t.n<20)throw Error('Invalid strip length')
-    if(job.direct){
-      if(!stripTags.has(t.data.readUInt32LE()))throw Error('Invalid strip')
-    }else if(t.data[0]!==255||t.data[1]!==216)throw Error('Invalid JPEG size')
-    off+=t.n
-    pixels+=t.h*(t.w||job.width)
-  }
-  if(off+(job.stamped?phaseLength:0)!==packet.length)throw Error('Invalid packet length')
-  const now=ms(), elapsed=now-job.start
-  const latency=Math.max(0,elapsed-time)
-  node.delay=node.delay===undefined?latency:node.delay*.84+.16*Math.min(latency,80)
-  node.samples.push({now,pixels,compute})
-  while(node.samples.length>1&&node.samples[0].now<now-1000)node.samples.shift()
-  const window=Math.max(100,now-node.samples[0].now)
-  const sum=f=>node.samples.slice(1).reduce((s,v)=>s+v[f],0)
-  const stat={id:node.id,cores:node.cores,ms:rounded(time),rtt:rounded(elapsed),
-    load:Math.min(1,rounded(sum('compute')/(window*node.cores))),mp:rounded(sum('pixels')/(1000*window)),players:job.players}
-  if(job.stamped)Object.defineProperty(stat,'phase',{value:readPhase(node,job,packet,time,now)})
-  if(watching()&&!job.coarse)drawn(node,job,stat.ms,-1,rectangles(id,node))
-  if(job.frameStamp)acceptedState(node)
-  job.cityWitness?.('reply',time,stat.phase)
-  node.jobs.delete(id)
-  clearTimeout(job.deadline)
-  if(job.pass62!=null){
-    const value=job.screen62={start:job.start,pass:job.pass62,received:now}
-    Object.defineProperty(stat,'screen62',{value})
-  }
-  if(!job.coarse)closed(id,node,time)
-  if(job.guard_)wholeDone(node,job)
-  noteJob(node,job,'done')
-  if(job.city||node.jobs.size)finished(node,job)
-  job.resolve(stat)
+export const gone={count:0} // drawing VMs whose connection ended since the start
+// config.json, parkFirst: number 1 shares its machine with the gateway and only tells which states of the world are there.
+export const canDraw=(node,cfg)=>!(cfg.parkFirst===true&&node.id===1)
+// Where a VM gets its pieces: a port of this machine, and the number it goes by.
+export function sendToDealer(node,port){
+  if(node.dealt)return
+  node.dealt=true
+  const b=Buffer.alloc(24)
+  for(const [i,v] of [magic,port,0,0,dealer,node.id].entries())b.writeUInt32LE(v,4*i)
+  node.sock.write(b)
 }
 function accept(sock){
   const who=known(sock,this,/^node-\d+$/)
@@ -123,110 +48,49 @@ function accept(sock){
   sock.setNoDelay(true)
   setLocalTiming(sock,id)
   sock.setKeepAlive(true,3000)
-  let packet=Buffer.allocUnsafe(8), used=0
-  let node=null,copy=false
+  const hello=Buffer.alloc(8)
+  let used=0,node=null
   sock.on('data',part=>{
     try{
-      // TLS delivers records of up to 16 KiB. Read into the final allocation
-      // once, including when a length header straddles two records.
-      for(let pos=0;pos<part.length;){
-        if(node&&!used&&packet.length===4)while(part.length-pos>=16){      // whole messages in one record: handed on as they lie there
-          const len=part.readUInt32LE(pos)
-          if(len<16||len>(copy?copyLimit:96e6))throw Error('Invalid worker message')
-          if(pos+len>part.length)break
-          if(all.get(id)!==node||copy&&node.reply?.socket!==sock)return sock.destroy()
-          const whole=part.subarray(pos,pos+len);pos+=len
-          if(!copy&&(refusedRegion(node,whole)||fieldReply(node,whole)||node.shares&&taken(node,whole))){}
-          else if(copy||node.replyCapable)completeReply(node,whole,copy,measure)
-          else measure(node,whole)
-        }
-        if(pos>=part.length)break
-        const n=Math.min(part.length-pos,packet.length-used)
-        part.copy(packet,used,pos,pos+n)
-        pos+=n
-        used+=n
-        if(used<packet.length)continue
-        if(!node){
-          const flags=packet.readUInt32LE(4),cores=flags&0x0000ffff
-          if(packet.readUInt32LE()===replyHello){
-            const active=all.get(id)
-            if(!attachReply(active,sock,flags))throw Error('Inactive reply companion')
-            node=active
-            copy=true
-            packet=Buffer.allocUnsafe(4)
-            used=0
-            continue
-          }
-          if(packet.readUInt32LE()!==(identity||magic)||cores>64||!cores)throw Error('Invalid worker handshake')
-          all.get(id)?.sock.destroy()
-          node={id,cores,cached:Boolean(flags&0x04000000),volumes:Boolean(flags&0x08000000),native:Boolean(flags>>>31),spatial:Boolean(flags&0x40000000),planar:Boolean(flags&0x20000000),regions:Boolean(flags&0x10000000),sock,jobs:new Map(),samples:[]}
-          node.shares=sock.alpnProtocol===rowsProtocol
-          node.phaseCapable=node.shares||sock.alpnProtocol===phaseProtocol
-          node.replyCapable=node.phaseCapable||sock.alpnProtocol===replyProtocol
-          node.windows=Boolean(flags&0x02000000)
-          node.mosaic=Boolean(flags&0x00800000)
-          node.kestrel=Boolean(flags&0x00100000)
-          node.ice=Boolean(flags&0x00080000)
-          if(process.env.PERI_SIM==='1'&&!node.volumes)throw Error('Missing world protocol')
-          if(process.env.PERI_DIRECT_WORLD==='1'&&!node.cached)throw Error('Missing local field protocol')
-          node.solver=Boolean(flags&0x00020000)
-          node.meter=Boolean(flags&0x00010000)
-          Object.defineProperty(node,'syncing',{get(){
-            const p=this.fieldProof
-            // Cold connections cannot draw before both fields are confirmed.
-            // Warm transfers stay FIFO, with a bound on any missing receipt.
-            return !!(this.weatherWaiting||this.solving||p&&(!p.ready||p.queue.length&&performance.now()-p.queue[0].at>3000))
-          },set(v){this.weatherWaiting=!!v}})
-          prime(node)
-          primeTrack(node)
-          primeIce(node)
-          primeSolver(node)
-          noteRateOwner(node)
-          if(who.helper)node.helper=true
-          all.set(id,node)
-          console.log('Online',id,cores)
-        }else if(packet.length===4){
-          const len=packet.readUInt32LE()
-          if(len<16||len>(copy?copyLimit:96e6))throw Error('Invalid worker message')
-          packet=Buffer.allocUnsafe(len)
-          packet.writeUInt32LE(len)
-          continue
-        }else{
-          if(all.get(id)!==node||copy&&node.reply?.socket!==sock)return sock.destroy()
-          if(!copy&&(refusedRegion(node,packet)||fieldReply(node,packet)||node.shares&&taken(node,packet))){}
-          else if(copy||node.replyCapable)completeReply(node,packet,copy,measure)
-          else measure(node,packet)
-        }
-        packet=Buffer.allocUnsafe(4)
-        used=0
-      }
+      if(node||used+part.length>8)throw Error('A drawing VM has nothing else to say here')
+      used+=part.copy(hello,used)
+      if(used<8)return
+      const cores=hello.readUInt32LE(4)
+      if(hello.readUInt32LE()!==(identity||magic)||cores>64||!cores)throw Error('Invalid worker handshake')
+      all.get(id)?.sock.destroy()
+      node={id,cores,sock}
+      prime(node)
+      primeTrack(node)
+      primeIce(node)
+      primeSolver(node)
+      all.set(id,node)
+      console.log('Online',id,cores)
     }catch(e){console.error(e.message); sock.destroy()}
   })
-  sock.on('end',()=>{sock.why_??='end'})
-  sock.on('error',e=>{sock.why_??=e?.code??'error';sock.destroy()})
+  sock.on('error',()=>sock.destroy())
   sock.on('close',()=>{
-    sock.why_??='ours'      // guard.mjs: only a machine that ended by itself counts
     if(!node)return
-    if(copy)return detachReply(node,sock)
-    node.reply?.socket?.destroy()
     if(all.get(id)===node)all.delete(id)
-    gone(node)
-    for(const job of node.jobs.values()){noteJob(node,job,'lost');
-      job.cityWitness?.('closed')
-      clearTimeout(job.deadline);job.reject(Error('Lost worker '+id))
-    }
+    if(node.dealt)gone.count++
     console.log('Offline',id)
   })
 }
 export function listen(port=9443){
   return serve(tls,{
     key:file('keys/gateway.key'),cert:file('keys/gateway.crt'),ca:file('keys/ca.crt'),
-    ALPNProtocols:[rowsProtocol,phaseProtocol,replyProtocol],
     requestCert:true,rejectUnauthorized:true,minVersion:'TLSv1.3',handshakeTimeout:5000
   },accept).listen(port,'::')
 }
-export function cameras(views,spatial=process.env.LEGACY_CAMERA!=='1'){
-  const cameraBytes=spatial?spatialSize:legacySize
+// Stones and ice near this view must be on their way to every VM before it is drawn.
+let warmIceAt=0,warmTrackAt=0
+export function follow(view){
+  if(!localUpdates())return
+  const mask=demand(view),now=performance.now()
+  if((mask&5)&&(now>=warmIceAt||mask&1)){warmIceAt=now+310;for(const n of everyone(nodes))followIce(n,!(mask&1))}
+  if((mask&10)&&(now>=warmTrackAt||mask&2)){warmTrackAt=now+310;for(const n of everyone(nodes))followTrack(n,!(mask&2))}
+}
+export function cameras(views){
+  const cameraBytes=spatialSize
   const b=Buffer.alloc(cameraBytes*views.length)
   for(const [i,view] of views.entries()){
     const c=seated(view)
@@ -235,12 +99,12 @@ export function cameras(views,spatial=process.env.LEGACY_CAMERA!=='1'){
     const time=worldSecond(c.t)
     for(const x of [time,c.tanHalf,...c.pos,...c.forward,...c.right,...c.up])p=b.writeFloatLE(x,p)
     p=b.writeUInt32LE(c.peers.length,p)
-    const remote=spatial&&(c.sector==null||c.outer)&&distant(c.pos)
+    const remote=(c.sector==null||c.outer)&&distant(c.pos)
     for(const peer of c.peers){
       // A world coordinate in float can lose several metres. Bit 30
       // preserves close pilot offsets throughout the local system.
       // At Nadir the existing distant observer owns bit 29.
-      const close=spatial&&!remote&&Math.hypot(peer.pos[0]-c.pos[0],peer.pos[1]-c.pos[1],peer.pos[2]-c.pos[2])<.067
+      const close=!remote&&Math.hypot(peer.pos[0]-c.pos[0],peer.pos[1]-c.pos[1],peer.pos[2]-c.pos[2])<.067
       const pos=close||remote?peer.pos.map((v,k)=>v-c.pos[k]):peer.pos
       // Bit 28 reuses the already-local upright frame as phase, speed,
       // and bearing for a supported pedestrian. Ordinary ship payloads
@@ -257,7 +121,7 @@ export function cameras(views,spatial=process.env.LEGACY_CAMERA!=='1'){
       }
       p=b.writeUInt32LE((peer.id|flag)>>>0,p)
     }
-    if(spatial){
+    {
       if(c.cars)putCars(b,i*cameraBytes,c.peers.length,c.cars)
       if(c.dayStamp&&c.peers.length>=16)throw Error('Daylight slot collides with real peer')
       if(c.peers.length<16){
@@ -314,238 +178,4 @@ export function cameras(views,spatial=process.env.LEGACY_CAMERA!=='1'){
     }
   }
   return b
-}
-let request=0,warmIceAt=0,warmTrackAt=0
-function assign(node,cams,tiles,views,cfg,direct=null){
-  if(!canDraw(node,cfg)){
-    parkRefused++
-    return Promise.reject(Error('Parked worker cannot receive a camera job'))
-  }
-  if(node.sock.destroyed)return Promise.reject(Error('Worker disconnected'))
-  if(cams.length!==views.length*(node.spatial?spatialSize:legacySize))cams=cameras(views,!!node.spatial)
-  if(localUpdates()){
-    let mask=0
-    for(const v of views)mask|=demand(v)
-    // Warm the spare workers as well. A new observer or a straggler
-    // rescue can move the next cut to any ready renderer.
-    if(mask){
-      const now=ms()
-      if((mask&5)&&now>=warmIceAt){
-        warmIceAt=now+310
-        for(const n of everyone(nodes))followIce(n,true)
-      }
-      if((mask&10)&&now>=warmTrackAt){
-        warmTrackAt=now+310
-        for(const n of everyone(nodes))followTrack(n,true)
-      }
-      if(mask&1)followIce(node)
-      if(mask&2)followTrack(node)
-    }
-  }
-  const batch=request=(request+1)>>>0
-  const extra=tiles.reduce((v,t)=>v+(t.segments?.length||0),0)
-  if(extra&&(!node.mosaic||!cfg.regionRequest||!direct))throw Error('Unsupported atlas')
-  const buf=Buffer.allocUnsafe(24+cams.length+(direct?16:12)*tiles.length+12*extra)
-  let p=0
-  const mode=direct?replyMode(node,cfg):0
-  const meter=!!(node.meter&&cfg.cpuSupply)
-  const stamped=!!(node.phaseCapable&&cfg.phaseReport===true&&direct&&cfg.regionRequest)
-  const flags=cfg.grain|(meter?0x8000:0)|(stamped?phaseFlag:0)|((cfg.policy||0)<<16)|(mode<<28)
-  for(const i of [magic,batch,views.length,tiles.length,direct?103:cfg.quality,flags])p=buf.writeUInt32LE(i,p)
-  p+=cams.copy(buf,p)
-  const players=[]
-  for(const tile of tiles){
-    const crop=cfg.regionRequest&&direct&&tile.w&&tile.w!==1920
-    if(crop&&(!node.windows||!Number.isInteger(tile.w)||tile.w%16||tile.w<32||
-        !Number.isInteger(tile.x)||tile.x<0||tile.x%16||tile.w>1920||tile.x+tile.w>(views[tile.view]?.w||1920)))
-      throw Error('Unsupported render window')
-    const n=tile.segments?.length||0
-    if(n&&(n<2||n>8||tile.x||tile.y||tile.segments.reduce((s,t)=>s+t[2],0)!==tile.h))
-      throw Error('Invalid atlas')
-    let order=tile.view+256*n
-    for(const v of [order,tile.y+(crop?tile.x*4096:0),tile.h+(crop?tile.w*4096:0)])p=buf.writeUInt32LE(v,p)
-    const {me:id,name}=views[tile.view]
-    let entry=players.find(p=>p.id===id)
-    if(!entry)players.push(entry={id,name,rows:0,strips:[]})
-    const visible=tile.visible||{...(crop?{x:tile.x,w:tile.w}:{}),y:tile.y,h:tile.h}
-    for(const part of tile.areas||[visible]){
-      entry.strips.push({...part,rescuedFrom:tile.rescuedFrom})
-      entry.rows+=part.h*(part.w?part.w/1920:1)
-    }
-  }
-  if(direct)for(const d of direct)p=buf.writeUInt32LE(d.stream,p)
-  if(extra)for(const t of tiles)for(const part of t.segments||[]){
-    if(part.length!==3||!part.every(Number.isSafeInteger)||part[0]<0||part[0]%16||part[0]+t.w>1920||
-        part[1]<0||part[2]<32||(part[1]|part[2])&1||part[1]+part[2]>1080)throw Error('Invalid atlas geometry')
-    for(const v of part)p=buf.writeUInt32LE(v,p)
-  }
-  if(p!==buf.length)throw Error('Wrong command size')
-  const packet=buf
-  let frameProof
-  if(direct&&cfg.regionRequest&&acceptsProof(node)&&cfg.coarse!==true){
-    if(views.length!==1||tiles.length!==1)return Promise.reject(frameMoved())
-    frameProof=prepareRegion(node,views[0],packet,tiles[0].rescuedFrom!=null)
-    if(frameProof===null)return Promise.reject(frameMoved())
-  }
-  if(direct&&tiles.length===1&&cfg.coarse!==true&&stripHeld(node,views[tiles[0].view],tiles[0]))return Promise.reject(Error('Spot held back'))
-  const drawsAll=!direct||tiles.length!==1||cfg.coarse===true;if(drawsAll&&wholeHeld(node,views,tiles))return Promise.reject(Error('Spot held back'))
-  return new Promise((resolve,reject)=>{
-    const city=direct?.length===1&&direct[0].city
-    const job={tiles,owners:tiles.map(t=>views[t.view].me),players,replyMode:mode,meter,stamped,pendingAtSend:node.jobs.size,
-      replyGate:direct?gatedReply(node,cfg):null,unqueued:!node.jobs.size,start:ms(),resolve,reject,width:views[0].w,direct}
-    if(cfg.patientJobs===true)job.patient=true
-    if(cfg.coarse===true)job.coarse=true
-    if(drawsAll)job.guard_=views
-    if(job.patient||city||cfg.cityCommands||node.cityPending){
-      if(city)job.city=city
-      started(node,job)
-    }else job.deadline=setTimeout(()=>{job.cityWitness?.('timeout');node.sock.destroy()},3000)
-    if(cityTrace(cfg))traceCityJob(node,batch,job,cams,buf.readUInt32LE(16),cfg.policy||0,cfg.grain)
-    if(frameProof)job.frameStamp=frameProof.stamp
-    if(!job.coarse)ordered(nodes,node,batch,job,packet,cfg,views)
-    if(fillMissed(batch,node)){clearTimeout(job.deadline);if(job.city)finished(node,job);reject(Error('Spot held back'));return}
-    // Single ordinary owner only. ordered() has already copied the
-    // unmodified command for helpers. Ask for the existing v3 trailer.
-    if(direct&&cfg.regionRequest&&tiles.length===1&&!mode&&!job.coarse){
-      if(node.phaseCapable&&!job.stamped){
-        packet.writeUInt32LE((packet.readUInt32LE(20)|phaseFlag)>>>0,20)
-        job.stamped=true
-      }
-      job.pass62=ms()
-    }
-    node.jobs.set(batch,job)
-    if(cfg.parkFirst===true)parkIssued[node.id]=(parkIssued[node.id]??0)+1
-    // ordered keeps the unchanged 796-byte camera. Only the wire carries the stamp.
-    const wire=frameProof?.wire??packet
-    if(frameProof&&job.stamped)wire.writeUInt32LE((wire.readUInt32LE(20)|phaseFlag)>>>0,20)
-    if(typeof cfg.testWrite==='function')cfg.testWrite(node,wire)
-    else passOrder(node.sock,wire,null,node)
-  })
-}
-// One band of the wide coarse picture (surround.mjs), coded as JPEG by the machine itself. It is no strip: no helpers, no layout and no picture of the load hear of it.
-export function coarseDraw(node,v,tile,cfg){return assign(node,cameras([v],!!node.spatial),[tile],[v],{...cfg,regionRequest:false,patientJobs:true,coarse:true}).then(stat=>({ms:stat.ms,data:tile.data}))}
-export async function renderRegions(node,views,tiles,settings,cfg){
-  if(!node.regions||tiles.length>4||!tiles.length||tiles.length!==settings.length)throw Error('Invalid regional job')
-  const options={...cfg,grain:Math.max(2,cfg.grain&~1),policy:2,regionRequest:true}
-  const stat=await assign(node,cameras(views,true),tiles,views,options,settings)
-  return {stat,tiles}
-}
-export const resilience={hedges:0,replaced:0,late:0,reconnects:0}
-function isolate(node){
-  node.penalty=Math.min(6,(node.penalty||0)+1)
-  node.skipUntil=ms()+Math.min(8000,200*(1<<node.penalty))
-}
-function eligible(workers,cfg){
-  if(!cfg.hedge||workers.length<2)return workers
-  const now=ms()
-  const live=workers.filter(n=>!n.sock.destroyed&&n.jobs.size<=cfg.depth)
-  const ready=live.filter(n=>!(n.skipUntil>now))
-  // Avoid a cascade of exclusions when every node is busy. Never add a
-  // still-hung worker to fill the floor.
-  const floor=Math.min(live.length,cfg.minWorkers||1)
-  if(ready.length<floor){
-    const recovered=live.filter(n=>n.skipUntil>now&&n.jobs.size===0).sort((a,b)=>a.skipUntil-b.skipUntil)
-    ready.push(...recovered.slice(0,floor-ready.length))
-  }
-  if(ready.length)return ready
-  const first=workers.slice().sort((a,b)=>a.jobs.size-b.jobs.size)[0]
-  return [first]
-}
-// A speculative request carries exactly the same camera and MCU rows.
-// Each contender owns a different result buffer. A late reply cannot mutate
-// the winning frame, even when it arrives after a newer view was presented.
-function raceTile(home,cams,tiles,views,cfg,complete){
-  const permitted=servingNodes(nodes)
-  return new Promise((resolve,reject)=>{
-    const start=ms()
-    let timer,finished=false,replicating=false,failed=0
-    const run=(node,backup)=>{
-      const copy=backup?tiles.map(t=>({...t,worker:node.id,rescuedFrom:home.id})):tiles
-      assign(node,cams,copy,views,cfg).then(stat=>{
-        if(finished){resilience.late++;return}
-        finished=true
-        clearTimeout(timer)
-        if(backup){isolate(home);resilience.replaced++}
-        else if(home.penalty)home.penalty=Math.max(0,home.penalty-1)
-        complete.push(node)
-        if(complete.length===complete.quorum)for(const ready of complete.alert)ready()
-        resolve({stat,tiles:copy})
-      },err=>{
-        if(finished)return
-        failed++
-        if(failed===2){clearTimeout(timer);reject(err)}
-        else if(!replicating){clearTimeout(timer);duplicate(true,err)}
-      })
-    }
-    const duplicate=(urgent,err)=>{
-      if(finished||replicating)return
-      // An earlier answer can predate a new solver or weather commit.
-      // Emergency copies have the same prerequisites as the first draw.
-      const usable=n=>n!==home&&permitted.get(n.id)===n&&canDraw(n,cfg)&&!n.sock.destroyed&&!n.syncing&&(!cfg.mechanics||n.kestrel)&&
-        (!cfg.ice||n.ice)&&(!cfg.mask?.length||cfg.mask.includes(n.id))
-      let candidates=complete.filter(usable)
-      if(!candidates.length&&urgent)candidates=[...permitted.values()].filter(usable)
-      if(!candidates.length){
-        if(urgent)return reject(err)
-        if(ms()-start<250)timer=setTimeout(duplicate,2)
-        return
-      }
-      const cost=n=>n.jobs.size*6+Math.min(12,n.delay||0)+6/n.cores
-      const second=candidates.reduce((a,b)=>cost(a)<=cost(b)?a:b)
-      replicating=true
-      resilience.hedges++
-      run(second,true)
-    }
-    run(home,false)
-    if(cfg.grace>0)complete.alert.push(()=>{
-      if(finished||replicating)return
-      const after=Math.max(0,Math.min(cfg.grace,start+delay-ms()))
-      clearTimeout(timer)
-      timer=setTimeout(duplicate,after)
-    })
-    const delay=Math.max(cfg.hedge,Math.min(60,cfg.hedge*(.8+.2*views.length)))
-    timer=setTimeout(duplicate,delay)
-  })
-}
-function combine(stats){
-  const result=new Map()
-  for(const s of stats){
-    const r=result.get(s.id)
-    if(!r){result.set(s.id,s);continue}
-    r.ms=rounded(r.ms+s.ms)
-    r.rtt=rounded(r.rtt+s.rtt)
-    r.load=s.load
-    r.mp=s.mp
-    for(const a of s.players){
-      const b=r.players.find(p=>p.id===a.id)
-      if(b){b.rows+=a.rows;b.strips.push(...a.strips)}
-      else r.players.push(a)
-    }
-  }
-  return [...result.values()].sort((a,b)=>a.id-b.id)
-}
-export async function renderBatch(batch,views,workers,cfg){
-  const active=eligible(cfg.parkFirst===true?workers.filter(n=>canDraw(n,cfg)):workers,cfg)
-  if(!active.length)throw Error('No eligible drawing worker')
-  const {slots,groups}=partition(views,active,cfg)
-  const cams=cameras(views)
-  const complete=[]
-  complete.alert=[]
-  complete.quorum=Math.max(1,slots.filter(s=>s.length).length-1)
-  if(slots.some(l=>l.length&&wholeBarred(views,l))){sharing.poly.guard.heldWhole++;await new Promise(f=>setTimeout(f,250));throw Error('Spot held back')}      // guard.mjs: all or none, and not again at once
-  const results=await Promise.all(active.map(async(n,k)=>{
-    if(!slots[k].length)return null
-    if(cfg.hedge&&active.length>1)return raceTile(n,cams,slots[k],views,cfg,complete)
-    return {stat:await assign(n,cams,slots[k],views,cfg),tiles:slots[k]}
-  }))
-  const useful=results.filter(Boolean)
-  const stats=combine(useful.map(r=>r.stat))
-  const rescued=stats.length!==useful.length||useful.some(x=>x.tiles[0].rescuedFrom)
-  if(rescued){
-    for(const g of groups)g.length=0
-    for(const r of useful)for(const t of r.tiles)groups[t.view].push(t)
-    for(const g of groups)g.sort((a,b)=>a.y-b.y)
-  }
-  if(cfg.history)learn(cfg.history,groups,views,stats)
-  return {workers:stats,groups}
 }

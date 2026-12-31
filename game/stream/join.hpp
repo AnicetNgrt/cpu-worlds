@@ -4,6 +4,7 @@
 #include "../worker/server/strip.hpp"
 #include "still.hpp"
 #include "video.hpp"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -31,7 +32,7 @@ struct Head { // in front of every message to the program
 };
 static_assert(sizeof(Head) == 28);
 enum Kind { Piece = 1, Leave, Key, Begin, Drop }; // Key: the next picture must stand alone. Drop: this picture will not be finished
-constexpr size_t under_way = 3; // pictures per player
+constexpr size_t under_way = 32; // pictures per player
 struct Coded { // in front of every coded picture
   uint32_t size, player, picture, key;
   uint32_t gather, code; // us from the first piece to the last, and from there to the end of coding
@@ -49,9 +50,8 @@ struct Picture {
   bool still = false;
   size_t covered = 0; // pixels that are there
   std::set<uint32_t> taken; // places of the pieces that came. The first answer counts
-  std::vector<Head> held; // pieces that came empty: they keep what the player saw last
   Bytes planes, light;
-  Clock::time_point first, last;
+  Clock::time_point began, first, last;
   bool whole() const { return covered == size_t(width) * height; }
 };
 
@@ -75,11 +75,47 @@ class Player {
   std::deque<std::shared_ptr<Picture>> next; // whole, for the coder
   std::vector<Bytes> spare;
   bool key = true, ended = false;
-  std::thread coder;
+  // Coded pictures leave as long after the moment of their camera as half of them need, so they are shown nearly as evenly as they were begun.
+  // Later ones leave at once.
+  struct Ready { Clock::time_point due; Bytes body; };
+  std::deque<Ready> ready;
+  std::deque<double> ages; // seconds the last pictures needed
+  double age = 0; // seconds from the camera until one leaves
+  std::condition_variable leave;
+  std::thread coder, porter;
+
+  void aged(const Picture &p) {
+    ages.push_back(std::chrono::duration<double>(Clock::now() - p.began).count());
+    if (ages.size() > 20) ages.pop_front();
+    auto of = std::vector<double>(ages.begin(), ages.end());
+    std::sort(of.begin(), of.end());
+    const double middle = of[of.size() / 2];
+    age = age ? age + .15 * (middle - age) : middle;
+  }
+  void coded(const Picture &p, Bytes body) {
+    std::lock_guard l(gate);
+    aged(p);
+    // An early one is held 50 ms at most.
+    ready.push_back({std::min(p.began + std::chrono::microseconds(int64_t(1e6 * age)), Clock::now() + std::chrono::milliseconds(50)), std::move(body)});
+    leave.notify_one();
+  }
+  void carry() {
+    std::unique_lock l(gate);
+    for (;;) {
+      leave.wait(l, [&] { return ended || !ready.empty(); });
+      if (ended) return;
+      const auto due = ready.front().due;
+      if (Clock::now() < due) { leave.wait_until(l, due); continue; }
+      const Bytes b = std::move(ready.front().body);
+      ready.pop_front();
+      l.unlock();
+      give(b);
+      l.lock();
+    }
+  }
 
   void code() {
     std::unique_ptr<Video> video;
-    std::shared_ptr<Picture> before;
     int quality = 0;
     for (;;) {
       std::shared_ptr<Picture> p;
@@ -88,6 +124,11 @@ class Player {
         std::unique_lock l(gate);
         wake.wait(l, [&] { return ended || !next.empty(); });
         if (ended) return;
+        // The coder is behind: what waits is left out if the one after it is past its moment too.
+        while (next.size() > 1 && std::chrono::duration<double>(Clock::now() - next[1]->began).count() > age) {
+          spare.push_back(std::move(next.front()->planes));
+          next.pop_front();
+        }
         p = next.front();
         next.pop_front();
         fresh = key;
@@ -98,7 +139,7 @@ class Player {
         still(p->planes.data(), unsigned(p->width), unsigned(p->height), p->quality, out);
         const Coded head{uint32_t(out.size() - 4), id, p->number, 1, us(p->first, p->last), us(p->last, Clock::now()), 0, 0};
         std::memcpy(out.data(), &head, sizeof head);
-        give(out);
+        coded(*p, std::move(out));
         std::lock_guard l(gate);
         spare.push_back(std::move(p->planes));
         continue;
@@ -108,8 +149,6 @@ class Player {
         fresh = true;
       } else if (quality != p->quality) video->quality(float(p->quality) / 10);
       quality = p->quality;
-      for (const Head &h : p->held)
-        if (before && before->width == p->width && before->height == p->height) paste(*p, h, before->planes.data(), p->width, p->height, h.x, h.y);
       Bytes out(sizeof(Coded));
       if (fresh) out.insert(out.end(), video->avcc.begin(), video->avcc.end());
       const uint32_t config = uint32_t(out.size() - sizeof(Coded));
@@ -117,27 +156,28 @@ class Player {
       const bool isKey = video->encode(p->planes.data(), fresh, out);
       const Coded head{uint32_t(out.size() - 4), id, p->number, isKey, us(p->first, p->last), us(p->last, Clock::now()), config, uint32_t(p->light.size())};
       std::memcpy(out.data(), &head, sizeof head);
-      give(out);
-      std::swap(before, p);
-      if (!p) continue;
+      coded(*p, std::move(out));
       std::lock_guard l(gate);
       spare.push_back(std::move(p->planes));
     }
   }
 
 public:
-  Player(uint32_t id, Give to) : id(id), give(std::move(to)), coder([this] { code(); }) {}
+  Player(uint32_t id, Give to) : id(id), give(std::move(to)), coder([this] { code(); }), porter([this] { carry(); }) {}
   ~Player() {
     { std::lock_guard l(gate); ended = true; }
-    wake.notify_one();
-    coder.join();
+    wake.notify_one(), leave.notify_all();
+    coder.join(), porter.join();
   }
+  // Seconds after its camera a picture that is whole must go to the coder, to leave in time.
+  double after() { std::lock_guard l(gate); return age - .02; }
   void askKey() { std::lock_guard l(gate); key = true; }
 
-  void begin(const Head &h) {
+  void begin(const Head &h, Clock::time_point camera) {
     if (!h.w || !h.h || (h.w | h.h) & 1) return;
     auto p = std::make_shared<Picture>();
     p->number = h.picture;
+    p->began = camera;
     p->width = h.w;
     p->height = h.h;
     p->quality = h.quality;
@@ -151,10 +191,11 @@ public:
   }
   void drop(uint32_t picture) {
     std::lock_guard l(gate);
-    open.erase(picture);
+    if (const auto at = open.find(picture); at != open.end()) aged(*at->second), open.erase(at);
     pass();
   }
-  void put(const Head &h, const Bytes &body) {
+  // False: this is no piece of that picture, and the picture is not shown.
+  bool put(const Head &h, const Bytes &body) {
     unsigned w = h.w, rows = h.h;
     thread_local Bytes tight;
     const size_t lights = body.empty() ? 0 : strip::read(body.data(), body.size(), w, rows, tight);
@@ -162,24 +203,25 @@ public:
     {
       std::lock_guard l(gate);
       const auto at = open.find(h.picture);
-      if (at == open.end()) return;
+      if (at == open.end()) return true; // dropped meanwhile
       p = at->second;
-      if ((!lights && !body.empty()) || (lights && (h.left + h.w > w || h.top + h.h > rows)) || !h.w || !h.h || h.x + h.w > p->width || h.y + h.h > p->height || (h.x | h.y | h.w | h.h | h.left | h.top) & 1) {
+      if (!lights || h.left + h.w > w || h.top + h.h > rows || !h.w || !h.h || h.x + h.w > p->width || h.y + h.h > p->height || (h.x | h.y | h.w | h.h | h.left | h.top) & 1) {
         fprintf(stderr, "Joiner: a broken piece, player %u, picture %u\n", h.player, h.picture);
         open.erase(at);
-        return pass();
+        pass();
+        return false;
       }
-      if (!p->taken.insert(uint32_t(h.y) << 16 | h.x).second) return;
+      if (!p->taken.insert(uint32_t(h.y) << 16 | h.x).second) return true;
       if (p->taken.size() == 1) p->first = Clock::now();
     }
-    if (lights) paste(*p, h, tight.data(), w, rows, h.left, h.top);
+    paste(*p, h, tight.data(), w, rows, h.left, h.top);
     std::lock_guard l(gate);
-    if (lights) p->light.insert(p->light.end(), body.begin() + lights, body.end());
-    else p->held.push_back(h);
+    p->light.insert(p->light.end(), body.begin() + long(lights), body.end());
     p->covered += size_t(h.w) * h.h;
-    if (!p->whole()) return;
+    if (!p->whole()) return true;
     p->last = Clock::now();
     pass();
+    return true;
   }
 
 private:

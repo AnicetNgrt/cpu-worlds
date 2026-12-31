@@ -110,7 +110,7 @@ const keys=new Set(), joystick=new Set(), pushes=new Map();
 let collectReceipts=null;
 // Per-flight handles stay in this document's memory. Never put them into
 // a URL, browser storage, debug traces or peer metadata.
-let flightChange=null,flightOffer=null,continuity=null,leaving=false,lostAt=0;
+let flightChange=null,flightOffer=null,continuity=null,leaving=false,lostAt=0,halted='';
 // How long the gateway keeps this ship's place after a loss. An older one names only its 45 s.
 const placeKept=r=>Number.isSafeInteger(r.keep)&&r.keep>=45000&&r.keep<=600000?r.keep:45000;
 // peri-flight-shell/v1. Every window opened at the plain address has a relay, /index.html opened by itself has none.
@@ -1715,9 +1715,10 @@ function connect(){
     if(typeof e.data==='string'){
       if(path===0&&bandIndex===0&&e.data.startsWith('{"loadMap":')){try{window.periLoadMap?.receive(JSON.parse(e.data).loadMap)}catch{}return}
       try{
-        const {machines:vms,cityOpening,dayClock,recovery,handoff,checkLane,echo,join,fanout,spare,retired,regionReady,regionUnavailable,regionReason}=JSON.parse(e.data),now=performance.now();
+        const {machines:vms,cityOpening,dayClock,recovery,handoff,checkLane,echo,join,stopped,fanout,spare,retired,regionReady,regionUnavailable,regionReason}=JSON.parse(e.data),now=performance.now();
         if(cityOpening&&path===0&&bandIndex===0&&e.target===socket)cityNotice(cityOpening,now);
         if(dayClock&&path===0)daylight?.receive(dayClock);
+        if(stopped){status(halted='This view cannot be drawn. Turn or fly on, the picture then comes back.');return}
         if(vms!==undefined&&path===0&&bandIndex===0){machines?.receive(vms);return}
         if(recovery&&path===0&&location.protocol==='https:'){
           if(returning&&flightChange?.network&&recovery.back===true){
@@ -1974,7 +1975,7 @@ function connect(){
     const s={frame:data.frame,batch:data.batch,seq:data.seq,bytes:packet.bytes,
       decodeTime:0,renderTime:data.ms,receivedAt:packet.receivedAt,at:lastDisplay,inputAge:clockAge(data.seq,lastDisplay)};
     record(data,s);
-    status('');
+    status(halted='');
     update(data,lastDisplay);
   }
   // Transfer ownership of complete images to the presentation queue. Bounded
@@ -2209,7 +2210,7 @@ function connect(){
       rescuedRows:frame.strips.reduce((a,s)=>a+(s.rescuedFrom!=null?equivalentRows(s,frame.w):0),0),...extra};
     lastDraw=record(frame,recent);
     retries=lostAt=0;
-    status('');
+    status(halted='');
     update(frame,now);
     if(firstRoute&&!flightChange){
       const request=firstRoute;
@@ -4279,7 +4280,7 @@ setInterval(()=>{
   else if(keepMeter)updateMeter(performance.now());
   if(!flightChange&&ws?.readyState===1 && !document.hidden && performance.now()-lastDisplay>3500){
     fps=0;
-    status('Waiting for render workers');
+    status(halted||'Waiting for render workers');
   }
 },1000);
 // A background link that has never been viewed owns no pilot or worker.

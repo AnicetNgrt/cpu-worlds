@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build the game's native programs: the worker (every place, the scene, the core), the joiner, the ground for the gateway,
+"""Build the game's native programs: the worker (every place, the scene, the core), the dealer, the ground for the gateway,
 and the simulations of the running world.
 
-  game/build.py                 everything, into ~/cpuw-build/worker, draw, join and land.node
+  game/build.py                 everything, into ~/cpuw-build/worker, draw, deal and land.node
   game/build.py scene gorge     only these objects, to try a change
   game/build.py --list          the names of all objects
 
@@ -177,8 +177,6 @@ def steps():
     s['entry'] = worker(), entry, lambda d: run(entry, d)
     draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
     s['draw'] = worker(), draw, lambda d: run(draw, d)
-    join = [*GNU, '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
-    s['join'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, join, lambda d: run(join, d)
     deal = [*GNU, '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', '-Wextra', 'stream/deal.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
     s['deal'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, deal, lambda d: run(deal, d)
     # The scene's own ground, so that players stand on what the picture shows. -I/usr/include/node: the headers of the system's Node.
@@ -308,7 +306,7 @@ def main():
                 print(f'FAILED  {e}', file=sys.stderr, flush=True)
     if failed:
         sys.exit(f'{failed} objects failed')
-    for name, target in (('join', 'join'), ('deal', 'deal'), ('land', 'land.node'), *((f'sim-{n}', n) for n in SIM)):
+    for name, target in (('deal', 'deal'), ('land', 'land.node'), *((f'sim-{n}', n) for n in SIM)):
         if name in objects: # a new file each time: the old one may be in use
             shutil.copy(objects[name], f'{OUT}/{target}.new')
             os.replace(f'{OUT}/{target}.new', f'{OUT}/{target}')

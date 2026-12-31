@@ -118,8 +118,8 @@ export class Schedule{
 }
 let sheet
 const feed=new TimelineFeed((write,last)=>sheet?.prime(write,last))
-export function primeIce(n){if(n.ice)feed.join(n)}
-export function followIce(n,warm=false){if(n.ice)warm?feed.warm(n):feed.follow(n)}
+export function primeIce(n){feed.join(n)}
+export function followIce(n,warm=false){warm?feed.warm(n):feed.follow(n)}
 export function iceStats(){const r=sheet?.report();return r&&{...r,distribution:feed.stats()}}
 export function iceView(res){
   const entry=sheet?.present()
@@ -130,7 +130,7 @@ export function iceView(res){
   return res.end(entry.raw)
 }
 export function attachIce(nodes){
-  sheet=new Schedule((data,start)=>{for(const n of everyone(nodes))if(n.ice)feed.send(n,data,start)})
+  sheet=new Schedule((data,start)=>{for(const n of everyone(nodes))feed.send(n,data,start)})
   const host=file('ice/host','utf8').trim()
   function start(){
     const s=tls.connect({host,port:9448,servername:'gateway',

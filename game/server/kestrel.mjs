@@ -118,8 +118,8 @@ const feed=new TimelineFeed((write,last)=>{
   const first=track?.samples[0]
   if(first)write(first.msg,first.start)
 })
-export function primeTrack(node){if(node.kestrel)feed.join(node)}
-export function followTrack(node,warm=false){if(node.kestrel)warm?feed.warm(node):feed.follow(node)}
+export function primeTrack(node){feed.join(node)}
+export function followTrack(node,warm=false){warm?feed.warm(node):feed.follow(node)}
 export function orbitStats(){const r=track?.report();return r&&{...r,distribution:feed.stats()}}
 export const orbitObjects=predict=>track?.positions(undefined,predict)||[]
 export function orbitState(res){
@@ -131,7 +131,7 @@ export function orbitState(res){
   return res.end(point.raw)
 }
 export function mechanics(nodes){
-  track=new Track((msg,start)=>{for(const n of everyone(nodes))if(n.kestrel)feed.send(n,msg,start)})
+  track=new Track((msg,start)=>{for(const n of everyone(nodes))feed.send(n,msg,start)})
   const host=file('gravity/host','utf8').trim()
   function connect(){
     let warm=[],timer

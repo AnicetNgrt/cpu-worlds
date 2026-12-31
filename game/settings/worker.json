@@ -1,4 +1,5 @@
 {
+ "GLIBC_TUNABLES": "glibc.pthread.stack_cache_size=4294967296",
  "MALLOC_ARENA_MAX": "4",
  "MALLOC_MMAP_THRESHOLD_": "98304",
  "MALLOC_TRIM_THRESHOLD_": "16777216",

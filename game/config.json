@@ -1,118 +1,15 @@
 {
   "meridian": true,
-  "grain": 8,
-  "depth": 2,
-  "bands": 3,
-  "policy": 2,
-  "scheme": "predict",
   "version": "0.76.202",
   "fps": 60,
   "queue": 32,
-  "reuse": true,
-  "hedge": 38,
-  "delta": true,
   "window": 90,
-  "hourly": 2.844,
-  "evacuate": 55,
-  "minWorkers": 2,
-  "credits": false,
-  "spare": 10,
-  "bundle": true,
-  "asynchronous": true,
-  "regions": true,
   "terrain": true,
-  "regionPad": 0,
   "videoCrf": 8.8,
-  "regionDepth": 1,
-  "elastic": true,
-  "elasticStart": 12,
-  "autoBands": 12,
-  "elasticFall": 680,
-  "elasticSpare": 0.96,
-  "elasticTau": 140,
-  "elasticBudget": 1.02,
-  "elasticSpeed": {
-    "1": 1.06,
-    "2": 0.68,
-    "3": 1.1,
-    "4": 1.1,
-    "5": 1.08,
-    "7": 1.1,
-    "6": 1.15
-  },
   "world": true,
-  "pilotSchedule": {
-    "mode": "hybrid",
-    "power": 0.48,
-    "skew": 1.75,
-    "pressure": 1.18,
-    "period": 520,
-    "opening": true
-  },
-  "regionRescue": {
-    "after": 1000,
-    "ratio": 1.55,
-    "margin": 6,
-    "hold": 42,
-    "window": 600,
-    "ceiling": 1000,
-    "quorum": 0.55,
-    "sibling": 1.44,
-    "slack": 6,
-    "backoff": 1000,
-    "workload": true,
-    "packLease": true,
-    "others": {
-      "after": 25,
-      "ceiling": 600,
-      "collapse": 800
-    },
-    "again": {}
-  },
   "directWorld": true,
-  "originMs": 1797705651878,
-  "regionColumns": 4,
-  "fleetPaths": {
-    "limit": 17,
-    "margin": 4,
-    "ratio": 1.65,
-    "hold": 380,
-    "minimum": 12,
-    "react": 64,
-    "confirm": 3,
-    "video": true,
-    "missing": 210
-  },
-  "replyBackup": false,
-  "regionLimit": 24,
-  "guard": 4,
-  "layoutByCount": {
-    "6": {
-      "cols": 3,
-      "sockets": 6
-    },
-    "12": {
-      "cols": 4,
-      "sockets": 4
-    },
-    "24": {
-      "cols": 6,
-      "sockets": 4
-    },
-    "16": {
-      "cols": 8,
-      "sockets": 4
-    },
-    "18": {
-      "cols": 9,
-      "sockets": 4
-    }
-  },
   "mechanics": true,
   "ice": true,
-  "partition": {
-    "orbitOnly": true
-  },
   "crust": "7846ee3fab95a487621b1ef215628ce6f0a0f518a6ae755e6831409c606be08e",
   "biome": "41ae5e8934b6d2477627f0f13fd815fcfeaf1be95efefbf2c294d603f47dac9e",
   "solvers": {
@@ -139,6 +36,14 @@
       [
         9
       ]
+    ],
+    "undrawn": [
+      2,
+      5,
+      6,
+      7,
+      8,
+      9
     ]
   },
   "incision": "a0b45beb3b18174fe377d1688e827da144860fcf8f2c25f95b371c758d32e1c3",
@@ -146,49 +51,13 @@
   "glacia": "f1ad5cba4273ad88115d4edcfb8a8c173fe2dd59e70fee95df01f2ec06209fc0",
   "cinder": "03070a0cfdbbfa15a31d0f2c02011ca5936130896b3300c37c5e2f6f4933645b",
   "cover": "b3547ea9e6c565fdf6796b52e1c9687310bb45e281c27dc7965d6664fc8f8c16",
-  "cpuSupply": {
-    "rest": 5100,
-    "fraction": 0.26,
-    "suspend": 0.12,
-    "minimum": 12
-  },
   "solar": true,
   "travel": true,
   "armada": true,
-  "emitters": true,
   "fabric": true,
-  "planetlight": true,
   "vesper": "f826c629bbbd454d557b2ef3ac7fd9dc3c98077a4312dc1179f4469382940943",
   "localOrbits": true,
-  "screenCull": 3,
-  "waterCity": 23,
   "compact": true,
-  "cutBalance": {
-    "strategy": "predictive",
-    "wide": true,
-    "splitPairs": true,
-    "verify": true,
-    "threshold": 0.18,
-    "capacity": true,
-    "seed": true,
-    "local": true,
-    "orbit": true,
-    "normalized": true
-  },
-  "regionRequest": true,
-  "regionQueue": {
-    "placement": true,
-    "wake": true,
-    "probe": true,
-    "tail": true,
-    "reserve": true,
-    "retain": true,
-    "period": 280,
-    "gain": 0.09,
-    "reset": 0.016,
-    "cool": 350,
-    "batchFloor": true
-  },
   "renderOptions": {
     "LAUNCH": 1,
     "SHARE_VIEWS": 1,
@@ -1045,243 +914,7 @@
     "rock-island",
     "cave-foundry"
   ],
-  "cityCommands": [
-    {
-      "id": "gorge",
-      "body": 0,
-      "center": [
-        -7986105.696376,
-        296369.11946,
-        6024129.965019
-      ],
-      "half": 10948,
-      "reach": 60000,
-      "arrival": [
-        -7988149.423,
-        296558.972,
-        6025444.883
-      ]
-    },
-    {
-      "id": "sledge-town",
-      "body": 4,
-      "center": [
-        5392362.605149,
-        8406816.195582,
-        4626663.311594
-      ],
-      "half": 270,
-      "reach": 300000,
-      "arrival": [
-        5392305.62,
-        8406825.54,
-        4626735.83
-      ]
-    },
-    {
-      "id": "harbour-ship",
-      "body": 0,
-      "center": [
-        -7932941.615792,
-        244633.400609,
-        6096265.455494
-      ],
-      "half": 40000,
-      "reach": 60000,
-      "arrival": [
-        -8065140.528,
-        286610.997,
-        6112545.736
-      ]
-    },
-    {
-      "id": "ark",
-      "body": 0,
-      "center": [
-        -9763093.28532,
-        -464732.35575,
-        2161929.992337
-      ],
-      "half": 6000,
-      "reach": 60000,
-      "arrival": [
-        -9763129.094,
-        -467331.688,
-        2161422.519
-      ]
-    },
-    {
-      "id": "moon-capital",
-      "body": 2,
-      "center": [
-        -801400.925606,
-        -868184.336073,
-        801400.925606
-      ],
-      "half": 120000,
-      "reach": 1500000,
-      "arrival": [
-        -812882.72,
-        -862363.495,
-        850445.837
-      ]
-    },
-    {
-      "id": "pass-town",
-      "body": 0,
-      "center": [
-        -7767588.73801,
-        6011267.210393,
-        -1919659.450656
-      ],
-      "half": 3000,
-      "reach": 60000,
-      "arrival": [
-        -7768990.27,
-        6012684.191,
-        -1920220.81
-      ]
-    },
-    {
-      "id": "garden-town",
-      "body": 0,
-      "center": [
-        347303.750795,
-        4588680.990446,
-        -8887026.924495
-      ],
-      "half": 3300,
-      "reach": 60000,
-      "arrival": [
-        347404.1,
-        4589751.702,
-        -8889141.239
-      ]
-    },
-    {
-      "id": "shipstreet",
-      "body": 0,
-      "center": [
-        -7992798.057293,
-        302833.198761,
-        6014925.76456
-      ],
-      "half": 3100,
-      "reach": 60000,
-      "arrival": [
-        -7995178.312,
-        302900.062,
-        6016738.857
-      ]
-    },
-    {
-      "id": "cloud-ring",
-      "body": 1,
-      "center": [
-        -7040325.443682,
-        3763694.796757,
-        -14004385.710338
-      ],
-      "half": 5400,
-      "reach": 400000,
-      "arrival": [
-        -7031466.784,
-        3771045.6,
-        -14008584.947
-      ]
-    },
-    {
-      "id": "ocean-capital",
-      "body": 0,
-      "center": [
-        5617736.046661,
-        6085880.717216,
-        -5617736.046661
-      ],
-      "half": 200000,
-      "reach": 60000,
-      "arrival": [
-        5619958.485,
-        6126525.719,
-        -5635553.815
-      ]
-    },
-    {
-      "id": "lava-bridge",
-      "body": 3,
-      "center": [
-        12967893.474054,
-        1412113.31831,
-        -5100016.653169
-      ],
-      "half": 1200,
-      "reach": 300000,
-      "arrival": [
-        12968063.71,
-        1412357.95,
-        -5099996.65
-      ]
-    }
-  ],
-  "cityAwait": true,
-  "cityBrake": true,
-  "cityUnique": "bounded",
-  "patientJobs": true,
   "cableFree": true,
-  "cityContact": "af9147106d8d1737672a3294c8d323b991e45f84011d12e1fcd031d19082f2a1",
-  "cityZoom": 300,
   "trunkPath": true,
-  "cityHomes": "join",
-  "parkFirst": true,
-  "loadMap": true,
-  "vmChoice": true,
-  "shareRows": {
-    "not": [
-      1
-    ],
-    "after": 300,
-    "least": 50,
-    "slow": 200,
-    "waste": 0.3,
-    "busy": 1,
-    "pause": 10,
-    "undrawn": [
-      2,
-      5,
-      6,
-      7,
-      8,
-      9
-    ],
-    "poly": {
-      "most": 29,
-      "least": 29,
-      "fit": true,
-      "grow": true,
-      "waste": false,
-      "tell": "/dev/shm/peri-live/step.json",
-      "halt": true,
-      "stale": 400,
-      "part": true,
-      "step": "mixed",
-      "patience": 250,
-      "own": 0.1,
-      "quiet": true,
-      "players": 2,
-      "longest": 1000,
-      "border": true,
-      "calm": 10000,
-      "bundle": 3,
-      "inplace": true,
-      "bound": true,
-      "settle": true,
-      "learn": true,
-      "autoMost": 60,
-      "quick": true
-    },
-    "players": 4,
-    "quiet": true
-  },
-  "regionMask": [],
-  "elasticFloor": 12
+  "parkFirst": true
 }

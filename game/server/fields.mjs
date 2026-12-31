@@ -1,5 +1,4 @@
-import {activateOn} from './bank-frame-state.mjs'
-import {participating,fieldVoters} from './bank-render-routing.mjs'
+import {command,hold} from './world-stamp.mjs'
 // Field activation is separate from bulk delivery. The receiver on each
 // VM announces immutable files over a tiny authenticated control stream.
 import tls from 'node:tls'
@@ -33,57 +32,32 @@ function has(n,pic){
   const ack=accepted[pic.channel].get(n.id)?.get(pic.id)
   return ack&&ack.size===pic.size&&ack.crc===pic.crc
 }
-// A file receipt is not a render receipt. Each reply names both installed fields
-// after one ACL4 commit. On reconnect the worker may retain an earlier image
-// until its first command for that channel, so ignore only that as yet unsent side.
-export function fieldReply(n,b){
-  if(b.readUInt32LE(4)!==0||b.readUInt32LE(8)!==0x40fffffd)return false
-  const p=n.fieldProof,next=p?.queue[0]
-  if(!next||b.length!==32||b.readUInt32LE(12)!==0x344c4341)throw Error('Unexpected weather confirmation')
-  for(let i=0;i<2;i++){
-    const a=next.channel===i?next:p.seen[i]
-    if(a&&(b.readUInt32LE(16+8*i)!==a.id||b.readUInt32LE(20+8*i)*4!==a.size))
-      throw Error('Rendered weather differs from field')
-  }
-  p.queue.shift()
-  p.seen[next.channel]=next
-  if(!p.queue.length)p.ready=p.seen.every((a,i)=>a&&a.id===n.activeFields[i])
-  return true
-}
 function activate(n,pic,reset){
   const payload=Buffer.alloc(12)
   payload.writeFloatLE(worldSecond(pic.start),0)
   payload.writeFloatLE(pic.duration,4)
   payload.writeFloatLE(reset?1:0,8)
-  const p=n.fieldProof
-  if(p.queue.length>=32){n.sock.destroy();return}
-  p.queue.push({id:pic.id,channel:pic.channel,size:pic.size,at:now()})
-  // ACL4. 106 with 12 bytes and grain 1 is also a three-area DROP.
-  activateOn(n.sock,Buffer.concat([announce(pic.id,12,0x344c4341,pic.channel),payload]))
+  command(n.sock,Buffer.concat([announce(pic.id,12,0x344c4341,pic.channel),payload]))
   n.activeFields[pic.channel]=pic.id
 }
 export function localPrime(n){
-  n.fieldProof={ready:false,seen:[null,null],queue:[]}
   n.activeFields=[0,0]
   n.syncing=images.some(Boolean)
   refresh(n)
 }
 function refresh(n){
   if(!n.activeFields||n.sock.destroyed)return
-  // Cold start must never briefly substitute the isolated procedural
-  // test model for an active multiplayer weather system.
-  n.syncing=images.some(pic=>!pic)
   for(const pic of images)if(pic){
     if(n.activeFields[pic.channel]===pic.id)continue
-    if(!has(n,pic)||!resident(n,pic.previous,has)){
-      n.syncing=true
-      continue
-    }
+    if(!has(n,pic)||!resident(n,pic.previous,has))continue // it is late and keeps the state before
     const before=pic.previous
     const reset=!before||n.activeFields[pic.channel]!==before.id
     if(reset&&before)activate(n,before,true)
     activate(n,pic,reset&&!before)
   }
+  // Cold start must never briefly substitute the isolated procedural
+  // test model for an active multiplayer weather system.
+  n.syncing=images.some(pic=>!pic||!n.activeFields[pic.channel])
 }
 function listener(sock){
   const who=known(sock,this,/^node-[1-9]\d*$/)
@@ -135,25 +109,30 @@ function listener(sock){
         step:h.readUInt32LE(16),dt:h.readUInt32LE(24),ms:Math.round(h.readUInt32LE(20)*.001),
         sent:h.readUInt32LE(32),crc:h.readUInt32LE(40),took:h.readUInt32LE(44)})
       while(map.size>7)map.delete(map.keys().next().value)
-      if(find(nodes,id)?.syncing)refresh(find(nodes,id))
+      if(find(nodes,id))refresh(find(nodes,id))
     }
   })
 }
 const pending=[false,false]
 async function advance(i){
   if(pending[i])return
-  const list=[...fieldVoters(nodes).values()].filter(n=>n.cached&&!n.sock.destroyed)
+  const list=[...nodes.values()].filter(n=>!n.sock.destroyed)
   const status=metrics[i],last=images[i]
   status.online=Boolean(clients.has(1)&&(!last||now()-status.at<26000))
   if(!list.length||!accepted[i].has(1))return
   if(last&&now()*.001<last.start+last.duration)return
   const choices=[...accepted[i].get(1).values()].reverse()
   const selection=chooseEpoch(list,choices,last,now(),has)
-  if(!selection)return
+  if(!selection){
+    const next=last&&choices.find(p=>p.received>last.received&&now()-p.received>2100)
+    if(next)hold('weather '+i,list.filter(n=>!has(n,next)).length,list.length)
+    return
+  }
+  hold('weather '+i,0)
   const pic=selection.image
   // Machines from 30 up as well: whoever follows the present state goes on drawing with it until all of them hold the new one, so nobody leaves the pool for a moment.
   // One that is out, still joining or was left behind here does not follow it and holds nobody up; one that is lost right now does so once, for the rest of the time limit.
-  const following=[...helpers.values()].filter(h=>participating(h)&&!h.sock.destroyed&&last&&h.activeFields?.[i]===last.id)
+  const following=[...helpers.values()].filter(h=>!h.sock.destroyed&&last&&h.activeFields?.[i]===last.id)
   const behind=following.filter(h=>!has(h,pic)).length
   if(behind&&now()-pic.received<.66*pic.interval)return
   pending[i]=true

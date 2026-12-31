@@ -1,19 +1,17 @@
 #pragma once
-// PFS1 is opt-in. The same record follows the region options of the
-// owner, helper and reissued orders of one picture. All words are LE.
+// The state of the world a picture is drawn from. Every picture carries a stamp of it, the same for all its pieces (server/world-stamp.mjs).
+// All words are little endian: the two weather fields {now, before, start, duration}, then wind, rain and cable, each as {now, before},
+// then asteroids and ice, each as the moments of the two states around the picture's time. Both 0: this picture does not see them.
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <cmath>
 
 namespace picture_state {
-constexpr std::uint32_t flag=0x2000, version=0x31534650, refusal=0x40fffffc;
-constexpr std::uint32_t required=0x3b; // local fields 0,1, coupled air 3,4, cable 5
 constexpr unsigned words=46;
 using Stamp=std::array<std::uint32_t,words>;
-using Identity=std::array<std::uint32_t,4>;
 using Sample=std::array<std::uint32_t,5>; // generation, sequence, checksum, world time
-constexpr unsigned offset(unsigned c){return 16+(c-3)*10;}
+constexpr unsigned offset(unsigned c){return 8+(c-3)*10;}
 
 inline double when(const Sample& item){
     double t;
@@ -30,22 +28,22 @@ inline std::uint32_t bits(float v){
     std::memcpy(&b,&v,4);
     return b;
 }
-inline std::uint32_t cameraCRC(const void* ptr){
-    static const auto table=[]{
-        std::array<std::uint32_t,256> result{};
-        for(unsigned i=0;i<256;i++){
-            auto c=i;
-            for(int j=0;j<8;j++)c=(c>>1)^((0u-(c&1u))&0xedb88320u);
-            result[i]=c;
-        }
-        return result;
-    }();
-    const auto* data=static_cast<const unsigned char*>(ptr);
-    std::uint32_t c=~0u;
-    for(unsigned i=0;i<736;i++)c=table[(c^data[i])&255]^(c>>8);
-    return ~c;
-}
-
+// Asteroids and ice come as whole states, each valid from a moment on. A picture shows what lies between two of them.
+struct Knots {
+    std::array<double,16> from{}; // the newest first
+    unsigned used=0;
+    void add(double t){
+        if(used&&t<=from[0])return;
+        if(used<from.size())++used;
+        for(unsigned i=used-1;i>0;--i)from[i]=from[i-1];
+        from[0]=t;
+    }
+    std::array<double,2> around(double t)const{ // the last one up to t, the first one after it. 0: there is none
+        unsigned i=0;
+        while(i<used&&from[i]>t)++i;
+        return {i<used?from[i]:0,i?from[i-1]:0};
+    }
+};
 // Every successful commit runs on the serial order reader. Observations
 // are connection-local. A reconnection starts empty even if the underlying
 // render cache still contains a field from the previous connection.
@@ -57,6 +55,7 @@ struct State {
     // stores a rolling six-element history in spindle::Archive.
     struct Pair {Sample now{},before{};} air[2]{};
     std::array<Sample,6> cable{};
+    Knots near[2]; // asteroids, ice
     unsigned used=0;
 
     void field(unsigned c,std::uint32_t id,float start,float duration,bool hasPast){
@@ -90,26 +89,23 @@ struct State {
         return used?Pair{cable[used-1],cable[used-1]}:Pair{};
     }
 
-    // Validate before the first render call or publication. The reason is
-    // numeric so that a refusal never sends a camera or position to a log.
-    enum Error:unsigned {ok,badFormat,badImage,badCamera,firstField,secondField,wind,rain,tether};
-    Error check(const Stamp& ticket,const Identity& mark,const void* camera,double t)const{
-        if(ticket[0]!=version||ticket[1]!=sizeof(Stamp)||ticket[2]!=required)return badFormat;
-        if(std::memcmp(ticket.data()+4,mark.data(),16))return badImage;
-        if(!std::isfinite(t)||ticket[3]!=cameraCRC(camera))return badCamera;
+    // Is this the world of the stamp, for a camera at time t?
+    bool fits(const Stamp& ticket,double t)const{
         for(unsigned i=0;i<2;++i){
-            const auto& f=weather[i];const auto* p=ticket.data()+8+4*i;
-            if(!f.now||p[0]!=f.now||p[1]!=f.before||p[2]!=f.start||p[3]!=f.duration)
-                return i?secondField:firstField;
+            const auto& f=weather[i];const auto* p=ticket.data()+4*i;
+            if(!f.now||p[0]!=f.now||p[1]!=f.before||p[2]!=f.start||p[3]!=f.duration)return false;
         }
         for(unsigned c=3;c<=5;++c){
             const auto pair=c==5?at(t):air[c-3];
             const auto* p=ticket.data()+offset(c);
-            if(!pair.now[1]||!pair.now[0]||std::memcmp(p,pair.now.data(),20)||
-               std::memcmp(p+5,pair.before.data(),20))
-                return c==3?wind:c==4?rain:tether;
+            if(!pair.now[1]||!pair.now[0]||std::memcmp(p,pair.now.data(),20)||std::memcmp(p+5,pair.before.data(),20))return false;
         }
-        return ok;
+        for(unsigned c=0;c<2;++c){
+            std::array<double,2> want;
+            std::memcpy(want.data(),ticket.data()+38+4*c,16);
+            if((want[0]||want[1])&&near[c].around(t)!=want)return false;
+        }
+        return true;
     }
 };
 static_assert(sizeof(Stamp)==184 && sizeof(double)==8 && sizeof(float)==4);

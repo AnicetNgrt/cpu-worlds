@@ -5,8 +5,8 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 | Folder | What it is |
 | --- | --- |
 | [`page/`](page/) | What the browser loads: 13 files. `flight.js` steers, `tiles.js` shows the picture, `zoom.js` and `loadmap.js` are panels |
-| [`server/`](server/) | The gateway, `main.mjs`. It holds the players, moves them, gives work to the workers and sends pictures to the page |
-| [`worker/`](worker/) | The program on every drawing VM, `server/main.cpp`. It takes jobs, calls the renderer and encodes video |
+| [`server/`](server/) | The gateway, `main.mjs`. It holds the players, moves them, tells the dealer (`stream/`) what each one sees and sends the pictures to the page |
+| [`worker/`](worker/) | The program on every drawing VM, `server/main.cpp`. It pulls pieces from the dealer and draws them with the renderer |
 | [`scene/`](scene/) | The renderer: `render/scene.cpp` and about 680 headers. Land, sea, air, clouds, plants, rock, light. Compiled in 28 parts side by side: [`parts/`](scene/parts/), explained in [`parts.hpp`](scene/render/parts.hpp) |
 | [`core/`](core/) | The part of the renderer written in Rattle: terrain heights, surfaces, haze, water. `entry.h` is its door |
 | [`places/`](places/) | Towns and ships, each compiled on its own. [`places.json`](places/places.json) lists them |
@@ -21,7 +21,7 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 On an Ubuntu 24.04 VM with g++ 13, clang 18, binutils 2.42 and the Rattle toolchain:
 
 ```sh
-game/build.py               # everything, into ~/cpuw-build: worker, draw, join, land.node
+game/build.py               # everything, into ~/cpuw-build: worker, draw, deal, land.node
 game/build.py scene gorge   # only these, to try a change
 ```
 

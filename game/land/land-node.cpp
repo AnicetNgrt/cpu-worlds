@@ -3,7 +3,10 @@
 //            Out: p[4] metres of solved land (PERI_RANGES, PERI_VALLEYS) and, on Cinder, of craters (PERI_CRATERS=1), on Vesper of pits with melt, p[5] how far inside a solved square, 0 to 1
 //   sand(p)  In: p[0..3], p[6] ground, p[8] lake stage, p[9] bank margin in metres, p[10] water cover. Out: p[7] metres of sand (PERI_RAIN)
 //   dryness(p)  In: p[0..3]. Out: p[4] how bare the yearly climate leaves the ground of Pelagos, 0 to 1 (PERI_RAIN). Not where the land sheet has plants of its own
+//   waiting(fd)  bytes that this connection has sent and the other side has not confirmed (world-stamp.mjs)
 #include <node_api.h>
+#include <linux/sockios.h>
+#include <sys/ioctl.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -165,4 +168,11 @@ static napi_value state(napi_env e,napi_callback_info){napi_value o,v;napi_creat
     napi_create_uint32(e,0,&v);
 #endif
     napi_set_named_property(e,o,"craters",v);return o;}
-NAPI_MODULE_INIT(){coming();napi_value f;napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"dryness",7,dryness,nullptr,&f);napi_set_named_property(env,exports,"dryness",f);napi_create_function(env,"roots",5,roots,nullptr,&f);napi_set_named_property(env,exports,"roots",f);napi_create_function(env,"closed",6,closed,nullptr,&f);napi_set_named_property(env,exports,"closed",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}
+static napi_value waiting(napi_env e,napi_callback_info i){
+    size_t n=1;napi_value a[1],out;int fd=-1,bytes=0;
+    napi_get_cb_info(e,i,&n,a,nullptr,nullptr);
+    if(n)napi_get_value_int32(e,a[0],&fd);
+    if(ioctl(fd,SIOCOUTQ,&bytes))bytes=0; // the connection is gone
+    napi_create_int32(e,bytes,&out);return out;
+}
+NAPI_MODULE_INIT(){coming();napi_value f;napi_create_function(env,"waiting",7,waiting,nullptr,&f);napi_set_named_property(env,exports,"waiting",f);napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"dryness",7,dryness,nullptr,&f);napi_set_named_property(env,exports,"dryness",f);napi_create_function(env,"roots",5,roots,nullptr,&f);napi_set_named_property(env,exports,"roots",f);napi_create_function(env,"closed",6,closed,nullptr,&f);napi_set_named_property(env,exports,"closed",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}

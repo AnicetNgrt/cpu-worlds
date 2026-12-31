@@ -1,16 +1,10 @@
 import './maps.mjs' // first of all: it ends a gateway that lacks a map
-import {startGateway} from './bank-runtime.mjs'
-import {statesFor,drawsSame,drawnBus} from './solverbus.mjs'
-import {helpers as bankHelpers} from './helpers.mjs'
-import {servingNodes,servePilot,noWorkers,blockedPilot} from './bank-render-routing.mjs'
 import {lastLines} from './lines.mjs'      // first of all: from here on no log line holds up the game
-import {everyone} from './helpers.mjs'
+import {everyone,both} from './helpers.mjs'
 import {attachSolvers,solverStats,alignSolvers,streetState} from './solverbus.mjs'
 import {scopeUpdates,localUpdates} from './interest.mjs'
 import {attachIce,followIce,iceStats,iceView} from './ice.mjs'
 import {mechanics,followTrack,orbitObjects,orbitStats,orbitState} from './kestrel.mjs'
-import {replyStats} from './reply.mjs'
-import {phaseStats} from './phase.mjs'
 import {climate,worldReport,epoch,climateData} from './climate.mjs'
 import http from 'node:http'
 import {createHash} from 'node:crypto'
@@ -27,39 +21,27 @@ import {axes,fields as zoomFields,sound} from './zoom.mjs'
 import {townSurvey} from './settlements.mjs'
 import {presence} from './occupancy.mjs'
 import * as visits from './visits.mjs'
-import {listen,nodes,renderBatch,resilience,canDraw,parkIssued,parkRefused,sharing} from './pool.mjs'
-import {shareSettings} from './share.mjs'
-import {seen} from './surround.mjs'
-import {limitTeams,machineWish,tellMachines,drew} from './team-limits.mjs'
+import {listen,nodes,gone,canDraw,sendToDealer} from './pool.mjs'
+import {held} from './world-stamp.mjs'
+import {Pictures,pictures,machineWish,tellMachines} from './pictures.mjs'
 import {watch} from './loadmap.mjs'
-import {history} from './partition.mjs'
-import {mergeJPEG} from './jpeg.mjs'
-import {delta} from './delta.mjs'
-import {Joiner} from './join.mjs'
-import {allowance,received,way,observe,noteCPU,due,submitted} from './credits.mjs'
+import {allowance,received,way} from './credits.mjs'
 import {pages,guard} from './page.mjs'
 import {grouped} from './kinds.mjs'
 import * as newSites from './sites.mjs'
-import {travel,paths} from './transit.mjs'
-import {jpegTeam,jpegComplete} from './elastic.mjs'
-import {deactivate,layOut,landing,pictures,isAvailable,dispatchRegions} from './regions.mjs'
-import {nearDue} from './pairing.mjs'
-import {admitPilots,rateInfo} from './fresh.mjs'
-import {relativeSnapshot} from './relative-rate.mjs'
-import {bindStaticRates} from './worker-rate.mjs'
+import {travel} from './transit.mjs'
 import {duetFeed} from './duet.mjs'
 import {checkProfile,ProfileError,profile as retirement} from './retirement.mjs'
 import {surveyed} from './municipal.mjs'
 
 const now=()=>performance.now()
-const defaults={w:1920,h:1080,quality:91,grain:6,bands:2,fps:60,depth:2,queue:5,version:'0.3.0',mask:[],history:history(),merge:true,reuse:true}
+const defaults={w:1920,h:1080,quality:91,videoCrf:10,fps:60,queue:5,window:24,version:'0.3.0',mask:[]}
 let cfg={...defaults}
-shareSettings(()=>cfg)
 let page
 function configure(initial=false){
   try {
     const next={...defaults,...JSON.parse(file('config.json'))}
-    for(const [key,min,max] of [['w',320,3840],['h',180,2160],['fps',1,500],['grain',1,512],['quality',1,100],['depth',1,10],['queue',1,90],['bands',1,6]]){
+    for(const [key,min,max] of [['w',320,3840],['h',180,2160],['fps',1,500],['quality',1,100],['queue',1,90]]){
       if(!Number.isInteger(next[key])||next[key]<min||next[key]>max)throw Error(key)
     }
     if(next.w%8||!Array.isArray(next.mask))throw Error('dimensions / mask')
@@ -70,7 +52,6 @@ function configure(initial=false){
     const scoped=!!(next.localOrbits&&next.travel&&process.env.PERI_TRAVEL==='1'&&process.env.PERI_SOLAR==='1')
     if(!scoped&&localUpdates())for(const n of everyone(nodes)){followIce(n);followTrack(n)}
     scopeUpdates(scoped)
-    bindStaticRates(next)
     cfg=next
     console.log('Config',cfg)
   }catch(e){
@@ -93,15 +74,15 @@ const people=presence(pilots,join,now,{
   beside:process.env.PERI_BESIDE?.split(':').map(f=>resolve(f,'.kept-flights-v1.bin')),
   found:(group,file)=>{if(group.length){daylight.takeOver(resolve(file,'../.daylight-v1.json'));restoreFlights(group)}}
 })
-let fleet=null
+const fleet=new Map() // player -> who drew his newest picture
 const duet=duetFeed()
-let batch=0, inflight=0, lastStart=0, nextID=0, failed=0
-const rendererRelease=process.env.PERI_BANK_DIRECTORY?startGateway({
-  directory:process.env.PERI_BANK_DIRECTORY,primary:nodes,standby:bankHelpers,
-  reference:1,statesFor,drawsSame,drawnBus,at:()=>worldSecond(now()*.001)
-}):null
-const available=(group=nodes)=>[...group.values()].filter(n=>!n.syncing&&(!cfg.mechanics||n.kestrel)&&(!cfg.ice||n.ice)&&(!cfg.mask.length||cfg.mask.includes(n.id))).sort((a,b)=>a.id-b.id)
-const drawing=()=>{const group=available(servingNodes(nodes));return cfg.parkFirst===true?group.filter(n=>canDraw(n,cfg)):group}
+let batch=0, lastStart=0, nextID=0
+// How long newly opened pages take, in ms after the connection: to their agreement to H.264 and to the first view that is drawn. Numbers only, the last 64 pages, nothing about whom.
+// opened - ready = pages that never got that far, or are on their way.
+const landing={opened:0,ready:0,last:[]}
+const available=(group=nodes)=>[...group.values()].filter(n=>!n.syncing&&(!cfg.mask.length||cfg.mask.includes(n.id))).sort((a,b)=>a.id-b.id)
+const drawing=()=>available(both(nodes)).filter(n=>canDraw(n,cfg))
+const cores=id=>both(nodes).get(id)?.cores??0
 const labReports=reports()
 const flightWorld=()=>({version:cfg.version,catalog:transferBodies(),clock:Number(process.env.PERI_ORIGIN_MS),
   features:JSON.stringify([cfg.w,cfg.h,cfg.meridian,cfg.terrain,cfg.solar,cfg.travel,cfg.compact,cfg.armada,
@@ -110,7 +91,7 @@ const flightWorld=()=>({version:cfg.version,catalog:transferBodies(),clock:Numbe
     ...['MERIDIAN','SURFACE','PERI_SOLAR','PERI_TRAVEL','PERI_COMPACT','PERI_ARMADA','PERI_SIM','PERI_DIRECT_WORLD']
       .map(k=>process.env[k]==='1')])})
 const transfer=handoff({dir:process.env.PERI_HANDOFF_DIR||(existsSync('.flight/enabled')&&resolve('.flight')),pilots,joinPilot:join,
-  idle:()=>inflight===0,
+  idle:()=>true,
   canHold:()=>people.reserved===0&&!people.checking&&skyClock.current.to===1,
   world:flightWorld,
   ready:()=>{
@@ -128,7 +109,7 @@ const server=http.createServer((req,res)=>{
   const path=req.url.split('?')[0]
   if(path==='/fleet'){
     res.setHeader('Content-Type','application/json')
-    const snapshot=fleet&&Date.now()-fleet.at<1400?fleet:{at:Date.now(),frames:[]}
+    const recent=[...fleet.values()].filter(x=>Date.now()-x.at<1400),snapshot={at:Date.now(),frames:recent.map(x=>x.frame).sort((a,b)=>a.me-b.me)}
     const tracks=req.url.startsWith('/fleet?duet=')?duet.read(live(),now(),Number(req.url.slice(12))):undefined
     return res.end(JSON.stringify({...snapshot,online:available().map(n=>({id:n.id,cores:n.cores,path:travel(n,now())})),tracks}))
   }
@@ -158,8 +139,11 @@ const server=http.createServer((req,res)=>{
   }
   if(path==='/health'){
     res.setHeader('Content-Type','application/json')
-    const streams=live().map(c=>({fps:c.fps,format:c.tiles?'video':'jpeg',ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length,client:c.client,player:c.socket.player,...(c.socket.robot?{robot:true}:{}),sinceShown:c.wholeAt?Math.round(now()-c.wholeAt):null,sendPeak:Math.max(...c.sendPeaks),elastic:c.allocation}))
-    return res.end(JSON.stringify({version:cfg.version,landing,pictures,...(cfg.shareRows?{sharing}:{}),...(cfg.parkFirst===true?{parkFirst:true,parkRefused,parkIssued}:{}),retirement,dayClock:daylight.state(),handoff:transfer?.info(),world:worldReport(),solvers:solverStats(),gravity:orbitStats(),ice:iceStats(),hourly:cfg.hourly,batch,failed,inflight,pilots:pilots.size,reserved:people.reserved,resilience,streams,connected:[...nodes.values()].sort((a,b)=>a.id-b.id).map(n=>({id:n.id,syncing:!!n.syncing,weather:!!n.weatherWaiting,solver:!!n.solving,late:!!n.late,fields:n.activeFields,orders:n.jobs.size})),nodes:available().map(n=>({id:n.id,cores:n.cores,queue:n.jobs.size,relative:cfg.relativeRate===true&&cfg.phaseReport===true?relativeSnapshot(n,cfg,now()):undefined,calibration:cfg.regionQueue?.probe?rateInfo(n,cfg):undefined,vcpu:n.supply?{lost:Math.round(n.supply.mean*1000)/10,reads:n.supply.reads,ms:Math.round(now()-n.supply.at),rest:n.supply.until>now()}:undefined,reply:replyStats(n),phase:cfg.phaseReport===true?phaseStats(n,now()):undefined,path:travel(n,now()),delayMs:Math.round(n.delay||0),oldest:n.jobs.size?Math.round(now()-Math.min(...[...n.jobs.values()].map(j=>j.start))):0,off:n.skipUntil>now()}))}))
+    const streams=live().map(c=>({fps:c.fps,format:c.h264&&c.codec!=='jpeg'?'video':'jpeg',ack:Math.round(c.ackDelay||0),capacity:capacity(c),inFlight:c.outstanding.length,drawing:c.works?.size??0,elastic:{active:c.drew?.size??0,ms:Math.round(c.drawMs??0)},client:c.client,player:c.socket.player,...(c.socket.robot?{robot:true}:{}),sinceShown:c.wholeAt?Math.round(now()-c.wholeAt):null,sendPeak:Math.max(...c.sendPeaks)}))
+    return res.end(JSON.stringify({version:cfg.version,landing,pictures,drawing:{...show.health(),lost:gone.count,held:held()},retirement,dayClock:daylight.state(),handoff:transfer?.info(),world:worldReport(),solvers:solverStats(),gravity:orbitStats(),ice:iceStats(),batch,pilots:pilots.size,reserved:people.reserved,streams,
+      connected:[...both(nodes).values()].sort((a,b)=>a.id-b.id).map(n=>({id:n.id,cores:n.cores,syncing:!!n.syncing,solver:!!n.solving,fields:n.activeFields,path:travel(n,now())})),
+      // Those that get pieces now. delayMs: how far away each is. oldest: ms since it got the piece that it has owed longest
+      nodes:show.health().vms.map(({vm:id,cores,load,oldest})=>{const n=both(nodes).get(id),path=n&&travel(n,now());return {id,cores,load,oldest,path,delayMs:Math.round(path?.ms??0)}})}))
   }
   res.writeHead(404).end()
 })
@@ -190,7 +174,7 @@ function join(socket,origin,restored,pause=false,returning=false){
   nextID=Math.max(nextID,people.top,...others.map(p=>p.id),restored?.id||0)
   if(restored&&!returning)restoreIceContact(restored)
   const p=restored||spawn(++nextID,others)
-  const c={p,socket,origin,pause,stream:++streams,coding:new Map(),frame:0,sent:0,ack:0,ackAt:now(),lastInput:now(),fps:0,samples:[],pong:now(),count:0,outstanding:[],waiting:0,codec:'auto',sendPeaks:[0,0,0]}
+  const c={p,socket,origin,pause,stream:++streams,frame:0,sent:0,ack:0,ackAt:now(),lastInput:now(),fps:0,samples:[],pong:now(),count:0,outstanding:[],codec:'auto',sendPeaks:[0,0,0]}
   if(restored&&!returning)c.showSavedPose=true
   c.opening=now()      // also one who comes back: a whole JPEG would keep the machines from their first real picture
   if(!restored){c.landAt=c.opening;landing.opened++}
@@ -206,7 +190,7 @@ function join(socket,origin,restored,pause=false,returning=false){
     daylight.drop(c)
     control(p,{pause:true})
     people.leave(c,transfer?.frozen)
-    deactivate(c);joiner.leave(c.stream)
+    fleet.delete(p.id);show.leave(c)
   })
   socket.on('error',()=>socket.terminate())
   socket.on('pong',()=>c.pong=now())
@@ -216,13 +200,6 @@ function join(socket,origin,restored,pause=false,returning=false){
     try{msg=JSON.parse(data)}catch{return}
     if(!msg||typeof msg!=='object')return
     if(transfer?.packet(c,msg)||c.departing)return
-    // Only the paired drawing pilot sends this marker. One view at a time,
-    // a bounded number of frames, no image data written to client statistics.
-    if(!c.triedCells&&msg.cellTrial==='crossdraw-131-7abd82e485f93d6171d8'&&Date.now()<Date.UTC(2026,11,28,5,45)){
-      c.triedCells=true
-      const last=globalThis.periPilotTrial
-      if(!last||last.until<=Date.now())globalThis.periPilotTrial={id:p.id,until:Date.now()+85000,left:[1,2].includes(msg.measureOwn)?0:192,whole:[1,2].includes(msg.measureOwn)?640:0,paired:msg.measureOwn===2,ordinal:0}
-    }
     if(msg.depart===true){c.departing=true;control(p,{pause:true});socket.close(1000);return}
     if(msg.recovery===1)people.issue(c)
     if(msg.loadMap!==undefined)watch(p.id,msg.loadMap===1?m=>{if(socket.readyState===1&&socket.bufferedAmount<65536)socket.send(JSON.stringify(m))}:null)
@@ -250,20 +227,17 @@ function join(socket,origin,restored,pause=false,returning=false){
     if(Number.isSafeInteger(msg.seq))c.seq=msg.seq
     if(msg.surround===1)c.surround=true
     if(Number.isInteger(msg.guard)&&msg.guard>=0&&msg.guard<=4)c.guard=msg.guard
-    if(msg.merge===true)c.merge=true
-    if(msg.delta===1)c.delta=true
-    if(msg.reuse===true)c.reuse=true
     if(Array.isArray(msg.codecs)){c.h264=msg.codecs.includes('h264');if(c.h264)c.agreedAt??=now();c.noH264=!c.h264&&c.saidCodecs===true;c.saidCodecs=true}
     if(['jpeg','auto','h264'].includes(msg.codec))c.codec=msg.codec
-    if(msg.keyframe===true){c.lastImage=null;joiner.key(c.stream)}
+    if(msg.keyframe===true)show.key(c)
     if(typeof msg.pause==='boolean'){
-      if(c.pause&&!msg.pause)joiner.key(c.stream)      // a page that was hidden has closed its decoder
+      if(c.pause&&!msg.pause)show.key(c)      // a page that was hidden has closed its decoder
       c.pause=msg.pause
       if(c.pause)visits.hidden(c)
     }
     acknowledge(c,msg)
     c.lastInput=now()
-    if(!c.pause){control(p,msg);if(Number.isSafeInteger(msg.seq))c.steered=true}
+    if(!c.pause){const held=[...p.keys].sort().join();control(p,msg);if([...p.keys].sort().join()!==held)c.keyed=true;if(Number.isSafeInteger(msg.seq))c.steered=true}
     else if(msg.pause===true)control(p,{pause:true})
   })
   return c
@@ -278,7 +252,6 @@ function acknowledge(c,msg){
         const {id,time}=c.outstanding.shift()
         if(id===c.ack){
           const age=c.ackAt-time
-          observe(c,cfg,c.ackAt,age,completed,msg.media)
           way(c,age,c.ackAt,capacity(c),cfg.window)
           c.ackDelay=c.ackDelay ? .9*c.ackDelay+.1*age : age
           c.late=age>145?(c.late||0)+1:Math.max(0,(c.late||0)-1)
@@ -313,15 +286,13 @@ function view(c,clients,t){
   const frame=skyClock.frame(instant)
   const dayStamp=date===instant?frame:{offset:skyClock.time(date)-instant,speed:frame?.speed??1}
   const rideCars=rides.ready?rides.cars(p,clients):null
-  return {frame:++c.frame,batch,t,...(dayStamp?{dayStamp}:null),...(rideCars?{cars:rideCars}:null),world:epoch(),seq:c.appliedSeq||0,version:cfg.version,w:cfg.w,h:cfg.h,me:p.id,name,pos,forward,up,right,tanHalf,speed,heading,near,alt,shutter,agl:p.agl,mode,deck:deckCue(p),target:p.plan?.body?.id??null,following:p.following??null,peers,bodies:local?.bodies??bodies,...(local?{sector:p.sector,outer:p.outer}:null),...zoomFields(p),
+  return {frame:0,batch,t,...(dayStamp?{dayStamp}:null),...(rideCars?{cars:rideCars}:null),world:epoch(),seq:c.appliedSeq||0,version:cfg.version,w:cfg.w,h:cfg.h,me:p.id,name,pos,forward,up,right,tanHalf,speed,heading,near,alt,shutter,agl:p.agl,mode,deck:deckCue(p),target:p.plan?.body?.id??null,following:p.following??null,peers,bodies:local?.bodies??bodies,...(local?{sector:p.sector,outer:p.outer}:null),...zoomFields(p),
     ...(mode==='habitat'&&(p.landedSite||retirement?.portsClosed)?
        {place:p.landedSite?newSites.find(p.landedSite)?.name??'':'Settlement'}:null)}
 }
 // Pictures under way from their start until the page has them. Those still drawn or coded count too: else more start than may be under way, then none for a while, and so on.
-function occupied(c){return c.outstanding.length+Math.max(c.waiting,c.coding.size)}
-function capacity(c){
-  return fewer(c,allowance(c,cfg))
-}
+function occupied(c){return c.outstanding.length+(c.works?.size??0)}
+function capacity(c){return fewer(c,allowance(c,cfg))}
 // THE PAGE IS BEHIND. The page says with every receipt how long the picture took there from its LAST strip to being whole (pageOwn; media holds the spread of the machines too). That time over the time between two
 // whole pictures is the number of pictures lying in the page. More on the way make every picture older and none quicker: then only as many as the way itself holds, one of them being decoded.
 function pageTook(c,own,n){      // a page opened before this field says nothing: everything as without this rule
@@ -336,31 +307,10 @@ function pageTook(c,own,n){      // a page opened before this field says nothing
 // No receipt for so long: one is taken for lost and the next picture goes out all the same. A page that is behind is slow, nothing is lost: there three times its own time between two pictures, at most 5 s.
 function patience(c){return c.pageBehind?Math.max(600,Math.min(5000,3*c.pageGap)):600}
 function fewer(c,most){
-  return c.pageBehind?Math.max(2,Math.min(most,Math.ceil(((c.made||0)+Math.max(0,(c.ackDelay||0)-c.pageMs)+c.pageGap)/c.pageGap))):most
-}
-function deliver(c,v,strips,workers,ms){
-  const socket=c.socket
-  if(socket.readyState!==1||c.pause||v.frame<=c.sent||socket.bufferedAmount>1e6)return
-  const merged=!!(cfg.merge&&c.merge)
-  const bounds=merged&&c.delta&&cfg.delta?[]:null
-  const images=merged?mergeJPEG(strips,v.w,v.h,bounds):strips.map(x=>x.data)
-  const base={...v,merged,ms:Math.round(ms*100)/100,workers,strips:strips.map(({data,view,...rest})=>rest),
-    ackMs:Math.round(c.ackDelay||0)}
-  if(c.reuse&&cfg.reuse&&merged){
-    const bytes=Buffer.concat(images)
-    if(c.lastImage?.bytes.equals(bytes))return send(c,{...base,same:true},[])
-    const next={frame:v.frame,bytes,bounds}
-    const patch=bounds&&delta(next,c.lastImage,cfg.delta!=='rows')
-    c.lastImage=next
-    if(patch)return send(c,{...base,delta:patch.meta},patch.runs)
-    return send(c,base,[bytes])
-  }
-  c.lastImage=null
-  send(c,base,images)
+  return c.pageBehind?Math.max(2,Math.min(most,Math.ceil(((c.made??0)+Math.max(0,(c.ackDelay||0)-c.pageMs)+c.pageGap)/c.pageGap))):most
 }
 function send(c,v,images){
   const t=now(),samples=c.samples,output=c.socket
-  noteCPU(c,v.ms)
   v.limit=capacity(c)
   samples.push(t)
   while(samples.length>1&&t-samples[0]>1000)samples.shift()
@@ -373,111 +323,32 @@ function send(c,v,images){
   const parts=[Buffer.concat([len,meta]),...images].filter(b=>b.length)
   parts.forEach((b,k)=>output.send(b,{binary:true,compress:false,fin:k===parts.length-1}))
   duet.observe(c,v,t)
+  fleet.set(v.me,{at:Date.now(),frame:{frame:v.frame,batch:v.batch,me:v.me,w:v.w,h:v.h,ms:v.ms,native:!!v.native,strips:v.strips,workers:v.workers.map(w=>({...w,players:w.players.map(({name,...p})=>p)}))}})
   if(v.frame<=c.sent)return
   c.outstanding.push({id:v.frame,time:t})
   if(c.outstanding.length>128)c.outstanding.shift()
   c.sent=v.frame
 }
-// ---- The video. regions.mjs gives the strips of a picture to the joiner, and here the coded picture comes back, in order. One stream per connection.
-const joiner=new Joiner(process.env.PERI_JOINER||'./join',{
-  picture(stream,p){
-    const c=[...pilots].find(c=>c.stream===stream),told=c?.coding.get(p.picture)
-    if(!c)return
-    for(const k of c.coding.keys()){if(k>p.picture)break;if(k<p.picture)pictures.passed++;c.coding.delete(k)}      // the joiner was started anew: these are gone
-    if(p.key)c.cut=false
-    if(!told||c.pause||c.socket.readyState!==1||c.cut){if(!c.cut){c.cut=true;joiner.key(stream)}return}      // the page did not get this one: the next it gets stands alone
-    c.made=c.made?.9*c.made+.1*(now()-told.at):now()-told.at      // ms from its start until it is coded
-    const {v,made}=told,strips=made.map(m=>m.strip),workers=[...new Map(made.map(m=>[m.stat.id,m.stat])).values()]
-    send(c,{...v,merged:true,native:true,codec:'h264',key:p.key,avc:avcName(p,c),config:p.config.length,light:p.lights.length,
-      ms:Math.max(0,...made.map(m=>m.ms)),gatherMs:p.gather,codeMs:p.code,workers,strips,contributors:made.every(m=>m.by)?[...new Set(made.flatMap(m=>m.by))]:null,
-      ackMs:Math.round(c.ackDelay||0)},[p.config,p.lights,p.units])
-  },
-  lost(){for(const c of pilots){pictures.lost+=c.coding.size;c.coding.clear()}}
-})
-// "avc1." and the three bytes of the decoder description that say profile, limits and level.
-function avcName(p,c){return p.key?c.avc='avc1.'+p.config.toString('hex',1,4).toUpperCase():c.avc}
-const video={
-  begin(c,v){
-    const tiles=c.tiles,layout=tiles.renderGeneration
-    for(const p of c.coding.values())if(p.tiles!==tiles||p.layout!==layout)video.drop(c,p.v)      // the strips changed: nobody draws the rest of these
-    c.coding.set(v.frame,{v,tiles,layout,made:null,at:now()});joiner.begin(c.stream,v.frame,{w:v.w,h:v.h,crf:cfg.videoCrf})
-  },
-  strip(c,v,at,data){joiner.piece(c.stream,v.frame,at,data)},
-  drop(c,v){if(c.coding.get(v.frame)?.made===null){c.coding.delete(v.frame);joiner.drop(c.stream,v.frame)}},
-  done(c,v,made){const p=c.coding.get(v.frame);if(p)p.made=made},
-  capture,onError(err){failed++;console.warn(err.message)}
-}
-// Collect metadata only. A sampled camera enters the live atlas when
-// all of its row owners have reported. Never retain encoded pixels.
-const observing=new Map()
-function gatherStats(frame,count){
-  if(!count)return frame
-  const key=frame.batch+'/'+frame.me+'/'+frame.frame
-  const current=observing.get(key)
-  if(!current){
-    if(observing.size>=128)observing.delete(observing.keys().next().value)
-    observing.set(key,frame)
-    return
-  }
-  current.ms=Math.max(current.ms,frame.ms)
-  // A batched VM reports the same stat with each of its emitted regions.
-  for(const stat of frame.workers){
-    const previous=current.workers.find(a=>a.id===stat.id)
-    if(!previous)current.workers.push(stat)
-    else if(previous.players!==stat.players){
-      const owner=stat.players.find(p=>p.id===frame.me)
-      const listed=previous.players.find(p=>p.id===frame.me)
-      if(owner&&listed&&!listed.strips.some(x=>x.y===owner.strips[0].y&&(x.x||0)===(owner.strips[0].x||0))){
-        previous.ms+=stat.ms
-        previous.rtt=Math.max(previous.rtt,stat.rtt)
-        listed.rows+=owner.rows
-        listed.strips.push(...owner.strips)
-      }
-    }
-  }
-  current.strips.push(...frame.strips)
-  if(current.strips.length<count)return
-  observing.delete(key)
-  current.strips.sort((a,b)=>a.y-b.y||(a.x||0)-(b.x||0))
-  current.workers.sort((a,b)=>a.id-b.id)
-  return current
-}
-function capture(views,groups,workers,ms,counts){
-  for(const stat of workers){
-    const n=nodes.get(stat.id)??bankHelpers.get(stat.id)
-    if(n)n.report={stat,batch:views[0].batch,at:now()}
-  }
-  if(!fleet||Date.now()-fleet.at>=80||fleet.frames[0]?.batch===views[0].batch){
-    const clean=workers.map(w=>({...w,players:w.players.map(({name,...p})=>p)}))
-    const frames=views.map(({frame,batch,me,w,h},i)=>gatherStats({frame,batch,me,w,h,ms:Math.round(ms*100)/100,native:!!counts,
-      strips:groups[i].map(({data,view,...t})=>t),workers:counts?[...clean]:clean},counts?.[i])).filter(Boolean)
-    if(!frames.length)return
-    if(fleet?.frames[0]?.batch===views[0].batch){
-      fleet.frames.push(...frames)
-      fleet.frames.sort((a,b)=>a.me-b.me)
-    }
-    else fleet={at:Date.now(),frames}
-  }
-}
+// PERI_PORTS: added to every port that workers and receivers come to, so a new version can run beside the old one
+const beside=+(process.env.PERI_PORTS||0),dealerPort=9446+beside
+const show=new Pictures(process.env.PERI_DEALER||'./deal',process.env.PERI_DEALER_ADDRESS||process.env.PERI_LISTEN||'127.0.0.1',dealerPort,{cores,send})
 // The flight moves in equal steps on one time grid, so every step's moment is known beforehand and two pictures lie a whole number of steps apart.
 // 1/120 s: 60, 40, 30, 24 and 20 pictures a second are whole numbers of steps.
 const STEP=1000/120
 let step=Math.floor(now()/STEP)
-let wakePending=false
-function wake(){
-  if(wakePending)return
-  wakePending=true
-  setImmediate(()=>{
-    wakePending=false
-    if(cfg.regionQueue?.wake&&cfg.asynchronous)schedule()
-  })
-}
 // A new page is held for a moment instead of getting a JPEG at once: it is still testing its decoder. The first packet names only jpeg, that is no answer yet. A second one without h264 is.
 function opening(c,time){
   if(c.opening===undefined)return false
-  if(!c.tiles&&time<c.opening+600&&c.codec!=='jpeg'&&(c.h264!==false||!c.noH264&&time<c.opening+200))return true
+  if(!c.h264&&time<c.opening+600&&c.codec!=='jpeg'&&(c.h264!==false||!c.noH264&&time<c.opening+200))return true
   c.opening=undefined
   return false
+}
+// A view without numbers gets no picture: the last one stays, and nobody else waits for a VM that draws it.
+function visible(c){
+  const good=sound(c.p)
+  if(!good&&!c.unsound)console.error('VIEW without numbers, not drawn. Mode',c.p.mode,'at',bodies[c.p.near]?.name,c.p.plan?'on a trip':'')
+  c.unsound=!good
+  return good
 }
 function schedule(){
   if(transfer?.frozen){step=Math.floor(now()/STEP);return}
@@ -505,93 +376,29 @@ function schedule(){
     }
     for(const c of clients){
       c.appliedSeq=c.seq
+      if(c.keyed){c.keyed=false;c.turned=true} // the flight has made its first step with these keys
       if(c.guard)c.remaining=[c.p.dx,c.p.dy]
     }
   }
-  if(!clients.length||!nodes.size||!cfg.asynchronous&&time-lastStart<1000/cfg.fps-.4){
-    rendererRelease?.step()
-    return
-  }
   if(cfg.solvers)alignSolvers(time)
-  rendererRelease?.step()
-  const writable=c=>!c.pause&&c.socket.readyState===1&&c.socket.bufferedAmount<5e5&&
-    (occupied(c)<capacity(c)||time-c.ackAt>patience(c))
-  const workers=paths(drawing(),cfg.fleetPaths,time)
-  if(!workers.length)noWorkers(clients)
-  if(cfg.parkFirst===true&&!workers.length)return
-  let active=[]
-  for(const pilot of clients){
-    layOut(pilot,cfg,workers)
-    if(opening(pilot,time))continue
-    if(!due(pilot,cfg,time))continue
-    if(!sound(pilot.p)){      // his last picture stays, and nobody else waits for a worker that draws it
-      if(!pilot.unsound)console.error('VIEW without numbers, not drawn. Mode',pilot.p.mode,'at',bodies[pilot.p.near]?.name,pilot.p.plan?'on a trip':'')
-      pilot.unsound=true;continue
-    }
-    pilot.unsound=false
-    if(inflight>=cfg.depth&&!pilot.tiles)continue
-    if(!servePilot(pilot,workers))continue
-    if(!isAvailable(pilot,cfg,servingNodes(nodes))){blockedPilot(pilot);continue}
-    if(writable(pilot))active.push(pilot)
-  }
-  if(!active.length||!workers.length)return
-  if(cfg.regionQueue?.admission)active=admitPilots(active,clients,workers,cfg,time)
-  if(!active.length)return
-  if(cfg.asynchronous&&cfg.pilotSchedule?.gather&&nearDue(active,clients,cfg,time))return
-  for(const c of active){
-    if(occupied(c)>=capacity(c))c.ackAt=time
-    submitted(c,cfg,time)
-    c.waiting++
-  }
+  const group=drawing()
+  for(const n of group)sendToDealer(n,dealerPort)
+  if(!clients.length||!group.length||time-lastStart<1000/cfg.fps-.4)return
+  const ready=clients.filter(c=>!opening(c,time)&&visible(c)&&c.socket.bufferedAmount<5e5&&(occupied(c)<capacity(c)||c.turned||time-c.ackAt>patience(c)))
+  if(!ready.length)return
   // Carry fractional timer error into the next tick without catch-up bursts.
-  lastStart=cfg.pace!==false&&!cfg.asynchronous?Math.max(time-1.6,lastStart+1000/cfg.fps):time
+  lastStart=Math.max(time-1.6,lastStart+1000/cfg.fps)
   batch++
-  const split=active.filter(c=>c.tiles)
-  if(split.length){
-    active=active.filter(c=>!c.tiles)
-    dispatchRegions(split,c=>seen(c,view(c,actors,step*STEP*.001),()=>cfg,bodies[c.p.near]),cfg,{...video,start:time,onReady:cfg.regionQueue?.wake&&cfg.asynchronous?wake:null})
-    if(!active.length)return
-  }
-  // Do not start a backlog of full JPEG cohorts. Nothing here captured a pose or view ID yet.
-  const brake=cfg.cityBrake===true&&cfg.civ&&cfg.renderOptions?.CIV===1&&cfg.cityCommands?.length
-  if(brake){
-    active=active.filter(c=>{
-      if(!inflight&&c.waiting===1)return true
-      c.waiting--
-      return false
-    })
-    if(!active.length)return
-  }
-  inflight++
-  const teams=new Map(),settings=brake?{...cfg,hedge:0}:cfg,limits=limitTeams(active,workers,cfg,time)
-  for(const c of active){
-    const team=jpegTeam(c,limits?.pick(c,workers)??workers,settings,time)
-    const key=team.map(n=>n.id).join(',')
-    if(!teams.has(key))teams.set(key,{team,pilots:[]})
-    teams.get(key).pilots.push(c)
-  }
-  let pending=teams.size
-  for(const {team,pilots} of teams.values()){
-    const views=pilots.map(c=>view(c,actors,step*STEP*.001))
-    const rev=pilots.map(c=>c.elasticJPEG?.rev)
-    renderBatch(batch,views,team,settings).then(({groups,workers})=>{
-      const ms=now()-time
-      capture(views,groups,workers,ms)
-      pilots.forEach((c,i)=>{
-        for(const tile of groups[i])drew(views[i].me,tile.worker)
-        jpegComplete(c,views[i],settings,ms,groups[i],workers,rev[i],now())
-        deliver(c,views[i],groups[i],workers,ms)
-      })
-    }).catch(e=>{failed++;console.warn(e.message)}).finally(()=>{
-      if(!--pending)inflight--
-      for(const c of pilots)c.waiting--
-    })
+  for(const c of ready){
+    if(occupied(c)>=capacity(c)&&!c.turned){c.ackAt=time;c.outstanding.shift()}      // taken for lost
+    if(!show.see(c,view(c,actors,step*STEP*.001),cfg,group,bodies[c.p.near])||c.landAt===undefined||!c.h264)continue
+    const ms=t=>Math.round(t-c.landAt)
+    landing.ready++;landing.last.push([c.agreedAt===undefined?-1:ms(c.agreedAt),ms(time)]);if(landing.last.length>64)landing.last.shift()
+    c.landAt=undefined
   }
 }
 setInterval(schedule,2)
-setInterval(()=>tellMachines(pilots,cfg),250)
-// PERI_PORTS: added to every port that workers and receivers come to, so a new version can run beside the old one
-const beside=+(process.env.PERI_PORTS||0)
+setInterval(()=>tellMachines(pilots,drawing(),cores),250)
 if(process.env.PERI_SIM==='1')climate(nodes,9445+beside)
 if(cfg.mechanics){mechanics(nodes);enableBinary(orbitObjects)}
 if(cfg.ice)attachIce(nodes)
@@ -620,5 +427,4 @@ setInterval(people.save,2000).unref()
 process.on('SIGUSR2',()=>{people.handOver();for(const c of ws.clients)c.close(1012,'Release ready')})
 process.once('SIGTERM',()=>{people.saveNow();lastLines();process.kill(process.pid,'SIGTERM')})
 listen(9443+beside)
-if(process.env.PERI_REPLAY==='1') (await import('../lab/replay.mjs')).startLab(pilots)
 server.listen(+(process.env.PORT||8080),process.env.PERI_LISTEN||'127.0.0.1',()=>console.log('Flight deck ready'))

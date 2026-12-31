@@ -1,4 +1,4 @@
-import {activateOn} from './bank-frame-state.mjs'
+import {command} from './world-stamp.mjs'
 import {receive as cable} from './tether.mjs'
 import {receive as train} from './rail.mjs'
 // Gateway-side timing only. Each rendering VM receives the large fields
@@ -13,7 +13,6 @@ import {reporting,pulse} from './meshwire.mjs'
 import {readFile} from 'node:fs/promises'
 import {crc32} from 'node:zlib'
 import {worldSecond} from './clock.mjs'
-import {servingNodes} from './bank-render-routing.mjs'
 const now=()=>worldSecond(performance.now()*.001)
 export const message=0x31564c53
 export function commit(info,when,reset){
@@ -48,16 +47,7 @@ export class Sequence {
     }
     return out
   }
-  // The step is valid (a strict majority holds it). Before it becomes active, about nine in ten of the machines that follow the
-  // present one must hold it too: whoever does not is out of the pool until it has caught up. Never longer than the limit, so a
-  // dead reporter holds nobody up. For traffic and people the limit lies below the pause that would rebase them.
-  waits(rows,old,use,clock){
-    if(clock-old.at>=this.period*(transit(this.channels[0])?.18:.9))return false
-    let on=0,have=0
-    for(const row of rows.values())if(this.owns(row,old)){++on;if(this.owns(row,use))++have}
-    return have<Math.ceil(on*.9)
-  }
-  step(rows,clock,expected,serving=false){
+  step(rows,clock,expected){
     // Use observations from the workers themselves, with independent
     // confirmation of all coupled channels and their payload checksums.
     // A slow worker can rejoin from the same two immutable endpoints later.
@@ -115,7 +105,7 @@ export class Sequence {
       this.active=end;this.before=prior;this.resets++;this.wasLate=false
       this.publications++;return
     }
-    if(!use||serving&&this.waits(rows,old,use,clock))return hold()
+    if(!use)return hold()
     const steps=use.seq-old.seq
     this.gaps+=steps-1
     // A previous city endpoint can have been held for minutes. Give
@@ -138,12 +128,9 @@ export class Sequence {
     if(!this.owns(row,active))return false
     const rebase=active.rebase||previous!==before?.id
     if(rebase&&before&&!this.owns(row,before))return false
-    if(rebase&&before)for(const h of before.parts)activateOn(worker.sock,commit(h,before.at,true))
-    for(const h of active.parts)activateOn(worker.sock,commit(h,active.at,rebase&&!before))
+    if(rebase&&before)for(const h of before.parts)command(worker.sock,commit(h,before.at,true))
+    for(const h of active.parts)command(worker.sock,commit(h,active.at,rebase&&!before))
     worker.bus[index]=active.id
-    // The states this machine holds in a row, newest last. A rebase clears its older ones (citizens.hpp Pair::clear, spindle Archive).
-    const row_=rebase?before?[before.id]:[]:(worker.trail??=[])[index]??[]
-    ;(worker.trail??=[])[index]=[...row_,active.id].slice(-5)
     return true
   }
   stats(rows,t){
@@ -181,39 +168,15 @@ export class Sequence {
     return out
   }
 }
-let controller,undrawn=[],coupled=[],wanted=[]
-// shareRows.undrawn (off by default): channels no machine of this pool draws: the closed cities 2,6,7,8,9 (PERI_RETIRE=127) and the old elevator 5 (PERI_RETIRE
-// with PERI_CIV_CABLE=1, scene.cpp getLift). They are delivered as before, but a machine that lags on them alone stays in the pool, and they do not count when
-// two machines' worlds are compared. Weather (3,4) is always drawn and is refused here.
-let undrawnNow=()=>null,seenList=null
-// The replacement cable still samples model 5. The old city feeds alone are unused by the renderer with PERI_RETIRE=127.
-const cityOnlyChannels=new Set([2,6,7,8,9])
-function shut(n,i){
-  if(!undrawn[i])return false
-  return !!(n.realPrint??n.print)&&coupled[i].every(c=>cityOnlyChannels.has(c))
-}
-export const undrawnFrom=f=>{undrawnNow=f}                               // share.mjs hands over the live settings: a change of config.json counts at once
-function lookUndrawn(){const q=undrawnNow()??null;if(q===seenList)return;seenList=q;setUndrawn(q?.undrawn)}
-function setUndrawn(list){
-  let l=Array.isArray(list)?list:[];if(!l.every(c=>c===5||transit(c))){console.error('shareRows.undrawn refused: only city channels and 5');l=[]}
-  wanted=l;undrawn=coupled.map(g=>g.every(c=>l.includes(c)))
-}
-// for counting only: does the world of this machine differ from an earlier one (JSON of its bus) in any channel other than the cities and the old elevator?
-export function differs(n,was){const b=JSON.parse(was??'null');return coupled.some((g,i)=>!g.every(c=>c===5||transit(c))&&(n.bus?.[i]??null)!==(b?.[i]??null))}
-// the world a machine draws, without the channels nobody draws
-export const drawnBus=n=>n.bus?undrawn.length?undrawn.map((u,i)=>shut(n,i)?0:n.bus[i]??null):n.bus:null
+let controller,undrawn=[]
+// config.json, solvers.undrawn: channels that no VM draws any more, the closed cities. They are delivered as before, but a VM that lags on them alone goes on drawing.
 export function primeSolver(n){
   if(!controller)return
-  n.bus=[];n.trail=[]
+  n.bus=[]
   n.solving=true
   controller.refresh(n)
 }
 export function alignSolvers(ms){controller?.align(worldSecond(ms*.001))}
-// For share.mjs: the states a machine draws a strip with, and whether another machine draws the very same picture of it. Machines keep their older half-second
-// states and take the pair by the strip's own time (citizens.hpp Pair::window: 4 older, spindle-live.hpp Archive: 6), so up to three steps MORE do no harm. Air (channels
-// 3 and 4) keeps two only: there the states must be equal. A strip whose time is not safely inside its own pair (state late or held) needs equal states as well.
-export function statesFor(n,time){return controller?controller.states(n,time):null}
-export function drawsSame(n,s){return !!s&&s.every((q,i)=>shut(n,i)||n.bus?.[i]===q.now||q.span&&(j=>j>0&&n.trail[i][j-1]===q.before)(n.trail?.[i]?.lastIndexOf(q.now)??-1))}
 export function solverStats(){return controller?.report()}
 // Only serve the already committed simulation sample. Never let a query
 // supply a path, choose a sequence, or ask a renderer to produce data.
@@ -243,43 +206,24 @@ export async function streetState(req,res,channel=2){
 }
 export function attachSolvers(nodes,plan,port){
   const groups=plan.groups.map(ch=>new Sequence(ch))
-  coupled=groups.map(g=>g.channels);setUndrawn(wanted)
+  undrawn=groups.map(g=>g.channels.every(c=>plan.undrawn?.includes(c)&&transit(c)))
   const channels=new Set(groups.flatMap(g=>g.channels))
   if(channels.size!==plan.groups.flat().length)throw Error('Invalid simulation plan')
   const rows=new Map(),clients=new Map()
   const extra=new Map(),rowOf=id=>rows.get(id)??extra.get(id)   // helpers follow the world, they do not vote
   function refresh(node){
-    if(!node.bus||!node.solver||node.sock.destroyed)return
+    if(!node.bus||node.sock.destroyed)return
     const row=rowOf(node.id)
-    node.solving=!groups.map((g,i)=>g.refresh(row,node,i)||shut(node,i)).every(Boolean)
+    node.solving=!groups.map((g,i)=>g.refresh(row,node,i)||undrawn[i]).every(Boolean)
   }
-  controller={states:(n,t)=>groups.map((g,i)=>{const now_=n.bus?.[i],l=n.trail?.[i],a=g.active,b=g.before
-    return {now:now_,before:l?.at(-2),span:!g.channels.some(c=>c===3||c===4)&&!!a&&!!b&&a.id===now_&&l?.at(-1)===now_&&l.at(-2)===b.id&&Number.isFinite(t)&&t>b.at+.05&&t<a.at-.05}}),refresh,street:c=>groups.find(g=>g.channels[0]===c)?.active?.parts[0],
+  controller={refresh,street:c=>groups.find(g=>g.channels[0]===c)?.active?.parts[0],
     report:()=>groups.map(g=>g.stats(rows,now())),align(t){
     if(t>=deadline)advance(t)
   }}
-  // Who votes on the next step: the machines that draw. A machine without one full state has no vote yet. If fewer than five, or
-  // no majority of the group, can vote (start, reconnection), the first machines vote as before. They also do when a step is overdue
-  // by three seconds and two steps: machines on slow links can hold different steps and would never agree, and the world must not stop.
-  const roll=(g,i,t)=>{
-    const team=servingNodes(nodes)
-    if(team===nodes||g.active&&t-g.active.at>Math.max(3,2*g.period))return null
-    const vote=new Map()
-    let asked=0
-    for(const n of team.values()){
-      if(!n.bus||!n.solver||n.sock.destroyed||shut(n,i))continue
-      ++asked
-      const row=rowOf(n.id)
-      if(row&&g.joined(row).length)vote.set(n.id,row)
-    }
-    return vote.size>=5&&vote.size*2>asked?vote:null
-  }
   let deadline=0
   const advance=t=>{
-    lookUndrawn()
     for(const [i,g] of groups.entries()){
-      const vote=roll(g,i,t)
-      g.step(vote??rows,t,vote?.size??rows.size,!!vote)
+      g.step(rows,t,rows.size)
       if(g.channels[0]===5&&g.active)cable(g.active.parts[0],g.active.at,g.before)
       if((g.channels[0]===8||g.channels[0]===9)&&g.active)train(g.active.parts[0],g.active.at,g.before)
     }

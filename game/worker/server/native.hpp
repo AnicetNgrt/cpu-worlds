@@ -1,12 +1,6 @@
-extern "C" void peri_live_convert(const uint8_t*,int,uint8_t*,int,uint8_t*,int,uint8_t*,int,int,int);
 #pragma once
 #include <immintrin.h>
 #include <libyuv/convert.h>
-#include <memory>
-#include <map>
-#include <algorithm>
-#include <vector>
-#include "cut.hpp"
 #include <cstring>
 namespace native420 {
 using byte=uint8_t;
@@ -77,55 +71,3 @@ inline void convert(const byte* src,int stride,byte* y,int ys,byte* u,int us,byt
     else libyuv::RAWToJ420(src,stride,y,ys,u,us,v,vs,w,h);
 }
 }
-
-// The 4:2:0 picture of one strip, Y, U and V without gaps. Render tasks convert an even number of rows while they are hot in L2.
-// Each owns complete 2x2 chroma footprints.
-class Lane {
-    int rows,columns;
-public:
-    struct Image {uint8_t* plane[3];int i_stride[3];};
-    std::vector<uint8_t> planes;
-    cut::Past past;                                           // PERI_SHARE_CUT only
-    uint64_t stamp=0;
-    Lane(int height,int width):rows(height),columns(width),planes(size_t(width)*height*3/2+64){}
-    Image image(){
-        const int n=rows*columns;auto* p=planes.data();
-        return {{p,p+n,p+n+n/4},{columns,columns/2,columns/2}};
-    }
-    // Rows y0 to y1 of a rectangle that kept old pixels (Y, U, V without gaps).
-    void putOld(const cut::Kept& b,unsigned y0,unsigned y1){
-        const auto m=image();const uint8_t* p=b.data.data();
-        for(int k=0;k<3;++k){const unsigned d=k?2:1;for(unsigned r=(y0-b.y)/d;r<(y1-b.y)/d;++r)std::memcpy(m.plane[k]+size_t(b.y/d+r)*m.i_stride[k]+b.x/d,p+size_t(r)*(b.w/d),b.w/d);p+=size_t(b.w/d)*(b.h/d);}
-    }
-    bool matches(int height,int width)const{return width==columns&&height==rows;}
-    void convert(const uint8_t* src,int offset,int h){
-        const auto m=image();
-        peri_live_convert(src,columns*3,m.plane[0]+offset*m.i_stride[0],m.i_stride[0],
-            m.plane[1]+offset/2*m.i_stride[1],m.i_stride[1],
-            m.plane[2]+offset/2*m.i_stride[2],m.i_stride[2],columns,h);
-    }
-    // A rectangle that is 4:2:0 already; x, row, w and h even.
-    void place(const uint8_t* y,const uint8_t* u,const uint8_t* v,int w,int x,int row,int h){
-        const auto m=image();
-        for(int r=0;r<h;++r)std::memcpy(m.plane[0]+(row+r)*m.i_stride[0]+x,y+r*w,w);
-        for(int r=0;r<h/2;++r){
-            std::memcpy(m.plane[1]+(row/2+r)*m.i_stride[1]+x/2,u+r*(w/2),w/2);
-            std::memcpy(m.plane[2]+(row/2+r)*m.i_stride[2]+x/2,v+r*(w/2),w/2);
-        }
-    }
-};
-// The strips this connection draws, by number. The one not used for longest goes first.
-struct NativePool {
-    std::map<unsigned,std::unique_ptr<Lane>> streams;
-    uint64_t sequence=0;
-    Lane* get(unsigned stream,int height,int width){
-        if(!streams.count(stream)&&streams.size()>=12)
-            streams.erase(std::min_element(streams.begin(),streams.end(),[](auto& a,auto& b){
-                return a.second->stamp<b.second->stamp;
-            }));
-        auto& l=streams[stream];
-        if(!l||!l->matches(height,width))l=std::make_unique<Lane>(height,width);
-        l->stamp=++sequence;
-        return l.get();
-    }
-};
