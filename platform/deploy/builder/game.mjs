@@ -586,7 +586,7 @@ async function exchange(rows) {
 }
 const HOST = `awk '$4=="00"{print substr($1,1,16); exit}' /proc/net/if_inet6`, dotted = h => h.match(/.{4}/g).join(':');
 async function guard() {
-  const before = new Map, hosts = new Map;
+  const before = new Map, kept = new Map, hosts = new Map;
   for (const [a, asked] of [[HUB, run(9, 'sh', '-c', HOST)], ['10.88.0.4', on('10.88.0.4', HOST)]]) await asked.then(h => h.trim() && hosts.set(a, h.trim())).catch(e => console.error(e.message));
   // The clocks run for the whole round, so each round tells about the minute before it
   const clocks = async () => stood([...new Set([front, book.spare, ...SLOTS.flatMap(s => read(s)?.banks ?? [])])].filter(Boolean), 58);
@@ -597,11 +597,13 @@ async function guard() {
       if (!a) return;
       const role = a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
       try {
-        const [cpu, free, rss, age, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; ${HOST}`)).split('\n');
+        const [cpu, free, rss, age, memory, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; awk '/^pgpgin /{r=$2}/^pgmajfault /{f=$2}/^compact_stall /{c=$2}END{print r+0,f+0,c+0}' /proc/vmstat; ${HOST}`)).split('\n');
         const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
         before.set(a, now);
+        const had = kept.get(a), has = memory.split(' ').map(Number), more = had ? {read_mb: Math.round((has[0] - had[0]) / 1024), major_faults: has[1] - had[1], compact_stalls: has[2] - had[2]} : {}; // since the round before
+        kept.set(a, has);
         if (host) hosts.set(a, host.trim());
-        return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, address: a};
+        return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, ...more, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
     const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), gates = rows.filter(r => r.role.endsWith('gateway') && !r.silent);
