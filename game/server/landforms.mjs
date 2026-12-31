@@ -39,3 +39,16 @@ export function terrainContact(x,y,z,range=0){
   native.footing(p)
   return Number.isFinite(p[4])?p:null
 }
+
+// The solved shore replaces the seafloor by degrees. Seeds also need
+// the climate and growth of the same patch of ground.
+const islands=Boolean(process.env.PERI_ISLES)
+export function raiseIsle(x,y,z,head){
+  if(!islands)return {head,share:0}
+  place(0,x,y,z);p[4]=head;native.island(p)
+  return {head:p[4],share:p[5]}
+}
+export function islandAt(x,y,z){
+  place(0,x,y,z);p[0]=1;native.island(p)
+  return p[5]>.5?{head:p[4],share:p[5],green:p[6],cool:Boolean(p[7])}:null
+}

@@ -14,6 +14,7 @@ inline V dress(terrestrial::Column& c,V exposed,const Frame& f,const Surface& s,
     // The stone of a volcano in the sea is dark; only its weathering makes one face lighter than the next.
     auto lum=[](V q){return .30f*q.x+.59f*q.y+.11f*q.z;};
     c.bedrock=mix(c.bedrock,V(.262f,.247f,.226f)*hi(F(.84f),lo(F(1.18f),lum(c.bedrock)*(1.f/.36f))),.88f);
+    c.bedrock=isles::beds(c.bedrock,f.crust.xyz,p+V(f.up)*f.clearance,up,width,smooth(.50f,1.05f,S));
     // The ground decides where a tone lies; noise only frays its edge, in every size a pixel can show.
     const V grade=s.bedGradient-n*dot(n,s.bedGradient),pole=(V(0.f,1.f,0.f)-n*n.y)*sel(n.y>0.f,F(1.f),F(-1.f));
     const F shade=sat(.5f-.5f*dot(grade,pole)/hi(.02f,len(grade)*len(pole)))*smooth(.08f,.40f,S);      // 1 on slopes that look to the pole, away from the sun
@@ -38,12 +39,12 @@ inline V dress(terrestrial::Column& c,V exposed,const Frame& f,const Surface& s,
     c.herb=t;c.foliage=mix(c.foliage,V(.300f,.322f,.208f),.72f);
     // Where sea birds breed the ledges are white: steep rock near the water, on the side open to the sea.
     const F colony=smooth(.62f,.95f,o.storm+.30f*n310+.24f*n67)*smooth(3.f,8.f,up)*smooth(80.f,26.f,up)*smooth(.55f,1.1f,S);
-    const F ledge=up*(1.f/5.6f)+.55f*n19+.30f*n7+.10f*n2,below=ledge-floorF(ledge);      // 1 just under a ledge, 0 at the next one down
-    const F runs=smooth(.42f,1.f,below)*sat(.38f+.85f*n2+.80f*n1+.55f*n02),birds=colony*mix(F(.20f),runs,smooth(2.2f,.5f,width));
-    // Pale stone: the lit tops of ledges, and small fresh breaks on the steepest faces. Lichen greys the faces turned from the sun.
-    const F step_=smooth(.30f,.04f,below+.10f*n2)*smooth(.45f,.80f,S),chip=smooth(.85f,1.35f,S)*landcover::density(F(.09f),.34f*n7+.44f*n2+.44f*n1+.30f*n02,seen);
-    c.bedrock=mix(c.bedrock,V(.415f,.395f,.355f),.55f*hi(mix(F(.16f)*smooth(.45f,.80f,S),step_,smooth(2.2f,.5f,width)),chip));
-    c.bedrock=mix(c.bedrock,lichen*.86f,.50f*landcover::density(.55f*shade,.26f*n19+.38f*n7+.40f*n2+.36f*n1+.26f*n02,seen)*smooth(6.f,14.f,up));
+    const F ledge=up*(1.f/5.6f)+.14f*n19+.05f*n7,below=ledge-floorF(ledge),kept=smooth(-.10f,.50f,.75f*n67+.70f*n7);      // 1 just under a ledge, 0 at the next one down. No ledge runs on along the whole cliff
+    const F runs=smooth(.42f,1.f,below)*sat(.38f+.85f*n2+.80f*n1+.55f*n02),birds=colony*mix(F(.12f),runs*kept,smooth(2.2f,.5f,width));
+    // Pale stone: small fresh breaks on the steepest faces. Lichen greys the faces turned from the sun.
+    const F chip=smooth(.85f,1.35f,S)*landcover::density(F(.09f),.34f*n7+.44f*n2+.44f*n1+.30f*n02,seen);
+    c.bedrock=mix(c.bedrock,V(.415f,.395f,.355f),.30f*hi(F(.12f)*smooth(.45f,.80f,S),chip));
+    c.bedrock=mix(c.bedrock,lichen*.86f,.28f*landcover::density(.55f*shade,.26f*n19+.38f*n7+.40f*n2+.36f*n1+.26f*n02,seen)*smooth(6.f,14.f,up));
     c.bedrock=mix(c.bedrock,V(.700f,.688f,.630f),.62f*birds);
     // The waterline: weed, pale shells, black lichen, bare rock, then the first plants. The more open the coast, the wider.
     const F reach=1.0f+3.4f*o.storm,z=up+reach*(.24f*n19+.28f*n7+.24f*n2+.14f*n1);

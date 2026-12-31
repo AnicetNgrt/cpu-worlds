@@ -95,7 +95,7 @@ const ramp=v=>v<0?0:v>1?1:v*v*(3-2*v)
 const blend=(a,b,t)=>a+(b-a)*t
 const clamp=v=>min(1,max(0,v))
 const cover=life?null:grow()
-export function settle(reserve,x,y,z,opening,isle){
+export function settle(reserve,x,y,z,opening){
   // Conserved roost terraces. The present nesting generation keeps
   // its old supports while forest succession proceeds outside it.
   let wild=1
@@ -118,10 +118,6 @@ export function settle(reserve,x,y,z,opening,isle){
     let grass=read(herbs,0),tundra=read(herbs,8),scrub=read(herbs,16),sedges=read(herbs,24)
     const kept=1-.97*dryness(x,y,z)      // dry ground carries fewer plants, as in ecology.hpp
     conifer*=kept;deciduous*=kept;humid*=kept;savanna*=kept;grass*=kept;tundra*=kept;scrub*=kept;sedges*=kept
-    if(isle){      // plants of the wet tropics instead of the empty sea floor of the plant map, as isles::settle
-      const {green,share}=isle,put=(v,want)=>v+(green/Math.max(1e-6,share)*want-v)*share
-      conifer=put(conifer,0);deciduous=put(deciduous,.06);humid=put(humid,.76);savanna=put(savanna,.05);grass=put(grass,.10);tundra=put(tundra,0);scrub=put(scrub,.02);sedges=put(sedges,.06)
-    }
     const timber=conifer+deciduous+humid+savanna
     const recruitment=ramp((clamp(timber)-.013)*1.297)
     const spacing=clamp(.387+1.044*opening+.261*clamp(timber))

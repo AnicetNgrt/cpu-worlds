@@ -1,13 +1,12 @@
 import {paleoterrain,records as paleoRecords} from "./paleo.mjs"
 import {riftBed} from './vault.mjs'
 import {clearedBoulder} from './boulder-sites.mjs'
-import {rise,sand,brooks,terrainContact} from './landforms.mjs'
+import {rise,sand,brooks,terrainContact,raiseIsle} from './landforms.mjs'
 import {seaIce,iceOn} from './banquise.mjs'
 import * as ice from './ice-plates.mjs'
 import {terraceHeight,terraces} from "./terrace.mjs"
 import {solid} from './plate-store.mjs'
 import {incision} from './incision.mjs'
-import {raiseIsle} from './isles.mjs'
 import {erosion,parentSlope} from './fan.mjs'
 import {generate,steer,sample as adjust} from './lithosphere.mjs'
 // Deterministic collision surface. Distances inside the field are metres.

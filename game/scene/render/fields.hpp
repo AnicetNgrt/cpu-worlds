@@ -2200,6 +2200,7 @@ struct Surface {
     V foldWide=V(0);  // slope of the half-buried blocks, the largest of the folds under 10 m (prairie.hpp)
     F stepped=0,scree=0;      // lift of the rock steps in metres; share of fallen rock under their walls
     F islet=0;                                                       // share of an island of the deep sea
+    isles::Far far{F(0),F(0),F(0),F(0),F(0),F(0)};                   // what a wide footprint holds of it, its rain and its lava
     F filmInset=0;
     F carved=0;                                                      // how far a river has cut this ground below the land beside it, metres, zero or less. Sea salt and beach sand reach the land by its own height; its fresh banks lie lower and stay green
     F hollow=0;                                                      // hollows of 100 m to 2 km, in degrees that they are colder (snow.hpp)
@@ -3260,10 +3261,10 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             plunge=flow.plunge;jet=flow.jet;issued=V(flow.ox,flow.oy,flow.oz);filmDischarge=flow.filmDischarge;filmTransit=flow.filmTransit;
         }
     }
-    F coral=0,islet=0,soaked=0;
+    F coral=0,islet=0,soaked=0;isles::Far far{F(0),F(0),F(0),F(0),F(0),F(0)};
     if(id==0&&isles::on()){
         F head=layer-datum.low;V slopes[4]={g,bedGradient,rangeGradient,divideGradient};
-        F rib=0;const F got=isles::raise<shading>(frame.crust.xyz,p,footprint,head,slopes,coral,&rib);islet=got*(1.f+rib);      // the part over 1: crests of the mountain
+        F rib=0;const F got=isles::raise<shading>(frame.crust.xyz,p,footprint,head,slopes,coral,&rib,nullptr,shading?&far:nullptr);islet=got*(1.f+rib);      // the part over 1: crests of the mountain
         if(any(got>0.f)){layer=sel(got>0.f,head+datum.low,layer);
             if constexpr(shading){g=slopes[0];bedGradient=slopes[1];rangeGradient=slopes[2];divideGradient=slopes[3];
                 const F left=sq(1.f-got);missing.height=missing.height*left;missing.slope=missing.slope*left;}}
@@ -3639,7 +3640,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     rock=rock+(1-rock)*missing.rock;
     if constexpr(!shading)return Bed{layer,h,ground.pool.head};
     else {Surface out{g,layer-submerged,h,rock,grain,crust,ridges,dune,vein,sediment,fine,
-            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.carved=riverCut;out.coral=coral;out.washed=sel(knownSand>0.f,F(1.f),quartz);out.seaWet=sel(knownSand>0.f,knownWet,soaked);out.surveyed=known.inside;out.bank=river.bank;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;out.snow=knownSnow;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
+            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.carved=riverCut;out.coral=coral;out.washed=sel(knownSand>0.f,F(1.f),quartz);out.seaWet=sel(knownSand>0.f,knownWet,soaked);out.surveyed=known.inside;out.bank=river.bank;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.far=far;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;out.snow=knownSnow;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
 }
 #else
 ;

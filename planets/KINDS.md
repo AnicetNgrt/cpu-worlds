@@ -49,8 +49,8 @@ Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glac
 | Beach and bars | waves carry sand along and up | coasts | o | o | G | G | G | o | rows of surf too even |
 | Sea cliff | waves undercut hard rock | coasts, cliffs | o | o | o | o | o | o | soft like wax |
 | Tidal flat | tide over mud: creeks, ripples | coasts | - | - | - | - | - | - | does not exist yet |
-| Lagoon and reef | coral in warm clear water, sand ridge | coasts | o | o | G | o | o | o | reefs are smudged ovals |
-| Island | volcano that sinks and wears, or drowned hills | crust, coasts | n | o | o | o | o | o | one smooth cone from near |
+| Lagoon and reef | coral that stands on the first shore and grows as the rock sinks, passes where mud ran out | islands | n | n | n | n | o | o | the outer edge of a reef is too smooth and even from 200 km; sand lies in broad bare shapes |
+| Island | volcanoes over plumes under moving plates, that sink and wear; behind trenches still old cones | islands, crust | n | n | n | n | o | o | big islands are garish green from 60 km, cliffs smeared near by; no skerries off rocky coasts |
 | Volcano and fresh lava | melt that cools as it flows | cliffs | o | o | o | o | o | o | not looked at yet |
 | Open sea | waves from wind over distance | coasts | o | o | o | n | n | n | foam as torn flecks, glint a straight column; best of Pelagos, 11 of 40 pass |
 | Sea ice | sea below -1.8 C: floes, ridges, leads | ice | o | o | o | o | o | o | edge in blobs |

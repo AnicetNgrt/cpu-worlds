@@ -1659,7 +1659,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         const F bank_=s.riverCover*ease(sat(.5f+(.9f-s.margin-.5f*rough_)/(1.2f+1.2f*pixel)))*smooth(-3.f,0.f,s.margin)*lo(1.f,1.8f/hi(.001f,pixel));
         wet=hi(.35f*wet,hi(mask(rim_,delta<1.3f),bank_));
     }
-    if(!any(delta<span+.73f)){
+    if(!any((delta<span+.73f)|((s.far.coarse>0.f)&(s.far.land<1.f)))){      // a wide footprint on an islet holds water too
         F land=1.f,current=-1.f;
         shoal::mouth(frame,s,land,current);
         return {V(0),land,h,wet,current};
@@ -1780,6 +1780,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
     white=hi(white,plunging);
     F elevation=(delta-rise)/span;
     F shore=smooth(-1,1,elevation);
+    if(isles::on())shore=mix(shore,s.far.land,s.far.coarse);      // from far away: the share of the footprint that is land
     F moment=.1875f*span*sq(sat(1-sq(elevation)));
     F depth=hi(0,rise-delta+moment/hi(.00001f,1-shore));
     // The survey fraction multiplies both wet area and its first
@@ -2241,6 +2242,14 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
             offshore=root(sample.rho)*(field.white*(1.f+.042f*grain));
         }
         body=sel(span<212.f,mix(body,offshore,smooth(27.f,212.f,span)),offshore);
+    }
+    if(isles::on()&&any(s.far.coarse>0.f)){
+        // From far away one footprint holds reef, lagoon and open sea. Each gives its share of light; the depth in the middle of the footprint says nothing.
+        V open_(.006f,.034f,.133f);open_=open_*(litWater?field.white:monoWater(.109f+.87f*direct*visibility+.143f*terminator));
+        if(bands){WaterColumn sample(F(0),F(0),air.sediment,air.temperature,grain,newland::burden(norm(V(frame.up)+entry*1.e-7f)));open_=root(sample.rho)*(field.white*(1.f+.042f*grain));}
+        const V lit_=litWater?field.white:monoWater(.109f+.87f*direct*visibility+.143f*terminator),reef_=lit_*V(.27f,.52f,.49f),lagoon_=lit_*V(.10f,.49f,.47f);
+        const F water=1.f/hi(.02f,1.f-s.far.land),rim=lo(1.f,s.far.rim*water),still=lo(1.f-rim,s.far.lagoon*water);
+        body=mix(body,root(open_*open_*(1.f-rim-still)+reef_*reef_*rim+lagoon_*lagoon_*still),s.far.coarse);
     }
     if(pool){
         F contact=mask(1.f-shore,s.lake>0.f);

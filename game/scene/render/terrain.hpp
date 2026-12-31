@@ -700,6 +700,16 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             }
         }
     }
+    // The same on the steep ground of an island: a grain that is laid from above would run down the slope in streaks.
+    if(id==0&&any(s.islet>0.f)){
+        const F part=smooth(.28f,.72f,slope)*sat(s.islet);
+        if(any(part>.01f)){
+            const F wide=sqrtF(pixelMeters*footprint);const V solid=hit.dp+n*(s.raw-frame.low);
+            auto at=[&](double metres,int salt){return landcover::field(frame,solid,metres,salt,wide);};
+            grain=mix(grain,.14f*at(5.3,81)+.20f*at(1.7,82)+.24f*at(.52,83)+.20f*at(.17,84),part);
+            detail=mix(detail,.42f*at(.11,85)+.34f*at(.037,86),part);
+        }
+    }
     F slopeMeters=footprint*hi(.023f,slope);
     // Folded strata have a common geological orientation, but expose a
     // different oxidation and mineral mix in each layer of the outcrop.
@@ -958,7 +968,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     if(isles::on()&&any(s.islet>0.f)){
                         // An island of the deep sea: the plant map knows only sea floor here. The same soil and plant rules, fed with the island's own height, rain and slope.
                         const F up=h-7790.f,steep=len(s.bedGradient-n*dot(n,s.bedGradient));auto supply=province::district7302(n);
-                        supply.elevation=hi(0.f,up)+17.f*isles::soil(up);supply.rain=F(.82f);supply.flux=F(8.f);const F bare=smooth(.84f,1.24f,steep+1.1f*(s.islet-1.45f));supply.relief=.05f+.40f*bare;
+                        supply.elevation=hi(0.f,up)+17.f*isles::soil(up);const F known=mask(F(1),s.far.rain>0.f),dry=known*smooth(1.7f,.5f,s.far.rain),black=smooth(.30f,.85f,s.far.lava);supply.rain=.82f-.50f*dry;supply.flux=F(8.f);const F bare=hi(black,smooth(.84f,1.24f,steep+1.1f*(s.islet-1.45f)));supply.relief=.05f+.40f*bare;      // the mountain takes the rain out of the wind: its lee is dry
                         const terrestrial::BedWater damp{F(.08f),F(1.f),F(.74f)};
                         column=terrestrial::sample<false>(n,air,guilds,supply,true,&damp);
                         {       // rock on the ribs, green in the hollows: the shape decides, not patches of one size
@@ -966,18 +976,16 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                             const F high=hi(smooth(10.f,40.f,up),chill*smooth(.8f,4.f,up)),want=(1.f-.96f*bare)*smooth(2.7f,.75f,steep*steep),fit=mix(F(1),lo(F(1),want/hi(.05f,column.cover)),high);
                             column.trees=column.trees*fit;column.grass=column.grass*fit;column.sward=column.sward*fit;column.crowns=column.crowns*fit;const F lack=high*hi(0.f,.94f*want-column.trees-column.grass);
                             column.grass=column.grass+lack;column.cover=column.trees+column.grass;column.rock=mix(column.rock,lo(1.f-want,1.f-column.cover),high);
-                            column.bedrock=mix(column.bedrock,V(.190f,.178f,.162f),.92f*high);
+                            column.bedrock=mix(mix(column.bedrock,V(.190f,.178f,.162f),.92f*high),V(.062f,.057f,.055f),black);column.herb=mix(column.herb,V(.235f,.195f,.092f),.8f*dry);      // yellow grass in the lee, black flows where the mountain still grows
+                            column.bedrock=isles::beds(column.bedrock,frame.crust.xyz,hit.dp+V(frame.up)*frame.clearance,up,sqrtF(pixelMeters*footprint),high*(1.f-chill)*smooth(.50f,1.05f,steep));
                             column.soil=mix(column.soil,V(.205f,.180f,.145f),high*smooth(.25f,.75f,steep));      // where no plant holds on, dark weathered rock shows and not pale earth
+                            column.soil=mix(column.soil,V(.070f,.063f,.060f),black*(1.f-s.coral));
                             const F rim=(1.f-smooth(3.2f,9.5f,up))*(1.f-high)*(1.f-chill);      // under the first palms lie sand and dry fronds, few plants
                             column.grass=column.grass*(1.f-.68f*rim);column.sward=column.sward*(1.f-.68f*rim);column.cover=column.trees+column.grass;column.soil=mix(column.soil,V(.60f,.50f,.36f),.85f*rim);
                             if(any(chill>0.f)){
                                 const F lat=biosphere::latitude(n),warmth=ecology::temperature(lat,hi(0.f,up)),pale=chill*smooth(12.f,2.f,warmth);
                                 column.soil=mix(column.soil,V(.120f,.108f,.095f),.85f*chill);column.bedrock=mix(column.bedrock,V(.128f,.122f,.116f),.8f*chill);
-                                {F tone,rust;isles::beds(frame.crust.xyz,hit.dp+V(frame.up)*frame.clearance,up,sqrtF(pixelMeters*footprint),tone,rust);const F wall=chill*smooth(.55f,1.15f,steep);column.bedrock=mix(column.bedrock,column.bedrock*(1.f+.55f*tone),wall);column.bedrock=mix(column.bedrock,V(.205f,.128f,.092f),.42f*rust*wall);}
                                 column.herb=column.herb*mix(V(1.f),V(.97f,.86f,.79f),chill);column.herb=mix(column.herb,V(.150f,.128f,.058f),.75f*pale);column.foliage=mix(column.foliage,V(.120f,.110f,.052f),.6f*pale);
-                                // Snow lies where the year's mean is below freezing, first on the gentle ground; steep rock stays bare.
-                                const F lies=chill*smooth(.8f,-3.6f,warmth+1.3f*steep)*smooth(1.25f,.55f,steep)*smooth(3.f,14.f,up),keep_=1.f-lies;
-                                column.frost=mix(column.frost,lies,chill);column.trees=column.trees*keep_;column.grass=column.grass*keep_;column.sward=column.sward*keep_;column.crowns=column.crowns*keep_;column.rock=column.rock*keep_;column.cover=column.trees+column.grass;
                             }
                         }
                         column.soil=mix(column.soil,V(.905f,.862f,.775f),s.coral);column.rock=column.rock*(1.f-.97f*s.coral);

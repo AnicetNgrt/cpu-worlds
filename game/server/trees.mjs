@@ -1,7 +1,7 @@
 import {occupied,shoreCover,availableStem} from "./cover.mjs"
 import {life} from "./life-store.mjs"
 import {surfaceHeight,rooting,lithosphere} from "./surface.mjs"
-import {solvedLand,rootGround,treeRoom} from "./landforms.mjs"
+import {solvedLand,rootGround,treeRoom,islandAt} from "./landforms.mjs"
 import {bareOf,sandyOf} from "./bare-ground.mjs"
 import {settle,growStem} from "./succession.mjs"
 import {clearedCoast} from "./habitat-coast.mjs"
@@ -10,26 +10,13 @@ import {solid} from "./plate-store.mjs"
 import {rootedLatitude,treeCollar} from "./life-store.mjs"
 import {caveSoil} from "./caverns.mjs"
 import {birches,kindOf,sizeOf} from './birch.mjs'
-import {raiseIsle} from './isles.mjs'
 
 const islands=Boolean(process.env.PERI_ISLES),warm=Boolean(process.env.PERI_WARM_BEACH)&&process.env.PERI_WARM_BEACH[0]!=='0'
-// Green share, island share and height over the sea at a point, as biosphere::islandLife. Null: open sea or mainland.
-function islandAt(x,y,z){
-  const i=raiseIsle(x,y,z,-4000);if(!(i.share>0))return null
-  const g=grove(x,y,z,i.head);return {green:i.share*max(smooth((i.head-1.55)/1.75),g.share),share:i.share,head:i.head,near:g.low-g.share,in:i.share*g.share}
-}
 function downhill(unit,east,north,reach,level,here){
   return [east,north].map(w=>{const p=unit.map((v,k)=>v+w[k]*reach/radius),l=1/Math.hypot(...p);return (level(p[0]*l,p[1]*l,p[2]*l)-here)/reach})
 }
 const standOf=([,,,,,,,,amount,wild,mature,pine,broad,pioneer,soil,litter,dry,grant])=>({amount,wild,mature,pine,broad,pioneer,soil,litter,dry,grant})
 const isPalm=code=>code%48>=40
-// Twin of biosphere::islandGrove in render/life-store.hpp.
-function grove(x,y,z,h){
-  const k=radius/Math.hypot(x,y,z),{sin}=Math;x*=k;y*=k;z*=k
-  const m=(sin(x/13.1+y/17.3+2.1*sin(z/41))+sin(y/11.7-z/15.9+1.9*sin(x/53))+sin(z/12.3-x/19.1+2.3*sin(y/47)))/3
-  const low=smooth((8-h)/3);return {low,share:low*smooth((h-.55)/.5)*smooth((m-.12)/.35)}
-}
-
 // All input and output lengths are metres in Pelagos planet-space.
 // Query a small radius around the vehicle, then test against each returned
 // trunk. The three tapered capsules follow the rendered centerlines. The
@@ -154,11 +141,11 @@ function trunkField(eye,range,seed,time,live,track=null){
       }
       let climb=isle?downhill(unit,...axes(),12,(a,b,c)=>islandAt(a,b,c)?.head??-4000,isle.head):null
       const opening=woodland(pointOnSphere,seed)
-      const connected=shoreCover&&Boolean(life)&&!isle
+      const connected=Boolean(isle)||shoreCover&&Boolean(life)
       const field=connected?rootGround(opening,...unit).slice():{}      // the picture's own rule for this seed
-      const stand=connected?standOf(field):settle(lithosphere.soil,...pointOnSphere,opening,isle)
+      const stand=connected?standOf(field):settle(lithosphere.soil,...pointOnSphere,opening)
       const amount=stand.amount
-      const presence=(connected?field[3]:isle?min(.858,max(0,(isle.green*(.20+.42*min(1,max(0,(isle.head-3)*.12)))*(1-.6*isle.near)+.5*isle.in)*1.146*(1+.569*(opening-.437)))):occupied(unit,opening,amount))*collar
+      const presence=(connected?field[3]:occupied(unit,opening,amount))*collar
       const turnover=connected&&field[6]>0
       const ceiling=turnover?1.42:1
       if(!(presence>0)||acceptance>presence*ceiling)continue
@@ -192,7 +179,7 @@ function trunkField(eye,range,seed,time,live,track=null){
       let girth=height*(.01+.016*dice())*stout,bowed=0
       if(pale){const [a,b]=sizeOf(own);height*=a;girth*=b}
       if(vigour<1){const small=.34+.66*vigour;height*=small;girth*=.3+.7*small}
-      if(isle||warm&&h-7790<14){
+      if(isle?!isle.cool:warm&&h-7790<14){
         // Palms at the edge of the beach: their own height, slender stems, a lean down the beach.
         const draw=k=>(mix(id^k)>>>8)/16777216,rise=isle?isle.head:h-7790
         const t=min(1,max(0,(.27-latitude*latitude)*10)),reach=isle?1:t*t*(3-2*t)

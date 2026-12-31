@@ -83,6 +83,25 @@ static napi_value footing(napi_env e,napi_callback_info i){
     p[8]=h->riverCover;p[9]=h->riverDepth;p[10]=h->riverWet;p[11]=h->lakeStage;      // of the still water here, metres over the sea; 0: none
     return nullptr;
 }
+// A shore survey starts with the true bed in metres. Seeds ask for the
+// same green share and climate that the renderer uses for an island.
+static napi_value island(napi_env e,napi_callback_info i){
+    double* p=asked(e,i);if(!p)return nullptr;
+    using namespace peri;
+    p[5]=p[6]=p[7]=0.;
+    if(!std::isfinite(p[1]+p[2]+p[3])||!geo::isles::on())return nullptr;
+    if(p[0]){
+        float out[3];
+        if(geo::isles::Chart::living(p[1],p[2],p[3],out)){
+            p[4]=out[2];p[5]=out[1];p[6]=out[0];p[7]=biosphere::islandCool;
+        }
+    }else{
+        F head{float(p[4])},sand(0.f);
+        const F share=geo::isles::raise<false>(p+1,V(0.f),F(0.f),head,nullptr,sand);
+        if(share.v[0]>0.f){p[4]=head.v[0];p[5]=share.v[0];}
+    }
+    return nullptr;
+}
 // One seed of a tree, with the picture's own functions in the order of stands.hpp.
 //   roots(p)  In: p[0] how open the wood is here, p[1..3] the point. Out: p[0] height, m, p[1] wet, p[2] footing, p[3] the chance of a tree, 0: none, and nothing else is told,
 //             p[4] what the height leaves of it, p[6..7] share and age of gaps, p[8..17] the stand, succession::Site
@@ -100,7 +119,9 @@ static napi_value roots(napi_env e,napi_callback_info i){
     const float footing=alluvial::rooting(*site)*newland::stand(*site,d);
     p[2]=footing;
     alluvial::Site<double> ward{};
-    if(cover::active.roots&&alluvial::active()){
+    float islandSite[3];
+    const bool ocean=biosphere::islandLife&&biosphere::islandLife(d[0],d[1],d[2],islandSite)&&islandSite[1]>.5f;
+    if(!ocean&&cover::active.roots&&alluvial::active()){
         auto supply=alluvial::at(*site);
         alluvial::substrate(supply,double(footing),p[0]);
         if(supply.change()>0.){
@@ -111,7 +132,7 @@ static napi_value roots(napi_env e,napi_callback_info i){
     }
     const float known=landplants::inside(d);
     const float t=std::clamp(float((10390.-p[0])/923.),0.f,1.f);p[4]=known+(1.f-known)*(t*t*(3.f-2.f*t));      // the sheet knows its own tree line
-    if(cover::active.roots&&regrowth::active()){const auto gaps=regrowth::sample(*site,float(stand.dry),float(ward.available));p[6]=gaps.share;p[7]=gaps.gap;}
+    if(!ocean&&cover::active.roots&&regrowth::active()){const auto gaps=regrowth::sample(*site,float(stand.dry),float(ward.available));p[6]=gaps.share;p[7]=gaps.gap;}
     const double all[]={stand.amount,stand.wild,stand.mature,stand.pine,stand.broad,stand.pioneer,stand.soil,stand.litter,stand.dry,stand.grant};
     std::copy(all,all+10,p+8);
     return nullptr;
@@ -175,4 +196,4 @@ static napi_value waiting(napi_env e,napi_callback_info i){
     if(ioctl(fd,SIOCOUTQ,&bytes))bytes=0; // the connection is gone
     napi_create_int32(e,bytes,&out);return out;
 }
-NAPI_MODULE_INIT(){coming();napi_value f;napi_create_function(env,"waiting",7,waiting,nullptr,&f);napi_set_named_property(env,exports,"waiting",f);napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"dryness",7,dryness,nullptr,&f);napi_set_named_property(env,exports,"dryness",f);napi_create_function(env,"roots",5,roots,nullptr,&f);napi_set_named_property(env,exports,"roots",f);napi_create_function(env,"closed",6,closed,nullptr,&f);napi_set_named_property(env,exports,"closed",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}
+NAPI_MODULE_INIT(){coming();napi_value f;napi_create_function(env,"waiting",7,waiting,nullptr,&f);napi_set_named_property(env,exports,"waiting",f);napi_create_function(env,"island",6,island,nullptr,&f);napi_set_named_property(env,exports,"island",f);napi_create_function(env,"footing",7,footing,nullptr,&f);napi_set_named_property(env,exports,"footing",f);napi_create_function(env,"brook",5,brook,nullptr,&f);napi_set_named_property(env,exports,"brook",f);napi_create_function(env,"rise",4,rise,nullptr,&f);napi_set_named_property(env,exports,"rise",f);napi_create_function(env,"sand",4,sand,nullptr,&f);napi_set_named_property(env,exports,"sand",f);napi_create_function(env,"dryness",7,dryness,nullptr,&f);napi_set_named_property(env,exports,"dryness",f);napi_create_function(env,"roots",5,roots,nullptr,&f);napi_set_named_property(env,exports,"roots",f);napi_create_function(env,"closed",6,closed,nullptr,&f);napi_set_named_property(env,exports,"closed",f);napi_create_function(env,"state",5,state,nullptr,&f);napi_set_named_property(env,exports,"state",f);return exports;}

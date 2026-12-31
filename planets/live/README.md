@@ -61,3 +61,12 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 ## Valleys of the whole planet
 
 `valleys` makes the file `PERI_VALLEYS` ([`valley-file.hpp`](../../game/scene/render/valley-file.hpp)), `valley_check` compares the game's fast reader with the plain one.
+
+## Islands of the open sea
+
+    make build/live_isles
+    PERI_CRUST=... PERI_COVER=... build/live_isles PLACES OLD_LIST FOLDER
+
+- Writes `pelagos.isles` (where each island stands), `pelagos.island` (the ground of each one, 76 MB) and `islands.txt` for the maker of the rock. `PLACES` comes from `places.py`; islands of the old list at such a place stay as they are.
+- `../simulate/island.hpp` grows one island, with the rules of the rivers for its streams. The game draws and stands on both files with [`isles.hpp`](../../game/scene/render/isles.hpp). Without `PERI_ISLAND` it draws plain shapes on the same places.
+- 846 islands take three minutes on 16 cores.

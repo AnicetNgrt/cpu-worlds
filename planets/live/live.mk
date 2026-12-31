@@ -13,6 +13,7 @@ $(OUT)/lava-squares: live/lava_squares.cpp live/vesper.hpp refine/refine.cpp $(S
 $(OUT)/live_land: live/land.cpp live/frame.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/land.cpp -o $@
 $(OUT)/live_coast: live/coast.cpp live/land.hpp live/plates.hpp simulate/plates.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/coast.cpp -o $@
 $(OUT)/live_dunes: live/dunes.cpp live/frame.hpp simulate/wind.hpp refine/sand.cpp $(GAME)/render/dune-file.hpp $(GAME)/render/yearly-rain.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/dunes.cpp refine/sand.cpp -o $@
+$(OUT)/live_isles: live/isles.cpp live/land.hpp live/frame.hpp simulate/island.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/isles.cpp -o $@
 $(OUT)/specks: live/specks.cpp live/squares.hpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/live_drainage: live/drainage.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/fold_belt: live/fold_belt.cpp live/land.hpp live/squares.hpp state/beds.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
