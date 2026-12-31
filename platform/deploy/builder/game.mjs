@@ -518,19 +518,20 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
 // A worker with less than LOW MB left starts again before the system kills it. One at a time: the others draw meanwhile. What the system calls available leaves out the 1 GB that
-// MEMORY keeps free, and half as much again: with 3000 a healthy VM of the players was started again in the middle of a visit. While somebody flies one goes only with ENOUGH others
+// MEMORY keeps free, and half as much again: with 3000 a healthy VM of the players was started again in the middle of a visit. While somebody flies the limit is LEFT
 // The hosts under all these VMs, as the first four groups of their IPv6 address, are in ~/cpuw/hosts-away.json: heavy jobs of the project stay off them.
-const LOW = 1500, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19, LOADING = 600; // seconds that a worker may take from its start until it draws, usually 300
+const LOW = 1500, LEFT = 700, STOLEN = 5, LATE = 40, ENOUGH = 12, LOADING = 600; // seconds that a worker may take from its start until it draws, usually 300
 // Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
-// than the middle one, or has a bad line (see `lines`), or stands still (see `stood`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
-// over what it had begun, as long as ENOUGH of them draw. Then the version is filled up to WANT from ~/cpuw/waiting.json, addresses of VMs that `bank` took in and that have nothing
-// to do. A player gets at most ENOUGH, so the rest stands ready, loaded with this version. What was found and done is in ~/cpuw/exchanges.jsonl
-// Standstills and late answers are short, so they are no hurry: for them alone a VM goes only 10 minutes after the last one, not while another joins, and late answers do not count
+// than the middle one, or has a bad line (see `lines`), or stands still (see `stood`), or does not draw at all because the running world reaches it too late, is ended, as long as ENOUGH
+// go on drawing. While somebody flies only a silent one goes here, and `lighten` looks after slow pictures. No VM comes in: a new one has not drawn the towns yet, and then holds up
+// the pictures of whoever flies there. It comes with the next version, which is warmed as a whole (warm.mjs once). A player gets at most ENOUGH, so a version starts with more than that.
+// What was found and done is in ~/cpuw/exchanges.jsonl
+// Standstills and late answers are short, so they are no hurry: for them alone a VM goes only 10 minutes after the last one, and late answers do not count
 // when most VMs give them in the same round, because then it is the gateway or its road
 // Half of the good VMs stand still for 100 to 360 ms while they draw for somebody who flies over new ground, and for 1 to 30 ms at rest, so one that draws has another limit
 const SHORT = ['stood still', 'late answers'], DRAWS = 500; // ms
 const lately = new Map;
-let joining = false, went = 0;
+let went = 0;
 const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
 // A gateway that stood still, or got late answers from most drawing VMs, twice in five rounds: an ALARM with the numbers. Nobody is sent to the other gateway by that
 const troubled = new Map, upset = r => r.stood_ms > STOOD || r.late_vms > r.asked_vms / 2;
@@ -554,7 +555,7 @@ async function lighten(link = 'link') {
   if (!SLOTS.includes(slot)) throw Error('The link does not lead to one of our versions');
   const h = await health(slot), draws = new Set(h.connected.filter(c => !c.syncing).map(c => machines[c.id - 1])), delays = h.nodes.map(n => n.delayMs).sort((a, b) => a - b), look = `awk '/^cpu /{print $9, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat; awk '$1=="pgpgin"{print $2/1024}' /proc/vmstat`;
   const worst = (await Promise.all(read(slot).banks.filter(a => draws.has(a)).map(async a => {
-    const t = await on(a, `${look}; sleep 5; ${look}`).then(t => t.split(/\s+/).map(Number), () => null), late = (h.nodes.find(n => machines[n.id - 1] === a)?.delayMs ?? 0) - delays[delays.length >> 1];
+    const t = await on(a, `${look}; sleep 5; ${look}`).then(t => t.split(/\s+/).map(Number), () => null), n = h.nodes.find(n => machines[n.id - 1] === a), late = Math.max(n?.delayMs ?? 0, n?.oldest ?? 0 /* what it still owes */) - delays[delays.length >> 1];
     const mb = t ? t[5] - t[2] : 0, stolen = t ? 100 * (t[3] - t[0]) / (t[4] - t[1]) : 100; // no answer is the worst
     return {address: a, machine: machines.indexOf(a) + 1, read_mb: Math.round(mb), stolen: +stolen.toFixed(1), late, bad: Math.max(mb / READS, stolen / STOLEN, late / LATE)};
   }))).filter(r => r.bad > 1).sort((a, b) => b.bad - a.bad).slice(0, Math.max(0, Math.min(3, draws.size - ENOUGH)));
@@ -563,27 +564,23 @@ async function lighten(link = 'link') {
   console.log(worst.length);
 }
 async function exchange(rows) {
-  const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
+  const slot = await serving('link');
   if (slot === 'live' || slot === null) return;
   const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), all_late = rows.some(r => r.role === 'gateway' && r.late_vms > r.asked_vms / 2), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > DRAWS && 'stood still', r.latest_ms > DRAWS && !all_late && 'late answers', r.late > LATE && 'late'].filter(Boolean);
   for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
   for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
-  const calm = !joining && Date.now() - went > 600000, bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => (calm || !SHORT.includes(f)) && v.every(x => x.includes(f))); });
+  const calm = Date.now() - went > 600000, bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => (calm || !SHORT.includes(f)) && v.every(x => x.includes(f))); });
   if (bad) {
     const others = mine.filter(r => r !== bad && !r.silent && !r.away).length, {address, at, role, busy, free_mb, worker_mb, worker_s, ...what} = bad;
+    // Asked again now, not once a minute. Hands off while somebody flies: then only one that says nothing at all goes, and `lighten` looks after slow pictures
+    const flies = flying(await health(slot).catch(() => ({pilots: 1, streams: []}))) > 0, goes = others >= ENOUGH && (!flies || faults(bad).some(f => ['silent', 'away'].includes(f)));
     lately.delete(address); // said again after three more minutes
-    say({...what, why: faults(bad), others, ended: others >= ENOUGH, waiting: waiting.length});
-    if (others >= ENOUGH) {
+    say({...what, why: faults(bad), others, ended: goes});
+    if (goes) {
       went = Date.now();
       await end(slot, address);
     }
   }
-  if (joining || !waiting.length || read(slot).banks.length >= WANT) return;
-  writeFileSync(list, JSON.stringify(waiting.slice(1)));
-  say({slot, joins: machines.indexOf(waiting[0]) + 1, waiting: waiting.length - 1});
-  // It takes 5 minutes, and the watch goes on meanwhile
-  joining = true;
-  run(900, 'node', `${HOME}/versions/${read(slot).version}/platform/deploy/builder/game.mjs`, 'add', String(slot), waiting[0]).catch(e => say({slot, stays_out: machines.indexOf(waiting[0]) + 1, why: e.message.slice(-300)})).finally(() => joining = false);
 }
 const HOST = `awk '$4=="00"{print substr($1,1,16); exit}' /proc/net/if_inet6`, dotted = h => h.match(/.{4}/g).join(':');
 async function guard() {
@@ -615,10 +612,10 @@ async function guard() {
       if (g.address === front) for (const r of drawn) Object.assign(r, ways.get(r.address));
     }));
     alarm(rows);
-    // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
+    // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies, be it the test player that keeps them warm
     const busy = new Set;
     for (const s of SLOTS) {
-      const h = await health(s).catch(() => null), delays = h && flying(h) ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
+      const h = await health(s).catch(() => null), delays = h?.pilots ? /* also the test player that keeps them warm */ h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
       if (h && flying(h)) busy.add(s);
       for (const r of rows) if (h && r.role === 'drawing' && r.slot === s) {
         r.away = h.connected.some(c => c.id === r.machine && !c.syncing) ? 0 : 1;
@@ -631,7 +628,7 @@ async function guard() {
     renameSync(HOME + '/hosts-away.new', HOME + '/hosts-away.json');
     await exchange(rows);
     if (restarted && drawing(await health(restarted.slot).catch(() => ({connected: []}))) < read(restarted.slot).banks.length) continue;
-    restarted = rows.filter(r => r.role === 'drawing' && r.free_mb < LOW && (!busy.has(r.slot) || rows.filter(o => o.slot === r.slot && o !== r && !o.silent && !o.away).length >= ENOUGH)).sort((a, b) => a.free_mb - b.free_mb)[0] ?? null;
+    restarted = rows.filter(r => r.role === 'drawing' && r.free_mb < (busy.has(r.slot) ? LEFT : LOW)).sort((a, b) => a.free_mb - b.free_mb)[0] ?? null;
     if (restarted) { console.log(`Machine ${restarted.machine} has ${restarted.free_mb} MB left: its worker starts again`); await on(restarted.address, `sudo systemctl restart cpuw-worker${restarted.slot}`); }
   } catch (e) { console.error(e.message); }
 }
