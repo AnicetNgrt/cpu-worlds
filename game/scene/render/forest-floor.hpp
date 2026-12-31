@@ -84,8 +84,8 @@ inline Spot spot(const Frame& f,V p,const terrestrial::Column& c,F S,F fold,F we
     return o;
 }
 // Share of the meadow left at that spot; under: shade(c), less where no floor is laid. It thins out over the width of its own groups and breaks up into tufts close by; a narrow half-covered rim would be drawn as a line.
-inline F meadow(const Spot& o,F under,F width){
-    return landcover::density(1.f-under*sat(.70f-.22f*o.moist+.20f*o.depth),.38f*o.n19+.38f*o.n7+.34f*o.n2+.34f*o.n1+.34f*o.n03+.26f*o.n01,smooth(9.f,2.f,width));
+inline F meadow(const Spot& o,F under,F trees,F width){
+    return landcover::density(1.f-under*sat(.70f+.23f*smooth(.53f,.80f,trees)-.20f*o.moist+.16f*o.depth),.38f*o.n19+.38f*o.n7+.34f*o.n2+.34f*o.n1+.34f*o.n03+.26f*o.n01,smooth(9.f,2.f,width));
 }
 inline void lay(const Frame& f,const Intersection& hit,const terrestrial::Column& c,F pixel,F footprint,F h,F resolved,F roots,F shore,
                 F wet,V& receiver,seedbedLight::Patch& film){
@@ -144,12 +144,12 @@ inline void lay(const Frame& f,const Intersection& hit,const terrestrial::Column
     // Meadow stands on in light gaps and in loose groups, not evenly.
     // A closed turf under scattered trees keeps no carpet of dead leaves.
     const F turf_=hi(hi(coastTurf(f,hit,c,h,width),townTurf(f,hit,h)),community::bank(hit.field.riverCover,hit.field.margin))*smooth(.10f,.50f,c.sward);
-    herbs=hi(meadow(o,under,width),turf_);
+    herbs=hi(meadow(o,under,c.trees,width),turf_);
     // The sward of an open wood grows through the leaves. Close by the
     // blades themselves cover part of them. Where blades are no longer
     // drawn the ground carries the colour of the same sward, in tufts.
     const F far=smooth(.004f,.045f,width);
-    const F turfed=hi(sat(c.sward)*(.45f+.45f*far)*(1.f-.65f*smooth(.55f,.85f,c.trees)),.96f*turf_);
+    const F turfed=hi(sat(c.sward)*(.45f+.45f*far)*(1.f-.70f*smooth(.55f,.85f,c.trees)),.96f*turf_);
     const F mottle=.13f*n2+.12f*n1+.10f*n7+.12f*n03;
     receiver=receiver*(V(1.f)+V(mottle,.8f*mottle,.6f*mottle)*(under*turfed));
     const F area=under*(1.f-turfed)*sat(roots)*(1.f-sat(film.exposed))*smooth(.09f,.74f,shore);

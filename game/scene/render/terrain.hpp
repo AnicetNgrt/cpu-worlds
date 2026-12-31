@@ -255,6 +255,7 @@ inline F woodlandArea(F cover,const Intersection& hit,F h,F width=F(0.f)){
     return mix(local,cover,smooth(.5f*cell,cell,width));
 }
 #include "birch.hpp"
+#include "wild-tree.hpp"
 #include "seed-dispersal.hpp"
 #include "field-stone.hpp"
 #include "rock-coast.hpp"
@@ -1227,13 +1228,13 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             // Where the land is known step by step, its sheet says the colour, and from about a metre wide on all the rest: no old rule adds plants, snow or shapes there.
             landlook::Surface land;
             if(!waterOnly&&id==0&&landsheet::on()){
-                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),smooth(2140.f,1274.f,hit.t*1.e6f),s.snow,s.bank);
+                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),s.snow,s.bank);
                 {const F rest=1.f-s.coral*s.washed;land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
                 if(any(land.share>0.f)){
                     // Two colours stand for one ground: `albedo` with its plants, `exposed` as it lies under standing trees. Close by, both leave the grass its own colour, or cells with and without a tree would show as squares.
-                    const F old=1.f-land.shape,grass=sat(column.grass),plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
+                    const F old=1.f-land.shape,grass=sat(column.grass),plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share*(1.f-column.crowns),land.shape);const V root=terrestrial::rootPower(land.bare.colour);
                     bareSand=hi(bareSand*old,land.dune);dryLand=dryLand*old;
-                    column.trees=column.trees*old;column.crowns=column.crowns*old;column.grass=column.grass*old;column.frost=column.frost*old;
+                    column.grass=column.grass*old;column.frost=column.frost*old;      // the crowns stay: the same stand is drawn over this floor at every distance
                     column.albedo=mix(column.albedo,root,mine);exposed=mix(exposed,root,mix(land.share*(1.f-grass),land.share,land.shape));column.soil=mix(column.soil,root,land.share);column.bedrock=mix(column.bedrock,root,land.share);
                 }
             }

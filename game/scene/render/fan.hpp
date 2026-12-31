@@ -140,7 +140,7 @@ template<bool grad> inline lithosphere::Result<F> sample(F u,F v){
     auto p=data().rows;
     return lithosphere::hermite<grad>(u-i,v-j,read(spot,p),read(spot,p+1),read(spot,p+width),read(spot,p+width+1));
 }
-// The same hillslope used by server/trees.mjs. Evaluate the analytic
+// The same hillslope that carries every root. Evaluate the analytic
 // derivative at a tree's physical root. The upper and lower profiles
 // use distinct material axes. Crests visible between the old 516 m
 // cells can reject a tree even when both parent slopes are gentle.

@@ -48,21 +48,3 @@ function load(path){
 }
 
 export const life=load(process.env.PERI_BIOSPHERE)
-
-// This axis is shared with the native ephemeris. It affects root acceptance
-// and growth only. The coordinates used to address solid terrain stay fixed.
-export function rootedLatitude(n){
-  if(!life?.seasonal)return n[1]
-  return n[0]*.4300017810761546-n[1]*.793849441986747-n[2]*.4300017810761546
-}
-
-export function treeCollar(latitude){
-  if(life?.model===7704){
-    const f=Math.fround
-    const d=f(life.edge-Math.abs(f(latitude)))
-    const w=Math.min(1,Math.max(0,f(d/life.span)))
-    return f(f(w*w)*f(3-2*w))
-  }
-  const x=Math.min(1,Math.max(0,(.865-Math.abs(latitude))/.218))
-  return x*x*(3-2*x)
-}
