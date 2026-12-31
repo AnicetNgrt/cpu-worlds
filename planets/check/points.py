@@ -30,8 +30,9 @@ def draw(world, n, out, seed, kind, program, threads):
     for f in [built, *pathlib.Path(game.DATA, 'server').iterdir()]:
         if f.exists() and not (server / f.name).exists():
             (server / f.name).symlink_to(f)
+    now = pathlib.Path(game.DATA, 'world/time').read_text().strip()      # also for the sea ice, which else follows the real clock and moves points at its edge
     env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'LC_ALL': 'C', **maker.settings('gateway'), 'PERI_SITES': ','.join(cities), 'GAME_SERVER': str(server),
-           'NOW': pathlib.Path(game.DATA, 'world/time').read_text().strip(), 'CAMERAS': str(out / 'cameras')}
+           'NOW': now, 'TEST_ICE_CLOCK': now, 'CAMERAS': str(out / 'cameras')}
     views = subprocess.run(['node', HERE / 'points.mjs', world, str(n), str(seed if seed is not None else random.SystemRandom().randrange(10**9)), *([kind] if kind else [])], cwd=game.DATA, env=env, check=True, stdout=subprocess.PIPE, text=True).stdout
     (out / 'views.txt').write_text(views)
     subprocess.run(['rm', '-rf', server], check=True)
