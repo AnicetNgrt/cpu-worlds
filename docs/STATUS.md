@@ -39,10 +39,10 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
 **Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). An answer takes 20 to 24 minutes, the goal is 10.
-**Live since 04:11 UTC, `8385d008`** (`73782517` with Vesper's bright nights and the stars near Aurelia): 250 of 250, no crash, 13 minutes from ask to answer, before 24. Its cycles are those of `076e861c`, corrected for the processor. Dearer in both checks: Fjord 1.14 and 1.19, Volcano 1.09 and 1.23. Known faults: Aurelia's storm from close is smeared, a birch stands on one arrival spot of Birch wood.
+**Live since 04:11 UTC, `8385d008`** (`73782517` with Vesper's bright nights and the stars near Aurelia): 250 of 250, no crash, 13 minutes from ask to answer, before 24. It costs the same as `076e861c`; at the Fjord and the volcano old and new flown in turn on one VM took 0.97 to 1.02 of the time. Known faults: Aurelia's storm from close is smeared, a birch stands on one arrival spot of Birch wood.
 **The version for 05:00 UTC** also brings the ropes of the rock towns and the ships drawn faster (`c6b4b61c`, `d3c2893d`): arrival at Rock island 132 to 104 billion cycles a picture, the wreck 132 to 113, one round each. Its 250 flights are their check.
-**The round goes to `8385d008`** by itself, all five languages are built for it. The round on `076e861c` ended with 6,740 of 16,395 runs. When players go back to an older version, as from 04:06 to 04:11 to `317aedff`, the round no longer follows.
-**The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. The page's scores are not touched: each language flies beside C++ on the same VM, all 8,232 pairs were checked. The cost of a version in the check is being repaired.
+**The round is on `8385d008`** with 250 new flights since 04:14 UTC, all five languages since 04:18. The new flights stay at their places, about 25 travel on purpose. When players go back to an older version, as from 04:06 to 04:11 to `317aedff`, the round no longer follows.
+**The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. The page's scores are not touched: each language flies beside C++ on the same VM, all 8,232 pairs were checked. The check will count instructions instead, because cycles also grow on busy hosts.
 **Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed. In C++ 1 of 2,459 runs is wrong.
 **Speed against C++,** pairs on one VM, all rounds kept: Odin 0.95, Blood 0.81, FTLC 0.62, Rattle 0.51.
 **Wrong pictures, causes found:** two in the C++ build, repaired in `34f9d6a7`; with it Odin draws 180 of 180 test pictures like C++, and all 9 wrong flights of Blood are of this kind. In FTLC a mixed-up name under loose stones, 21 flights (`b5e6d823`). At Ship street a number too large for its type in Odin, repair in test. At Carved town the order in which FTLC goes through a table, repair in test.
@@ -50,7 +50,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **Lost runs:** 0.3 of 100, before 7.2.
 **Cost:** 79 dollars an hour for up to 400 VMs, 141 for the round on `076e861c`.
 **Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
-**Next:** 250 new flights that stay at their places, 25 of them with the travel; FTLC's pictures; towns ready faster; ground from ready tiles in the benchmark, tested: 3 times fewer cycles on one flight, the same pictures.
+**Next:** FTLC's pictures; towns ready faster; ground from ready tiles in the benchmark, tested: 3 times fewer cycles on one flight, the same pictures.
 
 **Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery. `tools/pair` is off until it has a VM of its own.
 
