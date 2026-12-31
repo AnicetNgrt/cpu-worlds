@@ -2,6 +2,7 @@
 #include "core.h"
 #include "simd.hpp"
 #include <cstdlib>
+#include <optional>
 namespace peri::metropolis {
 // Linear diffuse-white response on the two sides of a surface. The shared
 // visibility test is on the physical segment from the receiver to a light.
@@ -19,6 +20,14 @@ struct LampScope {
     ~LampScope(){ current=previous; }
     LampScope(const LampScope&)=delete;
     LampScope& operator=(const LampScope&)=delete;
+};
+// Water shows every lamp in its waves. Whoever draws it sets this around its question for lamp light: back() says how much of the light from `way` (a lamp that looks `wide`
+// radians across) the waves send to the eye. The answer adds up in sum, with the same shadows as the matte light.
+struct LampMirror {
+    static inline thread_local LampMirror* now=nullptr;
+    const void* owner;F(*back)(const void*,V way,F wide);V sum=V(0);bool bare;LampMirror* before;      // bare: without shadows, for who knows them already; costs no ray
+    LampMirror(const void* o,F(*b)(const void*,V,F),bool bare_=false):owner(o),back(b),bare(bare_),before(now){now=this;}~LampMirror(){now=before;}
+    LampMirror(const LampMirror&)=delete;LampMirror& operator=(const LampMirror&)=delete;
 };
 // Who asks for lamp light: 0 walls and paving, 1 soil, 2 grass and leaves. PERI_CIV_LAMPFEW=2: one shadow ray per lamp for 1 and 2, always to the middle of the lamp; 3: none at all for 2.
 struct PlantsAsk {static inline thread_local int now=0;int before;explicit PlantsAsk(int k):before(now){now=k;}~PlantsAsk(){now=before;}};

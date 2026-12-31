@@ -1190,7 +1190,7 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
     F ct=sqrtF(.4375f+.5625f*sq(c));
     F reflection=.5f*(sq((.75f*c-ct)/(.75f*c+ct))+sq((c-.75f*ct)/(c+.75f*ct)));
     F camera=sq(pixel/hi(.01f,hit.t*1.e6f))*(1.f/24.f);
-    auto lobe=[&](V axis,float radius){
+    auto lobe=[&](V axis,auto radius){
         F ci=sat(dot(wave,axis)),co=angle;
         F a2=variance+camera+(.125f*radius*radius);
         V hv=axis-d;
@@ -1246,6 +1246,13 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
     V gleam;
     if(incident){
         gleam=incident->field.primary*lobe(k,main)+incident->field.secondary*lobe(sunlight(),red);
+        const V lamps=incident->field.artificial;const F matte=lamps.x+lamps.y+lamps.z;const auto lampLit=(runoff>0.f)&(matte>.00001f)&(hit.t*1.e6f<442.f);
+        if(any(lampLit)){      // lamps in the ripples, by the same lobe
+            using Lobe=decltype(lobe);metropolis::LampMirror mirror(&lobe,[](const void* o,V way,F wide){return (*static_cast<const Lobe*>(o))(way,wide);},true);
+            const metropolis::LampWanted lampsFor_(lampLit,21);const V all=metropolis::lampFront(d*(hit.t*1.e6f),ng,-d,F(.41f));      // the share that gets past boats and walls is known from the matte light
+            const F open=smooth(.00001f,.0001f,matte)*lo(F(1),matte/hi(F(1.e-9f),all.x+all.y+all.z));
+            gleam=gleam+sel(lampLit,mirror.sum*(open*smooth(442.f,365.f,hit.t*1.e6f)),V(0));
+        }
     }else{
         F shine=visibility*lobe(k,main);
         if(frame.dome){

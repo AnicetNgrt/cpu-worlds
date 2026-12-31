@@ -1952,7 +1952,16 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         if(!wash::Scope::now.soft(wash::Scope::now.owner,d*(hit.t*1.e6f)+sea.gradient*3.2f,use,a,b)){a=visibility/hi(.001f,clearSky);b=amberVisibility/hi(.001f,clearSky);}      // the waves bend the light on its way down: no edge of the shade stays straight
         soaked=mix(visibility,clearSky*(.45f*a+.55f*visibility/hi(.001f,clearSky)),use);soakedAmber=mix(amberVisibility,clearSky*(.45f*b+.55f*amberVisibility/hi(.001f,clearSky)),use);
     }
-    if(litWater)field.receive(frame,hit,d,n,ng,wave,soaked,soakedAmber,1.f-shore,illumination);
+    V lampPath(0);      // lamps in the waves: the same facets that glitter under the suns
+    if(litWater){
+        const bool lamps=metropolis::pelagosLamps()&&any(shore<1.f);
+        const auto make=[&]{return SeaGlint(n,wave,d,angle,nv,sea,pixel/hi(.001f,hit.t*1.e6f));};
+        struct Facets {decltype(make)& of;std::optional<SeaGlint> now;} facets{make,{}};      // worked out when the first lamp asks
+        std::optional<metropolis::LampMirror> mirror;
+        if(lamps)mirror.emplace(&facets,[](const void* o,V way,F wide){Facets& q=*static_cast<Facets*>(const_cast<void*>(o));if(!q.now)q.now.emplace(q.of());return q.now->disc(way,wide);});
+        field.receive(frame,hit,d,n,ng,wave,soaked,soakedAmber,1.f-shore,illumination);
+        if(mirror)lampPath=mirror->sum*(1.f-shore);
+    }
     if(litWater&&district.front&&district.front->ice){
         auto& plate=*district.front->ice;
         plate.primary=field.primary;
@@ -2316,6 +2325,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         const F aperture=pixel/hi(.001f,hit.t*1.e6f);
         radiance=radiance+worldGlint(field,n,wave,d,angle,nv,sea,aperture,1.f-shore);
     }
+    radiance=radiance+lampPath;
     if(retain){
         auto& m=submerged::view.still;
         m.second=body;

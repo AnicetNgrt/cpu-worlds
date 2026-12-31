@@ -93,7 +93,7 @@ for await (const id of createInterface(process.stdin)) {
     for (let i = 0; i < 6000; i++) {
       const r = reach * Math.sqrt(draw()), t = draw() * 6.283185307, q = spread(r * Math.cos(t), r * Math.sin(t)), l = land(body, q), ground = F.heightAt(p0, q.map(v => v * (R(body) + l.h + 40))) , h = l.h + 40 - ground, at = q.map(v => v * (R(body) + h + .12)); c.columns++
       const course = town.course(at, thin), roof = course.predict(q, 40, 1); if (!roof) { if ((town.nearest(at, .5)?.gap ?? 1) < .01) c.built++; continue } c.built++
-      if (l.wet && h < SEA + .05) { if (roof.distance > .5 && roof.distance < 6 && Array.from({length: 4}, (_, k) => town.course(add(at, q, .8), thin).predict(turned(q, k * 1.5708), 8, 1)).every(Boolean)) c.flooded++; continue }
+      if (l.wet && h < SEA + .05) { if (roof.distance > .5 && roof.distance < 6 && Array.from({length: 16}, (_, k) => town.course(add(at, q, .8), thin).predict(turned(q, k * Math.PI / 8), 8, 1)).filter(Boolean).length > 13) c.flooded++; continue }  // walls all round, but for a door and a window: open water between the piles of a pier is no flood
       const g = roof.distance + .12; if (g > .3 && g < 1.9 && -dot(roof.normal, q) > .7) { c.low++; if (c.floating.length < 12) c.floating.push([round(g), ...at.map(v => round(v, 10))]) }
     }
     found.columns = c
