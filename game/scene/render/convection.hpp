@@ -3109,7 +3109,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         F remain=open*incoming->trans;
         F first=lo(depth,incoming->depth);
         const F through=mask(remain,opaque&active);
-        sum=sum+(physical?V(.000441f,.002116f,.007056f):f.hasDecks()?V(.021f,.046f,.084f):V(.142f,.063f,.049f))*(through*nightfall::left(dot(norm(o+d*lower),key())));
+        sum=sum+(physical?V(.000441f,.002116f,.007056f):f.hasDecks()?V(.021f,.046f,.084f):V(.142f,.063f,.049f))*(physical||f.hasDecks()?through*nightfall::left(dot(norm(o+d*lower),key())):through);
         remain=remain-through;
         F shoulder=hi(0,maxComp(sum)-.756f);
         V mapped=sum*((.756f+shoulder/(1+3.33f*shoulder))/(.756f+shoulder));
@@ -3808,7 +3808,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     // A pressure horizon has no far-side starlight. A ship in front of it
     // still receives exactly the foreground transfer up to its own depth.
     const F through=mask(remain,opaque&active);
-    sum=sum+(physical?V(.000441f,.002116f,.007056f):f.hasDecks()?V(.021f,.046f,.084f):V(.142f,.063f,.049f))*(through*nightfall::left(dot(norm(o+d*lower),key())));
+    sum=sum+(physical?V(.000441f,.002116f,.007056f):f.hasDecks()?V(.021f,.046f,.084f):V(.142f,.063f,.049f))*(physical||f.hasDecks()?through*nightfall::left(dot(norm(o+d*lower),key())):through);
     remain=remain-through;
     if(stage){
         opaque=opaque&active;
