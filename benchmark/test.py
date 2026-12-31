@@ -127,14 +127,17 @@ def place(vms, first=now - 5000):
 
 good = [(f'g{i}', 0.99, f'h{i}') for i in range(20)]
 assert place([*good, ('bad', 0.7, 'x'), ('so', 0.85, 'y')]) == ['bad', 'so'], 'VMs with too few cores go back'
-assert place([*good[:16], *((f'b{i}', 0.5 + i / 100, 'x') for i in range(4))]) == ['b0', 'b1'], 'the worst go first, and enough stay'
+assert place([*good[:16], *((f'b{i}', 0.5 + i / 100, 'x') for i in range(4))]) == ['b0'], 'the worst go first, and enough stay'
 assert place([*good[:12], ('bad', 0.5, 'x')]) == [], 'nobody goes while too few work'
 assert place([*good[:4], *((f'n{i}', 0.85, f'n{i}') for i in range(20)), ('bad', 0.7, 'x')], first=now - 60) == ['bad'], 'the limit is lower while good places are short'
+assert place([*good[:4], *((f'n{i}', 0.7 + i / 1000, f'n{i}') for i in range(20))], first=now - 60) == [], 'nobody goes while there is nothing better'
 db.executemany('insert into unused(at, flight, language, n, vm, how) values(?,?,?,?,?,?)', [(now - 9000, 'f', 'cpp', 0, 'old', 'stolen')] * 3)
 assert place([*good, ('old', 0.93, 'x'), ('here', 0.94, 'x'), ('better', 0.96, 'x'), ('other', 0.93, 'y')]) == ['here', 'old'], 'nobody stays on a host that took many runs today, unless it is good now'
 place([*good[:17], ('bad', 0.5, 'x')])
 db.executemany('insert into vm(name, first, heard, cores, tested, host) values(?,?,?,?,?,?)', [(name, now - 60, now, cores, now, name) for name, cores in (('new', 0.6), ('new2', 0.99), ('new3', 0.99))])
 assert [queue.poor(db, db.execute('select * from vm where name=?', (n,)).fetchone(), now) for n in ('bad', 'new', 'new2')] == [False, True, False], 'who flies waits until new VMs have flown, a new one goes at once'
+db.execute("delete from vm where name='bad'"), db.execute("update vm set cores=0.4 where name like 'g%'")
+assert queue.poor(db, db.execute("select * from vm where name='new'").fetchone(), now), 'a new one goes also when many of those at work have it worse'
 
 # A worker throws away answers that it does not know, and tries again until it gives up
 with open(f'{HERE}/worker.py') as f:
@@ -192,6 +195,26 @@ begin(ago=line.NEWS + 1)
 db.execute("insert or replace into run(flight, language, n, state) values('f', 'check', 9, 'running')")
 assert goes(*olds) == [] and line.tried(db)['next']['at'] > time.time() - 9, 'nothing is tried while a check flies, and that time does not count'
 db.execute("delete from run where language='check'")
+
+# A flight in which C++ does not repeat waits, and goes on when C++ is steady after all
+KEY = '30-' + 'a' * 24 + 't' * 12
+db.execute("delete from run where flight='u'"), line.tools(next=None)
+db.executemany("insert into run(flight, language, n, key, state) values('u',?,?,?,'waiting')", [('cpp', 5, KEY), ('odin', 5, KEY)])
+line.right, line.off, had = lambda *a: {}, lambda *a: '', (line.right, line.off)
+
+
+def cpp_flew(wrong, right_):
+    db.execute("delete from unused where flight='u'"), db.execute("delete from result where flight='u'")
+    db.executemany("insert into unused(at, flight, language, n, key, how, numbers) values(1,'u','cpp',?,?,'wrong','{}')", [(n, KEY) for n in range(wrong)])
+    db.executemany("insert into result(at, flight, language, n, key) values(1,'u','cpp',?,?)", [(n, KEY) for n in range(right_)])
+    line.limit(db, 'u', 'cpp', KEY)
+    return {s for s, in db.execute("select state from run where flight='u'")}
+
+
+assert cpp_flew(1, 1) == {'waiting'} and cpp_flew(2, 9) == {'failed'} and line.unsteady(db) == {'u'}, 'nobody is measured where C++ does not repeat'
+assert cpp_flew(2, 20) == {'waiting'} and not line.unsteady(db), 'all go on when it is steady after all'
+line.right, line.off = had
+db.execute("delete from run where flight='u'")
 
 # The keeper brings new code to all VMs only when it has passed
 did, has, files = [], {'code': '', 'next': None, 'checks': False}, {'line.py': b'a', 'worker.py': b'b'}

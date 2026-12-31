@@ -46,14 +46,15 @@ AGAIN = 2  # times that one run is taken again at most, whatever the reason
 # that differ and touch each other, and the share in any square of 32 x 32. worker.py measures all four
 RIGHT = (0.02, 2, 4, 0.05)
 ODD = 0.1  # of a flight's runs in one language may have wrong pictures, and one may in any case. They never count for its speed and are flown again
+UNSTEADY = 'C++ does not draw this flight the same each time'
 PAIR = 2  # right runs that a flight needs in a language before it has a speed
 PRICE = 0.2  # dollars for one VM and hour
 CORES = 0.9, 0.8  # A VM that gets less than this share of its cores in the test of worker.py goes back. Measured in 4 hours: 29 of 100 runs are lost to the host below 0.8, 7 below 0.9, 2 above.
-# The second counts while fewer than one in GOOD of the new places have the first
+# The second counts while fewer than one in GOOD of the new places have the first. While so few have the second either, Boat has nothing better and none goes
 GOOD = 4
 CROWD = 4  # A new VM goes back too when its host already has this many of ours: they would take the time from each other,
 BUSY = 21600, 3, 0.2, 0.95  # and any VM on a host that took so many runs and such a share of them in the last hours, unless the test finds this much there now
-STAND = 0.9  # No VM goes back when fewer than this share of those wanted would be left, and those with the least go first
+STAND = 0.95  # of the wanted VMs are always at work: 20 of 400 are on their way at most. Those with the least of their cores go first
 START = 60, 9  # seconds that a program needs to get ready, and for each town besides: measured 50 to 80 with none, 230 to 270 with 22. A VM does not change to what others will be done with sooner
 FIRST = 20  # while more first runs than this wait, no VM takes a repeat that could do one of them sooner than those that are there already
 AHEAD = 2  # Every flight gets its first run in all languages, then its second, and so on. A VM goes this many runs ahead before it changes towns
@@ -77,7 +78,7 @@ NEW = 600  # seconds in which a picture file is not deleted: the run that brough
 TRIAL = 80  # VMs at most that fly trials: checks of a commit that is not meant for players
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 TRY = 5  # VMs at once that work with a new line.py and worker.py first. The new line.py runs beside the old one, which hands on to it what these VMs say. All others go on with the old ones
-TRIED = 900  # seconds that these have to bring
+TRIED = 1200  # seconds that these have to bring them. One of two new VMs has its first result by then in 99 of 100 cases, in 15 minutes in 90 to 95
 GOOD_RUNS = 5, 4  # so many good runs, from so many VMs, one of which at least was new. Else the old ones stay
 NEWS = 120  # Only VMs that have flown nothing yet are taken in the first seconds: a fault in how a VM begins shows only there
 SILENT = 60  # seconds without a word until a run counts as lost,
@@ -620,10 +621,13 @@ def judge(db, flight, key, right):
 
 
 def limit(db, flight, language, key):
-    """Ends the flight in a language that draws it wrong too often. Without C++ no other language can be measured on it."""
+    """Ends the flight in a language that draws it wrong too often. Without C++ no other language can be measured on it. It goes on when enough right runs of C++ came."""
     good, wrong = (db.execute(f'select count(*) from {of} where flight=? and language=? and key=? and n >= 0', (flight, language, key)).fetchone()[0] for of in ('result', "(select * from unused where how='wrong')"))
-    if not fits(good, wrong):
-        words = 'C++ does not draw this flight the same each time' if language == 'cpp' else 'Its pictures are not right'
+    if fits(good, wrong):
+        if language == 'cpp':
+            db.execute("update run set state='waiting', why=null where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and state='failed' and why like ? and n >= 0", (flight, key[:15], key[27:], f'{UNSTEADY}%'))
+    else:
+        words = UNSTEADY if language == 'cpp' else 'Its pictures are not right'
         last = off(json.loads(db.execute("select numbers from unused where flight=? and language=? and key=? and how='wrong' order by at desc limit 1", (flight, language, key)).fetchone()[0]), right(db, flight, of_cpp(key)))
         db.execute("update run set state='failed', why=? where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and (language=? or ?='cpp' and language != 'check') and state='waiting' and n >= 0",
                    (f'{words}: {wrong} of {good + wrong} runs are wrong. {last or ""}', flight, key[:15], key[27:], language, language))
@@ -721,9 +725,9 @@ def page():
             sure = all(e is not None for _, e, _ in v)
             totals[l] = [round(sum(x for x, *_ in v) / len(v), 3), round(200 * math.sqrt(sum((x * e) ** 2 for x, e, _ in v)) / sum(x for x, *_ in v), 2) if sure else None]
     runs = {(f, l): [d or 0, n] for f, l, d, n in db.execute("select flight, language, sum(state='done'), count(*) from run where n >= 0 group by 1, 2")}
-    out, reasons, wrong, keys = [], {}, {}, {k for k, in db.execute('select distinct key from run')}
+    out, reasons, wrong, keys, twice = [], {}, {}, {k for k, in db.execute("select distinct key from run where language != 'check'")}, sorted(unsteady(db))
     for (f, l, key), n in wrongs(db).items():
-        if key in keys:
+        if key in keys and (l == 'cpp' or f not in twice):  # where C++ does not repeat nobody can be right
             wrong.setdefault(f, {})[l] = n
     for f, l, why in db.execute('select flight, language, why from run where n >= 0 and why is not null order by heard'):
         reasons.setdefault(f, {})[l] = why
@@ -743,7 +747,6 @@ def page():
     drawing = [f'{f} in {l}' for f, l in db.execute("select flight, language from run where state='running' order by n < 0 limit 3")]
     rate = db.execute('select count(*) from result where n >= 0 and at > ?', (time.time() - 600,)).fetchone()[0] / 10
     more, alarm = state(db), tools().get('alarm', '')
-    twice = sorted(unsteady(db))
     db.close()
     known = len(os.listdir(f'{HOME}/flights'))
     behind = sorted(shown - {l for _, l in runs})
@@ -1097,15 +1100,15 @@ class Queue(http.server.BaseHTTPRequestHandler):
         return {'ahead': next_}
 
     def poor(self, db, me, now):
-        """Whether this VM has a bad place and may go. Of those that have flown STAND of the wanted stay, and those with the least of their cores go first. A new one costs less: for it the new ones count too."""
+        """Whether this VM has a bad place and may go. A new one costs next to nothing and goes at once. Of those that have flown STAND of the wanted stay, and those with the least of their cores go first."""
         here = 'left is null and heard > ?'
         came = [c for c, in db.execute('select cores from vm where first > ? and cores is not null', (now - 900,))]  # as good as they are now, and that is after the first test for most
-        least = CORES[len(came) > 9 and sum(c >= CORES[0] for c in came) * GOOD < len(came)]
+        least = CORES[0] if len(came) < 10 else next((c for c in CORES if sum(x >= c for x in came) * GOOD >= len(came)), 0)
         crowd = me['result'] is None and db.execute(f"select count(*) from vm where host=? and name != ? and {here}", (me['host'], me['name'], now - SILENT)).fetchone()[0] >= CROWD
-        if me['cores'] >= least and not crowd and not (me['cores'] < BUSY[3] and self.busy(db, me['host'], now)):
+        if me['cores'] >= least and not crowd and not (least and me['cores'] < BUSY[3] and self.busy(db, me['host'], now)):
             return False
-        others = [c for c, in db.execute(f'select coalesce(cores, 1) from vm where {here} and (result is not null or ?)', (now - SILENT, me['result'] is None))]
-        return sum(c < me['cores'] for c in others) < len(others) - STAND * tools().get('wanted', 0)
+        others = [c for c, in db.execute(f'select coalesce(cores, 1) from vm where {here} and result is not null', (now - SILENT,))]
+        return me['result'] is None or sum(c < me['cores'] for c in others) < len(others) - STAND * tools().get('wanted', 0)
 
     def busy(self, db, host, now):
         """Whether others on this host take too much of it, see BUSY."""
@@ -1173,7 +1176,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         alone(db, job)
         if mine and timed and run['language'] == 'cpp' and before and (after := right(db, run['flight'], cpp))['marks'] != before['marks']:
             judge(db, run['flight'], cpp, after)
-        elif how == 'wrong':
+        elif how == 'wrong' or how == 'done' and timed and run['language'] == 'cpp':
             limit(db, run['flight'], run['language'], run['key'])
 
     def broken(self, db, run, vm, now):
