@@ -13,6 +13,7 @@ line.py state                  one line of JSON: runs waiting, running and done,
 line.py library LANGUAGE NAME  the C library of the VM that built a program: that of the C++ program is the one that every VM must have
 line.py alarm WHY              what the page says is wrong ("" when it is over)
 line.py back VM...             their VMs stand on hosts of the live game and are deleted: their runs wait again
+line.py rest LANGUAGE          its program is known to be wrong: what waits of it in the round flies no more. What it has flown stays
 line.py leave VM...            there are too many VMs: these end when their run is done
 line.py save ADDRESS           where a copy of queue.db goes every hour, over ssh
 line.py report SECONDS         how well the last SECONDS went
@@ -455,6 +456,7 @@ def state(db):
     known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
     first = db.execute("select count(*) from run where n=0 and state in ('waiting', 'running') and language != 'check'").fetchone()[0]
     programs = dict(db.execute("select distinct language, program from run where language != 'check'").fetchall())
+    rests = [l for l, in db.execute("select distinct language from run where state='rests'")]
     broken = [l for l, bad, all_ in db.execute("select language, sum(state='failed'), count(*) from run where n=0 and state in ('done', 'failed') and language not in ('check', 'cpp') group by 1") if all_ >= FEW and bad > all_ / 2]  # does not start, or draws most flights wrong
     fly = db.execute("select count(*) from vm where step='flight' and left is null and heard > ?", (now - SILENT,)).fetchone()[0]
     plugs = [r[0] for r in db.execute("select name from vm where step='plug' and heard > ?", (now - SILENT,))]
@@ -475,7 +477,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'ended': ended, 'plugs': plugs, 'first': first, 'programs': programs, 'broken': broken, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'ended': ended, 'plugs': plugs, 'first': first, 'programs': programs, 'broken': broken, 'rests': rests, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -1288,6 +1290,10 @@ if __name__ == '__main__':
         print('{}')
     elif do == 'back':
         back(rest)
+        print('{}')
+    elif do == 'rest':
+        with database() as db:
+            db.execute("update run set state='rests' where language=? and state='waiting'", rest)
         print('{}')
     elif do == 'leave':
         with database() as db:
