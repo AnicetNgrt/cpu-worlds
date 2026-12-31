@@ -1407,6 +1407,10 @@ struct Frame {
         }
         melt.close();return melt.init(x,y,z,before);
     }
+    // A place that is no number would become the address of a table and end the program. It gets the ground of the pole instead, and the first of them is reported.
+    [[gnu::cold,gnu::noinline]] static void nowhere(int which,double x,double y,double z){
+        static std::atomic<bool> told{false};if(!told.exchange(true))std::fprintf(stderr,"GROUND: asked for on world %d at %g %g %g, which is no place\n",which,x,y,z);
+    }
     template<bool rooting=false,class Source=void,bool pointOnly=rooting> void init(int which,double x,double y,double z,
                                            const nursery::Roots* samples=nullptr,int lane=0)
 #if defined(PART_FRAME)||defined(PART_LOFT)
@@ -1415,7 +1419,8 @@ struct Frame {
         offshore2=0.f;offshoreFocus2=0.f;isled=false;
         quadratics=false;
         const double radius=planets[id][0]*1.e6;
-        const double len=std::sqrt(x*x+y*y+z*z);
+        double len=std::sqrt(x*x+y*y+z*z);
+        if(__builtin_expect(!(len>0.&&len<1.e12),0)){nowhere(which,x,y,z);x=z=0.;y=len=1.;}
         const double scale=radius/len;
         const double h=len*1.e6-radius;
         r=float(radius);eye=float(len*1.e6);altitude=float(h);
