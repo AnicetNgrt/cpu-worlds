@@ -295,17 +295,17 @@ struct LampLight {
     // inside a house pushes the lamps outside below their share, and they shine through whatever stands before the wall.
     float ownShare=-1;                                                         // PERI_CIV_LIGHTPIXELS: the same share for the whole town, see civcity::shareOf; below 0: by metres
     bool stored=false;                                                         // the town is far: its stored light takes over from 25 to 55 km
-    metropolis::LampFlux incident(V p,V n,V view,F rough,F receiver=F(-1))const{
+    metropolis::LampFlux incident(V p,V n,V view,F rough,F receiver=F(-1),const V* wall=nullptr)const{
         if(Front::now)receiver=sel(receiver<0.f,*Front::now,receiver);else if(metropolis::SolidAsk::now)receiver=sel(receiver<0.f,F(1),receiver);
-        const bool rule=civcity::starRule()&&civcity::starSense>0;if(!stored&&!rule)return incidentAll(p,n,view,rough,receiver);
+        const bool rule=civcity::starRule()&&civcity::starSense>0;if(!stored&&!rule)return incidentAll(p,n,view,rough,receiver,wall);
         const F away_=len(p);F own(1);if(ownShare==0)return {};if(stored){const F x=sat((55000.f-away_*std::min(1.f,zoom))*(1.f/30000.f));own=x*x*(3.f-2.f*x);if(!any(own>0.f))return {};if(ownShare>0)own=own*std::min(1.f,ownShare);}
-        if(rule){alignas(64) float m[civcity::most],k[civcity::most]{};std::memcpy(m,&away_,sizeof away_);bool some=false;for(int i=0;i<int(sizeof(F)/sizeof(float));++i)some|=(k[i]=civcity::asStar(m[i]))!=1;if(some){F lift;std::memcpy(&lift,k,sizeof lift);own=own*lift;}else if(!stored)return incidentAll(p,n,view,rough,receiver);}
-        auto sum=incidentAll(p,n,view,rough,receiver);sum.front=sum.front*own;sum.back=sum.back*own;return sum;
+        if(rule){alignas(64) float m[civcity::most],k[civcity::most]{};std::memcpy(m,&away_,sizeof away_);bool some=false;for(int i=0;i<int(sizeof(F)/sizeof(float));++i)some|=(k[i]=civcity::asStar(m[i]))!=1;if(some){F lift;std::memcpy(&lift,k,sizeof lift);own=own*lift;}else if(!stored)return incidentAll(p,n,view,rough,receiver,wall);}
+        auto sum=incidentAll(p,n,view,rough,receiver,wall);sum.front=sum.front*own;sum.back=sum.back*own;return sum;
     }
-    IN_CITYLIGHT metropolis::LampFlux incidentAll(V p,V n,V,F,F receiver=F(-1))const
+    IN_CITYLIGHT metropolis::LampFlux incidentAll(V p,V n,V,F,F receiver=F(-1),const V* wall_=nullptr)const
 #ifdef PART_CITYLIGHT
     {
-        const auto turn=[&](V v){return V(dot(v,V(x)),dot(v,V(y)),dot(v,V(z)));};const F away=len(p);const V at=turn(p)+V(eye),m=turn(n);metropolis::LampFlux sum;constexpr int lanes=int(sizeof(F)/4);
+        const auto turn=[&](V v){return V(dot(v,V(x)),dot(v,V(y)),dot(v,V(z)));};const F away=len(p);const V at=turn(p)+V(eye),m=turn(n),side_=wall_?turn(*wall_):m,*wall=wall_?&side_:nullptr;metropolis::LampFlux sum;constexpr int lanes=int(sizeof(F)/4);
         // Compute the cell of each receiver once. Visit distinct cells
         // in increasing order of their first requested lane, as the
         // accumulator and the lamp hint both depend on that traversal.
@@ -328,7 +328,7 @@ struct LampLight {
             const F mine=mask(F(1.f),group);
             pending&=~(bits(group)|(1u<<a));
             if(cells){
-                const auto& own=cells->near(c[0],c[1],c[2]);if(!own.lamp.empty())gather(List{0,int(own.lamp.size()),own.lamp.data(),int(uint64_t(LampTown::keyOf(c[0],c[1],c[2]))*0x9e3779b97f4a7c15ull>>35)&~255},at,m,away,mine,sum,receiver);
+                const auto& own=cells->near(c[0],c[1],c[2]);if(!own.lamp.empty())gather(List{0,int(own.lamp.size()),own.lamp.data(),int(uint64_t(LampTown::keyOf(c[0],c[1],c[2]))*0x9e3779b97f4a7c15ull>>35)&~255},at,m,away,mine,sum,receiver,wall);
                 for(const Lamp& l:own.rest){const V to=V(l.at)-at;const F rr=dot(to,to),side=dot(m,to)*(1.f/sqrtF(hi(1.e-6f,rr)));F give=mine/(rr+l.size*l.size);if(l.rank>1.5f)give=give*float(civcity::dusk::gain(l.rank,std::max({l.power.x,l.power.y,l.power.z}),now));const V light=V(l.power)*give;sum.front=sum.front+light*hi(0.f,side);sum.back=sum.back+light*hi(0.f,-side);}
                 continue;}
             const int64_t name=LampTown::keyOf(c[0],c[1],c[2]);const LampTown& in_=town->with(name);
@@ -341,11 +341,11 @@ struct LampLight {
                     int selected[most];
                     for(int e=0;e<count;++e)selected[e]=ids[e];
                     List q_;q_.count=count;q_.own=in_.lamp.data();q_.some=selected;
-                    gather(q_,at,m,away,mine,sum,receiver);
+                    gather(q_,at,m,away,mine,sum,receiver,wall);
                 }
                 continue;
             }
-            const size_t s=in_.slot(name);if(in_.key[s]!=-1){List q_=in_.listAt(in_.table[s]);q_.of=&in_;gather(q_,at,m,away,mine,sum,receiver);}}
+            const size_t s=in_.slot(name);if(in_.key[s]!=-1){List q_=in_.listAt(in_.table[s]);q_.of=&in_;gather(q_,at,m,away,mine,sum,receiver,wall);}}
         if(average){const V more=average(rest,at,m),less=average(rest,at,-m);sum.front=sum.front+more;sum.back=sum.back+less;}
         return sum;
     }
@@ -385,10 +385,12 @@ struct LampLight {
             if(open||shut){out.v[i]=open?1.f:0.f;++sure;}}
         if(auto& say=LampTable::say();say.on){say.asked+=many;say.known+=sure;}return out;
     }
-    void gather(const List& all_,V p,V n,F away,F mine,metropolis::LampFlux& sum,F receiver=F(-1))const{
+    void gather(const List& all_,V p,V n,F away,F mine,metropolis::LampFlux& sum,F receiver=F(-1),const V* wall=nullptr)const{
         List q=all_;int burning_[most];if(q.count>most){int n_=0;for(int e=0;e<all_.count&&n_<most;++e)if(civcity::dusk::left(lampOf(all_,e).rank,now)>0)burning_[n_++]=e;q.count=n_;q.some=burning_;}
         struct One {V ray;F far,give,side;};One one[most];F total(0),peak_(0),had_(0),got_(0),pool_(0),dim_[most],rest_[most];metropolis::LampFlux faint;static const int weakAll_=[]{const char* q=std::getenv("PERI_CIV_LAMPWEAK");return q?std::atoi(q):0;}();const int weak_=weakOwn>=0?weakOwn:weakAll_;static const float least6_=[]{const char* q=std::getenv("PERI_CIV_LAMPLEAST");return q?float(std::atof(q)):.02f;}(),leakAll_=[]{const char* q=std::getenv("PERI_CIV_LAMPLEAK");return q?float(std::atof(q)):.005f;}(),softAll_=[]{const char* q=std::getenv("PERI_CIV_LAMPSOFT");return q?float(std::atof(q)):0.f;}(),peak7_=[]{const char* q=std::getenv("PERI_CIV_LAMPPEAK");return q?float(std::atof(q)):.5f;}();const float leak7_=leakOwn>=0?leakOwn:leakAll_;
         for(int e=0;e<q.count;e++){const Lamp& l=lampOf(q,e);const V to=V(l.at)-p;const F rr=dot(to,to),far=sqrtF(hi(1.e-6f,rr));One& o=one[e];o.far=far;o.ray=to*(1.f/far);o.side=dot(n,o.ray);
+            // A lamp above a wall shines almost along it: bumps that lean a little away from it are not black, their neighbours throw light on them. wall: the true normal under the bumps.
+            if(wall){const F flat=dot(*wall,o.ray);o.side=sel(flat>0.f,hi(o.side,flat*.4f),o.side);}
             const F beam=l.edge<=-1.f?F(1):smooth(l.edge,l.full,-dot(o.ray,V(l.aim))),end=smooth(l.reach,l.reach*(2.f/3.f),far);
             o.give=mine*beam*end/(rr+l.size*l.size);if(l.rank>1.5f)o.give=o.give*float(civcity::dusk::gain(l.rank,std::max({l.power.x,l.power.y,l.power.z}),now));o.give=sel((receiver<0.f)|((receiver>0.f)&(o.side>0.f)),o.give,F(0));const F w_=o.give*absF(o.side)*peak(V(l.power));total=total+w_;peak_=hi(peak_,w_);dim_[e]=F(0);rest_[e]=F(0);}
         // Rays start 4 mm off the surface plus 2 cm per km; from about 50x on only one pixel, never less than 32-bit places need.

@@ -285,7 +285,7 @@ inline Lit light(const foliage::Field& field,const civcity::Hits& h,V d,V up,V f
     static const bool glassLamp=[]{const char* q="1";return q&&*q=='1';}();
     const V lampOn=glassLamp?albedo*(1.f-metal*sat((.3f-rough)*5.f)):albedo;      // a smooth mirror has no matt part: it shows the lamps by its mirror ray
     if(local){
-        if(any(receiver>0.f))out.all=out.all+local->incident(d*t,n,view,rough,receiver).front*lampOn;
+        if(any(receiver>0.f))out.all=out.all+local->incident(d*t,n,view,rough,receiver,&face).front*lampOn;
     }else if(metropolis::lampReady()){const metropolis::ShipLight own_;const peri::civ::LampLight::Front only_(receiver);if(any(receiver>0.f)||!peri::civ::LampLight::Front::now)out.all=out.all+metropolis::lampLight(d*t,n,view,rough).front*lampOn;}
     return out;
 }
