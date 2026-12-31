@@ -73,8 +73,8 @@ Where history(V3 d0) {
       const V3 to = unit(n - d * dot(n, d)); const double closing = dot(cross(P[a].turn - P[b].turn, d), to); double spread = 0; if (!e && closing < 0) { const V3 foot = unit(d + to * (s / R)); double third = -2; for (size_t q = 0; q < P.size(); q++) if (q != a && q != b) third = std::max(third, dot(foot, P[q].middle)); spread = counts * step(-7e4, 5e4, (dot(foot, P[a].middle) - third) * R); }  // sea floor drifts far from the line where it was made, also to where a third plate is nearer than that line
       if (real <= 0 && spread <= 0) continue; if (e < 3 && real > 0) w.quiet = std::min(w.quiet, std::fabs(s) + 1e6 * (1 - real * step(.04, .16, std::fabs(closing)) * (e ? step(0, 2e5, edge) : 1)));
       const V3 axis = unit(n), mid = unit(P[a].middle + P[b].middle), side = cross(axis, mid), back = turned(to, now[here].turn, AGO[e]);
-      const double t = std::atan2(dot(d, side), dot(d, mid)) * R; const int seed = int(e * 4096 + a * 64 + b); const double behind = s + step(0, .3, closing) * bow(t, seed); if (e ? behind < -5e5 || behind > 6.6e5 : std::fabs(behind) > 1.3e6) continue;  // farther out nothing is left of it
-      w.b[w.many++] = {behind, t, closing, real * LEFT[e] * (e ? fades : 1), seed, back * -1., std::clamp(std::hypot(dot(back, ea), dot(back, eb)), .45, 2.2), spread}; } }
+      const double t = std::atan2(dot(d, side), dot(d, mid)) * R; const int seed = int(e * 4096 + a * 64 + b); const double behind = s + step(0, .3, closing) * bow(t, seed); if (e ? behind < -5e5 || behind > 6.6e5 : std::fabs(behind) > 1.3e6) continue;  // farther out nothing is left of it, and it ends softly there
+      w.b[w.many++] = {behind, t, closing, real * LEFT[e] * (e ? fades * step(-5e5, -3e5, behind) * step(6.6e5, 4.4e5, behind) : 1), seed, back * -1., std::clamp(std::hypot(dot(back, ea), dot(back, eb)), .45, 2.2), spread}; } }
   return w;
 }
 
@@ -114,7 +114,7 @@ Shape shape(V3 d, const Where& w, double lands) {  // lands: share of land over 
   for (int n = 0; n < w.many; n++) {
     const Border& q = w.b[n]; const double t = q.t; const int seed = q.seed * 128;
     const bool now = seed < 4096 * 128; if (const double part = step(.03, .5, -q.closing) * q.real * (now ? 1 : step(-.1, .3, chance(seed + 6, 0) + .5 * wander(d, 66, 5e5).x)), open = now ? part : .3 * part; part > 0) {  // plates part: the middle sinks along faults, hot rock lifts both shoulders. Most tears of old times gave up on their way, and what they left is filled and worn: the beds show it more than the land. The deep side changes from stretch to stretch, and between two of them a bar of rock is left
-      const double at = t / 1.1e5 + .2 * soft, on = at - std::floor(at), deep = part * (.35 + .65 * step(0, .16, on) * step(1, .84, on)) * (.75 + .25 * chance(seed, int64_t(std::floor(at)))), side = chance(seed + 1, int64_t(std::floor(at))) > 0 ? 1 : -1, half = (1.9e4 + 7e3 * chance(seed + 2, int64_t(std::floor(at))) * step(0, .3, on) * step(1, .7, on)) * std::exp(.55 * wander(d, 67, 2.6e5).x + .5 * chance(seed + 7, 0)), across = side * q.s / half + .25 * soft, far = std::fabs(across);
+      const double at = t / 1.1e5 + .2 * soft, on = at - std::floor(at), deep = part * (.35 + .65 * step(0, .16, on) * step(1, .84, on)) * (.75 + .25 * chance(seed, int64_t(std::floor(at)))), side = chance(seed + 1, int64_t(std::floor(at))) > 0 ? 1 : -1, half = (1.9e4 + 7e3 * chance(seed + 2, int64_t(std::floor(at))) * step(0, .3, on) * step(1, .7, on)) * std::exp(.55 * wander(d, 67, 2.6e5).x + .5 * chance(seed + 7, 0)), across = side * (q.s + 3.4e4 * wander(d, 74, 2.6e5).x + 1.1e4 * wander(d, 75, 7e4).x) / half + .25 * soft, far = std::fabs(across);  // a tear never runs straight
       z.rift += open * 750 * step(.85, 1.15, far) * std::exp(-std::max(0., far - 1.1) * half / 6e4) * (across > 0 ? 1 : .55) - (now ? 1 : .3) * deep * step(1.12, .95, far) * (500 + 450 * std::clamp(across, -1., 1.)); z.broken = std::max(z.broken, part * std::exp(-std::fabs(far - 1.03) * half / 1.5e3)); z.stack += part * (700 * step(.9, 1.15, far) * std::exp(-std::max(0., far - 1.1) * half / 6e4) - 900 * step(1.12, .95, far)); }
     if (q.spread > 0) {  // New sea floor is hot and stands high; it cools and sinks with the root of its age (Parsons and Sclater 1977), so the swell is broad where plates part fast. The line where they part is cut into pieces of 50 to 350 km, each moved to the side; the cuts stay in the floor as steps and troughs far beyond the line
       const double fast = step(.05, .6, -q.closing), reach = 7e5 + 5e5 * fast; auto cut = [&](int64_t i) { return (double(i) + .4 * chance(seed + 90, i)) * 1.8e5; };
@@ -122,7 +122,7 @@ Shape shape(V3 d, const Where& w, double lands) {  // lands: share of land over 
       auto floor_ = [&](double from) { const double away = std::fabs(q.s - from + 3e3 * soft), hill = (q.s - from) / 9e3; const int64_t k = int64_t(std::floor(hill)); const double on = step(0, 1, hill - double(k)); return 2750 * std::max(0., 1 - std::sqrt(away / reach)) - (1 - fast) * 1300 * std::exp(-std::pow(away / 1.3e4, 2)) + 260 * (1 - .6 * fast) * std::exp(-away / 5e5) * ((1 - on) * chance(seed + 96, k) + on * chance(seed + 96, k + 1)); };  // slow ones have a deep valley in the middle, and low hills run beside it for hundreds of km
       int64_t i = int64_t(std::floor(t / 1.8e5)); if (t < cut(i)) i--; else if (t >= cut(i + 1)) i++; const double before = t - cut(i), after = cut(i + 1) - t, gap = std::min(before, after), mine = .5 + .5 * step(0, 6e3, gap), here = line(i), there = line(before < after ? i - 1 : i + 1);
       young = std::max(young, step(0, .2, -q.closing) * q.spread * (mine * floor_(here) + (1 - mine) * floor_(there) - 1000 * std::min(1., std::fabs(here - there) / 6e4) * std::exp(-std::pow(gap / 8e3, 2) - std::fabs(q.s - here) / 7e5))); }
-    const double b = step(.04, .55, q.closing) * q.real * step(.1, .8, press[n] / std::max(1e-9, most)) * (.55 + .5 * step(-.5, .2, wander(d, 40, 7e5).x)), all = b / std::max(.01, q.real) * std::min(1., q.real / LEFT[seed / 128 / 4096]);  // where an old belt lies under a stronger one, the stronger one made the land
+    const double b = step(.04, .55, q.closing) * q.real * step(.1, .8, (press[n] + .06) / (most + .06)) * (.55 + .5 * step(-.5, .2, wander(d, 40, 7e5).x)), all = b / std::max(.01, q.real) * std::min(1., q.real / LEFT[seed / 128 / 4096]);  // where an old belt lies under a stronger one, the stronger one made the land
     const double belt = width(q);
     // Great faults across the belt cut it every 300 km or so. Between two of them the weak layer and the pile are its own: here the front ran far out over the plain, there it hangs back, and the blocks behind it are broad or narrow, high or low.
     struct Part { double share, pitch, out, back, tall; } part[2]; { const double at = t / 3e5; int64_t g = int64_t(std::floor(at)); auto cut = [&](int64_t i) { return double(i) + .3 * chance(seed + 94, i); }; if (at < cut(g)) g--; if (at >= cut(g + 1)) g++; const double on = step(.7 * cut(g) + .3 * cut(g + 1), .3 * cut(g) + .7 * cut(g + 1), at);
@@ -177,14 +177,18 @@ double worn(double h, double foot, bool granite, double old, double relief) {  /
   double top = h + .6 * relief; while (!stays(top) && top > h - .4 * relief) top -= 12;
   double low = top, high = top + 12; for (int k = 0; k < 5; k++) { const double mid = .5 * (low + high); (stays(mid) ? low : high) = mid; } return low;
 }
-struct Place { V3 at; double wide, stood, lift = 0; };  // a place keeps its ground: its middle, m round it, the mean height of the land there today
-struct Broad { Map high, coast, shore, land; std::vector<Place> places; };  // from live/old_land.cpp: how high the land lies over some 70 km; m to the coast of today, below 0 in the sea; the same without small islands and inner seas over 45 km, and over 150 km
+struct Place { V3 at; double wide, stood, lift = 0; };  // built ground stays as it is, and the land comes to meet it: a square of a town, its middle, m round it, its height
+struct Broad { Map high, coast, shore, land; std::vector<Place> places; Grid rough{PELAGOS, 0}; std::vector<std::vector<int>> close{};  // close: the places within some 60 km of each of these cells, 61 km wide
+  void sort() { close.resize(size_t(rough.cells));
+#pragma omp parallel for schedule(dynamic, 4096)
+    for (int64_t c = 0; c < rough.cells; c++) { const V3 m = rough.middle(c); for (size_t n = 0; n < places.size(); n++) if (length(m - places[n].at) * R < places[n].wide + 1.2e5) close[size_t(c)].push_back(int(n)); } }
+  const std::vector<int>& near(V3 m) const { return close[size_t(cell_of(rough, m))]; } };  // from live/old_land.cpp: how high the land lies over some 70 km; m to the coast of today, below 0 in the sea; the same without small islands and inner seas over 45 km, and over 150 km
 double lands(const Broad& b, V3 m) { return step(-1.3e5, 1.3e5, between(b.land, m)); }  // share of land over some 300 km
 
 // The shelf edge broke where continents tore apart: along the rift, and across it where the rift jumped to the side. So a coast is made of blocks, 170, 55 and 18 km wide, that sank or stayed up.
 struct Coast { double land, raised; };  // m from the coast, below 0 in the sea; -1 to 1: does the block here stand up. Long after, sand and mud smoothed the shore of an old low margin: only the widest blocks show there
 Coast coast(V3 m, const Broad& b, const Shape& z) {
-  const double far_ = between(b.shore, m), near = step(2.4e5, 1.3e5, std::fabs(far_)); double at = far_, raised = 0; if (near <= 0) return {at, 0}; double keep = 0; for (const Place& p : b.places) if (const double far = length(m - p.at) * R; far < p.wide + 9e4) keep = std::max(keep, step(p.wide + 9e4, p.wide + 1.5e4, far));
+  const double far_ = between(b.shore, m), near = step(2.4e5, 1.3e5, std::fabs(far_)); double at = far_, raised = 0; if (near <= 0) return {at, 0}; double keep = 0; for (int n : b.near(m)) { const Place& p = b.places[size_t(n)]; keep = std::max(keep, step(p.wide + 5e4, p.wide + 8e3, length(m - p.at) * R)); }
   const double fresh = std::max({step(-.1, .35, wander(m, 59, 6.5e5).x), z.active, step(500, 1300, between(b.high, m))}); double wide = 1.7e5; const V3 bent = m + (wander(m, 57, 1.1e5) * 3.6e4 + wander(m, 58, 3.4e4) * 1.2e4) * (1 / R);  // the faults are not straight lines either
   for (int o = 0; o < 3; o++, wide /= 3.1) { const double much = o ? fresh : .45 + .55 * fresh; if (much < .02) break; const V3 q = bent * (R / wide); const int64_t x = int64_t(std::floor(q.x)), y = int64_t(std::floor(q.y)), c = int64_t(std::floor(q.z)); const int id = 700 + 5 * o; double far[27], least = 1e9; V3 mid[27];
     for (int k = 0; k < 27; k++) { const int64_t i = x + k % 3 - 1, j = y + k / 3 % 3 - 1, l = c + k / 9 - 1, n = j * 65536 + l; mid[k] = {double(i) + .5 + .42 * chance(id, i, n), double(j) + .5 + .42 * chance(id + 1, i, n), double(l) + .5 + .42 * chance(id + 2, i, n)}; const V3 to = q - mid[k]; far[k] = dot(to, to), least = std::min(least, far[k]); }
@@ -212,7 +216,9 @@ void raise(Ground& g, V3 m, const Broad& b) {
       if (x > .5 * shelf && x < shelf + 1.6e5) { const V3 way = top + wander(m, 55, 3e4) * (4e3 / R); for (int i = 0; i < 2; i++) valley += (i ? .4 : 1) * std::pow(std::max(0., 1 - std::fabs(wander(way, 60 + i, i ? 2.4e4 : 7e4).x) / .16), 1.5); shelf -= std::min(.45 * shelf, 2.2e4 * valley); } }
     const double deep = 4800 + 600 * wander(m, 54, 1.1e6).x + 150 * wander(m, 57, 2.6e5).x, down = .72 * step(shelf, shelf + 6.5e4, x) + .28 * (1 - std::exp(-std::max(0., x - shelf - 2e4) / 9e4));
     g.h = -1 - 130 * (1 - std::exp(-x / (.35 * shelf))) + std::min(0., -deep * down + step(shelf, shelf + 1.6e5, x) * z.floor) + belt; }
-  if (g.h > 0) g.h = std::max(1., worn(g.h, g.foot, g.h < g.base + z.roof, old, 520 * step(0, 450, g.h)));
+  if (g.h > 0) {  // how far a hard bed stands out: rivers cut deep only where land was lifted, in ranges and in some high table land; on quiet plains it is a low step
+    const double table = step(.05, .4, wander(m, 73, 9e5).x) * step(600, 1200, g.base), deep = std::max({table, step(100, 700, z.uplift), step(500, 1500, z.high * 2300)});
+    g.h = std::max(1., worn(g.h, g.foot, g.h < g.base + z.roof, old, (170 + 350 * deep) * step(0, 450, g.h))); }
 }
 
 // Fields of volcanoes: along rifts, behind the border where sea floor dives, and here and there on old land. Melt comes up through cracks that open along the push, so vents stand in rows. From a vent lava runs down the ground as it lies, spreads where that is flat, and later flows lie on earlier ones.
@@ -261,10 +267,13 @@ Lava lava(const Broad& b) {
   for (size_t n = 0; n < fields.size(); n++) { for (auto& v : vents[n]) put(l.g, l.vents, v), many++; for (auto& v : flows[n]) put(l.g, l.flows, v), runs++; } printf("%zu volcanoes on arcs, %zu fields with %zu vents, %.0f km of lava flows\n", l.all.size(), fields.size(), many, .7 * double(runs)); return l;
 }
 
-// The land round a place is lifted or lowered as a whole to meet it, and keeps its own shapes. The deep sea keeps nothing.
+// The land round a town rises or sinks to meet it, over some 60 km, and keeps its own shapes. Of many squares close together the nearest counts most, so each meets its own height. The deep sea keeps nothing.
 void lift(Broad& b, const Lava& flows) {
 #pragma omp parallel for schedule(dynamic, 1)
-  for (size_t n = 0; n < b.places.size(); n++) { Place& p = b.places[n]; const V3 e = Grid::east(p.at), q = Grid::north(p.at); double sum = 0; for (int k = 0; k < 24; k++) { const double a = M_PI / 4 * k, far = (p.wide + 1e3 + 3e3 * (k / 8)) / R; const V3 m = unit(p.at + e * (far * std::cos(a)) + q * (far * std::sin(a))); Ground g = bare(m, b, 2e3); raise(g, m, b), sum += g.h + flows.cone(m); } p.lift = p.stood < -300 ? 0 : p.stood - sum / 24; }
+  for (size_t n = 0; n < b.places.size(); n++) { Place& p = b.places[n]; if (p.stood < -300) continue; Ground g = bare(p.at, b, 2e3); raise(g, p.at, b); p.lift = p.stood - g.h - flows.cone(p.at) - (g.h > 0 ? flows.at(p.at, 2e3) : 0); }
+}
+double lifted_at(const Broad& b, V3 m) {
+  double sum = 0, all = 1e-30, most = 0; for (int n : b.near(m)) { const Place& p = b.places[size_t(n)]; const double far = std::max(0., length(m - p.at) * R - p.wide), a = step(6e4, 1e3, far), share = a * a / (far * far + 9e4); sum += share * p.lift, all += share, most = std::max(most, a); } return most * sum / all;
 }
 
 // What is the same for every piece: read once.
@@ -274,7 +283,7 @@ Start start(Piece& p) {
   for (auto& l : lines("plates.txt", 6)) moving.push_back({{l[0], l[1], l[2]}, {l[3], l[4], l[5]}});
   World old(p.data, p.grid.planet, 4); auto map = [&](const char* name) { if (!old.has(name)) throw std::runtime_error(old.path(name) + " is missing"); const auto f = old.field(name); Map m(4); std::copy(f.begin(), f.end(), m.v.begin()); return m; }; const Map coast = map("old_land");
   Broad b{map("old_high"), map("old_coast"), smooth(coast, 4.5e4), smooth(coast, 1.5e5), {}}; for (auto& l : lines("places.txt", 5)) b.places.push_back({{l[0], l[1], l[2]}, l[3], l[4]});
-  Lava flows = lava(b); lift(b, flows); std::ofstream f(from + "/volcanoes.txt"); f.precision(10); for (const Volcano& v : flows.all) f << v.at.x << ' ' << v.at.y << ' ' << v.at.z << ' ' << std::round(v.tall) << ' ' << std::round(v.wide) << ' ' << std::round(100 * v.old) / 100 << '\n';
+  b.sort(); Lava flows = lava(b); lift(b, flows); std::ofstream f(from + "/volcanoes.txt"); f.precision(10); for (const Volcano& v : flows.all) f << v.at.x << ' ' << v.at.y << ' ' << v.at.z << ' ' << std::round(v.tall) << ' ' << std::round(v.wide) << ' ' << std::round(100 * v.old) / 100 << '\n';
   return {std::move(b), std::move(flows)};
 }
 }  // namespace
@@ -294,8 +303,7 @@ void bedrock(Piece& w, const Facts&) {
       lean[0] /= far, lean[1] /= far; if (some) here.h = h / some, here.foot = foot / some, here.z.uplift = lifted / some, here.z.broken = crushed / some, tough = hard / some; }
     else for (int i = 0; i < 2; i++) { const double run = std::max(1e3, cell); lean[i] = (bare(unit(m + (i ? w.north(k) : w.east(k)) * (run / R)), b, cell).foot - here.foot) / run; }
     const auto& [z, base, foot, h0, inland, raised] = here;
-    double sum = 0, all = 0; for (const Place& q : b.places) if (const double far = length(m - q.at) * R; far < q.wide + 6e4) { const double a = step(q.wide + 6e4, q.wide + 5e3, far); sum += a * a * q.lift, all += a; }
-    const double lifted = sum / std::max(1e-9, all), cone = flows.cone(m); double h = h0 + lifted + cone; const double melt = h > 0 ? flows.at(m, cell) : 0; h += melt; const bool wet = h <= 0, deep = h < -300;
+    const double lifted = lifted_at(b, m), cone = flows.cone(m); double h = h0 + lifted + cone; const double melt = h > 0 ? flows.at(m, cell) : 0; h += melt; const bool wet = h <= 0, deep = h < -300;
     const double crushed = std::min(1., z.broken); ground[p] = float(round_(h, deep ? 1 / 16. : g.level > 6 ? 8 : 2)), uplift[p] = float(round_(z.uplift + z.rift + 2300 * z.high + cone, deep ? 1 / 16. : 2)), stack[p] = float(deep ? 0 : round_(foot + lifted, 2)), broken[p] = float(deep ? 0 : round_(crushed, 64));
     const double plain = step(260, 90, h) * step(2.2e5, 3e4, inland) * 140 - 40, fan = 2200 * z.gravel * step(900, 300, h) - 60, cover = wet ? 60 : melt > 5 || cone > 60 ? 0 : -200 * step(.08, .4, raised) * step(4e4, 1e4, std::fabs(inland)) + std::max({plain, fan, 400 * z.trough - 100}); const bool fill = cover > 0;  // where a block stands up at the sea, waves took the clay and the rock is bare
     const bool young = cone > 60 || melt > 5; const beds::Bed q = h < -2500 ? beds::Bed{2, 6} : young ? beds::Bed{11, 6} : fill ? beds::Bed{7, .3} : most;
