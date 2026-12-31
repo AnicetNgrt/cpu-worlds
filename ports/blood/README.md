@@ -27,6 +27,8 @@ Step 3 also changes what Blood cannot say:
 - Every read and write through an address checks for null. The check becomes a promise to LLVM that it is not null, as in C++.
 - The address of a local variable, of the game's data, of a thread's own data, and atomics on an address are small functions in LLVM code.
 - What C++ calls unreachable is unreachable, not a check.
+- `sin` and its like only give back a number. So LLVM makes one `sincos` of the two for one angle, as in C++.
+- A function with `avx512` in the stream is compiled for that, also in the towns, which are for AVX2. Its lanes are then one register, not two.
 - A local variable whose address is taken stays in use until its function returns.
 - Gathers, permutes, masked loads, rounding of lanes and conversions are written lane by lane in `emit.py`, and [`lanes.py`](lanes.py) has the one instruction that each of them is. `ops.py --long` checks that both do the same.
 

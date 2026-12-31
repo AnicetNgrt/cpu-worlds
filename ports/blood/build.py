@@ -76,7 +76,9 @@ def machine(text, own, foreign):
     """Blood's LLVM code of one package, ready to be an object of its own.
     - The game's functions get their plain names, and those of other packages are only declared.
     - Blood checks every address for null. C++ promises that these are not, so the check becomes that promise.
-    - The library's functions and names of places in the source come along."""
+    - The library's functions and names of places in the source come along.
+    - C++ is compiled with -fno-math-errno: sin and its like only give back a number. Said here too, sin and cos of one angle are one call.
+    - Some functions of the towns are for AVX-512, although the rest of their unit is not."""
     names = {}
 
     def plain(m):
@@ -111,6 +113,8 @@ def machine(text, own, foreign):
                 line = re.sub(r'^define ((internal|hidden) )?(?!available)', 'define hidden ', line)
                 if m[1] not in own['noinline']:
                     line = line.replace(' noinline ', ' ')
+                if m[1] in own['avx512']:
+                    line = re.sub(r' #(\d+)(?= [^#]*\{$)', r' #9000\1', line)
             elif re.search(r'@"?blood\$std\.ffi\.ffi_ptr_nonnull\$', line):
                 out += [re.sub(r'^define ((available_externally|hidden|internal) )*', 'define internal ', line), '  %c = icmp ne i64 %arg_0, 0', '  call void @llvm.assume(i1 %c)', '  ret i8 0', '}']
                 drop = True
@@ -145,6 +149,8 @@ def machine(text, own, foreign):
                 if '@llvm.lifetime.' in out[j] and re.search(r'(%[\w.]+)\)', out[j])[1] in roomy:
                     out[j] = ''
     text = '\n'.join(out)
+    text = re.sub(r'(?m)^(declare \w+ @(\w+)\([^)]*\)).*', lambda m: m[1] + ' nounwind willreturn memory(none)' if m[2] in emit.MATH else m[0], text)
+    text += ''.join(f'\nattributes #9000{m[1]} = {{{m[2]} "target-cpu"="x86-64-v4" }}' for m in re.finditer(r'(?m)^attributes #(\d+) = \{(.*?)"target-cpu"="[^"]*".*\}$', text) if f' #9000{m[1]} ' in text)
     text += ''.join(f'\n{d}' for d in sorted(extra) if f'{d.split("(")[0]}(' not in text) + '\n'
     if '@llvm.assume(' in text and 'declare void @llvm.assume' not in text:
         text += '\ndeclare void @llvm.assume(i1 noundef)\n'
@@ -224,7 +230,7 @@ def compile_one(unit, where, march):
     name = functions[0]['name'][1:]
     p = emit.Package(name, functions, u.signatures, u.imports, u.globals, march)
     package, source, stubs = p.source()
-    h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *CC, VERSION]).encode()).hexdigest()[:24]
+    h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *sorted(f['name'] for f in functions if f.get('avx512')), *CC, VERSION]).encode()).hexdigest()[:24]
     target = f'{OUT}/kept/{h}.o'
     if os.path.exists(target):
         os.utime(target)
@@ -242,7 +248,7 @@ def compile_one(unit, where, march):
         run([BLOOD, 'build', f'{name}.main', '--release', '--emit', 'ir', '-o', f'{d}/ir'], f'{d}/{name}',
             env={**os.environ, 'BLOOD_TOOLCHAIN': 'local', 'BLOOD_DB': f'{d}/db', 'XDG_CACHE_HOME': d, 'BLOOD_CPU': march, 'BLOOD_JOBS': '1'})
         blood = time.time()
-        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
+        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'avx512': {f['name'] for f in functions if f.get('avx512')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
         foreign = {n: u.signatures[n]['export'] for n in stubs}
         # As one module, so that LLVM can put every function where it is called.
         run(['llvm-link-18', '-S', '-o', f'{d}/raw.ll', *(f'{d}/ir/{f}' for f in sorted(os.listdir(f'{d}/ir')) if re.fullmatch(r'\d+-shard_\d+\.ll', f))], d)

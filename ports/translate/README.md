@@ -34,7 +34,7 @@ Names: `pxf` functions, `pxe` a way in from C++ for a `pxf` whose own signature 
             "term":{"op":"ret","args":[["r",3]]}}]}
 ```
 
-`types` are the types of its registers. The first `nargs` are its arguments. Every register is written by one op, or on the edges into one block. `noinline` and `cold` are hints.
+`types` are the types of its registers. The first `nargs` are its arguments. Every register is written by one op, or on the edges into one block. `noinline` and `cold` are hints. `avx512`: C++ compiles this function for AVX-512, also in a unit whose `cpu` is less. Without that its lanes take twice the instructions.
 
 **Types:** `p` address, `i1 i8 i16 i32 i64` whole numbers without a sign of their own, `f32 f64`, and 2, 4, 8, 16, 32 or 64 lanes of any of them, `v16f32`. An `i1` argument or result of a C call is a byte, 0 or 1.
 

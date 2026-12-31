@@ -985,6 +985,7 @@ void Procedure::write(Compressed& out) {
     S head = "{\"name\":\"" + n.name + "\",\"export\":" + (n.door == n.name ? "true" : "false");
     if (f.hasFnAttribute(Attribute::NoInline)) head += ",\"noinline\":true";
     if (f.hasFnAttribute(Attribute::Cold)) head += ",\"cold\":true";
+    if (f.getFnAttribute("target-features").getValueAsString().contains("+avx512f")) head += ",\"avx512\":true";
     head += ",\"original\":" + quote(f.getName()) + ",\"rets\":" + list(n.rets) + ",\"nargs\":" + str(n.args.size()) + ",\"types\":" + list(types) + ",\"blocks\":[{\"id\":0,\"ops\":[";
     const bool empty = body.empty() || body[0] == ']';
     head += frames;

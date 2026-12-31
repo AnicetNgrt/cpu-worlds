@@ -111,7 +111,7 @@ def compile_file(path, march, d):
     shards = sorted(glob.glob(f'{d}/{name}/ir/*-shard_*.ll'))
     build.run(['llvm-link-18', '-S', '-o', f'{d}/{name}/raw.ll', *shards], d)
     with open(f'{d}/{name}/all.ll', 'w') as f:
-        f.write(build.machine(open(f'{d}/{name}/raw.ll').read(), {'forms': forms, 'noinline': set(), 'exports': set(parts)}, {}))
+        f.write(build.machine(open(f'{d}/{name}/raw.ll').read(), {'forms': forms, 'noinline': set(), 'avx512': set(), 'exports': set(parts)}, {}))
     build.run([*build.CC, f'-march={march}', '-c', f'{d}/{name}/all.ll', '-o', f'{d}/{name}/raw.o'], d)
     build.run(['objcopy', *(w for n, (part, _) in parts.items() for w in ('--redefine-sym', f'{n}=by_hand_{part}')), f'{d}/{name}/raw.o', f'{d}/{name}/all.o'], d)
     return f'{d}/{name}/all.o'
