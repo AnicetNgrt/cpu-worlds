@@ -3538,7 +3538,7 @@ struct Garden {
         ridge=step(ridge,site.up,-dot3(ridge,site.up));
         float cliff=smooth1((std::sqrt(dot3(ridge,ridge))-.38f)/.92f);
         const float high=landplants::alpine(dir,float(elevation));
-        float habitat=(1.f-.63f*cliff)*smooth1((float(elevation)-7790.16f)*.31f)*
+        float habitat=(1.f-.63f*cliff)*community::unsalted(float(elevation-7790.),float(site.riverCover))*
             high*smooth1((.942f-std::abs(biosphere::latitude(site.up)))/.138f);
         const float drySeason=biosphere::seasonal()?float(ecology::drought(guilds)):climate::annual().drought(site.up);
         r.aridity=drySeason*waterStress(site,marsh);
@@ -3589,7 +3589,7 @@ struct Garden {
         if(lush>0.f)r.aridity+=(std::min(r.aridity,.10f)-r.aridity)*smooth1(lush*1.25f);      // living turf, few blades are straw
         // Patches of turf add grass. They never take a plant from the thinner
         // cover that stands on the whole coast.
-        const float thinFed=layer>=3?place*(elevation<7795.67?smooth1((above-.9f)*.55f)*smooth1((above-.16f)*.31f):1.f)*
+        const float thinFed=layer>=3?place*salt*
             community::fed(census*(1.f-.70f*beach),float(guilds.tree()),dry):0.f;
         float least=std::max(population,thinFed);
         population=std::max(population,fed);

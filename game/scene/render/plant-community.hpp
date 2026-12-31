@@ -189,10 +189,10 @@ template<class T> inline T damp(T latitude2,T above,T river){
 template<class T> inline T turfed(T sandy,T lump){
     return ramp(.5f+(1.05f-sandy)*2.2f+lump*ramp(sandy*4.f)*1.3f);
 }
-// Salt keeps the lowest metre bare, except on the banks of a river.
+// Waves run up to 1.6 m over the sea and keep the strand bare, except on the banks of a river.
 template<class T> inline T unsalted(T above,T river){
     const T bank=unit(river*1.6f);
-    return bank+(1.f-bank)*ramp((above-.9f)*.55f);
+    return bank+(1.f-bank)*ramp((above-1.6f)*.55f);
 }
 inline float lump(const double* p){
     return .64f*Grain(p[0]/6.7,p[1]/6.7,p[2]/6.7).here()+.36f*Grain(p[0]/1.9,p[1]/1.9,p[2]/1.9).here();
@@ -205,7 +205,7 @@ inline F lump(const double* p,V dp,F footprint){
 // Below .9 m the beach stays bare for both. town: how far the ground belongs to a town.
 template<class T> inline T watered(T above,T river,T town){
     const T wild=unsalted(above,river);
-    return wild+(1.f-wild)*town*ramp((above-.9f)*1.25f);
+    return wild+(1.f-wild)*town*ramp((above-1.6f)*1.25f);
 }
 // The ground of a town is kept as grass wherever the map plants anything.
 // kept: that share, for seeds and ground alike. lawn: the sward on it.

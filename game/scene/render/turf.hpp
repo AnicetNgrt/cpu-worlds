@@ -234,7 +234,7 @@ inline V surface(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F 
         }
     }
     if(isles::on())beach=sel(hit.field.islet>0.f,hit.field.coral*smooth(-.41f,-.163f,h-7790.f),beach);
-    if(landsheet::on())beach=sel(hit.field.washed>0.f,hit.field.coral,beach);      // also on the bars that a trough between two waves lays bare
+    if(landsheet::on())beach=sel(hit.field.washed>0.f,hi(hit.field.coral,beach*(1.f-hit.field.surveyed)),beach);      // also on the bars that a trough between two waves lays bare. Only a sheet knows where its sand ends
     // The eroded reach extends into the sea. Use the same hand-off as
     // brook::shade so exposed alluvium retains the marine deposit until
     // the inland material actually occupies its projected area.
