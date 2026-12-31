@@ -171,7 +171,7 @@ struct Forest {
     // For the town's own part, where every name must come from the plan: how many have none?
     static size_t nameless(const Part& p){size_t n=0;for(const Solid& s:p.solid)n+=!s.name;for(const Copy& c:p.copy)n+=!c.name;return n;}
 #ifdef __AVX2__
-    static bool eightOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_TREE8");return v&&*v=='1';}();return on;}
+    static bool eightOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_TREE8");return !v||*v!='0';}();return on;}      // the tool that makes a seat wants the tree of two
     static constexpr int WAITS=256;
     // Built from the finished tree of two: the largest inner box is opened until there are eight.
     static void widen(Part& p){

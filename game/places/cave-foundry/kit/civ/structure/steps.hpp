@@ -99,7 +99,7 @@ struct Forest {
         const Box3& b=part[c.part].box;Box3 r;for(int i=0;i<8;++i){const P q=c.at+c.u*((i&1?b.hi.x:b.lo.x)*c.sx)+c.v*((i&2?b.hi.y:b.lo.y)*c.sy)+c.w*((i&4?b.hi.z:b.lo.z)*c.sz);r.add(q,q);}return r;
     }
 #ifdef __AVX2__
-    static bool eightOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_TREE8");return v&&*v=='1';}();return on;}
+    static bool eightOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_TREE8");return !v||*v!='0';}();return on;}      // the tool that makes a seat wants the tree of two
     static constexpr int WAITS=256;
     // Built from the finished tree of two: the largest inner box is opened until there are eight.
     static void widen(Part& p){

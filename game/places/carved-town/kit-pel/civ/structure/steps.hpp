@@ -184,7 +184,7 @@ struct Forest {
 #endif
     }
 #ifdef __AVX2__
-    static bool eightOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_TREE8");return v&&*v=='1';}();return on;}
+    static bool eightOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_TREE8");return !v||*v!='0';}();return on;}      // the tool that makes a seat wants the tree of two
     static constexpr int WAITS=256;
     // Built from the finished tree of node: the largest inner box is opened until there are eight.
     static int oneOn(){static const int on=[]{const char* v=std::getenv("PERI_CIV_TREE8ONE");return v&&*v>='1'&&*v<='4'?*v-'0':0;}();return on;}
@@ -289,9 +289,15 @@ struct Forest {
     }
 #endif
     // t stays the same number at every level, because the direction is scaled along with the ray.
+    // Most rays miss a part altogether: one look at the box round it, with room for the rounding of the boxes inside, before anything is made ready for eight.
+    static bool beside(const Box3& b,P o,P d,double from,double far){
+        const auto inv=[](double e){return 1/(std::abs(e)<1e-14?1e-14:e);};double a=from,z=far;
+        const auto axis=[&](double lo,double hi,double at,double slope){const double room=3e-7*std::max(std::abs(lo),std::abs(hi)),x=(lo-room-at)*slope,y=(hi+room-at)*slope;a=std::max(a,std::min(x,y));z=std::min(z,std::max(x,y));};
+        axis(b.lo.x,b.hi.x,o.x,inv(d.x));axis(b.lo.y,b.hi.y,o.y,inv(d.y));axis(b.lo.z,b.hi.z,o.z,inv(d.z));return a>z;
+    }
     bool trace(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1,const Way* up=nullptr)const{
 #ifdef __AVX2__
-        if(!part[size_t(which)].wide.empty())return trace8(part[size_t(which)],which,o,d,from,h,any,key,up);
+        if(const Part& w=part[size_t(which)];!w.wide.empty())return !beside(w.box,o,d,from,h.t)&&trace8(w,which,o,d,from,h,any,key,up);
 #endif
         (void)up;
         const Part& q=part[which];if(q.node.empty()){if(q.gone){static bool said=false;if(!said){said=true;std::fprintf(stderr,"PERI_CIV_SLIM FAULT: a ray asks for emptied part %d\n",which);}}return false;}
