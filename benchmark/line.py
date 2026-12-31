@@ -1083,17 +1083,16 @@ class Queue(http.server.BaseHTTPRequestHandler):
         """The flight of this check that this VM should fly now, or None. ready: {program: its towns}."""
         waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
         died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and how in ('failed', 'died') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
-        there = dict(db.execute("select towns, count(*) from run where language='check' and n=? and state='running' group by towns", (checked['id'],)).fetchall())
         took = dict(db.execute("select flight, avg(took) from result where language='check' group by flight").fetchall())
         groups = {}
         for r in waiting:
             groups.setdefault(r['towns'], []).append(r)
         mine = ready.get(checked['program'])
-        slow = [dict(r) for r in db.execute("select *, (select max(at) from handed where flight=run.flight and language='check' and n=run.n) as given from run where language='check' and n=? and state='running' and vm != ? order by given", (checked['id'], vm))]
-        again_ = db.execute("select 1 from handed where vm=? and language='check' and n=? and how='done'", (vm, checked['id'])).fetchone()
-        for r in slow if not waiting else ():  # this VM is ready for what a slow one has begun, or has read the program at least. Whoever is first counts
-            if r['towns'] == mine or again_ and r['given'] < time.time() - LONG:
-                return r
+        busy = [dict(r) for r in db.execute("select *, (select max(at) from handed where flight=run.flight and language='check' and n=run.n) as given from run where language='check' and n=? and state='running' and vm != ? order by given", (checked['id'], vm))]
+        there = {}  # VMs that will be done with these towns soon
+        for r in busy:
+            if r['given'] > time.time() - LONG:
+                there[r['towns']] = there.get(r['towns'], 0) + 1
         for r in waiting:  # one that did not end well goes to a VM that has its towns ready, or after 20 seconds to any
             if r['tries'] and (r['towns'] == mine or r['heard'] < time.time() - 20):
                 return r
@@ -1105,6 +1104,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
             mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if share else None
         if mine in groups:
             return max(groups[mine], key=lambda r: (r['flight'].split('~')[0] in died, took.get(r['flight'].split('~')[0], 80)))
+        again_ = db.execute("select 1 from handed where vm=? and language='check' and n=? and how='done'", (vm, checked['id'])).fetchone()
+        for r in busy:  # no flight waits that this VM should take. It is ready for what a slow one has begun, or has read the program at least. Whoever is first counts
+            if r['towns'] == ready.get(checked['program']) and not waiting or again_ and r['given'] < time.time() - LONG:
+                return r
 
     def pick(self, db, players, vm, said, checker):
         """A job for this VM: one flight in each language that it holds. players: {program: towns that are ready}.
