@@ -1,4 +1,4 @@
-"""Writes the towns' calls so that FTLC works their arguments out from left to right, as clang does. See order.cpp."""
+"""Writes the calls of the towns and the cables so that FTLC works their arguments out from left to right, as clang does. See order.cpp."""
 import hashlib, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))

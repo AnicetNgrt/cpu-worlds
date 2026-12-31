@@ -10,7 +10,7 @@ import concurrent.futures as cf, fcntl, json, os, re, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [f'{TOP}/game', HERE]
-import adapt, build as game, order, twins, workshare
+import adapt, build as game, maths, order, twins, workshare
 
 FTLC = os.environ.get('FTLC', '/opt/cpuw/ftlc/ftlc')
 WORK = f'{game.OUT}/ftlc'
@@ -79,6 +79,26 @@ def compile(name, folder, flags, unit):
     return out
 
 
+def as_clang(top, files, root, unit, flags):
+    """What the C++ build gives to clang and not to g++: the calls in clang's order and its root for pow, then the text as FTLC takes it."""
+    calls = order.find(order.tool(WORK), os.path.realpath(top), unit, root, flags)
+    for n in files:
+        if n.endswith(('.h', '.hpp', '.cpp', '.inc')):
+            with open(f'{top}/{n}', 'rb') as f:
+                data = order.fix(f.read(), calls.get(os.path.realpath(f'{top}/{n}'), []))
+            with open(f'{top}/{n}', 'wb') as f:
+                text = adapt.city(os.path.basename(n), data.decode(errors='surrogateescape'))
+                f.write(re.sub(r'\bstd::pow ?\(', 'FTL_POW(', text).encode(errors='surrogateescape'))
+
+
+def cable(files, command, own):
+    top, flags = f'{WORK}/cable', flags_of(command)
+    unit = f"{top}/{command[command.index('-c') + 1]}"
+    put(top, files, lambda n, text: text)
+    as_clang(top, files, top, unit, flags)
+    return [compile('cable', top, [*flags, *(f'-D{n}={n}_cable' for n in own)], unit)]
+
+
 def outside(p, file):
     """What a town shows, under its number, and its own view of the settings."""
     slot = p['slot']
@@ -127,13 +147,7 @@ def town(p, flags):
         root, includes = os.path.normpath(f"{top}/{p.get('build_root', '.')}"), p.get('includes', [])
         unit = f"{top}/{p['unit']}"
     flags = [*flags, *(f'-I{top}/{i}' for i in includes)]
-    calls = order.find(order.tool(WORK), os.path.realpath(top), unit, root, flags)
-    for n in files:  # now as FTLC takes it
-        if n.endswith(('.h', '.hpp', '.cpp', '.inc')):
-            with open(f'{top}/{n}', 'rb') as f:
-                data = order.fix(f.read(), calls.get(os.path.realpath(f'{top}/{n}'), []))
-            with open(f'{top}/{n}', 'wb') as f:
-                f.write(adapt.city(os.path.basename(n), data.decode(errors='surrogateescape')).encode(errors='surrogateescape'))
+    as_clang(top, files, root, unit, flags)
     with open(f'{unit}.town.cpp', 'w') as f:
         f.write(outside(p, os.path.basename(unit)))
     return [compile(name, root, [*flags, *(f'-D{n}={n}_{slot}' for n in OWN)], f'{unit}.town.cpp')]
@@ -209,14 +223,14 @@ def main(out):
     jobs['controls'] = (controls,)
     jobs['scene'] = part, 'scene', steps['scene'][0], adapt.adapt, [*flags_of(steps['scene'][1]), '-DPERI_SKY_ASM_OFF'], 'render/scene.cpp'
     jobs['traffic'] = part, 'traffic', steps['traffic'][0], adapt.city, [*flags_of(steps['traffic'][1]), SCREEN.format('traffic')], 'render/traffic-draw.cpp', ('civ', 'craft')
-    jobs['cable'] = part, 'cable', steps['cable'][0], adapt.city, ['-O2', '-std=c++17', *game.EXACT, '-march=x86-64-v3', '-w', '-Isrc', '-Ikit/civ/structure', '-Ikit/civ/history/shared6',
-                     '-Ikit/civ/worlds/engine', '-Ikit/civ/fleet/engine', '-Ikit'], 'src/civ-cable.cpp', ('civ', 'craft', 'peri_fine', 'civtree', 'wheelstore')
+    jobs['cable'] = cable, *steps['cable'][:2], ('civ', 'craft', 'peri_fine', 'civtree', 'wheelstore')
     jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{libraries()}'], 'server/player.cpp'
     jobs['core'] = part, 'core', {'core.cpp': '../ports/ftlc/core.cpp'}, adapt.city, ['-O2'], 'core.cpp'
+    jobs['maths'] = maths.objects, FTLC, game.OUT, f'{WORK}/maths'
     only = os.environ.get('ONLY')
     objects, failed = {}, []
     with cf.ThreadPoolExecutor(min(os.cpu_count(), 14)) as pool:
-        running = {pool.submit(*j): n for n, j in jobs.items() if not only or n in only.split(',')}
+        running = {pool.submit(*j): n for n, j in jobs.items() if not only or n in (*only.split(','), 'maths')}
         for job in cf.as_completed(running):
             try:
                 objects[running[job]] = job.result()
@@ -226,9 +240,10 @@ def main(out):
         sys.exit('\n'.join(failed))  # last, whoever reads the log sees only its end
     if twice := twins.differ(UNITS, f'{TOP}/game/settings/worker.json'):
         sys.exit('\n'.join([*twice, 'FTLC would take the first for both. Give one a name of its own, see SCREEN.']))
-    # The controls first: a town asks for its settings while the program starts, and that needs the table of all towns.
+    # The maths first: its tables are made while the program starts, and others work out their fixed values with them then.
+    # The controls next: a town asks for its settings while the program starts, and that needs the table of all towns.
     # The scene before the traffic, as in the C++ link: they share headers, and the scene's are the ones that count.
-    first = ['controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
+    first = ['maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
         objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')] if n == 'controls' else [f'{WORK}/{n}.o'])
     os.makedirs(out, exist_ok=True)

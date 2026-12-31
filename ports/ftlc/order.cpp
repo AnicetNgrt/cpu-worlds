@@ -1,6 +1,6 @@
-// order FOLDER UNIT -- FLAGS   finds the calls in one of the towns' units whose result depends on which argument is worked out first.
+// order FOLDER UNIT -- FLAGS   finds the calls in a unit whose result depends on which argument is worked out first.
 //
-// C++ leaves that open. Clang, which builds the towns, goes from left to right, and FTLC from right to left. A town throws its
+// C++ leaves that open. Clang, which builds the towns and the cables, goes from left to right, and FTLC from right to left. A town throws its
 // dice in the arguments of its calls, so in FTLC other houses would stand there. order.py writes such a call so that its order is fixed.
 // Prints one line of JSON for each call: file, begin, end, whether its result must be copied, and of each argument begin, end,
 // whether it must be worked out in its place, whether it is a plain value, and the type to give it if it is only a list in braces.

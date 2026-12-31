@@ -5,6 +5,7 @@
 // Sorting that leaves equal elements where GNU's C++ library leaves them. The standard does not say where that is, FTLC's own
 // library puts them elsewhere, and then the towns choose other houses, lamps and boxes. Written from the description of the
 // methods: introsort with the median of three and runs of 16, heaps with a hole that sinks to the bottom first.
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <iterator>
@@ -93,4 +94,31 @@ public:
     void push(T thing) { emplace(std::move(thing)); }
     void pop() { if (all.size() > 1) take(all.begin(), all.end() - 1, all.end() - 1, less); all.pop_back(); }
 };
+}
+
+// The length in three dimensions: GNU's C++ library divides by the largest part first, FTLC's does not, and the last bit differs.
+namespace ftl_same {
+template<class T> inline T length(T x, T y, T z) {
+    x = std::abs(x); y = std::abs(y); z = std::abs(z);
+    const T most = x < y ? y < z ? z : y : x < z ? z : x;
+    return most ? most * std::sqrt((x / most) * (x / most) + (y / most) * (y / most) + (z / most) * (z / most)) : T{};
+}
+}
+namespace std {
+inline double ftl_hypot(double x, double y) { return hypot(x, y); }
+inline float ftl_hypot(float x, float y) { return hypot(x, y); }
+template<class A, class B> inline double ftl_hypot(A x, B y) { return hypot(double(x), double(y)); }
+inline double ftl_hypot(double x, double y, double z) { return ftl_same::length(x, y, z); }
+inline float ftl_hypot(float x, float y, float z) { return ftl_same::length(x, y, z); }
+template<class A, class B, class C> inline double ftl_hypot(A x, B y, C z) { return ftl_same::length(double(x), double(y), double(z)); }
+}
+using std::ftl_hypot;
+#define hypot ftl_hypot
+// Clang makes a root of std::pow(x, .5). g++ and FTLC do not, and the last bit differs. as_clang() in build.py writes this for std::pow.
+#define FTL_POW(X, ...) ftl_same::power<(__builtin_constant_p(__VA_ARGS__) && (__VA_ARGS__) == .5)>(X, __VA_ARGS__)
+namespace ftl_same {
+template<bool half, class A, class B> inline auto power(A x, B y) {
+    using T = decltype(std::pow(x, y));
+    if constexpr (half) return T(x) == -T(INFINITY) ? T(INFINITY) : std::abs(std::sqrt(T(x))); else return std::pow(x, y);
+}
 }

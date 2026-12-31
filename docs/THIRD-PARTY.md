@@ -29,6 +29,7 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | Cassini map of Jupiter PIA07782 and other pictures of Jupiter and Saturn, to compare with. Not in the repository | [NASA Photojournal](https://photojournal.jpl.nasa.gov/catalog/PIA07782) | Free to use, name the source: NASA/JPL/Space Science Institute | Pictures of `planets/check/gas.py` |
 | Clang and LLVM 23.1.8 | https://github.com/llvm/llvm-project/releases | Apache-2.0 with LLVM exceptions | `ports/cpp`, installed on VMs, not copied here |
 | FTLC 0.5.7 | https://ftlc.sh | None stated on its site or in the program. Used as a compiler only | `ports/ftlc`, same |
+| Mathematical functions of glibc 2.39 | https://ftp.gnu.org/gnu/glibc/ | LGPL-2.1 or later | `ports/ftlc/maths.py`, fetched when the benchmark's player is built, changed there, not copied here. Only in that program |
 | Odin dev-2026-12a | https://github.com/odin-lang/Odin | zlib | `ports/odin`, same |
 | Blood 0.0.28 | https://github.com/anomalyco/blood | MIT | `ports/blood`, same |
 | Rattle | https://github.com/anthropics/rattle | Apache-2.0 | `ports/rattle`, built on a VM, not copied here |
