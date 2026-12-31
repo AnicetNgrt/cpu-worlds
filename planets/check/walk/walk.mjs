@@ -1,4 +1,4 @@
-// Walks through the 51 places with the game's own movement code and asks its ground, floors and walls. walk.py starts it, with the settings of the version in the environment and GAME = its folder.
+// Walks through all places with the game's own movement code and asks its ground, floors and walls. walk.py starts it, with the settings of the version in the environment and GAME = its folder.
 // node walk.mjs plan OUT < place names    OUT/PLACE.json: what was found, and OUT/PLACE/*.json: cameras for game/draw/views.mjs, large pictures and small ones along the way
 // node walk.mjs feet OUT < place names    OUT/PLACE.points (doubles: x y z in metres from the planet's middle) -> OUT/PLACE.floors: metres from each point up to the floor that carries feet there, no number on water
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
@@ -183,6 +183,21 @@ for await (const id of createInterface(process.stdin)) {
   found.edge = edge && edge.d
   { const at = edge?.at ?? far(60, 8), u = unit(at), h = Math.max(land(body, at).h, 0); large('edge-day', solid(body) ? u.map(v => v * (R(body) + h + 9)) : at, centre, day) }
   { const u = unit(foot); for (const [n, t] of [['ground-day', hour(35, u)], ['ground-night', hour(-20, u)]]) { let f = turned(u, 0), best = -1; for (let k = 0; k < 16; k++) { const d = turned(u, k * .3927), w = (W.civWay(foot, body, d, 60) ?? 60) + 12 * dot(d, unit(add(centre, foot, -1))); if (w > best) { best = w; f = d } } large(n, foot, add(foot, add(f, u, -.06), 10), t) } }
+  // 5. The shore nearest to the arrival: sixteen lines across it, 8 m apart, each seen from above by day. Lines over quays and floors are left out
+  if (body === 0 && !site.floats) {
+    const over = q => land(0, q).h - SEA, start = found.arrival.at, u = unit(start), dry = over(start) > 0, on = (at, way, d) => { const q = unit(add(at, way, d)); return q.map(v => v * (R(0) + SEA)) }
+    const meet = (at, way, from, to, step) => { for (let d = from; Math.abs(d - from) < Math.abs(to - from); d += step) if (over(on(at, way, d)) > 0 !== over(on(at, way, d + step)) > 0) { let a = d, b = d + step; for (let i = 0; i < 12; i++) { const c = (a + b) / 2; if (over(on(at, way, c)) > 0 === over(on(at, way, a)) > 0) a = c; else b = c } return a } return null }
+    let best = null; for (let k = 0; k < 32; k++) { const way = turned(u, k * .19635), d = meet(start, way, 0, Math.min(400, best?.d ?? 400), 2); if (d !== null && Math.abs(land(0, on(start, way, d + (dry ? 3 : -3))).h - SEA) < 40) best = {d, at: on(start, way, d)} }
+    if (best) {
+      const v = unit(best.at); let inland = [0, 0, 0]; for (let k = 0; k < 16; k++) { const w = turned(v, k * .3927); inland = add(inland, w, over(on(best.at, w, 8)) > 0 ? 1 : -1) }
+      inland = unit(inland); const along = cross(v, inland), t = hour(35, v); found.shore = []
+      for (let k = -8; Number.isFinite(along[0]) && k < 8; k++) {
+        const from = on(best.at, along, 8 * k), near = [meet(from, inland, 0, 60, 1), meet(from, inland, 0, -60, -1)].filter(d => d !== null).sort((a, b) => Math.abs(a) - Math.abs(b))[0]; if (near === undefined) continue
+        const line = on(from, inland, near), ground = d => { const q = unit(add(line, inland, d)); return q.map(m => m * (R(0) + land(0, q).h)) }; if (over(ground(3)) <= 0 || [1, 4, 9].some(d => Math.abs(above_(ground(d), 30)) > .5)) continue
+        const mid = ground(10), eye = add(mid, unit(mid), 40), name = `shore-${String(found.shore.length).padStart(2, '0')}`; found.shore.push({line, inland}); camera(name, eye, unit(mid).map(m => -m), cross(unit(mid), inland), t, 160, 16, .05)
+      }
+    }
+  }
   found.cameras = cameras
   writeFileSync(`${out}/${id}.json`, JSON.stringify(found)); process.stdout.write('DONE ' + id + '\n')
 }

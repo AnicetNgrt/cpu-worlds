@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Goes through all 51 places on foot and by picture, and says for each: better, same or worse than the version before. On a VM, see README.md.
+"""Goes through all places on foot and by picture, and says for each: better, same or worse than the version before. On a VM, see README.md.
 walk.py build GAME BUILD              the ground for the feet and the program that draws and measures, from the folder game/ of a version into the folder BUILD
 walk.py run GAME BUILD OUT [PLACE...] [--large]     the walk: OUT/table.json and a small picture for every second stretch. --large: six pictures of 1920 x 1080 for each place too
 walk.py compare BEFORE AFTER          two OUT folders. Ends with 1 if a place is worse
@@ -73,13 +73,30 @@ def points(np, camera, far, count):
     return eye + at.reshape(-1, 3)[pick]
 
 
+SMALL = 'step', 'foot', 'shor'  # these pictures come with distances
 CENTRE = [(-17, -10, 36), (24, 6, 69), (-5, 3, 24), (55, -22, -48), (-68, 24, -24)]
+
+
+def shore(np, folder, lines):
+    """Lines from the sea inland: on how many plants stand where waves reach (under 1 m over the sea, or within 3 m of the water and under 4 m), how many metres of bare beach lie before the first plants, how many metres rise less than 1 m over the sea, and how much of the last 10 m of water is foam."""
+    from PIL import Image
+    green, bare, low, foam = 0, [], [], []
+    for k, l in enumerate(lines):
+        f = folder / f'shore-{k:02d}.json'
+        if not f.with_suffix('.f32').exists(): continue
+        c = json.loads(f.read_text()); w, h = c['w'], c['h']; q = c['tanHalf'] * 2 / h; away = np.fromfile(f.with_suffix('.f32'), 'f4').reshape(h, w, 1).astype(float); x, y = np.meshgrid(np.arange(w) + .5 - w / 2, h / 2 - np.arange(h) - .5)
+        d = np.array(c['forward']) + np.array(c['right']) * (x * q)[..., None] + np.array(c['up']) * (y * q)[..., None]; at = (np.array(c['pos']) - np.array(CENTRE[0])) * 1e6 + d / np.linalg.norm(d, axis=2, keepdims=True) * away
+        high, far = np.linalg.norm(at, axis=2) - 1e7 - 7790, (at - np.array(l['line'])) @ np.array(l['inland']); r, g, b = np.moveaxis(np.asarray(Image.open(f.with_suffix('.png')).convert('RGB'), float), 2, 0)
+        plant = (2 * g - r - b > .05 * (r + g + b)) & (g > 1.15 * b); reach = (far > 0) & (far < 15) & (high < 1) | (far > 0) & (far < 3) & (high < 4); green += bool(reach.any() and plant[reach].mean() > .1)
+        steps = [(far >= m / 2) & (far < m / 2 + .5) for m in range(56)]; bare.append(next((m / 2 for m, s in enumerate(steps) if s.any() and plant[s].mean() > .3), 28)); low.append(next((m / 2 for m, s in enumerate(steps) if s.any() and np.median(high[s]) > 1), 28))
+        foam.append(100 * float((np.minimum(np.minimum(r, g), b)[far < 0] > 140).mean()))
+    return {'lines': len(bare), 'green': green} | {k: round(float(np.median(v)), 1) if v else 0 for k, v in (('beach', bare), ('low', low), ('foam', foam))}
 
 
 def pictures(places, game, build, out, large):
     """Draws the cameras of these places with one renderer."""
     sys.path.insert(0, str(TOP / 'game/draw')); import draw
-    names = [(p, c) for p in places for c in json.loads((out / f'{p}.json').read_text())['cameras'] if large or c[:4] in ('step', 'foot')]; work = pathlib.Path(tempfile.mkdtemp()); short = {f'c{i}': n for i, n in enumerate(names)}
+    names = [(p, c) for p in places for c in json.loads((out / f'{p}.json').read_text())['cameras'] if large or c[:4] in SMALL]; work = pathlib.Path(tempfile.mkdtemp()); short = {f'c{i}': n for i, n in enumerate(names)}
     sys.stderr = open(out / f'draw-{places[0]}.log', 'w')
     (work / 'views').write_text(''.join(f'{s} camera {out / p / c}.json\n' for s, (p, c) in short.items())); r = draw.Renderer(work / 'views', work / 'errors', max(4, os.cpu_count() // DRAWERS), str(build / 'look'), str(game)); r.ready(); bad = []
     for s, (p, c) in short.items():
@@ -87,7 +104,7 @@ def pictures(places, game, build, out, large):
         if a.get('ok') and c.startswith('foot'): pass
         elif a.get('ok'): draw.png(f'{work}/a.ppm', f'{out / p / c}.png')
         else: bad.append(f'{p}/{c}')
-        if c[:4] not in ('step', 'foot'): (out / p / f'{c}.f32').unlink(missing_ok=True)
+        if c[:4] not in SMALL: (out / p / f'{c}.f32').unlink(missing_ok=True)
     r.close(); shutil.rmtree(work); return bad
 
 
@@ -112,6 +129,7 @@ def run(game, build_, out, places, large):
         for k, x in enumerate(d['steps']):
             f = out / p / f'foot-{k:02d}.f32'
             if f.exists() and x['carried'] < 4 and not x['wet']: d['soles'].append([k, round(float(np.median(np.fromfile(f, 'f4'))) - x['carried'], 2)])
+        if d.get('shore'): d['shore'] = shore(np, out / p, d['shore'])
         table[p] = {k: v for k, v in d.items() if k != 'cameras'} | {'faults': faults(d)}
     (out / 'table.json').write_text(json.dumps({'places': table, 'lost': lost, 'seconds': round(time.time() - began)}, indent=1)); say(f'{len(table)} places in {time.time() - began:.0f} s')
 
@@ -125,6 +143,7 @@ KINDS = {
     'doorlow': (1.5, 1, '{:.1f}% of the doors have ground over the threshold'), 'doorhigh': (1.5, 1, '{:.1f}% of the doors open over a drop'), 'doorshut': (1, 1, '{:.1f}% of the doors have no room for a body before them'),
     'stairair': (1.5, 1, '{:.1f}% of the flights of stairs end in the air'), 'stairlow': (1.5, 1, '{:.1f}% of the flights of stairs end in the ground'), 'stairsteep': (.4, 1, '{:.1f}% of the flights of stairs steeper than 35 degrees'),
     'pad': (4, 0, '{:.0f} landing pads off the ground, on a slope or under a roof'), 'berth': (4, 0, '{:.0f} berths on dry land or out of reach of a quay'),
+    'waves': (.3, 15, 'plants where waves reach on {:.0f}% of the lines across the shore'),
     'dry': (15, 0, 'a town at the water without water at its quays')}
 HARBOURS = {'harbour-tropic', 'coast-town', 'ocean-capital'}
 
@@ -136,6 +155,7 @@ def faults(d):
          'flooded': part(c.get('flooded', 0), c.get('built')) if c.get('built', 0) > 50 else 0, 'sunk': part(s.get('sunk', 0), s.get('metres')), 'covered': part(s.get('buried', 0), s.get('metres')), 'steep': part(s.get('steep', 0), s.get('metres')), 'nothing': part(s.get('nothing', 0), s.get('metres')),
          'doorlow': part(door.get('under', 0), door.get('all')), 'doorhigh': part(door.get('over', 0), door.get('all')), 'doorshut': part(door.get('shut', 0), door.get('all')),
          'stairair': part(stair.get('air', 0), stair.get('all')), 'stairlow': part(stair.get('ground', 0), stair.get('all')), 'stairsteep': part(stair.get('steep', 0), stair.get('all')), 'pad': len(pad.get('worst', [])) and pad['off'] + pad['tilted'] + pad['roof'], 'berth': berth.get('dry', 0) + berth.get('far', 0),
+         'waves': part(d['shore']['green'], d['shore']['lines']) if (d.get('shore') or {}).get('lines', 0) > 3 else 0,
          'dry': int(d['id'] in HARBOURS and s.get('metres', 0) > 0 and s.get('water', 0) < 20)}
     return {k: v for k, v in f.items() if v}
 
@@ -145,7 +165,7 @@ def weight(f): return sum(KINDS[k][0] * v for k, v in f.items())
 
 def missing(x, y):
     """What was there and is not any more: a town whose files are not found gives no fault, there is nothing left to be wrong."""
-    amount = lambda d: {'square metres of paving': (d.get('streets') or {}).get('metres', 0), 'built columns of ground': (d.get('columns') or {}).get('built', 0)} | {k: (d.get(k) or {}).get('all', 0) for k in ('houses', 'stairs', 'pads', 'berths')} | {'parts of its form': (d.get('town') or {}).get('parts', 0)}
+    amount = lambda d: {'square metres of paving': (d.get('streets') or {}).get('metres', 0), 'built columns of ground': (d.get('columns') or {}).get('built', 0)} | {k: (d.get(k) or {}).get('all', 0) for k in ('houses', 'stairs', 'pads', 'berths')} | {'parts of its form': (d.get('town') or {}).get('parts', 0), 'metres of bare beach': (d.get('shore') or {}).get('beach', 0), 'metres of shore lower than 1 m': (d.get('shore') or {}).get('low', 0), 'percent of foam at the water line': (d.get('shore') or {}).get('foam', 0)}
     a, b = amount(x), amount(y); return ['the town is gone'] if x.get('town') and not y.get('town') else [f'only {b[k]:,} of {a[k]:,} {k} left' for k in a if b[k] < a[k] / 2 and a[k] > 3]
 
 
