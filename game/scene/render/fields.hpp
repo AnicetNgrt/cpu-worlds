@@ -3004,7 +3004,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     }
     if(id==0&&basin::lakeShore&&any(ground.pool.cover>0.f)){
         F kept(1.f);V tilt(0.f);
-        layer=layer-basin::settle<shading>(ground.pool,(layer+datum.headroom)+(257.f-ground.pool.stage),
+        layer=layer-basin::settle<shading>(ground.pool,(layer+(datum.headroom-frame.solvedRise-float(frame.valley.rise)))+(257.f-ground.pool.stage),      // without what only stands under the eye, as below
             frame.layers[6].origin+(rim-mid)*(1.f/float(height[6])),g,(rimSlope-middleSlope)*(1.f/float(height[6])),kept,tilt);
         if constexpr(shading){
             g=g*kept+tilt;
