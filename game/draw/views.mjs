@@ -4,7 +4,7 @@
 //   WHERE  a place's id, or LAT,LON in degrees      HEIGHT_M  over the ground, or "own" for the place's own arrival view
 //   SUN    height of the sun in degrees, the nearest hour that has it
 // or a camera that the live game reported (platform/pairs/live.mjs saves them):  NAME camera FILE.json
-//   {t: world second, pos, forward, right, up, tanHalf, near: planet, dayStamp: {offset, speed} or null, w, h}
+//   {t: world second, pos, forward, right, up, tanHalf, near: planet, dayStamp: {offset, speed} or null, w, h}. With body and eye (from the middle of that planet) it stays with the planet at any hour
 import {writeFileSync,readFileSync} from 'node:fs'
 const [out,now,list]=[process.argv[2],Number(process.argv[3]),process.argv[4]]
 const S=process.env.GAME_SERVER
@@ -33,7 +33,7 @@ for(const [name,where0,where,height,down,turn,sun,w=1920,h=1080] of lines){
   const label=()=>{const b=Buffer.alloc(64);b.write(name);return b}
   if(where0==='camera'){
     const c=JSON.parse(readFileSync(where,'utf8'))
-    chunks.push(label(),camera({w:1920,h:1080,...c,...await seat(c)}));console.log(name,'time',Math.round(c.t),'as reported by the game');continue
+    chunks.push(label(),camera({w:1920,h:1080,...c,...c.eye?{}:await seat(c)}));console.log(name,'time',Math.round(c.t),'as reported by the game');continue
   }
   const body=bodies[+where0],site=/^-?[\d.]+,/.test(where)?null:sites.find(where)
   if(!site&&!/^-?[\d.]+,/.test(where)){console.error('no place',where);continue}

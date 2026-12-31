@@ -9,11 +9,11 @@ const WORLDS=['pelagos','aurelia','cinder','vesper','glacia'],RADIUS=[10,16,1.42
 const [world,count,seedText,wanted]=process.argv.slice(2),body=WORLDS.indexOf(world)
 const SEA=7790,R=RADIUS[body]*1e6,S=process.env.GAME_SERVER,NOW=+process.env.NOW
 const add=(a,b)=>a.map((v,i)=>v+b[i]),mul=(a,s)=>a.map(v=>v*s),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],unit=a=>mul(a,1/Math.hypot(...a)),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
-// What a place on Pelagos is, from its climate and its ground. The first line that fits. f: metres over the sea, mean warmth in degrees, rain 0 to 1, height between the lowest and highest of 8 points 5 km away, share of sea there and 60 km away
+// What a place on Pelagos is, from its climate and its ground. The first line that fits. f: metres over the sea, mean warmth in degrees, how wet the soil is, 0 to 1 (half of the land has under .24), height between the lowest and highest of 8 points 5 km away, share of sea there and 60 km away
 const KINDS={
   'sea-ice':f=>f.sea&&f.frozen>.5,'open-sea':f=>f.sea&&!f.coast,island:f=>f.coast&&f.seaFar>.99,coast:f=>f.coast,
-  'ice-cap':f=>f.warmth<-12,'high-mountains':f=>f.relief>900,tundra:f=>f.warmth<-2,'northern-forest':f=>f.warmth<5&&f.rain>.35,
-  desert:f=>f.rain<.18,steppe:f=>f.rain<.35,'temperate-forest':f=>f.warmth<17&&f.rain>.5,rainforest:f=>f.warmth>21&&f.rain>.68,savanna:f=>f.warmth>17,hills:()=>true}
+  'ice-cap':f=>f.warmth<-12,'high-mountains':f=>f.relief>900,tundra:f=>f.warmth<-2,desert:f=>f.wet<.2,'northern-forest':f=>f.warmth<5&&f.wet>.33,
+  steppe:f=>f.wet<.33,'temperate-forest':f=>f.warmth<17,rainforest:f=>f.warmth>21&&f.wet>.6,savanna:()=>true}
 if(world==='kinds'){console.log(Object.keys(KINDS).join('\n'));process.exit(0)}
 if(body<0||!(+count>0)||wanted&&(body||!KINDS[wanted])){console.error('node points.mjs WORLD N [SEED] [KIND]   see the top of this file');process.exit(1)}
 const seed=seedText?+seedText:Math.floor(Math.random()*1e9);let state=seed>>>0
@@ -23,20 +23,20 @@ const anywhere=()=>{const y=2*chance()-1,a=2*Math.PI*chance(),r=Math.sqrt(1-y*y)
 const metres=n=>surfaceHeight(body,...n)*1e6-SEA
 const round=(n,away)=>{const e=unit(cross([0,1,0],n)),u=cross(n,e);return Array.from({length:8},(_,k)=>unit(add(n,add(mul(e,away/RADIUS[0]*Math.cos(k*Math.PI/4)),mul(u,away/RADIUS[0]*Math.sin(k*Math.PI/4))))))}
 function facts(n){
-  const height=metres(n),near=round(n,.005).map(metres),far=round(n,.06).map(metres),sea=height<=.01,seaNear=near.filter(h=>h<=.01).length/8
-  const {rain}=seasonSite(...n),s=seasonAt(...n,Math.max(0,height),NOW)
-  return {height,sea,near,coast:seaNear>0&&seaNear<1||sea!==seaNear>.5,seaFar:far.filter(h=>h<=.01).length/8,relief:Math.max(...near)-Math.min(...near),rain,warmth:s.annualC,frozen:s.seaIce}
+  const height=metres(n),near=round(n,.005).map(metres),far=round(n,.06).map(metres),{wet}=seasonSite(...n),s=seasonAt(...n,Math.max(0,height),NOW)
+  const level=s.seaIce>.2?1.6:.01,sea=height<=level,share=v=>v.filter(h=>h<=level).length/8,seaNear=share(near)      // ice on the sea is up to 1.6 m high
+  return {height,sea,level,near,coast:seaNear>0&&seaNear<1||sea!==seaNear>.5,seaFar:share(far),relief:Math.max(...near)-Math.min(...near),wet,warmth:s.annualC,frozen:s.seaIce}
 }
 const kind=f=>Object.keys(KINDS).find(k=>KINDS[k](f))
 // The spot on the waterline between a point on land and one at sea, then a little inland: from close by, 5 km from the shore is no coast.
 function shore(n,f,height){
-  const others=round(n,.005),k=f.near.findIndex(h=>(h<=.01)!==f.sea);let land=f.sea?others[k]:n,sea=f.sea?n:others[k]
-  for(let i=0;i<24;i++){const m=unit(add(land,sea));if(metres(m)<=.01)sea=m;else land=m}
+  const others=round(n,.005),k=f.near.findIndex(h=>(h<=f.level)!==f.sea);let land=f.sea?others[k]:n,sea=f.sea?n:others[k]
+  for(let i=0;i<24;i++){const m=unit(add(land,sea));if(metres(m)<=f.level)sea=m;else land=m}
   const inland=unit(add(land,mul(sea,-1))),back=Number.isFinite(inland[0])?Math.min(height,2000)*chance()*1e-6/RADIUS[0]:0
   return unit(add(land,mul(inland,back)))
 }
 // Is the brighter sun hidden from a body's direction n by another world? As the sky has them, and as the game draws the shade.
-const shaded=(n,at,sun)=>[0,2,3,4,1].some(o=>{if(o===body)return false;const away=add(inverse(at.local,add(position(o,at.t).center,mul(at.center,-1))),mul(n,-R)),along=dot(away,sun);return along>0&&Math.hypot(...add(away,mul(sun,-along)))<RADIUS[o]*1.05e6})
+const shaded=(n,at,sun)=>[0,2,3,4,1].some(o=>{if(o===body)return false;const away=add(inverse(at.local,add(position(o,at.t).center,mul(at.center,-1))),mul(n,-R)),along=dot(away,sun);return along>0&&Math.hypot(...add(away,mul(sun,-along)))<RADIUS[o]*1e6+.02*along})      // with the half shade round it
 // The moment nearest to the saved weather at which the brighter sun stands `high` degrees over this point, give or take 1.5, and nothing hides it.
 function daytime(n,high){
   for(let k=0;k<4000;k++)for(const s of k?[1,-1]:[1]){
@@ -53,7 +53,7 @@ const RINGS=[2e7,3e6,3e5,6e4,1e4,1e3,100,2],POLE=unit([-.28,.94,.20]),folder=pro
 // One line for draw.py: a camera in a file, looking `down` degrees below the horizon and `turn` degrees round from east.
 function camera(name,t,eye,up,east,down,turn){
   const d=down*Math.PI/180,a=turn*Math.PI/180,level=add(mul(east,Math.cos(a)),mul(cross(up,east),Math.sin(a))),forward=unit(add(mul(level,Math.cos(d)),mul(up,-Math.sin(d))))
-  const right=cross(level,up),file=`${folder}/${name}.json`;writeFileSync(file,JSON.stringify({t,near:body,pos:add(CENTRES[body],eye),forward,right,up:cross(right,forward)}));console.log(`${name} camera ${file}`)
+  const right=cross(level,up),file=`${folder}/${name}.json`;writeFileSync(file,JSON.stringify({t,body,eye,pos:add(CENTRES[body],eye),forward,right,up:cross(right,forward)}));console.log(`${name} camera ${file}`)
 }
 function ring(name,k){      // over the sunlit or the dark side, never in the shade of the planet
   const sun=directions(position(1,NOW)),u=unit(cross(POLE,[1,0,0])),v=cross(POLE,u);let arm,r,p
@@ -70,14 +70,14 @@ for(let i=0;i<+count;i++){
     if(++tries>200000){console.error('no such place found:',wanted);process.exit(1)}
     n=anywhere()
     if(body===0){
-      if(!wanted&&want!=='coast'&&(want==='sea')!==(metres(n)<=.01))continue
+      if(!wanted&&want!=='coast'&&(want==='sea')!==(metres(n)<=1.6))continue
       f=facts(n);if(wanted?kind(f)!==wanted:want!==(f.coast?'coast':f.sea?'sea':'land'))continue
       if(f.coast&&STEPS[k][1]<2e4)n=shore(n,f,STEPS[k][1])
     }
     if(!Number.isNaN(t=daytime(n,high)))break
   }
   const height=STEPS[k][3]?STEPS[k][3][0]+(STEPS[k][3][1]-STEPS[k][3][0])*chance():STEPS[k][1],ground=body===1?0:surfaceHeight(body,...n)
-  if(f)console.log(`# ${name}: ${kind(f)}, ${Math.round(f.height)} m, ${f.warmth.toFixed(0)} C, rain ${f.rain.toFixed(2)}`)
+  if(f)console.log(`# ${name}: ${kind(f)}, ${Math.round(f.height)} m, ${f.warmth.toFixed(0)} C, wet ${f.wet.toFixed(2)}`)
   camera(name,t,mul(n,RADIUS[body]+ground+height*1e-6),n,unit(cross(Math.abs(n[1])>.95?[1,0,0]:[0,1,0],n)),STEPS[k][2],turn)
 }
 process.exit(0)
