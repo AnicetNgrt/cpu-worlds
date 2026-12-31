@@ -34,7 +34,7 @@ export async function settleCharts(){
   // A first native query also initializes the fixed geological maps.
   // Read only stationary survey bearings, before releasing the portal.
   if(prime?.some(p=>p.id===0)){
-    const {wildTree}=await import('./landforms.mjs')
-    for(const p of prime)if(p.id===0)wildTree([0,0,0],p.way,0,1,1)
+    const {rootGround}=await import('./landforms.mjs')
+    for(const p of prime)if(p.id===0)rootGround(.5,...p.way)
   }
 }

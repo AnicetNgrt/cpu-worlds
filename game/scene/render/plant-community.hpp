@@ -142,9 +142,7 @@ template<class T> inline T fed(T herbs,T woodland,T dry){
 template<class T> inline T parched(T drought){return ramp((drought-.90f)*10.f);}
 // The floor of a light wood is closed up to the trunks: where trees live, grass and herbs live between them. One number for
 // the seeds and the ground, by the trees alone, so that a thin share of grass in the map or its drought cannot bare the floor.
-// Under a closed roof of crowns a green blade gets too little light: litter, moss and a few ferns take half of its place.
-template<class T> inline T roofed(T trees){return 1.f-.50f*ramp((trees-.60f)*4.f);}
-template<class T> inline T underwood(T trees,T drought){return .92f*ramp((trees-.06f)*10.f)*(1.f-parched(drought))*roofed(trees);}
+template<class T> inline T underwood(T trees,T drought){return .92f*ramp((trees-.06f)*10.f)*(1.f-parched(drought));}
 // The damp air of a warm sea closes the sward where the map plants little.
 template<class T> inline T coastal(T herbs){
     return .92f*ramp((herbs-.01f)*40.f);

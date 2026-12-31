@@ -1,8 +1,34 @@
-import {wildTree} from "./landforms.mjs"
+import {occupied,shoreCover,availableStem} from "./cover.mjs"
+import {life} from "./life-store.mjs"
+import {surfaceHeight,rooting,lithosphere} from "./surface.mjs"
+import {solvedLand,rootGround,treeRoom} from "./landforms.mjs"
+import {bareOf,sandyOf} from "./bare-ground.mjs"
+import {settle,growStem} from "./succession.mjs"
 import {clearedCoast} from "./habitat-coast.mjs"
 import {forestDistrict,reclaimed} from "./settlements.mjs"
 import {solid} from "./plate-store.mjs"
+import {rootedLatitude,treeCollar} from "./life-store.mjs"
 import {caveSoil} from "./caverns.mjs"
+import {birches,kindOf,sizeOf} from './birch.mjs'
+import {raiseIsle} from './isles.mjs'
+
+const islands=Boolean(process.env.PERI_ISLES),warm=Boolean(process.env.PERI_WARM_BEACH)&&process.env.PERI_WARM_BEACH[0]!=='0'
+// Green share, island share and height over the sea at a point, as biosphere::islandLife. Null: open sea or mainland.
+function islandAt(x,y,z){
+  const i=raiseIsle(x,y,z,-4000);if(!(i.share>0))return null
+  const g=grove(x,y,z,i.head);return {green:i.share*max(smooth((i.head-1.55)/1.75),g.share),share:i.share,head:i.head,near:g.low-g.share,in:i.share*g.share}
+}
+function downhill(unit,east,north,reach,level,here){
+  return [east,north].map(w=>{const p=unit.map((v,k)=>v+w[k]*reach/radius),l=1/Math.hypot(...p);return (level(p[0]*l,p[1]*l,p[2]*l)-here)/reach})
+}
+const standOf=([,,,,,,,,amount,wild,mature,pine,broad,pioneer,soil,litter,dry,grant])=>({amount,wild,mature,pine,broad,pioneer,soil,litter,dry,grant})
+const isPalm=code=>code%48>=40
+// Twin of biosphere::islandGrove in render/life-store.hpp.
+function grove(x,y,z,h){
+  const k=radius/Math.hypot(x,y,z),{sin}=Math;x*=k;y*=k;z*=k
+  const m=(sin(x/13.1+y/17.3+2.1*sin(z/41))+sin(y/11.7-z/15.9+1.9*sin(x/53))+sin(z/12.3-x/19.1+2.3*sin(y/47)))/3
+  const low=smooth((8-h)/3);return {low,share:low*smooth((h-.55)/.5)*smooth((m-.12)/.35)}
+}
 
 // All input and output lengths are metres in Pelagos planet-space.
 // Query a small radius around the vehicle, then test against each returned
@@ -14,6 +40,26 @@ const {imul,floor,sqrt,abs,min,max}=Math
 function mix(x){
   x^=x>>>16;x=imul(x,0x7feb352d);x^=x>>>15;x=imul(x,0x846ca68b)
   return (x^(x>>>16))>>>0
+}
+function smooth(x){
+  x=max(0,min(1,x))
+  return x*x*(3-2*x)
+}
+function climate(p,span,seed){
+  const [a,b,c,d,e,f,g,h0,j0]=span===134?
+    [-.83140805540057,-.52251252923417,-.18905370191656,-.30361167138836,.71212946460159,-.63300203683955,.4653822068062,-.46888408209233,-.75071107568]:
+    [.86505475113476,.01604570356425,-.50142079427992,-.5000816801913,-.05207661420178,-.86441097829119,-.03998237957181,.9985141769902,-.03702496014]
+  const u=(a*p[0]+b*p[1]+c*p[2])/span,v=(d*p[0]+e*p[1]+f*p[2])/span,w=(g*p[0]+h0*p[1]+j0*p[2])/span
+  const i=floor(u),j=floor(v),k=floor(w)
+  const x=smooth(u-i),y=smooth(v-j),z=smooth(w-k)
+  const n=imul(i,A)+imul(j,B)+imul(k,C)+seed
+  const h=t=>imul(t^(t>>>15),0x27d4eb2d)/2147483648
+  const row=t=>h(t)*(1-x)+h(t+A)*x
+  const layer=t=>row(t)*(1-y)+row(t+B)*y
+  return layer(n)*(1-z)+layer(n+C)*z
+}
+export function woodland(point,seed=salt){
+  return smooth(.32+1.06*climate(point,134,0x845d923+seed)+.88*climate(point,30,0x683991ad+seed))
 }
 export function trunksNear(eye,range=4,seed=salt,time=0){
   return trunkField(eye,range,seed,time,false)
@@ -94,13 +140,81 @@ function trunkField(eye,range,seed,time,live,track=null){
       if(track&&track.outside(unit))continue
       if(solid&&clearedCoast(...unit)||!caveSoil(unit))continue
       const near=unit.map((v,k)=>v*d-eye[k])
-      if(Math.hypot(...near)>range+8)continue
-      // Which seeds grow, how high, how thick and of what kind: the picture's own function, scene/render/wild-tree.hpp.
-      const tree=wildTree(ix,unit,acceptance,id,code)
-      if(!tree)continue
-      const {ground:h,height,girth,amount,type,leaning,pine}=tree
+      if(Math.hypot(...near)>range+8||bareOf(unit,id)||solvedLand(...unit))continue
+      const latitude=rootedLatitude(unit)
+      const collar=treeCollar(latitude)
+      if(!(collar>0)||acceptance>.858*collar)continue
+      const pointOnSphere=unit.map(v=>v*radius)
+      const isle=islands?islandAt(...unit):null
+      if(isle&&!(isle.green>0))continue
+      const axes=()=>{
+        const cross=([x,y,z],[X,Y,Z])=>[y*Z-z*Y,z*X-x*Z,x*Y-y*X]
+        const e=cross(Math.fround(abs(unit[1]))>Math.fround(.96)?[1,0,0]:[0,1,0],unit),l=Math.hypot(...e),east=e.map(v=>v/l)
+        return [east,cross(unit,east)]
+      }
+      let climb=isle?downhill(unit,...axes(),12,(a,b,c)=>islandAt(a,b,c)?.head??-4000,isle.head):null
+      const opening=woodland(pointOnSphere,seed)
+      const connected=shoreCover&&Boolean(life)&&!isle
+      const field=connected?rootGround(opening,...unit).slice():{}      // the picture's own rule for this seed
+      const stand=connected?standOf(field):settle(lithosphere.soil,...pointOnSphere,opening,isle)
+      const amount=stand.amount
+      const presence=(connected?field[3]:isle?min(.858,max(0,(isle.green*(.20+.42*min(1,max(0,(isle.head-3)*.12)))*(1-.6*isle.near)+.5*isle.in)*1.146*(1+.569*(opening-.437)))):occupied(unit,opening,amount))*collar
+      const turnover=connected&&field[6]>0
+      const ceiling=turnover?1.42:1
+      if(!(presence>0)||acceptance>presence*ceiling)continue
+      const h=connected?field[0]:surfaceHeight(0,...unit,field)*1e6
+      if(!isle&&(connected?field[1]:field.wet)>.15)continue
+      const rooted=isle?smooth((1.30-Math.hypot(...climb))/.55):connected?field[2]:rooting(...unit,h)
+      const habitat=smooth((h-7791+(isle?17*isle.green:0))/19)*(connected?field[4]:smooth((10390-h)/923))
+      // Match the native stem test even for an exactly zero dice roll.
+      const probability=presence*habitat*rooted
+      if(!(probability>0)||acceptance>probability*ceiling)continue
       if(town&&reclaimed(town,unit,h))continue
-      const base=unit.map(v=>v*(radius+h)),phase=tree.turn*6.283185307
+      const own=k=>(mix(id^k)>>>8)/16777216,vigour=treeRoom(...unit,h,own(0x3a91c6d5))
+      if(!(vigour>0))continue
+      if(sandyOf(unit,field,surfaceHeight))continue
+      const base=unit.map(v=>v*(radius+h))
+      const roll=dice(),age=dice()
+      const {type:born,stature,stout,survival}=growStem(stand,latitude,h,roll,age)
+      let type=born,pale=false
+      // The bank sampler supplies a geodetic disturbance duty cycle
+      // and the retained opening at this particular seed.
+      let retained=survival
+      if(turnover){
+        const share=field[6],gap=field[7]
+        const density=Math.min(1,max(0,presence*survival/(.858*collar)))
+        const contrast=Math.min(.983/(1-share),.983*(1-density)/max(.00001,density*share))
+        retained*=1+(share-gap)*contrast
+      }
+      if(acceptance>probability*retained)continue
+      if(birches)({type,pale}=kindOf(unit,radius,h-7790,born,stand.dry,own))
+      let height=(3.25+9.3*Math.sqrt(age))*(.769+.431*amount)*(.78+.46*dice())*stature
+      let girth=height*(.01+.016*dice())*stout,bowed=0
+      if(pale){const [a,b]=sizeOf(own);height*=a;girth*=b}
+      if(vigour<1){const small=.34+.66*vigour;height*=small;girth*=.3+.7*small}
+      if(isle||warm&&h-7790<14){
+        // Palms at the edge of the beach: their own height, slender stems, a lean down the beach.
+        const draw=k=>(mix(id^k)>>>8)/16777216,rise=isle?isle.head:h-7790
+        const t=min(1,max(0,(.27-latitude*latitude)*10)),reach=isle?1:t*t*(3-2*t)
+        if(reach>0&&draw(0x51ed270b)<reach*(isle&&rise<3.6 ? 1 : rise<7 ? .93 : max(isle ? .05 : 0,.93-.13*(rise-7)))){
+          climb??=downhill(unit,...axes(),20,(a,b,c)=>surfaceHeight(0,a,b,c)*1e6-7790,h-7790)
+          const fall=Math.hypot(...climb)
+          for(let k=0;k<600;k++){
+            const key=mix(id+imul(0x9e3779b9,k+1));code=key
+            const turn=dice()*6.283185307;dice();dice();dice()
+            const slot=code;code=key
+            if(!isPalm(slot))continue
+            if(k<500&&fall>.004&&-(Math.cos(turn)*climb[0]+Math.sin(turn)*climb[1])<.75*fall)continue
+            break
+          }
+          if(isle&&draw(0x64c1b7e3)<.30)continue
+          height=isle?7.5+6.5*draw(0x3b0f61c5):6+8.5*draw(0x3b0f61c5);girth=height*(.0105+.003*draw(0x7d11a90f));bowed=.7+2.3*draw(0x19c3d44d)+(isle?1.2*(1-smooth((rise-.8)*.5)):0)
+        }
+      }
+      const phase=dice()*6.283185307,pine=!bowed&&type<.266
+      const permit=shoreCover&&Boolean(life)&&seed===salt?availableStem(ix[0],ix[1],ix[2],+pine,height,girth):255
+      if(permit<0)continue
+      const leaning=bowed||permit/255
       const cross=([x,y,z],[X,Y,Z])=>[y*Z-z*Y,z*X-x*Z,x*Y-y*X]
       const e=cross(Math.fround(abs(unit[1]))>Math.fround(.96)?[1,0,0]:[0,1,0],unit)
       const length=Math.hypot(...e),east=e.map(v=>v/length),north=cross(unit,east)
@@ -117,7 +231,7 @@ function trunkField(eye,range,seed,time,live,track=null){
       const segment=(a,b,k)=>({a,b,r0:girth*k,r1:girth*k*.744})
       const segments=[segment(p0,p1,1),segment(p1,p2,.774),segment(p2,top,.51)]
       if(live)segments[2].sway=tip
-      results.push({id,base,up:unit,top,height,girth,amount,type,segments})
+      results.push({id,base,up:unit,top,height,girth,amount,type:bowed?.93:type,segments})
     }
   }
   }

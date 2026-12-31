@@ -63,7 +63,7 @@ inline crownPopulation::Stand stand(const Column& c,V n,F h,bool regional=cover:
     F drought=biosphere::seasonal()?ecology::drought(c.guilds):climateDrought(c.air);
     auto o=crownPopulation::estimate(c.guilds,biosphere::latitude(n),h,drought,regional,grouped);
     if(any(c.bare>0.f)){const F twigs=c.bare*(c.guilds.deciduous+c.guilds.savanna)/hi(.001f,c.guilds.tree());o.pigment=mix(o.pigment,V(.360f,.330f,.295f),twigs);o.section=o.section*(1.f-.45f*twigs);}
-    if(any(c.held>0.f))o.pigment=mix(o.pigment,c.snow,crownPopulation::LADEN*c.held);
+    if(any(c.held>0.f))o.pigment=mix(o.pigment,c.snow,.62f*c.held);
     return o;
 }
 inline V floorPower(const Column& c){

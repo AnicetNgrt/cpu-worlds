@@ -261,11 +261,11 @@ inline V receive(const Frame& f,const Intersection& hit,V d,V ng,V prior,
         F top=sat((optical+extra)/(1.f+extra));
         F gap=1.f-top;
         F layer=1.f-sqrtF(sqrtF(sqrtF(gap)));
-        // The root map measures horizontal crown area. Project the
-        // same grade as StandOptics::Sweep onto all three rays at every
-        // distance: a wood on a hill has the light and shade of the hill.
+        // The root map measures horizontal crown area. In the first
+        // octave beyond the individual branch integral, project the
+        // same regional grade as StandOptics::Sweep onto all three rays.
         // Keep tree axes and leaf moments relative to local gravity.
-        V slope=state.projectedGrade;
+        V slope=state.projectedGrade*smooth(186.f,372.f,skin.pitch);
         auto sectionArea=[&](F section){
             F path=1.f+layer*(section-1.f);
             return 1.f-gap/sq(sq(sq(path)));

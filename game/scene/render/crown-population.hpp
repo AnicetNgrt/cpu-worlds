@@ -5,13 +5,6 @@
 #include "stature.hpp"
 namespace crownPopulation {
 template<class T> struct Branches {T pine,fan,rare,pendant,broad;};
-// Metres that a common tree has at an age from 0 to 1: saplings in a young patch, giants in an old one. stems: young trees stand
-// close and most of them die as the others grow. tallness: mean of the squared height of all stems times age^n.
-inline constexpr float SAPLING=1.6f,GROWN=13.5f,CLOSE=1.30f,THINNED=.48f;
-inline float tall(float age){return SAPLING+GROWN*age;}
-inline float stems(float age){return CLOSE-THINNED*age;}
-inline constexpr float squared(int n){return SAPLING*SAPLING/(n+1.f)+2.f*SAPLING*GROWN/(n+2.f)+GROWN*GROWN/(n+3.f);}
-inline constexpr float tallness(int n){return CLOSE*squared(n)-THINNED*squared(n+1);}
 inline float ease1(float q){q=std::clamp(q,0.f,1.f);return q*q*(3.f-2.f*q);}
 inline F ease1(F q){return ease(sat(q));}
 template<class T> inline Branches<T> forms(T pine,T broad,T pioneer,T alluvial,T dry,T mature,T frost,T age){
@@ -123,8 +116,8 @@ inline constexpr uint8_t ecotype=128;
 // never multiply the base shoot's warm return by a second, independent
 // carotenoid tint. Components are square roots of relative power.
 inline constexpr Vec chlorophyll[8]={
-    {2.61f,1.29f,1.03f},{1.80f,1.40f,2.21f},{2.88f,1.43f,1.10f},{.81f,1.51f,2.13f},
-    {2.31f,1.35f,1.35f},{2.22f,1.36f,1.71f},{2.12f,1.42f,1.72f},{.76f,1.50f,2.03f}
+    {1.169f,1.017f,1.027f},{.937f,.936f,1.206f},{1.169f,.981f,.979f},{.461f,1.006f,1.447f},
+    {1.108f,1.022f,1.163f},{1.066f,.933f,1.021f},{.932f,.962f,1.216f},{.442f,1.086f,1.483f}
 };
 inline constexpr Vec ecotypes[families+1]={
     {1.f,1.f,1.f},            // resident
@@ -134,7 +127,7 @@ inline constexpr Vec ecotypes[families+1]={
     {1.207f,.943f,.872f},     // persistent dry sheath
     {1.200f,.880f,.900f},     // red-brown
     {.960f,.930f,1.080f},     // grey bloom
-    {1.080f,1.000f,.720f}     // birch, see birch.hpp
+    {1.180f,1.125f,.790f}     // birch, see birch.hpp
 };
 template<class T> inline Pool<T> niche(const Pool<T>& p,int form,T exposure){
     constexpr float affinity[4][6]={
@@ -214,17 +207,15 @@ inline Vec tint(int form,float hue,uint8_t family=0){
     Vec a=base[form&3],b=adapt(pigment(form,hue),form,family);
     return {a.x*b.x,a.y*b.y,a.z*b.z};
 }
-// Snow lies on the upper side of the boughs and slides off the needles. What is seen of a crown stays mostly dark: LADEN is the share of snow in its root of reflectance.
-inline constexpr float LADEN=.16f;
 // What a day makes of the colour of leaves. dry: 0 to 1 thirst, on to 2 leaves that have fallen and bare twigs, below 0 snow on the boughs.
 inline constexpr float TWIGS[3]={.330f,.300f,.265f},HELD[3]={.760f,.790f,.820f};
 inline Vec senesce(Vec p,float dry){
-    if(dry<0.f){const float a=-LADEN*dry;return {p.x+a*(HELD[0]-p.x),p.y+a*(HELD[1]-p.y),p.z+a*(HELD[2]-p.z)};}
+    if(dry<0.f){const float a=-.62f*dry;return {p.x+a*(HELD[0]-p.x),p.y+a*(HELD[1]-p.y),p.z+a*(HELD[2]-p.z)};}
     if(dry>1.f){const float a=std::min(1.f,dry-1.f);p=senesce(p,1.f);return {p.x+a*(TWIGS[0]-p.x),p.y+a*(TWIGS[1]-p.y),p.z+a*(TWIGS[2]-p.z)};}
     if(dry<.001f)return p;
     float a=dry*ease1(.17f+(p.y-.76f*p.x-.21f*p.z)*5.f);
-    // Without its green a leaf is brown: half again as much red as green, a third as much blue.
-    return {p.x+a*((.30f*p.x+.80f*p.y)-p.x),p.y+a*(.90f*p.y-p.y),p.z+a*((.35f*p.z+.30f*p.y)-p.z)};
+    return {p.x+a*((p.x+.679f*p.y)-p.x),p.y+a*((.872f*p.y+.139f*p.x)-p.y),
+            p.z+a*((.571f*p.z+.186f*p.y)-p.z)};
 }
 inline Vec albedo(int form,float hue,float seed,float dry,uint8_t family=0){
     form=foliageForm(form,family);
@@ -266,14 +257,19 @@ inline const Palette colonists[families]={
     Palette(ecotype+4),Palette(ecotype+5),Palette(ecotype+6)};
 // Mean squared radial extent of CrownForms::moments over its 48 scaffold
 // seeds per form. lab/cover/groves.cpp checks this against the real buds.
-inline constexpr float formArea[8]={1.427759759f,1.974820f,1.648803f,1.740116f,1.630956518f,2.061315f,1.900826322f,1.048442f};
-inline constexpr float formSide[8]={0.370674461f,0.514845f,0.323005f,0.503194f,0.655052263f,0.475659f,0.215270488f,0.464004f};
+inline constexpr float formArea[8]={1.427759759f,1.813597582f,1.429361589f,1.435737399f,
+                                    1.630956518f,2.160033189f,1.900826322f,1.901583610f};
+inline constexpr float formSide[8]={0.370674461f,0.349666160f,0.285620125f,0.329585625f,
+                                    0.655052263f,0.397901005f,0.215270488f,0.504232487f};
 // E[r * y] and the integrated projected opacity divided by the area
 // of the enclosing moment ellipsoid at a 19 cm footprint. All eight
 // curves come from the same branch field. See lab/cover/profile.cpp.
-inline constexpr float formCenter[8]={0.836399595f,0.920873f,1.017278f,0.845498f,0.681989963f,0.926530f,1.154716114f,0.684942f};
-inline constexpr float topOpacity[8]={0.862865561f,0.776600f,0.751500f,0.774900f,0.963676982f,0.779000f,0.730559748f,0.926000f};
-inline constexpr float edgeOpacity[8]={0.442548560f,0.562700f,0.749800f,0.585100f,0.451800321f,0.602900f,0.527811235f,0.697000f};
+inline constexpr float formCenter[8]={0.836399595f,1.010989636f,0.967226766f,0.830099423f,
+                                      0.681989963f,1.167058696f,1.154716114f,0.978245465f};
+inline constexpr float topOpacity[8]={0.862865561f,0.744828563f,0.764524380f,0.751695422f,
+                                      0.963676982f,0.663182190f,0.730559748f,0.445991226f};
+inline constexpr float edgeOpacity[8]={0.442548560f,0.673056443f,0.644455417f,0.653727175f,
+                                       0.451800321f,0.571425148f,0.527811235f,0.533380150f};
 struct Profile {
     F aspect=1.f,height=2.f,fill=1.f;
 };
@@ -316,12 +312,12 @@ inline Mixture distribution(const ecology::Field& g,F latitude,F h,F exposure=0.
     F p=243.f*g.conifer,b=244.f*g.deciduous+127.f*g.humid,f=276.f*g.savanna+95.f*g.humid;
     F pine=(18.f+p)*(.64f+2.7f*alpine);
     F broad=(26.f+b)*(1.36f-.89f*alpine);
-    F fan=(4.f+f)*(.96f+.29f*soil);
-    // Integrate squared height tall(a)^2 (A+B a^3)^2 and its first two age moments over uniform ages in [0,1].
+    F fan=(16.f+f)*(.96f+.29f*soil);
+    // Integrate squared height H(a)^2 = (3.25 + 9.3 sqrt(a))^2
+    // (A+B a^3)^2 and its first age moment over uniform ages in [0,1].
     F A=.83f+.524f*vigor,B=.481f*vigor;
-    const auto moment=[&](int n){return tallness(n)*sq(A)+2.f*tallness(n+3)*A*B+tallness(n+6)*sq(B);};
-    F h2=moment(0);
-    F age=moment(1)/h2;
+    F h2=94.1075f*sq(A)+66.74391667f*A*B+20.38017857f*sq(B);
+    F age=(58.29125f*sq(A)+55.03681818f*A*B+18.04207721f*sq(B))/h2;
     auto chance=forms(p/255.f,b/255.f,f/255.f,soil,dry,mature,smooth(8570.f,9434.f,h),age);
     F remaining=architecture(chance,exposure);
     constexpr float needle=.178f*.884f,fanSpan=.371f,round=.307f;
@@ -340,7 +336,7 @@ inline Mixture distribution(const ecology::Field& g,F latitude,F h,F exposure=0.
     // Survival is 1/w^2. The top section still integrates H^2, while
     // side section integrates H^2*(u+v*a)/w. A linear choice of form
     // therefore also needs the second age moment in the side section.
-    F a2=moment(2)/h2;
+    F a2=(42.4147619f*sq(A)+46.8322619f*A*B+16.1857690f*sq(B))/h2;
     auto size=timber::habit(soil,dry,mature,alpine,F(1));
     census.stretch=size.height(age)/size.width;
     F shift=size.leader*(a2-age*age)/size.width*remaining;

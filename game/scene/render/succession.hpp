@@ -7,7 +7,7 @@ namespace succession {
 // matter pools occupy each site. Decomposition releases minerals into
 // the soil. Every unit consumed by new wood comes out of that reserve.
 // Seed dispersal and fire reach the six neighbouring stands each epoch.
-// All exchanges use integer arithmetic, so that every machine gets the same.
+// All exchanges use integer arithmetic shared with succession.mjs.
 constexpr int size=32,cells=size*size*size,epochs=48;
 inline uint32_t seed(uint32_t x){
     x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;
@@ -167,7 +167,7 @@ inline Phenotype grow(const Site& site,double latitude,double height,float roll,
     double humidity=site.soil;
     double pine=(18.+site.pine)*(.64+2.7*alpine);
     double broad=(26.+site.broad)*(1.36-.89*alpine);
-    double fan=(4.+site.pioneer)*(.96+.29*humidity);
+    double fan=(16.+site.pioneer)*(.96+.29*humidity);
     double total=pine+broad+fan;
     double l=blend(.266,pine/total,site.wild),h=blend(.81,1.-fan/total,site.wild);
     float type=site.wild==0.?roll:roll<l?.11f:roll>h?.93f:.54f;

@@ -18,33 +18,7 @@ struct StandOptics {
         Vec center,axis;
         float r2,l2,inverse;
     };
-    // What stands round a crown: in each of six directions the tree that
-    // hides most of the sky there, by its distance and the height of its top.
-    struct Around {
-        static constexpr int sides=6;
-        static constexpr float open=1.e4f;
-        float near[sides],top[sides];
-        float low=0.f,slope=0.f,foot=1.f;      // the open sky at two heights of the crown, see settle()
-        Around(){for(int i=0;i<sides;i++){near[i]=open;top[i]=-open;}}
-        static float weight(float near,float top){return top-.7f*near;}
-        void add(int side,float d,float h){if(weight(d,h)>weight(near[side],top[side])){near[side]=d;top[side]=h;}}
-        // The share that a neighbour hides of a light that climbs by `rise` for each metre, at a point `y` above the
-        // foot and `out` metres towards that light. A crown thins out upwards, so its shade begins softly.
-        float hidden(int side,float y,float out,float rise)const{
-            return smooth1((top[side]-y-std::max(0.f,near[side]-out)*rise+1.2f)*.22f);
-        }
-        float hidden(float turn,float y,float out,float rise)const{
-            const int a=std::min(sides-1,int(turn)),b=a+1<sides?a+1:0;const float t=turn-a;
-            return hidden(a,y,out,rise)*(1.f-t)+hidden(b,y,out,rise)*t;
-        }
-        // The sky that is left there: the mean over the six sides at half height of the sky.
-        void settle(float middle,float half){
-            const auto open=[&](float y){float sum=0.f;for(int i=0;i<sides;i++)sum+=hidden(i,y,0.f,1.f);return 1.f-sum/sides;};
-            low=middle-.6f*half;foot=open(low);slope=(open(middle+.6f*half)-foot)/std::max(.1f,1.2f*half);
-        }
-        float sky(float y)const{return std::clamp(foot+slope*(y-low),0.f,1.f);}
-    };
-    struct Pigment {Vec power,normal;uint32_t form;const CrownForms::SunStudy* study;Vec bend,up;float height,level,leaves;Around around;};
+    struct Pigment {Vec power,normal;uint32_t form;const CrownForms::SunStudy* study;Vec bend,up;float height;};
     struct Context {
         double eye[3];
         int axis,sign;
@@ -109,14 +83,7 @@ struct StandOptics {
         int i,j,axis,sign;
         double anchor[3];
         std::vector<Pigment> pigment;
-        Vec radial,east,north;
-        // A direction as a turn over the six sides, and its climb for each metre along the ground.
-        struct Bearing {float x,z,turn,rise;};
-        Bearing bearing(Vec d)const{
-            const float x=dot3(d,east),z=dot3(d,north),flat=std::max(.02f,std::sqrt(x*x+z*z));
-            const float turn=std::atan2(z,x)*(Around::sides/6.2831853f);
-            return {x/flat,z/flat,turn<0.f?turn+Around::sides:turn,dot3(d,radial)/flat};
-        }
+        Vec radial;
         struct Heights {float low=1.e6f,high=-1.e6f;};
         Heights levels[regions*regions][6];
         int offset[regions*regions*bands+1]{};
@@ -131,11 +98,7 @@ struct StandOptics {
             auto origin=TreeRange::local(axis,sign,i,j,sun);
             for(int k=0;k<3;k++)anchor[k]=origin->anchor[k];
             radial=unit({float(anchor[0]),float(anchor[1]),float(anchor[2])});
-            east=unit(cross3(radial,std::abs(radial.y)<.9f?Vec{0.f,1.f,0.f}:Vec{1.f,0.f,0.f}));north=cross3(east,radial);
             static_assert(regions*regions<=32);
-            // Feet and tops of the pigments, in metres on the page's own plane.
-            struct Foot {float x,z,base,top,r;};
-            std::vector<Foot> feet;feet.reserve(origin->trees.size()*5/3);
             struct Box {int x0,x1,y0,y1,band;uint32_t touches;};
             std::vector<Crown> lobes;
             std::vector<Box> boxes;
@@ -202,35 +165,7 @@ struct StandOptics {
                     Vec t=bladeSense::paint(q.form,q.hue,q.aridity,q.family);
                     Vec power{t.x*t.x,t.y*t.y,t.z*t.z};
                     lobes.push_back({p,q.axis,r*r,h*h,1.f/(reach*reach)});
-                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),&shape.sky,q.bend,q.up,q.height,level,1.f-.7f*std::clamp(q.aridity-1.f,0.f,1.f),Around()});
-                    const float middle=dot3(p,this->radial);
-                    feet.push_back({dot3(p,east),dot3(p,north),middle-level,middle+.80f*h,r});boxes.push_back({x0,x1,y0,y1,band,touches});
-                }
-            }
-            // Who stands beside whom. Trees within one square of 14 m and its neighbours can hide each other's light.
-            {
-                constexpr float square=14.f;constexpr int across=24;
-                std::vector<int> order(feet.size());int start[across*across+1]{};
-                auto place=[&](float v){return std::clamp(int(std::floor(v/square))+across/2,0,across-1);};
-                auto at=[&](const Foot& f){return place(f.z)*across+place(f.x);};
-                for(const auto& f:feet)start[at(f)+1]++;
-                for(int k=0;k<across*across;k++)start[k+1]+=start[k];
-                int fill[across*across];std::copy(start,start+across*across,fill);
-                for(size_t t=0;t<feet.size();t++)order[fill[at(feet[t])]++]=int(t);
-                for(size_t t=0;t<feet.size();t++){
-                    const auto& f=feet[t];auto& round=pigment[t].around;const int px=place(f.x),pz=place(f.z);
-                    for(int z=std::max(0,pz-1);z<=std::min(across-1,pz+1);z++)for(int x=std::max(0,px-1);x<=std::min(across-1,px+1);x++)
-                        for(int k=start[z*across+x];k<start[z*across+x+1];k++)if(order[k]!=int(t)){
-                            const auto& o=feet[order[k]];const float dx=o.x-f.x,dz=o.z-f.z,d2=dx*dx+dz*dz;
-                            if(d2>square*square||o.top<f.base+1.f)continue;
-                            const float d=std::sqrt(d2);
-                            const int side=1.7320508f*std::abs(dz)<=std::abs(dx)?(dx>0.f?0:3):dz>0.f?(dx>0.f?1:2):(dx>0.f?5:4);
-                            round.add(side,std::max(0.f,d-.6f*o.r),o.top-f.base);
-                            // A wide crown close by covers more than one side.
-                            if(o.r>.7f*d){round.add((side+1)%Around::sides,d,o.top-f.base);round.add((side+Around::sides-1)%Around::sides,d,o.top-f.base);}
-                        }
-                    round.settle(pigment[t].level,1.25f*(f.top-f.base-pigment[t].level));
-                    if(round.sky(f.top-f.base)<.25f)boxes[t].touches=0;      // it stands under its neighbours all around: nobody sees it from out here
+                    pigment.push_back({power,q.terrainNormal,uint32_t(q.form),&shape.sky,q.bend,q.up,q.height});boxes.push_back({x0,x1,y0,y1,band,touches});
                 }
             }
             auto visit=[&](const Box& box,auto&& take){
@@ -406,7 +341,6 @@ struct StandOptics {
     // to the interval that holds its closest point, so it counts once.
     // Nearer intervals cover farther ones. Light uses the crown's own
     // directional study at the point where the ray enters it.
-    static constexpr float CLOSED=.05f;      // a gap this small between crowns counts as none
     static void crowd(const Context& c,Vec p,Vec d,Vec sun,Vec amber,bool primary,bool second,float pixel,float gain,
                       float mu,float limit,int ray,Bundle& column,float fraction){
         constexpr float stride=14.f,top=42.f;
@@ -417,7 +351,6 @@ struct StandOptics {
         float mass=0.f,clear=1.f,exposure=0.f,warm=0.f,opening=0.f,pole=0.f,forward=0.f;
         Vec power{};
         Strip strip;
-        const Page* known=nullptr;Page::Bearing toSun{},toAmber{};      // the two lights as seen from the page of the last trees
         // For a finite interval, centre = p + ahead*d + residual.
         // The transverse test limits the residual to 27.2 m for
         // 20 m semi-axes and 10.4 m pixels. The extra room covers
@@ -430,7 +363,7 @@ struct StandOptics {
             if(meters<1.e5f&&length<=meters&&dot3(remainder,remainder)<4.f&&dot3(d,d)<1.0001f)
                 unit=1.5f*treeSize()*c.camera.tanHalf/c.camera.h;
         }
-        for(int k=steps-1;k>=0&&clear>CLOSED;k--){
+        for(int k=steps-1;k>=0&&clear>.012f;k--){
             int site=(steps-1-k)%Strip::lanes;
             if(!site)strip.resolve(c,p,d,k,pace);
             if(strip.u[site]<0)continue;
@@ -486,12 +419,11 @@ struct StandOptics {
                 Packet impact=blendEdge(gate)*blendEdge((ahead+.8f)*.4f)*root(portion>0.f?portion:0.f);
                 while(mask){
                     const int lane=__builtin_ctz(mask);mask&=mask-1;
-                    const auto& ink=e.pigment[slots.id[lane]];
-                    float cover=std::min(1.f,impact[lane])*ink.leaves;
+                    float cover=std::min(1.f,impact[lane]);
                     if(!(cover>.0005f))continue;
+                    const auto& ink=e.pigment[slots.id[lane]];
                     if(treeSize()>0.f){cover=leftOver(c,cover,ink.height,p,x[lane],y[lane],z[lane]);if(!(cover>.0005f))continue;}
                     const float w=cover*clear;
-                    if(w<.08f*mass){clear*=1.f-cover;continue;}      // what little shows behind the crowns in front has their mean light and colour
                     const auto& leaf=bladeSense::types[ink.form];
                     // The front of the crown on this ray, from its centre.
                     const float R2=g.r2[lane],L2=g.l2[lane];
@@ -501,21 +433,15 @@ struct StandOptics {
                     const Vec across=cross3(ink.up,ink.bend);
                     const float r=std::sqrt(R2),h=std::sqrt(L2);
                     const Vec local{dot3(rel,ink.bend)/r,dot3(rel,ink.up)/h,dot3(rel,across)/r};
-                    // Other crowns between this point and the light: lower parts and small trees stand in the shade of their neighbours.
-                    const float y=ink.level+dot3(rel,ink.up);
-                    if(known!=&e){known=&e;if(primary)toSun=e.bearing(sun);if(second)toAmber=e.bearing(amber);}
-                    auto reaches=[&](const Page::Bearing& way){
-                        const float out=dot3(rel,e.east)*way.x+dot3(rel,e.north)*way.z;
-                        return 1.f-.55f*ink.around.hidden(way.turn,y,out,std::max(.02f,way.rise));
-                    };
                     auto lit=[&](Vec star){
                         const auto field=ink.study->evaluate({dot3(ink.bend,star),dot3(ink.up,star),dot3(across,star)});
-                        return std::min(1.f/(1.f-crownSky),std::max(1.f-crownStar,field.offset+dot3(local,field.slope)));
+                        const float k=CrownForms::flank();
+                        return std::min(1.f/.812f+.25f*(k-1.f),std::max(.529f/k,field.offset+k*dot3(local,field.slope)));
                     };
                     const float open=w*leaf.sky;
-                    opening+=open*(.52f+.48f*ink.around.sky(y));
-                    if(primary)exposure+=open*lit(sun)*reaches(toSun);
-                    if(second)warm+=open*lit(amber)*reaches(toAmber);
+                    opening+=open;
+                    if(primary)exposure+=open*lit(sun);
+                    if(second)warm+=open*lit(amber);
                     pole+=w*leaf.pole;
                     power=step(power,ink.power,w);
                     forward+=w*std::max(0.f,ahead[lane]);
@@ -526,7 +452,7 @@ struct StandOptics {
         }
         if(!(mass>0.f&&opening>0.f))return;
         const float inv=1.f/mass;
-        column.alpha.v[ray]=foliage::behind(std::min(1.f,(1.f-clear)*(1.f/(1.f-CLOSED))),fraction)*gain;
+        column.alpha.v[ray]=foliage::behind(std::min(1.f,1.f-clear),fraction)*gain;
         column.forward.v[ray]=forward*inv;
         column.beam.v[ray]=primary?exposure/opening:1.f;
         column.linear.v[ray]=second?warm/opening:1.f;
@@ -599,8 +525,8 @@ struct StandOptics {
                 while(mask){
                     const int lane=__builtin_ctz(mask);mask&=mask-1;
                     const int crown=slots.id[lane];
+                    float weight=impact[lane];
                     const auto& ink=e.pigment[crown];
-                    float weight=impact[lane]*ink.leaves;
                     if constexpr(cast){
                         if(treeSize()>0.f)weight=leftOver(c,std::min(1.f,weight),ink.height,p,x[lane],y[lane],z[lane]);
                         // A solar footprint and an uncovered view through this
@@ -674,79 +600,6 @@ struct StandOptics {
         column.pigment.z.v[ray]=power.z*inv;
         return 0.f;
     }
-    // Light on the gathered crowns, laid over what the ray already carries.
-    static void lay(const Bundle& column,bool volume,V up,V back,V ground,F meters,V& color){
-        if(!any(column.alpha>0.f))return;
-        const auto& light=foliage::flux.skyAtCrown();
-        V n=(volume?up:light.normal)*column.pole;
-        V rgb=foliage::display(column.pigment);
-        bladeSense::Optics cone{column.open,column.pole,column.beam,column.linear,column.polar};
-        F primary=lo(1.f,column.open*(volume?column.beam:cone.direct(dot(light.normal,light.sun))));
-        const metropolis::LampWanted lampsFor_(column.alpha>0.f,13);V power=foliage::flux.shade<4>(rgb,n,back,ground,column.open,.49f,primary,F(0),&light);
-        if(light.warm){
-            V part=foliage::flux.sample.second;
-            F change=(volume?lo(column.linear,1.f/hi(.00001f,column.open)):cone.direct(dot(light.normal,light.amber)))-1.f;
-            power=power+part*change;
-            foliage::flux.sample.second=part+part*change;
-        }
-        // The common terrain horizon is evaluated at the visible
-        // foliage centroid. Do not pin this fraction to the soil
-        // while its explicit counterpart moves up into the crown.
-        static const bool contact=[](){
-            const char* text="1";
-            return text&&text[0]=='1'&&!text[1];
-        }();
-        F receiverDepth=(contact||volume)?hi(0.f,meters-column.forward):meters;
-        color=foliage::flux.composite(color,power,column.alpha,receiverDepth);
-    }
-    // A ray that just clears a ridge goes through the crowns that stand on it. The upper edge of a far wood
-    // is made of the same trees as its face, against the sky as well as against the land behind.
-    IN_LEAVES static void ridges(const Garden& garden,const Horizon& horizon,V d,F pixel,V& color,F depth)
-#ifdef PART_LEAVES
-    {
-        if(!standVolume()||!(treeSize()>0.f))return;
-        const auto& lens=garden.lens;
-        const float first=float(screen::radius(garden.view,smallestTree,1.))/(1.5f*treeSize());
-        const F meters=depth*1.e6f;
-        const V up(garden.radialUp),back=-d;
-        const F y=dot(d,V(horizon.frame.up));
-        constexpr float tall=36.f,behind=45.f,before=80.f;
-        auto live=meters>first+before;
-        if(!any(live))return;
-        // What the pass over the ground takes with it from the place where the ray ends.
-        const F mu=sat(dot(back,up)),slope=dot(back,foliage::flux.projectedGrade);
-        const F level=mu-slope/(1.f+absF(slope)/hi(.23f,mu));
-        const F taken=lo(lo(F(900.f),.45f*meters),42.f/hi(.03f,level));
-        const F limit=sel(meters<lens.reach(),meters-taken,meters);
-        const auto& light=foliage::flux.skyAtCrown();
-        const Vec sun=garden.sun,amber{light.amber.x.v[0],light.amber.y.v[0],light.amber.z.v[0]};
-        std::unique_ptr<Context> c;
-        F far=depth;
-        for(int turn=0;turn<3;turn++){
-            const auto ridge=horizon.crest(d,y,far);
-            const F at=ridge.t*1.e6f,over=ridge.over*1.e6f;
-            // No nearer ridge is higher than this one. Where even the nearest far tree would stay below the ray, nothing is left to find.
-            live=live&(at>first)&(over*first<at*tall);
-            if(!any(live))return;
-            const F pitch=pixel*at,gate=lens.moments(at,pitch);
-            const F start=lo(at+behind,limit),length=start-(at-before);
-            const auto meets=live&(over<tall)&(gate>0.f)&(length>20.f);
-            if(any(meets)){
-                if(!c)c=std::make_unique<Context>(garden.view);
-                Bundle column;
-                const F here=mask(F(1.f),meets);
-                for(int i=0;i<int(sizeof(F)/4);i++)if(here.v[i]>0.f){
-                    const Vec way{back.x.v[i],back.y.v[i],back.z.v[i]};
-                    crowd(*c,scale(way,-start.v[i]),way,sun,amber,light.primary,light.warm,pitch.v[i],gate.v[i],0.f,length.v[i],i,column,1.f);
-                }
-                lay(column,true,up,back,d*at,at,color);
-            }
-            far=sel(live,(at-before-40.f)*1.e-6f,F(0.f));
-        }
-    }
-#else
-    ;
-#endif
     IN_LEAVES static void apply(const Garden& garden,V d,F pixel,V& color,F depth,TreeRange::Soil& receiver)
 #ifdef PART_LEAVES
     {
@@ -814,7 +667,28 @@ struct StandOptics {
         // obscured area before removing any direct power.
         receiver.shade=receiver.shade+obscured;
         receiver.amber=receiver.amber+reddened;
-        lay(column,volume,V(up),back,ground,meters,color);
+        if(any(column.alpha>0.f)){
+            V n=(volume?V(up):light.normal)*column.pole;
+            V rgb=foliage::display(column.pigment);
+            bladeSense::Optics cone{column.open,column.pole,column.beam,column.linear,column.polar};
+            F primary=lo(1.f,column.open*(volume?column.beam:cone.direct(dot(light.normal,light.sun))));
+            const metropolis::LampWanted lampsFor_(column.alpha>0.f,13);V power=foliage::flux.shade<4>(rgb,n,back,ground,column.open,.49f,primary,F(0),&light);
+            if(light.warm){
+                V part=foliage::flux.sample.second;
+                F change=(volume?lo(column.linear,1.f/hi(.00001f,column.open)):cone.direct(dot(light.normal,light.amber)))-1.f;
+                power=power+part*change;
+                foliage::flux.sample.second=part+part*change;
+            }
+            // The common terrain horizon is evaluated at the visible
+            // foliage centroid. Do not pin this fraction to the soil
+            // while its explicit counterpart moves up into the crown.
+            static const bool contact=[](){
+                const char* text="1";
+                return text&&text[0]=='1'&&!text[1];
+            }();
+            F receiverDepth=(contact||volume)?hi(0.f,meters-column.forward):meters;
+            color=foliage::flux.composite(color,power,column.alpha,receiverDepth);
+        }
     }
 #else
     ;

@@ -29,11 +29,11 @@ Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glac
 | Ice cap | snow that never melts, ice flowing under its own weight | ice | o | o | o | o | o | o | snow lumps smooth and evenly dimpled at 2 m; edge in blobs on the sea |
 | Mountain glacier | snow above the melt line, valley shape | ice | - | - | - | - | - | - | does not exist yet |
 | Tundra | frozen ground, short summer: polygons, ponds, moss | ice, plants | o | o | o | o | o | o | orange dunes with ripples where moss should be; snow in flat patches with hard edges |
-| Northern forest | cold winter, enough rain: needle trees | plants | o | o | G | G | G | o | leaf clumps too large for the tree at 2 m; grass in stiff single tufts |
-| Temperate forest | mild and wet: broad trees, leaves fall | plants | o | o | G | G | G | o | leaves stay on in winter; crowns against the sun nearly black |
+| Northern forest | cold winter, enough rain: needle trees | plants | o | o | G | G | G | o | far woods are grey stains on snow |
+| Temperate forest | mild and wet: broad trees, leaves fall | plants | o | o | G | G | G | o | leaves stay on in winter; dark mass by day |
 | Steppe and grassland | 300 to 600 mm of rain | plants | o | o | G | G | G | o | grass ends at a sharp edge; trees pasted beside bare patches |
 | Savanna | warm, one dry season: grass and single trees | plants | o | o | o | o | o | o | clearings are the same speck again and again |
-| Rainforest | warm and wet all year: closed crowns, mist | plants, clouds | o | o | o | o | o | o | leaves of near crowns smeared in streaks; smoke puffs on the trees; grainy cloud film from 300 km |
+| Rainforest | warm and wet all year: closed crowns, mist | plants, clouds | o | o | o | o | o | o | smoke puffs on the trees; grainy cloud film from 300 km |
 | Rock and stone desert | dry, wind takes the sand away: pavement, varnish | wind, stones | o | o | G | G | o | o | looks like grassland: none of 5 deserts nearer than 100 km was seen as one; near the equator 4 K too warm in the climate; same lumps, no valleys |
 | Sand sea | sand from rivers, one or several winds | wind | o | o | n | n | n | n | from 100 km and more the colour is still old; no single grains at 30 cm |
 | Salt flat and dry lake | basin without a way out, water dries up | rivers, materials | - | - | - | - | - | - | does not exist yet |

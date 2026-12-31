@@ -5,7 +5,7 @@ struct CrownForms {
     static constexpr int kinds=8,perKind=48;
     static constexpr int side=Sprays::side,plane=side*side;
     static constexpr float stepSize=Sprays::stepSize;
-    static float offset(int form){return form==4?-.080f:0.f;}
+    static float offset(int form){return form==4?-.080f:form==5?.044f:0.f;}
     static float width(int species){
         constexpr float w[8]={1.57f,1.482f,1.44f,1.482f,1.693f,1.698f,1.44f,1.482f};
         return w[species];
@@ -122,7 +122,7 @@ struct CrownForms {
                 float width=.025f*(1.66f/r+.74f/l)+.112f;
                 atoms[tips++]={v,scale(pose.east,1.f/r),scale(pose.north,1.f/r),scale(dir,1.f/l),
                                pose.shape->values,pose.shape->directions,std::max(l,r),1.f/(.069f+.817f*width),r,l,
-                               1.f-crownSky+crownSky*tree.aperture(tip).sky(tree.skyArea),hue};
+                               .812f+.188f*tree.aperture(tip).sky(tree.skyArea),hue};
             };
             auto neck=[&](float t){
                 float a=pine?.004f:.008f,b=pine?.017f:.045f,c=pine?.013f:.109f;
@@ -333,6 +333,9 @@ struct CrownForms {
     // their mean, two polar components and one spatial gradient per
     // component. The fit belongs to its inherited habit, independent of
     // the camera, selected stars, season, or wind phase.
+    static float flank(){
+        return standVolume()?1.f:1.f;
+    }
     struct SolarGradient {
         float offset=0.f;
         Vec slope{};
@@ -341,9 +344,10 @@ struct CrownForms {
             return {offset,scale(t,gain)};
         }
         F at(V point)const{
-            // Both apertures end at one, and crownSky and crownStar bound
-            // them from below, before blade filtering.
-            return lo(1.f/(1.f-crownSky),hi(1.f-crownStar,offset+dot(point,V(slope))));
+            // The open-sky factor ranges from .812 to one and the
+            // direct aperture from .529 to one, before blade filtering.
+            if(const float k=flank();k>1.f)return lo(1.f/.812f+.25f*(k-1.f),hi(.529f/k,offset+dot(point,V(slope))*k));
+            return lo(1.f/.812f,hi(.529f,offset+dot(point,V(slope))));
         }
     };
     struct SunStudy {
@@ -360,9 +364,9 @@ struct CrownForms {
             float matrix[4][9]{};
             auto integrate=[&](int tip,Vec p,float r,float h){
                 const auto& a=tree.aperture(tip);
-                float diffuse=1.f-crownSky+crownSky*a.sky(tree.skyArea);
+                float diffuse=.812f+.188f*a.sky(tree.skyArea);
                 auto opening=[&](float x,float y,float z){
-                    return (1.f-crownStar+crownStar*a.direct({x,y,z},y?tree.topArea:tree.sideArea))/diffuse;
+                    return (.529f+.471f*a.direct({x,y,z},y?tree.topArea:tree.sideArea))/diffuse;
                 };
                 float xp=opening(1,0,0),xn=opening(-1,0,0);
                 float yp=opening(0,1,0),yn=opening(0,-1,0);

@@ -7,9 +7,8 @@ using landsheet::Layer;
 // The air of this game takes a little more blue out of the light than it gives back, so true white comes out pink from above. This small rest goes when the air is repaired.
 const V WHITE(.93f,1.f,1.02f);
 struct Surface {F share=F(0.f),shape=F(0.f),dune=F(0.f);madeof::Bare bare{V(0.f),V(0.f),F(1.f),F(1.f),F(0.f)};};      // share: how far the colour is that of such a land. shape: how far its small shapes are too. dune: open blown sand
-// snowy: share of the pixel that meets snow (land-snow.hpp). high: metres over the sea. up: the local vertical. face: the ground with every shape that the relief draws. drawn: 0 to 1, share of the low plants that stand here as shapes of their own.
-// Crowns are never painted here: this is the floor of the wood, and the wood itself is drawn over it at every distance (stands.hpp near, stand-optics.hpp farther, seedbed-light.hpp beyond).
-inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F snowy,const landsheet::Bank& bank){
+// snowy: share of the pixel that meets snow (land-snow.hpp). high: metres over the sea. up: the local vertical. face: the ground with every shape that the relief draws. drawn, standing: 0 to 1, share of the low plants and of the trees that stand here as shapes of their own.
+inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F standing,F snowy,const landsheet::Bank& bank){
     namespace rules=cw::material;
     Surface out;const auto here=f.landSheet.at(p,width);if(!any(here.inside>0.f))return out;
     out.share=here.inside;out.dune=here.inside*landsheet::blown(here);
@@ -22,18 +21,16 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
     const F earth=soil*hi(0.f,1.f-2.f*round)*F(rules::detail::exp2((9.9658f-grain).v));
     const F stony=smooth(3.f,5.f,grain)*smooth(1.6f,.4f,earth)*smooth(.02f,.2f,loose)*smooth(.75f,.35f,low)*smooth(.7f,.2f,snowy),hand=hi(smooth(.03f,.10f,width),stony);auto& bare=out.bare;const F cell=here.cell();
     const F near=here.has(Layer::red)?smooth(1.5f,.5f,width/cell)*hi(hand,out.dune):F(1.f),swing=here(Layer::warmth_swing)*landplants::half(up),warmth=here(Layer::warmth);
-    const F white=snowy;
+    // Crowns stand above the snow, and needles hide what lies under them.
+    const F woods=here(Layer::tree_cover)*(1.f-standing),white=snowy*(1.f-woods*mix(F(.3f),F(.8f),here(Layer::needle_share)));
     out.shape=here.inside*hi(hi(hi(smooth(.5f,2.f,width),stony),white),out.dune);      // until the rules draw grass and stones as well as the game does, they stay the game's own up to a metre wide. Snow is ours however near: nothing of the ground below it shows through
     if(any(near<1.f)){
-        // The stored mean of a cell holds its crowns too, in the colour that materials/material.hpp gives them. What is left without them is the floor.
-        const F needles=here(Layer::needle_share);F held=lo(crowns,.85f);const auto crown=[](int k){const float* c=rules::detail::STUFF_COLOUR[k];return V(.42f*c[0],.42f*c[1],.42f*c[2]);};const F twigs=smooth(289.f,277.f,warmth-swing)*(1.f-needles);held=held*(1.f-.3f*twigs);const V far=here.colour(),wood=mix(mix(crown(rules::detail::leaf),V(.110f,.087f,.066f),twigs),crown(rules::detail::needle),needles);
-        const auto floor=[&](F all,F tree){return hi(.70f*hi(all,0.f),(all-held*tree)*(1.f/(1.f-held)));};
-        bare.colour=V(floor(far.x,wood.x),floor(far.y,wood.y),floor(far.z,wood.z));
+        const V far=here.colour();bare.colour=V(hi(far.x,0.f),hi(far.y,0.f),hi(far.z,0.f));
     }
     if(any(near>0.f)){
         rules::Spot s{};const auto put=[&](rules::F& to,Layer layer){to=here(layer).v;};
         s.loose=loose.v;s.grain=grain.v;s.sorting=mix(here(Layer::sorting),F(.5f),bank.gravel).v;s.roundness=round.v;s.soil=soil.v;s.dust=(here(Layer::dust)*(1.f-hi(bank.gravel,bank.damp))).v;s.wetness=hi(here(Layer::wetness)*(1.f-bank.gravel),bank.damp).v;put(s.ice,Layer::ice);put(s.rain,Layer::rain);
-        put(s.cover,Layer::cover);put(s.plant_health,Layer::plant_health);s.lichen=(here(Layer::lichen)*(1.f-bank.bare)).v;s.trees=madeof::lanes(0.f);s.cover=((F(s.cover)-crowns)*(1.f-bank.bare)).v;put(s.needles,Layer::needle_share);put(s.shrubs,Layer::shrub_share);put(s.wind_e,Layer::wind_e);put(s.wind_n,Layer::wind_n);
+        put(s.cover,Layer::cover);put(s.plant_health,Layer::plant_health);s.lichen=(here(Layer::lichen)*(1.f-bank.bare)).v;s.trees=woods.v;s.cover=((F(s.cover)-here(Layer::tree_cover)+woods)*(1.f-bank.bare)).v;put(s.needles,Layer::needle_share);put(s.shrubs,Layer::shrub_share);put(s.wind_e,Layer::wind_e);put(s.wind_n,Layer::wind_n);
         put(s.bed_e,Layer::bed_e);put(s.bed_n,Layer::bed_n);put(s.bed_thickness,Layer::bed_thickness);put(s.bed_height,Layer::bed_height);put(s.crack_spacing,Layer::crack_spacing);
         V no;s.bed_height=s.bed_height+(high-float(f.landSheet.own)-here.height<false>(no)).v;      // the beds stay level where the relief inside a cell cuts through them
         s.warmth=warmth.v;{const auto rock=here.id(Layer::rock);s.rock=rules::I(rock.kind);s.next_rock=rules::I(rock.next);s.beside=rock.beside.v;}s.plant=rules::I(here.id(Layer::plant).kind);s.plants_drawn=hi(drawn,stony*smooth(.10f,.03f,width)).v;s.stones_drawn=madeof::lanes(.45f);

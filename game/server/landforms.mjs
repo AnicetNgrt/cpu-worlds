@@ -22,11 +22,15 @@ export function soaked(x,y,z){if(!jointed)return 1;place(0,x,y,z);native.brook(p
 export function gathered(x,y,z){if(!jointed)return 1;place(0,x,y,z);native.brook(p);return p[5]}
 // Metres of sand on the land so far. land: metres above the water
 export function sand(body,x,y,z,land,lake=0,margin=1e6,cover=0){if(!dry)return 0;place(body,x,y,z);p[6]=land;p[8]=lake;p[9]=margin;p[10]=cover;native.sand(p);return p[7]}
-// One seed of a wild tree as the picture plants it: the cell of its lattice, the direction of its root, its rank, key and dice. Null: no tree
-export function wildTree(cell,unit,rank,key,dice){
-  p[0]=cell[0];p[1]=cell[1];p[2]=cell[2];p[3]=unit[0];p[4]=unit[1];p[5]=unit[2];p[6]=rank;p[7]=key;p[8]=dice;native.tree(p)
-  return p[0]?{ground:p[1],height:p[2],girth:p[3],amount:p[4],type:p[5],leaning:p[6],turn:p[7],pine:p[8]===1}:null
-}
+// How bare the yearly climate leaves the ground of Pelagos, 0 to 1
+export function dryness(x,y,z){place(0,x,y,z);native.dryness(p);return p[4]}
+// One seed of a tree where the wood is this open: height in metres, wet, footing, chance, what the height leaves of it, share and age of gaps, the stand. Valid until the next call
+export function rootGround(opening,x,y,z){place(0,x,y,z);p[0]=opening;native.roots(p);return p}
+// How well a wild tree grows here, 0 to 1. 0: a town or a volcano closes the ground. h: its height in metres, draw: the seed's own, 0 to 1
+export function treeRoom(x,y,z,h,draw){place(0,x,y,z);p[4]=h;p[5]=draw;native.closed(p);return p[6]?0:p[7]}
+// Does this point of Pelagos lie on land that was solved anew?
+export function solvedLand(x,y,z){if(!solved)return false;const r=rise(0,x,y,z);return r!==0||inside>0}
+
 // Borrowed scratch, valid only until the next landforms call.
 // Frame already ran the river, settled bed, scree, island and sand rules.
 export function terrainContact(x,y,z,range=0){

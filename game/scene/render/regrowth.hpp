@@ -181,8 +181,7 @@ template<class T> inline Event<T> event(T signal,T rise,T dry,T access,T wet,T t
     T damage=community::unit(.18f*stress+.83f*edge+.41f*gap)*stress;
     return {share,gap,stress,rank,exposure*district,damage*district};
 }
-// warmth: how much more sun of a year the slope gets than flat ground, as a share. It is the rise toward the pole times the tangent of the latitude.
-inline Event<float> sample(const Frame& f,float dry,float access,float* warmth=nullptr){
+inline Event<float> sample(const Frame& f,float dry,float access){
     const auto& n=f.up;
     // Mortality follows the same exposed parent slope as recruitment.
     // The eroded wall can cut across or overturn its original grade.
@@ -191,7 +190,6 @@ inline Event<float> sample(const Frame& f,float dry,float access,float* warmth=n
     b.x-=a*n.x;b.y-=a*n.y;b.z-=a*n.z;
     constexpr auto k=::ephemeris::polar;
     float wind=b.x*float(k.y*n.z-k.z*n.y)+b.y*float(k.z*n.x-k.x*n.z)+b.z*float(k.x*n.y-k.y*n.x);
-    if(warmth){const float up=float(k.x)*n.x+float(k.y)*n.y+float(k.z)*n.z;*warmth=(b.x*float(k.x)+b.y*float(k.y)+b.z*float(k.z))*up/std::max(.03f,1.f-up*up);}
     float h=float(f.scalarHeight*1.e6);
     Anchor q(f.crust.xyz,h);
     return event(q.signal(),h,dry,access,float(f.riverWet),std::sqrt(b.x*b.x+b.y*b.y+b.z*b.z),wind,1.f,q.front(),1.f);

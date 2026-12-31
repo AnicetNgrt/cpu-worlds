@@ -272,7 +272,11 @@ struct TreeRange{
             // probability must still mean no stem in both solvers.
             const bool planted=!civ::growth().beds.empty()&&civ::growth().near(anchor,1.8*TreeRange::width);
             if(!planted&&emptySupport()){center={};bound=0.f;return;}
-            struct Root:wild::Seed {uint8_t x,y;};
+            struct Root {
+                double position[3],opening,occupancy;
+                float acceptance;uint32_t key;Dice dice;uint8_t x,y;
+                int grid[3];
+            };
             Root pending[nursery::lanes];
             static_assert(nursery::lanes<32);
             unsigned rejectBits=0;
@@ -292,7 +296,7 @@ struct TreeRange{
                 if(count==nursery::lanes){
                     nursery::D x,y,z;
                     for(int i=0;i<count;i++){
-                        x[i]=pending[i].dir[0];y[i]=pending[i].dir[1];z[i]=pending[i].dir[2];
+                        x[i]=pending[i].position[0];y[i]=pending[i].position[1];z[i]=pending[i].position[2];
                     }
                     batch.solve(x,y,z);
                     bulk=&batch;
@@ -300,23 +304,127 @@ struct TreeRange{
                 for(int n=0;n<count;n++){
                     if((rejected>>n)&1u)continue;
                     const auto& root=pending[n];
+                    const double* dir=root.position;
+                    double occupancy=root.occupancy;
+                    float acceptance=root.acceptance;
+                    uint32_t tree=root.key;
                     // This seed test uses only planet direction and tree
                     // identity. Preserve the nursery batches and lanes.
-                    wild::Tree grown;
+                    const float known=landplants::inside(dir);
+                    if(dunes::enabled()&&dunes::barren(dir[0],dir[1],dir[2])*(1.-known)*1.03>.03+.97*double(dunes::chance(tree)))continue;
+                    Dice dice=root.dice;
                     Frame site;
-                    if(!wild::grows(grown,root,site,[&](double height){return town&&metropolis::conurbation::reclaimed(*town,root.dir,height);},bulk,n))continue;
-                    const double* dir=root.dir;const uint32_t tree=root.key;const double elevation=grown.elevation;
-                    const auto& [state,ward,parent,traits,slope_]=std::tie(grown.state,grown.ward,grown.parent,grown.traits,grown.slope);
-                    const bool palm=grown.palm,pale=grown.pale,pine=grown.pine,fan=grown.fan;const int canyonTree=grown.canyon;const uint8_t lean=grown.lean;
-                    const float known=grown.known,type=grown.type,age=grown.age,height=grown.height,girth=grown.girth,seed=grown.seed,exposure=grown.exposure;
-                    float damage=grown.damage,hue=grown.hue;const uint32_t branchKey=grown.branchKey;Dice dice=grown.dice;
+                    site.init<true>(0,dir[0],dir[1],dir[2],bulk,n);
+                    // The upper habitat factor is zero at 10390 m. Above
+                    // 10220 m even saturated banks provide no recruitment.
+                    const double soil=site.scalarHeight*1.e6;
+                    if(known<=0.f&&(soil>=10390.||(soil>=10220.&&acceptance>occupancy*ceiling)))continue;
+                    float isle[3]{};const bool ocean=biosphere::islandLife&&biosphere::islandLife(dir[0],dir[1],dir[2],isle)&&isle[1]>.5f;
+                    if(ocean?!(isle[0]>0.f):site.riverWet>.15f)continue;
+                    if(site.desert.q&&site.desert.rise>.02f&&site.riverWet<.15f&&site.riverCover<.5f)continue;
+                    const Vec toEast=unit(cross3(std::abs(site.up.y)>.96f?Vec{1,0,0}:Vec{0,1,0},site.up)),toNorth=cross3(site.up,toEast);float climb[2]{};
+                    const auto survey=[&](float reach,auto&& level,float here){for(int k=0;k<2;++k){const Vec& w=k?toNorth:toEast;double a=dir[0]+w.x*double(reach)/R,b=dir[1]+w.y*double(reach)/R,c=dir[2]+w.z*double(reach)/R;const double l=1./std::sqrt(a*a+b*b+c*c);
+                        climb[k]=(level(a*l,b*l,c*l)-here)/reach;}};
+                    if(ocean)survey(12.f,[](double a,double b,double c){float q[3];biosphere::islandLife(a,b,c,q);return q[2];},isle[2]);
+                    alluvial::Site<double> ward{};
+                    float rooted=ocean?smooth1((1.30f-std::sqrt(climb[0]*climb[0]+climb[1]*climb[1]))/.55f):rooting(site);
+                    rooted*=::peri::geo::newland::stand(site,dir);
+                    if(connected&&!ocean){
+                        auto supply=alluvial::at(site);
+                        alluvial::substrate(supply,double(rooted),site.scalarHeight*1.e6);
+                        if(supply.change()>0.){
+                            auto guilds=ecology::region(dir[0]*R,dir[1]*R,dir[2]*R);
+                            ward=alluvial::establish(guilds,supply);
+                            float collar=smooth1((biosphere::active.treeEnd-std::abs(float(biosphere::latitude(dir[0],dir[1],dir[2]))))/biosphere::active.treeSpan);
+                            occupancy=cover::alluvialChance(dir,root.opening,ward.available,ward.loss)*collar;
+                        }
+                    }
+                    if(acceptance>occupancy*ceiling)continue;
+                    double elevation=site.scalarHeight*1.e6;
+                    const double lift=ocean?17.*isle[0]:0.;
+                    float habitat=smooth1(float((elevation-7791.+lift)/19.))*(known+(1.f-known)*smooth1(float((10390.-elevation)/923.)));
+                    const double probability=occupancy*habitat*rooted;
+                    if(!(probability>0.)||acceptance>probability*ceiling)continue;
+                    if(town&&metropolis::conurbation::reclaimed(*town,dir,elevation))continue;
+                    if(volcano::closed(0,R,dir)||civ::growth().occupied(dir,R+elevation,.9,12.))continue;
+                    const auto slope_=volcano::tree(0,R,dir);
+                    if(slope_.vigour<1.f&&float(mixBits(tree^0x3a91c6d5u)>>8)*(1.f/16777216.f)>.22f+.78f*slope_.vigour)continue;
+                    // Occupancy admits a seed. Test its individual space
+                    // requirement with the same rank as the root solver.
+                    ecology::Pools<double> parent{};
+                    auto state=succession::settle(dir[0]*R,dir[1]*R,dir[2]*R,root.opening,
+                                                  ward.change()>0.?&ward:nullptr,&parent);
+                    float exposure=0.f,damage=0.f;
+                    float roll=dice(),age=dice();
+                    auto traits=succession::grow(state,biosphere::latitude(dir[0],dir[1],dir[2]),elevation,roll,age);
+                    double survival=traits.survival;
+                    if(turnover&&!ocean){
+                        // Fold opening loss into the same occupied area after
+                        // competition. The original seed and age remain fixed.
+                        auto q=regrowth::sample(site,float(state.dry),float(ward.available));
+                        float collar=smooth1((biosphere::active.treeEnd-std::abs(float(biosphere::latitude(dir[0],dir[1],dir[2]))))/biosphere::active.treeSpan);
+                        double occupied=occupancy*survival/(.858*collar);
+                        exposure=q.exposure;damage=q.damage;
+                        survival*=regrowth::ratio(occupied,double(q.share),double(q.gap));
+                    }
+                    if(acceptance>probability*survival)continue;
+                    double amount=state.amount;
+                    Vec base={float(dir[0]*(R+elevation)-anchor[0]),float(dir[1]*(R+elevation)-anchor[1]),
+                              float(dir[2]*(R+elevation)-anchor[2])};
+                    float type=traits.type;
+                    // Palms hold the edge of the beach and the sand islets; higher up only a few stand among the other trees.
                     const auto draw=[&](uint32_t salt){return float(mixBits(tree^salt)>>8)*(1.f/16777216.f);};
-                    const Vec base={float(dir[0]*(R+elevation)-anchor[0]),float(dir[1]*(R+elevation)-anchor[1]),float(dir[2]*(R+elevation)-anchor[2])};
+                    const float rise=lift>0.?isle[2]:float(elevation-7790.);const double lat=biosphere::latitude(dir[0],dir[1],dir[2]);const float reach=ocean&&biosphere::islandCool?0.f:lift>0.?1.f:warmcoast::on()&&rise<14.f?warmcoast::share(lat*lat):0.f;
+                    const bool palm=reach>0.f&&draw(0x51ed270bu)<reach*(lift>0.&&rise<3.6f?1.f:rise<7.f?.93f:std::max(lift>0.?.05f:0.f,.93f-.13f*(rise-7.f)));
+                    if(palm)type=.93f;
+                    bool pale=birch::on()&&float(mixBits(tree^0x2f6e2b1du)>>8)*(1.f/16777216.f)<birch::share(dir,R,elevation);
+                    if(pale)type=.5f;
+                    else if(birch::on()&&type>.81f){
+                        const float cold=birch::cold(dir,elevation),draw=float(mixBits(tree^0x18f3a65du)>>8)*(1.f/16777216.f);
+                        if(draw<cold){
+                            const float wet=1.f-float(state.dry);
+                            if(draw<cold*.5f*wet)pale=true;
+                            type=pale?.5f:(type-.81f)*1.35f;
+                        }
+                    }
+                    const int canyonTree=::peri::geo::canyonstrata::kind(site,dir,tree);
+                    if(canyonTree)type=canyonTree==6?.9f:.5f;
+                    else if(!pale)type=::peri::geo::newland::settled(type,dir,tree);
+                    if(canyonTree)pale=false;
+                    float height=(3.25f+9.3f*std::sqrt(age))*(.769f+.431f*float(amount))*(.78f+.46f*dice())*traits.stature;
+                    float girth=height*(.01f+.016f*dice())*traits.stout;
+                    if(palm){       // its own seed among those that give the habit of a palm and a lean to the open light, down the beach
+                        if(!ocean)survey(20.f,[](double a,double b,double c){Frame q;q.init<true>(0,a,b,c);return float(q.scalarHeight*1.e6-7790.);},float(elevation-7790.));
+                        const float fall=std::sqrt(climb[0]*climb[0]+climb[1]*climb[1]);
+                        for(int k=0;k<600;++k){
+                            Dice t{mixBits(tree+0x9e3779b9u*uint32_t(k+1))};const uint32_t key=t.h;const float turn=t()*6.283185307f;t();t();t();
+                            if(!Scaffold::palm(2,t.h%48u))continue;
+                            if(k<500&&fall>.004f&&-(std::cos(turn)*climb[0]+std::sin(turn)*climb[1])<.75f*fall)continue;
+                            dice=Dice{key};break;
+                        }
+                    }
+                    uint32_t branchKey=dice.h;
+                    float seed=dice();
+                    dice(); // bark
+                    float hue=dice();
+                    if(pale){
+                        // One in four is a young tree, thin and low.
+                        const float draw=float(mixBits(tree^0x61c0a7f3u)>>8)*(1.f/16777216.f);
+                        const float grown=draw<.26f?.22f+1.9f*draw:1.f;
+                        height*=1.12f*grown;girth*=.74f*(grown<1.f?.55f+.45f*grown:1.f);
+                    }
+                    if(slope_.vigour<1.f){const float small=.34f+.66f*slope_.vigour;height*=small;girth*=.30f+.70f*small;}      // thicker for their height than a young tree
+                    if(palm&&lift>0.&&draw(0x64c1b7e3u)<.30f)continue;      // room between the stems
+                    if(palm){height=lift>0.?7.5f+6.5f*draw(0x3b0f61c5u):6.f+8.5f*draw(0x3b0f61c5u);girth=height*(.0105f+.003f*draw(0x7d11a90fu));}
+                    bool pine=type<.266f,fan=type>.81f;
+                    int permit=alluvial::mappedSupport(site)?
+                        standSpace::permit(root.grid[0],root.grid[1],root.grid[2],pine,height,girth):255;
+                    if(permit<0)continue;
+                    uint8_t lean=uint8_t(permit);
                     positions.push_back({{dir[0]*(R+elevation),dir[1]*(R+elevation),
                                            dir[2]*(R+elevation)},root.x});
                     ++row[root.y+1];
                     float spread=height*(pine?.178f:fan?.371f:.307f)*(.77f+.37f*dice())*traits.span;
-                    spread*=std::exp(-.98f*grown.press);
                     if(pale)spread*=Scaffold::birchSpread;
                     if(canyonTree==1)spread*=.55f;
                     Vec g=alluvial::foothold(site,10);
@@ -326,7 +434,7 @@ struct TreeRange{
                     Vec north=cross3(site.up,east);
                     Vec bend=add(scale(east,std::cos(seed*6.283185307f)),scale(north,std::sin(seed*6.283185307f)));
                     if(palm)spread=3.6f+1.2f*draw(0x2ce7b391u);
-                    const float bowed=grown.bowed;
+                    const float bowed=palm?.7f+2.3f*draw(0x19c3d44du)+(lift>0.?1.2f*(1.f-smooth1((rise-.8f)*.5f)):0.f):0.f;
                     Vec axis=unit(step(site.up,bend,(pine?.0141f:.1175f)*(lean/255.f)));
                     if(palm)axis=unit(step(site.up,bend,.1175f*bowed));
                     // This tree can be seen from several climate cells in
@@ -338,8 +446,6 @@ struct TreeRange{
                         const double broad=parent.deciduous+parent.savanna,green=parent.humid;
                         if(!pine&&!palm&&bare>0.f&&draw(0x51c0de07u)*(broad+green)<broad)aridity=1.f+bare;else if(held>aridity)aridity=-held;
                     }
-                    // One in some twenty old trees is dead and stands bare until a storm takes it.
-                    if(!palm&&!canyonTree&&draw(0x6d1f2c93u)<.055f*age*age)aridity=2.f;
                     int form=pale?birch::form():Arboretum::choose(state,type,age,elevation,tree,exposure);
                     if(palm)form=2;
                     if(canyonTree)form=canyonTree;
@@ -351,10 +457,9 @@ struct TreeRange{
                         family|=community::tissue(patch);
                     }
                     if(pale)family=uint8_t((family&~7u)|crownPopulation::ecotype|birch::line);
-                    uint32_t habit=dice.h;if(form&1)habit=(habit&~1u)|unsigned(draw(0x3f7a15c9u)<smooth1((.78f-float(root.opening))*2.f));       // boughs to the ground where light comes from the side
-                    if(!palm&&Scaffold::palm(form,habit%48u))habit-=8u;      // away from the shore no fan tree grows as a palm; place and size stay
+                    uint32_t habit=dice.h;if(!palm&&Scaffold::palm(form,habit%48u))habit-=8u;      // away from the shore no fan tree grows as a palm; place and size stay
                     if(palm){family=3;hue=.45f+.5f*hue;}                                             // sunlit yellow green
-                    trees.push_back({base,site.up,axis,height,spread,float(state.amount),hue,seed,girth,aridity,pine,fan,family,lean,bend,habit,
+                    trees.push_back({base,site.up,axis,height,spread,float(amount),hue,seed,girth,aridity,pine,fan,family,lean,bend,habit,
                                      form,branchKey,normal});
                     trees.back().bowed=bowed;
                     low={std::min(low.x,base.x),std::min(low.y,base.y),std::min(low.z,base.z)};
@@ -453,9 +558,9 @@ struct TreeRange{
                         if(!removed&&!bankPossible(dir))removed=true;
                     }
                     rejectBits|=unsigned(removed)<<count;
-                    pending[count++]={{{dir[0],dir[1],dir[2]},opening,occupancy,acceptance,tree,dice,
-                        {int(std::floor(pos[0]/cell)),int(std::floor(pos[1]/cell)),int(std::floor(pos[2]/cell))},connected},
-                        uint8_t((u+lane)&(row-1)),uint8_t(v&(row-1))};
+                    pending[count++]={{dir[0],dir[1],dir[2]},opening,occupancy,acceptance,tree,dice,
+                        uint8_t((u+lane)&(row-1)),uint8_t(v&(row-1)),
+                        {int(std::floor(pos[0]/cell)),int(std::floor(pos[1]/cell)),int(std::floor(pos[2]/cell))}};
                     if(count==nursery::lanes)plant();
                 }
             }
