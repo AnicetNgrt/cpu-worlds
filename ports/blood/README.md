@@ -12,7 +12,7 @@ ports/blood/copies.py                         # copies of lanes are copies, see 
 ports/blood/share.py PERF_DATA                # which share of the processor's time was Blood code
 ```
 
-**State:** the whole player is Blood. On 13 kinds of flights (`8218b7c`) all 78 pictures were the same as those of C++ in every pixel, for about 1.2 times its processor cycles. `build.sh` gives it to the benchmark. The parts in [`by-hand/`](by-hand/README.md) are not in it yet.
+**State:** the whole player is Blood. On 13 kinds of flights (`8218b7c`) all 78 pictures were the same as those of C++ in every pixel, for about 1.2 times its processor cycles. Of the time while it draws, 79% is Blood code, 10% glibc's mathematics, 6% the kernel, 3% the bridge, and the rest OpenMP and copies of memory ([`share.py`](share.py), five flights). `build.sh` gives it to the benchmark. The parts in [`by-hand/`](by-hand/README.md) are not in it yet.
 
 A whole build takes 45 minutes on 16 cores and 15 GB of memory, the translation included. Objects of the last two days are kept in `~/cpuw-blood`, so the next one is shorter.
 
