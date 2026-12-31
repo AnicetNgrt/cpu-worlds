@@ -98,7 +98,15 @@ curl -s -m 4 --retry 4 --retry-delay 1 --retry-connrefused -o /dev/null -w '%{{s
     speeds = [float(x) for x in told.split()]
     if len(speeds) != 2 or not all(speeds): raise RuntimeError(f'{address}: the speed test did not run: {told[-200:]}')
     return min(speeds) / 1e6
-narrow = {a: w for a in addresses if (w := width(a)) < WIDE and (w := width(a)) < WIDE}
+def widest(address):
+    """The better of two tries. A test that did not run says nothing about the VM, so it is asked again, and the other VMs do not wait for its answer."""
+    found = []
+    for _ in range(5):
+        try: found.append(width(address))
+        except (RuntimeError, subprocess.TimeoutExpired) as e: say(e)
+        if found and max(found) >= WIDE or len(found) == 2: break
+    return max(found, default=0)
+narrow = {a: w for a in addresses if (w := widest(a)) < WIDE}
 for a, w in narrow.items():
     vm = quiet[addresses.index(a)]
     say(vm, f'{w:.0f} MB/s -> deleted'); drop(vm)
