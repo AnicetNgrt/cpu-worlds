@@ -1,6 +1,6 @@
 // Makes the benchmark's flights: one struct Camera (game/scene/core.h) for each picture, 24 a second, from routes, with the gateway's own travel and controls.
 //   node benchmark/flights/record.mjs ROUTES.json OUT [id ...] [--jobs N] [--recordings DIR] [--trace]      on a VM with the gateway's data files, see README.md
-//   node benchmark/flights/record.mjs --check FOLDER      which recorded flights lie less than 1.5 m over the land, or under it
+//   node benchmark/flights/record.mjs --check FOLDER      which recorded flights lie less than 1.5 m over the land or under it, or stay in the leaves of a tree for a second
 // Both take --game DIR: the folder `game` of another version, with its maps, encoder and .node files
 // Nothing here sets a camera while a flight is recorded: it presses keys, moves the mouse, turns the zoom and picks from the menu, as a player does.
 import {spawn as run} from 'node:child_process'
@@ -43,7 +43,7 @@ const F = await import(root + '/server/flight.mjs'), {find, sunny} = await impor
 const {axes} = await import(root + '/server/zoom.mjs'), {cameras} = await import(root + '/server/pool.mjs')
 const {skyClock} = await import(root + '/server/daylight.mjs'), {cameraSpace} = await import(root + '/server/interplanetary.mjs')
 const {position, directions, domain} = await import(root + '/server/ephemeris.mjs'), rides = await import(root + '/server/aboard.mjs')
-const {civGap, civWay} = await import(root + '/server/civ-course.mjs')
+const {civGap, civWay} = await import(root + '/server/civ-course.mjs'), {trunksNear} = await import(root + '/server/trees.mjs')
 const STEEP = .2 // radians that the nose goes over the horizon in order to climb; the key for up does the rest
 const CAMERA = 736, LEAD = 8, RATE = 24, STEPS = 5, dt = 1 / (RATE * STEPS) // pictures before the first that counts, pictures a second, steps of the game for each: 120 a second as in server/main.mjs
 const add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k), sub = (a, b) => add(a, b, -1), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], mul = (a, k) => a.map(v => v * k)
@@ -182,6 +182,18 @@ function metres(b, k) {
   const near = body(b, k), pos = place(b, k)
   return near >= 0 && F.bodies[near].descent === 'ground' ? F.heightAt({near, pos, sector: domain(near)}, mul(sub(pos, F.bodies[near].pos), 1e6)) : 1e6
 }
+// Is the camera in the leaves of a tree? They reach about 18% of its height out from the stem. Trees stand on Pelagos only.
+function leaves(b, k, over) {
+  if (body(b, k) !== 0 || over > 70) return false
+  const at = mul(sub(place(b, k), F.bodies[0].pos), 1e6)
+  return trunksNear(at, 8).some(t => { const rise = dot(sub(at, t.base), t.up) / t.height; return rise > .2 && rise < 1.1 && t.segments.some(({a, b}) => { const way = sub(b, a); return len(sub(at, add(a, way, clamp(dot(sub(at, a), way) / dot(way, way), 0, 1)))) < t.height * .18 }) })
+}
+// The first picture from which he stays in leaves for a second, looked at four times a second; -1: he only brushes past
+function overgrown(b, heights) {
+  let run = 0
+  for (let k = 0; k < heights.length; k += 6) { run = leaves(b, k, heights[k]) ? run + 1 : 0; if (run === 4) return k - 18 }
+  return -1
+}
 // Carries on where the last picture of a recorded flight stands, with its speed and its lens. Gives its pictures.
 function resume(file) {
   const b = readFileSync(file), n = b.length / CAMERA, three = (o, k) => [0, 1, 2].map(i => b.readFloatLE(k * CAMERA + o + 4 * i)), near = k => body(b, k), at = k => place(b, k)
@@ -192,9 +204,10 @@ function resume(file) {
     near: w >= 0 ? w : F.bodies.filter(o => o.id < 5 && domain(o.id) === sector).sort((x, y) => len(sub(pos, x.pos)) - len(sub(pos, y.pos)))[0]?.id ?? 0, velocity: near(last - 1) === w ? mul(sub(pos, at(last - 1)), RATE) : [0, 0, 0]})
   held.zoom = zoom
   if (b.readFloatLE(last * CAMERA + 688) === 42421) p.visitLight = [p.near, b.readFloatLE(last * CAMERA + 692)] // the hour that the game had moved for this visitor
-  if (Array.from({length: n}, (_, k) => k).some(k => metres(b, k) < 1.5)) { // the land was made anew since then: nothing stays of pictures that would lie under it, he flies there from 40 m over the new land
+  const over = Array.from({length: n}, (_, k) => metres(b, k)), tree = overgrown(b, over) >= 0
+  if (tree || over.some(h => h < 1.5)) { // the land was made anew since then, or a tree has grown there: nothing stays of such pictures, he flies there from 40 m over the new land, or from above the wood
     const up = unit(sub(p.pos, F.bodies[w].pos)), ahead = flat(p.forward, up), right = unit(cross(up, ahead))
-    Object.assign(p, {pos: add(p.pos, up, (40 - metres(b, last)) * 1e-6), forward: ahead, right, up: cross(ahead, right), velocity: [0, 0, 0], zoom: 1, zoomGoal: 1}); held.zoom = 1
+    Object.assign(p, {pos: add(p.pos, up, ((tree ? 70 : 40) - over[last]) * 1e-6), forward: ahead, right, up: cross(ahead, right), velocity: [0, 0, 0], zoom: 1, zoomGoal: 1}); held.zoom = 1
     return []
   }
   return Array.from({length: n}, (_, k) => b.subarray(k * CAMERA, (k + 1) * CAMERA))
@@ -286,7 +299,9 @@ async function record(route, tries = 0) {
   if (numbers.still > RATE * 1.5) faults.push(`stands still for ${(numbers.still / RATE).toFixed(1)} s`)
   if (numbers.closest < Math.min(3, route.from.flight ? numbers.first - .3 : 3)) faults.push(`comes as near as ${numbers.closest.toFixed(1)} m to a wall`)
   if (numbers.turning > 120) faults.push(`turns by ${numbers.turning.toFixed(0)} degrees a second in picture ${numbers.when}`)
-  writeFileSync(`${out}/${route.id}`, Buffer.concat(tape))
+  const flown = Buffer.concat(tape), tree = overgrown(flown, tape.map((_, k) => metres(flown, k)))
+  if (tree >= 0) faults.push(`picture ${tree - LEAD}: in the leaves of a tree`)
+  writeFileSync(`${out}/${route.id}`, flown)
   say(JSON.stringify({id: route.id, ...route.place && {away_m: Math.round(range(route.place))}, time: Math.round(start), events, low_m: +numbers.low.toFixed(1), closest_m: +numbers.closest.toFixed(1), fastest_kms: +(numbers.fastest / 1e3).toFixed(1), turning: Math.round(numbers.turning), faults: [...new Set(faults)].slice(0, 5)}))
 }
 await settle(3000) // doorsteps and walls are there and the trip planner is warm, as before the gateway's first player
@@ -294,10 +309,13 @@ if (args.includes('--check')) {
   let wrong = 0, low = 1e6
   for (const id of readdirSync(routesFile)) {
     const b = readFileSync(`${routesFile}/${id}`), all = Array.from({length: b.length / CAMERA}, (_, k) => metres(b, k)), under = all.filter(h => h < 1.5), least = Math.min(...all)
-    if (under.length) { wrong++; say(`${id}: ${under.length} pictures, the first is ${all.findIndex(h => h < 1.5) - LEAD}, the lowest ${least.toFixed(1)} m`) }
+    const tree = overgrown(b, all)
+    if (under.length) say(`${id}: ${under.length} pictures under 1.5 m, the first is ${all.findIndex(h => h < 1.5) - LEAD}, the lowest ${least.toFixed(1)} m`)
+    if (tree >= 0) say(`${id}: in the leaves of a tree from picture ${tree - LEAD}`)
+    if (under.length || tree >= 0) wrong++
     low = Math.min(low, least)
   }
-  say(`${wrong} flights less than 1.5 m over the land, the lowest camera of all ${low.toFixed(1)} m`)
+  say(`${wrong} flights in the land or in a tree, the lowest camera of all ${low.toFixed(1)} m`)
   process.exit(wrong ? 1 : 0)
 }
 const routes = load(routesFile)

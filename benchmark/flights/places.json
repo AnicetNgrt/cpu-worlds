@@ -19,7 +19,6 @@
 {"id": "arrival-sulphur-works", "title": "Fly in to the sulphur works", "from": {"flight": "arrival-sulphur-works"}, "place": "sulphur-works"},
 {"id": "arrival-volcano", "title": "Approach the Pelagos volcano", "from": {"flight": "arrival-volcano"}, "place": "volcano"},
 {"id": "breadth-bell-city", "title": "Tents in the ice cleft", "from": {"flight": "breadth-bell-city"}, "place": "bell-city"},
-{"id": "breadth-birch-wood", "title": "White trunks on the hillside", "from": {"flight": "breadth-birch-wood"}, "place": "birch-wood"},
 {"id": "breadth-breakers-wreck", "title": "The wreck above the lava", "from": {"flight": "breadth-breakers-wreck"}, "place": "breakers-wreck"},
 {"id": "breadth-canyon-rim", "title": "Open the view over the canyon rim", "from": {"flight": "breadth-canyon-rim"}, "place": "canyon-rim"},
 {"id": "breadth-cave-foundry", "title": "Furnaces in a lava tube", "from": {"flight": "breadth-cave-foundry"}, "place": "cave-foundry"},

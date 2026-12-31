@@ -30,14 +30,14 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 | --- | --- |
 | `flights/travel.json` | 25 flights that travel on purpose: trips between towns and worlds, dives from space, low passes, one by night, long looks through the binoculars and then the trip |
 | `flights/worlds.json` | Worlds from space, rings, coasts, open ground, and one flight of five minutes |
-| `flights/places.json` | 190 flights at one place. Each begins with an older recording there, `from.flight` in the folder of `--recordings`, and goes on by a rule: round the place, towards it, then back and up until all of it is in view |
+| `flights/places.json` | 189 flights at one place. Each begins with an older recording there, `from.flight` in the folder of `--recordings`, and goes on by a rule: round the place, towards it, then back and up until all of it is in view |
 
 Three more flights of five minutes are older recordings and have no route.
 
 - A route is `from` (a town, a height over one, a menu entry or a recording), `do` (steps with `keys`, `look`, `zoom`, `go`) and `sun`, the degrees over the horizon that the light may have. `title` is what the page shows.
 - The recorder names as a fault: under the ground or through a wall, standing still for more than 1.5 s, turning faster than 120 degrees a second, dark on arrival, steps that were not reached. A flight with a fault is not used.
 - **The recorded files are what counts.** The trip planner depends on its timing, so a second recording can differ a little. The files lie on the queue's VM, the older ones too.
-- **New land can lie over old flights.** `record.mjs --check FOLDER` names the flights that are under the land of now. Run it for every version that changes the land, with `--game` for the folder `game` of that version. It takes 10 to 40 s and draws nothing. On 31 December it found 11 of the 250 older ones.
+- **New land can lie over old flights.** `record.mjs --check FOLDER` names the flights that are under the land of now, or that stay in the leaves of a tree for a second. Run it for every version that changes the land or the trees, with `--game` for the folder `game` of that version. It takes about a minute and draws nothing. On 31 December it found 11 of the 250 older ones.
 - Look at the pictures of a new flight before it goes in. No number says that a wall fills the view.
 
 ## What a language must bring
