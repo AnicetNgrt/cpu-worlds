@@ -171,6 +171,7 @@
 "src/civ-hollow.hpp": "scene/render/civ-hollow.hpp",
 "src/civ-lampray.hpp": "places/lights/host-src/civ-lampray.hpp",
 "src/civ-lampvalue.hpp": "scene/render/civ-lampvalue.hpp",
+"src/civ-waylamps.hpp": "scene/render/civ-waylamps.hpp",
 "src/civ-load.hpp": "places/lights/host-src/civ-load.hpp",
 "src/civ-rays.hpp": "scene/render/civ-rays.hpp",
 "src/civ-shops.hpp": "places/monostreet/src/civ-shops.hpp",
