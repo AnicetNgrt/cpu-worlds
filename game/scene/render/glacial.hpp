@@ -14,6 +14,37 @@ inline F frostField(const Frame& frame,V dp,int k){
     layer.kind=0;
     return sample<false,true>(layer,dp,-frame.layers[k-1].origin).h;
 }
+// Tetrahedral interpolation leaves the long, straight facets characteristic
+// of fracture networks. Eight corners are shared by all six simplex orders,
+// so the field stays continuous even where the order of the axes changes.
+inline F iceJoint(const Frame& f,V dp,int k,F inv,V& face){
+    const auto& a=f.layers[k];
+    float q=f.layers[k-1].origin;
+    F u=(a.phaseX-.391f*q)+dot(V(a.axisU),dp);
+    F v=(a.phaseY+.277f*q)+dot(V(a.axisV),dp);
+    F w=(a.phaseZ-.197f*q)+dot(V(a.axisW),dp);
+    F i=floorF(u),j=floorF(v),m=floorF(w);
+    F x=u-i,y=v-j,z=w-m;
+    I t=addi(addi(muli(toI(i),pitchX),muli(toI(j),pitchY)),addi(muli(toI(m),pitchZ),ivec(int32_t(uint32_t(a.salt)+0x3c517df9u))));
+    I tx=addi(t,ivec(pitchX)),ty=addi(t,ivec(pitchY)),tz=addi(t,ivec(pitchZ));
+    F start=corner(t),end=corner(addi(tz,ivec(pitchX+pitchY)));
+    F px=corner(tx),py=corner(ty),pz=corner(tz);
+    F xy=corner(addi(tx,ivec(pitchY))),xz=corner(addi(tx,ivec(pitchZ))),yz=corner(addi(ty,ivec(pitchZ)));
+    F first=sel(x>y,sel(x>z,px,pz),sel(y>z,py,pz));
+    F second=sel(x>y,sel(y>z,xy,xz),sel(x>z,xy,yz));
+    F minimum=lo(lo(x,y),z),maximum=hi(hi(x,y),z);
+    F middle=x+y+z-maximum-minimum;
+    // Each derivative is the difference of the two corners spanning
+    // that axis in this tetrahedron. Blend adjacent orders over the
+    // footprint and ease the normal component at a shared cube face.
+    const F ab=sat(.5f+(x-y)*inv),ac=sat(.5f+(x-z)*inv),bc=sat(.5f+(y-z)*inv);
+    const F du=mix(mix(end-yz,xz-pz,ab),mix(xy-py,px-start,ab),ac);
+    const F dv=mix(mix(yz-pz,end-xz,ab),mix(py-start,xy-px,ab),bc);
+    const F dw=mix(mix(pz-start,yz-py,bc),mix(xz-px,end-xy,bc),ac);
+    auto edge=[&](F t){return sat((t-t*t)*(2.f*inv)-1.f);};
+    face=(V(a.axisU)*(du*edge(x))+V(a.axisV)*(dv*edge(y))+V(a.axisW)*(dw*edge(z)))*a.wavelengthMeters;
+    return start+(first-start)*maximum+(second-first)*middle+(end-second)*minimum;
+}
 inline V icePass(F thickness){
     // Blue light penetrates the body much farther than red light. The
     // reciprocal quadratic keeps the attenuation smooth and finite.
@@ -177,7 +208,6 @@ inline paleo::Chemistry iceColumnMean(const paleo::Archive& table,V n,V ray,F wi
     return {mean(&C::salt),mean(&C::ridge),mean(&C::trough),mean(&C::snow),
             mean(&C::heat),mean(&C::activity),mean(&C::scour),mean(&C::strain)};
 }
-namespace snow {inline V skin(const Frame&,V,V,V,F,F,F);inline V scallops(const Frame&,V,V,F,F);}      // snow.hpp
 IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footprint,
         F slope,F rough,F pigment,F veinNode,F veinWeight,F visibility,F terminator,
         F diffuse,F direct,F light,F cast,F grain,F lamina,F h,F time,const Horizon* horizon,F skyClosure=0.f)
@@ -199,7 +229,8 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     auto continent=mineral::read(frame,dp,footprint,0,0);
     auto shelf=mineral::read(frame,dp,footprint,1,0,continent.value);
     auto joint=mineral::read(frame,dp,footprint,2,0xa2878f3u,.53f*shelf.value);
-    F concentration=smooth(-.33f,.49f,.69f*continent.value+joint.value+.18f*grain);
+    auto boundary=mineral::fracture(frame,dp,footprint,1,0x43f379abu,.93f*continent.value);
+    F concentration=smooth(-.33f,.49f,.69f*continent.value+joint.value+.18f*grain+.67f*boundary.field);
     F age=0,stress=0,rime=0,band=0,chaos=0,pressure=0;
     lineae::Ribbon track{};
     paleo::Chemistry layer{};
@@ -212,7 +243,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
         // old, welded sections and fresh openings. Both retain the salts
         // of the previous cycle. Local pressure can remobilise the lens.
         F stressWeight=1/sqrtF(1+7.13f*sq(joint.cone));
-        F fracture=.61f*shelf.value+.33f*continent.value;
+        F fracture=.61f*shelf.value+.472f*boundary.field+.33f*continent.value;
         F shear=smooth(-.241f,.418f,fracture+stressWeight*(.36f*joint.value+.107f*grain));
         // The archive retains the largest historical opening at each
         // column. A refrozen lid can weld two banks without removing that
@@ -273,16 +304,88 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     pressure=sat(pressure+.61f*track.damage+.27f*track.open+.26f*splitIce);
     ng=mineral::lean(ng,n,track.rise,1);
     F occluded=sat(.43f*stress+.62f*chaos+.45f*band+.72f*split);
-    F brine=0;
+    V rise(0);
+    F powderScale=0,stain=0,brine=0,drift=0,crest=0,collection=0;
+    for(int j:{5,7,9,11,13,15}){
+        if(!any(footprint<frame.layers[j].wavelengthMeters))break;
+        auto crush=mineral::read(frame,dp,footprint,j,0xf142c105u,.57f*drift);
+        F width=j<8?.026f:.043f;
+        auto fracture=mineral::fracture(frame,dp,footprint,j,0x665a99bu,.51f*drift+.176f*crush.value);
+        F streak=fracture.aperture(.72f*width);
+        // Fines wash off both shoulders into the existing split. The
+        // wider catchment has four times the line integral at any
+        // projection. The difference vanishes at the unresolved mean.
+        if(j>=7&&j<=11){
+            const F shoulders=fracture.aperture(4.f*.72f*width);
+            const float share=j==7?.375f:j==9?.5f:.125f;
+            collection=collection+(4.f*streak-shoulders)*(share/3.f);
+        }
+        F taper=smooth(.498f,.087f,crush.cone);
+        F local=crush.value;
+        F signedResponse=2.f*sat(.5f+6.f*local)-1.f;
+        rise=rise+crush.rise*((.037f-.068f*signedResponse)*taper);
+        F scale=crush.weight;
+        brine=hi(brine,streak*scale*smooth(-.459f,.318f,local+.29f*fracture.field));
+        F burn=crush.joint(.151f+.074f*drift,.078f);
+        stain=hi(stain,sq(burn)*scale);
+        powderScale=powderScale+(.371f*local+(.117f-absF(local)*.37f))*scale;
+        crest=crest+burn*(.42f*scale);
+        drift=local;
+    }
+    ng=mineral::lean(ng,n,rise,.83f+.84f*split);
     // An exposed cross-section shows ice bands. Wind-packed powder instead
     // scatters at the surface. Resolve strata on scarps and at opened seams:
     // the fine sequence belongs to the underlying ice, not to the powder
     // deposited over it.
     const F scarp=smooth(.15f,.84f,slope),bared=sat(scarp+(1.f-scarp)*hi(splitIce,track.open));
     lamina=lamina*bared;
-    F hue=sat(.47f+.26f*lamina-.41f*age);
-    F crack=0,bevel=0,crystals=0;
-    if(any(footprint<.012f))crystals=frostField(frame,dp,14)*smooth(.012f,.002f,footprint);
+    F hue=sat(.47f+.371f*powderScale+.26f*lamina-.41f*age+.15f*crest);
+    // Flow and pressure break the sheet into differently sized lobes. Each
+    // fracture is a two-sided distance in ice space. Narrow seams retain
+    // fractional coverage as the footprint crosses their widths.
+    F field=0,crack=0,bevel=0,plumes=0,texture=0,crystals=0;
+    V flanks(0);
+    F missing=4.f;
+    auto fissure=[&](int level,F distortion,float width,float scale){
+        F projected=footprint*frame.layers[level].scale;
+        const F span=.044f+1.1f*projected,inv=1.f/span;
+        V face;
+        F x=iceJoint(frame,dp,level,2.f*inv,face)+distortion+.029f*grain+.012f*s.fine;
+        F filter=smooth(.74f,.067f,projected);
+        F margin=width*(1.f+.51f*s.sediment+.31f*grain);
+        F widthPx=hi(.003f,margin)+projected*1.1f;
+        F signedDistance=absF(x)/hi(.001f,widthPx);
+        F stress=smooth(-.42f,.61f,grain+.92f*s.sediment+.33f*s.vein+.64f*lamina);
+        F intensity=(hi(.003f,margin)/widthPx)*filter*scale*(.27f+.73f*stress);
+        F channel=bell(signedDistance);
+        F edge=bell((signedDistance-1.42f)*2.34f);
+        crack=hi(crack,channel*intensity);
+        bevel=hi(bevel,edge*intensity);
+        // The banks rise away from the slot to an intact shelf. The
+        // difference of the clipped heights integrates the two opposed
+        // slopes over one footprint, including a rounded inner lip.
+        const F bank=.101f+4.f*hi(.003f,margin);
+        const F grade=(lo(bank,absF(x+.5f*span))-lo(bank,absF(x-.5f*span)))*inv;
+        flanks=flanks+face*(grade*filter*(.46f+.54f*stress));
+        missing=missing-sq(sat(1.f-2.9f*projected));
+        return x*filter;
+    };
+    if(any(footprint<1300.f)){
+        field=.4f*fissure(6,.058f*s.ridges,.011f,.34f);
+        if(any(footprint<99.2f)){
+            F shelf=fissure(8,.375f*field,.014f,.66f);
+            field=field+.6f*shelf;
+            if(any(footprint<5.6f)){
+                F patch=fissure(10,.092f*shelf,.013f,.88f);
+                plumes=patch;
+                if(any(footprint<.32f)){
+                    texture=fissure(12,.073f*patch,.016f,.62f);
+                    if(any(footprint<.012f))
+                        crystals=frostField(frame,dp,14)*smooth(.012f,.002f,footprint);
+                }
+            }
+        }
+    }
     F bore=0.f,apron=0.f;
     if(frame.ashShadow){
         auto& light=*static_cast<const IceShadow*>(frame.ashShadow);
@@ -294,18 +397,18 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
             F cone=footprint*lip.invWidth;
             F filter=smooth(131.f,59.f,range)*smooth(1.6f,.37f,cone)*lip.fade;
             F tear=.164f*grain+.153f*s.ridges+.098f*lamina;
-            F cut=absF(across+tear);
-            F local=hi(.083f,.213f+.131f*s.sediment+.193f*cell.aperture);
+            F cut=absF(across+tear+.13f*field);
+            F local=hi(.083f,.213f+.131f*s.sediment+.193f*cell.aperture+.077f*texture);
             F width=local+cone;
             F radius=sqrtF(sq(cut/width)+sq(along*.341f));
             F vent=filter*(local/width);
             F vein=vent*smooth(1.37f,.54f,radius);
-            bore=hi(bore,vein*sat(.79f+.46f*tear));
+            bore=hi(bore,vein*sat(.79f+.46f*tear+.19f*field));
             apron=hi(apron,vent*smooth(4.31f,1.2f,radius)*smooth(.81f,1.79f,radius));
         }
     }
-    F frost=sat(.49f+.156f*grain+.145f*s.sediment+.076f*s.fine);
-    F striae=.20f*lamina+.116f*crystals;
+    F frost=sat(.49f+.156f*grain+.145f*s.sediment+.076f*s.fine+.114f*plumes);
+    F striae=.20f*lamina+.109f*texture+.116f*crystals;
     F bank=smooth(6340.f,9420.f,h+340.f*s.ridges+690.f*absF(n.y));
     F fracture=sat(.83f*crack+.43f*split+.49f*s.rock+.144f*lamina+.29f*pressure+.277f*brine);
     // Powder remains in sheltered deposits, peels off steep faces and
@@ -313,8 +416,8 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     F polar=smooth(.353f,.789f,absF(n.y)+.241f*continent.value+.087f*joint.value);
     F region=smooth(-.542f,.359f,continent.value+.281f*shelf.value+.134f*joint.value);
     const FirnContact coat(s,n,d,ng,footprint,slope,cell.snow);
-    F deposit=.649f+.317f*bank+.162f*grain
-              -.31f*pressure+.08f*rime-.124f*brine
+    F deposit=.649f+.317f*bank+.12f*field+.20f*plumes+.162f*grain
+              -.31f*pressure+.08f*rime+.238f*powderScale-.124f*brine
               -.434f*coat.grade-.539f*fracture-.16f*s.rock+striae;
     deposit=deposit+.192f*polar+.186f*region-.083f+.24f*track.rim-.387f*track.damage-.226f*track.open;
     // Rapid fracture exposes deep, compact ice. Steep cuts
@@ -373,7 +476,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
         F precipitate=sat(.77f*layer.salt+.12f*layer.snow+.38f*cell.stress);
         // Old compressed blocks are welded. Re-open only a fraction of
         // their length where salt and younger joints intersect the cut.
-        F damage=smooth(.09f,.73f,crack+.47f*brine+.13f*grain);
+        F damage=smooth(.09f,.73f,crack+.47f*brine+.21f*plumes+.13f*grain);
         F surviving=sat(.49f*stamp.y+.39f*stamp.x+.18f*contact);
         cleft=surviving*(.32f+.68f*damage)*(.19f+.62f*tilt+.19f*splitIce);
         F healed=sat(.71f*layer.snow+.18f*layer.scour-.13f*layer.heat);
@@ -381,7 +484,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
         if(any(wall>0)){
             // A whole inclusion lies inside one depositional interval.
             // Filter in layer space to keep long lenses stable at range.
-            F hz=.084f*h+.89f*shelf.z;
+            F hz=.084f*h+.924f*field+.89f*shelf.z+.116f*plumes+.024f*texture;
             F j=floorF(hz),depth=hz-j;
             F age=corner(addi(muli(toI(j),pitchY),ivec(0x5924241f)));
             F center=.51f+.19f*age;
@@ -409,12 +512,9 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     // Fine drift returns to sheltered glazed hollows. Keep the brine
     // concentration and the original physical aperture of a lead.
     F stripping=sat(.279f+scour*.37f+.419f*bare+.317f*pressure);
-    F snow=coat.sort(smooth(.105f,.857f,.5f+(deposit-0.42f)/sqrtF(1+1.88f*pigment)),stripping);
+    F snow=coat.sort(smooth(.105f,.857f,.5f+(deposit-0.579f)/sqrtF(1+1.88f*pigment)),stripping);
     snow=snow*(1.f-.85f*line.stain);  // the working line keeps itself free of snow
     if(dunes::enabled(4)&&frame.desert.q)snow=mix(snow,F(1.f),smooth(.15f,1.6f,s.desertSand));
-    // Thin, dry air that never melts anything: what the wind has cut stays for years, and packed snow is as hard as wood. Blue ice has shallow scallops, a hand wide, that the sun and the wind have eaten.
-    const V level=s.bedGradient-n*dot(n,s.bedGradient);
-    ng=mineral::lean(ng,n,geo::snow::skin(frame,dp,n,level,h-7720.f,footprint,snow)*1.2f+geo::snow::scallops(frame,dp,n,footprint,1.f-snow),1);
     // A snow grain backscatters near opposition and preferentially
     // returns sunlight traveling forward through its thin edges.
     F eyeSun=dot(d,k);
@@ -428,8 +528,24 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     // Load-bearing ice beneath powder and the liquid inside an opening
     // do not present a fractured outer face. Preserve the graded pad.
     const F dry=(1.f-snow)*(1.f-wet)*(1.f-sat(aperture))*(1.f-frame.grade.weight(dp));
-    const F dust=.137f*age-.25f*hue+.274f*splitIce-.19f*clean;
-    const F iceRough=rough+sq(.26f*frost*dry);
+    const F dust=.31f*stain+.137f*age-.25f*hue+.274f*splitIce-.19f*clean;
+    // Entrained grit abrades the banks as scoured ice creeps. Use
+    // the dust in the solid before dissolved salts enter the slab.
+    const F eroded=dry*sat(.79f*scour+.42f*scarp+.36f*track.damage)*smooth(.015f,.22f,dust);
+    const F tilt=dry*(.151f+.149f*fracture+.076f*pressure)+.124f*eroded;
+    const auto visible=(tilt>0.f)&(dot(flanks,flanks)>0.f);
+    if(any(visible)){
+        // Downhill creep preferentially opens transverse cuts. Use the
+        // slope of the supporting sheet, regular even on a level divide.
+        const V flow=n*dot(n,s.bedGradient)-s.bedGradient;
+        const V bank=flanks-n*dot(n,flanks)+flow*(.42f*dot(flow,flanks)/(.09f+dot(flow,flow)));
+        // Keep the deflection under atan(1/sqrt(6)) at crossing cuts.
+        const V delta=(bank-ng*dot(ng,bank))*tilt;
+        ng=sel(visible,norm(ng*sqrtF(1.f+6.f*dot(delta,delta))-delta),ng);
+    }
+    // A resolved band contributes about .19 mean squared tangent slope
+    // before scaling. Return its lost variance to the frosted interface.
+    const F iceRough=rough+sq(.26f*frost*dry)+.19f*missing*sq(tilt);
     F mu=sat(-dot(d,ng));
     F incidence=sat(dot(ng,k));
     // The disk reaches the whole surface along one atmospheric path.
@@ -479,13 +595,13 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     }
     // Exchange from the surrounding firn remains visible under the body.
     if(any(skyClosure>0.f))skyFill=skyFill-sky.ambient*skyClosure;
-    F polish=sat(.377f+.221f*frost+.286f*rime-.11f*crack);
+    F polish=sat(.377f+.221f*frost+.251f*powderScale+.286f*rime-.11f*crack);
     // The archived contact already carries its fractional outflow.
     // Apply area once. Uncharted cracks only provide a local opening.
     const F exposedSalt=cap?track.stain:track.stain*sat(aperture);
     F rust=sat(dust+.64f*exposedSalt);
     F exposure=sat(slope+.29f*pressure+.19f*fracture);
-    F patch=hi(.683f,1+.083f*striae-.079f*brine+.039f*s.fine);
+    F patch=hi(.683f,1+.083f*striae+.087f*powderScale-.079f*brine+.039f*s.fine);
     // Ice walls, fracture lips and wind ridges bend the normal after
     // the generic mineral pass. Aim snow and bare-ice glints together.
     const F sun=sat(dot(ng,norm(k-d)));
@@ -493,8 +609,8 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     const F specular=pow16(1-(1-sun)*specWidth)*specWidth;
     // Only wet bridges form a continuous glaze on the firn. Resolved
     // crystals still glitter independently in the direct beam.
-    V powder=firn::powder(eyeSun,mu,dot(ng,k),rough,wet,exposure,F(.04f),
-               terminator*solar*shadeworld::watts(),terminator,skyFill,F(0.f),polish,(.048f*wet+.659f*spark)*specular,firn::hueOf(h,dot(n,k)),nightfall::left(dot(n,k)));
+    V powder=firn::powder(eyeSun,mu,dot(ng,k),rough,wet,exposure,sat(.47f+.25f*grain),
+               terminator*solar*shadeworld::watts(),terminator,skyFill,sat(dust),polish,(.048f*wet+.659f*spark)*specular,firn::hueOf(h,dot(n,k)),nightfall::left(dot(n,k)));
     powder=powder*(patch*hi(.68f,1+.329f*striae-.247f*brine+.081f*grain));
     // Bulk ice. Estimate where a refracted solar path enters the
     // porous top layer, then sample that displaced receiver's actual
@@ -502,8 +618,8 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     // Dissolved minerals belong to the optical path through the ice.
     // Keep them out of surface moisture and all light returned by firn.
     const F solution=sat(brine+.37f*layer.salt);
-    F porosity=sat(.41f+.293f*fracture+.171f*grain+.221f*frost-.312f*pressure);
-    F buried=sat(.48f+.19f*occluded+.27f*solution-.284f*hue);
+    F porosity=sat(.41f+.293f*fracture+.238f*powderScale+.171f*grain+.221f*frost-.312f*pressure);
+    F buried=sat(.48f+.233f*stain+.19f*occluded+.27f*solution-.284f*hue);
     F compression=sat(.781f*bare+.343f*solution+.152f*occluded);
     porosity=porosity*(1-.793f*compression);
     buried=buried+(1-buried)*compression;
@@ -514,7 +630,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     }
     F angleIce=sqrtF(hi(0,1-.582f*(1-sq(mu))));
     F depth=(1.14f+5.23f*buried+3.56f*fracture+2.671f*pressure)/hi(.19f,angleIce);
-    F scatterRate=.32f+1.37f*sq(porosity)+.473f*crack;      // a million years under pressure have not driven out all bubbles: they make the ice pale blue
+    F scatterRate=.064f+1.37f*sq(porosity)+.473f*crack;
     F radius=1/(.173f+scatterRate);
     F filter=smooth(2.84f,.37f,footprint/radius)*smooth(.97f,.61f,snow)*terminator;
     F solarFlux=solar*sat(.28f+.72f*dot(ng,k));
@@ -582,12 +698,16 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     // shoulder. Preserve energy within the passband.
     F shoulder=hi(0,under.z-under.y)*(0.213f*compression);
     under=V(under.x,under.y+shoulder,under.z-shoulder);
-    V ice=iceflow::display(under);
+    V ice=iceflow::display(under)*mix(V(.524f,.983f,1.036f),V(.843f,1.064f,1.041f),hue);
     F absorption=1.f/(1.f+0.934f*crack+.36f*solution+.235f*pressure);
-    ice=ice*absorption+V(.293f,.792f,.996f)*bevel*(.134f*nightfall::left(dot(n,k))+.632f*diffuse);
+    // Redistribute the existing skin absorption in linear energy.
+    // T - T(1-T)*transfer stays in [0,1] and leaves the integral of
+    // a uniform cut unchanged. The solar return sits above this skin.
+    absorption=absorption*sqrtF(1.f-(1.f-sq(absorption))*eroded*collection);
+    ice=ice*absorption+V(.293f,.792f,.996f)*(bevel+.083f*crest)*(.134f*nightfall::left(dot(n,k))+.632f*diffuse);
 
-    F chemical=sat((.063f+.35f*age)*(.33f*chaos+.21f*rime+.38f*stress+.23f*band)*(.72f+.37f*grain));
-    F salt=exposedSalt*(1.46f+.47f*grain+.61f*splitIce-.57f*clean);
+    F chemical=sat((.063f+.35f*age)*(.33f*chaos+.21f*rime+.38f*stress+.23f*band)*(.72f+.47f*stain+.37f*grain));
+    F salt=exposedSalt*(1.46f+.47f*grain+.62f*stain+.61f*splitIce-.57f*clean);
     chemical=sat(.61f*chemical+salt);
     if(walls)chemical=chemical*(1-.95f*wallSteep);      // on a wall salt and dust lie in its layers, not in loose lines
     V fines=mix(V(.262f,.111f,.076f),V(.819f,.467f,.251f),hue)*(.79f*light+.193f*scatter);
@@ -641,15 +761,24 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
         combined=mix(combined,shaft+edge,bore*.731f);
     }
     combined=mix(combined,powder,sat(.592f*track.rim+.46f*clean)*(1-.87f*splitIce));
+    combined=combined*mix(V(.91f,.946f,.996f),V(.96f,.984f,1.03f),polar);
     // A band seen through the cover has to reach the ice and return.
     // Preserve the snow's own grain, cracks, drift and skylight.
     const F bandLight=lamina*sq(1-snow);
-    F sheen=1.042f+.156f*grain+.451f*bandLight;
+    F sheen=1.042f+.156f*grain+.328f*powderScale+.451f*bandLight;
     if(iceplates::enabled)sheen=mix(sheen,F(1.042f),.57f*wall);
     combined=combined*hi(.671f,sheen);
     // Reserve room for atmospheric path radiance above bright
     // ice. A shoulder per passband preserves detail near saturation.
     F lum=dot(combined,V(.2126f,.7152f,.0722f));
+    if(coupled){
+        // Young ice is cleaner at high strain. The broad illumination
+        // component stays saturated even at the long end of the mip cone.
+        F clear=sat(.23f+.58f*brine+.42f*compression+.47f*cell.stress)*(1-chemical);
+        V blue=V(.547f,.947f,1.057f);
+        combined=mix(combined,combined*blue,clear*(1-snow));
+        combined=combined*(1.f-.089f*terminator);
+    }
     if(polarLight::active()){
         // Recovered sky flux accompanies the projected curtains.
         // Snow redirects the broad component while exposed, smooth ice

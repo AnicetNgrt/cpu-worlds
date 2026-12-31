@@ -65,7 +65,7 @@ inline V powder(F eyeSun,F mu,F down,F rough,F wet,F exposure,F dirt,F visible,
     F low=smooth(.41f,-.21f,down);
     V sun=mix(V(1.075f,1.089f,1.14f),V(.951f,1.03f,1.161f),.73f*low);
     // Pure snow reflects all colours nearly alike: the blue of shade is the sky's, given once, by fill.
-    V environment=fill;
+    V environment=fill*(.82f*(.73f+.46f*exposure));
     V arriving=V(hi(0.f,fill.x),hi(0.f,fill.y),hi(0.f,fill.z))+V(.0005f);
     F strength=dot(arriving,V(.2126f,.7152f,.0722f));
     V fresh=V(.0034f,.0062f,.0112f)*left+arriving*(.0459f*day*sat(.76f+.17f*exposure)/strength);
