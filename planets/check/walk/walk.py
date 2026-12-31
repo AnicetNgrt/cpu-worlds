@@ -73,7 +73,7 @@ def points(np, camera, far, count):
     return eye + at.reshape(-1, 3)[pick]
 
 
-SMALL = 'step', 'foot', 'shor', 'trun'  # these pictures come with distances
+SMALL = 'step', 'foot', 'shor', 'trun', 'view'  # these pictures come with distances
 CENTRE = [(-17, -10, 36), (24, 6, 69), (-5, 3, 24), (55, -22, -48), (-68, 24, -24)]
 
 
@@ -103,6 +103,12 @@ def trunks(np, folder, t):
         if ((away > 4.2) & (away < 5.4)).any(1).mean() > .5: strays += [q] if q['stray'] else []
         elif np.median(away) > 4.2: lost.append(q)
     return {'all': t['all'], 'looked': len(t['seen']), 'invisible': len(lost), 'strays': len(strays), 'worst': (strays + lost)[:5]}
+
+
+def views(np, folder, list_):
+    """Of all spots where players arrive: those under the ground, and those with something within 3 m on a tenth of the view."""
+    shut = [q | {'near': round(near)} for k, q in enumerate(list_) if (f := folder / f'view-{k:03d}.f32').exists() and ((near := 100 * float((np.fromfile(f, 'f4') < 3).mean())) > 10 or (q['over'] or 9) < 1)]
+    return {'all': len(list_), 'shut': len(shut), 'worst': sorted(shut, key=lambda q: -q['near'])[:8]}
 
 
 def pictures(places, game, build, out, large):
@@ -142,6 +148,7 @@ def run(game, build_, out, places, large):
             f = out / p / f'foot-{k:02d}.f32'
             if f.exists() and x['carried'] < 4 and not x['wet']: d['soles'].append([k, round(float(np.median(np.fromfile(f, 'f4'))) - x['carried'], 2)])
         if d.get('shore'): d['shore'] = shore(np, out / p, d['shore'])
+        if d.get('views'): d['views'] = views(np, out / p, d['views'])
         if d.get('trunks'): d['trunks'] = trunks(np, out / p, d['trunks'])
         table[p] = {k: v for k, v in d.items() if k != 'cameras'} | {'faults': faults(d)}
     (out / 'table.json').write_text(json.dumps({'places': table, 'lost': lost, 'seconds': round(time.time() - began)}, indent=1)); say(f'{len(table)} places in {time.time() - began:.0f} s')
@@ -156,10 +163,11 @@ KINDS = {
     'doorlow': (1.5, 1, '{:.1f}% of the doors have ground over the threshold'), 'doorhigh': (1.5, 1, '{:.1f}% of the doors open over a drop'), 'doorshut': (1, 1, '{:.1f}% of the doors have no room for a body before them'),
     'stairair': (1.5, 1, '{:.1f}% of the flights of stairs end in the air'), 'stairlow': (1.5, 1, '{:.1f}% of the flights of stairs end in the ground'), 'stairsteep': (.4, 1, '{:.1f}% of the flights of stairs steeper than 35 degrees'),
     'pad': (4, 0, '{:.0f} landing pads off the ground, on a slope or under a roof'), 'berth': (4, 0, '{:.0f} berths on dry land or out of reach of a quay'),
+    'shut': (15, 0, '{:.0f} arrival spots under the ground or with something right before the eye'),
     'strays': (12, 1, 'wild trees in streets, walls or doorways: {:.0f}'), 'invisible': (4, 1, 'trunks that stop a body and are not in the picture: {:.0f} of up to 16'),
     'waves': (.3, 15, 'plants where waves reach on {:.0f}% of the lines across the shore'),
     'dry': (15, 0, 'a town at the water without water at its quays')}
-NEW = {'waves': 'shore', 'strays': 'trunks', 'invisible': 'trunks'}  # an older walk may not have looked
+NEW = {'shut': 'views', 'waves': 'shore', 'strays': 'trunks', 'invisible': 'trunks'}  # an older walk may not have looked
 HARBOURS = {'harbour-tropic', 'coast-town', 'ocean-capital'}
 
 
@@ -170,7 +178,7 @@ def faults(d):
          'flooded': part(c.get('flooded', 0), c.get('built')) if c.get('built', 0) > 50 else 0, 'sunk': part(s.get('sunk', 0), s.get('metres')), 'covered': part(s.get('buried', 0), s.get('metres')), 'steep': part(s.get('steep', 0), s.get('metres')), 'nothing': part(s.get('nothing', 0), s.get('metres')),
          'doorlow': part(door.get('under', 0), door.get('all')), 'doorhigh': part(door.get('over', 0), door.get('all')), 'doorshut': part(door.get('shut', 0), door.get('all')),
          'stairair': part(stair.get('air', 0), stair.get('all')), 'stairlow': part(stair.get('ground', 0), stair.get('all')), 'stairsteep': part(stair.get('steep', 0), stair.get('all')), 'pad': len(pad.get('worst', [])) and pad['off'] + pad['tilted'] + pad['roof'], 'berth': berth.get('dry', 0) + berth.get('far', 0),
-         'strays': (d.get('trunks') or {}).get('strays', 0), 'invisible': (d.get('trunks') or {}).get('invisible', 0),
+         'shut': (d.get('views') or {}).get('shut', 0), 'strays': (d.get('trunks') or {}).get('strays', 0), 'invisible': (d.get('trunks') or {}).get('invisible', 0),
          'waves': part(d['shore']['green'], d['shore']['lines']) if (d.get('shore') or {}).get('lines', 0) > 3 else 0,
          'dry': int(d['id'] in HARBOURS and s.get('metres', 0) > 0 and s.get('water', 0) < 20)}
     return {k: v for k, v in f.items() if v}

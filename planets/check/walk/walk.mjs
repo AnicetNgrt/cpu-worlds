@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline'
 import {basename} from 'node:path'
 const [mode, out] = process.argv.slice(2), S = process.env.GAME + '/server'
 console.log = (...a) => console.error(...a)
-const F = await import(S + '/flight.mjs'), {find, nearest} = await import(S + '/sites.mjs'), W = await import(S + '/civ-course.mjs'), L = await import(S + '/civ-land.mjs'), {trunksNear} = await import(S + '/trees.mjs')
+const F = await import(S + '/flight.mjs'), {find, nearest, visit} = await import(S + '/sites.mjs'), W = await import(S + '/civ-course.mjs'), L = await import(S + '/civ-land.mjs'), {trunksNear} = await import(S + '/trees.mjs')
 const {surfaceHeight} = await import(S + '/surface.mjs'), {position, directions} = await import(S + '/ephemeris.mjs')
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k), len = a => Math.hypot(...a), unit = a => a.map(v => v / len(a))
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], rad = Math.PI / 180, EYE = 1.85, SEA = 7790, dt = 1 / 120
@@ -194,7 +194,12 @@ for await (const id of createInterface(process.stdin)) {
     }
     if (seen.length) found.trunks = {all: at.length, strays: at.filter(q => q.stray).length, seen}
   }
-  // 6. The shore nearest to the arrival: sixteen lines across it, 8 m apart, each seen from above by day. Lines over quays and floors are left out
+  // 6. Every spot of the menu entry, as a player arrives there: how high over the ground, and what stands before the eye
+  { const seen = []; for (const o of [{eye: m(site.eye), aim: m(site.aim)}, ...(site.days ?? [])]) {
+    const v = visit({...site, days: null, eye: o.eye.map(v => v * 1e-6), aim: o.aim.map(v => v * 1e-6)}, F.bodies[body], 0, n => site.floats ? -1 : surfaceHeight(body, ...n, null, 0)), at = v.eye.map((q, i) => (q - F.bodies[body].pos[i]) * 1e6), u = unit(at)
+    camera(`view-${String(seen.length).padStart(3, '0')}`, at, unit(v.aim.map((q, i) => q - v.eye[i])), u, hour(35, u), 64, 36, .55); seen.push({at: spot(at), over: site.floats || !solid(body) ? null : round(len(at) - R(body) - land(body, at).h)})
+  } found.views = seen }
+  // 7. The shore nearest to the arrival: sixteen lines across it, 8 m apart, each seen from above by day. Lines over quays and floors are left out
   if (body === 0 && !site.floats) {
     const over = q => land(0, q).h - SEA, start = found.arrival.at, u = unit(start), dry = over(start) > 0, on = (at, way, d) => { const q = unit(add(at, way, d)); return q.map(v => v * (R(0) + SEA)) }
     const meet = (at, way, from, to, step) => { for (let d = from; Math.abs(d - from) < Math.abs(to - from); d += step) if (over(on(at, way, d)) > 0 !== over(on(at, way, d + step)) > 0) { let a = d, b = d + step; for (let i = 0; i < 12; i++) { const c = (a + b) / 2; if (over(on(at, way, c)) > 0 === over(on(at, way, a)) > 0) a = c; else b = c } return a } return null }

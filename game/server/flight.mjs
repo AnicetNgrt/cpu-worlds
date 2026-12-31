@@ -4055,10 +4055,10 @@ function fly(p,dt,others,time) {
   instruments(p,time)
 }
 // The first look at the forest after a server start takes 0.14 to 0.46 s, the first one at each further place up to 0.02 s, every later one 0.0003 s.
-// So all places are looked at once while the server starts, before anyone is on it.
+// So all places are looked at once while the server starts, before anyone is on it, and each spot where somebody may arrive gets its free place: up to 0.1 s for one in a wood.
 if(curve.enabled){
   let ids=(process.env.PERI_SITES??'').split(',')
   if(ids[0]==='all')newSites.serve('/sites.json',{setHeader(){},end(s){ids=JSON.parse(s).map(s=>s.id)}})
-  for(const s of ids.map(id=>newSites.find(id)))if(s?.body===0)try{trunksNear(mul(s.eye,1e6),8)}catch{}
+  for(const s of ids.map(id=>newSites.find(id)))if(s?.body===0)try{trunksNear(mul(s.eye,1e6),8);if(!s.door)for(const o of newSites.atEach(s))siteVisit(o,0)}catch{}
 }
 if(curve.enabled)curve.warm(()=>{const p=spawn(1);instruments(p,20000);return p},(process.env.PERI_SITES??'').split(',').map(id=>newSites.find(id)).filter(Boolean).map(site=>siteVisit(site,0)),bodies,(id,n)=>id===1?0:surfaceHeight(id,n[0],n[1],n[2],null,1))

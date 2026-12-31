@@ -29,5 +29,6 @@ What the lists of a town name one by one, and what counts as wrong there:
 | Berths | `berths.tsv` | on dry land, no quay within 24 m |
 | Shore | the water line nearest to the arrival, 16 lines 8 m apart, without quays | plants where waves reach (under 1 m over the sea, or within 3 m of the water and under 4 m); less than half of what the version before had: metres of bare beach before the first plants, metres of shore lower than 1 m, foam in the last 10 m of water |
 | Trees | the gateway's own trunks over 3 m, within 400 m of the middle of a town or 60 m of an arrival, each seen from 5 m; those in a street, a wall or a doorway first | a trunk that stops a body and is not in the picture; a trunk in the picture that stands in a street, a wall or a doorway |
+| Arrivals | every spot of the menu entry (`eye`, `days`, `more`, `far`), through the gateway's own `visit` | less than 1 m over the ground, or something within 3 m on a tenth of the view |
 
 What it does not know: lifts, no town lists them. Doors and houses of towns that are one shape instead of a list: for these it counts gaps under walls that are too low to stand in. In towns that float it also takes water and garden beds for floor, so the feet of the wheel look worse than they are; only the change counts there.

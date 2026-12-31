@@ -6,6 +6,7 @@ import {grouped,list as kindList} from './kinds.mjs'
 import {position,directions} from './ephemeris.mjs'
 import {skyClock} from './daylight.mjs'
 import {trunksNear} from './trees.mjs'
+import {civGap,civWay} from './civ-course.mjs'
 import {surfaceHeight} from './surface.mjs'
 const sunsAt=t=>directions(position(0,t))
 const releasePlaces=(()=>{
@@ -257,8 +258,7 @@ function another_(site,t,pilot){
   let n
   if(free.length){let h=(Math.floor(t*90)^Math.imul((pilot?.id??0)|0,0x9e3779b1))|0;h=Math.imul(h^(h>>>16),0x7feb352d);h=Math.imul(h^(h>>>15),0x846ca68b);n=free[((h^(h>>>16))>>>0)%free.length]}
   else n=light.indexOf(Math.max(...light))
-  if(site.id==='birch-wood'&&free.length>1)n=woodlandOpening(site,free,n)
-  seen.add(n);const o=site.days[n],chosen={...site,eye:o.eye.map(v=>v*1e-6),aim:o.aim.map(v=>v*1e-6)};if(pilot)lastDay.set(pilot,{t,id:site.id,site:chosen})
+  seen.add(n);const chosen=atSpot(site,site.days[n]);if(pilot)lastDay.set(pilot,{t,id:site.id,site:chosen})
   return chosen
 }
 function byDay(site,t,pilot){
@@ -320,6 +320,9 @@ export function serve(path,res){
   res.setHeader('Content-Type','application/json');res.end(page);return true
 }
 // The arrival as the town route of flight.mjs wants it. Several pilots hang 32 m apart above each other.
+const atSpot=(site,o)=>({...site,eye:o.eye.map(v=>v*1e-6),aim:o.aim.map(v=>v*1e-6)})
+// The place once for each of its spots.
+export const atEach=site=>[site,...(site.days??[]).map(o=>atSpot(site,o))]
 // height(direction,altitude): the game's own ground or water; an eye below it is lifted, never left inside.
 export function visit(s,body,slot,height){
   const by=slot>0&&s.beside?.[slot-1]           // side by side: metres from the first ship's eye, the same look
@@ -328,14 +331,15 @@ export function visit(s,body,slot,height){
   let h=r-body.radius
   if(!s.floats)h=Math.max(h,height(up)+12e-6)
   h+=(s.down?-1:1)*slot*32e-6                   // down: the queue hangs below the first ship, away from the side where the ways lead out
-  const eye=add(body.pos,up,body.radius+h)
+  const wish=up.map(v=>v*(body.radius+h)*1e6),view=add(s.aim,s.eye,-1),spot=s.floats?wish:freeSpot(wish,view.map(v=>v/len(view)),body,n=>(body.radius+height(n))*1e6+12),moved=add(spot,wish,-1)
+  const eye=add(body.pos,spot,1e-6)
   // Separate approach bearings even when several pilots request the same
   // place on the same tick. The last leg converges on the original sightline.
   const a=slot*Math.PI*(3-Math.sqrt(5)),lon=Math.atan2(up[0],up[2]),x=Math.sin(lon),z=Math.cos(lon)
   const east=[z,0,-x],north=[-up[1]*x,Math.hypot(up[0],up[2]),-up[1]*z]
   const lane=160e-6*Math.sqrt(slot)
   const entry=add(add(eye,east,lane*Math.cos(a)),north,lane*Math.sin(a))
-  return {id:s.id,site:s.id,body:body.id,eye,aim:add(body.pos,s.aim),up,entry,
+  return {id:s.id,site:s.id,body:body.id,eye,aim:add(add(body.pos,s.aim),moved,1e-6),up,entry,
     ...(s.facets?{duneView:{eye:s.eye,aim:s.aim}}:null),...(s.beside?{beside:true}:null),route:body.radius+h+Math.max(.021+slot*32e-6-h,.012)}
 }
 // Near a floating place the ground is far below, so free flight would be far too fast, and the rings would carry the pilot away.
@@ -353,58 +357,40 @@ export function calm(pos,bodies,same){
   return out
 }
 
-// Score the fixed bearings in metres on the local tangent plane. The walker's
-// trunk segments include tilt and taper. Project the whole stem so a hill
-// or a landing above the ground cannot make it disappear from this check.
-const pathScores=new WeakMap()
-function pathScore(o,body){
-  if(pathScores.has(o))return pathScores.get(o)
-  const {eye,aim}=o,up=eye.map(v=>v/len(eye)),look=add(aim,eye,-1)
-  const along=add(look,up,-dot(look,up)),size=len(along)
-  if(!(size>1e-6))return -Infinity
-  const forward=along.map(v=>v/size),steps=6
-  function gap(point){
-    const d=add(point,eye,-1)
-    const flat=add(d,up,-dot(d,up))
-    return len(add(flat,forward,-steps*clamp(dot(flat,forward)/steps)))
-  }
-  let room=Infinity,sky=Infinity
-  const trees=trunksNear(add(eye,forward,steps/2),7)
-  for(const tree of trees){
-    const {segments,height,type,base,top}=tree
-    for(const {a,b,r0,r1} of segments){
-      const v=add(b,a,-1),half=len(add(v,up,-dot(v,up)))*.5
-      // The midpoint distance minus half the projected span bounds
-      // the entire segment. Reserve the walker's radius and full sway.
-      const sway=b===top?.0094*height:0
-      room=Math.min(room,gap(add(a,v,.5))-half-Math.max(r0,r1)-.248-sway)
-    }
-    // Estimate the crown footprint from the stand's growth form. The
-    // renderer varies each crown further, so this is a preference only.
-    const pine=type<.266,fan=type>.81
-    const centre=add(base,add(top,base,-1),(pine?.639:fan?.731:.683)/.922)
-    const spread=height*.955*(pine?.178*1.23:fan?.371*1.071:.307*1.12)
-    sky=Math.min(sky,gap(centre)-spread)
-  }
-  // visit() lifts a low eye to 12 metres but leaves the aim in place.
-  // Keep the intended sightline and a walkable gap in front of the wood.
-  const above=len(eye)-worldSize[body]-surfaceHeight(body,...up,null,0)*1e6
-  const fit=steps/Math.max(steps,Math.abs(above-12))
-  const score=room<=0 ? room : fit+(sky>=0&&room>=1 ? 2 :
-    Math.min(1,room)*clamp(1+sky/steps))
-  pathScores.set(o,score)
-  return score
+// Whoever arrives hangs free: no trunk, crown or wall near his eye or on the first metres of his view. Woods, dunes and towns change, the lists of spots do not:
+// where something stands there now, the nearest free spot takes its place, with the same look. In metres from the planet's middle.
+const NEAR=4,AHEAD=10,REACH=40,SLOPE=Math.tan(25*Math.PI/180),freeSpots=new Map()
+// How far a point is from the bark and the leaves of a tree. The crown is the widest that the form of its kind reaches; each drawn one is a little smaller.
+function treeGap(q,{segments,height,type,base,top,up}){
+  let gap=Infinity
+  for(const {a,b,r0,r1} of segments){const v=add(b,a,-1),w=add(q,a,-1);gap=Math.min(gap,len(add(w,v,-clamp(dot(w,v)/dot(v,v))))-Math.max(r0,r1))}
+  const pine=type<.266,fan=type>.81,rise=dot(add(q,base,-1),up)/height,from=pine?.12:fan?.7:.3,axis=add(base,add(top,base,-1),Math.max(0,rise)/.922),off=add(q,axis,-1)
+  const wide=height*.955*(pine?.178*1.23*clamp((1.05-rise)/.9):fan?.371*1.071:.307*1.12)
+  const beside=len(add(off,up,-dot(off,up)))-wide,over=Math.max(from-rise,rise-1.05)*height
+  return Math.min(gap,Math.max(beside,over))
 }
-function woodlandOpening(site,free,n){
-  // Start at the original random pick and sample up to two alternatives
-  // spaced around the remaining daylight list, without replacement.
-  const start=free.indexOf(n),count=Math.min(3,free.length)
-  let best=-Infinity
-  for(let k=0;k<count;k++){
-    const i=free[(start+Math.floor(k*free.length/count))%free.length]
-    const score=pathScore(site.days[i],site.body)
-    if(score>best){n=i;best=score}
-    if(best===3)break
+function open(q,look,trees,body){
+  const up=q.map(v=>v/len(q));let near=civGap(q,body.id,NEAR)
+  if(near?.gap>1.5&&dot(near.normal,up)>.7)near=civGap(add(q,up,NEAR+.1-near.gap),body.id,NEAR)       // the floor he stands over is no wall: ask again from where it is out of reach
+  if(near||(civWay(q,body.id,look,AHEAD)??AHEAD)<AHEAD)return false
+  for(const tree of trees){if(treeGap(q,tree)<NEAR)return false;for(let d=2;d<=AHEAD;d+=2)if(treeGap(add(q,look,d),tree)<.5)return false}
+  return true
+}
+// eye: metres; level(direction): the lowest an eye may be there, metres from the middle
+export function freeSpot(eye,look,body,level){
+  const key=eye.join();if(freeSpots.has(key))return freeSpots.get(key)
+  const up=eye.map(v=>v/len(eye)),woods=(at,range)=>body.id===0?trunksNear(at,range):[];let found=eye
+  if(!open(eye,look,woods(eye,AHEAD+12),body)){
+    const flat=add(look,up,-dot(look,up)),ahead=len(flat)>1e-6?flat.map(v=>v/len(flat)):[up[1],-up[0],0].map(v=>v/Math.hypot(up[0],up[1]))
+    const side=[up[1]*ahead[2]-up[2]*ahead[1],up[2]*ahead[0]-up[0]*ahead[2],up[0]*ahead[1]-up[1]*ahead[0]]
+    let trees,wide=0
+    search:for(let d=1;d<=REACH;d+=1){
+      if(d>wide)trees=woods(eye,(wide=Math.min(REACH,wide*2||10))+AHEAD+12)
+      for(let k=0;k<16;k++){
+        const w=k*Math.PI/8,at=add(add(eye,ahead,d*Math.cos(w)),side,d*Math.sin(w)),n=at.map(v=>v/len(at)),here=level(n),q=n.map(v=>v*Math.max(len(eye),here))
+        if([ahead,side].every(e=>Math.abs(level(add(n,e,2/len(eye)))-here)<2*SLOPE)&&open(q,look,trees,body)){found=q;break search}
+      }
+    }
   }
-  return n
+  freeSpots.set(key,found);return found
 }
