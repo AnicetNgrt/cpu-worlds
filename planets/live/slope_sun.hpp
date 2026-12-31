@@ -2,7 +2,7 @@
 //   live::SlopeSun sun(square, live::climate_rules());
 //   double a = sun.on(gx, gy, month);          gx, gy: rise per metre along the square's x and y. month 0-11, 0 is the first month after midwinter in the north, as in the planet run
 //   double b = sun.on(gx, gy, 5, 8);           mean of months 5 to 8, weighed by how much sun they have
-// 1 is as much as level ground gets. Shade of other land is not in it; region_climate counts it with `open`.
+// 1 is as much as level ground gets. Shade of other land is not in it; simulate/local_climate.cpp counts it.
 #pragma once
 #include <vector>
 #include "frame.hpp"

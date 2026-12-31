@@ -14,6 +14,7 @@ Judges the land. One path for all: simulated planets, and Earth, the Moon and Ma
 | [`walk/`](walk/README.md) | Goes through all 51 places on foot and by picture: spots of the menu, streets, houses, water, and whether feet and picture agree. Says for each place better, same or worse than the version before. Before every landing that moves ground or towns; ends with 1 if a place is worse |
 | `sheet.py` | Puts pictures side by side |
 | `laws.py` | Checks what must hold: water, balance, slopes, rivers, grid directions, repeats, level against level. The allowed ranges are measured from real land by the same code: [`ranges.json`](ranges.json) |
+| `local_climate.py`, `uneven_rain.py`, `snow_months.py` | The climate of a world beside the measured Earth: twenty places by lot in the climates that lie furthest apart, how rain differs from hill to hill, and the share of land under snow in each month by latitude |
 | `spots.py` | Picks places to judge by what lies there, and five by lot |
 | `why.py` | Makes a page: click a spot, read its rock, age, flows and what made it, at every level |
 | `pairs.py` | Blind test: 50 shuffled pairs of ours and real land, with the key apart. Also counts the answers |

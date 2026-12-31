@@ -1,7 +1,9 @@
 // Climate: moving air, sea and rain, from sunlight, rotation, land and ice. The method: rules/pelagos.md.
 #pragma once
+#include <algorithm>
 #include <vector>
 #include "../state/world.hpp"
+#include "../world/facts.hpp"
 namespace cw {
 struct ClimateRules {
   double gravity = 11.7, day = 28 * 3600.0, tilt = 24, year = 380 * 86400.0;  // m/s2, s, degrees, s
@@ -16,7 +18,22 @@ struct ClimateRules {
   double disturbance = 0.01;                 // K, at the start only
   uint64_t seed = 1;
 };
-inline ClimateRules earth_climate() { ClimateRules r; r.gravity = 9.81; r.day = 86400; r.tilt = 23.44; r.year = 365.25 * 86400; r.sunlight = 1361; r.pressure = 1.0e5; return r; }
+inline ClimateRules climate_rules(const Facts& f) {
+  ClimateRules r; r.gravity = f.gravity; r.day = f.day; r.tilt = f.tilt; r.year = f.year * 86400; r.sunlight = f.sunlight; r.pressure = f.pressure; r.gas = f.gas; r.heat = f.heat; r.grey_dry = f.grey_dry; r.grey_wet = f.grey_wet; r.sun_dry = f.sun_dry; r.sun_wet = f.sun_wet;
+  if (f.sea > 0) r.latent = f.liquid.latent, r.vapour = f.liquid.vapour, r.melting = f.liquid.melting, r.freezing = f.liquid.freezes;
+  if (f.sea_warmth[0] != 0) r.known_sea.assign(f.sea_warmth.begin(), f.sea_warmth.end());
+  return r;
+}
+// Water the sunlight could lift in a year, mm (Priestley and Taylor 1972), month by month: a leaning planet dries in summer.
+inline float thirst(float warmth, float swing, float sunlight, float latitude, const ClimateRules& r) {
+  const double la = std::fabs(latitude), tilt = r.tilt * M_PI / 180; double light[12], mean = 1e-6, sum = 0;
+  for (int m = 0; m < 12; m++) { const double d = -tilt * std::cos(M_PI / 6 * m), h = std::acos(std::clamp(-std::tan(std::min(la, 1.5)) * std::tan(d), -1.0, 1.0)); light[m] = std::max(0.0, h * std::sin(la) * std::sin(d) + std::cos(la) * std::cos(d) * std::sin(h)); mean += light[m] / 12; }
+  for (int m = 0; m < 12; m++) {
+    const double t = warmth - 273.15 - swing * std::cos(M_PI / 6 * (m - 0.7)), rise = 2.503e6 * std::exp(17.27 * t / (t + 237.3)) / ((t + 237.3) * (t + 237.3)), share = rise / (rise + 66 * r.pressure / 1.013e5);
+    if (t > -5) sum += 1.26 * share * std::max(0.0, 0.8 * sunlight * light[m] / mean - 0.6 * (107 - t)) * r.year / 12 / 2.45e6;  // light kept, less the heat a half clear sky lets out
+  }
+  return float(std::max(20.0, sum));
+}
 
 // Reads ground, water, ice. Writes warmth, warmth_swing, rain, rain_swing, runoff, wind_e, wind_n, wind_turn, sunlight, frozen_days, cloudiness,
 // and twelve months of warmth_1..12, rain_1..12, wind_e_1..12, wind_n_1..12 when `months` is set.

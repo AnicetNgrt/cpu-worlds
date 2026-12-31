@@ -435,10 +435,11 @@ void weather(World& world, const ClimateRules& r, int waves, int count) {
 
 #ifdef CLIMATE_MAIN
 int main(int argc, char** argv) {
-  const bool earth = argc > 2 && !strcmp(argv[2], "earth");
-  if (argc < 4 || (!earth && strcmp(argv[2], "pelagos"))) { fprintf(stderr, "climate <data> pelagos|earth <level> [waves] [years]\n"); return 2; }
-  cw::World world(argv[1], earth ? cw::EARTH : cw::PELAGOS, atoi(argv[3]));
-  if (argc > 5 && !strcmp(argv[4], "weather")) { cw::weather(world, earth ? cw::earth_climate() : cw::ClimateRules{}, argc > 6 ? atoi(argv[6]) : 21, atoi(argv[5])); return 0; }
-  cw::climate(world, earth ? cw::earth_climate() : cw::ClimateRules{}, argc > 4 ? atoi(argv[4]) : 21, argc > 5 ? atoi(argv[5]) : 6, true);
+  if (argc < 4) return fprintf(stderr, "climate <data> <planet> <level> [waves] [years]\n"), 2;
+  int planet = 0; while (planet < cw::PLANETS && strcmp(argv[2], cw::NAME[planet])) planet++;
+  if (planet == cw::PLANETS || !cw::facts(cw::Planet(planet)).blows()) return fprintf(stderr, "%s has no air\n", argv[2]), 2;
+  cw::World world(argv[1], cw::Planet(planet), atoi(argv[3])); const cw::ClimateRules rules = cw::climate_rules(cw::facts(cw::Planet(planet)));
+  if (argc > 5 && !strcmp(argv[4], "weather")) { cw::weather(world, rules, argc > 6 ? atoi(argv[6]) : 21, atoi(argv[5])); return 0; }
+  cw::climate(world, rules, argc > 4 ? atoi(argv[4]) : 21, argc > 5 ? atoi(argv[5]) : 6, true);
 }
 #endif

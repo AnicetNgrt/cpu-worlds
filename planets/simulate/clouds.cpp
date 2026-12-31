@@ -183,6 +183,6 @@ void clouds(World& world, const ClimateRules& climate, const CloudRules& rules, 
 #ifdef CLOUDS_MAIN
 int main(int argc, char** argv) {
   const bool earth = argc > 2 && !strcmp(argv[2], "earth"); if (argc < 6) { fprintf(stderr, "sky <data> pelagos|earth <level> <first weather file> <last> [moments to keep]\n"); return 2; }
-  cw::World world(argv[1], earth ? cw::EARTH : cw::PELAGOS, atoi(argv[3])); cw::clouds(world, earth ? cw::earth_climate() : cw::ClimateRules{}, cw::CloudRules{}, atoi(argv[4]), atoi(argv[5]), argc > 6 ? atoi(argv[6]) : 0);
+  cw::World world(argv[1], earth ? cw::EARTH : cw::PELAGOS, atoi(argv[3])); cw::clouds(world, cw::climate_rules(cw::facts(earth ? cw::EARTH : cw::PELAGOS)), cw::CloudRules{}, atoi(argv[4]), atoi(argv[5]), argc > 6 ? atoi(argv[6]) : 0);
 }
 #endif

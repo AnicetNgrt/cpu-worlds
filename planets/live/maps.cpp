@@ -80,7 +80,7 @@ void yearly(const Fields& f, const ClimateRules& rules, const std::string& path)
       next[o] = std::max(load[o], 0.76f * (a * mud[at(x + (e[o] > 0 ? -1 : 1), y)] + (0.8f - a) * mud[at(x, y + (n[o] > 0 ? -1 : 1))] + 0.2f * mud[o])); } mud.swap(next); }
   std::vector<float> wants(size_t(f.g.cells));
 #pragma omp parallel for schedule(static)
-  for (int64_t c = 0; c < f.g.cells; c++) wants[size_t(c)] = live::thirst(f.warmth[c], f.swing[c], f.sun[c], float(Grid::latitude(f.g.middle(c))), rules);
+  for (int64_t c = 0; c < f.g.cells; c++) wants[size_t(c)] = cw::thirst(f.warmth[c], f.swing[c], f.sun[c], float(Grid::latitude(f.g.middle(c))), rules);
   const Bed bed = settle(f, wants);
   const size_t row = R + 2; std::vector<uint32_t> file(32 + 3 * row * row, 0); file[0] = 0x4e494152; file[1] = 2; file[2] = R; double sums[4] = {0, 0, 0, 0};
 #pragma omp parallel for schedule(dynamic, 1024) reduction(+ : sums)

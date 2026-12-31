@@ -37,7 +37,6 @@ $(OUT)/ready: live/ready.cpp live/frame.hpp live/squares.hpp $(STATE) $(wildcard
 # Soil and plants of a square of land from its layers
 $(OUT)/live_plants: live/plants.cpp simulate/plants_fine.cpp live/frame.hpp live/squares.hpp simulate/plants_fine.hpp simulate/plants.hpp plants/kinds.def world/piece.hpp world/facts.hpp worlds.def $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/plants.cpp simulate/plants_fine.cpp -o $@
 $(OUT)/live_region: live/region.cpp live/balance.hpp live/squares.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/region.cpp simulate/rivers.cpp -o $@
-$(OUT)/region_climate: live/region_climate.cpp live/frame.hpp live/slope_sun.hpp live/squares.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 .PHONY: shore-square
 shore-square: $(OUT)/shore_square
 $(OUT)/shore_square: live/shore_square.cpp simulate/coast.cpp simulate/coast.hpp refine/shore.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/shore_square.cpp simulate/coast.cpp -o $@
