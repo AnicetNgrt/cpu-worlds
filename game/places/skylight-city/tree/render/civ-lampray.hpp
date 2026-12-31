@@ -30,8 +30,8 @@ namespace five {
 #undef CIV_WIDE_512
 }
 #pragma clang attribute pop
-struct Wide {decltype(&two::Doors::disc) disc;decltype(&two::Doors::edge) edge;decltype(&two::Doors::many) many;
-    static const Wide& get(){static const Wide w=__builtin_cpu_supports("avx512f")&&__builtin_cpu_supports("avx512dq")&&__builtin_cpu_supports("avx512vl")?Wide{&five::Doors::disc,&five::Doors::edge,&five::Doors::many}:Wide{&two::Doors::disc,&two::Doors::edge,&two::Doors::many};return w;}};
+struct Wide {decltype(&two::Doors::disc) disc;decltype(&two::Doors::edge) edge;decltype(&two::Doors::many) many;decltype(&two::Doors::beam) beam;
+    static const Wide& get(){static const Wide w=__builtin_cpu_supports("avx512f")&&__builtin_cpu_supports("avx512dq")&&__builtin_cpu_supports("avx512vl")?Wide{&five::Doors::disc,&five::Doors::edge,&five::Doors::many,&five::Doors::beam}:Wide{&two::Doors::disc,&two::Doors::edge,&two::Doors::many,&two::Doors::beam};return w;}};
 struct Cone {
     const Forest& f;int rays;double far[RAYS];                       // ray 0: the middle
     unsigned shut=0;                                              // bit i: ray i is blocked

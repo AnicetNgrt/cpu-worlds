@@ -82,8 +82,35 @@ struct Disc {const Forest& f;double far0;V8 far;unsigned want,shut;bool over=fal
         return false;
     }
 };
+// The disc of a sun, or of its image in a mirror, from one point: up to eight rays that spread by `spread` a metre round ray 0. Hundreds of metres long, so at every box the bundle is as wide as it is there.
+struct Beam {const Forest& f;double far0,spread;V8 far;unsigned want,shut;int most;Body* found;int count=0;bool over=false,deeper=false;Body last;const Copy* by[DEEP];
+    bool walk(int which,P o,const Rays8& d,double k,int deep){
+        const Part& q=f.part[size_t(which)];if(q.node.empty())return false;const Part& own=f.bodies(which);const auto inv=[](double e){return 1/(std::abs(e)<1e-14?1e-14:e);};const P m0{d.x[0],d.y[0],d.z[0]};const double ix=inv(m0.x),iy=inv(m0.y),iz=inv(m0.z),dd=m0.dot(m0),id=1/std::sqrt(dd);int st[64],n=0;st[n++]=0;
+        while(n){
+            const auto& c=q.node[size_t(st[--n])];const P m{(c.lo[0]+c.hi[0])*.5-o.x,(c.lo[1]+c.hi[1])*.5-o.y,(c.lo[2]+c.hi[2])*.5-o.z},e{(c.hi[0]-c.lo[0])*.5,(c.hi[1]-c.lo[1])*.5,(c.hi[2]-c.lo[2])*.5};
+            const double end=std::min(far0,m.dot(m0)/dd+e.size()*id);if(end<0)continue;const double r=spread*k*end*1.02,ax=(m.x-e.x-r)*ix,bx=(m.x+e.x+r)*ix,ay=(m.y-e.y-r)*iy,by_=(m.y+e.y+r)*iy,az=(m.z-e.z-r)*iz,bz=(m.z+e.z+r)*iz;
+            if(std::max({std::min(ax,bx),std::min(ay,by_),std::min(az,bz),0.})>std::min({std::max(ax,bx),std::max(ay,by_),std::max(az,bz),far0}))continue;
+            if(c.b>=0){st[n++]=c.b;st[n++]=c.a;continue;}
+            for(int i=c.a;i<c.a-c.b;++i){
+                const int g=q.order[size_t(i)];
+                if(g>=0){
+                    const Solid& s=own.solid[size_t(g)];const unsigned hit=hits8(s,o,d,far,want&~shut);shut|=hit;const auto put=[&](Body& b){b.what=&s;b.deep=deep;for(int j=0;j<deep;++j)b.by[j]=by[j];};if(hit)put(last);
+                    if(shut==want)return true;if(count<most)put(found[count++]);else over=true;
+                }else{
+                    if(deep>=DEEP){deeper=true;return true;}
+                    const Copy& e_=own.copy[size_t(-1-g)];P a=o;Rays8 w;step8(e_,a,d,w);by[deep]=&e_;if(walk(e_.part,a,w,k/std::min({e_.sx,e_.sy,e_.sz}),deep+1))return true;
+                }
+            }
+        }
+        return false;
+    }
+};
 // What civ-city.cpp calls, by pointer.
 struct Doors {
+    // note: what hid a ray last, asked first and brought up to date. found: every body in the bundle, for more rays inside it; only complete when a ray is free and neither over nor deeper is set.
+    static unsigned beam(const Forest& f,int root,const P& o,const Rays8& d,double far,double spread,unsigned want,Body& note,Body* found,int most,int& count,bool& over,bool& deeper){
+        const V8 l=all8(far);unsigned shut=note.what?hits8(note,o,d,l,want):0;count=0;over=deeper=false;if(shut==want)return shut;
+        Beam c{f,far,spread,l,want,shut,most,found};c.walk(root,o,d,1,0);if(c.last.what)note=c.last;count=c.count;over=c.over;deeper=c.deeper;return c.shut;}
     static void disc(const Forest& f,int root,const P& o,const Rays8& d,const V8& far,double r,Body& note,Body* found,int& count,unsigned& shut,bool& known,bool& over,bool& deeper){
         shut=note.what?hits8(note,o,d,far,127):0;known=shut==127;count=0;over=deeper=false;if(known)return;
         Disc c{f,far[0],far,127,shut};c.found=found;c.walk(root,o,d,r,0);if(c.last.what)note=c.last;shut=c.shut;count=c.count;over=c.over;deeper=c.deeper;}
