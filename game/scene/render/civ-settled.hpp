@@ -47,21 +47,21 @@ inline void lie(civcity::Hits& h,const Town& town,const geo::Frame& f,const geo:
     F white(0.f),dusty(0.f),moss(0.f),fall(0.f),rain(0.f),wind(1.f);V dust(0.f),snow(.88f,.90f,.92f);
     if(body==0){
         const auto& c=*soil;const F high=take(h.height)-7790.f;dust=c.soil*c.soil;snow=c.snow*c.snow;
-        if(const F cold=snowmap::degrees(at.up,high);any(can&(up>.4f)&(cold>-3.f))){
-            const Mask holds=can&(up>.4f);
-            geo::snow::Ground q{at.up,at.up-face*(1.f/hi(.4f,up)),F(0.f)};q.pixel=pixel;
-            const F left=geo::snow::spare(q,cold)-WARM+1.6f*rag+corner-3.f*ways;q.slope=q.slope*SHEDS;white=mask(geo::snow::cover(q,left),holds);
+        const Mask holds=can&(up>.4f);
+        geo::snow::Ground q{at.up,at.up-face*(1.f/hi(.4f,up)),F(0.f)};q.pixel=pixel;
+        if(const F left=geo::snow::spare(q,c.frost,c.temperature,high-c.elevation)-WARM+1.6f*rag+corner-3.f*ways;any(holds&((c.frost>0.f)|(left>-3.f)))){
+            q.slope=q.slope*SHEDS;white=mask(geo::snow::cover(q,left),holds);
             if(landsheet::on()){const auto here=f.landSheet.at(at.dp,pixel);if(any(here.inside>0.f))white=mix(white,mask(smooth(.01f,.09f,here(landsheet::snow)*(1.f+.8f*rag)*(1.f-.8f*ways)-.01f)*smooth(.55f,.75f,up),holds),here.inside);}
             white=white*open;
         }
         const F parched=smooth(.25f,.65f,c.dry);rain=c.moisture;fall=mix(F(.45f),F(1.f),parched);      // dry land gives dust, any town gives soot
-        const V turns(geo::snow::axis(0));const F north=dot(at.up,turns),lee=dot(face,turns)*signCopy(F(1.f),north)*sqrtF(sat(1.f-sq(north)));      // the side that the sun does not dry
+        const V turns(float(ephemeris::polar.x),float(ephemeris::polar.y),float(ephemeris::polar.z));const F north=dot(at.up,turns),lee=dot(face,turns)*signCopy(F(1.f),north)*sqrtF(sat(1.f-sq(north)));      // the side that the sun does not dry
         const F grows=smooth(.36f,.72f,rain)*(1.f-.8f*parched)*porous*smooth(-4.f,5.f,c.temperature),wet=.46f*roof*(1.f-.85f*ways)+wall*(.22f+.22f*lee)*open+.40f*foot+.22f*corner;
         moss=mask(ease(sat(3.f*grows*wet-.30f+.65f*rag*grows)),grows>.02f)*.85f*(1.f-.6f*edge);
     }else{
         dust=V(town.place->dust[0],town.place->dust[1],town.place->dust[2]);
         if(body==4){      // the wind plasters rime on the walls that face it
-            const F windward=smooth(.05f,.45f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f),body)));
+            const F windward=smooth(.05f,.45f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f))));
             white=open*(roof*sat(.75f+.75f*corner-.45f*bare*ways+1.1f*rag)+hi(foot*sat(.5f+rag),wall*windward*sat(.35f+1.6f*rag)));
         }
         if(body==3)fall=F(1.35f),rain=F(.20f);      // ash, and sour rain now and then
