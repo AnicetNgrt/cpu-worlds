@@ -112,6 +112,7 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | 04:00 UTC, clouds d642bdd1 + a48fecf5: Glacia | 24 | 11 | 10 | 3 | 3,000 km 5 to 0 and 10 km 3 to 0, all judges sure; 300 km 0 to 4, its large clouds went away with the crumbs of the globe |
 | clouds d642bdd1: Vesper, not live | 14 | 5 | 8 | 1 | 3,000 km 2 to 0; 60 and 300 km 1 to 6: flat pink haze without light and shade |
 | winter 2554d224 + 2476584e, beaches 61585f3a: Pelagos, 120 points | 47 | 19 | 24 | 4 | 2 m 6 to 0, the repaired beaches best of all; 3,000 km and globe 0 to 13: snow is read as flat cream land with hard edges. Winter was taken back, the beaches stay |
+| 04:00 UTC, e4be283d: Pelagos, 120 points | 11 of 117, 8 of them only in the haze | 2 | 1 | | beaches without dark pits, all judges; more dark steps of rock on the sand of a canyon wall (b80286ba) |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
 
