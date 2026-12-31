@@ -114,7 +114,7 @@ Code: [`river_rules.hpp`](../simulate/river_rules.hpp), one set of rules for the
 | Wear of rock | 1.28 × 10⁻⁵ · e^(−2.37 · hardness) · gravity / 9.81 | chosen inside the wide range measured on Earth. Shear on the bed grows with gravity |
 | Rivers drop their load | share dropped = `LAY` × area × mean runoff / flow | Yuan and others 2019. `LAY` = 1 is chosen; [Guerit and others 2019](https://doi.org/10.1130/G46356.1) call rivers above 0.4 load-bound |
 | Lakes and passes | graph of basins, lowest pass first | [Cordonnier, Bovy and Braun 2019](https://doi.org/10.5194/esurf-7-549-2019) |
-| Dry basins | a lake loses water by warmth and sunlight. If it loses more than it gets before it can overflow, its basin stays closed, holds a salt lake and fills up flat. Where nothing melts in a year no water runs, and wind takes 0.1 m a year from the ice of its hollows: they hold no lake | Priestley and Taylor 1972 |
+| Dry basins | a lake loses water by warmth and sunlight. If it loses more than it gets before it can overflow, its basin stays closed, holds a salt lake and fills up flat. Where nothing melts in a year no water runs, and wind takes 0.1 m a year from the ice of its hollows: they hold no lake. A hollow with room for less than 0.6 km³ is full of mud after some thousand years, in dry land too, and rivers run on over it | Priestley and Taylor 1972 |
 | Slides | nothing loose stands above 33°, solid rock stands steeper the harder it is | Coulomb friction |
 | Soil | made at 0.1 mm/year on bare rock, slowed e times by each 0.5 m of cover | Heimsath and others 1997 |
 | River bed | width = 7.2 · Q^0.5, depth = 0.27 · Q^0.3, both × (gravity / 9.81)^−0.2 | [Moody and Troutman 2002](https://doi.org/10.1002/esp.403), numbers from memory |

@@ -304,8 +304,14 @@ struct Land {
     __gnu_parallel::sort(floor.begin(), floor.end(), [&](I a, I b) { return std::tie(label[a], z[a], a) < std::tie(label[b], z[b], b); });
     std::vector<size_t> at(pit.size() + 1); for (I i : floor) at[label[i] + 1]++; for (size_t b = 1; b < at.size(); b++) at[b] += at[b - 1];
     gather_flow(); std::vector<double> in(pit.size()); for (size_t p = 0; p < order.layer[1]; p++) if (I i = order.cell[p]; !sea[i]) in[label[i]] = flow[p];
+    std::vector<double> room(pit.size()), wide(pit.size());  // m3 and m2 of each hollow up to its way out, with the smaller ones behind it
     for (size_t k = reached.size(); k-- > 0;) {
-      I b = reached[k]; double lost = 0, had = in[b]; size_t c = at[b]; for (; c < at[b + 1] && lost <= had; c++) lost += std::max(0.f, thirst[floor[c]]) * s.area[floor[c]] / wetter;
+      I b = reached[k]; double lost = 0, had = in[b]; if (way[b] != NONE) {
+        const double high = pass(b); for (size_t c = at[b]; c < at[b + 1] && z[floor[c]] < high; c++) room[b] += s.area[floor[c]] * (high - z[floor[c]]), wide[b] += s.area[floor[c]];
+        if (const I n = next(b); way[n] != NONE && pass(n) > high) room[n] += room[b] + wide[b] * (pass(n) - high), wide[n] += wide[b];
+        if (room[b] < SMALL_LAKE * SHALLOW) { in[next(b)] += had; continue; }  // full of mud after some thousand years, in dry land too
+      }
+      size_t c = at[b]; for (; c < at[b + 1] && lost <= had; c++) lost += std::max(0.f, thirst[floor[c]]) * s.area[floor[c]] / wetter;
       if (at[b] < at[b + 1] && (lost > had || way[b] == NONE)) { bowls.push_back({pit[b], level[b], at[b], at[b + 1]}); way[b] = NONE, level[b] = z[floor[c - (lost > had && c > at[b] + 1 ? 2 : 1)]]; } else if (way[b] != NONE) in[next(b)] += had - lost;
     }
     for (I b : reached) if (way[b] != NONE) level[b] = std::max(pass(b), level[next(b)]);
