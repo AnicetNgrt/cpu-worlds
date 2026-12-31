@@ -48,6 +48,7 @@ PRICE = 0.2  # dollars for one VM and hour
 CORES = 0.7  # a new VM that gets less of its cores goes back before it does any work,
 CROWD = 4  # and so does one on a host that already has this many of ours: they would take the time from each other.
 CHANGE = 2  # At most this many times as many go back as stay. The rest stay, whatever they get
+BUSY = 0.3  # a host that spoilt this share of the runs on it in the last half hour, and 3 at least, does so again: measured 43 of 100 in the half hour after. All others together lose 8 to 15
 ALONE = 0.5  # The same for those that find only one to three of ours: one VM on each host is best, but many at work are better
 START = 60, 9  # seconds that a program needs to get ready, and for each town besides: measured 50 to 80 with none, 230 to 270 with 22. A VM does not change to what others will be done with sooner
 FIRST = 20  # while more first runs than this wait, no VM takes a repeat that could do one of them sooner than those that are there already
@@ -359,27 +360,31 @@ def start(towns):
     return START[0] + START[1] * len(towns.split(',') if towns else ())
 
 
-def cycles(db, id):
-    """{(flight, processor model): cycles for each picture} in a check, the middle one of the runs. A VM without a counter says 0."""
+def spent(db, id, what):
+    """{flight: what a picture cost} in a check, the middle one of the runs. Cycles stand under (flight, processor model). A VM without a counter says 0."""
     all_ = {}
-    for flight, cpu, n in db.execute("""select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.cycles') from result where language='check' and n=?
-        union all select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.cycles') from unused where language='check' and n=? and how='late'""", (id, id)):  # late: another VM was a moment faster, but this one tells the cost as well
+    for flight, cpu, n in db.execute("""select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.' || ?) from result where language='check' and n=?
+        union all select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.' || ?) from unused where language='check' and n=? and how='late'""", (what, id, what, id)):  # late: another VM was a moment faster, but this one tells the cost as well
         if n and cpu:
-            all_.setdefault((flight.split('~')[0], cpu.split(' stepping')[0]), []).append(n)
+            flight = flight.split('~')[0]
+            all_.setdefault((flight, cpu.split(' stepping')[0] if what == 'cycles' else ''), []).append(n)
     return {f: statistics.median(v) for f, v in all_.items()}
 
 
 def cost(db, version):
-    """What a version costs in a check against the one that players have, as a share of its cycles. Only runs on the same processor model are compared: one needs up to 1.5 times
-    the cycles of another for the same picture. No flight is named, because one run says little of it: brightarc-aurelia-rings was 1.64 here and 1.2 in turn on one VM."""
+    """What a version costs in a check against the one that players have, as a share of its instructions: they are the same on every VM. A version from before they were counted is
+    compared in cycles, and only runs on the same processor model: one needs up to 1.5 times the cycles of another for the same picture. No flight is named, because one run says
+    little of it: brightarc-aurelia-rings was 1.64 in cycles here and 1.2 in turn on one VM."""
     live = db.execute('select id, name from version where name=?', (version['against'] if version['trial'] else tools().get('round', {}).get('commit'),)).fetchone()
-    new, old = cycles(db, version['id']), cycles(db, live['id']) if live else {}
-    both = sorted(new.keys() & old.keys(), key=lambda f: new[f] / old[f])
-    flights = {f for f, _ in both}
-    if len(flights) < FEW or live['id'] == version['id']:
+    if not live or live['id'] == version['id']:
         return None
-    return {'against': live['name'], 'flights': len(flights), 'left_out': len({f for f, _ in new} - flights), 'total': round(sum(new[f] for f in both) / sum(old[f] for f in both), 3),
-            **{name: round(new[f] / old[f], 3) for name, at in (('tenth', 0.1), ('middle', 0.5), ('nine_tenths', 0.9)) if (f := both[int(len(both) * at)])}}
+    for what in ('instructions', 'cycles'):
+        new, old = spent(db, version['id'], what), spent(db, live['id'], what)
+        both = sorted(new.keys() & old.keys(), key=lambda f: new[f] / old[f])
+        flights = {f for f, _ in both}
+        if len(flights) >= FEW:
+            return {'against': live['name'], 'of': what, 'flights': len(flights), 'left_out': len({f for f, _ in new} - flights), 'total': round(sum(new[f] for f in both) / sum(old[f] for f in both), 3),
+                    **{name: round(new[f] / old[f], 3) for name, at in (('tenth', 0.1), ('middle', 0.5), ('nine_tenths', 0.9)) if (f := both[int(len(both) * at)])}}
 
 
 def checks(db):
@@ -1008,14 +1013,20 @@ class Queue(http.server.BaseHTTPRequestHandler):
         here = 'left is null and heard > ? and name != ?'
         crowd = db.execute(f"select count(*) from vm where host=? and host != '' and {here}", (say['host'], now - SILENT, say['vm'])).fetchone()[0]
         came = dict(db.execute('select back, count(*) from vm where first > ? group by 1', (now - 900,)).fetchall())  # of late: else one hour of good places allows hundreds of bad ones to be changed at once
-        most = CHANGE if say['cores'] < CORES or crowd >= CROWD else ALONE if crowd else 0
+        most = CHANGE if say['cores'] < CORES or crowd >= CROWD or self.busy(db, say['host'], now) else ALONE if crowd else 0
         return came.get(1, 0) < most * max(25, came.get(0, 0))
 
+    def busy(self, db, host, now):
+        """Whether others on this host take too much of it, see BUSY."""
+        here = 'at > ? and vm in (select name from vm where host=?)'
+        good, bad = (db.execute(f'select count(*) from {what} and {here}', (now - 1800, host)).fetchone()[0] for what in ('result where n >= 0', "unused where how='stolen'"))
+        return host != '' and bad > 2 and bad > BUSY * (good + bad)
+
     def robbed(self, db, vm, now):
-        """Whether the host took too much from this VM's last two runs. Those do not count, so another VM does better. At most one in twenty leaves within 5 minutes."""
+        """Whether the host took too much from this VM's last two runs, or from the last one and from others there. Those do not count, so another VM does better. At most one in twenty leaves within 5 minutes."""
         last = [how for how, in db.execute("select how from (select at, 0 as how from result where vm=? and n >= 0 union all select at, 1 from unused where vm=? and how='stolen') order by at desc limit 2", (vm, vm))]
         gone = db.execute('select count(*) from vm where back=1 and left > ? and left > first + 60', (now - 300,)).fetchone()[0]
-        return last == [1, 1] and gone * 20 < db.execute('select count(*) from vm where left is null and heard > ?', (now - SILENT,)).fetchone()[0]
+        return last[:1] == [1] and (last == [1, 1] or self.busy(db, db.execute('select host from vm where name=?', (vm,)).fetchone()[0], now)) and gone * 20 < db.execute('select count(*) from vm where left is null and heard > ?', (now - SILENT,)).fetchone()[0]
 
     def mine(self, db, run, vm):
         """The run as the queue knows it, if this VM may still bring its result."""

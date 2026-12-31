@@ -4,8 +4,8 @@
 sheets.py OLD NEW   the checks of two versions, by their commits. Runs on the queue's VM, beside the queue and slower than it
 
 It reads the pictures that both checks kept, see look() in line.py, each flight as soon as it is there, while the others still fly. In sheets/NEW
-it keeps index.html, which grows meanwhile, with a sheet for each flight on it: an old and a new picture side by side. When all have flown it writes
-lists.json, which goes into the check's answer.
+it keeps index.html, which grows meanwhile, with a sheet for each flight on it: an old and a new picture side by side. When half of them
+have flown it writes lists.json, which goes into the check's answer, and again when all have.
 
 changed   the flights that changed most as one sees it. A picture is made of squares of 16 pixels, each with its mean colour. The number is the
           difference in colour of the largest changed area, times the root of its share of the picture. The groups of groups() are always there, but of the flights at night only
@@ -165,11 +165,11 @@ def lists_of(found, why):
             'changed': [{'flight': f, 'number': c[0], 'area': c[1], 'colour': c[2], 'picture': c[3] + 1, 'groups': why[f], 'sheet': f'changed-{f}.jpg' if f in drawn else None} for f, c, _ in found if why[f]]}
 
 
-def show(folder, old, new, lists, why, same, of, over):
-    """index.html, and the sheets it shows."""
+def show(folder, old, new, lists, why, same, of, over, half):
+    """index.html, and the sheets it shows. Those of the first half stay."""
     rows = [*lists['glaring'], *lists['changed']]
     sheets = {r['sheet'] for r in rows if r['sheet']}
-    for past in set(f for f in os.listdir(folder) if f.endswith('.jpg')) - sheets:
+    for past in set(f for f in os.listdir(folder) if f.endswith('.jpg')) - sheets - half:
         os.remove(f'{folder}/{past}')
     for name in sheets:
         if not os.path.exists(f'{folder}/{name}'):
@@ -193,7 +193,7 @@ def show(folder, old, new, lists, why, same, of, over):
 def make(old, new):
     db = sqlite3.connect(f'file:{line.HOME}/queue.db?mode=ro', uri=True)
     db.row_factory = sqlite3.Row
-    folder, same, pixels, jobs, why, before = f'{line.HOME}/sheets/{new}', [], [], {}, None, None
+    folder, same, pixels, jobs, why, before, half = f'{line.HOME}/sheets/{new}', [], [], {}, None, None, None
     for d in (folder, folder + '.all'):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
@@ -216,15 +216,17 @@ def make(old, new):
             found, missing = [j.result() for j in jobs.values() if j.done()], len(runs) - len(same) - len(jobs)
             if over or (len(found), len(same)) != before:
                 before, lists = (len(found), len(same)), lists_of(found, why)
-                show(folder, old, new, lists, why, same, len(runs), over and f'{len(jobs)} do not, {missing} have no pictures to compare.')
+                show(folder, old, new, lists, why, same, len(runs), over and f'{len(jobs)} do not, {missing} have no pictures to compare.', half or set())
+                if over or half is None and 2 * sum(before) >= len(runs):
+                    half = half or {r['sheet'] for r in [*lists['glaring'], *lists['changed']] if r['sheet']}
+                    lists.update(pictures={'against': old, 'same': len(same), 'differ': len(found), 'without': missing if over else 0, 'of': len(runs), 'over': over}, pixels=sorted(pixels, key=lambda p: -p['share']))
+                    with open(f'{folder}/lists.new', 'w') as f:
+                        json.dump(lists, f)
+                    os.rename(f'{folder}/lists.new', f'{folder}/lists.json')
             if over:
                 break
             time.sleep(3)
     shutil.rmtree(folder + '.all')
-    lists.update(pictures={'against': old, 'same': len(same), 'differ': len(jobs), 'without': missing}, pixels=sorted(pixels, key=lambda p: -p['share']))
-    with open(f'{folder}/lists.new', 'w') as f:
-        json.dump(lists, f)
-    os.rename(f'{folder}/lists.new', f'{folder}/lists.json')
     for past in sorted((os.path.join(line.HOME, 'sheets', d) for d in os.listdir(f'{line.HOME}/sheets')), key=os.path.getmtime)[:-line.CHECKS]:
         shutil.rmtree(past)
     print(json.dumps({**lists, 'pixels': len(pixels)}))

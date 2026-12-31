@@ -276,7 +276,7 @@ class Releases:
         for c in checks:
             if f"{c['commit']}.ask" in files:
                 self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, **(c['pictures'] or {})}, files)
-                if (c['passed'] is None or c['passed'] and c['answered'] > time.time() - REST) and c['against'] and not c['pictures'] and c['commit'] not in self.compared:  # the pictures of older ones may be gone
+                if (c['passed'] is None or c['passed'] and c['answered'] > time.time() - REST) and c['against'] and not (c['pictures'] and c['pictures']['pictures'].get('over', True)) and c['commit'] not in self.compared:  # the pictures of older ones may be gone
                     self.begin(f"sheets {c['commit']}", self.sheets, private, c['commit'], c['against'])
                     self.compared.add(c['commit'])
         self.tell(private, checks)
@@ -338,7 +338,7 @@ class Releases:
 
     def answer(self, private, commit, kind, what, files=()):
         """Writes what the check has found so far, if that is new."""
-        found = kind, what['flown'], what['died'], what.get('once'), what.get('notes'), bool(what.get('pictures'))
+        found = kind, what['flown'], what['died'], what.get('once'), what.get('notes'), (what.get('pictures') or {}).get('over')
         if self.told.get(commit) == found:
             return
         there = f'~/cpuw/checks/{commit}'

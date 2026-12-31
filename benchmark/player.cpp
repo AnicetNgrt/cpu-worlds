@@ -100,14 +100,26 @@ static bool arrive(const Event& e, double from) {
     return braid::timeline.activate(e.seq, at);
 }
 
-static uint64_t cycles() {
-    static const int f = [] {
-        perf_event_attr a = {};
-        a.size = sizeof a, a.type = PERF_TYPE_HARDWARE, a.config = PERF_COUNT_HW_CPU_CYCLES, a.inherit = 1, a.exclude_kernel = 1, a.exclude_hv = 1;
-        return int(syscall(SYS_perf_event_open, &a, 0, -1, -1, 0));
-    }();
+static int counter(uint64_t what) {
+    perf_event_attr a = {};
+    a.size = sizeof a, a.type = PERF_TYPE_HARDWARE, a.config = what, a.inherit = 1, a.exclude_kernel = 1, a.exclude_hv = 1;
+    return int(syscall(SYS_perf_event_open, &a, 0, -1, -1, 0));
+}
+
+static uint64_t counted(int f) {
     uint64_t n = 0;
     return f >= 0 && read(f, &n, sizeof n) == sizeof n ? n : 0;
+}
+
+// What all threads have done so far. 0 on a VM without counters.
+static uint64_t cycles() {
+    static const int f = counter(PERF_COUNT_HW_CPU_CYCLES);
+    return counted(f);
+}
+
+static uint64_t instructions() {
+    static const int f = counter(PERF_COUNT_HW_INSTRUCTIONS);
+    return counted(f);
 }
 
 // Seconds that the host took from this VM's cores, all together.
@@ -165,7 +177,7 @@ static const char* fly(const char* path, const char* pictures, const char* file,
     kestrel::timeline.used = 0, worker_models::clear(), braid::timeline.reset(); // nothing of the flight before stays
     size_t next = 0;
     double seconds = 0, right = 0, cpu = 0;
-    uint64_t spent = 0;
+    uint64_t spent = 0, steps = 0;
     std::vector<double> each;
     std::string marks;
     const double lost = stolen(), start = bench::seconds(CLOCK_MONOTONIC);
@@ -173,17 +185,17 @@ static const char* fly(const char* path, const char* pictures, const char* file,
         for (; next < events().size() && events()[next].tick <= i; ++next)
             if (!arrive(events()[next], from)) return "the world did not arrive";
         if (!drawn[i]) continue;
-        const uint64_t c = cycles();
+        const uint64_t c = cycles(), s = instructions();
         const double w = bench::seconds(CLOCK_MONOTONIC), p = bench::seconds(CLOCK_PROCESS_CPUTIME_ID);
         bench::Spent beside;
         if (!bench::draw(track[i], rgb.data(), threads, {}, cost.data(), beside)) return "a picture failed";
         const double wall = bench::seconds(CLOCK_MONOTONIC) - w, used = bench::seconds(CLOCK_PROCESS_CPUTIME_ID) - p;
-        const uint64_t went = cycles() - c;
+        const uint64_t went = cycles() - c, did = instructions() - s;
         fprintf(stderr, "PLAYER picture %d: %.2f s, %.1f CPU-seconds%s\n", i, wall, used, i >= LEAD && timed[i - LEAD] ? ", timed" : "");
         if (film && i >= LEAD + begin && std::fwrite(rgb.data(), 1, rgb.size(), film) != rgb.size()) return "no video";
         if (i < LEAD || !timed[i - LEAD]) continue;
         const double scale = went ? went / used / CLOCK : 1;
-        seconds += wall, right += wall * scale, cpu += used, spent += went;
+        seconds += wall, right += wall * scale, cpu += used, spent += went, steps += did;
         each.push_back(wall * scale);
         uint32_t mark = 2166136261u;
         for (size_t b = 0; b + 4 <= rgb.size(); b += 4) { uint32_t v; std::memcpy(&v, &rgb[b], 4); mark = (mark ^ v) * 16777619u; }
@@ -201,7 +213,7 @@ static const char* fly(const char* path, const char* pictures, const char* file,
     }
     printf("{\"pictures\":%zu,\"of\":%d,\"size\":[%d,%d],\"ready_s\":%.2f,\"drawing_s\":%.2f,\"stolen_s\":%.1f", each.size(), count, int(first.w), int(first.h), ready, whole, stolen() - lost);
     if (!each.empty()) {
-        printf(",\"seconds\":%.4f,\"fps\":%.4f,\"raw_fps\":%.4f,\"cpu_s\":%.3f,\"cycles\":%.5g,\"marks\":[%s],\"each_ms\":[", seconds, each.size() / right, each.size() / seconds, cpu / each.size(), double(spent) / each.size(), marks.c_str());
+        printf(",\"seconds\":%.4f,\"fps\":%.4f,\"raw_fps\":%.4f,\"cpu_s\":%.3f,\"cycles\":%.5g,\"instructions\":%.6g,\"marks\":[%s],\"each_ms\":[", seconds, each.size() / right, each.size() / seconds, cpu / each.size(), double(spent) / each.size(), double(steps) / each.size(), marks.c_str());
         for (size_t i = 0; i < each.size(); ++i) printf("%s%.0f", i ? "," : "", each[i] * 1e3);
         printf("]");
     }
@@ -212,7 +224,7 @@ static const char* fly(const char* path, const char* pictures, const char* file,
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
-    cycles(); // before the first thread, so that all are counted
+    cycles(), instructions(); // before the first thread, so that all are counted
     signal(SIGPIPE, SIG_IGN);
     const double began = bench::seconds(CLOCK_MONOTONIC);
     const int threads = int(sysconf(_SC_NPROCESSORS_ONLN));

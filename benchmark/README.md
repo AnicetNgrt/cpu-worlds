@@ -50,7 +50,7 @@ Three more flights of five minutes are older recordings and have no route.
 - It then reads flights from its input, one per line, and answers each with one line of JSON. It lives until its input ends. Lines that do not start with `{"pictures"` or `{"error"` are skipped.
 - `TRACK 30 FILE` times 30 pictures, spread over the flight, with 2 untimed ones before each, and afterwards writes the 30 into FILE: three bytes for each pixel, one picture after the other. `TRACK 0-120 FILE.mp4` draws those pictures of the flight into a film and times nothing.
 - Nothing of one flight may change the pictures of the next.
-- The answer has `pictures`, `size` (width and height), `ready_s`, `drawing_s` (all pictures, also the untimed), `stolen_s` (what the host took from the cores meanwhile), `fps`, `raw_fps`, `cpu_s` and `cycles` (per picture) and `marks`, a hash of each timed picture. `player.cpp` says how each is made. Measure the same way.
+- The answer has `pictures`, `size` (width and height), `ready_s`, `drawing_s` (all pictures, also the untimed), `stolen_s` (what the host took from the cores meanwhile), `fps`, `raw_fps`, `cpu_s`, `cycles` and `instructions` (per picture) and `marks`, a hash of each timed picture. `player.cpp` says how each is made. Measure the same way.
 - `worker.py` adds `peak_mb`, the most memory of the program in this flight with the pages of the maps that it reads, and `own_mb`, what it holds without them at the end. If a program ends in a flight, the error says who ended it: itself, the system for lack of memory, or `worker.py` and why.
 
 ## Rules
