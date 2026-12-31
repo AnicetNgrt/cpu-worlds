@@ -34,6 +34,7 @@ LANGUAGES = {  # what each program is made of; every one starts again when C++ c
     'blood': [*GAME, 'ports/blood', 'ports/translate'],
 }
 PICTURES = 30  # timed in each run, spread over the flight's 720
+VIEWS = 'views-'  # how the names of the tracks in ~/bench/views begin, from flights/views.mjs: single views that must not end the program. Only checks fly them, for nothing but that
 PIECE = 180  # pictures of a film that one run draws; the pieces are joined when all are there. Not under 153: until the game is repaired, the clouds of Vesper are wrong in the flight after one that ends before that
 STOLEN = 0.25  # a timed run whose host took more of its cores than this is taken again, but the last one counts. Above it the clock
 # correction in player.cpp no longer holds. Set before any language but C++ had a score, the same for all
@@ -296,6 +297,10 @@ def check(job):
         key = key_of(job['program'], job['program'], track)
         flown = db.execute("select 1 from result where flight=? and language='check' and key=? and json_extract(numbers, '$.kept') is not null limit 1", (flight, key)).fetchone()  # the very same program did it already
         db.execute('insert into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (flight, 'check', id, key, job['program'], track, towns, 'done' if flown else 'waiting'))
+    for name in sorted(os.listdir(f'{HOME}/views')) if os.path.isdir(f'{HOME}/views') else ():
+        with open(f'{HOME}/views/{name}', 'rb') as f:
+            track = put_data(f.read(), 'tracks')
+        db.execute('insert into run(flight, language, n, key, program, track, towns) values(?,?,?,?,?,?,?)', (name, 'check', id, key_of(job['program'], job['program'], track), job['program'], track, ''))
     for flight, times in job.get('more', {}).items():
         track, towns = flights[flight]
         for k in range(1, times + 1):
@@ -949,14 +954,15 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if runs:
             job, best = f'{vm}-{now:.0f}', right(db, runs[0]['flight'], of_cpp(runs[0]['key'])) if runs[0]['language'] != 'check' else None
             version = db.execute('select data, against from version where id=?', (runs[0]['n'],)).fetchone() if runs[0]['language'] == 'check' else tools()['round']
-            if runs[0]['language'] == 'check':
+            views = runs[0]['flight'].startswith(VIEWS)
+            if runs[0]['language'] == 'check' and not views:
                 best = look(db, version['against'], runs[0]['flight'].split('~')[0], runs[0]['track'])
             if len(runs) > 1 and not (best and best['kept']):
                 runs.sort(key=lambda r: r['language'] != 'cpp')  # C++ makes the right pictures for the others
             for r in runs:
                 db.execute('insert into handed values(?,?,?,?,?,?,null,null)', (job, now, r['flight'], r['language'], r['n'], vm))
                 db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, r['flight'], r['language'], r['n']))
-            return {**said, 'job': job, 'data': version['data'], 'right': best, 'pictures': PICTURES if runs[0]['n'] >= 0 else self.piece(runs[0]), 'runs': [
+            return {**said, 'job': job, 'data': version['data'], 'right': best, 'pictures': 'each' if views else PICTURES if runs[0]['n'] >= 0 else self.piece(runs[0]), 'runs': [
                 {**{k: r[k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, 'towns': r['towns'].split(',')} for r in runs]}
         if checker:
             return {'wait': 2, 'stay': STAY, **said}
@@ -1040,7 +1046,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         mine = run['n'] >= BESIDE or self.mine(db, run, vm)
         timed, cpp = run['n'] >= 0 and run['language'] != 'check' and 'error' not in numbers, of_cpp(run['key'])
         before = timed and right(db, run['flight'], cpp)
-        if mine and run['language'] == 'check' and 'error' not in numbers:
+        if mine and run['language'] == 'check' and 'marks' in numbers:
             of = db.execute('select against from version where id=?', (run['n'],)).fetchone()['against']
             numbers['kept'] = put_data(video, 'right') if video else (look(db, of, run['flight'].split('~')[0], mine['track']) or {}).get('kept')
         if mine and timed and run['language'] == 'cpp' and video:  # it draws other pictures than those that were the right ones when it began
@@ -1050,7 +1056,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             how = 'late'
         elif 'error' in numbers and run['language'] == 'check':
             ended = re.match(r'the player ended with (-?\d+):', numbers['error'])
-            how = 'died' if ended and int(ended[1]) not in NOT_ITS_FAULT else 'fault'
+            how = 'died' if ended and int(ended[1]) not in NOT_ITS_FAULT or numbers['error'].startswith('a view') else 'fault'  # a view without numbers that was drawn, see VIEWS
             print(f"check of {run['flight']} on {vm}: {numbers['error']}", flush=True)
             others = db.execute("select count(distinct vm) from unused where key=? and language='check' and how='died' and vm != ?", (run['key'], vm)).fetchone()[0]
             if how == 'fault' and mine['vm'] != vm:

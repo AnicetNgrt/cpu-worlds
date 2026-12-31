@@ -493,7 +493,7 @@ def do(job):
             numbers['towns'] = len(player.towns) if player else 0
             numbers['cpu'] = cpu
             if 'error' not in numbers:
-                sent = compare(numbers, shown, job, run) if timed else open(film, 'rb').read()
+                sent = open(film, 'rb').read() if not timed else compare(numbers, shown, job, run) if 'marks' in numbers else b''
             say('/result', sent, job=job['job'], run=run, numbers=numbers, took=time.time() - start)
             left.remove(run)
     except Exception:  # whatever it is, the queue hears it and the VM goes on

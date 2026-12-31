@@ -199,7 +199,7 @@ def make(old, new):
         os.makedirs(d)
     with concurrent.futures.ProcessPoolExecutor(8) as pool:
         while True:
-            runs = db.execute("select flight, track, state from run join version on version.id=run.n where language='check' and name=? and flight not like '%~%'", (new,)).fetchall()
+            runs = db.execute("select flight, track, state from run join version on version.id=run.n where language='check' and name=? and flight not like '%~%' and flight not like ?", (new, line.VIEWS + '%')).fetchall()
             why = why or groups({r['flight']: r['track'] for r in runs})
             for r in runs:
                 if r['state'] != 'done' or r['flight'] in jobs or r['flight'] in same:

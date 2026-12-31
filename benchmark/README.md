@@ -28,6 +28,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 
 | Routes | What |
 | --- | --- |
+| `flights/views.mjs` | Single views that once ended the program, or could: straight up and down over every world, and cameras with numbers missing. A check draws them once with C++, for no speed and no comparison. Their tracks lie in `~/bench/views` on the queue's VM |
 | `flights/travel.json` | 25 flights that travel on purpose: trips between towns and worlds, dives from space, low passes, one by night, long looks through the binoculars and then the trip |
 | `flights/worlds.json` | Worlds from space, rings, coasts, open ground, and one flight of five minutes |
 | `flights/places.json` | 189 flights at one place. Each begins with an older recording there, `from.flight` in the folder of `--recordings`, and goes on by a rule: round the place, towards it, then back and up until all of it is in view |
