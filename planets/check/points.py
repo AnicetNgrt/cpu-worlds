@@ -154,6 +154,11 @@ def pairs(out, key, before, after, judges):
         r, g, b = ImageChops.difference(small(old[name]), small(new[name])).split()
         return sum(ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()[13:]) > .02 * 960 * 540      # the channel that changed most
     both = sorted(old.keys() & new.keys())
+    camera = lambda p: (p.parent / 'cameras' / f'{p.stem}.json').read_text()
+    moved = [name for name in both if camera(old[name]) != camera(new[name])]      # new land or weather gave the point another place or hour: no pair
+    if moved:
+        print('left out, their place or hour moved:', *moved)
+    both = [name for name in both if name not in moved]
     with concurrent.futures.ThreadPoolExecutor() as pool:
         changed = [name for name, yes in zip(both, pool.map(differs, both)) if yes]
     for world, n in collections.Counter(x.split('-')[0] for x in both).items():
@@ -185,6 +190,10 @@ def prefer(key, answers):
         mine = {k: v for k, v in seen.items() if k.split('-')[0] == world}
         won, lost = (sum(sum(s * x[0] > 0 for x in v) >= .75 * len(v) for v in mine.values()) for s in (1, -1))      # three of four judges
         print(f'{world}: of {len(mine)} changed pictures the new one is better in {won}, worse in {lost}, open in {len(mine) - won - lost}')
+        for far in dict.fromkeys(k.split('-', 1)[1].rpartition('-')[0] for k in mine):
+            some = [v for k, v in mine.items() if k.split('-', 1)[1].rpartition('-')[0] == far]
+            up, down = (sum(sum(s * x[0] > 0 for x in v) >= .75 * len(v) for v in some) for s in (1, -1))
+            print(f'  {far}: better {up}, worse {down}, open {len(some) - up - down}')
         for name, v in sorted(mine.items(), key=lambda x: sum(y[0] for y in x[1])):
             print(f'   {name} {" ".join(f"{x[0]:+d}" for x in v)}   {v[0][1]}; the new one still: {" / ".join(x[2] for x in v)}')
 
