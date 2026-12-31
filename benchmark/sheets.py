@@ -10,9 +10,11 @@ lists.json, which goes into the check's answer.
 changed   the flights that changed most as one sees it. A picture is made of squares of 16 pixels, each with its mean colour. The number is the
           difference in colour of the largest changed area, times the root of its share of the picture. The groups of groups() are always there, but of the flights at night only
           those that changed most have a sheet
-glaring   what no version should bring: squares of pure white, pure black or a colour at the end of the scale, and hard edges on the lines between
-          squares of 16 pixels, that the old picture does not have there. The number is their share of the picture in thousandths
+glaring   what no version should bring: squares of pure white, pure black where one saw something, or a colour at the end of the scale, and hard edges
+          on the lines between squares of 16 pixels, that the old picture does not have there. The number is their share of the picture in thousandths
 pixels    how far each flight's pictures are from the old ones, exactly. Two versions that should draw the same have no flight here
+
+All flights begin in the same street. The pictures there count for none but those that also end near it.
 """
 import concurrent.futures, html, json, math, os, shutil, sqlite3, struct, subprocess, sys, time
 
@@ -21,11 +23,14 @@ import line
 
 MOST = 20  # flights in each list,
 NIGHT = 30  # and of those at night that have a sheet
-HIGH = 20_000  # metres above the lowest place that any flight has at this world, from where a flight is one from high up
+KM = 0.001  # in the units of a track, which are 1000 km
+HIGH = 20 * KM  # above the lowest place that any flight has at this world, from where a flight is one from high up
 SUN = -.39, .2, 1  # where the light comes from, see sunDir in game/scene/core.h
 ASKED = 'harbour-ship', 'lookout-ark', 'watershed'  # parts of the names of flights that people want to see each time
 SQUARE = 16  # pixels
 SEEN = 6  # difference in colour that one sees at once in two areas side by side, in CIE Lab
+DARK = 24  # of 255: one hardly sees what is darker, so it may become black
+START = 2 * KM, 20 * KM  # from where all flights begin: one that ends within the first of them is about that place, and the second are still its surroundings
 EDGE = 16  # steps of brightness from one pixel to the next that are a hard edge if the pixels beside it are smooth
 
 
@@ -101,19 +106,19 @@ def glare(old, new):
     out = []
     for is_ in (lambda l, h: l >= 253, lambda l, h: h <= 1, lambda l, h: h - l >= 215):
         now = is_(low, high)
-        out.append(int(((squares(now, 8) >= 0.9) & (squares(is_(low_, high_), 8) < 0.5)).sum()) if now.any() else 0)
+        out.append(int(((squares(now, 8) >= 0.9) & (squares(is_(low_, high_), 8) < 0.5) & ((squares(high_, 8) >= DARK) | (len(out) != 1))).sum()) if now.any() else 0)
     a, b = (((p[0].astype('int16') + p[1] + p[2]) // 3) for p in (old, new))
     out.append(max(0, edges(b) - edges(a)))
     whole = (low.shape[0] // 8) * (low.shape[1] // 8)
     return [round((sum(out[:3]) + 2 * out[3]) * 1000 / whole, 2), *out]
 
 
-def compare(flight, old, new, size, folder):
-    """What changed in a flight, what glares, and a sheet for each."""
+def compare(flight, old, new, size, folder, first):
+    """What changed in a flight from its picture `first` on, what glares, and a sheet for each."""
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         a, b = pool.map(lambda kept: decode(kept, *size), (old, new))
-    changed = max(([*seen(p, q), i] for i, (p, q) in enumerate(zip(a, b))), key=lambda r: (r[0], r[3]))  # the last one if none changed so that one sees it
-    glaring = max(([*glare(p, q), i] for i, (p, q) in enumerate(zip(a, b))), key=lambda r: r[0])
+    changed = max(([*seen(a[i], b[i]), i] for i in range(first, len(a))), key=lambda r: (r[0], r[3]))  # the last one if none changed so that one sees it
+    glaring = max(([*glare(a[i], b[i]), i] for i in range(first, len(a))), key=lambda r: r[0])
     for name, (number, *_, i) in (('changed', changed), ('glaring', glaring)):
         if name == 'changed' or number:
             sheet(a[i], b[i], f'{folder}/{name}-{flight}.jpg', f'{flight}   picture {i + 1}   {number}')
@@ -129,16 +134,35 @@ def sheet(old, new, path, words):
                     '-frames:v', '1', '-q:v', '2', path], check=True, input=numpy.concatenate((old, new), axis=2).tobytes())
 
 
+def place(data, i):
+    """The body that the camera is at in this picture of a track, and its place there, from the middle of the body."""
+    return struct.unpack_from('<i', data, i * line.CAMERA + line.BODY)[0], struct.unpack_from('<3d', data, i * line.CAMERA + line.BODY + 4)
+
+
+def away(track, pictures):
+    """The first of the pictures that player.cpp takes from this track on which the flight has left the street where all begin. 0 if it ends there."""
+    with open(f'{line.HOME}/tracks/{track}', 'rb') as f:
+        data = f.read()
+    n = len(data) // line.CAMERA - line.LEAD
+
+    def far(i):
+        (a, p), (b, q) = place(data, 0), place(data, i)
+        return math.dist(p, q) if a == b else math.inf
+    end = far(n + line.LEAD - 1)
+    at = [line.LEAD + k * n // pictures + k * 7 % ((k + 1) * n // pictures - k * n // pictures) for k in range(pictures)]
+    return 0 if end < START[0] else next((k for k, i in enumerate(at) if far(i) > min(START[1], end / 2)), 0)
+
+
 def groups(tracks):
-    """{flight: the groups for which it is shown each time}. A flight is one from high up if it is there in its second half, before that it
-    may still travel. At night the sun is under the horizon of the place where it ends."""
+    """{flight: the groups for which it is shown each time}. A flight is one from high up if it is there after its arrival, or between
+    worlds. At night the sun is under the horizon of the place where it ends."""
     at, low = {}, {}
     for flight, track in tracks.items():
         with open(f'{line.HOME}/tracks/{track}', 'rb') as f:
             data = f.read()
         n = len(data) // line.CAMERA
-        places = [(struct.unpack_from('<i', data, i * line.CAMERA + line.BODY)[0], struct.unpack_from('<3d', data, i * line.CAMERA + line.BODY + 4)) for i in [*range(n // 2, n, 10), n - 1]]
-        at[flight] = [(body, math.hypot(*place), sum(x * s for x, s in zip(place, SUN))) for body, place in places]
+        places = [place(data, i) for i in [*range(line.arrival(data), n, 10), n - 1]]
+        at[flight] = [(body, math.hypot(*at_), sum(x * s for x, s in zip(at_, SUN))) for body, at_ in places]
         for body, far, _ in at[flight]:
             low[body] = min(far, low.get(body, far))
     return {flight: [name for name, yes in (('asked for', any(a in flight for a in ASKED)),
@@ -200,7 +224,7 @@ def make(old, new):
                     same.append(r['flight'])
                 elif a and b:
                     numbers = json.loads(db.execute("select numbers from result join version on version.id=result.n where language='check' and name=? and flight=? and json_extract(numbers, '$.kept')=? limit 1", (new, r['flight'], b['kept'])).fetchone()['numbers'])
-                    jobs[r['flight']] = pool.submit(compare, r['flight'], a['kept'], b['kept'], numbers['size'], folder + '.all')
+                    jobs[r['flight']] = pool.submit(compare, r['flight'], a['kept'], b['kept'], numbers['size'], folder + '.all', away(r['track'], len(b['marks'])))
                     if off := [o for o in numbers.get('off') or [] if o[0]]:
                         pixels.append({'flight': r['flight'], 'pictures': len(off), 'share': max(o[0] for o in off), 'colour': max(o[1] for o in off), 'group': max(o[2] for o in off)})
             over = all(r['state'] in ('done', 'failed') for r in runs) and all(j.done() for j in jobs.values())
