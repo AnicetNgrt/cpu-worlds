@@ -849,15 +849,17 @@ void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
   }
   land->wetter = 1; rest(*land, years);
   // Mud has filled the small lakes. What is wide or deep stays
-  { std::vector<uint8_t> seen(land->cells()); I nb[8]; auto wet = [&](I i) { return !land->sea[i] && land->lake[i] > land->z[i]; };
+  const auto silt_up = [&] { std::vector<uint8_t> seen(land->cells()); I nb[8]; auto wet = [&](I i) { return !land->sea[i] && land->lake[i] > land->z[i]; };
     for (I a = 0; a < land->cells(); a++) if (!seen[a] && wet(a)) {
       std::vector<I> pond{a}; seen[a] = 1; double room = 0, wide = 0, mud = 0; for (size_t k = 0; k < pond.size(); k++) { const I i = pond[k]; mud = std::max(mud, double(land->load[i])); wide += land->s.area[i], room += land->s.area[i] * (land->lake[i] - land->z[i]); land->s.near(i, nb); for (I j : nb) if (j != NONE && !seen[j] && wet(j)) seen[j] = 1, pond.push_back(j); }
       if (wide > 1e8) printf("  lake of %.0f km2, %.0f m deep\n", wide / 1e6, room / wide);
       if (room < std::max(SMALL_LAKE, wide) * SHALLOW || room < mud * LAKE_LIFE) for (I i : pond) land->loose[i] += land->lake[i] - land->z[i], land->z[i] = land->lake[i];
       else for (size_t k = 0; k < pond.size(); k++) { const I i = pond[k]; const float level = land->lake[a]; land->s.near(i, nb); for (I j : nb) if (j != NONE && !seen[j] && !land->sea[j] && land->to[j] == i && land->z[j] < level + LAKE_SHORE) seen[j] = 1, pond.push_back(j), land->z[j] = std::min(land->z[j], level - 1); }  // waves wash bars and mud banks away: one shore, one sheet of water
-    } }
+    } };
+  silt_up();
   if (!done.empty() && !land->inflow.empty()) land->s.each([&](I i) { if (land->inflow[i] <= 0) return; I nb[8]; land->s.near(i, nb); for (I j : nb) if (j != NONE && !land->own(j) && done[j] < 1e9f) land->z[i] = std::min(land->z[i], std::max(done[j], 0.1f)); });  // a river does not come in uphill
   land->drain(), land->gather_flow(), land->even_out(cell), land->widen(around(land->s, land->z, std::max(1, int(300 / cell))), around(land->s, land->hard, std::max(1, int(300 / cell)))), land->slide(1, 30), land->soak(2000), land->drain(), land->gather_flow();
+  silt_up(), land->drain(), land->gather_flow();  // the floors were dented by their rivers
   fields["piece"] = piece;
   write([&](const char* name) { Floats& f = fields[name]; f.resize(land->cells()); return std::span<float>(f); }, *land, years);
   { const Floats &flow = fields["discharge"]; Floats& water = fields["water"]; land->s.each([&](I i) { if (!land->sea[i] && width(flow[i], rules.gravity) > 0.3 * cell) water[i] = std::max(water[i], float(depth(flow[i], rules.gravity))); }); }  // rivers wide enough to be seen
