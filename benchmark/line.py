@@ -1139,7 +1139,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Then the second runs, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
-        for checked in db.execute("select distinct v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.answered is null desc, v.began").fetchall():  # the one that flies already is finished first
+        for checked in db.execute("select distinct v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.answered is null desc, v.asked desc").fetchall():  # the one asked for last is what players get next
             if (said or (tools().get('ahead') or {}).get('commit') != checked['name']) and not deaths(db, checked['id'])[1]:
                 if run := self.of_check(db, ready, vm, checked):
                     return [run]
