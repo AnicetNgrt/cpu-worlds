@@ -4,8 +4,6 @@
 #pragma once
 namespace landlook {
 using landsheet::Layer;
-// The air of this game takes a little more blue out of the light than it gives back, so true white comes out pink from above. This small rest goes when the air is repaired.
-const V WHITE(.93f,1.f,1.02f);
 struct Surface {F share=F(0.f),shape=F(0.f),dune=F(0.f);madeof::Bare bare{V(0.f),V(0.f),F(1.f),F(1.f),F(0.f)};};      // share: how far the colour is that of such a land. shape: how far its small shapes are too. dune: open blown sand
 // snowy: share of the pixel that meets snow (land-snow.hpp). high: metres over the sea. up: the local vertical. face: the ground with every shape that the relief draws. drawn, standing: 0 to 1, share of the low plants and of the trees that stand here as shapes of their own.
 inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F standing,F snowy,const landsheet::Bank& bank){
@@ -41,10 +39,11 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
         bare={mix(bare.colour,own.colour,near),own.tilt*near,mix(F(1.f),own.sunlit,near),mix(F(1.f),own.open,near),own.rough*near};
     }
     if(any(white>0.f)){
-        const auto c=rules::detail::snow_colour((warmth-swing).v,here(Layer::snow_age).v,here(Layer::snow_density).v);
-        bare={mix(bare.colour,V(F(c.r),F(c.g),F(c.b)),white),bare.tilt*(1.f-white),mix(bare.sunlit,F(1.f),white),mix(bare.open,F(1.f),white),bare.rough*(1.f-white)};
+        // The law is that of a smooth sheet. Drifts and grains swallow a tenth of the light in their own hollows; weeks of thaw pit the snow and bring out needles and dust: a quarter.
+        const auto c=rules::detail::snow_colour((warmth-swing).v,here(Layer::snow_age).v,here(Layer::snow_density).v);const F keeps=.9f-.15f*smooth(5.f,40.f,here(Layer::snow_age))*smooth(262.f,274.f,warmth-swing);
+        bare={mix(bare.colour,V(F(c.r),F(c.g),F(c.b))*keeps,white),bare.tilt*(1.f-white),mix(bare.sunlit,F(1.f),white),mix(bare.open,F(1.f),white),bare.rough*(1.f-white)};
     }
-    const V balanced=bare.colour*WHITE;bare.colour=V(lo(balanced.x,.98f),lo(balanced.y,.98f),lo(balanced.z,.98f));
+    bare.colour=V(lo(bare.colour.x,.98f),lo(bare.colour.y,.98f),lo(bare.colour.z,.98f));
     return out;
 }
 }

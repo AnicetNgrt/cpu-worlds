@@ -51,8 +51,8 @@ inline F spare(const Ground& q,F share,F celsius,F above){
 inline F cover(const Ground& q,F degrees){
     const F steep=sqrtF(dot(q.slope,q.slope)+q.tilts)+q.ribs;
     const F left=degrees+hi(-1.5f,lo(1.5f,q.bend))-(STEEP+FACE/.9f)*q.ribs+(q.heaps-q.rise)*(1.f/DEEP);
-    // Spread in the pixel. Tilts finer than the snow is deep are filled, so they count only from pixels of some 10 m on.
-    const F spread=sqrtF(4.e-4f+7.4f*q.tilts*(q.pixel/(q.pixel+10.f))+sq(steep*q.pixel*(.5f*LAPSE))+q.heights*(LAPSE*LAPSE)+(q.unseen+lo(q.heights,.36f))*(1.f/(DEEP*DEEP)));
+    // Spread in the pixel. One of some hundred metres holds sunny and shaded sides and what showers and wind left unevenly: a good degree. Tilts finer than the snow is deep are filled, so they count only from pixels of some 10 m on.
+    const F spread=sqrtF(4.e-4f+7.4f*q.tilts*(q.pixel/(q.pixel+10.f))+sq(steep*q.pixel*(.5f*LAPSE))+q.heights*(LAPSE*LAPSE)+1.2f*smooth(30.f,600.f,q.pixel)+(q.unseen+lo(q.heights,.36f))*(1.f/(DEEP*DEEP)));
     const F lies=ease(sat(.5f+left/(4.48f*spread))),width=.25f+sqrtF(.35f*q.tilts);
     return lies*(1.f-ease(sat(.5f+(steep-SLIDES)/(2.f*width))));
 }

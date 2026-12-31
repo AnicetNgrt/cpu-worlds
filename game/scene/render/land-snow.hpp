@@ -97,7 +97,9 @@ template<bool grad> inline Detail snowed(const Spot& at,Detail out){      // out
     }
     if constexpr(grad){
         // White or not: is the snow here deeper than BARE? A ray sees the edge itself, as sharp as the shapes it is too wide for allow. One wider than a cell sees the share measured on the 16 m snow of a mountain inside cells of 128 m.
-        const F depth=hi(top-(ground-h),0.f),x=depth*(1.f/.07f),far=1.f-1.f/(1.f+x*sqrtF(x)*(.75f+x)),edge=ease(sat((top-(ground-h)-BARE)/(.03f+3.2f*sqrtF(unseen))+.5f));
+        // Cells of a kilometre and more hold hills: at the edge of the snow 100 m of height make some 20 cm (estimated: half a degree, for the weeks that a thaw lasts), sun and shade as much again on slopes, and wind strips the crests. So the same mean depth leaves more of a hilly cell bare.
+        const V air=V(at.here(Layer::wind_e),at.here(Layer::wind_n),F(0.f));const F uneven=smooth(128.f,1000.f,cell)*(at.steep*(.0006f*cell+1.5f)+.05f*smooth(3.f,8.f,len(air)));
+        const F depth=hi(top-(ground-h),0.f),x=depth/(.07f+uneven),far=1.f-1.f/(1.f+x*sqrtF(x)*(.75f+x)),edge=ease(sat((top-(ground-h)-BARE)/(.03f+3.2f*sqrtF(unseen))+.5f));
         out.depth=depth;out.snow=mix(edge,far,ease(sat(at.footprint/cell*1.2f-.3f)))*some;
         out.slope=bare+(lean+out.slope*sat(1.f-4.f*depth)-bare)*out.snow;      // what stands lower than the snow is deep is level
         const F grain=.04f+.08f*at.footprint;out.rough=mix(out.rough,out.rough*sq(grain/(grain+depth))+blur,out.snow);

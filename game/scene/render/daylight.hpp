@@ -159,7 +159,11 @@ struct LandSample {
         using White=radiometry::Daylight;
         const V observer(.2126f/White::red,.7152f/White::green,.0722f/White::blue);
         V land=surface*part,veil=path*area;
-        F bed=dot(land,observer),air=dot(veil,observer);
+        const F bed=dot(land,observer),air=dot(veil,observer);
+        // The air that sends this light to the eye has taken the same blue out of the land's. Who looks past the
+        // one must give back the other, or white snow comes out cream and brown land orange.
+        const V whole(land.x/hi(.02f,through.x),land.y/hi(.02f,through.y),land.z/hi(.02f,through.z));
+        const V own=whole*(bed/hi(1.e-12f,dot(whole,observer)));radiance=radiance+(own-land)*amount;land=mix(land,own,amount);
         F scale=amount/hi(1.e-12f,bed+(1.f-amount)*air);
         V change=(land*air-veil*bed)*scale;
         return sel(amount>0.f,radiance+change,radiance);
