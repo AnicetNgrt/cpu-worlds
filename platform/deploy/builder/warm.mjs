@@ -32,6 +32,8 @@ async function round(slot, which) {
     player = await chrome.player(url(slot), WARM.name);
     const shown = () => player.ask('GAME.stats().displayed');
     await player.pictures(1, 60);
+    // A player gets 12 VMs. This one asks for all, in the menu of the page, so that none stays cold
+    await player.ask("(()=>{const e=(window.perihelion ? window : frames[0]).document.getElementById('vmMin');e.value=e.max;e.dispatchEvent(new Event('input'))})()");
     const list = await player.ask("[...(window.perihelion ? window : frames[0]).document.querySelectorAll('#newPlaces button[data-site]')].map(b => b.dataset.site)");
     for (const place of list) {
       if (read(slot)?.version !== version || which === 'live' && live !== slot) break; // the players went to another version meanwhile
