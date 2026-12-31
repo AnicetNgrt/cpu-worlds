@@ -200,7 +200,7 @@ def written(place):
 
 def build(exe, place, tree):
     """Builds the town once and gives back what it tells."""
-    env = {**t.environment(place), 'PERI_CIV_SLIM': '0', 'PERI_CIV_LEAN': '0', 'PERI_ROCK_LIST': '1', **({} if written(place) else {'SEAT_TREE': tree})}
+    env = {**t.environment(place), 'PERI_CIV_SLIM': '0', 'PERI_CIV_LEAN': '0', 'PERI_CIV_TREE8': '0', 'PERI_ROCK_LIST': '1', **({} if written(place) else {'SEAT_TREE': tree})}
     return subprocess.run([exe, 'build'], env=env, cwd=place, stderr=subprocess.PIPE, check=True, text=True).stderr
 
 

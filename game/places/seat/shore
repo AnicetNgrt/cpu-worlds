@@ -2,6 +2,7 @@
 """Builds the waterfront of a town where its water is today.
 
   game/places/seat/shore NAME OUT      OUT/place: the town's folder for the picture. OUT/feet: its walls, floors and cuts for whoever walks there. `install` takes both.
+  game/places/seat/shore NAME OUT --walls      only the walls again, of the town as it stands
 
 water.cpp says where the renderer's own land has water, how high and how deep. Nothing here knows a town.
 Where streets come to the water there is a quay: its face stands as deep as a boat needs, its paving lies over the highest water. Stairs go down to the
@@ -484,13 +485,23 @@ def write_land(old, new, gone, cuts, place):
     return len(out)
 
 
+def walls(name, out):
+    """The walls of the town for whoever walks there, from the same shapes as the picture."""
+    place, feet, tree = out + '/place', out + '/feet', out + '/tree'
+    seat = importlib.util.module_from_spec(importlib.util.spec_from_loader('seat', importlib.machinery.SourceFileLoader('seat', t.SEAT + '/seat'))); seat.__loader__.exec_module(seat)
+    exe = t.linked(f'seat-{name}', t.town(name), t.ground())
+    subprocess.run([exe, 'build'], env={**t.environment(place), 'PERI_CIV_SLIM': '0', 'PERI_CIV_LEAN': '0', 'PERI_CIV_TREE8': '0', 'SEAT_TREE': tree}, cwd=place, check=True, stderr=subprocess.DEVNULL)
+    seat.write_walls(f'{feet}/{name}.near2', tree, place, [feet + '/extra.txt', feet + '/place.txt']); os.remove(tree)
+
+
 def harbour(name, out, place, body, water):
     """A harbour that is built from a map of heights keeps its plan and gets the ground of today beside it: its piles and walls reach down to that."""
     path = place + '/land/land.bin'
     with open(path, 'rb') as f: n, step = struct.unpack('<id', f.read(12)); was = np.fromfile(f, '<f4').reshape(n, n)
-    os.rmdir(out + '/feet')      # floors and walls for whoever walks there stay
     a = -(n - 1) / 2 * step; now = ask(water, place, body, [(a, a, step, n, n)])[0][..., 1].astype('<f4')
     with open(place + '/land/today.bin', 'wb') as f: f.write(struct.pack('<id', n, step) + now.tobytes())
+    for file in ('place.txt', 'extra.txt'): shutil.copy(f'{place}/{file}', out + '/feet')
+    shutil.copy(live('PERI_CIV_PAVING', name), f'{out}/feet/{name}.paving'); walls(name, out)      # its floors stay where they are, the walls under them now reach the ground of today
     d = (now - was)[abs(was) < 8]; print(f'{name}: ground now against the town\'s map, 5/50/95 %:', np.round(np.percentile(d, (5, 50, 95)), 2), f'; more than 1 m lower at {(d < -1).mean() * 100:.1f} % of the points')
 
 
@@ -513,6 +524,9 @@ def live(key, name):
 def main():
     name, out = sys.argv[1], os.path.abspath(sys.argv[2]); t.begin()
     old_place = t.folder(name); place, feet = out + '/place', out + '/feet'; shutil.rmtree(out, ignore_errors=True); shutil.copytree(old_place, place); os.makedirs(feet)
+    if '--walls' in sys.argv:
+        for file in ('place.txt', 'extra.txt'): shutil.copy(f'{place}/{file}', feet)
+        return walls(name, out)
     body, water = int(t.own_settings(old_place).get('PERI_CIV_BODY', 0)), program()
     if os.path.exists(place + '/land/land.bin'): return harbour(name, out, place, body, water)
     town = Town(old_place)
@@ -526,10 +540,7 @@ def main():
     for file in ('place.txt', 'extra.txt'): shutil.copy(f'{place}/{file}', feet)
     new = floors(shore); write_paving(live('PERI_CIV_PAVING', name), f'{feet}/{name}.paving', town.left, new, place + '/place.txt')
     lost = write_land(live('PERI_CIV_LAND', name), f'{feet}/{name}.land', town.gone, [(q[0], q[1], q[2], q[3], q[4], q[5], q[6]) for q in (tuple(map(float, r.split()[1:8])) for r in shore.place)], place + '/place.txt')
-    seat = importlib.util.module_from_spec(importlib.util.spec_from_loader('seat', importlib.machinery.SourceFileLoader('seat', t.SEAT + '/seat'))); seat.__loader__.exec_module(seat)
-    exe = t.linked(f'seat-{name}', t.town(name), t.ground()); tree = out + '/tree'
-    subprocess.run([exe, 'build'], env={**t.environment(place), 'PERI_CIV_SLIM': '0', 'PERI_CIV_LEAN': '0', 'SEAT_TREE': tree}, cwd=place, check=True, stderr=subprocess.DEVNULL)
-    seat.write_walls(f'{feet}/{name}.near2', tree, place, [feet + '/extra.txt', feet + '/place.txt']); os.remove(tree)
+    walls(name, out)
     print(f'{name}: {len(new)} new floors, {len(shore.place)} new cuts, {lost} old ones gone;', ', '.join(f'{f} {os.path.getsize(feet + "/" + f)}' for f in sorted(os.listdir(feet))))
 
 

@@ -24,7 +24,8 @@ for await (const id of createInterface(process.stdin)) {
   if (mode === 'feet') {
     const body = find(id).body, b = readFileSync(`${out}/${id}.points`), q = new Float64Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)), p = pilot(body), r = new Float64Array(q.length / 3)
     W.civAt(body, [q[0], q[1], q[2]]); await settle(4000)
-    for (let i = 0; i < r.length; i++) { const at = [q[3 * i], q[3 * i + 1], q[3 * i + 2]]; const l = land(body, at); r[i] = solid(body) && l.wet && Math.abs(len(at) - R(body) - l.h) < 4 ? NaN : EYE - floor(p, body, add(at, unit(at), EYE)); if (r[i] > 1.5) r[i] = NaN } // not on water, nor where something hangs at the height of the eyes
+    for (let i = 0; i < r.length; i++) { const at = [q[3 * i], q[3 * i + 1], q[3 * i + 2]]; const l = land(body, at); const eye = add(at, unit(at), EYE), line = W.civAt(body, eye)?.course(eye, {hull: [[0, 0, 0, .02]], margin: 0}).predict(unit(at).map(v => -v), 40, 1), ball = W.civOver(body, eye)
+      r[i] = solid(body) && l.wet && Math.abs(len(at) - R(body) - l.h) < 4 || ball < 40 && ball < (line?.distance ?? 40) - .3 ? NaN : EYE - floor(p, body, eye); if (r[i] > 1.5) r[i] = NaN } // not on water, nor where something hangs at the height of the eyes, nor closer than 0.3 m to something higher than a step: no body fits there
     writeFileSync(`${out}/${id}.floors`, Buffer.from(r.buffer)); process.stdout.write('DONE ' + id + '\n'); continue
   }
   const site = find(id), body = site.body, planet = F.bodies[body], found = {id, body, floats: !!site.floats, spots: [], steps: []}, m = v => v.map(x => x * 1e6)
