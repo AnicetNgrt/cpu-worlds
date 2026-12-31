@@ -20,8 +20,8 @@ struct Detail {F height=0.f;V slope=V(0.f);F rough=0.f,snow=0.f,depth=0.f,sand=0
 }
 #include "land-rock.hpp"
 #include "land-shore.hpp"
-#include "land-snow.hpp"
 #include "land-sand.hpp"
+#include "land-snow.hpp"
 namespace peri::landsheet {
 template<bool grad> inline Detail detail(const Spot& at){Detail out;cliffs::add<grad>(at,out);strand<grad>(at,out);ripples<grad>(at,out);return snowed<grad>(at,out);}
 template<bool grad> inline Detail detail(const Here& here,const Eye& eye,V p,V up,F footprint,F distance,V slope,F height){

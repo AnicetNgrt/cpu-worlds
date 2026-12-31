@@ -8,6 +8,7 @@
 #include "catchment.hpp"
 #include "karst-cover.hpp"
 #include "dunes.hpp"
+#include "windrows.hpp"
 #include <type_traits>
 namespace peri::dunes::bedpacket {
 // The wide renderer evaluates one 16-ray packet. Keep the scalar D17
@@ -585,129 +586,45 @@ inline void apply(const Origin& o,V p,F width,F& layer,V& tilt,F& sand,F lake,F 
 }
 } // namespace peri::dunes::bedpacket
 namespace peri::dunes::ripplepacket {
-// The crest atlas stores four bytes per texel (two slopes, two horizons).
-// Work on the same station for a whole packet. Keep the scalar chart and
-// reduction in double, the same bilinear order, and both spanning levels.
+// Ripples of the older dunes by the same rule as on the land sheet (land-sand.hpp), on the wind and the grains of the station each belongs to.
 using bedpacket::D;
 using bedpacket::Position;
-using impact::Atlas;
-struct Quad {
-    F v[4];
-};
-template<int level> inline Quad quad(F x,F y){
-    constexpr int pitch=Atlas::nx>>level,mx=pitch-1,my=(Atlas::ny>>level)-1;
-    constexpr int base=level==0?0:level==1?Atlas::nx*Atlas::ny:5*Atlas::nx*Atlas::ny/4;
-    constexpr float scale=1.f/(1<<level);
-    x=x*scale-.5f;y=y*scale-.5f;
-    F px=floorF(x),py=floorF(y);
-    I ix=toI(px),iy=toI(py);
-    I a=muli(_mm512_and_si512(iy,ivec(my)),pitch);
-    I b=muli(_mm512_and_si512(addi(iy,ivec(1)),ivec(my)),pitch);
-    I u=_mm512_and_si512(ix,ivec(mx)),v=_mm512_and_si512(addi(ix,ivec(1)),ivec(mx));
-    auto at=[](I address){return _mm512_i32gather_epi32(address,impact::crests.points.data()+base,4);};
-    I c00=at(addi(a,u)),c10=at(addi(a,v)),c01=at(addi(b,u)),c11=at(addi(b,v));
-    x=x-px;y=y-py;
-    Quad q;
-    for(int k=0;k<4;k++){
-        auto channel=[&](I packed){return toF(_mm512_and_si512(shr(packed,k*8),ivec(255)));};
-        q.v[k]=mix(mix(channel(c00),channel(c10),x),mix(channel(c01),channel(c11),x),y);
-    }
-    return q;
-}
-inline F wrap(D x,double size){
-    D a=x*(1./size);
-    D b{_mm512_floor_pd(a.lo),_mm512_floor_pd(a.hi)};
-    return (x-b*size).single();
-}
-inline Quad read(D x,D y,F span,Mask live){
-    F u=wrap(x,Atlas::nx),v=wrap(y,Atlas::ny);
-    if(!any(live&(span>1.f)))return quad<0>(u,v);
-    if(!any(live&(span<4.f)))return quad<2>(u,v);
-    Quad a{},b{},c{},q;
-    Mask small=span<2.f;
-    if(any(live&small))a=quad<0>(u,v);
-    if(any(live&(span>1.f)&(span<4.f)))b=quad<1>(u,v);
-    if(any(live&~small))c=quad<2>(u,v);
-    F t=sel(small,span,span*.5f)-1.f;
-    for(int k=0;k<4;k++){
-        F r=mix(sel(small,a.v[k],b.v[k]),sel(small,b.v[k],c.v[k]),t);
-        q.v[k]=sel(span>1.f,sel(span<4.f,r,c.v[k]),a.v[k]);
-    }
-    return q;
-}
 inline V axis(Axis a){return V(float(a.x),float(a.y),float(a.z));}
-inline F occult(V star,F cosine,V drift,F left,F right,F up){
-    if(!any(cosine<.27f))return 0.f;
-    F u=dot(drift,star),rise=up*sel(u<0.f,-u*left,u*right);
-    return mask(ease(sat(.5f+(rise-cosine)*50.f))*ease(sat(rise*100.f)),cosine<.27f);
+struct Lattice {I x,y;F s,t;};
+inline Lattice lattice(D x,D y,double step){
+    const auto split=[&](D v,F& rest){v=v*(1./step);const D low{_mm512_floor_pd(v.lo),_mm512_floor_pd(v.hi)};rest=(v-low).single();return _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvttpd_epi32(low.lo)),_mm512_cvttpd_epi32(low.hi),1);};      // whole numbers over 16 million do not fit in a float
+    Lattice q;q.x=split(x,q.s);q.y=split(y,q.t);return q;
 }
-inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,const V& normal,const V& sight,
-                   F height,F pixel,Mask live,F sand,const V& sun,const V& amber,V& tilt,F& main,F& other){
-    Position relative{D::from(p.x)+D::fixed(o.eye.x),D::from(p.y)+D::fixed(o.eye.y),D::from(p.z)+D::fixed(o.eye.z)};
-    D rr=relative.x*relative.x+relative.y*relative.y+relative.z*relative.z;
-    if(!D::fixed(1.e-100).below(rr)||!rr.below(D::fixed(1.e100)))return false;
-    Position n=relative.normalized();
-    V radial(n.x.single(),n.y.single(),n.z.single());
-    F up=dot(normal,radial),facing=-dot(normal,sight);
-    F stable=ease(sat((up-.83867f)*12.f));
-    live&=(up>.6f)&(facing>0.f)&(pixel>0.f)&(stable>0.f);
-    if(!any(live))return true;
-    F strength[4];int id;
-    if(!bedpacket::cell(n,id,strength))return false;
-    auto site=[&](int i)->const Station&{return active.sites[id+(i&1)+(i>>1)*Stride];};
-    F magnitude=0.f;
+// All points of `live` have the four stations of one cell round them. pixel: metres that a ray covers.
+inline void grouped(const Origin& o,V p,V normal,V sight,F height,F pixel,Mask live,F sand,V& tilt){
+    const Position relative{D::from(p.x)+D::fixed(o.eye.x),D::from(p.y)+D::fixed(o.eye.y),D::from(p.z)+D::fixed(o.eye.z)};const Position n=relative.normalized();
+    const V radial(n.x.single(),n.y.single(),n.z.single());const F up=dot(normal,radial),facing=-dot(normal,sight);live&=(up>.6f)&(facing>0.f)&(pixel>0.f);
+    F strength[4];int id;if(!any(live)||!bedpacket::cell(n,id,strength))return;
+    const auto site=[&](int i)->const Station&{return active.sites[id+(i&1)+(i>>1)*Stride];};F all(0.f);
+    for(int k=0;k<4;k++){strength[k]=sq(strength[k]*site(k).thickness);all=all+sq(strength[k]);}
+    live&=all>0.f;if(!any(live))return;
+    const F even=1.f/sqrtF(sel(live,all,F(1.f))),inv=1.f/hi(.012f,facing);const V slope=radial-normal*(1.f/sel(live,up,F(1.f)));const F steep=sqrtF(dot(slope,slope)),lies=smooth(.52f,.42f,steep);
     for(int k=0;k<4;k++){
-        strength[k]=sq(strength[k]*site(k).thickness);
-        magnitude=magnitude+sq(strength[k]);
+        const Station& a=site(k);const F share=even*strength[k]*lies;if(!any(live&(share>.001f)))continue;
+        const float grain=.00016f*a.fines+.000285f*(1.f-a.fines),length=450.f*grain;      // metres from crest to crest: half a decimetre for fine sand, more than one for coarse
+        const V ax=axis(a.along),ay=axis(a.across),wind=ax-radial*dot(ax,radial),beside=ay-radial*dot(ay,radial);const F climbs=dot(slope,wind),lee=smooth(.05f,.35f,0.f-climbs);
+        const V flow=wind-slope*.31f,du=flow+normal*(dot(flow,sight)*inv),dv=beside+normal*(dot(beside,sight)*inv);const F wide=pixel*sqrtF(dot(du,du)+.1f*dot(dv,dv));      // the slope turns them downhill; a pixel covers more ground along the view
+        if(!any(live&(wide<.8f*length)))continue;
+        const D x=n.inner(a.along)*radius-D::from(height)*.31,y=n.inner(a.across)*radius;const auto at=[&](double step){return lattice(x,y,step);};
+        const Lattice b=at(13.),c=at(6.),q=at(8.5*length);const F patch=windrows::patches(b.x,b.y,b.s,b.t,300),gusts=smooth(-.7f,.2f,windrows::patches(c.x,c.y,c.s,c.t,301));
+        const F wave=length*(1.f+2.f*hi(climbs,0.f))*(1.f-.4f*lee)*(1.f+.4f*patch),fits=wave/hi(wide,1.e-6f),seen=share*smooth(2.f,4.f,fits);if(!any(live&(seen>0.f)))continue;
+        const auto crests=windrows::crests(q.x,q.y,q.s,q.t,F(1.f),F(0.f),F(8.5f*length)/wave,302);
+        const F much=seen*(1.f/15.f)*(1.f-.85f*lee)*(.35f+.65f*gusts)*windrows::rise(crests,.8f*smooth(4.f,8.f,fits))*up*sand*(1.f/.689f);      // .689: the scale of loose soil in earth::facet
+        tilt=sel(live,tilt+flow*much,tilt);
     }
-    live&=magnitude>0.f;
-    if(!any(live))return true;
-    F gain=stable/sqrtF(sel(live,magnitude,1.f));
-    F inv=1.f/hi(.012f,facing);
-    V grade=radial-normal*(1.f/sel(live,up,1.f));
-    V delta(0.f);
-    F cosA=dot(normal,sun),cosB=dot(normal,amber),shadowA=0.f,shadowB=0.f;
-    Mask resolved=0;
-    for(int k=0;k<4;k++){
-        F part=gain*strength[k];
-        Mask take=live&(part>.001f);
-        if(!any(take))continue;
-        const Station& a=site(k);
-        const double diameter=.00016*a.fines+.000285*(1.-a.fines);
-        const float lambda=float(impact::correlation*diameter);
-        V ax=axis(a.along),ay=axis(a.across);
-        V drift=ax-radial*dot(ax,radial)-grade*.31f;
-        V cross=ay-radial*dot(ay,radial);
-        V du=drift+normal*(dot(drift,sight)*inv),dv=cross+normal*(dot(cross,sight)*inv);
-        F footprint=pixel*sqrtF(dot(du,du)+.1f*dot(dv,dv));
-        F period=footprint/lambda;
-        take&=period<.72f;
-        if(!any(take))continue;
-        F resolve=ease(sat((.72f-period)/.44f))/(1.f+sq(period)*1.644934f);
-        F local=resolve*part;
-        D x=(n.inner(a.along)*10000000.-D::from(height)*.31)/D::fixed(16.*diameter);
-        D y=(n.inner(a.across)*10000000.)/D::fixed(36.*diameter);
-        Quad q=read(x,y,footprint/float(16.*diameter),take);
-        F dx=(q.v[0]-128.f)/640.f,dy=(q.v[1]-128.f)/1080.f;
-        F left=(q.v[2]/1280.f)*resolve,right=(q.v[3]/1280.f)*resolve;
-        delta=sel(take,delta-(drift*dx+cross*dy)*(up*local),delta);
-        F energy=local*part;
-        shadowA=sel(take,shadowA+energy*occult(sun,cosA,drift,left,right,up),shadowA);
-        shadowB=sel(take,shadowB+energy*occult(amber,cosB,drift,left,right,up),shadowB);
-        resolved|=take;
-    }
-    if(any(resolved)){
-        tilt=sel(resolved,tilt+delta*(sand/.689f),tilt);
-        main=sel(resolved,main*(1.f-sat(sand*shadowA)),main);
-        other=sel(resolved,other*(1.f-sat(sand*shadowB)),other);
-    }
-    return true;
 }
-inline void illuminate(const Origin& o,V p,V normal,V d,F h,F pitch,F sand,V sun,V amber,
-                       V& tilt,F& main,F& other){
+inline void illuminate(const Origin& o,V p,V normal,V d,F h,F pitch,F sand,V& tilt){
     Mask live=(sand>0.f)&(pitch<.085f);
-    if(!any(live)||grouped(o,p,normal,d,h,pitch,live,sand,sun,amber,tilt,main,other))return;
-    impact::illuminate(o,p,normal,d,h,pitch,sand,sun,amber,tilt,main,other);
+    while(live){      // a packet across the border of two cells takes them one after the other
+        const int first=__builtin_ctz(unsigned(live));const Region own=locate(o.site(p,first));Mask take=0;for(int i=first;i<16;i++)if((live>>i&1)&&locate(o.site(p,i)).a==own.a)take|=Mask(1u<<i);
+        if(own.valid)grouped(o,sel(take,p,V(p.x.v[first],p.y.v[first],p.z.v[first])),normal,d,h,pitch,take,sand,tilt);
+        live&=~take;
+    }
 }
 } // namespace peri::dunes::ripplepacket
 #include "earth.hpp"
@@ -3462,8 +3379,9 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     if(dunes::enabled(0)&&id==0&&frame.desert.possible(p)){
         V tilt(0);F sand=0,dried=0;
         const F bare=layer-frame.desert.rise;
+        V under=g;if constexpr(shading)under=bedGradient-foldTilt;      // sand lies on the shape of the ground: stones and cracks under a metre wide are buried in it
         F resolved=0;const F worked=frame.solved.count?hi(riverCover,frame.solved.inside(p,true)):riverCover;
-        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low-frame.sheetShift+ground.pool.head,F(-1.e6f)),margin,worked,g,desertPan,dried,desertRock,&resolved);
+        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low-frame.sheetShift+ground.pool.head,F(-1.e6f)),margin,worked,under,desertPan,dried,desertRock,&resolved);
         // A pair at elevations +/-a shares 2H of mobile sand. Each
         // contact gets H - clamp(a,-H,H). Deep sand conceals the local
         // clast relief and its gradient, leaving broader land intact.
@@ -3486,12 +3404,11 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 if(any(changed)){
                     const F fraction=ease(sat((thick-.02f)/.72f));
                     // Recover the existing derivative before coverage mixing.
-                    const V gradient=mask((tilt-g)*hi(sand,.05f),sand>0.f);
+                    const V gradient=mask((tilt-under)*hi(sand,.05f),sand>0.f);
                     const F sign=sel(stoneRelief<0.f,F(-1.f),F(1.f));
                     const F carried=sel(spare<pile,-sign,sign)*mobile;
-                    const V settled=gradient*sel(absF(stoneRelief)<spare,F(1.f),1.f-carried)
-                        -mask(stoneGrade*mobile,absF(stoneRelief)<spare);
-                    tilt=sel(changed,g+settled*(1.f/hi(fraction,.05f)),tilt);
+                    const auto buried=absF(stoneRelief)<spare;      // a stone that stands out keeps its own faces
+                    tilt=sel(changed,mix(g,under,mask(mobile,buried))+gradient*(sel(buried,F(1.f),1.f-carried)*(1.f/hi(fraction,.05f))),tilt);
                     sand=sel(changed,fraction,sand);
                 }
             }
@@ -3510,9 +3427,9 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                     auto adjust=[&](float a,float b,double slope){
                         return b+((a-b)*inherited+float(slope))*scale;
                     };
-                    tilt.x.v[i]=adjust(tilt.x.v[i],g.x.v[i],clip.tilt.x);
-                    tilt.y.v[i]=adjust(tilt.y.v[i],g.y.v[i],clip.tilt.y);
-                    tilt.z.v[i]=adjust(tilt.z.v[i],g.z.v[i],clip.tilt.z);
+                    tilt.x.v[i]=adjust(tilt.x.v[i],under.x.v[i],clip.tilt.x);
+                    tilt.y.v[i]=adjust(tilt.y.v[i],under.y.v[i],clip.tilt.y);
+                    tilt.z.v[i]=adjust(tilt.z.v[i],under.z.v[i],clip.tilt.z);
                     sand.v[i]=fraction;
                     const float keep=dunes::curve(clip.depth/.2f);
                     desertPan.v[i]*=keep;

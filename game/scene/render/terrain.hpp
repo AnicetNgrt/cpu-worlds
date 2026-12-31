@@ -1432,8 +1432,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     if(!waterOnly&&maySand){
                         soil.sand=bareSand*sat(1.f-column.frost)*(1.f-land.dune);      // the sheet has ripples of its own
                         dunes::ripplepacket::illuminate(frame.desert,hit.dp,contactNormal,d,h,pixelMeters,
-                                                 soil.sand,source.sun,source.amber,
-                                                 pattern.slope,mainPitch,secondPitch);
+                                                 soil.sand,pattern.slope);
                     }
                     if(!waterOnly)ground=seedbedLight::receive(frame,hit,d,contactNormal,coupled?V(0):ground,receiver,resolved,soil,pattern,
                                 grain*(1.f-ours),mix(grit,F(.5f),ours),lamina*(1.f-ours),outcrop,rough+unseen,coupled?hi(sea.wet,coat.damp):F(coat.damp),mainPitch,secondPitch,
