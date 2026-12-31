@@ -174,6 +174,7 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     compile_units(sorted(os.listdir(UNITS)), a.jobs)
     link(os.path.abspath(a.out))
+    by_hand.lost('odin')
 
 
 if __name__ == '__main__':
