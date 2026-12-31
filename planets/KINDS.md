@@ -84,7 +84,7 @@ Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glac
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Lava plains and flows | thick melt, crust by the root of time | n | n | o | o | o | o | ground of even specks from space; lava strips and dotted sparks laid on the ground near |
 | Shield volcanoes and calderas | one hot spot, many flows | n | o | o | o | o | o | toy cones, all alike, strewn evenly |
-| Lava lakes and glowing cracks | melt that turns over | o | o | o | o | o | o | not looked at yet |
+| Lava lakes and glowing cracks | melt that turns over | o | n | n | n | n | o | plates near the eye are smooth, without the wrinkles of a real skin |
 | Sulphur plains and frost | gas settles by temperature | n | o | o | o | o | o | camouflage of round blobs from 300 km |
 | Ash dunes | dense gas moves ash | - | - | - | - | - | - | does not exist yet |
 | Ash and gas clouds | plumes in heavy air | o | o | o | o | o | o | the same dark smoke ball again and again, floating |

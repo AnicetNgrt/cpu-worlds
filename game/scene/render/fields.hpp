@@ -1158,7 +1158,9 @@ constexpr CurveSupport curveSupport(int id,float scale,float gate,float adapt){
 // scale corrugations while the lighting assumes a smooth shoulder.
 inline constexpr float fringeScale[4]={2.24f,1.29f,.655f*.201f,.23f*.201f};
 #include "vault.hpp"
+#include "lakes.hpp"
 struct Frame {
+    lakes::Field melt;
     vault::Rock carved{};
     PolarLens detector{};
     WaterBoundary boundary{};
@@ -1394,6 +1396,17 @@ struct Frame {
     void atSite(int which,double x,double y,double z){
         init<false,void,true>(which,x,y,z);
     }
+    // Pits with melt: the one at this point, and for a picture all round it.
+    double open(double x,double y,double z,double before){
+        melt.count=0;melt.own=before;
+        if(lakes::digging()||(projection>0.f&&altitude>1500000.f))return before;      // from there the widest is less than a pixel
+        for(int band:lakes::BANDS){
+            const auto& b=basis[band];const double w=wavelength[band],bend=.075*layers[band-1].origin;
+            const int i=int(std::floor((x*b[0]+y*b[1]+z*b[2])/w+.391*bend)),j=int(std::floor((x*b[3]+y*b[4]+z*b[5])/w-.277*bend)),k=int(std::floor((x*b[6]+y*b[7]+z*b[8])/w+.197*bend)),n=projection>0.f?(band==2?4:6):0;
+            for(int c=-n;c<=n;c++)for(int d=-n;d<=n;d++)for(int e=-n;e<=n;e++)melt.add(lakes::pit(band,i+c,j+d,k+e),x,y,z);
+        }
+        melt.close();return melt.init(x,y,z,before);
+    }
     template<bool rooting=false,class Source=void,bool pointOnly=rooting> void init(int which,double x,double y,double z,
                                            const nursery::Roots* samples=nullptr,int lane=0)
 #if defined(PART_FRAME)||defined(PART_LOFT)
@@ -1495,6 +1508,7 @@ struct Frame {
         }
         double older=ground+fracture;
         if(id==2)older=land.init(x*scale,y*scale,z*scale,older);
+        if(id==3)older=open(x*scale,y*scale,z*scale,older);
         double built=id>=2?grade.init(id,x/len,y/len,z/len,older,rubble):ground;
         // Build the dry sill first. Reapplying it to the solved
         // river would lift the free surface at each crossing.
@@ -2364,6 +2378,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         V none;F fresh;const F z=frame.land.height<false>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,none,fresh);
         return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
     }
+    if constexpr(fixedId==3&&!shading)if(F z;frame.melt.level(p,z))return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};       // a ray on level melt needs none of the ground it covers
     landsheet::Here known;landsheet::Reach river;F knownGround(0.f),knownLake(0.f),knownRough(0.f),knownSnow(0.f),knownSand(0.f),knownWet(0.f),knownDune(0.f);V knownSlope(0.f);
     if constexpr(fixedId==0)if(landsheet::on()){
         known=frame.landSheet.at(p,footprint);
@@ -3525,6 +3540,13 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             joints.h=joints.h*kept;joints.amount=joints.amount*kept;joints.chip=joints.chip*kept;joints.gradient=joints.gradient*kept;
         }
     }
+    if constexpr(fixedId==3)frame.melt.join<shading>(p,footprint,layer,g,bedGradient,[&](F kept){      // level melt has none of the forms of the ground it covers
+        if constexpr(shading){
+            vein=vein*kept;crust=crust*kept;ridges=ridges*kept;residual=residual*kept;dune=dune*kept;fine=fine*kept;grain=grain*kept;
+            missing.height=missing.height*sq(kept);missing.slope=missing.slope*sq(kept);missing.vein=missing.vein*kept;missing.rock=missing.rock*kept;
+            joints.h=joints.h*kept;joints.amount=joints.amount*kept;joints.chip=joints.chip*kept;joints.gradient=joints.gradient*kept;
+        }
+    });
     if(id>=2)frame.grade.apply<shading>(p,frame.level,layer,rubble,rubbleSlope,g,bedGradient,missing.height,missing.slope);
     if constexpr(fixedId==3||fixedId==4)if(dunes::enabled(fixedId)&&frame.desert.possible(p)){
         V tilt(0);F sand=0,dried=0;const F bare=layer-frame.desert.rise;
@@ -3610,4 +3632,60 @@ inline auto evaluate(const Frame& frame,V p,F distance,F footprint,F oblique=1){
     if(frame.id==4)return planetSurface<shading,4>(frame,p,distance,footprint,oblique);
     return planetSurface<shading,-1>(frame,p,distance,footprint,oblique);
 }
+#ifdef PART_FRAME
+// A pit stands over a vent, in the middle of its shield: found by undoing the bend of the ground's own lattice.
+const lakes::Pit* lakes::pit(int layer,int i,int j,int m){
+    const double R=planets[3][0]*1.e6,w=wavelength[layer];const uint32_t hash=uint32_t(i)*pitchX+uint32_t(j)*pitchY+uint32_t(m)*pitchZ+uint32_t(int(planets[3][3])+layer*231)*0x29184e6du;
+    if(types[3][layer]!=13||dice(hash+0x51u)>(layer==2?.17f:.15f))return nullptr;
+    const double ex=i+.5+.132*corner(hash),ey=j+.5+.132*corner(hash+pitchX),ez=m+.5+.132*corner(hash+pitchY);
+    if(std::abs(std::sqrt(ex*ex+ey*ey+ez*ez)-R/w)>.15)return nullptr;
+    struct Slot {int i=0,j=0,m=0,layer=-1;bool open=false;Pit pit;};
+    static thread_local auto near=std::make_unique<Slot[]>(1024);const auto known=[&](const Slot& s){return s.layer==layer&&s.i==i&&s.j==j&&s.m==m;};
+    Slot& own=near[(hash*0x7feb352du)>>22];if(known(own))return own.open?&own.pit:nullptr;
+    // One thread finds a pit for all.
+    static auto all=std::make_unique<Slot[]>(8192);static std::array<std::mutex,64> gate;static thread_local auto site=std::make_unique<Frame>();
+    const uint32_t at=(hash*0x7feb352du)>>19;const std::lock_guard<std::mutex> hold(gate[at&63]);Slot& s=all[at];
+    if(known(s)){own=s;return own.open?&own.pit:nullptr;}
+    s.i=i;s.j=j;s.m=m;s.layer=layer;s.open=false;digging()=true;
+    const auto& b=basis[layer];double a=ex,h=ey,c=ez,n[3];
+    const auto place=[&]{const double f=1./std::sqrt(a*a+h*h+c*c);for(int d=0;d<3;d++)n[d]=(a*b[d]+h*b[3+d]+c*b[6+d])*f;};place();
+    for(int step=0;step<4;step++){
+        site->init(3,n[0],n[1],n[2]);if(step==3)break;
+        const double bend=.075*site->layers[layer-1].origin;a=ex-.391*bend;h=ey+.277*bend;c=ez-.197*bend;place();
+    }
+    Pit& p=s.pit;p.heat=site->layers[layer].originTint;p.key=hash;
+    if(p.heat>.45f){
+        const float r=dice(hash+0x52u),q=dice(hash+0x53u),turn=6.2831853f*dice(hash+0x54u);const bool great=layer==2;
+        p.radius=great?330.f+750.f*r*r:28.f+62.f*r;const double deep=great?70.+.09*p.radius+60.*q:18.+30.*q,middle=site->scalarHeight*1.e6;
+        for(int d=0;d<3;d++)p.at[d]=n[d]*R;
+        // Never fuller than the lowest point round it lets it be.
+        const double k=1./std::sqrt(n[0]*n[0]+n[2]*n[2]),e[3]={n[2]*k,0,-n[0]*k},o[3]={-n[1]*n[0]*k,1./k,-n[1]*n[2]*k};double least=1.e9,mean=0.;
+        for(int d=0;d<12;d++){const double t=.5235987755983*d,x=1.7*p.radius*std::cos(t),y=1.7*p.radius*std::sin(t);site->init(3,n[0]*R+e[0]*x+o[0]*y,n[1]*R+e[1]*x+o[1]*y,n[2]*R+e[2]*x+o[2]*y);const double z=site->scalarHeight*1.e6;least=std::min(least,z);mean+=z*(1./12);}
+        p.level=std::min(middle-deep,least-.4*deep);p.wall=std::clamp(float(.52*(mean-p.level)),.16f*p.radius,1.1f*p.radius);
+        p.lobe[0][0]=p.lobe[0][1]=0.f;p.lobe[0][2]=.80f*p.radius;
+        for(int d=1;d<3;d++){const float t=turn+(d==1?0.f:1.7f+1.9f*q),far=(.38f+.16f*dice(hash+0x60u+d))*p.radius;p.lobe[d][0]=far*std::cos(t);p.lobe[d][1]=far*std::sin(t);p.lobe[d][2]=(.50f+.14f*dice(hash+0x70u+d))*p.radius;}
+        const float drift=6.2831853f*dice(hash+0x55u);p.way[0]=std::cos(drift);p.way[1]=std::sin(drift);s.open=true;
+    }
+    digging()=false;own=s;return own.open?&own.pit:nullptr;
+}
+const lakes::Pit* lakes::reaching(double x,double y,double z){
+    for(int layer:BANDS){
+        // The bend of the lattice is less than a twentieth of a cell and a pit stands far from the edges of its own.
+        const auto& b=basis[layer];const double w=wavelength[layer];
+        for(int turn=0;turn<27;turn++){
+            const double e[3]={.05*(turn%3-1),.05*(turn/3%3-1),.05*(turn/9-1)};int at[3];bool first=true;
+            for(int d=0;d<3;d++){const double q=(x*b[3*d]+y*b[3*d+1]+z*b[3*d+2])/w;at[d]=int(std::floor(q+e[d]));first=first&&(e[d]==0.||at[d]!=int(std::floor(q)));}
+            if(!first)continue;
+            if(const Pit* p=pit(layer,at[0],at[1],at[2])){const double a=p->at[0]-x,h=p->at[1]-y,c=p->at[2]-z,far=1.45*p->radius+p->wall;if(a*a+h*h+c*c<far*far)return p;}
+        }
+    }
+    return nullptr;
+}
+bool lakes::inside(double x,double y,double z){
+    const double k=planets[3][0]*1.e6/std::sqrt(x*x+y*y+z*z);x*=k;y*=k;z*=k;
+    const Pit* p=reaching(x,y,z);if(!p)return false;
+    static thread_local auto one=std::make_unique<Field>();one->count=0;one->add(p,x,y,z);one->close();
+    return !any(one->ground(V(0.f))>.5f);
+}
+#endif
 } // namespace peri::geo

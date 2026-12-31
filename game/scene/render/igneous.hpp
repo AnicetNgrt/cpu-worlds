@@ -363,6 +363,9 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         parent=crust.field;
     }
     F ventHeat=smooth(.038f,.881f,s.dune);
+    if(frame.melt.count){       // walls of a pit are old rock; its melt draws itself (lake-crust.hpp)
+        const F open=frame.melt.ground(hit.dp);ventHeat=ventHeat*open;split=split*open;lay.hot=lay.hot*open;lay.fed=lay.fed*open;
+    }
     F apron=smooth(.063f,.711f,s.crust);
     F flow=smooth(1.045f,.106f,flowGrade);
     // Only young lava glows: in its channel, at its fronts, between its newest lobes. The rest is rock, however low it lies.

@@ -29,7 +29,7 @@ Simulates five planets from the crust up, and refines them down to 30 cm. Out: [
 | Ice and snow, Glacia | `simulate/ice.*`, `simulate/snow.*`, `refine/snow.hpp`, `check/snow*`, `check/valleys.py`, `simulate/glacia.cpp`, `live/glacia_*`, `rules/glacia.md` |
 | Wind and sand | `simulate/wind.*`; dunes of a region: `simulate/dunes.cpp` |
 | Coasts and water | `simulate/coast.*`, `materials/water.*` |
-| Volcanoes, Vesper | `simulate/lava.*`, `simulate/vesper.cpp`, `rules/vesper.md` |
+| Volcanoes, Vesper | `simulate/lava.*`, `simulate/vesper.cpp`, `rules/vesper.md`; lava lakes: `game/scene/render/lakes.hpp`, `lake-crust.hpp` |
 | Impacts, Cinder | `simulate/impacts.*`, `simulate/cinder.cpp`, `rules/cinder.md` |
 | Gas planet and rings, Aurelia | `simulate/gas.*`, `simulate/rings.*`, `simulate/aurelia.cpp`, `rules/aurelia.md` |
 | Soil and plants | `simulate/plants.*`, `plants/`, `state/plants.def` |

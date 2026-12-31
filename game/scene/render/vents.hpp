@@ -228,6 +228,7 @@ struct Eruptions {
                 }
                 double base=radius+site.scalarHeight*1.e6;
                 root={i,j,m,layer,u*base,v*base,w*base,site.up,site.layers[layer].originTint};
+                if((layer==8||(layer==5&&!lakes::pit(layer,i,j,m)))&&lakes::inside(u*radius,v*radius,w*radius))root.heat=0.f;       // drowned in a lake of melt
             }
             float heat=root.heat;
             if(heat<.017f)continue;
@@ -245,6 +246,8 @@ struct Eruptions {
                 activity*=.493f+1.664f*rate;
             }
             Vent vent{relative,root.up,float(length),heat,activity,layer,hash};
+            // A lake of melt throws up no ash: thin pale gas leaves it over the upwelling, three times as high as the lake is wide.
+            if(const auto* pit=layer==8?nullptr:lakes::pit(layer,i,j,m)){vent.scale=6.f*pit->radius/((layer==5?.178f:.102f)*(.481f+.637f*heat));vent.activity*=.30f;vent.steam=.35f;vent.open=1.f;vent.glow=0.f;}
             events.push_back(vent);
             plume(vent,far);
         }

@@ -331,6 +331,7 @@ struct Outcrops {
         double distance=length(delta);
         if(distance>reach)return;
         if(opencut::gone(c.nearBody,q.center.x,q.center.y,q.center.z,.5*double(q.extent)))return;
+        if(c.nearBody==3&&lakes::inside(q.center.x,q.center.y,q.center.z))return;
         float fade=float(smoothD((reach-distance)/(.307*reach)));
         Vec p=delta.single();
         float radius=float(q.extent)*1.018f;

@@ -156,6 +156,16 @@ Tools in `planets/live/`. They fill files the game already reads, so the game's 
 | 13,500 km | dark plains, yellow haze, glowing points at night | everything above |
 | 30,000 km | disc with bright cloud and dark land | everything above |
 
+## Lava lakes
+
+Drawn from the live ground itself, no map: [`lakes.hpp`](../../game/scene/render/lakes.hpp) for the form, [`lake-crust.hpp`](../../game/scene/render/lake-crust.hpp) for the look. The feet stand on the same rule through `land.node`.
+
+- Where a strong vent's store has drained, its roof falls in: a pit of a few joined collapses. About one vent in six. Many small ones, 60 to 180 m wide; about 11,600 great ones, 0.7 to 2.2 km wide.
+- Melt fills the pit up to a level below the lowest point of its rim and stands flat.
+- Walls cut through old flows that lie one on the other, none as thick as the next, and break along two sets of upright joints. Two benches show where the melt stood before, and a dark glaze its last high mark.
+- Crust forms where melt wells up on one side, drifts across as plates that grow colder and larger, and sinks at the other side. Gas breaks through there.
+- Lava streams end at a pit; no loose rock lies in one, and no small vent stands in one. Its own vent gives only thin gas.
+
 ## How it is checked
 
 - `make lava-check` pours the same lava on slopes turned to six angles. It must run straight down (at most 2.8° off), equally far (within 2%, with cells of 125 m or 250 m), and no lava may get lost (under 0.01%).

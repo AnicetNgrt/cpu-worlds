@@ -50,7 +50,7 @@ struct Source {
             // The very same conductive channel fields which heat the
             // rock in the opaque surface shader anchor the hot jets.
             heat=std::max(hot(f,8),hot(f,10));
-            strength=smoothD((8910.-elevation)/1820.)*smoothD((heat-.077)/.28);
+            strength=lakes::inside(up.x*r,up.y*r,up.z*r)?0.:smoothD((8910.-elevation)/1820.)*smoothD((heat-.077)/.28);
         }
         if(id==4){
             double pressure=std::abs(f.layers[7].origin);

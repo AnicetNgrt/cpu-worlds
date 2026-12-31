@@ -120,6 +120,7 @@ struct Artery {
                 if(score>best){pick=j;best=score;}
             }
             if(pick<0)break;
+            const D there=root+q[pick];if(lakes::inside(there.x,there.y,there.z))break;      // it falls into a lake of melt
             auto& next=knots[count++];
             next.point=q[pick];
             next.z=h[pick];

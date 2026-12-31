@@ -1,6 +1,6 @@
 // land.node: the added heights of the new landforms, compiled from the picture's own headers. No copy of any rule in here.
 //   rise(p)  p: Float64Array(8). In: p[0] body, p[1..3] the point in metres from the planet's centre (unit direction times radius).
-//            Out: p[4] metres of solved land (PERI_RANGES, PERI_VALLEYS) and, on Cinder, of craters (PERI_CRATERS=1), p[5] how far inside a solved square, 0 to 1
+//            Out: p[4] metres of solved land (PERI_RANGES, PERI_VALLEYS) and, on Cinder, of craters (PERI_CRATERS=1), on Vesper of pits with melt, p[5] how far inside a solved square, 0 to 1
 //   sand(p)  In: p[0..3], p[6] ground, p[8] lake stage, p[9] bank margin in metres, p[10] water cover. Out: p[7] metres of sand (PERI_RAIN)
 //   dryness(p)  In: p[0..3]. Out: p[4] how bare the yearly climate leaves the ground of Pelagos, 0 to 1 (PERI_RAIN). Not where the land sheet has plants of its own
 #include <node_api.h>
@@ -21,7 +21,16 @@ namespace peri{using namespace std;}
 #include "dunes.hpp"
 #endif
 static double* asked(napi_env e,napi_callback_info i,size_t minimum=8){size_t n=1;napi_value a[1];napi_get_cb_info(e,i,&n,a,nullptr,nullptr);napi_typedarray_type t;size_t k=0;void* d=nullptr;if(n<1||napi_get_typedarray_info(e,a[0],&t,&k,&d,nullptr,nullptr)!=napi_ok||t!=napi_float64_array||k<minimum){napi_throw_type_error(e,nullptr,minimum==8?"Float64Array(8)":"Float64Array(11)");return nullptr;}return static_cast<double*>(d);}
-static napi_value rise(napi_env e,napi_callback_info i){double* p=asked(e,i);if(!p)return nullptr;const int b=int(p[0]);p[4]=peri::ranges::height(b,p[1],p[2],p[3])+(b==0?peri::valleys::height(p[1],p[2],p[3]):0.);
+// Metres that a pit of Vesper with melt in it takes from the ground or adds to it (lakes.hpp).
+static double melt(double x,double y,double z){
+    using namespace peri::geo;
+    if(!lakes::reaching(x,y,z))return 0;
+    static thread_local auto h=std::make_unique<Frame>();
+    h->init(3,x,y,z);const double now=h->scalarHeight;
+    lakes::digging()=true;h->init(3,x,y,z);lakes::digging()=false;
+    return (now-h->scalarHeight)*1.e6;
+}
+static napi_value rise(napi_env e,napi_callback_info i){double* p=asked(e,i);if(!p)return nullptr;const int b=int(p[0]);p[4]=peri::ranges::height(b,p[1],p[2],p[3])+(b==0?peri::valleys::height(p[1],p[2],p[3]):b==3?melt(p[1],p[2],p[3]):0.);
 #ifdef WITH_CRATERS
     // as in put-craters.py: the first lane, straight above the point
     if(b==2&&peri::craters::on()){const double r=1/std::sqrt(p[1]*p[1]+p[2]*p[2]+p[3]*p[3]);const auto hit=peri::craters::field(p+1,peri::V(0.f),peri::V(peri::F(float(p[1]*r)),peri::F(float(p[2]*r)),peri::F(float(p[3]*r))),peri::F(0.f));alignas(64) float own[sizeof(peri::F)/4];__builtin_memcpy(own,&hit.height.v,sizeof(peri::F));p[4]+=own[0];}

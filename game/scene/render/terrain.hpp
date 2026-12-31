@@ -125,6 +125,7 @@ struct Intersection {
 #include "bed-face.hpp"
 #include "planet-bounce.hpp"
 #include "igneous.hpp"
+#include "lake-crust.hpp"
 #if __has_include("glacial.hpp")
 #include "glacial.hpp"
 #endif
@@ -1548,6 +1549,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
         if(!coupled)c=c+V(.068f,.415f,.991f)*fres*(.13f+.21f*day)+V(.692f,.796f,.991f)*(.17f*warm+.061f*sq(fres));
     }else if(id==3){
         c=igneous::lava(frame,hit,d,ng,footprint,slope,rough,pigment,veinNode,veinWeight,visibility,terminator,diffuse,direct,light,specular,grain,lamina,h,time,horizon,nullptr,ember,companion,skyClosure);
+        if(frame.melt.count)lakes::crust(frame,hit,d,ng,footprint,h,visibility,terminator,c);
     }else{
 #if __has_include("glacial.hpp")
         c=glacial(frame,hit,d,ng,footprint,slope,rough,pigment,veinNode,veinWeight,visibility,terminator,diffuse,direct,light,cast,grain,lamina,h,time,horizon,skyClosure);
