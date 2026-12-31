@@ -16,6 +16,7 @@ STACK = 32 << 20  # bytes for each thread, as the game's worker gets from its se
 PATIENCE = 600  # seconds without a sensible answer of the queue until this VM gives up
 IDLE = 900  # seconds without work until this VM ends, whoever else is there. A VM that waits for checks hears another number, `stay`
 VM = socket.gethostname()
+LIKE = 'getconf GNU_LIBC_VERSION; for f in fma avx2; do grep -m1 "^flags" /proc/cpuinfo | grep -qw $f || echo "the processor lacks $f"; done'  # The last bit of sin, exp and others depends on these. line.py and platform/deploy/builder/game.mjs have the same line
 NOTES = 20  # lines of one flight that are kept
 CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
 near = threading.local()  # one open connection per thread
@@ -550,7 +551,7 @@ subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets
 cpu = dict(map(str.strip, l.split(':', 1)) for l in open('/proc/cpuinfo') if ':' in l)
 cpu = f"{cpu.get('model name')} family {cpu.get('cpu family')} model {cpu.get('model')} stepping {cpu.get('stepping')} x{os.cpu_count()}"
 Player.take_over()
-born = {'host': address.rsplit(':', 1)[0], 'cores': 1 if Player.all else cores()}
+born = {'like': subprocess.run(['sh', '-c', LIKE], capture_output=True, text=True).stdout.splitlines(), 'host': address.rsplit(':', 1)[0], 'cores': 1 if Player.all else cores()}
 worked = float(os.environ.get('CPUW_WORKED') or time.time())  # when this VM last had work
 while True:
     job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, **born)
@@ -571,7 +572,7 @@ while True:
         os.environ['CPUW_WORKED'] = str(worked)
         os.execv(sys.executable, [sys.executable, f.name])
     elif not job.get('runs'):
-        why = gone or 'the queue sent it away'
+        why = gone or job.get('why', 'the queue sent it away')
         break
     elif not do(job):
         why = gone or 'a program or a flight did not come'

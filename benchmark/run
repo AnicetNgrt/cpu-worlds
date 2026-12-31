@@ -160,7 +160,9 @@ def program(private, language, commit, at_port='-'):
     send(private, vm, commit, ['game'], at)
     send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
     sent = time.time()
-    sha = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])['program']
+    made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
+    line(private, 'library', language, made['library'])
+    sha = made['program']
     built = time.time()
     boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{sha} 'user@[{address(private['BENCH_VM'])}]:bench/programs/'")
     print(f'{language} for {commit}: its source was there after {sent - began:.0f} s, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', flush=True)

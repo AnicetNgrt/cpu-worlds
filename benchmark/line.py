@@ -10,6 +10,7 @@ line.py checks                 what became of the last ones
 line.py want                   queues what is missing of a round, or starts one. JSON on stdin
 line.py worker                 worker.py beside this file is the one that VMs work with from now on
 line.py state                  one line of JSON: runs waiting, running and done, VMs, seconds of work left
+line.py library LANGUAGE NAME  the C library of the VM that built a program: that of the C++ program is the one that every VM must have
 line.py alarm WHY              what the page says is wrong ("" when it is over)
 line.py back VM...             their VMs stand on hosts of the live game and are deleted: their runs wait again
 line.py save ADDRESS           where a copy of queue.db goes every hour, over ssh
@@ -70,6 +71,7 @@ SILENT = 60  # seconds without a word until a run counts as lost,
 GONE = 180  # and until its VM is deleted
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
+LIKE = 'getconf GNU_LIBC_VERSION; for f in fma avx2; do grep -m1 "^flags" /proc/cpuinfo | grep -qw $f || echo "the processor lacks $f"; done'  # The last bit of sin, exp and others depends on these. worker.py and platform/deploy/builder/game.mjs have the same line
 BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken
 OF_ROUND = "language='cpp' and n >= 0 and key in (select key from run where language='cpp')"  # the timed C++ runs of the round
 CAMERA = 736  # bytes of one picture in a flight's file,
@@ -209,6 +211,9 @@ def make(top, language):
     """Builds a language's program. It may take 20 GB and 90 minutes, so this runs on a VM of its own and not beside the queue."""
     lock = open(f'{HOME}/{language}.lock', 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)  # after a new start of the keeper the build that it had begun goes on, and this one waits for it
+    library, *lacks = subprocess.run(['sh', '-c', LIKE], check=True, capture_output=True, text=True).stdout.splitlines()
+    if lacks:
+        raise SystemExit(f"This VM builds nothing: {', '.join(lacks)}")
     db, source = database(), language + source_of(top, LANGUAGES[language])
     if made := db.execute('select sha from program where source=?', (source,)).fetchone():
         sha = made['sha']
@@ -221,7 +226,15 @@ def make(top, language):
         subprocess.run(['tar', 'cf', f'{out}.tar.zst', '-I', 'zstd -T0 -12', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True)
         sha = put(f'{out}.tar.zst', 'programs')
         db.execute('insert or replace into program values(?,?)', (source, sha))
-    return {'program': sha}
+    return {'program': sha, 'library': library}
+
+
+def library(language, its):
+    """The C library of the VM that built the C++ program is the one that all others must have, build VMs and those that fly."""
+    if language == 'cpp':
+        tools(library=its)
+    elif its != (wanted := tools().get('library', its)):
+        raise SystemExit(f'{language} was built on a VM with {its} instead of {wanted}')
 
 
 def towns_of(track, towns):
@@ -851,9 +864,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Queue.last = now
         if 'host' in say:
             say['host'] = ':'.join(say['host'].split(':')[:4])  # the same for all VMs of one machine, see benchmark/run
-        new = not db.execute('select 1 from vm where name=?', (vm,)).fetchone()
-        db.execute('insert into vm(name, first, heard, started, cpu, host, cores) values(?,?,?,?,?,?,?) on conflict(name) do update set heard=?, left=null',
-                   (vm, now, now, say.get('started'), say.get('cpu'), say.get('host'), say.get('cores'), now))
+        new = 'cores' in say and not db.execute('select 1 from vm where name=? and (cores is not null or first < ?)', (vm, now - 300)).fetchone()  # it asks for work for the first time
+        db.execute('''insert into vm(name, first, heard, started, cpu, host, cores) values(?,?,?,?,?,?,?) on conflict(name) do update set heard=excluded.heard, left=null,
+                   started=coalesce(started, excluded.started), cpu=coalesce(cpu, excluded.cpu), host=coalesce(host, excluded.host), cores=coalesce(cores, excluded.cores)''',
+                   (vm, now, now, say.get('started'), say.get('cpu'), say.get('host'), say.get('cores')))
         if self.path != '/result' and db.execute('select 1 from vm where name=? and back=2', (vm,)).fetchone():  # see back()
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
@@ -891,6 +905,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute('update vm set left=? where left is null and heard < ?', (now, now - GONE))
         if say.get('code') != (code := tools()['worker']):  # it fetches the worker.py of now and starts again with it
             return {'renew': code}
+        (its, *lacks), wanted = say['like'], tools().get('library')
+        if why := ', '.join([f'{its} instead of {wanted}'] * (wanted not in (None, its)) + lacks):
+            db.execute('update vm set left=? where name=?', (now, vm))
+            return {'go': False, 'why': why}
         if new and self.poor(db, say, now):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
             return {'go': False}
@@ -1239,6 +1257,9 @@ if __name__ == '__main__':
         print(json.dumps(tools(worker=put(f'{os.path.dirname(os.path.abspath(__file__))}/worker.py', 'programs'))))
     elif do == 'state':
         print(json.dumps(state(database())))
+    elif do == 'library':
+        library(*rest)
+        print('{}')
     elif do == 'back':
         back(rest)
         print('{}')
