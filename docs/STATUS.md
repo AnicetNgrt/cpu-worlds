@@ -39,16 +39,16 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
 **Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). An answer takes 20 to 24 minutes, the goal is 10.
-**Live since 04:11 UTC, `8385d008`** (`73782517` with Vesper's bright nights and the stars near Aurelia): 250 of 250, no crash, 13 minutes from ask to answer, before 24. It costs the same as `076e861c`; at the Fjord and the volcano old and new flown in turn on one VM took 0.97 to 1.02 of the time. Known faults: Aurelia's storm from close is smeared, a birch stands on one arrival spot of Birch wood.
-**The version for 05:00 UTC** also brings the ropes of the rock towns and the ships drawn faster (`c6b4b61c`, `d3c2893d`): arrival at Rock island 132 to 104 billion cycles a picture, the wreck 132 to 113, one round each. Its 250 flights are their check.
-**The round is on `8385d008`** with 250 new flights since 04:14 UTC, all five languages since 04:18. The new flights stay at their places, about 25 travel on purpose. When players go back to an older version, as from 04:06 to 04:11 to `317aedff`, the round no longer follows.
+**Live since 04:11 UTC, `8385d008`:** 250 of 250, no crash. **Next, `9d37f0dd`, about 06:05 UTC:** 250 of 250, no crash, cost 0.98. The most changed picture of every flight was looked at: rings, Glacia's air, waterfalls and the harbours are as wanted, the black squares in Pass town are gone. Worse in two towns, Cave foundry (brown film) and Ocean capital (flat white); a repair is in test. Aurelia costs 1.6 on two flights, being measured again on one VM.
+**The check of `9d37f0dd` took 23 minutes,** the goal is 10. The one before stood still for 20: C++ compiled from nothing, then the queue failed at flights without a town (`1bb28599`).
+**The round is on `8385d008`** with 250 new flights since 04:14 UTC: 3,043 runs done, 14,190 wait. It starts again when `9d37f0dd` opens; all its languages are built.
 **The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. The page's scores are not touched: each language flies beside C++ on the same VM, all 8,232 pairs were checked. The check will count instructions instead, because cycles also grow on busy hosts.
 **Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed. In C++ 1 of 2,459 runs is wrong.
 **Speed against C++,** pairs on one VM, all rounds kept: Odin 0.95, Blood 0.81, FTLC 0.62, Rattle 0.51.
-**Wrong pictures, causes found:** two in the C++ build, repaired in `34f9d6a7`; with it Odin draws 180 of 180 test pictures like C++, and all 9 wrong flights of Blood are of this kind. In FTLC a mixed-up name under loose stones, 21 flights (`b5e6d823`). At Ship street a number too large for its type in Odin, repair in test. At Carved town the order in which FTLC goes through a table, repair in test.
+**Wrong pictures, causes found:** two in the C++ build (`34f9d6a7`), one in Odin (`e20bb691`, 150 test pictures equal), three in FTLC (`b5e6d823`, `8ec90489`). Still wrong in FTLC: Moon capital, Hamlet. C++ itself is unsteady at seven flights, mostly shores with trees; `97568c16` in the next version should cure most.
 **Rattle** runs 1.93 times the instructions of C++ for the same picture; fewer of them is the way, not another order of the code.
-**Lost runs:** 0.3 of 100, before 7.2.
-**Cost:** 79 dollars an hour for up to 400 VMs, 141 for the round on `076e861c`.
+**Pace:** 140 runs a minute at 04:00 UTC, 37 at 05:15, 57 at 05:27. A search for VMs by another area took the hosts away, and a new rule of ours sent too many VMs back (`933ec42c`). 537 runs since 05:00 have to fly again.
+**Cost:** 80 dollars an hour for 400 VMs; 101 so far for this round, 141 for the one on `076e861c`. 54 dead VMs were deleted at 05:27 UTC; the starter did not see them, repair in work.
 **Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
 **Next:** FTLC's pictures; towns ready faster; ground from ready tiles in the benchmark, tested: 3 times fewer cycles on one flight, the same pictures.
 
