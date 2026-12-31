@@ -14,8 +14,18 @@ OUT = os.path.expanduser(os.environ.get('CPUW_BUILD', '~/cpuw-build'))
 STORE = {'_Znwm': 'new', '_Znam': 'newv', '_ZnwmSt11align_val_t': 'newa', '_ZnamSt11align_val_t': 'newav',
          'mmap': 'mmap', 'mmap64': 'mmap64', 'munmap': 'munmap', 'fread': 'fread', '_ZNSi4readEPcl': 'stream',
          'getenv': 'getenv', 'exit': 'exit'}
+# The two compilers of all C++ here. -fwrapv: an int that grows too large goes round. Without it C++ allows any result, and g++ -O3
+# made one and the same number of the seeds salt*0x3d4d51cb.
+# KNOWN: of these functions a compiler works out calls with fixed arguments itself, and g++, which rounds better than glibc, gets
+# another last bit in every second cbrt. Now all are calls. clang asks glibc for double, only its float forms differ. To hold back
+# double too changes no picture of a town, but costs up to 4% more instructions there, because pow(x, 2) is then a call as well.
+# The -D stay: std::tanh(float) calls __builtin_tanhf, which g++ works out in spite of -fno-builtin-tanhf. So it gets glibc's name.
+# -frounding-math does the same for g++, but costs 2% of all cycles, because it also divides out every constant again.
+KNOWN = 'sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh exp exp2 expm1 log log2 log10 log1p pow cbrt hypot erf erfc'.split()
+GNU = ['g++', '-fwrapv', *(f'-fno-builtin-{f}{e}' for f in KNOWN for e in ('', 'f')), *(f'-D__builtin_{f}f={f}f' for f in KNOWN)]
+CLANG = ['clang++-18', '-fwrapv', *(f'-fno-builtin-{f}f' for f in KNOWN)]
 EXACT = ['-ffp-contract=off', '-fno-fast-math', '-fno-math-errno']
-HOST = ['g++', '-std=c++17', '-O3', *EXACT, '-mavx2', '-mfma', '-fopenmp']
+HOST = [*GNU, '-std=c++17', '-O3', *EXACT, '-mavx2', '-mfma', '-fopenmp']
 WORLD = ['-DPERI_SOLAR_WING', '-DPERI_GAS_ROWS', '-DPERI_COLUMNS', '-DPERI_SKY_REV=0x985723214b044a8aULL',
          '-DPERI_WATERSHED_REV=0x9a84d5d6fad46157ULL', '-DPERI_CIVIC', '-DPERI_WEATHER', '-DPERI_NATIVE']
 SCENE = [*HOST[:1], '-include', 'fstream', *WORLD, '-I.', *HOST[1:], '-Irender', '-Iparts', '-Ikit/civ/history/shared6', '-Ikit', '-Ikit/extra',
@@ -91,7 +101,7 @@ def place(p, flags):
     def make(cwd):
         for i in p.get('includes', []):
             os.makedirs(f'{cwd}/{i}', exist_ok=True)
-        cc, prefix = 'clang++-18', f"civ{p['slot']}_"
+        cc, prefix = CLANG, f"civ{p['slot']}_"
         if 'paired' in p:
             q, role = p['paired'], f"roles/{p['slot']}"
             for side, half in (('old', 'plain'), ('new', 'market')):
@@ -99,10 +109,10 @@ def place(p, flags):
                     os.makedirs(f'{cwd}/{i}', exist_ok=True)
                 os.makedirs(f'{cwd}/{side}')
                 work = f'{cwd}/{role}/{half}/source/tree/render'
-                run([cc, *flags, *(f'-I{cwd}/{i}' for i in q['halves'][half]), '-c', 'civ-city.cpp', '-o', f'{cwd}/{side}/abi.o'], work)
+                run([*cc, *flags, *(f'-I{cwd}/{i}' for i in q['halves'][half]), '-c', 'civ-city.cpp', '-o', f'{cwd}/{side}/abi.o'], work)
                 names = [(n, f'two_{side}_{n}') for n in sorted(q['public'])]
                 keep_only(f'{cwd}/{side}', 'abi.o', 'side.o', [b for _, b in names], names)
-            run([cc, '-std=c++17', '-march=x86-64-v3', '-O2', '-w', '-fno-exceptions', '-c', f'{role}/two.cpp', '-o', 'two.o'], cwd)
+            run([*cc, '-std=c++17', '-march=x86-64-v3', '-O2', '-w', '-fno-exceptions', '-c', f'{role}/two.cpp', '-o', 'two.o'], cwd)
             run(['ld', '-r', '-o', 'all.o', 'two.o', 'old/side.o', 'new/side.o'], cwd)
             open(f'{cwd}/public', 'w').write(''.join(n + '\n' for n in sorted(q['public'])))
             run(['objcopy', '--keep-global-symbols=public', 'all.o', 'city.o'], cwd)
@@ -110,19 +120,19 @@ def place(p, flags):
         inc = [f'-I{i}' for i in p.get('includes', [])]
         if 'units' in p:
             for u in p['units']:
-                run([cc, *u['flags'], '-c', u['unit'], '-o', u['object']], cwd)
+                run([*cc, *u['flags'], '-c', u['unit'], '-o', u['object']], cwd)
             run(['ld', '-r', '-z', 'noexecstack', *(u['object'] for u in p['units']), '-o', 'city.o'], cwd)
         else:
             if 'generator' in p:
                 g = p['generator']
-                run([cc, *flags, *inc, 'generate.cpp', '-pthread', '-o', 'generate'], cwd)
+                run([*cc, *flags, *inc, 'generate.cpp', '-pthread', '-o', 'generate'], cwd)
                 run(['./generate'], cwd)
                 table = open(f"{cwd}/{g['out']}", 'rb').read()
                 with open(f"{cwd}/{g['include']}", 'w') as f:
                     for i in range(0, len(table), 64):
                         f.write('"' + ''.join(f'\\x{b:02x}' for b in table[i:i + 64]) + '"\n')
             root = p.get('build_root', '.')
-            run([cc, *flags, *(f'-I{cwd}/{i}' if root != '.' else f'-I{i}' for i in p.get('includes', [])),
+            run([*cc, *flags, *(f'-I{cwd}/{i}' if root != '.' else f'-I{i}' for i in p.get('includes', [])),
                  '-c', f"{cwd}/{p['unit']}" if root != '.' else p['unit'], '-o', f'{cwd}/city.o'], f'{cwd}/{root}')
         public = {}
         for name in globals_of('city.o', cwd):
@@ -165,19 +175,19 @@ def steps():
     s['entry'] = worker(), entry, lambda d: run(entry, d)
     draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
     s['draw'] = worker(), draw, lambda d: run(draw, d)
-    join = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
+    join = [*GNU, '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', 'stream/join.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
     s['join'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, join, lambda d: run(join, d)
-    deal = ['g++', '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', '-Wextra', 'stream/deal.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
+    deal = [*GNU, '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', '-Wextra', 'stream/deal.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
     s['deal'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, deal, lambda d: run(deal, d)
     # The scene's own ground, so that players stand on what the picture shows. -I/usr/include/node: the headers of the system's Node.
-    land = ['g++', '-std=c++20', '-I/usr/include/node', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL',
+    land = [*GNU, '-std=c++20', '-I/usr/include/node', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL',
             *EXACT, '-O1', '-fPIC', '-fvisibility=hidden', '-fvisibility-inlines-hidden', '-fno-gnu-unique', '-Wl,-Bsymbolic-functions', '-w',
             '-shared', 'land/land-node.cpp', '-o', 'out.o']
     s['land'] = {**tree('scene'), **tree('land', 'land')}, land, lambda d: run(land, d)
     traffic = [*HOST, '-w', '-Ilines-1', '-Istructure', '-c', 'render/traffic-draw.cpp', '-o', 'out.o']
     s['traffic'] = {**tree('traffic'), 'core.h': 'scene/core.h', 'render/civ-lampvalue.hpp': 'scene/render/civ-lampvalue.hpp',
                     'render/traffic.hpp': 'scene/render/traffic.hpp'}, traffic, lambda d: run(traffic, d)
-    cable = ['clang++-18', '-std=c++17', *EXACT, '-march=x86-64-v3', '-w', '-O2', '-pthread', '-Isrc', '-Ikit/civ/structure', '-Ikit/civ/history/shared6',
+    cable = [*CLANG, '-std=c++17', *EXACT, '-march=x86-64-v3', '-w', '-O2', '-pthread', '-Isrc', '-Ikit/civ/structure', '-Ikit/civ/history/shared6',
              '-Ikit/civ/worlds/engine', '-Ikit/civ/fleet/engine', '-Ikit', '-c', 'src/civ-cable.cpp', '-o', 'raw.o']
 
     def make_cable(d):
@@ -186,14 +196,14 @@ def steps():
     s['cable'] = tree('cable'), cable, make_cable
     t = load('places/places.json')
     for c in t['controls']:
-        cmd = ['clang++-18', *c['flags'], '-c', c['source'], '-o', 'out.o']
+        cmd = [*CLANG, *c['flags'], '-c', c['source'], '-o', 'out.o']
         s['places-' + c['source'][:-4]] = load('places/controls/files.json'), cmd, lambda d, cmd=cmd: run(cmd, d)
     for p in t['places']:
         files = load(f"places/{p['folder']}/files.json")
         if 'paired' in p:
             files = {k: v for k, v in files.items() if not k.startswith('roles/') or k.startswith(f"roles/{p['slot']}/")}
         flags = p.get('flags', t['flags'])
-        s[p['name']] = files, [p, flags], place(p, flags)
+        s[p['name']] = files, [CLANG, p, flags], place(p, flags)
     s['core'] = tree('core'), ['rattle'], make_core
     return s
 

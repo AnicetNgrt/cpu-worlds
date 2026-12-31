@@ -72,7 +72,7 @@ def put(folder, files, change, parallel=False):
 def compile(name, folder, flags, unit):
     UNITS[name] = folder, unit, flags
     out = f'{WORK}/{name}.o'
-    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', *(f for f in flags if f not in DROP), '-c', unit, '-o', out],
+    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
                        cwd=folder, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f'{name}: {r.stderr[-2500:]}')

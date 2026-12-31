@@ -77,7 +77,7 @@ def write_walls(path, tree, place, of):
                 struct.pack_into('<2i', copy, 144 * k, (part + 1) % n, 0)
             f.write(struct.pack('<4Q', *(c for c, _ in arrays)) + box + b''.join(a for _, a in arrays))
     short = f'{t.b.OUT}/seat-near'
-    subprocess.run(['g++', '-O1', '-std=c++20', t.SEAT + '/near.cpp', '-ldl', '-o', short], check=True)
+    subprocess.run([*t.b.GNU, '-O1', '-std=c++20', t.SEAT + '/near.cpp', '-ldl', '-o', short], check=True)
     subprocess.run([short, t.draw.DATA + '/server/near.node', tree, path], check=True)
     with open(path + '.of', 'w', encoding='utf-8') as f:
         f.write(''.join(f'{sha(o)}  {os.path.basename(o)}\n' for o in of))

@@ -16,6 +16,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **In work:** near leaves and grass drawn once, light worked out once in the world, clouds with a new reader, arriving anywhere without a wait, the running world on VMs of our own so that nothing depends on the old ones. Its gas giant keeps its belts and colours for 6 hours, the weather of the other worlds is healthy after 3 days.
 **Cost of one 1920 x 1080 picture,** one VM with 16 cores, all 101 views, main at `11314d9`, CPU-seconds: worst 64 (Gorge city by day), then Moon capital 60, Ark 57, Rock island 52, Wheel city 52, Cave foundry 50; middle 15; cheapest 2. The goal is 6 everywhere, then 4, then 2. Rock island is 1.2 to 1.4 times faster since (`e7d38767`).
 **Stopped, with nothing on main:** towns 16 pixels at a time (1.10), another order of the program's code in memory (nothing), light kept on town walls by each VM (1.18), a predicted camera, a quarter of the points drawn (stripes and flicker), ground kept in patches, triangles for towns, smaller tile shapes and huge memory pages (1 to 5%).
+**The same picture in every language:** C++ no longer guesses at numbers that grow too large, and no compiler works out a sine by itself. 180 of 180 pictures equal Odin's, before 32 of 90; the Gulf's snow lies a little differently. It costs nothing.
 **The scene compiles in 28 parts:** a full build after a change in `terrain.hpp` takes 160 s, before 251.
 
 ## Planets

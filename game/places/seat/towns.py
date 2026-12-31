@@ -27,7 +27,7 @@ def compiled(name, command, files, how):
 def ground():
     """The live land as one function."""
     files = {**b.tree('scene'), 'ground.cpp': 'places/seat/ground.cpp'}
-    command = ['g++', '-std=c++20', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL', *b.EXACT, '-O1', '-w', '-c', 'ground.cpp', '-o', 'raw.o']
+    command = [*b.GNU, '-std=c++20', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL', *b.EXACT, '-O1', '-w', '-c', 'ground.cpp', '-o', 'raw.o']
 
     def make(d):  # the scene has kits of its own under the same names as the town's: only the one function may be seen
         b.run(command, d)
@@ -41,7 +41,7 @@ def town(name):
     files, unit = dict(b.load(f"places/{p['folder']}/files.json")), os.path.normpath(p['unit'])
     files[os.path.dirname(unit) + '/seat-town.cpp'] = 'places/seat/town.cpp'
     flags = [f for f in p.get('flags', FLAGS) if not re.match('-O', f)]
-    command = ['clang++-18', *flags, '-O1', f'-DUNIT="{os.path.basename(unit)}"', *(f'-I{i}' for i in p.get('includes', [])), '-c', os.path.dirname(unit) + '/seat-town.cpp', '-o', 'out.o']
+    command = [*b.CLANG, *flags, '-O1', f'-DUNIT="{os.path.basename(unit)}"', *(f'-I{i}' for i in p.get('includes', [])), '-c', os.path.dirname(unit) + '/seat-town.cpp', '-o', 'out.o']
 
     def make(d):
         for i in p.get('includes', []):
@@ -52,7 +52,7 @@ def town(name):
 
 def linked(name, *objects):
     exe = f'{b.OUT}/{name}'
-    b.run(['g++', '-pthread', '-no-pie', *objects, '-Wl,--unresolved-symbols=ignore-all', '-lgomp', '-o', exe], b.OUT)
+    b.run([*b.GNU, '-pthread', '-no-pie', *objects, '-Wl,--unresolved-symbols=ignore-all', '-lgomp', '-o', exe], b.OUT)
     return exe
 
 
