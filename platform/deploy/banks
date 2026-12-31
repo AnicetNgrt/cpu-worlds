@@ -7,14 +7,14 @@ Each VM starts from the saved image with the game's data. Four things are asked 
 replaced, up to 6 rounds:
 - near: less than 2 ms to the gateway and back. Every picture waits for its slowest VM, and other data centres are 9 to 45 ms away.
 - alone: no other VM of this project on its host.
-- quiet: at most 4% of the time lost to its host during a minute in which all its processors work.
+- quiet: at most 4% of the time lost to its host during a minute in which all its processors work, and no standstill of over 100 ms in that minute (see game/standstill.py).
 - wide: at least 10 MB/s to and from the builder in the better of two tries, one VM after the other. Some with a perfect ping get 4 MB/s, and then a version takes 20 minutes to load.
 Of those that have them, processor family 26 model 2 comes first: measured on 150 VMs it draws 1.15 times as fast as the mean. Only 1 VM in 40 is
 near and has it, so it is not asked for.
 Those that have the first three join the private network, where the fourth is tested, and get keys, feeds and data. `builder/game.mjs start` then gives them a version."""
 import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, time
 
-MOST, WAY, WIDE, MODEL, HELD = 4, 2.0, 10, '26/2', 40  # percent of processor time lost, ms, MB/s, family/model, and VMs at the same time
+MOST, STOOD, WAY, WIDE, MODEL, HELD = 4, 100, 2.0, 10, '26/2', 40  # percent of processor time lost, ms of standstill, ms, MB/s, family/model, and VMs at the same time
 if len(sys.argv) not in (2, 3): sys.exit(__doc__)
 count, hours = int(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) == 3 else 3
 here = pathlib.Path(__file__).resolve().parent
@@ -29,14 +29,16 @@ def run(*command, limit=120):
     return r.stdout.strip()
 
 def stolen(vm):
-    """Percent of the processor time that the host gave to others while all processors work."""
+    """Percent of the processor time that the host gave to others while all processors work, and the longest standstill in ms."""
     for _ in range(40):
         try: run(BOAT, 'ssh', vm, 'true', limit=20); break
         except Exception: time.sleep(3)
-    return float(run(BOAT, 'ssh', vm, '''read -r a <<< "$(grep '^cpu ' /proc/stat)"
+    clock = (here / 'game/standstill.py').read_text()
+    told = run(BOAT, 'ssh', vm, f"cat > /tmp/standstill.py <<'E'\n{clock}E\nsudo chrt -f 1 python3 /tmp/standstill.py 58 > /tmp/standstill &\n" + '''read -r a <<< "$(grep '^cpu ' /proc/stat)"
 for i in $(seq $(nproc)); do timeout 60 sh -c 'while :; do :; done' & done; sleep 60; read -r b <<< "$(grep '^cpu ' /proc/stat)"
 echo "$a
-$b" | awk '{for (i = 2; i <= 9; i++) t[NR] += $i; s[NR] = $9} END {printf "%.1f\\n", 100 * (s[2] - s[1]) / (t[2] - t[1])}' ''', limit=110).split()[-1])
+$b" | awk '{for (i = 2; i <= 9; i++) t[NR] += $i; s[NR] = $9} END {printf "%.1f\\n", 100 * (s[2] - s[1]) / (t[2] - t[1])}'; wait; cat /tmp/standstill''', limit=110).split()
+    return float(told[-3]), int(told[-2])
 
 def model(vm):
     for _ in range(40):
@@ -75,9 +77,9 @@ for _ in range(6):
         if far.get(vm, 99) < WAY and host(vm) not in taken: fit.append(vm); taken.add(host(vm))
     say(len(made), 'made,', sum(far.get(vm, 99) < WAY for vm in made), 'near,', sum(m == MODEL for m in models.values()), 'fast,', len(fit), 'near and alone')
     list(everyone.map(drop, [vm for vm in made if vm not in fit]))
-    for vm, lost in zip(fit, everyone.map(lambda vm: stolen(vm), fit)):
-        good = lost <= MOST and len(quiet) < count
-        say(vm, models[vm], f'{lost}% lost, {far[vm]} ms', '' if good else '-> deleted')
+    for vm, (lost, stood) in zip(fit, everyone.map(stolen, fit)):
+        good = lost <= MOST and stood <= STOOD and len(quiet) < count
+        say(vm, models[vm], f'{lost}% lost, stood still for {stood} ms at most, {far[vm]} ms away', '' if good else '-> deleted')
         if good: quiet.append(vm)
         else: drop(vm)
 

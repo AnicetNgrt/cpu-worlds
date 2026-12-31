@@ -252,16 +252,21 @@ const settings = (kind, extra) => Object.entries({...json(`${GAME}/settings/${ki
 
 const stop = (slot, at = alive()) => Promise.all(at.map(a => on(a, `sudo systemctl disable -q --now cpuw-${a === front ? 'gateway' : 'worker'}${slot} 2>/dev/null; true`)));
 
-// The gateway asks each a hundred times in ten seconds. Every picture waits for its slowest VM: one that lost 9% of its packets held up all pictures of a player
-const LOST = 3, FAR = 5; // percent, ms
-async function lines(banks) {
-  const told = await tell(front, `for a in ${banks.join(' ')}; do (echo $a $(ping -c 100 -i .1 -s 1200 -q $a | sed -nE 's/.* ([0-9.]+)% packet loss.*/\\1/p; s/^rtt [^=]*= [0-9.]*\\/([0-9.]*).*/\\1/p')) & done; wait`, '', 40);
-  return new Map(told.split('\n').map(l => l.split(' ')).map(([a, lost, ms]) => [a, {packets_lost: +lost, way_ms: +(ms ?? 999)}]));
+// The gateway asks each 200 times in ten seconds. Every picture waits for its slowest VM: one that lost 9% of its packets held up all pictures of a player
+const LOST = 3, FAR = 5, STOOD = 100; // percent, ms for the mean, and ms for the longest standstill of a VM and for the latest of its answers
+async function lines(banks, from = front) {
+  const told = await tell(from, `for a in ${banks.join(' ')}; do (echo $a $(ping -c 200 -i .05 -s 1200 -q $a | sed -nE 's/.* ([0-9.]+)% packet loss.*/\\1/p; s/^rtt [^=]*= [0-9.]*\\/([0-9.]*)\\/([0-9.]*).*/\\1 \\2/p')) & done; wait`, '', 40);
+  return new Map(told.split('\n').map(l => l.split(' ')).map(([a, lost, ms, latest]) => [a, {packets_lost: +lost, way_ms: +(ms ?? 999), latest_ms: +(latest ?? 999)}]));
 }
+// Some hosts give a VM nothing for up to 0.3 s now and then. The mean of the stolen time hides it, so a clock on the VM looks (see game/standstill.py): the longest time in ms, and how many over 15
+const CLOCK = readFileSync(import.meta.dirname + '/../game/standstill.py', 'utf8');
+const stood = async (banks, seconds) => new Map((await Promise.all(banks.map(a => tell(a, `sudo chrt -f 1 python3 - ${seconds}`, CLOCK, seconds + 20).then(t => [a, {stood_ms: +t.split(' ')[0], stood_often: +t.split(' ')[1]}], () => null)))).filter(Boolean));
 async function fit(banks) {
-  const ways = await lines(banks), good = banks.filter(a => ways.get(a)?.packets_lost <= LOST && ways.get(a).way_ms <= FAR), bad = banks.filter(a => !good.includes(a));
+  const [ways, still] = await Promise.all([lines(banks), stood(banks, 20)]);
+  for (const [a, w] of ways) Object.assign(w, still.get(a));
+  const good = banks.filter(a => { const w = ways.get(a); return w?.packets_lost <= LOST && w.way_ms <= FAR && w.latest_ms <= STOOD && w.stood_ms <= STOOD; }), bad = banks.filter(a => !good.includes(a));
   if (bad.length) console.log(JSON.stringify({bad_line: Object.fromEntries(bad.map(a => [a, ways.get(a) ?? 'silent']))}));
-  if (!good.length) throw Error('None of these VMs has a good line to the gateway');
+  if (!good.length) throw Error('None of these VMs is good enough');
   return good;
 }
 async function start(slot, ...asked) {
@@ -446,16 +451,25 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // The hosts under all these VMs, as the first four groups of their IPv6 address, are in ~/cpuw/hosts-away.json: heavy jobs of the project stay off them.
 const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19, LOADING = 600; // seconds that a worker may take from its start until it draws, usually 300
 // Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
-// than the middle one, or has a bad line (see `lines`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
+// than the middle one, or has a bad line (see `lines`), or stands still (see `stood`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
 // over what it had begun, as long as ENOUGH of them draw. Then the version is filled up to WANT from ~/cpuw/waiting.json, addresses of VMs that `bank` took in and that have nothing
 // to do. A player gets at most ENOUGH, so the rest stands ready, loaded with this version. What was found and done is in ~/cpuw/exchanges.jsonl
 const lately = new Map;
 let joining = false;
+const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
+// A gateway that stood still, or got late answers from most drawing VMs, twice in five rounds: an ALARM with the numbers. Nobody is sent to the other gateway by that
+const troubled = new Map;
+function alarm(rows) {
+  for (const r of rows) if (r.role !== 'drawing' && r.role !== 'spare' && !r.silent) {
+    const all = [...troubled.get(r.address) ?? [], r].slice(-5), bad = all.filter(x => x.stood_ms > STOOD || x.late_vms > x.asked_vms / 2);
+    troubled.set(r.address, bad.length > 1 ? [] : all); // said again only after two more
+    if (bad.length > 1) say({ALARM: r.role, machine: r.machine, rounds: bad.map(({at, stood_ms, stood_often, late_vms, asked_vms, stolen}) => ({at, stood_ms, stood_often, late_vms, asked_vms, stolen}))});
+  }
+}
 async function exchange(rows) {
-  const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
   const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
   if (slot === 'live' || slot === null) return;
-  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.late > LATE && 'late'].filter(Boolean);
+  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > STOOD && 'stood still', r.latest_ms > STOOD && 'late answers', r.late > LATE && 'late'].filter(Boolean);
   for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
   for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
   const bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => v.every(x => x.includes(f))); });
@@ -480,7 +494,10 @@ const HOST = `awk '$4=="00"{print substr($1,1,16); exit}' /proc/net/if_inet6`, d
 async function guard() {
   const before = new Map, hosts = new Map;
   for (const [a, asked] of [[HUB, run(9, 'sh', '-c', HOST)], ['10.88.0.4', on('10.88.0.4', HOST)]]) await asked.then(h => h.trim() && hosts.set(a, h.trim())).catch(e => console.error(e.message));
-  for (let restarted = null; ; await sleep(60000)) try {
+  // The clocks run for the whole round, so each round tells about the minute before it
+  const clocks = async () => stood([...new Set([front, book.spare, ...SLOTS.flatMap(s => read(s)?.banks ?? [])])].filter(Boolean), 58);
+  for (let restarted = null, next, still = new Map; ; still = (await next)[0]) try {
+    next = Promise.all([clocks().catch(() => new Map), sleep(60000)]);
     const slotOf = a => SLOTS.find(s => read(s)?.banks.includes(a)), at = new Date().toISOString().slice(0, 19) + 'Z';
     const rows = (await Promise.all([...machines, book.spare].map(async (a, i) => {
       if (!a) return;
@@ -493,8 +510,14 @@ async function guard() {
         return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
-    const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), ways = await lines(drawn.map(r => r.address)).catch(() => new Map);
-    for (const r of drawn) Object.assign(r, ways.get(r.address));
+    const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), gates = rows.filter(r => r.role.endsWith('gateway') && !r.silent);
+    for (const r of [...drawn, ...gates]) Object.assign(r, still.get(r.address));
+    await Promise.all(gates.map(async g => {
+      const ways = await lines(drawn.map(r => r.address), g.address).catch(() => new Map);
+      Object.assign(g, {asked_vms: ways.size, late_vms: [...ways.values()].filter(w => w.latest_ms > STOOD).length});
+      if (g.address === front) for (const r of drawn) Object.assign(r, ways.get(r.address));
+    }));
+    alarm(rows);
     // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
     for (const s of SLOTS) {
       const h = await health(s).catch(() => null), delays = h?.pilots ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
