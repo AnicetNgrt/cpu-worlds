@@ -26,7 +26,6 @@ Bank* find(const Camera& c){
 }
 // What lies above a height in a layer that thins evenly, `scale` thick. Below the ground it is as dense as on it.
 static inline F layer(F h,float scale){return scale*daylight::transmission(hi(0.f,h)*(1/scale))+hi(0.f,-h);}
-static inline V sel3(V ext,V within){return V(sel(ext.x>1.e-5f,within.x,1.f-.5f*ext.x),sel(ext.y>1.e-5f,within.y,1.f-.5f*ext.y),sel(ext.z>1.e-5f,within.z,1.f-.5f*ext.z));}
 // Clear air along the rays of one block, row after row.
 void Weather::gasRows(const airbank::Rays& ray,F* rows,int from,int to)const{
     constexpr auto mix_=radiometry::GasPath::mixture(0);
@@ -73,13 +72,12 @@ void Weather::gasRows(const airbank::Rays& ray,F* rows,int from,int to)const{
         sent=mask(((molecules*ray1+spray*mie1)*(disks.key*main)+(molecules*ray2+spray*mie2)*(disks.rim*second)
                   +(molecules+spray)*diffuse)*.25f,lit);
     };
-    auto over=[](V a,V b){return V(a.x/hi(1.e-12f,b.x),a.y/hi(1.e-12f,b.y),a.z/hi(1.e-12f,b.z));};
-    auto put=[&](int row,V tau,V glow){F* q=rows+row*6;q[0]=tau.x;q[1]=tau.y;q[2]=tau.z;q[3]=glow.x;q[4]=glow.y;q[5]=glow.z;};
-    if(from==0){V ext,sent;parcel(stand(reach,gasFall(),pelagic::Radial(R,altitude,t),r2,0),F(1.e-5f),ext,sent);put(0,V(0),over(sent,ext));}
+    auto put=[&](int row,V tau,V light){F* q=rows+row*6;q[0]=tau.x;q[1]=tau.y;q[2]=tau.z;q[3]=light.x;q[4]=light.y;q[5]=light.z;};
+    if(from==0)put(0,V(0),V(0));
     const auto fall=gasFall();const pelagic::Radial shell(R,altitude,t);
     const F* q=rows+from*6;
     V tau(q[0],q[1],q[2]);
-    V light=V(q[3],q[4],q[5])*(V(1)-daylight::transmission(tau));
+    V light(q[3],q[4],q[5]);                                    // as it was left: more rows later are the same rows
     for(int i=from;i<to;i++){
         const F a=stand(reach,fall,shell,r2,i),b=hi(a,stand(reach,fall,shell,r2,i+1));
         constexpr int parts=3;
@@ -87,11 +85,10 @@ void Weather::gasRows(const airbank::Rays& ray,F* rows,int from,int to)const{
             const F ds=(b-a)*(1.f/parts);V ext,sent;
             parcel(a+(j+.5f)*ds,ds,ext,sent);
             // Light sent on evenly along the part, dimmed on its way out of it.
-            const V within=over(V(1)-daylight::transmission(ext),ext);
-            light=light+daylight::transmission(tau)*sent*sel3(ext,within);
+            light=light+daylight::transmission(tau)*sent*daylight::takenShare(ext);
             tau=tau+ext;
         }
-        put(i+1,tau,over(light,V(1)-daylight::transmission(tau)));
+        put(i+1,tau,light);
     }
 }
 // Clouds and rain along the rays of one block, front to back.
@@ -162,7 +159,7 @@ void Weather::cloudRows(const pelagic::Medium& air,V d,F width,const F* at,F* ro
                 }else v=air.parcel(pos,height,width*mid,mask(ds,inside),flow);
                 const F optical=mask(ds*v.sigma,inside);
                 if(any(optical>0.f)){
-                    const F scatter=sum[3]*(1.f-daylight::transmission(optical));
+                    const F scatter=sum[3]*daylight::taken(optical);
                     const V glow=air.sourceAt(lamp,d,pos*(1.f/(air.R+height)),height,v)*scatter;
                     sum[0]=sum[0]+glow.x;sum[1]=sum[1]+glow.y;sum[2]=sum[2]+glow.z;sum[3]=sum[3]-scatter;
                     const F x=sq(optical);
@@ -209,7 +206,7 @@ template<int clear,bool bent=false,class Sheet> static inline void gather(const 
     }
     // Inside a row the air is taken as even: light gathers as it dims.
     const F lost=sat(1.f-high[clear]/hi(1.e-6f,low[clear]));
-    const F w=sel(lost>.01f,(1.f-daylight::transmission(-share*airbank::ln(hi(1.e-6f,1.f-lost))))/hi(1.e-6f,lost),share);
+    const F w=sel(lost>.01f,daylight::taken(-share*airbank::ln(hi(1.e-6f,1.f-lost)))/hi(1.e-6f,lost),share);
     for(int f=0;f<n;f++)out[f]=mix(low[f],high[f],w);
 }
 template<class Sheet,class March> static inline void ready(Sheet& sheet,const Camera& c,const typename Sheet::Corners& at,int need,Mask who,const March& march){
@@ -332,16 +329,16 @@ void Weather::fromBank(airbank::Bank& bank,const Camera& c,V d,F depth,F t,F out
             for(int k=0;k<2;k++)for(int f=0;f<6;f++){
                 F a[4];for(int j=0;j<4;j++)a[j]=sheet.read(at.at[j],k?two:one,f);
                 const F v=mix(mix(a[0],a[1],at.u),mix(a[2],a[3],at.u),at.v);
-                q[k][f]=first?v:sel(weight>0.f,mix(q[k][f],v,weight),q[k][f]);
+                q[k][f]=first?v:sel(weight<1.f,sel(weight>0.f,mix(q[k][f],v,weight),q[k][f]),v);
             }
         };
         if(any(far))read(bank.gas,wide,F(1),true);
         if(any(near))read(bank.closeGas,fine,close,!any(far));
         // Between two rows the light gathers as the air between them dims it.
         const V a(q[0][0],q[0][1],q[0][2]),b(q[1][0],q[1][1],q[1][2]),whole=b-a;
-        const V early=V(q[0][3],q[0][4],q[0][5])*(V(1)-daylight::transmission(a)),late=V(q[1][3],q[1][4],q[1][5])*(V(1)-daylight::transmission(b));
-        const V some(whole.x*part.x,whole.y*part.y,whole.z*part.z),lost=V(1)-daylight::transmission(some),all=V(1)-daylight::transmission(whole);
-        auto share=[](F few,F many,F even){return sel(many>1.e-4f,few/hi(1.e-6f,many),even);};
+        const V early(q[0][3],q[0][4],q[0][5]),late(q[1][3],q[1][4],q[1][5]);
+        const V some(whole.x*part.x,whole.y*part.y,whole.z*part.z),lost=daylight::taken(some),all=daylight::taken(whole);
+        auto share=[](F few,F many,F even){return sel(many>1.e-12f,few/hi(1.e-12f,many),even);};
         through=daylight::transmission(a+some);
         glow=early+(late-early)*V(share(lost.x,all.x,part.x),share(lost.y,all.y,part.y),share(lost.z,all.z,part.z));
     };

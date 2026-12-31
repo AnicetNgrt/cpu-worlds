@@ -106,7 +106,8 @@ constexpr float sea=.00779f,cap=.143f-sea;
 constexpr float H=.0087f,A=.00145f;
 inline F transmission(F x){
     // Split exp(-x) at binary powers. The residual is positive and
-    // bounded by log(2), well inside the fifth-order expansion.
+    // bounded by log(2), well inside the fifth-order expansion. The last
+    // factor makes both ends of a power meet: nothing lets more than all through.
     F e=hi(-123.f,lo(0,x*(-1.442695040888963f)));
     F q=floorF(e),f=(e-q)*.69314718056f;
 #ifdef __AVX512F__
@@ -114,8 +115,15 @@ inline F transmission(F x){
 #else
     F scale=_mm512_castsi256_ps(muli(toI(q+127),8388608));
 #endif
-    return scale*(1+f*(1+f*(.5f+f*(.1666666667f+f*(.0416666667f+f*.009448f)))));
+    return scale*(1+f*(1+f*(.5f+f*(.1666666667f+f*(.0416666667f+f*.0094f)))));
 }
+// What air of depth x takes away, 1-exp(-x), and that as a share of x. The
+// difference from one is noise where the air is thin: there a series.
+inline F thinly(F x){return 1-x*(.5f-x*(.1666666667f-x*.0416666667f));}
+inline F taken(F x){x=hi(0,x);return sel(x>.05f,1-transmission(x),x*thinly(x));}
+inline F takenShare(F x){x=hi(0,x);return sel(x>.05f,(1-transmission(x))/hi(.05f,x),thinly(x));}
+inline V taken(V t){return V(taken(t.x),taken(t.y),taken(t.z));}
+inline V takenShare(V t){return V(takenShare(t.x),takenShare(t.y),takenShare(t.z));}
 inline V transmission(V t){return V(transmission(t.x),transmission(t.y),transmission(t.z));}
 inline V root(V t){return V(sqrtF(t.x),sqrtF(t.y),sqrtF(t.z));}
 inline const radiometry::GasPath& sun(float){
@@ -151,7 +159,7 @@ struct LandSample {
         F day=smooth(0.f,depth,solar);
         F open=mask(sat(clear)*day*horizon,(area>0.f)&(absF(exit-range)<1.e-12f)&(distant<.5f));
         if(!any(open>0.f))return radiance;
-        const F column=1.f-transmission(hi(0.f,height)*(1.f/float(gas.hm)));
+        const F column=taken(height*(1.f/float(gas.hm)));
         F amount=open*column*sat(dot(through,V(.2126f,.7152f,.0722f)));
         // In the daylight white balance of Iris::developNeutral,
         // restore the bank's original luminance after removing part

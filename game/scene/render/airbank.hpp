@@ -137,8 +137,8 @@ inline F ln(F x){
     const F u=(m-1.f)/(m+1.f),w=u*u;
     return e*.69314718056f+u*(2.f+w*(.66666667f+w*(.4f+w*.28571429f)));
 }
-// Clear air: optical depth and the light the air gives back where it is
-// thick. Both run evenly with depth, so few rows hold them exactly.
+// Clear air: optical depth and the light gathered so far, as it is. Between two
+// rows the light follows the depth, so few rows hold both exactly.
 constexpr int gasRows=40,cloudRows=40;
 inline const Reach<gasRows>& gasReach(){static const Reach<gasRows> r(.0002,2.4);return r;}
 inline const Reach<cloudRows>& cloudReach(){static const Reach<cloudRows> r(.00012,1.4);return r;}
