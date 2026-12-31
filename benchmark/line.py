@@ -64,7 +64,7 @@ YOUNG = 9000  # A VM ends after 3 hours. One that is older than this is no longe
 KEEP = 4  # versions whose pictures stay, 12 GB each
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost,
-GONE = 540  # and until its VM is deleted. Boat's network loses single VMs that fly on: one was away for 6 minutes and came back, and a new VM needs 9 until its first result
+GONE = 180  # and until its VM is deleted
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
 BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken
@@ -507,14 +507,16 @@ def of_cpp(key):
 
 def right(db, flight, key):
     """The flight's right pictures: those that most C++ runs with this key draw, of equals the first. All models of processors draw the same, to the last bit.
-    Their marks, and the name under which they are kept. None before there are any."""
-    have = {}
+    Their marks, and the name under which they are kept, None if that file is gone: the next C++ run brings it again. None before there are any."""
+    have, there = {}, lambda kept: os.path.isfile(f'{HOME}/right/{kept}')
     for marks, kept in db.execute("""select json_extract(numbers, '$.marks'), json_extract(numbers, '$.kept') from (select at, flight, language, n, key, numbers from result union all select at, flight, language, n, key, numbers from unused where how='wrong')
             where flight=? and language='cpp' and n >= 0 and key=? order by at""", (flight, key)):
         one = have.setdefault(marks, [0, None])
-        one[0], one[1] = one[0] + 1, one[1] or kept
+        one[0] += 1
+        if kept and not (one[1] and there(one[1])):
+            one[1] = kept
     marks, (_, kept) = max(((m, v) for m, v in have.items() if v[1]), key=lambda h: h[1][0], default=(None, (0, None)))
-    return marks and {'marks': json.loads(marks), 'kept': kept}
+    return marks and {'marks': json.loads(marks), 'kept': kept if there(kept) else None}
 
 
 def off(numbers, right):
@@ -899,7 +901,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             version = db.execute('select data, against from version where id=?', (runs[0]['n'],)).fetchone() if runs[0]['language'] == 'check' else tools()['round']
             if runs[0]['language'] == 'check':
                 best = look(db, version['against'], runs[0]['flight'].split('~')[0], runs[0]['track'])
-            if len(runs) > 1 and not best:
+            if len(runs) > 1 and not (best and best['kept']):
                 runs.sort(key=lambda r: r['language'] != 'cpp')  # C++ makes the right pictures for the others
             for r in runs:
                 db.execute('insert into handed values(?,?,?,?,?,?,null,null)', (job, now, r['flight'], r['language'], r['n'], vm))
@@ -1007,7 +1009,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 again(db, who, numbers['error'], math.inf if ours else AGAIN)
         elif timed and why is None and run['language'] != 'cpp':  # meanwhile other pictures are the right ones, and only a VM can compare
             how = 'old'
-            again(db, who, 'its pictures were not compared with the right ones')
+            again(db, who, 'its pictures were not compared with the right ones', math.inf)
         elif timed and why != '':
             how, why = 'wrong', why or 'its pictures are others than those of most C++ runs'
             print(f"{run['language']} {run['flight']} on {vm}: {why}", flush=True)

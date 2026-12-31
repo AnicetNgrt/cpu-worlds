@@ -34,6 +34,8 @@ def ask(path, body=None, sense=lambda data: data):
             near.line.request('POST' if body is not None else 'GET', path, body, {'Cookie': COOKIE, 'User-Agent': 'cpuw'})
             answer = near.line.getresponse()
             data = answer.read()
+            if answer.status == 404 and path.startswith('/right/') and b'nothing here' in data:
+                return None  # the queue is there, but these pictures are not
             if answer.status == 200 and (made := sense(data)) is not None:
                 return made
             raise OSError(f'{path}: {answer.status} {data[:80]}')
@@ -358,24 +360,24 @@ def compare(numbers, shown, job, run):
     ones, returns its own, packed without loss: they are the right ones once most runs draw them. A flight of a check is compared with the same
     one of the version that players have, and returns its pictures if they are others."""
     raw, right, there, own = ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '{}x{}'.format(*numbers['size'])], job['right'], shown + '.right', b''
-    if run['language'] in ('cpp', 'check') and not (right and numbers['marks'] == right['marks']):
+    same = right and numbers['marks'] == right['marks']
+    if run['language'] in ('cpp', 'check') and not (same and right['kept']):
         subprocess.run(['ffmpeg', '-v', 'error', '-y', *raw, '-i', shown, '-c:v', 'libx264rgb', '-qp', '0', '-preset', 'fast', shown + '.mkv'], check=True, stdin=subprocess.DEVNULL)
         with open(shown + '.mkv', 'rb') as f:
             own = f.read()
-        if not right:
+        if same or not right:
             os.rename(shown, there)  # for the other languages of this job
+        if not right:
             job['right'] = {'marks': numbers['marks'], 'kept': None}
             return own
     if not right:
         return own
-    numbers['against'] = right['marks']
-    if numbers['marks'] == right['marks']:
-        numbers['off'] = [[0, 0, 0, 0]] * len(numbers['marks'])
-    else:
-        if right['kept'] and (packed := keep('right', right['kept'])):
-            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', packed, *raw[:4], there], check=True, stdin=subprocess.DEVNULL)
-            os.remove(packed)
-        numbers['off'] = differ(shown, there, numbers['size'])
+    if not same and right['kept'] and (packed := keep('right', right['kept'])):
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', packed, *raw[:4], there], check=True, stdin=subprocess.DEVNULL)
+        os.remove(packed)
+    if same or os.path.exists(there):  # if not, the queue gives the run out again
+        numbers['against'] = right['marks']
+        numbers['off'] = [[0, 0, 0, 0]] * len(numbers['marks']) if same else differ(shown, there, numbers['size'])
     return own
 
 
@@ -423,6 +425,8 @@ def do(job):
             beside = False  # a map was not right, and a player may have read it
             for player in list(Player.all.values()):
                 player.stop()
+        if os.path.exists(shown + '.right'):  # of the job before
+            os.remove(shown + '.right')
         for run in runs:
             timed, sent, sha = run['n'] >= 0, b'', run['program']
             for alone in (False, True):
