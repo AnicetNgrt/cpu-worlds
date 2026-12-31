@@ -146,14 +146,21 @@ def port(language):
     return git('log', '-1', '--abbrev=7', '--format=%h', '--', f'ports/{language}', *shared).strip()
 
 
-def program(private, language, commit):
+def stop(vm, language, but=''):
+    """Ends the language's build on its VM, unless it is this one: 'COMMIT PORT'. All that a build starts is in the session of its ssh."""
+    boat('ssh', vm, f'read c p s < bench/{language}.builds && [ "$c $p" != {shlex.quote(but)} ] && pkill -KILL -s $s; true')
+
+
+def program(private, language, commit, at_port='-'):
     """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. Each language has a build VM of its own, so none waits for another."""
     began, vm, at = time.time(), private['BENCH_CHECK_VM' if language == 'cpp' else f'BENCH_BUILD_VM_{language.upper()}'], f'bench/at/{language}'
+    if language != 'cpp':
+        stop(vm, language, f'{commit} {at_port}')  # what a keeper before this one began for a version that does not matter any more
     boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
     send(private, vm, commit, ['game'], at)
     send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
     sent = time.time()
-    sha = json.loads(boat('ssh', vm, f'python3 {at}/benchmark/line.py make /home/user/{at} {language}').strip().splitlines()[-1])['program']
+    sha = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])['program']
     built = time.time()
     boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{sha} 'user@[{address(private['BENCH_VM'])}]:bench/programs/'")
     print(f'{language} for {commit}: its source was there after {sent - began:.0f} s, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', flush=True)
@@ -190,6 +197,8 @@ class Releases:
     def __init__(self):
         self.jobs, self.told, self.bad, self.checked, self.sent = {}, {}, {}, 0, None  # jobs: threads by name; bad: {what did not build: why}
         self.trouble = {}  # what failed when it was last tried: it stands in the alarm
+        self.building = {}  # {language: the version that its program is being built for}
+        self.ended = set()  # languages whose build turn() ends
         self.ready, self.compared = set(), set()  # what is built, and the versions whose pictures were compared with the ones before
 
     def begin(self, name, do, *args):
@@ -260,12 +269,18 @@ class Releases:
             if (target, checked) not in self.bad:
                 self.begin('round', self.round, private, target, checked)
             return
-        newer = []  # versions after that of the round, the newest first: languages are built for the next round before it begins
+        newer = []  # versions after that of the round that did not fail, the newest first
         for c in checks:
             if c['code'] == now['code']:
                 break
             newer += [c] if c['passed'] is not False else []
-        wanted = [now['commit']] * (now['commit'] == target or not target or not any(c['passed'] for c in newer)) + [c['commit'] for c in newer if c['passed']][:1] + [c['commit'] for c in newer if not c['passed']][:1]
+        asked = [f[:-4] for f, _ in sorted(files.items(), key=lambda f: -int(f[1])) if f.endswith('.ask') and f'{f[:-4]}.json' not in files and self.ours(f[:-4])]
+        # Languages are built for the next round before it begins: for the version that was asked for last, also while its C++ program is still being built. Those before it get no round
+        wanted = [now['commit']] * (now['commit'] == target or not target or not any(c['passed'] for c in newer)) + (asked or [c['commit'] for c in newer])[:1]
+        for l, commit in list(self.building.items()):
+            if commit not in wanted:
+                self.ended.add(l)
+                stop(private[f'BENCH_BUILD_VM_{l.upper()}'], l)
         for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'}:
             if f'BENCH_BUILD_VM_{l.upper()}' not in private:
                 continue
@@ -355,12 +370,19 @@ class Releases:
         said, began = f'{PRIVATE}/build-errors/{language}.txt', time.time()
         if os.path.exists(said):  # of the build before
             os.remove(said)
+        self.building[language] = commit
         try:
-            sha = program(private, language, commit)
+            sha = program(private, language, commit, at)
         except Exception as why:
+            if language in self.ended:
+                print(f'{language} for {commit}: ended, another version matters now', flush=True)
+                return
             with open(said, 'w') as f:
                 f.write(f'ports/{language} at {at} with the game at {commit}, {time.strftime("%H:%M:%S", time.gmtime())} UTC\n\n{why}\n')
             raise
+        finally:
+            del self.building[language]
+            self.ended.discard(language)
         self.ready.add((language, commit, at))
         now = line(private, 'state')['round']
         joins = now['commit'] == commit
@@ -476,6 +498,14 @@ class Keeper:
             print('Alarm: ' + (why or 'over'), flush=True)
 
 
+def collect():
+    """Takes note of the end of all that this program had begun before it started itself anew. Else each stays in the list of processes."""
+    for pid, parent in (map(int, l.split()) for l in subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True).stdout.splitlines()):
+        if parent == os.getpid():
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(pid, 0)
+
+
 def forever(turn, pause):
     while True:
         try:
@@ -491,4 +521,5 @@ if TRIAL:
     threading.Timer(3600, os._exit, (0,)).start()
 threading.Thread(target=forever, args=(Keeper().turn, 15), daemon=True).start()
 releases = Releases()
+threading.Thread(target=collect, daemon=True).start()
 forever(lambda: releases.turn() or True, 5)
