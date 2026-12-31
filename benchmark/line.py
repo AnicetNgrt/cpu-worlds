@@ -351,7 +351,8 @@ def notes(db, id):
 def cycles(db, id):
     """{flight: cycles for each picture} in a check, the middle one of a flight's runs. A VM without a counter says 0."""
     all_ = {}
-    for flight, n in db.execute("select flight, json_extract(numbers, '$.cycles') from result where language='check' and n=?", (id,)):
+    for flight, n in db.execute("""select flight, json_extract(numbers, '$.cycles') from result where language='check' and n=?
+        union all select flight, json_extract(numbers, '$.cycles') from unused where language='check' and n=? and how='late'""", (id, id)):  # late: another VM was a moment faster, but this one tells the cost as well
         if n:
             all_.setdefault(flight.split('~')[0], []).append(n)
     return {f: statistics.median(v) for f, v in all_.items()}
