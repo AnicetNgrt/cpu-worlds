@@ -18,7 +18,7 @@ line.py report SECONDS         how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
@@ -78,7 +78,7 @@ def database():
     db.row_factory = sqlite3.Row
     db.executescript('''
         pragma journal_mode=wal; pragma synchronous=normal;
-        create table if not exists version(id integer primary key, name text unique, committed int, code text, program text, data text, asked real, began real, answered real);
+        create table if not exists version(id integer primary key, name text unique, committed int, code text, program text, data text, asked real, began real, answered real, cost text);
         create table if not exists program(source text primary key, sha text);
         create table if not exists run(flight text, language text, n int, key text, program text, track text, towns text,
             state text default 'waiting', vm text, heard real, tries int default 0, why text, primary key(flight, language, n));
@@ -307,6 +307,32 @@ def notes(db, id):
     return {'count': len(all_), 'first': all_[:20]}
 
 
+def cycles(db, id):
+    """{flight: cycles for each picture} in a check, the middle one of a flight's runs. A VM without a counter says 0."""
+    all_ = {}
+    for flight, n in db.execute("select flight, json_extract(numbers, '$.cycles') from result where language='check' and n=?", (id,)):
+        if n:
+            all_.setdefault(flight.split('~')[0], []).append(n)
+    return {f: statistics.median(v) for f, v in all_.items()}
+
+
+def cost(db, version):
+    """What a version costs in a check against the one that players have, as a share of its cycles. One flight alone says little: the same one lies between 0.78 and 1.21."""
+    live = db.execute('select id, name from version where name=?', (tools().get('round', {}).get('commit'),)).fetchone()
+    new, old = cycles(db, version['id']), cycles(db, live['id']) if live else {}
+    both = sorted(new.keys() & old.keys(), key=lambda f: new[f] / old[f])
+    if len(both) < FEW or live['id'] == version['id']:
+        return None
+
+    def of(flights):
+        return round(sum(new[f] for f in flights) / sum(old[f] for f in flights), 3)
+    places = {}
+    for f in both:
+        places.setdefault(f.split('-', 1)[1], []).append(f)
+    return {'against': live['name'], 'flights': len(both), 'total': of(both), **{name: of([both[int(len(both) * at)]]) for name, at in (('tenth', 0.1), ('middle', 0.5), ('nine_tenths', 0.9))},
+            'places': [{'place': p, 'cost': of(v), 'flights': len(v)} for p, v in sorted(places.items(), key=lambda p: -of(p[1])) if of(v) > 1.25], 'worst': [{'flight': f, 'cost': of([f])} for f in both[:-11:-1]]}
+
+
 def checks(db):
     """The last versions, the newest first, with what the check of each has found."""
     out = []
@@ -316,9 +342,11 @@ def checks(db):
             continue
         flown, (died, no) = sum(s in ('done', 'failed') for s in states), deaths(db, v['id'])
         answered = v['answered'] or (time.time() if no or flown == len(states) else None)
+        price = json.loads(v['cost']) if v['cost'] else None
         if answered != v['answered']:
-            db.execute('update version set answered=? where id=?', (answered, v['id']))
-        out.append({'commit': v['name'], 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died if no else [], 'once': [] if no else died, 'notes': notes(db, v['id']), 'asked': v['asked'], 'began': v['began'],
+            price = cost(db, v)
+            db.execute('update version set answered=?, cost=? where id=?', (answered, json.dumps(price), v['id']))
+        out.append({'commit': v['name'], 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died if no else [], 'once': [] if no else died, 'notes': notes(db, v['id']), 'cost': price, 'asked': v['asked'], 'began': v['began'],
                     'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed']})
     return out
 
