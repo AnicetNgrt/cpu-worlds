@@ -324,14 +324,14 @@ class Releases:
         """Builds a language for a version. It joins the round if that is on it. An error goes to its agent, into the private folder."""
         os.makedirs(f'{PRIVATE}/build-errors', exist_ok=True)
         said, began = f'{PRIVATE}/build-errors/{language}.txt', time.time()
+        if os.path.exists(said):  # of the build before
+            os.remove(said)
         try:
             sha = program(private, language, commit)
         except Exception as why:
             with open(said, 'w') as f:
                 f.write(f'ports/{language} at {at} with the game at {commit}, {time.strftime("%H:%M:%S", time.gmtime())} UTC\n\n{why}\n')
             raise
-        if os.path.exists(said):
-            os.remove(said)
         self.ready.add((language, commit, at))
         now = line(private, 'state')['round']
         joins = now['commit'] == commit

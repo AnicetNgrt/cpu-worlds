@@ -183,7 +183,7 @@ def source_of(top, folders):
         if os.path.isfile(f'{top}/{folder}'):
             h.update(folder.encode() + b'\0' + open(f'{top}/{folder}', 'rb').read() + b'\0')
         for at, inside, files in os.walk(f'{top}/{folder}'):
-            inside.sort()
+            inside[:] = sorted(d for d in inside if d != '__pycache__')  # a build in Python leaves it there
             for f in sorted(files):
                 if not f.endswith('.md'):
                     path = os.path.join(at, f)
@@ -191,19 +191,14 @@ def source_of(top, folders):
     return h.hexdigest()
 
 
-def made(db, top, language):
-    """The program that this source makes, or None if it was not built yet."""
-    row = db.execute('select sha from program where source=?', (language + source_of(top, LANGUAGES[language]),)).fetchone()
-    return row and row['sha']
-
-
 def make(top, language):
     """Builds a language's program. It may take 20 GB and 90 minutes, so this runs on a VM of its own and not beside the queue."""
     lock = open(f'{HOME}/{language}.lock', 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)  # after a new start of the keeper the build that it had begun goes on, and this one waits for it
-    db = database()
-    sha = made(db, top, language)
-    if not sha:
+    db, source = database(), language + source_of(top, LANGUAGES[language])
+    if made := db.execute('select sha from program where source=?', (source,)).fetchone():
+        sha = made['sha']
+    else:
         out = f'{HOME}/build/{language}'
         subprocess.run(['rm', '-rf', out], check=True)
         built = subprocess.run([f'{top}/ports/{language}/build.sh', out], capture_output=True, text=True, timeout=5400)
@@ -211,7 +206,7 @@ def make(top, language):
             raise SystemExit(f'{built.stdout[-3000:]}{built.stderr[-3000:]}\n{language} does not build')
         subprocess.run(['tar', 'cf', f'{out}.tar.zst', '-I', 'zstd -T0 -12', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True)
         sha = put(f'{out}.tar.zst', 'programs')
-        db.execute('insert or replace into program values(?,?)', (language + source_of(top, LANGUAGES[language]), sha))
+        db.execute('insert or replace into program values(?,?)', (source, sha))
     return {'program': sha}
 
 
