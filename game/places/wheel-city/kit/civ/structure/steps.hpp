@@ -436,7 +436,7 @@ struct Forest {
             const Part::Wide& in_node=q.wide[size_t((~s_.i)>>3)];const int slot=(~s_.i)&7,is=~in_node.child[slot];const struct {int a,b;} c{is>>2,-((is&3)+1)};const double had=h.t;
             for(int i=c.a;i<c.a-c.b;++i){me.now=i;
                 const int k=q.order[i];
-                if(k>=0){double t;P m;const Solid& s=q.solid[k];double to=h.t;if(!any){long long u;std::memcpy(&u,&to,8);++u;std::memcpy(&to,&u,8);}if(meet(s,o,d,from,to,t,m)&&(t<h.t||any||(t==h.t&&wins(s,h,&me)))&&passes(in_node,slot,o,slope,0,from,had)){me.was=i;h.t=t;h.n=m;h.mat=s.mat;if(houseOn())h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.crew=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
+                if(k>=0){double t;P m;const Solid& s=q.solid[k];double to=h.t;if(!any){long long u;std::memcpy(&u,&to,8);++u;std::memcpy(&to,&u,8);}if(meet(s,o,d,from,to,t,m)&&(t<h.t||any||(t==h.t&&wins(s,h,&me)))&&passes(in_node,slot,o,slope,0,from,had)){me.was=i;h.t=t;h.n=m;h.mat=s.mat;h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.crew=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
                 else{
                     const Copy& e=q.copy[-1-k];const P r=o-e.at;const double was=h.t;
                     if(!passes(in_node,slot,o,slope,0,from,had))continue;if(trace(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,(key^e.seed)*2654435761u+e.name,&me)&&h.t<=was){me.was=i;
@@ -451,7 +451,6 @@ struct Forest {
     }
 #endif
     // t stays the same number at every level, because the direction is scaled along with the ray.
-    static bool houseOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_HOUSE");if(v&&*v)return *v=='1';const char* e=std::getenv("PERI_CIV_TREE8");return e&&*e=='1';}();return on;}
     // Only the image path uses this routine. Contact tests and external
     // geometry queries still enter the original scalar trace() below.
     template<bool depthOnly>
@@ -579,7 +578,7 @@ struct Forest {
                     if(!imageMeet<depthOnly>(s,o,d,from,h.t,t,m))continue;
                     h.t=t;found=true;
                     if constexpr(!depthOnly){
-                        h.n=m;h.mat=s.mat;if(houseOn())h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.crew=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=true;
+                        h.n=m;h.mat=s.mat;h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.crew=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=true;
                     }
                 }else{
                     const Copy& e=q.copy[-1-k];const P r=o-e.at;const double was=h.t;
@@ -674,7 +673,7 @@ struct Forest {
             if(c.b>=0){const double ta=enter(q.node[size_t(c.a)]),tb=enter(q.node[size_t(c.b)]);if(ta<=tb){if(tb<1e300)st[n++]={c.b,tb};if(ta<1e300)st[n++]={c.a,ta};}else{if(ta<1e300)st[n++]={c.a,ta};st[n++]={c.b,tb};}continue;}      // the nearer box first
             for(int i=c.a;i<c.a-c.b;++i){
                 const int k=q.order[i];
-                if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)){h.t=t;h.n=m;h.mat=s.mat;if(houseOn())h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.crew=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
+                if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)){h.t=t;h.n=m;h.mat=s.mat;h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+s.name;h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.crew=0;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
                 else{
                     const Copy& e=q.copy[-1-k];const P r=o-e.at;const double was=h.t;
                     if(trace(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,(key^e.seed)*2654435761u+e.name)&&h.t<=was){

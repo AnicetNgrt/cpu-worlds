@@ -201,7 +201,6 @@ struct Forest {
     bool wins(const Solid& s,const Found& h,const Way* w)const{if(!h.what)return s.kind==Tube;return sooner(w)?h.what->kind!=Tube:s.kind==Tube;}
 #endif
     // t stays the same number at every level, because the direction is scaled along with the ray.
-    static bool houseOn(){static const bool on=[]{const char* v=std::getenv("PERI_CIV_HOUSE");if(v&&*v)return *v=='1';const char* e=std::getenv("PERI_CIV_TREE8");return e&&*e=='1';}();return on;}
     bool trace(int which,P o,P d,double from,Found& h,bool any=false,unsigned key=1,const Way* up=nullptr,[[maybe_unused]] bool root=false)const{      // root: rays that scatter, see swift.hpp
 #ifdef __AVX2__
         if(!part[size_t(which)].wide.empty())return swift::trace(*this,which,o,d,from,h,any,key,root);      // from inside such a tree swift::walk() goes on by itself, so up is never set here
@@ -217,7 +216,7 @@ struct Forest {
             if(c.b>=0){const double ta=enter(q.two[size_t(c.a)]),tb=enter(q.two[size_t(c.b)]);if(ta<=tb){if(tb<1e300)st[n++]={c.b,tb};if(ta<1e300)st[n++]={c.a,ta};}else{if(ta<1e300)st[n++]={c.a,ta};st[n++]={c.b,tb};}continue;}      // the nearer box first
             for(int i=c.a;i<c.a-c.b;++i){
                 const int k=q.order[i];
-                if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)){h.t=t;h.n=m;h.mat=s.mat;if(houseOn())h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+unsigned(k);h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
+                if(k>=0){double t;P m;const Solid& s=q.solid[k];if(meet(s,o,d,from,h.t,t,m)){h.t=t;h.n=m;h.mat=s.mat;h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+unsigned(k);h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any)return true;}}
                 else{
                     const Copy& e=q.copy[-1-k];const P r=o-e.at;const double was=h.t;
                     if(trace(e.part,{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz},from,h,any,(key^e.seed)*2654435761u+unsigned(-k))&&h.t<=was){

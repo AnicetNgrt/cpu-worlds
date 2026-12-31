@@ -66,7 +66,7 @@ __attribute__((noinline)) static bool walk8(const Forest& f,const Part& q,const 
             if(k>=0){
                 const Solid& s=q.solid[size_t(k)];double t,to=h.t;P m;if(!any){long long u;std::memcpy(&u,&to,8);++u;std::memcpy(&to,&u,8);}
                 if((s.kind==Box||s.kind>=Arch)){if(misses(s,ray,from,to))continue;}else if(!Forest::passes(w,slot,o,slope,0,from,had))continue;
-                if(meet(s,o,d,from,to,t,m)&&(t<h.t||any||(t==h.t&&f.wins(s,h,&me)))&&Forest::passes(w,slot,o,slope,0,from,had)){me.was=i;h.t=t;h.n=m;h.mat=s.mat;if(Forest::houseOn())h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+unsigned(k);h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any){keep(&me);return true;}}
+                if(meet(s,o,d,from,to,t,m)&&(t<h.t||any||(t==h.t&&f.wins(s,h,&me)))&&Forest::passes(w,slot,o,slope,0,from,had)){me.was=i;h.t=t;h.n=m;h.mat=s.mat;h.house=0;h.size=std::max({s.h.x,s.h.y,s.h.z});h.key=s.mat==Sheet||s.mat==Ashlar||s.mat==Lime?key:key*31u+unsigned(k);h.local=o+d*t;h.what=&s;h.ld=d;h.owner=key;h.ln=m;h.ax[0]={1,0,0};h.ax[1]={0,1,0};h.ax[2]={0,0,1};h.hit=found=true;if(any){keep(&me);return true;}}
             }else{
                 const Copy& e=q.copy[size_t(-1-k)];const double was=h.t;if(!Forest::passes(w,slot,o,slope,0,from,had))continue;Ray in_;
                 {const P r=o-e.at;in_={{r.dot(e.u)/e.sx,r.dot(e.v)/e.sy,r.dot(e.w)/e.sz,0},{d.dot(e.u)/e.sx,d.dot(e.v)/e.sy,d.dot(e.w)/e.sz,0}};}
