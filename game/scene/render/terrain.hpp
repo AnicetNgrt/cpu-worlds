@@ -194,7 +194,27 @@ inline float standsAlone(float pixels){
     const float x=std::log(pixels/n)*2.4663035f;
     return x*x*(3.f-2.f*x);
 }
-constexpr float tallestTree=27.f,smallestTree=2.4f;
+// A crown may leave the list of individual trees only after its full
+// weight has passed to the stand. Use the growth law's bound here and
+// in the optical walk so their supports cannot end at different trees.
+namespace wild {
+inline constexpr double cell=6.125;
+inline constexpr float TALLEST=56.f,GIANT=46.f,BIRCH=1.12f;
+}
+constexpr float tallestTree=std::max(wild::TALLEST*wild::BIRCH,wild::GIANT),smallestTree=2.4f;
+// Even a tall tree belongs to the integrated stand once the pixel
+// covers its root cell. The same aperture owns the broad phase, the
+// individual tree, and the complementary area in eye and shadow rays.
+inline float individualWidth(){
+    return std::min(tallestTree/treeSize(),float(wild::cell));
+}
+inline float individualTree(const Camera& c,float height,float distance){
+    const float pitch=float(screen::metres(c,distance));
+    const float limit=individualWidth();
+    if(pitch>=limit)return 0.f;
+    const float extent=std::min(std::max(height,smallestTree),limit*treeSize());
+    return standsAlone(extent/std::max(pitch,1.e-9f));
+}
 struct GroveLens {
     float geometry=1.f, optical=1.f, shell=1.f, fine=0.f;
     GroveLens()=default;
@@ -209,7 +229,7 @@ struct GroveLens {
         float altitude=frame.altitude-7790.f;
         float detail=ramp((1.28f-altitude*pitch)/.74f);
         fine=detail*ramp((frame.altitude-108000.f)/23000.f);
-        geometry=treeSize()>0.f?std::clamp(tallestTree/(treeSize()*std::max(1.e-9f,pitch)*2140.f),.25f,4000.f):optical;
+        geometry=treeSize()>0.f?std::clamp(individualWidth()/(std::max(1.e-9f,pitch)*2140.f),.25f,4000.f):optical;
         shell=ramp((182000.f-frame.altitude)/31000.f);
     }
     bool beyondHorizon(const Frame& f)const{
@@ -265,6 +285,7 @@ inline F woodlandArea(F cover,const Intersection& hit,F h,F width=F(0.f)){
     return mix(local,cover,smooth(.5f*cell,cell,width));
 }
 #include "birch.hpp"
+#include "wild-tree.hpp"
 #include "seed-dispersal.hpp"
 #include "field-stone.hpp"
 #include "rock-coast.hpp"
@@ -1245,13 +1266,13 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             // Where the land is known step by step, its sheet says the colour, and from about a metre wide on all the rest: no old rule adds plants, snow or shapes there.
             landlook::Surface land;
             if(!waterOnly&&id==0&&landsheet::on()){
-                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),smooth(2140.f,1274.f,hit.t*1.e6f),s.snow,s.bank);
+                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),s.snow,s.bank);
                 {const F rest=1.f-s.coral*s.washed;land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
                 if(any(land.share>0.f)){
                     // Two colours stand for one ground: `albedo` with its plants, `exposed` as it lies under standing trees. Close by, both leave the grass its own colour, or cells with and without a tree would show as squares.
-                    const F old=1.f-land.shape,grass=sat(column.grass),plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
+                    const F old=1.f-land.shape,grass=sat(column.grass),plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share*(1.f-column.crowns),land.shape);const V root=terrestrial::rootPower(land.bare.colour);
                     bareSand=hi(bareSand*old,land.dune);dryLand=dryLand*old;
-                    column.trees=column.trees*old;column.crowns=column.crowns*old;column.grass=column.grass*old;column.frost=column.frost*old;
+                    column.grass=column.grass*old;column.frost=column.frost*old;      // the crowns stay: the same stand is drawn over this floor at every distance
                     column.albedo=mix(column.albedo,root,mine);exposed=mix(exposed,root,mix(land.share*(1.f-grass),land.share,land.shape));column.soil=mix(column.soil,root,land.share);column.bedrock=mix(column.bedrock,root,land.share);
                 }
             }

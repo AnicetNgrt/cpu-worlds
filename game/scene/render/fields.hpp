@@ -663,6 +663,9 @@ inline void illuminate(const Origin& o,V p,V normal,V d,F h,F pitch,F sand,V& ti
 namespace peri::geo {
 constexpr int pitchX=501125321,pitchY=1136930381;
 constexpr float oneBit=1.f/2147483648.f;
+inline uint32_t mixBits(uint32_t x){
+    x^=x>>16; x*=0x7feb352du; x^=x>>15; x*=0x846ca68bu;return x^(x>>16);
+}
 inline double corner(uint32_t p){
     const auto h=int32_t((p^(p>>15))*0x27d4eb2du);
     return double(h)*oneBit;

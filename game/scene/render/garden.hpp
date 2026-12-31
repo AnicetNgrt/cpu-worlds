@@ -71,7 +71,7 @@ struct Garden {
         if(dry>1.f)return mix(dryLeaves(p,1.f),V(TWIGS[0],TWIGS[1],TWIGS[2]),F(std::min(1.f,dry-1.f)));
         if(dry<.001f)return p;
         F age=ease(sat(.17f+(p.y-.76f*p.x-.21f*p.z)*5.f));
-        return mix(p,V(p.x+.679f*p.y,.872f*p.y+.139f*p.x,.571f*p.z+.186f*p.y),dry*age);
+        return mix(p,V(.30f*p.x+.80f*p.y,.90f*p.y,.35f*p.z+.30f*p.y),dry*age);
     }
     GardenBand band{};
     Vec upperPlane{},lowerPlane{};
@@ -264,9 +264,6 @@ struct Garden {
     static float dot3(Vec a,Vec b){return a.x*b.x+a.y*b.y+a.z*b.z;}
     static Vec unit(Vec a){return scale(a,1.f/std::sqrt(dot3(a,a)));}
     static float smooth1(float x){x=std::clamp(x,0.f,1.f);return x*x*(3-2*x);}
-    static uint32_t mixBits(uint32_t x){
-        x^=x>>16; x*=0x7feb352du; x^=x>>15; x*=0x846ca68bu;return x^(x>>16);
-    }
     #include "focal.hpp"
     #include "sun-brush.hpp"
     #include "tree-light.hpp"
@@ -1341,6 +1338,26 @@ struct Garden {
         F fold=lo(1.f,hi(-1.f,v/hi(.0000001f,w)));
         F curl=fold*(.19f+.28f*age);
         F gloss=b.radius>0.f?.66f:.41f;
+        F split(0.f);
+        if(b.outline>=1&&b.outline<=8&&b.radius>0.f){
+            // What a branch carries here is as long as a forearm: a twig with two rows of leaves, or of needles, each as long as leaves are.
+            // They show as soon as a pixel is finer than they are; before that the whole twig has their mean colour.
+            constexpr float slender[8]={6.62f,3.46f,4.96f,3.14f,5.76f,2.98f,6.14f,5.74f};      // length of the twig over half its width, from Sprays::shape
+            const bool needle=b.outline==1||b.outline==5;
+            const float pairs=std::floor(b.radius*slender[b.outline-1]*(needle?45.f:12.f)+.5f);
+            if(pairs>=3.f){
+                const F pitch=n*(b.start/(b.dv*pairs));split=smooth(1.2f,3.6f,pitch);
+                if(any(split>0.f)){
+                    const F q=absF(fold),row=age*pairs+sel(fold<0.f,F(.5f),F(0.f))-q*(needle?.9f:.6f),own=floorF(row),middle=absF(row-own-.5f);
+                    const F half=needle?.38f*(1.f-.5f*q):.5f*(1.f-sq(sq(2.f*q-.9f)));
+                    const F leaf=hi(sat((half-middle)*pitch+.5f),smooth(.12f,.04f,q));
+                    const F turned=split*sine(2.4f*own+sel(fold<0.f,F(5.f),F(0.f))+b.phase);
+                    cover=cover*(1.f-split*(1.f-leaf));
+                    paint=paint*(1.f+.18f*turned);curl=curl*(1.f-split)+.42f*turned;
+                }
+            }
+        }
+        const F whole=b.detail*(1.f-split);      // veins and spots of one large blade
         if(!lamina&&b.outline!=17&&b.outline!=24&&b.outline!=rootedLeaf){
             F margin=sat(1.f-lo(l,r))*smooth(.04f,.59f,l+r);
             F shimmer=margin*.039f*(.23f+.77f*age);
@@ -1842,13 +1859,13 @@ struct Garden {
                 // geometric coverage independent of the lighting.
                 if(b.outline!=10&&b.outline<41){
                     F translucency=sat(.079f+.104f*rim-.16f*rib);
-                    paint=paint+V(.268f,.387f,.097f)*(translucency*b.detail*sat(2.7f*n));
+                    paint=paint+V(.268f,.387f,.097f)*(translucency*whole*sat(2.7f*n));
                 }
             }
             V pale(.93f,.95f,.56f);
             if(b.outline>=1&&b.outline<=8)pale=pale*.54f+paint*1.14f;
-            paint=paint+pale*(light*b.detail);
-            paint=paint+V(.143f,.053f,-.078f)*(spot*b.detail);
+            paint=paint+pale*(light*whole);
+            paint=paint+V(.143f,.053f,-.078f)*(spot*whole);
         }
         if(b.outline==24||b.outline==25){
             // Preserve the fine tissue inherited from the basal carpet.
@@ -1989,10 +2006,7 @@ struct Garden {
         edge.through=edge.through*(1.f-alpha);
         edge.solid=sel(edge.through<.018f,inverse,edge.solid);
     }
-    struct Dice {
-        uint32_t h;
-        float operator()(){h=mixBits(h+2992727u);return float(h>>8)*(1.f/16777216.f);}
-    };
+    using Dice=wild::Dice;
     #include "xerophyte.hpp"
     #include "saltgrass.hpp"
     #include "alien-botany.hpp"
@@ -2495,9 +2509,9 @@ struct Garden {
         ShootGap gap;
         if(sky){
             const auto& q=sky->tree.aperture(tip);
-            gap.sky=1.f+.188f*(q.sky(sky->tree.skyArea)-1.f);
-            gap.key=1.f+.471f*(q.direct(sky->primary,sky->beam)-1.f);
-            gap.warm=1.f+.471f*(q.direct(sky->companion,sky->red)-1.f);
+            gap.sky=1.f+crownSky*(q.sky(sky->tree.skyArea)-1.f);
+            gap.key=1.f+crownStar*(q.direct(sky->primary,sky->beam)-1.f);
+            gap.warm=1.f+crownStar*(q.direct(sky->companion,sky->red)-1.f);
         }
         if(skin<12.8f||resolved>.001f){
             if(skin<12.8f){
@@ -2786,7 +2800,8 @@ struct Garden {
             if(!link.size)continue;
             if(collector.tracing){collector.give0=give0[i];collector.give1=give1[i];}
             float r=spread*link.size*(1.f-.161f*stress),rise=r*link.aspect*(1.f-.231f*stress);
-            r*=1.f-.14f*fine;
+            const float bare=std::clamp(stress-1.f,0.f,1.f);      // without leaves only the twigs are left
+            r*=(1.f-.14f*fine)*(1.f-.62f*bare);
             Vec horizontal=step(scale(xdir,link.p.x),zdir,link.p.z);
             // Parallel transport the shoot's resting frame by the same
             // finite rotation as the supporting tip. bendTo preserves
@@ -2807,11 +2822,11 @@ struct Garden {
             // inherited habit. Keep the high bits for live detail.
             uint32_t code=(mixBits(link.key^dice.h)&~7u)|(mixBits(link.key^(dice.h%48))&3u)|(dice.h&4u);
             if(collector.tracing)collector.slim=birch::is(leafFamily)?.86f:1.f;
-            crown(tip,localAxis,r,rise,fade,value,species,code,horizontal,&sky,i,terminal?tipR:0.f);
+            crown(tip,localAxis,r,rise,fade*(1.f-bare*twigs),value,species,code,horizontal,&sky,i,terminal?tipR:0.f);
         }
         if(collector.tracing){collector.slim=1.f;collector.give0=crest0;collector.give1=crest1;}
         if(collector.open)collector.shift=diff(leader,step(calm,up,Arboretum::apex(species)*height));
-        crown(leader,up,spread*Arboretum::tuft(species),spread*Arboretum::plumb(species),fade,hue,species,dice.h^0x23711u,bend,
+        crown(leader,up,spread*Arboretum::tuft(species),spread*Arboretum::plumb(species),fade*(1.f-std::clamp(stress-1.f,0.f,1.f)*twigs),hue,species,dice.h^0x23711u,bend,
               &sky,tree.count,end);
         if(collector.tracing)return;
         if(collector.open&&collector.seen){
@@ -3185,7 +3200,7 @@ struct Garden {
                      q.amount,show,dist,Dice{q.branchKey},q.form,dist*footLens(c)<38.f?&buf.collar(pick.at):nullptr,
                      q.spread,q.bow(),root.at);
             leafFamily=0;
-            if(birch::on()&&birch::is(q.family))fallen(base,q.terrainNormal,q.height,q.girth,dist,q.branchKey);
+            if(q.bowed<=0.f)fallen(base,q.terrainNormal,q.height,q.girth,dist,q.branchKey,q.form,birch::on()&&birch::is(q.family));
         }
     }
     // All parts read the same stands round the eye, in the same order. Make
@@ -3703,6 +3718,7 @@ struct Garden {
         }
 #endif
         population*=canyonHerbs;
+        if(layer>=3&&layer!=5&&settled<=0.f&&!(layer==3&&fallen(clump)))population*=community::roofed(std::max(woodland*(1.f/cover::runnerCover),float(guilds.tree())));
         if(layer>=3&&layer!=5&&survival>population)return;      // feet only thin the sward further: no need to ask for them
         if(layer>=3)population*=unworn(dir,planets[0][0]*1.e6+elevation);
         else if(layer>0)population*=1.f-.65f*lush;      // a few large plants in the turf, not one beside the other
@@ -5397,7 +5413,7 @@ struct Garden {
                     const float c=dot3(sun,view),v=c*c;
                     const float avg=.424413182f+v*(.217f+v*(-.006197724f+.031451209f*v));
                     const float magnitude=avg+(std::abs(dot3(a,sun))-avg)*axis;
-                    const float gain=leaf.sky*std::clamp(leaf.mean+mu*(leaf.linear+mu*leaf.square),.529f,1.f/.812f);
+                    const float gain=leaf.sky*std::clamp(leaf.mean+mu*(leaf.linear+mu*leaf.square),1.f-crownStar,1.f/(1.f-crownSky));
                     const float n=dot3(normal,sun);
                     return scale(add(scale(rho,std::max(0.f,magnitude+n)),scale(tau,std::max(0.f,magnitude-n))),.5f*gain);
                 };
@@ -6922,7 +6938,10 @@ struct Garden {
                 const auto& patch=part(__builtin_ctz(bits));
                 if(const auto* block=patch.stands.seen(patch,x,y))block->support(x,y,d,pixel,depth*1.e6f,occlusion);
             }
-            if(!clear)StandOptics::apply(*this,d,pixel,color,depth,occlusion);
+            if(!clear){
+                if(horizon)StandOptics::ridges(*this,*horizon,d,pixel,color,depth);
+                StandOptics::apply(*this,d,pixel,color,depth,occlusion);
+            }
             if(ephemeris::enabled())
                 field.groundShadow(color,occlusion.shade,depth,occlusion.amber,leafColumns>0);
             else color=color*(V(1.f)-V(.762f,.691f,.619f)*occlusion.shade);

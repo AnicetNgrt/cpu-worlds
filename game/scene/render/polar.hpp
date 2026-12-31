@@ -1467,11 +1467,9 @@ struct Horizon {
         };
         return mix(shade(l),shade(r),fraction);
     }
-    struct Interval {F t0,t1,guess,alpha,fall,light,az,rank;};
-    IN_GROUND Interval bracket(V ray,F pixel,F y,F* fraction=nullptr,int sx=-1,int sy=-1,const PolarLens* detector=nullptr)
-#ifdef PART_GROUND
-    {
-        F tx=dot(ray,V(a)),ty=dot(ray,V(b));
+    // The spoke that a ray follows over the ground, and its two parts along the ground.
+    inline F azimuth(V ray,int sx,int sy,const PolarLens* detector,F& tx,F& ty)const{
+        tx=dot(ray,V(a));ty=dot(ray,V(b));
         F u=absF(ty)/hi(1e-8f,absF(tx)+absF(ty));
         u=sel(tx>0,u,2-u);
         u=sel(ty>0,u,4-u);
@@ -1485,6 +1483,62 @@ struct Horizon {
             }
             az=lo(spokes-1.00025f,hi(0.f,refined));
         }
+        return az;
+    }
+    // The ridges that a ray clears before it ends. Each is the first row where the running maximum reaches the
+    // value that the ray meets behind it. `far`: where the ray ends or the last ridge stood, `t`: the ridge, both in
+    // millions of metres. `over`: how far the ray passes above it. Rays without such a ridge get t=0.
+    struct Crest {F t,over;};
+    IN_ROCKS Crest crest(V ray,F y,F far,int sx=-1,int sy=-1)const
+#ifdef PART_ROCKS
+    {
+        F tx,ty;
+        const F az=azimuth(ray,sx,sy,nullptr,tx,ty);
+        const F ix=floorF(az),j=sel(ix>spokes-1.5f,0,ix+1),weight=az-ix;
+        alignas(64) int which[lanes];
+        _mm512_store_si512((I*)which,toI(ix));
+        int last=-1;
+        for(int i=0;i<lanes;i++){
+            const int group=which[i]/lanes,next=(which[i]&(lanes-1))==lanes-1?(group+1)%groups:group;
+            if(group!=last)ready(group,levels-1);
+            if(next!=group)ready(next,levels-1);
+            last=next;
+        }
+        auto column=[&](F at){return at+floorF(at*(1.f/stripe))*float((lastSample-firstSample+1)*stripe);};
+        const F column0=column(ix),column1=column(j);
+        auto edge=[&](F row){
+            const F base=(row-float(firstSample-1))*stripe;
+            return mix(gather(samples.get(),base+column0),gather(samples.get(),base+column1),weight);
+        };
+        const F tangent=hi(.00001f,sqrtF(tx*tx+ty*ty)),scale=(1+frame.level/frame.r)/tangent;
+        const F axis0=gather(axisAt,ix),axis1=gather(axisAt,j),factor0=gather(reciprocal,ix),factor1=gather(reciprocal,j);
+        auto range=[&](F row){return mix(extent(gather(lattice,axis0+row)*factor0),extent(gather(lattice,axis1+row)*factor1),weight)*scale;};
+        // The last row before `far`, then the first row that is as high as all before it.
+        F low=float(firstSample),high=float(lastSample);
+        for(int span=lastSample-firstSample;span>0;span>>=1){
+            const F middle=floorF((low+high+1.f)*.5f);
+            const auto before=range(middle)<far;
+            low=sel(before,middle,low);high=sel(before,high,middle-1.f);
+        }
+        const F top=edge(low);
+        F below=float(firstSample-1),reached=low;
+        for(int span=lastSample-firstSample+1;span>0;span>>=1){
+            const F middle=floorF((below+reached)*.5f);
+            const auto found=edge(middle)>top-1.e-7f;
+            reached=sel(found,middle,reached);below=sel(found,below,middle);
+        }
+        const F t=range(reached);
+        return {sel(top<y,t,F(0.f)),t*(y-top)};
+    }
+#else
+    ;
+#endif
+    struct Interval {F t0,t1,guess,alpha,fall,light,az,rank;};
+    IN_GROUND Interval bracket(V ray,F pixel,F y,F* fraction=nullptr,int sx=-1,int sy=-1,const PolarLens* detector=nullptr)
+#ifdef PART_GROUND
+    {
+        F tx,ty;
+        const F az=azimuth(ray,sx,sy,detector,tx,ty);
         F ix=floorF(az),j=sel(ix>spokes-1.5f,0,ix+1),weight=az-ix;
         alignas(64) int which[lanes];
         _mm512_store_si512((I*)which,toI(ix));

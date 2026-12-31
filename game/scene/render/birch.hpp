@@ -39,10 +39,10 @@ inline float share(const double* dir,double radius,double elevation){
 // as pines, on dry ground mostly, or as birch on deeper and wetter soil.
 inline float cold(const double* dir,double elevation){
     const float mean=float(biome::suitability(dir[0],dir[1],dir[2],elevation-7790.).annualC);
-    return crownPopulation::ease1((13.5f-mean)*(1.f/6.f));
+    return crownPopulation::ease1((19.f-mean)*(1.f/6.f));
 }
 inline void boreal(crownPopulation::Mixture& m,V n,F h){
-    F c=smooth(13.5f,7.5f,biome::suitability(n,h-7790.f).annualC);
+    F c=smooth(19.f,13.f,biome::suitability(n,h-7790.f).annualC);
     m.cohort[0]=m.cohort[0]+c*m.cohort[2];m.cohort[4]=m.cohort[4]+c*m.cohort[6];
     m.cohort[2]=m.cohort[2]*(1.f-c);m.cohort[6]=m.cohort[6]*(1.f-c);
 }

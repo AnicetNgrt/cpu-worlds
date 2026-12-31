@@ -23,7 +23,7 @@ struct Scaffold {
     int count=0;
 
     // With islands in the world eight of the 48 habits of the fan trees are palms: one bare stem, all fronds from its top.
-    static bool palm(int form,uint32_t slot){return form==2&&slot>=40u&&(isles::on()||warmcoast::on());}
+    static bool palm(int form,uint32_t slot){return wild::palmHabit(form,slot);}
     void grow(int form,uint32_t code,uint8_t family=0){
         Dice dice{mixBits(code*75237u+uint32_t(form)*9179u+1737u)};
         // Draw in a fixed order on every compiler, before evaluating
@@ -65,6 +65,30 @@ struct Scaffold {
             return Axis{id,y};
         };
 
+        // A crown filled by the light: its limbs leave the stem one above the other, each turned by the golden angle, and end on
+        // a rounded outline between base and top that is widest at `widest`. climb: how far a limb rises on its way out, in tree
+        // heights for each crown radius. bays: how much farther the limbs reach on the side that had light. Three shoots end each
+        // limb, and every second one also fills the inside.
+        // Odd habits stood alone or at an edge from the start: light from the side kept their boughs down to the ground.
+        const auto fill=[&](int limbs,float base,float top,float widest,float climb,float bays,float leaf){
+            if(code&1u)base=.13f+.12f*base;
+            for(int i=0;i<limbs;i++){
+                const auto t=draws();
+                const float q=(i+.25f+.5f*t[0])/limbs,h=base+(top-base)*q;
+                const float s=h<widest?(widest-h)/(widest-base+.05f):(h-widest)/(top+.05f-widest);
+                const float wide=std::sqrt(std::max(.05f,1.f-s*s)),a=initial+turn*spin*i+.36f*(t[1]-.5f);
+                const float r=wide*(.80f+.22f*t[2]+bays*(sideLight(a)-.55f)*.5f);
+                const float foot=h-climb*(.7f+.6f*t[3])-.10f*r;
+                const Axis elbow=limb(collar(foot),a-.17f*spin,.50f*r,h-.45f*(h-std::max(.16f,foot)));
+                const float size=leaf*(.86f+.28f*t[4])*(.72f+.28f*wide);
+                for(int j=-1;j<2;j++){
+                    const auto u=draws();
+                    const float apart=std::min(.95f,(.34f+.16f*u[0])/std::max(.35f,r));
+                    limb(elbow,a+j*apart,r*(j?.92f:1.06f)*(.90f+.16f*u[1]),h+.085f*(u[2]-.5f)-.030f*j*j,size*(.88f+.24f*u[3]),.70f+.30f*u[4],.30f);
+                }
+                if(i&1)limb(elbow,a+(.6f+.5f*t[5])*spin,.42f*r+.10f,h+.05f+.03f*t[6],size*.92f,.95f,.16f);
+            }
+        };
         constexpr int boughs=12;
         struct Pendant {int index;float swing;};
         Pendant pendant[boughs];
@@ -137,65 +161,11 @@ struct Scaffold {
                 }
             }
         }else if(form==1){
-            // Broad humid crowns rise in off-centre domes. The primary
-            // limbs share load with two or three upward-curving forks.
-            int arms=4+int(2.f*phase[4]);
-            for(int i=0;i<arms;i++){
-                auto t=draws();
-                float a=initial+tau*i/arms+.272f*(t[0]-.5f);
-                float light=sideLight(a);
-                float foot=.185f+.25f*t[1];
-                float h=.584f+.149f*light+.147f*t[2];
-                float reach=.65f+.203f*t[3]+.172f*light;
-                Axis crotch=limb(collar(foot),a-.175f*spin,.201f+.131f*t[4],foot+.168f);
-                for(int j=-1;j<2;j++){
-                    auto u=draws();
-                    float b=a+j*.442f+.267f*(u[0]-.5f);
-                    float length=reach*(.796f+.247f*u[1]);
-                    float head=h+.138f*(u[2]-.5f)-.082f*j*j;
-                    Axis fork=limb(crotch,b,.695f*length,head-.099f);
-                    limb(fork,b-.163f,length,head,.341f+.082f*u[3],.72f+.19f*u[4],.309f);
-                    limb(fork,b+.183f,.867f*length,head+.064f,.384f+.061f*u[5],.89f+.31f*u[6],.219f);
-                }
-                limb(crotch,a+.269f*spin,.368f,h+.116f,.318f,1.15f,.202f);
-                // Old bark can resprout below a damaged primary. The
-                // lower section stays woody where the light is poor.
-                if(t[6]<.73f&&light>.36f){
-                    float heading=a+spin*(.448f+.33f*t[7]);
-                    Axis spur=limb(collar(foot-.073f),heading,.24f,foot+.049f);
-                    limb(spur,heading+.13f*spin,.487f,foot+.157f,.241f,.796f,.387f);
-                }
-            }
+            // Oak and beech: leaves from a third of the height to the top, widest in the middle.
+            fill(12,.37f,.90f,.58f,.13f,.16f,.375f);
         }else if(form==5){
-            // Two competing leaders sweep through opposite sides of a
-            // cleft. Lower forks travel farther and keep the rim open.
-            for(int i=0;i<2;i++){
-                auto t=draws();
-                float a=initial+3.14159265f*i+.275f*(t[0]-.5f);
-                float light=sideLight(a);
-                float foot=.184f+.112f*t[1];
-                float r=.349f+.143f*light+.171f*t[2];
-                Axis leader=limb(collar(foot),a-.23f*spin,.69f*r,foot+.163f);
-                leader=limb(leader,a,r,.492f+.121f*t[3]);
-                for(int j=0;j<4;j++){
-                    auto u=draws();
-                    float q=j/3.f;
-                    float b=a+(j-1.5f)*.456f+.26f*(u[0]-.5f);
-                    float y=.537f+.14f*light+.194f*q+.117f*(u[1]-.5f);
-                    float d=.804f+.153f*light+.106f*u[2]-.087f*q;
-                    Axis fork=limb(leader,b-.14f*spin,.781f*d,y-.089f);
-                    limb(fork,b-.177f,d,y,.411f+.077f*u[3],.674f+.297f*u[4],.42f);
-                    limb(fork,b+.137f,.967f*d,y+.033f,.39f+.087f*u[5],.793f+.164f*u[6],.37f);
-                    limb(fork,b,.68f*d,y+.127f,.378f+.061f*u[7],.901f+.21f*u[8],.12f);
-                }
-                limb(leader,a+.174f*spin,r,.891f+.046f*t[4],.417f,.831f,.19f);
-                // Axillary shoots break the exposed throat of the fork
-                // without closing the channel between the outer arms.
-                float knot=a+spin*(.976f+.57f*t[5]);
-                Axis shoot=limb(collar(.597f+.073f*t[6]),knot,.21f,.764f);
-                limb(shoot,knot+.251f,.337f,.839f+.061f*t[7],.318f,.82f,.199f);
-                limb(shoot,knot-.296f,.283f,.915f,.317f,.797f,.31f);
-            }
+            // An old spreading tree: fewer and heavier limbs, some of them lost, so that its outline has bays.
+            fill(11,.38f,.88f,.62f,.16f,.62f,.40f);
         }else if(palm(form,code%48u)){
             // Young fronds stand up in the middle, grown ones arch over, the oldest hang down beside the stem.
             const int fronds=12+int(1.99f*phase[4]);      // three leaf clusters each: with the leader at most 40, the crown tables hold 41
@@ -212,24 +182,8 @@ struct Scaffold {
                 limb(lip,a+side,r,.914f+lift-load,.124f,2.4f,along(-2.6f*.62f*load/(.26f*r),r));
             }
         }else if(form==2){
-            // A compact whorl of leaf bases opens into recurved fronds.
-            // Younger inner fronds stand upright. An older rib turns
-            // under its own mass and carries two opposing terminal fans.
-            int fronds=12+int(4.f*phase[4]);
-            for(int i=0;i<fronds;i++){
-                auto t=draws();
-                float q=(i+.382f+.33f*t[0])/fronds;
-                float a=initial+turn*i+.137f*(t[1]-.5f);
-                float rise=.792f+.156f*q+.058f*(t[2]-.5f);
-                float r=(1.03f-.576f*q*q)*(.868f+.152f*t[3]);
-                float load=(.109f+.226f*t[4])*(1.f-q);
-                Axis rib=limb(collar(.698f+.181f*q),a-.314f*spin,.27f*r,rise-.032f);
-                Axis lip=limb(rib,a-.157f*spin,.607f*r,rise);
-                float size=(.297f+.098f*t[5])*(1.136f-.31f*q);
-                limb(lip,a-.099f*spin,.753f*r,rise-.31f*load,size,.543f+.153f*t[6],.326f);
-                limb(lip,a+.113f*spin,r,rise-load,size*.864f,.651f+.131f*t[7],.78f-.631f*q);
-                if(i%3==0)limb(rib,a-.374f*spin,.424f*r,rise+.016f,size*.939f,.57f,.061f);
-            }
+            // A tree of the upper storey: a bare bole, and all leaves in one dome that stands above its neighbours.
+            fill(12,.62f,.93f,.72f,.10f,.24f,.37f);
         }else if(form==6){
             // Scarce water favours short horizontal tables. The rachis
             // forks below its first pad and fans out in two flat ranks.
@@ -253,26 +207,8 @@ struct Scaffold {
                 limb(elbow,a+.07f,.53f*r,h+.091f,.418f,.43f,.095f);
             }
         }else if(form==3){
-            // Rhythmic lateral growth builds a helix of upright hands.
-            // All three digits spring from the same organ. The lower
-            // hands turn outwards to keep their neighbours clear.
-            int arms=8+int(4.f*phase[4]);
-            for(int i=0;i<arms;i++){
-                auto t=draws();
-                float q=(i+.31f+.3f*t[0])/arms;
-                float a=initial+turn*spin*i+.148f*(t[1]-.5f);
-                float y=.432f+.332f*q;
-                float r=(1.003f-.674f*q*q)*(.861f+.175f*t[2]);
-                float spike=.12f+.078f*t[3];
-                Axis wrist=limb(collar(y-.106f),a-.46f*spin,.387f*r,y-.023f);
-                Axis palm=limb(wrist,a-.079f*spin,r*.861f,y-.046f);
-                float size=.281f+.078f*t[4];
-                limb(palm,a-.221f,r,y+.031f,size,.751f,-.41f);
-                limb(palm,a+.24f,.932f*r,y+.066f,size,.869f,.48f);
-                limb(palm,a+.097f*spin,.837f*r,y+spike,size*.914f,1.29f,.241f);
-                if((i&1)==0)
-                    limb(wrist,a-.419f*spin,.437f*r,y+.076f,.33f,.889f,-.163f);
-            }
+            // An upright tree whose limbs climb steeply beside the stem.
+            fill(12,.36f,.92f,.50f,.21f,.22f,.36f);
         }else if(birchCrown()){
             // Each bough climbs first, carries leaves along its whole length, and only its last twigs hang.
             static_assert(boughs*6<=88&&boughs*5+1<=bunches);      // 72 links of 88, 60 leaf bunches

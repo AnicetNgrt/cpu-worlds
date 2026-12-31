@@ -1,4 +1,7 @@
 #pragma once
+// How much of the light on a leaf the rest of its own crown can take away: of the open sky and of a star. The inside of a
+// crown and its far side are dark, as in a real tree, where a leaf behind others gets a fifth of the light at most.
+inline constexpr float crownSky=.55f,crownStar=.80f;
 
 // The directional crown bank and its regional integral use the same
 // visible cuticle, angular openness and pole as the actual branch draw.
@@ -12,14 +15,14 @@ struct Branch {float sky,pole,mean,linear,square;};
 // Integrate the x and z components over uniform branch azimuth. Retain
 // the two polar coefficients of SunStudy::evaluate and measured sky.
 inline constexpr Branch types[8]={
-    {.681359f,.630864f,.8370f,-.0395f, .0036f},
-    {.572726f,.623822f,.8033f,-.0367f, .0056f},
-    {.605750f,.749259f,.8771f,-.0604f,-.0433f},
-    {.596153f,.731366f,.8206f,-.0159f, .0013f},
-    {.688272f,.623280f,.8348f,-.0136f,-.0061f},
-    {.564349f,.612447f,.8162f,-.0371f,-.0072f},
-    {.598162f,.867288f,.9373f,-.0779f,-.1051f},
-    {.592546f,.369608f,.8247f,-.0167f, .0489f}
+    {0.574386f,0.630864f,0.7902f,-0.0796f,0.0073f},
+    {0.482808f,0.623822f,0.7380f,0.0080f,-0.0300f},
+    {0.510647f,0.749259f,0.7470f,-0.0780f,0.0120f},
+    {0.502557f,0.731366f,0.7460f,0.0120f,-0.0330f},
+    {0.580213f,0.623280f,0.7858f,-0.0274f,-0.0123f},
+    {0.475746f,0.612447f,0.7325f,0.0220f,-0.0230f},
+    {0.504251f,0.867288f,0.9922f,-0.1569f,-0.2117f},
+    {0.499516f,0.369608f,0.6660f,-0.0210f,0.0190f}
 };
 inline Vec paint(int k,float hue,float dry,uint8_t family) {
     auto color=crownPopulation::adapt(crownPopulation::pigment(k,.1695f+.661f*hue),k,family);
@@ -31,7 +34,7 @@ inline Vec paint(int k,float hue,float dry,uint8_t family) {
 }
 struct Optics {
     F open=.63f,pole=.65f,mean=.84f,linear=-.04f,square=-.02f;
-    F direct(F sun)const{return lo(1.f/.812f,hi(.529f,mean+sun*(linear+sun*square)));}
+    F direct(F sun)const{return lo(1.f/(1.f-crownSky),hi(1.f-crownStar,mean+sun*(linear+sun*square)));}
 };
 struct Spectrum {
     Vec base{},linear{},square{};

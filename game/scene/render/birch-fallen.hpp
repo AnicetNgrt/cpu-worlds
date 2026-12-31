@@ -1,5 +1,5 @@
-// Inside Garden, after growTree's helpers. Floor of a birch grove: one standing
-// tree in fourteen has a fallen neighbour. The trunk tapers, bends a little and
+// Inside Garden, after growTree's helpers. Floor of a wood: one standing birch
+// in fourteen and one other tree in ten has a fallen neighbour of its kind. The trunk tapers, bends a little and
 // lies in the soil under its two ends. It leaves the picture by its own
 // thickness in pixels.
 struct Grove {bool fern=false,reed=false;} grove;
@@ -100,16 +100,16 @@ void lodged(const Vec* spine,const float* radius,int pieces,Vec normal,Vec along
     }
     insideShoot=old;
 }
-void fallen(Vec base,Vec normal,float height,float girth,float dist,uint32_t key){
+void fallen(Vec base,Vec normal,float height,float girth,float dist,uint32_t key,int form,bool pale){
     Dice d{mixBits(key^0x57a1b3c9u)};
-    if(d()>.071f)return;
+    if(d()>(pale?.071f:.10f))return;
     const float turn=d()*6.283185307f,away=d(),span=d(),bark=d();
     const float r=std::max(.045f,girth*(.72f+.25f*away)),pixels=2.f*r*focal/std::max(.23f,dist);
     const float fade=smooth1((pixels-.7f)/1.6f);
     if(fade<=0.f||collector.tracing)return;
     Vec east=unit(cross3(std::abs(normal.y)>.96f?Vec{1,0,0}:Vec{0,1,0},normal)),north=cross3(normal,east);
     Vec along=add(scale(east,std::cos(turn)),scale(north,std::sin(turn))),side=cross3(normal,along);
-    const float length=std::min(8.f,(.42f+.30f*span)*height);
+    const float length=std::min(pale?8.f:15.f,(.42f+.30f*span)*height);
     const Vec foot=step(base,side,1.f+1.6f*away);
     // Beside this share it still casts on the crown maps, as in the whole
     // picture. Only what the whole picture leaves out is left out here.
@@ -136,10 +136,10 @@ void fallen(Vec base,Vec normal,float height,float girth,float dist,uint32_t key
     }
     logs.emplace_back();
     Log& log=logs.back();
-    log.tree=Bole{spine[0],unit(diff(spine[pieces],spine[0])),r,bark,5};
+    log.tree=Bole{spine[0],unit(diff(spine[pieces],spine[0])),r,bark,pale?5:form};
     auto& trunk=log.tree;
-    trunk.stain=weathering(5,r,bark);
-    trunk.pale=true;
+    trunk.stain=weathering(trunk.form,r,bark);
+    trunk.pale=pale;
     for(int i=0;i<4;i++)trunk.path[i]=scale(diff(spine[pieces],spine[0]),i/3.f);
     trunk.inverseHeight=1.f/length;
     trunk.inverseCrown=1.f/9.f;
@@ -271,12 +271,14 @@ inline void windthrow(const Blade& b,V center,V axis,V d,F pixel,V& color,F& dep
     const F width=hi(.0000001f,pixel*t),height=dot(p,up),whole=1.f-wound;
     const F close=smooth(.030f,.006f,width);
     // The bark of the standing trees, past their dark cracked foot.
-    V coat=birch::bark(radial,up,height+4.f,width,tree.seed,tree.girth)*.90f;
     const F lie=dot(n,soil);
     const F broad=noise(p*2.7f+V(seed)),patchy=noise(p*9.1f+V(2.3f,seed,.9f));
     F fine=0.f,grit=0.f;
     if(any(close>0.f))fine=noise(p*41.f+V(seed,.3f,1.9f))*close;
     if(any(width<.006f))grit=noise(p*173.f+V(1.1f,seed,.6f))*smooth(.006f,.0014f,width);
+    // Other trees have ridged brown bark, greyer with the years.
+    V coat=tree.pale?birch::bark(radial,up,height+4.f,width,tree.seed,tree.girth)*.90f
+                    :V(barkMean(tree.form,tree.girth,tree.seed))*(.80f+.30f*patchy+.34f*fine+.20f*grit);
     // Height over the soil, for the earth and the shade at the foot.
     const V body=d*front-center;
     F stand=.5f;

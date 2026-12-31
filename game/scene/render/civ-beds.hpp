@@ -344,7 +344,7 @@ struct CivBeds {
         }
         const float amount=float(state.amount),type=traits.type;
         const bool pine=type<.266f,fan=type>.81f;
-        float height=(3.25f+9.3f*std::sqrt(age))*(.769f+.431f*amount)*(.78f+.46f*(b.old?std::max(.9f,dice()):dice()))*traits.stature;
+        float height=crownPopulation::tall(age)*(.769f+.431f*amount)*(.78f+.46f*(b.old?std::max(.9f,dice()):dice()))*traits.stature;
         const float thick=dice(),slim=(.01f+.016f*(b.old?1.f+.35f*thick:thick))*traits.stout;    // an old trunk is thick for its height
         // Stand projection and explicit branches share phase, bark, hue and
         // scaffold. Keep the bed's original third draw for its spread so

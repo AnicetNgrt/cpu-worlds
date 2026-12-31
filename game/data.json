@@ -875,7 +875,6 @@
 ["maps/travel-db58ad406cd2474d8275b2c774f20dc09a5db292e13f3a8964201a1a2e598d74/places/work-stair/extra.txt", 509973, "5578a4b6c0588ad113611f436df664e07162de70c5153aa5cb4ad17f9fb2dd0b", ["gateway"]],
 ["maps/travel-db58ad406cd2474d8275b2c774f20dc09a5db292e13f3a8964201a1a2e598d74/places/work-stair/place.txt", 129410, "97a2e3afb4e7c0d4342436f8c88761e17c8f49ae60c13399941500b813f6b98a", ["gateway"]],
 ["server/banquise.node", 491560, "d956ec1bdd9e1cb682b16006f528ac6f9728022c8c1f9aede19ee7622f71c089", ["gateway"]],
-["server/cover.node", 687344, "662e9faae361c2c9be48f322e1107e54a5fcdf9c87ddde63bdca4786f03e1ab2", ["gateway"]],
 ["server/municipal.node", 2015824, "b1421c3e8391d6a83904cacad8f91c54ce0a0e82331e5853465de0b3eccb0cfe", ["gateway"]],
 ["server/near.node", 136544, "96ec9cc6b221cd93d2c5ccbc0f05a6e73f1963174316f47f3b1b4e36b28951ca", ["gateway"]],
 ["server/resend.node", 14456, "8e882ee639b2a3bbc529bcc1d13116b302d8ec685b4632afdb966fca808f9d12", ["gateway"]],
