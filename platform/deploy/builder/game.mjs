@@ -169,18 +169,19 @@ const NETWORK = 50000; // KB/s for one file. With 120 MB/s from this VM the gate
 // All by plain HTTP: over ssh to a VM 35 ms away a copy came with 10 MB/s, this way with 60. FROM_HERE and THERE_TOO are the folders on this VM and on the others,
 // TAKE(address of an offer, to, how) copies, GOOD(to, waiting) checks a copy and says whether it is all that the others wait for
 const HUB = '10.88.0.1';
-// The way between two VMs can be bad while both are well: 630 MB once took 4.5 minutes. Under 8 MB/s for 10 s a copy ends and is asked from another VM, twice at most
-const BRISK = '--speed-limit 8000000 --speed-time 10';
+// A pair of workers can have a broken route even when both can reach
+// the builder. Bound the connection wait as well as a stalled transfer.
+const BRISK = '--connect-timeout 5 --speed-limit 8000000 --speed-time 10';
 async function relay(waiting, fromHere, thereToo, take, good) {
   if (!waiting.length) return;
-  const tries = new Map, offers = [], port = 8600 + process.pid % 400; // two copies may run at once
+  const again = [], offers = [], port = 8600 + process.pid % 400; // two copies may run at once
   const here = spawn('python3', ['-m', 'http.server', port, '--bind', HUB, '-d', fromHere], {stdio: 'ignore'});
   await sleep(1000);
   const pass = async from => {
     const further = [];
     for (let to; (to = waiting.shift());) {
-      const n = tries.get(to) ?? 0;
-      try { await take(`http://${from}:${port}`, to, n < 2 ? BRISK : ''); } catch (e) { if (n === 2) throw e; tries.set(to, n + 1); waiting.push(to); await sleep(1000); continue; }
+      try { await take(`http://${from}:${port}`, to, BRISK); }
+      catch { again.push(to); continue; }
       if (!await good(to, waiting) || !waiting.length) continue;
       offers.push(to);
       await on(to, `(setsid timeout 3600 python3 -m http.server ${port} --bind ${to} -d ${thereToo} >/dev/null 2>&1 &); sleep 1`);
@@ -188,7 +189,20 @@ async function relay(waiting, fromHere, thereToo, take, good) {
     }
     await Promise.all(further);
   };
-  try { await Promise.all([pass(HUB), pass(HUB)]); } finally { here.kill(); await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${port}'; true`))); }
+  // Once both builder connections are free, use them to finish the
+  // missed copies directly. Keep the final attempt open on a slow route.
+  const retry = async () => {
+    for (let to; (to = again.shift());) {
+      const url = `http://${HUB}:${port}`;
+      try { await take(url, to, BRISK); }
+      catch { await take(url, to, '--connect-timeout 8'); }
+      await good(to, again);
+    }
+  };
+  try {
+    await Promise.all([pass(HUB), pass(HUB)]);
+    await Promise.all([retry(), retry()]);
+  } finally { here.kill(); await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${port}'; true`))); }
 }
 const data = (...only) => copies(only.length ? only : [...alive(), book.spare].filter(Boolean)).all;
 // all: every machine has its files. has(ADDRESS): that one has them. Eleven VMs once waited ten minutes for the slow line of the twelfth
