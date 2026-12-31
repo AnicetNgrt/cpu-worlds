@@ -154,17 +154,26 @@ async function relay(waiting, fromHere, thereToo, take, good) {
   };
   try { await Promise.all([pass(HUB), pass(HUB)]); } finally { here.kill(); await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${port}'; true`))); }
 }
-async function data(...only) {
+const data = (...only) => copies(only.length ? only : [...alive(), book.spare].filter(Boolean)).all;
+// all: every machine has its files. has(ADDRESS): that one has them. Eleven VMs once waited ten minutes for the slow line of the twelfth
+function copies(to) {
+  const has = new Map(to.map(a => [a, Promise.withResolvers()])), all = copy(to, a => has.get(a).resolve());
+  all.catch(e => { for (const p of has.values()) { p.promise.catch(() => {}); p.reject(e); } });
+  return {all, has: a => has.get(a).promise};
+}
+async function copy(where, complete) {
   const files = json(GAME + '/data.json'), begun = Date.now(), sent = {}, lacks = new Map;
-  await Promise.all((only.length ? only : [...alive(), book.spare].filter(Boolean)).map(async address => {
+  await Promise.all(where.map(async address => {
     const mine = files.filter(f => f[3].includes([front, book.spare].includes(address) ? 'gateway' : 'worker'));
     const names = new Set((await tell(address, `mkdir -p ${DATA_THERE}/maps ${THERE}; ln -sfnT ../data/maps ${THERE}/maps; cd ${DATA_THERE}; while read -r size path; do [ "$(stat -Lc %s "$path" 2>/dev/null)" = "$size" ] || echo "$path"; done`, mine.map(f => `${f[1]} ${f[0]}\n`).join(''))).split('\n').filter(Boolean));
     sent[address] = names.size;
     if (names.size) lacks.set(address, mine.filter(f => names.has(f[0])));
+    else complete(address);
   }));
   const list = to => lacks.get(to).map(f => f[0] + '\n').join('');
   await relay([...lacks.keys()], DATA, DATA_THERE, (from, to, how) => tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -I {} curl -sf ${how} --limit-rate ${NETWORK}k --create-dirs -o {} ${from}/{}`, list(to), 1800), async (to, waiting) => {
     await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, lacks.get(to).map(f => `${f[2]}  ${f[0]}\n`).join(''));
+    complete(to);
     return waiting.every(a => lacks.get(a).every(f => lacks.get(to).includes(f)));
   });
   console.log(JSON.stringify({data: sent, seconds: (Date.now() - begun) / 1000}));
@@ -293,11 +302,12 @@ async function start(slot, ...asked) {
   await build();
   const banks = await fit(asked);
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
-  await data(...[front, book.spare].filter(Boolean), ...banks);
+  const gates = [front, book.spare].filter(Boolean), files = copies([...gates, ...banks]);
+  await Promise.all(gates.map(files.has));
   if (read(slot)) await through(slot, 'front', false).catch(() => {}); // the version before may have been tested there
   await leaves(slot, read(slot)?.banks ?? []);
   await stop(slot);
-  await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks)]);
+  await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks, files), files.all]);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks}));
 }
 
@@ -305,8 +315,7 @@ async function add(slot, ...asked) {
   if (read(slot)?.version !== VERSION) throw Error(`Slot ${slot} runs ${read(slot)?.version}, not ${VERSION}`);
   await build();
   const banks = await fit(asked);
-  await data(...banks);
-  await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks);
+  await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks, copies(banks));
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), banks: [...new Set([...read(slot).banks, ...banks])]})); // the watch may have changed it meanwhile
 }
 
@@ -315,7 +324,7 @@ const linked = slot => `cd ${FULL}/slot${slot}; for f in keys aircache flux; do 
 // After quiet hours VMs read hundreds of MB from their disks, and a player waited 10 s. With these a VM keeps 1 GB free, never stops a thread to make large pages, and reads 2 MB at once.
 // 20 minutes with three players: nothing was put on the disk, and nothing was killed. They hold after a restart of the VM
 const MEMORY = `printf 'vm.min_free_kbytes=1048576\\nvm.compaction_proactiveness=0\\n' | sudo tee /etc/sysctl.d/98-cpuw.conf >/dev/null; printf 'w /sys/kernel/mm/transparent_hugepage/defrag - - - - never\\nw /sys/block/vd*/queue/read_ahead_kb - - - - 2048\\n' | sudo tee /etc/tmpfiles.d/cpuw.conf >/dev/null; sudo sysctl -q -p /etc/sysctl.d/98-cpuw.conf; sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpuw.conf`;
-async function draw(slot, s, at, banks) {
+async function draw(slot, s, at, banks, files) {
   for (const other of SLOTS.filter(o => o !== slot)) { // a bank has the memory for one version
     const there = read(other);
     if (!there?.banks.some(b => banks.includes(b))) continue;
@@ -325,6 +334,7 @@ async function draw(slot, s, at, banks) {
   }
   const sum = (await run(60, 'sha256sum', BUILT + '/worker')).slice(0, 64), same = async a => await on(a, `sha256sum ${at}/worker 2>/dev/null | cut -c1-64`) === sum;
   const start = async a => {
+    await files.has(a);
     if (!shared.includes(a)) await on(a, MEMORY);
     // A bank of our own has room for all places in memory. Otherwise they go to its disk, and its worker waits for that
     await put(a, at + '/env', settings('worker', shared.includes(a) ? {} : {PERI_PLACE_LIMIT: 24500}));
@@ -332,7 +342,7 @@ async function draw(slot, s, at, banks) {
     await on(a, `mkdir -p ${FULL}/cache/heads; ${linked(slot)}; printf '[Slice]\\nCPUWeight=10\\nIOWeight=10\\n' | sudo tee /etc/systemd/system/cpuw.slice >/dev/null`);
     await unit(a, `cpuw-worker${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${FULL}/slot${slot}/worker ${front} ${9443 + s} 16\nLimitSTACK=32M\nLimitCORE=0\nSlice=cpuw.slice\nMemoryMax=${shared.includes(a) ? 24 : 30}G\nMemorySwapMax=0`);
   };
-  // Each begins as soon as it has the program: six good ones once waited four minutes for the slow line of one
+  // Each begins as soon as it has its files and the program: six good ones once waited four minutes for the slow line of one
   const lacks = [], begun = [], begin = a => begun.push(start(a).then(() => null, e => e)); // an error waits until the others have begun too
   await Promise.all(banks.map(async a => await same(a) ? begin(a) : lacks.push(a)));
   await relay(lacks, BUILT, at, (from, a, how) => tell(a, `mkdir -p ${at} && curl -sf ${how} -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300),
