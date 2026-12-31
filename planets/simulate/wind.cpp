@@ -50,11 +50,14 @@ void wind(World& w, const WindRules& r) {
   auto grain = w.field("grain"), sorting = w.field("sorting"), round = w.field("roundness"), cause = w.field("cause"), cause2 = w.field("cause2"), share = w.field("cause_share");
   std::vector<std::span<float>> we, wn; for (int m = 1; m <= 12; m++) we.push_back(w.field("wind_e_" + std::to_string(m))), wn.push_back(w.field("wind_n_" + std::to_string(m)));
 
+  const auto wet = [&](int64_t i) { return water[size_t(i)] > 0.5f || (water[size_t(i)] > 0 && ground[size_t(i)] <= 0); };  // also the shallow sea in the mouth of a river
+  const bool sea = std::any_of(water.begin(), water.end(), [](float d) { return d > 0.5f; });
+
   // 1. What the wind of each month could carry here, and how much of the ground lies open to it.
 #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < N; i++) {
     double part[SEASONS][3] = {}, time = 0; sand[i] = 0;
-    if (!(water[i] > 0.5 || (!ice.empty() && ice[i] > 1))) {
+    if (!(wet(i) || (!ice.empty() && ice[i] > 1))) {
       double thin = std::exp(-std::max(0.f, ground[i]) * r.sand.gravity / (r.gas * warmth[i])) * r.sand.air / WindTable::AIR, push = std::sqrt(thin);  // thin air pushes less: only wind speed times the root of density counts
       for (int m = 0; m < 12; m++) {
         double x = we[size_t(m)][i], y = wn[size_t(m)][i], u = std::hypot(x, y), a = std::atan2(y, x), q = WindTable::at(table.one, u * push); double* p = part[(m + 1) % 12 * SEASONS / 12];  // the season of the longest days is in the middle of one part
@@ -69,7 +72,7 @@ void wind(World& w, const WindRules& r) {
   }
 
   // What moves the sand of a whole land: a strip of bushes along a dry river is buried in time, a wide steppe is not. Over seas and ice no mean is taken.
-  std::vector<float> solid(static_cast<size_t>(N)); for (int64_t i = 0; i < N; i++) solid[size_t(i)] = water[i] > 0.5 || (!ice.empty() && ice[i] > 1) ? 0 : 1;
+  std::vector<float> solid(static_cast<size_t>(N)); for (int64_t i = 0; i < N; i++) solid[size_t(i)] = wet(i) || (!ice.empty() && ice[i] > 1) ? 0 : 1;
   const std::vector<float> share_of_land = broad(g, solid); std::vector<float> goes = broad(g, drift), goes_e = broad(g, de), goes_n = broad(g, dn);
 #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < N; i++) { const float k = solid[size_t(i)] > 0 ? 1 / std::max(share_of_land[size_t(i)], 0.05f) : 0; goes[size_t(i)] *= k; const float moves = goes[size_t(i)] < 0.1f ? 0 : k; goes[size_t(i)] *= moves > 0; goes_e[size_t(i)] *= moves; goes_n[size_t(i)] *= moves; }
@@ -88,8 +91,8 @@ void wind(World& w, const WindRules& r) {
       wall[size_t(4 * a + k)] = float(1 / (run * g.radius * WALL)); beyond[size_t(4 * a + k)] = place[size_t(j)]; if (int32_t p = place[size_t(j)]; p >= 0) for (int q = 0; q < 4; q++) if (g.neighbour(j, 2 * q) == i) from[size_t(4 * a + k)] = 4 * p + q;
       for (int t = 0; t < 3; t++) speed[size_t(4 * a + k)][size_t(t)] = float(std::max(0.0, along * std::cos((t - 1) * SWING) + aside * std::sin((t - 1) * SWING)) * g.radius / area[size_t(a)]);
     }
-    bool wet = water[i] > 0.5;
-    stock[size_t(a)] = wet ? 0 : sand_share(grain[i], sorting[i]) * lasting(rock.empty() ? 0 : int(rock[i])) * std::min(double(loose[i]), r.reach); wash[size_t(a)] = float(wet ? 0 : discharge[i] * WindTable::YEAR * WASH / area[size_t(a)]);
+    const double dry = sea ? std::max(0.0, ground[i] - 1.0) : 1e9;  // the ground water of a coast stands at the sea, and wet sand does not blow
+    stock[size_t(a)] = wet(i) ? 0 : sand_share(grain[i], sorting[i]) * lasting(rock.empty() ? 0 : int(rock[i])) * std::min({double(loose[i]), r.reach, dry}); wash[size_t(a)] = float(wet(i) ? 0 : discharge[i] * WindTable::YEAR * WASH / area[size_t(a)]);
   }
 
   // 3. A long time of wind. What leaves one cell enters the next; seas, lakes and rivers keep what falls in.
@@ -110,7 +113,7 @@ void wind(World& w, const WindRules& r) {
 #pragma omp parallel for schedule(static) reduction(+ : in_water)
     for (int64_t a = 0; a < A; a++) {
       size_t c = size_t(a); double all = 0; for (size_t k = 0; k < 4; k++) { all -= out[4 * c + k]; if (from[4 * c + k] >= 0) all += out[size_t(from[4 * c + k])]; }
-      if (water[cells[c]] > 0.5) in_water += all, depth[c] = 0; else depth[c] = std::max(0.0, depth[c] + all / area[c]);
+      if (wet(cells[c])) in_water += all, depth[c] = 0; else depth[c] = std::max(0.0, depth[c] + all / area[c]);
     }
   }
 
@@ -118,14 +121,14 @@ void wind(World& w, const WindRules& r) {
   double lies = 0, seas = 0, open = 0, land = 0, deep = 0;
 #pragma omp parallel for schedule(static) reduction(+ : lies, seas, open, deep)
   for (int64_t a = 0; a < A; a++) {
-    size_t c = size_t(a); int64_t i = cells[c]; if (water[i] > 0.5) continue;
+    size_t c = size_t(a); int64_t i = cells[c]; if (wet(i)) continue;
     float s = float(depth[c]), gone = float(lifted[c]), f = std::min(1.f, s / float(FULL)); sand[i] = s; const float grows = (s - gone) * (free.empty() ? 1 : free[i]); ground[i] += grows; loose[i] = std::max(0.f, loose[i] + grows); lies += s * area[c]; if (drift[i] > 0) open += area[c]; if (s > 5) seas += area[c], deep += s * area[c];
     grain[i] += f * (float(std::log2(1000 * r.sand.grain)) - grain[i]); sorting[i] += f * (0.9f - sorting[i]); round[i] += f * (0.8f - round[i]);
     float made = s > 1 ? 13 : gone > 0.5f && drift[i] > 0 ? 14 : 0; if (made > 0 && cause[i] != made) cause2[i] = cause[i], cause[i] = made, share[i] = 0.6f;
     if (made == 14) grain[i] = std::max(grain[i], 3.f);
   }
 #pragma omp parallel for schedule(static) reduction(+ : land)
-  for (int64_t i = 0; i < N; i++) if (water[i] <= 0.5) land += g.area(i);
+  for (int64_t i = 0; i < N; i++) if (!wet(i)) land += g.area(i);
   printf("wind: %.1f%% of the land lies open to the wind, up to %.0f m2 of sand a year\n", 100 * open / land, *std::max_element(drift.begin(), drift.end()));
   printf("sand: %.0f km3 lifted = %.0f lying + %.0f in water + %.0f in rivers, off by %.1e of all\n", given / 1e9, lies / 1e9, in_water / 1e9, in_rivers / 1e9, (lies + in_water + in_rivers) / std::max(given, 1.0) - 1);
   printf("sand seas over 5 m: %.1f%% of the land, %.0f m deep on average\n", 100 * seas / land, deep / std::max(seas, 1.0));
