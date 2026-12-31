@@ -174,6 +174,7 @@ class Releases:
 
     def __init__(self):
         self.jobs, self.told, self.bad, self.checked, self.sent = {}, {}, {}, 0, None  # jobs: threads by name; bad: {what did not build: why}
+        self.trouble = {}  # what failed when it was last tried: it stands in the alarm
         self.ready, self.compared = set(), set()  # what is built, and the versions whose pictures were compared with the ones before
 
     def begin(self, name, do, *args):
@@ -187,8 +188,11 @@ class Releases:
     def safe(self, name, do, *args):
         try:
             do(*args)
+            self.trouble.pop(name, None)
         except Exception as why:
             print(f'{name}: {why}', flush=True)
+            if name in ('maps', 'check', 'round', 'sheets'):  # nobody else would see it. What is wrong with a language goes to its agent
+                self.trouble[name] = f"{name} {' '.join(str(a) for a in args[1:3])}: {str(why).strip()[-300:]}"
             if 'does not build' in str(why) or 'is no flight' in str(why):  # not tried again until something in it is new
                 self.bad[args[1:]] = str(why)
 
@@ -395,7 +399,7 @@ class Keeper:
         lost, t = stolen(private), time.time()
         if self.quiet is None or not now['vms']:  # without us
             self.quiet = lost
-        why = now['brake'] or now['fault'] or ''
+        why = now['brake'] or now['fault'] or ' '.join(releases.trouble.values())
         if lost > self.quiet + HARM and plugs:
             self.harm = t + REST
             print(f'The game loses {lost:.1f}% to its hosts, {self.quiet:.1f}% before: the {plugs} plugs go', flush=True)
