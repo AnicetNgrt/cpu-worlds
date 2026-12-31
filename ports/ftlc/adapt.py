@@ -117,7 +117,6 @@ static inline int trim_heap_if_available(size_t pad) {
     if name=='civic-herb.hpp':
         text=replace_once(text,'const double cell=spacing(l);','const double cell=Parcel::spacing(l);')
         text=replace_once(text,'wide()?"wide store"', 'Kept::wide()?"wide store"')
-        text=replace_once(text,'ground+=soil;', 'this->ground+=soil;')
     if name=='civ-city-draw.hpp':
         for typ in ('SkyStore','LampTable'):
             text=text.replace('peri::civ::'+typ,'::peri::civ::'+typ)
@@ -156,8 +155,6 @@ static inline int trim_heap_if_available(size_t pad) {
     if name=='foliage-path.hpp':
         text=replace_once(text,'_mm512_mask_permutexvar_ps(a.v,~receivers,ivec(k),a.v)',
             '_mm512_mask_blend_ps(__mmask16(~receivers),a.v,_mm512_permutexvar_ps(ivec(k),a.v))')
-    if name=='stands.hpp':
-        text=re.sub(r'(?<![.>\w])trees(?=[.\[])','this->trees',text)
     if name=='scene.cpp':
         text='''#include "ftlc_work.hpp"
 // GNU C++ vectors and Intel intrinsics have distinct FTLC types.
@@ -182,9 +179,6 @@ template<class To,class From> inline To ftl_packet(const From& x) {
                 'if constexpr(lanes==8)return ftl_packet<D>(_mm512_'+op+'_pd(ftl_packet<__m512d>(x)));')
         text=text.replace('__builtin_ia32_roundpd256(x,1)','ftl_packet<D>(_mm256_floor_pd(ftl_packet<__m256d>(x)))')
         text=text.replace('__builtin_ia32_sqrtpd256(x)','ftl_packet<D>(_mm256_sqrt_pd(ftl_packet<__m256d>(x)))')
-    if name=='root-collar.hpp':
-        text=replace_once(text,'Vec* p=ground+4*i;', 'Vec* p=this->ground+4*i;')
-        text=text.replace('ground[i+j]','this->ground[i+j]').replace('ground[k]','this->ground[k]')
     if name=='stands.hpp':
         text=replace_once(text,'cell->tree=std::move(root);','cell->tree.reset(root.release());')
     if name=='ship-points.hpp':

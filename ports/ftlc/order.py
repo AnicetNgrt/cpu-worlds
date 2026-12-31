@@ -1,4 +1,4 @@
-"""Writes the calls of the towns and the cables so that FTLC works their arguments out from left to right, as clang does. See order.cpp."""
+"""Writes the calls of the towns and the cables so that FTLC works their arguments out from left to right, as clang does, and names that FTLC takes for others. See order.cpp."""
 import hashlib, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,10 +16,11 @@ def tool(folder):
     return path
 
 
-def find(program, folder, unit, root, flags):
-    """{file: the calls in it} for all files of the folder that the unit reads."""
+def find(program, what, folder, unit, root, flags):
+    """{file: the calls, or only the names, in it} for all files of the folder that the unit reads. See order.cpp."""
     resources = subprocess.run(['clang++-18', '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip()
-    r = subprocess.run([program, folder, unit, '--', *(f for f in flags if f != '-c'), '-w', '-resource-dir', resources], cwd=root, capture_output=True, text=True)
+    openmp = subprocess.run(['g++', '-print-file-name=include'], check=True, capture_output=True, text=True).stdout.strip()  # omp.h is there, and has one attribute that clang does not know
+    r = subprocess.run([program, what, folder, unit, '--', *(f for f in flags if f != '-c'), '-w', '-resource-dir', resources, '-idirafter', openmp, '-D__malloc__(free)=__nothrow__'], cwd=root, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f'{unit}: {r.stderr[-2500:]}')
     if r.stderr:
@@ -32,7 +33,7 @@ def find(program, folder, unit, root, flags):
 
 
 def fix(data, calls):
-    """The text of a file, as bytes, with these calls written anew. One may lie in an argument of another."""
+    """The text of a file, as bytes, with these calls and names written anew. One may lie in an argument of another."""
     calls = sorted(calls, key=lambda c: (c['begin'], -c['end']))
 
     def part(begin, end, inside):
@@ -45,6 +46,8 @@ def fix(data, calls):
         return b''.join(out) + data[at:end]
 
     def call(c, inside):
+        if 'text' in c:
+            return c['text'].encode()
         inside = [d for d in inside if c['begin'] <= d['begin'] and d['end'] <= c['end'] and d is not c]
         made, text, at = [], [], c['begin']
         for i, (begin, end, acts, value, type) in enumerate(c['args']):

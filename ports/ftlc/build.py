@@ -5,12 +5,12 @@ ONLY=scene,gorge build.py OUT   compiles only these again, to try a change. FTLC
 FTLC links only what FTLC compiled, and puts all units together before it makes machine code. So what game/build.py does with
 objects is done here with names: each town gets its own namespaces, and a table of its functions under the number of its slot.
 """
-import concurrent.futures as cf, fcntl, json, os, re, shutil, subprocess, sys
+import concurrent.futures as cf, fcntl, hashlib, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [f'{TOP}/game', HERE]
-import adapt, build as game, maths, order, twins, workshare
+import adapt, build as game, maths, order, small, twins, workshare
 
 FTLC = os.environ.get('FTLC', '/opt/cpuw/ftlc/ftlc')
 WORK = f'{game.OUT}/ftlc'
@@ -53,18 +53,14 @@ def player(name, text):
     return adapt.adapt(name, text)
 
 
-def put(folder, files, change, parallel=False):
+def put(folder, files, change=lambda name, text: text):
     shutil.rmtree(folder, ignore_errors=True)
     for name, source in files.items():
         os.makedirs(os.path.dirname(f'{folder}/{name}'), exist_ok=True)
         with open(f'{game.GAME}/{source}', 'rb') as f:
             data = f.read()
         if name.endswith(('.h', '.hpp', '.cpp', '.inc')):
-            adapt.now = name
-            text = change(os.path.basename(name), data.decode(errors='surrogateescape'))
-            if parallel and '#pragma omp' in text:
-                text = workshare.lower(text, [])
-            data = text.encode(errors='surrogateescape')
+            data = change(os.path.basename(name), data.decode(errors='surrogateescape')).encode(errors='surrogateescape')
         with open(f'{folder}/{name}', 'wb') as f:
             f.write(data)
 
@@ -79,22 +75,43 @@ def compile(name, folder, flags, unit):
     return out
 
 
-def as_clang(top, files, root, unit, flags):
-    """What the C++ build gives to clang and not to g++: the calls in clang's order and its root for pow, then the text as FTLC takes it."""
-    calls = order.find(order.tool(WORK), os.path.realpath(top), unit, root, flags)
+def contents(*places):
+    """One name for all that is in these files and folders."""
+    h = hashlib.sha256()
+    for top in places:
+        for d, inside, files in os.walk(top) if os.path.isdir(top) else [(os.path.dirname(top), [], [os.path.basename(top)])]:
+            inside[:] = sorted(i for i in inside if i != '__pycache__')
+            for n in sorted(files):
+                with open(f'{d}/{n}', 'rb') as f:
+                    h.update(f'{os.path.relpath(d, top)}/{n} '.encode() + hashlib.sha256(f.read()).digest())
+    return h.hexdigest()
+
+
+def rewrite(what, top, files, root, unit, flags, change):
+    """The files of a unit as FTLC takes them. What order.cpp finds in them comes first: it reads the game's own text."""
+    asked = order.tool(WORK), what, os.path.realpath(top), unit, root, flags
+    built, kept = f'{contents(top)} {asked}', f'{top}.found'  # it takes longer than FTLC's own part: 20 to 50 s for a town
+    old = json.load(open(kept)) if os.path.exists(kept) else {}
+    found = old['found'] if old.get('built') == built else order.find(*asked)
+    with open(kept, 'w') as f:
+        json.dump({'built': built, 'found': found}, f)
     for n in files:
         if n.endswith(('.h', '.hpp', '.cpp', '.inc')):
             with open(f'{top}/{n}', 'rb') as f:
-                data = order.fix(f.read(), calls.get(os.path.realpath(f'{top}/{n}'), []))
+                data = order.fix(f.read(), found.get(os.path.realpath(f'{top}/{n}'), []))
             with open(f'{top}/{n}', 'wb') as f:
-                text = adapt.city(os.path.basename(n), data.decode(errors='surrogateescape'))
-                f.write(re.sub(r'\bstd::pow ?\(', 'FTL_POW(', text).encode(errors='surrogateescape'))
+                f.write(change(os.path.basename(n), data.decode(errors='surrogateescape')).encode(errors='surrogateescape'))
+
+
+def as_clang(top, files, root, unit, flags):
+    """What the C++ build gives to clang and not to g++: the calls in clang's order and its root for pow."""
+    rewrite('calls', top, files, root, unit, flags, lambda n, text: re.sub(r'\bstd::pow ?\(', 'FTL_POW(', adapt.city(n, text)))
 
 
 def cable(files, command, own):
     top, flags = f'{WORK}/cable', flags_of(command)
     unit = f"{top}/{command[command.index('-c') + 1]}"
-    put(top, files, lambda n, text: text)
+    put(top, files)
     as_clang(top, files, top, unit, flags)
     return [compile('cable', top, [*flags, *(f'-D{n}={n}_cable' for n in own)], unit)]
 
@@ -108,6 +125,26 @@ def outside(p, file):
             ''.join(f"FTL_OUT(civ{slot}_{e},&{'ftl_blocked' if e == 'blocked' else 'civcity::' + e})\n" for e in p['exports']))
 
 
+def faster(main, unit):
+    """A header with the functions that a faster unit has for it. The linker of the C++ build takes those that the unit defines outside
+    their class, and of all that stand inside of one the main unit's: the faster unit has some of these too, and older."""
+    a, b = (twins.functions(t, {}, [])[0] for t in (main, unit))
+    text = unit
+    for full in a:
+        name = full.split('(')[0].split('::')[-1]
+        if full in b and a[full] != b[full] and not re.search(rf'\w::{name}\(', unit):
+            whole = [re.search(rf'(?m)^ *[\w:&*<> ]+ {name}\(', t) for t in (main, unit)]
+            mine, old = (t[m.start():small.close(t, t.index('{', m.end())) + 1] for t, m in zip((main, unit), whole))
+            for other in a:  # and what only the main unit has for it
+                other = other.split('(')[0].split('::')[-1]
+                if f'{other}(' in mine and not re.search(rf'\b{other}\(', unit):
+                    m = re.search(rf'(?m)^ *[\w:&*<> ]+ {other}\(', main)
+                    mine = main[m.start():small.close(main, main.index('{', m.end())) + 1] + '\n' + mine
+            text = text.replace(old, mine)
+    rest = 'struct Build:Kit'  # the faster unit ends before it
+    return '#pragma once\n' + text + (f'namespace civ {{\n{rest}' + main.split(rest, 1)[1] if rest in main else '')
+
+
 def town(p, flags):
     """One town, or the lights."""
     name, slot = p['name'], p['slot']
@@ -116,16 +153,9 @@ def town(p, flags):
     if 'paired' in p:  # two versions; the towns' settings all choose the newer one, PERI_CIV_MARKET=1
         files = {k: v for k, v in files.items() if not k.startswith('roles/') or k.startswith(f'roles/{slot}/market/')}
     if 'units' in p:
-        # The linker of the C++ build takes a few functions of the towns' main unit from the faster units beside it. One unit with those files in place says the same.
-        main_steps = files[FASTER['nanite.cpp']]
-        for unit, header in FASTER.items():
-            files[header] = files[unit]
-        with open(f"{game.GAME}/{main_steps}") as f:
-            rest = 'namespace civ {\nstruct Build:Kit' + f.read().split('struct Build:Kit', 1)[1]
+        made = {os.path.basename(header): faster(*(open(f'{game.GAME}/{files[f]}').read() for f in (header, unit))) for unit, header in FASTER.items()}
     def arrange(n, text):
-        if 'units' in p and n in ('steps.hpp', 'civ-farlazy.hpp'):
-            text = '#pragma once\n' + text + (rest if n == 'steps.hpp' else '')
-        return text
+        return made.get(n, text) if 'units' in p else text
     put(top, files, arrange)
     if not os.path.exists(f'{top}/core.h'):
         shutil.copy(f'{game.GAME}/scene/core.h', top)
@@ -153,11 +183,15 @@ def town(p, flags):
     return [compile(name, root, [*flags, *(f'-D{n}={n}_{slot}' for n in OWN)], f'{unit}.town.cpp')]
 
 
-def part(name, folder_files, change, flags, unit, own=()):
-    put(f'{WORK}/{name}', folder_files, change, '-fopenmp' in flags)
-    for f in ('ftlc_work.hpp',):
-        shutil.copy(f'{HERE}/{f}', f'{WORK}/{name}')
-    return [compile(name, f'{WORK}/{name}', [*flags, *(f'-D{n}={n}_{name}' for n in own)], unit)]
+def part(name, files, change, flags, unit, own=()):
+    top = f'{WORK}/{name}'
+    put(top, files)
+    def parallel(n, text):
+        text = change(n, text)
+        return workshare.lower(text, []) if '-fopenmp' in flags and '#pragma omp' in text else text
+    rewrite('names', top, files, top, f'{top}/{unit}', [f for f in flags if f not in DROP], parallel)
+    shutil.copy(f'{HERE}/ftlc_work.hpp', top)
+    return [compile(name, top, [*flags, *(f'-D{n}={n}_{name}' for n in own)], unit)]
 
 
 def libraries():
@@ -219,15 +253,24 @@ def main(out):
     steps, t = game.steps(), game.load('places/places.json')
     draw = steps['draw'][1]
     order.tool(WORK)
+    headers, link = libraries(), [FTLC, '-O3', '-ferror-limit=400', *os.environ.get('FTLC_LINK', '').split()]
+    only = os.environ.get('ONLY')
+    # FTLC makes the machine code of all units together, so any change needs the whole link. Without a change the player of the last build is the same.
+    built, last = contents(game.GAME, HERE, f'{TOP}/benchmark/player.cpp', FTLC, headers) + ' '.join(link), f'{WORK}/last'
+    os.makedirs(out, exist_ok=True)
+    if not only and os.path.exists(f'{last}/player') and open(f'{last}/built').read() == built:
+        shutil.copy(f'{last}/player', out)
+        shutil.copy(f'{TOP}/game/settings/worker.json', out)
+        return
+    shutil.rmtree(last, ignore_errors=True)
     jobs = {p['name']: (town, p, p.get('flags', t['flags'])) for p in t['places']}
     jobs['controls'] = (controls,)
     jobs['scene'] = part, 'scene', steps['scene'][0], adapt.adapt, [*flags_of(steps['scene'][1]), '-DPERI_SKY_ASM_OFF'], 'render/scene.cpp'
     jobs['traffic'] = part, 'traffic', steps['traffic'][0], adapt.city, [*flags_of(steps['traffic'][1]), SCREEN.format('traffic')], 'render/traffic-draw.cpp', ('civ', 'craft')
     jobs['cable'] = cable, *steps['cable'][:2], ('civ', 'craft', 'peri_fine', 'civtree', 'wheelstore')
-    jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{libraries()}'], 'server/player.cpp'
+    jobs['player'] = part, 'player', game.player()[0], player, [*flags_of(draw), '-I.', f'-I{headers}'], 'server/player.cpp'
     jobs['core'] = part, 'core', {'core.cpp': '../ports/ftlc/core.cpp'}, adapt.city, ['-O2'], 'core.cpp'
     jobs['maths'] = maths.objects, FTLC, game.OUT, f'{WORK}/maths'
-    only = os.environ.get('ONLY')
     objects, failed = {}, []
     with cf.ThreadPoolExecutor(min(os.cpu_count(), 14)) as pool:
         running = {pool.submit(*j): n for n, j in jobs.items() if not only or n in (*only.split(','), 'maths')}
@@ -246,11 +289,15 @@ def main(out):
     first = ['maths', 'controls', *(p['name'] for p in t['places']), 'scene', 'cable', 'traffic', 'core', 'player']
     for n in jobs if only else ():  # the other parts as the last build left them
         objects.setdefault(n, [f"{WORK}/controls-{c['source'][:-4]}.o" for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')] if n == 'controls' else [f'{WORK}/{n}.o'])
-    os.makedirs(out, exist_ok=True)
-    r = subprocess.run([FTLC, '-O3', '-ferror-limit=400', *os.environ.get('FTLC_LINK', '').split(), *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
+    r = subprocess.run([*link, *(o for n in first for o in objects.get(n, [])), '-o', f'{out}/player'], capture_output=True, text=True)
     if r.returncode:
         sys.exit(r.stderr[-60000:])
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
+    if not only:
+        os.makedirs(last)
+        shutil.copy(f'{out}/player', last)
+        with open(f'{last}/built', 'w') as f:
+            f.write(built)
 
 
 if __name__ == '__main__':

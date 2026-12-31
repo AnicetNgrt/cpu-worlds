@@ -1,9 +1,13 @@
-// order FOLDER UNIT -- FLAGS   finds the calls in a unit whose result depends on which argument is worked out first.
+// order calls FOLDER UNIT -- FLAGS   finds the calls in a unit whose result depends on which argument is worked out first, and the names below.
+// order names FOLDER UNIT -- FLAGS   only the names, for what g++ builds.
 //
 // C++ leaves that open. Clang, which builds the towns and the cables, goes from left to right, and FTLC from right to left. A town throws its
 // dice in the arguments of its calls, so in FTLC other houses would stand there. order.py writes such a call so that its order is fixed.
 // Prints one line of JSON for each call: file, begin, end, whether its result must be copied, and of each argument begin, end,
 // whether it must be worked out in its place, whether it is a plain value, and the type to give it if it is only a list in braces.
+//
+// And the members of a class inside another that has an enumerator of the same name. C++ means the member. FTLC takes the enumerator and says
+// nothing: StoneView::ground was Garden's Layer::ground, and so the number 1. One line for each use: file, begin, end, and the text that says it.
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -16,6 +20,7 @@
 using namespace clang;
 
 static std::string folder;
+static bool calls;
 
 // Whether working something out changes what lies outside of it.
 struct Effects {
@@ -118,6 +123,7 @@ struct Find : RecursiveASTVisitor<Find> {
     };
 
     bool VisitCallExpr(CallExpr* e) {
+        if (!calls) return true;
         unsigned first = 0;
         if (auto* o = dyn_cast<CXXOperatorCallExpr>(e)) { if (o->getOperator() != OO_Call) return true; first = 1; }
         if (e->getNumArgs() < first + 2) return true;
@@ -162,8 +168,39 @@ struct Find : RecursiveASTVisitor<Find> {
         llvm::outs() << line << "]}\n";
         return true;
     }
+    static bool enumerator(const CXXRecordDecl* r, DeclarationName n) {
+        if (!(r = r->getDefinition())) return false;
+        for (const NamedDecl* d : r->lookup(n)) if (isa<EnumConstantDecl>(d)) return true;
+        for (auto& b : r->bases()) if (auto* p = b.getType()->getAsCXXRecordDecl()) if (enumerator(p, n)) return true;
+        return false;
+    }
+    void member(const Expr* e, const ValueDecl* d, SourceLocation at) {
+        const DeclContext* home = d->getDeclContext();
+        while (home && home->isRecord() && cast<RecordDecl>(home)->isAnonymousStructOrUnion()) home = home->getParent();
+        auto* own = dyn_cast_or_null<CXXRecordDecl>(home);
+        if (!own || !d->getDeclName().isIdentifier()) return;
+        bool hidden = false;
+        for (const DeclContext* p = own->getParent(); p; p = p->getParent()) if (auto* r = dyn_cast<CXXRecordDecl>(p)) hidden |= enumerator(r, d->getDeclName());
+        if (!hidden) return;
+        const CharSourceRange whole = Lexer::makeFileCharRange(CharSourceRange::getTokenRange(at, at), sm, c.getLangOpts());
+        if (whole.isInvalid()) { miss(e, "the name of a member in a macro, that an enumerator has too"); return; }
+        const FileEntry* file = sm.getFileEntryForID(sm.getFileID(whole.getBegin()));
+        const unsigned b = sm.getFileOffset(whole.getBegin()), n = sm.getFileOffset(whole.getEnd());
+        if (!file || !StringRef(file->tryGetRealPathName()).starts_with(folder) || !seen.insert({file->getUID() * 0x10000000u + b, n}).second) return;
+        llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"text\":\"" << (isa<FieldDecl>(d) ? std::string("this->") : own->getNameAsString() + "::") << d->getName() << "\"}\n";
+    }
+    bool VisitMemberExpr(MemberExpr* m) {
+        const Expr* on = m->getBase();
+        while (auto* a = dyn_cast<MemberExpr>(on)) { auto* f = dyn_cast<FieldDecl>(a->getMemberDecl()); if (!f || !f->isAnonymousStructOrUnion()) break; on = a->getBase(); }
+        if (on->isImplicitCXXThis() && isa<FieldDecl>(m->getMemberDecl())) member(m, m->getMemberDecl(), m->getMemberLoc());
+        return true;
+    }
+    bool VisitDeclRefExpr(DeclRefExpr* r) {
+        if (auto* v = dyn_cast<VarDecl>(r->getDecl()); v && v->isStaticDataMember() && !r->hasQualifier()) member(r, v, r->getLocation());
+        return true;
+    }
     bool VisitCXXForRangeStmt(CXXForRangeStmt* l) {
-        if (auto* e = l->getRangeInit()) if (!e->getType().isNull() && e->getType().getCanonicalType().getAsString().find("std::unordered_") != std::string::npos && !l->getBeginLoc().isMacroID()) llvm::errs() << l->getBeginLoc().printToString(sm) << ": goes through an unordered container\n";
+        if (auto* e = calls ? l->getRangeInit() : nullptr) if (!e->getType().isNull() && e->getType().getCanonicalType().getAsString().find("std::unordered_") != std::string::npos && !l->getBeginLoc().isMacroID()) llvm::errs() << l->getBeginLoc().printToString(sm) << ": goes through an unordered container\n";
         return true;
     }
     void miss(const Expr* e, const char* why) { ++missed; llvm::errs() << e->getBeginLoc().printToString(sm) << ": " << why << "\n"; }
@@ -175,9 +212,9 @@ struct Action : ASTFrontendAction {
 };
 
 int main(int argc, const char** argv) {
-    folder = argv[1];
-    std::vector<std::string> flags(argv + 4, argv + argc);
+    calls = std::string(argv[1]) == "calls"; folder = argv[2];
+    std::vector<std::string> flags(argv + 5, argv + argc);
     tooling::FixedCompilationDatabase how(".", flags);
-    tooling::ClangTool tool(how, {argv[2]});
+    tooling::ClangTool tool(how, {argv[3]});
     return tool.run(tooling::newFrontendActionFactory<Action>().get());
 }
