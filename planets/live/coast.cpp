@@ -11,6 +11,7 @@
 #include "terrain.hpp"
 #include "../state/sphere.hpp"
 #include "land.hpp"
+#include "plates.hpp"
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -18,7 +19,7 @@
 #include <queue>
 #include <string>
 #include <vector>
-using cw::V3; namespace lith = peri::geo::lithosphere; namespace tr = peri::geo::hydro::trunks;
+using cw::V3; using cw::live::chance; using cw::live::plates; using cw::live::step; using cw::live::uneven; using cw::live::wander; namespace lith = peri::geo::lithosphere; namespace tr = peri::geo::hydro::trunks;
 namespace {
 constexpr double RADIUS = 1e7;
 const int N = int(peri::plates::pelagos().header->n); const size_t CELLS = size_t(N) * size_t(N);
@@ -31,12 +32,8 @@ void spot(V3 d, double& i, double& j) { double r = 1 / (std::fabs(d.x) + std::fa
 size_t node(V3 d) { double i, j; spot(d, i, j); return size_t(fold(int64_t(std::floor(i + .5)), int64_t(std::floor(j + .5)))); }
 constexpr int DI[8] = {1, 1, 0, -1, -1, -1, 0, 1}, DJ[8] = {0, 1, 1, 1, 0, -1, -1, -1};
 size_t beside(size_t p, int k) { return size_t(fold(int64_t(p) % N + DI[k], int64_t(p) / N + DJ[k])); }
-double step(double a, double b, double x) { x = std::clamp((x - a) / (b - a), 0., 1.); return x * x * (3 - 2 * x); }
-double chance(int seed, int64_t a, int64_t b = 0) { return cw::disturbance(uint64_t(seed), 0, a, b); }
 
 // --- 1. The plates of lithosphere.hpp: middle and turning of each.
-struct Plate { V3 middle, turn; };
-const std::vector<Plate>& plates() { static const std::vector<Plate> all = [] { std::vector<Plate> v; for (auto& k : lith::knots) v.push_back({cw::unit({double(k[0]), double(k[1]), double(k[2])}), V3{double(k[3]), double(k[4]), double(k[5])} * (1 / 4096.)}); return v; }(); return all; }
 struct Border { double away, closing; int here, there; V3 to; };  // metres to the nearest border, speed at which the plates close in on each other there, way to it
 Border border(V3 d) {
   Border b{1e9, 0, 0, 0, {}}; const auto& P = plates(); double best = -2; for (size_t k = 0; k < P.size(); k++) if (double s = dot(d, P[k].middle); s > best) best = s, b.here = int(k);
@@ -64,16 +61,6 @@ Water route(const std::vector<float>& z, const std::vector<char>& land) {
   for (; low < 24000; low++) for (size_t n = 0; n < shelf[size_t(low)].size(); n++) { size_t p = size_t(shelf[size_t(low)][n]); if (land[p]) w.order.push_back(int32_t(p));
       for (int k = 0; k < 8; k++) if (size_t q = beside(p, k); !seen[q]) w.down[q] = int32_t(p), put(q, z[q]); }
   return w;
-}
-// The crust is not equally strong everywhere, so a border wanders. This is the only chance in it: a smooth push, the same on every machine.
-V3 wander(V3 d, int seed, double wide) {  // smooth, each part between -1 and 1
-    V3 sum{0, 0, 0}; const V3 q = d * (RADIUS / wide) + V3{17.3 * seed, 5.1 * seed, 9.7 * seed}; const int64_t i = int64_t(std::floor(q.x)), j = int64_t(std::floor(q.y)), k = int64_t(std::floor(q.z)); const double u = step(0, 1, q.x - double(i)), v = step(0, 1, q.y - double(j)), w = step(0, 1, q.z - double(k));
-    for (int c = 0; c < 8; c++) { const int a = c & 1, b = c >> 1 & 1, e = c >> 2; const double share = (a ? u : 1 - u) * (b ? v : 1 - v) * (e ? w : 1 - w); const int64_t n = (k + e) * 4096 + j + b; sum = sum + V3{chance(900 + seed, i + a, n), chance(920 + seed, i + a, n), chance(940 + seed, i + a, n)} * share; }
-  return sum;
-}
-V3 uneven(V3 d) {
-  V3 sum{0, 0, 0}; double wide = 1.5e6, far = 2.9e5; for (int o = 0; o < 6; o++, wide *= .47, far *= .55) sum = sum + wander(d, o, wide) * far;
-  return (sum - d * dot(sum, d)) * (1 / RADIUS);
 }
 }  // namespace
 

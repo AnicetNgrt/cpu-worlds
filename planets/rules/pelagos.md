@@ -51,6 +51,26 @@ Seen straight down with a 60° view, the picture is about 1.15 times as wide as 
 
 Below 24 cm nothing is stored: stones, plants and the materials function continue from the state of the cell.
 
+## The live planet: big shape and rock
+
+Code: [`live/bedrock.cpp`](../live/bedrock.cpp), `make build/live_bedrock`. The live game has fixed plates, coasts and places. This law keeps them and works out what lies between, for every cell of the globe or any finer window of it. It writes the ground **before rivers**; valleys are not in it.
+
+| Step | Rule | Source |
+| --- | --- | --- |
+| Borders, today and before | Each plate is turned back by its own motion. The borders it had then are the old belts of today, worn to a half and a quarter of their height | plate motion |
+| Belts | Where plates close in: a front that broke into stretches of some 50 km, blocks in echelon in up to four rows, up to 3 km over the land round them, troughs of gravel between. 150 km wide where sea floor dives, up to 400 km where two lands meet and both crumple | live Dune Gulf |
+| High plains | Behind a border that closes fast the thick crust spreads, 2.3 km higher over some 400 km | England and McKenzie 1982 |
+| Rifts | Where plates part: a trough 40 to 50 km wide, deep on one side, the deep side changing every 110 km with a bar of rock between; shoulders of up to 750 m | Rosendahl 1987 |
+| Sea floor | Far from land: a swell some 1,000 km wide and 2.7 km high where plates part, its middle line cut into pieces that lie beside each other; a trench 2 km deep where one dives, and a broad ridge behind it that carries the islands. Shelves and the feet of islands stay as they are | Parsons and Sclater 1977 |
+| Faults | A new one breaks where the last sheet became too long to push. Each has a length and dies out at its ends; rock near it is crushed and weak | |
+| Folds | Tiny differences grow into the wavelength that a stack of hard beds likes, 10 km in the belt, up to twice that toward the plain, where they get lower and end | Biot 1961; Swift and Hohenberg 1977 |
+| Granite, volcanoes | Granite froze under the highest blocks and in the roots of old shields. Volcanoes stand 180 km behind the border | |
+| Shields and basins | Land that no border reached in all that time bulges and sags over some 900 km. On the bulges the old gneiss, schist and granite are bare, in the hollows the beds lie flat | |
+| Wear | It comes from above and stops where a bed is hard enough for how far it stands out, up to 300 m. So hard rock makes ridges, steps and the tops of table land | |
+| The stack | One pile of beds for the whole planet: [`state/beds.hpp`](../state/beds.hpp). `stack` is the height of its quartzite; the rock at height h is `beds::at(h - stack)`, for the surface and for every depth | |
+
+**Chosen, not worked out:** heights of blocks, sizes of bodies of granite, the share that wear has left, the pile of beds itself. The broad height of the land comes from the game's older ground, averaged over 70 km and filled so that it falls to the sea.
+
 ## Crust and rock
 
 Code: [`simulate/crust.cpp`](../simulate/crust.cpp). `make crust`, then `build/crust <data> <level>`. Pictures and numbers: [`simulate/crust.py`](../simulate/crust.py). Nothing is drawn: a young hot mantle gets a disturbance of at most 1 K, and 4 thousand million years follow.

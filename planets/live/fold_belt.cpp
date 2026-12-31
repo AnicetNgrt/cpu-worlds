@@ -12,6 +12,7 @@
 #include <fstream>
 #include "core.h"
 #include "terrain.hpp"
+#include "../state/beds.hpp"
 #include "../state/sphere.hpp"
 #include "land.hpp"
 #include "squares.hpp"
@@ -43,12 +44,7 @@ Field distance(const std::vector<char>& from, std::vector<int32_t>* nearest = nu
   while (!next.empty()) { auto [f, p] = next.top(); next.pop(); if (f > far[size_t(p)]) continue; const int x = p % N, y = p / N, o = who[size_t(p)]; for (int k = 0; k < 9; k++) { const int a = x + k % 3 - 1, b = y + k / 3 - 1; if (k == 4 || a < 0 || b < 0 || a >= N || b >= N) continue; const float g = float(std::hypot(a - o % N, b - o / N) * cell); const size_t q = size_t(b) * size_t(N) + size_t(a); if (g < far[q] - 1e-3f) far[q] = g, who[q] = o, next.push({g, int32_t(q)}); } }
   if (nearest) *nearest = who; return far;
 }
-// The stack of layers, from the bottom up. thick: of the whole unit, bed: of one layer in it, both m.
-struct Unit { int rock; double thick, bed; };
-constexpr Unit STACK[] = {{3, 1e9, 40}, {4, 2600, 3}, {21, 500, 8}, {5, 1500, .4}, {10, 420, 2.5}, {7, 700, .25}, {8, 650, 1.8}, {7, 260, .3}, {6, 380, 1.2}, {7, 150, .2}, {8, 210, 1}, {7, 340, .2}, {6, 260, 2}, {7, 190, .25}, {6, 520, 1.5}, {9, 1e9, 2.5}};  // gneiss, schist, marble, slate, quartzite, shale, limestone ...
-constexpr double BASE = -4600;  // the top of the gneiss, m under the foot of the quartzite
-struct Bed { int rock; double thick; };
-Bed bed_at(double s) { double foot = BASE; if (s < foot) return {STACK[0].rock, STACK[0].bed}; size_t k = 1; while (s >= foot + STACK[k].thick) foot += STACK[k++].thick; return {STACK[k].rock, STACK[k].bed}; }
+using cw::beds::Bed;
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -183,13 +179,12 @@ int main(int argc, char** argv) {
   Field open(all); for (size_t p = 0; p < all; p++) open[p] = sea[p]; open = smooth(open, 1.2e4);  // land that juts out into the sea is still there because it is rock: waves took the clay
   auto cover = [&](size_t p, double x, double y) { return ground[p] < 0 ? 60. : -200 * step(.54, .64, between(open, x, y)) + (cut ? std::max(loose.empty() ? 0. : loose[p] - 4., 25 * between(flat, x, y) - std::max(0., ground[p] - between(floor, x, y))) : between(inland, x, y) > 0 ? 400 * between(trough, x, y) - 100 : 2200 * std::max(0., between(sand, x, y)) - 60); };
   auto fill = [&](size_t p, double x, double y) { return cover(p, x, y) > 0; };
-  auto rock_at = [&](size_t p, double x, double y) -> Bed { return fill(p, x, y) ? Bed{7, .3} : between(cone, x, y) > 25 ? Bed{11, 6} : ground[p] < between(roof, x, y) ? Bed{1, 12} : bed_at(ground[p] - between(datum, x, y)); };
+  auto rock_at = [&](size_t p, double x, double y) -> Bed { return fill(p, x, y) ? Bed{7, .3} : between(cone, x, y) > 25 ? Bed{11, 6} : ground[p] < between(roof, x, y) ? Bed{1, 12} : cw::beds::at(ground[p] - between(datum, x, y)); };
   auto slope = [&](double x, double y, double dx, double dy) { return (between(datum, x + dx, y + dy) - between(datum, x - dx, y - dy)) / (2 * cell); };
   if (!cut) store("ground.f32", [&](size_t p, double, double) { return ground[p]; }, float());
   store("bed_height.f32", [&](size_t p, double x, double y) { return ground[p] - between(datum, x, y); }, float());
   const auto rocks = store("rock.u8", [&](size_t p, double x, double y) { return rock_at(p, x, y).rock; }, uint8_t());
-  static const double hard[] = {.5, .95, .8, .85, .4, .3, .5, .06, .7, .4, 1., .75, .85, .7, .15, .6, .8, .35, .1, .08, .1, .45, .1, .04};  // how a river feels them: shale gives way some 15 times as fast as quartzite
-  store("hardness.u8", [&](size_t p, double x, double y) { return std::lround(255 * hard[rock_at(p, x, y).rock] * (fill(p, x, y) ? 1 : 1 - .55 * between(broken, x, y))); }, uint8_t());  // broken rock along a fault is weak
+  store("hardness.u8", [&](size_t p, double x, double y) { return std::lround(255 * rock_at(p, x, y).hard() * (fill(p, x, y) ? 1 : 1 - .55 * between(broken, x, y))); }, uint8_t());  // broken rock along a fault is weak
   store("bed_e.f32", [&](size_t p, double x, double y) { return fill(p, x, y) ? 0. : slope(x, y, 1, 0); }, float()); store("bed_n.f32", [&](size_t p, double x, double y) { return fill(p, x, y) ? 0. : slope(x, y, 0, 1); }, float());
   store("bed_thickness.f32", [&](size_t p, double x, double y) { return std::log2(rock_at(p, x, y).thick); }, float());
   store("crack_direction.u8", [&](size_t, double x, double y) { return std::lround(std::fmod(std::atan2(between(across_y, x, y), between(across_x, x, y)) * 57.29577951308232 + 12 * between(u, x, y) + 720, 180) / .703125); }, uint8_t());  // open along the push
