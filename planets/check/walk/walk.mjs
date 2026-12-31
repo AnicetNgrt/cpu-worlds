@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline'
 import {basename} from 'node:path'
 const [mode, out] = process.argv.slice(2), S = process.env.GAME + '/server'
 console.log = (...a) => console.error(...a)
-const F = await import(S + '/flight.mjs'), {find} = await import(S + '/sites.mjs'), W = await import(S + '/civ-course.mjs'), L = await import(S + '/civ-land.mjs')
+const F = await import(S + '/flight.mjs'), {find, nearest} = await import(S + '/sites.mjs'), W = await import(S + '/civ-course.mjs'), L = await import(S + '/civ-land.mjs')
 const {surfaceHeight} = await import(S + '/surface.mjs'), {position, directions} = await import(S + '/ephemeris.mjs')
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k), len = a => Math.hypot(...a), unit = a => a.map(v => v / len(a))
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], rad = Math.PI / 180, EYE = 1.85, SEA = 7790, dt = 1 / 120
