@@ -1,6 +1,7 @@
 // What the law of rock (simulate/bedrock.cpp) keeps of today's Pelagos: live_old_land <places.txt> <data>   Needs the game's maps, named as in its settings.
-// Writes into <data>/pelagos: plates.txt (middle and turn), places.txt (middle, m around it, mean height there), and at level 4 the fields old_coast (m to the coast, below 0 in the sea), old_land (the same without small islands and inner seas) and old_high (m, the land over some 70 km). All in the frame whose z is the axis the world turns round.
+// Writes into <data>/pelagos: plates.txt (middle and turn), places.txt (middle, m around it, the height that the crust has to meet: the fifth number of the line, or without one the mean of the ground 1 to 7 km around), and at level 4 the fields old_coast (m to the coast, below 0 in the sea), old_land (the same without small islands and inner seas) and old_high (m, the land over some 70 km). All in the frame whose z is the axis the world turns round.
 #include <fstream>
+#include <sstream>
 #include "today.hpp"
 #include "plates.hpp"
 #include <queue>
@@ -10,8 +11,9 @@ int main(int argc, char** argv) {
   if (argc != 3) return fprintf(stderr, "usage: live_old_land <places.txt> <data>\n"), 2;
   World w(argv[2], PELAGOS, 4); const Grid& g = w.grid; const std::string to = std::string(argv[2]) + "/pelagos/"; const size_t all = size_t(g.cells); auto coast = w.field("old_coast"), land = w.field("old_land"), high = w.field("old_high");
   { std::ofstream f(to + "plates.txt"); f.precision(17); for (const Plate& p : plates()) { const V3 m = from_game(p.middle), t = from_game(p.turn); f << m.x << ' ' << m.y << ' ' << m.z << ' ' << t.x << ' ' << t.y << ' ' << t.z << '\n'; } }
-  std::vector<V3> places; { std::ifstream f(argv[1]); std::ofstream o(to + "places.txt"); o.precision(12); double x, y, z, wide; while (f >> x >> y >> z >> wide) { if (wide > 1e5) continue;  // land that was made anew and is made again
-      const V3 m = from_game(unit({x, y, z})), e = Grid::east(m), q = Grid::north(m); double sum = 0; for (int k = 0; k < 24; k++) { const double a = M_PI / 4 * k, far = (wide + 1e3 + 3e3 * (k / 8)) / R; sum += today(to_game(unit(m + e * (far * std::cos(a)) + q * (far * std::sin(a))))); } places.push_back(m), o << m.x << ' ' << m.y << ' ' << m.z << ' ' << wide << ' ' << sum / 24 << '\n'; } }
+  std::vector<V3> places; { std::ifstream f(argv[1]); std::ofstream o(to + "places.txt"); o.precision(12); std::string line; while (std::getline(f, line)) { std::istringstream l(line); double x, y, z, wide, high; if (!(l >> x >> y >> z >> wide) || wide > 1e5) continue;  // land that was made anew and is made again
+      const V3 m = from_game(unit({x, y, z})), e = Grid::east(m), q = Grid::north(m); if (!(l >> high)) { high = 0; for (int k = 0; k < 24; k++) { const double a = M_PI / 4 * k, far = (wide + 1e3 + 3e3 * (k / 8)) / R; high += today(to_game(unit(m + e * (far * std::cos(a)) + q * (far * std::sin(a))))) / 24; } }
+      places.push_back(m), o << m.x << ' ' << m.y << ' ' << m.z << ' ' << wide << ' ' << high << '\n'; } }
   if (places.size() < 100) return fprintf(stderr, "too few places\n"), 1;
   std::vector<float> now(all);
 #pragma omp parallel for schedule(dynamic, 1024)
