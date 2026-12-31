@@ -127,12 +127,14 @@ template<class T> inline Event<T> event(T signal,T rise,T dry,T access,T wet,T t
     T scars=.051f+.063f*stress+.035f*renew+.025f*fire+.031f*shore;
     T force=.037f+.055f*stress+.035f*rim+.021f*renew+.015f*ridge;
     force=force*(1.f-.54f*gallery);
+    // A moist wood closes an opening in some twenty years, a dry one shows its scar for a century.
+    T humid=ramp((.495f-dry)*2.34f+.61f*gallery);
+    scars=scars*(1.f-.75f*humid);force=force*(1.f-.75f*humid);
     T share=scars+(1.f-scars)*force;
     // Regime controls the size distribution of openings as well as their
     // total amount. Continuous dry fuel spreads a loss across a district.
     // In a moist stand, local windthrow and tree falls dominate. Retain
     // the same long-run area exposed by either disturbance.
-    T humid=ramp((.495f-dry)*2.34f+.61f*gallery);
     T spread=.349f*fire+.094f*ridge;
     force=force*(1.f-.346f*humid)+spread*scars;
     scars=(share-force)/(1.f-force);

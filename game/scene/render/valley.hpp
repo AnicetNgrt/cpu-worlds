@@ -307,11 +307,6 @@ struct Bank {
     }
     void release(loft::Air& output,Site& s,D origin,double scale,int tier,double fade,
                  const float* cloud,const Camera& view,const atmosphere::Field& base)const{
-        if(s.lake>0.)releaseAs<true>(output,s,origin,scale,tier,fade,cloud,view,base);
-        else releaseAs<false>(output,s,origin,scale,tier,fade,cloud,view,base);
-    }
-    template<bool LAKE> [[gnu::noinline]] void releaseAs(loft::Air& output,Site& s,D origin,double scale,int tier,double fade,
-                 const float* cloud,const Camera& view,const atmosphere::Field& base)const{
         double sea=base.valid()&&base.current.size()>=atmosphere::swells?s.offshore:0.;
         // Bathymetric slope cannot launch thermal columns through
         // open water. Here only the spindrift and weather remain.
@@ -332,9 +327,10 @@ struct Bank {
         double surplus=.449*breeze.moisture+.493*s.wet+.27*s.rain+.123*lift-.211*s.heat;
         Spindrift spray;
         double condensation=smoothD((surplus-.121)*1.84)*s.source;
-        // A lake is wet without end, but mist stands over it only in two cases. After a long night the air is colder than the water, which then steams until the sun has warmed the air; wind blows that away.
-        // Or the air itself is nearly full of water. Both kinds lie low and wide.
-        if constexpr(LAKE)if(coupled){
+        // Wet ground alone makes no mist: it stands in two cases. After a long night the air is colder than the water of a lake, which steams, and the air
+        // over moist land has cooled until its water condenses; the sun ends both, and wind blows them away. Or the air is nearly full of water already. Both kinds lie low and wide.
+        double low=0.;
+        if(const double inland=std::max(s.lake,1.-s.coastal);coupled&&inland>0.&&condensation>0.){
             const double humidity=loft::lane(nimbus::vapor(0,nimbus::uv(V(s.up.single())),view.preciseTime()).a);
             double dawn=0.;
             if(ephemeris::enabled()){
@@ -342,11 +338,12 @@ struct Bank {
                 static const ephemeris::Frame hour=ephemeris::rotate(ephemeris::sea.axis.unit(),std::copysign(6.283185307/24.,ephemeris::sea.spin));
                 const auto before=hour.forward(now);      // where the sun stood an hour ago
                 const double high=s.up.scalar(D{now.x,now.y,now.z}),was=s.up.scalar(D{before.x,before.y,before.z});
-                dawn=smoothD((high-was)/.08)*smoothD((high+.55)/.40)*(1.-smoothD((high-.10)/.32))*(1.-smoothD((speed*(std::log1p(10./.091)/std::log1p(1600./.091))/std::max(.05,breeze.shear)-3.5)/6.))*smoothD((humidity-.18)/.30);
+                dawn=smoothD((high-was)/.08)*smoothD((high+.55)/.40)*(1.-smoothD((high-.10)/.32))*(1.-smoothD((speed*(std::log1p(10./.091)/std::log1p(1600./.091))/std::max(.05,breeze.shear)-3.5)/6.))
+                    *smoothD((humidity-.45+.27*s.lake)/.30);      // land has no warm water to steam: its air must be moist from the day before
             }
-            const double damp=smoothD((humidity-.74)/.20);
+            const double damp=smoothD((humidity-.84+.10*s.lake)/(.14+.06*s.lake));
             const double fog_=std::max(.80*dawn,.55*damp);s.veil=1.-fog_/(fog_+.10);
-            condensation*=1.-s.lake*(1.-std::max(.13,fog_));
+            condensation*=1.-inland*(1.-std::max(.13*s.lake,fog_));low=inland;
         }
         if(coupled&&s.coastal>0.){
             // A wet surface supplies vapour. Compare the height a
@@ -376,7 +373,7 @@ struct Bank {
                     spray.east=loft::lane(wave.east);spray.north=loft::lane(wave.north);
                 }
             }
-            if constexpr(LAKE)condensation*=1.-s.coastal*(1.-s.lake)*(1.-(fog+(1.-fog)*ocean*drift));else condensation*=1.-s.coastal*(1.-(fog+(1.-fog)*ocean*drift));
+            condensation*=1.-s.coastal*(1.-s.lake)*(1.-(fog+(1.-fog)*ocean*drift));
         }
         // A stress threshold for grains at the surface must reference
         // a common height. Advection still sees the wind at plume scale.
@@ -401,6 +398,7 @@ struct Bank {
         double strength=std::max(condensation,dust*.73)+spray.source;
         if(strength<.001)return;
         double dry=dust*.73/(dust*.73+condensation+spray.source);
+        low*=1.-dry;
         double gust=.61+.37*std::sin((view.preciseTime()/(life+3.1)+phase)*4.27+4.18*s.up.y);
         double flux=fade*strength*(.61+.84*gust)*(1.-.516*s.maritime);
         if(coupled){
@@ -538,7 +536,7 @@ struct Bank {
             if(sea>0)radius*=1.-.43*sea;
             double extent=radius*(2.377+.736*meanSpeed/rate+.873*random(5));
             if(sea>0)extent*=1.+1.47*sea;
-            if constexpr(LAKE){height*=1.-.72*s.lake*(1.-s.veil);radius*=1.+1.1*s.lake*s.veil;center=origin+flow*distance+side*(lateral*impulse)+s.up*height;extent*=1.+(2.2+2.*s.veil)*s.lake;}
+            if(low>0.){height*=1.-.72*low*(1.-s.veil);radius*=1.+1.1*low*s.veil;center=origin+flow*distance+side*(lateral*impulse)+s.up*height;extent*=1.+(2.2+2.*s.veil)*low;}
             if(dry>0.){
                 // A finite release advects through L in one packet interval.
                 // Its variance L²/12 adds to the axial kernel variance a²/9.
@@ -548,7 +546,7 @@ struct Bank {
                 extent*=stretch;radius/=stretch;
             }
             double thickness=flux*(.231-.091*u)*envelope*(.727+.48*random(6));
-            if constexpr(LAKE)thickness*=1.-.45*s.lake;
+            thickness*=1.-.45*low;
             output.add(center,tangent,radius,extent,thickness,direct,ambient,
                        s.light,1.83,random(7),u*3.48);
         }
