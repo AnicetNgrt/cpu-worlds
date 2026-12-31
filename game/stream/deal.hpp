@@ -44,7 +44,7 @@ struct Settings {
   unsigned wide = 128, high = 64; // a piece
   double ahead = .25;             // pieces waiting in a VM for each of its cores, beside those that its threads have
   double more = .05;              // seconds that what a page shows may be older, on average, than if all VMs drew one picture after the other
-  double busy = .1;               // a group starts when what is left there of the pictures before takes less than this part of a new one
+  double busy = .1;               // share of a new picture that may be left in the group, before the small lead in moment()
 };
 
 class Dealer {
@@ -423,12 +423,21 @@ private:
     // The most pictures that keep that near what all VMs reach as one group. A picture costs every VM something, and the rest once.
     const double each = all * p.toll.each(), once = all - each * p.toll.vms, pace = speeds / double(free.size());
     const auto needs = [&](size_t n) { return (once + each * double(n)) / (double(n) * pace) + p.beside; };
+    // The last tile and a piece still on its way to the gateway make a picture
+    // later without keeping the other VMs busy. Those VMs can already begin
+    // the next picture. Account for that when spacing starts, but count the
+    // entire delay when choosing a group that keeps the picture recent.
+    // When views compete for the same VMs, those spare slots belong to
+    // the other views. Keep the full cost in the shared budget.
+    const bool alone = players.size() == 1;
+    const double spare = alone ? .5 * std::min(p.beside, set.more) : 0;
+    const auto service = [&](size_t n) { return needs(n) - spare; };
     // Everybody's pictures together take the time of all VMs. Of a view that costs more there are a little fewer.
-    const auto work = [&](size_t n) { return needs(n) * double(n) / double(vms.size()); };
+    const auto work = [&](size_t n) { return service(n) * double(n) / double(vms.size()); };
     const auto step = [&](size_t n, double Player::*theirs) {
       double all = work(n);
       for (const auto &[id, o] : players) if (id != p.id && !o.waits && o.*theirs > 0) all += o.*theirs * std::pow(work(n) / (o.*theirs), .25);
-      return std::max({1. / 60, needs(n) / double(free.size() / n), all});
+      return std::max({1. / 60, service(n) / double(free.size() / n), all});
     };
     size_t n = free.size();
     const double one = needs(n) + step(n, &Player::whole) / 2;
@@ -437,7 +446,7 @@ private:
     p.work = work(n);
     const double wide = std::min(60., 60 * step(n, &Player::work)); // he looks again after a second at the latest
     if (early) { // only when they have become much cheaper does it start sooner: small changes would make him fly unevenly
-      if (wide > 30 * p.step) return;
+      if (wide > (alone ? 45 : 30) * p.step) return;
       const double sooner = std::ceil(wide - .1) / 60;
       p.look = p.due -= std::chrono::microseconds(int64_t(1e6 * (p.step - sooner)));
       p.beat = wide, p.step = sooner;
@@ -452,9 +461,17 @@ private:
     // The pictures before must be nearly done there: a VM draws at two side by side in the same time as one after the other, and both come late.
     double busy = 0, draws = 0, fast = 0;
     for (size_t k = 0; k < n; k++) busy += free[k].first / double(n), draws += free[k].first * speed(*free[k].second), fast += speed(*free[k].second);
-    if (busy > set.busy * needs(n)) return;
+    // The last answers can still be in transit while the VMs have no work.
+    // Give the next orders at most half a refresh earlier for that delay.
+    const double lead = alone ? std::min({2 * set.busy * p.beside, set.more, 1. / 120}) : 0;
+    if (busy > set.busy * needs(n) + lead) return;
     p.beat = p.beat && wide > .5 * p.beat ? .7 * p.beat + .3 * wide : wide;
-    if (const double now = 60 * p.step; p.beat > now + .1 || p.beat < now - 1.1) p.step = std::ceil(p.beat - .1) / 60;
+    // A single view can try the nearest refresh. With other views round
+    // up, so one player cannot use the slack of all the others.
+    const double now = 60 * p.step;
+    if (alone) {
+      if (p.beat > now + .55 || p.beat < now - .55) p.step = std::round(p.beat) / 60;
+    } else if (p.beat > now + .1 || p.beat < now - 1.1) p.step = std::ceil(p.beat - .1) / 60;
     p.look = p.due = p.look + std::chrono::microseconds(int64_t(1e6 * (p.step - 1. / 60)));
     draws = (draws + once + each * double(n)) / fast;
     start(p, std::exchange(p.keeps, {}), draws);
@@ -542,11 +559,13 @@ private:
 
   Piece *fresh(const VM &v, Shot &s) {
     const auto &cost = players.at(s.player).cost;
+    // Usually this VM still has pieces of its own. Count other VMs' work
+    // only when it is about to take some.
+    for (Piece &p : s.pieces) if (p.run == v.id && p.holders.empty() && !p.done) return &p;
     std::map<unsigned, double> left;
     for (size_t k = 0; k < s.pieces.size(); k++) {
       const Piece &p = s.pieces[k];
       if (!p.holders.empty() || p.done) continue;
-      if (p.run == v.id) return &s.pieces[k];
       left[p.run] += cost[k];
     }
     double latest = -1;
@@ -622,20 +641,23 @@ private:
     for (auto &[id, p] : players) if (!p.waits && Clock::now() >= p.look) turn.push_back(&p);
     std::sort(turn.begin(), turn.end(), [](const Player *a, const Player *b) { return a->due < b->due; });
     for (Player *p : turn) moment(*p);
+    // All decisions here are made under the same lock. No answer can change
+    // who has fallen silent while this batch of orders is put together.
+    const bool quiet = std::any_of(vms.begin(), vms.end(), [](const VM *v) { return v->stands(); });
     for (bool any = true; any;) {
       any = false;
       std::vector<VM *> order = vms;
       std::sort(order.begin(), order.end(), [](const VM *a, const VM *b) { return a->waiting * b->cores < b->waiting * a->cores; });
       for (VM *v : order) {
         if (full(*v)) continue;
-        if (again(*v, false)) { any = true; continue; }
+        if (again(*v, false, quiet)) { any = true; continue; }
         Shot *s = shot(*v);
         if (!s) continue;
         if (Piece *p = fresh(*v, *s)) give(*v, *s, *p), any = true;
       }
     }
-    // One without work does not join a picture that others draw: it would pay for the start, and be missing for the next picture.
-    for (VM *v : vms) if (v->holds.empty()) again(*v, true);
+    // A VM with no work can help even outside its group when a piece comes late.
+    for (VM *v : vms) if (v->holds.empty()) again(*v, true, quiet);
     post();
   }
   void unask(const Shot &s, const Piece &p) {
@@ -663,17 +685,26 @@ private:
     }
   }
   // Once more the piece that would come last of the oldest picture, if this VM is clearly faster. idle: it has nothing else to do.
-  bool again(VM &v, bool idle) {
+  bool again(VM &v, bool idle, bool quiet) {
     for (Shot &s : shots) {
       if (s.fresh && !idle) return false;
       if (barred(s, v) || !(idle ? may(s, v) && reaches(v, s) : in(s, v)) || !enters(players.at(s.player), v)) continue;
+      // Keep a VM outside the group ready for a fresh picture. Only send it
+      // the old camera to rescue a piece that is really late or has stalled.
+      const bool outside = idle && players.size() == 1 && !in(s, v);
       const auto &cost = players.at(s.player).cost;
       Piece *late = nullptr;
       double theirs = 0;
+      const auto now = Clock::now();
+      const bool old = now - s.began > std::chrono::seconds(1);
+      if (outside && !quiet && !old && now - s.began < std::chrono::duration<double>(set.more)) continue;
       for (Piece &p : s.pieces) {
         if (p.done || p.holders.empty() || std::find(p.holders.begin(), p.holders.end(), v.id) != p.holders.end()) continue;
         // One that is late already takes as long again as it is late. From VMs that say nothing it may never come.
-        const double left = silent(p.holders) || (since(p.due) > 0 && overdue(s, p)) ? 1e9 : p.holders.size() > 1 ? 0 : std::abs(since(p.due));
+        const double dt = std::chrono::duration<double>(now - p.due).count();
+        const bool stalled = (quiet && silent(p.holders)) || (old && dt > 0 && overdue(s, p));
+        if (outside && !stalled && dt < set.more) continue;
+        const double left = stalled ? 1e9 : p.holders.size() > 1 ? 0 : std::abs(dt);
         if (left > theirs) theirs = left, late = &p;
       }
       // A piece just given to a VM of the same speed is left alone.
