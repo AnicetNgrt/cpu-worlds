@@ -306,11 +306,27 @@ class Releases:
         self.begin('image', self.image, private, sha)
 
     def sheets(self, private, commit, against):
-        """What people look at before a version opens: see sheets.py. It works while the check flies, and the answer does not wait for it."""
-        began, queue = time.time(), private['BENCH_VM']
-        boat('ssh', queue, f'python3 bench/source/benchmark/sheets.py {against} {commit}')
+        """What people look at before a version opens: see sheets.py. It works while the check flies, and the builder VM has what is there so far."""
+        began, queue, over = time.time(), private['BENCH_VM'], threading.Event()
+        boat('ssh', queue, f"pkill -f '^python3 [b]ench/source/benchmark/sheets.py' || true; mkdir -p bench/sheets/{commit}")  # one that nobody waits for any more
         with door_of(private, queue) as how:
-            boat('ssh', private['BUILDER_VM'], f"rsync -a --delete -e 'ssh {how}' 'user@[{address(queue)}]:bench/sheets/{commit}/' ~/cpuw/checks/{commit}-pictures/")
+            def copy():
+                boat('ssh', private['BUILDER_VM'], f"rsync -a --delete -e 'ssh {how}' 'user@[{address(queue)}]:bench/sheets/{commit}/' ~/cpuw/checks/{commit}-pictures/")
+
+            def grow():
+                while not over.wait(20):
+                    try:
+                        copy()
+                    except RuntimeError as why:  # a sheet that left the lists meanwhile. The last copy has to go well
+                        print(f'{commit}: {str(why)[-200:]}', flush=True)
+            growing = threading.Thread(target=grow, daemon=True)
+            growing.start()
+            try:
+                boat('ssh', queue, f'python3 bench/source/benchmark/sheets.py {against} {commit}')
+            finally:
+                over.set()
+                growing.join()
+            copy()
         print(f'{commit}: its pictures are compared with those of {against}, {time.time() - began:.0f} s', flush=True)
 
     def image(self, private, sha):
