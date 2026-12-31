@@ -2,39 +2,51 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <array>
 #include <vector>
 namespace cw {
 namespace {
-constexpr double YEAR = 3.156e7, TAU = 6.283185307179586;
 constexpr double FULL = 2;      // m of sand, mean of a cell, at which sand covers it all
 constexpr double HARD = 2;      // hard ground throws grains back, so thin sand travels faster (Bagnold 1941): sand gathers on sand
-constexpr double WALL = 0.015;  // rise of a whole cell that halves what gets up
-constexpr double WASH = 3e-4;   // m3 of sand that a m3 of river water takes along
-constexpr double AIR = 1.2;     // kg/m3, density the table is made for
-
-// What a wind with this mean speed carries once the weather is added: a round Gaussian cloud of winds about the mean.
-struct Table {
-  static constexpr int N = 256; static constexpr double TOP = 32; double all[N + 1], one[N + 1], time[N + 1];
-  Table(const WindRules& r) {
-    Sand s = r.sand; s.air = AIR; const double drag = 0.4 / std::log(10 / r.rough);
-    for (int i = 0; i <= N; i++) {
-      double mean = TOP * i / N; all[i] = one[i] = time[i] = 0;
-      for (double u = 0.25; u < TOP + 4 * r.gusts; u += 0.5) { double q = s.flux(u * drag) * YEAR; if (q <= 0) continue;
-        for (int k = 0; k < 64; k++) { double a = TAU * k / 64, x = u * std::cos(a) - mean, y = u * std::sin(a), p = std::exp(-(x * x + y * y) / (2 * r.gusts * r.gusts)) / (TAU * r.gusts * r.gusts) * u * 0.5 * TAU / 64;
-          all[i] += p * q; one[i] += p * q * std::cos(a); time[i] += p; } }
-    }
-  }
-  static double at(const double* t, double u) { double f = std::min(u / TOP, 0.9999) * N; int i = int(f); return t[i] + (f - i) * (t[i + 1] - t[i]); }
-};
+constexpr double WALL = 0.015;  // rise of the land, as a mean over some 100 km, that halves what gets up. Dunes climb single hills and valley sides; wide mountains stop them
+constexpr int TURNS = 5;        // the winds of ice ages and of warm times differ: over the long time below they swing this often to either side of today's
+constexpr double SWING = 0.5;   // radians, how far. It spreads the sand sideways, so that a sand sea thins out over many cells
+constexpr double WASH = 3e-5;   // m3 of sand that a m3 of river water takes along: 80 g
+// The share of loose ground that is sand, 0.1 to 1 mm, by its middle grain (log2 mm) and how well one size was sorted out.
+double sand_share(double grain, double sorting) {
+  const double spread = 0.7 + 3.3 * (1 - sorting); const auto finer = [&](double than) { return 0.5 * std::erfc((grain - than) / (spread * std::sqrt(2.0))); };
+  return finer(0) - finer(-3.32);
+}
+// Sand that lasts is quartz: granite, gneiss, schist, sandstone, conglomerate and quartzite give it; what other rock gives soon wears to dust.
+double lasting(int rock) { return rock == 0 || rock == 1 || rock == 3 || rock == 4 || rock == 6 || rock == 9 || rock == 10 ? 1 : 0.3; }
+// The ground without what is narrower than about 100 km, by way of the globe with cells of 60 km.
+std::vector<float> broad(const Grid& g, std::span<const float> fine) {
+  std::vector<float> z(fine.begin(), fine.end()), t;
+  const auto even = [&](int level) { const Grid at(g.planet, level); t.resize(z.size());
+#pragma omp parallel for schedule(static)
+    for (int64_t i = 0; i < at.cells; i++) t[size_t(i)] = (z[size_t(i)] + z[size_t(at.neighbour(i, 0))] + z[size_t(at.neighbour(i, 2))] + z[size_t(at.neighbour(i, 4))] + z[size_t(at.neighbour(i, 6))]) / 5;
+    z.swap(t); };
+  for (int level = g.level; level > 0; level--) { const Grid at(g.planet, level - 1); t.resize(size_t(at.cells));
+#pragma omp parallel for schedule(static)
+    for (int64_t i = 0; i < at.cells; i++) { const Cell c = at.cell(i); const size_t o = size_t((c.face * 2 * at.n + 2 * c.y) * 2 * at.n + 2 * c.x), row = size_t(2 * at.n); t[size_t(i)] = (z[o] + z[o + 1] + z[o + row] + z[o + row + 1]) / 4; }
+    z.swap(t); }
+  even(0); even(0);
+  for (int level = 1; level <= g.level; level++) { const Grid at(g.planet, level); t.resize(size_t(at.cells));
+#pragma omp parallel for schedule(static)
+    for (int64_t i = 0; i < at.cells; i++) { const Cell c = at.cell(i); t[size_t(i)] = z[size_t((c.face * (at.n / 2) + c.y / 2) * (at.n / 2) + c.x / 2)]; }
+    z.swap(t); even(level); }
+  return z;
+}
 }  // namespace
 
 void wind(World& w, const WindRules& r) {
   for (const char* name : {"ground", "water", "loose", "warmth", "sunlight", "rain", "discharge", "wind_e_12"}) if (!w.has(name)) throw std::runtime_error(std::string("wind needs ") + name);
-  const Grid& g = w.grid; const int64_t N = g.cells; const Table table(r);
+  const Grid& g = w.grid; const int64_t N = g.cells; const WindTable table(r);
   auto ground = w.field("ground"), water = w.field("water"), loose = w.field("loose"), warmth = w.field("warmth"), sunlight = w.field("sunlight"), rain = w.field("rain"), discharge = w.field("discharge");
   auto sand = w.field("sand"), drift = w.field("drift"), de = w.field("drift_e"), dn = w.field("drift_n");
   std::span<float> season[SEASONS][3]; for (int k = 0; k < SEASONS; k++) for (int c = 0; c < 3; c++) season[k][c] = w.field((c == 0 ? "drift_" : c == 1 ? "drift_e_" : "drift_n_") + std::to_string(k + 1));
-  std::span<float> ice, cover; if (w.has("ice")) ice = w.field("ice"); if (w.has("cover")) cover = w.field("cover");
+  std::span<float> ice, cover, rock; if (w.has("ice")) ice = w.field("ice"); if (w.has("cover")) cover = w.field("cover"); if (w.has("rock")) rock = w.field("rock");
+  auto grain = w.field("grain"), sorting = w.field("sorting"), round = w.field("roundness"), cause = w.field("cause"), cause2 = w.field("cause2"), share = w.field("cause_share");
   std::vector<std::span<float>> we, wn; for (int m = 1; m <= 12; m++) we.push_back(w.field("wind_e_" + std::to_string(m))), wn.push_back(w.field("wind_n_" + std::to_string(m)));
 
   // 1. What the wind of each month could carry here, and how much of the ground lies open to it.
@@ -42,49 +54,56 @@ void wind(World& w, const WindRules& r) {
   for (int64_t i = 0; i < N; i++) {
     double part[SEASONS][3] = {}, time = 0; sand[i] = 0;
     if (!(water[i] > 0.5 || (!ice.empty() && ice[i] > 1))) {
-      double thin = std::exp(-std::max(0.f, ground[i]) * r.sand.gravity / (r.gas * warmth[i])) * r.sand.air / AIR, push = std::sqrt(thin);  // thin air pushes less: only wind speed times the root of density counts
+      double thin = std::exp(-std::max(0.f, ground[i]) * r.sand.gravity / (r.gas * warmth[i])) * r.sand.air / WindTable::AIR, push = std::sqrt(thin);  // thin air pushes less: only wind speed times the root of density counts
       for (int m = 0; m < 12; m++) {
-        double x = we[size_t(m)][i], y = wn[size_t(m)][i], u = std::hypot(x, y), a = std::atan2(y, x), q = Table::at(table.one, u * push); double* p = part[(m + 1) % 12 * SEASONS / 12];  // the season of the longest days is in the middle of one part
-        p[0] += Table::at(table.all, u * push); p[1] += q * std::cos(a); p[2] += q * std::sin(a); time += Table::at(table.time, u * push) / 12;
+        double x = we[size_t(m)][i], y = wn[size_t(m)][i], u = std::hypot(x, y), a = std::atan2(y, x), q = WindTable::at(table.one, u * push); double* p = part[(m + 1) % 12 * SEASONS / 12];  // the season of the longest days is in the middle of one part
+        p[0] += WindTable::at(table.all, u * push); p[1] += q * std::cos(a); p[2] += q * std::sin(a); time += WindTable::at(table.time, u * push) / 12;
       }
-      double thirst = std::max(1.0, sunlight[i] / 0.55 * YEAR / 2.45e6 * std::max(0.0, warmth[i] - 268.15) / 100);  // mm/year that air and sun could dry (Oudin 2005; 0.55 of sunlight reaches the ground)
-      double moves = 100 * time * thirst / std::max(1.f, rain[i]), open = std::clamp((moves - 100) / 100, 0.0, 1.0);  // Lancaster 1988: over 200 all sand is free, from 200 to 100 plants take the lower ground, then the crests
-      if (!cover.empty()) open *= std::clamp(1 - cover[i] / 0.2, 0.0, 1.0);
+      double thirst = std::max(1.0, sunlight[i] / 0.55 * WindTable::YEAR / 2.45e6 * std::max(0.0, warmth[i] - 268.15) / 100);  // mm/year that air and sun could dry (Oudin 2005; 0.55 of sunlight reaches the ground)
+      double moves = 100 * time * thirst / std::max(1.f, rain[i]), t = std::clamp((moves - 50) / 150, 0.0, 1.0), open = t * t * (3 - 2 * t);  // Lancaster 1988: over 200 all sand is free, then plants take the lower ground, under 100 the slopes, under 50 the crests
+      if (!cover.empty()) open *= past_plants(cover[i]);
       for (auto& p : part) for (double& q : p) q *= open / (12 * push);
     }
     drift[i] = de[i] = dn[i] = 0; for (int k = 0; k < SEASONS; k++) { for (int c = 0; c < 3; c++) season[k][c][i] = float(part[k][c]); drift[i] += float(part[k][0]); de[i] += float(part[k][1]); dn[i] += float(part[k][2]); }
   }
 
+  // What moves the sand of a whole land: a strip of bushes along a dry river is buried in time, a wide steppe is not. Over seas and ice no mean is taken.
+  std::vector<float> solid(static_cast<size_t>(N)); for (int64_t i = 0; i < N; i++) solid[size_t(i)] = water[i] > 0.5 || (!ice.empty() && ice[i] > 1) ? 0 : 1;
+  const std::vector<float> share_of_land = broad(g, solid); std::vector<float> goes = broad(g, drift), goes_e = broad(g, de), goes_n = broad(g, dn);
+#pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < N; i++) { const float k = solid[size_t(i)] > 0 ? 1 / std::max(share_of_land[size_t(i)], 0.05f) : 0; goes[size_t(i)] *= k; const float moves = goes[size_t(i)] < 0.1f ? 0 : k; goes[size_t(i)] *= moves > 0; goes_e[size_t(i)] *= moves; goes_n[size_t(i)] *= moves; }
+
   // 2. The cells that matter: those with moving sand, and their neighbours, which may catch it.
   std::vector<int32_t> place(size_t(N), -1); std::vector<int64_t> cells;
-  for (int64_t i = 0; i < N; i++) { bool near = drift[i] > 0; for (int k = 0; k < 8 && !near; k += 2) near = drift[g.neighbour(i, k)] > 0; if (near) place[size_t(i)] = int32_t(cells.size()), cells.push_back(i); }
-  const size_t size = cells.size(); const int64_t A = int64_t(size); std::vector<double> depth(size), stock(size), lifted(size), area(size); std::vector<float> speed(size * 4), wash(size), out(size * 4); std::vector<float> wall(size * 4); std::vector<int32_t> beyond(size * 4), from(size * 4, -1);  // from: which outflow comes in on this side
+  for (int64_t i = 0; i < N; i++) { bool near = goes[size_t(i)] > 0; for (int k = 0; k < 8 && !near; k += 2) near = goes[size_t(g.neighbour(i, k))] > 0; if (near) place[size_t(i)] = int32_t(cells.size()), cells.push_back(i); }
+  const size_t size = cells.size(); const int64_t A = int64_t(size); std::vector<double> depth(size), stock(size), lifted(size), area(size); std::vector<std::array<float, 3>> speed(size * 4); std::vector<float> wash(size), out(size * 4); std::vector<float> wall(size * 4); std::vector<int32_t> beyond(size * 4), from(size * 4, -1);  // from: which outflow comes in on this side
 #pragma omp parallel for schedule(static)
   for (int64_t a = 0; a < A; a++) {
     int64_t i = cells[size_t(a)]; V3 d = g.middle(i), east = Grid::east(d), north = Grid::north(d); area[size_t(a)] = g.area(i);
     const Cell at = g.cell(i); const auto corner = [&](int k) { return direction(at.face, 2.0 * double(at.x + (k % 4 == 0 || k % 4 == 1)) / double(g.n) - 1, 2.0 * double(at.y + (k % 4 == 1 || k % 4 == 2)) / double(g.n) - 1); };  // from the lower one on the side of x, round the cell
     for (int k = 0; k < 4; k++) {
       const V3 one = corner(k), two = corner(k + 1), out = cross(two - one, unit(one + two));  // square to the wall between the two cells and as long as it: the same wall for both, also where the grid bends at the edge of a face, so sand that blows straight on piles up nowhere
-      int64_t j = g.neighbour(i, 2 * k); double run = length(g.middle(j) - d), v = std::max(0.0, dot(east * de[i] + north * dn[i], out)) * g.radius / area[size_t(a)];
+      int64_t j = g.neighbour(i, 2 * k); double run = length(g.middle(j) - d), x = goes_e[size_t(i)], y = goes_n[size_t(i)], along = dot(east * x + north * y, out), aside = dot(north * x - east * y, out);
       wall[size_t(4 * a + k)] = float(1 / (run * g.radius * WALL)); beyond[size_t(4 * a + k)] = place[size_t(j)]; if (int32_t p = place[size_t(j)]; p >= 0) for (int q = 0; q < 4; q++) if (g.neighbour(j, 2 * q) == i) from[size_t(4 * a + k)] = 4 * p + q;
-      speed[size_t(4 * a + k)] = float(v);
+      for (int t = 0; t < 3; t++) speed[size_t(4 * a + k)][size_t(t)] = float(std::max(0.0, along * std::cos((t - 1) * SWING) + aside * std::sin((t - 1) * SWING)) * g.radius / area[size_t(a)]);
     }
     bool wet = water[i] > 0.5;
-    stock[size_t(a)] = wet ? 0 : r.sandy * std::min(double(loose[i]), r.reach); wash[size_t(a)] = float(wet ? 0 : discharge[i] * YEAR * WASH / area[size_t(a)]);
+    stock[size_t(a)] = wet ? 0 : sand_share(grain[i], sorting[i]) * lasting(rock.empty() ? 0 : int(rock[i])) * std::min(double(loose[i]), r.reach); wash[size_t(a)] = float(wet ? 0 : discharge[i] * WindTable::YEAR * WASH / area[size_t(a)]);
   }
 
   // 3. A long time of wind. What leaves one cell enters the next; seas, lakes and rivers keep what falls in.
-  constexpr int STEPS = 1000; const double years = r.years / STEPS, opens = 1 - std::exp(-10.0 / STEPS); double in_water = 0, in_rivers = 0, given = 0;
-  std::vector<float> pile(size);  // height won or lost so far
+  const std::vector<float> land_shape = broad(g, ground); constexpr int STEPS = 1000; const double years = r.years / STEPS, opens = 1 - std::exp(-10.0 / STEPS); double in_water = 0, in_rivers = 0, given = 0;
+  std::vector<float> pile(size), round_it(size);  // height won or lost so far; depth, the mean with the four neighbours: sand gathers in seas, not in single cells
   for (int s = 0; s < STEPS; s++) {
 #pragma omp parallel for schedule(static)
-    for (int64_t a = 0; a < A; a++) pile[size_t(a)] = float(depth[size_t(a)] - lifted[size_t(a)]);
+    for (int64_t a = 0; a < A; a++) { const size_t c = size_t(a); pile[c] = float(depth[c] - lifted[c]); double all = depth[c]; for (size_t k = 0; k < 4; k++) if (int32_t b = beyond[4 * c + k]; b >= 0) all += depth[size_t(b)]; round_it[c] = float(all / 5); }
+    const double phase = 2 * M_PI * TURNS * (s + 0.5) / STEPS, turn = std::sin(phase); const size_t blows = turn < -0.5 ? 0 : turn > 0.5 ? 2 : 1;
 #pragma omp parallel for schedule(static) reduction(+ : in_rivers, given)
     for (int64_t a = 0; a < A; a++) {
       size_t c = size_t(a); double fresh = drift[cells[c]] > 0 ? stock[c] * opens : 0; stock[c] -= fresh; lifted[c] += fresh; given += fresh * area[c]; depth[c] += fresh;
       double lost = depth[c] * (1 - std::exp(-wash[c] * years / std::max(depth[c], FULL))); depth[c] -= lost; in_rivers += lost * area[c];
-      double v[4]; for (size_t k = 0; k < 4; k++) { int32_t b = beyond[4 * c + k]; double up = b < 0 || speed[4 * c + k] == 0 ? 0 : std::max(0.f, ground[cells[size_t(b)]] + pile[size_t(b)] - ground[cells[c]] - pile[c]) * wall[4 * c + k]; v[k] = speed[4 * c + k] / (1 + up * up); }  // sand can bury a wall
-      double f = std::min(1.0, depth[c] / FULL), all = v[0] + v[1] + v[2] + v[3], go = all * years * (1 + HARD * (1 - f)) / std::max(depth[c], FULL);  // share of the sand that wants to leave
+      double v[4]; for (size_t k = 0; k < 4; k++) { int32_t b = beyond[4 * c + k]; double up = b < 0 || speed[4 * c + k][blows] == 0 ? 0 : std::max(0.f, land_shape[size_t(cells[size_t(b)])] + pile[size_t(b)] - land_shape[size_t(cells[c])] - pile[c]) * wall[4 * c + k]; v[k] = speed[4 * c + k][blows] / (1 + up * up); }  // sand can bury a wall
+      double f = std::min(1.0, round_it[c] / FULL), all = v[0] + v[1] + v[2] + v[3], go = all * years * (1 + HARD * (1 - f)) / std::max(depth[c], FULL);  // share of the sand that wants to leave
       double leaves = go > 0 ? depth[c] * (1 - std::exp(-go)) : 0; for (size_t k = 0; k < 4; k++) out[4 * c + k] = leaves > 0 ? float(leaves * v[k] / all * area[c]) : 0;  // it cannot leave faster than it is there
     }
 #pragma omp parallel for schedule(static) reduction(+ : in_water)
@@ -95,7 +114,6 @@ void wind(World& w, const WindRules& r) {
   }
 
   // 4. Written down. Bare ground that lost its sand keeps the stones.
-  auto grain = w.field("grain"), sorting = w.field("sorting"), round = w.field("roundness"), cause = w.field("cause"), cause2 = w.field("cause2"), share = w.field("cause_share");
   double lies = 0, seas = 0, open = 0, land = 0, deep = 0;
 #pragma omp parallel for schedule(static) reduction(+ : lies, seas, open, deep)
   for (int64_t a = 0; a < A; a++) {

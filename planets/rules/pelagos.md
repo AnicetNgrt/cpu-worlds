@@ -366,6 +366,17 @@ Code: [`simulate/dunes.cpp`](../simulate/dunes.cpp) with the moving sand of [`re
 
 Wide cells (over 40 m) get only the mean depth of the sand and its way. Finer cells get the dunes. Where sand is thin only small dunes rise, and they need cells no wider than about ten times its depth: 0.9 m of sand stays flat on cells of 16 m and grows crescents up to 27 m high on cells of 4 m.
 
+**Sand of the whole globe** ([`simulate/wind.cpp`](../simulate/wind.cpp), cells of 30 km and finer). It runs after rivers and plants, and before the finer steps.
+
+| Step | Rule | From |
+| --- | --- | --- |
+| Supply | loose ground that floods turn over, 0.6 mm a year. The share that is sand follows from its grain and sorting. Rock with quartz gives sand that lasts, other rock 0.3 of it | chosen |
+| Plants | from 5% of the ground covered they slow the sand, from 25% it lies still | field sites stop near 14 to 20% |
+| Way | the wind of twelve months as a mean over 100 km. Over the long time it swings half a radian to either side, five times | chosen |
+| Rivers | a m³ of water takes 80 g of sand along | chosen |
+
+On the Earth's own winds and rain, without plants, sand over 1 m lies on 25% of the dry land; in truth it is about a fifth. It lies along the southern Sahara, in Arabia, the Taklamakan, the Kalahari and Australia.
+
 What follows, without being put in: ridges across the wind that join and end; ridges between two winds that blow against each other; bare floor between them; small dunes on large ones; a ridge behind the beach with hollows blown out of it, and dunes shaped like a U with grassy arms.
 
 **Not yet:** dunes do not change the wind of the next valley, floods between dunes, grains sorted by size along a dune.
