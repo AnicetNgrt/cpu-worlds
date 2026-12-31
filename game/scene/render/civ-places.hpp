@@ -8,7 +8,8 @@ bool searches(const View& v);                                   // this place ha
 bool opens(const View& v);                                      // and openTo()
 std::shared_ptr<void>& keptFor(const View& v,int which);        // two things that belong to the place and go with it (0, 1: its lamp cells by night and by day). The caller locks
 int numberOf(const View& v);                                    // which place of the list
-bool stands(const View& v,const double from[3],const double way[3],double far);      // a standing body of this view's place on the way; metres from the planet's centre, planet's axes
+bool middle(const View& v,double (&middle)[3]);                 // the origin of this view's place, metres from the middle of its body. False: a town that is there only as light
+bool stands(const View& v,const double from[3],const double way[3],double far,double* at=nullptr);      // a standing body of this view's place on the way, and how far along; people and craft under way are not seen; metres from the planet's centre, planet's axes
 int bodyOf(const View& v);                                      // 0 Pelagos, 1 Aurelia, 2 Cinder, 3 Vesper, 4 Glacia
 const char* nameOf(const View& v);
 const char* placeName(int place);                               // by its number

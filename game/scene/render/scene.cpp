@@ -824,7 +824,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     }
 // civ{
     civwash::Reader washing;std::optional<wash::Scope> washed;
-    if(city&&city.wash(washing,frames[0],c,c.preciseTime())){
+    if(city&&city.wash(washing,frames[0],c.preciseTime())){
         washed.emplace(wash::Query{&washing,civwash::Reader::touch,civwash::Reader::soft});
         washing.before=frames[0].boundary;frames[0].boundary={&washing,civwash::Reader::ask};
     }

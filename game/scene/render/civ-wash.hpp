@@ -2,7 +2,7 @@
 #include "parts.hpp"
 // PERI_CIV_WASH=1: water and what people built in it act on each other. Included by civ-city-draw.hpp, renderer side. Off by default: no call, no memory, the same picture to the bit.
 // No list of places and nothing set by hand. Where a wall, pier, step, post or hull cuts the water is found by asking the city itself with short level rays at the height of the water
-// (civcity::blocked, the same in every interface version); how fast and from where the current comes is read from the engine's own river at that point.
+// (civcity::stands: only what stands, never people or craft under way); how fast and from where the current comes is read from the engine's own river at that point.
 //   The height of the water is one function of the place, read from the engine's own water at points of one grid that all squares share; walls are looked for from there, never at a height of the city's flat map.
 //   Page   16 x 16 m of water, points where something stands out of the surface, 25 cm apart, each pinned down to 1 cm. Depends on the place and the page's number alone: every machine and every strip finds the same.
 //   Field  the same square with what follows from it: nearest cut per node, shelter behind things, air driven in at them and carried off by the current.
@@ -63,11 +63,11 @@ template<class T> struct Shelf {
     }
 };
 struct Place {                                                    // what a field needs to know about the picture that asks for it first
-    const civcity::View* view=nullptr;const geo::Frame* frame=nullptr;int number=0;double eye[3]{},origin[3]{};bool still=false;V east=V(0),up=V(0),north=V(0);civcity::Chart axes{};
+    const civcity::View* view=nullptr;const geo::Frame* frame=nullptr;int number=0;double eye[3]{},origin[3]{};V east=V(0),up=V(0),north=V(0);civcity::Chart axes{};
     V toPoint(const double (&x)[lanes],const double (&y)[lanes],const double (&z)[lanes])const{F a,b,c;for(int i=0;i<lanes;++i){a.v[i]=float(x[i]-eye[0]);b.v[i]=float(y[i]-eye[1]);c.v[i]=float(z[i]-eye[2]);}return east*a+up*b+north*c;}
     // The nearest fixed thing along a level ray. People and boats under way are not seen: what is found here is kept.
     bool fixed(double x,double y,double z,bool turned,double far,double& t)const{
-        double a[3],n[3];const double d[3]={turned?axes.north[0]:axes.east[0],turned?axes.north[1]:axes.east[1],turned?axes.north[2]:axes.east[2]};for(int k=0;k<3;++k)a[k]=origin[k]+x*axes.east[k]+y*axes.up[k]+z*axes.north[k];bool holds;return civcity::touch(a,d,far,t,n,holds);}
+        double a[3];const double d[3]={turned?axes.north[0]:axes.east[0],turned?axes.north[1]:axes.east[1],turned?axes.north[2]:axes.east[2]};for(int k=0;k<3;++k)a[k]=origin[k]+x*axes.east[k]+y*axes.up[k]+z*axes.north[k];return civcity::stands(*view,a,d,far,&t);}
 };
 struct PageBox:Page {size_t bytes()const{return sizeof *this+cut.capacity()*sizeof(Cut);}};
 inline Shelf<PageBox>& pages(){static auto* q=new Shelf<PageBox>;return *q;}
@@ -115,31 +115,8 @@ inline Flow Field::at(double x,double z)const{return between(flow,mean,x,z);}
 inline std::shared_ptr<const PageBox> makePage(const Place& w,const Key& k){
     const auto water=stream(w,k.x,k.z,(k.y+.5)*bank);auto page=std::make_shared<PageBox>();if(water->dry)return page;const long long t0=stamp();const double x0=k.x*side,z0=k.z*side;long long rays=0;
     const auto high=[&](double line,double run,bool turned){return double(between(*water,(turned?line:run)/cell,(turned?run:line)/cell).level)+out_;};
-    if(w.still){
-        for(int j=0;j<N;++j)for(bool turned:{false,true}){const double line=(j+.5)*cell;double run=0;
-            for(int n=0;n<200&&run<side-.004;++n){const double end=std::min(side,(std::floor(run/stretch+1e-6)+1)*stretch),y=high(line,.5*(run+end),turned);double t;++rays;if(end-run<.004||!w.fixed(x0+(turned?line:run),y,z0+(turned?run:line),turned,end-run,t)){run=end;continue;}run+=t;page->cut.push_back(turned?Cut{float(line),float(run)}:Cut{float(run),float(line)});run+=.03;}}
-        page->cut.shrink_to_fit();clock.rays+=rays;++clock.pages;clock.pageTime+=stamp()-t0;tell(k,*page,rays);return page;
-    }
-    const civcity::View& view=*w.view;                            // a second place in the same view: only this question reaches it, moving things included
-    struct Part {float a,b;short line;bool turned;};std::vector<Part> now,next;now.reserve(256);
-    for(int j=0;j<N;++j)for(bool turned:{false,true})for(int s=0;s<int(side/stretch);++s)now.push_back({float(s*stretch),float((s+1)*stretch),short(j),turned});
-    const auto ask=[&](const std::vector<Part>& all,std::vector<uint8_t>& hit){
-        hit.assign(all.size(),0);for(size_t n=0;n<all.size();n+=size_t(civcity::most)){
-            civcity::Probe p;const int m=int(std::min(all.size()-n,size_t(civcity::most)));
-            for(int i=0;i<civcity::most;++i){const Part& q=all[n+size_t(std::min(i,m-1))];const double line=(q.line+.5)*cell;p.o[0][i]=x0+(q.turned?line:q.a);p.o[1][i]=high(line,(std::floor(double(q.a)/stretch+1e-4)+.5)*stretch,q.turned);p.o[2][i]=z0+(q.turned?q.a:line);p.d[0][i]=q.turned?0.f:1.f;p.d[1][i]=0;p.d[2][i]=q.turned?1.f:0.f;p.far[i]=i<m?q.b-q.a:0.f;}
-            const unsigned bits=civcity::blocked(view,p,m);rays+=m;for(int i=0;i<m;++i)hit[n+size_t(i)]=bits>>i&1;}
-    };
-    std::vector<uint8_t> hit;
-    for(int level=0;level<8&&!now.empty();++level){              // 2 m halved eight times: 8 mm
-        ask(now,hit);next.clear();const bool fine=level>=3;
-        for(size_t i=0;i<now.size();++i)if(hit[i]){const Part& q=now[i];const float m=(q.a+q.b)*.5f;if(!fine){next.push_back({q.a,m,q.line,q.turned});next.push_back({m,q.b,q.line,q.turned});}else next.push_back({q.a,m,q.line,q.turned});}
-        if(fine){                                                 // below 25 cm only one cut per piece is looked for: the first half if it is there, else the second
-            for(size_t i=0,n=0;i<now.size();++i)if(hit[i])next[n++]=now[i];
-            std::vector<Part> half=next;for(auto& q:half)q.b=(q.a+q.b)*.5f;ask(half,hit);for(size_t i=0;i<next.size();++i){const float m=(next[i].a+next[i].b)*.5f;if(hit[i])next[i].b=m;else next[i].a=m;}
-        }
-        now.swap(next);
-    }
-    for(const Part& q:now){const float a=(q.a+q.b)*.5f,line=float((q.line+.5)*cell);page->cut.push_back(q.turned?Cut{line,a}:Cut{a,line});}
+    for(int j=0;j<N;++j)for(bool turned:{false,true}){const double line=(j+.5)*cell;double run=0;
+        for(int n=0;n<200&&run<side-.004;++n){const double end=std::min(side,(std::floor(run/stretch+1e-6)+1)*stretch),y=high(line,.5*(run+end),turned);double t;++rays;if(end-run<.004||!w.fixed(x0+(turned?line:run),y,z0+(turned?run:line),turned,end-run,t)){run=end;continue;}run+=t;page->cut.push_back(turned?Cut{float(line),float(run)}:Cut{float(run),float(line)});run+=.03;}}
     page->cut.shrink_to_fit();clock.rays+=rays;++clock.pages;clock.pageTime+=stamp()-t0;tell(k,*page,rays);return page;
 }
 inline float step01(float a,float b,float x){float t=(x-a)/(b-a);t=t<0?0:t>1?1:t;return t*t*(3-2*t);}

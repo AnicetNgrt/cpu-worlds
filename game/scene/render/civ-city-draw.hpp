@@ -901,14 +901,11 @@ struct City {
     static bool hiding(){static const bool on=[]{const char* p="1";return p&&*p=='1';}();return on;}
     // PERI_CIV_WASH: what this picture's water needs to ask about our walls. False: off, or no place on Pelagos in this view.
     const civwash::Reader* foot=nullptr;
-    IN_NEWCITY bool wash(civwash::Reader& r,const geo::Frame& f,const Camera& cam,double time)
+    IN_NEWCITY bool wash(civwash::Reader& r,const geo::Frame& f,double time)
 #ifdef PART_NEWCITY
     {
-        const auto give3=[&](const geo::Frame&,double (&e)[3]){for(int k=0;k<3;++k)e[k]=cam.nearEye[k]*1e6;};
-        if(!civwash::on()||!view||gas||body!=0)return false;here=body;vesperDome=skyOwn;const civcity::Chart c=civcity::chart(*view);double o[3],e[3];give3(f,e);
-        r.view=view.get();r.frame=&f;r.axes=c;for(int k=0;k<3;++k)r.origin[k]=e[k]-(c.eye[0]*c.east[k]+c.eye[1]*c.up[k]+c.eye[2]*c.north[k]);      // the place is known by where it lies
-        r.number=int(std::llround(r.origin[0]/1024)*73856093ll^std::llround(r.origin[1]/1024)*19349663ll^std::llround(r.origin[2]/1024)*83492791ll);
-        r.still=civcity::middle(o)&&std::abs(o[0]-r.origin[0])+std::abs(o[1]-r.origin[1])+std::abs(o[2]-r.origin[2])<20;if(r.still)for(int k=0;k<3;++k)r.origin[k]=o[k];
+        if(!civwash::on()||!view||gas||body!=0||!civcity::middle(*view,r.origin))return false;here=body;vesperDome=skyOwn;const civcity::Chart c=civcity::chart(*view);
+        r.view=view.get();r.frame=&f;r.axes=c;r.number=civcity::numberOf(*view);
         for(int k=0;k<3;++k)r.eye[k]=c.eye[k];r.east=V(c.east[0],c.east[1],c.east[2]);r.up=V(c.up[0],c.up[1],c.up[2]);r.north=V(c.north[0],c.north[1],c.north[2]);r.boats(time);r.picture=civwash::pictureNumber(r.number,time,r.eye);foot=&r;return true;
     }
 #else

@@ -47,17 +47,16 @@ inline void all(const std::vector<std::shared_ptr<const civcity::View>>& places)
             (void)City::groundOf(number,body,p,far,c);++made[ground];}});
         if(body!=0)continue;
         if(!any)any=civwash::above(m);
-        auto w=std::make_unique<Water>();w->city=std::make_unique<City>();w->city->view=v;w->city->body=0;Camera c{};c.w=1920;c.h=1080;c.tanHalf=.55f;c.time=20297;c.nearBody=0;for(int k=0;k<3;++k)c.nearEye[k]=(m[k]+m[k]/far*300)*1e-6;
-        if(!w->city->wash(w->ask,*any,c,20297.))continue;
-        // The rivers within 344 m of the middle, in tiles of 16 m, at the height of their own water. Edges where the answer comes from
-        // what never moves; elsewhere people and boats of the moment have a part in it, and the first picture asks as before.
+        auto w=std::make_unique<Water>();w->city=std::make_unique<City>();w->city->view=v;w->city->body=0;
+        if(!w->city->wash(w->ask,*any,20297.))continue;
+        // The rivers within 344 m of the middle, in tiles of 16 m, at the height of their own water, with the edges of all that stands in them.
         const civwash::Reader* ask=&w->ask;water.push_back(std::move(w));const int reach=int(std::ceil(std::min(half>0?half:344.,344.)/civwash::side));
         for(int z=-reach;z<reach;++z)jobs.push_back({rivers,at,[&,ask,z,reach]{
             civcitydraw::here=0;
             for(int x=-reach;x<reach;++x){
                 const civwash::Stream* s=ask->tile(x,z,.5*civwash::bank);++made[rivers];if(s->dry)continue;
                 const int layer=int(std::floor(double(s->mean.level)/civwash::bank));if(layer){s=ask->tile(x,z,(layer+.5)*civwash::bank);if(s->dry)continue;}
-                if(ask->still&&civwash::fields().bytes<civwash::limit()/2){(void)ask->field(x,z,layer);++made[edges];}
+                if(civwash::fields().bytes<civwash::limit()/2){(void)ask->field(x,z,layer);++made[edges];}
             }}});
     }
     civcitydraw::here=was;civcitydraw::vesperDome=domeWas;

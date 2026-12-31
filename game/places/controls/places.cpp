@@ -940,14 +940,16 @@ static int garden(){const All& s=all();for(int i=0;i<int(s.place.size());++i)if(
 // The place round this point; without one the first, as before.
 static int gardenAt(const double a[3]){static const bool on=[]{const char* q=::getenv("PERI_CIV_TOWNPLANTS");return q&&*q=='1';}();const All& s=all();if(on&&s.listed)for(int i=0;i<int(s.place.size());++i){const Place& p=s.place[i];if(p.body!=0||!p.ready)continue;double d=0;for(int k=0;k<3;++k){const double q=a[k]-p.middle[k];d+=q*q;}if(d<(p.half+60)*(p.half+60))return i;}return garden();}
 bool touch(const double a[3],const double d[3],double far,double& t,double n[3],bool& holds){const int i=gardenAt(a);return i>=0&&((bool(*)(const double*,const double*,double,double&,double*,bool&))civCopies[all().place[i].copy].touch)(a,d,far,t,n,holds);}
-bool middle(double (&o)[3]){All& s=all();if(!s.listed)return ((bool(*)(double(&)[3]))civCopies[0].middle)(o);const int i=garden();if(i<0)return false;for(int k=0;k<3;++k)o[k]=s.place[i].middle[k];return true;}
+static bool middleOf(int i,double (&o)[3]){const All& s=all();if(!s.listed)return ((bool(*)(double(&)[3]))civCopies[0].middle)(o);for(int k=0;k<3;++k)o[k]=s.place[size_t(i)].middle[k];return true;}
+bool middle(double (&o)[3]){const int i=garden();return i>=0&&middleOf(i,o);}
 bool taken(const double w[3],double r){                         // any ready place; far ones answer without being asked
     All& s=all();for(const Place& p:s.place){if(!p.ready||p.body!=0||!civCopies[p.copy].taken)continue;double d=0;for(int k=0;k<3;++k){const double q=w[k]-p.middle[k];d+=q*q;}
         if(d<(p.half+60)*(p.half+60)&&((bool(*)(const double*,double))civCopies[p.copy].taken)(w,r))return true;}return false;}
 }
 int bodyOf(const View& v){return all().place[v.place].body;}
 int numberOf(const View& v){return v.place;}
-bool stands(const View& v,const double a[3],const double d[3],double far){double t=far,n[3];bool holds;const auto ask=(bool(*)(const double*,const double*,double,double&,double*,bool&))civCopies[all().place[size_t(v.place)].copy].touch;return ask&&ask(a,d,far,t,n,holds);}
+bool middle(const View& v,double (&o)[3]){return all().place[size_t(v.place)].light.empty()&&middleOf(v.place,o);}
+bool stands(const View& v,const double a[3],const double d[3],double far,double* at){double t=far,n[3];bool holds;const auto ask=(bool(*)(const double*,const double*,double,double&,double*,bool&))civCopies[all().place[size_t(v.place)].copy].touch;if(!ask||!ask(a,d,far,t,n,holds))return false;if(at)*at=t;return true;}
 bool searches(const View& v){return of(v).lampsIn!=nullptr;}
 bool opens(const View& v){return of(v).openTo!=nullptr;}
 std::shared_ptr<void>& keptFor(const View& v,int which){return all().place[size_t(v.place)].kept[which&1];}
