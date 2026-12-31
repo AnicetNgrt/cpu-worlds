@@ -157,6 +157,7 @@ def program(private, language, commit, at_port='-'):
     if language != 'cpp':
         stop(vm, language, f'{commit} {at_port}')  # what a keeper before this one began for a version that does not matter any more
     boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
+    free = time.time()
     send(private, vm, commit, ['game'], at)
     send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
     sent = time.time()
@@ -165,7 +166,7 @@ def program(private, language, commit, at_port='-'):
     sha = made['program']
     built = time.time()
     boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{sha} 'user@[{address(private['BENCH_VM'])}]:bench/programs/'")
-    print(f'{language} for {commit}: its source was there after {sent - began:.0f} s, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', flush=True)
+    print(f'{language} for {commit}: waited {free - began:.0f} s for the build before, its source was there in {sent - free:.0f}, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', flush=True)
     return sha
 
 
