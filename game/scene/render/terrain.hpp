@@ -154,7 +154,6 @@ struct Intersection {
 #include "ranges-beach.hpp"
 #include "turf.hpp"
 #include "open-earth.hpp"
-#include "herb-cover.hpp"
 #include "lacustrine.hpp"
 #include "ranges-rock.hpp"
 #include "ranges-falls.hpp"
@@ -1211,7 +1210,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
         }
             if(!waterOnly&&id==0&&any((bareSand<1.f)&(pixelMeters<14.f))){const auto g=landcover::gravel(frame,s,column,n,hit.dp,sqrtF(pixelMeters*footprint),k,visibility);const F there=(1.f-bareSand)*(1.f-s.coral*s.washed);
         const F mantle=there*(1.f-sat(column.rock)*(1.f-sat(column.frost)));
-        {const F even=.30f*pattern.gain.x+.59f*pattern.gain.y+.11f*pattern.gain.z;pattern.gain=mix(pattern.gain,V(even,even,even),(.28f*mantle)*smooth(14.f,5.f,pixelMeters));}      // clouds of colour with no cause: only their light and dark stays
+        pattern.gain=mix(pattern.gain,V(1.f),mantle);      // soil and plants have the colours that their causes give them, no clouds of others
             pattern.gain=pattern.gain*mix(V(1.f),g.hue*g.light,there);pattern.slope=pattern.slope*mix(F(1.f),g.calm,mantle)-g.tilt*there;}      // the common bumps, round and of one size, make way for the grit
             F ours(0.f),unseen(0.f);struct{F sunlit=1.f,open=1.f;}lit;      // how far the small shapes, their light and their roughness are those of the known land
             // Where the land is known step by step, its sheet says the colour, and from about a metre wide on all the rest: no old rule adds plants, snow or shapes there.
@@ -1371,16 +1370,9 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     rockCoast::share=seaRock;rockCoast::tone=column.herb;
                     forestFloor::herbs=F(1.f);if(!waterOnly)forestFloor::lay(frame,hit,column,pixelMeters,footprint,h,resolved,roomToRoot,shore,coupled?hi(sea.wet,coat.damp):F(coat.damp),receiver,soil);
                     if(!waterOnly)forestFloor::trodden(frame,hit,column,pixelMeters,footprint,h,resolved,roomToRoot,receiver,soil);
-                    if(!waterOnly&&id==0)forestFloor::meadow(frame,hit,d,column,pixelMeters,footprint,resolved,roomToRoot,receiver,soil);
+                    V grown(1.f);if(!waterOnly&&id==0)grown=forestFloor::meadow(frame,hit,d,column,pixelMeters,footprint,resolved,roomToRoot,receiver,soil);
                     const F snowHere=waterOnly?F(0.f):snowbed::expose(frame,hit,ng,pixelMeters,column,h,outcrop,resolved,receiver,soil,pattern,
                         footprint,roomToRoot,shore,coupled?hi(sea.wet,coat.damp):F(coat.damp));
-        if(!waterOnly&&regionalHerbs::enabled()&&cover::active.roots&&
-                       any((resolved>0.f)&(meters>6.174f)&(column.grass+column.trees>0.f))){
-                        auto shrub=column.guilds;
-                        F allowed=mask(sat(1.f-s.riverWet-s.jet)*smooth(.21f,.95f,shore),resolved>0.f);
-                        receiver=regionalHerbs::receive(frame,receiver,n,d,ng,h,allowed,meters,
-                                  sqrtF(pixelMeters*footprint),column.grass,column.trees,shrub);
-                    }
                     landcover::use(soilKinds,seaRock);
                     if(landcover::on()&&!waterOnly&&!mine.any){seedbedLight::nearShare=smooth(.30f,.05f,sqrtF(pixelMeters*footprint))*sat(roomToRoot)*(1.f-snowHere)*soilKinds;if(volcano::enabled())seedbedLight::nearShare=seedbedLight::nearShare*(1.f-volcano::openRock);seedbedLight::nearGround=true;}
                     V contactNormal=ng;
@@ -1421,9 +1413,9 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     }
                     if(any(land.shape>0.f)){
                         const F old=1.f-land.shape;const auto fade=[&](F& v){v=v*old;};
-                        const F shown=soil.exposed*old+land.shape;soil.mineral=(soil.mineral*(soil.exposed*old)+land.bare.colour*land.shape)*(1.f/hi(shown,1.e-6f));soil.exposed=shown;
+                        const F shown=soil.exposed*old+land.shape;soil.mineral=(soil.mineral*(soil.exposed*old)+land.bare.colour*grown*grown*land.shape)*(1.f/hi(shown,1.e-6f));soil.exposed=shown;
                         soil.thin(old);fade(soil.powder);fade(soil.slab);fade(soil.rind);fade(pattern.cavity);
-                        pattern.gain=mix(pattern.gain,V(1.f),land.shape);pattern.slope=mix(pattern.slope,land.bare.tilt,land.shape);contactNormal=norm(mix(contactNormal,ng,land.shape));receiver=mix(receiver,terrestrial::rootPower(land.bare.colour),land.shape);
+                        pattern.gain=mix(pattern.gain,V(1.f),land.shape);pattern.slope=mix(pattern.slope,land.bare.tilt,land.shape);contactNormal=norm(mix(contactNormal,ng,land.shape));receiver=mix(receiver,terrestrial::rootPower(land.bare.colour)*grown,land.shape);
                         ours=land.shape;lit.sunlit=mix(lit.sunlit,land.bare.sunlit,land.shape);lit.open=mix(lit.open,land.bare.open,land.shape);unseen=mix(unseen,land.bare.rough,land.shape);
                         if(!seedbedLight::nearGround)seedbedLight::nearShare=F(0.f);seedbedLight::nearShare=hi(seedbedLight::nearShare,land.shape);seedbedLight::nearGround=true;
                     }
