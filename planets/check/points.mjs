@@ -69,10 +69,11 @@ for(let i=0;i<+count;i++){
   state=Math.imul(seed+1,0x9e3779b1)+Math.imul(i+1,0x85ebca6b)>>>0      // each point has its own chance: when the land changes, the other points stay
   const k=i%8,turn=Math.floor(360*chance()),low=sky&&Math.floor(i/8)%2===1,name=`${world}-${STEPS[k][0]}${low?'-low':''}-${String(i+1).padStart(3,'0')}`
   if(body===1&&Math.floor(i/8)%5>2){ring(name.replace(STEPS[k][0],'ring-'+['20000km','3000km','300km','60km','10km','1km','100m','2m'][k]),k);continue}
-  const want=['land','coast','land','sea'][Math.floor(i/8)%4],high=low?2.5+3*chance():16.5+42*chance();let n,f=null,t,tries=0
+  let high=low?2.5+3*chance():16.5+42*chance(),n,f=null,t,tries=0;const want=['land','coast','land','sea'][Math.floor(i/8)%4]
   for(;;){
     if(++tries>200000){console.error('no such place found:',wanted);process.exit(1)}
     n=anywhere()
+    if(wanted==='sea-ice'){if(!(seasonAt(...n,0,NOW).seaIce>.5))continue;high=5+53*chance();if(Number.isNaN(daytime(n,high)))continue}      // rare, and cheap to ask before the ground is; near the poles the sun stays low
     if(body===0&&!sky){
       if(!wanted&&want!=='coast'&&(want==='sea')!==(metres(n)<=1.6))continue
       f=facts(n);if(wanted?kind(f)!==wanted:want!==(f.coast?'coast':f.sea?'sea':'land'))continue

@@ -137,6 +137,7 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | 05:00 UTC, 2b087907 without the shared haze: all worlds | Pelagos 1 of 120, Cinder 0 | | | | the three lines above are what players get; one sea in the shadow of the new rings is a third brighter |
 | blown sand be171543: Pelagos | 18 of 167 | 14 | 3 | 1 | 3,000 km 7 to 1, 1 km 3 to 0, 10 km 2 to 0; 300 km 1 to 1: a desert of one even tan, round marks show in it. Red blotches with hard edges stay |
 | smoke 8308b1c7: Vesper | 29 of 168 | 26 | 1 | 2 | 1 km 8 to 0, 60 km 5 to 0, 10 km 4 to 0, 100 m 4 to 1, 2 m 5 to 0. Lost once: ground under a smoke that is hardly seen gets dark and flat. Cinder 0 of 40 changed |
+| sea ice from tiles d1cd1266: Pelagos | 3 of 168; of 40 on sea ice 13 | 8 | 5 | 0 | the 40 on sea ice: globe 5 to 0, its cap was drawn far too wide and over land; 100 m 3 to 1; 2 m 0 to 4: walls of near floes have teeth like stairs, one a pale panel with square corners. 1 km to 3,000 km unchanged. The cap is a perfect circle |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
 
