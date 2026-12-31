@@ -11,8 +11,9 @@ import argparse, collections, concurrent.futures as cf, functools, hashlib, insp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
-sys.path[:0] = [f'{TOP}/game']
+sys.path[:0] = [f'{TOP}/game', f'{TOP}/ports/translate']
 import build as game
+import by_hand
 sys.path.insert(0, HERE)
 import emit, lanes
 
@@ -78,7 +79,8 @@ def machine(text, own, foreign):
     - Blood checks every address for null. C++ promises that these are not, so the check becomes that promise.
     - The library's functions and names of places in the source come along.
     - C++ is compiled with -fno-math-errno: sin and its like only give back a number. Said here too, sin and cos of one angle are one call.
-    - Some functions of the towns are for AVX-512, although the rest of their unit is not."""
+    - Some functions of the towns are for AVX-512, although the rest of their unit is not.
+    - A function that has a part written by hand asks that one. What was translated is left for the times when the part gives back that it cannot."""
     names = {}
 
     def plain(m):
@@ -115,6 +117,10 @@ def machine(text, own, foreign):
                     line = line.replace(' noinline ', ' ')
                 if m[1] in own['avx512']:
                     line = re.sub(r' #(\d+)(?= [^#]*\{$)', r' #9000\1', line)
+                if part := own['hand'].get(m[1]):
+                    code, line = by_hand_first(line, m[1], part)
+                    extra.add(code[0])
+                    out += code[1:]
             elif re.search(r'@"?blood\$std\.ffi\.ffi_ptr_nonnull\$', line):
                 out += [re.sub(r'^define ((available_externally|hidden|internal) )*', 'define internal ', line), '  %c = icmp ne i64 %arg_0, 0', '  call void @llvm.assume(i1 %c)', '  ret i8 0', '}']
                 drop = True
@@ -163,6 +169,22 @@ def machine(text, own, foreign):
         if f'@llvm.lifetime.{t}.p0(' in text and f'declare void @llvm.lifetime.{t}.p0' not in text:
             text += f'\ndeclare void @llvm.lifetime.{t}.p0(i64 immarg, ptr nocapture)\n'
     return text
+
+
+def by_hand_first(line, name, part):
+    """A function that asks the part, and the head under which the translated one goes on."""
+    ret, args = re.match(rf'define hidden (?:fastcc )?(.*?) ?@{name}\((.*)\) [^()]*\{{$', line).groups()
+    ret = re.sub(r'\b(noundef|nonnull) ', '', ret + ' ').strip()
+    given = 'i32' if ret in ('i1', 'i8', 'i32') else ret
+    own = re.sub(rf'^define hidden (.*)@{name}\(', rf'define internal \1@{name}_translated(', line)
+    kind = 'fastcc ' if ' fastcc ' in line else ''
+    code = [f"declare {given} @by_hand_{part}({re.sub(r' %[^,]+', '', args)})", re.sub(r' (align \d+ )?\{$', ' {', line)]
+    if given != 'i32':
+        end = ['  ret void'] if ret == 'void' else [f'  ret {ret} %x']
+        return [*code, f"  {'' if ret == 'void' else '%x = '}call {given} @by_hand_{part}({args})", *end, '}'], own
+    small = '%x' if ret == 'i32' else '%y'
+    return [*code, f'  %x = call i32 @by_hand_{part}({args})', '  %no = icmp eq i32 %x, -1', '  br i1 %no, label %translated, label %done', 'done:',
+            *([] if ret == 'i32' else [f'  %y = trunc i32 %x to {ret}']), f'  ret {ret} {small}', 'translated:', f'  %z = call {kind}{ret} @{name}_translated({args})', f'  ret {ret} %z', '}'], own
 
 
 def same_bits(line):
@@ -222,7 +244,7 @@ def service(name):
         return f'define internal {t} @{name}(i64 %p, {t} %a) alwaysinline nounwind {{\n{head}  %x = atomicrmw {k} ptr %q, {t} %a seq_cst\n  ret {t} %x\n}}'
 
 
-def compile_one(unit, where, march):
+def compile_one(unit, where, march, hand):
     """One package to one object. Runs in a process of its own."""
     began = time.time()
     u = opened(unit)
@@ -230,7 +252,8 @@ def compile_one(unit, where, march):
     name = functions[0]['name'][1:]
     p = emit.Package(name, functions, u.signatures, u.imports, u.globals, march)
     package, source, stubs = p.source()
-    h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *sorted(f['name'] for f in functions if f.get('avx512')), *CC, VERSION]).encode()).hexdigest()[:24]
+    hand = {f['name']: hand[f['name']] for f in functions if f['name'] in hand}
+    h = hashlib.sha256('\0'.join([package, source, march, str(SHORT and sorted(p.forms.items())), *map(str, sorted(hand.items())), *sorted(f['name'] for f in functions if f.get('avx512')), *CC, VERSION]).encode()).hexdigest()[:24]
     target = f'{OUT}/kept/{h}.o'
     if os.path.exists(target):
         os.utime(target)
@@ -248,7 +271,7 @@ def compile_one(unit, where, march):
         run([BLOOD, 'build', f'{name}.main', '--release', '--emit', 'ir', '-o', f'{d}/ir'], f'{d}/{name}',
             env={**os.environ, 'BLOOD_TOOLCHAIN': 'local', 'BLOOD_DB': f'{d}/db', 'XDG_CACHE_HOME': d, 'BLOOD_CPU': march, 'BLOOD_JOBS': '1'})
         blood = time.time()
-        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'avx512': {f['name'] for f in functions if f.get('avx512')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}}
+        own = {'forms': p.forms, 'noinline': {f['name'] for f in functions if f.get('noinline')}, 'avx512': {f['name'] for f in functions if f.get('avx512')}, 'exports': {f['name'] for f in functions if u.signatures[f['name']]['export']}, 'hand': hand}
         foreign = {n: u.signatures[n]['export'] for n in stubs}
         # As one module, so that LLVM can put every function where it is called.
         run(['llvm-link-18', '-S', '-o', f'{d}/raw.ll', *(f'{d}/ir/{f}' for f in sorted(os.listdir(f'{d}/ir')) if re.fullmatch(r'\d+-shard_\d+\.ll', f))], d)
@@ -270,18 +293,19 @@ def ready():
     global VERSION
     for d in ('kept', 'work', 'units'):
         os.makedirs(f'{OUT}/{d}', exist_ok=True)
-    VERSION = ''.join(map(inspect.getsource, (machine, same_bits, service, lanes))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
+    VERSION = ''.join(map(inspect.getsource, (machine, by_hand_first, same_bits, service, lanes))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
 
 
 def compile_units(names, jobs):
     """All packages of these units, each unit then as one object with its bridge."""
     began, spent, failed = time.time(), [0.0] * 3, 0
     objects, left = {n: [] for n in names}, {}
+    hand = by_hand.parts('blood', names)
     with cf.ProcessPoolExecutor(jobs, initializer=ready) as pool:
         waiting = {}
         for n in names:
             for where, march, first in Unit(n).packages():
-                waiting[pool.submit(compile_one, n, where, march)] = n, first
+                waiting[pool.submit(compile_one, n, where, march, hand.get(n, {}))] = n, first
                 left[n] = left.get(n, 0) + 1
         whole = dict(left)
         for job in cf.as_completed(waiting):
@@ -308,12 +332,24 @@ def compile_units(names, jobs):
         raise SystemExit(1)
 
 
+def hand():
+    """The parts written by hand as one object, and where the linker finds what they use of the game."""
+    folder, names, units = f'{HERE}/by-hand', [], {}
+    run([sys.executable, f'{folder}/build.py', f'{OUT}/by-hand.o'], OUT)
+    for f in sorted(os.listdir(folder)):
+        if f.endswith('.blood'):
+            for alias, unit, cpp in re.findall(r'(?m)^// uses (\w+) (\S+) (\S+)$', open(f'{folder}/{f}').read()):
+                u = units.get(unit) or units.setdefault(unit, by_hand.Unit(unit))
+                names += [f'-Wl,--defsym=hand_{alias}={x}' for x in (u.find(cpp) or [f'pxt{b}+{8 * i}' for (b, i), g in u.globals.items() if g['name'] == cpp])[:1]]
+    return [f'{OUT}/by-hand.o', *names]
+
+
 def link(out):
     t = game.load('places/places.json')
     order = ['player', 'scene', *(p['name'] for p in t['places']), *('places-' + c['source'][:-4] for c in t['controls']), 'cable', 'traffic', 'core']
     os.makedirs(out, exist_ok=True)
     run(['gcc', '-O2', '-fPIC', '-c', f'{HERE}/runtime.c', '-o', f'{OUT}/runtime.o'], OUT)
-    run([*game.HOST, '-pie', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *(f'{OUT}/units/{n}.o' for n in order), f'{OUT}/runtime.o',
+    run([*game.HOST, '-pie', '-Wl,-z,noexecstack', '-Wl,--build-id=none', *(f'{OUT}/units/{n}.o' for n in order), *hand(), f'{OUT}/runtime.o',
          '-pthread', '-lssl', '-lcrypto', '-lyuv', '-ljpeg', '-ldl', '-o', f'{out}/player.new'], OUT)
     os.replace(f'{out}/player.new', f'{out}/player')
     shutil.copy(f'{TOP}/game/settings/worker.json', out)
@@ -336,6 +372,7 @@ def main():
     for f in os.scandir(f'{OUT}/kept'):
         if time.time() - f.stat().st_mtime > 2 * 86400:  # no build has used it for two days
             os.remove(f)
+    by_hand.lost('blood')
 
 
 if __name__ == '__main__':

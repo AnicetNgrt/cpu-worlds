@@ -179,8 +179,9 @@ fn start(from: f64) -> f32x16 { f(from.to_f32() * 0.99999f32 - 0.002f32) }
 fn finish(far: f64) -> f32x16 { f((if far < 1000000000000000000000000000000.0f64 { far } else { 1000000000000000000000000000000.0f64 }).to_f32()) }
 
 // Does a rope of over 15 cm stand between from and far?
-pub fn cords_blocks(form: u64, eye: u64, dir: u64, from: f64, far: f64) -> u32 {
+pub fn cords_blocks(form: u64, eye: u64, dir: u64, from: f64, far: f64, _pixel: f64) -> u32 {
     let lines = load_u64(form + 56u64)
+    if load_u8(lines + 216u64) == 0u8 { return 0u32 }
     let tree = load_u64(lines + 168u64)
     if tree == load_u64(lines + 176u64) { return 0u32 }
     let nodes = room(8192)
@@ -212,9 +213,10 @@ pub fn cords_blocks(form: u64, eye: u64, dir: u64, from: f64, far: f64) -> u32 {
     0u32
 }
 
-// The nearest rope that is wide enough for a body, as its number and 1; 0: none. Writes how far it is and which share of the rope lies before that place.
-pub fn cords_near(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64) -> u32 {
+// Does the ray meet a rope that is wide enough for a body? Most meet none, that is all this part answers. How the nearest one looks is left to the translated function.
+pub fn cords_trace(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, _hit: u64) -> u32 {
     let lines = load_u64(form + 56u64)
+    if load_u8(lines + 216u64) == 0u8 { return 0u32 }
     let tree = load_u64(lines + 144u64)
     if tree == load_u64(lines + 152u64) { return 0u32 }
     let nodes = room(8192)
@@ -222,15 +224,13 @@ pub fn cords_near(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64
     let w = way(eye, dir)
     let q = eight(eye, dir)
     let thin = f((2.0 * pixel * 0.9999).to_f32())
-    let best = far
-    let found = 0u32
     store_u32x16(nodes, splat_u32x16(0u32))
     let head = 0u64
     let tail = 1u64
     let n = 0u64
     while head < tail || n > 0u64 {
         while head < tail && n < 240u64 {
-            let both = step(tree, nodes, head, tail, list, n, w, start(from), finish(best), thin, f(0.0f32), true)
+            let both = step(tree, nodes, head, tail, list, n, w, start(from), finish(far), thin, f(0.0f32), true)
             head = head + 2u64
             tail = both & 0xffffffffu64
             n = both >> 32u64
@@ -242,21 +242,12 @@ pub fn cords_near(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64
         while n > 0u64 {
             let some = if n < 8u64 { n } else { 8u64 }
             n = n - some
-            let of = lines_of(load_u64(lines + 24u64), waiting(list + n * 4u64, some))
-            let c = cords(load_u64(lines), of)
-            let m = meet(c, q, from, best)
-            let ok = m.ok & (c.r >= d(2.0 * pixel) * m.t)
-            if bits_f64x8(ok) != 0u32 {
-                let t = select_f64x8(ok, m.t, d(best))
-                best = least_f64x8(t)
-                let k = bits_f64x8(t == d(best)).trailing_zeros().to_u64() & 7u64
-                found = of[k] + 1u32
-                store_f64(out, best)
-                store_f64(out + 8u64, list_f64x8(m.s)[k])
-            }
+            let c = cords(load_u64(lines), lines_of(load_u64(lines + 24u64), waiting(list + n * 4u64, some)))
+            let m = meet(c, q, from, far)
+            if bits_f64x8(m.ok & (c.r >= d(2.0 * pixel) * m.t)) != 0u32 { return 0xffffffffu32 }
         }
     }
-    found
+    0u32
 }
 
 // The gap between a layer and the next one, as a share of its distance.
@@ -265,8 +256,11 @@ fn gap(t: u64, i: u64, next: u64) -> f64 {
 }
 
 // Ropes too thin for a body: which share of the pixel each covers, at most four layers, the nearest first.
-pub fn cords_veils(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64, most: u32, wind: u64) -> u32 {
+// uses wind ice-city _ZZN3civ6glacia4windEvE1w
+pub fn cords_veils(form: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64, most: u32) -> u32 {
     let lines = load_u64(form + 56u64)
+    if load_u8(lines + 216u64) == 0u8 { return 0u32 }
+    let wind = load_u64(Native.at_wind())
     let tree = load_u64(lines + 120u64)
     if tree == load_u64(lines + 128u64) || most < 1u32 { return 0u32 }
     let nodes = room(8192)

@@ -5,11 +5,15 @@
 
 Every *.blood file here is source of one package. What it may write shorter than Blood asks for:
 - `fn` is inlined where it is called, `pub fn` is a part: a C function with the name by_hand_NAME. Neither checks sums for overflow.
+  A part has the arguments of the translated function that it stands for. One that gives a truth or a number gives a u32, where 0xffffffff
+  means: not this time, the translated function shall do it.
 - `f32x16` is simd<f32, 16>, and so on.
 - An op on lanes is a function with its type at the end: fma_f32x16(a, b, c), load_u32x8(p), select_f64x8(m, a, b). OPS lists them.
   Each is one instruction: ../emit.py writes it in Blood, ../lanes.py has the instruction that takes its place.
 - Native.cos(x) is the C library's. Blood's own one for all sizes brings a table along.
 - list_f32x16(x) is the array of its lanes, from_f32x16([...]) the way back.
+- `// uses NAME UNIT C++-NAME` makes something of the game known: Native.NAME() calls that function, which has no arguments and gives an
+  address. Native.at_NAME() is where the address of that data lies. ../build.py tells the linker which they are.
 - `let x = room(512)` is the address of 512 bytes on the stack, on a border of 64.
 - mix_f64x8[0, 8, 1, 9, ...](a, b) picks these lanes from a and b in a row."""
 import argparse, collections, glob, os, re, shutil, sys, tempfile
@@ -18,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import build, emit, lanes
 
+USES = re.compile(r'(?m)^// uses (\w+) (\S+) (\S+)$')
 STREAM = {'f32': 'f32', 'f64': 'f64', 'u64': 'i64', 'u32': 'i32', 'u16': 'i16', 'u8': 'i8', 'bool': 'i1'}
 T = r'(?:f32|f64|u64|u32|u16|u8|bool)(?:x\d+)?'
 # The op's name in the stream, its result and its arguments. T: the type at the end of the name, S: the type before it, M: its mask, P: an address.
@@ -71,12 +76,19 @@ def op(package, name, kind, source, t):
 def package(path, march):
     """One file as a Blood package: its two sources, its parts and what lanes.py has to know."""
     name = 'hand' + os.path.basename(path)[:-6].replace('-', '')
-    text = re.sub(r'(?m)^ *//.*\n| +//.*$', '', open(path).read())
+    text = open(path).read()
+    uses = [m[1] for m in USES.finditer(text)]
+    text = re.sub(r'(?m)^ *//.*\n| +//.*$', '', text)
     text = re.sub(rf'\bmix_({T})\[([\d, ]+)\]', lambda m: f'mix{re.sub(", *", "o", m[2])}_{m[1]}', text)
     p = emit.Package(name, [], {}, {}, {}, march)
     for full, kind, source, t in sorted(set(re.findall(rf'\b((\w+?)(?:_({T}))?_({T}))\(', text))):
         if (kind in OPS or kind in ('list', 'from') or kind[:3] == 'mix') and not re.search(rf'\bfn {full}\(', text):
             op(p, full, kind, source, t)
+    for n in uses:
+        if f'Native.{n}(' in text:
+            p.extern(n, [], 'p', f'hand_{n}')
+        if f'Native.at_{n}(' in text:
+            p.extern(f'at_{n}', [], 'p', f'blood_at_hand_{n}')
     for n in sorted(set(re.findall(r'\bNative\.(\w+)\(', text)) & emit.MATH):
         t = 'f32' if n[-1] == 'f' else 'f64'
         p.extern(n, [t] * (2 if n.rstrip('f') in ('atan2', 'pow', 'hypot') else 1), t)
@@ -111,7 +123,7 @@ def compile_file(path, march, d):
     shards = sorted(glob.glob(f'{d}/{name}/ir/*-shard_*.ll'))
     build.run(['llvm-link-18', '-S', '-o', f'{d}/{name}/raw.ll', *shards], d)
     with open(f'{d}/{name}/all.ll', 'w') as f:
-        f.write(build.machine(open(f'{d}/{name}/raw.ll').read(), {'forms': forms, 'noinline': set(), 'avx512': set(), 'exports': set(parts)}, {}))
+        f.write(build.machine(open(f'{d}/{name}/raw.ll').read(), {'forms': forms, 'noinline': set(), 'avx512': set(), 'exports': set(parts), 'hand': {}}, {}))
     build.run([*build.CC, f'-march={march}', '-c', f'{d}/{name}/all.ll', '-o', f'{d}/{name}/raw.o'], d)
     build.run(['objcopy', *(w for n, (part, _) in parts.items() for w in ('--redefine-sym', f'{n}=by_hand_{part}')), f'{d}/{name}/raw.o', f'{d}/{name}/all.o'], d)
     return f'{d}/{name}/all.o'

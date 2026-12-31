@@ -801,7 +801,8 @@ fn deep(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64) -> bool {
 }
 
 // Does the rock shut out this light?
-pub fn crag_blocks(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64) -> u32 {
+@inline(never)
+fn any_rock(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64) -> u32 {
     let r = rock(c)
     let b = boxes(c)
     let q = ray(eye, dir)
@@ -836,7 +837,6 @@ pub fn crag_blocks(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64) 
 }
 
 // The nearest rock for the eye, with all that its colour is made of.
-// place: only where it is and which way the rock faces there.
 pub fn crag_trace(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, out: u64, place: u32) -> u32 {
     let r = rock(c)
     let b = boxes(c)
@@ -852,7 +852,7 @@ pub fn crag_trace(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, o
             let e = enter(c, r, b, q, start, far, pixel, above, true, -1.0)
             if !e.hit { return 0u32 }
             if !e.open {
-                fill(c, r, b, q, e.t, e.px, 0u64, 1.0, out, place != 0u32)
+                fill(c, r, b, q, e.t, e.px, 0u64, 1.0, out, place)
                 return 1u32
             }
             cut = e.t
@@ -861,7 +861,7 @@ pub fn crag_trace(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, o
         if w.t >= far { return 0u32 }
         let px = most(0.002, pixel * w.t)
         if deep(c, r, b, q, w.t, px) {
-            fill(c, r, b, q, w.t, px, w.wall, w.side, out, place != 0u32)
+            fill(c, r, b, q, w.t, px, w.wall, w.side, out, place)
             return 1u32
         }
         start = w.t + 0.001
@@ -880,7 +880,7 @@ fn facing(axis: u64, side: f64) -> f64 { if side == 0.0 { 0.0 } else { load_f64(
 
 // What is seen there: slope, roughness, snow, bed, ice. wall: the axis of a hall's wall, hewn and without snow, or 0.
 @inline(never)
-fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64, out: u64, place: bool) {
+fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64, out: u64, place: u32) {
     let ax = q.ox + q.dx * t
     let ay = q.oy + q.dy * t
     let az = q.oz + q.dz * t
@@ -902,7 +902,7 @@ fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64
     let fx = -gx * fl
     let fy = (1.0 - gy) * fl
     let fz = -gz * fl
-    if place {
+    if (place & 1u32) != 0u32 {
         if wall != 0u64 {
             fx = facing(wall, side)
             fy = facing(wall + 8u64, side)
@@ -1010,3 +1010,5 @@ fn fill(c: u64, r: Rock, b: Boxes, q: Ray, t: f64, px: f64, wall: u64, side: f64
     store_f64(out + 112u64, rubble)
     store_f64(out + 120u64, hue)
 }
+
+pub fn crag_blocks(c: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64) -> u32 { any_rock(c, eye, dir, from, far, pixel) }

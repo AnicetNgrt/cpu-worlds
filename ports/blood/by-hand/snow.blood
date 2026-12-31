@@ -560,7 +560,9 @@ fn moved(nodes: u64, head: u64, tail: u64) -> u64 {
 }
 
 // The nearest snow on a ray, or for light whether there is any. hit: 0 for light.
+// At 48 stands 2 once the trees are made. Before that the translated function has to make them.
 pub fn snow(cover: u64, eye: u64, dir: u64, from: f64, far: f64, pixel: f64, hit: u64) -> u32 {
+    if load_u32(cover + 48u64) != 2u32 { return 0xffffffffu32 }
     let seen = hit != 0u64
     let g = cover + (if seen { 56u64 } else { 128u64 })
     let root = load_u64(g)

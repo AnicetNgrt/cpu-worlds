@@ -7,7 +7,8 @@
   ports/translate/by_hand.py --show UNIT FUNCTION   what the function reaches, with today's names
 
 parts.tsv has four columns: unit, C++ function (its mangled name), hash, and the name of the part in the language. The unit may be
-"*" for a function that many places have: the part then counts in each unit where the hash is the same.
+"*" for a function that many places have: the part then counts in each unit where the hash is the same. A unit with a line of its own
+for that function goes by its own line.
 
 The hash covers the function in the stream, everything it reaches in its unit, also through an address, what its tables start
 with, and which functions outside it calls. Numbers that the translation gives to names do not count. New options
@@ -137,12 +138,14 @@ def written(language):
 
 def check(language, units=None):
     """For each line of parts.tsv and each unit that has the function: (state, unit, stream name, line)."""
-    loaded = {}
+    loaded, own = {}, {tuple(row[:2]) for row in written(language)}
     for row in written(language):
         met = False
         for u in sorted(os.listdir(UNITS)) if row[0] == '*' else [row[0]]:
             if units and u not in units:
                 met = True  # not asked for
+                continue
+            if row[0] == '*' and (u, row[1]) in own:
                 continue
             unit = loaded.get(u) or loaded.setdefault(u, Unit(u))
             for n in unit.find(row[1]):
