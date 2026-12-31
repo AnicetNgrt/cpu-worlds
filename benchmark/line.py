@@ -18,7 +18,7 @@ line.py report SECONDS         how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import contextlib, fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
@@ -202,12 +202,15 @@ def known_towns():
 def tools(**new):
     """What the VMs work with now: worker.py, the list of the maps and the round."""
     path = f'{HOME}/tools.json'
-    have = json.load(open(path)) if os.path.exists(path) else {}
-    if new:
-        have.update(new)
-        with open(path + '.new', 'w') as f:
-            json.dump(have, f)
-        os.rename(path + '.new', path)
+    with open(path + '.lock', 'w') if new else contextlib.nullcontext() as one:  # the keeper's threads write it at the same time
+        if new:
+            fcntl.flock(one, fcntl.LOCK_EX)
+        have = json.load(open(path)) if os.path.exists(path) else {}
+        if new:
+            have.update(new)
+            with open(path + '.new', 'w') as f:
+                json.dump(have, f)
+            os.rename(path + '.new', path)
     return have
 
 
@@ -388,6 +391,7 @@ def state(db):
     gone = [r[0] for r in db.execute('select name from vm where left > ?', (now - 7200,))]
     known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
     fly = db.execute("select count(*) from vm where step='flight' and left is null and heard > ?", (now - SILENT,)).fetchone()[0]
+    plugs = [r[0] for r in db.execute("select name from vm where step='plug' and heard > ?", (now - SILENT,))]
     slow = dict(db.execute('select step, count(*) from vm where result is null and first < ? and left is null and heard > ? group by step order by 2 desc', (now - SLOW, now - SILENT)).fetchall())
     firsts = sorted(r - s for r, s in db.execute('select result, coalesce(started, first) from vm where result > ?', (now - 900,)))
     repeated = db.execute(f'''select (select count(*) from unused join run using(flight, language, n, key) where how='stolen')
@@ -400,7 +404,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'plugs': plugs, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -803,6 +807,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute('update vm set result=coalesce(result, ?) where name=?', (now, vm))
         else:
             db.execute('update vm set step=? where name=?', (say.get('step', 'work'), vm))
+        if self.path == '/place':
+            if say['host'] not in tools().get('apart', ()):
+                return {'go': True}
+            db.execute("update vm set step='plug', left=? where name=?", (now, vm))
+            return {'wait': 5}
         checker = self.checker(db, vm, now)
         said = self.ahead(db, vm, checker, now) if say.get('code') == tools()['worker'] else {}  # an older worker.py may not know how to fetch it
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
@@ -1078,6 +1087,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             group = mine if mine in work else max(work, key=work.get, default=None)
             if group:
                 break
+        else:
+            return []
         waiting = [r for r in waiting if r['towns'] == group and r['film'] == film]
         holds = {speaks[p] for p in players if p in speaks} if group == mine else set()
         low = {}  # the lowest run that waits here in each language
@@ -1165,6 +1176,9 @@ if __name__ == '__main__':
         print(json.dumps(state(database())))
     elif do == 'back':
         back(rest)
+        print('{}')
+    elif do == 'apart':
+        tools(apart=rest)
         print('{}')
     elif do == 'alarm':
         print(json.dumps(tools(alarm=rest[0])))

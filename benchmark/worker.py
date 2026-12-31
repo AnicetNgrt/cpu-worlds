@@ -463,6 +463,8 @@ def lives():
 os.makedirs(KEEP, exist_ok=True)
 os.makedirs(f'{DATA}/cache/heads', exist_ok=True)
 address = lives()
+while sys.argv[1:2] != ['fetch'] and 'CPUW_WORKED' not in os.environ and (said := say('/place', host=address.rsplit(':', 1)[0])).get('wait'):
+    time.sleep(said['wait'])  # it stands on a host of the game: it does nothing, and only keeps the next new VM from coming here, see Keeper in benchmark/run
 learn()
 if sys.argv[1:2] == ['fetch']:
     maps(sys.argv[2])

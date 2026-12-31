@@ -4,7 +4,8 @@
 It runs on one computer all the time and starts again after any error. contracts/release.md says what it does: a version of the game
 is flown once before players get it, and the round of runs belongs to the version that players have. Every language is built for that
 version from ports/ of main. It starts VMs as long as work waits and puts new ones in the place of those that end.
-A VM whose worker never asked for work is deleted after 5 minutes.
+A VM whose worker never asked for work is deleted after 5 minutes. Boat puts a new VM where one was just deleted. So a new one on a host of
+the game does nothing but keep its place, a plug, until all VMs are there or a batch brings hardly any on other hosts.
 CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are there go on until no run is left, and end by their time
 limit in any case.
 A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
@@ -20,6 +21,9 @@ JOB = f'bench-trial-{TRIAL}' if TRIAL else 'bench-worker'  # the label of its VM
 STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
+PLUG = 180  # seconds that a plug stays at most
+PLUGS = 300  # of them at once
+REST = 300  # seconds after a batch with fewer than one in ten on other hosts, until a big one is tried again
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
 DRAWN = ['game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # what a picture is made of. line.py has the same for each program
 IMAGE = 'cpuw-bench-new'  # made from BENCH_IMAGE_VM by Releases.image(). Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
@@ -122,12 +126,15 @@ def port(language):
 
 def program(private, language, commit):
     """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. Each language has a build VM of its own, so none waits for another."""
-    vm, at = private['BENCH_CHECK_VM' if language == 'cpp' else f'BENCH_BUILD_VM_{language.upper()}'], f'bench/at/{language}'
+    began, vm, at = time.time(), private['BENCH_CHECK_VM' if language == 'cpp' else f'BENCH_BUILD_VM_{language.upper()}'], f'bench/at/{language}'
     boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
     send(vm, commit, ['game'], at)
     send(vm, 'HEAD', ['benchmark', 'ports'], at)
+    sent = time.time()
     sha = json.loads(boat('ssh', vm, f'python3 {at}/benchmark/line.py make /home/user/{at} {language}').strip().splitlines()[-1])['program']
+    built = time.time()
     boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{sha} 'user@[{address(private['BENCH_VM'])}]:bench/programs/'")
+    print(f'{language} for {commit}: its source was there after {sent - began:.0f} s, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', flush=True)
     return sha
 
 
@@ -313,6 +320,7 @@ class Keeper:
     def __init__(self):
         self.step, self.since, self.quiet, self.low, self.told = len(STEPS) - 1, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
         self.made, self.away, self.hosts, self.mute = [], {}, set(), set()  # mute: whose worker never asked for work
+        self.apart, self.asked, self.rest, self.harm = None, 0, 0, 0  # asked: when the last batch was; until when few VMs are asked for: after a bad batch, after plugs that harmed the game
 
     def turn(self):
         private = settings()
@@ -322,41 +330,55 @@ class Keeper:
         broken = [v for v in there if v['state'] == 'error']
         if broken:
             print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
-        mute = [v for v in there if v not in broken and v['subdomain'] not in now['known'] and time.time() - calendar.timegm(time.strptime(v['createdAt'][:19], '%Y-%m-%dT%H:%M:%S')) > MUTE and v['id'] not in self.mute]
-        self.mute.update(v['id'] for v in mute)
-        over = [v for v in there if v['subdomain'] in now['gone'] or v['id'] in self.mute] + broken  # switched off already, but they stay until they are deleted
+        born = {v['id']: calendar.timegm(time.strptime(v['createdAt'][:19], '%Y-%m-%dT%H:%M:%S')) for v in there}
+        self.mute.update(v['id'] for v in there if v not in broken and v['subdomain'] not in now['known'] and time.time() - born[v['id']] > MUTE)
         apart = guarded(everyone, private)
+        if apart != self.apart:
+            line(private, 'apart', *sorted(apart))
+            self.apart = apart
         near = [v for v in there if v['ip'] and host(v) in apart and v['id'] not in self.away]
-        if near + broken:
-            line(private, 'back', *(v['subdomain'] for v in near + broken))
-        self.away.update({v['id']: time.time() for v in near})
-        delete(over + near)
-        stay = [v for v in there if v['id'] not in self.away and v not in over]
+        plugs = [v for v in near if (v['subdomain'] in now['plugs'] or v['subdomain'] not in now['known']) and time.time() - born[v['id']] < PLUG]
+        over = [v for v in there if v['subdomain'] in now['gone'] or v['id'] in self.mute] + broken  # switched off already, but they stay until they are deleted
+        stay = [v for v in there if v['id'] not in self.away and v not in over and v not in near]
+        fresh = [v for v in there if v['ip'] and born[v['id']] >= self.asked]
+        good = sum(v in stay for v in fresh)
+        if len(fresh) > 9 and good * 10 < len(fresh) and self.rest < self.asked:
+            self.rest = time.time() + REST
         placed = {host(v) for v in stay if v['ip']}
         self.hosts |= placed
         most = min(STEPS[self.step], max(now['least'], min(now['waiting'] + now['running'], max(20, int(now['work_s'] / 120)))))  # for 2 minutes of work no VM is started
         self.made = [m for m in self.made if m[0] > time.time() - 300]
-        lately, back = sum(n for _, n in self.made), sum(t > time.time() - 300 for t in self.away.values())
-        need = max(0, min(most - len(stay), 3 * most - lately))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
-        if back * 4 > lately * 3:  # Boat has few free hosts: only a few are tried at once
+        if len(stay) >= most or self.rest > time.time() or self.harm > time.time():
+            plugs = []
+        end = [v for v in near if v not in plugs]
+        if end + broken:
+            line(private, 'back', *(v['subdomain'] for v in end + broken))
+        self.away.update({v['id']: time.time() for v in end})
+        delete([v for v in over if v not in near] + end)
+        need = max(0, min(most - len(stay), 3 * most - sum(n for _, n in self.made), PLUGS - len(plugs)))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
+        if max(self.rest, self.harm) > time.time():
             need = min(need, 10)
         if now['brake']:
             need = 0
         if need:
-            self.made.append((time.time(), need))
+            self.asked = time.time()
+            self.made.append((self.asked, need))
             new(need, private)
         print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['failed']} failed, {now['rate']} a minute, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
-              f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {len(self.mute)} without a worker, {need} asked for; {now['fly']} VMs fly, first result after {now['first_s']} s, none in 10 minutes: {now['slow']}", flush=True)
-        self.pace(private, now, most)
+              f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {len(plugs)} plugs, {len(self.mute)} without a worker, of the last {len(fresh)} new ones {good} good, {need} asked for; {now['fly']} VMs fly, first result after {now['first_s']} s, none in 10 minutes: {now['slow']}", flush=True)
+        self.pace(private, now, most, len(plugs))
         return most
 
-    def pace(self, private, now, most):
+    def pace(self, private, now, most, plugs):
         """Goes a step up when most VMs work and a step down when the game suffers. Says it on the page when too few work."""
         lost, t = stolen(private), time.time()
         if self.quiet is None or not now['vms']:  # without us
             self.quiet = lost
         why = now['brake'] or ''
-        if lost > self.quiet + HARM and self.step and t - self.since > 180:
+        if lost > self.quiet + HARM and plugs:
+            self.harm = t + REST
+            print(f'The game loses {lost:.1f}% to its hosts, {self.quiet:.1f}% before: the {plugs} plugs go', flush=True)
+        elif lost > self.quiet + HARM and self.step and t - self.since > 180:
             self.step, self.since = self.step - 1, t
             print(f'The game loses {lost:.1f}% to its hosts, {self.quiet:.1f}% before: one step down to {STEPS[self.step]} VMs', flush=True)
         if now['vms'] < 0.8 * most:
