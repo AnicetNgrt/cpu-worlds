@@ -1,6 +1,7 @@
 // Points chosen by chance on a world, to judge the land without choosing the view. Prints a list of views for game/draw/draw.py.
 // node points.mjs WORLD N [SEED] [KIND] > views.txt      WORLD: pelagos aurelia cinder vesper glacia. SEED: a number, the same number gives the same points; without one a new one is taken and printed.
 // KIND: only for Pelagos, one of the words that `node points.mjs kinds` prints: all N points lie on that kind of land, for a check before landing.
+// Or `sky`, on every world with air: N points to judge clouds and sky, from the ground to 1,000 km, in turn 8 by day and 8 with the sun 1 to 7 degrees high. Near the ground the eye looks up.
 // N points are shared out evenly over 8 distances, from the globe to 2 m over the ground. On every world a point is as likely as its area; on Pelagos half of them lie on land, a quarter on coasts, a quarter at sea.
 // Aurelia: three of five points over and in its clouds, two over and in its rings. The cameras are files in the folder CAMERAS (points-cameras).
 // Needs the environment of game/draw/views.mjs: the gateway's settings, GAME_SERVER, and NOW, the world second of the saved weather.
@@ -15,7 +16,8 @@ const KINDS={
   'ice-cap':f=>f.warmth<-12,'high-mountains':f=>f.relief>900,tundra:f=>f.warmth<-2,desert:f=>f.wet<.2,'northern-forest':f=>f.warmth<5&&f.wet>.33,
   steppe:f=>f.wet<.33,'temperate-forest':f=>f.warmth<17,rainforest:f=>f.warmth>21&&f.wet>.6,savanna:()=>true}
 if(world==='kinds'){console.log(Object.keys(KINDS).join('\n'));process.exit(0)}
-if(body<0||!(+count>0)||wanted&&(body||!KINDS[wanted])){console.error('node points.mjs WORLD N [SEED] [KIND]   see the top of this file');process.exit(1)}
+const sky=wanted==='sky'
+if(body<0||!(+count>0)||sky&&(body===1||body===2)||wanted&&!sky&&(body||!KINDS[wanted])){console.error('node points.mjs WORLD N [SEED] [KIND]   see the top of this file');process.exit(1)}
 const seed=seedText?+seedText:Math.floor(Math.random()*1e9);let state
 const chance=()=>{state=state+0x6d2b79f5>>>0;let t=Math.imul(state^state>>>15,state|1);t^=t+Math.imul(t^t>>>7,t|61);return ((t^t>>>14)>>>0)/4294967296}
 const {position,directions,inverse}=await import(S+'/ephemeris.mjs'),{surfaceHeight}=body===1?{}:await import(S+'/surface.mjs'),{seasonSite,seasonAt}=body?{}:await import(S+'/season.mjs')
@@ -49,6 +51,7 @@ function daytime(n,high){
 const STEPS=[['globe',1.4*R,90],['3000km',Math.min(3e6,.6*R),90],['300km',3e5,50],['60km',6e4,35],['10km',1e4,20],['1km',1e3,12],['100m',100,8],['2m',2,4]]
 // Aurelia has no ground: its last five steps are heights over the floor of the clouds, whose tops reach some 200 km.
 if(body===1)for(const [k,low,high] of [[3,25e4,28e4],[4,14e4,22e4],[5,8e4,14e4],[6,3e4,8e4],[7,3e3,3e4]])STEPS[k][3]=[low,high]
+if(sky)STEPS.splice(0,8,['1000km',1e6,60],['300km',3e5,50],['60km',6e4,30],['20km',2e4,12],['10km',1e4,8],['3km',3e3,0],['300m',300,-10],['2m',2,-15])
 const RINGS=[2e7,3e6,3e5,6e4,1e4,1e3,100,2],POLE=unit([-.28,.94,.20]),folder=process.env.CAMERAS||'points-cameras',CENTRES=[[-17,-10,36],[24,6,69],[-5,3,24],[55,-22,-48],[-68,24,-24]]
 // One line for draw.py: a camera in a file, looking `down` degrees below the horizon and `turn` degrees round from east.
 function camera(name,t,eye,up,east,down,turn){
@@ -64,13 +67,13 @@ mkdirSync(folder,{recursive:true})
 console.log(`# ${world} seed ${seed}${wanted?' '+wanted:''}, made by planets/check/points.mjs`)
 for(let i=0;i<+count;i++){
   state=Math.imul(seed+1,0x9e3779b1)+Math.imul(i+1,0x85ebca6b)>>>0      // each point has its own chance: when the land changes, the other points stay
-  const k=i%8,turn=Math.floor(360*chance()),name=`${world}-${STEPS[k][0]}-${String(i+1).padStart(3,'0')}`
+  const k=i%8,turn=Math.floor(360*chance()),low=sky&&Math.floor(i/8)%2===1,name=`${world}-${STEPS[k][0]}${low?'-low':''}-${String(i+1).padStart(3,'0')}`
   if(body===1&&Math.floor(i/8)%5>2){ring(name.replace(STEPS[k][0],'ring-'+['20000km','3000km','300km','60km','10km','1km','100m','2m'][k]),k);continue}
-  const want=['land','coast','land','sea'][Math.floor(i/8)%4],high=16.5+42*chance();let n,f=null,t,tries=0
+  const want=['land','coast','land','sea'][Math.floor(i/8)%4],high=low?2.5+3*chance():16.5+42*chance();let n,f=null,t,tries=0
   for(;;){
     if(++tries>200000){console.error('no such place found:',wanted);process.exit(1)}
     n=anywhere()
-    if(body===0){
+    if(body===0&&!sky){
       if(!wanted&&want!=='coast'&&(want==='sea')!==(metres(n)<=1.6))continue
       f=facts(n);if(wanted?kind(f)!==wanted:want!==(f.coast?'coast':f.sea?'sea':'land'))continue
       if(f.coast&&STEPS[k][1]<2e4)n=shore(n,f,STEPS[k][1])
