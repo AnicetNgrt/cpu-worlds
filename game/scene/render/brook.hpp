@@ -500,7 +500,7 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
     F dune=strip(s.margin-.64f*cobble-.23f*fine,1.24f+1.6f*sediment,F(2.32f));
     // No gravel stays on a steep face: there the bed is the rock of the wall.
     const F sheer=steepness(s,n)*mask(F(1.f),routed<-.5f);
-    F fringe=moisture*(.077f+.84f*dune)*(1.f-sheer);
+    F fringe=moisture*(.077f+.84f*dune)*(1.f-sheer)*(1.f-s.bank.gravel);      // the land sheet knows the gravel of its rivers
     // A channel-centred ray may still put active gravel into the
     // pixel. Only the original dry fraction has land material. The
     // remaining bank is the eroded reach sampled above.
@@ -1259,6 +1259,10 @@ IN_WATER V shade(const Frame& frame,const Intersection& hit,V d,V ng,V ground,F 
     V bubbles=V(.37f,.643f,.751f)*(incident?incident->field.white:littoral::monoWater(.175f+.147f*terminator+.754f*visibility*direct));
     F trails=0,plume=0,subsurface=0;
     V below=bed*bed;
+    if(any(s.bank.gravel>0.f)){      // shallow water is clear: the wet stones of the bar below it
+        const F clear=s.bank.gravel*littoral::attenuation(3.f*depth/sqrtF(.4375f+.5625f*sq(angle)))*smooth(.9f,.3f,s.riverDepth);
+        below=mix(below,bank*bank*.8f,clear);
+    }
     if(any(plumeShare>0.f)){
         // The jump energy flux per metre of channel divided by the
         // weight flux has units of metres. A small fraction is retained

@@ -19,9 +19,10 @@ enum Layer:int {ground=1,water=2,ice=3,lake=4,lake_level=5,known=6,river_lines=7
     snow=40,snow_density=41,snow_age=42,snow_drift=46,warmth=50,warmth_swing=51,rain=52,wind_e=53,wind_n=54,sand_grass=58,
     plant=60,cover=61,plant_height=62,plant_health=63,lichen=65,tree_cover=66,needle_share=67,shrub_share=68,sand=69,shore=91,wash=93,beach=94,cliff=95,red=96,green=97,blue=98};
 constexpr int LAYERS=100,LEVELS=14,SQUARES=8;
-constexpr uint32_t MAGIC=0x444e414c,VERSION=1;      // "LAND"
+constexpr uint32_t MAGIC=0x444e414c,VERSION=2;      // "LAND"
 enum Type:uint32_t {U8=1,I8=2,U16=3,I16=4,F32=5,LINES=6};     // F32 only for ground: coefficients of a cubic B-spline, metres over the sea. LINES only for rivers
-constexpr int PIECE=14;      // numbers in one piece of a river: start, control point and end of its curve (x, y, metres from the middle of the tile), height of the water at these three over the sea, half its width, its depth, how far the ground there stands over the bank (three as well)
+struct Bank {F gravel=0.f,bare=0.f,damp=0.f,size=0.f;};      // the ground beside a river: share of washed gravel, share without plants, how wet the water keeps it, how much coarser the gravel is than elsewhere in this river (doublings)
+constexpr int PIECE=23;      // numbers in one piece of a river: start, control point and end of its curve (x, y, metres from the middle of the tile), height of the water at these three over the sea, half its width at its start and end (0 at a spring), its depth there, how far the ground there stands over the bank (three as well), how it bends (three: 1 is a sharp bend to the right), how far it is braided at its start and end, how many of its own widths these two lie above its mouth
 // Rivers: n x n tiles of `scale` metres, 32 bits each: first piece * 32 + number of pieces; at start[1] the pieces, up to start[2]. `offset`: the widest ray that looks for them.
 // File, little-endian: 16 words {MAGIC, VERSION, squares, rows, ...}; then 32 words for each square, the widest first: {cells along a side, first row, rows, 0, double cell, c[3], e[3], f[3]};
 // then a Row for each layer of each square; then the data: the cells row by row, then the means of 2 x 2, 4 x 4 ... (for kinds the most common one). x runs along e, y along f, as in ranges.hpp.

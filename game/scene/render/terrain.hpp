@@ -805,7 +805,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             const newland::Poured poured(frame,hit,n);
             const auto& channel=poured.hit().field;
             auto columnRay=(brook::regional(channel)>.99999994f)&(exposedWet>.99999994f)&(s.riverCover>0.f)
-                          &(streamDetail>.99999994f)&(frame.level+s.raw>7791.83f)&(shore>0.f);
+                          &(streamDetail>.99999994f)&(frame.level+s.raw>7791.83f)&(shore>0.f)&(s.bank.gravel<.001f);      // a river of the land sheet shows its stones through the water (brook.hpp)
             // A pressure-driven film can transmit a fraction of the bank
             // even while its regional coverage still reports one.
             // Below the detached onset both curtain terms are zero.
@@ -1217,7 +1217,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             // Where the land is known step by step, its sheet says the colour, and from about a metre wide on all the rest: no old rule adds plants, snow or shapes there.
             landlook::Surface land;
             if(!waterOnly&&id==0&&landsheet::on()){
-                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),smooth(2140.f,1274.f,hit.t*1.e6f),s.snow);
+                land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),smooth(2140.f,1274.f,hit.t*1.e6f),s.snow,s.bank);
                 {const F rest=1.f-s.coral*s.washed;land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
                 if(any(land.share>0.f)){
                     const F old=1.f-land.shape,plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);

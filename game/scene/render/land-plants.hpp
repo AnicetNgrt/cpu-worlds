@@ -1,5 +1,5 @@
 #pragma once
-#include "land-sheet.hpp"
+#include "land-river.hpp"
 #include "ephemeris.hpp"
 #include <atomic>
 // What grows where the land sheet knows the land: the shares of ground under each group of plants, from the layers of step 7 (planets/live/plants.cpp).
@@ -27,7 +27,9 @@ inline Cover cover(V n,F footprint=0.f){
     using namespace landsheet;Cover o{};if(!on())return o;
     const Here here=at(n,footprint);o.inside=here.inside;if(!any(o.inside>0.f)||!here.has(landsheet::cover))return o.inside=0.f,o;
     // On blown sand only the plants stand that grew on it (planets/simulate/dunes.cpp).
-    const F kept=here.has(sand)?1.f-smooth(.1f,.5f,here(sand))*(1.f-here(sand_grass)):F(1.f);
+    F kept=here.has(sand)?1.f-smooth(.1f,.5f,here(sand))*(1.f-here(sand_grass)):F(1.f);
+    // Nothing takes root in the water, on the bars that every flood turns over, nor on a fresh cut bank.
+    if(any(footprint<8.f)&&beside(here)){V no;F ground=here.height<false>(no);kept=kept*(1.f-rivers<false>(here,ground,no).bank.bare);}
     const F all=kept*here(landsheet::cover),crowns=lo(all,kept*here(tree_cover)),needles=here(needle_share),shrubs=here(shrub_share),dry=1.f-here(plant_health),warm=here(warmth),winter=warm-here(warmth_swing);
     const F leaves=crowns*(1.f-needles),green=smooth(283.f,291.f,winter)*smooth(.6f,.3f,dry),thorn=(1.f-green)*smooth(288.f,295.f,warm)*smooth(.45f,.75f,dry);
     o.conifer=crowns*needles;o.humid=leaves*green;o.savanna=leaves*thorn;o.deciduous=leaves*(1.f-green-thorn);
