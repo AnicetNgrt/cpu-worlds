@@ -59,6 +59,9 @@ class Piece {
   }
   const Floats& in(const std::string& name, float missing) { if (!has(name)) fields[name].assign(size_t(cells), missing); return in(name); }
   Floats& out(const std::string& name) { auto& f = fields[name]; if (f.empty()) f = from(name) >= 0 ? read(name, from(name)) : Floats(size_t(cells)); written[name] = true; return f; }
+  // A field of the finest level that has it, not finer than `level`, as it lies on the whole globe: to look further than the window
+  struct Far { Grid grid; std::span<const float> v; int64_t cell(V3 d) const { const FacePoint q = locate(d); const auto k = [&](double c) { return std::clamp(int64_t((c + 1) / 2 * double(grid.n)), int64_t(0), grid.n - 1); }; return grid.index({q.face, k(q.a), k(q.b)}); } };
+  Far far(const std::string& name, int level = 99) { for (int l = std::min(level, grid.level); l >= 0; l--) if (l <= from(name) && world(l).has(name)) return {world(l).grid, world(l).field(name)}; throw std::runtime_error("no level has " + name); }
   // The window of the next coarser level, twice as wide in metres for the same number of cells
   Piece& parent() {
     if (!coarser) { const auto half = [&](int64_t a) { return a / 2 - (a < 0 && a % 2) - side / 4; }; coarser = std::make_unique<Piece>(data, grid.planet, grid.level - 1, Cell{corner.face, half(corner.x), half(corner.y)}, bits); }
