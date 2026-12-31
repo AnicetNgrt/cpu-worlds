@@ -76,13 +76,38 @@ pub fn pick1<T: Lanes<N>, const N: usize>(a: Simd<T, N>, i: [u32; N]) -> Simd<T,
     while k < N { out[k] = unsafe { p.add(i[k] as usize & (N - 1)).read() }; k += 1; }
     Simd::from_array(out)
 }
+// The same for 8 lanes out of 16 or 32 of 32 bits, by looking up their bytes in pieces of 16 and choosing between the pieces bit by bit.
+type Bytes = Simd<u8, 32>;
+#[inline(always)]
+fn places(i: Simd<u32, 8>, last: u32) -> Bytes { bc((i & sp(last)) * sp(0x04040404u32) + sp(0x03020100u32)) }
+#[inline(always)]
+fn by_bit(places: Bytes, up: u16, yes: Bytes, no: Bytes) -> Bytes { blend::<Simd<u16, 16>, Bytes, 32>(bc::<_, Simd<u16, 16>>(places) << sp(up), yes, no) }
+#[inline(always)]
+fn chosen<T: Lanes<8>>(a: Simd<T, 8>, b: Simd<T, 8>, places: Bytes) -> Bytes where Simd<T, 8>: Copy {
+    let i = places & sp(15u8);
+    let of = |v: Simd<T, 8>, up: bool| {
+        let twice = if up { v.swizzle([4usize, 5usize, 6usize, 7usize, 4usize, 5usize, 6usize, 7usize]) } else { v.swizzle([0usize, 1usize, 2usize, 3usize, 0usize, 1usize, 2usize, 3usize]) };
+        bc::<Simd<T, 8>, Bytes>(twice).swizzle_dyn_within::<16>(i)
+    };
+    by_bit(places, 2u16, by_bit(places, 3u16, of(b, true), of(b, false)), by_bit(places, 3u16, of(a, true), of(a, false)))
+}
+#[inline(always)]
+pub fn choose16<T: Lanes<8>>(a: Simd<T, 8>, b: Simd<T, 8>, i: Simd<u32, 8>) -> Simd<T, 8> { bc(chosen(a, b, places(i, 15u32))) }
+#[inline(always)]
+pub fn choose32<T: Lanes<8>>(a: Simd<T, 8>, b: Simd<T, 8>, c: Simd<T, 8>, d: Simd<T, 8>, i: Simd<u32, 8>) -> Simd<T, 8> {
+    let places = places(i, 31u32);
+    bc(by_bit(places, 1u16, chosen(c, d, places), chosen(a, b, places)))
+}
 
 // ---- Numbers between types. Rattle's own casts go lane by lane and test the range, so these compute on bits instead.
+// Both ways use the same three constants, so that they stay in registers where a function has many of either.
+const MIDDLE: f32 = 12582912.0; // 0x4B400000, so its lowest bits count whole numbers from 0, also below 0
 #[inline(always)]
 pub fn i2f<const N: usize>(x: Simd<i32, N>) -> Simd<f32, N> where LaneCount<N>: SupportedLaneCount {
-    let hi: Simd<f32, N> = bc((x >> Simd::splat(16)) + Simd::splat(0x4B400000));
-    let lo: Simd<f32, N> = bc((x & Simd::splat(0xffff)) | Simd::splat(0x4B000000));
-    (hi - Simd::splat(12583040.0f32)).mul_add(Simd::splat(65536.0f32), lo)
+    let middle: Simd<i32, N> = Simd::splat(MIDDLE.to_bits() as i32);
+    let hi: Simd<f32, N> = bc((x >> Simd::splat(16)) + middle);
+    let lo: Simd<f32, N> = bc((x & Simd::splat(0xffff)) | middle);
+    (Simd::splat(MIDDLE + MIDDLE / 65536.0) - hi).mul_add(Simd::splat(-65536.0f32), lo)
 }
 #[inline(always)]
 pub fn u2f<const N: usize>(x: Simd<u32, N>) -> Simd<f32, N> where LaneCount<N>: SupportedLaneCount {
@@ -94,12 +119,16 @@ pub fn u2f<const N: usize>(x: Simd<u32, N>) -> Simd<f32, N> where LaneCount<N>: 
 pub fn f2i<const N: usize>(x: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount { whole2i(x.trunc()) }
 #[inline(always)]
 pub fn whole2i<const N: usize>(t: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount {
-    let hi = (t * Simd::splat(0.0000152587890625f32)).floor();
-    let lo = hi.mul_add(Simd::splat(-65536.0f32), t);
-    let a: Simd<u32, N> = bc(hi + Simd::splat(12582912.0f32)); // the shift drops what this adds
-    let b: Simd<u32, N> = bc(lo + Simd::splat(8388608.0f32));
-    (a << Simd::splat(16u32)) + (b - Simd::splat(0x4B000000u32))
+    let a = t.mul_add(Simd::splat(0.0000152587890625f32), Simd::splat(12563648.0f32)); // its lowest bits are t / 65536, rounded, less the 0x4B40 of MIDDLE
+    let lo = (a - Simd::splat(12563648.0f32)).mul_add(Simd::splat(-65536.0f32), t);
+    let b = lo + Simd::splat(MIDDLE);
+    (bc::<_, Simd<u32, N>>(a) << Simd::splat(16u32)) + bc::<_, Simd<u32, N>>(b)
 }
+/// Both for numbers of at most 22 bits and a sign, where one sum puts the whole number into the lowest bits
+#[inline(always)]
+pub fn i2near<const N: usize>(x: Simd<i32, N>) -> Simd<f32, N> where LaneCount<N>: SupportedLaneCount { bc::<Simd<i32, N>, Simd<f32, N>>(x + Simd::splat(MIDDLE.to_bits() as i32)) - Simd::splat(MIDDLE) }
+#[inline(always)]
+pub fn near2i<const N: usize>(whole: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount { bc::<Simd<f32, N>, Simd<u32, N>>(whole + Simd::splat(MIDDLE)) - Simd::splat(MIDDLE.to_bits()) }
 macro_rules! by_lane {
     ($name:ident, $A:ident => $B:ident, $a:ident => $e:expr) => {
         #[inline(always)]
@@ -123,16 +152,16 @@ by_lane!(ul2f, u64 => f32, a => a as f32);
 by_lane!(d2i, f64 => u32, a => x86_f64_i32(a));
 // To unsigned numbers. What does not fit, as a negative one, becomes the largest, as with AVX-512. C++ promises nothing, but pictures show it.
 macro_rules! top {
-    ($one:ident $all:ident $F:ident $U:ident) => {
+    ($one:ident $all:ident $F:ident $U:ident $a:ident => $as:expr) => {
         #[inline(always)]
-        pub fn $one(a: $F) -> $U { if a > -1.0 { a as $U } else { $U::MAX } }
+        pub fn $one($a: $F) -> $U { $as }
         by_lane!($all, $F => $U, a => $one(a));
     };
 }
-top!(top_f64_i64 d2ul f64 u64);
-top!(top_f32_i64 f2ul f32 u64);
-top!(top_f64_i32 d2u f64 u32);
-top!(top_f32_i32 f2u f32 u32);
+top!(top_f64_i64 d2ul f64 u64 a => if a > -1.0 && a < 2251799813685248.0 { low_bits(a) & 0x7ffffffffffffu64 } else if a > -1.0 { a as u64 } else { u64::MAX });
+top!(top_f32_i64 f2ul f32 u64 a => top_f64_i64(a as f64));
+top!(top_f64_i32 d2u f64 u32 a => if a > -1.0 && a < 4294967296.0 { low_bits(a) as u32 } else { u32::MAX });
+top!(top_f32_i32 f2u f32 u32 a => top_f64_i32(a as f64));
 by_lane!(d2l, f64 => u64, a => x86_f64_i64(a));
 by_lane!(f2l, f32 => u64, a => x86_f32_i64(a));
 
@@ -377,9 +406,9 @@ divide!(u64 i64 udiv_i64 urem_i64 sdiv_i64 srem_i64);
 
 // ---- x86's own way from numbers with a point to whole ones: what does not fit becomes the smallest. Rattle's casts, also `to_int_unchecked`, give the nearest that fits
 macro_rules! x86 {
-    ($one:ident $all:ident $F:ident $I:ident $U:ident $end:literal) => {
+    ($one:ident $all:ident $F:ident $U:ident $x:ident => $as:expr) => {
         #[inline(always)]
-        pub fn $one(x: $F) -> $U { if x < $end { x as $I as $U } else { $I::MIN as $U } }
+        pub fn $one($x: $F) -> $U { $as }
         #[inline(always)]
         pub fn $all<const N: usize>(v: Simd<$F, N>) -> Simd<$U, N> where LaneCount<N>: SupportedLaneCount {
             let from = v.to_array();
@@ -390,16 +419,28 @@ macro_rules! x86 {
         }
     };
 }
-x86!(x86_f32_i32 x86_f32_i32l f32 i32 u32 2147483648.0);
-x86!(x86_f64_i32 x86_f64_i32s f64 i32 u32 2147483648.0);
-x86!(x86_f32_i64 x86_f32_i64s f32 i64 u64 9223372036854775808.0);
-x86!(x86_f64_i64 x86_f64_i64s f64 i64 u64 9223372036854775808.0);
+x86!(x86_f32_i32 x86_f32_i32l f32 u32 x => x86_f64_i32(x as f64));
+x86!(x86_f64_i32 x86_f64_i32s f64 u32 x => if x.abs() < 2147483648.0 { low_bits(x) as u32 } else { 0x80000000u32 });
+x86!(x86_f32_i64 x86_f32_i64s f32 u64 x => x86_f64_i64(x as f64));
+x86!(x86_f64_i64 x86_f64_i64s f64 u64 x => if x.abs() < 2251799813685248.0 { low_bits(x).wrapping_sub(UNIT.to_bits()) } else if x < 9223372036854775808.0 { x as i64 as u64 } else { 1u64 << 63u32 });
+/// Added to a whole number below 2^51, it leaves that number in the lowest bits, below its own.
+const UNIT: f64 = 6755399441055744.0;
+#[inline(always)]
+fn low_bits(x: f64) -> u64 { (x.trunc() + UNIT).to_bits() }
 #[inline(always)]
 pub fn x86_f32_i32s<const N: usize>(v: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount { x86_whole(v.trunc()) }
 #[inline(always)]
 pub fn x86_whole<const N: usize>(v: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount {
-    let fits: Mask<i32, N> = bc(v.abs().simd_lt(Simd::splat(2147483648.0f32)));
-    fits.select(whole2i(v), Simd::splat(0x80000000u32))
+    let (low, high) = (Simd::splat(-2147483648.0f32), Simd::splat(2147483648.0f32));
+    let v = v.simd_lt(high).select(v, high); // also what is no number. Both ends become 0x80000000 below
+    whole2i(v.simd_gt(low).select(v, low))
+}
+/// The lanes of `yes` where the mask is set. The mask is tested once more, byte by byte, right before: only then is this one `vpblendvb` of 256 bits.
+/// Else the compiler makes three operations of it, or splits what goes in and what comes out into halves of 128.
+#[inline(always)]
+pub fn blend<M: Copy, V: Copy, const N: usize>(mask: M, yes: V, no: V) -> V where LaneCount<N>: SupportedLaneCount {
+    let mask: Simd<i8, N> = bc(mask);
+    bc::<Simd<u8, N>, V>(mask.simd_lt(Simd::splat(0i8)).select(bc(yes), bc(no)))
 }
 // And Rust's: what does not fit becomes the nearest that does, what is no number 0
 #[inline(always)]

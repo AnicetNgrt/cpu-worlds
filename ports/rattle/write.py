@@ -4,13 +4,14 @@
 Each function becomes one Rattle function with real loops and blocks, and vectors stay vectors. Functions that are the same
 in several units are written once. A unit becomes crates UNIT_NAME that compile independently, each with a crate UNIT_NAME_d that
 declares what others call. Nothing in them comes from a running number, so a change reaches few of them. See README.md."""
-import collections, concurrent.futures, functools, hashlib, itertools, json, multiprocessing, os, pickle, re, struct, subprocess, sys, threading
+import collections, concurrent.futures, functools, hashlib, itertools, json, math, multiprocessing, os, pickle, re, struct, subprocess, sys, threading
 
 sys.path.append(f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/translate')
 import by_hand
 
 UNITS = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate')) + '/units'
-WHOLE = 'floor', 'ceil', 'ftrunc', 'rint', 'round'
+WHOLE = 'floor', 'ceil', 'ftrunc', 'rint', 'round', 'sitofp', 'uitofp'
+KEEPS_WHOLE = 'copy', 'extract', 'fadd', 'fsub', 'fmul', 'fneg', 'fabs', 'select', 'splat'
 CASTS = {'trunc', 'zext', 'sext', 'fptrunc', 'fpext', 'uitofp', 'sitofp', 'fptoui', 'fptosi', 'ptrtoint', 'inttoptr', 'bitcast', 'fptosi.x86', 'fptosi.sat', 'fptoui.sat', 'mask'}
 INT = {'i8': 'u8', 'i16': 'u16', 'i32': 'u32', 'i64': 'u64', 'p': 'u64'}
 BITS = {'i1': 1, 'i8': 8, 'i16': 16, 'i32': 32, 'i64': 64, 'p': 64, 'f32': 32, 'f64': 64}
@@ -67,7 +68,10 @@ class Function:
         self.graph()
         self.chains()
         self.lookups()
+        self.tests()
+        self.ranges()
         self.masks()
+        self.addresses()
         self.where()
 
     # ---- The shape of the code: dominators and loops
@@ -153,8 +157,7 @@ class Function:
         """Lanes that are inserted one after the other into the same vector become one step."""
         reads = collections.Counter()
         for b in self.blocks.values():
-            end = b['term']
-            for a in [a for op in b['ops'] for a in op['args']] + end.get('args', []) + ([end['cond']] if 'cond' in end else []) + [a for e in self.edges(end) for _, a in e['copies']]:
+            for a in [a for op in b['ops'] for a in op['args']] + self.last(b['term']):
                 if a[0] == 'r':
                     reads[a[1]] += 1
         for b in self.blocks.values():
@@ -176,8 +179,13 @@ class Function:
         """A read at base + size * index in each lane keeps its index of 32 bits: addresses in lanes are four times as wide."""
         made = {op['to'][0]: op for b in self.blocks.values() for op in b['ops'] if len(op['to']) == 1}
         by = lambda a, *names: made[a[1]] if a[0] == 'r' and a[1] in made and made[a[1]]['op'] in names else None
-        self.whole = {r for r, op in made.items() if (op if op['op'] != 'copy' else by(op['args'][0], *WHOLE) or op)['op'] in WHOLE}
+        self.whole = set()  # floats without a fraction, so that nothing has to round them again before they become integers
+        for op in (op for b in self.order for op in self.blocks[b]['ops']):
+            if op['op'] in WHOLE or op['op'] in KEEPS_WHOLE and all(map(self.is_whole, op['args'][op['op'] == 'select':][:1 if op['op'] == 'extract' else None])):
+                self.whole.update(op['to'])
         for op in made.values():
+            if op['op'] in ('permute', 'permute2'):
+                self.permute(op, made)
             if op['op'] != 'gather' or op['args'][1][0] != 'k' or not all(int(b) & 1 for b in many(op['args'][1])):
                 continue
             n, e = parts(self.types[op['to'][0]])
@@ -193,9 +201,164 @@ class Function:
             if index and parts(self.types[index['args'][0][1]] if index['args'][0][0] == 'r' else '')[1:] == ('i32',):
                 op.update(op='lookup', args=[base['args'][0], index['args'][0]], size=size % (1 << 64))
 
+    def permute(self, op, made):
+        """Lanes chosen by an index: by one that never changes, or by one that has only two values, which a mask decides"""
+        *tables, i = op['args']
+        n, e = parts(self.types[op['to'][0]])
+        if i[0] == 'k':
+            lanes = many(i) * n if len(many(i)) == 1 else many(i)
+            op.update(op='shuffle', args=(tables * 2)[:2], mask=[int(k) & (len(tables) * n - 1) for k in lanes])
+            return
+        steps = []
+        while i[0] == 'r' and i[1] in made and made[i[1]]['op'] in ('or', 'add', 'copy') and made[i[1]]['args'][-1][0] == 'k' * (made[i[1]]['op'] != 'copy') + 'r' * (made[i[1]]['op'] == 'copy'):
+            if made[i[1]]['op'] != 'copy':
+                steps.append((made[i[1]]['op'], made[i[1]]['args'][1]))
+            i = made[i[1]]['args'][0]
+        two = made[i[1]] if i[0] == 'r' and i[1] in made else {'op': ''}
+        if n == 16 and BITS[e] == 32 and two['op'] == 'select' and all(a[0] == 'k' and len(set(many(a))) == 1 for a in two['args'][1:] + [k for _, k in steps]):
+            ks = [int(many(a)[0]) for a in two['args'][1:]]
+            for how, k in reversed(steps):
+                ks = [x | int(many(k)[0]) if how == 'or' else x + int(many(k)[0]) for x in ks]
+            op.update(op='either', args=[two['args'][0], *tables], lanes=[k & (16 * len(tables) - 1) for k in ks])
+
+    def ranges(self):
+        """Between which two numbers each register of 32 bits stays, where that is known. A float with a range is a number.
+        In a narrow range px.rt turns whole numbers into floats and back by one sum and one difference."""
+        known, compared, whole = {}, {}, (-1 << 31, (1 << 31) - 1)
+        exact = lambda t: struct.unpack('<f', struct.pack('<I', int(t)))[0]
+        def of(a, one=lambda lo, hi: (lo, hi)):
+            if a[0] == 'k':
+                e = parts(a[1])[1]
+                if e not in ('i32', 'f32'):
+                    return None
+                bits = [exact(b) if e == 'f32' else (int(b) + (1 << 31)) % (1 << 32) - (1 << 31) for b in many(a)]
+                return None if any(b != b for b in bits) else (min(bits), max(bits))
+            return known.get(a[1]) or (whole if a[0] == 'r' and parts(self.types[a[1]])[1] == 'i32' else None)
+
+        def ints(c, a, b):
+            (al, ah), (bl, bh) = a, b
+            if c in ('add', 'sub', 'mul'):
+                ends = [al + bl, ah + bh] if c == 'add' else [al - bh, ah - bl] if c == 'sub' else [x * y for x in a for y in b]
+            elif c == 'and':
+                ends = [0, min(x for x in (ah if al >= 0 else None, bh if bl >= 0 else None) if x is not None)] if al >= 0 or bl >= 0 else whole
+            elif c in ('or', 'xor'):
+                ends = [0, (1 << max(ah, bh).bit_length()) - 1] if al >= 0 and bl >= 0 else whole
+            elif bl != bh or not 0 <= bl < 32:
+                return whole
+            elif c == 'shl':
+                ends = [al << bl, ah << bl]
+            else:
+                ends = [al >> bl, ah >> bl] if c == 'ashr' or al >= 0 else [0, (1 << 32 - bl) - 1]
+            return (min(ends), max(ends)) if min(ends) >= whole[0] and max(ends) <= whole[1] else whole
+
+        def floats(c, *of):
+            if None in of:
+                return None
+            a, b = of[0], of[1] if len(of) > 1 else None
+            if c == 'fma':
+                a, b, c = floats('fmul', a, b), of[2], 'fadd'
+                if not a:
+                    return None
+            ends = [a[0] + b[0], a[1] + b[1]] if c == 'fadd' else [a[0] - b[1], a[1] - b[0]] if c == 'fsub' else [x * y for x in a for y in b]
+            if any(abs(x) > 1e30 or x != x for x in ends):
+                return None
+            slack = max(map(abs, ends)) * 2 ** -22 + 1e-40  # the rounding of the sum itself
+            return min(ends) - slack, max(ends) + slack
+
+        def limited(how, a, b, yes, no):
+            """What a selection of the two that were compared gives. All that is not a number fails the test, and with `u` passes it."""
+            if how[0] not in 'ou' or how[1:] not in ('lt', 'le', 'gt', 'ge') or {str(yes), str(no)} != {str(a), str(b)}:
+                return None
+            if yes == b:  # b < a ? b : a
+                how = how[0] + {'l': 'g', 'g': 'l'}[how[1]] + how[2]
+            sure, other = of(no if how[0] == 'o' else yes), of(yes if how[0] == 'o' else no) or (-math.inf, math.inf)
+            if not sure:
+                return None
+            return (min(sure[0], other[0]), sure[1]) if how[1] == 'l' else (sure[0], max(sure[1], other[1]))
+
+        def result(op, c, args):
+            e = parts(self.types[op['to'][0]])[1]
+            if e == 'i1' and c[:5] == 'fcmp.':
+                compared[op['to'][0]] = c[5:], *args
+            if e not in ('i32', 'f32') or c in ('call', 'calli'):
+                return None
+            if c == 'select':
+                if e == 'f32' and args[0][0] == 'r' and args[0][1] in compared:
+                    found = limited(*compared[args[0][1]], *args[1:])
+                    if found:
+                        return found
+                a, b = map(of, args[1:])
+                return (min(a[0], b[0]), max(a[1], b[1])) if a and b else None
+            if c in ('copy', 'splat') or c == 'extract' and args[1][0] == 'k':
+                return of(args[0])
+            if c == 'shuffle':
+                a, b = map(of, args[:2])
+                a, b = (x if any(i >= 0 and i // max(parts(self.kind(args[0]))[0], 1) == k for i in op['mask']) else None for k, x in enumerate((a, b)))
+                both = [x for x in (a, b) if x]
+                return None if len(both) < len({i // max(parts(self.kind(args[0]))[0], 1) for i in op['mask'] if i >= 0}) else (min(x[0] for x in both), max(x[1] for x in both))
+            if e == 'i32':
+                if c in ('add', 'sub', 'mul', 'and', 'or', 'xor', 'shl', 'lshr', 'ashr'):
+                    return ints(c, *map(of, args))
+                if c in ('zext', 'sext'):
+                    bits = BITS[parts(self.kind(args[0]))[1]]
+                    return (0, (1 << bits) - 1) if c == 'zext' else (-1 << bits - 1, (1 << bits - 1) - 1)
+                if c in ('smin', 'smax'):
+                    pick = min if c == 'smin' else max
+                    a, b = map(of, args)
+                    return pick(a[0], b[0]), pick(a[1], b[1])
+                if c == 'fptosi.x86' and parts(self.kind(args[0]))[1] == 'f32':
+                    a = of(args[0])
+                    return (int(a[0]), int(a[1])) if a and max(map(abs, a)) < 2e9 else None
+                return None
+            if c in ('fadd', 'fsub', 'fmul', 'fma'):
+                return floats(c, *map(of, args))
+            a = of(args[0]) if args else None
+            if c in ('sitofp', 'uitofp') and parts(self.kind(args[0]))[1] == 'i32' and a:
+                return (float(a[0]) - abs(a[0]) * 2 ** -22, float(a[1]) + abs(a[1]) * 2 ** -22) if c == 'sitofp' or a[0] >= 0 else None
+            if a and c in ('floor', 'ceil', 'ftrunc', 'rint') and max(map(abs, a)) < 1e30:
+                return math.floor(a[0]), math.ceil(a[1])
+            return (-a[1], -a[0]) if a and c == 'fneg' else (0, max(map(abs, a))) if a and c == 'fabs' else (0, math.sqrt(a[1]) * 1.000001 + 1e-20) if a and c == 'sqrt' and 0 <= a[0] and a[1] < 1e30 else None
+        self.near = set()  # conversions whose input is a whole number of at most 22 bits and a sign
+        for op in (op for b in self.order for op in self.blocks[b]['ops']):
+            if len(op['to']) != 1:
+                continue
+            found = result(op, op['op'], op['args'])
+            if found:
+                known[op['to'][0]] = found
+            if op['op'] in ('sitofp', 'uitofp', 'fptosi.x86') and {parts(self.kind(op['args'][0]))[1], parts(self.types[op['to'][0]])[1]} == {'i32', 'f32'}:
+                a = of(op['args'][0])
+                if a and max(map(abs, a)) <= 1 << 22 and (op['op'] != 'uitofp' or a[0] >= 0):
+                    self.near.add(op['to'][0])
+
+    def tests(self):
+        """Whether none or all of 16 lanes are set is seen from both halves joined, without a number of 16 bits in between."""
+        readers, made = collections.defaultdict(list), {}
+        for b in self.blocks.values():
+            for op in b['ops']:
+                if op['op'] == 'bitcast' and self.kind(op['args'][0]) == 'v16i1' and self.types[op['to'][0]] == 'i16':
+                    made[op['to'][0]] = op['args'][0]
+                for a in op['args']:
+                    readers[a[1] if a[0] == 'r' else None].append(op)
+            for a in self.last(b['term']):
+                readers[a[1] if a[0] == 'r' else None].append(None)
+        for r, mask in made.items():
+            if all(op and op['op'] in ('icmp.eq', 'icmp.ne') and op['args'][1][0] == 'k' and int(op['args'][1][2]) & 65535 in (0, 65535) for op in readers[r]):
+                for op in readers[r]:
+                    op.update(op=op['op'].replace('icmp', 'all' if int(op['args'][1][2]) & 1 else 'none'), args=[mask])
+
+    def last(self, end):
+        """What the end of a block reads"""
+        return end.get('args', []) + ([end['cond']] if 'cond' in end else []) + [a for e in self.edges(end) for _, a in e['copies']]
+
+    def is_whole(self, a):
+        if a[0] != 'k':
+            return a[0] == 'r' and a[1] in self.whole
+        code = {'f32': '<If', 'f64': '<Qd'}.get(parts(a[1])[1])
+        return bool(code) and all(struct.unpack('<' + code[2], struct.pack(code[:2], int(b)))[0] % 1 == 0 for b in many(a))
+
     # ---- How wide the lanes of each mask are
     def masks(self):
-        self.wide = {}
+        self.wide, self.compared = {}, {}
         self.wide.update((r, usual(parts(t)[0])) for r, t in enumerate(self.types[:self.nargs]) if t[0] == 'v' and t.endswith('i1'))
         for b in self.order:
             for op in self.blocks[b]['ops']:
@@ -204,6 +367,7 @@ class Function:
                     if not n or e != 'i1':
                         continue
                     if op['op'][:5] in ('icmp.', 'fcmp.'):
+                        self.compared[d] = op['args']
                         w = max(8, BITS[parts(self.kind(op['args'][0]))[1]])
                         if w == 8 and parts(self.kind(op['args'][0]))[1] == 'i1':
                             w = self.wide.get(op['args'][0][1], usual(n)) if op['args'][0][0] == 'r' else usual(n)
@@ -220,11 +384,37 @@ class Function:
                         self.wide[d] = self.wide.get(a[1], usual(n)) if a[0] == 'r' else usual(n)
 
     # ---- Which values are used only in the block that makes them
+    def addresses(self):
+        """All frames share one room: each of its own would be aligned at run time and hold a register. A place in it, and any other
+        address at a fixed distance, is written where it is used. It costs nothing there, but kept in a variable it takes a register."""
+        ops = [op for b in self.order for op in self.blocks[b]['ops']]
+        size, frames, self.sums = 0, [op for op in ops if op['op'] == 'frame'], {}
+        for op in sorted(frames, key=lambda op: op['bytes']):
+            n = max(op['align'], 8)
+            size = -(-size // n) * n
+            self.sums[op['to'][0]] = 'room', size
+            size += op['bytes']
+        self.room = frames and (size, max(op['align'] for op in frames))
+        change = {d for b in self.order for e in self.edges(self.blocks[b]['term']) for d, _ in e['copies']}
+        rest = {op['to'][0]: op['args'] for op in ops if op['op'] == 'ptradd' and op['args'][0][0] == 'r' and op['args'][1][1] == 'i64' and self.types[op['to'][0]] == 'p' and op['args'][0][1] not in change}
+        def sum(r):
+            if r not in self.sums and r in rest:
+                (_, base), by = rest[r]
+                at, more = sum(base) or (f'r{base}', 0)
+                self.sums[r] = at, (more + int(by[2])) % (1 << 64)
+            return self.sums.get(r)
+        for r in rest:
+            sum(r)
+
     def where(self):
         home, outside, self.used, self.deep = {r: self.first for r in range(self.nargs)}, set(), {}, set()
 
         def read(a, b):
-            if a[0] == 'r':
+            if a[0] == 'r' and a[1] in self.sums:
+                at = self.sums[a[1]][0]
+                if at != 'room':
+                    read(['r', int(at[1:])], b)
+            elif a[0] == 'r':
                 if home.get(a[1], b) != b or a[1] not in home:
                     outside.add(a[1])
             elif a[0] == 'g':
@@ -276,6 +466,9 @@ class Function:
             return f'g{self.used[a[1]]}' if a[1] in self.top else f'@d{a[1]}@'
         n, e = parts(self.kind(a))
         if a[0] == 'r':
+            if a[1] in self.sums:
+                base, more = self.sums[a[1]]
+                return f'{base}.wrapping_add({more}u64)'
             if not self.halved(a[1]):
                 r = f'r{a[1]}'
             elif self.half is not None:
@@ -371,6 +564,9 @@ class Function:
             return f'{{ let a = {v(0)}.to_array(); let b = {v(1)}.to_array(); av([' + ', '.join(one.format(k=k) for k in range(n)) + ']) }'
         if c[:5] in ('icmp.', 'fcmp.'):
             return self.compare(c, args, w)
+        if c[:4] in ('none', 'all.'):
+            a, b = self.each(lambda: v(0))
+            return f'(({a} {"|" if c[0] == "n" else "&"} {b}).to_bitmask() {"==" if c[-2:] == "eq" else "!="} {0 if c[0] == "n" else 255}u64)'
         if c == 'select':
             return self.select(args, t, n, e, w)
         if c == 'splat':
@@ -414,6 +610,7 @@ class Function:
                 return f'{v(0)}.swizzle({text})'
             return f'{v(0)}.shuffle({v(1)}, {text})'
         if c in CASTS:
+            self.close = d in self.near
             return self.cast(c, args, t, n, e, w)
         return self.other(op, c, args, t, n, e, w)
 
@@ -509,13 +706,24 @@ class Function:
 
     def select(self, args, t, n, e, w):
         m = parts(self.kind(args[0]))[0]
+        if e == 'i1' and bool(m) == bool(n):
+            test, a, b = (self.value(x, w) for x in args)
+            yes, no = ({int(bit) & 1 for bit in many(x)} if x[0] == 'k' else () for x in args[1:])
+            for known, text in ((yes, {1}), f'({test} | {b})'), ((no, {0}), f'({test} & {a})'), ((yes, {0}), f'(!{test} & {b})'), ((no, {1}), f'(!{test} | {a})'):
+                if known[0] == known[1]:
+                    return text
+            return f'(({test} & {a}) | (!{test} & {b}))' if m else f'if {test} {{ {a} }} else {{ {b} }}'
         if not m:
             a, b = (self.value(x, w) for x in args[1:])
             return f'if {self.value(args[0])} {{ {a} }} else {{ {b} }}'
-        if e == 'i1':
-            test, a, b = (self.value(x, w) for x in args)
-            return f'(({test} & {a}) | (!{test} & {b}))'
-        return f'{self.value(args[0], BITS[e])}.select({self.value(args[1])}, {self.value(args[2])})'
+        test, yes, no = self.value(args[0], BITS[e]), *(self.value(a) for a in args[1:])
+        if m * BITS[e] < 256 or args[0][0] == 'r' and self.compared.get(args[0][1]) in (args[1:], args[:0:-1]):
+            return f'{test}.select({yes}, {no})'  # of the two that were compared: Rattle makes one vminps or vmaxps of it
+        u = f'Simd<u{BITS[e]}, {m}>'
+        for a, kept, sign in (args[2], yes, ''), (args[1], no, '!'):
+            if a[0] == 'k' and not any(map(int, many(a))):
+                return f'bc::<{u}, {rust(self.kind(args[1]))}>({sign}bc::<_, {u}>({test}) & bc::<_, {u}>({kept}))'
+        return f'blend::<_, _, {m * BITS[e] // 8}>({test}, {yes}, {no})'
 
     def cast(self, c, args, t, n, e, w):
         a, s = args[0], self.kind(args[0])
@@ -527,7 +735,7 @@ class Function:
             i = ('i' if c == 'fptosi.sat' else 'u') + str(BITS[e])
             return f'sat_f32_i32({x})' if (f, i) == ('f32', 'i32') and n else f'bc::<_, {rust(t)}>({x}.cast::<{i}>())' if n else f'({x} as {i} as {u})'
         if n and f == 'f32' and (c in ('fptosi', 'fptosi.x86') and BITS[e] <= 32 or c == 'fptoui' and BITS[e] < 32):  # what does not fit becomes 0x80000000, then the lowest bits count
-            text = f'{"x86_whole" if a[0] == "r" and a[1] in self.whole else "x86_f32_i32s"}({x})'
+            text = f'near2i({x}{"" if a[0] == "r" and a[1] in self.whole else ".trunc()"})' if self.close else f'{"x86_whole" if a[0] == "r" and a[1] in self.whole else "x86_f32_i32s"}({x})'
             return text if BITS[e] == 32 else f'{text}.cast::<{u}>()'
         if c == 'fptosi.x86':
             return f'x86_{f}_{e}{"s" if n else ""}({x})'
@@ -579,8 +787,10 @@ class Function:
             small = BITS[f] < 32
             if small:
                 x = f'{self.signed(a)}.cast::<i32>()' if c == 'sitofp' else f'{x}.cast::<i32>()'
-            elif c == 'sitofp':
+            elif c == 'sitofp' or self.close:
                 x = self.signed(a)
+            if self.close or small and e == 'f32':
+                return f'i2near({x})'
             long = BITS[f] == 64
             return f'{("l" if long else "i") if c == "sitofp" or small else "ul" if long else "u"}2{"f" if e == "f32" else "d"}({x})'
         if c in ('fptosi', 'fptoui'):
@@ -713,7 +923,7 @@ class Function:
 
     def assign(self, op):
         c, to = op['op'], op['to']
-        if c == 'frame':
+        if to and to[0] in self.sums:
             return
         wide = [r for r in to if self.halved(r)]
         by_half = c in EACH or c[:5] in ('icmp.', 'fcmp.') or c == 'bitcast' and wide and 16 == parts(self.kind(op['args'][0]))[0] and 'i1' not in (self.types[to[0]][3:], self.kind(op['args'][0])[3:])
@@ -730,6 +940,21 @@ class Function:
             if c == 'shuffle':
                 for h, half in enumerate('ab'):
                     self.put(f'r{r}{half}', self.each(lambda: self.type(r))[0], self.mixed(op, self.wide.get(r), op['mask'][8 * h:][:8]))
+                return
+            if c == 'either':
+                def lane(k):
+                    self.half = k % 16 // 8
+                    text = f'{self.value(op["args"][1 + k // 16])}.swizzle([{", ".join([f"{k % 8}usize"] * 8)}])'
+                    self.half = None
+                    return text
+                yes, no = map(lane, op['lanes'])
+                for half, (kind, mask) in zip('ab', self.each(lambda: (self.type(r), self.value(op['args'][0], 32)))):
+                    self.put(f'r{r}{half}', kind, f'blend::<_, _, 32>({mask}, {yes}, {no})')
+                return
+            if c in ('permute', 'permute2') and self.types[r] in ('v16f32', 'v16i32'):
+                tables = [f'{x}' for a in op['args'][:-1] for x in self.each(lambda: self.value(a))]
+                for half, (kind, i) in zip('ab', self.each(lambda: (self.type(r), self.value(op['args'][-1])))):
+                    self.put(f'r{r}{half}', kind, f'choose{len(tables) * 8}({", ".join(tables)}, {i})')
                 return
             if c == 'lanes':
                 for half, (kind, text) in zip('ab', self.each(lambda: (self.type(r), self.lanes(op, 8, 8 * self.half)))):
@@ -842,14 +1067,11 @@ class Function:
         for k, i in self.used.items():
             if k in self.top:
                 self.say(f'let g{i}: u64 = @d{k}@;')
-        frames = [op for b in self.order for op in self.blocks[b]['ops'] if op['op'] == 'frame']
-        for op in frames:  # here, because what is declared in a block ends with it
-            r, n, align = op['to'][0], op['bytes'], op['align']
+        if self.room:
+            size, align = self.room
             more = align if align > 64 else 0
-            at = f'f{r}.as_mut_ptr() as usize as u64'
-            self.say(f'let mut f{r}: MaybeUninit<Room<{n + more}>> = MaybeUninit::uninit();')
-            self.say(f'let r{r}: u64 = ' + (f'(({at}).wrapping_add({align - 1}u64) & !{align - 1}u64);' if more else at + ';'))
-            self.outside.discard(r)
+            self.say(f'let mut room: MaybeUninit<Room<{size + more}>> = MaybeUninit::uninit();')  # here, because what is declared in a block ends with it
+            self.say('let room: u64 = ' + (f'(room.as_mut_ptr() as usize as u64).wrapping_add({align - 1}u64) & !{align - 1}u64;' if more else 'room.as_mut_ptr() as usize as u64;'))
         for r in sorted(self.outside):
             make = lambda: (self.type(r), self.value(['k', self.types[r], '0'], self.wide.get(r)))
             for half, (kind, text) in zip('ab', self.each(make)) if self.halved(r) else [('', make())]:

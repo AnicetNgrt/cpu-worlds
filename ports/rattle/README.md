@@ -20,7 +20,13 @@ The part of the game that is written in Rattle, `game/core`, is used as it is, n
 
 Parts written by hand are in `by-hand/`, see [SPEED.md](../SPEED.md): the sand of dune fields, the pages of shadows and the craters. `write.py` puts a call of them in place of the translated function. Each does the sums of C++ in the same order, and a `mul_add` only where C++ has one. The first versions did not, were hardly faster, and put pictures over the limits.
 
-Tried and left out, because the time did not fall: loops written out by clang, more inlining by clang, joining products and sums in the whole program, constants read from memory at each use, another order of lines inside a block, and the crests of ridges by hand.
+Numbers between types take the shorter exact way in the source, not the processor's own operation: Rattle gives that only to loops of 16 turns and more over memory, and the way there and back costs what it saves. `px.rt` turns 32 bits into a float with 6 operations and back with 8, or with 2 each where `ranges` in `write.py` knows that the number has at most 22 bits and a sign. An `asm fn` cannot help, see the first limit below.
+
+All frames of a function share one room on the stack, and an address at a fixed distance from another is written as that distance where it is used, see `addresses` in `write.py`. The compiler aligns each buffer of its own at run time, with 3 instructions, and keeps its address in a register or on the stack.
+
+What the time goes into, on the flight arrival-aqueduct: half of what the processor could issue stays empty because no instructions arrive, in C++ 30%. Waiting for memory and for sums is the same in both. Two halves of 8 lanes need twice the instructions of 16, and they no longer fit where the processor keeps decoded ones. So fewer and shorter instructions help. Jumps guessed wrong are 1% of the difference, so selections without jumps are not worth writing.
+
+Tried and left out, because the time did not fall: arguments by reference, the footprint of waves by hand, conversions in loops of 64, loops written out by clang, more inlining by clang, joining products and sums in the whole program, constants read from memory at each use, another order of lines inside a block, and the crests of ridges by hand.
 
 ## Limits and traps
 
@@ -30,7 +36,9 @@ Tried and left out, because the time did not fall: loops written out by clang, m
 - C++'s variables for each thread have no name either, and a call to C++ for each address took 10% of the time. Now each thread asks C++ once for its thread pointer, and the table has the distances from there. Rattle's own thread variables stand in another block, at no fixed distance.
 - The front end works on one thread and takes 1 s for about 2,000 lines. Parts of one unit call each other through `extern "Rattle"` and `#[unsafe(defines(...))]`, as fast as inside one crate but without inlining.
 - A function with `defines` cannot be called by its own name.
-- Casts of whole vectors between numbers with and without a point go lane by lane with a test of the range. `px.rt` computes on the bits instead.
+- Casts of whole vectors between numbers with and without a point go lane by lane with a test of the range. `px.rt` computes on the bits instead. `to_int_unchecked` tests the range too, and the cast without a test belongs to the library alone. From f64 to f32 the compiler has a packed form, but only its pass for loops uses it, so outside of them each lane goes alone.
+- `select` is one operation only if the comparison stands in the same block, less than 24 lines before in the compiler's own code. Otherwise it is three, and if that holds for one half of 8 lanes but not for the other, all sums that hang on it fall apart into 128 bits. So `blend` in `px.rt` tests the mask once more. A choice between the two that were compared stays a `select`: it becomes one `vminps` or `vmaxps`.
+- Outside of loops, a vector of 256 bits is read in two halves and joined, on purpose: the caller may just have stored it in halves.
 - A mutable vector that is indexed lives on the stack. Use `to_array()[i]`.
 - `unsafe { f() } & 1` at the start of a block is read as two statements. Put it in brackets.
 - The library's atomics have no `from_ptr`.
@@ -38,4 +46,4 @@ Tried and left out, because the time did not fall: loops written out by clang, m
 - What is declared in a block ends with it, also a buffer whose address went elsewhere. All frames stand at the top of their function.
 - `as u64` gives 0 for a negative number. C++ promises nothing there, but pictures show it. The stream says what the C++ program does, see `fptoui` in the translator's README, and the `top_` functions in `px.rt` do it.
 - To set one lane, `to_array()` and back goes through memory and stalls. `write.py` makes one `shuffle` or `from_array` from a chain of them.
-- The library's gathers, casts and permutes with a changing index go lane by lane.
+- The library's gathers, casts and permutes with a changing index go lane by lane. Only bytes have a real look-up, `swizzle_dyn_within::<16>`, and `choose16` and `choose32` in `px.rt` are made of it.
