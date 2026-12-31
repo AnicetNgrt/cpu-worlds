@@ -137,7 +137,6 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     if(chart){
         rock=paleo::sample(*chart,n);
         lay=flows::at(frame,hit.dp,n,frontal,rock.snow);
-        rock.snow=sat(1.f-flows::log2F(lay.years+1.f)*(1.f/17.f));
         rock.ridge=mix(rock.ridge,F(1.f),lay.rim);
         cover=sat(rock.salt*(1.34f-.42f*rock.ridge));
     }
@@ -506,6 +505,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         fracture=fracture+(high+low-2*fracture)*(1.f/6);
     }
     F exposed=sat(supply*(.236f*vent+.815f*fracture+.14f*opening+.157f*ventHeat)+.196f*third*(1-plates));
+    exposed=hi(exposed,lay.fed*(.50f+.45f*sat(.5f+grain)));      // a lava river is open melt with rafts of crust on it
     F film=sat((.191f+.909f*supply)*ribbon*(.43f+.817f*shear+.193f*grain+.162f*glaze));
     exposed=hi(exposed,film*sat(.79f+.216f*shear+.23f*grain));
     // Conductive skin growth. A shared stream of cooling parcels feeds
@@ -634,7 +634,8 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         // Fresh lava is black glass. Its iron rusts in thousands of years, then dust and sulphur make it pale.
         // Sulphur frost gathers near vents that breathe, and on high old ground, where it is cold.
         const F weather=sat(.5f+.45f*grain+.24f*lamina+.25f*clinkerAge+.17f*cell);
-        const F old=.40f*(1.f-rock.snow)+.35f*lay.tone+1.3f*(weather-.5f)-.30f*(cover-.35f);      // it weathers in patches, last where the basins filled: black glass stays between the rust
+        const F old=.40f*(1.f-rock.snow)+.35f*lay.tone+1.3f*(weather-.5f)-.30f*(cover-.35f)
+            +.42f*(smooth(8.f,17.f,flows::log2F(lay.years+1.f))-.75f)+.95f*lay.hollow;      // it weathers in patches, last where the basins filled: black glass stays between the rust. A young flow is darker, and dust gathers in its hollows
         V stone=mix(V(.024f,.020f,.020f),V(.050f,.040f,.037f),smooth(.08f,.36f,old));
         stone=mix(stone,V(.122f,.058f,.036f),smooth(.34f,.62f,old));
         stone=mix(stone,V(.140f,.086f,.057f),smooth(.70f,1.05f,old));
@@ -644,7 +645,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         const F frost=smooth(-1.f,1.f,(.62f*gas+.42f*cold+.20f*weather+.16f*lay.tone-.24f*slope-1.f)*sharp*.5f);
         bloom=frost*safe*smooth(.16f,.40f,1.f-rock.snow);
         glassy=sat(1.f-2.6f*old)*sat(1.11f-.72f*clinker-.48f*voids);
-        stone=stone*hi(.35f,.62f+.76f*weather+.12f*glaze-.35f*tear-.30f*voids)*hi(.4f,1.f+.75f*lay.tone);
+        stone=stone*hi(.35f,.62f+.76f*weather+.12f*glaze-.35f*tear-.30f*voids)*hi(.4f,1.f+.75f*lay.tone)*(1.f-.45f*lay.pit)*(1.f-.15f*lay.rough);
         const V ash=mix(V(.560f,.430f,.170f),V(.600f,.560f,.440f),cold);
         basalt=skylight::display(mix(stone,ash*(.70f+.45f*weather),bloom*.86f));
     }
@@ -679,7 +680,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     // Keep glass, liquid, ash cover and the surveyed apron separate.
     const F levee=sat(.10f+.74f*rock.strain+.42f*rock.ridge-.31f*cover);
     const F scarp=sat(.74f-.54f*lavaRock.age+.27f*lavaRock.form);
-    const F rubble=sat(mix(levee,scarp,lavaRock.cover)+.27f*shearProvince+.24f*clinker+.18f*crustFracture);
+    const F rubble=sat(mix(levee,scarp,lavaRock.cover)+.27f*shearProvince+.24f*clinker+.18f*crustFracture+.45f*lay.rough);
     const F native=resolveBed?natural:1.f-frame.grade.weight(hit.dp);
     const F melt=sat(2.f*exposed+film+stream*crust.skin+lavaRock.cover*lavaRock.heat);
     const F rind=native*retain*(1.f-ashen)*(1.f-melt)*(1.f-hi(glassy,sq(polish)))*(1.f-lavaRock.cover*lavaRock.ash);
