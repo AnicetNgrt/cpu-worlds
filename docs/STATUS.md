@@ -38,17 +38,17 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 ## Platform
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
-**Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). An answer takes 20 to 24 minutes, the goal is 10.
-**Live since 04:11 UTC, `8385d008`:** 250 of 250, no crash. **Next, `9d37f0dd`, about 06:05 UTC:** 250 of 250, no crash, cost 0.98. The most changed picture of every flight was looked at: rings, Glacia's air, waterfalls and the harbours are as wanted, the black squares in Pass town are gone. Worse in two towns, Cave foundry (brown film) and Ocean capital (flat white); a repair is in test. Aurelia costs 1.6 on two flights, being measured again on one VM.
-**The check of `9d37f0dd` took 23 minutes,** the goal is 10. The one before stood still for 20: C++ compiled from nothing, then the queue failed at flights without a town (`1bb28599`).
-**The round is on `8385d008`** with 250 new flights since 04:14 UTC: 3,043 runs done, 14,190 wait. It starts again when `9d37f0dd` opens; all its languages are built.
+**Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). The last two answers took 13:49 and 13:17 minutes, the goal is 10.
+**Live since 06:27 UTC, `9d37f0dd`:** 250 of 250, no crash, cost 0.98. **Next, `8c879ae1`,** a frozen drawing VM comes back: 250 of 250, 248 with the same pictures to the last bit, the other two without a difference to see. Its freeze trials and hours of memory use still run.
+**A new build of a language joins a running round only after every flight has flown once,** or when the flying build is broken, so a useful table stands early. Changed pictures come after half of the flights.
+**The round on `8385d008`** reached 4,195 of 17,423 runs, 113 first runs were missing. Since 06:28 UTC the round is on `9d37f0dd`; all five languages are built for it. Old scores stay until new ones replace them.
 **The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. The page's scores are not touched: each language flies beside C++ on the same VM, all 8,232 pairs were checked. The check will count instructions instead, because cycles also grow on busy hosts.
 **Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed. In C++ 1 of 2,459 runs is wrong.
 **Speed against C++,** pairs on one VM, all rounds kept: Odin 0.95, Blood 0.81, FTLC 0.62, Rattle 0.51.
-**Wrong pictures, causes found:** two in the C++ build (`34f9d6a7`), one in Odin (`e20bb691`, 150 test pictures equal), three in FTLC (`b5e6d823`, `8ec90489`). Still wrong in FTLC: Moon capital, Hamlet. C++ itself is unsteady at seven flights, mostly shores with trees; `97568c16` in the next version should cure most.
-**Rattle** runs 1.93 times the instructions of C++ for the same picture; fewer of them is the way, not another order of the code.
-**Pace:** 140 runs a minute at 04:00 UTC, 37 at 05:15, 57 at 05:27. A search for VMs by another area took the hosts away, and a new rule of ours sent too many VMs back (`933ec42c`). 537 runs since 05:00 have to fly again.
-**Cost:** 80 dollars an hour for 400 VMs; 101 so far for this round, 141 for the one on `076e861c`. 54 dead VMs were deleted at 05:27 UTC; the starter did not see them, repair in work.
+**Wrong pictures:** by Odin's list, on `8385d008` 10 flights are unsteady in C++ itself, mostly shores with trees, and 5 come from the C++ compiler's own maths; most should be right on `9d37f0dd`. FTLC draws its ships right since `471ee0b1`; four flights at Moon capital wait for `4f581720`.
+**Faster programs:** Blood runs hot town functions in AVX-512 as C++ does and has rock, snow and cables by hand; twelve flights equal C++ in every pixel (`69f37ac0`). Odin walks boxes faster (`800d6359`). Rattle takes 1.37 to 1.89 times the CPU time of C++ on its test flights.
+**Pace:** 106 runs a minute at 06:28 UTC, up to 120 without a check. 13 of 100 runs are lost to busy hosts and fly again: 60 of 359 hosts cause 68% of them, and VMs now leave such a host after the first lost run.
+**Cost:** 79 dollars an hour for 394 VMs; 183 dollars for the round on `8385d008`.
 **Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
 **Next:** FTLC's pictures; towns ready faster; ground from ready tiles in the benchmark, tested: 3 times fewer cycles on one flight, the same pictures.
 
