@@ -47,8 +47,8 @@ function daytime(n,high){
 }
 // How high, in metres, and how far the eye looks down, in degrees. The globe fills the picture; on a small world the next step comes nearer, so that it is one.
 const STEPS=[['globe',1.4*R,90],['3000km',Math.min(3e6,.6*R),90],['300km',3e5,50],['60km',6e4,35],['10km',1e4,20],['1km',1e3,12],['100m',100,8],['2m',2,4]]
-// Aurelia has no ground: its last four steps are heights over the floor of the clouds, whose tops reach some 200 km.
-if(body===1)for(const [k,low,high] of [[4,14e4,22e4],[5,8e4,14e4],[6,3e4,8e4],[7,3e3,3e4]])STEPS[k][3]=[low,high]
+// Aurelia has no ground: its last five steps are heights over the floor of the clouds, whose tops reach some 200 km.
+if(body===1)for(const [k,low,high] of [[3,25e4,28e4],[4,14e4,22e4],[5,8e4,14e4],[6,3e4,8e4],[7,3e3,3e4]])STEPS[k][3]=[low,high]
 const RINGS=[2e7,3e6,3e5,6e4,1e4,1e3,100,2],POLE=unit([-.28,.94,.20]),folder=process.env.CAMERAS||'points-cameras',CENTRES=[[-17,-10,36],[24,6,69],[-5,3,24],[55,-22,-48],[-68,24,-24]]
 // One line for draw.py: a camera in a file, looking `down` degrees below the horizon and `turn` degrees round from east.
 function camera(name,t,eye,up,east,down,turn){

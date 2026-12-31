@@ -4,7 +4,7 @@
   points.py draw WORLD N OUT [--seed S] [--kind KIND]   N points of a world (points.mjs chooses them), drawn, with a sheet. For a check before landing: 12 points of a kind, before and after, with the same seed
   points.py blind OUT KEY JUDGES PER_JUDGE SHARED PHOTOS DRAWN...   numbered pictures for judges who know nothing: folders OUT/1, OUT/2 ... with drawn pictures and photographs in random order.
                                                          SHARED pictures go to two judges, to see how far eyes agree. PHOTOS: a folder with WORLD-DISTANCE-*.jpg. KEY tells what each picture is
-  points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"01": {"natural": true, "kind": "...", "fault": "five words"}, ...}. Prints the shares by world, distance and kind
+  points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"001": {"natural": true, "sure": 3, "kind": "...", "fault": "five words"}, ...} (judge.md). Prints by world, distance and kind the share that looks natural, and how near the rest is
   points.py worst RESULT OUT.jpg [N]                     the worst pictures as one sheet, with what gives them away"""
 import argparse, collections, json, os, pathlib, random, subprocess, sys
 
@@ -60,6 +60,7 @@ def blind(out, key, judges, each, shared, photos, drawn):
     chance, out = random.SystemRandom(), pathlib.Path(out)
     ours = [p for d in drawn for p in sorted(pathlib.Path(d).glob('*.png'))]
     real = sorted(pathlib.Path(photos).glob('*.jpg'))
+    place = dict(x[2:].split(': ', 1) for d in drawn for x in (pathlib.Path(d) / 'views.txt').read_text().splitlines() if x[0] == '#' and ': ' in x)      # what the place is, from its climate
     chance.shuffle(ours)
     chance.shuffle(real)
     room = judges * each - shared      # places for different pictures
@@ -80,7 +81,7 @@ def blind(out, key, judges, each, shared, photos, drawn):
         for n, i in enumerate(pile, 1):
             f, what = both[i]
             ImageOps.fit(Image.open(f).convert('RGB'), (1280, 720), Image.LANCZOS).save(out / str(j) / f'{n:03d}.jpg', quality=90)
-            found[f'{j}/{n:03d}'] = {'what': what, 'file': str(f)}
+            found[f'{j}/{n:03d}'] = {'what': what, 'file': str(f), 'place': place.get(f.stem, '') if what == 'game' else ''}
     pathlib.Path(key).write_text(json.dumps(found, indent=1))
     print(f'{len(both)} pictures, {len(ours[:room])} of the game, {len(real)} photographs, {len(twice)} seen by two; piles of {[len(p) for p in piles]}')
 
@@ -92,28 +93,32 @@ def score(key, answers):
             k = key[f'{j}/{int(n):03d}']
             world, _, rest = pathlib.Path(k['file']).stem.partition('-')
             rows.append({**k, 'judge': j, 'world': world, 'distance': rest.rpartition('-')[0], **r})
-    def share(some):
-        some = list(some)
-        return f'{sum(r["natural"] for r in some)} of {len(some)}' if some else '-'
-    game = [r for r in rows if r['what'] == 'game']
     seen = collections.defaultdict(list)
     for r in rows:
-        seen[r['file']].append(r['natural'])
+        seen[r['file']].append(r)
+    real, game = ([v for v in seen.values() if v[0]['what'] == w] for w in ('photo', 'game'))
+    def share(some):      # pictures, not answers. Near: 0 surely computed, 50 nobody knows, 100 surely real
+        mean = lambda of: sum(sum(map(of, v)) / len(v) for v in some)
+        return f'{mean(lambda r: r["natural"]):.3g} of {len(some)}, near {mean(lambda r: 50 + (10 if r["natural"] else -10) * r["sure"]) / len(some):.0f}' if some else '-'
+    def by(some, what):
+        return ' | '.join(f'{k} {share([v for v in some if v[0][what] == k])}' for k in dict.fromkeys(v[0][what] for v in some))
     pairs = [v for v in seen.values() if len(v) > 1]
     say = lambda *a: print(*a, file=sys.stderr)
-    say('photographs called natural:', share(r for r in rows if r['what'] == 'photo'), '| two judges agree on', sum(v[0] == v[1] for v in pairs), 'of', len(pairs))
-    for world in dict.fromkeys(r['world'] for r in game):
-        mine = [r for r in game if r['world'] == world]
-        say(f'{world}: {share(mine)} natural |', ', '.join(f'{d} {share(r for r in mine if r["distance"] == d)}' for d in dict.fromkeys(r['distance'] for r in mine)))
-        say('   by kind:', ', '.join(f'{k} {share(r for r in mine if r["kind"] == k)}' for k in sorted({r['kind'] for r in mine})))
+    say('photographs called natural:', share(real), '| two judges agree on', sum(v[0]['natural'] == v[1]['natural'] for v in pairs), 'of', len(pairs))
+    for world in dict.fromkeys(v[0]['world'] for v in game):
+        mine = [v for v in game if v[0]['world'] == world]
+        say(f'{world}: {share(mine)}\n   by distance: {by(mine, "distance")}\n   by kind: {by(mine, "kind")}')
     print(json.dumps(rows, indent=1))
 
 
-def worst(result, out, n):
-    rows = [r for r in json.loads(pathlib.Path(result).read_text()) if r['what'] == 'game' and not r['natural']]
-    rows.sort(key=lambda r: -r.get('fake', 5))      # how sure the judge was, 1 to 5
-    rows = list({r['file']: r for r in reversed(rows)}.values())[::-1][:n]
-    sheet([r['file'] for r in rows], out, [f"{pathlib.Path(r['file']).stem}: {r['fault']}"[:80] for r in rows])
+def worst(result, out, n):      # in turn from each world, and from each of its distances, those of which the judge was most sure
+    piles = collections.defaultdict(lambda: collections.defaultdict(list))
+    rows = {r['file']: r for r in json.loads(pathlib.Path(result).read_text()) if r['what'] == 'game' and not r['natural']}
+    for r in sorted(rows.values(), key=lambda r: -r['sure']):
+        piles[r['world']][r['distance']].append(r)
+    turns = [sorted(((i, -r['sure'], r['file']) for d in w.values() for i, r in enumerate(d))) for w in piles.values()]
+    chosen = [rows[w[i][2]] for i in range(max(map(len, turns))) for w in turns if i < len(w)][:n]
+    sheet([r['file'] for r in chosen], out, [f"{pathlib.Path(r['file']).stem}: {r['fault']}"[:80] for r in chosen], across=len(turns))
 
 
 if __name__ == '__main__':
