@@ -21,17 +21,17 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-**One topic, widened by the user on 31 December: every kind of land, on every world, by one set of laws, and towns that follow their land.** The work list with the state of each kind: [`KINDS.md`](../planets/KINDS.md). Points chosen by chance judge it from now on, not chosen views.
-**For all players from 00:00 UTC:** the first land made in nature's order, 524 km wide, with two places in the menu, Snow range and Long beach. It was the proof. No more work that helps only there.
-**On main for 01:00 UTC:** snow slopes without rows of dark dashes; streams narrower than a pixel give only their share of colour; river stones lie as a river lays them; borders between rocks wind and mix; waves break with the energy of the open sea; lakes and trees of the new land are there for the feet too.
-**Cost:** the new land is 58% dearer over 24 views, because forest and beach stand where bare hills and open sea were. 160 views from points chosen by chance drew without a crash.
-**Pelagos, targets in UTC:** all of it at 1.9 km through all laws at 04:00, at 960 m at 09:00, all land at 240 m in the evening, live continent by continent, because only the sea hides a border. Before that, steps that act on the whole globe at once: plant cover, rock and soil colours, snow, sand, beaches.
-**Other worlds, not paused any more:** Vesper's lava flows, Aurelia's bands and storms, Glacia's ice between the cracks, Cinder's craters. Each comes when it is better at points chosen by chance, first ones from 02:00.
+**One topic, widened by the user on 31 December: every kind of land, on every world, by one set of laws, and towns that follow their land.** The work list with the state of each kind: [`KINDS.md`](../planets/KINDS.md). Points chosen by chance judge it, not chosen views.
+**The number:** of 200 random points over five worlds 13.5 look natural (7%), counted blind on the version of 23:00 UTC; judges recognised 30 of 30 photographs. Most common faults: clouds like smoke, drawn lines, smears, repeats. Next count: the 02:00 version.
+**For all players since 00:33 UTC:** the first land made in nature's order, 524 km wide, with Snow range and Long beach in the menu, and wind ripples on its sand.
+**On main for the next versions:** new coasts and islands for all of Pelagos; snow with ribs and patches and no square blocks; no white rim where sand ends; feet and picture agree at the border of old and new land; trees stop walkers; the haze no longer stops the drawing. 54 random views and 8 fixed ones drew without a crash.
+**Pelagos, targets in UTC:** all of it at 1.9 km through all laws at 04:00, at 960 m at 09:00, all land at 240 m in the evening, live continent by continent. Rivers run over the whole globe at 7.7 km in one go: 99% of the water reaches the sea. Two VMs give the same bytes.
+**Other worlds:** Vesper's lava flows, Aurelia's bands, Glacia's ice, Cinder's craters: first ones from 02:00, each when better at random points.
 **Size:** with a version only a coarse globe, all worlds under 2 GB. Finer land comes as tiles from a shared store, see [ready tiles](../contracts/ready-tiles.md).
-**Towns:** one rule seats all 51. First Rim city, Tropic harbour town, Sledge town.
-**Clouds:** weather simulated for the whole planet and single heaps in cells of 120 m look right from 4 km up; from near the large ones are still like clay, and the picture costs 20% more. Not in the game yet.
-**Known faults:** far woods are grey smudges on snow; sand ends in a white saw edge; grass near the eye differs from grass far away; far cliffs like wax; a dark blue line at the foot of the long wall at the Pass town.
-**Must not get worse:** the Fjord, Canyon rim as a whole, the lagoon at Palm island, pack ice near the ground, the first dune at Dune field.
+**Towns:** a check walks through all 51: everybody arrives, nobody falls through, 6 of 1,020 stretches are stuck. Worst: people and floors of Rim city and Walk town stand 59 to 122 m from their buildings; repair is running. Then nights on Vesper, Aurelia and Glacia, which are too bright.
+**Clouds:** a globe of weather in cells of 15 km for the view from space is made and goes to Engine; seen from near the large ones are still like clay. Not in the game yet.
+**Known faults:** far woods are grey smudges on snow; even stripes over whole snow slopes; valleys in straight legs on plateaus; far cliffs like wax; Lava bridge has no lava lake.
+**Must not get worse:** the Fjord, Canyon rim as a whole, the lagoon at Palm island, pack ice near the ground, Dune field, Snow range from afar.
 
 ## Platform
 
