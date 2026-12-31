@@ -211,7 +211,7 @@ def make(top, language):
     else:
         out = f'{HOME}/build/{language}'
         subprocess.run(['rm', '-rf', out], check=True)
-        built = subprocess.run([f'{top}/ports/{language}/build.sh', out], capture_output=True, text=True, timeout=5400)
+        built = subprocess.run([f'{top}/ports/{language}/build.sh', out], capture_output=True, text=True, timeout=5400, pass_fds=(lock.fileno(),))  # the build holds the lock too, if this program ends before it
         if built.returncode:
             raise SystemExit(f'{built.stdout[-3000:]}{built.stderr[-3000:]}\n{language} does not build')
         subprocess.run(['tar', 'cf', f'{out}.tar.zst', '-I', 'zstd -T0 -12', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True)
