@@ -143,6 +143,19 @@ def faults(d):
 def weight(f): return sum(KINDS[k][0] * v for k, v in f.items())
 
 
+def missing(x, y):
+    """What was there and is not any more: a town whose files are not found gives no fault, there is nothing left to be wrong."""
+    amount = lambda d: {'square metres of paving': (d.get('streets') or {}).get('metres', 0), 'built columns of ground': (d.get('columns') or {}).get('built', 0)} | {k: (d.get(k) or {}).get('all', 0) for k in ('houses', 'stairs', 'pads', 'berths')} | {'parts of its form': (d.get('town') or {}).get('parts', 0)}
+    a, b = amount(x), amount(y); return ['the town is gone'] if x.get('town') and not y.get('town') else [f'only {b[k]:,} of {a[k]:,} {k} left' for k in a if b[k] < a[k] / 2 and a[k] > 3]
+
+
+def changed(before, after, p):
+    """How much the small pictures of the walk differ, 0 to 255."""
+    import numpy as np
+    from PIL import Image
+    both = [(f, after / p / f.name) for f in sorted((before / p).glob('step-*.png')) if (after / p / f.name).exists()]; return float(np.mean([np.abs(np.asarray(Image.open(a).convert('RGB'), 'i2') - np.asarray(Image.open(b).convert('RGB'), 'i2')).mean() for a, b in both])) if both else 0
+
+
 def load(p): return json.loads((pathlib.Path(p) / 'table.json').read_text())
 
 
@@ -157,12 +170,13 @@ def compare(before, after):
         if p not in b['places'] and p not in b['lost']: continue  # not asked for
         if p not in b['places']: lines.append((-1, f'worse   {p}: the walk ends without an answer')); worse += 1; count['worse'] += 1; continue
         if p not in a['places']: lines.append((2, f'new     {p}')); continue
-        x, y = a['places'][p]['faults'], b['places'][p]['faults']; up, down = [], []
+        x, y = a['places'][p]['faults'], b['places'][p]['faults']; up, down = missing(a['places'][p], b['places'][p]), []
         for k, (_, least, text) in KINDS.items():
             was, now = x.get(k, 0), y.get(k, 0)
             if abs(now - was) > least: (up if now > was else down).append(f'{text.format(now)} (before {was:g})')
         word = 'worse' if up else 'better' if down else 'same'; count[word] += 1; worse += bool(up); lines.append((0 if up else 1 if down else 3, f'{word:7s} {p}' + (': ' + '; '.join(up + (['but better: ' + '; '.join(down)] if up and down else down)) if up or down else '')))
     for _, line in sorted(lines): print(line)
+    look = sorted(((changed(pathlib.Path(before), pathlib.Path(after), p), p) for p in b['places'] if p in a['places']), reverse=True)[:12]; print('Look at these first, their pictures changed most (of 255): ' + ', '.join(f'{p} {v:.0f}' for v, p in look if v >= 1))
     print(f'{count["better"]} better, {count["same"]} same, {count["worse"]} worse. {b["seconds"]} s'); return worse > 0
 
 

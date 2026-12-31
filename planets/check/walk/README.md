@@ -17,7 +17,7 @@ check/walk/walk.py show ~/walk/after                                     # what 
 | `look.cpp` | The game's own renderer, which also gives the distance of every pixel |
 | `walk.py` | Starts both and compares feet and picture: straight down from the eye after each stretch, and at up to 200 level points of floor around it. Writes `table.json` and a picture for every second stretch. `run --large` adds six pictures of 1920 x 1080: from 2 km, from 200 m by day and night, from the edge of the town, from a street by day and night |
 
-What counts as a fault, and how much it must change to count, stands in `KINDS` in `walk.py`. The same points are used for every version, so noise is small. A number is not a verdict: look at the picture that `table.json` names.
+What counts as a fault, and how much it must change to count, stands in `KINDS` in `walk.py`. The same points are used for every version, so noise is small. `compare` also calls a place worse if more than half of its paving, houses, stairs or walls are gone, and names the places whose pictures changed most. A number is not a verdict: look at the picture that `table.json` names.
 
 What the lists of a town name one by one, and what counts as wrong there:
 
