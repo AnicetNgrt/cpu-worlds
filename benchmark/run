@@ -10,7 +10,7 @@ CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are ther
 limit in any case.
 A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
 """
-import base64, calendar, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
+import base64, calendar, contextlib, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -48,24 +48,28 @@ def settings():
         return dict(w.split('=', 1) for l in f for w in shlex.split(l, comments=True) if '=' in w)
 
 
-def send(vm, commit, folders, to):
-    """Brings these folders of `to` on the VM to their state in this commit. Only files that differ travel."""
-    mine = {path: row.split()[2] for row, path in (l.split('\t', 1) for l in git('ls-tree', '-r', commit, '--', *folders).splitlines())}
-    said = boat('ssh', vm, f"if [ ! -d {to} ]; then mkdir -p {to}; one=$(ls -dt {os.path.dirname(to)}/*/ | sed -n 2p); [ -z $one ] || cp -a $one. {to}; fi; cd {to} && find {' '.join(folders)} -type f -not -path '*/__pycache__/*' 2>/dev/null | sort > ../names; git hash-object --no-filters --stdin-paths < ../names | paste - ../names")
-    there = {path: sha for sha, path in (l.split('\t', 1) for l in said.splitlines() if '\t' in l)}
-    new, old = [p for p in mine if there.get(p) != mine[p]], sorted(set(there) - set(mine))
-    if old:
-        boat('ssh', vm, f"cd {to} && xargs -d '\\n' rm -f", input='\n'.join(old))
-    if new:
-        with tempfile.NamedTemporaryFile(suffix='.tar.gz') as f:
-            f.write(git('archive', '--format=tar.gz', commit, '--', *new, text=False))
-            f.flush()
-            boat('scp', f.name, f'{vm}:{to}.tar.gz')
-        boat('ssh', vm, f'tar xzf {to}.tar.gz -C {to} && rm {to}.tar.gz')
-
-
 def address(vm):
     return boat('ssh', vm, "ip -6 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}'").strip()
+
+
+@contextlib.contextmanager
+def door_of(private, vm):
+    """The builder VM may reach this VM meanwhile. Gives the options of its ssh."""
+    mine = f'cpuw-{threading.get_ident()}'
+    key = ' '.join(boat('ssh', private['BUILDER_VM'], 'cat ~/.ssh/cpuw.pub').split()[:2])
+    boat('ssh', vm, f"mkdir -p ~/.ssh && echo '{key} {mine}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
+    try:
+        yield '-i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes'
+    finally:
+        boat('ssh', vm, f"sed -i '/ {mine}$/d' ~/.ssh/authorized_keys")
+
+
+def send(private, vm, commit, folders, to):
+    """Brings these folders of `to` on the VM to their state in this commit, from the builder VM, which has main. Files that are the same are not touched."""
+    there = f'{to}.new-{threading.get_ident()}'
+    put = f'rm -rf {there} && mkdir -p {there} {to} && tar x -C {there} && cd {there} && rsync -rlpc --delete {" ".join(folders)} ~/{to}/; r=$?; rm -rf ~/{there}; exit $r'
+    with door_of(private, vm) as how:
+        boat('ssh', private['BUILDER_VM'], f"bash -c {shlex.quote(f'set -o pipefail; git -C ~/cpuw/main.git archive {commit} -- {chr(32).join(folders)} | nice ssh {how} user@{address(vm)} {shlex.quote(put)}')}")
 
 
 def maps(private, commit):
@@ -74,12 +78,9 @@ def maps(private, commit):
     all_ = [[path, size, sha] for path, size, sha, who in json.loads(git('show', f'{commit}:game/data.json')) if 'worker' in who]
     if names := boat('ssh', queue, 'python3 bench/source/benchmark/line.py lacks', input=json.dumps(all_)).split():
         print(f'{len(names)} maps are new', flush=True)
-        key = ' '.join(boat('ssh', builder, 'cat ~/.ssh/cpuw.pub').split()[:2]) + ' cpuw-maps'
-        boat('ssh', queue, f"mkdir -p bench/data ~/.ssh && echo '{key}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys")
-        try:
-            boat('ssh', builder, f"nice rsync -aL --files-from=- -e 'ssh -i ~/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/game-data/ 'user@[{address(queue)}]:bench/data/'", input='\n'.join(names))
-        finally:
-            boat('ssh', queue, "sed -i '/ cpuw-maps$/d' ~/.ssh/authorized_keys")
+        boat('ssh', queue, 'mkdir -p bench/data')
+        with door_of(private, queue) as how:
+            boat('ssh', builder, f"nice rsync -aL --files-from=- -e 'ssh {how}' ~/game-data/ 'user@[{address(queue)}]:bench/data/'", input='\n'.join(names))
     return all_
 
 
@@ -128,8 +129,8 @@ def program(private, language, commit):
     """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. Each language has a build VM of its own, so none waits for another."""
     began, vm, at = time.time(), private['BENCH_CHECK_VM' if language == 'cpp' else f'BENCH_BUILD_VM_{language.upper()}'], f'bench/at/{language}'
     boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
-    send(vm, commit, ['game'], at)
-    send(vm, 'HEAD', ['benchmark', 'ports'], at)
+    send(private, vm, commit, ['game'], at)
+    send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
     sent = time.time()
     sha = json.loads(boat('ssh', vm, f'python3 {at}/benchmark/line.py make /home/user/{at} {language}').strip().splitlines()[-1])['program']
     built = time.time()
@@ -197,7 +198,7 @@ class Releases:
         if git('diff', '--name-only', old, 'HEAD', '--', 'benchmark/run'):
             os.execv(sys.executable, [sys.executable, '-u', *sys.argv])
         if self.sent != (tree := git('rev-parse', 'HEAD:benchmark').strip()):
-            send(private['BENCH_VM'], 'HEAD', ['benchmark'], 'bench/source')
+            send(private, private['BENCH_VM'], git('rev-parse', 'HEAD').strip(), ['benchmark'], 'bench/source')
             line(private, 'worker')
             line(private, 'save', address(private['BENCH_CHECK_VM']))
             self.sent = tree
