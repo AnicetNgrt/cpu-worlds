@@ -550,15 +550,17 @@ async function end(slot, ...gone) {
 // `follow` calls this before it sends anybody to another version because of slow pictures: the VMs that hold up the pictures now go, the three worst, as long as ENOUGH go on drawing.
 // Prints how many went. The gateway gives their work to the others
 const READS = 50; // MB from the disk in five seconds
+// The same strip needs 1.11 times the cycles on processor family 26 model 68 as on model 2 (994 flights), so of two equal faults the VM without the better one goes
+const FAST = '26/2', DEARER = 1.11, MODEL = `awk '/^cpu family/{f=$4}/^model\\t/{print f "/" $3; exit}' /proc/cpuinfo`;
 async function lighten(link = 'link') {
   const slot = await serving(link);
   if (!SLOTS.includes(slot)) throw Error('The link does not lead to one of our versions');
   const h = await health(slot), draws = new Set(h.connected.filter(c => !c.syncing).map(c => machines[c.id - 1])), delays = h.nodes.map(n => n.delayMs).sort((a, b) => a - b), look = `awk '/^cpu /{print $9, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat; awk '$1=="pgpgin"{print $2/1024}' /proc/vmstat`;
   const worst = (await Promise.all(read(slot).banks.filter(a => draws.has(a)).map(async a => {
-    const t = await on(a, `${look}; sleep 5; ${look}`).then(t => t.split(/\s+/).map(Number), () => null), n = h.nodes.find(n => machines[n.id - 1] === a), late = Math.max(n?.delayMs ?? 0, n?.oldest ?? 0 /* what it still owes */) - delays[delays.length >> 1];
+    const [t, model] = await on(a, `${look}; sleep 5; ${look}; ${MODEL}`).then(t => t.trim().split(/\s+/)).then(t => [t.slice(0, 6).map(Number), t[6]], () => []), n = h.nodes.find(n => machines[n.id - 1] === a), late = Math.max(n?.delayMs ?? 0, n?.oldest ?? 0 /* what it still owes */) - delays[delays.length >> 1];
     const mb = t ? t[5] - t[2] : 0, stolen = t ? 100 * (t[3] - t[0]) / (t[4] - t[1]) : 100; // no answer is the worst
-    return {address: a, machine: machines.indexOf(a) + 1, read_mb: Math.round(mb), stolen: +stolen.toFixed(1), late, bad: Math.max(mb / READS, stolen / STOLEN, late / LATE)};
-  }))).filter(r => r.bad > 1).sort((a, b) => b.bad - a.bad).slice(0, Math.max(0, Math.min(3, draws.size - ENOUGH)));
+    return {address: a, machine: machines.indexOf(a) + 1, model, read_mb: Math.round(mb), stolen: +stolen.toFixed(1), late, bad: Math.max(mb / READS, stolen / STOLEN, late / LATE)};
+  }))).filter(r => r.bad > 1).sort((a, b) => b.bad * (b.model === FAST ? 1 : DEARER) - a.bad * (a.model === FAST ? 1 : DEARER)).slice(0, Math.max(0, Math.min(3, draws.size - ENOUGH)));
   if (worst.length) await end(slot, ...worst.map(r => r.address));
   say({slot, left_out: worst.map(({address, bad, ...r}) => r), others: draws.size - worst.length});
   console.log(worst.length);
@@ -566,7 +568,7 @@ async function lighten(link = 'link') {
 async function exchange(rows) {
   const slot = await serving('link');
   if (slot === 'live' || slot === null) return;
-  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), all_late = rows.some(r => r.role === 'gateway' && r.late_vms > r.asked_vms / 2), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > DRAWS && 'stood still', r.latest_ms > DRAWS && !all_late && 'late answers', r.late > LATE && 'late'].filter(Boolean);
+  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot).sort((a, b) => (a.model === FAST) - (b.model === FAST)), all_late = rows.some(r => r.role === 'gateway' && r.late_vms > r.asked_vms / 2), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > DRAWS && 'stood still', r.latest_ms > DRAWS && !all_late && 'late answers', r.late > LATE && 'late'].filter(Boolean);
   for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
   for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
   const calm = Date.now() - went > 600000, bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => (calm || !SHORT.includes(f)) && v.every(x => x.includes(f))); });
@@ -595,13 +597,13 @@ async function guard() {
       if (!a) return;
       const role = a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
       try {
-        const [cpu, free, rss, age, memory, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; awk '/^pgpgin /{r=$2}/^pgmajfault /{f=$2}/^compact_stall /{c=$2}END{print r+0,f+0,c+0}' /proc/vmstat; ${HOST}`)).split('\n');
+        const [cpu, free, rss, age, memory, model, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; awk '/^pgpgin /{r=$2}/^pgmajfault /{f=$2}/^compact_stall /{c=$2}END{print r+0,f+0,c+0}' /proc/vmstat; ${MODEL}; ${HOST}`)).split('\n');
         const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
         before.set(a, now);
         const had = kept.get(a), has = memory.split(' ').map(Number), more = had ? {read_mb: Math.round((has[0] - had[0]) / 1024), major_faults: has[1] - had[1], compact_stalls: has[2] - had[2]} : {}; // since the round before
         kept.set(a, has);
         if (host) hosts.set(a, host.trim());
-        return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, ...more, address: a};
+        return {at, machine: i + 1, role, slot: slotOf(a), model, stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, ...more, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
     const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), gates = rows.filter(r => r.role.endsWith('gateway') && !r.silent);
