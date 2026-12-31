@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,re,small,workshare,json
 
-SAME=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue|make_heap|push_heap|pop_heap|partition|unordered_map|unordered_set)\b')  # see same.hpp and table.hpp
+SAME=re.compile(r'\bstd::(clamp|sort|nth_element|partial_sort|priority_queue|make_heap|push_heap|pop_heap|partition|unordered_map|unordered_set)\b')  # see same.hpp and table.hpp
 
 # FTLC stops inlining into a function whose frame passes 64 KB, unless it must. The scene's large functions pass that with their
 # first few hundred vectors, and then every sum of 16 lanes was a call that takes and gives its numbers through memory.

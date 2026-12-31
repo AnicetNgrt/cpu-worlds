@@ -8,6 +8,8 @@
 //
 // And the members of a class inside another that has an enumerator of the same name. C++ means the member. FTLC takes the enumerator and says
 // nothing: StoneView::ground was Garden's Layer::ground, and so the number 1. One line for each use: file, begin, end, and the text that says it.
+//
+// And each float that becomes an unsigned number: file, begin, end, and what goes round it.
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/Frontend/CompilerInstance.h"
@@ -108,7 +110,7 @@ struct Effects {
 };
 
 struct Find : RecursiveASTVisitor<Find> {
-    ASTContext& c; SourceManager& sm; Effects effects; std::set<std::pair<unsigned, unsigned>> seen; unsigned missed = 0;
+    ASTContext& c; SourceManager& sm; Effects effects; std::set<std::pair<unsigned, unsigned>> seen, wrapped; unsigned missed = 0;
     explicit Find(ASTContext& a) : c(a), sm(a.getSourceManager()) {}
 
     struct Reads : RecursiveASTVisitor<Reads> {
@@ -197,6 +199,19 @@ struct Find : RecursiveASTVisitor<Find> {
     }
     bool VisitDeclRefExpr(DeclRefExpr* r) {
         if (auto* v = dyn_cast<VarDecl>(r->getDecl()); v && v->isStaticDataMember() && !r->hasQualifier()) member(r, v, r->getLocation());
+        return true;
+    }
+    // A float that becomes an unsigned number. See Whole in same.hpp.
+    bool VisitCastExpr(CastExpr* e) {
+        if (calls || e->getCastKind() != CK_FloatingToIntegral || !e->getType()->isUnsignedIntegerType() || c.getTypeSize(e->getType()) < 32) return true;
+        const Expr* x = e->getSubExpr();
+        if (Expr::EvalResult r; !x->isValueDependent() && x->EvaluateAsRValue(r, c)) return true;
+        const CharSourceRange whole = Lexer::makeFileCharRange(CharSourceRange::getTokenRange(x->getSourceRange()), sm, c.getLangOpts());
+        if (whole.isInvalid()) { miss(e, "a float that becomes unsigned in a macro"); return true; }
+        const FileEntry* file = sm.getFileEntryForID(sm.getFileID(whole.getBegin()));
+        const unsigned b = sm.getFileOffset(whole.getBegin()), n = sm.getFileOffset(whole.getEnd());
+        if (file && StringRef(file->tryGetRealPathName()).starts_with(folder) && wrapped.insert({file->getUID() * 0x10000000u + b, n}).second)
+            llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"wrap\":\"ftl_same::whole\"}\n";
         return true;
     }
     void miss(const Expr* e, const char* why) { ++missed; llvm::errs() << e->getBeginLoc().printToString(sm) << ": " << why << "\n"; }

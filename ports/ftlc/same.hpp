@@ -5,10 +5,12 @@
 // Sorting that leaves equal elements where GNU's C++ library leaves them. The standard does not say where that is, FTLC's own
 // library puts them elsewhere, and then the towns choose other houses, lamps and boxes. Written from the description of the
 // methods: introsort with the median of three and runs of 16, heaps with a hole that sinks to the bottom first.
+#include <immintrin.h>
 #include <cmath>
 #include <cstddef>
 #include <functional>
 #include <iterator>
+#include <type_traits>
 #include <utility>
 #include <vector>
 namespace ftl_same {
@@ -82,6 +84,9 @@ template<class I, class P> I partition(I first, I last, P chosen) {
     }
 }
 
+// Where the two bounds are crossed, GNU's gives the upper one and FTLC's the lower one.
+template<class T> constexpr const T& clamp(const T& x, const T& low, const T& high) { const T& y = x < low ? low : x; return high < y ? high : y; }
+
 template<class T, class C = std::vector<T>, class L = std::less<typename C::value_type>> class priority_queue {
     C all; L less;
 public:
@@ -121,4 +126,21 @@ template<bool half, class A, class B> inline auto power(A x, B y) {
     using T = decltype(std::pow(x, y));
     if constexpr (half) return T(x) == -T(INFINITY) ? T(INFINITY) : std::abs(std::sqrt(T(x))); else return std::pow(x, y);
 }
+// A float that does not fit into an unsigned number, a negative one too: with AVX-512 g++ and Clang take the processor's own step, which
+// gives the largest number there. FTLC goes by way of a signed one and wraps round.
+template<class F> struct Whole {
+    F x;
+    template<class T> constexpr operator T() const {
+#ifdef __AVX512F__
+        if constexpr (std::is_floating_point_v<F> && std::is_unsigned_v<T> && sizeof(T) >= 4) if (!__builtin_is_constant_evaluated()) {
+            if constexpr (sizeof(T) == 8 && sizeof(F) == 8) return T(_mm_cvttsd_u64(_mm_set_sd(x)));
+            else if constexpr (sizeof(T) == 8) return T(_mm_cvttss_u64(_mm_set_ss(x)));
+            else if constexpr (sizeof(F) == 8) return T(_mm_cvttsd_u32(_mm_set_sd(x)));
+            else return T(_mm_cvttss_u32(_mm_set_ss(x)));
+        }
+#endif
+        return T(x);
+    }
+};
+template<class F> constexpr Whole<F> whole(F x) { return {x}; }
 }

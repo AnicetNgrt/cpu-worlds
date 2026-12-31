@@ -34,7 +34,7 @@ def find(program, what, folder, unit, root, flags):
 
 def fix(data, calls):
     """The text of a file, as bytes, with these calls and names written anew. One may lie in an argument of another."""
-    calls = sorted(calls, key=lambda c: (c['begin'], -c['end']))
+    calls = sorted(calls, key=lambda c: (c['begin'], -c['end'], 'wrap' not in c))
 
     def part(begin, end, inside):
         """The text from begin to end, with the calls that lie in it."""
@@ -49,6 +49,8 @@ def fix(data, calls):
         if 'text' in c:
             return c['text'].encode()
         inside = [d for d in inside if c['begin'] <= d['begin'] and d['end'] <= c['end'] and d is not c]
+        if 'wrap' in c:
+            return c['wrap'].encode() + b'(' + part(c['begin'], c['end'], inside) + b')'
         made, text, at = [], [], c['begin']
         for i, (begin, end, acts, value, type) in enumerate(c['args']):
             if acts:

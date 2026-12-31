@@ -78,7 +78,7 @@ def compile(name, folder, flags, unit):
     UNITS[name] = folder, unit, flags
     out = f'{WORK}/{name}.o'
     r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', f'-I{WORK}/primes', '-include', f'{HERE}/table.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
-                       cwd=folder, capture_output=True, text=True)
+                       cwd=folder, capture_output=True, text=True, errors='replace')  # it cuts long lines of the source inside a letter
     if r.returncode:
         raise RuntimeError(f'{name}: {r.stderr[-2500:]}')
     return out
@@ -88,12 +88,12 @@ def primes():
     """How many buckets a hash table of GNU's library may have: its own list, for table.hpp."""
     d = f'{WORK}/primes'
     os.makedirs(d, exist_ok=True)
-    with open(f'{d}/list.cpp', 'w') as f:
+    with open(f'{d}/ftl_primes.cpp', 'w') as f:
         f.write('#include <cstdio>\nnamespace std::__detail { extern const unsigned long __prime_list[]; }\n'
                 'int main() { for (int i = 0; std::__detail::__prime_list[i] < 1ul << 40; ++i) std::printf("%luu,\\n", std::__detail::__prime_list[i]); }\n')
-    game.run(['g++', '-O1', 'list.cpp', '-o', 'list'], d)
+    game.run(['g++', '-O1', 'ftl_primes.cpp', '-o', 'ftl_primes'], d)
     with open(f'{d}/ftl_primes.inc', 'w') as f:
-        f.write(game.run(['./list'], d))
+        f.write(game.run(['./ftl_primes'], d))
 
 
 def contents(*places):
