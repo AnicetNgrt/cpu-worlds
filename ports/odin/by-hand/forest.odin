@@ -5,6 +5,7 @@ import "base:intrinsics"
 // The game tests one box after the other. Here both boxes below a node lie in one register each and are tested together, in the
 // same f64 arithmetic and the same order, so every ray finds the same body.
 
+@(private) D :: #simd[8]f64
 @(private) D4 :: #simd[4]f64
 @(private) P :: [3]f64
 @(private) Meet :: #type proc "contextless" (solid: rawptr, o, d: ^P, from, to: f64, t: ^f64, n: ^P) -> bool
