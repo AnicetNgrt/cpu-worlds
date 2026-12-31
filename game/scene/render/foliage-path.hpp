@@ -288,6 +288,7 @@ struct Field {
     const LandTransport* orbital=nullptr;
     GroundWorlds onSite;
     V diffuse=V(0);
+    V stars=V(0),starside=V(0);      // share of the night sky in up and in rim
     F sector[2]={F(0),F(0)};
     void lightFrom(const LandTransport& p,F strength){
         orbital=&p;
@@ -354,7 +355,8 @@ struct Field {
     // through the planet. Downward transmission has a broad component
     // from gaps between leaves and a coloured one from the leaves.
     inline V understorey(V returned,F cover)const{
-        const V daylight=positive(up);
+        // Starlight has no beam that could come through in spots: below a crown it is only what the gaps show of the sky.
+        const V daylight=positive(up-stars*.85f);
         const V beams=(primary?keyLight*sat(dot(normal,sun)):V(0))+
                       (warm?red*sat(dot(normal,amber)):V(0));
         const V ground=positive(down);
@@ -367,7 +369,7 @@ struct Field {
         const F skyPass=.44f-.15f*closed+.18f*edge;
         // Lit canopy edges are extended sources. Use the measured horizontal
         // irradiance separately from the already screened zenith.
-        const V side=positive(rim-ground*.5f);
+        const V side=positive(rim-ground*.5f-starside*.85f);
         const V lumen=daylight*skyPass+ground*(.74f+.22f*edge)+side*(.66f+.18f*edge);
         // Light passing through a leaf combines with returned local pigment.
         // Ground light reaches the underside without crossing the crown.
@@ -428,7 +430,7 @@ struct Field {
         F z=hi(0.f,height-.00779f);
         V floor(.087f,.142f,.063f);if(landFloor)floor=landFloor(n,floor);
         orbital=nullptr;
-        skyWeight=0.f;
+        skyWeight=0.f;stars=starside=V(0);
         V night=NightBudget::glow(n);
         up=night;down=night*floor;rim=(up+down)*.5f;
         first[0]=V(0);first[1]=V(0);first[2]=V(0);
@@ -542,6 +544,14 @@ struct Field {
         }
         primary=star(sun,white,false,keyLight);
         warm=star(amber,companion,true,red);
+        // The stars and the galaxy, brighter from one side, so slopes and stones keep a dark one. The solution near the eye holds the same light (arbor-solve.hpp).
+        if(nightfall::Eye::used>0.f&&any(nightfall::depth(n)>0.f)){
+            const V sky=nightfall::starlit(n,n,0),east=norm(cross(n,V(.123f,.871f,.476f))),north=cross(n,east);
+            const V e=nightfall::starlit(east,n,0),w=nightfall::starlit(-east,n,0),a=nightfall::starlit(north,n,0),b=nightfall::starlit(-north,n,0),ex=(e-w)*.5f,ey=(a-b)*.5f;
+            stars=sky;starside=(e+w+a+b)*.25f;
+            up=up+sky;down=down+sky*floor;rim=rim+starside+sky*floor*.5f;
+            first[0]=first[0]+ex*east.x+ey*north.x;first[1]=first[1]+ex*east.y+ey*north.y;first[2]=first[2]+ex*east.z+ey*north.z;
+        }
         const bool remote=worldLight&&ephemeris::body()==0;
         F ground=localReturn?reflectLand(remote):F(0.f);
         onSite.mask=0;

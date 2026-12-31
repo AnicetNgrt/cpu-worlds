@@ -944,6 +944,7 @@ struct Outcrops {
                     shortwave=shortwave+warm*scatter(second)*(visible*red)*shadeworld::companion();
                 }
             }
+            shortwave=shortwave+albedo*(nightfall::starlit(n,contact.up,3)+nightfall::skyglow(f,contact.dp,n,contact.up))*light.open;
             if(f.emitters)
                 shortwave=shortwave+beacons::illuminate(f,-d,n,near,near*pixel,albedo,alpha);
             // The stellar losses were applied at incidence. A finite
@@ -1082,6 +1083,7 @@ struct Outcrops {
         F straight=hi(path.bands.x,hi(path.bands.y,path.bands.z))*smooth(.018f,.177f,slab.clear.z)*sat(alpha*4);
         V ambient=V(.156f,.237f,.341f)*(skylight*light.open)+V(.379f,.497f,.604f)*light.hit+V(.001f,.002f,.004f)*nightfall::left(dot(contact.up,k));
         if(ephemeris::enabled())ambient=ambient*shadeworld::watts();
+        ambient=ambient+nightfall::starlit(n,contact.up,4)*light.open;
         V front=ambient+V(.916f,.982f,1.072f)*((.13f+.87f*day)*light.vis*terminator)*shadeworld::watts();
         V back=ambient+V(1.09f,1.023f,.923f)*rimLight;
         V incoming=crystal::outsideWorld(f,rear,contact.up,path.out,spread,near*pixel+spread*path.metres,

@@ -101,6 +101,7 @@ IN_CITYLIGHT void otherWorld(foliage::Field& q,V up,F metres,float seconds)
     }else if(id==4){main=V(.893f,.959f,1.023f)*geo::firn::airOf(metres,mu)*w;ground=iceGround;solved=landFrame&&landFrame->dome;if(!solved)sky=V(.08f,.13f,.2f)*day*w;}
     else{main=radiometry::primary();second=radiometry::amber();sky=V(.02f,.018f,.016f)*day*w;ground=V(.5f,.4f,.3f);}
     main=main*day;second=second*day2;
+    const bool starry=id!=1&&nightfall::Eye::used>0.f&&any(nightfall::depth(up)>0.f);
     if(solved){
         const auto& dome=*landFrame->dome;sky=dome.ambient(up);const V x=norm(cross(up,V(.123f,.871f,.476f))),y=cross(up,x),a=dome.ambient(x),b=dome.ambient(-x),c=dome.ambient(y),d=dome.ambient(-y),ex=(a-b)*.5f,ey=(c-d)*.5f;
         q.first[0]=ex*x.x+ey*y.x;q.first[1]=ex*x.y+ey*y.y;q.first[2]=ex*x.z+ey*y.z;
@@ -109,6 +110,10 @@ IN_CITYLIGHT void otherWorld(foliage::Field& q,V up,F metres,float seconds)
         {static const bool say=std::getenv("PERI_CIV_SKYSAY")!=nullptr;if(say){static std::mutex door;static float last=-9;std::lock_guard<std::mutex> hold(door);if(std::fabs(mu.v[0]-last)>1.e-4f){last=mu.v[0];const V b=iceBase(mu);std::fprintf(stderr,"NIGHTLIGHT mu %.4f seen %.5f sky %.5f %.5f %.5f ice %.5f %.5f %.5f\n",mu.v[0],seen.v[0],sky.x.v[0],sky.y.v[0],sky.z.v[0],b.x.v[0],b.y.v[0],b.z.v[0]);}}}
         if(night.on())sky=sky+nightBase*(nightfall::left(mu)*nightShare(up,main,mu));else if(baseOn())sky=sky+iceBase(mu);}
     {static const float air=[]{const char* q=std::getenv("PERI_CIV_AIRGLOW");return q?float(std::atof(q)):0.f;}();if(id==3&&air>0&&vesperDome[0]<0)sky=sky+V(.10f,.014f,.004f)*air;}
+    if(starry){      // the same stars as on the ground round the town
+        const V x=norm(cross(up,V(.123f,.871f,.476f))),y=cross(up,x),ex=(nightfall::starlit(x,up,id)-nightfall::starlit(-x,up,id))*.5f,ey=(nightfall::starlit(y,up,id)-nightfall::starlit(-y,up,id))*.5f;
+        sky=sky+nightfall::starlit(up,up,id);q.first[0]=q.first[0]+ex*x.x+ey*y.x;q.first[1]=q.first[1]+ex*x.y+ey*y.y;q.first[2]=q.first[2]+ex*x.z+ey*y.z;
+    }
     q.keyLight=main;q.red=second;q.primary=any((main.x+main.y+main.z)>1.e-6f);q.warm=any((second.x+second.y+second.z)>1.e-6f);
     q.up=sky;q.down=ground*(main*sat(mu)+second*sat(mu2)+sky);q.rim=(q.up+q.down)*.5f;q.fill=foliage::display(q.up);q.sunRGB=foliage::display(q.keyLight);
 }

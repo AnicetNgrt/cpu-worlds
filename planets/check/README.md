@@ -63,6 +63,7 @@ points.py score ~/a.json a-answers.json > a-result.json                        #
 - Compare `near`. Two sets of 12 differ by chance by up to 10 on Pelagos, 20 on Cinder and Aurelia, 4 on Glacia and Vesper. Less than that is no result: draw more points. Judges of different days are strict in different ways: 40 pictures of Cinder without any change went from 26 to 34. So read `near` of the changed pictures beside `near` of the unchanged ones.
 - If a judge calls more than one photograph in five computed, take another judge.
 - Kinds: `node points.mjs kinds`. They work on Pelagos; on the other worlds leave `--kind` out.
+- Nights: `--kind night` gives points on land with both suns 12 to 40 degrees under the horizon, on every world with ground, in turn from 1.7 m, 20 m, 300 m and 10 km.
 
 How sure are the laws? Each of 39 places on Earth, judged by the ranges of all the others, is called broken in 58 of 1726 checks: 3.4% false alarms.
 

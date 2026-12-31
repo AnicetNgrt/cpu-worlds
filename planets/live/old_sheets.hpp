@@ -10,7 +10,7 @@ inline float older(const Frame& frame){
     V ea=norm(cross(n,V(sel(absF(n.y)<.7f,F(0.f),F(1.f)),sel(absF(n.y)<.7f,F(1.f),F(0.f)),F(0.f))));V eb=cross(n,ea);
     const float reach=120000.f/frame.r;
     const F west=wide(map,n-ea*reach),east=wide(map,n+ea*reach),south=wide(map,n-eb*reach),north=wide(map,n+eb*reach);
-    
+
     V down=ea*(west-east)+eb*(south-north)+cross(n,V(.37f,.61f,-.70f))*9.f;
     down=down*(1.f/sqrtF(dot(down,down)+1.e-3f));const V side=cross(n,down);
     // Real edges wander: the ground is bent by the slow bands of the land, not so much that it folds over itself.

@@ -58,7 +58,7 @@ struct GroveReturn {
         auto sample=[&](D d){
             auto axis=LandIncident::v(d);
             auto result=geo::skylight::sample(f,V(0),up,axis,up,F(f.level),F(.51f)).ambient;
-            return result+night*(.5f+.5f*dot(up,axis));
+            return result+night*(.5f+.5f*dot(up,axis))+nightfall::starlit(axis,up,0);
         };
         V E=sample(e),W=sample(e*(-1.)),B=sample(b),S=sample(b*(-1.));
         land.sky=value(sample(n));

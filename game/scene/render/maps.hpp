@@ -25,6 +25,7 @@ inline V key(){
 }
 }
 #include "nightfall.hpp"
+#include "night-ground.hpp"
 namespace peri {
 inline V inertial(V d){
     if(!ephemeris::enabled())return d;

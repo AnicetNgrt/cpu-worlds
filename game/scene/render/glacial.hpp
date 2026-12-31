@@ -580,6 +580,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
         F drift=transmit(1.34f*cell.drift+17.f*cell.crystal);
         sky.ambient=sky.ambient+incoming*drift;
     }
+    sky.ambient=sky.ambient+nightfall::starlit(ng,n,4);
     V skyFill=sky.ambient;
     if(coupled){
         // Diffuse exchange across a snow-covered slope. The locally

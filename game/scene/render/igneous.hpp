@@ -792,6 +792,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         V incoming=planetbounce::irradiance(*arc,np,n,h,pass);
         shortwave=shortwave+albedo*incoming*(1.f-skyClosure)*sq(1.f-exposed);
     }
+    shortwave=shortwave+albedo*(nightfall::starlit(np,n,3)+nightfall::skyglow(frame,hit.dp,np,n))*(1.f-skyClosure)*sq(1.f-exposed);
     if(frame.emitters){
         F alpha=mix(.458f,.124f,polished)+.178f*sat(rough);
         V local=beacons::illuminate(frame,-d,np,hit.t*1.e6f,footprint,albedo,alpha);

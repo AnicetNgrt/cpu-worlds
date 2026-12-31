@@ -276,6 +276,8 @@ inline V secondary(const Frame& frame,const Intersection& hit,const Horizon* hor
         };
         ambient=ambient+planetbounce::irradiance(*arc,n,up,h,response);
     }
+    // Stars and the galaxy light the same grains, from all sides at once.
+    ambient=ambient+nightfall::starlit(n,up,2)*(ao*(2.f*reflectDisk(single,back,distribution,.066f,mu,F(.5f),F(0.f))));
     return ambient*chroma*chroma*(.614f+.386f*ao);
 }
 // Rocks, ejecta and terrain share one transfer into the camera.
