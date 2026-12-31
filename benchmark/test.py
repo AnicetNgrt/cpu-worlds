@@ -59,11 +59,11 @@ turn('a round that has just begun does not wait for the build of another version
 turn('a build for a version that nobody will have ends', ['stop blood', 'odin a'], [], checks=[('a', True), ('r', True)], building={'blood': 'b'})
 
 # The keeper does not pay for many VMs that bring little
-fleet, flies, dry = run['Keeper'](), {'rate': 60, 'vms': 390, 'waiting': 9, 'running': 9}, {'rate': 13, 'vms': 367, 'waiting': 9, 'running': 9}  # as on 31 December at 08:40
+fleet, flies, dry = run['Keeper'](), {'brought': 60, 'vms': 390, 'waiting': 9, 'running': 9}, {'brought': 13, 'vms': 367, 'waiting': 9, 'running': 9}  # as on 31 December at 08:40
 assert (fleet.fewer(flies, 400), fleet.fewer(dry, 400)) == (400, 400), 'a pause is normal'
 fleet.fed -= run['DRY'] + 1
 assert fleet.fewer(dry, 400) == run['FEW'], 'few VMs are kept when few results come'
-assert (fleet.fewer({**dry, 'rate': 2, 'vms': 20}, 400), fleet.fewer(dry, 400)) == (400, 400), 'all come back when the few bring what is normal'
+assert (fleet.fewer({**dry, 'brought': 2, 'vms': 20}, 400), fleet.fewer(dry, 400)) == (400, 400), 'all come back when the few bring what is normal'
 
 # The queue, with two flights that need no town
 spec = importlib.util.spec_from_file_location('line', f'{HERE}/line.py')
@@ -101,6 +101,7 @@ def found(version):
     return next(c for c in line.checks(db) if c['commit'] == version)
 
 
+assert line.state(db)['brought'] == 0, 'the keeper reads this'
 check('t', trial=True), check('a'), check('b')
 assert collections.Counter(fly(f'vm{i}', over=False)[0] for i in range(6)) == {'a': 3, 'b': 3}, 'two checks share the VMs evenly'
 assert fly('holds', holds=['b'], over=False)[0] == 'b', 'a VM stays with the version whose program it holds'

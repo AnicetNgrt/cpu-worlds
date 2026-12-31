@@ -508,7 +508,7 @@ class Keeper:
             self.asked = time.time()
             self.made.append((self.asked, need))
             new(need, private)
-        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['first']} first runs left, {now['failed']} failed, {now['rate']} a minute, {now['lost'][0]}% lost to busy hosts in 15 minutes and {now['lost'][1]} VMs sent back for it, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
+        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['first']} first runs left, {now['failed']} failed, {now['rate']} a minute and {now['brought']} with the films, {now['lost'][0]}% lost to busy hosts in 15 minutes and {now['lost'][1]} VMs sent back for it, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
               f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {len(plugs)} plugs, {len(self.mute)} without a worker, of the last {len(fresh)} new ones {good} good, {need} asked for; {now['fly']} VMs fly, first result after {now['first_s']} s, none in 10 minutes: {now['slow']}; ended themselves in 10 minutes: {now['ended']}", flush=True)
         about = now['round']
         if now['first']:
@@ -521,7 +521,7 @@ class Keeper:
 
     def fewer(self, now, most):
         """How many VMs are worth their money: a few when many bring little."""
-        if (now['rate'] or 0) >= PACE * (now['vms'] or 0) or not (now['waiting'] or now['running']):
+        if now['brought'] is None or now['brought'] >= PACE * (now['vms'] or 0) or not (now['waiting'] or now['running']):
             self.fed = time.time()
         return min(most, FEW) if time.time() - self.fed > DRY else most
 
