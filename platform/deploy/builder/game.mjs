@@ -542,11 +542,11 @@ async function guard() {
       if (!a) return;
       const role = a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
       try {
-        const [cpu, free, rss, age, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmRSS/{print int($2/1024)}' /proc/$p/status 2>/dev/null || echo 0; ps -o etimes= -p $p 2>/dev/null || echo 0; ${HOST}`)).split('\n');
+        const [cpu, free, rss, age, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; ${HOST}`)).split('\n');
         const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
         before.set(a, now);
         if (host) hosts.set(a, host.trim());
-        return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss, worker_s: +age, address: a};
+        return {at, machine: i + 1, role, slot: slotOf(a), stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
     const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), gates = rows.filter(r => r.role.endsWith('gateway') && !r.silent);
