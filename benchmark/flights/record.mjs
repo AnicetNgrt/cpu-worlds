@@ -1,5 +1,5 @@
 // Makes the benchmark's flights: one struct Camera (game/scene/core.h) for each picture, 24 a second, from routes, with the gateway's own travel and controls.
-//   node benchmark/flights/record.mjs ROUTES.json OUT [id ...] [--jobs N] [--trace]      on a VM with the gateway's data files, see README.md
+//   node benchmark/flights/record.mjs ROUTES.json OUT [id ...] [--jobs N] [--recordings DIR] [--trace]      on a VM with the gateway's data files, see README.md
 //   node benchmark/flights/record.mjs --check FOLDER      which recorded flights lie less than 1.5 m over the land, or under it
 // Both take --game DIR: the folder `game` of another version, with its maps, encoder and .node files
 // Nothing here sets a camera while a flight is recorded: it presses keys, moves the mouse, turns the zoom and picks from the menu, as a player does.
@@ -11,6 +11,7 @@ import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 const args = process.argv.slice(2), one = args[0] === '--one', check = args[0] === '--check'
 const option = (name, none) => { const i = args.indexOf(name); return i < 0 ? none : args.splice(i, 2)[1] }
+const recordings = resolve(option('--recordings', '.')) // the folder of the older flights that `from.flight` names
 const root = resolve(option('--game', fileURLToPath(new URL('../../game', import.meta.url))))
 const jobs = +option('--jobs', Math.max(1, Math.min(availableParallelism(), Math.floor(freemem() / 4.4e9)))), trace = args.includes('--trace')
 const load = f => JSON.parse(readFileSync(f, 'utf8'))
@@ -26,7 +27,7 @@ if (!one) {
   const queue = load(routesFile).filter(r => !only.length || only.includes(r.id))
   let wrong = only.length ? only.length - queue.length : 0
   await Promise.all(Array.from({length: Math.min(jobs, queue.length)}, () => new Promise(done => { // each process loads the world once, about 10 s
-    const p = run(process.execPath, [fileURLToPath(import.meta.url), '--one', routesFile, out, '--game', root, ...trace ? ['--trace'] : []], {env, stdio: ['pipe', 'pipe', 'inherit']})
+    const p = run(process.execPath, [fileURLToPath(import.meta.url), '--one', routesFile, out, '--game', root, '--recordings', recordings, ...trace ? ['--trace'] : []], {env, stdio: ['pipe', 'pipe', 'inherit']})
     let now
     const next = () => { now = queue.shift(); now ? p.stdin.write(now.id + '\n') : p.stdin.end() }
     createInterface(p.stdout).on('line', l => { console.log(l); if (l.startsWith('{')) { if (JSON.parse(l).faults.length) wrong++; next() } })
@@ -217,7 +218,7 @@ const settle = ms => new Promise(done => setTimeout(done, ms)) // the data of a 
 async function record(route, tries = 0) {
   const pictures = LEAD + (route.seconds ?? 30) * RATE, faults = [], events = [], tape = []
   numbers = {low: 1e12, closest: 1e3, fastest: 0, turning: 0, still: 0}
-  if (route.from.flight) { tape.push(...resume(route.from.flight)); await settle(400) }
+  if (route.from.flight) { tape.push(...resume(`${recordings}/${route.from.flight}`)); await settle(400) }
   else {
     const {at, best} = moment(route, tries)
     time = at - 45; begin(route.from); await settle(400); while (time < at - 1) step()
