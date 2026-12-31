@@ -253,9 +253,8 @@ class Releases:
                 if c['passed'] is not False and c['against'] and not c['pictures'] and c['commit'] not in self.compared and self.begin('sheets', self.sheets, private, c['commit'], c['against']):
                     self.compared.add(c['commit'])
         now = line(private, 'state')['round']
-        target = live if live and self.ours(live) else next((c['commit'] for c in checks if c['passed']), None)
-        if target and target != now['commit'] and not subprocess.run(['git', '-C', TOP, 'merge-base', '--is-ancestor', target, now['commit']]).returncode:
-            target = None  # players went back to an older version. The round stays until a newer one than its own is live
+        had = {t.get('version') for t in turns if t['since'] < minute}  # the newest of these: when players go back to an older version, the round does not
+        target = max((v for v in had if v and self.ours(v)), key=lambda v: int(git('show', '-s', '--format=%ct', v)), default=None) or next((c['commit'] for c in checks if c['passed']), None)
         if target and code(target) != now['code']:
             checked = next((c['program'] for c in checks if c['commit'] == target), None)
             if (target, checked) not in self.bad:
@@ -266,7 +265,7 @@ class Releases:
             if c['code'] == now['code']:
                 break
             newer += [c] if c['passed'] is not False else []
-        wanted = [now['commit']] * (now['commit'] == live or not target or not any(c['passed'] for c in newer)) + [c['commit'] for c in newer if c['passed']][:1] + [c['commit'] for c in newer if not c['passed']][:1]
+        wanted = [now['commit']] * (now['commit'] == target or not target or not any(c['passed'] for c in newer)) + [c['commit'] for c in newer if c['passed']][:1] + [c['commit'] for c in newer if not c['passed']][:1]
         for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'}:
             if f'BENCH_BUILD_VM_{l.upper()}' not in private:
                 continue
