@@ -86,6 +86,7 @@ def database():
         create table if not exists run(flight text, language text, n int, key text, program text, track text, towns text,
             state text default 'waiting', vm text, heard real, tries int default 0, why text, primary key(flight, language, n));
         create index if not exists run_state on run(state);
+        create index if not exists run_of on run(language, n, state);
         create table if not exists result(at real, flight text, language text, n int, key text, vm text, took real, sent int, numbers text, job text);
         create index if not exists result_key on result(flight, language, key);
         create index if not exists result_vm on result(vm, at, n);
