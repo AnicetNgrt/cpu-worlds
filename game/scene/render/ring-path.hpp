@@ -2,31 +2,21 @@
 // The rings of Aurelia along one ray, in front of the planet and behind it.
 #include "rings.hpp"
 namespace peri {
-inline F ringPencil(const ringsim::Ring& ring,V d,V& color,F& depth,F pixel,ringsim::Particles* rocks,F distant,F shadow,V backdrop,F after=0,bool farSide=false){
+inline F ringPencil(const ringsim::Ring& ring,V d,V& color,F& depth,F pixel,F distant,F after=0){
     ringsim::Column tail;
     auto q=ring.path(d,distant,tail);
-    if(farSide){
-        q.entry=hi(q.entry,after);
-        tail.entry=hi(tail.entry,after);
-    }
-    F back=0;
-    if(any(tail.exit>tail.entry))
-        back=ring.integrate(d,color,depth,pixel,tail,shadow,backdrop,rocks,true);
-    F t=q.exit;
-    Mask m=(t>0)&(q.entry<t);
-    if(!any(m))return back;
-    F front=ring.integrate(d,color,depth,pixel,q,shadow,backdrop,rocks,farSide);
+    q.entry=hi(q.entry,after);tail.entry=hi(tail.entry,after);
+    F back=0;if(any(tail.exit>tail.entry))back=ring.lay(d,color,depth,pixel,tail);
+    if(!any((q.exit>0)&(q.entry<q.exit)))return back;
+    const F front=ring.lay(d,color,depth,pixel,q);
     return back*(1-front)+front;
 }
-inline F rings(const ringsim::Ring& ring,V d,V& color,F& depth,F pixel,ringsim::Particles* rocks,F distant,F shadow,V backdrop,F after=0,bool farSide=false){
-    if(ring.detector.count&&!rocks){
-        F opacity;
-        auto trace=[&](V ray,V& value){
-            return ringPencil(ring,ray,value,depth,pixel,nullptr,distant,shadow,backdrop,after,farSide);
-        };
+inline F rings(const ringsim::Ring& ring,V d,V& color,F& depth,F pixel,F distant,F after=0){
+    if(ring.detector.count){
+        F opacity;const auto trace=[&](V ray,V& value){F z=depth;return ringPencil(ring,ray,value,z,pixel,distant,after);};
         if(ring.edge(d,color,pixel,distant,after,opacity,trace))return opacity;
     }
-    return ringPencil(ring,d,color,depth,pixel,rocks,distant,shadow,backdrop,after,farSide);
+    return ringPencil(ring,d,color,depth,pixel,distant,after);
 }
 // The atmospheric sphere lies entirely inside the annular hole. A
 // tangent sightline can cross ring, gas and ring again. Put the far arc
@@ -45,7 +35,7 @@ struct Limb {
         if(!any(grazing))return;
         stop=sel(grazing,center,distant);
         F far=mask(distant,grazing);
-        alpha=rings(model,d,color,far,pixel,nullptr,far,1,color,center,true);
+        F none=far;alpha=rings(model,d,color,none,pixel,far,center);
     }
 };
 

@@ -27,6 +27,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **Too smooth, not too grainy:** our pictures have half the contrast of photographs at 1 to 3 pixels. Real pixel noise covers 2%, in few places.
 **In the version of 02:00 UTC:** river banks and bars, only young lava glows on Vesper, no striped shallows, woods and snow repairs.
 **On main for the next one:** old coasts of Pelagos on one shoreline (at the Fjord the beach became too steep, being repaired), calmer snow, ripples on all old sand, no smoke over wet land, Rim city's people in its streets. 66 of 66 views drew without a crash.
+**Rings of Aurelia, new:** gaps and waves from the pull of its moons, single ice blocks from a simulation when you fly through. They win 13 or 14 of 16 blind pairs with four judges; from afar 1 or 2 of 8 pass among photographs, before 0. Missing: touch with the blocks, spokes, contrast at 60 to 300 km.
 **Taken back:** Cinder's new moon. Fine from space, but today's ground won 14 of 18 blind pairs from 3 km down. It comes again when it wins.
 **River ends and shores are the first repair:** no raised banks, no dams into the sea, no combs of streams, on every coast by rule. Then deltas, estuaries, bars, tides.
 **In work, each by its own agent:** clouds from space in the game's own drawing, Aurelia's clouds below 1,000 km (its simulated planet from afar is on main), Glacia's broken shell, ground colours of all Pelagos, rock walls, woods, small ground cover, open sea, islands, dry lands, plumes, rings, nights, towns at the water.

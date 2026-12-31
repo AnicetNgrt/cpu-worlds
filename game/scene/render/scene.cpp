@@ -410,8 +410,6 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
 }
 #include "ring-path.hpp"
 #include "bounds.hpp"
-#include "debris.hpp"
-#include "sleet.hpp"
 #include "kestrel.hpp"
 #include "garden.hpp"
 #include "arbor-solve.hpp"
@@ -750,7 +748,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     }
     city.overGas(stationEye);std::optional<ringsim::Ring> ringsOver;city.skyAsDrawn(giant,stationEye,[&](V d,V& color,F& depth){if(!ringsOver)ringsOver.emplace(jove);
         // The rings are far finer than one direction of 512, so 8192 directions, each with a fine pixel (a wide one loses a third of their light). At night that is 4 % under 32768 directions; 512 with 64 fine looks each stay a quarter too dark.
-        rings(*ringsOver,d,color,depth,F(.001f),nullptr,F(100000.f),F(1),V(0));});
+        rings(*ringsOver,d,color,depth,F(.001f),F(100000.f));});
     civcitydraw::Remote ownFar;ownFar.body=c.nearBody;                          // towns of this world that are too small for the usual way
     if(::civ::on()&&civcity::farTowns()&&civcity::allWorlds()&&c.nearBody>=0&&c.nearBody<5&&c.nearBody!=1&&ownFar.apart(stationEye,weather[0].eclipse,c.time)){static const bool every=peri::screen::by("owntowns");if(every&&!city.gas)ownFar.share(city,stationEye);else ownFar.leave(city);}
     const auto cutLand=city.cutLand();const cutland::Scope cutScope(cutLand.get());
@@ -897,30 +895,12 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     // after them, then apply the foreground atmosphere normally.
     const bool lineInFront=thread&&!cabin&&(here(1)||charts.all)&&thread->outer+world[1].radius*2.19
         <std::sqrt(ringView.origin.dp(ringView.origin));
-    float ice=Belt::density(ringView);
-    const Belt* belt=nullptr;
-    int* sizes=nullptr;
-    uint16_t (*indices)[Belt::capacity]=nullptr;
-    if(here(1)&&ice&&c.w<=8192){
-        if(orbital&2){
-            belt=prepared->ice.get(c,ringView,ice).view.get();
-            // The projected floes and light-space blockers are shared.
-            // Every worker fills its own row selection in source order.
-            static thread_local std::unique_ptr<Belt::Rows> rows;
-            if(!rows)rows.reset(new Belt::Rows);
-            sizes=rows->n;indices=rows->list;
-        }else{
-            belt=Belt::forCamera(c,ringView,ice);
-            sizes=belt->n;indices=belt->list;
-        }
-    }
-    auto* flecks=here(1)?sleet::Swarm::get(c,ringView,left,rightEdge,y0,y1,belt?&belt->casters:nullptr):nullptr;
     Bounds ring=(here(1)||charts.all)?project(jove,1,world[1].pos,world[1].radius*2.19f):Bounds{};
     // Visit the neighbouring rows of a geographic patch before the
     // next strip. Keep the 64-pixel sky spans intact even when a worker
     // begins partway through one. Ring particle lists retain row order.
     constexpr int patch=64;
-    const bool local=c.nearBody==0&&here(0)&&cover::active.roots&&!belt&&left%16==0;
+    const bool local=c.nearBody==0&&here(0)&&cover::active.roots&&left%16==0;
     const auto next=[&](int x){
         return local?std::min(rightEdge,(x/patch+1)*patch):rightEdge;
     };
@@ -928,7 +908,6 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     for(int start=left;start<rightEdge;start=next(start)){
     for(int y=band;y<std::min(y1,band+8);y++){
         const int stop=next(start);
-        if(belt)belt->select(y,c.w,sizes,indices);
         SkyRow cached(cache.get(),y);
         V row=forward+up*((c.h-2*y-1)*pixel);
         float v=(c.h-2*y-1)*pixel;
@@ -955,7 +934,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
         // original exact packet tests on either kind of row.
         const bool fullLeaf=((start+63)&~63)+64<=stop;
         const bool solidRow=city||trunk||(n==1&&active[0].x0<=start&&active[0].x1>=stop);
-        const bool useSpans=!belt && !district && c.w<=4096 && fullLeaf && !solidRow;
+        const bool useSpans=!district && c.w<=4096 && fullLeaf && !solidRow;
         uint64_t occupied[4];
         // The coverage hierarchy stores one bit per sixteen-ray leaf.
         // Four sibling leaves share a parent. Four such parents share a
@@ -1487,80 +1466,13 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             }
 // civ}
             Limb limb(depth);
-            // The broadest populated belt reaches 13.25*.224 Mm, plus
-            // under .05 Mm of solid radius. The live near swarm is local
-            // to a kilometre and the moonlet corridor lies at 25 Mm.
-            // From here all local solids lie in front of the gas shell.
-            const bool afterIce=gas&&disc&&!withinClouds&&flecks&&ringView.radial>20.&&
-                                c.nearBody==1&&ringsim::Particles::coverageMode()>=2;
-            if(gas&&!withinClouds&&!afterIce){
+            if(gas&&!withinClouds){
                 if(disc)limb.behind(ringView,ringRay,width,color,depth);
                 giant.integrate(beam,jove,x,y,ringRay,width,color,depth);
             }
-            V backdrop=color;
-            F distant=depth,shadow=1;
-            ringsim::Particles layers;
-            ringsim::Particles* rocks=nullptr;
-            // Inside the sheet, nearby opaque ice hides much of the
-            // wider belt. Keep projected shadows first, then use the
-            // contact distance to reject hidden fragment marches.
-            bool iceFirst=flecks&&disc&&std::abs(ringView.height)<.000012;
-            if(belt){
-                const int k=x>>4;
-                F denominator=dot(d,ringView.N);
-                F sunHit=lo(99.f,hi(0,-float(ringView.height)/signCopy(hi(.000001f,absF(denominator)),denominator)));
-                V surface=d*sunHit;
-                for(int i=0;i<sizes[k];i++){
-                    const Floe& rock=belt->rocks[indices[k][i]];
-                    if(!iceFirst&&rock.screen.row(y)&&rock.screen.packet(x)){
-                        if(!rocks){rocks=&layers;layers.clear(distant);}
-                        floe(rock,d,width,layers);
-                    }
-                    if(rock.umbra.row(y)&&rock.umbra.packet(x)){
-                        F attenuation=FloeCast::enabled()?rock.cast.integrate(rock,surface,width*sunHit,d,denominator):
-                                                              floeUmbra(rock,surface,width*sunHit);
-                        shadow=shadow*attenuation;
-                    }
-                }
-            }
-            if(flecks&&disc){
-                if(!rocks)layers.clear(distant);
-                flecks->draw(x,y,d,width,shadow,ringView.coverage(d),layers);
-                if(iceFirst&&belt){
-                    const int k=x>>4;
-                    for(int i=0;i<sizes[k];i++){
-                        const Floe& rock=belt->rocks[indices[k][i]];
-                        if(rock.screen.row(y)&&rock.screen.packet(x))floe(rock,d,width,layers);
-                    }
-                }
-                if(layers.count)rocks=&layers;
-            }
-            if(afterIce){
-                bool hidden=rocks&&layers.sealed()&&all(layers.limit()<3.2f);
-                if(hidden){
-                    // A grazing ray may still have a second arc behind
-                    // the giant. Keep that limb on the full path.
-                    F center=-dot(ringView.p,ringRay);
-                    V closest=ringView.p+ringRay*center;
-                    constexpr float base=Aurelia::R+Aurelia::bottom;
-                    hidden=all(center>0)&&all(dot(closest,closest)<base*base);
-                }
-                if(hidden)distant=layers.limit();
-                else{
-                    limb.behind(ringView,ringRay,width,color,depth);
-                    giant.integrate(beam,jove,x,y,ringRay,width,color,depth);
-                    distant=depth;
-                    backdrop=color;
-                    if(rocks)layers.truncate(distant);
-                }
-            }
-            if(rocks){
-                depth=layers.d0;
-                color=layers.composite(backdrop);
-            }
             F dust=0;
             if(disc){
-                F near=rings(ringView,ringRay,color,depth,width,rocks,lo(distant,limb.stop),shadow,backdrop);
+                const F near=rings(ringView,ringRay,color,depth,width,lo(depth,limb.stop));
                 dust=near+(1-near)*limb.alpha;
             }
             const F beforeGas=depth;if(gas&&withinClouds)giant.integrate(beam,jove,x,y,ringRay,width,color,depth);const F behindGas=depth;

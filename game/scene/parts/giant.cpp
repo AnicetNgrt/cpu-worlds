@@ -8,8 +8,6 @@
 #include "orbit-map.hpp"
 #include "ring-path.hpp"
 #include "bounds.hpp"
-#include "debris.hpp"
-#include "sleet.hpp"
 #include "kestrel.hpp"
 namespace peri {
 template void Aurelia::traverse<Aurelia::Outer>(V,F,V&,F&,Transfer*,const Transfer*,const Span*,int,bool)const;

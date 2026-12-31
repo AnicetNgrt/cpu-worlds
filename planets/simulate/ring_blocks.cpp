@@ -1,5 +1,6 @@
 // A square piece of the ring as single blocks of ice: they pull on each other, bump, and gather into clumps that shear away.
-// ring_blocks <out.blocks> <distance from the planet in km> <kg/m2> <side in m> <smallest block radius in m> <orbits>
+// ring_blocks <out.blocks> <distance from the planet in km> <kg/m2> <side in m> <smallest block radius in m> <orbits> [start]
+// start: a number; another one gives another piece of the same ring
 // Hill's equations: x outward, y forward, z up. The piece is joined to copies of itself that slide past at the speed of the ring's shear.
 // Out: 6 doubles (side, turn rate, slide of the outer copy in m, kg/m2, distance, blocks), then x y z radius (float) for every block.
 #include <chrono>
@@ -12,15 +13,15 @@
 using std::vector;
 struct Block { float x, y, z, u, v, w, r, m; };
 int main(int argc, char** argv) {
-  if (argc != 7) return fprintf(stderr, "ring_blocks <out> <km from the planet> <kg/m2> <side m> <smallest m> <orbits>\n"), 2;
-  cw::Rings ring; const double place = atof(argv[2]) * 1e3, sheet = atof(argv[3]), side = atof(argv[4]), small = atof(argv[5]), orbits = atof(argv[6]), big = 4, W = ring.turn(place), PI = cw::Rings::PI;
+  if (argc != 7 && argc != 8) return fprintf(stderr, "ring_blocks <out> <km from the planet> <kg/m2> <side m> <smallest m> <orbits> [start]\n"), 2;
+  cw::Rings ring; const double place = atof(argv[2]) * 1e3, sheet = atof(argv[3]), side = atof(argv[4]), small = atof(argv[5]), orbits = atof(argv[6]), big = 4, shift = argc > 7 ? atof(argv[7]) : 0, W = ring.turn(place), PI = cw::Rings::PI;
   // Sizes fall as size^-3. Blocks under `small` are too many to follow one by one; their share of the mass is left out here and drawn as dust between the blocks.
   const double heavy = 4 / 3. * PI * ring.ice, share = (big - small) / (big - ring.smallest), many = sheet * share * side * side / (heavy * (big - small)); const int64_t n = int64_t(many / 2 * (1 / (small * small) - 1 / (big * big)));
   vector<Block> b(n), sorted(n); const double clump = 4 * PI * PI * cw::Rings::G * sheet / (W * W);
   for (int64_t i = 0; i < n; i++) {
     double q = (double(i) + 0.5) / double(n), r = 1 / std::sqrt(1 / (small * small) - q * (1 / (small * small) - 1 / (big * big))), g = 0.7548776662466927, h = 0.5698402909980532;  // sizes in order, places spread evenly
-    auto part = [](double a) { return a - std::floor(a); }; b[i] = {float(side * part(0.5 + g * double(i))), float(side * part(0.5 + h * double(i))), float(6 * cw::disturbance(5, 0, i, 1)), 0, 0, 0, float(r), float(heavy * r * r * r)};
-    b[i].v = float(-1.5 * W * (b[i].x - side / 2)); b[i].u = float(0.002 * cw::disturbance(5, 0, i, 2)); b[i].w = float(0.002 * cw::disturbance(5, 0, i, 3));
+    const int start = int(shift); auto part = [](double a) { return a - std::floor(a); }; b[i] = {float(side * part(0.5 + g * double(i) + 0.37 * shift)), float(side * part(0.5 + h * double(i))), float(6 * cw::disturbance(5, start, i, 1)), 0, 0, 0, float(r), float(heavy * r * r * r)};
+    b[i].v = float(-1.5 * W * (b[i].x - side / 2)); b[i].u = float(0.002 * cw::disturbance(5, start, i, 2)); b[i].w = float(0.002 * cw::disturbance(5, start, i, 3));
   }
   const int grid = 1 << int(std::ceil(std::log2(side / 3))); const double wide = side / grid; cw::Fft fft(grid); const int64_t gg = int64_t(grid) * grid;
   const int cells = int(side / 2.0); const double cw_ = side / cells;  // blocks under 1 m radius live in cells of 2 m; the few bigger ones look further

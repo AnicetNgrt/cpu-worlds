@@ -19,8 +19,6 @@
 #include "shared-views.hpp"
 #include "ring-path.hpp"
 #include "bounds.hpp"
-#include "debris.hpp"
-#include "sleet.hpp"
 #include "kestrel.hpp"
 #include "garden.hpp"
 #include "arbor-solve.hpp"

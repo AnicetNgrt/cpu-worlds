@@ -117,7 +117,7 @@ struct SkyReceiver {
                 Limb limb(depth);F pixel=float(width);
                 limb.behind(ring,beam,pixel,incident,depth);
                 if(!all(inner>0.5f))giant.trace(beam,pixel,incident,depth);
-                rings(ring,beam,incident,depth,pixel,nullptr,lo(depth,limb.stop),1,incident);
+                rings(ring,beam,incident,depth,pixel,lo(depth,limb.stop));
                 V received=(incident*incident)*mass;
                 q.received=received;q.d=d;q.mu=mu;q.inner=inner;q.lit=true;
             }

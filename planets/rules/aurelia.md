@@ -128,18 +128,34 @@ From 18,750 to 35,280 km from the centre, 1.17 to 2.20 radii, as in the live gam
 | 27 km | 38,150 km | nine ring turns for eight of the moon at 35,270 km: the end of the rings |
 | 90 km | 46,460 km | two ring turns for one of the moon at 29,270 km: the dense ring ends there |
 
-`simulate/rings.cpp` spreads the torn moon's ice for 100 million years: clumps and bumps push it outward and inward (stirring after Daisaka and others 2001), moons push back (Goldreich and Tremaine 1980). What comes out, not put in: a dense inner ring of up to 1,300 kg/m², a sharp edge at 29,276 km, a thin outer ring of 120 to 270 kg/m², two gaps, an end at 35,276 km. 26% of the ice fell into the planet. 403 spiral waves.
+`simulate/rings.cpp` spreads the torn moon's ice for 100 million years: clumps and bumps push it outward and inward (stirring after Daisaka and others 2001), moons push back (Goldreich and Tremaine 1980). What comes out, not put in: a dense inner ring of up to 1,300 kg/m², a sharp edge at 29,276 km, a thin outer ring of 120 to 270 kg/m², two gaps, an end at 35,276 km. 26% of the ice fell into the planet.
 
-**Not good enough for the live game.** Drawn side by side, its rings have a thin inner part, a wide dark division and hundreds of bold lines. Ours are smooth: only the spiral waves give lines. The edge at 29,276 km is within 4 km of the one drawn there by hand. What is missing: whatever makes the irregular lines of Saturn's dense ring, and the infall that keeps its inner ring thin.
+It does not give the thin inner part and the wide dark division that players know, so these zones are set (`parts` in the same file) and the ice inside them is worked out:
 
-**Single blocks**: `simulate/ring_blocks.cpp` follows every block of a square piece of the ring down to a chosen size. Tides, their own pull and bumps that give back 40% of the speed. Measured with `check/ring_clumps.py` for a planet of 5 Earth masses, not yet repeated for 2.9:
+- **Bands**: a dense sheet falls apart into dense and thin rings, because blocks that touch slide past each other more easily where they are crowded. The program lets that happen along the radius until the bands stop growing. No two are alike.
+- **439 spiral waves** of the four moons, with sharp crests and wide troughs [13].
+- **Bending waves**: the paths of the two outer moons are tilted, by 1.5° and 0.2° (chosen). Where blocks bob up and down in step with a moon, at r = a · ((m − 1)/(m + 1))^⅔, the sheet is lifted, and the lift runs inward in ever tighter waves [17]. Under a low sun their slopes are bright and dark.
+- **Wavy edges**: ice that has passed a moon in its gap swings in and out, by 2.24 · (moon / planet) · a³ / x², once in 3π · x of its way, x being its distance from the moon's path [18]. So the edges of the two gaps run in waves some 300 m high and 460 km long, and the ice beside them is pressed into slanted streaks, until neighbouring paths cross.
+- **Fine waves** 225 m apart with sharp crests in all dense parts: a crowded sheet pushes back harder and begins to swing [16]. The drawing adds them, the file is too coarse for them.
+- **Colour**: dust from outside falls everywhere alike, so thin rings are brown and dense ones white: share of clean ice in the colour = sheet / (sheet + 500), in kg/m². The blocks send back 23 to 69% of the light, as those of Saturn do [19], not as much as fresh snow.
+- **Powder** of a few thousandths of a millimetre, seen against the sun: more in thin parts and in the narrow ring at 34,739 km.
 
-| Piece | Blocks | Clumps | They trail by | Sheet thickness |
-| --- | --- | --- | --- | --- |
-| Dense ring, 30,000 km, 1,400 kg/m², 256 m wide, 3 orbits | 18,012 from 0.5 to 4 m | about 35 m apart; the formula for the fastest growing says 50 m | 23° | 16 m |
-| Outer ring, 38,000 km, 340 kg/m², 128 m wide, 4 orbits | 4,426 from 0.25 to 4 m | none that stand out from the grain of single blocks | - | 16 m |
+All of it weighs 1.8 × 10¹⁸ kg. The file has a row every 252 m.
 
-The outer ring stays even because blocks of 4 m stir a light sheet more than its own pull can gather it.
+**Single blocks**: `simulate/ring_blocks.cpp` follows every block of 0.5 to 4 m in a square piece 512 m wide for five orbits (the densest for three), with tides, their own pull and bumps that give back 40% of the speed. Measured with `check/ring_clumps.py`:
+
+| Piece, three starts of each | Blocks | Clumps | They trail by | Sheet thickness | Open ground between, at 8 m |
+| --- | --- | --- | --- | --- | --- |
+| 21,500 km, 90 kg/m² | 4,631 | none | - | 10 m | 43% |
+| 32,000 km, 330 kg/m² | 16,983 | faint, about 13 m apart; the formula for the fastest growing says 25 m | too faint to say | 19 m | 23% |
+| 24,600 km, 620 kg/m² | 31,908 | faint, about 11 m apart, formula 21 m | too faint to say | 13 m | 11% |
+| 25,500 km, 950 kg/m² | 48,892 | 27 m apart, formula 36 m | 21 to 25° | 15 m | 11% |
+| 27,000 km, 1,400 kg/m² | 72,051 | 39 to 44 m apart, formula 63 m | 32 to 33° | 25 m | 27% |
+| 24,600 km, 1,900 kg/m² | 97,784 | 41 to 44 m apart, formula 65 m | 24 to 26° | 19 m | 23% |
+
+Each piece repeats after 480 m along the ring. Which of the three starts lies in a square, and how far it is shifted, is drawn anew for every square, so neighbours are not alike.
+
+**What is drawn**: one state at all distances. Strips of ring 480 m wide, each turning at its own speed, are laid with the piece whose shade fits the row of the file; where the ring is thinner than the piece, some blocks are left out. Two finer crowds, 8 and 64 times smaller, follow the clumps. Dense rings hold little gravel, because it sticks to the blocks [15]. A block smaller than a pixel or two goes over into a cloud with the same map of density.
 
 A resonance of moon and ring lies at r = a · ((m − 1)/m)^⅔. Each one starts a spiral wave with a spacing that shrinks as it runs away: λ(x) = 4π² G σ r / (3 (m − 1) ω² x) [13]. These waves are most of the fine lines of the outer rings.
 
@@ -183,5 +199,10 @@ Distance from the clouds, looking at them. "Now" says what the simulation really
 12. Michikoshi and others 2015, [slant of the clumps](https://arxiv.org/abs/1509.03933)
 13. Shu 1984, Waves in planetary rings
 14. Gierasch, Conrath and Magalhaes 1986, Zonal mean properties of Jupiter's upper troposphere
+15. French and Nicholson 2000, Saturn's rings II: particle sizes from stars seen through them
+16. Schmidt and others 2001, Viscous overstability in Saturn's B ring; Thomson and others 2007, periodic waves of 150 to 250 m seen by Cassini
+17. Shu, Cuzzi and Lissauer 1983, Bending waves in Saturn's rings
+18. Cuzzi and Scargle 1985, Wavy edges suggest a moonlet in Encke's gap; Showalter and others 1986, Satellite wakes
+19. Porco and others 2008, light scattering and dynamics of Saturn's rings
 
-Sources 4, 5, 7, 8, 13 and 14 are quoted from memory and were not opened again.
+Sources 4, 5, 7, 8, 13, 14, 15, 16, 17, 18 and 19 are quoted from memory and were not opened again.

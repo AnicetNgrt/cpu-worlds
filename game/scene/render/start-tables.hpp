@@ -42,6 +42,7 @@ inline void all(){
         {"sky energy, sea world",[]{const radiometry::Coefficients q(0);(void)q;}},
         {"sky energy, Vesper",[]{const radiometry::Coefficients q(3);(void)q;}},
         {"sky energy, Glacia",[]{const radiometry::Coefficients q(4);(void)q;}},
+        {"blocks of the rings",[]{if(::ephemeris::enabled()){(void)ringsim::Pieces::get();(void)ringsim::Shapes::get();}}},
         {"light of the rings",[]{if(::ephemeris::enabled())(void)ringshine::Table::get();}},
         {"cloud slab of Aurelia",[]{(void)Aurelia::Slab::get();}},
         {"mountain ranges",[]{(void)ranges::directory();}},

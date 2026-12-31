@@ -3,6 +3,7 @@
 ["maps/09b107d4d5f26598-pelagos.pcr", 134348960, "09b107d4d5f26598c168deb04205a7e863886fcfdeca1b14e1f3ee486c187e21", ["gateway", "worker"]],
 ["maps/0caf995756b795d1-pelagos.lakes", 637456, "0caf995756b795d15b1a0d3d1ca058961812e00bc9519cc0de8e5070cd48de90", ["gateway", "worker"]],
 ["maps/2b331b440d087cac-pelagos.pcv", 136655872, "2b331b440d087cac6a6441c182453936a11e0e50ffe2a99b7964488523488c9e", ["gateway", "worker"]],
+["maps/2fb5f9c12ad568ee-aurelia.rings", 13525928, "2fb5f9c12ad568ee69f50b85df213692e7c27d33231391fc6c462303f6fcdee0", ["worker"]],
 ["maps/38cbd8b536956e21-pelagos.isles", 905484, "38cbd8b536956e21c43938800ba36b51bb76949f8ca65bb13bcc3d112904f245", ["gateway", "worker"]],
 ["maps/4d7f0668560add06-pelagos.rain", 78766256, "4d7f0668560add0658b47fa2b2701f58568662ac425c3daa9c079a4b5f9a5a1f", ["gateway", "worker"]],
 ["maps/50e328979a85f8bf-pelagos.pco", 335544448, "50e328979a85f8bff76bb4578ed465db3745d055da28cad7efe045894e0a1384", ["gateway", "worker"]],

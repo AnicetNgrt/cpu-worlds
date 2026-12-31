@@ -53,14 +53,6 @@ struct Annulus {
     std::optional<ringsim::Ring> ring;
     void camera(const Camera& c){ring.emplace(c);}
 };
-struct Projection {
-    std::unique_ptr<Belt> view;
-    void camera(const Camera& c,const ringsim::Ring& model,float density){
-        if(!view)view.reset(new Belt);
-        view->reset(c,model,density);
-        view->indexRows();
-    }
-};
 struct Binary {
     std::unique_ptr<swarm::Field> system;
     void camera(const Camera& c){
@@ -88,7 +80,6 @@ struct alignas(64) Flight {
     Entry<Sky> air;
     Entry<geo::Frame> ground[5];
     Entry<Annulus> annulus;
-    Entry<Projection,true> ice;
     Entry<Binary,true> binary;
     void begin(const Camera* c){
         arrivals.store(0,std::memory_order_relaxed);
@@ -96,7 +87,7 @@ struct alignas(64) Flight {
         if(!c)return;
         std::memcpy(key,c,sizeof(Camera));
         air.reset();
-        annulus.reset();ice.reset();binary.reset();
+        annulus.reset();binary.reset();
         for(auto& g:ground)g.reset();
     }
 };
