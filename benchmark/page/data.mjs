@@ -19,7 +19,7 @@ export function project(data, list) {
       const [done, wanted] = f.runs?.[role] ?? [0, 0]
       if (wanted || f.fps[role] > 0) started.add(role)
       if (!wanted && !f.video?.[role] && !(f.fps[role] > 0)) continue
-      const c = {completed: Math.min(done, RUNS), video: f.video?.[role]}
+      const c = {completed: Math.min(done, RUNS), video: f.video?.[role], wrong: f.wrong?.[role] ?? 0}
       if (f.fps[role] > 0) c.score = {fps: f.fps[role], code: f.code?.[role], uncertainty_pct: f.unsure?.[role] ?? 0}
       row.set(role, c)
       completed += c.completed

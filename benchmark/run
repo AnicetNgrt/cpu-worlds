@@ -341,7 +341,7 @@ class Keeper:
         if need:
             self.made.append((time.time(), need))
             new(need, private)
-        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['failed']} failed, {now['rate']} a minute, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
+        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['failed']} failed, {now['rate']} a minute, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
               f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {need} asked for", flush=True)
         self.pace(private, now, most)
         return most

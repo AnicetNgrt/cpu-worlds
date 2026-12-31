@@ -36,9 +36,11 @@ STOLEN = 0.25  # a timed run whose host took more of its cores than this is take
 # correction in player.cpp no longer holds. Set before any language but C++ had a score, the same for all
 BRAKE = 20  # when this many runs in a row fail, something is wrong with all of them. No more are handed out until they are asked for again
 AGAIN = 2  # times that one run is taken again at most, whatever the reason
-# What a right picture may have at most against the first C++ run: the share of its pixels that differ, the difference in one colour of 255, the pixels
+# What a right picture may have at most against the one that most C++ runs draw: the share of its pixels that differ, the difference in one colour of 255, the pixels
 # that differ and touch each other, and the share in any square of 32 x 32. worker.py measures all four
 RIGHT = (0.02, 2, 4, 0.05)
+ODD = 0.1  # of a flight's runs in one language may have wrong pictures, and one may in any case. They never count for its speed and are flown again
+PAIR = 2  # right runs that a flight needs in a language before it has a speed
 PRICE = 0.2  # dollars for one VM and hour
 CORES = 0.7  # a new VM that gets less of its cores goes back before it does any work,
 CROWD = 4  # and so does one on a host that already has this many of ours: they would take the time from each other.
@@ -63,6 +65,7 @@ SILENT = 60  # seconds without a word until a run counts as lost
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
 BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken
+OF_ROUND = "language='cpp' and n >= 0 and key in (select key from run where language='cpp')"  # the timed C++ runs of the round
 CAMERA = 736  # bytes of one picture in a flight's file
 
 
@@ -314,7 +317,7 @@ def want(job):
                 db.execute('insert or ignore into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (name, language, n, key, program, track, towns, 'done' if n in done else 'waiting'))
     db.execute(f'delete from run where language != \'check\' and flight not in ({",".join("?" * len(flights))})', list(flights))  # a flight that is gone is gone from the benchmark
     db.execute('commit')
-    kept = {sha for sha, in db.execute("select json_extract(numbers, '$.kept') from result where language='cpp' and key in (select key from run)")}
+    kept = {sha for sha, in db.execute("select json_extract(numbers, '$.kept') from (select * from result union all select at, flight, language, n, key, vm, 0, 0, numbers, how from unused) where language='cpp' and key in (select key from run)")}
     for old in set(os.listdir(f'{HOME}/right')) - kept if os.path.isdir(f'{HOME}/right') else ():
         os.remove(f'{HOME}/right/{old}')
     old = tools().get('round', {})
@@ -338,8 +341,10 @@ def state(db):
     hours = db.execute('select coalesce(sum(coalesce(left, heard) - max(coalesce(started, first), ?)), 0) from vm where coalesce(left, heard) > ?', (began, began)).fetchone()[0] / 3600
     how = dict(db.execute('select how, count(*) from handed where ended is not null and at > ? group by how', (about.get('began', now),)).fetchall())
     rate = db.execute('select count(*) from result where n >= 0 and at > ?', (now - 180,)).fetchone()[0] / 3
+    wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
+    right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -353,10 +358,10 @@ def again(db, who, why, most=AGAIN):
 
 def alone(db, job):
     """A run in another language is worth nothing without the C++ run beside it."""
-    if db.execute("select 1 from handed where job=? and language='cpp' and how != 'done'", (job,)).fetchone():
+    if how := db.execute("select how from handed where job=? and language='cpp' and how != 'done'", (job,)).fetchone():
         for r in db.execute("select flight, language, n from result where job=? and language != 'cpp'", (job,)).fetchall():
             db.execute('delete from result where job=? and language=?', (job, r['language']))
-            again(db, tuple(r), 'the C++ run beside it did not count')
+            again(db, tuple(r), 'the C++ run beside it did not count', math.inf if how['how'] == 'wrong' else AGAIN)
 
 
 def back(vms):
@@ -386,14 +391,92 @@ def spread(lists):
     return math.sqrt(sum((x - sum(v) / len(v)) ** 2 for v in lists for x in v) / sum(len(v) - 1 for v in lists)) if len(lists) >= 20 else None
 
 
+def fits(good, wrong):
+    """Whether a flight's runs in one language, so many with right pictures and so many with wrong ones, are steady enough for a speed."""
+    return wrong <= max(1, (good + wrong) * ODD)
+
+
+def wrongs(db):
+    """{(flight, language, key): runs with wrong pictures}"""
+    return {tuple(r)[:3]: r[3] for r in db.execute("select flight, language, key, count(*) from unused where how='wrong' and n >= 0 group by 1, 2, 3")}
+
+
+def right(db, flight, cpp):
+    """The flight's right pictures: those that most runs of this C++ program draw, of equals the first. All models of processors draw the same, to the last bit.
+    Their marks, and the name under which they are kept. None before there are any."""
+    have = {}
+    for marks, kept in db.execute("""select json_extract(numbers, '$.marks'), json_extract(numbers, '$.kept') from (select at, flight, language, n, key, numbers from result union all select at, flight, language, n, key, numbers from unused where how='wrong')
+            where flight=? and language='cpp' and n >= 0 and substr(key, 4, 12)=? order by at""", (flight, cpp)):
+        one = have.setdefault(marks, [0, None])
+        one[0], one[1] = one[0] + 1, one[1] or kept
+    marks, (_, kept) = max(((m, v) for m, v in have.items() if v[1]), key=lambda h: h[1][0], default=(None, (0, None)))
+    return marks and {'marks': json.loads(marks), 'kept': kept}
+
+
+def off(numbers, right):
+    """Why a run's pictures are not right, or ''. The worker compared them with those of numbers['against']. None if these are not the right ones."""
+    if numbers['marks'] == right['marks']:
+        return ''
+    if numbers.get('against') != right['marks']:
+        return None
+    bad = sum(any(a > b for a, b in zip(one, RIGHT)) for one in numbers['off'])
+    share, colour, touch, square = (max(v) for v in zip(*numbers['off']))
+    return f"{bad} of {len(numbers['off'])} pictures are wrong. The worst have {share:.2%} of the pixels different, a colour off by {colour} of 255, {touch} in one group, {square:.0%} of a square" if bad else ''
+
+
+def judge(db, flight, cpp, right):
+    """Most C++ runs draw other pictures than those that were the right ones until now, so all runs of the flight are judged again. Another
+    language's run that was compared with the old ones is flown again, and is not a wrong one."""
+    jobs, mine = set(), (flight, cpp)
+    for r in db.execute("select rowid, * from result where flight=? and substr(key, 4, 12)=? and n >= 0 and language != 'check'", mine).fetchall():
+        numbers = json.loads(r['numbers'])
+        why = off(numbers, right)
+        if why == '':
+            if numbers['marks'] == right['marks']:
+                db.execute("update result set numbers=json_set(numbers, '$.against', json(?)) where rowid=?", (json.dumps(right['marks']), r['rowid']))
+            continue
+        how = 'wrong' if r['language'] == 'cpp' else 'old'
+        db.execute('delete from result where rowid=?', (r['rowid'],))
+        db.execute('insert into unused values(?,?,?,?,?,?,?,?)', (*(r[k] for k in ('at', 'flight', 'language', 'n', 'key', 'vm')), how, r['numbers']))
+        db.execute("update run set state='waiting', vm=null where flight=? and language=? and n=? and key=? and state='done'", (flight, r['language'], r['n'], r['key']))
+        db.execute('update handed set how=? where job=? and flight=? and language=? and n=?', (how, r['job'], flight, r['language'], r['n']))
+        jobs.add(r['job'])
+    for r in db.execute("select rowid, * from unused where flight=? and substr(key, 4, 12)=? and how='wrong'", mine).fetchall():
+        numbers = json.loads(r['numbers'])
+        why = off(numbers, right)
+        if r['language'] == 'cpp' and why == '':  # it was a right one all the time
+            free = db.execute("update run set state='done', vm=?, why=null where flight=? and language='cpp' and n=? and key=? and state in ('waiting', 'failed')", (r['vm'], flight, r['n'], r['key'])).rowcount
+            db.execute('insert into result values(?,?,?,?,?,?,?,?,?,?)', (r['at'], flight, 'cpp', r['n'] if free else BESIDE + db.execute('select count(*) from handed').fetchone()[0], r['key'], r['vm'], numbers.get('drawing_s', 0), 0,
+                                                                          json.dumps({**numbers, 'against': right['marks']} if numbers['marks'] == right['marks'] else numbers), None))
+            db.execute('delete from unused where rowid=?', (r['rowid'],))
+        elif r['language'] != 'cpp' and why is None:
+            db.execute("update unused set how='old' where rowid=?", (r['rowid'],))
+    db.execute("update run set state='waiting', vm=null, tries=0 where flight=? and substr(key, 4, 12)=? and state='failed' and n >= 0 and language != 'check'", mine)
+    for job in jobs:
+        alone(db, job)
+    for language, key in db.execute("select distinct language, key from unused where flight=? and substr(key, 4, 12)=? and how='wrong'", mine).fetchall():
+        limit(db, flight, language, key)
+
+
+def limit(db, flight, language, key):
+    """Ends the flight in a language that draws it wrong too often. Without C++ no other language can be measured on it."""
+    good, wrong = (db.execute(f'select count(*) from {of} where flight=? and language=? and key=? and n >= 0', (flight, language, key)).fetchone()[0] for of in ('result', "(select * from unused where how='wrong')"))
+    if not fits(good, wrong):
+        words = 'C++ does not draw this flight the same each time' if language == 'cpp' else 'Its pictures are not right'
+        last = off(json.loads(db.execute("select numbers from unused where flight=? and language=? and key=? and how='wrong' order by at desc limit 1", (flight, language, key)).fetchone()[0]), right(db, flight, key[3:15]))
+        db.execute("update run set state='failed', why=? where flight=? and (language=? or ?='cpp' and language != 'check') and state='waiting' and n >= 0", (f'{words}: {wrong} of {good + wrong} runs are wrong. {last or ""}', flight, language, language))
+
+
 def unsteady(db):
-    """The flights that C++ does not draw twice the same."""
-    return {f for f, in db.execute("select flight from unused join run using(flight, language, n, key) where how='wrong' and language='cpp'")}
+    """The flights that C++ draws wrong too often."""
+    good = dict(db.execute("select key, count(*) from result where language='cpp' and n >= 0 group by 1").fetchall())
+    mine = {k for k, in db.execute("select distinct key from run where language='cpp'")}
+    return {f for (f, l, key), n in wrongs(db).items() if l == 'cpp' and key in mine and not fits(good.get(key, 0), n)}
 
 
 def speeds(db):
     """{flight: {C++ program: {language: [pictures per second, its standard error as a share or None, key]}}}, the newest program first, of those with which C++
-    draws the flight twice the same. C++: the mean of its runs. Another language: that, times how fast it was beside C++ on the same VM. Hosts differ and
+    draws the flight the same, see fits(). C++: the mean of its runs. Another language: that, times how fast it was beside C++ on the same VM. Hosts differ and
     are shared with strangers, and this way they hit both alike. Only runs with right pictures are in the table."""
     runs, jobs, out, logs = {}, {}, {}, {}
     for f, l, key, fps, job in db.execute('''select flight, language, key, json_extract(numbers, '$.fps'), job from result as r where n >= 0 and language != 'check'
@@ -401,19 +484,22 @@ def speeds(db):
         runs.setdefault(f, {}).setdefault(key[3:15], {}).setdefault(l, {}).setdefault(key, []).append((fps, job))
         if l == 'cpp' and job:
             jobs[job] = key[3:15], fps
-    wrong = {tuple(r) for r in db.execute("select distinct flight, substr(key, 4, 12) from unused where how='wrong' and language='cpp'")}
+    wrong = wrongs(db)
     for f, programs in runs.items():
         out[f] = {}
         for cpp, languages in programs.items():
-            if (f, cpp) in wrong and not out[f]:
-                break  # the newest code does not draw this flight twice the same: no score, also not an old one
             key, mine = next(iter(languages.get('cpp', {'': ()}).items()))
-            if len(mine) < 2 or (f, cpp) in wrong:
+            steady = fits(len(mine), wrong.get((f, 'cpp', key), 0))
+            if not steady and not out[f]:
+                break  # the newest code does not draw this flight the same each time: no score, also not an old one
+            if len(mine) < PAIR or not steady:
                 continue
             mean = sum(fps for fps, _ in mine) / len(mine)
             out[f][cpp], logs[f, cpp, 'cpp'] = {'cpp': [mean, None, key]}, [math.log(fps) for fps, _ in mine]
             for l in languages.keys() - {'cpp'}:
                 key, mine = next(iter(languages[l].items()))  # of its newest program
+                if len(mine) < PAIR or not fits(len(mine), wrong.get((f, l, key), 0)):
+                    continue
                 if ratios := [math.log(fps / jobs[job][1]) for fps, job in mine if job in jobs and jobs[job][0] == cpp]:
                     logs[f, cpp, l] = ratios
                     out[f][cpp][l] = [mean * math.exp(sum(ratios) / len(ratios)), None, key]
@@ -460,7 +546,10 @@ def page():
             sure = all(e is not None for _, e, _ in v)
             totals[l] = [round(sum(x for x, *_ in v) / len(v), 3), round(200 * math.sqrt(sum((x * e) ** 2 for x, e, _ in v)) / sum(x for x, *_ in v), 2) if sure else None]
     runs = {(f, l): [d or 0, n] for f, l, d, n in db.execute("select flight, language, sum(state='done'), count(*) from run where n >= 0 group by 1, 2")}
-    out, reasons = [], {}
+    out, reasons, wrong, keys = [], {}, {}, {k for k, in db.execute('select distinct key from run')}
+    for (f, l, key), n in wrongs(db).items():
+        if key in keys:
+            wrong.setdefault(f, {})[l] = n
     for f, l, why in db.execute('select flight, language, why from run where n >= 0 and why is not null order by heard'):
         reasons.setdefault(f, {})[l] = why
     for f in flights:
@@ -471,7 +560,7 @@ def page():
         if first:
             films['first'] = f'{f}-first-{track}.mp4'
         films = {l: v for l, v in films.items() if os.path.exists(f"{HOME}/videos/{v.split('?')[0]}")}
-        out.append({'id': f, 'fps': fps, 'code': {l: now[f, l][2][3:15] for l in fps}, 'why': {l: why for l, why in reasons.get(f, {}).items() if l not in fps}, 'runs': {l: runs[f, l] for l in LANGUAGES if (f, l) in runs}, 'first': first and round(sum(first) / len(first), 3) or None, 'video': films,
+        out.append({'id': f, 'fps': fps, 'code': {l: now[f, l][2][3:15] for l in fps}, 'why': {l: why for l, why in reasons.get(f, {}).items() if l not in fps}, 'runs': {l: runs[f, l] for l in LANGUAGES if (f, l) in runs}, 'wrong': wrong.get(f, {}), 'first': first and round(sum(first) / len(first), 3) or None, 'video': films,
                     'unsure': {l: round(200 * now[f, l][1], 2) for l in fps if now[f, l][1] is not None}})
     done, all_ = db.execute("select sum(state='done'), count(*) from run where n >= 0 and language != 'check'").fetchone()
     running = db.execute("select count(*) from run where state='running'").fetchone()[0]
@@ -616,7 +705,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         checker = self.checker(db, vm, now)
         said = self.ahead(db, vm, checker, now) if say.get('code') == tools()['worker'] else {}  # an older worker.py may not know how to fetch it
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
-            going = [run['language'] == 'check' or run['n'] >= BESIDE and run['program'] == tools()['round']['program'] or self.mine(db, run, vm) for run in say['runs']]
+            going = [run['language'] == 'check' or run['n'] >= BESIDE and run['program'] == tools()['round']['program'] or
+                     db.execute("select 1 from (select how from handed where vm=? and flight=? and language=? and n=? order by at desc limit 1) where how is null or how='lost'", (vm, run['flight'], run['language'], run['n'])).fetchone() and self.mine(db, run, vm)  # its result can come before this question
+                     for run in say['runs']]
             for run in (r for r in going if r and r is not True):
                 db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, run['flight'], run['language'], run['n']))
             return {'go': any(going), **said}
@@ -647,14 +738,14 @@ class Queue(http.server.BaseHTTPRequestHandler):
             return {'wait': 2, **said}
         runs = [] if brake(db) else self.pick(db, say.get('players', {}), vm, said, checker)
         if runs:
-            job, right = f'{vm}-{now:.0f}', self.right(db, runs[0], say.get('cpu')) if runs[0]['language'] != 'check' else None
+            job, best = f'{vm}-{now:.0f}', right(db, runs[0]['flight'], runs[0]['key'][3:15]) if runs[0]['language'] != 'check' else None
             version = db.execute('select data from version where id=?', (runs[0]['n'],)).fetchone() if runs[0]['language'] == 'check' else tools()['round']
-            if len(runs) > 1 and (not right or right['other']):
+            if len(runs) > 1 and not best:
                 runs.sort(key=lambda r: r['language'] != 'cpp')  # C++ makes the right pictures for the others
             for r in runs:
                 db.execute('insert into handed values(?,?,?,?,?,?,null,null)', (job, now, r['flight'], r['language'], r['n'], vm))
                 db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, r['flight'], r['language'], r['n']))
-            return {**said, 'job': job, 'data': version['data'], 'right': right, 'pictures': PICTURES if runs[0]['n'] >= 0 else self.piece(runs[0]), 'runs': [
+            return {**said, 'job': job, 'data': version['data'], 'right': best, 'pictures': PICTURES if runs[0]['n'] >= 0 else self.piece(runs[0]), 'runs': [
                 {**{k: r[k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, 'towns': r['towns'].split(',')} for r in runs]}
         if checker:
             return {'wait': 2, 'stay': STAY, **said}
@@ -727,20 +818,17 @@ class Queue(http.server.BaseHTTPRequestHandler):
         return db.execute("select * from run where flight=? and language=? and n=? and key=? and (state='running' and vm=? or state in ('waiting', 'failed') and n != 0)",
                           (run['flight'], run['language'], run['n'], run['key'], vm)).fetchone()
 
-    def right(self, db, run, cpu):
-        """The flight's right pictures: those of the first good run of C++ on the same model of processor, or on another one while this model has
-        none (`other`: a run of C++ then shows whether this model draws the same). Their marks, and the name under which they are kept."""
-        mine = re.search(r' family \d+ model \d+ ', cpu or '')
-        have = [json.loads(n) for n, in db.execute("select numbers from result where flight=? and language='cpp' and n >= 0 and substr(key, 4, 12)=? and json_extract(numbers, '$.kept') is not null order by at", (run['flight'], run['key'][3:15]))]
-        own = [n for n in have if mine and mine[0] in n.get('cpu', '')]
-        return {**{k: (own or have)[0][k] for k in ('marks', 'kept')}, 'other': not own} if have else None
-
     def take(self, db, run, job, numbers, took, vm, video, size, now):
         who, how = (run['flight'], run['language'], run['n']), 'done'
         mine = run['n'] >= BESIDE or self.mine(db, run, vm)
-        first = run['language'] == 'cpp' and run['n'] >= 0 and video  # it had nothing to compare with
-        right = first and self.right(db, run, numbers.get('cpu'))
-        right = right and not right['other'] and right
+        timed, cpp = run['n'] >= 0 and run['language'] != 'check' and 'error' not in numbers, run['key'][3:15]
+        before = timed and right(db, run['flight'], cpp)
+        if mine and timed and run['language'] == 'cpp' and video:  # it draws other pictures than those that were the right ones when it began
+            numbers['kept'] = hashlib.sha256(video).hexdigest()
+            os.makedirs(f'{HOME}/right', exist_ok=True)
+            with open(f"{HOME}/right/{numbers['kept']}", 'wb') as f:
+                f.write(video)
+        why = off(numbers, before) if before else '' if run['language'] == 'cpp' else None
         if not mine:
             how = 'late'
         elif 'error' in numbers and run['language'] == 'check':
@@ -758,27 +846,18 @@ class Queue(http.server.BaseHTTPRequestHandler):
             print(f"{run['language']} {run['flight']} failed on {vm}: {numbers['error']}", flush=True)
             if run['n'] < BESIDE:
                 again(db, who, numbers['error'], math.inf if ours else AGAIN)
-        elif first and right and right['marks'] != numbers['marks']:  # another VM made the right pictures meanwhile, and only a VM can compare
-            how = 'twin'
-            if run['n'] < BESIDE:
-                db.execute("update run set state='waiting', vm=null where flight=? and language=? and n=?", who)
-        elif run['n'] >= 0 and run['language'] != 'check' and not first and (off := self.off(numbers)):
-            how = 'wrong'
-            print(f"{run['language']} {run['flight']} on {vm}: {off}", flush=True)
-            if run['n'] < BESIDE:
-                again(db, who, off, AGAIN if run['language'] == 'cpp' else 0)  # the same program draws the same again
-            if run['language'] == 'cpp':
-                db.execute("update run set state='failed', why='C++ does not draw this flight twice the same: ' || ? where flight=? and n >= 0 and (state='waiting' or state='failed')", (off, run['flight']))
+        elif timed and why is None and run['language'] != 'cpp':  # meanwhile other pictures are the right ones, and only a VM can compare
+            how = 'old'
+            again(db, who, 'its pictures were not compared with the right ones')
+        elif timed and why != '':
+            how, why = 'wrong', why or 'its pictures are others than those of most C++ runs'
+            print(f"{run['language']} {run['flight']} on {vm}: {why}", flush=True)
+            db.execute("update run set state='waiting', vm=null, why=? where flight=? and language=? and n=? and state='running'", (why, *who))
         elif 0 <= run['n'] < BESIDE and run['language'] != 'check' and numbers['noise'] > STOLEN and mine['tries'] < AGAIN:
             how = 'stolen'
             again(db, who, 'its host was too busy')
         else:
             db.execute("update run set state='done', vm=?, why=null where flight=? and language=? and n=?", (vm, *who))
-            if first and not right:
-                numbers['kept'] = hashlib.sha256(video).hexdigest()
-                os.makedirs(f'{HOME}/right', exist_ok=True)
-                with open(f"{HOME}/right/{numbers['kept']}", 'wb') as f:
-                    f.write(video)
             db.execute('insert into result values(?,?,?,?,?,?,?,?,?,?)', (now, *who, run['key'], vm, took, size, json.dumps(numbers), job))
             if run['n'] < 0:
                 self.join(db, run, video)
@@ -790,6 +869,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
         else:
             self.broken(db, run, vm, now)
         alone(db, job)
+        if mine and timed and run['language'] == 'cpp' and before and (after := right(db, run['flight'], cpp))['marks'] != before['marks']:
+            judge(db, run['flight'], cpp, after)
+        elif how == 'wrong':
+            limit(db, run['flight'], run['language'], run['key'])
 
     def broken(self, db, run, vm, now):
         """This flight went well here. If the program crashed in it on another VM, and in other flights there too, that VM is broken: it gets no more
@@ -805,14 +888,6 @@ class Queue(http.server.BaseHTTPRequestHandler):
             for r in db.execute('select rowid, flight, language, n, key from result where vm=? and at > ?', (other, now - 3600)).fetchall():
                 db.execute("update run set state='waiting', vm=null where flight=? and language=? and n=? and key=? and state='done'", tuple(r)[1:])
                 db.execute('delete from result where rowid=?', (r['rowid'],))
-
-    def off(self, numbers):
-        """Why the pictures are not right, or ''. The worker compared them with the right ones, see right()."""
-        if 'off' not in numbers:
-            return 'its pictures were not compared'
-        bad = sum(any(a > b for a, b in zip(one, RIGHT)) for one in numbers['off'])
-        share, colour, touch, square = (max(v) for v in zip(*numbers['off']))
-        return f"{bad} of {len(numbers['off'])} pictures are wrong. The worst have {share:.2%} of the pixels different, a colour off by {colour} of 255, {touch} in one group, {square:.0%} of a square" if bad else ''
 
     def piece(self, run):
         end = os.path.getsize(f"{HOME}/tracks/{run['track']}") // CAMERA - 8

@@ -337,23 +337,28 @@ def differ(ours, right, size):
 
 
 def compare(numbers, shown, job, run):
-    """Sets numbers['off'], see differ(). Without right pictures for this VM's processor model
-    a run of C++ makes them: returns them, packed without loss, unless they are the same as another model's."""
-    raw, right, there = ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '{}x{}'.format(*numbers['size'])], job['right'], shown + '.right'
-    if run['language'] == 'cpp' and (not right or right['other'] and numbers['marks'] != right['marks']):
+    """Sets numbers['off'], see differ(), and with which pictures that was. A run of C++ that draws others than the right ones, or the first
+    ones, returns its own, packed without loss: they are the right ones once most runs draw them."""
+    raw, right, there, own = ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '{}x{}'.format(*numbers['size'])], job['right'], shown + '.right', b''
+    if run['language'] == 'cpp' and not (right and numbers['marks'] == right['marks']):
         subprocess.run(['ffmpeg', '-v', 'error', '-y', *raw, '-i', shown, '-c:v', 'libx264rgb', '-qp', '0', '-preset', 'fast', shown + '.mkv'], check=True, stdin=subprocess.DEVNULL)
-        os.rename(shown, there)  # for the other languages of this job
-        job['right'] = {'marks': numbers['marks'], 'kept': None, 'other': False}
         with open(shown + '.mkv', 'rb') as f:
-            return f.read()
-    if right and numbers['marks'] == right['marks']:
+            own = f.read()
+        if not right:
+            os.rename(shown, there)  # for the other languages of this job
+            job['right'] = {'marks': numbers['marks'], 'kept': None}
+            return own
+    if not right:
+        return own
+    numbers['against'] = right['marks']
+    if numbers['marks'] == right['marks']:
         numbers['off'] = [[0, 0, 0, 0]] * len(numbers['marks'])
-    elif right:
+    else:
         if right['kept'] and (packed := keep('right', right['kept'])):
             subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', packed, *raw[:4], there], check=True, stdin=subprocess.DEVNULL)
             os.remove(packed)
         numbers['off'] = differ(shown, there, numbers['size'])
-    return b''
+    return own
 
 
 def do(job):

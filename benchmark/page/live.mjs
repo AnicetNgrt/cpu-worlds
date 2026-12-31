@@ -74,6 +74,7 @@ function cellText(td,c,enabled,role){
     td.title=count+' of ten runs done'
     if(count) td.append(progress(count,RUNS,td.title))
   }
+  if(c?.wrong) td.title+=' · '+c.wrong+(c.wrong>1?' runs':' run')+' with wrong pictures'
   td.setAttribute('aria-label',names[role]+' '+td.textContent+' · '+td.title)
 }
 function order(){
