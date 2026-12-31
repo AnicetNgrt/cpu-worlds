@@ -23,11 +23,11 @@ inline double soft(double a, double b, double x) { x = std::clamp((x - a) / (b -
 struct Column { double thick[LAYERS] = {}, seen[LAYERS] = {}, light[LAYERS] = {}, back = 0; };  // back: the share of the sunlight that all of it sends back up; optical thickness of each layer; the part of it that shows from above; e^(-t/8) times that, t the heaps between it and the sun
 struct WeatherClouds {
   const Planet planet; const double R = RADIUS[planet]; const Decks decks;
-  static constexpr int LOW = 5;
+  static constexpr int LOW = 4;
   static constexpr double BAND = 12000;  // m: where two pieces of a tile meet, they flow into each other over this far to each side, about the size of a cell
-  // Which low clouds stand here, together 1: single heaps where little of the sky is covered; where about half is, rings if it rains and torn sheets if not; closed cells where nearly all is; streets instead of all but the heaps where the wind is strong.
+  // Which low clouds stand here, together 1: single heaps where little of the sky is covered; closed cells where nearly all is; between them rings if it rains, and torn sheets if not or if the wind is strong, for it rolls the clouds up along itself.
   struct Shares { double of[LOW]; };
-  static Shares shares(double cover, double wind, double rain) { const double cells = soft(0.02, 0.15, cover), whole = soft(0.55, 0.85, cover), strong = soft(7, 13, wind), wet = soft(0, 0.02, rain), calm = cells * (1 - strong); return {{1 - cells, calm * (1 - whole) * (1 - wet), calm * whole, cells * strong, calm * (1 - whole) * wet}}; }  // rain in mm/h
+  static Shares shares(double cover, double wind, double rain) { const double cells = soft(0.02, 0.15, cover), strong = soft(7, 13, wind), whole = soft(0.55, 0.85, cover) * (1 - strong), ring = (1 - whole) * soft(0, 0.02, rain) * (1 - strong); return {{1 - cells, cells * (1 - whole - ring), cells * whole, cells * ring}}; }  // rain in mm/h
   Shares shares(V3 p, double cover) const { const V3 east = eastward(p); double fast = 0, rain = 0; if (cover > 0) smooth(N, p, [&](size_t q, double w) { fast += w * length(decks.wind(0, q, east, cross(p, east))); rain += w * decks.rain(q); }); return shares(cover, fast, rain); }
   std::vector<Sheet> kinds;
   // The tile is shown in pieces, each round a middle of its own, turned with its wind. So nothing repeats
@@ -35,7 +35,7 @@ struct WeatherClouds {
   std::vector<Seed> seeds, ice_seeds;
   template <class Take> static void smooth(int64_t n, V3 p, Take take) { const FacePoint at = locate(p); const double X = (at.a + 1) * double(n) / 2, Y = (at.b + 1) * double(n) / 2; const int64_t x = std::min(int64_t(X), n - 1), y = std::min(int64_t(Y), n - 1); float u[3], v[3]; AirBlock::curve(float(X - double(x) - 0.5), u); AirBlock::curve(float(Y - double(y) - 0.5), v); for (int c = 0; c < 9; c++) { const Cell m = wrap(n, {at.face, x + c % 3 - 1, y + c / 3 - 1}); take(size_t((m.face * n + m.y) * n + m.x), u[c % 3] * v[c / 3]); } }  // the 9 cells round a point of a map with n cells along an edge, and how much each counts
   static Planet named(const char* name) { for (int k = 0; k < PLANETS; k++) if (!strcmp(name, NAME[k])) return Planet(k); throw std::runtime_error(std::string("no world of this name: ") + name); }
-  explicit WeatherClouds(char** from) : planet(named(from[LOW])), decks(from[LOW + 1], atof(from[LOW + 2])) {  // from: the sheets of heaps, torn sheets, closed cells, streets and rings, world, weather, steps of a thickness of 1 in it (decks.py prints them)
+  explicit WeatherClouds(char** from) : planet(named(from[LOW])), decks(from[LOW + 1], atof(from[LOW + 2])) {  // from: the sheets of heaps, torn sheets, closed cells and rings, world, weather, steps of a thickness of 1 in it (decks.py prints them)
     for (int k = 0; k < LOW; k++) { kinds.push_back(Sheet::read(from[k])); if (std::fabs(kinds[size_t(k)].width - kinds[0].width) > 1) throw std::runtime_error("sheets of different width"); }
     constexpr int64_t P = PIECES; seeds.resize(size_t(6 * P * P));
 #pragma omp parallel for collapse(2)

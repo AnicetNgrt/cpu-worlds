@@ -52,13 +52,13 @@ inline std::vector<Shape> shapes(const Source& a, const Tables& t) {
   }
   return out;
 }
-// The same for sheets of ice, which seldom break up: falling ice is drawn out along the wind, x in this tile. Patches of the simulated cells, 480 m to 16 km wide; twice as wide lasts 2^(2/3) times as long and differs nearly twice as much: fine fibres are faint. The tile holds the logarithm of the thickness itself, 0 to 255 for 3 usual deviations below to 3 above, so that four pieces can be added. The widest lasts half an hour in a wind that changes by 10 m/s on the way down. Calm and rough places alternate, 30 km wide.
+// The same for sheets of ice, which seldom break up: falling ice is drawn out along the wind, x in this tile. Patches of the simulated cells, 480 m to 31 km wide; twice as wide lasts 2^(2/3) times as long and differs nearly twice as much: fine fibres are faint. The tile holds the logarithm of the thickness itself, 0 to 255 for 3 usual deviations below to 3 above, so that four pieces can be added. The widest lasts half an hour in a wind that changes by 10 m/s on the way down. Calm and rough places alternate, 30 km wide.
 inline std::vector<Shape> ice(const std::vector<Shape>& cells, double wide_tile) {
   constexpr int64_t n = SIDE; std::vector<float> sum(size_t(n * n)), low(sum.size()), wider, rough; for (size_t q = 0; q < low.size(); q++) low[q] = -float(cells[0].rank[q]);
   auto mean = [&](std::vector<float> v, int64_t wide) { for (int pass = 0; pass < 4; pass++) { const std::vector<float> from = v; for (int64_t q = 0; q < n * n; q++) { float t = 0; for (int64_t d = 0; d < wide; d++) { const int64_t e = d - (pass / 2 ? (wide - 1) / 2 : wide / 2); t += from[size_t(pass % 2 ? ((q / n + e) & (n - 1)) * n + q % n : q / n * n + ((q % n + e) & (n - 1)))]; } v[size_t(q)] = t / float(wide); } } return v; };
-  rough = mean(low, 128); { double square = 0, all = 0; for (float e : rough) all += e; for (float& e : rough) e -= float(all / double(n * n)), square += double(e) * e; for (float& e : rough) e = std::exp(0.9f * e / float(std::sqrt(square / double(n * n)))); }
-  for (int64_t wide = 2; wide <= 64; wide *= 2) {
-    wider = mean(low, wide); std::vector<float> band(low.size()); double square = 0; const double size = double(wide) / 64, lasts = std::cbrt(size * size) * 30000 / (wide_tile / double(n)); const float keep = float(std::exp(-1 / lasts));  // lasts: columns that the wind draws it out
+  rough = mean(low, 128); { double square = 0, all = 0; for (float e : rough) all += e; for (float& e : rough) e -= float(all / double(n * n)), square += double(e) * e; for (float& e : rough) e = std::exp(0.4f * e / float(std::sqrt(square / double(n * n)))); }
+  for (int64_t wide = 2; wide <= 128; wide *= 2) {
+    wider = mean(low, wide); std::vector<float> band(low.size()); double square = 0; const double size = double(wide) / 128, lasts = std::cbrt(size * size) * 16000 / (wide_tile / double(n)); const float keep = float(std::exp(-1 / lasts));  // lasts: columns that the wind draws it out
     for (int64_t y = 0; y < n; y++) { float t = 0; for (int64_t x = 0; x < 3 * n; x++) { const size_t q = size_t(y * n + (x & (n - 1))); t = keep * t + (1 - keep) * (low[q] - wider[q]); band[q] = t; } }
     for (float e : band) square += double(e) * e;
     const float much = float(std::pow(size, 0.85) / std::sqrt(square / double(n * n))); for (size_t q = 0; q < sum.size(); q++) sum[q] += much * band[q] * rough[q];
