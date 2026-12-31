@@ -218,6 +218,7 @@ begun = set()  # programs that were fetched ahead
 class Player:
     """The program of one language. Getting ready takes it minutes, so it stays and flies every flight that comes for it."""
     all = {}  # by the program's sha256
+    ended = None  # why worker.py ended it
 
     def __init__(self, sha, towns, folder):
         settings = {k: v.replace('{game}', f'{DATA}/data').replace('{cache}', f'{DATA}/cache') for k, v in json.load(open(f'{folder}/worker.json')).items()}
@@ -275,9 +276,44 @@ class Player:
                     out, new = out + [[int(done[1]), words] for words in new], []
         return out + [[None, words] for words in new]
 
+    def memory(self, reset=False):
+        """[the most memory in MB since the last reset, with the pages of the maps that it reads, and what it holds now without them], or None if it has ended."""
+        try:
+            if reset:
+                with open(f'/proc/{self.it.pid}/clear_refs', 'w') as f:
+                    f.write('5')
+            with open(f'/proc/{self.it.pid}/status') as f:
+                have = dict(l.split(':', 1) for l in f)
+            return [int(have[k].split()[0]) >> 10 for k in ('VmHWM', 'RssAnon')]
+        except (OSError, KeyError):
+            return None
+
+    def reap(self, seconds):
+        """Waits until it has ended. The most memory that it ever had, in MB: only the one who takes its end is told. None if it still runs."""
+        until = time.time() + seconds
+        while self.it.returncode is None and time.time() < until:
+            try:
+                pid, status, used = os.wait4(self.it.pid, os.WNOHANG)
+            except ChildProcessError:  # another thread was faster
+                self.it.poll()
+                break
+            if pid:
+                self.it.returncode = os.waitstatus_to_exitcode(status)
+                return used.ru_maxrss >> 10
+            time.sleep(0.05)
+
+    def cause(self, peak):
+        """Who ended it, if it did not end by itself: worker.py, or the system for lack of memory. And its memory."""
+        said = subprocess.run(['sudo', 'journalctl', '-k', '--since', '-60s', '--no-pager', '-o', 'cat', '-g', f'Killed process {self.it.pid} '], capture_output=True, text=True).stdout.strip() if self.it.returncode == -9 else ''
+        who = self.ended or said[-400:] or ('nobody knows who ended it' if self.it.returncode == -9 else '')
+        return '. '.join(filter(None, (who, peak and f'It had up to {peak} MB'))) + '. '
+
     def fly(self, line):
         since = os.path.getsize(self.errors)
+        self.memory(reset=True)
         numbers = self.flown(line)
+        if has := self.memory():
+            numbers['peak_mb'], numbers['own_mb'] = has
         if notes := self.notes(since):
             numbers['notes'] = notes
         return numbers
@@ -294,16 +330,17 @@ class Player:
             self.stop()
             return {'error': f'the answer of the player cannot be read: {said[:600]}'}
         except OSError:
-            try:
-                self.it.wait(10)  # it is ending by itself, and how it does is what we want to know
-            except subprocess.TimeoutExpired:
-                pass
+            peak = self.reap(10)  # it is ending by itself, and how it does is what we want to know
+            if self.it.returncode is None:
+                self.ended = 'worker.py ended it, because it said nothing more and still ran after 10 s'
+                self.it.kill()
+                peak = self.reap(60)
             self.stop()
             said = open(self.errors, errors='replace').read()
             crash = said.find('PLAYER died of signal')  # see player.cpp. Without that the system may still know where it was
             if crash < 0 and self.it.returncode in (-7, -11):
                 said += subprocess.run("sudo journalctl -k --since -60s --no-pager -o cat | grep segfault | tail -n 1", shell=True, capture_output=True, text=True).stdout
-            return {'error': f'the player ended with {self.it.returncode}: ' + (said[max(0, crash - 200):crash + 6000] if crash >= 0 else said[-400:])}
+            return {'error': f'the player ended with {self.it.returncode}: {self.cause(peak)}' + (said[max(0, crash - 200):crash + 6000] if crash >= 0 else said[-400:])}
 
     def stop(self):
         self.it.kill()
@@ -394,6 +431,7 @@ def do(job):
             if no == 2 and left and not over.is_set():  # one no may only mean that the result was faster than the question
                 off.set()
                 for player in list(Player.all.values()):
+                    player.ended = 'worker.py ended it, because the queue no longer wants its job'
                     player.it.kill()
     threading.Thread(target=still, daemon=True).start()
     try:
@@ -437,8 +475,11 @@ def do(job):
                 numbers = player.fly(f"{track} {job['pictures']} {shown if timed else film}") if player else {'error': 'its player ended before'}
                 if alone or off.is_set() or not Player.all or not numbers.get('error', '').startswith('the player ended with -9:'):
                     break
+                beside = numbers['error'][:800]
                 for other in list(Player.all.values()):  # memory ran out beside them, which says nothing about this one: it flies once more alone
                     other.stop()
+            if alone:
+                numbers['beside'] = beside  # how it ended while others were there
             numbers['noise'] = round(numbers.get('stolen_s', 0) / max(0.1, numbers.get('drawing_s', 0)) / os.cpu_count(), 4)
             numbers['towns'] = len(player.towns) if player else 0
             numbers['cpu'] = cpu
