@@ -5,6 +5,8 @@
 #define main worker_main
 #include "main.cpp"
 #undef main
+// The benchmark replay checks individual views through the same camera validator as the live worker.
+using puller::sound;
 #include "page-glow.hpp"
 #include <dirent.h>
 #include <linux/perf_event.h>
