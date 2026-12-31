@@ -11,4 +11,7 @@ int peri_rt_weather(void*, const void*) { return 1; }
 int peri_rt_packets(const float*, float, int, int, int, int, int, float*) { return 0; }
 int peri_rt_film(const float*, const uint32_t*, const float*, uint8_t*, int) { return 0; }
 int peri_rt_j420(const uint8_t*, int, uint8_t*, int, uint8_t*, int, uint8_t*, int, int, int) { return 0; }
+// The player's crash report. FTLC cannot walk the stack and does not mark where the program begins and ends, so it says the signal and the address only.
+int backtrace(void**, int) { return 0; }
+char __executable_start, etext;
 }

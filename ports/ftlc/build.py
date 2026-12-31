@@ -5,7 +5,7 @@ ONLY=scene,gorge build.py OUT   compiles only these again, to try a change. FTLC
 FTLC links only what FTLC compiled, and puts all units together before it makes machine code. So what game/build.py does with
 objects is done here with names: each town gets its own namespaces, and a table of its functions under the number of its slot.
 """
-import concurrent.futures as cf, json, os, re, shutil, subprocess, sys
+import concurrent.futures as cf, fcntl, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
@@ -198,6 +198,9 @@ void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i]
 
 
 def main(out):
+    os.makedirs(game.OUT, exist_ok=True)
+    alone = open(f'{WORK}.lock', 'w')
+    fcntl.flock(alone, fcntl.LOCK_EX)  # whoever began a build may be gone while it goes on, and two at once write over each other's files
     os.makedirs(WORK, exist_ok=True)
     steps, t = game.steps(), game.load('places/places.json')
     draw = steps['draw'][1]
