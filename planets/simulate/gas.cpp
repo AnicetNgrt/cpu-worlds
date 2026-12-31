@@ -340,25 +340,41 @@ void gas(World& world, World& base, const GasRules& R, double rotations) {
   }
 }
 
-// The game's sheet: longitude from -180 to 180 degrees with the first column again at the end, then latitude from south to north, middles of cells.
-void gas_sheet(World& w, const GasRules& R, const char* path) {
+// One moment for the live game, format in game/scene/render/advection.hpp. Longitude from -180 to 180 degrees, latitude from south to north, middles of cells.
+void gas_frame(World& w, const GasRules& R, FILE* file) {
   const Shape s(w.grid.n, w.grid.radius); vector<float> f[7]; for (int v = 0; v < 7; v++) f[v].resize(6 * s.W * s.W), load(f[v], s.n, w, TOP[v]), fill(s, f[v]);
   vector<float> spin(f[0].size()); const int64_t W = s.W, n = s.n;
 #pragma omp parallel for collapse(2)
-  for (int k = 0; k < 6; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) {  // turning of the air: wind along the four walls, divided by the area
-    const int64_t c = (k * W + j + H) * W + H + i; auto wind = [&](int64_t a) { return V3{0.5 * (f[1][c] + f[1][a]), 0.5 * (f[2][c] + f[2][a]), 0.5 * (f[3][c] + f[3][a])}; };
-    auto corner = [&](int x, int y) { return unit(FACE_N[k] + FACE_U[k] * s.te[i + x] + FACE_V[k] * s.te[j + y]); }; const V3 a = corner(0, 0), b = corner(1, 0), d = corner(1, 1), e = corner(0, 1);
-    spin[c] = float(s.R * s.inv[j * n + i] * (dot(wind(c - W), b - a) + dot(wind(c + 1), d - b) + dot(wind(c + W), e - d) + dot(wind(c - 1), a - e)));
-  }
-  fill(s, spin); const int64_t wide = 2048, high = 1024; vector<uint32_t> out((wide + 1) * high);
+  for (int k = 0; k < 6; k++)
+    for (int64_t j = 0; j < n; j++)
+      for (int64_t i = 0; i < n; i++) {  // turning of the air: wind along the four walls, divided by the area
+        const int64_t c = (k * W + j + H) * W + H + i; auto wind = [&](int64_t a) { return V3{0.5 * (f[1][c] + f[1][a]), 0.5 * (f[2][c] + f[2][a]), 0.5 * (f[3][c] + f[3][a])}; };
+        auto corner = [&](int x, int y) { return unit(FACE_N[k] + FACE_U[k] * s.te[i + x] + FACE_V[k] * s.te[j + y]); }; const V3 a = corner(0, 0), b = corner(1, 0), d = corner(1, 1), e = corner(0, 1);
+        spin[c] = float(s.R * s.inv[j * n + i] * (dot(wind(c - W), b - a) + dot(wind(c + 1), d - b) + dot(wind(c + W), e - d) + dot(wind(c - 1), a - e)));
+      }
+  fill(s, spin); const double pi = 3.14159265358979;
+  auto chart = [&](int64_t wide, auto put) {
 #pragma omp parallel for
-  for (int64_t j = 0; j < high; j++) for (int64_t i = 0; i <= wide; i++) {
-    const double pi = 3.14159265358979, east = double(i % wide) / double(wide) * 2 * pi - pi, north = (double(j) + 0.5) / double(high) * pi - pi / 2; const FacePoint p = locate({std::cos(north) * std::cos(east), std::cos(north) * std::sin(east), std::sin(north)});
-    const double x = (p.a + 1) * double(n) / 2 - 0.5 + H, y = (p.b + 1) * double(n) / 2 - 0.5 + H; const int64_t X = int64_t(x), Y = int64_t(y), c = (p.face * W + Y) * W + X; const float u = float(x - double(X)), v = float(y - double(Y));
-    auto read = [&](const vector<float>& a) { return (1 - v) * ((1 - u) * a[c] + u * a[c + 1]) + v * ((1 - u) * a[c + W] + u * a[c + W + 1]); }; auto byte = [](float q) { return uint32_t(std::clamp(q, 0.f, 1.f) * 255 + 0.5f); };
-    out[j * (wide + 1) + i] = byte(1.15f * read(f[ICE]) - 0.19f) | byte(1.1f * read(f[HAZE]) + 0.19f) << 8 | byte(0.5f + 0.5f * read(spin) / float(R.spin)) << 16 | byte(2.4f * (read(f[0]) - 1) + 0.32f) << 24;  // in the ranges its colours were made for
+    for (int64_t j = 0; j < wide / 2; j++) for (int64_t i = 0; i < wide; i++) {
+      const double east = (double(i) + 0.5) / double(wide) * 2 * pi - pi, north = (double(j) + 0.5) / double(wide) * 2 * pi - pi / 2; const FacePoint p = locate({std::cos(north) * std::cos(east), std::cos(north) * std::sin(east), std::sin(north)});
+      const double x = (p.a + 1) * double(n) / 2 - 0.5 + H, y = (p.b + 1) * double(n) / 2 - 0.5 + H; const int64_t X = int64_t(x), Y = int64_t(y), c = (p.face * W + Y) * W + X; const float u = float(x - double(X)), v = float(y - double(Y));
+      put(j * wide + i, east, north, [&](const vector<float>& a) { return (1 - v) * ((1 - u) * a[c] + u * a[c + 1]) + v * ((1 - u) * a[c + W] + u * a[c + W + 1]); });
+    }
+  };
+  auto byte = [](float q) { return uint32_t(std::clamp(q, 0.f, 1.f) * 255 + 0.5f); }; auto save = [&](const auto& a) { if (fwrite(a.data(), sizeof(a[0]), a.size(), file) != a.size()) throw std::runtime_error("cannot write the film"); };
+  int64_t wide = 4096; vector<uint32_t> sheet(size_t(wide * wide / 2));  // in the ranges the game's colours were made for
+  chart(wide, [&](int64_t o, double, double, auto read) { sheet[o] = byte(1.15f * read(f[ICE]) - 0.19f) | byte(1.1f * read(f[HAZE]) + 0.19f) << 8 | byte(0.5f + 0.5f * read(spin) / float(R.spin)) << 16 | byte(2.4f * (read(f[0]) - 1) + 0.32f) << 24; });
+  for (; wide >= 512; wide /= 2) {  // then half as fine, three times
+    save(sheet); vector<uint32_t> half(sheet.size() / 4); const int64_t m = wide / 2;
+    for (int64_t j = 0; j < m / 2; j++) for (int64_t i = 0; i < m; i++) for (int v = 0; v < 32; v += 8) { const int64_t c = 2 * (j * wide + i); half[j * m + i] |= (((sheet[c] >> v & 255) + (sheet[c + 1] >> v & 255) + (sheet[c + wide] >> v & 255) + (sheet[c + wide + 1] >> v & 255) + 2) / 4) << v; }
+    sheet.swap(half);
   }
-  FILE* file = fopen(path, "wb"); if (!file || fwrite(out.data(), 4, out.size(), file) != out.size() || fclose(file)) throw std::runtime_error(std::string("cannot write ") + path);
+  vector<uint16_t> wind(2 * 1024 * 512); auto word = [](double v) { return uint16_t(std::lround(std::clamp(v * 64, -32767., 32767.)) + 32768); };
+  chart(1024, [&](int64_t o, double east, double north, auto read) {
+    const V3 u{read(f[1]), read(f[2]), read(f[3])}, e{-std::sin(east), std::cos(east), 0}, up{-std::sin(north) * std::cos(east), -std::sin(north) * std::sin(east), std::cos(north)};
+    wind[2 * o] = word(dot(u, e)), wind[2 * o + 1] = word(dot(u, up));
+  });
+  save(wind);
 }
 
 void gas_finer(World& from, World& to) {

@@ -6,6 +6,8 @@
  "PERI_ALIEN_BOTANY": "1",
  "PERI_ALLUVIUM": "1",
  "PERI_ARMADA": "1",
+ "PERI_AURELIA": "{game}/maps/763382bef9629acb-clouds-of-aurelia.pack",
+ "PERI_AURELIA_CACHE": "{cache}",
  "PERI_BEAM_FIELD": "1",
  "PERI_BERTHS": "31",
  "PERI_BIOSPHERE": "{game}/maps/8c8736a7d3b5ca64-pelagos.pve",

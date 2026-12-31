@@ -45,4 +45,4 @@ Names and units of [`layers.def`](../state/layers.def) come first. Extra fields:
 | `born`, `vent` | year | vesper | when the lava on top came out; when a vent last opened here. Counted from the start of the simulation |
 | `supply` | 1 | vesper | how strongly hot rock rises below |
 
-**Aurelia for the live game:** `aurelia <data> sheet <level> <file>` writes the sheet its renderer reads, `eddies` the turbulence cube for [`live/aurelia.hpp`](../live/aurelia.hpp).
+**Aurelia for the live game:** `aurelia <data> film <level> <moments>` writes the clouds of the next hours, `eddies` a cube of small turbulence. [`live/aurelia_film.cpp`](../live/aurelia_film.cpp) draws finer threads with the simulated wind and packs both into the game's file `PERI_AURELIA`, about a quarter of an hour on 16 cores. `check/gas_sheet.py` makes a picture of the film. The renderer reads it in [`advection.hpp`](../../game/scene/render/advection.hpp).

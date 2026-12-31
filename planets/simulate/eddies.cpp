@@ -79,7 +79,7 @@ int main(int argc, char** argv) {
   }
   double far = 0, most = 0; for (auto& f : from) for (float x : f) far += x * x, most = std::max<double>(most, std::fabs(x)); printf("air moved %.3f cube widths, at most %.2f\n", std::sqrt(far / ALL), most);
   vector<int16_t> out(3 * ALL); for (int64_t o = 0; o < ALL; o++) for (int v = 0; v < 3; v++) out[3 * o + v] = int16_t(std::lround(std::clamp(from[v][o], -0.999f, 0.999f) * 32767));
-  // For the live game: half as fine, three numbers of 10 bits in a word. Read by live/aurelia.hpp.
+  // For the live game: half as fine, three numbers of 10 bits in a word. For live/aurelia_film.cpp.
   const int64_t h = N / 2; std::vector<uint32_t> game(size_t(h * h * h));
   for (int64_t c = 0; c < h * h * h; c++) for (int v = 0; v < 3; v++) {
     double sum = 0; for (int k = 0; k < 8; k++) sum += out[size_t(((((c / h / h) * 2 + (k >> 2)) * N + (c / h % h) * 2 + (k >> 1 & 1)) * N + c % h * 2 + (k & 1)) * 3 + v)];

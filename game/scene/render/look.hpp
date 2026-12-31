@@ -200,7 +200,7 @@ __attribute__((noinline)) Transfer angular(const Angular& sky,const Camera& cam,
         Aurelia gas(cam,false);
         gas.lightAtTime(p.time);
         gas.o=V(p.at);
-        gas.travel=met::Transport(f,p.time);
+        gas.carried(p.time);
         Transfer t=gas.available(dir,width);
         if(ptr){ptr->values[i]=t;ptr->solar[i]=solar;ptr->index[i]=p.index;}
         return t;

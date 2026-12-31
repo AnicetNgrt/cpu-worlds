@@ -86,9 +86,15 @@ Exact answers for comparison (`make gas_deep`): a wave of degree 5 is off by 0.6
 
 ## In the live game
 
-The game draws Aurelia from a sheet of 2,048 x 1,024 cells: ice, haze, turning, height. Its weather program filled it with sine-shaped bands, noise and 1,103 seeded vortices. `aurelia <data> sheet` writes the same sheet from the simulated cloud layer. `live/aurelia.hpp` reads it where the air came from, so folds of 100, 12 and 1.5 km grow out of real bands. The renderer's own noise, which drew herringbone hair over the whole planet, then only starts below a few kilometres.
+The game draws the clouds from a **film** of the simulation: 6 moments of its finest level (cells of 24.5 km), 80 minutes of weather apart. Each moment has ice, haze, turning and height for 4,096 x 2,048 places and the wind for 1,024 x 512. Weather runs 40 times faster than the clock, so a moment passes in 2 minutes and the film starts again after 12. Between two moments the renderer moves the air of both with the wind to the present and blends them. Eddies of 600 and 100 km come from the cube below. Seen from more than about 600 km away the wide ones also carry the billows of convection, which draws them into curls. The noise that covered the planet before now only fills in what is closer than about 5,000 km.
 
-Seen from 9,000 to 30,000 km this looks like a gas planet for the first time. From 2,500 km it is still too soft: there the game of today shows more. The sheet does not move yet: the simulation has to run inside the weather program.
+**Only from above.** The film is what an eye sees from 1,100 km up. Its clouds have no towers yet, and from 200 to 700 km they cost a quarter more to draw than the older weather grid. From 1,100 down to 800 km one passes softly into the other. This ends when simulated towers exist.
+
+**Threads** (`live/aurelia_film.cpp`): cells of 24.5 km hold nothing narrower than about 100 km. So the ice is carried for 6 more days by the simulated wind, on cells of 12 km. Shear draws it out, vortices wind it up. What comes out narrower than about 300 km joins the ice of the film. Nothing is painted.
+
+**The cities** float in fixed places. The map is turned so that the clouds stay 33 to 60 km under every city in every moment, sky and rings open above. Among such turns the one with the most varied and whitest air round the cities is taken. That is for the day when the film reaches down to them.
+
+**Still from the old weather grid:** how much cloud water there is at each height, how much light comes through, and the great storm. The simulated storm of the same size cannot be found any more in these moments, about 95 turns of the planet after it was added.
 
 Known limits: two layers only; storms are round when they are born; no flattening; like every model of this kind, the wind at the equator tends to blow west [10], on Jupiter it blows east.
 

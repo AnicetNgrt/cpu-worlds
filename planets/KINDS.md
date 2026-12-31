@@ -77,8 +77,8 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 
 | Kind | What makes it | Space | 60 km | 3 km | 200 m | 2 m | 30 cm | Worst fault |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Bands and jets | fast turning, heat from inside | o | o | o | o | - | - | herringbone from space, combed fur from 3,000 km |
-| Storms and eddies | shear between bands, merging | o | o | o | o | - | - | as above |
+| Bands and jets | fast turning, heat from inside | n | o | o | o | - | - | below 1,000 km still the old weather: like fur, many fine hairs of one size, no billows |
+| Storms and eddies | shear between bands, merging | n | o | o | o | - | - | no great storm; as above |
 | Clouds you fly into | ammonia, brown sulphide, water, each at its height | o | o | o | o | o | - | streaked in one direction; 6.5 of 9 pass deep inside, mostly because dark blur hides everything |
 | Rings from afar | gaps and waves made by moons | o | o | - | - | - | - | woven, brushed; rocks throw shadows on it from 300 km |
 | Ring pieces | lumps of ice that collide and clump | - | - | - | o | o | o | a solid floor with rocks laid on it |

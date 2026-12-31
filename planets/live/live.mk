@@ -19,6 +19,9 @@ $(OUT)/live_maps: live/maps.cpp live/frame.hpp simulate/plants.hpp plants/kinds.
 $(OUT)/live_cover: live/cover.cpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 .PHONY: cinder-map
 cinder-map: $(OUT)/cinder-map
+.PHONY: aurelia-film
+aurelia-film: $(OUT)/aurelia-film
+$(OUT)/aurelia-film: live/aurelia_film.cpp $(GAME)/render/film-pack.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) -ffast-math $< -o $@
 $(OUT)/cinder-map: live/cinder-map.cpp $(STATE) state/world.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/cinder-map.cpp -o $@
 $(OUT)/live_lakes: live/lakes.cpp live/balance.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/live_valleys: live/valleys.cpp live/balance.hpp $(GAME)/render/valley-file.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/valleys.cpp simulate/rivers.cpp -o $@

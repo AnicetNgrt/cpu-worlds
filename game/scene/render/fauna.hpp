@@ -101,11 +101,9 @@ struct Menagerie:HabitatWater {
         met::Tracer tracers{.5f,.5f,0,0};
         F visible=1.f,pair=1.f,diffuse=0.f;
         if(weather.valid()){
-            auto cell=met::material(n,air.u,air.axis);
-            met::Drift circulation{V(0),V(0)};
-            auto drift=air.travel.to?air.travel.query(cell,&circulation):met::Drift{V(0),V(0)};
-            if(weather.hasPlumes())tracers=met::tracers(weather,fraction,cell);
-            if(air.travel.gyres)wind=air.advected(tracers,circulation);
+            const auto [gas,drift,flow,shear]=air.travel.at(n,air.u,air.axis,F(.000013f));
+            tracers=gas;
+            if(air.travel.gyres)wind=air.advected(tracers,flow,shear);
             Aurelia::Turbulence detail{};
             auto field=air.condensate<false>(q,n,h,F(.000013f),wind,weather,fraction,tracers,drift,detail);
             visible=sat(field.lit);pair=sel(field.rim<0.f,visible,sat(field.rim));diffuse=sat(field.bounce);

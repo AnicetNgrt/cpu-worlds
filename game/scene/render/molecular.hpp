@@ -80,17 +80,19 @@ struct Molecular {
         const F num=1.f+den;
         return V(num/(1.f+den*loss.x),num/(1.f+den*loss.y),num/(1.f+den*loss.z));
     }
-    static V radiation(const Column& column,const AtmosphereSample& a,const LocalWind& wind,
+    static V radiation(const met::Transport& t,const Column& column,const AtmosphereSample& a,const LocalWind& wind,
                        const met::Tracer& sheet,F h,F solar,F other,F ring,const Backlight& back,
                        const Phase& main,const Phase& amber,F mainPower,F rimPower,F view,F air,F cloud,F opacity,F upstream,F boundary){
         const F upward=smooth(-.044f,.122f,h);
-        const F sulphur=sat(.49f+.59f*(sheet.soot-sheet.wet)+.39f*wind.storm-.34f*upward+
-                            .35f*(a.heat-.56f)-.74f*(a.bright-.48f)-.088f*a.cover);
+        const F sulphur=sat(t.above(.49f,.48f)+t.above(.59f,.45f)*(sheet.soot-sheet.wet)+t.above(.39f,.2f)*wind.storm-.34f*upward+
+                            .35f*(a.heat-.56f)-t.above(.74f,.55f)*(a.bright-.48f)-.088f*a.cover);
         const V halo=back.fill*back.fill;
-        const F dye=sat(1.14f*sulphur+.41f*.46f*(.63f-a.bright+.22f*wind.belt-.4f*a.cover));
+        // Dry air without haze is clear and lets the blue below shine through.
+        const F clear=t.film*.8f*sat(3.f-6.f*sheet.wet)*sat(4.f-7.f*sheet.soot);
+        const F dye=sat(t.above(1.14f,1.05f)*sulphur+.41f*.46f*(.63f-a.bright+.22f*wind.belt-.4f*a.cover))*(1-clear);
         const V hydrogen=mix(V(.941f,.976f,1.114f),V(.317f,.871f,1.989f),upward);
         const V residue=mix(V(1.f,.97f,.92f),V(.973f,.467f,.175f),dye);
-        const V pigment=mix(V(1.027f,1.008f,.995f),V(.811f,.385f,.16f),dye);
+        const V pigment=mix(V(1.027f,1.008f,.995f),V(t.above(.811f,.8f),t.above(.385f,.42f),t.above(.16f,.2f)),dye);
         const F deep=smooth(.064f,-.062f,h);
         const V returnPath=mix(V(1.f),V(.713f,.876f,.952f),deep);
         const V molecular=hydrogen*(column.molecule*.25f);

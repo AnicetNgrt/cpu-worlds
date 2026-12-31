@@ -83,11 +83,16 @@ struct Aurelia {
         rimPower=float(second*scale);
     }
     met::Transport travel;
+    // Clouds and winds of that moment, as seen from o.
+    void carried(double when){
+        travel=met::Transport(atmosphere::fields[1],when,std::sqrt(o.x.v[0]*o.x.v[0]+o.y.v[0]*o.y.v[0]+o.z.v[0]*o.z.v[0])-R);
+    }
 #include "flash.hpp"
-    explicit Aurelia(const Camera& c,bool strikes=true):axis(ringAxis()),k(key()),time(c.time),travel(atmosphere::fields[1],c.preciseTime()),arcs(c,strikes){
+    explicit Aurelia(const Camera& c,bool strikes=true):axis(ringAxis()),k(key()),time(c.time),arcs(c,strikes){
         lightAtTime(c.preciseTime());
         V loc=V(c.pos)-V(world[1].pos);
         o=c.nearBody==1?V(float(c.nearEye[0]),float(c.nearEye[1]),float(c.nearEye[2])):loc;
+        carried(c.preciseTime());
         u=norm(cross(axis,V(eye)));
         v=cross(V(eye),u);
     }

@@ -66,6 +66,14 @@ struct Gas {
         return {mix(liquid,b.liquid,t),mix(light,b.light,t),mix(tint,b.tint,t),mix(heat,b.heat,t),mix(indirect,b.indirect,t)};
     }
 };
+// Four bytes that start at any byte.
+inline I bytes(const void* src,I slot){
+#if defined(__AVX512F__)
+    return _mm512_i32gather_epi32(slot,src,1);
+#else
+    return _mm512_i32gather_epi32(reinterpret_cast<const int*>(src),slot,1);
+#endif
+}
 inline I word(const uint32_t* src,I slot){
 #if defined(__AVX512F__)
     return _mm512_i32gather_epi32(slot,src,4);

@@ -568,7 +568,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     const auto& weather=airSeed.weather;
     const auto& giant=airSeed.giant;
     if(peri_air87_draw)peri_air87_draw(atmosphere::fields,&c,weather[4].dynamic,
-                                      weather[4].tau,giant.travel.to!=nullptr,nimbus::synopticWind(),
+                                      weather[4].tau,giant.travel.gyres,nimbus::synopticWind(),
                                       synoptic::circulation.current.header.sequence);
 // civ{ first of all threads: the town of this moment, kept in its own store. The others need it last, so nobody waits while there is other work.
     if(task==0&&::civ::on()&&c.nearBody>=0&&c.nearBody<=4){

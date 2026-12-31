@@ -1,6 +1,7 @@
 // The air of a gas planet: two rotating layers on the sphere, driven by storms that inner heat sets off.
 // Science and numbers: rules/aurelia.md. Every field of the state is listed in simulate/README.md.
 #pragma once
+#include <cstdio>
 #include "../state/world.hpp"
 namespace cw {
 struct GasRules {
@@ -23,8 +24,8 @@ void gas_spin_up(World& base, const GasRules& rules, double rotations);
 void gas_oval(World& base, const GasRules& rules);
 // Clouds and deep air together. Goes on from the fields in `world`, or starts with an even cloud layer that moves with the deep air.
 void gas(World& world, World& base, const GasRules& rules, double rotations);
-// Writes the sheet the live game draws Aurelia from (2049 x 1024 x 4 bytes): ice, haze, turning of the air (128 is none), height of the clouds.
-void gas_sheet(World& world, const GasRules& rules, const char* path);
+// Adds one moment of the cloud layer to the film the live game draws Aurelia from.
+void gas_frame(World& world, const GasRules& rules, FILE* film);
 // The same cloud layer on cells half as wide.
 void gas_finer(World& from, World& to);
 }  // namespace cw

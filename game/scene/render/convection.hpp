@@ -41,7 +41,14 @@
         Origin a(V(ax,ay,az)),b(V(bx,by,bz));
         return {Noise(a.sum).sample(a),Noise(b.sum).sample(b)};
     }
-    static inline LatticePair paired(V a,V b){
+    static __attribute__((noinline)) F oneAt(F x,F y,F z){return lattice(x,y,z);}
+    // Three quarters of the time the clouds carry one history only.
+    inline LatticePair paired(V a,V b)const{
+        if(travel.one<=0||travel.two<=0){
+            const V& p=travel.two<=0?a:b;
+            const F only=oneAt(p.x,p.y,p.z);
+            return {only,only};
+        }
         return pairAt(a.x,a.y,a.z,b.x,b.y,b.z);
     }
 // Fixed physical pressure integration from the observer to the far
@@ -158,14 +165,13 @@ struct LocalWind {
     V flow;
     V strain=V(0);
 };
-inline LocalWind advected(met::Tracer cloud,met::Drift circulation)const{
-    const V shear=circulation.b;
+inline LocalWind advected(met::Tracer cloud,V flow,V shear)const{
     const F strain=sat(dot(shear,shear)*.0042f);
     const F wet=cloud.wet-cloud.soot;
     const F pigment=smooth(-.11f,-.79f,wet)*(.82f+.18f*strain);
     const F cell=sat(.49f*strain+.31f*absF(cloud.spin)+.19f*absF(cloud.top));
     const F layer=smooth(-.19f,.81f,cloud.top);
-    return {1-layer,pigment,cell,wet,cloud.spin,circulation.a,shear};
+    return {1-layer,pigment,cell,wet,cloud.spin,flow,shear};
 }
 inline LocalWind wind(V n)const{
     const F x=dot(n,u)*(R/1.82f),y=dot(n,v)*(R/1.09f);
@@ -229,7 +235,7 @@ template<bool coarse> inline Turbulence billows(V swept,F width,F main,F detail)
 struct Filament {
     F width;
     F mid,shorter,grain;
-    explicit Filament(F x):width(x),mid(smooth(.024f,.003f,x)),
+    Filament(F x,const met::Transport& t):width(x),mid(smooth(t.above(.024f,.0035f),t.above(.003f,.0006f),x)),
                             shorter(smooth(.007f,.00085f,x)),grain(smooth(.003f,.00039f,x)){}
 };
 // Deform the full turbulent spectrum in the material frame. An
@@ -240,7 +246,9 @@ struct Filament {
 // The two parcels follow independent advection histories. Advance
 // each band on both histories before either parcel needs the next
 // band's result. They share the exact same footprint and filter.
-template<bool coarse> inline void intertwined(const V& swept0,const V& swept1,F width,F main,F detail,const Filament& band,
+// The simulated eddies fold the parent modes (fold0, fold1). Detail finer than
+// they are grows on the folded billows and keeps its own upright form.
+template<bool coarse> inline void intertwined(const V& swept0,const V& swept1,const V& fold0,const V& fold1,F width,F main,F detail,const Filament& band,
                                              const V& chord,Turbulence& first,Turbulence& next)const{
     // Every other band has narrower support than the parent mode.
     if(!any(main>0)){
@@ -256,10 +264,10 @@ template<bool coarse> inline void intertwined(const V& swept0,const V& swept1,F 
     const V sheet0=swept0-rise0;
     const V sheet1=swept1-rise1;
     auto level=[&](V x){return x*(1.f+(.5f/(R*R))*(R*R-dot(x,x)));};
-    const V body0=level(sheet0-chord);
-    const V body1=level(sheet1-chord);
-    const V middle0=level(sheet0-chord*0.72f);
-    const V middle1=level(sheet1-chord*0.72f);
+    const V body0=level(sheet0+fold0-chord);
+    const V body1=level(sheet1+fold1-chord);
+    const V middle0=level(sheet0+fold0-chord*0.72f);
+    const V middle1=level(sheet1+fold1-chord*0.72f);
     const V filamentBase0=level(sheet0-chord*0.24f);
     const V filamentBase1=level(sheet1-chord*0.24f);
     V major0=body0*0.35f+axis*(dot(body0,axis)*0.21f)+rise0*0.69f+offset0;
@@ -349,27 +357,19 @@ template<bool coarse,bool resolve=false> __attribute__((noinline)) AtmosphereSam
     const bool live=f.hasPlumes();
     // Preserve the parent modes. Resolve the tilted filament and its
     // shorter descendants at the same support used in the humidity moments.
-    const Filament band(hi(width,projectedWidth));
-    F main=live?smooth(.098f,.011f,width):F(1);
-    F detail=live?smooth(.036f,.0033f,width):F(1);
+    const Filament band(hi(width,projectedWidth),travel);
+    F main=live?smooth(travel.above(.098f,.005f),travel.above(.011f,.0008f),width):F(1);
+    F detail=live?smooth(travel.above(.036f,.0045f),travel.above(.0033f,.0007f),width):F(1);
     Turbulence cloudlet;
     if(!coarse || any(shared<1.f)){
-        if(travel.to){
+        if(travel.gyres){
             // Maintain coherent sub-voxel advection when looking into or along
             // a jet. Each bank carries its own three-dimensional inverse map.
             // Shift the second origin to decorrelate the histories.
             Turbulence first,next;
-            if(travel.gyres){
-                // The solver carries both transverse components and
-                // the vertical shear between the two pressure strata.
-                const V shear=w.strain*(0.013f*(h-.052f));
-                const V p=pos-shear;
-                intertwined<coarse&&!resolve>(p-drift.a,p-drift.b,width,main,detail,band,w.flow,first,next);
-            }else{
-                const V swept=pos-w.flow*(.223f*h+.036f*w.streamline+.028f*sheet.spin);
-                first=billows<coarse>(swept-drift.a,width,main,detail);
-                next=billows<coarse>(swept-drift.b+V(1.13f,-.89f,.77f),width,main,detail);
-            }
+            // The wind also turns with height between the two pressure strata.
+            const V p=pos-w.strain*(0.013f*(h-.052f));
+            intertwined<coarse&&!resolve>(p-drift.a,p-drift.b,drift.foldA,drift.foldB,width,main,detail,band,w.flow,first,next);
             auto blend=[&](F a,F b){return a*travel.one+b*travel.two;};
             cloudlet={blend(first.a,next.a),blend(first.b,next.b),blend(first.filament,next.filament)};
         }else{
@@ -470,7 +470,7 @@ template<bool coarse,bool resolve=false> __attribute__((noinline)) AtmosphereSam
         gas.liquid=gas.liquid*amount;
         gas.light=sat(gas.light*hi(.2f,1-(amount-1)*(1-gas.light)));
         if(!coarse&&changed)rim=sat(rim*hi(.2f,1-(amount-1)*(1-rim)));
-        gas.tint=sat(.49f+.39f*(gas.tint-.5f)+.88f*moisture-.57f*soot+.23f*sheet.top+.137f*sheet.spin);
+        gas.tint=sat(.49f+.39f*(gas.tint-.5f)+travel.above(.88f,.79f)*moisture-travel.above(.57f,.51f)*soot+.23f*sheet.top+.137f*sheet.spin);
         gas.heat=gas.heat+.12f*soot+.046f*sheet.spin;
         cover=cover+.21f*sheet.top+.13f*sheet.spin;
     }
@@ -1590,8 +1590,8 @@ inline void footprint(Footprint& cache,Footprint::Line& line,const Camera& cam,i
             Aurelia solve(cam,false);
             solve.lightAtTime(time);
             solve.pressureTime=Fixed::weather(time,3);
-            solve.travel=met::Transport(atmosphere::fields[1],solve.pressureTime);
             if(sensor.active)solve.o=V(sensor.eye[bin&(Fixed::bins-1)]);
+            solve.carried(solve.pressureTime);
             return solve.available(d,w);
         });
         F flash=ignition(d);
@@ -1809,8 +1809,8 @@ inline void accumulate(Beam& cache,const Camera& cam,int kx,int ky,V d,F p,
             Aurelia solve(cam,false);
             solve.lightAtTime(when);
             solve.pressureTime=Fixed::weather(when,clock);
-            solve.travel=met::Transport(f,solve.pressureTime);
             solve.o=V(eye);
+            solve.carried(solve.pressureTime);
             solve.arcs.count=group.count;
             for(int i=0;i<group.count;i++){
                 auto& a=solve.arcs.items[i];
@@ -1836,8 +1836,8 @@ inline void accumulate(Beam& cache,const Camera& cam,int kx,int ky,V d,F p,
             };
             solve.lightAtTime(at(when));
             solve.pressureTime=at(Fixed::weather(when,clock));
-            solve.travel=met::Transport(atmosphere::fields[1],solve.pressureTime);
             if(sensor.active)solve.o=V(layer?sensor.site[chosen][cell]:origin);
+            solve.carried(solve.pressureTime);
             Transfer part{V(0),F(1),F(100000)};
             solve.march(d,p,color,depth,&part,nullptr,&band,cache.face>>1);
             return part;
@@ -2389,8 +2389,8 @@ __attribute__((noinline)) void sheetNode(Beam& cache,const Camera& cam,int axis,
             Aurelia solve(cam,false);
             solve.lightAtTime(when);
             solve.pressureTime=pressureWhen;
-            solve.travel=met::Transport(f,pressureWhen);
             solve.o=V(eye);
+            solve.carried(pressureWhen);
             solve.pressureSlab=true;
             ray.pupil=0;
             solve.pupil=&ray.pupil;
@@ -2497,19 +2497,14 @@ __attribute__((noinline)) void sheetNode(Beam& cache,const Camera& cam,int axis,
         const F scale=mask(1.f-d/hi(projection,.012f),projection<1000.f)*(1.f/pitch);
         const float project=v[axis]/(std::abs(base)<.001f?.001f:base);
         F dx=scale*(v[ax]-project*x),dy=scale*(v[ay]-project*y);
-        // The inverse maps of the two active flow histories transport
-        // material between those epochs. Weight their displacement by
-        // their variance shares and project it onto the same plane.
-        if(travel.from){
+        // The wind carries the clouds between those epochs. Project the way they went onto the same plane.
+        if(travel.gyres){
             double dt=0;
             for(int i=0;i<acquired;i++)dt+=(epochs[i]-cam.preciseTime())*weights[i];
             if(std::abs(dt)>1.e-6){
                 const F cacheTime=projection;
                 V site=o+(axis==0?V(h,x,y):axis==1?V(y,h,x):V(x,y,h));
-                auto uv=met::material(norm(site),u,this->axis);
-                met::Transport history(f,cam.preciseTime()+dt);
-                auto now=travel.query(uv),then=history.query(uv);
-                V flow=(then.a-now.a)*sq(travel.one)+(then.b-now.b)*sq(travel.two);
+                const V flow=travel.way(norm(site),u,this->axis,dt);
                 V projected=axis==0?V(flow.y,flow.z,flow.x):axis==1?V(flow.z,flow.x,flow.y):flow;
                 F a=projected.z/(std::abs(base)<.001f?.001f:base);
                 F projective=mask(d/hi(.012f,cacheTime),cacheTime<1000.f)*(1.f/pitch);
@@ -3014,7 +3009,7 @@ struct SolarQueue {
         Mask needed;
     };
     Eye eye[limit];
-    alignas(64) float packed[28][16*limit];
+    alignas(64) float packed[34][16*limit];
     int count=0,used=0;
     void append(Mask active,const V& at,F radius,F filter,F projectedWidth,const LocalWind& wind,
                 const met::Tracer& sheet,const met::Drift& drift,const Turbulence& local){
@@ -3024,7 +3019,7 @@ struct SolarQueue {
         vector(at);put(radius);put(filter);put(projectedWidth);
         put(wind.storm);put(wind.front);put(wind.streamline);vector(wind.flow);vector(wind.strain);
         put(sheet.wet);put(sheet.soot);put(sheet.spin);put(sheet.top);
-        vector(drift.a);vector(drift.b);
+        vector(drift.a);vector(drift.b);vector(drift.foldA);vector(drift.foldB);
         put(local.a);put(local.b);put(local.filament);
         used+=__builtin_popcount(active);
     }
@@ -3044,7 +3039,7 @@ struct SolarQueue {
             const F radius=next(),filter=next(),projectedWidth=next();
             const LocalWind wind{0,next(),next(),0,next(),vector(),vector()};
             const met::Tracer sheet{next(),next(),next(),next()};
-            const met::Drift drift{vector(),vector()};
+            const met::Drift drift{vector(),vector(),vector(),vector()};
             Turbulence local{next(),next(),next()};
             const auto q=owner.condensate<true,true>(at,at*(1/radius),radius-R,filter,wind,f,tau,sheet,drift,local,0,true,projectedWidth);
             _mm512_store_ps(density+p,q.density.v);
@@ -3067,7 +3062,7 @@ struct SolarQueue {
             material.lit=mix(upstream,shadow,cell.amount);
             const LocalWind wind{0,cell.storm,0,cell.belt,0,V(0),V(0)};
             const met::Tracer sheet{cell.wet,cell.soot,0,0};
-            const auto gas=Molecular::radiation(cell.column,material,wind,sheet,cell.height,cell.solar,
+            const auto gas=Molecular::radiation(owner.travel,cell.column,material,wind,sheet,cell.height,cell.solar,
                cell.other,rings,back,key,amber,owner.mainPower,owner.rimPower,cell.view,cell.air,
                cell.cloud,cell.opacity,upstream,boundary);
             sum=sum+gas*cell.intercepted;
@@ -3172,15 +3167,11 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     // The local lift, plume density and solar solve retain their own sites.
     static constexpr bool clipPressure=true;
     const bool centered=clipPressure&&travel.gyres;
-    constexpr int maxHop=16;
-    const int hop=travel.gyres?maxHop:8;
+    constexpr int hop=16;
     const bool guideAir=f.hasPlumes();
     auto sample=[&](V m,F at){
-        auto cell=met::material(m,u,axis);
-        met::Drift circulation{V(0),V(0)};
-        const auto drift=travel.to?travel.query(cell,&circulation):met::Drift{V(0),V(0)};
-        const auto gas=met::tracers(f,tau,cell);
-        return Guide{at,travel.gyres?advected(gas,circulation):wind(m),gas,drift};
+        const auto air=travel.at(m,u,axis,at*pixel);
+        return Guide{at,travel.gyres?advected(air.gas,air.flow,air.shear):wind(m),air.gas,air.drift};
     };
     if(stage){
         remain=mask(store->trans,active);
@@ -3192,7 +3183,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     // same physical knots. The middle of each interval varies smoothly
     // even when a parcel or a slot is first encountered partway in.
     Guide fillLo{},fillHi{};
-    int fillBlock=-2*maxHop;
+    int fillBlock=-2*hop;
     // A pressure knot is an intersection with a fixed plane of the
     // planet's coordinate frame. Nearby directions now traverse nearby
     // slices through an updraft, even on a grazing path.
@@ -3290,10 +3281,10 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     // Longest visible path grazes the bottom of the atmosphere.
     // The coarsest pressure support can begin eight cells before entry.
     static_assert(4*((R+top)*(R+top)-(R+bottom)*(R+bottom))<6.60f*6.60f);
-    constexpr int limit=int(6.60f/spacing)+maxHop+8;
+    constexpr int limit=int(6.60f/spacing)+hop+8;
 #if defined(__AVX512F__)
     SolarQueue backlog;
-    const bool packable=physical&&travel.gyres&&travel.to&&!pulse.count&&!pulse.leaders.count&&firstPass==0;
+    const bool packable=physical&&travel.gyres&&!pulse.count&&!pulse.leaders.count&&firstPass==0;
 #endif
     // A pressure site has its own integration weight even when its
     // weather and illumination are evaluated alongside other sites.
@@ -3334,7 +3325,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
             return Guide{take(g.time),LocalWind{take(w.eyeDistance),take(w.storm),take(w.front),
                   take(w.belt),take(w.streamline),vector(w.flow),vector(w.strain)},
                   {take(s.wet),take(s.soot),take(s.spin),take(s.top)},
-                  {vector(g.drift.a),vector(g.drift.b)}};
+                  {vector(g.drift.a),vector(g.drift.b),vector(g.drift.foldA),vector(g.drift.foldB)}};
         };
         const V ray=vector(d);
         V pos=o+ray*t;
@@ -3343,7 +3334,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         F solar=dot(n,k),width=hi(.000018f,t*take(sensor));
         LocalWind w;
         met::Tracer sheet;
-        met::Drift drift{V(0),V(0)};
+        met::Drift drift{V(0),V(0),V(0),V(0)};
         F shape=broadAperture+(aperture-broadAperture)/(1+width/apertureWidth);
         // Pressure varies more slowly in the ice haze above the cold
         // trap and in the deep, well-mixed layers below the condensate.
@@ -3363,7 +3354,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
             const F span=smooth(.049f,.005f,h)*smooth(.007f,.0009f,filter);
             filter=filter*(0.8700000f*mix(1.f,.84f,span));
         }
-        const bool moving=travel.to&&any(filter<.098f);
+        const bool moving=travel.gyres&&any(filter<.098f);
         if(together||guideAir){
             auto bridge=[](LocalWind a,LocalWind b,F f){
                 return LocalWind{mix(a.eyeDistance,b.eyeDistance,f),mix(a.storm,b.storm,f),
@@ -3379,14 +3370,9 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
             w.streamline=w.streamline+take(shear)*curve;
         }else{
             w=wind(n);
-            if(f.hasPlumes()){
-                auto cell=met::material(n,u,axis);
-                sheet=met::tracers(f,tau,cell);
-                if(moving||travel.gyres){
-                    met::Drift circulation{V(0),V(0)};
-                    drift=travel.query(cell,&circulation);
-                    if(travel.gyres)w=advected(sheet,circulation);
-                }
+            if(travel.gyres){
+                const auto air=travel.at(n,u,axis,filter);
+                sheet=air.gas;drift=air.drift;w=advected(sheet,air.flow,air.shear);
             }else sheet=met::Tracer{.5f,.5f,0,0};
         }
         Turbulence local;
@@ -3570,7 +3556,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
 #endif
             if(together||(physical&&!queued)){
                 const Backlight light{vector(back.fill),take(back.amber),take(back.specular)};
-                gas=Molecular::radiation(columnLight,a,w,sheet,h,solar,companionSun,take(rings),
+                gas=Molecular::radiation(travel,columnLight,a,w,sheet,h,solar,companionSun,take(rings),
                          light,direction(forwardPhase),direction(forwardAmber),mainPower,rimPower,
                          -dot(ray,n),air,cloud,opacity,upstream,boundary);
             }
@@ -3710,7 +3696,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         // gas. A vanishingly narrow beam no longer drops pressure detail
         // merely because its observer starts farther back on that line.
         const F reach=hi(0,t-origin)*pixel*1024.f;
-        const F demand=radialBudget*(posScale+advance*reach+(travel.gyres?.037f:0.f)*radialDemand)*radialScale*compensation*pressurePitch;
+        const F demand=radialBudget*(posScale+advance*reach+(travel.gyres?.037f:0.f)*radialDemand)*radialScale*compensation*pressurePitch*travel.stride();
         auto squared=[](float x){return x*x;};
         F elevation=radial2+sq(t-center);
         F tGuide=0;
@@ -3804,7 +3790,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
                 if(!any(slots)){range=range+step;continue;}
                 integrate=mask(integrate,live);
             }
-            if(count<=8&&(pending.count||i%maxHop+stride<maxHop)){
+            if(count<=8&&(pending.count||i%hop+stride<hop)){
                 pending.append(i,slots,t,cold,column,mass,left,right,tGuide,firstMoment,integrate);
                 range=range+step;
                 continue;
