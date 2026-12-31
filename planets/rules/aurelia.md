@@ -86,15 +86,17 @@ Exact answers for comparison (`make gas_deep`): a wave of degree 5 is off by 0.6
 
 ## In the live game
 
-The game draws the clouds from a **film** of the simulation: 6 moments of its finest level (cells of 24.5 km), 80 minutes of weather apart. Each moment has ice, haze, turning and height for 4,096 x 2,048 places and the wind for 1,024 x 512. Weather runs 40 times faster than the clock, so a moment passes in 2 minutes and the film starts again after 12. Between two moments the renderer moves the air of both with the wind to the present and blends them. Eddies of 600 and 100 km come from the cube below. Seen from more than about 600 km away the wide ones also carry the billows of convection, which draws them into curls. The noise that covered the planet before now only fills in what is closer than about 5,000 km.
+The game draws the same simulated weather from orbit down into the cloud deck. The film holds six moments, 80 minutes of weather apart. Each moment records ice, haze, turning and height at 4,096 × 2,048 places, plus wind at 1,024 × 512. Weather runs 40 times faster than the clock. A moment passes in two minutes and the film repeats after twelve. Between moments the renderer carries both fields to the present with their winds and blends them.
 
-**Only from above.** The film is what an eye sees from 1,100 km up. Its clouds have no towers yet, and from 200 to 700 km they cost a quarter more to draw than the older weather grid. From 1,100 down to 800 km one passes softly into the other. This ends when simulated towers exist.
+**Threads.** Cells of 24.5 km hold little detail narrower than 100 km. In `live/aurelia_film.cpp` the wind carries ice for another six days on cells of 12 km. Shear draws the ice out, vortices wind it up. Features narrower than about 300 km join the ice of the film.
 
-**Threads** (`live/aurelia_film.cpp`): cells of 24.5 km hold nothing narrower than about 100 km. So the ice is carried for 6 more days by the simulated wind, on cells of 12 km. Shear draws it out, vortices wind it up. What comes out narrower than about 300 km joins the ice of the film. Nothing is painted.
+**Clouds in flight.** Eddies from the turbulence simulation bend the air on scales of 600 and 100 km. Smaller eddies lift ice and break up the cloud tops. Their positions follow the same wind at every distance. The lens sets which sizes a pixel can resolve. A narrow field of view samples a smaller window of sky at finer angular spacing. Along sloping rays the spacing of samples also limits the displacement of the large folds.
 
-**The cities** float in fixed places. The map is turned so that the clouds stay 33 to 60 km under every city in every moment, sky and rings open above. Among such turns the one with the most varied and whitest air round the cities is taken. That is for the day when the film reaches down to them.
+**Colour and height.** Fresh ice scatters the sunlight nearly evenly. Hazy, ice-poor air absorbs more blue and green, and clear gaps let the cooler colours through. The pressure profile, the light that penetrates each layer and the large oval still use the atmospheric model. The six moments alone no longer contain the original large storm. The small rising columns approximate convection between layers.
 
-**Still from the old weather grid:** how much cloud water there is at each height, how much light comes through, and the great storm. The simulated storm of the same size cannot be found any more in these moments, about 95 turns of the planet after it was added.
+**Cities.** The cities float at fixed locations. Their positions relative to the weather map were chosen for clearance over the main deck. Thin ice and rising columns can still reach them.
+
+Run [the approach and zoom check](../check/aurelia.py) with the live weather files to compare matching directions through a descent and across the full range of the binoculars.
 
 Known limits: two layers only; storms are round when they are born; no flattening; like every model of this kind, the wind at the equator tends to blow west [10], on Jupiter it blows east.
 

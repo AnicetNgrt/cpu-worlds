@@ -1,14 +1,15 @@
 // Cameras for game/draw/draw.py, made with the gateway's own code.
 // node views.mjs OUT.bin NOW LIST      NOW: world second of the saved weather.
-// LIST has one view a line:  NAME BODY WHERE HEIGHT_M DOWN_DEG TURN_DEG SUN [WIDTH HEIGHT]
+// LIST has one view a line:  NAME BODY WHERE HEIGHT_M DOWN_DEG TURN_DEG SUN [WIDTH HEIGHT [ZOOM]]
 //   WHERE  a place's id, or LAT,LON in degrees      HEIGHT_M  over the ground, or "own" for the place's own arrival view
 //   SUN    height of the sun in degrees, the nearest hour that has it
+//   ZOOM   binoculars, 1 to 1000. Use the same camera frame as the player in space.
 // or a camera that the live game reported (platform/pairs/live.mjs saves them):  NAME camera FILE.json
 //   {t: world second, pos, forward, right, up, tanHalf, near: planet, dayStamp: {offset, speed} or null, w, h}. With body and eye (from the middle of that planet) it stays with the planet at any hour
 import {writeFileSync,readFileSync} from 'node:fs'
 const [out,now,list]=[process.argv[2],Number(process.argv[3]),process.argv[4]]
 const S=process.env.GAME_SERVER
-const {position,directions}=await import(S+'/ephemeris.mjs'),{putDaylight}=await import(S+'/daylight.mjs')
+const {position,directions,domain}=await import(S+'/ephemeris.mjs'),{putDaylight}=await import(S+'/daylight.mjs')
 const lines=readFileSync(list,'utf8').split('\n').map(l=>l.trim().split(/\s+/)).filter(l=>l[0]&&l[0][0]!=='#')
 // A camera from the game needs neither the places nor the ground, which take 2 GB.
 const all=lines.some(l=>l[1]!=='camera'),sites=all&&await import(S+'/sites.mjs'),{surfaceHeight}=all?await import(S+'/surface.mjs'):{}
@@ -22,14 +23,16 @@ const camera=c=>{const b=Buffer.alloc(736);b.writeUInt32LE(c.w,0);b.writeUInt32L
   b.writeInt32LE(c.body,708);c.eye.forEach((v,i)=>b.writeDoubleLE(v,712+8*i));return b}
 // What the eye is measured from, by the rule of cameras() in pool.mjs: a planet, the station, the ring that turns under the eye, or nothing.
 const seat=async c=>{
-  const near=(b,reach)=>Math.hypot(...sub(c.pos,b.pos))<reach
+  const here=id=>c.sector==null||domain(id)===c.sector
+  const near=(b,reach)=>here(b.id)&&Math.hypot(...sub(c.pos,b.pos))<reach
   const planet=bodies.find(b=>near(b,b.radius+1.7));if(planet)return {body:planet.id,eye:sub(c.pos,planet.pos)}
   const game=await import(S+'/flight.mjs'),station=game.bodies.find(b=>b.kind==='station'&&near(b,.12))
   if(station)return {body:station.id,eye:sub(c.pos,station.pos)}
-  const ring=game.ringLocal(c);return ring?{body:1,eye:[...ring]}:{body:-1,eye:c.pos}
+  const ring=here(1)&&game.ringLocal(c)
+  return ring?{body:1,eye:[...ring]}:{body:c.sector==null?-1:-16-c.sector,eye:c.pos}
 }
 const chunks=[]
-for(const [name,where0,where,height,down,turn,sun,w=1920,h=1080] of lines){
+for(const [name,where0,where,height,down,turn,sun,w=1920,h=1080,zoom] of lines){
   const label=()=>{const b=Buffer.alloc(64);b.write(name);return b}
   if(where0==='camera'){
     const c=JSON.parse(readFileSync(where,'utf8'))
@@ -50,8 +53,13 @@ for(const [name,where0,where,height,down,turn,sun,w=1920,h=1080] of lines){
   }
   const rise=t=>{try{return Math.max(...directions(position(body.id,t)).map(d=>dot(d,up)))}catch{return NaN}}
   let t=now,off=9;for(let k=0;k<4000;++k)for(const s of [1,-1]){const q=now+s*k*30;if(q<0)continue;const e=Math.abs(Math.asin(Math.min(1,rise(q)))/rad-sun);if(e<off-.01){off=e;t=q}if(off<1.5)k=1e9}
-  const upright=Math.abs(dot(up,forward))>.999?[0,1,0]:up,right=unit(cross(upright,forward))
-  chunks.push(label(),camera({w:+w,h:+h,t,pos:add(body.pos,eye),forward,right,up:cross(forward,right),body:body.id,eye}))
+  if(zoom!==undefined&&!(+zoom>=1&&+zoom<=1000))throw Error(name+': zoom must be between 1 and 1000')
+  const upright=Math.abs(dot(up,forward))>.999?(Math.abs(forward[1])<.98?[0,1,0]:[1,0,0]):up,right=unit(cross(upright,forward))
+  const pos=add(body.pos,eye),sector=process.env.PERI_TRAVEL==='1'&&process.env.PERI_SOLAR==='1'?domain(body.id):null
+  // Named views give a planet and a whole second. A distant lens uses
+  // the sector's coordinates, even outside the planet's precision shell.
+  const frame=zoom!==undefined&&sector!=null&&Math.hypot(...eye)>=body.radius+1.7?{body:-16-sector,eye:pos}:{body:body.id,eye}
+  chunks.push(label(),camera({w:+w,h:+h,t,pos,forward,right,up:cross(forward,right),tanHalf:.55/(zoom??1),...frame}))
   console.log(name,'time',Math.round(t),'sun',(Math.asin(Math.min(1,rise(t)))/rad).toFixed(0),'ground',body.id===1?'-':Math.round(surfaceHeight(body.id,...unit(eye))*1e6),'m')
 }
 writeFileSync(out,Buffer.concat(chunks));process.exit(0)

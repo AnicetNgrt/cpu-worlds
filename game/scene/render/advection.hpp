@@ -28,9 +28,6 @@ struct Film {
     static constexpr int cells=4096,sizes=4,winds=1024,eddies=64;
     // Mm, widths of the cube of eddies. The map holds nothing narrower than the wide one, wide eddies carry the small ones.
     static constexpr float wideFolds=.6f,folds=.1f;
-    // Mm that a ray sees at once, at about 200 and 600 km: from there on the wide folds carry the billows of convection too.
-    // Closer, towers stand upright: a tower is as wide as high and turns over faster than such an eddy can stretch it.
-    static constexpr float nearFolds=.0002f,farFolds=.0006f;
     static constexpr float weather=40.f;                       // seconds of weather in a second of the game
     static constexpr int fine=2*cells,row=fine+4;               // bytes from one row of fine ice to the next
     static constexpr size_t area=size_t(cells)*cells/2,windAt=area*85/64,iceAt=windAt+winds*winds/2,moment=iceAt+size_t(row)*cells/4;
@@ -156,141 +153,20 @@ struct Drift {
     V foldA,foldB;                                             // Mm, along the eddies of the cube
     inline Drift lerp(Drift q,F t)const{return {mix(a,q.a,t),mix(b,q.b,t),mix(foldA,q.foldA,t),mix(foldB,q.foldB,t)};}
 };
-// Close to the clouds: the weather program's grid. Two banks of its flow, each traced back through up to eight steps.
-// A bank reaches zero weight before it starts anew.
-struct Grid {
-    struct Ways {
-        V a,b;
-        inline Ways lerp(Ways q,F t)const{return {mix(a,q.a,t),mix(b,q.b,t)};}
-    };
-    const uint32_t *from=nullptr,*to=nullptr;
-    float phase=0,one=0,two=0;
-    bool gyres=false;
-    bool resetA=false,resetB=false;
-    static constexpr int period=8;
-    Grid(){}
-    Grid(const atmosphere::Field& f,double time){
-        if(!f.hasFlow())return;
-        gyres=f.hasGyres();
-        const int tick=int(f.current[atmosphere::radiant]);
-        const float frac=f.preciseFraction(time);
-        to=f.current.data()+atmosphere::flow.offset;
-        if(!f.past.empty()&&f.past.size()==f.current.size()&&
-           f.past[atmosphere::radiant]+1==uint32_t(tick)&&frac<1){
-            from=f.past.data()+atmosphere::flow.offset;
-            phase=frac;
-        }else phase=1.f;
-        const int step=(tick-1)&(period-1);
-        resetA=step==0;resetB=step==period/2;
-        // A map reaches zero weight before a reset, and starts the next
-        // interval at identity. Preserve noise variance through the overlap.
-        float a=1.f-std::abs((float(step)+phase)*(2.f/period)-1.f);
-        a=a*a*(3.f-2.f*a);
-        const float b=1.f-a,norm=1/std::sqrt(a*a+b*b);
-        one=a*norm;two=b*norm;
-    }
-    inline Ways query(Material at,Ways* circulation=nullptr)const{
-        using namespace atmosphere;
-        F x=at.longitude*flow.w;
-        F y=lo(flow.h-1,hi(0,at.latitude*flow.h-.5f));
-        F ix=lo(floorF(x),flow.w-1),iy=lo(floorF(y),flow.h-2);
-        F tx=x-ix,ty=y-iy;
-        I base=addi(toI(ix),muli(toI(iy),flow.stride()));
-#if defined(__AVX512F__)
-        // Fit all 16 addresses plus their eastern neighbours in a single
-        // 64-byte load per plane and row. Built from the first address so
-        // there is no horizontal reduction. Check both row loads against
-        // the source plane, including the final longitude guard.
-        const int first=_mm_cvtsi128_si32(_mm512_castsi512_si128(base));
-        const bool mono=!_mm512_cmpneq_epi32_mask(base,ivec(first));
-        const int start=first-7;
-        const I offset=_mm512_sub_epi32(base,ivec(start));
-        const bool stripe=!_mm512_cmpgt_epu32_mask(offset,ivec(14))&&
-            unsigned(start)<unsigned(flow.plane()-15-flow.stride());
-#endif
-        auto fetch=[&](const uint32_t* src){
-            auto pair=[&](int row){
-                auto low=[](I value){return toF(value&ivec(65535))-32768.f;};
-                auto high=[](I value){return toF(shr(value,16))-32768.f;};
-#if defined(__AVX512F__)
-                auto blend=[&](int coord){
-                    const uint32_t* p=src+row+coord;
-                    I l,r;
-                    if(mono){
-                        l=ivec(int(p[first]));
-                        r=ivec(int(p[first+1]));
-                    }else if(stripe){
-                        I block=_mm512_loadu_si512(p+start);
-                        l=_mm512_permutexvar_epi32(offset,block);
-                        r=_mm512_permutexvar_epi32(addi(offset,ivec(1)),block);
-                    }else{
-                        I lowSlots=_mm512_i32gather_epi64(_mm512_extracti64x4_epi64(base,0),p,4);
-                        I highSlots=_mm512_i32gather_epi64(_mm512_extracti64x4_epi64(base,1),p,4);
-                        const I even=_mm512_setr_epi32(0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30);
-                        l=_mm512_permutex2var_epi32(lowSlots,even,highSlots);
-                        r=_mm512_permutex2var_epi32(lowSlots,addi(even,ivec(1)),highSlots);
-                    }
-                    return std::pair<F,F>(mix(low(l),low(r),tx),mix(high(l),high(r),tx));
-                };
-                const auto x=blend(0),y=blend(flow.plane()),z=blend(flow.plane()*2);
-                return Ways{{x.first,y.first,z.first},{x.second,y.second,z.second}};
-#else
-                auto at=[&](int slot){
-                    const auto* p=src+row+slot;
-                    I x=word(p,base),y=word(p+flow.plane(),base),z=word(p+2*flow.plane(),base);
-                    return Ways{{low(x),low(y),low(z)},{high(x),high(y),high(z)}};
-                };
-                return at(0).lerp(at(1),tx);
-#endif
-            };
-            return pair(0).lerp(pair(flow.stride()),ty);
-        };
-        Ways o=fetch(to);
-        if(from){
-            Ways prev=fetch(from);
-            if(resetA)prev.a=V(0);
-            if(resetB)prev.b=V(0);
-            o=prev.lerp(o,phase);
-        }
-        if(gyres&&circulation){
-            static_assert(gyre.w==flow.w&&gyre.h==flow.h&&gyre.d==flow.d);
-            constexpr int step=gyre.offset-flow.offset;
-            auto longFlow=fetch(to+step);
-            if(from)longFlow=fetch(from+step).lerp(longFlow,phase);
-            circulation->a=longFlow.a*.000256f;
-            circulation->b=longFlow.b*(1.f/64.f);
-        }
-        // One quantization unit is 25 m. Return in megametres.
-        return {o.a*.000025f,o.b*.000025f};
-    }
-};
 // Between two moments of the film the air of both is moved with the wind to the present and blended.
 // The blend takes the middle quarter of the time. In the rest one moment is enough.
 // Bank a follows the even moments, bank b the odd ones: noise keeps its own moment while the blend passes on to the next.
 struct Transport {
     struct Air {Tracer gas; Drift drift; V flow,shear;};       // flow in 500 m/s, shear between the two layers of cloud in 2.5 m/s
-    // Mm above the level of 16 Mm where the eye is. Up there clouds come from the film, down among them from the weather grid.
-    static constexpr float low=.8f,high=1.1f;
+    // A zoom or a change of altitude only changes the footprint passed to at().
+    // The positions, phases and wind of the clouds belong to the world.
     const atmosphere::Field* weather=nullptr;
-    Grid grid;
-    double when=0;
-    float tau=1,film=0;                                        // film: its part in what the eye sees from there
     const uint32_t *even=nullptr,*odd=nullptr;
     float ageEven=0,ageOdd=0,share=0,one=0,two=0;              // share of the odd moment; one, two keep the variance of noise
     bool gyres=false;
-    // A number that the grid and the film need in different sizes.
-    inline float above(float grid,float film)const{return grid+(film-grid)*this->film;}
-    // How much wider the steps along a ray may be. The film leaves out detail that the grid has; between low and high both are read.
-    inline float stride()const{return 1.f+.4f*film+1.6f*film*(1-film);}
-    Transport(){}
-    Transport(const atmosphere::Field& f,double time,float height):weather(&f),grid(f,time),when(time){
-        gyres=grid.gyres;
+    Transport()=default;
+    Transport(const atmosphere::Field& f,double time):weather(&f),gyres(f.hasGyres()){
         if(!gyres)return;
-        tau=f.preciseFraction(time);
-        one=grid.one;two=grid.two;
-        const float up=std::clamp((height-low)*(1/(high-low)),0.f,1.f);
-        film=up*up*(3.f-2.f*up);
-        if(film<=0)return;
         const Film& film=Film::get();
         if(!film.count)throw std::runtime_error("the clouds of Aurelia are missing");
         const double t=time*(Film::weather/film.apart),whole=std::floor(t);
@@ -303,7 +179,7 @@ struct Transport {
         even=swap?to:from;odd=swap?from:to;
         ageEven=swap?before:since;ageOdd=swap?since:before;
         share=swap?1.f-next:next;
-        const float a=one+((1-share)-one)*this->film,b=two+(share-two)*this->film,norm=1/std::sqrt(a*a+b*b);
+        const float a=1-share,b=share,norm=1/std::sqrt(a*a+b*b);
         one=a*norm;two=b*norm;
     }
     template<class Read> inline auto blended(const Read& read)const{
@@ -352,19 +228,10 @@ struct Transport {
     }
     // Mm that the clouds at n go in so many seconds.
     inline V way(V n,V east,V axis,double seconds)const{
-        V gone(0);
-        if(film<1){
-            const auto at=material(n,east,axis);
-            const auto now=grid.query(at),then=Grid(*weather,when+seconds).query(at);
-            gone=((then.a-now.a)*sq(grid.one)+(then.b-now.b)*sq(grid.two))*(1-film);
-        }
-        if(film>0){
-            const Place p=place(n,east,axis);
-            const Pair w=eastNorth(p);
-            const F inv=1/hi(p.ring,1.e-4f);
-            gone=gone+((east*p.x-p.zero*p.y)*(w.a*inv)+(axis*p.ring-(p.zero*p.x+east*p.y)*(p.z*inv))*w.b)*(film*float(seconds*Film::weather*1.e-6));
-        }
-        return gone;
+        const Place p=place(n,east,axis);
+        const Pair w=eastNorth(p);
+        const F inv=1/hi(p.ring,1.e-4f);
+        return ((east*p.x-p.zero*p.y)*(w.a*inv)+(axis*p.ring-(p.zero*p.x+east*p.y)*(p.z*inv))*w.b)*float(seconds*Film::weather*1.e-6);
     }
     // How far eddies too small for the map carried the air at p, both in widths of the cube.
     static inline V folded(V p){
@@ -385,18 +252,14 @@ struct Transport {
         };
         return (at(V(0))*(1-first)+at(V(x1,y1,z1))*(first-middle)+at(V(x2,y2,z2))*(middle-last)+at(V(1))*last-V(511.5f))*(.5f/511.5f);
     }
-    // width: Mm that the ray sees at once.
-    inline Air at(V n,V east,V axis,F width)const{
-        if(film>=1)return filmed(n,east,axis,width);
-        const auto cell=material(n,east,axis);
-        Grid::Ways flow{V(0),V(0)};
-        const auto ways=grid.to?grid.query(cell,&flow):Grid::Ways{V(0),V(0)};
-        const Air near{weather&&weather->hasPlumes()?tracers(*weather,tau,cell):Tracer{.5f,.5f,0,0},{ways.a,ways.b,V(0),V(0)},flow.a,flow.b};
-        if(film<=0)return near;
-        const Air far=filmed(n,east,axis,width);
-        return {near.gas.lerp(far.gas,film),near.drift.lerp(far.drift,film),mix(near.flow,far.flow,F(film)),mix(near.shear,far.shear,F(film))};
-    }
-    inline Air filmed(V n,V east,V axis,F width)const{
+    // The pixel footprint sets what is resolved across the ray. Long
+    // intervals between guides also filter displacement along a grazing ray.
+    inline Air at(V n,V east,V axis,F footprint,F along=F(0))const{
+        const F across=hi(F(1.e-7f),footprint),width=hi(across,along);
+        if(!gyres){
+            const auto gas=weather&&weather->hasPlumes()?tracers(*weather,1.f,n,east,axis):Tracer{.5f,.5f,0,0};
+            return {gas,{V(0),V(0),V(0),V(0)},V(0),V(0)};
+        }
         const Place p=place(n,east,axis);
         const Pair w=eastNorth(p);
         const F inv=1/hi(p.ring,1.e-4f);
@@ -410,8 +273,11 @@ struct Transport {
                 const F fade=sat(wide/(12.f*width)-1.f);
                 if(!any(fade>0))continue;
                 const V q=(from+bent)*(1/wide);
-                bent=bent+folded(V(q.x*.8f+q.y*.6f,q.y*.8f-q.x*.6f,q.z)+own)*(fade*wide);
-                if(wide==Film::wideFolds)moved=bent*smooth(Film::nearFolds,Film::farFolds,width);
+                const V turn=folded(V(q.x*.8f+q.y*.6f,q.y*.8f-q.x*.6f,q.z)+own);
+                // The jets stretch the ice along a band. The displacement
+                // across it is smaller, keeping narrow filaments intact.
+                bent=bent+(turn*.82f+eastward*(dot(turn,eastward)*.17f))*(fade*wide);
+                if(wide==Film::wideFolds)moved=bent*.82f;
             }
             const F x=p.longitude+(dot(bent,eastward)*(.15915494309f/16.f)-w.a*(age*.15915494309f/16.f))/hi(p.ring,.05f);
             const F y=p.latitude+(dot(bent,northward)-w.b*age)*(.31830988618f/16.f);
@@ -434,6 +300,38 @@ struct Transport {
             }
             const F thin=smooth(1.4f*50.265f/Film::cells,.7f*50.265f/Film::cells,width);
             if(any(thin>0))sum.wet=mix(sum.wet,threads(moment,x,y),thin);
+            // Small overturning cells carry light ice up and hazy air down.
+            // Their horizontal size is independent of the radial march.
+            // Both phases follow the same wind as the map and its threads.
+            if(any(across<.003f)){
+                const V parcel=from+bent*.0625f;
+                const V q=parcel*19.f+own;
+                const V eddy=folded(V(q.x*.6f+q.y*.8f,q.y*.6f-q.x*.8f,q.z));
+                F lift=dot(eddy,n)*smooth(.003f,.00032f,across);
+                if(any(across<.00074f)){
+                    const V small=V(q.z,q.x,q.y)*3.81f+eddy*1.35f;
+                    const V tail=folded(small);
+                    lift=lift+.64f*dot(tail,V(n.z,n.x,n.y))*smooth(.00074f,.00012f,across);
+                    if(any(across<.00025f)){
+                        const V curl=V(small.y,small.z,small.x)*2.42f+tail*.94f;
+                        const V fine=folded(curl);
+                        lift=lift+.55f*dot(fine,n)*smooth(.00025f,.000042f,across);
+                        if(any(across<.000064f)){
+                            // The last rolls are about a kilometre wide.
+                            // Drop them before their cells shrink to a pixel.
+                            const V rolls=V(curl.z,curl.x,curl.y)*5.31f+fine*1.82f;
+                            lift=lift+.48f*dot(folded(rolls),V(n.y,n.z,n.x))*smooth(.000064f,.000011f,across);
+                        }
+                    }
+                }
+                // Several small cells lie one behind another in a long
+                // slanted column. Their contrast drops, but the knot spacing
+                // along the ray does not set their apparent size across it.
+                const F movedIce=lift*(98.f-26.f*smooth(.0008f,.0048f,along));
+                sum.wet=lo(255.f,hi(0.f,sum.wet+movedIce));
+                sum.soot=lo(255.f,hi(0.f,sum.soot-.52f*movedIce));
+                sum.top=lo(255.f,hi(0.f,sum.top+.87f*movedIce));
+            }
             return sum;
         };
         const Tracer c=blended([&](bool second){return second?seen(odd,ageOdd,V(.38f,.71f,.17f),folds[1]):seen(even,ageEven,V(0),folds[0]);});

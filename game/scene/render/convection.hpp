@@ -235,7 +235,7 @@ template<bool coarse> inline Turbulence billows(V swept,F width,F main,F detail)
 struct Filament {
     F width;
     F mid,shorter,grain;
-    Filament(F x,const met::Transport& t):width(x),mid(smooth(t.above(.024f,.0035f),t.above(.003f,.0006f),x)),
+    Filament(F x,const met::Transport& t):width(x),mid(smooth(t.gyres?.0035f:.024f,t.gyres?.0006f:.003f,x)),
                             shorter(smooth(.007f,.00085f,x)),grain(smooth(.003f,.00039f,x)){}
 };
 // Deform the full turbulent spectrum in the material frame. An
@@ -358,8 +358,8 @@ template<bool coarse,bool resolve=false> __attribute__((noinline)) AtmosphereSam
     // Preserve the parent modes. Resolve the tilted filament and its
     // shorter descendants at the same support used in the humidity moments.
     const Filament band(hi(width,projectedWidth),travel);
-    F main=live?smooth(travel.above(.098f,.005f),travel.above(.011f,.0008f),width):F(1);
-    F detail=live?smooth(travel.above(.036f,.0045f),travel.above(.0033f,.0007f),width):F(1);
+    F main=live?smooth(travel.gyres?.0067f:.098f,travel.gyres?.0008f:.011f,width):F(1);
+    F detail=live?smooth(travel.gyres?.0052f:.036f,travel.gyres?.0007f:.0033f,width):F(1);
     Turbulence cloudlet;
     if(!coarse || any(shared<1.f)){
         if(travel.gyres){
@@ -389,7 +389,7 @@ template<bool coarse,bool resolve=false> __attribute__((noinline)) AtmosphereSam
     const F columnThermal=smooth(.049f,.005f,h-.031f*sheet.top);
     const F coreSize=smooth(.012f,.0008f,width);
     const F convective=travel.gyres?smooth(.085f,.006f,width)*columnThermal:F(0);
-    F lift=.020f*a+.011f*b+.0078f*filament+.0051f*w.streamline;
+    F lift=.020f*a+.012f*b+.009f*filament+.0051f*w.streamline;
     F cover=.63f*a+.37f*b+.29f*filament;
     const F topMask=smooth(.214f,.184f,h);
     F moisture=sheet.wet-.5f,soot=sheet.soot-.5f;
@@ -399,7 +399,10 @@ template<bool coarse,bool resolve=false> __attribute__((noinline)) AtmosphereSam
     const F pressure=smooth(.008f,.075f,h);
     const F plumeRise=pressure*(law.lift-1.f);
     lift=lift*(1+plumeRise)+pressure*(.0068f*w.front+.0027f*sheet.spin)*law.shift;
-    F cloudTop=h-lift-smooth(-.087f,.007f,h)*uplift*plume;
+    // Only the cold tops of the strongest rising columns can
+    // hold ice at the low pressures above the main deck.
+    const F thinning=.026f*smooth(.082f,.141f,h)*(1.f-.50f*sat(sheet.top));
+    F cloudTop=h+thinning-lift-smooth(-.087f,.007f,h)*uplift*plume;
     F variance=0;
     F anomaly=.54f*a+.61f*b+.476f*filament;
     F hidden=.003f;
@@ -470,7 +473,7 @@ template<bool coarse,bool resolve=false> __attribute__((noinline)) AtmosphereSam
         gas.liquid=gas.liquid*amount;
         gas.light=sat(gas.light*hi(.2f,1-(amount-1)*(1-gas.light)));
         if(!coarse&&changed)rim=sat(rim*hi(.2f,1-(amount-1)*(1-rim)));
-        gas.tint=sat(.49f+.39f*(gas.tint-.5f)+travel.above(.88f,.79f)*moisture-travel.above(.57f,.51f)*soot+.23f*sheet.top+.137f*sheet.spin);
+        gas.tint=sat(.49f+.39f*(gas.tint-.5f)+.84f*moisture-.54f*soot+.23f*sheet.top+.137f*sheet.spin);
         gas.heat=gas.heat+.12f*soot+.046f*sheet.spin;
         cover=cover+.21f*sheet.top+.13f*sheet.spin;
     }
@@ -717,7 +720,9 @@ static inline float density(const Camera& c,bool wide=false){
     const float usual=std::min(limit,c.h*(scale/std::max(.1f,c.tanHalf)));
     if(!focused(c))return usual;
     const float focusScale=wide?0.5730000f:0.2740000f;
-    return std::max(usual,c.h*(focusScale/std::max(.035f,c.tanHalf)));
+    // The lens already stores a bounded window. Keep its sample spacing
+    // proportional to the angle per pixel down to the narrowest game lens.
+    return std::max(usual,c.h*(focusScale/std::max(.0005f,c.tanHalf)));
 }
 // Under a narrow field of view, keep the same physical aperture
 // support per pixel. The global angular lattice is unbounded. Store a
@@ -3003,7 +3008,7 @@ struct SolarQueue {
     struct Eye {
         Molecular::Column column;
         AtmosphereSample material;
-        F storm,belt,wet,soot;
+        F storm,belt,wet,soot,spin;
         F height,solar,other,view,air,cloud,opacity,intercepted;
         F shadow,micro,merged,amount;
         Mask needed;
@@ -3061,7 +3066,7 @@ struct SolarQueue {
             const F shadow=sel(maskBits,mix(second,cell.shadow,cell.merged),cell.shadow);
             material.lit=mix(upstream,shadow,cell.amount);
             const LocalWind wind{0,cell.storm,0,cell.belt,0,V(0),V(0)};
-            const met::Tracer sheet{cell.wet,cell.soot,0,0};
+            const met::Tracer sheet{cell.wet,cell.soot,cell.spin,0};
             const auto gas=Molecular::radiation(owner.travel,cell.column,material,wind,sheet,cell.height,cell.solar,
                cell.other,rings,back,key,amber,owner.mainPower,owner.rimPower,cell.view,cell.air,
                cell.cloud,cell.opacity,upstream,boundary);
@@ -3137,7 +3142,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         F primary=ring.read(initial,axis,k);
         F secondary=ring.read(initial,axis,companion);
         F returnFlux=hi(0,(primary*mainPower+secondary*rimPower)*(mainPower+rimPower));
-        back.fill=V(.721f,.944f,1.208f)*sqrtF(returnFlux);
+        back.fill=V(.933f,.936f,.978f)*sqrtF(returnFlux);
         F angle=lo(1,dot(d,companion));
         F veil=ringsim::shadow(initial,companion,origin*pixel*(1.f/16),amberDisc);
         back.amber=rimPower*(1-.862f*veil);
@@ -3169,10 +3174,6 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     const bool centered=clipPressure&&travel.gyres;
     constexpr int hop=16;
     const bool guideAir=f.hasPlumes();
-    auto sample=[&](V m,F at){
-        const auto air=travel.at(m,u,axis,at*pixel);
-        return Guide{at,travel.gyres?advected(air.gas,air.flow,air.shear):wind(m),air.gas,air.drift};
-    };
     if(stage){
         remain=mask(store->trans,active);
         first=store->depth;
@@ -3209,6 +3210,13 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
     const F major=hi(.25f,absF(gsel));
     const F inv=1.f/major;
     const F period=spacing*inv;
+    auto sample=[&](V m,F at){
+        // Do not resolve a horizontal fold narrower than the spacing
+        // between guide samples along an oblique ray.
+        const F side=.14f*float(hop)*period*len(cross(d,m));
+        const auto air=travel.at(m,u,axis,at*pixel,side);
+        return Guide{at,travel.gyres?advected(air.gas,air.flow,air.shear):wind(m),air.gas,air.drift};
+    };
     const F knotOrigin=(signedEye+start*major)*(1.f/spacing);
     const F base=floorF(knotOrigin*(1.f/hop)-.008f/hop)*float(hop);
     auto radial=[&](F j){return (j*spacing-signedEye)*inv;};
@@ -3391,7 +3399,15 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
             // with extinction .087 km^-1. Retain the ambient fraction
             // in the parcel when the convective cores are resolved.
             const F stratus=.017f+.034f*smooth(.008f,.130f,h);
-            cloud=87.f*hi(0,mix(a.density,a.front,stratus*PhaseLaw::aerosol));
+            // A narrow beam resolves the clear gaps as well as the
+            // denser cores that hold most of a cloud's mass.
+            const F core=smooth(.0013f,.00036f,filter);
+            // Tenuous ice evaporates first in the dry upper deck. The
+            // same pressure profile opens gaps from both sides of a cloud.
+            const F high=smooth(.074f,.121f,h);
+            const F clear=high*sat(.40f+.76f*(sheet.soot-sheet.wet));
+            const F body=hi(0,mix(a.density,a.front,stratus*PhaseLaw::aerosol)-core*(.030f+.18f*high)-.023f*clear);
+            cloud=87.f*body*(1.f+1.87f*core*sq(body))*(1.f-.36f*clear)*(1.f-.89f*core*high);
         }
         F opacity=cloud+air;
         F attenuation=f.hasDecks()?sq(sq(transmit(opacity*(integrate*.25f)))):transmit(opacity*integrate);
@@ -3524,7 +3540,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
 #if defined(__AVX512F__)
                             if(!together&&packable&&!any((smooth(.116f,-.076f,hi(solar,companionSun-.025f))>0)&live)){
                                 const Mask bits=needed;
-                                backlog.eye[backlog.count++]={columnLight,a,w.storm,w.belt,sheet.wet,sheet.soot,
+                                backlog.eye[backlog.count++]={columnLight,a,w.storm,w.belt,sheet.wet,sheet.soot,sheet.spin,
                                     h,solar,companionSun,-dot(d,n),air,cloud,opacity,intercepted,
                                     shadow,micro,merged,mask(smooth(.005f,.023f,a.density),live&(day>.002f)),bits};
                                 backlog.append(bits,at,r,filter,projectedWidth,sunWind,sunSheet,sunDrift,local);
@@ -3696,7 +3712,7 @@ void traverse(V d,F pixel,V& color,F& depth,Transfer* store,
         // gas. A vanishingly narrow beam no longer drops pressure detail
         // merely because its observer starts farther back on that line.
         const F reach=hi(0,t-origin)*pixel*1024.f;
-        const F demand=radialBudget*(posScale+advance*reach+(travel.gyres?.037f:0.f)*radialDemand)*radialScale*compensation*pressurePitch*travel.stride();
+        const F demand=radialBudget*(posScale+advance*reach+(travel.gyres?.037f:0.f)*radialDemand)*radialScale*compensation*pressurePitch*(travel.gyres?1.4f:1.f);
         auto squared=[](float x){return x*x;};
         F elevation=radial2+sq(t-center);
         F tGuide=0;

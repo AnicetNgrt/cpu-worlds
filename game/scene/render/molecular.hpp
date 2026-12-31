@@ -29,7 +29,7 @@ struct Molecular {
         const F t=hi(cold,1.f+(.248f/.046f)*(.048f-h));
         const F p=sq(sq(t))*(1.f+.06451613f*(t-1.f)/(t+1.f))*
                   decay(hi(0,h-top)*(1.f/(cold*.046f)));
-        const F pressure=.109f*p*PhaseLaw::aerosol;
+        const F pressure=.081f*p*PhaseLaw::aerosol;
         const F mask=smooth(.214f,.193f,h);
         const F gas=(pressure*(1.f/.046f)/t)*mask;
         // A transported colored aerosol above the condensate decks.
@@ -40,7 +40,7 @@ struct Molecular {
         const F width=.095f+.041f*polar;
         const F base=.045f+.029f*sheet.top;
         const F z=sat((h-base)/width);
-        const F full=(.015f+.117f*load+.128f*polar)*PhaseLaw::aerosol;
+        const F full=(.012f+.082f*load+.096f*polar)*PhaseLaw::aerosol;
         const F tail=1-z;
         return {pressure,gas,full*(6*z*tail/width),full*tail*tail*(1+2*z)};
     }
@@ -84,15 +84,23 @@ struct Molecular {
                        const met::Tracer& sheet,F h,F solar,F other,F ring,const Backlight& back,
                        const Phase& main,const Phase& amber,F mainPower,F rimPower,F view,F air,F cloud,F opacity,F upstream,F boundary){
         const F upward=smooth(-.044f,.122f,h);
-        const F sulphur=sat(t.above(.49f,.48f)+t.above(.59f,.45f)*(sheet.soot-sheet.wet)+t.above(.39f,.2f)*wind.storm-.34f*upward+
-                            .35f*(a.heat-.56f)-t.above(.74f,.55f)*(a.bright-.48f)-.088f*a.cover);
+        // Haze in subsiding, ice-poor air absorbs blue and green. Fresh ice
+        // scatters almost neutrally. Clear gaps expose the colder gas below.
+        const F dryness=sheet.soot-sheet.wet;
+        const F sulphur=sat(.552f+.54f*dryness+.23f*wind.storm-.30f*upward+
+                            .35f*(a.heat-.56f)-.58f*(a.bright-.48f)-.088f*a.cover);
         const V halo=back.fill*back.fill;
-        // Dry air without haze is clear and lets the blue below shine through.
-        const F clear=t.film*.8f*sat(3.f-6.f*sheet.wet)*sat(4.f-7.f*sheet.soot);
-        const F dye=sat(t.above(1.14f,1.05f)*sulphur+.41f*.46f*(.63f-a.bright+.22f*wind.belt-.4f*a.cover))*(1-clear);
+        const F clear=(t.gyres?.8f:0.f)*sat(3.f-6.f*sheet.wet)*sat(4.f-7.f*sheet.soot);
+        const F dye=sat(1.13f*sulphur+.19f*(.63f-a.bright+.22f*wind.belt-.4f*a.cover))*(1-clear);
         const V hydrogen=mix(V(.941f,.976f,1.114f),V(.317f,.871f,1.989f),upward);
-        const V residue=mix(V(1.f,.97f,.92f),V(.973f,.467f,.175f),dye);
-        const V pigment=mix(V(1.027f,1.008f,.995f),V(t.above(.811f,.8f),t.above(.385f,.42f),t.above(.16f,.2f)),dye);
+        const F red=smooth(.53f,.93f,dye)*sat(.035f+.69f*absF(sheet.spin)+.30f*wind.storm);
+        const V residue=mix(V(.995f,.986f,.98f),V(.97f,.61f,.39f),dye);
+        const V neutral=mix(V(.995f,1.f,1.013f),V(.47f,.65f,.84f),clear);
+        // Even strongly coloured aerosol scatters more light where
+        // new ice condenses. Let the advected ice change the albedo of
+        // saturated belts as well as their opacity.
+        const F ice=smooth(.05f,.59f,sheet.wet);
+        const V pigment=mix(neutral,mix(V(.681f,.437f,.222f),V(.873f,.265f,.091f),red),dye*(1.f-.13f*ice));
         const F deep=smooth(.064f,-.062f,h);
         const V returnPath=mix(V(1.f),V(.713f,.876f,.952f),deep);
         const V molecular=hydrogen*(column.molecule*.25f);
@@ -151,10 +159,10 @@ struct Molecular {
         const F open=1-.77f*over;
         const F oriented=sat(.5f+.5f*boundary);
         F zenith=mix(1.f,fold,tier);
-        constexpr float strength=.321f;
+        const F strength=.344f+.25f*depth;
         constexpr float residual=.836f;
         const V indirect=mix(V(.518f,.686f,.997f),V(.997f,.976f,.96f),zenith);
-        const F walk=diffusion*strength*open;
+        const F walk=diffusion*strength*open+.029f*gain*smooth(-.09f,.05f,h);
         const V bounce=indirect*walk+sky;
         constexpr float exposure=.82f;
         const V first=(white*main.water+orange*amber.water)*(.25f*mix(1.f,exposure,tier));

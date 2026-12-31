@@ -85,7 +85,7 @@ struct Aurelia {
     met::Transport travel;
     // Clouds and winds of that moment, as seen from o.
     void carried(double when){
-        travel=met::Transport(atmosphere::fields[1],when,std::sqrt(o.x.v[0]*o.x.v[0]+o.y.v[0]*o.y.v[0]+o.z.v[0]*o.z.v[0])-R);
+        travel=met::Transport(atmosphere::fields[1],when);
     }
 #include "flash.hpp"
     explicit Aurelia(const Camera& c,bool strikes=true):axis(ringAxis()),k(key()),time(c.time),arcs(c,strikes){
