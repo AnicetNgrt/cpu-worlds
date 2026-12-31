@@ -34,9 +34,11 @@ for (let k = 0; ; k++) {
       if (!s) { if (p.here) { p.here = 0; p.fps = []; say(id, 'pauses or left'); } continue; }
       if (!p.here) { p.here = t; say(id, 'flies'); }
       if (p.first === null && s.sinceShown !== null) { p.first = t - s.sinceShown - p.came; say(id, 'first whole picture after about', p.first, 'ms'); }
-      if (s.client?.fps !== undefined) p.fps.push(s.client.fps); p.gap = Math.max(p.gap, s.sinceShown ?? t - p.here);
+      if (s.sinceShown !== null) p.blank = null; else p.blank ??= t; // a page that was loaded again begins to wait again
+      const waits = s.sinceShown ?? t - p.blank;
+      if (s.client?.fps !== undefined) p.fps.push(s.client.fps); p.gap = Math.max(p.gap, waits);
       flying++;
-      if ((s.sinceShown ?? t - p.here) > 30000) { waiting++; why = `${id} got no whole picture for 30 s`; }
+      if (waits > 30000) { waiting++; why = `${id} got no whole picture for 30 s`; }
       const minute = p.fps.slice(-60), rate = minute.reduce((a, b) => a + b, 0) / minute.length;
       if (minute.length === 60 && t - p.here > 80000 && rate < LEAST) { slow++; why = `${id} got ${rate.toFixed(2)} pictures per second for a minute`; }
       if (k % 20 === 0) say(id, 'pictures/s last minute', rate.toFixed(2), 'longest wait so far', (p.gap / 1000).toFixed(1), 's', 'VMs', s.elastic?.active, 'of', h.nodes.length, 'lost by hosts', h.nodes.map(n => n.vcpu?.lost));
