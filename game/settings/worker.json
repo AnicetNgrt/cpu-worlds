@@ -374,7 +374,7 @@
  "PERI_TRANSIT_PAGES": "3",
  "PERI_TRAVEL": "1",
  "PERI_TWILIGHT": "1",
- "PERI_VALLEYS": "",
+ "PERI_VALLEYS": "{game}/maps/055895b3a30f7691-pelagos.valleys",
  "PERI_VESPER": "{game}/maps/solve-2aedb10fbca5ab14cca8f06b5117ae34e012b5eccf2f07d0d02a55f8fc5bbb28.pga",
  "PERI_VESPER_FLOWS": "{game}/maps/57919093d169e1c7-vesper-flows.bin",
  "PERI_VOIDS": "{game}/maps/2b331b440d087cac-pelagos.pcv",

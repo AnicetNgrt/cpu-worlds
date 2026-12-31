@@ -32,7 +32,7 @@ inline F angle(F n,F d){
 // so that small distances stay exact.
 struct Origin {
     static constexpr int LEVELS=9,LANES=sizeof(F)/4;
-    struct Axis {Vec a,b;float n,d;float whole[LEVELS],part[LEVELS];};
+    struct Axis {Vec a,b;float n,d,west,east;float whole[LEVELS],part[LEVELS];};
     Axis axis[6][2];Vec centre{};double rise=0;float own=0.f,reference=0.f;Vec tilt{};
     void init(double x,double y,double z){
         rise=0;own=reference=0.f;tilt={0.f,0.f,0.f};if(!on())return;
@@ -42,7 +42,7 @@ struct Origin {
             double up=0,side=0;for(int j=0;j<3;j++)up+=c[j]*n[j],side+=c[j]*u[j];
             const double t=up>0?std::clamp(side/up,-1.,1.):0.;double a[3],b[3];for(int j=0;j<3;j++)a[j]=(u[j]-t*n[j])*1.e-7,b[j]=(n[j]+t*u[j])*1.e-7;
             q.a={float(a[0]),float(a[1]),float(a[2])};q.b={float(b[0]),float(b[1]),float(b[2])};q.n=float(side-t*up);q.d=float(up+t*side);
-            const double at=(std::atan(t)*(4/M_PI)+1)/2;
+            const double at=(std::atan(t)*(4/M_PI)+1)/2;q.west=float(at*(M_PI/2));q.east=float((1-at)*(M_PI/2));
             for(int l=0;l<int(active.head->levels);l++){const double w=at*double(256<<(int(active.head->level)-l))-.5;q.whole[l]=float(std::floor(w));q.part[l]=float(w-std::floor(w));}
         }
         rise=height(x,y,z);reference=float(std::floor(rise/active.head->unit));own=float(double(reference)*active.head->unit-rise);
@@ -85,11 +85,31 @@ struct Origin {
             const F here=mask(F(1.f),absF(face-float(f))<.5f);if(!any(here>0.f))continue;
             const Axis &u=axis[f][0],&v=axis[f][1];
             const F nu=dot(p,V(u.a))+u.n,cu=dot(p,V(u.b))+u.d,nv=dot(p,V(v.a))+v.n,cv=dot(p,V(v.b))+v.d,a=angle(nu,cu),b=angle(nv,cv);
+            // Same change of coordinates as File::add. Measure the distance from the eye's
+            // reference angle so a step of a metre across a face stays exact.
+            const F dx=lo(u.west+a,u.east-a),dy=lo(v.west+b,v.east-b);
+            const float width=float((M_PI/4)/(256<<active.head->level));
+            const bool edge=any((here>0.f)&(lo(dx,dy)<width));
+            F A=a,B=b,au(1.f),av(0.f),bu(0.f),bv(1.f);
+            if(edge){
+                const auto component=[&](const double* q){return d.x*float(q[0])+d.y*float(q[1])+d.z*float(q[2]);};
+                const F n=component(File::N[f]),x=component(File::U[f]),y=component(File::V[f]);
+                const F ia=1.f/hi(n*n+x*x,1.e-20f),ib=1.f/hi(n*n+y*y,1.e-20f),fa=n*x*ia,fb=n*y*ib;
+                const F sx=hi(0.f,1.f-dx*(1.f/width)),sy=hi(0.f,1.f-dy*(1.f/width));
+                const F ex=dx*sx*sx,ey=dy*sy*sy;
+                A=a+fa*ey;B=b+fb*ex;
+                if constexpr(grad){
+                    au=1.f+(n*n-x*x)*ia*ey;bv=1.f+(n*n-y*y)*ib*ex;
+                    av=fa*sy*(3.f*sy-2.f)*sel(y>0.f,-1.f,1.f);
+                    bu=fb*sx*(3.f*sx-2.f)*sel(x>0.f,-1.f,1.f);
+                }
+            }
             F hu(0.f),hv(0.f);
             for(int k=0;k<int(active.head->levels);k++){
                 const F w=here*(mask(1.f-part,absF(l-float(k))<.5f)+mask(part,absF(l-float(k-1))<.5f));if(!any(w>0.f))continue;
-                F du,dv;h=h+w*level<grad>(f,k,a,b,du,dv);if constexpr(grad){hu=hu+w*du;hv=hv+w*dv;}
+                F du,dv;h=h+w*level<grad>(f,k,A,B,du,dv);if constexpr(grad){hu=hu+w*du;hv=hv+w*dv;}
             }
+            if constexpr(grad)if(edge){const F da=hu*au+hv*bu;hv=hv*bv+hu*av;hu=da;}
             if constexpr(grad){hu=hu/hi(nu*nu+cu*cu,1.e-20f);hv=hv/hi(nv*nv+cv*cv,1.e-20f);g=g+(V(u.a)*cu-V(u.b)*nu)*hu+(V(v.a)*cv-V(v.b)*nv)*hv;}
         }
         layer=layer+(h*active.head->unit+own);if constexpr(grad)slope=slope+g*active.head->unit;

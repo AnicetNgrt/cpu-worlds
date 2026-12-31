@@ -7,7 +7,8 @@
 // The numbers are coefficients of a uniform cubic B-spline. For the finest level it runs through the cells' values. Each next level holds
 // the means of 2 x 2 coefficients, for rays wider than a cell: choose the level from the footprint and mix two of them.
 // Tiles are SIDE cells along a side and carry BORDER more on each side, so all 4 x 4 numbers of a point lie in its own tile.
-// Over the edge of a face the border holds the neighbour's numbers of the same row: both faces give the same height on the edge.
+// The border continues the rows of the neighbouring face. In the last half of a cell the along-edge angle
+// also follows that face's tangent, so both the height and the slope agree on the join.
 //
 // File, all 32-bit words little-endian: Head; then for each level, the finest first, tiles(level)^2 * 6 words (face, then y, then x):
 // 0 = nothing changes in this tile, otherwise the number of the tile, from 1; then zeros up to Head.data bytes; then the tiles, WIDE * WIDE int16 each, rows along x.
@@ -38,9 +39,15 @@ struct Relief {
     const double x = std::fabs(p[0]), y = std::fabs(p[1]), z = std::fabs(p[2]);
     const int f = x >= y && x >= z ? (p[0] > 0 ? 0 : 1) : y >= z ? (p[1] > 0 ? 2 : 3) : (p[2] > 0 ? 4 : 5), n = 256 << (int(head->level) - k), t = n / SIDE;
     auto dot = [&](const double* a) { return p[0] * a[0] + p[1] * a[1] + p[2] * a[2]; };
-    auto cell = [&](const double* a) { return (std::atan(dot(a) / dot(N[f])) * 1.27323954473516268615 + 1) / 2 * n; };
+    // atan(side / normal) has different normal derivatives on the two faces. Correct its first
+    // derivative on the join by sin(angle) cos(angle), reaching zero with zero slope at the first centre.
+    constexpr double quarter = .78539816339744830962;
+    const double up = dot(N[f]), ta = dot(U[f]) / up, tb = dot(V[f]) / up;
+    const double xAngle = std::atan(ta), yAngle = std::atan(tb), width = quarter / (256 << head->level);
+    auto end = [&](double angle) { const double d = quarter - std::fabs(angle); if (d >= width) return 0.; const double r = 1 - d / width; return d * r * r; };
+    auto cell = [&](double angle, double along, double across) { return ((angle + along / (1 + along * along) * end(across)) / quarter + 1) / 2 * n; };
     auto clamp = [&](int i) { return i < 0 ? 0 : i >= n ? n - 1 : i; };
-    const double u = cell(U[f]), v = cell(V[f]); const int tx = clamp(int(u)) / SIDE, ty = clamp(int(v)) / SIDE;
+    const double u = cell(xAngle, ta, yAngle), v = cell(yAngle, tb, xAngle); const int tx = clamp(int(u)) / SIDE, ty = clamp(int(v)) / SIDE;
     const uint32_t tile = index[k][(f * t + ty) * t + tx]; if (!tile) return 0;
     const double su = u - .5 - tx * SIDE + BORDER, sv = v - .5 - ty * SIDE + BORDER; const int i = int(su), j = int(sv);
     auto weights = [](double s, double w[4]) { const double r = 1 - s; w[0] = r * r * r / 6, w[1] = (4 - 6 * s * s + 3 * s * s * s) / 6, w[2] = (4 - 6 * r * r + 3 * r * r * r) / 6, w[3] = s * s * s / 6; };

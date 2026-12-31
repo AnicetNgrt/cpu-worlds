@@ -24,7 +24,7 @@ static double noise(int seed, V3 p) {  // smooth, -1..1, one step for each unit 
   for (int k = 0; k < 8; k++) s += (k & 1 ? a : 1 - a) * (k & 2 ? b : 1 - b) * (k & 4 ? c : 1 - c) * disturbance(uint64_t(seed) + 1000 * uint64_t(z + (k >> 2) + 100000), 0, x + (k & 1), y + (k >> 1 & 1));
   return s;
 }
-struct Places { std::vector<std::array<double, 4>> at; double free(V3 d) const { double w = 1; for (const auto& q : at) { const double x = d.x - q[0], y = d.y - q[1], z = d.z - q[2], r2 = x * x + y * y + z * z, far = (q[3] + 4000 + WAY_OUT) / R; if (r2 < far * far) w = std::min(w, smooth((std::sqrt(r2) * R - q[3] - 4000) / WAY_OUT)); } return w; } };
+struct Places { std::vector<std::array<double, 4>> at; double free(V3 d, double margin = 4000) const { double w = 1; for (const auto& q : at) { const double x = d.x - q[0], y = d.y - q[1], z = d.z - q[2], r2 = x * x + y * y + z * z, far = (q[3] + margin + WAY_OUT) / R; if (r2 < far * far) w = std::min(w, smooth((std::sqrt(r2) * R - q[3] - margin) / WAY_OUT)); } return w; } };
 
 // ground: the mean of a cell, m above the sea. low: its lowest point. keep: 1 where the ground must stay.
 static void look(World& w) {
@@ -107,14 +107,18 @@ static void run(World& w, World* rough, const Places& places) {
 }
 
 static void write(World& w, const Places& places, uint32_t land, const char* path) {
-  using live::Relief; constexpr float UNIT = .25f; const Grid& g = w.grid; auto ground = w.field("ground"), keep = w.field("keep"), low = w.field("low"), change = w.field("change"); Floats value(size_t(g.cells));
+  using live::Relief; const Grid& g = w.grid; auto ground = w.field("ground"), keep = w.field("keep"), low = w.field("low"), change = w.field("change"); Floats value(size_t(g.cells));
+  // The cubic reads up to two cells in each direction. At most four cell widths of arc
+  // separate those coefficients from a protected point. Leave room beyond that for the
+  // inverse spline's tail, or a steep bank outside a town can raise one of its streets.
+  const double cell = R * (M_PI / 2) / double(g.n), guard = std::max(4000., 4 * cell);
   std::vector<double> part(size_t(6 * g.n) * 4);
 #pragma omp parallel for schedule(dynamic, 4)
   for (int64_t row = 0; row < 6 * g.n; row++) for (int64_t i = row * g.n; i < (row + 1) * g.n; i++) {
     if (ground[size_t(i)] <= 0 || keep[size_t(i)] > 0) continue;
     const V3 d = g.middle(i); const double corner = std::sqrt(std::max(0.0, 2 - 2 * (std::fabs(d.x) + std::fabs(d.y) + std::fabs(d.z)) / std::sqrt(3.0))) * R;  // metres to the nearest corner of the cube: no square reaches round it
     double lowest = low[size_t(i)]; for (int k = 0; k < 8; k++) lowest = std::min(lowest, double(low[size_t(g.neighbour(i, k))]));
-    value[size_t(i)] = float(std::max(change[size_t(i)] * places.free(d) * smooth(corner / WAY_OUT - .25), std::min(0.0, 2 - lowest)));  // new land never sinks below the sea
+    value[size_t(i)] = float(std::max(change[size_t(i)] * places.free(d, guard + 4 * cell) * smooth(corner / WAY_OUT - .25), std::min(0.0, 2 - lowest)));  // new land never sinks below the sea
     double* p = &part[size_t(row) * 4]; const double a = g.area(i); p[0] += a, p[1] += a * ground[size_t(i)], p[2] += a * value[size_t(i)], p[3] += a * std::fabs(value[size_t(i)]);
   }
   for (size_t i = 0; i < value.size(); i++) if (!(std::fabs(value[i]) < 8000)) throw std::runtime_error("level " + std::to_string(g.level) + ": a change of " + std::to_string(value[i]) + " m at cell " + std::to_string(i) + ". Nothing is written");  // also catches what is not a number
@@ -128,8 +132,14 @@ static void write(World& w, const Places& places, uint32_t land, const char* pat
     for (int64_t y = 0; y < wide; y++) for (int64_t x = 0; x < wide; x++) a[size_t(y * wide + x)] = value[size_t(g.index(wrap(g.n, {f, x - B, y - B})))];
     auto pass = [&](const Floats& in, Floats& out, int64_t step) { for (int64_t y = 0; y < wide; y++) for (int64_t x = 0; x < wide; x++) { const int64_t c = y * wide + x, p = step == 1 ? x : y; double s = k[0] * in[size_t(c)]; for (int i = 1; i < B; i++) if (p >= i && p + i < wide) s += k[i] * (double(in[size_t(c - i * step)]) + in[size_t(c + i * step)]); out[size_t(c)] = float(s); } };
     pass(a, b, 1), pass(b, a, wide);
-    for (int64_t y = 0; y < g.n; y++) for (int64_t x = 0; x < g.n; x++) { const int64_t i = g.index({f, x, y}); top[size_t(i)] = places.free(g.middle(i)) <= 0 ? 0 : a[size_t((y + B) * wide + x + B)]; }  // the curve swings on for some cells; under places it is exactly 0
+    for (int64_t y = 0; y < g.n; y++) for (int64_t x = 0; x < g.n; x++) { const int64_t i = g.index({f, x, y}); top[size_t(i)] = places.free(g.middle(i), guard) <= 0 ? 0 : a[size_t((y + B) * wide + x + B)]; }  // the curve swings on for some cells; under places it is exactly 0
   }
+  // Inverting the spline can put a coefficient outside the range of the heights.
+  // Round the unit up in binary fractions. All coarser coefficients are means of four.
+  float largest = 0;
+#pragma omp parallel for reduction(max : largest) schedule(static)
+  for (int64_t i = 0; i < g.cells; i++) largest = std::max(largest, std::fabs(top[size_t(i)]));
+  const float UNIT = std::max(.25f, std::ceil(largest * 64 / 32766) / 64);
   std::vector<uint32_t> index; std::vector<int16_t> data; Floats now = std::move(top); int levels = 0; uint32_t count = 0;
   for (int l = g.level; l >= 0; l--, levels++) {
     const Grid m(PELAGOS, l); const int side = Relief::tiles(l); std::vector<std::vector<int16_t>> tile(size_t(6) * size_t(side * side));

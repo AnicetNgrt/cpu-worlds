@@ -1,5 +1,6 @@
 [
 ["encoder", 17944, "f31725bd076cd6711ce9c71067166423aea794d2862ac1e05c0229dc3106236d", ["gateway"]],
+["maps/055895b3a30f7691-pelagos.valleys", 159745248, "055895b3a30f76911320f66da3d1ebd81acb6942f4255cc3dc406808c2609b9c", ["gateway", "worker"]],
 ["maps/09b107d4d5f26598-pelagos.pcr", 134348960, "09b107d4d5f26598c168deb04205a7e863886fcfdeca1b14e1f3ee486c187e21", ["gateway", "worker"]],
 ["maps/0caf995756b795d1-pelagos.lakes", 637456, "0caf995756b795d15b1a0d3d1ca058961812e00bc9519cc0de8e5070cd48de90", ["gateway", "worker"]],
 ["maps/2b331b440d087cac-pelagos.pcv", 136655872, "2b331b440d087cac6a6441c182453936a11e0e50ffe2a99b7964488523488c9e", ["gateway", "worker"]],
