@@ -3724,7 +3724,7 @@ struct Garden {
         r.up=site.up;
         if(settled>0.f)r.height+=civ::growth().lifted(dir,planets[0][0]*1.e6+elevation);      // on the level earth round a tree, not under it
         // Cache only the anchored habitat. The date belongs to shoot().
-            if(cover::active.roots&&snowmap::degrees(V(site.up),F(float(elevation-7790.))).v[0]>-4.f)r.snowShare=snow::at(site,slope,ridge,elevation-7790.);
+            if(cover::active.roots&&(landplants::inside(dir)>0.f||snowmap::degrees(V(site.up),F(float(elevation-7790.))).v[0]>-4.f))r.snowShare=snow::at(site,slope,ridge,elevation-7790.);
         const float coast=smooth1(lush*1.25f),verdant=std::max(coast,mown);      // turf of a warm coast: green and a little blue, not the red of dry scrub
         if((regional||verdant>0.f)&&r.shore==0.f){
             r.pigment=regional?heath::pack(guilds,biosphere::latitude(site.up)):0u;

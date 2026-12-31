@@ -132,6 +132,8 @@ inline float at(const Frame& f,Vec slope,Vec face,double metres){
     const V n(f.up);
     Ground q{n,V(slope),len(V(face))};q.bend=BEND*curve(f,V(0.f),F(0.f));
     for(int k=0;k<3;k++)q.bend=q.bend-F(snowBand[k]*float(f.layers[k+6].origin-double(spectra[0][k+6].mean)));
-    return cover(q,spare(q,snowmap::degrees(n,F(float(metres))))).v[0];
+    const F lies=cover(q,spare(q,snowmap::degrees(n,F(float(metres)))));
+    if(!landsheet::on())return lies.v[0];
+    const auto here=landplants::at(n,F(0.f));return any(here.inside>0.f)?mix(lies,smooth(.04f,.40f,here(landsheet::snow)),here.inside).v[0]:lies.v[0];      // the sheet knows the depth: grass stands out of a thin fall
 }
 } // namespace snow
