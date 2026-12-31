@@ -50,7 +50,7 @@ inline V airOf(F metres,F up){
 // Its hue alone, brightness 1; for light whose strength is known already.
 inline V hueOf(F metres,F up){const V a=airOf(metres,up);return a*(1.f/hi(.02f,dot(a,V(.2126f,.7152f,.0722f))));}
 inline V powder(F eyeSun,F mu,F down,F rough,F wet,F exposure,F dirt,F visible,
-                F day,V fill,F mineral,F frost,F spark,V star=V(1.f)){
+                F day,V fill,F mineral,F frost,F spark,V star,F left){
     F a=angle(eyeSun);
     F angular=sat(rough/(1+rough));
     F cos0=sat(.5f*(down+sqrtF(sq(down)+angular*sat(1-sq(down))+.0015f)));
@@ -68,7 +68,7 @@ inline V powder(F eyeSun,F mu,F down,F rough,F wet,F exposure,F dirt,F visible,
     V environment=fill;
     V arriving=V(hi(0.f,fill.x),hi(0.f,fill.y),hi(0.f,fill.z))+V(.0005f);
     F strength=dot(arriving,V(.2126f,.7152f,.0722f));
-    V fresh=V(.0034f,.0062f,.0112f)+arriving*(.0459f*day*sat(.76f+.17f*exposure)/strength);
+    V fresh=V(.0034f,.0062f,.0112f)*left+arriving*(.0459f*day*sat(.76f+.17f*exposure)/strength);
     V primary=sun*star*(q.direct*visible*0.711f);
     V indirect=environment+fresh;
     V linear=primary*albedo+indirect*tint(length,dust);

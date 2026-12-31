@@ -108,7 +108,7 @@ struct Crystals {
         F spot=hi(.003f,1.552f-1.486f*mu);
         F forward=.45f/(spot*sqrtF(spot));
         V day=V(.970f,.958f,.916f)*(light*grazing);
-        V ambient=V(.003f,.006f,.011f)+V(.124f,.219f,.382f)*sun;
+        V ambient=V(.003f,.006f,.011f)*nightfall::left(F(elevation))+V(.124f,.219f,.382f)*sun;
         V source=ambient+glow*.411f+day*(.063f+.082f*forward);
         if(any(mu>.448f)){
             V phase=rings(mu,pixel);

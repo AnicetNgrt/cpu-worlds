@@ -107,7 +107,7 @@ IN_CITYLIGHT void otherWorld(foliage::Field& q,V up,F metres,float seconds)
     }
     if(id==4){const auto& night=NightLight::it();const F seen=lightOf(sky)+lightOf(main)*sat(mu);
         {static const bool say=std::getenv("PERI_CIV_SKYSAY")!=nullptr;if(say){static std::mutex door;static float last=-9;std::lock_guard<std::mutex> hold(door);if(std::fabs(mu.v[0]-last)>1.e-4f){last=mu.v[0];const V b=iceBase(mu);std::fprintf(stderr,"NIGHTLIGHT mu %.4f seen %.5f sky %.5f %.5f %.5f ice %.5f %.5f %.5f\n",mu.v[0],seen.v[0],sky.x.v[0],sky.y.v[0],sky.z.v[0],b.x.v[0],b.y.v[0],b.z.v[0]);}}}
-        if(night.on())sky=sky+nightBase*nightShare(up,main,mu);else if(baseOn())sky=sky+iceBase(mu);}
+        if(night.on())sky=sky+nightBase*(nightfall::left(mu)*nightShare(up,main,mu));else if(baseOn())sky=sky+iceBase(mu);}
     {static const float air=[]{const char* q=std::getenv("PERI_CIV_AIRGLOW");return q?float(std::atof(q)):0.f;}();if(id==3&&air>0&&vesperDome[0]<0)sky=sky+V(.10f,.014f,.004f)*air;}
     q.keyLight=main;q.red=second;q.primary=any((main.x+main.y+main.z)>1.e-6f);q.warm=any((second.x+second.y+second.z)>1.e-6f);
     q.up=sky;q.down=ground*(main*sat(mu)+second*sat(mu2)+sky);q.rim=(q.up+q.down)*.5f;q.fill=foliage::display(q.up);q.sunRGB=foliage::display(q.keyLight);
@@ -278,9 +278,9 @@ inline Lit light(const foliage::Field& field,const civcity::Hits& h,V d,V up,V f
     if(home()==4){const auto snow=take(h.rough)>1.25f;if(any(snow)){
         const F term=smooth(-.21f,.164f,dot(up,field.sun)),wide=lo(1.f,open+(take(h.around[0])+take(h.around[1])+take(h.around[2]))*(1.f/3.f));
         V fill=dome(n)*open+dome(n)*take(h.around)+bounced;
-        if(const bool night=NightLight::it().on();night||baseOn()){const F k=dot(n,up);const V b=night?nightBase*nightShare(up,field.keyLight,dot(up,field.sun)):iceBase(dot(up,field.sun));const V low=b*iceGround,rim=(b+low)*.5f;fill=foliage::positive(fill-mix(mix(low,rim,sat(1.f+k)),mix(rim,b,sat(k)),sat(k*1.e6f))*(V(1.f)*open+take(h.around)));}      // powder() adds it itself: never twice
-        const V powder=geo::skylight::energy(geo::firn::powder(dot(d,field.sun),nv,dot(n,field.sun),F(.5f),F(.33f),F(.3f),F(.58f),main*term*geo::shadeworld::watts(),term*wide,fill,F(.12f),F(.35f),F(0.f),geo::firn::airOf(take(h.height),dot(up,field.sun))));
-        const V base=V(.0034f,.0062f,.0112f)*(1.f-wide);                     // the formula's fixed base light belongs to open ground: under a sledge only the open share of it
+        if(const bool night=NightLight::it().on();night||baseOn()){const F k=dot(n,up);const V b=night?nightBase*(nightfall::left(dot(up,field.sun))*nightShare(up,field.keyLight,dot(up,field.sun))):iceBase(dot(up,field.sun));const V low=b*iceGround,rim=(b+low)*.5f;fill=foliage::positive(fill-mix(mix(low,rim,sat(1.f+k)),mix(rim,b,sat(k)),sat(k*1.e6f))*(V(1.f)*open+take(h.around)));}      // powder() adds it itself: never twice
+        const V powder=geo::skylight::energy(geo::firn::powder(dot(d,field.sun),nv,dot(n,field.sun),F(.5f),F(.33f),F(.3f),F(.58f),main*term*geo::shadeworld::watts(),term*wide,fill,F(.12f),F(.35f),F(0.f),geo::firn::airOf(take(h.height),dot(up,field.sun)),nightfall::left(dot(up,field.sun))));
+        const V base=V(.0034f,.0062f,.0112f)*(nightfall::left(dot(up,field.sun))*(1.f-wide));                     // the formula's fixed base light belongs to open ground: under a sledge only the open share of it
         out.all=mix(out.all,foliage::positive(powder-base)+room+take(h.glow),sat((take(h.rough)-1.25f)*4.f));}}
     static const bool glassLamp=[]{const char* q="1";return q&&*q=='1';}();
     const V lampOn=glassLamp?albedo*(1.f-metal*sat((.3f-rough)*5.f)):albedo;      // a smooth mirror has no matt part: it shows the lamps by its mirror ray

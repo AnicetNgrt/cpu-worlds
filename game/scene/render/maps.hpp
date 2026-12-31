@@ -23,6 +23,9 @@ inline V key(){
     if(ephemeris::enabled())return lightVector(ephemeris::sun().key);
     return uniform({-.82f,.34f,-.085f});
 }
+}
+#include "nightfall.hpp"
+namespace peri {
 inline V inertial(V d){
     if(!ephemeris::enabled())return d;
     // The survey maps and the point catalogue are in the same inertial

@@ -246,7 +246,7 @@ struct Weather {
             add(light,radiometry::primary(),false);
             add(sunlight(),radiometry::amber(),true);
             returnSky=direct*.72f+indirect;
-            indirect=indirect+V(.00017f,.00035f,.00079f);
+            indirect=indirect+V(.00017f,.00035f,.00079f)*nightfall::left(dot(pos,light));
             if(atmosphere::fields[0].current.size()>=atmosphere::boreal)
                 indirect=indirect+polarLight::down(pos,pos,pos,altitude,F(0),seconds)*.62f;
         };

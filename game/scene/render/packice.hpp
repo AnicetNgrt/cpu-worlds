@@ -382,7 +382,7 @@ __attribute__((noinline)) inline V material(const Frame& f,const Intersection& h
         if(any(support>0.f))sky=mix(sky,f.dome->ambient(normal),influence);
         if(!wetOnly&&any(land>0.f))landSky=mix(landSky,f.dome->ambient(ng),influence);
     }
-    V light=V(1.08f,1.015f,.953f)*(sunlight*clear)*shadeworld::watts()+sky*(.729f+.25f*slope)+V(.004f,.007f,.014f);
+    V light=V(1.08f,1.015f,.953f)*(sunlight*clear)*shadeworld::watts()+sky*(.729f+.25f*slope)+V(.004f,.007f,.014f)*nightfall::left(axial);
     V transmission=V(.024f,.113f,.147f)*(pressure*(1.f-sunlight)*terminator);
     V spec=V(0);
     if(any((micro>0.f)&(support>0.f)))
@@ -410,7 +410,7 @@ __attribute__((noinline)) inline V material(const Frame& f,const Intersection& h
     F facing=sat(dot(ng,n));
     F deposit=smooth(.31f,.92f,facing)*sat(.49f+snow*.54f+.217f*grain);
     F cover=smooth(7790.f,7825.f,h);
-    V landLight=V(1.049f,1.013f,.939f)*(sat(dot(ng,key()))*clear)+landSky+V(.004f,.006f,.009f);
+    V landLight=V(1.049f,1.013f,.939f)*(sat(dot(ng,key()))*clear)+landSky+V(.004f,.006f,.009f)*nightfall::left(axial);
     V glaze=skylight::display(skylight::positive(landLight*V(.663f,.816f,.906f)));
     V dry=mix(c,glaze,deposit*(.47f+.25f*cover));
     V combined=mix(c,sea,mean*(1.f-open));

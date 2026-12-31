@@ -27,7 +27,7 @@ inline V iceDome(V out,V up,F terminator){
     // Only the sky belongs here. The sun is evaluated once, with
     // atmospheric and local visibility, in the microfacet return.
     V earth=mix(V(.078f,.16f,.246f),V(.326f,.488f,.61f),sat(1+y));
-    return mix(earth,sky,air)*(.095f+.905f*terminator);
+    return mix(earth,sky,air)*(.095f*nightfall::left(dot(up,key()))+.905f*terminator);
 }
 // Every Glacia light volume installed in the frame extends the shared
 // stellar projection with the lips of the exposed vents. Marks occupy
@@ -444,7 +444,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     light=light+correction*rootBeam+1.013f*diffuse*(rootBeam-1.f);
     diffuse=(diffuse+correction)*rootBeam;
     F bend=sqrtF(sat(.41f+.59f*dot(ng,k)))*terminator*rootBeam;
-    F scatter=.094f+.54f*diffuse+.339f*bend*(.45f+.55f*visibility);
+    F scatter=.094f*nightfall::left(dot(n,k))+.54f*diffuse+.339f*bend*(.45f+.55f*visibility);
     if(ephemeris::enabled()){
         light=light*shadeworld::displayGain();
         scatter=scatter*shadeworld::displayGain();
@@ -494,7 +494,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     // Only wet bridges form a continuous glaze on the firn. Resolved
     // crystals still glitter independently in the direct beam.
     V powder=firn::powder(eyeSun,mu,dot(ng,k),rough,wet,exposure,F(.04f),
-               terminator*solar*shadeworld::watts(),terminator,skyFill,F(0.f),polish,(.048f*wet+.659f*spark)*specular,firn::hueOf(h,dot(n,k)));
+               terminator*solar*shadeworld::watts(),terminator,skyFill,F(0.f),polish,(.048f*wet+.659f*spark)*specular,firn::hueOf(h,dot(n,k)),nightfall::left(dot(n,k)));
     powder=powder*(patch*hi(.68f,1+.329f*striae-.247f*brine+.081f*grain));
     // Bulk ice. Estimate where a refracted solar path enters the
     // porous top layer, then sample that displaced receiver's actual
@@ -557,7 +557,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     }
     auto slab=iceflow::slab(scatterRate,depth,.035f+.169f*solution+.35f*rust);
     F forward=sat(dot(d,k));
-    V land=V(.028f,.068f,.128f)*sq(direct)*terminator+V(.0012f,.0027f,.0062f)
+    V land=V(.028f,.068f,.128f)*sq(direct)*terminator+V(.0012f,.0027f,.0062f)*nightfall::left(dot(n,k))
           +skyFill*V(.559f,.746f,.854f);
     V frontLight=land+V(.893f,.959f,1.023f)*(terminator*(.677f*solarFlux+.323f*returnFlux))*shadeworld::watts();
     V backLight=land+V(.754f,1.064f,1.061f)*(terminator*returnFlux*(.32f+1.35f*pow4(forward)))*shadeworld::watts();
@@ -565,7 +565,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     frontLight=frontLight*hi(.526f,1+.347f*prism);
     // Skylight and snow around the struck surface illuminate
     // the rear of a translucent shelf through a colder band of ice.
-    V opposite=skylight::energy(powder)*(.217f+.673f*compression)*(.32f+.68f*terminator);
+    V opposite=skylight::energy(powder)*(.217f+.673f*compression)*(.32f*nightfall::left(dot(n,k))+.68f*terminator);
     V lightPipe=V(.019f,.228f,.316f)*(terminator*sat(.11f+.74f*returnFlux+.17f*direct));
     V backing=icePass(.36f+1.96f*compression)*(opposite+lightPipe);
     backLight=backLight+(backing+skyFill*.27f)*0.571f;
@@ -584,7 +584,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     under=V(under.x,under.y+shoulder,under.z-shoulder);
     V ice=iceflow::display(under);
     F absorption=1.f/(1.f+0.934f*crack+.36f*solution+.235f*pressure);
-    ice=ice*absorption+V(.293f,.792f,.996f)*bevel*(.134f+.632f*diffuse);
+    ice=ice*absorption+V(.293f,.792f,.996f)*bevel*(.134f*nightfall::left(dot(n,k))+.632f*diffuse);
 
     F chemical=sat((.063f+.35f*age)*(.33f*chaos+.21f*rime+.38f*stress+.23f*band)*(.72f+.37f*grain));
     F salt=exposedSalt*(1.46f+.47f*grain+.61f*splitIce-.57f*clean);
@@ -611,7 +611,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
             F gap=(object+frame.level-h-curvature)/reach-angle;
             covered=hi(covered,smooth(-1.f,1.f,gap/scatterWidth));
         }
-        V ridge=mix(V(.076f,.153f,.232f),V(.31f,.483f,.607f),sat(incidence+.2f))*(.13f+.87f*terminator);
+        V ridge=mix(V(.076f,.153f,.232f),V(.31f,.483f,.607f),sat(incidence+.2f))*(.13f*nightfall::left(dot(n,k))+.87f*terminator);
         reflection=mix(reflection,ridge,covered*trace);
     }
     F lit=solar*terminator;

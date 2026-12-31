@@ -28,6 +28,7 @@ extern "C" int peri_rt_packets(const float*,float,int,int,int,int,int,float*);
 #include "orbit-map.hpp"
 #include "wing-horizon.hpp"
 #include "iris.hpp"
+#include "own-light.hpp"
 #include "traffic.hpp"
 #include "nightglow.hpp"
 #include "shared-views.hpp"
@@ -503,6 +504,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     gr::prepare();
     float lampsHere=0.f;
     {float q[3]{};if(cabledraw::lamplight(c,q))lampsHere+=.2126f*q[0]+.7152f*q[1]+.0722f*q[2];}
+    lampsHere+=nightfall::ownLight(c);
     meter::Iris iris(c,observer,lampsHere);
     const float oxygen=physicalLimb()>1?nightglow::zenith*iris.starlight:0.f;
     civcity::starSense=civcity::starRule()?iris.starlight:0.f;civcity::lineAngle=c.tanHalf*(2.f/1080.f);

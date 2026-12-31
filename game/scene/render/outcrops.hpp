@@ -1079,7 +1079,7 @@ struct Outcrops {
         F rimLight=sat(dot(path.normal,k))*light.vis*terminator*shadeworld::watts();
         F spread=.043f+.126f*air+.064f*path.bounced;
         F straight=hi(path.bands.x,hi(path.bands.y,path.bands.z))*smooth(.018f,.177f,slab.clear.z)*sat(alpha*4);
-        V ambient=V(.156f,.237f,.341f)*(skylight*light.open)+V(.379f,.497f,.604f)*light.hit+V(.001f,.002f,.004f);
+        V ambient=V(.156f,.237f,.341f)*(skylight*light.open)+V(.379f,.497f,.604f)*light.hit+V(.001f,.002f,.004f)*nightfall::left(dot(contact.up,k));
         if(ephemeris::enabled())ambient=ambient*shadeworld::watts();
         V front=ambient+V(.916f,.982f,1.072f)*((.13f+.87f*day)*light.vis*terminator)*shadeworld::watts();
         V back=ambient+V(1.09f,1.023f,.923f)*rimLight;
