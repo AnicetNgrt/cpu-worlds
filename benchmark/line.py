@@ -88,10 +88,19 @@ def database():
         create index if not exists run_state on run(state);
         create table if not exists result(at real, flight text, language text, n int, key text, vm text, took real, sent int, numbers text, job text);
         create index if not exists result_key on result(flight, language, key);
+        create index if not exists result_vm on result(vm, at, n);
+        create index if not exists result_took on result(language, flight, took);
+        create index if not exists result_timed on result(flight, took) where n >= 0;
         create table if not exists vm(name text primary key, first real, heard real, left real, started real, cpu text, host text, cores real, back int default 0, ahead text, checker int, step text, result real);
         create table if not exists unused(at real, flight text, language text, n int, key text, vm text, how text, numbers text);
         create table if not exists handed(job text, at real, flight text, language text, n int, vm text, ended real, how text);
+        create index if not exists unused_key on unused(key);
+        create index if not exists unused_vm on unused(vm, how, at);
+        create index if not exists unused_of on unused(language, how, n);
         create index if not exists handed_job on handed(job);
+        create index if not exists handed_vm on handed(vm, at, flight);
+        create index if not exists handed_run on handed(flight, language, n, at);
+        create index if not exists handed_open on handed(ended);
     ''')
     return db
 
@@ -1072,7 +1081,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     def of_check(self, db, ready, vm, checked):
         """The flight of this check that this VM should fly now, or None. ready: {program: its towns}."""
         waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
-        died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
+        died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and how in ('failed', 'died') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
         there = dict(db.execute("select towns, count(*) from run where language='check' and n=? and state='running' group by towns", (checked['id'],)).fetchall())
         took = dict(db.execute("select flight, avg(took) from result where language='check' group by flight").fetchall())
         groups = {}
@@ -1120,7 +1129,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         mine = next((','.join(t) for p, t in players.items() if p in speaks), None)
         took = dict(db.execute('select flight, avg(took) from result where n >= 0 group by flight').fetchall())
         there = {}
-        for f, in db.execute('select flight from (select vm, flight, max(at) from handed join vm on name=vm where left is null and heard > ? and vm != ? group by vm)', (time.time() - SILENT, vm)):
+        for f, in db.execute('select (select flight from handed where vm=name order by at desc limit 1) from vm where left is null and heard > ? and name != ?', (time.time() - SILENT, vm)):
             there[towns.get(f)] = there.get(towns.get(f), 0) + 1
         for film in (0, 1):
             work, least, now = {}, min((r['level'] for r in waiting if r['film'] == film), default=0), set()
