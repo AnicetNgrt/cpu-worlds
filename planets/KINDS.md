@@ -13,7 +13,7 @@ Contrast between neighbours 1 to 3 pixels apart, ours as a share of photographs 
 | Field | Share | Ours, photographs | What the photographs show and ours do not |
 | --- | --- | --- | --- |
 | Glacia, 10 km | 0.20 | 3, 3 | ridges and rock with a lit and a shaded side, fields of crevasses; ours lies under blue haze |
-| Tundra, 1 km | 0.37 | 6, 5 | hundreds of ponds on flat ground, some still frozen, fans of rubble below slopes; ours has no pond, and dunes of sand in 2 of 6 |
+| Tundra, 1 km | 0.37 | 6, 5 | hundreds of ponds on flat ground, some still frozen, fans of rubble below slopes; ours has no pond, and dunes of sand in 2 of 6. Ponds laid on the ground by a rule were tried and lost, see below: they must come from the simulated ground and water |
 | Mountains, 10 km | 0.52 | 6, 3 | long ridges and valleys that hang together, bands of rock, snow only in hollows; ours lies under dunes of snow or sand in 4 of 6 |
 | Vesper, 10 km | 0.60 | 5, 4 | cliffs in low sun, a long canyon; ours has haze over everything and dimples of one size |
 | Desert, 1 km | 0.64 | 6, 3 | bare ridges with hard shadows; ours is flat and spotted with green |
@@ -138,6 +138,7 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | blown sand be171543: Pelagos | 18 of 167 | 14 | 3 | 1 | 3,000 km 7 to 1, 1 km 3 to 0, 10 km 2 to 0; 300 km 1 to 1: a desert of one even tan, round marks show in it. Red blotches with hard edges stay |
 | smoke 8308b1c7: Vesper | 29 of 168 | 26 | 1 | 2 | 1 km 8 to 0, 60 km 5 to 0, 10 km 4 to 0, 100 m 4 to 1, 2 m 5 to 0. Lost once: ground under a smoke that is hardly seen gets dark and flat. Cinder 0 of 40 changed |
 | sea ice from tiles d1cd1266: Pelagos | 3 of 168; of 40 on sea ice 13 | 8 | 5 | 0 | the 40 on sea ice: globe 5 to 0, its cap was drawn far too wide and over land; 100 m 3 to 1; 2 m 0 to 4: walls of near floes have teeth like stairs, one a pale panel with square corners. 1 km to 3,000 km unchanged. The cap is a perfect circle |
+| lakes of thawed ground: Pelagos, not live | 11 of 61 | 1 | 3 | 7 | 60 km 0 to 2, 100 m 0 to 1, 1 km 1 to 0. It had won 5 to 1 on the places where it was tuned; 60 new places turned that round. From the air small lakes are hard blue spots, their ice white flecks; from near the bank is a black jagged line. Dropped after seven rounds |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
 
