@@ -4,6 +4,7 @@
 #include "../state/sphere.hpp"
 namespace cw {
 struct Liquid { double density = 0, freezes = 0, boils = 0, latent = 0, vapour = 0, melting = 0; };  // kg/m3; K, at the ground's pressure; J/kg; gas constant of its vapour, J/kg/K; J/kg
+struct Floats { std::array<double, 3> depth{}, sends{}; double height = 0; };  // what floats in the air: optical thickness straight down for red, green and blue; share of the light it meets that it sends on; m over which it thins to 1/e
 struct Facts {
   double radius = 0, gravity = 0, day = 0, tilt = 0, year = 0, sunlight = 0;  // m, m/s2, s, degrees, days, W/m2 above the air
   double warmth = 0, age = 0, inner_heat = 0;                // K, mean at the ground; years since the ground could last; W/m2 from inside
@@ -11,6 +12,8 @@ struct Facts {
   double carbon = 0;                                         // ppm of carbon dioxide in the air; plants save water by it
   double grey_dry = 0, grey_wet = 0, sun_dry = 0, sun_wet = 0;  // heat and sunlight that the air holds back, see ClimateRules
   double haze = 0, steam = 0;                                // optical thickness of the haze above the clouds; kg/m2 of vapour in the air of a world without a sea
+  Floats dust{}; std::array<double, 3> ozone{};               // its optical thickness, between 10 and 40 km, most at 25
+  double scatters = 1;                                       // how much more light a molecule of this air scatters than one of the Earth's: carbon dioxide 2.5
   double sea = 0; Liquid liquid{};                           // m of liquid spread over the whole world; what it is
   std::array<double, 17> sea_warmth{};                       // C, yearly, at even steps of the squared sine of latitude, where it is known; all 0: not known
   bool plates = false, life = false, no_ground = false;      // does the crust move in plates; are there plants; is it gas all the way down

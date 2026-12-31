@@ -38,8 +38,8 @@ struct GasPath {
         if(body==3)return {14.00772,.13528,.01123,.00418,
             {.123172/.01123,.241/.01123,.502452/.01123},
             {.149/.00418,.259/.00418,.484/.00418},{0,0,0}};
-        return {11.00741,.13559,.00928,.00463,
-            {5.54,13.142,28.809},{4.25,4.87,5.61},{.381,1.42,.101}};
+        return {11.00741,.13559,.005,.0025,      // thin and dry, with ice dust near the ground, from the facts of Glacia: planets/live/air.cpp
+            {2.578,6.024,14.708},{32.00,32.00,32.00},{0,0,0}};
     }
     static constexpr int nx=273,ny=81;
     static constexpr double disk=.0055,step=.074;

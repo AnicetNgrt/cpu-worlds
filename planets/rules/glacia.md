@@ -17,7 +17,8 @@ An ocean under a moving shell of ice, with a few rock islands that stand in its 
 | Without air | 166 K | (378 × 0.45 / 4 / σ)^¼ |
 | Air | 3 × 10⁴ Pa, nitrogen with 3% carbon dioxide and some methane | chosen. Warms the ground by 26 K |
 | Mean warmth | 192 K. 204 K at the equator, 172 K at the poles, 10 K colder for each km up | dry air: gravity / heat capacity. Too little vapour to change it |
-| Density of the air | 0.54 kg/m³, 5 km for a factor e | |
+| Density of the air | 0.54 kg/m³, 5 km for a factor e | 44% of the Earth's molecules at the ground, a quarter of them over it |
+| Light in the air | 1% of red, 3% of green, 7% of blue is scattered on the way straight down. Fine ice dust that the wind lifts takes 8% more in the lowest 2.5 km; no ozone | the sky is dark blue overhead and bright at the horizon, and from space the ground keeps its colours. `live/air.cpp` works it out from these facts |
 | Ocean | 9 km deep on average, 3% salt | chosen. Freezes at 262 K under the shell |
 | Moon | Rime, 4 × 10²³ kg, 3,100 km in radius, 46,400 km away | chosen. Its month is one day of Glacia: both always show each other the same side. 15 times as wide in the sky as our Moon |
 | Its orbit | eccentricity 0.01, kept up by a small outer moon in step 1:2 | chosen, like Io, Europa and Ganymede |

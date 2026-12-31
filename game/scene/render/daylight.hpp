@@ -199,7 +199,7 @@ inline V scatter(float R,float altitude,V p,V light,V d,F t,F r2,F enter,F exit,
     const V beta(float(gasPath.ray[0]),float(gasPath.ray[1]),float(gasPath.ray[2]));
     const V ozone(float(gasPath.ozone[0]),float(gasPath.ozone[1]),float(gasPath.ozone[2]));
     const V haze(float(gasPath.aerosol[0]),float(gasPath.aerosol[1]),float(gasPath.aerosol[2]));
-    const V single=body==4?haze*.946f:V(3.42f);
+    const V single=body==4?haze*.985f:V(3.42f);
     F nearest=hi(enter,lo(exit,t));
     F zenith=dot(p+d*nearest,light)*(1/R);
     F second=dot(p+d*nearest,companion)*(1/R);

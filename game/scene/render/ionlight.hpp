@@ -69,8 +69,9 @@ inline V down(V n,V face,V out,F height,F gloss,float time){
     F y=absF(north);
     F coordinate=(.91636273f-y)*(11.00741f/.400349033f);
     F gate=smooth(2.08f,1.38f,absF(coordinate));
-    if(!any(gate>0))return V(0);
     V star=ephemeris::enabled()?lightVector(ephemeris::at(4,time).key):key();
+    gate=gate*(1.f-smooth(-.12f,.12f,dot(n,star)));      // daylight on the ground drowns it
+    if(!any(gate>0))return V(0);
     V east=norm(cross(axis,star));
     V noon=cross(east,axis);
     V normal=n*y-sel(north>0,axis,-axis);

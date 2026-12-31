@@ -322,8 +322,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
         }
         F taper=smooth(.498f,.087f,crush.cone);
         F local=crush.value;
-        F signedResponse=2.f*sat(.5f+6.f*local)-1.f;
-        rise=rise+crush.rise*((.037f-.068f*signedResponse)*taper);
+        rise=rise+crush.rise*(.037f*taper);
         F scale=crush.weight;
         brine=hi(brine,streak*scale*smooth(-.459f,.318f,local+.29f*fracture.field));
         F burn=crush.joint(.151f+.074f*drift,.078f);
@@ -417,7 +416,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     F region=smooth(-.542f,.359f,continent.value+.281f*shelf.value+.134f*joint.value);
     const FirnContact coat(s,n,d,ng,footprint,slope,cell.snow);
     F deposit=.649f+.317f*bank+.12f*field+.20f*plumes+.162f*grain
-              -.31f*pressure+.08f*rime+.238f*powderScale-.124f*brine
+              -.31f*pressure+.08f*rime-.124f*brine
               -.434f*coat.grade-.539f*fracture-.16f*s.rock+striae;
     deposit=deposit+.192f*polar+.186f*region-.083f+.24f*track.rim-.387f*track.damage-.226f*track.open;
     // Rapid fracture exposes deep, compact ice. Steep cuts
@@ -601,7 +600,7 @@ IN_ROCKS V glacial(const Frame& frame,const Intersection& hit,V d,V ng,F footpri
     const F exposedSalt=cap?track.stain:track.stain*sat(aperture);
     F rust=sat(dust+.64f*exposedSalt);
     F exposure=sat(slope+.29f*pressure+.19f*fracture);
-    F patch=hi(.683f,1+.083f*striae+.087f*powderScale-.079f*brine+.039f*s.fine);
+    F patch=hi(.683f,1+.083f*striae-.079f*brine+.039f*s.fine);
     // Ice walls, fracture lips and wind ridges bend the normal after
     // the generic mineral pass. Aim snow and bare-ice glints together.
     const F sun=sat(dot(ng,norm(k-d)));

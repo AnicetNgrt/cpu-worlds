@@ -52,11 +52,13 @@ inline Ribbon trace(float radius,V n,F width){
             return point(cx+sel(low,t,sel(right,F(1.f),sel(top,t,F(0.f)))),cy+sel(low,F(0.f),sel(right,t,sel(top,F(1.f),t))));
         };
         const V p=end(from),way=end(to)-p,off=n-p;
-        const V away=off-way*sat(dot(off,way)/hi(1.e-12f,dot(way,way)));
-        const F d=sqrtF(dot(away,away))*radius;
+        const F length2=hi(1.e-12f,dot(way,way)),along=dot(off,way)/length2,on=sat(along);
+        const V away=off-way*on;const F d=sqrtF(dot(away,away))*radius;
+        // Past its end the next piece goes on. Without this both would draw a round cap there, and the ridges would look like a zip. A bend leaves a small gap on its outside, so each goes on a little.
+        const Mask own=there&(absF(along-on)*sqrtF(length2)*radius<60.f+.2f*d);
         F half=50.f+.25f*sq(bits(word,16,8));
         const F dirt=lo(1.f,1.6f/15.f*bits(word,24,4)),tall=10.f*bits(word,28,4);
-        auto stripe=[&](F at,F size){const F wide=sqrtF(sq(size)+sq(blur));return sel(there,bell((d-at)/wide)*(size/wide),F(0.f));};
+        auto stripe=[&](F at,F size){const F wide=sqrtF(sq(size)+sq(blur));return sel(own,bell((d-at)/wide)*(size/wide),F(0.f));};
         const F shoulder=.55f*half,crest=stripe(shoulder,.4f*half)*sat(tall*.02f);
         out.stain=hi(out.stain,dirt*stripe(0.f,half+4000.f));
         out.open=hi(out.open,stripe(0.f,.22f*half)*dirt);

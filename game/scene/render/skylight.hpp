@@ -472,6 +472,12 @@ struct Dome: Expansion {
 struct Illumination {
     V environment,ambient;
 };
+// The light of Glacia's clear sky on level ground, from the same tables as the air that is seen: so little stands over it that shade is dark and blue, and snow in the sun is white.
+inline V thinSky(V up,F h){
+    const radiometry::Coefficients air(4);const F high=hi(0.f,h*1.e-6f-radiometry::base(4));
+    auto from=[&](V star,V power){const F mu=dot(up,star);return power*air.read(high,mu,radiometry::albedo(4),radiometry::solar<4>().light(F(0.f),mu)).sky;};
+    return from(key(),radiometry::primary())+from(sunlight(),radiometry::amber());
+}
 // Orbital cone transport. The cloud shell and the gas optical heights
 // follow Weather::apply. One tangent sample stands for the wider volume
 // seen by unresolved specular and ambient lobes.
@@ -491,12 +497,12 @@ inline Illumination orbital(const Frame& f,V up,V normal,V ray,F h,F width){
     F cosine=dot(normal,up);
     F angle=dot(k,normal);
     F delta=hi(0,height-.0079f);
-    F gas=transmit((fire?90.f:97.f)*delta);
-    F dust=transmit((fire?248.f:360.f)*delta);
+    F gas=transmit((fire?90.f:200.f)*delta);
+    F dust=transmit((fire?248.f:400.f)*delta);
     F extra=hi(0,.0079f-height);
-    F column=(fire?.01201f:.01104f)*gas+extra*1.1f;
-    F aerosol=(fire?.00278f:.00129f)*dust+extra*(fire?.733f:.43f);
-    F vertical=(fire?21.f:14.5f)*column+(fire?48.f:17.f)*aerosol;
+    F column=(fire?.01201f:.005f)*gas+extra*1.1f;
+    F aerosol=(fire?.00278f:.0025f)*dust+extra*(fire?.733f:1.f);
+    F vertical=(fire?21.f:5.9f)*column+(fire?48.f:32.f)*aerosol;
     F exposure=72*column+202*aerosol;
     auto atmosphere=[&](F slope,F scatter,F variance,F haze){
         F sunward=sat(.5f+.5f*scatter);
@@ -519,6 +525,11 @@ inline Illumination orbital(const Frame& f,V up,V normal,V ray,F h,F width){
     F rms=fire?.021f+.035f*tilt:.013f+.017f*tilt;
     V diffuse=atmosphere(.617f-.167f*tilt,.296f*sun+.389f*angle,
                          .189f,rimMean+rms);
+    V clear=energy(diffuse);
+    if(!fire){
+        clear=thinSky(up,h);
+        diffuse=display(clear);
+    }
     const auto& state=atmosphere::fields[0];
     if(state.valid()){
         F high=hi(.0007f,top-height),low=hi(0,bottom-height);
@@ -559,7 +570,7 @@ inline Illumination orbital(const Frame& f,V up,V normal,V ray,F h,F width){
         diffuse=diffuse*(1-opacity)+mix(diffuse*(.42f+.58f*day)*opacity,diffuseSource,transmit(vertical*1.19f));
 
     }
-    return {energy(sky),energy(diffuse)*(.5f+.5f*cosine)};
+    return {energy(sky),(fire?energy(diffuse):clear)*(.5f+.5f*cosine)};
 }
 
 inline Illumination sample(const Frame& f,V dp,V up,V normal,V ray,F h,F width){
@@ -616,19 +627,23 @@ inline V surfaceSky(const Frame& f,V dp,V up,V ray,F h,F width){
 // Atmospheric transmission along the *light* path. Height, gas and
 // cloud density are tied to the receiver, even when it is off camera in
 // a secondary ray. The chord lengths include planetary curvature.
+// What the air alone, without its clouds, leaves of the sun. angle: sine of its height; h: metres.
+inline F clearBeam(bool fire,F angle,F h){
+    F h0=hi(0,h-7900.f),extra=hi(0,7900.f-h)*1.e-6f;
+    F gas=transmit(h0*(fire?.000086f:.0002f));
+    F dust=transmit(h0*(fire?.000223f:.000400f));
+    F tau=fire?.253f*gas+.207f*dust+69.f*extra:
+               .0296f*gas+.08f*dust+37.9f*extra;
+    F path=sqrtF(.00146f+sq(angle));
+    return transmit(tau/path);
+}
 IN_ROCKS F directFar(const Frame& f,V n,F h)
 #ifdef PART_ROCKS
 {
     const bool fire=f.id==3;
     F angle=dot(n,key());
     if(!any(angle>0))return 0;
-    F h0=hi(0,h-7900.f),extra=hi(0,7900.f-h)*1.e-6f;
-    F gas=transmit(h0*(fire?.000086f:.000092f));
-    F dust=transmit(h0*(fire?.000223f:.000295f));
-    F tau=fire?.253f*gas+.207f*dust+69.f*extra:
-               .162f*gas+.051f*dust+31.5f*extra;
-    F path=sqrtF(.00146f+sq(angle));
-    F power=transmit(tau/path);
+    F power=clearBeam(fire,angle,h);
     const auto& state=atmosphere::fields[0];
     if(!state.valid())return mask(power,angle>0);
     F height=h*1.e-6f;

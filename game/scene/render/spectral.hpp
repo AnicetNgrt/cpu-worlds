@@ -38,8 +38,8 @@ template<int id> struct Dome {
     static constexpr float datum=ice?.00741f:.00772f;
     static constexpr float surface=R+datum;
     static constexpr float roof=R+.143f;
-    static constexpr float gasH=ice?.00928f:.01123f;
-    static constexpr float dustH=ice?.00463f:.00418f;
+    static constexpr float gasH=ice?.005f:.01123f;
+    static constexpr float dustH=ice?.0025f:.00418f;
     static constexpr float extinction[]={.149f,.259f,.484f};
     static constexpr float dustOmega[]={.909f,.624f,.532f};
     static constexpr float rayleigh[]={.069f,.136f,.299f};

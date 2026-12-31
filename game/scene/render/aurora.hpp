@@ -66,6 +66,7 @@ struct Curtains {
     std::vector<std::vector<unsigned>> bins;
     std::vector<Cloud> cells;
     double footprint=0;
+    float dark=0;      // how much of the view no sun lights. Sunlit snow is many thousand times brighter than an aurora, and an eye or a camera that holds it sees none
     // One run of columns of one ring, made by one thread.
     struct Lean {double drift,start,finish;};
     struct Part {std::vector<Cloud> cells;std::vector<Lean> lean;};
@@ -223,10 +224,13 @@ struct Curtains {
         dawn=axis().cross(sun).unit();
         noon=dawn.cross(axis());
         toSun=sun;
+        const double far=std::sqrt(eye.scalar(eye)),low=std::min(1.,R/far),wide=.12+.88*std::sqrt(1-low*low);      // from the ground the sun's height decides, from far away the part of the disc in daylight
+        dark=1-span(float((eye.scalar(sun)/far+wide)/(2*wide)));dark*=dark;dark*=dark;
         parts.clear();parts.resize(size_t(6*runs));
     }
     // The columns of one run, in their order.
     void construct(int piece){
+        if(dark<.002f)return;
         const Meridian& basis=meridian();
         const D sun=toSun,east=dawn;
         Part& part=parts[size_t(piece)];
@@ -266,15 +270,21 @@ struct Curtains {
                 float close=span(float((.00371-beam*footprint)*362.31));
                 float activity=field.wave(float(i),q.drift,1,j);
                 float x=q.x+q.w*(.341f*activity);
-                float exposure=.139f+1.336f*span(float((.49-level.scalar(sun))/.648));
+                float exposure=dark*(.139f+1.336f*span(float((.49-level.scalar(sun))/.648)));
                 float shift=.128f-.00157f*q.energy+.00381f*activity;
                 float s=q.g*exposure,r=q.r*exposure,b=q.b*exposure;
                 Vec green{.018f*s+.137f*b,s,.221f*s+.394f*b};
                 Vec red{.067f*r,.0037f*r,.078f*r};
-                float gain=(1.03f-.48f*close)*(.763f+.443f*span(.57f+.6f*activity));
+                float gain=(.46f+.09f*close)*(.763f+.443f*span(.57f+.6f*activity));
                 green=(point(green)*gain).single();
                 add(part,site,pole,x,shift,q.w*1.871f,.073f,float(ds*2.261),gradient,green);
                 add(part,site,pole,x,.219f-.00233f*q.energy,q.w*3.94f,.121f,float(ds*2.47),gradient,red);
+                // Most of the oval's light is no arc: electrons that waves shake out of the whole belt make a soft glow some hundreds of km wide, and the arcs stand in it.
+                if(i%4==0){
+                    const float wide=.145f+.35f*q.w,much=3.4f*q.w*1.871f/wide;
+                    add(part,site,pole,q.x,.131f,wide,.034f,float(ds*4*2.261),gradient,(point(green)*(.62*much)).single());
+                    add(part,site,pole,q.x,.224f,wide*1.25f,.085f,float(ds*4*2.261),gradient,(point(red)*much).single());
+                }
                 if(close<=0)continue;
                 constexpr int count=4;
                 // The solver carries the cell-integrated energy. Resolve
