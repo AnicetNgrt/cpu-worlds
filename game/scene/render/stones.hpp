@@ -12,7 +12,7 @@ inline float stored(const landsheet::Square& q,const landsheet::Row& r,int i,int
         r.type==landsheet::U16?float(reinterpret_cast<const uint16_t*>(at)[k]):float(reinterpret_cast<const int16_t*>(at)[k]);
     return v*r.scale+r.offset;
 }
-// One layer at one point, from the finest square that has it: between the four cells round it, or the nearest one for a kind.
+// One layer at one point, from the finest square that has it, else from the tiles of the world: between the four cells round it, or the nearest one for a kind.
 inline float value(double x,double y,double z,landsheet::Layer layer,bool kind=false){
     for(int k=landsheet::active.count-1;k>=0;k--){
         const auto& q=landsheet::active.list[k];const auto* r=q.of[layer];if(!r||x*q.c[0]+y*q.c[1]+z*q.c[2]<=0)continue;
@@ -22,7 +22,7 @@ inline float value(double x,double y,double z,landsheet::Layer layer,bool kind=f
         if(kind)return at(i,j);
         const float p=float(a-i),t=float(b-j);return (at(i,j)*(1.f-p)+at(i+1,j)*p)*(1.f-t)+(at(i,j+1)*(1.f-p)+at(i+1,j+1)*p)*t;
     }
-    return 0.f;
+    const double r=1/std::sqrt(x*x+y*y+z*z),d[3]={x*r,y*r,z*r};return landsheet::world.value(d,layer,kind);
 }
 // x, y, z: metres from the middle of the planet, on its datum.
 inline Bed bed(double x,double y,double z){

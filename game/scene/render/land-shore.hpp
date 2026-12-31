@@ -19,7 +19,7 @@ template<bool grad> inline void strand(const Spot& at,Detail& out){
         const F half=hi(.06f,.5f*at.footprint),low(line.rule.height((far-half).v)),high(line.rule.height((far+half).v));
         out.height=out.height+share*(.5f*(low+high)-at.height);
         if constexpr(grad){
-            const auto& a=at.eye.local[at.here.part[0].square];const F step=.5f*cell;const V e(a.e),f(a.f);
+            const F step=.5f*cell;const V e=norm(V(at.eye.grid.e)),f=cross(at.up,e);
             const V sea=e*((at.eye.at(at.p+e*step,at.footprint)(shore)-far)/step)+f*((at.eye.at(at.p+f*step,at.footprint)(shore)-far)/step);
             out.slope=out.slope+(sea*((high-low)/(2.f*half))-at.slope)*share;
         }
@@ -33,12 +33,12 @@ inline V soaked(F wet){return mix(V(1.f),V(.72f,.695f,.66f),wet);}
 // What lies in that sand: bits of shell, small dark stones, coarse grains. The wash leaves them where it ends, so they lie thickest along the wet edge. Factors for the square roots of reflectance; each piece has its own light and shadow.
 // A piece is drawn only while the ray is narrower than it. Three sizes of cell, one piece in a cell or none.
 inline V grit(const Eye& eye,V p,F footprint,F wet,V sun){
-    V out(1.f);const Eye::Local& a=eye.local[0];const F edge=4.f*wet*(1.f-wet),x=dot(V(a.e),p),y=dot(V(a.f),p),su=dot(V(a.e),sun),sv=dot(V(a.f),sun);
+    V out(1.f);const auto& g=eye.grid;F x,y;eye.across(p,x,y);const F edge=4.f*wet*(1.f-wet),su=dot(V(g.e),sun),sv=dot(V(g.f),sun);
     static constexpr struct{float size,few,edge,small,large;}kind[3]={{.06f,.10f,.45f,.05f,.17f},{.016f,.28f,.35f,.09f,.21f},{.003f,1.f,0.f,.5f,.5f}};      // width of a cell, m; share of cells with a piece, away from and at the edge; radius against the cell
     for(int l=0;l<3;l++){
         const auto& q=kind[l];const F seen=smooth(.30f*q.size,.08f*q.size,footprint);if(!any(seen>0.f))break;
-        const int knots=int(active.list[0].cell/q.size);const F u=x*(a.inv[0]*float(knots))+a.part[0][0]*float(knots),v=y*(a.inv[0]*float(knots))+a.part[1][0]*float(knots),i=floorF(u),j=floorF(v);
-        const I h=hash(addi(muli(addi(toI(i),ivec(int(a.whole[0][0])*knots)),0x2c1b3c6d),addi(muli(addi(toI(j),ivec(int(a.whole[1][0])*knots)),0x297a2d39),ivec(l))));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(1.f/256);};
+        const int knots=int(g.CELL/q.size);const F u=x*(g.KNOT*float(knots))+g.part[0]*float(knots),v=y*(g.KNOT*float(knots))+g.part[1]*float(knots),i=floorF(u),j=floorF(v);
+        const I h=hash(addi(muli(addi(toI(i),ivec(g.whole[0]*knots)),0x2c1b3c6d),addi(muli(addi(toI(j),ivec(g.whole[1]*knots)),0x297a2d39),ivec(l))));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(1.f/256);};
         if(l==2){out=out*(1.f+seen*(1.f-sq(2.f*(u-i)-1.f))*(1.f-sq(2.f*(v-j)-1.f))*(.9f*(part(0)-.5f)));continue;}      // the coarsest grains of the sand itself
         const I g=hash(addi(h,ivec(77)));const auto more=[&](int k){return toF(_mm512_and_si512(shr(g,8*k),ivec(255)))*(1.f/256);};
         const F there=mask(seen,part(0)<q.few+q.edge*edge);if(!any(there>0.f))continue;

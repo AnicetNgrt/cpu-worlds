@@ -1,6 +1,6 @@
 // The surface of a land that was worked out step by step (land-sheet.hpp): the one place that says what it looks like, at every distance. Included by terrain.hpp inside peri::geo, after made-of.hpp.
 // A pixel narrower than a cell runs the rules of materials/material.hpp on the state of the cell it stands in. A wider one takes the colour that planets/materials/region.cpp
-// made for each cell with the same rules, as a mean over the pixel. A pixel under a hand wide takes only that colour. In between the two change places while they show the same. Snow lies on top at every distance and is in none of the three stored colours, so that it can melt.
+// made for each cell with the same rules, as a mean over the pixel, or the same rules where none is stored. A pixel under a hand wide takes only that colour. In between the two change places while they show the same. Snow lies on top at every distance and is in none of the three stored colours, so that it can melt.
 #pragma once
 namespace landlook {
 using landsheet::Layer;
@@ -20,7 +20,7 @@ inline Surface at(const Frame& f,V p,F high,V up,V face,V sun,F width,F drawn,F 
     // Where no river washes it off, soil deeper than the stones buries them.
     const F earth=soil*hi(0.f,1.f-2.f*round)*F(rules::detail::exp2((9.9658f-grain).v));
     const F stony=smooth(3.f,5.f,grain)*smooth(1.6f,.4f,earth)*smooth(.02f,.2f,loose)*smooth(.75f,.35f,low)*smooth(.7f,.2f,snowy),hand=hi(smooth(.03f,.10f,width),stony);auto& bare=out.bare;const F cell=here.cell();
-    const F near=here.has(Layer::red)?smooth(1.5f,.5f,width/cell)*hi(hand,out.dune):F(0.f),swing=here(Layer::warmth_swing),warmth=here(Layer::warmth);
+    const F near=here.has(Layer::red)?smooth(1.5f,.5f,width/cell)*hi(hand,out.dune):F(1.f),swing=here(Layer::warmth_swing)*landplants::half(up),warmth=here(Layer::warmth);
     // Crowns stand above the snow, and needles hide what lies under them.
     const F woods=here(Layer::tree_cover)*(1.f-standing),white=snowy*(1.f-woods*mix(F(.3f),F(.8f),here(Layer::needle_share)));
     out.shape=here.inside*hi(hi(hi(smooth(.5f,2.f,width),stony),white),out.dune);      // until the rules draw grass and stones as well as the game does, they stay the game's own up to a metre wide. Snow is ours however near: nothing of the ground below it shows through

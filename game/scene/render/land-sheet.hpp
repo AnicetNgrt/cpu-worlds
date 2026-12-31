@@ -54,7 +54,10 @@ struct Map {
     }
 };
 inline const Map active(std::getenv("PERI_LAND"));
-inline bool on(){return active.count>0;}
+}
+#include "land-world.hpp"
+namespace peri::landsheet {
+inline bool on(){return active.count>0||world.on();}
 constexpr float CORE=.66f;      // the layer `known` is 1 up to here, in parts of the way from the middle of a square to its edge, along a square with round corners
 constexpr float INNER=.58f;     // the largest square with sharp corners that lies inside it: there nobody needs to read the layer
 constexpr float OWN=.066f;       // from here on, in parts of its width from the edge, the ground of a square is more its own than that of the wider one: from here on its rivers count
@@ -84,37 +87,105 @@ inline double height(double x,double y,double z,double& inside){
         for(int m=0;m<4;m++)for(int l=0;l<4;l++)h+=wx[l]*wy[m]*double(p[size_t(at(j,m))*n+at(i,l)]);
         sum=rest<1?sum+(h-sum)*w:h;rest*=1-w;
     }
-    if(rest>=1)return 0;
-    const Square& q=active.list[0];const double r=1.e7/std::sqrt(x*x+y*y+z*z);inside=(1-rest)*counts(q,x*q.e[0]+y*q.e[1]+z*q.e[2],x*q.f[0]+y*q.f[1]+z*q.f[2]);if(inside>0)inside*=erosion::free(x*r,y*r,z*r);return sum;
+    const double r=1.e7/std::sqrt(x*x+y*y+z*z);if(rest<1){const Square& q=active.list[0];inside=(1-rest)*counts(q,x*q.e[0]+y*q.e[1]+z*q.e[2],x*q.f[0]+y*q.f[1]+z*q.f[2]);}
+    if(world.on()&&inside<1){const double d[3]={x*r*1.e-7,y*r*1.e-7,z*r*1.e-7};double share;const double h=world.height(d,share),all=inside+(1-inside)*share;if(all>0)sum=(sum*inside+h*(1-inside)*share)/all;inside=all;}
+    if(inside>0)inside*=erosion::free(x*r,y*r,z*r);return sum;
 }
 struct Eye;
 struct Kind {I kind;F share;I next;F beside;};      // next: the kind that holds the second most, and how much
 struct Here {
-    const Eye* eye=nullptr;F inside=0.f,footprint=0.f;int count=0;
+    const Eye* eye=nullptr;F inside=0.f,footprint=0.f;int count=0,leaves=0;F first,below;V p;      // with leaves only: first: how much the squares count, and below: the tiles under them; p: the places
     struct Part {int square;F du,dv,weight;} part[SQUARES];      // the finest square first
+    static constexpr int LEAVES=64;Leaf leaf[LEAVES];      // the finest tiles first
+    Here()=default;
+    Here(const Here& a){*this=a;}
+    Here& operator=(const Here& a){eye=a.eye;inside=a.inside;footprint=a.footprint;count=a.count;leaves=a.leaves;std::copy_n(a.part,count,part);if(leaves){first=a.first;below=a.below;p=a.p;std::copy_n(a.leaf,leaves,leaf);}return *this;}
     F operator()(Layer layer)const;
+    // What the tiles add stands in functions of its own: land without them pays nothing for it.
+    [[gnu::noinline]] F tiles(Layer layer,F& open)const;      // the same from the tiles alone; open: the share of the place that none of them has
+    [[gnu::noinline]] F over(Layer layer,F squares,F rest)const;      // the squares on the tiles; rest: the share that no square has
+    [[gnu::noinline]] V ways(Layer e,Layer n,V up)const;
+    template<bool grad> [[gnu::noinline]] F raised(F squares,bool none,V& slope)const;
+    V way(Layer e,Layer n,V up)const;      // a direction or slope that two layers hold, as a vector on the ground: along the sides of a square, in a tile to the east and north
     Kind id(Layer layer)const;
     F lakes()const;      // height over the sea of the still water in this hollow, also where its shore is dry; 0: none
     V colour()const{return V((*this)(red),(*this)(green),(*this)(blue));}
-    F cell()const{F rest(1.f),sum(0.f);for(int k=0;k<count;k++){sum=sum+part[k].weight*rest*float(active.list[part[k].square].cell);rest=rest*(1.f-part[k].weight);}return hi(1.f,sum/hi(1.f-rest,1.e-6f));}      // width of the cells here, metres
-    bool has(Layer layer)const{for(int k=0;k<count;k++)if(active.list[part[k].square].of[layer])return true;return false;}
+    F cell()const{      // width of the cells here, metres
+        F rest(1.f),sum(0.f);for(int k=0;k<count;k++){sum=sum+part[k].weight*rest*float(active.list[part[k].square].cell);rest=rest*(1.f-part[k].weight);}
+        F all=sum/hi(1.f-rest,1.e-6f);if(leaves){rest=F(1.f);sum=F(0.f);for(int k=0;k<leaves;k++){sum=sum+leaf[k].weight*rest*leaf[k].node->cell;rest=rest*(1.f-leaf[k].weight);}const F some=first+below;all=sel(some>0.f,(sum/hi(1.f-rest,1.e-6f)*below+all*first)/hi(some,1.e-20f),all);}
+        return hi(1.f,all);
+    }
+    bool has(Layer layer)const{for(int k=0;k<count;k++)if(active.list[part[k].square].of[layer])return true;for(int k=0;k<leaves;k++)for(const Node* q=leaf[k].node;q;q=q->up)if(q->of[layer])return true;return false;}
     template<bool grad> F height(V& slope)const;      // of the ground, metres over the eye's own, and its slope
 };
 // One eye and the packets of rays around it.
 struct Eye {
-    struct Local {float whole[2][LEVELS],part[2][LEVELS],inv[LEVELS],u,v;Vec e,f;bool near=false;} local[SQUARES];
+    struct Local {float whole[2][LEVELS],part[2][LEVELS],inv[LEVELS],low[2][LEVELS],high[2][2][LEVELS],u,v;int first[LEVELS];Vec e,f;bool near=false;} local[SQUARES];      // low, high, first: see held()
     erosion::Origin places{};int count=0;double inside=0,own=0;float water=0.f,fine=0.f,river=1.e6f;      // at the eye's foot: the sheet's ground in metres over the sea, the depth of the water on it, what land-detail.hpp adds, and the way to the bank if that water is a river (negative, else 1e6)
     double ground()const{return own+double(fine);}
     F low(float level)const{return F(float(7790.+ground()-double(level)));}      // from the ground here to the datum of a frame at this level
     void init(double x,double y,double z){      // metres from the middle of the planet, on its datum
         count=0;inside=own=0;water=fine=0.f;river=1.e6f;if(!on())return;
-        places.init(x,y,z);own=height(x,y,z,inside);
+        places.init(x,y,z);own=height(x,y,z,inside);stand(x,y,z);
         for(int k=0;k<active.count;k++){
             const Square& q=active.list[k];Local& a=local[k];a.near=x*q.c[0]+y*q.c[1]+z*q.c[2]>0;if(!a.near)continue;count=k+1;
             const double at[2]={x*q.e[0]+y*q.e[1]+z*q.e[2],x*q.f[0]+y*q.f[1]+z*q.f[2]};a.u=float(at[0]);a.v=float(at[1]);
-            for(int l=0;(q.n>>l)>=4&&l<LEVELS;l++){const double s=(q.n>>l)/(2*q.half);a.inv[l]=float(s);for(int d=0;d<2;d++){const double w=(at[d]+q.half)*s-.5;a.whole[d][l]=float(std::floor(w));a.part[d][l]=float(w-std::floor(w));}}
+            for(int l=0;(q.n>>l)>=4&&l<LEVELS;l++){const double s=(q.n>>l)/(2*q.half);a.inv[l]=float(s);for(int d=0;d<2;d++){const double w=(at[d]+q.half)*s-.5;const float in=float(std::floor(w));a.whole[d][l]=in;a.part[d][l]=float(w-std::floor(w));a.low[d][l]=1.f-in;for(int k=0;k<2;k++)a.high[k][d][l]=float((q.n>>l)-1-k)-.001f-in;}a.first[l]=(int(a.whole[1][l])-1)*(q.n>>l)+int(a.whole[0][l])-1;}
             a.e={float(q.e[0]),float(q.e[1]),float(q.e[2])};a.f={float(q.f[0]),float(q.f[1]),float(q.f[2])};
         }
+    }
+    // On the cube: the face under the eye, the metres to the next one, and where the rays are on each.
+    Face face[6];int below;float room;
+    void stand(double x,double y,double z){
+        const double r=1/std::sqrt(x*x+y*y+z*z),d[3]={x*r,y*r,z*r};double up[6];below=0;for(int f=0;f<6;f++){const double* n=world.cube.n[f];up[f]=n[0]*d[0]+n[1]*d[1]+n[2]*d[2];if(up[f]>up[below])below=f;}
+        face[below].init(below,d);grid.stand(face[below],d);if(!world.on())return;      // the others are for the tiles only: every plant and stone has an eye
+        double next=-1;for(int f=0;f<6;f++)if(f!=below)face[f].init(f,d),next=std::max(next,up[f]);room=float((up[below]-next)*.7*World::RADIUS);
+    }
+    // For shapes finer than cells: metres along the face under the eye, the same for every eye on it. They are a little shorter away from its middle, and skew towards its corners.
+    struct Grid {
+        static constexpr double CELL=World::RADIUS*1.57079632679489661923/32768;static constexpr float KNOT=float(1/CELL);      // 479 m: shapes stand on knots, a whole number of them in each such cell
+        double at[2];int whole[2];float part[2];Vec e,f,u,v;      // the eye's place; its cell and where in it; e, f: how both change with a metre; u, v: a metre of each, in metres
+        void stand(const Face& a,const double* up){
+            for(int k=0;k<2;k++){at[k]=a.at[k]*32768*CELL;whole[k]=int(std::floor(a.at[k]*32768));part[k]=float(a.at[k]*32768-whole[k]);}
+            const auto times=[](Vec q,float s){return Vec{q.x*s,q.y*s,q.z*s};};const auto cross=[](Vec a,Vec b){return Vec{a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};};const auto dot=[](Vec a,Vec b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+            const float turn=float(.63661977236758134308*32768*CELL);e=times(a.e[0],turn);f=times(a.e[1],turn);const Vec n{float(up[0]),float(up[1]),float(up[2])};u=cross(f,n);v=cross(n,e);u=times(u,1.f/dot(u,e));v=times(v,1.f/dot(v,f));
+        }
+    } grid;
+    void across(V p,F& u,F& v)const{      // on that grid, from the eye's foot
+        constexpr float all=float(32768*Grid::CELL);const Face& q=face[below];const F a=dot(V(q.e[0]),p),b=dot(V(q.e[1]),p);
+        if(any(hi(absF(a),absF(b))>.0099f)){u=q.along(0,p)*all;v=q.along(1,p)*all;return;}
+        const F s=a/(1.f+dot(V(q.g[0]),p)),t=b/(1.f+dot(V(q.g[1]),p));u=s*(Face::NEAR*all-Face::CURVE*all*s*s);v=t*(Face::NEAR*all-Face::CURVE*all*t*t);
+    }
+    [[gnu::noinline]] void lower(Here& out,V p)const{      // the tiles under the squares
+        const Mask open=out.inside<1.f;if(!open)return;
+        out.first=out.inside;out.below=F(0.f);out.p=p;const F left=tiles(out,p,open);if(!out.leaves)return;
+        F none(1.f);const F share=out.tiles(known,none);out.below=(1.f-out.first)*(1.f-left)*sel(none<1.f,sat(share),F(1.f));out.inside=out.first+out.below;
+    }
+    F tiles(Here& out,V p,Mask open)const{      // fills out.leaf for these rays; how much of each place they leave open
+        const float finest=float(world.finest),coarsest=float(world.coarsest);const F wide=hi(1.f,out.footprint*float(1.25/world.wide(world.finest)));      // as in levels() below
+        F level=finest-F(_mm512_getexp_ps(wide.v)),part=F(_mm512_getmant_ps(wide.v,_MM_MANT_NORM_1_2,_MM_MANT_SIGN_zero))-1.f,rest(1.f);const Mask over=level<coarsest+.5f;level=hi(level,coarsest);part=sel(over,F(0.f),part);
+        const Mask near=dot(p,p)<room*room;F best=F(face[below].up)+dot(V(face[below].n),p),which=F(float(below));
+        if(open&Mask(~near))for(int f=0;f<6;f++){const F q=F(face[f].up)+dot(V(face[f].n),p);const Mask more=q>best;best=sel(more,q,best);which=sel(more,F(float(f)),which);}
+        for(int f=0;f<6;f++){
+            Mask mine=open&(absF(which-float(f))<.5f);if(!mine)continue;
+            const F s=face[f].along(0,p),t=face[f].along(1,p);
+            for(int l=int(_mm512_mask_reduce_max_ps(mine,level.v));l>=world.coarsest&&mine;l--){
+                const Mask here=mine&(level>float(l)-.5f);if(!here)continue;
+                const float across=float(SPAN)*float(1<<l);const double a=face[f].at[0]*(1<<l),b=face[f].at[1]*(1<<l),i=std::floor(a),j=std::floor(b);const int last=(1<<l)-1;
+                const F x=s*across+float((a-i)*SPAN),y=t*across+float((b-j)*SPAN),tx=hi(float(-i),lo(float(last-i),floorF(x*(1.f/SPAN)))),ty=hi(float(-j),lo(float(last-j),floorF(y*(1.f/SPAN)))),share=sel(level<float(l)+.5f,1.f-part,F(1.f));
+                alignas(64) float at[2][16];_mm512_store_ps(at[0],tx.v);_mm512_store_ps(at[1],ty.v);
+                for(Mask todo=here;todo;){
+                    const int k=__builtin_ctz(todo);const Mask same=todo&(absF(tx-at[0][k])<.5f)&(absF(ty-at[1][k])<.5f);todo&=Mask(~same);
+                    const Node* q=world.find(f,l,int(i)+int(at[0][k]),int(j)+int(at[1][k]));if(!q){mine&=Mask(~same);continue;}
+                    if(q->level<l){level=sel(same,F(float(q->level)),level);part=sel(same,F(0.f),part);continue;}
+                    if(out.leaves==Here::LEAVES)break;
+                    Leaf& leaf=out.leaf[out.leaves++];leaf.node=q;leaf.x=x-at[0][k]*float(SPAN)-.5f;leaf.y=y-at[1][k]*float(SPAN)-.5f;leaf.weight=share;if(q->alone)leaf.weight=leaf.weight*landsheet::counts(*q,leaf.x,leaf.y);
+                    leaf.weight=mask(leaf.weight,same);rest=rest*(1.f-leaf.weight);
+                }
+                mine&=rest>0.f;
+            }
+        }
+        return rest;
     }
     F counts(F du,F dv)const;
     Here at(V p,F footprint)const{
@@ -124,7 +195,10 @@ struct Eye {
             const F du=dot(V(a.e),p),dv=dot(V(a.f),p),w=ramp(active.list[k],du+a.u,dv+a.v);if(!any(w>0.f))continue;
             out.part[out.count++]={k,du,dv,w};rest=rest*(1.f-w);
         }
-        out.inside=1.f-rest;if(out.count)out.inside=out.inside*places.free(p)*counts(dot(V(local[0].e),p),dot(V(local[0].f),p));return out;
+        out.inside=1.f-rest;if(out.count)out.inside=out.inside*counts(dot(V(local[0].e),p),dot(V(local[0].f),p));
+        if(world.on())lower(out,p);
+        if(out.count||out.leaves)out.inside=out.inside*places.free(p);
+        return out;
     }
 };
 // Calls use(level, share of each ray) for the one or two levels of a layer whose cells are as wide as the ray.
@@ -142,18 +216,37 @@ inline F pick(I word,uint32_t type,int slot){
     return toF(_mm512_srai_epi32(_mm512_slli_epi32(word,unsigned(16-16*slot)),16));
 }
 inline int shift(const Square& q,const Row& r){return __builtin_ctz(unsigned(q.n))-__builtin_ctz(r.n);}      // levels between the cells of the square and those of the layer
-// Smooth mean of a layer at one of its levels, as stored: a quadratic B-spline over 3 x 3 cells.
-inline F spline(const Eye::Local& a,const Square& q,const Row& r,int l,F du,F dv){
-    const int n=int(r.n>>l),z=l+shift(q,r);const char* data=q.data(r,l);
-    const F x=du*a.inv[z]+a.part[0][z]+.5f,y=dv*a.inv[z]+a.part[1][z]+.5f,i=floorF(x),j=floorF(y),t=x-i-.5f,v=y-j-.5f;
-    const F wx[3]={.5f*sq(.5f-t),.75f-t*t,.5f*sq(.5f+t)},wy[3]={.5f*sq(.5f-v),.75f-v*v,.5f*sq(.5f+v)};
-    const I row=toI(hi(1.f,lo(float(n-2),j+a.whole[1][z]))),col=toI(hi(1.f,lo(float(n-2),i+a.whole[0][z])));I at=addi(muli(addi(row,ivec(-1)),n),addi(col,ivec(-1)));F h(0.f);
+// Smooth mean of 3 x 3 cells, as stored: a quadratic B-spline. at: the first of them; t, v: from the middle cell; n: cells in a row.
+inline F nine(const char* data,uint32_t type,I at,int n,F t,F v){
+    const F wx[3]={.5f*sq(.5f-t),.75f-t*t,.5f*sq(.5f+t)},wy[3]={.5f*sq(.5f-v),.75f-v*v,.5f*sq(.5f+v)};F h(0.f);
     for(int m=0;m<3;m++){
-        F c[3];if(r.type<=I8){const I b=load(data,at,1);for(int d=0;d<3;d++)c[d]=pick(b,r.type,d);}
-        else{const I b=load(data,at,2),e=load(data,addi(at,ivec(2)),2);c[0]=pick(b,r.type,0);c[1]=pick(b,r.type,1);c[2]=pick(e,r.type,0);}
+        F c[3];if(type<=I8){const I b=load(data,at,1);for(int d=0;d<3;d++)c[d]=pick(b,type,d);}
+        else{const I b=load(data,at,2),e=load(data,addi(at,ivec(2)),2);c[0]=pick(b,type,0);c[1]=pick(b,type,1);c[2]=pick(e,type,0);}
         h=h+wy[m]*(wx[0]*c[0]+wx[1]*c[1]+wx[2]*c[2]);at=addi(at,ivec(n));
     }
     return h;
+}
+// A place in cells, from the eye's own, kept between the second cell of a square and the last but one (less: the last but two): beyond, its land goes on as it is there. Then the first of the cells round it. z: level of the square.
+inline F held(const Eye::Local& a,int z,int k,F x,int less){return hi(a.low[k][z],lo(a.high[less][k][z],x));}
+inline I corner(const Eye::Local& a,int z,int n,F i,F j){return addi(addi(muli(toI(j),n),toI(i)),ivec(a.first[z]));}
+inline F spline(const Eye::Local& a,const Square& q,const Row& r,int l,F du,F dv){
+    const int n=int(r.n>>l),z=l+shift(q,r);const char* data=q.data(r,l);
+    const F x=held(a,z,0,du*a.inv[z]+a.part[0][z]+.5f,0),y=held(a,z,1,dv*a.inv[z]+a.part[1][z]+.5f,0),i=floorF(x),j=floorF(y);
+    return nine(data,r.type,corner(a,z,n,i,j),n,x-i-.5f,y-j-.5f);
+}
+// The first of n x n cells round a place in a tile, kept inside its border for rays that are elsewhere. i, j: the cell itself.
+inline I cells(F i,F j,int before){return addi(muli(toI(hi(-5.f,lo(float(SPAN+4),j))-float(before)),PITCH),toI(hi(-5.f,lo(float(SPAN+4),i))-float(before)));}
+inline F spline(const Node& q,Layer layer,F x,F y){
+    const F i=floorF(x+.5f),j=floorF(y+.5f);return nine(q.of[layer],world.form[layer].type,cells(i,j,1),PITCH,x-i,y-j)*world.form[layer].scale+world.form[layer].offset;
+}
+inline F Here::tiles(Layer layer,F& open)const{
+    F sum(0.f);open=F(1.f);
+    for(int k=0;k<leaves;k++){
+        F x=leaf[k].x,y=leaf[k].y;const Node* q=holder(leaf[k].node,layer,x,y);if(!q)continue;
+        const F w=leaf[k].weight*open;if(!any(w>0.f))continue;
+        sum=sum+w*spline(*q,layer,x,y);open=open*(1.f-leaf[k].weight);
+    }
+    return sum/hi(1.f-open,1.e-6f);
 }
 inline F Eye::counts(F du,F dv)const{
     const Square& q=active.list[0];const Row* r=q.of[known];const Local& a=local[0];if(!r)return F(1.f);
@@ -167,7 +260,18 @@ inline F Here::operator()(Layer layer)const{
         F value(0.f);levels(footprint,q,*r,[&](int l,F w){value=value+w*spline(eye->local[part[k].square],q,*r,l,part[k].du,part[k].dv);});
         const F w=part[k].weight*rest;sum=sum+w*(value*r->scale+r->offset);rest=rest*(1.f-part[k].weight);if(!any(rest>0.f))break;      // the finer square hides the wider ones
     }
-    return sum/hi(1.f-rest,1.e-6f);
+    sum=sum/hi(1.f-rest,1.e-6f);return leaves?over(layer,sum,rest):sum;
+}
+inline F Here::over(Layer layer,F squares,F rest)const{
+    F open;const F under=tiles(layer,open),w=mask(first,rest<1.f),v=mask(below,open<1.f),all=w+v;return sel(all>0.f,(squares*w+under*v)/hi(all,1.e-20f),squares);
+}
+inline V Here::way(Layer e,Layer n,V up)const{
+    if(leaves)return ways(e,n,up);const auto& a=eye->local[0];return count?V(a.e)*(*this)(e)+V(a.f)*(*this)(n):V(0.f);
+}
+inline V Here::ways(Layer e,Layer n,V up)const{
+    V out(0.f);F some(0.f);if(count){Here squares=*this;squares.leaves=0;out=squares.way(e,n,up);some=first;}
+    F none;const V east=norm(cross(V(Vec{float(World::AXIS[0]),float(World::AXIS[1]),float(World::AXIS[2])}),up)),north=cross(up,east);
+    return (out*some+(east*tiles(e,none)+north*tiles(n,none))*below)*(1.f/hi(some+below,1.e-20f));
 }
 // The level belongs to the whole lake and to the cells round it, so the ground itself draws the shore.
 inline F Here::lakes()const{
@@ -182,6 +286,13 @@ inline F Here::lakes()const{
             const I at=addi(muli(toI(hi(0.f,lo(float(n-1),floorF(y)+a.whole[1][z]))),n),toI(hi(0.f,lo(float(n-1),floorF(x)+a.whole[0][z]))));
             out=sel(wet,pick(load(q.data(*h,l),at,2),U16,0)*h->scale,out);
         });
+    }
+    if(leaves)open=sel(first<.5f,F(1.f),open);
+    for(int k=0;k<leaves;k++){
+        const F here=mask(open,leaf[k].weight>.4999f);if(!any(here>0.f))continue;open=sel(here>0.f,F(0.f),open);
+        F x=leaf[k].x,y=leaf[k].y;const Node* q=holder(leaf[k].node,lake,x,y);if(!q||!q->of[lake_level])continue;
+        const Mask wet=(here>0.f)&(spline(*q,lake,x,y)>.5f);if(!any(wet))continue;
+        out=sel(wet,pick(load(q->of[lake_level],cells(floorF(x+.5f),floorF(y+.5f),0),2),U16,0)*world.form[lake_level].scale,out);
     }
     return out;
 }
@@ -202,6 +313,14 @@ inline void wander(float u,float v,F x,F y,F wide,F& t,F& s){
 // The kind that holds most of a spot: the four cells round it vote with their nearness.
 inline Kind Here::id(Layer layer)const{
     Kind out{_mm512_setzero_si512(),F(0.f),_mm512_setzero_si512(),F(0.f)};F open(1.f);
+    const auto vote=[&](I low,I high,float u0,float v0,F x,F y,F t,F v,F wide,F here)__attribute__((always_inline)){      // two rows of cells; x, y less u0, v0: the place in cells
+        const F c[4]={pick(low,U8,0),pick(low,U8,1),pick(high,U8,0),pick(high,U8,1)};F all[4],best(-1.f),kind(0.f),beside(0.f),next(0.f);
+        if(any(absF(c[0]-c[1])+absF(c[0]-c[2])+absF(c[0]-c[3])>.5f))wander(u0,v0,x,y,wide,t,v);
+        const F w[4]={(1.f-t)*(1.f-v),t*(1.f-v),(1.f-t)*v,t*v};
+        for(int m=0;m<4;m++){all[m]=F(0.f);for(int o=0;o<4;o++)all[m]=all[m]+mask(w[o],absF(c[o]-c[m])<.5f);const auto more=all[m]>best;kind=sel(more,c[m],kind);best=sel(more,all[m],best);}
+        for(int m=0;m<4;m++){const auto more=(all[m]>beside)&(absF(c[m]-kind)>.5f);next=sel(more,c[m],next);beside=sel(more,all[m],beside);}
+        const auto mine=here>0.f;out.kind=toI(sel(mine,kind,toF(out.kind)));out.share=sel(mine,best,out.share);out.next=toI(sel(mine,next,toF(out.next)));out.beside=sel(mine,beside,out.beside);open=sel(mine,F(0.f),open);
+    };
     for(int k=0;k<count;k++){
         const Square& q=active.list[part[k].square];const Row* r=q.of[layer];if(!r)continue;
         const Eye::Local& a=eye->local[part[k].square];const int s=shift(q,*r);
@@ -210,33 +329,55 @@ inline Kind Here::id(Layer layer)const{
             const int n=int(r->n>>l),z=l+s;const char* data=q.data(*r,l);
             const F x=part[k].du*a.inv[z]+a.part[0][z],y=part[k].dv*a.inv[z]+a.part[1][z],i=floorF(x),j=floorF(y);F t=x-i,v=y-j;
             const I at=addi(muli(toI(hi(0.f,lo(float(n-2),j+a.whole[1][z]))),n),toI(hi(0.f,lo(float(n-2),i+a.whole[0][z])))),low=load(data,at,1),high=load(data,addi(at,ivec(n)),1);
-            const F c[4]={pick(low,U8,0),pick(low,U8,1),pick(high,U8,0),pick(high,U8,1)};F all[4],best(-1.f),kind(0.f),beside(0.f),next(0.f);
-            if(any(absF(c[0]-c[1])+absF(c[0]-c[2])+absF(c[0]-c[3])>.5f))wander(a.whole[0][z],a.whole[1][z],x,y,footprint*a.inv[z],t,v);
-            const F w[4]={(1.f-t)*(1.f-v),t*(1.f-v),(1.f-t)*v,t*v};
-            for(int m=0;m<4;m++){all[m]=F(0.f);for(int o=0;o<4;o++)all[m]=all[m]+mask(w[o],absF(c[o]-c[m])<.5f);const auto more=all[m]>best;kind=sel(more,c[m],kind);best=sel(more,all[m],best);}
-            for(int m=0;m<4;m++){const auto more=(all[m]>beside)&(absF(c[m]-kind)>.5f);next=sel(more,c[m],next);beside=sel(more,all[m],beside);}
-            const auto mine=here>0.f;out.kind=toI(sel(mine,kind,toF(out.kind)));out.share=sel(mine,best,out.share);out.next=toI(sel(mine,next,toF(out.next)));out.beside=sel(mine,beside,out.beside);open=sel(mine,F(0.f),open);
+            vote(low,high,a.whole[0][z],a.whole[1][z],x,y,t,v,footprint*a.inv[z],here);
         });
     }
+    if(leaves)open=sel(first<.5f,F(1.f),open);
+    for(int k=0;k<leaves;k++){
+        const F here=mask(open,leaf[k].weight>.4999f);if(!any(here>0.f))continue;F x=leaf[k].x,y=leaf[k].y;const Node* q=holder(leaf[k].node,layer,x,y);if(!q)continue;
+        const F i=floorF(x),j=floorF(y);const I at=cells(i,j,0);const float u=float(q->x*SPAN),v=float(q->y*SPAN);
+        vote(load(q->of[layer],at,1),load(q->of[layer],addi(at,ivec(PITCH)),1),u,v,x,y,x-i,y-j,footprint/q->cell,here);
+    }
     return out;
+}
+// The ground from 4 x 4 coefficients of a cubic B-spline, less `low`, and its change from cell to cell. at: the first of them; t, v: from the second one; n: in a row.
+template<bool grad> inline F sixteen(const char* data,I at,int n,F t,F v,float low,F& hu,F& hv){
+    const F t1=1.f-t,v1=1.f-v;F wx[4]={t1*t1*t1*(1.f/6),(4.f-6.f*t*t+3.f*t*t*t)*(1.f/6),0.f,t*t*t*(1.f/6)};wx[2]=1.f-wx[0]-wx[1]-wx[3];
+    F wy[4]={v1*v1*v1*(1.f/6),(4.f-6.f*v*v+3.f*v*v*v)*(1.f/6),0.f,v*v*v*(1.f/6)};wy[2]=1.f-wy[0]-wy[1]-wy[3];
+    const F dx[4]={-.5f*t1*t1,1.5f*t*t-2.f*t,.5f+t-1.5f*t*t,.5f*t*t},dy[4]={-.5f*v1*v1,1.5f*v*v-2.f*v,.5f+v-1.5f*v*v,.5f*v*v};F h(0.f);hu=F(0.f);hv=F(0.f);
+    for(int m=0;m<4;m++){
+        F line(0.f),side(0.f);for(int d=0;d<4;d++){const F c=F(_mm512_i32gather_ps(addi(at,ivec(d)),data,4))-low;line=line+wx[d]*c;if constexpr(grad)side=side+dx[d]*c;}
+        h=h+wy[m]*line;if constexpr(grad){hu=hu+wy[m]*side;hv=hv+dy[m]*line;}at=addi(at,ivec(n));
+    }
+    return h;
+}
+// The squares lie on the tiles, and each finer tile on the wider ones. none: no square knows this place.
+template<bool grad> inline F Here::raised(F squares,bool none,V& slope)const{
+    const float low=float(eye->own);
+    F under(0.f);V lean(0.f);Mask some=0;
+    for(int k=leaves-1;k>=0;k--){
+        const Leaf& a=leaf[k];const Node& q=*a.node;const Mask in=a.weight>0.f;if(!in||!q.of[ground])continue;
+        const F i=floorF(a.x),j=floorF(a.y);F hu,hv;const F h=sixteen<grad>(q.of[ground],cells(i,j,1),PITCH,a.x-i,a.y-j,low,hu,hv),w=sel(some,a.weight,mask(F(1.f),in)),more=h-under;under=under+w*more;
+        if constexpr(grad){
+            const Face& f=eye->face[q.face];const float n=float(SPAN)*float(1<<q.level);const V du=f.slope(0,p)*n,dv=f.slope(1,p)*n;lean=mix(lean,du*hu+dv*hv,w);
+            if(q.alone){const F c=landsheet::counts(q,a.x,a.y),full=mask(a.weight/hi(c,1.e-6f),some);lean=lean+(du*(landsheet::counts(q,a.x+.5f,a.y)-landsheet::counts(q,a.x-.5f,a.y))+dv*(landsheet::counts(q,a.x,a.y+.5f)-landsheet::counts(q,a.x,a.y-.5f)))*(more*full);}      // the seam leans too
+        }
+        some|=in;
+    }
+    const F w=sel(some&(below>0.f),first/hi(first+below,1.e-20f),F(1.f));
+    if constexpr(grad)slope=none?lean:mix(lean,slope,w);return none?under:under+w*(squares-under);
 }
 template<bool grad> inline F Here::height(V& slope)const{
     F sum(0.f);V tilt(0.f);const float low=float(eye->own);bool first=true;int from=0;
     while(from<count-1&&!(active.list[part[from].square].of[ground]&&!any(part[from].weight<1.f)))from++;      // what a finer square hides altogether need not be read
-    for(int k=from;k>=0;k--){      // the finer square lies on the wider one
+    if(count)for(int k=from;k>=0;k--){      // the finer square lies on the wider one
         const Square& q=active.list[part[k].square];const Row* r=q.of[ground];if(!r)continue;
         const Eye::Local& a=eye->local[part[k].square];const int s=shift(q,*r);F value(0.f),gu(0.f),gv(0.f);
         levels(footprint,q,*r,[&](int l,F w){
             const int n=int(r->n>>l),z=l+s;const char* data=q.data(*r,l);
-            const F x=part[k].du*a.inv[z]+a.part[0][z],y=part[k].dv*a.inv[z]+a.part[1][z],i=floorF(x),j=floorF(y),t=x-i,v=y-j,t1=1.f-t,v1=1.f-v;
-            I at=addi(muli(toI(hi(0.f,lo(float(n-4),j+a.whole[1][z]-1.f))),n),toI(hi(0.f,lo(float(n-4),i+a.whole[0][z]-1.f))));
-            F wx[4]={t1*t1*t1*(1.f/6),(4.f-6.f*t*t+3.f*t*t*t)*(1.f/6),0.f,t*t*t*(1.f/6)};wx[2]=1.f-wx[0]-wx[1]-wx[3];
-            F wy[4]={v1*v1*v1*(1.f/6),(4.f-6.f*v*v+3.f*v*v*v)*(1.f/6),0.f,v*v*v*(1.f/6)};wy[2]=1.f-wy[0]-wy[1]-wy[3];
-            const F dx[4]={-.5f*t1*t1,1.5f*t*t-2.f*t,.5f+t-1.5f*t*t,.5f*t*t},dy[4]={-.5f*v1*v1,1.5f*v*v-2.f*v,.5f+v-1.5f*v*v,.5f*v*v};F h(0.f),hu(0.f),hv(0.f);
-            for(int m=0;m<4;m++){
-                F line(0.f),side(0.f);for(int d=0;d<4;d++){const F c=F(_mm512_i32gather_ps(addi(at,ivec(d)),data,4))-low;line=line+wx[d]*c;if constexpr(grad)side=side+dx[d]*c;}
-                h=h+wy[m]*line;if constexpr(grad){hu=hu+wy[m]*side;hv=hv+dy[m]*line;}at=addi(at,ivec(n));
-            }
+            const F x=held(a,z,0,part[k].du*a.inv[z]+a.part[0][z],1),y=held(a,z,1,part[k].dv*a.inv[z]+a.part[1][z],1),i=floorF(x),j=floorF(y),t=x-i,v=y-j;
+            const I at=corner(a,z,n,i,j);
+            F hu,hv;const F h=sixteen<grad>(data,at,n,t,v,low,hu,hv);
             value=value+w*h;if constexpr(grad){gu=gu+w*hu*a.inv[z];gv=gv+w*hv*a.inv[z];}
         });
         const V mine=V(a.e)*gu+V(a.f)*gv;if(first){sum=value;tilt=mine;first=false;continue;}
@@ -246,6 +387,7 @@ template<bool grad> inline F Here::height(V& slope)const{
             tilt=mix(tilt,mine,w)+V(a.e)*mask(sel(u>0.f,lean,0.f-lean),along)+V(a.f)*mask(sel(v>0.f,lean,0.f-lean),Mask(~along));
         }
     }
+    if(leaves)sum=raised<grad>(sum,first,tilt);
     if constexpr(grad)slope=tilt;return sum;
 }
 }

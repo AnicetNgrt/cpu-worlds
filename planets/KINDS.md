@@ -144,3 +144,4 @@ More of the count of 076e861c:
 - Whole planets, 3,000 km and farther: 0 of 194. Pelagos: sea 11 of 40; land 0 of 87 and coast 0 of 37, once 4 pictures of nothing but cloud and fog are left out (they passed).
 - 18 pictures show nothing but fog or dark; without them 90.5 of 822 pass (11%).
 - Two judges agree on 55 of 60 pictures. Not seen near yet: delta, wetland, sea cliff, young crater with rays, lava lake.
+- Tried and closed: growing the land straight from cells of 7.7 km to 15 m. The finer rules copy the grid of the wide cells as triangles of woods and streams on eight directions, with other chances for the way of the water too. Land finer than 1 km starts from cells of 960 m that a simulation made.

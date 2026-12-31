@@ -23,9 +23,8 @@ template<bool grad> inline void add(const Spot& at,Detail& out){
     const F cell=at.here.cell();const Mask near=at.footprint<.72f*HIGH*cell;if(!grad&&!near)return;
     bare=bare*smooth(.45f,.05f,at.here(loose));if(!any(bare>0.f))return;
     if constexpr(grad){out.rough=out.rough+mask(bare*sq(at.steep)*.5f,Mask(~near));if(!near)return;}      // from afar only roughness is left
-    const Eye::Local& square=at.eye.local[0];const Square& world=active.list[0];const V e(square.e),f(square.f);const F pe=dot(e,at.p),pf=dot(f,at.p);
-    double oe=0,of=0;for(int j=0;j<3;j++)oe+=at.origin()[j]*world.e[j],of+=at.origin()[j]*world.f[j];
-    const F hard=at.here(hardness),thick=at.here(bed_thickness),turn=at.here(crack_direction)*(1.f/22.5f);V dip(0.f);if constexpr(grad)dip=e*at.here(bed_e)+f*at.here(bed_n);
+    at.place();const V e(at.eye.grid.e),f(at.eye.grid.f);const F pe=at.u,pf=at.v;const double oe=at.eye.grid.at[0],of=at.eye.grid.at[1];
+    const F hard=at.here(hardness),thick=at.here(bed_thickness),turn=at.here(crack_direction)*(1.f/22.5f);V dip(0.f);if constexpr(grad)dip=at.here.way(bed_e,bed_n,at.up);
     // Cracks keep one of four directions over a region, 22.5 degrees apart, and the blocks of two regions mix where they meet.
     const F sector=floorF(turn),next=smooth(.4f,.6f,turn-sector);const I first=toI(sector);
     F height=at.height-at.here(bed_start);V slope=at.slope;float d=LARGEST;

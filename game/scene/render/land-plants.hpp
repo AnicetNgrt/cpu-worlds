@@ -12,11 +12,12 @@ struct Cover {
     F trees()const{return conifer+deciduous+humid+savanna;}
     F low()const{return grass+tundra+scrub+sedges;}
 };
-// One fixed eye over the middle of the widest square: a place has the same plants from wherever it is seen.
+// One fixed eye, over the middle of the widest square if there is one: a place has the same plants from wherever it is seen.
+inline const double* over(){static constexpr double top[3]={0,1,0};return landsheet::active.count?landsheet::active.list[0].c:top;}
 inline const landsheet::Eye& middle(){
-    static const landsheet::Eye eye=[]{landsheet::Eye e;if(landsheet::on()){const double* c=landsheet::active.list[0].c;e.init(c[0]*1.e7,c[1]*1.e7,c[2]*1.e7);}return e;}();return eye;
+    static const landsheet::Eye eye=[]{landsheet::Eye e;const double* c=over();e.init(c[0]*1.e7,c[1]*1.e7,c[2]*1.e7);return e;}();return eye;
 }
-inline landsheet::Here at(V n,F footprint){const double* c=landsheet::active.list[0].c;return middle().at((n-V(float(c[0]),float(c[1]),float(c[2])))*1.e7f,footprint);}
+inline landsheet::Here at(V n,F footprint){const double* c=over();return middle().at((n-V(float(c[0]),float(c[1]),float(c[2])))*1.e7f,footprint);}
 inline F inside(V n){return landsheet::on()?at(n,F(0.f)).inside:F(0.f);}
 inline float inside(const double* d){return landsheet::on()?inside(V(F(float(d[0])),F(float(d[1])),F(float(d[2])))).v[0]:0.f;}
 // Where roots may stand by height alone. The sheet knows its own tree line.
@@ -47,8 +48,10 @@ inline float yearly(double solar){
     if(last.at!=solar)last={solar,side(solar-weeks)};
     return last.value;
 }
+// 1 in the northern half and -1 in the southern: while one has late winter the other has late summer.
+inline F half(V n){return 2.f*smooth(-.05f,.05f,n.x*float(ephemeris::polar.x)+n.y*float(ephemeris::polar.y)+n.z*float(ephemeris::polar.z))-1.f;}
 // How much of the low plants is green, how much of the leaves is on the broad trees, how much ground is white and how much snow the crowns hold.
-// The green share is the one of in_season() in materials/material.hpp. The colour of the land from far away is made with it once and knows one season, late winter:
+// The green share is the one of in_season() in materials/material.hpp. The colour of the land from far away is made with it once and knows one season, late winter in the north:
 // blades that followed the clock stood green in brown land.
 struct Day {
     F inside=0.f,green=1.f,leaves=1.f,white=0.f,held=0.f;
@@ -56,11 +59,10 @@ struct Day {
 };
 inline Day day(V n,F footprint=0.f){
     using namespace landsheet;Day o;if(!on())return o;const Here here=at(n,footprint);o.inside=here.inside;if(!any(o.inside>0.f))return o;
-    const float air=yearly(date.load(std::memory_order_relaxed));const F north=n.x*float(ephemeris::polar.x)+n.y*float(ephemeris::polar.y)+n.z*float(ephemeris::polar.z);
-    const F half=2.f*smooth(-.05f,.05f,north)-1.f,mean=here(warmth),swing=here(warmth_swing);
+    const float air=yearly(date.load(std::memory_order_relaxed));const F mean=here(warmth),swing=here(warmth_swing)*half(n);
     o.green=hi(here(plant_health)*(.15f+.85f*smooth(277.f,289.f,mean-swing)),.5f*smooth(.6f,.9f,here(wetness))*smooth(270.f,276.f,mean-swing));o.white=sat(here(snow)*(1.f/.12f));
     o.leaves=F(1.f);      // the crowns of the game cannot drop a leaf yet, they only paint it brown, and a wood in winter then looks dead: broad trees stay evergreen until they can
-    o.held=o.white*smooth(274.f,266.f,mean+swing*half*air);return o;      // it falls off when the air thaws
+    o.held=o.white*smooth(274.f,266.f,mean+swing*air);return o;      // it falls off when the air thaws
 }
 // Grass that sleeps this day looks as grass that thirsts, and past 1 nothing in the ground wakes it: community::sleeping().
 inline F asleep(V n,F dry){if(!landsheet::on())return dry;const Day d=day(n);return hi(dry,d.inside*lo(1.5f,1.7f*(1.f-d.green)));}

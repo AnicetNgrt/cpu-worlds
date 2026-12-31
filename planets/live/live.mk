@@ -34,8 +34,8 @@ $(OUT)/squares: live/squares.cpp live/squares.hpp refine/region.cpp refine/regio
 $(OUT)/heights $(OUT)/added: $(OUT)/%: live/%.cpp live/squares.hpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -O2 -ffp-contract=off $< -o $@
 $(OUT)/valley_check: live/valley_check.cpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 .PHONY: sheet
-sheet: $(OUT)/sheet $(OUT)/sheet_check
-$(OUT)/sheet $(OUT)/sheet_check: $(OUT)/%: live/%.cpp live/layers.hpp live/squares.hpp state/layers.def $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
+sheet: $(OUT)/sheet $(OUT)/sheet_check $(OUT)/tiles_check
+$(OUT)/sheet $(OUT)/sheet_check $(OUT)/tiles_check: $(OUT)/%: live/%.cpp live/layers.hpp live/squares.hpp state/layers.def $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 # Ready ground tiles for drawing
 .PHONY: ready
 ready: $(OUT)/ready
