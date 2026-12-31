@@ -517,9 +517,10 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 
 // Every minute: what each machine's host takes away from it, its free memory and its worker's size. Lines are added to
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
-// A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
+// A worker with less than LOW MB left starts again before the system kills it. One at a time: the others draw meanwhile. What the system calls available leaves out the 1 GB that
+// MEMORY keeps free, and half as much again: with 3000 a healthy VM of the players was started again in the middle of a visit. While somebody flies one goes only with ENOUGH others
 // The hosts under all these VMs, as the first four groups of their IPv6 address, are in ~/cpuw/hosts-away.json: heavy jobs of the project stay off them.
-const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19, LOADING = 600; // seconds that a worker may take from its start until it draws, usually 300
+const LOW = 1500, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19, LOADING = 600; // seconds that a worker may take from its start until it draws, usually 300
 // Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
 // than the middle one, or has a bad line (see `lines`), or stands still (see `stood`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
 // over what it had begun, as long as ENOUGH of them draw. Then the version is filled up to WANT from ~/cpuw/waiting.json, addresses of VMs that `bank` took in and that have nothing
@@ -615,8 +616,10 @@ async function guard() {
     }));
     alarm(rows);
     // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
+    const busy = new Set;
     for (const s of SLOTS) {
       const h = await health(s).catch(() => null), delays = h && flying(h) ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
+      if (h && flying(h)) busy.add(s);
       for (const r of rows) if (h && r.role === 'drawing' && r.slot === s) {
         r.away = h.connected.some(c => c.id === r.machine && !c.syncing) ? 0 : 1;
         if (delays.length) r.late = (h.nodes.find(n => n.id === r.machine)?.delayMs ?? 0) - delays[delays.length >> 1];
@@ -628,7 +631,7 @@ async function guard() {
     renameSync(HOME + '/hosts-away.new', HOME + '/hosts-away.json');
     await exchange(rows);
     if (restarted && drawing(await health(restarted.slot).catch(() => ({connected: []}))) < read(restarted.slot).banks.length) continue;
-    restarted = rows.filter(r => r.role === 'drawing' && r.free_mb < LOW).sort((a, b) => a.free_mb - b.free_mb)[0] ?? null;
+    restarted = rows.filter(r => r.role === 'drawing' && r.free_mb < LOW && (!busy.has(r.slot) || rows.filter(o => o.slot === r.slot && o !== r && !o.silent && !o.away).length >= ENOUGH)).sort((a, b) => a.free_mb - b.free_mb)[0] ?? null;
     if (restarted) { console.log(`Machine ${restarted.machine} has ${restarted.free_mb} MB left: its worker starts again`); await on(restarted.address, `sudo systemctl restart cpuw-worker${restarted.slot}`); }
   } catch (e) { console.error(e.message); }
 }
