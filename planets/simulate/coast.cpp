@@ -237,7 +237,7 @@ void Coast::slide() {
 
 // The still water line as a smooth distance, with the travel time of waves and the height of the cliff carried outward from the nearest point of the line.
 void Coast::outline() {
-  const int cells = nx * ny; const float far = 1e9f, reach = 3000; std::vector<float> z(cells); std::vector<char> sea(cells); std::vector<int> open;
+  const int cells = nx * ny; const float far = 1e9f, reach = std::max(3000.f, float(6 * cell)); std::vector<float> z(cells); std::vector<char> sea(cells); std::vector<int> open;
   for (int i = 0; i < cells; i++) { z[i] = float(ground(i)); int x = i % nx, y = i / nx; if ((x == 0 || y == 0 || x == nx - 1 || y == ny - 1) && z[i] < -8) sea[i] = 1, open.push_back(i); }
   while (!open.empty()) { int i = open.back(), x = i % nx, y = i / nx; open.pop_back(); for (int k = 0; k < 4; k++) { int u = x + (k == 0) - (k == 1), v = y + (k == 2) - (k == 3), j = v * nx + u; if (u >= 0 && v >= 0 && u < nx && v < ny && !sea[j] && z[j] < 0) sea[j] = 1, open.push_back(j); } }
   shore.assign(cells, far); shore_time.assign(cells, far); for (auto* f : {&cliff, &wash, &beach}) f->assign(cells, 0); std::vector<float> speed(cells);

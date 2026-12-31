@@ -178,6 +178,20 @@ Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of
 | Lagoons | mud under a coastal plain packs together by a tenth of its thickness, with firm land under it at 1 in 50. Waves keep the beach ridge up, rivers the ground beside them. What sinks below 0.3 m between them fills with water | that plains of young mud sink by packing: Törnqvist and others 2008; the numbers are chosen |
 | Rivers on new land | they reach the new shore in bends, course angle = sine along the river, and cut their bed | Langbein and Leopold 1966 |
 
+### Every shore of a world
+
+[`simulate/coasts.cpp`](../simulate/coasts.cpp) works on a window of the cube grid, on every world with an open sea. It moves no ground: on cells wider than a beach only the causes can be known, and the profile below draws beach, bars and cliff from them.
+
+| What | Rule | Source |
+| --- | --- | --- |
+| Waves of a sea | in 16 directions height² grows in a line with the way over water, 0.0016² · u²/g for each metre, up to the full sea of that wind. Land stops them, water holds no more than half its depth | JONSWAP; the spread of the wind over directions follows how much it turns in the year |
+| Swell | what is higher than the wind here can make dies out over 3,000 km. It is long, height 1 in 80 of the length, young waves 1 in 25 | the numbers are chosen inside the usual range |
+| Mean of the year | half the height of the strongest usual wind | chosen |
+| Tide | 0.6 m in the open ocean, more over a wide shelf: divided by the cosine of its width in quarter waves, at most 4 m | resonance of a shelf; 0.6 m is Earth's |
+| Highest wash | from height and length of the waves in a storm of twice the usual height | Stockdon and others 2006 |
+| Sand of a shore | from rivers 17 m³ a year for each km², from cliffs by power, height and softness of the rock; it spreads along the shore over some 80 km | Milliman and Syvitski 1992, a third taken as sand |
+| Share of beach | what comes against what the waves can carry off. Steep, hard land keeps no room for one | the two ends are chosen |
+
 **The shore zone at every distance**, [`refine/shore.hpp`](../refine/shore.hpp). The simulation stores the distance to the water line, how high waves wash, the share of sand, and the height of the cliff. From these one profile runs from deep water to the soil. Every level draws it averaged over its own cells, so no edge appears or jumps while you come closer.
 
 The water line itself is found again in the ground of every level, so coarse land gets a shore too. Coarser than 50 m it is taken as it is; finer, it moves only half way to the measured place, so it stays a smooth curve and never takes the shape of the cells. Nothing here reaches more than 600 m from the line, and islands of one or two cells stay bare until they are larger (both chosen). Streams and rock ledges do not cut loose sand.
