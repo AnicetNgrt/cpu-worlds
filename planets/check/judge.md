@@ -15,3 +15,13 @@ For each picture answer:
 - `parts`: when `natural` is false, every part that would give the picture away even if all the rest were real; often it is only one. From this list: clouds, smoke, air and light, water, coast, lakes and rivers, shape of the land, ground, rocks, plants, snow, ice, cracks, craters, lava, gas bands, rings, another world in the sky. When `natural` is true: [].
 
 Do not look for other files, do not read file details, do not use tools to measure the pictures. Your eyes decide.
+
+---
+
+## For pairs
+
+You are shown numbered files. Each holds two pictures of the same place, one above the other. For each file decide which one, upper or lower, looks more like a photograph of nature. Always choose; when it is a guess, use `sure` 1.
+
+Answer for each file: `better` ("upper" or "lower"), `sure` (1 to 5), `why` (at most 10 plain words), `upper_fault` and `lower_fault` (what most gives that picture away as not a photograph, at most 8 words).
+
+Do not look for other files and do not use tools to measure the pictures. Your eyes decide.

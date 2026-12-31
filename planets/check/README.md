@@ -52,7 +52,7 @@ points.py score ~/a.json a-answers.json > a-result.json                        #
 
 - Look at both sheets yourself first. If you see no difference at a glance, no judge is needed.
 - Two fresh agents, one for each folder. Each gets the text under the line in [`judge.md`](judge.md), the folder of numbered pictures and a file name for its answers. Nothing else: not what changed, not the other folder, not the key. Copy the pictures to a folder whose name says nothing.
-- **The sharpest test**: `points.py pairs ~/ab ~/ab.json ~/before ~/after` takes only the pictures that changed, old and new one above the other, shuffled. Two fresh judges (`~/ab/1`, `~/ab/2`) say for each file which of the two looks more like a photograph of nature; `points.py prefer ~/ab.json ANSWERS...` says how often it was yours, and what still gives yours away.
+- **The sharpest test**: `points.py pairs ~/ab ~/ab.json ~/before ~/after` takes only the pictures that changed, old and new one above the other, shuffled. Two fresh judges (`~/ab/1`, `~/ab/2`) get the text "For pairs" in `judge.md`; `points.py prefer ~/ab.json ANSWERS...` says how often it was yours, and what still gives yours away.
 - `points.py compare a-result.json b-result.json` goes point by point: what was no and is yes now, the reverse, and how much is chance.
 - Compare `near`. Two sets of 12 differ by chance by up to 10 on Pelagos, 20 on Cinder and Aurelia, 4 on Glacia and Vesper. Less than that is no result: draw more points. Judges of different days are strict in different ways: 40 pictures of Cinder without any change went from 26 to 34. So read `near` of the changed pictures beside `near` of the unchanged ones.
 - If a judge calls more than one photograph in five computed, take another judge.
