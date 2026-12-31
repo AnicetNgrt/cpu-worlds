@@ -12,7 +12,7 @@
 //   game.mjs add SLOT BANK...  more banks for the version that runs there. It must be the version this file belongs to
 //   game.mjs ready SLOT        waits until all its banks draw
 //   game.mjs places SLOT [NAME [SUN [PLACE...]]]  flies to ten places on it in Chrome, or to these: a picture of each and what it costs, in ~/cpuw/pictures
-//   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. The way back: the other slot, or `live` for the old game
+//   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. SLOT `back`: to the version before, wherever it is loaded. `live`: the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
 //                              and a VM that loses too much time to its host is exchanged while nobody flies
 //   game.mjs status LINK       which version draws for the players, since when and why, as in contracts/metrics.md
@@ -389,6 +389,11 @@ const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.
 // Whoever flies on a version of ours that the link named until now is let go, also from a trial. Who flies in the old game stays there until they leave.
 // On the players' link a version needs the benchmark's yes in ~/cpuw/checks and no ~/cpuw/trains/VERSION/no, unless players had it before or it is the emergency version (book.safe): the way back is always open.
 async function turn(slot, link = 'link', why = 'a new version was put in', by_itself = false) {
+  if (slot === 'back') { // to the version before, wherever it is loaded
+    const before = turns(link).at(-1)?.before, at = await serving(link);
+    slot = before && SLOTS.find(s => s !== at && read(s)?.version === before);
+    if (slot === undefined || slot === null || drawing(await health(slot).catch(() => ({connected: []}))) < 5) throw Error(`The version before, ${before}, does not answer. The old game: turn live ${link}`);
+  }
   const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
   const known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
   if (link === 'link' && version && !known && answer(`${HOME}/checks/${version}.json`).passed !== true) throw Error(`${version} has not passed the benchmark's flights`);
@@ -475,5 +480,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](args[0] === 'live' ? 'live' : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
 }

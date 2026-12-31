@@ -8,13 +8,10 @@ const say = (...a) => { const l = new Date().toISOString().slice(11, 19) + ' ' +
 const sleep = ms => new Promise(r => setTimeout(r, ms)), get = u => fetch(u, {signal: AbortSignal.timeout(4000)}).then(r => r.json()), health = s => get(`http://10.88.0.2:${8101 + s}/health`);
 const route = () => LINK === 'test' ? readFileSync(H + '/test-route', 'utf8') : execFileSync('ssh', ['-i', process.env.HOME + '/.ssh/cpuw', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', 'user@10.88.0.4', 'cat cpuw/route'], {timeout: 8000}).toString();
 const version = s => { try { return JSON.parse(readFileSync(`${H}/slot${s}.json`, 'utf8')).version; } catch { return null; } };
-const last = () => { try { return JSON.parse(readFileSync(`${H}/turns-${LINK}.jsonl`, 'utf8').trim().split('\n').at(-1)); } catch { return {}; } };
 let slot = null, down = 0, few = 0, deaths = 0, seen = new Map;
 async function back(why) {
-  const before = last().before; let to = 'live';
-  for (const s of [0, 1, 2]) if (s !== slot && before && version(s) === before) { const h = await health(s).catch(() => null); if (h && h.connected.filter(c => !c.syncing).length >= 5) to = String(s); }
-  say('ALL BACK to', to, why);
-  say(execFileSync('node', [import.meta.dirname + '/game.mjs', 'turn', to, LINK, why, 'true'], {timeout: 30000}).toString().trim());
+  say('ALL BACK', why);
+  for (const to of ['back', 'live']) try { say(execFileSync('node', [import.meta.dirname + '/game.mjs', 'turn', to, LINK, why, 'true'], {timeout: 30000}).toString().trim()); break; } catch (e) { say(e.message.slice(-300)); }
   slot = null;
 }
 for (let k = 0; ; k++) {
