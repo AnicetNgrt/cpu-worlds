@@ -250,6 +250,9 @@ const BUILT = `${HOME}/built/${VERSION}`; // gateway, workers and joiner of one 
 async function build() {
   const begun = Date.now(), at = book.build, there = `cpuw/built/${VERSION}`, tools = HOME + '/../rattle-toolchain/';
   if (existsSync(BUILT + '/worker') && existsSync(BUILT + '/join')) return; // the same commit always gives the same files
+  // The benchmark compiles the same commit for its flights, for 10 minutes and more: it hears of it now, not after this build
+  mkdirSync(HOME + '/checks', {recursive: true});
+  if (!['ask', 'json'].some(e => existsSync(`${HOME}/checks/${VERSION}.${e}`))) writeFileSync(`${HOME}/checks/${VERSION}.ask`, '');
   if (!at || at === '10.88.0.1') throw Error('No VM to build on: name one as "build" in machines.json');
   await on(at, `mkdir -p cpuw/versions ${there} cpuw-build/objects; ln -sfn ~/cpuw-build/objects ${there}/objects`);
   await Promise.all([sync(import.meta.dirname.replace(/platform.deploy.builder$/, ''), at, 'cpuw/versions/' + VERSION, '--delete'), sync(tools, at, 'rattle-toolchain'),
