@@ -114,6 +114,7 @@ inline constexpr double OLD_RUNOFF = 0.03;    // m/year that even the driest lan
 inline constexpr double INLAND_SEA = 1.6e9;   // m2, low ground of this size is sea, smaller is a hollow that rivers fill or drain
 inline constexpr double LAKE_LIFE = 5e4;     // years. A lake that its rivers fill in less than this is a flat valley floor today
 inline constexpr double LAKE_SHORE = 4;       // m, ground this little above a lake is washed away
+inline constexpr float PLACE_SIDE = 20;  // land is wholly new where it is free to change by a twentieth, some 5 km from the ground that stays
 inline constexpr double SMALL_LAKE = 2e7, SHALLOW = 30;  // m2, m. A lake with less water is full of mud after some thousand years, and a flat floor is left
 inline constexpr double WAVES = 5e5;         // m3/year, load that waves carry away from one river mouth. Only more than this builds a delta
 inline constexpr double SHELF_SLOPE = 0.0015, SHELF_EDGE = 130, CALM = 10, SEA_REST = 0.06;  // m/m, m deep, m deep where storms still let some mud rest, m/m
