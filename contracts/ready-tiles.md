@@ -74,14 +74,7 @@ In wider rings a column lets through the same share of light from above as its f
 
 ## One weather for all
 
-Proposed, not built. Clouds from space, near clouds, rain, snow, haze and sea read the same hours of the same run of [`weather.cpp`](../planets/live/weather.cpp).
-
-- **A moment** is `<second>.decks`, the fields of [`decks.py`](../planets/live/decks.py) for cells of 15 km. The times stand in the names: seconds of the game's clock. Pelagos has one every 84 s, about an hour of air; another world has another step. 40 seconds of air pass in one of play. The head says how many fields there are; new ones come at the end. Read fields evenly between cells: winds, rain and lid are stored for every fourth cell. No other file says where a cloud is or where rain falls.
-- **Between two moments** a at second A and b at second B, a reader at second t takes the place p in a at p - 40 wind (t - A), in b at p + 40 wind (B - t), and mixes them by (t - A) / (B - A). So fronts travel. A plain mix would let them fade out here and in there.
-- **Shapes** are the same at all moments: the tiles and tables of `-shapes.bin` lie in the store once for all worlds. Only its pieces and its cover, 13 MB, belong to a moment. The maker adds to the place in the tile of each piece what its speed made of it since the moment before, so a piece goes on where it was. A piece that changes its kind or turns is mixed from both moments by the rule for low cloud, with s of a multiplied by the root of 1 - share, that of b by the root of share.
-- **Who makes it:** one background VM for all players runs `globe_air` for each moment (4 s on 16 cores), another the weather itself (about 50 s for each 84 s of play) and puts it into the store. A drawing VM only maps it and computes no weather.
-- **Never an end:** the store is always at least a day of air (36 minutes of play) ahead of the clock, and the run goes on from its kept state. Nothing is played in a circle: the last hour does not fit the first. If a moment is late, the last one stays and its clouds drift on; the next one comes in over one step.
-- **Memory:** two moments of the finished air of a planet at once, so only for the planet a picture looks at.
+One fixed moment now, hours that follow each other later: [`weather-hours.md`](weather-hours.md).
 
 ## The road
 
