@@ -6,7 +6,9 @@ using namespace cw;
 constexpr int STRIP_WIDE = 48;  // cells
 void run_rivers(Piece& p, const Facts& f) {
   const size_t all = size_t(p.cells); const double cell = 1.5707963 * p.grid.radius / double(p.grid.n); Fields v; const Floats &start = p.in("ground_start"), &open = p.in("free", 1);
-  v["ground"] = start; for (const char* name : {"runoff", "thirst", "storm", "hardness"}) v[name] = p.in(name); v["buried"] = p.in("buried", 0); if (p.has("stack")) v["stack"] = p.in("stack");
+  v["ground"] = start; for (const char* name : {"runoff", "thirst", "storm", "hardness"}) v[name] = p.in(name);
+  if (p.has("frozen_days")) { const Floats& frozen = p.in("frozen_days"); for (size_t i = 0; i < all; i++) { const float runs = std::clamp((float(f.year) - frozen[i]) / 30, 0.f, 1.f); v["runoff"][i] *= runs, v["storm"][i] *= runs; } }  // where nothing ever melts no water runs: that land is the ice's
+  v["buried"] = p.in("buried", 0); if (p.has("stack")) v["stack"] = p.in("stack");
   auto &keep = v["keep"], &other = v["other"]; keep.resize(all), other.resize(all); v["shift_e"].assign(all, 0), v["shift_n"].assign(all, 0);
   // The ground beyond a watershed holds up the crest from the other side. So the piece also works out a strip of its neighbours' land, by the same law from the same start, and drops it at the end
   std::vector<int64_t> rim; std::vector<uint8_t> near(all); for (int64_t i = 0; i < p.cells; i++) if (p.part[size_t(i)] == MINE) near[size_t(i)] = 1, rim.push_back(i);
@@ -18,7 +20,18 @@ void run_rivers(Piece& p, const Facts& f) {
   if (const int from = p.level_of("shift_e", p.grid.level - 1); from >= 0) {
     const int up = p.grid.level - from; Piece wide(p.data, p.grid.planet, from, {p.corner.face, p.corner.x >> up, p.corner.y >> up}, p.bits - up);
     for (auto [to, name] : {std::pair{"start", "ground"}, {"start_loose", "loose"}, {"start_shift_e", "shift_e"}, {"start_shift_n", "shift_n"}}) v[to] = wide.in(name);
-    const auto& z = v["start"]; for (size_t i = 0; i < all; i++) if (other[i] > 0 && open[i] > 0) { const int64_t k = int64_t(i), row = k / p.side; v["ground"][i] = z[size_t((p.whole ? row / p.side * wide.side * wide.side : 0) + (row % p.side >> up) * wide.side + (k % p.side >> up))]; }  // another piece's land
+    const auto over = [&](size_t i) { const int64_t k = int64_t(i), row = k / p.side; return size_t((p.whole ? row / p.side * wide.side * wide.side : 0) + (row % p.side >> up) * wide.side + (k % p.side >> up)); };
+    const Floats& bed = wide.has("river_height") ? wide.in("river_height") : v["start"]; for (size_t i = 0; i < all; i++) if (other[i] > 0 && open[i] > 0) v["ground"][i] = bed[over(i)];  // another piece's land; its rivers keep their beds
+    if (!p.whole) {
+      const Floats &way = wide.in("drains_to"); v["start_flow"] = wide.in("discharge"); auto &to = v["start_to"], &whose = v["start_piece"]; to.assign(size_t(wide.cells), -1), whose.assign(size_t(wide.cells), 0); int64_t near[8];
+      for (int64_t c = 0; c < wide.cells; c++) { const size_t k = size_t(c); if (!v["piece"].empty()) whose[k] = v["piece"][size_t((c / wide.side << up) * p.side + (c % wide.side << up))]; if (wide.at(c) < 0 || way[k] >= 8) continue; const int64_t next = wide.grid.neighbour(wide.at(c), int(way[k])); wide.near(c, near); for (const int64_t d : near) if (d >= 0 && wide.at(d) == next) to[k] = float(d); }
+    }
+    if (!p.whole && wide.has("discharge") && wide.has("drains_to") && wide.has("catchment") && wide.has("sediment")) {  // and where they run into the strip they bring all their water, or the valleys there would hang too high
+      const Floats &flow = wide.in("discharge"), &way = wide.in("drains_to"), &land = wide.in("catchment"), &mud = wide.in("sediment"); auto &water = v["passing"], &load = v["passing_load"], &area = v["passing_area"]; water.assign(all, 0), load.assign(all, 0), area.assign(all, 0); int64_t near[8];
+      const auto inside = [&](int64_t c) { return size_t(((c / wide.side << up) + (int64_t(1) << up) / 2) * p.side + (c % wide.side << up) + (int64_t(1) << up) / 2); };
+      for (int64_t c = 0; c < wide.cells; c++) { const size_t k = size_t(c), here = inside(c); if (wide.at(c) < 0 || way[k] >= 8 || flow[k] < 1 || other[here] <= 0 || v["start"][k] <= 0) continue; const int64_t to = wide.grid.neighbour(wide.at(c), int(way[k])); wide.near(c, near);
+        for (const int64_t d : near) if (d >= 0 && wide.at(d) == to) if (const size_t there = inside(d); other[there] <= 0 && p.part[there] != MINE) { const double q = double(flow[k]) * river::YEAR; water[there] = float(q), area[there] = std::exp2(land[k]), load[there] = float(std::exp2(double(mud[k])) * q / (river::STONE * 1000)); } }
+    }
   }
   ValleyRules rules; rules.gravity = f.gravity, rules.push = 1.25e-3, rules.years = 3e6, rules.widest = std::max(2 * cell, 7600.0), rules.smooth = rules.country = 120'000;
   if (p.has("stack") && p.has("rock")) {  // the crust gives the shape of the land and its pile of beds; granite and the like are as hard at any depth

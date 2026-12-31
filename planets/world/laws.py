@@ -4,7 +4,7 @@ WINDS = months('wind_e', 'wind_n'); MONTHS = months('warmth', 'rain', 'wind_squa
 PIECE_LAWS = {
     'local_climate': dict(reads=['ground'], may_read=[], goes_on=['ground', 'sunlight'] + MONTHS, squares=True,
                    writes=['warmth', 'warmth_swing', 'rain', 'rain_swing', 'sunlight', 'wind_e', 'wind_n', 'wind_strong_e', 'wind_strong_n', 'wind_turn', 'wind_snow_e', 'wind_snow_n', 'wind_snow_share', 'frozen_days', 'snow_left', 'melt_sun', 'evaporation', 'sand_dryness']),
-    'rivers': dict(reads=['ground_start', 'free', 'runoff', 'thirst', 'storm', 'hardness', 'buried', 'stack', 'rock'], may_read=[], goes_on=['ground', 'loose', 'shift_e', 'shift_n'], cut=True,
+    'rivers': dict(reads=['ground_start', 'free', 'runoff', 'thirst', 'storm', 'hardness', 'buried', 'stack', 'rock'], may_read=['frozen_days'], goes_on=['ground', 'loose', 'shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'], cut=True,
                    writes=['ground', 'water', 'drains_to', 'flow_e', 'flow_n', 'catchment', 'wetness', 'loose', 'grain', 'roundness', 'sorting', 'sediment', 'discharge', 'river_height', 'shift_e', 'shift_n', 'sulphur', 'piece']),
     'coasts': dict(reads=['ground', 'wind_e', 'wind_n', 'wind_turn'], may_read=['hardness', 'discharge', 'catchment'], goes_on=[], squares=True,
                    writes=['wave_height', 'wave_period', 'tide', 'shore', 'wash', 'beach', 'cliff']),

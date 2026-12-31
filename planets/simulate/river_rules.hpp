@@ -102,6 +102,7 @@ inline double evaporation(double warmth, double sunlight) {
 // shelf below its profile, and more slowly in deep water, where it runs far.
 inline constexpr double DELTA = 0.4;         // share of the load, its sand, that stays at the mouth when the river is stronger than the waves
 inline constexpr double STORM_REACH = 3e7;   // m2, land that one storm wets. Hills in dry land are cut by such floods, which sink into the river beds further down
+inline constexpr double LOW_SEA = 100;        // m under today's level: where the sea stood through most of the ice ages, when rivers cut their mouths
 inline constexpr double SEA_STANDS = 8000;   // years since the sea rose to its level. Deltas are no older
 inline constexpr double WET_TIMES = 5;        // every hundred thousand years dry land has a wet age: three times the water in its rivers, and lakes lose 0.6 of what they lose today. Lake Chad and the Great Basin overflowed then. A way out that was cut once stays
 inline constexpr double SALT_PAN = 4, OLD_LAKE = 5 * SALT_PAN;  // widths of the salt and of the clay round it, as shares of the ground on which today's water dries up in a mean year. Floods of one year in twenty bring some four times the water

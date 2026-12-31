@@ -17,8 +17,8 @@ struct Head { char magic[8] = {'C', 'W', 'P', 'I', 'E', 'C', 'E', '1'}; int32_t 
 static std::vector<float> numbers(std::string list) { std::vector<float> v; for (char* w = strtok(list.data(), ","); w; w = strtok(nullptr, ",")) v.push_back(float(atof(w))); return v; }
 static std::map<std::string, Floats> neighbours(Piece& p, const std::string& words) {
   const size_t a = words.find(':'), b = words.find(':', a + 1); const float me = float(atof(words.c_str())); const auto before = numbers(words.substr(a + 1, b - a - 1)), after = numbers(words.substr(b + 1)); const auto among = [](const std::vector<float>& v, float q) { return std::find(v.begin(), v.end(), q) != v.end(); };
-  const Floats &cut = p.in("cutting"), &own = p.in("piece"), &ground = p.in("ground"); const size_t all = size_t(p.cells); std::map<std::string, Floats> r{{"piece", cut}, {"before", Floats(all)}, {"done", Floats(all, 1e9f)}};
-  for (size_t i = 0; i < all; i++) { r["before"][i] = among(before, cut[i]) ? 1.f : among(after, cut[i]) ? -1.f : 0.f; if (among(before, own[i])) r["done"][i] = ground[i]; }
+  const Floats &cut = p.in("cutting"), &own = p.in("piece"), &ground = p.in("ground"), &bed = p.in("river_height"); const size_t all = size_t(p.cells); std::map<std::string, Floats> r{{"piece", cut}, {"before", Floats(all)}, {"done", Floats(all, 1e9f)}};
+  for (size_t i = 0; i < all; i++) { r["before"][i] = among(before, cut[i]) ? 1.f : among(after, cut[i]) ? -1.f : 0.f; if (among(before, own[i])) r["done"][i] = std::min(ground[i], bed[i]); }
   if (before.empty()) return r;
   const Floats &way = p.in("drains_to"), &flow = p.in("discharge"), &area = p.in("catchment"), &mud = p.in("sediment"); Floats water(all), load = water, land = water; int64_t near[8];
   for (int64_t i = 0; i < p.cells; i++) { const size_t k = size_t(i); if (p.part[k] == NOTHING || way[k] >= 8 || flow[k] <= 0 || !among(before, own[k])) continue;
