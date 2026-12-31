@@ -52,6 +52,7 @@ points.py score ~/a.json a-answers.json > a-result.json                        #
 
 - Look at both sheets yourself first. If you see no difference at a glance, no judge is needed.
 - Two fresh agents, one for each folder. Each gets the text under the line in [`judge.md`](judge.md), the folder of numbered pictures and a file name for its answers. Nothing else: not what changed, not the other folder, not the key. Copy the pictures to a folder whose name says nothing.
+- `points.py compare a-result.json b-result.json` goes point by point: what was no and is yes now, the reverse, and how much is chance.
 - Compare `near`. Two sets of 12 differ by chance by up to 10 on Pelagos, 20 on Cinder and Aurelia, 4 on Glacia and Vesper. Less than that is no result: draw more points.
 - If a judge calls more than one photograph in five computed, take another judge.
 - Kinds: `node points.mjs kinds`. They work on Pelagos; on the other worlds leave `--kind` out.

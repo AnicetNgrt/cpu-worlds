@@ -5,6 +5,7 @@
   points.py blind OUT KEY JUDGES PER_JUDGE SHARED PHOTOS DRAWN...   numbered pictures for judges who know nothing: folders OUT/1, OUT/2 ... with drawn pictures and photographs in random order.
                                                          SHARED pictures go to two judges, to see how far eyes agree. PHOTOS: a folder with WORLD-DISTANCE-*.jpg. KEY tells what each picture is
   points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"001": {"natural": true, "sure": 3, "kind": "...", "fault": "five words", "parts": ["clouds"]}, ...} (judge.md). Prints by world, distance and kind the share that looks natural, how near the rest is, and which part alone spoils how many pictures
+  points.py compare BEFORE AFTER                         two results of the same points (same seed): which were no and are yes now, and the reverse
   points.py worst RESULT OUT.jpg [N]                     the worst pictures as one sheet, with what gives them away"""
 import argparse, collections, json, os, pathlib, random, subprocess, sys
 
@@ -122,6 +123,26 @@ def score(key, answers):
     print(json.dumps(rows, indent=1))
 
 
+def compare(before, after):
+    def read(path):
+        seen = collections.defaultdict(list)
+        for r in json.loads(pathlib.Path(path).read_text()):
+            if r['what'] == 'game':
+                seen[pathlib.Path(r['file']).stem].append(r)
+        return {k: (sum(r['natural'] for r in v) / len(v), sum(50 + (10 if r['natural'] else -10) * r['sure'] for r in v) / len(v), v) for k, v in seen.items()}
+    a, b = read(before), read(after)
+    both = [k for k in b if k in a]
+    for world in dict.fromkeys(k.split('-')[0] for k in both):
+        mine = [k for k in both if k.split('-')[0] == world]
+        steps = [b[k][1] - a[k][1] for k in mine]
+        mean = sum(steps) / len(steps)
+        chance = 2 * (sum((x - mean) ** 2 for x in steps) / max(1, len(steps) - 1) / len(steps)) ** .5
+        print(f'{world}: {sum(a[k][0] for k in mine):.3g} -> {sum(b[k][0] for k in mine):.3g} of {len(mine)} natural, near {sum(a[k][1] for k in mine) / len(mine):.0f} -> {sum(b[k][1] for k in mine) / len(mine):.0f}, change {mean:+.1f}, by chance up to {chance:.1f}')
+        for word, some in ('now yes', [k for k in mine if a[k][0] < .5 <= b[k][0]]), ('now no', [k for k in mine if b[k][0] < .5 <= a[k][0]]):
+            for k in some:
+                print(f'   {word}: {k}   before "{a[k][2][0]["fault"]}", after "{b[k][2][0]["fault"]}"')
+
+
 def worst(result, out, n):      # in turn from each world, and from each of its distances, those of which the judge was most sure
     piles = collections.defaultdict(lambda: collections.defaultdict(list))
     rows = {r['file']: r for r in json.loads(pathlib.Path(result).read_text()) if r['what'] == 'game' and not r['natural']}
@@ -142,10 +163,13 @@ if __name__ == '__main__':
     p.add_argument('out'); p.add_argument('key'); p.add_argument('judges', type=int); p.add_argument('each', type=int); p.add_argument('shared', type=int); p.add_argument('photos'); p.add_argument('drawn', nargs='+')
     p = to.add_parser('score')
     p.add_argument('key'); p.add_argument('answers', nargs='+')
+    p = to.add_parser('compare')
+    p.add_argument('before'); p.add_argument('after')
     p = to.add_parser('worst')
     p.add_argument('result'); p.add_argument('out'); p.add_argument('n', type=int, nargs='?', default=20)
     a = a.parse_args()
     if a.what == 'draw': draw(a.world, a.n, a.out, a.seed, a.kind, a.program, a.threads)
     elif a.what == 'blind': blind(a.out, a.key, a.judges, a.each, a.shared, a.photos, a.drawn)
     elif a.what == 'score': score(a.key, a.answers)
+    elif a.what == 'compare': compare(a.before, a.after)
     else: worst(a.result, a.out, a.n)
