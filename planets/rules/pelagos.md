@@ -492,7 +492,7 @@ The weather says where cloud is, how much, how high and how thick. Simulated til
 | How much | Each bit of air knows how many metres it is above or below the height where its water turns into drops. The weather lifts all air by so many metres that exactly the wanted share of the sky holds cloud. Floors stay flat, tops stay round | the tile itself |
 | Which tile | Single heaps where less than a tenth of the sky is covered. Where about half is, rings if it rains at all, torn sheets if not. Closed cells where more than 85 % is. Torn sheets too where the low wind is above 13 m/s. By chance in between | chosen, after satellite pictures |
 | No repeats | The planet is laid out in pieces 61 km wide. Each shows its own part of a tile, turned with its wind. Where two meet, they flow into each other over 12 km to each side, with the contrast of one | |
-| Lumps and fibres in sheets of ice | Patches of the rings, 480 m to 31 km, so not simulated ice. Twice as wide lasts 2^(2/3) times as long | falling streaks; lengths and strength chosen by eye |
+| Lumps and fibres in sheets of ice | Patches of the rings, 480 m to 31 km, so not simulated ice. Which place is thicker comes from there, how much from a bell curve, or a few thick spots stand out as a grid. Twice as wide lasts 2^(2/3) times as long | falling streaks; lengths and strength chosen by eye |
 | Drift | Each piece carries the wind there, and its clouds move through it at that speed | |
 | Left out | Cloud with an optical thickness under 0.02: it sends back less than 0.3 % of the light | |
 | Seen from far | Every distance takes columns two pixels wide, true means of the finer ones | |

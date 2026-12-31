@@ -1,6 +1,7 @@
 // One kind of low cloud boiled down to what the planet seen from far needs: a small file, made by cloud_sheet.cpp beside the simulated tile, read by weather_clouds.hpp.
 #pragma once
 #include <functional>
+#include <numeric>
 #include "cloud_tile.hpp"
 namespace cw {
 // The shapes for drawing from far: the tile as ranks, and what a rank means under a cover.
@@ -64,6 +65,9 @@ inline std::vector<Shape> ice(const std::vector<Shape>& cells, double wide_tile)
     const float much = float(std::pow(size, 0.85) / std::sqrt(square / double(n * n))); for (size_t q = 0; q < sum.size(); q++) sum[q] += much * band[q] * rough[q];
     low = wider;
   }
+  // The simulated cells have a few very thick spots, one in each piece of the tile would stand out as a grid. So the order of thickness is theirs, its spread that of a bell curve.
+  { std::vector<uint32_t> order(sum.size()); std::iota(order.begin(), order.end(), 0u); std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return sum[a] < sum[b] || (sum[a] == sum[b] && a < b); });
+    for (size_t q = 0; q < order.size(); q++) { const double p = (double(q) + 0.5) / double(order.size()), t = std::sqrt(-2 * std::log(std::min(p, 1 - p))), far = t - (2.30753 + 0.27061 * t) / (1 + 0.99229 * t + 0.04481 * t * t); sum[order[q]] = float(p < 0.5 ? -far : far); } }
   std::vector<Shape> out(WIDER); std::vector<float> air = sum;
   for (int w = 0; w < WIDER; w++) {
     const int64_t side = SIDE >> w; if (w) { std::vector<float> half(size_t(side * side)); for (int64_t q = 0; q < side * side; q++) { const int64_t x = q % side * 2, y = q / side * 2; half[size_t(q)] = (air[size_t(y * 2 * side + x)] + air[size_t(y * 2 * side + x + 1)] + air[size_t((y + 1) * 2 * side + x)] + air[size_t((y + 1) * 2 * side + x + 1)]) / 4; } air = half; }
