@@ -143,8 +143,8 @@ void fault(int s,siginfo_t* i,void* u){if(s==SIGBUS){if(i&&ours(i->si_addr)){sta
     if((before_.sa_flags&SA_SIGINFO)&&before_.sa_sigaction){before_.sa_sigaction(s,i,u);return;}
     if(before_.sa_handler!=SIG_DFL&&before_.sa_handler!=SIG_IGN&&before_.sa_handler){before_.sa_handler(s);return;}
     signal(s,SIG_DFL);raise(s);}
-// All the program holds, pages read back from its own files included: that is the figure the limit is about.
-size_t anon(){size_t v=0;if(std::FILE* f=std::fopen("/proc/self/status","r")){char l[200];long k;while(std::fgets(l,sizeof l,f))if(std::sscanf(l,"VmRSS: %ld",&k)==1){v=size_t(k)<<10;break;}std::fclose(f);}return v;}
+// What only the program's memory holds. Pages of files, its own ones read back and the maps of the worlds, are left out: the system drops them by itself when it needs room.
+size_t anon(){size_t v=0;if(std::FILE* f=std::fopen("/proc/self/status","r")){char l[200];long k;while(std::fgets(l,sizeof l,f))if(std::sscanf(l,"RssAnon: %ld",&k)==1){v=size_t(k)<<10;break;}std::fclose(f);}return v;}
 // One place into its file. Only pages that are the program's own (changed since the last time) are written; pages nobody ever touched stay holes and read as zeros.
 // No syscall writing to the disk may dereference a place allocation. A short
 // COPY excludes return, a write fault and Reading just for a CPU copy. It
