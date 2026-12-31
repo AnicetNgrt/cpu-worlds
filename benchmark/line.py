@@ -56,7 +56,7 @@ LONG = 150  # seconds after which a flight of a check is also given to another V
 CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
-SOON = 900  # So long after it the VMs of a round that is done wait too, as many as fly a check: often another one is asked for
+SOON = 900  # So long after the last answer the VMs of a round that is done wait too, as many as fly a check: the next round or check comes
 YOUNG = 9000  # A VM ends after 3 hours. One that is older than this is no longer kept for checks
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost
@@ -338,8 +338,8 @@ def state(db):
     hours = db.execute('select coalesce(sum(coalesce(left, heard) - max(coalesce(started, first), ?)), 0) from vm where coalesce(left, heard) > ?', (began, began)).fetchone()[0] / 3600
     how = dict(db.execute('select how, count(*) from handed where ended is not null and at > ? group by how', (about.get('began', now),)).fetchall())
     rate = db.execute('select count(*) from result where n >= 0 and at > ?', (now - 180,)).fetchone()[0] / 3
-    asked = db.execute('select max(asked) from version').fetchone()[0] or 0
-    return {'least': CHECKERS if ahead or asked > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
+    return {'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -663,8 +663,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if db.execute("select 1 from run where state='waiting' limit 1").fetchone():
             return {'wait': 2, **said}
         idle = db.execute("select count(*) from vm where left is null and heard > ? and checker is null and name not in (select vm from run where state='running')", (now - SILENT,)).fetchone()[0]
-        asked = db.execute('select max(asked) from version').fetchone()[0] or 0
-        if idle > ((running + 9) // 10 if asked < now - SOON else CHECKERS):
+        last = db.execute('select max(coalesce(answered, asked)) from version').fetchone()[0] or 0
+        if idle > ((running + 9) // 10 if last < now - SOON else CHECKERS):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
         return {'wait': 2, **said}
