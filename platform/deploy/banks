@@ -14,7 +14,7 @@ near and has it, so it is not asked for.
 Those that have the first three join the private network, where the fourth is tested, and get keys, feeds and data. `builder/game.mjs start` then gives them a version."""
 import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, time
 
-MOST, STOOD, WAY, WIDE, MODEL, HELD = 4, 100, 2.0, 10, '26/2', 40  # percent of processor time lost, ms of standstill, ms, MB/s, family/model, and VMs at the same time
+MOST, STOOD, WAY, WIDE, MODEL, HELD = 4, 100, 2.0, 10, '26/2', 10  # percent of processor time lost, ms of standstill, ms, MB/s, family/model, and new VMs at the same time: more take the hosts that the benchmark needs
 if len(sys.argv) not in (2, 3): sys.exit(__doc__)
 count, hours = int(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) == 3 else 3
 here = pathlib.Path(__file__).resolve().parent
