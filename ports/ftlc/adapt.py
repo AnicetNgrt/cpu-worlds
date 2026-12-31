@@ -7,6 +7,8 @@ SORTS=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue|make_hea
 # FTLC stops inlining into a function whose frame passes 64 KB, unless it must. The scene's large functions pass that with their
 # first few hundred vectors, and then every sum of 16 lanes was a call that takes and gives its numbers through memory.
 SMALL=re.compile(r'^((?:template<[^<>]*> *)?)inline (?=(?:F|V|I|Mask|bool) \w+)',re.M)
+MAKERS=re.compile(r'^    (?=(?:explicit )?[FV]\([^()]*\) ?[:{=]|V& operator|Lanes& operator|operator Gnu|float&? operator)',re.M)  # the same for what makes a vector
+PLAIN=re.compile(r'std::is_trivially_copyable(?:_v<[\w:]+>|<[\w:]+>::value)')  # still true of the bytes, but no longer by the letter, see V below
 
 def replace_once(text,before,after):
     if text.count(before)!=1:
@@ -26,6 +28,7 @@ def world_state(text):
 
 def adapt(name,text):
     text=SORTS.sub(r'ftl_same::\1',text)
+    text=PLAIN.sub('true',text)
     if name=='simd.hpp':text=SMALL.sub(r'\1inline __attribute__((always_inline)) ',text)
     if name=='simd.hpp':  # GNU vectors and Intel's are two types to FTLC. The game takes them for one, so the 16 lanes turn into either
         text=replace_once(text,'''struct F {
@@ -47,6 +50,12 @@ struct F {
         text=replace_once(text,'    F(__m512 x): v(x) {}\n','''    F(__m512 x) {v=x;}
     F(Gnu x) {__builtin_memcpy(&v,&x,sizeof v);}
 ''')
+        # FTLC copies what is larger than 64 bytes in halves of 32, and the processor waits when 64 are read right after that. So the three of a V are copied one by one.
+        text=replace_once(text,'    V()=default;\n','''    V()=default;
+    V(const V& o): x(o.x),y(o.y),z(o.z) {}
+    V& operator=(const V& o){x=o.x;y=o.y;z=o.z;return *this;}
+''')
+        text=MAKERS.sub('    __attribute__((always_inline)) ',text)
     if name=='vector.hpp' and 'namespace cw::material' in text:
         wide=lambda s:re.sub(r'\b([abcv])\b(?=[,)])',r'ftl_packet<__m512>(\1)',s)
         for a in ('_mm512_fmadd_ps(a, b, c)','_mm512_sqrt_ps(v)'):text=replace_once(text,'return '+a,'return ftl_packet<F>('+wide(a)+')')
