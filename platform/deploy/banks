@@ -47,7 +47,7 @@ def model(vm):
 
 def ways(vms):
     """ms to the gateway and back, on the addresses the VMs have before they join the private network. A VM that loses more than one packet of a hundred is far."""
-    ask = ' '.join(f'(echo {vm} $(ping -c 100 -i 0.1 -W 1 -s 1200 -q {known[vm]["ip"]} | sed -nE "s/.* ([0-9.]+)% packet loss.*/\\1/p; s/^rtt [^=]*= [0-9.]*\\/([0-9.]*).*/\\1/p")) &' for vm in vms) + ' wait'
+    ask = ' '.join(f'(echo {vm} $(ping -c 100 -i 0.1 -W 1 -s 1200 -q {known[vm]["ip"]} | sed -nE "s/.* ([0-9.]+)% packet loss.*/\\1/p; s/^rtt [^=]*= [0-9.]*\\/([0-9.]*).*/\\1/p")) &' for vm in vms if vm in known) + ' wait'
     front = json.loads(run(BOAT, 'ssh', builder, 'cat ~/cpuw/machines.json'))['front']
     told = run(BOAT, 'ssh', builder, f"ssh -i ~/.ssh/cpuw -o BatchMode=yes user@{front} '{ask}'")
     return {vm: float(ms) for vm, lost, ms in (l.split() for l in told.splitlines() if len(l.split()) == 3) if float(lost) <= 1}
@@ -59,7 +59,9 @@ def vms():
             for v in (x.values() if isinstance(x, dict) else x): yield from walk(v)
     return {v['id']: v for v in walk(json.loads(run(BOAT, 'list', '--json')))}
 
-def drop(vm): run(BOAT, 'delete', vm, '--yes')
+def drop(vm):
+    try: run(BOAT, 'delete', vm, '--yes')
+    except (RuntimeError, subprocess.TimeoutExpired) as e: say(vm, 'is not deleted:', e)  # one that never came up. The others must go all the same
 
 quiet, known, began, everyone = [], {}, time.time(), cf.ThreadPoolExecutor(HELD)
 say = lambda *a: print(f'{time.time() - began:4.0f} s ', *a, flush=True)
