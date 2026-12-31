@@ -2,25 +2,38 @@
 // Included by watershed.hpp in namespace peri::geo::hydro. How wide a stream is, and where its water may stand. One rule for every stream of Pelagos on
 // ground that nobody built on; places keep the rivers that their quays, bridges and mills were made for.
 namespace law {
-// The law gives a stream its shape, not its life: a stream that has started runs on to its hollow or down to the beach. It holds where a river comes down to the sea; inland, streams stay as they were solved. level: of the water over the sea, metres. It only falls on the way down, so no river changes more than once.
-inline double coast(double level){return 1.-fade((level-20.)/40.);}
-// Half the width of a bed full to its banks, metres, and the water it then carries, cubic metres a second, from the land that drains into it: width grows with the 0.38th power of the area, water with
-// the 0.8th (rivers of all climates: Leopold and Maddock 1953, Bieger and others 2015). flow: cells of 128 m, weighted by their rain.
-constexpr double CELL=.016384;      // square kilometres
-inline double half(double flow){return 1.6*std::pow(std::max(flow,1.)*CELL,.38);}
-inline double water(double flow){return .9*std::pow(std::max(flow,1.)*CELL,.8);}
-// The solver starts a bed at 14 cells of rain. A strip of 128 m loses 2.1% of its water in each cell, so it fills up to 48 cells of its own rain and no further; more than 40 comes only where land leads its
-// water together. Below that a stream is the brook of its own strip. Above it soon carries the water of eight, for on its way down the brooks beside it join it.
-inline double first(double rain){return std::max(14.,40.*rain);}
-// Waves close the beach before a brook that has only the water of its own strip: it sinks into the sand behind it and seeps through to the sea. Streams that others have joined keep their mouths open.
-// land: height of the ground over the sea, metres. Returns the flow that still runs in the open.
-inline double seep(double flow,double first,double land){const double sunk=(1.-fade((land-2.)/2.5))*(1.-fade((flow/first-1.2)/.4));return flow+sunk*(1.-flow);}
-inline double gather(double flow,double first){return flow*(8.-7.*std::exp(-std::max(flow-first,0.)/first));}
-// The solver's own section is up to seven times as wide and carries a hundred times as much. Its shape stays; these are the shares of it that a true stream has.
-inline double narrow(double flow,double first){return half(gather(flow,first))/std::min(21.,1.43+.936*std::sqrt(flow));}
-inline double thin(double flow,double first){return water(gather(flow,first))/(flow*(.283+.032*std::sqrt(flow)));}
-// Near the sea the tide comes in twice a day and leaves again, and the bed that carries both grows wide like a funnel. level: of the water over the sea, metres.
-inline double funnel(double level){return 1.+4.*std::exp(-std::max(level,0.)/.8);}
+// Local rain runs over 128 m cells. Keep the contributing runoff before
+// transmission losses for the bankfull section and the water left after
+// losses for incision. At a confluence the first adds and an existing
+// channel continues, even through flats below a steep headwater.
+// Power index in km, using a runoff-weighted area and the bed gradient.
+// The transition is a model parameter, not a second network at the shore.
+constexpr double CELL=.016384;
+struct Basin {
+    double rain=0.,channel=0.;
+    void join(Basin b){
+        rain+=b.rain;
+        channel=std::max(channel,b.channel);
+    }
+    void route(double local,double q,double grade){
+        rain+=local;
+        const double power=std::sqrt(CELL*q)*std::min(.05,grade);
+        channel=std::max(channel,fade((power-.009)/.007));
+    }
+};
+// Width at bankfull and annual water in the routed bed. A short, steep
+// headwater can incise a channel with less drainage area than a plain.
+// Only the width at the tidal reach responds to sea level.
+struct Bed {double width,discharge,open;};
+inline Bed section(double flow,double level,Basin b){
+    const double area=CELL*std::max(flow,b.rain);
+    const double tide=1.+1.25*std::exp(-std::max(level,0.)/.8);
+    const double half=1.6*std::pow(area,.38)*tide;
+    const double bank=.9*std::pow(area,.8);
+    const double capacity=flow*(.283+.032*std::sqrt(flow));
+    return {std::min(1.,half/std::min(21.,1.43+.936*std::sqrt(flow))),
+            std::min(1.,bank/std::max(.01,capacity)),1.+(flow-1.)*b.channel};
+}
 template<class T> inline T most(T a,T b){if constexpr(std::is_same_v<T,F>)return hi(a,b);else return std::max(a,b);}
 template<class T> inline T step(T t){if constexpr(std::is_same_v<T,F>)t=sat(t);else t=std::clamp(t,T(0),T(1));return t*t*(3.f-2.f*t);}
 // Water lies in the ground. A solved stage that stands over the land beside it would be a canal on a dam, and past the shore there is no river, only the sea.

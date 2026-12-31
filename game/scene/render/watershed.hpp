@@ -313,7 +313,7 @@ struct Node {
         rain=h<sea||flooded?0.:(.71+.58*random01(code+0x48a593d3u))*runoff(x,y,z,h);
     }
 };
-struct Cargo{double q=0.,load=0.;};
+struct Cargo{double q=0.,load=0.;law::Basin basin;};
 // Rise in a solved catchment is split into drag over a shallow bed,
 // critical flow at local steps and dissipation in the plunge pools.
 // Fractions are in the projected active reach, before the estuary.
@@ -1079,6 +1079,7 @@ struct Arc {
     float share=1.f,dShare=0.f;      // of the water that the solver's section carries, see river-law.hpp
     float soil=0.f,dSoil=0.f;        // 1 where the bed lies in loose ground, 0 on steep rock
     float spare=0.f,dSpare=0.f;      // how much wider the solver's bed is, in parts of the common width: its valley keeps that room
+    law::Basin basin;      // derived at each station, outside the on-disk geometry
     inline void resolve()const{
         auto& state=*section;
         if(!state.ready.load(std::memory_order_acquire))commit(state);
@@ -1535,6 +1536,7 @@ struct Drain {
         int cell,via;
         unsigned incoming;
         double q=0.,load=0.,most=0.;
+        law::Basin basin;
         int parent=-1;
         bool established=false;
         Aquifer bank{};
@@ -1550,7 +1552,7 @@ struct Drain {
             }
             established=established||source.established;
             if(a.q>most){parent=d;most=a.q;}
-            q+=a.q;load+=a.load;
+            q+=a.q;load+=a.load;basin.join(a.basin);
         }
     };
     static Result yield(const Drain* page,int cell,std::vector<Visit>& pending){
@@ -1587,7 +1589,8 @@ struct Drain {
             result.cut=std::max(0.,capacity-load)*.61;
             bool closed=n.receiver<0&&n.h>sea&&n.limit==sea;
             result.deposit=closed?load:std::max(0.,load-capacity)*.67;
-            result.amount={q,load+result.cut-result.deposit};
+            tip.basin.route(n.rain,q,n.slope);
+            result.amount={q,load+result.cut-result.deposit,tip.basin};
             result.parent=tip.parent;
             result.bank=tip.bank;
             result.limestone=n.limestone;
@@ -1911,6 +1914,7 @@ struct Tile {
                   float(k0),float(k1),float(curve),float(m.h<sea?std::min(5.,1.+(sea-m.h)/std::max(5.,n.head-sea)):1.),n.code,float(jet),float(dJet)};
             a.sweep=float(sweep);
             a.substrate[0]=float(n.h);a.substrate[1]=float(std::max(sea,m.h));
+            a.basin=now[t].basin;
             a.established=n.established?Arc::saturated:Arc::dry;
             if(n.established&&now[t].q>=21.){
                 bool fed=false;
@@ -2028,12 +2032,34 @@ struct Tile {
         const double x=double(arcs[0].base.x)+arcs[0].rest.x,y=double(arcs[0].base.y)+arcs[0].rest.y,z=double(arcs[0].base.z)+arcs[0].rest.z;
         relief::Origin built;built.init(x,y,z);
         const auto free=[&](Vec p){V edge;return double(value(built.free(V(p),edge)));};
+        // Old archives store geometry only. Reconstruct the catchment from
+        // the source node, using exactly the same graph as an uncached page.
+        // A node is jittered strictly inside its cell. Project its high and low
+        // coordinates together before taking the integer part.
+        std::vector<Drain::Visit> pending;
+        auto upstream=[&](const Arc& a){
+            if(a.basin.rain>0.)return a.basin;
+            const double p[3]={double(a.base.x)+a.rest.x,double(a.base.y)+a.rest.y,double(a.base.z)+a.rest.z};
+            int ax=0;
+            for(int d=1;d<3;d++)if(std::abs(p[d])>std::abs(p[ax]))ax=d;
+            auto cell=[&](int d){return int(std::floor(project(p[(ax+d)%3],p[ax])/span));};
+            const int i=cell(1)+Drain::shift,j=cell(2)+Drain::shift,S=Drain::size;
+            const Key k{2*ax+int(p[ax]<0.),int(std::floor(double(i)/S)),int(std::floor(double(j)/S))};
+            const auto page=Drain::get(k);
+            if(!page->cells)return law::Basin{a.flow,1.};
+            const auto b=Drain::yield(page.get(),(i-k.i*S)+(j-k.j*S)*S,pending).amount.basin;
+            return b.rain>0.?b:law::Basin{a.flow,1.};
+        };
         for(auto& a:arcs){
             const Vec p{float((double(a.base.x)-x)+a.rest.x),float((double(a.base.y)-y)+a.rest.y),float((double(a.base.z)-z)+a.rest.z)},e{p.x+a.length*a.along.x,p.y+a.length*a.along.y,p.z+a.length*a.along.z};
-            const double q=a.flow,r=double(a.flow)+a.df,soil=1.-fade((std::abs(double(a.dz))/a.length-.12)/.25),f=soil*free(p)*law::coast(a.level),g=soil*free(e)*law::coast(double(a.level)+a.dz),first=law::first(runoff(x+p.x,y+p.y,z+p.z,sea+a.level)),last=law::first(runoff(x+e.x,y+e.y,z+e.z,sea+a.level+a.dz));
-            const double w0=1.+f*(std::min(1.,law::narrow(q,first)*law::funnel(a.level))-1.),w1=1.+g*(std::min(1.,law::narrow(r,last)*law::funnel(double(a.level)+a.dz))-1.),s0=1.+f*(law::thin(q,first)-1.),s1=1.+g*(law::thin(r,last)-1.);
+            const double q=a.flow,r=double(a.flow)+a.df,soil=1.-fade((std::abs(double(a.dz))/a.length-.12)/.25);
+            const double f=soil*free(p),g=soil*free(e);
+            if(f<=0.&&g<=0.)continue;
+            const auto b=upstream(a);
+            const auto l=law::section(q,a.level,b),h=law::section(r,double(a.level)+a.dz,b);
+            const double w0=1.+f*(l.width-1.),w1=1.+g*(h.width-1.),s0=1.+f*(l.discharge-1.),s1=1.+g*(h.discharge-1.);
             const double j0=a.jet*w0,j1=(double(a.jet)+a.dJet)*w1;
-            const double o0=q+f*(law::seep(q,first,a.substrate[0]-sea)-q),o1=r+g*(law::seep(r,last,a.substrate[1]-sea)-r);
+            const double o0=q+f*(l.open-q),o1=r+g*(h.open-r);
             a.spare=float(a.jet-j0);a.dSpare=float(a.dJet-(j1-j0));a.jet=float(j0);a.dJet=float(j1-j0);a.share=float(s0);a.dShare=float(s1-s0);a.soil=float(f);a.dSoil=float(g-f);a.flow=float(o0);a.df=float(o1-o0);
         }
     }
