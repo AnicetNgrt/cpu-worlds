@@ -91,10 +91,12 @@ say(len(addresses), 'in the private network')
 def width(address):
     """MB/s to the builder and from it, the smaller of the two."""
     told = run(BOAT, 'ssh', builder, f'''serve() {{ truncate -s 400M /tmp/width/400M; cd /tmp/width; timeout 13 python3 -m http.server 8993 --bind $1 >/dev/null 2>&1 & }}
-mkdir -p /tmp/width; S="ssh -i $HOME/.ssh/cpuw -o BatchMode=yes user@{address}"
+mkdir -p /tmp/width; S="ssh -i $HOME/.ssh/cpuw -o StrictHostKeyChecking=accept-new -o BatchMode=yes user@{address}"
 $S "mkdir -p /tmp/width; $(declare -f serve); serve {address}; sleep 13" & serve 10.88.0.1; sleep 2
 curl -s -m 4 -o /dev/null -w '%{{speed_download}}\n' http://{address}:8993/400M; $S "curl -s -m 4 -o /dev/null -w '%{{speed_download}}\n' http://10.88.0.1:8993/400M"; wait''')
-    return min(float(x) for x in told.split()[-2:]) / 1e6
+    speeds = [float(x) for x in told.split()]
+    if len(speeds) != 2 or not all(speeds): raise RuntimeError(f'{address}: the speed test did not run: {told[-200:]}')
+    return min(speeds) / 1e6
 narrow = {a: w for a in addresses if (w := width(a)) < WIDE and (w := width(a)) < WIDE}
 for a, w in narrow.items():
     vm = quiet[addresses.index(a)]
