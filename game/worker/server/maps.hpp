@@ -25,8 +25,9 @@ __attribute__((constructor(101))) static void needMaps() {
             if (length && stat(path.c_str(), &s)) lacks(name, path.c_str());
             const size_t folder = path.find("/maps/");
             if (folder != std::string::npos) { // a trial may use its own map, but whoever compares pictures must know
-                bool ours = false;
-                for (const auto& f : mapFiles) ours = ours || path.compare(folder + 1, std::string::npos, f.name) == 0;
+                bool ours = false; // the map itself, or a folder with maps in it
+                const std::string own = path.substr(folder + 1);
+                for (const auto& f : mapFiles) ours = ours || (!strncmp(f.name, own.c_str(), own.size()) && (!f.name[own.size()] || f.name[own.size()] == '/' || own.back() == '/'));
                 if (!ours) fprintf(stderr, "MAP OF ANOTHER VERSION %s %s\n", name, path.c_str());
             }
             if (root.empty() && folder != std::string::npos) root = path.substr(0, folder + 1);
