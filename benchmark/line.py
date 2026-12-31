@@ -1085,7 +1085,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             work = {t: w / (there.get(t, 0) + 1) for t, w in work.items() if t == mine or t not in there or w / (there[t] + 1) > START}
             work = {t: w for t, w in work.items() if t in now}
             group = mine if mine in work else max(work, key=work.get, default=None)
-            if group:
+            if group is not None:  # '' is the group of the flights without a town
                 break
         else:
             return []
