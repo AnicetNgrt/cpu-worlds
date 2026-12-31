@@ -6,6 +6,22 @@ The work list for nature. One law for each cause, valid on every world where its
 A state is changed only by who drew it at points chosen by chance, not at a chosen view. **Worst fault** is what gives it away first.
 Set up on 31 December 2026 from what is on main. States not checked by the critic's points yet.
 
+## Smooth and smeared: how much contrast is missing
+
+Contrast between neighbours 1 to 3 pixels apart, ours as a share of photographs of the same kind from the same height (1.00 is equal). Chance points of 31 December 2026, `planets/check/grain.py`. The photographs were sorted by eye; there are few, so read the numbers as large, middle or none. What is missing is form, not grain: a filler of noise raises the number and is still wrong. A high sun alone halves it.
+
+| Field | Share | Ours, photographs | What the photographs show and ours do not |
+| --- | --- | --- | --- |
+| Glacia, 10 km | 0.20 | 3, 3 | ridges and rock with a lit and a shaded side, fields of crevasses; ours lies under blue haze |
+| Tundra, 1 km | 0.37 | 6, 5 | hundreds of ponds on flat ground, some still frozen, fans of rubble below slopes; ours has no pond, and dunes of sand in 2 of 6 |
+| Mountains, 10 km | 0.52 | 6, 3 | long ridges and valleys that hang together, bands of rock, snow only in hollows; ours lies under dunes of snow or sand in 4 of 6 |
+| Vesper, 10 km | 0.60 | 5, 4 | cliffs in low sun, a long canyon; ours has haze over everything and dimples of one size |
+| Desert, 1 km | 0.64 | 6, 3 | bare ridges with hard shadows; ours is flat and spotted with green |
+| Vesper, globe | 0.64 | 5, 4 | small dark vents and pale fields with clear borders |
+
+As much as in photographs: desert from 300 km (0.92), steppe (0.96) and savanna (1.04) at 2 m, Cinder at 10 km (0.84). Too much: desert at 2 m (1.73).
+Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glacia from 1 km down.
+
 ## Pelagos: rock, seas, air, life
 
 | Kind | What makes it | Whose law | Space | 60 km | 3 km | 200 m | 2 m | 30 cm | Worst fault |
