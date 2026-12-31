@@ -11,9 +11,12 @@ ports/odin/build.sh OUT        # OUT/player and OUT/worker.json, run like the C+
 | `install.sh` | The compiler, with its checksum |
 | `build.py` | Runs [`../translate`](../translate/README.md), writes Odin, compiles about 1,600 files at once and links them. Only what changed is compiled again |
 | `emit.py` | One function of the stream as one Odin procedure: registers are variables, lanes are `#simd`, jumps are labelled blocks and loops |
+| `by-hand/` | Parts written by hand in Odin, see below |
 | `stack.c` | 32 MB of stack for each thread, as in the C++ program |
 
 The whole renderer runs in Odin, also the part that is written in Rattle for the live game. The bridges beside it, in C++, only reach the operating system and the C and C++ libraries.
+
+**Parts by hand.** `by-hand/` is one package. `parts.tsv` names for each part the unit, the C++ function and the hash of the code it was written for, see [`by_hand.py`](../translate/by_hand.py). `build.py` leaves that function out of the translation and links the part in its place; if the game's code has changed, it says STALE and takes the translated function again. A line `// uses ALIAS UNIT C++NAME` gives a part a function or a table of the game under the name ALIAS.
 
 **Limits and traps**
 
@@ -26,3 +29,6 @@ The whole renderer runs in Odin, also the part that is written in Rattle for the
 - `transmute` gives no constant. Write `f32(0h3f800000)`.
 - LLVM's own functions can be called with `@(link_name="llvm.sqrt.v16f32")` in a `foreign` block with the calling convention `none`.
 - LLVM 20 vectorizes loops wrongly whose index wraps within a few bits, as `row[(x + 1) & 127]`: it reads several numbers from there at once, also past the end. `emit.py` puts a call into such loops that keeps the vectorizer away and makes no machine code.
+- `"contextless"` and `"odin"` pass `#simd[16]` numbers through memory, `"fast"` and `"c"` in registers. For the whole renderer it makes no difference in cycles.
+- `min` and `max` of the game are comparisons with a choice. Written as `simd_select(simd_lanes_gt(a, b), a, b)` they become one instruction, as chains of `? :` on single numbers they become masks and moves.
+- In the walk through a tree the choice of the next box stays a branch. Chosen by masks it takes fewer instructions but more cycles, for the processor cannot fetch the next box before the comparison is finished.
