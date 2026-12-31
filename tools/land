@@ -1,6 +1,7 @@
 #!/bin/sh
 # From an agent's worktree: put its commits on main and share main through the builder VM, which then makes it live.
 set -eu
+[ $# -eq 0 ] || { echo "Lands all commits of this worktree on main, at once. It takes no arguments; nothing was landed."; exit 2; }
 top=$(git rev-parse --show-toplevel); cd "$top"
 mine=$(git branch --show-current)
 case "$mine" in ''|main) echo "Run this in your own worktree, not on main." >&2; exit 1 ;; esac
