@@ -270,23 +270,28 @@ Start start(Piece& p) {
 }  // namespace
 
 void bedrock(Piece& w, const Facts&) {
-  static const Start s = start(w); const Broad& b = s.b; const Lava& flows = s.flows; const Grid& g = w.grid; const double cell = R * M_PI / 2 / double(g.n);
+  static const Start s = start(w); const Broad& b = s.b; const Lava& flows = s.flows; const Grid& g = w.grid; const double cell = R * M_PI / 2 / double(g.n); const int fine = std::clamp(int(std::round(cell / 960)), 1, 4);
   Floats &ground = w.out("ground_before_rivers"), &uplift = w.out("uplift"), &stack = w.out("stack"), &broken = w.out("broken"), &rock = w.out("rock"), &hardness = w.out("hardness"), &bed_e = w.out("bed_e"), &bed_n = w.out("bed_n"), &bed_thickness = w.out("bed_thickness"), &old_ = w.out("old_rock"), &crack_direction = w.out("crack_direction"), &crack_spacing = w.out("crack_spacing"), &buried = w.out("buried");
   auto round_ = [](double v, double parts) { return std::round(v * parts) / parts; };  // no finer than it is known, so that the files are small
 #pragma omp parallel for schedule(dynamic, 256)
   for (int64_t k = 0; k < w.cells; k++) {
     if (w.part[size_t(k)] == NOTHING) continue; const size_t p = size_t(k);
-    const V3 m = w.middle(k); Ground here = bare(m, b, cell); raise(here, m, b); const auto& [z, base, foot, h0, inland, raised, cone_] = here;
+    const V3 m = w.middle(k); Ground here = bare(m, b, cell / fine); raise(here, m, b);
+    // Folds lie some 10 km apart and faults are 2 km wide: a cell of 8 km that asks one point of them makes knobs and dots. So a wide cell keeps the mean of its ground, on its middle's side of the shore.
+    auto bed_of = [](const Ground& a) { return a.h < a.base + a.z.roof ? beds::Bed{1, 12} : beds::at(a.h - a.foot, a.z.old.rock); }; beds::Bed most = bed_of(here); double tough = most.hard();
+    double lean[2] = {0, 0};  // of the beds, east and north, across one cell, 1 km at least
+    if (fine > 1) { double some = 0, h = 0, foot = 0, lifted = 0, crushed = 0, far = 0, hard = 0; int votes[16] = {}; for (int i = 0; i < fine * fine; i++) { const double x = ((i % fine + .5) / fine - .5) * cell, y = ((i / fine + .5) / fine - .5) * cell; const V3 at = unit(m + (w.east(k) * x + w.north(k) * y) * (1 / R)); Ground one = bare(at, b, cell / fine); raise(one, at, b); lean[0] += x * one.foot, lean[1] += y * one.foot, far += x * x; if ((one.h > 0) != (here.h > 0)) continue; some++, h += one.h, foot += one.foot, lifted += one.z.uplift, crushed += std::min(1., one.z.broken); const beds::Bed v = bed_of(one); hard += v.hard(); if (++votes[v.rock & 15] > votes[most.rock & 15]) most = v; }
+      lean[0] /= far, lean[1] /= far; if (some) here.h = h / some, here.foot = foot / some, here.z.uplift = lifted / some, here.z.broken = crushed / some, tough = hard / some; }
+    else for (int i = 0; i < 2; i++) { const double run = std::max(1e3, cell); lean[i] = (bare(unit(m + (i ? w.north(k) : w.east(k)) * (run / R)), b, cell).foot - here.foot) / run; }
+    const auto& [z, base, foot, h0, inland, raised, cone_] = here;
     double sum = 0, all = 0; for (const Place& q : b.places) if (const double far = length(m - q.at) * R; far < q.wide + 6e4) { const double a = step(q.wide + 6e4, q.wide + 5e3, far); sum += a * a * q.lift, all += a; }
-    const double cone = flows.cone(m); double h = h0 + sum / std::max(1e-9, all) + cone; const double melt = h > 0 ? flows.at(m, cell) : 0; h += melt; const bool wet = h <= 0, deep = h < -300;
-    const double crushed = std::min(1., z.broken); ground[p] = float(round_(h, deep ? 1 / 16. : g.level > 6 ? 8 : 2)), uplift[p] = float(round_(z.uplift + z.rift + 2300 * z.high + cone, deep ? 1 / 16. : 2)), stack[p] = float(deep ? 0 : round_(foot, 2)), broken[p] = float(deep ? 0 : round_(crushed, 64));
+    const double lifted = sum / std::max(1e-9, all), cone = flows.cone(m); double h = h0 + lifted + cone; const double melt = h > 0 ? flows.at(m, cell) : 0; h += melt; const bool wet = h <= 0, deep = h < -300;
+    const double crushed = std::min(1., z.broken); ground[p] = float(round_(h, deep ? 1 / 16. : g.level > 6 ? 8 : 2)), uplift[p] = float(round_(z.uplift + z.rift + 2300 * z.high + cone, deep ? 1 / 16. : 2)), stack[p] = float(deep ? 0 : round_(foot + lifted, 2)), broken[p] = float(deep ? 0 : round_(crushed, 64));
     const double plain = step(260, 90, h) * step(2.2e5, 3e4, inland) * 140 - 40, fan = 2200 * z.gravel * step(900, 300, h) - 60, cover = wet ? 60 : melt > 5 || cone > 60 ? 0 : -200 * step(.08, .4, raised) * step(4e4, 1e4, std::fabs(inland)) + std::max({plain, fan, 400 * z.trough - 100}); const bool fill = cover > 0;  // where a block stands up at the sea, waves took the clay and the rock is bare
-    const beds::Bed q = h < -2500 ? beds::Bed{2, 6} : cone > 60 || melt > 5 ? beds::Bed{11, 6} : fill ? beds::Bed{7, .3} : h < base + z.roof ? beds::Bed{1, 12} : beds::at(h - foot, z.old.rock);
-    old_[p] = float(deep ? 0 : z.old.rock), rock[p] = float(q.rock), hardness[p] = float(round_(q.hard() * (fill || deep ? 1 : 1 - .55 * crushed), 255)), bed_thickness[p] = float(round_(std::log2(q.thick), 64)), crack_spacing[p] = float(round_(std::log2(q.thick * .8 * (1 - .7 * (deep ? 0 : crushed))), 64)), buried[p] = float(round_(fill ? 1.5 + std::min(cover, 115.) : 1.5, 2));
+    const bool young = cone > 60 || melt > 5; const beds::Bed q = h < -2500 ? beds::Bed{2, 6} : young ? beds::Bed{11, 6} : fill ? beds::Bed{7, .3} : most;
+    old_[p] = float(deep ? 0 : z.old.rock), rock[p] = float(q.rock), hardness[p] = float(round_((young || fill || h < -2500 ? q.hard() : tough) * (fill || deep ? 1 : 1 - .55 * crushed), 255)), bed_thickness[p] = float(round_(std::log2(q.thick), 64)), crack_spacing[p] = float(round_(std::log2(q.thick * .8 * (1 - .7 * (deep ? 0 : crushed))), 64)), buried[p] = float(round_(fill ? 1.5 + std::min(cover, 115.) : 1.5, 2));
     if (deep) { bed_e[p] = bed_n[p] = crack_direction[p] = 0; continue; }
-    // How the beds lean, east and north: across one cell, 1 km at least.
-    const V3 e = Grid::east(m), n = Grid::north(m); const double run = std::max(1e3, cell) / R; double slope[2]; for (int t = 0; t < 2; t++) slope[t] = (bare(unit(m + (t ? n : e) * run), b, cell).foot - foot) / (run * R);
-    bed_e[p] = fill ? 0 : float(round_(slope[0], 512)), bed_n[p] = fill ? 0 : float(round_(slope[1], 512));
+    const V3 e = w.east(k), n = w.north(k); bed_e[p] = fill ? 0 : float(round_(lean[0], 512)), bed_n[p] = fill ? 0 : float(round_(lean[1], 512));
     crack_direction[p] = float(std::round(std::fmod(std::atan2(dot(z.up, n), dot(z.up, e)) * 57.29577951308232 + 12 * z.fold + 720, 180)));  // open along the push
   }
 }
