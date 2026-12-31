@@ -3,6 +3,7 @@
 // 5 drawing VMs are left. Back is the version before if it still draws, otherwise the old game. What it sees is in ~/cpuw/first-LINK.log, without names
 //   follow.mjs LINK LEAST
 import {execFileSync} from 'node:child_process'; import {appendFileSync, readFileSync} from 'node:fs';
+import {look} from './alarm.mjs';
 const H = process.env.HOME + '/cpuw', LINK = process.argv[2] ?? 'link', LEAST = +(process.argv[3] ?? .6), LOG = H + `/first-${LINK}.log`;
 const say = (...a) => { const l = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); console.log(l); appendFileSync(LOG, l + '\n'); };
 const sleep = ms => new Promise(r => setTimeout(r, ms)), get = u => fetch(u, {signal: AbortSignal.timeout(4000)}).then(r => r.json()), health = s => get(`http://10.88.0.2:${8101 + s}/health`);
@@ -24,7 +25,7 @@ for (let k = 0; ; k++) {
   if (slot === 'live' || slot === null) { await sleep(3000); continue; }
   let h; try { h = await health(slot); down = 0; } catch (e) { say('gateway:', e.message); if (++down >= 4) await back('the gateway does not answer'); }
   if (h) {
-    let flying = 0, waiting = 0, slow = 0, why = '';
+    let flying = 0, waiting = 0, slow = 0, why = ''; const now = [];
     if (h.nodes.length < 5) { if (++few > 5) { await back('only ' + h.nodes.length + ' drawing VMs left'); continue; } } else few = 0;
     for (const s of h.streams) if (!seen.has(s.player)) { seen.set(s.player, {came: t, first: null, fps: [], gap: 0}); say('NEW PLAYER', s.player, {streams: h.streams.length}); }
     for (const [id, p] of seen) {
@@ -35,12 +36,13 @@ for (let k = 0; ; k++) {
       if (s.sinceShown !== null) p.blank = null; else p.blank ??= t; // a page that was loaded again begins to wait again
       const waits = s.sinceShown ?? t - p.blank;
       if (s.client?.fps !== undefined) p.fps.push(s.client.fps); p.gap = Math.max(p.gap, waits);
-      flying++;
+      flying++; now.push({here: p.here, waits, fps: p.fps});
       if (waits > 30000) { waiting++; why = `${id} got no whole picture for 30 s`; }
       const minute = p.fps.slice(-60), rate = minute.reduce((a, b) => a + b, 0) / minute.length;
       if (minute.length === 60 && t - p.here > 80000 && rate < LEAST) { slow++; why = `${id} got ${rate.toFixed(2)} pictures per second for a minute`; }
       if (k % 20 === 0) say(id, 'pictures/s last minute', rate.toFixed(2), 'longest wait so far', (p.gap / 1000).toFixed(1), 's', 'VMs', s.elastic?.active, 'of', h.nodes.length, 'lost by hosts', h.nodes.map(n => n.vcpu?.lost));
     }
+    if (now.length) look(slot, version(slot), h, now, say);
     if (flying && 2 * Math.max(waiting, slow) > flying) { await back(`${Math.max(waiting, slow)} of ${flying}: ${why}`); continue; }
     if (lost(h) > deaths) { deaths = lost(h); say('A DRAWING VM WAS LOST', deaths, 'suspects', h.sharing?.poly?.guard?.suspects); }
     if (k % 300 === 0) say('open', version(slot), 'came', seen.size, 'VMs', h.nodes.length, 'old game has', (await get('http://10.88.0.4:8088/health').catch(() => ({}))).pilots);
