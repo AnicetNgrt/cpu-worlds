@@ -36,16 +36,17 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 ## Platform
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
-**New rule since 22:10 UTC:** every version flies all 250 flights before players get it, and the round follows the version that players have, see [release](../contracts/release.md). First version checked: `ffe2c77`, 250 of 250 without a crash at 22:57 UTC. The check took 45 minutes, the goal is 10; it has not run without a hand yet.
-**Found by it:** `8218b7c` ended itself over the dunes in three flights, the drawing threads had too little stack. Repaired in `3a8738f`, in place before any player got that version.
-**Last full comparison,** code `8218b7c`, 22:25 UTC: right pictures in 246 flights for C++, 158 for Odin, 43 for FTLC. On the 42 flights they share: C++ 3.36, Odin 3.11, FTLC 1.49 pictures per second.
-**The round now,** `dd1b0e6`, C++ only: about 30 flights do not repeat, it lacks the repair of the trees. `ffe2c77` has it and is next.
-**FTLC:** 13 to 22% less processor time on two flights (`bfe3222`), and the main cause of its wrong pictures repaired (`52c53a8`). It does not build on `ffe2c77` yet. **Rattle** is on main for all towns, without a score. **Blood** has no whole program.
-**g++ and clang draw different grass** from the same line of the game, so part of the wrong pictures is no fault of Odin or Rattle. The line is being searched.
-**Speed of the queue:** 130 to 155 good runs a minute with 390 VMs, about 78 dollars an hour. New VMs need 6 to 9 minutes to load their disk, so VMs now stay from one version to the next. Many VMs vanish, 322 in two hours, reason not known.
-**Beside the game:** its VMs lost 0.9% of their time to others at 22:01 UTC, 2.2% before the benchmark grew.
+**Every version flies all 250 flights before players get it,** and the round follows the version that players have, see [release](../contracts/release.md). A no: the same flight dies on two VMs, or two flights crash.
+**It works:** `70fe53b` got a no at 23:57 UTC, two crashes in 241 flights, from the new haze. `317aedf`, the same without that haze, passed 250 of 250 without a hand, in 18 minutes; the goal is 10, building alone takes 5.6. `a9a0bfd`, with the haze repaired, is being flown since 00:02 UTC, with 50 more flights of each of the two that crashed.
+**The round on the live version,** `ffe2c77`, at 00:01 UTC, 31 December: C++ has a score in 188 of 250 flights, Odin in 119. In the 116 that both have on this version, Odin reaches 0.96 of the pictures per second of C++ (middle).
+**C++ does not always draw the same:** 57 of 3,560 runs had wrong pictures (1.6%), in 51 flights, always from one of the first six pictures on. A fault of the game, being searched. Until now one such run took the score away; soon 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed.
+**`317aedf` is cheaper than `ffe2c77`:** 10% fewer processor cycles over all 250 flights in C++, one flight each against the middle of the round.
+**FTLC** has old scores only, 32 flights. It does not build on `317aedf`: one file is read under two paths. On its own VM 5 of 6 tested flights are equal to C++ in every bit, at 1.16 to 1.72 times the processor time.
+**Rattle** builds for all towns, 2.2 to 2.4 times the processor time of C++, no score yet. **Blood** compiles and links the whole game, first picture next.
+**By hand for one language, good for all:** rock and ropes written for Blood draw Rock island in 1.05 instead of 2.12 s a picture, with right pictures. The same in C++ is being compared over 250 flights.
+**Speed of the queue:** up to 394 VMs and 150 runs a minute, 68 to 80 dollars an hour; the round on `ffe2c77` has cost 76 dollars.
 **Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
-**Next:** a check without a hand in 10 minutes, then all languages on `ffe2c77`.
+**Next:** scores for all five languages on the next version, then a check in 10 minutes.
 
 **Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery. `tools/pair` is off until it has a VM of its own.
 
