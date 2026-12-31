@@ -95,6 +95,13 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 
 ## In the live game
 
+The look, in `game/scene/render/flows.hpp` and `igneous.hpp`:
+
+- The ground is a stack of lava sheets. Sources stand 320 km apart, in a lattice of cells in space, so no side or pole is special. A sheet runs down the slope of the map over 120 km. It is made of lobes four times narrower, and so on over nine sizes down to 5 m.
+- A sheet's age is what the map calls recent, 2^(17 (1 - recent)) years, times -3 ln(rank). Banks are 0.25 times the root of their width high (gravity 11.35 m/s²).
+- Heat: only sheets younger than about 200 years, and in them the newest lobes, in a channel in the middle, along fronts and banks. A field younger than a year glows at most of its lobes.
+- Colour: black glass, grey-brown after about 100 years, rust after some thousands, then dust. No two flows have the same tone. It weathers in patches, and last where the basins filled, so black stays between the rust. Ash is dark, as basalt is. Sulphur frost lies where gas comes up and on high old ground.
+
 The air of Vesper is solved in cells of longitude and latitude, which shrink to slivers at the poles. `game/scene/render/poles.hpp` evens out each new state once, before the first tile of a picture, over the width of a cell at the equator, and spreads the heat of the volcanic sheet to neighbouring cells. Without it a star stands on the poles and squares glow on the night side. Vents still read their own cell. Within 1,500 km of the pole the clouds keep some rays.
 
 Tools in `planets/live/`. They fill files the game already reads, so the game's code does not change.

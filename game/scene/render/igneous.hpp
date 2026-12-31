@@ -55,6 +55,7 @@ struct Ember {
         return sel(valid,V(sqrtF(out.x),sqrtF(out.y),sqrtF(out.z)),a0);
     }
 };
+#include "flows.hpp"
 #include "thermal.hpp"
 #include "rift.hpp"
 #include "spatter.hpp"
@@ -126,12 +127,23 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     V flowRay=(speed+d*(dot(speed,bed)/hi(.19f,-dot(d,bed))))*(1.f/240.f);
     F cap2=sq(footprint*2.9773463f);
     V displacement=flowRay*(.289f*sqrtF(cap2/hi(1.e-16f,cap2+dot(flowRay,flowRay))));
+    // The survey stores integrated thickness, levee fragmentation,
+    // burial and recency, then thermal transport, conduit history,
+    // overflow and rubble fraction. The flow at this place sets its own.
+    flows::Flow lay;
+    paleo::Chemistry rock{};
+    const auto* chart=frame.evolution.table;
+    F cover=0;
+    if(chart){
+        rock=paleo::sample(*chart,n);
+        lay=flows::at(frame,hit.dp,n,frontal,rock.snow);
+        rock.snow=sat(1.f-flows::log2F(lay.years+1.f)*(1.f/17.f));
+        rock.ridge=mix(rock.ridge,F(1.f),lay.rim);
+        cover=sat(rock.salt*(1.34f-.42f*rock.ridge));
+    }
     auto mantle=read(0);
     auto graben=mineral::fracture(frame,hit.dp,footprint,1,0x765ae34u,.75f*mantle.value);
     auto source=mineral::fracture(frame,hit.dp,footprint,2,0x4d736a23u,.54f*graben.field);
-    F active=smooth(-.421f,.515f,mantle.value+.82f*graben.field+.53f*source.field+.13f*grain);
-    F fault=graben.aperture(.027f)*(.041f+.911f*active);
-    F seam=source.aperture(.022f)*(.183f+.791f*active);
     F split=mix(s.vein,hi(s.vein,veinNode),veinWeight);
     F shearProvince=smooth(-.362f,.558f,.41f*source.field+.37f*graben.field+.31f*grain+.43f*s.ridges);
     // Cool basalt can still split along a metre-scale stratum.
@@ -214,7 +226,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
             fissure=mix(fissure,mean,fold.weight);
         }
     }
-    F splitBase=split*.214f+.234f*shearProvince+.249f*seam;
+    F splitBase=split*.214f+.234f*shearProvince;
     split=sat(splitBase+.824f*fissure);
     vault::Response conduit;
     const bool resolveBed=frame.carved.live&&any(frontal<.25f);
@@ -350,59 +362,12 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         cell=cell+float((j&2)?-.449f:.49f)*layer.value;
         parent=crust.field;
     }
-    // Same vertical heat forcing as basalt in the climate solver. On the
-    // surface a finite crust is fed by low basins and active rifts.
-    // The survey stores integrated thickness, levee fragmentation,
-    // burial and recency, then thermal transport, conduit history,
-    // overflow and rubble fraction. Only the live sheet adds fresh heat.
-    paleo::Chemistry rock{};
-    const auto* chart=frame.evolution.table;
-    F cover=0,reopen=1;
-    if(chart){
-        rock=paleo::sample(*chart,n);
-        cover=sat(rock.salt*(1.34f-.42f*rock.ridge));
-        F pressure=rock.activity+.267f*rock.scour+.141f*rock.heat;
-        F source=smooth(.192f,.841f,pressure+.18f*rock.snow-.29f*cover);
-        reopen=sat(.317f+.717f*source+.217f*smooth(.063f,.711f,s.crust));
-    }
-    F geothermal=sat(.45f+.00066f*(8300.f-h));
-    F pressure=(7878.f-h-89.f*s.ridges+302.f*fault+163.f*seam+91.f*mantle.value);
-    F basin=smooth(-1,1,pressure/sqrtF(204.f*204.f+5.f*s.heightVariance));
-    F flow=smooth(1.045f,.106f,flowGrade);
     F ventHeat=smooth(.038f,.881f,s.dune);
     F apron=smooth(.063f,.711f,s.crust);
-    F supply=sat(geothermal*(.043f+basin*(.286f+.711f*flow))+.36f*fault+.708f*ventHeat);
+    F flow=smooth(1.045f,.106f,flowGrade);
+    // Only young lava glows: in its channel, at its fronts, between its newest lobes. The rest is rock, however low it lies.
+    F supply=sat(.10f*lay.hot+.90f*lay.fed+.708f*ventHeat);
     F thermalMean=supply,third=supply*sq(supply);
-    F missing=s.heightVariance;
-    if(any(missing>36.f)){
-        // Elevation constrains BOTH crustal pressure and melt supply.
-        // Their shared subpixel variance cannot be integrated by first
-        // averaging either factor. Split a Gaussian into four positive
-        // height strata and carry the first three moments of the joint
-        // geotherm. Each retains its within-stratum uncertainty.
-        F spread=sqrtF(hi(0,missing));
-        F outer=1/sqrtF(204.f*204.f+missing*.9955f);
-        F inner=1/sqrtF(204.f*204.f+missing*.39826f);
-        F hydro=.286f+.711f*flow;
-        F deep=.36f*fault+.708f*ventHeat;
-        F m=0,s=0,q=0;
-        auto stratum=[&](F dz,float weight,F scale){
-            F drive=sat(.45f+.00066f*((8300.f-h)-dz));
-            F head=smooth(-1,1,(pressure-dz)*scale);
-            F x=sat(drive*(.043f+head*hydro)+deep);
-            m=m+x*weight;
-            s=s+sq(x)*weight;
-            q=q+sq(x)*x*weight;
-        };
-        stratum(-1.5251353f*spread,.15865525f,outer);
-        stratum(-.4598622f*spread,.34134475f,inner);
-        stratum(.4598622f*spread,.34134475f,inner);
-        stratum(1.5251353f*spread,.15865525f,outer);
-        F filtered=smooth(36.f,1458.f,missing);
-        supply=mix(supply,m,filtered);
-        thermalMean=mix(thermalMean,s/hi(.00001f,m),filtered);
-        third=mix(third,q,filtered);
-    }
     const bool live=volcanism::valid();
     volcanism::Sheet region{};
     F jet=0,soot=0,coat=0;
@@ -419,17 +384,8 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         // Fallout settles in hollows sheltered from the prevailing wind.
         // Fresh incandescent material exposes new uncoated rock.
         F trapped=sat(.693f-.512f*flowGrade+.376f*grain+.514f*clinkerAge-.436f*tear-.34f*flow*jet);
-        soot=region.deposit/(.00174f+region.deposit);
+        soot=smooth(.45f,.95f,rock.activity)*(1.f-.7f*rock.snow);
         coat=soot*trapped*(1-.784f*supply);
-    }
-    if(chart){
-        // Open conduits reheat rubble much faster than the interior
-        // of a deep, slowly quenched flood basalt. Retain the joint
-        // moments of active fraction and temperature at coarse scales.
-        F gain=mix(reopen,1.f,sat(.78f*ventHeat+.53f*jet+.28f*fault));
-        supply=supply*gain;
-        thermalMean=thermalMean*gain;
-        third=third*sq(gain)*gain;
     }
     volcano::Rock lavaRock;F young=0,tone=.5f;
     if(volcano::enabled()&&frame.solved.count){
@@ -440,13 +396,13 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     static const bool rafts=[]{const char* q="1";return q&&*q=='1';}(),crust_=[]{const char* q="1";return q&&*q>'0';}();
     if(rafts){
         // The great lava plains carry rafts of cold crust, sixty metres to a kilometre wide; the melt runs in lanes between them, faults and vents stay open.
-        const F raft=smooth(-.22f,.34f,.80f*mineral::read(frame,hit.dp,footprint,7,0x5e21c7d9u).value+.50f*mineral::read(frame,hit.dp,footprint,8,0x3aa8f015u).value+.26f*mineral::read(frame,hit.dp,footprint,9,0x7710c3b3u).value+.30f*graben.field)*(1.f-sat(2.f*fault+1.5f*ventHeat))*(1.f-lavaRock.cover)*(crust_?F(1.f):volcano::plain(n));
+        const F raft=smooth(-.22f,.34f,.80f*mineral::read(frame,hit.dp,footprint,7,0x5e21c7d9u).value+.50f*mineral::read(frame,hit.dp,footprint,8,0x3aa8f015u).value+.26f*mineral::read(frame,hit.dp,footprint,9,0x7710c3b3u).value+.30f*graben.field)*(1.f-sat(1.5f*ventHeat))*(1.f-lavaRock.cover)*(crust_?F(1.f):volcano::plain(n));
         F keep=1.f-.90f*raft;
         if(crust_){
             // One rule for all open lava: plates of thirty and of seven metres, dark, with narrow seams that glow; wide and bright only in the lanes between the rafts, where it flows.
             const auto big=mineral::fracture(frame,hit.dp,footprint,9,0x5ea1c3d7u,.5f*grain),part=mineral::fracture(frame,hit.dp,footprint,10,0x2c7b91e3u,.3f*grain);
             const F seam_=sat(1.25f*big.aperture(.024f)+.80f*part.aperture(.022f)),lane=(1.f-raft)*(1.f-lavaRock.cover),plate_=raft+lane*(.62f+.30f*smooth(-.2f,.5f,big.field+.4f*part.field));
-            const F still=lo(F(1.f),plate_)*(1.f-lavaRock.cover)*(1.f-sat(2.f*fault+1.5f*ventHeat));
+            const F still=lo(F(1.f),plate_)*(1.f-lay.fed)*(1.f-lavaRock.cover)*(1.f-sat(1.5f*ventHeat));
             keep=1.f-still*(.972f-.86f*seam_);
             // What lies there is lava that ran not long ago: dark basalt, not the old sulphur ground under it. No two plates have the same tone, the older ones rusty.
             young=smooth(.07f,.34f,supply)*(1.f-lavaRock.cover);tone=sat(.5f+.9f*big.field+.7f*part.field);
@@ -461,9 +417,13 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         supply=supply*keep;thermalMean=thermalMean*keep;third=third*keep*keep*keep;
     }
     F vent=split*(.313f+.794f*flow);
-    auto main=tube(frame,hit,ng,tubeFoot,h,time,8,V(0),V(0),resolve);
-    auto branch=tube(frame,hit,ng,tubeFoot,h,time,10,V(0),displacement,resolve);
-    if(resolve){
+    Ribbon main{},branch{};main.flow=branch.flow=lay.down;
+    const auto moving=lay.hot>0.f;
+    if(any(moving)){
+        main=tube(frame,hit,ng,tubeFoot,h,time,8,V(0),V(0),resolve);
+        branch=tube(frame,hit,ng,tubeFoot,h,time,10,V(0),displacement,resolve);
+    }
+    if(resolve&&any(moving)){
         // Integrate incandescent conduits over both tangent axes. The
         // supply sill, flow scale and sealing clasts share each point.
         // Carry heat-weighted aperture and its second moment together.
@@ -519,11 +479,13 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
             branch.second=sel(activePatch,power/hi(.0000001f,sq(branch.heat)),branch.second);
         }
     }
+    main.heat=main.heat*lay.hot;main.indirect=main.indirect*lay.hot;main.flow=sel(moving,main.flow,lay.down);main.aperture=sel(moving,main.aperture,F(0.f));main.edge=sel(moving,main.edge,F(0.f));
+    branch.heat=branch.heat*lay.hot;branch.indirect=branch.indirect*lay.hot;branch.flow=sel(moving,branch.flow,lay.down);branch.aperture=sel(moving,branch.aperture,F(0.f));branch.edge=sel(moving,branch.edge,F(0.f));
     F ribbon=hi(main.aperture*main.heat,branch.aperture*branch.heat);
     F margin=hi(main.edge*main.heat,branch.edge*branch.heat*.577f);
     if(lavaRock.any){const F alive=1.f-lavaRock.cover*(1.f-sat(3.f*lavaRock.heat));margin=margin*alive;ribbon=ribbon*alive;}
     F shear=sat(.59f+.46f*cell+.31f*grain+.37f*source.field-.44f*s.rock);
-    F fresh=sat(.019f+.437f*opening*(.348f+1.138f*shear)+.709f*vent+.618f*fault+.347f*seam+.22f*ventHeat+.364f*ribbon);
+    F fresh=sat(.019f+.437f*opening*(.348f+1.138f*shear)+.709f*vent+.22f*ventHeat+.364f*ribbon);
     F dark=sat(.546f+.143f*cell+.148f*grain+.169f*lamina-.091f*scale+.131f*s.fine);
     F plates=sat((dark-.18f)*1.27f+.32f*s.rock+.21f*glaze);
     F spread=1/sqrtF(1.37f+2.79f*pigment);
@@ -567,7 +529,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         // pressurised branch reaches it. An insulated hairline can
         // still cast a shadow. Neighbouring coarse cracks supply
         // younger cross-cuts without activating isolated hot sparks.
-        F inlet=sat(.94f*ribbon+.73f*seam+.64f*fault+.31f*ventHeat);
+        F inlet=sat(.94f*ribbon+.31f*ventHeat);
         F head=smooth(.172f,.721f,.747f*supply+inlet);
         F recharge=supply*sqrtF(hi(0.f,head));
         F clean=smooth(.19f,.86f,.611f+.519f*clinkerAge+.49f*grain+.631f*s.fine-.314f*chilledFold);
@@ -584,7 +546,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         F bath=region.liquid-1423.f;
         F exposedSkin=region.skin-760.f;
         core=core+.489f*bath+.098f*exposedSkin+39.f*(jet-.317f);
-        skin=skin+.117f*exposedSkin+.226f*bath;
+        skin=skin+(.117f*exposedSkin+.226f*bath)*supply;
         exposed=sat(exposed*(.892f+.418f*jet)*(1-.463f*coat));
     }
     if(frame.carved.live){
@@ -624,6 +586,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     F variance=unresolved*(exposed+0.007f*supply)*(1.f-exposed);
     V added=(hot-cold)*(hot-cold)*variance;
     glow=V(sqrtF(sq(glow.x)+added.x),sqrtF(sq(glow.y)+added.y),sqrtF(sq(glow.z)+added.z));
+    ng=norm(ng+lay.lean*(1.f-lavaRock.cover));
     V smoothNormal=norm(mix(ng,bed,.204f+.248f*sat(rough)));
     V np=mineral::lean(smoothNormal,n,facets,.783f+.314f*plates);
     F lavaTone=1.f;const V solidAt=volcano::solid(hit.dp,n,h);const F steepRock=smooth(.30f,.75f,slope);if(lavaRock.any)np=clinker::near(frame,solidAt,footprint,np,n,lavaRock,slope,lavaRock.cover*(1.f-sat(2.f*exposed)),grain,lavaTone,h);
@@ -665,42 +628,25 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
     basalt=basalt*(sat(.683f+.351f*chilledFold-.327f*crustFracture+.134f*clinker)*1.35f);
     F bloom=0,glassy=0;
     if(chart){
-        // A rapidly quenched flood makes vitreous, nearly black plains.
-        // Along the levees gas can escape. Exposed breccia oxidises,
-        // then pale condensates collect on the cooler flank. The live
-        // mantle controls where heating drives the crust off again.
-        F valley=sat(.64f*rock.trough+.36f*cover);
-        F age=1.f-rock.snow;
-        F head=sat(.64f*rock.activity+.36f*rock.heat);
-        F bank=sat(.67f*rock.ridge+.47f*rock.scour-.29f*valley);
-        F plume=smooth(-.29f,.424f,.76f*mantle.value+.51f*graben.field+.22f*source.field);
-        // Mobile sulphur does not stay in one finite-volume cell. Trace
-        // the broad pressure province, then vary the amount with the
-        // solved local delivery. Only the gas vents have sharp boundaries.
-        F altered=sat(.43f*age+.17f*bank+.33f*(1-plume)+.159f*s.ridges);
-        F feeder=sat(.173f*head+.11f*bank+.28f*active+.25f*plume+.253f*jet+.174f*seam);
-        F cold=1-smooth(593.f,886.f,skin);
-        F weather=sat(.39f+.49f*grain+.27f*lamina+.29f*clinkerAge+.19f*cell);
-        // Broaden the transition by the unresolved pigment variance.
-        // Both coverage and linear reflectance survive the last octave.
-        F sharp=1/sqrtF(.0289f+.164f*pigment);
-        F hematite=smooth(-1,1,(altered+.174f*weather-.079f*valley-.716f)*sharp);
-        F brimstone=feeder+.18f*altered+.091f*grain+.079f*lamina-.053f*valley;
-        F outlet=smooth(-1,1,(brimstone-.751f)*sharp);
-        F safe=(1-sat(.88f*stream+1.57f*exposed+.59f*tear))*cold;
-        bloom=outlet*safe*sat(.61f+.35f*weather-.49f*slope+.36f*shoulder);
-        glassy=valley*(1-altered)*sat(1.11f-.72f*clinker-.48f*voids);
-        V glassRock=mix(V(.037f,.054f,.084f),V(.191f,.205f,.232f),weather);
-        V ferric=mix(V(.119f,.093f,.107f),V(.441f,.316f,.244f),weather);
-        V stone=mix(glassRock,ferric,hematite);
-        V ash=mix(V(.668f,.652f,.307f),V(.644f,.687f,.711f),sat(.81f*altered+.43f*age-.26f*bank));
-        stone=stone*hi(.173f,.84f+.18f*glaze+.31f*clinker-.49f*tear-.42f*voids);
-        F coverRock=sat(.68f+.31f*glassy+.16f*bank);
-        V deposit=mix(basalt*basalt,stone*stone,coverRock);
-        basalt=skylight::display(mix(deposit,ash*ash,bloom*sat(.68f+.25f*weather-.46f*voids)));
+        // Fresh lava is black glass. Its iron rusts in thousands of years, then dust and sulphur make it pale.
+        // Sulphur frost gathers near vents that breathe, and on high old ground, where it is cold.
+        const F weather=sat(.5f+.45f*grain+.24f*lamina+.25f*clinkerAge+.17f*cell);
+        const F old=.40f*(1.f-rock.snow)+.35f*lay.tone+1.3f*(weather-.5f)-.30f*(cover-.35f);      // it weathers in patches, last where the basins filled: black glass stays between the rust
+        V stone=mix(V(.024f,.020f,.020f),V(.050f,.040f,.037f),smooth(.08f,.36f,old));
+        stone=mix(stone,V(.122f,.058f,.036f),smooth(.34f,.62f,old));
+        stone=mix(stone,V(.140f,.086f,.057f),smooth(.70f,1.05f,old));
+        const F safe=(1.f-sat(.88f*stream+1.57f*exposed+.59f*tear))*(1.f-smooth(593.f,886.f,skin));
+        const F sharp=1.f/sqrtF(.0289f+.164f*pigment);
+        const F gas=.62f*rock.activity+.38f*rock.heat+.45f*smooth(.0f,.6f,.76f*mantle.value+.40f*graben.field),cold=smooth(8150.f,9300.f,lay.high+90.f*lay.tone)*smooth(.30f,.62f,1.f-rock.snow);
+        const F frost=smooth(-1.f,1.f,(.62f*gas+.42f*cold+.20f*weather+.16f*lay.tone-.24f*slope-1.f)*sharp*.5f);
+        bloom=frost*safe*smooth(.16f,.40f,1.f-rock.snow);
+        glassy=sat(1.f-2.6f*old)*sat(1.11f-.72f*clinker-.48f*voids);
+        stone=stone*hi(.35f,.62f+.76f*weather+.12f*glaze-.35f*tear-.30f*voids)*hi(.4f,1.f+.75f*lay.tone);
+        const V ash=mix(V(.560f,.430f,.170f),V(.600f,.560f,.440f),cold);
+        basalt=skylight::display(mix(stone,ash*(.70f+.45f*weather),bloom*.86f));
     }
     if(live){
-        V scoria=mix(V(.138f,.146f,.17f),V(.448f,.346f,.301f),sat(.49f+.613f*stain+.319f*grain));
+        V scoria=mix(V(.138f,.140f,.150f),V(.262f,.196f,.170f),sat(.49f+.613f*stain+.319f*grain));
         basalt=mix(basalt,scoria,coat*(1-.89f*bloom));
     }
     if(resolveBed){
@@ -900,7 +846,7 @@ template<bool radiationOnly=false> V lava(const Frame& frame,const Intersection&
         auto node=[&](F f,F r){
             F holes=sat(splitBase+.824f*f);
             F tube=holes*(.313f+.794f*flow);
-            F clean=sat(.019f+.437f*opening*(.348f+1.138f*shear)+.709f*tube+.618f*fault+.347f*seam+.22f*ventHeat+.364f*r);
+            F clean=sat(.019f+.437f*opening*(.348f+1.138f*shear)+.709f*tube+.22f*ventHeat+.364f*r);
             F fractures=smooth(.241f,.913f,.49f+(clean-.307f-.233f*plates)*spread);
             F area=sat(supply*(.236f*tube+.815f*fractures+.14f*opening+.157f*ventHeat)+.196f*third*(1-plates));
             F liquid=sat((.191f+.909f*supply)*r*(.43f+.817f*shear+.193f*grain+.162f*glaze));
