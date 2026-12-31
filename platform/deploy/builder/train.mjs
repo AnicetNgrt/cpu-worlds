@@ -2,7 +2,7 @@
 //   train.mjs prepare       the version players have is loaded on the free VMs too and flown to eleven places there, once. It lies there as the reserve until a new version needs the VMs
 // Everything but the move runs through the spare gateway: a test on the front costs the players pictures.
 //   train.mjs go [COMMIT]   the newest main, or COMMIT, to leave a bad one out. At its end it prepares the next one
-// All that needs no answer of the benchmark runs beside its flights: build, load, eleven places, controls, the move. So players have a version a few minutes after its last flight.
+// All that needs no answer of the benchmark runs beside its flights: build, load, a tour of all places so that no VM is cold, eleven places, controls, the move. So players have a version a few minutes after its last flight.
 // Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks) and the cycles they cost against the version players have; eleven places
 // under the same sun and on the same VMs as that version, together at least LEAST of its pictures per second, and none DEARER in cycles per picture, both measured again before it is a no;
 // a test player who walks, turns, climbs and rides as before (controls.mjs), and one who keeps the place through the move. A sheet shows all places, old beside new, in
@@ -41,6 +41,8 @@ async function measured(version, sun, name = `trains/${version}`) {
   await game(version, 900, 'places', free, name, sun);
   return json(`${HOME}/pictures/${name}.json`);
 }
+// Every VM draws every place of the page once before anybody measures or plays there: a VM that joined cold owed the most strips in a visit, and a picture took 6 s
+const warm = async () => { const {version, places, seconds, missed, not_drawn} = JSON.parse((await run(1500, 'node', import.meta.dirname + '/warm.mjs', 'once', String(free))).split('\n').at(-1)); say('warm', {version, places, seconds, missed, not_drawn}); };
 // The places of the version players have count as long as the same VMs are free and its sun is still ahead
 const kept = () => { try { const b = json(`${HOME}/trains/${players}/before.json`); return String(b.banks) === String(banks) && b.sun > Date.now() / 1000 + 1500 && Object.keys(b.places).length > 6 ? b : null; } catch { return null; } };
 async function prepared() {
@@ -48,6 +50,7 @@ async function prepared() {
   await game(players, 900, 'ready', free);
   if (kept()) return;
   await game(players, 200, 'through', free, 'spare');
+  await warm();
   const sun = Math.round(Date.now() / 1000) + 10800, places = await measured(players, sun);
   await game(players, 200, 'through', free, 'front');
   mkdirSync(`${HOME}/trains/${players}`, {recursive: true});
@@ -97,6 +100,7 @@ async function tried(before) {
   await game(commit, 900, 'ready', free);
   say('loaded');
   await game(commit, 200, 'through', free, 'spare');
+  await warm();
   const after = await measured(commit, before.sun), same = Object.keys(after).filter(p => before.places[p] && Math.hypot(...after[p].pos.map((v, i) => v - before.places[p].pos[i])) < 5e-5); // a place may choose another spot
   if (same.length < 7) throw Error(`Only ${same.length} places can be compared`);
   const of = (m, key = 'pictures_per_second') => +same.reduce((a, p) => a + m[p][key], 0).toFixed(1), both = key => [of(before.places, key), of(after, key)];
