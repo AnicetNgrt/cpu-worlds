@@ -1231,7 +1231,7 @@ struct City {
             }
         }
         if(hall.eye!=1.f){F k_(hall.eye);if(hall.hot>0.f){const float raise=1.f-1.f/std::max(1.f,hall.day*hall.eye);const F r_=hi(lit.all.x,hi(lit.all.y,lit.all.z))*F(hall.eye*raise/hall.hot);k_=k_*(F(1.f-raise)+F(raise)/sqrtF(sqrtF(F(1.f)+sq(sq(r_)))));}lit.all=lit.all*k_;lit.main=lit.main*k_;lit.second=lit.second*k_;lit.diffuse=lit.diffuse*k_;}
-        const F bare=mask(take(h.bare),seen);                           // the land behind is lit already: its own soil, grass and shadow
+        const F bare=mask(hi(take(h.bare),F(0.f)),seen);                 // the land behind is lit already: its own soil, grass and shadow. Below 0 it says how wide a piece is, not how much land shows
         const V ours=any(bare>0.f)?sel(bare>0.f,foliage::display(mix(lit.all,color*color,bare)),foliage::display(lit.all)):foliage::display(lit.all);
         auto& flux=foliage::flux;
         const bool shareLight=home()==0&&(geo::Garden::plantedLight()&1);
