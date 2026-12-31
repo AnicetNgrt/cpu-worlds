@@ -58,12 +58,12 @@ turn('then the last one', ['blood b', 'odin b'], [], checks=[('b', True), ('a', 
 turn('a round that has just begun does not wait for the build of another version', ['stop blood', 'odin r'], [], checks=[('a', True), ('r', True)], built={}, building={'blood': 'a'}, flies=())
 turn('a build for a version that nobody will have ends', ['stop blood', 'odin a'], [], checks=[('a', True), ('r', True)], building={'blood': 'b'})
 
-# The keeper does not pay for many VMs that bring nothing
-fleet, flies, dry = run['Keeper'](), {'rate': 60, 'vms': 390, 'waiting': 9, 'running': 9}, {'rate': 0.3, 'vms': 350, 'waiting': 9, 'running': 0}
+# The keeper does not pay for many VMs that bring little
+fleet, flies, dry = run['Keeper'](), {'rate': 60, 'vms': 390, 'waiting': 9, 'running': 9}, {'rate': 13, 'vms': 367, 'waiting': 9, 'running': 9}  # as on 31 December at 08:40
 assert (fleet.fewer(flies, 400), fleet.fewer(dry, 400)) == (400, 400), 'a pause is normal'
 fleet.fed -= run['DRY'] + 1
-assert fleet.fewer(dry, 400) == run['FEW'], 'few VMs are kept when no result comes'
-assert (fleet.fewer({**dry, 'rate': 2}, 400), fleet.fewer(dry, 400)) == (400, 400), 'all come back with the first results'
+assert fleet.fewer(dry, 400) == run['FEW'], 'few VMs are kept when few results come'
+assert (fleet.fewer({**dry, 'rate': 2, 'vms': 20}, 400), fleet.fewer(dry, 400)) == (400, 400), 'all come back when the few bring what is normal'
 
 # The queue, with two flights that need no town
 spec = importlib.util.spec_from_file_location('line', f'{HERE}/line.py')
