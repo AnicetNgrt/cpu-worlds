@@ -581,6 +581,19 @@ def save():
         time.sleep(3600 if to else 60)
 
 
+def together(by, languages, form):
+    """The languages that are compared, and their scores on the flights that all of them have, see speeds(): never two versions of the game in
+    one flight, and never flights as they are now, whose tracks are in `form`, together with older ones. A language with too few such flights is
+    left out, that with the fewest first."""
+    while True:
+        news, olds = ([one for programs in by.values() if (one := next((o for k, o in programs.items() if languages <= o.keys() and (k[27:] in form) == new), None))] for new in (True, False))
+        shared = news if len(news) >= FEW or not olds else olds
+        others = languages - {'cpp'}
+        if len(shared) >= FEW or not others:
+            return languages, shared
+        languages = languages - {min(sorted(others), key=lambda l: sum(any({'cpp', l} <= o.keys() for o in programs.values()) for programs in by.values()))}
+
+
 def page():
     """What the page shows."""
     db = database()
@@ -595,12 +608,10 @@ def page():
         if old[f, key[-12:]][0] == key:
             old[f, key[-12:]][1].append(fps)
     shown = {l for _, l in now}
-    form = {k[27:] for k, in db.execute("select distinct key from run where language='cpp'")}  # the flights as they are now. A changed one is another flight
-    news, olds = ([one for f in flights if (one := next((o for k, o in by.get(f, {}).items() if shown <= o.keys() and (k[27:] in form) == new), None))] for new in (True, False))  # never two versions of the game in one comparison
-    shared = news if len(news) >= FEW or not olds else olds
+    compared, shared = together(by, shown, {k[27:] for k, in db.execute("select distinct key from run where language='cpp'")})
     totals = {}
     for l in LANGUAGES:
-        if shared and l in shown:
+        if shared and l in compared:
             v = [one[l] for one in shared]
             sure = all(e is not None for _, e, _ in v)
             totals[l] = [round(sum(x for x, *_ in v) / len(v), 3), round(200 * math.sqrt(sum((x * e) ** 2 for x, e, _ in v)) / sum(x for x, *_ in v), 2) if sure else None]
