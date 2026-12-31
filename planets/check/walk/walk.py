@@ -192,6 +192,7 @@ def compare(before, after):
         if p not in a['places']: lines.append((2, f'new     {p}')); continue
         x, y = a['places'][p]['faults'], b['places'][p]['faults']; up, down = missing(a['places'][p], b['places'][p]), []
         for k, (_, least, text) in KINDS.items():
+            if k == 'waves' and not (a['places'][p].get('shore') and b['places'][p].get('shore')): continue  # measured in one of the two only
             was, now = x.get(k, 0), y.get(k, 0)
             if abs(now - was) > least: (up if now > was else down).append(f'{text.format(now)} (before {was:g})')
         word = 'worse' if up else 'better' if down else 'same'; count[word] += 1; worse += bool(up); lines.append((0 if up else 1 if down else 3, f'{word:7s} {p}' + (': ' + '; '.join(up + (['but better: ' + '; '.join(down)] if up and down else down)) if up or down else '')))
