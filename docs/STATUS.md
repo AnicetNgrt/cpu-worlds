@@ -39,18 +39,18 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
 **Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). An answer takes 20 to 24 minutes, the goal is 10.
-**Live, `076e861c`:** passed 250 of 250 at 0.993 of the cycles of the version before; its 25 most changed flights were looked at.
-**Next, `73782517`:** 250 of 250, no crash, 0.985 of the cycles of `076e861c` where both flew on the same processor model (145 flights). Benchmark and Engine said yes; it opens when the slow VMs of its set are found. Known faults: Aurelia's storm from close is smeared, a birch stands on one arrival spot of Birch wood, stars go out near Aurelia's night side (repaired in `277ab571`, not drawn yet).
-**The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. Costs of versions are to be compared on one model only; whether the page's scores need it too is being checked.
-**The round on `076e861c`** at 03:19 UTC: 4,007 of 16,395 runs, 118 a minute with 397 VMs. Flights with right runs: C++ 249, Odin 233, Rattle 221, FTLC 153, Blood 83.
+**Live since 04:11 UTC, `8385d008`** (`73782517` with Vesper's bright nights and the stars near Aurelia): 250 of 250, no crash, 13 minutes from ask to answer, before 24. Its cycles are those of `076e861c`, corrected for the processor. Dearer in both checks: Fjord 1.14 and 1.19, Volcano 1.09 and 1.23. Known faults: Aurelia's storm from close is smeared, a birch stands on one arrival spot of Birch wood.
+**The version for 05:00 UTC** also brings the ropes of the rock towns and the ships drawn faster (`c6b4b61c`, `d3c2893d`): arrival at Rock island 132 to 104 billion cycles a picture, the wreck 132 to 113, one round each. Its 250 flights are their check.
+**The round goes to `8385d008`** by itself, all five languages are built for it. The round on `076e861c` ended with 6,740 of 16,395 runs. When players go back to an older version, as from 04:06 to 04:11 to `317aedff`, the round no longer follows.
+**The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. The page's scores are not touched: each language flies beside C++ on the same VM, all 8,232 pairs were checked. The cost of a version in the check is being repaired.
 **Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed. In C++ 1 of 2,459 runs is wrong.
-**Flights stopped for wrong pictures:** FTLC 46, Odin 14, Rattle 5, Blood none so far.
-**Two faults of the C++ build** cause part of them: a signed overflow in the snow drifts, and mathematical functions that the compiler works out itself, with another last bit. With both switched off, Odin draws 90 of 90 pictures at Birch wood and two caves like C++. Engine's rule for the build is ready on a branch, at about the same speed.
-**Cycles against C++,** same flight, same processor model, round still running: Odin 1.06, Blood 1.17, FTLC 1.37, Rattle 1.80.
-**Lost runs, repaired:** VMs went silent because the clean-up had deleted right pictures when the round changed its version back. Before 7.2 of 100 runs were lost, in the 15 minutes after the repair 0 of 650.
-**Cost:** 79 dollars an hour for up to 400 VMs, 75 for this round so far.
+**Speed against C++,** pairs on one VM, all rounds kept: Odin 0.95, Blood 0.81, FTLC 0.62, Rattle 0.51.
+**Wrong pictures, causes found:** two in the C++ build, repaired in `34f9d6a7`; with it Odin draws 180 of 180 test pictures like C++, and all 9 wrong flights of Blood are of this kind. In FTLC a mixed-up name under loose stones, 21 flights (`b5e6d823`). At Ship street a number too large for its type in Odin, repair in test. At Carved town the order in which FTLC goes through a table, repair in test.
+**Rattle** runs 1.93 times the instructions of C++ for the same picture; fewer of them is the way, not another order of the code.
+**Lost runs:** 0.3 of 100, before 7.2.
+**Cost:** 79 dollars an hour for up to 400 VMs, 141 for the round on `076e861c`.
 **Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
-**Next:** ropes and ships drawn faster (up to 1.5 times at Rock island and the wreck, check to come), 250 new flights that stay at their places, about 25 with the travel; FTLC's pictures; towns ready faster; a check in 10 minutes.
+**Next:** 250 new flights that stay at their places, 25 of them with the travel; FTLC's pictures; towns ready faster; ground from ready tiles in the benchmark, tested: 3 times fewer cycles on one flight, the same pictures.
 
 **Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery. `tools/pair` is off until it has a VM of its own.
 
