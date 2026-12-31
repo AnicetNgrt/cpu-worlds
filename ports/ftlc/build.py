@@ -77,11 +77,23 @@ def put(folder, files, change=lambda name, text: text):
 def compile(name, folder, flags, unit):
     UNITS[name] = folder, unit, flags
     out = f'{WORK}/{name}.o'
-    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
+    r = subprocess.run([FTLC, '-j', '1', '-fstrict-std', '-include', f'{HERE}/wide.hpp', '-include', f'{HERE}/same.hpp', f'-I{WORK}/primes', '-include', f'{HERE}/table.hpp', *(f for f in flags if f not in DROP and not f.startswith('-fno-builtin')), '-c', unit, '-o', out],
                        cwd=folder, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f'{name}: {r.stderr[-2500:]}')
     return out
+
+
+def primes():
+    """How many buckets a hash table of GNU's library may have: its own list, for table.hpp."""
+    d = f'{WORK}/primes'
+    os.makedirs(d, exist_ok=True)
+    with open(f'{d}/list.cpp', 'w') as f:
+        f.write('#include <cstdio>\nnamespace std::__detail { extern const unsigned long __prime_list[]; }\n'
+                'int main() { for (int i = 0; std::__detail::__prime_list[i] < 1ul << 40; ++i) std::printf("%luu,\\n", std::__detail::__prime_list[i]); }\n')
+    game.run(['g++', '-O1', 'list.cpp', '-o', 'list'], d)
+    with open(f'{d}/ftl_primes.inc', 'w') as f:
+        f.write(game.run(['./list'], d))
 
 
 def contents(*places):
@@ -264,6 +276,7 @@ def main(out):
     steps, t = game.steps(), game.load('places/places.json')
     draw = steps['draw'][1]
     order.tool(WORK)
+    primes()
     headers, link = libraries(), [FTLC, '-O3', '-ferror-limit=400', *os.environ.get('FTLC_LINK', '').split()]
     only = os.environ.get('ONLY')
     # FTLC makes the machine code of all units together, so any change needs the whole link. Without a change the player of the last build is the same.

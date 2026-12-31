@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,re,small,workshare,json
 
-SORTS=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue|make_heap|push_heap|pop_heap|partition)\b')  # see same.hpp
+SAME=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue|make_heap|push_heap|pop_heap|partition|unordered_map|unordered_set)\b')  # see same.hpp and table.hpp
 
 # FTLC stops inlining into a function whose frame passes 64 KB, unless it must. The scene's large functions pass that with their
 # first few hundred vectors, and then every sum of 16 lanes was a call that takes and gives its numbers through memory.
@@ -27,7 +27,7 @@ def world_state(text):
             std::memcpy(&root,&packet,sizeof(root));''')
 
 def adapt(name,text):
-    text=SORTS.sub(r'ftl_same::\1',text)
+    text=SAME.sub(r'ftl_same::\1',text)
     text=PLAIN.sub('true',text)
     if name=='simd.hpp':text=SMALL.sub(r'\1inline __attribute__((always_inline)) ',text)
     if name=='simd.hpp':  # GNU vectors and Intel's are two types to FTLC. The game takes them for one, so the 16 lanes turn into either
@@ -235,7 +235,7 @@ template<class To,class From> inline To ftl_packet(const From& x) {
 
 def city(name,text):
     """The towns, the cable, the traffic: written for clang."""
-    text=SORTS.sub(r'ftl_same::\1',text)
+    text=SAME.sub(r'ftl_same::\1',text)
     text=text.replace('__builtin_elementwise_sqrt','ftl_sqrt').replace('__builtin_elementwise_floor','ftl_floor').replace('__builtin_reduce_or','ftl_any').replace('__builtin_reduce_max','ftl_most').replace('__builtin_reduce_min','ftl_least')
     if name in ('people.hpp','crowd.hpp'):text=re.sub(r'(?<![\w.>])(?<!::)noise\(\{','noise(V{',text)
     if name=='footing.hpp':text=text.replace('const Foot& f=','const auto& f=')

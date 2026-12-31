@@ -199,10 +199,6 @@ struct Find : RecursiveASTVisitor<Find> {
         if (auto* v = dyn_cast<VarDecl>(r->getDecl()); v && v->isStaticDataMember() && !r->hasQualifier()) member(r, v, r->getLocation());
         return true;
     }
-    bool VisitCXXForRangeStmt(CXXForRangeStmt* l) {
-        if (auto* e = calls ? l->getRangeInit() : nullptr) if (!e->getType().isNull() && e->getType().getCanonicalType().getAsString().find("std::unordered_") != std::string::npos && !l->getBeginLoc().isMacroID()) llvm::errs() << l->getBeginLoc().printToString(sm) << ": goes through an unordered container\n";
-        return true;
-    }
     void miss(const Expr* e, const char* why) { ++missed; llvm::errs() << e->getBeginLoc().printToString(sm) << ": " << why << "\n"; }
 };
 
