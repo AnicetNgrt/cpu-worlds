@@ -1281,11 +1281,11 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                 const V sand=landsheet::beachSand(column.bedrock,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed);
                 column.herb=mix(mix(column.herb,V(.33f,.36f,.21f),.75f*shrubs),V(.47f,.46f,.31f),blown);column.soil=mix(column.soil,sand,.85f*blown);
                 const F touched=hi(hi(grass,shrubs),1.f-wood);column.trees=column.trees*wood;column.crowns=column.crowns*wood;column.grass=mix(column.grass,lo(green,1.f-column.trees-column.frost),hi(hi(grass,shrubs),s.coast*smooth(8.f,0.f,s.strand)));column.sward=mix(column.sward,column.grass,grass);
-                column.rock=column.rock*(1.f-hi(grass,shrubs));column.cover=column.trees+column.grass;column.soilCover=hi(0.f,1.f-column.cover-column.frost-column.rock);
+                column.rock=column.rock*(1.f-hi(grass,shrubs));column.cover=sel(touched>0.f,column.trees+column.grass,column.cover);column.soilCover=sel(touched>0.f,hi(0.f,1.f-column.cover-column.frost-column.rock),column.soilCover);
                 column.albedo=mix(column.albedo,terrestrial::reflectance(column),touched);exposed=mix(exposed,terrestrial::rootPower(terrestrial::floorPower(column)),touched);growth=growth*(1.f-.5f*grass);recruitment=recruitment*wood;
             }
             if(const F open=s.beachSand();any(open>0.f)){      // a beach: the waves decide what lies there, not the soil and plants round it
-                const F rest=1.f-open;const V sand=mix(V(.905f,.862f,.775f),landsheet::beachSand(column.bedrock,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed),s.washed)*landsheet::soaked(s.seaWet);
+                const F rest=1.f-open;const V sand=landsheet::coastSand(column.bedrock,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed,s.washed)*landsheet::soaked(s.seaWet);
                 column.grass=column.grass*rest;column.trees=column.trees*rest;column.crowns=column.crowns*rest;column.sward=column.sward*rest;column.cover=column.cover*rest;column.rock=column.rock*rest;growth=growth*rest;recruitment=recruitment*rest;
                 column.soilCover=mix(column.soilCover,1.f-column.frost,open);column.soil=mix(column.soil,sand,open);column.albedo=mix(column.albedo,sand,open);exposed=mix(exposed,sand,open);
             }

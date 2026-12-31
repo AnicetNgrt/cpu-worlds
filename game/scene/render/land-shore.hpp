@@ -35,6 +35,13 @@ inline V beachSand(V rock,F ice,F sheet){
     const V face=mix(rock*rock,V(.289f,.243f,.192f),ice),own=V(.188f,.164f,.130f)+face*.6f;
     return mix(V(sqrtF(own.x),sqrtF(own.y),sqrtF(own.z)),beachSand(),sheet);
 }
+// The mineral under both a distant footprint and the individual grains
+// of strand.hpp. Warm shell sand is chalk. Washed quartz inherits the
+// local rock, or the surveyed composition where a sheet covers it.
+inline V coastSand(V rock,F ice,F sheet,F washed){
+    const auto& c=earth::ROCK[earth::CHALK].sand;
+    return mix(V(sqrtF(F(c[0])),sqrtF(F(c[1])),sqrtF(F(c[2]))),beachSand(rock,ice,sheet),washed);
+}
 inline V soaked(F wet){return mix(V(1.f),V(.72f,.695f,.66f),wet);}
 // What lies in that sand: bits of shell, small dark stones, coarse grains. The wash leaves them where it ends, so they lie thickest along the wet edge. Factors for the square roots of reflectance; each piece has its own light and shadow.
 // A piece is drawn only while the ray is narrower than it. Three sizes of cell, one piece in a cell or none.

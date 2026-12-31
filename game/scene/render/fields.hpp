@@ -614,17 +614,19 @@ inline void grouped(const Origin& o,V p,V normal,V sight,F height,F pixel,Mask l
         const float grain=.00016f*a.fines+.000285f*(1.f-a.fines),length=450.f*grain;      // metres from crest to crest: half a decimetre for fine sand, more than one for coarse
         const V ax=axis(a.along),ay=axis(a.across),wind=ax-radial*dot(ax,radial),beside=ay-radial*dot(ay,radial);const F climbs=dot(slope,wind),lee=smooth(.05f,.35f,0.f-climbs);
         const V flow=wind-slope*.31f,du=flow+normal*(dot(flow,sight)*inv),dv=beside+normal*(dot(beside,sight)*inv);const F wide=pixel*sqrtF(dot(du,du)+.1f*dot(dv,dv));      // the slope turns them downhill; a pixel covers more ground along the view
-        if(!any(live&(wide<.8f*length)))continue;
+        if(!any(live&(wide<1.43f*length)))continue;
         const D x=n.inner(a.along)*radius-D::from(height)*.31,y=n.inner(a.across)*radius;const auto at=[&](double step){return lattice(x,y,step);};
         const Lattice b=at(13.),c=at(6.),q=at(8.5*length);const F patch=windrows::patches(b.x,b.y,b.s,b.t,300),gusts=smooth(-.7f,.2f,windrows::patches(c.x,c.y,c.s,c.t,301));
-        const F wave=length*(1.f+2.f*hi(climbs,0.f))*(1.f-.4f*lee)*(1.f+.4f*patch),fits=wave/hi(wide,1.e-6f),seen=share*smooth(2.f,4.f,fits);if(!any(live&(seen>0.f)))continue;
+        const F wave=length*(1.f+2.f*hi(climbs,0.f))*(1.f-.4f*lee)*(1.f+.4f*patch),span=sat(2.f*wide/wave);if(!any(live&(span<1.f)))continue;
         const auto crests=windrows::crests(q.x,q.y,q.s,q.t,F(1.f),F(0.f),F(8.5f*length)/wave,302);
-        const F much=seen*(1.f/15.f)*(1.f-.85f*lee)*(.35f+.65f*gusts)*windrows::rise(crests,.8f*smooth(4.f,8.f,fits))*up*sand*(1.f/.689f);      // .689: the scale of loose soil in earth::facet
+        const F much=share*(1.f/15.f)*(1.f-.85f*lee)*(.35f+.65f*gusts)*windrows::rise(crests,F(.8f),span)*up*sand*(1.f/.689f);      // .689: the scale of loose soil in earth::facet
         tilt=sel(live,tilt+flow*much,tilt);
     }
 }
 inline void illuminate(const Origin& o,V p,V normal,V d,F h,F pitch,F sand,V& tilt){
-    Mask live=(sand>0.f)&(pitch<.085f);
+    // A crest is at most .12825 m scaled by (1 + 2*.52) * 1.4.
+    // On the steepest exposed slope flow can contract by .31*.52.
+    Mask live=(sand>0.f)&(pitch<.23f);
     while(live){      // a packet across the border of two cells takes them one after the other
         const int first=__builtin_ctz(unsigned(live));const Region own=locate(o.site(p,first));Mask take=0;for(int i=first;i<16;i++)if((live>>i&1)&&locate(o.site(p,i)).a==own.a)take|=Mask(1u<<i);
         if(own.valid)grouped(o,sel(take,p,V(p.x.v[first],p.y.v[first],p.z.v[first])),normal,d,h,pitch,take,sand,tilt);
@@ -3309,7 +3311,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     }
     if constexpr(shading)if(id==0){       // the sand of open shores; none where a river lays down its mud. Shell and coral by a warm sea, quartz and bits of shell by a cool one
         const F over=layer-datum.low-riverCut-.8f*made.piled;      // by the height of the land: no wave lays sand on the bank that a river cut into it. The wind's ridges are the same sand
-        if(any((over<9.f)&(over>-14.f)&(islet<.0001f))){
+        if(any(((over<9.f)|(made.sand>0.f))&(over>-14.f)&(islet<.0001f))){
             const V at=V(float(frame.crust.xyz[0]),float(frame.crust.xyz[1]),float(frame.crust.xyz[2]))+p;const F lat2=sq(biosphere::latitude(at))/dot(at,at),warm=smooth(.27f,.17f,lat2);
             const F open=mask((1.f-sat(1.6f*riverCover))*smooth(-14.f,-4.f,over),(islet<.0001f)&(ground.pool.head<.0001f)),
                 shell=open*(.86f*warm*(made.sand+(1.f-made.share)*smooth(5.6f,3.f,over))),cool=open*(made.sand*(1.f-warm)*(.3f+.7f*smooth(-5.f,-.8f,over)));

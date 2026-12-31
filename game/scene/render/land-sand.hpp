@@ -31,17 +31,17 @@ template<bool grad> inline void ripples(const Spot& at,Detail& out){
     F patch(0.f),gusts(1.f);if(any(at.footprint<.5f*LONGEST)){patch=patches(at.eye,at.u,at.v,40.f,300);gusts=smooth(-.7f,.2f,patches(at.eye,at.u,at.v,90.f,301));}      // 13 m: grains and wind are not the same everywhere; 6 m
     const F wave=lo(LONGEST,hi(.06f,.025f*b.speed*(1.f+2.f*hi(b.climbs,0.f))*(1.f-.4f*b.lee)*(1.f+.4f*patch)*(1.f+.35f*hi(at.here(Layer::grain)+2.f,0.f)))),often=1.f/wave,strong=HIGH*(1.f-.85f*b.lee)*(.35f+.65f*gusts);
     const V along=b.wind+at.fall*at.steep,flow=along*(1.f/hi(len(along),.1f));
-    const F tall=smooth(.1f,.04f,at.footprint*often);F seen=0.f,lean=0.f;
+    const F tall=smooth(.1f,.04f,at.footprint*often);F seen=0.f,span=1.f;
     if constexpr(grad){
-        // A pixel covers more ground along the view. What counts is its width from crest to crest: four to a wave and all is drawn, two and nothing is. The steep side is a wave of half the length.
+        // Integrate the same steep and gentle sides at every scale. The projected pixel is longest along a grazing view.
         const V flat=at.p-at.up*dot(at.up,at.p);const F down=sqrtF(hi(0.f,at.distance*at.distance-dot(flat,flat))),runs=dot(flat,flow)-down*dot(at.slope,flow),meets=hi(down+dot(flat,at.slope),.02f*at.distance);
-        const F fits=wave/(at.footprint*sqrtF(1.f+sq(runs/meets)));seen=there*smooth(2.f,4.f,fits);lean=LEAN*smooth(4.f,8.f,fits);
+        span=sat(2.f*at.footprint*sqrtF(1.f+sq(runs/meets))/wave);seen=there*windrows::aperture(span);
         out.rough=out.rough+(there*there-seen*seen)*sq(strong*3.1416f)*.61f;
     }
     const F high=there*tall;if(!any((seen>0.f)|(high>0.f)))return;
     const auto c=crests(at.eye,at.u,at.v,flow,often,500.f,302);
     out.height=out.height+high*c.size*strong*.5f*wave*c.co;
-    if constexpr(grad)out.slope=out.slope-flow*(seen*strong*windrows::rise(c,lean));
+    if constexpr(grad)out.slope=out.slope-flow*(there*strong*windrows::rise(c,F(LEAN),span));
 }
 // Share of the ground covered by dark heavy grains, magnetite and garnet: the wind carries the light quartz off first and leaves them in thin lines along the crests of the windward side.
 inline F heavy(const Here& here,const Eye& eye,V p,V up,V slope,F width){

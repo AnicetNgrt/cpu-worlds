@@ -24,6 +24,20 @@ inline Crests crests(I x,I y,F s,F t,F fu,F fv,F waves,int salt){
     }
     const F sure=sqrtF(co*co+si*si)+1.e-3f;return {co*(1.f/sure),si*(1.f/sure),smooth(0.f,.12f,sure)};
 }
-// Slope against `flow` of the wave cos(a - lean cos a), a on the crests above, for a height of 1 from trough to crest and a length of 1: gentle up, steep down, and it averages to nothing.
-inline F rise(const Crests& c,F lean){const F bent=0.f-lean*c.co;return c.size*3.1415927f*(1.f+lean*c.si)*(c.si*sine(bent+1.5707963f)+c.co*sine(bent));}
+// Average a crest over the two projected sample intervals needed to
+// resolve it. A full cycle has zero slope. On [0,1] the factorised
+// series for sin(pi*x)/(pi*x) is exact at both ends.
+inline F aperture(F x){
+    const F t=x*x;
+    return (1.f-t)*(1.f+t*(-.64493407f+t*(.16680835f+t*(-.02394347f+t*(.00220438f-.00014170f*t)))));
+}
+// Mean slope of cos(a - lean*cos(a))/2 over the footprint. Integrate
+// the slope as the height difference at its ends, a +/- pi*span.
+// The sum-to-product form also works at zero width without cancellation.
+inline F rise(const Crests& c,F lean,F span){
+    const F mid=-lean*c.co*sine(3.1415927f*span+1.5707963f);
+    const F stretch=1.f+lean*c.si*aperture(span);
+    const F tilt=c.si*sine(mid+1.5707963f)+c.co*sine(mid);
+    return c.size*3.1415927f*stretch*aperture(lo(F(1.f),span*stretch))*tilt;
+}
 }

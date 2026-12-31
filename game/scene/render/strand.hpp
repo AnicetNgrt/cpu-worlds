@@ -38,10 +38,10 @@ inline V strand(const Intersection& hit,V d,V ng,V ground,F z,F width,
     V heavy=mix(V(.11f,.068f,.047f),V(.517f,.39f,.313f),coarse);
     V grains=mix(silica,heavy,.18f+.13f*seam+.127f*strandline+.174f*wrack);
     const F reefSand=isles::on()||warmcoast::on()?s.coral:F(0);
-    if(any(reefSand>0.f)){chips.tone=mix(chips.tone,hi(chips.tone,F(.86f)),reefSand);capillary=mix(capillary,mix(smooth(.40f,.08f,z+.06f*bed.value+.03f*patch.value),s.seaWet,s.washed),reefSand);}
+    if(any(reefSand>0.f)){chips.tone=mix(chips.tone,hi(chips.tone,F(.86f)),reefSand);capillary=mix(capillary,mix(smooth(.40f,.08f,z+.06f*bed.value+.03f*patch.value),s.seaWet,s.washed+(1.f-s.washed)*s.coast),reefSand);}
     if(any(reefSand>0.f)){
-        const auto& chalk=earth::ROCK[earth::CHALK].sand;const F rose=smooth(-.35f,.75f,bed.value+.5f*patch.value);
-        const V white=mix(V(sqrtF(F(chalk[0])),sqrtF(F(chalk[1])),sqrtF(F(chalk[2]))),landsheet::beachSand(behind,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed),s.washed);
+        const F rose=smooth(-.35f,.75f,bed.value+.5f*patch.value);
+        const V white=landsheet::coastSand(behind,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed,s.washed);
         const V reef=white*mix(V(1.06f),V(1.07f,.955f,.955f),.28f*rose)*(.965f+.025f*bleach);grains=mix(grains,reef,.97f*reefSand);basalt=basalt*(1.f-.95f*reefSand);}
     grains=mix(grains,V(.968f,.928f,.791f),shells*(.477f+.41f*wrack)*(1.f-.85f*reefSand));
     V rock=mix(V(.074f,.068f,.081f),V(.429f,.483f,.497f),
