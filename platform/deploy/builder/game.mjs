@@ -294,7 +294,8 @@ async function build() {
     tell(at, 'dpkg -s libyuv-dev libx264-dev >/dev/null 2>&1 || { sudo apt-get update -q; sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq libyuv-dev libx264-dev; } >/dev/null', '', 180)]);
   const [library, ...lacks] = (await on(at, LIKE)).split('\n');
   if (lacks.length) throw Error(`The VM that builds: ${lacks.join(', ')}`);
-  await tell(at, `CPUW_BUILD=~/${there} python3 cpuw/versions/${VERSION}/game/build.py`, '', 1500);
+  // It takes the VM from compiles.mjs
+  await tell(at, `sudo systemctl stop -q cpuw-main 2>/dev/null; CPUW_BUILD=~/${there} python3 cpuw/versions/${VERSION}/game/build.py`, '', 1500);
   mkdirSync(BUILT, {recursive: true});
   writeFileSync(BUILT + '/library', library);
   await run(300, 'rsync', '-aL', '--exclude=objects', '--exclude=work', '--exclude=link', '--bwlimit=' + NETWORK, '-e', 'ssh ' + SSH.join(' '), `user@${at}:${there}/`, BUILT + '/');
