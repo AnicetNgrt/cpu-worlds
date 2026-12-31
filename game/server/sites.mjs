@@ -8,6 +8,7 @@ import {skyClock} from './daylight.mjs'
 import {trunksNear} from './trees.mjs'
 import {civGap,civWay} from './civ-course.mjs'
 import {surfaceHeight} from './surface.mjs'
+import {islandAt} from './landforms.mjs'
 const sunsAt=t=>directions(position(0,t))
 const releasePlaces=(()=>{
   if(!process.argv[1]||pathToFileURL(process.argv[1]).href!==new URL('./main.mjs',import.meta.url).href)return null
@@ -24,7 +25,17 @@ const want=(releasePlaces??(process.env.PERI_SITES||'').split(',')).map(s=>s.tri
 // PERI_MENU_MORE="id,id": places that the pictures already show and the installed list does not name yet. Each is one entry of more-places.json;
 // a line with the id of an older row takes that row's place. A line that is wrong stops the start, it never vanishes silently.
 // PERI_MENU_ANOTHER=1: a line with a long list ("more") leads to another of its spots at each click.
-// "far" holds the spots on the long island list; they count only while PERI_ISLES names that list, otherwise they would lie over open sea.
+// Extra beach arrivals must still belong to warm islands. An installed
+// map has a content hash in its name and may keep only some of the sites.
+function destinations(r){
+  if(!another||!r.more)return r
+  const extra=(r.far??[]).filter(([eye])=>{
+    const spot=islandAt(...eye)
+    return spot&&!spot.cool
+  })
+  const days=[...r.more,...extra].map(([eye,aim])=>({eye,aim}))
+  return {...r,days,text:r.say,many:true}
+}
 // "needs" of a line, asked from the game's own ground at the start: sand under the spot, trees within 30 m of it. A spot in "more" that has lost
 // them is left out, with its numbers in the lists beside it, so a new map of sand or plants sends nobody to the wrong land.
 function fitting(r){
@@ -39,7 +50,7 @@ function fitting(r){
 }
 const another=process.env.PERI_MENU_ANOTHER==='1'
 const more=(process.env.PERI_MENU_MORE||'').split(',').map(s=>s.trim()).filter(s=>s&&!want.includes(s)),moreRows=!more.length?[]:
-  JSON.parse(readFileSync(new URL('./more-places.json',import.meta.url),'utf8')).filter(r=>more.includes(r.id)).map(fitting).map(r=>another&&r.more?{...r,days:(r.far&&(process.env.PERI_ISLES||'').includes(r.farWith)?[...r.more,...r.far]:r.more).map(([eye,aim])=>({eye,aim})),text:r.say,many:true}:r)
+  JSON.parse(readFileSync(new URL('./more-places.json',import.meta.url),'utf8')).filter(r=>more.includes(r.id)).map(fitting).map(destinations)
 for(const id of more)if(!want.length||moreRows.filter(r=>r.id===id).length!==1)throw Error('PERI_MENU_MORE: no single line for '+id)
 want.push(...more)
 let rows=[]
