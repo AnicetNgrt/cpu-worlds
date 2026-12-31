@@ -1,4 +1,4 @@
-// People, their clothes and their walk.
+// The town round a flight, its houses, its people, their clothes and their walk.
 #define PART_CROWD
 #include "terrain.hpp"
 #include "ship.hpp"

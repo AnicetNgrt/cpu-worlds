@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Local eruptive plumes. A vent is the physical center of a shield on
 // the terrain, found by undoing the same domain warp as the scalar field.
 // All source positions are fixed in the planet's three-dimensional frame.
@@ -174,7 +175,9 @@ struct Eruptions {
             }
         }
     }
-    void source(const Camera& c,int layer,int first,int last){
+    IN_ROCKS void source(const Camera& c,int layer,int first,int last)
+#ifdef PART_ROCKS
+    {
         if(layer==5&&first==-5&&volcano::enabled())solved(c);
         if(c.nearBody!=3)return;
         if(types[3][layer]!=13)return;
@@ -246,9 +249,14 @@ struct Eruptions {
             plume(vent,far);
         }
     }
+#else
+    ;
+#endif
 #include "ventpool.hpp"
 #include "ashstack.hpp"
-    inline void draw(int x,int y,V d,F width,F depth,V& color,const Weather& atmosphere)const{
+    IN_ROCKS void draw(int x,int y,V d,F width,F depth,V& color,const Weather& atmosphere)const
+#ifdef PART_ROCKS
+    {
         const auto& bin=tiles[(y/binHeight)*stride+x/binWidth];
         if(bin.empty())return;
         thread_local Layers layers;
@@ -421,5 +429,8 @@ struct Eruptions {
         layers.accept(group);
         layers.finish(color,depth,d,width,atmosphere);
     }
+#else
+    ;
+#endif
 };
 } // namespace peri::geo::igneous

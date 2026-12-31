@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "rings.hpp"
 #include "particulate.hpp"
 #include <memory>
@@ -430,7 +431,9 @@ struct Belt {
         if(r<ringsim::innerRadius||r>ringsim::outerRadius)return 0;
         return std::min(.97f,1.43f*ringsim::Spectrum::get().occupation(r,width));
     }
-    void reset(const Camera& c,const ringsim::Ring& model,float density){
+    IN_GIANT void reset(const Camera& c,const ringsim::Ring& model,float density)
+#ifdef PART_GIANT
+    {
         using namespace ringsim;
         camera=c;count=0;
         Camera view=c;view.pos={0,0,0};
@@ -597,6 +600,9 @@ struct Belt {
             }
         }
     }
+#else
+    ;
+#endif
     // A compact row index bounds the work of a strip independently of
     // image height. Fall back to the full list if many large fragments
     // fill the view at once. Preserve the original order in every row.
@@ -791,7 +797,9 @@ struct Fragment {
 // Start from the analytic sphere interval. Sample the bounded asymmetric
 // field inside it, solve the first negative interval and interpolate the
 // local minimum for partial silhouette coverage.
-inline void floe(const Floe& rock,V ray,F pixel,ringsim::Particles& visibleLayers){
+IN_GIANT void floe(const Floe& rock,V ray,F pixel,ringsim::Particles& visibleLayers)
+#ifdef PART_GIANT
+{
     F depth=visibleLayers.limit();
     V p=-V(rock.center)*(1.f/rock.radius);
     F t=-dot(p,ray); V q=p+ray*t;
@@ -978,4 +986,7 @@ inline void floe(const Floe& rock,V ray,F pixel,ringsim::Particles& visibleLayer
     F coverage=mask(cover*rock.alpha,hit);
     visibleLayers.insert(dist,coverage,mix(radiance,V(.572f,.512f,.461f),haze*.52f));
 }
+#else
+;
+#endif
 }

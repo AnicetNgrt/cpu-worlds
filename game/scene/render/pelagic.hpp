@@ -1592,7 +1592,9 @@ struct Medium {
         static V vector(D q){return V(float(q.x),float(q.y),float(q.z));}
         static V primary(double flux){return V(1,.944f,.843f)*float(flux);}
         static V amber(double flux){return V(1.33f,.863f,.527f)*float(.112*flux);}
-        void prepare(double date){
+        IN_AIR void prepare(double date)
+#ifdef PART_AIR
+        {
             constexpr double pi=ephemeris::tau*.5;
             constexpr float radius[5]={10.00779f,16.09f,1.4276832f,14.00772f,11.00741f};
             const auto eye=ephemeris::positionSolar(0,date);
@@ -1694,6 +1696,9 @@ struct Medium {
             }
             epoch=date;valid=true;
         }
+#else
+        ;
+#endif
         static const Return& get(double raw){
             double date=ephemeris::solarTime(raw);
             // A pressure ray can alternate a common direct date with

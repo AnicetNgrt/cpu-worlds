@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "voxel.hpp"
 // Boundary winds of the shared pressure solve. Sample normals point away
 // from the centre of the relevant body, in its world-space orientation.
@@ -100,7 +101,9 @@ __attribute__((noinline)) inline Skin polarSkin(const atmosphere::Field& f,float
     };
     return {blend(cloud,local.cloud),blend(shade,local.shade),blend(heat,local.heat)};
 }
-inline Skin surface(Vec up,double stamp){
+IN_AIR Skin surface(Vec up,double stamp)
+#ifdef PART_AIR
+{
     const auto& f=atmosphere::fields[0];
     float t=f.preciseFraction(stamp);
     V n(up);
@@ -111,4 +114,7 @@ inline Skin surface(Vec up,double stamp){
     if(up.x*up.x+up.z*up.z<cell*cell)return polarSkin(f,t,up,local);
     return local;
 }
+#else
+;
+#endif
 }

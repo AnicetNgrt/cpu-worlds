@@ -253,7 +253,9 @@ struct Reader:Place {
                 const float k=n>0?257.f/n:0.f;const size_t e=size_t(j*(B+1)+i);o->sun[0][e]=uint16_t(std::lround(n>0?a*k:65535.f));o->sun[1][e]=uint16_t(std::lround(n>0?b*k:65535.f));}
             return std::shared_ptr<const Shade>(o);});
     }
-    static bool soft(const void* o,V p,F use,F& main,F& second){
+    IN_CITYLIGHT static bool soft(const void* o,V p,F use,F& main,F& second)
+#ifdef PART_CITYLIGHT
+    {
         const Reader& r=*static_cast<const Reader*>(o);if(!r.picture)return false;static thread_local std::array<std::pair<Key,std::shared_ptr<const Shade>>,16> held;const F a=dot(p,r.east),b=dot(p,r.up),c=dot(p,r.north);
         for(int i=0;i<lanes;++i)if(use.v[i]>0){
             const double x=(r.eye[0]+a.v[i])/grain,z=(r.eye[2]+c.v[i])/grain;const int bx=int(std::floor(x/B)),bz=int(std::floor(z/B));const Key k{r.picture,bx,bz,0};auto& h=held[size_t((bx&3)|(bz&3)<<2)];if(!h.second||!(h.first==k))h={k,r.shade(bx,bz,r.eye[1]+b.v[i])};
@@ -262,6 +264,9 @@ struct Reader:Place {
         }
         return true;
     }
+#else
+    ;
+#endif
     void boats(double time){                                       // the boats of this time, each with the last 44 seconds of its way
         std::shared_ptr<const Fleet> f;{std::lock_guard<std::mutex> hold(fleetGate());for(const auto& q:fleets())if(q->time==time)f=q;}if(!f)return;
         for(const washtrack::Track& b:f->all){

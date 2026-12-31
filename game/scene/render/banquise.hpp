@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Pack ice, icebergs, ice shelves and ice caps by one rule: the sea's temperature today decides how much of the water is ice,
 // the yearly mean decides where a shelf and a cap stand. Included from terrain.hpp within peri::geo. PERI_ICE_SEA=1; off: nothing here is asked.
 // The ice is a height field over the sea, on an equal-area map round the pole, so it has no seam and is the same from every eye and at every distance.
@@ -148,7 +149,9 @@ struct Field {
         const F smooth_=ridge,firm=smooth(0.f,.06f,ridge);const Cell a=cells(block,x,y,45);const F tilt=(a.mx*(a.id-.5f)+a.my*(a.other-.5f))*.55f;ridge=hi(0.f,ridge*(.38f+.85f*a.id)+tilt*smooth(.1f,.8f,ridge))*smooth(0.f,.22f,a.edge+.05f);ridge=mix(smooth_,ridge,firm);rough=smooth(.15f,.8f,ridge);return ridge;}
     F top(F x,F y,F px,F base,F c,F& calm)const{F rough,ridge=heaped(x,y,c,px,calm);if(any(ridge>0.f))ridge=broken(ridge,x,y,rough);return hi(.03f,base+hi(ridge,0.f)+snowed(x,y,px));}      // a known floe with all that lies on it
     // Everything at one spot. c: share of ice on the sea here (0..1), px: metres a pixel covers.
-    Ice at(F x,F y,F c0,F px,bool looks,Ask ask=All,const F* away=nullptr)const{ICEC(int(ask)) const bool upper=ask==Upper;      // looks: with bergs and shelf
+    IN_ROCKS Ice at(F x,F y,F c0,F px,bool looks,Ask ask=All,const F* away=nullptr)const
+#ifdef PART_ROCKS
+    {ICEC(int(ask)) const bool upper=ask==Upper;      // looks: with bergs and shelf
         Ice q;const F c=sat(c0*(1+.32f*wave(wide,x,y,31)+.24f*wave(mid,x,y,32))+.10f*(c0-c0*c0)*wave(near_,x,y,33));
         F body=0,high=0,ridge=0,rough=0,thin=0,edge=-99,age=0,body3=0,high3=0,safe=1.e6f,levels=1.e6f,plain=0,base=0;const Warp w=warp(x,y,px);
         for(int k=0;k<(upper?3:6);++k){const M free=body<1.f;if(!any(free))break;const F fine=smooth(.55f*S[k],.20f*S[k],px),A=mean(k,c);F m=A,h=.3f;
@@ -169,6 +172,9 @@ struct Field {
             if(tint){const F scoured=smooth(.1f,1.3f,wave(near_,x,y,63)+.5f*bare+.5f*wave(mid,x,y,64));q.blue=sel(up,scoured*.42f,q.blue);}}
         return q;
     }
+#else
+    ;
+#endif
 };
 struct Floe {F x=0,y=0,reach=0,base=0,share=0;      // the unbroken floe a ray is over
     void learn(M who,F X,F Y,const Ice& q){const M take=who&(q.plain>reach*.5f);x=sel(take,X,x);y=sel(take,Y,y);reach=sel(take,q.plain,reach);base=sel(take,q.base,base);share=sel(take,q.share,share);}
@@ -183,7 +189,12 @@ struct Start {float c=0,cx=0,cy=0,away=0,safe=0,plain=0,base=0,icy=0;
         if(m.alt<400.){F w,k,a;(void)f.tall(F(0),F(0),F(c),F(.002f),w,k,&a);away=Map::lane(a);const Ice i=f.at(F(0),F(0),F(c),F(.002f),false,Field::Heights);safe=Map::lane(i.safe);plain=Map::lane(i.plain);base=Map::lane(i.base);icy=Map::lane(i.share);}}
 };
 struct View {bool active=false;std::vector<Field> maps;std::vector<Start> starts;double clock=0;
-    explicit View(const Camera& c){standing=false;if(!on()||c.nearBody!=0)return;clock=ephemeris::solarTime(c.preciseTime());for(double side:{1.,-1.}){Map m;m.init(D{c.nearEye[0],c.nearEye[1],c.nearEye[2]}*1.e6,double(world[0].radius)*1.e6+Datum,D{ephemeris::polar.x,ephemeris::polar.y,ephemeris::polar.z},side);if(m.valid&&m.alt>.05)maps.emplace_back(m);}for(const Field& f:maps){starts.emplace_back();starts.back().init(f,clock);}active=!maps.empty();standing=active;tell(c);}
+    IN_ROCKS explicit View(const Camera& c)
+#ifdef PART_ROCKS
+    {standing=false;if(!on()||c.nearBody!=0)return;clock=ephemeris::solarTime(c.preciseTime());for(double side:{1.,-1.}){Map m;m.init(D{c.nearEye[0],c.nearEye[1],c.nearEye[2]}*1.e6,double(world[0].radius)*1.e6+Datum,D{ephemeris::polar.x,ephemeris::polar.y,ephemeris::polar.z},side);if(m.valid&&m.alt>.05)maps.emplace_back(m);}for(const Field& f:maps){starts.emplace_back();starts.back().init(f,clock);}active=!maps.empty();standing=active;tell(c);}
+#else
+    ;
+#endif
     // PERI_ICE_TELL=1: the share of ice at every 100 km from each pole, on this date.
     void tell(const Camera& c)const{
         if(const char* q=std::getenv("PERI_ICE_TELL");q&&*q=='3'){static std::atomic<double> eye{0};for(const Field& f:maps)if(f.m.z0>0&&eye.exchange(f.m.X0)!=f.m.X0){const Ice i=f.at(F(0),F(0),f.iced(F(0),F(0),season::waterField(V(f.m.n_),F(0),clock).seaIce),F(.05f),true);std::fprintf(stderr,"ICEEDGE %.3f %.3f %.3f %.2f\n",f.m.n.x*1.e7,f.m.n.y*1.e7,f.m.n.z*1.e7,Map::lane(i.edge));}return;}
@@ -204,7 +215,9 @@ inline double height(int body,double x,double y,double z,double land,double sola
 inline F today(const View& v,const Field& f,V d,F t){const Map& m=f.m;      // share of ice the sea's temperature gives here
     const V up=norm(V(m.n_)*float(m.l)+d*t);F h,x,y;m.at(d,t,h,x,y);return f.iced(x,y,season::waterField(up,F(0),v.clock).seaIce);
 }
-template<class Eclipse> __attribute__((noinline)) inline void draw(const Frame& f,const View& v,V d,F width,V& color,F& depth,const Eclipse* eclipse,float seconds){(void)f;
+template<class Eclipse> void draw(const Frame& f,const View& v,V d,F width,V& color,F& depth,const Eclipse* eclipse,float seconds)
+#ifdef PART_ROCKS
+{(void)f;
     ICET(0)
     for(const Field& field:v.maps){
         const Map& m=field.m;const Start& begin=v.starts[size_t(&field-v.maps.data())];const F L=float(m.l),R=float(m.R),alt=float(m.alt),mu=dot(d,V(m.n_)),seen=depth*1.e6f;
@@ -298,4 +311,7 @@ template<class Eclipse> __attribute__((noinline)) inline void draw(const Frame& 
         const F alpha=sat(cover);const M take=use&(alpha>.002f);color=sel(take,skylight::display(skylight::positive(mix(skylight::energy(color),energy,alpha))),color);depth=sel(take&(alpha>.5f),spot*1.e-6f,depth);
     }
 }
+#else
+;
+#endif
 }

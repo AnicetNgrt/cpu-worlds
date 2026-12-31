@@ -1,3 +1,4 @@
+#include "parts.hpp"
 #include "ripple-atlas.hpp"
 // Included in Skyline. Integrate the unresolved slope lobe against the
 // physical buildings, pylons and decks in the current city frame. The
@@ -100,8 +101,10 @@ struct WetRay {
         return delta*(1/hi(1.e-7f,denom));
     }
 };
-static __attribute__((noinline)) V ocean(const void* ptr,V ambient,V location,V beam,V normal,
-                                         F pixel,F roughness,F coverage){
+IN_RAIL static V ocean(const void* ptr,V ambient,V location,V beam,V normal,
+                                         F pixel,F roughness,F coverage)
+#ifdef PART_RAIL
+{
     const auto& town=*static_cast<const Skyline*>(ptr);
     V local=town.axes.local(location);
     V p=V(town.eye.f())+local;
@@ -133,3 +136,6 @@ static __attribute__((noinline)) V ocean(const void* ptr,V ambient,V location,V 
         ray.integral(d,unitOrZero(-local),useful,roughness,pairs);
     return daylight::root(ray.incident+delta*fade);
 }
+#else
+;
+#endif

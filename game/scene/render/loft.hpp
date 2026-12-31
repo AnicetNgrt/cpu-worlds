@@ -66,7 +66,9 @@ struct Source {
         if(t.fraction==0.f)return a;
         return a+t.fraction*(integrate(level,pitch,t.tick+1)-a);
     }
-    double integrate(double level,double pitch,int64_t tick)const{
+    IN_LOFT double integrate(double level,double pitch,int64_t tick)const
+#ifdef PART_LOFT
+    {
         using namespace shadeworld;
         const auto& pole=sourcePole(body,0,tick);
         const D solar=pole.direction,axisA=pole.u,axisB=pole.v;
@@ -96,6 +98,9 @@ struct Source {
         double visible=lane(sample.vis);
         return day*(.097+.903*visible)+.27*lane(sample.hit);
     }
+#else
+    ;
+#endif
 };
 #include "artery.hpp"
 #include "melt.hpp"
@@ -824,7 +829,9 @@ struct Air {
         if(view.nearBody==2&&!ejecta.empty())fallout(x,y,d,widthPixel,color,depth,blocker,maskIce);
         if(view.nearBody==4)snowflakes(x,y,d,widthPixel,color,depth,blocker,maskIce);
     }
-    inline void cloud(int x,int y,V d,F widthPixel,V& color,F depth,F blocker,F ice)const{
+    IN_LOFT void cloud(int x,int y,V d,F widthPixel,V& color,F depth,F blocker,F ice)const
+#ifdef PART_LOFT
+    {
         const auto& group=bins[(y/binHeight)*width+x/binWidth];
         if(group.empty())return;
         V incoming(0);
@@ -947,5 +954,8 @@ struct Air {
         V display=iceflow::display(iceflow::linear(color)*tr+incoming*((1-tr)/hi(.00001f,extinction)));
         color=sel(extinction>0,display,color);
     }
+#else
+    ;
+#endif
 };
 } // namespace peri::geo::loft

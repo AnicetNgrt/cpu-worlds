@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "rings.hpp"
 #include "particulate.hpp"
 #include "braid-track.hpp"
@@ -433,7 +434,9 @@ struct Swarm {
     static constexpr double end=870.;
     static float square(float x){return x*x;}
     int slot(int x,int y)const{return (y/band-top)*nx+(x>>4)-first;}
-    void index(const Camera& c,const Ring& ring,int left,int right,int y0,int y1,const braid::Segment& span){
+    IN_GIANT void index(const Camera& c,const Ring& ring,int left,int right,int y0,int y1,const braid::Segment& span)
+#ifdef PART_GIANT
+    {
         lens.setup(c,ring,left,right,y0,y1);
         altitude=float(ring.height*1e6);observerRadius=ring.radial;
         first=left>>4;top=y0/band;
@@ -503,6 +506,9 @@ struct Swarm {
             }
         }
     }
+#else
+    ;
+#endif
     // Overlap populations trade individual opaque grains, rather than
     // fading all solids to translucent copies on a common boundary.
     // Complementary weights still add to unit expected cross-section.
@@ -746,7 +752,9 @@ struct Swarm {
         }
         if(casters)casters->cast(g.center,g.radius,g.shield);
     }
-    void draw(int x,int y,V d,F width,F shadow,F detail,ringsim::Particles& visible){
+    IN_GIANT void draw(int x,int y,V d,F width,F shadow,F detail,ringsim::Particles& visible)
+#ifdef PART_GIANT
+    {
         int bin=slot(x,y);
         int start=head[bin],end=head[bin+1];
         if(start>=end||!any(detail>.00001f))return;
@@ -890,5 +898,8 @@ struct Swarm {
         F through=sat((1-hit.coverage)*12.f);
         if(any(through*second.coverage>.00001f))scatter(second,through);
     }
+#else
+    ;
+#endif
 };
 }

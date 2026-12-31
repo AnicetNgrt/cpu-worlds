@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // LIGHT FROM BELOW for everything that hangs high over Pelagos: hulls, petals, undersides. One function for all of them, no setting, no colour of its own.
 // Under the point lies what the terrain itself says (soil, plants, rock, snow; the sea), covered by the clouds of this moment that hang between the ground and the point,
 // each lit by both suns as they stand THERE (dusk: far bright land still counts), then the air's own light between ground and point.
@@ -59,7 +60,9 @@ inline const Kept& corner(int64_t name,float seconds,V key,V amber,const nimbus:
     s.back[0]=sum8(back.x)*facing/points;s.back[1]=sum8(back.y)*facing/points;s.back[2]=sum8(back.z)*facing/points;s.ground=land.ground;
     s.seconds=seconds;s.key[0]=key.x.v[0];s.key[1]=key.y.v[0];s.key[2]=key.z.v[0];s.weather=stack.fresh;s.name=geo::ecology::ready()?name:-1;return s;
 }
-inline V below(V normal,F metres,float seconds,V key,V amber,F& share){
+IN_CITYLIGHT V below(V normal,F metres,float seconds,V key,V amber,F& share)
+#ifdef PART_CITYLIGHT
+{
     share=F(0.f);V out(0.f);if(!any(metres>9290.f))return out;                                         // 1.5 km over the sea: below that never
     const nimbus::Stack stack{double(seconds)};F ground(0.f);
     for(int i=0;i<lanes;++i){
@@ -78,6 +81,9 @@ inline V below(V normal,F metres,float seconds,V key,V amber,F& share){
     const auto haze=[&](V axis,V incident,bool second){const F mu=dot(normal,axis);out=out+incident*table.read(air,mu,V(0.f),foliage::boundary::gas(mu,second)).ground;};
     haze(key,radiometry::primary(),false);haze(amber,radiometry::amber(),true);return out;
 }
+#else
+;
+#endif
 template<class Field> inline F apply(Field& q,V up,F metres,float seconds){       // returns how much of it is in: 0 below, 1 from 6 km
     F share;const V now=below(up,metres,seconds,q.sun,q.amber,share);if(!any(share>0.f))return F(0.f);
     const V more=(now-q.down)*share;q.down=foliage::positive(q.down+more);q.rim=foliage::positive(q.rim+more*.5f);return share;

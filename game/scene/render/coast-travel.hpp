@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "shoal.hpp"
 #include "screen-size.hpp"
 #include "moment-shared.hpp"
@@ -117,7 +118,9 @@ struct Tile {
                 o[x]=a[x]+g[x]*(sum/std::max(mass,1.f)-a[x]);}}}
     }
     static std::shared_ptr<const Tile> get(const Key& k);
-    explicit Tile(const Key& k){
+    IN_WATER explicit Tile(const Key& k)
+#ifdef PART_WATER
+    {
         constexpr int n=wide,many=n/side,first=rim/side;const double dx=cell[k.level];std::vector<float> h(n*n);bool land=false,sea=false;
         together(many*many,[&](int piece){const int v=piece/many,u=piece%many;
             const auto bed=beds().get({k.face,k.level,k.i*(core/side)+u-first,k.j*(core/side)+v-first});
@@ -159,6 +162,9 @@ struct Tile {
                 const float wide_=(r[0]*(1.f-s)+r[1]*s)*(1.f-t)+(r[extent]*(1.f-s)+r[extent+1]*s)*t;float& own=data[reach][y*extent+x];
                 float q=std::clamp((own-6.f)/7.f,0.f,1.f);q=q*q*(3.f-2.f*q);own+=q*std::max(0.f,wide_-own);}}
     }
+#else
+    ;
+#endif
 };
 inline Store<Tile>& tiles(){static auto* s=new Store<Tile>(640);return *s;}
 inline std::shared_ptr<const Tile> Tile::get(const Key& k){return tiles().get(k);}

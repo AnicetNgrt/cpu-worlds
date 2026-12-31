@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -93,7 +94,9 @@ struct Census {
         pending[countPending++]={p,absolute,temp,r};
         if(countPending==lanes)flush();
     }
-    Census(){
+    IN_AIR Census()
+#ifdef PART_AIR
+    {
         // Approximate solar-neighbourhood visual luminosity function,
         // per pc^3 per magnitude. Bright bins mix giants and young stars.
         // Generate only the volume observable at the bright edge of a
@@ -136,6 +139,9 @@ struct Census {
         }
         flush();
     }
+#else
+    ;
+#endif
 };
 struct Index {
     static constexpr int side=288, faceSize=side*side, size=6*faceSize;

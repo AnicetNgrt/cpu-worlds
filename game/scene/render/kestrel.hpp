@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "kestrel-dust.hpp"
 #include "particulate.hpp"
 #include "screen-size.hpp"
@@ -396,7 +397,9 @@ struct Field{
         const double ahead=-(eye.x*c.forward.x+eye.y*c.forward.y+eye.z*c.forward.z),edge=c.tanHalf*std::hypot(1.,double(c.w)/c.h);
         return std::sqrt(std::max(0.,distance*distance-ahead*ahead))<ahead*edge+(reach+3*screen::metres(c,distance))*std::hypot(1.,edge);
     }
-    void reset(const Camera& c,XYZ eye,double distance,Segment poses,bool binned=false){
+    IN_GIANT void reset(const Camera& c,XYZ eye,double distance,Segment poses,bool binned=false)
+#ifdef PART_GIANT
+    {
         camera=c;generation=kestrel::timeline.used;
         extent={0,c.w,0,c.h,0,0};
         const bool average=byPixel();
@@ -489,6 +492,9 @@ struct Field{
         }
         if(binned){sweep(columns);sweep(rows);}
     }
+#else
+    ;
+#endif
     // A render task covers a few scanlines. Reuse projections for subsequent
     // tasks on the same thread, and invalidate them on new ephemerides.
     static Field* get(const Camera& c){
@@ -507,7 +513,9 @@ struct Field{
             prev->reset(c,eye,distance,kestrel::timeline.segment(c.preciseTime()));
         return prev->extent.y0<prev->extent.y1?prev.get():nullptr;
     }
-    void draw(int x,int y,V ray,F pixel,V& color,F& depth)const{
+    IN_GIANT void draw(int x,int y,V ray,F pixel,V& color,F& depth)const
+#ifdef PART_GIANT
+    {
         F tau=0,shine=0,warm=0;
         auto draw=[&](int id){
             if(id<kestrel::count)rocks[id].draw(ray,pixel,color,depth);
@@ -532,5 +540,8 @@ struct Field{
         V light=V(.062f,.081f,.107f)+energy*(1/hi(tau,1.e-13f));
         color=mix(light,color,t);
     }
+#else
+    ;
+#endif
 };
 }

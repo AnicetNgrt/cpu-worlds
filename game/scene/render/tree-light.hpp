@@ -1,3 +1,4 @@
+#include "parts.hpp"
 // Orthographic light-space density of the actual branch scaffold and
 // crown volumes. Projection is anchored to the planet, independent of
 // the camera orientation, screen band and preparation worker count.
@@ -741,7 +742,9 @@ struct TreeLight {
     // Transport the leaf and its opening independently. A common
     // scattering term on the mixed pixel would later be divided by
     // coverage when recovering the foreground for planetary air.
-    inline void passage(V d,F depth,V& color,foliage::Layers& layer)const{
+    IN_LIGHT void passage(V d,F depth,V& color,foliage::Layers& layer)const
+#ifdef PART_LIGHT
+    {
         const F coverage=layer.maskAlpha;
         const auto split=coverage>0.f;
         if(!any(split)){veil.transport(glade,d,depth*1.e6f,color);return;}
@@ -757,6 +760,9 @@ struct TreeLight {
         layer.streetMask=mask(F(1),split);
         layer.hasStreet=true;
     }
+#else
+    ;
+#endif
     inline void receive(V d,F depth,F pixel,V& color,bool* splitMist=nullptr)const{
         if(!active())return;
         F dist=depth*1.e6f;
@@ -828,7 +834,9 @@ struct CrownKeep {
         {std::lock_guard<std::mutex> hold(gate);over.swap(job);ready.store(true,std::memory_order_release);}
         open.notify_all();
     }
-    void wait(){
+    IN_LIGHT void wait()
+#ifdef PART_LIGHT
+    {
         if(ready.load(std::memory_order_acquire))return;
         std::unique_lock<std::mutex> hold(gate);
         open.wait(hold,[&]{return job||ready.load(std::memory_order_acquire);});
@@ -839,6 +847,9 @@ struct CrownKeep {
         hold.lock();
         open.wait(hold,[&]{return ready.load(std::memory_order_acquire);});
     }
+#else
+    ;
+#endif
     struct Bank {
         std::mutex guard;
         uint64_t clock=0;

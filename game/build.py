@@ -142,11 +142,12 @@ def scene(step):
     sources = {'scene-main': 'render/scene.cpp', **{f'scene-{n[:-4]}': f'parts/{n}' for n in sorted(os.listdir(f'{GAME}/scene/parts')) if n.endswith('.cpp')}}
     def part(name):
         cmd = [*SCENE, '-c', sources[name], '-o', 'out.o']
-        read = run([*SCENE, '-E', '-P', sources[name]], f'{GAME}/scene')  # what the compiler reads after the preprocessor
-        return make_object(name, [cmd, read], step[0], lambda d: run(cmd, d))
+        return make_object(name, [cmd, read[name]], step[0], lambda d: run(cmd, d))
     with cf.ThreadPoolExecutor(len(sources)) as pool:
-        made = list(pool.map(part, sources))
-    paths = [p for _, p, _ in made]
+        # What the compiler reads after the preprocessor. Who reads most takes longest and goes first, so that nobody waits for it at the end.
+        read = dict(zip(sources, pool.map(lambda name: run([*SCENE, '-E', '-P', sources[name]], f'{GAME}/scene'), sources)))
+        made = {name: path for name, path, _ in pool.map(part, sorted(sources, key=lambda name: -len(read[name])))}
+    paths = [made[name] for name in sources]
     def join(d):
         run(['ld', '-r', '-z', 'noexecstack', '-o', 'raw.o', *paths], d)
         run(['objcopy', '--redefine-syms=scene.names', 'raw.o', 'out.o'], d)

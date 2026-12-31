@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "terrain.hpp"
 #include <atomic>
 #include <cstdlib>
@@ -136,8 +137,10 @@ struct Batch {
     int first=-1,last=-1;
     const History* memory=nullptr;
     int rowNumber=-1;
-    inline void solve(const Frame& frame,Horizon& horizon,int x,int end,
-                V row,V right,V forward,F lanes,int width,float pixel,unsigned hidden=0){
+    IN_ROCKS void solve(const Frame& frame,Horizon& horizon,int x,int end,
+                V row,V right,V forward,F lanes,int width,float pixel,unsigned hidden=0)
+#ifdef PART_ROCKS
+    {
         auto evaluate=[&](){fresh(frame,horizon,x,end,row,right,forward,lanes,width,pixel,hidden);};
         if(!memory||x<0||x%16||x>=width||rowNumber<0||rowNumber>=memory->eye.h){evaluate();return;}
         const unsigned n=unsigned(std::min(limit,(end-x+15)/16));
@@ -181,8 +184,13 @@ struct Batch {
             return;
         }
     }
-    __attribute__((noinline)) void fresh(const Frame& frame,Horizon& horizon,int x,int end,
-                V row,V right,V forward,F lanes,int width,float pixel,unsigned hidden=0){
+#else
+    ;
+#endif
+    IN_ROCKS void fresh(const Frame& frame,Horizon& horizon,int x,int end,
+                V row,V right,V forward,F lanes,int width,float pixel,unsigned hidden=0)
+#ifdef PART_ROCKS
+    {
         const int count=std::min(limit,(end-x+15)/16);
         first=x;last=x+16*count;
         float projection=horizon.key.projection;
@@ -259,6 +267,9 @@ struct Batch {
             }
         }
     }
+#else
+    ;
+#endif
     inline const Finish* get(const Frame& frame,Horizon& horizon,int x,int end,
                 V row,V right,V forward,F lanes,int width,float pixel){
         if(x<first||x>=last)solve(frame,horizon,x,end,row,right,forward,lanes,width,pixel);

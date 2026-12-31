@@ -502,8 +502,8 @@ struct Builder {
         return demand.envelope(2.*X,2.*Z);
     }
     bool newSection();
-    IN_TOWN void construct(bool ground=true)
-#ifdef PART_TOWN
+    IN_CROWD void construct(bool ground=true)
+#ifdef PART_CROWD
     {
         if(std::min({X,Z,H})<.059||!std::isfinite(X+Z+H+lot.yaw+lot.occupancy))return;
         int previous=out.identity;

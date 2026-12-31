@@ -77,8 +77,8 @@ struct District {
     static constexpr int page=5;
     Group list(int x,int y)const{return bins[y/ch].get(x/cw);}
     std::vector<std::array<uint64_t,4>> spans;
-    IN_STREET explicit District(const Camera& c,bool wait=true)
-#ifdef PART_STREET
+    IN_CROWD explicit District(const Camera& c,bool wait=true)
+#ifdef PART_CROWD
     :camera(c),moons(c,true),coast(c.nearBody==0),eye(observer(c)),
         f(tangent(point(c.forward))),u(tangent(point(c.up))),r(tangent(point(c.right))),
         nx((c.w+cw-1)/cw),zoom(.5*c.h/c.tanHalf),city(metropolis::City::get(coast,c.nearBody)){
@@ -403,8 +403,8 @@ struct District {
         return all((p.x>-1052.f)&(p.x<671.f)&(p.z>-727.f)&(p.z<1450.f)&
                    (p.y>6.15f+.066f*hi(0.f,34.5f-p.z)));
     }
-    IN_STREET static std::shared_ptr<const District> get(const Camera& c)
-#ifdef PART_STREET
+    IN_CROWD static std::shared_ptr<const District> get(const Camera& c)
+#ifdef PART_CROWD
     {
         if(retirement::portsClosed())return {};
         if(c.nearBody==0&&!plates::pelagos().bed)return {};

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // World-anchored outcrops. Every piece is bounded by the same planes
 // as the flight collision solver. Coordinates
 // are planet-centred doubles until after camera subtraction.
@@ -178,7 +179,9 @@ struct Polytope {
     int family;
     uint32_t hash;
     int count;
-    void form(const Site& s,int j,double r){
+    IN_ROCKS void form(const Site& s,int j,double r)
+#ifdef PART_ROCKS
+    {
         hash=s.hash+uint32_t(j)*0x168492edu+21371u;
         auto at=[&](uint32_t n){return sample01(hash+n);};
         auto whole=[&](uint32_t n){return sample01(s.hash+n);};
@@ -382,6 +385,9 @@ struct Polytope {
         center=anchor*(ground+rise);
         phase=(center-s.up*s.base).scalar(bedding);
     }
+#else
+    ;
+#endif
 };
 } // namespace peri::geo::strata
 

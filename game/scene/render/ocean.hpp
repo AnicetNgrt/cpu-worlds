@@ -222,8 +222,10 @@ struct Offshore {
 // At grazing angles a pixel may integrate over several crest periods.
 // Filter along the actual projected crossing direction, with a finite
 // vertical cutoff for the nearly tangential component of the ray.
-template<bool Bounded,bool displacement=false,bool vertex=false> inline Offshore swellOpen(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta,const Anchorage* boundary,
-        const SeaParcel::Wind* state=nullptr,const F* keep=nullptr){
+template<bool Bounded,bool displacement=false,bool vertex=false> Offshore swellOpen(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta,const Anchorage* boundary,
+        const SeaParcel::Wind* state=nullptr,const F* keep=nullptr)
+#ifdef PART_WATER
+{
     // Localized quay and hull boundaries only change exposure and
     // the image source where their support reaches this packet.
     if constexpr(Bounded){
@@ -366,6 +368,9 @@ template<bool Bounded,bool displacement=false,bool vertex=false> inline Offshore
     out.resolvedSwell=carried*sq(fade*cube(limit))*(.25f*6.283185307f*6.283185307f);
     return out;
 }
+#else
+;
+#endif
 template<bool Bounded,bool displacement=false,bool vertex=false> inline Offshore swellFree(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta,const Anchorage* boundary,
         const SeaParcel::Wind* state=nullptr){
     // A packet below the coastal support has unit energy and zero
@@ -395,8 +400,10 @@ inline Offshore oceanTrain(const Frame& f,V d,V n,V p,F pixel,F incidence,F delt
     if(boundary)return swellTrain<true>(f,d,n,p,pixel,incidence,delta,boundary,state);
     return swellTrain<false>(f,d,n,p,pixel,incidence,delta,nullptr,state);
 }
-inline Offshore lakeTrain(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta,
-                          F active,limnology::Response* station){
+IN_WATER Offshore lakeTrain(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta,
+                          F active,limnology::Response* station)
+#ifdef PART_WATER
+{
     const auto& lake=f.sea.weather.inland;
     F raw(0),tilt(0),previous(0);
     V gradient(0),drift(0);
@@ -495,6 +502,9 @@ inline Offshore lakeTrain(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta
     if(station){response.residual=response.residual*sq(fade);*station=response;}
     return {gradient*(fade*cube(limit)),drift*fade,raw*limit*fade,tilt*fade,previous*fade};
 }
+#else
+;
+#endif
 inline Offshore train(const Frame& f,V d,V n,V p,F pixel,F incidence,F delta,F lake,const Anchorage* boundary=nullptr,limnology::Response* station=nullptr,
         const SeaParcel::Wind* state=nullptr){
     if(!any(lake>0))return oceanTrain(f,d,n,p,pixel,incidence,delta,boundary,state);
@@ -1023,7 +1033,9 @@ __attribute__((noinline)) inline F shelfForce(const Frame& f,V n){
     F runup=.743f+.082f*water.significant/(1.f+.049f*water.significant)+.113f*sqrtF(water.shortSea);
     return (1.42f+.39f*(gust-1.f))*runup;
 }
-inline shoal::Wave surf(const Frame& frame,const shoal::Response* chart,V p,V n,F delta,V bed,bool physical=false){
+IN_WATER shoal::Wave surf(const Frame& frame,const shoal::Response* chart,V p,V n,F delta,V bed,bool physical=false)
+#ifdef PART_WATER
+{
     if(coastal::on()){
         const F near_=smooth(-1.25f,-.22f,delta);if(!any(near_>0.f))return {F(0),F(0),V(0)};
         const auto c=coastWave<false,true>(frame,-n,n,p,F(.1f),F(1.f),lo(delta,-.02f));
@@ -1045,6 +1057,9 @@ inline shoal::Wave surf(const Frame& frame,const shoal::Response* chart,V p,V n,
     F strength=frame.sea.weather.active?shelfForce(frame,n):F(shoreForce(frame,gust));
     return breakWith(delta,shore,strength);
 }
+#else
+;
+#endif
 inline shoal::Wave surf(const Frame& f,const Horizon& h,V p,V n,F delta,V bed,bool physical=false){
     return surf(f,h.breakers.get(),p,n,delta,bed,physical);
 }
@@ -1053,7 +1068,9 @@ inline shoal::Wave surf(const Frame& f,const Horizon& h,V p,V n,F delta,V bed,bo
 // along the eye ray. Trust vanishes at a glancing direction.
 #include "shore-mesh.hpp"
 #include "shore-window.hpp"
-inline void coastalGuess(const Frame& frame,const shoal::Response* chart,V d,Intersection& hit){
+IN_WATER void coastalGuess(const Frame& frame,const shoal::Response* chart,V d,Intersection& hit)
+#ifdef PART_WATER
+{
     V n=hit.up;
     F delta=(frame.level-7790.f-hit.field.lake)+hit.field.raw-shoal::channel(frame,hit.field);
     F nv=sat(-dot(d,n));
@@ -1108,6 +1125,9 @@ inline void coastalGuess(const Frame& frame,const shoal::Response* chart,V d,Int
     hit.dp=hit.dp+course*shift;
     hit.field.raw=hit.field.raw+drift*shift;
 }
+#else
+;
+#endif
 // A secondary hit may come from outside the current worker's rectangle.
 // Keep the complete spatial query opaque to the planet material.
 inline void swellContact(const Frame& frame,const Horizon* horizon,V d,Intersection& hit){

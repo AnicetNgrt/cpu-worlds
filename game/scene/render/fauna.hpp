@@ -287,8 +287,10 @@ struct Menagerie:HabitatWater {
 #endif
     // On dry planets keep sky and stellar apertures separate from
     // local emissions, ground bounce and artificial light.
-    void occlude(int x,int y,V d,F pixel,F distance,F alpha,geo::littoral::LightAperture& path,
-                 F& ashAmber,const geo::Intersection& hit)const{
+    IN_FAUNA void occlude(int x,int y,V d,F pixel,F distance,F alpha,geo::littoral::LightAperture& path,
+                 F& ashAmber,const geo::Intersection& hit)const
+#ifdef PART_FAUNA
+    {
         const auto& bin=packet(x,y);
         auto active=(alpha>0.f)&(distance<.007f);
         if(!bin.casts||!any(active))return;
@@ -304,6 +306,9 @@ struct Menagerie:HabitatWater {
         if(camera.nearBody==3)
             ashAmber=1.f-mask(shade<true>(bin,x,y,d,pixel,distance,sunlight()),active);
     }
+#else
+    ;
+#endif
     F contactSky(const Bin& bin,int x,int y,V d,F pixel,F depth,Mask receivers,V normal)const{
         F metres=depth*1.e6f;
         V p=d*metres;

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "ephemeris.hpp"
 #include "transport.hpp"
 #ifdef PERI_SOLAR_WING
@@ -112,7 +113,9 @@ struct Observatory {
     bool groundWing=false;
     float planetWing[2]{},screenWing[2]{};
 #endif
-    void begin(const Camera& c,int observer,float sensitivity=1){
+    IN_GIANT void begin(const Camera& c,int observer,float sensitivity=1)
+#ifdef PART_GIANT
+    {
         starlight=sensitivity;
         int id=ephemeris::domain(observer);
         detector.prepare(c);
@@ -246,7 +249,12 @@ struct Observatory {
             targets[count++]={dir,pigment[i]*(.62*(a+b)),radius};
         }
     }
-    V sky(V d,F pixel,V backdrop,int x=-1,int y=-1,const V* terrain=nullptr,const F* relief=nullptr)const{
+#else
+    ;
+#endif
+    IN_GIANT V sky(V d,F pixel,V backdrop,int x=-1,int y=-1,const V* terrain=nullptr,const F* relief=nullptr)const
+#ifdef PART_GIANT
+    {
         // The deep sky uses a dark-adapted catalogue calibration.
         // The finite suns and other worlds share the scene's power scale.
         backdrop=backdrop*starlight;
@@ -278,6 +286,9 @@ struct Observatory {
         }
         return sources.light(d,pixel,backdrop,&plate,x,y);
     }
+#else
+    ;
+#endif
 };
 inline thread_local Observatory observer;
 }

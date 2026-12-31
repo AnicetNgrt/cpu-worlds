@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // THE LINE from Pelagos to Cinder. The live elevator (spindle-view.hpp) is a bundle about 30 m wide; far away its share of a pixel goes to nothing.
 // This adds exactly what is missing to stay visible: together they are never narrower than about a third of a pixel, at any distance and any zoom.
 // Near by it adds nothing: where the 30 m bundle is wider than 1.5 pixels (a pixel covers less than thin0 metres) nothing is drawn; from there the extra half width grows smoothly to sqrt(own^2+least^2)-own at 0.9 pixels.
@@ -26,7 +27,9 @@ struct Line {
         const auto s=spindle::sample(c.preciseTime());const double stamp=s?s.time():-1;const auto sun=::ephemeris::solarFrame(c);struct Kept {Camera c;double stamp,offset,rate;std::shared_ptr<const Line> line;};static std::mutex door;static std::vector<Kept> kept;
         std::lock_guard<std::mutex> hold(door);for(const Kept& k:kept)if(k.stamp==stamp&&k.offset==sun.offset&&k.rate==sun.rate&&!std::memcmp(&k.c,&c,sizeof c))return k.line;
         if(kept.size()>3)kept.erase(kept.begin());kept.push_back({c,stamp,sun.offset,sun.rate,make(c)});return kept.back().line;}
-    static std::shared_ptr<const Line> make(const Camera& c){
+    IN_LIFT static std::shared_ptr<const Line> make(const Camera& c)
+#ifdef PART_LIFT
+    {
         if(!on()||c.w<1||c.w>4096||c.h<1||c.h>8192||!(c.tanHalf>0))return {};
         auto l=std::make_shared<Line>();l->eye=lift::observer(c);l->right=lift::basis(lift::vec(c.right));l->up=lift::basis(lift::vec(c.up));l->forward=lift::basis(lift::vec(c.forward));
         l->zoom=.5*c.h/c.tanHalf;l->mx=.5*c.w;l->my=.5*c.h;l->nx=(c.w+cw-1)/cw;l->ny=(c.h+ch-1)/ch;
@@ -43,6 +46,9 @@ struct Line {
         l->outer=std::sqrt(l->outer)*(1.001+2.5/l->zoom)*1.e-6;
         if(l->piece.empty())return {};return l;
     }
+#else
+    ;
+#endif
     // The light of the whole bundle there, averaged over the width it shows to the eye: the same strands, normals, material and shadow as lift::Film::resolve, so near and far agree. Linear, light unit of the engine.
     static D glow(D p,D u,double height,double area){
         using namespace lift;const double taper=std::sqrt(area/(8*spindle::pi));Ribbon rail[32];int n=0;const auto put=[&](double x,double z,double r,int type){rail[n++]={{x,0,z},r,type};};      // the list of View::supports

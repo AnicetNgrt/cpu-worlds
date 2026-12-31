@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // The land that a place's plan takes away (its `cut` lines and house lots) is taken away for the eye too.
 // The renderer finds the uncut land first. Where that hit lies in a cut, the search goes on from the end of the cut, at most ROUNDS times.
 // Off unless a place in view sets PERI_CIV_LANDCUT: 1 sight, 2 shadow, 3 both. A hit outside every cut stays as it was, bit for bit.
@@ -120,7 +121,9 @@ inline F beyond(const geo::Frame& f,V at,V seen,F height,V sun,F range,F reach,F
     return visible;
 }
 // True: some lanes of `hit` were changed.
-inline bool through(const geo::Frame& f,V d,F pixel,geo::Intersection& hit,const geo::Horizon* horizon=nullptr){
+IN_ROCKS bool through(const geo::Frame& f,V d,F pixel,geo::Intersection& hit,const geo::Horizon* horizon=nullptr)
+#ifdef PART_ROCKS
+{
     if(!now||now->body!=f.id)return false;
     const bool within=f.clearance<0.f&&inside()&&eyeInCut();if(!now->sight&&!within)return false;
     alignas(64) float t[LANES],cover[LANES],way[3][LANES],wide[LANES],x[LANES],from[LANES],moved[LANES]{},open[LANES]{},go[LANES],side[3][LANES]{},deep[LANES]{},edge[LANES]{},keep[LANES]{},foot[LANES];for(float& q:foot)q=99;
@@ -193,6 +196,9 @@ inline bool through(const geo::Frame& f,V d,F pixel,geo::Intersection& hit,const
     }
     blend(hit,fresh,take(moved));return true;
 }
+#else
+;
+#endif
 // The way from the point `at` (metres from the eye, planet's axes) towards a sun until it is out of the cuts: there the land's shadow is asked.
 // found: 1 where the point lies in a cut, below the land it takes away (or .3 m behind its face does, for a wall on the edge). A slit of uncut land up to 1.2 m wide between two cuts is passed.
 inline V clear(V at,V flat,V sun,F asked,F& found){

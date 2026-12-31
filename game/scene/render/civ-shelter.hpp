@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // THE EYE UNDER A ROOF. The meter of the eye (iris.hpp) knows suns, worlds and air, but no roof: in a closed town below the ground it stayed set to the full sun outside and everything looked black.
 // A place whose rooms are closed off from the sky says how light it is in there, in a file shelter.txt beside place.txt:
 //   shelter x0 x1 y0 y1 z0 z1 edge day      box in metres of the place; the eye changes over the last `edge` metres before its faces; day: no longer used (the meter works it out from the openings)
@@ -21,7 +22,9 @@ struct Hole {double x=0,z=0,radius=0,y=0;};
 // Sunlight that a place leads down by its own mirrors: straight down round the axis x z, full to `inner`, none from `outer`, between the heights y0 and y1; `share` of it goes on below the height yc.
 struct Column {double x=0,z=0,inner=0,outer=0,y0=0,y1=0,yc=0,share=1;std::vector<std::pair<double,double>> strength;};      // strength: height of the sun in degrees, full suns on level ground
 struct Room {std::vector<Column> columns;int body=0;double o[3]{},e[3]{},u[3]{},n[3]{},lo[3]{},hi[3]{},edge=1,day=0;std::vector<Hole> holes;};
-inline const std::vector<Room>& rooms(){
+IN_START const std::vector<Room>& rooms()
+#ifdef PART_START
+{
     static const std::vector<Room> all=[]{
         std::vector<Room> out;const char* on="1";const char* file=std::getenv("PERI_CIV_PLACES");if(!on||std::atoi(on)==0||!file||!*file)return out;
         std::ifstream in(file);std::string base=file,line;base=base.find('/')==std::string::npos?".":base.substr(0,base.rfind('/'));
@@ -38,6 +41,9 @@ inline const std::vector<Room>& rooms(){
         std::fprintf(stderr,"PERI_CIV_SHELTER: %zu rooms\n",out.size());return out;}();
     return all;
 }
+#else
+;
+#endif
 inline double smooth(double q){q=std::clamp(q,0.,1.);return q*q*(3-2*q);}
 inline double on(const double* a,const double* b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
 // point: metres from the middle of the body, its own axes. The room it lies in deepest, and the point in the axes of that place. 0: in the open, 1: closed off

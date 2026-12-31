@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "habitat-craft.hpp"
 #include <cstdint>
 #include <cstdlib>
@@ -816,7 +817,9 @@ struct Table {
         }
         return result;
     }
-    __attribute__((noinline)) F visibility(V hit,V normal,F size,F fallback=1.f)const{
+    IN_YARD F visibility(V hit,V normal,F size,F fallback=1.f)const
+#ifdef PART_YARD
+    {
         if(!side)return fallback;
         if(sunlit){
                 auto lit=dot(normal,V(frame.l.f()))>0;
@@ -853,6 +856,9 @@ struct Table {
         }
         return projected(hit,normal,size,fallback);
     }
+#else
+    ;
+#endif
     // A single, completely opaque silhouette can prove zero radiance
     // independent of source order. The proof uses the same far exit
     // and every edge of the rendered solid. Partial silhouettes never

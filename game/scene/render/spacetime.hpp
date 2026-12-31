@@ -193,8 +193,10 @@ struct Observer {
         t0=float(c.preciseTime()/lightSeconds-double(r)-std::log(double(r)-1));
         height=dot(normal,E).v[0];
     }
-    template<bool pupil=false,bool plane=false> inline V trace(const Maps& maps,V d,F pixel,V veil=V(0),
-                 BeamPlate::Pixel* image=nullptr,const IntegratedDisk* distant=nullptr,F* bandwidth=nullptr)const{
+    template<bool pupil=false,bool plane=false> V trace(const Maps& maps,V d,F pixel,V veil=V(0),
+                 BeamPlate::Pixel* image=nullptr,const IntegratedDisk* distant=nullptr,F* bandwidth=nullptr)const
+#ifdef PART_GIANT
+    {
         const auto& a=geometry();
         F mu=dot(E,d);
         V l=cross(E,d);
@@ -301,6 +303,9 @@ struct Observer {
         if(distant)sum=distant->weight>=1?distant->flux:mix(sum,distant->flux,distant->weight);
         return (sum*.917f+veil)*3.25f+result;
     }
+#else
+    ;
+#endif
 };
 // Camera scattering. Integrate the unresolved disk in a wider field than
 // the sensor. The input is radiance before the film shoulder. The two
@@ -495,7 +500,9 @@ struct Film {
             eq(camera.right,c.right)&&eq(camera.up,c.up)&&camera.nearEye[0]==c.nearEye[0]&&
             camera.nearEye[1]==c.nearEye[1]&&camera.nearEye[2]==c.nearEye[2];
     }
-    static inline std::shared_ptr<const Film> get(const Camera& c,const Observer& eye,const Maps& maps){
+    IN_GIANT static std::shared_ptr<const Film> get(const Camera& c,const Observer& eye,const Maps& maps)
+#ifdef PART_GIANT
+    {
         static std::mutex guard;
         static std::shared_ptr<Film> slots[8];
         static unsigned cursor=0;
@@ -532,6 +539,9 @@ struct Film {
         film->ready.store(true,std::memory_order_release);
         return film;
     }
+#else
+    ;
+#endif
 };
 
 // Build the camera-independent geodesic and spectral tables during

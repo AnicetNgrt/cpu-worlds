@@ -16,3 +16,4 @@
 #include "habitat.hpp"
 #include "city-lights.hpp"
 #include "spindle-view.hpp"
+#include "civ-line.hpp"

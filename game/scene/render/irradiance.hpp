@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "terrain.hpp"
 #include "airlight.hpp"
 // Common lighting sample for a forward-shaded object. Values are linear,
@@ -112,7 +113,9 @@ struct Context {
     V eye=V(0);
     V floorColor=V(.124f,.162f,.174f);
     std::shared_ptr<const geo::skylight::Dome> environment;
-    void prepare(const Camera& c,int id){
+    IN_GLAZE void prepare(const Camera& c,int id)
+#ifdef PART_GLAZE
+    {
         body=id>=0&&id<5?id:-1;
         environment.reset();
         eye=V(c.pos);
@@ -139,6 +142,9 @@ struct Context {
             floorColor=mix(land,V(.022f,.049f,.073f),water);
         }
     }
+#else
+    ;
+#endif
     inline V fromEye(V relativeMetres)const{return eye+relativeMetres*1.e-6f;}
     static inline V mean(int id){
         if(id==0)return V(.208f,.317f,.443f);
@@ -232,7 +238,9 @@ struct Context {
             s.specular=s.specular+paint(i,n)*light*(power*weight);
         }
     }
-    inline Sample radiance(V pos,V normal,V reflected,F roughness,bool aperture=true,bool surveyed=false)const{
+    IN_GLAZE Sample radiance(V pos,V normal,V reflected,F roughness,bool aperture=true,bool surveyed=false)const
+#ifdef PART_GLAZE
+    {
         Sample s{primary(),amber(),V(.00021f,.00032f,.00057f),V(.00019f,.00034f,.00067f)};
         V absolute=body<0?pos:V(world[body].pos)+pos;
         if(body>=0){
@@ -320,5 +328,8 @@ struct Context {
         neighbours(s,absolute,normal,reflected,roughness,aperture);
         return s;
     }
+#else
+    ;
+#endif
 };
 }

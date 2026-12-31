@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "maps.hpp"
 #include "braid-track.hpp"
 #include "particulate.hpp"
@@ -1120,7 +1121,9 @@ struct Ring {
         }
         return eye;
     }
-    explicit Ring(const Camera& c):axis(pole()),origin(local(c)),time(c.preciseTime()),stellar(ephemeris::at(1,time)){
+    IN_GIANT explicit Ring(const Camera& c)
+#ifdef PART_GIANT
+    :axis(pole()),origin(local(c)),time(c.preciseTime()),stellar(ephemeris::at(1,time)){
         align(c,time,axis,origin,ex,ey,height,radial);
         aim.find(c,ex,ey,axis,radial,height);shepherds.init(ex,ey,axis,radial,height,time,aim);
         if(radial>8. && std::abs(height)<8.)wake.init(ex,axis,radial,time);
@@ -1147,6 +1150,9 @@ struct Ring {
         p=origin.f();N=axis.f();rad=ex.f();tan=ey.f();
         detector.init(c,radial,height,resolve);
     }
+#else
+    ;
+#endif
     inline F coverage(V d)const{
         if(!(visibility>0))return 0;
         // A ray leaving the sheet can still intersect near grains. The
@@ -1181,7 +1187,9 @@ struct Ring {
     // The local optical depth along a physical (not projected) segment.
     // y0,y1 are the signed heights at the two ends of the ray. Express
     // them as fractions of the slab before subtracting near-tangent roots.
-    inline F integrate(V d,V& color,F depth,F pixel,const Column& q,F shade,V& backdrop,Particles* rocks,bool second=false)const{
+    IN_GIANT F integrate(V d,V& color,F depth,F pixel,const Column& q,F shade,V& backdrop,Particles* rocks,bool second=false)const
+#ifdef PART_GIANT
+    {
         F rockAlpha=rocks&&rocks->count?rocks->layer[0].a:F(0);
         auto active=(q.exit>q.entry)&((q.entry<depth)|(rockAlpha<.99999f));
         if(!any(active))return 0;
@@ -1406,5 +1414,8 @@ struct Ring {
         }
         return alpha;
     }
+#else
+    ;
+#endif
 };
 }

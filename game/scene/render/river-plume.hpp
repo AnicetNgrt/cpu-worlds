@@ -1497,8 +1497,8 @@ void keptFalls(const Camera& c,const Frame& f){
     if(fallReach==0&&late)for(int i=0;i<3;++i)if(mine->any[i]){auto& r=late->reach[i];r.any=late->any=true;r.from=std::min(r.from,mine->from[i]);}
     for(const auto& d:mine->drops)droplet<true,true>(d.p,d.v,d.radius,d.optical,d.light,d.mist,d.fresh);
 }
-IN_GARDEN void fallingWater(const Camera& c,const Frame& f)
-#ifdef PART_GARDEN
+IN_SPROUT void fallingWater(const Camera& c,const Frame& f)
+#ifdef PART_SPROUT
 {
     keptFalls(c,f);
     const float lens=lensRange();

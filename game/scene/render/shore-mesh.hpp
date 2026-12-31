@@ -1,3 +1,4 @@
+#include "parts.hpp"
 // Ray intersection with the resolved free surface. The chart uses
 // the two absolute coordinates on the dominant planetary face, in SI.
 // Vertices are fixed in the world. The observer only chooses a window.
@@ -358,7 +359,9 @@ struct ShorePatch {
     }
     // Returns true when the whole sheet is there. Nobody holds the guard while working.
     // An exception leaves with the thread it met. The others get false and begin a new sheet.
-    bool help(const Frame& f,const shoal::Response* chart,Crew& crew){
+    IN_WATER bool help(const Frame& f,const shoal::Response* chart,Crew& crew)
+#ifdef PART_WATER
+    {
         if(crew.ready.load(std::memory_order_acquire))return true;
         constexpr int bundle=4;
         std::unique_lock<std::mutex> lock(crew.guard);
@@ -403,6 +406,9 @@ struct ShorePatch {
         }
         return true;
     }
+#else
+    ;
+#endif
     // Enter at the highest possible crest. Traverse only the projected
     // cells on the ray. Within a bilinear cell the clearance is exactly
     // quadratic in distance, including the curvature of this planet.

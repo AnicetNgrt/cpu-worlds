@@ -157,7 +157,9 @@ struct Skyline {
         // has classified the crew, another lens may only share a frame
         // that is known to have no peer records.
         std::atomic<bool> reusable{false};
-        Transport(int id,const Camera& c,Pt eye,double zoom,const conurbation::Town* town):
+        IN_RAIL Transport(int id,const Camera& c,Pt eye,double zoom,const conurbation::Town* town)
+#ifdef PART_RAIL
+        :
             direction(c.forward),axes(town?town->chart():coordinate(id)),
             library(town?conurbation::book(*town):nullptr),atlas(library?*library:get(id),eye,zoom){
             const int body=id;
@@ -168,7 +170,12 @@ struct Skyline {
             }
             if(!c.count)reusable.store(true,std::memory_order_relaxed);
         }
-        void move(int body,const Camera& c,Pt eye,double zoom,const conurbation::Town* town){
+#else
+        ;
+#endif
+        IN_RAIL void move(int body,const Camera& c,Pt eye,double zoom,const conurbation::Town* town)
+#ifdef PART_RAIL
+        {
             if(town)conurbation::travel(atlas,eye,zoom,c.preciseTime());
             else{
                 bool routed=metro::Board::routePolicy()&1;
@@ -180,6 +187,9 @@ struct Skyline {
             }
             if(c.count&&!offboard)reusable.store(true,std::memory_order_release);
         }
+#else
+        ;
+#endif
     };
     const conurbation::Town* town;
     std::shared_ptr<Transport> transport;

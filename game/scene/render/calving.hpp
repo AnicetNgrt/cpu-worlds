@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included inside peri::geo::loft::Air. Positions, speeds, acceleration
 // and time in this file are in metres, seconds and body-centred axes.
     skylight::Expansion overcast{};
@@ -302,7 +303,9 @@
     // Intersect a convex ice fragment as clipped slabs in the
     // tumbling local basis. Preserve the active entry face and the
     // optical path between entry and exit, including the near plane.
-    inline F shards(int x,int y,V d,F pixel,V& color,F& depth)const{
+    IN_LOFT F shards(int x,int y,V d,F pixel,V& color,F& depth)const
+#ifdef PART_LOFT
+    {
         if(rubble.empty())return 0;
         const auto& group=rubble[(y/binHeight)*width+x/binWidth];
         if(group.empty())return 0;
@@ -505,3 +508,6 @@
         }
         return alpha;
     }
+#else
+    ;
+#endif

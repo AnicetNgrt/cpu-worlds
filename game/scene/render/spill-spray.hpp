@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included inside Garden after the shared droplet transport.
 struct MappedSpill {
     hydro::trunks::Section<float> section;
@@ -332,7 +333,9 @@ void mappedSpray(const Camera& c,const Frame& f,const MappedSpill& reach){
             wind,split,root,key,head,carry,span,tu,height,duration,duration,length,dpass,y,imbalance,true);
     }
 }
-void surveySpray(const Camera& c,const Frame& f,bool awake){
+IN_SPROUT void surveySpray(const Camera& c,const Frame& f,bool awake)
+#ifdef PART_SPROUT
+{
     if(shard!=0||!hydro::trunks::atlas.data||!f.chart.active)return;
     const auto& chart=f.chart;
     // The local hydro window has only a contact halo. Include every
@@ -374,3 +377,6 @@ void surveySpray(const Camera& c,const Frame& f,bool awake){
     }
     if(!awake&&spray.empty()&&plumes.empty())leafColumns=0;
 }
+#else
+;
+#endif

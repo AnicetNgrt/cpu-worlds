@@ -302,8 +302,8 @@ struct LampLight {
         if(rule){alignas(64) float m[civcity::most],k[civcity::most]{};std::memcpy(m,&away_,sizeof away_);bool some=false;for(int i=0;i<int(sizeof(F)/sizeof(float));++i)some|=(k[i]=civcity::asStar(m[i]))!=1;if(some){F lift;std::memcpy(&lift,k,sizeof lift);own=own*lift;}else if(!stored)return incidentAll(p,n,view,rough,receiver);}
         auto sum=incidentAll(p,n,view,rough,receiver);sum.front=sum.front*own;sum.back=sum.back*own;return sum;
     }
-    IN_NEWCITY metropolis::LampFlux incidentAll(V p,V n,V,F,F receiver=F(-1))const
-#ifdef PART_NEWCITY
+    IN_CITYLIGHT metropolis::LampFlux incidentAll(V p,V n,V,F,F receiver=F(-1))const
+#ifdef PART_CITYLIGHT
     {
         const auto turn=[&](V v){return V(dot(v,V(x)),dot(v,V(y)),dot(v,V(z)));};const F away=len(p);const V at=turn(p)+V(eye),m=turn(n);metropolis::LampFlux sum;constexpr int lanes=int(sizeof(F)/4);
         // Compute the cell of each receiver once. Visit distinct cells

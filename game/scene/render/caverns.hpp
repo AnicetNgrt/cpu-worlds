@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "void-store.hpp"
 // The exterior and interior use a single signed volume. The ordinary
 // terrain is its basement. Subtracting the hydraulic void preserves
@@ -443,7 +444,9 @@ struct View {
     Vec a{},b{},c{},up{},origin{};
     float cell=1,fade=1,beamFraction=1;
     Bounds box{},shadowBox{};
-    void init(const Camera& view,int left,int right,int first,int last){
+    IN_LOFT void init(const Camera& view,int left,int right,int first,int last)
+#ifdef PART_LOFT
+    {
         if(!atlas.words||view.nearBody!=0)return;
         double eye[3]={view.nearEye[0]*1.e6,view.nearEye[1]*1.e6,view.nearEye[2]*1.e6};
         double radial=eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2];
@@ -496,6 +499,9 @@ struct View {
         float t=std::clamp(float((7890.-std::sqrt(best))/2600.),0.f,1.f);
         fade=t*t*(3-2*t);
     }
+#else
+    ;
+#endif
     inline V local(V d)const{return {dot(d,V(a)),dot(d,V(b)),dot(d,V(c))};}
     inline V world(V p)const{return V(a)*p.x+V(b)*p.y+V(c)*p.z;}
     template<bool full,bool receiveOnly=false> inline Sample sample(V point)const{
@@ -561,7 +567,9 @@ struct View {
         V transfer=V(sqrtF(t.x),sqrtF(t.y),sqrtF(t.z));
         color=mix(color,color*transfer,mask(F(fade),close));
     }
-    inline void draw(int x,int y,V d,F pixel,V& color,F& depth)const{
+    IN_LOFT void draw(int x,int y,V d,F pixel,V& color,F& depth)const
+#ifdef PART_LOFT
+    {
         if(!grid||!shadowBox.row(y)||!shadowBox.packet(x))return;
         V p=origin,r=local(d);
         F first=.001f,bound=depth*(1.e6f/cell),last=bound;
@@ -635,5 +643,8 @@ struct View {
             depth=sel(hit,mix(beyond,contact,alpha),depth);
         }
     }
+#else
+    ;
+#endif
 };
 }

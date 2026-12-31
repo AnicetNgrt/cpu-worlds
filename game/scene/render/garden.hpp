@@ -2014,11 +2014,11 @@ struct Garden {
         const float out=std::sqrt(dot3(side,side));
         return step(scale(squatUp,rise*squat),side,out>1.e-6f?laid(rise,out)/out:1.f);
     }
-    IN_GARDEN void sprout(Vec root,Vec up,Vec east,Vec north,Vec breeze,float size,
+    IN_SPROUT void sprout(Vec root,Vec up,Vec east,Vec north,Vec breeze,float size,
                 float patchTone,float fade,Dice dice,int layer,float distance,float marsh,float shore,
                 heath::Dye<float> dye,Vec site,float patchiness,bool aquatic=false,
                 const Colony::Trait* inherited=nullptr,const Verge* edge=nullptr)
-#ifdef PART_GARDEN
+#ifdef PART_SPROUT
     {
         if(!aquatic&&layer>0&&shore==0.f&&Colony::enabled()){
             auto trait=inherited?*inherited:Colony::choose(site,patchTone,marsh,patchiness,stress,dye,dice.h,layer);
@@ -4239,8 +4239,8 @@ struct Garden {
         if(open&&zone>0.f)q.culm=grassPigment(site);
     }
     // kept: where the strip of seeds keeps this plant, if it may be written.
-    IN_GARDEN void shoot(const Germ& record,const Camera& c,Vec donor={},double donorMetres=-1.,Stock* kept=nullptr)
-#ifdef PART_GARDEN
+    IN_SPROUT void shoot(const Germ& record,const Camera& c,Vec donor={},double donorMetres=-1.,Stock* kept=nullptr)
+#ifdef PART_SPROUT
     {
         const auto& site=record.site;
         auto& local=view;
@@ -4640,8 +4640,8 @@ struct Garden {
         for(int k=1;k<slices;++k)for(const auto& q:helper[k-1]->falls)
             cascade(q.site,q.base,q.dist,q.seed,c.preciseTime());
     }
-    IN_GARDEN void sow(const Camera& c,const Frame& frame,const bool rings)
-#ifdef PART_GARDEN
+    IN_SPROUT void sow(const Camera& c,const Frame& frame,const bool rings)
+#ifdef PART_SPROUT
     {
         falls.clear();
         soilDisks.clear();soilCount=0;

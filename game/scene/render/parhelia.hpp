@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Scattering in the two suspended particle populations. The diffuse
 // mass transport uses a reduced extinction for the unresolved forward
 // lobe. The brightest paths resolve refraction in hexagonal ice Ih.
@@ -8,7 +9,9 @@ struct Crystals {
     V up,glow{0};
     F elevation,altitude,light,sun,crystal,drift,height,quiet;
     F grazing,orientation,transition;
-    void init(const Camera& c,const geo::Frame& f){
+    IN_LOFT void init(const Camera& c,const geo::Frame& f)
+#ifdef PART_LOFT
+    {
         if(!valid()||f.clearance>14500.f)return;
         up=V(f.up);
         auto u=sample(up,c.preciseTime());
@@ -30,6 +33,9 @@ struct Crystals {
         grazing=transmit((drift+crystal)/sqrtF(sq(elevation)+.000763f));
         on=true;
     }
+#else
+    ;
+#endif
     // Fits to finite equant prisms traced to 32 interfaces, including
     // unpolarized Fresnel weights. The two paths cross side-side and
     // side-base faces respectively. Angular coordinates are linearized

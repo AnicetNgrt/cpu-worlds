@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Included in peri::geo after the solar atlas. All light fits use the
 // existing atmospheric solution and the same simulation time as the view.
 namespace skylight {
@@ -434,7 +435,9 @@ struct Dome: Expansion {
             complete.store(true,std::memory_order_release);
         });
     }
-    static std::shared_ptr<const Dome> forGround(const Frame& f,double time){
+    IN_AIR static std::shared_ptr<const Dome> forGround(const Frame& f,double time)
+#ifdef PART_AIR
+    {
         if(f.id==0){if(f.altitude>=84000.f)return {};}
         else if(f.id<3||f.id>4||f.altitude>=152000.f)return {};
         const auto& state=atmosphere::fields[0];
@@ -462,6 +465,9 @@ struct Dome: Expansion {
         out->collaborate();
         return out;
     }
+#else
+    ;
+#endif
 };
 struct Illumination {
     V environment,ambient;
@@ -610,7 +616,9 @@ inline V surfaceSky(const Frame& f,V dp,V up,V ray,F h,F width){
 // Atmospheric transmission along the *light* path. Height, gas and
 // cloud density are tied to the receiver, even when it is off camera in
 // a secondary ray. The chord lengths include planetary curvature.
-inline F directFar(const Frame& f,V n,F h){
+IN_ROCKS F directFar(const Frame& f,V n,F h)
+#ifdef PART_ROCKS
+{
     const bool fire=f.id==3;
     F angle=dot(n,key());
     if(!any(angle>0))return 0;
@@ -648,6 +656,9 @@ inline F directFar(const Frame& f,V n,F h){
     F cover=transmit((fire?24.f:62.f)*(high-low)*cloud);
     return mask(power*cover,angle>0);
 }
+#else
+;
+#endif
 
 inline F direct(const Frame& f,V n,F h,V dp){
     if(!f.dome)return directFar(f,n,h);

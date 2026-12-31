@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 // Intersect the actual quays, piles and pressure hulls with the physical
 // water plane. In harbour coordinates +Y is local up. The cuts depend on
 // the common city graph and replicated vessel poses, never a camera image.
@@ -350,7 +351,9 @@ struct Harbor {
         }
 #endif
     }
-    static std::shared_ptr<Harbor> get(const std::shared_ptr<const colonies::District>& d){
+    IN_RAIL static std::shared_ptr<Harbor> get(const std::shared_ptr<const colonies::District>& d)
+#ifdef PART_RAIL
+    {
         struct Record {
             std::weak_ptr<const colonies::District> key;
             std::shared_ptr<Harbor> field;
@@ -364,6 +367,9 @@ struct Harbor {
         next={d,std::make_shared<Harbor>(*d)};
         return next.field;
     }
+#else
+    ;
+#endif
     // A pier is an occluder for the wave and for both stars. Shadow
     // queries use the exact same fixed / moving geometry as the district.
     static std::array<F,2> occlusion(const colonies::District& district,V d,F t,F width,V up,F alpha){
@@ -378,8 +384,10 @@ struct Harbor {
         out[1]=district.rays.companion(p,n,cone);
         return out;
     }
-    static __attribute__((noinline)) V mirror(const void* ptr,V ambient,V location,V beam,V normal,
-                                               F pixel,F roughness,F coverage){
+    IN_RAIL static V mirror(const void* ptr,V ambient,V location,V beam,V normal,
+                                               F pixel,F roughness,F coverage)
+#ifdef PART_RAIL
+    {
         const auto& d=*static_cast<const colonies::District*>(ptr);
         if(!d.rays.ready())return ambient;
         V p=d.rays.eye+d.tangent(location),ray=d.tangent(beam);
@@ -405,6 +413,9 @@ struct Harbor {
                     smooth(8.f,3.f,pixel)*smooth(7100.f*7100.f,5900.f*5900.f,dot(p,p)),seen);
         return sel(seen,daylight::root(mix(ambient*ambient,surface*surface,fade)),ambient);
     }
+#else
+    ;
+#endif
     static geo::Anchorage ask(const void* ptr,V ray,F pixel){
         const auto& h=*static_cast<const Harbor*>(ptr);
         using namespace civic::haven;

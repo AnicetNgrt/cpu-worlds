@@ -16,6 +16,7 @@
 #include "valley.hpp"
 #include "showers.hpp"
 #include "aurora.hpp"
+#include "parhelia.hpp"
 namespace peri::geo {
 #define FRAME(rooting,point) extern template void Frame::init<rooting,void,point>(int,double,double,double,const nursery::Roots*,int);
 FRAME(false,false) FRAME(false,true) FRAME(true,true)

@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "fauna-screen.hpp"
 
 namespace peri::fauna {
@@ -12,7 +13,9 @@ struct Surface {
     F thin=0.f;
     static V unit(V a){return a*(1.f/sqrtF(hi(1.e-16f,dot(a,a))));}
     static V clean(V c){return V(sat(c.x),sat(c.y),sat(c.z));}
-    explicit Surface(const Hit& hit,F angle){
+    IN_FAUNA explicit Surface(const Hit& hit,F angle)
+#ifdef PART_FAUNA
+    {
         if(!any(absF(hit.material-float(Tissue::spray))>.5f)){
             normal=hit.normal;color=hit.tint;film=V(0);
             fibre=V(0);gloss=.842f;aperture=1.f;roughness=.229f;anisotropy=0.f;
@@ -299,6 +302,9 @@ struct Surface {
             colourFilm(air,sail,lure,skin,ridge,groove+.83f*tissues,dot,shaft);
         }
     }
+#else
+    ;
+#endif
     template<class A,class B,class C>
     void colourFilm(A air,B sail,C lure,F skin,F detail,F groove,F spots,F rays){
         auto coat=air|sail|lure;

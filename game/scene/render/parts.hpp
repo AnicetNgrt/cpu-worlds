@@ -39,6 +39,10 @@
 #define PART_CROWD
 #define PART_PLANTING
 #define PART_TABLES
+#define PART_START
+#define PART_CITYLIGHT
+#define PART_RAIL
+#define PART_SPROUT
 #else
 #define PART_BODY [[gnu::used,gnu::noinline]] inline
 #endif
@@ -151,4 +155,24 @@
 #define IN_PLANTING PART_BODY
 #else
 #define IN_PLANTING
+#endif
+#ifdef PART_START
+#define IN_START PART_BODY
+#else
+#define IN_START
+#endif
+#ifdef PART_CITYLIGHT
+#define IN_CITYLIGHT PART_BODY
+#else
+#define IN_CITYLIGHT
+#endif
+#ifdef PART_RAIL
+#define IN_RAIL PART_BODY
+#else
+#define IN_RAIL
+#endif
+#ifdef PART_SPROUT
+#define IN_SPROUT PART_BODY
+#else
+#define IN_SPROUT
 #endif

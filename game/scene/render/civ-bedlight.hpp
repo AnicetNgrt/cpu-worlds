@@ -1,3 +1,4 @@
+#include "parts.hpp"
 // Inside peri::civcitydraw. Only a submitted, matched bed top reaches this
 // receiver. Colour is supplied by the actual wild material APIs. A planter
 // contributes its body, access to water, planting area and local light.
@@ -94,7 +95,9 @@ struct Contact {
     // h.t measures distance along the original, unit ray. Do this part
     // before projecting onto a local map. A float planet position loses
     // the entire thickness of a typical planter.
-    bool trace(const Eye& e,const civcity::Hits& h,const civcity::Rays& ray,unsigned bits){
+    IN_CITYLIGHT bool trace(const Eye& e,const civcity::Hits& h,const civcity::Rays& ray,unsigned bits)
+#ifdef PART_CITYLIGHT
+    {
         if(!e.source)return false;
         bool found=false;
         for(int i=0;i<lanes;i++){
@@ -177,6 +180,9 @@ struct Contact {
         }
         return found;
     }
+#else
+    ;
+#endif
     // Places in the clouds light their own surfaces; there only the colour of the soil is ours.
     static void dress(const Eye& e,civcity::Hits& h,const civcity::Rays& ray,unsigned bits){
         if(!e.source||!littered())return;
@@ -197,9 +203,11 @@ struct Contact {
             h.rough[i]=1.f;
         }
     }
-    __attribute__((noinline)) geo::seedbedLight::BedPower sample(
+    IN_CITYLIGHT geo::seedbedLight::BedPower sample(
             const geo::Frame& f,const geo::Intersection& point,V d,V ng,V flat,
-            F level,F pixel,foliage::Field& field,F white,F amber,F opening)const{
+            F level,F pixel,foliage::Field& field,F white,F amber,F opening)const
+#ifdef PART_CITYLIGHT
+    {
         using namespace geo;
         auto active=occupied>0.f;
         Intersection hit=point;
@@ -296,6 +304,9 @@ struct Contact {
         if(masked){power.total=V(4.f,0.f,4.f);power.rho=V(0);power.primary=power.companion=power.diffuse=V(0);}
         return power;
     }
+#else
+    ;
+#endif
     void apply(const geo::seedbedLight::BedPower& p,V d,F t,V reflected,
                const peri::civ::LampLight* local,Lit& lit){
         auto use=occupied>0.f;

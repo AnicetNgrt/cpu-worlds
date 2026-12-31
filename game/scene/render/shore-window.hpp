@@ -1,3 +1,4 @@
+#include "parts.hpp"
 // An optically narrow view can resolve the full point of contact when
 // the observer is too far away to stand on the corresponding pressure
 // grid. Place that same grid at the footprint on the mean sphere. The
@@ -95,8 +96,10 @@ struct WaterWindow {
             return b.source.sample(b.source.data,q+V(b.delta),width);
         }
     };
-    static std::shared_ptr<const WaterWindow> get(const Camera& c,const Frame& f,
-                               const std::shared_ptr<const void>& harbor={}){
+    IN_WATER static std::shared_ptr<const WaterWindow> get(const Camera& c,const Frame& f,
+                               const std::shared_ptr<const void>& harbor={})
+#ifdef PART_WATER
+    {
         Aim aim;
         if(!aim.select(c,f))return {};
         // The hydraulic survey depends only on the physical site,
@@ -183,6 +186,9 @@ struct WaterWindow {
         return task->result;
         }
     }
+#else
+    ;
+#endif
     inline F influence(V p)const{return weight*water.influence(p-V(offset));}
     inline F wetting(V p)const{return weight*water.line(p-V(offset));}
 

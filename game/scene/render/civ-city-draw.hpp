@@ -87,7 +87,9 @@ struct VesperSky {
 void domeAt(const Camera& c,const double* at,std::array<float,3>& to);      // scene.cpp. at: metres, the world's axes. First number below 0: not known, the formulas hold
 inline const std::array<float,3> noDome{{-1.f,0.f,0.f}};
 inline thread_local std::array<float,3> vesperDome=noDome;      // of the place being drawn; set wherever `here` is
-inline void otherWorld(foliage::Field& q,V up,F metres,float seconds){
+IN_CITYLIGHT void otherWorld(foliage::Field& q,V up,F metres,float seconds)
+#ifdef PART_CITYLIGHT
+{
     const int id=home();q.normal=up;q.sun=key();q.amber=sunlight();q.first[0]=q.first[1]=q.first[2]=V(0);q.wet=q.coverage=q.moment=0;q.orbital=nullptr;q.onSite.mask=0;q.diffuse=V(0);q.sector[0]=q.sector[1]=F(0);q.aperture=nullptr;(void)seconds;      // the field is kept per thread: nothing of the world drawn before may stay
     const F mu=dot(up,q.sun),mu2=dot(up,q.amber),day=smooth(-.115f,.047f,mu),day2=smooth(-.041f,.029f,mu2);
     const float w=geo::shadeworld::watts(),w2=geo::shadeworld::companion();V main(0),second(0),sky(0),ground(.14f);bool solved=false;
@@ -110,14 +112,17 @@ inline void otherWorld(foliage::Field& q,V up,F metres,float seconds){
     q.keyLight=main;q.red=second;q.primary=any((main.x+main.y+main.z)>1.e-6f);q.warm=any((second.x+second.y+second.z)>1.e-6f);
     q.up=sky;q.down=ground*(main*sat(mu)+second*sat(mu2)+sky);q.rim=(q.up+q.down)*.5f;q.fill=foliage::display(q.up);q.sunRGB=foliage::display(q.keyLight);
 }
+#else
+;
+#endif
 inline void lightAt(foliage::Field& q,V up,F metres,float seconds,const pelagic::Eclipse* eclipse,F width){
     if(home()==0){q.at(up,hi(7790.f,metres),seconds,eclipse,width);planetlight::apply(q,up,hi(7790.f,metres),seconds);}else otherWorld(q,up,metres,seconds);
 }
 // Pelagos stands in Cinder's sky and lights its nights. Without the shadow of mountains; the open share of the sky stands for it.
 inline V glowOf(V n,V up,F metres,float seconds){return home()==2?geo::planetglow::irradiance(seconds,n,up,metres):V(0);}
 // Before the first garden is made: closes the engine's ground for wild plants and stones where we build, and plants our beds.
-IN_NEWCITY void settle()
-#ifdef PART_NEWCITY
+IN_START void settle()
+#ifdef PART_START
 {
     if(!civcity::ready()){                                       // places are listed but not prepared: untouched nature; the picture tool prepares by itself
         const char* q=std::getenv("PERI_CIV_PREPARE");if(!q||*q!='1')return;civcity::prepareAll();
@@ -436,7 +441,9 @@ struct Lamps {
 // Each town's first list with lamps and that of the day are made here, before the first picture. The lamps of its other hours are only noted;
 // their lists are made after the town's first picture, on idle time (Lamps::Ahead). A picture that needs one earlier makes it itself.
 // Answers with a view of every place by day, for what else is made before the first picture (town-tables.hpp).
-inline std::vector<std::shared_ptr<const civcity::View>> warmLamps(){
+IN_CITYLIGHT std::vector<std::shared_ptr<const civcity::View>> warmLamps()
+#ifdef PART_CITYLIGHT
+{
     static std::mutex one;std::lock_guard<std::mutex> hold(one);std::vector<std::shared_ptr<const civcity::View>> places;int body=0;double m[3],half=0;const char* own_="1";const bool own=own_&&std::atoi(own_)!=0;      // axis as in civ-turn.hpp
     for(int k=0;civcity::placeAt(k,body,m,half);++k){const peri::civ::Axis axis_=peri::civ::turnAxis(body,own);const double* axis=axis_.q;
         const auto unit=[](std::array<double,3> q){const double l=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]);for(double& e:q)e/=l;return q;};const auto cross=[](const std::array<double,3>& p,const std::array<double,3>& q){return std::array<double,3>{p[1]*q[2]-p[2]*q[1],p[2]*q[0]-p[0]*q[2],p[0]*q[1]-p[1]*q[0]};};
@@ -456,6 +463,9 @@ inline std::vector<std::shared_ptr<const civcity::View>> warmLamps(){
     }
     return places;
 }
+#else
+;
+#endif
 // PERI_CIV_PLATES=FILE: Codex's check. White matt plates up, down and to four sides, by light() above. Numbers must repeat field.ambient(n).
 inline void writePlates(const foliage::Field& field,V up){
     static const char* name=std::getenv("PERI_CIV_PLATES");if(!name)return;static std::mutex one;static bool made=false;std::lock_guard<std::mutex> hold(one);if(made)return;made=true;
@@ -512,12 +522,17 @@ struct City {
     template<class Do> void each(const Do& make)const{{std::optional<metropolis::LampScope> own;alone(own);make(*this,true);}for(const City& q:others){std::optional<metropolis::LampScope> own;q.alone(own);make(q,false);}here=body;vesperDome=skyOwn;}
     // Another world with towns of light: its towns, seen by a camera in its frame; `turn`: how our rays read there.
     struct Abroad {int body=0;bool turned=false;Vec x,y,z;std::shared_ptr<const Weather> air;std::vector<std::shared_ptr<const civcity::View>> away;std::vector<std::array<float,4>> cones;std::vector<float> least;};std::vector<Abroad> abroad;std::shared_ptr<const Weather> ourAir;
-    void overseas(int id,const Camera& q,const Camera& c,bool turned,Vec x,Vec y,Vec z){      // call it with the astronomy of world `id` in force
+    IN_NEWCITY void overseas(int id,const Camera& q,const Camera& c,bool turned,Vec x,Vec y,Vec z)
+#ifdef PART_NEWCITY
+    {      // call it with the astronomy of world `id` in force
         alignas(64) float a[3][civcity::most],b[3][civcity::most];const V k=key(),s=sunlight();give(a[0],k.x);give(a[1],k.y);give(a[2],k.z);give(b[0],s.x);give(b[1],s.y);give(b[2],s.z);const float m[3]={a[0][0],a[1][0],a[2][0]},w[3]={b[0][0],b[1][0],b[2][0]};
         Abroad t;t.body=id;t.turned=turned;t.x=x;t.y=y;t.z=z;t.away=civcity::lightsFrom(q,m,w,geo::shadeworld::sourceRadius(0),geo::shadeworld::sourceRadius(1));if(t.away.empty())return;t.air=mediumOf(q,id);
         for(const auto& v:t.away){float e[4];civcity::coneOf(q,*v,e);t.cones.push_back({e[0],e[1],e[2],e[3]});t.least.push_back(.5f*civcity::metresTo(q,*v)*1e-6f);}
         if(!ourAir&&c.nearBody>=0&&c.nearBody<=4)ourAir=mediumOf(c,c.nearBody);abroad.push_back(std::move(t));
     }
+#else
+    ;
+#endif
     // given: worlds whose towns are in the pixel already; only: this world alone, its air comes later; ours: put our own air in front.
     void beyond(V d,F width,V& color,F depth,unsigned given=0,int only=-1,bool ours=true)const{
         static const std::shared_ptr<const Weather> later;
@@ -590,7 +605,9 @@ struct City {
         });
         drawn=job->sky;
     }
-    V gasField(foliage::Field& field,V d,F t)const{                  // returns the local up
+    IN_CITYLIGHT V gasField(foliage::Field& field,V d,F t)const
+#ifdef PART_CITYLIGHT
+    {                  // returns the local up
         const V p=gas->fromEye(d*t),up=norm(p),side=norm(cross(up,V(.31f,.12f,.94f)));const F soft(.7f);
         // The drawn sky replaces all three diffuse terms. Above the
         // cloud blend, Context::radiance's directSky is exactly one.
@@ -629,6 +646,9 @@ struct City {
         }
         field.keyLight=above.key;field.red=above.secondary;const auto lit=[](V q){return any(q.x+q.y+q.z>1.e-6f);};field.primary=lit(field.keyLight);field.warm=lit(field.red);return up;
     }
+#else
+    ;
+#endif
     // Before giant.integrate(), which then puts the real cloud in front of us by our depth.
     // For the plants of a place in the clouds: its own suns and sky, the shade of its own walls, and what lies behind the leaves.
     struct Behind {bool on=false;F hit=0.f,open=1.f;V main=V(0),second=V(0),sky=V(0);};
@@ -709,7 +729,9 @@ struct City {
     }
     // One list of lamps per view. The first strip makes it while the others wait; it goes when its view has gone and the next picture asks.
     // One list per picture, not one per strip. The newest stays until another view comes; older ones live as long as somebody draws with them.
-    static std::shared_ptr<Lamps> lampsOf(const std::shared_ptr<const civcity::View>& view,const Camera& c,const float (&a)[3],const float (&b)[3]){
+    IN_CITYLIGHT static std::shared_ptr<Lamps> lampsOf(const std::shared_ptr<const civcity::View>& view,const Camera& c,const float (&a)[3],const float (&b)[3])
+#ifdef PART_CITYLIGHT
+    {
         using Making=Lamps::Making;Lamps::Shelf& shelf=Lamps::shelfOf(civcity::numberOf(*view));auto& held=shelf.held;auto& dark=shelf.dark;
         const std::array<double,13> key{{c.nearEye[0],c.nearEye[1],c.nearEye[2],c.preciseTime(),double(c.tanHalf),a[0],a[1],a[2],b[0],b[1],b[2],double(civcity::numberOf(*view)),double(civcity::shareOf(*view))/* depends on the height of the picture */}};/* the suns too: the day can move while the scene time stands still */std::promise<std::shared_ptr<Lamps>> promise;
         {std::shared_future<std::shared_ptr<Lamps>> other;{std::lock_guard<std::mutex> hold(shelf.door);
@@ -723,6 +745,9 @@ struct City {
             held.push_back({key,made_});static const size_t many=[]{const char* q=std::getenv("PERI_CIV_HELD");const int n=q?std::atoi(q):4;return size_t(n<1?1:n>4?4:n);}();shelf.newest.first[shelf.newest.second++%many]=made_;};
         try{auto made=make(view,c,shelf);over(made,true);promise.set_value(made);return made;}catch(...){over(nullptr,false);promise.set_exception(std::current_exception());throw;}
     }
+#else
+    ;
+#endif
     // The list itself. Null: no lamp burns in this view.
     static std::shared_ptr<Lamps> make(const std::shared_ptr<const civcity::View>& view,const Camera& c,Lamps::Shelf& shelf){
         Lamps::Ahead::get().seen(civcity::numberOf(*view));std::unique_lock<std::mutex> gate(shelf.gate);
@@ -777,7 +802,9 @@ struct City {
         return t;
     }
     // The places of another world, seen by a camera in its frame. Call it with that world's astronomy in force. What the near world left in this thread stays as it was.
-    static City remote(const Camera& q,const pelagic::Eclipse& e,float now,civcity::dusk::Suns& theirs){
+    IN_CITYLIGHT static City remote(const Camera& q,const pelagic::Eclipse& e,float now,civcity::dusk::Suns& theirs)
+#ifdef PART_CITYLIGHT
+    {
         const auto drawn=civcity::drawnNow;const auto suns=civcity::dusk::suns();const int was=here,wasShade=shadeHere;
         if(!civcity::anySeen(q))return City{};
         // Every strip of a picture has the same camera, clock and suns: the first one prepares, the others take its answer.
@@ -791,6 +818,9 @@ struct City {
         {auto w=std::make_shared<Whole>();w->key=mine;w->city=t;w->suns=theirs;w->city.eclipse=nullptr;for(City& o:w->city.others)o.eclipse=nullptr;std::lock_guard<std::mutex> hold(door);for(size_t i=held.size();i--;)if(held[i].expired())held.erase(held.begin()+std::ptrdiff_t(i));held.push_back(w);t.whole=std::move(w);}
         return t;
     }
+#else
+    ;
+#endif
     static void pack(civcity::Rays& r,V d,F metres,F pixel){give(r.d[0],d.x);give(r.d[1],d.y);give(r.d[2],d.z);give(r.far,metres);give(r.pixel,pixel);}
     // a4a82a43f56ca54be: no ground colour behind houses. A first hit found before the ground was coloured; draw() takes it only if traced with the same limits.
     struct Held {civcity::Hits h;alignas(64) float far[civcity::most];unsigned bits=0;bool made=false;};
@@ -871,7 +901,9 @@ struct City {
     static bool hiding(){static const bool on=[]{const char* p="1";return p&&*p=='1';}();return on;}
     // PERI_CIV_WASH: what this picture's water needs to ask about our walls. False: off, or no place on Pelagos in this view.
     const civwash::Reader* foot=nullptr;
-    bool wash(civwash::Reader& r,const geo::Frame& f,const Camera& cam,double time){
+    IN_NEWCITY bool wash(civwash::Reader& r,const geo::Frame& f,const Camera& cam,double time)
+#ifdef PART_NEWCITY
+    {
         const auto give3=[&](const geo::Frame&,double (&e)[3]){for(int k=0;k<3;++k)e[k]=cam.nearEye[k]*1e6;};
         if(!civwash::on()||!view||gas||body!=0)return false;here=body;vesperDome=skyOwn;const civcity::Chart c=civcity::chart(*view);double o[3],e[3];give3(f,e);
         r.view=view.get();r.frame=&f;r.axes=c;for(int k=0;k<3;++k)r.origin[k]=e[k]-(c.eye[0]*c.east[k]+c.eye[1]*c.up[k]+c.eye[2]*c.north[k]);      // the place is known by where it lies
@@ -879,9 +911,14 @@ struct City {
         r.still=civcity::middle(o)&&std::abs(o[0]-r.origin[0])+std::abs(o[1]-r.origin[1])+std::abs(o[2]-r.origin[2])<20;if(r.still)for(int k=0;k<3;++k)r.origin[k]=o[k];
         for(int k=0;k<3;++k)r.eye[k]=c.eye[k];r.east=V(c.east[0],c.east[1],c.east[2]);r.up=V(c.up[0],c.up[1],c.up[2]);r.north=V(c.north[0],c.north[1],c.north[2]);r.boats(time);r.picture=civwash::pictureNumber(r.number,time,r.eye);foot=&r;return true;
     }
+#else
+    ;
+#endif
     // A speculative packet is also the normal bodies() result, even if a gap
     // or a transmissive lane forces the full terrain pass. Preserve its identity.
-    bool covers(V d,F width,F limit,Held& held,bool checkDepth)const{
+    IN_NEWCITY bool covers(V d,F width,F limit,Held& held,bool checkDepth)const
+#ifdef PART_NEWCITY
+    {
         const int before=here,rule=shadeHere;const auto dome=vesperDome;
         here=body;vesperDome=skyOwn;shadeHere=shade;
         civcity::Rays r;pack(r,d,limit*1.e6f,width);
@@ -915,6 +952,9 @@ struct City {
         }
         return true;
     }
+#else
+    ;
+#endif
     // PERI_CIV_POINTS: lamps smaller than a pixel. The switch belongs to the place in view; `away`: the other places on this body, as points only.
     static bool pointed(const civcity::View& v){const char* p="1";return p&&std::atoi(p)==1;}
     // The air at the eye depends on the place of the eye, the clock and the weather alone. The first call of a picture makes it, the others take it.
@@ -1280,7 +1320,9 @@ struct City {
         color=foliage::display(all);
     }
     // Last thing before the film: light in the air, over land, houses, plants, water and sky alike.
-    void airOne(V d,F width,V& color,F depth)const{here=body;vesperDome=skyOwn;if(dots)points(*view,clearAir,d,width,color,depth,depth,0,true,false);
+    IN_NEWCITY void airOne(V d,F width,V& color,F depth)const
+#ifdef PART_NEWCITY
+    {here=body;vesperDome=skyOwn;if(dots)points(*view,clearAir,d,width,color,depth,depth,0,true,false);
         // PERI_CIV_SKY=FILE: brightness of the visible sky before the film, and the light the field gives open ground. For measuring only; draws nothing different.
         static std::FILE* const sky=[]{const char* q=std::getenv("PERI_CIV_SKY");return q?std::fopen(q,"w"):nullptr;}();
         if(sky){
@@ -1303,6 +1345,9 @@ struct City {
         civcity::Rays r;pack(r,d,lo(1.e9f,depth*1.e6f),width);alignas(64) float add[3][civcity::most]{};if(!civcity::air(*view,r,lanes,add))return;
         const V more=take(add);color=sel((more.x+more.y+more.z)>0.f,foliage::display(color*color+more),color);
     }
+#else
+    ;
+#endif
     std::array<F,2> groundOne(V d,F t,F alpha,F width,LandSky* terrain)const{here=body;vesperDome=skyOwn;                         // our shadow on land and plants
         alignas(64) float a[civcity::most],b[civcity::most],use[civcity::most];civcity::Rays r;pack(r,d,t*1.e6f,width);give(use,alpha);
         unsigned which=0;for(int i=0;i<lanes;++i)which|=unsigned(use[i]>0)<<i;if(!which)return {F(1),F(1)};
@@ -1321,7 +1366,9 @@ struct City {
                 hit|=(civcity::blocked(*view,p,n)&((1u<<n)-1))<<k;}
             return hit;});
     }
-    void skyAt(V d,F t,unsigned which)const{
+    IN_CITYLIGHT void skyAt(V d,F t,unsigned which)const
+#ifdef PART_CITYLIGHT
+    {
         // Share of the sky that houses leave free, for the plants' light: stored values, and 64 rays of 80 m, spread by the cosine about the vertical, where none is stored. From 5 cm before the leaf.
         float* sky=peri::civ::plantSky();
         static const bool only=std::getenv("PERI_PLANT_SKY")!=nullptr;      // TRIAL: rays for everything, to compare
@@ -1362,6 +1409,9 @@ struct City {
             }
         }
     }
+#else
+    ;
+#endif
 };
 #include "civ-far-store.hpp"
 #include <condition_variable>
@@ -1537,9 +1587,19 @@ struct Remote {
     // What the usual way draws already is not drawn a second time.
     void leave(const City& city){const auto drawn=[&](int n){if(city.view&&civcity::numberOf(*city.view)==n)return true;for(const City& o:city.others)if(o.view&&civcity::numberOf(*o.view)==n)return true;return false;};for(size_t i=towns.size();i--;)if(drawn(towns[i].place))towns.erase(towns.begin()+std::ptrdiff_t(i));}
     // On the camera's own world a town small in the picture gets the same average as one on another world; the wide ones stay with the usual way.
-    void share(City& city,const Camera& q){city.averaged.clear();for(size_t i=towns.size();i--;){FarOne& t=towns[i];const float wide=t.across/(2.f*q.tanHalf/q.h);t.whole=1.f-std::min(std::max((wide-96.f)/96.f,0.f),1.f);if(t.whole<1.f&&FarOne::close()>1.f){const float each=t.metres(2.f*q.tanHalf/q.h)/FarOne::wall();t.looks_=t.whole*64.f+(1.f-t.whole)*FarOne::close();t.whole=std::max(t.whole,each>1.f?1.f:0.f);}if(t.whole>0.f||t.stored(2.f*q.tanHalf/q.h)>0.f)city.averaged.push_back(t.place);else towns.erase(towns.begin()+std::ptrdiff_t(i));}}
+    IN_NEWCITY void share(City& city,const Camera& q)
+#ifdef PART_NEWCITY
+    {city.averaged.clear();for(size_t i=towns.size();i--;){FarOne& t=towns[i];const float wide=t.across/(2.f*q.tanHalf/q.h);t.whole=1.f-std::min(std::max((wide-96.f)/96.f,0.f),1.f);if(t.whole<1.f&&FarOne::close()>1.f){const float each=t.metres(2.f*q.tanHalf/q.h)/FarOne::wall();t.looks_=t.whole*64.f+(1.f-t.whole)*FarOne::close();t.whole=std::max(t.whole,each>1.f?1.f:0.f);}if(t.whole>0.f||t.stored(2.f*q.tanHalf/q.h)>0.f)city.averaged.push_back(t.place);else towns.erase(towns.begin()+std::ptrdiff_t(i));}}
+#else
+    ;
+#endif
     std::vector<FarOne> towns;const pelagic::Eclipse* dark=nullptr;float moment=0;
-    bool apart(const Camera& q,const pelagic::Eclipse& e,float now){std::vector<civcity::FarTown> to;const int n=civcity::seenTowns(q,to);if(n<0)return false;std::sort(to.begin(),to.end(),[](const auto& a,const auto& b){const auto l=[](const auto& t){return t.way[0]*t.way[0]+t.way[1]*t.way[1]+t.way[2]*t.way[2];};return l(a)>l(b);});for(const auto& t:to)towns.emplace_back(q,t);dark=&e;moment=now;return true;}
+    IN_NEWCITY bool apart(const Camera& q,const pelagic::Eclipse& e,float now)
+#ifdef PART_NEWCITY
+    {std::vector<civcity::FarTown> to;const int n=civcity::seenTowns(q,to);if(n<0)return false;std::sort(to.begin(),to.end(),[](const auto& a,const auto& b){const auto l=[](const auto& t){return t.way[0]*t.way[0]+t.way[1]*t.way[1]+t.way[2]*t.way[2];};return l(a)>l(b);});for(const auto& t:to)towns.emplace_back(q,t);dark=&e;moment=now;return true;}
+#else
+    ;
+#endif
     int body=0;bool turned=false;Vec x,y,z;City city;civcity::dusk::Suns suns;std::vector<std::array<float,4>> balls;      // balls: way to each place and the sine of its radius
     // Made by the first ray that passes one of its towns, in the astronomy of its own world. A strip without such a ray pays nothing.
     std::optional<Camera> later;const pelagic::Eclipse* shadow=nullptr;float clock=0;
@@ -1559,7 +1619,9 @@ struct Remote {
 };
 // Shared incident-light meter for a surface camera among buildings.
 // The same eye and motion time can have different astronomical dates.
-inline float eyeShade(const City& city,const Camera& c,const geo::Frame& frame,const pelagic::Eclipse& eclipse){
+IN_NEWCITY float eyeShade(const City& city,const Camera& c,const geo::Frame& frame,const pelagic::Eclipse& eclipse)
+#ifdef PART_NEWCITY
+{
     if(!city||city.gas||city.body!=c.nearBody)return 0.f;
     struct Seen {std::vector<double> key;float value;};static std::mutex gate;static std::vector<Seen> seen;
     std::vector<double> key{c.nearEye[0],c.nearEye[1],c.nearEye[2],c.preciseTime(),
@@ -1606,6 +1668,9 @@ inline float eyeShade(const City& city,const Camera& c,const geo::Frame& frame,c
     }
     if(seen.size()>=16)seen.erase(seen.begin());seen.push_back({key,value});return value;
 }
+#else
+;
+#endif
 // DAYLIGHT IN A CLOSED HALL. The scene gives daylight in suns (white in full sun = 1.36, about 130,000 lux) and lamps so that white under 250 lux = 1: one linear picture, two scales, 382 apart. In the open the eye's own opening bridges them.
 // In a hall that the sun reaches only by an opening nothing did: 930 lux at noon were shown darker than 60 lux of lamps. For an eye in a closed hall all light of sun and sky on built things is therefore brought to the lamps' scale,
 // (x 382), and then EVERYTHING the eye sees there, daylight, lamps, glass, mist and the land behind, is dimmed alike by E = 1/(1+382 y/m), but never so far that sunlight is shown darker than in the open (382 E >= 1, softly): lamps and daylight keep their real ratio. The light of Pelagos on Cinder is left as it was: it is worked out without shadows and would paint hard patches into a shaft at night. y: mean daylight that comes to the eye from 384 fixed directions of the real scene, m: mean of a day picture. Depends on place and time only: same for every look, strip and player. The meter is told how bright the daylight in the hall is now shown (Iris::addLight, a70b), or the eye would open twice at dusk. Both factors go to 1 with the closedness of the room: no line at a door; nothing changes in the open.

@@ -215,7 +215,9 @@ struct Block {
         cover=mask(sat(.5f+.5f*(far-near)/span)*opacity,possible&(far>near)&(near<stop)&(far>passed));
         if(any(cover>0))weather<false>(d*near-centre,d,near*pixel,near,far,cover,normal);
     }
-    inline F shadow(V receiver,F pixelSize,F need=F(1))const{
+    IN_ROCKS F shadow(V receiver,F pixelSize,F need=F(1))const
+#ifdef PART_ROCKS
+    {
         V delta=V(centre)-receiver;
         V sun=key();
         F along=dot(delta,sun);
@@ -259,6 +261,9 @@ struct Block {
         }
         return coverage;
     }
+#else
+    ;
+#endif
 };
 #include "crownshade.hpp"
 #include "basalt-flux.hpp"

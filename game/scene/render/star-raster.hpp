@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "catalogue.hpp"
 
 namespace peri::stellar {
@@ -136,8 +137,10 @@ struct StarRaster {
     int stride=0;
     std::vector<Span> spans;
     std::vector<uint32_t> offsets,ids,next;
-    bool build(const SphereGroups& sphere,const Detector& camera,Window bounds,
-               const Camera* source=nullptr,int chart=5){
+    IN_GIANT bool build(const SphereGroups& sphere,const Detector& camera,Window bounds,
+               const Camera* source=nullptr,int chart=5)
+#ifdef PART_GIANT
+    {
         const float f=camera.focal;
         if(!(f>=256.f&&f<500000.f))return false;
         box=bounds;
@@ -230,6 +233,9 @@ struct StarRaster {
         }
         return true;
     }
+#else
+    ;
+#endif
     inline V render(const Sky& sky,V d,F cone,const Detector& camera,int x,int y)const{
         const int address=(x-box.left)/lanes+((y-box.top)/rows)*stride;
         const uint32_t first=offsets[address],last=offsets[address+1];

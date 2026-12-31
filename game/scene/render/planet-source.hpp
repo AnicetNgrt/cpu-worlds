@@ -1,7 +1,10 @@
+#include "parts.hpp"
 // Angular emission, measured at the centre of Pelagos. Compute this once
 // per shutter and thread. No gaze, observer altitude or near-body filter
 // belongs in the cache key. The foreground atmosphere is applied later.
-inline const SkyWorlds& planetField(const Camera& c){
+IN_LIGHT const SkyWorlds& planetField(const Camera& c)
+#ifdef PART_LIGHT
+{
     using D=Crescent::D;
     const double t=c.preciseTime();
     const double solar=ephemeris::solarTime(t);
@@ -68,6 +71,9 @@ inline const SkyWorlds& planetField(const Camera& c){
     auto& mine=history.table[history.cursor];history.cursor=(history.cursor+1)%8;mine=std::move(fresh);
     return mine->light;
 }
+#else
+;
+#endif
 inline void bindPlanets(const Camera& c){
     if(!planetReach()||!landEnabled()||!seePlanets()||!ephemeris::enabled()||
        !ephemeris::compact()||!ephemeris::travelling())return;

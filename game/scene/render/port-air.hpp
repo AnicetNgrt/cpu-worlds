@@ -2,6 +2,7 @@
 // Treat suspended particles in the lower port air as a finite column.
 // The position, illumination and water supply use planet coordinates.
 #pragma once
+#include "parts.hpp"
 #include "retirement.hpp"
 namespace peri::colonies {
 struct PortAir {
@@ -10,7 +11,9 @@ struct PortAir {
     F extinction=0;
     bool enabled=false;
     V orient(V d)const{return box.id==0?coastLocal(d):local(d);}
-    void prepare(int id,const Camera& c,int x0,int x1,int y0,int y1){
+    IN_RAIL void prepare(int id,const Camera& c,int x0,int x1,int y0,int y1)
+#ifdef PART_RAIL
+    {
         if(retirement::portsClosed())return;
         const bool giant=id==1;
         const Pt reference=giant?Up*(16.+altitude):civic::haven::up*10.00779;
@@ -85,6 +88,9 @@ struct PortAir {
         sky=sky*albedo;
         enabled=true;
     }
+#else
+    ;
+#endif
     inline void transport(int x,int y,V dir,F end,V& color)const{
         if(!enabled||!box.row(y)||!box.packet(x))return;
         V d=orient(dir),ray=d*scale;

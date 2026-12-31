@@ -1,3 +1,4 @@
+#include "parts.hpp"
 // A 16 x 8 bin is the smallest area common to the crown, leaf and
 // undergrowth lists. Record which construction shards have a non-empty
 // list. The individual masks, transparent layers and depth tests still run
@@ -37,7 +38,9 @@ inline void openRow(int row)const{
 }
 // For those who read the lists without asking for the activity.
 inline void openAt(int y)const{if(chartWidth)openRow((y>>4)-(band.first>>4));}
-__attribute__((noinline)) void makeRow(int row)const{
+IN_PLANTING void makeRow(int row)const
+#ifdef PART_PLANTING
+{
     auto& g=gates[row];
     std::unique_lock<std::mutex> hold(g.guard);
     while(g.next<nParts){
@@ -56,6 +59,9 @@ __attribute__((noinline)) void makeRow(int row)const{
     }
     g.done.wait(hold,[&]{return g.ready.load(std::memory_order_relaxed);});
 }
+#else
+;
+#endif
 void openInventory(){
     chartX=band.left>>4;chartY=band.first>>3;
     chartWidth=((band.right+15)>>4)-chartX;chartHeight=((band.last+7)>>3)-chartY;

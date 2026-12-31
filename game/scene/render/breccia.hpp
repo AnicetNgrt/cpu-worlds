@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
     // Resolve the stony and partly molten fraction as convex fragments.
     // Motion stretches a fragment along its instantaneous velocity.
     // Preserve the second moment and renormalise the projected coverage.
@@ -17,7 +18,9 @@
         if(parcels.size()>count)
             parcels.back().facet={a.single(),b.single(),float(radius)};
     }
-    [[gnu::noinline]] inline F breccia(int x,int y,V d,F pixel,V& color,F& depth)const{
+    IN_LOFT F breccia(int x,int y,V d,F pixel,V& color,F& depth)const
+#ifdef PART_LOFT
+    {
         const auto& group=rubble[(y/binHeight)*width+x/binWidth];
         if(group.empty())return 0;
         V front(0),back(0),sun=key();
@@ -113,3 +116,6 @@
         depth=mix(nearest,rear,last/hi(.00001f,alpha));
         return alpha;
     }
+#else
+    ;
+#endif

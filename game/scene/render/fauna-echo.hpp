@@ -1,9 +1,12 @@
+#include "parts.hpp"
 // Called once after reflection and local wave displacement, before
 // Fresnel weighting. The ocean continues to own the glint, shore, ice,
 // attenuation of the water column, and bleaching by air and foam.
-static void reflect(const Optics& port,const Incident& field,V eye,V ray,V n,
+IN_FAUNA static void reflect(const Optics& port,const Incident& field,V eye,V ray,V n,
                     F range,F roughness,F coverage,V& environment,
-                    F& obscuredWhite,F& obscuredAmber){
+                    F& obscuredWhite,F& obscuredAmber)
+#ifdef PART_FAUNA
+{
     const auto& group=*static_cast<const HabitatWater*>(port.owner);
     const auto& bin=group.packet(port.x,port.y);
     auto active=(coverage>0.f)&(range>.002f);
@@ -83,3 +86,6 @@ static void reflect(const Optics& port,const Incident& field,V eye,V ray,V n,
     V adjusted=geo::submerged::positiveRoot(mix(environment*environment,bounced,fraction));
     environment=sel(fraction>0.f,adjusted,environment);
 }
+#else
+;
+#endif

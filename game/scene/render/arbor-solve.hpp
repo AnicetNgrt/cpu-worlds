@@ -188,7 +188,9 @@ struct GroveReturn {
     ;
 #endif
 };
-inline void bindLand(const Camera& c,const geo::Frame& f,GroveReturn::Planet receiver=nullptr){
+IN_LIGHT void bindLand(const Camera& c,const geo::Frame& f,GroveReturn::Planet receiver=nullptr)
+#ifdef PART_LIGHT
+{
     if(!landEnabled()||f.altitude>=84000.f||c.nearBody!=0||!::ephemeris::enabled())return;
     // The local beams may be unchanged while the sky dome sees new aerosol,
     // a pressure front or a changing neighbour. Use one key in both caches.
@@ -210,4 +212,7 @@ inline void bindLand(const Camera& c,const geo::Frame& f,GroveReturn::Planet rec
     flux.reflectLand();
     flux.fill=display(flux.up);
 }
+#else
+;
+#endif
 }

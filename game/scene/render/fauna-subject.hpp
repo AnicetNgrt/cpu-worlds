@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include "fauna-refract.hpp"
 namespace peri::fauna {
 struct HabitatWater:Roll {
@@ -6,8 +7,10 @@ struct HabitatWater:Roll {
     using Optics=geo::littoral::passage::Optics;
     using Incident=geo::littoral::Incident;
     static constexpr float edge=.005f;
-    static void below(Optics& port,const Incident& power,V eye,V ray,V n,V wave,F depth,F share,
-                      F surface,F length,F pixel,F pigment,F sediment,F warmth,bool bands,V& body){
+    IN_FAUNA static void below(Optics& port,const Incident& power,V eye,V ray,V n,V wave,F depth,F share,
+                      F surface,F length,F pixel,F pigment,F sediment,F warmth,bool bands,V& body)
+#ifdef PART_FAUNA
+    {
         const auto& group=*static_cast<const HabitatWater*>(port.owner);
         const auto& bin=group.packet(port.x,port.y);
         auto live=(share>0.f)&(length>.00026f);
@@ -64,6 +67,9 @@ struct HabitatWater:Roll {
         auto raw=geo::submerged::positiveRoot(mix(body*body,wet,a));
         body=sel(a>0.f,raw,body);
     }
+#else
+    ;
+#endif
 #include "fauna-echo.hpp"
     static F disturb(const Optics& port,V p,F span,F share,V& wave,F& variance){
         const auto& group=*static_cast<const HabitatWater*>(port.owner);

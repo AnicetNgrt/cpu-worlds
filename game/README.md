@@ -7,7 +7,7 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 | [`page/`](page/) | What the browser loads: 13 files. `flight.js` steers, `tiles.js` shows the picture, `zoom.js` and `loadmap.js` are panels |
 | [`server/`](server/) | The gateway, `main.mjs`. It holds the players, moves them, gives work to the workers and sends pictures to the page |
 | [`worker/`](worker/) | The program on every drawing VM, `server/main.cpp`. It takes jobs, calls the renderer and encodes video |
-| [`scene/`](scene/) | The renderer: `render/scene.cpp` and about 680 headers. Land, sea, air, clouds, plants, rock, light. Compiled in 23 parts side by side: [`parts/`](scene/parts/), explained in [`parts.hpp`](scene/render/parts.hpp) |
+| [`scene/`](scene/) | The renderer: `render/scene.cpp` and about 680 headers. Land, sea, air, clouds, plants, rock, light. Compiled in 28 parts side by side: [`parts/`](scene/parts/), explained in [`parts.hpp`](scene/render/parts.hpp) |
 | [`core/`](core/) | The part of the renderer written in Rattle: terrain heights, surfaces, haze, water. `entry.h` is its door |
 | [`places/`](places/) | Towns and ships, each compiled on its own. [`places.json`](places/places.json) lists them |
 | [`cable/`](cable/), [`traffic/`](traffic/) | The ring and its cars, and the traffic between towns |

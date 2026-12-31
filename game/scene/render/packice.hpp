@@ -1,3 +1,4 @@
+#include "parts.hpp"
 // Included from terrain.hpp within peri::geo.
 // A plate overlain by recent snow floats near the hydrostatic waterline.
 // Deformation at converging seams builds a bright sail. Diverging
@@ -192,7 +193,9 @@ inline ThermalPack surface(const Frame& f,const Intersection& hit,V d){
 // Gate on the actual angular cone and water column. A telephoto
 // barrel retains the same physical aperture across the terrain horizon.
 // At grazing incidence the oblique footprint can only be larger.
-inline void contact(const Frame& f,const Horizon* horizon,V d,Intersection& hit,Prepared* prepared=nullptr){
+IN_WATER void contact(const Frame& f,const Horizon* horizon,V d,Intersection& hit,Prepared* prepared=nullptr)
+#ifdef PART_WATER
+{
     if(prepared)prepared->ready=false;
     F width=hit.t*(1.e6f*f.projection/2.52f);
     F delta=(f.level-7790.f-hit.field.lake)+hit.field.raw;
@@ -224,6 +227,9 @@ inline void contact(const Frame& f,const Horizon* horizon,V d,Intersection& hit,
     hit.dp=mix(hit.dp,base.dp+tangent*slip,cap);
     hit.field.raw=mix(hit.field.raw,base.field.raw+raw*slip,cap);
 }
+#else
+;
+#endif
 __attribute__((noinline)) inline V material(const Frame& f,const Intersection& hit,V d,V ng,V c,
        const climate::Air& air,F warmth,F ice,F land,F h,F grain,F visibility,F terminator,F pixel,
        summit::Light rays,const littoral::Swash::Plate* source=nullptr){

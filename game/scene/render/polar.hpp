@@ -376,7 +376,9 @@ struct Horizon {
             _mm512_storeu_ps(dst,mix(old,fine,key.lens.arrival).v);
         }
     }
-    explicit Horizon(const Key& k,const Frame& f,std::shared_ptr<Relief> shared={}):relief(std::move(shared)),key(k),frame(f){
+    IN_ROCKS explicit Horizon(const Key& k,const Frame& f,std::shared_ptr<Relief> shared={})
+#ifdef PART_ROCKS
+    :relief(std::move(shared)),key(k),frame(f){
         // Keep the omnidirectional broad phase local. Actual primary
         // samples and secant refinements resolve their own catchment.
         frame.radialProfile=true;
@@ -547,6 +549,9 @@ struct Horizon {
         for(int p=0;p<levels;++p)searchRows[p]=solveRows(p);
         if(!kept&&relief&&bands)relief->keep(place);
     }
+#else
+    ;
+#endif
     struct Bisect {
         int upper,iterations;
     };
@@ -1744,7 +1749,9 @@ struct Horizon {
 #else
     ;
 #endif
-    inline F relight(F az,F rank,F fraction)const{
+    IN_ROCKS F relight(F az,F rank,F fraction)const
+#ifdef PART_ROCKS
+    {
         // A rounded rank cannot stand in for the fractional crossing.
         // Recover only its integral interval and use the exact weight
         // saved in place of the old illumination.
@@ -1776,6 +1783,9 @@ struct Horizon {
         }
         return value;
     }
+#else
+    ;
+#endif
 };
 IN_GROUND std::shared_ptr<Horizon> horizonFor(const Camera& c,const Frame& f,PolarLens* detector=nullptr)
 #ifdef PART_GROUND

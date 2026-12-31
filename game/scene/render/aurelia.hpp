@@ -1,4 +1,5 @@
 #pragma once
+#include "parts.hpp"
 #include <memory>
 #include <mutex>
 #include <new>
@@ -229,7 +230,9 @@ struct Aurelia {
         return (c+volume*(.092f+.042f*night))*(1-.6f*hot)+glow*hot;
     }
 #include "convection.hpp"
-    inline void trace(V d,F pixel,V& color,F& depth)const{
+    IN_GIANT void trace(V d,F pixel,V& color,F& depth)const
+#ifdef PART_GIANT
+    {
         if(atmosphere::fields[1].valid()){
             volume(d,pixel,color,depth);
             return;
@@ -362,5 +365,8 @@ struct Aurelia {
         color=bright+color*sat(1-opacity);
         depth=first;
     }
+#else
+    ;
+#endif
 };
 }
