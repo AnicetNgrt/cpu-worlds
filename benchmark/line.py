@@ -459,7 +459,7 @@ def alone(db, job):
     if how := db.execute("select how from handed where job=? and language='cpp' and how != 'done'", (job,)).fetchone():
         for r in db.execute("select flight, language, n from result where job=? and language != 'cpp'", (job,)).fetchall():
             db.execute('delete from result where job=? and language=?', (job, r['language']))
-            again(db, tuple(r), 'the C++ run beside it did not count', math.inf if how['how'] == 'wrong' else AGAIN)
+            again(db, tuple(r), 'the C++ run beside it did not count', AGAIN if how['how'] == 'failed' else math.inf)
 
 
 def back(vms):
