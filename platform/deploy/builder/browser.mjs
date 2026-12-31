@@ -1,20 +1,26 @@
 // A real Chrome that plays the game, for the builder. Each player gets a window of its own.
 import {spawn} from 'node:child_process';
-import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, writeFileSync, rmSync, readFileSync} from 'node:fs';
+import {HOME, SSH} from './remote.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (ms, what, p) => { let t; return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(Error(`${what}: nothing after ${ms / 1000} s`)), ms))]).finally(() => clearTimeout(t)); };
 const GAME = '(window.perihelion ?? frames[0]?.perihelion)'; // the game runs inside a frame that renews it
 
-// SECURE: pages without https that may use the video decoder all the same, such as a gateway on the private network
+// SECURE: pages without https that may use the video decoder all the same, such as a gateway on the private network. Such a Chrome runs on the VM `tester` of ~/cpuw/machines.json,
+// near the gateway and with nothing else to do: this VM is 35 ms away and once stood still for 1.5 s, and that looked like a fault of the version
 export async function browser(secure) {
-  const home = mkdtempSync('/tmp/cpuw-chrome-');
-  const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run',
+  const {tester} = JSON.parse(readFileSync(HOME + '/machines.json', 'utf8')), there = secure && tester, port = there ? 20000 + Math.floor(Math.random() * 20000) : 0;
+  const home = there ? '/tmp/cpuw-chrome-' + port : mkdtempSync('/tmp/cpuw-chrome-');
+  const flags = ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run',
     '--disable-background-networking', '--disable-component-update', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling',
     '--ignore-certificate-errors', // the test link signs for itself
     ...(secure ? ['--unsafely-treat-insecure-origin-as-secure=' + new URL(secure).origin] : []),
-    '--remote-debugging-port=0', '--user-data-dir=' + home, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
-  const address = await within(20000, 'Chrome', new Promise(r => { let s = ''; chrome.stderr.on('data', d => { const m = (s += d).match(/ws:\/\/\S+/); if (m) r(m[0]); }); }));
+    '--remote-debugging-port=' + port, '--user-data-dir=' + home, 'about:blank'];
+  // With a terminal (-tt) the Chrome over there ends with this connection
+  const chrome = there ? spawn('ssh', [...SSH, '-tt', '-L', `${port}:127.0.0.1:${port}`, 'user@' + tester, `google-chrome ${flags.join(' ')} & p=$!; trap 'kill -9 $p; sleep .3; rm -rf ${home}; exit' HUP TERM EXIT; wait`], {stdio: ['pipe', 'pipe', 'ignore']})
+    : spawn('google-chrome', flags, {stdio: ['ignore', 'ignore', 'pipe']});
+  const address = await within(20000, 'Chrome', new Promise(r => { let s = ''; (chrome.stderr ?? chrome.stdout).on('data', d => { const m = (s += d).match(/ws:\/\/\S+/); if (m && /[\r\n]/.test(s.slice(m.index))) r(m[0]); }); }));
   const ws = new WebSocket(address);
   await within(5000, 'Chrome', new Promise(r => ws.onopen = r));
   let last = 0;
@@ -75,5 +81,5 @@ export async function browser(secure) {
       async screen(file) { writeFileSync(file, Buffer.from((await call('Page.captureScreenshot', {format: 'jpeg', quality: 90}, sessionId)).data, 'base64')); },
     };
   }
-  return {player, close() { chrome.kill('SIGKILL'); setTimeout(() => rmSync(home, {recursive: true, force: true}), 300); }};
+  return {player, close() { chrome.kill(there ? 'SIGTERM' : 'SIGKILL'); if (!there) setTimeout(() => rmSync(home, {recursive: true, force: true}), 300); }};
 }

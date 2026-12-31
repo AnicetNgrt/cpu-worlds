@@ -444,7 +444,7 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // ~/cpuw/machines.jsonl, the newest state is in machines-now.json, without addresses, for the dashboard.
 // A worker with less than 3 GB left starts again before the system kills it. One at a time: the others draw meanwhile.
 // The hosts under all these VMs, as the first four groups of their IPv6 address, are in ~/cpuw/hosts-away.json: heavy jobs of the project stay off them.
-const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19;
+const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19, LOADING = 600; // seconds that a worker may take from its start until it draws, usually 300
 // Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
 // than the middle one, or has a bad line (see `lines`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
 // over what it had begun, as long as ENOUGH of them draw. Then the version is filled up to WANT from ~/cpuw/waiting.json, addresses of VMs that `bank` took in and that have nothing
@@ -455,7 +455,7 @@ async function exchange(rows) {
   const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
   const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
   if (slot === 'live' || slot === null) return;
-  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), faults = r => r.silent ? ['silent'] : [r.away && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.late > LATE && 'late'].filter(Boolean);
+  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.late > LATE && 'late'].filter(Boolean);
   for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
   for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
   const bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => v.every(x => x.includes(f))); });
