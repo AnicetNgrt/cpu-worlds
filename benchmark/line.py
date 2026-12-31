@@ -13,6 +13,7 @@ line.py state                  one line of JSON: runs waiting, running and done,
 line.py library LANGUAGE NAME  the C library of the VM that built a program: that of the C++ program is the one that every VM must have
 line.py alarm WHY              what the page says is wrong ("" when it is over)
 line.py back VM...             their VMs stand on hosts of the live game and are deleted: their runs wait again
+line.py leave VM...            there are too many VMs: these end when their run is done
 line.py save ADDRESS           where a copy of queue.db goes every hour, over ssh
 line.py report SECONDS         how well the last SECONDS went
 
@@ -909,6 +910,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if why := ', '.join([f'{its} instead of {wanted}'] * (wanted not in (None, its)) + lacks):
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False, 'why': why}
+        if db.execute('select 1 from vm where name=? and back=3', (vm,)).fetchone():
+            db.execute('update vm set left=? where name=?', (now, vm))
+            return {'go': False, 'why': 'there are too many VMs'}
         if new and self.poor(db, say, now):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
             return {'go': False}
@@ -1262,6 +1266,10 @@ if __name__ == '__main__':
         print('{}')
     elif do == 'back':
         back(rest)
+        print('{}')
+    elif do == 'leave':
+        with database() as db:
+            db.executemany('update vm set back=3 where name=? and left is null', [(vm,) for vm in rest])  # it hears so when it asks for work
         print('{}')
     elif do == 'apart':
         tools(apart=rest)

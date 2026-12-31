@@ -10,7 +10,7 @@ CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are ther
 limit in any case.
 A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
 """
-import base64, calendar, contextlib, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
+import base64, calendar, collections, contextlib, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -24,7 +24,7 @@ LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
 STAGE = {}  # {language: what its build waits for}, for the log
 PLUG = 180  # seconds that a plug stays at most
-PLUGS = 300  # of them at once
+PLUGS = 20  # of them at once, among the MOST
 REST = 300  # seconds after a batch with fewer than one in ten on other hosts, until a big one is tried again
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
 DRAWN = ['game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # what a picture is made of. line.py has the same for each program
@@ -267,10 +267,10 @@ class Releases:
         for c in checks:
             if f"{c['commit']}.ask" in files:
                 self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, **(c['pictures'] or {})}, files)
-                if c['passed'] is not False and c['against'] and not c['pictures'] and c['commit'] not in self.compared:
+                if c is checks[0] and c['passed'] is not False and c['against'] and not c['pictures'] and c['commit'] not in self.compared:  # people look at the version asked for last
                     if self.begin('sheets', self.sheets, private, c['commit'], c['against']):
                         self.compared.add(c['commit'])
-                    elif c is checks[0]:  # the version asked for last does not wait for the sheets of one before it
+                    else:  # it does not wait for the sheets of one before it
                         self.ended.add('sheets')
                         boat('ssh', private['BENCH_VM'], "pkill -f '^python3 [b]ench/source/benchmark/sheets.py' || true")
         self.tell(private, checks)
@@ -431,15 +431,15 @@ class Keeper:
 
     def __init__(self):
         self.step, self.since, self.quiet, self.low, self.told = len(STEPS) - 1, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
-        self.made, self.away, self.hosts, self.mute = [], {}, set(), set()  # mute: whose worker never asked for work
+        self.made, self.away, self.hosts, self.mute, self.leaving = [], {}, set(), set(), set()  # mute: whose worker never asked for work
         self.apart, self.asked, self.rest, self.harm = None, 0, 0, 0  # asked: when the last batch was; until when few VMs are asked for: after a bad batch, after plugs that harmed the game
 
     def turn(self):
         private = settings()
-        now = line(private, 'state')
-        everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
+        now = collections.defaultdict(lambda: None, line(private, 'state'))  # for a moment the queue may be older than this program
+        everyone = json.loads(boat('list', '--json', '--filter', 'rpte'))['sandboxes']  # running, being prepared, and those that ended with an error
         there = [v for v in everyone if v['labels'].get('job') == JOB and v['id'] not in private.get('BENCH_LENT', '').split()]  # a label stays for life, so those that work for others now stand in the private env
-        broken = [v for v in there if v['state'] == 'error']
+        broken = [v for v in there if v['state'] == 'error' and v['id'] not in self.away]
         if broken:
             print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
         born = {v['id']: calendar.timegm(time.strptime(v['createdAt'][:19], '%Y-%m-%dT%H:%M:%S')) for v in there}
@@ -462,12 +462,19 @@ class Keeper:
         self.made = [m for m in self.made if m[0] > time.time() - 300]
         if len(stay) >= most or self.rest > time.time() or self.harm > time.time():
             plugs = []
+        plugs = sorted(plugs, key=lambda v: born[v['id']])[-min(PLUGS, max(0, MOST - len(stay))):] if len(stay) < MOST else []
         end = [v for v in near if v not in plugs]
         if end + broken:
             line(private, 'back', *(v['subdomain'] for v in end + broken))
-        self.away.update({v['id']: time.time() for v in end})
+        self.away.update({v['id']: time.time() for v in end + broken})
+        crowd = collections.Counter(host(v) for v in stay if v['ip'])
+        work = sorted((v for v in stay if v['id'] not in self.leaving), key=lambda v: -crowd[host(v)] if v['ip'] else 0)
+        if len(work) > MOST:  # each goes when its run is done, those that share a host first
+            many = work[:len(work) - MOST]
+            line(private, 'leave', *(v['subdomain'] for v in many))
+            self.leaving.update(v['id'] for v in many)
         delete([v for v in over if v not in near] + end)
-        need = max(0, min(most - len(stay), 3 * most - sum(n for _, n in self.made), PLUGS - len(plugs)))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
+        need = max(0, min(most - len(stay) - len(plugs), 3 * most - sum(n for _, n in self.made)))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
         if max(self.rest, self.harm) > time.time():
             need = min(need, 10)
         if now['brake']:
