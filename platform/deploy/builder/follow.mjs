@@ -10,10 +10,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms)), get = u => fetch(u, {si
 const route = () => LINK === 'test' ? readFileSync(H + '/test-route', 'utf8') : execFileSync('ssh', ['-i', process.env.HOME + '/.ssh/cpuw', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', 'user@10.88.0.4', 'cat cpuw/route'], {timeout: 8000}).toString();
 const version = s => { try { return JSON.parse(readFileSync(`${H}/slot${s}.json`, 'utf8')).version; } catch { return null; } };
 const lost = h => h.drawing?.lost ?? h.sharing?.poly?.guard?.deaths ?? 0; // a dealer of tiles counts them itself, versions before it in the guard
-let slot = null, down = 0, few = 0, deaths = 0, seen = new Map;
-async function back(why) {
+let slot = null, down = 0, few = 0, deaths = 0, tried = 0, seen = new Map;
+async function back(why, slow) { // who only gets slow pictures never goes to a version with fewer VMs, or to the old game
   say('ALL BACK', why);
-  for (const to of ['back', 'live']) try { say(execFileSync('node', [import.meta.dirname + '/game.mjs', 'turn', to, LINK, why, 'true'], {timeout: 30000}).toString().trim()); break; } catch (e) { say(e.message.slice(-300)); }
+  for (const to of slow ? ['back'] : ['back', 'live']) try { say(execFileSync('node', [import.meta.dirname + '/game.mjs', 'turn', to, LINK, why, slow ? 'slow' : 'true'], {timeout: 30000}).toString().trim()); break; } catch (e) { say(e.message.slice(-300)); }
   slot = null;
 }
 for (let k = 0; ; k++) {
@@ -43,7 +43,7 @@ for (let k = 0; ; k++) {
       if (k % 20 === 0) say(id, 'pictures/s last minute', rate.toFixed(2), 'longest wait so far', (p.gap / 1000).toFixed(1), 's', 'VMs', s.elastic?.active, 'of', h.nodes.length, 'lost by hosts', h.nodes.map(n => n.vcpu?.lost));
     }
     if (now.length) look(slot, version(slot), h, now, say);
-    if (flying && 2 * Math.max(waiting, slow) > flying) { await back(`${Math.max(waiting, slow)} of ${flying}: ${why}`); continue; }
+    if (flying && 2 * Math.max(waiting, slow) > flying && t - tried > 60000) { tried = t; await back(`${Math.max(waiting, slow)} of ${flying}: ${why}`, 2 * waiting <= flying); continue; }
     if (lost(h) > deaths) { deaths = lost(h); say('A DRAWING VM WAS LOST', deaths, 'suspects', h.sharing?.poly?.guard?.suspects); }
     if (k % 300 === 0) say('open', version(slot), 'came', seen.size, 'VMs', h.nodes.length, 'old game has', (await get('http://10.88.0.4:8088/health').catch(() => ({}))).pilots);
   }

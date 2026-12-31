@@ -445,11 +445,13 @@ const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.
 // On the players' link a version needs the benchmark's yes in ~/cpuw/checks unless players had it before or it is the emergency version (book.safe). One with a ~/cpuw/trains/VERSION/no never gets there, also not as the way back.
 async function turn(slot, link = 'link', why = 'a new version was put in', by_itself = false) {
   const refused = v => { try { return readFileSync(`${HOME}/trains/${v}/no`, 'utf8').trim() || 'no'; } catch { return null; } };
-  if (slot === 'back') { // to the last version players had before this one that nobody said no to, wherever it is loaded, if it draws
+  if (slot === 'back') { // to the last version players had before this one that nobody said no to, wherever it is loaded, if it draws with ENOUGH VMs. If none has them: to the one with the most
     const at = await serving(link), had = [...new Set(turns(link).map(t => t.version).reverse())].filter(v => v && v !== read(at)?.version && !refused(v));
+    const draws = async s => Math.min(ENOUGH, drawing(await health(s).catch(() => ({connected: []})))); // a player gets no more
+    let most = by_itself === 'slow' ? await draws(at) - 1 : 4; // slow pictures do not get faster with fewer VMs
     slot = null;
-    for (const v of had) { const s = SLOTS.find(s => s !== at && read(s)?.version === v); if (s !== undefined && drawing(await health(s).catch(() => ({connected: []}))) >= 5) { slot = s; break; } }
-    if (slot === null) throw Error(`None of the versions before stands ready. The old game: turn live ${link}`);
+    for (const v of had) { const s = SLOTS.find(s => s !== at && read(s)?.version === v), n = s === undefined ? 0 : await draws(s); if (n > most) { slot = s; most = n; } }
+    if (slot === null) throw Error(`None of the versions before stands ready${by_itself === 'slow' ? ' with as many VMs' : ''}. The old game: turn live ${link}`);
   }
   if (slot !== 'live') await through(slot, 'front');
   const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
