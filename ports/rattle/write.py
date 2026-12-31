@@ -2,9 +2,9 @@
 """write.py OUT [UNIT...]   turns the streams of ports/translate into Rattle source.
 
 Each function becomes one Rattle function with real loops and blocks, and vectors stay vectors. Functions that are the same
-in several units are written once. A unit becomes the crate UNIT_d, with what its parts share, and parts UNIT_0, UNIT_1...
-that compile independently. See README.md."""
-import collections, concurrent.futures, functools, hashlib, itertools, json, multiprocessing, os, re, struct, subprocess, sys, threading
+in several units are written once. A unit becomes crates UNIT_NAME that compile independently, each with a crate UNIT_NAME_d that
+declares what others call. Nothing in them comes from a running number, so a change reaches few of them. See README.md."""
+import collections, concurrent.futures, functools, hashlib, itertools, json, multiprocessing, os, pickle, re, struct, subprocess, sys, threading
 
 sys.path.append(f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/translate')
 import by_hand
@@ -19,7 +19,8 @@ EACH = CASTS - {'bitcast', 'mask'} | {
     'add', 'sub', 'mul', 'and', 'or', 'xor', 'shl', 'lshr', 'ashr', 'udiv', 'urem', 'sdiv', 'srem', 'fadd', 'fsub', 'fmul', 'fdiv', 'frem', 'fneg', 'fabs', 'sqrt', 'fma', 'floor', 'ceil', 'ftrunc',
     'rint', 'round', 'copysign', 'minnum', 'maxnum', 'smin', 'smax', 'umin', 'umax', 'uadd.sat', 'usub.sat', 'sadd.sat', 'ssub.sat', 'ctlz', 'cttz', 'ctpop', 'bswap', 'bitreverse', 'fshl', 'fshr',
     'select', 'splat', 'copy', 'load', 'store', 'mload', 'mstore', 'gather', 'lookup', 'scatter', 'scalef', 'ptradd'}
-PART = 12000  # operations in one crate: about 15 s of compiling
+PART = 12000  # operations in one crate, more or less
+PLACES = 64  # units that a table has room for
 
 
 @functools.lru_cache(None)
@@ -927,13 +928,17 @@ def out_of(name, args, rets, first, before, target):
     return f'#[inline]\npub {head(name, args, rets).replace("(", "(" + first, 1)} {{ unsafe {{ {before}{call} }} }}'
 
 
+def crate(unit):
+    return unit.replace('-', '_')
+
+
 def lines(path):
     with open(path) as f:
         return [json.loads(line) for line in f]
 
 
 def piece(job):
-    """The functions of one piece of a stream: (name, operations, without clean loops, its text, what the text refers to). The
+    """The functions of one piece of a stream: (name, C++ name, operations, without clean loops, its text, what the text refers to). The
     text has @0@, @1@... where it refers to data (d) or calls (c), in the order in which they turn up, and @n@ for its name."""
     path, offset, length = job
     with open(path, 'rb') as f:
@@ -947,7 +952,7 @@ def piece(job):
             try:
                 refs = {}
                 text = re.sub('@([dc][^@]+)@', lambda m: f'@{refs.setdefault(m[1], len(refs))}@', f.text())
-                out.append((f.name, sum(len(b['ops']) for b in f.f['blocks']), f.tangled, text, list(refs)))
+                out.append((f.name, f.f['original'], sum(len(b['ops']) for b in f.f['blocks']), f.tangled, text, list(refs)))
             except Exception as e:
                 failed.append(f"{f.name} {f.f['original']}: {type(e).__name__} {e}")
     sys.setrecursionlimit(1000000)
@@ -958,6 +963,33 @@ def piece(job):
     if failed:
         raise RuntimeError('\n'.join(failed[:5]))
     return out
+
+
+def kept(jobs, pool, folder):
+    """(unit, functions) for each piece of each unit. A unit's text is kept until its stream or this program changes."""
+    os.makedirs(folder, exist_ok=True)
+    with open(__file__, 'rb') as f:
+        program = f.read()
+    todo = []
+    for unit, pieces in jobs:
+        stream = hashlib.sha256(program)
+        for f in ('functions.jsonl.zst', 'parts.tsv'):
+            with open(f'{UNITS}/{unit}/{f}', 'rb') as g:
+                stream.update(hashlib.file_digest(g, 'sha256').digest())
+        path = f'{folder}/{unit}-{stream.hexdigest()[:24]}'
+        todo.append((unit, path, None if os.path.exists(path) else [pool.apply_async(piece, (p,)) for p in pieces]))
+    for unit, path, work in todo:
+        if work:
+            got = [w.get() for w in work]
+            with open(path + '.new', 'wb') as f:
+                pickle.dump(got, f, pickle.HIGHEST_PROTOCOL)
+            os.replace(path + '.new', path)
+        else:
+            with open(path, 'rb') as f:
+                got = pickle.load(f)
+            os.utime(path)
+        for functions in got:
+            yield unit, functions
 
 
 def short(unit):
@@ -990,13 +1022,13 @@ def save(path, data):
 
 
 TOP = '#![dialect(Rust)]\n#![targets("x86_64-linux")]\n#![allow(warnings)]\nuse px::*;\nuse core::mem::MaybeUninit;\nuse core::simd::*;\nuse core::simd::prelude::*;\nuse core::sync::atomic::Ordering;\n'
-F = collections.namedtuple('F', 'name unit ops tangled shape refs')
+F = collections.namedtuple('F', 'name unit original ops tangled shape refs')
 
 
 class Program:
     """All functions that C++ can reach, and which of them are the same."""
 
-    def __init__(self, names):
+    def __init__(self, names, texts):
         jobs, self.units, self.text, self.all = [], names, {}, {}
         with concurrent.futures.ThreadPoolExecutor() as pool:
             self.short = {f: what for found in pool.map(short, names) for f, what in found.items()}
@@ -1004,7 +1036,7 @@ class Program:
         exports = []
         for n in names:
             with open(f'{UNITS}/{n}/parts.tsv') as f:
-                jobs += [(n, (f'{UNITS}/{n}/functions.jsonl.zst', int(r[2]), int(r[3]))) for r in map(lambda l: l.split('\t'), f.read().splitlines()[1:])]
+                jobs.append((n, [(f'{UNITS}/{n}/functions.jsonl.zst', int(r[2]), int(r[3])) for r in map(lambda l: l.split('\t'), f.read().splitlines()[1:])]))
             for s in lines(f'{UNITS}/{n}/signatures.jsonl'):
                 self.signature[s['name']] = s['args'], s['rets']
                 if s['export']:
@@ -1017,11 +1049,11 @@ class Program:
             for g in lines(f'{UNITS}/{n}/globals.jsonl'):
                 self.data[n][g['base']] = self.data[n].get(g['base'], 0) + 1
         with multiprocessing.Pool(maxtasksperchild=8) as pool:
-            for (n, _), got in zip(jobs, pool.imap(piece, [j for _, j in jobs])):
-                for name, ops, tangled, text, refs in got:
+            for n, got in kept(jobs, pool, texts):
+                for name, original, ops, tangled, text, refs in got:
                     shape = hashlib.sha256(text.encode()).digest()
                     self.text.setdefault(shape, text)
-                    self.all[name] = F(name, n, ops, tangled, shape, refs)
+                    self.all[name] = F(name, n, original, ops, tangled, shape, refs)
         self.by_hand(names)
         self.exports, seen = exports, set(exports)
         todo = list(seen)
@@ -1031,7 +1063,7 @@ class Program:
             todo += new
         self.all = {n: f for n, f in self.all.items() if n in seen}
         self.classes()
-        self.slots()
+        self.names()
 
     def by_hand(self, names):
         """A function that by-hand/ has becomes one call into that crate. In parts.tsv the C++ names of data may follow the part's
@@ -1048,7 +1080,7 @@ class Program:
                 text = f'{head("@n@", args, rets)} {{\nby_hand::{part}({", ".join(given)})\n}}\n'
                 shape = hashlib.sha256(text.encode()).digest()
                 self.text[shape] = text
-                self.all[name] = F(name, unit, 1, 0, shape, refs)
+                self.all[name] = F(name, unit, self.all[name].original, 1, 0, shape, refs)
 
     def classes(self):
         """Two functions are the same if their text is, and what they call is the same or a C function with the same arguments.
@@ -1092,135 +1124,146 @@ class Program:
         """Whether functions that several units share find this in a table: data, the bridge's functions and variables of a thread."""
         return r[0] == 'd' or (self.short[r[1:]] == 'own' if r[1:] in self.short else r[1:] in self.service and not self.service[r[1:]])
 
-    def slots(self):
-        """Where each address stands in the tables: the same place in every unit that has the function."""
-        self.slot, self.fill, places = {}, collections.defaultdict(list), {}
-        for one in self.members:
-            m = [self.all[n] for n in self.members[one]]
-            for i, r in enumerate(m[0].refs):
-                if self.listed(r) if one in self.needs else self.short.get(r[1:]) == 'own':
-                    what = tuple((f.unit, f.name[3:-5] if r[0] == 'd' else '', f.refs[i][1:]) for f in m)
-                    if what not in places:
-                        places[what] = len(places)
-                        for unit, base, k in what:
-                            self.fill[unit].append((base, k, places[what]))
-                    self.slot[one, i] = 8 * places[what]
-        self.places = max(1, len(places))
-
-    def write(self, out):
-        os.makedirs(out, exist_ok=True)
-        crate = lambda unit: unit.replace('-', '_')
-        packed, home = [], {}  # (crate, unit, functions)
+    def names(self):
+        """Each function's name in Rattle comes from its name in C++, not from its number in the stream. So a change renames nothing
+        else, and what did not change is not compiled again."""
+        self.title, seen = {}, collections.Counter()
         for one in self.members:
             f = self.all[one]
-            if not packed or packed[-1][1] != f.unit or packed[-1][3] + f.ops > PART:
-                packed.append([f'{crate(f.unit)}_{sum(p[1] == f.unit for p in packed)}', f.unit, [], 0])
-            packed[-1][2].append(one)
-            packed[-1][3] += f.ops + 20
-            home[one] = packed[-1][0]
-        far, services, calls, crates = collections.defaultdict(set), collections.defaultdict(set), collections.defaultdict(dict), []
+            name = 'f' + hashlib.sha256(f'{f.unit} {one[3:-5]} {f.original}'.encode()).hexdigest()[:12]
+            seen[name] += 1
+            self.title[one] = name + (f'_{seen[name]}' if seen[name] > 1 else '')
+
+    def packed(self):
+        """The functions of each crate: [(crate, unit, functions)]. A name says where a crate may end, so that a change of one function
+        moves few of the cuts."""
+        out, ops = [], 0
+        for one in self.members:
+            f, name = self.all[one], self.title[one]
+            if not out or out[-1][1] != f.unit or ops + f.ops > 1.6 * PART or ops > .6 * PART and int(name[1:5], 16) % 8 == 0:
+                out.append((f'{crate(f.unit)}_{name[1:]}', f.unit, []))
+                ops = 0
+            out[-1][2].append(one)
+            ops += f.ops + 20
+        return out
+
+    def write(self, out):
+        """Writes the source of all crates. A part has one table with all addresses that its functions need. First come those of functions
+        that one unit has, then a row for each unit with those of functions that several have: these get the unit's number, u."""
+        os.makedirs(out, exist_ok=True)
+        packed = self.packed()
+        home = {one: here for here, _, ones in packed for one in ones}
+        number = {u: i for i, u in enumerate(self.units)}
+        if len(number) > PLACES:
+            raise RuntimeError('more units than PLACES')
+        far, fill, crates = collections.defaultdict(set), [], []
+        declared = lambda one: head(self.title[one], *self.signature[one]).replace('(', '(' + ('u: u64, ' if one in self.needs else ''), 1)
+
+        source = lambda f, i: f.name[3:-5] if f.refs[i][0] == 'd' else ''  # the file of C++ whose data this is
 
         def call(name, unit, here, below):
             """How crate `here` calls a function of the stream."""
             one = self.one[name]
-            owner = self.all[one].unit
-            if home[one] != here:
-                far[owner].add(one)
-            if owner != unit:
-                below.add(crate(owner) + '_d')
-                return f'{crate(owner)}_d::{one}'
-            return one
-        for here, unit, ones, _ in packed:
-            below, text = {f'{crate(unit)}_d'}, [TOP, f'use {crate(unit)}_d::*;\n']
+            if home[one] == here:
+                return self.title[one]
+            far[home[one]].add(one)
+            below.add(f'{home[one]}_d')
+            return f'{home[one]}_d::{self.title[one]}'
+        for here, unit, ones in packed:
+            text, below, ways = [], set(), {}  # below: the crates that declare the functions of other parts
+            plain, rows = {}, []  # rows: (function, reference)
             for one in ones:
                 f, shared = self.all[one], one in self.needs
-                table = 'u, ' if shared else 'tab(), '
+
+                def place(i):
+                    """The address or distance that this reference stands for"""
+                    if shared:
+                        rows.append((one, i))
+                        return f'ld::<u64>(t.wrapping_add({8 * len(rows) - 8}u64))'
+                    return f'at({plain.setdefault((source(f, i), f.refs[i][1:]), len(plain))})'
 
                 def refer(m):
                     if m[1] == 'n':
-                        return one + ('(u: u64, ' if shared else '(')
+                        return self.title[one] + ('(u: u64, ' if shared else '(')
                     i, open = int(m[1]), m[2] or ''
                     kind, name = f.refs[i][0], f.refs[i][1:]
                     if kind == 'd':
-                        return (f'ld::<u64>(u.wrapping_add({self.slot[one, i]}u64))' if shared else f'at{one[3:-5]}({name})') + open
+                        return place(i) + open
                     if name in self.all:
-                        return call(name, unit, here, below) + '(' + (table if self.one[name] in self.needs else '')
+                        return call(name, unit, here, below) + '(' + (('u, ' if shared else f'{number[unit]}u64, ') if self.one[name] in self.needs else '')
                     what = self.short.get(name)
                     if what == 'own':
-                        return f'(own.wrapping_add(ld::<u64>({"u" if shared else "tab()"}.wrapping_add({self.slot[one, i]}u64)))'
+                        return f'(own.wrapping_add({place(i)})'
                     if what is not None:
                         return '(' if what == 'same' else f'({what}u64'
-                    if (one, i) in self.slot:
-                        args, rets = self.signature[name]
-                        way = 'by_' + ''.join([*args, '_', *rets])
-                        calls[unit][way] = args, rets
-                        return f'{way}(ld::<u64>(u.wrapping_add({self.slot[one, i]}u64)), '
-                    services[unit].add(name)
-                    return name + '('
-                body = self.text[f.shape]
+                    args, rets = self.signature[name]
+                    way = 'by_' + ''.join([*args, '_', *rets])
+                    ways[way] = args, rets
+                    return f'{way}({place(i)}, '
+                before = len(rows)
+                body = re.sub(r'@(\w+)@(\(?)', refer, self.text[f.shape])
+                if len(rows) > before:
+                    body = body.replace('{\n', '{\nlet t = row(u);\n', 1)
                 if any(self.short.get(r[1:]) == 'own' for r in f.refs):
                     body = body.replace('{\n', '{\nlet own = thread();\n', 1)
-                if 'by_hand::' in body:
-                    below.add('by_hand')
-                text.append(re.sub(r'@(\w+)@(\(?)', refer, body))
+                text.append(body)
             crates.append((here, unit, ones, below, text))
-        doors = collections.defaultdict(list)
-        for n in self.exports:
-            doors[home[n] if self.one[n] == n else crate(self.all[n].unit) + '_doors'].append(n)
-        crates += [(crate(u) + '_doors', u, [], {f'{crate(u)}_d'}, [TOP, f'use {crate(u)}_d::*;\n']) for u in self.units if crate(u) + '_doors' in doors]
-        for here, unit, ones, below, text in crates:
-            for n in doors[here]:
-                text.append(way_in(n, call(n, unit, here, below), 'tab(), ' if self.one[n] in self.needs else '', *self.signature[n]))
-        table = lambda one: 'u: u64, ' if one in self.needs else ''
-        for here, unit, ones, below, text in crates:
-            for one in ones:
-                if one in far[unit]:
-                    args, rets = self.signature[one]
-                    text.append(f'#[unsafe(defines({crate(unit)}_d::{one}))]\n{head("d" + one, args, rets).replace("(", "(" + table(one), 1)} {{ {one}({"u, " if one in self.needs else ""}' + ', '.join(f'a{i}' for i in range(len(args))) + ') }\n')
-            save(f'{out}/{here}.rt', ''.join(text))
-        for unit in self.units:
-            text = [TOP]
-            for b, n in self.data[unit].items():
-                text.append(f'static T{b}: Table<{n}> = Table(UnsafeCell::new([0u64; {n}]));\n#[inline(always)]\npub fn at{b}(i: usize) -> u64 {{ unsafe {{ (T{b}.0.get() as *const u64).add(i).read() }} }}\n'
-                            f'#[unsafe(export_name = "pxs{b}")]\npub extern "C" fn set{b}(from: u64) {{ copy(T{b}.0.get() as usize as u64, from, {8 * n}u64); }}')
-            if self.fill[unit]:
-                text.append(f'static U: Table<{self.places}> = Table(UnsafeCell::new([0u64; {self.places}]));\n#[inline(always)]\npub fn tab() -> u64 {{ U.0.get() as usize as u64 }}\n'
-                            f'#[unsafe(export_name = "pxt_{crate(unit)}")]\npub extern "C" fn table() -> u64 {{ tab() }}')
-            text.append('mod c { unsafe extern "C" {')
-            text += ['pub ' + across(s, *self.signature[s]) + ';' for s in sorted(services[unit])]
-            text.append('} }')
-            text += [out_of(s, *self.signature[s], '', '', f'c::{s}') for s in sorted(services[unit])]
-            for way, (args, rets) in sorted(calls[unit].items()):
+            for way, (args, rets) in sorted(ways.items()):
                 kind = across('', args, rets).replace('fn ', 'unsafe extern "C" fn', 1)
                 text.append(out_of(way, args, rets, 'to: u64, ', f'let f: {kind} = core::mem::transmute(to as usize as *const u8); ', 'f'))
-            text.append('unsafe extern "Rattle" {')
-            text += ['pub safe ' + head(n, *self.signature[n]).replace('(', '(' + table(n), 1) + ';' for n in sorted(far[unit])]
-            save(f'{out}/{crate(unit)}_d.rt', '\n'.join(text) + '\n}\n')
-        names = [(f'{crate(u)}_d', []) for u in self.units] + [(c[0], sorted(c[3])) for c in crates]
+            if plain or rows:
+                text.append(f'static T: Table<{len(plain) + PLACES * len(rows)}> = Table(UnsafeCell::new([0u64; {len(plain) + PLACES * len(rows)}]));\n'
+                            f'#[inline(always)]\nfn at(i: usize) -> u64 {{ unsafe {{ (T.0.get() as *const u64).add(i).read() }} }}\n'
+                            f'#[inline(always)]\nfn row(u: u64) -> u64 {{ (T.0.get() as usize as u64).wrapping_add({8 * len(plain)}u64).wrapping_add(u.wrapping_mul({8 * len(rows)}u64)) }}\n'
+                            f'#[unsafe(export_name = "pxt_{here}")]\npub extern "C" fn table() -> u64 {{ T.0.get() as usize as u64 }}\n')
+                to = [(*what, i) for what, i in plain.items()]
+                to += [(source(f, i), f.refs[i][1:], len(plain) + number[f.unit] * len(rows) + k) for k, (one, i) in enumerate(rows) for f in map(self.all.get, self.members[one])]
+                fill.append((here, sorted(to)))
+        doors = collections.defaultdict(list)
+        for n in self.exports:
+            doors[self.all[n].unit].append(n)
+        for unit, names in doors.items():  # C++ calls these by their numbers, which change
+            below = set()
+            crates.append((f'{crate(unit)}_doors', unit, [], below, [
+                way_in(n, call(n, unit, '', below), f'{number[unit]}u64, ' if self.one[n] in self.needs else '', *self.signature[n]) for n in names]))
+        for here, unit, ones, below, text in crates:
+            if any('by_hand::' in t for t in text):
+                below.add('by_hand')
+            for one in ones:
+                if one in far[here]:
+                    below.add(f'{here}_d')
+                    text.append(f'#[unsafe(defines({here}_d::{self.title[one]}))]\n{declared(one).replace("fn ", "fn d", 1)} {{ {self.title[one]}({"u, " if one in self.needs else ""}' + ', '.join(f'a{i}' for i in range(len(self.signature[one][0]))) + ') }\n')
+            save(f'{out}/{here}.rt', TOP + ''.join(text))
+        far = {here: ones for here, ones in far.items() if ones}  # asking made empty ones
+        for here, ones in far.items():
+            save(f'{out}/{here}_d.rt', TOP + 'unsafe extern "Rattle" {\n' + '\n'.join(f'pub safe {d};' for d in sorted(map(declared, ones))) + '\n}\n')
+        names = [(f'{here}_d', []) for here in far] + [(here, sorted(below)) for here, _, _, below, _ in crates]
         for f in os.listdir(out):
             if f.endswith('.rt') and f[:-3] not in dict(names):
                 os.remove(f'{out}/{f}')
-        # For start.cpp: B a file of C++ and its table, D entries of a unit's table that come from one of those, S one that is
-        # a function, O one that is the place of a thread's variable
-        text, places = [f'B({b})' for u in self.units for b in self.data[u]], []
-        for u in self.units:
-            if self.fill[u]:
-                text.append(f'U({crate(u)})')
-                for b, some in itertools.groupby(sorted(self.fill[u]), key=lambda r: r[0]):
-                    some = list(some)
-                    if b:
-                        text.append(f'D({crate(u)}, {b}, {len(places)}, {len(some)})')
-                        places += [struct.pack('<II', int(k), slot) for _, k, slot in some]
-                    else:
-                        text += [f'{"O" if self.short.get(k) == "own" else "S"}({crate(u)}, {k}, {slot})' for _, k, slot in some]
+        # For start.cpp: B a file of C++ and its table, F a function of the bridge, O one that gives a thread's variable, U a part and
+        # its table, D entries of that one and the table that they come from
+        called = dict.fromkeys(k for _, some in fill for b, k, _ in some if not b)
+        variables = {k: i for i, k in enumerate(k for k in called if self.short.get(k) == 'own')}
+        functions = {k: i for i, k in enumerate(k for k in called if k not in variables)}
+        text, places = [f'B({b})' for u in self.units for b in sorted(self.data[u])] + [f'F({k})' for k in functions] + [f'O({k})' for k in variables], []
+        for here, some in fill:
+            text.append(f'U({here})')
+            tables = collections.defaultdict(list)
+            for b, k, to in some:
+                table, at = (b, int(k)) if b else ('_functions', functions[k]) if k in functions else ('_distances', variables[k])
+                tables[table].append(struct.pack('<II', at, to))
+            for table, entries in tables.items():
+                text.append(f'D({here}, {table}, {len(places)}, {len(entries)})')
+                places += entries
         save(f'{out}/start.inc', '\n'.join(text) + '\n')
         save(f'{out}/places.bin', b''.join(places))
         save(f'{out}/crates.json', json.dumps(names))
         known = self.all.values()
         print(f'{len(known)} functions with {sum(f.ops for f in known)} operations, {len(self.members)} different ones with {sum(self.all[n].ops for n in self.members)}, '
-              f'{len(self.needs)} of them get their unit\'s addresses from tables of {self.places}, {len(crates)} parts, {sum(map(len, far.values()))} functions called across them, '
+              f'{len(self.needs)} of them get their unit\'s number, {len(crates)} parts with {len(places)} addresses, {sum(map(len, far.values()))} functions called across them, '
               f'{sum(self.all[n].tangled for n in self.members)} without clean loops')
 
 
 if __name__ == '__main__':
-    Program(sys.argv[2:] or [n for n in sorted(os.listdir(UNITS)) if n != 'core']).write(sys.argv[1])
+    Program(sys.argv[2:] or [n for n in sorted(os.listdir(UNITS)) if n != 'core'], os.path.dirname(os.path.abspath(sys.argv[1])) + '/text').write(sys.argv[1])

@@ -54,6 +54,8 @@ class Compiler:
                 make(d)
                 for n, p in zip(names, paths):
                     os.replace(f'{d}/x.{n}', p)
+        for p in paths:
+            os.utime(p)
         return paths
 
     def step(self, what, name, *more):
@@ -89,7 +91,8 @@ class Compiler:
         def make(d):
             if c.name not in made:
                 self.bodies(c, made, d)
-            self.step('object', c.name, '--threads', threads, '-O3', '--output', f'{d}/x.rto', made[c.name]['rtb'] if c.name in made else f'{d}/x.rtb', *(made[b]['rtg'] for b in (*c.below, *LIBS)))
+            level = [] if c.name.endswith('_d') else ['-O3']  # those only declare
+            self.step('object', c.name, '--threads', threads, *level, '--output', f'{d}/x.rto', made[c.name]['rtb'] if c.name in made else f'{d}/x.rtb', *(made[b]['rtg'] for b in (*c.below, *LIBS)))
         return self.keep(self.key(c, made), ['rto'], make)[0]
 
 
@@ -113,10 +116,10 @@ def main():
         made['px'] = compiler.shared(px, made)
         by_hand = [Crate('by_hand', f'{HERE}/by-hand/lib.rt', ['px'])] if any('by_hand' in c.below for c in crates) else []
         made.update((c.name, compiler.shared(c, made)) for c in by_hand)
-        first = crates[:len(units)]
+        first = [c for c in crates if c.name.endswith('_d')]
         made.update(zip([c.name for c in first], pool.map(lambda c: compiler.shared(c, made), first)))
         said('shared parts read')
-        rest = [Crate('worker', f'{TOP}/game/core/src/main.rt', []), px, *by_hand, *first, *sorted(crates[len(units):], key=lambda c: -os.path.getsize(c.source))]  # what takes longest comes first
+        rest = [Crate('worker', f'{TOP}/game/core/src/main.rt', []), px, *by_hand, *first, *sorted(crates[len(first):], key=lambda c: -os.path.getsize(c.source))]  # what takes longest comes first
         jobs = {pool.submit(compiler.object, c, made, CORES if c.name == 'worker' else 1): c for c in rest}
         objects, failed = {n: made[n]['rto'] for n in LIBS}, 0
         for k, job in enumerate(cf.as_completed(jobs), 1):
@@ -131,6 +134,9 @@ def main():
             sys.exit(f'{failed} of {len(jobs)} parts failed')
     said(f'{len(rest)} parts compiled')
     link(out, [objects[n] for n in (*LIBS, 'px', *(c.name for c in (*by_hand, *crates)), 'worker')], units, order)
+    for f in (*glob.glob(f'{OUT}/kept/*'), *glob.glob(f'{OUT}/text/*')):
+        if os.path.getmtime(f) < began - 2 * 86400:  # no build used it for two days
+            os.remove(f)
     said(f'linked: {out}/player')
 
 

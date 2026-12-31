@@ -6,15 +6,17 @@ Commit [`3237c14`](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d
 
 | File | What |
 | --- | --- |
-| `write.py` | Real loops and blocks instead of jumps, vectors stay vectors. A unit becomes a crate `UNIT_d` with what its parts share, and parts of about 12,000 operations. Functions that are the same in several towns are written once and get a table of their unit's addresses as an argument: 38.0 million operations become 15.8 |
+| `write.py` | Real loops and blocks instead of jumps, vectors stay vectors. A unit becomes parts of about 12,000 operations, each a crate with its own table of addresses, and a small crate `PART_d` that declares what other parts call. Functions that are the same in several towns are written once and get their unit's number as an argument, for its row of the table: 38.0 million operations become 15.8 |
 | `px.rt` | What the generated code calls: memory, lanes, conversions, rounding |
-| `start.cpp` | Fills each unit's tables of addresses before any other code runs |
-| `build.py` | Compiles all parts at the same time and keeps what did not change |
+| `start.cpp` | Fills each part's table of addresses before any other code runs |
+| `build.py` | Compiles all parts at the same time and keeps what did not change, until no build used it for two days |
 | `share.py` | Which share of the processor's time runs in Rattle code, from a `perf` recording |
 
 The part of the game that is written in Rattle, `game/core`, is used as it is, not translated.
 
-**State:** all units and towns run in Rattle. `build.sh` takes about 20 minutes on 16 cores and 9 GB of memory. The flight arrival-aqueduct has all 30 pictures equal to C++ in every pixel when only its own town is ready. With the town `gorge` three are wrong, in Odin the same pixels with the same values, so the fault lies in the shared translation. On that flight 93.5% of the processor's time is Rattle code, see `share.py`, and 1.1% C++ code of the program. The rest is C++ that sets up threads, files and the encoder, the bridge's own functions, the C library and the kernel.
+**State:** all units and towns run in Rattle. On 13 kinds of flights with all towns ready, all pictures are equal to C++ in every pixel. Still wrong are a few pixels in birch woods and caves, the same ones as in Odin: g++ and clang build something in the scene differently. On the flight arrival-aqueduct 93.5% of the processor's time is Rattle code, see `share.py`, and 1.1% C++ code of the program. The rest is C++ that sets up threads, files and the encoder, the bridge's own functions, the C library and the kernel.
+
+**Time to build**, on 16 cores: 24 minutes from nothing, of which the translator takes 4, writing 1, compiling 18 and linking 1. What did not change is kept. Between two versions of the game that players had one after the other, 220 of 1,496 parts had to be compiled again. That only works because nothing in a part comes from a running number: functions are named after their C++ names, the names decide where a part ends, and the addresses are in tables that `start.cpp` fills. The linker refuses a part if a crate below it changed what it declares, so each part has a declaring crate of its own and not one for the whole unit.
 
 Parts written by hand are in `by-hand/`, see [SPEED.md](../SPEED.md): the sand of dune fields, the pages of shadows and the craters. `write.py` puts a call of them in place of the translated function. Each does the sums of C++ in the same order, and a `mul_add` only where C++ has one. The first versions did not, were hardly faster, and put pictures over the limits.
 
@@ -24,7 +26,7 @@ Tried and left out, because the time did not fall: loops written out by clang, m
 
 - **8 lanes, not 16.** The compiler makes x86-64-v3 code, so `write.py` keeps 16 lanes as two halves of 8 and joins them only where something needs all lanes at once. AVX-512 exists only inside an `asm fn`, and only in a proved program: its `logic/assembly/README.md` says "if just one does, or the program has foreign code, there is no verdict", and without a verdict the plain function runs instead. A program that calls C++ cannot be proved.
 - A call from C++ into Rattle costs about 50 cycles, since it changes to Rattle's own stack. A call out to C costs about 30. So only what C++ calls gets a C name.
-- Foreign data has no name in Rattle. Its addresses come from a table.
+- Foreign data has no name in Rattle. Its addresses come from a table, and so do the bridge's functions. Declaring those by name in every part cost 4 s of compiling for each.
 - C++'s variables for each thread have no name either, and a call to C++ for each address took 10% of the time. Now each thread asks C++ once for its thread pointer, and the table has the distances from there. Rattle's own thread variables stand in another block, at no fixed distance.
 - The front end works on one thread and takes 1 s for about 2,000 lines. Parts of one unit call each other through `extern "Rattle"` and `#[unsafe(defines(...))]`, as fast as inside one crate but without inlining.
 - A function with `defines` cannot be called by its own name.

@@ -1,39 +1,54 @@
 // The way between C++ and Rattle: gives each part of the program the addresses of its data and of the C functions that it
-// calls, before any of the game's code runs.
+// calls, before any of the game's code runs. All of it is data, since g++ takes minutes for a function with a line per address.
 #include <cstdint>
 using Word = std::uint64_t;
 asm(".section .rodata\n.balign 8\nplaces: .incbin \"places.bin\"\n.previous");
 struct Place { std::uint32_t from, to; };
 extern const Place places[] asm("places");
-#define B(base) extern "C" Word* pxa##base(); extern "C" void pxs##base(Word*);
-#define U(unit) extern "C" Word* pxt_##unit();
-#define D(unit, base, first, count)
-#define S(unit, name, to) extern "C" void name();
-#define O(unit, name, to) extern "C" Word name();
+extern "C" Word px_thread() { return reinterpret_cast<Word>(__builtin_thread_pointer()); }
+
+#define B(base) extern "C" Word* pxa##base();
+#define F(name) extern "C" void name();
+#define O(name) extern "C" Word name();
+#define U(part) extern "C" Word* pxt_##part();
+#define D(part, table, first, count)
 #include "start.inc"
 #undef B
+#undef F
+#undef O
 #undef U
 #undef D
-#undef S
-#undef O
+
 #define B(base)
-#define U(unit)
-#define D(unit, base, first, count)
-#define S(unit, name, to) {pxt_##unit, name, to},
-#define O(unit, name, to)
-static const struct { Word* (*table)(); void (*from)(); Word to; } functions[] = {
+#define U(part)
+#define D(part, table, first, count)
+#define O(name)
+#define F(name) name,
+static void (*const functions[])() = {
 #include "start.inc"
-{}};
-#undef B
-#undef D
-#undef S
+};
+#undef F
 #undef O
-#define B(base) pxs##base(pxa##base());
-#define D(unit, base, first, count) for (unsigned k = first; k < first + count; ++k) pxt_##unit()[places[k].to] = pxa##base()[places[k].from];
-#define S(unit, name, to)
-#define O(unit, name, to) pxt_##unit()[to] = name() - px_thread();
-extern "C" Word px_thread() { return reinterpret_cast<Word>(__builtin_thread_pointer()); }
-__attribute__((constructor(101))) static void start() {
+#define F(name)
+#define O(name) name,
+static Word (*const variables[])() = {  // of a thread
 #include "start.inc"
-    for (const auto* f = functions; f->table; ++f) f->table()[f->to] = reinterpret_cast<Word>(f->from);
+};
+static Word distances[sizeof variables / sizeof *variables];
+static Word* pxa_functions() { return reinterpret_cast<Word*>(const_cast<void (**)()>(functions)); }
+static Word* pxa_distances() { return distances; }
+#undef O
+#undef D
+#define O(name)
+#define D(part, table, first, count) {pxt_##part, pxa##table, first, count},
+static const struct { Word* (*to)(); Word* (*from)(); unsigned first, count; } rows[] = {
+#include "start.inc"
+};
+
+__attribute__((constructor(101))) static void start() {
+    for (unsigned i = 0; i < sizeof variables / sizeof *variables; ++i) distances[i] = variables[i]() - px_thread();
+    for (const auto& r : rows) {
+        Word *to = r.to(), *from = r.from();
+        for (const Place* p = places + r.first; p < places + r.first + r.count; ++p) to[p->to] = from[p->from];
+    }
 }
