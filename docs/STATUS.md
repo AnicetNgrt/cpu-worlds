@@ -5,7 +5,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 ## Engine
 
 **One topic:** pictures per second, as the player on the link sees them. Only changes count that give at least 1.5 times as many for the whole picture, over all places of a kind, looking as good in motion.
-**Live for all players:** `317aedff`, on 13 drawing VMs with 16 cores near the gateway: the first new land of Pelagos with Snow range and Long beach. `6e4ef98` was live from 01:06 to 01:27 UTC on 31 December and was taken back, because it painted the harbour ship blue. One command goes back, it took seconds.
+**Live for all players:** `317aedff`, on 13 drawing VMs with 16 cores near the gateway: the first new land of Pelagos with Snow range and Long beach. `6e4ef98` was live from 01:06 to 01:27 UTC on 31 December and was taken back, because it painted the harbour ship blue. One command goes back to the version before.
 **Pictures per second,** one test player, `ffe2c77` and `317aedff` on the same VMs: ten places together 35.0 and 37.9. Canyon rim 6.3 and 9.5, Moon capital 1.4 and 1.8. Slower: Garden town 3.1 and 2.7, Gorge city 1.8 and 1.5, Pass town 3.4 and 2.4.
 **Next version, `076e861c`:** 0.993 of the cycles of `317aedff`, the 30 pictures that change most looked at, eleven places right. It opens when a slow first answer to a key (1.5 s) is explained.
 **The blue ship:** rays that share their haze stored light divided by a share that could come out slightly below zero. Both changes are out; the repair stores the light itself and is in test.
