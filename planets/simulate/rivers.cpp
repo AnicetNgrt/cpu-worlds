@@ -203,7 +203,18 @@ struct Land {
   Land(Shape shape, double gravity) : s(std::move(shape)), gravity(gravity) {}
   size_t cells() const { return size_t(s.cells); }
   bool stays(I i) const { return !held.empty() && held[i] < 1e9f; }
-  void hold() { if (!held.empty()) s.each([&](I i) { if (stays(i)) z[i] = held[i]; }); }
+  void hold() {
+    if (held.empty()) return;
+    s.each([&](I i) { if (stays(i)) z[i] = held[i]; });
+    // An old river leaves the ground that stays at the height of its bed there, and what lies lower comes nearer only slowly: its floor falls gently at first and then ever more
+    struct From { float bed, far; double least() const { return double(bed) - double(far) * far / OLD_RIVER_EASE; } }; std::unordered_map<I, From> from;
+    for (const I i : course) {
+      if (stays(i)) from[i] = {held[i], 0};
+      const auto here = from.find(i); if (here == from.end() || sea[i]) continue; const From f = here->second; const double least = f.least(); if (least <= 0) continue;
+      if (!stays(i) && own(i)) z[i] = std::max(z[i], float(least));
+      if (const I j = goes[i]; j != i) if (const From next{f.bed, f.far + float(s.run(i, j))}; !from.contains(j) || from[j].least() < next.least()) from[j] = next;
+    }
+  }
   void take_course(const Floats& next) {
     course.clear(), goes.clear(); if (next.empty()) return;
     goes.resize(cells()); std::vector<I> above(cells()); for (I i = 0; i < cells(); i++) if ((goes[i] = std::bit_cast<I>(next[i])) != i) above[goes[i]]++;
@@ -214,7 +225,7 @@ struct Land {
   void cut_course(bool tell = false) {
     if (course.empty()) return;
     std::unordered_map<I, float> least, floor, most; double deepest = 0, over = 0; size_t cut = 0, left = 0;  // most: the deepest cut on this stretch
-    for (size_t k = course.size(); k-- > 0;) { const I i = course[k], j = goes[i]; least[i] = stays(i) ? z[i] : j == i || sea[i] ? -1e9f : least[j] + float(OLD_RIVER_FALL * s.run(i, j)), floor[i] = z[i], most[i] = 0; }
+    for (size_t k = course.size(); k-- > 0;) { const I i = course[k], j = goes[i]; least[i] = stays(i) ? held[i] : j == i || sea[i] ? -1e9f : least[j] + float(OLD_RIVER_FALL * s.run(i, j)), floor[i] = z[i], most[i] = 0; }
     for (const I i : course) { float& f = floor[i]; f = std::min(z[i], std::max(f, least[i])); most[i] = f < z[i] ? std::max(z[i] - f, most[i]) : 0; if (const I j = goes[i]; j != i) floor[j] = std::min(floor[j], f - float(OLD_RIVER_FALL * s.run(i, j))), most[j] = std::max(most[j], most[i]); }
     for (size_t k = course.size(); k-- > 0;) if (const I i = course[k], j = goes[i]; j != i && floor[i] < z[i] && floor[j] < z[j]) most[i] = std::max(most[i], most[j]);
     for (const I i : course) if (!sea[i] && !stays(i) && own(i) && floor[i] < z[i]) { if (most[i] > OLD_RIVER_CUT) { left++, over = std::max(over, double(most[i])); continue; } cut++, deepest = std::max(deepest, double(z[i] - floor[i])), z[i] = std::max(0.5f, floor[i]); }

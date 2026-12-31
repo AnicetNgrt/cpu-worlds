@@ -116,7 +116,7 @@ inline constexpr double INLAND_SEA = 1.6e9;   // m2, low ground of this size is 
 inline constexpr double LAKE_LIFE = 5e4;     // years. A lake that its rivers fill in less than this is a flat valley floor today
 inline constexpr double LAKE_SHORE = 4;       // m, ground this little above a lake is washed away
 inline constexpr double WIDE_CELL = 1500;  // m, a cell that is wider than most gorges
-inline constexpr double OLD_RIVER_CUT = 1400, OLD_RIVER_FALL = 5e-5, OLD_RIVER_FILL = 60, OLD_RIVER_LEAST = 1;  // m, how high a range may rise across an old river that keeps its way through; how much its floor falls at least; m, how deep a hollow of its bed it fills; m3/s, with less it is a brook that the land turns aside
+inline constexpr double OLD_RIVER_CUT = 1400, OLD_RIVER_FALL = 5e-5, OLD_RIVER_FILL = 60, OLD_RIVER_LEAST = 1, OLD_RIVER_EASE = 4.3e6;  // m, how high a range may rise across an old river that keeps its way through; how much its floor falls at least; m, how deep a hollow of its bed it fills; m3/s, with less it is a brook that the land turns aside; m, so many metres below a place its bed lies at most the square of the way divided by this lower: 6 m after 5 km, 370 m after 40 km
 inline constexpr double WIDEST_END = 0.3;  // of its basin, the largest lake that a river may end in. Earth's stay well below: the Caspian 0.1, Titicaca 0.15, from memory
 inline constexpr float PLACE_SIDE = 20;  // land is wholly new where it is free to change by a twentieth, some 5 km from the ground that stays
 inline constexpr double SMALL_LAKE = 2e7, SHALLOW = 30;  // m2, m. A lake with less water is full of mud after some thousand years, and a flat floor is left

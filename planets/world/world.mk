@@ -15,4 +15,4 @@ $(OUT)/law_local_climate: world/law_local_climate.cpp world/run_piece.hpp simula
 $(OUT)/law_snow: world/law_snow.cpp world/run_piece.hpp refine/snow.hpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 $(OUT)/law_plants: world/law_plants.cpp world/run_piece.hpp $(OUT)/plants_fine.o $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) world/law_plants.cpp $(OUT)/plants_fine.o -o $@
 # What the live game gives the laws to start from
-$(OUT)/given: live/given.cpp live/frame.hpp simulate/climate.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/given.cpp -o $@
+$(OUT)/given: live/given.cpp live/frame.hpp simulate/climate.hpp $(STATE) $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -ffp-contract=off live/given.cpp -o $@
