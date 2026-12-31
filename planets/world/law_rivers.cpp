@@ -11,7 +11,7 @@ void run_rivers(Piece& p, const Facts& f) {
   const size_t all = size_t(p.cells); const double cell = 1.5707963 * p.grid.radius / double(p.grid.n); Fields v; const Floats &start = p.in("ground_start"), &open = p.in("free", 1);
   v["ground"] = start; for (const char* name : {"runoff", "thirst", "storm", "hardness"}) v[name] = p.in(name);
   if (p.has("frozen_days")) { const Floats& frozen = p.in("frozen_days"); for (size_t i = 0; i < all; i++) { const float runs = std::clamp((float(f.year) - frozen[i]) / 30, 0.f, 1.f); v["runoff"][i] *= runs, v["storm"][i] *= runs, v["thirst"][i] = runs * v["thirst"][i] + (1 - runs) * FROZEN_THIRST; } }  // where nothing ever melts no water runs and no lake fills: that land is the ice's
-  v["buried"] = p.in("buried", 0); if (p.has("stack")) v["stack"] = p.in("stack");
+  v["free"] = open, v["buried"] = p.in("buried", 0); if (p.has("stack")) v["stack"] = p.in("stack");
   auto &keep = v["keep"], &other = v["other"]; keep.resize(all), other.resize(all); v["shift_e"].assign(all, 0), v["shift_n"].assign(all, 0);
   // The ground beyond a watershed holds up the crest from the other side. So the piece also works out a strip of its neighbours' land, by the same law from the same start, and drops it at the end
   std::vector<int64_t> rim; std::vector<uint8_t> near(all); for (int64_t i = 0; i < p.cells; i++) if (p.part[size_t(i)] == MINE) near[size_t(i)] = 1, rim.push_back(i);
@@ -53,7 +53,6 @@ void run_rivers(Piece& p, const Facts& f) {
   }
   cw::rivers(v, window, rules);
   auto& mine = p.out("piece"); if (p.whole || v["piece"].empty()) std::ranges::fill(mine, 0.f); else { mine = v["piece"]; for (size_t i = 0; i < all; i++) if (p.part[i] != NOTHING) p.part[i] = mine[i] == window.piece ? MINE : other[i] > 0 ? LOOK : STRIP; p.strips = true; }  // the border has moved with the land
-  auto& ground = v["ground"]; for (size_t i = 0; i < all; i++) ground[i] = start[i] + (ground[i] - start[i]) * open[i];
   auto &to = p.out("drains_to"); const auto& receiver = v["receiver"];  // on the face that owns the cell
 #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < p.cells; i++) { const int64_t r = std::bit_cast<uint32_t>(receiver[size_t(i)]); int k = 8; if (r != i && p.at(i) >= 0 && r < p.cells) for (k = 0; k < 8 && p.grid.neighbour(p.at(i), k) != p.at(r);) k++; to[size_t(i)] = float(k); }

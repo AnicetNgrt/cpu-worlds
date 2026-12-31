@@ -56,6 +56,9 @@ inline constexpr double FLOOR_SLOPE = 0.012;  // m/m, from the hills to the rive
 inline constexpr double FOOT = 0.18;          // how fast the sides of a floor bend up into the wall
 inline double floor_width(double area, double hardness) { return 480 * std::pow(area / 1e8, 0.42) * std::exp(3 * (0.45 - hardness)); }
 
+// A river that cuts down has no time to cut sideways: at this many m/year its floor is half as wide. The faster, the more it is a gorge.
+inline constexpr double GORGE = 1e-4;
+
 // Cracks, thin beds and slides differ from place to place. A wide cell holds many of them, and they even out.
 inline double even_in(double cell) { return std::min(1.0, 20 / cell); }
 // Steepest slope a hillside keeps. Solid rock stands steeper than its own rubble, 27 degrees in soft shale to 65 in quartzite; under loose cover the rubble decides.
@@ -85,6 +88,7 @@ inline double depth(double flow, double gravity) { return 0.27 * std::pow(flow, 
 inline double bend_length(double width) { return 11 * width; }       // one full wave of bends
 inline double bend_radius(double width) { return 2.4 * width; }
 inline double plain_width(double width) { return 12 * width; }       // ground the bends sweep over when the land is flat
+inline constexpr double WET_BANK = 25;        // m to each side of any stream that its water wets. Beyond, the ground that the bends sweep over is wet, as far as the valley floor goes
 
 // Largest stone the river just moves, m: pull of the water on the bed against the weight of the stone.
 inline double moved_stone(double depth, double slope) { return depth * slope / (0.045 * (STONE - WATER) / WATER); }
