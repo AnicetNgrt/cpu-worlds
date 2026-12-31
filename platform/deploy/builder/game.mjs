@@ -275,12 +275,11 @@ async function start(slot, ...asked) {
 }
 
 async function add(slot, ...asked) {
-  const now = read(slot);
-  if (now?.version !== VERSION) throw Error(`Slot ${slot} runs ${now?.version}, not ${VERSION}`);
+  if (read(slot)?.version !== VERSION) throw Error(`Slot ${slot} runs ${read(slot)?.version}, not ${VERSION}`);
   const banks = await fit(asked);
   await Promise.all([build(), data(...banks)]);
   await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks);
-  writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks: [...new Set([...now.banks, ...banks])]}));
+  writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), banks: [...new Set([...read(slot).banks, ...banks])]})); // the watch may have changed it meanwhile
 }
 
 const read = slot => existsSync(`${HOME}/slot${slot}.json`) ? json(`${HOME}/slot${slot}.json`) : null;
@@ -450,6 +449,7 @@ const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19;
 // over what it had begun, as long as ENOUGH of them draw. Then the version is filled up to WANT from ~/cpuw/waiting.json, addresses of VMs that `bank` took in and that have nothing
 // to do. A player gets at most ENOUGH, so the rest stands ready, loaded with this version. What was found and done is in ~/cpuw/exchanges.jsonl
 const lately = new Map;
+let joining = false;
 async function exchange(rows) {
   const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
   const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
@@ -468,10 +468,12 @@ async function exchange(rows) {
       writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => a !== address)}));
     }
   }
-  if (!waiting.length || read(slot).banks.length >= WANT) return;
+  if (joining || !waiting.length || read(slot).banks.length >= WANT) return;
   writeFileSync(list, JSON.stringify(waiting.slice(1)));
   say({slot, joins: machines.indexOf(waiting[0]) + 1, waiting: waiting.length - 1});
-  await run(900, 'node', `${HOME}/versions/${read(slot).version}/platform/deploy/builder/game.mjs`, 'add', String(slot), waiting[0]).catch(e => say({slot, stays_out: machines.indexOf(waiting[0]) + 1, why: e.message.slice(-300)}));
+  // It takes 5 minutes, and the watch goes on meanwhile
+  joining = true;
+  run(900, 'node', `${HOME}/versions/${read(slot).version}/platform/deploy/builder/game.mjs`, 'add', String(slot), waiting[0]).catch(e => say({slot, stays_out: machines.indexOf(waiting[0]) + 1, why: e.message.slice(-300)})).finally(() => joining = false);
 }
 const HOST = `awk '$4=="00"{print substr($1,1,16); exit}' /proc/net/if_inet6`, dotted = h => h.match(/.{4}/g).join(':');
 async function guard() {
