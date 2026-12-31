@@ -57,22 +57,26 @@ def main():
     text = {k: open(p, encoding='utf-8').read() for k, p in SETTINGS.items()}
     live = json.loads(text['gateway'])
     index = live['PERI_CIV_PLACES'].replace('{game}', t.draw.DATA)
-    total = hashlib.sha256(''.join(f'{f} {sha(seats + "/" + f)}\n' for n in names for f in (f'{n}/{x}' for x in files(f'{seats}/{n}'))).encode() + sha(index).encode()).hexdigest()
-    new = f'seats-{total[:16]}'
-    shutil.rmtree(f'{MAPS}/{new}', ignore_errors=True)
-    os.makedirs(f'{MAPS}/{new}')
+    made = f'{MAPS}/seats-new'
+    shutil.rmtree(made, ignore_errors=True)
+    os.makedirs(made)
     for n in names:
-        shutil.copytree(f'{seats}/{n}', f'{MAPS}/{new}/{n}')
-    with open(index, encoding='utf-8') as f, open(f'{MAPS}/{new}/index.txt', 'w', encoding='utf-8') as out:
+        shutil.copytree(f'{seats}/{n}', f'{made}/{n}')
+    with open(index, encoding='utf-8') as f, open(f'{made}/index.txt', 'w', encoding='utf-8') as out:
         for kind, name, path, *more in map(str.split, f):
-            path = f'{name}/place' if kind == 'place' and name in names else os.path.relpath(f'{os.path.dirname(index)}/{path}', f'{MAPS}/{new}')
+            path = f'{name}/place' if kind == 'place' and name in names else os.path.relpath(os.path.realpath(f'{os.path.dirname(index)}/{path}'), made)
+            if path.startswith('../../'):
+                sys.exit(f'{name}: {path} does not lie in maps/, other machines would not find it')
             out.write(' '.join([kind, name, path, *more]) + '\n')
+    new = 'seats-' + hashlib.sha256(''.join(f'{f} {sha(made + "/" + f)}\n' for f in files(made)).encode()).hexdigest()[:16]
+    shutil.rmtree(f'{MAPS}/{new}', ignore_errors=True)
+    os.rename(made, f'{MAPS}/{new}')
     was = [p.replace('{game}', t.draw.DATA) for p in live['PERI_CIV_NEAR_OF'].split(':')]
     for n in names:
         if os.path.isdir(f'{seats}/{n}/feet'):
             move_menu(n, f'{seats}/{n}/feet/place.txt', next(p for p in was if f'/{n}/' in p + '/') + '/extra.txt', f'{seats}/{n}/feet/extra.txt')
     base, change = '{game}/maps/' + new, {'PERI_CIV_PLACES': '{game}/maps/' + new + '/index.txt'}
-    for key, file in (('PERI_CIV_NEAR', 'feet/{n}.near'), ('PERI_CIV_NEAR_OF', 'feet'), ('PERI_CIV_PAVING', 'feet/{n}.paving'), ('PERI_CIV_PLACE_OF', 'feet/place.txt')):
+    for key, file in (('PERI_CIV_NEAR', 'feet/{n}.near2'), ('PERI_CIV_NEAR_OF', 'feet'), ('PERI_CIV_PAVING', 'feet/{n}.paving'), ('PERI_CIV_PLACE_OF', 'feet/place.txt')):
         change[key] = ':'.join(next((f'{base}/{n}/{file.format(n=n)}' for n in names if f'/{n}/' in p + '/' and os.path.isdir(f'{seats}/{n}/feet')), p) for p in live[key].split(':'))
     for k, p in SETTINGS.items():
         for key, value in change.items():
@@ -83,7 +87,8 @@ def main():
     rows = t.b.load('data.json')
     old = {f'maps/{os.path.relpath(os.path.realpath(t.folder_of(index, n)), MAPS)}/' for n in names}
     gone = lambda path: any(path.startswith(o) and o[:-1] not in ''.join(text.values()) for o in old) or path == 'maps/' + os.path.relpath(os.path.realpath(index), MAPS)
-    rows = [r for r in rows if not gone(r[0]) and not (re.search(r'/(contacts|places)/([^/]+)/', r[0]) and re.search(r'/(contacts|places)/([^/]+)/', r[0])[2] in names and r[0].rsplit('/', 1)[0] not in ''.join(text.values()))]
+    town = lambda path: next((a or b for a, b in re.findall(r'/(?:contacts|places)/([^/]+)/|/([^/]+)/feet/', path)), None)
+    rows = [r for r in rows if not gone(r[0]) and not (town(r[0]) in names and r[0].rsplit('/', 1)[0] not in ''.join(text.values()))]
     for f in files(f'{MAPS}/{new}'):
         who = ['gateway'] if '/feet/' in f else ['gateway', 'worker']
         rows.append([f'maps/{new}/{f}', os.path.getsize(f'{MAPS}/{new}/{f}'), sha(f'{MAPS}/{new}/{f}'), who])

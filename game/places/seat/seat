@@ -48,7 +48,7 @@ def write_paving(path, place, stands, body):
 
 
 def write_walls(path, tree, place, of):
-    """The bodies of the town as CIVNEAR1, which server/near.node reads; from the tree that the town wrote."""
+    """The bodies of the town as CIVNEAR2, which server/near.node reads; from the tree that the town wrote."""
     with open(tree, 'rb') as f:
         data = f.read()
     n, root = struct.unpack('<2Q', data[8:24])
@@ -64,17 +64,21 @@ def write_walls(path, tree, place, of):
             at += 16 + count * size
         parts.append((arrays, data[at:at + 48]))
         at += 48
-    with open(path, 'wb') as f:
+    with open(tree, 'wb') as f:
         f.write(b'CIVNEAR1' + struct.pack('<4I12d', 192, 144, 32, n, *origin, *axes))
         for arrays, box in parts[-1:] + parts[:-1]:  # the reader starts at the first part, the town ends with the whole
             (solids, solid), (copies, copy), *_ = arrays
             # A body of the town has 16 bits of kind, 16 of stuff and 32 of name where the reader has 32 of kind and 32 of stuff.
-            for to, was in ((124, 122), (125, 123), (126, None), (127, None), (122, None), (123, None)):
-                solid[to::192] = solid[was::192] if was else bytes(solids)
+            # Walls have no stuff: with one over 255 the reader keeps the body long, 248 bytes and not 56.
+            for to in range(122, 128):
+                solid[to::192] = bytes(solids)
             for k in range(copies):
                 part, = struct.unpack_from('<i', copy, 144 * k)
                 struct.pack_into('<2i', copy, 144 * k, (part + 1) % n, 0)
             f.write(struct.pack('<4Q', *(c for c, _ in arrays)) + box + b''.join(a for _, a in arrays))
+    short = f'{t.b.OUT}/seat-near'
+    subprocess.run(['g++', '-O1', '-std=c++20', t.SEAT + '/near.cpp', '-ldl', '-o', short], check=True)
+    subprocess.run([short, t.draw.DATA + '/server/near.node', tree, path], check=True)
     with open(path + '.of', 'w', encoding='utf-8') as f:
         f.write(''.join(f'{sha(o)}  {os.path.basename(o)}\n' for o in of))
 
@@ -139,7 +143,7 @@ def write_feet(name, exe, place, feet, tree, log):
             f.write(floors)
     shutil.copy(place + '/place.txt', feet)
     write_paving(f'{feet}/{name}.paving', place, stands, int(t.own_settings(place)['PERI_CIV_BODY']))
-    write_walls(f'{feet}/{name}.near', tree, place, [feet + '/extra.txt', feet + '/place.txt'])
+    write_walls(f'{feet}/{name}.near2', tree, place, [feet + '/extra.txt', feet + '/place.txt'])
     os.remove(tree)
     with tempfile.TemporaryDirectory() as server:  # the gateway's code with its compiled parts, which are data
         for folder in (t.b.GAME + '/server', t.draw.DATA + '/server'):
