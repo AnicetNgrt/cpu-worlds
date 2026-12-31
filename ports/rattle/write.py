@@ -1094,7 +1094,7 @@ class Function:
         return '\n'.join(self.out) + '\n'
 
 
-WRITES = re.compile(r'\b(st|stb|storem|storec|scatter|copy|shift|fill)(::<[^(]*>)?\(|Atomic|atomic|@c|stop\(')
+WRITES = re.compile(r'\b(st|stb|storem|storec|storec16|scatter|copy|shift|fill)(::<[^(]*>)?\(|Atomic|atomic|@c|stop\(')
 
 
 def later(lines):
