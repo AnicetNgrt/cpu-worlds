@@ -290,6 +290,9 @@ async function add(slot, ...asked) {
 
 const read = slot => existsSync(`${HOME}/slot${slot}.json`) ? json(`${HOME}/slot${slot}.json`) : null;
 const linked = slot => `cd ${FULL}/slot${slot}; for f in keys aircache flux; do ln -sfn ../$f $f; done`;
+// After quiet hours VMs read hundreds of MB from their disks, and a player waited 10 s. With these a VM keeps 1 GB free, never stops a thread to make large pages, and reads 2 MB at once.
+// 20 minutes with three players: nothing was put on the disk, and nothing was killed. They hold after a restart of the VM
+const MEMORY = `printf 'vm.min_free_kbytes=1048576\\nvm.compaction_proactiveness=0\\n' | sudo tee /etc/sysctl.d/98-cpuw.conf >/dev/null; printf 'w /sys/kernel/mm/transparent_hugepage/defrag - - - - never\\nw /sys/block/vd*/queue/read_ahead_kb - - - - 2048\\n' | sudo tee /etc/tmpfiles.d/cpuw.conf >/dev/null; sudo sysctl -q -p /etc/sysctl.d/98-cpuw.conf; sudo systemd-tmpfiles --create /etc/tmpfiles.d/cpuw.conf`;
 async function draw(slot, s, at, banks) {
   for (const other of SLOTS.filter(o => o !== slot)) { // a bank has the memory for one version
     const there = read(other);
@@ -301,6 +304,7 @@ async function draw(slot, s, at, banks) {
   const lacks = (await Promise.all(banks.map(async a => await same(a) ? null : a))).filter(Boolean);
   await relay(lacks, BUILT, at, (from, a, how) => tell(a, `mkdir -p ${at} && curl -sf ${how} -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300),
     async a => { if (!await same(a)) throw Error(`${a}: the program is not the same after the copy`); return true; });
+  await Promise.all(banks.filter(a => !shared.includes(a)).map(a => on(a, MEMORY)));
   await Promise.all(banks.map(async a => {
     // A bank of our own has room for all places in memory. Otherwise they go to its disk, and its worker waits for that
     await put(a, at + '/env', settings('worker', shared.includes(a) ? {} : {PERI_PLACE_LIMIT: 24500}));
