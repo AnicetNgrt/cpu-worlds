@@ -434,6 +434,8 @@ inline Supply budget(Axis p,Region r){return r.valid&&active.sandy[r.a]?rain::sa
 // How bare the climate leaves the ground: rain::yearly(), 0 on the other worlds.
 inline double barren(double x,double y,double z,int body=0){return enabled(body)?rain::yearly(x,y,z).dryness:0.;}
 inline F barren(V n,int body=0){return enabled(body)?rain::yearly(n).dryness:F(0.f);}
+// How much of a dune of Pelagos lies open there: where it rains enough, plants hold it, as on every wet coast. Its shape stays.
+inline float open(float barren){const float t=std::clamp((barren-.15f)*(1.f/.45f),0.f,1.f);return t*t*(3.f-2.f*t);}
 
 // A long drift can displace an entire reach. Apply the displacement as
 // successive shears. Each map has determinant one, so no mass disappears
@@ -3733,7 +3735,7 @@ struct Origin {
     }
     bool possible(V p)const{return q&&(!(skip>0.f)||any(dot(p,p)>skip));}
     bool keeps(uint32_t seed,double x,double y,double z,float rare)const{
-        return !q||chance(seed)>=std::max(over,float(barren(x,y,z,body)))*(1.f-rare);
+        if(!q)return true;const float dry=float(barren(x,y,z,body));return chance(seed)>=std::max(body?over:over*open(dry),dry)*(1.f-rare);
     }
     Axis site(V p,int i)const{return {eye.x+p.x.v[i],eye.y+p.y.v[i],eye.z+p.z.v[i]};}
     Sand at(V p,F width)const{

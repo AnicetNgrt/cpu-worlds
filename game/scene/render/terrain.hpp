@@ -701,8 +701,8 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
     F bareSand=0,dryLand=0;
     const bool maySand=dunes::enabled(0)&&id==0&&frame.desert.possible(hit.dp);
     if(maySand){
-            bareSand=sat(s.desertSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
-        if(any(bareSand<1.f))dryLand=dunes::barren(n)*(1.f-bareSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
+        const F dry=dunes::barren(n);bareSand=sat(s.desertSand)*smooth(.15f,.6f,dry)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
+        if(any(bareSand<1.f))dryLand=dry*(1.f-bareSand)*sat(1.f-s.riverWet-s.riverCover*smooth(45.f,4.f,s.margin));
     }else if(id==0&&landsheet::on())bareSand=sat(s.desertSand);      // dunes of the land sheet
     auto strataDetail=[&](){
         F level=(frame.level-7790.f)+s.raw;
@@ -1062,9 +1062,9 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                         // Water, warmth and age make the soil; the rock under it adds a fifth of the colour, more where the ground is bare and steep.
                         V residue=mix(mix(power(column.soil),power(geo.soil),.20f),mix(power(column.bedrock),floorPower,.30f+.45f*sat(1.6f*slope)),ledge);
                         const auto blown=earth::blown(geo.weight,column.temperature);
-                        const V dune=mix(power(column.soil),V(blown.x,blown.y,blown.z),smooth(.55f,.95f,dunes::barren(axis)));      // where it rains enough, plants hold the dunes and make soil of them
+                        const V dune(blown.x,blown.y,blown.z);      // open sand is sand in every climate: where soil has formed on it, plants stand and hide it
                         const V grains=mix(dune,power(geo.scree),armor*.66f);
-                        residue=mix(residue,dune,.7f*smooth(0.f,3.f,rain::sand(axis).metres)*smooth(.35f,.05f,slope));      // between the dunes lies a thin sheet of the same sand
+                        residue=mix(residue,dune,.7f*smooth(0.f,3.f,rain::sand(axis).metres)*smooth(.35f,.05f,slope)*smooth(.55f,.95f,dunes::barren(axis)));      // between the dunes lies a thin sheet of the same sand, and soil where it rains enough
                         exposed=mineralFloor(column,exposed,residue,grains,bareSand,dryLand);
                         recruitment=recruitment*(1.f-bareSand);
                         outcrop=outcrop*(1.f-bareSand);lamina=lamina*(1.f-bareSand);
