@@ -5,6 +5,7 @@ import json, pathlib, sys
 import numpy as np
 
 N = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float); U = np.array([[0, 1, 0], [0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 1, 0]], float); V = np.array([[0, 0, 1]] * 4 + [[-1, 0, 0], [1, 0, 0]], float)
+if len(sys.argv) < 3: sys.exit('Name at least one field. Nothing was checked.')
 folder = pathlib.Path(sys.argv[1]); bad = False
 
 

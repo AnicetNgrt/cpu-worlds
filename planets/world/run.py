@@ -26,6 +26,7 @@ LAWS = [  # nature's order. {d} data, {p} planet, {l} level, {b} programs
     Law('start', 'law_start', 'plates', ['ground_before_rivers', 'live_ground', 'held'], ['ground_start', 'free', 'ground', 'water', 'ice'], '{b}/law_start {d} {p} {l} -1 0 0 0'),
     Law('impacts', 'cinder', 'scarred', [], ['ground', 'impacts', 'dust_age', 'surface_age', 'rock', 'loose', 'grain', 'sorting', 'roundness'], '{b}/cinder {d} {l}'),
     Law('shell', 'glacia', 'shell', [], ['ground', 'ice'], '{b}/glacia {d} {l}', levels=[WIDE]),
+    Law('hot_crust', 'law_hot_crust', 'erupts', [], PIECE_LAWS['hot_crust']['writes'], '{b}/law_hot_crust {d} {p} {l} -1 0 0 0', squares=True),
     Law('lava', 'vesper', 'erupts', [], ['ground', 'born', 'cause', 'hardness', 'heat', 'lava_e', 'lava_n', 'melt', 'rock', 'sulphur', 'surface_age'], '{b}/vesper {d} {l}', levels=[WIDE]),
     Law('climate', 'live_climate', 'rains', ['ground', 'water', 'ice'], YEARLY + MONTHS, '{b}/live_climate {d} {l}', levels=[WIDE]),
     Law('local_climate', 'law_local_climate', 'rains', PIECE_LAWS['local_climate']['reads'] + PIECE_LAWS['local_climate']['goes_on'][1:], PIECE_LAWS['local_climate']['writes'], '', squares=True),

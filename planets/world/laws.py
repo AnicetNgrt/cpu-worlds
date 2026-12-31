@@ -4,6 +4,7 @@ WINDS = months('wind_e', 'wind_n'); MONTHS = months('warmth', 'rain', 'wind_squa
 ROCK = ['ground_before_rivers', 'hardness', 'uplift', 'rock', 'old_rock', 'stack', 'buried', 'broken', 'bed_e', 'bed_n', 'bed_thickness', 'crack_direction', 'crack_spacing']
 PIECE_LAWS = {
     'bedrock': dict(reads=[], may_read=[], goes_on=[], squares=True, alone=True, writes=ROCK, files=['plates.txt', 'places.txt', '4/old_coast.f32', '4/old_land.f32', '4/old_high.f32']),  # files: laid on every VM once
+    'hot_crust': dict(reads=[], may_read=[], goes_on=[], squares=True, alone=True, writes=['ground_before_lava', 'uplift', 'plateau', 'crack_direction']),
     'local_climate': dict(reads=['ground'], may_read=[], goes_on=['ground', 'sunlight'] + MONTHS, squares=True,
                    writes=['warmth', 'warmth_swing', 'rain', 'rain_swing', 'sunlight', 'wind_e', 'wind_n', 'wind_strong_e', 'wind_strong_n', 'wind_turn', 'wind_snow_e', 'wind_snow_n', 'wind_snow_share', 'frozen_days', 'snow_left', 'melt_sun', 'evaporation', 'sand_dryness']),
     'rivers': dict(reads=['ground_start', 'free', 'runoff', 'thirst', 'storm', 'hardness', 'buried', 'stack', 'rock'], may_read=['frozen_days'], goes_on=['ground', 'loose', 'shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'], cut=True,

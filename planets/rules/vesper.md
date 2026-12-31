@@ -103,6 +103,22 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 | Lava runs | cell by cell downhill, as thick as its strength holds on the slope. Hollows fill | slopes, dammed plains |
 | The crust sinks | under each new layer, spread over the bending length | |
 
+## The ground under the lava
+
+[`hot_crust.cpp`](../simulate/hot_crust.cpp) gives the big shape before lava, each cell by itself, so all levels and pieces show the same land. It is not in the game yet: the game shows the map of `vesper.cpp` above. Heights here are the only base; lava adds its thickness on top.
+
+| Step | Rule | Source |
+| --- | --- | --- |
+| Rises | each draws in the hot layer from twelve times its depth. The strongest lifts a swell of 3.6 km, the next ones fall off as rank^-0.75. Some have died and left a sunken middle in a ring | the numbers are chosen |
+| Rifts | over a strong rise the crust tears in three arms, which run on toward the next rise for thousands of km. Each is a bundle of faults; the deep side changes every 170 km, and where much lava came it is filled | Rosendahl 1987; the numbers are chosen |
+| Old blocks | the crust is broken into blocks of 800 to 5,000 km that never sink. Between two that press each other runs a belt of ridges, between two that part a bundle of cracks. In half of the land lava has buried the borders | Byrne 2021 |
+| Ridges on the plains | long and low, each stretch with its own spacing, across the push of its block or round a rise | |
+| Plateaus | old light crust floats and stays high, pressed and torn in two directions, with steep edges | Hansen 1997 |
+| Tilted blocks | in pressed belts few blocks stand up along one fault, up to 9.5 km | Schenk and Bulmer 1998, on Io |
+| Volcanoes | on rises and along rifts. How many are wider than w falls as w^-1.8; none is taller than the melt can stand. A wide one lies in its own moat, and where a store ran empty the roof fell in | Eaton and Murata 1960; the power is chosen |
+
+Not right yet: some borders of blocks bend in sharp corners, small volcanoes look alike, and nothing here has been worn.
+
 ## From the stored cells down to 33 cm
 
 [`refine/lava.hpp`](../refine/lava.hpp). Flows 0.7 to 5.6 km wide run down the slope of the land (layers `lava_e`, `lava_n`). Each is built of lobes 3.5 times narrower that run in its direction and spread toward its edges, those of smaller lobes again, down to toes. Newer lies on older and fills its hollows. Thickness = 0.2 × √width in metres, less on steep ground. The edge of every lobe is a row of round fronts, and theirs again. Flows on slopes keep an empty channel between two banks. The newest flow in a place is up to 11 times younger than its oldest, so they differ in darkness.
