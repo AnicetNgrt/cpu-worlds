@@ -5,7 +5,7 @@ line.py serve                  the service
 line.py make SOURCE LANGUAGE   on a build VM: builds the program and says its name
 line.py lacks                  the maps of the list on stdin that are not in ~/bench/data
 line.py ahead                  the maps of a version that is being built, so that VMs fetch them meanwhile. JSON on stdin
-line.py check                  queues a version of the game to be flown once, ahead of all else. JSON on stdin
+line.py check                  queues a version of the game to be flown once, ahead of all else, a trial only ahead of the round. JSON on stdin
 line.py checks                 what became of the last ones
 line.py want                   queues what is missing of a round, or starts one. JSON on stdin
 line.py worker                 worker.py beside this file is the one that VMs work with from now on
@@ -68,6 +68,7 @@ LAST = 1200  # A VM with less time than this gets no new work and leaves: 99 of 
 YOUNG = 9000  # One that is older than this is no longer kept for checks
 KEEP = 2  # versions that were checked last whose pictures stay, beside others: see tidy(). 12 GB each
 NEW = 600  # seconds in which a picture file is not deleted: the run that brought it may not be written down yet
+TRIAL = 80  # VMs at most that fly trials: checks of a commit that is not meant for players
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost,
 GONE = 180  # and until its VM is deleted
@@ -87,7 +88,7 @@ def database():
     db.row_factory = sqlite3.Row
     db.executescript('''
         pragma journal_mode=wal; pragma synchronous=normal;
-        create table if not exists version(id integer primary key, name text unique, committed int, code text, program text, data text, asked real, began real, answered real, cost text, against text);
+        create table if not exists version(id integer primary key, name text unique, committed int, code text, program text, data text, asked real, began real, answered real, cost text, against text, trial int not null default 0);
         create table if not exists program(source text primary key, sha text);
         create table if not exists run(flight text, language text, n int, key text, program text, track text, towns text,
             state text default 'waiting', vm text, heard real, tries int default 0, why text, primary key(flight, language, n));
@@ -286,7 +287,7 @@ def check(job):
     """A version of the game: every flight is flown once with its C++ program. job['more'] {flight: times} flies some that often besides, as FLIGHT~1, FLIGHT~2 ..."""
     data, db, flights = list_of(job['maps']), database(), tracks()
     db.execute('begin immediate')
-    db.execute('insert into version(name, committed, code, program, data, asked, began, against) values(?,?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time(), job['against']))
+    db.execute('insert into version(name, committed, code, program, data, asked, began, against, trial) values(?,?,?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time(), job['against'], job['trial']))
     id = db.execute('select last_insert_rowid()').fetchone()[0]
     for flight, (track, towns) in flights.items():
         key = key_of(job['program'], job['program'], track)
@@ -299,7 +300,8 @@ def check(job):
     db.execute("delete from run where language='check' and n <= ?", (id - CHECKS,))
     db.execute('delete from version where id <= ?', (id - CHECKS,))
     db.execute('commit')
-    tools(ahead={'at': time.time(), 'due': time.time(), **tools().get('ahead', {}), 'commit': job['commit'], 'data': data, 'program': job['program']})
+    if not job['trial']:  # nobody waits for a trial, so its VMs fetch it when they get its first flight
+        tools(ahead={'at': time.time(), 'due': time.time(), **tools().get('ahead', {}), 'commit': job['commit'], 'data': data, 'program': job['program']})
 
 
 def look(db, name, flight, track):
@@ -356,30 +358,26 @@ def start(towns):
 
 
 def cycles(db, id):
-    """{flight: cycles for each picture} in a check, the middle one of a flight's runs. A VM without a counter says 0."""
+    """{(flight, processor model): cycles for each picture} in a check, the middle one of the runs. A VM without a counter says 0."""
     all_ = {}
-    for flight, n in db.execute("""select flight, json_extract(numbers, '$.cycles') from result where language='check' and n=?
-        union all select flight, json_extract(numbers, '$.cycles') from unused where language='check' and n=? and how='late'""", (id, id)):  # late: another VM was a moment faster, but this one tells the cost as well
-        if n:
-            all_.setdefault(flight.split('~')[0], []).append(n)
+    for flight, cpu, n in db.execute("""select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.cycles') from result where language='check' and n=?
+        union all select flight, json_extract(numbers, '$.cpu'), json_extract(numbers, '$.cycles') from unused where language='check' and n=? and how='late'""", (id, id)):  # late: another VM was a moment faster, but this one tells the cost as well
+        if n and cpu:
+            all_.setdefault((flight.split('~')[0], cpu.split(' stepping')[0]), []).append(n)
     return {f: statistics.median(v) for f, v in all_.items()}
 
 
 def cost(db, version):
-    """What a version costs in a check against the one that players have, as a share of its cycles. One flight alone says little: the same one lies between 0.78 and 1.21."""
-    live = db.execute('select id, name from version where name=?', (tools().get('round', {}).get('commit'),)).fetchone()
+    """What a version costs in a check against the one that players have, as a share of its cycles. Only runs on the same processor model are compared: one needs up to 1.5 times
+    the cycles of another for the same picture. No flight is named, because one run says little of it: brightarc-aurelia-rings was 1.64 here and 1.2 in turn on one VM."""
+    live = db.execute('select id, name from version where name=?', (version['against'] if version['trial'] else tools().get('round', {}).get('commit'),)).fetchone()
     new, old = cycles(db, version['id']), cycles(db, live['id']) if live else {}
     both = sorted(new.keys() & old.keys(), key=lambda f: new[f] / old[f])
-    if len(both) < FEW or live['id'] == version['id']:
+    flights = {f for f, _ in both}
+    if len(flights) < FEW or live['id'] == version['id']:
         return None
-
-    def of(flights):
-        return round(sum(new[f] for f in flights) / sum(old[f] for f in flights), 3)
-    places = {}
-    for f in both:
-        places.setdefault(f.split('-', 1)[1], []).append(f)
-    return {'against': live['name'], 'flights': len(both), 'total': of(both), **{name: of([both[int(len(both) * at)]]) for name, at in (('tenth', 0.1), ('middle', 0.5), ('nine_tenths', 0.9))},
-            'places': [{'place': p, 'cost': of(v), 'flights': len(v)} for p, v in sorted(places.items(), key=lambda p: -of(p[1])) if of(v) > 1.25], 'worst': [{'flight': f, 'cost': of([f])} for f in both[:-11:-1]]}
+    return {'against': live['name'], 'flights': len(flights), 'left_out': len({f for f, _ in new} - flights), 'total': round(sum(new[f] for f in both) / sum(old[f] for f in both), 3),
+            **{name: round(new[f] / old[f], 3) for name, at in (('tenth', 0.1), ('middle', 0.5), ('nine_tenths', 0.9)) if (f := both[int(len(both) * at)])}}
 
 
 def checks(db):
@@ -398,7 +396,7 @@ def checks(db):
             db.execute('update version set answered=?, cost=? where id=?', (answered, json.dumps(price), v['id']))
         lists = f"{HOME}/sheets/{v['name']}/lists.json"  # from sheets.py
         out.append({'commit': v['name'], 'against': v['against'], 'pictures': json.load(open(lists)) if os.path.exists(lists) else None, 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died if no else [], 'once': [] if no else died, 'notes': notes(db, v['id']), 'cost': price, 'asked': v['asked'], 'began': v['began'],
-                    'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed']})
+                    'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed'], 'trial': bool(v['trial'])})
     return out
 
 
@@ -430,8 +428,9 @@ def tidy(db, had, flying):
     """Deletes pictures. Those of the round stay, of the versions that players had last, so that they can go back at any time, and of the versions that were checked last,
     with those that they are compared with. Of a flight that is no longer flown they are of no use."""
     there = [f for f in os.scandir(f'{HOME}/right') if f.stat().st_mtime < time.time() - NEW] if os.path.isdir(f'{HOME}/right') else []
-    versions = db.execute('select name, program, against from version order by asked desc').fetchall()
-    names = {*had, *(name for v in versions[:KEEP] for name in (v['name'], v['against']))}
+    versions = db.execute('select name, program, against, trial, asked from version order by asked desc').fetchall()
+    late = [v for v in versions if not v['trial']][:KEEP] + [v for v in versions if v['trial'] and v['asked'] > time.time() - 86400]
+    names = {*had, *(name for v in late for name in (v['name'], v['against']))}
     stay = [v['program'][:12] for v in versions if v['name'] in names]
     kept = {sha for sha, key in db.execute(f'''select json_extract(numbers, '$.kept'), key from (select language, key, numbers from result union all select language, key, numbers from unused)
             where language in ('cpp', 'check') and (key in (select key from run where language='cpp') or substr(key, 4, 12) in ({','.join('?' * len(stay))}))''', stay) if key[-12:] in flying}
@@ -1150,7 +1149,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Then the first runs of all languages, see FIRST, then the second, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
-        for checked in db.execute("select distinct v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.answered is null desc, v.asked desc").fetchall():  # the one asked for last is what players get next
+        for checked in db.execute("select distinct v.id, v.program, v.name, v.trial from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.trial, v.answered is null desc, v.asked desc").fetchall():  # the one asked for last is what players get next
+            if checked['trial'] and db.execute("select count(distinct vm) from handed join version as v on v.id=n where language='check' and ended is null and trial and vm != ?", (vm,)).fetchone()[0] >= TRIAL:
+                continue
             if (said or (tools().get('ahead') or {}).get('commit') != checked['name']) and not deaths(db, checked['id'])[1]:
                 if run := self.of_check(db, ready, vm, checked):
                     return [run]
