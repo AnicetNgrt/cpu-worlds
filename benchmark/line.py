@@ -99,14 +99,41 @@ def put(path, kind):
         return put_data(f.read(), kind)
 
 
+@contextlib.contextmanager
+def own(path):
+    """A name that no other thread or process writes to. Its file becomes `path` when all went well."""
+    new = f'{path}.{os.getpid()}-{threading.get_ident()}'
+    try:
+        yield new
+        os.rename(new, path)
+    finally:
+        if os.path.exists(new):
+            os.remove(new)
+
+
+@contextlib.contextmanager
+def changing(path):
+    """For who reads a JSON file, changes it and writes it: one after the other. Gives what is in it."""
+    with open(path + '.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        have = json.load(open(path)) if os.path.exists(path) else {}
+        yield have
+        with own(path) as new, open(new, 'w') as f:
+            json.dump(have, f)
+
+
 def put_data(data, kind):
     """Keeps it in a file with its own sha256 as the name and returns that."""
     sha = hashlib.sha256(data).hexdigest()
     keep = f'{HOME}/{kind}/{sha}'
     if not os.path.exists(keep):
         os.makedirs(os.path.dirname(keep), exist_ok=True)
-        open(keep + '.new', 'wb').write(data)
-        os.rename(keep + '.new', keep)
+        with own(keep) as new:
+            with open(new, 'wb') as f:
+                f.write(data)
+            with open(new, 'rb') as f:
+                if hashlib.sha256(f.read()).hexdigest() != sha:
+                    raise RuntimeError(f'{keep} was not written as it should be')
     return sha
 
 
@@ -118,14 +145,17 @@ def list_of(maps):
     """Keeps a version's list of maps for the VMs. Returns its name."""
     if missing := lacks(maps):
         raise SystemExit(f'{len(missing)} data files are not here, the first is {missing[0]}')
-    path = f'{HOME}/data.json'  # all maps of all versions, by their sha256: what the service gives out
-    known = json.load(open(path)) if os.path.exists(path) else {}
-    with open(path + '.new', 'w') as f:
-        json.dump({**(known if isinstance(known, dict) else {}), **{sha: name for name, _, sha in maps}}, f)
-    os.rename(path + '.new', path)
-    with open(f'{HOME}/maps.new', 'w') as f:
-        json.dump([[name, size, sha, older(name, size, sha, maps)] for name, size, sha in maps], f)
-    return put(f'{HOME}/maps.new', 'programs')
+    with changing(f'{HOME}/data.json') as known:  # all maps of all versions, by their sha256: what the service gives out
+        known.update({sha: name for name, _, sha in maps})
+    return put_data(json.dumps([[name, size, sha, older(name, size, sha, maps)] for name, size, sha in maps]).encode(), 'programs')
+
+
+def pack(name, path, *how):
+    """Packs a map into a file, once."""
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with own(path) as new:
+            subprocess.run(['nice', 'zstd', '-q', '-f', '-T0', '-3', *how, f'{HOME}/data/{name}', '-o', new], check=True)
 
 
 def older(name, size, sha, maps):
@@ -135,17 +165,14 @@ def older(name, size, sha, maps):
     gone = {row[0]: row for row in before if row[0] not in {m[0] for m in maps}}
     if size < 1 << 20 or sha in {row[2] for row in before}:
         return None
-    os.makedirs(f'{HOME}/patches', exist_ok=True)
 
-    def pack(old, sha_, most, *how):
+    def patch(old, sha_, most, *how):
         path = f'{HOME}/patches/{sha}-{sha_}'
-        if not os.path.exists(path):
-            subprocess.run(['nice', 'zstd', '-q', '-f', '-T0', '-3', *how, f'{HOME}/data/{name}', '-o', path + '.new'], check=True)
-            os.rename(path + '.new', path)
+        pack(name, path, *how)
         return [old, sha_] if os.path.getsize(path) < most * size else None
     alike = [row for row in gone.values() if row[0].rsplit('.', 1)[-1] == name.rsplit('.', 1)[-1] and max(row[1], size) < 1 << 30]
     old = min(alike, key=lambda row: abs(row[1] - size), default=None)
-    return old and pack(old[0], old[2], 0.7, '--long=30', f'--patch-from={HOME}/data/{old[0]}') or pack('', '0', 2 if size > 64 << 20 else 0.9)
+    return old and patch(old[0], old[2], 0.7, '--long=30', f'--patch-from={HOME}/data/{old[0]}') or patch('', '0', 2 if size > 64 << 20 else 0.9)
 
 
 def source_of(top, folders):
@@ -202,15 +229,10 @@ def known_towns():
 def tools(**new):
     """What the VMs work with now: worker.py, the list of the maps and the round."""
     path = f'{HOME}/tools.json'
-    with open(path + '.lock', 'w') if new else contextlib.nullcontext() as one:  # the keeper's threads write it at the same time
-        if new:
-            fcntl.flock(one, fcntl.LOCK_EX)
-        have = json.load(open(path)) if os.path.exists(path) else {}
-        if new:
-            have.update(new)
-            with open(path + '.new', 'w') as f:
-                json.dump(have, f)
-            os.rename(path + '.new', path)
+    if not new:
+        return json.load(open(path)) if os.path.exists(path) else {}
+    with changing(path) as have:
+        have.update(new)
     return have
 
 
@@ -392,6 +414,11 @@ def state(db):
     known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
     fly = db.execute("select count(*) from vm where step='flight' and left is null and heard > ?", (now - SILENT,)).fetchone()[0]
     plugs = [r[0] for r in db.execute("select name from vm where step='plug' and heard > ?", (now - SILENT,))]
+    faults = {}  # the same on several VMs is not theirs
+    for vm, error in db.execute("select vm, json_extract(numbers, '$.error') from unused where how='fault' and at > ?", (now - 180,)):
+        if error.startswith('Traceback'):
+            faults.setdefault(error.strip().splitlines()[-1][:300], set()).add(vm)
+    fault = max(faults, key=lambda f: len(faults[f]), default=None)
     slow = dict(db.execute('select step, count(*) from vm where result is null and first < ? and left is null and heard > ? group by step order by 2 desc', (now - SLOW, now - SILENT)).fetchall())
     firsts = sorted(r - s for r, s in db.execute('select result, coalesce(started, first) from vm where result > ?', (now - 900,)))
     repeated = db.execute(f'''select (select count(*) from unused join run using(flight, language, n, key) where how='stolen')
@@ -404,13 +431,13 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'plugs': plugs, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'plugs': plugs, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
 def again(db, who, why, most=AGAIN):
     """The run did not count. It is taken again, unless that was done `most` times already. A language whose first run of a flight fails for good does not fly it."""
-    db.execute("update run set state=iif(tries < ?, 'waiting', 'failed'), vm=null, tries=tries + 1, why=? where flight=? and language=? and n=?", (most, why, *who))
+    db.execute("update run set state=iif(tries < ?, 'waiting', 'failed'), vm=null, tries=tries + ?, why=? where flight=? and language=? and n=?", (most, most < math.inf or who[1] == 'check', why, *who))  # what is not the run's fault is no try of it
     db.execute("update run set state='failed', why=? where flight=? and language=? and state='waiting' and exists (select 1 from run as one where one.flight=run.flight and one.language=run.language and one.n=0 and one.state='failed')", (why, *who[:2]))
     if db.execute("select 1 from run where flight=? and language=? and n=? and n=0 and language='cpp' and state='failed'", who).fetchone():
         db.execute("update run set state='failed', why='there are no right pictures to compare with: ' || ? where flight=? and state='waiting' and n >= 0", (why, who[0]))
@@ -757,16 +784,16 @@ class Queue(http.server.BaseHTTPRequestHandler):
             map_ = json.load(f).get(sha)
         if from_ != '0' or not map_:
             return False
-        path = f'{HOME}/patches/{name}'
 
-        def pack():
+        def work():
             print(f'{map_} is packed: a VM lacks it, and no list of maps names a patch for it', flush=True)
-            subprocess.run(['nice', 'zstd', '-q', '-f', '-T0', '-3', f'{HOME}/data/{map_}', '-o', path + '.one'], check=True)
-            os.rename(path + '.one', path)
-            Queue.packing.discard(name)
+            try:
+                pack(map_, f'{HOME}/patches/{name}')
+            finally:
+                Queue.packing.discard(name)
         if name not in Queue.packing:
             Queue.packing.add(name)
-            threading.Thread(target=pack, daemon=True).start()
+            threading.Thread(target=work, daemon=True).start()
         return True
 
     def giver(self, say, now):
@@ -843,6 +870,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if not checker and self.robbed(db, vm, now):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
             return {'go': False}
+        last = db.execute('select how, ended from handed where vm=? and ended is not null order by ended desc limit 3', (vm,)).fetchall()
+        if len(last) == 3 and all(r['how'] == 'fault' for r in last) and last[0]['ended'] > now - 30:
+            return {'wait': 10, **said}  # what is wrong with it is not over within a second
         coming = said.get('ahead') or {}
         flies = db.execute("select 1 from run where language='check' and state='waiting' limit 1").fetchone()
         if not checker and not flies and coming and not coming['program'] and coming['due'] - 60 < now < coming['due'] + 120:  # its program is about to come

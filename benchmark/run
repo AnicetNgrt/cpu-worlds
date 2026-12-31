@@ -374,7 +374,7 @@ class Keeper:
         lost, t = stolen(private), time.time()
         if self.quiet is None or not now['vms']:  # without us
             self.quiet = lost
-        why = now['brake'] or ''
+        why = now['brake'] or now['fault'] or ''
         if lost > self.quiet + HARM and plugs:
             self.harm = t + REST
             print(f'The game loses {lost:.1f}% to its hosts, {self.quiet:.1f}% before: the {plugs} plugs go', flush=True)
