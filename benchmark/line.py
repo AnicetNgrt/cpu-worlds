@@ -992,7 +992,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         """Whether this new VM has a bad place. In the round of 97 VMs 24 stood on two hosts, and none of those was ready after 20 minutes."""
         here = 'left is null and heard > ? and name != ?'
         crowd = db.execute(f"select count(*) from vm where host=? and host != '' and {here}", (say['host'], now - SILENT, say['vm'])).fetchone()[0]
-        came = dict(db.execute('select back, count(*) from vm where first > ? group by 1', (tools().get('asked', 0),)).fetchall())
+        came = dict(db.execute('select back, count(*) from vm where first > ? group by 1', (now - 900,)).fetchall())  # of late: else one hour of good places allows hundreds of bad ones to be changed at once
         most = CHANGE if say['cores'] < CORES or crowd >= CROWD else ALONE if crowd else 0
         return came.get(1, 0) < most * max(25, came.get(0, 0))
 
