@@ -48,7 +48,8 @@ CORES = 0.7  # a new VM that gets less of its cores goes back before it does any
 CROWD = 4  # and so does one on a host that already has this many of ours: they would take the time from each other.
 CHANGE = 2  # At most this many times as many go back as stay. The rest stay, whatever they get
 ALONE = 0.5  # The same for those that find only one to three of ours: one VM on each host is best, but many at work are better
-START = 240  # seconds that getting other towns ready takes. A VM does not change to towns for which others will be done sooner
+START = 60, 9  # seconds that a program needs to get ready, and for each town besides: measured 50 to 80 with none, 230 to 270 with 22. A VM does not change to what others will be done with sooner
+FIRST = 20  # while more first runs than this wait, no VM takes a repeat that could do one of them sooner than those that are there already
 AHEAD = 2  # Every flight gets its first run in all languages, then its second, and so on. A VM goes this many runs ahead before it changes towns
 OTHERS = 2  # languages that a VM holds beside C++. More do not fit in its memory,
 HEAVY = 15  # and only one when the flights need so many towns, see worker.py
@@ -349,6 +350,11 @@ def notes(db, id):
     return {'count': len(all_), 'first': all_[:20]}
 
 
+def start(towns):
+    """Seconds until a program is ready with these towns: 'a,b'."""
+    return START[0] + START[1] * len(towns.split(',') if towns else ())
+
+
 def cycles(db, id):
     """{flight: cycles for each picture} in a check, the middle one of a flight's runs. A VM without a counter says 0."""
     all_ = {}
@@ -447,6 +453,7 @@ def state(db):
     for why, in db.execute("select iif(left - heard > ?, 'silent', substr(step, 8)) from vm where left > ? and (left - heard > ? or step like 'ended: %')", (SILENT, now - 600, SILENT)):
         ended[why.strip().splitlines()[-1]] += 1
     known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
+    first = db.execute("select count(*) from run where n=0 and state in ('waiting', 'running') and language != 'check'").fetchone()[0]
     fly = db.execute("select count(*) from vm where step='flight' and left is null and heard > ?", (now - SILENT,)).fetchone()[0]
     plugs = [r[0] for r in db.execute("select name from vm where step='plug' and heard > ?", (now - SILENT,))]
     faults = {}  # the same on several VMs is not theirs
@@ -466,7 +473,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'ended': ended, 'plugs': plugs, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'ended': ended, 'plugs': plugs, 'first': first, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -1140,7 +1147,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         """A job for this VM: one flight in each language that it holds. players: {program: towns that are ready}.
         Getting towns ready takes minutes, and only runs with the same towns ready give the same pictures. So a VM stays with the flights of its towns until none waits.
         Then it goes where most work waits for each VM. Of those flights the first C++ runs come first and alone: they make the right pictures, and without those no other can be flown.
-        Then the second runs, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
+        Then the first runs of all languages, see FIRST, then the second, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
         for checked in db.execute("select distinct v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.answered is null desc, v.asked desc").fetchall():  # the one asked for last is what players get next
@@ -1162,14 +1169,15 @@ class Queue(http.server.BaseHTTPRequestHandler):
         there = {}
         for f, in db.execute('select (select flight from handed where vm=name order by at desc limit 1) from vm where left is null and heard > ? and name != ?', (time.time() - SILENT, vm)):
             there[towns.get(f)] = there.get(towns.get(f), 0) + 1
-        for film in (0, 1):
+        early = sum(not r['film'] and not r['level'] and r['language'] != 'cpp' for r in all_) > FIRST
+        for film, first in ((0, 1), (0, 0), (1, 0)) if early else ((0, 0), (1, 0)):
             work, least, now = {}, min((r['level'] for r in waiting if r['film'] == film), default=0), set()
             for r in all_:  # also runs that wait for the first one of their flight: they come soon
-                if r['film'] == film:
-                    work[r['towns']] = work.get(r['towns'], 0) + r['c'] * (PIECE if film else took.get(r['flight'], 60))
+                if r['film'] == film and not (first and r['level']):
+                    work[r['towns']] = work.get(r['towns'], 0) + (1 if first else r['c']) * (PIECE if film else took.get(r['flight'], 60))
                     if r in waiting and (film or r['level'] <= least + (AHEAD if r['towns'] == mine else 0)):
                         now.add(r['towns'])  # the runs that are next are here
-            work = {t: w / (there.get(t, 0) + 1) for t, w in work.items() if t == mine or t not in there or w / (there[t] + 1) > START}
+            work = {t: w / (there.get(t, 0) + 1) for t, w in work.items() if t == mine or t not in there or w / (there[t] + 1) > start(t)}
             work = {t: w for t, w in work.items() if t in now}
             group = mine if mine in work else max(work, key=work.get, default=None)
             if group is not None:  # '' is the group of the flights without a town
@@ -1184,6 +1192,14 @@ class Queue(http.server.BaseHTTPRequestHandler):
         held = min((low[l] for l in holds if l in low), default=math.inf)
         others = {l: sum(r['c'] for r in waiting if r['language'] == l) for l, n in low.items() if l not in {'cpp', *holds} and n < held}  # these are behind
         fit = 1 if group.count(',') + 1 >= HEAVY else OTHERS
+        if early and not film and held:  # none of its languages has a first run here. It changes to one that has, if those who hold that one would need longer than it needs to get ready
+            due = collections.Counter()
+            for r in waiting:
+                if not r['level'] and r['language'] != 'cpp':
+                    due[r['language']] += took.get(r['flight'], 60)
+            have = dict(db.execute("select language, count(distinct vm) from handed join vm on name=vm where ended is null and heard > ? and vm != ? and flight in (select flight from run where towns=?) group by 1", (time.time() - SILENT, vm, group)).fetchall())
+            if due := {l: s for l, s in due.items() if s / (have.get(l, 0) + 1) > start(group)}:
+                holds, others, held = set(), due, math.inf
         if others or held == math.inf:
             if len(holds - {'cpp'}) >= fit and (held == math.inf or min(low[l] for l in others) + AHEAD < held):
                 holds = set()

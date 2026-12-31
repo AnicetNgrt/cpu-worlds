@@ -432,6 +432,7 @@ class Keeper:
     def __init__(self):
         self.step, self.since, self.quiet, self.low, self.told = len(STEPS) - 1, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
         self.made, self.away, self.hosts, self.mute, self.leaving = [], {}, set(), set(), set()  # mute: whose worker never asked for work
+        self.first = None  # the version of the round while it has first runs to do
         self.apart, self.asked, self.rest, self.harm = None, 0, 0, 0  # asked: when the last batch was; until when few VMs are asked for: after a bad batch, after plugs that harmed the game
 
     def turn(self):
@@ -483,8 +484,14 @@ class Keeper:
             self.asked = time.time()
             self.made.append((self.asked, need))
             new(need, private)
-        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['failed']} failed, {now['rate']} a minute, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
+        print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['first']} first runs left, {now['failed']} failed, {now['rate']} a minute, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
               f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {len(plugs)} plugs, {len(self.mute)} without a worker, of the last {len(fresh)} new ones {good} good, {need} asked for; {now['fly']} VMs fly, first result after {now['first_s']} s, none in 10 minutes: {now['slow']}; ended themselves in 10 minutes: {now['ended']}", flush=True)
+        about = now['round']
+        if now['first']:
+            self.first = about['commit']
+        elif self.first == about['commit']:  # it had first runs to do when this program looked last
+            self.first = None
+            print(f"The first pass of {about['commit']} is through: every flight has flown once in each language, {(time.time() - about['began']) / 60:.0f} minutes after the round began", flush=True)
         self.pace(private, now, most, len(plugs))
         return most
 
