@@ -36,7 +36,7 @@ LANGUAGES = {  # what each program is made of; every one starts again when C++ c
     'blood': [*GAME, 'ports/blood', 'ports/translate'],
 }
 PICTURES = 30  # timed in each run, spread over the flight's 720
-VIEWS = 'views-'  # how the names of the tracks in ~/bench/views begin, from flights/views.mjs: single views that must not end the program. Only checks fly them, for nothing but that
+VIEWS = 'views-'  # how the names of the tracks in ~/bench/views begin, from views.py --track: single views that must not end the program. Only checks fly them, for nothing but that
 PIECE = 180  # pictures of a film that one run draws; the pieces are joined when all are there. Not under 153: until the game is repaired, the clouds of Vesper are wrong in the flight after one that ends before that
 STOLEN = 0.25  # a timed run whose host took more of its cores than this is taken again, but the last one counts. Above it the clock
 # correction in player.cpp no longer holds. Set before any language but C++ had a score, the same for all
@@ -63,7 +63,7 @@ HEAVY = 15  # and only one when the flights need so many towns, see worker.py
 RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
-SIGNALS = (-4, -6, -7, -8, -11)  # how it ends when the fault is its own: a crash
+SIGNALS = (-4, -6, -7, -8, -11, -14)  # how it ends when the fault is its own: a crash, or -14 when a picture took too long
 SLOW = 600  # seconds after which a VM that never gave a result is counted as slow, with what it waits for
 LONG = 150  # seconds after which a flight of a check is also given to another VM
 CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12

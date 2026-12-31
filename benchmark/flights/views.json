@@ -1,0 +1,8 @@
+[
+  {"world": 0, "at": [-52.6997, -100.8447], "metres": 3e6, "down": 90, "why": "The place where a test's broken camera ended the program on 31 December. Seen with a proper camera it must be drawn."},
+  {"world": 0, "at": [-49.0594, 59.1011], "metres": 3e6, "down": 90, "why": "The second such place of the same test."},
+  {"world": 0, "at": [-52.6997, -100.8447], "metres": 3e6, "down": 90, "without": ["right", "up"], "why": "That broken camera itself: straight down, the cross product for its sides was 0 / 0. One thread searched for ever and all others waited for its lock."},
+  {"world": 0, "at": [-49.0594, 59.1011], "metres": 3e6, "down": 90, "without": ["right", "up"], "why": "The same at the second place."},
+  {"world": 0, "at": [-52.6997, -100.8447], "metres": 3e6, "down": 90, "without": ["forward"], "why": "A direction that is no number kept a drawing VM busy for 132 s with one strip."},
+  {"world": 0, "at": [-52.6997, -100.8447], "metres": 3e6, "down": 90, "without": ["pos", "eye"], "why": "A place that is no number ended the program when the ground below it was read."}
+]

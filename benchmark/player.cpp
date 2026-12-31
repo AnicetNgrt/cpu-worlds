@@ -6,6 +6,7 @@
 // TRACK    one Camera after another, 24 for each second. The first LEAD only warm up.
 // PICTURES how many are timed, spread evenly. The renderer keeps work from one picture to the next, so the WARM before each
 //          are drawn too, but not timed. FROM-TO instead makes a film of that part of the flight, and nothing is timed.
+//          "each": the track is no flight. Every view is drawn once, or refused if it has no numbers, see views().
 // FILE     where to put the film, or the timed pictures: three bytes for each pixel, one picture after the other.
 // Answers each with one line of JSON. "fps" is what 16 cores of our own would give: hosts are shared, and a VM often gets half
 // of its cores' time or less. The clock that the threads really got (cycles / seconds on a core) is set right to CLOCK.
@@ -40,6 +41,8 @@ static void stack(const char* what, int number, const void* at) {
     if (write(2, line, used) < 0) return;
 }
 
+constexpr unsigned PATIENCE = 60; // seconds for one picture. A program that hangs ends as one that crashes: with SIGALRM, and the stacks of all threads
+
 static void died(int signal_, siginfo_t* info, void*) {
     static std::atomic<int> first{0};
     if (first.exchange(1)) for (;;) pause(); // another thread is telling already
@@ -62,7 +65,7 @@ __attribute__((constructor(101))) static void listen() {
     a.sa_sigaction = [](int, siginfo_t*, void*) { stack("PLAYER thread", int(syscall(SYS_gettid)), nullptr); };
     sigaction(SIGUSR2, &a, nullptr);
     a.sa_sigaction = died;
-    for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE}) sigaction(s, &a, nullptr);
+    for (int s : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGALRM}) sigaction(s, &a, nullptr);
 }
 
 struct Event { int tick; char kind; unsigned channel, seq, session, size, crc, reset; double at, length; };
@@ -144,13 +147,45 @@ static const std::vector<Event>& events() {
     return all;
 }
 
-// Why the flight ended early, or nullptr.
-static const char* fly(const char* path, const char* pictures, const char* file, int threads, double ready) {
+static std::vector<Camera> track_of(const char* path) {
     std::vector<Camera> track;
     if (std::FILE* f = std::fopen(path, "rb")) {
         for (Camera c; std::fread((void*)&c, sizeof c, 1, f) == 1;) track.push_back(c);
         std::fclose(f);
     }
+    return track;
+}
+
+static bool drawn_in_time(const Camera& c, uint8_t* rgb, int threads, float* cost) {
+    alarm(PATIENCE);
+    bench::Spent beside;
+    const bool ok = bench::draw(c, rgb, threads, {}, cost, beside);
+    alarm(0);
+    return ok;
+}
+
+// Every view of a track once, each for itself. It is only about the program coming through. As the worker does, it refuses a view without numbers.
+static const char* views(const char* path, int threads) {
+    const std::vector<Camera> track = track_of(path);
+    if (track.empty()) return "no views";
+    std::vector<uint8_t> rgb;
+    std::vector<float> cost(4096);
+    int drawn = 0, refused = 0;
+    for (const Event& e : events()) if (e.tick <= 0 && !arrive(e, std::floor(track[0].preciseTime()))) return "the world did not arrive";
+    for (size_t i = 0; i < track.size(); ++i) {
+        if (!sound(track[i])) { fprintf(stderr, "VIEW %zu refused\n", i), ++refused; continue; }
+        rgb.resize(size_t(track[i].w) * track[i].h * 3);
+        if (!drawn_in_time(track[i], rgb.data(), threads, cost.data())) return "a picture failed";
+        fprintf(stderr, "VIEW %zu drawn\n", i), ++drawn;
+    }
+    printf("{\"pictures\":%d,\"refused\":%d}\n", drawn, refused);
+    fflush(stdout);
+    return nullptr;
+}
+
+// Why the flight ended early, or nullptr.
+static const char* fly(const char* path, const char* pictures, const char* file, int threads, double ready) {
+    const std::vector<Camera> track = track_of(path);
     const int count = int(track.size()) - LEAD, wanted = atoi(pictures);
     const char* until = strchr(pictures, '-');
     const int begin = until ? wanted : 0, end = until ? atoi(until + 1) : count; // of the film
@@ -187,8 +222,7 @@ static const char* fly(const char* path, const char* pictures, const char* file,
         if (!drawn[i]) continue;
         const uint64_t c = cycles(), s = instructions();
         const double w = bench::seconds(CLOCK_MONOTONIC), p = bench::seconds(CLOCK_PROCESS_CPUTIME_ID);
-        bench::Spent beside;
-        if (!bench::draw(track[i], rgb.data(), threads, {}, cost.data(), beside)) return "a picture failed";
+        if (!drawn_in_time(track[i], rgb.data(), threads, cost.data())) return "a picture failed";
         const double wall = bench::seconds(CLOCK_MONOTONIC) - w, used = bench::seconds(CLOCK_PROCESS_CPUTIME_ID) - p;
         const uint64_t went = cycles() - c, did = instructions() - s;
         fprintf(stderr, "PLAYER picture %d: %.2f s, %.1f CPU-seconds%s\n", i, wall, used, i >= LEAD && timed[i - LEAD] ? ", timed" : "");
@@ -241,7 +275,7 @@ int main(int argc, char** argv) {
     for (char line[1200]; std::fgets(line, sizeof line, stdin);) {
         char track[400] = {}, pictures[16] = {}, file[400] = {};
         if (sscanf(line, "%399s %15s %399s", track, pictures, file) < 2) quit("not a flight");
-        if (const char* why = fly(track, pictures, file, threads, ready)) quit(why);
+        if (const char* why = strcmp(pictures, "each") ? fly(track, pictures, file, threads, ready) : views(track, threads)) quit(why);
     }
     quit(nullptr);
 }

@@ -29,7 +29,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 
 | Routes | What |
 | --- | --- |
-| `flights/views.mjs` | Single views that once ended the program, or could: straight up and down over every world, and cameras with numbers missing. A check draws them once with C++, for no speed and no comparison. Their tracks lie in `~/bench/views` on the queue's VM |
+| `views.py`, `flights/views.json` | Not flights but the few single views that once ended the program or hung it, each with its reason. `views.py PROGRAM DATA` draws them with a finished program and says of each: drawn, refused, crashed, or not back in time. Those without numbers must be refused, all others drawn. `views.py --track FILE` writes them as one track for a player that runs already (`TRACK each`); the queue's checks fly the tracks in `~/bench/views` that way |
 | `flights/travel.json` | 25 flights that travel on purpose: trips between towns and worlds, dives from space, low passes, one by night, long looks through the binoculars and then the trip |
 | `flights/worlds.json` | Worlds from space, rings, coasts, open ground, and one flight of five minutes |
 | `flights/places.json` | 189 flights at one place. Each begins with an older recording there, `from.flight` in the folder of `--recordings`, and goes on by a rule: round the place, towards it, then back and up until all of it is in view |
@@ -52,6 +52,7 @@ Three more flights of five minutes are older recordings and have no route.
 - It then reads flights from its input, one per line, and answers each with one line of JSON. It lives until its input ends. Lines that do not start with `{"pictures"` or `{"error"` are skipped.
 - `TRACK 30 FILE` times 30 pictures, spread over the flight, with 2 untimed ones before each, and afterwards writes the 30 into FILE: three bytes for each pixel, one picture after the other. `TRACK 0-120 FILE.mp4` draws those pictures of the flight into a film and times nothing.
 - Nothing of one flight may change the pictures of the next.
+- In C++ a picture that takes over 60 s ends the program with SIGALRM and the stacks of all its threads. A program that hangs is so found like one that crashes.
 - The answer has `pictures`, `size` (width and height), `ready_s`, `drawing_s` (all pictures, also the untimed), `stolen_s` (what the host took from the cores meanwhile), `fps`, `raw_fps`, `cpu_s`, `cycles` and `instructions` (per picture) and `marks`, a hash of each timed picture. `player.cpp` says how each is made. Measure the same way.
 - `worker.py` adds `peak_mb`, the most memory of the program in this flight with the pages of the maps that it reads, and `own_mb`, what it holds without them at the end. If a program ends in a flight, the error says who ended it: itself, the system for lack of memory, or `worker.py` and why.
 
