@@ -233,6 +233,8 @@ async function swapped(there, all, is, was, running) {
 }
 
 // ---- one version
+// The last bit of sin, exp and others depends on the C library, and on FMA and AVX2. One strip from a VM with another one would not fit the strips beside it.
+const LIKE = `getconf GNU_LIBC_VERSION; for f in fma avx2; do grep -m1 '^flags' /proc/cpuinfo | grep -qw $f || echo "the processor lacks $f"; done`;
 const BUILT = `${HOME}/built/${VERSION}`; // gateway, workers and joiner of one commit belong together. Objects that did not change are taken from earlier builds
 // Never here: this VM watches over the players, and two builds at once took all its memory. book.build is a VM that does nothing else
 async function build() {
@@ -242,8 +244,11 @@ async function build() {
   await on(at, `mkdir -p cpuw/versions ${there} cpuw-build/objects; ln -sfn ~/cpuw-build/objects ${there}/objects`);
   await Promise.all([sync(import.meta.dirname.replace(/platform.deploy.builder$/, ''), at, 'cpuw/versions/' + VERSION, '--delete'), sync(tools, at, 'rattle-toolchain'),
     tell(at, 'dpkg -s libyuv-dev libx264-dev >/dev/null 2>&1 || { sudo apt-get update -q; sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq libyuv-dev libx264-dev; } >/dev/null', '', 180)]);
+  const [library, ...lacks] = (await on(at, LIKE)).split('\n');
+  if (lacks.length) throw Error(`The VM that builds: ${lacks.join(', ')}`);
   await tell(at, `CPUW_BUILD=~/${there} python3 cpuw/versions/${VERSION}/game/build.py`, '', 1500);
   mkdirSync(BUILT, {recursive: true});
+  writeFileSync(BUILT + '/library', library);
   await run(300, 'rsync', '-aL', '--exclude=objects', '--exclude=work', '--exclude=link', '--bwlimit=' + NETWORK, '-e', 'ssh ' + SSH.join(' '), `user@${at}:${there}/`, BUILT + '/');
   console.log(JSON.stringify({built: (Date.now() - begun) / 1000}));
 }
@@ -262,7 +267,12 @@ async function lines(banks, from = front) {
 // Some hosts give a VM nothing for up to 0.3 s now and then. The mean of the stolen time hides it, so a clock on the VM looks (see game/standstill.py): the longest time in ms, and how many over 15
 const CLOCK = readFileSync(import.meta.dirname + '/../game/standstill.py', 'utf8');
 const stood = async (banks, seconds) => new Map((await Promise.all(banks.map(a => tell(a, `sudo chrt -f 1 python3 - ${seconds}`, CLOCK, seconds + 20).then(t => [a, {stood_ms: +t.split(' ')[0], stood_often: +t.split(' ')[1]}], () => null)))).filter(Boolean));
-async function fit(banks) {
+async function fit(asked) {
+  const library = cat(BUILT + '/library'), unlike = Object.fromEntries((await Promise.all(asked.map(async a => {
+    const [its, ...lacks] = (await on(a, LIKE)).split('\n');
+    return [a, [...(its === library ? [] : [`${its} instead of ${library}`]), ...lacks].join(', ')];
+  }))).filter(([, why]) => why)), banks = asked.filter(a => !unlike[a]);
+  if (banks.length < asked.length) console.log(JSON.stringify({refused: unlike}));
   const [ways, still] = await Promise.all([lines(banks), stood(banks, 20)]);
   for (const [a, w] of ways) Object.assign(w, still.get(a));
   const good = banks.filter(a => { const w = ways.get(a); return w?.packets_lost <= LOST && w.way_ms <= FAR && w.latest_ms <= STOOD && w.stood_ms <= STOOD; }), bad = banks.filter(a => !good.includes(a));
@@ -271,9 +281,10 @@ async function fit(banks) {
   return good;
 }
 async function start(slot, ...asked) {
+  await build();
   const banks = await fit(asked);
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
-  await Promise.all([build(), data(...[front, book.spare].filter(Boolean), ...banks)]);
+  await data(...[front, book.spare].filter(Boolean), ...banks);
   if (read(slot)) await through(slot, 'front', false).catch(() => {}); // the version before may have been tested there
   await stop(slot);
   await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks)]);
@@ -282,8 +293,9 @@ async function start(slot, ...asked) {
 
 async function add(slot, ...asked) {
   if (read(slot)?.version !== VERSION) throw Error(`Slot ${slot} runs ${read(slot)?.version}, not ${VERSION}`);
+  await build();
   const banks = await fit(asked);
-  await Promise.all([build(), data(...banks)]);
+  await data(...banks);
   await draw(slot, 100 * slot, `${THERE}/slot${slot}`, banks);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), banks: [...new Set([...read(slot).banks, ...banks])]})); // the watch may have changed it meanwhile
 }
