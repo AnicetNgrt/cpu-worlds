@@ -29,6 +29,8 @@ inline ClimateRules climate_rules(const Facts& f) {
   if (f.sea_warmth[0] != 0) r.known_sea.assign(f.sea_warmth.begin(), f.sea_warmth.end());
   return r;
 }
+// Heights in m as the air feels them, for each cell: ranges as wide as real ones, some 180 km. A wall one cell wide would lift air along its whole length and stand under a straight bar of cloud.
+std::vector<float> air_ground(World& world);
 // Water the sunlight could lift in a year, mm (Priestley and Taylor 1972), month by month: a leaning planet dries in summer.
 inline float thirst(float warmth, float swing, float sunlight, float latitude, const ClimateRules& r) {
   const double la = std::fabs(latitude), tilt = r.tilt * M_PI / 180; double light[12], mean = 1e-6, sum = 0;

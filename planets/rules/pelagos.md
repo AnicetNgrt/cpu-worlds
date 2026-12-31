@@ -408,7 +408,19 @@ Six numbers are not from first principles: how much heat and how much sunlight d
 - **A world without a sea** keeps a fixed stock of vapour (`steam` in [`worlds.def`](../worlds.def)): what the ground swallows, vents give back. Haze above the clouds sends light back by its optical thickness (`haze`).
 - One number is set on the Earth: a full cover sends back 22.8% of the light. With 21% the free Earth warms without end, with 24.5% it was 6 K too cold.
 
-Known faults: sea ice covers 13% of the globe instead of about 5%, and the law answers a change of light three times more strongly than the Earth. On Pelagos the sea is held at its known warmth, so that hardly shows there. Summer rain on land is the weakest part (0.32 in July: monsoons too weak). With 42 waves the rain belt at the equator splits in two and rain on land fits worse, so check the Earth with 21.
+**With the sea held at its yearly warmth of each latitude**, as on Pelagos (`sea_warmth` in the Earth's line of [`worlds.def`](../worlds.def); the table above is without it; mean of years 3 to 5), the winds alone decide how warm the poles are. Air at 2 m, ours and measured, °C:
+
+| Latitude | January | July |
+| --- | --- | --- |
+| 80 to 90 north | -29.0, -30.1 | 0.0, 0.8 |
+| 60 to 70 north | -22.8, -20.0 | 3.7, 10.6 |
+| 0 to 10 north | 28.1, 26.0 | 28.3, 26.1 |
+| 60 to 70 south | 1.6, -1.0 | -13.0, -16.7 |
+| 80 to 90 south | -19.1, -16.9 | -46.9, -48.8 |
+
+So the cold winter pole of Pelagos follows from its long night (it leans 41 degrees) and its fast turning: -67 °C on the sea's ice, 0.02 kg/m2 of vapour above it, and cloud as thin as over inner Antarctica. Warmth on land 13.6 °C, everywhere 15.4 °C, rain on land 909 mm/year, correlations 0.98, 0.97 and 0.52.
+
+Known faults: without that hold sea ice covers 13% of the globe instead of about 5%, and the law answers a change of light three times more strongly than the Earth. On Pelagos the sea is held at its known warmth, so that hardly shows there. Summer rain on land is the weakest part (0.32 in July: monsoons too weak). With 42 waves the rain belt at the equator splits in two and rain on land fits worse, so check the Earth with 21.
 
 ### In the live game
 
@@ -439,7 +451,7 @@ Code: [`clouds.cpp`](../simulate/clouds.cpp), whole planet. The climate goes on 
 | Eddies the wind is too coarse for | From twice the shortest wave down to four cells, turning only: 2 m/s at 100 km, falling with the cube root of their size | measured on Earth by aircraft |
 | Rising air | Four passes of 1 2 1 over the grid of the wind: near the equator the last waves alone lift air in stripes along the grid | chosen |
 | Mixed air | Air warmed from below turns over up to the first warmer lid and eats into it within 2 hours, slower by 1 + the lid in K. The flux must grow with the lid: a rule that mixes weak lids faster tips every sheet over to in or out, and low clouds show contour lines | chosen |
-| Ground under the air | Heights smoothed over 40 km: air flows over ranges, not into every valley. Rough cells would each condense a cloud of their own | chosen |
+| Ground under the air | Heights as wide as real ranges, some 180 km (a mean with 75 km of spread), for the climate and the clouds alike: air flows over ranges, not into every valley. A range one cell wide would lift air along its whole length and stand under a straight bar of cloud | width of ranges on Earth: 100 to 300 km |
 | Rain and drizzle | Drops run together to drizzle, and what falls sweeps up more of them. A cloud keeps some 40 to 100 g/m2 and rains out the rest | Khairoutdinov and Kogan 2000, with the factors of Morrison and Gettelman 2008 for uneven cells |
 | Ice | Crystals sink, the faster the more there are, through as many sheets as a step allows | Heymsfield and Donner 1990 |
 | Rain of the air | The clouds' rain goes back into the hour of air it came from, so rain in the game and rain of the climate are one number | |

@@ -346,10 +346,10 @@ struct Fine {
 };
 // The land as the air sees it.
 void look(Air& air, World& world) {
-  const Grid& grid = world.grid; const int64_t N = grid.cells; auto ground = world.field("ground"), water = world.field("water"), ice = world.field("ice");
+  const Grid& grid = world.grid; const int64_t N = grid.cells; auto ground = world.field("ground"), water = world.field("water"), ice = world.field("ice"); const std::vector<float> felt = air_ground(world);
   Vec size(air.cells, 0), dry(air.cells, 0), top(air.cells, 0), cold(air.cells, 0);
   for (int64_t c = 0; c < N; c++) { V3 d = grid.middle(c); int j = std::clamp(int((std::asin(d.z) / M_PI + 0.5) * air.nlat), 0, air.nlat - 1), i = int(std::floor(std::atan2(d.y, d.x) / (2 * M_PI) * air.nlon + 0.5) + air.nlon) % air.nlon; size_t o = air.f.at(j, i); double w = grid.area(c);
-    bool isle = !(water[c] > 1 && ground[c] < 0); size[o] += w; dry[o] += isle * w; top[o] += std::max(0.0f, ground[c] + ice[c]) * w * isle; cold[o] += (ice[c] > 50) * w; }
+    bool isle = !(water[c] > 1 && ground[c] < 0); size[o] += w; dry[o] += isle * w; top[o] += felt[size_t(c)] * w; cold[o] += (ice[c] > 50) * w; }
   for (size_t c = 0; c < air.cells; c++) if (size[c] > 0) { air.land[c] = dry[c] > 0.5 * size[c]; air.height[c] = top[c] / size[c]; air.glacier[c] = cold[c] > 0.5 * size[c]; }
 }
 // Goes on from the kept state, also from one of another number of waves. False when there is none.
@@ -361,6 +361,17 @@ bool resume(Air& air, World& world) {
   air.f.ground(air.height, air.r.gravity); return true;
 }
 }  // namespace
+
+std::vector<float> air_ground(World& world) {
+  const Grid& grid = world.grid; const int64_t n = grid.n, N = grid.cells; auto ground = world.field("ground"), water = world.field("water"), ice = world.field("ice"); std::vector<float> o(static_cast<size_t>(N)), was(o.size());
+  for (int64_t c = 0; c < N; c++) o[size_t(c)] = water[size_t(c)] > 1 && ground[size_t(c)] < 0 ? 0 : std::max(0.f, ground[size_t(c)] + ice[size_t(c)]);
+  // Means of 1 2 1 each way, wide ones first: each adds half the square of its reach, in cells.
+  for (double left = std::pow(75e3 / (M_PI / 2 / double(n) * grid.radius), 2); left > 0.25;) { const int64_t s = std::max<int64_t>(1, int64_t(std::sqrt(left / 2))); left -= 0.5 * double(s * s); std::swap(o, was);
+#pragma omp parallel for schedule(static)
+    for (int64_t c = 0; c < N; c++) { const Cell q = grid.cell(c); const bool inside = q.x >= s && q.y >= s && q.x < n - s && q.y < n - s; float sum = 0;
+      for (int64_t y = -1; y <= 1; y++) for (int64_t x = -1; x <= 1; x++) sum += float((2 - std::abs(x)) * (2 - std::abs(y))) * was[size_t(inside ? c + (y * n + x) * s : grid.index(wrap(n, {q.face, q.x + x * s, q.y + y * s})))]; o[size_t(c)] = sum / 16; } }
+  return o;
+}
 
 void climate(World& world, const ClimateRules& r, int waves, int years, bool months) {
   const Grid& grid = world.grid; const int64_t N = grid.cells;

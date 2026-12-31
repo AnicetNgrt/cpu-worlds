@@ -132,8 +132,7 @@ struct Sky {
   int around(double km) const { const double c = M_PI / 2 / double(n) * grid.radius / 1000; return std::max(1, int(std::lround(2 * km * km / (c * c)))); }  // passes of spread() for a reach of so many km
 
   void start(const Weather& a) {
-    for (int64_t i = 0; i < cells; i++) hill[size_t(i)] = std::max(0.f, ground[size_t(i)]);
-    F room(hill.size()); spread(hill, room, around(40));  // air flows over ranges, not into every valley
+    hill = air_ground(world);
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < cells; i++) { Cell q = grid.cell(i); auto s = spot(a, grid.middle(i)); int64_t o = at(q.face, q.x, q.y); sum(s, a.warm, &warm[size_t(o)]); sum(s, a.wet, &wet[size_t(o)]); }
   }
