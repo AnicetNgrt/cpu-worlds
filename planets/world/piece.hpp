@@ -95,6 +95,7 @@ class Piece {
   }
   void keep() {  // writes the cells that are mine
     for (auto& [name, yes] : written) { auto to = world(grid.level).field(name); const Floats& f = fields[name];
+      if (name == "piece") if (const auto one = std::ranges::find(part, MINE); one != part.end()) for (int64_t i = 0; i < cells; i++) if (part[size_t(i)] == LOOK && to[size_t(at(i))] == f[size_t(one - part.begin())]) to[size_t(at(i))] = 0;  // land that the law gave to a neighbour
 #pragma omp parallel for schedule(static)
       for (int64_t i = 0; i < cells; i++) if (part[size_t(i)] == MINE) to[size_t(at(i))] = f[size_t(i)]; }
   }

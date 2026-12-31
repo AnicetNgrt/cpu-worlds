@@ -18,7 +18,8 @@ def sha(path):
 class Queue:
     def __init__(self, a):
         self.a, self.law = a, PIECE_LAWS[a.law]; self.home = pathlib.Path(a.data) / a.planet / str(a.level); self.done = self.home / 'done'; self.done.mkdir(parents=True, exist_ok=True)
-        self.binary = f'law_{a.law}'; self.program = sha(BUILD / self.binary); self.lock = threading.Condition(); self.paste = threading.Lock(); self.tmp = pathlib.Path(a.data) / 'moving'; self.tmp.mkdir(exist_ok=True)
+        self.binary = f'law_{a.law}'; self.program = sha(BUILD / self.binary); self.lock = threading.Condition(); self.paste = threading.Lock(); self.cuts = threading.Semaphore(6)  # a piece being cut fills a GB of memory
+        self.tmp = pathlib.Path(a.data) / 'moving'; self.tmp.mkdir(exist_ok=True)
         self.ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'LogLevel=ERROR'] + (['-i', a.key] if a.key else [])
         self.pieces, self.state, self.tries, self.sums = {}, {}, {}, {}
         for i, line in enumerate(l for l in open(a.pieces) if l.strip()):
@@ -26,7 +27,7 @@ class Queue:
         for n in self.pieces: self.state[n] = 'waits'; self.pieces[n]['next'] = [m for m, q in self.pieces.items() if n in q['after']]
         self.cut = self.law.get('cut', False)  # its pieces come from cut.cpp and know their neighbours
         self.fields = [f for f in self.law['reads'] + self.law['may_read'] if f in self.law['reads'] or self.has(f)]
-        self.wide = self.law['goes_on'] and next((l for l in range(a.level - (not self.law.get('squares')), -1, -1) if all((self.home.parent / str(l) / f'{f}.f32').exists() for f in self.law['goes_on'])), None)
+        self.wide = self.law['goes_on'] and next((l for l in range(a.level - (not self.law.get('squares')), -1, -1) if all((self.home.parent / str(l) / f'{f.split("=")[-1]}.f32').exists() for f in self.sources(self.law['goes_on'], l))), None)
 
     def has(self, field): return any((self.home.parent / str(l) / f'{field}.f32').exists() for l in range(self.a.level + 1))
 
@@ -47,8 +48,10 @@ class Queue:
         """One piece on one host, up to its result on this machine. Gives the sums and the numbers of the run."""
         a, p = self.a, self.pieces[n]; name = f'{a.planet}-{a.level}-{a.law}-{n}'; there = f'moving/{name}'; here = self.tmp / f'{name}.{host[-6:].replace(":", "_")}'
         try:
-            files = [f'{here}.in']; self.run(BUILD / 'window', 'cut', a.data, a.planet, a.level, *p['window'], files[0], *([f'{n}:{",".join(p["after"])}:{",".join(p["next"])}'] if self.cut else []), *self.sources(self.fields, a.level))
-            if self.wide not in (None, []): face, x, y, bits = map(int, p['window']); up = a.level - self.wide; files.append(f'{here}.wide'); self.run(BUILD / 'window', 'cut', a.data, a.planet, self.wide, face, x >> up, y >> up, bits - up, files[1], *self.sources(self.law['goes_on'], self.wide))
+            files = [f'{here}.in']
+            with self.cuts:
+                self.run(BUILD / 'window', 'cut', a.data, a.planet, a.level, *p['window'], files[0], *([f'{n}:{",".join(p["after"])}:{",".join(p["next"])}'] if self.cut else []), *self.sources(self.fields, a.level))
+                if self.wide not in (None, []): face, x, y, bits = map(int, p['window']); up = a.level - self.wide; files.append(f'{here}.wide'); self.run(BUILD / 'window', 'cut', a.data, a.planet, self.wide, face, x >> up, y >> up, bits - up, files[1], *self.sources(self.law['goes_on'], self.wide))
             key = hashlib.sha256(''.join([self.program] + [sha(f) for f in files]).encode()).hexdigest()
             mark = self.done / f'{a.law}-{n}.json'
             if mark.exists() and (old := json.loads(mark.read_text()))['key'] == key: return None, old
@@ -80,7 +83,7 @@ class Queue:
                     if again and first[0] != host and first[1]['sums'] != result['sums']: self.state[n] = 'lost'; print(f'piece {n}: two VMs give different bytes', flush=True); self.lock.notify_all(); return
                 if here is not None:
                     if first[1] is result:
-                        with self.paste: self.run(BUILD / 'window', 'paste', self.a.data, f'{here}.out', *self.own(n))
+                        with self.paste: self.run(BUILD / 'window', 'paste', self.a.data, f'{here}.out', *([f'{n}:{",".join(self.pieces[n]["after"])}'] if self.cut else self.own(n)))
                     pathlib.Path(f'{here}.out').unlink(missing_ok=True)
                 if not again or first[0] != host or len(self.hosts) == 1:
                     (self.done / f'{self.a.law}-{n}.json').write_text(json.dumps(result))

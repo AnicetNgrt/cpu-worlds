@@ -1,5 +1,5 @@
 // Carries fields of a piece from one machine to another, only the cells of its window.
-// window cut <data> <planet> <level> <face> <x> <y> <bits> <file> [<piece>:<pieces before>:<pieces after> | mine:<piece>] <field>...     window paste <data> <file> [number of the piece]
+// window cut <data> <planet> <level> <face> <x> <y> <bits> <file> [<piece>:<pieces before>:<pieces after> | mine:<piece>] <field>...     window paste <data> <file> [middle | <piece>[:<pieces before>]]
 // A field ground=ground@before is read from ground@before and carried as ground.
 // 7:2,5:9 means: the window is that of piece 7 of the cutting (cut.cpp); pieces 2 and 5 were done before and their rivers run into it, piece 9 waits for it. Put in besides:
 //   piece     the cutting's numbers; the law gives each fine cell its owner and hands `piece` back
@@ -50,14 +50,15 @@ int main(int argc, char** argv) try {
   }
   if (what == "paste" && (argc == 4 || argc == 5)) {
     FILE* f = fopen(argv[3], "rb"); Head h, good; if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, good.magic, 8)) throw std::runtime_error(std::string("not a piece: ") + argv[3]);
-    Piece p(argv[2], Planet(h.planet), h.level, {h.face, h.x, h.y}, h.bits); World w(argv[2], Planet(h.planet), h.level); const bool middle = argc == 5 && std::string(argv[4]) == "middle", numbered = argc == 5 && !middle; const float me = numbered ? float(atof(argv[4])) : 0; if (middle) p.keep_middle();
+    Piece p(argv[2], Planet(h.planet), h.level, {h.face, h.x, h.y}, h.bits); World w(argv[2], Planet(h.planet), h.level); const bool middle = argc == 5 && std::string(argv[4]) == "middle", numbered = argc == 5 && !middle; const float me = numbered ? float(atof(argv[4])) : 0; const std::string who = numbered ? argv[4] : ""; const auto before = numbers(who.find(':') == who.npos ? "" : who.substr(who.find(':') + 1)); if (middle) p.keep_middle();
     std::vector<std::pair<std::string, Floats>> all; for (int k = 0; k < h.fields; k++) { char name[32]; Floats v(static_cast<size_t>(p.cells)); if (fread(name, sizeof name, 1, f) != 1 || fread(v.data(), 4, v.size(), f) != v.size()) throw std::runtime_error(std::string("cut short: ") + argv[3]); name[31] = 0; all.push_back({name, std::move(v)}); }
     fclose(f);  // read whole before anything is written
     Floats own(numbered ? 0 : size_t(p.cells), 0.f); if (numbered) for (auto& [name, v] : all) if (name == "piece") own = v; if (own.empty()) throw std::runtime_error(std::string("no field piece in ") + argv[3]);
+    if (numbered) { auto owner = w.field("piece"); for (int64_t i = 0; i < p.cells; i++) if (p.part[size_t(i)] == MINE) { float &now = owner[size_t(p.at(i))], &mine = own[size_t(i)]; if (mine == me && std::ranges::count(before, now)) mine = 0; if (now == me) now = 0; } }  // a cell that two pieces hold stays with the one that came first, and what this one held before and holds no more belongs to nobody
     for (auto& [name, v] : all) { auto to = w.field(name);
 #pragma omp parallel for schedule(static)
       for (int64_t i = 0; i < p.cells; i++) if (p.part[size_t(i)] == MINE && own[size_t(i)] == me) to[size_t(p.at(i))] = v[size_t(i)]; }
     return 0;
   }
-  return fprintf(stderr, "usage: window cut <data> <planet> <level> <face> <x> <y> <bits> <file> <field>...\n       window paste <data> <file> [piece]\n"), 2;
+  return fprintf(stderr, "usage: window cut <data> <planet> <level> <face> <x> <y> <bits> <file> <field>...\n       window paste <data> <file> [middle | <piece>[:<pieces before>]]\n"), 2;
 } catch (const std::exception& e) { return fprintf(stderr, "%s\n", e.what()), 1; }
