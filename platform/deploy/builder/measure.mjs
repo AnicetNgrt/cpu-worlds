@@ -38,10 +38,28 @@ export async function measure(url, banks, places, out, {seconds = 15, stop = () 
       const before = await used(), from = await player.ask('(()=>{const s=GAME.stats(),c=GAME.current();return {t:performance.now(),n:s.displayed,pos:c.pos}})()'), seen = [];
       // A busy neighbour on the host makes a picture cost more seconds, but hardly more cycles. The program of an older kernel counts as well
       const counted = Promise.all(banks.map(b => run(seconds + 20, 'ssh', ...SSH, 'user@' + b, `sudo $(ls /usr/lib/linux-tools-*/perf | tail -1) stat -x, -e cycles:u -p $(pgrep -xo worker) sleep ${seconds} 2>&1 | cut -d, -f1`).then(Number, () => 0)));
-      for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(700)) { const h = await health(); if (h?.streams[0]) seen.push(h); }
+      // The page keeps only the last 600 presentations. Read the new
+      // ones as we go so a full buffer cannot look like a long stall.
+      // Use the display count to include each timestamp exactly once.
+      let total = from.n, last = from.t, gap = 0;
+      async function presentations() {
+        const {t, n, at} = await player.ask(`(()=>{
+          const n=GAME.stats().displayed,count=n-${total};
+          return {t:performance.now(),n,at:count?GAME.samples(${last}).slice(-count).map(x=>x.at):[]}
+        })()`);
+        if (at.length !== n - total) throw Error('Incomplete display history at ' + place);
+        for (const stamp of at) { gap = Math.max(gap, stamp - last); last = stamp; }
+        total = n;
+        return t;
+      }
+      for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(700)) {
+        const [h] = await Promise.all([health(), presentations()]);
+        if (h?.streams[0]) seen.push(h);
+      }
       const after = await used(), sums = (await counted).filter(Boolean); // now and then one VM does not count: the average of the others stands for it
       const cycles = 2 * sums.length > banks.length ? sums.reduce((a, b) => a + b, 0) / sums.length * banks.length / seconds : null; // of all VMs in a second
-      const {n, s, gap} = await player.ask(`(()=>{const t=${from.t},u=performance.now(),at=GAME.samples(t).map(x=>x.at).filter(a=>a<=u);let gap=0;[t,...at,u].reduce((p,q)=>(gap=Math.max(gap,q-p),q));return {n:GAME.stats().displayed-${from.n},s:(u-t)/1000,gap}})()`);
+      const end = await presentations(), n = total - from.n, s = (end - from.t) / 1000;
+      gap = Math.max(gap, end - last);
       const elastic = seen.map(h => h.streams[0].elastic), ways = seen.at(-1)?.nodes.map(m => m.path?.ms) ?? [];
       found[place] = {pos: from.pos, pictures_per_second: round(n / s, 2), gap_s: round(gap / 1000, 1), cpu_s_per_picture: n ? round(after.reduce((x, a, i) => x + a.own - before[i].own, 0) / n, 2) : null, gigacycles_per_picture: n && cycles ? round(cycles * s / n / 1e9, 1) : null,
         drawing_ms: middle(elastic.map(e => e?.ms)), waiting_ms: middle(elastic.map(e => e?.queue)), way_ms: Math.max(...ways.filter(Boolean)),
