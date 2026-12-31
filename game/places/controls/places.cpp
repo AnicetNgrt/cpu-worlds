@@ -685,7 +685,6 @@ struct Cache {
             "PERI_CIV_TRIM",
             "PERI_CIV_TURN",
             "PERI_CIV_TURNS",
-            "PERI_CIV_UNTIMED",
             "PERI_CIV_UNUSED",
             "PERI_CIV_WALLFOOT",
             "PERI_CIV_WALLFOUR",

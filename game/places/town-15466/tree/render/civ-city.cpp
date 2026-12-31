@@ -589,11 +589,6 @@ static bool meetEyed(const View& v,int i,int j,P way,double far,double pixel,For
     unsigned char none=0;if(state.compare_exchange_strong(none,1,std::memory_order_acq_rel,std::memory_order_acquire)){e=mine;state.store(2,std::memory_order_release);}      // somebody else writing: they write the same
     return give(mine);
 }
-// Where the time goes, summed over all threads; printed when the program ends.
-struct Clock {std::atomic<long long> hit{0},sun{0},sky{0},stored{0},land{0},rays{0},hits{0},skin{0},cause{0},shade{0},looks{0},skins{0};~Clock(){if(skins)std::fprintf(stderr,"PERI_CIV thread seconds: materials %.2f, of these causes %.2f and shaded %.2f; %lld hits with a material, %.2f looks each\n",skin/1e9,cause/1e9,shade/1e9,skins.load(),double(looks)/skins);if(rays)std::fprintf(stderr,"PERI_CIV thread seconds: nearest hit %.1f, suns on houses %.1f, sky and walls around %.1f, looking up the stored sky %.1f, shadow on land and plants %.1f; %lld rays, %lld hits\n",hit/1e9,sun/1e9,sky/1e9,stored/1e9,land/1e9,rays.load(),hits.load());}};
-static Clock spent;
-inline bool untimed(){static const bool on=[]{const char* q=std::getenv("PERI_CIV_UNTIMED");return q&&*q=='1';}();return on;}
-struct Span {std::atomic<long long>& to;std::chrono::steady_clock::time_point t=untimed()?std::chrono::steady_clock::time_point{}:std::chrono::steady_clock::now();~Span(){if(!untimed())to+=(std::chrono::steady_clock::now()-t).count();}};
 static double radiusOf(int m,const Solid& s){                       // metres, a guess by material; 0 for large pieces, because a wall is often several of them side by side
     if(std::max({s.h.x,s.h.y,s.h.z})>1.6)return 0;
     switch(m){case Timber:case Bark:return .002;case Hull:case Coat:case Dark:case Plate:case Rust:case Copper:case Bronze:return .001;case Granite:case Ashlar:case Lime:case Sand:case Pave:case Concrete:return .008;case Slab:return .014;case Pane:case Shopfront:case Workpane:case Lamp:return 0;default:return .004;}
@@ -1002,7 +997,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         // Land at the lens itself: the eye stands lower than the engine's uncut land. In a cut lane or a hall we look on, anywhere else it is land.
         const bool under=!(r.far[i]>.05f);if(under){if(!(r.far[i]>=0))continue;double over=-1e9;const double y=v.at.cut(v.eye.x,v.eye.z,&over);if(!(v.eye.y>y-.05&&v.eye.y<over)&&!v.at.hollows.at(v.eye))continue;}
         const P d=v.at.inside(world);Found h;h.t=r.far[i];double lift=0;bool found,own=false;FormHit form;const Hollow* hall=nullptr;double open_=0,cover=-1e9;      // open_: so far the way is dug free behind the engine's land, cover: height of that land
-        {Span s{spent.hit};++spent.rays;found=f.trace(v.at.root,v.eye,d,.02,h);
+        {found=f.trace(v.at.root,v.eye,d,.02,h);
             if(!v.at.cuts.empty()&&r.far[i]<1e9f&&60>.5*r.far[i]*r.pixel[i]&&!found){          // the engine's land covers a way here: look through it, but only down to the paving
                 const P p=v.eye+d*double(r.far[i]);double over=-1e9;const double y=v.at.cut(p.x,p.z,&over);
                 if(p.y>y-.05&&p.y<over){
@@ -1021,7 +1016,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
                 return meet(v,v.eye,d,.02,far,r.pixel[i],form);};
             if(!v.forms->empty()&&met()){own=found=true;lift=open_>0&&form.t>r.far[i]?std::max(0.,cover-(v.eye+d*form.t).y):0;if(form.t<r.far[i])hall=nullptr;h.t=form.t;h.n=form.flat;}}
         double glassT=0;P glassN{0,1,0};if(found&&v.at.clear>=0&&!(own&&form.pane)){Found g;g.t=h.t;if(f.trace(v.at.clear,v.eye,d,.02,g)){glassT=g.t;glassN=g.n;}}      // the eye looks through it
-        if(!found)continue;++spent.hits;
+        if(!found)continue;
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;track::Track soil;soil.kind=0;double seenSoil=0,asked=0,shift=0;static const bool stones_=number("PERI_CIV_KERBSTONES",0)!=0;bool onWay=false,thin=false,laid=false,greyEdge=false;      // a street with kerbs of its own has no hollow gutter stones: the kerb lies on them
             sett::Lane lane;const square::Square* ground=nullptr;double gx=0,gz=0,worn=0;const Solid* plate=nullptr;P spot;Drape veil;Piece piece;P dig{0,0,0};
@@ -1030,14 +1025,13 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         else if(v.at.standIn(h.what)){s=grey(h.ln.unit());s.colour={.9,.05,.45};}
         else if(plain())s=grey(h.ln.unit());
         else{                                                       // land under the wall is not known here: damp and splashes only above our own bodies
-            Span whole{spent.skin};++spent.skins;
             const Stored* means=stored();const double fine=std::max(t*r.pixel[i],px/6);const bool close=!means||wall::Means::details(fine);
-            if(close){Span part{spent.cause};cause=wall::causes(v.eye+d*t,flat,{0,1,0},px,[&](P o,P way,double far){Found w;w.t=far;return v.at.trace(o,way,1e-3,w)?w.t:far;});
+            if(close){cause=wall::causes(v.eye+d*t,flat,{0,1,0},px,[&](P o,P way,double far){Found w;w.t=far;return v.at.trace(o,way,1e-3,w)?w.t:far;});
                 if(wall::Means::aged()&&cause.ground<2.9){Found w;w.t=3;const double low=v.at.trace(v.eye+d*t+flat*.42,{0,-1,0},1e-3,w)?w.t:1e9;if(low>cause.ground+.06)cause.ground=low;}}
             double atFoot=1e9;if(!v.at.shores.empty()&&(wall::kind(h.mat)==wall::Render||h.mat==Sand||h.mat==Ashlar)&&std::abs(flat.y)<.3){
                 const P at=v.eye+d*t;
                 if(double foot=0,corner=1e9;v.at.byWater(at,flat,foot,corner)){
-                    Span part{spent.cause};cause.quay=1;cause.corner=std::min(cause.corner,corner);cause.ground=std::min(cause.ground,std::max(0.,at.y-foot));atFoot=at.y-foot;      // land is not known to the rays: the line itself says where the foot is
+                    cause.quay=1;cause.corner=std::min(cause.corner,corner);cause.ground=std::min(cause.ground,std::max(0.,at.y-foot));atFoot=at.y-foot;      // land is not known to the rays: the line itself says where the foot is
                     // the side of a door or window: where the wall is missing a hand's breadth beside this point
                     if(close&&cause.ground<1.95&&px<.08)for(int e:{-1,1}){
                         const P along=P{flat.z,0,-flat.x}*double(e);const auto wallAt=[&](double m){Found w;w.t=.17;return v.at.trace(at+along*m+flat*.05,flat*-1.,1e-3,w);};
@@ -1048,7 +1042,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             if(h.mat==Granite&&h.what)cause.dry=v.at.isDry(h.what);
             cause.house=homeOf(h);{static const bool soil=number("PERI_CIV_SOIL",0)!=0;cause.soil=(soil||nature::on())&&h.what&&((soil&&h.what->kind==Cylinder&&h.what->mat==Earth&&h.what->h.x>.2&&std::abs(h.what->v.y)<.7)||(h.what->kind==Box&&(std::min(h.what->h.x,h.what->h.z)<.9||(nature::on()&&(h.what->h.y<.05||h.what->h.y>2)))));}{static const bool court_=number("PERI_CIV_NEWHOUSES",0)!=0;cause.court=court_&&cause.soil&&h.what->kind==Box&&std::min(h.what->h.x,h.what->h.z)>=.9;if(court_&&cause.soil&&h.what->kind==Box&&h.what->mat==Earth&&h.what->h.y<.0205&&std::abs(h.what->v.y)>.9){cause.court=true;cause.trod=std::clamp(1-std::abs((h.local-h.what->c).dot(h.what->w))/h.what->h.z,0.,1.);}}      // dug soil lies in beds, never wider than 1.8 m: a flat roof of earth stays a roof
             if(means)cause.stored(&means->onWall,atFoot<1e8?atFoot:v.at.above(v.eye+d*t));
-            if(close){Span part{spent.shade};cause.shade=wall::shaded(flat,{0,1,0},v.at.inside({0,1,0}).unit());}
+            if(close){cause.shade=wall::shaded(flat,{0,1,0},v.at.inside({0,1,0}).unit());}
             v.at.aging(cause,v.eye+d*t,flat);
             if(h.mat==Slab&&h.what)if(const Place::Paved* g=v.at.ground(h.what)){paved=g->g;paved.water=wetness();if(means)paved.far=&means->onWay;paved.shade=std::clamp(1-flat.dot(v.at.inside({0,1,0}).unit()),0.,1.)*.5;onWay=true;      // shade: a stand-in, no neighbours counted
                 if(g->as>=0){plate=&f.part[v.at.root].solid[size_t(g->as)];g=v.at.ground(plate);h.ln=plate->v;}else plate=h.what;
@@ -1069,7 +1063,6 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             // What a pixel covers on a face seen at a low angle is long and narrow. One look with the long side as its width would blur stones away that are many pixels wide:
             // so up to six looks along it, each as wide as the pixel. The width changes smoothly with distance and angle, only the number of looks goes in steps.
             const int looks=thin||looksMost()==1||fine>.7?1:std::clamp(int(std::ceil(px/fine-1e-6)),1,6);
-            spent.looks+=looks;
             if(thin)s=veil.r.s;else if(looks==1)s=skin({0,0,0},px);
             else{
                 P run=d-flat*d.dot(flat);run=run*(px/std::max(1e-9,run.size()));const P step{run.dot(h.ax[0]),run.dot(h.ax[1]),run.dot(h.ax[2])};P colour{0,0,0},normal{0,0,0};double rough=0,metal=0;
@@ -1166,7 +1159,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             }
             for(int k=0;k<2;++k)for(int b=0;b<room.bays;++b)if(const P& q=room.back[k][b];q.x>0){const auto turn_=[&](P o){return h.ax[0]*o.x+h.ax[1]*o.y+h.ax[2]*o.z;};if(const double free_=paneSun(v,k,p+turn_(room.mid[b]),turn_(room.rise),flat);free_>0){out.sunIn[k][0][i]+=float(q.x*clear*M_PI*free_);out.sunIn[k][1][i]+=float(q.y*clear*M_PI*free_);out.sunIn[k][2][i]+=float(q.z*clear*M_PI*free_);}}
         }
-        {Span s_{spent.sun};
+        {
             out.main[i]=flat.dot(v.sun[0])>0?disc(v,0,from,v.rays):0.f;out.second[i]=flat.dot(v.sun[1])>0?disc(v,1,from,std::max(1,v.rays/2)):0.f;
             if(!own&&!plain()&&!thin&&!piece.isWood&&(!piece.isMetal||piece.use.as==metal::Ribbed))for(int k=0;k<2;++k)if(float& free=(k?out.second:out.main)[i];free>0){   // joints and ledges shade the wall they are part of
                 const P s_=v.sun[k],in{s_.dot(h.ax[0]),s_.dot(h.ax[1]),s_.dot(h.ax[2])};
@@ -1179,7 +1172,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             }}
         // Sun on the other face of a cloth comes through and is scattered: the underside of an awning glows.
         if(thin){const P other=p-flat*(veil.thick+.004);for(int k=0;k<2;++k)if(const double z=-flat.dot(v.sun[k]);z>0)put(out.sunIn[k],veil.r.through*(z*disc(v,k,other,k?std::max(1,v.rays/2):v.rays)));}
-        {Span s_{spent.sky};
+        {
             const P side=(std::abs(flat.y)<.9?P{0,1,0}:P{1,0,0}).cross(flat).unit(),over=flat.cross(side);double j1,j2;turns(v,v.cellOf(d),j1,j2);
             Gathered sky_;sky_.seen=1;sky_.toward=flat*(2/3.);if(store&&!own&&!hall){later|=1u<<i;const double q[3]={p.x,p.y,p.z},m[3]={flat.x,flat.y,flat.z};for(int c=0;c<3;++c)at[c][i]=float(q[c]),up[c][i]=float(m[c]);away_[i]=float(t);}else if(v.open)sky_=rebounded(evened(v,d,curtain_?cloth_:p,flat,own));
             out.mirror[i]=float(sky_.seen);
@@ -1215,7 +1208,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         all|=1u<<i;
     }
     if(later){
-        Span s{spent.stored};alignas(64) float sky[most]{},round[3][most]{},back[2][3][most]{};const float *P_[3]={at[0],at[1],at[2]},*N_[3]={up[0],up[1],up[2]};float *A[3]={round[0],round[1],round[2]},*B[2][3]={{back[0][0],back[0][1],back[0][2]},{back[1][0],back[1][1],back[1][2]}};
+        alignas(64) float sky[most]{},round[3][most]{},back[2][3][most]{};const float *P_[3]={at[0],at[1],at[2]},*N_[3]={up[0],up[1],up[2]};float *A[3]={round[0],round[1],round[2]},*B[2][3]={{back[0][0],back[0][1],back[0][2]},{back[1][0],back[1][1],back[1][2]}};
 #ifdef CIV_HITS_TOWARD
         alignas(64) float open_[3][most]{};float* T[3]={open_[0],open_[1],open_[2]};peri::civ::SkyBake::read(*store,P_,N_,away_,lanes,later,sky,A,B,T);
         for(int i=0;i<lanes;++i)if(later>>i&1){const P q=v.at.outside({open_[0][i],open_[1][i],open_[2][i]});out.toward[0][i]=float(q.x);out.toward[1][i]=float(q.y);out.toward[2][i]=float(q.z);}
@@ -1247,7 +1240,7 @@ int veils(const View& v,const Rays& r,int lanes,Veil out[veilsMost]){
     return used;
 }
 void shadow(const View& v,const Rays& r,int lanes,unsigned which,float a[],float b[]){
-    float* to[2]={a,b};Span s{spent.land};
+    float* to[2]={a,b};
     for(int i=0;i<lanes;++i){
         a[i]=b[i]=1;if(!(which>>i&1)||!(r.far[i]>0)||r.far[i]>1e9f||v.reach<2*r.far[i]*r.pixel[i])continue;      // the whole city under two pixels
         const P p=v.eye+v.at.inside({r.d[0][i],r.d[1][i],r.d[2][i]})*double(r.far[i])+P{0,.02+2e-7*r.far[i]+.5*r.far[i]*r.pixel[i],0};
@@ -1407,7 +1400,6 @@ void lampShade(const View& v,const Probe& q,float radius,int count,const float l
                     if(over){for(int j=0;j<8;++j)n+=blocked(v,o,to[j],l[j]);continue;}
                     const unsigned s=W.edge(cone.found,count_,o,rays,far8);n+=__builtin_popcount(s|(s==255?0u:ask(255&~s,0)));}
                 return n/32.f;}();continue;}
-            
             if(together){if(127&~shut)shut|=crowdShut(all8(o),rays,far8,127&~shut,1);}
             else{near_=wide>2?lampray::crowd8(*v.forms,o,rays,far8,127&~shut,seen,asks,crowdMost):-1;for(int n=1;n<=7;++n){const int j=n%7;if(!(shut>>j&1)&&rest(j,o,way[j],cone.far[j]))shut|=1u<<j;}}
             if(shut==0||shut==127){hidden[i]=float(shut&1);continue;}

@@ -128,11 +128,9 @@ static float seenShare(const View& v,const Dots& all,const Dots::Dot& q){
         double r=0;if(mix>0)for(int k=0;k<4;++k)r+=mix*four.w[k]*s.share[size_t(i)*pts::cells+size_t(four.at[k])]/255.;if(mix<1)r+=(1-mix)*seenFrom(v,b,v.eye,rays,true);sum+=w;seen+=w*r;}
     return float(sum>0?seen/sum:0);
 }
-struct DotClock {std::atomic<long long> list{0},area{0},add{0},asked{0};~DotClock(){if(list)std::fprintf(stderr,"PERI_CIV thread milliseconds: small lamps: list %.1f, hidden or not %.1f for %lld points, all of points() %.1f\n",list/1e6,area/1e6,asked.load(),add/1e6);}};
-static DotClock dotClock;
 bool points(const View& v,const Rays& r,int lanes,unsigned bits,const float back[],bool late,float add[3][most],float metres[most]){
     if(pointing()!=1||!v.kept||!v.at.pointStore)return false;
-    Span all_{dotClock.add};std::call_once(v.kept->dotted,[&]{Span s{dotClock.list};dotsOf(v);});Dots& all=*v.kept->dots;if(!all.ready)return false;bool any=false;
+    std::call_once(v.kept->dotted,[&]{dotsOf(v);});Dots& all=*v.kept->dots;if(!all.ready)return false;bool any=false;
     const auto spline=[](double t){t=std::abs(t);return t<1?(4+t*t*(3*t-6))/6:t<2?(2-t)*(2-t)*(2-t)/6:0.;};      // the stars' weights: cubic, over 4 pixels, their sum is one
     constexpr double a2=.00145*.00145;
     const auto weightAt=[&](const Dots::Dot& o,double x,double y){      // by the pixel's middle
@@ -152,14 +150,14 @@ bool points(const View& v,const Rays& r,int lanes,unsigned bits,const float back
     for(int i=0;i<lanes;++i){
         const P d=v.at.inside({r.d[0][i],r.d[1][i],r.d[2][i]});const double z=d.dot(v.ahead);if(!(z>0))continue;
         const double x=d.dot(v.right)/z*v.scale+v.w*.5,y=v.h*.5-d.dot(v.over)/z*v.scale;const int tx=int(std::floor(x/Dots::side)),ty=int(std::floor(y/Dots::side));if(x<0||y<0||tx>=all.nx||ty>=all.ny)continue;
-        const int bi=tx/Dots::wide,bj=ty/Dots::wide;Dots::Block& q=all.block[size_t(bj*all.bx+bi)];std::call_once(q.one,[&]{Span s{dotClock.list};blockOf(v,all,bi,bj);});if(q.dot.empty())continue;
+        const int bi=tx/Dots::wide,bj=ty/Dots::wide;Dots::Block& q=all.block[size_t(bj*all.bx+bi)];std::call_once(q.one,[&]{blockOf(v,all,bi,bj);});if(q.dot.empty())continue;
         Dots::Tile& t=q.tile[size_t(ty%Dots::wide*Dots::wide+tx%Dots::wide)];std::call_once(t.one,[&]{fill(q,tx,ty);});const int cell=std::min(Dots::side-1,int(y)-ty*Dots::side)*Dots::side+std::min(Dots::side-1,int(x)-tx*Dots::side);
         P sum{0,0,0};double way=0,weight=0;
         for(int k=t.from[size_t(cell)];k<t.from[size_t(cell+1)];++k){
             const int id=t.list[size_t(k)].dot;const double w=t.list[size_t(k)].w;const Dots::Dot& o=q.dot[size_t(id)];
             if((back[i]>o.far*1.1f)!=late||(!(bits>>i&1)&&r.far[i]<o.far*.997f-1.f))continue;      // second: land in front of it
             if(!late&&back[i]<o.far-std::clamp(30.f+.3f*(o.far-400.f),30.f,310.f))continue;      // something well before the lamp stands in this pixel: a pillar before the eye, a tower across the valley. The file knows only 144 directions and misses narrow things; from 1.3 km on only what is outside its rays (300 m)
-            float area=q.seen[size_t(id)].load(std::memory_order_relaxed);if(area<0){Span s{dotClock.area};++dotClock.asked;area=seenShare(v,all,o);q.seen[size_t(id)].store(area,std::memory_order_relaxed);}      // two threads may both ask: the answer is the same
+            float area=q.seen[size_t(id)].load(std::memory_order_relaxed);if(area<0){area=seenShare(v,all,o);q.seen[size_t(id)].store(area,std::memory_order_relaxed);}      // two threads may both ask: the answer is the same
             if(area>0){const P l=o.light*(w*area);const double k_=l.x+l.y+l.z;sum=sum+l;way+=k_*o.far;weight+=k_;}
         }
         if(sum.x+sum.y+sum.z>0){any=true;add[0][i]=float(sum.x);add[1][i]=float(sum.y);add[2][i]=float(sum.z);metres[i]=float(way/weight);}

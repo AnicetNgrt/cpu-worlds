@@ -694,11 +694,7 @@ static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormH
     });
     return any;
 }
-// Where the time goes, summed over all threads; printed when the program ends.
-struct Clock {std::atomic<long long> hit{0},sun{0},sky{0},stored{0},land{0},rays{0},hits{0},skin{0},cause{0},shade{0},looks{0},skins{0};~Clock(){if(skins)std::fprintf(stderr,"PERI_CIV thread seconds: materials %.2f, of these causes %.2f and shaded %.2f; %lld hits with a material, %.2f looks each\n",skin/1e9,cause/1e9,shade/1e9,skins.load(),double(looks)/skins);if(rays)std::fprintf(stderr,"PERI_CIV thread seconds: nearest hit %.1f, suns on houses %.1f, sky and walls around %.1f, looking up the stored sky %.1f, shadow on land and plants %.1f; %lld rays, %lld hits\n",hit/1e9,sun/1e9,sky/1e9,stored/1e9,land/1e9,rays.load(),hits.load());}};
-static Clock spent;static civ::still::Tally stillEye("the eye's ray"),stillMiddle("ray to a pixel's middle"),stillWalls("sky rays of a pixel"),stillMaterial("material at the eye's hit");
-inline bool untimed(){static const bool on=[]{const char* q=std::getenv("PERI_CIV_UNTIMED");return q&&*q=='1';}();return on;}
-struct Span {std::atomic<long long>& to;std::chrono::steady_clock::time_point t=untimed()?std::chrono::steady_clock::time_point{}:std::chrono::steady_clock::now();~Span(){if(!untimed())to+=(std::chrono::steady_clock::now()-t).count();}};
+static civ::still::Tally stillEye("the eye's ray"),stillMiddle("ray to a pixel's middle"),stillWalls("sky rays of a pixel"),stillMaterial("material at the eye's hit");
 static double radiusOf(int m,const Solid& s){                       // metres, a guess by material; 0 for large pieces, because a wall is often several of them side by side
     if(std::max({s.h.x,s.h.y,s.h.z})>1.6)return 0;
     static const bool noSeam=[]{const char* q=std::getenv("PERI_CIV_NOSEAM");return q&&*q=='1';}();
@@ -1436,7 +1432,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
         civ::still::Sheet<EyeKept>* const eyes_=v.still?static_cast<civ::still::Sheet<EyeKept>*>(v.still->eye.get()):nullptr;const EyeKept* had_=nullptr;const EyeKept* same_=nullptr;Found still_;bool foundStill_=false;EyeRare rare_{};std::uint64_t ask_=0;int ex_=0,ey_=0;bool note_=false;
         if(eyes_)if(const double z_=d.dot(v.ahead);z_>0){ex_=int(std::floor(d.dot(v.right)/z_*v.scale+v.w*.5));ey_=int(std::floor(d.dot(v.over)/z_*v.scale+v.h*.5));civ::still::Mix k_;k_(d.x)(d.y)(d.z)(double(r.far[i]))(double(r.pixel[i]));ask_=k_.k;
             had_=eyes_->find(ex_,ey_);note_=!had_&&v.still->pictures>civ::still::waits();if(had_&&had_->ask!=ask_){if(civ::still::check())++stillEye.other;had_=nullptr;}if(had_&&civ::still::check()){same_=had_;had_=nullptr;note_=true;}if(had_&&civ::still::idly()){civ::still::read(*had_);had_=nullptr;}}
-        {Span s{spent.hit};++spent.rays;if(had_){had_->give(h);found=had_->found;if(had_->rare){lift=had_->rare->lift;hall=had_->rare->hall;}}else{found=f.trace(v.at.root,v.eye,d,.02,h);
+        {if(had_){had_->give(h);found=had_->found;if(had_->rare){lift=had_->rare->lift;hall=had_->rare->hall;}}else{found=f.trace(v.at.root,v.eye,d,.02,h);
             if(!v.at.cuts.empty()&&r.far[i]<1e9f&&60>.5*r.far[i]*r.pixel[i]&&!found){          // the engine's land covers a way here: look through it, but only down to the paving
                 const P p=v.eye+d*double(r.far[i]);double over=-1e9;const double y=v.at.cut(p.x,p.z,&over);
                 if(p.y>y-.05&&p.y<over){
@@ -1459,7 +1455,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
             if(same_){++stillEye.read;Found x=still_;same_->give(x);const Found& y=still_;const EyeRare none_{y.ld,0,0,{0,1,0},nullptr},&a_=same_->rare?*same_->rare:none_;const auto eq_=[](P a,P b){return !std::memcmp(&a,&b,sizeof(P));};
                 if(same_->found!=foundStill_||a_.lift!=lift||a_.hall!=hall||a_.glassT!=glassT||(glassT>0&&!eq_(a_.glassN,glassN))||(foundStill_&&(x.t!=y.t||!eq_(x.n,y.n)||x.mat!=y.mat||x.key!=y.key||x.what!=y.what||x.owner!=y.owner||x.house!=y.house||!eq_(x.local,y.local)||!eq_(x.ln,y.ln)||!eq_(x.ld,y.ld)||std::memcmp(x.ax,y.ax,72))))if(++stillEye.wrong<9)std::fprintf(stderr,"PERI_CIV_STILL FAULT: eye, pixel %d %d, %.17g kept, %.17g now\n",ex_,ey_,x.t,y.t);}
             else{EyeKept now_;now_.ask=ask_;bool full_=!now_.take(*v.still,still_,foundStill_,rare_);if(!full_)if(EyeKept* q_=eyes_->claim(ex_,ey_,&full_)){*q_=now_;eyes_->done(ex_,ey_);if(civ::still::check())++stillEye.written;}if(full_&&civ::still::check())++stillEye.full;}}
-        if(!found)continue;++spent.hits;Held& held=*new(held_+i) Held;go_|=1u<<i;
+        if(!found)continue;Held& held=*new(held_+i) Held;go_|=1u<<i;
         double& closed=held.closed;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
         const double t=held.t=h.t,px=held.px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface& s=held.s;wall::Cause& cause=held.cause;way::Ground& paved=held.paved;track::Track& soil=held.soil;soil.kind=0;double &seenSoil=held.seenSoil,&asked=held.asked,&shift=held.shift;bool &onWay=held.onWay,&thin=held.thin,&laid=held.laid;sett::Lane& lane=held.lane;const square::Square*& ground=held.ground;double &gx=held.gx,&gz=held.gz,&worn=held.worn;const Solid*& plate=held.plate;P& spot=held.spot;Drape& veil=held.veil;Piece& piece=held.piece;
         P& flat=held.flat;flat=h.n;if(flat.dot(d)>0)flat=flat*-1.;
@@ -1467,7 +1463,6 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
         else if(v.at.standIn(h.what)){s=grey(h.ln.unit());s.colour={.9,.05,.45};}
         else if(plain())s=grey(h.ln.unit());
         else{                                                       // land under the wall is not known here: damp and splashes only above our own bodies
-            Span whole{spent.skin};++spent.skins;
             const Stored* means=stored();const double fine=std::max(t*r.pixel[i],px/6);const bool close=!means||wall::Means::details(fine);
             // The camera stands: this very question may have been answered in the picture before. Asked by everything the look depends on; the place, the weather and the settings never change while the program runs.
             civ::still::Sheet<civ::still::Material>* const sheet_=v.still?v.still->material.get():nullptr;const civ::still::Material* got_=nullptr;held.put=nullptr;held.same=nullptr;civ::still::Material raw_;
@@ -1482,12 +1477,12 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
             if(!unread){
             double atFoot=1e9;
             if(got_){cause.under=got_->under;cause.out=got_->out==0?0:got_->out==1?.10:.45;cause.ground=got_->ground;cause.gap=got_->gap;cause.corner=got_->corner;cause.quay=got_->quay;cause.seen=got_->seen;atFoot=got_->atFoot;}else{
-            if(close){Span part{spent.cause};cause=wall::causes(v.eye+d*t,flat,{0,1,0},px,[&](P o,P way,double far){Found w;w.t=far;return v.at.trace(o,way,1e-3,w)?w.t:far;});
+            if(close){cause=wall::causes(v.eye+d*t,flat,{0,1,0},px,[&](P o,P way,double far){Found w;w.t=far;return v.at.trace(o,way,1e-3,w)?w.t:far;});
                 if(wall::Means::aged()&&cause.ground<2.9){Found w;w.t=3;const double low=v.at.trace(v.eye+d*t+flat*.42,{0,-1,0},1e-3,w)?w.t:1e9;if(low>cause.ground+.06)cause.ground=low;}}
             if(!v.at.shores.empty()&&(wall::kind(h.mat)==wall::Render||h.mat==Sand||h.mat==Ashlar)&&std::abs(flat.y)<.3){
                 const P at=v.eye+d*t;
                 if(double foot=0,corner=1e9;v.at.byWater(at,flat,foot,corner)){
-                    Span part{spent.cause};cause.quay=1;cause.corner=std::min(cause.corner,corner);cause.ground=std::min(cause.ground,std::max(0.,at.y-foot));atFoot=at.y-foot;      // land is not known to the rays: the line itself says where the foot is
+                    cause.quay=1;cause.corner=std::min(cause.corner,corner);cause.ground=std::min(cause.ground,std::max(0.,at.y-foot));atFoot=at.y-foot;      // land is not known to the rays: the line itself says where the foot is
                     // the side of a door or window: where the wall is missing a hand's breadth beside this point
                     if(close&&cause.ground<1.95&&px<.08)for(int e:{-1,1}){
                         const P along=P{flat.z,0,-flat.x}*double(e);const auto wallAt=[&](double m){Found w;w.t=.17;return v.at.trace(at+along*m+flat*.05,flat*-1.,1e-3,w);};
@@ -1515,7 +1510,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
                             for(int c=0;whole&&c<5;++c){const P from=mid+side*(c<4?(c&1?1:-1)*(hw+.06):0.)+P{0,c<4?(c&2?1:-1)*(hh+.06):0.,0};Found w;w.t=.36;whole=v.at.trace(from,flat*-1.,1e-3,w)&&w.t>.28&&w.t<.32;}
                             if(whole){cause.signX=x;cause.signY=y;cause.signW=hw;cause.signH=hh;}
                         }}}}
-            if(close){Span part{spent.shade};cause.shade=wall::shaded(flat,{0,1,0},v.at.inside({0,1,0}).unit());}
+            if(close){cause.shade=wall::shaded(flat,{0,1,0},v.at.inside({0,1,0}).unit());}
             v.at.aging(cause,v.eye+d*t,flat);
             }
             if(h.mat==Slab&&h.what)if(const Place::Paved* g=v.at.ground(h.what)){paved=g->g;paved.water=wetness();if(means)paved.far=&means->onWay;paved.shade=std::clamp(1-flat.dot(v.at.inside({0,1,0}).unit()),0.,1.)*.5;onWay=true;      // shade: a stand-in, no neighbours counted
@@ -1536,7 +1531,6 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
             // so up to six looks along it, each as wide as the pixel. The width changes smoothly with distance and angle, only the number of looks goes in steps.
             if(got_&&!thin){s.colour={got_->colour[0],got_->colour[1],got_->colour[2]};s.normal={got_->normal[0],got_->normal[1],got_->normal[2]};s.rough=got_->rough;s.metal=got_->metal;seenSoil=got_->seenSoil;asked=got_->asked;}else{
             const int looks=thin||looksMost()==1||fine>.7?1:std::clamp(int(std::ceil(px/fine-1e-6)),1,6);
-            spent.looks+=looks;
             const bool gathers=!thin&&laid&&!ground&&!soil.kind&&!piece.isWood&&!piece.isMetal&&sett::paveWide()&&h.ln.unit().dot(plate->v)>.9;      // ordinary paving seen from above: shaded with its neighbours below
             if(thin)s=veil.r.s;else if(looks==1&&!gathers)s=skin({0,0,0},px);
             else if(gathers&&looks==1){held.looks=1;held.fine=px;wait_|=1u<<i;}
@@ -1659,7 +1653,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
             }
             for(int k=0;k<2;++k)for(int b=0;b<room.bays;++b)if(const P& q=room.back[k][b];q.x>0){const auto turn_=[&](P o){return h.ax[0]*o.x+h.ax[1]*o.y+h.ax[2]*o.z;};if(const double free_=paneSun(v,k,p+turn_(room.mid[b]),turn_(room.rise),flat);free_>0){out.sunIn[k][0][i]+=float(q.x*clear*M_PI*free_);out.sunIn[k][1][i]+=float(q.y*clear*M_PI*free_);out.sunIn[k][2][i]+=float(q.z*clear*M_PI*free_);}}
         }
-        {Span s_{spent.sun};
+        {
             out.main[i]=flat.dot(v.sun[0])>0?disc(v,0,from,v.rays):0.f;out.second[i]=flat.dot(v.sun[1])>0?disc(v,1,from,std::max(1,v.rays/2)):0.f;
             if(!own&&!plain()&&!thin&&!piece.isWood&&(!piece.isMetal||piece.use.as==metal::Ribbed))for(int k=0;k<2;++k)if(float& free=(k?out.second:out.main)[i];free>0){   // joints and ledges shade the wall they are part of
                 const P s_=v.sun[k],in{s_.dot(h.ax[0]),s_.dot(h.ax[1]),s_.dot(h.ax[2])};
@@ -1672,7 +1666,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
             }}
         // Sun on the other face of a cloth comes through and is scattered: the underside of an awning glows.
         if(thin){const P other=p-flat*(veil.thick+.004);for(int k=0;k<2;++k)if(const double z=-flat.dot(v.sun[k]);z>0)put(out.sunIn[k],veil.r.through*(z*disc(v,k,other,k?std::max(1,v.rays/2):v.rays)));}
-        {Span s_{spent.sky};
+        {
             const P side=(std::abs(flat.y)<.9?P{0,1,0}:P{1,0,0}).cross(flat).unit(),over=flat.cross(side);double j1,j2;turns(v,v.cellOf(d),j1,j2);
             Gathered sky_;sky_.seen=1;sky_.toward=flat*(2/3.);if(store&&!own&&!hall){later|=1u<<i;const double q[3]={p.x,p.y,p.z},m[3]={flat.x,flat.y,flat.z};for(int c=0;c<3;++c)at[c][i]=float(q[c]),up[c][i]=float(m[c]);away_[i]=float(t);}else if(v.open)sky_=evened(v,d,p,flat);
             out.mirror[i]=float(sky_.seen);
@@ -1708,7 +1702,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){dusk::shared().
         all|=1u<<i;
     }
     if(later){
-        Span s{spent.stored};alignas(64) float sky[most]{},round[3][most]{},back[2][3][most]{};const float *P_[3]={at[0],at[1],at[2]},*N_[3]={up[0],up[1],up[2]};float *A[3]={round[0],round[1],round[2]},*B[2][3]={{back[0][0],back[0][1],back[0][2]},{back[1][0],back[1][1],back[1][2]}};
+        alignas(64) float sky[most]{},round[3][most]{},back[2][3][most]{};const float *P_[3]={at[0],at[1],at[2]},*N_[3]={up[0],up[1],up[2]};float *A[3]={round[0],round[1],round[2]},*B[2][3]={{back[0][0],back[0][1],back[0][2]},{back[1][0],back[1][1],back[1][2]}};
 #ifdef CIV_HITS_TOWARD
         alignas(64) float open_[3][most]{};float* T[3]={open_[0],open_[1],open_[2]};peri::civ::SkyBake::read(*store,P_,N_,away_,lanes,later,sky,A,B,T);
         for(int i=0;i<lanes;++i)if(later>>i&1){const P q=v.at.outside({open_[0][i],open_[1][i],open_[2][i]});out.toward[0][i]=float(q.x);out.toward[1][i]=float(q.y);out.toward[2][i]=float(q.z);}
@@ -1740,7 +1734,7 @@ int veils(const View& v,const Rays& r,int lanes,Veil out[veilsMost]){dusk::share
     return used;
 }
 void shadow(const View& v,const Rays& r,int lanes,unsigned which,float a[],float b[]){dusk::shared().set(v.lampsNow);
-    float* to[2]={a,b};Span s{spent.land};
+    float* to[2]={a,b};
     for(int i=0;i<lanes;++i){
         a[i]=b[i]=1;if(!(which>>i&1)||!(r.far[i]>0)||r.far[i]>1e9f||v.reach<2*r.far[i]*r.pixel[i])continue;      // the whole city under two pixels
         const P p=v.eye+v.at.inside({r.d[0][i],r.d[1][i],r.d[2][i]})*double(r.far[i])+P{0,.02+2e-7*r.far[i]+.5*r.far[i]*r.pixel[i],0};

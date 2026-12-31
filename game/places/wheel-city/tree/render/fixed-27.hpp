@@ -33,7 +33,6 @@ static inline char* fixed27(const char* name){
     {"PERI_CIV_SUN", "1"},
     {"PERI_CIV_SUNLIST", "0"},
     {"PERI_CIV_TURN", "1"},
-    {"PERI_CIV_UNTIMED", "1"},
     {"PERI_CIV_UNUSED", "1"},
     {"PERI_CIV_WIDEFORMS", "1"},
     {"PERI_COMPACT", "1"},

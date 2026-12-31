@@ -143,25 +143,6 @@ IN_START void settle()
 #else
 ;
 #endif
-// Time for the engine's sky at every pixel, apart from looking up the store.
-// Numbers that many threads add to: each thread writes only its own block, so no line of memory wanders between them. A thread that ends hands its block on with what is in it; nothing is lost. load() adds up.
-inline namespace skytime {
-struct alignas(128) skyBlock {std::atomic<long long> n[1]{};skyBlock *next=nullptr,*idle=nullptr;};
-struct skyBook {std::mutex door;skyBlock *all=nullptr,*idle=nullptr;};
-inline skyBook& skybook(){static skyBook* const b=new skyBook;return *b;}
-struct skyLease {skyBlock* own;skyLease(){skyBook& b=skybook();std::lock_guard<std::mutex> hold(b.door);own=b.idle;if(own)b.idle=own->idle;else{own=new skyBlock;own->next=b.all;b.all=own;}}~skyLease(){skyBook& b=skybook();std::lock_guard<std::mutex> hold(b.door);own->idle=b.idle;b.idle=own;}};
-inline thread_local skyBlock* skymine=nullptr;
-__attribute__((noinline)) inline skyBlock& skyfirst(){static thread_local skyLease lease;skymine=lease.own;return *skymine;}
-struct skyShare {
-    int k;
-    void operator+=(long long x){skyBlock* const b=skymine;std::atomic<long long>& n=(b?*b:skyfirst()).n[k];n.store(n.load(std::memory_order_relaxed)+x,std::memory_order_relaxed);}
-    skyShare& operator++(){*this+=1;return *this;}
-    long long load()const{skyBook& b=skybook();std::lock_guard<std::mutex> hold(b.door);long long sum=0;for(const skyBlock* p=b.all;p;p=p->next)sum+=p->n[k].load(std::memory_order_relaxed);return sum;}
-    operator long long()const{return load();}
-};
-}
-struct SkyClock {skyShare spent{0};bool on=[]{const char* q=std::getenv("PERI_CIV_UNTIMED");return !(q&&*q=='1');}();~SkyClock(){if(spent)std::fprintf(stderr,"PERI_CIV thread seconds: the engine's sky on open parts %.2f\n",spent/1e9);}};
-inline SkyClock skyClock;
 #define PERI_CIV_SKY_PART 1
 struct Lit {V all,main,second,diffuse;};                             // linear; main and second: the part that comes straight from each sun
 // THE one light call for built surfaces. Same field as ground and plants (foliage::Field): both suns after air, cloud and eclipse,
@@ -196,7 +177,6 @@ inline Lit light(const foliage::Field& field,const civcity::Hits& h,V d,V up,V f
         return foliage::positive(sel(k>0.f,top,low)+field.offAxis(q));
     };
     const V back=d-n*(2.f*dot(n,d));
-    const bool timed=skyClock.on;const auto began=timed?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
     V soft(0),ambient(0);
     if(diffuse){
 #ifdef CIV_SKYLIGHT
@@ -213,7 +193,6 @@ inline Lit light(const foliage::Field& field,const civcity::Hits& h,V d,V up,V f
         }
 #endif
     }
-    if(timed)skyClock.spent+=(std::chrono::steady_clock::now()-began).count();
     // An ordinary opaque surface has neither transmitted nor mirrored
     // wall light. Preserve the order of every nonzero term of the dome.
     const V around=take(h.mirrorAround),beyond=take(h.beyond);

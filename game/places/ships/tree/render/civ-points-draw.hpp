@@ -196,11 +196,9 @@ static float seenShare(const View& v,const Dots& all,const Dots::Dot& q){
         double r=0;if(mix>0)for(int k=0;k<4;++k)r+=mix*four.w[k]*s.share[size_t(i)*pts::cells+size_t(four.at[k])]/255.;if(mix<1)r+=(1-mix)*seenFrom(v,b,v.eye,rays,true);sum+=w;seen+=w*r;}
     return float(sum>0?seen/sum:0);
 }
-struct DotClock {std::atomic<long long> list{0},area{0},add{0},asked{0};~DotClock(){if(list)std::fprintf(stderr,"PERI_CIV thread milliseconds: small lamps: list %.1f, hidden or not %.1f for %lld points, all of points() %.1f\n",list/1e6,area/1e6,asked.load(),add/1e6);}};
-static DotClock dotClock;
 bool points(const View& v,const Rays& r,int lanes,unsigned bits,const float back[],bool late,float add[3][most],float metres[most]){
     if(pointing()!=1||!v.kept||!v.at.small)return false;
-    Span all_{dotClock.add};std::call_once(v.kept->dotted,[&]{Span s{dotClock.list};dotsOf(v);});Dots& all=*v.kept->dots;if(!all.ready)return false;bool any=false;
+    std::call_once(v.kept->dotted,[&]{dotsOf(v);});Dots& all=*v.kept->dots;if(!all.ready)return false;bool any=false;
     const auto spline=[](double t){t=std::abs(t);return t<1?(4+t*t*(3*t-6))/6:t<2?(2-t)*(2-t)*(2-t)/6:0.;};      // the stars' weights: cubic, over 4 pixels, their sum is one
     constexpr double a2=.00145*.00145;
     static const double lampSoft=std::clamp(std::atof(std::getenv("PERI_CIV_LAMPSOFT")?std::getenv("PERI_CIV_LAMPSOFT"):"0"),0.,1.);      // half width in pixels over which a lamp point spreads; 0: the stars' four pixels, as before
@@ -222,20 +220,20 @@ bool points(const View& v,const Rays& r,int lanes,unsigned bits,const float back
     for(int i=0;i<lanes;++i){
         const P d=v.at.inside({r.d[0][i],r.d[1][i],r.d[2][i]});const double z=d.dot(v.ahead);if(!(z>0))continue;
         const double x=d.dot(v.right)/z*v.scale+v.w*.5,y=v.h*.5-d.dot(v.over)/z*v.scale;const int tx=int(std::floor(x/Dots::side)),ty=int(std::floor(y/Dots::side));if(x<0||y<0||tx>=all.nx||ty>=all.ny)continue;
-        const int bi=tx/Dots::wide,bj=ty/Dots::wide;Dots::Block& q=all.block[size_t(bj*all.bx+bi)];std::call_once(q.one,[&]{Span s{dotClock.list};blockOf(v,all,bi,bj);});if(q.dot.empty()&&q.pane.empty())continue;
+        const int bi=tx/Dots::wide,bj=ty/Dots::wide;Dots::Block& q=all.block[size_t(bj*all.bx+bi)];std::call_once(q.one,[&]{blockOf(v,all,bi,bj);});if(q.dot.empty()&&q.pane.empty())continue;
         Dots::Tile& t=q.tile[size_t(ty%Dots::wide*Dots::wide+tx%Dots::wide)];std::call_once(t.one,[&]{fill(q,tx,ty);});const int cell=std::min(Dots::side-1,int(y)-ty*Dots::side)*Dots::side+std::min(Dots::side-1,int(x)-tx*Dots::side);
         P sum{0,0,0};double way=0,weight=0;
         if(!t.from.empty())for(int k=t.from[size_t(cell)];k<t.from[size_t(cell+1)];++k){
             const int id=t.list[size_t(k)].dot;const double w=t.list[size_t(k)].w;const Dots::Dot& o=q.dot[size_t(id)];
             if((back[i]>o.far*1.1f)!=late||(!(bits>>i&1)&&r.far[i]<o.far*.997f-1.f))continue;      // second: land in front of it
             if(!late&&!(lampSight()&&o.b-o.a<=64)&&back[i]<o.far-std::clamp(30.f+.3f*(o.far-400.f),30.f,310.f))continue;      // something well before the lamp stands in this pixel: a pillar before the eye, a tower across the valley. The file knows only 144 directions and misses narrow things; from 1.3 km on only what is outside its rays (300 m)
-            float area=q.seen[size_t(id)].load(std::memory_order_relaxed);if(area<0){Span s{dotClock.area};++dotClock.asked;area=seenShare(v,all,o);q.seen[size_t(id)].store(area,std::memory_order_relaxed);}      // two threads may both ask: the answer is the same
+            float area=q.seen[size_t(id)].load(std::memory_order_relaxed);if(area<0){area=seenShare(v,all,o);q.seen[size_t(id)].store(area,std::memory_order_relaxed);}      // two threads may both ask: the answer is the same
             if(area>0){const P l=o.light*(w*area);const double k_=l.x+l.y+l.z;sum=sum+l;way+=k_*o.far;weight+=k_;}
         }
         if(!q.pane.empty()){const double px=int(x)+.5,py=int(y)+.5;const int ox=bi*Dots::wide*Dots::side,oy=bj*Dots::wide*Dots::side;const auto in=[](double t){return int(std::floor(t/4))+1;};
             for(int b=in(py-2-oy);b<=in(py+2-oy);++b)for(int a=in(px-2-ox);a<=in(px+2-ox);++a){const size_t c=size_t(b*Dots::bins+a);for(int k=q.bin[c];k<q.bin[c+1];++k){const Dots::Pane& o=q.pane[size_t(k)];const double w=std::min(px+.5,double(o.x)+o.hx)-std::max(px-.5,double(o.x)-o.hx),u=std::min(py+.5,double(o.y)+o.hy)-std::max(py-.5,double(o.y)-o.hy);if(!(w>0&&u>0))continue;      // the part of the window that lies in this pixel, as endless rays would find it
                 if((back[i]>o.far*1.1f)!=late||(!(bits>>i&1)&&r.far[i]<o.far*.997f-1.f))continue;
-                int free=q.open[size_t(k)].load(std::memory_order_relaxed);if(free<0){Span s{dotClock.area};++dotClock.asked;const double sx=o.x+o.u*o.hx,sy=o.y+o.v*o.hy;const P to=(v.ahead+v.right*((sx-v.w*.5)/v.scale)+v.over*((v.h*.5-sy)/v.scale)).unit();const double end=o.stop;Found g;g.t=end;      // one ray from the eye to a fixed spot of it: what stands before the window, not what stands before the pixel's middle
+                int free=q.open[size_t(k)].load(std::memory_order_relaxed);if(free<0){const double sx=o.x+o.u*o.hx,sy=o.y+o.v*o.hy;const P to=(v.ahead+v.right*((sx-v.w*.5)/v.scale)+v.over*((v.h*.5-sy)/v.scale)).unit();const double end=o.stop;Found g;g.t=end;      // one ray from the eye to a fixed spot of it: what stands before the window, not what stands before the pixel's middle
                     free=!v.at.trace(v.eye,to,.02,g,true)&&!v.forms->walk(v.eye,to,.02,end,[&](const Posed& n){const P m=n.into(v.eye-n.at),e=n.into(to);return n.near(m,e,.02,end)&&n.form->blocks(m,e,.02,end,1/v.scale);});if(!free){Found h;h.t=o.far+3;v.at.trace(v.eye,to,.02,h);FormHit form;if(meet(v,v.eye,to,.02,h.t,1/v.scale,form))free=form.room&&form.opening.x+form.opening.y+form.opening.z>0&&form.t>o.far-3*std::max(1.,(o.far-o.stop)/stopAt());}      // something stands within a hand of the wall: does the picture's own ray see a lit opening there? Then so does the point
                     q.open[size_t(k)].store((signed char)free,std::memory_order_relaxed);}
                 if(!free)continue;const P l=P{o.light[0],o.light[1],o.light[2]}*(w*u/(4.*o.hx*o.hy));const double k_=l.x+l.y+l.z;sum=sum+l;way+=k_*o.far;weight+=k_;}}}
@@ -255,21 +253,19 @@ std::shared_ptr<const View> distant(const Camera& c,const float a[3],const float
 #endif
 static bool lakeLamps(const View& v){
     static const bool on=number("PERI_CIV_LAKELAMPS",0)>0;if(!on||pointing()!=1||!v.kept||!v.at.small)return false;
-    std::call_once(v.kept->dotted,[&]{Span s{dotClock.list};dotsOf(v);});return v.kept->dots->ready;
+    std::call_once(v.kept->dotted,[&]{dotsOf(v);});return v.kept->dots->ready;
 }
-struct LakeClock {std::atomic<long long> tested{0},pixels{0},nodes{0},lamps{0},asked{0},rays{0},lists{0},ns{0},rayNs{0};~LakeClock(){static const bool tell=std::getenv("PERI_CIV_CHECK")!=nullptr;if(tell&&pixels)std::fprintf(stderr,"PERI_CIV lamps in water: %lld pixels; each %.1f groups in the list, %.1f calculated, %.1f lamps or groups added, %.2f shadow rays asked, %.3f new; %lld lists made; thread seconds %.2f, of these rays %.2f\n",pixels.load(),double(nodes)/pixels,double(tested)/pixels,double(lamps)/pixels,double(asked)/pixels,double(rays)/pixels,lists.load(),ns/1e9,rayNs/1e9);}};
-static LakeClock lakeClock;
 static double lakeLeast(){static const double least=[]{const char* q=std::getenv("PERI_CIV_LAKELEAST");return q&&*q?std::atof(q):1e-7;}();return least;}      // weakest highlight of one lamp that counts, all three colours together
 // How much of lamp b shines on this grid point of the water? PERI_CIV_LAKEPEEK rays over the lamp's body (1: one to its middle, yes or no), kept in 63 steps: the answer hangs on the two alone, so it does not matter which thread asks or what was pushed out of the table.
 static double lampOver(const View& v,const pts::Bulb& b,int id,int size,long long i,long long j,double high,double step){
     static const size_t many=size_t(1)<<20;static std::atomic<std::uint64_t>* const table=static_cast<std::atomic<std::uint64_t>*>(std::calloc(many,8));
     std::uint64_t k=std::uint64_t(i)*0x9E3779B97F4A7C15ull^std::uint64_t(j)*0xC2B2AE3D27D4EB4Full^std::uint64_t(id+1)*0x165667B19E3779F9ull^std::uint64_t(size+64)<<56^std::uint64_t(std::llround(high*20))*0xD6E8FEB86659FD93ull;k^=k>>31;k*=0xBF58476D1CE4E5B9ull;k^=k>>29;k|=64;
     auto& at=table[size_t(k>>43)&(many-1)];const std::uint64_t old=at.load(std::memory_order_relaxed);if((old|63)==(k|63))return double(old&63)/63;
-    const auto t0=std::chrono::steady_clock::now();static const int peek=std::clamp(number("PERI_CIV_LAKEPEEK",1),1,64);const P o{(double(i)+.5)*step,high+.02,(double(j)+.5)*step};const std::uint64_t yes=peek<2?(reaches(v,b,o,p3(b.at),true)?63:0):std::uint64_t(std::lround(63*std::clamp(seenFrom(v,b,o,peek,true),0.,1.)));lakeClock.rays+=peek;lakeClock.rayNs+=(std::chrono::steady_clock::now()-t0).count();at.store((k&~63ull)|yes,std::memory_order_relaxed);return double(yes)/63;
+    static const int peek=std::clamp(number("PERI_CIV_LAKEPEEK",1),1,64);const P o{(double(i)+.5)*step,high+.02,(double(j)+.5)*step};const std::uint64_t yes=peek<2?(reaches(v,b,o,p3(b.at),true)?63:0):std::uint64_t(std::lround(63*std::clamp(seenFrom(v,b,o,peek,true),0.,1.)));at.store((k&~63ull)|yes,std::memory_order_relaxed);return double(yes)/63;
 }
 // Light of all lamps too small for the mirror rays that water at p_ (from the eye) sends there, before Fresnel: chance density of the slope that mirrors the lamp, times its light over distance squared: the mean of infinitely many rays.
 static P mirroredSlow(const View& v,P p_,P d,P flat,P n,double t,double spread,double pix){
-    static const int rays=std::clamp(number("PERI_CIV_LAKE",6),1,Fit::most);static const double cells_=number("PERI_CIV_LAKEGRID",6),faint=number("PERI_CIV_LAKEFAINT",0)*1e-6;constexpr double cut=18;const auto t0_=std::chrono::steady_clock::now();long long nodes=0,lamps=0,asked=0;const double var=spread*.5,cone=std::min(.09,pix+1.6*std::sqrt(var)/std::sqrt(double(rays)));      // the width of the rays in send()
+    static const int rays=std::clamp(number("PERI_CIV_LAKE",6),1,Fit::most);static const double cells_=number("PERI_CIV_LAKEGRID",6),faint=number("PERI_CIV_LAKEFAINT",0)*1e-6;constexpr double cut=18;const double var=spread*.5,cone=std::min(.09,pix+1.6*std::sqrt(var)/std::sqrt(double(rays)));      // the width of the rays in send()
     const pts::Store& s=*v.at.small;const Dots& all=*v.kept->dots;const P p=v.eye+p_;P la{d.x,0,d.z};la=la.size()>1e-6?la.unit():P{1,0,0};const P lb{-la.z,0,la.x};P sum{0,0,0};const double nf=std::max(.05,n.y);int open[96],top=0;open[top++]=0;(void)flat;
     int size=int(std::ceil(std::log2(std::max(.05,cells_*pix*t))));const double step=std::ldexp(1.,size),gx=p.x/step-.5,gz=p.z/step-.5;const long long ix=(long long)std::floor(gx),iz=(long long)std::floor(gz);const double fx=gx-ix,fz=gz-iz,part[4]={(1-fx)*(1-fz),fx*(1-fz),(1-fx)*fz,fx*fz};
     // A wave tilted by a turns the mirrored ray by at most 2a, whatever the direction: groups outside that cone hold no lamp that value() would count. Lamps up to 1 m half size are allowed for by the ball.
@@ -281,7 +277,7 @@ static P mirroredSlow(const View& v,P p_,P d,P flat,P n,double t,double spread,d
         const P m=h*(nf/h.y)-n;const double x=m.dot(la),y=m.dot(lb),a=.1443*pix*(t+far)/far,b=.29*wide/far,own=a*a+b*b,va=var+own,vb=var+own/(dh*dh),q=x*x/va+y*y/vb;if(q>cut)return 0;
         return std::exp(-.5*q)*nf*nf/(2*M_PI*std::sqrt(va*vb))/(4*dh*h.y*h.y*h.y)/(far*far);};
     while(top){
-        ++nodes;const pts::Twig& b=s.twig[size_t(open[--top])];const P e=p3(b.mid)-p;const double far=e.size();if(e.y<-b.r||(cone_on&&beside(e,far,b.r)))continue;const pts::Sum* q=b.sum>=0?&all.state->sum[size_t(b.sum)]:nullptr;if(q&&!(q->light[0]+q->light[1]+q->light[2]>0))continue;
+        const pts::Twig& b=s.twig[size_t(open[--top])];const P e=p3(b.mid)-p;const double far=e.size();if(e.y<-b.r||(cone_on&&beside(e,far,b.r)))continue;const pts::Sum* q=b.sum>=0?&all.state->sum[size_t(b.sum)]:nullptr;if(q&&!(q->light[0]+q->light[1]+q->light[2]>0))continue;
         if(b.b-b.a>1){
             const double ball=b.r/std::max(1e-6,far);bool split=far<3*b.r+.01;
             if(!split){                                                  // nearest slope of the whole ball against the lobe
@@ -297,12 +293,12 @@ static P mirroredSlow(const View& v,P p_,P d,P flat,P n,double t,double spread,d
         if(group){w=value(p3(q->at),q->wide,run);if(!(w>0))continue;light=p3(q->light)*(w*all.up);}
         else{const pts::Bulb& l=s.bulb[size_t(b.a)];w=value(p3(l.at),l.wide,run);if(!(w>0))continue;light=p3(l.glow)*(w*all.state->on[size_t(b.a)]*(l.tube?1.:upNow(l.lamp))*(1-bodyShare(l.wide,run,cone))*l.area);}
         if(!(light.x+light.y+light.z>lakeLeast()))continue;
-        ++lamps;const double weak=light.x+light.y+light.z,far_=std::max(std::clamp((run-250)/150,0.,1.),faint>0?std::clamp(2-weak/faint,0.,1.):0.),mix=far_*far_*(3-2*far_);double seen=0;      // faint ones: the share out of the file, no ray of their own
+        const double weak=light.x+light.y+light.z,far_=std::max(std::clamp((run-250)/150,0.,1.),faint>0?std::clamp(2-weak/faint,0.,1.):0.),mix=far_*far_*(3-2*far_);double seen=0;      // faint ones: the share out of the file, no ray of their own
         if(mix>0){const P w_=p-(group?p3(q->at):p3(s.bulb[size_t(b.a)].at));const auto four=pts::four(w_.x,w_.y,w_.z);for(int k=0;k<4;++k)seen+=mix*four.w[k]*(group?double(q->share[four.at[k]]):s.share[size_t(b.a)*pts::cells+size_t(four.at[k])]/255.);}
-        if(mix<1)for(int k=0;k<4;++k)if(part[k]>1e-3)++asked,seen+=(1-mix)*part[k]*lampOver(v,s.bulb[size_t(id)],id,size,ix+(k&1),iz+(k>>1),p.y,step);
+        if(mix<1)for(int k=0;k<4;++k)if(part[k]>1e-3)seen+=(1-mix)*part[k]*lampOver(v,s.bulb[size_t(id)],id,size,ix+(k&1),iz+(k>>1),p.y,step);
         sum=sum+light*seen;
     }
-    ++lakeClock.pixels;lakeClock.nodes+=nodes;lakeClock.lamps+=lamps;lakeClock.asked+=asked;lakeClock.ns+=(std::chrono::steady_clock::now()-t0_).count();return sum;
+    return sum;
 }
 static void lampTileOf(const View& v,int bi,int bj,Kept::LampTile& q){
     static const bool thin=number("PERI_CIV_LAKETHIN",1)>0;      // 0 = keep lamps the block's waves cannot mirror too, to check that leaving them out changes no pixel
@@ -357,21 +353,21 @@ static P mirroredLamps(const View& v,P p_,P d,P flat,P n,double t,double spread,
     // Each drawing thread holds the lists of the last 256 blocks across only: a list hangs on picture and block alone, so making it again gives the same, and memory does not grow with players or picture size.
     static thread_local std::unique_ptr<Kept::LampTile[]> mine;static thread_local unsigned long long whose=0;if(!mine||whose!=k.mark){mine=std::make_unique<Kept::LampTile[]>(256);whose=k.mark;}      // another picture: the lists of the last one go
     Kept::LampTile& q=mine[size_t(x/8)&255];const int at_=(y/8)<<12|x/8;
-    if(q.block!=at_||q.mark!=k.mark){q.mark=k.mark;q.block=at_;q.water=false;q.many=0;q.twig.clear();for(auto& a:q.at)a.clear();++lakeClock.lists;lampTileOf(v,x/8,y/8,q);}if(!q.water)return mirroredSlow(v,p_,d,flat,n,t,spread,pix);
-    static const int rays=std::clamp(number("PERI_CIV_LAKE",6),1,Fit::most);static const double cells_=number("PERI_CIV_LAKEGRID",6);constexpr double cut=18;const auto t0_=std::chrono::steady_clock::now();static const bool tell=std::getenv("PERI_CIV_CHECK")!=nullptr;long long lamps=0,asked=0,tested=0;
+    if(q.block!=at_||q.mark!=k.mark){q.mark=k.mark;q.block=at_;q.water=false;q.many=0;q.twig.clear();for(auto& a:q.at)a.clear();lampTileOf(v,x/8,y/8,q);}if(!q.water)return mirroredSlow(v,p_,d,flat,n,t,spread,pix);
+    static const int rays=std::clamp(number("PERI_CIV_LAKE",6),1,Fit::most);static const double cells_=number("PERI_CIV_LAKEGRID",6);constexpr double cut=18;
     const double var=spread*.5,cone=std::min(.09,pix+1.6*std::sqrt(var)/std::sqrt(double(rays)));const pts::Store& s=*v.at.small;const Dots& all=*k.dots;const P p=v.eye+p_;P la{d.x,0,d.z};la=la.size()>1e-6?la.unit():P{1,0,0};const P lb{-la.z,0,la.x};P sum{0,0,0};const double nf=std::max(.05,n.y);
     const int size=int(std::ceil(std::log2(std::max(.05,cells_*pix*t))));const double step=std::ldexp(1.,size),gx=p.x/step-.5,gz=p.z/step-.5;const long long ix=(long long)std::floor(gx),iz=(long long)std::floor(gz);const double fx=gx-ix,fz=gz-iz,part[4]={(1-fx)*(1-fz),fx*(1-fz),(1-fx)*fz,fx*fz};
     static thread_local std::vector<int> who;static thread_local std::vector<float> run_,value_;if(who.size()<size_t(q.many)){who.resize(size_t(q.many));run_.resize(size_t(q.many));value_.resize(size_t(q.many));}
     const float* at_f[8];for(int c=0;c<8;++c)at_f[c]=q.at[c].data();const float mineAt[8]={float(p_.x),float(p_.y),float(p_.z),float(n.x),float(nf),float(n.z),float(t),float(var)};
     static const bool need_=number("PERI_CIV_LAKENEED",1)>0;static thread_local std::vector<int> near_;int met=0;
-    if(need_){if(near_.size()<size_t(q.many+16))near_.resize(size_t(q.many+16));const int some=(lake512()?wide16::lampsNear:wide8::lampsNear)(q.at[8].data(),q.at[9].data(),q.at[10].data(),q.many,float(n.x/nf),float(n.z/nf),float(4.2427*1.001*std::sqrt(var)/nf+1e-5),near_.data());tested=some;met=(lake512()?wide16::lampsMetOf:wide8::lampsMetOf)(at_f,near_.data(),some,mineAt,float(pix),float(cone),who.data(),run_.data(),value_.data());}
+    if(need_){if(near_.size()<size_t(q.many+16))near_.resize(size_t(q.many+16));const int some=(lake512()?wide16::lampsNear:wide8::lampsNear)(q.at[8].data(),q.at[9].data(),q.at[10].data(),q.many,float(n.x/nf),float(n.z/nf),float(4.2427*1.001*std::sqrt(var)/nf+1e-5),near_.data());met=(lake512()?wide16::lampsMetOf:wide8::lampsMetOf)(at_f,near_.data(),some,mineAt,float(pix),float(cone),who.data(),run_.data(),value_.data());}
     else met=(lake512()?wide16::lampsMet:wide8::lampsMet)(at_f,q.many,mineAt,float(pix),float(cone),who.data(),run_.data(),value_.data());
     for(int h=0;h<met;++h){const int at_l=who[size_t(h)];
             const pts::Twig& tw=s.twig[size_t(q.twig[size_t(at_l)])];const pts::Sum* z_=tw.sum>=0?&all.state->sum[size_t(tw.sum)]:nullptr;const bool group=z_&&tw.b-tw.a>1;const int id=tw.a+(tw.b-tw.a)/2;const pts::Bulb& lamp=s.bulb[size_t(tw.a)];const P at=group?p3(z_->at):p3(lamp.at),e=at-p;const double run=run_[h];const P light=P{q.at[4][size_t(at_l)],q.at[5][size_t(at_l)],q.at[6][size_t(at_l)]}*double(value_[h]);if(!(light.x+light.y+light.z>lakeLeast()))continue;
-            ++lamps;const double far_=std::clamp((run-250)/150,0.,1.),mix=far_*far_*(3-2*far_);double seen=0;
+            const double far_=std::clamp((run-250)/150,0.,1.),mix=far_*far_*(3-2*far_);double seen=0;
             if(mix>0){const auto four=pts::four(-e.x,-e.y,-e.z);for(int r=0;r<4;++r)seen+=mix*four.w[r]*(group?double(z_->share[four.at[r]]):s.share[size_t(tw.a)*pts::cells+size_t(four.at[r])]/255.);}
-            if(mix<1)for(int r=0;r<4;++r)if(part[r]>1e-3)++asked,seen+=(1-mix)*part[r]*lampOver(v,s.bulb[size_t(id)],id,size,ix+(r&1),iz+(r>>1),p.y,step);
+            if(mix<1)for(int r=0;r<4;++r)if(part[r]>1e-3)seen+=(1-mix)*part[r]*lampOver(v,s.bulb[size_t(id)],id,size,ix+(r&1),iz+(r>>1),p.y,step);
             sum=sum+light*seen;
     }
-    if(tell){++lakeClock.pixels;lakeClock.nodes+=q.many;lakeClock.tested+=tested;lakeClock.lamps+=lamps;lakeClock.asked+=asked;lakeClock.ns+=(std::chrono::steady_clock::now()-t0_).count();}return sum;
+    return sum;
 }
