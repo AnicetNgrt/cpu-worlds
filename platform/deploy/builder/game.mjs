@@ -369,7 +369,10 @@ const PLACES = ['sledge-town', 'garden-town', 'moon-capital', 'ocean-capital', '
 async function places(slot, name = `places-${slot}`, sun, ...only) { // ONLY: these places instead of all
   const {banks} = read(slot), out = `${HOME}/pictures/${name}`;
   if (sun) await sunlit(slot, +sun);
+  const begun = Date.now() + 60000; // a line of the watch tells about the minute before it
   writeFileSync(out + '.json', JSON.stringify(await measure(url(slot), banks, only.length ? only : PLACES, out, {stop: () => spared(slot)})));
+  const of = [...machines, book.spare].indexOf(gate(slot)) + 1, when = readFileSync(HOME + '/machines.jsonl', 'utf8').split('\n').slice(-3000).filter(Boolean).map(l => JSON.parse(l)).filter(r => r.machine === of && Date.parse(r.at) >= begun && upset(r)).map(r => r.at);
+  if (when.length) throw Error(`Not valid, measure again: the gateway stood still or got late answers from most VMs at ${when.join(', ')}`);
 }
 async function sunlit(slot, sun) {
   if (await serving('link') === slot) throw Error('The sun of the players stays as it is');
@@ -454,14 +457,17 @@ const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19, LOADING = 600;
 // than the middle one, or has a bad line (see `lines`), or stands still (see `stood`), or does not draw at all because the running world reaches it too late, is ended, also while somebody flies: the others take
 // over what it had begun, as long as ENOUGH of them draw. Then the version is filled up to WANT from ~/cpuw/waiting.json, addresses of VMs that `bank` took in and that have nothing
 // to do. A player gets at most ENOUGH, so the rest stands ready, loaded with this version. What was found and done is in ~/cpuw/exchanges.jsonl
+// Standstills and late answers are short, so they are no hurry: for them alone a VM goes only 10 minutes after the last one, not while another joins, and late answers do not count
+// when most VMs give them in the same round, because then it is the gateway or its road
+const SHORT = ['stood still', 'late answers'];
 const lately = new Map;
-let joining = false;
+let joining = false, went = 0;
 const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
 // A gateway that stood still, or got late answers from most drawing VMs, twice in five rounds: an ALARM with the numbers. Nobody is sent to the other gateway by that
-const troubled = new Map;
+const troubled = new Map, upset = r => r.stood_ms > STOOD || r.late_vms > r.asked_vms / 2;
 function alarm(rows) {
   for (const r of rows) if (r.role !== 'drawing' && r.role !== 'spare' && !r.silent) {
-    const all = [...troubled.get(r.address) ?? [], r].slice(-5), bad = all.filter(x => x.stood_ms > STOOD || x.late_vms > x.asked_vms / 2);
+    const all = [...troubled.get(r.address) ?? [], r].slice(-5), bad = all.filter(upset);
     troubled.set(r.address, bad.length > 1 ? [] : all); // said again only after two more
     if (bad.length > 1) say({ALARM: r.role, machine: r.machine, rounds: bad.map(({at, stood_ms, stood_often, late_vms, asked_vms, stolen}) => ({at, stood_ms, stood_often, late_vms, asked_vms, stolen}))});
   }
@@ -469,15 +475,16 @@ function alarm(rows) {
 async function exchange(rows) {
   const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
   if (slot === 'live' || slot === null) return;
-  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > STOOD && 'stood still', r.latest_ms > STOOD && 'late answers', r.late > LATE && 'late'].filter(Boolean);
+  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), all_late = rows.some(r => r.role === 'gateway' && r.late_vms > r.asked_vms / 2), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > STOOD && 'stood still', r.latest_ms > STOOD && !all_late && 'late answers', r.late > LATE && 'late'].filter(Boolean);
   for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
   for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
-  const bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => v.every(x => x.includes(f))); });
+  const calm = !joining && Date.now() - went > 600000, bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => (calm || !SHORT.includes(f)) && v.every(x => x.includes(f))); });
   if (bad) {
     const others = mine.filter(r => r !== bad && !r.silent && !r.away).length, {address, at, role, busy, free_mb, worker_mb, worker_s, ...what} = bad;
     lately.delete(address); // said again after three more minutes
     say({...what, why: faults(bad), others, ended: others >= ENOUGH, waiting: waiting.length});
     if (others >= ENOUGH) {
+      went = Date.now();
       await stop(slot, [address]).catch(() => {}); // a silent one does not hear it
       const now = read(slot);
       writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => a !== address)}));
