@@ -11,7 +11,7 @@ const len = v => Math.hypot(...v), metres = (a, b) => 1e6 * len(a.pos.map((v, i)
 try {
   const player = await chrome.player(url, 'cpuw-controls');
   await player.pictures(2, 60);
-  const now = () => player.ask('(()=>{const c=GAME.current();return {pos:c.pos,forward:c.forward,mode:c.mode,t:performance.now(),n:GAME.stats().displayed}})()');
+  const now = () => player.ask('(()=>{const c=GAME.current();return {pos:c.pos,forward:c.forward,mode:c.mode,t:PAGE.performance.now(),n:GAME.stats().displayed}})()');
   const step = async (name, act) => {
     const a = await now(), was = await busy();
     await act();

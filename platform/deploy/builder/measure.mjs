@@ -35,7 +35,7 @@ export async function measure(url, banks, places, out, {seconds = 15, stop = () 
       await player.visit(place);
       const first = `${out}/${place}-arrival.jpg`, second = `${out}/${place}-3s.jpg`;
       await player.screen(first); await sleep(3000); await player.screen(second);
-      const before = await used(), from = await player.ask('(()=>{const s=GAME.stats(),c=GAME.current();return {t:performance.now(),n:s.displayed,pos:c.pos}})()'), seen = [];
+      const before = await used(), from = await player.ask('(()=>{const s=GAME.stats(),c=GAME.current();return {t:PAGE.performance.now(),n:s.displayed,pos:c.pos}})()'), seen = [];
       // A busy neighbour on the host makes a picture cost more seconds, but hardly more cycles. The program of an older kernel counts as well
       const counted = Promise.all(banks.map(b => run(seconds + 20, 'ssh', ...SSH, 'user@' + b, `sudo $(ls /usr/lib/linux-tools-*/perf | tail -1) stat -x, -e cycles:u -p $(pgrep -xo worker) sleep ${seconds} 2>&1 | cut -d, -f1`).then(Number, () => 0)));
       // The page keeps only the last 600 presentations. Read the new
@@ -45,7 +45,7 @@ export async function measure(url, banks, places, out, {seconds = 15, stop = () 
       async function presentations() {
         const {t, n, at} = await player.ask(`(()=>{
           const n=GAME.stats().displayed,count=n-${total};
-          return {t:performance.now(),n,at:count?GAME.samples(${last}).slice(-count).map(x=>x.at):[]}
+          return {t:PAGE.performance.now(),n,at:count?GAME.samples(${last}).slice(-count).map(x=>x.at):[]}
         })()`);
         if (at.length !== n - total) throw Error('Incomplete display history at ' + place);
         for (const stamp of at) { gap = Math.max(gap, stamp - last); last = stamp; }

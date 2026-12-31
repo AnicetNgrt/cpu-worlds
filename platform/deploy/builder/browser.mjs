@@ -5,6 +5,8 @@ import {HOME, SSH} from './remote.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (ms, what, p) => { let t; return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(Error(`${what}: nothing after ${ms / 1000} s`)), ms))]).finally(() => clearTimeout(t)); };
+// The renewal page and the inner game have different time origins.
+const PAGE = '(window.perihelion ? window : frames[0])';
 const GAME = '(window.perihelion ?? frames[0]?.perihelion)'; // the game runs inside a frame that renews it
 
 export const TURN = 1.45; // radians per second while an arrow key is held, as in game/server/flight.mjs
@@ -60,8 +62,8 @@ export async function browser(secure) {
       },
       // Travels like a player who picks the place from the list, and waits until the camera stands still there
       async visit(place, travel = 5000) {
-        const page = '(window.perihelion ? window : frames[0])', where = () => ask(`(()=>{const c=${GAME}.current();return c&&[c.t,...c.pos,...c.forward]})()`);
-        if (!await ask(`(()=>{const b=${page}.document.querySelector('#newPlaces button[data-site="${place}"]');b?.click();return !!b})()`)) throw Error('Not in the list of places: ' + place);
+        const where = () => ask(`(()=>{const c=${GAME}.current();return c&&[c.t,...c.pos,...c.forward]})()`);
+        if (!await ask(`(()=>{const b=${PAGE}.document.querySelector('#newPlaces button[data-site="${place}"]');b?.click();return !!b})()`)) throw Error('Not in the list of places: ' + place);
         await sleep(travel);
         // Only two different pictures can say that the camera stands still
         for (let still = 0, a = await where(), end = Date.now() + 60000; still < 2;) {
@@ -73,7 +75,7 @@ export async function browser(secure) {
           a = b;
         }
       },
-      ask: x => ask(x.replaceAll('GAME', GAME)),
+      ask: x => ask(x.replaceAll('GAME', GAME).replaceAll('PAGE', PAGE)),
       // Holds a key, such as KeyW, as a hand does
       async hold(code, ms) {
         const press = type => call('Input.dispatchKeyEvent', {type, code, key: code === 'Space' ? ' ' : code.replace('Key', '').toLowerCase(), windowsVirtualKeyCode: {Space: 32, ArrowLeft: 37, ArrowRight: 39}[code] ?? code.charCodeAt(3)}, sessionId);

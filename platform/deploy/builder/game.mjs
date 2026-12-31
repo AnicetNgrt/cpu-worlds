@@ -465,15 +465,23 @@ export const flying = h => h.pilots - h.streams.filter(robot).length; // people
 export const used = h => h.pilots - h.streams.filter(s => s.player === WARM.player).length; // people and tests, not the one that keeps the VMs warm
 
 async function ready(slot, limit = 900) {
-  const {banks} = json(`${HOME}/slot${slot}.json`), wanted = banks.length, begun = Date.now();
+  const {banks, version, draws = version} = read(slot), wanted = banks.length, begun = Date.now();
   for (let good = 0; good < 3; await sleep(1000)) {
     const h = await health(slot).catch(() => null), n = h ? drawing(h) : 0;
     good = n >= wanted && h.world.every(w => w.online && w.age != null) ? good + 1 : 0;
     if (Date.now() - begun > limit * 1000) throw Error(`Only ${n} of ${wanted} banks draw after ${limit} s`);
   }
   // Strips of one picture come from many banks, and two builds of the same code do not draw the same grass
-  const programs = await Promise.all(banks.map(b => on(b, `sudo sha256sum /proc/$(systemctl show cpuw-worker${slot} -p MainPID --value)/exe | cut -c1-64`)));
-  if (new Set(programs).size !== 1) throw Error('The banks do not all run the same program');
+  // Reading the entire cold executable can take longer than a short
+  // status query. Check the actual processes against the built file.
+  const [expected, ...programs] = await Promise.all([
+    run(90, 'sha256sum', `${HOME}/built/${draws}/worker`),
+    ...banks.map(b => run(90, 'ssh', ...SSH, 'user@' + b,
+      `sudo sha256sum /proc/$(systemctl show cpuw-worker${slot} -p MainPID --value)/exe`)),
+  ]);
+  const hash = expected.slice(0, 64);
+  if (!wanted || !/^[0-9a-f]{64}$/.test(hash) || programs.some(p => p.slice(0, 64) !== hash))
+    throw Error('A drawing VM is not running the worker built for ' + draws);
   console.log(JSON.stringify({ready: slot, seconds: (Date.now() - begun) / 1000}));
 }
 
