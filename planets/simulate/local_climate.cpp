@@ -2,7 +2,7 @@
 #include "local_climate.hpp"
 #include <array>
 #include "climate.hpp"
-#include "snow_year.hpp"
+#include "runs_off.hpp"
 namespace cw {
 namespace {
 using Row = Floats;
@@ -175,7 +175,7 @@ void local_climate(Piece& p, const Facts& f) {
   }
 
   auto put = [&](const char* s) -> Row& { return p.out(s); };
-  Row &warmth = put("warmth"), &swing = put("warmth_swing"), &yearly = put("rain"), &when = put("rain_swing"), &sun = put("sunlight"), &we = put("wind_e"), &wn = put("wind_n"), &se = put("wind_strong_e"), &sn = put("wind_strong_n"), &turning = put("wind_turn"), &de = put("wind_snow_e"), &dn = put("wind_snow_n"), &often = put("wind_snow_share"), &frozen = put("frozen_days"), &left = put("snow_left"), &melt = put("melt_sun"), &wants = put("evaporation"), &bare = put("sand_dryness");
+  Row &warmth = put("warmth"), &swing = put("warmth_swing"), &yearly = put("rain"), &when = put("rain_swing"), &sun = put("sunlight"), &we = put("wind_e"), &wn = put("wind_n"), &se = put("wind_strong_e"), &sn = put("wind_strong_n"), &turning = put("wind_turn"), &de = put("wind_snow_e"), &dn = put("wind_snow_n"), &often = put("wind_snow_share"), &frozen = put("frozen_days"), &left = put("snow_left"), &melt = put("melt_sun"), &wants = put("evaporation"), &runs = put("runs_off"), &bare = put("sand_dryness");
   Row near = high, around = high; blur(near, n, std::max(1, int(1000 / cell))); blur(around, n, std::max(1, int(20e3 / cell)));
 #pragma omp parallel for schedule(dynamic, 1)
   for (int by = 0; by < n; by += BLOCK) for (int bx = 0; bx < n; bx += BLOCK) {
@@ -192,10 +192,10 @@ void local_climate(Piece& p, const Facts& f) {
       const int x0 = std::max(0, x - 1), x1 = std::min(n - 1, x + 1), y0 = std::max(0, y - 1), y1 = std::min(n - 1, y + 1);
       const double ax = (high[size_t(y) * n + size_t(x1)] - high[size_t(y) * n + size_t(x0)]) / double(x1 - x0), ay = (high[size_t(y1) * n + size_t(x)] - high[size_t(y0) * n + size_t(x)]) / double(y1 - y0);
       const double ge = (ax * t.yn - ay * t.xn) / t.area, gn = (ay * t.xe - ax * t.ye) / t.area, upright = 1 / std::sqrt(1 + ge * ge + gn * gn);  // rise per metre east and north
-      const double stands = 1 - std::exp(-std::max(0.0, h - around[c]) / 700), part = r.year / 86400 / MONTHS, still = step(pool[c] / 400.0); double T[MONTHS], bright[MONTHS], hot = -1e9, chill = 1e9, mean = 0, lit = 0, days = 0, thaw = 0;
+      const double stands = 1 - std::exp(-std::max(0.0, h - around[c]) / 700), part = r.year / 86400 / MONTHS, still = step(pool[c] / 400.0); double T[MONTHS], bright[MONTHS], light[MONTHS], hot = -1e9, chill = 1e9, mean = 0, lit = 0, days = 0, thaw = 0;
       for (int m = 0; m < MONTHS; m++) {
         double a = 0; for (const Ray& q : sky[m]) if (q.z > edge[size_t(q.look)][c] * std::sqrt(q.e * q.e + q.n * q.n)) a += std::max(0.0, upright * (q.z - ge * q.e - gn * q.n));
-        bright[m] = level[m] > 0 ? a / level[m] : 1; lit += a;
+        bright[m] = level[m] > 0 ? a / level[m] : 1; light[m] = get(shine) * MONTHS * (0.35 * level[m] + 0.65 * a) / whole; lit += a;
         // A crest stands in the free air, which changes little between seasons; a plain has the warmth of its own ground
         const double flat = get(month[WARM][size_t(m)]), mid = get(month[MID][size_t(m)]), top = get(month[TOP][size_t(m)]); T[m] = (1 - stands) * (flat - plain * h) + stands * std::min(flat - crest * h, mid + (top - mid) * (h - 2500) / 2500) - r.freezing;
         T[m] -= 5 * still * step(1 - daily[m][size_t(s.at)] / 280.0);  // where the sun is low, cold air runs down and stays in the basins
@@ -209,7 +209,8 @@ void local_climate(Piece& p, const Facts& f) {
       { const double f = std::clamp(help(get(snow_e[1]), get(snow_n[1])), double(HELP[0]), double(HELP[3]) - 1e-6); const int k = f < HELP[1] ? 0 : f < HELP[2] ? 1 : 2; const double u = (f - HELP[k]) / (HELP[k + 1] - HELP[k]); const auto at = [&](const Row* v) { return (1 - u) * get(v[k]) + u * get(v[k + 1]); }; const double q = at(snow_share); often[c] = float(q); de[c] = q > 1e-4 ? float(at(snow_e) / q) : 0; dn[c] = q > 1e-4 ? float(at(snow_n) / q) : 0; }
       if (!wet_world) continue;
       double falls[MONTHS]; for (int m = 0; m < MONTHS; m++) falls[m] = get(month[RAIN][size_t(m)]) * share;
-      left[c] = float(snow_year(T, falls, bright, r.year / 86400).kept); wants[c] = cw::thirst(warmth[c], swing[c], sun[c], float(la), r); const double q = std::clamp((0.40 - 0.4 * wet / wants[c]) / 0.35, 0.0, 1.0); bare[c] = float(q * q * (3 - 2 * q));
+      double lifts[MONTHS]; for (int m = 0; m < MONTHS; m++) lifts[m] = lifted(T[m], light[m], r);
+      const SnowYear snow = snow_year(T, falls, bright, r.year / 86400); left[c] = float(snow.kept), runs[c] = float(runs_off(snow, T, lifts, r.year / 86400)); wants[c] = cw::thirst(warmth[c], swing[c], sun[c], float(la), r); const double q = std::clamp((0.40 - 0.4 * wet / wants[c]) / 0.35, 0.0, 1.0); bare[c] = float(q * q * (3 - 2 * q));
     }
   }
 }

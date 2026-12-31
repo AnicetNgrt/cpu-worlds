@@ -7,3 +7,5 @@ $(OUT)/why: check/why.cpp $(LAND); mkdir -p $(OUT) && $(CXX) $(FLAGS) check/why.
 .PHONY: stored-check
 stored-check: $(OUT)/stored; $< $(FOLDER)
 $(OUT)/stored: check/stored.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+# Runoff beside the Earth's gauged rivers: see check/runs_off.py
+$(OUT)/runs_off: check/runs_off.cpp simulate/runs_off.hpp simulate/snow_year.hpp simulate/climate.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@

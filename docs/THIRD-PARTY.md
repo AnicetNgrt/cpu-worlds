@@ -37,5 +37,7 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | WorldClim 2.1, rain and warmth by month | [WorldClim](https://worldclim.org/data/worldclim21.html), Fick and Hijmans 2017 | Free for research and other use that does not pass the data on | Same: only compared with, never in the game or in Git |
 | Snow charts of the northern half, IMS, 2012-2016 | [NSIDC G02156](https://nsidc.org/data/g02156), U.S. National Ice Center | Free with credit | `planets/check/snow_months.py`, downloaded on VMs, not in Git |
 | GPCP rain, NCEP/NCAR winds and warmth, 1991-2020 | [NOAA PSL](https://psl.noaa.gov/) | Free with credit | Same |
+| GRUN v1, runoff of the land 1902-2014 | [figshare](https://doi.org/10.6084/m9.figshare.9228176), Ghiggi and others 2019 | No licence named on its page | `planets/check/runs_off.py`: only compared with on VMs, never in the game or in Git |
+| CAMELS, 671 gauged rivers of the USA | [Zenodo](https://doi.org/10.5065/D6MW2F4D), Addor and others 2017 | CC BY 4.0 | Same |
 | Ecoregions 2017 | [RESOLVE](https://ecoregions.appspot.com/) | CC BY 4.0 | `planets/plants/earth.py`, with WorldClim: test of the plant rule on a VM, not in Git |
 | 3DEP elevation, 1 m and 10 m | [USGS](https://www.usgs.gov/3d-elevation-program) | Public domain | `planets/check/refined.cpp`, `planets/check/shapes.py`, downloaded on VMs to compare our land with, not in Git |

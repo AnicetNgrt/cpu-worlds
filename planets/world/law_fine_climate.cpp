@@ -7,7 +7,7 @@ void fine_climate(Piece& p, const Facts& f) {
   constexpr double FLAT = 100; const Floats& ground = p.in("ground");  // m, heights that differ less than this say nothing
   const int from = p.level_of("climate_ground", p.grid.level - 1), up = p.grid.level - from; Piece wide(p.data, p.grid.planet, from, {p.corner.face, p.corner.x >> up, p.corner.y >> up}, p.bits - up); const Floats& before = wide.in("climate_ground"); const Floats known = p.read("climate_ground", from);  // the ground that the climate knew
   const auto lay = [&](const Floats& v) { wide.out("climate_step") = v, wide.keep(); return p.read("climate_step", from); };
-  for (const char* name : {"warmth", "warmth_swing", "rain", "sunlight", "wind_e", "wind_n", "wind_turn", "frozen_days", "evaporation"}) {
+  for (const char* name : {"warmth", "warmth_swing", "rain", "sunlight", "wind_e", "wind_n", "wind_turn", "frozen_days", "evaporation", "runs_off"}) {
     if (!wide.has(name)) continue;
     const Floats& v = wide.in(name); const double usual = std::string(name) == "warmth" ? -0.0065 * f.gravity / 9.81 : 0; Floats slope(v.size()), low(v.size()), high(v.size()); const int n = int(wide.side);
 #pragma omp parallel for schedule(static)

@@ -31,14 +31,17 @@ inline ClimateRules climate_rules(const Facts& f) {
 }
 // Heights in m as the air feels them, for each cell: ranges as wide as real ones, some 180 km. A wall one cell wide would lift air along its whole length and stand under a straight bar of cloud.
 std::vector<float> air_ground(World& world);
-// Water the sunlight could lift in a year, mm (Priestley and Taylor 1972), month by month: a leaning planet dries in summer.
+// Water that sunlight of so many W/m2 could lift in a month from open water, mm (Priestley and Taylor 1972). t: C
+inline double lifted(double t, double sunlight, const ClimateRules& r) {
+  if (t <= -5) return 0;
+  const double rise = 2.503e6 * std::exp(17.27 * t / (t + 237.3)) / ((t + 237.3) * (t + 237.3)), share = rise / (rise + 66 * r.pressure / 1.013e5);
+  return 1.26 * share * std::max(0.0, 0.8 * sunlight - 0.6 * (107 - t)) * r.year / 12 / 2.45e6;  // light kept, less the heat a half clear sky lets out
+}
+// The same for a year, month by month: a leaning planet dries in summer.
 inline float thirst(float warmth, float swing, float sunlight, float latitude, const ClimateRules& r) {
   const double la = std::fabs(latitude), tilt = r.tilt * M_PI / 180; double light[12], mean = 1e-6, sum = 0;
   for (int m = 0; m < 12; m++) { const double d = -tilt * std::cos(M_PI / 6 * m), h = std::acos(std::clamp(-std::tan(std::min(la, 1.5)) * std::tan(d), -1.0, 1.0)); light[m] = std::max(0.0, h * std::sin(la) * std::sin(d) + std::cos(la) * std::cos(d) * std::sin(h)); mean += light[m] / 12; }
-  for (int m = 0; m < 12; m++) {
-    const double t = warmth - 273.15 - swing * std::cos(M_PI / 6 * (m - 0.7)), rise = 2.503e6 * std::exp(17.27 * t / (t + 237.3)) / ((t + 237.3) * (t + 237.3)), share = rise / (rise + 66 * r.pressure / 1.013e5);
-    if (t > -5) sum += 1.26 * share * std::max(0.0, 0.8 * sunlight * light[m] / mean - 0.6 * (107 - t)) * r.year / 12 / 2.45e6;  // light kept, less the heat a half clear sky lets out
-  }
+  for (int m = 0; m < 12; m++) sum += lifted(warmth - 273.15 - swing * std::cos(M_PI / 6 * (m - 0.7)), sunlight * light[m] / mean, r);
   return float(std::max(20.0, sum));
 }
 

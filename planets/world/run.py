@@ -30,7 +30,7 @@ LAWS = [  # nature's order. {d} data, {p} planet, {l} level, {b} programs
     Law('lava', 'vesper', 'erupts', [], ['ground', 'born', 'cause', 'hardness', 'heat', 'lava_e', 'lava_n', 'melt', 'rock', 'sulphur', 'surface_age'], '{b}/vesper {d} {l}', levels=[WIDE]),
     Law('climate', 'live_climate', 'rains', ['ground', 'water', 'ice'], YEARLY + MONTHS, '{b}/live_climate {d} {l}', levels=[WIDE]),
     Law('local_climate', 'law_local_climate', 'rains', PIECE_LAWS['local_climate']['reads'] + PIECE_LAWS['local_climate']['goes_on'][1:], PIECE_LAWS['local_climate']['writes'], '', squares=True),
-    Law('runoff', 'law_runoff', 'rains', ['rain', 'evaporation'], ['runoff', 'thirst', 'storm'], '{b}/law_runoff {d} {p} {l} -1 0 0 0'),
+    Law('runoff', 'law_runoff', 'rains', ['rain', 'evaporation', 'runs_off'], ['runoff', 'thirst', 'storm'], '{b}/law_runoff {d} {p} {l} -1 0 0 0'),
     Law('rivers', 'law_rivers', 'rains', PIECE_LAWS['rivers']['reads'], PIECE_LAWS['rivers']['writes'], '{b}/law_rivers {d} {p} {l} -1 0 0 0', may_read=PIECE_LAWS['rivers']['may_read'], changes=['ground', 'water'], pieces=True),
     Law('ice', 'ice', 'rains', ['ground', 'loose', 'hardness', 'warmth', 'warmth_swing', 'rain'], ['ice', 'ice_flow_e', 'ice_flow_n', 'ice_slide', 'crevasse', 'crevasse_direction', 'ground'], '{b}/ice world {d} {l} 20000', widest=3, changes=['ground']),
     Law('wind', 'wind', 'blows', ['ground', 'water', 'loose', 'warmth', 'sunlight', 'rain', 'discharge', 'ice', 'grain', 'sorting', 'roundness'] + WINDS, ['sand', 'ground', 'loose', 'grain', 'sorting', 'roundness'] + DRIFT, '{b}/wind {d} {p} {l}', widest=4, changes=['ground', 'loose', 'grain', 'sorting', 'roundness']),
