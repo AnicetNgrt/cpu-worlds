@@ -1,17 +1,21 @@
 """One file of decks of live_weather as plain bytes, and what is in it.   decks.py <file.decks> [<out.u8>]
 The other way, bytes that were drawn finer or changed back into the block of clouds that the game reads:   decks.py <clouds.u8> <file.air> <out.air>, rain and snow are those of file.air where these clouds are.
-Out: 16 fields in the order of DECKS (simulate/clouds.hpp), each 6 faces of 1024 rows and columns. b/255 for cover, 40 b m for base and top of the low deck and 80 b m of the high one,
-(b/16)^2 for thickness and mm/h of rain, (b/64)^2 where the weather has less than 16 of both, as it says when it is read, (b - 128)/2 m/s for winds, b/10 K for the lid. Where a cover is 0, base, top and thickness say nothing. Needs numpy and zstd."""
+Out: 17 fields in the order of DECKS (simulate/clouds.hpp), each 6 faces of 1024 rows and columns. b/255 for cover, 40 b m for base and top of the low deck and 80 b m of the high one,
+(b/16)^2 for thickness and mm/h of rain, (b/64)^2 where the weather has less than 16 of both, as it says when it is read, (b - 128)/2 m/s for winds, b/10 K for the lid, 80 b m for the height over which it snows. Where a cover is 0, base, top and thickness say nothing. Needs numpy and zstd."""
 import struct, subprocess, sys
 import numpy as np
-DECKS = 'low_cover low_base low_top low_thick high_cover high_base high_top high_thick base_east base_north top_east top_north high_east high_north deck_rain deck_lid'.split()
+DECKS = 'low_cover low_base low_top low_thick high_cover high_base high_top high_thick base_east base_north top_east top_north high_east high_north deck_rain deck_lid deck_thaw'.split()
 
 
 def read(path):
     raw = subprocess.run(['zstd', '-dcq', path], capture_output=True, check=True).stdout; _, n, fields, steps, second = struct.unpack('<IIIId', raw[:24]); at = 32; out = []
     for f in range(fields):
         row = n // (1 if f < 4 else 2 if f < 8 else 4); v = np.cumsum(np.frombuffer(raw, np.uint8, 6 * row * row, at).reshape(-1, row), 1, dtype=np.uint8).reshape(6, row, row)
-        at += v.size; out.append(v.repeat(n // row, 1).repeat(n // row, 2))
+        at += v.size; k = n // row; v = v.repeat(k, 1).repeat(k, 2) if DECKS[f] in ('high_base', 'high_top') else v  # a height beside clear air says nothing, so it is not mixed
+        if v.shape[1] < n:  # the first of every k cells is stored: evenly between them
+            for axis in (1, 2): a = np.moveaxis(v, axis, -1).astype(np.float32); w = np.arange(k) / k; b = np.concatenate([a[..., 1:], a[..., -1:]], -1); v = np.moveaxis((a[..., None] * (1 - w) + b[..., None] * w).reshape(*a.shape[:-1], -1), -1, axis)
+            v = np.uint8(v + .5)
+        out.append(v)
     return second, steps or 16, np.stack(out)
 
 

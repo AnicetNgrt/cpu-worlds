@@ -426,7 +426,8 @@ Code: [`clouds.cpp`](../simulate/clouds.cpp), whole planet. The climate goes on 
 
 | Part | Rule | Source |
 | --- | --- | --- |
-| Cover inside a cell | Water varies by 15% (chosen) around its mean; the part above 100% is cloud | Smith 1990 |
+| Cover inside a cell | Water varies by 7% (chosen) around its mean; the part above 100% is cloud. With 15% more than half of all cells were a thin grey wash, neither clear nor closed | Smith 1990 |
+| Tops of clouds | The top of a cloud of drops loses heat to space, 75 W/m2 under dry air, less under damp air (a factor of e for each 40 kg/m2 of vapour above) or under other cloud. So a closed deck stays cold, stirred and closed, and a gap warms and stays open: over the sea that makes wide sheets with borders | size of the loss from measured decks over the sea; reach in vapour chosen |
 | Towers | A wet parcel rises from the ground for as long as it is warmer than the air around it, and spreads its water below its top. The country within 25 km drives them together, and warm ground turns over in groups of all sizes from 45 to 720 km, the wider the stronger with the cube root of their size, new ones at every step: one size alone looks like crumbs from space. Their rain cools the air at the ground | parcel test; the growth with size is that of the eddies below; speeds and reach chosen |
 | Small heaps | How much of a cell small heaps cover, their base and their top follow from how far the air at the ground is from being full and how strong the mixing is. They hold 0.045 g of water in each m3 over the ground they cover | Cuijpers and Bechtold 1995; Siebesma and others 2003 |
 | Eddies the wind is too coarse for | From twice the shortest wave down to four cells, turning only: 2 m/s at 100 km, falling with the cube root of their size | measured on Earth by aircraft |
@@ -442,9 +443,11 @@ Checked on the Earth, 3.2 days at 170 waves, 15 km cells: clouds thicker than 0.
 
 **Size of storms.** Storms grow about as wide as `N H / (2 spin sin(latitude))`, with `N` = 0.012 1/s, how strongly the air is layered, and `H` = 8.5 km, how deep it is. At 45 degrees that is 990 km on the Earth (spin 7.29e-5 1/s) and 227 km on the live Pelagos (3.18e-4 1/s, a day of 5.5 hours): 4.4 times smaller. Bands of wind are about `pi sqrt(U / beta)` wide, `beta = 2 spin cos(latitude) / radius`: with wind `U` of 15 m/s 3,000 km on the Earth and 1,800 km on Pelagos.
 
-**The game's weather.** [`live/weather.cpp`](../live/weather.cpp) computes a year of it once, on the land of the live game and with its two suns, and stores every hour. The game plays the hours ([`game/feed/stored-weather.mjs`](../../game/feed/stored-weather.mjs)): one hour of air is 90 s of play. An hour needs about 15 s on 16 cores. A run that was killed and started again gave 18 of 18 hours the same to the byte.
+**The game's weather.** [`live/weather.cpp`](../live/weather.cpp) computes a year of it once, on the land of the live game and with its two suns, and stores every hour. The game plays the hours ([`game/feed/stored-weather.mjs`](../../game/feed/stored-weather.mjs)): a step of 56 minutes of air is 84 s of play. A run that was killed and started again gave 18 of 18 hours the same to the byte.
 
-Known faults: nothing is finer than 15 km, so near clouds are smooth. The check on the Earth above is older than the groups, the small heaps and the eddies. Parallel bands east of the Andes may be ripples of the 170 waves and not waves behind mountains.
+**Decks.** Finer clouds, near a player and from space, grow from two decks in each cell. Base and top of a deck are those of an even layer with the same middle and the same spread of cloud, so one thin wisp far below does not move them.
+
+Known faults: nothing is finer than 15 km, so near clouds are smooth. The check on the Earth above is older than the groups, the small heaps, the eddies and the cooling tops. Parallel bands east of the Andes may be ripples of the 170 waves and not waves behind mountains.
 
 ### Clouds from space
 

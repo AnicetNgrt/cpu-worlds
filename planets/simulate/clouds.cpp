@@ -179,7 +179,7 @@ struct Sky {
         float part[M]; for (part[top] = 1; top > M / 3; top--) { const float lid = std::max(0.f, heat[top - 1] - h / m), eat = (1 - std::exp(-d / 7200)) / (1 + lid), p = part[top] * std::max(eat, 1 - lid / 0.05f), x = p * float(edge[top] - edge[top - 1]); if (p < 0.01f) break; part[top - 1] = p; h += heat[top - 1] * x; qa += q[top - 1] * x; m += x; }
         heat[M - 1] = h / m; q[M - 1] = qa / m; for (int k = top; k < M - 1; k++) { heat[k] += part[k] * (h / m - heat[k]); q[k] += part[k] * (qa / m - q[k]); }
         // The turning comes in cells: wet air goes up in some places, dry air from above the lid comes down between them.
-        if (top > 0) { const float gap = std::max(0.f, qa / m - q[top - 1]), lucky = luck[size_t(i)] * std::min(1.5f, std::sqrt(d / 1800)); for (int k = top; k < M - 1; k++) { const float high = float((mid[M - 1] - mid[k]) / (mid[M - 1] - mid[top] + 1e-6)); q[k] += 0.25f * part[k] * high * gap * lucky; } } }
+        if (top > 0) { const float gap = std::max(0.f, qa / m - q[top - 1]), lucky = luck[size_t(i)] * std::min(1.5f, std::sqrt(d / 1800)); for (int k = top; k < M - 1; k++) { const float high = float((mid[M - 1] - mid[k]) / (mid[M - 1] - mid[top] + 1e-6)); q[k] += 0.5f * part[k] * high * gap * lucky; } } }
       // Towers: a wet parcel that stays warmer than the air around it carries water up and spreads it below its top.
       { float t = heat[M - 1], v = q[M - 1], sum = 0, best = 0; int top = -1, wetted = -1; float parcel[M], in[M], reach = 0; const float lc = float(c.latent / c.heat);
         for (int k = M - 1; k >= 0; k--) { const float p = ps * float(mid[k]), ex = all * exner[k]; float tl = t * ex, l = 0; for (int it = 0; it < 3; it++) { const float tt = tl + lc * l, f = full(tt, p); l = std::max(0.f, l + (v - l - f) / (1 + lc * f * float(c.latent / c.vapour) / (tt * tt))); }
@@ -200,13 +200,15 @@ struct Sky {
           const int roof = std::min(top + 3, M - 3); for (int k = top; k < roof; k++) q[k] += 0.1f * shower[size_t(i)] * share[size_t(i)] / per_hour / float(edge[size_t(roof)] - edge[top]); }  // rain cools the air at the ground, which then has to recover
       }
       // Drops run together to drizzle, falling rain and snow sweep up more of them (Khairoutdinov and Kogan 2000, with the factors 3.2 and 1.2 of Morrison and Gettelman 2008 for cells that are not even). Crystals sink, the faster the more there are (Heymsfield and Donner 1990), through as many sheets as they reach, and are lost to the vapour in dry air.
-      float sinking = 0, falling = 0; const float many = std::pow(sea ? 80.f : 250.f, -1.79f);  // kg/m2 in this step; drops in each cm3
-      for (int k = 0; k < M; k++) { const float p = ps * float(mid[k]), ex = all * exner[k], load = float(edge[k + 1] - edge[k]) * ps / float(c.gravity); q[k] += sinking / load; sinking = 0;
+      // The top of a cloud of drops loses heat to space, 75 W/m2 under dry air and less under damp air or other cloud. That keeps a closed deck cold, stirred and closed, while a gap warms and stays open: decks have borders.
+      float sinking = 0, falling = 0, open = 1, damp = 0; const float many = std::pow(sea ? 80.f : 250.f, -1.79f);  // kg/m2 in this step; drops in each cm3
+      for (int k = 0; k < M; k++) { const float p = ps * float(mid[k]), ex = all * exner[k], load = float(edge[k + 1] - edge[k]) * ps / float(c.gravity); q[k] += sinking / load; sinking = 0; const float above = damp; damp += q[k] * load;
         float t, cover, dry; const float l = cloud(heat[k], q[k], p, ex, t, cover, dry); if (l <= 0) continue;
         const float dense = p / (float(c.gas) * t), frozen = std::clamp((263 - t) / 25, 0.f, 1.f), ice = l * frozen, drops = l - ice, inside = drops / cover;
         const float down = 3.29f * std::pow(dense * ice / cover, 0.16f) * d * dense / load, out = ice * down / (1 + down);
         const float rain = falling / (d * dense * 5), rate = 4320 * many * std::pow(inside, 1.47f) + 80 * std::pow(inside, 0.15f) * std::pow(rain, 1.15f), run = drops * (1 - std::exp(-rate * d));
-        q[k] -= out + run; heat[k] += float(c.latent / c.heat) * (out + run) / ex; falling += run * load; (t < 263 && k + 1 < M ? sinking : falling) += out * load; }
+        q[k] -= out + run; heat[k] += float(c.latent / c.heat) * (out + run) / ex; falling += run * load; (t < 263 && k + 1 < M ? sinking : falling) += out * load;
+        const float shut = cover * (1 - quick_exp(-1.5f * inside * load / (1000 * float(r.drop)))); heat[k] -= 75 * quick_exp(-above / 40) * open * shut * d / (float(c.heat) * load * ex); open *= 1 - cover * (1 - quick_exp(-1.5f * l / cover * load / (1000 * float(r.drop)))); }
       shower[size_t(i)] += (falling + sinking) * 3600 / d;
       const int64_t o = at(cell.face, cell.x, cell.y); std::copy(heat, heat + M, &nwarm[size_t(o)]); std::copy(q, q + M, &nwet[size_t(o)]);
     }
@@ -221,19 +223,22 @@ struct Sky {
     drops = ice = -1; if (z < a.z[M - 1] || z > a.z[0]) return 0; int k = M - 1; while (k > 1 && a.z[k - 1] < z) k--; const float x = (z - a.z[k]) / (a.z[k - 1] - a.z[k]), heat = a.heat[k] + x * (a.heat[k - 1] - a.heat[k]), q = a.q[k] + x * (a.q[k - 1] - a.q[k]), p = low[size_t(i)] * float(mid[k]) * std::pow(float(mid[k - 1] / mid[k]), x);
     float t, cover, dry; const float l = cloud(heat, q, p, a.all * (exner[k] + x * (exner[k - 1] - exner[k])), t, cover, dry); if (l <= 0) { drops = ice = -1.5f * dry * p / (float(c.gas) * t) / (1000 * float(r.drop)); return 0; } const float mass = l * p / (float(c.gas) * t), frozen = std::clamp((263 - t) / 25, 0.f, 1.f); drops = 1.5f * mass * (1 - frozen) / (1000 * float(r.drop)); ice = 1.5f * mass * frozen / (917 * float(r.crystal)); return cover;
   }
-  // The clouds under 5 km and those above, each as one deck: what the finer clouds near a player grow from.
+  // The clouds under 5 km and those above, each as one deck: what the finer clouds near a player grow from. Its base and top are those of an even layer with the same middle and the same spread of cloud, so that a thin film far above a deck does not lift its top in one step.
   void decks(const Weather& air, const std::string& moment) {
     std::vector<std::span<float>> o; for (const std::string& name : DECKS) o.push_back(world.field(name + moment));
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < cells; i++) {
-      const Column a = column(i); float cover[2] = {}, base[2] = {}, top[2] = {}, thickness[2] = {}, lid = 0; const float foot = hill[size_t(i)];
+      const Column a = column(i); float cover[2] = {}, base[2] = {}, top[2] = {}, thickness[2] = {}, first[2] = {}, second[2] = {}, lid = 0, thaw = 0; const float foot = hill[size_t(i)];
+      auto add = [&](int d, float dark, float z, float deep) { thickness[d] += dark; first[d] += dark * z; second[d] += dark * (z * z + deep * deep / 12); };  // heights over the foot: small numbers keep their digits
       for (int k = M - 2; k >= 0; k--) {  // upwards
         if (a.z[k] < foot + 4000) lid = std::max(lid, a.heat[k] - a.heat[k + 1]);
-        for (int p = 2; p >= 0; p--) { const float dz = (a.z[k] - a.z[k + 1]) / 3, z = a.z[k] - (float(p) + 0.5f) * dz; float w1, w2; const float part = light(a, i, z, w1, w2); if (part <= 0) continue; const int d = z > 5000; if (thickness[d] == 0) base[d] = z - dz / 2; top[d] = z + dz / 2; cover[d] = std::max(cover[d], part); thickness[d] += (std::max(w1, 0.f) + std::max(w2, 0.f)) * dz; }
+        if (a.heat[k + 1] * a.all * exner[k + 1] > 273.15f) thaw = a.z[k + 1];
+        for (int p = 2; p >= 0; p--) { const float dz = (a.z[k] - a.z[k + 1]) / 3, z = a.z[k] - (float(p) + 0.5f) * dz; float w1, w2; const float part = light(a, i, z, w1, w2); if (part <= 0) continue; const int d = z > 5000; cover[d] = std::max(cover[d], part); add(d, (std::max(w1, 0.f) + std::max(w2, 0.f)) * dz, z - foot, dz); }
       }
-      if (const float h = heaps[size_t(i)]; h > 0) { const float lo = foot + heap_base[size_t(i)], hi = foot + heap_top[size_t(i)]; thickness[0] += h * 1.5f * HEAP / (1000 * float(r.drop)) * (hi - lo); if (cover[0] == 0) { base[0] = lo; top[0] = hi; } else { base[0] = std::min(base[0], lo); top[0] = std::max(top[0], hi); } cover[0] = 1 - (1 - cover[0]) * (1 - h); }
+      if (const float h = heaps[size_t(i)]; h > 0) { const float lo = heap_base[size_t(i)], hi = heap_top[size_t(i)]; add(0, h * 1.5f * HEAP / (1000 * float(r.drop)) * (hi - lo), (lo + hi) / 2, hi - lo); cover[0] = 1 - (1 - cover[0]) * (1 - h); }
+      for (int d = 0; d < 2; d++) if (thickness[d] > 0) { const float middle = first[d] / thickness[d], half = std::sqrt(3 * std::max(0.f, second[d] / thickness[d] - middle * middle)); base[d] = foot + std::max(0.f, middle - half); top[d] = foot + middle + half; }
       const auto s = spot(air, grid.middle(i)); float e[M], no[M]; sum(s, air.e, e); sum(s, air.n, no); auto sheet = [&](float z) { int k = M - 1; while (k > 0 && a.z[k] < z) k--; return k; }; const int k0 = sheet(cover[0] > 0 ? base[0] : foot + 800), k1 = sheet(cover[0] > 0 ? top[0] : foot + 1500), k2 = sheet(cover[1] > 0 ? (base[1] + top[1]) / 2 : 9000);
-      const float all[] = {cover[0], base[0], top[0], cover[0] > 0 ? thickness[0] / cover[0] : 0, cover[1], base[1], top[1], cover[1] > 0 ? thickness[1] / cover[1] : 0, e[k0], no[k0], e[k1], no[k1], e[k2], no[k2], shower[size_t(i)], lid};
+      const float all[] = {cover[0], base[0], top[0], cover[0] > 0 ? thickness[0] / cover[0] : 0, cover[1], base[1], top[1], cover[1] > 0 ? thickness[1] / cover[1] : 0, e[k0], no[k0], e[k1], no[k1], e[k2], no[k2], shower[size_t(i)], lid, thaw};
       for (size_t f = 0; f < DECKS.size(); f++) o[f][size_t(i)] = all[f];
     }
   }
