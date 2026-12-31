@@ -295,8 +295,6 @@ return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread},
             v = self.signed(s, v)
             if op == 'sext':
                 return f'transmute({to})(({odin(d, True)})({v}))' if many else f'{to}({odin(d, True)}({v}))'
-        if op == 'fptosi':
-            return f'transmute({to})(({odin(d, True)})({v}))' if many else f'{to}({odin(d, True)}({v}))'
         return f'({to})({v})'
 
     def bits(self, s, d, v):
@@ -365,8 +363,8 @@ return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread},
             r = odin(d, op[4] == 's')
             x = f'{self.llvm(f"{op}.{suffix(d)}.{suffix(t[0])}", [odin(t[0])], r)}({v[0]})'
             return f'transmute({odin(d)}){x}' if r != odin(d) else x
-        if op == 'fptosi.x86':
-            return self.x86_int(t[0], d, v[0])
+        if op in ('fptosi', 'fptosi.x86', 'fptoui'):
+            return self.x86_int(t[0], d, v[0], 'u' if op == 'fptoui' else '')
         if op == 'mask':
             return self.bits(t[0], d, v[0])
         if op == 'splat':
@@ -441,17 +439,25 @@ return intrinsics.simd_select({keep}, {permute}(v, intrinsics.simd_shr({spread},
             return self.atomic(op[7:], d, v, ORDER[ins['order']])
         return self.cast(op, t[0], d, v[0])
 
-    def x86_int(self, s, d, v):
-        """The processor's own conversion: what does not fit becomes the smallest number."""
+    def x86_int(self, s, d, v, u):
+        """The processor's own conversion. What does not fit becomes the smallest number, or without a sign (u) the largest. C++ promises
+        nothing there, but pictures show it. Nor does Odin's conversion: its compiler makes a plain floor() of a floor() to i32 and back."""
+        f64, size = element(s) == 'f64', lanes(s) * BITS[element(s)]
         if d[0] != 'v':
-            f64, name = s == 'f64', {'i32': '', 'i64': '64'}[d]
-            lane = '#simd[2]f64' if f64 else '#simd[4]f32'
-            return f'{self.llvm(("x86.sse2.cvttsd2si" if f64 else "x86.sse.cvttss2si") + name, [lane], odin(d))}(({lane})({v}))'
-        known = {('v4f32', 'v4i32'): 'x86.sse2.cvttps2dq', ('v8f32', 'v8i32'): 'x86.avx.cvtt.ps2dq.256', ('v4f64', 'v4i32'): 'x86.avx.cvtt.pd2dq.256'}.get((s, d))
-        if known:
-            return f'{self.llvm(known, [odin(s)], odin(d))}({v})'
-        name, mask = {('v16f32', 'v16i32'): ('ps', 'u16'), ('v8f64', 'v8i32'): ('pd', 'u8')}[s, d]
-        return f'{self.llvm(f"x86.avx512.mask.cvtt{name}2dq.512", [odin(s), odin(d), mask, "i32"], odin(d))}({v}, {odin(d)}{{}}, max({mask}), 4)'
+            name, lane = 's' + 'sd'[f64] + '2' + u + 'si' + {'i32': '', 'i64': '64'}[d], '#simd[2]f64' if f64 else '#simd[4]f32'
+            if u:
+                return f'{self.llvm("x86.avx512.cvtt" + name, [lane, "i32"], odin(d))}(({lane})({v}), 4)'
+            return f'{self.llvm(("x86.sse2.cvtt" if f64 else "x86.sse.cvtt") + name, [lane], odin(d))}(({lane})({v}))'
+        if d == 'v2i32':  # the instruction gives four lanes, of which two count
+            x = self.x86_int('v4f32', 'v4i32', f'intrinsics.simd_shuffle({v}, {v}, 0, 1, 0, 1)', u) if not f64 else self.x86_int(s, 'v4i32', v, u)
+            return f'intrinsics.simd_shuffle({x}, {x}, 0, 1)'
+        short = {'v4f32': 'x86.sse2.cvttps2dq', 'v8f32': 'x86.avx.cvtt.ps2dq.256', 'v2f64': 'x86.sse2.cvttpd2dq', 'v4f64': 'x86.avx.cvtt.pd2dq.256'}
+        if element(d) == 'i32' and not u and s in short:
+            return f'{self.llvm(short[s], [odin(s)], odin(d))}({v})'
+        mask = f'u{max(8, lanes(s))}'
+        how, last = ([mask, 'i32'], ', 4') if size == 512 else ([mask], '')  # 512 bits also say how to round
+        name = f'x86.avx512.mask.cvttp{"sd"[f64]}2{u}{"dq" if element(d) == "i32" else "qq"}.{size}'
+        return f'{self.llvm(name, [odin(s), odin(d), *how], odin(d))}({v}, {odin(d)}{{}}, max({mask}){last})'
 
     def load(self, d, p, align):
         e, size = element(d), lanes(d) * max(1, BITS[element(d)] // 8)

@@ -76,6 +76,10 @@ static Type* field(Type* t, unsigned i) {
     return cast<FixedVectorType>(t)->getElementType();
 }
 
+// A whole number of 2 to 7 bits, and lanes of tests with a name.
+static bool odd(Type* t) { return t->isIntegerTy() && t->getIntegerBitWidth() > 1 && t->getIntegerBitWidth() < 8; }
+static bool tests(Type* t) { return t->isVectorTy() && t->getScalarType()->isIntegerTy(1) && !name(t).empty(); }
+
 struct Slot { S type; U offset; };
 using Layout = std::vector<Slot>;
 // A function reached through the C calling convention. Vectors go by address, and so do several results: "p" first.
@@ -898,6 +902,9 @@ void Procedure::instruction(Instruction& I) {
     }
     if (isa<BinaryOperator>(I) && known(I.getType())) return each(I, I.getOpcodeName(), {I.getOperand(0), I.getOperand(1)});
     if (I.getOpcode() == Instruction::FNeg && known(I.getType())) return each(I, "fneg", {I.getOperand(0)});
+    // The lanes of a test as the bits of a number that no language has: only the wide number counts, see Narrow.
+    if (isa<BitCastInst>(I) && odd(I.getType()) && all_of(I.users(), [](User* u) { return isa<ZExtInst>(u); }) && tests(I.getOperand(0)->getType())) return;
+    if (auto* b = isa<ZExtInst>(I) ? dyn_cast<BitCastInst>(I.getOperand(0)) : nullptr; b && odd(b->getType()) && tests(b->getSrcTy()) && known(I.getType())) return each(I, "mask", {b->getOperand(0)});
     if (auto* cast = dyn_cast<CastInst>(&I); cast && known(cast->getSrcTy()) && known(cast->getDestTy()) && get(I.getOperand(0)).size() == get(&I).size()) {
         const auto e = I.getType()->getScalarType()->isIntegerTy() ? I.getType()->getScalarType()->getIntegerBitWidth() : 0;
         const bool narrow = (isa<FPToUIInst>(I) || isa<FPToSIInst>(I)) && (e == 8 || e == 16);
@@ -1151,6 +1158,9 @@ void Program::run() {
     WriteBitcodeToFile(m, os);
 }
 
+// What was found true by way of a loop that turns out false counts no more.
+static void unsure(std::map<Value*, bool>& sure) { for (auto it = sure.begin(); it != sure.end();) it = it->second ? sure.erase(it) : std::next(it); }
+
 // Where LLVM takes parts out of a bundle of lanes, it often makes one whole number of 128 to 512 bits of it and shifts that.
 // No language has such numbers. Here they become lanes of i32 again.
 struct Wide {
@@ -1171,6 +1181,8 @@ struct Wide {
             if (c == Instruction::LShr || c == Instruction::Shl) ok = whole32(o->getOperand(1)) && can(o->getOperand(0));
             else if (c == Instruction::And || c == Instruction::Or || c == Instruction::Xor) ok = can(o->getOperand(0)) && can(o->getOperand(1));
         } else if (auto* f = dyn_cast<PHINode>(v)) { ok = true; for (auto& i : f->incoming_values()) ok = ok && can(i); }
+        else if (auto* e = dyn_cast<ExtractElementInst>(v)) ok = isa<BitCastInst>(e->getVectorOperand()) && isa<ConstantInt>(e->getIndexOperand());
+        if (!ok) unsure(sure);
         return sure[v] = ok;
     }
     Value* lanesOf(Value* v) {
@@ -1200,6 +1212,11 @@ struct Wide {
         if (isa<BitCastInst>(I)) r = at.CreateBitCast(I->getOperand(0), t);
         else if (isa<TruncInst>(I)) r = pick(lanesOf(I->getOperand(0)), 0, parts(I->getOperand(0)->getType()));
         else if (auto* l = dyn_cast<LoadInst>(I)) r = at.CreateAlignedLoad(t, l->getPointerOperand(), l->getAlign());
+        else if (auto* e = dyn_cast<ExtractElementInst>(I)) {
+            const unsigned all = n * cast<FixedVectorType>(e->getVectorOperandType())->getNumElements();
+            auto* x = at.CreateBitCast(cast<BitCastInst>(e->getVectorOperand())->getOperand(0), FixedVectorType::get(at.getInt32Ty(), all));
+            r = pick(x, int(cast<ConstantInt>(e->getIndexOperand())->getZExtValue() * n), all);
+        }
         else if (I->getOpcode() == Instruction::LShr || I->getOpcode() == Instruction::Shl) {
             const int by = int(cast<ConstantInt>(I->getOperand(1))->getZExtValue() / 32);
             r = pick(lanesOf(I->getOperand(0)), I->getOpcode() == Instruction::LShr ? by : -by, n);
@@ -1230,6 +1247,67 @@ struct Wide {
     }
 };
 
+// A test of 2 or 4 lanes gives LLVM a whole number of as many bits. No language has such numbers. Here they become i32 with zeros
+// above: every way out of such a number takes the wide one instead.
+struct Narrow {
+    std::map<Value*, Value*> done;
+    std::map<Value*, bool> sure;
+    bool can(Value* v) {
+        if (auto it = sure.find(v); it != sure.end()) return it->second;
+        sure[v] = true; // a loop of phis asks for itself
+        bool ok = false;
+        if (isa<ConstantInt>(v) || isa<UndefValue>(v)) ok = true;
+        else if (auto* b = dyn_cast<BitCastInst>(v)) ok = tests(b->getSrcTy());
+        else if (auto* t = dyn_cast<TruncInst>(v)) ok = !name(t->getSrcTy()).empty() || (odd(t->getSrcTy()) && can(t->getOperand(0)));
+        else if (auto* z = dyn_cast<ZExtInst>(v)) ok = z->getSrcTy()->isIntegerTy(1) || can(z->getOperand(0));
+        else if (auto* o = dyn_cast<BinaryOperator>(v)) ok = !is_contained({Instruction::AShr, Instruction::SDiv, Instruction::SRem}, o->getOpcode()) && can(o->getOperand(0)) && can(o->getOperand(1));
+        else if (auto* s = dyn_cast<SelectInst>(v)) ok = can(s->getTrueValue()) && can(s->getFalseValue());
+        else if (auto* f = dyn_cast<PHINode>(v)) { ok = true; for (auto& i : f->incoming_values()) ok = ok && can(i); }
+        if (!ok) unsure(sure);
+        return sure[v] = ok;
+    }
+    Value* whole(Value* v) {
+        if (auto it = done.find(v); it != done.end()) return it->second;
+        auto* t = Type::getInt32Ty(v->getContext());
+        if (isa<UndefValue>(v)) return ConstantInt::get(t, 0);
+        if (auto* k = dyn_cast<ConstantInt>(v)) return ConstantInt::get(t, k->getZExtValue());
+        auto* I = cast<Instruction>(v);
+        const uint64_t bits = maskTrailingOnes<uint64_t>(v->getType()->getIntegerBitWidth());
+        if (auto* f = dyn_cast<PHINode>(I)) {
+            auto* p = PHINode::Create(t, f->getNumIncomingValues(), "", f);
+            done[v] = p;
+            for (unsigned i = 0; i < f->getNumIncomingValues(); ++i) p->addIncoming(whole(f->getIncomingValue(i)), f->getIncomingBlock(i));
+            return p;
+        }
+        IRBuilder<> at(I->getNextNode());
+        Value* r;
+        if (isa<BitCastInst>(I)) r = at.CreateZExt(I, t); // the stream writes this pair as one mask
+        else if (isa<TruncInst>(I)) r = at.CreateAnd(odd(I->getOperand(0)->getType()) ? whole(I->getOperand(0)) : at.CreateZExtOrTrunc(I->getOperand(0), t), bits);
+        else if (isa<ZExtInst>(I)) r = odd(I->getOperand(0)->getType()) ? whole(I->getOperand(0)) : at.CreateZExt(I->getOperand(0), t);
+        else if (auto* s = dyn_cast<SelectInst>(I)) r = at.CreateSelect(s->getCondition(), whole(s->getTrueValue()), whole(s->getFalseValue()));
+        else r = at.CreateAnd(at.CreateBinOp(cast<BinaryOperator>(I)->getOpcode(), whole(I->getOperand(0)), whole(I->getOperand(1))), bits);
+        return done[v] = r;
+    }
+    void run(Function& F) {
+        std::vector<Instruction*> ends;
+        for (auto& I : instructions(F)) {
+            auto* x = I.getNumOperands() ? I.getOperand(0) : nullptr;
+            if (!x || !odd(x->getType()) || isa<Constant>(x)) continue;
+            auto* c = dyn_cast<ICmpInst>(&I);
+            const bool out = c ? !c->isSigned() && can(c->getOperand(1)) : (isa<ZExtInst>(I) || isa<TruncInst>(I) || isa<UIToFPInst>(I)) && !name(I.getType()).empty() && !(isa<ZExtInst>(I) && isa<BitCastInst>(x));
+            if (out && can(x)) ends.push_back(&I);
+        }
+        std::vector<WeakVH> gone(ends.begin(), ends.end());
+        for (auto* I : ends) {
+            Value* x = whole(I->getOperand(0));
+            Value* y = isa<ICmpInst>(I) ? whole(I->getOperand(1)) : nullptr;
+            IRBuilder<> at(I);
+            I->replaceAllUsesWith(y ? at.CreateICmp(cast<ICmpInst>(I)->getPredicate(), x, y) : isa<UIToFPInst>(I) ? at.CreateUIToFP(x, I->getType()) : at.CreateZExtOrTrunc(x, I->getType()));
+        }
+        for (auto& end : gone) if (Value* v = end) RecursivelyDeleteTriviallyDeadInstructions(v);
+    }
+};
+
 int main(int argc, char** argv) {
     if (argc != 5) return errs() << "stream input.bc OUT BASE ELSEWHERE\n", 2;
     LLVMContext ctx;
@@ -1240,6 +1318,6 @@ int main(int argc, char** argv) {
     if (m->getDataLayout().isBigEndian() || m->getDataLayout().getPointerSize() != 8) fatal("not a 64-bit machine");
     std::ifstream elsewhere(argv[4]);
     for (S name; std::getline(elsewhere, name);) if (auto* f = m->getFunction(name)) f->deleteBody(), f->setComdat(nullptr); // another file of the unit has the one that counts
-    for (auto& F : *m) Wide().run(F);
+    for (auto& F : *m) Wide().run(F), Narrow().run(F);
     Program(*m, argv[2], argv[3]).run();
 }

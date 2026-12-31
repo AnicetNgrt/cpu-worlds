@@ -46,7 +46,7 @@ A unit can have several source files, and two of them can hold different functio
 
 ## Ops
 
-Lane by lane if the types have lanes. No contraction, no fast math, denormals stay. Where C++ has no defined result (a shift too far), any result is right, except in `fptoui`.
+Lane by lane if the types have lanes. No contraction, no fast math, denormals stay. Where C++ has no defined result (a shift too far), any result is right, except in `fptoui` and `fptosi`.
 
 | Op | What |
 | --- | --- |
@@ -57,9 +57,9 @@ Lane by lane if the types have lanes. No contraction, no fast math, denormals st
 | `select` cond, a, b | cond is one `i1` for all, or lanes |
 | `trunc zext sext fptrunc fpext uitofp sitofp fptoui fptosi ptrtoint inttoptr bitcast copy` | `bitcast` keeps the bits, also between `v16i1` and `i16`: lane 0 is the lowest bit |
 | `fptoui` | What does not fit, as a negative number, becomes the largest number. That is what the processor's AVX-512 instruction gives. C++ promises nothing there, but pictures show it. Where the C++ program has no AVX-512, the stream spells out in other ops what it does instead |
-| `fptosi.x86` | To `i32` or `i64` towards zero, and what does not fit becomes the smallest number |
+| `fptosi fptosi.x86` | To `i32` or `i64` towards zero, and what does not fit becomes the smallest number. C++ promises that only for the second one, but pictures show both. A compiler that sees a `fptosi` and the way back may make a `ftrunc` of the two: that is wrong here |
 | `fptosi.sat fptoui.sat` | Towards zero, and what does not fit becomes the nearest number there is. No number becomes 0 |
-| `mask` | `v8i1` to the lowest bits of a wider whole number, the rest 0 |
+| `mask` | `v2i1`, `v4i1` or `v8i1` to the lowest bits of a wider whole number, the rest 0 |
 | `splat` x, `extract` v, i, `insert` v, x, i | i is an `i64` |
 | `shuffle` a, b, with `mask` | Lane k is lane `mask[k]` of a followed by b, -1 any. The result can have another number of lanes |
 | `permute` v, idx and `permute2` a, b, idx | Lanes picked at run time, idx modulo the lanes there are |
