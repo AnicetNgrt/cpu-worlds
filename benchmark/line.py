@@ -217,7 +217,7 @@ def make(top, language):
     library, *lacks = subprocess.run(['sh', '-c', LIKE], check=True, capture_output=True, text=True).stdout.splitlines()
     if lacks:
         raise SystemExit(f"This VM builds nothing: {', '.join(lacks)}")
-    db, source = database(), language + source_of(top, LANGUAGES[language])
+    db, source, without = database(), language + source_of(top, LANGUAGES[language]), []
     if made := db.execute('select sha from program where source=?', (source,)).fetchone():
         sha = made['sha']
     else:
@@ -226,10 +226,11 @@ def make(top, language):
         built = subprocess.run([f'{top}/ports/{language}/build.sh', out], capture_output=True, text=True, timeout=5400, pass_fds=(lock.fileno(),))  # the build holds the lock too, if this program ends before it
         if built.returncode:
             raise SystemExit(f'{built.stdout[-3000:]}{built.stderr[-3000:]}\n{language} does not build')
+        without = [l for l in built.stdout.splitlines() if 'flies without' in l]  # hand-written parts that no longer fit: right pictures, but slower
         subprocess.run(['tar', 'cf', f'{out}.tar.zst', '-I', 'zstd -T0 -12', '--sort=name', '--mtime=@0', '--owner=0', '--group=0', '-C', out, '.'], check=True)
         sha = put(f'{out}.tar.zst', 'programs')
         db.execute('insert or replace into program values(?,?)', (source, sha))
-    return {'program': sha, 'library': library}
+    return {'program': sha, 'library': library, 'without': without}
 
 
 def library(language, its):

@@ -168,7 +168,7 @@ def program(private, language, commit, at_port='-'):
     sha = made['program']
     built, STAGE[language] = time.time(), 'the way to the queue'
     boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{sha} 'user@[{address(private['BENCH_VM'])}]:bench/programs/'")
-    print(f'{language} for {commit}: waited {free - began:.0f} s for the build before, its source was there in {sent - free:.0f}, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', flush=True)
+    print(f'{language} for {commit}: waited {free - began:.0f} s for the build before, its source was there in {sent - free:.0f}, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', *made['without'], sep='\n', flush=True)
     return sha
 
 
