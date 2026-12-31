@@ -3,7 +3,7 @@
 import tls from 'node:tls'
 import {Tee,hand,patience,providers} from './tee.mjs'
 import {encode} from './frames.mjs'
-import {readFileSync as file,mkdirSync,writeFileSync,renameSync,unlinkSync,readdirSync} from 'node:fs'
+import {readFileSync as file,mkdirSync,writeFileSync,renameSync,unlinkSync,readdirSync,statSync} from 'node:fs'
 import {performance} from 'node:perf_hooks'
 import {check,decode,key,headerSize,lagWindow,catchUp} from './frames.mjs'
 // Whose gateway this is for, then those who hand the volumes on, the first one first
@@ -13,7 +13,11 @@ const ports=(process.env.PERI_FLOW_TO||'9445').split(',').map(Number)
 if(!master||!from.length)throw Error('Invalid field endpoints')
 mkdirSync('aircache',{recursive:true,mode:0o700})
 const old=readdirSync('aircache').filter(n=>/^air-[01]-\d+\.bin$/.test(n)).map(n=>'aircache/'+n)
-const reports=[[],[]]
+const drop=f=>{for(const n of [f,f+'.head'])try{unlinkSync(n)}catch{}}
+// The last volumes from before this start, with their headers: a gateway that starts too shows them until a new one comes, also when nobody sends any
+const reports=[0,1].map(i=>old.filter(f=>f.startsWith(`aircache/air-${i}-`)).flatMap(f=>{
+  try{const h=file(f+'.head');check(h,i);return key(i,h.readUInt32LE(8))===f&&statSync(f).size===h.readUInt32LE(12)?[{h,at:statSync(f+'.head').mtimeMs}]:[]}catch{return []}
+}).sort((a,b)=>a.at-b.at).slice(-3).map(v=>v.h))
 const joined=[0,1].map(()=>catchUp(()=>performance.now()))
 const links=[null,null]
 const controls=new Set()
@@ -66,21 +70,23 @@ const known=(i,h)=>{const n=reports[i].at(-1),d=n&&(h.readUInt32LE(8)-n.readUInt
 function store(i,h,v){
   const file=key(i,v.id)
   writeFileSync(file+'.tmp',v.raw,{mode:0o600})
+  writeFileSync(file+'.head',h)
   renameSync(file+'.tmp',file)
   const list=reports[i]
   list.push(h)
   for(const s of controls)if(s.writable)s.write(h)
   while(list.length>9){
     const gone=key(i,list.shift().readUInt32LE(8))
-    if(gone!==file)try{unlinkSync(gone)}catch{}
+    if(gone!==file)drop(gone)
   }
   if(old.length&&reports.every(q=>q.length>=4)){
     const live=new Set(reports.flatMap((list,ch)=>list.map(t=>key(ch,t.readUInt32LE(8)))))
-    for(const f of old.splice(0))if(!live.has(f))try{unlinkSync(f)}catch{}
+    for(const f of old.splice(0))if(!live.has(f))drop(f)
   }
 }
 const outlets=process.env.PERI_TEE!=='1'?[]:[0,1].map(i=>{
   const tee=new Tee({id:h=>h.readUInt32LE(8),base:h=>h.readUInt32LE(36),whole:(h,raw)=>encode(h,raw,h.readUInt32LE(8),null)}),k=process.env.PERI_TEE_KEYS
+  const h=reports[i].at(-1);if(h)tee.last={id:h.readUInt32LE(8),h,raw:file(key(i,h.readUInt32LE(8))),full:null}
   hand(tee,9460+i,{key:file(k+'.key'),cert:file(k+'.crt'),dir:process.env.PERI_TEE_AT||'::'});return tee
 })
 const up=JSON.parse(process.env.PERI_FLOW_FROM)   // {"port":9460,"dir":"keys/feed","name":"gateway"}
