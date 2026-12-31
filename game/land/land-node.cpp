@@ -117,7 +117,7 @@ static napi_value tree(napi_env e,napi_callback_info i){
 static napi_value state(napi_env e,napi_callback_info){napi_value o,v;napi_create_object(e,&o);napi_create_uint32(e,uint32_t(peri::ranges::active.list.size()),&v);napi_set_named_property(e,o,"squares",v);
     napi_create_uint32(e,peri::valleys::on(),&v);napi_set_named_property(e,o,"valleys",v);
 #ifdef WITH_DUNES
-    const uint32_t count=peri::dunes::active.occupied;
+    const uint32_t count=uint32_t(peri::dunes::active.sites.size());
     napi_create_uint32(e,count,&v);
 #else
     napi_create_uint32(e,0,&v);

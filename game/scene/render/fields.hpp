@@ -353,7 +353,7 @@ struct Path16{
         }
     }
     template<bool shade> inline void travel(const Station& s){
-        const float turn=.86f+.30f*(1.f-s.coherence);
+        const float turn=.8f;
         // Generate the four local knot tables in parallel. The unsheared
         // leader only chooses a window. Each push still uses the exact
         // sheared coordinate and hashes directly if any tap falls outside.
@@ -380,13 +380,18 @@ struct Path16{
         u=sel(flip,1.f-u,u);v=sel(flip,1.f-v,v);
         F px=u+.5f*v,py=.866025403784f*v;
         Sample<shade> z;
-        F norm=0.f,gx=0.f,gy=0.f;
+        F norm=0.f,gx=0.f,gy=0.f,hx[3],hy[3],f[3],all=0.f,ax=0.f,ay=0.f;
         for(int k=0;k<3;k++){
-            F hx=px-(k==1?1.f:k==2?.5f:0.f),hy=py-(k==2?.866025403784f:0.f);
-            F f=.75f-hx*hx-hy*hy;
-            Mask live=f>0.f;
+            hx[k]=px-(k==1?1.f:k==2?.5f:0.f);hy[k]=py-(k==2?.866025403784f:0.f);
+            f[k]=hi(0.f,.75f-hx[k]*hx[k]-hy[k]*hy[k]);all=all+f[k];
+            if constexpr(shade){const Mask in=f[k]>0.f;ax=sel(in,ax+hx[k],ax);ay=sel(in,ay+hy[k],ay);}
+        }
+        const F whole=1.f/all;
+        for(int k=0;k<3;k++){
+            const F part=f[k]*whole,over=part-.3f;
+            Mask live=over>0.f;
             if(!any(live))continue;
-            F area=f*f*f;
+            F area=over*over*over;
             I a0=k==1?addi(i,toI(sign)):i,b0=k==2?addi(j,toI(sign)):j;
             I key=hash(xori(xori(ivec(s.drift),muli(a0,0x85ebca77u)),muli(b0,0xc2b2ae3du)));
             D du=D::from(toF(_mm512_and_si512(key,ivec(65535))))*(W/65536.);
@@ -394,10 +399,10 @@ struct Path16{
             auto h=dose.sample<shade>(bed,x+du,y+dv);
             z.z=sel(live,z.z+h.z*area,z.z);norm=sel(live,norm+area,norm);
             if constexpr(shade){
-                F d=-6.f*inv*sign*f*f;
-                z.dx=sel(live,z.dx+(h.dx*area+hx*d*h.z),z.dx);
-                z.dy=sel(live,z.dy+(h.dy*area+hy*d*h.z),z.dy);
-                gx=sel(live,gx+hx*d,gx);gy=sel(live,gy+hy*d,gy);
+                const F d=-6.f*inv*sign*over*over*whole,ex=d*(hx[k]-part*ax),ey=d*(hy[k]-part*ay);
+                z.dx=sel(live,z.dx+(h.dx*area+ex*h.z),z.dx);
+                z.dy=sel(live,z.dy+(h.dy*area+ey*h.z),z.dy);
+                gx=sel(live,gx+ex,gx);gy=sel(live,gy+ey,gy);
                 z.cover=sel(live,z.cover+h.cover*area,z.cover);
             }
         }
@@ -421,8 +426,7 @@ inline __attribute__((noinline)) Sample<shade> process(const Station& s,const Po
     p.travel<shade>(s);
     auto g=p.join<shade>(bed,s,dose);
     if constexpr(shade){
-        float scale=(s.dx*.865f)*s.inv;
-        F gx=scale*(p.xx*g.dx+p.yx*g.dy),gy=scale*(p.xy*g.dx+p.yy*g.dy);
+        F gx=p.xx*g.dx+p.yx*g.dy,gy=p.xy*g.dx+p.yy*g.dy;
         g.dx=gx;g.dy=gy;
     }
     if(!all(pixel<512.f)){
@@ -476,7 +480,7 @@ inline rain::Sand<F> supply(const Position& p){
 }
 template<bool shade>
 inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,F width,F& layer,V& tilt,F& sand,
-                     F lake,F margin,F flood,const V& original,F& pan,F& along,F* exposed){
+                     F lake,F margin,F flood,const V& original,F& pan,F& along,F slope,F higher,F* exposed){
     if(!(finite(width)&&finite(layer)&&finite(lake)&&finite(margin)&&finite(flood)&&
          finite(p.x)&&finite(p.y)&&finite(p.z)))return false;
     F base=layer-o.rise;
@@ -488,7 +492,7 @@ inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,F width
     if(!cell(q,id,w))return false;
     auto site=[&](int i)->const Station&{return active.sites[id+(i&1)+(i>>1)*Stride];};
     if(!active.sandy[id]){layer=base;return true;}
-    const auto [mass,fine,dose]=supply(q);
+    const auto [lies,fine,dose]=supply(q);const F mass=kept(lies,slope,higher,[](F t){return sat(t);});
     F total=0;
     for(int k=0;k<4;k++){
         const auto& s=site(k);
@@ -510,7 +514,7 @@ inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,F width
     for(int k=0;k<4;k++){
         if(!any(land&(w[k]>0.f)))continue;
         const auto& s=site(k);
-        float metres=s.dx*.865f;
+        const float metres=s.dx;
         F amount=w[k]/sel(eased>0.f,eased,F(1.f));
         auto g=process<shade>(s,n,mass/metres,width*s.inv);
         depth=depth+amount*metres*g.z;
@@ -545,7 +549,7 @@ inline __attribute__((noinline)) bool grouped(const Origin& o,const V& p,F width
 // the same coordinates on each side and mask the other lanes as wet.
 template<bool shade>
 inline __attribute__((noinline)) bool boundary(const Origin& o,V p,F width,F& layer,V& tilt,F& sand,
-                  F lake,F margin,F flood,V original,F& pan,F& along,F* exposed){
+                  F lake,F margin,F flood,V original,F& pan,F& along,F slope,F higher,F* exposed){
     if(!(finite(width)&&finite(layer)&&finite(lake)&&finite(margin)&&finite(flood)&&
          finite(p.x)&&finite(p.y)&&finite(p.z)))return false;
     int a=-1,b=-1,j=-1;
@@ -567,7 +571,7 @@ inline __attribute__((noinline)) bool boundary(const Origin& o,V p,F width,F& la
         V q=sel(take,p,V(p.x.v[k],p.y.v[k],p.z.v[k]));
         F part=layer;
         if(!grouped<shade>(o,q,sel(take,width,F(width.v[k])),part,localTilt,localSand,lake,margin,
-                           sel(take,flood,F(1.f)),original,localPan,localAlong,&localCover))return false;
+                           sel(take,flood,F(1.f)),original,localPan,localAlong,slope,higher,&localCover))return false;
         result=sel(take,part,result);
     }
     layer=result;
@@ -579,10 +583,10 @@ inline __attribute__((noinline)) bool boundary(const Origin& o,V p,F width,F& la
 }
 template<bool shade>
 inline void apply(const Origin& o,V p,F width,F& layer,V& tilt,F& sand,F lake,F margin,F flood,
-                  V original,F& pan,F& dried,F& along,F* exposed){
-    if(!o.q||grouped<shade>(o,p,width,layer,tilt,sand,lake,margin,flood,original,pan,along,exposed))return;
-    if(boundary<shade>(o,p,width,layer,tilt,sand,lake,margin,flood,original,pan,along,exposed))return;
-    o.add<shade>(p,width,layer,tilt,sand,lake,margin,flood,original,pan,dried,along,exposed);
+                  V original,F& pan,F& dried,F& along,F slope,F higher,F* exposed){
+    if(!o.q||grouped<shade>(o,p,width,layer,tilt,sand,lake,margin,flood,original,pan,along,slope,higher,exposed))return;
+    if(boundary<shade>(o,p,width,layer,tilt,sand,lake,margin,flood,original,pan,along,slope,higher,exposed))return;
+    o.add<shade>(p,width,layer,tilt,sand,lake,margin,flood,original,pan,dried,along,slope,higher,exposed);
 }
 } // namespace peri::dunes::bedpacket
 namespace peri::dunes::ripplepacket {
@@ -601,7 +605,7 @@ inline void grouped(const Origin& o,V p,V normal,V sight,F height,F pixel,Mask l
     const V radial(n.x.single(),n.y.single(),n.z.single());const F up=dot(normal,radial),facing=-dot(normal,sight);live&=(up>.6f)&(facing>0.f)&(pixel>0.f);
     F strength[4];int id;if(!any(live)||!bedpacket::cell(n,id,strength))return;
     const auto site=[&](int i)->const Station&{return active.sites[id+(i&1)+(i>>1)*Stride];};F all(0.f);
-    for(int k=0;k<4;k++){strength[k]=sq(strength[k]*site(k).thickness);all=all+sq(strength[k]);}
+    for(int k=0;k<4;k++){strength[k]=site(k).dx>0.f?sq(sq(strength[k])):F(0.f);all=all+sq(strength[k]);}
     live&=all>0.f;if(!any(live))return;
     const F even=1.f/sqrtF(sel(live,all,F(1.f))),inv=1.f/hi(.012f,facing);const V slope=radial-normal*(1.f/sel(live,up,F(1.f)));const F steep=sqrtF(dot(slope,slope)),lies=smooth(.52f,.42f,steep);
     for(int k=0;k<4;k++){
@@ -1765,7 +1769,12 @@ struct Frame {
             if constexpr(!rooting)desert.look();
             // Sand of the old dune map does not lie on land that rivers have worked out anew: its hills and valleys are not where the map thinks.
             const double worked=id==0&&ranges::enabled()?std::max(double(riverCover),ranges::inside(0,x*scale,y*scale,z*scale,true)):riverCover;
-            desertRise=float(id==0?desert.stand(surface-7790.,lakeStage,riverMargin,worked):desert.stand(surface-7790.));
+            if(id==0){
+                const float rough=float(crust.amplitude);Vec lay=valley.tilt;for(int k=2;k<=7;k++){const float a=k>2?rough:1.f;const auto& q=layers[k].gradient;lay.x+=q.x*a;lay.y+=q.y*a;lay.z+=q.z*a;}
+                double higher=ledges;for(int k=6;k<=8;k++)higher+=rough*height[k]*(layers[k].origin-double(spectra[0][k].mean));
+                const double fall=double(lay.x)*up.x+double(lay.y)*up.y+double(lay.z)*up.z,slope=std::sqrt(std::max(0.,double(lay.x)*lay.x+double(lay.y)*lay.y+double(lay.z)*lay.z-fall*fall));
+                desertRise=float(desert.stand(surface-7790.,lakeStage,riverMargin,worked,float(slope),float(higher)));
+            }else desertRise=float(desert.stand(surface-7790.));
             // Average over a crest and its complementary hollow. Both
             // receive the same column budget in aggregate. The rigid crest
             // can emerge from a thin drift. A deep drift shares one surface.
@@ -2491,7 +2500,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     const bool carve=id==0&&(::peri::erosion::on()||stepsHere);
     const bool tilted=carve||(id==0&&jointbed::enabled&&any(footprint<.375f*float(wavelength[11])));
     V carveGuide(0.f),carvePrior(0.f),carveGrad(0.f);
-    const bool shaped=id==0&&lastFold==8&&relief::on()&&any(footprint<48.f),guided=tilted||shaped;const int guides=shaped?7:6;V shapeGuide(0.f),shapeTilt(0.f),shapeDip(0.f);F shapeParent(0.f),shapeHump(0.f),shapeBench(0.f);::peri::relief::Terrace shapeSteps{F(0.f),V(0.f)};
+    const bool shaped=id==0&&lastFold==8&&relief::on()&&any(footprint<48.f),sandy=id==0&&frame.desert.possible(p),guided=tilted||shaped||sandy;const int guides=shaped||sandy?7:6;V shapeGuide(0.f),shapeTilt(0.f),shapeDip(0.f);F shapeParent(0.f),shapeHump(0.f),shapeBench(0.f);::peri::relief::Terrace shapeSteps{F(0.f),V(0.f)};
     survey::Band saved;
     if constexpr(fixedId==2)saved.at(V(frame.grade.offset)+p);
     F rock=0,grain=0,crust=0,ridges=0,dune=0,vein=0,prior=0,older=0,sediment=0,fine=0;
@@ -2759,7 +2768,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 // The soil adds only band 7 to the erosion guide.
                 const V contribution=carveGrad*(k>2?ground.rough:F(1.f));
                 if(k<=6)carveGuide=carveGuide+contribution;if(k==6)shoreBand=contribution;
-                if(shaped)shapeGuide=k<=6?carveGuide:carveGuide+contribution;
+                if(guides==7)shapeGuide=k<=6?carveGuide:carveGuide+contribution;
             }
             carvePrior=carveGrad*(fixedId<0?1.f/s.amp:octaveGain[id][k]);
         }
@@ -3429,7 +3438,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         const F bare=layer-frame.desert.rise;
         V under=g;if constexpr(shading)under=bedGradient-foldTilt;      // sand lies on the shape of the ground: stones and cracks under a metre wide are buried in it
         F resolved=0;const F worked=frame.solved.count?hi(riverCover,frame.solved.inside(p,true)):riverCover;
-        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low-frame.sheetShift+ground.pool.head,F(-1.e6f)),margin,worked,under,desertPan,dried,desertRock,&resolved);
+        dunes::bedpacket::apply<shading>(frame.desert,p,footprint,layer,tilt,sand,sel(ground.pool.head>0.f,frame.low-frame.sheetShift+ground.pool.head,F(-1.e6f)),margin,worked,under,desertPan,dried,desertRock,len(shapeGuide-surfaceAxis*dot(shapeGuide,surfaceAxis)),shoreLand,&resolved);
         // A pair at elevations +/-a shares 2H of mobile sand. Each
         // contact gets H - clamp(a,-H,H). Deep sand conceals the local
         // clast relief and its gradient, leaving broader land intact.
@@ -3575,7 +3584,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     if(id>=2)frame.grade.apply<shading>(p,frame.level,layer,rubble,rubbleSlope,g,bedGradient,missing.height,missing.slope);
     if constexpr(fixedId==3||fixedId==4)if(dunes::enabled(fixedId)&&frame.desert.possible(p)){
         V tilt(0);F sand=0,dried=0;const F bare=layer-frame.desert.rise;
-        frame.desert.add<shading>(p,footprint,layer,tilt,sand,F(-1.e6f),F(1.e6f),F(0.f),g,desertPan,dried,desertRock);
+        frame.desert.add<shading>(p,footprint,layer,tilt,sand,F(-1.e6f),F(1.e6f),F(0.f),g,desertPan,dried,desertRock,F(0.f),F(0.f));
         if constexpr(shading)desertSand=layer-bare;
         if constexpr(shading)if(any(sand>0.f)){
             const F rest=1.f-sand;g=mix(g,tilt,sand);bedGradient=mix(bedGradient,tilt,sand);

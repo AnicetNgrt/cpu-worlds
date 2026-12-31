@@ -35,7 +35,7 @@ Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glac
 | Savanna | warm, one dry season: grass and single trees | plants | o | o | o | o | o | o | clearings are the same speck again and again |
 | Rainforest | warm and wet all year: closed crowns, mist | plants, clouds | o | o | o | o | o | o | leaves of near crowns smeared in streaks; smoke puffs on the trees; grainy cloud film from 300 km |
 | Rock and stone desert | dry, wind takes the sand away: pavement, varnish | wind, stones | o | o | G | G | o | o | looks like grassland: none of 5 deserts nearer than 100 km was seen as one; near the equator 4 K too warm in the climate; same lumps, no valleys |
-| Sand sea | sand from rivers, one or several winds | wind | o | o | G | G | n | n | one crescent repeated where no sand is; no single grains at 30 cm |
+| Sand sea | sand from rivers, one or several winds | wind | o | o | n | n | n | n | from 100 km and more the colour is still old; no single grains at 30 cm |
 | Salt flat and dry lake | basin without a way out, water dries up | rivers, materials | - | - | - | - | - | - | does not exist yet |
 | High mountains | folds and faults lifted, cut by water and ice | crust, rivers, ice | o | o | G | G | G | G | crumpled foil from 60 km |
 | Hills and lowland | old rock worn down, soil creeps | rivers | o | o | G | G | G | o | one grain and one angle everywhere |
@@ -143,6 +143,7 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | woods 6d12a99e: Pelagos | 28 of 168 | 19 | 4 | 5 | 100 m 9 to 0, 1 km 4 to 1, 60 km 3 to 0; 2 m 1 to 3: huge flat leaves down to the ground, dark clumpy trees, a white halo around a tree on the skyline. From 60 km the land has wrinkles in one band only. Glacia and Vesper 0 of 40 changed |
 | sea ice from tiles with the repair near the eye dd94d153: Pelagos, against the ice before the tiles | 14 of 40 on sea ice | 10 | 2 | 2 | globe 5 to 0, 100 m 3 to 0, 2 m 2 to 1: the stair teeth and the pale panel are gone; 300 km 0 to 1. The cap is still a perfect circle and flat |
 | lakes of thawed ground: Pelagos, not live | 11 of 61 | 1 | 3 | 7 | 60 km 0 to 2, 100 m 0 to 1, 1 km 1 to 0. It had won 5 to 1 on the places where it was tuned; 60 new places turned that round. From the air small lakes are hard blue spots, their ice white flecks; from near the bank is a black jagged line. Dropped after seven rounds |
+| dunes of every kind: Pelagos, two rounds on chance points in its sand | 67 of 92 | 40 | 24 | 3 | 1 km 9 to 2, 40 m 13 to 7, 6 km 8 to 6, 2 m 10 to 9. From the air thin crests still run over hills like cracks; near by the sand has no grain, and ripples end at a line |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
 

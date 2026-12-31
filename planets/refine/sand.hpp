@@ -36,6 +36,7 @@ class SandPatch {  // n x n cells, n a power of two; its edges are joined, which
   double uneven() const;     // spread of the depth over its mean: 0 for a flat bed, 0.6 to 1 in real dune fields rich in sand, 2 in poor ones
   SandPatch finer() const;   // the same land on cells half as wide, with the same sand in every old cell
   void settle(int passes);   // slides only
+  double least_lag = 1.1;    // of the load behind the wind, in cells: a shorter one is lost between cells, and the grid would choose the direction of dunes. A longer one lets no small dune grow on the back of a big one
   double step_sand() const { return carried * cell; }  // m2 of sand that crosses a line during one step at full flux
   double total() const;      // m3
  private:

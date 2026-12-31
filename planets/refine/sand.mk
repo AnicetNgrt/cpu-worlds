@@ -9,3 +9,5 @@ $(OUT)/wind: simulate/wind.cpp simulate/wind.hpp refine/sand.cpp refine/sand.hpp
 .PHONY: dunes
 dunes: $(OUT)/dunes
 $(OUT)/dunes: simulate/dunes.cpp refine/sand.cpp refine/sand.hpp state/tile.hpp state/layers.def state/sphere.hpp live/squares.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) simulate/dunes.cpp refine/sand.cpp -o $@
+# Every kind of dunes on a bed of its own: build/dune_kinds <out folder>, two minutes on 16 cores. Then build/live_dunes lays them out on the live land
+$(OUT)/dune_kinds: simulate/dune_kinds.cpp refine/sand.cpp refine/sand.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) simulate/dune_kinds.cpp refine/sand.cpp -o $@

@@ -19,7 +19,6 @@ Sand planet_sand(int planet) {  // gravity, air, grain density, grain, height of
 namespace {
 constexpr float PUSH = 3.6f, LEAD = 1.8f;  // stress over a hump: in phase with it, and ahead of it (Hunt, Leibovich and Richards 1988; Andreotti and others 2010)
 constexpr float LEE = 0.13f;               // behind a steep face the wind touches ground again after 7.7 heights
-constexpr double LAG = 1.1;                // in cells: a shorter lag is lost between cells, and the grid would choose the direction of dunes
 }
 
 SandPatch::Plane SandPatch::plane(int size) const { return {size, size + 2 * EDGE, std::vector<float>(size_t(size + 2 * EDGE) * (size + 2 * EDGE))}; }
@@ -121,7 +120,7 @@ void SandPatch::move(int k, const Wind* wind) {
   const float still = wind ? float(1 / (wind->speed * wind->speed)) : 0, per = float(1 / cell), hop = float(HOP), steep = float(1 / sand.rest), rest = float(sand.rest * cell);
   const float creep = float(0.025 * HOP * PASSES * still * steep);  // uphill more wind is needed, downhill less: moving grains drift down the slope
   const double smear = 0.5 * cell * (std::fabs(tx0 * tx0 * tx0) + std::fabs(ty0 * ty0 * ty0));  // the lag that passing sand from cell to cell adds by itself
-  const float follow = float(1 - std::exp(-HOP * cell / (std::max(sand.lag(), LAG * cell) - smear))), unit = float(unit_depth), lift = 1 / unit, calm = std::sqrt(still), full = 1 / ((1 - still) * (1 + calm));
+  const float follow = float(1 - std::exp(-HOP * cell / (std::max(sand.lag(), least_lag * cell) - smear))), unit = float(unit_depth), lift = 1 / unit, calm = std::sqrt(still), full = 1 / ((1 - still) * (1 + calm));
 #pragma omp parallel for collapse(2) schedule(dynamic)
   for (int by = 0; by < n; by += block) for (int bx = 0; bx < n; bx += block) {
     alignas(64) static thread_local float h[W * W], c[W * W], p[W * W], r[W * W], s[W * W], q[W * W], to[W * W], tx[W * W], ty[W * W], fx[W * W], fy[W * W], wx[W * W], wy[W * W], rate[W * W], grow[W * W], bare[W * W];
@@ -183,7 +182,7 @@ void SandPatch::step(int k) {  // gales and breezes in an order without a period
   lift(); shelter(k, ux, uy); pressure(); move(k, &today);
 }
 SandPatch SandPatch::finer() const {
-  SandPatch f(2 * n, cell / 2, sand, {}); f.year = year; f.load.assign(year.size(), std::vector<float>(f.depth.size())); f.clock = clock; f.days = days; const int mask = n - 1;
+  SandPatch f(2 * n, cell / 2, sand, {}); f.year = year; f.load.assign(year.size(), std::vector<float>(f.depth.size())); f.clock = clock; f.days = days; f.least_lag = least_lag; const int mask = n - 1;
   auto up = [&](const std::vector<float>& a, std::vector<float>& b, float scale) {
     for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
       auto at = [&](int i, int j) { return a[size_t((y + j) & mask) * n + ((x + i) & mask)]; };

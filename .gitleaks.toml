@@ -55,14 +55,3 @@ regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----'''
 id = "boat-api-key"
 description = "boat.dev API key"
 regex = '''\b(?:boat|box)_[A-Za-z0-9]{16,}\b'''
-
-# The table of sand is base64 text, in which short tokens turn up by chance.
-[[rules]]
-id = "square-access-token"
-[[rules.allowlists]]
-paths = ['''^game/scene/render/sand-budget\.hpp$''']
-
-[[rules]]
-id = "facebook-page-access-token"
-[[rules.allowlists]]
-paths = ['''^game/scene/render/sand-budget\.hpp$''']
