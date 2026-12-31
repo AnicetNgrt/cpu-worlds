@@ -196,9 +196,11 @@ class Releases:
     def turn(self):
         private = settings()
         self.main(private)
-        said = boat('ssh', private['BUILDER_VM'], "cd ~/cpuw && mkdir -p checks && (tail -qn 1 turns-link.jsonl 2>/dev/null || true) && echo && cd checks && stat -c '%Y %n' * 2>/dev/null || true")
+        said = boat('ssh', private['BUILDER_VM'], "cd ~/cpuw && mkdir -p checks && (tail -qn 9 turns-link.jsonl 2>/dev/null || true) && echo && cd checks && stat -c '%Y %n' * 2>/dev/null || true")
         lines = said.splitlines()
-        live = next((json.loads(l).get('version') for l in lines if l.startswith('{')), None)
+        turns = [json.loads(l) for l in lines if l.startswith('{')]
+        minute = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 60))  # a version can be taken back within seconds
+        live = next((t.get('version') for t in reversed(turns) if t['since'] < minute), None)
         files = dict(reversed(l.split(' ', 1)) for l in lines if l[:1].isdigit())
         checks = line(private, 'checks')
         known = {c['commit']: c for c in checks}

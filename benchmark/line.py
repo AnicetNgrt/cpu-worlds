@@ -31,7 +31,7 @@ LANGUAGES = {  # what each program is made of; every one starts again when C++ c
     'blood': [*GAME, 'ports/blood'],
 }
 PICTURES = 30  # timed in each run, spread over the flight's 720
-PIECE = 120  # pictures of a film that one run draws; the pieces are joined when all are there
+PIECE = 180  # pictures of a film that one run draws; the pieces are joined when all are there. Not under 153: until the game is repaired, the clouds of Vesper are wrong in the flight after one that ends before that
 STOLEN = 0.25  # a timed run whose host took more of its cores than this is taken again, but the last one counts. Above it the clock
 # correction in player.cpp no longer holds. Set before any language but C++ had a score, the same for all
 BRAKE = 20  # when this many runs in a row fail, something is wrong with all of them. No more are handed out until they are asked for again
@@ -66,7 +66,11 @@ KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
 BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken
 OF_ROUND = "language='cpp' and n >= 0 and key in (select key from run where language='cpp')"  # the timed C++ runs of the round
-CAMERA = 736  # bytes of one picture in a flight's file
+CAMERA = 736  # bytes of one picture in a flight's file,
+BODY = 708  # and where in them the body stands that the camera is at, with its place there behind it
+LEAD = 8  # The first pictures of a flight only warm up, see player.cpp
+TRIP = 480  # pictures in which every flight has reached its place
+FEW = 20  # flights that all languages must have flown in their form of now before the totals are taken from these
 
 
 def database():
@@ -90,8 +94,12 @@ def database():
 
 
 def put(path, kind):
-    """Keeps a file under its own sha256 and returns that."""
-    data = open(path, 'rb').read()
+    with open(path, 'rb') as f:
+        return put_data(f.read(), kind)
+
+
+def put_data(data, kind):
+    """Keeps it in a file with its own sha256 as the name and returns that."""
     sha = hashlib.sha256(data).hexdigest()
     keep = f'{HOME}/{kind}/{sha}'
     if not os.path.exists(keep):
@@ -180,8 +188,7 @@ def make(top, language):
 def towns_of(track, towns):
     """The towns that the flight's pictures may depend on: all towns of the worlds that its camera is at. Even one that is out of
     sight has a say there, by its plants, its animals and its lamps."""
-    data = open(track, 'rb').read()
-    worlds = {struct.unpack_from('<i', data, at + 708)[0] for at in range(0, len(data), CAMERA)}
+    worlds = {struct.unpack_from('<i', track, at + BODY)[0] for at in range(0, len(track), CAMERA)}
     return [name for name, body, *_ in sorted(towns, key=lambda t: -t[-1]) if body in worlds]  # the slowest first: the player gets them ready in this order
 
 
@@ -203,10 +210,29 @@ def tools(**new):
     return have
 
 
-def tracks():
-    """{flight: its track's sha256, its towns}"""
-    towns = known_towns()
-    return {n: (put(f'{HOME}/flights/{n}', 'tracks'), ','.join(towns_of(f'{HOME}/flights/{n}', towns))) for n in os.listdir(f'{HOME}/flights')}
+def arrival(track):
+    """The picture at which a flight is at its place. All recorded flights begin at one point and travel from there. The trip ends with the last
+    step in the first 20 seconds that is longer than 1 km and than 3 of the longest steps after them. A camera that brakes then is
+    followed until its steps no longer shrink, or are as short as those later ones. 0 if the flight has no trip."""
+    at = [(struct.unpack_from('<i', track, i + BODY)[0], struct.unpack_from('<3d', track, i + BODY + 4), struct.unpack_from('<3f', track, i + 16)) for i in range(0, min(len(track), 721 * CAMERA), CAMERA)]
+    step = [math.dist(a[1], b[1]) if a[0] == b[0] >= 0 else math.dist(a[2], b[2]) for a, b in zip(at, at[1:])]  # beside a body its place there is the exact one. In 1000 km
+    later = 3 * max(step[TRIP:], default=0)
+    here = 1 + max((i for i, s in enumerate(step[:TRIP]) if s > max(later, 0.001)), default=-1)
+    while here and step[here + 1] < step[here] > later:
+        here += 1
+    return here
+
+
+def tracks(whole=False):
+    """{flight: its track's sha256, its towns}. Only a check flies the trip to the place too."""
+    towns, out = known_towns(), {}
+    for name in os.listdir(f'{HOME}/flights'):
+        with open(f'{HOME}/flights/{name}', 'rb') as f:
+            track = f.read()
+        if not whole:
+            track = track[max(0, arrival(track) - LEAD) * CAMERA:]
+        out[name] = put_data(track, 'tracks'), ','.join(towns_of(track, towns))
+    return out
 
 
 def key_of(cpp, program, track):
@@ -221,13 +247,13 @@ def ahead(job):
 
 def check(job):
     """A version of the game: every flight is flown once with its C++ program. job['more'] {flight: times} flies some that often besides, as FLIGHT~1, FLIGHT~2 ..."""
-    data, db, flights = list_of(job['maps']), database(), tracks()
+    data, db, flights = list_of(job['maps']), database(), tracks(whole=True)
     db.execute('begin immediate')
     db.execute('insert into version(name, committed, code, program, data, asked, began) values(?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time()))
     id = db.execute('select last_insert_rowid()').fetchone()[0]
     for flight, (track, towns) in flights.items():
         key = key_of(job['program'], job['program'], track)
-        flown = db.execute("select 1 from result where flight=? and language in ('cpp', 'check') and key=? and n >= 0 limit 1", (flight, key)).fetchone()  # the very same program did it already
+        flown = db.execute("select 1 from result where flight=? and language='check' and key=? limit 1", (flight, key)).fetchone()  # the very same program did it already
         db.execute('insert into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (flight, 'check', id, key, job['program'], track, towns, 'done' if flown else 'waiting'))
     for flight, times in job.get('more', {}).items():
         track, towns = flights[flight]
@@ -308,11 +334,8 @@ def want(job):
         for language, program in programs.items():
             key = key_of(cpp, program, track)
             db.execute('delete from run where flight=? and language=? and key != ?', (name, language, key))
-            if language == 'cpp' and not db.execute("select 1 from run where flight=? and language='cpp' limit 1", (name,)).fetchone():  # what the check has flown is run 1
-                db.execute("""insert into result select at, flight, 'cpp', 0, key, vm, took, sent, numbers, job from result as r where flight=? and language='check' and key=? and json_extract(numbers, '$.noise') <= ?
-                    and not exists (select 1 from result where flight=r.flight and language='cpp' and key=r.key and n=0) order by at limit 1""", (name, key, STOLEN))
             done = {n for n, in db.execute('select n from result where flight=? and language=? and key=? and n < ?', (name, language, key, BESIDE))}
-            pictures = os.path.getsize(f'{HOME}/flights/{name}') // CAMERA - 8
+            pictures = os.path.getsize(f'{HOME}/tracks/{track}') // CAMERA - LEAD
             for n in range(-(-(-pictures // PIECE)), RUNS):  # below 0: the pieces of its film, not timed
                 db.execute('insert or ignore into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (name, language, n, key, program, track, towns, 'done' if n in done else 'waiting'))
     db.execute(f'delete from run where language != \'check\' and flight not in ({",".join("?" * len(flights))})', list(flights))  # a flight that is gone is gone from the benchmark
@@ -401,12 +424,17 @@ def wrongs(db):
     return {tuple(r)[:3]: r[3] for r in db.execute("select flight, language, key, count(*) from unused where how='wrong' and n >= 0 group by 1, 2, 3")}
 
 
-def right(db, flight, cpp):
-    """The flight's right pictures: those that most runs of this C++ program draw, of equals the first. All models of processors draw the same, to the last bit.
+def of_cpp(key):
+    """The key of the C++ runs beside which a run with this one flies."""
+    return key[:15] + key[3:15] + key[27:]
+
+
+def right(db, flight, key):
+    """The flight's right pictures: those that most C++ runs with this key draw, of equals the first. All models of processors draw the same, to the last bit.
     Their marks, and the name under which they are kept. None before there are any."""
     have = {}
     for marks, kept in db.execute("""select json_extract(numbers, '$.marks'), json_extract(numbers, '$.kept') from (select at, flight, language, n, key, numbers from result union all select at, flight, language, n, key, numbers from unused where how='wrong')
-            where flight=? and language='cpp' and n >= 0 and substr(key, 4, 12)=? order by at""", (flight, cpp)):
+            where flight=? and language='cpp' and n >= 0 and key=? order by at""", (flight, key)):
         one = have.setdefault(marks, [0, None])
         one[0], one[1] = one[0] + 1, one[1] or kept
     marks, (_, kept) = max(((m, v) for m, v in have.items() if v[1]), key=lambda h: h[1][0], default=(None, (0, None)))
@@ -424,11 +452,11 @@ def off(numbers, right):
     return f"{bad} of {len(numbers['off'])} pictures are wrong. The worst have {share:.2%} of the pixels different, a colour off by {colour} of 255, {touch} in one group, {square:.0%} of a square" if bad else ''
 
 
-def judge(db, flight, cpp, right):
+def judge(db, flight, key, right):
     """Most C++ runs draw other pictures than those that were the right ones until now, so all runs of the flight are judged again. Another
     language's run that was compared with the old ones is flown again, and is not a wrong one."""
-    jobs, mine = set(), (flight, cpp)
-    for r in db.execute("select rowid, * from result where flight=? and substr(key, 4, 12)=? and n >= 0 and language != 'check'", mine).fetchall():
+    jobs, mine = set(), (flight, key[:15], key[27:])
+    for r in db.execute("select rowid, * from result where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and n >= 0 and language != 'check'", mine).fetchall():
         numbers = json.loads(r['numbers'])
         why = off(numbers, right)
         if why == '':
@@ -441,7 +469,7 @@ def judge(db, flight, cpp, right):
         db.execute("update run set state='waiting', vm=null where flight=? and language=? and n=? and key=? and state='done'", (flight, r['language'], r['n'], r['key']))
         db.execute('update handed set how=? where job=? and flight=? and language=? and n=?', (how, r['job'], flight, r['language'], r['n']))
         jobs.add(r['job'])
-    for r in db.execute("select rowid, * from unused where flight=? and substr(key, 4, 12)=? and how='wrong'", mine).fetchall():
+    for r in db.execute("select rowid, * from unused where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and how='wrong'", mine).fetchall():
         numbers = json.loads(r['numbers'])
         why = off(numbers, right)
         if r['language'] == 'cpp' and why == '':  # it was a right one all the time
@@ -451,10 +479,10 @@ def judge(db, flight, cpp, right):
             db.execute('delete from unused where rowid=?', (r['rowid'],))
         elif r['language'] != 'cpp' and why is None:
             db.execute("update unused set how='old' where rowid=?", (r['rowid'],))
-    db.execute("update run set state='waiting', vm=null, tries=0 where flight=? and substr(key, 4, 12)=? and state='failed' and n >= 0 and language != 'check'", mine)
+    db.execute("update run set state='waiting', vm=null, tries=0 where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and state='failed' and n >= 0 and language != 'check'", mine)
     for job in jobs:
         alone(db, job)
-    for language, key in db.execute("select distinct language, key from unused where flight=? and substr(key, 4, 12)=? and how='wrong'", mine).fetchall():
+    for language, key in db.execute("select distinct language, key from unused where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and how='wrong'", mine).fetchall():
         limit(db, flight, language, key)
 
 
@@ -463,7 +491,7 @@ def limit(db, flight, language, key):
     good, wrong = (db.execute(f'select count(*) from {of} where flight=? and language=? and key=? and n >= 0', (flight, language, key)).fetchone()[0] for of in ('result', "(select * from unused where how='wrong')"))
     if not fits(good, wrong):
         words = 'C++ does not draw this flight the same each time' if language == 'cpp' else 'Its pictures are not right'
-        last = off(json.loads(db.execute("select numbers from unused where flight=? and language=? and key=? and how='wrong' order by at desc limit 1", (flight, language, key)).fetchone()[0]), right(db, flight, key[3:15]))
+        last = off(json.loads(db.execute("select numbers from unused where flight=? and language=? and key=? and how='wrong' order by at desc limit 1", (flight, language, key)).fetchone()[0]), right(db, flight, of_cpp(key)))
         db.execute("update run set state='failed', why=? where flight=? and (language=? or ?='cpp' and language != 'check') and state='waiting' and n >= 0", (f'{words}: {wrong} of {good + wrong} runs are wrong. {last or ""}', flight, language, language))
 
 
@@ -475,15 +503,15 @@ def unsteady(db):
 
 
 def speeds(db):
-    """{flight: {C++ program: {language: [pictures per second, its standard error as a share or None, key]}}}, the newest program first, of those with which C++
+    """{flight: {key of its C++ runs: {language: [pictures per second, its standard error as a share or None, key]}}}, the newest first, of those with which C++
     draws the flight the same, see fits(). C++: the mean of its runs. Another language: that, times how fast it was beside C++ on the same VM. Hosts differ and
     are shared with strangers, and this way they hit both alike. Only runs with right pictures are in the table."""
     runs, jobs, out, logs = {}, {}, {}, {}
     for f, l, key, fps, job in db.execute('''select flight, language, key, json_extract(numbers, '$.fps'), job from result as r where n >= 0 and language != 'check'
-            and exists (select 1 from result where n=0 and flight=r.flight and language='cpp' and substr(key, 4, 12)=substr(r.key, 4, 12)) order by at desc'''):
-        runs.setdefault(f, {}).setdefault(key[3:15], {}).setdefault(l, {}).setdefault(key, []).append((fps, job))
+            and exists (select 1 from result where n=0 and flight=r.flight and language='cpp' and substr(key, 1, 15)=substr(r.key, 1, 15) and substr(key, 28)=substr(r.key, 28)) order by at desc'''):
+        runs.setdefault(f, {}).setdefault(of_cpp(key), {}).setdefault(l, {}).setdefault(key, []).append((fps, job))
         if l == 'cpp' and job:
-            jobs[job] = key[3:15], fps
+            jobs[job] = key, fps
     wrong = wrongs(db)
     for f, programs in runs.items():
         out[f] = {}
@@ -538,7 +566,9 @@ def page():
         if old[f, key[-12:]][0] == key:
             old[f, key[-12:]][1].append(fps)
     shown = {l for _, l in now}
-    shared = [one for f in flights if (one := next((o for o in by.get(f, {}).values() if shown <= o.keys()), None))]  # never two versions of the game in one comparison
+    form = {k[27:] for k, in db.execute("select distinct key from run where language='cpp'")}  # the flights as they are now. A changed one is another flight
+    news, olds = ([one for f in flights if (one := next((o for k, o in by.get(f, {}).items() if shown <= o.keys() and (k[27:] in form) == new), None))] for new in (True, False))  # never two versions of the game in one comparison
+    shared = news if len(news) >= FEW or not olds else olds
     totals = {}
     for l in LANGUAGES:
         if shared and l in shown:
@@ -734,11 +764,12 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
             return {'go': False}
         coming = said.get('ahead') or {}
-        if not checker and coming and not coming['program'] and coming['due'] - 60 < now < coming['due'] + 120:  # its program is about to come
+        flies = db.execute("select 1 from run where language='check' and state='waiting' limit 1").fetchone()
+        if not checker and not flies and coming and not coming['program'] and coming['due'] - 60 < now < coming['due'] + 120:  # its program is about to come
             return {'wait': 2, **said}
         runs = [] if brake(db) else self.pick(db, say.get('players', {}), vm, said, checker)
         if runs:
-            job, best = f'{vm}-{now:.0f}', right(db, runs[0]['flight'], runs[0]['key'][3:15]) if runs[0]['language'] != 'check' else None
+            job, best = f'{vm}-{now:.0f}', right(db, runs[0]['flight'], of_cpp(runs[0]['key'])) if runs[0]['language'] != 'check' else None
             version = db.execute('select data from version where id=?', (runs[0]['n'],)).fetchone() if runs[0]['language'] == 'check' else tools()['round']
             if len(runs) > 1 and not best:
                 runs.sort(key=lambda r: r['language'] != 'cpp')  # C++ makes the right pictures for the others
@@ -821,7 +852,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     def take(self, db, run, job, numbers, took, vm, video, size, now):
         who, how = (run['flight'], run['language'], run['n']), 'done'
         mine = run['n'] >= BESIDE or self.mine(db, run, vm)
-        timed, cpp = run['n'] >= 0 and run['language'] != 'check' and 'error' not in numbers, run['key'][3:15]
+        timed, cpp = run['n'] >= 0 and run['language'] != 'check' and 'error' not in numbers, of_cpp(run['key'])
         before = timed and right(db, run['flight'], cpp)
         if mine and timed and run['language'] == 'cpp' and video:  # it draws other pictures than those that were the right ones when it began
             numbers['kept'] = hashlib.sha256(video).hexdigest()
@@ -890,7 +921,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 db.execute('delete from result where rowid=?', (r['rowid'],))
 
     def piece(self, run):
-        end = os.path.getsize(f"{HOME}/tracks/{run['track']}") // CAMERA - 8
+        end = os.path.getsize(f"{HOME}/tracks/{run['track']}") // CAMERA - LEAD
         return f"{(-run['n'] - 1) * PIECE}-{min(-run['n'] * PIECE, end)}"
 
     def join(self, db, run, video):
@@ -911,6 +942,33 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if run['language'] == 'cpp' and not os.path.exists(first):
             os.link(path, first)
 
+    def of_check(self, db, ready, vm, checked):
+        """The flight of this check that this VM should fly now, or None. ready: {program: its towns}."""
+        waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
+        died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
+        there = dict(db.execute("select towns, count(*) from run where language='check' and n=? and state='running' group by towns", (checked['id'],)).fetchall())
+        took = dict(db.execute("select flight, avg(took) from result where language='check' group by flight").fetchall())
+        groups = {}
+        for r in waiting:
+            groups.setdefault(r['towns'], []).append(r)
+        mine = ready.get(checked['program'])
+        slow = [dict(r) for r in db.execute("select *, (select max(at) from handed where flight=run.flight and language='check' and n=run.n) as given from run where language='check' and n=? and state='running' and vm != ? order by given", (checked['id'], vm))]
+        again_ = db.execute("select 1 from handed where vm=? and language='check' and n=? and how='done'", (vm, checked['id'])).fetchone()
+        for r in slow if not waiting else ():  # this VM is ready for what a slow one has begun, or has read the program at least. Whoever is first counts
+            if r['towns'] == mine or again_ and r['given'] < time.time() - LONG:
+                return r
+        for r in waiting:  # one that did not end well goes to a VM that has its towns ready, or after 20 seconds to any
+            if r['tries'] and (r['towns'] == mine or r['heard'] < time.time() - 20):
+                return r
+        if mine not in groups:
+            seconds = {t[0]: t[-1] for t in known_towns()}
+            share = {t: sum(took.get(r['flight'].split('~')[0], 80) for r in v) / (there.get(t, 0) + 1) for t, v in groups.items()}
+            share = {t: s for t, s in share.items() if t not in there or s > sum(seconds[town] for town in t.split(',')) / 6}  # others are done with it before this VM is ready
+            mine = max(share, key=share.get, default=None)
+            mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if mine else None
+        if mine:
+            return max(groups[mine], key=lambda r: (r['flight'].split('~')[0] in died, took.get(r['flight'].split('~')[0], 80)))
+
     def pick(self, db, players, vm, said, checker):
         """A job for this VM: one flight in each language that it holds. players: {program: towns that are ready}.
         Getting towns ready takes minutes, and only runs with the same towns ready give the same pictures. So a VM stays with the flights of its towns until none waits.
@@ -918,32 +976,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Then the second runs, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
-        checked = db.execute("select v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.asked desc limit 1").fetchone()
-        if checked and (said or (tools().get('ahead') or {}).get('commit') != checked['name']):
-            waiting = [dict(r) for r in db.execute("select * from run where language='check' and n=? and state='waiting' and not exists (select 1 from unused where key=run.key and language='check' and vm=? and how in ('died', 'fault'))", (checked['id'], vm))]
-            died = {f for f, in db.execute("select flight from unused where language in ('cpp', 'check') and json_extract(numbers, '$.error') like 'the player ended with -11%'")}
-            there = dict(db.execute("select towns, count(*) from run where language='check' and n=? and state='running' group by towns", (checked['id'],)).fetchall())
-            took = dict(db.execute("select flight, avg(took) from result where language in ('cpp', 'check') and n >= 0 group by flight").fetchall())
-            groups = {}
-            for r in waiting:
-                groups.setdefault(r['towns'], []).append(r)
-            mine = ready.get(checked['program'])
-            slow = [dict(r) for r in db.execute("select *, (select max(at) from handed where flight=run.flight and language='check' and n=run.n) as given from run where language='check' and n=? and state='running' and vm != ? order by given", (checked['id'], vm))]
-            again_ = db.execute("select 1 from handed where vm=? and language='check' and n=? and how='done'", (vm, checked['id'])).fetchone()
-            for r in slow if not waiting else ():  # this VM is ready for what a slow one has begun, or has read the program at least. Whoever is first counts
-                if r['towns'] == mine or again_ and r['given'] < time.time() - LONG:
-                    return [r]
-            for r in waiting:  # one that did not end well goes to a VM that has its towns ready, or after 20 seconds to any
-                if r['tries'] and (r['towns'] == mine or r['heard'] < time.time() - 20):
-                    return [r]
-            if mine not in groups:
-                seconds = {t[0]: t[-1] for t in known_towns()}
-                share = {t: sum(took.get(r['flight'].split('~')[0], 80) for r in v) / (there.get(t, 0) + 1) for t, v in groups.items()}
-                share = {t: s for t, s in share.items() if t not in there or s > sum(seconds[town] for town in t.split(',')) / 6}  # others are done with it before this VM is ready
-                mine = max(share, key=share.get, default=None)
-                mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if mine else None
-            if mine:
-                return [max(groups[mine], key=lambda r: (r['flight'].split('~')[0] in died, took.get(r['flight'].split('~')[0], 80)))]
+        for checked in db.execute("select distinct v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.began").fetchall():  # the one that flies already is finished first
+            if (said or (tools().get('ahead') or {}).get('commit') != checked['name']) and not deaths(db, checked['id'])[1]:
+                if run := self.of_check(db, ready, vm, checked):
+                    return [run]
         if checker:
             return []
         speaks = dict(db.execute('select program, language from run where language != \'check\' group by program').fetchall())

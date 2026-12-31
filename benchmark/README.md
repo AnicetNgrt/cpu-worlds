@@ -5,7 +5,7 @@ The renderer that players get, timed on recorded flights, in C++, FTLC, Odin, Ra
 Nobody hands anything in. `benchmark/run keep` does all of this by itself, see [`contracts/release.md`](../contracts/release.md):
 
 1. **Check.** Deployment asks for a version of the game with a file on the builder VM. Its C++ is built at once on a build VM that does nothing else, and every flight is flown once, ahead of all other work: 30 times three pictures. A flight that ends the player on two VMs makes the answer no at once, and so do two crashes on two VMs in whatever flights. A single crash that does not come back stands in `once`. Lines such as `lookout-ark 50` in the file fly a flight 50 more times. A VM that goes away or cannot read its disk does not, and a fault of `worker.py` does not: those flights are flown again. 125 VMs fly it, because its 250 flights take 22,000 seconds and getting towns ready up to 140. 25 of them do nothing but checks: the quietest model, one on each host, kept until 90 minutes after the last check was asked for. The other 100 are the best of those that do runs. They fetch the changed maps while the C++ is built, and take no new run in the last minute before it is expected. A VM keeps its towns from check to check if they still need it.
-2. **Round.** The runs belong to the version that players have. When they get one with other drawing code the round changes to it at once. What the check has flown is run 1 of C++. While players have the old game the round is on the newest version that passed.
+2. **Round.** The runs belong to the version that players have. When they have had one with other drawing code for a minute the round changes to it. While players have the old game the round is on the newest version that passed.
 3. **Languages.** Each is built from `ports/` of main for the newest version that is being checked or has passed, and joins the round when players have it. If it does not build, its last scores stay, the page's data name it in `behind`, and the error is in `build-errors/LANGUAGE.txt` in the private folder. A new `ports/LANGUAGE` on main makes only this language's runs new. The first run of each flight is the check of a language: if its pictures are right the other nine follow, else the page's data say how far they are off.
 4. **Order.** Run 1 of every flight in C++ and every language that is ready, then run 2, up to 10. Films last. A VM goes up to two runs ahead before it changes to other towns, which takes minutes.
 
@@ -35,7 +35,8 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 
 ## Rules
 
-- 30 of a flight's 720 pictures are timed, spread evenly. Two untimed pictures come before each, because the renderer keeps work from one picture to the next. 10 groups of 3 would need a third less drawing but gave 4.0 and 4.4 pictures per second where all 720 gave 4.7 and 5.4: ten places are too few.
+- All recorded flights begin at one point and travel to their place first. The round flies only what comes after the trip, `arrival()` says where that is, and a check flies all of it, so that a crash on the way is found. A flight is known by the SHA-256 of what is flown: one that changes is flown again, the others are not, and `totals` never has both forms in it.
+- 30 of a flight's pictures are timed, spread evenly. Two untimed pictures come before each, because the renderer keeps work from one picture to the next. 10 groups of 3 would need a third less drawing but gave 4.0 and 4.4 pictures per second where all 720 gave 4.7 and 5.4: ten places are too few.
 - A VM flies one flight in C++ and in the other languages that it holds, one after the other, in random order. The speed of another language is the C++ speed of that flight times the mean ratio of such pairs. C++ runs that are only there for a pair add to the C++ mean.
 - A round belongs to one state of the code. A flight's old speed stays in each language until the new round has one. `totals` compares only flights where all languages have a speed with the same C++ program, and never two versions.
 - A run belongs to the C++ program, its language's program and the flight. If none of them changed, it is never done again. New drawing code makes everything run again.
@@ -58,7 +59,7 @@ The camera of each flight and 31 seconds of recorded weather, sea, trains and pe
 - Programs and new maps go from VM to VM. The queue says who has a file, each gives it to two others at a time, so those that have it double with every copy. It goes over the ssh that every VM has anyway, with a key that opens nothing but this folder and that only the queue gives out, through its private link. Whoever gets a file checks its SHA-256. New maps come packed, or as a patch against the one before.
 - Among the flights of its towns a VM takes the lowest runs first, and of those the flights that it has not flown. A VM that says nothing for 60 s loses its run to another.
 - New results replace those of older code. Repeats are averaged. No run is dropped for its speed. One whose host took more than a quarter of the cores is taken again, but the third counts as it is. The page says how many were.
-- Pieces of 120 pictures, drawn by different VMs, make one video per flight and language. They are not timed.
+- Pieces of 180 pictures, drawn by different VMs, make one video per flight and language. They are not timed.
 
 ## Speed on shared hosts
 
