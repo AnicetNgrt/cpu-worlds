@@ -137,13 +137,13 @@ struct Intersection {
 #include "water-contact.hpp"
 #include "province.hpp"
 #include "terrestrial.hpp"
-#include "snow.hpp"
 #include "land-floor.hpp"
 #include "ranges-cover.hpp"
 #include "closure.hpp"
 #include "bankcoat.hpp"
 #include "landcover.hpp"
 #include "landcover9.hpp"
+#include "snow.hpp"
 #include "canyon-strata.hpp"
 #include "cut-earth.hpp"
 #include "wall-beds.hpp"
@@ -330,7 +330,7 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     const F crop=community::shootAge(leaf.vigor(),moist,richness,patch);
     const V spectrum=community::culm<V>(moist,crop,255.f*g.grass,255.f*g.tundra,
                                           255.f*g.scrub,255.f*g.sedges);
-    const V blades=community::tipAverage(community::sleeping(tint.apply(spectrum),stress),moist);
+    const V blades=community::tipAverage(tint.apply(spectrum),moist);
     const auto growth=community::meadow(c.sward,wood,c.dry);
     // Mean intercepted power. The bright distal blade and its shaded
     // lower half share the same light as the actual upright clumps.
@@ -1225,6 +1225,10 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     column.trees=column.trees*old;column.crowns=column.crowns*old;column.grass=column.grass*old;column.frost=column.frost*old;
                     column.albedo=mix(column.albedo,root,mine);exposed=mix(exposed,root,land.share);column.soil=mix(column.soil,root,land.share);column.bedrock=mix(column.bedrock,root,land.share);
                 }
+            }
+            if(!waterOnly&&id==0){      // snow lies over the small bumps of the ground and has shapes of its own
+                const F deep=smooth(.55f,1.f,column.frost)*(1.f-land.shape),wide=sqrtF(pixelMeters*footprint);
+                if(any(deep>0.f)){pattern.gain=mix(pattern.gain,V(1.f),.85f*deep);pattern.slope=pattern.slope*(1.f-.85f*deep)-snow::skin(frame,hit.dp,n,s.bedGradient-n*dot(n,s.bedGradient),h-7790.f,wide,deep);}
             }
             if(volcano::enabled()){volcano::openRock=F(0);volcano::blackSand=id==0&&waterOnly&&frame.solved.count?volcano::at(frame.solved,hit.dp,footprint).cover:F(0);}
             if(isles::on()&&isles::chart().anyCool)volcano::blackSand=hi(volcano::enabled()?volcano::blackSand:F(0),id==0?isles::cool(frame.crust.xyz,hit.dp+V(frame.up)*frame.clearance):F(0));      // the sea grinds dark sand from dark rock
