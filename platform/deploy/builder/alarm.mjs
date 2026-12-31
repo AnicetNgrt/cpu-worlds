@@ -1,5 +1,5 @@
 // When a player suffers, this writes down what every drawing VM of the version was doing, for whoever looks for the cause. It moves nobody.
-// Suffers: under 5 pictures per second for 10 s, or no whole picture for over 2 s. The first 5 s of a visit do not count. At most one alarm a minute.
+// Suffers: under 5 pictures per second for 10 s, or no whole picture for over 2 s. The first 5 s of a visit do not count. At most one alarm a minute for each of the two.
 // ~/cpuw/alarms.jsonl gets one line for each: the place, never who it was, and for each VM of the last 20 to 30 s: the oldest piece of a picture it still owed (ms),
 // the longest standstill (ms), and what it read from its disk, major faults, waits for memory in one piece, free memory and stolen time.
 import {execFile} from 'node:child_process'; import {appendFileSync, readFileSync} from 'node:fs';
@@ -11,7 +11,8 @@ const on = (a, command, input = '', seconds = 20) => new Promise((good, bad) => 
   const p = execFile('ssh', ['-i', process.env.HOME + '/.ssh/cpuw', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', 'user@' + a, command], {timeout: seconds * 1000}, (e, out) => e ? bad(e) : good(out));
   p.stdin.end(input);
 });
-let rounds = [], running = false, last = 0;
+let rounds = [], running = false;
+const last = {waits: 0, slow: 0};
 const owed = new Map; // machine: [when, ms]
 async function round(slot) {
   running = true;
@@ -45,11 +46,11 @@ export function look(slot, version, h, players, say) {
   const t = Date.now();
   for (const n of h.nodes) owed.set(n.id, [...(owed.get(n.id) ?? []).filter(o => t - o[0] < 15000), [t, n.oldest ?? n.delayMs]]);
   if (!running) round(slot).catch(e => { running = false; say('alarm:', e.message.slice(0, 200)); });
-  if (t - last < REST) return;
   for (const p of players) {
     const ten = p.fps.slice(-10), rate = ten.reduce((a, b) => a + b, 0) / ten.length, calm = t - p.here < FREE;
-    if (calm || !(p.waits > WAIT || ten.length === 10 && t - p.here > FREE + 10000 && rate < SLOW)) continue;
-    last = t;
+    const kind = calm ? null : p.waits > WAIT ? 'waits' : ten.length === 10 && t - p.here > FREE + 10000 && rate < SLOW ? 'slow' : null;
+    if (!kind || t - last[kind] < REST) continue;
+    last[kind] = t;
     write(slot, version, {waits_ms: Math.round(p.waits), pictures: +rate.toFixed(1), flying: players.length}, say).catch(e => say('alarm:', e.message.slice(0, 200)));
     return;
   }
