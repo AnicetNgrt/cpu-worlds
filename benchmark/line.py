@@ -74,7 +74,6 @@ OF_ROUND = "language='cpp' and n >= 0 and key in (select key from run where lang
 CAMERA = 736  # bytes of one picture in a flight's file,
 BODY = 708  # and where in them the body stands that the camera is at, with its place there behind it
 LEAD = 8  # The first pictures of a flight only warm up, see player.cpp
-TRIP = 480  # pictures in which every flight has reached its place
 FEW = 20  # flights that all languages must have flown in their form of now before the totals are taken from these
 
 
@@ -245,27 +244,12 @@ def tools(**new):
     return have
 
 
-def arrival(track):
-    """The picture at which a flight is at its place. All recorded flights begin at one point and travel from there. The trip ends with the last
-    step in the first 20 seconds that is longer than 1 km and than 3 of the longest steps after them. A camera that brakes then is
-    followed until its steps no longer shrink, or are as short as those later ones. 0 if the flight has no trip."""
-    at = [(struct.unpack_from('<i', track, i + BODY)[0], struct.unpack_from('<3d', track, i + BODY + 4), struct.unpack_from('<3f', track, i + 16)) for i in range(0, min(len(track), 721 * CAMERA), CAMERA)]
-    step = [math.dist(a[1], b[1]) if a[0] == b[0] >= 0 else math.dist(a[2], b[2]) for a, b in zip(at, at[1:])]  # beside a body its place there is the exact one. In 1000 km
-    later = 3 * max(step[TRIP:], default=0)
-    here = 1 + max((i for i, s in enumerate(step[:TRIP]) if s > max(later, 0.001)), default=-1)
-    while here and step[here + 1] < step[here] > later:
-        here += 1
-    return here
-
-
-def tracks(whole=False):
-    """{flight: its track's sha256, its towns}. Only a check flies the trip to the place too."""
+def tracks():
+    """{flight: its track's sha256, its towns}."""
     towns, out = known_towns(), {}
     for name in os.listdir(f'{HOME}/flights'):
         with open(f'{HOME}/flights/{name}', 'rb') as f:
             track = f.read()
-        if not whole:
-            track = track[max(0, arrival(track) - LEAD) * CAMERA:]
         out[name] = put_data(track, 'tracks'), ','.join(towns_of(track, towns))
     return out
 
@@ -282,7 +266,7 @@ def ahead(job):
 
 def check(job):
     """A version of the game: every flight is flown once with its C++ program. job['more'] {flight: times} flies some that often besides, as FLIGHT~1, FLIGHT~2 ..."""
-    data, db, flights = list_of(job['maps']), database(), tracks(whole=True)
+    data, db, flights = list_of(job['maps']), database(), tracks()
     db.execute('begin immediate')
     db.execute('insert into version(name, committed, code, program, data, asked, began, against) values(?,?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time(), job['against']))
     id = db.execute('select last_insert_rowid()').fetchone()[0]

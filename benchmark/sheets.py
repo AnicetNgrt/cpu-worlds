@@ -30,7 +30,6 @@ ASKED = 'harbour-ship', 'lookout-ark', 'watershed'  # parts of the names of flig
 SQUARE = 16  # pixels
 SEEN = 6  # difference in colour that one sees at once in two areas side by side, in CIE Lab
 DARK = 24  # of 255: one hardly sees what is darker, so it may become black
-START = 2 * KM, 20 * KM  # from where all flights begin: one that ends within the first of them is about that place, and the second are still its surroundings
 EDGE = 16  # steps of brightness from one pixel to the next that are a hard edge if the pixels beside it are smooth
 
 
@@ -113,12 +112,12 @@ def glare(old, new):
     return [round((sum(out[:3]) + 2 * out[3]) * 1000 / whole, 2), *out]
 
 
-def compare(flight, old, new, size, folder, first):
-    """What changed in a flight from its picture `first` on, what glares, and a sheet for each."""
+def compare(flight, old, new, size, folder):
+    """What changed in a flight, what glares, and a sheet for each."""
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         a, b = pool.map(lambda kept: decode(kept, *size), (old, new))
-    changed = max(([*seen(a[i], b[i]), i] for i in range(first, len(a))), key=lambda r: (r[0], r[3]))  # the last one if none changed so that one sees it
-    glaring = max(([*glare(a[i], b[i]), i] for i in range(first, len(a))), key=lambda r: r[0])
+    changed = max(([*seen(a[i], b[i]), i] for i in range(len(a))), key=lambda r: (r[0], r[3]))  # the last one if none changed so that one sees it
+    glaring = max(([*glare(a[i], b[i]), i] for i in range(len(a))), key=lambda r: r[0])
     for name, (number, *_, i) in (('changed', changed), ('glaring', glaring)):
         if name == 'changed' or number:
             sheet(a[i], b[i], f'{folder}/{name}-{flight}.jpg', f'{flight}   picture {i + 1}   {number}')
@@ -139,29 +138,15 @@ def place(data, i):
     return struct.unpack_from('<i', data, i * line.CAMERA + line.BODY)[0], struct.unpack_from('<3d', data, i * line.CAMERA + line.BODY + 4)
 
 
-def away(track, pictures):
-    """The first of the pictures that player.cpp takes from this track on which the flight has left the street where all begin. 0 if it ends there."""
-    with open(f'{line.HOME}/tracks/{track}', 'rb') as f:
-        data = f.read()
-    n = len(data) // line.CAMERA - line.LEAD
-
-    def far(i):
-        (a, p), (b, q) = place(data, 0), place(data, i)
-        return math.dist(p, q) if a == b else math.inf
-    end = far(n + line.LEAD - 1)
-    at = [line.LEAD + k * n // pictures + k * 7 % ((k + 1) * n // pictures - k * n // pictures) for k in range(pictures)]
-    return 0 if end < START[0] else next((k for k, i in enumerate(at) if far(i) > min(START[1], end / 2)), 0)
-
-
 def groups(tracks):
-    """{flight: the groups for which it is shown each time}. A flight is one from high up if it is there after its arrival, or between
+    """{flight: the groups for which it is shown each time}. A flight is one from high up if it is there at some time, or between
     worlds. At night the sun is under the horizon of the place where it ends."""
     at, low = {}, {}
     for flight, track in tracks.items():
         with open(f'{line.HOME}/tracks/{track}', 'rb') as f:
             data = f.read()
         n = len(data) // line.CAMERA
-        places = [place(data, i) for i in [*range(line.arrival(data), n, 10), n - 1]]
+        places = [place(data, i) for i in [*range(0, n, 10), n - 1]]
         at[flight] = [(body, math.hypot(*at_), sum(x * s for x, s in zip(at_, SUN))) for body, at_ in places]
         for body, far, _ in at[flight]:
             low[body] = min(far, low.get(body, far))
@@ -224,7 +209,7 @@ def make(old, new):
                     same.append(r['flight'])
                 elif a and b:
                     numbers = json.loads(db.execute("select numbers from result join version on version.id=result.n where language='check' and name=? and flight=? and json_extract(numbers, '$.kept')=? limit 1", (new, r['flight'], b['kept'])).fetchone()['numbers'])
-                    jobs[r['flight']] = pool.submit(compare, r['flight'], a['kept'], b['kept'], numbers['size'], folder + '.all', away(r['track'], len(b['marks'])))
+                    jobs[r['flight']] = pool.submit(compare, r['flight'], a['kept'], b['kept'], numbers['size'], folder + '.all')
                     if off := [o for o in numbers.get('off') or [] if o[0]]:
                         pixels.append({'flight': r['flight'], 'pictures': len(off), 'share': max(o[0] for o in off), 'colour': max(o[1] for o in off), 'group': max(o[2] for o in off)})
             over = all(r['state'] in ('done', 'failed') for r in runs) and all(j.done() for j in jobs.values())

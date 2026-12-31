@@ -54,7 +54,7 @@ Three more flights of five minutes are older recordings and have no route.
 
 ## Rules
 
-- All recorded flights begin at one point and travel to their place first. The round flies only what comes after the trip, `arrival()` says where that is, and a check flies all of it, so that a crash on the way is found. A flight is known by the SHA-256 of what is flown: one that changes is flown again, the others are not, and `totals` never has both forms in it.
+- The round and a check fly the same: each flight from its first picture to its last. A flight is known by the SHA-256 of what is flown: one that changes is flown again, the others are not, and `totals` never has both forms in it.
 - 30 of a flight's pictures are timed, spread evenly. Two untimed pictures come before each, because the renderer keeps work from one picture to the next. 10 groups of 3 would need a third less drawing but gave 4.0 and 4.4 pictures per second where all 720 gave 4.7 and 5.4: ten places are too few.
 - A VM flies one flight in C++ and in the other languages that it holds, one after the other, in random order. The speed of another language is the C++ speed of that flight times the mean ratio of such pairs. C++ runs that are only there for a pair add to the C++ mean.
 - A round belongs to one state of the code. A flight's old speed stays in each language until the new round has one. `totals` compares only flights where all languages have a speed with the same C++ program, and never two versions.
