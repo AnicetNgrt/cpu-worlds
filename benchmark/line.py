@@ -61,6 +61,7 @@ WARM = 25  # of these do nothing but checks and wait for the next one. The other
 STAY = 5400  # seconds after the last check was asked for that those wait
 SOON = 900  # So long after the last answer the VMs of a round that is done wait too, as many as fly a check: the next round or check comes
 YOUNG = 9000  # A VM ends after 3 hours. One that is older than this is no longer kept for checks
+KEEP = 4  # versions whose pictures stay, 12 GB each
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
@@ -79,7 +80,7 @@ def database():
     db.row_factory = sqlite3.Row
     db.executescript('''
         pragma journal_mode=wal; pragma synchronous=normal;
-        create table if not exists version(id integer primary key, name text unique, committed int, code text, program text, data text, asked real, began real, answered real, cost text);
+        create table if not exists version(id integer primary key, name text unique, committed int, code text, program text, data text, asked real, began real, answered real, cost text, against text);
         create table if not exists program(source text primary key, sha text);
         create table if not exists run(flight text, language text, n int, key text, program text, track text, towns text,
             state text default 'waiting', vm text, heard real, tries int default 0, why text, primary key(flight, language, n));
@@ -275,11 +276,11 @@ def check(job):
     """A version of the game: every flight is flown once with its C++ program. job['more'] {flight: times} flies some that often besides, as FLIGHT~1, FLIGHT~2 ..."""
     data, db, flights = list_of(job['maps']), database(), tracks(whole=True)
     db.execute('begin immediate')
-    db.execute('insert into version(name, committed, code, program, data, asked, began) values(?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time()))
+    db.execute('insert into version(name, committed, code, program, data, asked, began, against) values(?,?,?,?,?,?,?,?)', (job['commit'], job['committed'], job['code'], job['program'], data, job['asked'], time.time(), job['against']))
     id = db.execute('select last_insert_rowid()').fetchone()[0]
     for flight, (track, towns) in flights.items():
         key = key_of(job['program'], job['program'], track)
-        flown = db.execute("select 1 from result where flight=? and language='check' and key=? limit 1", (flight, key)).fetchone()  # the very same program did it already
+        flown = db.execute("select 1 from result where flight=? and language='check' and key=? and json_extract(numbers, '$.kept') is not null limit 1", (flight, key)).fetchone()  # the very same program did it already
         db.execute('insert into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (flight, 'check', id, key, job['program'], track, towns, 'done' if flown else 'waiting'))
     for flight, times in job.get('more', {}).items():
         track, towns = flights[flight]
@@ -289,6 +290,12 @@ def check(job):
     db.execute('delete from version where id <= ?', (id - CHECKS,))
     db.execute('commit')
     tools(ahead={'at': time.time(), 'due': time.time(), **tools().get('ahead', {}), 'commit': job['commit'], 'data': data, 'program': job['program']})
+
+
+def look(db, name, flight, track):
+    """What the check of this version drew in a flight: its marks, and the name under which they are kept. None if there are no pictures of it."""
+    r = db.execute("select numbers from result join version on version.id=result.n where language='check' and name=? and flight=? and substr(key, -12)=? and json_extract(numbers, '$.kept') is not null order by at desc limit 1", (name, flight, track[:12])).fetchone()
+    return r and {k: json.loads(r['numbers'])[k] for k in ('marks', 'kept')}
 
 
 def crash(error):
@@ -366,7 +373,8 @@ def checks(db):
         states = [s for s, in db.execute("select state from run where language='check' and n=?", (v['id'],))]
         if not states:
             continue
-        flown, (died, no) = sum(s in ('done', 'failed') for s in states), deaths(db, v['id'])
+        died, no = deaths(db, v['id'])
+        flown = len(states) if v['answered'] and not no else sum(s in ('done', 'failed') for s in states)  # one that was answered may fly again, for its pictures
         answered = v['answered'] or (time.time() if no or flown == len(states) else None)
         price = json.loads(v['cost']) if v['cost'] else None
         if answered != v['answered']:
@@ -394,7 +402,9 @@ def want(job):
                 db.execute('insert or ignore into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (name, language, n, key, program, track, towns, 'done' if n in done else 'waiting'))
     db.execute(f'delete from run where language != \'check\' and flight not in ({",".join("?" * len(flights))})', list(flights))  # a flight that is gone is gone from the benchmark
     db.execute('commit')
-    kept = {sha for sha, in db.execute("select json_extract(numbers, '$.kept') from (select * from result union all select at, flight, language, n, key, vm, 0, 0, numbers, how from unused) where language='cpp' and key in (select key from run)")}
+    # The pictures of the round, of the last versions, among them the one that players had before, and of every check that is not answered.
+    late = [v['program'][:12] for v in db.execute('select program from version order by answered is null desc, asked desc limit ?', (KEEP,))]
+    kept = {sha for sha, in db.execute(f"select json_extract(numbers, '$.kept') from (select * from result union all select at, flight, language, n, key, vm, 0, 0, numbers, how from unused) where language in ('cpp', 'check') and (key in (select key from run) or substr(key, 4, 12) in ({','.join('?' * len(late))}))", late)}
     for old in set(os.listdir(f'{HOME}/right')) - kept if os.path.isdir(f'{HOME}/right') else ():
         os.remove(f'{HOME}/right/{old}')
     old = tools().get('round', {})
@@ -880,7 +890,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         runs = [] if brake(db) else self.pick(db, say.get('players', {}), vm, said, checker)
         if runs:
             job, best = f'{vm}-{now:.0f}', right(db, runs[0]['flight'], of_cpp(runs[0]['key'])) if runs[0]['language'] != 'check' else None
-            version = db.execute('select data from version where id=?', (runs[0]['n'],)).fetchone() if runs[0]['language'] == 'check' else tools()['round']
+            version = db.execute('select data, against from version where id=?', (runs[0]['n'],)).fetchone() if runs[0]['language'] == 'check' else tools()['round']
+            if runs[0]['language'] == 'check':
+                best = look(db, version['against'], runs[0]['flight'].split('~')[0], runs[0]['track'])
             if len(runs) > 1 and not best:
                 runs.sort(key=lambda r: r['language'] != 'cpp')  # C++ makes the right pictures for the others
             for r in runs:
@@ -964,11 +976,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
         mine = run['n'] >= BESIDE or self.mine(db, run, vm)
         timed, cpp = run['n'] >= 0 and run['language'] != 'check' and 'error' not in numbers, of_cpp(run['key'])
         before = timed and right(db, run['flight'], cpp)
+        if mine and run['language'] == 'check' and 'error' not in numbers:
+            of = db.execute('select against from version where id=?', (run['n'],)).fetchone()['against']
+            numbers['kept'] = put_data(video, 'right') if video else (look(db, of, run['flight'].split('~')[0], mine['track']) or {}).get('kept')
         if mine and timed and run['language'] == 'cpp' and video:  # it draws other pictures than those that were the right ones when it began
-            numbers['kept'] = hashlib.sha256(video).hexdigest()
-            os.makedirs(f'{HOME}/right', exist_ok=True)
-            with open(f"{HOME}/right/{numbers['kept']}", 'wb') as f:
-                f.write(video)
+            numbers['kept'] = put_data(video, 'right')
         why = off(numbers, before) if before else '' if run['language'] == 'cpp' else None
         if not mine:
             how = 'late'
@@ -1075,8 +1087,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             share = {t: sum(took.get(r['flight'].split('~')[0], 80) for r in v) / (there.get(t, 0) + 1) for t, v in groups.items()}
             share = {t: s for t, s in share.items() if t not in there or s > sum(seconds[town] for town in t.split(',')) / 6}  # others are done with it before this VM is ready
             mine = max(share, key=share.get, default=None)
-            mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if mine else None
-        if mine:
+            mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if share else None
+        if mine in groups:
             return max(groups[mine], key=lambda r: (r['flight'].split('~')[0] in died, took.get(r['flight'].split('~')[0], 80)))
 
     def pick(self, db, players, vm, said, checker):
@@ -1086,7 +1098,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Then the second runs, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
-        for checked in db.execute("select distinct v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.began").fetchall():  # the one that flies already is finished first
+        for checked in db.execute("select distinct v.id, v.program, v.name from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.answered is null desc, v.began").fetchall():  # the one that flies already is finished first
             if (said or (tools().get('ahead') or {}).get('commit') != checked['name']) and not deaths(db, checked['id'])[1]:
                 if run := self.of_check(db, ready, vm, checked):
                     return [run]

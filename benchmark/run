@@ -217,10 +217,10 @@ class Releases:
         for file, at in sorted(files.items(), key=lambda f: -int(f[1])):  # the newest first
             commit, _, kind = file.partition('.')
             if kind == 'ask' and commit not in known and f'{commit}.json' not in files:
-                if why := self.bad.get((commit, int(at))):
+                if why := self.bad.get((commit, int(at), live)):
                     self.answer(private, commit, 'json', {'commit': commit, 'passed': False, 'flown': 0, 'died': [], 'asked': int(at), 'answered': time.time(), 'why': why[-1500:]})
                 else:
-                    self.begin('check', self.check, private, commit, int(at))
+                    self.begin('check', self.check, private, commit, int(at), live)
                 break
         for c in checks:
             if f"{c['commit']}.ask" in files:
@@ -262,17 +262,19 @@ class Releases:
         boat('ssh', private['BUILDER_VM'], f"cat > {there}.new && mv {there}.new {there}.{kind} && rm -f {there}.{'json' if kind == 'now' else 'now'}", input=json.dumps(what))
         self.told[commit] = found
 
-    def check(self, private, commit, asked):
+    def check(self, private, commit, asked, live):
         print(f'{commit}: its check begins, {time.time() - asked:.0f} s after it was asked for', flush=True)
         more = {}  # flights that are flown many times, from lines like "lookout-ark 50"
-        for flight, times in re.findall(r'^([a-z0-9-]+) +(\d+)\s*$', boat('ssh', private['BUILDER_VM'], f'cat ~/cpuw/checks/{commit}.ask'), re.M):
+        said = boat('ssh', private['BUILDER_VM'], f'cat ~/cpuw/checks/{commit}.ask')
+        for flight, times in re.findall(r'^([a-z0-9-]+) +(\d+)\s*$', said, re.M):
             more[flight] = min(int(times), 200)
         if wrong := set(more) - set(boat('ssh', private['BENCH_VM'], 'ls bench/flights').split()):
             raise RuntimeError(f"{' '.join(wrong)} is no flight")
+        against = next(iter(re.findall(r'^against +([0-9a-f]{7})[0-9a-f]*\s*$', said, re.M)), live)  # whose pictures these are compared with
         self.begin('maps', lambda: line(private, 'ahead', commit=commit, maps=maps(private, commit), asked=asked))
         sha = program(private, 'cpp', commit)
         self.jobs['maps'].join()
-        line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked, more=more)
+        line(private, 'check', commit=commit, committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), program=sha, maps=maps(private, commit), asked=asked, more=more, against=against)
         print(f'{commit} is built and queued, {time.time() - asked:.0f} s after it was asked for', flush=True)
         self.begin('image', self.image, private, sha)
 

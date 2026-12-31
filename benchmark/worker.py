@@ -337,7 +337,8 @@ def group(far):
 
 def differ(ours, right, size):
     """For each picture how far it is from the right one: the share of its pixels that differ, the largest difference in one
-    colour, the pixels of the largest connected group of them, and the highest share in any square of 32 x 32."""
+    colour, the pixels of the largest connected group of them, or just all of them if they are more than one in fifty, and the highest share
+    in any square of 32 x 32."""
     import numpy
     w, h = size
     out = []
@@ -348,15 +349,16 @@ def differ(ours, right, size):
             far = apart > 0
             sums = numpy.pad(far.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
             squares = sums[32:, 32:] - sums[:-32, 32:] - sums[32:, :-32] + sums[:-32, :-32]
-            out.append([round(float(far.mean()), 6), int(apart.max()), group(far), round(float(squares.max()) / 1024, 4)])
+            out.append([round(float(far.mean()), 6), int(apart.max()), group(far) if far.mean() < 0.02 else int(far.sum()), round(float(squares.max()) / 1024, 4)])
     return out
 
 
 def compare(numbers, shown, job, run):
     """Sets numbers['off'], see differ(), and with which pictures that was. A run of C++ that draws others than the right ones, or the first
-    ones, returns its own, packed without loss: they are the right ones once most runs draw them."""
+    ones, returns its own, packed without loss: they are the right ones once most runs draw them. A flight of a check is compared with the same
+    one of the version that players have, and returns its pictures if they are others."""
     raw, right, there, own = ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '{}x{}'.format(*numbers['size'])], job['right'], shown + '.right', b''
-    if run['language'] == 'cpp' and not (right and numbers['marks'] == right['marks']):
+    if run['language'] in ('cpp', 'check') and not (right and numbers['marks'] == right['marks']):
         subprocess.run(['ffmpeg', '-v', 'error', '-y', *raw, '-i', shown, '-c:v', 'libx264rgb', '-qp', '0', '-preset', 'fast', shown + '.mkv'], check=True, stdin=subprocess.DEVNULL)
         with open(shown + '.mkv', 'rb') as f:
             own = f.read()
