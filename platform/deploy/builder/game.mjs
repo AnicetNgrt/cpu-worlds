@@ -174,9 +174,30 @@ const HUB = '10.88.0.1';
 const BRISK = '--connect-timeout 5 --speed-limit 8000000 --speed-time 10';
 async function relay(waiting, fromHere, thereToo, take, good) {
   if (!waiting.length) return;
-  const again = [], offers = [], port = 8600 + process.pid % 400; // two copies may run at once
-  const here = spawn('python3', ['-m', 'http.server', port, '--bind', HUB, '-d', fromHere], {stdio: 'ignore'});
-  await sleep(1000);
+  // The program and its maps often leave at the same time from one
+  // process. Ask the kernel for separate ports and wait for the listener
+  // itself. Reading stdin also closes an offer if this process goes away.
+  const again = [], offers = [];
+  const here = spawn('python3', ['-uc', `
+import http.server, os, sys, threading
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+os.chdir(sys.argv[2])
+with http.server.ThreadingHTTPServer((sys.argv[1], 0), Quiet) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(server.server_port)
+    sys.stdin.buffer.read(1)
+`, HUB, fromHere], {stdio: ['pipe', 'pipe', 'inherit']});
+  const port = await new Promise((resolve, reject) => {
+    let line = '';
+    here.once('error', reject);
+    here.once('exit', () => reject(Error('The builder could not offer ' + fromHere)));
+    here.stdout.on('data', chunk => {
+      line += chunk;
+      if (line.endsWith('\n')) resolve(Number(line));
+    });
+  });
   const pass = async from => {
     const further = [];
     for (let to; (to = waiting.shift());) {
@@ -202,7 +223,7 @@ async function relay(waiting, fromHere, thereToo, take, good) {
   try {
     await Promise.all([pass(HUB), pass(HUB)]);
     await Promise.all([retry(), retry()]);
-  } finally { here.kill(); await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${port}'; true`))); }
+  } finally { here.stdin.end(); await Promise.all(offers.map(a => on(a, `pkill -f '[h]ttp.server ${port}'; true`))); }
 }
 const data = (...only) => copies(only.length ? only : [...alive(), book.spare].filter(Boolean)).all;
 // all: every machine has its files. has(ADDRESS): that one has them. Eleven VMs once waited ten minutes for the slow line of the twelfth
