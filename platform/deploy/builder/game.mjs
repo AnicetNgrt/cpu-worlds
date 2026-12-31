@@ -293,6 +293,7 @@ const linked = slot => `cd ${FULL}/slot${slot}; for f in keys aircache flux; do 
 async function draw(slot, s, at, banks) {
   for (const other of SLOTS.filter(o => o !== slot)) { // a bank has the memory for one version
     const there = read(other);
+    if (there?.banks.some(b => banks.includes(b)) && await serving('link') === other && (await health(other)).pilots) throw Error('Somebody flies on the version that some of these VMs draw for');
     if (there) writeFileSync(`${HOME}/slot${other}.json`, JSON.stringify({...there, banks: there.banks.filter(b => !banks.includes(b))}));
     await stop(other, banks);
   }
