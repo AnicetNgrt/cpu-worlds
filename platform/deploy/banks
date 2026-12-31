@@ -83,7 +83,8 @@ for _ in range(6):
 
 def join(vm):
     for last in (False, True):
-        address = run(here / 'net/net', 'join', vm, vm.replace('_', '-'), limit=200).split()[-1]
+        try: address = run(here / 'net/net', 'join', vm, vm.replace('_', '-'), limit=200).split()[-1]
+        except RuntimeError as e: address = str(e)  # the copy to a VM breaks off now and then
         if address.startswith('10.88.'): return address
         if last: raise RuntimeError(f'{vm} got no address: {address}')
 addresses = list(cf.ThreadPoolExecutor(4).map(join, quiet))  # the builder refuses many logins at the same time
