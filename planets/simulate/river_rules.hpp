@@ -37,6 +37,7 @@ inline double cut(double height, double below, double run, double wear, double f
 }
 // Share of its cutting power that water has where `water` m3 a year run together, short floods included. On a slope it runs as a thin sheet; only with some 6,000 m3, what a hectare and a half gives where it rains enough, more in hard rock and less in shale, is there a gully that keeps itself open. In dry land that takes three to ten times the area.
 inline double bundled(double water, double hardness) { const double a = water / (6e3 * std::exp(2.5 * (hardness - 0.35))); return 1 - std::exp(-a * a); }
+inline constexpr double LAND_RUNOFF = 0.17;  // m/year, mean of the land of Pelagos: 58,000 km3 on 349 million km2. The same for every window, so that neighbours agree
 // Share of the passing load that a river drops within an area. flow: m3/year. runoff: m/year, planet's mean.
 inline double drop_share(double area, double flow, double runoff) { return std::min(1.0, LAY * area * runoff / flow); }
 
@@ -47,6 +48,8 @@ inline double bed_hardness(const std::vector<Bed>& beds, double height, double r
   for (size_t k = 0; k < beds.size(); k++) { const double from = k ? std::max(a, beds[k].foot) : a, to = k + 1 < beds.size() ? std::min(b, beds[k + 1].foot) : b; if (to > from) sum += (to - from) * beds[k].hardness; }
   return sum / (b - a);
 }
+
+inline constexpr double STEP_HIGH = 250;  // m up and down, beds that a wide cell cuts through: as much as its hillsides are high, not as it is wide
 
 // Width of the flat floor of a valley, m. area: m2 upstream. Grows a little slower than its root; four times wider in the softest rock than in the middle one.
 inline constexpr double FLOOR_SLOPE = 0.012;  // m/m, from the hills to the river
@@ -101,6 +104,8 @@ inline constexpr double DELTA = 0.4;         // share of the load, its sand, tha
 inline constexpr double STORM_REACH = 3e7;   // m2, land that one storm wets. Hills in dry land are cut by such floods, which sink into the river beds further down
 inline constexpr double SEA_STANDS = 8000;   // years since the sea rose to its level. Deltas are no older
 inline constexpr double WET_TIMES = 5;        // every hundred thousand years dry land has a wet age: three times the water in its rivers, and lakes lose 0.6 of what they lose today. Lake Chad and the Great Basin overflowed then. A way out that was cut once stays
+inline constexpr double SALT_PAN = 4, OLD_LAKE = 5 * SALT_PAN;  // widths of the salt and of the clay round it, as shares of the ground on which today's water dries up in a mean year. Floods of one year in twenty bring some four times the water
+inline constexpr double OLD_RUNOFF = 0.03;    // m/year that even the driest land gave its lakes in the wet ages; old shorelines lie round some hundredths of such basins
 inline constexpr double INLAND_SEA = 1.6e9;   // m2, low ground of this size is sea, smaller is a hollow that rivers fill or drain
 inline constexpr double LAKE_LIFE = 5e4;     // years. A lake that its rivers fill in less than this is a flat valley floor today
 inline constexpr double LAKE_SHORE = 4;       // m, ground this little above a lake is washed away
