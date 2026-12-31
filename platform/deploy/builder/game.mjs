@@ -174,6 +174,7 @@ async function bank(...added) {
     await run(900, 'rsync', '-a', '--ignore-existing', '--bwlimit=' + Math.ceil(NETWORK / added.length), '-e', 'ssh ' + SSH.join(' '), DATA + '/heads/', `user@${a}:${THERE}/cache/heads/`);
   }));
   await Promise.all([data(...added), feeds(...added)]);
+  await run(20, 'sudo', 'systemctl', 'restart', 'cpuw-guard'); // it knows only the machines of its own start
 }
 
 function drop(...gone) {
