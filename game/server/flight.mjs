@@ -575,7 +575,7 @@ function faceHorizon(p,view,n,up,at){
 }
 
 function freeRadius(p,space={}) {
-  let gap=Infinity
+  let gap=1e6                // nothing near. A number, because the callers divide by it
   for(const b of bodies)if(!b.reference&&here(space,b.id))gap=Math.min(gap,length(sub(p,b.pos))-b.radius-(b.kind==='station'?.000119:clearance))
   if(currentSwarm&&here(space,5))gap=Math.min(gap,length(sub(p,binary.pos))-.01745)
   return Math.max(0,gap)
@@ -3244,7 +3244,22 @@ function ghostAt(p,at,u){
 }
 const steer2=rides.ready?rides.steer(steer1,{instruments,old:()=>tether.request('climber')}):steer1
 const gateTram=bridgeFor({body:bodies[0],here,space,civAt,structures:bridgeWalls})
+// A step that fails or ends without numbers is not taken, whatever made it: he stays where he was, his journey ends, and he goes on by hand. If the next step
+// fails too, he starts anew. Without this an error in one player's step ended the game for everybody.
+const failed=new WeakSet()
 export function tick(p,dt,others=[],time=worldSecond(performance.now()*.001)) {
+  const {sector,near,outer}=p,[pos,forward,up,right]=[p.pos,p.forward,p.up,p.right].map(v=>v.slice())
+  let why='it ends without numbers'
+  try{move(p,dt,others,time);if(binoculars.sound(p)){failed.delete(p);return}}catch(e){why=e.stack}
+  console.error('STEP not taken. Mode',p.mode,'at',bodies[near]?.name,'plan',Object.keys(p.plan??{}).join(' '),why)
+  Object.assign(p,{pos,forward,up,right,sector,near,outer,velocity:ZERO,motion:ZERO,shutter:ZERO,speed:0,order:null,fleetOrder:null,ride:null,passenger:null,platform:null,calm:null,peek:null,glide:null,takeover:null,went:null,gains:null})
+  detach(p)
+  binoculars.reset(p)
+  if(failed.has(p)||!binoculars.sound(p))home(p,others)
+  else instruments(p,time)
+  failed.add(p)
+}
+function move(p,dt,others,time) {
   if(civSetDown(p,bodies,heights(p),others,dt))instruments(p,time)      // whoever begins to steer by hand here and is at rest, or came back after a restart
   const held=civHeld(p),pos=p.pos,sector=p.sector,near=p.near
   const gatePosition=p.pos.slice()
