@@ -37,17 +37,18 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 **One topic: the benchmark,** on the live game's own code, in five languages. Engine has our own version of the game, its deployment and its drawing VMs.
 **Every version flies all 250 flights before players get it,** and the round follows the version that players have by itself, see [release](../contracts/release.md). An answer takes 20 to 24 minutes, the goal is 10.
-**A yes was not enough:** `6e4ef98` passed and went live at 01:06 UTC, but painted the harbour ship in glaring blue from high up. `317aedf` is live again since 01:27. The check now also compares the pictures with the live version: it warns of glaring colours and puts the 25 flights that change most side by side.
-**Next version, `076e861c`,** without the haze that is suspected: 250 of 250, 0.993 of the cycles of `317aedf`, no glaring colour, all 25 sheets looked at. Vesper gets darker ground, only young lava glows. Two checks of one version can differ by about 6%.
-**The round on `317aedf`** at 01:59 UTC: 2,440 of 16,395 runs, all five languages fly. Flights with a score: C++ 250, Rattle 216, Blood 170, FTLC 41, Odin 31. 95 runs a minute with 381 VMs, before 26: VMs had loaded a whole map of 3.8 GB, repaired in `d3d5dd79`. Getting the towns ready is the largest brake now, about 3,500 CPU-seconds for each player.
-**The flights show their places now.** They start on arrival; about 25 keep the travel on purpose. The first ones are shorter than 30 s until they are recorded anew.
-**Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed. In C++ 1 of 1,246 runs differs.
-**A fault of the game, found by FTLC:** the seed of the snow drifts overflows a signed number, and the C++ compiler gives all sizes of drift the same one. With `-fwrapv` C++ and FTLC draw two places the same, 20 of 20 pictures, before 7 of 20. Engine puts it into the build, not into the next version.
-**FTLC** still draws wrong at 33 of 133 flights tried on `6e4ef98`. One cause is known: its mathematical functions differ from the usual ones in the last bit, and towns are laid out with them. Repair in test. **Odin and Rattle** share a fault at the caves and at Birch wood, not found yet.
-**Speed:** Odin about level with C++, FTLC 1.1 to 1.2 times the cycles on three flights, Rattle about 1.7 times the processor time, Blood about 1.15 to 1.3 times the cycles.
-**Cost:** about 79 dollars an hour for up to 400 VMs, 39 for this round so far.
+**Live, `076e861c`:** passed 250 of 250 at 0.993 of the cycles of the version before; its 25 most changed flights were looked at.
+**Next, `73782517`:** 250 of 250, no crash, 0.985 of the cycles of `076e861c` where both flew on the same processor model (145 flights). Benchmark and Engine said yes; it opens when the slow VMs of its set are found. Known faults: Aurelia's storm from close is smeared, a birch stands on one arrival spot of Birch wood, stars go out near Aurelia's night side (repaired in `277ab571`, not drawn yet).
+**The processor changes the numbers:** the same program needs 1.11 times the cycles on family 26 model 68 as on model 2 (middle of 994 flights), and 1.5 times on family 25. Costs of versions are to be compared on one model only; whether the page's scores need it too is being checked.
+**The round on `076e861c`** at 03:19 UTC: 4,007 of 16,395 runs, 118 a minute with 397 VMs. Flights with right runs: C++ 249, Odin 233, Rattle 221, FTLC 153, Blood 83.
+**Right pictures** are those that most C++ runs draw. 9 right runs of 10 are enough, for every language, and a wrong run never counts for speed. In C++ 1 of 2,459 runs is wrong.
+**Flights stopped for wrong pictures:** FTLC 46, Odin 14, Rattle 5, Blood none so far.
+**Two faults of the C++ build** cause part of them: a signed overflow in the snow drifts, and mathematical functions that the compiler works out itself, with another last bit. With both switched off, Odin draws 90 of 90 pictures at Birch wood and two caves like C++. Engine's rule for the build is ready on a branch, at about the same speed.
+**Cycles against C++,** same flight, same processor model, round still running: Odin 1.06, Blood 1.17, FTLC 1.37, Rattle 1.80.
+**Lost runs, repaired:** VMs went silent because the clean-up had deleted right pictures when the round changed its version back. Before 7.2 of 100 runs were lost, in the 15 minutes after the repair 0 of 650.
+**Cost:** 79 dollars an hour for up to 400 VMs, 75 for this round so far.
 **Weak point:** the program that starts the VMs runs on a laptop. If it sleeps, checks and rounds stop.
-**Next:** right pictures in FTLC, towns ready faster, a check in 10 minutes.
+**Next:** ropes and ships drawn faster (up to 1.5 times at Rock island and the wreck, check to come), 250 new flights that stay at their places, about 25 with the travel; FTLC's pictures; towns ready faster; a check in 10 minutes.
 
 **Stopped, by the user's new order.** Runs by itself: the page's deployment, the hourly flight, the dashboard, the gallery. `tools/pair` is off until it has a VM of its own.
 
