@@ -1,6 +1,7 @@
 #pragma once
 #include "swell.hpp"
 #include "capillary-sea.hpp"
+#include "sea-sheet.hpp"
 // Each phase is a plane wave intersecting the sphere. The tangential
 // normal projection is continuous at the poles and across every meridian.
 // Frequency in cycles per second from omega² = 9.80665 k + .000074 k³.
@@ -33,6 +34,7 @@ inline constexpr SeaMode seaModes[]={
 constexpr int seaCount=int(sizeof(seaModes)/sizeof(seaModes[0]));
 struct SeaPhase {
     CapillarySea capillary;
+    seasheet::View sheet;      // the wind sea of the open water
     double epoch=0;
     float phaseY[3]{},phaseX[3]{};
     // Keep wave clocks in ocean seconds until the final contraction.
@@ -53,6 +55,7 @@ struct SeaPhase {
         double r=1.e7/std::sqrt(x*x+y*y+z*z);
         weather.prepare(x,y,z,r,clock,!offshoreOnly);
         if(!offshoreOnly&&(shortWater()&1))capillary.prepare(x,y,z,r,clock);
+        if(!offshoreOnly&&weather.active)sheet.prepare(x,y,z,r,clock);
         for(int i=0;i<(offshoreOnly?6:seaCount);i++){
             const auto& m=seaModes[i];
             double spatial=(x*m.axis.x+y*m.axis.y+z*m.axis.z)*r*m.frequency;

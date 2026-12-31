@@ -81,7 +81,7 @@ inline float seaWarp(int which){static const float v[2]={[]{const char* q=std::g
 inline float seaCut(int which){static const float v[3]={[]{const char* q=std::getenv("PERI_SEACUT_SHORT");return q&&*q?float(std::atof(q)):1.f;}(),[]{const char* q=std::getenv("PERI_SEACUT_MODE");return q&&*q?float(std::atof(q)):1.f;}(),[]{const char* q=std::getenv("PERI_SEACUT_NOISE");return q&&*q?float(std::atof(q)):1.f;}()};return v[which];}
 __attribute__((noinline)) inline void shortCrests(const Frame& f,V d,V n,V p,F pixel,F incidence,
         const Anchorage* wall,F lake,F compression,F chop,V& slope,F& variance,
-        F offshore,F east,F north,V& hidden,F& hiddenPower,F deep){
+        F offshore,F east,F north,V& hidden,F& hiddenPower,F deep,int firstBand=0){
     if(!any(pixel<6.84f))return;
     F enable=smooth(.471f,.105f,pixel);
     F sea=mask(smooth(6.84f,1.71f,pixel)*offshore,lake<.0000001f);
@@ -133,7 +133,7 @@ __attribute__((noinline)) inline void shortCrests(const Frame& f,V d,V n,V p,F p
     };
     bool fit=gateBox.minimum>0.f&&all((pixel>gateBox.minimum)&inside(n,gateBox.up,gateBox.du)
                                     &inside(tangent,gateBox.shear,gateBox.ds));
-    for(int band=any(sea>0.f)?0:CapillarySea::added;band<CapillarySea::bands;band++){
+    for(int band=std::max(firstBand,any(sea>0.f)?0:CapillarySea::added);band<CapillarySea::bands;band++){
         // The narrowest admissible projection has cosine .29. Directions
         // close to vertical contain no appreciable surface slope.
         F gate=smooth(.57f,.25f,pixel*(2.11f*float(1<<band)*.29f/(1<<CapillarySea::added)));
@@ -214,6 +214,8 @@ __attribute__((noinline)) inline void shortCrests(const Frame& f,V d,V n,V p,F p
 }
 #include "crest-transfer.hpp"
 #include "coast-train.hpp"
+// How far the eye's line is led to the raised swell itself; the rest of the way only the looks are moved.
+inline F swellMet(F incidence,F footprint){return smooth(.038f,.143f,incidence)*smooth(9.f,2.1f,footprint);}
 struct Offshore {
     V gradient,drift;
     F height,tilt,previous,foam=0,energy=1,age=0,share=0,surge=0,surging=0;V toward=V(0);
@@ -241,7 +243,8 @@ template<bool Bounded,bool displacement=false,bool vertex=false> Offshore swellO
     // The projected area on the mean surface controls the transition
     // to the unresolved spectrum. A telephoto ray still sees its crest.
     F blur=pixel/sqrtF(hi(.019f,incidence));
-    F fade=coast*smooth(9.f,2.85f,blur);if(keep)fade=fade**keep;
+    // Out on the open sea long swell shows as lines from kilometres away; which waves a pixel still resolves is decided for each below.
+    const F reach_=mix(F(1.f),F(.25f),smooth(-12.f,-26.f,delta));F fade=coast*smooth(9.f,2.85f,blur*reach_);if(keep)fade=fade**keep;
     if(!weather.active||!any(fade>0))return {gradient,drift,raw,tilt,previous};
     V t=(d+n*incidence)*(1.f/hi(.023f,incidence));
     // A finite group crosses a family of neighbouring ray paths.
@@ -528,9 +531,82 @@ struct SeaState{
     // Slopes of ripples so short that, at this depth, they would tear the
     // view of the bed into scales. The eye sees their mean: a blur.
     V hidden=V(0);F hiddenPower=0;
+    // Open water, 0 to 1: its wind sea is the sheet's. Share of it under foam, and where on that water the foam lies.
+    F open=0,white=0,foam=0,foamKnown=0;
 };
+// The open sea: the long swell of the waves that ships ride, and on it the sheet of the wind sea (sea-sheet.hpp). One surface from the eye to the horizon: what the pixel does not
+// resolve is roughness for the glint and mean foam. The wind of the hour raises the ripples, the wind of the past day the long waves.
+inline void openSea(const Frame& f,const Intersection& hit,V d,F pixel,F incidence,const Anchorage* boundary,F resolved,const Offshore& front,const SeaParcel::Wind& station,SeaState& out){
+    const V n=hit.up;const F inv=1.f/hi(.02f,incidence);const V flat=d+n*incidence,sight=flat*(1.f/sqrtF(hi(1.e-8f,dot(flat,flat))));
+    const F lean_=incidence+dot(front.gradient,flat);
+    V p=hit.dp+front.drift-flat*((1.f-resolved)*(1.f-swellMet(incidence,pixel/hi(.141f,incidence)))*front.height/(.012f+.5f*(lean_+sqrtF(sq(lean_)+.0009f))));      // to where the eye's line meets the swell
+    const F grown=sqrtF(46.7f*hi(0.f,station.significant));
+    const auto air=airflow::sample(0,n,f.sea.epoch);const bool blows=airflow::valid();
+    const auto gust=f.sea.sheet.gust(p,pixel*inv);
+    const F high=sq(air.u)+sq(air.v),wind=blows?.615f*sqrtF((high+1.6f)/(1.f+.00064f*high)):hi(1.2f,grown);      // near the water the air is slowed, as over the rivers (brook.hpp)
+    const V course=blows?SeaParcel::course(n,{air.u,air.v,F(0),F(0),F(0)}):SeaParcel::course(n,station);
+    const auto line=f.sea.sheet.line(p,pixel,pixel*inv,course,gust);
+    // What makes the sea differ from place to place: puffs of wind, waves that come in groups, and slicks along the wind as long as it is light.
+    const F puff=wind*lo(2.f,hi(.15f,1.f+.60f*gust.strength)),group=lo(2.6f,hi(.2f,1.f+.85f*gust.group)),slick=smooth(.35f,1.5f,line.value)*smooth(8.5f,4.f,wind);
+    const seasheet::Raised raised(wind,lo(1.25f*wind,hi(.35f*wind,grown)),puff,.60f*wind*gust.unseen,group,slick);
+    const F shelter=boundary?sqrtF(.31f+.69f*boundary->action):F(1.f),side=sqrtF(hi(.0001f,1.f-sq(incidence))),fall=incidence/side;
+    const auto sea=f.sea.sheet.look(p,n,sight,pixel,pixel*inv,course,raised,front.height/hi(.05f,.25f*station.significant),gust,line,mix(F(.25f),F(.55f),smooth(8.f,16.f,wind)));
+    const V small=sea.slope*shelter;
+    const F spread=sqrtF(hi(1.e-6f,.5f*(raised.total-sea.lost)))*shelter,lean=dot(small,sight)/spread;
+    out.gradient=front.gradient+small+sight*(spread*(seasheet::inSight((fall+dot(front.gradient,sight))/spread,lean)-lean));out.trainSlope=front.gradient;
+    // Where the pixel shows single faces of the water, these are smoother than the mean of the sea; what it does not resolve counts in full.
+    const F blurred=sat((sea.lost-raised.rest)/hi(1.e-6f,raised.total-raised.rest));
+    out.variance=hi(.000281f,.5f*sea.lost*mix(F(.35f),F(1.f),blurred)*sq(shelter)-front.resolvedSwell);
+    out.height=front.height+sea.height*shelter;out.parcel=hit.dp+front.drift;out.where=p;
+    out.compression=front.tilt+.055f*sea.crest;out.energy=station.significant;out.windFraction=station.shortSea;
+    out.breaking=sat(smooth(.009f,.058f,front.tilt)+.146f*smooth(.212f,.637f,front.height));out.depleted=smooth(.0081f,.051f,front.previous);
+    out.east=station.east;out.north=station.north;
+    // The last sheet ends at 12 cm. Its unresolved energy also feeds
+    // the three shorter gravity-capillary octaves, starting at 8.44/m.
+    // shortCrests subtracts exactly what it resolves from the glint.
+    if((shortWater()&1)&&any(pixel<.235f))
+        shortCrests(f,d,n,p,pixel,incidence,boundary,F(0),out.compression,station.shortSea,
+                    out.gradient,out.variance,F(1),out.east,out.north,out.hidden,out.hiddenPower,F(26.f),
+                    CapillarySea::added+2);
+    out.open=1.f;out.white=seasheet::white(puff)*sq(shelter);out.foam=sea.foam;out.foamKnown=sea.known;
+}
+#ifdef PART_WATER
+inline SeaState shelfSea(const Frame& f,const Intersection& hit,V d,F pixel,F incidence,const Anchorage* boundary,F resolved);
+#endif
 IN_WATER SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F incidence,const Anchorage* boundary=nullptr,F resolved=0)
 #ifdef PART_WATER
+{
+    // The seabed sets the depth at which waves feel the shelf. Moving the
+    // camera never selects another height field for the same water.
+    if(!f.sea.weather.active||!f.sea.sheet.charts)return shelfSea(f,hit,d,pixel,incidence,boundary,resolved);
+    const F delta=(f.level-7790.f-hit.field.lake)+hit.field.raw-shoal::sounding(f,hit.field),far=sel(hit.field.lake>0.f,F(0.f),smooth(-12.f,-26.f,delta));
+    if(!any(far>0.f))return shelfSea(f,hit,d,pixel,incidence,boundary,resolved);
+    SeaParcel::Wind fresh;const auto* station=SeaParcel::station(f,hit.up,fresh);const SeaParcel::Wind here=*station;
+    const auto front=oceanTrain(f,d,hit.up,hit.dp,pixel,incidence,delta,boundary,&here);
+    SeaState sheet{};openSea(f,hit,d,pixel,incidence,boundary,resolved,front,here,sheet);
+    sheet.shoreFoam=front.foam;sheet.shoreAge=front.age;sheet.shoreShare=front.share;sheet.shoreRun=front.toward*front.share;sheet.shoreSurge=front.surge;sheet.shoreSurging=front.surging;sheet.shoreEnergy=front.energy;
+    if(!any(far<1.f))return sheet;
+    SeaState near=shelfSea(f,hit,d,pixel,incidence,boundary,resolved);
+    const F a=sqrtF(far),b=sqrtF(1.f-far);
+    // A packet can straddle a lake, shelf and deep water. Return the
+    // same state at either end as a packet made up of that water alone.
+    const auto take=[&](auto x,auto y,auto z){return sel(far<1.f,sel(far>0.f,z,x),y);};
+    const auto join=[&](auto x,auto y){return take(x,y,mix(x,y,far));};
+    const V train=join(near.trainSlope,sheet.trainSlope);
+    near.gradient=take(near.gradient,sheet.gradient,train+(near.gradient-near.trainSlope)*b+(sheet.gradient-sheet.trainSlope)*a);
+    near.trainSlope=train;near.variance=join(near.variance,sheet.variance);
+    near.height=take(near.height,sheet.height,front.height+(near.height-front.height)*b+(sheet.height-front.height)*a);
+    near.compression=join(near.compression,sheet.compression);near.energy=join(near.energy,sheet.energy);
+    near.breaking=join(near.breaking,sheet.breaking);near.depleted=join(near.depleted,sheet.depleted);
+    near.stir=join(near.stir,sheet.stir);near.where=join(near.where,sheet.where);near.parcel=join(near.parcel,sheet.parcel);
+    near.hidden=join(near.hidden,sheet.hidden);near.hiddenPower=join(near.hiddenPower,sheet.hiddenPower);
+    near.shoreFoam=join(near.shoreFoam,sheet.shoreFoam);near.shoreAge=join(near.shoreAge,sheet.shoreAge);
+    near.shoreShare=join(near.shoreShare,sheet.shoreShare);near.shoreRun=join(near.shoreRun,sheet.shoreRun);
+    near.shoreSurge=join(near.shoreSurge,sheet.shoreSurge);near.shoreSurging=join(near.shoreSurging,sheet.shoreSurging);
+    near.shoreEnergy=join(near.shoreEnergy,sheet.shoreEnergy);
+    near.open=far;near.white=sheet.white;near.foam=sheet.foam;near.foamKnown=sheet.foamKnown;return near;
+}
+inline SeaState shelfSea(const Frame& f,const Intersection& hit,V d,F pixel,F incidence,const Anchorage* boundary,F resolved)
 {
     // Project the pixel cone to the mean tangent. A packet can span
     // thousands of ripples along the ray while still resolving those
@@ -581,7 +657,7 @@ IN_WATER SeaState spectrum(const Frame& f,const Intersection& hit,V d,F pixel,F 
         variance=residual(variance,strength(significant,shortSea),windPower(significant,exposed),afloat(delta));
         V parcel=p+V(0);
         SeaState wide{V(0),parcel-tangent*F(0),0,variance,0,significant,shortSea,0,0,
-                parcel,V(0),0,0,east,north};
+                parcel,V(0),east,north};
         // Open waves are filtered out here, but transverse shelf
         // waves remain resolvable until the travel map loses support.
         // Below the outer edge of the unresolved foam envelope
@@ -1086,7 +1162,7 @@ IN_WATER void coastalGuess(const Frame& frame,const shoal::Response* chart,V d,I
     auto occupied=(delta<-.62f)|((hit.field.lake>0)&(delta<0));
     if(frame.sea.weather.active&&any(occupied&(hit.coverage>0))){
         F pixel=hit.t*(frame.projection*(1.e6f/2.52f));
-        F contact=smooth(.038f,.143f,nv)*smooth(9.f,2.1f,footprint);
+        F contact=swellMet(nv,footprint);
         V course=(d+n*nv)*(frame.r/frame.eye);
         Anchorage coast;
         if(frame.boundary)coast=frame.boundary.sample(frame.boundary.data,d*(hit.t*1.e6f),pixel);
@@ -1102,6 +1178,16 @@ IN_WATER void coastalGuess(const Frame& frame,const shoal::Response* chart,V d,I
         F projected=nv+dot(course,swell.gradient);
         F slope=.5f*(projected+sqrtF(sq(projected)+.009f));
         F shift=-swell.height*contact*nv/(.011f+nv*slope);
+        // In deep water close in on the place where the eye's line meets the swell. After one step alone whole faces of waves took their looks from one line across the water.
+        const F deep=sel(hit.field.lake>0,F(0.f),smooth(-12.f,-26.f,delta));
+        // The next correction is needed only where the previous
+        // displacement covers at least a hundredth of a pixel.
+        auto trace=(deep>0.f)&(absF(shift)>.01f*pixel);
+        if(!frame.boundary)for(int turn=0;turn<2&&any(trace);turn++){
+            const auto there=swellTrain<false,true>(frame,d,n,hit.dp+course*shift,pixel,nv,delta,nullptr);const F lean=nv+dot(course,there.gradient);
+            const F step=mask(deep*(there.height*contact+shift*nv)/(.012f+.5f*(lean+sqrtF(sq(lean)+.0009f))),trace);
+            shift=shift-step;trace=trace&(absF(step)>.01f*pixel);
+        }
         F drift=dot(hit.field.bedGradient,course);
         hit.t=hi(.00000000001f,hit.t+shift*1.e-6f);
         hit.dp=hit.dp+course*shift;
@@ -1704,17 +1790,17 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         sea.variance=sel(inland,sea.variance*(.30f+.95f*gust),sea.variance);
     }
     V residual=sea.gradient-sea.trainSlope-wall.wakeGradient;
-    if(any(s.lake<.0000001f)){
+    if(any((s.lake<.0000001f)&(sea.open<1.f))){
         // The wind touches down in patches: ruffled water beside smooth
         // water. One factor for the slopes and for the rest of the lobe,
         // so a patch looks the same whether its ripples are resolved.
         const auto salt=s.lake<.0000001f;const F far_=pixel/hi(.02f,nv);
         const F air_=froth(frame,9,sea.parcel,far_)+.8f*froth(frame,8,sea.parcel,far_)+.5f*froth(frame,10,sea.parcel,far_);
-        const F breath=.96f+.42f*air_/sqrtF(1.f+sq(air_));      // soft: the edges of a gust are hundreds of metres wide, no line on the water
+        const F breath=mix(.96f+.42f*air_/sqrtF(1.f+sq(air_)),F(1.f),sea.open);      // soft: the edges of a gust are hundreds of metres wide, no line on the water
         residual=sel(salt,residual*breath,residual);
         sea.hidden=sel(salt,sea.hidden*breath,sea.hidden);sea.hiddenPower=sel(salt,sea.hiddenPower*sq(breath),sea.hiddenPower);
         sea.gradient=sel(salt,sea.trainSlope+wall.wakeGradient+residual,sea.gradient);
-        sea.variance=sel(salt,hi(.000118f,.9f*sea.variance*sq(breath)),sea.variance);
+        sea.variance=sel(salt,hi(.000118f,mix(F(.9f),F(1.f),sea.open)*sea.variance*sq(breath)),sea.variance);
     }
     if(frame.boundary&&any(wall.beside>0.f))sea.gradient=sea.gradient*(1.f-.5f*sq(wall.beside));      // no water runs through a wall: waves flatten towards it. The same in all directions, for the nearest side changes from one point to the next at every corner
     F depthFade=smooth(2.86f,.215f,absF(delta));
@@ -1920,12 +2006,12 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         F gust=mask(coastal,s.lake>0.f)*(.371f+.208f*speed);
         sea.gradient=sea.gradient+(along*wavelets+crossflow*ripple)*gust;
     }
-    F amplitude=(1+.39f*depthFade)*mix(.21f+.79f*oblique,.713f+.309f*oblique,coastal);
-    F peak=1+lo(.53f,hi(-.31f,sea.compression*2.7f));
+    F amplitude=mix((1+.39f*depthFade)*mix(.21f+.79f*oblique,.713f+.309f*oblique,coastal),F(1.f),sea.open);      // the waves of the open sea have the slopes that were measured
+    F peak=1+lo(.53f,hi(-.31f,sea.compression*2.7f))*(1.f-sea.open);
     const F crestGain=mask(smooth(.016f,.31f,depth)*smooth(22.f,1.3f,depth)
         *sat(1.f-routed)*smooth(.006f,.21f,sea.energy),s.lake<.0001f);
-    F agitation=1.f+.158f*forced+.076f*coastal+
-        crestGain*(.27f+.25f*sat(3.2f*sea.compression));
+    F agitation=1.f+(.158f*forced+.076f*coastal+
+        crestGain*(.27f+.25f*sat(3.2f*sea.compression)))*(1.f-sea.open);
     if(coat.damp>0.f){sea.gradient=sea.gradient+coat.gradient;sea.variance=sea.variance+coat.variance;}
     V wave=norm(n-sea.gradient*(amplitude*peak*agitation));
     F wildlife=0;
@@ -2132,7 +2218,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
     }
     V body(0);
     F spread=pixel/hi(.087f+.049f*forced,nv);
-    auto foam=offshoreAir(frame,sea,coastal::on()||seaCaps()?F(3.f):spread,depth,s.lake);
+    auto foam=offshoreAir(frame,sea,coastal::on()||seaCaps()?F(3.f):spread,depth,s.lake);foam.coverage=foam.coverage*(1.f-sea.open);
     F foamLight=1;
     if(coastal::on()){
         // One look of foam for rivers, lakes and the sea; the waves only say how much there is, how old it is and which way it runs. Behind a breaker the water flows back out, and takes the foam along.
@@ -2141,7 +2227,7 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         // with twelve fixed courses, cut at a threshold: a honeycomb that looked the same everywhere.
         const F close=smooth(12.4f,1.08f,spread);
         const F crest=sea.height/hi(.03f,.25f*sea.energy)+2.4f*(froth(frame,9,q,spread)+froth(frame,10,q,spread)),edge_=4.0f-1.5f*smooth(.5f,7.f,sea.energy);
-        const F caps=close*smooth(1.34f,6.34f,depth)*smooth(.3f,1.5f,sea.energy)*(1.f-sea.shoreShare)*smooth(-.6f,1.1f,crest-edge_);
+        const F caps=close*(1.f-sea.open)*smooth(1.34f,6.34f,depth)*smooth(.3f,1.5f,sea.energy)*(1.f-sea.shoreShare)*smooth(-.6f,1.1f,crest-edge_);
         // The last run of each wave up the beach: a torn line that comes in
         // fast, slows down and drains to a net. Distances are metres along
         // the water, so flat and steep shores get lines of the same width.
@@ -2162,13 +2248,27 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
         }
         const F surf_=sat(sea.shoreFoam)*(1.f-sat(routed)),amount=1.f-(1.f-surf_)*(1.f-.6f*caps)*(1.f-swash),
             age=(surf_*sea.shoreAge+caps*1.4f+swash*drained)/hi(.0001f,surf_+caps+swash);
-        foam.coverage=foam.coverage*(1.f-close);
+        foam.coverage=foam.coverage*(1.f-close)*(1.f-sea.open);
         const auto w=whitewater::foam([&](int k,V o){auto layer=frame.layers[k];layer.kind=0;layer.salt=int32_t(uint32_t(layer.salt)+0x3ad90c41u);return sample<false>(layer,q+o,-frame.layers[k-1].origin).h*2.7027f;},
             [&](int k){return frame.layers[k].wavelengthMeters;},amount,age,run,norm(key()-n*dot(n,key())),spread);
         const F mine=w.cover*(.90f-.34f*smooth(.6f,7.f,age))*smooth(.0f,.006f,depth);
         foam.coverage=1.f-(1.f-foam.coverage)*(1.f-mine);foamLight=mix(F(1),w.shade,mine/hi(.001f,foam.coverage));
     }
     bool reefFoam=false;
+    if(any((sea.white>.00001f)&(sea.open>0.f))){
+        // White horses of the open sea: they sit where the waves of the sheet have just broken, and what they leave thins out to threads behind them.
+        // What the eye calls white is the fresh part on the highest crests (Monahan's stage A) and, the harder it blows, more of the older foam; the thin film round it is as good as clear.
+        const F there=whitewater::cover(sea.white,sea.foam,sea.foamKnown),bright=lo(there,whitewater::cover((.06f+.18f*smooth(.0015f,.02f,sea.white))*sea.white,sea.foam,sea.foamKnown)),old=1.f-bright/hi(.001f,there);
+        F mine=mask(bright*.86f,(sea.white>.00001f)&(sea.open>0.f));
+        const F fine=mask(smooth(.45f,.08f,spread),mine>.0005f);
+        if(any(fine>0.f)){
+            const V run=norm(SeaParcel::course(n,{sea.east,sea.north,F(0),F(0),F(0)})+d*.0001f)*.25f,q=sea.parcel;
+            const auto lace=whitewater::foam([&](int k,V o){auto layer=frame.layers[k];layer.kind=0;layer.salt=int32_t(uint32_t(layer.salt)+0x3ad90c41u);return sample<false>(layer,q+o,-frame.layers[k-1].origin).h*2.7027f;},
+                [&](int k){return frame.layers[k].wavelengthMeters;},sat(.7f*mine),1.f+6.f*old,run,norm(key()-n*dot(n,key())),spread);
+            const F torn=lace.cover*(.92f-.30f*old)*mix(F(1.f),sat(1.4f*mine),.7f);foamLight=mix(foamLight,lace.shade,fine*sea.open);mine=mix(mine,torn,fine);
+        }
+        foam.coverage=mix(foam.coverage,1.f-(1.f-foam.coverage)*(1.f-mine),sea.open);reefFoam=true;
+    }
     if(seaCaps()&&!coastal::on()&&frame.sea.weather.active){
         // White caps: on the highest crests, in groups, more of them the higher the sea; torn like the foam of rivers and drawn out by the wind. The old rule cut a sum of long waves at one threshold: flat bars with one tone.
         const F close=smooth(12.4f,1.08f,spread);
