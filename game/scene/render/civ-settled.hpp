@@ -67,7 +67,7 @@ inline void lie(civcity::Hits& h,const Town& town,const geo::Frame& f,const geo:
         const F grows=smooth(.36f,.72f,rain)*(1.f-.8f*parched)*smooth(.62f,.90f,rough)*(1.f-metal)*smooth(-4.f,5.f,c.temperature),dry=smooth(1.4f,.3f,under),
             wet=bare*(1.f-.8f*ways)*roof*(.16f+.16f*lee+.30f*seam)+wall*(1.f-dry)*(foot*(.22f+.22f*lee)+open*hi(0.f,lee)*(.08f+.22f*seam));
         if(const F area=mask(grows*wet,grows>.02f);any(mask(area,can)>.01f)){const F tuft=lumps(town,p,.047f,.047f,.047f,pixel,6);moss=patches(area,.5f*broad+.42f*fine+.30f*grit+.22f*tuft,near_)*.72f*(1.f-.6f*edge);}
-        const F beaten=smooth(-.1f,.6f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f)))),wetted=mask(smooth(.36f,.72f,rain)*(1.f-.8f*parched)*smooth(-3.f,4.f,c.temperature)*wall*(1.f-thin)*porous*open*(.2f+.8f*beaten),under<8.f);
+        const F beaten=smooth(-.1f,.6f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f),body))),wetted=mask(smooth(.36f,.72f,rain)*(1.f-.8f*parched)*smooth(-3.f,4.f,c.temperature)*wall*(1.f-thin)*porous*open*(.2f+.8f*beaten),under<8.f);
         if(any(mask(wetted,can)>.02f)){      // water that leaves a sill, a joint or the eaves takes its dirt down the wall in strands as wide as a finger to a hand; the side the rain comes from gets most, a strand with much water runs far
             const F strand=sat(.16f+1.9f*(.6f*lumps(town,p,.21f,4.1f,.21f,pixel,4)+.4f*lumps(town,p,.075f,2.3f,.075f,pixel,5))),far=hi(0.f,under-.06f)/(.35f+2.6f*strand);
             const F dirt=mask(.62f*wetted*strand/(1.f+far*far),can);give(h.colour[0],mix(take(h.colour[0]),F(.066f),dirt));give(h.colour[1],mix(take(h.colour[1]),F(.068f),dirt));give(h.colour[2],mix(take(h.colour[2]),F(.054f),dirt));}
@@ -78,7 +78,7 @@ inline void lie(civcity::Hits& h,const Town& town,const geo::Frame& f,const geo:
     }else{
         dust=V(town.place->dust[0],town.place->dust[1],town.place->dust[2]);
         if(body==4){      // the wind plasters rime on the walls that face it
-            const F windward=mix(smooth(.05f,.45f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f)))),F(.35f),thin);
+            const F windward=mix(smooth(.05f,.45f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f),body))),F(.35f),thin);
             const F needles=.5f*lumps(town,p,.052f,.052f,.052f,pixel,6)+.5f*lumps(town,p,.017f,.041f,.017f,pixel,7),shape=.22f*broad+.30f*fine+.36f*grit+.50f*needles;      // feathers of ice as long as a finger: a ragged edge, not a cloud
             const F grown=wall*sat(windward*(.16f+.5f*seam+.45f*edge+.40f*smooth(.22f,.02f,under))+.10f*seam);      // it begins at edges, seams and under sills, where the wind drops what it carries
             const F trodden=smooth(.90f,.97f,up)*(1.f-thin)*hi(smooth(.9f,.3f,absF(over)),smooth(1.f,1.4f,piece)*smooth(3.2f,2.4f,absF(over)));      // ways, and wide level floors lower than a door is high above the land, like decks: feet and brooms keep them clear, and the drifts at their edge the town draws itself

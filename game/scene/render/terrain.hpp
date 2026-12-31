@@ -1134,7 +1134,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     pattern.gain=gain;pattern.slope=pattern.slope-tilt;}
                 if(landcover::on()){const F ownKinds=volcano::enabled()&&frame.solved.count?soilKinds*volcano::wild(frame.solved,hit.dp,footprint):soilKinds;pattern.gain=mix(gainToday,pattern.gain,ownKinds);pattern.slope=mix(slopeToday,pattern.slope,ownKinds);}
                 if(!landcover::on()&&canyonstrata::on()){const F part=shareHere();if(any(part>0.f)){landcover9::Bed bedding;const bool bedded=canyonstrata::bed(frame,bedding);const auto o=landcover9::broken(frame,s,column,n,hit.dp,sqrtF(pixelMeters*footprint),k,part,canyonstrata::struck(frame,h,d,hit.t)-h,bedded?&bedding:nullptr);pattern.gain=mix(pattern.gain,landcover9::calm(pattern.gain,pixelMeters)*hi(o.light,mix(F(.90f),F(.66f),sat(visibility))),part);pattern.slope=pattern.slope-o.tilt*part;}}
-                if(any(s.wall.wall+s.wall.talus>.01f)){
+                if(any(s.wall.wall+s.wall.talus>0.f)){
                     // Bare rock, by the shape that rock-walls.hpp gave it: hard beds pale, soft ones dark, little light in cracks. Water that runs over the edge leaves dark streaks straight down: the point under a wall is the same from its top to its foot.
                     const F wide=sqrtF(pixelMeters*footprint),stands=hi(s.wall.wall*sat(column.rock),s.wall.talus*sat(1.f-column.grass-column.frost));const auto at=[&](double metres,int salt){return landcover9::field(frame,hit.dp,metres,salt,wide);};
                     const F streak=smooth(.05f,.60f,.55f*at(7.3,190)+.45f*at(2.1,191)+.35f*at(.6,192)+.25f*at(61.,193))*smooth(1.1f,2.2f,slope);

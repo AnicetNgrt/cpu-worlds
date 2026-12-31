@@ -36,9 +36,13 @@ template<int SIDE=1,bool grad=true> inline landcover9::Grain tails(const Frame& 
     constexpr float even=SIDE==1?1.1f:.85f;out.value=out.value*even;out.grad=out.grad*(even/metres);return out;
 }
 // The wind of the planet's three belts: from the east below 30 degrees and over 60, from the west between; it blows round what is steep and faster high up. Length: 0 to 1.
-inline V wind(V n,V slope,F above){
-    const F s=n.y,c=sqrtF(hi(1.e-6f,1.f-s*s)),two=2.f*s*c,six=sel(s<0.f,F(-1.f),F(1.f))*(3.f*two-4.f*two*two*two);      // sine of six times the latitude
-    const V east=V(n.z,F(0.f),0.f-n.x)*(1.f/c),pole=(V(0.f,1.f,0.f)-n*s)*(sel(s<0.f,F(-1.f),F(1.f))*(1.f/c)),blows=(pole*-.45f-east)*six;
+inline V wind(V n,V slope,F above,int body){
+    // Use the climate's pole for both the wind belts and the sun-facing
+    // side of a slope. Crust coordinates stay in the original frame.
+    constexpr auto axis=ephemeris::polar;
+    const V spin=body==0&&biosphere::seasonal()?V(float(axis.x),float(axis.y),float(axis.z)):V(0.f,1.f,0.f);
+    const F s=dot(n,spin),c=sqrtF(hi(1.e-6f,1.f-s*s)),two=2.f*s*c,six=sel(s<0.f,F(-1.f),F(1.f))*(3.f*two-4.f*two*two*two);      // sine of six times the latitude
+    const V east=cross(spin,n)*(1.f/c),pole=(spin-n*s)*(sel(s<0.f,F(-1.f),F(1.f))*(1.f/c)),blows=(pole*-.45f-east)*six;
     const F steep=dot(slope,slope),strong=lo(1.f,.35f+.5f*sqrtF(absF(six))+above*(1.f/6000.f));
     const V round=blows-slope*(dot(blows,slope)*(1.f/(.09f+steep)));return round*(strong/sqrtF(dot(round,round)+1.e-4f));
 }
@@ -46,7 +50,7 @@ inline V wind(V n,V slope,F above){
 inline F spare(const Ground& q,F share,F celsius,F above){
     const F s2=dot(q.slope,q.slope)+q.tilts,face=sqrtF(sq(q.face)+q.tilts*(q.pixel/(q.pixel+30.f)));
     return 6.f*share-LINE+lo(0.f,-2.f-celsius)+hi(0.f,-12.f-celsius)+LAPSE*above
-        -2.f*SUN*q.n.y*q.slope.y/sqrtF(1.f+s2)-STEEP*lo(2.f,sqrtF(s2))-FACE*sat((face-.8f)*(1.f/.9f));
+        -2.f*SUN*biosphere::latitude(q.n)*biosphere::latitude(q.slope)/sqrtF(1.f+s2)-STEEP*lo(2.f,sqrtF(s2))-FACE*sat((face-.8f)*(1.f/.9f));
 }
 inline F cover(const Ground& q,F degrees){
     const F steep=sqrtF(dot(q.slope,q.slope)+q.tilts)+q.ribs;
@@ -58,7 +62,7 @@ inline F cover(const Ground& q,F degrees){
 }
 // The small shapes at p, for the edge of the snow.
 inline void shape(Ground& q,const Frame& f,V p,F above){
-    const F steep=len(q.slope),cut=smooth(.45f,.85f,steep);const V fall=q.slope*(-1.f/hi(steep,.05f)),blows=wind(q.n,q.slope,above),aside=cross(q.n,blows);F ribs(0.f),group(1.f);V at=p;int salt=430;
+    const F steep=len(q.slope),cut=smooth(.45f,.85f,steep);const V fall=q.slope*(-1.f/hi(steep,.05f)),blows=wind(q.n,q.slope,above,f.id),aside=cross(q.n,blows);F ribs(0.f),group(1.f);V at=p;int salt=430;
     for(const Shape& k:LANES){
         salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,q.pixel)*cut;if(!any(seen>0.f))continue;
         const F rib=tails(f,p,fall*(1.05f*k.metres),k.metres,salt).value;ribs=ribs+k.most*seen*group*rib;group=group*mix(F(.5f),smooth(-.25f,.4f,rib),seen);
@@ -75,7 +79,7 @@ constexpr float LEE=7.f;            // metres less for a slope of 1 that the win
 constexpr Shape PATCHES[]={{95000.f,.20f},{33000.f,.21f},{11000.f,.34f},{3100.f,.28f},{830.f,.20f},{210.f,.13f},{64.f,.09f},{19.f,.045f},{5.7f,.018f},{1.6f,.006f}};
 inline F patches(const Frame& f,V p,V n,V slope,F above,F pixel,F tilts,F deep,F& lies){      // lies: metres of snow at this spot, less than 0 where the wind takes more than falls
     Ground q{n,slope};q.pixel=pixel;
-    const V blows=wind(n,slope*0.f,above),aside=cross(n,blows);V at=p;int salt=460;
+    const V blows=wind(n,slope*0.f,above,f.id),aside=cross(n,blows);V at=p;int salt=460;
     for(const Shape& k:PATCHES){
         salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,pixel);q.unseen=q.unseen+.16f*sq(k.most)*(1.f-seen*seen);if(!any(seen>0.f))continue;
         const F patch=(k.metres>1000.f?tails<2,false>(f,at,blows*(.85f*k.metres),k.metres,salt):tails<1,false>(f,at,blows*(.85f*k.metres),k.metres,salt)).value;q.heaps=q.heaps+k.most*seen*patch;at=at+aside*(patch*seen*(.2f*k.metres));
@@ -103,7 +107,7 @@ inline F frost(const Frame& f,V p,F pixel,F snow){
 // The skin of the snow where it lies deep: what the light sees of drifts, sastrugi and flakes, as a slope. sky: how much of the light from above comes down to it, less in the hollows and more on the crests. years: where nothing ever melts, weak winds carve too, year after year.
 inline V skin(const Frame& f,V p,V n,V slope,F above,F pixel,F deep,F& sky,float years){
     V tilt(0.f);sky=F(1.f);if(!any((deep>0.f)&(pixel<6.f)))return tilt;
-    const V blows=wind(n,slope,above),across=cross(n,blows);const F strong=len(blows);F crest(1.f);V at=p;int salt=440;
+    const V blows=wind(n,slope,above,f.id),across=cross(n,blows);const F strong=len(blows);F crest(1.f);V at=p;int salt=440;
     for(const Shape& k:SKIN){
         salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,pixel)*deep;if(!any(seen>0.f))continue;
         const auto g=tails(f,at,(k.metres>10.f?across:k.metres>1.f?blows:V(0.f))*(.75f*k.metres),k.metres,salt);at=at+across*(g.value*seen*(.15f*k.metres));

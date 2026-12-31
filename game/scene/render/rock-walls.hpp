@@ -116,14 +116,14 @@ template<bool grad> inline Face stand(const double* xyz,V p,V up,F h,const Lean&
     for(int k=0;k<5;k++)for(int twice=0;twice<2;twice++){
         const F mine=twice?smooth(.45f,.55f,thicker):1.f-smooth(.45f,.55f,thicker);if(!any(open*mine>0.f))continue;
         const F e=whole+float(twice);const F bedT=_mm512_scalef_ps(F(1.f).v,e.v),t=bedT*STEP[k],inv=1.f/t,d=t*WIDE,seen=smooth(.40f,.13f,footprint*inv*upright);
-        const F layered=rock.bedded+(1.f-rock.bedded)*.62f,fit=smooth(1.f,3.f,tall*inv),amount=open*mine*fit*LEDGE[k]*(.62f+.38f*rock.hard)*(k<2?F(1.f):smooth(k<3?.85f:1.f,k<3?1.5f:1.6f,S));      // thin ledges stay only where nothing covers them
+        const F layered=rock.bedded,fit=smooth(1.f,3.f,tall*inv),amount=open*mine*fit*LEDGE[k]*(.62f+.38f*rock.hard)*(k<2?F(1.f):smooth(k<3?.85f:1.f,k<3?1.5f:1.6f,S));      // thin ledges stay only where nothing covers them
         if constexpr(grad)out.rough=out.rough+amount*(1.f-seen)*sq(steep)*.22f;
         const F share_=amount*seen,shelf=share_*layered*ledges;if(!any(share_>0.f))continue;
         const int salt=int((0x3c6ef372u+unsigned(k)*0x1f83d9abu)&0x3fffffffu);const F split=smooth(1.5f,2.4f,S);      // where the wall is steep enough for cracks to stand open and slabs to fall
-        const F apart=(k<2?.02f:.05f)*split+(k<2?.30f:.70f)*sq(1.f-rock.bedded);      // layered rock: a bed runs on at one height from block to block, only its front is broken off; massive rock: columns stand apart
-        F jut,gap;V turned;blocks(d,addi(within_[twice],ivec(salt)),any(share_*(split+mask(F(1.f),apart>.02f))>0.f),jut,gap,turned);
+        const F apart=(k<2?.02f:.05f)*split+(k<2?.52f:.77f)*sq(1.f-rock.bedded);      // layered rock: a bed runs on at one height from block to block, only its front is broken off; massive rock: columns stand apart
+        F jut,gap;V turned;blocks(d,addi(within_[twice],ivec(salt)),any(share_*(split+apart)>0.f),jut,gap,turned);
         F deeper(0.f);I turns=ivec(0);if(rock.base!=0)counted(rock.base,t,deeper,turns);
-        const F broken=(k==0?0.f:k==1?.16f:.32f)*t*share_*cracks*(1.f-.35f*rock.bedded)*split;      // whole slabs are gone between the cracks: so far back, times the slope. The beds are cut from what is left, so that their tops stay level
+        const F broken=(k==0?.09f*sq(1.f-rock.bedded):F(k==1?.16f:.32f))*t*share_*cracks*(1.f-.35f*rock.bedded)*split;      // whole slabs are gone between the cracks: so far back, times the slope. The beds are cut from what is left, so that their tops stay level
         const F out_=sel(jut>0.f,F(.3f),F(1.f));F rate;const F torn=within(jut*out_*broken*whole_,t,rate);if constexpr(grad){const V more=turned*(out_*broken*whole_*rate);slope=slope+more;out.slope=out.slope+more;}moved(torn);
         const F z=(height-rock.start-dot(rock.dip,q))*inv-deeper+jut*apart,iz=floorF(z),in=z-iz;const I here=addi(toI(iz),muli(turns,-1));
         const auto top=[&](int j,I& q){q=hash(addi(muli(addi(here,ivec(j)),0x6b43a9b5),ivec(salt+313)));return F(float(j))+.12f+.76f*part(q,0);};
