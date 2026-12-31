@@ -227,6 +227,8 @@ class Releases:
                 self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'asked', 'answered')}, files)
         now = line(private, 'state')['round']
         target = live if live and self.ours(live) else next((c['commit'] for c in checks if c['passed']), None)
+        if target and target != now['commit'] and not subprocess.run(['git', '-C', TOP, 'merge-base', '--is-ancestor', target, now['commit']]).returncode:
+            target = None  # players went back to an older version. The round stays until a newer one than its own is live
         if target and code(target) != now['code']:
             checked = next((c['program'] for c in checks if c['commit'] == target), None)
             if (target, checked) not in self.bad:
