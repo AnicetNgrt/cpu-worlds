@@ -1080,6 +1080,7 @@ struct Arc {
     float soil=0.f,dSoil=0.f;        // 1 where the bed lies in loose ground, 0 on steep rock
     float spare=0.f,dSpare=0.f;      // how much wider the solver's bed is, in parts of the common width: its valley keeps that room
     law::Basin basin;      // derived at each station, outside the on-disk geometry
+    float shoal=0.f;       // extra length to the receiving sea over a shallow bar
     inline void resolve()const{
         auto& state=*section;
         if(!state.ready.load(std::memory_order_acquire))commit(state);
@@ -2050,6 +2051,7 @@ struct Tile {
             const auto b=Drain::yield(page.get(),(i-k.i*S)+(j-k.j*S)*S,pending).amount.basin;
             return b.rain>0.?b:law::Basin{a.flow,1.};
         };
+        bool extended=false;
         for(auto& a:arcs){
             const Vec p{float((double(a.base.x)-x)+a.rest.x),float((double(a.base.y)-y)+a.rest.y),float((double(a.base.z)-z)+a.rest.z)},e{p.x+a.length*a.along.x,p.y+a.length*a.along.y,p.z+a.length*a.along.z};
             const double q=a.flow,r=double(a.flow)+a.df,soil=1.-fade((std::abs(double(a.dz))/a.length-.12)/.25);
@@ -2061,6 +2063,23 @@ struct Tile {
             const double j0=a.jet*w0,j1=(double(a.jet)+a.dJet)*w1;
             const double o0=q+f*(l.open-q),o1=r+g*(h.open-r);
             a.spare=float(a.jet-j0);a.dSpare=float(a.dJet-(j1-j0));a.jet=float(j0);a.dJet=float(j1-j0);a.share=float(s0);a.dShare=float(s1-s0);a.soil=float(f);a.dSoil=float(g-f);a.flow=float(o0);a.df=float(o1-o0);
+            // The coarse drainage endpoint can fall on the dry side of the
+            // resolved beach. Continue only the last sea-level section
+            // across a subcell bar. The receiver keeps its lower floor.
+            // law::settle withdraws the stream as the actual bed submerges.
+            if(a.seaward&&g>.999&&o1>17.){
+                a.shoal=96.f;
+                // The largest chart dilation is sqrt(2). The archived
+                // 202 m guard still holds 64 m beyond this extra reach.
+                const float pad=1.42f*a.shoal;
+                a.x0-=pad;a.x1+=pad;a.y0-=pad;a.y1+=pad;extended=true;
+            }
+        }
+        if(extended&&!local.index.empty()){
+            // Restored geometry already has bins. Newly solved tiles build
+            // them once the physical sections are known.
+            local=Mesh<32,31>();wide=Mesh<128,176>();
+            local.build(arcs);wide.build(arcs);
         }
     }
 };
@@ -2176,7 +2195,7 @@ struct Chart{
             // its guard. Convert missing support back to metres in
             // the same coordinate system as the chart displacement.
             const float scale=std::sqrt(axis.a*axis.a+axis.b*axis.b)+.01f;
-            return (std::min(x,width-x)+174.f)/scale;
+            return (std::min(x,width-x)+63.f)/scale;
         };
         empty=std::max(0.f,std::min(distance(x,ax),distance(y,ay))-2.f);
         // The channel survey can span most of a tile. A dry camera
@@ -2203,7 +2222,7 @@ struct Chart{
                   (base.z-a.base.z)+(rest.z-a.rest.z)};
             auto project=[&](Vec v){return u.x*v.x+u.y*v.y+u.z*v.z;};
             float s=project(a.along);
-            float l=s-std::clamp(s,0.f,a.length);
+            float l=s-std::clamp(s,0.f,a.length+a.shoal);
             float r=std::max(0.f,std::abs(project(a.across))-bend);
             float lower=std::sqrt(l*l+r*r)-radius-1.f;
             if(lower<empty)empty=std::max(0.f,lower);
@@ -2655,6 +2674,7 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
         T bow=(1.f-t)*arc.k0-t*arc.k1+4.f*s*(arc.sweep+arc.curve*(2.f*t-1.f));
         T bend=s*bow;
         T along=projection-t*arc.length,across=u*b.x+v*b.y+h*b.z-bend;
+        if(arc.shoal>0.f)along=along-lower(nonnegative(along),arc.shoal);
         // Flatten each end cap along the chord. The terminal pool
         // still covers its own section but yields to a tributary that
         // already descends past the junction.
@@ -2800,7 +2820,7 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
                 coast=mouth*mouth*(3.f-2.f*mouth);
                 // Keep the emerged channel above every coastal pebble.
                 // Only the profile beyond sea level rejoins the ocean bed.
-                T a=confined((t*arc.estuary-1.f)*4.f);
+                T a=confined(((arc.shoal>0.f?station:t)*arc.estuary-1.f)*4.f);
                 marine=a*a*(3.f-2.f*a);
                 if constexpr(material){
                     coastSlope=mouth*(1.f-mouth)*(6.f/6.4f);
@@ -3343,9 +3363,18 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift,F blur){
     }
     float px=value(x),py=value(y);
     F extent=hi(absF(x-px),absF(y-py));
+    // A wide bin can serve its full 175 m in the interior. Only the
+    // part protruding past a tile boundary needs the smaller guard.
+    auto window=[](float x,float y){
+        auto gap=[](float p){
+            float u=p-std::floor(p*(1.f/width))*width;
+            return std::min(u,width-u);
+        };
+        return std::min(175.f,63.f+std::min(gap(x),gap(y)));
+    };
     const bool shifted=any(valid&(extent>175.f));
     if(shifted){
-        // A 176 m guard extends in both directions. Recenter only
+        // Recenter only
         // the search bin and check every active lane before sharing
         // it. Keep the physical samples in their original chart.
         constexpr int last=int(sizeof(F)/4)-1;
@@ -3353,7 +3382,7 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift,F blur){
         py=.5f*(py+component(y,last));
         extent=hi(absF(x-px),absF(y-py));
     }
-    if(!fold&&px> -320000.f&&px<320000.f&&py> -320000.f&&py<320000.f&&!any(valid&(extent>175.f))){
+    if(!fold&&px> -320000.f&&px<320000.f&&py> -320000.f&&py<320000.f&&(!any(valid&(extent>63.f))||!any(valid&(extent>window(px,py))))){
         int i=int(std::floor(px*(1.f/width))),j=int(std::floor(py*(1.f/width)));
         F a=x-float(i*width),b=y-float(j*width);
         if(!inland&&!trunks::present({c.face,c.i+i,c.j+j}))return {};
@@ -3398,7 +3427,7 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift,F blur){
         const int face=int(component(faces,lane));
         if(__builtin_popcount(pending)>=4&&std::abs(u)<320000.f&&std::abs(v)<320000.f){
             F extent=hi(absF(x-u),absF(y-v));
-            auto take=(extent<175.f)&(available>0.f);
+            auto take=(extent<window(u,v))&(available>0.f);
             if(fold){
                 take=take&(absF(faces-F(float(face)))<.5f)
                          &(absF(ix-component(ix,lane))<.5f)
