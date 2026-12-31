@@ -227,7 +227,7 @@ struct Eruptions {
                     place();
                 }
                 double base=radius+site.scalarHeight*1.e6;
-                root={i,j,m,layer,u*base,v*base,w*base,site.up,site.layers[layer].originTint*geo::lavamap::works(u,v,w)};
+                root={i,j,m,layer,u*base,v*base,w*base,site.up,site.layers[layer].originTint};
             }
             float heat=root.heat;
             if(heat<.017f)continue;
