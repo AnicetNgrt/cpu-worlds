@@ -52,7 +52,7 @@ void run_rivers(Piece& p, const Facts& f) {
     rules.smooth = 0, rules.country = 20'000, rules.beds = {{-1e9, 0.85}, {-4600, 0.4}, {-2000, 0.45}, {-1500, 0.3}, {0, 1.0}, {420, 0.06}, {1120, 0.7}, {1770, 0.06}, {2030, 0.5}, {2410, 0.06}, {2560, 0.7}, {2770, 0.06}, {3110, 0.5}, {3370, 0.06}, {3560, 0.5}, {4080, 0.4}};
   }
   cw::rivers(v, window, rules);
-  auto& mine = p.out("piece"); if (p.whole || v["piece"].empty()) std::ranges::fill(mine, 0.f); else { mine = v["piece"]; for (size_t i = 0; i < all; i++) if (p.part[i] != NOTHING) p.part[i] = mine[i] == window.piece ? MINE : LOOK; }  // the border has moved with the land
+  auto& mine = p.out("piece"); if (p.whole || v["piece"].empty()) std::ranges::fill(mine, 0.f); else { mine = v["piece"]; for (size_t i = 0; i < all; i++) if (p.part[i] != NOTHING) p.part[i] = mine[i] == window.piece ? MINE : other[i] > 0 ? LOOK : STRIP; p.strips = true; }  // the border has moved with the land
   auto& ground = v["ground"]; for (size_t i = 0; i < all; i++) ground[i] = start[i] + (ground[i] - start[i]) * open[i];
   auto &to = p.out("drains_to"); const auto& receiver = v["receiver"];  // on the face that owns the cell
 #pragma omp parallel for schedule(static)

@@ -1,6 +1,6 @@
-// Cuts the land of a globe into pieces for its rivers: cut <data> <planet> <coarse level> <fine level> <list>
+// Cuts the land of a globe into pieces for its rivers: cut <data> <planet> <coarse level> <fine level> <list> <ground>
 // A piece is a set of whole catchments of the coarse level that fits a window of 4096 x 4096 fine cells. A catchment that is too large, or that lies round a corner of the cube, is cut at a river cell:
-// its upper part is a piece of its own, runs first, and hands its water to the lower one. Reads drains_to and ground. Writes the field `piece` (0: open sea) and the list: number face x y bits [numbers before it].
+// its upper part is a piece of its own, runs first, and hands its water to the lower one. Reads drains_to and the ground that these rivers left, a field by the name <ground>. Writes the field `piece` (0: open sea) and the list: number face x y bits [numbers before it].
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -30,11 +30,11 @@ class Unfold {  // the place of a cell as another face counts it
   struct Side { int s = -1; Cell o{}; int64_t ax = 0, ay = 0, qx = 0, qy = 0; }; int64_t n; Side side[6][6];
 };
 int main(int argc, char** argv) try {
-  if (argc != 6) return fprintf(stderr, "usage: cut <data> <planet> <coarse level> <fine level> <list>\n"), 2;
+  if (argc != 7) return fprintf(stderr, "usage: cut <data> <planet> <coarse level> <fine level> <list> <ground>\n"), 2;
   const auto begun = std::chrono::steady_clock::now(); int planet = 0; while (planet < PLANETS && std::string(argv[2]) != NAME[planet]) planet++; if (planet == PLANETS) throw std::runtime_error("no such planet");
   const int fine = atoi(argv[4]), down = fine - atoi(argv[3]); if (down < 1 || down > 6) throw std::runtime_error("the fine level must be 1 to 6 finer");
-  World w(argv[1], Planet(planet), atoi(argv[3])); const Grid& g = w.grid; if (!w.has("drains_to") || !w.has("ground")) throw std::runtime_error("no drains_to or ground at the coarse level");
-  const auto way = w.field("drains_to"), ground = w.field("ground"); auto piece = w.field("cutting"); const Unfold unfold(g.n); const int64_t step = std::max(1, STEP >> down), window = (int64_t(1) << BITS) >> down, margin = std::max<int64_t>(SHORE, (EDGE >> down) + 1), widest = window - 2 * margin - step;
+  World w(argv[1], Planet(planet), atoi(argv[3])); const Grid& g = w.grid; if (!w.has("drains_to") || !w.has(argv[6])) throw std::runtime_error("no drains_to or ground at the coarse level");
+  const auto way = w.field("drains_to"), ground = w.field(argv[6]); auto piece = w.field("cutting"); const Unfold unfold(g.n); const int64_t step = std::max(1, STEP >> down), window = (int64_t(1) << BITS) >> down, margin = std::max<int64_t>(SHORE, (EDGE >> down) + 1), widest = window - 2 * margin - step;
   std::vector<int32_t> number(size_t(g.cells), -1); std::vector<int64_t> cell; for (int64_t i = 0; i < g.cells; i++) if (ground[size_t(i)] > 0) number[size_t(i)] = int32_t(cell.size()), cell.push_back(i);
   const size_t land = cell.size(); std::vector<int32_t> to(land, -1), left(land);  // the land cell it drains to; -1: the sea, or a hollow without a way out
   for (size_t k = 0; k < land; k++) { const int d = int(way[size_t(cell[k])]); if (d >= 0 && d < 8) to[k] = number[size_t(g.neighbour(cell[k], d))]; if (to[k] >= 0) left[size_t(to[k])]++; }

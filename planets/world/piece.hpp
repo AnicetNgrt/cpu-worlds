@@ -31,9 +31,18 @@ inline void shrink(const Grid& a, std::span<const float> in, const Grid& b, std:
     out[size_t(i)] = kind ? std::max_element(many.begin(), many.end(), [](auto& l, auto& r) { return l.second < r.second; })->first : float(sum / double(q * q)); }
 }
 
+// A field `down` levels coarser at this cell: smoothly through the four rows and columns round it, never beyond the four cells beside it; of a kind the cell it lies in
+inline float finer(const Grid& g, std::span<const float> f, Cell c, int down, bool kind) {
+  if (!down || kind) return f[size_t(g.index({c.face, c.x >> down, c.y >> down}))];
+  const auto curve = [](double t, double* k) { k[0] = t * (-0.5 + t * (1 - 0.5 * t)), k[1] = 1 + t * t * (-2.5 + 1.5 * t), k[2] = t * (0.5 + t * (2 - 1.5 * t)), k[3] = t * t * (-0.5 + 0.5 * t); };
+  const double wide = double(int64_t(1) << down), x = (double(c.x) + 0.5) / wide - 0.5, y = (double(c.y) + 0.5) / wide - 0.5; const int64_t a = int64_t(std::floor(x)), b = int64_t(std::floor(y)); double kx[4], ky[4], sum = 0, least = 1e30, most = -1e30; curve(x - double(a), kx), curve(y - double(b), ky);
+  for (int r = 0; r < 4; r++) for (int q = 0; q < 4; q++) { const double z = f[size_t(g.index(wrap(g.n, {c.face, a + q - 1, b + r - 1})))]; sum += kx[q] * ky[r] * z; if (r % 3 && q % 3) least = std::min(least, z), most = std::max(most, z); }
+  return float(std::clamp(sum, least, most));
+}
+
 class Piece {
  public:
-  std::string data; Grid grid; Cell corner; bool whole; int bits; int64_t side, cells; std::vector<uint8_t> part;
+  std::string data; Grid grid; Cell corner; bool whole; int bits; int64_t side, cells; std::vector<uint8_t> part; bool strips = false;  // strips: also writes what it worked out on the strip, for the next laws on the same machine
   Piece(std::string data, Planet planet, int level, Cell corner, int bits)
       : data(std::move(data)), grid(planet, level), corner(corner.face < 0 ? Cell{-1, 0, 0} : corner), whole(corner.face < 0), bits(whole ? 8 + level : bits), side(int64_t(1) << this->bits), cells(side * side * (whole ? 6 : 1)), part(size_t(cells), MINE), globe(size_t(cells)) {
 #pragma omp parallel for schedule(static)
@@ -79,15 +88,9 @@ class Piece {
   std::vector<std::string> outputs() const { std::vector<std::string> r; for (auto& [name, yes] : written) r.push_back(name); return r; }
   // The field of one level on these cells
   Floats read(const std::string& name, int level) {
-    Floats v(static_cast<size_t>(cells)); World& w = world(level); const Grid& g = w.grid; const auto f = w.field(name); const int down = grid.level - level; const double wide = double(int64_t(1) << down); const bool kind = is_kind(name);
+    Floats v(static_cast<size_t>(cells)); World& w = world(level); const auto f = w.field(name); const int down = grid.level - level; const bool kind = is_kind(name);
 #pragma omp parallel for schedule(static)
-    for (int64_t i = 0; i < cells; i++) {
-      const Cell c = grid.cell(owner(i));  // on the face that owns the cell, so that every window gets the same bytes
-      if (!down || kind) { v[size_t(i)] = f[size_t(g.index({c.face, c.x >> down, c.y >> down}))]; continue; }
-      const double x = (double(c.x) + 0.5) / wide - 0.5, y = (double(c.y) + 0.5) / wide - 0.5; const int64_t a = int64_t(std::floor(x)), b = int64_t(std::floor(y)); double kx[4], ky[4], sum = 0, least = 1e30, most = -1e30; curve(x - double(a), kx), curve(y - double(b), ky);
-      for (int r = 0; r < 4; r++) for (int q = 0; q < 4; q++) { const double z = f[size_t(g.index(wrap(g.n, {c.face, a + q - 1, b + r - 1})))]; sum += kx[q] * ky[r] * z; if (r % 3 && q % 3) least = std::min(least, z), most = std::max(most, z); }
-      v[size_t(i)] = float(std::clamp(sum, least, most));
-    }
+    for (int64_t i = 0; i < cells; i++) v[size_t(i)] = finer(w.grid, f, grid.cell(owner(i)), down, kind);  // on the face that owns the cell, so that every window gets the same bytes
     return v;
   }
   void keep_middle() {  // a quarter of the window on each side is only its strip
@@ -97,7 +100,7 @@ class Piece {
     for (auto& [name, yes] : written) { auto to = world(grid.level).field(name); const Floats& f = fields[name];
       if (name == "piece") if (const auto one = std::ranges::find(part, MINE); one != part.end()) for (int64_t i = 0; i < cells; i++) if (part[size_t(i)] == LOOK && to[size_t(at(i))] == f[size_t(one - part.begin())]) to[size_t(at(i))] = 0;  // land that the law gave to a neighbour
 #pragma omp parallel for schedule(static)
-      for (int64_t i = 0; i < cells; i++) if (part[size_t(i)] == MINE) to[size_t(at(i))] = f[size_t(i)]; }
+      for (int64_t i = 0; i < cells; i++) if (part[size_t(i)] == MINE || (strips && part[size_t(i)] == STRIP)) to[size_t(at(i))] = f[size_t(i)]; }
   }
 
  private:
@@ -105,6 +108,5 @@ class Piece {
   World& world(int level) { auto& w = worlds[level]; if (!w) w = std::make_unique<World>(data, grid.planet, level); return *w; }
   int64_t owner(int64_t i) const { return at(i) >= 0 ? at(i) : grid.index(wrap(grid.n, {corner.face, corner.x + i % side, corner.y + i / side})); }
   int from(const std::string& name) const { return level_of(name, grid.level); }
-  static void curve(double t, double* k) { k[0] = t * (-0.5 + t * (1 - 0.5 * t)), k[1] = 1 + t * t * (-2.5 + 1.5 * t), k[2] = t * (0.5 + t * (2 - 1.5 * t)), k[3] = t * t * (-0.5 + 0.5 * t); }
 };
 }  // namespace cw

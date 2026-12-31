@@ -38,7 +38,7 @@ Cover grow(const Land& land) {
 #pragma omp parallel for schedule(dynamic, 8)
   for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
     const size_t i = size_t(y) * n + x;
-    if (at(water, i, ground[i] < 0 ? 1.f : 0.f) > 0.3f || at(ice, i, 0) > 1) continue;
+    if (at(water, i, ground[i] < 0 ? 1.f : 0.f) > 0.3f || at(ice, i, 0) > 1 || (land.wanted && !land.wanted(i))) continue;
     const float slope = grade(i);
     const float gather = up.empty() ? 0 : step(0.1f * (std::log(2.f) * up[i] - std::log(float(cell) * std::max(slope, 1e-4f))) - 0.5f, 0.2f, 1);  // water gathers where much land drains through gentle ground (Beven and Kirkby 1979)
     // Where nothing was laid down, rock itself rots into about a metre of soil if the slope lets it lie, slower in the cold.
@@ -83,6 +83,7 @@ void plants_fine(Piece& p, const Facts& f) {
   if (!f.life || !f.rains()) return;
   life::Land land; land.n = int(p.side); land.cell = float(1.5707963267948966 * p.grid.radius / double(p.grid.n)); land.year = float(f.year * 86400); land.sun = {float(f.tilt * M_PI / 180), float(f.year), float(f.pressure), life::thrift(f.carbon)};
   land.latitude = [&](size_t i) { return float(p.latitude(int64_t(i))); };
+  land.wanted = [&](size_t i) { return p.part[i] == MINE; };
   const std::pair<const char*, std::vector<float>*> fields[] = {{"ground", &land.ground}, {"rain", &land.rain}, {"warmth", &land.warmth}, {"warmth_swing", &land.swing}, {"sunlight", &land.light}, {"water", &land.water}, {"wetness", &land.wet}, {"shore", &land.shore}, {"wash", &land.wash}, {"loose", &land.loose}, {"grain", &land.grain}, {"roundness", &land.worn}, {"catchment", &land.up}, {"flow_e", &land.flow_e}, {"flow_n", &land.flow_n}, {"ice", &land.ice}, {"snow", &land.snow}, {"snow_density", &land.density}};
   for (const auto& [name, to] : fields) if (to == &land.ground || to == &land.rain || to == &land.warmth || p.has(name)) *to = p.in(name);
   life::Cover made = life::grow(land);

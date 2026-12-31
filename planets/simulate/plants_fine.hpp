@@ -10,6 +10,7 @@ namespace life {
 struct Land {
   int n = 0; float cell = 0; Sun sun; float year = 0;  // m; s
   std::function<float(size_t)> latitude;               // radians
+  std::function<bool(size_t)> wanted;                  // cells to work out; the others are only looked at. None: all
   std::vector<float> ground, rain, warmth, swing, light, water, wet, shore, wash, loose, grain, worn, up, flow_e, flow_n, ice, snow, density;  // units of layers.def
 };
 struct Cover { std::vector<float> plant, cover, trees, height, health, age, soil, lichen, needles, shrubs; double land = 0, shares[KINDS] = {}; };  // land: cells that are neither water nor ice; shares: of the kinds on it, summed

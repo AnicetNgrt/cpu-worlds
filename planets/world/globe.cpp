@@ -4,8 +4,6 @@
 //                         globe from <other data> <data> <planet> <level> <field>...   takes fields that another World has, from its finest level: means, or smoothly between
 //                         globe copy <data> <planet> <level> <from> <to>           the same field under another name
 //                         globe change <data> <planet> <from> <to> <before> <after> <field>   field at level `to` += what changed at the coarser level `from`, smoothly
-//                         globe runoff <data> <planet> <level>                     from rain and evaporation (mm a year): runoff, thirst (what a lake loses beyond its rain) and storm (short floods from hills), m a year
-//                         globe sea <data> <planet> <level>                        ground = ground_start, water = how deep it lies under 0, no ice: where the laws start
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -41,14 +39,5 @@ int main(int argc, char** argv) try {
     return std::filesystem::remove(wide.path(step)), 0;
   }
   if (what == "copy" && argc == 7) { World w(argv[2], planet(3), atoi(argv[4])); if (!w.has(argv[5])) throw std::runtime_error(std::string("there is no ") + argv[5]); return shrink(w.grid, w.field(argv[5]), w.grid, w.field(argv[6]), false), 0; }
-  if (what == "runoff" && argc == 5) { World w(argv[2], planet(3), atoi(argv[4])); for (const char* f : {"rain", "evaporation"}) if (!w.has(f)) throw std::runtime_error(std::string("there is no ") + f); const auto rain = w.field("rain"), dry = w.field("evaporation"); auto off = w.field("runoff"), thirst = w.field("thirst"), storm = w.field("storm");
-#pragma omp parallel for schedule(static)
-    for (int64_t i = 0; i < w.grid.cells; i++) { const size_t k = size_t(i); const double r = std::max(1.f, rain[k]), e = std::max(1.f, dry[k]), d = e / r, t = std::clamp((0.65 - 1 / d) / 0.45, 0.0, 1.0);  // Budyko's curve, as in the game's yearly-rain.hpp
-      off[k] = float(std::max(1e-3, r * (1 - std::sqrt(d * std::tanh(1 / d) * (1 - std::exp(-d)))) / 1000)), thirst[k] = float((e - r) / 1000), storm[k] = float(r / 1000 * (0.22 + 0.9 * t * t * (3 - 2 * t))); }
-    return 0; }
-  if (what == "sea" && argc == 5) { World w(argv[2], planet(3), atoi(argv[4])); if (!w.has("ground_start")) throw std::runtime_error("there is no ground_start"); const auto a = w.field("ground_start"); auto b = w.field("ground"), c = w.field("water"); w.field("ice");
-#pragma omp parallel for schedule(static)
-    for (int64_t i = 0; i < w.grid.cells; i++) b[size_t(i)] = a[size_t(i)], c[size_t(i)] = std::max(0.f, -a[size_t(i)]);
-    return 0; }
-  return fprintf(stderr, "usage: globe facts <planet> | finer <data> <planet> <level> <field>... | coarser <data> <planet> <from> <to> <field>... | from <other data> <data> <planet> <level> <field>... | copy <data> <planet> <level> <from> <to> | change <data> <planet> <from> <to> <before> <after> <field> | runoff <data> <planet> <level> | sea <data> <planet> <level>\n"), 2;
+  return fprintf(stderr, "usage: globe facts <planet> | finer <data> <planet> <level> <field>... | coarser <data> <planet> <from> <to> <field>... | from <other data> <data> <planet> <level> <field>... | copy <data> <planet> <level> <from> <to> | change <data> <planet> <from> <to> <before> <after> <field>\n"), 2;
 } catch (const std::exception& e) { return fprintf(stderr, "%s\n", e.what()), 1; }
