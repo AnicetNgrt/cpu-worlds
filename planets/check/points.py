@@ -10,7 +10,7 @@
                                                          shuffled; each pair goes to 4 judges, OUT/1, OUT/2 ... (4, or 8 when many changed: up to 50 pairs a judge). The rest did not change, whatever judges say of it
   points.py prefer KEY ANSWERS...                        which version the judges of pairs took: one JSON a judge, {"01": {"better": "upper", "sure": 3, "why": "...", "upper_fault": "...", "lower_fault": "..."}, ...}
   points.py worst RESULT OUT.jpg [N]                     the worst pictures as one sheet, with what gives them away"""
-import argparse, collections, concurrent.futures, json, os, pathlib, random, subprocess, sys
+import argparse, collections, concurrent.futures, json, math, os, pathlib, random, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -156,8 +156,9 @@ def pairs(out, key, before, after, judges):
     both = sorted(old.keys() & new.keys())
     def camera(p):
         c = json.loads((p.parent / 'cameras' / f'{p.stem}.json').read_text())
-        return [n for v in c.values() for n in (v if isinstance(v, list) else [v])]
-    moved = [name for name in both if max(abs(a - b) for a, b in zip(camera(old[name]), camera(new[name]))) > 1e-7]      # new land or weather gave the point another place or hour: no pair. 10 cm is none
+        return [x / math.hypot(*c['eye']) for x in c['eye']] + [x for k in ('forward', 'right', 'up') for x in c[k]] + [c['t'], c['body']]
+    # New land or weather gave the point another place or hour: no pair. The eye keeps its height over the ground, so it may rise and sink with it. 1e-7 is 1 m on the ground
+    moved = [name for name in both if max(abs(a - b) for a, b in zip(camera(old[name]), camera(new[name]))) > 1e-7]
     if moved:
         print('left out, their place or hour moved:', *moved)
     both = [name for name in both if name not in moved]
