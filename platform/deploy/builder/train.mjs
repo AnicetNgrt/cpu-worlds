@@ -1,9 +1,9 @@
 // The hourly train: the newest commit of main goes to all players when it has passed. The systemd timer cpuw-train starts it every hour, one at a time.
-//   train.mjs prepare       the version players have is loaded on the free VMs too and flown to ten places there, once. It lies there as the reserve until a new version needs the VMs
+//   train.mjs prepare       the version players have is loaded on the free VMs too and flown to eleven places there, once. It lies there as the reserve until a new version needs the VMs
 // Everything but the move runs through the spare gateway: a test on the front costs the players pictures.
 //   train.mjs go [COMMIT]   the newest main, or COMMIT, to leave a bad one out. At its end it prepares the next one
-// All that needs no answer of the benchmark runs beside its flights: build, load, ten places, controls, the move. So players have a version a few minutes after its last flight.
-// Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks) and the cycles they cost against the version players have; ten places
+// All that needs no answer of the benchmark runs beside its flights: build, load, eleven places, controls, the move. So players have a version a few minutes after its last flight.
+// Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks) and the cycles they cost against the version players have; eleven places
 // under the same sun and on the same VMs as that version, together at least LEAST of its pictures per second, and none DEARER in cycles per picture, both measured again before it is a no;
 // a test player who walks, turns, climbs and rides as before (controls.mjs), and one who keeps the place through the move. A sheet shows all places, old beside new, in
 // ~/cpuw/trains/COMMIT/sheet.jpg.

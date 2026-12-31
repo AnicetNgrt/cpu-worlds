@@ -8,6 +8,7 @@ const say = (...a) => { const l = new Date().toISOString().slice(11, 19) + ' ' +
 const sleep = ms => new Promise(r => setTimeout(r, ms)), get = u => fetch(u, {signal: AbortSignal.timeout(4000)}).then(r => r.json()), health = s => get(`http://10.88.0.2:${8101 + s}/health`);
 const route = () => LINK === 'test' ? readFileSync(H + '/test-route', 'utf8') : execFileSync('ssh', ['-i', process.env.HOME + '/.ssh/cpuw', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', 'user@10.88.0.4', 'cat cpuw/route'], {timeout: 8000}).toString();
 const version = s => { try { return JSON.parse(readFileSync(`${H}/slot${s}.json`, 'utf8')).version; } catch { return null; } };
+const lost = h => h.drawing?.lost ?? h.sharing?.poly?.guard?.deaths ?? 0; // a dealer of tiles counts them itself, versions before it in the guard
 let slot = null, down = 0, few = 0, deaths = 0, seen = new Map;
 async function back(why) {
   say('ALL BACK', why);
@@ -18,7 +19,7 @@ for (let k = 0; ; k++) {
   const t = Date.now();
   if (k % 3 === 0 || slot === null) try {
     const m = route().match(/^tcp \S+ 810([123])$/m), now = m ? +m[1] - 1 : 'live';
-    if (now !== slot) { say('the link leads to', now, version(now) ?? 'the old game', {vms: now === 'live' ? 0 : (await health(now)).nodes.length}); slot = now; down = few = 0; deaths = now === 'live' ? 0 : (await health(now)).sharing?.poly?.guard?.deaths ?? 0; seen = new Map; }
+    if (now !== slot) { say('the link leads to', now, version(now) ?? 'the old game', {vms: now === 'live' ? 0 : (await health(now)).nodes.length}); slot = now; down = few = 0; deaths = now === 'live' ? 0 : lost(await health(now)); seen = new Map; }
   } catch (e) { say('router:', e.message.slice(0, 120)); }
   if (slot === 'live' || slot === null) { await sleep(3000); continue; }
   let h; try { h = await health(slot); down = 0; } catch (e) { say('gateway:', e.message); if (++down >= 4) await back('the gateway does not answer'); }
@@ -41,7 +42,7 @@ for (let k = 0; ; k++) {
       if (k % 20 === 0) say(id, 'pictures/s last minute', rate.toFixed(2), 'longest wait so far', (p.gap / 1000).toFixed(1), 's', 'VMs', s.elastic?.active, 'of', h.nodes.length, 'lost by hosts', h.nodes.map(n => n.vcpu?.lost));
     }
     if (flying && 2 * Math.max(waiting, slow) > flying) { await back(`${Math.max(waiting, slow)} of ${flying}: ${why}`); continue; }
-    if (h.sharing?.poly?.guard?.deaths > deaths) { deaths = h.sharing.poly.guard.deaths; say('A DRAWING VM WAS LOST', deaths, 'suspects', h.sharing.poly.guard.suspects); }
+    if (lost(h) > deaths) { deaths = lost(h); say('A DRAWING VM WAS LOST', deaths, 'suspects', h.sharing?.poly?.guard?.suspects); }
     if (k % 300 === 0) say('open', version(slot), 'came', seen.size, 'VMs', h.nodes.length, 'old game has', (await get('http://10.88.0.4:8088/health').catch(() => ({}))).pilots);
   }
   await sleep(Math.max(50, 1000 - (Date.now() - t)));

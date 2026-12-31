@@ -12,7 +12,7 @@
 //   game.mjs add SLOT BANK...  more banks for the version that runs there. It must be the version this file belongs to
 //   game.mjs ready SLOT        waits until all its banks draw
 //   game.mjs through SLOT spare|front   the drawing VMs of a slot draw for the gateway on the spare VM, for tests that cost the players nothing, or for the front again. `turn` brings them back itself
-//   game.mjs places SLOT [NAME [SUN [PLACE...]]]  flies to ten places on it in Chrome, or to these: a picture of each and what it costs, in ~/cpuw/pictures
+//   game.mjs places SLOT [NAME [SUN [PLACE...]]]  flies to eleven places on it in Chrome, or to these: a picture of each and what it costs, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. SLOT `back`: to the version before, wherever it is loaded. `live`: the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
 //                              and a VM that loses too much time to its host is exchanged while nobody flies
@@ -337,7 +337,7 @@ async function ready(slot, limit = 900) {
 // A test player and a real one on the same gateway VM disturb each other: once all lines to the drawing VMs went from 3 to 170 ms, and the player waited 3 s for a picture.
 // So for the tests the drawing VMs of a slot find the spare VM under the address of the front. They connect again and keep everything they have loaded. A restart of a VM ends it
 async function through(slot, where) {
-  const {banks, ...there} = read(slot), to = where === 'spare' ? book.spare : front, ports = [9443, 9445, 9450].map(p => p + 100 * slot), run = `/run/systemd/system/cpuw-gateway${slot}.service.d`;
+  const {banks, ...there} = read(slot), to = where === 'spare' ? book.spare : front, ports = [9443, 9445, 9446, 9450].map(p => p + 100 * slot), run = `/run/systemd/system/cpuw-gateway${slot}.service.d`;
   if (!to || !['spare', 'front'].includes(where)) throw Error('through SLOT spare|front, and a spare gateway');
   if (to !== front && await serving('link') === slot) throw Error('The players stay on the front');
   if (gate(slot) === to) return;
@@ -358,10 +358,10 @@ async function through(slot, where) {
   await ready(slot, 120);
 }
 
-// ---- ten places, as a player sees them
-const PLACES = ['sledge-town', 'garden-town', 'moon-capital', 'ocean-capital', 'monolith-street', 'canyon-rim', 'gorge', 'pass-town', 'cloud-ring', 'rock-island'];
+// ---- eleven places, as a player sees them
+const PLACES = ['sledge-town', 'garden-town', 'moon-capital', 'ocean-capital', 'monolith-street', 'canyon-rim', 'gorge', 'pass-town', 'cloud-ring', 'rock-island', 'harbour-ship']; // the ship stands before the edge of the air, seen from outside: once only it was drawn wrong, and no other place showed it
 // SUN, in seconds since 1970, says when the sun stands as it does in these pictures. A later moment than now. Light changes the cost, so two versions get the same SUN.
-async function places(slot, name = `places-${slot}`, sun, ...only) { // ONLY: these places instead of all ten
+async function places(slot, name = `places-${slot}`, sun, ...only) { // ONLY: these places instead of all
   const {banks} = read(slot), out = `${HOME}/pictures/${name}`;
   if (sun) await sunlit(slot, +sun);
   writeFileSync(out + '.json', JSON.stringify(await measure(url(slot), banks, only.length ? only : PLACES, out, {stop: () => spared(slot)})));
