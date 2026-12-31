@@ -22,6 +22,7 @@ STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next
 HAD = 2  # versions that players had last, whose pictures the queue never deletes: a step back is normal
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
+STAGE = {}  # {language: what its build waits for}, for the log
 PLUG = 180  # seconds that a plug stays at most
 PLUGS = 300  # of them at once
 REST = 300  # seconds after a batch with fewer than one in ten on other hosts, until a big one is tried again
@@ -153,18 +154,19 @@ def stop(vm, language, but=''):
 
 def program(private, language, commit, at_port='-'):
     """Builds a language's program for a version of the game, with benchmark/ and ports/ of main, and puts it on the queue's VM. Each language has a build VM of its own, so none waits for another."""
+    STAGE[language] = 'the build before'
     began, vm, at = time.time(), private['BENCH_CHECK_VM' if language == 'cpp' else f'BENCH_BUILD_VM_{language.upper()}'], f'bench/at/{language}'
     if language != 'cpp':
         stop(vm, language, f'{commit} {at_port}')  # what a keeper before this one began for a version that does not matter any more
     boat('ssh', vm, f'mkdir -p bench && flock bench/{language}.lock true')  # a build that a keeper before this one began still reads its source
-    free = time.time()
+    free, STAGE[language] = time.time(), 'its source'
     send(private, vm, commit, ['game'], at)
     send(private, vm, git('rev-parse', 'HEAD').strip(), ['benchmark', 'ports'], at)
-    sent = time.time()
+    sent, STAGE[language] = time.time(), 'C++' if language == 'cpp' else 'its build'
     made = json.loads(boat('ssh', vm, f'echo {commit} {at_port} $$ > bench/{language}.builds; python3 {at}/benchmark/line.py make /home/user/{at} {language}; r=$?; rm -f bench/{language}.builds; exit $r').strip().splitlines()[-1])
     line(private, 'library', language, made['library'])
     sha = made['program']
-    built = time.time()
+    built, STAGE[language] = time.time(), 'the way to the queue'
     boat('ssh', vm, f"rsync -a -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes' ~/bench/programs/{sha} 'user@[{address(private['BENCH_VM'])}]:bench/programs/'")
     print(f'{language} for {commit}: waited {free - began:.0f} s for the build before, its source was there in {sent - free:.0f}, built in {built - sent:.0f}, on the queue in {time.time() - built:.0f}', flush=True)
     return sha
@@ -199,6 +201,7 @@ class Releases:
 
     def __init__(self):
         self.jobs, self.told, self.bad, self.checked, self.sent = {}, {}, {}, 0, None  # jobs: threads by name; bad: {what did not build: why}
+        self.said, self.asking = 0, None  # when the log told last what a check waits for; the version whose check is being prepared
         self.had = []  # the last HAD versions that players had, the newest first
         self.trouble = {}  # what failed when it was last tried: it stands in the alarm
         self.building = {}  # {language: the version that its program is being built for}
@@ -266,6 +269,7 @@ class Releases:
                 self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, **(c['pictures'] or {})}, files)
                 if c['passed'] is not False and c['against'] and not c['pictures'] and c['commit'] not in self.compared and self.begin('sheets', self.sheets, private, c['commit'], c['against']):
                     self.compared.add(c['commit'])
+        self.tell(private, checks)
         now = line(private, 'state')['round']
         had = {t.get('version') for t in turns if t['since'] < minute}  # the newest of these: when players go back to an older version, the round does not
         target = max((v for v in had if v and self.ours(v)), key=lambda v: int(git('show', '-s', '--format=%ct', v)), default=None) or next((c['commit'] for c in checks if c['passed']), None)
@@ -295,6 +299,20 @@ class Releases:
                     self.begin(l, self.join, private, l, commit, at)
                     break
 
+    def tell(self, private, checks):
+        """Says in the log, twice a minute, what the checks wait for that have no answer yet."""
+        if time.time() - self.said < 30:
+            return
+        self.said, waits = time.time(), []
+        if self.asking and self.jobs['check'].is_alive():
+            stage = STAGE.get('cpp', 'its source')
+            made = boat('ssh', private['BENCH_CHECK_VM'], 'cat bench/build/cpp.made 2>/dev/null; true').strip() if stage == 'C++' else ''
+            maps = 'maps' in self.jobs and self.jobs['maps'].is_alive()
+            waits.append(f"{self.asking} for {stage}{made and ', ' + made}{' and its maps' * maps}")
+        waits += [f"{c['commit']} for its flights, {c['flown']} of {c['of']} are there" for c in checks if c['passed'] is None]
+        if waits:
+            print(f"{time.strftime('%H:%M:%S', time.gmtime())} checks wait: {'; '.join(waits)}", flush=True)
+
     def ours(self, commit):
         """Whether players have a version of this repository, and not the old game."""
         return subprocess.run(['git', '-C', TOP, 'cat-file', '-e', f'{commit}:game/data.json'], capture_output=True).returncode == 0
@@ -310,6 +328,8 @@ class Releases:
 
     def check(self, private, commit, asked, live):
         print(f'{commit}: its check begins, {time.time() - asked:.0f} s after it was asked for', flush=True)
+        STAGE.pop('cpp', None)
+        self.asking = commit
         more = {}  # flights that are flown many times, from lines like "lookout-ark 50"
         said = boat('ssh', private['BUILDER_VM'], f'cat ~/cpuw/checks/{commit}.ask')
         for flight, times in re.findall(r'^([a-z0-9-]+) +(\d+)\s*$', said, re.M):
