@@ -18,7 +18,7 @@ import emit
 ODIN = '/opt/cpuw/odin/odin'
 UNITS = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate')) + '/units'
 KEEP = os.path.expanduser(os.environ.get('CPUW_ODIN', '~/cpuw-odin'))
-FLAGS = ['-file', '-build-mode:obj', '-no-entry-point', '-bedrock', '-thread-count:1', '-o:speed', '-use-single-module', '-reloc-mode:pic', '-integer-division-by-zero:zero', '-no-bounds-check', '-ignore-warnings', '-microarch:x86-64-v4']
+FLAGS = ['-file', '-build-mode:obj', '-no-entry-point', '-bedrock', '-thread-count:1', '-o:speed', '-use-single-module', '-reloc-mode:pic', '-integer-division-by-zero:zero', '-no-bounds-check', '-ignore-warnings', '-microarch:znver4']
 SIZE = 30_000  # ops in one source file
 
 

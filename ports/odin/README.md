@@ -32,3 +32,4 @@ The whole renderer runs in Odin, also the part that is written in Rattle for the
 - `"contextless"` and `"odin"` pass `#simd[16]` numbers through memory, `"fast"` and `"c"` in registers. For the whole renderer it makes no difference in cycles.
 - `min` and `max` of the game are comparisons with a choice. Written as `simd_select(simd_lanes_gt(a, b), a, b)` they become one instruction, as chains of `? :` on single numbers they become masks and moves.
 - In the walk through a tree the choice of the next box stays a branch. Chosen by masks it takes fewer instructions but more cycles, for the processor cannot fetch the next box before the comparison is finished.
+- `-microarch:x86-64-v4` copies a struct in halves of 32 bytes. Whoever reads 64 bytes of it right after waits for the store to end. `znver4` copies 64 bytes at a time: `material` has 2 such halves instead of 716. The player needs Zen 4 or newer for it.
