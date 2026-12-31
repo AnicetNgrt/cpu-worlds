@@ -1219,10 +1219,11 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                 land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),smooth(2140.f,1274.f,hit.t*1.e6f),s.snow,s.bank);
                 {const F rest=1.f-s.coral*s.washed;land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
                 if(any(land.share>0.f)){
-                    const F old=1.f-land.shape,plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
+                    // Two colours stand for one ground: `albedo` with its plants, `exposed` as it lies under standing trees. Close by, both leave the grass its own colour, or cells with and without a tree would show as squares.
+                    const F old=1.f-land.shape,grass=sat(column.grass),plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share,land.shape);const V root=terrestrial::rootPower(land.bare.colour);
                     bareSand=hi(bareSand*old,land.dune);dryLand=dryLand*old;
                     column.trees=column.trees*old;column.crowns=column.crowns*old;column.grass=column.grass*old;column.frost=column.frost*old;
-                    column.albedo=mix(column.albedo,root,mine);exposed=mix(exposed,root,land.share);column.soil=mix(column.soil,root,land.share);column.bedrock=mix(column.bedrock,root,land.share);
+                    column.albedo=mix(column.albedo,root,mine);exposed=mix(exposed,root,mix(land.share*(1.f-grass),land.share,land.shape));column.soil=mix(column.soil,root,land.share);column.bedrock=mix(column.bedrock,root,land.share);
                 }
             }
             if(!waterOnly&&id==0){      // snow lies over the small bumps of the ground and has shapes of its own
