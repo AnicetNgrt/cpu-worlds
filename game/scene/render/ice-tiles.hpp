@@ -232,10 +232,10 @@ struct Scene {
             Xi=fx=X;Yi=fy=Y;if(any(maybe)){
             const F one=wide/hi(1.e-6f,slope),x=X+cx*one*2.5f,y=Y+cy*one*2.5f,rise=sheet.height(x,y,wide,maybe)-H;
             // What lies right at the edge above a drop is top: all ice, not the mean of ice and water, level, and lit as the top is.
-            fx=X-cx*one*2.5f;fy=Y-cy*one*2.5f;const F front=sheet.height(fx,fy,wide,maybe);const Mask wet=front<lo(.05f,.2f*(H+hi(0.f,rise))),brim=maybe&(wet|(H-front>2.f)),wall=maybe&(rise>sel(brim,px*.25f+.02f,px+.1f)),ledge=brim&no(wall),in=wall|ledge;
-            side=wall&wet;tilt=sel(ledge&(H>2.f),F(0),F(1));H=sel(ledge,H+hi(0.f,rise),H);fx=sel(wall,fx,sel(ledge,x,X));fy=sel(wall,fy,sel(ledge,y,Y));Xi=sel(in,x,X);Yi=sel(in,y,Y);steep=mask(hi(mask(F(1),side),smooth(.6f,1.2f,rise/px)*smooth(4.f,8.f,rise)),wall);
+            fx=X-cx*one*2.5f;fy=Y-cy*one*2.5f;const F front=sheet.height(fx,fy,wide,maybe),whole=H+hi(0.f,rise)-front;const Mask wet=front<lo(.05f,.2f*(H+hi(0.f,rise))),brim=maybe&(wet|(H-front>2.f)),wall=maybe&(rise>sel(brim,px*.25f+.02f,px+.1f)),ledge=brim&no(wall),in=wall|ledge;
+            side=wall&wet;tilt=sel(ledge&(H>2.f),F(0),F(1));H=sel(ledge,H+hi(0.f,rise),H);fx=sel(wall,fx,sel(ledge,x,X));fy=sel(wall,fy,sel(ledge,y,Y));Xi=sel(in,x,X);Yi=sel(in,y,Y);steep=mask(hi(mask(F(1),side),smooth(.6f,1.2f,whole/px)*smooth(4.f,8.f,whole)),wall);
             // Which way a wall looks. Cells tell it too roughly for a high one, so its edge is asked itself.
-            if(any(wall)){const Mask high=wall&(rise>2.f);if(any(high)){const F c=begin.share(X,Y);const auto edge=[&](float ex,float ey){F w,q,d;field.tall(X+ex,Y+ey,c,F(.5f),w,q,nullptr,&d);return d;};cx=sel(high,edge(3,0)-edge(-3,0),cx);cy=sel(high,edge(0,3)-edge(0,-3),cy);}
+            if(any(wall)){const Mask high=wall&(whole>2.f);if(any(high)){const F c=begin.share(X,Y);const auto edge=[&](float ex,float ey){F w,q,d;field.tall(X+ex,Y+ey,c,F(.5f),w,q,nullptr,&d);return d;};cx=sel(high,edge(3,0)-edge(-3,0),cx);cy=sel(high,edge(0,3)-edge(0,-3),cy);}
                 const F to=1/hi(1.e-6f,sqrtF(sq(cx)+sq(cy)));nx=mask(F(0)-cx*to,wall);ny=mask(F(0)-cy*to,wall);
                 const F beyond=hi(wide*2.5f,F(6.5f));fx=sel(high,X+nx*beyond,fx);fy=sel(high,Y+ny*beyond,fy);}}}
         F sum[15];for(auto& q:sum)q=F(0);const I k=Sheet::level(broad,share);const float* hs=Store::all().height;const int* ws=reinterpret_cast<const int*>(Store::all().paint);
@@ -271,7 +271,8 @@ struct Scene {
         // The engine's one light field: both suns after air, cloud and the shadow of other planets, sky and ground. Night and eclipse come with it.
         static thread_local foliage::Field air;air.at(up,hi(7790.f,lo(400.f,H)+7790.f),seconds,eclipse,px);const V beam=air.primary?air.keyLight*smooth(-.007f,.009f,rise):V(0.f),second=air.warm?air.red:V(0.f);const F rise2=dot(up,peri::sunlight()),facing2=sat(dot(n,peri::sunlight()))*smooth(-.007f,.009f,rise2);
         // Its normal is turned to the eye for the look of a wall, but the sun meets it as it stands.
-        const F slant=sel(q.found&(sq(q.nx)+sq(q.ny)>.5f),q.nx*dot(sun,east)+q.ny*dot(sun,north),dot(n,sun)),dir=sat(slant)*lit,wrap=sat(.5f*slant+.5f)*lit*.16f;
+        const F slant=sel(q.found&(sq(q.nx)+sq(q.ny)>.5f),q.nx*dot(sun,east)+q.ny*dot(sun,north),dot(n,sun));lit=lit*mix(F(1),smooth(-.05f,.10f,slant),q.steep);      // a wall that looks away from the sun is in its own shade up to its brim
+        const F dir=sat(slant)*lit,wrap=sat(.5f*slant+.5f)*lit*.16f;
         const F side=sat(1-dot(n,up)*1.25f),blue=sat(q.blue*.75f+side*.42f+q.wall*.25f);
         V white(.765f,.800f,.835f),deep(.22f,.46f,.58f),young(.115f,.150f,.170f);V base=mix(white,deep,blue*sel(px<25.f,F(1),F(.35f)));base=base*(1-.07f*sat(1-q.high))*(.9f+.2f*q.tone);
         const F newIce=sat(q.thin*(1-q.cover));base=mix(base,young,newIce);
