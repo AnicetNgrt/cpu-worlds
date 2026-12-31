@@ -13,10 +13,12 @@ import {SLOTS, back, flying, health, read, serving, url} from './game.mjs';
 
 const LINK = process.argv[2] ?? 'link', REST = 60000, PAUSE = 120000, ASK = 250, ROUND = 2 * Math.PI / TURN * 1000; // ms
 const sleep = ms => new Promise(r => setTimeout(r, ms)), say = what => appendFileSync(HOME + '/warm.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n');
-// Where each drawing VM of a slot has drawn. A VM works at the moment of a look, or its last answer took another time than at the look before
+// Where each drawing VM of a slot has drawn. A gateway that deals out small pieces says how busy each VM was in the last second (`load`): the first looks still tell of the place before.
+// At one that hands out strips a VM works at the moment of a look, or its last answer took another time than at the look before
 async function noting(slot, version, place, act) {
-  const drew = new Set, last = new Map; let on = true;
-  const eyes = (async () => { for (; on; await sleep(200)) for (const n of (await health(slot).catch(() => ({nodes: []}))).nodes) { if (n.queue || last.has(n.id) && last.get(n.id) !== n.delayMs) drew.add(n.id); last.set(n.id, n.delayMs); } })();
+  const drew = new Set, last = new Map, begun = Date.now(); let on = true;
+  const works = n => n.load === undefined ? n.queue || last.has(n.id) && last.get(n.id) !== n.delayMs : n.load > .1 && Date.now() - begun > 1500;
+  const eyes = (async () => { for (; on; await sleep(200)) for (const n of (await health(slot).catch(() => ({nodes: []}))).nodes) { if (works(n)) drew.add(n.id); last.set(n.id, n.delayMs); } })();
   try { await act(); } finally { on = false; await eyes; appendFileSync(HOME + '/drawn.jsonl', JSON.stringify({at: Math.floor(Date.now() / 1000), slot, version, place, machines: [...drew].sort((a, b) => a - b)}) + '\n'); }
 }
 appendFileSync(HOME + '/drawn.jsonl', '');
