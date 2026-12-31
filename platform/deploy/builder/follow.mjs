@@ -1,5 +1,5 @@
 // For ever, as the service cpuw-follow: watches the version that LINK leads to, whichever slot it is in, once a second. Sends everybody back when most of those who fly
-// suffer: no whole picture for 30 s, or fewer than LEAST per second for a minute. One slow player among several moves nobody. Also when the gateway is silent or fewer than
+// suffer: no whole picture for 30 s, or fewer than LEAST per second for a minute, and leaving out the slow drawing VMs did not help. One slow player among several moves nobody. Also when the gateway is silent or fewer than
 // 5 drawing VMs are left. Back is the version before if it still draws, otherwise the old game. What it sees is in ~/cpuw/first-LINK.log, without names
 //   follow.mjs LINK LEAST
 import {execFileSync} from 'node:child_process'; import {appendFileSync, readFileSync} from 'node:fs';
@@ -16,6 +16,8 @@ async function back(why, slow) { // who only gets slow pictures never goes to a 
   for (const to of slow ? ['back'] : ['back', 'live']) try { say(execFileSync('node', [import.meta.dirname + '/game.mjs', 'turn', to, LINK, why, slow ? 'slow' : 'true'], {timeout: 30000}).toString().trim()); break; } catch (e) { say(e.message.slice(-300)); }
   slot = null;
 }
+// Slow pictures: first the VMs that hold them up go. True if some went, and the players get another minute
+const lighten = () => { try { const n = +execFileSync('node', [import.meta.dirname + '/game.mjs', 'lighten', LINK], {timeout: 30000}).toString().trim().split('\n').at(-1); say('SLOW VMs LEFT OUT', n); return n > 0; } catch (e) { say(e.message.slice(-300)); return false; } };
 for (let k = 0; ; k++) {
   const t = Date.now();
   if (k % 3 === 0 || slot === null) try {
@@ -44,7 +46,7 @@ for (let k = 0; ; k++) {
       if (k % 20 === 0) say(id, 'pictures/s last minute', rate.toFixed(2), 'longest wait so far', (p.gap / 1000).toFixed(1), 's', 'VMs', s.elastic?.active, 'of', h.nodes.length, 'lost by hosts', h.nodes.map(n => n.vcpu?.lost));
     }
     if (now.length) look(slot, version(slot), h, now, say);
-    if (flying && 2 * Math.max(waiting, slow) > flying && t - tried > 60000) { tried = t; await back(`${Math.max(waiting, slow)} of ${flying}: ${why}`, 2 * waiting <= flying); continue; }
+    if (flying && 2 * Math.max(waiting, slow) > flying && t - tried > 60000) { tried = t; if (2 * waiting <= flying && lighten()) { for (const p of seen.values()) p.fps = []; continue; } await back(`${Math.max(waiting, slow)} of ${flying}: ${why}`, 2 * waiting <= flying); continue; }
     if (lost(h) > deaths) { deaths = lost(h); say('A DRAWING VM WAS LOST', deaths, 'suspects', h.sharing?.poly?.guard?.suspects); }
     if (k % 300 === 0) say('open', version(slot), 'came', seen.size, 'VMs', h.nodes.length, 'old game has', (await get('http://10.88.0.4:8088/health').catch(() => ({}))).pilots);
   }

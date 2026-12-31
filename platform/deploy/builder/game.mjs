@@ -17,6 +17,7 @@
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. SLOT `back`: to the version before, wherever it is loaded. `live`: the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
 //                              and a VM that loses too much time to its host is exchanged while nobody flies
+//   game.mjs lighten LINK      the slowest drawing VMs of the version that LINK leads to stop drawing for it, as long as enough others do
 //   game.mjs status LINK       which version draws for the players, since when and why, as in contracts/metrics.md
 //   game.mjs trial SLOT N LINK   moves only N players over, those who fly already first. N 0 sends them, and only them, back
 //   game.mjs players SLOT LINK   how it goes for each player on trial, without names
@@ -280,12 +281,21 @@ async function fit(asked) {
   if (!good.length) throw Error('None of these VMs is good enough');
   return good;
 }
+// The last step before VMs leave a version: no player is on it, and the version that `turn back` leads to keeps enough of them for a player
+async function leaves(slot, banks) {
+  const mine = read(slot)?.banks ?? [], left = mine.filter(b => !banks.includes(b)).length;
+  if (left === mine.length) return;
+  if (await serving('link') !== slot && left < ENOUGH && await back('link').catch(() => null) === slot) throw Error(`The way back would keep ${left} VMs, it needs ${ENOUGH}`);
+  const h = await health(slot).catch(() => null);
+  if (h && flying(h)) throw Error('Somebody flies on the version that some of these VMs draw for');
+}
 async function start(slot, ...asked) {
   await build();
   const banks = await fit(asked);
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
   await data(...[front, book.spare].filter(Boolean), ...banks);
   if (read(slot)) await through(slot, 'front', false).catch(() => {}); // the version before may have been tested there
+  await leaves(slot, read(slot)?.banks ?? []);
   await stop(slot);
   await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks)]);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks}));
@@ -308,9 +318,10 @@ const MEMORY = `printf 'vm.min_free_kbytes=1048576\\nvm.compaction_proactiveness
 async function draw(slot, s, at, banks) {
   for (const other of SLOTS.filter(o => o !== slot)) { // a bank has the memory for one version
     const there = read(other);
-    if (there?.banks.some(b => banks.includes(b)) && await serving('link') === other && flying(await health(other))) throw Error('Somebody flies on the version that some of these VMs draw for');
-    if (there) writeFileSync(`${HOME}/slot${other}.json`, JSON.stringify({...there, banks: there.banks.filter(b => !banks.includes(b))}));
+    if (!there?.banks.some(b => banks.includes(b))) continue;
+    await leaves(other, banks);
     await stop(other, banks);
+    writeFileSync(`${HOME}/slot${other}.json`, JSON.stringify({...there, banks: there.banks.filter(b => !banks.includes(b))}));
   }
   const sum = (await run(60, 'sha256sum', BUILT + '/worker')).slice(0, 64), same = async a => await on(a, `sha256sum ${at}/worker 2>/dev/null | cut -c1-64`) === sum;
   const start = async a => {
@@ -516,6 +527,27 @@ function alarm(rows) {
     if (bad.length > 1) say({ALARM: r.role, machine: r.machine, rounds: bad.map(({at, stood_ms, stood_often, late_vms, asked_vms, stolen}) => ({at, stood_ms, stood_often, late_vms, asked_vms, stolen}))});
   }
 }
+async function end(slot, ...gone) {
+  await stop(slot, gone).catch(() => {}); // a silent one does not hear it
+  const now = read(slot);
+  writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => !gone.includes(a))}));
+}
+// `follow` calls this before it sends anybody to another version because of slow pictures: the VMs that hold up the pictures now go, the three worst, as long as ENOUGH go on drawing.
+// Prints how many went. The gateway gives their work to the others
+const READS = 50; // MB from the disk in five seconds
+async function lighten(link = 'link') {
+  const slot = await serving(link);
+  if (!SLOTS.includes(slot)) throw Error('The link does not lead to one of our versions');
+  const h = await health(slot), draws = new Set(h.connected.filter(c => !c.syncing).map(c => machines[c.id - 1])), delays = h.nodes.map(n => n.delayMs).sort((a, b) => a - b), look = `awk '/^cpu /{print $9, $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat; awk '$1=="pgpgin"{print $2/1024}' /proc/vmstat`;
+  const worst = (await Promise.all(read(slot).banks.filter(a => draws.has(a)).map(async a => {
+    const t = await on(a, `${look}; sleep 5; ${look}`).then(t => t.split(/\s+/).map(Number), () => null), late = (h.nodes.find(n => machines[n.id - 1] === a)?.delayMs ?? 0) - delays[delays.length >> 1];
+    const mb = t ? t[5] - t[2] : 0, stolen = t ? 100 * (t[3] - t[0]) / (t[4] - t[1]) : 100; // no answer is the worst
+    return {address: a, machine: machines.indexOf(a) + 1, read_mb: Math.round(mb), stolen: +stolen.toFixed(1), late, bad: Math.max(mb / READS, stolen / STOLEN, late / LATE)};
+  }))).filter(r => r.bad > 1).sort((a, b) => b.bad - a.bad).slice(0, Math.max(0, Math.min(3, draws.size - ENOUGH)));
+  if (worst.length) await end(slot, ...worst.map(r => r.address));
+  say({slot, left_out: worst.map(({address, bad, ...r}) => r), others: draws.size - worst.length});
+  console.log(worst.length);
+}
 async function exchange(rows) {
   const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
   if (slot === 'live' || slot === null) return;
@@ -529,9 +561,7 @@ async function exchange(rows) {
     say({...what, why: faults(bad), others, ended: others >= ENOUGH, waiting: waiting.length});
     if (others >= ENOUGH) {
       went = Date.now();
-      await stop(slot, [address]).catch(() => {}); // a silent one does not hear it
-      const now = read(slot);
-      writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...now, banks: now.banks.filter(a => a !== address)}));
+      await end(slot, address);
     }
   }
   if (joining || !waiting.length || read(slot).banks.length >= WANT) return;
@@ -590,5 +620,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, through, gate: gate_only, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard, lighten} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard, lighten}[what](...args) : {start, add, ready, through, gate: gate_only, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
 }
