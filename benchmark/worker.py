@@ -382,7 +382,7 @@ def compare(numbers, shown, job, run):
 def do(job):
     """Flies the job's flight in each of its languages, one after the other in the queue's order. False if the queue is gone."""
     global step
-    runs, film, shown, over = job['runs'], f'{KEEP}/film.mp4', f'{KEEP}/shown', threading.Event()
+    runs, film, shown, over, off = job['runs'], f'{KEEP}/film.mp4', f'{KEEP}/shown', threading.Event(), threading.Event()  # off: the queue does not want it any more
     left = list(runs)
 
     def still():  # tells the queue that this VM lives, until the job is over, and stops the players when the job's code is out of date
@@ -390,6 +390,7 @@ def do(job):
         while not over.wait(5):
             no = 0 if prepare(say('/still', runs=left, code=CODE, step=' '.join([step, *sorted(coming)[:1]] if step == 'maps' else [step]))).get('go') else no + 1
             if no == 2 and left and not over.is_set():  # one no may only mean that the result was faster than the question
+                off.set()
                 for player in list(Player.all.values()):
                     player.it.kill()
     threading.Thread(target=still, daemon=True).start()
@@ -422,11 +423,18 @@ def do(job):
             beside = False  # a map was not right, and a player may have read it
             for player in list(Player.all.values()):
                 player.stop()
-        step = 'flight'
         for run in runs:
-            start, timed, sent = time.time(), run['n'] >= 0, b''
-            player = Player.all.get(run['program'])
-            numbers = player.fly(f"{track} {job['pictures']} {shown if timed else film}") if player else {'error': 'its player ended before'}
+            timed, sent, sha = run['n'] >= 0, b'', run['program']
+            for alone in (False, True):
+                step = 'towns'
+                if sha not in Player.all and not off.is_set():
+                    Player(sha, run['towns'], keep('programs', sha, True)).wait()
+                step, start, player = 'flight', time.time(), Player.all.get(sha)
+                numbers = player.fly(f"{track} {job['pictures']} {shown if timed else film}") if player else {'error': 'its player ended before'}
+                if alone or off.is_set() or not Player.all or not numbers.get('error', '').startswith('the player ended with -9:'):
+                    break
+                for other in list(Player.all.values()):  # memory ran out beside them, which says nothing about this one: it flies once more alone
+                    other.stop()
             numbers['noise'] = round(numbers.get('stolen_s', 0) / max(0.1, numbers.get('drawing_s', 0)) / os.cpu_count(), 4)
             numbers['towns'] = len(player.towns) if player else 0
             numbers['cpu'] = cpu
