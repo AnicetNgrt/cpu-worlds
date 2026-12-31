@@ -45,9 +45,9 @@ inline Look at(double a,double b,double A,double B,int mat,unsigned house,unsign
     const double lap=keep(.02,px)*std::exp(-edge/.006)+(1-keep(.02,px))*std::min(1.,.006/std::max(.05,B));c=c*(1-.55*lap)*(1-.20*std::exp(-low/.07)*keep(.07,px));if(in>-.012&&in<0)c=c*(1-.45*keep(.012,px));
     l.colour=c;l.rough=.44+.22*chalk+.34*bare;l.metal=mat==SheetBare&&!bare?.25:.04*(1-bare);return l;
 }
-// local, n: hit point and outward normal in the frame of the box's own axes
+// local, n: hit point and outward normal in the frame of the box's own axes. A pixel seen at a low angle asks a little past the edge too: it gets the edge, else the dark lap line grows without end and the colour falls below 0.
 inline Surface surface(const Solid& q,P local,P n,double px,unsigned house,const Weather& w){
-    Surface s;s.flat=s.normal=n;const P o=local-q.c;const double up=q.v.y<0?-1:1,a=o.dot(q.u),b=o.dot(q.v)*up;const unsigned id=unsigned(int(std::lround(q.c.x*16))*73856093)^unsigned(int(std::lround(q.c.y*16))*19349663)^unsigned(int(std::lround(q.c.z*16))*83492791);
+    Surface s;s.flat=s.normal=n;const P o=local-q.c;const double up=q.v.y<0?-1:1,a=std::clamp(o.dot(q.u),-q.h.x,q.h.x),b=std::clamp(o.dot(q.v)*up,-q.h.y,q.h.y);const unsigned id=unsigned(int(std::lround(q.c.x*16))*73856093)^unsigned(int(std::lround(q.c.y*16))*19349663)^unsigned(int(std::lround(q.c.z*16))*83492791);
     const double age=std::clamp(w.age+.25*(rnd(int(house%9973u),71,3)-.5),.1,1.);const Look l=at(a,b,q.h.x,q.h.y,q.mat,house,id,age,px,true);
     s.colour=l.colour;s.rough=std::min(1.,l.rough);s.metal=l.metal;
     if(std::abs(n.dot(q.w))<.7){s.colour=s.colour*.6;return s;}                                      // the thin rim of a plate
