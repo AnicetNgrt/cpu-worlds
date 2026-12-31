@@ -1,9 +1,9 @@
-// What a version costs: one test player goes to each place and stands there. For every place the pictures per second, the longest gap, the processor seconds of all
+// What a version costs: one test player goes to each place and stands there. For every place the pictures per second, the longest gap, the processor seconds and cycles of all
 // drawing VMs for one picture, the drawing and the waiting time of the slowest VM, the way, how old pictures are at the player and until the answer to them comes, how many may be
 // under way, and a picture. Two versions compare only on the same VMs, one after the other
 import {mkdirSync} from 'node:fs';
 import {browser} from './browser.mjs';
-import {on} from './remote.mjs';
+import {on, SSH, run} from './remote.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms)), middle = a => { const v = a.filter(x => x != null).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : null; };
 const round = (v, n) => v == null ? null : +v.toFixed(n);
@@ -26,11 +26,14 @@ export async function measure(url, banks, places, out, {seconds = 15, stop = () 
       await player.visit(place);
       await sleep(1500);
       const before = await used(), from = await player.ask('(()=>{const s=GAME.stats(),c=GAME.current();return {t:performance.now(),n:s.displayed,pos:c.pos}})()'), seen = [];
+      // A busy neighbour on the host makes a picture cost more seconds, but hardly more cycles. The program of an older kernel counts as well
+      const counted = Promise.all(banks.map(b => run(seconds + 20, 'ssh', ...SSH, 'user@' + b, `sudo $(ls /usr/lib/linux-tools-*/perf | tail -1) stat -x, -e cycles:u -p $(pgrep -xo worker) sleep ${seconds} 2>&1 | cut -d, -f1`).then(Number, () => 0)));
       for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(700)) { const h = await health(); if (h?.streams[0]) seen.push(h); }
-      const after = await used();
+      const after = await used(), sums = (await counted).filter(Boolean); // now and then one VM does not count: the average of the others stands for it
+      const cycles = 2 * sums.length > banks.length ? sums.reduce((a, b) => a + b, 0) / sums.length * banks.length / seconds : null; // of all VMs in a second
       const {n, s, gap} = await player.ask(`(()=>{const t=${from.t},u=performance.now(),at=GAME.samples(t).map(x=>x.at).filter(a=>a<=u);let gap=0;[t,...at,u].reduce((p,q)=>(gap=Math.max(gap,q-p),q));return {n:GAME.stats().displayed-${from.n},s:(u-t)/1000,gap}})()`);
       const elastic = seen.map(h => h.streams[0].elastic), ways = seen.at(-1)?.nodes.map(m => m.path?.ms) ?? [];
-      found[place] = {pos: from.pos, pictures_per_second: round(n / s, 2), gap_s: round(gap / 1000, 1), cpu_s_per_picture: n ? round(after.reduce((x, a, i) => x + a.own - before[i].own, 0) / n, 2) : null,
+      found[place] = {pos: from.pos, pictures_per_second: round(n / s, 2), gap_s: round(gap / 1000, 1), cpu_s_per_picture: n ? round(after.reduce((x, a, i) => x + a.own - before[i].own, 0) / n, 2) : null, gigacycles_per_picture: n && cycles ? round(cycles * s / n / 1e9, 1) : null,
         drawing_ms: middle(elastic.map(e => e?.ms)), waiting_ms: middle(elastic.map(e => e?.queue)), way_ms: Math.max(...ways.filter(Boolean)),
         ack_ms: middle(seen.map(h => h.streams[0].ack)), age_ms: middle(seen.map(h => h.streams[0].client?.age95)), under_way: middle(seen.map(h => h.streams[0].capacity)), vms: seen.at(-1)?.nodes.length,
         lost_percent: round(middle(after.map((a, i) => 100 * (a.lost - before[i].lost) / (a.all - before[i].all))), 1)};

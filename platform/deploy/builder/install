@@ -24,20 +24,20 @@ RestartSec=2
 WantedBy=multi-user.target
 UNIT
 for unit in "follow|Restart=always
-RestartSec=1|follow.mjs link 0.6" "train-prepare|Type=oneshot|train.mjs prepare" "train|Type=oneshot|train.mjs go"; do
-name=${unit%%|*}; rest=${unit#*|}; lock=${name%-prepare} # the two halves of a train never run at once
+RestartSec=1|follow.mjs link 0.6" "train|Type=oneshot|train.mjs go"; do
+name=${unit%%|*}; rest=${unit#*|}
 sudo tee /etc/systemd/system/cpuw-$name.service >/dev/null <<UNIT
 [Unit]
 Description=CPU Worlds: $name
 [Service]
 User=user
 ${rest%%|*}
-ExecStart=/usr/bin/flock /home/user/cpuw/$lock.lock /usr/local/bin/node /home/user/cpuw/source/platform/deploy/builder/${rest#*|}
+ExecStart=/usr/bin/flock /home/user/cpuw/$name.lock /usr/local/bin/node /home/user/cpuw/source/platform/deploy/builder/${rest#*|}
 [Install]
 WantedBy=multi-user.target
 UNIT
 done
-for at in "train-prepare|*:12" "train|*:30"; do
+for at in "train|*:30"; do
 printf "[Unit]\nDescription=CPU Worlds: ${at%%|*}, every hour\n[Timer]\nOnCalendar=%s\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n" "${at#*|}" | sudo tee /etc/systemd/system/cpuw-${at%%|*}.timer >/dev/null
 done
 sudo systemctl daemon-reload; sudo systemctl enable -q cpuw-builder cpuw-follow; sudo systemctl restart cpuw-builder; sudo systemctl start cpuw-follow; sleep 1; systemctl is-active cpuw-builder cpuw-follow'

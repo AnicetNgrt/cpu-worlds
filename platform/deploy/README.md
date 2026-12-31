@@ -45,10 +45,10 @@ Players get the new page when they next load it. Flights go on: their connection
 
 ## The hourly train
 
-`builder/install` sets up three services on the builder.
+`builder/install` sets up two services on the builder.
 
-- `cpuw-train-prepare`, at 12 past: the version that players have is also loaded on the free VMs, so that old and new are measured on the same ones.
-- `cpuw-train`, at half past: takes the newest `main`, builds it, loads it on the free VMs, and checks five things: all maps in place and one program everywhere, the benchmark's 250 flights, at least 90% of the pictures per second at ten places together under the same sun (one place under 75% is measured again, and is a no if it stays there and takes a quarter more processor time), a test player who walks, turns, climbs and rides in the cable car as before (`controls.mjs`), and one who keeps the place through the move. Then it makes a sheet of the places, old beside new, and waits 15 minutes. A file `~/cpuw/trains/COMMIT/no` with a reason stops it. Otherwise all players move at the full hour, or as soon as the last check has passed. `node train.mjs go COMMIT` takes another commit, for example `main` without the change that failed.
+- `cpuw-train`, every hour at half past: takes the newest `main`, asks the benchmark for its 250 flights, and does all the rest beside them on the free VMs: build, load, ten places, a test player who walks, turns, climbs and rides in the cable car as before (`controls.mjs`), and one who keeps the place through the move. Ten minutes after the sheet of the places, old beside new, and after the last flight, all players move. It is a no when a flight died, when the flights cost more than 1.11 times the cycles, when the ten places together stay under 90% of the pictures per second or one place costs more than 1.25 times the cycles, both measured twice, or when a file `~/cpuw/trains/COMMIT/no` holds a reason. `node train.mjs go COMMIT` takes another commit, for example `main` without the change that failed.
+- At its end the version that players have is loaded on the VMs that are then free. It is flown to the ten places there, once, for the comparison with the next version, and lies ready as the reserve. `node train.mjs prepare` does only this.
 - `cpuw-follow`, always: watches the version that the link leads to and sends everybody back to the one before when most of them suffer.
 
 `~/cpuw/trains.jsonl` has a line for every step.
