@@ -75,7 +75,7 @@ struct PortAir {
             const auto& f=atmosphere::fields[0];
             if(f.valid())air.eclipse.prepare(air.eye,key(),.00779f,10.f,air.seconds,f.preciseFraction(air.seconds));
             auto white=radiometry::sample<0>(axis,F(7790.f),key(),air.seconds,false,&air.eclipse);
-            auto amber=radiometry::sample<0>(axis,F(7790.f),sunlight(),air.seconds,true);
+            auto amber=radiometry::sample<0>(axis,F(7790.f),sunlight(),air.seconds,true,&air.eclipse);
             lamp=white.direct;
             fill=amber.direct;
             sky=(white.diffuse+amber.diffuse)*.78f+(white.bounce+amber.bounce)*.23f;

@@ -70,3 +70,28 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 - Writes `pelagos.isles` (where each island stands), `pelagos.island` (the ground of each one, 76 MB) and `islands.txt` for the maker of the rock. `PLACES` comes from `places.py`; islands of the old list at such a place stay as they are.
 - `../simulate/island.hpp` grows one island, with the rules of the rivers for its streams. The game draws and stands on both files with [`isles.hpp`](../../game/scene/render/isles.hpp). Without `PERI_ISLAND` it draws plain shapes on the same places.
 - 846 islands take three minutes on 16 cores.
+
+## Pelagos clouds
+
+Every viewing distance, shadow and precipitation query reads `PERI_NEAR_SKY`. The [reader](../../game/scene/render/near-sky-read.hpp) uses one volume per cloud type. Each weather square has a wind, a base, a height, an orientation and a share of the sky that each deck can occupy. The live water column sets the current share, independently above and below 5,190 m. Sunlight is interpolated at the cloud, so a change of observer leaves it in place.
+
+The source fields are procedural. The [skies solver](../simulate/skies.cpp) grows the eight kinds of moist air from the [specified atmospheric profiles](../rules/pelagos.md#skies). The [tile builder](../simulate/sky_tile.cpp) integrates rain, extinction and illumination at 25 sun positions. `cloud_globe.py IN OUT` packs the reference climate from `IN-<face>.air` and `IN-shapes.bin` for the offline [packer](../simulate/near_sky.cpp). The runtime has no second cloud map for distant views.
+
+To reproduce the published atlas from the archived simulation outputs on a build VM, use the same world second for the reference climate and the weather. The [release recipe](pelagos_sky.py) lists the eight tile names and their SHA-256 digests in packing order. It verifies all ten inputs and the final bytes before publishing the file. The weather input is the output of `decks.py FILE.decks weather-982988.u8`.
+
+```sh
+cd planets
+make near_sky two_skies
+python3 live/pelagos_sky.py sky weather-982988.u8 d2d4a4dcad6492dc-clouds-of-pelagos.globe d7800cf8b034332e-skies-of-pelagos.near
+PERI_NEAR_SKY=d7800cf8b034332e-skies-of-pelagos.near PERI_CLOUD_GLOBE=d2d4a4dcad6492dc-clouds-of-pelagos.globe build/two_skies 200
+```
+
+For experiments with new simulations, run the underlying programs directly.
+
+```sh
+make skies sky_tile sky_view
+build/skies streets start out/s 128 26 10 90 && build/skies streets finer out/s 90 52 40
+build/sky_tile streets out/s-11 130 streets.sky
+build/sky_view streets.sky
+PERI_CLOUD_GLOBE=clouds.globe build/near_sky near.bin weather.u8 982988 streets=streets.sky ice=ice.sky
+```

@@ -279,6 +279,7 @@ struct Eclipse {
     V eye,beam;
     float apparent=.0055f;
     float supportWeight=0,radius=0;
+    bool nearest=false;double now=0;                           // whether the clouds near by are those of near-sky.hpp, and when
     Key stamp{};
     // Every point of the solar shell has a single time quadrature,
     // independent of observer speed and worker cuts. Eight offsets on
@@ -301,6 +302,7 @@ struct Eclipse {
         eye=site;
         beam=lamp;
         radius=r;
+        nearest=nearsky::there();now=time;
         if(ephemeris::enabled()){
             const auto sun=ephemeris::at(0,time);
             beam=lightVector(sun.key);
@@ -559,6 +561,7 @@ struct Eclipse {
     // The daylight interpolation is saturated, so visibility() gives
     // the coarse baseline zero weight on every lane.
     inline bool covered(V pos,F h,F cone=0.f)const{
+        if(nearest)return true;
         return supportWeight>0&&all((cone<.000078f)&(h<.03160f)&
                                      (dot(pos,beam)>.09f*radius));
     }
@@ -571,67 +574,7 @@ struct Eclipse {
 };
 
 struct Flux {V source;F clear,moment;};
-// A local pressure ray knows the camera height independently of its
-// rounded world position. Along this ray delta = |eye+s*d|^2 - R^2.
-// In the near field evaluate it relative to the reference sphere.
-struct Radial {
-    float radius,eye,weight,offset;
-    F pivot;
-    static inline F add(F x,F y,F z){
-#ifdef __AVX512F__
-        return F(_mm512_fmadd_ps(x.v,y.v,z.v));
-#else
-        return F(_mm256_fmadd_ps(x.v,y.v,z.v));
-#endif
-    }
-    inline Radial(float r,float h,F along):radius(r),eye(h),pivot(along){
-        // Along an orbital ray, height uses the original nearest
-        // point. The camera-relative expansion is best conditioned
-        // only within a few hundred km of the pressure shell.
-        float u=std::clamp((.36f-std::abs(h))*(1.f/.24f),0.f,1.f);
-        weight=u*u*(3.f-2.f*u);
-        offset=float(double(h)*(2.*r+h));
-    }
-    inline F height(V position,F distance)const{
-        if(!(weight>0))return len(position)-radius;
-        F delta=add(distance,distance-2.f*pivot,offset);
-        F u=delta*(1.f/(radius*radius));
-        // 2/(1+sqrt(1+u)) through the second order. The omitted
-        // contribution is below 0.7 mm in the 31.6 km water shell.
-        F local=(delta*(.5f/radius))*add(u,add(u,.125f,-.25f),1.f);
-        if(weight>=1.f)return local;
-        return mix(len(position)-radius,local,weight);
-    }
-    inline F difference(F z)const{
-        return (z-eye)*(2.f*radius+eye+z);
-    }
-    inline F root(F z,F impact)const{
-        if(!(weight>0))return sqrtF(sq(radius+z)-impact);
-        F span=add(pivot,pivot,difference(z));
-        if(weight>=1.f)return sqrtF(span);
-        return sqrtF(mix(sq(radius+z)-impact,span,weight));
-    }
-    template<class M> inline F site(F z,F rise,M outbound)const{
-        F raw=sel(outbound,pivot+rise,pivot-rise);
-        if(!(weight>0))return raw;
-        // Use the product of the two roots for the one nearest
-        // the eye. A negative discriminant keeps the tangent.
-        F sign=sel(outbound,F(1),F(-1));
-        F small=sign*difference(z)/hi(1.e-12f,rise+absF(pivot));
-        F local=sel((sign*pivot<0)&(rise>0),small,raw);
-        return weight>=1.f?local:mix(raw,local,weight);
-    }
-    inline F enter(F z,F rise)const{return site(z,rise,F(0)>0);}
-    inline F exit(F z,F rise)const{return site(z,rise,F(1)>0);}
-    inline F side(F z,F squared,F distance)const{
-        if(!(weight>0))return squared-sq(radius+z);
-        F joint=(z-eye)*(2.f*radius+eye+z);
-        F near=(distance-2.f*pivot)*distance-joint;
-        if(weight>=1.f)return near;
-        return mix(squared-sq(radius+z),near,weight);
-    }
-
-};
+#include "radial.hpp"
 
 // The C0 wind displacements act on the centre of each updraft.
 // A cubic value lattice aligns these cores along its Cartesian edges.
@@ -2742,7 +2685,7 @@ struct Medium {
 // footprint at the true receiver address. Both modes use the displaced
 // pressure field and the same droplets, including far below a cloud.
 inline Eclipse::Footprint Eclipse::surface(V pos,F h,F cone)const{
-    if(!(supportWeight>0))return {1,0};
+    if(!(supportWeight>0)||nearest)return {1,0};
     F far=smooth(.000078f,.000260f,cone),projected=0;
     // At low sun, a ray crosses several cloud cells per pressure
     // interval. Keep the resolved slant integral for broad surface
@@ -2769,6 +2712,9 @@ inline Eclipse::Footprint Eclipse::surface(V pos,F h,F cone)const{
 #ifdef PART_AIR
 IN_AIR F Eclipse::ground(V pos,F h,F baseline,F cone,Footprint footprint)const
 {
+    if(nearest){
+        return nearsky::shade(eye,pos,h,beam,now);
+    }
     if(!(supportWeight>0))return baseline;
     F far=footprint.direct,projected=footprint.projected;
     F fine=baseline;
@@ -2817,56 +2763,6 @@ IN_AIR F Eclipse::ground(V pos,F h,F baseline,F cone,Footprint footprint)const
     return sel(active,sel(far<1.f,mix(fine,broad,far),broad),baseline);
 }
 #endif
-inline void Eclipse::Atlas::build(V beam,float radius,int requested,int previous){
-    const float pitch=support[key.level];
-    const int countZ=taps(key.level);
-    Medium air{radius,key.phase,key.time,V(0),beam};
-    constexpr int width=sizeof(F)/sizeof(float);
-    for(int q=0;q<count;q+=width){
-        F x,y;
-        for(int j=0;j<width;j++){
-            x.v[j]=float(key.x+(q+j)%side);
-            y.v[j]=float(key.y+(q+j)/side);
-        }
-        V anchor=normal(x*(pitch/chartRadius),y*(pitch/chartRadius))*(radius+reference);
-        V base=anchor-beam*dot(anchor,beam);
-        F r2=dot(base,base);
-        F incoming=1;
-        auto put=[&](int level,F value){
-            std::memcpy(trans+level*count+q,&value,sizeof(F));
-        };
-        constexpr int layers=Medium::cells;
-        int top=std::min(layers*countZ,previous);
-        if(top==layers*countZ)put(top,incoming);
-        else std::memcpy(&incoming,trans+top*count+q,sizeof(F));
-        auto rise=[&](float h){return sqrtF(sq(radius+h)-r2);};
-        auto motion=air.motion(norm(base+beam*rise(.016f)));
-        F last=rise(Medium::shell[Medium::cells]);
-        F contact=rise(Medium::shell[0]);
-        F maximum=air.volume.fresh?bracket(base+beam*(.5f*(last+contact)),last-contact):F(100.f);
-        // The requested interpolation interval consumes only two rows.
-        // Transmission arriving at its lower endpoint is independent
-        // of every sample between that endpoint and the ground.
-        int start=(top-1)/countZ;
-        if(start+1<layers)last=rise(Medium::shell[start+1]);
-        for(int j=start;j>=0&&j>=requested/countZ;j--){
-            F next=rise(Medium::shell[j]);
-            F ds=(last-next)*(1.f/countZ);
-            int endIndex=std::min(countZ,(j+1)*countZ-requested);
-            for(int s=std::max(0,(j+1)*countZ-top);s<endIndex;s++){
-                V pos=base+beam*(last-(s+.5f)*ds);
-                F altitude=len(pos)-radius;
-                if(!all(altitude>maximum)){
-                    auto cell=air.parcel<false,true>(pos,altitude,pitch*.586f,ds,motion);
-                    incoming=incoming*sq(sq(transmit(.25f*ds*cell.sigma)));
-                }
-                put((j+1)*countZ-1-s,incoming);
-            }
-            last=next;
-        }
-    }
-}
-
 // Angular quadrature through the cloud only, cut at a geometry or
 // pressure boundary. Surface geometry,
 // sunlight attenuation, particulate weather, molecular atmosphere and the
@@ -2876,6 +2772,11 @@ struct Beam {
     // include parallax at this observer. Valid for this render call.
     const LightTransport::Binary* observatory=nullptr;
     strata::Lane strataBank[2],depthBank[8],photosphere[2];
+    airbank::Bank* air=nullptr;Camera airOf{};
+    airbank::Bank& bank(const Camera& c){
+        if(!air||std::memcmp(&airOf,&c,sizeof c)){air=airbank::find(c);airOf=c;}
+        return *air;
+    }
     static constexpr int lanes=sizeof(F)/sizeof(float),nx=4,ny=4;
     using Transfer=Flux;
     // A generation word publishes each shared cell. Keep transfer
@@ -3327,6 +3228,7 @@ struct Beam {
     }
     static void begin(const Camera* c,int count){
         Eclipse::begin();
+        airbank::begin();
         strata::Lane::begin(c,count);
         nimbus::Horizon::begin();
         Bank* slots=banks();

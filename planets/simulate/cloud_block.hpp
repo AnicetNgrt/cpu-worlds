@@ -28,7 +28,7 @@ struct Sky {
   double rub = 0, warm = 0;        // share of the wind at the floor that trades momentum, warmth and damp with it; K, how much warmer it is than the resting air
   double sink = 0, sink_full = 1;  // m/s, how fast the wide air sinks, and the height from which on it does so
   double rain_from = 3e-4;         // kg/kg, cloud water that starts to fall
-  double glow = 0;                 // W/m2 that the top of a thick cloud loses to the sky as heat. This keeps sheets of cloud turning over
+  double glow = 0;                 // W/m2 that the top of a thick cloud loses to the sky as heat; a third of it reaches the cloud's floor from below. This keeps sheets of cloud turning over
   double along = 0;                // m/s, the block rides along x with the wind at this speed, so the grid does not draw lines into what stands still in the air
   // Drops that are counted. Rain uses them up, few drops grow large and rain more, so a sheet can rain itself open. 0: rain by rain_from alone.
   double drops = 0, spray = 0;     // per cm3, what the air brings; per cm3 and m/s, what the sea gives back
@@ -71,7 +71,7 @@ struct CloudBlock {
       for (int64_t i = 0; i < n; i++) f(i, j, k, a + i); }
   }
   void borders(vector<float>& f, bool upward) {
-#pragma omp parallel for
+#pragma omp parallel for schedule(dynamic, 4)
     for (int64_t k = 0; k < m; k++) {
       float* s = &f[(k + H) * sheet];
       for (int64_t j = H; j < n + H; j++) for (int h = 0; h < H; h++) s[j * line + h] = s[j * line + n + h], s[j * line + n + H + h] = s[j * line + H + h];
@@ -173,7 +173,7 @@ struct CloudBlock {
       for (int64_t k = 0; k < m; k++) { float *x = &re[k * nn], *y = &im[k * nn], s = 1 / float(nn); fft.run(x, y, n, true); flip(x, a1); flip(y, b1); fft.run(x, y, n, true); for (int64_t i = 0; i < nn; i++) x[i] *= s; }
     }
     const float* P = re.data();
-#pragma omp parallel for collapse(2)
+#pragma omp parallel for collapse(2) schedule(dynamic, 8)
     for (int64_t k = 0; k < m; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) {
       int64_t a = at(i, j, k), c = (k * n + j) * n + i;
       now[U][a] -= (P[c] - P[i ? c - 1 : c + n - 1]) * ix; now[V][a] -= (P[c] - P[j ? c - n : c + nn - n]) * ix; if (k) now[W][a] -= (P[c] - P[c - nn]) * iz;
@@ -183,8 +183,8 @@ struct CloudBlock {
     for (int v = 0; v < kinds; v++) std::swap(old[v], now[v]), now[v] = old[v];
     for (int stage = 3; stage >= 1; stage--) {
       slopes(); const float d = float(dt / stage);
-#pragma omp parallel for collapse(2)
-      for (int v = 0; v < kinds; v++) for (int64_t a = H * sheet; a < (m + H) * sheet; a++) now[v][a] = old[v][a] + d * push[v][a];
+#pragma omp parallel for collapse(2) schedule(dynamic, 8)
+      for (int v = 0; v < kinds; v++) for (int64_t k = H; k < m + H; k++) for (int64_t a = k * sheet; a < (k + 1) * sheet; a++) now[v][a] = old[v][a] + d * push[v][a];
       project();
     }
     weather(dt);
@@ -215,18 +215,24 @@ struct CloudBlock {
       if (k < 3) { float f = d * float(sky.floor_pull); h -= f * (h - warmer); q += f * (wet - q); }
     }); };
     if (counting) change(std::true_type{}); else change(std::false_type{});
-    // Heat radiated from the cloud tops: a kg of drops in each m2 dims it by e^-85 (Stevens and others 2005).
-    if (sky.glow > 0)
+    if (sky.glow > 0) {  // heat radiation: a cloud cools within some metres of its top and warms a little at its floor (Stevens and others 2005)
 #pragma omp parallel for
-      for (int64_t j = 0; j < n; j++) { vector<float> left(size_t(n), float(sky.glow)); for (int64_t k = m - 1; k >= 0; k--) for (int64_t i = 0; i < n; i++) { const int64_t a = at(i, j, k); const float under = left[size_t(i)] * std::exp(-85 * now[CLOUD][a] * float(rho[k] * dz)); now[HEAT][a] -= d * (left[size_t(i)] - under) / float(rho[k] * dz * sky.cp * pi[k]); left[size_t(i)] = under; } }
+      for (int64_t j = 0; j < n; j++) {
+        vector<float> over(n, 0.f), under(n, 0.f); for (int64_t k = 0; k < m; k++) for (int64_t i = 0; i < n; i++) under[i] += float(85 * rho[k] * dz) * now[CLOUD][at(i, j, k)];
+        for (int64_t k = m - 1; k >= 0; k--) { const float f = d * float(sky.glow / (rho[k] * sky.cp * dz * pi[k])); int64_t a = at(0, j, k);
+#pragma omp simd
+          for (int64_t i = 0; i < n; i++) { const float t = float(85 * rho[k] * dz) * now[CLOUD][a + i], down = std::exp(-over[i]), up = std::exp(-under[i]); over[i] += t; under[i] -= t; now[HEAT][a + i] += f * (0.31f * (std::exp(-std::max(under[i], 0.f)) - up) - (down - std::exp(-over[i]))); }
+        }
+      }
+    }
     // Sunlight that drops keep, down through the cloud. The day is the planet's own.
     if (const float noon = float(sky.sun * std::sin(sky.spin * clock)); noon > 0)
 #pragma omp parallel for
       for (int64_t j = 0; j < n; j++) { vector<float> left(size_t(n), noon); for (int64_t k = m - 1; k >= 0; k--) for (int64_t i = 0; i < n; i++) { const int64_t a = at(i, j, k); const float under = left[size_t(i)] * std::exp(-10 * now[CLOUD][a] * float(rho[k] * dz)); now[HEAT][a] += d * (left[size_t(i)] - under) / float(rho[k] * dz * sky.cp * pi[k]); left[size_t(i)] = under; } }
-    // Snow and rain fall, faster in thin air. Down through the layers, column by column, mass is kept.
+    // Snow and rain fall, faster in thin air; flakes four times slower than drops. Down through the layers, column by column, mass is kept.
 #pragma omp parallel for
     for (int64_t j = 0; j < n; j++) for (int64_t k = 0; k < m; k++) for (int64_t i = 0; i < n; i++) {
-      int64_t a = at(i, j, k); auto drop = [&](int64_t c, int64_t l) { if (counting) return float(rho[l]) * now[SNOW][c] * std::min(12.8f * std::sqrt(std::sqrt(std::sqrt(float(rho[l]) * std::max(now[SNOW][c], 0.f)))), float(0.9 * dz / dt)); return float(rho[l]) * now[SNOW][c] * std::min(float(18 * std::sqrt(0.5 / rho[l])) * (0.4f + 6 * std::sqrt(std::max(now[SNOW][c], 0.f))), float(0.9 * dz / dt)); };
+      int64_t a = at(i, j, k); auto drop = [&](int64_t c, int64_t l) { if (counting) return float(rho[l]) * now[SNOW][c] * std::min(12.8f * std::sqrt(std::sqrt(std::sqrt(float(rho[l]) * std::max(now[SNOW][c], 0.f)))), float(0.9 * dz / dt)); return float(rho[l]) * now[SNOW][c] * std::min(float((sky.ammonia || T0[l] > 273 ? 18 : 4.5) * std::sqrt(0.5 / rho[l])) * (0.4f + 6 * std::sqrt(std::max(now[SNOW][c], 0.f))), float(0.9 * dz / dt)); };
       now[SNOW][a] += d / float(rho[k] * dz) * ((k + 1 < m ? drop(a + sheet, k + 1) : 0) - drop(a, k));
     }
   }

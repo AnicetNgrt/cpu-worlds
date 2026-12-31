@@ -163,7 +163,7 @@ struct Window {
             nimbus::Stack stack(time);
             auto chart=nimbus::uv(n);
             auto view=stack.query(chart,altitude);
-            coverage=std::clamp(1.f-nimbus::Stack::direct(view.overhead,F(float(normal.dot(solar)))).v[0],0.f,1.f);
+            const V star_(solar.single());coverage=nearsky::there()?1.f-_mm512_cvtss_f32(nearsky::shade(n,n*(10.f+altitude),F(altitude),star_,time).v):std::clamp(1.f-nimbus::Stack::direct(view.overhead,F(float(normal.dot(solar)))).v[0],0.f,1.f);
             weather.prepare(n,time,altitude,1.f);
             cloudTop=weather.ceiling;
             extinction=weather.peak;
@@ -177,7 +177,7 @@ struct Window {
             float liquid=weather.surfaceRain;
             impact=liquid/(liquid+2.7f);
             wet=std::min(1.f,liquid/(liquid+1.68f)+.10f*weather.surfaceSnow/(.9f+weather.surfaceSnow));
-            if(rate>.002f||weather.snow>.005f){
+            if(!nearsky::there()&&(rate>.002f||weather.snow>.005f)){
                 // Sample the identical advected fibre used by the volumetric
                 // integrator. Only concentration changes, never the positions
                 // of existing drops or the total path transmittance.

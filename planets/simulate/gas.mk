@@ -1,5 +1,6 @@
 FAST = -ffast-math
-.PHONY: aurelia rings gas_clouds heaps cloud_sheet globe_air globe_air_view clouds air ring_blocks ring_view gas_deep eddies
+DRAWN = -std=c++20 -O2 -march=x86-64-v4 -fopenmp -w -DPERI_WEATHER -DPERI_NATIVE -I../game/scene -I../game/scene/render -I../game/scene/kit/civ/history/shared6 -I../game/scene/kit -I../game/scene/kit/extra  # with the game's own way of drawing
+.PHONY: aurelia rings gas_clouds heaps cloud_sheet globe_air globe_air_view skies sky_tile sky_view near_sky two_skies clouds air ring_blocks ring_view gas_deep eddies
 aurelia: $(OUT)/aurelia
 rings: $(OUT)/rings
 gas_clouds: $(OUT)/gas_clouds
@@ -26,3 +27,13 @@ gas_deep: $(OUT)/gas_deep; $<
 $(OUT)/gas_deep: check/gas_deep.cpp simulate/gas_deep.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 eddies: $(OUT)/eddies
 $(OUT)/eddies: simulate/eddies.cpp simulate/fft.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
+skies: $(OUT)/skies
+$(OUT)/skies: simulate/skies.cpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
+sky_tile: $(OUT)/sky_tile
+$(OUT)/sky_tile: simulate/sky_tile.cpp simulate/sky_tile.hpp simulate/skies.hpp simulate/cloud_block.hpp simulate/fft.hpp state/air.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
+sky_view: $(OUT)/sky_view
+$(OUT)/sky_view: check/sky_view.cpp simulate/sky_tile.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $(FAST) $< -o $@
+near_sky: $(OUT)/near_sky
+$(OUT)/near_sky: simulate/near_sky.cpp simulate/near_sky.hpp simulate/sky_tile.hpp simulate/globe_weather.cpp simulate/globe_weather.hpp state/sphere.hpp simulate/cloud-globe-read.hpp simulate/cloud-globe.hpp; mkdir -p $(OUT) && $(CXX) $(DRAWN) -c simulate/globe_weather.cpp -o $(OUT)/globe_weather.o && $(CXX) $(FLAGS) $(FAST) simulate/near_sky.cpp $(OUT)/globe_weather.o -o $@
+two_skies: $(OUT)/two_skies
+$(OUT)/two_skies: check/two_skies.cpp $(wildcard simulate/cloud-globe*.hpp ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@

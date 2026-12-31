@@ -569,6 +569,7 @@
 ["maps/civ-61ce97ac7af23895137b5a8cb4a22e34be747a42e9b70ef02c1754f92d41ccf0/work-stair/rows.txt", 284513, "1f63de9aaaf7709ce9a7f1e5dc275a44504c21900d9883c26ab374257ce0400f", ["gateway", "worker"]],
 ["maps/civ-61ce97ac7af23895137b5a8cb4a22e34be747a42e9b70ef02c1754f92d41ccf0/work-stair/settings.txt", 1059, "09788b2b2e78b2e4449ffbb91ec6b00e36d0921390b03ca4d5191a1e2b3f53d7", ["gateway", "worker"]],
 ["maps/d441094c45760ada-dune-gulf.land", 3843416064, "d441094c45760adadb5f0ea8c29c72e9fb38e73b2f86ef38bfb3b345d4d02de2", ["gateway", "worker"]],
+["maps/d7800cf8b034332e-skies-of-pelagos.near", 407678976, "d7800cf8b034332e4cb0455d532f2784bfc21e8dd4cb1735d1768045844cebfe", ["worker"]],
 ["maps/e2f673e79d8ae953-land.pga", 50430128, "e2f673e79d8ae9538510b4b69afb2285ef54415a497cb3499c147f255a4e4422", ["gateway", "worker"]],
 ["maps/seats-4dbe2bbd84388818/rim-city/feet/extra.txt", 254684, "936a167475a1f93dd4080f43c34f22963e78167b8e8ea8d48a51d2ab8780b824", ["gateway"]],
 ["maps/seats-4dbe2bbd84388818/rim-city/feet/place.txt", 154279, "b77524ef4a07a71356b76ddf7c9156e95d1aecab27ffa5c72245cbaf49357e4d", ["gateway"]],

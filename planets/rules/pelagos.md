@@ -503,7 +503,9 @@ Checked on the Earth, 3.2 days at 170 waves, 15 km cells: clouds thicker than 0.
 
 Known faults: nothing is finer than 15 km, so near clouds are smooth. The check on the Earth above is older than the groups, the small heaps, the eddies and the cooling tops. Parallel bands east of the Andes may be ripples of the 170 waves and not waves behind mountains.
 
-### Clouds from space
+### Reference climate for packing the sky
+
+The following column model supplies cloud types, deck coverage and ice thickness to [the atlas packer](../simulate/near_sky.cpp). The player sees [the same simulated volumes](#skies) from the ground to orbit.
 
 The weather says where cloud is, how much, how high and how thick. Simulated tiles give the shapes. [`cloud_sheet.cpp`](../simulate/cloud_sheet.cpp) boils a tile down to a file of half a MB, [`globe_air.cpp`](../simulate/globe_air.cpp) lays the tiles out over the whole planet by the weather ([`weather_clouds.hpp`](../simulate/weather_clouds.hpp)) and writes finished air for drawing: [`ready_air.hpp`](../state/ready_air.hpp) and the shapes ([`ready-tiles.md`](../../contracts/ready-tiles.md)). The same for every world with air.
 
@@ -539,3 +541,30 @@ The weather says where cloud is, how much, how high and how thick. Simulated til
 | Brightness | A cloud of optical thickness t sends t / (t + 8) of the light back up | two-stream, forward share 0.86 |
 
 Not yet right: closed cells and rings are 10 to 15 km wide, real ones often 30 to 50. The rings were grown with two changes to the solver that are not in this folder yet. One steady wind turns a whole piece of 61 km.
+
+### Skies
+
+The clouds a player sees from the ground, inside them and from above. Eight kinds of sky grew as moist air, sides joined, the same way as the tiles above but finer: cells of 30 m, or 60 to 240 m for wide ones. Code: [`skies.hpp`](../simulate/skies.hpp) (the air of each kind), [`skies.cpp`](../simulate/skies.cpp) (grows it), [`sky_tile.cpp`](../simulate/sky_tile.cpp) (cloud, rain and light of one moment), [`near_sky.cpp`](../simulate/near_sky.cpp) (all tiles and the map of which stands where).
+
+| Kind | Air | Source |
+| --- | --- | --- |
+| Heaps of the trade winds | The RICO campaign; its wind only slackens with height, it does not turn | Van Zanten and others 2011 |
+| Heaps over warm land | Noon, mixed up to 1.2 km, a weak lid at 2 km | after Brown and others 2002, rounded |
+| Streets | A wind that grows from 7 to 16 m/s under a lid at 1.1 km, sea a little warmer | round numbers of my choice |
+| Swelling heaps | Damp up to 5 km, little to hold it down | round numbers of my choice |
+| Storms with anvils | The air of Weisman and Klemp, wind turned less | Weisman and Klemp 1982 |
+| Closed cells | DYCOMS, a deck under a strong lid at 840 m, cooled at its top | Stevens and others 2005 |
+| Open cells | Air of 276 K over a sea 8 K warmer | round numbers of my choice |
+| Ice in fibres | Air too damp for ice stirred at 9 to 10 km; flakes fall for an hour through slower wind | round numbers of my choice |
+
+| Part | Rule | Source |
+| --- | --- | --- |
+| How much, which kind | The reference climate supplies the type and available cover every 15 km. The live water column supplies the fraction currently condensed in each deck. Storms where it rains hard under a thick roof, swelling heaps where low cloud is deep and rains. A kind that cannot cover as much as wanted gives way to the next | one weather for both |
+| Clouds stand or go whole | Every cloud of a tile has a rank, large ones mostly first. It stands where its rank is below the cover at its middle. In sheets the thinnest places clear first | the ranks carry some chance |
+| Where two cells meet | Each cell has its own place in its tile. With shares w and 1 - w both leave out clouds, 1 - (1 - c)^w of each, so together they cover c. Overlapping sheets mix how much light they take | chance of two independent clouds |
+| Height | Base, height and wind as in the reference weather. A tile is stretched by .5 to 1.6 | |
+| Light | Each cloud interpolates the light at its own position from paths through the tile for 25 places of the sun, including straight, turned a few times, turned often, from the sky. Near the eye the nearest cloud toward the sun is looked at cell by cell | |
+| Thick ice | Ice of depth t sends back .11 t / (1 + .11 t) more than its thin tile, and lets bright cloud below shine through | two streams, a tenth to a fifth of the light turned back each time |
+| Smallest whirls | A cube of 640 m cut out of the swelling heaps, for edges finer than a cell | the tile itself |
+| Rain and snow | Fall from the same clouds: 10 mm/h take .74 x .00018 x 10^.63 of the light in each metre | Marshall and Palmer 1948 |
+| Missing | Layers in rolls, fog in valleys, clouds that stand on mountains | |

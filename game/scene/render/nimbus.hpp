@@ -103,8 +103,16 @@ inline Tetrad depositAt(const Chart& site,double t,unsigned level){
     Tetrad latest=sample(field.current);
     return weight<1?sample(field.past).blend(latest,weight):latest;
 }
+inline Tetrad state(int body,met::Column::UV p,double t);
+// Rain and snow in mm an hour (c, d) at the ground, or at one of the heights of sunshower::Fallout.
 inline Tetrad deposit(V n,double t,unsigned level=0){
-    return depositAt(Chart(uv(n)),t,level);
+    Tetrad q=depositAt(Chart(uv(n)),t,level);
+    if(nearsky::there()){                                      // it falls from the clouds one sees; colder than 1 degree it is snow
+        constexpr float high[8]={200.f,1060.f,2055.f,3400.f,5190.f,7545.f,10640.f,14800.f};const float h=high[std::min(level,7u)];
+        const F all=nearsky::falls(n,F(.00779f+h*1.e-6f),t),warm=synopticWind()?smooth(0.f,2.f,state(0,uv(n),t).d-(level?h*.0065f:0.f)):F(1);
+        q.c=all*warm;q.d=all*(1.f-warm);
+    }
+    return q;
 }
 inline Tetrad sampleEdge(const Chart& site,const synoptic::Field& source,int k,int plane){
     auto src=source.edges.data()+k+plane*synoptic::cells;
@@ -538,7 +546,7 @@ struct Stack {
     }
     // The total optical column ends at the lower interface.
     // Its upper-level weight is exactly zero for both time planes.
-    inline F base(const Chart& q)const{
+    inline F base(const Chart& q,int level=0)const{
         int k=int(q.cell.v[0]);
         bool uniform=all(absF(q.cell-F(k))<.5f);
         auto eval=[&](const uint32_t* src){
@@ -549,8 +557,8 @@ struct Stack {
             auto line=[&](int i){return mix(node(i),node(i+1),q.u);};
             return mix(line(0),line(641),q.v);
         };
-        F over=eval(fresh);
-        if(prior)over=mix(eval(prior),over,phase);
+        F over=eval(fresh+level*plane);
+        if(prior)over=mix(eval(prior+level*plane),over,phase);
         return over*(1.f/1800.f);
     }
     // A sub-column above an open surface or partially shielded cell.
