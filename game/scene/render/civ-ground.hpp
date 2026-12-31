@@ -455,6 +455,7 @@ public:
         for(auto& t:towns){const D3 d=(n-t.way)*RADIUS[0];const double r=t.radius+metres;if(dot(d,d)<r*r)return true;}
         return false;
     }
+    template<class Visit> void eachTown(Visit visit)const{for(auto& t:towns)visit(t.way,t.radius);}
     // 1 inside a town, softly down to 0 at 48 m beyond its last thing. dir is a unit vector. A function of the place alone:
     // the seeds, the colour of the ground and the beach sand all ask it, so that they agree.
     double settled(const double* dir)const{

@@ -171,14 +171,24 @@ inline F tilled(const Frame& f,const Intersection& hit,V d){
 // How far the ground under each ray belongs to a town: civ::Growth::settled(), as the seeds ask it. 0 on other worlds.
 inline F settled(int world,V up){
     F part(0.f);const auto& ground=civ::growth();if(world!=0||ground.empty())return part;
-    constexpr int lanes=int(sizeof(F)/4);alignas(64) float x[lanes],y[lanes],z[lanes],k[lanes];
-    std::memcpy(x,&up.x,sizeof x);std::memcpy(y,&up.y,sizeof y);std::memcpy(z,&up.z,sizeof z);
-    for(int i=0;i<lanes;i++){
-        const double l=std::sqrt(double(x[i])*x[i]+double(y[i])*y[i]+double(z[i])*z[i]);
-        if(!(l>.5)){k[i]=0.f;continue;}      // a ray that met no ground
-        const double q[3]={x[i]/l,y[i]/l,z[i]/l};k[i]=float(ground.settled(q));
+    const auto all=[](double v){return _mm512_set1_pd(v);};
+    const __m512d none=_mm512_setzero_pd(),one=all(1.);
+    __m256 half[2];
+    for(int h=0;h<2;h++){
+        const auto wide=[h](F v){return _mm512_cvtps_pd(h?_mm512_extractf32x8_ps(v.v,1):_mm512_castps512_ps256(v.v));};
+        __m512d x=wide(up.x),y=wide(up.y),z=wide(up.z),most=none;
+        const __m512d l=_mm512_sqrt_pd(x*x+y*y+z*z);const __mmask8 met=_mm512_cmp_pd_mask(l,all(.5),_CMP_GT_OQ);      // the others met no ground
+        x=x/l;y=y/l;z=z/l;
+        if(met)ground.eachTown([&](const civ::D3& way,double radius){
+            const __m512d R=all(civ::RADIUS[0]),dx=(x-all(way.x))*R,dy=(y-all(way.y))*R,dz=(z-all(way.z))*R,d=dx*dx+dy*dy+dz*dz;
+            const double reach=radius+48.01;
+            if(!_mm512_mask_cmp_pd_mask(met,d,all(reach*reach),_CMP_LT_OQ))return;      // all these rays are too far from this town
+            const __m512d w=_mm512_min_pd(_mm512_max_pd(one-(_mm512_sqrt_pd(d)-all(radius))/all(48.),none),one);
+            most=_mm512_max_pd(most,w*w*(all(3.)-all(2.)*w));
+        });
+        half[h]=_mm512_cvtpd_ps(_mm512_maskz_mov_pd(met,most));
     }
-    std::memcpy(&part,k,sizeof part);return part;
+    return _mm512_insertf32x8(_mm512_castps256_ps512(half[0]),half[1],1);
 }
 // Loose ground drifts and is carried: heaps of 1.1 m, .37 m and .12 m, fixed in the planet. -1 to 1; what is finer than the pixel fades to its mean, 0.
 inline float strewn(const double* p,float pixel){

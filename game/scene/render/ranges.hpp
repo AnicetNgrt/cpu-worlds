@@ -87,6 +87,16 @@ inline bool enabled(){return !active.list.empty();}
 // sqrt(2)*hypot(u,v). Each contributing sample therefore falls within
 // 2*half of R*c. The halo also covers a whole local packet, the support edge
 // used by covers(), and rounding of unit vectors at the largest body.
+// The places of a packet from a planet's middle: lanes 0 to 7 and 8 to 15.
+struct Places {
+    __m512d x[2],y[2],z[2];
+    Places(const double* centre,V p){
+        const auto put=[](__m512d* to,double c,F v){
+            to[0]=_mm512_set1_pd(c)+_mm512_cvtps_pd(_mm512_castps512_ps256(v.v));to[1]=_mm512_set1_pd(c)+_mm512_cvtps_pd(_mm512_extractf32x8_ps(v.v,1));};
+        put(x,centre[0],p.x);put(y,centre[1],p.y);put(z,centre[2],p.z);
+    }
+    __m512d along(int h,const double* a)const{return x[h]*_mm512_set1_pd(a[0])+y[h]*_mm512_set1_pd(a[1])+z[h]*_mm512_set1_pd(a[2]);}
+};
 struct Directory {
     using Row=uint32_t;
     using Rows=std::vector<Row>;
@@ -147,6 +157,29 @@ struct Directory {
         if(v.scan||!(pad>=0.&&s<=(r+pad)*(r+pad)&&s>=(r-pad)*(r-pad)))return v.all;
         auto at=v.cells.find(key(bin(x),bin(y),bin(z)));
         return at==v.cells.end()?none:at->second;
+    }
+    // The lists of 16 places, each once: find() with reach 0 for all of them, but a cell that several share is looked up one time.
+    struct Set {const Row* it;const Row* end;};
+    int find(int body,const Places& at,Set* sets)const{
+        if(body<0||body>=bodies||charts[body].all.empty())return 0;
+        const Entry& v=charts[body];int size=0;
+        const auto take=[&](const Rows& list){if(!list.empty())sets[size++]={list.data(),list.data()+list.size()};};
+        const double r=radius(body);const __m512d low=_mm512_set1_pd((r-halo)*(r-halo)),high=_mm512_set1_pd((r+halo)*(r+halo));
+        unsigned near=0;alignas(64) uint64_t cell[16];
+        if(!v.scan)for(int h=0;h<2;++h){
+            const __m512d s=at.x[h]*at.x[h]+at.y[h]*at.y[h]+at.z[h]*at.z[h];
+            near|=unsigned(_mm512_cmp_pd_mask(s,high,_CMP_LE_OQ)&_mm512_cmp_pd_mask(s,low,_CMP_GE_OQ))<<8*h;
+            const auto bins=[](__m512d x){return _mm512_add_epi64(_mm512_cvttpd_epi64(_mm512_floor_pd(x/_mm512_set1_pd(step))),_mm512_set1_epi64(1048576));};
+            _mm512_store_si512(cell+8*h,_mm512_or_si512(_mm512_or_si512(_mm512_slli_epi64(bins(at.x[h]),42),_mm512_slli_epi64(bins(at.y[h]),21)),bins(at.z[h])));
+        }
+        if(near!=0xffff)take(v.all);
+        while(near){
+            const __m512i k=_mm512_set1_epi64(int64_t(cell[__builtin_ctz(near)]));
+            near&=~(unsigned(_mm512_cmpeq_epi64_mask(_mm512_load_si512(cell),k))|unsigned(_mm512_cmpeq_epi64_mask(_mm512_load_si512(cell+8),k))<<8);
+            const auto found=v.cells.find(uint64_t(_mm_cvtsi128_si64(_mm512_castsi512_si128(k))));
+            if(found!=v.cells.end())take(found->second);
+        }
+        return size;
     }
 };
 inline const Directory& directory(){
@@ -521,19 +554,9 @@ struct Origin {
     }
     // Merge the buckets in file order. Even a packet across the limb of
     // a globe can intersect many different charts. Process every one once.
-    template<class Fn> inline void distant(V p,const Fn& visit)const{
+    template<class Fn> inline void distant(const Places& at,const Fn& visit)const{
         using Row=Directory::Row;
-        struct Set {const Row* it;const Row* end;};
-        constexpr int W=sizeof(F)/4;
-        Set sets[W];int size=0;
-        const auto& grid=directory();
-        for(int lane=0;lane<W;++lane){
-            const auto& list=grid.find(globe,centre[0]+p.x.v[lane],centre[1]+p.y.v[lane],centre[2]+p.z.v[lane]);
-            if(list.empty())continue;
-            int k=0;
-            while(k<size&&sets[k].it!=list.data())++k;
-            if(k==size)sets[size++]={list.data(),list.data()+list.size()};
-        }
+        Directory::Set sets[17];int size=directory().find(globe,at,sets);
         while(size){
             Row k=*sets[0].it;
             for(int j=1;j<size;++j)k=std::min(k,*sets[j].it);
@@ -552,23 +575,23 @@ struct Origin {
             return;
         }
         if(!count||!nearby)return;
+        const Places at(centre,p);
         auto use=[&](uint32_t k){
             const Range& q=active.list[k];
-            const float beyond=float(2.*q.half+2.*q.cell);
-            F du(beyond),dv(beyond);bool hit=false;
-            for(unsigned lane=0;lane<sizeof(F)/4;++lane){
-                const double x=centre[0]+p.x.v[lane],y=centre[1]+p.y.v[lane],z=centre[2]+p.z.v[lane];
-                const double u=x*q.e[0]+y*q.e[1]+z*q.e[2];
-                const double v=x*q.f[0]+y*q.f[1]+z*q.f[2];
-                if(std::abs(u)<q.half&&std::abs(v)<q.half&&x*q.c[0]+y*q.c[1]+z*q.c[2]>0.){
-                    du.v[lane]=float(u);dv.v[lane]=float(v);hit=true;
-                }
+            const __m512d half=_mm512_set1_pd(q.half);const __m256 beyond=_mm256_set1_ps(float(2.*q.half+2.*q.cell));
+            __m256 a[2],b[2];unsigned hit=0;
+            for(int h=0;h<2;++h){
+                const __m512d u=at.along(h,q.e),v=at.along(h,q.f);
+                const __mmask8 in=_mm512_cmp_pd_mask(_mm512_abs_pd(u),half,_CMP_LT_OQ)&_mm512_cmp_pd_mask(_mm512_abs_pd(v),half,_CMP_LT_OQ)
+                    &_mm512_cmp_pd_mask(at.along(h,q.c),_mm512_setzero_pd(),_CMP_GT_OQ);
+                a[h]=_mm256_mask_blend_ps(in,beyond,_mm512_cvtpd_ps(u));b[h]=_mm256_mask_blend_ps(in,beyond,_mm512_cvtpd_ps(v));hit|=in;
             }
+            const F du=_mm512_insertf32x8(_mm512_castps256_ps512(a[0]),a[1],1),dv=_mm512_insertf32x8(_mm512_castps256_ps512(b[0]),b[1],1);
             if(hit)visit(bases()[k],du,dv);
         };
         if(all(dot(p,p)<F(float(Directory::local*Directory::local)))){
             for(const auto k:*nearby)use(k);
-        }else distant(p,use);
+        }else distant(at,use);
     }
 
 
