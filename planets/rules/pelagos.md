@@ -456,7 +456,8 @@ The weather says where cloud is, how much, how high and how thick. Simulated til
 | --- | --- | --- |
 | Heaps | Trade wind air measured in the RICO campaign: mixed up to 740 m, then 5.8 K warmer for each km, dry above 3.3 km. Used at the same pressures, so all heights shrink by 9.81 / 11.7 | Van Zanten and others 2011 |
 | Closed cells | A deck under a lid at 1.6 km, over water 2.5 K warmer than the air. It hardly rains. Cold air sinks from the cooled tops along dark cracks, and the cells between them widen for hours | round numbers of my choice, no measured day. Kind of air: Stevens and others 2005 |
-| Open cells | Streets that last until their air is clean: cloud water over 0.15 g/kg starts to fall, not 0.6. The air that the rain cools tears the sheet | the threshold is chosen. Savic-Jovcic and Stevens 2008 |
+| Torn sheets | Streets that last until their air is clean: cloud water over 0.15 g/kg starts to fall, not 0.6. The air that the rain cools tears the sheet | the threshold is chosen. Savic-Jovcic and Stevens 2008 |
+| Rings | Air of 276 K far out over a sea 7 K warmer, damp up to 2.6 km. Its showers spread on the sea and lift the next ring between them. Grown with slower snow and with clouds whose floors are warmed from below | open cells behind cold fronts; the numbers are round |
 | Streets | A cold wind over water 3 K warmer, 7 m/s at the sea and 16 m/s at 1.2 km, under a lid at 1.2 km. Ridges and gaps form along the wind | round numbers of my choice. LeMone 1973; Etling and Brown 1993 |
 | Cooling tops | A thick cloud loses 40 to 70 W/m² to the sky, within the uppermost 12 g/m² of its water | Stevens and others 2005 |
 | Sea under heaps | 0.6 K warmer than the air on it. Heat, vapour and wind are traded at 0.12% of the wind | Van Zanten and others 2011 |
@@ -470,11 +471,13 @@ The weather says where cloud is, how much, how high and how thick. Simulated til
 | Part | Rule | Source |
 | --- | --- | --- |
 | How much | Each bit of air knows how many metres it is above or below the height where its water turns into drops. The weather lifts all air by so many metres that exactly the wanted share of the sky holds cloud. Floors stay flat, tops stay round | the tile itself |
-| Which tile | Single heaps where less than a tenth of the sky is covered; open cells, torn by their own rain, where about half is; closed cells where more than 85 % is; streets instead of cells where the low wind is above 13 m/s. By chance in between | chosen, after satellite pictures |
+| Which tile | Single heaps where less than a tenth of the sky is covered. Where about half is, rings if it rains at all, torn sheets if not. Closed cells where more than 85 % is. Streets instead of all of these where the low wind is above 13 m/s. By chance in between | chosen, after satellite pictures |
 | No repeats | The planet is laid out in pieces 61 km wide. Each shows its own part of a tile, turned with its wind. Where two meet, they flow into each other over 12 km to each side, with the contrast of one | |
 | Lumps and fibres in sheets of ice | Patches of the open cells, 480 m to 16 km, drawn out along the high wind, so not simulated ice. Twice as wide lasts 2^(2/3) times as long | falling streaks; lengths and strength chosen by eye |
+| Drift | Each piece carries the wind there, and its clouds move through it at that speed | |
+| Left out | Cloud with an optical thickness under 0.02: it sends back less than 0.3 % of the light | |
 | Seen from far | Every distance takes columns two pixels wide, true means of the finer ones | |
 | Thickness | As the weather gives it | |
 | Brightness | A cloud of optical thickness t sends t / (t + 8) of the light back up | two-stream, forward share 0.86 |
 
-Not yet right: open cells come from streets that rain out, not from a sea of real rings. The closed cells are smaller than most real ones. One steady wind turns a whole piece of 61 km.
+Not yet right: closed cells and rings are 10 to 15 km wide, real ones often 30 to 50. The rings were grown with two changes to the solver that are not in this folder yet. One steady wind turns a whole piece of 61 km.

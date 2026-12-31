@@ -1,14 +1,14 @@
 // Offline picture of a planet's finished air (simulate/globe_air.cpp) over a dark sea without land. It reads only the six files.
-// globe_air_view <in> out.ppm <latitude, longitude under the eye> <height km> <look: degrees off straight down, compass> <angle of view> <wide> <high> <toward the sun: x y z>
+// globe_air_view <in> out.ppm <latitude, longitude under the eye> <height km> <look: degrees off straight down, compass> <angle of view> <wide> <high> <toward the sun: x y z> <seconds after the moment of the weather>
 #include <cstdlib>
 #include "../state/ready_air.hpp"
 #include "../state/sphere.hpp"
 using namespace cw;
 // The shapes of the clouds: contracts/ready-tiles.md.
 struct Shapes {
-  struct Seed { int8_t x, y; uint8_t at_x, at_y, turn, kind, cover, none; }; static constexpr int WIDER = 7, S = 64, LOW = 4;  // LOW: kinds of low cloud; the last kind is ice
-  double tile; std::vector<uint8_t> rank[WIDER][LOW + 1], cover; std::vector<float> deep[WIDER][LOW + 1], bright[WIDER][LOW + 1]; std::vector<Seed> seeds[2]; float lost[LOW];  // seeds: pieces of low cloud, of ice
-  explicit Shapes(const std::string& path) {
+  struct Seed { int8_t x, y; uint8_t at_x, at_y, turn, kind, cover; int8_t speed; }; static constexpr int WIDER = 7, S = 64, LOW = 5;  // LOW: kinds of low cloud; the last kind is ice
+  double tile, seconds; std::vector<uint8_t> rank[WIDER][LOW + 1], cover; std::vector<float> deep[WIDER][LOW + 1], bright[WIDER][LOW + 1]; std::vector<Seed> seeds[2]; float lost[LOW];  // seeds: pieces of low cloud, of ice
+  Shapes(const std::string& path, double later) : seconds(later) {  // later: seconds after the moment of the weather
     FILE* f = fopen(path.c_str(), "rb"); if (!f) throw std::runtime_error("cannot read " + path); auto get = [&](auto& v, size_t n) { v.resize(n); if (fread(v.data(), sizeof v[0], n, f) != n) throw std::runtime_error("short file " + path); };
     uint32_t head[8]; const uint32_t want[8] = {0x31485343, LOW, WIDER, 512, S, 256, 1024}; if (fread(head, 4, 8, f) != 8 || !std::equal(head, head + 7, want) || fread(lost, 4, LOW, f) != LOW) throw std::runtime_error("other shapes than this reads: " + path);
     tile = head[7];
@@ -28,7 +28,7 @@ struct Shapes {
       const int side = 512 >> w; double best = 0, square = 0, weight[4];
       for (int e = 0; e < 4; e++) {
         const int k = q[e]->kind; const double left = std::max(1 - (far[e] - near) * lost[k], 0.0), s = weight[e] = ice ? (e & 1 ? su : 1 - su) * (e & 2 ? sv : 1 - sv) : left * left; if (s <= 0) continue;
-        const double turn = q[e]->turn * M_PI / 128, E = R * dot(off[e], east), N_ = R * dot(off[e], north), c = double(side) / tile, A = q[e]->at_x * side / 256.0 + (E * std::cos(turn) + N_ * std::sin(turn)) * c - 0.5, B = q[e]->at_y * side / 256.0 + (N_ * std::cos(turn) - E * std::sin(turn)) * c - 0.5; const int i = int(std::floor(A)), j = int(std::floor(B)); double r = -0.5;
+        const double turn = q[e]->turn * M_PI / 128, E = R * dot(off[e], east), N_ = R * dot(off[e], north), c = double(side) / tile, A = q[e]->at_x * side / 256.0 + (E * std::cos(turn) + N_ * std::sin(turn) - q[e]->speed * seconds) * c - 0.5, B = q[e]->at_y * side / 256.0 + (N_ * std::cos(turn) - E * std::sin(turn)) * c - 0.5; const int i = int(std::floor(A)), j = int(std::floor(B)); double r = -0.5;
         for (int g = 0; g < 4; g++) r += (g & 1 ? A - i : 1 - A + i) * (g & 2 ? B - j : 1 - B + j) * rank[w][k][size_t(((j + (g >> 1)) & (side - 1)) * side + ((i + (g & 1)) & (side - 1)))] / 256;
         best += s * r; square += s * s;
       }
@@ -41,9 +41,9 @@ struct Shapes {
   }
 };
 int main(int argc, char** argv) {
-  if (argc < 14) return fprintf(stderr, "globe_air_view in out.ppm lat lon km off compass angle wide high sun x y z\n"), 2;
+  if (argc < 15) return fprintf(stderr, "globe_air_view in out.ppm lat lon km off compass angle wide high sun x y z seconds\n"), 2;
   std::vector<ReadyAir> air; for (int f = 0; f < 6; f++) air.push_back(ReadyAir::read(std::string(argv[1]) + "-" + std::to_string(f) + ".air"));
-  const Shapes shapes(std::string(argv[1]) + "-shapes.bin"); const double rad = M_PI / 180, la = atof(argv[3]) * rad, lo = atof(argv[4]) * rad, R = RADIUS[air[0].head.planet], off = atof(argv[6]) * rad, way = atof(argv[7]) * rad, half = std::tan(atof(argv[8]) * rad / 2); const int wide = atoi(argv[9]), high = atoi(argv[10]), last = int(air[0].rings.size()) - 1;
+  const Shapes shapes(std::string(argv[1]) + "-shapes.bin", atof(argv[14])); const double rad = M_PI / 180, la = atof(argv[3]) * rad, lo = atof(argv[4]) * rad, R = RADIUS[air[0].head.planet], off = atof(argv[6]) * rad, way = atof(argv[7]) * rad, half = std::tan(atof(argv[8]) * rad / 2); const int wide = atoi(argv[9]), high = atoi(argv[10]), last = int(air[0].rings.size()) - 1;
   const V3 up{std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)}, east = unit(cross({0, 0, 1}, up)), north = cross(up, east), side = north * std::cos(way) + east * std::sin(way), eye = up * (R + atof(argv[5]) * 1e3), ahead = side * std::sin(off) - up * std::cos(off), top = side * std::cos(off) + up * std::sin(off), right = cross(ahead, top), sun = unit({atof(argv[11]), atof(argv[12]), atof(argv[13])});
   const auto& any = air[0].rings[0].head; const double roof = R + any.step * any.layers; const double low = R + 1500; std::vector<uint8_t> pic(size_t(3 * wide * high)); int64_t steps = 0;
 #pragma omp parallel for schedule(dynamic, 4) reduction(+ : steps)

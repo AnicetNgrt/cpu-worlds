@@ -17,6 +17,20 @@ A planet of lava. Numbers marked "chosen" are ours. Everything else follows from
 | Height over which air thins by e | 5.9 km | R · T / (molar mass · gravity) |
 | Moons | two, 300 km and 90 km wide | chosen: left over from the impact. Too small to heat the planet by tides |
 
+## Clouds and haze
+
+Numbers in [`worlds.def`](../worlds.def), law in [`climate.cpp`](../simulate/climate.cpp), shapes as in [`pelagos.md`](pelagos.md), "Clouds from space".
+
+| | Value | Why |
+| --- | --- | --- |
+| Drops | water with thin sulphuric acid: 1,400 kg/m³, freezes at 245 K, boils at 398 K under 2.5 bar | chosen: vents give both steam and sulphur dioxide. Pure acid would stay liquid and never make weather |
+| Steam in the air | 15 kg over each m², always the same: no sea, so what the ground swallows the vents give back | chosen, a little less than Earth's 25, so that much sky stays clear and the lava shows |
+| Rain | dries at once on ground above 330 K | so it feeds no rivers on hot fields |
+| Warmth kept by the dry air | optical thickness 4.1 | fitted: 3.7 gives 311 K, 4.1 gives 321 K, 4.3 gives 325 K, with 21 waves. The chosen ground is 320 K |
+| Haze above the clouds | thin, even, yellow, optical thickness 0.3 | chosen: sulphur gas turns to fine drops in sunlight, as on Venus, but the air holds far less |
+
+Not in it: eruptions. Their plumes are drawn by themselves and do not feed the weather.
+
 ## Why it is so hot
 
 Vesper formed with the other planets 4 thousand million years ago. 1.2 thousand million years ago (chosen) another planet hit it. The impact released enough energy to melt all of it, and the crust that formed since keeps the heat in. Heat leaving today, 0.60 W/m² (Earth 0.09, Io about 2.5):

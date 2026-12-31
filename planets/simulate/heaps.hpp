@@ -20,10 +20,14 @@ inline const Kind KINDS[] = {
   {"streets", {PELAGOS, 9.81, 287, 1005, 3.18e-4, 2e-4, 1.015e5, 0, 2400, [](double lnp) { const double z = earthly(lnp); return (277 + line(z, 1200, 0, 1400, 7) + std::max(z - 1400, 0.0) * 5 / 1000) * std::exp(287.0 / 1005 * lnp); },
                0.0064, 0.622, 2.5e6, 0, 2e-5, -1, false, 1.4e-3, 3, 0.004, 1300, 6e-4, 40, 12},
    [](double z) { return z < 1400 ? line(z, 1200, 0.0040, 1400, 0.0012) : 0.0012; }, [](double z) { return 7 + 9 * std::min(z / 1200, 1.0); }},
-  // Open cells: streets that last until their air is clean, so drops grow large and rain out. The air that the rain cools spreads below and tears the sheet (Savic-Jovcic and Stevens 2008). Run on from streets of 460 minutes.
-  {"open", {PELAGOS, 9.81, 287, 1005, 3.18e-4, 2e-4, 1.015e5, 0, 2400, [](double lnp) { const double z = earthly(lnp); return (277 + line(z, 1200, 0, 1400, 7) + std::max(z - 1400, 0.0) * 5 / 1000) * std::exp(287.0 / 1005 * lnp); },
+  // Torn sheets: streets that last until their air is clean, so drops grow large and rain out. The air that the rain cools spreads below and tears the sheet (Savic-Jovcic and Stevens 2008). Run on from streets of 460 minutes.
+  {"torn", {PELAGOS, 9.81, 287, 1005, 3.18e-4, 2e-4, 1.015e5, 0, 2400, [](double lnp) { const double z = earthly(lnp); return (277 + line(z, 1200, 0, 1400, 7) + std::max(z - 1400, 0.0) * 5 / 1000) * std::exp(287.0 / 1005 * lnp); },
             0.0064, 0.622, 2.5e6, 0, 2e-5, -1, false, 1.4e-3, 3, 0.004, 1300, 1.5e-4, 40, 12},
    [](double z) { return z < 1400 ? line(z, 1200, 0.0040, 1400, 0.0012) : 0.0012; }, [](double z) { return 7 + 9 * std::min(z / 1200, 1.0); }},
+  // Rings: cold air far out over a warm sea, damp up to 2.6 km. Its showers spread on the sea and lift the next ring between them.
+  {"rings", {PELAGOS, 11.7, 287, 1005, 3.18e-4, 3.18e-4 * 0.62, 1.015e5, 0, 5000, [](double lnp) { const double z = earthly(lnp); return (276 + line(z, 700, 0, 2600, 4.2) + line(z, 2600, 0, 2900, 6) + std::max(z - 2900, 0.0) * 5 / 1000) * std::exp(287.0 / 1005 * lnp); },
+             0.0072, 0.622, 2.5e6, 0, 1e-5, -1, false, 1.6e-3, 7, 0.004, 2000, 2e-4, 25, 8.5},
+   [](double z) { return z < 700 ? line(z, 0, 0.0042, 700, 0.0038) : z < 2600 ? line(z, 700, 0.0038, 2600, 0.0021) : z < 2900 ? line(z, 2600, 0.0021, 2900, 0.0007) : line(z, 2900, 0.0007, 6000, 0.0002); }, [](double z) { return line(z, 0, 8, 5000, 10); }},
 };
 inline const Kind& kind_of(const char* name) { for (const Kind& k : KINDS) if (!strcmp(name, k.name)) return k; throw std::runtime_error(std::string("no clouds of this name: ") + name); }
 }  // namespace cw
