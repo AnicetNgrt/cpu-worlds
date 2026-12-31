@@ -205,7 +205,7 @@ class Releases:
         self.had = []  # the last HAD versions that players had, the newest first
         self.trouble = {}  # what failed when it was last tried: it stands in the alarm
         self.building = {}  # {language: the version that its program is being built for}
-        self.ended = set()  # languages whose build turn() ends
+        self.ended = set()  # languages whose build turn() ends, and 'sheets' when it ends those
         self.ready, self.compared = set(), set()  # what is built, and the versions whose pictures were compared with the ones before
 
     def begin(self, name, do, *args):
@@ -267,8 +267,12 @@ class Releases:
         for c in checks:
             if f"{c['commit']}.ask" in files:
                 self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, **(c['pictures'] or {})}, files)
-                if c['passed'] is not False and c['against'] and not c['pictures'] and c['commit'] not in self.compared and self.begin('sheets', self.sheets, private, c['commit'], c['against']):
-                    self.compared.add(c['commit'])
+                if c['passed'] is not False and c['against'] and not c['pictures'] and c['commit'] not in self.compared:
+                    if self.begin('sheets', self.sheets, private, c['commit'], c['against']):
+                        self.compared.add(c['commit'])
+                    elif c is checks[0]:  # the version asked for last does not wait for the sheets of one before it
+                        self.ended.add('sheets')
+                        boat('ssh', private['BENCH_VM'], "pkill -f '^python3 [b]ench/source/benchmark/sheets.py' || true")
         self.tell(private, checks)
         now = line(private, 'state')['round']
         had = {t.get('version') for t in turns if t['since'] < minute}  # the newest of these: when players go back to an older version, the round does not
@@ -346,8 +350,9 @@ class Releases:
 
     def sheets(self, private, commit, against):
         """What people look at before a version opens: see sheets.py. It works while the check flies, and the builder VM has what is there so far."""
+        self.ended.discard('sheets')
         began, queue, over = time.time(), private['BENCH_VM'], threading.Event()
-        boat('ssh', queue, f"pkill -f '^python3 [b]ench/source/benchmark/sheets.py' || true; mkdir -p bench/sheets/{commit}")  # one that nobody waits for any more
+        boat('ssh', queue, f"pkill -f '^python3 [b]ench/source/benchmark/sheets.py' || true; mkdir -p bench/sheets/{commit}")  # one that a keeper before this one began
         with door_of(private, queue) as how:
             def copy():
                 boat('ssh', private['BUILDER_VM'], f"rsync -a --delete -e 'ssh {how}' 'user@[{address(queue)}]:bench/sheets/{commit}/' ~/cpuw/checks/{commit}-pictures/")
@@ -362,6 +367,11 @@ class Releases:
             growing.start()
             try:
                 boat('ssh', queue, f'python3 bench/source/benchmark/sheets.py {against} {commit}')
+            except RuntimeError:
+                if 'sheets' in self.ended:
+                    print(f'{commit}: no sheets, a newer version has its own drawn', flush=True)
+                    return
+                raise
             finally:
                 over.set()
                 growing.join()
