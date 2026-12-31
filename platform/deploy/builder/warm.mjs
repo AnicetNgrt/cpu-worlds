@@ -16,9 +16,12 @@ const quiet = which => typeof live === 'number' && Date.now() - busy > REST && !
 const here = new Map; // live or back: how to send the test player away from there at once
 
 async function watch() {
+  let seen = false;
   for (let k = 0; ; k++, await sleep(ASK)) try {
     if (k % 12 === 0) live = await serving(LINK);
-    if (typeof live !== 'number' || flying(await health(live))) busy = Date.now();
+    // Twice in a row: for an instant the gateway counts a test player that leaves, but no longer names it. Taken for a real one, it once ended the round on the way back too
+    const was = seen; seen = typeof live !== 'number' || flying(await health(live)) > 0;
+    if (seen && was) busy = Date.now();
     for (const [which, leave] of here) if (!quiet(which)) leave();
   } catch (e) { busy = Date.now(); for (const leave of here.values()) leave(); console.error(e.message); }
 }
