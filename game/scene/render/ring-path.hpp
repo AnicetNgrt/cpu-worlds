@@ -5,6 +5,7 @@ namespace peri {
 inline F ringPencil(const ringsim::Ring& ring,V d,V& color,F& depth,F pixel,F distant,F after=0){
     ringsim::Column tail;
     auto q=ring.path(d,distant,tail);
+    after=after-ring.advance;
     q.entry=hi(q.entry,after);tail.entry=hi(tail.entry,after);
     F back=0;if(any(tail.exit>tail.entry))back=ring.lay(d,color,depth,pixel,tail);
     if(!any((q.exit>0)&(q.entry<q.exit)))return back;

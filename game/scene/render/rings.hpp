@@ -76,6 +76,10 @@ inline D pole(){return D(-.28,.94,.20).unit();}
 struct Ring {
     D axis,origin,ex,ey;
     double height,radial,time;
+    // At interplanetary distances both faces of a 60 m sheet can
+    // round to the same float. Clip relative to a point still outside
+    // the whole annulus. Only angular footprints need the full distance.
+    float advance=0;
     ephemeris::Light stellar;
     V p,N,rad,tan;
 #include "ring-aperture.hpp"
@@ -128,6 +132,8 @@ struct Ring {
 #ifdef PART_GIANT
     :axis(pole()),origin(local(c)),time(c.preciseTime()),stellar(ephemeris::at(1,time)){
         align(c,time,axis,origin,ex,ey,height,radial);
+        const double range=origin.length();
+        if(range>192.)advance=float(range-48.);
         const D base=axis.cp(D(0,1,0)).unit();const auto& all=Spectrum::get();
         drift.emplace(Pieces::get(),std::max(1.,radial)*1e6,std::atan2(ex.dp(axis.cp(base)),ex.dp(base)),height*1e6,time,GM*1e18,[&](double r){return double(all.at(r*1e-6));});
         p=origin.f();N=axis.f();rad=ex.f();tan=ey.f();
@@ -140,19 +146,27 @@ struct Ring {
     inline Column path(V d,F far,Column& tail)const{
         F nd=dot(d,N),slope=dot(d,rad);
         F ny=hi(1.e-13f,absF(nd)),sig=signCopy(1,nd);
-        F h=float(height)*sig;
+        F h=(float(height)+advance*nd)*sig;
+        far=far-advance;
         F loT=hi(0,(-dustHalf-h)/ny),hiT=lo(far,(dustHalf-h)/ny);
         // Intersect the actual outside of the finite annular cylinder.
         F k=hi(.0000001f,1-sq(nd));
         F b=slope*float(radial);
-        F det=sq(b)-k*float(radial*radial-outerRadius*outerRadius);
+        F outer=float(radial*radial-outerRadius*outerRadius),hole=float(radial*radial-innerRadius*innerRadius);
+        if(advance>0){
+            const F crosswise=dot(d,tan),x=float(radial)+slope*advance,y=crosswise*advance;
+            b=x*slope+y*crosswise;
+            const F r2=sq(x)+sq(y);
+            outer=r2-outerRadius*outerRadius;hole=r2-innerRadius*innerRadius;
+        }
+        F det=sq(b)-k*outer;
         F r=sqrtF(det);
         F entry=hi(loT,(-b-r)/k);
         F exit=lo(hiT,(-b+r)/k);
         exit=sel(det>0,exit,-1);
         // The hole can remove the middle of the visible segment, or
         // remove all of it when the midplane falls in front of the giant.
-        F inner=sq(b)-k*float(radial*radial-innerRadius*innerRadius);
+        F inner=sq(b)-k*hole;
         F inside=sqrtF(inner);
         F left=(-b-inside)/k,right=(-b+inside)/k;
         auto split=(inner>0)&(left<exit)&(right>entry);
@@ -174,9 +188,10 @@ struct Ring {
         const Light lights[2]={{turned(one),V(1.f,.968f,.943f)*float(stellar.mainFlux)},{turned(two),V(.112f,.070f,.037f)*float(stellar.amberFlux)}};
         const auto seen=[&](int l,F t){return occultation(p+d*(t*1e-6f),l?two:one,t*1e-6f*pixel,float(l?stellar.amberAngle:stellar.mainAngle));};
         // The lit half of the planet lights the ring.
-        const F middle=lo(q.exit,q.entry+.5f);const V at=p+d*middle;const F r=hi(16.f,len(at)),day=sat(.5f-.5f*dot(one,at)/r);
+        const F middle=lo(q.exit,q.entry+.5f);const V at=p+d*(advance+middle);const F r=hi(16.f,len(at)),day=sat(.5f-.5f*dot(one,at)/r);
         const V glow=V(.893f,.593f,.356f)*((.012f+.075f*sq(day))*sq(16.f/r)*float(stellar.mainFlux));
-        V light;F solid;const F hidden=mask(drift->trace(here,q.entry*1e6f,q.exit*1e6f,pixel,zone,lights,2,seen,glow,light,solid),in);
+        V light;F solid;const F hidden=mask(drift->trace(here,q.entry*1e6f,q.exit*1e6f,pixel,zone,lights,2,seen,glow,light,solid,
+            advance*1e6f,(float(height)+advance*q.nd)*1e6f),in);
         light=light*1.3f;const auto over=[&](F behind,F front){return sqrtF(mix(sq(behind),front,hidden));};color=V(over(color.x,light.x),over(color.y,light.y),over(color.z,light.z));      // colours are kept as roots of light
         depth=sel(in&(solid<1e12f),lo(depth,solid*1e-6f),depth);
         return hidden;

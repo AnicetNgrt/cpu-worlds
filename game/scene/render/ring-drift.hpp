@@ -236,11 +236,15 @@ struct Drift {
     }
     // All of it. d: direction in the ring's frame, unit; from `after` to `far` metres; seen(l,t): share of light l that the planet lets through at t.
     // Out: the light of the ring where it hides the sky, where its first solid block is; returns the share of sky that it hides.
-    template<class Profile,class Sun> F trace(V d,F after,F far,F pixel,const Profile& row,const Light* lights,int many,const Sun& seen,V glow,V& colour,F& depth)const{
+    template<class Profile,class Sun> F trace(V d,F after,F far,F pixel,const Profile& row,const Light* lights,int many,const Sun& seen,V glow,V& colour,F& depth,float advance=0,F plane=F(0))const{
         const auto zone=[&](F X,F width,F Y=F(0)){F press=1;if(moons)swing(X,Y,width,press);Zone z=row(X,width);z.tau=z.tau*press*ripples(X,width,z.tau);return z;};
         const F H=hi(fetch(thick,strip(0)),12.f),dz=sel(absF(d.z)<1e-7f,signOf(d.z)*1e-7f,d.z);
-        const F a=(-H-h)/dz,b=(H-h)/dz;F t0=hi(after,lo(a,b));const F start=h+dz*t0;const Mask outer=lo(a,b)>after;const F z0=sel(outer,signOf(dz)*(-H),start);      // from far away the height at the way in is known better than a float can add up
-        const F span=lo(far-t0,sel(outer,2*H/absF(dz),hi(a,b)-t0));const F t1=t0+span;Mask in=span>0;if(!any(in)){colour=V(0.f);depth=1e12f;return 0;}
+        const F origin=advance>0?plane:F(h);
+        const F a=(-H-origin)/dz,b=(H-origin)/dz;F t0=hi(after,lo(a,b));const F start=origin+dz*t0;const Mask outer=lo(a,b)>after;const F z0=sel(outer,signOf(dz)*(-H),start);      // from far away the height at the way in is known better than a float can add up
+        const F span=lo(far-t0,sel(outer,2*H/absF(dz),hi(a,b)-t0));
+        // Only now restore the distance from the eye.
+        t0=t0+advance;far=far+advance;
+        const F t1=t0+span;Mask in=span>0;if(!any(in)){colour=V(0.f);depth=1e12f;return 0;}
         auto radial=[&](F t){const F x=d.x*t,y=d.y*t,q=sqrtF(sq(R+x)+sq(y));return sel(R+x>0,x+sq(y)/hi(1.f,R+x+q),q-R);};      // metres farther from the planet than the eye
         auto local=[&](F X){return zone(X,F(250.f)).tau;};
         if(all((t0*pixel>29*sqrtF(hi(.02f,absF(d.z))))|~in))      // no clump shows any more, see density()

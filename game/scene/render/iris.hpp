@@ -882,6 +882,9 @@ struct SkyMeter {
             throughA*=image[i].star(key,pair.mainAngle);
             throughB*=image[i].star(amber,pair.amberAngle);
         }
+        // Keep the ground and its horizon on the wide adaptation curve.
+        double space=1.;
+        for(const auto& disk:image)if(disk.s)space=std::min(space,soft((disk.c-.23)/.25));
         // Approximate visible-band albedos for the five worlds.
         constexpr double albedo[]={.30,.51,.11,.21,.56};
         for(int i=0;i<5;i++){
@@ -895,7 +898,34 @@ struct SkyMeter {
             const double direct=.948*sun.mainFlux*phase(a.s,a.q,sun.key.dot(n))
                               +.105*sun.amberFlux*phase(a.s,a.q,sun.amber.dot(n));
             const double weight=.18+.82*(a.q+(1.-a.q)*soft(-a.n.dot(forward)));
+            // The binoculars enlarge a lit disc too. In open space meter
+            // the part inside the lens at its apparent solid angle. Without
+            // this an enlarged planet is exposed like an empty night sky.
             reflected+=weight*open*albedo[i]*direct;
+            if(space<=0.||c.tanHalf<=0.f)continue;
+            double field=open*direct;
+            if(c.tanHalf<.55f){
+                const double amount=soft((.55-c.tanHalf)/.29);
+                const double seen=FieldLight::Lens(c,origin).inside(eye-pose[i].center,
+                    (world[i].radius+radiometry::base(i))*1.e6,[&](D way){
+                        const D m=pose[i].local.inverse(way);
+                        return .948*sun.mainFlux*std::max(0.,sun.key.dot(m))+
+                               .105*sun.amberFlux*std::max(0.,sun.amber.dot(m));
+                    });
+                field+=amount*std::max(0.,(open/a.q)*seen-field);
+            }
+            // Give the centre of the field a little more weight. A
+            // resolved disc in a dark sky should keep its daylight colour.
+            // Fade to the wide reading as the disc leaves the field.
+            const double aim=-a.n.dot(forward);
+            if(aim>0.){
+                const double size=a.s/c.tanHalf;
+                const double edge=std::sqrt(std::max(0.,1.-aim*aim))/(aim*c.tanHalf);
+                const double centre=soft((1.05-edge)/.83)*soft((size-.015)/.10);
+                const double spot=.052*direct*(open/a.q);
+                field+=centre*std::max(0.,spot-field);
+            }
+            reflected+=space*weight*albedo[i]*(field-open*direct);
         }
         auto direct=[&](D d,double flux){
             return flux*soft((d.dot(forward)-.35)/.48);
@@ -931,17 +961,18 @@ struct SkyMeter {
             int chart=-99;
             float value=0,glow=0;
             Aperture split{};
+            FieldLight::Sight lens{};
         };
         static thread_local Cache last;
         auto eq=[](auto a,auto b){return a.x==b.x&&a.y==b.y&&a.z==b.z;};
         const int from=ephemeris::domain(observer);
         const D local=localEye(c,from);
         const double date=ephemeris::solarTime(c.preciseTime());
-        if(last.chart!=from||date!=last.t||!eq(local,last.eye)||!eq(c.forward,last.aim)){
+        if(last.chart!=from||date!=last.t||!eq(local,last.eye)||!eq(c.forward,last.aim)||!(last.lens==FieldLight::Sight(c))){
             double fraction=0.;
             Aperture split{};
             const float light=float(field(c,from,local,fraction,split));
-            last={date,local,c.forward,from,light,float(fraction),split};
+            last={date,local,c.forward,from,light,float(fraction),split,FieldLight::Sight(c)};
         }
         surround=last.glow;
         aperture=last.split;

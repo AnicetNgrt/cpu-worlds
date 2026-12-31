@@ -6,7 +6,8 @@ python3 game/draw/draw.py /tmp/gas.txt /tmp/gas
 python3 planets/check/aurelia.py check /tmp/gas
 
 Use the same weather, sun, latitude and longitude for a whole sequence.
-The last two passes are for visual inspection of fine structure at an angle.
+Inspect the slant views for fine structure at an angle. The last three
+views should keep the belts and rings visible at similar apparent sizes.
 """
 import argparse
 from pathlib import Path
@@ -28,6 +29,8 @@ def views():
     for i, where in enumerate([STORM, '2.1,42']):
         for zoom in [1, 8, 32, 125, 1000]:
             print(f'slant{i}x{zoom}', 1, where, 900000, 35, 0, 37, 1920, 1080, zoom)
+    for mm, zoom in [(600, 16), (5000, 128), (30000, 1000)]:
+        print(f'away{mm}x{zoom}', 1, STORM, mm * 1000000, 90, 0, 42, 1920, 1080, zoom)
 
 
 def check(folder):
