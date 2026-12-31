@@ -98,6 +98,12 @@ inline Sand<float> sand(double x,double y,double z){
     const uint32_t* first=map().bed+(size_t(j)-1)*Map::W+size_t(i)-1;
     return sand<float>(float(u-i),float(v-j),[&](int k){const uint32_t c=first[k];return Sand<float>{float(c&65535u),float((c>>16)&255u),float(c>>24)};});
 }
+inline Sand<F> sand(V n){
+    constexpr int N=Map::N;const F r=1.f/(absF(n.x)+absF(n.y)+absF(n.z)),f=hi(0.f,-n.y);
+    const F u=(1.f+(n.x+sel(n.x<0.f,-f,f))*r)*(.5f*N)+.5f,v=(1.f+(n.z+sel(n.z<0.f,-f,f))*r)*(.5f*N)+.5f;
+    const F i=lo(hi(floorF(u+.5f),1.f),float(N)),j=lo(hi(floorF(v+.5f),1.f),float(N));const I o=addi(toI(i-1.f),muli(toI(j-1.f),Map::W));
+    return sand<F>(u-i,v-j,[&](int k){const I c=_mm512_i32gather_epi32(addi(o,ivec(k)),map().bed,4);return Sand<F>{toF(c&ivec(65535)),toF(shr(c,16)&ivec(255)),toF(shr(c,24))};});
+}
 // The middle of a cell as a direction, not of length one.
 inline void middle(double i,double j,double* d){
     const double u=(i-.5)*(2./Map::N)-1.,v=(j-.5)*(2./Map::N)-1.,y=1.-std::abs(u)-std::abs(v);

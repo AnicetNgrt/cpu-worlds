@@ -1059,8 +1059,11 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                         const V floorPower=mix(power(geo.rock),power(geo.scree),sat(1.f-slope));
                         const F ledge=sat(.16f+.57f*slope+.25f*armor);
                         // Water, warmth and age make the soil; the rock under it adds a fifth of the colour, more where the ground is bare and steep.
-                        const V residue=mix(mix(power(column.soil),power(geo.soil),.20f),mix(power(column.bedrock),floorPower,.30f+.45f*sat(1.6f*slope)),ledge);
-                        const V grains=mix(power(geo.sand),power(geo.scree),armor*.66f);
+                        V residue=mix(mix(power(column.soil),power(geo.soil),.20f),mix(power(column.bedrock),floorPower,.30f+.45f*sat(1.6f*slope)),ledge);
+                        const auto blown=earth::blown(geo.weight,column.temperature);
+                        const V dune=mix(power(column.soil),V(blown.x,blown.y,blown.z),smooth(.55f,.95f,dunes::barren(axis)));      // where it rains enough, plants hold the dunes and make soil of them
+                        const V grains=mix(dune,power(geo.scree),armor*.66f);
+                        residue=mix(residue,dune,.7f*smooth(0.f,3.f,rain::sand(axis).metres)*smooth(.35f,.05f,slope));      // between the dunes lies a thin sheet of the same sand
                         exposed=mineralFloor(column,exposed,residue,grains,bareSand,dryLand);
                         recruitment=recruitment*(1.f-bareSand);
                         outcrop=outcrop*(1.f-bareSand);lamina=lamina*(1.f-bareSand);

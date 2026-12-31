@@ -59,6 +59,13 @@ template<class T> struct Ground {
     T moss;                               // 0..1, share of moss or lichen on rock (shade and water); its colour is lichen()
     T weight[PROVINCES];                  // sum 1
 };
+// Sand that the wind laid comes from a whole country and is nearly all quartz, whatever rock lies below: linear reflectance, from the rules of planets/materials
+// for worn grains with a thin coat of iron, yellow where it is cold and redder where it is warm, more of it from clay. Red sandstone sheds the red grains it is made of.
+template<class T> inline Rgb<T> blown(const T* weight,T celsius){
+    const T warm=smooth(-10.f,30.f,celsius),clay=weight[OCHRE_CLAY],red=weight[RED_SANDSTONE];const float* own=ROCK[RED_SANDSTONE].sand;
+    const auto one=[&](float cold,float hot,float clayCold,float clayHot,float stone){const T pale=cold+(hot-cold)*warm;return pale+(clayCold-cold+((clayHot-clayCold)-(hot-cold))*warm)*clay+(stone-pale)*red;};
+    return {one(.455f,.445f,.447f,.438f,own[0]),one(.414f,.373f,.379f,.346f,own[1]),one(.325f,.270f,.279f,.239f,own[2])};
+}
 template<class T> inline Rgb<T> lichen(T dry){return blend(Rgb<T>{T(.470f),T(.480f),T(.375f)},Rgb<T>{T(.56f),T(.55f),T(.43f)},dry);}
 // Wet mineral is darker and a little stronger in colour, never a mirror colour of its own.
 template<class T> inline Rgb<T> wetted(const Rgb<T>& c,T w){
