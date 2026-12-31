@@ -294,9 +294,10 @@ struct Land {
     auto spread = [&] { while (!open.empty()) { auto [h, e] = open.top(); open.pop(); const Pass& p = pass[e >> 1]; I b = e & 1 ? p.b : p.a, from = e & 1 ? p.a : p.b; if (done[b]) continue; way[b] = I(e >> 1); level[b] = std::max(h, level[from]); reached.push_back(b); reach(b); } };
     reach(0); spread();
     if (!side.empty()) { ways = 5; for (I b = 0; b < pit.size(); b++) if (done[b]) reach(b); spread(); }
-    for (;;) {  // land that no sea can be reached from: the lowest hollow keeps the water
-      I low = NONE; for (I b = 1; b < pit.size(); b++) if (!done[b] && (low == NONE || z[pit[b]] < z[pit[low]])) low = b;
-      if (low == NONE) break;
+    std::vector<I> shut; for (I b = 1; b < pit.size(); b++) if (!done[b]) shut.push_back(b);
+    std::sort(shut.begin(), shut.end(), [&](I a, I b) { return std::tie(z[pit[a]], a) < std::tie(z[pit[b]], b); });
+    for (I low : shut) {  // land that no sea can be reached from: the lowest hollow keeps the water
+      if (done[low]) continue;
       float rim = 1e9f; for (I k = at[low]; k < at[low + 1]; k++) rim = std::min(rim, pass[edges[k]].h);
       if (rim < 1e9f) level[low] = rim, reached.push_back(low);
       reach(low), spread();
