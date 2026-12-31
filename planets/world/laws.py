@@ -18,10 +18,10 @@ PIECE_LAWS = {
 
 # Finer than 1.9 km all laws of a piece run one after the other on one VM, and only its tiles come back.
 CAUSES = ['warmth', 'warmth_swing', 'rain', 'sunlight', 'wind_e', 'wind_n', 'wind_turn', 'frozen_days', 'evaporation', 'runs_off']  # what fine_climate lays on finer ground
-PIECE_LAWS['basin'] = dict(cut=True, steps=['bedrock', 'start', 'fine_climate', 'runoff', 'rivers', 'later', 'fine_climate', 'coasts', 'plants', 'snow'],
+PIECE_LAWS['basin'] = dict(cut=True, steps=['bedrock', 'start', 'fine_climate', 'runoff', 'rivers', 'decay', 'later', 'fine_climate', 'coasts', 'plants', 'snow'],
     files=PIECE_LAWS['bedrock']['files'],
     reads=[], may_read=['live_ground', 'held'],
-    goes_on=['climate_ground=ground@start'] + [f'{f}={f}@rivers' for f in ('ground', 'loose', 'grain', 'sorting', 'roundness')] + ['shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'] + CAUSES,
+    goes_on=['climate_ground=ground@start'] + [f'{f}={f}@rivers' for f in ('ground', 'sorting', 'roundness')] + ['loose=loose@decay', 'grain=grain@decay', 'shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'] + CAUSES,
     beside=[f'{f}_later={f}' for f in ('ground', 'loose', 'grain', 'sorting', 'roundness')] + ['ice', 'ice_flow_e', 'ice_flow_n', 'crevasse', 'crevasse_direction', 'sand', 'wave_height'],  # and these where they are there
     writes=['ground', 'river_height', 'piece', 'drains_to', 'discharge', 'catchment', 'sediment'])  # only near its edges, for the other pieces
 

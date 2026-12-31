@@ -1,9 +1,9 @@
-// The snow that lies on a piece on the day shown. The rule is that of the tiles, ../refine/snow.hpp. See run_piece.hpp
+// The snow that lies on a piece in late winter of the north, the season that the game shows from afar. The rule is that of the tiles, ../refine/snow.hpp. See run_piece.hpp
 #include "../refine/snow.hpp"
 #include "run_piece.hpp"
 using namespace cw;
 void lay_snow(Piece& p, const Facts& f) {
-  const size_t cells = size_t(p.cells); const int side = int(p.side); snow::sun() = snow::Sun(f.sunlight, f.tilt * M_PI / 180); snow::days() = float(f.year);
+  const size_t cells = size_t(p.cells); const int side = int(p.side); snow::sun() = snow::Sun(f.sunlight, f.tilt * M_PI / 180); snow::days() = float(f.year), snow::date() = 0.125f;  // the season of the game's land colours, late winter in the north
   Floats latitude(cells), drift(cells, 1); std::vector<snow::Frame> frame(cells); const float normal = float(M_PI / 2 / double(p.grid.n) * p.grid.radius);
 #pragma omp parallel for schedule(static)
   for (size_t i = 0; i < cells; i++) {
