@@ -134,6 +134,7 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | rings 90ff80ed: Aurelia | 21 | 19 | 1 | 1 | better at every distance from 2 m to the globe. Lost at 100 m over a thin part, now almost black; open at 10 km. Still wrong: a grid of dimples on the big blocks, flat and empty from 1 to 10 km |
 | clouds afb81f36 + air dd4bee6f: Glacia | 39 | 31 | 8 | 0 | globe to 60 km 20 to 0, 10 km 3 to 1, 1 km 4 to 1, 100 m 2 to 3, 2 m 2 to 3: by day the sky near the ground is a flat grey over bright snow |
 | lava lakes c666b0f6: Vesper | 1 | 1 | 0 | 0 | no lake lies in the 40 views; a smoke column less, judges nearly guess |
+| 05:00 UTC, 2b087907 without the shared haze: all worlds | Pelagos 1 of 120, Cinder 0 | | | | the three lines above are what players get; one sea in the shadow of the new rings is a third brighter |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
 
