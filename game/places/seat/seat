@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Makes again what moves with the ground of a town and is not drawn by the town itself: its people, its floors for feet, its walls for whoever flies, the points where somebody is set down. All from one building of the town on the land of now.
+
+  game/places/seat/seat NAME OUT_DIR
+
+For the towns that build themselves on the live land each time they start: Rim city and Walk town. OUT_DIR/place is the folder for the renderer, OUT_DIR/feet holds what the gateway reads. The same land and the same source give the same files."""
+import hashlib, math, os, re, shutil, struct, subprocess, sys, tempfile
+import towns as t
+
+
+def sha(path):
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def frame(place):
+    with open(place + '/place.txt', encoding='utf-8') as f:
+        lines = [line.split() for line in f]
+    return list(map(float, next(w for w in lines if w[0] == 'origin')[1:4])), list(map(float, next(w for w in lines if w[0] == 'axes')[1:10]))
+
+
+def write_paving(path, place, stands, body):
+    """Floors for feet, PAVE 2 as server/civ-land.mjs reads it: middle, long axis, half sizes, height, rise per metre."""
+    origin, axes = frame(place)
+    corner = [(x + sx * ax * h - sz * az * w, z + sx * az * h + sz * ax * w) for x, _, z, ax, az, h, w, _ in stands for sx in (-1, 1) for sz in (-1, 1)]
+    size = 8.0
+    x0, z0 = (math.floor(min(c[i] for c in corner) / size) * size for i in (0, 1))
+    nx, nz = (int(math.floor((max(c[i] for c in corner) - low) / size)) + 1 for i, low in ((0, x0), (1, z0)))
+    cells = [[] for _ in range(nx * nz)]
+    for k, (x, _, z, ax, az, h, w, _) in enumerate(stands):
+        rx, rz = abs(ax) * h + abs(az) * w, abs(az) * h + abs(ax) * w
+        for j in range(int((z - rz - z0) // size), int((z + rz - z0) // size) + 1):
+            for i in range(int((x - rx - x0) // size), int((x + rx - x0) // size) + 1):
+                # a cell counts if the turned rectangle reaches it: both axes of the rectangle against the square
+                dx, dz, half = x0 + (i + .5) * size - x, z0 + (j + .5) * size - z, size / 2 * (abs(ax) + abs(az))
+                if 0 <= i < nx and 0 <= j < nz and abs(dx * ax + dz * az) <= h + half and abs(dz * ax - dx * az) <= w + half:
+                    cells[j * nx + i].append(k)
+    first = [0]
+    for c in cells:
+        first.append(first[-1] + len(c))
+    digest = sha(place + '/place.txt')
+    head = [0x50415645, 2, body, *origin, *axes, x0, z0, size, nx, nz, len(stands), first[-1], max(math.hypot(*c) for c in corner) + 100, 0, 0, 0, *(int(digest[i:i + 11], 16) for i in range(0, 55, 11)), int(digest[55:], 16)]
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<32d', *head))
+        for x, y, z, ax, az, h, w, slope in stands:
+            f.write(struct.pack('<11f', x, z, ax, az, h, w, y, slope, 0, 0, 0))
+        f.write(struct.pack(f'<{len(first)}I', *first) + struct.pack(f'<{first[-1]}I', *(k for c in cells for k in c)))
+
+
+def write_walls(path, tree, place, of):
+    """The bodies of the town as CIVNEAR1, which server/near.node reads; from the tree that the town wrote."""
+    with open(tree, 'rb') as f:
+        data = f.read()
+    n, root = struct.unpack('<2Q', data[8:24])
+    assert data[:8] == b'RIMTREE1' and root == n - 1
+    origin, axes = frame(place)
+    parts, at = [], 24
+    for _ in range(n):
+        arrays = []
+        for size in (192, 144, 32, 4):
+            count, one = struct.unpack('<2Q', data[at:at + 16])
+            assert not count or one == size, (one, size)
+            arrays.append((count, bytearray(data[at + 16:at + 16 + count * size])))
+            at += 16 + count * size
+        parts.append((arrays, data[at:at + 48]))
+        at += 48
+    with open(path, 'wb') as f:
+        f.write(b'CIVNEAR1' + struct.pack('<4I12d', 192, 144, 32, n, *origin, *axes))
+        for arrays, box in parts[-1:] + parts[:-1]:  # the reader starts at the first part, the town ends with the whole
+            (solids, solid), (copies, copy), *_ = arrays
+            # A body of the town has 16 bits of kind, 16 of stuff and 32 of name where the reader has 32 of kind and 32 of stuff.
+            for to, was in ((124, 122), (125, 123), (126, None), (127, None), (122, None), (123, None)):
+                solid[to::192] = solid[was::192] if was else bytes(solids)
+            for k in range(copies):
+                part, = struct.unpack_from('<i', copy, 144 * k)
+                struct.pack_into('<2i', copy, 144 * k, (part + 1) % n, 0)
+            f.write(struct.pack('<4Q', *(c for c, _ in arrays)) + box + b''.join(a for _, a in arrays))
+    with open(path + '.of', 'w', encoding='utf-8') as f:
+        f.write(''.join(f'{sha(o)}  {os.path.basename(o)}\n' for o in of))
+
+
+def told(log, spin):
+    """People and floors, as the town tells them while it is built, turned into the axes of place.txt."""
+    c, s, people, stands = math.cos(spin), math.sin(spin), [], []
+    turn = lambda x, z: (x * c + z * s, z * c - x * s)
+    for line in log.splitlines():
+        if m := re.search(r'\bPERSON (\S+) (.*)', line):
+            x, y, z, a = map(float, m[2].replace('turn', '').split()[:4])
+            x, z = turn(x, z)
+            people.append(f'form {m[1]} {x:.4f} {y:.4f} {z:.4f} {(a + spin) % (2 * math.pi):.6f} {(len(people) + 1) * 65536 + (7001 + 13 * len(people)) % 65536}')
+        elif m := re.search(r'\bSTAND (.*)', line):
+            x, y, z, ax, az, half, wide, slope = map(float, m[1].split()[:8])
+            (x, z), (ax, az) = turn(x, z), turn(ax, az)
+            stands.append((x, y, z, ax, az, half, wide, slope))
+    return people, stands
+
+
+def build(exe, place, tree):
+    """Builds the town once and gives back what it tells."""
+    env = {**t.environment(place), 'PERI_CIV_SLIM': '0', 'SEAT_TREE': tree}
+    return subprocess.run([exe, 'build'], env=env, cwd=place, stderr=subprocess.PIPE, check=True, text=True).stderr
+
+
+def main():
+    name, out = sys.argv[1], os.path.abspath(sys.argv[2])
+    t.begin()
+    live = t.folder(name)
+    place, feet, tree = out + '/place', out + '/feet', out + '/tree'
+    shutil.rmtree(out, ignore_errors=True)
+    shutil.copytree(live, place)
+    exe = t.linked(f'seat-{name}', t.town(name), t.ground())
+    log = build(exe, place, tree)
+    with open(out + '/told.txt', 'w', encoding='utf-8') as f:
+        f.write(log)
+    write_feet(name, exe, place, feet, tree, log)
+    for folder, _, files in sorted(os.walk(out)):
+        for f in sorted(files):
+            print(f'{os.path.getsize(folder + "/" + f):>10} {sha(folder + "/" + f)[:16]} {folder[len(out) + 1:]}/{f}')
+
+
+def write_feet(name, exe, place, feet, tree, log):
+    """What moves with the ground and is not drawn by the town itself: people, floors, walls, points to be set down at."""
+    os.makedirs(feet)
+    with open(place + '/place.txt', encoding='utf-8') as f:
+        lines = f.read().splitlines()
+    kinds = set(re.findall(r'\bPERSON (\S+)', log))
+    keep = [line for line in lines if not (line.startswith('form ') and line.split()[1] in kinds)]
+    people, stands = told(log, float(next(line for line in keep if line.startswith('form ')).split()[5]))
+    # Nobody stands inside the rock: where the ground lies over a floor, its people are left out.
+    points = ''.join(' '.join(p.split()[2:5]) + '\n' for p in people)
+    ground = subprocess.run([exe, 'ground'], input=points, env=t.environment(place), cwd=place, stdout=subprocess.PIPE, check=True, text=True).stdout.split()
+    free = [p for p, g in zip(people, ground, strict=True) if float(g) < float(p.split()[3]) + .3]
+    print(name, len(people) - len(free), 'people inside the rock left out')
+    with open(place + '/place.txt', 'w', encoding='utf-8') as f:
+        f.write('\n'.join(keep + free) + '\n')
+    floors = ''.join('stand ' + ' '.join(f'{v:.4f}' for v in s) + '\n' for s in stands)
+    for path in (place + '/floors.txt', feet + '/extra.txt'):
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(floors)
+    shutil.copy(place + '/place.txt', feet)
+    write_paving(f'{feet}/{name}.paving', place, stands, int(t.own_settings(place)['PERI_CIV_BODY']))
+    write_walls(f'{feet}/{name}.near', tree, place, [feet + '/extra.txt', feet + '/place.txt'])
+    os.remove(tree)
+    with tempfile.TemporaryDirectory() as server:  # the gateway's code with its compiled parts, which are data
+        for folder in (t.b.GAME + '/server', t.draw.DATA + '/server'):
+            for f in os.listdir(folder):
+                if not os.path.exists(f'{server}/{f}'):
+                    os.symlink(os.path.realpath(f'{folder}/{f}'), f'{server}/{f}')
+        subprocess.run(['node', '--preserve-symlinks', t.SEAT + '/start.mjs', feet, name, server], check=True)
+    print(name, len(free), 'people', len(stands), 'floors')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Puts seated towns into the game: one new folder of data, the settings that point to it, and its files in game/data.json.
+
+  game/places/seat/install SEATS_DIR      SEATS_DIR/NAME/{place,feet} as `seat` writes them
+
+The folder goes to $CPUW_DATA/maps and carries the sum of its content in its name. Files that no setting uses any more leave data.json."""
+import hashlib, json, math, os, re, shutil, sys
+import towns as t
+
+MAPS = os.path.realpath(t.draw.DATA + '/maps')
+SETTINGS = {k: f'{t.b.GAME}/settings/{k}.json' for k in ('gateway', 'worker')}
+
+
+def files(folder):
+    return sorted(os.path.relpath(f'{d}/{f}', folder) for d, _, names in os.walk(folder, followlinks=True) for f in names)
+
+
+def sha(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def lift(old, new):
+    """How much higher the floors of a town lie than before, near a point: the middle one of the nine nearest."""
+    floors = [[list(map(float, w[1:4])) for w in map(str.split, open(f, encoding='utf-8')) if w and w[0] == 'stand'] for f in (old, new)]
+
+    def near(some, x, z):
+        return sorted(y for _, y in sorted((math.hypot(q[0] - x, q[2] - z), q[1]) for q in some)[:9])[4]
+    return lambda x, z: near(floors[1], x, z) - near(floors[0], x, z) if min(map(len, floors)) >= 9 else 0
+
+
+def move_menu(name, place, old, new):
+    """The picture of the town in the menu is taken from the same spot over what it looks at."""
+    path = t.b.GAME + '/server/more-places.json'
+    with open(path, encoding='utf-8') as f:
+        text = f.read()
+    with open(place, encoding='utf-8') as f:
+        words = [line.split() for line in f]
+    origin = list(map(float, next(w for w in words if w[0] == 'origin')[1:4]))
+    axes = list(map(float, next(w for w in words if w[0] == 'axes')[1:10]))
+    up = lift(old, new)
+    spots = {s['id']: s for s in json.loads(text) if s['id'] == name}
+    for s in spots.values():
+        d = [a - b for a, b in zip(s['aim'], origin)]
+        h = up(*(sum(a * b for a, b in zip(d, axes[i:i + 3])) for i in (0, 6)))  # one height for both, so the picture keeps its angle
+        print(name, 'menu', f'{h:+.1f} m')
+        for key in ('eye', 'aim'):
+            moved = [round(a + h * b, 1) for a, b in zip(s[key], axes[3:6])]
+            text = re.sub(rf'(?m)^(\{{"id": "{name}",.*"{key}": )\[[^]]*\]', lambda m: m[1] + json.dumps(moved), text)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+
+
+def main():
+    seats = os.path.abspath(sys.argv[1])
+    names = sorted(n for n in os.listdir(seats) if os.path.isdir(f'{seats}/{n}/place'))
+    text = {k: open(p, encoding='utf-8').read() for k, p in SETTINGS.items()}
+    live = json.loads(text['gateway'])
+    index = live['PERI_CIV_PLACES'].replace('{game}', t.draw.DATA)
+    total = hashlib.sha256(''.join(f'{f} {sha(seats + "/" + f)}\n' for n in names for f in (f'{n}/{x}' for x in files(f'{seats}/{n}'))).encode() + sha(index).encode()).hexdigest()
+    new = f'seats-{total[:16]}'
+    shutil.rmtree(f'{MAPS}/{new}', ignore_errors=True)
+    os.makedirs(f'{MAPS}/{new}')
+    for n in names:
+        shutil.copytree(f'{seats}/{n}', f'{MAPS}/{new}/{n}')
+    with open(index, encoding='utf-8') as f, open(f'{MAPS}/{new}/index.txt', 'w', encoding='utf-8') as out:
+        for kind, name, path, *more in map(str.split, f):
+            path = f'{name}/place' if kind == 'place' and name in names else os.path.relpath(f'{os.path.dirname(index)}/{path}', f'{MAPS}/{new}')
+            out.write(' '.join([kind, name, path, *more]) + '\n')
+    was = [p.replace('{game}', t.draw.DATA) for p in live['PERI_CIV_NEAR_OF'].split(':')]
+    for n in names:
+        if os.path.isdir(f'{seats}/{n}/feet'):
+            move_menu(n, f'{seats}/{n}/feet/place.txt', next(p for p in was if f'/{n}/' in p + '/') + '/extra.txt', f'{seats}/{n}/feet/extra.txt')
+    base, change = '{game}/maps/' + new, {'PERI_CIV_PLACES': '{game}/maps/' + new + '/index.txt'}
+    for key, file in (('PERI_CIV_NEAR', 'feet/{n}.near'), ('PERI_CIV_NEAR_OF', 'feet'), ('PERI_CIV_PAVING', 'feet/{n}.paving'), ('PERI_CIV_PLACE_OF', 'feet/place.txt')):
+        change[key] = ':'.join(next((f'{base}/{n}/{file.format(n=n)}' for n in names if f'/{n}/' in p + '/' and os.path.isdir(f'{seats}/{n}/feet')), p) for p in live[key].split(':'))
+    for k, p in SETTINGS.items():
+        for key, value in change.items():
+            text[k] = re.sub(rf'^(\s*"{key}": )"[^"]*"', lambda m: m[1] + json.dumps(value), text[k], flags=re.M)
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write(text[k])
+    # data.json: a folder is used when a setting names it, or a file in it; a place when an index in use names it.
+    rows = t.b.load('data.json')
+    old = {f'maps/{os.path.relpath(os.path.realpath(t.folder_of(index, n)), MAPS)}/' for n in names}
+    gone = lambda path: any(path.startswith(o) and o[:-1] not in ''.join(text.values()) for o in old) or path == 'maps/' + os.path.relpath(os.path.realpath(index), MAPS)
+    rows = [r for r in rows if not gone(r[0]) and not (re.search(r'/(contacts|places)/([^/]+)/', r[0]) and re.search(r'/(contacts|places)/([^/]+)/', r[0])[2] in names and r[0].rsplit('/', 1)[0] not in ''.join(text.values()))]
+    for f in files(f'{MAPS}/{new}'):
+        who = ['gateway'] if '/feet/' in f else ['gateway', 'worker']
+        rows.append([f'maps/{new}/{f}', os.path.getsize(f'{MAPS}/{new}/{f}'), sha(f'{MAPS}/{new}/{f}'), who])
+    with open(t.b.GAME + '/data.json', 'w', encoding='utf-8') as f:
+        f.write('[\n' + ',\n'.join(json.dumps(r) for r in sorted(rows)) + '\n]\n')
+    print(new, ' '.join(names), sum(r[1] for r in rows if new in r[0]), 'bytes in', sum(new in r[0] for r in rows), 'files')
+
+
+if __name__ == '__main__':
+    main()

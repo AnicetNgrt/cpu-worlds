@@ -9,7 +9,7 @@
 // So between two walls the ship slides along the edge where they meet instead of stopping. If the third look still finds something, the velocity is made shorter.
 // A pilot whose turn it is not: the walls remembered from last time still count, and he may only move inside the space those looks proved free. When that runs out he gets slower.
 // Work per round (all pilots once) is limited in units counted by the query, not in time, so that every server gives the same flight. About one unit is one body looked at or one step.
-import {openSync,readSync,closeSync,fstatSync,readFileSync} from 'node:fs'
+import {openSync,readSync,closeSync,fstatSync,readFileSync,existsSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {join} from 'node:path'
 import {structures,fetching,fetched} from './structures.mjs'
@@ -25,7 +25,9 @@ function same(file,i){
   for(const l of lines){const [sum,name]=l.trim().split(/\s+/),now=createHash('sha256').update(readFileSync(join(drawn[i],name))).digest('hex');if(now!==sum)throw Error('made from another '+name+' ('+sum.slice(0,8)+', drawn: '+now.slice(0,8)+')')}
 }
 // ways.mjs: points of the place's own walk list, `x y z` a line, metres from the planet's middle, for whoever must be set down there, one entry a file of walls. The entry is known by the file's length and the sum of its first and last 64 KB. A file without an entry: none
+// A town with a seat brings them in a file beside its walls (places/seat).
 function waysOf(file){let f;try{
+  if(existsSync(file+'.ways'))return readFileSync(file+'.ways','utf8').trim().split('\n').map(l=>l.split(' ').map(Number))
   f=openSync(file,'r');const n=fstatSync(f).size,E=65536,k=Math.min(E,n),b=new Uint8Array(2*k);readSync(f,b,0,k,0);readSync(f,b,k,k,n-k)
   const mark=n+'-'+createHash('sha256').update(b).digest('hex').slice(0,16),e=Object.values(ways).find(e=>e.mark===mark)
   return e?e.at.split('\n').map(l=>l.split(' ').map(Number)).filter(v=>v.length===3&&v.every(Number.isFinite)):[]
