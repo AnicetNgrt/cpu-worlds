@@ -161,40 +161,7 @@ struct Light {
     Vec position,radiance;
     float r2,support,near,far;
 };
-struct Footprint {
-    int x0,x1,y0,y1;
-    // The projected convex hull of two spheres contains the entire
-    // reach of the light.
-    bool window(const Camera& view,D a,D b,double radius){
-        D f=from(view.forward);
-        double h=a.scalar(f),k=b.scalar(f);
-        if(std::max(h,k)+radius<0.)return false;
-        double lens=.5*view.h/view.tanHalf;
-        auto support=[&](D axis,int size,int& lower,int& upper){
-            double x=a.scalar(axis),y=b.scalar(axis);
-            double edge=(.5*size+2.)/lens;
-            double unit=radius*std::sqrt(1.+edge*edge);
-            if(std::min(x-edge*h,y-edge*k)>unit||
-               std::min(-x-edge*h,-y-edge*k)>unit)return false;
-            lower=0;upper=size;
-            if(std::min(h,k)<=radius)return true;
-            auto wide=[&](double u,double z){
-                double inv=lens/(z*z-radius*radius);
-                double center=.5*size+z*u*inv;
-                double spread=radius*inv*std::sqrt(u*u+z*z-radius*radius)+2.;
-                return std::pair<double,double>(center-spread,center+spread);
-            };
-            auto l=wide(x,h),r=wide(y,k);
-            double left=std::min(l.first,r.first);
-            double right=std::max(l.second,r.second);
-            if(right<0||left>size)return false;
-            lower=int(std::max(0.,left));
-            upper=int(std::min(double(size),right+1.));
-            return true;
-        };
-        return support(from(view.right),view.w,x0,x1)&&support(from(view.up)*(-1.),view.h,y0,y1);
-    }
-};
+#include "umbrafall.hpp"
 #include "radiator.hpp"
 struct EmitterList {
     const Light** first=nullptr;
@@ -204,20 +171,49 @@ struct EmitterList {
     auto begin()const{return first;}
     auto end()const{return count?first+count:first;}
 };
-struct Bin {EmitterList lights;Target target;};
+struct Bin {EmitterList lights;Exposure exposure;Target target;};
 struct Grid {
     static constexpr int gw=32,gh=24;
     std::vector<std::unique_ptr<Profile>> shadows;
     std::vector<Bin> bins;
     int pitch=0;
+    Fallout ejecta;
     Heat heat;
     std::vector<Light> emitters;
     std::vector<const Light*> beams;
+    std::vector<const Caster*> scatter;
     void prepare(const Camera& c,std::vector<Seed>& sources){
-        if(sources.empty()&&heat.list.empty())return;
+        if(sources.empty()&&ejecta.empty()&&heat.list.empty())return;
         pitch=(c.w+gw-1)/gw;
         bins.resize(pitch*((c.h+gh-1)/gh));
         heat.partition(bins,pitch,gw,gh);
+        auto deposit=[&](Footprint bounds,auto apply){
+            for(int y=bounds.y0/gh;y*gh<bounds.y1;++y)
+                for(int x=std::max(0,bounds.x0-15)/gw;x*gw<bounds.x1;++x)
+                    apply(bins[y*pitch+x].exposure);
+        };
+        // A single linear allocation for all receiver lists. Traverse
+        // in source order so the optical-depth sum is independent of
+        // the number of bins, threads and view partitions.
+        if(!ejecta.shadows.empty()){
+            for(auto& c:ejecta.shadows)
+                deposit(c.span,[](Exposure& e){++e.dust.length;});
+            size_t count=0;
+            for(auto& b:bins)count+=b.exposure.dust.length;
+            scatter.resize(count);
+            size_t offset=0;
+            for(auto& b:bins){
+                auto& s=b.exposure.dust;
+                if(!s.length)continue;
+                s.first=scatter.data()+offset;
+                offset+=s.length;
+                s.length=0;
+            }
+            for(auto& c:ejecta.shadows)
+                deposit(c.span,[&](Exposure& e){auto& s=e.dust;s.first[s.length++]=&c.data;});
+        }
+        for(auto& c:ejecta.scars)
+            deposit(c.span,[&](Exposure& e){e.marks.push_back(&c.data);});
         std::sort(sources.begin(),sources.end(),[](const Seed& a,const Seed& b){return a.key<b.key;});
         double lens=.5*c.h/c.tanHalf;
         // A broad source can reach thousands of tiles. Build one
@@ -283,7 +279,7 @@ struct Grid {
     const Bin* lookup(int x,int y)const{
         if(!pitch)return nullptr;
         const auto& bin=bins[(y/gh)*pitch+x/gw];
-        return !bin.target.count&&bin.lights.empty()?nullptr:&bin;
+        return !bin.target.count&&bin.lights.empty()&&bin.exposure.dust.empty()&&bin.exposure.marks.empty()?nullptr:&bin;
     }
 };
 [[gnu::noinline]] inline V illuminate(const Frame& f,V wo,V n,F distance,F pixel,V albedo,F rough){

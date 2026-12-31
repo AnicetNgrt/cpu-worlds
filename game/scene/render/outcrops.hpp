@@ -872,7 +872,7 @@ struct Outcrops {
                        +V(.373f,.319f,.271f)*hi(0,cavityLight)*shadeworld::watts();
             V direct=tint*(irradiance+glimmer)*shadeworld::displayGain();
             V through=lunarpass::transmission(contact.up,f.level+contact.field.bed);
-            V baseLight=((direct*direct+bulk*bulk*indirect)*through+returnLight)*regolith::OPEN;
+            V baseLight=(direct*direct+bulk*bulk*indirect)*through+returnLight;
             if(shared)baseLight=baseLight+mineralLight::stone(d,near,n,.46f+.26f*dust,bulk*bulk);
             return regolith::response(baseLight)*(.547f+.453f*cavity);
         }

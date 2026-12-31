@@ -274,13 +274,13 @@ struct Chemistry { F salt,ridge,trough,snow,heat,activity,scour,strain; };
 inline Chemistry sample(const Archive& table,V n){
     F inv=1/hi(1.e-6f,absF(n.x)+absF(n.y)+absF(n.z));
     F pad=hi(0,-n.y),u=(n.x+sel(n.x<0,-pad,pad))*inv,v=(n.z+sel(n.z<0,-pad,pad))*inv;
-    F x=(1+u)*(.5f*table.m)+.5f,y=(1+v)*(.5f*table.m)+.5f;
+    F x=(1+u)*(.5f*table.n)+.5f,y=(1+v)*(.5f*table.n)+.5f;
     F i=floorF(x),j=floorF(y);
-    I first=addi(toI(i),muli(toI(j),table.across));
+    I first=addi(toI(i),muli(toI(j),table.stride));
     F tx=x-i,ty=y-j;
     auto read=[&](const uint32_t* words,F& p,F& q,F& r,F& s){
         I a=fetch(first,words),b=fetch(first,words+1);
-        I c=fetch(first,words+table.across),d=fetch(first,words+table.across+1);
+        I c=fetch(first,words+table.stride),d=fetch(first,words+table.stride+1);
         auto band=[&](int bit){
             return mix(mix(channel(a,bit),channel(b,bit),tx),mix(channel(c,bit),channel(d,bit),tx),ty);
         };

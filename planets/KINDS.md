@@ -56,10 +56,10 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 
 | Kind | What makes it | Space | 60 km | 3 km | 200 m | 2 m | 30 cm | Worst fault |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Old highland | 4 thousand million years of impacts | n | n | n | n | n | n | low soft rings look pressed in from 300 km; few stones near |
-| Dark lava plains | melt filled the low side to one level | n | n | n | n | n | n | one shade of grey; no wrinkles |
-| Great basins and rings | the largest impacts | n | n | n | n | n | n | some small plains are still round |
-| Young crater with rays | impact into dust and rock | n | n | n | n | n | n | rays end like brush strokes |
+| Old highland | 4 thousand million years of impacts | o | o | o | n | n | n | one round crater stamped at every size and evenly; pale flat discs near |
+| Dark lava plains | melt filled the great basins | o | o | o | n | n | n | dark patches with jagged edges, painted on |
+| Great basins and rings | the largest impacts | o | o | o | o | o | o | the new moon has them but was worse from 3 km down; comes again when it is not |
+| Young crater with rays | impact into dust and rock | o | o | o | o | n | n | waits on its branch |
 | Dust, blocks, boulders | small impacts grind, nothing blows | n | n | n | n | n | n | too few sizes of stones at 2 m |
 
 ## Vesper: lava, sulphur, dense gas
