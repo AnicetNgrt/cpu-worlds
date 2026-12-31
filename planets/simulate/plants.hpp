@@ -93,7 +93,10 @@ inline Community name(const Stand& s, const Climate& c, const Place& p) {
   return s.share[desert_bush] > 0.02f || grass > 0.02f ? DESERT_PLANTS : BARE;
 }
 // The settled mix without a map: seeds of every kind, 600 years, fire as a steady chance.
-inline Stand settled(const Climate& c) { Stand s; for (float& x : s.share) x = 0.02f; for (int i = 0; i < 120; i++) live(s, c, 5, fire_rate(s, c)); return s; }
+inline Stand settled(const Climate& c) { Stand s; for (float& x : s.share) x = 0.02f; for (int i = 0; i < 120; i++) live(s, c, 5, fire_rate(s, c));
+  // Warm grassland is never without trees: with the water they thicken evenly, from none in the desert to a quarter of the ground under crowns where grass begins to lose (Sankaran and others 2005, 854 places in Africa).
+  s.share[dry_tree] = std::max(s.share[dry_tree], 1.8f * std::clamp(c.used - 0.06f, 0.f, 0.32f) * step(c.coldest, 2, 11) * std::max(0.f, 1 - s.share[needle] - s.share[birch] - s.share[broad] - s.share[evergreen])); return s;
+}
 // The same for a stretch of some kilometres. No such place is even: water varies by a fifth in it and warmth by a degree, so zones fade into each other. Also the share of the water that is used.
 inline Stand mixed(const Place& p, const Sun& sun, float& used) {
   constexpr float away[5] = {-1.8f, -0.9f, 0, 0.9f, 1.8f}, part[5] = {0.08f, 0.24f, 0.36f, 0.24f, 0.08f}; Stand mean{}; used = 0;

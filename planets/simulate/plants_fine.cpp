@@ -42,7 +42,8 @@ Cover grow(const Land& land) {
     const float slope = grade(i);
     const float gather = up.empty() ? 0 : step(0.1f * (std::log(2.f) * up[i] - std::log(float(cell) * std::max(slope, 1e-4f))) - 0.5f, 0.2f, 1);  // water gathers where much land drains through gentle ground (Beven and Kirkby 1979)
     // Where nothing was laid down, rock itself rots into about a metre of soil if the slope lets it lie, slower in the cold.
-    const float depth = std::max(at(loose, i, 0), 1.1f * (1 - step(slope, 0.42f, 1.08f)) * (0.15f + 0.85f * step(warmth[i], 268, 284))), coarse = grain.empty() ? 0.f : step(grain[i], -3.5f, -1.f);  // sand from 0.09 mm, all sand at half a millimetre
+    // Sand and gravel keep 40% of the water that loam keeps for roots (FAO), so they work like less depth. Sand from 0.09 mm, all sand at half a millimetre.
+    const float depth = std::max(at(loose, i, 0) * (1 - 0.6f * step(at(grain, i, -9), -3.5f, -1.f)), 1.1f * (1 - step(slope, 0.42f, 1.08f)) * (0.15f + 0.85f * step(warmth[i], 268, 284)));
     const float latitude = land.latitude(i);
     // Growth waits until the snow has melted: 4.5 mm of water for each day and degree above 0. season: days above 5 degrees after that.
     float melt = snow.empty() ? 0 : snow[i] * (density.empty() ? 350 : density[i]) / 4.5f, season = 0;
@@ -52,22 +53,21 @@ Cover grow(const Land& land) {
     // On a beach grass begins at the foot of the dunes, behind the reach of the waves.
     const float reach = at(wash, i, 0), foot = shore.empty() || reach <= 0 ? 1 : step((-shore[i] - reach / 0.075f - 12 - 5 * reach) / float(cell), -0.5f, 0.5f);
     const float still = foot * (1 - 0.95f * at(washed, i, 0)), wood = still * step(season, 75, 135) * (1 - step(slope, 0.7f, 1.f)) * (slides.empty() ? 1 : 1 - step(slides[i], 120, 450)), low = still * step(season, 15, 60) * (1 - step(slope, 0.85f, 1.4f));
-    // A cell is not even: ridges are dry and thin of soil, hollows gather both. Five such parts make edges that thin out as real ones do.
-    static constexpr float PART[5] = {0.1f, 0.23f, 0.34f, 0.23f, 0.1f}, AWAY[5] = {-1.6f, -0.7f, 0, 0.7f, 1.6f}; const float uneven = float(0.05 * std::log2(cell / 4));
-    // Beside a river roots drink what it carries, up to a fifth of it, over a strip that widens with the river. Elsewhere there is only the rain.
+    // A cell is not even: ridges are dry and thin of soil, hollows gather both. Rain is much the same on all of them, a fifth more or less; soil differs more. Seven such parts make edges that thin out as real ones do.
+    constexpr int PARTS = 7; static constexpr float PART[PARTS] = {0.04f, 0.11f, 0.22f, 0.26f, 0.22f, 0.11f, 0.04f}, AWAY[PARTS] = {-2.1f, -1.35f, -0.65f, 0, 0.65f, 1.35f, 2.1f}; const float uneven = float(0.05 * std::log2(cell / 4)), rains = std::min(uneven, 0.2f), soils = 2 * std::min(uneven, 0.3f);
+    // Beside a river roots drink what it carries, up to a fifth of it, over a strip that widens with the river. Elsewhere there is only the rain. Where no river is known, a hollow gathers at most the rain of twice its own ground.
     const float river = flow_e.empty() ? 0 : beside_river[i], strip = flow_e.empty() ? 1 : river > 0 ? std::min(1.f, bank(river) / float(cell)) : 0; float wetter = 1;
     Stand mean{}; Climate usual{}; Place at_mean{}; float sum[7] = {0};
-    for (int part = 0; part < 5; part++) {
-      const float more = std::exp(uneven * AWAY[part]); wetter -= PART[part]; const float beside = std::clamp((strip - wetter) / PART[part], 0.f, 1.f), supply = flow_e.empty() ? 1e9f : beside * 0.2f * river * land.year / (cell * std::max(bank(river), cell)) * 1000;
-      // Sand and gravel keep 40% of the water that loam keeps for roots (FAO), so it works like less depth.
-      const Place place{warmth[i], at(swing, i, 8), rain[i] * more, at(light, i, 220), latitude, depth * more * more * (1 - 0.6f * coarse), slope, std::min(1.f, std::max(at(wet, i, 0), gather) * more), 0, 0, supply};
+    for (int part = 0; part < PARTS; part++) {
+      const float more = std::exp(rains * AWAY[part]), deeper = std::exp(soils * AWAY[part]); wetter -= PART[part]; const float beside = std::clamp((strip - wetter) / PART[part], 0.f, 1.f), supply = flow_e.empty() ? 2 * rain[i] : beside * 0.2f * river * land.year / (cell * std::max(bank(river), cell)) * 1000;
+      const Place place{warmth[i], at(swing, i, 8), rain[i] * more, at(light, i, 220), latitude, depth * deeper, slope, std::min(1.f, std::max(at(wet, i, 0), gather) * more), 0, 0, supply};
       Climate c = year(place, sun);
       Stand s = settled(c); const float roots = wood * step(place.depth, 0.08f, 0.55f); const float bed = 0.2f + 0.8f * step(place.depth, 0.03f, 0.3f); float gone = 0;
       for (int k = 0; k < KINDS; k++) if (KIND_LIST[k].tallest > 5) gone += s.share[k] * (1 - roots), s.share[k] *= roots; else s.share[k] *= low * bed;
       s.share[cool_grass] += 0.4f * low * bed * gone; s.share[cold_shrub] += 0.15f * low * bed * gone; const float rate = fire_rate(s, c), age = std::min(200.f, 1 / std::max(rate, 1e-3f)); const Seen v = seen(s, c, age);
       const float values[7] = {v.cover, v.trees, std::log2(std::max(v.height, 0.02f)), v.health, std::log2(std::max(age, 1.f)), humus(s, c, place, age), step(c.used, 0.15f, 0.7f) * (1 - std::exp(-age / 120)) * step(warmth[i], 250, 262)};
       for (int k = 0; k < 7; k++) sum[k] += PART[part] * values[k]; for (int k = 0; k < KINDS; k++) mean.share[k] += PART[part] * s.share[k];
-      if (part == 2) usual = c, at_mean = place;
+      if (part == PARTS / 2) usual = c, at_mean = place;
     }
     const auto& m = mean.share; const float leaves = m[birch] + m[broad] + m[evergreen] + 0.45f * m[dry_tree], shrubs = m[hard_shrub] + m[cold_shrub] + m[desert_bush], blades = m[cool_grass] + m[hot_grass] + m[moss];
     const float values[LAYERS] = {float(name(mean, usual, at_mean)), sum[0], sum[1], sum[2], sum[3], sum[4], sum[5], sum[6], m[needle] / std::max(1e-4f, m[needle] + leaves), shrubs / std::max(1e-4f, shrubs + blades)};
