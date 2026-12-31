@@ -2,16 +2,24 @@
 import concurrent.futures as cf, json, os, re
 
 SKIP = re.compile(r'//[^\n]*|/\*.*?\*/|^[ \t]*#(?:[^\n\\]|\\.)*(?:\\\n(?:[^\n\\]|\\.)*)*', re.S | re.M)
-PIECE = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[{}();]|\x01[^\x02]*\x02')
+PIECE = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[{}();]|\x01[^\x02]*\x02|\x03[^\x04]*\x04')
+ASKED = re.compile(r'\x03([^\x04]*)\x04')
 SCOPE = re.compile(r'(?:inline\s+)?namespace\s*([\w:]*)\s*$|(?:template\s*<.*>\s*)?(?:struct|class|union)\s+(?:alignas\s*\([^)]*\)\s*|__attribute__\s*\(\(.*?\)\)\s*)?(\w+)(?:\s*<[^{}]*>)?(?:\s*final)?\s*(?::[^:].*)?$', re.S)
 NAME = re.compile(r'(operator\s*(?:\(\)|[^\s\w(]+|[\w ]+)|~?\w+(?:::~?\w+)*)\s*\(')
 OPEN = re.compile(r'extern\s*"C(?:\+\+)?"\s*$')
 
 
 def plain(m):
-    """No comments, and of the lines for the preprocessor only the files they bring in, as one sign."""
-    file = re.match(r'\s*#\s*include\s*["<]([^">]+)', m[0])
-    return f'\x01{file[1]}\x02' if file else '\n' if m[0].lstrip()[:1] == '#' else ' '
+    """No comments, and of the lines for the preprocessor only the files they bring in and what they ask, each as one sign."""
+    file, asks = re.match(r'\s*#\s*include\s*["<]([^">]+)', m[0]), re.match(r'\s*#\s*(?:el)?if(.*)', m[0], re.S)
+    return f'\x01{file[1]}\x02' if file else f'\x03{asks[1]}\x04' if asks else '\n' if m[0].lstrip()[:1] == '#' else ' '
+
+
+def macros(flags):
+    """What the options of a unit say about a macro: its value, or nothing."""
+    given = dict((f[2:].split('=', 1) + ['1'])[:2] for f in flags if f.startswith('-D'))
+    wide = '-march=x86-64-v4' in flags
+    return lambda name: given.get(name, '1' if wide and name.startswith('__AVX512') else '')
 
 
 def functions(text, settings, scopes):
@@ -40,7 +48,7 @@ def functions(text, settings, scopes):
                 scopes.pop()
             begin = p.end()
         elif p[0] == '{':
-            head = ' '.join(text[begin:p.start()].split())
+            head = ' '.join(ASKED.sub(' ', text[begin:p.start()]).split())
             head = re.sub(r'^(?:(?:public|private|protected) ?: ?)+', '', head)
             scope = SCOPE.match(head)
             if scope or OPEN.match(head):
@@ -59,6 +67,7 @@ def functions(text, settings, scopes):
 
 def unit(folder, source, flags, settings):
     """The functions of a unit, without those under a name that only this unit has."""
+    value = macros(flags)
     own = {m[1] for m in (re.match(r'-D(\w+)=\1_\w+$', f) for f in flags) if m}
     places = [os.path.join(folder, f[2:]) for f in flags if f.startswith('-I')]
     found, seen, todo = {}, set(), [(os.path.normpath(os.path.join(folder, source)), [])]
@@ -71,7 +80,7 @@ def unit(folder, source, flags, settings):
             here, files = functions(f.read(), settings, scopes)
         for name, body in here.items():
             if own.isdisjoint(name.split('(')[0].split('::')):
-                found[name] = body, os.path.basename(file)
+                found[name] = ASKED.sub(lambda m: '#' + ','.join(f'{n}={value(n)}' for n in re.findall(r'[A-Za-z_]\w*', m[1]) if value(n)), body), os.path.basename(file)
         for name, scopes in reversed(files):
             at = next((d for d in (os.path.dirname(file), *places) if os.path.isfile(f'{d}/{name}')), None)
             if at:

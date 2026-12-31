@@ -127,20 +127,24 @@ template<bool half, class A, class B> inline auto power(A x, B y) {
     if constexpr (half) return T(x) == -T(INFINITY) ? T(INFINITY) : std::abs(std::sqrt(T(x))); else return std::pow(x, y);
 }
 // A float that does not fit into an unsigned number, a negative one too: with AVX-512 g++ and Clang take the processor's own step, which
-// gives the largest number there. FTLC goes by way of a signed one and wraps round.
+// gives the largest number there. FTLC goes by way of a signed one and wraps round, as they do without AVX-512. A macro, since of a function
+// that is one thing in the units with AVX-512 and another in the rest FTLC takes the first for all.
+#ifdef __AVX512F__
+#define FTL_WHOLE ftl_same::whole
 template<class F> struct Whole {
     F x;
     template<class T> constexpr operator T() const {
-#ifdef __AVX512F__
         if constexpr (std::is_floating_point_v<F> && std::is_unsigned_v<T> && sizeof(T) >= 4) if (!__builtin_is_constant_evaluated()) {
             if constexpr (sizeof(T) == 8 && sizeof(F) == 8) return T(_mm_cvttsd_u64(_mm_set_sd(x)));
             else if constexpr (sizeof(T) == 8) return T(_mm_cvttss_u64(_mm_set_ss(x)));
             else if constexpr (sizeof(F) == 8) return T(_mm_cvttsd_u32(_mm_set_sd(x)));
             else return T(_mm_cvttss_u32(_mm_set_ss(x)));
         }
-#endif
         return T(x);
     }
 };
 template<class F> constexpr Whole<F> whole(F x) { return {x}; }
+#else
+#define FTL_WHOLE
+#endif
 }

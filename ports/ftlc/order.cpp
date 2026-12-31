@@ -211,7 +211,7 @@ struct Find : RecursiveASTVisitor<Find> {
         const FileEntry* file = sm.getFileEntryForID(sm.getFileID(whole.getBegin()));
         const unsigned b = sm.getFileOffset(whole.getBegin()), n = sm.getFileOffset(whole.getEnd());
         if (file && StringRef(file->tryGetRealPathName()).starts_with(folder) && wrapped.insert({file->getUID() * 0x10000000u + b, n}).second)
-            llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"wrap\":\"ftl_same::whole\"}\n";
+            llvm::outs() << "{\"file\":\"" << file->tryGetRealPathName() << "\",\"begin\":" << b << ",\"end\":" << n << ",\"wrap\":\"FTL_WHOLE\"}\n";
         return true;
     }
     void miss(const Expr* e, const char* why) { ++missed; llvm::errs() << e->getBeginLoc().printToString(sm) << ": " << why << "\n"; }
