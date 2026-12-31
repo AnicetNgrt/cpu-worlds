@@ -6,7 +6,7 @@
 using namespace cw;
 // The shapes of the clouds: contracts/ready-tiles.md.
 struct Shapes {
-  struct Seed { int8_t x, y; uint8_t at_x, at_y, turn, kind, cover; int8_t speed; }; static constexpr int WIDER = 7, S = 64, LOW = 5;  // LOW: kinds of low cloud; the last kind is ice
+  struct Seed { int8_t x, y; uint8_t at_x, at_y, turn, kind, cover; int8_t speed; }; static constexpr int WIDER = 7, S = 64, LOW = 9;  // LOW: kinds of low cloud; the last kind is ice
   double tile, seconds; std::vector<uint8_t> rank[WIDER][LOW + 1], cover; std::vector<float> deep[WIDER][LOW + 1], bright[WIDER][LOW + 1]; std::vector<Seed> seeds[2]; float lost[LOW];  // seeds: pieces of low cloud, of ice
   Shapes(const std::string& path, double later) : seconds(later) {  // later: seconds after the moment of the weather
     FILE* f = fopen(path.c_str(), "rb"); if (!f) throw std::runtime_error("cannot read " + path); auto get = [&](auto& v, size_t n) { v.resize(n); if (fread(v.data(), sizeof v[0], n, f) != n) throw std::runtime_error("short file " + path); };

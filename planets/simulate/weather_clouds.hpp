@@ -23,11 +23,15 @@ inline double soft(double a, double b, double x) { x = std::clamp((x - a) / (b -
 struct Column { double thick[LAYERS] = {}, seen[LAYERS] = {}, light[LAYERS] = {}, back = 0; };  // back: the share of the sunlight that all of it sends back up; optical thickness of each layer; the part of it that shows from above; e^(-t/8) times that, t the heaps between it and the sun
 struct WeatherClouds {
   const Planet planet; const double R = RADIUS[planet]; const Decks decks;
-  static constexpr int LOW = 5;
+  static constexpr int AGES = 5, LOW = 4 + AGES;
   static constexpr double BAND = 12000;  // m: where two pieces of a tile meet, they flow into each other over this far to each side, about the size of a cell
-  // Which low clouds stand here, together 1: single heaps where little of the sky is covered; closed cells where nearly all is; between them rings if it rains, and torn sheets if not or if the wind is strong, for it rolls the clouds up along itself. Real closed cells are about 30 times as wide as their layer is deep, so the narrow ones stand under a low top and the wide ones under a high one.
+  // Which low clouds stand here, together 1: single heaps where little of the sky is covered. Elsewhere a deep layer is one deck at some age: closed when young, then drizzle takes its drops and it rains itself open, so the less of the sky is covered, the older it is; with rain and gaps also rings. A shallow layer is closed in narrow cells where nearly all is covered, and torn else or where the wind is strong, for wind rolls a shallow layer up along itself.
   struct Shares { double of[LOW]; };
-  static Shares shares(double cover, double top, double wind, double rain) { const double cells = soft(0.02, 0.15, cover), strong = soft(7, 13, wind), whole = soft(0.55, 0.85, cover) * (1 - strong), ring = (1 - whole) * soft(0, 0.02, rain) * (1 - strong), wide = soft(500, 1500, top); return {{1 - cells, cells * (1 - whole - ring), cells * whole * (1 - wide), cells * ring, cells * whole * wide}}; }  // top in m, rain in mm/h
+  static Shares shares(double cover, double top, double wind, double rain) {  // top in m, rain in mm/h
+    const double cells = soft(0.02, 0.15, cover), deep = soft(500, 1500, top), whole = soft(0.55, 0.85, cover), calm = 1 - soft(7, 13, wind) * (1 - deep), ring = 0.5 * (1 - whole) * soft(0, 0.02, rain) * calm, rest = cells * (1 - ring);
+    Shares o{{1 - cells, rest * (1 - deep) * (1 - whole * calm), rest * (1 - deep) * whole * calm, cells * ring}};
+    const double age = std::clamp((0.95 - cover) / 0.6, 0.0, 1.0) * (AGES - 1); const int young = std::min(int(age), AGES - 2); o.of[4 + young] = rest * deep * (young + 1 - age); o.of[5 + young] = rest * deep * (age - young); return o;
+  }
   Shares shares(V3 p, double cover, double top) const { const V3 east = eastward(p); double fast = 0, rain = 0; if (cover > 0) smooth(N, p, [&](size_t q, double w) { fast += w * length(decks.wind(0, q, east, cross(p, east))); rain += w * decks.rain(q); }); return shares(cover, top, fast, rain); }
   std::vector<Sheet> kinds;
   // The tile is shown in pieces, each round a middle of its own, turned with its wind. So nothing repeats
@@ -35,7 +39,7 @@ struct WeatherClouds {
   std::vector<Seed> seeds, ice_seeds;
   template <class Take> static void smooth(int64_t n, V3 p, Take take) { const FacePoint at = locate(p); const double X = (at.a + 1) * double(n) / 2, Y = (at.b + 1) * double(n) / 2; const int64_t x = std::min(int64_t(X), n - 1), y = std::min(int64_t(Y), n - 1); float u[3], v[3]; AirBlock::curve(float(X - double(x) - 0.5), u); AirBlock::curve(float(Y - double(y) - 0.5), v); for (int c = 0; c < 9; c++) { const Cell m = wrap(n, {at.face, x + c % 3 - 1, y + c / 3 - 1}); take(size_t((m.face * n + m.y) * n + m.x), u[c % 3] * v[c / 3]); } }  // the 9 cells round a point of a map with n cells along an edge, and how much each counts
   static Planet named(const char* name) { for (int k = 0; k < PLANETS; k++) if (!strcmp(name, NAME[k])) return Planet(k); throw std::runtime_error(std::string("no world of this name: ") + name); }
-  explicit WeatherClouds(char** from) : planet(named(from[LOW])), decks(from[LOW + 1], atof(from[LOW + 2])) {  // from: the sheets of heaps, torn sheets, closed cells, rings and wide closed cells, world, weather, steps of a thickness of 1 in it (decks.py prints them)
+  explicit WeatherClouds(char** from) : planet(named(from[LOW])), decks(from[LOW + 1], atof(from[LOW + 2])) {  // from: the sheets of heaps, torn sheets, narrow closed cells, rings and the ages of the deck, the youngest first, world, weather, steps of a thickness of 1 in it (decks.py prints them)
     for (int k = 0; k < LOW; k++) { kinds.push_back(Sheet::read(from[k])); if (std::fabs(kinds[size_t(k)].width - kinds[0].width) > 1) throw std::runtime_error("sheets of different width"); }
     constexpr int64_t P = PIECES; seeds.resize(size_t(6 * P * P));
 #pragma omp parallel for collapse(2)
@@ -43,7 +47,8 @@ struct WeatherClouds {
       const size_t c = size_t((f * P + y) * P + x); auto chance = [&](uint64_t s) { return disturbance(s, f, x, y); }; const int8_t across = int8_t(std::lround(127 * chance(1))), up = int8_t(std::lround(127 * chance(2)));
       const V3 d = direction(f, (2 * (double(x) + 0.5 + 0.35 * across / 127)) / double(P) - 1, (2 * (double(y) + 0.5 + 0.35 * up / 127)) / double(P) - 1), east = eastward(d), north = cross(d, east), wind = decks.wind(0, cell_of(N, d), east, north);
       const Decked low = deck(0, d); const Shares some = shares(d, low.cover, low.top); double left = 0.5 + 0.5 * chance(5); int kind = 0; while (kind < LOW - 1 && (left -= some.of[kind]) > 0) kind++;
-      seeds[c] = {across, up, uint8_t(int(128 + 128 * chance(3))), uint8_t(int(128 + 128 * chance(4))), uint8_t(std::lround((std::atan2(dot(wind, north), dot(wind, east)) - kinds[size_t(kind)].drift) * 128 / M_PI) & 255), uint8_t(kind), 0, int8_t(std::lround(length(wind) * std::cos(kinds[size_t(kind)].drift)))};
+      const int back = kind > 3 && chance(10) > 0 ? -1 : 1;  // half of the pieces of a deck stand the other way round
+      seeds[c] = {across, up, uint8_t(int(128 + 128 * chance(3))), uint8_t(int(128 + 128 * chance(4))), uint8_t(std::lround((std::atan2(dot(wind, north), dot(wind, east)) - kinds[size_t(kind)].drift) * 128 / M_PI + (back < 0 ? 128 : 0)) & 255), uint8_t(kind), 0, int8_t(std::lround(back * length(wind) * std::cos(kinds[size_t(kind)].drift)))};
     }
     // The shapes inside sheets of ice: as wide, turned with the high wind.
     constexpr int64_t H = PIECES; ice_seeds.resize(size_t(6 * H * H));

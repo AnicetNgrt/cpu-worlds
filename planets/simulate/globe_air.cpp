@@ -1,12 +1,12 @@
 // Finished air (state/ready_air.hpp) of a whole planet at one moment, from the weather and the simulated tiles (weather_clouds.hpp).
-// globe_air <sheets of heaps, torn sheets, closed cells, rings and wide closed cells> <world> <weather.u8> <steps of thickness> <level> <out>: writes <out>-shapes.bin, the shapes of the clouds (contracts/ready-tiles.md), and <out>-<face>.air, the weather alone, each with its rings from 15 km cells down to `level`, every ring the true mean of the next.
+// globe_air <sheets of heaps, torn sheets, narrow closed cells, rings and five ages of the deck> <world> <weather.u8> <steps of thickness> <level> <out>: writes <out>-shapes.bin, the shapes of the clouds (contracts/ready-tiles.md), and <out>-<face>.air, the weather alone, each with its rings from 15 km cells down to `level`, every ring the true mean of the next.
 #include "weather_clouds.hpp"
 using namespace cw;
 constexpr float MOST = 0.03f; static_assert(LAYERS == ReadyAir::B);  // light lost per metre in the thickest cell
 int main(int argc, char** argv) {
-  if (argc != 11) return fprintf(stderr, "globe_air <heaps> <torn> <closed> <rings> <wide> <world> <weather.u8> <steps of thickness> <level> <out>\n"), 2;
-  const double el = 40 * M_PI / 180; const WeatherClouds sky(argv + 1); const int level = atoi(argv[9]); const double R = sky.R;
-  if (FILE* f = fopen((std::string(argv[10]) + "-shapes.bin").c_str(), "wb"); f) {
+  if (argc != WeatherClouds::LOW + 6) return fprintf(stderr, "globe_air <heaps> <torn> <closed> <rings> <deck> <deck> <deck> <deck> <deck> <world> <weather.u8> <steps of thickness> <level> <out>\n"), 2;
+  const double el = 40 * M_PI / 180; const WeatherClouds sky(argv + 1); char** rest = argv + WeatherClouds::LOW; const int level = atoi(rest[4]); const double R = sky.R;
+  if (FILE* f = fopen((std::string(rest[5]) + "-shapes.bin").c_str(), "wb"); f) {
     std::vector<std::vector<Shape>> s; for (const Sheet& k : sky.kinds) s.push_back(k.shapes); { auto sheets = ice(s[3], sky.kinds[3].width); s.push_back(std::move(sheets)); }
     const uint32_t head[8] = {0x31485343, WeatherClouds::LOW, WIDER, SIDE, STEPS, PIECES, N, uint32_t(std::lround(sky.kinds[0].width))}; fwrite(head, 4, 8, f); for (int k = 0; k < WeatherClouds::LOW; k++) { const float lost = float(1 / WeatherClouds::BAND); fwrite(&lost, 4, 1, f); }  // 0x31485343: CSH1
     for (int w = 0; w < WIDER; w++) { for (auto& k : s) fwrite(k[size_t(w)].rank.data(), 1, k[size_t(w)].rank.size(), f); for (auto& k : s) fwrite(k[size_t(w)].deep.data(), 4, k[size_t(w)].deep.size(), f); for (auto& k : s) fwrite(k[size_t(w)].bright.data(), 4, k[size_t(w)].bright.size(), f); }
@@ -48,6 +48,6 @@ int main(int argc, char** argv) {
       const int64_t c = 256ll << l; const Field shape{c, LAYERS, M_PI / 2 * R / double(c), STEP}; const auto& m = made[size_t(l - 2)]; const float still[3] = {0, 0, 0};
       out.rings.push_back(pack(shape, l, still, [&](int64_t i, int64_t j, int64_t k) { const Cell w = wrap(c, {f, i, j}); return m[size_t(w.face)][size_t((k * c + w.y) * c + w.x)]; })); out.rings.back().head.most = MOST; const auto& q = out.rings.back(); size += double(q.cells.size() * 2 + q.bricks.size() * 12) / 1e6; cloudy = double(q.head.bricks) / double(q.bricks.size());
     }
-    out.head.rings = uint8_t(out.rings.size()); out.write(std::string(argv[10]) + "-" + std::to_string(f) + ".air"); printf("face %d: %.0f %% of the finest bricks hold cloud, %.0f MB\n", f, 100 * cloudy, size);
+    out.head.rings = uint8_t(out.rings.size()); out.write(std::string(rest[5]) + "-" + std::to_string(f) + ".air"); printf("face %d: %.0f %% of the finest bricks hold cloud, %.0f MB\n", f, 100 * cloudy, size);
   }
 }

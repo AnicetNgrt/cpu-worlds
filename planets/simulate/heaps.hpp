@@ -16,6 +16,10 @@ inline const Kind KINDS[] = {
   {"closed", {PELAGOS, 9.81, 287, 1005, 3.18e-4, 2e-4, 1.015e5, 0, 2800, [](double lnp) { const double z = earthly(lnp); return (283 + line(z, 1600, 0, 1800, 8) + std::max(z - 1800, 0.0) * 5 / 1000) * std::exp(287.0 / 1005 * lnp); },
               0.0084, 0.622, 2.5e6, 0, 2e-5, -1, false, 1.3e-3, 2.5, 0.005, 1700, 8e-4, 70, 9},
    [](double z) { return z < 1800 ? line(z, 1600, 0.0044, 1800, 0.0018) : 0.0018; }, [](double) { return 9.0; }},
+  // Broken deck: the closed cells again, on their way over a warmer and warmer sea, with counted drops and the sun of Pelagos' short day. It rains itself open.
+  {"broken", {PELAGOS, 9.81, 287, 1005, 3.18e-4, 2e-4, 1.015e5, 0, 2800, [](double lnp) { const double z = earthly(lnp); return (283 + line(z, 1600, 0, 1800, 8) + std::max(z - 1800, 0.0) * 5 / 1000) * std::exp(287.0 / 1005 * lnp); },
+              0.0084, 0.622, 2.5e6, 0, 2e-5, -1, false, 1.3e-3, 2.5, 0.005, 1700, 8e-4, 70, 9, 40, 0.5, 100, 2e-5},
+   [](double z) { return z < 1800 ? line(z, 1600, 0.0044, 1800, 0.0018) : 0.0018; }, [](double) { return 9.0; }},
   // Streets: a cold wind that grows with height over a warmer sea rolls up along itself (LeMone 1973; Etling and Brown 1993).
   {"streets", {PELAGOS, 9.81, 287, 1005, 3.18e-4, 2e-4, 1.015e5, 0, 2400, [](double lnp) { const double z = earthly(lnp); return (277 + line(z, 1200, 0, 1400, 7) + std::max(z - 1400, 0.0) * 5 / 1000) * std::exp(287.0 / 1005 * lnp); },
                0.0064, 0.622, 2.5e6, 0, 2e-5, -1, false, 1.4e-3, 3, 0.004, 1300, 6e-4, 40, 12},

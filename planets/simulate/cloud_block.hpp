@@ -30,18 +30,22 @@ struct Sky {
   double rain_from = 3e-4;         // kg/kg, cloud water that starts to fall
   double glow = 0;                 // W/m2 that the top of a thick cloud loses to the sky as heat. This keeps sheets of cloud turning over
   double along = 0;                // m/s, the block rides along x with the wind at this speed, so the grid does not draw lines into what stands still in the air
+  // Drops that are counted. Rain uses them up, few drops grow large and rain more, so a sheet can rain itself open. 0: rain by rain_from alone.
+  double drops = 0, spray = 0;     // per cm3, what the air brings; per cm3 and m/s, what the sea gives back
+  double sun = 0;                  // W/m2 that a thick cloud keeps of the light of noon
+  double ahead = 0;                // K/s, how fast the sea under the block grows warmer on its way with the wind
 };
 
-enum { U, V, W, HEAT, VAPOUR, CLOUD, SNOW, NH3, NH4SH, NV };
+enum { U, V, W, HEAT, VAPOUR, CLOUD, SNOW, NH3, NH4SH, NV, COUNT = NH3 };  // COUNT: drops per cm3, where they are counted
 
 // A block of air in three dimensions: how clouds rise, spread, rain and dry up. Anelastic: sound is left out, so steps follow the wind.
 // Sides are joined left to right and front to back.
 struct CloudBlock {
-  int kinds; int64_t n, m, line, sheet; int face = 2, level; uint32_t x0, y0; double dx, dz, shear; Sky sky; float heavy; Fft fft;
+  int kinds; int64_t n, m, line, sheet; int face = 2, level; uint32_t x0, y0; double dx, dz, shear; Sky sky; float heavy; Fft fft; double clock = 0;
   vector<float> now[NV], old[NV], push[NV], pressure;
   vector<double> T0, th0, p0, rho, rhow, pi, wind;  // the resting air at the middle of a layer; rhow at its floor
   static constexpr int H = 3;
-  CloudBlock(const Sky& sky_, int64_t n_, int64_t m_, int level_, uint32_t x_, uint32_t y_, double shear_) : kinds(sky_.ammonia ? NV : NH3), n(n_), m(m_), line(n + 2 * H), sheet(line * (n + 2 * H)), level(level_), x0(x_), y0(y_), dx(RADIUS[sky_.planet] * M_PI / 2 / double(256 << level)), dz(sky_.height / double(m_)), shear(shear_), sky(sky_), heavy(float(1 - 1 / sky_.water)), fft(int(n_)), T0(m), th0(m), p0(m), rho(m), rhow(m + 1), pi(m), wind(m) {
+  CloudBlock(const Sky& sky_, int64_t n_, int64_t m_, int level_, uint32_t x_, uint32_t y_, double shear_) : kinds(sky_.ammonia ? NV : sky_.drops > 0 ? COUNT + 1 : NH3), n(n_), m(m_), line(n + 2 * H), sheet(line * (n + 2 * H)), level(level_), x0(x_), y0(y_), dx(RADIUS[sky_.planet] * M_PI / 2 / double(256 << level)), dz(sky_.height / double(m_)), shear(shear_), sky(sky_), heavy(float(1 - 1 / sky_.water)), fft(int(n_)), T0(m), th0(m), p0(m), rho(m), rhow(m + 1), pi(m), wind(m) {
     // Pressure of the resting air from the weight above, in steps of a thousandth of the block.
     const double fine = sky.height / 40000, k0 = sky.gas / sky.cp; double lp = std::log(sky.zero / 1e5), z = 0; auto fall = [&] { return fine * sky.g / (sky.gas * sky.temperature(lp)); };
     while (z > sky.bottom) lp += fall(), z -= fine;
@@ -186,39 +190,55 @@ struct CloudBlock {
     weather(dt);
   }
   void weather(double dt) {
-    const float d = float(dt);
-    each([&](int64_t, int64_t, int64_t k, int64_t a) {
+    const float d = float(dt), warmer = float(sky.ahead * clock), wet = float(sky.wet * std::exp(0.065 * warmer));  // warm sea gives 6.5 % more damp for each K
+    clock += dt; const bool counting = sky.drops > 0;
+    auto change = [&](auto counted) { each([&, counted](int64_t, int64_t, int64_t k, int64_t a) {
       float &h = now[HEAT][a], &q = now[VAPOUR][a], &c = now[CLOUD][a], &s = now[SNOW][a]; const float P = float(pi[k]), lh = float(sky.latent / sky.cp) / P;
       q = std::max(q, 0.f); c = std::max(c, 0.f); s = std::max(s, 0.f);
       for (int r = 0; r < 2; r++) {  // vapour above the limit turns into cloud and warms the air, or cloud dries up and cools it
         float T = float(T0[k]) + h * P, lim = saturated(k, T), e = (q - lim) / (1 + lim * float(sky.latent * sky.latent / 462 / sky.cp) / (T * T)); e = std::max(e, -c); q -= e; c += e; h += lh * e;
       }
-      float T = float(T0[k]) + h * P, lim = saturated(k, T), grow = std::min(c, d * (2e-3f * std::max(c - float(sky.rain_from), 0.f) + 1.5f * c * std::pow(std::max(s, 1e-9f), 0.875f))); c -= grow; s += grow;
+      float T = float(T0[k]) + h * P, lim = saturated(k, T), grow;
+      if constexpr (counted) {  // Khairoutdinov and Kogan 2000: many small drops hardly meet. A drop that joins the rain is gone
+        const float many = std::max(now[COUNT][a], 1.f); grow = std::min(c, d * (1350 * std::pow(c, 2.47f) * std::pow(many, -1.79f) + 67 * std::pow(c * s, 1.15f))); now[COUNT][a] = many * (1 - grow / std::max(c, 1e-7f));
+      } else grow = std::min(c, d * (2e-3f * std::max(c - float(sky.rain_from), 0.f) + 1.5f * c * std::pow(std::max(s, 1e-9f), 0.875f)));
+      c -= grow; s += grow;
       float dry = std::min(s, d * 6e-3f * std::max(1 - q / std::max(lim, 1e-9f), 0.f) * std::sqrt(s * 0.01f)); s -= dry; q += dry; h -= lh * dry;
       h -= d * (height(k) > sky.cooling_from ? float(sky.cooling) : 0.f);
       if (sky.sink > 0 && k + 1 < m) {  // drier and lighter air comes down from above
-        const float f = d * float(sky.sink * std::min(height(k) / sky.sink_full, 1.0) / dz); h += f * (old[HEAT][a + sheet] - old[HEAT][a] + float(th0[k + 1] - th0[k])); q += f * (old[VAPOUR][a + sheet] - old[VAPOUR][a]);
+        const float f = d * float(sky.sink * std::min(height(k) / sky.sink_full, 1.0) / dz); h += f * (old[HEAT][a + sheet] - old[HEAT][a] + float(th0[k + 1] - th0[k])); q += f * (old[VAPOUR][a + sheet] - old[VAPOUR][a]); if constexpr (counted) now[COUNT][a] += f * (old[COUNT][a + sheet] - old[COUNT][a]);
       }
       if (k == 0 && sky.rub > 0) {
-        const float f = d * float(sky.rub / dz) * std::hypot(now[U][a] + float(sky.along), now[V][a], 0.5f); h += f * (float(sky.warm) - h); q += f * (float(sky.wet) - q); now[U][a] -= f * (now[U][a] + float(sky.along)); now[V][a] *= 1 - f;
+        const float f = d * float(sky.rub / dz) * std::hypot(now[U][a] + float(sky.along), now[V][a], 0.5f); h += f * (float(sky.warm) + warmer - h); q += f * (wet - q); now[U][a] -= f * (now[U][a] + float(sky.along)); now[V][a] *= 1 - f;
       }
-      if (k < 3) { float f = d * float(sky.floor_pull); h -= f * h; q += f * (float(sky.wet) - q); }
-    });
+      if constexpr (counted) if (k == 0) now[COUNT][a] += d * float(sky.spray / dz);
+      if (k < 3) { float f = d * float(sky.floor_pull); h -= f * (h - warmer); q += f * (wet - q); }
+    }); };
+    if (counting) change(std::true_type{}); else change(std::false_type{});
     // Heat radiated from the cloud tops: a kg of drops in each m2 dims it by e^-85 (Stevens and others 2005).
     if (sky.glow > 0)
 #pragma omp parallel for
       for (int64_t j = 0; j < n; j++) { vector<float> left(size_t(n), float(sky.glow)); for (int64_t k = m - 1; k >= 0; k--) for (int64_t i = 0; i < n; i++) { const int64_t a = at(i, j, k); const float under = left[size_t(i)] * std::exp(-85 * now[CLOUD][a] * float(rho[k] * dz)); now[HEAT][a] -= d * (left[size_t(i)] - under) / float(rho[k] * dz * sky.cp * pi[k]); left[size_t(i)] = under; } }
+    // Sunlight that drops keep, down through the cloud. The day is the planet's own.
+    if (const float noon = float(sky.sun * std::sin(sky.spin * clock)); noon > 0)
+#pragma omp parallel for
+      for (int64_t j = 0; j < n; j++) { vector<float> left(size_t(n), noon); for (int64_t k = m - 1; k >= 0; k--) for (int64_t i = 0; i < n; i++) { const int64_t a = at(i, j, k); const float under = left[size_t(i)] * std::exp(-10 * now[CLOUD][a] * float(rho[k] * dz)); now[HEAT][a] += d * (left[size_t(i)] - under) / float(rho[k] * dz * sky.cp * pi[k]); left[size_t(i)] = under; } }
     // Snow and rain fall, faster in thin air. Down through the layers, column by column, mass is kept.
 #pragma omp parallel for
     for (int64_t j = 0; j < n; j++) for (int64_t k = 0; k < m; k++) for (int64_t i = 0; i < n; i++) {
-      int64_t a = at(i, j, k); auto drop = [&](int64_t c, int64_t l) { return float(rho[l]) * now[SNOW][c] * std::min(float(18 * std::sqrt(0.5 / rho[l])) * (0.4f + 6 * std::sqrt(std::max(now[SNOW][c], 0.f))), float(0.9 * dz / dt)); };
+      int64_t a = at(i, j, k); auto drop = [&](int64_t c, int64_t l) { if (counting) return float(rho[l]) * now[SNOW][c] * std::min(12.8f * std::sqrt(std::sqrt(std::sqrt(float(rho[l]) * std::max(now[SNOW][c], 0.f)))), float(0.9 * dz / dt)); return float(rho[l]) * now[SNOW][c] * std::min(float(18 * std::sqrt(0.5 / rho[l])) * (0.4f + 6 * std::sqrt(std::max(now[SNOW][c], 0.f))), float(0.9 * dz / dt)); };
       now[SNOW][a] += d / float(rho[k] * dz) * ((k + 1 < m ? drop(a + sheet, k + 1) : 0) - drop(a, k));
     }
   }
   void report(double t, double wall) {
-    double up = 0, wind2 = 0, ice = 0, top = sky.bottom;
-#pragma omp parallel for reduction(max : up, wind2, top) reduction(+ : ice)
-    for (int64_t k = 0; k < m; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { int64_t a = at(i, j, k); up = std::max<double>(up, now[W][a]); wind2 = std::max<double>(wind2, std::hypot(now[U][a], now[V][a])); ice += now[CLOUD][a] * rho[k] * dz / double(n * n); if (now[CLOUD][a] > 1e-5) top = std::max(top, height(k)); }
+    double up = 0, wind2 = 0, ice = 0, rain = 0, many = 0, open = 0, top = sky.bottom;
+#pragma omp parallel for reduction(max : up, wind2, top) reduction(+ : ice, rain, many)
+    for (int64_t k = 0; k < m; k++) for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { int64_t a = at(i, j, k); up = std::max<double>(up, now[W][a]); wind2 = std::max<double>(wind2, std::hypot(now[U][a], now[V][a])); ice += now[CLOUD][a] * rho[k] * dz / double(n * n); if (now[CLOUD][a] > 1e-5) top = std::max(top, height(k)); if (kinds == COUNT + 1 && height(k) < 1200) many += now[COUNT][a]; if (k == 1) rain += now[SNOW][a] * rho[k] * 4 * 3600 / double(n * n); }
+    if (kinds == COUNT + 1) {
+#pragma omp parallel for reduction(+ : open)
+      for (int64_t j = 0; j < n; j++) for (int64_t i = 0; i < n; i++) { double water = 0; for (int64_t k = 0; k < m; k++) water += now[CLOUD][at(i, j, k)] * rho[k] * dz; open += water < 0.01; }
+      int64_t low = 0; while (height(low) < 1200) low++; printf("clear %3.0f %%  rain %5.2f mm/h  drops %4.0f /cm3  ", 100 * open / double(n * n), rain, many / double(n * n * low));
+    }
     printf("minute %5.0f  updraft %5.0f m/s  wind %4.0f m/s  cloud water %.2f kg/m2  highest %4.0f km  %.0f s\n", t / 60, up, wind2, ice, top / 1e3, wall); fflush(stdout);
   }
   double fastest() { double s = 0;
@@ -261,7 +281,7 @@ struct CloudBlock {
 };
 inline CloudBlock read_state(const Sky& sky, const std::string& folder, int minute) {
   FILE* f = fopen((folder + "/state-" + std::to_string(minute) + ".raw").c_str(), "rb"); double h[7]; if (!f || fread(h, 8, 7, f) != 7) { perror(folder.c_str()); exit(1); }
-  CloudBlock b(sky, int64_t(h[0]), int64_t(h[1]), int(h[2]), uint32_t(h[3]), uint32_t(h[4]), h[5]); for (int v = 0; v < b.kinds; v++) if (auto& a = b.now[v]; fread(a.data(), 4, a.size(), f) != a.size()) { fprintf(stderr, "short state\n"); exit(1); } fclose(f); return b;
+  CloudBlock b(sky, int64_t(h[0]), int64_t(h[1]), int(h[2]), uint32_t(h[3]), uint32_t(h[4]), h[5]); for (int v = 0; v < b.kinds; v++) if (auto& a = b.now[v]; fread(a.data(), 4, a.size(), f) != a.size()) { if (v == COUNT) { std::fill(a.begin(), a.end(), float(sky.drops)); continue; } fprintf(stderr, "short state\n"); exit(1); } fclose(f); return b;
 }
 // What the wide block says at the cells of the fine one, at some moment between two saved ones.
 struct WideClouds {
@@ -283,7 +303,7 @@ struct WideClouds {
 };
 // Runs a block and writes every 10 minutes: clouds-<minute>.air for players (state/air.hpp), state-<minute>.raw to go on from.
 inline void run_clouds(CloudBlock& b, WideClouds* wide, const std::string& folder, double from, double minutes) {
-  double t = from * 60, end = t + minutes * 60, next = t; auto clock = std::chrono::steady_clock::now(); b.project();
+  double t = from * 60, end = t + minutes * 60, next = t; b.clock = t; auto clock = std::chrono::steady_clock::now(); b.project();
   while (true) {
     if (t >= next - 1e-6) { b.report(t, std::chrono::duration<double>(std::chrono::steady_clock::now() - clock).count()); b.save(folder, t); next += 600; if (t >= end - 1e-6) break; }
     double dt = std::min({20.0, 1.0 / std::max(b.fastest(), 1e-9), next - t}); b.step(dt); t += dt; if (wide) wide->pull(b, t, false);
