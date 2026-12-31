@@ -12,6 +12,7 @@
 //   game.mjs add SLOT BANK...  more banks for the version that runs there. It must be the version this file belongs to
 //   game.mjs ready SLOT        waits until all its banks draw
 //   game.mjs through SLOT spare|front   the drawing VMs of a slot draw for the gateway on the spare VM, for tests that cost the players nothing, or for the front again. `turn` brings them back itself
+//   game.mjs gate SLOT spare|front      only the gateway of the version this file belongs to. The drawing VMs of the slot go on with what they have loaded, so their program must be the same in both versions
 //   game.mjs places SLOT [NAME [SUN [PLACE...]]]  flies to eleven places on it in Chrome, or to these: a picture of each and what it costs, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. SLOT `back`: to the version before, wherever it is loaded. `live`: the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
@@ -363,6 +364,20 @@ async function through(slot, where, wait = true) {
   if (wait) await ready(slot, 120);
 }
 
+// A version that changes nothing in the drawing program needs no other drawing VMs and no flights of the benchmark: its gateway takes the place of the one in the slot, in about a minute.
+// On the spare gateway for a test, while the slot goes through it. On the front only while nobody flies there: whoever does waits until it listens again. Back: the same from the folder of the version before
+async function gate_only(slot, where) {
+  const there = read(slot), draws = there.draws ?? there.version, sum = async v => (await run(60, 'sha256sum', `${HOME}/built/${v}/worker`)).slice(0, 64), to = where === 'spare' ? book.spare : front;
+  if (!['spare', 'front'].includes(where) || (there.through ?? front) !== to) throw Error(`Slot ${slot} goes through ${there.through ? 'the spare gateway' : 'the front'}: see through`);
+  await build();
+  if (await sum(VERSION) !== await sum(draws)) throw Error(`${VERSION} does not draw with the same program as ${draws}: it needs a start`);
+  if (to === front && await serving('link') === slot && (await health(slot)).pilots) throw Error('Somebody flies there now');
+  await gatewayOn(to, slot, 100 * slot, `${THERE}/slot${slot}`);
+  if (to !== front) await on(to, `sudo systemctl restart cpuw-gateway${slot}`);
+  else writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), version: VERSION, draws})); // a test does not change what the slot is
+  await ready(slot, 120);
+}
+
 // ---- eleven places, as a player sees them
 const PLACES = ['sledge-town', 'garden-town', 'moon-capital', 'ocean-capital', 'monolith-street', 'canyon-rim', 'gorge', 'pass-town', 'cloud-ring', 'rock-island', 'harbour-ship']; // the ship stands before the edge of the air, seen from outside: once only it was drawn wrong, and no other place showed it
 // SUN, in seconds since 1970, says when the sun stands as it does in these pictures. A later moment than now. Light changes the cost, so two versions get the same SUN.
@@ -437,8 +452,8 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
   }
   if (slot !== 'live') await through(slot, 'front');
   const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
-  const known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
-  if (link === 'link' && version && !known && answer(`${HOME}/checks/${version}.json`).passed !== true) throw Error(`${version} has not passed the benchmark's flights`);
+  const draws = slot === 'live' ? null : read(slot).draws ?? version, known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
+  if (link === 'link' && version && !known && answer(`${HOME}/checks/${draws}.json`).passed !== true) throw Error(`${version} has not passed the benchmark's flights`);
   if (link === 'link' && version && refused(version)) throw Error(`${version} stays away from the players: ${refused(version)}`);
   const real = link === 'link' ? null : await serving('link'), old = SLOTS.filter(s => s !== slot && s !== real /* a test lets no real player go */ && lines.some(l => l.endsWith(ours[s]))), others = lines.filter(l => !ours.includes(l) && !l.startsWith('some '));
   await LINKS[link].write([...others.filter(l => l.startsWith('page ')), ...(slot === 'live' ? [] : [ours[slot]]), ...others.filter(l => !l.startsWith('page '))].join('\n') + '\n');
@@ -547,5 +562,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, through, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, through, gate: gate_only, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
 }
