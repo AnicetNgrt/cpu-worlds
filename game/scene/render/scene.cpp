@@ -7,6 +7,7 @@ extern "C" int peri_rt_packets(const float*,float,int,int,int,int,int,float*);
 #include "sky-cache.hpp"
 #include "between-target.hpp"
 #include "terrain.hpp"
+#include "ice-tiles.hpp"
 #include "rootpack.hpp"
 #include "contact-cache.hpp"
 #include "civ-cut-land.hpp"
@@ -201,7 +202,7 @@ __attribute__((noinline)) static F summitArea(const geo::Frame& frame,geo::Horiz
 }
 
 // A displaced polar ice contact can change the city ray limit before draw.
-// Match banquise::draw's complete broad phase, including its cold map guard.
+// Match banquise::tiles::Scene::meet's complete broad phase, including its cold map guard.
 namespace geo::banquise {
 inline bool couldReachLand(const View& v,V d,F depth){
     for(const Field& field:v.maps){
@@ -596,6 +597,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     const float rtBasis[9]={c.forward.x,c.forward.y,c.forward.z,c.right.x,c.right.y,c.right.z,c.up.x,c.up.y,c.up.z};
     const V right=c.right, up=c.up, forward=c.forward, o=c.pos;
     const F lanes=_mm512_setr_ps(1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31);
+    {static std::atomic<long long> strips{0};geo::seafloor::sight={c.forward,c.right,c.up,pixel,c.w,c.h,++strips};}
     Bounds bodies[5];
     geo::Frame frames[5];
     bool nearFrameReady=false;
@@ -718,6 +720,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
     if(lofted&&c.nearBody==4&&(!lofted->iceShadow.nodes.empty()||!lofted->iceShadow.marks.empty()))frames[4].ashShadow=&lofted->iceShadow;
     auto haze=(c.nearBody==0&&horizons[0])?geo::valley::Bank::get(c,frames[0]):nullptr;
     const geo::banquise::View seaIce(c);
+    const geo::banquise::tiles::Scene iceTiles(seaIce);
     auto showers=here(0)?geo::showers::Sheet::get(c,weather[0].weather,&weather[0]):nullptr;
     auto tether=earlyLift?std::move(*earlyLift):getLift();
     const Camera& railView=tether&&tether->offboard?*tether->offboard:c;
@@ -1224,10 +1227,12 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 return a;
             };
 // civ{
+            geo::banquise::tiles::Scene::Held icy;
             civcitydraw::City::Held held;
             auto covered=[&](int body,F limit,V& rgb,F& z,const geo::Intersection& land,
                              V localRay,F pixelWidth,F coverage_,F incoming,const geo::DrySample* cache){
                 if(solid(body,limit,rgb,z))return true;
+                if(body==0&&seaIce.active&&all((coverage_>.99999994f)&(incoming>.99999994f)&(limit>0.f))&&iceTiles.covers(localRay,pixelWidth,limit,rgb,z,&weather[0].eclipse,c.time,icy))return true;
                 // Keep all partial apertures, active material caches, lava,
                 // home-ground refinement and independently averaged towns.
                 if(!city||body!=city.body||body!=c.nearBody||body!=observer||city.gas||
@@ -1310,7 +1315,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
                 if(leaf.hasRim&&!glacierRim&&!volcanicRim)leaf.compose(color,depth);
                 if(animals&&animals->school)animals->freshwater(x,y,d,width,color,depth);
                 if(lofted&&c.nearBody==3)lofted->current.draw(frames[3],x,y,d,width,color,depth,c.time);
-                if(seaIce.active)geo::banquise::draw(frames[0],seaIce,d,width,color,depth,&weather[0].eclipse,c.time);
+                if(seaIce.active)iceTiles.draw(d,width,color,depth,&weather[0].eclipse,c.time,icy);
 // civ{
                 const bool chips_=geo::strata::crystal::Built::on()&&city&&!city.gas&&c.nearBody==4;const F ground_=depth;
                 if(city&&city.hall.day!=1.f)color=sel(depth<F(farT),color*F(std::sqrt(city.hall.day*city.hall.eye)),color);      // land and worlds behind: the same eye; stars stay

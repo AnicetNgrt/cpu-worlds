@@ -386,6 +386,7 @@ inline V mineralFloor(terrestrial::Column& c,V exposed,V residue,V grains,F sand
     return sel(changed,terrestrial::rootPower(floor),exposed);
 }
 
+#include "sea-floor.hpp"
 // The blended orbital trace must approach the same intersection as
 // the polar trace at its lower boundary. A single residual prediction
 // can be several detector widths from the signed contact on a scarp.
@@ -437,7 +438,11 @@ IN_GROUND Intersection polarTrace(const Frame& frame,Horizon& horizon,V d,F pixe
     F x=polarEndpoint(frame,horizon,ray,interval);
     Point p=ray.at(x);
     F footprint=hi(.00001f,x*horizon.key.projection);
-    Surface field=evaluate<true>(frame,p.dp,x,footprint,1+.83f*smooth(.65f,.129f,absF(ray.cosine)));
+    Surface field;
+    const auto floor=[&](V way,Surface& to,V& at){
+        const Ray r(frame,way,pixel);const auto span=horizon.bracket(way,pixel,r.cosine,nullptr,-1,-1,&frame.detector);at=V(0.f);if(!any(span.alpha>0.f))return F(0.f);
+        const F far=polarEndpoint(frame,horizon,r,span);at=r.at(far).dp;to=evaluate<true>(frame,at,far,hi(.00001f,far*horizon.key.projection),1+.83f*smooth(.65f,.129f,absF(r.cosine)));return span.alpha;};
+    if(!seafloor::read(frame,d,sx,sy,field,floor))field=evaluate<true>(frame,p.dp,x,footprint,1+.83f*smooth(.65f,.129f,absF(ray.cosine)));
     ray.settle(x,p,footprint,field);
     V radial=norm(ray.up+p.dp*(1/frame.r));
     if(frame.id==0&&any(field.riverWet>0.f))brook::thin(frame,p.dp,radial,footprint,field);

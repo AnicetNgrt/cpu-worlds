@@ -4,15 +4,6 @@
 // the yearly mean decides where a shelf and a cap stand. Included from terrain.hpp within peri::geo. PERI_ICE_SEA=1; off: nothing here is asked.
 // The ice is a height field over the sea, on an equal-area map round the pole, so it has no seam and is the same from every eye and at every distance.
 namespace banquise {
-#ifdef ICEPROF
-inline unsigned long long profT[10],profN[10],profL;
-inline unsigned long long profC[12];
-#define ICEC(k) ++profC[k];
-#define ICET(k) {const auto now=__builtin_ia32_rdtsc();profT[k]+=now-profL;++profN[k];profL=now;}
-#else
-#define ICET(k)
-#define ICEC(k)
-#endif
 using D=shadeworld::D;
 using M=decltype(F(0)<F(1));                     // a comparison: eight or sixteen at once
 inline M no(M a){return sel(a,F(0),F(1))>F(.5f);}
@@ -66,7 +57,7 @@ inline Cell cells(const Grid& g,F x,F y,int salt){
     const F ia=rand(addi(sa,kd)),ib=rand(addi(sb,kd)),ua=corner(addi(sa,ku)),ub=corner(addi(sb,ku)),va=corner(addi(sa,kv)),vb=corner(addi(sb,kv));
     const F ex=bx-ax,ey=by-ay,inv=1/sqrtF(hi(.0001f,sq(ex)+sq(ey)));return {.5f*(d2-d1)*inv/g.inv,ia,ib,((ua-ub)*ex+(va-vb)*ey)*inv,-ax/g.inv,-ay/g.inv};
 }
-struct Ice {F high=0,cover=0,snow=1,blue=0,thin=0,wall=0,edge=-99,age=0,hard=0,safe=0,plain=0,base=0,share=0;};      // plain: metres round here in which the ice is one unbroken floe, `base` high, with nothing but snow and loose rubble on it; share: how icy it is there. safe: metres round here in which surely nothing of the pack rises over 1.25 m. hard: height of what can stand over 1.25 m, without snow and small floes
+struct Ice {F high=0,cover=0,snow=1,blue=0,thin=0,wall=0,edge=-99,age=0;};
       // edge: metres inside the nearest floe's border, - outside; age: 0 this winter's, 1 years old
 //      // metres over the sea; share of the pixel; how white; bare blue ice; new dark ice; broken sides
 #include "banquise-mean.hpp"
@@ -91,12 +82,12 @@ struct Field {
         return hi(h,8.f);
     }
     // High things only: shelf and icebergs. Returns their height over the sea, 0 where there are none.
-    F tall(F x,F y,F c,F px,F& wall,F& kind,F* away=nullptr)const{      // away: metres in which surely nothing high begins
-        ICEC(7) const F in=front(x,y,px);const M shelf=in>0.f;F h=mask(shelfHeight(in,x,y,px),shelf);wall=mask(smooth(3.f,0.f,in),shelf);kind=mask(F(1),shelf);if(away)*away=hi(0.f,-.25f*in);
+    F tall(F x,F y,F c,F px,F& wall,F& kind,F* away=nullptr,F* inside=nullptr)const{      // away: metres in which surely nothing high begins; inside: metres from the edge
+        const F in=front(x,y,px);const M shelf=in>0.f;F h=mask(shelfHeight(in,x,y,px),shelf);wall=mask(smooth(3.f,0.f,in),shelf);kind=mask(F(1),shelf);if(away)*away=hi(0.f,-.25f*in);if(inside)*inside=in;
         const F room=smooth(-250.f,-900.f,in);if(any((room>0.f)&(c>.02f))&&any(px<900.f)){
             const Cell q=cells(berg,x,y,21);const F chance=.13f*smooth(.02f,.3f,c)+.34f*smooth(-160000.f,-8000.f,in)*smooth(.02f,.2f,c);const M born=(q.id<chance)&(room>0.f);if(away)*away=lo(*away,q.edge);
             if(any(born)){const F size=frac(q.id*7919.f),shape=frac(q.id*104729.f),flat=smooth(.40f,.44f,shape),R=mix(48.f+150.f*size,70.f+1500.f*cube(size),flat),turn=wave(bergEdge,x,y,22),r=sqrtF(sq(q.mx)+sq(q.my));
-                const F ca=2*shape-1,sa=sqrtF(1-ca*ca),u=q.mx*ca+q.my*sa,v=q.my*ca-q.mx*sa,box=hi(absF(u)*(.75f+.5f*shape),absF(v)*1.15f),d=lo(lo(R,.93f*float(1/berg.inv)*.36f)-mix(r,box,.55f),.8f*q.edge-(12.f+.13f*R))-(6.f+.13f*R)*turn;if(away)*away=sel(born,lo(*away,hi(0.f,F(0)-d/(1.5f+.0017f*R))),*away);
+                const F ca=2*shape-1,sa=sqrtF(1-ca*ca),u=q.mx*ca+q.my*sa,v=q.my*ca-q.mx*sa,box=hi(absF(u)*(.75f+.5f*shape),absF(v)*1.15f),d=lo(lo(R,.93f*float(1/berg.inv)*.36f)-mix(r,box,.55f),.8f*q.edge-(12.f+.13f*R))-(6.f+.13f*R)*turn;if(away)*away=sel(born,lo(*away,hi(0.f,F(0)-d/(1.5f+.0017f*R))),*away);if(inside)*inside=sel(born,hi(*inside,d),*inside);
                 const F top=16.f+34.f*smooth(0.f,.7f,size),su=u/hi(1.f,R),sv=v/hi(1.f,R);
                 // Table bergs broken off the shelf, or worn ones: two or three horns with saddles between, steep on the lee, old waterlines round the foot.
                 const auto horn=[&](float cx,float cy,float size_,float turn_){const F j=frac(q.id*(3571.f+turn_*977.f)),k=frac(q.id*(6151.f+turn_*577.f)),a=su-cx,b=sv-cy;      // four faces of unequal steepness
@@ -113,18 +104,18 @@ struct Field {
     static constexpr float S[6]={2600,740,205,56,15.5f,4.3f};
     struct Warp {F a,b,c,d,e,f,g=0,h=0;};      // g, h: bites of metres and hands out of every border
     Warp warp(F x,F y,F px)const{Warp w{wave(near_,x,y,34),wave(near_,x,y,35),wave(bergEdge,x,y,36),wave(bergEdge,x,y,37),wave(drift,x,y,38),wave(drift,x,y,39)};if(any(px<1.5f)){w.g=wave(ripple,x,y,40)*smooth(1.5f,.6f,px);if(any(px<.4f))w.h=wave(cross,x,y,56)*smooth(.4f,.15f,px);}return w;}
-    struct Sheet {F cover,high,ridge,thin,edge,age,safe,near;};enum Ask{All,Upper,Cover,Heights};
-    Sheet level(int k,F x,F y,F c,F px,const Warp& w,Ask ask)const{
+    struct Sheet {F cover,high,ridge,thin,edge,age;};enum Ask{All,Heights};
+    Sheet level(int k,F x,F y,F c,F px,const Warp& w)const{
         const Grid* size[6]={&plate,&floes,&floe,&small,&cake,&brash};const float s=S[k];const F open=sq(1-c);
         const F sx=k<2?w.a*(.09f*s)+w.c*(.02f*s)+w.e*6.f+w.g*1.4f:k<4?w.c*(.10f*s)+w.e*(.02f*s):w.e*(.10f*s),sy=k<2?w.b*(.09f*s)+w.d*(.02f*s)+w.f*6.f-w.g*1.1f:k<4?w.d*(.10f*s)+w.f*(.02f*s):w.f*(.10f*s);
         const Cell a=cells(*size[k],x+sx,y+sy,41+k);const F odd=frac(a.id*4099.f),r=sqrtF(sq(a.mx)+sq(a.my));
         const F gap=s*(.0010f+(.02f+.13f*odd)*open)*sat(.55f-.9f*a.push)+.15f+.0004f*s+(k<4?lo(5.f,.035f*s)*sq(hi(0.f,w.e+.35f*w.c)):F(0))+lo(1.3f,.045f*s)*smooth(.02f,.16f,w.g+.35f*w.h)*(.6f+.4f*w.g)+lo(.5f,.032f*s)*smooth(.05f,.22f,w.h),r2=hi(1.e-6f,sq(r)),turn=2*frac(a.id*613.f)-1,lobe=((sq(a.mx)-sq(a.my))*turn+2*a.mx*a.my*sqrtF(1-sq(turn)))/r2,tri=a.mx*(sq(a.mx)-3*sq(a.my))/(r2*hi(1.e-3f,r)),worn=(k<3?.60f-.18f*odd:.64f-.36f*odd)*s-r*(1+.20f*lobe+.13f*tri*turn),root_=sqrtF(1-sq(turn)),side1=a.mx*turn+a.my*root_,side2=.866f*(a.my*turn-a.mx*root_),chop=lo(s*(.34f+.17f*frac(a.id*1511.f))-side1,lo(s*(.34f+.17f*frac(a.id*2741.f))+.5f*side1-side2,s*(.34f+.17f*frac(a.id*3307.f))+.5f*side1+side2))+.07f*s*(k<4?w.e+.5f*w.c:w.g);      // rubbed round in the open, sharp in the closed pack
         const M there=a.id<chance(k,c);F border=lo(a.edge-gap,lo(worn,chop)+c*c*.17f*s),press2=0,edge2=1.e6f;if(k<2&&any((px<14.f)&(c>.45f))){const Cell z=cells(floe,x+w.c*34.f+w.e*8.f+w.g*1.4f,y+w.d*34.f+w.f*8.f-w.g*1.1f,71);const M on_=(px<14.f)&(c>.45f);const F fade=smooth(.45f,.7f,c)*smooth(14.f,6.f,px),apart_=smooth(.38f,1.f,F(0)-z.push);edge2=sel(on_,z.edge,edge2);press2=mask(smooth(-.02f,.60f,z.push)*fade,on_);border=sel(on_&(z.push<-.38f),lo(border,z.edge-(.12f+2.4f*sq(apart_)+.5f*lo(.8f,.032f*s)*smooth(.02f,.16f,w.g+.35f*w.h))*fade),border);}
-        const F share=sat(.5f+border/hi(.02f,px));Sheet q{mask(share,there),0,0,0,sel(there,border,F(-99)),smooth(.62f,.86f,frac(a.id*7577.f)),F(1.e6f),lo(border,edge2)-(k<3?0.f:5.f)};if(ask==Cover)return q;
+        const F share=sat(.5f+border/hi(.02f,px));Sheet q{mask(share,there),0,0,0,sel(there,border,F(-99)),smooth(.62f,.86f,frac(a.id*7577.f))};
         const F h=k<2?.34f+.46f*odd:k<4?.12f+.62f*sq(odd):.05f+.34f*sq(odd);F rise=sat(.35f+border*(k<4?hi(F(1.1f),4.f+4.5f*w.g-2.2f*w.h):F(4.f)));if(k<4&&any(px<.12f)){const F z=rise*3.6f+a.id,e=z-floorF(z);rise=rise+.13f*smooth(-.1f,.35f,w.h-.5f*w.g)*(smooth(.25f,.75f,e)-e)*smooth(.35f,.45f,rise)*smooth(1.f,.93f,rise)*smooth(.12f,.04f,px);}q.high=h*rise;
-        if(k<3&&any(px<14.f)){const float w0=k==0?6.f:k==1?4.f:2.4f;const F press=smooth(-.05f,.62f,a.push)*smooth(.38f,.72f,c),wd=w0*(1+press);q.safe=sel(px<14.f,hi(0.f,.5f*(a.edge-mask(gap+sel(c<.53f,F(0),F(3.6f*w0)),there))),q.safe);
+        if(k<3&&any(px<14.f)){const float w0=k==0?6.f:k==1?4.f:2.4f;const F press=smooth(-.05f,.62f,a.push)*smooth(.38f,.72f,c),wd=w0*(1+press);
             q.ridge=mask(press*smooth(0.f,1.f,1-hi(0.f,a.edge-gap)/(1.7f*wd))*(.12f+1.05f*smooth(-.45f,.55f,.8f*w.d+.6f*w.f))*(k==0?2.9f:k==1?2.1f:1.3f),there)*smooth(14.f,5.f,px);}
-        if(k<2&&any(press2>0.f)){const float w0=2.5f;const F wd=w0*(1+press2);q.safe=sel(px<14.f,hi(0.f,lo(q.safe,.5f*(edge2-9.4f))),q.safe);q.ridge=hi(q.ridge,mask(press2*smooth(0.f,1.f,1-edge2/(1.6f*wd))*2.3f*smooth(-.40f,.50f,.8f*w.c+.6f*w.e),there));q.high=q.high+mask(.34f*press2*sq(sat(1-edge2*(1/9.3f))),there);}      // with the snow blown against them
+        if(k<2&&any(press2>0.f)){const float w0=2.5f;const F wd=w0*(1+press2);q.ridge=hi(q.ridge,mask(press2*smooth(0.f,1.f,1-edge2/(1.6f*wd))*2.3f*smooth(-.40f,.50f,.8f*w.c+.6f*w.e),there));q.high=q.high+mask(.34f*press2*sq(sat(1-edge2*(1/9.3f))),there);}      // with the snow blown against them
         if((k==3||k==4)&&any(px<1.f))q.high=q.high+.30f*smooth(.45f,1.1f,a.push)*smooth(4.8f,0.f,border)*smooth(.3f,.6f,c)*smooth(1.f,.4f,px);      // pushed up on the neighbour
         if(k==0)q.thin=mask(1-share,there)*smooth(.75f,.95f,c)*smooth(.35f,.65f,odd);
         return q;
@@ -132,7 +123,7 @@ struct Field {
     // Wind-cut snow: hard flat floor, and on it in patches short tongues, steep where the wind strikes, running out behind, broken into slabs; loose drifts; grain.
     static F saw(F q,F w){const F t=q-floorF(q);return smooth(0.f,1.f,t/w)*sq(1-t);}      // steep front of width w, then a tail
     static F along(const Long& l,F x,F y){return (l.a*x+l.b*y)*l.g.inv+l.g.fx;}
-    F snowed(F x,F y,F px)const{ICEC(5) const F lay=wave(drift,x,y,51);F snow=.17f*lay;if(!any(px<2.5f))return snow;
+    F snowed(F x,F y,F px)const{const F lay=wave(drift,x,y,51);F snow=.17f*lay;if(!any(px<2.5f))return snow;
         const F roll=wave(ripples,x,y,52),patch=smooth(-.25f,.45f,roll+.55f*lay);snow=snow+.075f*roll*smooth(2.5f,1.f,px);if(!any(px<.8f))return snow;
         // long low ridges along the wind, many and crossing: a sharp crest, cut steep on one side, running out on the other, each fading at its ends
         const auto blade=[&](F s,F a,F b){return sel(s>0.f,sat(1-s/a),sq(sat(1+s/b)));};const F n=wave(tongue,x,y,53),s1=wave(lee,x,y,58,F(0),.30f*n),s0=wave(ridges,x,y,59,F(0),-.25f*n);
@@ -141,29 +132,24 @@ struct Field {
         const F m=wave(tongue2,x,y,54),s2=wave(lee2,x,y,56,F(0),.10f*m+.12f*n);snow=snow+.024f*(.2f+.8f*patch)*smooth(.0f,.6f,m-.4f*n)*blade(s2,hi(.17f,px*5.f),F(.8f))*smooth(.16f,.05f,px);if(!any(px<.035f))return snow;
         return snow+.0032f*wave(crest,x,y,55)*smooth(.035f,.012f,px)+.0016f*wave(speck,x,y,57)*smooth(.011f,.004f,px);
     }
-    // Rubble: fields of broken blocks, frozen in. calm: metres in which surely none begins.
-    F heaped(F x,F y,F c,F px,F& calm)const{
-        calm=1.e6f;if(!any((px<3.f)&(c>.38f)))return F(0);const F heap=wave(bergEdge,x,y,46)+.35f*wave(drift,x,y,47),field=smooth(.10f,.52f,heap)*smooth(.4f,.8f,c)*smooth(3.f,1.f,px);calm=sel((px<3.f)&(c>.38f),hi(0.f,(.10f-heap)*12.f),calm);
+    // Rubble: fields of broken blocks, frozen in.
+    F heaped(F x,F y,F c,F px)const{
+        if(!any((px<3.f)&(c>.38f)))return F(0);const F heap=wave(bergEdge,x,y,46)+.35f*wave(drift,x,y,47),field=smooth(.10f,.52f,heap)*smooth(.4f,.8f,c)*smooth(3.f,1.f,px);
         return any(field>0.f)?field*.75f*smooth(-.1f,.5f,wave(ripple,x,y,48)):F(0);}
     F broken(F ridge,F x,F y,F& rough)const{
         const F smooth_=ridge,firm=smooth(0.f,.06f,ridge);const Cell a=cells(block,x,y,45);const F tilt=(a.mx*(a.id-.5f)+a.my*(a.other-.5f))*.55f;ridge=hi(0.f,ridge*(.38f+.85f*a.id)+tilt*smooth(.1f,.8f,ridge))*smooth(0.f,.22f,a.edge+.05f);ridge=mix(smooth_,ridge,firm);rough=smooth(.15f,.8f,ridge);return ridge;}
-    F top(F x,F y,F px,F base,F c,F& calm)const{F rough,ridge=heaped(x,y,c,px,calm);if(any(ridge>0.f))ridge=broken(ridge,x,y,rough);return hi(.03f,base+hi(ridge,0.f)+snowed(x,y,px));}      // a known floe with all that lies on it
     // Everything at one spot. c: share of ice on the sea here (0..1), px: metres a pixel covers.
     IN_ROCKS Ice at(F x,F y,F c0,F px,bool looks,Ask ask=All,const F* away=nullptr)const
 #ifdef PART_ROCKS
-    {ICEC(int(ask)) const bool upper=ask==Upper;      // looks: with bergs and shelf
+    {      // looks: with bergs and shelf
         Ice q;const F c=sat(c0*(1+.32f*wave(wide,x,y,31)+.24f*wave(mid,x,y,32))+.10f*(c0-c0*c0)*wave(near_,x,y,33));
-        F body=0,high=0,ridge=0,rough=0,thin=0,edge=-99,age=0,body3=0,high3=0,safe=1.e6f,levels=1.e6f,plain=0,base=0;const Warp w=warp(x,y,px);
-        for(int k=0;k<(upper?3:6);++k){const M free=body<1.f;if(!any(free))break;const F fine=smooth(.55f*S[k],.20f*S[k],px),A=mean(k,c);F m=A,h=.3f;
-            if(any(fine>0.f)){ICEC(4) const Sheet a=level(k,x,y,c,px,w,ask);m=mix(A,a.cover,fine);h=a.high;const M ask_=free&(fine>0.f);safe=sel(ask_,lo(safe,a.safe),safe);levels=safe;const M whole=ask_&(body<1.e-6f)&(m>.999999f);plain=sel(whole,.4f*(a.near-.45f),plain);base=sel(whole,h,base);ridge=hi(ridge,a.ridge*(1-body));if(k==0)thin=a.thin*fine;edge=sel(free,hi(edge,a.edge),edge);age=age+(1-body)*m*a.age;}
-            high=high+(1-body)*m*h;body=body+(1-body)*m;if(k<3){body3=body;high3=high;}}
-        if(ask==Cover){q.cover=body;return q;}
+        F body=0,high=0,ridge=0,rough=0,thin=0,edge=-99,age=0;const Warp w=warp(x,y,px);
+        for(int k=0;k<6;++k){const M free=body<1.f;if(!any(free))break;const F fine=smooth(.55f*S[k],.20f*S[k],px),A=mean(k,c);F m=A,h=.3f;
+            if(any(fine>0.f)){const Sheet a=level(k,x,y,c,px,w);m=mix(A,a.cover,fine);h=a.high;ridge=hi(ridge,a.ridge*(1-body));if(k==0)thin=a.thin*fine;edge=sel(free,hi(edge,a.edge),edge);age=age+(1-body)*m*a.age;}
+            high=high+(1-body)*m*h;body=body+(1-body)*m;}
         high=high/hi(.02f,body);
-        {F calm;ridge=hi(ridge,heaped(x,y,c,px,calm)*sel(body>.3f,F(1),F(0)));safe=lo(safe,calm);}
-        const F clear_=levels;
+        ridge=hi(ridge,heaped(x,y,c,px)*sel(body>.3f,F(1),F(0)));
         if(any(ridge>0.f))ridge=broken(ridge,x,y,rough);
-        q.hard=high3+hi(ridge,0.f)*smooth(.3f,.8f,body3);q.safe=hi(safe,sel(c<.36f,F(40),F(0)));q.plain=lo(plain,clear_);q.base=base;q.share=c;
-        if(upper)return q;
         // Snow: drifts across the wind, hard ridges cut by it, ripples.
         const F snow=snowed(x,y,px);
         q.high=hi(.03f*body,body*high+hi(ridge,0.f)*smooth(.3f,.8f,body)+snow*smooth(.75f,1.f,body));q.cover=body;q.thin=thin;q.edge=edge;q.age=looks&&ask==All?sat(age+.25f*wave(bergEdge,x,y,65)*age):age;q.wall=rough;
@@ -176,17 +162,12 @@ struct Field {
     ;
 #endif
 };
-struct Floe {F x=0,y=0,reach=0,base=0,share=0;      // the unbroken floe a ray is over
-    void learn(M who,F X,F Y,const Ice& q){const M take=who&(q.plain>reach*.5f);x=sel(take,X,x);y=sel(take,Y,y);reach=sel(take,q.plain,reach);base=sel(take,q.base,base);share=sel(take,q.share,share);}
-    M over(F X,F Y)const{return sq(X-x)+sq(Y-y)<reach*reach*.98f;}
-    F left(F X,F Y)const{return reach-sqrtF(sq(X-x)+sq(Y-y));}};
-struct Start {float c=0,cx=0,cy=0,away=0,safe=0,plain=0,base=0,icy=0;
+struct Start {float c=0,cx=0,cy=0;
     F share(F X,F Y)const{return sat(F(c)+X*cx+Y*cy);}      // share of ice within 20 km of the eye
     void init(const Field& f,double clock){const Map& m=f.m;const auto ice=[&](const D& u){return Map::lane(season::waterField(V(u.single()),F(0),clock).seaIce);};c=Map::lane(f.iced(F(0),F(0),F(ice(m.n))));
         const D e=(std::abs(m.n.scalar(m.pole))<.9?m.n.cross(m.pole):m.n.cross(m.e1)).unit(),g=m.n.cross(e);float q[2][3];const D way[2]={e,g};
         for(int i=0;i<2;++i){F H,X,Y;m.at(V(way[i].single()),F(5000.f),H,X,Y);q[i][0]=Map::lane(X);q[i][1]=Map::lane(Y);q[i][2]=Map::lane(f.iced(X,Y,F(ice((m.n*m.l+way[i]*5000.).unit()))))-c;}
-        const float det=q[0][0]*q[1][1]-q[1][0]*q[0][1];if(std::fabs(det)>1.f){cx=(q[0][2]*q[1][1]-q[1][2]*q[0][1])/det;cy=(q[0][0]*q[1][2]-q[1][0]*q[0][2])/det;}
-        if(m.alt<400.){F w,k,a;(void)f.tall(F(0),F(0),F(c),F(.002f),w,k,&a);away=Map::lane(a);const Ice i=f.at(F(0),F(0),F(c),F(.002f),false,Field::Heights);safe=Map::lane(i.safe);plain=Map::lane(i.plain);base=Map::lane(i.base);icy=Map::lane(i.share);}}
+        const float det=q[0][0]*q[1][1]-q[1][0]*q[0][1];if(std::fabs(det)>1.f){cx=(q[0][2]*q[1][1]-q[1][2]*q[0][1])/det;cy=(q[0][0]*q[1][2]-q[1][0]*q[0][2])/det;}}
 };
 struct View {bool active=false;std::vector<Field> maps;std::vector<Start> starts;double clock=0;
     IN_ROCKS explicit View(const Camera& c)
@@ -215,103 +196,4 @@ inline double height(int body,double x,double y,double z,double land,double sola
 inline F today(const View& v,const Field& f,V d,F t){const Map& m=f.m;      // share of ice the sea's temperature gives here
     const V up=norm(V(m.n_)*float(m.l)+d*t);F h,x,y;m.at(d,t,h,x,y);return f.iced(x,y,season::waterField(up,F(0),v.clock).seaIce);
 }
-template<class Eclipse> void draw(const Frame& f,const View& v,V d,F width,V& color,F& depth,const Eclipse* eclipse,float seconds)
-#ifdef PART_ROCKS
-{(void)f;
-    ICET(0)
-    for(const Field& field:v.maps){
-        const Map& m=field.m;const Start& begin=v.starts[size_t(&field-v.maps.data())];const F L=float(m.l),R=float(m.R),alt=float(m.alt),mu=dot(d,V(m.n_)),seen=depth*1.e6f;
-        const auto down=[&](F top){      // first distance at which the ray is `top` over the sea, coming from above
-            const F b=L*mu,c=(alt-top)*(L+R+top),q=b*b-c;return sel((q>0.f)&(b<0.f),c/(-b+sqrtF(q)),F(1.e12f));};
-        const bool shelves=m.shelf>0;const float high=130.f+1.55f*std::sqrt(1.6f*m.shelf);const float top=float(shelves?high:60.);
-        F t=sel(F(alt)>F(top),down(top),F(.05f)),sea=down(0.f);F limit=seen;{F h,x,y;m.at(d,lo(seen,1.e7f),h,x,y);limit=sel((h<2.6f)&(sea<1.e11f)&(sea<seen*3.f+400.f),hi(seen,sea*1.0001f+1.f),seen);}      // the crest of a swell does not stand above the ice: ice lies on the water and stills it
-        M alive=(t<limit)&(t<1.e11f)&(t<8.e6f*1.f+F(alt)*4.f);
-        if(!any(alive))continue;
-        // Outside the cold part of the sea nothing is asked.
-        {F h,x,y;m.at(d,lo(sea,limit),h,x,y);const F r=sqrtF(sq(x+float(m.X0))+sq(y+float(m.Y0)));alive=alive&((r<float(m.edge)*1.02f)|(sqrtF(sq(F(float(m.X0)))+sq(F(float(m.Y0))))<float(m.edge)*1.02f));if(!any(alive))continue;}
-        const F end=lo(lo(sea,limit),1.e7f);const M within=end<20000.f;F X,Y,H;m.at(d,end,H,X,Y);F c=begin.share(X,Y);if(any(alive&no(within)))c=sel(within,c,today(v,field,d,end));F hit=0;M found=F(1)<F(0);F last=t;
-        // No ice where the ray begins, none where it ends, and no shelf in between: nothing to look for.
-        {F here=begin.c;if(any(alive&no(t<.06f)))here=sel(t<.06f,here,today(v,field,d,t));m.at(d,t,H,X,Y);const F r0=sqrtF(sq(X+float(m.X0))+sq(Y+float(m.Y0)));m.at(d,end,H,X,Y);const F r1=sqrtF(sq(X+float(m.X0))+sq(Y+float(m.Y0)));alive=alive&((c>.002f)|(here>.002f)|(lo(r0,r1)<float(m.shelf)*1.5f+30000.f));if(!any(alive))continue;}
-        Floe floe;const M here_=t<.06f;floe.reach=mask(F(begin.plain),here_);floe.base=begin.base;floe.share=begin.icy;F went=0,gapA=1,gapB=-1,free=sel(here_,hi(t,F(begin.away)),t);if(m.alt>1.25)t=sel(here_,hi(t,lo(F(begin.away),lo(F(begin.safe),sel(mu<-1.e-4f,(alt-1.25f)/hi(1.e-4f,F(0)-mu),F(1.e6f))))),t);      // up to here no berg and no cliff can begin
-        for(int i=0;i<420&&any(alive);++i){
-            ICEC(6) m.at(d,t,H,X,Y);const F px=t*width;F w,k;F g=0,far=0,near=0;
-            c=sel(alive&within,begin.share(X,Y),c);if((i&15)==0&&any(alive&no(within)))c=sel(alive&no(within),today(v,field,d,t),c);
-            const M lowRay=alive&(H<Pack);F tallH=0;const M due=alive&(free<t+.001f);if(any(due)){F away;tallH=mask(field.tall(X,Y,c,px,w,k,&away),due);free=sel(due,t+away,free);}g=tallH;
-            far=mask(lo(free-t,sel(mu<-1.e-4f,(H-Pack)/hi(1.e-4f,F(0)-mu)+.02f,F(1.e6f))),alive&(H>Pack)&(tallH<.01f));
-            if(any(lowRay)){const M far_=px>2.2f,want=lowRay&no(far_);if(any(want)){const M over=H>1.25f,known=floe.over(X,Y);F safe=0,edge=0;
-                if(any(want&no(known))){const M wide_=over|(px>.45f);const bool upper=!any(want&no(known)&no(wide_));const Ice q=field.at(X,Y,c,hi(px,.12f*gapA-.02f),false,upper?Field::Upper:Field::Heights);g=sel(want&no(known)&(tallH<.01f),sel(wide_,q.hard,q.high),g);safe=sel(known,safe,q.safe);floe.learn(want&no(known),X,Y,q);}
-                if(any(want&known)){F calm;const F lies=field.top(X,Y,hi(px,.12f*gapA-.02f),floe.base,floe.share,calm);g=sel(want&known&(tallH<.01f),lies,g);safe=sel(known,lo(calm,floe.left(X,Y)),safe);}
-                const F left=lo(floe.left(X,Y),safe);near=mask(safe,want);const F drop=sel(mu<-1.e-4f,(H-1.25f)/hi(1.e-4f,F(0)-mu),F(1.e6f));far=sel(want&(tallH<.01f),sel(over,lo(safe,drop+.02f),lo(left,(H-g)/hi(.2f,.2f-mu))),far);}}
-            const M under=alive&(H<g);gapB=sel(under,H-g,gapB);hit=sel(under,t,hit);found=found|under;alive=alive&no(under);
-            const F clear=hi(0.f,H-g),step=hi(hi(clear/hi(.30f,.45f-mu),t*(.0075f+.005f*smooth(.2f,.6f,px))),.03f),stride=lo(t*.05f*smooth(.10f,.45f,px),lo(near,free-t)),aim=sel((gapA-(H-g)>.02f*went)&(went>0.f)&(tallH<.01f),lo(1.12f*(H-g)*went/hi(1.e-5f,gapA-(H-g))+.004f,2.f*step),F(0)),leap=hi(hi(hi(step,stride),lo(far,free-t)),lo(aim,hi(step,free-t)));went=sel(alive,leap,went);const F next=sel(t<sea*.9998f,lo(t+leap,sea*.9999f),t+leap);
-            last=sel(alive,t,last);gapA=sel(alive,H-g,gapA);t=sel(alive,next,t);
-            const M gone=alive&((t>limit)|(t>sea)|((mu>0.f)&(H>top)));alive=alive&no(gone);
-        }
-        // Close in on the place where the ray went under, then take the flat ice of the sea for all others.
-        ICET(1) ICEC(8)
-        F a=last,b=hit;if(any(found)){F w,k;const M tall_=found&(free<b+.01f);const auto over=[&](F at_){m.at(d,at_,H,X,Y);const F px=at_*width;F g=0;if(any(tall_))g=mask(field.tall(X,Y,c,px,w,k),tall_);const M low=found&(H<Pack)&(g<.01f),known=floe.over(X,Y);if(any(low&no(known))){const M wide_=px>.45f;const Ice q=field.at(X,Y,c,px,false,any(low&no(known)&no(wide_))?Field::Heights:Field::Upper);g=sel(low&no(known),sel(wide_,q.hard,q.high),g);}if(any(low&known)){F calm;g=sel(low&known,field.top(X,Y,px,floe.base,floe.share,calm),g);}return H-g;};
-            F fa=gapA,fb=gapB;for(int i=0;i<6;++i){const M busy=found&(b-a>hi(a*width*.25f,.002f));if(!any(busy))break;const F line=a+(b-a)*lo(.92f,hi(.08f,fa/hi(1.e-5f,fa-fb))),mid=sel((fa-fb<(b-a)*1.5f)&(F(i<2?1.f:0.f)>.5f),line,(a+b)*.5f),fm=over(mid);const M in=busy&(fm<0.f),out=busy&no(fm<0.f);b=sel(in,mid,b);fb=sel(in,fm,fb);a=sel(out,mid,a);fa=sel(out,fm,fa);}
-            const F share=fa/hi(1.e-5f,fa-fb);b=sel(fa-fb<(b-a)*3.f+.02f,a+(b-a)*sat(share),b);}
-        ICET(2)
-        const M flat=(sea<limit*1.0001f+2.f)&(sea<1.e11f);const F spot=sel(found,b,sea);const M use=found|flat;if(!any(use))continue;
-        m.at(d,spot,H,X,Y);const F px=spot*width,cosine=sat(-dot(d,V(m.n_))+spot/R),foot=px/hi(.10f,cosine);c=begin.share(X,Y);if(any(use&no(spot<20000.f)))c=sel(spot<20000.f,c,today(v,field,d,lo(spot,1.e7f)));
-        const F broad=mix(px,lo(foot,px*6.f),.4f);F away;{F w,k;field.tall(X,Y,c,px,w,k,&away);}Ice q=field.at(X,Y,c,broad,true,Field::All,&away);floe=Floe{};const F apart=away-hi(broad,.03f);floe.learn(use&(away>.5f),X,Y,q);const auto height=[&](M who,F x,F y,F p){const M known=floe.over(x,y);F g=0;if(any(who&no(known)))g=field.at(x,y,c,p,true,Field::Heights,&apart).high;if(any(who&known)){F calm;g=sel(known,field.top(x,y,p,floe.base,floe.share,calm),g);}return g;};
-        // A floe is nine tenths under water: its foot shines pale green through the water round its border.
-        ICET(3)
-        F foot_=0;{const M wet=use&no(found)&(q.cover<.98f)&(px<1.6f)&(c>.01f);if(any(wet)){F round=0;const float ring[4][3]={{.50f,.12f,.33f},{-.34f,.48f,.30f},{-.45f,-.80f,.22f},{1.0f,-.9f,.15f}};
-            for(const auto& a:ring)round=round+a[2]*field.at(X+a[0],Y+a[1],c,hi(px,.8f),false,Field::Cover).cover;foot_=mask(sq(sat(round))*(1-q.cover)*(1-q.thin)*smooth(1.6f,.3f,px)*.46f,wet);}}
-        ICET(4)
-        const F cover=mask(hi(q.cover+(1-q.cover)*q.thin*.86f,foot_),use);if(!any(cover>.002f))continue;
-        const F e=hi(broad*.8f,.011f),level_=q.high;const F gx=(height(use&(cover>.002f),X+e,Y,broad)-level_)/e,gy=(height(use&(cover>.002f),X,Y+e,broad)-level_)/e;
-        const V up=norm(V(m.n_)*L+d*spot),east=norm(V(m.a_)-up*dot(V(m.a_),up)),north=norm(cross(V(m.c_),V(m.a_))-up*dot(cross(V(m.c_),V(m.a_)),up));
-        const F calm=smooth(2500.f,250.f,px)*sel(F(q.thin)>.5f,F(.1f),F(1));V n=norm(up-(east*lo(7.f,hi(-7.f,gx))+north*lo(7.f,hi(-7.f,gy)))*calm);
-        const F struck=mask(smooth(0.f,1.f,(q.high-H-.10f-px)*(1/(.20f+1.2f*px))),found);if(any(struck>.01f)){const V look=d-up*dot(d,up);n=norm(n+(up*.18f-look*(1/sqrtF(hi(1.e-4f,dot(look,look))))-n)*struck);}
-        // Broken ice is rough and frosted, never a polished pane.
-        {const F rough=smooth(.08f,.30f,1-dot(n,up))*smooth(.06f,.012f,px)*smooth(1.1f,.5f,q.edge);if(any(use&(rough>.01f)))n=norm(n+(east*(.34f*wave(field.tongue2,X+.4f*H,Y,87)+.30f*wave(field.crest,X,Y+.6f*H,88))+north*(.34f*wave(field.tongue2,X,Y-.5f*H,89)+.30f*wave(field.crest,X-.7f*H,Y,90)))*rough);}
-        // Shade of ridges, bergs and cliffs on the ice: along the way to the sun, over the same heights.
-        ICET(5)
-        const V sun=key();const F rise=dot(up,sun);F lit=1;const M sunny=use&(rise>-.02f)&(px<40.f);
-        if(any(sunny)){const F sx=dot(sun,east),sy=dot(sun,north);F s=hi(.25f,px*2.f);F w,k;for(int i=0;i<8;++i){const F z=H+.04f+s*rise;const F ph=hi(px,s*.05f);F g=0;const F sx_=X+sx*s,sy_=Y+sy*s;const M known=floe.over(sx_,sy_),low_=sunny&(z<3.6f)&(px<12.f)&((z<1.25f)|(q.safe<s))&no(known&(z>floe.base+.46f)&(q.safe>s)),fresh=low_&no(known);
-                if(any(low_)){const F coarse=smooth(.6f,1.2f,px),fade=4.f*smooth(4.f,12.f,px);g=F(-9);if(any(fresh)){const Ice o=field.at(sx_,sy_,c,ph,false,any(fresh&(z<1.25f)&(px<1.2f))?Field::Heights:Field::Upper);g=sel(fresh,sel((z<1.25f)&(px<1.2f),mix(o.high,o.hard-.35f,coarse),o.hard-.35f*coarse)-fade,g);}
-                    const M snowy=low_&known&(px<1.2f);if(any(snowy)){F calm;const F lies=field.top(sx_,sy_,ph,floe.base,floe.share,calm);g=sel(snowy,lies-.2f*coarse-fade,g);}}
-                lit=lo(lit,sat(.5f+(z-g)/(.02f+s*.03f)));s=s*2.f;}
-            M open=sunny&(H+away*hi(rise,0.f)<140.f);F far=hi(away,.5f);for(int i=0;i<14&&any(open);++i){const F z=H+.04f+far*rise;F next;const F g=field.tall(X+sx*far,Y+sy*far,c,hi(px,far*.01f),w,k,&next);lit=sel(open,lo(lit,sat(.5f+(z-g)/(.3f+far*.012f))),lit);far=far+hi(hi(next,(z-g)*.35f),2.f+.06f*far);open=open&(H+far*hi(rise,0.f)<140.f)&(lit>.01f)&(far<6000.f);}
-            lit=sel(sunny,mix(F(1),lit,smooth(40.f,15.f,px)),F(1));}
-        ICET(6)
-        // The engine's one light field: both suns after air, cloud and the shadow of other planets, sky and ground. Night and eclipse come with it.
-        static thread_local foliage::Field air;air.at(up,hi(7790.f,lo(400.f,H)+7790.f),seconds,eclipse,px);const V beam=air.primary?air.keyLight*smooth(-.007f,.009f,rise):V(0.f),second=air.warm?air.red:V(0.f);const F rise2=dot(up,peri::sunlight()),facing2=sat(dot(n,peri::sunlight()))*smooth(-.007f,.009f,rise2);
-        const F dir=sat(dot(n,sun))*lit,wrap=sat(.5f*dot(n,sun)+.5f)*lit*.16f;
-        const F side=sat(1-dot(n,up)*1.25f),blue=sat(q.blue*.75f+side*.42f+q.wall*.25f);
-        V white(.765f,.800f,.835f),deep(.22f,.46f,.58f),young(.115f,.150f,.170f);V base=mix(white,deep,blue*sel(px<25.f,F(1),F(.35f)));base=base*(1-.07f*sat(1-q.high))*(1+.055f*wave(field.nearWind,X,Y,71)+.045f*wave(field.wideWind,X,Y,72));
-        const F newIce=sat(q.thin*(1-q.cover));base=mix(base,young,newIce);
-        // Broken sides: clear and cloudy bands, the foot dark and wet from the swell, a blue rim in the cracks. Old floes carry dust and are grey-yellow in patches.
-        const F near=smooth(.8f,.15f,px),walls=smooth(.10f,.34f,1-dot(n,up))*near*hi(smooth(.9f,.35f,q.edge),q.wall);if(any(walls>.01f)){const F sway=wave(field.ripple,X,Y,73),depth_=sat(H*1.35f+.12f*sway),thick=wave(field.bands,X,Y,74,4.3f*H,-2.9f*H),thin=wave(field.bands,X,Y,78,(17.f*H+1.2f*sway),(-11.f*H))*smooth(.09f,.02f,px);
-            V ice=mix(V(.13f,.33f,.42f),V(.56f,.70f,.76f),sat(.02f+.72f*depth_+.42f*thick*(.45f+.55f*sway)+.16f*thin));
-            const F drip=wave(field.sides,X,Y,79)*smooth(.045f,.015f,px),hang=smooth(.0f,.22f,H-(.62f*lo(1.f,q.high*1.2f+.3f)-.30f*sat(drip*1.6f)-.05f*sway));ice=mix(ice,V(.66f,.76f,.82f),hang*.55f);
-            const F line=.09f+.035f*sway+.02f*thin,wet=smooth(.05f,-.015f,H-line),salt=smooth(.05f,0.f,absF(H-line-.055f))*.30f;ice=mix(ice,V(.74f,.80f,.82f),salt)*(V(1.f)-V(.66f,.52f,.45f)*wet);
-            base=mix(base,ice,walls*.93f);}
-        const F rimmed=smooth(.55f,.05f,q.edge)*smooth(-.4f,0.f,q.edge)*near*(1-walls);base=mix(base,V(.42f,.58f,.65f),.65f*rimmed);
-        const F cliff=smooth(50.f,60.f,q.edge)*smooth(.10f,.42f,side)*.85f;base=mix(base,mix(V(.30f,.55f,.66f),V(.60f,.75f,.81f),sat(.55f+.6f*wave(field.bands,X,Y,77,.21f*H,-.13f*H))),cliff);
-        const F dirt=q.age*sat(.45f+.6f*wave(field.drift,X,Y,75)+.35f*wave(field.ripple,X,Y,76));const V grime=V(1.f)-V(.20f,.225f,.29f)*dirt;base=base*grime;
-        const F below=foot_*(1-q.cover)*(1/hi(.02f,cover));base=mix(base,V(.095f,.27f,.32f),sat(below*1.5f));
-        const F slope=sat(.5f+.5f*dot(n,up));const V thrown=white*(beam*sat(rise)+second*sat(rise2)+air.up)*(1-slope),dome=foliage::positive(air.ambient(n)-air.down*(1-slope))+thrown;      // thrown: what the snow round about gives back to walls
-        V light=beam*(dir+wrap)+second*facing2+dome;
-        const V half=norm(sun-d);const F gloss=(.10f*blue+.35f*newIce)*sq(sq(sq(sq(sat(dot(n,half))))))*lit;
-        V energy=skylight::positive(base*light+beam*gloss+beam*V(.02f,.06f,.08f)*(side*sat(dot(-d,sun))*lit));
-        // Snow by the engine's own snow formula, with the numbers of ac1f's common rule (firn::cover, PERI_CIV_SNOWLIGHT): warm towards a low sun, blue in the shade.
-        const F glance=sat(-dot(n,d)),slant=dot(n,sun),soft=F(.04f),enter=sat(.5f*(slant+sqrtF(sq(slant)+soft*sat(1.f-sq(slant))+.0015f))),leave=sqrtF(sat(sq(glance)+.03f));
-        const firn::Path way=firn::optical(firn::angle(dot(d,sun)),enter,leave);const F grain=(16.f*1.6f/(9.f*.16f))*(.000095f+.001345f*sq(F(.12f+.42f*.25f)));
-        const V drifts=firn::tint(grain*sq(way.escape),F(.03f))*beam*(way.direct*lit)+firn::tint(grain,F(.03f))*(dome+second*facing2);
-        F bared=0;F packed=.30f*wave(field.pack0,X,Y,81)+.38f*wave(field.pack1,X,Y,82);if(any(px<40.f))packed=packed+.40f*wave(field.pack2,X,Y,83)*smooth(40.f,12.f,px);if(any(px<9.f))packed=packed+.38f*wave(field.pack3,X,Y,84)*smooth(9.f,3.f,px);if(any(px<1.5f))packed=packed+.30f*wave(field.pack4,X,Y,85)*smooth(1.5f,.5f,px);
-        if(any(px<.8f)){const F lay=wave(field.drift,X,Y,51),roll=wave(field.ripples,X,Y,52),fine=wave(field.cross,X,Y,86),drift=roll+.55f*lay+.30f*wave(field.tongue,X,Y,53)+.30f*fine+.22f*wave(field.tongue2,X,Y,54)*smooth(.16f,.05f,px),loose=smooth(-.01f,.09f,drift);const F close=smooth(.8f,.2f,px);packed=packed*(1-.55f*close)+(.66f-1.25f*loose+.20f*fine)*close;bared=close*smooth(-.18f,-.62f,drift);}
-        const F crust=smooth(-.15f,.75f,packed);const V glaze=(V(1.f)-V(.45f,.34f,.25f)*crust)*(V(1.f)-V(.36f,.17f,.09f)*bared);      // hard glazed crust between the drifts: darker and bluer than fresh snow
-        V spark(0.f);{const M close=use&(px<.012f)&(lit>.05f);if(any(close)){const Grid& g=field.crest;const F gx_=(X*g.inv+g.fx)*15.f,gy_=(Y*g.inv+g.fy)*15.f,ix=floorF(gx_),iy=floorF(gy_);const I k=addi(muli(toI(ix),pitchX),muli(toI(iy),pitchY));const V tiny=norm(n+east*(.75f*corner(k))+north*(.75f*corner(addi(k,ivec(0x71a65439)))));const F hit_=smooth(.9980f,.9998f,dot(tiny,norm(sun-d))),dot_=smooth(.42f,.10f,sqrtF(sq(gx_-ix-.5f)+sq(gy_-iy-.5f)));spark=beam*mask(hit_*dot_*lit*smooth(.009f,.002f,px)*1.8f,close);}}
-        const F bareIce=sat(blue*1.15f+newIce+walls+rimmed+below*1.5f+cliff);energy=mix(drifts*glaze*grime*(.94f+.06f*sat(q.high))+spark,energy,bareIce);
-        ICET(7)
-        const F alpha=sat(cover);const M take=use&(alpha>.002f);color=sel(take,skylight::display(skylight::positive(mix(skylight::energy(color),energy,alpha))),color);depth=sel(take&(alpha>.5f),spot*1.e-6f,depth);
-    }
-}
-#else
-;
-#endif
 }
