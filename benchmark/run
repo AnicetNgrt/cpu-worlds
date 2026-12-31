@@ -359,13 +359,13 @@ class Keeper:
             with open(LIVES, 'a') as f:
                 f.write(json.dumps(l) + '\n')
 
-    def notes(self, there, silent, born):
+    def notes(self, there, silent, gone, born):
         for v in there:
             if v['id'] not in self.last:
                 self.note('started', v, born[v['id']])
             if v['subdomain'] in silent:
                 self.note('silent', v, silent[v['subdomain']])
-            elif self.last[v['id']]['what'] == 'silent':
+            elif self.last[v['id']]['what'] == 'silent' and v['subdomain'] not in gone:
                 self.note('back', v)
         for id in {id for id, l in self.last.items() if l['what'] not in ('deleted', 'ended')} - {v['id'] for v in there}:
             self.note('ended', {'id': id, 'subdomain': self.last[id]['name'], 'ip': None})
@@ -379,7 +379,7 @@ class Keeper:
         if broken:
             print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
         born = {v['id']: calendar.timegm(time.strptime(v['createdAt'][:19], '%Y-%m-%dT%H:%M:%S')) for v in there}
-        self.notes(there, now['silent'], born)
+        self.notes(there, now['silent'], now['gone'], born)
         self.mute.update(v['id'] for v in there if v not in broken and v['subdomain'] not in now['known'] and time.time() - born[v['id']] > MUTE)
         apart = guarded(everyone, private)
         if apart != self.apart:
