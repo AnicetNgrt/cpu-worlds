@@ -550,11 +550,11 @@ def of_cpp(key):
 
 
 def right(db, flight, key):
-    """The flight's right pictures: those that most C++ runs with this key draw, of equals the first. All models of processors draw the same, to the last bit.
+    """The flight's right pictures: those that most C++ runs with this key draw, also that of the version's check, of equals the first. All models of processors draw the same, to the last bit.
     Their marks, and the name under which they are kept, None if that file is gone: the next C++ run brings it again. None before there are any."""
     have, there = {}, lambda kept: os.path.isfile(f'{HOME}/right/{kept}')
-    for marks, kept in db.execute("""select json_extract(numbers, '$.marks'), json_extract(numbers, '$.kept') from (select at, flight, language, n, key, numbers from result union all select at, flight, language, n, key, numbers from unused where how='wrong')
-            where flight=? and language='cpp' and n >= 0 and key=? order by at""", (flight, key)):
+    for marks, kept in db.execute("""select json_extract(numbers, '$.marks') as marks, json_extract(numbers, '$.kept') from (select at, flight, language, n, key, numbers from result union all select at, flight, language, n, key, numbers from unused where how='wrong')
+            where flight=? and language in ('cpp', 'check') and n >= 0 and key=? and marks is not null order by at""", (flight, key)):
         one = have.setdefault(marks, [0, None])
         one[0] += 1
         if kept and not (one[1] and there(one[1])):
@@ -1167,7 +1167,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     def pick(self, db, players, vm, said, checker):
         """A job for this VM: one flight in each language that it holds. players: {program: towns that are ready}.
         Getting towns ready takes minutes, and only runs with the same towns ready give the same pictures. So a VM stays with the flights of its towns until none waits.
-        Then it goes where most work waits for each VM. Of those flights the first C++ runs come first and alone: they make the right pictures, and without those no other can be flown.
+        Then it goes where most work waits for each VM. Of those flights the first C++ runs come first and alone if the check has not flown them: they make the right pictures, and without those no other can be flown.
         Then the first runs of all languages, see FIRST, then the second, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
@@ -1182,10 +1182,12 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if checker:
             return []
         speaks = dict(db.execute('select program, language from run where language != \'check\' group by program').fetchall())
-        waiting = [dict(r) for r in db.execute("select flight, language, program, towns, n < 0 as film, n = 0 and language = 'cpp' as first, min(n) as level, count(*) as c from run where state='waiting' and language != 'check' group by 1, 2, 3, 4, 5, 6")]
+        waiting = [dict(r) for r in db.execute("select flight, language, program, towns, n < 0 as film, min(n) as level, count(*) as c from run where state='waiting' and language != 'check' group by 1, 2, 3, 4, 5")]
         tried = {tuple(r) for r in db.execute("select flight, language from run where n=0 and state='done'")}  # the first run shows whether a language draws the flight right, the others wait for it
         waiting = [r for r in waiting if r['language'] == 'cpp' or (r['flight'], r['language']) in tried or not r['film'] and db.execute("select 1 from run where flight=? and language=? and n=0 and state='waiting'", (r['flight'], r['language'])).fetchone()]
-        right = {f for f, in db.execute("select flight from result join run using(flight, language, n, key) where language='cpp' and n=0")}
+        right = {f for f, in db.execute("select flight from run where language='cpp' and n=0 and exists (select 1 from result where flight=run.flight and language in ('cpp', 'check') and n >= 0 and key=run.key)")}
+        for r in waiting:
+            r['first'] = r['language'] == 'cpp' and not r['film'] and not r['level'] and r['flight'] not in right
         all_ = waiting
         waiting = [r for r in waiting if r['film'] or r['first'] or r['flight'] in right]
         towns = dict(db.execute('select flight, towns from run where language != \'check\' group by flight').fetchall())
