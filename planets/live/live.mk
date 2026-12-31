@@ -47,3 +47,5 @@ $(OUT)/gulf-ice: live/gulf_ice.cpp live/frame.hpp live/squares.hpp simulate/ice.
 .PHONY: causes
 causes: $(OUT)/causes
 $(OUT)/causes: live/causes.cpp live/layers.hpp live/squares.hpp live/frame.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+# Rivers and slopes on one piece of the cube grid, on the live land
+$(OUT)/live_piece: live/piece.cpp live/balance.hpp live/frame.hpp simulate/climate.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/piece.cpp simulate/rivers.cpp -o $@

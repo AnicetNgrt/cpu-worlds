@@ -4,6 +4,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <vector>
 namespace cw::river {
 inline constexpr double YEAR = 3.156e7;      // seconds
 inline constexpr double REST = 0.65;         // tangent of the resting angle of loose stones, 33 degrees
@@ -25,29 +26,51 @@ inline double wear_covered(double hardness, double loose, double gravity) {
 }
 // Height at the end of a step of a river bed that is cut and laid upon, solved for the end of the step, so any step length is
 // stable. below: the water level or ground it runs down to, `run` metres away. laid: metres the river would like to drop; it
-// drops no more than makes the bed as steep as a FAN, the rest travels on. Never steeper than `rest`.
-inline constexpr double FAN = 0.05;          // steepest slope that running water builds, 3 degrees
-inline double cut(double height, double below, double run, double wear, double flow, double years, double laid, double rest) {
-  laid = std::clamp(below + FAN * run - height, 0.0, laid);
+// drops no more than makes the bed as steep as a `fan`, the rest travels on. Never steeper than `rest`.
+// Steepest slope that running water builds: 3 degrees where a brook leaves its gully, a tenth of a degree for a river from a whole range. area: m2 upstream.
+inline double fan_slope(double area) { return std::clamp(0.06 * std::pow(area / 1e6, -0.35), 5e-4, 0.05); }
+inline double cut(double height, double below, double run, double wear, double flow, double years, double laid, double rest, double fan = 0.05) {
+  laid = std::clamp(below + fan * run - height, 0.0, laid);
   double top = height + laid, f = wear * std::sqrt(flow) * years / run;
   below = std::min(below, top);  // water never lifts the ground
   return std::min((top + f * below) / (1 + f), below + rest * run);
 }
+// Share of its cutting power that water has where `water` m3 a year run together, short floods included. On a slope it runs as a thin sheet; only with some 6,000 m3, what a hectare and a half gives where it rains enough, more in hard rock and less in shale, is there a gully that keeps itself open. In dry land that takes three to ten times the area.
+inline double bundled(double water, double hardness) { const double a = water / (6e3 * std::exp(2.5 * (hardness - 0.35))); return 1 - std::exp(-a * a); }
 // Share of the passing load that a river drops within an area. flow: m3/year. runoff: m/year, planet's mean.
 inline double drop_share(double area, double flow, double runoff) { return std::min(1.0, LAY * area * runoff / flow); }
 
-// Steepest slope a hillside keeps. Solid rock stands steeper than its own rubble; under loose cover the rubble decides.
+// A pile of beds, from below: where each begins, m, and how hard it is. Hardness on average over `reach` m up and down from `height`.
+struct Bed { double foot, hardness; };
+inline double bed_hardness(const std::vector<Bed>& beds, double height, double reach) {
+  double sum = 0; const double a = height - std::max(1.0, reach), b = height + std::max(1.0, reach);
+  for (size_t k = 0; k < beds.size(); k++) { const double from = k ? std::max(a, beds[k].foot) : a, to = k + 1 < beds.size() ? std::min(b, beds[k + 1].foot) : b; if (to > from) sum += (to - from) * beds[k].hardness; }
+  return sum / (b - a);
+}
+
+// Width of the flat floor of a valley, m. area: m2 upstream. Grows a little slower than its root; four times wider in the softest rock than in the middle one.
+inline constexpr double FLOOR_SLOPE = 0.012;  // m/m, from the hills to the river
+inline constexpr double FOOT = 0.18;          // how fast the sides of a floor bend up into the wall
+inline double floor_width(double area, double hardness) { return 480 * std::pow(area / 1e8, 0.42) * std::exp(3 * (0.45 - hardness)); }
+
+// Cracks, thin beds and slides differ from place to place. A wide cell holds many of them, and they even out.
+inline double even_in(double cell) { return std::min(1.0, 20 / cell); }
+// Steepest slope a hillside keeps. Solid rock stands steeper than its own rubble, 27 degrees in soft shale to 65 in quartzite; under loose cover the rubble decides.
 // run: metres over which the slope is measured. A mountain side of kilometres is cracked and wet inside and gives way at 20 degrees.
 inline constexpr double MASSIF = 0.36;       // tangent of 20 degrees
-inline constexpr double HILLSIDE = 900;      // m, a cell on a hillside of this length is no steeper on average, however small the cell
+inline constexpr double HILLSIDE = 900;      // m, a cell of 128 m stands on a hillside of this length. On narrower cells the short steep slopes show: 450 m at 16
 inline double rest_slope(double hardness, double loose, double run = 0) {
-  double rock = REST + 0.7 * hardness, near = REST + (rock - REST) * std::exp(-loose / 2);
-  return MASSIF + (near - MASSIF) * std::exp(-(run > 0 ? std::max(run, HILLSIDE) : 0) / 2000);
+  double rock = 0.5 + 1.7 * hardness * hardness, near = REST + (rock - REST) * std::exp(-loose / 2);
+  return MASSIF + (near - MASSIF) * std::exp(-(run > 0 ? std::max(run, HILLSIDE * std::min(1.0, std::cbrt(run / 128))) : 0) / 2000);
 }
+// Steepest bed of a gully as a share of the steepest hillside. Floods of mud and stones run through it and cut it flatter than the slopes beside it, long before it carries a stream (Stock and Dietrich 2003). Below some 3 km2 of land they come to rest and the river takes over. area: m2 upstream.
+// A cell half a kilometre wide holds the hillsides too and stands on average as steep as they do. cell: its m2.
+inline double gully_rest(double area, double cell) { return 1 / (1 + 0.15 * std::pow(cell / 256, 1. / 6) * std::exp(-cell / 9e4) * std::sqrt(std::min(area, 3e6) / 1e5)); }
 // Highest upright cliff of cracked rock, m. strength: MPa of an unbroken piece (rocks.def); cracks leave about 5% of it.
 inline double cliff_height(double strength, double density, double gravity) { return 4 * (0.05 * strength * 1e6 / 4) / (density * gravity); }
 // Soil moved downhill, m2/year for each metre of width. Rises without limit toward the resting angle.
 inline double creep(double slope) { double s = std::min(std::fabs(slope) / REST, 0.99); return CREEP * slope / (1 - s * s); }
+inline double creep_speed(double hardness) { return CREEP * (0.5 + 6 * (1 - hardness) * (1 - hardness)); }  // m2/year, soft rock gives more soil
 // Depth of loose material that stays on ground wearing down at `speed` m/year: made as fast as lost.
 inline double soil_depth(double speed) { return speed >= SOIL_MADE ? 0 : SOIL_DEPTH * std::log(SOIL_MADE / std::max(speed, 1e-8)); }
 // Size at which a hillside gives way to a valley: below it creep fills what water cuts. Valleys lie some 10 times this apart.
@@ -77,7 +100,10 @@ inline double evaporation(double warmth, double sunlight) {
 inline constexpr double DELTA = 0.4;         // share of the load, its sand, that stays at the mouth when the river is stronger than the waves
 inline constexpr double STORM_REACH = 3e7;   // m2, land that one storm wets. Hills in dry land are cut by such floods, which sink into the river beds further down
 inline constexpr double SEA_STANDS = 8000;   // years since the sea rose to its level. Deltas are no older
+inline constexpr double WET_TIMES = 5;        // every hundred thousand years dry land has a wet age: three times the water in its rivers, and lakes lose 0.6 of what they lose today. Lake Chad and the Great Basin overflowed then. A way out that was cut once stays
+inline constexpr double INLAND_SEA = 1.6e9;   // m2, low ground of this size is sea, smaller is a hollow that rivers fill or drain
 inline constexpr double LAKE_LIFE = 5e4;     // years. A lake that its rivers fill in less than this is a flat valley floor today
+inline constexpr double LAKE_SHORE = 4;       // m, ground this little above a lake is washed away
 inline constexpr double SMALL_LAKE = 2e7, SHALLOW = 30;  // m2, m. A lake with less water is full of mud after some thousand years, and a flat floor is left
 inline constexpr double WAVES = 5e5;         // m3/year, load that waves carry away from one river mouth. Only more than this builds a delta
 inline constexpr double SHELF_SLOPE = 0.0015, SHELF_EDGE = 130, CALM = 10, SEA_REST = 0.06;  // m/m, m deep, m deep where storms still let some mud rest, m/m

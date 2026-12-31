@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "../state/world.hpp"
+#include "river_rules.hpp"
 namespace cw {
 struct RiverRules { double gravity = 11.7, years = 30e6; };
 // In: ground_start, uplift, hardness, runoff. Out: ground, water, receiver, discharge, catchment, flow_e, flow_n, loose, grain,
@@ -17,14 +18,18 @@ void rivers(World& world, const RiverRules& rules);
 // Sea, cells with `keep` and the edge of the square do not move; water that reaches them is gone. All arrays run over the
 // cells of the square, 2^side_bits a side, `corner` first, rows along x; it may reach over the edges of its face, not round a corner of
 // the cube. ground: m above the sea. runoff: m/year. start: an earlier result to go on from, or empty.
-struct ValleyRules { double gravity = 11.7, years = 10e6, country = 40'000, push = 2e-3; int steps = 100; double smooth = 0, widest = 1500; };  // years, m, m/year; smooth: m, shapes finer than this are taken away first, so that water makes them all; widest: m, a region starts at cells of this size or more
+struct ValleyRules { double gravity = 11.7, years = 10e6, country = 40'000, push = 2e-3; int steps = 100; double smooth = 0, widest = 1500; std::vector<river::Bed> beds = {}; };  // years, m, m/year; smooth: m, shapes finer than this are taken away first, so that water makes them all; widest: m, a region starts at cells of this size or more
 struct Valley { std::vector<float> ground, water, loose, discharge, catchment; std::vector<uint32_t> receiver; };  // m, m, m, m3/s, m2, cell of the square
 Valley valleys(const Grid& grid, Cell corner, int side_bits, const std::vector<float>& ground, const std::vector<uint8_t>& keep, const std::vector<float>& hardness, const std::vector<float>& runoff, const ValleyRules& rules, const std::vector<float>& start = {});
 
 // A whole region from its big shape: valleys, floodplains, salt lakes and deltas, on a plain square of 2^side_bits cells a side, rows along x, y north.
 // In: ground, keep (1: stays), hardness, buried (m of loose material), runoff, storm and thirst (m/year; storm: short floods from hills; thirst: what a lake loses to the air beyond its rain). Out: the same fields as above.
-// A square inside a larger one also has inflow (m3/year of water), inflow_load (m3/year of sand and mud) and inflow_area (m2) where rivers come in; its edge stays.
+// stack (m, may be missing): the place of height 0 in the pile of rock beds; heights plus this tell which of the rules' `beds` lies there. solid (may be missing): 1 where the rock is the same at any depth.
+// shift_e, shift_n (m, added to when they are there): the rock and the big shape of each place come from this far to the east and north.
+// A square inside a larger one also has inflow (m3/year of water), inflow_load (m3/year of sand and mud) and inflow_area (m2) where rivers come in; its edge stays, and so does bed (m, 1e9 where none), the height of the larger one's main rivers. Between them the land is made anew, only its mean over `country` is kept.
+// A piece that goes on from a coarser level has start and start_loose (its ground and loose) and start_shift_e, start_shift_n, all on the wider cells of that level, over the same window. Where another piece's land lies in the window, keep is 1 and ground is that of the coarser level.
 // Starts at wide cells and refines. Sea floor stays except where a river builds its delta.
 using Fields = std::map<std::string, std::vector<float>>;
-void rivers(Fields& fields, int side_bits, double cell, const ValleyRules& rules);
+struct Window { int bits; double cell; const Grid* globe = nullptr; Cell corner{0, 0, 0}; bool whole = false; };  // whole: all six faces, 2^bits cells wide each. Else 2^bits cells a side, m a cell. Without a globe a flat square with y to the north. On the globe the corner is a multiple of 2^(steps from wide to narrow cells); chance then belongs to the cell of the globe, so any window gives the same
+void rivers(Fields& fields, const Window& window, const ValleyRules& rules);
 }  // namespace cw
