@@ -815,7 +815,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);if(own&&form.soft>=10&&dark(v)){const int kind=std::min(3,int(form.soft/10)-1);const P tint[4]={{1,.40,.10},{1,.54,.21},{1,.70,.42},{.82,.82,.74}};form.glow=tint[kind]*((form.soft-10*(kind+1))*9*(v.hour<5.5||v.hour>23.2?.22:1.)*M_PI/250);}put(out.glow,own?form.glow:P{0,0,0});
         out.t[i]=float(t);out.rough[i]=!own&&h.mat==Snow&&snowMark()?1.5f:float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
-        if(own&&!(lift>0))out.lift[i]=-0.f;                      // people, vehicles, boats: takeOld in places.cpp hands the mark on
+        if(!(lift>0)&&(own||h.what))out.lift[i]=own?-0.f:-float(2*(h.what->h.x+h.what->h.y+h.what->h.z-std::min({h.what->h.x,h.what->h.y,h.what->h.z})-std::max({h.what->h.x,h.what->h.y,h.what->h.z})));      // people, vehicles, boats; how wide this piece is: takeOld in places.cpp hands it on
         if(hall)put(out.shift,v.at.outside(hall->at+hall->back({0,hall->tall/2,-hall->front-1})-p));
         if(pane){
             const double clear=1-(.08+.92*std::pow(1-std::min(1.,std::abs(n.dot(d))),5));put(out.glow,room.glow*(clear*M_PI/250));put(out.day,room.day*(clear*M_PI));

@@ -837,7 +837,7 @@ struct City {
         for(int i=a;i<end;++i){
             if(previous[i]==r.far[i])continue;
             const float t=h.t[i],step=t*r.pixel[i];
-            if(!(bits>>i&1)||!(t>.02f&&step>0&&t<1.e12f)||h.bare[i]!=0||h.hall[i]!=0||h.dug[i]!=0||h.lift[i]!=0||
+            if(!(bits>>i&1)||!(t>.02f&&step>0&&t<1.e12f)||h.bare[i]>0||h.hall[i]!=0||h.dug[i]!=0||h.lift[i]!=0||
                h.pane[i]!=0||h.share[i]!=0||!(t+std::max(2.e-6f*t,.25f*step)<std::min(previous[i],r.far[i]))){all=false;break;}
             if(end-a>1){
                 const float predict=ta+(tb-ta)*(float(i-a)/float(end-a-1));
@@ -935,7 +935,7 @@ struct City {
         const auto& h=held.h;
         for(int i=0;i<lanes;++i){
             const float t=h.t[i];
-            if(!(t>.02f && t<1.e12f && h.bare[i]==0.f))return false;
+            if(!(t>.02f && t<1.e12f && !(h.bare[i]>0.f)))return false;
             if(t+.02f<r.far[i]){
                 // Keep the separation in both render and world units.
                 if(checkDepth && !(t*1.e-6f<limit.v[i]*.999998f))return false;

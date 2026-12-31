@@ -98,7 +98,7 @@ template<class Old>void takeOld(const Old& a,Hits& b){
     ONE(t)ONE(flat)ONE(normal)ONE(colour)ONE(glow)ONE(rough)ONE(metal)ONE(height)ONE(main)ONE(second)ONE(sky)ONE(bounce)ONE(around)ONE(beyond)ONE(lift)ONE(shift)
     ONE(share)ONE(variance)ONE(edge)ONE(edgeMain)ONE(edgeSecond)ONE(toward)ONE(mirror)ONE(mirrorAround)ONE(mirrorLit)ONE(day)ONE(sunIn)ONE(pane)ONE(paneT)ONE(paneN)ONE(paneMain)ONE(paneSecond)ONE(paneMirror)
 #undef ONE
-    for(int i=0;i<most;++i){b.skySeen[i]=b.landSeen[i]=1;if(std::signbit(a.lift[i]))b.bare[i]=-0.f;}      // -0: people, vehicles, boats, see civ-city.hpp
+    for(int i=0;i<most;++i){b.skySeen[i]=b.landSeen[i]=1;if(std::signbit(a.lift[i])){b.bare[i]=a.lift[i];b.lift[i]=0;}}      // below 0: how wide the piece is, see civ-city.hpp
 }
 }
 inline namespace v11 {

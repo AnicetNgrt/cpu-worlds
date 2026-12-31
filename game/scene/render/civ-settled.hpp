@@ -1,12 +1,12 @@
 #pragma once
-// What the weather leaves on everything people built: snow, dust, ash, moss, and the dark runs of rain on walls. Included inside peri::civcitydraw by civ-city-draw.hpp, between the city's answer and its light.
-// One rule for every town of every world, no list of places. Nothing is kept in the shapes: it follows from the state of the ground at that spot (warmth, water, snow, soil: the very numbers the land beside the wall is
+// What the weather leaves on everything people built: snow, rime, ash, the dust of a world without air, and moss. Included inside peri::civcitydraw by civ-city-draw.hpp, between the city's answer and its light.
+// One rule for every town of every world, no list of places. Nothing is kept in the shapes: it follows from the state of the ground at that spot (warmth, water, snow: the very numbers the land beside the wall is
 // drawn with) and from four facts of the surface: the way it faces, its open share of the sky, how rough it is, and whether it is metal. So a season or a new climate changes town and land together.
-// A pattern goes over into its mean before it is finer than a pixel.
+// A pattern goes over into its mean before it is finer than a pixel, and so do the faces of a piece that is narrower than one.
 namespace settled {
 constexpr float WARM=1.2f;        // degrees that a heated house takes from the snow on it
 constexpr float SHEDS=1.35f;      // roofs are smoother than ground: snow slides off them at 55 degrees and not at 62
-inline const V MOSS(.046f,.060f,.021f);
+inline const V MOSS(.066f,.082f,.032f);
 // What is the same for a whole town: is it on the ground at all, and the dust of worlds that have no soil map.
 struct Place {bool grounded=false;float dust[3]{};};
 inline const Place& placeOf(int number){
@@ -39,43 +39,41 @@ inline F lumps(const Town& t,V p,float a,float b,float c,F pixel,int salt){
 // ray: metres from the eye. pixel: its width there. over: metres above the natural land. soil: the land's column at this spot, Pelagos only.
 inline void lie(civcity::Hits& h,const Town& town,const geo::Frame& f,const geo::Intersection& at,V ray,F pixel,F over,const geo::terrestrial::Column* soil,Mask seen){
     const int body=f.id;const V face=take(h.flat);const F up=dot(face,at.up),rough=take(h.rough),metal=take(h.metal),sky=sat(hi(take(h.skySeen),take(h.sky)));
-    const V day=take(h.day);const Mask can=seen&(day.x+day.y+day.z+take(h.hall)<1.e-6f)&((metal<.9f)|(rough>.1f))&(sky>.04f)&(up>-.3f)&(rough<1.2501f)&~Mask(_mm512_movepi32_mask(_mm512_castps_si512(take(h.bare).v)));if(!any(can))return;      // lamps, windows, rooms, what already is snow, and people and vehicles
-    const F open=smooth(.04f,.35f,sky),bare=smooth(.55f,.97f,sky),corner=open*(1.f-bare),flat=smooth(.45f,.95f,up),roof=smooth(.25f,.6f,up),wall=sat(1.f-up*up),porous=smooth(.30f,.65f,rough)*(1.f-metal);
+    const F piece=0.f-take(h.bare);const Mask own=Mask(_mm512_movepi32_mask(_mm512_castps_si512(take(h.bare).v)))&~(piece>0.f);
+    const V day=take(h.day);const Mask can=seen&(day.x+day.y+day.z+take(h.hall)<1.e-6f)&((metal<.9f)|(rough>.1f))&(sky>.04f)&(up>-.3f)&(rough<1.2501f)&~own&~(piece<0.f);if(!any(can))return;      // not on lamps, windows, rooms, what already is snow, people and vehicles, nor where a rock or a way fades into the land, which has its weather
+    const F open=smooth(.04f,.35f,sky),bare=smooth(.55f,.97f,sky),corner=open*(1.f-bare),rise=absF(dot(ray,at.up)),tops=rise/hi(1.e-4f,rise+sqrtF(hi(0.f,dot(ray,ray)-rise*rise))),thin=mask(ease(sat((2.5f*pixel-piece)/hi(1.e-4f,1.5f*pixel))),piece>0.f),
+        flat=mix(smooth(.45f,.95f,up),tops,thin),roof=mix(smooth(.25f,.6f,up),tops,thin),wall=mix(sat(1.f-up*up),1.f-tops,thin),      // which face of a lath or a rail a pixel meets is chance: it gets what they have on the mean, by how much of each is seen
+        porous=smooth(.30f,.65f,rough)*(1.f-metal);
     const V p=town.in(ray);const F edge=sat(take(h.share));
     const F broad=lumps(town,p,3.7f,3.7f,3.7f,pixel,1),fine=lumps(town,p,.83f,.83f,.83f,pixel,2),grit=lumps(town,p,.19f,.19f,.19f,pixel,3),rag=.5f*broad+.32f*fine+.18f*grit;
     const F ways=body==2?F(0.f):flat*smooth(.9f,.3f,absF(over)),foot=wall*smooth(.75f,.0f,over-.35f*rag)*smooth(-1.f,-.3f,over);      // ways lie on the land, and without rain or wind feet only press the dust down; what feet and splashing rain throw up climbs the first half metre of a wall
     F white(0.f),dusty(0.f),moss(0.f),fall(0.f),rain(0.f),wind(1.f);V dust(0.f),snow(.88f,.90f,.92f);
     if(body==0){
-        const auto& c=*soil;const F high=take(h.height)-7790.f;dust=c.soil*c.soil;snow=c.snow*c.snow;
-        const Mask holds=can&(up>.4f);
-        geo::snow::Ground q{at.up,at.up-face*(1.f/hi(.4f,up)),F(0.f)};q.pixel=pixel;
+        const auto& c=*soil;const F high=take(h.height)-7790.f;snow=c.snow*c.snow;
+        const Mask holds=can&((up>.4f)|(thin>.5f));
+        const V lies=norm(mix(face,at.up,thin));geo::snow::Ground q{at.up,at.up-lies*(1.f/hi(.4f,dot(lies,at.up))),F(0.f)};q.pixel=pixel;
         if(const F left=geo::snow::spare(q,c.frost,c.temperature,high-c.elevation)-WARM+1.6f*rag+corner-3.f*ways;any(holds&((c.frost>0.f)|(left>-3.f)))){
             q.slope=q.slope*SHEDS;white=mask(geo::snow::cover(q,left),holds);
-            if(landsheet::on()){const auto here=f.landSheet.at(at.dp,pixel);if(any(here.inside>0.f))white=mix(white,mask(smooth(.01f,.09f,here(landsheet::snow)*(1.f+.8f*rag)*(1.f-.8f*ways)-.01f)*smooth(.55f,.75f,up),holds),here.inside);}
-            white=white*open;
+            if(landsheet::on()){const auto here=f.landSheet.at(at.dp,pixel);if(any(here.inside>0.f))white=mix(white,mask(smooth(.01f,.09f,here(landsheet::snow)*(1.f+.8f*rag)*(1.f-.8f*ways)-.01f)*smooth(.55f,.75f,mix(up,F(1.f),thin)),holds),here.inside);}
+            white=white*open*mix(F(1.f),tops,thin);
         }
-        const F parched=smooth(.25f,.65f,c.dry);rain=c.moisture;fall=mix(F(.45f),F(1.f),parched);      // dry land gives dust, any town gives soot
-        const V turns(float(ephemeris::polar.x),float(ephemeris::polar.y),float(ephemeris::polar.z));const F north=dot(at.up,turns),lee=dot(face,turns)*signCopy(F(1.f),north)*sqrtF(sat(1.f-sq(north)));      // the side that the sun does not dry
+        const F parched=smooth(.25f,.65f,c.dry);rain=c.moisture;
+        const V turns(float(ephemeris::polar.x),float(ephemeris::polar.y),float(ephemeris::polar.z));const F north=dot(at.up,turns),lee=(1.f-thin)*dot(face,turns)*signCopy(F(1.f),north)*sqrtF(sat(1.f-sq(north)));      // the side that the sun does not dry
         const F grows=smooth(.36f,.72f,rain)*(1.f-.8f*parched)*porous*smooth(-4.f,5.f,c.temperature),wet=.46f*roof*(1.f-.85f*ways)+wall*(.22f+.22f*lee)*open+.40f*foot+.22f*corner;
         moss=mask(ease(sat(3.f*grows*wet-.30f+.65f*rag*grows)),grows>.02f)*.85f*(1.f-.6f*edge);
     }else{
         dust=V(town.place->dust[0],town.place->dust[1],town.place->dust[2]);
         if(body==4){      // the wind plasters rime on the walls that face it
-            const F windward=smooth(.05f,.45f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f))));
+            const F windward=mix(smooth(.05f,.45f,0.f-dot(face,geo::snow::wind(at.up,V(0.f),F(0.f)))),F(.35f),thin);
             white=open*(roof*sat(.75f+.75f*corner-.45f*bare*ways+1.1f*rag)+hi(foot*sat(.5f+rag),wall*windward*sat(.35f+1.6f*rag)));
         }
         if(body==3)fall=F(1.35f),rain=F(.20f);      // ash, and sour rain now and then
         if(body==2)wind=F(0.f),fall=F(1.f);      // no air: small impacts and feet throw the dust, nothing carries it off and nothing lifts it to a wall
     }
     if(any(fall>0.f)){
-        const F washed=1.f-.45f*rain*bare*wind,swept=1.f-wind*(.15f*bare+.3f*edge),low=.7f+.8f*smooth(14.f,0.f,over),above=smooth(.10f,.45f,up);      // a film stays on every pitch of a roof that people can stand on
-        const F level=sat(fall*hi(above*open*.98f*washed*swept,hi(wind*wall*open*low*.45f*(1.f-.5f*.45f*rain),foot*.95f)))*(1.f-.85f*ways);
+        const F washed=1.f-.45f*rain*bare*wind,swept=1.f-wind*(.15f*bare+.3f*edge),low=.7f+.8f*smooth(14.f,0.f,over),above=mix(smooth(.10f,.45f,up),tops,thin);      // a film stays on every pitch of a roof that people can stand on
+        const F level=sat(fall*hi(above*open*(body==3?.74f:.98f)*washed*swept,hi(wind*wall*open*low*.45f*(1.f-.5f*.45f*rain),foot*.95f)))*(1.f-.85f*ways);
         dusty=sat(level+(body==2?.7f:1.5f)*rag*level*(1.f-level));
-    }
-    if(any(rain>0.f)){      // water that leaves a ledge or a sill carries its dirt down the wall under it, in runs as wide as a hand to an arm; walls that rain reaches everywhere are only a little darker
-        const F wetted=smooth(.05f,.45f,rain)*wall*porous*smooth(-.25f,.0f,up)*(open*(.25f+.75f*smooth(1.f,.75f,sky))+.3f*foot);
-        if(any(mask(wetted,can)>.01f)){const F streak=.6f*lumps(town,p,.55f,7.f,.55f,pixel,4)+.4f*lumps(town,p,.16f,3.1f,.16f,pixel,5),dark=sat(mask(wetted*(.26f+.60f*(streak+.3f*broad)),can));
-            for(int k=0;k<3;++k)give(h.colour[k],take(h.colour[k])*(1.f-dark*(.90f+.10f*float(k))));}
     }
     const F film=mask(dusty,can)*(1.f-white),green=mask(moss,can)*(1.f-white),lain=mask(white,can);if(!any(film+green+lain>.004f))return;
     V colour=mix(take(h.colour),dust,film);colour=mix(colour,MOSS*(1.f+.5f*fine),green);

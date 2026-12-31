@@ -30,7 +30,7 @@ struct alignas(64) Hits {                                    // surface properti
     float colour[3][most];                                     // linear reflectance
     float glow[3][most];                                       // light that leaves the surface by itself: lamps, later rooms behind glass. Linear, white = 1
     float rough[most],metal[most];                             // 0..1
-    float bare[most];                                          // share of the pixel where the land behind shows: ragged edges of unpaved ways. 0 = all ours. -0 = all ours and a body of its own (people, vehicles, boats): no weather settles on it
+    float bare[most];                                          // share of the pixel where the land behind shows: ragged edges of unpaved ways. 0 = all ours. -0 = all ours and a body of its own (people, vehicles, boats): no weather settles on it. Below 0 = all ours, a piece so many metres wide (its middle size): narrower than a pixel, it gets the mean weather of its faces
     float height[most];                                        // above the planet's radius (sea of Pelagos: 7790)
     float main[most],second[most],sky[most];                   // free share of the main sun, the second sun, the sky, as far as OUR bodies block them
     float bounce[2][3][most];                                  // light from walls around: mean of (their colour x cosine x free share), per sun; times that sun's beam
