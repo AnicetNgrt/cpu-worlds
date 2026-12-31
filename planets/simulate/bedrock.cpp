@@ -62,17 +62,18 @@ Where history(V3 d0) {
   static const std::vector<std::vector<Plate>> then = [] { std::vector<std::vector<Plate>> v; for (double ago : AGO) { v.push_back(moving); for (Plate& p : v.back()) p.middle = turned(p.middle, p.turn, -ago); } return v; }();
   Where w; const auto& now = then[0]; const auto pushed = [](V3 d) { return unit(d + uneven(d, .25)); };  // a belt is too stiff for the small bends of its border
   const V3 even = pushed(d0), ea = (pushed(unit(d0 + side_ * 1.5e-3)) - even) * (1 / 1.5e-3), eb = (pushed(unit(d0 + other_ * 1.5e-3)) - even) * (1 / 1.5e-3); size_t here = 0; for (size_t k = 1; k < now.size(); k++) if (dot(even, now[k].middle) > dot(even, now[here].middle)) here = k;
-  double edge = 1e9; for (int e = 0; e < AGES; e++) {
+  double edge = 1e9, fades = 1; for (int e = 0; e < AGES; e++) {
     const auto& P = then[size_t(e)]; const V3 d = turned(even, now[here].turn, -AGO[e]); double score[64], mine[64], all = 0; for (size_t k = 0; k < P.size(); k++) score[k] = dot(d, P[k].middle);
     // Today's borders of a plate end where the next plate begins: there the borders of both count, so no range breaks off at a line. The older ones are those that this plate brought along.
     const double top = *std::max_element(score, score + P.size()); for (size_t k = 0; k < P.size(); k++) all += mine[k] = e ? k == here : step(-6e4, 0, (score[k] - top) * R);
     if (!e) for (size_t k = 0; k < P.size(); k++) if (k != here) edge = std::min(edge, (score[here] - score[k]) / length(P[k].middle - P[here].middle) * R);
+    if (e == 1) fades = step(0, 1.4e5 * (1 + .8 * wander(d0, 72, 2.4e5).x), edge);  // an old belt was torn and worn where today's border cuts it, here more, there less
     for (size_t one = 0; one < P.size(); one++) if (mine[one] > 0) for (size_t k = 0; k < P.size(); k++) { if (k == one || (mine[k] > 0 && k < one)) continue; const size_t a = std::min(one, k), b = std::max(one, k); const double counts = (mine[a] + mine[b]) / all; const V3 n = P[b].middle - P[a].middle; const double s = (score[a] - score[b]) / length(n) * R; if (std::fabs(s) > 1.4e6 || w.many == 40) continue;
       double other = -2; for (size_t q = 0; q < P.size(); q++) if (q != a && q != b) other = std::max(other, score[q]); const double real = counts * step(-7e4, 5e4, (std::min(score[a], score[b]) - other) * R); if (real <= 0) continue;
       const V3 to = unit(n - d * dot(n, d)); const double closing = dot(cross(P[a].turn - P[b].turn, d), to); if (e < 3) w.quiet = std::min(w.quiet, std::fabs(s) + 1e6 * (1 - real * step(.04, .16, std::fabs(closing)) * (e ? step(0, 2e5, edge) : 1)));
       const V3 axis = unit(n), mid = unit(P[a].middle + P[b].middle), side = cross(axis, mid), back = turned(to, now[here].turn, AGO[e]);
       const double t = std::atan2(dot(d, side), dot(d, mid)) * R; const int seed = int(e * 4096 + a * 64 + b); const double behind = s + step(0, .3, closing) * bow(t, seed); if (e ? behind < -5e5 || behind > 6.6e5 : std::fabs(behind) > 1.3e6) continue;  // farther out nothing is left of it
-      w.b[w.many++] = {behind, t, closing, real * LEFT[e] * (e ? step(0, 4e4, edge) : 1), seed, back * -1., std::clamp(std::hypot(dot(back, ea), dot(back, eb)), .45, 2.2)}; } }
+      w.b[w.many++] = {behind, t, closing, real * LEFT[e] * (e ? fades : 1), seed, back * -1., std::clamp(std::hypot(dot(back, ea), dot(back, eb)), .45, 2.2)}; } }
   return w;
 }
 
