@@ -27,7 +27,40 @@ Finished values, not causes. A pixel must not mix rock, soil, rain and wind agai
 
 **How fine:** causes are stored down to 16 m, and 4 m where a simulation really made it. From 16 m to 25 cm the drawing VM makes the shape once for each patch, by one rule ([`land-detail.hpp`](../game/scene/render/land-detail.hpp)), and keeps it as a tile of the same kind. Finer than 25 cm: grass and stones are things, grains are only roughness.
 
-**Air tile:** `CWAIR003`, plus the means of 2 × 2 × 2 cells, 4 × 4 × 4 and so on, and the highest value in each block for skipping. **Cloud shadow tile:** share of sunlight that reaches the ground and three heights above it, on the ground grid, one for each moment.
+**Air tile:** file `CWAIR006`, [`planets/state/ready_air.hpp`](../planets/state/ready_air.hpp), written by [`globe_air.cpp`](../planets/simulate/globe_air.cpp) for a whole planet, one file for each face, coarsest ring first. Read as an example by [`check/globe_air.cpp`](../planets/check/globe_air.cpp). A drawing VM reads one cell per step and works out no cloud and no light.
+
+| In the file, in this order | Meaning |
+| --- | --- |
+| Head, 64 bytes | place, second, where the sun stands and how far it moves until the next moment, heights of the shadow map |
+| One head of 40 bytes for each ring | level of the ground grid, columns, layers, first cell on that grid, height of the floor, height of a layer, width of a cell, `most`. Wider rings follow finer ones |
+| Shadow map | share of straight sunlight at four heights, one byte each, on the columns of the ring that the head names |
+| For each ring its bricks, 12 bytes each | where the cells lie or -1 for clear air, wind in steps of 0.5 m/s, thickest cell, bricks to the nearest cloud |
+| For each ring its cells, 2 bytes each | thickness: light lost per metre is most · (v / 127)^2, `most` stands in the head of the ring. Sunlight: 255 · e^(-t / 8), t the cloud between this place and the sun, so b^8 is straight light and b is light that has turned many times |
+
+A brick is 8 x 8 x 8 cells and stored with one more cell on every side, so a smooth read stays inside it. Below 0 a finest cell is clear and says how far it is from cloud: the edge lies where the smooth curve crosses 0.
+
+The light byte of a whole planet does not know the sun: it says how much a cloud sends back up, as under a sun straight above. Blue light of the sky must fall with b^2 as well, or thin cloud turns blue. The way of the real sun and the relief of the tops belong to the drawing.
+
+**Shapes of the clouds:** file `<name>-shapes.bin`, written by `globe_air` with the six faces. The air of a whole planet holds only the weather, so without this file every cloud is fog. Reader to copy from: `struct Shapes` in [`planets/check/globe_air.cpp`](../planets/check/globe_air.cpp).
+
+| In the file, in this order | Meaning |
+| --- | --- |
+| Head: 8 numbers, uint32 | 0x31485343 (`CSH1`), low kinds L, widths W, columns S along the finest tile, steps T of a table, pieces P along a face, weather cells N along a face, width of a tile in m. Today 4, 7, 512, 64, 256, 1024, 122718. L may grow, so read it |
+| L floats | weight that a piece of this kind loses for each metre |
+| W times, for columns of a tile / S (240 m), twice as wide ... 15.3 km: L + 1 tiles of S, S/2, S/4 ... columns a side, one byte, row 0 south | the low kinds, then ice. Low: rank of a column, the share of the tile that has better air, 256 for all. There is cloud where the rank is below the cover. Ice: the logarithm of its thickness, 0 thickest, 255 thinnest. x runs along the wind. A tile has the same width in m on every world, its sides are joined |
+| after each L + 1 tiles: `deep` for each of them, T covers x T ranks, float | thickness of this column for that of the weather |
+| then `bright` for each of them, the same size | the light byte is multiplied by it |
+| for each face (P + 2) x (P + 2) pieces of low cloud, 8 bytes each, one more on every side, a plain copy of the neighbour | middle x, y (signed, 127 is 0.35 of a piece from the middle of its square); place in the tile x, y (256 is the whole tile); turn (256 is a circle); kind; cover of the high deck (255 is all, only for ice); 0 |
+| the same for pieces of ice | kind L |
+| for each face (N + 2) x (N + 2) bytes | cover of the low deck, 255 is all |
+
+e and n: metres east and north of the middle of a piece. Place in the tile: X = x + e cos + n sin, Y = y - e sin + n cos. Take the four pieces round a place.
+
+The four flow into each other: rank = 0.5 + sum of s (rank - 0.5) / sqrt(sum of s^2), so the contrast stays that of one. **Low cloud** (layers under 4 km): s = (1 - loss d)^2, 0 where that is under 0, with d how many metres farther its middle is than the nearest one. So most places need one piece. **Ice** (layers above 4 km; between 3 and 4 km a mixture): with u and v the place between the four squares' middles, smoothed (3u^2 - 2u^3), s are the four weights of a smooth read. Then read `deep` and `bright` at the cover here and this rank, smooth between steps, from the table of each piece's kind, mixed by s^2.
+
+**Take columns two pixels wide**, mixed between the two nearest widths; wider than the widest all is even (1). Then no cloud is finer than a pixel at any distance, and nothing pops.
+
+In wider rings a column lets through the same share of light from above as its finer columns do on average. The plain mean would be wrong: a tenth of the sky full of thick heaps would hide nearly everything below. Sunlight is the mean over what holds cloud, so far clouds do not go dark. A ring moves in whole cells of the next wider one, so nothing shifts when a player moves.
 
 **Every level is a true mean of the finer one**, made when the tile is made. A ray reads the level whose cell is as wide as the ray, mixed smoothly between two levels. So nothing smaller than a pixel is ever drawn.
 

@@ -445,3 +445,36 @@ Checked on the Earth, 3.2 days at 170 waves, 15 km cells: clouds thicker than 0.
 **The game's weather.** [`live/weather.cpp`](../live/weather.cpp) computes a year of it once, on the land of the live game and with its two suns, and stores every hour. The game plays the hours ([`game/feed/stored-weather.mjs`](../../game/feed/stored-weather.mjs)): one hour of air is 90 s of play. An hour needs about 15 s on 16 cores. A run that was killed and started again gave 18 of 18 hours the same to the byte.
 
 Known faults: nothing is finer than 15 km, so near clouds are smooth. The check on the Earth above is older than the groups, the small heaps and the eddies. Parallel bands east of the Andes may be ripples of the 170 waves and not waves behind mountains.
+
+### Clouds from space
+
+The weather says where cloud is, how much, how high and how thick. Simulated tiles give the shapes. [`cloud_sheet.cpp`](../simulate/cloud_sheet.cpp) boils a tile down to a file of half a MB, [`globe_air.cpp`](../simulate/globe_air.cpp) lays the tiles out over the whole planet by the weather ([`weather_clouds.hpp`](../simulate/weather_clouds.hpp)) and writes finished air for drawing: [`ready_air.hpp`](../state/ready_air.hpp) and the shapes ([`ready-tiles.md`](../../contracts/ready-tiles.md)). The same for every world with air.
+
+**The tiles.** Code: [`heaps.cpp`](../simulate/heaps.cpp) on [`cloud_block.hpp`](../simulate/cloud_block.hpp): the equations of moving air in three dimensions, 123 km wide, sides joined. No cloud shape is drawn anywhere: warm damp air rises from the sea, cools, and its water turns into drops. A tile grows for hours in cells of 480 m, then goes on in cells half as wide, several times.
+
+| Part | Rule | Source |
+| --- | --- | --- |
+| Heaps | Trade wind air measured in the RICO campaign: mixed up to 740 m, then 5.8 K warmer for each km, dry above 3.3 km. Used at the same pressures, so all heights shrink by 9.81 / 11.7 | Van Zanten and others 2011 |
+| Closed cells | A deck under a lid at 1.6 km, over water 2.5 K warmer than the air. It hardly rains. Cold air sinks from the cooled tops along dark cracks, and the cells between them widen for hours | round numbers of my choice, no measured day. Kind of air: Stevens and others 2005 |
+| Open cells | Streets that last until their air is clean: cloud water over 0.15 g/kg starts to fall, not 0.6. The air that the rain cools tears the sheet | the threshold is chosen. Savic-Jovcic and Stevens 2008 |
+| Streets | A cold wind over water 3 K warmer, 7 m/s at the sea and 16 m/s at 1.2 km, under a lid at 1.2 km. Ridges and gaps form along the wind | round numbers of my choice. LeMone 1973; Etling and Brown 1993 |
+| Cooling tops | A thick cloud loses 40 to 70 W/m² to the sky, within the uppermost 12 g/m² of its water | Stevens and others 2005 |
+| Sea under heaps | 0.6 K warmer than the air on it. Heat, vapour and wind are traded at 0.12% of the wind | Van Zanten and others 2011 |
+| Air from above | Sinks at 5 mm/s from 1.9 km up, loses 2.5 K a day | the same |
+| Rain | Cloud water over 0.5 g/kg starts to fall, dries on the way, and cools the air below | Kessler 1969; the threshold is chosen |
+| Drops | 70 in each cm³, as over open sea, so thicker cloud has larger drops. Where dry air mixes in, whole drops vanish and the rest keep their size | measured over oceans, rounded |
+| Edges finer than a cell | A simulated cube of turbulence turns the air, as strong as shear and lift make it. Half of the air is what it brings, half what was there | the half is chosen |
+
+**From the weather to the sky.**
+
+| Part | Rule | Source |
+| --- | --- | --- |
+| How much | Each bit of air knows how many metres it is above or below the height where its water turns into drops. The weather lifts all air by so many metres that exactly the wanted share of the sky holds cloud. Floors stay flat, tops stay round | the tile itself |
+| Which tile | Single heaps where less than a tenth of the sky is covered; open cells, torn by their own rain, where about half is; closed cells where more than 85 % is; streets instead of cells where the low wind is above 13 m/s. By chance in between | chosen, after satellite pictures |
+| No repeats | The planet is laid out in pieces 61 km wide. Each shows its own part of a tile, turned with its wind. Where two meet, they flow into each other over 12 km to each side, with the contrast of one | |
+| Lumps and fibres in sheets of ice | Patches of the open cells, 480 m to 16 km, drawn out along the high wind, so not simulated ice. Twice as wide lasts 2^(2/3) times as long | falling streaks; lengths and strength chosen by eye |
+| Seen from far | Every distance takes columns two pixels wide, true means of the finer ones | |
+| Thickness | As the weather gives it | |
+| Brightness | A cloud of optical thickness t sends t / (t + 8) of the light back up | two-stream, forward share 0.86 |
+
+Not yet right: open cells come from streets that rain out, not from a sea of real rings. The closed cells are smaller than most real ones. One steady wind turns a whole piece of 61 km.

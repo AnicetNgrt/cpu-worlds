@@ -25,6 +25,7 @@ Add a line before you commit anything that is not ours, or publish pictures made
 | NAIP air photos | [USGS](https://www.usgs.gov/centers/eros/science/usgs-eros-archive-aerial-photography-national-agriculture-imagery-program-naip) | Public domain | `planets/check`, downloaded on VMs, not in Git |
 | Sentinel-2 pictures, 10 m | [Copernicus](https://sentinels.copernicus.eu/web/sentinel/terms-conditions) | Free with credit: contains modified Copernicus Sentinel data | `planets/check`, downloaded on VMs, not in Git |
 | Blue Marble | [NASA](https://earthobservatory.nasa.gov/features/BlueMarble) | Public domain | `planets/check`, downloaded on VMs, not in Git |
+| Pictures of the whole Earth in daylight from the EPIC camera on DSCOVR, and cloud pictures of NASA Worldview | [EPIC](https://epic.gsfc.nasa.gov/), [Worldview](https://worldview.earthdata.nasa.gov/) | Public domain | Only looked at beside the clouds of `planets/simulate/globe_air.cpp`, not in Git |
 | Cassini map of Jupiter PIA07782 and other pictures of Jupiter and Saturn, to compare with. Not in the repository | [NASA Photojournal](https://photojournal.jpl.nasa.gov/catalog/PIA07782) | Free to use, name the source: NASA/JPL/Space Science Institute | Pictures of `planets/check/gas.py` |
 | Clang and LLVM 23.1.8 | https://github.com/llvm/llvm-project/releases | Apache-2.0 with LLVM exceptions | `ports/cpp`, installed on VMs, not copied here |
 | FTLC 0.5.7 | https://ftlc.sh | None stated on its site or in the program. Used as a compiler only | `ports/ftlc`, same |
