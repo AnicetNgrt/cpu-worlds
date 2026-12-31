@@ -41,5 +41,6 @@ int main(int argc, char** argv) {
   // The broad ground falls to the sea from everywhere: only a cause may make a hollow, and those come later.
   std::fill(seen.begin(), seen.end(), 0); for (size_t p = 0; p < all; p++) if (sea[p]) seen[p] = 1, next.push({now[p], int64_t(p)});
   while (!next.empty()) { const int64_t p = next.top().second; next.pop(); for (int k = 0; k < 8; k++) if (const size_t q = size_t(g.neighbour(p, k)); !seen[q]) seen[q] = 1, now[q] = std::max(now[q], now[size_t(p)] + float(1.5e-4 * R * length(g.middle(p) - g.middle(int64_t(q))))), next.push({now[q], int64_t(q)}); }
-  std::copy(now.begin(), now.end(), high.begin()); printf("%zu places, %d small islands left out, %d inner seas filled\n", places.size(), gone, filled);
+  for (size_t p = 0; p < all; p++) high[p] = std::round(now[p]), coast[p] = 32 * std::round(coast[p] / 32), land[p] = 32 * std::round(land[p] / 32);  // every VM gets these fields: rounded, they pack to a quarter
+  printf("%zu places, %d small islands left out, %d inner seas filled\n", places.size(), gone, filled);
 }
