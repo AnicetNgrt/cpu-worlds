@@ -113,12 +113,12 @@ def published(private):
 
 def guarded(vms, private):
     """The hosts of the live game and of others who must not be disturbed. The benchmark never shares a host with them."""
-    ids = {id for name in GAME for id in private[name].split()}
+    ids = {id for name in GAME for id in private[name].split()} | (lent := set(private.get('BENCH_LENT', '').split()))
     names, labels = tuple(private['BENCH_AWAY_NAMES'].split()), [l.split('=', 1) for l in private['BENCH_AWAY_LABELS'].split()]
     off = ids - {v['id'] for v in vms}
     if off:
         print(f'{len(off)} of the {len(ids)} VMs of the game are not on', flush=True)
-    return published(private) | set(private.get('BENCH_AWAY_HOSTS', '').split()) | {host(v) for v in vms if v['ip'] and not v['labels'].get('job', '').startswith(('bench-worker', 'bench-trial'))
+    return published(private) | set(private.get('BENCH_AWAY_HOSTS', '').split()) | {host(v) for v in vms if v['ip'] and (v['id'] in lent or not v['labels'].get('job', '').startswith(('bench-worker', 'bench-trial')))
             and (v['id'] in ids or v['name'].startswith(names) or any(v['labels'].get(k) == x for k, x in labels))}
 
 
@@ -438,7 +438,7 @@ class Keeper:
         private = settings()
         now = line(private, 'state')
         everyone = json.loads(boat('list', '--json', '--filter', 'rpt'))['sandboxes']
-        there = [v for v in everyone if v['labels'].get('job') == JOB]
+        there = [v for v in everyone if v['labels'].get('job') == JOB and v['id'] not in private.get('BENCH_LENT', '').split()]  # a label stays for life, so those that work for others now stand in the private env
         broken = [v for v in there if v['state'] == 'error']
         if broken:
             print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
