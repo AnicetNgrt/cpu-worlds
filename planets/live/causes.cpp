@@ -62,7 +62,7 @@ int main(int argc, char** argv) try {
     if (w.holds(x, y) && x >= 0 && y >= 0 && x < w.n() && y < w.n()) return cw::live::to_game(cw::unit(cw::FACE_N[w.face] + cw::FACE_U[w.face] * w.tx[size_t(x - w.x0)] + cw::FACE_V[w.face] * w.ty[size_t(y - w.y0)]));
     return cw::live::to_game(cw::cell_direction(w.n(), cw::wrap(w.n(), {w.face, x, y}))); };
   std::map<std::array<int64_t, 4>, cw::Tile> tiles; Layers ground = read_layer(list, folders, int(cw::L::ground)), water = read_layer(list, folders, int(cw::L::water)), share(list.size()), height(list.size());
-  for (size_t k = 0; k < list.size(); k++) if (!water[k].empty() && ground[k].size() == water[k].size()) { auto still = water[k]; for (size_t i = 0; i < still.size(); i++) if (ground[k][i] + still[i] < 0.01f) still[i] = 0; lakes(ground[k], still, side(still), share[k], height[k]); }  // the sea is no lake
+  for (size_t k = 0; k < list.size(); k++) if (!water[k].empty() && ground[k].size() == water[k].size()) { auto still = water[k]; sea(ground[k], still, side(still)); lakes(ground[k], still, side(still), share[k], height[k]); }  // the sea is no lake
   std::vector<int> numbers{int(cw::L::water)}; numbers.insert(numbers.end(), std::begin(CARRIED), std::end(CARRIED));  // the game draws the sea itself, so the sheet does without water; makers of tiles need it
   for (const int number : numbers) {
     const Def& d = def(number); const Turn how = turn(d); Layers all, other;

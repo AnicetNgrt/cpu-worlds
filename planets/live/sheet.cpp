@@ -91,7 +91,7 @@ int main(int argc, char** argv) try {
   const auto read = [&](int number) { return read_layer(list, folders, number); };
   Layers ground = read(sheet::ground), water = read(sheet::water), share(list.size()), level(list.size());
   for (size_t k = 0; k < list.size(); k++) if (!water[k].empty() && ground[k].size() == water[k].size()) {
-    for (size_t i = 0; i < water[k].size(); i++) if (ground[k][i] + water[k][i] < 0.01f) water[k][i] = 0;  // the game draws the sea itself: here only lakes and rivers
+    sea(ground[k], water[k], side(water[k]));  // the game draws the sea itself: here only lakes and rivers
     lakes(ground[k], water[k], side(water[k]), share[k], level[k]);
   }
   for (int k = 0; k < squares; k++) if (const River r = river(list[size_t(k)], argv[6 + 5 * k], ground[size_t(k)], share[size_t(k)], level[size_t(k)]); !r.pieces.empty()) {

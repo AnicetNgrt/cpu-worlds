@@ -22,6 +22,15 @@ template <class T> std::vector<T> load(const std::string& path) {
   FILE* f = fopen(path.c_str(), "rb"); if (!f) throw std::runtime_error("cannot read " + path);
   fseek(f, 0, SEEK_END); std::vector<T> v(size_t(ftell(f)) / sizeof(T)); rewind(f); const bool ok = fread(v.data(), sizeof(T), v.size(), f) == v.size(); fclose(f); if (!ok) throw std::runtime_error("cannot read " + path); return v;
 }
+// The sea runs in wherever the bed lies below it and nothing stands between. A river's water there falls to the level of the sea, unless it still stands higher than tide and waves reach.
+inline void sea(const std::vector<float>& ground, std::vector<float>& water, int n) {
+  std::vector<size_t> open; const auto take = [&](size_t i) { water[i] = 0; open.push_back(i); };
+  for (size_t i = 0; i < water.size(); i++) if (ground[i] + water[i] < 0.01f) { water[i] = 0; if (ground[i] < 0) open.push_back(i); }
+  while (!open.empty()) {
+    const size_t i = open.back(), x = i % n, y = i / n; open.pop_back();
+    for (const size_t j : {x > 0 ? i - 1 : i, x + 1 < size_t(n) ? i + 1 : i, y > 0 ? i - n : i, y + 1 < size_t(n) ? i + n : i}) if (water[j] > 0 && ground[j] < 0 && ground[j] + water[j] < 1.5f) take(j);
+  }
+}
 // Lakes: which cells lie under still water, and how high it stands. Still: a cell in a block of 2 x 2 that is all water of one level. A chain of single cells is a river, whose water falls.
 // A cell next to a lake knows the level too, so the ground between the two draws the shore.
 inline void lakes(const std::vector<float>& ground, const std::vector<float>& water, int n, std::vector<float>& share, std::vector<float>& level) {
