@@ -3,6 +3,7 @@
 // One form at every distance: the ray stops at a third of what a picture point covers, grain and fleece fade into their mean (keep()).
 // Form axes: x right, y up, z AHEAD. Feet on y = 0. Animals: everything is a function of game time and the metres they have walked.
 #include "people-form.hpp"
+#include "civ-solid.hpp"
 namespace civ::life {
 struct Bit {char kind;int m;V a,b;float ra,rb;V r;float c=1,s=0;};      // kind r: rod with round ends, b: box (a middle, r half sizes, turned by c,s about y), e: ellipsoid
 struct Carved : civcity::Form {
@@ -26,7 +27,11 @@ struct Carved : civcity::Form {
     bool trace(Q O,Q D,double from,double far,double pixel,civcity::FormHit& h)const override{const double s=begin(*this,O,D,from);if(far<=s)return false;const V o=in(O+D*s),d=in(D);const float pix=float(std::min(pixel,.05)),back=float(s);
         float t;if(!march(o,d,0,float(std::min(far-s,1e4)),pix,t,back))return false;const V p=o+d*t;const float px=pix*(t+back),e=std::max(.0008f,.5f*px);int m=0;const Bit* w=nullptr;const float d0=at(p,px,&m,&w);V n{at(p+V{e,0,0},px)-d0,at(p+V{0,e,0},px)-d0,at(p+V{0,0,e},px)-d0};n=unit(n);if(dot(n,d)>0)n=unit(n-d*(1.001f*dot(n,d)));
         V c;float rough=.85f;look(m,w,p,n,px,c,rough);h.t=s+t;h.flat=h.normal=out(n);h.colour={c.x,c.y,c.z};h.glow={0,0,0};h.rough=rough;h.metal=0;h.soft=0;return true;}
-    bool blocks(Q O,Q D,double from,double far,double pixel)const override{const double s=begin(*this,O,D,from);if(far<=s)return false;float t;return march(in(O+D*s),in(D),0,float(std::min(far-s,1e4)),float(std::clamp(pixel,.0,.002)),t);}
+    static bool shut(const Bit& q,V o,V d,float from,float far,float grow){if(q.kind=='r')return peri::solid::rod(o,d,q.a,q.b,q.ra+grow,q.rb+grow,from,far);const V v=o-q.a,r=q.r+V{grow,grow,grow};      // one part against a ray of light
+        if(q.kind=='e')return peri::solid::egg(V{v.x,v.y*q.c-v.z*q.s,v.y*q.s+v.z*q.c},V{d.x,d.y*q.c-d.z*q.s,d.y*q.s+d.z*q.c},r,from,far);return peri::solid::box(V{v.x*q.c-v.z*q.s,v.y,v.x*q.s+v.z*q.c},V{d.x*q.c-d.z*q.s,d.y,d.x*q.s+d.z*q.c},r,from,far);}
+    bool blocks(Q O,Q D,double from,double far,double pixel)const override{const double s=begin(*this,O,D,from);if(far<=s)return false;const V o=in(O+D*s),d=in(D);const float to=float(std::min(far-s,(hi-lo).size()+.2)),px=float(std::clamp(pixel,.0,.002));float t;
+        if(melt==0&&fleece==0){const float grow=std::max(.0004f,.30f*px*to);for(const Bit& q:bit)if(shut(q,o,d,0,to,grow))return true;return false;}
+        return march(o,d,0,to,px,t);}
     virtual void look(int m,const Bit* w,V p,V n,float px,V& c,float& rough)const{c=hue[m];(void)n;if(wet&&m!=0)rough=.22f;if(m>=3&&!wet&&fleece==0&&melt==0){const float id=w?float(w-bit.data()):0.f;c=c*(1+.30f*(noise(p*38.f)-.5f)*keep(.026f,px))*(.84f+.32f*rnd(int(id),int(seed),5));c=mix(c,V{.17f,.10f,.045f},.42f*ease(.62f,.80f,noise(p*21.f+V{id*3.1f,0,id}))*keep(.047f,px));}      // no two alike: lighter, darker, a bruise
         
         if(m==0&&w){      // wood: grain along the longest side, every piece a little different

@@ -125,6 +125,7 @@
 "r/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "r/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "r/civ-city.cpp": "places/rim-city/tree/render/civ-city.cpp",
+"r/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "r/civ-city.hpp": "places/cloud-ring/tree/render/civ-city.hpp",
 "r/civ-clock.hpp": "scene/render/civ-clock.hpp",
 "r/civ-cutgrid.hpp": "scene/render/civ-cutgrid.hpp",

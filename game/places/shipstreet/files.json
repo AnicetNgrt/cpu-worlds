@@ -165,6 +165,7 @@
 "render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "render/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "render/civ-city.cpp": "places/shipstreet/render/civ-city.cpp",
+"render/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "render/civ-city.hpp": "places/raft-city/tree/render/civ-city.hpp",
 "render/civ-clock.hpp": "scene/render/civ-clock.hpp",
 "render/civ-curtain.hpp": "places/shipstreet/kit/civ/styles/fresh/civ-curtain.hpp",

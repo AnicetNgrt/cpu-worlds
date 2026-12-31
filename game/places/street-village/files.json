@@ -152,6 +152,7 @@
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "tree/render/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "tree/render/civ-city.cpp": "places/shipyard/tree/render/civ-city.cpp",
+"tree/render/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "tree/render/civ-city.hpp": "places/cloud-ring/tree/render/civ-city.hpp",
 "tree/render/civ-clock.hpp": "scene/render/civ-clock.hpp",
 "tree/render/civ-cutgrid.hpp": "scene/render/civ-cutgrid.hpp",

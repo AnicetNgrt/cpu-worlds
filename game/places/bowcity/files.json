@@ -107,6 +107,7 @@
 "tree/render/civ-airtable.hpp": "places/cave-foundry/tree/render/civ-airtable.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "tree/render/civ-city.cpp": "places/bowcity/tree/render/civ-city.cpp",
+"tree/render/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "tree/render/civ-city.hpp": "places/ice-city/tree/render/civ-city.hpp",
 "tree/render/civ-clock.hpp": "scene/render/civ-clock.hpp",
 "tree/render/civ-closed.hpp": "scene/render/civ-closed.hpp",

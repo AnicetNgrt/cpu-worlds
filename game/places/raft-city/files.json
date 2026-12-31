@@ -156,6 +156,7 @@
 "tree/render/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "tree/render/civ-born.hpp": "places/raft-city/tree/render/civ-born.hpp",
 "tree/render/civ-city.cpp": "places/raft-city/tree/render/civ-city.cpp",
+"tree/render/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "tree/render/civ-city.hpp": "places/raft-city/tree/render/civ-city.hpp",
 "tree/render/civ-clock.hpp": "scene/render/civ-clock.hpp",
 "tree/render/civ-cutgrid.hpp": "scene/render/civ-cutgrid.hpp",

@@ -176,6 +176,7 @@
 "src-pel/civ-bedground.hpp": "scene/render/civ-bedground.hpp",
 "src-pel/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "src-pel/civ-city.cpp": "places/carved-town/src-pel/civ-city.cpp",
+"src-pel/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "src-pel/civ-city.hpp": "places/town-15466/tree/render/civ-city.hpp",
 "src-pel/civ-clock.hpp": "scene/render/civ-clock.hpp",
 "src-pel/civ-cutgrid.hpp": "scene/render/civ-cutgrid.hpp",
