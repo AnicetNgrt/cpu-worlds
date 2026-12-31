@@ -418,19 +418,20 @@ const ours = SLOTS.map(s => `tcp ${front} ${8101 + s}`);
 // Where players fly now: a slot, or 'live' for the old game, which every route names last
 const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.trim()).reduce((at, l) => at ?? (ours.includes(l) ? ours.indexOf(l) : l && !/^(page|some) /.test(l) ? 'live' : null), null);
 // Whoever flies on a version of ours that the link named until now is let go, also from a trial. Who flies in the old game stays there until they leave.
-// On the players' link a version needs the benchmark's yes in ~/cpuw/checks and no ~/cpuw/trains/VERSION/no, unless players had it before or it is the emergency version (book.safe): the way back is always open.
+// On the players' link a version needs the benchmark's yes in ~/cpuw/checks unless players had it before or it is the emergency version (book.safe). One with a ~/cpuw/trains/VERSION/no never gets there, also not as the way back.
 async function turn(slot, link = 'link', why = 'a new version was put in', by_itself = false) {
-  if (slot === 'back') { // to the version before, wherever it is loaded
-    const before = turns(link).at(-1)?.before, at = await serving(link);
-    slot = before && SLOTS.find(s => s !== at && read(s)?.version === before);
-    if (slot === undefined || slot === null || drawing(await health(slot).catch(() => ({connected: []}))) < 5) throw Error(`The version before, ${before}, does not answer. The old game: turn live ${link}`);
+  const refused = v => { try { return readFileSync(`${HOME}/trains/${v}/no`, 'utf8').trim() || 'no'; } catch { return null; } };
+  if (slot === 'back') { // to the last version players had before this one that nobody said no to, wherever it is loaded, if it draws
+    const at = await serving(link), had = [...new Set(turns(link).map(t => t.version).reverse())].filter(v => v && v !== read(at)?.version && !refused(v));
+    slot = null;
+    for (const v of had) { const s = SLOTS.find(s => s !== at && read(s)?.version === v); if (s !== undefined && drawing(await health(s).catch(() => ({connected: []}))) >= 5) { slot = s; break; } }
+    if (slot === null) throw Error(`None of the versions before stands ready. The old game: turn live ${link}`);
   }
   if (slot !== 'live') await through(slot, 'front');
   const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
   const known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
   if (link === 'link' && version && !known && answer(`${HOME}/checks/${version}.json`).passed !== true) throw Error(`${version} has not passed the benchmark's flights`);
-  const no = `${HOME}/trains/${version}/no`;
-  if (link === 'link' && version && !known && existsSync(no)) throw Error(`${version} stays away from the players: ${readFileSync(no, 'utf8').trim()}`);
+  if (link === 'link' && version && refused(version)) throw Error(`${version} stays away from the players: ${refused(version)}`);
   const real = link === 'link' ? null : await serving('link'), old = SLOTS.filter(s => s !== slot && s !== real /* a test lets no real player go */ && lines.some(l => l.endsWith(ours[s]))), others = lines.filter(l => !ours.includes(l) && !l.startsWith('some '));
   await LINKS[link].write([...others.filter(l => l.startsWith('page ')), ...(slot === 'live' ? [] : [ours[slot]]), ...others.filter(l => !l.startsWith('page '))].join('\n') + '\n');
   appendFileSync(`${HOME}/turns-${link}.jsonl`, JSON.stringify({slot, version, since: new Date().toISOString().slice(0, 19) + 'Z', before: turns(link).at(-1)?.version ?? null, why, by_itself}) + '\n');

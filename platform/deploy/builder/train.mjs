@@ -20,7 +20,8 @@ const {front, safe} = json(HOME + '/machines.json'), read = s => json(`${HOME}/s
 let now, free, banks, players, commit;
 function stand() {
   const last = JSON.parse(readFileSync(HOME + '/turns-link.jsonl', 'utf8').trim().split('\n').at(-1)), holds = v => slots.find(s => s !== last.slot && read(s).version === v);
-  now = {live: last.slot, back: holds(last.before) ?? holds(safe)};
+  const no = v => existsSync(`${HOME}/trains/${v}/no`);
+  now = {live: last.slot, back: (no(last.before) ? undefined : holds(last.before)) ?? holds(safe)};
   if (now.live === 'live' || now.back === undefined) { console.log('Players have the old game, or no version stands ready to go back to: a person opens the next one'); process.exit(1); }
   free = slots.find(s => s !== now.live && s !== now.back); ({banks} = read(free)); players = read(now.live).version;
 }
