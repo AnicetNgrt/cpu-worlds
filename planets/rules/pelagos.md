@@ -243,7 +243,7 @@ Water has no light of its own: at night it is dark except for what it mirrors.
 
 **Where plants live.** Code: [`simulate/plants.hpp`](../simulate/plants.hpp), one rule for the whole planet and for refinement. Eleven kinds of plants: [`plants/kinds.def`](../plants/kinds.def). Nothing says where a zone goes.
 
-- **Water:** twelve steps a year. The air wants 1.26 × s/(s+γ) × net sunlight (Priestley and Taylor 1972); net sunlight after Prentice and others 1992. Ground holds 25 to 172 mm by depth. Snow waits for spring. "Water used / water wanted" from 0 to 1 decides most of what grows. The denser air of Pelagos raises γ by 18%, so plants need a little less water.
+- **Water:** twelve steps a year. The air wants 1.26 × s/(s+γ) × net sunlight (Priestley and Taylor 1972); net sunlight after Prentice and others 1992. Ground holds 25 to 172 mm by depth. Snow waits for spring. "Water used / water wanted" from 0 to 1 decides most of what grows. The denser air of Pelagos raises γ by 18%, so plants need a little less water. More carbon dioxide lets leaves close their pores and lose less water: loss falls by 26 % for each doubling (Ainsworth and Rogers 2007), from the fact `carbon` of the world (Pelagos: 800 parts in a million, chosen). Snow on low plants sends sunlight back, so cold open land warms later.
 - **Limits:** coldest month, warm sum over 5 °C, warmest month, waterlogging, depth of ground, slope. Every limit is a slope, never a line, so neighbours mix.
 - **Competition:** kinds of higher rank grow over lower ones (Tilman 1994). Birch comes first after a fire, spruce and beech replace it. Water sets how much ground can be covered.
 - **Fire:** yearly chance = something to burn × dry season × kind. Lightning strikes by a chaotic map that starts from the tiny disturbance. A fire runs 11 km (chosen) while there is fuel. Grass survives and burns again, young trees do not: that keeps savannas open.
@@ -253,13 +253,15 @@ Test on Earth, `plants/earth.py`: the real climate goes in (WorldClim, 18 km), a
 
 | | Result |
 | --- | --- |
-| Same zone | 68% of the land, kappa 0.62 (0 is luck, 1 perfect) |
-| Best zones | boreal forest 83%, desert 82% |
+| Same zone | 67% of the land, kappa 0.62 (0 is luck, 1 perfect) |
+| Best zones | boreal forest 84%, desert 82% |
 | Worst zones | dry shrub 33%, grassland 45%, savanna 47%, mostly taken for the neighbouring zone |
 | Fitting | 28 numbers moved by up to 30% to fit the western half. The eastern half, never shown, went from 0.633 to 0.642 |
 | Land burnt in a year | 1.6% with cells of 15 km, 2.1% with 7.7 km. About 3% on Earth by satellite, from memory |
 
 Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the season of the rain, savannas lose ground to forest (found 42% instead of 47%) and dry shrub is found less (26% instead of 33%).
+
+**Plants on fine ground of any world.** Code: [`simulate/plants_fine.hpp`](../simulate/plants_fine.hpp), `plants_fine(Piece, Facts)`: the same rule with the slope, soil, snow, rivers, floods and waves of each cell. It needs the ground, rain and warmth of the piece, and takes the rest if a law has made it. Tested on a piece of 1024 × 1024 cells of 7.7 km: the same bytes with 4 and with 13 threads, 69 CPU seconds.
 
 **Plants when the land gets finer.** Code: [`refine/plants.hpp`](../refine/plants.hpp). At each step a share v becomes v + v(1 − v) × w. w is above 0 where the finer land suits plants better than the mean of the parent cell, so the mean stays.
 

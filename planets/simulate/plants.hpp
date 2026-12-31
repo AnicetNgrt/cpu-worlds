@@ -15,7 +15,9 @@ enum { needle, birch, broad, evergreen, dry_tree, hard_shrub, cool_grass, hot_gr
 static_assert(sizeof KIND_LIST / sizeof KIND_LIST[0] == KINDS);
 enum Community { BARE, TUNDRA, NEEDLE_FOREST, BROADLEAF_FOREST, BIRCH_WOOD, GRASSLAND, STEPPE, SAVANNA, RAINFOREST, DRY_SHRUB, DESERT_PLANTS, MARSH, ALPINE_MEADOW, MANGROVE, DUNE_GRASS, MOSS_HEATH };  // plants.def
 
-struct Sun { float tilt = 0.4189f, year_days = 380, pressure = 1.2e5f; };  // radians, Earth days, Pa
+struct Sun { float tilt = 0.4189f, year_days = 380, pressure = 1.2e5f, thrift = 1; };  // radians, Earth days, Pa, water that leaves lose against Earth's
+// Air rich in carbon dioxide lets leaves keep their pores nearer to shut: a fifth less water at 567 ppm than at 366 (Ainsworth and Rogers 2007), and three quarters of that for ground and leaves together.
+inline float thrift(double carbon) { return carbon > 0 ? float(std::pow(carbon / 350, -0.43)) : 1; }
 struct Place { float warmth, swing, rain, sunlight, latitude, depth, slope, wetness, salt, rain_swing, supply = 1e9f; };  // K, K, mm/year, W/m2 yearly mean, radians, m of loose ground, m/m, 0-1 from ground water, 0-1 washed by the sea, -1 all rain in the cold half of the year to 1 all in the warm half, mm/year that rivers and hollows bring here
 struct Climate { float used, warm_sum, coldest, warmest, growth[KINDS], dry_season, spare, wet; };  // wet: 0-1, as wetness, where water enough comes to keep the ground full. used: water used / wanted. growth: 0-1. dry_season: 0-1, how long and hard. spare: water left for rivers, mm/year
 
@@ -35,8 +37,8 @@ inline Climate year(const Place& p, const Sun& sun) {
     for (int m = 0; m < 12; m++) {
       float t = p.warmth - 273.15f - p.swing * std::cos(6.2831853f * (m - 0.7f) / 12), s = p.sunlight * light[m] / std::max(mean, 1e-4f); warm[m] = t;  // warmth lags the sun by three weeks
       float full = 1340 * 0.31831f * light[m], clear = std::clamp((s / std::max(full, 1.f) - 0.25f) * 2, 0.f, 1.f);
-      float net = std::max(0.f, 0.83f * s - (0.2f + 0.8f * clear) * (107 - t)), rise = 2.503e6f * std::exp(17.27f * t / (t + 237.3f)) / ((t + 237.3f) * (t + 237.3f)), gamma = 66 * sun.pressure / 1.013e5f;  // Priestley and Taylor 1972
-      float want = t > -5 ? 1.26f * rise / (rise + gamma) * net * 86400 * days / 2.45e6f : 0, fall = p.rain / 12 * (1 - p.rain_swing * std::cos(6.2831853f * (m - 0.7f) / 12)), melt = std::min(snow, std::max(0.f, t) * 3 * days);
+      float net = std::max(0.f, (0.83f - 0.38f * std::min(1.f, snow / 10)) * s - (0.2f + 0.8f * clear) * (107 - t)), rise = 2.503e6f * std::exp(17.27f * t / (t + 237.3f)) / ((t + 237.3f) * (t + 237.3f)), gamma = 66 * sun.pressure / 1.013e5f;  // Priestley and Taylor 1972
+      float want = t > -5 ? sun.thrift * 1.26f * rise / (rise + gamma) * net * 86400 * days / 2.45e6f : 0, fall = p.rain / 12 * (1 - p.rain_swing * std::cos(6.2831853f * (m - 0.7f) / 12)), melt = std::min(snow, std::max(0.f, t) * 3 * days);
       if (t < -1) snow += fall, fall = 0; else snow -= melt, fall += melt;
       fall += std::min(p.supply / 12, p.wetness * std::max(0.f, want - fall));  // roots in a wet valley floor reach ground water
       float use; if (fall >= want) { use = want; water += fall - want; } else { float draw = water * (1 - std::exp(-(want - fall) / hold)); water -= draw; use = fall + draw; }
@@ -92,6 +94,14 @@ inline Community name(const Stand& s, const Climate& c, const Place& p) {
 }
 // The settled mix without a map: seeds of every kind, 600 years, fire as a steady chance.
 inline Stand settled(const Climate& c) { Stand s; for (float& x : s.share) x = 0.02f; for (int i = 0; i < 120; i++) live(s, c, 5, fire_rate(s, c)); return s; }
+// The same for a stretch of some kilometres. No such place is even: water varies by a fifth in it and warmth by a degree, so zones fade into each other. Also the share of the water that is used.
+inline Stand mixed(const Place& p, const Sun& sun, float& used) {
+  constexpr float away[5] = {-1.8f, -0.9f, 0, 0.9f, 1.8f}, part[5] = {0.08f, 0.24f, 0.36f, 0.24f, 0.08f}; Stand mean{}; used = 0;
+  for (int w = 0; w < 5; w++) for (int t = 0; t < 5; t++) {
+    Place q = p; q.rain *= std::exp(0.2f * away[w]); q.warmth += 1.2f * away[t]; const Climate c = year(q, sun); const Stand s = settled(c); const float a = part[w] * part[t];
+    used += a * c.used; for (int k = 0; k < KINDS; k++) mean.share[k] += a * s.share[k]; }
+  return mean;
+}
 // What the layers need from a stand. age: years since the last fire.
 struct Seen { float cover, height, health, trees; };  // 0-1, m, 0-1, 0-1
 inline Seen seen(const Stand& s, const Climate& c, float age) {

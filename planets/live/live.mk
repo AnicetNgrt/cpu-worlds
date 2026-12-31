@@ -35,7 +35,7 @@ $(OUT)/sheet $(OUT)/sheet_check: $(OUT)/%: live/%.cpp live/layers.hpp live/squar
 ready: $(OUT)/ready
 $(OUT)/ready: live/ready.cpp live/frame.hpp live/squares.hpp $(STATE) $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -O2 -ffp-contract=off $< -o $@
 # Soil and plants of a square of land from its layers
-$(OUT)/live_plants: live/plants.cpp live/frame.hpp live/squares.hpp simulate/plants.hpp plants/kinds.def state/layers.def; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+$(OUT)/live_plants: live/plants.cpp simulate/plants_fine.cpp live/frame.hpp live/squares.hpp simulate/plants_fine.hpp simulate/plants.hpp plants/kinds.def world/piece.hpp world/facts.hpp worlds.def $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/plants.cpp simulate/plants_fine.cpp -o $@
 $(OUT)/live_region: live/region.cpp live/balance.hpp live/squares.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/region.cpp simulate/rivers.cpp -o $@
 $(OUT)/region_climate: live/region_climate.cpp live/frame.hpp live/slope_sun.hpp live/squares.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 .PHONY: shore-square

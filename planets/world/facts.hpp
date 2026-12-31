@@ -8,6 +8,7 @@ struct Facts {
   double radius = 0, gravity = 0, day = 0, tilt = 0, year = 0, sunlight = 0;  // m, m/s2, s, degrees, days, W/m2 above the air
   double warmth = 0, age = 0, inner_heat = 0;                // K, mean at the ground; years since the ground could last; W/m2 from inside
   double pressure = 0, gas = 0, heat = 0;                    // Pa at the ground; J/kg/K, gas constant and heat capacity of the air
+  double carbon = 0;                                         // ppm of carbon dioxide in the air; plants save water by it
   double grey_dry = 0, grey_wet = 0, sun_dry = 0, sun_wet = 0;  // heat and sunlight that the air holds back, see ClimateRules
   double sea = 0; Liquid liquid{};                           // m of liquid spread over the whole world; what it is
   std::array<double, 17> sea_warmth{};                       // C, yearly, at even steps of the squared sine of latitude, where it is known; all 0: not known
