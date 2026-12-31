@@ -28,8 +28,9 @@ Cover grow(const Land& land) {
     for (const uint32_t i : order) {
       const int x = int(i % n), y = int(i / n); if (x < 1 || y < 1 || x > n - 2 || y > n - 2) continue;
       const float slope = grade(i); slides[i] += float(cell) * step(snow[i], 0.5f, 1.5f) * step(slope, 0.5f, 0.62f) * (1 - step(slope, 1.f, 1.25f));
-      size_t to = i; float fall = 0; for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) if (a || b) { const size_t j = i + int64_t(b) * n + a; const float f = (ground[i] - ground[j]) / (a && b ? 1.4142f : 1.f); if (f > fall) fall = f, to = j; }
-      if (to != i) slides[to] += slides[i] * std::exp(-float(cell) * (0.0007f + 0.02f * (1 - step(slope, 0.17f, 0.45f))));      // it loses mass on the way and stops where the ground is gentle
+      // To every lower neighbour, more to the steeper: down one of eight directions the slides would clear straight stripes, side by side like the teeth of a comb.
+      float share[9] = {}, sum = 0; for (int k = 0; k < 9; k++) if (const int a = k % 3 - 1, b = k / 3 - 1; a || b) { const float f = std::max(0.f, (ground[i] - ground[i + int64_t(b) * n + a]) / (a && b ? 1.4142f : 1.f)); sum += share[k] = f * f; }
+      if (sum > 0) { const float goes = slides[i] * std::exp(-float(cell) * (0.0007f + 0.02f * (1 - step(slope, 0.17f, 0.45f)))) / sum; for (int k = 0; k < 9; k++) if (share[k] > 0) slides[i + int64_t(k / 3 - 1) * n + k % 3 - 1] += goes * share[k]; }      // it loses mass on the way and stops where the ground is gentle
     }
   }
   constexpr int LAYERS = 10; Cover made; std::vector<float>* out[LAYERS] = {&made.plant, &made.cover, &made.trees, &made.height, &made.health, &made.age, &made.soil, &made.lichen, &made.needles, &made.shrubs}; for (auto* v : out) v->assign(all, 0);
