@@ -1,6 +1,6 @@
 """What FTLC does not take from the game's C++ as it is: GNU vectors mixed with Intel types, a few lookups, OpenMP."""
 from pathlib import Path
-import hashlib,re,workshare,json
+import hashlib,re,small,workshare,json
 
 SORTS=re.compile(r'\bstd::(sort|nth_element|partial_sort|priority_queue|make_heap|push_heap|pop_heap|partition)\b')  # see same.hpp
 
@@ -237,7 +237,7 @@ template<class To,class From> inline To ftl_packet(const From& x) {
         for mask,n in [('0xfffe',15),('0xfffc',14),('0xfff0',12),('0xff00',8)]:
             text=replace_once(text,f'_mm512_maskz_alignr_epi32({mask},p,p,{n})',
                f'_mm512_mask_blend_epi32({mask},_mm512_setzero_si512(),_mm512_alignr_epi32(p,p,{n}))')
-    return text
+    return small.inline(text)
 
 def city(name,text):
     """The towns, the cable, the traffic: written for clang."""
@@ -248,4 +248,4 @@ def city(name,text):
     if name=='moon-ground.hpp':  # each town has a namespace of its own here, and a weak function that nobody defines there is silently none
         text=replace_once(text,'__attribute__((weak)) double landHeight(int body,double x,double y,double z);',
             'extern "C" double ftl_land_height(int,double,double,double);static double (*const landHeight)(int,double,double,double)=ftl_land_height;')
-    return text
+    return small.inline(text)
