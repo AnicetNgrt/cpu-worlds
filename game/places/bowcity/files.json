@@ -57,6 +57,7 @@
 "kit/civ/rock/leecliff.hpp": "places/ice-city/kit/civ/rock/leecliff.hpp",
 "kit/civ/rock/lip.hpp": "places/ice-city/kit/civ/rock/lip.hpp",
 "kit/civ/rock/rockisland.hpp": "places/ice-city/kit/civ/rock/rockisland.hpp",
+"kit/civ/rock/ropeform.hpp": "places/ice-city/kit/civ/rock/ropeform.hpp",
 "kit/civ/rock/site.hpp": "places/wreck/kit/civ/rock/site.hpp",
 "kit/civ/rock/sledgetown.hpp": "places/cave-foundry/kit/civ/rock/sledgetown.hpp",
 "kit/civ/rock/snowcover.hpp": "places/cave-foundry/kit/civ/rock/snowcover.hpp",
