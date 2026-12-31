@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build the game's native programs: the worker (every place, the scene, the core), the joiner, and the ground for the gateway.
+"""Build the game's native programs: the worker (every place, the scene, the core), the joiner, the ground for the gateway,
+and the simulations of the running world.
 
   game/build.py                 everything, into ~/cpuw-build/worker, draw, join and land.node
   game/build.py scene gorge     only these objects, to try a change
@@ -30,6 +31,7 @@ WORLD = ['-DPERI_SOLAR_WING', '-DPERI_GAS_ROWS', '-DPERI_COLUMNS', '-DPERI_SKY_R
          '-DPERI_WATERSHED_REV=0x9a84d5d6fad46157ULL', '-DPERI_CIVIC', '-DPERI_WEATHER', '-DPERI_NATIVE']
 SCENE = [*HOST[:1], '-include', 'fstream', *WORLD, '-I.', *HOST[1:], '-Irender', '-Iparts', '-Ikit/civ/history/shared6', '-Ikit', '-Ikit/extra',
          '-march=x86-64-v4', '-w']
+SIM = ('climate', 'circulation', 'hydrometeors', 'spindle', 'city', 'metro', 'kestrel', 'braid')
 JOBS = min(os.cpu_count() or 1, int(os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2e9) or 1)
 ROOM = threading.BoundedSemaphore(JOBS)  # compilers at work, whoever asks
 RATTLE = os.path.expanduser(os.environ.get('RATTLE', '~/rattle-toolchain'))
@@ -184,6 +186,10 @@ def steps():
             *EXACT, '-O1', '-fPIC', '-fvisibility=hidden', '-fvisibility-inlines-hidden', '-fno-gnu-unique', '-Wl,-Bsymbolic-functions', '-w',
             '-shared', 'land/land-node.cpp', '-o', 'out.o']
     s['land'] = {**tree('scene'), **tree('land', 'land')}, land, lambda d: run(land, d)
+    # The running world. Exact and without the newest instructions, so that two VMs of any kind work out the same states.
+    for n in SIM: # contract=off: built this way, a town is after ten days, to the byte, where the town of the old game is
+        sim = ['g++', '-std=c++20', '-O3', '-march=x86-64-v3', '-ffp-contract=off', '-fopenmp', '-w', f'sim/{n}.cpp', '-o', 'out.o']
+        s['sim-' + n] = tree('sim/src'), sim, lambda d, sim=sim: run(sim, d)
     traffic = [*HOST, '-w', '-Ilines-1', '-Istructure', '-c', 'render/traffic-draw.cpp', '-o', 'out.o']
     s['traffic'] = {**tree('traffic'), 'core.h': 'scene/core.h', 'render/civ-lampvalue.hpp': 'scene/render/civ-lampvalue.hpp',
                     'render/traffic.hpp': 'scene/render/traffic.hpp'}, traffic, lambda d: run(traffic, d)
@@ -302,7 +308,7 @@ def main():
                 print(f'FAILED  {e}', file=sys.stderr, flush=True)
     if failed:
         sys.exit(f'{failed} objects failed')
-    for name, target in (('join', 'join'), ('deal', 'deal'), ('land', 'land.node')):
+    for name, target in (('join', 'join'), ('deal', 'deal'), ('land', 'land.node'), *((f'sim-{n}', n) for n in SIM)):
         if name in objects: # a new file each time: the old one may be in use
             shutil.copy(objects[name], f'{OUT}/{target}.new')
             os.replace(f'{OUT}/{target}.new', f'{OUT}/{target}')

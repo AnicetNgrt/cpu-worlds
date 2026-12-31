@@ -12,7 +12,7 @@ This is the code of the live game, version 0.76.202. Everyone edits it here, and
 | [`places/`](places/) | Towns and ships, each compiled on its own. [`places.json`](places/places.json) lists them |
 | [`cable/`](cable/), [`traffic/`](traffic/) | The ring and its cars, and the traffic between towns |
 | [`land/`](land/) | The ground for the gateway, compiled from the scene's own files, so that players stand on what they see |
-| [`sim/`](sim/) | Weather, ice, tides, ships and people, running all the time on their own VM |
+| [`sim/`](sim/) | Weather, storms, towns, orbits and ice: programs without a clock, and `publish.mjs`, which hands their states on when they are due. The same runs on two VMs, so one can go |
 | [`settings/`](settings/), [`config.json`](config.json) | Every setting that runs live. `{game}` is the game's folder, `{cache}` the worker's cache |
 | [`data.json`](data.json) | The maps and other data files that this version needs, with size and SHA-256. They stay on the VMs, 5 GB. The gateway and every program that draws end with `MAP MISSING` when one of them is not there or has another size. `tools/check` refuses a setting that leads to a map not listed here |
 

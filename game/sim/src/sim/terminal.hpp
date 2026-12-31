@@ -169,6 +169,9 @@ struct Service {
     double phase;
     int64_t last=-2;
     bool gates=false;
+    template<class Book> void keep(Book& b){
+        b(release,clear,vehicles[0].riders,vehicles[1].riders,waiting[0],waiting[1],phase,last,gates);
+    }
 };
 struct Fareboard {
     double doors=0,time=0;
@@ -213,6 +216,11 @@ struct Transit {
         }
         for(const auto& g:graph.links)links[g.id].phase=random.u()*g.trip();
         if(cumulative.back()!=graph.homes)throw std::runtime_error("Population mass");
+    }
+    template<class Book> void keep(Book& b){
+        for(auto& d:graph.districts)b(d.present);
+        b(events,links,walking,random,trips,completed,boards,off,journeys,onShift,onFoot,riding,queued,atWork,
+          transfer,missed,high,clock,departure,wait,peakWait,day);
     }
     void queue(double due,Rider r,int pos,Step::Stage stage){
         events.push({due,r,DeckID(pos),stage});

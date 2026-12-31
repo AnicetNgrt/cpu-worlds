@@ -3,6 +3,7 @@
 #include <iostream>
 #include <string>
 #include "transfer.hpp"
+#include "restart.hpp"
 
 int main(int argc,char** argv){
     using namespace peri::metropolis::metro;
@@ -11,15 +12,17 @@ int main(int argc,char** argv){
     auto arg=[&](int i,unsigned fallback){return i<argc?unsigned(std::stoul(argv[i])):fallback;};
     unsigned count=arg(1,0),millis=arg(2,500),first=arg(3,1),seed=arg(4,190741),warm=arg(5,1340),site=arg(6,4);
     if(!first||warm>100000||millis>90000||first>50000000||site<4||site>5)return 2;
-    // A positive millisecond origin selects the shared stellar clock.
-    // The test clock is fixed for reproducible headless replays.
-    const double originMs=argc>7?std::stod(argv[7]):0.;
-    const double wall=std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    double epoch=originMs>0.?wall-originMs*.001-warm-(first-1)*.5:157000.;
+    // The second of the world at which this city's clock was at zero. Everything after it follows from it and the seed.
+    const double epoch=argc>7?std::stod(argv[7]):157000.;
     Transit city(site==4?0:2,seed,epoch);
     Broadcast fleet(city,seed);
     auto built=Clock::now();
-    for(unsigned j=0;j<warm*2u+first-1;++j)city.step();
+    const std::string file=argc>8?argv[8]:"";
+    peri::restart::Title title{0x3154454d,2,site,seed,warm,fleet.stats.network};
+    const unsigned kept=peri::restart::load(file,title,city);
+    if(kept)first=std::max(first,kept+1);
+    else for(unsigned j=0;j<warm*2u;++j)city.step();
+    for(unsigned j=std::max(1u,kept);j<first;++j)city.step();
     auto origin=Clock::now();
     std::cerr<<"built "<<std::chrono::duration<double>(built-init).count()
              <<" warm "<<std::chrono::duration<double>(origin-built).count()<<'\n';
@@ -34,6 +37,8 @@ int main(int argc,char** argv){
                      <<" road "<<s.road<<" rail "<<s.rail<<" boarding "<<s.boardings
                      <<" waiting "<<s.stopped<<" aboard "<<s.onboard<<" foot "<<s.walkers<<" total "<<s.visible<<'\n';
         }
+        title.sequence=first+i;
+        if((first+i)%64==0||i+1==count)peri::restart::save(file,title,city);
         if(count&&i+1==count)break;
         city.step();
     }

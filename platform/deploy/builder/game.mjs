@@ -1,8 +1,9 @@
-// Runs a version of the game on VMs of our own, beside the live one: its gateway on a front, its renderer on workers, the running
-// world from the live game's feeds. Keys are made here and are only ours; the only thing the live game knows is one feed member.
-//   game.mjs keys              keys for all machines in ~/cpuw/machines.json, and what the live game's list needs
-//   game.mjs feeds             the receivers of the running world on all machines
+// Runs a version of the game on VMs of our own: its gateway on a front, its renderer on workers, the running world on VMs that work it out.
+// Keys are made here and are only ours.
+//   game.mjs keys              keys for all machines in ~/cpuw/machines.json
+//   game.mjs feeds [switch|ADDRESS...]  the receivers of the running world: `switch` for the front, whose world all versions show, else for these machines, or all others
 //   game.mjs bank ADDRESS...    takes new VMs of the private network in: keys, feeds, data, and the baked heads that every version shares
+//   game.mjs worlds [ADDRESS...]   the VMs that work out the running world, two are enough. One after the other, and only those whose program changed: the other one goes on meanwhile
 //   game.mjs drop ADDRESS...    forgets VMs, also in their slot, before they are deleted. The next new one takes the free number
 //   game.mjs spare ADDRESS     a quiet VM that is not drawing gets all that the front has, and stays ready to take its place
 //   game.mjs swap              the spare takes the place of the front, with its address, so no worker has to load again. Players come back after about 25 s
@@ -22,8 +23,8 @@
 //   game.mjs trial SLOT N LINK   moves only N players over, those who fly already first. N 0 sends them, and only them, back
 //   game.mjs players SLOT LINK   how it goes for each player on trial, without names
 //   game.mjs stop SLOT
-// ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game, "feed": ADDRESS of the VM that can reach the live feeds, "live": the live game,
-//  "relays": the near VMs that hand the running world on, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
+// ~/cpuw/machines.json: {"front": ADDRESS, "workers": [ADDRESS...], "shared": those that also work for the live game,
+//  "relays": the near VMs that hand the running world on, "worlds": those that work it out, "clocks": the moments its states belong to, see game/sim/publish.mjs (a change makes the sky jump), "ends": {ADDRESS: day} on which a VM stops unless it is renewed, "build": ADDRESS of the VM that compiles, "safe": the version of the emergency}
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, renameSync, rmSync} from 'node:fs';
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {basename} from 'node:path';
@@ -33,8 +34,9 @@ import {HOME, SSH, WARM, run, on, knock} from './remote.mjs';
 const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
 const json = f => JSON.parse(readFileSync(f, 'utf8')), book = json(HOME + '/machines.json');
-const {front, workers, shared, feed, live} = book; // book.spare: the VM that can take the place of the front
+const {front, workers, shared} = book; // book.spare: the VM that can take the place of the front
 const relays = book.relays ?? []; // take the running world from the front once and hand it to all others: 2 MB/s each, with 49 VMs that filled the line of the front, and pictures came late
+const worlds = book.worlds ??= []; // all work out the same states at the same seconds. The front takes them from the first one, and from the next when that one is late or silent
 export const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
@@ -66,7 +68,7 @@ const cat = f => readFileSync(f, 'utf8');
 
 async function keys() {
   mkdirSync(KEYS, {recursive: true, mode: 0o700});
-  for (const a of ['nodes', 'feeds', 'guest']) authority(a);
+  for (const a of ['nodes', 'feeds']) authority(a);
   const members = {};
   for (const [i, address] of machines.entries()) {
     if (!address) continue;
@@ -75,18 +77,19 @@ async function keys() {
     writeFileSync(`${KEYS}/m${n}/ca.crt`, cat(KEYS + '/nodes.crt'));
     writeFileSync(`${KEYS}/m${n}/feed/ca.crt`, cat(KEYS + '/nodes.crt'));
   }
-  // What the live game must let in: one member of an authority that has no other
-  const guest = identity('m1/live', 'guest', 'node-' + live.member, 'worker');
-  writeFileSync(KEYS + '/m1/live/ca.crt', cat(KEYS + '/live-ca.crt'));
-  for (const a of [front, ...relays]) { // those who hand the running world on, and to whom
-    const m = 'm' + (machines.indexOf(a) + 1);
+  for (const i of worlds.keys()) { // each may also ask the others for their newest state
+    const reader = identity(`w${i + 1}/feed`, 'feeds', 'node-' + (400 + i), 'worker');
+    members[400 + i] = print(reader);
+    writeFileSync(`${KEYS}/w${i + 1}/feed/ca.crt`, cat(KEYS + '/nodes.crt'));
+  }
+  for (const m of [...[front, ...relays].map(a => 'm' + (machines.indexOf(a) + 1)), ...worlds.map((a, i) => 'w' + (i + 1))]) { // those who hand the running world on, and to whom
     identity(m, 'nodes', 'gateway');
     writeFileSync(`${KEYS}/${m}/feeds.crt`, cat(KEYS + '/feeds.crt'));
     writeFileSync(`${KEYS}/${m}/helpers.json`, JSON.stringify({base: 99, from: 100, to: 500, authorities: ['keys/feeds.crt'], members}));
   }
   // The spare gateway knows the same members as the front. Without that it refuses every VM that came later
-  await Promise.all([...machines.entries(), [0, book.spare]].map(([i, a]) => a && sync(`${KEYS}/m${i + 1}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600')));
-  console.log(JSON.stringify({member: live.member, fingerprint: print(guest)}));
+  // A world VM that is away must not keep a new drawing VM out. It gets its list with the next call
+  await Promise.all([...machines.map((a, i) => [a, 'm' + (i + 1)]), [book.spare, 'm1'], ...worlds.map((a, i) => [a, 'w' + (i + 1)])].map(([a, k]) => a && sync(`${KEYS}/${k}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600').catch(e => { if (!worlds.includes(a)) throw e; console.log('No keys for a world VM: ' + e.message.slice(0, 200)); })));
 }
 
 // ---- services on the machines
@@ -96,23 +99,27 @@ const unit = async (address, name, text, run = true) => {
 };
 const quiet = 'CPUWeight=20\nMemoryMax=3G'; // the old game's feeds on the same VM come first
 
+const DOORS = `ss -Hltn | grep -cE ':94(6[0-9]|7[01]) '; true`; // of a world VM: 12 when it hands out everything
 async function feeds(...only) {
-  const which = only.length ? only : alive();
-  if (which.includes(feed)) { // only this VM may reach the live feeds. It passes the bytes on unread; the key for them is on the front
-    await sync(import.meta.dirname + '/../game/line.mjs', feed, THERE);
-    await unit(feed, 'cpuw-line', `ExecStart=${NODE} ${FULL}/line.mjs ${feed} ${live.feeds} 9460 9469\n${quiet}`);
-  }
+  if (only.includes(front)) throw Error('All versions show the world of the front: say `feeds switch` for it');
+  const which = only.length ? only.map(a => a === 'switch' ? front : a) : alive().filter(a => a !== front), gates = which.filter(a => [front, book.spare].includes(a));
+  if (gates.length && !worlds.length) throw Error('No VM works out the running world: game.mjs worlds ADDRESS...');
+  // While none answers, the receivers hold the last state, and the players see that. Started again they would have nothing
   // A drawing VM drops out for a few seconds when its feeds start again. All 16 of a version at once sent its players away, so three at a time, one at a time while somebody flies, and those that draw for nobody together
   const drawn = SLOTS.map(s => which.filter(a => read(s)?.banks.includes(a))), others = which.filter(a => !drawn.flat().includes(a));
+  if (worlds.length && gates.length + drawn.flat().length && !(await Promise.all(worlds.map(a => on(a, DOORS).catch(() => '')))).includes('12')) throw Error('No world VM hands out the running world now. The receivers keep running, with the last state');
   const start = async a => {
-    const i = machines.indexOf(a), from = !i ? [feed] : relays.includes(a) ? [front] : [...relays.slice(i % relays.length), ...relays.slice(0, i % relays.length), front] /* each VM starts with another one, and goes to the next by itself */, dir = i ? 'keys/feed' : 'keys/live', tee = i && !relays.includes(a) ? '' : 'Environment=PERI_TEE=1 PERI_HELPERS=1 PERI_TEE_KEYS=keys/gateway\n';
+    const i = gates.includes(a) ? 0 : machines.indexOf(a), run = a !== book.spare /* the spare gateway starts them when a slot goes through it */, from = !i ? worlds : relays.includes(a) ? [front] : [...relays.slice(i % relays.length), ...relays.slice(0, i % relays.length), front] /* each VM starts with another one, and goes to the next by itself */, tee = i && !relays.includes(a) ? '' : 'Environment=PERI_TEE=1 PERI_HELPERS=1 PERI_TEE_KEYS=keys/gateway\n';
     await sync(GAME + '/feed', a, THERE + '/code', '--delete');
     await sync(GAME + '/server/helpers.mjs', a, THERE + '/code/server');
     await sync(GAME + '/server/meshwire.mjs', a, THERE + '/code/server');
-    await put(a, THERE + '/subscriptions.json', JSON.stringify({master: front, ports: SLOTS.map(s => 9450 + 100 * s), from, sources: [2, 3, 4, 5, 6, 7, 8, 9].map(c => ({channel: c, port: 9460 + c, dir, name: 'gateway'}))}));
+    await put(a, THERE + '/subscriptions.json', JSON.stringify({master: front, ports: SLOTS.map(s => 9450 + 100 * s), from, sources: [2, 3, 4, 5, 6, 7, 8, 9].map(c => ({channel: c, port: 9460 + c, dir: 'keys/feed', name: 'gateway'}))}));
     const shared = `WorkingDirectory=${FULL}\nExecStartPre=/bin/sh -c 'for f in aircache flux; do mkdir -p -m 700 /dev/shm/cpuw-game/$f; ln -sfn /dev/shm/cpuw-game/$f $f; done'\n${quiet}\n${tee}`;
-    await unit(a, 'cpuw-air', `${shared}Environment=PERI_FLOW_TO=${SLOTS.map(s => 9445 + 100 * s)} 'PERI_FLOW_FROM={"port":9460,"dir":"${dir}","name":"gateway"}'\nExecStart=${NODE} code/feed/flow.mjs ${front} ${from.join(' ')}\nNice=10`);
-    await unit(a, 'cpuw-world', `${shared}Environment=PERI_MODEL_HOLD=1\nExecStart=${NODE} code/feed/receive-world.mjs\nNice=8`);
+    await unit(a, 'cpuw-air', `${shared}Environment=PERI_FLOW_TO=${SLOTS.map(s => 9445 + 100 * s)} 'PERI_FLOW_FROM={"port":9460,"dir":"keys/feed","name":"gateway"}'\nExecStart=${NODE} code/feed/flow.mjs ${front} ${from.join(' ')}\nNice=10`, run);
+    await unit(a, 'cpuw-world', `${shared}Environment=PERI_MODEL_HOLD=1\nExecStart=${NODE} code/feed/receive-world.mjs\nNice=8`, run);
+    if (i) return;
+    await unit(a, 'cpuw-orbits', `WorkingDirectory=${FULL}\nExecStart=${NODE} code/feed/orbits.mjs ${worlds.join(' ')}\n${quiet}`, run);
+    if (!run) await on(a, 'sudo systemctl try-restart cpuw-air cpuw-world cpuw-orbits');
   };
   await Promise.all([Promise.all(others.map(start)), ...drawn.map(async (l, s) => {
     for (let i = 0, n; i < l.length; i += n) {
@@ -121,9 +128,37 @@ async function feeds(...only) {
       if (i + n < l.length) await sleep(4000);
     }
   })]);
-  if (!which.includes(front)) return;
-  await sync(import.meta.dirname + '/../game/orbits.mjs', front, THERE);
-  await unit(front, 'cpuw-orbits', `WorkingDirectory=${FULL}\nExecStart=${NODE} orbits.mjs ${live.http}\n${quiet}`);
+}
+
+async function world(...addresses) {
+  if (addresses.length) worlds.splice(0, Infinity, ...addresses);
+  if (!worlds.length) throw Error('Name the VMs that work out the running world');
+  await build();
+  // Channel: when its state number 0 was due, and its first number. The weather starts a minute from now with step 10
+  const soon = Date.now() + 60000;
+  // Towns and tether start with number 1, wind and storms 2000 states (3.5 h) ago, so that they are grown up
+  book.clocks = {...Object.fromEntries([0, 1].map(c => [c, [soon - 8000, 10]])), ...Object.fromEntries([2, 6, 7, 8, 9].map(c => [c, [soon - 500, 1]])), 5: [soon - 1000, 1], 3: [soon - 12800000, 1], 4: [soon - 12800000, 1], 10: [soon - 2e9, 3998000], 11: [soon - 2e9, 7999900], ...book.clocks};
+  book.weather ??= 'air';
+  writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
+  writeFileSync(HOME + '/clocks.json', JSON.stringify(book.clocks));
+  await keys();
+  const done = {}, programs = ['climate', 'circulation', 'hydrometeors', 'spindle', 'city', 'metro', 'kestrel', 'braid'], parts = [...programs.map(p => [BUILT + '/' + p, '']), [GAME + '/feed', '/code'], [GAME + '/server/helpers.mjs', '/code/server'], [GAME + '/sim/publish.mjs', '/code/sim'], [GAME + '/server/meshwire.mjs', '/code/server'], [GAME + '/settings/world.json', '/code/settings'], [GAME + '/settings/gateway.json', '/code/settings'], [HOME + '/clocks.json', '/code/settings']];
+  const program = (await run(60, 'sh', '-c', `cd / && for p in ${parts.map(p => p[0]).join(' ')}; do find $p -type f | sort | xargs cat; done | sha256sum`)).slice(0, 16);
+  // GROUP of game/sim/publish.mjs: the ports it opens when all its states come on time. Until then the other VMs go on, so one VM after the other
+  const groups = {[book.weather]: [9460, 9461], models: [9462, 9463, 9464, 9465, 9466, 9467, 9468, 9469, 9470, 9471]};
+  for (const a of worlds) for (const [group, ports] of Object.entries(groups)) {
+    const name = 'cpuw-sim-' + (group === 'models' ? group : 'air'), env = `PERI_HELPERS=1 WORLD_AT=${a} WORLD_PEERS=${worlds.filter(b => b !== a)} WORLD_GROUP=${group} WORLD_PROGRAM=${program}`;
+    if (await on(a, `systemctl show -p Environment --value ${name}; systemctl is-active ${name}; true`) === env + '\nactive') { done[a + ' ' + group] = 'as before'; continue; }
+    for (const [from, to] of parts) await sync(from, a, THERE + to);
+    await unit(a, name, `WorkingDirectory=${FULL}\nEnvironment=${env}\nExecStart=${NODE} code/sim/publish.mjs ${group}`);
+    const begun = Date.now();
+    while (!await on(a, `ss -Hltn src ${a}`).then(l => ports.every(p => l.includes(`:${p} `)))) {
+      if (Date.now() - begun > 600000) throw Error(`${group} on ${a} does not come on time. The others go on as before`);
+      await sleep(2000);
+    }
+    done[a + ' ' + group] = (Date.now() - begun) / 1000 + ' s';
+  }
+  console.log(JSON.stringify({worlds: done, clocks: book.clocks}));
 }
 
 // ---- data: files are only ever added, so a version that runs keeps its own
@@ -206,7 +241,7 @@ async function spare(address) {
   writeFileSync(HOME + '/machines.json', JSON.stringify(book, null, 1));
   const kept = HOME + '/front', from = async (path, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), `user@${front}:${path}/`, `${kept}/${path.split('/').at(-1)}/`);
   mkdirSync(kept, {recursive: true, mode: 0o700});
-  await on(address, `${off('cpuw-air cpuw-world ' + SLOTS.map(s => 'cpuw-worker' + s).join(' '))}; mkdir -p ${DATA_THERE}/server ${THERE}/live; ln -sfnT ../data/maps ${THERE}/maps`);
+  await on(address, `${off('cpuw-air cpuw-world ' + SLOTS.map(s => 'cpuw-worker' + s).join(' '))}; mkdir -p ${DATA_THERE}/server ${THERE}; ln -sfnT ../data/maps ${THERE}/maps`);
   await Promise.all([data(address), from(THERE, '--delete', '--exclude=/worker'), from(DATA_THERE + '/server'), from('/etc/systemd/system', '--include=cpuw-air.service', '--include=cpuw-world.service', '--include=cpuw-orbits.service', '--include=cpuw-gateway?.service', '--exclude=*')]);
   await Promise.all([sync(kept + '/game/', address, THERE), sync(kept + '/server/', address, DATA_THERE + '/server'), sync(kept + '/system/', address, 'cpuw/units')]);
   await on(address, 'sudo cp cpuw/units/*.service /etc/systemd/system/ && sudo systemctl daemon-reload');
@@ -535,7 +570,21 @@ let went = 0;
 const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
 // A gateway that stood still, or got late answers from most drawing VMs, twice in five rounds: an ALARM with the numbers. Nobody is sent to the other gateway by that
 const troubled = new Map, upset = r => r.stood_ms > STOOD || r.late_vms > r.asked_vms / 2;
+// A world VM that is not open for readers for two rounds: the other one goes on, but nobody stands behind it any more. Said again every half hour.
+// And a VM whose time limit ends within a week, once a day: "ends" in machines.json is {ADDRESS: the day}. 30 days is the most that a VM can get, so somebody has to renew it
+const shut = new Map, told = new Map;
 function alarm(rows) {
+  const today = new Date().toISOString().slice(0, 10);
+  for (const r of rows) if (r.role === 'world') {
+    const n = r.silent ? (shut.get(r.address) ?? 0) + 1 : 0;
+    shut.set(r.address, n);
+    if (n % 30 === 2) say({ALARM: 'world', machine: r.machine, minutes: n, others_open: rows.filter(o => o.role === 'world' && !o.silent).length});
+  }
+  for (const [a, day] of Object.entries(json(HOME + '/machines.json').ends ?? {})) if (Date.parse(day) - Date.now() < 7 * 864e5 && told.get(a) !== today) {
+    told.set(a, today);
+    const r = rows.find(r => r.address === a);
+    say({ALARM: 'time limit', role: r?.role ?? (a === HUB ? 'builder' : 'other'), machine: r?.machine, ends: day});
+  }
   for (const r of rows) if (r.role !== 'drawing' && r.role !== 'spare' && !r.silent) {
     const all = [...troubled.get(r.address) ?? [], r].slice(-5), bad = all.filter(upset);
     troubled.set(r.address, bad.length > 1 ? [] : all); // said again only after two more
@@ -593,17 +642,17 @@ async function guard() {
   for (let restarted = null, next, still = new Map; ; still = (await next)[0]) try {
     next = Promise.all([clocks().catch(() => new Map), sleep(60000)]);
     const slotOf = a => SLOTS.find(s => read(s)?.banks.includes(a)), at = new Date().toISOString().slice(0, 19) + 'Z';
-    const rows = (await Promise.all([...machines, book.spare].map(async (a, i) => {
+    const rows = (await Promise.all([...machines, book.spare, ...worlds].map(async (a, i) => {
       if (!a) return;
-      const role = a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
+      const role = worlds.includes(a) ? 'world' : a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
       try {
-        const [cpu, free, rss, age, memory, model, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; awk '/^pgpgin /{r=$2}/^pgmajfault /{f=$2}/^compact_stall /{c=$2}END{print r+0,f+0,c+0}' /proc/vmstat; ${MODEL}; ${HOST}`)).split('\n');
+        const [cpu, free, rss, age, memory, model, doors, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; awk '/^pgpgin /{r=$2}/^pgmajfault /{f=$2}/^compact_stall /{c=$2}END{print r+0,f+0,c+0}' /proc/vmstat; ${MODEL}; ${DOORS}; ${HOST}`)).split('\n');
         const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
         before.set(a, now);
         const had = kept.get(a), has = memory.split(' ').map(Number), more = had ? {read_mb: Math.round((has[0] - had[0]) / 1024), major_faults: has[1] - had[1], compact_stalls: has[2] - had[2]} : {}; // since the round before
         kept.set(a, has);
         if (host) hosts.set(a, host.trim());
-        return {at, machine: i + 1, role, slot: slotOf(a), model, stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, ...more, address: a};
+        return {at, machine: i + 1, role, slot: slotOf(a), model, stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, ...more, silent: role === 'world' && doors !== '12' || undefined, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
     const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), gates = rows.filter(r => r.role.endsWith('gateway') && !r.silent);
@@ -637,5 +686,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard, lighten} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard, lighten}[what](...args) : {start, add, ready, through, gate: gate_only, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, worlds: world, bank, drop, spare, swap, data, build, status, guard, lighten} ? {keys, feeds, worlds: world, bank, drop, spare, swap, data, build, status, guard, lighten}[what](...args) : {start, add, ready, through, gate: gate_only, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
 }

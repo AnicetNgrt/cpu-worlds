@@ -52,6 +52,7 @@ constexpr uint32_t restartMagic=0x31524c43;
 constexpr uint32_t jetMagic=0x32524c43;
 constexpr uint32_t filamentMagic=0x33524c43;
 constexpr uint32_t parcelMagic=0x34524c43;
+inline uint32_t kind(bool jets,bool plumes,bool parcel,bool decks){return decks?liquidMagic:parcel?parcelMagic:plumes?filamentMagic:jets?jetMagic:restartMagic;}
 inline bool checkpoint(const char* path,World& world,int channel){
     const std::string temp=std::string(path)+".tmp";
     auto file=std::fopen(temp.c_str(),"wb");
@@ -61,7 +62,7 @@ inline bool checkpoint(const char* path,World& world,int channel){
     bool plumes=bool(world.front()->plumes);
     bool parcel=bool(world.front()->stretch);
     bool decks=bool(world.front()->decks);
-    uint32_t header[]={decks?liquidMagic:parcel?parcelMagic:plumes?filamentMagic:jets?jetMagic:restartMagic,atmosphere::magic,uint32_t(channel),uint32_t(world.front()->steps)};
+    uint32_t header[]={kind(jets,plumes,parcel,decks),atmosphere::magic,uint32_t(channel),uint32_t(world.front()->steps)};
     auto write=[&](void* p,size_t bytes){
         sum=fold(sum,p,bytes);
         return std::fwrite(p,1,bytes,file)==bytes;
@@ -72,7 +73,9 @@ inline bool checkpoint(const char* path,World& world,int channel){
     std::remove(temp.c_str());
     return false;
 }
-inline bool recover(const char* path,World& world,int channel,bool* hasJets=nullptr,bool* hasPlumes=nullptr){
+inline bool recover(const char* path,World& world,int channel){
+    const bool jets=bool(world.front()->jets),plumes=bool(world.front()->plumes);
+    const bool parcel=bool(world.front()->stretch),decks=bool(world.front()->decks);
     auto file=std::fopen(path,"rb");
     if(!file)return false;
     uint32_t header[4]{},sum=0,expected=0;
@@ -82,16 +85,11 @@ inline bool recover(const char* path,World& world,int channel,bool* hasJets=null
         return true;
     };
     bool ok=read(header,sizeof(header));
-    const bool decks=header[0]==liquidMagic;
-    const bool parcels=header[0]==parcelMagic||decks;
-    const bool plumes=header[0]==filamentMagic||parcels;
-    ok=ok&&(header[0]==restartMagic||header[0]==jetMagic||plumes)&&header[1]==atmosphere::magic&&
-        header[2]==uint32_t(channel)&&header[3]&&fields(world,read,header[0]!=restartMagic,plumes,parcels,decks)&&
+    ok=ok&&header[0]==kind(jets,plumes,parcel,decks)&&header[1]==atmosphere::magic&&
+        header[2]==uint32_t(channel)&&header[3]&&fields(world,read,jets,plumes,parcel,decks)&&
         std::fread(&expected,sizeof(expected),1,file)==1&&expected==sum&&std::fgetc(file)==EOF;
-    if(ok&&parcels&&world.front()->stretch->tick!=int(168+(header[3]+7)/8))ok=false;
+    if(ok&&parcel&&world.front()->stretch->tick!=int(168+(header[3]+7)/8))ok=false;
     std::fclose(file);
     if(ok)for(auto& g:world){g->steps=header[3];g->verify();}
-    if(ok&&hasJets)*hasJets=header[0]!=restartMagic;
-    if(ok&&hasPlumes)*hasPlumes=plumes;
     return ok;
 }

@@ -169,6 +169,7 @@ void changePhase(float dt){
                     // Precipitation reaching the bottom escapes this domain.
                     p.rain=lerp(p.rain,incoming,frac);
                     heat+=exchange(p,steam,dt,j,vigor);
+                    p.rain=min(p.rain,8.f); // the wall of a strong storm goes over it. Neither the published section nor a saved state holds more
                 }
             }
             if(!init){

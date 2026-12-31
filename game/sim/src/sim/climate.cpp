@@ -52,6 +52,7 @@ float noise(Vec n,float scale,int seed){
 #include "jets.hpp"
 #include "filaments.hpp"
 #include "parcel.hpp"
+#include "belts.hpp"
 struct Cell{
     // Momentum, thermal anomaly, vapor, condensate, color tracer and charge.
     float u,v,w,t,q,c,a,e;
@@ -311,6 +312,7 @@ struct Grid {
             int a=cell(m.i,m.j),b=a+s.stride();
             jets->convective[k]=lerp(lerp(heat[a],heat[a+1],m.fx),lerp(heat[b],heat[b+1],m.fx),m.fy);
         }
+        jets->subside();
         jets->advance(256.f);
         jets->invert();
     }
@@ -648,7 +650,7 @@ int main(int argc,char** argv){
     constexpr float dt=32;
     const char* path=std::getenv("PERI_CHECKPOINT");
     const char* spin=std::getenv("PERI_SPIN_TO");
-    bool restored=false,restoredJets=false,restoredPlumes=false;
+    bool restored=false;
     std::shared_ptr<Jets> jets;
     std::shared_ptr<Filaments> plumes;
     if(channel&&!std::getenv("PERI_DISABLE_JETS")){
@@ -658,34 +660,29 @@ int main(int argc,char** argv){
         for(auto& g:grids)g->connect(jets);
     }
     if(layer&&!jets)return 9;
+    auto material=grids.front()->stretch;
+    std::unique_ptr<Belts> belts,veil;
+    if(jets){
+        for(int j=0;j<168;++j){
+            jets->advance(256);
+            if(plumes){
+                jets->invert();
+                plumes->advance(*jets,256,j);
+                if(material)material->advance(*plumes,256,j);
+            }
+        }
+        belts=std::make_unique<Belts>(*jets);
+        if(plumes)veil=std::make_unique<Belts>(*plumes);
+    }
     if(path&&access(path,F_OK)==0){
-        if(!recover(path,grids,channel,&restoredJets,&restoredPlumes)){
+        if(!recover(path,grids,channel)){
             std::fprintf(stderr,"Invalid restart for channel %d\n",channel);
             return 6;
         }
         restored=true;
     }
-    auto material=grids.front()->stretch;
     if(jets){
-        if(!restoredJets||(plumes&&!restoredPlumes)){
-            for(int j=0;j<168;++j){
-                if(!restoredJets)jets->advance(256);
-                if(plumes){
-                    jets->invert();
-                    plumes->advance(*jets,256,j+grids.front()->steps/8);
-                    if(material)material->advance(*plumes,256,j+grids.front()->steps/8);
-                }
-            }
-        }
         jets->invert();
-        if(material&&!material->tick){
-            // Legacy optical snapshots do not contain material positions.
-            // Warm both coordinate sets from the restored Eulerian field
-            // without advancing the simulation or mutating its tracers.
-            plumes->velocity(*jets,256);
-            int tick=168+(grids.front()->steps+7)/8;
-            for(int j=tick-8;j<tick;++j)material->advance(*plumes,256,j);
-        }
         for(auto& g:grids)g->couple(!restored);
     }
     if(decks)for(auto& g:grids){
@@ -732,8 +729,9 @@ int main(int argc,char** argv){
     };
     auto turn=[&](){
         if(jets&&grids.front()->steps%8==0){
+            belts->hold(*jets,256);
             grids.front()->exchange();
-            if(plumes)plumes->advance(*jets,256,168+grids.front()->steps/8);
+            if(plumes){plumes->advance(*jets,256,168+grids.front()->steps/8);veil->hold(*plumes,256);}
             if(material)material->advance(*plumes,256,168+grids.front()->steps/8);
             for(auto& g:grids){g->couple(false);if(decks)g->feed(*plumes);}
         }
@@ -749,17 +747,29 @@ int main(int argc,char** argv){
     };
     if(spin){
         uint32_t wanted=uint32_t(std::strtoul(spin,nullptr,10));
-        if(!path||wanted>1000000||!wanted||wanted<grids.front()->steps)return 7;
+        if(!path||!wanted||wanted<grids.front()->steps)return 7;
         while(grids.front()->steps<wanted)turn();
         for(auto& g:grids)g->verify();
         if(!save())return 8;
         std::fprintf(stderr,"Prepared restart for channel %u at step %u\n",channel,wanted);
         return 0;
     }
-    auto due=Clock::now();
+    // Live, every volume has its moment: step 10+8k is due k intervals after WORLD_BEGAN (ms since 1970). So two machines that
+    // start at any time show the same step at the same second, and one that fell behind works off two volumes at a time.
+    // After more than ten minutes away it takes twenty: until it is on time nobody looks at it, unless it is the only one.
+    const char* origin=std::getenv("WORLD_BEGAN");
+    const int64_t began=origin?std::atoll(origin):0;
+    if(!frames&&(!began||interval<=0))return 10;
+    auto wall=[]{return int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());};
+    int64_t slot=-1;
     for(uint32_t frame=1;!frames||frame<=uint32_t(frames);frame++){
         auto start=Clock::now();
         int n=frame==1&&!restored?2:substeps;
+        if(!frames){
+            slot=max(slot+1,(max<int64_t>(0,wall()-began)+interval-1)/interval);
+            const int64_t wanted=10+8*slot-int64_t(grids.front()->steps);
+            n=wanted<=0?0:int(min<int64_t>(wanted,frame==1&&!restored?10:wanted>800?160:16));
+        }
         for(int i=0;i<n;i++)turn();
         const bool shadows=decks&&std::getenv("PERI_CAST")&&std::atoi(std::getenv("PERI_CAST"))==1;
         Vec star=sun;
@@ -788,6 +798,10 @@ int main(int argc,char** argv){
         if(decks)grids.back()->section(payload);
         if(gyres)Gyres{*grids.front(),*grids.back(),*material}.pack(payload);
         double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        if(!frames){
+            const int64_t early=began+slot*interval-wall();
+            if(early>0)std::this_thread::sleep_for(std::chrono::milliseconds(early));
+        }
         uint32_t header[]={magic,uint32_t(channel),frame,uint32_t(payload.size()*4),
             uint32_t(grids.front()->steps),uint32_t(ms*1000),uint32_t(dt),uint32_t(interval)};
         if(std::fwrite(header,sizeof(header),1,stdout)!=1||
@@ -796,11 +810,6 @@ int main(int argc,char** argv){
         if(frames)std::fprintf(stderr,"channel %u frame %u step %u cells %zu %.2f ms\n",channel,frame,header[4],payload.size(),ms);
         if(path&&(!interval||frame%4==1||frame==uint32_t(frames))&&!save())
             std::fprintf(stderr,"Could not persist channel %d\n",channel);
-        if(interval>0&&(!frames||frame<uint32_t(frames))){
-            due+=std::chrono::milliseconds(interval);
-            std::this_thread::sleep_until(due);
-            if(Clock::now()-due>std::chrono::seconds(1))due=Clock::now();
-        }
     }
     return 0;
 }

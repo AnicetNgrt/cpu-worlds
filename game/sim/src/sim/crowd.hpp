@@ -50,7 +50,7 @@ struct Life {
     static constexpr float cell=2.3f;
     static int hash(int x,int y,int z){return int((Key(x)*73856093u ^ Key(y)*19349663u ^ Key(z)*83492791u)&(bins-1));}
     static int zone(float v){return int(std::floor(v/cell));}
-    Life(const Network& n,unsigned seed):net(n),rng{seed},concourse(n),boarding(net.road.size(),-1),heads(bins,-1),entrances(net.out.size(),-100){
+    Life(const Network& n,unsigned seed,int begin):net(n),rng{seed},concourse(n),boarding(net.road.size(),-1),heads(bins,-1),entrances(net.out.size(),-100),clock(begin){
         stats.network=net.hash;stats.seed=seed;
         for(Key line=0;line<n.rail.size();++line){
             lines.emplace_back(n,n.rail[line]);
@@ -78,9 +78,10 @@ struct Life {
                 float shift=rng.u();
                 awake=(shift<.68f?2340.f:shift<.88f?12500.f:22900.f)+1010*rng.gauss();
             }else awake=22000*rng.u();
-            indoor.push({step(awake>=0?awake:awake+28500),id,home});
+            indoor.push({begin+step(awake>=0?awake:awake+28500),id,home});
         }
     }
+    template<class Book> void keep(Book& b){b(rng,stats,concourse,indoor,travelling,wagons,boarding,entrances,clock);}
     void depart(const Event& event){
         auto& r=residents[event.id];
         Key dest=r.home;

@@ -17,6 +17,7 @@ struct Concourse {
     struct FileQueue {
         int next=-1;
         std::deque<Key> waiting[2];
+        template<class Book> void keep(Book& b){b(next,waiting[0],waiting[1]);}
     };
     struct Bay {
         Point o,along,outside;
@@ -24,6 +25,7 @@ struct Concourse {
         float gate,height,streetSide,lip;
         std::array<FileQueue,6> doors{};
         int admitted=0;
+        template<class Book> void keep(Book& b){for(auto& d:doors)b(d);b(admitted);}
         Point point(float s,float d,float h=0)const{return o+along*s+outside*d+Point{0,h,0};}
     };
     const Network& net;
@@ -61,6 +63,9 @@ struct Concourse {
                 }
             }
         }
+    }
+    template<class Book> void keep(Book& b){
+        b(bays,rank,boarded,alighted,arrivals,moves,denied,worstDoor,shortestDwell,maxMotion,longest,diversions);
     }
     template<class P> void enter(P& t,int clock){
         auto station=byLift[t.lane];

@@ -226,11 +226,12 @@ struct Jets {
         }
         if(inverse)for(int i=0;i<w;++i)p[i]=p[i]*(1.f/w);
     }
-    void invert(){
+    // Solves (laplacian - kappa2) f = source over the sphere, f is left in 'spectrum'.
+    template<class Source> void solve(Source source){
         #pragma omp parallel for schedule(static)
         for(int y=0;y<h;++y){
             Mode* row=spectrum.data()+w*y;
-            for(int x=0;x<w;x++)row[x]={state[y*w+x].q-band[y].coriolis,0};
+            for(int x=0;x<w;x++)row[x]={source(x,y),0};
             fft(row,false);
         }
         // Adjacent independent modes vectorize. Fewer barriers than a
@@ -249,6 +250,17 @@ struct Jets {
         }
         #pragma omp parallel for schedule(static)
         for(int y=0;y<h;++y)fft(spectrum.data()+y*w,true);
+    }
+    // What rises in one place sinks in another, within about a deformation radius: the smooth part of that size is taken out,
+    // and over the whole planet nothing is left. The tops of the clouds rise where the air rises and make it rise. Without
+    // this whole regions sank together, and after an hour the planet was one pale haze.
+    void subside(){
+        solve([&](int x,int y){return convective[y*w+x];});
+        #pragma omp parallel for schedule(static)
+        for(int z=0;z<count;++z)convective[z]+=kappa2*spectrum[z].a;
+    }
+    void invert(){
+        solve([&](int x,int y){return state[y*w+x].q-band[y].coriolis;});
         #pragma omp parallel for schedule(static)
         for(int y=0;y<h;++y){
             const auto m=band[y];

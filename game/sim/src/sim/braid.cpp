@@ -2,9 +2,7 @@
 // reads a camera, nor does it request data from any render job.
 #include "near-gravity.hpp"
 #include <random>
-#include <chrono>
 #include <cstdio>
-#include <thread>
 #include <cstdlib>
 #include <stdexcept>
 #include <limits>
@@ -107,9 +105,10 @@ struct Sheet {
     }
     void save(const char* file){
         uint64_t hash=digest(s);
-        FILE* p=std::fopen("braid.tmp","wb");
+        const std::string temp=std::string(file)+".next";
+        FILE* p=std::fopen(temp.c_str(),"wb");
         if(!p||std::fwrite(&s,sizeof(s),1,p)!=1||std::fwrite(&hash,8,1,p)!=1||
-           std::fclose(p)!=0||std::rename("braid.tmp",file)!=0)
+           std::fclose(p)!=0||std::rename(temp.c_str(),file)!=0)
             throw std::runtime_error("Writing ice state failed");
     }
     void sample(Packet& a)const{
@@ -147,48 +146,25 @@ struct Sheet {
 }
 #ifndef BRAID_LIBRARY
 using namespace braid;
+// braid COUNT FIRST STATE   writes the ice at step FIRST and the steps after it to stdout, one for each time it is read; COUNT 0 ends never.
+// Goes on after the step in the file STATE when there is one, and saves there. Without a clock of its own: the publisher takes each step when it is due.
 int main(int argc,char** argv){
-    using clock=std::chrono::steady_clock;
-    const bool live=argc==1;
-    const int steps=live?0:std::atoi(argv[1]);
-    const int emit=argc>2?std::atoi(argv[2]):1;
+    if(argc!=4)return 2;
+    const int64_t steps=std::atoll(argv[1]),first=std::atoll(argv[2]);
+    if(steps<0||first<1||first>=UINT32_MAX)return 2;
     static Sheet model;
     static Packet frame;
-    if(argc>3)model.duration=std::atof(argv[3]);
-    if(argc>4)model.omega=std::atof(argv[4]);
-    if(argc>5)model.epsilon=std::atof(argv[5]);
-    if(argc>6)model.passes=std::atoi(argv[6]);
-    if(!live&&(steps<1||emit<1||model.duration<=0||model.duration>160||
-            model.passes<1||model.passes>12))return 2;
     if(std::abs(freq*freq-gm/(ring*ring*ring))>1.e-20)return 3;
-    if(!std::getenv("OMP_NUM_THREADS"))omp_set_num_threads(2);
-    sizes.set(std::getenv("BRAID_SPEC")?std::atoi(std::getenv("BRAID_SPEC")):2);
-    if(live){
-        if(!model.restore("braid-live.bin")&&!model.restore("braid-seed.bin"))return 4;
-    }else if(argc>7){
-        if(!model.restore(argv[7]))return 5;
-    }else model.reset();
-    auto start=clock::now(),due=start;
-    uint64_t hits=model.s.collisions;
-    for(int64_t i=1;live||i<=steps;i++){
+    sizes.set(2);
+    if(std::FILE* f=std::fopen(argv[3],"rb")){
+        std::fclose(f);
+        if(!model.restore(argv[3]))return 4;
+    }else{model.reset();model.s.seconds=(first-1)*dt;model.gravity();}
+    for(int64_t i=1;!steps||i<=steps;i++){
         model.step();
-        if(i%emit==0||(!live&&i==steps)){
-            model.sample(frame);
-            if(std::fwrite(&frame,sizeof(frame),1,stdout)!=1||std::fflush(stdout)!=0)return 6;
-        }
-        if(live){
-            if(i%48==0)model.save("braid-live.bin");
-            due+=std::chrono::milliseconds(500);
-            auto now=clock::now();
-            if(due<now-std::chrono::milliseconds(700))due=now;
-            std::this_thread::sleep_until(due);
-        }
+        model.sample(frame);
+        if(std::fwrite(&frame,sizeof(frame),1,stdout)!=1||std::fflush(stdout)!=0)return 6;
+        if(frame.header.epoch%64==0||i==steps)model.save(argv[3]);
     }
-    double elapsed=std::chrono::duration<double>(clock::now()-start).count();
-    auto& h=frame.header;
-    std::fprintf(stderr,"%.4f ms/step %llu hits peak overlap %.6g Q %.4f contrast %.4f rms-z %.4f orbit %.3f\n",
-        1000*elapsed/steps,(unsigned long long)(model.s.collisions-hits),model.maxOverlap,
-        h.stability,h.contrast,h.rmsHeight,h.seconds*freq/(2*pi));
-    model.save("braid-offline.bin");
 }
 #endif

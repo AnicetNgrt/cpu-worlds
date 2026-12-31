@@ -5,11 +5,9 @@
 #include "../render/kestrel-state.hpp"
 #include "../render/ephemeris.hpp"
 #include <array>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#include <thread>
 #include <unistd.h>
 namespace kestrel {
 constexpr double G=6.67430e-11,dt=2.;
@@ -28,32 +26,14 @@ struct Illumination {
     }
 };
 struct SolarClock {
-    double epoch=0,origin=0;
-    bool live=false;
-    static constexpr double lead=.65; // server/kestrel.mjs Track.accept
-    static double unixNow(){
-        return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    }
-    void align(double endpoint,double now){
-        if(live)epoch=(now-origin)+lead-endpoint/rate;
-    }
-    bool open(bool realtime,double endpoint){
+    double epoch=0;
+    bool open(){
         if(!ephemeris::enabled())return true;
-        auto number=[](const char* key,double& value){
-            const char* text=std::getenv(key);
-            if(!text||!*text)return false;
-            char* end=nullptr;
-            value=std::strtod(text,&end);
-            return end&&!*end&&std::isfinite(value);
-        };
-        if(realtime&&number("PERI_ORIGIN_MS",origin)&&origin>0){
-            origin*=.001;live=true;
-            align(endpoint,unixNow());
-            return true;
-        }
-        // A replay epoch is the gateway worldSecond at SI model time
-        // zero. It must remain identical across checkpoint continuations.
-        return number("PERI_SOLAR_EPOCH",epoch)&&std::abs(epoch)<1.e10;
+        const char* text=std::getenv("PERI_SOLAR_EPOCH");
+        if(!text||!*text)return false;
+        char* end=nullptr;
+        epoch=std::strtod(text,&end);
+        return !*end&&std::isfinite(epoch)&&std::abs(epoch)<1.e10;
     }
     Illumination at(double seconds)const{
         if(!ephemeris::enabled())return {{star,1.,.00465},{star,0.,.00465}};
@@ -120,7 +100,8 @@ struct System{
     uint32_t seed=140827;
     double seconds=0;
     double uniform(){return sample(seed++);}
-    void init(){
+    /** So that LAST is the last tick before the first one that is published. */
+    void init(uint32_t last){
         const XYZ normal=XYZ{.21,.813,.45}.norm();
         const XYZ ex=normal.cross({0,0,1}).norm(),ey=normal.cross(ex);
         auto& a=rock[0];auto& b=rock[1];
@@ -155,8 +136,9 @@ struct System{
         for(int i=0;i<vents;i++)ventsIn[i].init(i);
         // Preheat through two rotations without borrowing time from the
         // binary. Start publishing only after the dust reservoir is filled.
+        tick=last-knots-8;seconds=span*tick;
         for(int i=-16000;i<0;i++){
-            double t=i*dt;
+            double t=seconds+i*dt;
             const Basis spin[2]={{0,t},{1,t}};
             auto lamps=solar.at(t);
             for(auto& j:ventsIn)j.heat(lamps.irradiance(spin[j.host].world(j.normal)));
@@ -370,35 +352,23 @@ void persist(const char* path,const System& sim){
     if(!out||std::fwrite(&sim,sizeof(sim),1,out)!=1||std::fclose(out)||std::rename(tmp.c_str(),path))std::exit(13);
 }
 }
+// kestrel COUNT FIRST STATE   writes the bodies at tick FIRST and the ticks after it to stdout, one for each time it is read; COUNT 0 ends never.
+// Goes on after the tick in the file STATE when there is one, and saves there. Without a clock of its own: the publisher takes each tick when it is due.
 int main(int argc,char** argv){
     using namespace kestrel;
-    using Clock=std::chrono::steady_clock;
-    const char* path=std::getenv("KESTREL_CHECKPOINT");
-    const int limit=argc>1?std::atoi(argv[1]):0;
-    const int skip=argc>2?std::max(1,std::atoi(argv[2])):1;
-    System sim;
-    bool loaded=path&&restore(path,sim);
-    const double endpoint=(loaded?sim.seconds:(knots+8)*span)+span;
-    if(!solar.open(!limit,endpoint)){
-        std::fprintf(stderr,"Kestrel needs the gateway PERI_ORIGIN_MS or an explicit PERI_SOLAR_EPOCH.\n");
+    if(argc!=4)return 2;
+    const int64_t limit=std::atoll(argv[1]),first=std::atoll(argv[2]);
+    if(limit<0||first<=knots+8||first>=UINT32_MAX)return 2;
+    if(!solar.open()){
+        std::fprintf(stderr,"Kestrel needs PERI_SOLAR_EPOCH, the second of the world at its tick 0.\n");
         return 14;
     }
-    if(!loaded)sim.init();
-    auto next=Clock::now();
-    for(int i=0;!limit||i<limit;i++){
-        auto begin=Clock::now();
-        if(solar.live)solar.align(sim.seconds+span,SolarClock::unixNow());
+    static System sim;
+    if(!restore(argv[3],sim))sim.init(uint32_t(first-1));
+    for(int64_t i=1;!limit||i<=limit;i++){
         sim.advance();
-        if(!(i%skip)){
-            auto data=sim.capture();
-            data.simMs=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
-            if(std::fwrite(&data,sizeof(data),1,stdout)!=1||std::fflush(stdout)!=0)return 5;
-        }
-        if(path&&(!(sim.tick%12)||i+1==limit))persist(path,sim);
-        if(!limit){
-            next+=std::chrono::milliseconds(250);
-            std::this_thread::sleep_until(next);
-        }
+        const auto data=sim.capture();
+        if(std::fwrite(&data,sizeof(data),1,stdout)!=1||std::fflush(stdout)!=0)return 5;
+        if(sim.tick%64==0||i==limit)persist(argv[3],sim);
     }
-    return 0;
 }

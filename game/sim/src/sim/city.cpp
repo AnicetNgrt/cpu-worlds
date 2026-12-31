@@ -3,6 +3,7 @@
 #include "crowd.hpp"
 #include "street.hpp"
 #include "ferry.hpp"
+#include "restart.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
@@ -97,11 +98,12 @@ struct Town {
     Life life;
     Sound sea;
     std::vector<Stamp> people;
-    Town(Key seed,Key place):net(place),cars(net,seed+0xa8715),sky(net),life(net,seed),sea(net){
+    Town(Key seed,Key place,int begin):net(place),cars(net,seed+0xa8715),sky(net),life(net,seed,begin),sea(net){
         life.stats.city=place;
         for(auto& line:net.rail)std::cerr<<"route "<<line.distance.back()<<" m "<<line.platforms<<" stations\n";
         std::cerr<<"network "<<net.out.size()<<" "<<net.road.size()<<" "<<net.hash<<" homes "<<life.stats.inhabitants<<" jobs "<<life.stats.workers<<"\n";
     }
+    template<class Book> void keep(Book& b){b(cars,life);}
     void step(){
         cars.advance(life.clock,life.stats);
         life.advance();
@@ -148,17 +150,27 @@ int main(int argc,char** argv){
     auto init=Clock::now();
     auto arg=[&](int i,unsigned fallback){return i<argc?unsigned(std::stoul(argv[i])):fallback;};
     unsigned count=arg(1,0),millis=arg(2,500),first=arg(3,1),seed=arg(4,190741),warm=arg(5,1340);
-    if(!first||warm>100000||millis>90000||first>50000000)return 2;
-    Town city(seed,arg(6,1));
+    // The number at which the town begins its life. Trains, ferries and aircraft go by the clock, so they are where they would be in a town that began at 1
+    const unsigned born=arg(8,1);
+    first=std::max(first,born);
+    if(!born||warm>100000||millis>90000||first>50000000)return 2;
+    const std::string file=argc>7?argv[7]:"";
+    Town city(seed,arg(6,1),4*int(born-1));
+    peri::restart::Title title{0x31544943,1,arg(6,1),seed,warm,city.net.hash};
     auto built=Clock::now();
     std::cerr<<"built "<<std::chrono::duration<double>(built-init).count()<<"\n";
-    for(unsigned j=0;j<warm*8u+(first-1)*4u;++j)city.step();
+    const unsigned kept=peri::restart::load(file,title,city);
+    if(kept)first=std::max(first,kept+1);
+    else for(unsigned j=0;j<warm*8u;++j)city.step();
+    for(unsigned j=4*std::max(born,kept);j<4*first;++j)city.step();
     auto origin=Clock::now();
     std::cerr<<"warm "<<std::chrono::duration<double>(origin-built).count()<<"\n";
     for(unsigned i=0;!count||i<count;++i){
         unsigned seq=i+first;
         if(millis)std::this_thread::sleep_until(origin+std::chrono::milliseconds(uint64_t(i)*millis));
         city.publish(seq,(seq-1)*.5,i<2||i%120==0||i+1==count);
+        title.sequence=seq;
+        if(seq%64==0||i+1==count)peri::restart::save(file,title,city);
         if(count&&i+1==count)break;
         for(int j=0;j<4;++j)city.step();
     }

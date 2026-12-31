@@ -64,7 +64,7 @@ template<class Model> inline unsigned recover(Model& model,const std::string& pa
 }
 template<class Model> inline void save(const Model& model,const std::string& path,unsigned seed,unsigned sequence){
     if(path.empty())return;
-    std::string temporary=path+".writing";
+    std::string temporary=path+".next";
     File file(std::fopen(temporary.c_str(),"wb+"),&std::fclose);
     if(!file)throw std::runtime_error("no solver checkpoint destination");
     Checkpoint h=checkpoint(Model::channel,seed);
@@ -105,7 +105,10 @@ template<class Model> int runModel(int argc,char** argv){
     if(!first)first=last+1;
     if(!first||first==0xffffffffu||limit>0xffffffffu-first)throw std::runtime_error("model sequence overflows");
     if(!last)last=1;
-    for(;last<first;last++)model.advance(last);
+    while(last<first){
+        model.advance(last);
+        if(++last%16==0)save(model,path,seed,last); // hours of work, and somebody may stop it
+    }
     auto until=Clock::now();
     std::fprintf(stderr,"S%u ready %u seed %u cells %d threads %d %.3fs\n",channel,first,seed,count,omp_get_max_threads(),
                  std::chrono::duration<double>(until-tic).count());

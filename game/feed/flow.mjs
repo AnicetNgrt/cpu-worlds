@@ -61,6 +61,8 @@ function report(port){
     for(const row of reports)for(const h of row.slice(-3))s.write(h)
   },()=>report(port))
 }
+// After a change to another VM its first volume may be one we have, or the one before. Numbers further back than a minute (they count ms) are another world, and that one is shown
+const known=(i,h)=>{const n=reports[i].at(-1),d=n&&(h.readUInt32LE(8)-n.readUInt32LE(8))|0;return n&&d<=0&&d>-60000}
 function store(i,h,v){
   const file=key(i,v.id)
   writeFileSync(file+'.tmp',v.raw,{mode:0o600})
@@ -117,7 +119,7 @@ function attach(i){
             last=decode(h,packet,last)
             outlets[i]?.end(h,last.raw)
             h.writeUInt32LE(Math.round(performance.now()-start),44)
-            store(i,h,last)
+            if(!known(i,h))store(i,h,last)
             if(guard.finish(h.readUInt32LE(28),h.readUInt32LE(44))){
               console.warn('Restoring delayed volume channel',i)
               return s.destroy()

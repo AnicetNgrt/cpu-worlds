@@ -1,0 +1,17 @@
+{
+ "PERI_CAST": "1",
+ "PERI_CLOUDS": "1",
+ "PERI_COMPACT": "1",
+ "PERI_CRYO": "1",
+ "PERI_DECKS": "1",
+ "PERI_FILAMENT": "1",
+ "PERI_GUSTS": "1",
+ "PERI_GYRES": "1",
+ "PERI_LIGHTNING": "1",
+ "PERI_MAGMA": "1",
+ "PERI_OVAL": "1",
+ "PERI_PARCELS": "1",
+ "PERI_SOLAR": "0",
+ "PERI_SURF": "1",
+ "PERI_TRAVEL": "1"
+}

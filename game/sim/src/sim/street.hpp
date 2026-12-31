@@ -122,6 +122,7 @@ struct Traffic {
         }
         stats.road=fleet.size();
     }
+    template<class Book> void keep(Book& b){b(rng,fleet,sorted,gates,turns,parcels);}
     void append(std::vector<Stamp>& out)const{
         for(auto& c:fleet){
             float offset=1.935f;
