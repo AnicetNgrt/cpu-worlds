@@ -551,12 +551,16 @@ subprocess.run(['sudo', 'sysctl', '-q', 'kernel.perf_event_paranoid=1'])  # lets
 cpu = dict(map(str.strip, l.split(':', 1)) for l in open('/proc/cpuinfo') if ':' in l)
 cpu = f"{cpu.get('model name')} family {cpu.get('cpu family')} model {cpu.get('model')} stepping {cpu.get('stepping')} x{os.cpu_count()}"
 Player.take_over()
-born = {'like': subprocess.run(['sh', '-c', LIKE], capture_output=True, text=True).stdout.splitlines(), 'host': address.rsplit(':', 1)[0], 'cores': 1 if Player.all else cores()}
+born = {'like': subprocess.run(['sh', '-c', LIKE], capture_output=True, text=True).stdout.splitlines(), 'host': address.rsplit(':', 1)[0]}
+tested = None  # what cores() has just said, for the next question
 worked = float(os.environ.get('CPUW_WORKED') or time.time())  # when this VM last had work
 while True:
-    job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, **born)
+    job = say('/next', code=CODE, players={sha: p.towns for sha, p in Player.all.items()}, started=float(os.environ.get('CPUW_STARTED') or 0) or None, cpu=cpu, cores=tested, **born)
+    tested = None
     prepare(job)
-    if job.get('wait'):
+    if job.get('test'):
+        tested = cores()
+    elif job.get('wait'):
         if time.time() - worked > job.get('stay', IDLE):
             why = 'no work'
             break

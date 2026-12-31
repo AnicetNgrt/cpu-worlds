@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""benchmark/test.py   tries the rules of the keeper and of the queue, without a VM. It takes seconds and ends with an error if one does not hold."""
+import collections, hashlib, importlib.util, os, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+os.environ['CPUW_BENCH'] = HOME = tempfile.mkdtemp()
+sys.dont_write_bytecode = True
+
+
+def sha(name):
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+# The keeper: which language is built for which version, and when it joins the round. The round is on r, players have r.
+with open(f'{HERE}/run') as f:
+    run = {'__name__': 'run', '__file__': f'{HERE}/run'}
+    exec(compile(f.read().split("if sys.argv[1:] != ['keep']")[0], 'run', 'exec'), run)
+LANGUAGES, MINE = ('blood', 'odin'), 'own1'  # MINE: the newest commit of each language's own code
+order = {'r': 1, 'a': 2, 'b': 3}  # versions, the oldest first
+
+
+def turn(what, does, joins, checks=(), asks='', built=None, building=None, first=0, broken=(), rests=(), wrong='', flies=LANGUAGES, live='r', on='r'):
+    """One turn of Releases. checks: [version, passed], the newest first."""
+    did, joined = [], []
+    checks = [{'commit': v, 'code': v, 'passed': passed, 'trial': False, 'against': 'r', 'pictures': None, 'flown': 0, 'of': 250, 'died': [], 'once': [], 'notes': None, 'cost': None, 'asked': 1, 'answered': time.time() if passed is not None else None, 'program': v} for v, passed in checks]
+    state = {'round': {'commit': on, 'code': on, 'program': 'cpp', 'ports': {l: MINE for l in flies}}, 'programs': {'cpp': 'cpp', **{l: 'old' for l in flies}}, 'first': first, 'broken': list(broken), 'rests': list(rests)}
+
+    def line(private, do, *rest, **said):
+        if do == 'want':
+            joined.append(next(l for l in said['programs'] if l != 'cpp'))
+        elif do == 'rest':
+            did.append(f'{rest[0]} rests')
+        return checks if do == 'checks' else state
+    run.update(line=line, settings=lambda: {'BUILDER_VM': 'b', 'BENCH_CHECK_VM': 'c', 'BENCH_VM': 'q', 'BENCH_BROKEN': wrong, **{f'BENCH_BUILD_VM_{l.upper()}': l for l in LANGUAGES}},
+               boat=lambda *a, **k: f'{{"version":"{live}","since":"2000"}}\n\n{asks}' if 'turns-link' in a[-1] else '', code=lambda c: c, port=lambda l: MINE, maps=lambda *a: [], stop=lambda vm, l, *a: did.append(f'stop {l}'),
+               git=lambda *a, **k: ''.join(f'ports/{l}/build.sh\n' for l in LANGUAGES) if a[0] == 'ls-files' else str(order.get(a[-1], 1)) if '--format=%ct' in a else 'x', print=lambda *a, **k: None, BUILT='')
+    keeper = run['Releases']()
+    keeper.main, keeper.answer, keeper.tell, keeper.ours, keeper.building = lambda p: None, lambda *a: None, lambda *a: None, lambda c: True, dict(building or {})
+    keeper.built = {f'{l} r': [MINE, 'old'] for l in LANGUAGES} if built is None else built
+    keeper.begin = lambda name, do, *a: did.append(' '.join([name, *(x for x in a[1:3] if isinstance(x, str) and x not in name.split())])) or True
+    keeper.turn()
+    assert (sorted(did), sorted(joined)) == (sorted(does), sorted(joins)), f'{what}: it does {did} and {joined} join, but should do {does} and {joins} join'
+
+
+old = {'blood r': [MINE, 'old'], 'odin r': [MINE, 'old']}
+new = {**old, 'odin r': ['own0', 'new']}  # built from another commit, and not the newest
+turn('all is done', [], [])
+turn('a new program waits for the first pass', ['odin r'], [], built=new, first=300)
+turn('it joins after the first pass', ['odin r'], ['odin'], built=new)
+turn('it joins at once if the one that flies draws most flights wrong', ['odin r'], ['odin'], built=new, first=300, broken=['odin'])
+turn('it joins at once if its bytes are the same', ['odin r'], ['odin'], built={**old, 'odin r': ['own0', 'old']}, first=300)
+turn('a language that is wrong rests', ['odin rests'], [], wrong=f'odin={MINE}')
+turn('its next program joins at once', [], ['odin'], built={**old, 'odin r': ['own2', 'new']}, wrong=f'odin={MINE}', rests=['odin'], first=300)
+turn('a round has just begun: what is built joins, also from an older commit, and the newest is built', ['odin r'], ['blood', 'odin'], built=new, flies=(), first=1000)
+turn('no language is built for a version that is being checked', ['sheets a r'], [], checks=[('a', None), ('r', True)], asks='1 a.ask\n')
+turn('the versions that passed come next, the first of them first', ['blood a', 'odin a'], [], checks=[('b', True), ('a', True), ('r', True)])
+turn('then the last one', ['blood b', 'odin b'], [], checks=[('b', True), ('a', True), ('r', True)], built={**old, 'blood a': [MINE, 'x'], 'odin a': [MINE, 'x']})
+turn('a round that has just begun does not wait for the build of another version', ['stop blood', 'odin r'], [], checks=[('a', True), ('r', True)], built={}, building={'blood': 'a'}, flies=())
+turn('a build for a version that nobody will have ends', ['stop blood', 'odin a'], [], checks=[('a', True), ('r', True)], building={'blood': 'b'})
+
+# The queue, with two flights that need no town
+spec = importlib.util.spec_from_file_location('line', f'{HERE}/line.py')
+line = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(line)
+for folder, names in (('flights', 'fg'), ('views', '1234')):
+    os.makedirs(f'{HOME}/{folder}')
+    for n in names:
+        with open(f'{HOME}/{folder}/{"views-" * (folder == "views")}{n}', 'wb') as f:
+            f.write(sha(n).encode() * 460)
+open(f'{HOME}/towns', 'w').close()
+db, queue = line.database(), line.Queue.__new__(line.Queue)
+queue.broken = lambda *a: None
+
+
+def check(version, trial=False):
+    line.check({'commit': version, 'committed': 1, 'code': version, 'program': sha(version), 'asked': time.time(), 'maps': [], 'against': 'none', 'trial': trial})
+
+
+def fly(vm, answer=lambda flight: {'marks': ['1'], 'pictures': 30}, holds=(), over=True):
+    """This VM takes a run of a check and answers. Gives the version and the flight."""
+    now, runs = time.time(), queue.pick(db, {sha(v): [] for v in holds}, vm, True, None)
+    if not runs:
+        return None
+    r = runs[0]
+    db.execute("update run set state='running', vm=?, heard=? where flight=? and language=? and n=?", (vm, now, r['flight'], r['language'], r['n']))
+    db.execute('insert or ignore into vm(name, first, heard) values(?,?,?)', (vm, now, now))
+    db.execute('insert into handed(job, at, flight, language, n, vm) values(?,?,?,?,?,?)', (f'{vm}-{now}', now, r['flight'], r['language'], r['n'], vm))
+    if over:
+        queue.take(db, {k: r[k] for k in ('flight', 'language', 'n', 'key', 'program', 'track')}, f'{vm}-{now}', {'noise': 0, **answer(r['flight'])}, 1, vm, b'', '', now)
+    return db.execute('select name from version where id=?', (r['n'],)).fetchone()['name'], r['flight']
+
+
+def found(version):
+    return next(c for c in line.checks(db) if c['commit'] == version)
+
+
+check('t', trial=True), check('a'), check('b')
+assert collections.Counter(fly(f'vm{i}', over=False)[0] for i in range(6)) == {'a': 3, 'b': 3}, 'two checks share the VMs evenly'
+assert fly('holds', holds=['b'], over=False)[0] == 'b', 'a VM stays with the version whose program it holds'
+assert [fly(f'more{i}', over=False)[0] for i in range(5)].count('t') == 0 and fly('last', over=False)[0] == 't', 'a trial comes last'
+db.execute("update run set state='done'")
+check('c')
+assert len([fly(f'c{i}') for i in range(6)]) == 6 and (found('c')['flown'], found('c')['of'], found('c')['passed']) == (6, 6, True), 'the views count in a check'
+check('d')
+while found('d')['passed'] is None:
+    assert fly(f'd{time.time()}', lambda flight: {'error': 'a view without numbers was drawn'} if flight == 'views-3' else {'marks': ['1'], 'pictures': 30}), 'somebody flies what is left'
+assert found('d')['passed'] is False and [d['flight'] for d in found('d')['died']] == ['views-3'], 'a view that must be refused and is drawn makes the answer no'
+
+# Which VMs go back: name, share of its cores, host
+now = time.time()
+line.tools(wanted=20)
+
+
+def place(vms, first=now - 5000):
+    db.execute('delete from vm')
+    db.executemany('insert into vm(name, first, heard, cores, tested, host, result) values(?,?,?,?,?,?,?)', [(name, first, now, cores, now, host, now) for name, cores, host in vms])
+    return sorted(name for name, *_ in vms if queue.poor(db, db.execute('select * from vm where name=?', (name,)).fetchone(), now))
+
+
+good = [(f'g{i}', 0.99, f'h{i}') for i in range(20)]
+assert place([*good, ('bad', 0.7, 'x'), ('so', 0.85, 'y')]) == ['bad', 'so'], 'VMs with too few cores go back'
+assert place([*good[:16], *((f'b{i}', 0.5 + i / 100, 'x') for i in range(4))]) == ['b0', 'b1'], 'the worst go first, and enough stay'
+assert place([*good[:12], ('bad', 0.5, 'x')]) == [], 'nobody goes while too few work'
+assert place([*good[:4], *((f'n{i}', 0.85, f'n{i}') for i in range(20)), ('bad', 0.7, 'x')], first=now - 60) == ['bad'], 'the limit is lower while good places are short'
+db.executemany('insert into unused(at, flight, language, n, vm, how) values(?,?,?,?,?,?)', [(now - 9000, 'f', 'cpp', 0, 'old', 'stolen')] * 3)
+assert place([*good, ('old', 0.93, 'x'), ('here', 0.94, 'x'), ('better', 0.96, 'x'), ('other', 0.93, 'y')]) == ['here', 'old'], 'nobody stays on a host that took many runs today, unless it is good now'
+place([*good[:17], ('bad', 0.5, 'x')])
+db.executemany('insert into vm(name, first, heard, cores, tested, host) values(?,?,?,?,?,?)', [(name, now - 60, now, cores, now, name) for name, cores in (('new', 0.6), ('new2', 0.99), ('new3', 0.99))])
+assert [queue.poor(db, db.execute('select * from vm where name=?', (n,)).fetchone(), now) for n in ('bad', 'new', 'new2')] == [False, True, False], 'who flies waits until new VMs have flown, a new one goes at once'
+print('all rules hold')

@@ -9,7 +9,7 @@ line.py check                  queues a version of the game to be flown once, ah
 line.py checks                 what became of the last ones
 line.py want                   queues what is missing of a round, or starts one. JSON on stdin
 line.py worker                 worker.py beside this file is the one that VMs work with from now on
-line.py state                  one line of JSON: runs waiting, running and done, VMs, seconds of work left
+line.py state [WANTED]         one line of JSON: runs waiting, running and done, VMs, seconds of work left. WANTED: how many VMs there should be now
 line.py library LANGUAGE NAME  the C library of the VM that built a program: that of the C++ program is the one that every VM must have
 line.py alarm WHY              what the page says is wrong ("" when it is over)
 line.py back VM...             their VMs stand on hosts of the live game and are deleted: their runs wait again
@@ -46,11 +46,12 @@ RIGHT = (0.02, 2, 4, 0.05)
 ODD = 0.1  # of a flight's runs in one language may have wrong pictures, and one may in any case. They never count for its speed and are flown again
 PAIR = 2  # right runs that a flight needs in a language before it has a speed
 PRICE = 0.2  # dollars for one VM and hour
-CORES = 0.7  # a new VM that gets less of its cores goes back before it does any work,
-CROWD = 4  # and so does one on a host that already has this many of ours: they would take the time from each other.
-CHANGE = 2  # At most this many times as many go back as stay. The rest stay, whatever they get
-BUSY = 0.3  # a host that spoilt this share of the runs on it in the last half hour, and 3 at least, does so again: measured 43 of 100 in the half hour after. All others together lose 8 to 15
-ALONE = 0.5  # The same for those that find only one to three of ours: one VM on each host is best, but many at work are better
+CORES = 0.9, 0.8  # A VM that gets less than this share of its cores in the test of worker.py goes back. Measured in 4 hours: 29 of 100 runs are lost to the host below 0.8, 7 below 0.9, 2 above.
+# The second counts while fewer than one in GOOD of the new places have the first
+GOOD = 4
+CROWD = 4  # A new VM goes back too when its host already has this many of ours: they would take the time from each other,
+BUSY = 21600, 3, 0.2, 0.95  # and any VM on a host that took so many runs and such a share of them in the last hours, unless the test finds this much there now
+STAND = 0.9  # No VM goes back when fewer than this share of those wanted would be left, and those with the least go first
 START = 60, 9  # seconds that a program needs to get ready, and for each town besides: measured 50 to 80 with none, 230 to 270 with 22. A VM does not change to what others will be done with sooner
 FIRST = 20  # while more first runs than this wait, no VM takes a repeat that could do one of them sooner than those that are there already
 AHEAD = 2  # Every flight gets its first run in all languages, then its second, and so on. A VM goes this many runs ahead before it changes towns
@@ -102,7 +103,7 @@ def database():
         create index if not exists result_vm on result(vm, at, n);
         create index if not exists result_took on result(language, flight, took);
         create index if not exists result_timed on result(flight, took) where n >= 0;
-        create table if not exists vm(name text primary key, first real, heard real, left real, started real, cpu text, host text, cores real, back int default 0, ahead text, checker int, step text, result real);
+        create table if not exists vm(name text primary key, first real, heard real, left real, started real, cpu text, host text, cores real, tested real, back int default 0, ahead text, checker int, step text, result real);
         create table if not exists unused(at real, flight text, language text, n int, key text, vm text, how text, numbers text);
         create table if not exists handed(job text, at real, flight text, language text, n int, vm text, ended real, how text);
         create index if not exists unused_key on unused(key);
@@ -460,6 +461,8 @@ def state(db):
     now = time.time()
     vms = db.execute('select count(*) from vm where left is null and heard > ?', (now - SILENT,)).fetchone()[0]
     gone = [r[0] for r in db.execute('select name from vm where left > ?', (now - 7200,))]
+    spoilt, good = (db.execute(f'select count(*) from {what} and at > ?', (now - 900,)).fetchone()[0] for what in ("unused where how='stolen'", 'result where n >= 0'))
+    back = db.execute('select count(*) from vm where back=1 and left > ?', (now - 900,)).fetchone()[0]
     ended = collections.Counter()  # why VMs ended themselves in the last 10 minutes, see leave() in worker.py
     for why, in db.execute("select iif(left - heard > ?, 'silent', substr(step, 8)) from vm where left > ? and (left - heard > ? or step like 'ended: %')", (SILENT, now - 600, SILENT)):
         ended[why.strip().splitlines()[-1]] += 1
@@ -487,7 +490,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'ended': ended, 'plugs': plugs, 'first': first, 'programs': programs, 'broken': broken, 'rests': rests, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'lost': [round(100 * spoilt / max(1, spoilt + good), 1), back], 'ended': ended, 'plugs': plugs, 'first': first, 'programs': programs, 'broken': broken, 'rests': rests, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -886,10 +889,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Queue.last = now
         if 'host' in say:
             say['host'] = ':'.join(say['host'].split(':')[:4])  # the same for all VMs of one machine, see benchmark/run
-        new = 'cores' in say and not db.execute('select 1 from vm where name=? and (cores is not null or first < ?)', (vm, now - 300)).fetchone()  # it asks for work for the first time
-        db.execute('''insert into vm(name, first, heard, started, cpu, host, cores) values(?,?,?,?,?,?,?) on conflict(name) do update set heard=excluded.heard, left=null,
-                   started=coalesce(started, excluded.started), cpu=coalesce(cpu, excluded.cpu), host=coalesce(host, excluded.host), cores=coalesce(cores, excluded.cores)''',
-                   (vm, now, now, say.get('started'), say.get('cpu'), say.get('host'), say.get('cores')))
+        db.execute('''insert into vm(name, first, heard, started, cpu, host) values(?,?,?,?,?,?) on conflict(name) do update set heard=excluded.heard, left=null,
+                   started=coalesce(started, excluded.started), cpu=coalesce(cpu, excluded.cpu), host=coalesce(host, excluded.host)''', (vm, now, now, say.get('started'), say.get('cpu'), say.get('host')))
+        if say.get('cores') is not None:
+            db.execute('update vm set cores=?, tested=? where name=?', (say['cores'], now, vm))
         if self.path != '/result' and db.execute('select 1 from vm where name=? and back=2', (vm,)).fetchone():  # see back()
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
@@ -934,13 +937,13 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if db.execute('select 1 from vm where name=? and back=3', (vm,)).fetchone():
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False, 'why': 'there are too many VMs'}
-        if new and self.poor(db, say, now):
-            db.execute('update vm set left=?, back=1 where name=?', (now, vm))
-            return {'go': False}
         if db.execute('select 1 from vm where name=? and coalesce(started, first) < ?', (vm, now - LIFE + LAST)).fetchone():
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
-        if not checker and self.robbed(db, vm, now):
+        me = db.execute('select * from vm where name=?', (vm,)).fetchone()
+        if me['tested'] is None or db.execute("select 1 from unused where vm=? and how='stolen' and at > ?", (vm, me['tested'])).fetchone():
+            return {'test': True, **said}  # a new VM, and one whose host has just spoilt a run
+        if not checker and self.poor(db, me, now):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
             return {'go': False}
         last = db.execute('select how, ended from handed where vm=? and ended is not null order by ended desc limit 3', (vm,)).fetchall()
@@ -982,11 +985,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
         me = db.execute('select * from vm where name=?', (vm,)).fetchone()
         lately = (db.execute('select max(asked) from version').fetchone()[0] or 0) > now - STAY
         if me['checker']:
-            if not lately or (me['started'] or 0) < now - YOUNG:
+            if not lately or (me['started'] or 0) < now - YOUNG or (me['cores'] or 0) < CORES[0]:
                 db.execute('update vm set checker=null where name=?', (vm,))
                 return False
             return True
-        if not lately or (me['started'] or 0) < now - YOUNG / 2 or (me['cores'] or 0) < 0.9 or ' family 26 ' not in (me['cpu'] or ''):
+        if not lately or (me['started'] or 0) < now - YOUNG / 2 or (me['cores'] or 0) < CORES[0] or ' family 26 ' not in (me['cpu'] or ''):
             return False
         have = [host for host, in db.execute('select host from vm where checker=1 and left is null and heard > ?', (now - SILENT,))]
         if len(have) >= WARM or me['host'] in have or ' model 2 ' not in me['cpu'] and db.execute("select 1 from run where state='waiting' and language != 'check' limit 1").fetchone():
@@ -1008,31 +1011,28 @@ class Queue(http.server.BaseHTTPRequestHandler):
             if tried and deaths(db, tried['id'])[1]:
                 return {}
             if states != ['done']:
-                slow = (me['cores'] or 0) < 0.9 or ' family 26 ' not in (me['cpu'] or '')  # these only when nobody better came for a minute
+                slow = (me['cores'] or 0) < CORES[0] or ' family 26 ' not in (me['cpu'] or '')  # these only when nobody better came for a minute
                 if slow and now < next_['at'] + 60 or db.execute("select count(*) from vm where (ahead=? or checker=1) and left is null and heard > ? and not (? and name in (select vm from handed where ended is null and language != 'check'))", (next_['commit'], now - SILENT, next_['program'] is not None)).fetchone()[0] >= CHECKERS:  # once it can be flown, those that are still busy with a run do not count
                     return {}
             db.execute('update vm set ahead=? where name=?', (next_['commit'], vm))
         return {'ahead': next_}
 
-    def poor(self, db, say, now):
-        """Whether this new VM has a bad place. In the round of 97 VMs 24 stood on two hosts, and none of those was ready after 20 minutes."""
-        here = 'left is null and heard > ? and name != ?'
-        crowd = db.execute(f"select count(*) from vm where host=? and host != '' and {here}", (say['host'], now - SILENT, say['vm'])).fetchone()[0]
-        came = dict(db.execute('select back, count(*) from vm where first > ? group by 1', (now - 900,)).fetchall())  # of late: else one hour of good places allows hundreds of bad ones to be changed at once
-        most = CHANGE if say['cores'] < CORES or crowd >= CROWD or self.busy(db, say['host'], now) else ALONE if crowd else 0
-        return came.get(1, 0) < most * max(25, came.get(0, 0))
+    def poor(self, db, me, now):
+        """Whether this VM has a bad place and may go. Of those that have flown STAND of the wanted stay, and those with the least of their cores go first. A new one costs less: for it the new ones count too."""
+        here = 'left is null and heard > ?'
+        came = [c for c, in db.execute('select cores from vm where first > ? and cores is not null', (now - 900,))]  # as good as they are now, and that is after the first test for most
+        least = CORES[len(came) > 9 and sum(c >= CORES[0] for c in came) * GOOD < len(came)]
+        crowd = me['result'] is None and db.execute(f"select count(*) from vm where host=? and name != ? and {here}", (me['host'], me['name'], now - SILENT)).fetchone()[0] >= CROWD
+        if me['cores'] >= least and not crowd and not (me['cores'] < BUSY[3] and self.busy(db, me['host'], now)):
+            return False
+        others = [c for c, in db.execute(f'select coalesce(cores, 1) from vm where {here} and (result is not null or ?)', (now - SILENT, me['result'] is None))]
+        return sum(c < me['cores'] for c in others) < len(others) - STAND * tools().get('wanted', 0)
 
     def busy(self, db, host, now):
         """Whether others on this host take too much of it, see BUSY."""
         here = 'at > ? and vm in (select name from vm where host=?)'
-        good, bad = (db.execute(f'select count(*) from {what} and {here}', (now - 1800, host)).fetchone()[0] for what in ('result where n >= 0', "unused where how='stolen'"))
-        return host != '' and bad > 2 and bad > BUSY * (good + bad)
-
-    def robbed(self, db, vm, now):
-        """Whether the host took too much from this VM's last two runs, or from the last one and from others there. Those do not count, so another VM does better. At most one in twenty leaves within 5 minutes."""
-        last = [how for how, in db.execute("select how from (select at, 0 as how from result where vm=? and n >= 0 union all select at, 1 from unused where vm=? and how='stolen') order by at desc limit 2", (vm, vm))]
-        gone = db.execute('select count(*) from vm where back=1 and left > ? and left > first + 60', (now - 300,)).fetchone()[0]
-        return last[:1] == [1] and (last == [1, 1] or self.busy(db, db.execute('select host from vm where name=?', (vm,)).fetchone()[0], now)) and gone * 20 < db.execute('select count(*) from vm where left is null and heard > ?', (now - SILENT,)).fetchone()[0]
+        good, bad = (db.execute(f'select count(*) from {what} and {here}', (now - BUSY[0], host)).fetchone()[0] for what in ('result where n >= 0', "unused where how='stolen'"))
+        return bool(host) and bad >= BUSY[1] and bad >= BUSY[2] * (good + bad)
 
     def mine(self, db, run, vm):
         """The run as the queue knows it, if this VM may still bring its result."""
@@ -1303,6 +1303,8 @@ if __name__ == '__main__':
     elif do == 'worker':
         print(json.dumps(tools(worker=put(f'{os.path.dirname(os.path.abspath(__file__))}/worker.py', 'programs'))))
     elif do == 'state':
+        if rest:
+            tools(wanted=int(rest[0]))
         print(json.dumps(state(database())))
     elif do == 'library':
         library(*rest)
