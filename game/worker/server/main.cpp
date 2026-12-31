@@ -263,7 +263,7 @@ int main(int argc,char** argv){
             if(fd<0)continue;
             int one=1;
             setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));
-            puller::knock(fd);
+            puller::knock(fd,61); // a way that is cut for less than a minute: the pictures go on with the state of the world that is here
             if(puller::reach(fd,a->ai_addr,a->ai_addrlen,{10,0})){
                 SSL *s=SSL_new(ctx);
                 SSL_set_fd(s,fd);

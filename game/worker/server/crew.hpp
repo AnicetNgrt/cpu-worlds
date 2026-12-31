@@ -40,8 +40,8 @@ public:
     std::function<void(Piece &)> done; // on the thread that drew the last tile
   };
 
-  Crew(unsigned threads, Work w) : work(std::move(w)) {
-    for (unsigned k = 0; k < threads; k++) hands.emplace_back([this, k] { hand(!k); });
+  Crew(unsigned threads, Work w) : work(std::move(w)), took(threads) {
+    for (unsigned k = 0; k < threads; k++) hands.emplace_back([this, k] { hand(!k, took[k]); });
   }
   ~Crew() {
     { std::lock_guard l(gate); over = true; }
@@ -93,6 +93,13 @@ public:
     wake.notify_all();
     return true;
   }
+  // Seconds since the tile was taken that is being drawn for the longest time, or the change to the next picture begun.
+  double longest() {
+    std::lock_guard l(gate);
+    int64_t first = 0;
+    for (const int64_t t : took) if (t && (!first || t < first)) first = t;
+    return first ? double(clock(CLOCK_MONOTONIC) - first) * 1e-6 : 0;
+  }
 
 private:
   Work work;
@@ -104,6 +111,7 @@ private:
   unsigned busy = 0, packing = 0; // threads
   int64_t idle = 0;
   bool over = false;
+  std::vector<int64_t> took; // of each thread: since when it draws, 0: it does not
   std::vector<std::thread> hands;
 
   static int64_t clock(clockid_t c) { timespec t; clock_gettime(c, &t); return t.tv_sec * 1000000ll + t.tv_nsec / 1000; }
@@ -119,26 +127,27 @@ private:
   }
 
   // turns: changes to the next picture. Always the same thread does, for each that ever did would keep a team of its own for it.
-  void hand(bool turns) {
+  void hand(bool turns, int64_t &since) {
     std::shared_ptr<Piece> mine;
     std::unique_lock l(gate);
     for (;;) {
       if (turns && !over && !line.empty() && line.front()->of != at && !busy) {
         const Shown p = line.front()->of;
         busy = 1, at.reset(); // so nobody begins a tile meanwhile, also not of the picture before
+        since = clock(CLOCK_MONOTONIC);
         l.unlock();
         const bool ok = work.turn(*p);
         l.lock();
-        busy = 0, at = p, good = ok;
+        since = 0, busy = 0, at = p, good = ok;
         wake.notify_all();
         continue; // its pieces may have been taken back meanwhile, and nobody else changes to the next picture
       }
       if (over) return;
       if (line.empty() || line.front()->of != at) {
         mine.reset();
-        const int64_t since = clock(CLOCK_MONOTONIC);
+        const int64_t from = clock(CLOCK_MONOTONIC);
         wake.wait(l);
-        idle += clock(CLOCK_MONOTONIC) - since;
+        idle += clock(CLOCK_MONOTONIC) - from;
         continue;
       }
       const auto next = pick(mine.get());
@@ -147,7 +156,7 @@ private:
       if (!k) a->drawn = good, a->idle = idle, idle = 0;
       if (a->next == a->tiles()) line.erase(next);
       const bool draw = a->drawn;
-      ++busy;
+      ++busy, since = clock(CLOCK_MONOTONIC);
       l.unlock();
       if (!k) work.begun(*a);
       const int64_t began = clock(CLOCK_THREAD_CPUTIME_ID);
@@ -157,6 +166,7 @@ private:
       }
       l.lock();
       a->cpu += clock(CLOCK_THREAD_CPUTIME_ID) - began;
+      since = 0;
       if (!--busy) wake.notify_all();
       if (--a->left) continue;
       ++packing;

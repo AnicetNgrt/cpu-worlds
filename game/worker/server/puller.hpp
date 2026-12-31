@@ -3,15 +3,16 @@
 #include "crew.hpp"
 #include "pieces.hpp"
 #include "strip.hpp"
+#include "stand.hpp"
 namespace puller {
 struct Picture {uint32_t number=0,view=0;picture_state::Stamp world{};Camera camera;};
 using Crew=crew::Crew<Picture,peri_glow::Grid>;
 
 // A machine that stood still or was cut off can miss that the other side has ended the connection, and would wait for ever. So a silent
-// connection is knocked at: one that is gone answers at once, and after 11 s without an answer it counts as gone. With something still on its
-// way the system does not knock but sends again, each time after twice the wait, for many minutes. So that too ends after 10 s (`silent`, ms).
-static void knock(int fd){
-    const int on=1,idle=5,every=2,times=3,silent=10000;
+// connection is knocked at: one that is gone answers at once, and after `gone` seconds without an answer it counts as gone. With something still
+// on its way the system does not knock but sends again, each time after twice the wait, for many minutes. So that too ends then (`silent`, ms).
+static void knock(int fd,int gone=11){
+    const int on=1,idle=5,every=2,times=(gone-idle)/every,silent=1000*gone;
     setsockopt(fd,IPPROTO_TCP,TCP_USER_TIMEOUT,&silent,sizeof silent);
     setsockopt(fd,SOL_SOCKET,SO_KEEPALIVE,&on,sizeof on);
     setsockopt(fd,IPPROTO_TCP,TCP_KEEPIDLE,&idle,sizeof idle);
@@ -142,6 +143,7 @@ public:
         if(where.ss_family==AF_INET)reinterpret_cast<sockaddr_in&>(where).sin_port=htons(port);
         else reinterpret_cast<sockaddr_in6&>(where).sin6_port=htons(port);
     }
+    double longest(){return crew.longest();}
     void rest(){if(world.due())crew.rest([this]{world.settle();});}
 };
 
@@ -153,7 +155,7 @@ static void work(SSL* s,int cores){
     if(SSL_write(s,hello,sizeof hello)!=sizeof hello)return;
     Puller puller(world,cores);
     std::atomic<bool> over{false};
-    std::thread rest([&]{while(!over){this_thread::sleep_for(chrono::milliseconds(200));puller.rest();if(!world.good())shutdown(SSL_get_fd(s),SHUT_RDWR);}});
+    std::thread rest([&]{while(!over){this_thread::sleep_for(chrono::milliseconds(200));stand::watch(puller.longest());puller.rest();if(!world.good())shutdown(SSL_get_fd(s),SHUT_RDWR);}});
     for(world_line::Event e;world_line::receive(s,&e.q,sizeof e.q)&&e.q.magic==world_line::magic&&!e.q.cams&&e.q.tiles<=1u<<20;){
         e.body.resize(e.q.tiles);
         if(!world_line::receive(s,e.body.data(),int(e.q.tiles)))break;
