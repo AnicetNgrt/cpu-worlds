@@ -175,9 +175,16 @@
                 float(time),float(a.ang),0.f,a.velocity.unit().single(),float(a.stretch));
             if(index==parcels.size())continue;
             lighting.resize(parcels.size());
+            // Only what stands between this puff and the sun, or round it, can shade it.
+            int shades[capacity],number=0;
+            const double reach=a.radius*std::max(1.,a.stretch);
+            for(int j=0;j<packets;++j)if(i!=j){
+                const D gap=clouds[j].center-a.center;const double wide=reach+clouds[j].radius*std::max(1.,clouds[j].stretch),forth=gap.scalar(sun);
+                if(clouds[j].density>0.&&forth>-wide&&gap.scalar(gap)-forth*std::max(0.,forth)<wide*wide)shades[number++]=j;
+            }
             lighting.back().init(a,sun,daylight,[&](D p){
                 double optical=0.;
-                for(int j=0;j<packets;++j)if(i!=j)optical+=incident[j].optical(p);
+                for(int j=0;j<number;++j)optical+=incident[shades[j]].optical(p);
                 return optical;
             });
             D origin{view.nearEye[0]*1.e6,view.nearEye[1]*1.e6,view.nearEye[2]*1.e6};

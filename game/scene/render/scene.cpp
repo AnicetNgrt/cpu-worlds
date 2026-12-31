@@ -1485,7 +1485,7 @@ void renderStrided(const Camera& c,int left,int rightEdge,int y0,int y1,uint8_t*
             if(lineInFront)thread->draw(x,y,d,color,depth,charts.lens[0]);
             if(cableFront&&trunk.fill)trunk.finish(color,depth);
             for(int i=front-1;i>=0;i--)atmosphere(i,dust);
-            if(eruptions)eruptions->draw(x,y,d,width,depth,color,weather[eruptions->body()]);
+            if(eruptions){const int id=eruptions->body();eruptions->draw(x,y,d,width,depth,color,weather[id],marine,*charts.lens[id].cam);}
             if(lofted&&c.nearBody==3)lofted->molten(x,y,d,width,color,depth);
             if(lofted)lofted->draw(x,y,d,width,color,depth);
             // Clip the local mist against opaque depth, then composite

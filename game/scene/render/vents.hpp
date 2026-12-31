@@ -257,7 +257,7 @@ struct Eruptions {
 #endif
 #include "ventpool.hpp"
 #include "ashstack.hpp"
-    IN_ROCKS void draw(int x,int y,V d,F width,F depth,V& color,const Weather& atmosphere)const
+    IN_ROCKS void draw(int x,int y,V d,F width,F depth,V& color,const Weather& atmosphere,pelagic::Beam& beams,const Camera& camera)const
 #ifdef PART_ROCKS
     {
         const auto& bin=tiles[(y/binHeight)*stride+x/binWidth];
@@ -438,7 +438,7 @@ struct Eruptions {
             group.source=group.source+body*mass;
         }
         layers.accept(group);
-        layers.finish(color,depth,d,width,atmosphere);
+        layers.finish(color,depth,d,width,atmosphere,beams,camera,x,y);
     }
 #else
     ;

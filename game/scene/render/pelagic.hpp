@@ -3775,15 +3775,20 @@ struct Beam {
     // A close surface, ship or spray clips the optical transfer at its
     // own true distance. Neighboring rays share only short pressure
     // integrals. All knots use the current pressure and subframe time.
-    struct ShortPath {
-        static constexpr int pitch=12,rowPitch=8,levels=61;
+    // Smoke has no hard edge: it takes the same knots on to far, each step a little longer than the one before.
+    template<int far> struct Path {
+        static constexpr int pitch=12,rowPitch=8,even=61,levels=even+far;
         static constexpr int block=(lanes-1-(lanes-1+pitch-1)/pitch)*pitch;
         static constexpr float step=0.0000860000f;
         static constexpr float one=0.0000390000f,two=0.0000840000f;
         static constexpr int spread=24;
         static constexpr float middle=one+two+(spread-2)*step;
         static constexpr float coarse=0.0001570000f;
-        static constexpr float last=middle+(levels-spread)*coarse;
+        static constexpr float rim=middle+(even-spread)*coarse,growth=.05f;
+        static constexpr float last=rim+coarse*far*(1.f+growth*far);
+        static constexpr float knot(int i){
+            return i==0?0.f:i==1?one:i<=spread?one+two+(i-2)*step:i<=even?middle+(i-spread)*coarse:rim+coarse*(i-even)*(1.f+growth*(i-even));
+        }
 
         static_assert(block>=lanes);
         static_assert(sizeof(Flux)==5*lanes*sizeof(float));
@@ -3810,8 +3815,8 @@ struct Beam {
                         for(;i<count;i++)at[i+1]=q;
                         break;
                     }
-                    const float step=i==0?one:i==1?two:i<spread?ShortPath::step:coarse;
-                    F s=i==0?.5f*one:i==1?one+.5f*two:i<spread?one+two+(i-1.5f)*step:middle+(i-spread+.5f)*coarse;
+                    const float step=i==0?one:i==1?two:i<spread?Path::step:i<even?coarse:knot(i+1)-knot(i);
+                    F s=i==0?.5f*one:i==1?one+.5f*two:i<spread?one+two+(i-1.5f)*step:i<even?middle+(i-spread+.5f)*coarse:.5f*(knot(i)+knot(i+1));
                     V pos=air.p+d*s;
                     F height=ray.height(pos,s),radius=air.R+height;
                     V n=pos*(1.f/radius);
@@ -3836,14 +3841,17 @@ struct Beam {
         Line buffer[2][4096/block+2];
         void forget(){for(auto& row:buffer)for(auto& line:row)line.key=-1;}
         static inline F stride(F i){
-            return sel(i<1.f,F(one),sel(i<2.f,F(two),sel(i<spread,F(step),F(coarse))));
+            const F close=sel(i<1.f,F(one),sel(i<2.f,F(two),sel(i<spread,F(step),F(coarse))));
+            if constexpr(far==0)return close;
+            else return sel(i<even,close,coarse*(1.f+growth*(2.f*(i-even)+1.f)));
         }
         inline Flux cut(const Medium& air,const Camera& cam,int x,int y,F depth){
             depth=hi(depth,0.f);
             int k=x/block,j=y/rowPitch;
             F z=sat(depth*(1.f/one))+sat((depth-one)*(1.f/two))
                 +hi(0,lo(float(spread-2),(depth-(one+two))*(1.f/step)))
-                +hi(0,lo(float(levels-spread),(depth-middle)*(1.f/coarse)));
+                +hi(0,lo(float(even-spread),(depth-middle)*(1.f/coarse)));
+            if constexpr(far>0)z=z+lo(float(far),(sqrtF(1.f+4.f*growth*hi(0.f,depth-rim)*(1.f/coarse))-1.f)*(.5f/growth));
             F iz=lo(levels-1,floorF(z));
             int bound=1;
             F col,u;
@@ -3902,17 +3910,22 @@ struct Beam {
             return {energy,mix(s0,s1,w),hi(0,channel(4)-adjustment)};
         }
     };
+    using ShortPath=Path<0>;
+    using LongPath=Path<90>;
     Kept<ShortPath> near;
+    Kept<LongPath> veil;
+    bool soft=false;      // what stands at the end of this ray is smoke
     IN_AIR void resolve(const Medium& air,const Camera& c,int x,int y,V d,F pixel,
         F start,F finish,F center,F lower,F chord,F impact,F depth,V& clouds,F& clear,F& range)
 #ifdef PART_AIR
     {
         if(c.nearBody==0&&air.volume.fresh&&c.w<=4096){
-            F amount=mask(smooth(ShortPath::last,ShortPath::last*0.800000f,depth),
+            const float reach=soft?LongPath::last:ShortPath::last;
+            F amount=mask(smooth(reach,reach*0.800000f,depth),
                     (finish>start)&(start<F(.0000001f)));
             if(any(amount>0.f)){
-                if(!near)near.take();
-                auto q=near->cut(air,c,x,y,sel(amount>0.f,depth,F(0)));
+                const auto cut=[&](auto& path){if(!path)path.take();return path->cut(air,c,x,y,sel(amount>0.f,depth,F(0)));};
+                auto q=soft?cut(veil):cut(near);
                 if(any((amount<1.f)&(finish>start)))
                     transport(air,c,x,y,d,pixel,start,finish,center,lower,chord,impact,depth,clouds,clear,range);
                 auto blend=[&](auto a,auto b){

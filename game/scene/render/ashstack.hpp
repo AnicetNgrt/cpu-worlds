@@ -42,18 +42,20 @@
             hits.push_back({color,center,variance,alpha,weight});
             pass=pass*tr;
         }
-        void finish(V& color,F depth,V d,F width,const Weather& medium){
+        void finish(V& color,F depth,V d,F width,const Weather& medium,pelagic::Beam& beams,const Camera& camera,int x,int y){
             if(hits.empty())return;
             V result(0);
             F norm=0;
+            beams.soft=true;
             for(const auto& hit:hits){
                 if(!any(hit.weight>0.f))continue;
                 V local=hit.value;
                 F front=lo(depth,hit.position*1.e-6f);
-                medium.apply(d,front,width,local,F(1));
+                medium.apply(d,front,width,local,F(1),&beams,&camera,x,y);
                 result=result+local*hit.weight;
                 norm=norm+hit.weight;
             }
+            beams.soft=false;
             color=color*pass+result*((1-pass)/hi(.000001f,norm));
         }
     };
