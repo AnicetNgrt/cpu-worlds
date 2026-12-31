@@ -16,7 +16,8 @@
 #include "planet-air.hpp"
 #include "voxel.hpp"
 #include "cells.hpp"
-#include "cyclone.hpp"
+#include "climate.hpp"
+#include "marine.hpp"
 #include "cloudstep.hpp"
 #include "daylight.hpp"
 #include "ringshine.hpp"
@@ -120,17 +121,9 @@ struct Weather {
             F h=sat((altitude-inner)/(outer-inner));
             V point=p+offset;
             F cap=smooth(0,.21f,h)*smooth(1,.61f,h);
-            F density;
-            if(id==0){
-                met::Column meridian;meridian.prepare(p,V(0),0);
-                Cyclone eddy;eddy.prepare(p,offset,0,0,meridian.centre());
-                auto field=met::Marine::read(tau,meridian.centre(),altitude,true);
-                density=eddy.shape(field,h,p,point);
-            }else{
-                auto field=met::planet(id,tau,norm(p),altitude);
-                F transmission=1;
-                density=stratus(p,h,field.liquid,1,1,transmission,1);
-            }
+            auto field=met::planet(id,tau,norm(p),altitude);
+            F transmission=1;
+            F density=stratus(p,h,field.liquid,1,1,transmission,1);
             auto weather=crystals(p);
             F thermals=weather.advect(p,57.f);
             density=density+(id==4?.236f:.52f)*thermals+(id==4?.171f:.281f)*weather.advect(p+V(thermals*.37f,0,thermals)*(1.f/148.f),148.f);
