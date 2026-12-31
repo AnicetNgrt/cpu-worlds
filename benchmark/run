@@ -239,7 +239,7 @@ class Releases:
             if c['code'] == now['code']:
                 break
             newer += [c] if c['passed'] is not False else []
-        wanted = [now['commit']] * (now['commit'] == live or not any(c['passed'] for c in newer)) + [c['commit'] for c in newer if c['passed']][:1] + [c['commit'] for c in newer if not c['passed']][:1]
+        wanted = [now['commit']] * (now['commit'] == live or not target or not any(c['passed'] for c in newer)) + [c['commit'] for c in newer if c['passed']][:1] + [c['commit'] for c in newer if not c['passed']][:1]
         for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'}:
             if f'BENCH_BUILD_VM_{l.upper()}' not in private:
                 continue
