@@ -31,7 +31,7 @@ LANGUAGES = {  # what each program is made of; every one starts again when C++ c
     'ftlc': [*GAME, 'ports/ftlc'],
     'odin': [*GAME, 'ports/odin', 'ports/translate'],
     'rattle': [*GAME, 'ports/rattle', 'ports/translate'],
-    'blood': [*GAME, 'ports/blood'],
+    'blood': [*GAME, 'ports/blood', 'ports/translate'],
 }
 PICTURES = 30  # timed in each run, spread over the flight's 720
 PIECE = 180  # pictures of a film that one run draws; the pieces are joined when all are there. Not under 153: until the game is repaired, the clouds of Vesper are wrong in the flight after one that ends before that
