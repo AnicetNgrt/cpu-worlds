@@ -65,6 +65,7 @@ class Function:
         for b in f['blocks']:
             for op in b['ops']:
                 op['to'] = op.pop('dsts', None) or ([op['dst']] if op.get('dst', -1) >= 0 else [])
+        self.turns()
         self.graph()
         self.chains()
         self.lookups()
@@ -73,6 +74,22 @@ class Function:
         self.masks()
         self.addresses()
         self.where()
+
+    def turns(self):
+        """The sine and the cosine of one number come from one call, as g++ does it."""
+        for b in self.blocks.values():
+            made = {}
+            for op in b['ops']:
+                what = op.get('symbol')
+                if op['op'] == 'call' and what in ('sin', 'cos', 'sinf', 'cosf') and len(op['to']) == 1 and self.types[op['to'][0]] == ('f32' if what[3:] else 'f64'):
+                    pair = made.setdefault(what[3:] + str(op['args']), {})
+                    pair.setdefault(what[:3], op)
+                    if len(pair) == 2:
+                        first = next(iter(pair.values()))
+                        first.update(op='sincos', to=pair['sin']['to'] + pair['cos']['to'])
+                        op['op'] = 'gone'
+                        made.pop(what[3:] + str(op['args']))
+            b['ops'] = [op for op in b['ops'] if op['op'] != 'gone']
 
     # ---- The shape of the code: dominators and loops
     def graph(self):
@@ -527,6 +544,8 @@ class Function:
             return f'stb({v(0)}, {v(1)})' if f == 'i1' else f'st::<{rust(self.kind(args[1]))}>({v(0)}, {v(1)})'
         if c == 'copy':
             return v(0)
+        if c == 'sincos':
+            return f'sine_cosine{"_f32" if self.kind(args[0]) == "f32" else ""}({v(0)})'
         if c in ('call', 'calli'):
             return f"@c{op['name']}@(" + ', '.join(self.value(a, usual(m) if m and f == 'i1' else None) for a in args for m, f in [parts(self.kind(a))]) + ')'
         if c == 'ptradd':
@@ -590,6 +609,10 @@ class Function:
             at = f'{int(args[2][2]) % n}usize' if args[2][0] == 'k' else f'{self.value(args[2])} as usize'
             if e == 'i1':
                 return f'{{ let k = (({at}) & {n - 1}usize) as u32; Mask::<i{w}, {n}>::from_bitmask(({v(0)}.to_bitmask() & !(1u64 << k)) | (({self.value(args[1])} as u64) << k)) }}'
+            if args[2][0] != 'k' and BITS[e] in (32, 64):  # by way of the stack, the vector would be read back before the new lane has reached the memory
+                k = f'u{BITS[e]}'
+                ramp = ', '.join(f'{i}{k}' for i in range(n))
+                return f'Simd::<{k}, {n}>::from_array([{ramp}]).simd_eq(sp::<{k}, {n}>({self.value(args[2])} as {k} & {n - 1}{k})).select(sp::<{u}, {n}>({self.value(args[1])}), {v(0)})'
             return f'ins({v(0)}, {self.value(args[1])}, {at})'
         if c == 'shuffle' and 16 in (n, parts(self.kind(args[0]))[0]):
             return self.mixed(op, w, op['mask'])
@@ -738,7 +761,7 @@ class Function:
             text = f'near2i({x}{"" if a[0] == "r" and a[1] in self.whole else ".trunc()"})' if self.close else f'{"x86_whole" if a[0] == "r" and a[1] in self.whole else "x86_f32_i32s"}({x})'
             return text if BITS[e] == 32 else f'{text}.cast::<{u}>()'
         if c == 'fptosi.x86':
-            return f'x86_{f}_{e}{"s" if n else ""}({x})'
+            return f'd2i({x})' if n and (f, e) == ('f64', 'i32') else f'x86_{f}_{e}{"s" if n else ""}({x})'
         if c == 'bitcast':
             if f == 'i1' and m == 16 and not n:
                 a, b = self.each(lambda: self.value(args[0]))
@@ -807,6 +830,13 @@ class Function:
             x[0] += f'.wrapping_add({BITS[parts(self.kind(args[2]))[1]]}u64)'
         lanes = lambda text: '{ ' + ' '.join(f'let a{i} = {y}.to_array();' for i, y in enumerate(x)) + ' av([' + ', '.join(re.sub(r'\$(\d)', lambda m: f'a{m[1]}[{j}]', text) for j in range(n)) + ']) }'
         if c in ('memcpy', 'memmove', 'memset'):
+            size = re.fullmatch(r'(\d+)(u64)?', x[2])
+            size = int(size[1]) if size else 0
+            if c == 'memcpy' and size in (16, 24, 40, 48, 56, 72):
+                # Mostly points, stored number by number just before. A wider read would have to wait until all of them have reached the memory.
+                return f'{{ let (to, from) = ({x[0]}, {x[1]}); ' + ' '.join(f'st::<f64>(to.wrapping_add({k}u64), ld::<f64>(from.wrapping_add({k}u64)));' for k in range(0, size, 8)) + ' }'
+            if 0 < size < 256 and c != 'memmove':  # the library's fill takes a loop for 9 to 16 bytes, its copy one from 129
+                return {'memcpy': 'copy_all', 'memset': 'fill_all'}[c] + f'::<{size}>({x[0]}, {x[1]})'
             return {'memcpy': 'copy', 'memmove': 'shift', 'memset': 'fill'}[c] + f'({x[0]}, {x[1]}, {x[2]} as u64)'
         if c in ('sqrt', 'floor', 'ceil', 'ftrunc', 'round', 'fabs'):
             return f'{x[0]}.{dict(fabs="abs", ftrunc="trunc").get(c, c)}()'
@@ -1070,7 +1100,7 @@ class Function:
         if self.room:
             size, align = self.room
             more = align if align > 64 else 0
-            self.say(f'let mut room: MaybeUninit<Room<{size + more}>> = MaybeUninit::uninit();')  # here, because what is declared in a block ends with it
+            self.say(f'let mut room: MaybeUninit<{"Room" if align > 16 else "Small"}<{size + more}>> = MaybeUninit::uninit();')  # here, because what is declared in a block ends with it
             self.say('let room: u64 = ' + (f'(room.as_mut_ptr() as usize as u64).wrapping_add({align - 1}u64) & !{align - 1}u64;' if more else 'room.as_mut_ptr() as usize as u64;'))
         for r in sorted(self.outside):
             make = lambda: (self.type(r), self.value(['k', self.types[r], '0'], self.wide.get(r)))
@@ -1094,7 +1124,7 @@ class Function:
         return '\n'.join(self.out) + '\n'
 
 
-WRITES = re.compile(r'\b(st|stb|storem|storec|storec16|scatter|copy|shift|fill)(::<[^(]*>)?\(|Atomic|atomic|@c|stop\(')
+WRITES = re.compile(r'\b(st|stb|storem|storec|storec16|scatter|copy|copy_all|shift|fill|fill_all)(::<[^(]*>)?\(|Atomic|atomic|@c|stop\(')
 
 
 def later(lines):
@@ -1221,7 +1251,7 @@ def short(unit):
     found = {}
     for name, text in re.findall(r'^\w+ <(pxc\d+)>:\n((?:.+\n)+)', code, re.M):
         text = ' '.join(re.sub(r'^\s*\w+:|0x', '', line).strip() for line in text.splitlines()[:5])
-        if re.match(r'mov\s+%fs:0,%rax lea\s+\w+\(%rax\),%rax R_X86_64_TPOFF32\s+\S+ ret\b', text):
+        if re.match(r'mov\s+%fs:0,%rax (lea\s+\w+\(%rax\),%rax R_X86_64_TPOFF32|add\s+0\(%rip\),%rax\s+#[^:]*R_X86_64_GOTTPOFF)\s+\S+ ret\b', text):
             found[name] = 'own'
         elif re.match(r'mov\s+%rdi,%rax ret\b', text):
             found[name] = 'same'

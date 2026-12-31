@@ -10,6 +10,9 @@ use core::simd::{LaneCount, Lanes, Mask, MaskElement, MaskLanes, Select, Simd, S
 // ---- Memory
 #[repr(align(64))]
 pub struct Room<const N: usize>(pub [MaybeUninit<u8>; N]);
+/// The stack is aligned to 16 anyway. For more, the compiler has to align each room at run time.
+#[repr(align(16))]
+pub struct Small<const N: usize>(pub [MaybeUninit<u8>; N]);
 #[inline(always)]
 pub fn ld<T: Copy>(p: u64) -> T { unsafe { (p as usize as *const T).read_unaligned() } }
 #[inline(always)]
@@ -22,13 +25,18 @@ pub fn stb(p: u64, v: bool) { st::<u8>(p, v as u8) }
 pub fn bc<A: Copy, B: Copy>(a: A) -> B { unsafe { core::mem::transmute(a) } }
 #[inline(always)]
 pub fn copy(to: u64, from: u64, n: u64) { unsafe { core::ptr::copy_nonoverlapping(from as usize as *const u8, to as usize as *mut u8, n as usize) } }
+/// The same for a fixed number of bytes: as one value, for which the compiler picks a few moves
+#[inline(always)]
+pub fn copy_all<const N: usize>(to: u64, from: u64) { st::<[u8; N]>(to, ld::<[u8; N]>(from)) }
+#[inline(always)]
+pub fn fill_all<const N: usize>(to: u64, v: u8) { st::<[u8; N]>(to, [v; N]) }
 #[inline(always)]
 pub fn shift(to: u64, from: u64, n: u64) { unsafe { core::ptr::copy(from as usize as *const u8, to as usize as *mut u8, n as usize) } }
 #[inline(always)]
 pub fn fill(to: u64, v: u8, n: u64) { unsafe { core::ptr::write_bytes(to as usize as *mut u8, v, n as usize) } }
 
 // ---- The place of this thread's variables of C++. Asked for once in each thread, since C++ is 50 cycles away.
-unsafe extern "C" { fn px_thread() -> u64; }
+unsafe extern "C" { fn px_thread() -> u64; fn sincos(x: f64, s: u64, c: u64); fn sincosf(x: f32, s: u64, c: u64); }
 #[thread_local]
 static OWN: Table<1>;
 #[cold]
@@ -36,6 +44,20 @@ static OWN: Table<1>;
 fn ask() -> u64 { unsafe { let own = px_thread(); st::<u64>(&raw const OWN as usize as u64, own); own } }
 #[inline]
 pub fn thread() -> u64 { let own = unsafe { ld::<u64>(&raw const OWN as usize as u64) }; if own != 0u64 { own } else { ask() } }
+#[inline(always)]
+pub fn sine_cosine(x: f64) -> (f64, f64) {
+    let mut both: MaybeUninit<Small<16>> = MaybeUninit::uninit();
+    let at = both.as_mut_ptr() as usize as u64;
+    unsafe { sincos(x, at, at.wrapping_add(8u64)); }
+    (ld(at), ld(at.wrapping_add(8u64)))
+}
+#[inline(always)]
+pub fn sine_cosine_f32(x: f32) -> (f32, f32) {
+    let mut both: MaybeUninit<Small<8>> = MaybeUninit::uninit();
+    let at = both.as_mut_ptr() as usize as u64;
+    unsafe { sincosf(x, at, at.wrapping_add(4u64)); }
+    (ld(at), ld(at.wrapping_add(4u64)))
+}
 
 // ---- Lanes. A mask is as wide as what it was compared from, and changes its width where it meets another.
 #[inline(always)]
@@ -129,6 +151,33 @@ pub fn whole2i<const N: usize>(t: Simd<f32, N>) -> Simd<u32, N> where LaneCount<
 pub fn i2near<const N: usize>(x: Simd<i32, N>) -> Simd<f32, N> where LaneCount<N>: SupportedLaneCount { bc::<Simd<i32, N>, Simd<f32, N>>(x + Simd::splat(MIDDLE.to_bits() as i32)) - Simd::splat(MIDDLE) }
 #[inline(always)]
 pub fn near2i<const N: usize>(whole: Simd<f32, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount { bc::<Simd<f32, N>, Simd<u32, N>>(whole + Simd::splat(MIDDLE)) - Simd::splat(MIDDLE.to_bits()) }
+// A whole number of 32 bits stands in the lowest bits of an f64 whose own bits are HALF. One of 64 is the sum of two: its upper half counts 2^32.
+const HALF: u64 = 0x4330000000000000; // 2^52
+#[inline(always)]
+pub fn u2d<const N: usize>(x: Simd<u32, N>) -> Simd<f64, N> where LaneCount<N>: SupportedLaneCount { bc::<Simd<u64, N>, Simd<f64, N>>(x.cast::<u64>() | Simd::splat(HALF)) - Simd::splat(4503599627370496.0) }
+#[inline(always)]
+pub fn i2d<const N: usize>(x: Simd<i32, N>) -> Simd<f64, N> where LaneCount<N>: SupportedLaneCount {
+    let up = bc::<_, Simd<u32, N>>(x) ^ Simd::splat(0x80000000u32);
+    bc::<Simd<u64, N>, Simd<f64, N>>(up.cast::<u64>() | Simd::splat(HALF)) - Simd::splat(4503601774854144.0) // 2^52 + 2^31
+}
+#[inline(always)]
+fn halves<const N: usize>(x: Simd<u64, N>, high: u64, too_much: f64) -> Simd<f64, N> where LaneCount<N>: SupportedLaneCount {
+    let hi: Simd<f64, N> = bc((x >> Simd::splat(32u64)) ^ Simd::splat(high));
+    let lo: Simd<f64, N> = bc((x & Simd::splat(0xffffffffu64)) | Simd::splat(HALF));
+    (hi - Simd::splat(too_much)) + lo // only this sum rounds
+}
+#[inline(always)]
+pub fn ul2d<const N: usize>(x: Simd<u64, N>) -> Simd<f64, N> where LaneCount<N>: SupportedLaneCount { halves(x, 0x4530000000000000, 19342813118337666422669312.0) } // 2^84 + 2^52
+#[inline(always)]
+pub fn l2d<const N: usize>(x: Simd<i64, N>) -> Simd<f64, N> where LaneCount<N>: SupportedLaneCount { halves(bc(x), 0x4530000080000000, 19342822341709703277445120.0) } // and 2^63
+/// To 32 bits as x86 does it: what does not fit, and what is no number, becomes 0x80000000
+#[inline(always)]
+pub fn d2i<const N: usize>(x: Simd<f64, N>) -> Simd<u32, N> where LaneCount<N>: SupportedLaneCount {
+    let (low, high) = (Simd::splat(-2147483648.0f64), Simd::splat(2147483648.0f64));
+    let v = x.trunc();
+    let v = v.simd_lt(high).select(v, high);
+    bc::<_, Simd<u64, N>>(v.simd_gt(low).select(v, low) + Simd::splat(UNIT)).cast::<u32>()
+}
 macro_rules! by_lane {
     ($name:ident, $A:ident => $B:ident, $a:ident => $e:expr) => {
         #[inline(always)]
@@ -143,13 +192,8 @@ macro_rules! by_lane {
 }
 by_lane!(f2d, f32 => f64, a => a as f64);
 by_lane!(d2f, f64 => f32, a => a as f32);
-by_lane!(i2d, i32 => f64, a => a as f64);
-by_lane!(u2d, u32 => f64, a => a as f64);
-by_lane!(l2d, i64 => f64, a => a as f64);
-by_lane!(ul2d, u64 => f64, a => a as f64);
 by_lane!(l2f, i64 => f32, a => a as f32);
 by_lane!(ul2f, u64 => f32, a => a as f32);
-by_lane!(d2i, f64 => u32, a => x86_f64_i32(a));
 // To unsigned numbers. What does not fit, as a negative one, becomes the largest, as with AVX-512. C++ promises nothing, but pictures show it.
 macro_rules! top {
     ($one:ident $all:ident $F:ident $U:ident $a:ident => $as:expr) => {
@@ -420,7 +464,8 @@ macro_rules! x86 {
     };
 }
 x86!(x86_f32_i32 x86_f32_i32l f32 u32 x => x86_f64_i32(x as f64));
-x86!(x86_f64_i32 x86_f64_i32s f64 u32 x => if x.abs() < 2147483648.0 { low_bits(x) as u32 } else { 0x80000000u32 });
+#[inline(always)]
+pub fn x86_f64_i32(x: f64) -> u32 { if x.abs() < 2147483648.0 { low_bits(x) as u32 } else { 0x80000000u32 } }
 x86!(x86_f32_i64 x86_f32_i64s f32 u64 x => x86_f64_i64(x as f64));
 x86!(x86_f64_i64 x86_f64_i64s f64 u64 x => if x.abs() < 2251799813685248.0 { low_bits(x).wrapping_sub(UNIT.to_bits()) } else if x < 9223372036854775808.0 { x as i64 as u64 } else { 1u64 << 63u32 });
 /// Added to a whole number below 2^51, it leaves that number in the lowest bits, below its own.
