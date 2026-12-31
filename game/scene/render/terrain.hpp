@@ -114,6 +114,16 @@ struct Intersection {
     V dp;
     V cutAt=V(0.f),cutSide=V(0.f);F cutDown=F(-1.f),cutFoot=F(99.f),cutLean=F(0.f);      // the side of a cut, civ-cut-land.hpp: true point, into the bank, metres below the edge and above the floor
 };
+// A ray that misses the ground, or only grazes it, has no ground to speak of. While the ground is shaded it borrows that of a ray beside it:
+// many questions are asked of all sixteen rays at once, and empty sky must not answer them.
+inline void borrow(Intersection& hit,V& d){
+    const unsigned here=(hit.coverage>.5f);if(!here||here==0xffffu)return;
+    alignas(64) int from[16];
+    for(int i=0;i<16;++i){int best=i;for(int k=0;k<16&&!(here>>best&1u);++k){if(i-k>=0&&(here>>(i-k)&1u))best=i-k;else if(i+k<16&&(here>>(i+k)&1u))best=i+k;}from[i]=best;}
+    const I take=_mm512_load_si512(from);
+    const auto move=[&](void* at,size_t size){F v;for(size_t k=0;k<size;k+=sizeof(F)){std::memcpy(&v,static_cast<char*>(at)+k,sizeof v);v=F(_mm512_permutexvar_ps(take,v.v));std::memcpy(static_cast<char*>(at)+k,&v,sizeof v);}};
+    static_assert(sizeof(Intersection)%sizeof(F)==0);const F share_=hit.coverage;move(&hit,sizeof hit);hit.coverage=share_;move(&d,sizeof d);
+}
 #include "umbra.hpp"
 #include "skylight.hpp"
 #include "beacons.hpp"

@@ -352,7 +352,8 @@ inline void planet(const geo::Frame& frame,geo::Horizon* horizon,int id,V o,V d,
             F ashAmber=1.f;
             auto aperture=shelter(id,surface,contact,alpha,ashAmber,d);
             const metropolis::LampWanted lampsSeen_{metropolis::LampWanted::Hidden{}};
-            c=geo::material(frame,contact,d,pixel,time,horizon,storm,dry,aperture.transmission[0],id==3?ashAmber:aperture.transmission[1],aperture.water,&sheet,ember,aperture.skyClosure,receipt);
+            geo::Intersection ground=contact;V sight=d;ground.coverage=alpha;geo::borrow(ground,sight);ground.coverage=contact.coverage;
+            c=geo::material(frame,ground,sight,pixel,time,horizon,storm,dry,aperture.transmission[0],id==3?ashAmber:aperture.transmission[1],aperture.water,&sheet,ember,aperture.skyClosure,receipt);
             if(receipt){
                 // Partial skyline apertures can include another body.
                 receipt->range=surface;
