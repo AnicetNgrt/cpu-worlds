@@ -567,7 +567,11 @@ async function gate_only(slot, where) {
   await build();
   if (await sum(VERSION) !== await sum(draws)) throw Error(`${VERSION} does not draw with the same program as ${draws}: it needs a start`);
   if (to === front && await serving('link') === slot && flying(await health(slot))) throw Error('Somebody flies there now');
-  await gatewayOn(to, slot, 100 * slot, `${THERE}/slot${slot}`);
+  // The next tour moves the workers to the spare and back. A staged
+  // gateway fix must follow them there, including its native land module.
+  if (to === front && await serving('link') !== slot)
+    await gateway(slot, 100 * slot, `${THERE}/slot${slot}`);
+  else await gatewayOn(to, slot, 100 * slot, `${THERE}/slot${slot}`);
   if (to !== front) await on(to, `sudo systemctl restart cpuw-gateway${slot}`);
   else writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), version: VERSION, draws})); // a test does not change what the slot is
   await ready(slot, 120);

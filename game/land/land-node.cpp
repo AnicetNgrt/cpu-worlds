@@ -126,6 +126,17 @@ static bool built(const double* d,double radius){
 static napi_value tree(napi_env e,napi_callback_info i){
     double* p=asked(e,i,9); if(!p)return nullptr;
     using namespace peri;using namespace peri::geo;
+    // A jittered seed is within .422 cells of its centre on each axis.
+    // Projecting it to the surface moves it at most another .438. Reject
+    // mismatched cells before the neighbourhood search uses their radius.
+    for(int a=0;a<3;++a){
+        const double u=p[a+3],cell=p[a];
+        if(!(std::abs(u)<=1.00000001 && cell==std::floor(cell) &&
+             std::abs(cell+.5-u*(standSpace::R/standSpace::cell))<1.)){
+            p[0]=0;
+            return nullptr;
+        }
+    }
     wild::Seed q{{p[3],p[4],p[5]},0.,0.,float(p[6]),uint32_t(p[7]),{uint32_t(p[8])},{int(p[0]),int(p[1]),int(p[2])},cover::active.roots&&alluvial::active()};
     p[0]=0;
     const float collar=wild::collar(q.dir);
