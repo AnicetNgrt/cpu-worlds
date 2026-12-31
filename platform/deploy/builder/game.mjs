@@ -305,7 +305,8 @@ async function build() {
 const settings = (kind, extra) => Object.entries({...json(`${GAME}/settings/${kind}.json`), ...extra})
   .map(([k, v]) => `${k}="${String(v).replaceAll('{game}', FULL).replaceAll('{cache}', FULL + '/cache').replace(/["\\$`]/g, '\\$&')}"\n`).join('');
 
-const stop = (slot, at = alive()) => Promise.all(at.map(a => on(a, `sudo systemctl disable -q --now cpuw-${a === front ? 'gateway' : 'worker'}${slot} 2>/dev/null; true`)));
+// A worker with 25 GB may need more than 20 s to end
+const stop = (slot, at = alive()) => Promise.all(at.map(a => run(60, 'ssh', ...SSH, 'user@' + a, `sudo systemctl disable -q --now cpuw-${a === front ? 'gateway' : 'worker'}${slot} 2>/dev/null; true`)));
 
 // The gateway asks each 200 times in ten seconds. Every picture waits for its slowest VM: one that lost 9% of its packets held up all pictures of a player
 const LOST = 3, FAR = 5, STOOD = 100; // percent, ms for the mean, and ms for the longest standstill of a VM and for the latest of its answers
@@ -316,15 +317,17 @@ async function lines(banks, from = front) {
 // Some hosts give a VM nothing for up to 0.3 s now and then. The mean of the stolen time hides it, so a clock on the VM looks (see game/standstill.py): the longest time in ms, how many over 15, and the most MB read from the disk in a second
 const CLOCK = readFileSync(import.meta.dirname + '/../game/standstill.py', 'utf8');
 const stood = async (banks, seconds) => new Map((await Promise.all(banks.map(a => tell(a, `sudo chrt -f 1 python3 - ${seconds}`, CLOCK, seconds + 20).then(t => [a, {stood_ms: +t.split(' ')[0], stood_often: +t.split(' ')[1], disk_mb_s: +t.split(' ')[2]}], () => null)))).filter(Boolean));
+// At rest a VM shows nothing of a busy host: four that lost 8 to 25 % as soon as a player came had passed
+const LOADED = readFileSync(import.meta.dirname + '/../game/loaded.py', 'utf8'), robbed = async banks => new Map(await Promise.all(banks.map(async a => [a, +await tell(a, 'python3 -', LOADED, 30).catch(() => 100)])));
 async function fit(asked) {
   const library = cat(BUILT + '/library'), unlike = Object.fromEntries((await Promise.all(asked.map(async a => {
     const [its, ...lacks] = (await on(a, LIKE)).split('\n');
     return [a, [...(its === library ? [] : [`${its} instead of ${library}`]), ...lacks].join(', ')];
   }))).filter(([, why]) => why)), banks = asked.filter(a => !unlike[a]);
   if (banks.length < asked.length) console.log(JSON.stringify({refused: unlike}));
-  const [ways, still] = await Promise.all([lines(banks), stood(banks, 20)]);
-  for (const [a, w] of ways) Object.assign(w, still.get(a));
-  const good = banks.filter(a => { const w = ways.get(a); return w?.packets_lost <= LOST && w.way_ms <= FAR && w.latest_ms <= STOOD && w.stood_ms <= STOOD; }), bad = banks.filter(a => !good.includes(a));
+  const [ways, still] = await Promise.all([lines(banks), stood(banks, 20)]), lost = await robbed(banks); // after the others: the load would spoil them
+  for (const [a, w] of ways) Object.assign(w, still.get(a), {stolen: lost.get(a)});
+  const good = banks.filter(a => { const w = ways.get(a); return w?.packets_lost <= LOST && w.way_ms <= FAR && w.latest_ms <= STOOD && w.stood_ms <= STOOD && w.stolen <= STOLEN; }), bad = banks.filter(a => !good.includes(a));
   if (bad.length) console.log(JSON.stringify({bad_line: Object.fromEntries(bad.map(a => [a, ways.get(a) ?? 'silent']))}));
   if (!good.length) throw Error('None of these VMs is good enough');
   return good;
