@@ -12,7 +12,9 @@ ports/blood/copies.py                         # copies of lanes are copies, see 
 ports/blood/share.py PERF_DATA                # which share of the processor's time was Blood code
 ```
 
-**State:** units compile. The player has not drawn a picture yet, so there is no `build.sh`.
+**State:** the whole player is Blood. On 13 kinds of flights (`8218b7c`) all 78 pictures were the same as those of C++ in every pixel, for 1.3 times its processor time. `build.sh` gives it to the benchmark. The parts in [`by-hand/`](by-hand/README.md) are not in it yet.
+
+A whole build takes up to 45 minutes on 16 cores, and 5 more for the translation. Objects of the last two days are kept in `~/cpuw-blood`, so the next one is shorter.
 
 ## From the stream to objects
 

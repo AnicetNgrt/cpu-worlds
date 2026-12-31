@@ -319,6 +319,9 @@ def main():
     subprocess.run([sys.executable, f'{TOP}/ports/translate/translate.py'], check=True)
     compile_units(sorted(os.listdir(STREAMS)), a.jobs)
     link(os.path.abspath(a.out))
+    for f in os.scandir(f'{OUT}/kept'):
+        if time.time() - f.stat().st_mtime > 2 * 86400:  # no build has used it for two days
+            os.remove(f)
 
 
 if __name__ == '__main__':

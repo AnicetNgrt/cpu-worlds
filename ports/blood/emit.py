@@ -227,11 +227,16 @@ class Package:
 
     def whole(self, k, a, b, x):
         """A float as a whole number, towards zero. One that does not fit becomes what the processor's instruction gives:
-        the smallest number, or without a sign the largest."""
+        the smallest number, or without a sign the largest. Without AVX-512 there is no instruction for one without a sign."""
         A, B, w = SCALAR[a], SCALAR[b], BITS[b]
         if w < 32:  # cut off a longer one
             return f'{self.whole("fptosi", a, "i32", x)}.to_{B}()'
-        if k == 'fptoui':
+        top = 9223372036854775808  # 2 to the power of 63
+        if k == 'fptoui' and not self.v4 and w == 32:  # g++ takes the lower half of the longer signed one
+            body = f'if x >= -{top}.0 && x < {top}.0 {{ (x.to_i64().to_u64() & 4294967295u64).to_u32() }} else {{ 0u32 }}'
+        elif k == 'fptoui' and not self.v4:  # and here the signed one, or that of what lies above its largest
+            body = f'if x >= {top}.0 {{ if x < {2 * top}.0 {{ x.to_u64() }} else {{ 0u64 }} }} else {{ if x >= -{top}.0 {{ x.to_i64().to_u64() }} else {{ {top}u64 }} }}'
+        elif k == 'fptoui':
             body = f'if x > -1.0 && x < {1 << w}.0 {{ x.to_{B}() }} else {{ {(1 << w) - 1}{B} }}'
         else:
             body = f'if x >= -{1 << w - 1}.0 && x < {1 << w - 1}.0 {{ x.to_i{w}().to_{B}() }} else {{ {1 << w - 1}{B} }}'
