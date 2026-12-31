@@ -62,7 +62,7 @@
                 double phi=std::remainder(double(epoch)*2.399963229728653+6.28318530718*random(jet.seed)
                                        +.371*(random(seed+93)-.5),6.28318530718);
                 double cs=std::cos(phi),sn=std::sin(phi);
-                const double grain=random(seed+6),drop=elapsed*fine*std::pow(coarse/fine,grain*grain);      // most grains are fine and stay up, the coarse ones sink out
+                const double grain=random(seed+6),drop=elapsed*fine*std::pow(coarse/fine,grain*grain);      // most of the ash is fine and stays up, the few coarse grains sink out as a thin veil
                 double drift=std::log1p(.041*age)/.041;
                 D lateral=jet.east*cs+jet.north*sn;
                 lateral=lateral-downwind*(.75*aged*lateral.scalar(downwind));      // it spreads across the wind; along it one piece runs into the next
@@ -75,12 +75,12 @@
                 height-=drop;
                 D p=jet.mean*(.786*age)+jet.gust*drift+jet.up*height+lateral*offset;
                 double r=shell*(.69+.367*random(seed+4))+.39*neutral.radius;
-                double vertical=.677*neutral.radius+.561*thickness+.6*drop;      // grains of a piece differ in size, so it falls as a veil
+                double vertical=.677*neutral.radius+.561*thickness+.4*drop;      // grains of a piece differ in size, so it falls as a veil
                 double stretch=std::clamp(vertical/r,.121,1.7);
                 // The fading tail of the jet transfers continuously
                 // into these older parcels. Fine ash persists aloft.
                 double ramp=fade(float((age/jet.life-1.)*3.419+1.));
-                double alive=retention*share*ramp*fade(float((1.-life)*2.491))*fade(float(1.6*height/neutral.height));
+                double alive=retention*share*ramp*fade(float((1.-life)*2.491))*fade(float(1.6*(height-.7*drop)/neutral.height));
                 // Grains clump and fall out: what is left in the air shrinks with age, so the far trail is a thin veil.
                 const double lost=elapsed/(1.4*jet.life);alive/=1.+lost*std::sqrt(lost);
                 double volume=pi*jet.width*jet.width*jet.nozzle*packet;

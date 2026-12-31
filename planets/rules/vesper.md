@@ -187,6 +187,7 @@ Drawn from the live ground itself, no map: [`lakes.hpp`](../../game/scene/render
 - Hot gas and ash rise, take in air and bend with the wind, until the air around is as light. There the ash spreads: radius³ = first radius³ + 3 λ N Q t² / 2π (Q what the column brings, N how firmly the air is layered, λ = 0.2).
 - From there it goes with the wind, for 12 times as long as it needed to rise. It is drawn in pieces; pieces twice as long take over once one has spread as wide as the wind carries it before the next.
 - Fine grains stay up, coarse ones sink out in a veil. Grains also clump: after time t, 1 / (1 + (t / 1.4 T)^1.5) of the ash is left, with T the time of the rise.
+- Whirls press the smoke into round heads with softly filled folds between them. Each size of whirl lies its own way and is carried by the next larger one; the smallest fray the edge. Inside a head the smoke is well mixed and thins out only near its edge. Old thin smoke loses its heads and hangs in wisps.
 - The melt lights the smoke from below. Light falls with the square of the distance, and the ash between takes yellow before red.
 
 ## How it is checked

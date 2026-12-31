@@ -376,12 +376,20 @@ struct Eruptions {
             F longitudinal=std::min(.89f,44.1f*ink.shutter)*sq(sq(near));
             F cone=sqrtF(sq(spatial)+ink.shutter*ink.shutter+sq(longitudinal));
             F curl=noise(p);
-            F roll=noise(V(p.z,p.x,p.y)*2.381f+V(7.119f,.42f,21.5f));
-            F coarse=.27f*(noise(p-step)+noise(p+step))+.46f*curl;
+            // Whirls press their air outwards, so smoke stands in round heads with folds between them, and each head carries smaller ones.
+            // Old thin smoke has lost its whirls and hangs in soft wisps. The folds are filled with smoke, so no line is seen in them.
+            const float young=.7f*fade((v.depth-.5f)/3.f);
+            const auto heads=[&](V u){const F n=noise(u);return n+(2.6f*sqrtF(n*n+.07f)-1.02f-n)*young;};
+            const auto turn=[](V u){return V(.36f*u.x+.48f*u.y-.8f*u.z,.6f*u.y-.8f*u.x,.48f*u.x+.64f*u.y+.6f*u.z);};      // each size of whirl lies its own way
+            const V small=turn(p)*2.381f+V(7.119f,.42f,21.5f)+V(-curl,.6f*curl,curl)*.62f;
+            F roll=heads(small);
+            F coarse=.5f*(noise(p+step)+curl);
             p=p+V(roll,curl,-roll)*.137f;
-            F churn=(coarse+.523f*roll*smooth(.42f,.085f,cone))*smooth(.91f,.174f,cone);
+            const F seen=smooth(.91f,.174f,cone),held=smooth(.42f,.085f,cone);
+            F churn=(coarse+.523f*roll*held)*seen;
             F fine=0;
-            if(any(cone<.13f))fine=noise(p*5.869f)*smooth(.13f,.031f,cone);
+            const V tiny=turn(turn(p))*5.869f;
+            if(any(cone<.13f))fine=noise(tiny)*smooth(.13f,.031f,cone);
             if(any(cone<.052f))fine=fine+.483f*noise(p*14.19f)*smooth(.052f,.016f,cone);
             if(any(cone<.019f))fine=fine+.226f*noise(p*32.1f)*smooth(.019f,.007f,cone);
             const float knit=volcano::enabled()?.42f:1.f;
@@ -389,10 +397,11 @@ struct Eruptions {
             F density=hi(.137f,1.f+1.47f*churn);
             // Contract or open the compact support. The projected
             // kernel's cross-sectional mass scales as (1-delta)^3.5.
-            F erode=sat(.244f-.463f*churn)*.677f;
+            F erode=sat(.26f-(.46f*coarse+.17f*roll*held)*seen-.22f*fine)*.70f;      // the small heads grow out of the big ones, none stands alone
             F widthScale=1/(1-erode);
             F supportScale=sat((support-erode)*widthScale/hi(.00001f,support));
-            F shape=sq(supportScale)*sqrtF(supportScale)*widthScale;
+            // The air in a head is well mixed: it thins out only near its edge.
+            F shape=sq(supportScale)*sqrtF(supportScale)*widthScale*(6.f/7.f)/sqrtF(hi(.01f,support*supportScale));
             F mass=weight*shape*density;
             if(!any(mass>0.f))continue;
             // Shift the scattering point toward the observer in thick
@@ -407,7 +416,8 @@ struct Eruptions {
             F shade=ink.shadow.at(q);
             V beam=spin(V(ink.beam));
             F rime=0;
-            if(any(cone<.13f))rime=(noise(p*5.869f+beam*.579f)-fine)*smooth(.13f,.031f,cone);
+            if(any(cone<.42f))rime=.6f*(heads(small+turn(beam)*.52f)-roll)*held;
+            if(any(cone<.13f))rime=rime+.8f*(noise(tiny+turn(turn(beam))*.579f)*smooth(.13f,.031f,cone)-fine);
             F light=sat(transmit(self*(.311f+.296f*density))*shade*(1.f-.337f*rime));
             F direct=ink.daylight*light;
             F bounce=ink.daylight*sqrtF(light)*(1-light);
@@ -421,7 +431,7 @@ struct Eruptions {
             if(body()==3&&v.steam>0.f){diffuse=diffuse*(1.f+1.6f*v.steam);sunlight=sunlight*mix(V(1),V(1.36f,1.12f,.98f),v.steam);}      // steam takes the colour of the light it stands in
             V daylight=sunlight*(.683f*single*direct+.526f*second*bounce);
             V thermal=V(v.tint)*(.54f+.649f*shade)*(.128f+1.36f*sat(.507f+.633f*churn+.161f*fine));
-            if(volcano::enabled()){diffuse=diffuse*(.42f+.58f*transmit(.55f*mass));const F fold=.62f+.62f*smooth(-.42f,.50f,coarse+.35f*roll*smooth(.42f,.085f,cone));diffuse=diffuse*fold;daylight=daylight*(.70f+.46f*fold)*(1.f-.45f*transmit(1.6f*mass));}      // billows stand out from the folds between them
+            if(volcano::enabled()){diffuse=diffuse*(.42f+.58f*transmit(.55f*mass));const F fold=.62f+.62f*smooth(-.42f,.50f,coarse+.35f*roll*held);diffuse=diffuse*fold;daylight=daylight*(.70f+.46f*fold)*(1.f-.45f*transmit(1.6f*mass));}      // billows stand out from the folds between them
             V body=(diffuse+daylight)*(.961f+.35f*knit*churn+.194f*knit*fine)+thermal;
             if(ink.ember>.004f){
                 // Colours are roots of light, so the glow falls with the distance, not with its square. The ash between takes the yellow first.
