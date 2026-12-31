@@ -100,13 +100,14 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 
 **The rise is not proof of progress.** The points are different ones, and Cinder rose most although nothing of it changed. Only Vesper's rise is larger than chance in a place where the land changed. The next versions are counted on the same points.
 
-**What a change did** is told by pairs of the same place, old and new, shown blind to two judges (`points.py pairs`). Only pictures that changed count, and only when both judges agree.
+**What a change did** is told by pairs of the same place, old and new, shown blind (`points.py pairs`). Only pictures that changed count. The first rounds had two judges, who had to agree; from 04:00 four, of whom three must agree, because two others turned 3 of 10 verdicts round.
 
-| Version | Changed of 40 | Better | Worse | Judges differ | In words |
+| Version | Changed of 40 | Better | Worse | Open | In words |
 | --- | --- | --- | --- | --- | --- |
 | 00536ee8: Aurelia | 13 | 8 | 3 | 2 | better as a whole planet (4 of 4 from 20,000 km and farther), worse at 3,000 km (0 of 3): curls like smeared paint |
-| 00536ee8: Pelagos | 12 | 9 | 2 | 1 | fewer specks from 60 and 300 km, a clean beach; one closed forest is a uniform carpet |
-| 00536ee8: Glacia | 38, of which 19 judged | 5 | 8 | 6 | better from 2 m to 1 km (5 to 0), washed out from 10 km and farther (0 to 8). All of it comes from one commit, b7c0520a (snow white, bare ice blue): without it brightness and contrast are the old ones at every distance |
+| 00536ee8: Pelagos, four judges | 10 | 4 | 2 | 4 | fewer specks from 60 and 300 km; a closed forest is a uniform carpet |
+| cb6e2c34, ground cover: Pelagos, not live | 7 | 0 | 4 | 3 | a hard edge over dry land from 10 km, one even brown near; taken back |
+| 00536ee8: Glacia | 38, of which 19 judged | 5 | 8 | 6 | better from 2 m to 1 km (5 to 0), washed out from 10 km and farther (0 to 8). All of it came from b7c0520a (snow white, bare ice blue); taken back for Glacia by 300a2491, all 40 pictures are the old ones again |
 | 00536ee8: Cinder, Vesper | 1, 0 | | | | |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.

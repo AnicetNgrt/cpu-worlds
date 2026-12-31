@@ -7,7 +7,7 @@
   points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"001": {"natural": true, "sure": 3, "kind": "...", "fault": "five words", "parts": ["clouds"]}, ...} (judge.md). Prints by world, distance and kind the share that looks natural, how near the rest is, and which part alone spoils how many pictures
   points.py compare BEFORE AFTER                         two results of the same points (same seed): which were no and are yes now, and the reverse
   points.py pairs OUT KEY BEFORE AFTER [JUDGES]          the sharpest test of a change: two folders with drawn pictures of the same points. Those where more than 2% of the pixels changed become blind pairs, old and new one above the other,
-                                                         shuffled; each pair goes to two judges, OUT/1, OUT/2 ... (2, or more when many changed: up to 50 pairs a judge). The rest did not change, whatever judges say of it
+                                                         shuffled; each pair goes to 4 judges, OUT/1, OUT/2 ... (4, or 8 when many changed: up to 50 pairs a judge). The rest did not change, whatever judges say of it
   points.py prefer KEY ANSWERS...                        which version the judges of pairs took: one JSON a judge, {"01": {"better": "upper", "sure": 3, "why": "...", "upper_fault": "...", "lower_fault": "..."}, ...}
   points.py worst RESULT OUT.jpg [N]                     the worst pictures as one sheet, with what gives them away"""
 import argparse, collections, concurrent.futures, json, os, pathlib, random, subprocess, sys
@@ -159,9 +159,9 @@ def pairs(out, key, before, after, judges):
     for world, n in collections.Counter(x.split('-')[0] for x in both).items():
         print(f'{world}: {sum(x.split("-")[0] == world for x in changed)} of {n} changed')
     piles = []
-    for turn in 1, 2:
+    for turn in range(4):
         chance.shuffle(changed)
-        piles += [changed[i::judges // 2] for i in range(judges // 2)]
+        piles += [changed[i::judges // 4] for i in range(judges // 4)]
     for judge, pile in enumerate(piles, 1):
         folder = pathlib.Path(out, str(judge))
         folder.mkdir(parents=True, exist_ok=True)
@@ -183,8 +183,8 @@ def prefer(key, answers):
             seen[k['point']].append((r['sure'] if r['better'] == k['new'] else -r['sure'], r['why'], r[k['new'] + '_fault']))
     for world in dict.fromkeys(x.split('-')[0] for x in sorted(seen)):
         mine = {k: v for k, v in seen.items() if k.split('-')[0] == world}
-        won, lost = (sum(all(s * x[0] > 0 for x in v) for v in mine.values()) for s in (1, -1))
-        print(f'{world}: of {len(mine)} changed pictures the new one is better in {won}, worse in {lost}, judges differ in {len(mine) - won - lost}')
+        won, lost = (sum(sum(s * x[0] > 0 for x in v) >= .75 * len(v) for v in mine.values()) for s in (1, -1))      # three of four judges
+        print(f'{world}: of {len(mine)} changed pictures the new one is better in {won}, worse in {lost}, open in {len(mine) - won - lost}')
         for name, v in sorted(mine.items(), key=lambda x: sum(y[0] for y in x[1])):
             print(f'   {name} {" ".join(f"{x[0]:+d}" for x in v)}   {v[0][1]}; the new one still: {" / ".join(x[2] for x in v)}')
 
@@ -212,7 +212,7 @@ if __name__ == '__main__':
     p = to.add_parser('compare')
     p.add_argument('before'); p.add_argument('after')
     p = to.add_parser('pairs')
-    p.add_argument('out'); p.add_argument('key'); p.add_argument('before'); p.add_argument('after'); p.add_argument('judges', type=int, nargs='?', default=2)
+    p.add_argument('out'); p.add_argument('key'); p.add_argument('before'); p.add_argument('after'); p.add_argument('judges', type=int, nargs='?', default=4)
     p = to.add_parser('prefer')
     p.add_argument('key'); p.add_argument('answers', nargs='+')
     p = to.add_parser('worst')
