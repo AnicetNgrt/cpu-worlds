@@ -15,8 +15,8 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 | Tundra | frozen ground, short summer: polygons, ponds, moss | ice, plants | o | o | o | o | o | o | orange dunes with ripples where moss should be; snow in flat patches with hard edges |
 | Northern forest | cold winter, enough rain: needle trees | plants | o | o | G | G | G | o | far woods are grey stains on snow |
 | Temperate forest | mild and wet: broad trees, leaves fall | plants | o | o | G | G | G | o | leaves stay on in winter; dark mass by day |
-| Steppe and grassland | 300 to 600 mm of rain | plants, ground cover | o | o | G | n | G | o | ground within 50 m of the eye is soft, too few tufts; trees pasted beside bare patches |
-| Savanna | warm, one dry season: grass and single trees | plants, ground cover | o | o | o | n | o | o | far hills one plain brown; clearings are the same speck again and again |
+| Steppe and grassland | 300 to 600 mm of rain | plants | o | o | G | G | G | o | grass ends at a sharp edge; trees pasted beside bare patches |
+| Savanna | warm, one dry season: grass and single trees | plants | o | o | o | o | o | o | clearings are the same speck again and again |
 | Rainforest | warm and wet all year: closed crowns, mist | plants, clouds | o | o | o | o | o | o | smoke puffs on the trees; grainy cloud film from 300 km |
 | Rock and stone desert | dry, wind takes the sand away: pavement, varnish | wind, stones | o | o | G | G | o | o | looks like grassland: none of 5 deserts nearer than 100 km was seen as one; near the equator 4 K too warm in the climate; same lumps, no valleys |
 | Sand sea | sand from rivers, one or several winds | wind | o | o | G | G | n | n | one crescent repeated where no sand is; no single grains at 30 cm |

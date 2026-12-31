@@ -151,7 +151,7 @@ template<class T> inline T coastal(T herbs){
 // standing: the share of the roots that is left. The seeds draw lots with it, the paint of the ground takes the same share
 // of its sward away: no green floor where the roots are refused, no roots missing where the floor is turf.
 template<class T> inline T standing(T barren,T turf){return 1.f-.965f*barren*(1.f-turf);}
-// What the ground of a meadow draws of its grass, 0 to 1. forestFloor::meadow() draws by these numbers, groundCover::tone() starts at the same distances seen from the side, and the soft
+// What the ground of a meadow draws of its grass, 0 to 1. forestFloor::meadow() and clumps() draw by these numbers and the soft
 // bodies of the clumps give way by the same ones: neither a gap nor grass twice. down: sine of the angle at which the eye
 // looks down. pixel: its width there in metres. face: that width over its length on the ground.
 inline float more(float a,float b){return std::max(a,b);}
