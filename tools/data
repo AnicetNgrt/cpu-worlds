@@ -3,6 +3,7 @@
 
     tools/data VM FILE SETTING [SETTING...]     e.g.  tools/data VM /home/user/out/cinder.pga PERI_CINDER
     tools/data VM FOLDER                        e.g.  tools/data VM /home/user/cpuw-data/maps/seats-0123456789abcdef
+    tools/data VM FILE relay                    for the VMs that hand the running world on, no setting points to it: hours of stored weather, days-1.tar
 
 The file goes from that VM to the builder VM, without passing through the laptop. Its name holds its SHA-256, so an old
 file is never overwritten. The settings then point to it, and game/data.json lists it. Look at the change with git diff,
@@ -23,6 +24,8 @@ def on(machine, script):
     return r.stdout.strip()
 
 settings = {p: p.read_text() for p in (top / 'game/settings/gateway.json', top / 'game/settings/worker.json')}
+relay = names == ['relay']
+if relay: names = []
 users = {n: [p.stem for p, t in settings.items() if n in json.loads(t)] for n in names}
 unknown = [n for n, u in users.items() if not u]
 if unknown: sys.exit(f'No such setting in game/settings: {", ".join(unknown)}. A new one goes in there first, with an empty value.')
@@ -41,7 +44,7 @@ def give(file, path, check):
     finally:
         on(vm, "sed -i '/ cpuw-data$/d' ~/.ssh/authorized_keys")
 
-if not names:
+if not names and not relay:
     path = f'maps/{os.path.basename(file.rstrip("/"))}/'
     rows = [r for r in json.loads((top / 'game/data.json').read_text()) if r[0].startswith(path)]
     if not rows or not re.fullmatch(r'maps/[A-Za-z0-9._-]+/', path): sys.exit(f'game/data.json lists nothing in {path}')
@@ -59,8 +62,9 @@ for p, text in settings.items():
     for n in names: text = re.sub(rf'^(\s*"{n}": )"[^"]*"', lambda m: f'{m[1]}"{{game}}/{path}"', text, flags=re.M)
     settings[p] = text
     p.write_text(text)
-who = sorted({u for n in names for u in users[n]})
+who = ['relay'] if relay else sorted({u for n in names for u in users[n]})
 unused = {o for o in old if not any(o in t for t in settings.values())} | {path}
-data = [r for r in json.loads((top / 'game/data.json').read_text()) if r[0] not in unused] + [[path, int(size), sha, who]]
+same = lambda r: relay and r[3] == who and r[0].split('-', 1)[1] == path.split('-', 1)[1]   # the file of this name before
+data = [r for r in json.loads((top / 'game/data.json').read_text()) if r[0] not in unused and not same(r)] + [[path, int(size), sha, who]]
 (top / 'game/data.json').write_text('[\n' + ',\n'.join(json.dumps(r) for r in sorted(data)) + '\n]\n')
 print(f'{path}, {int(size) / 1e6:.1f} MB, for {" and ".join(who)}. Now: git diff, commit, tools/land')

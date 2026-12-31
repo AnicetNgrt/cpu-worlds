@@ -1,6 +1,7 @@
 // Climate: moving air, sea and rain, from sunlight, rotation, land and ice. The method: rules/pelagos.md.
 #pragma once
 #include <algorithm>
+#include <functional>
 #include <vector>
 #include "../state/world.hpp"
 #include "../world/facts.hpp"
@@ -17,6 +18,7 @@ struct ClimateRules {
   double deep = 40;                          // W/m2 for each K away from it (Haney 1971): warmth that the currents of the deep sea bring, which this climate does not follow
   double disturbance = 0.01;                 // K, at the start only
   uint64_t seed = 1;
+  std::function<V3(double)> toward_sun = {};  // from a second to the direction of the sun, as seen from the turning planet. Empty: a round path from day, year and tilt
 };
 inline ClimateRules climate_rules(const Facts& f) {
   ClimateRules r; r.gravity = f.gravity; r.day = f.day; r.tilt = f.tilt; r.year = f.year * 86400; r.sunlight = f.sunlight; r.pressure = f.pressure; r.gas = f.gas; r.heat = f.heat; r.grey_dry = f.grey_dry; r.grey_wet = f.grey_wet; r.sun_dry = f.sun_dry; r.sun_wet = f.sun_wet;
@@ -41,10 +43,15 @@ inline float thirst(float warmth, float swing, float sunlight, float latitude, c
 // The state of air and sea is kept beside the fields: the next call starts from it, so one year is enough after the land changed.
 void climate(World& world, const ClimateRules& rules, int waves = 21, int years = 6, bool months = false);
 
-// Goes on from the kept state with day and night, and writes the moving air about every hour, `count` times, for the clouds.
+// Goes on from the kept state for some days of 24 hours with day and night, and keeps the new state. The number of waves may change.
+// When `until` is given, the last of these days ends at that second.
+void days_on(World& world, const ClimateRules& rules, int waves, double days, double until = 0);
+// The same for about `count` hours, and writes the moving air about every hour for the clouds: weather_1 to weather_<count>, and weather_0 when it does not yet hold the first moment.
 void weather(World& world, const ClimateRules& rules, int waves, int count);
 // The file: this head, then floats: sine of latitude [nlat], sigma at the middle [layers] and edges [layers + 1] of the layers, hills [nlat][nlon],
-// log pressure, surface temperature, then [nlat][nlon][layers] of wind east and north (m/s), speed of sigma at the lower edge (1/s), temperature (K), vapour (kg/kg).
+// log pressure, surface temperature, then [nlat][nlon][layers] of wind east and north (m/s), speed of sigma at the lower edge (1/s), temperature (K), vapour (kg/kg), then [nlat][nlon] of the rain since the file before (mm/h).
 struct WeatherHead { int32_t nlat, nlon, layers, zero = 0; double time; };
+double kept_second(World& world);                     // of the kept state, -1 without one
+double weather_second(const World& world, int number);  // of a file, -1 without one
 inline std::string weather_path(const World& world, int number) { return world.path("weather_" + std::to_string(number)); }
 }  // namespace cw

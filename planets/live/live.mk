@@ -15,6 +15,7 @@ $(OUT)/live_drainage: live/drainage.cpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o
 $(OUT)/fold_belt: live/fold_belt.cpp live/land.hpp live/squares.hpp state/beds.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/live_bedrock: live/bedrock.cpp world/piece.hpp live/frame.hpp live/land.hpp live/plates.hpp state/beds.hpp state/world.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/live_climate: live/climate.cpp live/frame.hpp simulate/climate.cpp simulate/climate.hpp simulate/climate_flow.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/climate.cpp simulate/climate.cpp -o $@
+$(OUT)/live_weather: live/weather.cpp live/frame.hpp simulate/climate.cpp simulate/climate.hpp simulate/climate_flow.hpp simulate/clouds.cpp simulate/clouds.hpp state/air.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) -DPART_FRAME -I$(GAME) live/weather.cpp simulate/climate.cpp simulate/clouds.cpp -o $@
 $(OUT)/live_maps: live/maps.cpp live/frame.hpp simulate/plants.hpp plants/kinds.def $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 $(OUT)/live_cover: live/cover.cpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 .PHONY: cinder-map
