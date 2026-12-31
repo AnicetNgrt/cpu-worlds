@@ -1,16 +1,105 @@
 #!/usr/bin/env python3
-"""Makes again what moves with the ground of a town and is not drawn by the town itself: its people, its floors for feet, its walls for whoever flies, the points where somebody is set down. All from one building of the town on the land of now.
+"""Seats a town in the land of now: the ground it stands on, its people, its floors for feet, its walls for whoever flies and the points where somebody is set down, all from one file and in one run.
 
   game/places/seat/seat NAME OUT_DIR
 
-For the towns that build themselves on the live land each time they start: Rim city and Walk town. OUT_DIR/place is the folder for the renderer, OUT_DIR/feet holds what the gateway reads. The same land and the same source give the same files."""
+OUT_DIR/place/town.seat is described in contracts/town-seat.md. OUT_DIR/place is the folder for the renderer, OUT_DIR/feet holds what the gateway reads. The same land and the same source give the same files."""
 import hashlib, math, os, re, shutil, struct, subprocess, sys, tempfile
 import towns as t
+
+RULE = 1
+FAR = (-40e3, -40e3, 250, 321, 321)  # what a town asks about the land around it: corner, metres between two heights, how many each way
+STONE, SOIL = 23, 30  # materials of the towns, bodies.hpp
+KIND = {'sledge-town': 'ice', 'rim-city': 'wall', 'skylight-city': 'cave'}  # the others stand on the ground
 
 
 def sha(path):
     with open(path, 'rb') as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+
+def make_seat(name, place, out, squares):
+    """The ground every metre in the squares of 64 m where the town asks for it, and coarse over the rest: at 8 m it is off by up to 2 m, at 1 m by 5 cm for 95 of 100 points."""
+    own = t.own_settings(place)
+    record = place + '/ground.rec'
+    if os.path.exists(record):  # a town that reads its ground from a table: the same table, measured again
+        with open(record) as f:
+            nx, nz, cell = f.read(200).split()[5:8]
+        nx, nz, cell = int(nx), int(nz), float(cell)
+        grids = [(-(nx - 1) / 2 * cell, -(nz - 1) / 2 * cell, cell, nx, nz), FAR]
+    else:
+        half = float(own['PERI_PLACE_HALF'])
+        cell = next(c for c in (8, 16, 32, 64, 128, 256) if (2 * half / c + 1) ** 2 <= 1e6)
+        side = 2 * int(half / cell) + 1
+        fine = 1 if len(squares) <= 2500 else 2
+        grids = [(64 * x, 64 * z, fine, 64 // fine + 1, 64 // fine + 1) for x, z in sorted(squares)] + [(-(side // 2) * cell, -(side // 2) * cell, cell, side, side), FAR]
+    exe = t.linked('seat-make', t.maker(), t.ground())
+    causes = hashlib.sha256((sha(place + '/place.txt') + sha(exe) + str(sorted(t.settings('worker').items()))).encode()).hexdigest()
+    subprocess.run([exe, out, name, KIND.get(name, 'ground'), own.get('PERI_CIV_BODY', '0'), place + '/place.txt', f'{causes} {RULE}'], input=''.join(' '.join(map(str, g)) + '\n' for g in grids), text=True, env=t.environment(place), check=True)
+
+
+def terraces(name, exe, place, out, squares, seat):
+    """Writes the terraces of a town that is written line by line into its extra.txt, behind its own lines. OUT/more gets their floors and walls, which stand beside those the town has."""
+    for _ in range(3):
+        told = subprocess.run([exe, 'terraces'], env=t.environment(place), cwd=place, stdout=subprocess.PIPE, check=True, text=True).stdout
+        if not (new := asked(told) - squares):
+            break
+        squares |= new
+        seat(squares)
+    lines, floors, bodies = [], [], []
+    foot = lambda top: top - 1.7  # a wall that steps down 2.8 m, or one of 1.1 m that only holds the grass
+    for w in (line.split()[1:] for line in told.splitlines() if line.startswith('TERRACE ')):
+        x, z, ax, az, half, deep, low, top = map(float, w[:8])
+        at = lambda r: f'{x - az * r:.2f} {z + ax * r:.2f}'
+        body = lambda r, d, y: bodies.append(f'{at(r)} {ax} {az} {half} {d} {low} {y}\n')
+        dice = hashlib.sha256(f'{x:.0f} {z:.0f}'.encode()).digest()  # by its place: another terrace more or less changes no other
+        field = hashlib.sha256(f'{x // 45} {z // 45} {top // 6}'.encode()).digest()[0]  # what grows goes on along the wall and over the next one
+        garden = w[8] == '1' and dice[0] < 110 and deep < 7
+        if not garden and field < 150:  # a meadow: the ground stays as it is, behind a low wall
+            lines.append(f'solid {at(.25)} {low:.2f} {low:.2f} {foot(top):.2f} {foot(top):.2f} {ax:.5f} {az:.5f} {half:.2f} .25 {STONE}')
+            body(.25, .25, foot(top))
+            continue
+        floors.append((x - az * deep / 2, top, z + ax * deep / 2, ax, az, half, deep / 2, 0))
+        body(deep / 2, deep / 2, top)
+        if garden:  # somebody keeps it, see garden_plots.hpp
+            use = (0, 0, 0, 1, 1, 4, 2, 3)[dice[1] % 8]
+            lines.append(f'plot {x:.3f} {z:.3f} {math.atan2(-az, ax):.5f} {half:.3f} {deep:.3f} {low:.3f} {top:.3f} {top:.3f} {use} {dice[2] * 256 + dice[3]}')
+        else:  # ploughed
+            lines.append(f'solid {at(.25)} {low:.2f} {low:.2f} {top + .2:.2f} {top + .2:.2f} {ax:.5f} {az:.5f} {half:.2f} .25 {STONE}')
+            lines.append(f'solid {at(deep / 2 + .2)} {low:.2f} {low:.2f} {top:.2f} {top:.2f} {ax:.5f} {az:.5f} {half:.2f} {deep / 2 - .2:.2f} {SOIL}')
+    for x, z, ax, az, hx, hz, low, top in (map(float, line.split()[1:]) for line in told.splitlines() if line.startswith('BLOCK ')):
+        floors.append((x, top, z, ax, az, hx, hz, 0))
+        bodies.append(f'{x} {z} {ax} {az} {hx} {hz} {low} {top}\n')
+        lines.append(f'solid {x:.3f} {z:.3f} {low:.3f} {low:.3f} {top:.3f} {top:.3f} {ax:.5f} {az:.5f} {hx:.3f} {hz:.3f} {STONE}')
+    # The seat remembers how much of extra.txt is the town's own, so that the next run starts from there.
+    with open(place + '/town.seat', 'rb') as f:
+        data = f.read()
+    with open(place + '/town.seat', 'wb') as f:
+        f.write(data.replace(b'end\n', f'written extra.txt {os.path.getsize(place + "/extra.txt")}\nend\n'.encode(), 1))
+    with open(place + '/extra.txt', 'a', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+    print(name, len(floors), 'terraces, pads, foundations and steps')
+    more, tree = f'{out}/more/{name}-terraces', out + '/tree'
+    os.makedirs(out + '/more')
+    write_paving(more + '.paving', place, floors, int(t.own_settings(place).get('PERI_CIV_BODY', 0)))
+    subprocess.run([exe, 'boxes', tree], input=''.join(bodies), env=t.environment(place), cwd=place, check=True, text=True)
+    write_walls(more + '.near2', tree, place, [place + '/extra.txt', place + '/place.txt'])
+    os.remove(tree)
+
+
+def write_record(place):
+    """The table of the ground for a town that reads one, from its seat."""
+    with open(place + '/ground.rec') as f:
+        head = f.read(200).split()[:8]
+    with open(place + '/town.seat', 'rb') as f:
+        data = f.read()
+    start = data.index(b'end\n') + 4
+    grids = int(re.search(rb'table grid i32 7 (\d+) ', data)[1])
+    _, _, _, nx, nz, base, step = struct.unpack_from('<7i', data, start)
+    y = struct.unpack_from(f'<{nx * nz}H', data, start + 28 * grids)
+    with open(place + '/ground.rec', 'w') as f:
+        f.write(' '.join(head[:4]) + '\n' + ' '.join(head[4:]) + '\n')
+        f.writelines(' '.join(f'{(base + step * v) / 100:.2f}' for v in y[j * nx:(j + 1) * nx]) + '\n' for j in range(nz))
 
 
 def frame(place):
@@ -96,13 +185,27 @@ def told(log, spin):
             x, y, z, ax, az, half, wide, slope = map(float, m[1].split()[:8])
             (x, z), (ax, az) = turn(x, z), turn(ax, az)
             stands.append((x, y, z, ax, az, half, wide, slope))
+        elif m := re.match(r'LIST (deck|walk|stairs) (.*) wide (\S+)', line):  # a floor by its two ends
+            x0, y0, z0, x1, y1, z1 = map(float, m[2].split())
+            if (length := math.hypot(x1 - x0, z1 - z0)) > .1:
+                stands.append(((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, (x1 - x0) / length, (z1 - z0) / length, length / 2, float(m[3]) / 2, (y1 - y0) / length))
     return people, stands
+
+
+def written(place):
+    """Is this town written line by line, street after street? Its floors and walls are written too."""
+    with open(place + '/place.txt', encoding='utf-8') as f:
+        return any(line.startswith('way ') for line in f)
 
 
 def build(exe, place, tree):
     """Builds the town once and gives back what it tells."""
-    env = {**t.environment(place), 'PERI_CIV_SLIM': '0', 'SEAT_TREE': tree}
+    env = {**t.environment(place), 'PERI_CIV_SLIM': '0', 'PERI_CIV_LEAN': '0', 'PERI_ROCK_LIST': '1', **({} if written(place) else {'SEAT_TREE': tree})}
     return subprocess.run([exe, 'build'], env=env, cwd=place, stderr=subprocess.PIPE, check=True, text=True).stderr
+
+
+def asked(log):
+    return {tuple(map(int, line.split()[1:3])) for line in log.splitlines() if line.startswith('ASKED ')}
 
 
 def main():
@@ -112,11 +215,35 @@ def main():
     place, feet, tree = out + '/place', out + '/feet', out + '/tree'
     shutil.rmtree(out, ignore_errors=True)
     shutil.copytree(live, place)
+    if os.path.exists(place + '/town.seat'):
+        with open(place + '/town.seat', 'rb') as f:
+            own = re.search(rb'\nwritten extra.txt (\d+)\n', f.read(4096))
+        if own:
+            os.truncate(place + '/extra.txt', int(own[1]))
+    with open(place + '/settings.txt', encoding='utf-8') as f:
+        lines = [line for line in f.read().splitlines() if not line.startswith('PERI_CIV_SEAT=')]
+    with open(place + '/settings.txt', 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines + ['PERI_CIV_SEAT=@/town.seat']) + '\n')
     exe = t.linked(f'seat-{name}', t.town(name), t.ground())
-    log = build(exe, place, tree)
+    # First on coarse ground, to learn where the town asks; then on fine ground there, until it asks nowhere else.
+    squares, log = set(), ''
+    for _ in range(4):
+        make_seat(name, live, place + '/town.seat', squares)
+        if os.path.exists(place + '/ground.rec'):
+            write_record(place)
+        log = build(exe, place, tree)
+        new = asked(log) - squares
+        if not new:
+            break
+        squares |= new
+    if name not in KIND and written(place) and int(t.own_settings(place).get('PERI_CIV_BODY', 0)) == 0:  # Pelagos: soil needs water and air
+        terraces(name, exe, place, out, squares, lambda q: make_seat(name, live, place + '/town.seat', q))
+        log = build(exe, place, tree)
+    print(name, len(squares), 'fine squares,', len(new), 'without')
     with open(out + '/told.txt', 'w', encoding='utf-8') as f:
         f.write(log)
-    write_feet(name, exe, place, feet, tree, log)
+    if os.path.exists(tree):
+        write_feet(name, exe, place, feet, tree, log)
     for folder, _, files in sorted(os.walk(out)):
         for f in sorted(files):
             print(f'{os.path.getsize(folder + "/" + f):>10} {sha(folder + "/" + f)[:16]} {folder[len(out) + 1:]}/{f}')
@@ -142,7 +269,7 @@ def write_feet(name, exe, place, feet, tree, log):
         with open(path, 'w', encoding='utf-8') as f:
             f.write(floors)
     shutil.copy(place + '/place.txt', feet)
-    write_paving(f'{feet}/{name}.paving', place, stands, int(t.own_settings(place)['PERI_CIV_BODY']))
+    write_paving(f'{feet}/{name}.paving', place, stands, int(t.own_settings(place).get('PERI_CIV_BODY', 0)))
     write_walls(f'{feet}/{name}.near2', tree, place, [feet + '/extra.txt', feet + '/place.txt'])
     os.remove(tree)
     with tempfile.TemporaryDirectory() as server:  # the gateway's code with its compiled parts, which are data

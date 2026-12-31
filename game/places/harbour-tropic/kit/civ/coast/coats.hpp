@@ -2,10 +2,11 @@
 // Colours of the harbour towns: every house takes its own from the common function (civ/colour/building.hpp, a2c83), by rock, wood, climate, wealth and people.
 // Worked out once per town into small tables, so a pixel only reads a number. The town is told by its shore record (Maker).
 #include "colours.hpp"
+#include "water-marks.hpp"
 namespace civ::coast {
 enum Skin {SkThatch,SkShingle,SkTile,SkMetal,SkBoard,SkPlaster,SkTrim,SkDeck,SkEarth,Skins};
 struct Coats {
-    static constexpr int N=128;building_::Site site;building_::C tab[Skins][N];double rough[Skins];building_::C deck;      // deck: the mean of all planks, what a plank becomes with distance
+    static constexpr int N=128;building_::Site site;building_::C tab[Skins][N];double rough[Skins];building_::C deck;watermarks::Water water;      // water: what the sea leaves on stone; deck: the mean of all planks, what a plank becomes with distance
     static Coats& it(){static Coats c;return c;}
     Coats(){site.on=true;fill();}
     void set(const building_::Site& s){site=s;fill();}

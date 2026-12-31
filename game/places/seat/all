@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""After the land has changed: seats every town again that no longer fits, puts them into the game, and shows in one table how all of them stand.
+
+  game/places/seat/all OUT_DIR [NAME...]
+
+NAME: these towns, also those that have no seat yet. Without names: every town with a seat. Needs what `seat` needs. One town after the other, 1 to 8 minutes each; a town that still fits takes seconds.
+The table has two lines for a town, how it stood on the new land and how it stands now: floors for feet in m2, how much of them lies under the ground, has nothing drawn there, is steeper than 35 degrees, and the metres of edge over a drop of 1 to 8 m that lack a wall."""
+import os, re, struct, subprocess, sys, time
+import towns as t
+
+COLUMNS = ('floors m2', 'under ground', 'nothing there', 'too steep', 'no wall m')
+
+
+def heights(path):
+    with open(path, 'rb') as f:
+        data = f.read()
+    start = data.index(b'end\n') + 4
+    head = data[:start].decode()
+    grids, points, at = map(int, re.search(r'table grid i32 7 (\d+) 0\ntable ground u16 1 (\d+) (\d+)', head).groups())
+    grid = [struct.unpack_from('<7i', data, start + 28 * i) for i in range(grids)]
+    y, k, all_ = struct.unpack_from(f'<{points}H', data, start + at), 0, []
+    for g in grid:
+        n = g[3] * g[4]
+        all_.append([g[5] + g[6] * v for v in y[k:k + n]])
+        k += n
+    return head, grid, all_
+
+
+def moved(place, out):
+    """How far the land of now lies from the seat, in cm: 95 of 100 points of the town, and the worst. The wide coarse table round it carries nothing that stands."""
+    head, grid, was = heights(place + '/town.seat')
+    kind, body = re.search(r'^town \S+ (\S+) (\d)', head, re.M).groups()
+    new = out + '/now.seat'
+    subprocess.run([t.linked('seat-make', t.maker(), t.ground()), new, 'now', kind, body, place + '/place.txt', '-'], check=True, text=True, env=t.environment(place),
+                   input=''.join(f'{g[0] / 100} {g[1] / 100} {g[2] / 100} {g[3]} {g[4]}\n' for g in grid))
+    _, _, now = heights(new)
+    os.remove(new)
+    off = sorted(abs(a - b) for g, x, y in zip(grid, was, now) if g[2] < 25000 for a, b in zip(x, y))
+    return off[int(.95 * len(off))], off[-1]
+
+
+def stands(name):
+    """The floors that the gateway has for a town now, against the land of now."""
+    lines = []
+    for path in filter(None, t.settings('gateway')['PERI_CIV_PAVING'].split(':')):
+        if f'/{name}/' not in path:
+            continue
+        with open(path, 'rb') as f:
+            head = struct.unpack('<32d', f.read(256))
+            rows = f.read(44 * int(head[20]))
+        lines += [' '.join(f'{v:.4f}' for v in struct.unpack_from('<8f', rows, i)) for i in range(0, len(rows), 44)]
+    if not lines:
+        return None
+    place = t.folder(name)
+    exe = t.linked(f'seat-{name}', t.town(name), t.ground())
+    said = subprocess.run([exe, 'feet'], input='\n'.join(lines) + '\n', env=t.environment(place), cwd=place, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, text=True).stdout
+    return list(map(float, said.split()))
+
+
+def main():
+    out = os.path.abspath(sys.argv[1])
+    os.makedirs(out + '/seats', exist_ok=True)
+    if os.listdir(out + '/seats'):
+        sys.exit(f'{out}/seats is not empty')
+    t.begin()
+    seated = [n for n in t.TOWNS if os.path.exists(t.folder(n) + '/town.seat')]
+    names = sys.argv[2:] or seated
+    before, after, land, lost = {}, {}, {}, []
+    for n in names:
+        land[n] = moved(t.folder(n), out) if n in seated else None
+        before[n] = stands(n)
+        if n in seated and land[n][1] <= 1:
+            continue
+        with open(f'{out}/{n}.log', 'w', encoding='utf-8') as log:
+            good = not subprocess.run([sys.executable, t.SEAT + '/seat', n, f'{out}/seats/{n}'], stdout=log, stderr=log).returncode
+        print(time.strftime('%H:%M:%S', time.gmtime()), n, 'seated' if good else f'FAILED, see {out}/{n}.log', flush=True)
+        if not good:
+            lost.append(n)
+            subprocess.run(['rm', '-rf', f'{out}/seats/{n}'], check=True)
+    new = os.listdir(out + '/seats')
+    if new:
+        subprocess.run([sys.executable, t.SEAT + '/install', out + '/seats'], check=True)
+    for n in new:
+        after[n] = stands(n)
+    row = lambda *a: print(f'{a[0]:<18}{a[1]:<22}' + ''.join(f'{v:>15}' for v in a[2:]))
+    show = lambda v: ('no floors',) if not v else (f'{v[0]:.0f}', *(f'{100 * x / max(v[0], 1):.2f} %' for x in v[1:4]), f'{v[4]:.0f}')
+    row('town', 'land moved (95 %, most)', *COLUMNS)
+    for n in names:
+        row(n, 'no seat before' if land[n] is None else f'{land[n][0]:.0f} cm, {land[n][1]:.0f} cm', *show(before[n]))
+        if n in after:
+            row('', 'seated again', *show(after[n]))
+    sys.exit(bool(lost) and f'No seat: {", ".join(lost)}')
+
+
+if __name__ == '__main__':
+    main()

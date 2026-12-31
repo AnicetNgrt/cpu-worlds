@@ -29,9 +29,9 @@ def ground():
     files = {**b.tree('scene'), 'ground.cpp': 'places/seat/ground.cpp'}
     command = [*b.GNU, '-std=c++20', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL', *b.EXACT, '-O1', '-w', '-c', 'ground.cpp', '-o', 'raw.o']
 
-    def make(d):  # the scene has kits of its own under the same names as the town's: only the one function may be seen
+    def make(d):  # the scene has kits of its own under the same names as the town's: only the two functions may be seen
         b.run(command, d)
-        b.keep_only(d, 'raw.o', 'out.o', ['_ZN7civcity10landHeightEiddd'])
+        b.keep_only(d, 'raw.o', 'out.o', ['_ZN7civcity10landHeightEiddd', '_ZN7civcity9landFloorEiddd'])
     return compiled('seat-ground', command + ['alone'], files, make)
 
 
@@ -39,15 +39,24 @@ def town(name):
     """The town's own unit with town.cpp around it."""
     p = TOWNS[name]
     files, unit = dict(b.load(f"places/{p['folder']}/files.json")), os.path.normpath(p['unit'])
-    files[os.path.dirname(unit) + '/seat-town.cpp'] = 'places/seat/town.cpp'
+    includes = p.get('includes', [])
+    if 'paired' in p:  # two towns in one object, a setting says which
+        half = 'market' if own_settings(folder(name)).get('PERI_CIV_MARKET') == '1' else 'plain'
+        unit, includes = f"roles/{p['slot']}/{half}/source/tree/render/civ-city.cpp", p['paired']['halves'][half]
+    files |= {f'{os.path.dirname(unit)}/{own}': f'places/seat/{ours}' for own, ours in (('seat-town.cpp', 'town.cpp'), ('seat.hpp', 'seat.hpp'), ('terraces.hpp', 'terraces.hpp'))}
     flags = [f for f in p.get('flags', FLAGS) if not re.match('-O', f)]
-    command = [*b.CLANG, *flags, '-O1', f'-DUNIT="{os.path.basename(unit)}"', *(f'-I{i}' for i in p.get('includes', [])), '-c', os.path.dirname(unit) + '/seat-town.cpp', '-o', 'out.o']
+    command = [*b.CLANG, *flags, '-O1', f'-DUNIT="{os.path.basename(unit)}"', *(f'-I{i}' for i in includes), '-c', os.path.dirname(unit) + '/seat-town.cpp', '-o', 'out.o']
 
     def make(d):
-        for i in p.get('includes', []):
+        for i in includes:
             os.makedirs(f'{d}/{i}', exist_ok=True)
         b.run(command, d)
     return compiled(f'seat-{name}', command, files, make)
+
+
+def maker():
+    command = [*b.GNU, '-std=c++17', '-O2', '-c', 'make.cpp', '-o', 'out.o']
+    return compiled('seat-make', command, {'make.cpp': 'places/seat/make.cpp'}, lambda d: b.run(command, d))
 
 
 def linked(name, *objects):

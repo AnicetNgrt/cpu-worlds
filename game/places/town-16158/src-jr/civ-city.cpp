@@ -4,6 +4,7 @@
 //   PERI_CIV_PLACE   text written by eng.py from the plan's starter.json; must exist when PERI_CIV=1
 //   PERI_CIV_OPEN=n  rays for the visible share of the sky, usual 6     PERI_CIV_SUN=n  rays across the main sun's disc, usual 4
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
+#include "water-marks.hpp"
 #include "civ-city.hpp"
 #include "civ-cutgrid.hpp"
 #include "civ-rays.hpp"
@@ -206,12 +207,18 @@ struct Place {
     // planned: the house in the plan's own chart (x, street level, -z of the plan; heights above the sea). The kit gets only this, never a place counted from the middle of a picture.
     struct More {int use=-1;double ground[4]={NAN,NAN,NAN,NAN},free=0;bool planned=false;P at;double low=0,own[4]{},spin=0;};
     // Walls at the quay that stand in the damp of the river, see wall::Cause::quay
-    struct Shore {double x,z,s,c,half,foot;};std::vector<Shore> shores;std::unordered_map<long long,std::vector<int>> shoreAt;
+    struct Shore {double x,z,s,c,half,foot;};std::vector<Shore> shores;watermarks::Water tide;      // tide: a row of extra.txt from seat/shore, what the water does at these walls in a year
+   std::unordered_map<long long,std::vector<int>> shoreAt;
     static long long shoreCell(double x,double z){return (long long)std::floor(x/16)*1000003+(long long)std::floor(z/16);}
     bool byWater(P p,P out,double& foot,double& corner)const{
         for(int i=-1;i<2;++i)for(int j=-1;j<2;++j){const long long id=shoreCell(p.x+16*i,p.z+16*j);if(!shoreAt.count(id))continue;
             for(int n:shoreAt.at(id)){const Shore& q=shores[size_t(n)];const double dx=p.x-q.x,dz=p.z-q.z,x=dx*q.c-dz*q.s,z=dx*q.s+dz*q.c;
                 if(std::abs(x)<q.half+.02&&std::abs(z)<.08&&p.y>q.foot-.3&&p.y<q.foot+2.8&&out.x*q.s+out.z*q.c<-.9){foot=q.foot;corner=std::max(0.,q.half-std::abs(x));return true;}}}
+        return false;}
+    // Height of a stone over the mean water, if it belongs to a quay, its steps or the wall of a bank
+    bool atWater(P p,double& up)const{
+        if(tide.high<=0)return false;const auto l=shoreAt.find(shoreCell(p.x,p.z));if(l==shoreAt.end())return false;
+        for(int n:l->second){const Shore& q=shores[size_t(n)];const double dx=p.x-q.x,dz=p.z-q.z,x=dx*q.c-dz*q.s,z=dx*q.s+dz*q.c;up=p.y-q.foot;if(std::abs(x)<q.half+.1&&z>-2.2&&z<.5&&up>-8&&up<3)return true;}
         return false;}
     struct Block {double x,z,low[2],high[2],ax,az,hx,hz;int mat;};      // STAND-IN for a great work of the plan until its real form exists
     shops::List shopList;wares::Plan warePlan;
@@ -416,8 +423,9 @@ struct Place {
                     for(int i=0;i<5;++i)if(std::fscanf(g,"%lf",v+i)!=1)stop("bad line shorewall in "+std::string(extra));
                     static const bool on=[]{const char* q=std::getenv("PERI_CIV_QUAYWALL");return !(q&&*q=='0');}();if(!on)continue;
                     const Shore w{v[0],v[1],std::sin(v[2]),std::cos(v[2]),v[3],v[4]};const int n=int(shores.size());shores.push_back(w);
-                    for(double a=-w.half-8;a<w.half+8;a+=6){auto& l=shoreAt[shoreCell(w.x+w.c*a,w.z-w.s*a)];if(l.empty()||l.back()!=n)l.push_back(n);}
+                    for(double a=-w.half-8;a<w.half+8;a+=6)for(double o:{-2.3,0.,.6}){auto& l=shoreAt[shoreCell(w.x+w.c*a+w.s*o,w.z-w.s*a+w.c*o)];if(l.empty()||l.back()!=n)l.push_back(n);}
                     continue;}
+                if(k=="tide"){if(std::fscanf(g,"%lf%lf",v,v+1)!=2)stop("bad line tide in "+std::string(extra));tide={v[0],v[1]};continue;}      // highest water over the mean, spray over that
                 if(k=="aged"||k=="old"||k=="wet"){const int n=k=="old"?9:k=="wet"?7:2;for(int i=0;i<n;++i)if(std::fscanf(g,"%lf",v+i)!=1)stop("bad line "+k+" in "+std::string(extra));
                     static const bool on=[]{const char* q=std::getenv("PERI_CIV_AGED");return !(q&&*q=='0');}();if(!on)continue;wall::Means::aged()=true;if(n==7)wets.push_back({v[0],v[1],std::sin(v[2]),std::cos(v[2]),v[3],v[4],v[5],v[6]});else if(n==2)aged.push_back({v[0],v[1]});else olds.push_back({v[0],v[1],std::sin(v[2]),std::cos(v[2]),v[3],v[4],v[5],v[6],{v[7],v[8]}});continue;}
                 if(k=="great"){char who[32];if(std::fscanf(g,"%31s%lf%lf%lf%lf",who,v,v+1,v+2,v+3)!=5)stop("bad line great in "+std::string(extra));grand.push_back({who,{v[0],v[1],v[2]},v[3]});continue;}      // name, x, underside, z north, spin
@@ -932,7 +940,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         double glassT=0;P glassN{0,1,0};if(found&&v.at.clear>=0&&!(own&&form.pane)){Found g;g.t=h.t;if(f.trace(v.at.clear,v.eye,d,.02,g)){glassT=g.t;glassN=g.n;}}      // the eye looks through it
         if(!found)continue;++spent.hits;
         double closed=0;                                            // the seam between two pieces of a way is no slot: what lies in it is lit as if level with the paving
-        const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;track::Track soil;soil.kind=0;double seenSoil=0,asked=0,shift=0;static const bool stones_=number("PERI_CIV_KERBSTONES",0)!=0;bool onWay=false,thin=false,laid=false,greyEdge=false;      // a street with kerbs of its own has no hollow gutter stones: the kerb lies on them
+        const double t=h.t,px=t*r.pixel[i]/std::max(.15,std::abs(h.n.dot(d)));Surface s;wall::Cause cause;way::Ground paved;track::Track soil;soil.kind=0;double seenSoil=0,asked=0,shift=0;bool washed=false;static const bool stones_=number("PERI_CIV_KERBSTONES",0)!=0;bool onWay=false,thin=false,laid=false,greyEdge=false;      // a street with kerbs of its own has no hollow gutter stones: the kerb lies on them
             sett::Lane lane;const square::Square* ground=nullptr;double gx=0,gz=0,worn=0;const Solid* plate=nullptr;P spot;Drape veil;Piece piece;P dig{0,0,0};
         P flat=h.n;if(flat.dot(d)>0)flat=flat*-1.;
         if(own){s.colour=form.colour;s.rough=form.rough;s.metal=form.metal;}
@@ -985,6 +993,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
                 for(int q=0;q<looks;++q){const Surface one=skin(step*((q+.5)/looks-.5),fine);if(!q)s=one;colour=colour+one.colour;normal=normal+one.normal.unit();rough+=one.rough;metal+=one.metal;}
                 s.colour=colour*(1./looks);s.normal=normal.unit();s.rough=rough/looks;s.metal=metal/looks;
             }
+            if(!thin&&!onWay&&!piece.isWood&&!piece.isMetal){const P at=v.eye+d*t;if(double up;v.at.atWater(at,up)){washed=v.at.tide.washes(up);watermarks::mark(s.colour,s.rough,std::abs(flat.y)>.7?at.x+at.z:at.dot(P{flat.z,0,-flat.x}),up,v.at.tide,px);}}
         }
         static const bool edgeStones=number("PERI_CIV_KERBSTONES",0)!=0;
             if(edgeStones&&!own&&!plain()&&!onWay&&int(h.mat)==v.at.kerbStone()&&h.what&&h.what->kind==Box)if(const auto* e=v.at.edgeOf(h.what)){
@@ -1021,6 +1030,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         if(glassT>0){const int how_=glassMirror();const double k=how_==0?glass::through(glassN.dot(d)):how_==3?0.:1-glassBoth(glassN.dot(d));s.colour=s.colour*k;form.glow=form.glow*k;}
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:P{0,0,0});
         if(own&&!(out.bare[i]>0))out.bare[i]=-0.f;      // see civ-city.hpp: people, vehicles, boats
+        if(washed&&!(out.bare[i]>0))out.bare[i]=-0.f;      // no snow or dust settles where the water washes the stone
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
         if(hall)put(out.shift,v.at.outside(hall->at+hall->back({0,hall->tall/2,-hall->front-1})-p));

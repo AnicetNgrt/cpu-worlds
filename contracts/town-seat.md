@@ -37,6 +37,16 @@ Owner: planets. Readers: engine (bricks, exact shapes, tiles), platform (feet). 
 | Water | brooks and gutters go round or under parts in drains, never through a building |
 | Pad, square | level; its ramp at most 1 in 8 |
 
+## At the water
+
+`game/places/seat/shore NAME OUT` builds the waterfront from the water of today, and forgets first what it built last time. So it runs again after each change of a shore.
+
+- **Quay** where a street comes to the water: straight walls with clear corners, 1.3 m of water at the face, top over the highest water of the year (tide 1.1 m at sea, 0.35 m on lakes, 0.4 m on rivers).
+- **Bank** where houses turn their backs: it stays. Only if a house lies lower than a flood stands a low wall before it, with a path on top.
+- **Strand** where the town is thin: boats drawn up over high water, jetties out to where boats float.
+- Stairs to the low water, to lower lanes and to the bank. Piles and walls of harbour towns reach down to the ground of today.
+- **Marks** on stone in water ([`water-marks.hpp`](../game/scene/render/water-marks.hpp)), by height alone: weed, a black film up to the highest water, wet as far as waves throw it, a pale rim above. No snow or dust settles there.
+
 ## The file
 
 Text first, one line each, then tables. Little-endian. Table offsets count from the byte after the line `end`.

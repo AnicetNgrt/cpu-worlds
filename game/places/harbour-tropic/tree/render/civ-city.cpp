@@ -1055,6 +1055,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
         if(own&&!(lift>0))out.lift[i]=-0.f;                      // people, vehicles, boats: takeOld in places.cpp hands the mark on
+        if(coast::Coats::it().water.washes(v.eye.y+d.y*t)&&!(lift>0))out.lift[i]=-0.f;      // no dust settles where the sea washes the walls and posts
         if(hall)put(out.shift,v.at.outside(hall->at+hall->back({0,hall->tall/2,-hall->front-1})-p));
         if(pane){
             const double clear=1-(.08+.92*std::pow(1-std::min(1.,std::abs(n.dot(d))),5));put(out.glow,room.glow*(clear*M_PI/250));put(out.day,room.day*(clear*M_PI));

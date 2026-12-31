@@ -164,6 +164,7 @@
 "src-jr/civ-bedtree.hpp": "places/lights/host-src/civ-bedtree.hpp",
 "src-jr/civ-carts.hpp": "places/hamlet/tree/render/civ-carts.hpp",
 "src-jr/civ-city.cpp": "places/town-16158/src-jr/civ-city.cpp",
+"src-jr/water-marks.hpp": "scene/render/water-marks.hpp",
 "src-jr/civ-solid.hpp": "scene/render/civ-solid.hpp",
 "src-jr/civ-city.hpp": "places/town-15466/tree/render/civ-city.hpp",
 "src-jr/civ-clock.hpp": "scene/render/civ-clock.hpp",

@@ -14,6 +14,7 @@
 "kit/civ/coast/boardwalk.hpp": "places/harbour-tropic/kit/civ/coast/boardwalk.hpp",
 "kit/civ/coast/coast_use.hpp": "places/harbour-tropic/kit/civ/coast/coast_use.hpp",
 "kit/civ/coast/coats.hpp": "places/harbour-tropic/kit/civ/coast/coats.hpp",
+"kit/civ/coast/water-marks.hpp": "scene/render/water-marks.hpp",
 "kit/civ/coast/colours.hpp": "places/harbour-tropic/kit/civ/coast/colours.hpp",
 "kit/civ/coast/harbour.hpp": "places/harbour-tropic/kit/civ/coast/harbour.hpp",
 "kit/civ/fleet/engine/carved.hpp": "places/raft-city/kit/civ/fleet/engine/carved.hpp",

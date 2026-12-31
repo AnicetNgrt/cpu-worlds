@@ -20,6 +20,16 @@ def sha(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
+def home(path):
+    """The folder of one town in a path of maps/, and the name of the town: .../contacts/NAME, .../places/NAME, .../selected111/NAME, seats-SUM/NAME."""
+    m = re.match(r'(.*?maps/[^/]+/(?:(?:contacts|places|selected\d+)/)?([^/]+))/', path + '/')
+    return m.groups() if m else (path, None)
+
+
+def town(path):
+    return home(path)[1]
+
+
 def lift(old, new):
     """How much higher the floors of a town lie than before, near a point: the middle one of the nine nearest."""
     floors = [[list(map(float, w[1:4])) for w in map(str.split, open(f, encoding='utf-8')) if w and w[0] == 'stand'] for f in (old, new)]
@@ -43,6 +53,8 @@ def move_menu(name, place, old, new):
     for s in spots.values():
         d = [a - b for a, b in zip(s['aim'], origin)]
         h = up(*(sum(a * b for a, b in zip(d, axes[i:i + 3])) for i in (0, 6)))  # one height for both, so the picture keeps its angle
+        if abs(h) < .05:
+            continue
         print(name, 'menu', f'{h:+.1f} m')
         for key in ('eye', 'aim'):
             moved = [round(a + h * b, 1) for a, b in zip(s[key], axes[3:6])]
@@ -61,7 +73,7 @@ def main():
     shutil.rmtree(made, ignore_errors=True)
     os.makedirs(made)
     for n in names:
-        shutil.copytree(f'{seats}/{n}', f'{made}/{n}')
+        shutil.copytree(f'{seats}/{n}', f'{made}/{n}', ignore=shutil.ignore_patterns('told.txt'))
     with open(index, encoding='utf-8') as f, open(f'{made}/index.txt', 'w', encoding='utf-8') as out:
         for kind, name, path, *more in map(str.split, f):
             path = f'{name}/place' if kind == 'place' and name in names else os.path.relpath(os.path.realpath(f'{os.path.dirname(index)}/{path}'), made)
@@ -75,9 +87,34 @@ def main():
     for n in names:
         if os.path.isdir(f'{seats}/{n}/feet'):
             move_menu(n, f'{seats}/{n}/feet/place.txt', next(p for p in was if f'/{n}/' in p + '/') + '/extra.txt', f'{seats}/{n}/feet/extra.txt')
-    base, change = '{game}/maps/' + new, {'PERI_CIV_PLACES': '{game}/maps/' + new + '/index.txt'}
-    for key, file in (('PERI_CIV_NEAR', 'feet/{n}.near2'), ('PERI_CIV_NEAR_OF', 'feet'), ('PERI_CIV_PAVING', 'feet/{n}.paving'), ('PERI_CIV_PLACE_OF', 'feet/place.txt')):
-        change[key] = ':'.join(next((f'{base}/{n}/{file.format(n=n)}' for n in names if f'/{n}/' in p + '/' and os.path.isdir(f'{seats}/{n}/feet')), p) for p in live[key].split(':'))
+    # The lists of the gateway: what a town had is replaced, a town without floors or walls until now gets its own line, and so do the terraces (`more`).
+    base = '{game}/maps/' + new
+    walls, walls_of, floors, floors_of, cuts = ([p for p in live[key].split(':') if p] for key in ('PERI_CIV_NEAR', 'PERI_CIV_NEAR_OF', 'PERI_CIV_PAVING', 'PERI_CIV_PLACE_OF', 'PERI_CIV_LAND'))
+
+    def put(some, n, part, path):
+        """The place in the list where the town's own line now stands."""
+        at = next((i for i, p in enumerate(some) if town(p) == n and ('/more/' in p) == (part == 'more')), len(some))
+        some[at:at + 1] = [path]
+        return at
+    for n in names:
+        for part, folder in (('feet', 'feet'), ('more', 'place')):
+            for f in files(f'{seats}/{n}/{part}'):
+                path = f'{base}/{n}/{part}/{f}'
+                if f.endswith('.near2'):
+                    at = put(walls, n, part, path)
+                    walls_of[at:at + 1] = [f'{base}/{n}/{folder}']
+                elif f.endswith('.land'):
+                    put(cuts, n, part, path)
+                elif f.endswith('.paving'):
+                    put(floors, n, part, path)
+                    own = f'{base}/{n}/{folder}/place.txt'
+                    floors_of = [own if town(p) == n else p for p in floors_of] + [own] * (n not in map(town, floors_of))
+    change = {'PERI_CIV_PLACES': base + '/index.txt', 'PERI_CIV_NEAR': ':'.join(walls), 'PERI_CIV_NEAR_OF': ':'.join(walls_of), 'PERI_CIV_PAVING': ':'.join(floors), 'PERI_CIV_PLACE_OF': ':'.join(floors_of), 'PERI_CIV_LAND': ':'.join(cuts)}
+    # Which planet, how far and whether a ship: the lines of a town that came last say what its first one says.
+    like = [next(i for i, q in enumerate(walls) if town(q) == town(p)) for p in walls]
+    for key in ('PERI_CIV_WALK_BODY', 'PERI_CIV_RANGE', 'PERI_CIV_WALK_DECK'):
+        values = live[key].split(':')
+        change[key] = ':'.join(values + [values[i] for i in like[len(values):]])
     for k, p in SETTINGS.items():
         for key, value in change.items():
             text[k] = re.sub(rf'^(\s*"{key}": )"[^"]*"', lambda m: m[1] + json.dumps(value), text[k], flags=re.M)
@@ -87,10 +124,9 @@ def main():
     rows = t.b.load('data.json')
     old = {f'maps/{os.path.relpath(os.path.realpath(t.folder_of(index, n)), MAPS)}/' for n in names}
     gone = lambda path: any(path.startswith(o) and o[:-1] not in ''.join(text.values()) for o in old) or path == 'maps/' + os.path.relpath(os.path.realpath(index), MAPS)
-    town = lambda path: next((a or b for a, b in re.findall(r'/(?:contacts|places)/([^/]+)/|/([^/]+)/feet/', path)), None)
-    rows = [r for r in rows if not gone(r[0]) and not (town(r[0]) in names and r[0].rsplit('/', 1)[0] not in ''.join(text.values()))]
+    rows = [r for r in rows if not gone(r[0]) and not r[0].startswith(f'maps/{new}/') and not (town(r[0]) in names and r[0].count('/') > 2 and not re.search(re.escape(home(r[0])[0]) + '[/:@"]', ''.join(text.values())))]
     for f in files(f'{MAPS}/{new}'):
-        who = ['gateway'] if '/feet/' in f else ['gateway', 'worker']
+        who = ['gateway', 'worker'] if '/place/' in f or f == 'index.txt' else ['gateway']
         rows.append([f'maps/{new}/{f}', os.path.getsize(f'{MAPS}/{new}/{f}'), sha(f'{MAPS}/{new}/{f}'), who])
     with open(t.b.GAME + '/data.json', 'w', encoding='utf-8') as f:
         f.write('[\n' + ',\n'.join(json.dumps(r) for r in sorted(rows)) + '\n]\n')

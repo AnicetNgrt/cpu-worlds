@@ -7,7 +7,7 @@
 #include "../coast/coats.hpp"
 #include <cstdlib>
 namespace civ::sea {
-enum {Sea0=200,SeaDeck=208,SeaGarden=209,SeaCable=210,SeaWeed=211,SeaSalt=212,SeaHard=213,SeaTone=214,Tones=6,SeaCrown=SeaTone+5*Tones,SeaPool,SeaSlate,SeaSett=SeaSlate+5,SeaFlag,SeaCrop,SeaCropEnd=SeaCrop+6,SeaThatch=SeaCropEnd,SeaEnd=SeaThatch+coast::Skins};       // Sea0..Sea0+7: eight walls
+enum {Sea0=200,SeaDeck=208,SeaGarden=209,SeaCable=210,SeaWeed=211,SeaSalt=212,SeaHard=213,SeaTone=214,Tones=6,SeaCrown=SeaTone+5*Tones,SeaPool,SeaSlate,SeaSett=SeaSlate+5,SeaFlag,SeaCrop,SeaCropEnd=SeaCrop+6,SeaThatch=SeaCropEnd,SeaWet=SeaThatch+coast::Skins,SeaPile=SeaWet+2,SeaEnd};       // Sea0..Sea0+7: eight walls
 inline bool bare(){static const bool b=[]{const char* e=std::getenv("PERI_CIV_SEASOIL");return !e||*e!='0';}();return b;}      // no painted plants: soil and stone until the planet's own plants stand here. 0 = the painted green of the first version
 inline bool ours(int m){return m>=Sea0&&m<SeaEnd;}
 struct Look {Surface s;P glow{0,0,0};};                          // glow: linear, 1 = a white surface under 250 lux
@@ -26,7 +26,7 @@ inline const P lampMean{.955,.735,.484};                          // mean of lam
 inline Look look(int mat,P p,P n,double px,unsigned id,bool night){
     using namespace skin;Look o;Surface& s=o.s;s.flat=s.normal=n;s.rough=.85;
     const auto lerp=[](P a,P b,double t){return a+(b-a)*t;};
-    if(mat>=SeaThatch&&mat<SeaEnd){                              // the harbour towns: the colour belongs to the house (coats.hpp), the structure to the material; p.y is the height over the floor
+    if(mat>=SeaThatch&&mat<SeaWet){                              // the harbour towns: the colour belongs to the house (coats.hpp), the structure to the material; p.y is the height over the floor
         const int m=mat-SeaThatch;const coast::Coats& all=coast::Coats::it();building_::C c=all.of(m,id);const bool side=std::abs(n.x)>std::abs(n.z);const double a=side?p.z:p.x,b=p.y,spot=.5+keep(.7,px)*(noise(a/.7,b/.6,id+5)-.5);s.rough=all.rough[m];const P along=side?P{0,0,1}:P{1,0,0};double tilt=0,k=1;
         building_::Where w;w.spot=spot;w.up=m<=coast::SkMetal;
         // A joint narrower than a pixel: it widens with the pixel and pales by the same measure, so its darkness in sum stays the same
@@ -54,6 +54,7 @@ inline Look look(int mat,P p,P n,double px,unsigned id,bool night){
         else{const double W=m==coast::SkTrim?.40:.17;const int i=int(std::floor(a/W));const double u=a/W-i,f=keep(W,px),gap=seam(std::min(u,1-u)*W,.0025,W);
             k=(1+.20*(rnd(i,7,id)-.5)*f+.30*keep(.03,px)*(noise(a/.013,b/.7,id+unsigned(i))-.5))*(m==coast::SkTrim?1:1-.6*gap);w.foot=std::max(0.,b);w.edge=std::max(px,std::min(u,1-u)*W);}
         c=building_::worn(all.site,m<=coast::SkMetal?int(building_::Roof):m==coast::SkPlaster?int(building_::Plastered):int(building_::Door),c,w);s.colour=P{c.x,c.y,c.z}*k;if(tilt!=0)s.normal=(n+along*tilt).unit();return o;}
+    if(mat>=SeaWet&&mat<SeaEnd){s=surface(mat==SeaPile?Timber:mat==SeaWet?Granite:Quarry,p,n,px,id,Weather{});watermarks::mark(s.colour,s.rough,p.x+p.z,p.y,coast::Coats::it().water,px);return o;}      // field stones of walls at the sea, dressed or rough, and piles: p.y is the height over the mean sea
     if(mat==SeaCable){const double ring=p.y/24,k=keep(24,px),e=std::abs(ring-std::floor(ring)-.5)*2;s.colour=P{.20,.205,.21}*(1+.35*k*(soft((e-.8)*8)-.17)+.25*grain(p.x+p.z,p.y,60,5,px,3));s.metal=.55;s.rough=.45;return o;}
     if(mat==SeaWeed||mat==SeaSalt){                              // the tide's marks on stone: weed in clumps with bare stone between, salt as a thin dry bloom that ends nowhere sharply
         const double a=std::abs(n.y)>.7?p.x:p.x+p.z,b=std::abs(n.y)>.7?p.z:p.y;const P stone=P{.21,.20,.18}*(1+.5*grain(a,b,3,6,px,id));

@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""Builds the waterfront of a town where its water is today.
+
+  game/places/seat/shore NAME OUT      OUT/place: the town's folder for the picture. OUT/feet: its walls, floors and cuts for whoever walks there. `install` takes both.
+
+water.cpp says where the renderer's own land has water, how high and how deep. Nothing here knows a town.
+Where streets come to the water there is a quay: its face stands as deep as a boat needs, its paving lies over the highest water. Stairs go down to the
+lowest. Where houses turn their backs to the water the bank stays as it is, and only if they lie lower than a flood does a wall stand behind it, with a
+path on top. Lanes lower than quay or wall are reached by steps. Where the town is thin there is a strand with boats drawn up, and jetties reach out to deep water. All of it is made again from nothing on
+each run, so it follows a shore that has moved.
+Frame of a town: x east, y up, z north, metres. A spin s turns x to (cos s, -sin s) and z to (sin s, cos s)."""
+import hashlib, importlib.machinery, importlib.util, math, os, shutil, struct, subprocess, sys, tempfile
+import numpy as np
+from scipy import ndimage
+import towns as t
+
+CELL = 2.0            # metres between two points of the fine map
+BLOCK = 64            # the fine map is asked in blocks of this many cells
+RADIUS = (10e6, 16e6, 1.42e6, 14e6, 11e6)
+SEA, STILL, RUNNING = 1, 2, 3
+# What the water does in a year: (highest over the mean, lowest under it). Tide and storm at sea, the wet season on lakes and rivers.
+RANGE = {SEA: (1.1, 1.1), STILL: (.35, .5), RUNNING: (.4, .5)}
+SPRAY = {SEA: .5, STILL: .15, RUNNING: .15}          # how far over the highest water a wall in shelter gets wet
+CLEAR = {SEA: .9, STILL: .4, RUNNING: .35}          # paving over the highest water: the waves of the open sea, or the wash of a boat
+FACE = 1.3            # depth of water at the face of a quay: a loaded workboat floats there at low water
+BOATS = ((5.6, 1.75, .21), (9.2, 2.7, .41), (14.5, 3.7, .53), (11.5, 3.3, .41))      # length, breadth, draught: ShoreUse
+STAIRS, LADDER, WATER, LEFT, RIGHT, BREAK = 8, 16, 4, 1, 2, 128                       # QuayKit::Flag
+STONE = 23            # Mat::Granite, for steps
+WORDS = {'quay', 'boards', 'boat', 'beached', 'slip', 'gang', 'shorewall', 'tide'}            # rows that this rule owns
+
+
+class Dice:
+    """The same numbers for the same place, whatever happens elsewhere along the shore."""
+    def __init__(self, x, z, k=0):
+        self.r = np.random.default_rng([int(round(x)) & 0xffffffff, int(round(z)) & 0xffffffff, k])
+    def of(self, a, b): return a + (b - a) * self.r.random()
+    def odds(self, p): return self.r.random() < p
+    def seed(self): return int(self.r.integers(1, 90000))
+
+
+def rows(path):
+    with open(path, encoding='utf-8') as f:
+        return f.read().split('\n')
+
+
+def ramps(extra):
+    """The sloping floors in rows of a town, stairs of quays and jetties: (x, z, ax, az, half long, half wide, height, rise per metre)."""
+    r = []
+    for row in extra:
+        w, *v = row.split() or ['']
+        if w not in ('quay', 'boards'): continue
+        v = list(map(float, v))
+        if w == 'quay' and int(v[8]) & STAIRS:                                                             # as QuayKit::piece builds them: from the right end down into the water
+            x, z, spin, half, _, _, top, front = v[:8]; long = min(math.ceil((top - front + 1.2) / .165) * .31, 2 * half - .4); mid = half - .4 - long / 2; c, s = math.cos(spin), math.sin(spin)
+            r.append((x + c * mid - s * .875, z - s * mid - c * .875, c, -s, long / 2, .875, top - long / 2 * .165 / .31, .165 / .31))
+        if w == 'boards':
+            p = [v[5 + 4 * k:8 + 4 * k] for k in range(int(v[4]))]
+            for (x, y, z), (X, Y, Z) in zip(p, p[1:]):
+                n = math.hypot(X - x, Z - z); r.append(((x + X) / 2, (z + Z) / 2, (X - x) / n, (Z - z) / n, n / 2, v[0] / 2, (y + Y) / 2, (Y - y) / n))
+    return r
+
+
+class Town:
+    """What stands there: floors of houses and streets as turned rectangles, walls and ways as lines with a breadth."""
+    def __init__(self, folder):
+        self.place, extra = rows(folder + '/place.txt'), rows(folder + '/extra.txt')
+        # The old waterfront goes first, with everything that lay on it and the ground that was cut for it: what this rule built last time is no town for it to go round
+        split = [r.split() for r in extra]; tread = lambda v: v[0] == 'solid' and v[10] == '0.1650' and int(v[11]) == STONE
+        old = np.array([[float(v[i]) for i in ((1, 2) if v[0] in ('quay', 'shorewall') else (2, 4) if v[0] in ('boat', 'beached') else (1, 3))] for v in split if v and v[0] in WORDS - {'boards', 'tide'}]).reshape(-1, 2)
+        ours = [bool(v) and (v[0] in WORDS or tread(v) or v[0] == 'thing' and len(old) > 0 and bool(np.hypot(*(old - (float(v[2]), float(v[4]))).T).min() < 25)) for v in split]
+        self.extra = [r for r, own in zip(extra, ours) if not own]
+        decks = [(float(v[1]) + math.sin(float(v[3])) * float(v[5]) / 2, float(v[2]) + math.cos(float(v[3])) * float(v[5]) / 2) for v in split if v and v[0] == 'quay']
+        near = lambda r: r.startswith('cut ') and len(decks) and np.hypot(*(np.array(decks) - tuple(map(float, r.split()[1:3]))).T).min() < .3
+        under = [near(r) for r in self.place]; self.gone = [tuple(map(float, r.split()[1:3])) for r, own in zip(self.place, under) if own]; self.place = [r for r, own in zip(self.place, under) if not own]
+        self.left = decks + [tuple(map(float, v[1:3])) for v in split if v and tread(v)] + [q[:2] for q in ramps(extra)]      # middles of the floors that go
+        flat, line = [], []
+        for r in self.place:
+            v = r.split()
+            if not v: continue
+            if v[0] == 'cut': x, z, ax, az, hx, hz, y, _ = map(float, v[1:9]); flat.append((x, z, ax, az, hx, hz, y))
+            elif v[0] == 'way': a = list(map(float, v[1:9])); line.append((a[0], a[2], a[3], a[5], a[6] / 2, (a[1] + a[4]) / 2))
+        self.flat, self.line = np.array(flat).reshape(-1, 7), np.array(line).reshape(-1, 6)
+        cut = np.maximum(self.flat[:, 4], self.flat[:, 5])
+        flat = self.flat[(np.minimum(self.flat[:, 4], self.flat[:, 5]) > 1.8) & (cut < 60)]
+        # Ground that was levelled for a street has the street's middle line in it, the ground of a house has not
+        wide = self.line[self.line[:, 4] > 1.2]; mid = (wide[:, :2] + wide[:, 2:4]) / 2; by = {}
+        for k, c in enumerate(np.floor(mid / 16).astype(int)): by.setdefault(tuple(c), []).append(k)
+        def street(q):
+            i, j = int(q[0] // 16), int(q[1] // 16); k = [n for a in (-1, 0, 1) for b in (-1, 0, 1) for n in by.get((i + a, j + b), ())]
+            if not k: return False
+            X, Z = mid[k, 0] - q[0], mid[k, 1] - q[1]; return bool(((abs(X * q[2] + Z * q[3]) < q[4]) & (abs(Z * q[2] - X * q[3]) < q[5])).any())
+        self.paved = np.array([street(q) for q in flat], bool); self.floors, self.streets = flat[~self.paved], flat[self.paved]
+
+
+def ask(program, folder, body, grids):
+    """The planet's land on some grids (x0, z0, cell, nx, nz) of a town's frame: level of the water, bed or ground, kind, two of the stream."""
+    if not grids: return []
+    out = folder + '/water.f32'
+    subprocess.run([program, folder + '/place.txt', str(body), out], input='\n'.join('%r %r %r %d %d' % g for g in grids), text=True, check=True, env={k: v for k, v in t.environment(folder).items() if k != 'PERI_LAND'})
+    all_ = np.fromfile(out, np.float32); os.remove(out)
+    r, at = [], 0
+    for *_, nx, nz in grids: r.append(all_[at:at + nx * nz * 5].reshape(nz, nx, 5)); at += nx * nz * 5
+    return r
+
+
+class Map:
+    """The land round a town in points CELL apart, asked only where town and water are near each other."""
+    def __init__(self, town, folder, body, program):
+        self.R, self.program, self.folder, self.body = RADIUS[body], program, folder, body
+        all_x = np.concatenate([town.flat[:, 0], town.line[:, 0], town.line[:, 2]]); all_z = np.concatenate([town.flat[:, 1], town.line[:, 1], town.line[:, 3]])
+        big = BLOCK * CELL
+        self.x0, self.z0 = math.floor(all_x.min() / big - 2) * big, math.floor(all_z.min() / big - 2) * big
+        nx, nz = (int(math.ceil(a / big + 2) - o / big) for a, o in ((all_x.max(), self.x0), (all_z.max(), self.z0)))
+        wide = 16.
+        k = int(big / wide)
+        coarse = self.ask([(self.x0 + wide / 2, self.z0 + wide / 2, wide, nx * k, nz * k)])[0]
+        wet = ndimage.binary_dilation(coarse[..., 2] > 0, iterations=5)
+        near = np.zeros((nz * k, nx * k), bool)
+        near[np.clip(((all_z - self.z0) / wide).astype(int), 0, nz * k - 1), np.clip(((all_x - self.x0) / wide).astype(int), 0, nx * k - 1)] = True
+        near = ndimage.binary_dilation(near, iterations=6) & wet
+        todo = [(j, i) for j in range(nz) for i in range(nx) if near[j * k:(j + 1) * k, i * k:(i + 1) * k].any()]
+        self.shape = (nz * BLOCK, nx * BLOCK)
+        self.top, self.bed = (np.full(self.shape, np.nan, np.float32) for _ in range(2))
+        self.kind = np.zeros(self.shape, np.int8)
+        self.flow = np.zeros(self.shape + (2,), np.float32)
+        for (j, i), q in zip(todo, self.ask([(self.x0 + i * big, self.z0 + j * big, CELL, BLOCK, BLOCK) for j, i in todo])):
+            s = np.s_[j * BLOCK:(j + 1) * BLOCK, i * BLOCK:(i + 1) * BLOCK]
+            self.top[s], self.bed[s], self.kind[s], self.flow[s] = q[..., 0], q[..., 1], q[..., 2], q[..., 3:]
+        self.known = np.isfinite(self.top)
+        self.blocks = len(todo)
+
+    def ask(self, grids): return ask(self.program, self.folder, self.body, grids)
+
+    def cells(self, x, z): return (np.asarray(x) - self.x0) / CELL, (np.asarray(z) - self.z0) / CELL
+    def at(self, field, x, z):
+        i, j = self.cells(x, z)
+        return ndimage.map_coordinates(field, [np.atleast_1d(j), np.atleast_1d(i)], order=1, mode='nearest')
+    def rect(self, mask, q, grow=0.):
+        """Paints a turned rectangle, also one thinner than a cell."""
+        x, z, ax, az, hx, hz = q[:6]; hx, hz = hx + grow, hz + grow; r = math.hypot(hx, hz) + CELL
+        i0, j0 = (int(math.floor(v)) for v in self.cells(x - r, z - r)); i1, j1 = (int(math.ceil(v)) + 1 for v in self.cells(x + r, z + r))
+        i0, j0, i1, j1 = max(i0, 0), max(j0, 0), min(i1, self.shape[1]), min(j1, self.shape[0])
+        if i0 >= i1 or j0 >= j1: return
+        X, Z = np.meshgrid(self.x0 + np.arange(i0, i1) * CELL - x, self.z0 + np.arange(j0, j1) * CELL - z)
+        mask[j0:j1, i0:i1] |= (abs(X * ax + Z * az) <= max(hx, CELL * .6)) & (abs(X * -az + Z * ax) <= max(hz, CELL * .6))
+
+
+def contour(F, known):
+    """Lines where F is zero, F > 0 on their left hand side when z points up. Each is an array of (i, j)."""
+    a, b, c, d = F[:-1, :-1], F[:-1, 1:], F[1:, 1:], F[1:, :-1]
+    ok = known[:-1, :-1] & known[:-1, 1:] & known[1:, 1:] & known[1:, :-1]
+    code = ((a > 0) * 1 + (b > 0) * 2 + (c > 0) * 4 + (d > 0) * 8) * ok
+    follow, point = {}, {}
+    # An edge is ('h', j, i) from (i, j) to (i+1, j) or ('v', j, i) from (i, j) to (i, j+1)
+    table = {1: 'LB', 2: 'BR', 3: 'LR', 4: 'RT', 6: 'BT', 7: 'LT', 8: 'TL', 9: 'TB', 11: 'TR', 12: 'RL', 13: 'RB', 14: 'BL', 5: 'LBRT', 10: 'BRTL'}
+    def edge(w, j, i): return {'B': ('h', j, i), 'T': ('h', j + 1, i), 'L': ('v', j, i), 'R': ('v', j, i + 1)}[w]
+    def spot(e):
+        if e not in point:
+            k, j, i = e; u, v = F[j, i], F[j, i + 1] if k == 'h' else F[j + 1, i]; t = float(u / (u - v))
+            point[e] = (i + t, j) if k == 'h' else (i, j + t)
+        return e
+    for j, i in zip(*np.nonzero((code > 0) & (code < 15))):
+        w = table[int(code[j, i])]
+        for k in range(0, len(w), 2): follow[spot(edge(w[k + 1], j, i))] = spot(edge(w[k], j, i))
+    lines, starts = [], set(follow) - set(follow.values())
+    while follow:
+        e = starts.pop() if starts else next(iter(follow)); line = [e]
+        if e not in follow: continue
+        while e in follow: e = follow.pop(e); line.append(e)
+        lines.append(np.array([point[q] for q in line]))
+    return lines
+
+
+def even(line, step):
+    """The same line with points `step` apart."""
+    s = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))]); n = max(2, int(round(s[-1] / step)) + 1)
+    return np.stack([np.interp(np.linspace(0, s[-1], n), s, line[:, k]) for k in (0, 1)], 1)
+
+
+def corners(line, off, least):
+    """Where a line that is built in straight stretches turns: it leaves the given one by no more than `off`, and no stretch is shorter than `least` points."""
+    keep, todo = {0, len(line) - 1}, [(0, len(line) - 1)]
+    while todo:
+        a, b = todo.pop(); u = line[b] - line[a]; n = np.hypot(*u)
+        if b - a < 2 * least: continue
+        d = abs((line[a:b + 1] - line[a]) @ np.array([-u[1], u[0]])) / n if n > 1e-6 else np.hypot(*(line[a:b + 1] - line[a]).T)
+        k = a + least + int(d[least:b - a - least + 1].argmax())
+        if d.max() > off: keep.add(k); todo += [(a, k), (k, b)]
+    return sorted(keep)
+
+
+def runs(flag, least, gap):
+    """Stretches where flag holds: short holes closed, short stretches dropped."""
+    f = np.concatenate([[0], np.asarray(flag, int), [0]]); a, b = np.nonzero(np.diff(f) == 1)[0], np.nonzero(np.diff(f) == -1)[0]
+    r = []
+    for p, q in zip(a, b):
+        if r and p - r[-1][1] <= gap: r[-1][1] = q
+        else: r.append([p, q])
+    return [(p, q) for p, q in r if q - p >= least]
+
+
+class Shore:
+    def __init__(self, town, land):
+        self.town, self.land, self.place, self.extra, self.count, self.decks, self.treads, self.people = town, land, [], [], {}, [], [], []
+        L = land
+        floors, houses = np.zeros(L.shape, bool), np.zeros(L.shape, bool)
+        for q in town.floors: L.rect(houses, q)
+        for q in town.streets: L.rect(floors, q)
+        for x, z, X, Z, half, _ in town.line:
+            n = math.hypot(X - x, Z - z)
+            if half > 1.2 and n > .1: L.rect(floors, ((x + X) / 2, (z + Z) / 2, (X - x) / n, (Z - z) / n, n / 2, half))
+        self.houses, self.built = houses, houses | floors
+        wet = L.kind > 0
+        if not wet.any(): return
+        # The water's height is carried on over the land beside it: every point of the shore knows which water it belongs to
+        away, (jj, ii) = ndimage.distance_transform_edt(~wet, return_indices=True)
+        self.level, self.type, self.flow = np.where(wet, L.top, L.top[jj, ii]), L.kind[jj, ii], L.flow[jj, ii]
+        bed = np.where(np.isfinite(L.bed), L.bed, 0)
+        # Ground over the water; under it: minus the depth. Dry ground lower than the river behind its bank is land all the same
+        self.rise = np.where(L.known, np.where(wet, bed - self.level, np.maximum(bed - self.level, .04 * away * CELL)), 0)
+        self.ground = np.where(L.known, bed - self.level, 9.)                                               # over the water, as it is
+        self.to_house, self.to_built, self.to_street, self.to_wet = (ndimage.distance_transform_edt(~m) * CELL if m.any() else np.full(L.shape, 1e3) for m in (houses, self.built, floors, wet))
+        self.to_dry = ndimage.distance_transform_edt(self.rise < 0) * CELL
+        # How dense the town is: part of a circle of 45 m that houses cover. Below a tenth it is no longer a town, and its shore stays a shore
+        self.dense = ndimage.gaussian_filter(houses.astype(np.float32), 22 / CELL)
+        self.front()
+
+    def front(self):
+        """Quays along the water where streets come down to it, pushed out to where boats float. Elsewhere the bank, and behind it a wall round what lies too low."""
+        L = self.land; at = lambda field, p: L.at(field, p[:, 0], p[:, 1])
+        def lines(field, least):
+            r = [even(l * CELL + (L.x0, L.z0), 1.) for l in contour(field, L.known)]
+            return [l for l in r if len(l) > least]
+        # Work: where a street reaches the shore, and some way to both sides of it
+        shore, work = lines(ndimage.gaussian_filter(np.clip(self.rise * 3, -20, 20), 1.2), 24), np.ones(L.shape, bool)
+        for l in shore:
+            for a, b in runs((at(self.to_street, l) < 11) & (at(self.dense, l) > .03), 5, 22):
+                i, j = L.cells(*l[max(0, a - 7):b + 7].T); work[np.clip(np.rint(j).astype(int), 0, L.shape[0] - 1), np.clip(np.rint(i).astype(int), 0, L.shape[1] - 1)] = False
+        zone = 15 - ndimage.distance_transform_edt(work) * CELL if not work.all() else np.full(L.shape, -99.)
+        shoal = np.minimum((self.rise + FACE) * 3, 9 - self.to_dry)                                        # shallow, and no more than 9 m out
+        # The town's own edge, its yards filled, a path's breadth outside its houses
+        body = ndimage.binary_closing(self.built, iterations=4) | self.built
+        edge = 2.6 - ndimage.distance_transform_edt(~body) * CELL
+        F = ndimage.gaussian_filter(np.maximum(edge, np.minimum(shoal, zone)), 1.1)
+        for l in lines(F, 12):
+            q = at(zone, l) > .5
+            t = np.gradient(l, axis=0); t /= np.maximum(np.hypot(*t.T), 1e-6)[:, None]; out = np.stack([t[:, 1], -t[:, 0]], 1)      # towards the water, if the wall faces it
+            sees, clear = np.zeros(len(l), bool), np.ones(len(l), bool)
+            for o in np.arange(1., 26., 1.): clear &= (at(self.to_built, l + out * o) > .5); sees |= clear & (at(self.to_wet, l + out * o) < 1)
+            low = sees & (at(self.dense, l) > .02) & (ndimage.minimum_filter1d(at(self.ground, l), 9) < .75)
+            for a, b in runs(q & (at(self.to_wet, l) < 12) | low, 10, 8): self.quay(l[a:b + 1], q[a:b + 1])
+        if self.count.get('shorewall'):
+            kinds = [self.type_at(*map(float, r.split()[1:3])) for r in self.extra if r.startswith('shorewall ')]; kind = max(set(kinds), key=kinds.count)
+            self.add('tide', RANGE[kind][0], SPRAY[kind])
+        for l in shore:
+            free = (at(zone, l) < -4) & (at(F, l) < -1.5) & (at(self.to_built, l) < 90) & (at(self.dense, l) > .006)
+            for a, b in runs(free, 22, 0): self.strand(l[a:b])
+
+    def water(self, x, z):
+        """Mean level, highest, lowest, bed and stream at a point."""
+        L = self.land; i, j = (int(round(float(v))) for v in L.cells(x, z)); j, i = min(max(j, 0), L.shape[0] - 1), min(max(i, 0), L.shape[1] - 1)
+        level = float(self.level[j, i]); up, down = RANGE[int(self.type[j, i])]
+        return level, level + up, level - down, level + float(L.at(self.rise, x, z)[0]), self.flow[j, i]
+
+    def free(self, field, x, z, dx, dz, most):
+        """Metres from a point along a direction to the first thing that the field measures."""
+        t = np.arange(0, most, .5); d = self.land.at(field, x + dx * t, z + dz * t); hit = np.nonzero(d < 1.)[0]
+        return float(t[hit[0]]) if len(hit) else most
+
+    def tops(self, p):
+        """Height of the paving for the pieces of a front: that of the street behind, in steps of 25 cm, and never under the highest water."""
+        least = np.array([self.water(x, z)[1] + CLEAR[self.type_at(x, z)] for x, z in p]); street = least.copy(); q = self.town.line[self.town.line[:, 4] > 1.2]
+        for k, (x, z) in enumerate(p):
+            d = np.hypot((q[:, 0] + q[:, 2]) / 2 - x, (q[:, 1] + q[:, 3]) / 2 - z); near = d < 24
+            if near.any(): street[k] = np.median(q[near, 5])
+        street = ndimage.median_filter(np.maximum(least, np.minimum(street, least + 2.5)), size=min(9, len(p) | 1), mode='nearest')
+        return np.maximum(least, least.min() + np.floor((street - least.min()) / .25 + .2) * .25)
+
+    def add(self, word, *v):
+        self.extra.append(word + ' ' + ' '.join(('%d' % q if isinstance(q, (int, np.integer)) else ('%.4f' % q)) for q in v)); self.count[word] = self.count.get(word, 0) + 1
+
+    def lane(self, x, z, dx, dz, most):
+        """Height of the street that a straight walk of `most` metres comes to, or None."""
+        q = self.town.line; q = q[(q[:, 4] > .8) & (abs(q[:, 0] - x) < most + 6) & (abs(q[:, 1] - z) < most + 6)]
+        if not len(q): return None
+        for t in np.arange(.2, most, .4):
+            X, Z = x + dx * t, z + dz * t; u, w = q[:, 2] - q[:, 0], q[:, 3] - q[:, 1]; k = np.clip(((X - q[:, 0]) * u + (Z - q[:, 1]) * w) / np.maximum(u * u + w * w, 1e-6), 0, 1)
+            d = np.hypot(q[:, 0] + u * k - X, q[:, 1] + w * k - Z) - q[:, 4]
+            if d.min() < 0: return float(q[d.argmin(), 5])
+        return None
+
+    def steps(self, x, z, dx, dz, top, foot, wide):
+        """Stone steps down from an edge at (x, z) towards (dx, dz)."""
+        n = max(1, math.ceil((top - foot) / .17)); up = (top - foot) / n; d = Dice(x, z, 5)
+        for i in range(1, n):
+            o = (i - .5) * .31; y = top - up * i + d.of(-.012, .004)
+            self.add('solid', x + dx * o, z + dz * o, foot - .5, foot - .5, y, y, dz, -dx, wide / 2 + d.of(-.03, .03), .165, STONE)
+            self.treads.append((x + dx * o, z + dz * o, dz, -dx, wide / 2, .165, y))
+        return (n - 1) * .31
+
+    def quay(self, line, work):
+        """Straight stretches with clear corners along a front, in pieces of about 6 m. Where no work is done at the water: a low wall behind the bank, with a path on it."""
+        p, of, turn = [line[0]], [], [0.]                                                                   # ends of the pieces, the point of `line` in the middle of each, how far the front turns towards the water at each end
+        bend = corners(line, 1.1, 8)
+        for a, b in zip(bend, bend[1:]):
+            n = max(1, int(round(np.hypot(*(line[b] - line[a])) / 6)))
+            for q in range(n): p.append(line[a] + (line[b] - line[a]) * (q + 1) / n); of.append(int(a + (b - a) * (q + .5) / n)); turn.append(0.)
+        p = np.array(p); m = len(p) - 1; hand, run, since = 0, 0, 1e9; way = np.diff(p, axis=0)
+        for k in range(1, m): turn[k] = math.atan2(way[k - 1][1] * way[k][0] - way[k - 1][0] * way[k][1], float(way[k - 1] @ way[k]))
+        tops = self.tops((p[1:] + p[:-1]) / 2)
+        boats = []                                                                                          # middle and half length of what already lies there, along the front
+        s, stair = 0., 3
+        for k in range(m):
+            (ax, az), (bx, bz) = p[k], p[k + 1]; size = math.hypot(bx - ax, bz - az); x, z = (ax + bx) / 2, (az + bz) / 2; d = Dice(x, z); busy = bool(work[of[k]])
+            tx, tz = (bx - ax) / size, (bz - az) / size; ix, iz = -tz, tx                                    # land lies on the left hand
+            spin = math.atan2(ix, iz)                                                                      # own x runs along the line
+            level, high, low, bed, _ = self.water(x - ix * .8, z - iz * .8)
+            back = min(self.free(self.to_built, x + tx * e * size * .4, z + tz * e * size * .4, ix, iz, 15. if busy else 2.) for e in (-1, 0, 1)); wide = max(1.4, back + .4)
+            top = tops[k]
+            if since > 38 or abs(turn[k]) > .1 or k and top != tops[k - 1] and since > 11: hand, since, run = int(d.of(0, 7.999)), 0, run + 1
+            depth = level - bed; wet = depth > .15; front = level if wet else max(level, level + float(self.land.at(self.ground, x - ix * .8, z - iz * .8)[0]))
+            stairs = busy and wet and k % 5 == 2 and wide > 3 and turn[k + 1] < .1
+            # Down to a lane that lies lower, about every 18 m; there the paving ends early enough for the steps
+            foot = self.lane(x + ix * wide, z + iz * wide, ix, iz, 3.5); stair += 1
+            if foot is not None and .12 < top - foot < 1.6 and stair >= 3: stair = 0; go = (math.ceil((top - foot) / .17) - 1) * .31; wide = max(1.2, wide - max(0., go - 1.)); self.steps(x + ix * wide, z + iz * wide, ix, iz, top, foot, 2.4)
+            flags = (WATER if wet else 0) | (STAIRS if stairs else LADDER if busy and wet and k % 5 == 0 else 0) | (LEFT if k == 0 else 0) | (RIGHT if k == m - 1 else 0) | (BREAK if since == 0 and k else 0) | hand << 8 | run << 11
+            # Where the front turns towards the water, both pieces reach on under each other, or the paving behind the corner would gape
+            before, after = (min(3., wide * math.tan(min(max(0., v), 1.2) / 2)) for v in (turn[k], turn[k + 1])); X, Z, long = x + tx * (after - before) / 2, z + tz * (after - before) / 2, size / 2 + (after + before) / 2
+            sag = top + d.of(-.035, .012)                                                                  # each length has settled by itself
+            self.add('quay', X, Z, spin, long + .03, wide, min(bed, level - .6) - .9, sag, front, flags, d.seed())
+            self.add('shorewall', x, z, spin, size / 2 + .03, level)
+            self.place.append('cut %.4f %.4f %.6f %.6f %.3f %.3f %.4f 0.00000' % (X + ix * wide / 2, Z + iz * wide / 2, tx, tz, long + .05, wide / 2 + .05, top - .26))
+            self.decks.append((X + ix * wide / 2, Z + iz * wide / 2, tx, tz, long, wide / 2, sag)); top = sag
+            if not busy:
+                if not wet and k % 5 == 3 and top - front > .25: self.steps(x, z, -ix, -iz, top, front, 1.6)
+                since += size; s += size; continue
+            # What lies on the paving: work for boats near the edge, a crane now and then
+            if not stairs and wide > 2.6:
+                if d.odds(.45): self.people.append((['stander', 'worker', 'stander', 'elder'][int(d.of(0, 3.999))], x + tx * d.of(-2, 2) + ix * (o := d.of(1.1, wide - .6)), top, z + tz * d.of(-2, 2) + iz * o, d.of(0, 6.283), d.seed()))
+                for _ in range(int(d.of(0, 2.4 + min(wide, 12) / 5))):
+                    a, o = d.of(-.38, .38) * size, d.of(1.4, 3.4) if d.odds(.6) else d.of(1.4, max(1.5, wide - 1.2)); o = min(o, wide - .9); kind = int(d.of(0, 12.999)); kind = 1 if kind == 6 else kind
+                    if kind == 5:
+                        if not d.odds(.35): continue
+                        a, o = 0., 1.
+                    if kind == 4 and wide < 5: kind = 3
+                    self.add('thing', kind, x + tx * a + ix * o, top, z + tz * a + iz * o, spin + (0 if kind in (4, 5) else d.of(-.5, .5)), d.seed())
+            # A boat alongside, of a kind that floats there at low water too, moored to the edge fore and aft
+            if wet and not stairs and d.odds(.4):
+                kinds = [i for i, b in enumerate(BOATS) if low - bed > b[2] + .15]
+                if kinds:
+                    kind = kinds[int(d.of(0, len(kinds) - .001))] if d.odds(.6) else 0; long, broad, _ = BOATS[kind]; mid = s + size / 2
+                    off = broad / 2 + .45; cx, cz = x - ix * off, z - iz * off
+                    if all(abs(mid - q) > h + long / 2 + 1.2 for q, h in boats) and self.floats(cx, cz, tx, tz, long, broad, BOATS[kind][2]):
+                        boats.append((mid, long / 2)); way = 1 if d.odds(.5) else -1
+                        fore, aft = (way * e * (long / 2 + .8) for e in (1, -1))
+                        self.add('boat', kind, cx, level, cz, math.atan2(-tz * way, tx * way), x + tx * fore + ix * .4, top + .1, z + tz * fore + iz * .4, x + tx * aft + ix * .4, top + .1, z + tz * aft + iz * .4)
+            since += size; s += size
+
+    def type_at(self, x, z):
+        i, j = (int(round(float(v))) for v in self.land.cells(x, z)); return int(self.type[min(max(j, 0), self.type.shape[0] - 1), min(max(i, 0), self.type.shape[1] - 1)])
+
+    def floats(self, x, z, tx, tz, long, broad, draught):
+        """Water deep enough under the whole of a boat, and nothing built there."""
+        a, o = np.meshgrid(np.linspace(-.5, .5, 7) * long, np.array([-.5, 0, .5]) * broad); X, Z = x + tx * a.ravel() - tz * o.ravel(), z + tz * a.ravel() + tx * o.ravel()
+        return bool((self.land.at(self.rise, X, Z) < -draught - .12).all() and (self.land.at(self.to_built, X, Z) > .5).all())
+
+    def on_deck(self, x, z, more=0.):
+        """The quay's paving over each point, or -1."""
+        x, z = np.asarray(x, float), np.asarray(z, float); r = np.full(x.shape, -1)
+        for k, (X, Z, ax, az, hx, hz, _) in enumerate(self.decks): r[(abs((x - X) * ax + (z - Z) * az) < hx + more) & (abs((z - Z) * ax - (x - X) * az) < hz + more)] = k
+        return r
+
+    def plants(self, lines):
+        """Plants of the town without those that stand in water or in the paving of a quay. Their z axis points south."""
+        at = np.array([(float(v[3]), -float(v[5]), float(v[13])) for v in (r.split(None, 14) for r in lines if r.startswith('bed '))]).reshape(-1, 3)
+        reeds = (at[:, 2] > .4) & (at[:, 2] < 2.2)                                                         # these grow in the shallows, trees and flowers do not
+        i, j = self.land.cells(at[:, 0], at[:, 1]); inside = (i > 0) & (j > 0) & (i < self.land.shape[1] - 1) & (j < self.land.shape[0] - 1)
+        drop = (self.on_deck(at[:, 0], at[:, 1], .5) >= 0) | inside & (self.land.at(self.rise, at[:, 0], at[:, 1]) < np.where(reeds, -.45, -.1)); k = iter(drop)
+        return [r for r in lines if not (r.startswith('bed ') and next(k))], int(drop.sum())
+
+    def crowd(self, lines):
+        """People who stood where now a quay or water is: they stand on the quay, those over water on its nearest piece."""
+        r, moved = [], 0
+        for line in lines:
+            v = line.split()
+            if v and v[0] == 'form' and self.decks:
+                x, y, z = map(float, v[2:5]); k = int(self.on_deck([x], [z])[0]); c = np.array(self.decks)
+                i, j = self.land.cells(x, z); wet = 0 < i < self.land.shape[1] - 1 and 0 < j < self.land.shape[0] - 1 and self.land.at(self.rise, x, z)[0] < -.1
+                if k < 0 and wet: k = int(np.hypot(c[:, 0] - x, c[:, 1] - z).argmin()); X, Z, ax, az, hx, hz, _ = self.decks[k]; d = Dice(x, z, 3); a, o = d.of(-.8, .8) * hx, d.of(-.4, .6) * hz; x, z = X + ax * a - az * o, Z + az * a + ax * o
+                if k >= 0: moved += 1; line = f'form {v[1]} {x:.4f} {self.decks[k][6]:.4f} {z:.4f} ' + ' '.join(v[5:])
+            r.append(line)
+        return r, moved
+
+    def strand(self, line):
+        """A shore without a wall: boats drawn up over the high water, a slip, and a jetty out to deep water every 70 m or so."""
+        d0 = Dice(*line[0], 1); at = d0.of(8, 26)
+        while at < len(line) - 8:
+            k = int(at); x, z = line[k]; q = line[min(k + 4, len(line) - 1)] - line[max(k - 4, 0)]; q = q / np.hypot(*q); ix, iz = -q[1], q[0]; d = Dice(x, z, 2)
+            level, high, low, _, _ = self.water(x, z)
+            t = np.arange(0, 30, .5); up = self.land.at(self.rise, x + ix * t, z + iz * t); dry = np.nonzero(up > high - level + .15)[0]
+            if d.odds(.30): at += self.jetty(x, z, ix, iz, d)
+            elif len(dry) and t[dry[0]] < 16:
+                kind = 0 if d.odds(.6) else 1; o = t[dry[0]] + BOATS[kind][0] / 2 + d.of(.2, 2.5); bx, bz = x + ix * o, z + iz * o
+                e = BOATS[kind][0] / 2; a, b = (float(self.land.at(self.rise, bx + ix * w, bz + iz * w)[0]) for w in (-e, e)); slope = (b - a) / (2 * e)
+                if abs(slope) < .3 and float(self.land.at(self.to_built, bx, bz)[0]) > e + 1: self.add('beached', kind, bx, level + (a + b) / 2, bz, math.atan2(-iz, ix) + d.of(-.2, .2), slope, int(d.of(0, 2.999)), d.seed())
+            at += d.of(6, 24)
+
+    def jetty(self, x, z, ix, iz, d):
+        """Planks on posts from firm land to where a workboat floats at low water. Returns the shore it needs."""
+        level, high, low, _, _ = self.water(x, z); t = np.arange(-8, 46, 1.); r = self.land.at(self.rise, x - ix * t, z - iz * t)
+        deep, dry = np.nonzero((r < low - level - .8) & (t > 3))[0], np.nonzero(r > high - level + .3)[0]
+        if not len(deep) or not len(dry) or t[deep[0]] - t[dry[-1]] < 5: return 4.
+        a, b = t[dry[-1]], t[deep[0]] + 7; deck = high + .5; s = np.arange(a, b + .5, 2.)
+        points = [(x - ix * o, max(deck if o > a + 4 else level + float(self.land.at(self.rise, x - ix * o, z - iz * o)[0]) + .06, deck if o > a + 4 else -1e9), z - iz * o, level + float(self.land.at(self.rise, x - ix * o, z - iz * o)[0])) for o in s]
+        self.add('boards', 1.9, level, 4, d.seed(), len(points), *[v for p in points for v in p])
+        for side in (-1, 1):
+            if not d.odds(.75): continue
+            kind = 1 if d.odds(.6) else 0; long, broad, draught = BOATS[kind]; o = b - long / 2 - .6; w = side * (.95 + broad / 2 + .4); cx, cz = x - ix * o - iz * w, z - iz * o + ix * w
+            if self.floats(cx, cz, -ix, -iz, long, broad, draught):
+                ends = [(x - ix * e - iz * side * .8, deck + .1, z - iz * e + ix * side * .8) for e in (o + long / 2, o - long / 2)]
+                self.add('boat', kind, cx, level, cz, math.atan2(iz, -ix), *ends[0], *ends[1])
+        return 16.
+
+
+def cells(rects, x0, z0, size, nx, nz):
+    """Which cells of a grid each turned rectangle (x, z, ax, az, half long, half wide) reaches: two arrays, cell and rectangle, in the order of the cells."""
+    cell, own = [], []
+    for k, (x, z, ax, az, h, w) in enumerate(rects):
+        if h < 0: continue
+        rx, rz = abs(ax) * h + abs(az) * w, abs(az) * h + abs(ax) * w
+        i = np.arange(max(0, int((x - rx - x0) // size)), min(nx, int((x + rx - x0) // size) + 1)); j = np.arange(max(0, int((z - rz - z0) // size)), min(nz, int((z + rz - z0) // size) + 1))
+        if not len(i) or not len(j): continue
+        I, J = np.meshgrid(i, j); dx, dz, half = x0 + (I + .5) * size - x, z0 + (J + .5) * size - z, size / 2 * (abs(ax) + abs(az))
+        hit = (abs(dx * ax + dz * az) <= h + half) & (abs(dz * ax - dx * az) <= w + half); c = (J * nx + I)[hit]; cell.append(c); own.append(np.full(len(c), k))
+    cell, own = np.concatenate(cell), np.concatenate(own); order = np.argsort(cell, kind='stable')
+    return np.concatenate([[0], np.cumsum(np.bincount(cell, minlength=nx * nz))]).astype('<u4'), own[order].astype('<u4')
+
+
+def signed(head, place):
+    digest = sha(place); head[26:32] = [int(digest[i:i + 11], 16) for i in range(0, 55, 11)] + [int(digest[55:], 16)]
+    return head
+
+
+def sha(path):
+    with open(path, 'rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def write_paving(old, new, gone, floors, place):
+    """The floors of the streets as they were and those of quays, stairs and jetties. PAVE 2, read by server/civ-land.mjs."""
+    with open(old, 'rb') as f: b = f.read()
+    head = np.frombuffer(b, '<f8', 32).copy(); n = int(head[20]); a = np.frombuffer(b, '<f4', n * 11, 256).reshape(n, 11)
+    for x, z in gone: a = a[np.hypot(a[:, 0] - x, a[:, 1] - z) > .03]
+    a = np.concatenate([a, np.array([(*q, .4, 0, 0) for q in floors], '<f4').reshape(-1, 11)])
+    r = np.hypot(a[:, 4], a[:, 5]); size = head[17]
+    x0, z0 = (min(head[15 + k], math.floor((a[:, k] - r).min() / size) * size) for k in (0, 1)); nx, nz = (max(int(math.floor(((a[:, k] + r).max() - o) / size)) + 1, 1) for k, o in ((0, x0), (1, z0)))
+    first, some = cells(a[:, :6].astype(float), x0, z0, size, nx, nz)
+    head[15:22] = x0, z0, size, nx, nz, len(a), len(some); head[22] = max(head[22], float((np.hypot(a[:, 0], a[:, 1]) + r).max()) + 100)
+    with open(new, 'wb') as f: f.write(signed(head, place).tobytes() + a.tobytes() + first.tobytes() + some.tobytes())
+
+
+def write_land(old, new, gone, cuts, place):
+    """The levelled ground for the feet, LAND 4 as server/civ-land.mjs reads it: without the cuts at the points `gone`, with new ones that are open all over."""
+    with open(old, 'rb') as f: b = f.read()
+    head = np.frombuffer(b, '<f8', 32).copy(); nx, nz, n, items, words, depths = (int(head[k]) for k in (18, 19, 20, 21, 24, 25)); at = 256
+    def take(kind, count):
+        nonlocal at
+        r = np.frombuffer(b, kind, count, at).copy(); at += r.nbytes; return r
+    a = take('<f4', n * 12).reshape(n, 12); first, some, start = take('<u4', nx * nz + 1), take('<u4', items), take('<u4', n + 1); rank, taken, deep, depth = take('<u4', words), take('<u4', words), take('<u4', words), take('<u2', depths)
+    away = [np.hypot(a[:, 0] - x, a[:, 1] - z) for x, z in gone]; out = np.array([d.argmin() for d in away if d.min() < .05], int)
+    keep = ~np.isin(some, out); lengths = np.add.reduceat(np.concatenate([keep, [0]]).astype(int), first[:-1]) * (np.diff(first.astype(int)) > 0); some = some[keep]; cell = np.repeat(np.arange(nx * nz), lengths)
+    # As many squares as `cells` in civ-land.mjs counts, all of them open
+    def squares(h, w):
+        ns, nq = max(1, math.floor(20 * h + .5)), max(1, math.floor(20 * w + .5))
+        return ns * nq if ns < 7 else 6 * nq + (ns - 6) * 8 + max(1, math.floor(h / .1 + .5)) * max(1, math.floor(w / .1 + .5))
+    fresh = np.array([(x, z, ax, az, hx, hz, y, 0, 6, 0, y - 1.2, y + 40) for x, z, ax, az, hx, hz, y in cuts], '<f4').reshape(-1, 12)
+    ends = int(start[-1]) + np.cumsum([squares(float(q[4]), float(q[5])) for q in fresh]).astype(int); total = int(ends[-1]) if len(ends) else int(start[-1]); more = (total + 31) // 32
+    grown = lambda q, fill: np.concatenate([q, np.full(max(0, more - len(q)), fill, '<u4')]).astype('<u4')
+    bits = np.unpackbits(grown(taken, 0).view('u1'), bitorder='little'); bits[int(start[-1]):total] = 1; taken = np.packbits(bits, bitorder='little').view('<u4'); deep = grown(deep, 0)
+    rank = grown(rank, int(np.unpackbits(deep.view('u1')).sum()))
+    f2, o2 = cells(fresh[:, :6].astype(float), head[15], head[16], head[17], nx, nz) if len(fresh) else (np.zeros(nx * nz + 1, '<u4'), np.zeros(0, '<u4'))
+    cell = np.concatenate([cell, np.repeat(np.arange(nx * nz), np.diff(f2.astype(int)))]); some = np.concatenate([some, o2 + n]); some = some[np.argsort(cell, kind='stable')].astype('<u4'); first = np.concatenate([[0], np.cumsum(np.bincount(cell, minlength=nx * nz))]).astype('<u4')
+    a = np.concatenate([a, fresh]); start = np.concatenate([start, ends]).astype('<u4'); head[20], head[21], head[24] = len(a), len(some), len(taken)
+    with open(new, 'wb') as f: f.write(b''.join(q.tobytes() for q in (signed(head, place), a, first, some, start, rank, taken, deep, depth)))
+    return len(out)
+
+
+def harbour(name, out, place, body, water):
+    """A harbour that is built from a map of heights keeps its plan and gets the ground of today beside it: its piles and walls reach down to that."""
+    path = place + '/land/land.bin'
+    with open(path, 'rb') as f: n, step = struct.unpack('<id', f.read(12)); was = np.fromfile(f, '<f4').reshape(n, n)
+    os.rmdir(out + '/feet')      # floors and walls for whoever walks there stay
+    a = -(n - 1) / 2 * step; now = ask(water, place, body, [(a, a, step, n, n)])[0][..., 1].astype('<f4')
+    with open(place + '/land/today.bin', 'wb') as f: f.write(struct.pack('<id', n, step) + now.tobytes())
+    d = (now - was)[abs(was) < 8]; print(f'{name}: ground now against the town\'s map, 5/50/95 %:', np.round(np.percentile(d, (5, 50, 95)), 2), f'; more than 1 m lower at {(d < -1).mean() * 100:.1f} % of the points')
+
+
+def floors(shore):
+    """What carries feet at the water: (x, z, ax, az, half long, half wide, height, rise per metre)."""
+    return [(*q, 0.) for q in shore.decks] + [(*q, 0.) for q in shore.treads] + ramps(shore.extra)
+
+
+def program():
+    """water.cpp with the scene of this version."""
+    command = [*t.b.GNU, '-std=c++20', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL', *t.b.EXACT, '-O1', '-w', 'water.cpp', '-pthread', '-o', 'out.o']
+    return t.compiled('seat-water', command, {**t.b.tree('scene'), 'water.cpp': 'places/seat/water.cpp'}, lambda d: t.b.run(command, d))
+
+
+def live(key, name):
+    """The file or folder of a town in a list of the gateway."""
+    return next(p for p in t.settings('gateway')[key].split(':') if f'/{name}/' in p + '/')
+
+
+def main():
+    name, out = sys.argv[1], os.path.abspath(sys.argv[2]); t.begin()
+    old_place = t.folder(name); place, feet = out + '/place', out + '/feet'; shutil.rmtree(out, ignore_errors=True); shutil.copytree(old_place, place); os.makedirs(feet)
+    body, water = int(t.own_settings(old_place).get('PERI_CIV_BODY', 0)), program()
+    if os.path.exists(place + '/land/land.bin'): return harbour(name, out, place, body, water)
+    town = Town(old_place)
+    land = Map(town, place, body, water); shore = Shore(town, land)
+    beds, dead = shore.plants(rows(old_place + '/beds.txt')); people, moved = shore.crowd(rows(old_place + '/people.txt'))
+    for file, base, new in (('place.txt', town.place, shore.place), ('extra.txt', town.extra, shore.extra), ('beds.txt', beds, []), ('people.txt', people, ['form %s %.4f %.4f %.4f %.5f %d' % q for q in shore.people[moved:]])):
+        while base and not base[-1]: base.pop()
+        with open(f'{place}/{file}', 'w', encoding='utf-8') as f: f.write('\n'.join(base + new) + '\n')
+    print(f'{name}: {land.blocks} blocks of {int(BLOCK * CELL)} m, water in {int((land.kind > 0).sum()) * CELL * CELL / 1e4:.1f} ha,', ', '.join(f'{n} {k}' for k, n in shore.count.items()) or 'no water near', f'; {dead} plants gone, {moved} people moved, {max(0, len(shore.people) - moved)} new', flush=True)
+    if '--picture' in sys.argv: return
+    for file in ('place.txt', 'extra.txt'): shutil.copy(f'{place}/{file}', feet)
+    new = floors(shore); write_paving(live('PERI_CIV_PAVING', name), f'{feet}/{name}.paving', town.left, new, place + '/place.txt')
+    lost = write_land(live('PERI_CIV_LAND', name), f'{feet}/{name}.land', town.gone, [(q[0], q[1], q[2], q[3], q[4], q[5], q[6]) for q in (tuple(map(float, r.split()[1:8])) for r in shore.place)], place + '/place.txt')
+    seat = importlib.util.module_from_spec(importlib.util.spec_from_loader('seat', importlib.machinery.SourceFileLoader('seat', t.SEAT + '/seat'))); seat.__loader__.exec_module(seat)
+    exe = t.linked(f'seat-{name}', t.town(name), t.ground()); tree = out + '/tree'
+    subprocess.run([exe, 'build'], env={**t.environment(place), 'PERI_CIV_SLIM': '0', 'PERI_CIV_LEAN': '0', 'SEAT_TREE': tree}, cwd=place, check=True, stderr=subprocess.DEVNULL)
+    seat.write_walls(f'{feet}/{name}.near2', tree, place, [feet + '/extra.txt', feet + '/place.txt']); os.remove(tree)
+    print(f'{name}: {len(new)} new floors, {len(shore.place)} new cuts, {lost} old ones gone;', ', '.join(f'{f} {os.path.getsize(feet + "/" + f)}' for f in sorted(os.listdir(feet))))
+
+
+if __name__ == '__main__':
+    main()
