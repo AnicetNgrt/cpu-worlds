@@ -6,14 +6,14 @@
 // Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks) and the cycles they cost against the version players have; eleven places
 // under the same sun and on the same VMs as that version, together at least LEAST of its pictures per second, and none DEARER in cycles per picture, both measured again before it is a no;
 // a test player who walks, turns, climbs and rides as before (controls.mjs), and one who keeps the place through the move. A sheet shows all places, old beside new, in
-// ~/cpuw/trains/COMMIT/sheet.jpg.
+// ~/cpuw/trains/COMMIT/sheet.jpg. Glaring colours or hard edges in a flight are a no (`glaring` of the benchmark), and so is a place that twice looks different 3 s after the arrival.
 // ~/cpuw/trains/COMMIT/no stops it: a text with the reason. Without one for LOOK minutes after the sheet the answer is yes.
 // Every step is a line in ~/cpuw/trains.jsonl, the last one says `live` or `stays`. The version before stays loaded, follow.mjs goes back to it by itself.
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync} from 'node:fs';
 import {HOME, run} from './remote.mjs';
 import {browser} from './browser.mjs';
 
-const LEAST = .9, DEARER = 1.25, LOOK = 10, [what, asked] = process.argv.slice(2), GIT = ['git', '-C', HOME + '/main.git'];
+const LEAST = .9, DEARER = 1.25, LOOK = 10, GLARING = 10 /* a ship drawn blue with white blocks had 21 to 51, all else under 4 */, CHANGED = 10 /* per cent; right pictures had up to 3.3 */, [what, asked] = process.argv.slice(2), GIT = ['git', '-C', HOME + '/main.git'];
 const json = f => JSON.parse(readFileSync(f, 'utf8')), sleep = ms => new Promise(r => setTimeout(r, ms)), slots = [0, 1, 2];
 const {front, safe} = json(HOME + '/machines.json'), read = s => json(`${HOME}/slot${s}.json`);
 // What players have and where they go back to: the last turn says it, also after a way back
@@ -76,8 +76,9 @@ async function flown() {
   mkdirSync(HOME + '/checks', {recursive: true});
   if (!existsSync(f + '.json')) writeFileSync(f + '.ask', '');
   while (!existsSync(f + '.json')) { if (Date.now() > end) throw Error('No answer from the benchmark in an hour'); await sleep(2000); }
-  const {passed, died, cost} = json(f + '.json');
+  const {passed, died, cost, glaring = []} = json(f + '.json'), loud = glaring.filter(g => g.number > GLARING).map(g => g.flight);
   if (!passed) throw Error('Flights that died: ' + JSON.stringify(died).slice(0, 600));
+  if (loud.length) throw Error('Glaring colours or hard edges: ' + loud.join(', '));
   return cost;
 }
 async function sheet(before, after) {
@@ -100,13 +101,14 @@ async function tried(before) {
   if (same.length < 7) throw Error(`Only ${same.length} places can be compared`);
   const of = (m, key = 'pictures_per_second') => +same.reduce((a, p) => a + m[p][key], 0).toFixed(1), both = key => [of(before.places, key), of(after, key)];
   await sheet(before.places, after);
-  const looked = Date.now() + LOOK * 60000, slow = m => of(m) < LEAST * of(before.places), dear = m => same.filter(p => m[p].gigacycles_per_picture > DEARER * before.places[p].gigacycles_per_picture);
-  say('sheet', {file: `${HOME}/trains/${commit}/sheet.jpg`, pictures_per_second: both('pictures_per_second'), gigacycles_per_picture: both('gigacycles_per_picture'), ack_ms: both('ack_ms'), age_ms: both('age_ms'), dear: dear(after)});
-  if (slow(after) || dear(after).length) {
-    const again = await measured(commit, before.sun, `trains/${commit}-again`), twice = dear(again).filter(p => dear(after).includes(p));
-    say('measured again', {pictures_per_second: of(again), dear: twice});
+  const looked = Date.now() + LOOK * 60000, slow = m => of(m) < LEAST * of(before.places), dear = m => same.filter(p => m[p].gigacycles_per_picture > DEARER * before.places[p].gigacycles_per_picture), strange = m => Object.keys(m).filter(p => m[p].changed_percent > CHANGED);
+  say('sheet', {file: `${HOME}/trains/${commit}/sheet.jpg`, pictures_per_second: both('pictures_per_second'), gigacycles_per_picture: both('gigacycles_per_picture'), ack_ms: both('ack_ms'), age_ms: both('age_ms'), dear: dear(after), strange: strange(after)});
+  if (slow(after) || dear(after).length || strange(after).length) {
+    const again = await measured(commit, before.sun, `trains/${commit}-again`), twice = dear(again).filter(p => dear(after).includes(p)), odd = strange(again).filter(p => strange(after).includes(p));
+    say('measured again', {pictures_per_second: of(again), dear: twice, strange: odd});
     if (slow(after) && slow(again)) throw Error(`Twice under ${100 * LEAST}% of the pictures per second of ${players}`);
     if (twice.length) throw Error(`Twice more than ${DEARER} times the cycles: ${twice.join(', ')}`);
+    if (odd.length) throw Error('Twice another picture 3 s after the arrival: ' + odd.join(', '));
   }
   // A machine without load gives the same steps every time, a busy one may miss one: twice wrong is a no
   let hands; for (let n = 0; n < 2 && hands?.wrong.length !== 0; n++) hands = JSON.parse((await run(400, 'node', import.meta.dirname + '/controls.mjs', `http://${read(free).through}:${8101 + free}/`)).split('\n').at(-1));
