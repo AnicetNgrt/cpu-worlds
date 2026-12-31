@@ -43,6 +43,7 @@ void wind(World& w, const WindRules& r) {
   for (const char* name : {"ground", "water", "loose", "warmth", "sunlight", "rain", "discharge", "wind_e_12"}) if (!w.has(name)) throw std::runtime_error(std::string("wind needs ") + name);
   const Grid& g = w.grid; const int64_t N = g.cells; const WindTable table(r);
   auto ground = w.field("ground"), water = w.field("water"), loose = w.field("loose"), warmth = w.field("warmth"), sunlight = w.field("sunlight"), rain = w.field("rain"), discharge = w.field("discharge");
+  const std::span<float> free = w.has("free") ? w.field("free") : std::span<float>();  // how far laws may change the ground: 0 at a place
   auto sand = w.field("sand"), drift = w.field("drift"), de = w.field("drift_e"), dn = w.field("drift_n");
   std::span<float> season[SEASONS][3]; for (int k = 0; k < SEASONS; k++) for (int c = 0; c < 3; c++) season[k][c] = w.field((c == 0 ? "drift_" : c == 1 ? "drift_e_" : "drift_n_") + std::to_string(k + 1));
   std::span<float> ice, cover, rock; if (w.has("ice")) ice = w.field("ice"); if (w.has("cover")) cover = w.field("cover"); if (w.has("rock")) rock = w.field("rock");
@@ -118,7 +119,7 @@ void wind(World& w, const WindRules& r) {
 #pragma omp parallel for schedule(static) reduction(+ : lies, seas, open, deep)
   for (int64_t a = 0; a < A; a++) {
     size_t c = size_t(a); int64_t i = cells[c]; if (water[i] > 0.5) continue;
-    float s = float(depth[c]), gone = float(lifted[c]), f = std::min(1.f, s / float(FULL)); sand[i] = s; ground[i] += s - gone; loose[i] = std::max(0.f, loose[i] + s - gone); lies += s * area[c]; if (drift[i] > 0) open += area[c]; if (s > 5) seas += area[c], deep += s * area[c];
+    float s = float(depth[c]), gone = float(lifted[c]), f = std::min(1.f, s / float(FULL)); sand[i] = s; const float grows = (s - gone) * (free.empty() ? 1 : free[i]); ground[i] += grows; loose[i] = std::max(0.f, loose[i] + grows); lies += s * area[c]; if (drift[i] > 0) open += area[c]; if (s > 5) seas += area[c], deep += s * area[c];
     grain[i] += f * (float(std::log2(1000 * r.sand.grain)) - grain[i]); sorting[i] += f * (0.9f - sorting[i]); round[i] += f * (0.8f - round[i]);
     float made = s > 1 ? 13 : gone > 0.5f && drift[i] > 0 ? 14 : 0; if (made > 0 && cause[i] != made) cause2[i] = cause[i], cause[i] = made, share[i] = 0.6f;
     if (made == 14) grain[i] = std::max(grain[i], 3.f);
