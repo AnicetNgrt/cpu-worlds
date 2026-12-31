@@ -421,12 +421,12 @@ inline void meadow(const Frame& f,const Intersection& hit,V d,const terrestrial:
     const auto from=[&](float a,float b,float a1,float b1){const F s=mix(F(a),F(a1),over),e=mix(F(b),F(b1),over);return ease(sat((metres-s)/(e-s)));};
     // The lawn of a town is a sward also where the map alone has little.
     F sward=c.sward;const auto beyond=(metres>5.f)&(resolved>0.f)&(sward<.55f);
-    if(any(beyond))sward=hi(sward,mask(.55f*townTurf(f,hit,F(float(f.level))+hit.field.raw),beyond));
+    if(any(beyond))sward=hi(sward,mask(.55f*townTurf(f,hit,F(float(f.level))+hit.field.raw-hit.field.carved),beyond));
     // On pale sand only visible plants count.
     const V living_=c.herb-c.soil;
     const F plants=1.f-smooth(.50f,.64f,c.soil.y)*(1.f-smooth(.10f,.45f,dot(receiver-c.soil,living_)/hi(1.e-4f,dot(living_,living_))));
     // Nor on a beach, where its seeds do not grow, on sand laid over the ground, on any pale sand or on rock.
-    const F above=F(float(f.level))+hit.field.raw-7790.f,river=hit.field.riverCover;
+    const F above=F(float(f.level))+hit.field.raw-hit.field.carved-7790.f,river=hit.field.riverCover;
     F land=community::unsalted(above,river);
     const F sandy=warmcoast::on()?mask(community::sandy(sq(biosphere::latitude(hit.up)),above,river),hit.field.islet<1.f):F(0.f);
     if(any(sandy>0.f))land=land*community::turfed(sandy,community::lump(f.crust.xyz,hit.dp,sqrtF(pixel*footprint)));
@@ -463,7 +463,7 @@ inline void meadow(const Frame& f,const Intersection& hit,V d,const terrestrial:
     const V tone=(V(1.f)+V(.18f,.24f,.04f)*through)*((.94f+.12f*heap)*(.97f+.06f*heap))*bodies.tone;
     receiver=receiver*mix(V(1.f),tone,area);
     if(any(open>0.f)){
-        const F bare=sat(film.exposed),lawn=townTurf(f,hit,F(float(f.level))+hit.field.raw),
+        const F bare=sat(film.exposed),lawn=townTurf(f,hit,F(float(f.level))+hit.field.raw-hit.field.carved),
             seam=1.f+(1.6f*bare*(1.f-bare)+.35f*sat(-12.f*hit.field.foldRise))*(1.f-sat(lawn));      // in a garden as high as its near tufts
         // plantMaterial() darkens the ground for the shade within a sward. The rows bring that shade themselves, so it goes as
         // far as they are drawn, by the same number. Nearer than they start, the gaps between the tufts keep it.

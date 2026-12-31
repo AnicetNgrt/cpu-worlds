@@ -265,7 +265,7 @@ inline Contact<float> scalar(const Chart& c,float bed,float alpha){
     q.oz=s.oz*q.wet;
     q.filmDischarge=s.filmDischarge*q.wet;
     q.filmTransit=s.filmTransit*q.wet;
-    q.margin=s.margin;
+    q.margin=s.margin;q.main=q.cover;q.soil=1.f;
     q.datum=(s.delta-s.sill)/std::max(.05f,s.cover);
     return q;
 }
@@ -277,7 +277,7 @@ inline Contact<float> elevated(const Chart& c,float bed,float alpha,float banks,
     b.datum=(b.datum*b.cover*x+a.datum*a.cover*y)/std::max(1.e-6f,b.cover*x+a.cover*y);
     b.delta=b.delta*x+a.delta*y;b.cover=b.cover*x+a.cover*y;
     b.dx=b.dx*x+a.dx*y;b.dy=b.dy*x+a.dy*y;b.dz=b.dz*x+a.dz*y;b.db=a.db*y;b.bedD=b.bedD*x+a.bedD*y;
-    b.wet=b.wet*x+a.wet*y;b.margin=b.margin*x+a.margin*y;
+    b.wet=b.wet*x+a.wet*y;b.margin=b.margin*x+a.margin*y;b.main=b.main*x+a.main*y;b.soil=b.soil*x+a.soil*y;
     b.fx=b.fx*x+a.fx*y;b.fy=b.fy*x+a.fy*y;b.fz=b.fz*x+a.fz*y;
 #ifdef PERI_HAS_SUSPENSION
     b.suspension=b.suspension*x+a.suspension*y;
@@ -350,11 +350,11 @@ lookup(const Chart& c,V p,F bed,F amplitude,F aperture=0.f){
         if(bin.first==bin.last)continue;
         auto s=trunks::sample<material,float,true>(*w,bin,component(bed,lane),c.base,q.x,q.y,q.z,c.rest);
         put(r.delta,lane,s.delta);put(r.cover,lane,s.cover);
-        put(r.radius,lane,s.radius);put(r.wall,lane,s.wall);
+        put(r.radius,lane,s.radius);put(r.wall,lane,s.wall);put(r.margin,lane,s.margin);
         if constexpr(material){
             put(r.wet,lane,s.wet);put(r.bedD,lane,s.bedD);put(r.dx,lane,s.dx);put(r.dy,lane,s.dy);put(r.dz,lane,s.dz);
             put(r.fx,lane,s.fx);put(r.fy,lane,s.fy);put(r.fz,lane,s.fz);
-            put(r.sediment,lane,s.sediment);put(r.margin,lane,s.margin);put(r.sill,lane,s.sill);
+            put(r.sediment,lane,s.sediment);put(r.sill,lane,s.sill);
             put(r.immersed,lane,s.immersed);put(r.impulse,lane,s.impulse);
             put(r.inundation,lane,s.inundation);put(r.sorted,lane,s.sorted);
             put(r.jet,lane,s.jet);
@@ -402,6 +402,8 @@ solve(const Chart& c,V p,F range,F bed,F banks,F footprint,F lift=F(0.f),F blur=
         flow=query<material>(c,p,local,bed,banks,lift,blur);
     }
     flow.delta=flow.delta*near+s.delta*solid;
+    flow.margin=flow.margin*near+s.margin*solid;flow.main=flow.main*near+s.cover*solid;
+    flow.soil=(flow.soil*flow.cover*near+s.cover*solid)/hi(1.e-6f,flow.cover*near+s.cover*solid);
     if constexpr(!material)flow.cover=flow.cover*near+s.cover*solid;
     if constexpr(material){
         F water=beta*smooth(3.1f,.75f,footprint/hi(1.f,s.radius));
@@ -429,7 +431,6 @@ solve(const Chart& c,V p,F range,F bed,F banks,F footprint,F lift=F(0.f),F blur=
         flow.deposit=flow.deposit*near+s.sediment*water;
 #endif
         flow.column=flow.column*near;flow.bankSpan=flow.bankSpan*near;flow.filmInset=flow.filmInset*near;
-        flow.margin=flow.margin*near+s.margin*solid;
         flow.jet=flow.jet*near+s.jet*wet;
         flow.plunge=flow.plunge*near+s.plunge*wet;
         flow.ox=flow.ox*near+s.ox*wet;

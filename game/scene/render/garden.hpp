@@ -3538,7 +3538,7 @@ struct Garden {
         ridge=step(ridge,site.up,-dot3(ridge,site.up));
         float cliff=smooth1((std::sqrt(dot3(ridge,ridge))-.38f)/.92f);
         const float high=landplants::alpine(dir,float(elevation));
-        float habitat=(1.f-.63f*cliff)*community::unsalted(float(elevation-7790.),float(site.riverCover))*
+        float habitat=(1.f-.63f*cliff)*community::unsalted(float(elevation-7790.-site.riverCarved),float(site.riverCover))*
             high*smooth1((.942f-std::abs(biosphere::latitude(site.up)))/.138f);
         const float drySeason=biosphere::seasonal()?float(ecology::drought(guilds)):climate::annual().drought(site.up);
         r.aridity=drySeason*waterStress(site,marsh);
@@ -3565,7 +3565,7 @@ struct Garden {
         // Salt keeps the lowest metre bare. On a warm coast turf and open sand
         // lie in patches: the same functions of the place paint the ground in
         // terrain.hpp and the sand in turf.hpp. A patch of turf is a whole sward.
-        const float above=float(elevation-7790.),warmth=float(biosphere::latitude(site.up));
+        const float above=float(elevation-7790.-site.riverCarved),warmth=float(biosphere::latitude(site.up));      // of the land that a stream cut into: its banks are fresh
         float isle[3];
         const bool island=above<120.f&&biosphere::islandLife&&biosphere::islandLife(dir[0],dir[1],dir[2],isle);
         const bool palms=island&&!biosphere::islandCool;
@@ -3623,8 +3623,8 @@ struct Garden {
             zone=std::max(zone,.34f*soiled*lawn);
             r.aridity=std::min(r.aridity,dry*(1.f-.45f*lawn));r.aridity+=(std::min(r.aridity,.10f)-r.aridity)*mown;
         }
-        if(elevation<7795.67&&site.riverCover<.12f&&std::abs(biosphere::latitude(site.up))<.861f){
-            float h=float(elevation-7790.);
+        if(above<5.67f&&site.riverCover<.12f&&std::abs(biosphere::latitude(site.up))<.861f){
+            float h=above;
             // Salty dunes support grasses. Bare platform rock and its
             // immediate splash zone have nowhere to bury these roots.
             const bool stony=site.layers[10].origin>.021f||site.layers[13].origin>.119f;

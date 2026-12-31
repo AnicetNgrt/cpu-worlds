@@ -1682,6 +1682,11 @@ IN_WATER Sea traceSea(const Frame& frame,const Intersection& incident,V d,V ng,V
     }
     F resolved=lens?mix(cover,F(1),focus):cover;
     auto sea=spectrum(frame,hit,d,pixel,nv,frame.boundary?&wall:nullptr,resolved);
+    if(any((s.riverCover>0.f)&(s.lake<.0000001f))){      // Swell breaks before the mouth: in the bed of a river the sea only rises and falls, under the ripples of the wind.
+        const F calm=1.f-mask(.95f*sat(1.3f*s.riverCover),s.lake<.0000001f);
+        sea.gradient=sea.gradient*calm;sea.trainSlope=sea.trainSlope*calm;sea.height=sea.height*calm;sea.compression=sea.compression*calm;sea.breaking=sea.breaking*calm;sea.depleted=sea.depleted*calm;
+        sea.energy=sea.energy*calm;sea.shoreEnergy=sea.shoreEnergy*calm;sea.shoreFoam=sea.shoreFoam*calm;sea.shoreSurge=sea.shoreSurge*calm;sea.shoreSurging=sea.shoreSurging*calm;sea.shoreShare=sea.shoreShare*calm;
+    }
     sea.gradient=sea.gradient+wall.wakeGradient;
     sea.height=sea.height+wall.wake;
     F stir_(0.f);

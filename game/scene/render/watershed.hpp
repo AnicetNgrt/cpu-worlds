@@ -16,6 +16,7 @@ inline double random01(uint32_t t){
     t=(t^(t>>15))*0x846ca68bu;
     return double((t^(t>>16))>>8)*(1./16777216.);
 }
+#include "river-law.hpp"
 // Drainage routing uses the nine resolved bands. The final receiving
 // section must instead see the physical bank, including the reservoir
 // sill and its full relief, before it can accept a tributary.
@@ -244,6 +245,17 @@ inline void fold(int& face,int& i,int& j){
 }
 inline double project(double x,double z){return scaleFace*x/std::sqrt(x*x+z*z);}
 inline float whole(double x){return float(std::floor(x*(1./32))*32.);}
+// Water that runs off a cell in a mean year. Same climate anomaly and runoff budget as the pilot's surface.
+inline double runoff(double x,double y,double z,double h){
+    const double cx=x/R,cy=y/R,cz=z/R;
+    const double latitude=std::abs(cy+.074*cx-.053*cz+.147*cx*cz+.068*cy*(cx*cx-cz*cz));
+    const double heat=fade((latitude-0.211)/0.172)*fade((.738-latitude)/.233);
+    const double equator=fade((.169-latitude)/.128);
+    const double temperate=fade((latitude-.628)/.166)*fade((1.03-latitude)/.162);
+    const double lift=fade((h-sea-571.)/1410.);
+    const double supply=1.55+1.2*equator+1.24*temperate-heat*(1.41-0.146*lift);
+    return (1.15-.7*std::abs(y)/R)*supply*ranges::soaked(x,y,z);
+}
 struct Node {
     double x,y,z,h,rain,limit=sea,tie=0.;
     double head=0.,slope=0.,drop=0.,water=0.,cut=0.,deposit=0.;
@@ -298,15 +310,7 @@ struct Node {
         // A flat impounded reach drains toward its submerged side.
         // Only break equal-head ties. The free surface stays level.
         tie=stage>0.&&h<=limit+4.5?(pool.brim>0?pool.rim:1.):0.;
-        // Same climate anomaly and runoff budget as the pilot's surface.
-        const double cx=x/R,cy=y/R,cz=z/R;
-        const double latitude=std::abs(cy+.074*cx-.053*cz+.147*cx*cz+.068*cy*(cx*cx-cz*cz));
-        const double heat=fade((latitude-0.211)/0.172)*fade((.738-latitude)/.233);
-        const double equator=fade((.169-latitude)/.128);
-        const double temperate=fade((latitude-.628)/.166)*fade((1.03-latitude)/.162);
-        const double lift=fade((h-sea-571.)/1410.);
-        const double supply=1.55+1.2*equator+1.24*temperate-heat*(1.41-0.146*lift);
-        rain=h<sea||flooded?0.:(.71+.58*random01(code+0x48a593d3u))*(1.15-.7*std::abs(y)/R)*supply*ranges::soaked(x,y,z);
+        rain=h<sea||flooded?0.:(.71+.58*random01(code+0x48a593d3u))*runoff(x,y,z,h);
     }
 };
 struct Cargo{double q=0.,load=0.;};
@@ -1072,6 +1076,9 @@ struct Arc {
     enum Supply:uint8_t {dry=0,saturated=1,spring=3};
     Supply established=dry;
     Section* section=nullptr;
+    float share=1.f,dShare=0.f;      // of the water that the solver's section carries, see river-law.hpp
+    float soil=0.f,dSoil=0.f;        // 1 where the bed lies in loose ground, 0 on steep rock
+    float spare=0.f,dSpare=0.f;      // how much wider the solver's bed is, in parts of the common width: its valley keeps that room
     inline void resolve()const{
         auto& state=*section;
         if(!state.ready.load(std::memory_order_acquire))commit(state);
@@ -1095,7 +1102,7 @@ struct Arc {
             path.cut=float(fade((std::abs(double(substrate[0])-sea-level)-5.)/45.));
             path.dCut=float(fade((std::abs(double(substrate[1])-sea-level-dz)-5.)/45.))-path.cut;
         }
-        const double q=flow,s=std::sqrt(q),flux=q*(.283+.032*s);
+        const double q=flow,s=std::sqrt(q),flux=q*(.283+.032*s)*share;
         const double width=2.*(double(jet)+.5*double(dJet))*std::min(21.,1.43+.936*s);
         const double u=std::cbrt(9.81*flux/width);
         const double span=double(length)/double(estuary);
@@ -1644,6 +1651,7 @@ struct Drain {
 inline double aperture(double q,double jet){
     return std::min(66.,19.+3.72*jet*1.43*std::min(24.78,5.21+.936*std::sqrt(q)));
 }
+inline float value(F a);
 struct Tile {
     const Key key;
     std::vector<Arc> arcs;
@@ -1661,12 +1669,12 @@ struct Tile {
         const bool cut=valleys::stands(middle.x,middle.y,middle.z,width);
         if(drainageArchive.restore(*this)){
             // The archive knows this page as open sea, or as it was before its land was refined. Solve it if new land stands here.
-            if(!cut&&!ranges::covers(0,middle.x,middle.y,middle.z,.75*width,!arcs.empty()))return;
+            if(!cut&&!ranges::covers(0,middle.x,middle.y,middle.z,.75*width,!arcs.empty())){fit();return;}
             arcs.clear();sections.reset();
             local=Mesh<32,31>();wide=Mesh<128,176>();
         }
         // Written once for the new land (PERI_RANGES_RIVERS); without the file the page is solved here.
-        if(!cut&&ranges::enabled()&&rangeRivers.restore(*this))return;
+        if(!cut&&ranges::enabled()&&rangeRivers.restore(*this)){fit();return;}
 #endif
         auto nodes=std::make_unique<Node[]>(row*row);
         auto now=std::make_unique<Cargo[]>(row*row);
@@ -2010,7 +2018,23 @@ struct Tile {
         // A canonical order keeps the channel mixture invariant when a
         // neighbouring face evaluates the same overlap in a rotated grid.
         std::sort(arcs.begin(),arcs.end(),[](const Arc& a,const Arc& b){return a.order<b.order;});
+        fit();
         local.build(arcs);wide.build(arcs);
+    }
+    // The archive keeps what the solver found; width and water of a true stream are put on it here, once for each page. Never wider than the solver's: the bins know an arc only as far as that. Steep rock has no soil to hold the first water: there the solver's falls stay.
+    void fit(){
+        if(arcs.empty())return;
+        const double x=double(arcs[0].base.x)+arcs[0].rest.x,y=double(arcs[0].base.y)+arcs[0].rest.y,z=double(arcs[0].base.z)+arcs[0].rest.z;
+        relief::Origin built;built.init(x,y,z);
+        const auto free=[&](Vec p){V edge;return double(value(built.free(V(p),edge)));};
+        for(auto& a:arcs){
+            const Vec p{float((double(a.base.x)-x)+a.rest.x),float((double(a.base.y)-y)+a.rest.y),float((double(a.base.z)-z)+a.rest.z)},e{p.x+a.length*a.along.x,p.y+a.length*a.along.y,p.z+a.length*a.along.z};
+            const double q=a.flow,r=double(a.flow)+a.df,soil=1.-fade((std::abs(double(a.dz))/a.length-.12)/.25),f=soil*free(p),g=soil*free(e),first=law::first(runoff(x+p.x,y+p.y,z+p.z,sea+a.level)),last=law::first(runoff(x+e.x,y+e.y,z+e.z,sea+a.level+a.dz));
+            const double w0=1.+f*(std::min(1.,law::narrow(q,first)*law::funnel(a.level))-1.),w1=1.+g*(std::min(1.,law::narrow(r,last)*law::funnel(double(a.level)+a.dz))-1.),s0=1.+f*(law::thin(q,first)-1.),s1=1.+g*(law::thin(r,last)-1.);
+            const double j0=a.jet*w0,j1=(double(a.jet)+a.dJet)*w1;
+            const double o0=q+f*(law::open(q,first)-q),o1=r+g*(law::open(r,last)-r);
+            a.spare=float(a.jet-j0);a.dSpare=float(a.dJet-(j1-j0));a.jet=float(j0);a.dJet=float(j1-j0);a.share=float(s0);a.dShare=float(s1-s0);a.soil=float(f);a.dSoil=float(g-f);a.flow=float(o0);a.df=float(o1-o0);
+        }
     }
 };
 // Each tile depends on a finite set of upstream nodes. Keep immutable
@@ -2146,7 +2170,7 @@ struct Chart{
         for(const auto& a:tile.arcs){
             float q=a.flow+std::max(0.f,a.df);
             if(q<=14.f)continue;
-            float radius=float(aperture(q,std::max(a.jet,a.jet+a.dJet)));
+            float radius=float(aperture(q,std::max(a.jet+a.spare,a.jet+a.spare+a.dJet+a.dSpare)));
             float bend=.25f*std::max(std::abs(a.k0),std::abs(a.k1))+.25f*std::abs(a.sweep)+.073f*std::abs(a.curve);
             Vec u{(base.x-a.base.x)+(rest.x-a.rest.x),(base.y-a.base.y)+(rest.y-a.rest.y),
                   (base.z-a.base.z)+(rest.z-a.rest.z)};
@@ -2169,6 +2193,8 @@ struct Chart{
 #define PERI_HAS_SUSPENSION 2
 template<class T> struct Contact {
     T delta=0,cover=0,dx=0,dy=0,dz=0,wet=0,fx=0,fy=0,fz=0,deposit=0,margin=0,db=0;
+    T main=0; // the part of `cover` that belongs to a large river of the atlas
+    T soil=0; // 1 where the river runs in loose ground, 0 where it falls over steep rock
     T plunge=0,jet=0,ox=0,oy=0,oz=0;
     T filmDischarge=0; // m^3/s per metre along the actual eroded crest
     T filmTransit=0; // corresponding first moment of time since release
@@ -2196,7 +2222,7 @@ template<class T> struct Contact {
             if(all(active))return;
             delta=mask(delta,active);cover=mask(cover,active);dx=mask(dx,active);dy=mask(dy,active);
             dz=mask(dz,active);wet=mask(wet,active);fx=mask(fx,active);fy=mask(fy,active);
-            fz=mask(fz,active);deposit=mask(deposit,active);margin=mask(margin,active);db=mask(db,active);
+            fz=mask(fz,active);deposit=mask(deposit,active);margin=mask(margin,active);main=mask(main,active);soil=mask(soil,active);db=mask(db,active);
             plunge=mask(plunge,active);jet=mask(jet,active);filmDischarge=mask(filmDischarge,active);filmTransit=mask(filmTransit,active);ox=mask(ox,active);oy=mask(oy,active);oz=mask(oz,active);
             suspension=mask(suspension,active);trunk=mask(trunk,active);immersed=mask(immersed,active);impulse=mask(impulse,active);
             inundation=mask(inundation,active);sorted=mask(sorted,active);bedD=mask(bedD,active);
@@ -2562,16 +2588,16 @@ template<bool material,class T> inline Stage<T> releaseAt(const Arc& arc,T v0,T 
 // payload out of every substep of this solve. Scalar queries, published
 // gateway probes and final material receivers keep their public shape.
 template<class T> struct Hydraulic {
-    T delta=0,cover=0,margin=0;
+    T delta=0,cover=0,margin=0,main=0,soil=0;
     inline void clip(T aperture){
         auto use=aperture>0.f;
         if(!all(use)){
-            delta=mask(delta,use);cover=mask(cover,use);margin=mask(margin,use);
+            delta=mask(delta,use);cover=mask(cover,use);margin=mask(margin,use);main=mask(main,use);soil=mask(soil,use);
         }
     }
     inline operator Contact<T>()const{
         Contact<T> q;
-        q.delta=delta;q.cover=cover;q.margin=margin;
+        q.delta=delta;q.cover=cover;q.margin=margin;q.main=main;q.soil=soil;
         return q;
     }
 };
@@ -2580,7 +2606,7 @@ using PathContact=std::conditional_t<!pressure||material||!std::is_same_v<T,F>,C
 template<bool material,class T,bool pressure=false>
 inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& bin,T x,T y,T landBed,T alpha,T banks,Vec origin,T px,T py,T pz,Vec rest={},T* drop=nullptr,T* drySlope=nullptr,T lift=T(0),T blur=T(0)){
     if(bin.first==bin.last)return {};
-    T z=0,mass=0,dry=1,wet=0,fx=0,fy=0,fz=0,deposit=0,margin=0;
+    T z=0,mass=0,dry=1,wet=0,fx=0,fy=0,fz=0,deposit=0,margin=0,soil=0;
     T available=0,current=0,shock=0,flight=0,ox=0,oy=0,oz=0,column=0,discharge=0,transit=0,bankSpan=0,filmInset=0;
     T crossing=0,cleared=0,carved=0;
     T seatBed=0,datum=0,ridden=0;
@@ -2617,18 +2643,18 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
         T qRoot=root(q);
         T nominal=lower(1.43f+.936f*qRoot,21.f);
         T radius=nominal+7.56f*(confined(.5f+banks*(1.f/5.4f))-.5f);
-        T spread=radius,jet=arc.jet+t*arc.dJet;
+        T spread=radius,jet=arc.jet+t*arc.dJet,spare=arc.spare+t*arc.dSpare;
         // The discharge is linear along this link. If either endpoint
         // can expose a flood bench include its high-water envelope in
         // this cheap bound before resolving the physical section.
         const bool lowFlow=arc.flow+std::min(0.f,arc.df)<29.f;
         T flood=nominal+3.78f;
         T outer=lowFlow?flood:radius;
-        if(!positive(19.f+5.33f*outer*jet-distance)){
+        if(!positive(19.f+5.33f*outer*(jet+spare)-distance)){
             // At a free drop, use the same mid-link hydraulic width
             // that bounds every transported strip of the surveyed rim.
             if(arc.dz>-.78f)continue;
-            const float half=(arc.jet+.5f*arc.dJet)*std::min(21.f,1.43f+.936f*std::sqrt(arc.flow));
+            const float half=(arc.jet+arc.spare+.5f*(arc.dJet+arc.dSpare))*std::min(21.f,1.43f+.936f*std::sqrt(arc.flow));
             if(!positive(19.01f+4.3f*half-distance))continue;
         }
         arc.resolve();
@@ -2679,7 +2705,8 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
         }
         T full=flood*jet*1.43f;
         T rim=lowFlow?radius+scour*(full-radius):radius;
-        T reach=lower(19.f+3.72f*rim,66.f);
+        // The stream is narrow, its valley is not: the land comes down to the water over the width that the solver's bed took, 5 to 20 degrees steep.
+        T reach=lower(19.f+3.72f*(rim+spread*breadth*spare),66.f);
         T bankfull=radius;
         if(lowFlow)radius=bankfull*liquid+throat*(1.f-liquid);
         // The first saturated section is fed from the ground along
@@ -2862,7 +2889,9 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
                 T rimT=widthT+scour*(fullT-widthT)+scourT*(full-bankfull);
                 T toeT=(.3f*scourT)*shelf*shelf*(3.f-2.f*shelf)*strength*a*a*(3.f-2.f*a);
                 T weightT=cl+widthSlope*rimT+toeT;
-                T ax=gradient*ux+weightT*tx,ay=gradient*uy+weightT*ty,az=gradient*uz+weightT*tz,ab=widthSlope*widthB*(1.f-scour);
+                const T room=-g0*3.72f*(1.f-a)*between(reach*(1.f/66));
+                weightT=weightT+room*(breadth*(nominalT*spare+spread*arc.dSpare)+spread*spare*stretch);
+                T ax=gradient*ux+weightT*tx,ay=gradient*uy+weightT*ty,az=gradient*uz+weightT*tz,ab=widthSlope*widthB*(1.f-scour)+room*(1.4f*spare*breadth*between(.5f+banks*(1.f/5.4f)));
                 // The wet aperture may be narrower than the eroded
                 // valley. Differentiate both envelopes independently.
                 T throatT=seep*(1.f-seep)*(2.28f*arc.df);
@@ -2924,8 +2953,9 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
             // Preserve the actual plunge between this section and the
             // gauge. Only incidental bank pressure needs limiting.
             available=available+w*nonnegative(water-(arc.level+arc.dz));
-            if constexpr(!material)margin=margin+w*(reached-radius);
         }
+        soil=soil+w*(arc.soil+t*arc.dSoil);
+        if constexpr(!material)margin=margin+w*(reached-radius);
         if constexpr(material){
             // Coincident endcaps intersect the same bank filter. Its
             // coverage is the union of wet sections, independent of how
@@ -2962,7 +2992,7 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
             // pool use the approaching discharge before entrainment
             // stops surface drift. Its floor survives that transition.
             if(positive(radius-distance)){
-                T supply=q*(.283f+.032f*qRoot);
+                T supply=q*(.283f+.032f*qRoot)*(arc.share+t*arc.dShare);
                 T volume=supply/((1.44f*bankfull*runout)*(path.critical*swift));
                 T depth=0.f-trunks::peak(0.f-.64f*radius,0.f-volume);
                 T section=nonnegative(1.f-(.01f+r2)/(radius*radius+.0000001f));
@@ -3080,7 +3110,7 @@ inline PathContact<material,T,pressure> localShape(const Tile& tile,const Bin& b
     T value=z*gain;
     PathContact<material,T,pressure> out;
     out.delta=value*cover;
-    out.cover=cover;out.margin=margin*gain;
+    out.cover=cover;out.margin=margin*gain;out.soil=soil*gain;
     if(drop)*drop=available*gain*cover;
     if constexpr(material)out.datum=datum*gain;
     if constexpr(material){
@@ -3149,6 +3179,7 @@ shapeAt(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin
     T bound=regional*ramp(broad.cover)*fraction;
     local.delta=own*broad.delta+support*local.delta+bridge*(head-broad.delta)-(above-below)*bound;
     local.cover=share+own*broad.cover;
+    local.soil=(local.soil*share+own*broad.cover)/trunks::peak(T(1.e-6f),local.cover);
     if constexpr(material){
         // Confluences transfer the actual free surface with the same
         // area partition as the hydraulic bed. Leave the sill behind.
@@ -3202,7 +3233,6 @@ shapeAt(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin
         local.fy=exposed*local.fy+moving*broad.fy;
         local.fz=exposed*local.fz+moving*broad.fz;
         local.wet=open+(1.f-open)*local.wet;
-        local.margin=own*broad.cover*broad.margin+(1.f-own*broad.cover)*local.margin;
         local.deposit=exposed*local.deposit;
         local.column=exposed*local.column;local.bankSpan=exposed*local.bankSpan;local.filmInset=exposed*local.filmInset;
         local.suspension=160.f*moving*broad.sediment;
@@ -3221,6 +3251,7 @@ shapeAt(const Tile& tile,const Bin& bin,T x,T y,T bed,T alpha,T banks,Vec origin
         local.filmTransit=exposed*local.filmTransit+moving*broad.filmTransit;
     }
     local.clip(regional);
+    local.main=own*broad.cover;local.margin=local.main*broad.margin+(1.f-local.main)*local.margin;
     return local;
 }
 template<bool material,class T,bool pressure=false> inline PathContact<material,T,pressure>
@@ -3303,7 +3334,6 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift,F blur){
         const float u=px-float(i*width),v=py-float(j*width);
         const Bin& bin=any(valid&(extent>30.f))?tile.wide.at(u,v):tile.local.at(u,v);
         auto out=shapeAt<material,F,true>(tile,bin,a,b,bed,alpha,banks,c.base,p.x,p.y,p.z,c.rest,regional,u,v,lift,blur);
-        if constexpr(!material)if(shifted)return {out.delta,out.cover};
         return out;
     }
     // A cliff seen through the foreground splits a packet into a
@@ -3363,12 +3393,12 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift,F blur){
                         auto q=shape<material,F,true>(zone,bin,a,b,copy(bed),copy(alpha),copy(banks),c.base,
                             copy(p.x),copy(p.y),copy(p.z),c.rest,copy(regional),copy(lift),copy(blur));
                         auto keep=[&](F& out,F in){out=sel(take,in,out);};
-                        keep(r.delta,q.delta);keep(r.cover,q.cover);
+                        keep(r.delta,q.delta);keep(r.cover,q.cover);keep(r.margin,q.margin);keep(r.main,q.main);keep(r.soil,q.soil);
                         if constexpr(material){
                             keep(r.db,q.db);keep(r.bedD,q.bedD);keep(r.dx,q.dx);
                             keep(r.dy,q.dy);keep(r.dz,q.dz);keep(r.wet,q.wet);
                             keep(r.fx,q.fx);keep(r.fy,q.fy);keep(r.fz,q.fz);
-                            keep(r.deposit,q.deposit);keep(r.margin,q.margin);keep(r.datum,q.datum);keep(r.suspension,q.suspension);
+                            keep(r.deposit,q.deposit);keep(r.datum,q.datum);keep(r.suspension,q.suspension);
                             keep(r.trunk,q.trunk);keep(r.immersed,q.immersed);keep(r.impulse,q.impulse);
                             keep(r.inundation,q.inundation);keep(r.sorted,q.sorted);keep(r.plunge,q.plunge);
                             keep(r.jet,q.jet);keep(r.filmDischarge,q.filmDischarge);keep(r.filmTransit,q.filmTransit);keep(r.ox,q.ox);keep(r.oy,q.oy);
@@ -3394,12 +3424,12 @@ walkBasin(const Chart& c,V p,F range,F bed,F banks,F lift,F blur){
         Vec shift={component(p.x,lane),component(p.y,lane),component(p.z,lane)};
         auto q=scalarPoint<material>(face>=0?other:c,u,v,component(bed,lane),component(alpha,lane),
             component(banks,lane),shift,component(regional,lane),component(lift,lane),component(blur,lane));
-        put(r.delta,lane,q.delta);put(r.cover,lane,q.cover);
+        put(r.delta,lane,q.delta);put(r.cover,lane,q.cover);put(r.margin,lane,q.margin);put(r.main,lane,q.main);put(r.soil,lane,q.soil);
         if constexpr(material){
             put(r.db,lane,q.db);put(r.bedD,lane,q.bedD);
             put(r.dx,lane,q.dx);put(r.dy,lane,q.dy);put(r.dz,lane,q.dz);
             put(r.wet,lane,q.wet);put(r.fx,lane,q.fx);put(r.fy,lane,q.fy);put(r.fz,lane,q.fz);
-            put(r.deposit,lane,q.deposit);put(r.margin,lane,q.margin);put(r.datum,lane,q.datum);
+            put(r.deposit,lane,q.deposit);put(r.datum,lane,q.datum);
             put(r.suspension,lane,q.suspension);put(r.trunk,lane,q.trunk);
             put(r.immersed,lane,q.immersed);put(r.impulse,lane,q.impulse);
             put(r.inundation,lane,q.inundation);put(r.sorted,lane,q.sorted);

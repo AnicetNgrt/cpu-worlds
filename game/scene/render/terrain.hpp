@@ -787,6 +787,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             water=packice::material(frame,hit,d,ng,water,air,pack.warmth,ice,shore,h,grain,visibility,terminator,pixelMeters,radiance,
                                     crystals.received?&crystals:nullptr);
         if(any(shore>0)){
+            const F h=sea.height-s.carved;      // soil and plants go by the height of the land, also on the banks that a stream cut into it
             // The sea receiver has already recorded a fractional
             // direct contribution on mixed pixels. Preserve its weight
             // when the complementary dry fraction is evaluated.

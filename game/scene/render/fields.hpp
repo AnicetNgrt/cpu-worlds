@@ -1181,6 +1181,7 @@ struct Frame {
     double riverTime=0;
     float plunge=0,riverJet=0;
     float lakeStage=0,riverDepth=0,riverEdge=1.e6f,riverRise=0;
+    float riverCarved=0;             // how far a river has cut this ground below the land beside it, metres, zero or less
     Vec riverSlope{},riverCourse{};
     // Transfer of the uncut bed slope through the resolved bank profile.
     // The horizontal derivative is stored separately in riverSlope.
@@ -1546,8 +1547,21 @@ struct Frame {
             }
         }
         if(pool.rim>0.)built=7790.+pool.floor(built-7790.,(ridge-summit)/height[6],summit);
+        // The beach comes first and the river cuts through it, as for a ray.
+        const auto first=[](F v){alignas(64) float q[sizeof(F)/4];__builtin_memcpy(q,&v.v,sizeof(F));return q[0];};
+        reliefTilt={};double rolled=0.;      // how far waves have rolled the sand flat
+        if(id==0&&pool.head<=0.){F flat(0.f);
+            const float rough=float(crust.amplitude);const auto over=[&](int k){return height[k]*(layers[k].origin-double(spectra[0][k].mean));};
+            V wide(valley.tilt),land(0.f);for(int k=2;k<=5;k++)wide=wide+V(layers[k].gradient)*(k>2?rough:1.f);for(int k=6;k<=8;k++)land=land+V(layers[k].gradient)*rough;
+            if(range!=0.&&std::abs(built-7790.)<40.){F height_(0.f);V tilt_(0.f);solved.add<true>(V(0.f),F(0.f),height_,tilt_,nullptr);wide=wide+tilt_;}
+            const V fine=V(layers[10].gradient)+V(layers[11].gradient)+V(layers[12].gradient);V tilt=wide+V(layers[0].gradient)+V(layers[1].gradient)+land+V(layers[9].gradient)+fine;
+            const float gone=first(shoreline::worn<true>(reliefOrigin,V(0.f),V(up),F(float(built-7790.)),F(rough*float(over(6)+over(7)+over(8))+float(ledges)),F(float(over(9))),F(float(over(10)+over(11)+over(12))),F(rough),F(1.f),wide,land,V(layers[9].gradient),fine,tilt,nullptr,&flat));
+            if(gone!=0.f){built-=gone;reliefTilt={first(tilt.x),first(tilt.y),first(tilt.z)};}
+            rolled=first(flat);
+        }
         double surface=std::clamp(built,sea,17800.),inlet=17800.;
-        riverDepth=0.f;riverEdge=1.e6f;riverRise=0.f;riverBedScale=1.f;
+        float valleyShare=0.f;      // of a river in this ground, see river-law.hpp
+        riverDepth=0.f;riverEdge=1.e6f;riverRise=0.f;riverCarved=0.f;riverBedScale=1.f;
         trunkImmersion=0.f;
         bedOffset=float(built-surface);
         const bool nearby=h<28800.||(h-17800.)*catchmentScale()<10760.;
@@ -1575,13 +1589,19 @@ struct Frame {
                 // An area-based vapour source can ask for the resolved
                 // regional profile only. Every camera, root and physical
                 // contact keeps the full local hydraulic solution.
-                const auto flow=[&]{
+                auto flow=[&]{
                     if constexpr(std::is_void_v<Source>)
                         return hydro::trunks::atlas.data&&h>23600.?
                             hydro::regional::elevated(chart,bed,a,banks,h,steps.own):
                             hydro::scalarPoint<true>(chart,chart.x,chart.y,bed,a,banks,{},-1.f,steps.own);
                     else return Source::point(chart,bed);
                 }();
+                valleyShare=flow.cover;
+                if(id==0&&flow.cover>0.f&&pool.head<=0.){
+                    V guide(valley.tilt),edge;for(int k=2;k<=6;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
+                    const F lift=dot(guide,V(up)),lean=sqrtF(hi(0.f,dot(guide,guide)-lift*lift));
+                    valleyShare=hydro::law::settle<true>(flow,bed,flow.soil*first(reliefOrigin.free(V(0.f),edge)*smooth(.42f,.24f,lean)));
+                }
                 // Resolve crossings of the pool plane within one packed
                 // height step. A fill must keep the actual submerged bed.
                 // A cut touching from above must keep its exposed banks.
@@ -1636,7 +1656,7 @@ struct Frame {
                     double gate=basin::ramp(1.-(free-depth-.018)/(.132+1.5*depth));
                     inlet=profile-depth*gate;
                 }
-                riverWet=flow.wet;riverCover=flow.cover;
+                riverWet=flow.wet;riverCover=flow.cover;riverCarved=std::min(0.f,flow.delta);
                 riverMargin=flow.margin;plunge=flow.plunge;riverJet=flow.jet;
                 bedOffset=float(bottom-surface);
                 riverSlope={flow.dx,flow.dy,flow.dz};
@@ -1677,19 +1697,8 @@ struct Frame {
             const F got=isles::raise<false>(foot,V(0.f),F(0.f),head,nullptr,sand);
             if(any(got>0.f)){isled=true;float one[sizeof(F)/4];std::memcpy(one,&head.v,sizeof one);built=7790.+double(one[0]);surface=std::clamp(built,sea,17800.);bedOffset=float(built-surface);}
         }
-        const auto first=[](F v){alignas(64) float q[sizeof(F)/4];__builtin_memcpy(q,&v.v,sizeof(F));return q[0];};
-        reliefTilt={};double rolled=0.;      // how far waves have rolled the sand flat
-        if(id==0&&!isled&&pool.head<=0.){F flat(0.f);
-            const float rough=float(crust.amplitude);const auto over=[&](int k){return height[k]*(layers[k].origin-double(spectra[0][k].mean));};
-            V wide(valley.tilt),land(0.f);for(int k=2;k<=5;k++)wide=wide+V(layers[k].gradient)*(k>2?rough:1.f);for(int k=6;k<=8;k++)land=land+V(layers[k].gradient)*rough;
-            if(range!=0.&&std::abs(built-7790.)<40.){F height_(0.f);V tilt_(0.f);solved.add<true>(V(0.f),F(0.f),height_,tilt_,nullptr);wide=wide+tilt_;}
-            const V fine=V(layers[10].gradient)+V(layers[11].gradient)+V(layers[12].gradient);V tilt=wide+V(layers[0].gradient)+V(layers[1].gradient)+land+V(layers[9].gradient)+fine;
-            const float gone=first(shoreline::worn<true>(reliefOrigin,V(0.f),V(up),F(float(built-7790.)),F(rough*float(over(6)+over(7)+over(8))+float(ledges)),F(float(over(9))),F(float(over(10)+over(11)+over(12))),F(rough),F(float(basin::ramp(1.-2.*riverCover))),wide,land,V(layers[9].gradient),fine,tilt,nullptr,&flat));
-            if(gone!=0.f){built-=gone;const double floor=surface+bedOffset-gone;surface=std::clamp(floor,sea,17800.);bedOffset=float(floor-surface);reliefTilt={first(tilt.x),first(tilt.y),first(tilt.z)};}
-            rolled=first(flat);
-        }
         if(id==0&&relief::on()&&plates::pelagos().bed&&!isled){
-            const double free=basin::ramp(1.-2.*riverCover);
+            const double free=basin::ramp(1.-2.*valleyShare);
             if(free>0.){
                 V guide(valley.tilt),none(0.f),whole(valley.tilt),beds(0.f);for(int k=2;k<=7;k++)guide=guide+V(layers[k].gradient)*(k>2?float(crust.amplitude):1.f);
                 for(int k=0;k<=9;k++)whole=whole+V(layers[k].gradient)*(k>=3&&k<=8?float(crust.amplitude):1.f);for(int k=6;k<=8;k++)beds=beds+V(layers[k].gradient)*(k==6?.13f:.53f);
@@ -1704,7 +1713,7 @@ struct Frame {
         // The channel survey and the rock controlling pressure keep their
         // original phases. There is no mantle on a submerged contact.
         if(id==0){
-            double dry=(1.-rolled)*basin::ramp(1.-2.*riverCover)*basin::ramp(surface-7790.-pool.head-.25);
+            double dry=(1.-rolled)*basin::ramp(1.-2.*valleyShare)*basin::ramp(surface-7790.-pool.head-.25);
             double loose=-.75*height[11]*(layers[11].origin-.817*layers[11].originTint)
                           -height[12]*(layers[12].origin-layers[12].originTint);
             // The archive controls drainage and the old parent. Young
@@ -1714,7 +1723,7 @@ struct Frame {
                 double recent=0.;
                 for(int k=10;k<=12;k++)recent+=height[k]*(layers[k].origin-double(spectra[0][k].mean));
                 double support=basin::ramp((surface-7790.-pool.head-.25)/3.2);
-                load=(1.-rolled)*basin::ramp(1.-2.*riverCover)*support*recent*
+                load=(1.-rolled)*basin::ramp(1.-2.*valleyShare)*support*recent*
                      (eroded.fraction*eroded.sheet.mantle.settlement);
             }
             beforeFracture=std::min(17800.,surface+dry*loose-load);
@@ -2182,6 +2191,7 @@ struct Surface {
     F stepped=0,scree=0;      // lift of the rock steps in metres; share of fallen rock under their walls
     F islet=0;                                                       // share of an island of the deep sea
     F filmInset=0;
+    F carved=0;                                                      // how far a river has cut this ground below the land beside it, metres, zero or less. Sea salt and beach sand reach the land by its own height; its fresh banks lie lower and stay green
     F hollow=0;                                                      // hollows of 100 m to 2 km, in degrees that they are colder (snow.hpp)
     F standing=0;                                                    // height of a standing block, in parts of 1.18 m, level faces too
     V foldWorn=V(0);                                                 // foldWide of the same blocks with worn folds and split faces, for the light only
@@ -3093,6 +3103,16 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             unresolvedRidge=unresolvedRidge*sq(fade);
         }
     }
+    // The beach comes first and the river cuts through it: the ground where a river crosses the shore belongs to the river, see river-law.hpp.
+    F quartz=0,rolled=0;
+    if constexpr(fixedId==0){
+        const F open=mask(F(1.f),ground.pool.head<.0001f);
+        if(any(open>0.f)){V tilt=g;const F gone=shoreline::worn<shading>(frame.reliefOrigin,p,surfaceAxis,layer-datum.low,shoreLand,shoreSoil,shoreGrain,ground.rough,open,carveGuide-shoreBand+shoreRange,shoreSlope,shoreTilt,recentSlope,tilt,&quartz,&rolled);
+            layer=layer-gone;if constexpr(shading){const auto here=absF(gone)>0.f;tilt=mask(tilt,here);g=g+tilt;
+                // Stones and small humps that the waves have planed off are gone from every measure of them. bedGradient never held their slope (it ends at the band of 30 m), so it gives none back: else each stone leaves its negative, a pit with straight edges.
+                bedGradient=bedGradient+tilt+(recentSlope-surfaceAxis*dot(recentSlope,surfaceAxis))*rolled;
+                const F stay=1.f-rolled;standing=standing*stay;foldWide=foldWide*stay;foldWorn=foldWorn*stay;foldRise=foldRise*stay;rock=rock*stay;oldClast=oldClast*stay;}}
+    }
     F submerged=0,riverDepth=0,riverRise=0,riverCut=0;
     V stream(0);
     F riverWet=0,riverCover=0,margin=0,bankSpan=0,filmInset=0,sedimentLoad=0,plunge=0,jet=0,suspension=0,trunk=0,immersed=0,impulse=0,inundation=0,sorted=0;
@@ -3130,6 +3150,11 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 flow.dx=flow.dx*part;flow.dy=flow.dy*part;flow.dz=flow.dz*part;
             }
         }
+        F valley=flow.cover;      // of the river in this ground, see river-law.hpp
+        if(id==0&&any((flow.cover>0.f)&(ground.pool.head<.0001f))){
+            V edge;const F up=dot(carveGuide,surfaceAxis),lean=sqrtF(hi(0.f,dot(carveGuide,carveGuide)-up*up));
+            valley=hydro::law::settle<shading>(flow,oldBed,mask(flow.soil*frame.reliefOrigin.free(p,edge)*smooth(.42f,.24f,lean),ground.pool.head<.0001f));
+        }
         // Solve hydraulic head independently from bathymetry. A local
         // dip in the lake bed must never pull a tributary uphill again.
         if(any(ground.pool.head>0)){
@@ -3149,8 +3174,8 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             flow.delta=sel(joins,depth,flow.delta);
         }
         if constexpr(shading)riverRise=mask(flow.delta-flow.datum,flow.cover>0.f);
-        layer=layer+flow.delta;riverCut=flow.delta;
-        dry=smooth(.5f,0.f,flow.cover);
+        layer=layer+flow.delta;riverCut=lo(flow.delta,0.f);
+        dry=smooth(.5f,0.f,valley);
         // The pressure-only ray receives the same bank width and flood
         // coverage as the material ray before the mobile sand arrives.
         if constexpr(!shading){riverCover=flow.cover;margin=flow.margin;}
@@ -3225,7 +3250,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             plunge=flow.plunge;jet=flow.jet;issued=V(flow.ox,flow.oy,flow.oz);filmDischarge=flow.filmDischarge;filmTransit=flow.filmTransit;
         }
     }
-    F coral=0,islet=0,quartz=0,soaked=0,rolled=0;
+    F coral=0,islet=0,soaked=0;
     if(id==0&&isles::on()){
         F head=layer-datum.low;V slopes[4]={g,bedGradient,rangeGradient,divideGradient};
         F rib=0;const F got=isles::raise<shading>(frame.crust.xyz,p,footprint,head,slopes,coral,&rib);islet=got*(1.f+rib);      // the part over 1: crests of the mountain
@@ -3238,16 +3263,8 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             if constexpr(shading){rock=rock*keep;oldClast=oldClast*keep;riverDepth=riverDepth*keep;riverWet=riverWet*keep;riverCover=riverCover*keep;riverRise=riverRise*keep;trunk=trunk*keep;immersed=immersed*keep;stream=stream*keep;}
         }
     }
-    if constexpr(fixedId==0){
-        const F open=mask(dry,(islet<.0001f)&(ground.pool.head<.0001f));
-        if(any(open>0.f)){V tilt=g;const F gone=shoreline::worn<shading>(frame.reliefOrigin,p,surfaceAxis,layer-datum.low-riverCut,shoreLand,shoreSoil,shoreGrain,ground.rough,open,carveGuide-shoreBand+shoreRange,shoreSlope,shoreTilt,recentSlope,tilt,&quartz,&rolled);
-            layer=layer-gone;if constexpr(shading){const auto here=absF(gone)>0.f;tilt=mask(tilt,here);g=g+tilt;
-                // Stones and small humps that the waves have planed off are gone from every measure of them. bedGradient never held their slope (it ends at the band of 30 m), so it gives none back: else each stone leaves its negative, a pit with straight edges.
-                bedGradient=bedGradient+tilt+(recentSlope-surfaceAxis*dot(recentSlope,surfaceAxis))*rolled;
-                const F stay=1.f-rolled;standing=standing*stay;foldWide=foldWide*stay;foldWorn=foldWorn*stay;foldRise=foldRise*stay;rock=rock*stay;oldClast=oldClast*stay;}}
-    }
     if constexpr(shading)if(id==0){       // the sand of open shores; none where a river lays down its mud. Shell and coral by a warm sea, quartz and bits of shell by a cool one
-        const F over=layer-datum.low,loose=quartz;quartz=F(0.f);
+        const F over=layer-datum.low-riverCut,loose=quartz;quartz=F(0.f);      // by the height of the land: no wave lays sand on the bank that a river cut into it
         if(any((over<5.6f)&(over>-14.f)&(islet<.0001f))){
             const V at=V(float(frame.crust.xyz[0]),float(frame.crust.xyz[1]),float(frame.crust.xyz[2]))+p;const F lat2=sq(biosphere::latitude(at))/dot(at,at),warm=smooth(.27f,.17f,lat2);
             const F open=mask(1.f-sat(1.6f*riverCover),(islet<.0001f)&(over>-14.f)&(ground.pool.head<.0001f)),shell=open*(.86f*warm*smooth(5.6f,3.f,over)),cool=open*(loose*(1.f-warm)*smooth(3.2f,2.1f,over)*(.3f+.7f*smooth(-5.f,-.8f,over)));
@@ -3612,7 +3629,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     rock=rock+(1-rock)*missing.rock;
     if constexpr(!shading)return Bed{layer,h,ground.pool.head};
     else {Surface out{g,layer-submerged,h,rock,grain,crust,ridges,dune,vein,sediment,fine,
-            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.coral=coral;out.washed=sel(knownSand>0.f,F(1.f),quartz);out.seaWet=sel(knownSand>0.f,knownWet,soaked);out.surveyed=known.inside;out.bank=river.bank;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;out.snow=knownSnow;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
+            missing.height,missing.slope,missing.pigment,missing.vein,missing.spread,bedGradient,rangeGradient,divideGradient,stream,riverWet,riverCover,margin,sedimentLoad,residual,plunge,jet,ground.pool.head,issued,0.f,suspension,trunk,immersed,impulse,inundation,sorted,riverDepth,filmDischarge,filmTransit,riverRise,hardBed,separation,separationSlope,joints.h,joints.gradient,joints.amount,meltGrade,joints.chip,bankSpan,desertSand,desertPan,desertRock,foldRise,foldTilt};out.filmInset=filmInset;out.carved=riverCut;out.coral=coral;out.washed=sel(knownSand>0.f,F(1.f),quartz);out.seaWet=sel(knownSand>0.f,knownWet,soaked);out.surveyed=known.inside;out.bank=river.bank;out.foldWide=foldWide;out.foldWorn=foldWorn;out.standing=standing;out.hollow=hollow;out.islet=islet;out.stepped=stepsRise;out.scree=stepsScree;out.crack=crack;out.snow=knownSnow;if(isles::on()){out.rock=out.rock*(1.f-.96f*coral);const F calm_=1.f-.7f*sat(islet);out.vein=out.vein*calm_;out.crust=out.crust*calm_;out.dune=out.dune*calm_;}return out;}
 }
 #else
 ;
