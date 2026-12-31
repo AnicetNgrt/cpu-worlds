@@ -65,11 +65,17 @@ def door_of(private, vm):
 
 
 def send(private, vm, commit, folders, to):
-    """Brings these folders of `to` on the VM to their state in this commit, from the builder VM, which has main. Files that are the same are not touched."""
-    there = f'{to}.new-{threading.get_ident()}'
-    put = f'rm -rf {there} && mkdir -p {there} {to} && tar x -C {there} && cd {there} && rsync -rlpc --delete {" ".join(folders)} ~/{to}/; r=$?; rm -rf ~/{there}; exit $r'
+    """Brings these folders of `to` on the VM to their state in this commit. The builder VM gives the last commit that it shares with main. Only what
+    differs from that comes over the laptop's link. Files that are the same are not touched."""
+    there, base, all_ = f'{to}.new-{threading.get_ident()}', git('merge-base', commit, 'main').strip(), ' '.join(folders)
     with door_of(private, vm) as how:
-        boat('ssh', private['BUILDER_VM'], f"bash -c {shlex.quote(f'set -o pipefail; git -C ~/cpuw/main.git archive {commit} -- {chr(32).join(folders)} | nice ssh {how} user@{address(vm)} {shlex.quote(put)}')}")
+        take = shlex.quote(f'rm -rf {there} && mkdir -p {there} {to} && tar x -C {there}')
+        give = f'set -o pipefail; git -C ~/cpuw/main.git archive {base} -- {all_} | nice ssh {how} user@{address(vm)} {take}'
+        boat('ssh', private['BUILDER_VM'], f'bash -c {shlex.quote(give)}')
+    rows = [l.split('\t') for l in git('diff', '--no-renames', '--name-status', base, commit, '--', *folders).splitlines()]
+    new, gone = [path for how, path in rows if how != 'D'], [path for how, path in rows if how == 'D']
+    more = base64.b64encode(git('archive', '--format=tar.gz', commit, '--', *new, text=False)).decode() if new else ''
+    boat('ssh', vm, f"cd {there} && {'base64 -d | tar xz' if new else 'true'} && rm -f {shlex.join(gone)} && rsync -rlpc --delete {all_} ~/{to}/; r=$?; rm -rf ~/{there}; exit $r", input=more)
 
 
 def maps(private, commit):
