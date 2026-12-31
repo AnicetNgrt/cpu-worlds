@@ -24,6 +24,11 @@ __attribute__((constructor(101))) static void needMaps() {
             struct stat s;
             if (length && stat(path.c_str(), &s)) lacks(name, path.c_str());
             const size_t folder = path.find("/maps/");
+            if (folder != std::string::npos) { // a trial may use its own map, but whoever compares pictures must know
+                bool ours = false;
+                for (const auto& f : mapFiles) ours = ours || path.compare(folder + 1, std::string::npos, f.name) == 0;
+                if (!ours) fprintf(stderr, "MAP OF ANOTHER VERSION %s %s\n", name, path.c_str());
+            }
             if (root.empty() && folder != std::string::npos) root = path.substr(0, folder + 1);
             at += whole + (at[whole] == ':');
         }
