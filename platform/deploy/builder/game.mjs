@@ -559,7 +559,7 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
 // A worker with less than LOW MB left starts again before the system kills it. One at a time: the others draw meanwhile. What the system calls available leaves out the 1 GB that
 // MEMORY keeps free, and half as much again: with 3000 a healthy VM of the players was started again in the middle of a visit. While somebody flies the limit is LEFT
 // The hosts under all these VMs, as the first four groups of their IPv6 address, are in ~/cpuw/hosts-away.json: heavy jobs of the project stay off them.
-const LOW = 1500, LEFT = 700, STOLEN = 5, LATE = 40, ENOUGH = 12, LOADING = 600; // seconds that a worker may take from its start until it draws, usually 300
+const LOW = 1500, LEFT = 700, STOLEN = 5, LATE = 40, ENOUGH = 12, LOADING = 600, WHOLE = 29 * 1024; // LOADING: seconds that a worker may take from its start until it draws, usually 300
 // Every picture waits for its slowest VM. In the version that the link leads to, one that for two minutes loses more than STOLEN % to its host, or answers more than LATE ms later
 // than the middle one, or has a bad line (see `lines`), or stands still (see `stood`), or does not draw at all because the running world reaches it too late, is ended, as long as ENOUGH
 // go on drawing. While somebody flies only a silent one goes here, and `lighten` looks after slow pictures. No VM comes in: a new one has not drawn the towns yet, and then holds up
@@ -638,8 +638,9 @@ async function exchange(rows) {
   }
 }
 const HOST = `awk '$4=="00"{print substr($1,1,16); exit}' /proc/net/if_inet6`, dotted = h => h.match(/.{4}/g).join(':');
+// A worker's service may have 30 GB with the files it holds in memory. More than WHOLE MB is an ALARM, and so is every program that the system ended for memory
 async function guard() {
-  const before = new Map, kept = new Map, hosts = new Map;
+  const before = new Map, kept = new Map, hosts = new Map, large = new Set;
   for (const [a, asked] of [[HUB, run(9, 'sh', '-c', HOST)], ['10.88.0.4', on('10.88.0.4', HOST)]]) await asked.then(h => h.trim() && hosts.set(a, h.trim())).catch(e => console.error(e.message));
   // The clocks run for the whole round, so each round tells about the minute before it
   const clocks = async () => stood([...new Set([front, book.spare, ...SLOTS.flatMap(s => read(s)?.banks ?? [])])].filter(Boolean), 58);
@@ -650,13 +651,13 @@ async function guard() {
       if (!a) return;
       const role = worlds.includes(a) ? 'world' : a === front ? 'gateway' : a === book.spare ? 'spare gateway' : slotOf(a) !== undefined ? 'drawing' : 'spare';
       try {
-        const [cpu, free, rss, age, memory, model, doors, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; awk '/^pgpgin /{r=$2}/^pgmajfault /{f=$2}/^compact_stall /{c=$2}END{print r+0,f+0,c+0}' /proc/vmstat; ${MODEL}; ${DOORS}; ${HOST}`)).split('\n');
+        const [cpu, free, rss, age, memory, whole, model, doors, host] = (await on(a, `grep '^cpu ' /proc/stat; awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo; p=$(pgrep -xo worker); awk '/VmHWM/{h=int($2/1024)}/VmRSS/{r=int($2/1024)}/RssAnon/{a=int($2/1024)}END{print r+0,h+0,a+0}' /proc/$p/status 2>/dev/null || echo 0 0 0; ps -o etimes= -p $p 2>/dev/null || echo 0; awk '/^pgpgin /{r=$2}/^pgmajfault /{f=$2}/^compact_stall /{c=$2}/^oom_kill /{o=$2}END{print r+0,f+0,c+0,o+0}' /proc/vmstat; awk '{print int($1/1048576)}' /sys/fs/cgroup$(cut -d: -f3 /proc/$p/cgroup)/memory.current 2>/dev/null || echo 0; ${MODEL}; ${DOORS}; ${HOST}`)).split('\n');
         const now = cpu.split(/\s+/).slice(1, 9).map(Number), was = before.get(a) ?? now.map(() => 0), all = now.reduce((x, v, k) => x + v - was[k], 0);
         before.set(a, now);
-        const had = kept.get(a), has = memory.split(' ').map(Number), more = had ? {read_mb: Math.round((has[0] - had[0]) / 1024), major_faults: has[1] - had[1], compact_stalls: has[2] - had[2]} : {}; // since the round before
+        const had = kept.get(a), has = memory.split(' ').map(Number), more = had ? {read_mb: Math.round((has[0] - had[0]) / 1024), major_faults: has[1] - had[1], compact_stalls: has[2] - had[2], ended_for_memory: has[3] - had[3] || undefined} : {}; // since the round before
         kept.set(a, has);
         if (host) hosts.set(a, host.trim());
-        return {at, machine: i + 1, role, slot: slotOf(a), model, stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], worker_s: +age, ...more, silent: role === 'world' && doors !== '12' || undefined, address: a};
+        return {at, machine: i + 1, role, slot: slotOf(a), model, stolen: +(100 * (now[7] - was[7]) / all).toFixed(1), busy: +(100 * (all - (now[3] - was[3]) - (now[4] - was[4])) / all).toFixed(1), free_mb: +free, worker_mb: +rss.split(' ')[0], worker_peak_mb: +rss.split(' ')[1], worker_own_mb: +rss.split(' ')[2], service_mb: +whole, worker_s: +age, ...more, silent: role === 'world' && doors !== '12' || undefined, address: a};
       } catch { return {at, machine: i + 1, role, slot: slotOf(a), silent: true, address: a}; }
     }))).filter(Boolean);
     const drawn = rows.filter(r => r.role === 'drawing' && !r.silent), gates = rows.filter(r => r.role.endsWith('gateway') && !r.silent);
@@ -667,6 +668,11 @@ async function guard() {
       if (g.address === front) for (const r of drawn) Object.assign(r, ways.get(r.address));
     }));
     alarm(rows);
+    for (const {role, slot, machine, service_mb, worker_own_mb, free_mb, worker_s, ended_for_memory} of rows.filter(r => r.role !== 'spare')) {
+      if (ended_for_memory) say({ALARM: 'ended for memory', role, slot, machine, ended_for_memory, worker_s, free_mb});
+      if (service_mb > WHOLE && !large.has(machine)) say({ALARM: 'service too large', role, slot, machine, service_mb, worker_own_mb, free_mb});
+      large[service_mb > WHOLE ? 'add' : 'delete'](machine);
+    }
     // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies, be it the test player that keeps them warm
     const busy = new Set;
     for (const s of SLOTS) {
