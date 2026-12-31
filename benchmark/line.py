@@ -492,7 +492,8 @@ def limit(db, flight, language, key):
     if not fits(good, wrong):
         words = 'C++ does not draw this flight the same each time' if language == 'cpp' else 'Its pictures are not right'
         last = off(json.loads(db.execute("select numbers from unused where flight=? and language=? and key=? and how='wrong' order by at desc limit 1", (flight, language, key)).fetchone()[0]), right(db, flight, of_cpp(key)))
-        db.execute("update run set state='failed', why=? where flight=? and (language=? or ?='cpp' and language != 'check') and state='waiting' and n >= 0", (f'{words}: {wrong} of {good + wrong} runs are wrong. {last or ""}', flight, language, language))
+        db.execute("update run set state='failed', why=? where flight=? and substr(key, 1, 15)=? and substr(key, 28)=? and (language=? or ?='cpp' and language != 'check') and state='waiting' and n >= 0",
+                   (f'{words}: {wrong} of {good + wrong} runs are wrong. {last or ""}', flight, key[:15], key[27:], language, language))
 
 
 def unsteady(db):
