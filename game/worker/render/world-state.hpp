@@ -236,6 +236,7 @@ struct Field {
     OpticalColumns optical;
     std::vector<uint32_t> past,current,staging;
     uint32_t active=0,staged=0,previousActive=0;
+    uint64_t arrivals=0; // states taken so far
     int bytes=0;
     float start=0,inverse=0;
     // Keep an illumination-independent optical integral at each C0 knot.
@@ -354,6 +355,7 @@ struct Field {
         }
         if(!channel)columnDepth();
         active=version;
+        ++arrivals;
         staged=0;bytes=0;
         start=time;
         inverse=1.f/std::max(.01f,duration);

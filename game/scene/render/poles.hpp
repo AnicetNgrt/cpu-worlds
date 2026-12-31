@@ -54,14 +54,15 @@ inline void fronts(synoptic::Field& f){
     for(unsigned i=0;i<synoptic::cells-1;i++){const auto a=node(i),b=node(i+1);f.edges[2*synoptic::cells+i]={a[0],a[1],a[2],a[3],b[0]-a[0],b[1]-a[1],b[2]-a[2],b[3]-a[3]};}
 }
 inline void settle(){
-    static uint32_t version=0;static const uint32_t* last=nullptr;static unsigned front=0;
+    static uint64_t seen=0;static unsigned front=0;
     auto& f=atmosphere::fields[0];auto& wide=volcanism::wide;
-    if(f.valid()&&f.active!=version){
-        // The state before is the one evened out last time, unless some came in between.
-        if(!f.past.empty()&&f.past.data()==last){wide.past.swap(wide.current);f.column.swap(f.pastColumn);}
+    // The same version can come again, fresh from its file, and the buffers go round: only the count of arrivals tells what is new.
+    if(f.valid()&&f.arrivals!=seen){
+        // The state before is the one evened out last time, unless some came in between or it had no volcanic sheet.
+        if(!f.past.empty()&&f.arrivals==seen+1&&wide.current.empty()==(f.past.size()<atmosphere::molten)){wide.past.swap(wide.current);f.column.swap(f.pastColumn);}
         else{clouds(f.past,wide.past);if(!f.past.empty()){f.past.swap(f.current);f.columnDepth();f.past.swap(f.current);}}
         clouds(f.current,wide.current);f.columnDepth();
-        version=f.active;last=f.current.data();
+        seen=f.arrivals;
     }
     auto& c=synoptic::circulation;unsigned newest=front;
     for(auto* q:{&c.past,&c.current})if(q->header.sequence&&q->provenance>front){fronts(*q);newest=std::max(newest,q->provenance);}
