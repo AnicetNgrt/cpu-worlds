@@ -106,6 +106,24 @@ struct Beam {const Forest& f;double far0,spread;V8 far;unsigned want,shut;int mo
     }
 };
 // What civ-city.cpp calls, by pointer.
+// The moving forms which each of eight rays meets with its box (Crowd::walk and Posed::near, side by side): one way down the tree instead of eight. In the order of Crowd::walk. -1: more than `most`.
+inline void aside(M8& none,const M8& flat,double p,double lo,double hi){if(p<lo||p>hi)none|=flat;}inline void aside(M8& none,const M8& flat,const V8& p,double lo,double hi){none|=flat&((p<lo)|(p>hi));}
+inline V8 minus(const V8& a,double b){return a-b;}inline double minus(double a,double b){return a-b;}
+template<class Crowd,class T>inline int crowd8(const Crowd& c,const T& o,const Rays8& d,const V8& far,unsigned want,int* which,unsigned char* rays,int most){
+    if(c.all.empty())return 0;const V8 ix=Many::inv8(d.x),iy=Many::inv8(d.y),iz=Many::inv8(d.z),from=all8(FROM);int st[64],n=0,found=0;st[n++]=0;
+    while(n){
+        const auto& q=c.node[size_t(st[--n])];const V8 ax=(q.lo.x-o.x)*ix,bx=(q.hi.x-o.x)*ix,ay=(q.lo.y-o.y)*iy,by_=(q.hi.y-o.y)*iy,az=(q.lo.z-o.z)*iz,bz=(q.hi.z-o.z)*iz;
+        const V8 in=Many::hi8(Many::hi8(Many::lo8(ax,bx),Many::lo8(ay,by_)),Many::hi8(Many::lo8(az,bz),from)),out=Many::lo8(Many::lo8(Many::hi8(ax,bx),Many::hi8(ay,by_)),Many::lo8(Many::hi8(az,bz),far));const unsigned here=want&~bits8(in>out);
+        if(!here)continue;if(q.b>=0){st[n++]=q.a;st[n++]=q.b;continue;}
+        for(int i=q.a;i<q.a-q.b;++i){
+            const auto& e=c.all[size_t(i)];const auto rx=minus(o.x,e.at.x),ry=minus(o.y,e.at.y),rz=minus(o.z,e.at.z);const auto px=rx*e.c-rz*e.s,pz=rx*e.s+rz*e.c;const V8 dx=d.x*e.c-d.z*e.s,dz=d.x*e.s+d.z*e.c;V8 a=from,b=far;M8 none=M8{};
+            const auto axis=[&](const auto& p,const V8& v,double lo,double hi)__attribute__((always_inline)){const M8 flat=(v<1e-12)&(v>-1e-12);const V8 s=(lo-p)/v,t=(hi-p)/v,l=Many::lo8(s,t),h=Many::hi8(s,t);a=(~flat&(l>a))?l:a;b=(~flat&(h<b))?h:b;aside(none,flat,p,lo,hi);};
+            axis(px,dx,e.form->lo.x,e.form->hi.x);axis(ry,d.y,e.form->lo.y,e.form->hi.y);axis(pz,dz,e.form->lo.z,e.form->hi.z);
+            const unsigned ask=here&bits8(~none&(a<=b));if(!ask)continue;if(found==most)return -1;which[found]=i;rays[found++]=(unsigned char)ask;
+        }
+    }
+    return found;
+}
 struct Doors {
     // note: what hid a ray last, asked first and brought up to date. found: every body in the bundle, for more rays inside it; only complete when a ray is free and neither over nor deeper is set.
     static unsigned beam(const Forest& f,int root,const P& o,const Rays8& d,double far,double spread,unsigned want,Body& note,Body* found,int most,int& count,bool& over,bool& deeper){

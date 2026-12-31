@@ -686,6 +686,23 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
 #endif
     // ---- shadow rays in bundles, as cinder-capital in my-forms.hpp: the same rays, the same bodies, the same answers as blocks(), one walk. PERI_CIV_LAMPFAN, PERI_CIV_SUNFAN, PERI_CIV_SUN8.
     bool netShut(P o,P d,double far)const{civ::Found q;q.t=far;return netRoot>=0&&net.trace(netRoot,o,d,lampray::FROM,q,true);}
+    // One walk for the unblocked rays of a lamp or sun. A net may
+    // have copies nested deeper than the packet walk supports.
+    unsigned net8(const lampray::Rays8& from,const lampray::Rays8& way,const lampray::V8& far,unsigned want)const{
+        if(!want||netRoot<0)return 0;
+        unsigned hit=0;
+        if(want&(want-1)){
+            lampray::Body last{};
+            bool deeper=false;
+            hit=lampray::Wide::get().many(net,netRoot,from,way,far,want,last,deeper)&want;
+            if(!deeper)return hit;
+        }
+        for(unsigned rest=want&~hit;rest;rest&=rest-1){
+            const int i=__builtin_ctz(rest);
+            if(netShut({from.x[i],from.y[i],from.z[i]},{way.x[i],way.y[i],way.z[i]},far[i]))hit|=1u<<i;
+        }
+        return hit;
+    }
     struct FanNote {lampray::Memory memory;unsigned long long whose=0;bool over=true;int count=0;lampray::Body found[lampray::MOST];};static FanNote& fanNote(){static thread_local FanNote q;return q;}
     bool fan(P o,const P* way,const double* far,int rays,double r,int lamp,unsigned& shut)const override{
         FanNote& q=fanNote();auto& note=q.memory.of(&f,std::max(0,lamp));if(note.lamp!=lamp){note.lamp=lamp;note.body.what=nullptr;}
@@ -697,14 +714,14 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
     bool eight(const P* o,const P* d,const double* far,unsigned want,int lamp,unsigned& shut)const override{
         static thread_local lampray::Memory memory;auto& note=memory.of(&f,std::max(0,lamp));if(note.lamp!=lamp){note.lamp=lamp;note.body.what=nullptr;}
         lampray::Rays8 a,b;eightOf(o,d,a,b);lampray::V8 l;for(int i=0;i<8;++i)l[i]=far[i];bool deeper=false;shut=lampray::Wide::get().many(f,root,a,b,l,want,note.body,deeper)&want;if(deeper&&shut!=want)return false;
-        for(int i=0;i<8;++i)if((want&~shut)>>i&1&&netShut(o[i],d[i],far[i]))shut|=1u<<i;return true;}
+        shut|=net8(a,b,l,want&~shut);return true;}
     bool sunWide()const override{return true;}
     unsigned sun8(const P* o,const P* d,double far,unsigned want)const override{
         unsigned shut=0;const auto single=[&]{for(int j=0;j<8;++j)if((want&~shut)>>j&1&&blocks(o[j],d[j],lampray::FROM,far,0))shut|=1u<<j;return shut;};if(!(want&(want-1)))return single();
         if(far>1e5)for(int j=0;j<8;++j)if(want>>j&1&&dusk(o[j],d[j]))shut|=1u<<j;if(shut==want)return shut;
         static thread_local lampray::Body note;static thread_local unsigned long long whose=0;if(whose!=serial){whose=serial;note=lampray::Body{};}
         lampray::Rays8 a,b;eightOf(o,d,a,b);lampray::V8 l;for(int i=0;i<8;++i)l[i]=far;const unsigned ask=want&~shut;bool deeper=false;shut|=lampray::Wide::get().many(f,root,a,b,l,ask,note,deeper)&ask;if(deeper)return single();
-        for(int j=0;j<8;++j)if((want&~shut)>>j&1&&netShut(o[j],d[j],far))shut|=1u<<j;return shut;}
+        return shut|net8(a,b,l,want&~shut);}
     struct SunNote {unsigned long long whose=0;bool over=true;int count=0;lampray::Body found[96];};static SunNote& sunNote(){static thread_local SunNote q;return q;}
     bool sunFan(P o,const P* way,int rays,double spread,double far,unsigned& shut)const override{if(rays>7)return false;SunNote& q=sunNote();q.whose=0;const unsigned all=(1u<<rays)-1;unsigned dim=0;if(far>1e5)for(int j=0;j<rays;++j)if(dusk(o,way[j]))dim|=1u<<j;
         shut=dim;bool over=false,deeper=false;if(dim!=all){static thread_local unsigned long long whose=0;static thread_local lampray::Body note;if(whose!=serial){whose=serial;note=lampray::Body{};}

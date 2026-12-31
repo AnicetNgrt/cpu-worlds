@@ -794,13 +794,6 @@ static bool blocked(const View& v,P o,P d,double far){
 }
 // PERI_CIV_SUN8=1: rays to the sun go through the great forms eight at a time (Form::sun8). Same rays, same bodies, same answers as blocked() one by one. All arrays hold 8.
 static bool sun8On(){static const bool q=number("PERI_CIV_SUN8",0)!=0;return q;}
-static unsigned blocked8(const View& v,const P* o,const P* d,unsigned want,bool clearHouses=false){
-    unsigned shut=0;if(!clearHouses)for(int j=0;j<8;++j)if(want>>j&1){Found h;h.t=v.reach;if(v.at.trace(o[j],d[j],1e-3,h,true))shut|=1u<<j;}
-    if(v.forms->empty())return shut;const Posed* form[8];unsigned of[8];int m=0;
-    for(int j=0;j<8;++j)if((want&~shut)>>j&1)if(v.forms->walk(o[j],d[j],1e-3,v.reach,[&](const Posed& q){const P a=q.into(o[j]-q.at),b=q.into(d[j]);if(!q.near(a,b,1e-3,v.reach))return false;if(!q.form->sunWide())return q.form->blocks(a,b,1e-3,v.reach,0);
-        int k=0;while(k<m&&form[k]!=&q)++k;if(k==m){if(m==8)return q.form->blocks(a,b,1e-3,v.reach,0);form[m]=&q;of[m++]=0;}of[k]|=1u<<j;return false;}))shut|=1u<<j;
-    for(int k=0;k<m;++k){const unsigned ask=of[k]&~shut;if(!ask)continue;const Posed& q=*form[k];P a[8],b[8];const int some=__builtin_ctz(ask);for(int j=0;j<8;++j){const int i=ask>>j&1?j:some;a[j]=q.into(o[i]-q.at);b[j]=q.into(d[i]);}shut|=q.form->sun8(a,b,v.reach,ask)&ask;}
-    return shut;}
 // Free share of a sun's disc. Fixed points on the disc: nothing flickers, the half shadow has as many steps as rays.
 static double thinned(const View& v,P o,P d){                       // share of light that thin layers let through, along the sun's middle
     double f=1;v.forms->walk(o,d,1e-3,v.reach,[&](const Posed& q){const P a=q.into(o-q.at),b=q.into(d);if(q.near(a,b,1e-3,v.reach))f*=q.form->open(a,b,1e-3,v.reach);return f<=0;});return f;
