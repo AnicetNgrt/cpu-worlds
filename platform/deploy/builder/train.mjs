@@ -42,7 +42,7 @@ async function measured(version, sun, name = `trains/${version}`) {
 // The places of the version players have count as long as the same VMs are free and its sun is still ahead
 const kept = () => { try { const b = json(`${HOME}/trains/${players}/before.json`); return String(b.banks) === String(banks) && b.sun > Date.now() / 1000 + 1500 && Object.keys(b.places).length > 6 ? b : null; } catch { return null; } };
 async function prepared() {
-  if (read(free).version !== players) await game(players, 900, 'start', free, ...banks);
+  if (read(free).version !== players) { await game(players, 1500, 'data', ...banks); await game(players, 900, 'start', free, ...banks); }
   await game(players, 900, 'ready', free);
   if (kept()) return;
   const sun = Math.round(Date.now() / 1000) + 10800, places = await measured(players, sun);
