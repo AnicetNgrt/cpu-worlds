@@ -1,19 +1,22 @@
 // Rivers on a piece or a whole globe. See run_piece.hpp
 #include "../simulate/rivers.hpp"
 #include "run_piece.hpp"
+#include <queue>
 using namespace cw;
 // Rain runs down, cuts valleys, lays its load down in plains, lakes and the sea. Goes on from the finest coarser level that has rivers; without one it starts from the big shape of the land.
 constexpr int STRIP_WIDE = 48;  // cells
+constexpr float SHELF = 150;          // m, sea bed that rivers crossed when the sea stood 100 m lower
+constexpr float FROZEN_THIRST = 0.1;  // m/year that dry wind takes from ice
 void run_rivers(Piece& p, const Facts& f) {
   const size_t all = size_t(p.cells); const double cell = 1.5707963 * p.grid.radius / double(p.grid.n); Fields v; const Floats &start = p.in("ground_start"), &open = p.in("free", 1);
   v["ground"] = start; for (const char* name : {"runoff", "thirst", "storm", "hardness"}) v[name] = p.in(name);
-  if (p.has("frozen_days")) { const Floats& frozen = p.in("frozen_days"); for (size_t i = 0; i < all; i++) { const float runs = std::clamp((float(f.year) - frozen[i]) / 30, 0.f, 1.f); v["runoff"][i] *= runs, v["storm"][i] *= runs; } }  // where nothing ever melts no water runs: that land is the ice's
+  if (p.has("frozen_days")) { const Floats& frozen = p.in("frozen_days"); for (size_t i = 0; i < all; i++) { const float runs = std::clamp((float(f.year) - frozen[i]) / 30, 0.f, 1.f); v["runoff"][i] *= runs, v["storm"][i] *= runs, v["thirst"][i] = runs * v["thirst"][i] + (1 - runs) * FROZEN_THIRST; } }  // where nothing ever melts no water runs and no lake fills: that land is the ice's
   v["buried"] = p.in("buried", 0); if (p.has("stack")) v["stack"] = p.in("stack");
   auto &keep = v["keep"], &other = v["other"]; keep.resize(all), other.resize(all); v["shift_e"].assign(all, 0), v["shift_n"].assign(all, 0);
   // The ground beyond a watershed holds up the crest from the other side. So the piece also works out a strip of its neighbours' land, by the same law from the same start, and drops it at the end
   std::vector<int64_t> rim; std::vector<uint8_t> near(all); for (int64_t i = 0; i < p.cells; i++) if (p.part[size_t(i)] == MINE) near[size_t(i)] = 1, rim.push_back(i);
   for (int ring = 0; ring < STRIP_WIDE; ring++) { std::vector<int64_t> next; int64_t to[8]; for (const int64_t i : rim) { p.near(i, to); for (const int64_t j : to) if (j >= 0 && !near[size_t(j)]) near[size_t(j)] = 1, next.push_back(j); } rim.swap(next); }
-  for (size_t i = 0; i < all; i++) { const int64_t x = int64_t(i) % p.side, y = int64_t(i) / p.side; keep[i] = open[i] <= 0; other[i] = !near[i] || (!p.whole && p.part[i] != MINE && (x == 0 || y == 0 || x == p.side - 1 || y == p.side - 1)); }
+  for (size_t i = 0; i < all; i++) { const int64_t x = int64_t(i) % p.side, y = int64_t(i) / p.side; keep[i] = open[i] <= 0; other[i] = !near[i] || (!p.whole && (x == 0 || y == 0 || x == p.side - 1 || y == p.side - 1)); }
   Window window{p.bits, cell, &p.grid, p.corner, p.whole};
   if (std::ranges::count(p.part, LOOK) > 0) { v["piece"] = p.in("piece"); const Floats& before = p.in("before", 0); for (size_t i = 0; i < all; i++) if (const float who = v["piece"][i]; p.part[i] == MINE) window.piece = who; else if (before[i] < 0 && std::ranges::count(window.below, who) == 0) window.below.push_back(who); }
   for (const char* name : {"inflow", "inflow_load", "inflow_area", "done"}) if (p.has(name)) v[name] = p.in(name);
@@ -25,6 +28,16 @@ void run_rivers(Piece& p, const Facts& f) {
     if (!p.whole) {
       const Floats &way = wide.in("drains_to"); v["start_flow"] = wide.in("discharge"); auto &to = v["start_to"], &whose = v["start_piece"]; to.assign(size_t(wide.cells), -1), whose.assign(size_t(wide.cells), 0); int64_t near[8];
       for (int64_t c = 0; c < wide.cells; c++) { const size_t k = size_t(c); if (!v["piece"].empty()) whose[k] = v["piece"][size_t((c / wide.side << up) * p.side + (c % wide.side << up))]; if (wide.at(c) < 0 || way[k] >= 8) continue; const int64_t next = wide.grid.neighbour(wide.at(c), int(way[k])); wide.near(c, near); for (const int64_t d : near) if (d >= 0 && wide.at(d) == next) to[k] = float(d); }
+      // The sea bed was land when the sea stood lower: it belongs to the piece of the river that reaches it first, and strong rivers go far
+      if (!v["piece"].empty()) {
+        struct Reach { float late, who, slow; int64_t at; bool operator<(const Reach& o) const { return std::tie(late, who, at) > std::tie(o.late, o.who, o.at); } }; std::priority_queue<Reach> reach; std::vector<float> strongest(whose.size()); std::vector<uint8_t> taken(whose.size()); const Floats &high = v["start"], &flow = v["start_flow"];
+        for (size_t c = 0; c < to.size(); c++) if (to[c] >= 0 && high[c] > 0 && flow[c] >= 1) if (const size_t d = size_t(to[c]); high[d] <= 0 && (flow[c] > strongest[d] || (flow[c] == strongest[d] && whose[c] < whose[d]))) strongest[d] = flow[c], whose[d] = whose[c];
+        for (size_t d = 0; d < to.size(); d++) if (strongest[d] > 0) reach.push({0, whose[d], 1 / std::sqrt(strongest[d]), int64_t(d)});
+        while (!reach.empty()) {
+          const Reach r = reach.top(); reach.pop(); if (taken[size_t(r.at)]) continue; taken[size_t(r.at)] = 1, whose[size_t(r.at)] = r.who; wide.near(r.at, near);
+          for (int k = 0; k < 8; k++) if (const int64_t d = near[k]; d >= 0 && !taken[size_t(d)] && high[size_t(d)] <= 0 && high[size_t(d)] > -SHELF) reach.push({r.late + (k & 1 ? 1.41f : 1.f) * r.slow, r.who, r.slow, d});
+        }
+      }
     }
     if (!p.whole && wide.has("discharge") && wide.has("drains_to") && wide.has("catchment") && wide.has("sediment")) {  // and where they run into the strip they bring all their water, or the valleys there would hang too high
       const Floats &flow = wide.in("discharge"), &way = wide.in("drains_to"), &land = wide.in("catchment"), &mud = wide.in("sediment"); auto &water = v["passing"], &load = v["passing_load"], &area = v["passing_area"]; water.assign(all, 0), load.assign(all, 0), area.assign(all, 0); int64_t near[8];
