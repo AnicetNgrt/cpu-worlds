@@ -51,7 +51,6 @@ inline void all(){
         {"cloud cells",[]{(void)met::lobes();}},
         {"short waves",[]{(void)geo::CapillarySea::bank();}},
         {"lake waves",[]{(void)geo::limnology::Basin::shapes();}},
-        {"ice reserves",[]{(void)geo::iceplates::clearance(1.,0.,0.);}},
         {"places without animals",[]{(void)fauna::space::built(0,{},0.);(void)fauna::space::reserved(0,{},0.);}},
         {"leaves of far beds",[]{(void)geo::Garden::CivFar::relief();}},
         {"shoots of near trees",[]{for(int form=0;form<8;++form)for(int k=0;k<Shoots::variants;++k)(void)Shoots::album(form,k);}},

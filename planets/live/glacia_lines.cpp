@@ -1,6 +1,6 @@
 // The long lines of Glacia for the live game (PERI_GLACIA_LINES): where cracks worked, they left ridges and dirty bands.
 // glacia_lines <lines of the simulation> <new file>
-// The planet is an octahedron folded open into n x n cells, as in PERI_GLACIA. A cell holds its two longest lines, each in one word: where the line
+// The planet is an octahedron folded open into n x n cells, as in PERI_GLACIA. A cell holds the two lines that show most, each in one word: where the line
 // comes in and where it leaves (64 places on each side of the cell, so it meets itself in the next cell), its width, dirt and height.
 #include <algorithm>
 #include <cstdint>
@@ -13,7 +13,7 @@ namespace {
 constexpr int N = 2048, WIDE = N + 2;
 struct Piece { float a[3], b[3], crack, reach, height, width, dirt; };
 struct Spot { int i, j; double x, y; };
-struct Mark { uint32_t cell; float reach; uint32_t crack, word; };
+struct Mark { uint32_t cell; float shows; uint32_t crack, word; };
 Spot spot(V3 p) {  // the game turns around y, the simulation around z
   const double k = 1 / (std::abs(p.x) + std::abs(p.y) + std::abs(p.z)); double u = p.x * k, v = p.y * k;
   if (p.z < 0) { const double w = u; u = std::copysign(1 - std::abs(v), w); v = std::copysign(1 - std::abs(w), v); }
@@ -48,17 +48,17 @@ int main(int argc, char** argv) {
     crack = p.crack; last = b;
     auto at = [&](double t) { return spot(a + (b - a) * t); };
     const auto level = [](double x, double top) { return uint32_t(std::clamp(std::lround(x), 0l, std::lround(top))); };
-    const float dirt = std::max(p.dirt, std::min(1.f, p.height / 80) * std::min(1.f, p.reach / 1.5e6f));  // the wind keeps a ridge bare as long as it stands, and its brine shows
+    const float dirt = p.dirt, first = dirt * (2000 + p.width) + p.height;  // what shows most stands first
     const uint32_t looks = level(std::sqrt(2 * std::max(p.width * thin - 100, 0.f)), 255) << 16 | level(dirt * thin * 15, 15) << 24 | level(p.height * thin / 10, 15) << 28;
     double t = 0; Spot here = at(0);
     for (int s = 1; s <= 32; s++) {
       const double to = s / 32.0; Spot next = at(to); if (next.i == here.i && next.j == here.j) { t = to; continue; }
       double lo = t, hi = to; for (int k = 0; k < 40; k++) { const double m = (lo + hi) / 2; const Spot q = at(m); (q.i == here.i && q.j == here.j ? lo : hi) = m; }
-      const uint32_t out = border(at(lo)); if (enter >= 0 && uint32_t(enter) != out) marks.push_back({uint32_t(here.j * N + here.i), p.reach, uint32_t(p.crack), uint32_t(enter) | out << 8 | looks});
+      const uint32_t out = border(at(lo)); if (enter >= 0 && uint32_t(enter) != out) marks.push_back({uint32_t(here.j * N + here.i), first, uint32_t(p.crack), uint32_t(enter) | out << 8 | looks});
       here = at(hi); enter = border(here); t = hi; if (next.i != here.i || next.j != here.j) s--;  // it cut a corner: once more from there
     }
   }
-  std::sort(marks.begin(), marks.end(), [](const Mark& a, const Mark& b) { return a.cell != b.cell ? a.cell < b.cell : a.reach != b.reach ? a.reach > b.reach : a.crack != b.crack ? a.crack < b.crack : a.word < b.word; });
+  std::sort(marks.begin(), marks.end(), [](const Mark& a, const Mark& b) { return a.cell != b.cell ? a.cell < b.cell : a.shows != b.shows ? a.shows > b.shows : a.crack != b.crack ? a.crack < b.crack : a.word < b.word; });
   std::vector<uint32_t> map(32 + size_t(WIDE) * WIDE * 2); size_t kept = 0, cells = 0;
   for (size_t k = 0; k < marks.size(); k++) {
     const size_t c = marks[k].cell; uint32_t* to = &map[32 + 2 * ((c / N + 1) * WIDE + c % N + 1)]; const int slot = !to[0] ? 0 : !to[1] ? 1 : -1;

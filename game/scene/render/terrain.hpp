@@ -1618,8 +1618,8 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
         }
         return c;
     }
-    if(id>=3){
-        V wall=id==3?V(.20f,.119f,.071f):V(.39f,.53f,.62f);
+    if(id==3){      // the ice of Glacia counts the light of its slopes itself
+        const V wall(.20f,.119f,.071f);
         // Unseen slopes exchange diffuse light with the visible wall. The
         // area is the complement of the measured sky aperture. The first
         // hit term is zero when no lit neighbour is visible.

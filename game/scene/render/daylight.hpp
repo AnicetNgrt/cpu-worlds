@@ -186,9 +186,11 @@ inline V scatter(float R,float altitude,V p,V light,V d,F t,F r2,F enter,F exit,
     const auto lit=(hi(k+enter*c,k+exit*c)>-2.8f)|(hi(amberK+enter*amberC,amberK+exit*amberC)>-2.8f);
     const bool behind=!any(lit);
     auto rayleigh=[](F mu){return .75f*(1+sq(mu));};
+    constexpr float ahead=body==4?.85f:.74f;      // crystals of ice turn light less than sea haze: white round the sun, blue away from it
+    constexpr float turned=body==4?1.f-ahead:1.f;      // so of the light that comes from all sides, most of it up from the snow, they send little back down
     auto phase=[](F mu){
-        F x=1.5476f-1.48f*mu;
-        return .4524f/(x*sqrtF(x));
+        F x=(1.f+ahead*ahead)-(2.f*ahead)*mu;
+        return (1.f-ahead*ahead)/(x*sqrtF(x));
     };
     F rayPhase=rayleigh(c),miePhase=phase(c);
     F amberRay=rayleigh(amberC),amberMie=phase(amberC);
@@ -242,7 +244,7 @@ inline V scatter(float R,float altitude,V p,V light,V d,F t,F r2,F enter,F exit,
         V gas=beta*ray;
         V spray=single*dust;
         return (gas*rayPhase+spray*miePhase)*lamp+(gas*amberRay+spray*amberMie)*fill+
-               (gas+spray)*diffuse;
+               (gas+spray*turned)*diffuse;
     };
     F cover=1-clear;
     F cluster=moment/hi(.00001f,cover);

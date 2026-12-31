@@ -61,10 +61,11 @@ Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glac
 
 | Kind | What makes it | Space | 60 km | 3 km | 200 m | 2 m | 30 cm | Worst fault |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Ice plain with cracks | shell that turns and stretches | n | n | n | o | o | o | cracks drawn as closed polygons over hills and dales; repeated dark spots |
-| Ridges and bands | cracks that open and freeze, thousands of times | n | n | o | o | o | o | near form is old |
-| Broken fields | warm rising ice melts the shell from below | - | - | - | - | - | - | does not exist yet |
-| Snow and wind-carved ice | thin air, frost, no melting | o | o | o | o | n | n | dark spots repeated, ice painted on slopes |
+| Ice plain with cracks | shell that turns and stretches, ridges of older cracks half under snow | n | n | n | n | n | n | few large shapes on the globe; grey and flat under thick cloud |
+| Ridges and bands | cracks that open and freeze, thousands of times | n | n | n | n | n | n | hardly any bands; old ridges do not come in pairs |
+| Belts of pressed ice | the flow of the shell pushes it together | - | n | n | n | n | n | crests all run along the latitude |
+| Broken fields | warm rising ice melts the shell from below | n | n | n | n | n | n | 0.2% of the globe; small blocks strewn too evenly; too dark |
+| Snow and wind-carved ice | thin air, frost, no melting | n | n | n | n | n | n | too grey under cloud; shines like wax against the sun |
 | Rock islands in the ice | peaks the ice flows round | o | o | o | o | o | o | not looked at yet |
 | Plumes and salt | water that boils out of cracks | - | - | - | - | - | - | does not exist yet |
 

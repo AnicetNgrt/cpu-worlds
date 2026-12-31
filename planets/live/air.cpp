@@ -18,7 +18,7 @@
 namespace {
 using C = std::array<double, 3>;
 constexpr int NX = 49, NY = 25;
-struct Air { double radius, cap, high, low; C ray, dust, ozone, sent; };  // high, low: metres over which gas and dust thin to 1/e; sent: share of the light it meets that dust sends on
+struct Air { double radius, cap, high, low; C ray, dust, ozone, sent; double ahead; };  // high, low: metres over which gas and dust thin to 1/e; sent: share of the light it meets that dust sends on; ahead: mean cosine of the angle by which it turns it
 double sun_of(int i) { const double x = i / 48.0; if (x >= 0.375) { const double b = (x - 0.375) * 1.78 / 0.625 + 0.11; return (b * b - 0.0121) / 3.56; } const double a = (0.375 - x) * 1.62 / 0.375 + 0.19; return -(a * a - 0.0361) / 12.96; }
 double slot(double s) { return 48 * std::clamp(s >= 0 ? 0.375 + 0.625 / 1.78 * (std::sqrt(0.0121 + 3.56 * s) - 0.11) : 0.375 - 0.375 / 1.62 * (std::sqrt(0.0361 - 12.96 * s) - 0.19), 0.0, 1.0); }
 struct Table { std::vector<C> v = std::vector<C>(NX * NY); };
@@ -85,7 +85,7 @@ struct Solver {
     return out;
   }
   static double molecules(double c) { return 0.75 * (1 + c * c); }
-  static double crystals(double c) { const double x = 1.5476 - 1.48 * c; return 0.4524 / (x * std::sqrt(x)); }
+  double crystals(double c) const { const double x = 1 + a.ahead * a.ahead - 2 * a.ahead * c; return (1 - a.ahead * a.ahead) / (x * std::sqrt(x)); }
   C sends(double z) const { C e; for (int b = 0; b < 3; b++) e[b] = a.ray[b] * gas(z) + a.sent[b] * a.dust[b] * dust(z); return e; }
   void solve(std::vector<uint32_t>& light, std::vector<uint32_t>& back) const {
     Table all, last; std::array<Table, 4> sum; const auto dark = [] { return 0.0; };
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
   const cw::Facts& f = cw::facts(known->world); const std::string part = known->part;
   // Molecules in a cubic metre at the ground, against the air for which these three numbers hold (Bucholtz 1995: 1013 hPa, 15 C).
   const double much = f.scatters * f.pressure / (1.380649e-23 * f.warmth) / 2.5469e25; constexpr double RAY[] = {5.802, 13.558, 33.1};
-  Air air{known->radius, known->cap, f.gas * f.warmth / f.gravity * 1e-6, f.dust.height * 1e-6, {}, {}, {}, f.dust.sends};
+  Air air{known->radius, known->cap, f.gas * f.warmth / f.gravity * 1e-6, f.dust.height * 1e-6, {}, {}, {}, f.dust.sends, f.dust.ahead};
   for (int c = 0; c < 3; c++) air.ray[c] = RAY[c] * much, air.dust[c] = air.low > 0 ? f.dust.depth[c] / air.low : 0, air.ozone[c] = f.ozone[c] / 0.015;
   printf("// thins to 1/e over %.5f; ray {%.4f,%.4f,%.4f}\n", air.high, air.ray[0], air.ray[1], air.ray[2]);
   fprintf(stderr, "the air thins to 1/e over %.2f km and takes %.4f %.4f %.4f of the light straight down\n", air.high * 1e3, 1 - std::exp(-air.ray[0] * air.high), 1 - std::exp(-air.ray[1] * air.high), 1 - std::exp(-air.ray[2] * air.high));

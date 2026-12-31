@@ -785,6 +785,7 @@ inline constexpr double basinRange=.54,basinEdge=-.32,basinDepth=3200.;
 #include "lithosphere.hpp"
 #include "paleo.hpp"
 #include "cinder.hpp"
+#include "glacia.hpp"
 #include "arete.hpp"
 #include "fan.hpp"
 // Convert the constant lattice frame once. Retain the original
@@ -1136,7 +1137,6 @@ template<bool shading> inline void project(int id,const paleo::Front& map,V p,F 
 }
 }
 
-#include "ice-plates.hpp"
 struct CurveSupport {float inner,outer;};
 // Both gate and adapt are inverse square roots of one plus a
 // nonnegative residual. These bilinear transfer functions therefore
@@ -1354,8 +1354,9 @@ struct Frame {
     terrace::Grade grade;
     paleo::Front evolution;
     cinder::Land land;
+    glacia::Land ice;
     float capHeight=0;
-    iceplates::Sheet sheet;
+    double glacierLag=0.;
     // Width of the proven deep-water interval for the two or three
     // provisional orbital probes. The final optical and geometric
     // contact still samples every geological and hydraulic field.
@@ -1496,7 +1497,6 @@ struct Frame {
             alignas(64) float own[sizeof(F)/4];__builtin_memcpy(own,&hit.height.v,sizeof(F));
             pits=own[0];ground+=pits;solvedRise+=pits;
         }
-        if(id==4&&iceplates::enabled)ground+=sheet.init(x*scale,y*scale,z*scale);
         double stands=1.,exposedSkin=0.;
         if(id==0&&jointbed::enabled){
             Vec t=valley.tilt;for(int k=2;k<=6;k++){const float a=k>2?float(crust.amplitude):1.f;const auto& q=layers[k].gradient;t.x+=q.x*a;t.y+=q.y*a;t.z+=q.z*a;}
@@ -1520,6 +1520,7 @@ struct Frame {
         double older=ground+fracture;
         if(id==2)older=land.init(x*scale,y*scale,z*scale,older);
         if(id==3)older=open(x*scale,y*scale,z*scale,older);
+        if(id==4)older=ice.init(x*scale,y*scale,z*scale,older);
         double built=id>=2?grade.init(id,x/len,y/len,z/len,older,rubble):ground;
         // Build the dry sill first. Reapplying it to the solved
         // river would lift the free surface at each crossing.
@@ -1845,11 +1846,11 @@ struct Frame {
             sea.flow[octave]={{u,v,w},salt};
         }
     }
-    double glacierTime()const{return double(now)+(iceplates::enabled?sheet.residual:0.);}
+    double glacierTime()const{return double(now)+glacierLag;}
     IN_FRAME void camera(int i,const Camera& c)
 #ifdef PART_FRAME
     {
-        if(i==4&&iceplates::enabled)sheet.residual=c.preciseTime()-double(c.time);
+        if(i==4)glacierLag=c.preciseTime()-double(c.time);
         dome=nullptr;emitters=nullptr;ashShadow=nullptr;wind=nullptr;now=c.time;shutter=c.motion();
         exposure=c.preciseTime();
         projection=2.52f*c.tanHalf/c.h;
@@ -2169,8 +2170,7 @@ struct Surface {
     F heightVariance,slopeVariance,pigmentVariance,veinMean,veinVariance;
     V bedGradient;
     V rangeGradient,divideGradient;
-    V glacialFracture()const{return divideGradient;}
-    V glacialContact()const{return rangeGradient;}
+    V ice()const{return divideGradient;}      // Glacia: cliffs of broken blocks, crushed ice between them, ridges along cracks
     V stream;
     F riverWet,riverCover,margin,sedimentLoad;
     V residual;
@@ -2405,6 +2405,11 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
         return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
     }
     if constexpr(fixedId==3&&!shading)if(F z;frame.melt.level(p,z))return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};       // a ray on level melt needs none of the ground it covers
+    if constexpr(fixedId==4&&!shading)if(frame.ice.only(p)){
+        glacia::Shape none;const F z=frame.ice.height<false>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,none);
+        return Bed{z,lo(hi(z,frame.low),frame.high),F(0.f)};
+    }
+    const bool renewed=fixedId==4&&frame.ice.only(p);      // none of the older bands shows here
     landsheet::Here known;landsheet::Reach river;F knownGround(0.f),knownLake(0.f),knownRough(0.f),knownSnow(0.f),knownSand(0.f),knownWet(0.f),knownDune(0.f);V knownSlope(0.f);
     if constexpr(fixedId==0)if(landsheet::on()){
         known=frame.landSheet.at(p,footprint);
@@ -2537,7 +2542,7 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
                 }
             }
         }
-    }else for(int k=0;k<octaves;k++){
+    }else if(!renewed)for(int k=0;k<octaves;k++){
         const Stratum& s=frame.layers[k];
         bool stop;
         if constexpr(!shading)stop=pressureEnd<fixedId>(k,s,footprint,pitch);
@@ -3518,14 +3523,6 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
     if(id==2||id==3)layer=layer+(capGrowth-frame.capHeight);
     const bool past=id!=2||!frame.land.only(p);       // some of these rays are on the older land
     if(id>=2&&past)frame.evolution.apply<shading>(p,frame.raw,layer,g,bedGradient,missing.height,missing.slope);
-    if constexpr(fixedId==4)if(iceplates::enabled){
-        // Body 0 uses this vector for the drainage divide. On body 4
-        // carry the actual undercut, ice ridge and age of the same slab.
-        F cone=hi(footprint,std::abs(frame.clearance)*frame.projection);
-        const F whole=layer;const V lay=g;
-        frame.sheet.apply<shading>(p,cone,layer,g,bedGradient,divideGradient,missing.height,missing.slope,&rangeGradient);
-        if constexpr(shading){separation=separation+((layer-whole)+frame.sheet.relief);separationSlope=separationSlope+(g-lay);}      // breaks and lifted plates cut the layers too
-    }
     // Metre-scale melt runs along the rock supporting the loose
     // clinker. Save its tangent slope before carving vesicles and
     // short cracks. Their normals remain in the visible surface.
@@ -3580,6 +3577,14 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             joints.h=joints.h*kept;joints.amount=joints.amount*kept;joints.chip=joints.chip*kept;joints.gradient=joints.gradient*kept;
         }
     });
+    if constexpr(fixedId==4){
+        F kept;V what;frame.ice.join<shading>(p,norm(V(frame.up)+p*(1.f/frame.r)),footprint,layer,g,bedGradient,missing.height,missing.slope,kept,what);
+        if constexpr(shading){
+            divideGradient=what;rangeGradient=rangeGradient*kept;crust=crust*kept;ridges=ridges*kept;rock=rock*kept;sediment=sediment*kept;vein=vein*kept;dune=dune*kept;residual=residual*kept;
+            missing.vein=missing.vein*kept;missing.rock=missing.rock*kept;missing.pigment=missing.pigment*kept;separation=separation*kept;separationSlope=separationSlope*kept;
+            joints.h=joints.h*kept;joints.amount=joints.amount*kept;joints.chip=joints.chip*kept;joints.gradient=joints.gradient*kept;
+        }
+    }
     if(id>=2)frame.grade.apply<shading>(p,frame.level,layer,rubble,rubbleSlope,g,bedGradient,missing.height,missing.slope);
     if constexpr(fixedId==3||fixedId==4)if(dunes::enabled(fixedId)&&frame.desert.possible(p)){
         V tilt(0);F sand=0,dried=0;const F bare=layer-frame.desert.rise;
@@ -3650,7 +3655,7 @@ template<int id> void pressurePair(
 #ifdef PART_BED
 {
     PressurePrefix l,r;
-    if(id!=2||!frame.land.only(a.p)||!frame.land.only(b.p))pressurePrefix<id>(frame,a,b,l,r);
+    if(!(id==2&&frame.land.only(a.p)&&frame.land.only(b.p))&&!(id==4&&frame.ice.only(a.p)&&frame.ice.only(b.p)))pressurePrefix<id>(frame,a,b,l,r);
     x=planetSurface<false,id,true,true>(frame,a.p,a.range,a.foot,1,&l).bed;
     y=planetSurface<false,id,true,true>(frame,b.p,b.range,b.foot,1,&r).bed;
 }

@@ -1,11 +1,13 @@
 # Tools that fill the live game's data files. GAME: folder of the game's scene source (it holds core.h and render)
 GAME ?= ../game/scene
 LIVE = $(FLAGS) -w -include fstream -DPERI_CIVIC -DPERI_WEATHER -DPERI_NATIVE -DPERI_COLUMNS -DPERI_GAS_ROWS -DPERI_SOLAR_WING -DPERI_SKY_REV=0x985723214b044a8aULL -DPERI_WATERSHED_REV=0x9a84d5d6fad46157ULL -I$(GAME) -I$(GAME)/render -I$(GAME)/kit -I$(GAME)/kit/extra -I$(GAME)/kit/civ/history/shared6 -DPART_ALL
-.PHONY: vesper-map vesper-flows lava-squares glacia-lines
+.PHONY: vesper-map vesper-flows lava-squares glacia-lines glacia-map
 vesper-flows: $(OUT)/vesper-flows
 $(OUT)/vesper-flows: live/vesper_flows.cpp live/old_sheets.hpp live/vesper.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 glacia-lines: $(OUT)/glacia-lines
 $(OUT)/glacia-lines: live/glacia_lines.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+glacia-map: $(OUT)/glacia-map
+$(OUT)/glacia-map: live/glacia_map.cpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 vesper-map: $(OUT)/vesper-map
 lava-squares: $(OUT)/lava-squares
 $(OUT)/vesper-map: live/vesper_map.cpp live/vesper.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) -DPERI_EROSION_BAKE live/vesper_map.cpp -o $@

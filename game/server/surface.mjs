@@ -1,9 +1,8 @@
 import {paleoterrain,records as paleoRecords} from "./paleo.mjs"
 import {riftBed} from './vault.mjs'
 import {clearedBoulder} from './boulder-sites.mjs'
-import {rise,sand,brooks,terrainContact,raiseIsle} from './landforms.mjs'
+import {rise,sand,brooks,glacia,terrainContact,raiseIsle} from './landforms.mjs'
 import {seaIce,iceOn} from './banquise.mjs'
-import * as ice from './ice-plates.mjs'
 import {terraceHeight,terraces} from "./terrace.mjs"
 import {solid} from './plate-store.mjs'
 import {incision} from './incision.mjs'
@@ -385,11 +384,7 @@ function mesa(id,x,y,z,phase,older,younger){
   return terraceExposure(id,x,y,z)*exposureHeight(id,phase,older,younger,ramp)
 }
 
-function underIce(x,y,z){
-  return Math.max(100,planets[4][2],Math.min(17800,substrate(4,x,y,z,height.length,null,true)))
-}
-// This contact belongs to the young surface. The channel survey and
-// buried ice table must still use the pressure of the older rock.
+// This contact belongs to the young surface. The channel survey must still use the pressure of the older rock.
 import {life as jointLife} from './life-store.mjs'
 const jointBedEnabled=true
 // Static transport axes shared with the drawing program. C1 turning field
@@ -602,7 +597,7 @@ function jointBed(id,k,u,v,w,salt,profile){
   return value*scale
 }
 
-function substrate(id,nx,ny,nz,count=height.length,detail=null,under=false){
+function substrate(id,nx,ny,nz,count=height.length,detail=null){
   if(!Number.isInteger(id)||id<0||id>=planets.length)return 0
   const [radius,base,sea,seed]=planets[id]
   const scale=count===2?1:radius*1e6/Math.sqrt(nx*nx+ny*ny+nz*nz)
@@ -613,7 +608,7 @@ function substrate(id,nx,ny,nz,count=height.length,detail=null,under=false){
   const gain=id===0&&count>2?steer(lithosphere,x,y,z):0
   if(detail){detail.gain=gain;detail.release=0;detail.recent=-0.011742731948150321}
   const preserved=id===2&&count>=8?ravelSurvey(x,y,z):0
-  const profile=jointBedEnabled&&!under&&id!==1&&count===height.length&&(id||detail)?
+  const profile=jointBedEnabled&&id!==1&&count===height.length&&(id||detail)?
       jointSubstrate(id,x,y,z):null
   let fracture=0
   for(let k=0;k<count;k++){
@@ -689,7 +684,6 @@ function substrate(id,nx,ny,nz,count=height.length,detail=null,under=false){
     if((id===2||id===3)&&paleoRecords[id])sum+=mesa(id,x,y,z,foldDepth,olderUnit,youngUnit)
     sum=paleoterrain(id,x,y,z,sum,base)
     if(id===2||id===3)sum+=riftBed(id,x,y,z,basis,wavelength,seed,preserved)
-    if(id===4&&ice.enabled&&!under)sum+=ice.ridge(x,y,z,basis,underIce)
     return terraceHeight(id,x/r,y/r,z/r,sum+(1-preserved)*fracture,rubble)
   }
   return sum
@@ -750,6 +744,7 @@ export function surfaceHeight(id,nx,ny,nz,info,range){
   }
   const detail=id===0?{fringe:0}:null
   let sum=substrate(id,nx,ny,nz,height.length,detail)+rise(id,nx,ny,nz)
+  if(id===4)sum=glacia(nx,ny,nz,sum)
   const lake=detail&&(lakeShore?detail.lake:poolAt(nx,ny,nz,detail.gain)),worn=lakeShore&&lake?.worn||0
   if(lake)sum=backfill(lake,sum,detail.ledge,detail.summit)
   let submerged=0,inlet=0,carry=0,coverage=0,sandMargin=1e6

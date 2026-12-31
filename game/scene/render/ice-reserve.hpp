@@ -1,6 +1,6 @@
 #pragma once
-// The datum and surveyed ground envelopes of the matching Glacia archive.
-inline constexpr uint32_t revision=0x83f25e28u;
+// Places of Glacia that were built on the older land: their direction from the middle of the planet, and the metres round them where it stays. The new land begins within 30 km from there.
+// First the settlements that history made, then the towns of the menu: Rock city, Bell city, Sledge town. A new town on Glacia needs a line here, or its ground is gone.
 struct Reserve {double x,y,z,radius;};
 inline constexpr Reserve reserves[]={
     {-0.023534858422278544,0.73746278087586714,0.67497759760000642,7500},
@@ -301,4 +301,7 @@ inline constexpr Reserve reserves[]={
     {0.58012788438894802,0.47603543813157628,-0.66094016325026084,8224.7339568039515},
     {0.045989116890127024,-0.80630035390192534,0.58971581327389888,9434.9142231378391},
     {-0.62933776383853346,-0.76031212210546995,0.16080875593757671,7896.6219438436592},
+    {0.13211560998997396,0.8049775377618856,0.5784087043741555,10000},
+    {-0.1125708669058558,-0.8477895992642711,0.5182476196794257,10000},
+    {0.4898844605034086,0.7637617052189888,0.4203347154331495,10000},
 };

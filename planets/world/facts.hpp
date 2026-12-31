@@ -4,7 +4,7 @@
 #include "../state/sphere.hpp"
 namespace cw {
 struct Liquid { double density = 0, freezes = 0, boils = 0, latent = 0, vapour = 0, melting = 0; };  // kg/m3; K, at the ground's pressure; J/kg; gas constant of its vapour, J/kg/K; J/kg
-struct Haze { std::array<double, 3> depth{}, sends{}; double height = 0; };  // what floats in the air: optical thickness straight down for red, green and blue; share of the light it meets that it sends on; m over which it thins to 1/e
+struct Haze { std::array<double, 3> depth{}, sends{}; double height = 0, ahead = 0.74; };  // what floats in the air: optical thickness straight down for red, green and blue; share of the light it meets that it sends on; m over which it thins to 1/e; mean cosine of the angle by which it turns light: 0.74 sea haze, 0.85 crystals of ice
 struct Facts {
   double radius = 0, gravity = 0, day = 0, tilt = 0, year = 0, sunlight = 0;  // m, m/s2, s, degrees, days, W/m2 above the air
   double warmth = 0, age = 0, inner_heat = 0;                // K, mean at the ground; years since the ground could last; W/m2 from inside

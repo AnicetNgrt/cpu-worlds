@@ -48,10 +48,9 @@
                 double clearance=trialHeight-shell-size;
                 double impulse=0;
                 if(clearance<0){
-                    D slope{};
-                    for(int i=0;i<14-site.tier;++i)slope=slope+point(ground.layers[i].gradient);
-                    if(iceplates::enabled&&ground.bedOffset==0.f)
-                        slope=slope+point(ground.sheet.contactSlope(float(size)));
+                    D slope{};Vec own;
+                    if(ground.ice.under(float(size),own))slope=point(own);
+                    else for(int i=0;i<14-site.tier;++i)slope=slope+point(ground.layers[i].gradient);
                     D n=(radial*(1.+slope.scalar(radial))-slope).unit();
                     double vn=incoming.scalar(n);
                     // A convex contact can be sliding or eject part of
@@ -118,7 +117,7 @@
             D arc=(a.velocity*dt-delta)*g+(delta-b.velocity*dt)*f;
             D center=a.center+delta*f+arc*(f*g);
             double clearance=a.clearance*g+b.clearance*f;
-            if(iceplates::enabled&&bearingAtCenter&&f>0&&g>0)
+            if(bearingAtCenter&&f>0&&g>0)
                 clearance=contact(center,center.unit(),size);
             return {center,a.velocity*g+b.velocity*f,a.hit*g+b.hit*f,clearance};
         }
@@ -209,12 +208,10 @@
             double hop=std::sin(shadeworld::tau*(f*.5));
             D lift=up*((r-fall.size)*.673+fall.size*hop*(.12+1.36*rnd(k+8)));
             D pos;
-            if(iceplates::enabled){
-                D center=hit.center+drift+lift,radial=center.unit();
-                double height=Icefall::bearing(radial,normal,arm,rnd(k+4),r);
-                Icefall::contact(center,radial,height);
-                pos=center-eye;
-            }else pos=hit.center-eye+drift+lift;
+            D center=hit.center+drift+lift,radial=center.unit();
+            const double height=Icefall::bearing(radial,normal,arm,rnd(k+4),r);
+            Icefall::contact(center,radial,height);
+            pos=center-eye;
             alpha*=smoothD((2.73-length(pos-origin)/cell)*3.47);
             if(alpha<.0001)continue;
             size_t before=parcels.size();

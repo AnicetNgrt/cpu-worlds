@@ -36,14 +36,10 @@ struct Source {
         Frame f;f.init(id,up.x,up.y,up.z);
         elevation=f.scalarHeight*1.e6;
         root=up*(r+elevation);
-        D g{0,0,0};
-        for(int i=0;i<11-level;++i)g=g+point(f.layers[i].gradient);
-        // The emitter is supported on the same strata as the packet.
+        D g{0,0,0};Vec own;
         // Six bearing radii fit the shortest retained bed wavelength.
-        if(id==4&&iceplates::enabled&&f.bedOffset==0.f){
-            float radius=f.layers[10-level].wavelengthMeters*(1.f/6.f);
-            g=g+point(f.sheet.contactSlope(radius));
-        }
+        if(id==4&&f.ice.under(f.layers[10-level].wavelengthMeters*(1.f/6.f),own))g=point(own);
+        else for(int i=0;i<11-level;++i)g=g+point(f.layers[i].gradient);
         slope=g-up*g.scalar(up);
         heat=0;strength=1;
         if(id==3){

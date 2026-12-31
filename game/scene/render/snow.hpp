@@ -30,10 +30,10 @@ struct Shape {float metres,most;};
 constexpr Shape LANES[]={{64.f,.36f},{21.f,.28f},{6.8f,.16f}};      // width; most: added to the slope
 constexpr Shape HEAPS[]={{85.f,.16f},{28.f,.12f},{9.8f,.08f},{3.f,.05f},{.92f,.022f},{.28f,.009f}};      // length and height, metres
 constexpr Shape SKIN[]={{12.f,.40f},{3.8f,.20f},{1.25f,.11f},{.35f,.022f},{.125f,.007f},{.033f,.0018f}};      // drifts across the wind, two sizes of sastrugi along it, and flakes
-inline landcover9::Grain tails(const Frame& f,V p,V far,float metres,int salt){      // lumps drawn out to three times their length along `far`
+template<int SIDE=1,bool grad=true> inline landcover9::Grain tails(const Frame& f,V p,V far,float metres,int salt){      // lumps drawn out along `far`, to three times their length with 1 step to each side
     landcover9::Grain out{F(0.f),V(0.f)};
-    for(float way:{0.f,-1.f,1.f}){const auto g=landcover9::fabric::surface<true>(f,p+far*way,metres,salt);out.value=out.value+g.value;out.grad=out.grad+g.grad;}
-    out.value=out.value*1.1f;out.grad=out.grad*(1.1f/metres);return out;
+    for(int way=-SIDE;way<=SIDE;way++){const auto g=landcover9::fabric::surface<grad>(f,p+far*float(way),metres,salt);out.value=out.value+g.value;if constexpr(grad)out.grad=out.grad+g.grad;}
+    constexpr float even=SIDE==1?1.1f:.85f;out.value=out.value*even;out.grad=out.grad*(even/metres);return out;
 }
 // The wind of the planet's three belts: from the east below 30 degrees and over 60, from the west between; it blows round what is steep and faster high up. Length: 0 to 1.
 inline V wind(V n,V slope,F above){
@@ -70,19 +70,50 @@ inline void shape(Ground& q,const Frame& f,V p,F above){
     }
     q.ribs=ribs;
 }
-// The skin of the snow where it lies deep: what the light sees of drifts, sastrugi and flakes, as a slope.
-inline V skin(const Frame& f,V p,V n,V slope,F above,F pixel,F deep){
-    V tilt(0.f);if(!any((deep>0.f)&(pixel<6.f)))return tilt;
+// Share of the pixel that is white on ice where snow lies `deep` metres on average, less than 0 where the air takes more than falls. The wind sweeps every slope that faces it and lays the snow down behind the crest; on level ice it lies in patches, long along its way.
+constexpr float LEE=7.f;            // metres less for a slope of 1 that the wind climbs, as many more where it comes down
+constexpr Shape PATCHES[]={{95000.f,.20f},{33000.f,.21f},{11000.f,.34f},{3100.f,.28f},{830.f,.20f},{210.f,.13f},{64.f,.09f},{19.f,.045f},{5.7f,.018f},{1.6f,.006f}};
+inline F patches(const Frame& f,V p,V n,V slope,F above,F pixel,F tilts,F deep,F& lies){      // lies: metres of snow at this spot, less than 0 where the wind takes more than falls
+    Ground q{n,slope};q.pixel=pixel;
+    const V blows=wind(n,slope*0.f,above),aside=cross(n,blows);V at=p;int salt=460;
+    for(const Shape& k:PATCHES){
+        salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,pixel);q.unseen=q.unseen+.16f*sq(k.most)*(1.f-seen*seen);if(!any(seen>0.f))continue;
+        const F patch=(k.metres>1000.f?tails<2,false>(f,at,blows*(.85f*k.metres),k.metres,salt):tails<1,false>(f,at,blows*(.85f*k.metres),k.metres,salt)).value;q.heaps=q.heaps+k.most*seen*patch;at=at+aside*(patch*seen*(.2f*k.metres));
+    }
+    const F steep=sqrtF(dot(slope,slope)+tilts),left=deep+q.heaps-hi(-.6f,lo(.6f,LEE*dot(slope,blows)))-.8f*hi(0.f,steep-.35f);
+    lies=left;return ease(sat(.5f+left/(.10f+4.4f*sqrtF(q.unseen))));
+}
+// Old ice lies in bands: each was a year's snow or a crack that froze, drawn out along the way that the ice flowed. -1: clear, 1: full of bubbles.
+constexpr Shape BANDS[]={{9300.f,.55f},{2050.f,.48f},{420.f,.50f},{95.f,.50f}};      // width and strength
+inline F bands(const Frame& f,V p,V along,V across,F pixel){
+    F sum(0.f);V at=p;int salt=480;
+    for(const Shape& k:BANDS){
+        salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,pixel);if(!any(seen>0.f))continue;
+        const F one=tails<2,false>(f,at,along*(1.1f*k.metres),k.metres,salt).value;sum=sum+k.most*seen*one;at=at+across*(one*seen*(.12f*k.metres));
+    }
+    return hi(-1.f,lo(1.f,1.7f*sum));
+}
+// Bare ice is seldom clean: frost and blown snow stay in its cups and pores, most beside the snow, least where the wind strips the ice. Share of the pixel that is white with it.
+constexpr Shape FROST[]={{31.f,.20f},{9.7f,.26f},{2.9f,.26f},{.83f,.20f}};
+inline F frost(const Frame& f,V p,F pixel,F snow){
+    F lies(0.f);int salt=490;
+    for(const Shape& k:FROST){salt++;const F seen=smooth(.5f*k.metres,.2f*k.metres,pixel);if(!any(seen>0.f))break;lies=lies+k.most*seen*landcover9::fabric::surface<false>(f,p,k.metres,salt).value;}
+    return (.035f+.27f*smooth(-1.1f,.1f,snow))*sq(1.f+1.4f*hi(-.7f,lies));
+}
+// The skin of the snow where it lies deep: what the light sees of drifts, sastrugi and flakes, as a slope. sky: how much of the light from above comes down to it, less in the hollows and more on the crests. years: where nothing ever melts, weak winds carve too, year after year.
+inline V skin(const Frame& f,V p,V n,V slope,F above,F pixel,F deep,F& sky,float years){
+    V tilt(0.f);sky=F(1.f);if(!any((deep>0.f)&(pixel<6.f)))return tilt;
     const V blows=wind(n,slope,above),across=cross(n,blows);const F strong=len(blows);F crest(1.f);V at=p;int salt=440;
     for(const Shape& k:SKIN){
         salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,pixel)*deep;if(!any(seen>0.f))continue;
         const auto g=tails(f,at,(k.metres>10.f?across:k.metres>1.f?blows:V(0.f))*(.75f*k.metres),k.metres,salt);at=at+across*(g.value*seen*(.15f*k.metres));
-        tilt=tilt+(g.grad-n*dot(g.grad,n))*(k.most*seen*crest*(k.metres>1.f?strong*strong:.4f+.6f*strong));if(k.metres>10.f)crest=mix(F(.6f),.35f+.9f*smooth(-.3f,.6f,g.value),seen);      // the wind packs and carves the crests most
+        tilt=tilt+(g.grad-n*dot(g.grad,n))*(k.most*seen*crest*(k.metres>1.f?years+strong*strong:.4f+.6f*strong));sky=sky+g.value*seen*crest*(1.6f*k.most/(k.metres*.25f+k.most));if(k.metres>10.f)crest=mix(F(.6f),.35f+.9f*smooth(-.3f,.6f,g.value),seen);      // the wind packs and carves the crests most
     }
     return tilt;
 }
+inline V skin(const Frame& f,V p,V n,V slope,F above,F pixel,F deep){F sky;return skin(f,p,n,slope,above,pixel,deep,sky,0.f);}
 // Bare ice that dries away in sun and wind has cups with sharp rims, from a hand to some metres wide. bare: share of it.
-constexpr Shape CUPS[]={{14.f,.30f},{3.1f,.10f},{.75f,.035f},{.21f,.013f}};
+constexpr Shape CUPS[]={{14.f,.50f},{3.1f,.17f},{.75f,.045f},{.21f,.014f}};
 inline V scallops(const Frame& f,V p,V n,F pixel,F bare){
     V tilt(0.f);int salt=450;
     for(const Shape& k:CUPS){
