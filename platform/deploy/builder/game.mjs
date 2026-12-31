@@ -268,7 +268,7 @@ async function start(slot, ...asked) {
   const banks = await fit(asked);
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
   await Promise.all([build(), data(...[front, book.spare].filter(Boolean), ...banks)]);
-  if (read(slot)) await through(slot, 'front').catch(() => {}); // the version before may have been tested there
+  if (read(slot)) await through(slot, 'front', false).catch(() => {}); // the version before may have been tested there
   await stop(slot);
   await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks)]);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks}));
@@ -336,7 +336,7 @@ async function ready(slot, limit = 900) {
 // ---- tests through the spare gateway
 // A test player and a real one on the same gateway VM disturb each other: once all lines to the drawing VMs went from 3 to 170 ms, and the player waited 3 s for a picture.
 // So for the tests the drawing VMs of a slot find the spare VM under the address of the front. They connect again and keep everything they have loaded. A restart of a VM ends it
-async function through(slot, where) {
+async function through(slot, where, wait = true) {
   const {banks, ...there} = read(slot), to = where === 'spare' ? book.spare : front, ports = [9443, 9445, 9446, 9450].map(p => p + 100 * slot), run = `/run/systemd/system/cpuw-gateway${slot}.service.d`;
   if (!to || !['spare', 'front'].includes(where)) throw Error('through SLOT spare|front, and a spare gateway');
   if (to !== front && await serving('link') === slot) throw Error('The players stay on the front');
@@ -355,7 +355,7 @@ async function through(slot, where) {
   }
   delete there.through;
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...there, banks, ...(to === front ? {} : {through: to})}));
-  await ready(slot, 120);
+  if (wait) await ready(slot, 120);
 }
 
 // ---- eleven places, as a player sees them
