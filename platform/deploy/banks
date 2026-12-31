@@ -3,17 +3,18 @@
 
   platform/deploy/banks COUNT [HOURS]     prints their private addresses. HOURS: how long they live, 3 if not given
 
-Each VM starts from the saved image with the game's data. Three things are asked of it, and a VM that lacks one is deleted at once and
+Each VM starts from the saved image with the game's data. Four things are asked of it, and a VM that lacks one is deleted at once and
 replaced, up to 6 rounds:
 - near: less than 2 ms to the gateway and back. Every picture waits for its slowest VM, and other data centres are 9 to 45 ms away.
 - alone: no other VM of this project on its host.
 - quiet: at most 4% of the time lost to its host during a minute in which all its processors work.
-Of those that have all three, processor family 26 model 2 comes first: measured on 150 VMs it draws 1.15 times as fast as the mean. Only 1 VM in 40 is
+- wide: at least 10 MB/s to and from the builder in the better of two tries, one VM after the other. Some with a perfect ping get 4 MB/s, and then a version takes 20 minutes to load.
+Of those that have them, processor family 26 model 2 comes first: measured on 150 VMs it draws 1.15 times as fast as the mean. Only 1 VM in 40 is
 near and has it, so it is not asked for.
-The quiet ones join the private network and get keys, feeds and data. `builder/game.mjs start` then gives them a version."""
+Those that have the first three join the private network, where the fourth is tested, and get keys, feeds and data. `builder/game.mjs start` then gives them a version."""
 import concurrent.futures as cf, json, os, pathlib, re, subprocess, sys, time
 
-MOST, WAY, MODEL, HELD = 4, 2.0, '26/2', 40  # percent of processor time lost, ms, family/model, and VMs at the same time
+MOST, WAY, WIDE, MODEL, HELD = 4, 2.0, 10, '26/2', 40  # percent of processor time lost, ms, MB/s, family/model, and VMs at the same time
 if len(sys.argv) not in (2, 3): sys.exit(__doc__)
 count, hours = int(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) == 3 else 3
 here = pathlib.Path(__file__).resolve().parent
@@ -87,5 +88,18 @@ def join(vm):
         if last: raise RuntimeError(f'{vm} got no address: {address}')
 addresses = list(cf.ThreadPoolExecutor(4).map(join, quiet))  # the builder refuses many logins at the same time
 say(len(addresses), 'in the private network')
-print(run(BOAT, 'ssh', builder, f'node ~/cpuw/source/platform/deploy/builder/game.mjs bank {" ".join(addresses)}', limit=1500))
+def width(address):
+    """MB/s to the builder and from it, the smaller of the two."""
+    told = run(BOAT, 'ssh', builder, f'''serve() {{ truncate -s 400M /tmp/width/400M; cd /tmp/width; timeout 13 python3 -m http.server 8993 --bind $1 >/dev/null 2>&1 & }}
+mkdir -p /tmp/width; S="ssh -i $HOME/.ssh/cpuw -o BatchMode=yes user@{address}"
+$S "mkdir -p /tmp/width; $(declare -f serve); serve {address}; sleep 13" & serve 10.88.0.1; sleep 2
+curl -s -m 4 -o /dev/null -w '%{{speed_download}}\n' http://{address}:8993/400M; $S "curl -s -m 4 -o /dev/null -w '%{{speed_download}}\n' http://10.88.0.1:8993/400M"; wait''')
+    return min(float(x) for x in told.split()[-2:]) / 1e6
+narrow = {a: w for a in addresses if (w := width(a)) < WIDE and (w := width(a)) < WIDE}
+for a, w in narrow.items():
+    vm = quiet[addresses.index(a)]
+    say(vm, f'{w:.0f} MB/s -> deleted'); drop(vm)
+addresses = [a for a in addresses if a not in narrow]
+if addresses: print(run(BOAT, 'ssh', builder, f'node ~/cpuw/source/platform/deploy/builder/game.mjs bank {" ".join(addresses)}', limit=1500))
+if len(addresses) < count: say(count - len(addresses), 'missing, ask again')
 say('ready for a version:', ' '.join(addresses))
