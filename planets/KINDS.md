@@ -106,7 +106,7 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | --- | --- | --- | --- | --- | --- |
 | 00536ee8: Aurelia | 13 | 8 | 3 | 2 | better as a whole planet (4 of 4 from 20,000 km and farther), worse at 3,000 km (0 of 3): curls like smeared paint |
 | 00536ee8: Pelagos | 12 | 9 | 2 | 1 | fewer specks from 60 and 300 km, a clean beach; one closed forest is a uniform carpet |
-| 00536ee8: Glacia | 38, of which 19 judged | 5 | 8 | 6 | better from 2 m to 1 km (5 to 0), washed out from 10 km and farther (0 to 8) |
+| 00536ee8: Glacia | 38, of which 19 judged | 5 | 8 | 6 | better from 2 m to 1 km (5 to 0), washed out from 10 km and farther (0 to 8). All of it comes from one commit, b7c0520a (snow white, bare ice blue): without it brightness and contrast are the old ones at every distance |
 | 00536ee8: Cinder, Vesper | 1, 0 | | | | |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
