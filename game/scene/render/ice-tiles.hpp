@@ -179,6 +179,7 @@ struct Scene {
     explicit Scene(const View& q):v(q){for(const Field& f:v.maps)sheets.push_back(std::make_unique<const Sheet>(f.m,v.clock,turn));}
     Scene(const Scene&)=delete;
     // Pixels a cell may be wide: a ray that comes in flat is long on the ice.
+    static constexpr float NEAR=.12f;      // metres a pixel is wide: the side of a floe is then 4 pixels high, and the steps of the cells are hard to see
     static F flat_(F fall){return hi(1.5f,.6f+.4f*lo(6.f,1/hi(.05f,F(0)-fall)));}
     // `depth`: how far each ray is free, in the picture's unit.
     bool meet(size_t which,V d,F width,F depth,Met& to)const{
@@ -217,9 +218,18 @@ struct Scene {
         if(any(found)){F a=last,b=hit,fa=hi(1.e-4f,gapA),fb=gapB;for(int i=0;i<10&&(i<4||any(found&(fa-fb>2.f)));++i){const F mid=a+(b-a)*sel(fa-fb>2.f,F(.5f),lo(.92f,hi(.08f,fa/hi(1.e-5f,fa-fb))));m.at(d,mid,H,X,Y);const F g=H-sheet.height(X,Y,mid*width*flat_(fall),found);const Mask in=g<0.f;b=sel(in,mid,b);fb=sel(in,g,fb);a=sel(in,a,mid);fa=sel(in,fa,g);}
             spot=sel(found,a+(b-a)*sat(fa/hi(1.e-5f,fa-fb)),spot);}
         const Mask use=found|flat;if(!any(use))return false;
-        m.at(d,spot,H,X,Y);const F px=spot*width,cosine=sat(-dot(d,V(m.n_))+spot/R),foot=px/hi(.10f,cosine);F broad=mix(px,lo(foot,px*6.f),.4f),steep=0;
+        m.at(d,spot,H,X,Y);F px=spot*width;const F cosine=sat(-dot(d,V(m.n_))+spot/R),foot=px/hi(.10f,cosine);F broad=mix(px,lo(foot,px*6.f),.4f),steep=0;
         // A wall is one cell thin: what it is made of stands just behind it, straight up its slope. It meets the ray squarely, however flat that comes in, and its light is asked for just in front (fx, fy). With water there it is the side of a floe.
-        const F wide=px*flat_(fall);F Xi=X,Yi=Y,fx=X,fy=Y,nx=0,ny=0,tilt=1;Mask side=0;if(any(found)){F cx,cy;sheet.climb(X,Y,wide,found,cx,cy);const F slope=sqrtF(sq(cx)+sq(cy));const Mask maybe=found&((slope>.12f)|((H<.25f)&(slope>.01f)));if(any(maybe)){
+        const F wide=px*flat_(fall);F Xi=X,Yi=Y,fx=X,fy=Y,nx=0,ny=0,tilt=1;Mask side=0,keen=0;Ice own;F ex,ey;if(any(found)){F cx,cy;sheet.climb(X,Y,wide,found,cx,cy);const F slope=sqrtF(sq(cx)+sq(cy));Mask maybe=found&((slope>.12f)|((H<.25f)&(slope>.01f)));
+            // A cell is some pixels wide, so near by the side of a floe would show the grid as teeth. There the ray asks the rules themselves: for the spot, within two cells of where the tiles have it, and for all that stands there.
+            keen=maybe&(px<NEAR)&(H<Pack);if(any(keen)){F w,q,away;const F c=begin.share(X,Y);const F berg=field.tall(X,Y,c,px,w,q,&away);keen=keen&(berg<.01f)&(away>8.f*wide);}
+            if(any(keen)){const F c=begin.share(X,Y);const auto over=[&](F at){F h,x,y;m.at(d,at,h,x,y);return h-field.at(x,y,c,at*width,false,Field::Heights).high;};
+                const F reach=2.f*wide/hi(.10f,sqrtF(sq(gx)+sq(gy)));F a=hi(spot-reach,F(.05f)),b=a,fa=over(a),fb=fa;const Mask deep=keen&(fa<0.f);if(any(deep)){const F back=hi(a-2.f*reach,F(.04f));b=sel(deep,a,b);a=sel(deep,back,a);fa=sel(deep,over(back),fa);}
+                Mask got=deep;const F from=sel(deep,b,a);for(int i=1;i<=6&&any(keen&no(got));++i){const F at=from+reach*(float(i)/3.f),g=over(at);const Mask now=keen&no(got)&(g<0.f),free=keen&no(got|now);b=sel(now,at,b);fb=sel(now,g,fb);a=sel(free,at,a);fa=sel(free,g,fa);got|=now;}
+                for(int i=0;i<5&&any(got);++i){const F at=a+(b-a)*sel(fa-fb<(b-a)*1.5f,lo(.92f,hi(.08f,fa/hi(1.e-5f,fa-fb))),F(.5f)),g=over(at);const Mask in=g<0.f;b=sel(in,at,b);fb=sel(in,g,fb);a=sel(in,a,at);fa=sel(in,fa,g);}
+                spot=sel(got,sel(fa-fb<(b-a)*3.f+.02f,a+(b-a)*sat(fa/hi(1.e-5f,fa-fb)),b),spot);m.at(d,spot,H,X,Y);px=spot*width;      // on a steep side always just behind its face, or neighbours would see now its foot and now its top. A ray that meets nothing there keeps the spot of the tiles
+                const F e=hi(broad*.8f,F(.011f));own=field.at(X,Y,c,broad,false,Field::All);ex=lo(7.f,hi(-7.f,(field.at(X+e,Y,c,broad,false,Field::Heights).high-own.high)/e));ey=lo(7.f,hi(-7.f,(field.at(X,Y+e,c,broad,false,Field::Heights).high-own.high)/e));maybe=maybe&no(keen);}
+            Xi=fx=X;Yi=fy=Y;if(any(maybe)){
             const F one=wide/hi(1.e-6f,slope),x=X+cx*one*2.5f,y=Y+cy*one*2.5f,rise=sheet.height(x,y,wide,maybe)-H;
             // What lies right at the edge above a drop is top: all ice, not the mean of ice and water, level, and lit as the top is.
             fx=X-cx*one*2.5f;fy=Y-cy*one*2.5f;const F front=sheet.height(fx,fy,wide,maybe);const Mask wet=front<lo(.05f,.2f*(H+hi(0.f,rise))),brim=maybe&(wet|(H-front>2.f)),wall=maybe&(rise>sel(brim,px*.25f+.02f,px+.1f)),ledge=brim&no(wall),in=wall|ledge;
@@ -236,6 +246,7 @@ struct Scene {
                 for(int i=0;i<4;++i){sum[3+i]=sum[3+i]+w[q]*byteAt(b,8*i);sum[7+i]=sum[7+i]+w[q]*byteAt(e,8*i);sum[11+i]=sum[11+i]+w[q]*byteAt(g,8*i);}}}
         // Near by, a ray that reached the water beside a floe shows water: only from afar is a pixel part floe, part water.
         to={use,found,spot,H,X,Y,sel(found,sel(H>2.f,F(1),sum[3]),sum[3]*smooth(.05f,.40f,px)),sum[0],sum[1]*tilt*(1.f/4096),sum[2]*tilt*(1.f/4096),sum[4],sum[5],sum[6],sel(side,F(.1f),sum[7]*1.7f-.5f),sum[8],mix(sum[9],sum[14],smooth(.8f,.2f,px)),sum[10]*smooth(.8f,.2f,px),sum[11],sum[12],sum[13],broad,steep,fx,fy,nx,ny,wide};
+        if(any(keen)){const auto say=[&](F& was,F is){was=sel(keen,is,was);};say(to.cover,own.cover);say(to.high,own.high);say(to.gx,ex);say(to.gy,ey);say(to.thin,own.thin);say(to.wall,own.wall);say(to.edge,own.edge);say(to.foot,F(0));say(to.cliff,F(0));}
         return true;
     }
     template<class Eclipse> void light(size_t which,const Met& q,V d,F width,V& color,F& depth,const Eclipse* eclipse,float seconds)const{
