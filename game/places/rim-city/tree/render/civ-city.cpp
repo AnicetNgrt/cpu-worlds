@@ -28,6 +28,7 @@
 #include "civ-form.hpp"
 #include "civ-lampray.hpp"
 #include "civ-widetree.hpp"
+#include "civ-solar.hpp"
 #include "civ-cutgrid.hpp"
 #include "civ-sunlist.hpp"                                         // shadowkeep: PERI_CIV_SUNLIST=1
 #include "civ-ahead.hpp"
@@ -529,6 +530,7 @@ struct View {const Place& at;P eye,sun[2];double radius[2];int open,rays;double 
     std::shared_ptr<const glow::Airy> shine;                            // what shines in the air, sorted by direction from this eye
 #endif
     std::shared_ptr<void> user;      // PERI_CIV_LETGO: this strip counts among the users of `kept` until its view goes
+    SolarDisc<P> disc[2];
     int cellOf(P d)const{const double z=d.dot(ahead);if(z<=0)return 0;const int x=int(std::floor(d.dot(right)/z*scale+w*.5)),y=int(std::floor(d.dot(over)/z*scale+h*.5));return (x&3)|(y&3)<<2;}};      // place of a pixel in its 4 x 4 block
 // place: only where it is and how it faces are wanted, not its light.
 static bool meet(const View& v,P o,P d,double from,double far,double pixel,FormHit& best,bool place=false){
@@ -722,6 +724,7 @@ std::shared_ptr<const View> prepare(const Camera& c,const float a[3],const float
     Box3 whole_=p.box;if(number("PERI_CIV_LONGSHADE",1)&&forms&&!forms->node.empty())whole_.add(forms->node[0].lo,forms->node[0].hi);const double across_=(whole_.hi-whole_.lo).size();
     auto made=std::make_shared<View>(View{p,p.inside(e),{sun(a),sun(b)},{ra,rb},std::clamp(number("PERI_CIV_OPEN",6),0,64),std::clamp(number("PERI_CIV_SUN",4),1,64),across_,probe,std::move(forms),hour,number("PERI_CIV_MORE",0),number("PERI_CIV_TURN",1)!=0,
         p.inside(P{c.forward.x,c.forward.y,c.forward.z}),p.inside(P{c.right.x,c.right.y,c.right.z}),p.inside(P{c.up.x,c.up.y,c.up.z}),c.h*.5/c.tanHalf,c.w,c.h,std::move(sky)});made->user=std::move(user);
+    for(int k=0;k<2;++k)made->disc[k].start(made->sun[k],made->radius[k],p.box.lo,p.box.hi,!p.hollows.empty(),*made->forms);
     if(sunlist::Picture<Crowd>::wanted())made->list=sunlist::carved(std::make_shared<sunlist::Picture<Crowd>>(p.kit.lib.f,p.root,made->forms,made->sun,made->radius,made->eye,1/made->scale,made->reach),p.hollows);
 #ifdef CIV_GLOW
     made->shine=std::move(seenAir);
@@ -743,8 +746,8 @@ static bool blocked(const View& v,P o,P d,double far){
 }
 // PERI_CIV_SUN8=1: rays to the sun go through the great forms eight at a time (Form::sun8). Same rays, same bodies, same answers as blocked() one by one. All arrays hold 8.
 static bool sun8On(){static const bool q=number("PERI_CIV_SUN8",0)!=0;return q;}
-static unsigned blocked8(const View& v,const P* o,const P* d,unsigned want){
-    unsigned shut=0;for(int j=0;j<8;++j)if(want>>j&1){Found h;h.t=v.reach;if(v.at.trace(o[j],d[j],1e-3,h,true))shut|=1u<<j;}
+static unsigned blocked8(const View& v,const P* o,const P* d,unsigned want,bool clearHouses=false){
+    unsigned shut=0;if(!clearHouses)for(int j=0;j<8;++j)if(want>>j&1){Found h;h.t=v.reach;if(v.at.trace(o[j],d[j],1e-3,h,true))shut|=1u<<j;}
     if(v.forms->empty())return shut;const Posed* form[8];unsigned of[8];int m=0;
     for(int j=0;j<8;++j)if((want&~shut)>>j&1)if(v.forms->walk(o[j],d[j],1e-3,v.reach,[&](const Posed& q){const P a=q.into(o[j]-q.at),b=q.into(d[j]);if(!q.near(a,b,1e-3,v.reach))return false;if(!q.form->sunWide())return q.form->blocks(a,b,1e-3,v.reach,0);
         int k=0;while(k<m&&form[k]!=&q)++k;if(k==m){if(m==8)return q.form->blocks(a,b,1e-3,v.reach,0);form[m]=&q;of[m++]=0;}of[k]|=1u<<j;return false;}))shut|=1u<<j;
@@ -1121,20 +1124,23 @@ int veils(const View& v,const Rays& r,int lanes,Veil out[veilsMost]){
 // PERI_CIV_SUNFAN=1: the seven looks go through a form in ONE walk, as a cone that gets wider with distance; the thirty more meet only the bodies found in it. Same rays, same bodies, same answer. 0: ray by ray.
 static float broad(const View& v,int k,P from,int rays){
     static const bool on=number("PERI_CIV_WIDESUN",1)!=0,fans=number("PERI_CIV_SUNFAN",0)!=0;if(!on||rays>1)return disc(v,k,from,rays);
-    const P s=v.sun[k],a=(std::abs(s.y)<.9?P{0,1,0}:P{1,0,0}).cross(s).unit(),b=s.cross(a);const auto way=[&](double r,double q){return (s+a*(v.radius[k]*r*std::cos(q))+b*(v.radius[k]*r*std::sin(q))).unit();};
+    const auto& lamp=v.disc[k];const P s=v.sun[k];
+    const bool bare=lamp.closed&&lamp.misses(from,lamp.houses);
+    if(bare&&(v.forms->empty()||lamp.misses(from,lamp.moving)))return 1.f;
+    const P* w=lamp.ways;
     float share;
-    if(sun8On()){P o[8],w[8];for(P& q:o)q=from;w[0]=way(0,0);for(int i=0;i<6;++i)w[i+1]=way(.9,i*M_PI/3);w[7]=w[0];const int seen=7-__builtin_popcount(blocked8(v,o,w,127));share=seen?1.f:0.f;
-        if(seen&&seen<7){int more=0;for(int a=0;a<30;a+=8){const int m=std::min(8,30-a);for(int j=0;j<8;++j){const int i=a+(j<m?j:0);w[j]=way(std::sqrt((i+.5)/30),2.399963*i);}more+=m-__builtin_popcount(blocked8(v,o,w,(1u<<m)-1));}share=more/30.f;}}
-    else if(!fans){const auto free=[&](double r,double q){return !blocked(v,from,way(r,q),v.reach);};
-        int seen=free(0,0);for(int i=0;i<6;++i)seen+=free(.9,i*M_PI/3);share=seen?1.f:0.f;
-        if(seen&&seen<7){int more=0;for(int i=0;i<30;++i)more+=free(std::sqrt((i+.5)/30),2.399963*i);share=more/30.f;}}
-    else{P w[7];w[0]=way(0,0);for(int i=0;i<6;++i)w[i+1]=way(.9,i*M_PI/3);unsigned shut=0;struct Asked {const Posed* form;unsigned shut;bool can;};Asked asked[6];int n=0;const Form* last=nullptr;
+    if(sun8On()){P o[8];for(P& q:o)q=from;const int seen=7-__builtin_popcount(blocked8(v,o,w,127,bare));share=seen?1.f:0.f;
+        if(seen&&seen<7){int more=0;for(int a=0;a<30;a+=8){const int m=std::min(8,30-a);more+=m-__builtin_popcount(blocked8(v,o,w+8+a,(1u<<m)-1,bare));}share=more/30.f;}}
+    else if(!fans){
+        int seen=0;for(int i=0;i<7;++i)seen+=!blocked(v,from,w[i],v.reach);share=seen?1.f:0.f;
+        if(seen&&seen<7){int more=0;for(int i=0;i<30;++i)more+=!blocked(v,from,w[8+i],v.reach);share=more/30.f;}}
+    else{unsigned shut=0;struct Asked {const Posed* form;unsigned shut;bool can;};Asked asked[6];int n=0;const Form* last=nullptr;
         for(int i=0;i<7;++i){Found h;h.t=v.reach;if(v.at.trace(from,w[i],1e-3,h,true)){shut|=1u<<i;continue;}
             if(v.forms->walk(from,w[i],1e-3,v.reach,[&](const Posed& q){const P o=q.into(from-q.at),d=q.into(w[i]);if(!q.near(o,d,1e-3,v.reach))return false;
                 Asked* e=nullptr;for(int j=0;j<n&&!e;++j)if(asked[j].form==&q)e=&asked[j];if(!e){if(n==6)return q.form->blocks(o,d,1e-3,v.reach,0);e=&asked[n++];*e={&q,0,false};P l[7];for(int j=0;j<7;++j)l[j]=q.into(w[j]);e->can=q.form->sunFan(o,l,7,v.radius[k]*1.0001+1e-7,v.reach,e->shut);if(e->can)last=q.form.get();}
                 return e->can?(e->shut>>i&1)!=0:q.form->blocks(o,d,1e-3,v.reach,0);}))shut|=1u<<i;}
         share=shut==127?0.f:1.f;
-        if(shut&&shut!=127){int more=0;for(int i=0;i<30;++i){const P g=way(std::sqrt((i+.5)/30),2.399963*i);Found h;h.t=v.reach;if(v.at.trace(from,g,1e-3,h,true))continue;
+        if(shut&&shut!=127){int more=0;for(int i=0;i<30;++i){const P g=w[8+i];Found h;h.t=v.reach;if(v.at.trace(from,g,1e-3,h,true))continue;
             more+=!v.forms->walk(from,g,1e-3,v.reach,[&](const Posed& q){const P o=q.into(from-q.at),d=q.into(g);if(!q.near(o,d,1e-3,v.reach))return false;return q.form.get()==last?q.form->sunMore(o,d,v.reach):q.form->blocks(o,d,1e-3,v.reach,0);});}
             share=more/30.f;}}
     return share>0&&!v.forms->empty()?share*float(thinned(v,from,s)):share;

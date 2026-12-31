@@ -172,6 +172,7 @@
 "tree/render/civ-shops.hpp": "places/skylight-city/tree/render/civ-shops.hpp",
 "tree/render/civ-sunlist.hpp": "places/lights/host-src/civ-sunlist.hpp",
 "tree/render/civ-tally.hpp": "scene/render/civ-tally.hpp",
+"tree/render/civ-solar.hpp": "places/ships/tree/render/civ-solar.hpp",
 "tree/render/civ-widetree.hpp": "places/ships/tree/render/civ-widetree.hpp",
 "tree/render/civ-wire.hpp": "places/lights/host-src/civ-wire.hpp",
 "tree/render/ephemeris.hpp": "places/ice-city/tree/render/ephemeris.hpp",

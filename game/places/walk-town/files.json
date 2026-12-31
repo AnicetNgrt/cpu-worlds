@@ -147,6 +147,7 @@
 "r/civ-shops.hpp": "places/skylight-city/tree/render/civ-shops.hpp",
 "r/civ-sunlist.hpp": "places/rim-city/tree/render/civ-sunlist.hpp",
 "r/civ-tally.hpp": "scene/render/civ-tally.hpp",
+"r/civ-solar.hpp": "places/ships/tree/render/civ-solar.hpp",
 "r/civ-widetree.hpp": "places/ships/tree/render/civ-widetree.hpp",
 "r/civ-wire.hpp": "places/lights/host-src/civ-wire.hpp",
 "r/crowd.hpp": "places/raft-city/kit/civ/fleet/engine/crowd.hpp",
