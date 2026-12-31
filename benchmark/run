@@ -22,6 +22,8 @@ STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next
 HAD = 2  # versions that players had last, whose pictures the queue never deletes: a step back is normal
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
+BUILT = f'{PRIVATE}/benchmark-built.json'  # Releases.built, for the next start of this program
+BUILDS = 60  # of them are remembered
 STAGE = {}  # {language: what its build waits for}, for the log
 PLUG = 180  # seconds that a plug stays at most
 PLUGS = 20  # of them at once, among the MOST
@@ -206,8 +208,12 @@ class Releases:
         self.had = []  # the last HAD versions that players had, the newest first
         self.trouble = {}  # what failed when it was last tried: it stands in the alarm
         self.building = {}  # {language: the version that its program is being built for}
-        self.ended = set()  # languages whose build turn() ends, 'cpp' only for a trial, and 'sheets' when it ends those
-        self.ready, self.compared = set(), set()  # what is built, and the versions whose pictures were compared with the ones before
+        self.ended = set()  # languages whose build turn() ends, 'cpp' only for a trial
+        self.compared = set()  # versions whose pictures were compared with the ones before
+        self.built = {}  # {'LANGUAGE COMMIT': [the commit of its own code, the program]}, the newest last. The queue keeps every program
+        if os.path.exists(BUILT):
+            with open(BUILT) as f:
+                self.built = json.load(f)
 
     def begin(self, name, do, *args):
         """One thread for each name. False if the last one still works."""
@@ -223,8 +229,8 @@ class Releases:
             self.trouble.pop(name, None)
         except Exception as why:
             print(f'{name}: {why}', flush=True)
-            if name in ('maps', 'check', 'round', 'sheets'):  # nobody else would see it. What is wrong with a language goes to its agent
-                self.trouble[name] = f"{name} {' '.join(str(a) for a in args[1:3])}: {str(why).strip()[-300:]}"
+            if name.split()[0] in ('maps', 'check', 'round', 'sheets'):  # nobody else would see it. What is wrong with a language goes to its agent
+                self.trouble[name] = f"{name.split()[0]} {' '.join(str(a) for a in args[1:3])}: {str(why).strip()[-300:]}"
             if 'does not build' in str(why) or 'is no flight' in str(why):  # not tried again until something in it is new
                 self.bad[args[1:]] = str(why)
 
@@ -267,18 +273,15 @@ class Releases:
                     self.ended.add('cpp')  # a trial is being built, and this one is for players
                     stop(private['BENCH_CHECK_VM'], 'cpp')
                 break
-        look = [c for kind in (False, True) for c in [c for c in checks if c['trial'] == kind][:1]]  # people look at the version asked for last, and an agent at its trial
         for c in checks:
             if f"{c['commit']}.ask" in files:
                 self.answer(private, c['commit'], 'now' if c['passed'] is None else 'json', {**{k: c[k] for k in ('commit', 'passed', 'flown', 'of', 'died', 'once', 'notes', 'cost', 'against', 'asked', 'answered')}, **(c['pictures'] or {})}, files)
-                if c in look and c['passed'] is not False and c['against'] and not c['pictures'] and c['commit'] not in self.compared:
-                    if self.begin('sheets', self.sheets, private, c['commit'], c['against']):
-                        self.compared.add(c['commit'])
-                    elif not c['trial']:  # it does not wait for the sheets of one before it
-                        self.ended.add('sheets')
-                        boat('ssh', private['BENCH_VM'], "pkill -f '^python3 [b]ench/source/benchmark/sheets.py' || true")
+                if (c['passed'] is None or c['passed'] and c['answered'] > time.time() - REST) and c['against'] and not c['pictures'] and c['commit'] not in self.compared:  # the pictures of older ones may be gone
+                    self.begin(f"sheets {c['commit']}", self.sheets, private, c['commit'], c['against'])
+                    self.compared.add(c['commit'])
         self.tell(private, checks)
-        now = line(private, 'state')['round']
+        flown = line(private, 'state')
+        now, programs = flown['round'], flown['programs']  # what flies in the round, {language: program}
         had = {t.get('version') for t in turns if t['since'] < minute}  # the newest of these: when players go back to an older version, the round does not
         target = max((v for v in had if v and self.ours(v)), key=lambda v: int(git('show', '-s', '--format=%ct', v)), default=None) or next((c['commit'] for c in checks if c['passed'] and not c['trial']), None)
         if target and code(target) != now['code']:
@@ -292,20 +295,25 @@ class Releases:
                 break
             newer += [c] if c['passed'] is not False and not c['trial'] else []
         asked = [f[:-4] for f, _ in sorted(files.items(), key=lambda f: -int(f[1])) if f.endswith('.ask') and f'{f[:-4]}.json' not in files and f[:-4] not in trials and self.ours(f[:-4])]
-        # Languages are built for the next round before it begins: for the version that was asked for last, also while its C++ program is still being built. Those before it get no round
-        wanted = [now['commit']] * (now['commit'] == target or not target or not any(c['passed'] for c in newer)) + (asked or [c['commit'] for c in newer])[:1]
-        for l, commit in list(self.building.items()):
-            if commit not in wanted:
-                self.ended.add(l)
-                stop(private[f'BENCH_BUILD_VM_{l.upper()}'], l)
+        # Languages are built for the next round before it begins: for the version that was asked for last, also while its C++ program is still being built, and for the last one that passed
+        passed = [c['commit'] for c in newer if c['passed']]
+        wanted = list(dict.fromkeys([now['commit']] * (now['commit'] == target or not target or not passed) + (asked or [c['commit'] for c in newer])[:1] + passed[:1]))
         for l in {d.split('/')[1] for d in git('ls-files', 'ports/*/build.sh').split()} - {'cpp'}:
             if f'BENCH_BUILD_VM_{l.upper()}' not in private:
                 continue
-            at = port(l)
-            for commit in wanted:  # what players have or get next, before what is still being checked
-                if (l, commit, at) not in self.bad and ((l, commit, at) not in self.ready or commit == now['commit'] and now['ports'].get(l) != at):
-                    self.begin(l, self.join, private, l, commit, at)
-                    break
+            at, flies = port(l), l in programs and l not in flown['broken']
+            had_, sha = self.built.get(f"{l} {now['commit']}", (None, None))
+            # Its runs in the round start again with a new program. That waits until every flight has flown once in each language, else the page's table never fills
+            if had_ and now['commit'] in wanted and (now['ports'].get(l), programs.get(l)) != (had_, sha) and (not flies or not flown['first'] or programs[l] == sha):
+                self.want(private, now['commit'], {'cpp': now['program'], l: sha}, {l: had_})
+                print(f"{l} {had_} flies {now['commit']}{', with the same program as before' * (programs.get(l) == sha)}", flush=True)
+            # What players have goes before what is still being checked, but a language that flies already is first made ready for the next version
+            next_ = next((c for c in sorted(wanted, key=lambda c: (c == now['commit']) == flies) if (l, c, at) not in self.bad and self.built.get(f'{l} {c}', [None])[0] != at), None)
+            if (busy := self.building.get(l)) and (busy not in wanted or next_ == now['commit'] != busy and not flies):
+                self.ended.add(l)
+                stop(private[f'BENCH_BUILD_VM_{l.upper()}'], l)
+            elif next_:
+                self.begin(l, self.make, private, l, next_, at)
 
     def tell(self, private, checks):
         """Says in the log, twice a minute, what the checks wait for that have no answer yet."""
@@ -364,9 +372,8 @@ class Releases:
 
     def sheets(self, private, commit, against):
         """What people look at before a version opens: see sheets.py. It works while the check flies, and the builder VM has what is there so far."""
-        self.ended.discard('sheets')
         began, queue, over = time.time(), private['BENCH_VM'], threading.Event()
-        boat('ssh', queue, f"pkill -f '^python3 [b]ench/source/benchmark/sheets.py' || true; mkdir -p bench/sheets/{commit}")  # one that a keeper before this one began
+        boat('ssh', queue, f"pkill -f '^python3 [b]ench/source/benchmark/sheets.py .* {commit}$' || true; mkdir -p bench/sheets/{commit}")  # one that a keeper before this one began
         with door_of(private, queue) as how:
             def copy():
                 boat('ssh', private['BUILDER_VM'], f"rsync -a --delete -e 'ssh {how}' 'user@[{address(queue)}]:bench/sheets/{commit}/' ~/cpuw/checks/{commit}-pictures/")
@@ -381,11 +388,6 @@ class Releases:
             growing.start()
             try:
                 boat('ssh', queue, f'python3 bench/source/benchmark/sheets.py {against} {commit}')
-            except RuntimeError:
-                if 'sheets' in self.ended:
-                    print(f'{commit}: no sheets, a newer version has its own drawn', flush=True)
-                    return
-                raise
             finally:
                 over.set()
                 growing.join()
@@ -413,8 +415,8 @@ class Releases:
         self.want(private, commit, {'cpp': sha}, {})
         print(f'The round is on {commit} now', flush=True)
 
-    def join(self, private, language, commit, at):
-        """Builds a language for a version. It joins the round if that is on it. An error goes to its agent, into the private folder."""
+    def make(self, private, language, commit, at):
+        """Builds a language for a version. When it joins the round says turn(). An error goes to its agent, into the private folder."""
         os.makedirs(f'{PRIVATE}/build-errors', exist_ok=True)
         said, began = f'{PRIVATE}/build-errors/{language}.txt', time.time()
         if os.path.exists(said):  # of the build before
@@ -432,12 +434,12 @@ class Releases:
         finally:
             del self.building[language]
             self.ended.discard(language)
-        self.ready.add((language, commit, at))
-        now = line(private, 'state')['round']
-        joins = now['commit'] == commit
-        if joins:
-            self.want(private, commit, {'cpp': now['program'], language: sha}, {language: at})
-        print(f'{language} {at} {"flies" if joins else "is built for"} {commit}, {time.time() - began:.0f} s', flush=True)
+        self.built.pop(f'{language} {commit}', None)
+        self.built[f'{language} {commit}'] = [at, sha]
+        with open(f'{BUILT}.{language}', 'w') as f:
+            json.dump(dict(list(self.built.items())[-BUILDS:]), f)
+        os.rename(f'{BUILT}.{language}', BUILT)
+        print(f'{language} {at} is built for {commit}, {time.time() - began:.0f} s', flush=True)
 
 
 class Keeper:

@@ -28,8 +28,8 @@ GAME = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/set
 LANGUAGES = {  # what each program is made of; every one starts again when C++ changes
     'cpp': [*GAME, 'ports/cpp'],
     'ftlc': [*GAME, 'ports/ftlc'],
-    'odin': [*GAME, 'ports/odin'],
-    'rattle': [*GAME, 'ports/rattle'],
+    'odin': [*GAME, 'ports/odin', 'ports/translate'],
+    'rattle': [*GAME, 'ports/rattle', 'ports/translate'],
     'blood': [*GAME, 'ports/blood'],
 }
 PICTURES = 30  # timed in each run, spread over the flight's 720
@@ -66,7 +66,7 @@ SOON = 900  # So long after the last answer the VMs of a round that is done wait
 LIFE = 10800  # seconds until Boat ends a VM, see new() in run
 LAST = 1200  # A VM with less time than this gets no new work and leaves: 99 of 100 jobs are done in it. A job that its VM's end breaks off is lost
 YOUNG = 9000  # One that is older than this is no longer kept for checks
-KEEP = 2  # versions that were checked last whose pictures stay, beside others: see tidy(). 12 GB each
+KEEP = 4  # versions that were checked last whose pictures stay, beside others: see tidy(). 12 GB each
 NEW = 600  # seconds in which a picture file is not deleted: the run that brought it may not be written down yet
 TRIAL = 80  # VMs at most that fly trials: checks of a commit that is not meant for players
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
@@ -454,6 +454,8 @@ def state(db):
         ended[why.strip().splitlines()[-1]] += 1
     known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
     first = db.execute("select count(*) from run where n=0 and state in ('waiting', 'running') and language != 'check'").fetchone()[0]
+    programs = dict(db.execute("select distinct language, program from run where language != 'check'").fetchall())
+    broken = [l for l, bad, all_ in db.execute("select language, sum(state='failed'), count(*) from run where n=0 and state in ('done', 'failed') and language not in ('check', 'cpp') group by 1") if all_ >= FEW and bad > all_ / 2]  # does not start, or draws most flights wrong
     fly = db.execute("select count(*) from vm where step='flight' and left is null and heard > ?", (now - SILENT,)).fetchone()[0]
     plugs = [r[0] for r in db.execute("select name from vm where step='plug' and heard > ?", (now - SILENT,))]
     faults = {}  # the same on several VMs is not theirs
@@ -473,7 +475,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'ended': ended, 'plugs': plugs, 'first': first, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'ended': ended, 'plugs': plugs, 'first': first, 'programs': programs, 'broken': broken, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -1150,7 +1152,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
         Then the first runs of all languages, see FIRST, then the second, then the third. Films come last. Among equals flights that this VM has not flown, then it is random.
         A version that is checked goes ahead of all this. Its VMs share the towns by the work that they have, and keep the towns of the check before if they can."""
         ready = {p: ','.join(t) for p, t in players.items()}
-        for checked in db.execute("select distinct v.id, v.program, v.name, v.trial from version as v join run on language='check' and n=v.id and state in ('waiting', 'running') order by v.trial, v.answered is null desc, v.asked desc").fetchall():  # the one asked for last is what players get next
+        # Checks at the same time share the VMs evenly, and a VM stays with the one whose program it holds
+        for checked in db.execute(f'''select distinct v.id, v.program, v.name, v.trial from version as v join run on language='check' and n=v.id and state in ('waiting', 'running')
+                order by v.trial, v.answered is null desc, v.program in ({','.join('?' * len(ready))}) desc, (select count(distinct vm) from handed where language='check' and n=v.id and ended is null), v.asked''', [*ready]).fetchall():
             if checked['trial'] and db.execute("select count(distinct vm) from handed join version as v on v.id=n where language='check' and ended is null and trial and vm != ?", (vm,)).fetchone()[0] >= TRIAL:
                 continue
             if (said or (tools().get('ahead') or {}).get('commit') != checked['name']) and not deaths(db, checked['id'])[1]:
