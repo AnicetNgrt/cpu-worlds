@@ -178,7 +178,8 @@ server.on('upgrade',(req,sock,head)=>{
   }catch{return sock.destroy()}
   // The same short hash of address and browser as in platform/deploy/router, so that a trial can be watched per player without a name
   const player=createHash('sha256').update(['cf-connecting-ip','x-forwarded-for','user-agent'].map(n=>req.headers[n]).join()).digest('hex').slice(0,6)
-  ws.handleUpgrade(req,sock,head,c=>(c.player=player,resume)?transfer.attach(c,req.headers.origin):returning?people.attach(c,req.headers.origin):join(c,req.headers.origin))
+  const robot=req.headers['user-agent']==='cpuw-warm'      // keeps the machines warm while nobody flies, see platform/deploy/builder/warm.mjs: no visit
+  ws.handleUpgrade(req,sock,head,c=>(c.player=player,c.robot=robot,resume)?transfer.attach(c,req.headers.origin):returning?people.attach(c,req.headers.origin):join(c,req.headers.origin))
 })
 const live=()=>[...pilots].filter(x=>!x.pause)
 const endVisit=visits.notes(pilots,bodies,now)
@@ -194,7 +195,7 @@ function join(socket,origin,restored,pause=false,returning=false){
   c.opening=now()      // also one who comes back: a whole JPEG would keep the machines from their first real picture
   if(!restored){c.landAt=c.opening;landing.opened++}
   pilots.add(c)
-  visits.begin(c,c.opening)
+  if(!socket.robot)visits.begin(c,c.opening)
   daylight.join(c)
   socket.on('close',code=>{
     if(code===1000||code===1001)c.departing=true
