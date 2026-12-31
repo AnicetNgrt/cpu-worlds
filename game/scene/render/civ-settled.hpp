@@ -53,7 +53,7 @@ inline void lie(civcity::Hits& h,const Town& town,const geo::Frame& f,const geo:
         if(const F left=geo::snow::spare(q,c.frost,c.temperature,high-c.elevation)-WARM+1.6f*rag+corner-3.f*ways;any(holds&((c.frost>0.f)|(left>-3.f)))){
             q.slope=q.slope*SHEDS;white=mask(geo::snow::cover(q,left),holds);
             if(landsheet::on()){const auto here=f.landSheet.at(at.dp,pixel);if(any(here.inside>0.f))white=mix(white,mask(smooth(.01f,.09f,here(landsheet::snow)*(1.f+.8f*rag)*(1.f-.8f*ways)-.01f)*smooth(.55f,.75f,mix(up,F(1.f),thin)),holds),here.inside);}
-            white=white*open*mix(F(1.f),tops,thin);
+            white=white*open*mix(F(1.f),tops,thin)*(1.f-.92f*bare*smooth(30.f,120.f,lo(over,high)));      // high over land and sea the wind leaves no snow on what stands open to it
         }
     }else{
         dust=V(town.place->dust[0],town.place->dust[1],town.place->dust[2]);
@@ -64,6 +64,7 @@ inline void lie(civcity::Hits& h,const Town& town,const geo::Frame& f,const geo:
         if(body==3)fall=F(1.35f),rain=F(.20f);      // ash, and sour rain now and then
         if(body==2)wind=F(0.f),fall=F(1.f);      // no air: small impacts and feet throw the dust, nothing carries it off and nothing lifts it to a wall
     }
+    fall=fall*smooth(-3.f,-.8f,over);      // nothing falls into a hall under the land
     if(any(fall>0.f)){
         const F washed=1.f-.45f*rain*bare*wind,swept=1.f-wind*(.15f*bare+.3f*edge),low=.7f+.8f*smooth(14.f,0.f,over),above=mix(smooth(.10f,.45f,up),tops,thin);      // a film stays on every pitch of a roof that people can stand on
         const F level=sat(fall*hi(above*open*(body==3?.74f:.98f)*washed*swept,hi(wind*wall*open*low*.45f*(1.f-.5f*.45f*rain),foot*.95f)))*(1.f-.85f*ways);
