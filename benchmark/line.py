@@ -18,7 +18,7 @@ line.py report SECONDS         how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import contextlib, fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import collections, contextlib, fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
 PORT = 8970
@@ -63,7 +63,8 @@ SOON = 900  # So long after the last answer the VMs of a round that is done wait
 LIFE = 10800  # seconds until Boat ends a VM, see new() in run
 LAST = 1200  # A VM with less time than this gets no new work and leaves: 99 of 100 jobs are done in it. A job that its VM's end breaks off is lost
 YOUNG = 9000  # One that is older than this is no longer kept for checks
-KEEP = 4  # versions whose pictures stay, 12 GB each
+KEEP = 2  # versions that were checked last whose pictures stay, beside others: see tidy(). 12 GB each
+NEW = 600  # seconds in which a picture file is not deleted: the run that brought it may not be written down yet
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost,
 GONE = 180  # and until its VM is deleted
@@ -147,6 +148,8 @@ def put_data(data, kind):
             with open(new, 'rb') as f:
                 if hashlib.sha256(f.read()).hexdigest() != sha:
                     raise RuntimeError(f'{keep} was not written as it should be')
+    else:
+        os.utime(keep)  # it is as good as new, see tidy()
     return sha
 
 
@@ -396,14 +399,25 @@ def want(job):
                 db.execute('insert or ignore into run(flight, language, n, key, program, track, towns, state) values(?,?,?,?,?,?,?,?)', (name, language, n, key, program, track, towns, 'done' if n in done else 'waiting'))
     db.execute(f'delete from run where language != \'check\' and flight not in ({",".join("?" * len(flights))})', list(flights))  # a flight that is gone is gone from the benchmark
     db.execute('commit')
-    # The pictures of the round, of the last versions, among them the one that players had before, and of every check that is not answered.
-    late = [v['program'][:12] for v in db.execute('select program from version order by answered is null desc, asked desc limit ?', (KEEP,))]
-    kept = {sha for sha, in db.execute(f"select json_extract(numbers, '$.kept') from (select * from result union all select at, flight, language, n, key, vm, 0, 0, numbers, how from unused) where language in ('cpp', 'check') and (key in (select key from run) or substr(key, 4, 12) in ({','.join('?' * len(late))}))", late)}
-    for old in set(os.listdir(f'{HOME}/right')) - kept if os.path.isdir(f'{HOME}/right') else ():
-        os.remove(f'{HOME}/right/{old}')
+    if job['had']:  # else nobody knows what players have, and nothing is deleted
+        tidy(db, job['had'], {track[:12] for track, _ in flights.values()})
     old = tools().get('round', {})
     tools(asked=began, round={**{k: job[k] for k in ('commit', 'committed', 'code')}, 'program': cpp, 'data': data, 'ports': {**(old['ports'] if old.get('program') == cpp else {}), **job['ports']},
                               'began': old['began'] if old.get('program') == cpp else began})
+
+
+def tidy(db, had, flying):
+    """Deletes pictures. Those of the round stay, of the versions that players had last, so that they can go back at any time, and of the versions that were checked last,
+    with those that they are compared with. Of a flight that is no longer flown they are of no use."""
+    there = [f for f in os.scandir(f'{HOME}/right') if f.stat().st_mtime < time.time() - NEW] if os.path.isdir(f'{HOME}/right') else []
+    versions = db.execute('select name, program, against from version order by asked desc').fetchall()
+    names = {*had, *(name for v in versions[:KEEP] for name in (v['name'], v['against']))}
+    stay = [v['program'][:12] for v in versions if v['name'] in names]
+    kept = {sha for sha, key in db.execute(f'''select json_extract(numbers, '$.kept'), key from (select language, key, numbers from result union all select language, key, numbers from unused)
+            where language in ('cpp', 'check') and (key in (select key from run where language='cpp') or substr(key, 4, 12) in ({','.join('?' * len(stay))}))''', stay) if key[-12:] in flying}
+    for f in there:
+        if f.name not in kept:
+            os.remove(f.path)
 
 
 def state(db):
@@ -415,8 +429,9 @@ def state(db):
     now = time.time()
     vms = db.execute('select count(*) from vm where left is null and heard > ?', (now - SILENT,)).fetchone()[0]
     gone = [r[0] for r in db.execute('select name from vm where left > ?', (now - 7200,))]
-    silent = dict(tuple(r) for r in db.execute('select name, heard from vm where left is null and heard between ? and ?', (now - 7200, now - SILENT)))
-    quiet = [r[0] for r in db.execute('select name from vm where left > ? and left - heard > ?', (now - 7200, SILENT))]  # those of `gone` that said nothing before
+    ended = collections.Counter()  # why VMs ended themselves in the last 10 minutes, see leave() in worker.py
+    for why, in db.execute("select iif(left - heard > ?, 'silent', substr(step, 8)) from vm where left > ? and (left - heard > ? or step like 'ended: %')", (SILENT, now - 600, SILENT)):
+        ended[why.strip().splitlines()[-1]] += 1
     known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
     fly = db.execute("select count(*) from vm where step='flight' and left is null and heard > ?", (now - SILENT,)).fetchone()[0]
     plugs = [r[0] for r in db.execute("select name from vm where step='plug' and heard > ?", (now - SILENT,))]
@@ -437,7 +452,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'known': known, 'silent': silent, 'quiet': quiet, 'plugs': plugs, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'ended': ended, 'plugs': plugs, 'fault': f'The same fault on {len(faults[fault])} VMs in 3 minutes: {fault}' if fault and len(faults[fault]) > 2 else None, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -864,7 +879,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             self.take(db, say['run'], say['job'], say['numbers'], say['took'], vm, video, size, now)
             return {}
         if say.get('leaving'):
-            db.execute('update vm set left=? where name=?', (now, vm))
+            db.execute('update vm set left=?, step=? where name=?', (now, f"ended: {say['leaving']}", vm))
             return {'go': False}
         # Runs of VMs that went silent, and of this one: who asks for work has none, so its worker.py has begun anew.
         for r in db.execute('select job, flight, language, n, vm from handed join vm on name=vm where ended is null and (vm=? or vm.heard < ? and ? > ?)', (vm, now - SILENT, now - SILENT, Queue.since)).fetchall():

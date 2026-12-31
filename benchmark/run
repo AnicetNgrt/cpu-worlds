@@ -18,8 +18,8 @@ BOAT = os.path.expanduser('~/.ascii/bin/boat')
 MOST = int(os.environ.get('CPUW_VMS', 400))  # VMs
 TRIAL = os.environ.get('CPUW_TRIAL')
 JOB = f'bench-trial-{TRIAL}' if TRIAL else 'bench-worker'  # the label of its VMs
-LIVES = f'{PRIVATE}/benchmark-vms.jsonl' if not TRIAL else os.devnull  # a line for each time that a VM started, fell silent, came back, was deleted or ended
 STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
+HAD = 2  # versions that players had last, whose pictures the queue never deletes: a step back is normal
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
 MUTE = 300  # seconds that a new VM has until its worker asks for work
 PLUG = 180  # seconds that a plug stays at most
@@ -196,6 +196,7 @@ class Releases:
 
     def __init__(self):
         self.jobs, self.told, self.bad, self.checked, self.sent = {}, {}, {}, 0, None  # jobs: threads by name; bad: {what did not build: why}
+        self.had = []  # the last HAD versions that players had, the newest first
         self.trouble = {}  # what failed when it was last tried: it stands in the alarm
         self.building = {}  # {language: the version that its program is being built for}
         self.ended = set()  # languages whose build turn() ends
@@ -245,6 +246,7 @@ class Releases:
         turns = [json.loads(l) for l in lines if l.startswith('{')]
         minute = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 60))  # a version can be taken back within seconds
         live = next((t.get('version') for t in reversed(turns) if t['since'] < minute), None)
+        self.had = list(dict.fromkeys(t['version'][:7] for t in reversed(turns) if t.get('version') and self.ours(t['version'])))[:HAD]
         files = dict(reversed(l.split(' ', 1)) for l in lines if l[:1].isdigit())
         checks = line(private, 'checks')
         known = {c['commit']: c for c in checks}
@@ -356,7 +358,7 @@ class Releases:
         print(f'New VMs come with {sha[:8]} and its maps', flush=True)
 
     def want(self, private, commit, programs, ports):
-        line(private, 'want', commit=git('rev-parse', '--short=7', commit).strip(), committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), programs=programs, ports=ports, maps=maps(private, commit))
+        line(private, 'want', commit=git('rev-parse', '--short=7', commit).strip(), committed=int(git('log', '-1', '--format=%ct', commit)), code=code(commit), programs=programs, ports=ports, maps=maps(private, commit), had=self.had)
 
     def round(self, private, commit, checked):
         """The round goes over to this version at once. Its languages join it one by one, see turn()."""
@@ -397,29 +399,7 @@ class Keeper:
     def __init__(self):
         self.step, self.since, self.quiet, self.low, self.told = len(STEPS) - 1, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
         self.made, self.away, self.hosts, self.mute = [], {}, set(), set()  # mute: whose worker never asked for work
-        self.last = {}  # {id: the last line about this VM}, see note()
-        if os.path.exists(LIVES):
-            with open(LIVES) as f:
-                self.last = {l['id']: l for l in map(json.loads, f)}
         self.apart, self.asked, self.rest, self.harm = None, 0, 0, 0  # asked: when the last batch was; until when few VMs are asked for: after a bad batch, after plugs that harmed the game
-
-    def note(self, what, v, at=None, **more):
-        """Writes down once what happened to a VM: it started, fell silent, came back, was deleted by us, or ended otherwise."""
-        if self.last.get(v['id'], {}).get('what') not in (what, 'deleted'):
-            self.last[v['id']] = l = {'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at or time.time())), 'what': what, 'id': v['id'], 'name': v['subdomain'], 'host': host(v) if v['ip'] else None, **more}
-            with open(LIVES, 'a') as f:
-                f.write(json.dumps(l) + '\n')
-
-    def notes(self, there, silent, gone, born):
-        for v in there:
-            if v['id'] not in self.last:
-                self.note('started', v, born[v['id']])
-            if v['subdomain'] in silent:
-                self.note('silent', v, silent[v['subdomain']])
-            elif self.last[v['id']]['what'] == 'silent' and v['subdomain'] not in gone:
-                self.note('back', v)
-        for id in {id for id, l in self.last.items() if l['what'] not in ('deleted', 'ended')} - {v['id'] for v in there}:
-            self.note('ended', {'id': id, 'subdomain': self.last[id]['name'], 'ip': None})
 
     def turn(self):
         private = settings()
@@ -430,7 +410,6 @@ class Keeper:
         if broken:
             print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
         born = {v['id']: calendar.timegm(time.strptime(v['createdAt'][:19], '%Y-%m-%dT%H:%M:%S')) for v in there}
-        self.notes(there, now['silent'], now['gone'], born)
         self.mute.update(v['id'] for v in there if v not in broken and v['subdomain'] not in now['known'] and time.time() - born[v['id']] > MUTE)
         apart = guarded(everyone, private)
         if apart != self.apart:
@@ -454,8 +433,6 @@ class Keeper:
         if end + broken:
             line(private, 'back', *(v['subdomain'] for v in end + broken))
         self.away.update({v['id']: time.time() for v in end})
-        for v in end + over:
-            self.note('deleted', v, why='on a host of the game' if v in near else 'Boat gave it up' if v in broken else 'no worker' if v['id'] in self.mute else 'silent' if v['subdomain'] in now['quiet'] else 'its worker ended')
         delete([v for v in over if v not in near] + end)
         need = max(0, min(most - len(stay), 3 * most - sum(n for _, n in self.made), PLUGS - len(plugs)))  # in 5 minutes each is replaced twice at most. The queue sends VMs with a bad place back
         if max(self.rest, self.harm) > time.time():
@@ -467,7 +444,7 @@ class Keeper:
             self.made.append((self.asked, need))
             new(need, private)
         print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['failed']} failed, {now['rate']} a minute, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
-              f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {len(plugs)} plugs, {len(self.mute)} without a worker, of the last {len(fresh)} new ones {good} good, {need} asked for; {now['fly']} VMs fly, first result after {now['first_s']} s, none in 10 minutes: {now['slow']}", flush=True)
+              f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {len(plugs)} plugs, {len(self.mute)} without a worker, of the last {len(fresh)} new ones {good} good, {need} asked for; {now['fly']} VMs fly, first result after {now['first_s']} s, none in 10 minutes: {now['slow']}; ended themselves in 10 minutes: {now['ended']}", flush=True)
         self.pace(private, now, most, len(plugs))
         return most
 

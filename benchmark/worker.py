@@ -20,7 +20,7 @@ NOTES = 20  # lines of one flight that are kept
 CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
 near = threading.local()  # one open connection per thread
 step, coming = 'work', set()  # what this VM waits for or does, and the maps that come just now: the queue says it of VMs that give no result
-gone = False  # the queue did not answer for PATIENCE seconds
+gone = ''  # what the queue did not answer for PATIENCE seconds
 
 
 def ask(path, body=None, sense=lambda data: data):
@@ -39,9 +39,10 @@ def ask(path, body=None, sense=lambda data: data):
             if answer.status == 200 and (made := sense(data)) is not None:
                 return made
             raise OSError(f'{path}: {answer.status} {data[:80]}')
-        except (OSError, ValueError, http.client.HTTPException):
+        except (OSError, ValueError, http.client.HTTPException) as why:
             near.line = None
-            gone = time.time() > until
+            if time.time() > until:
+                gone = f'no answer to {path} for {PATIENCE} s: {why!r}'
             time.sleep(pause)
             pause = min(pause * 2, 10)
 
@@ -51,6 +52,13 @@ def say(path, video=b'', **what):
         said = json.loads(data)
         return said if isinstance(said, dict) and (path in ('/result', '/pass') or said.keys() & {'go', 'wait', 'runs', 'renew'}) else None
     return ask(path, json.dumps({'vm': VM, **what}).encode() + b'\n' + video, sense) or {'go': False}
+
+
+def leave(why):
+    """This VM's last word, before it switches off: then the queue does not take it for one that fell silent. It is tried once more when the queue seemed gone."""
+    global gone, PATIENCE
+    gone, PATIENCE = '', 0
+    say('/next', leaving=why[-500:])
 
 
 def whole(sha):
@@ -515,6 +523,8 @@ def lives():
     return said[3].split('/')[0] if len(said) > 3 else ''
 
 
+if sys.argv[1:2] != ['fetch']:
+    sys.excepthook = lambda *why: (traceback.print_exception(*why), leave(''.join(traceback.format_exception(*why))))
 os.makedirs(KEEP, exist_ok=True)
 os.makedirs(f'{DATA}/cache/heads', exist_ok=True)
 address = lives()
@@ -547,19 +557,25 @@ while True:
     prepare(job)
     if job.get('wait'):
         if time.time() - worked > job.get('stay', IDLE):
+            why = 'no work'
             break
         time.sleep(job['wait'])
     elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
         code = ask('/worker', sense=whole(job['renew']))
         if code is None:
+            why = gone
             break
         with open(f'{KEEP}/worker.py', 'wb') as f:
             f.write(code)
         Player.hand_over()
         os.environ['CPUW_WORKED'] = str(worked)
         os.execv(sys.executable, [sys.executable, f.name])
-    elif not job.get('runs') or not do(job):
+    elif not job.get('runs'):
+        why = gone or 'the queue sent it away'
+        break
+    elif not do(job):
+        why = gone or 'a program or a flight did not come'
         break
     else:
         worked = time.time()
-say('/next', leaving=True)
+leave(why)
