@@ -7,7 +7,7 @@ PIECE_LAWS = {
     'hot_crust': dict(reads=[], may_read=[], goes_on=[], squares=True, alone=True, writes=['ground_before_lava', 'uplift', 'plateau', 'crack_direction']),
     'local_climate': dict(reads=['ground'], may_read=[], goes_on=['ground', 'sunlight'] + MONTHS, squares=True,
                    writes=['warmth', 'warmth_swing', 'rain', 'rain_swing', 'sunlight', 'wind_e', 'wind_n', 'wind_strong_e', 'wind_strong_n', 'wind_turn', 'wind_snow_e', 'wind_snow_n', 'wind_snow_share', 'frozen_days', 'snow_left', 'melt_sun', 'evaporation', 'runs_off', 'sand_dryness']),
-    'rivers': dict(reads=['ground_start', 'free', 'runoff', 'thirst', 'storm', 'hardness', 'buried', 'stack', 'rock'], may_read=['frozen_days'], goes_on=['ground', 'loose', 'shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'], cut=True,
+    'rivers': dict(reads=['ground_start', 'free', 'runoff', 'thirst', 'storm', 'hardness', 'buried', 'stack', 'rock'], may_read=['frozen_days', 'old_way', 'old_bed'], goes_on=['ground', 'loose', 'shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'], cut=True,
                    writes=['ground', 'water', 'drains_to', 'flow_e', 'flow_n', 'catchment', 'wetness', 'loose', 'grain', 'roundness', 'sorting', 'sediment', 'discharge', 'river_height', 'shift_e', 'shift_n', 'sulphur', 'piece']),
     'coasts': dict(reads=['ground', 'wind_e', 'wind_n', 'wind_turn'], may_read=['hardness', 'discharge', 'catchment'], goes_on=[], squares=True,
                    writes=['wave_height', 'wave_period', 'tide', 'shore', 'wash', 'beach', 'cliff']),
@@ -20,7 +20,7 @@ PIECE_LAWS = {
 CAUSES = ['warmth', 'warmth_swing', 'rain', 'sunlight', 'wind_e', 'wind_n', 'wind_turn', 'frozen_days', 'evaporation', 'runs_off']  # what fine_climate lays on finer ground
 PIECE_LAWS['basin'] = dict(cut=True, steps=['bedrock', 'start', 'fine_climate', 'runoff', 'rivers', 'decay', 'later', 'fine_climate', 'coasts', 'plants', 'snow'],
     files=PIECE_LAWS['bedrock']['files'],
-    reads=[], may_read=['live_ground', 'held'],
+    reads=[], may_read=['live_ground', 'held', 'old_way', 'old_bed'],
     goes_on=['climate_ground=ground@start'] + [f'{f}={f}@rivers' for f in ('ground', 'sorting', 'roundness')] + ['loose=loose@decay', 'grain=grain@decay', 'shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'] + CAUSES,
     beside=[f'{f}_later={f}' for f in ('ground', 'loose', 'grain', 'sorting', 'roundness')] + ['ice', 'ice_flow_e', 'ice_flow_n', 'crevasse', 'crevasse_direction', 'sand', 'wave_height'],  # and these where they are there
     writes=['ground', 'river_height', 'piece', 'drains_to', 'discharge', 'catchment', 'sediment'])  # only near its edges, for the other pieces

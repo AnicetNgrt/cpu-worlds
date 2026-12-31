@@ -87,6 +87,7 @@ inline double width(double flow, double gravity) { return 7.2 * std::sqrt(flow) 
 inline double depth(double flow, double gravity) { return 0.27 * std::pow(flow, 0.3) * std::pow(gravity / 9.81, -0.2); }
 inline double bend_length(double width) { return 11 * width; }       // one full wave of bends
 inline double bend_radius(double width) { return 2.4 * width; }
+inline double stream(double area, double cell) { return 1 - std::exp(-area / (16 * cell * cell)); }  // 0 on a hillside, 1 where so much land drains through a cell that its river makes the shape
 inline double plain_width(double width) { return 12 * width; }       // ground the bends sweep over when the land is flat
 inline constexpr double WET_BANK = 25;        // m to each side of any stream that its water wets. Beyond, the ground that the bends sweep over is wet, as far as the valley floor goes
 
@@ -114,6 +115,9 @@ inline constexpr double OLD_RUNOFF = 0.03;    // m/year that even the driest lan
 inline constexpr double INLAND_SEA = 1.6e9;   // m2, low ground of this size is sea, smaller is a hollow that rivers fill or drain
 inline constexpr double LAKE_LIFE = 5e4;     // years. A lake that its rivers fill in less than this is a flat valley floor today
 inline constexpr double LAKE_SHORE = 4;       // m, ground this little above a lake is washed away
+inline constexpr double WIDE_CELL = 1500;  // m, a cell that is wider than most gorges
+inline constexpr double OLD_RIVER_CUT = 1400, OLD_RIVER_FALL = 5e-5, OLD_RIVER_FILL = 60, OLD_RIVER_LEAST = 1;  // m, how high a range may rise across an old river that keeps its way through; how much its floor falls at least; m, how deep a hollow of its bed it fills; m3/s, with less it is a brook that the land turns aside
+inline constexpr double WIDEST_END = 0.3;  // of its basin, the largest lake that a river may end in. Earth's stay well below: the Caspian 0.1, Titicaca 0.15, from memory
 inline constexpr float PLACE_SIDE = 20;  // land is wholly new where it is free to change by a twentieth, some 5 km from the ground that stays
 inline constexpr double SMALL_LAKE = 2e7, SHALLOW = 30;  // m2, m. A lake with less water is full of mud after some thousand years, and a flat floor is left
 inline constexpr double WAVES = 5e5;         // m3/year, load that waves carry away from one river mouth. Only more than this builds a delta

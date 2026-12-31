@@ -1,4 +1,5 @@
 #include "rivers.hpp"
+#include <unordered_map>
 #include <unordered_set>
 #include <omp.h>
 #include <algorithm>
@@ -197,11 +198,37 @@ struct Land {
   struct Bowl { I end; float rim; size_t from, to; }; std::vector<Bowl> bowls; std::vector<I> floor;  // closed basins: their end, and their cells from the lowest up
   std::vector<uint8_t> side;                          // of a piece of a world: 1 its own land, 3 its own shelf, 2 land of a piece that its rivers may run into and the shelf that is nobody's, 0 all other. Empty: all is one land
   Floats held;                                        // m, height of ground that stays while water, mud and lakes pass over it, 1e9 where it may move. Empty: all may
+  std::vector<I> course, goes;                        // rivers that keep their way because places live from them: their cells from the springs down, and of each cell the next one. A cell without one names itself. Empty: none
   Floats still;                                       // z if no water had moved anything since the crust last bent
   Land(Shape shape, double gravity) : s(std::move(shape)), gravity(gravity) {}
   size_t cells() const { return size_t(s.cells); }
   bool stays(I i) const { return !held.empty() && held[i] < 1e9f; }
   void hold() { if (!held.empty()) s.each([&](I i) { if (stays(i)) z[i] = held[i]; }); }
+  void take_course(const Floats& next) {
+    course.clear(), goes.clear(); if (next.empty()) return;
+    goes.resize(cells()); std::vector<I> above(cells()); for (I i = 0; i < cells(); i++) if ((goes[i] = std::bit_cast<I>(next[i])) != i) above[goes[i]]++;
+    for (I i = 0; i < cells(); i++) if (goes[i] != i && !above[i]) course.push_back(i);
+    for (size_t k = 0; k < course.size(); k++) if (const I j = goes[course[k]]; j != course[k] && !--above[j]) course.push_back(j);
+  }
+  // Such a river is older than the ranges in its way: where the land rose slowly it cut down as fast. Its floor falls from the spring to the end, but never below the bed at a place further down. It does not cut through more than OLD_RIVER_CUT
+  void cut_course(bool tell = false) {
+    if (course.empty()) return;
+    std::unordered_map<I, float> least, floor, most; double deepest = 0, over = 0; size_t cut = 0, left = 0;  // most: the deepest cut on this stretch
+    for (size_t k = course.size(); k-- > 0;) { const I i = course[k], j = goes[i]; least[i] = stays(i) ? z[i] : j == i || sea[i] ? -1e9f : least[j] + float(OLD_RIVER_FALL * s.run(i, j)), floor[i] = z[i], most[i] = 0; }
+    for (const I i : course) { float& f = floor[i]; f = std::min(z[i], std::max(f, least[i])); most[i] = f < z[i] ? std::max(z[i] - f, most[i]) : 0; if (const I j = goes[i]; j != i) floor[j] = std::min(floor[j], f - float(OLD_RIVER_FALL * s.run(i, j))), most[j] = std::max(most[j], most[i]); }
+    for (size_t k = course.size(); k-- > 0;) if (const I i = course[k], j = goes[i]; j != i && floor[i] < z[i] && floor[j] < z[j]) most[i] = std::max(most[i], most[j]);
+    for (const I i : course) if (!sea[i] && !stays(i) && own(i) && floor[i] < z[i]) { if (most[i] > OLD_RIVER_CUT) { left++, over = std::max(over, double(most[i])); continue; } cut++, deepest = std::max(deepest, double(z[i] - floor[i])), z[i] = std::max(0.5f, floor[i]); }
+    if (tell) printf("  old rivers: %zu cells, %zu cut in, %.0f m at most; %zu left where a range stands %.0f m above them\n", course.size(), cut, deepest, left, over);
+  }
+  // Where the new land gives such a river hardly any water it has lost its head, and it begins further down
+  void lose_heads() {
+    if (course.empty()) return;
+    const Floats high = z; cut_course(), drain(), gather_flow(); z = high; std::vector<uint8_t> fed(cells()); Floats has(cells()); for (size_t p = 0; p < order.size(); p++) has[order.cell[p]] = float(flow[p] / YEAR);
+    std::erase_if(course, [&](I i) { const I j = goes[i]; if (!fed[i] && has[i] < OLD_RIVER_LEAST) { goes[i] = i; return true; } fed[j] = 1; return false; });
+  }
+  void keep_course() {  // it fills the small hollows of its bed
+    for (size_t k = course.size(); k-- > 0;) if (const I i = course[k], j = goes[i]; j != i && !sea[i] && !stays(i) && own(i) && z[i] <= top(j) && z[i] > top(j) - OLD_RIVER_FILL) z[i] = float(top(j)) + 0.01f;
+  }
   // The river of a place left it at the height of its bed when the place was built: from each hollow there it runs over where a lake would, and has cut its way down on to lower land
   void open_ways(const Floats& moves) {
     drain(); if (held.empty()) return;
@@ -260,6 +287,7 @@ struct Land {
       I nb[8]; s.near(i, nb); double best = 0;
       for (int k = 0; k < 8; k++) if (I j = nb[k]; j != NONE && may(i, j)) { double fall = z[i] - top(j); if (fall > 0 && (fall *= (k & 1 ? CORNER : 1) / s.run(i, j)) > best) best = fall, to[i] = j; }
     });
+    for (const I i : course) if (const I j = goes[i]; j != i && !sea[i] && may(i, j) && top(j) <= z[i]) to[i] = j;
     std::vector<I> roots = mouths(); order.build(s, to, roots);
     std::vector<I> pit{NONE}, mark(order.size());
     for (size_t p = 0; p < order.layer[1]; p++) if (I i = order.cell[p]; sea[i]) mark[p] = 0; else mark[p] = I(pit.size()), pit.push_back(i);
@@ -322,16 +350,17 @@ struct Land {
     for (auto& p : parts) floor.insert(floor.end(), p.begin(), p.end());
     __gnu_parallel::sort(floor.begin(), floor.end(), [&](I a, I b) { return std::tie(label[a], z[a], a) < std::tie(label[b], z[b], b); });
     std::vector<size_t> at(pit.size() + 1); for (I i : floor) at[label[i] + 1]++; for (size_t b = 1; b < at.size(); b++) at[b] += at[b - 1];
-    gather_flow(); std::vector<double> in(pit.size()); for (size_t p = 0; p < order.layer[1]; p++) if (I i = order.cell[p]; !sea[i]) in[label[i]] = flow[p];
+    gather_flow(); std::vector<double> in(pit.size()), basin(pit.size()); for (size_t p = 0; p < order.layer[1]; p++) if (I i = order.cell[p]; !sea[i]) in[label[i]] = flow[p], basin[label[i]] = drained[p];
     std::vector<double> room(pit.size()), wide(pit.size());  // m3 and m2 of each hollow up to its way out, with the smaller ones behind it
     for (size_t k = reached.size(); k-- > 0;) {
-      I b = reached[k]; double lost = 0, had = in[b]; if (way[b] != NONE) {
+      I b = reached[k]; double lost = 0, had = in[b], full = 0; if (way[b] != NONE) {
         const double high = pass(b); for (size_t c = at[b]; c < at[b + 1] && z[floor[c]] < high; c++) room[b] += s.area[floor[c]] * (high - z[floor[c]]), wide[b] += s.area[floor[c]];
         if (const I n = next(b); way[n] != NONE && pass(n) > high) room[n] += room[b] + wide[b] * (pass(n) - high), wide[n] += wide[b];
-        if (room[b] < SMALL_LAKE * SHALLOW && !stays(pit[b])) { in[next(b)] += had; continue; }  // full of mud after some thousand years, in dry land too
+        if (room[b] < SMALL_LAKE * SHALLOW && !stays(pit[b])) { in[next(b)] += had, basin[next(b)] += basin[b]; continue; }  // full of mud after some thousand years, in dry land too
       }
-      size_t c = at[b]; for (; c < at[b + 1] && lost <= had; c++) lost += std::max(0.f, thirst[floor[c]]) * s.area[floor[c]] / wetter;
-      if (at[b] < at[b + 1] && (lost > had || way[b] == NONE)) { bowls.push_back({pit[b], level[b], at[b], at[b + 1]}); way[b] = NONE, level[b] = z[floor[c - (lost > had && c > at[b] + 1 ? 2 : 1)]]; } else if (way[b] != NONE) in[next(b)] += had - lost;
+      size_t c = at[b]; for (; c < at[b + 1] && lost <= had; c++) lost += std::max(0.f, thirst[floor[c]]) * s.area[floor[c]] / wetter, full += s.area[floor[c]];
+      if (way[b] != NONE && lost > had && full > WIDEST_END * basin[b]) { in[next(b)] += had, basin[next(b)] += basin[b]; continue; }  // it stood full in wet ages, and its river has cut a way out since
+      if (at[b] < at[b + 1] && (lost > had || way[b] == NONE)) { bowls.push_back({pit[b], level[b], at[b], at[b + 1]}); way[b] = NONE, level[b] = z[floor[c - (lost > had && c > at[b] + 1 ? 2 : 1)]]; } else if (way[b] != NONE) in[next(b)] += had - lost, basin[next(b)] += basin[b];
     }
     for (I b : reached) if (way[b] != NONE) level[b] = std::max(pass(b), level[next(b)]);
   }
@@ -766,13 +795,25 @@ Valley valleys(const Grid& g, Cell corner, int side_bits, const std::vector<floa
   return v;
 }
 
+// The same course on cells twice as wide: of each the last way out, so that it never runs in a ring. A cell without one names itself
+Floats wider_course(const Floats& to, int bits) {
+  if (to.empty()) return {};
+  const auto next = [&](I i) { return std::bit_cast<I>(to[i]); }; const auto over = [&](I i) { const I side = I(1) << bits, face = i >> 2 * bits, x = i & (side - 1), y = (i >> bits) & (side - 1); return ((face << (bits - 1)) + (y >> 1)) << (bits - 1) | x >> 1; };
+  const I n = I(to.size()); std::vector<I> above(n), way; for (I i = 0; i < n; i++) if (next(i) != i) above[next(i)]++;
+  for (I i = 0; i < n; i++) if (next(i) != i && !above[i]) way.push_back(i);
+  for (size_t k = 0; k < way.size(); k++) if (const I j = next(way[k]); j != way[k] && !--above[j]) way.push_back(j);
+  Floats r(n / 4); for (I i = 0; i < n / 4; i++) r[i] = std::bit_cast<float>(i);
+  std::vector<uint32_t> left(n), best(n / 4, NONE); for (size_t k = way.size(); k-- > 0;) { const I i = way[k], j = next(i); if (j == i) continue; left[i] = left[j] + 1; if (const I a = over(i), b = over(j); a != b && left[i] < best[a]) best[a] = left[i], r[a] = std::bit_cast<float>(b); }
+  return r;
+}
+
 void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
   const int side_bits = window.bits, faces = window.whole ? 6 : 1; const double cell = window.cell;
   auto shape = [&](int bits) { const int up = side_bits - bits; if (!window.globe) return Shape(cell * double(1 << up), bits); if (window.whole) return Shape(Grid(window.globe->planet, window.globe->level - up)); return Shape(Grid(window.globe->planet, window.globe->level - up), {window.corner.face, window.corner.x >> up, window.corner.y >> up}, bits); };
   auto have = [&](const char* name) -> const Floats& { auto f = fields.find(name); if (f == fields.end() || f->second.size() != size_t(faces) << 2 * side_bits) throw std::runtime_error(std::string("rivers needs ") + name); return f->second; };
-  struct Step { int bits; double cell; Floats ground, keep, hard, rain, thirst, buried, storm, stack, solid, inflow, brought, upstream, bed, other, moves, piece, passing, passing_load, passing_area; }; std::vector<Step> in{{side_bits, cell, have("ground"), have("keep"), have("hardness"), have("runoff"), have("thirst"), have("buried"), have("storm"), fields["stack"], fields["solid"], fields["inflow"], fields["inflow_load"], fields["inflow_area"], fields["bed"], fields["other"], fields["free"], fields["piece"], fields["passing"], fields["passing_load"], fields["passing_area"]}};
+  struct Step { int bits; double cell; Floats ground, keep, hard, rain, thirst, buried, storm, stack, solid, inflow, brought, upstream, bed, other, moves, course, old_bed, piece, passing, passing_load, passing_area; }; std::vector<Step> in{{side_bits, cell, have("ground"), have("keep"), have("hardness"), have("runoff"), have("thirst"), have("buried"), have("storm"), fields["stack"], fields["solid"], fields["inflow"], fields["inflow_load"], fields["inflow_area"], fields["bed"], fields["other"], fields["free"], fields["old_to"], fields["old_bed"], fields["piece"], fields["passing"], fields["passing_load"], fields["passing_area"]}};
   // Rivers cut their valleys while the sea stood low, and ran on over the shelf. All heights count from that sea until it rises at the end
-  const Floats moves = fields["free"]; const bool inner = !in[0].bed.empty(); const float low = inner ? 0 : float(LOW_SEA); Floats begin = fields["start"], done = fields["done"]; for (Floats* f : {&in[0].ground, &begin, &done}) for (float& z : *f) if (z < 1e9f) z += low;
+  const Floats moves = fields["free"]; const bool inner = !in[0].bed.empty(); const float low = inner ? 0 : float(LOW_SEA); Floats begin = fields["start"], done = fields["done"]; for (Floats* f : {&in[0].ground, &in[0].old_bed, &begin, &done}) for (float& z : *f) if (z < 1e9f) z += low;
   for (float& z : in[0].stack) z -= low;
   int first = 0; while (!begin.empty() && size_t(faces) << 2 * first < begin.size()) first++;
   if (first >= side_bits) throw std::runtime_error("rivers: start must have wider cells than the piece");
@@ -781,7 +822,7 @@ void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
     auto lowest = [&](const Floats& v) { if (v.empty()) return v; Floats r(size_t(faces * m * m)); for (int64_t i = 0; i < faces * m * m; i++) { const size_t k = size_t(i / m * 2 * n + i % m * 2); r[size_t(i)] = std::min({v[k], v[k + 1], v[k + size_t(n)], v[k + size_t(n) + 1]}); } return r; };
     auto first_of = [&](const Floats& v) { if (v.empty()) return v; Floats r(size_t(faces * m * m)); for (int64_t i = 0; i < faces * m * m; i++) r[size_t(i)] = v[size_t(i / m * 2 * n + i % m * 2)]; return r; };
     auto gather = [&](const Floats& v) { if (v.empty()) return v; Floats r = half(v); for (float& x : r) x *= 4; return r; };
-    Step c{f.bits - 1, f.cell * 2, half(f.ground), half(f.keep), half(f.hard), half(f.rain), half(f.thirst), half(f.buried), half(f.storm), f.stack.empty() ? f.stack : half(f.stack), f.solid.empty() ? f.solid : half(f.solid), gather(f.inflow), gather(f.brought), gather(f.upstream), lowest(f.bed), f.other.empty() ? f.other : half(f.other), f.moves.empty() ? f.moves : half(f.moves), first_of(f.piece), gather(f.passing), gather(f.passing_load), gather(f.passing_area)}; in.push_back(std::move(c));
+    Step c{f.bits - 1, f.cell * 2, half(f.ground), half(f.keep), half(f.hard), half(f.rain), half(f.thirst), half(f.buried), half(f.storm), f.stack.empty() ? f.stack : half(f.stack), f.solid.empty() ? f.solid : half(f.solid), gather(f.inflow), gather(f.brought), gather(f.upstream), lowest(f.bed), f.other.empty() ? f.other : half(f.other), f.moves.empty() ? f.moves : half(f.moves), wider_course(f.course, f.bits), lowest(f.old_bed), first_of(f.piece), gather(f.passing), gather(f.passing_load), gather(f.passing_area)}; in.push_back(std::move(c));
   }
   std::vector<uint8_t> today; std::unique_ptr<Land> land; Floats moved_e, moved_n, piece, since_e, since_n; const double begun = omp_get_wtime(); double years = rules.years; int steps = rules.steps;
   while (!in.empty()) {
@@ -792,7 +833,8 @@ void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
       piece = now.piece, since_e.assign(n, 0), since_n.assign(n, 0), land = std::move(next), years = rules.years / 5, steps = std::max(10, rules.steps / 3); continue;
     }
     // Straight valleys are a trace of the wide cells: at each finer level the land bends a little, and rock and big shape move along
-    const Floats easy = around(s, now.keep, 20); auto bent = [&](I i, int seed) { const double wide = 2 * now.cell; return wide * (1.6 * s.patch(i, 18 * wide, seed) + 1.2 * s.patch(i, 7 * wide, seed + 1) + 0.5 * s.patch(i, 3.3 * wide, seed + 4)); };
+    Floats fixed = now.keep; if (!now.course.empty()) s.each([&](I i) { if (std::bit_cast<I>(now.course[i]) != i) fixed[i] = 12; });
+    const Floats easy = around(s, std::move(fixed), 20); auto bent = [&](I i, int seed) { const double wide = 2 * now.cell; return wide * (1.6 * s.patch(i, 18 * wide, seed) + 1.2 * s.patch(i, 7 * wide, seed + 1) + 0.5 * s.patch(i, 3.3 * wide, seed + 4)); };
     auto at = [&](const Floats& v, int64_t m, I i, double x, double y) {  // v at a place of the face of cell i, x and y in cells of a face m wide
       if (window.whole) { const int64_t a = int64_t(std::floor(x)), b = int64_t(std::floor(y)); const double u = x - double(a), w = y - double(b); const int face = int(int64_t(i) / side / side); auto q = [&](int64_t c, int64_t d) { const Cell e = wrap(m, {face, c, d}); return double(v[size_t((e.face * m + e.y) * m + e.x)]); }; return (1 - w) * ((1 - u) * q(a, b) + u * q(a + 1, b)) + w * ((1 - u) * q(a, b + 1) + u * q(a + 1, b + 1)); }
       x = std::clamp(x, 0.0, m - 1.001), y = std::clamp(y, 0.0, m - 1.001); const int64_t a = int64_t(x), b = int64_t(y); const double u = x - double(a), w = y - double(b); const float* q = &v[size_t(b * m + a)];
@@ -848,7 +890,7 @@ void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
       });
     }
     s.each([&](I i) { const int64_t x = i & (side - 1), y = i >> now.bits; if (!shore[i] && ((moves.empty() && now.keep[i] >= 0.5f) || (!now.other.empty() && now.other[i] >= 0.5f) || (inner && !l.inflow.empty() && (x == 0 || y == 0 || x == side - 1 || y == side - 1)))) l.sea[i] = 2, l.z[i] = now.ground[i]; });  // water leaves a square inside a larger one over its edge
-    if (!moves.empty()) { l.held.assign(n, 1e9f); s.each([&](I i) { if (l.sea[i] == 0 && now.keep[i] >= 0.5f) l.held[i] = now.ground[i]; }), l.hold(); }
+    if (!moves.empty()) { l.held.assign(n, 1e9f); s.each([&](I i) { if (l.sea[i] == 0 && now.keep[i] >= 0.5f) l.held[i] = now.old_bed.empty() ? now.ground[i] : std::min(now.ground[i], now.old_bed[i]); }), l.hold(); }
     const bool finished = in.empty() && !done.empty(); if (finished) s.each([&](I i) { if (done[i] < 1e9f && !l.own(i)) l.sea[i] = done[i] > 0 ? 2 : 1, l.z[i] = done[i]; });  // the pieces before this one lie as they are
     if (!l.side.empty() && !l.inflow.empty()) for (I i = 0; i < n; i++) if (l.inflow[i] > 0 && (!l.own(i) || l.sea[i])) {  // the border lay a little elsewhere on wider cells: the river comes in at the lowest place near by
       const int64_t x = i & (side - 1), y = i >> now.bits; I best = NONE; for (int64_t far = 1; far <= 24 && best == NONE; far++) for (int64_t v = std::max<int64_t>(0, y - far); v <= std::min(side - 1, y + far); v++) for (int64_t u = std::max<int64_t>(0, x - far); u <= std::min(side - 1, x + far); u++) if (const I j = I(v * side + u); std::max(std::llabs(u - x), std::llabs(v - y)) == far && l.own(j) && !l.sea[j] && (best == NONE || l.z[j] < l.z[best])) best = j;
@@ -859,10 +901,12 @@ void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
       for (I i = 0; i < n; i++) if (now.passing[i] > 0) { I best = NONE; const int64_t x = i & (side - 1), y = i >> now.bits, far = 1 + std::llround(4000 / now.cell); for (int64_t v = std::max<int64_t>(0, y - far); v <= std::min(side - 1, y + far); v++) for (int64_t u = std::max<int64_t>(0, x - far); u <= std::min(side - 1, x + far); u++) if (const I j = I(v * side + u); !l.own(j) && !l.sea[j] && (best == NONE || l.z[j] < l.z[best])) best = j;
         if (best != NONE) l.inflow[best] += now.passing[i], l.brought[best] += now.passing_load[i], l.upstream[best] += now.passing_area[i]; }
     }
-    const double dt = years / steps; l.runoff_mean = LAND_RUNOFF;
+    l.runoff_mean = LAND_RUNOFF, l.take_course(now.course); const double dt = years / steps;
     for (int k = 0; k < steps; k++) {
       const Floats at = mean(l.z, wide, reach); s.each([&](I i) { rise[i] = l.sea[i] || shore[i] ? 0 : float(std::clamp(double(country[i]) - at[i], 0.0, rules.push * dt)); l.z[i] += rise[i]; l.uplift[i] = float(rise[i] / dt); });
       if (!l.held.empty() && (k == 0 || k == steps / 2)) s.each([&](I i) { if (!l.sea[i]) l.z[i] = std::max(0.5f, now.ground[i] + (l.z[i] - now.ground[i]) * std::min(1.f, PLACE_SIDE * now.moves[i])); }), l.hold();  // round ground that stays the land passes over into the new, and water goes on shaping it
+      if (k == 0 || k == steps / 2) l.lose_heads();
+      l.keep_course(), l.cut_course(k == 0 || k == steps - 1);  // as fast as the land rises
       l.flood_sea(false); if (k == 0 || k == steps / 2) l.open_ways(now.moves); else l.drain();
       l.gather_flow(); if (k >= steps / 2) l.widen(around(s, l.z, std::max(1, int(300 / now.cell))), around(s, l.hard, std::max(1, int(300 / now.cell))));
       l.hold(), l.lay_bare(k, now.cell);
@@ -893,12 +937,12 @@ void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
   if (!done.empty() && !land->inflow.empty()) land->s.each([&](I i) { if (land->inflow[i] <= 0) return; I nb[8]; land->s.near(i, nb); for (I j : nb) if (j != NONE && !land->own(j) && done[j] < 1e9f) land->z[i] = std::min(land->z[i], std::max(done[j], 0.1f)); });  // a river does not come in uphill
   land->drain(), land->gather_flow(), land->even_out(cell), land->widen(around(land->s, land->z, std::max(1, int(300 / cell))), around(land->s, land->hard, std::max(1, int(300 / cell)))), land->slide(1, 30), land->soak(2000);
   if (!moves.empty()) {  // round ground that stays the new land passes over into the old
-    const Floats& old = fields["ground"]; land->s.each([&](I i) { land->held[i] = moves[i] <= 0 && land->sea[i] != 2 ? old[i] : 1e9f; if (land->sea[i] == 2 || moves[i] * PLACE_SIDE >= 1) return; land->z[i] = old[i] + (land->z[i] - old[i]) * PLACE_SIDE * moves[i]; if (land->z[i] > 0) land->sea[i] = 0; }); land->flood_sea(false);
-    land->open_ways(moves), land->slide(1, 30), land->hold(), land->open_ways(moves);
+    const Floats &old = fields["ground"], &bed = fields["old_bed"]; land->s.each([&](I i) { land->held[i] = moves[i] <= 0 && land->sea[i] != 2 ? bed.empty() ? old[i] : std::min(old[i], bed[i]) : 1e9f; if (land->sea[i] == 2 || moves[i] * PLACE_SIDE >= 1) return; land->z[i] = old[i] + (land->z[i] - old[i]) * PLACE_SIDE * moves[i]; if (land->z[i] > 0) land->sea[i] = 0; }); land->flood_sea(false);
+    land->lose_heads(), land->cut_course(), land->open_ways(moves), land->slide(1, 30), land->hold(), land->cut_course(true), land->open_ways(moves);
   }
   land->drain(), land->gather_flow();
   silt_up(), land->hold(), land->open_ways(moves), land->gather_flow();  // the floors were dented by their rivers
-  fields["piece"] = piece;
+  fields["piece"] = piece; const Floats given = have("ground");
   write([&](const char* name) { Floats& f = fields[name]; f.resize(land->cells()); return std::span<float>(f); }, *land, years);
   { const Floats &flow = fields["discharge"]; Floats& water = fields["water"]; land->s.each([&](I i) { if (!land->sea[i] && width(flow[i], rules.gravity) > 0.3 * cell) water[i] = std::max(water[i], float(depth(flow[i], rules.gravity))); }); }  // rivers wide enough to be seen
   if (Floats &e = fields["shift_e"], &n = fields["shift_n"]; e.size() == land->cells() && !inner) {  // where the rock of each place comes from in all
@@ -915,12 +959,16 @@ void rivers(Fields& fields, const Window& window, const ValleyRules& rules) {
     const V3 off = s.to_middle(i); const double x = dot(off, e) * R, y = dot(off, north) * R;
     middle[i] = float(std::clamp(point[i] + (x * (xz * yy - yz * xy) + y * (yz * xx - xz * xy)) / d, land->z[i] > 0 ? std::max(low, 0.1) : low, high));
   });
-  // A cell holds the mean of its area, not one point of it. Beds of streams stay
+  // A cell holds the mean of its area, not one point of it. Beds of streams stay, but where a cell is wider than a gorge it holds the walls and part of the land above them too. river_height keeps the bed
   const Floats& area = fields["catchment"];
   s.each([&](I i) {
-    ground[i] = middle[i]; if (land->sea[i] || land->stays(i)) return;
+    ground[i] = land->stays(i) ? given[i] : middle[i]; if (land->sea[i] || land->stays(i)) return;
     I nb[8]; s.near(i, nb); double sum = 4 * middle[i], all = 4; for (int k = 0; k < 8; k++) if (nb[k] != NONE && !land->sea[nb[k]]) { const double w = k & 1 ? 1 : 2; sum += w * middle[nb[k]], all += w; }
-    ground[i] += float((sum / all - middle[i]) * std::exp(-std::exp2(double(area[i])) / (16 * cell * cell)));
+    const double by_river = stream(std::exp2(double(area[i])), cell); ground[i] += float((sum / all - middle[i]) * (1 - by_river)); if (cell < WIDE_CELL || land->lake[i] > land->z[i]) return;
+    double rim = 0, much = 0; for (I j : nb) if (j != NONE && !land->sea[j]) { const double w = 1 - stream(std::exp2(double(area[j])), cell) + 1e-3; rim += w * middle[j], much += w; }
+    const double high = much > 0 ? rim / much - middle[i] : 0; if (high <= 0) return;
+    const double floor = 0.5 * floor_width(std::exp2(double(area[i])), land->hard[i]) * GORGE / (GORGE + (land->sinks.empty() ? 0 : land->sinks[i])), side = std::max(0.0, 0.5 * cell - floor), steep = REST * 0.9, up = std::min(side, high / steep);  // floor, walls up to the rim, then level land
+    ground[i] += float(by_river * (steep * up * up / 2 + high * (side - up)) / (0.5 * cell));
   });
 }
 }  // namespace cw

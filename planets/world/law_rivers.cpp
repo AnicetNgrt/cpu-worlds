@@ -17,6 +17,10 @@ void run_rivers(Piece& p, const Facts& f) {
   std::vector<int64_t> rim; std::vector<uint8_t> near(all); for (int64_t i = 0; i < p.cells; i++) if (p.part[size_t(i)] == MINE) near[size_t(i)] = 1, rim.push_back(i);
   for (int ring = 0; ring < STRIP_WIDE; ring++) { std::vector<int64_t> next; int64_t to[8]; for (const int64_t i : rim) { p.near(i, to); for (const int64_t j : to) if (j >= 0 && !near[size_t(j)]) near[size_t(j)] = 1, next.push_back(j); } rim.swap(next); }
   for (size_t i = 0; i < all; i++) { const int64_t x = int64_t(i) % p.side, y = int64_t(i) / p.side; keep[i] = open[i] <= 0; other[i] = !near[i] || (!p.whole && (x == 0 || y == 0 || x == p.side - 1 || y == p.side - 1)); }
+  if (p.has("old_way")) {  // courses that rivers keep because places live from them
+    const Floats& way = p.in("old_way"); auto& to = v["old_to"]; to.resize(all); v["old_bed"] = p.in("old_bed"); for (float& z : v["old_bed"]) if (z == 0) z = 1e5f; int64_t near[8];
+    for (size_t i = 0; i < all; i++) { int64_t next = int64_t(i); if (way[i] > 0 && p.at(next) >= 0) { const int64_t there = p.grid.neighbour(p.at(next), int(way[i]) - 1); p.near(next, near); for (const int64_t d : near) if (d >= 0 && p.at(d) == there) next = d; } to[i] = std::bit_cast<float>(uint32_t(next)); }
+  }
   Window window{p.bits, cell, &p.grid, p.corner, p.whole};
   if (std::ranges::count(p.part, LOOK) > 0) { v["piece"] = p.in("piece"); const Floats& before = p.in("before", 0); for (size_t i = 0; i < all; i++) if (const float who = v["piece"][i]; p.part[i] == MINE) window.piece = who; else if (before[i] < 0 && std::ranges::count(window.below, who) == 0) window.below.push_back(who); }
   for (const char* name : {"inflow", "inflow_load", "inflow_area", "done"}) if (p.has(name)) v[name] = p.in(name);
@@ -25,6 +29,7 @@ void run_rivers(Piece& p, const Facts& f) {
     for (auto [to, name] : {std::pair{"start", "ground"}, {"start_loose", "loose"}, {"start_shift_e", "shift_e"}, {"start_shift_n", "shift_n"}}) v[to] = wide.in(name);
     const auto over = [&](size_t i) { const int64_t k = int64_t(i), row = k / p.side; return size_t((p.whole ? row / p.side * wide.side * wide.side : 0) + (row % p.side >> up) * wide.side + (k % p.side >> up)); };
     const Floats& bed = wide.has("river_height") ? wide.in("river_height") : v["start"]; for (size_t i = 0; i < all; i++) if (other[i] > 0 && open[i] > 0) v["ground"][i] = bed[over(i)];  // another piece's land; its rivers keep their beds
+    if (wide.has("river_height") && wide.has("catchment")) { const Floats& area = wide.in("catchment"); auto& land = v["start"]; for (size_t i = 0; i < land.size(); i++) if (land[i] > 0 && bed[i] > 0) land[i] += (bed[i] - land[i]) * float(river::stream(std::exp2(double(area[i])), std::sqrt(wide.area(int64_t(i))))); }  // a wide cell holds the mean of a gorge and its rim: here the river goes on from its bed
     if (!p.whole) {
       const Floats &way = wide.in("drains_to"); v["start_flow"] = wide.in("discharge"); auto &to = v["start_to"], &whose = v["start_piece"]; to.assign(size_t(wide.cells), -1), whose.assign(size_t(wide.cells), 0); int64_t near[8];
       for (int64_t c = 0; c < wide.cells; c++) { const size_t k = size_t(c); if (!v["piece"].empty()) whose[k] = v["piece"][size_t((c / wide.side << up) * p.side + (c % wide.side << up))]; if (wide.at(c) < 0 || way[k] >= 8) continue; const int64_t next = wide.grid.neighbour(wide.at(c), int(way[k])); wide.near(c, near); for (const int64_t d : near) if (d >= 0 && wide.at(d) == next) to[k] = float(d); }

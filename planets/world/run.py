@@ -22,7 +22,7 @@ class Law:
 
 LAWS = [  # nature's order. {d} data, {p} planet, {l} level, {b} programs
     Law('bedrock', 'law_bedrock', 'plates', [], PIECE_LAWS['bedrock']['writes'], '{b}/law_bedrock {d} {p} {l} -1 0 0 0', squares=True, files=PIECE_LAWS['bedrock']['files']),
-    Law('given', 'given', 'plates', [], ['live_ground', 'held'], '{b}/given {d} {l} {places}', fine='too'),
+    Law('given', 'given', 'plates', [], ['live_ground', 'held', 'old_way', 'old_bed'], '{b}/given {d} {l} {places}', fine='too'),
     Law('start', 'law_start', 'plates', ['ground_before_rivers', 'live_ground', 'held'], ['ground_start', 'free', 'ground', 'water', 'ice'], '{b}/law_start {d} {p} {l} -1 0 0 0'),
     Law('impacts', 'cinder', 'scarred', [], ['ground', 'impacts', 'dust_age', 'surface_age', 'rock', 'loose', 'grain', 'sorting', 'roundness'], '{b}/cinder {d} {l}'),
     Law('shell', 'glacia', 'shell', [], ['ground', 'ice'], '{b}/glacia {d} {l}', levels=[WIDE]),
