@@ -3,10 +3,10 @@
 Goes through all 51 places, on foot and by picture, and says for each: better, same or worse than the version before. For every landing that moves ground or towns. Runs on a VM with 16 cores and 32 GB, with the live game's data in `~/cpuw-data`, numpy and pillow.
 
 ```sh
-check/walk/walk.py build ~/before/game ~/built/before     # once for each version, 4 minutes: the ground for the feet, the renderer with distances, all from that version's source
+check/walk/walk.py build ~/before/game ~/built/before     # once for each version, 2 to 4 minutes: the ground for the feet, the renderer with distances, all from that version's source
 check/walk/walk.py build ~/after/game ~/built/after
 check/walk/walk.py run ~/before/game ~/built/before ~/walk/before
-check/walk/walk.py run ~/after/game ~/built/after ~/walk/after           # or only some: ... rim-city gorge
+check/walk/walk.py run ~/after/game ~/built/after ~/walk/after           # 7 minutes. Or only some: ... rim-city gorge
 check/walk/walk.py compare ~/walk/before ~/walk/after                    # ends with 1 if a place is worse
 check/walk/walk.py show ~/walk/after                                     # what is wrong in one version, worst first
 ```

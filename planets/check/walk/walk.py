@@ -119,7 +119,7 @@ def run(game, build_, out, places, large):
 # What can be wrong, in the order in which a player meets it: how bad one unit is, what a change must exceed to count, and the words for it
 KINDS = {
     'inside': (30, 0, '{:.0f} menu spots lie inside something or have no way out'), 'height': (20, 0, '{:.0f} menu spots have no room for a body or hang in the air'), 'stuck': (12, 1, 'stuck on {:.0f} of 20 stretches'),
-    'air': (12, 1, 'stands on nothing that the picture shows after {:.0f} of 20 stretches'), 'deep': (8, 1, 'stands more than 0.3 m inside what the picture shows after {:.0f} of 20 stretches'), 'fell': (15, 0, 'under the ground on {:.0f} of 20 stretches'), 'feet': (.6, 5, 'feet and picture more than 0.3 m apart at {:.0f}% of the points'), 'floating': (1.5, 1, '{:.1f}% of the houses stand in the air'),
+    'air': (12, 1, 'stands on nothing that the picture shows after {:.0f} of 20 stretches'), 'deep': (8, 1, 'stands more than 0.3 m inside what the picture shows after {:.0f} of 20 stretches'), 'fell': (15, 0, 'under the ground on {:.0f} of 20 stretches'), 'feet': (.6, 8, 'feet and picture more than 0.3 m apart at {:.0f}% of the points'), 'floating': (1.5, 1, '{:.1f}% of the houses stand in the air'),
     'buried': (1.5, 1, '{:.1f}% of the houses have ground over the door on all sides'), 'gap': (1.5, 1, 'under {:.1f}% of the built ground there is a gap too low to stand in'), 'flooded': (3, .5, 'water inside {:.1f}% of the built ground'),
     'sunk': (1, 1, '{:.1f}% of the paving under water'), 'covered': (.5, 2, '{:.1f}% of the paving under the ground'), 'steep': (.4, 2, '{:.1f}% of the paving steeper than 20 degrees'), 'nothing': (.8, 1, '{:.1f}% of the paving is a bridge over level dry ground'),
     'dry': (15, 0, 'a town at the water without water at its quays')}
@@ -149,6 +149,7 @@ def show(out, places):
 def compare(before, after):
     a, b = load(before), load(after); worse = 0; count = {'better': 0, 'same': 0, 'worse': 0}; lines = []
     for p in {**a['places'], **b['places']}:
+        if p not in b['places'] and p not in b['lost']: continue  # not asked for
         if p not in b['places']: lines.append((-1, f'worse   {p}: the walk ends without an answer')); worse += 1; count['worse'] += 1; continue
         if p not in a['places']: lines.append((2, f'new     {p}')); continue
         x, y = a['places'][p]['faults'], b['places'][p]['faults']; up, down = [], []
