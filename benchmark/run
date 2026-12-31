@@ -4,11 +4,12 @@
 It runs on one computer all the time and starts again after any error. contracts/release.md says what it does: a version of the game
 is flown once before players get it, and the round of runs belongs to the version that players have. Every language is built for that
 version from ports/ of main. It starts VMs as long as work waits and puts new ones in the place of those that end.
+A VM whose worker never asked for work is deleted after 5 minutes.
 CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are there go on until no run is left, and end by their time
 limit in any case.
 A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
 """
-import base64, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
+import base64, calendar, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -18,6 +19,7 @@ TRIAL = os.environ.get('CPUW_TRIAL')
 JOB = f'bench-trial-{TRIAL}' if TRIAL else 'bench-worker'  # the label of its VMs
 STEPS = [n for n in (100, 200, 400) if n < MOST] + [MOST]  # it goes to the next one after 3 minutes with most VMs at work
 LATE = 300  # seconds that too few VMs may work until the page shows an alarm
+MUTE = 300  # seconds that a new VM has until its worker asks for work
 HARM = 5  # when the game's own VMs lose this many points more of their time to their hosts than before, we go one step down
 DRAWN = ['game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]  # what a picture is made of. line.py has the same for each program
 IMAGE = 'cpuw-bench-new'  # made from BENCH_IMAGE_VM by Releases.image(). Ubuntu with ffmpeg, numpy, the game's maps and the shapes that its towns make from them. A VM fetches what is new
@@ -265,10 +267,10 @@ class Releases:
         self.begin('image', self.image, private, sha)
 
     def image(self, private, sha):
-        """New VMs come with the maps and the C++ programs of the newest version and of the round. Not with maps above 1 GB: other VMs give those faster than the disk of a new VM comes."""
+        """New VMs come with the maps and the C++ programs of the newest version and of the round."""
         vm, queue = private['BENCH_IMAGE_VM'], private['BENCH_VM']
         keep = {sha, line(private, 'state')['round']['program']}
-        names = boat('ssh', queue, "cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t.get('ahead', t['round']), t['round']) for r in json.load(open('programs/' + d['data'])) if r[1] < 1 << 30))\" | LC_ALL=C sort -u | tee image.txt")
+        names = boat('ssh', queue, "cd bench && python3 -c \"import json; t = json.load(open('tools.json')); print('\\n'.join('data/' + r[0] for d in (t.get('ahead', t['round']), t['round']) for r in json.load(open('programs/' + d['data']))))\" | LC_ALL=C sort -u | tee image.txt")
         boat('ssh', queue, f"cd bench && rsync -a --files-from=image.txt -e 'ssh -i ~/.ssh/bench -o StrictHostKeyChecking=accept-new -o BatchMode=yes' ./ 'user@[{address(vm)}]:bench-data/' && rsync -a -e 'ssh -i ~/.ssh/bench -o BatchMode=yes' {' '.join(f'programs/{p}' for p in keep)} 'user@[{address(vm)}]:kept/'")
         boat('ssh', vm, "cat > image.txt; cd bench-data && find data -type f | LC_ALL=C sort | LC_ALL=C comm -23 - ../image.txt | xargs -d '\\n' -r rm", input=names)  # what neither version reads
         boat('ssh', vm, 'cd kept && for p in ' + ' '.join(sorted(keep)) + '; do [ -d programs-$p ] || { mkdir -p new && tar xf $p -C new && mv new programs-$p; }; rm $p; done; '
@@ -310,7 +312,7 @@ class Keeper:
 
     def __init__(self):
         self.step, self.since, self.quiet, self.low, self.told = len(STEPS) - 1, 0, None, 0, ''  # quiet: stolen() without us; low: since when too few VMs work
-        self.made, self.away, self.hosts = [], {}, set()
+        self.made, self.away, self.hosts, self.mute = [], {}, set(), set()  # mute: whose worker never asked for work
 
     def turn(self):
         private = settings()
@@ -320,7 +322,9 @@ class Keeper:
         broken = [v for v in there if v['state'] == 'error']
         if broken:
             print(f"Boat gave up {len(broken)} VMs: {broken[0]['error'] or broken[0]['healthReason']}", flush=True)
-        over = [v for v in there if v['subdomain'] in now['gone']] + broken  # switched off already, but they stay until they are deleted
+        mute = [v for v in there if v not in broken and v['subdomain'] not in now['known'] and time.time() - calendar.timegm(time.strptime(v['createdAt'][:19], '%Y-%m-%dT%H:%M:%S')) > MUTE and v['id'] not in self.mute]
+        self.mute.update(v['id'] for v in mute)
+        over = [v for v in there if v['subdomain'] in now['gone'] or v['id'] in self.mute] + broken  # switched off already, but they stay until they are deleted
         apart = guarded(everyone, private)
         near = [v for v in there if v['ip'] and host(v) in apart and v['id'] not in self.away]
         if near + broken:
@@ -342,7 +346,7 @@ class Keeper:
             self.made.append((time.time(), need))
             new(need, private)
         print(f"{time.strftime('%H:%M:%S', time.gmtime())} {now['done']} done, {now['running']} running, {now['waiting']} waiting, {now['ahead']} of a check, {now['failed']} failed, {now['rate']} a minute, of {now['odd'][2]} C++ runs {now['odd'][1]} odd to the last bit and {now['odd'][0]} wrong, handed out and ended {now['handed']}, {now['dollars']} dollars, {round(len(stay) * 0.2, 1)} an hour, "
-              f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {need} asked for", flush=True)
+              f"{now['vms']} VMs at work of {len(stay)} on {len(placed)} hosts, wanted {most}, {len(self.hosts)} hosts so far, {len(self.away)} deleted from hosts of the game, {len(self.mute)} without a worker, {need} asked for; {now['fly']} VMs fly, first result after {now['first_s']} s, none in 10 minutes: {now['slow']}", flush=True)
         self.pace(private, now, most)
         return most
 

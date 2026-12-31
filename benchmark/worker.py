@@ -19,6 +19,7 @@ VM = socket.gethostname()
 NOTES = 20  # lines of one flight that are kept
 CODE = hashlib.sha256(open(__file__, 'rb').read()).hexdigest()
 near = threading.local()  # one open connection per thread
+step, coming = 'work', set()  # what this VM waits for or does, and the maps that come just now: the queue says it of VMs that give no result
 gone = False  # the queue did not answer for PATIENCE seconds
 
 
@@ -93,6 +94,8 @@ def same(path, sha):
 
 
 sure = set()  # maps that were compared already
+WHOLE = 50 << 20  # bytes. A bigger map never comes as it is over the queue's link: 180 VMs that each fetched one of 3.8 GB got 1 MB/s
+holds = {}  # {path: a lock}: two lists are checked at once, and a map that both lack comes once
 few = threading.Semaphore(2)  # maps fetched at once: 380 VMs with 32 each brought the queue's link from 190 to 8 MB/s
 checks = {}  # {list: the check of its maps, which goes on beside the first start}
 beginning = threading.Lock()  # for `checks`
@@ -121,6 +124,8 @@ def passed(name, use):
     file, bad, until = f'{KEEP}/patches/{name}', None, time.time() + PATIENCE
     while time.time() < until and not gone:
         said = say('/pass', name=name, address=address, bad=bad)
+        if 'none' in said:  # the queue has no such patch
+            return False
         if 'from' not in said:
             time.sleep(said.get('wait', 1))
             continue
@@ -157,20 +162,31 @@ def patched(sha, path, old_path, old):
 def maps(list):
     """Makes this VM's maps those of the list, compared byte for byte. True if one was not right."""
     def one(path, size, sha, older):
-        if (path, sha) in sure or os.path.exists(path) and same(path, sha):
+        with holds.setdefault(path, threading.Lock()):
+            if (path, sha) in sure or os.path.exists(path) and same(path, sha):
+                sure.add((path, sha))
+                return False
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with few:
+                coming.add(os.path.basename(path))
+                try:
+                    fetch(path, size, sha, older)
+                finally:
+                    coming.discard(os.path.basename(path))
             sure.add((path, sha))
-            return False
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with few:
-            if not (older and patched(sha, path, *older)):
-                data = ask(f'/data/{sha}', sense=whole(sha))
-                if data is None:
-                    raise RuntimeError(f'{path} is not the map that the game uses')
-                with open(path + '.new', 'wb') as f:
-                    f.write(data)
-                os.rename(path + '.new', path)
-        sure.add((path, sha))
-        return True
+            return True
+
+    def fetch(path, size, sha, older):
+        if older and patched(sha, path, *older) or size > WHOLE and patched(sha, path, '', '0'):
+            return
+        if size > WHOLE:
+            raise RuntimeError(f'{path}: {size >> 20} MB, and no VM gives it packed')
+        data = ask(f'/data/{sha}', sense=whole(sha))
+        if data is None:
+            raise RuntimeError(f'{path} is not the map that the game uses')
+        with open(path + '.new', 'wb') as f:
+            f.write(data)
+        os.rename(path + '.new', path)
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
         return any([*pool.map(lambda row: one(*row), files(list))])
 
@@ -363,22 +379,25 @@ def compare(numbers, shown, job, run):
 
 def do(job):
     """Flies the job's flight in each of its languages, one after the other in the queue's order. False if the queue is gone."""
+    global step
     runs, film, shown, over = job['runs'], f'{KEEP}/film.mp4', f'{KEEP}/shown', threading.Event()
     left = list(runs)
 
     def still():  # tells the queue that this VM lives, until the job is over, and stops the players when the job's code is out of date
         no = 0
         while not over.wait(5):
-            no = 0 if prepare(say('/still', runs=left, code=CODE)).get('go') else no + 1
+            no = 0 if prepare(say('/still', runs=left, code=CODE, step=' '.join([step, *sorted(coming)[:1]] if step == 'maps' else [step]))).get('go') else no + 1
             if no == 2 and left and not over.is_set():  # one no may only mean that the result was faster than the question
                 for player in list(Player.all.values()):
                     player.it.kill()
     threading.Thread(target=still, daemon=True).start()
     try:
+        step = 'maps'
         right = check(job['data'])
         if not all(os.path.exists(path) and os.path.getsize(path) == size for path, size, *_ in files(job['data'])):
             right.result()  # players start beside the check only if every map is there with its right size
         beside = not right.done()
+        step = 'program'
         track = keep('tracks', runs[0]['track'])
         wanted = {run['program']: run for run in runs}
         for sha, player in list(Player.all.items()):
@@ -392,13 +411,16 @@ def do(job):
                     if not (track and folder):
                         return False
                     Player(sha, run['towns'], folder)
+            step = 'towns'
             for player in list(Player.all.values()):
                 player.wait()
+            step = 'maps'
             if not (right.result() and beside):
                 break
             beside = False  # a map was not right, and a player may have read it
             for player in list(Player.all.values()):
                 player.stop()
+        step = 'flight'
         for run in runs:
             start, timed, sent = time.time(), run['n'] >= 0, b''
             player = Player.all.get(run['program'])
@@ -416,6 +438,7 @@ def do(job):
             say('/result', job=job['job'], run=run, numbers={'error': why}, took=0)
     finally:
         over.set()
+        step = 'work'
     return not gone
 
 

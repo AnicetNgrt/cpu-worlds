@@ -54,6 +54,7 @@ RUNS = 10  # of each flight in each language
 BESIDE = 1000  # runs from this number on are C++ that flew beside another language, so that the two can be compared on one VM
 NOT_ITS_FAULT = (75, -9)  # how a player ends when its VM is at fault: 75 when the disk does not give a page (place-store.cpp), -9 when memory runs out or worker.py ends it
 SIGNALS = (-4, -6, -7, -8, -11)  # how it ends when the fault is its own: a crash
+SLOW = 600  # seconds after which a VM that never gave a result is counted as slow, with what it waits for
 LONG = 150  # seconds after which a flight of a check is also given to another VM
 CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 seconds, and getting towns ready takes up to 140: that is 6 minutes, with 50 it was 12
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
@@ -85,7 +86,7 @@ def database():
         create index if not exists run_state on run(state);
         create table if not exists result(at real, flight text, language text, n int, key text, vm text, took real, sent int, numbers text, job text);
         create index if not exists result_key on result(flight, language, key);
-        create table if not exists vm(name text primary key, first real, heard real, left real, started real, cpu text, host text, cores real, back int default 0, ahead text, checker int);
+        create table if not exists vm(name text primary key, first real, heard real, left real, started real, cpu text, host text, cores real, back int default 0, ahead text, checker int, step text, result real);
         create table if not exists unused(at real, flight text, language text, n int, key text, vm text, how text, numbers text);
         create table if not exists handed(job text, at real, flight text, language text, n int, vm text, ended real, how text);
         create index if not exists handed_job on handed(job);
@@ -385,6 +386,10 @@ def state(db):
     now = time.time()
     vms = db.execute('select count(*) from vm where left is null and heard > ?', (now - SILENT,)).fetchone()[0]
     gone = [r[0] for r in db.execute('select name from vm where left > ?', (now - 7200,))]
+    known = [r[0] for r in db.execute('select name from vm where first > ?', (now - 11400,))]  # whose worker.py has asked for work, see Keeper in benchmark/run
+    fly = db.execute("select count(*) from vm where step='flight' and left is null and heard > ?", (now - SILENT,)).fetchone()[0]
+    slow = dict(db.execute('select step, count(*) from vm where result is null and first < ? and left is null and heard > ? group by step order by 2 desc', (now - SLOW, now - SILENT)).fetchall())
+    firsts = sorted(r - s for r, s in db.execute('select result, coalesce(started, first) from vm where result > ?', (now - 900,)))
     repeated = db.execute(f'''select (select count(*) from unused join run using(flight, language, n, key) where how='stolen')
         + (select count(*) from result where n >= {BESIDE} and key in (select key from run))''').fetchone()[0]
     about = tools().get('round', {})
@@ -395,7 +400,7 @@ def state(db):
     wrong = db.execute(f"select count(*) from unused where how='wrong' and {OF_ROUND}").fetchone()[0]
     right_, odd = db.execute(f"select count(*), coalesce(sum(json_extract(numbers, '$.marks') != json_extract(numbers, '$.against')), 0) from result where {OF_ROUND}").fetchone()
     asked, last = (t or 0 for t in db.execute('select max(asked), max(coalesce(answered, asked)) from version').fetchone())
-    return {'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
+    return {'known': known, 'fly': fly, 'slow': slow, 'first_s': round(firsts[len(firsts) // 2]) if firsts else None, 'least': CHECKERS if ahead or last > now - SOON else WARM if asked > now - STAY else 0, 'rate': round(rate, 1), 'brake': brake(db), 'odd': [wrong, wrong + odd, wrong + right_], 'ahead': ahead, 'gone': gone, 'repeated': repeated, 'waiting': s.get('waiting', 0), 'running': s.get('running', 0), 'done': s.get('done', 0), 'failed': s.get('failed', 0), 'vms': vms, 'work_s': round(left),
             'left_s': round(left / vms) if vms else None, 'handed': how, 'dollars': round(hours * PRICE, 2), 'round': about}
 
 
@@ -659,6 +664,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
     lock = threading.Lock()
     db = None
     passing, have, here = threading.Lock(), {}, ''  # have: {patch or program: {address of who has it: {VM that takes it from there now: since when}}}
+    packing = set()  # what packed() makes just now
     last = since = 0  # when a VM was last heard, and since when there was no pause of all of them: that is a fault of the queue or its link, and no VM is lost by it
 
     def log_message(self, *a):
@@ -740,9 +746,30 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 raise
         self.answer(reply)
 
+    def packed(self, name):
+        """Packs a map that a VM lacks and no list names a patch for. False if there is no such map."""
+        sha, _, from_ = name.partition('-')
+        with open(f'{HOME}/data.json') as f:
+            map_ = json.load(f).get(sha)
+        if from_ != '0' or not map_:
+            return False
+        path = f'{HOME}/patches/{name}'
+
+        def pack():
+            print(f'{map_} is packed: a VM lacks it, and no list of maps names a patch for it', flush=True)
+            subprocess.run(['nice', 'zstd', '-q', '-f', '-T0', '-3', f'{HOME}/data/{map_}', '-o', path + '.one'], check=True)
+            os.rename(path + '.one', path)
+            Queue.packing.discard(name)
+        if name not in Queue.packing:
+            Queue.packing.add(name)
+            threading.Thread(target=pack, daemon=True).start()
+        return True
+
     def giver(self, say, now):
         """Who gives this patch or program to the VM that asks: the queue's VM or another one that has it, each to two at once. So those that have it double with every copy."""
         with Queue.passing:
+            if not any(os.path.exists(f"{HOME}/{folder}/{say['name']}") for folder in ('patches', 'programs')):
+                return {'wait': 2} if self.packed(say['name']) else {'none': True}
             have = Queue.have.setdefault(say['name'], {Queue.here: {}})
             for taking in have.values():
                 for vm in [vm for vm, since in taking.items() if vm == say['vm'] or since < now - 300]:
@@ -772,6 +799,10 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if self.path != '/result' and db.execute('select 1 from vm where name=? and back=2', (vm,)).fetchone():  # see back()
             db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
+        if self.path == '/result':
+            db.execute('update vm set result=coalesce(result, ?) where name=?', (now, vm))
+        else:
+            db.execute('update vm set step=? where name=?', (say.get('step', 'work'), vm))
         checker = self.checker(db, vm, now)
         said = self.ahead(db, vm, checker, now) if say.get('code') == tools()['worker'] else {}  # an older worker.py may not know how to fetch it
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
