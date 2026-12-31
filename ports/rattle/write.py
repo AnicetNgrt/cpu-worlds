@@ -1251,6 +1251,8 @@ class Program:
     """All functions that C++ can reach, and which of them are the same."""
 
     def __init__(self, names, texts):
+        # What several units share stands in the first of them. The scene changes most, and all that call into it are compiled again.
+        names = sorted(names, key=lambda n: n in ('player', 'scene'))
         jobs, self.units, self.text, self.all = [], names, {}, {}
         with concurrent.futures.ThreadPoolExecutor() as pool:
             self.short = {f: what for found in pool.map(short, names) for f, what in found.items()}
