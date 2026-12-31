@@ -380,7 +380,8 @@ def checks(db):
         if answered != v['answered']:
             price = cost(db, v)
             db.execute('update version set answered=?, cost=? where id=?', (answered, json.dumps(price), v['id']))
-        out.append({'commit': v['name'], 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died if no else [], 'once': [] if no else died, 'notes': notes(db, v['id']), 'cost': price, 'asked': v['asked'], 'began': v['began'],
+        lists = f"{HOME}/sheets/{v['name']}/lists.json"  # from sheets.py
+        out.append({'commit': v['name'], 'against': v['against'], 'pictures': json.load(open(lists)) if os.path.exists(lists) else None, 'passed': False if no else True if flown == len(states) else None, 'flown': flown, 'of': len(states), 'died': died if no else [], 'once': [] if no else died, 'notes': notes(db, v['id']), 'cost': price, 'asked': v['asked'], 'began': v['began'],
                     'answered': answered, 'program': v['program'], 'code': v['code'], 'committed': v['committed']})
     return out
 
@@ -769,7 +770,11 @@ class Queue(http.server.BaseHTTPRequestHandler):
         self.answer({'error': 'nothing here'}, 404)
 
     def do_POST(self):
-        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        long = int(self.headers.get('Content-Length', 0))
+        body = self.rfile.read(long)
+        if len(body) != long:  # the link broke. The VM sends it again
+            self.close_connection = True
+            return
         head, _, video = body.partition(b'\n')
         say = json.loads(head)
         now = time.time()
@@ -945,7 +950,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
                 return {}
             if states != ['done']:
                 slow = (me['cores'] or 0) < 0.9 or ' family 26 ' not in (me['cpu'] or '')  # these only when nobody better came for a minute
-                if slow and now < next_['at'] + 60 or db.execute('select count(*) from vm where (ahead=? or checker=1) and left is null and heard > ?', (next_['commit'], now - SILENT)).fetchone()[0] >= CHECKERS:
+                if slow and now < next_['at'] + 60 or db.execute("select count(*) from vm where (ahead=? or checker=1) and left is null and heard > ? and not (? and name in (select vm from handed where ended is null and language != 'check'))", (next_['commit'], now - SILENT, next_['program'] is not None)).fetchone()[0] >= CHECKERS:  # once it can be flown, those that are still busy with a run do not count
                     return {}
             db.execute('update vm set ahead=? where name=?', (next_['commit'], vm))
         return {'ahead': next_}
