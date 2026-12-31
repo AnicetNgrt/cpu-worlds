@@ -4,6 +4,12 @@ One runner makes the land of every world by the same laws: the whole globe at 2 
 
 - [`../worlds.def`](../worlds.def): the physical facts, one line for each world. A law reads its numbers there through [`facts.hpp`](facts.hpp) and asks what follows from them (`rains()`, `blows()`, `shell()`, `scarred()`, `erupts()`), never which world it is.
 - [`piece.hpp`](piece.hpp): the square window of the cube grid that every law works on. A law is `void law(Piece& p, const Facts& f)`.
+- [`run.py`](run.py): every law in nature's order on one world, first the whole globe at 7.7 km, then finer. A law whose facts do not hold is skipped, and a law runs again only when its program, its facts or what it reads has changed. `<level>/laws/<law>.json` holds the sums, the time, the memory and the size on disk. After each level it checks the land and draws the globe and three maps, in `<level>/check/`.
+- [`cut.cpp`](cut.cpp): cuts the land into pieces of whole catchments, 4096 cells a side. A river that is too large is cut at a cell; its upper part runs first and hands over its water, mud and area.
+- [`hand_out.py`](hand_out.py): hands the pieces to many VMs. A VM may die; its piece goes to another. `--again N` runs every Nth piece on two VMs and compares the sums. [`laws.py`](laws.py) says what each law reads and writes.
+- [`run_piece.hpp`](run_piece.hpp): the program of a law on one piece, without any data of the game; one `law_<name>.cpp` for each. [`window.cpp`](window.cpp) carries the fields of a piece between VMs, [`globe.cpp`](globe.cpp) makes whole fields finer or coarser.
+- [`../live/given.cpp`](../live/given.cpp): what today's game gives the laws to start from.
+- `make world-machine` builds the programs, `make build/given` the one that needs the game's sources.
 - `make world-check`: windows agree where they overlap, over edges and corners of the cube too.
 
 ## The facts

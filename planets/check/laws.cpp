@@ -154,8 +154,8 @@ void whole(const std::string& data, Planet planet, int level) {
   std::vector<float> sample; for (int64_t i = 0; i < g.cells; i += std::max(int64_t(1), g.cells / 2'000'000)) sample.push_back(ground[i]);
   printf("{\"planet\": \"%s\", \"level\": %d,", NAME[planet], level); print("not_a_number", bad); print("wet_share", wet / area); print("grid4", g4 / weight); print("grid8", g8 / weight);
   for (double p : {0.001, 0.05, 0.25, 0.5, 0.75, 0.95, 0.999}) { char name[32]; snprintf(name, sizeof name, "height_%g", p); print(name, share(sample, p)); }
-  if (w.has("receiver")) {
-    auto down = w.field("receiver"); auto next = [&](int64_t i) { uint32_t j; memcpy(&j, &down[i], 4); return int64_t(j); };
+  if (const bool way = w.has("drains_to"); way || w.has("receiver")) {
+    auto down = w.field(way ? "drains_to" : "receiver"); auto next = [&](int64_t i) { if (way) { const int k = int(down[i]); return k < 0 || k > 7 ? i : g.neighbour(i, k); } uint32_t j; memcpy(&j, &down[i], 4); return int64_t(j); };
     std::vector<uint32_t> end(g.cells, UINT32_MAX); std::vector<int64_t> path; double loops = 0, dry = 0, up = 0, land = 0, out_of_range = 0;
     for (int64_t i = 0; i < g.cells; i++) {
       path.clear(); int64_t j = i; while (end[j] == UINT32_MAX) { end[j] = UINT32_MAX - 1; path.push_back(j); int64_t k = next(j); if (k >= g.cells) { out_of_range++; k = j; } if (k == j) { end[j] = uint32_t(j); break; } j = k; }

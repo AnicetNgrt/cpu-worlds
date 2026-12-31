@@ -1,5 +1,7 @@
-"""Hill-shaded map of the stored tiles of one level, laid side by side as they lie on their face of the cube.
-map.py folder level out.png [layer]   Without a layer: the land in its own colours. With one: that layer, from dark (least) to bright (most), over the shaded land.
+"""Hill-shaded map of land on its face of the cube.
+map.py folder level out.png [layer]         the stored tiles of one level, side by side
+map.py folder face x y side out.png [layer] a square of a World, folder <data>/<planet>/<level>; what lies beyond the face is cut off
+Without a layer: the land in its own colours where they are known, else by height. With one: that layer, from dark (least) to bright (most), over the shaded land.
 Needs numpy and Pillow. North is not up in general: x and y are those of the face."""
 import pathlib, re, sys
 import numpy as np
@@ -43,4 +45,17 @@ def main(folder, level, out, layer=None):
         picture[(h - 1 - (y - y0)) * side:(h - (y - y0)) * side, (x - x0) * side:(x - x0 + 1) * side] = np.uint8(255 * np.clip(c, 0, 1))[::-1]
     Image.fromarray(picture).save(out); print(f'{out}: level {level}, face {face}, {len(at)} tiles, {w * 256} x {h * 256} cells, one pixel is {step} cells' + (f'; {layer} from {least:.4g} to {most:.4g}' if layer else ''))
 
-if __name__ == '__main__': main(*sys.argv[1:])
+def world(folder, face, x, y, side, out, layer=None):
+    folder = pathlib.Path(folder); face, x, y, side = map(int, (face, x, y, side)); n = 256 << int(folder.name); radius = {'pelagos': 1e7, 'cinder': 1.42e6, 'vesper': 1.4e7, 'glacia': 1.1e7}[folder.parent.name]
+    x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + side, n), min(y + side, n); step = max(1, side // MOST)
+    def field(name): return np.asarray(np.memmap(folder / f'{name}.f32', '<f4', 'r', offset=4 * face * n * n, shape=(n, n))[y0:y1, x0:x1], float)
+    def small(a): h, w = a.shape[0] // step, a.shape[1] // step; return a[:h * step, :w * step].reshape(h, step, w, step).mean((1, 3))
+    z = field('ground'); gy, gx = np.gradient(z, radius * np.pi / 2 / n); steep = np.sqrt(gx * gx + gy * gy + 1); light = small(np.clip((gx * .57 + gy * -.57 + .59) / steep, 0, 1)); high, sea = small(z), small(z <= 0)
+    if layer: v = small(field(layer)); least, most = np.percentile(v, (1, 99)); v = np.clip((v - least) / max(most - least, 1e-9), 0, 1); c = np.stack([v, v ** .7 * .9, .35 + .5 * (1 - v)], -1)
+    else:
+        t = np.clip(high / 3500, 0, 1)[..., None]; low, middle, top = np.array([.30, .34, .20]), np.array([.46, .36, .24]), np.array([.80, .78, .76]); c = np.where(t < .4, low + (middle - low) * t / .4, middle + (top - middle) * (t - .4) / .6)
+        if (folder / 'water.f32').exists(): wet = small((field('water') > .5) & (z > 0))[..., None]; c = c * (1 - wet) + wet * np.array([.10, .25, .45])
+    c = c * (light * 1.6)[..., None]; c = c * (1 - sea[..., None]) + sea[..., None] * np.array([.03, .08, .16]) * (1 + np.clip(high, -4000, 0) / 6000)[..., None]
+    Image.fromarray(np.uint8(255 * np.clip(c, 0, 1) ** (1 / 1.6))[::-1]).save(out); print(f'{out}: {z.shape[1]} x {z.shape[0]} cells, one pixel is {step} cells, {z.min():.0f} to {z.max():.0f} m')
+
+if __name__ == '__main__': (world if len(sys.argv) > 6 else main)(*sys.argv[1:])

@@ -2,7 +2,8 @@
 // A law is   void law(Piece& p, const Facts& f)   and reads p.in("rain"), writes p.out("ground"). It gets the same bytes on every machine.
 //
 // Frame: that of state/sphere.hpp, z is the axis the world turns around. The game's own axes differ on Pelagos: live/frame.hpp turns between them.
-// Cells: 2^bits a side, rows along x; cell i is x = i % side, y = i / side. The window may reach over an edge of its face. Cells are not square: ask point(), area(), near(), east(), north().
+// Cells: 2^bits a side, rows along x; cell i is x = i % side, y = i / side. The window may reach over an edge of its face. With the face -1 the piece is the whole globe: six faces, one after the other.
+// Cells are not square: ask point(), area(), near(), east(), north().
 // Water: a piece is a set of whole catchments of the coarser level, so its edge is sea or watershed and nothing is mixed. A river cut in two leaves the upper piece where it enters the lower one.
 // Other laws: they also work on a strip beyond their edge, as wide as they reach, and the strips are mixed afterwards. A law that moves ground hands over the change.
 #pragma once
@@ -20,15 +21,16 @@ using Floats = std::vector<float>;
 enum Part : uint8_t { LOOK, MINE, STRIP, NOTHING };  // only to look at: another piece's ground, as the coarser level has it. Mine. Mine to work on, another piece's to keep. Round a corner of the cube: no such land
 
 // A field may be missing at a level; the finest coarser one is then read. How a name is read between cells: a kind (rock, plant) takes the nearest.
-inline bool is_kind(const std::string& name) { for (auto& l : LAYERS) if (name == l.name) return std::string(l.unit) == "id"; return name == "receiver"; }
+inline bool is_kind(const std::string& name) { for (auto& l : LAYERS) if (name == l.name) return std::string(l.unit) == "id"; return name == "receiver" || name == "drains_to" || name == "piece"; }
 
 class Piece {
  public:
-  Grid grid; Cell corner; int bits; int64_t side, cells; std::vector<uint8_t> part;
+  std::string data; Grid grid; Cell corner; bool whole; int bits; int64_t side, cells; std::vector<uint8_t> part;
   Piece(std::string data, Planet planet, int level, Cell corner, int bits)
-      : grid(planet, level), corner(corner), bits(bits), side(int64_t(1) << bits), cells(side * side), part(size_t(cells), MINE), data(std::move(data)), globe(size_t(cells)) {
+      : data(std::move(data)), grid(planet, level), corner(corner.face < 0 ? Cell{-1, 0, 0} : corner), whole(corner.face < 0), bits(whole ? 8 + level : bits), side(int64_t(1) << this->bits), cells(side * side * (whole ? 6 : 1)), part(size_t(cells), MINE), globe(size_t(cells)) {
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < cells; i++) {
+      if (whole) { globe[size_t(i)] = i; continue; }
       const Cell c{corner.face, corner.x + i % side, corner.y + i / side}; const bool none = (c.x < 0 || c.x >= grid.n) && (c.y < 0 || c.y >= grid.n);
       globe[size_t(i)] = none ? -1 : grid.index(wrap(grid.n, c)); if (none) part[size_t(i)] = NOTHING;
     }
@@ -43,10 +45,12 @@ class Piece {
   double run(int64_t i, int64_t j) const { return length(point(i) - point(j)) * grid.radius; }  // m
   double chance(uint64_t seed, int64_t i) const { const Cell c = grid.cell(owner(i)); return disturbance(seed, c.face, c.x, c.y); }  // -1 to 1, of the place and not of the window
   void near(int64_t i, int64_t* to) const {  // the 8 neighbours in the order of Grid::DX, -1 where there is none
+    if (whole) { for (int k = 0; k < 8; k++) to[k] = grid.neighbour(i, k); return; }
     const int64_t x = i % side, y = i / side;
     for (int k = 0; k < 8; k++) { const int64_t u = x + Grid::DX[k], v = y + Grid::DY[k]; const int64_t j = v * side + u; to[k] = u < 0 || v < 0 || u >= side || v >= side || part[size_t(j)] == NOTHING || part[size_t(i)] == NOTHING ? -1 : j; }
   }
-  bool has(const std::string& name) { return fields.count(name) || from(name) >= 0; }
+  bool has(const std::string& name) { return fields.count(name) || level_of(name, grid.level) >= 0; }
+  int level_of(const std::string& name, int finest) const { for (int l = finest; l >= 0; l--) if (std::filesystem::exists(data + "/" + NAME[grid.planet] + "/" + std::to_string(l) + "/" + name + ".f32")) return l; return -1; }  // the finest level that has it, -1: none
   // A field on these cells: from this level, else smoothly from the finest coarser one. Written ones are read back as they are now.
   const Floats& in(const std::string& name) {
     if (auto f = fields.find(name); f != fields.end()) return f->second;
@@ -62,17 +66,7 @@ class Piece {
   }
   const Floats& parent(const std::string& name) { return parent().in(name); }
   std::vector<std::string> outputs() const { std::vector<std::string> r; for (auto& [name, yes] : written) r.push_back(name); return r; }
-  void keep() {  // writes the cells that are mine
-    for (auto& [name, yes] : written) { auto to = world(grid.level).field(name); const Floats& f = fields[name];
-#pragma omp parallel for schedule(static)
-      for (int64_t i = 0; i < cells; i++) if (part[size_t(i)] == MINE) to[size_t(at(i))] = f[size_t(i)]; }
-  }
-
- private:
-  std::string data; std::vector<int64_t> globe; std::map<std::string, Floats> fields; std::map<std::string, bool> written; std::map<int, std::unique_ptr<World>> worlds; std::unique_ptr<Piece> coarser;
-  World& world(int level) { auto& w = worlds[level]; if (!w) w = std::make_unique<World>(data, grid.planet, level); return *w; }
-  int64_t owner(int64_t i) const { return at(i) >= 0 ? at(i) : grid.index(wrap(grid.n, {corner.face, corner.x + i % side, corner.y + i / side})); }
-  int from(const std::string& name) { for (int l = grid.level; l >= 0; l--) if (std::filesystem::exists(data + "/" + NAME[grid.planet] + "/" + std::to_string(l) + "/" + name + ".f32")) return l; return -1; }
+  // The field of one level on these cells
   Floats read(const std::string& name, int level) {
     Floats v(static_cast<size_t>(cells)); World& w = world(level); const Grid& g = w.grid; const auto f = w.field(name); const int down = grid.level - level; const double wide = double(int64_t(1) << down); const bool kind = is_kind(name);
 #pragma omp parallel for schedule(static)
@@ -85,6 +79,20 @@ class Piece {
     }
     return v;
   }
+  void keep_middle() {  // a quarter of the window on each side is only its strip
+    for (int64_t i = 0; i < cells; i++) if (const int64_t x = i % side, y = i / side, q = side / 4; part[size_t(i)] == MINE && (x < q || y < q || x >= side - q || y >= side - q)) part[size_t(i)] = STRIP;
+  }
+  void keep() {  // writes the cells that are mine
+    for (auto& [name, yes] : written) { auto to = world(grid.level).field(name); const Floats& f = fields[name];
+#pragma omp parallel for schedule(static)
+      for (int64_t i = 0; i < cells; i++) if (part[size_t(i)] == MINE) to[size_t(at(i))] = f[size_t(i)]; }
+  }
+
+ private:
+  std::vector<int64_t> globe; std::map<std::string, Floats> fields; std::map<std::string, bool> written; std::map<int, std::unique_ptr<World>> worlds; std::unique_ptr<Piece> coarser;
+  World& world(int level) { auto& w = worlds[level]; if (!w) w = std::make_unique<World>(data, grid.planet, level); return *w; }
+  int64_t owner(int64_t i) const { return at(i) >= 0 ? at(i) : grid.index(wrap(grid.n, {corner.face, corner.x + i % side, corner.y + i / side})); }
+  int from(const std::string& name) const { return level_of(name, grid.level); }
   static void curve(double t, double* k) { k[0] = t * (-0.5 + t * (1 - 0.5 * t)), k[1] = 1 + t * t * (-2.5 + 1.5 * t), k[2] = t * (0.5 + t * (2 - 1.5 * t)), k[3] = t * t * (-0.5 + 0.5 * t); }
 };
 }  // namespace cw
