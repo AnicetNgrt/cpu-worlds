@@ -301,17 +301,21 @@ async function draw(slot, s, at, banks) {
     await stop(other, banks);
   }
   const sum = (await run(60, 'sha256sum', BUILT + '/worker')).slice(0, 64), same = async a => await on(a, `sha256sum ${at}/worker 2>/dev/null | cut -c1-64`) === sum;
-  const lacks = (await Promise.all(banks.map(async a => await same(a) ? null : a))).filter(Boolean);
-  await relay(lacks, BUILT, at, (from, a, how) => tell(a, `mkdir -p ${at} && curl -sf ${how} -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300),
-    async a => { if (!await same(a)) throw Error(`${a}: the program is not the same after the copy`); return true; });
-  await Promise.all(banks.filter(a => !shared.includes(a)).map(a => on(a, MEMORY)));
-  await Promise.all(banks.map(async a => {
+  const start = async a => {
+    if (!shared.includes(a)) await on(a, MEMORY);
     // A bank of our own has room for all places in memory. Otherwise they go to its disk, and its worker waits for that
     await put(a, at + '/env', settings('worker', shared.includes(a) ? {} : {PERI_PLACE_LIMIT: 24500}));
     // The live game's own services on a shared bank come first
     await on(a, `mkdir -p ${FULL}/cache/heads; ${linked(slot)}; printf '[Slice]\\nCPUWeight=10\\nIOWeight=10\\n' | sudo tee /etc/systemd/system/cpuw.slice >/dev/null`);
     await unit(a, `cpuw-worker${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${FULL}/slot${slot}/worker ${front} ${9443 + s} 16\nLimitSTACK=32M\nLimitCORE=0\nSlice=cpuw.slice\nMemoryMax=${shared.includes(a) ? 24 : 30}G\nMemorySwapMax=0`);
-  }));
+  };
+  // Each begins as soon as it has the program: six good ones once waited four minutes for the slow line of one
+  const lacks = [], begun = [], begin = a => begun.push(start(a).then(() => null, e => e)); // an error waits until the others have begun too
+  await Promise.all(banks.map(async a => await same(a) ? begin(a) : lacks.push(a)));
+  await relay(lacks, BUILT, at, (from, a, how) => tell(a, `mkdir -p ${at} && curl -sf ${how} -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300),
+    async a => { if (!await same(a)) throw Error(`${a}: the program is not the same after the copy`); begin(a); return true; });
+  const wrong = (await Promise.all(begun)).find(Boolean);
+  if (wrong) throw wrong;
 }
 const gateway = (slot, s, at) => Promise.all([front, book.spare].filter(Boolean).map(a => gatewayOn(a, slot, s, at)));
 async function gatewayOn(a, slot, s, at) {
