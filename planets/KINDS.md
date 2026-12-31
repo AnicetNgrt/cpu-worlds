@@ -96,8 +96,8 @@ Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glac
 | Bands and jets | fast turning, heat from inside | n | o | o | o | - | - | below 1,000 km still the old weather: like fur, many fine hairs of one size, no billows |
 | Storms and eddies | shear between bands, merging | n | o | o | o | - | - | no great storm; as above |
 | Clouds you fly into | ammonia, brown sulphide, water, each at its height | o | o | o | o | o | - | streaked in one direction; 6.5 of 9 pass deep inside, mostly because dark blur hides everything |
-| Rings from afar | gaps and waves made by moons, bands that part by themselves, fine waves 225 m apart | n | n | n | - | - | - | no spokes of dust, no propellers round the smallest moons, the two moons in the gaps cannot be seen themselves |
-| Ring pieces | lumps of ice that collide and clump, from a simulated piece | - | - | - | n | n | n | crowds of large blocks are flatly lit; clumps change at once where a strip takes another piece |
+| Rings from afar | gaps and waves made by moons, bands that part by themselves, fine waves 225 m apart | n | n | n | - | - | - | seen by blind judges: lines at even distances look ruled, a sand plain at 1 to 10 km. No spokes of dust, no propellers round the smallest moons, the two moons in the gaps cannot be seen themselves |
+| Ring pieces | lumps of ice that collide and clump, from a simulated piece | - | - | - | n | n | n | seen by blind judges: a grid of regular dimples on big blocks, some look cut open. Crowds of large blocks are flatly lit; clumps change at once where a strip takes another piece |
 
 ## The number that counts
 
@@ -131,6 +131,9 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | the same strengths, coming in between 0.5 and 2 km a pixel: Vesper, not live | 24 new points | 0 | 0 | 24 | 92 of 96 votes at 300 km and the whole planet are "same". Dropped for good; Vesper needs real cloud bodies, not other strengths |
 | winter 2554d224 + 2476584e, beaches 61585f3a: Pelagos, 120 points | 47 | 19 | 24 | 4 | 2 m 6 to 0, the repaired beaches best of all; 3,000 km and globe 0 to 13: snow is read as flat cream land with hard edges. Winter was taken back, the beaches stay |
 | 04:00 UTC, e4be283d: Pelagos, 120 points | 11 of 117, 8 of them only in the haze | 2 | 1 | | beaches without dark pits, all judges; more dark steps of rock on the sand of a canyon wall (b80286ba) |
+| rings 90ff80ed: Aurelia | 21 | 19 | 1 | 1 | better at every distance from 2 m to the globe. Lost at 100 m over a thin part, now almost black; open at 10 km. Still wrong: a grid of dimples on the big blocks, flat and empty from 1 to 10 km |
+| clouds afb81f36 + air dd4bee6f: Glacia | 39 | 31 | 8 | 0 | globe to 60 km 20 to 0, 10 km 3 to 1, 1 km 4 to 1, 100 m 2 to 3, 2 m 2 to 3: by day the sky near the ground is a flat grey over bright snow |
+| lava lakes c666b0f6: Vesper | 1 | 1 | 0 | 0 | no lake lies in the 40 views; a smoke column less, judges nearly guess |
 
 The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
 
