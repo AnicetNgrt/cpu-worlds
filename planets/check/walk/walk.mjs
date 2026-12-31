@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline'
 import {basename} from 'node:path'
 const [mode, out] = process.argv.slice(2), S = process.env.GAME + '/server'
 console.log = (...a) => console.error(...a)
-const F = await import(S + '/flight.mjs'), {find, nearest} = await import(S + '/sites.mjs'), W = await import(S + '/civ-course.mjs'), L = await import(S + '/civ-land.mjs')
+const F = await import(S + '/flight.mjs'), {find, nearest} = await import(S + '/sites.mjs'), W = await import(S + '/civ-course.mjs'), L = await import(S + '/civ-land.mjs'), {trunksNear} = await import(S + '/trees.mjs')
 const {surfaceHeight} = await import(S + '/surface.mjs'), {position, directions} = await import(S + '/ephemeris.mjs')
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k), len = a => Math.hypot(...a), unit = a => a.map(v => v / len(a))
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], rad = Math.PI / 180, EYE = 1.85, SEA = 7790, dt = 1 / 120
@@ -118,7 +118,7 @@ for await (const id of createInterface(process.stdin)) {
   found.town = town ? {radius: Math.round(town.radius), parts: town.parts ?? 0} : null
   // written down one by one in some towns: houses (x, level of the street, z, turn, width, depth, foot of the foundation, height; the door is on the side of -depth), ways (two ends, width, a number whose lowest bit says stairs), landing pads and berths
   const index = process.env.PERI_CIV_PLACES, houses = {all: 0, floating: 0, buried: 0, worst: []}, doors = {all: 0, under: 0, over: 0, shut: 0, worst: []}, stairs = {all: 0, steep: 0, steepest: 0, ends: 0, air: 0, ground: 0, worst: []}, pads = {all: 0, off: 0, tilted: 0, roof: 0, worst: []}, berths = {all: 0, dry: 0, far: 0, worst: []}
-  const spot = at => at.map(v => round(v, 10)), above_ = (at, eye) => eye - floor(p0, body, add(at, unit(at), eye)) // metres from a point up to the floor there, seen from `eye` metres over the point
+  const entries = [], spot = at => at.map(v => round(v, 10)), above_ = (at, eye) => eye - floor(p0, body, add(at, unit(at), eye)) // metres from a point up to the floor there, seen from `eye` metres over the point
   if (index && solid(body)) for (const line of readFileSync(index, 'utf8').split('\n')) {
     const [kind, , path] = line.split(' '), home = `${index.replace(/[^/]*$/, '')}${path}/`; if (kind !== 'place') continue
     const read = f => { try { return readFileSync(home + f, 'utf8') } catch { return '' } }, text = read('place.txt')
@@ -135,7 +135,7 @@ for await (const id of createInterface(process.stdin)) {
       if (air > .3) { houses.floating++; houses.worst.push([round(air), ...spot(at(0, 0, hy))]) }
       if (Math.min(...round_) > .5) houses.buried++
       if (listed.length < 20) continue // a single one stands for the whole town
-      const door = at(0, -d / 2 - 1.2, hy), step = above_(door, 2); doors.all++
+      const door = at(0, -d / 2 - 1.2, hy), step = above_(door, 2); doors.all++; entries.push(door)
       if (step > .5) doors.under++; else if (step < -.6) doors.over++; else if ((W.civGap(add(door, unit(door), Math.max(step, 0) + 1), body, 1)?.gap ?? 1) < .3) { doors.shut++; continue } else continue
       doors.worst.push([round(step), ...spot(door)])
     }
@@ -183,7 +183,18 @@ for await (const id of createInterface(process.stdin)) {
   found.edge = edge && edge.d
   { const at = edge?.at ?? far(60, 8), u = unit(at), h = Math.max(land(body, at).h, 0); large('edge-day', solid(body) ? u.map(v => v * (R(body) + h + 9)) : at, centre, day) }
   { const u = unit(foot); for (const [n, t] of [['ground-day', hour(35, u)], ['ground-night', hour(-20, u)]]) { let f = turned(u, 0), best = -1; for (let k = 0; k < 16; k++) { const d = turned(u, k * .3927), w = (W.civWay(foot, body, d, 60) ?? 60) + 12 * dot(d, unit(add(centre, foot, -1))); if (w > best) { best = w; f = d } } large(n, foot, add(foot, add(f, u, -.06), 10), t) } }
-  // 5. The shore nearest to the arrival: sixteen lines across it, 8 m apart, each seen from above by day. Lines over quays and floors are left out
+  // 5. Wild trees that stop a body, those in a street, a wall or a doorway first: sixteen of them, seen from 5 m
+  if (body === 0 && !site.floats) {
+    const middle = unit(town ? centre : found.arrival.at), at = trunksNear(middle.map(v => v * (R(0) + land(0, middle).h)), town ? Math.min(400, town.radius) : 60).filter(q => q.height > 3 && (!town || mine(q.base))), t = hour(35, up), seen = []
+    for (const q of at) { const chest = add(q.base, q.up, 1.5), floor_ = W.civOver(body, chest); q.stray = entries.some(e => len(add(e, q.base, -1)) < 1 + q.girth) ? 'door' : (W.civGap(chest, body, 2)?.gap ?? 2) < q.girth ? 'wall' : Math.abs(1.5 - floor_) < .5 ? 'street' : null }
+    const strays = at.filter(q => q.stray).slice(0, 8), rest = at.filter(q => !q.stray), few = rest.filter((_, k) => k % Math.ceil(rest.length / (16 - strays.length)) === 0)
+    for (const {base, up: u, height, girth, stray} of [...strays, ...few]) {
+      const chest = add(base, u, 1.6), way = Array.from({length: 8}, (_, k) => turned(u, k * .7854)).find(d => { const eye = add(chest, d, 5); return (W.civWay(chest, body, d, 6) ?? 6) >= 6 && land(0, eye).h < len(eye) - R(0) - .8 }); if (!way) continue
+      camera(`trunk-${String(seen.length).padStart(2, '0')}`, add(chest, way, 5), way.map(v => -v), u, t, 64, 64, .16); seen.push({at: spot(base), height: round(height), girth: round(girth), stray})
+    }
+    if (seen.length) found.trunks = {all: at.length, strays: at.filter(q => q.stray).length, seen}
+  }
+  // 6. The shore nearest to the arrival: sixteen lines across it, 8 m apart, each seen from above by day. Lines over quays and floors are left out
   if (body === 0 && !site.floats) {
     const over = q => land(0, q).h - SEA, start = found.arrival.at, u = unit(start), dry = over(start) > 0, on = (at, way, d) => { const q = unit(add(at, way, d)); return q.map(v => v * (R(0) + SEA)) }
     const meet = (at, way, from, to, step) => { for (let d = from; Math.abs(d - from) < Math.abs(to - from); d += step) if (over(on(at, way, d)) > 0 !== over(on(at, way, d + step)) > 0) { let a = d, b = d + step; for (let i = 0; i < 12; i++) { const c = (a + b) / 2; if (over(on(at, way, c)) > 0 === over(on(at, way, a)) > 0) a = c; else b = c } return a } return null }
