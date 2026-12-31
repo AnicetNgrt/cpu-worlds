@@ -58,10 +58,10 @@ export async function browser(secure) {
         throw Error(`Fewer than ${count} pictures in the browser after ${seconds} s${wrong.length ? '. Page: ' + wrong[0].slice(0, 200) : ''}`);
       },
       // Travels like a player who picks the place from the list, and waits until the camera stands still there
-      async visit(place) {
+      async visit(place, travel = 5000) {
         const page = '(window.perihelion ? window : frames[0])', where = () => ask(`(()=>{const c=${GAME}.current();return c&&[c.t,...c.pos,...c.forward]})()`);
         if (!await ask(`(()=>{const b=${page}.document.querySelector('#newPlaces button[data-site="${place}"]');b?.click();return !!b})()`)) throw Error('Not in the list of places: ' + place);
-        await sleep(5000);
+        await sleep(travel);
         // Only two different pictures can say that the camera stands still
         for (let still = 0, a = await where(), end = Date.now() + 60000; still < 2;) {
           if (Date.now() > end) throw Error('Did not arrive: ' + place);

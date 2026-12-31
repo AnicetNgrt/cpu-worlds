@@ -3,7 +3,7 @@
 // 5 drawing VMs are left. Back is the version before if it still draws, otherwise the old game. What it sees is in ~/cpuw/first-LINK.log, without names
 //   follow.mjs LINK LEAST
 import {execFileSync} from 'node:child_process'; import {appendFileSync, readFileSync} from 'node:fs';
-import {look} from './alarm.mjs';
+import {look} from './alarm.mjs'; import {WARM} from './remote.mjs';
 const H = process.env.HOME + '/cpuw', LINK = process.argv[2] ?? 'link', LEAST = +(process.argv[3] ?? .6), LOG = H + `/first-${LINK}.log`;
 const say = (...a) => { const l = new Date().toISOString().slice(11, 19) + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); console.log(l); appendFileSync(LOG, l + '\n'); };
 const sleep = ms => new Promise(r => setTimeout(r, ms)), get = u => fetch(u, {signal: AbortSignal.timeout(4000)}).then(r => r.json()), health = s => get(`http://10.88.0.2:${8101 + s}/health`);
@@ -25,6 +25,7 @@ for (let k = 0; ; k++) {
   if (slot === 'live' || slot === null) { await sleep(3000); continue; }
   let h; try { h = await health(slot); down = 0; } catch (e) { say('gateway:', e.message); if (++down >= 4) await back('the gateway does not answer'); }
   if (h) {
+    h.streams = h.streams.filter(s => s.player !== WARM.player);
     let flying = 0, waiting = 0, slow = 0, why = ''; const now = [];
     if (h.nodes.length < 5) { if (++few > 5) { await back('only ' + h.nodes.length + ' drawing VMs left'); continue; } } else few = 0;
     for (const s of h.streams) if (!seen.has(s.player)) { seen.set(s.player, {came: t, first: null, fps: [], gap: 0}); say('NEW PLAYER', s.player, {streams: h.streams.length}); }

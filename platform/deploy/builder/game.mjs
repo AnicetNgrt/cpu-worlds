@@ -27,14 +27,14 @@ import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, rena
 import {execFile, execFileSync, spawn} from 'node:child_process';
 import {basename} from 'node:path';
 import {measure} from './measure.mjs';
-import {HOME, SSH, run, on, knock} from './remote.mjs';
+import {HOME, SSH, WARM, run, on, knock} from './remote.mjs';
 
 const GAME = import.meta.dirname.replace(/platform.deploy.builder$/, 'game'), KEYS = HOME + '/keys', THERE = 'cpuw/game', FULL = '/home/user/' + THERE, NODE = '/usr/local/bin/node';
 const VERSION = basename(import.meta.dirname.replace(/\/platform.deploy.builder$/, '')); // each version has a folder with the name of its commit
 const json = f => JSON.parse(readFileSync(f, 'utf8')), book = json(HOME + '/machines.json');
 const {front, workers, shared, feed, live} = book; // book.spare: the VM that can take the place of the front
 const relays = book.relays ?? []; // take the running world from the front once and hand it to all others: 2 MB/s each, with 49 VMs that filled the line of the front, and pictures came late
-const SLOTS = [0, 1, 2]; // versions that can run at the same time
+export const SLOTS = [0, 1, 2]; // versions that can run at the same time
 const machines = [front, ...workers], alive = () => machines.filter(Boolean); // machine N is node-N of the game, the front is node-1, as in the live game
 const sync = (from, address, to, ...more) => run(300, 'rsync', '-a', ...more, '-e', 'ssh ' + SSH.join(' '), '--rsync-path', `mkdir -p ${to} && rsync`, from, `user@${address}:${to}/`);
 const tell = (address, script, input, seconds = 600) => knock(() => new Promise((yes, no) => {
@@ -115,7 +115,7 @@ async function feeds(...only) {
   };
   await Promise.all([Promise.all(others.map(start)), ...drawn.map(async (l, s) => {
     for (let i = 0, n; i < l.length; i += n) {
-      n = (await health(s).catch(() => null))?.pilots ? 1 : 3;
+      n = await health(s).then(flying, () => 0) ? 1 : 3;
       await Promise.all(l.slice(i, i + n).map(start));
       if (i + n < l.length) await sleep(4000);
     }
@@ -288,7 +288,7 @@ async function add(slot, ...asked) {
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), banks: [...new Set([...read(slot).banks, ...banks])]})); // the watch may have changed it meanwhile
 }
 
-const read = slot => existsSync(`${HOME}/slot${slot}.json`) ? json(`${HOME}/slot${slot}.json`) : null;
+export const read = slot => existsSync(`${HOME}/slot${slot}.json`) ? json(`${HOME}/slot${slot}.json`) : null;
 const linked = slot => `cd ${FULL}/slot${slot}; for f in keys aircache flux; do ln -sfn ../$f $f; done`;
 // After quiet hours VMs read hundreds of MB from their disks, and a player waited 10 s. With these a VM keeps 1 GB free, never stops a thread to make large pages, and reads 2 MB at once.
 // 20 minutes with three players: nothing was put on the disk, and nothing was killed. They hold after a restart of the VM
@@ -296,7 +296,7 @@ const MEMORY = `printf 'vm.min_free_kbytes=1048576\\nvm.compaction_proactiveness
 async function draw(slot, s, at, banks) {
   for (const other of SLOTS.filter(o => o !== slot)) { // a bank has the memory for one version
     const there = read(other);
-    if (there?.banks.some(b => banks.includes(b)) && await serving('link') === other && (await health(other)).pilots) throw Error('Somebody flies on the version that some of these VMs draw for');
+    if (there?.banks.some(b => banks.includes(b)) && await serving('link') === other && flying(await health(other))) throw Error('Somebody flies on the version that some of these VMs draw for');
     if (there) writeFileSync(`${HOME}/slot${other}.json`, JSON.stringify({...there, banks: there.banks.filter(b => !banks.includes(b))}));
     await stop(other, banks);
   }
@@ -326,9 +326,11 @@ async function gatewayOn(a, slot, s, at) {
   await unit(a, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`, a === front);
 }
 
-const gate = slot => read(slot)?.through ?? front, url = slot => `http://${gate(slot)}:${8101 + slot}/`, sleep = ms => new Promise(r => setTimeout(r, ms));
-const health = async slot => (await fetch(url(slot) + 'health', {signal: AbortSignal.timeout(4000)})).json();
+const gate = slot => read(slot)?.through ?? front, sleep = ms => new Promise(r => setTimeout(r, ms));
+export const url = slot => `http://${gate(slot)}:${8101 + slot}/`;
+export const health = async slot => (await fetch(url(slot) + 'health', {signal: AbortSignal.timeout(4000)})).json();
 const drawing = h => h.connected.filter(c => !c.syncing).length;
+export const flying = h => h.pilots - h.streams.filter(s => s.player === WARM.player).length; // real players and tests, not the one that keeps the VMs warm
 
 async function ready(slot, limit = 900) {
   const {banks} = json(`${HOME}/slot${slot}.json`), wanted = banks.length, begun = Date.now();
@@ -376,7 +378,7 @@ async function gate_only(slot, where) {
   if (!['spare', 'front'].includes(where) || (there.through ?? front) !== to) throw Error(`Slot ${slot} goes through ${there.through ? 'the spare gateway' : 'the front'}: see through`);
   await build();
   if (await sum(VERSION) !== await sum(draws)) throw Error(`${VERSION} does not draw with the same program as ${draws}: it needs a start`);
-  if (to === front && await serving('link') === slot && (await health(slot)).pilots) throw Error('Somebody flies there now');
+  if (to === front && await serving('link') === slot && flying(await health(slot))) throw Error('Somebody flies there now');
   await gatewayOn(to, slot, 100 * slot, `${THERE}/slot${slot}`);
   if (to !== front) await on(to, `sudo systemctl restart cpuw-gateway${slot}`);
   else writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...read(slot), version: VERSION, draws})); // a test does not change what the slot is
@@ -444,19 +446,22 @@ async function status(link = 'link') {
 }
 const ours = SLOTS.map(s => `tcp ${front} ${8101 + s}`);
 // Where players fly now: a slot, or 'live' for the old game, which every route names last
-const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.trim()).reduce((at, l) => at ?? (ours.includes(l) ? ours.indexOf(l) : l && !/^(page|some) /.test(l) ? 'live' : null), null);
+export const serving = async link => (await LINKS[link].read()).split('\n').map(l => l.trim()).reduce((at, l) => at ?? (ours.includes(l) ? ours.indexOf(l) : l && !/^(page|some) /.test(l) ? 'live' : null), null);
+const refused = v => { try { return readFileSync(`${HOME}/trains/${v}/no`, 'utf8').trim() || 'no'; } catch { return null; } };
+// Where `turn back` leads: to the last version players had before this one that nobody said no to, wherever it is loaded, if it draws with ENOUGH VMs. If none has them: to the one with the most.
+// FASTER: only to one that draws with as many VMs as now, because slow pictures do not get faster with fewer
+export async function back(link, faster = false) {
+  const at = await serving(link), had = [...new Set(turns(link).map(t => t.version).reverse())].filter(v => v && v !== read(at)?.version && !refused(v));
+  const draws = async s => Math.min(ENOUGH, drawing(await health(s).catch(() => ({connected: []})))); // a player gets no more
+  let most = faster ? await draws(at) - 1 : 4, slot = null;
+  for (const v of had) { const s = SLOTS.find(s => s !== at && read(s)?.version === v), n = s === undefined ? 0 : await draws(s); if (n > most) { slot = s; most = n; } }
+  if (slot === null) throw Error(`None of the versions before stands ready${faster ? ' with as many VMs' : ''}. The old game: turn live ${link}`);
+  return slot;
+}
 // Whoever flies on a version of ours that the link named until now is let go, also from a trial. Who flies in the old game stays there until they leave.
 // On the players' link a version needs the benchmark's yes in ~/cpuw/checks unless players had it before or it is the emergency version (book.safe). One with a ~/cpuw/trains/VERSION/no never gets there, also not as the way back.
 async function turn(slot, link = 'link', why = 'a new version was put in', by_itself = false) {
-  const refused = v => { try { return readFileSync(`${HOME}/trains/${v}/no`, 'utf8').trim() || 'no'; } catch { return null; } };
-  if (slot === 'back') { // to the last version players had before this one that nobody said no to, wherever it is loaded, if it draws with ENOUGH VMs. If none has them: to the one with the most
-    const at = await serving(link), had = [...new Set(turns(link).map(t => t.version).reverse())].filter(v => v && v !== read(at)?.version && !refused(v));
-    const draws = async s => Math.min(ENOUGH, drawing(await health(s).catch(() => ({connected: []})))); // a player gets no more
-    let most = by_itself === 'slow' ? await draws(at) - 1 : 4; // slow pictures do not get faster with fewer VMs
-    slot = null;
-    for (const v of had) { const s = SLOTS.find(s => s !== at && read(s)?.version === v), n = s === undefined ? 0 : await draws(s); if (n > most) { slot = s; most = n; } }
-    if (slot === null) throw Error(`None of the versions before stands ready${by_itself === 'slow' ? ' with as many VMs' : ''}. The old game: turn live ${link}`);
-  }
+  if (slot === 'back') slot = await back(link, by_itself === 'slow');
   if (slot !== 'live') await through(slot, 'front');
   const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
   const draws = slot === 'live' ? null : read(slot).draws ?? version, known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
@@ -550,7 +555,7 @@ async function guard() {
     alarm(rows);
     // How much later than the middle one of its version each answers. Only pictures tell, so only while somebody flies
     for (const s of SLOTS) {
-      const h = await health(s).catch(() => null), delays = h?.pilots ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
+      const h = await health(s).catch(() => null), delays = h && flying(h) ? h.nodes.map(n => n.delayMs).sort((a, b) => a - b) : [];
       for (const r of rows) if (h && r.role === 'drawing' && r.slot === s) {
         r.away = h.connected.some(c => c.id === r.machine && !c.syncing) ? 0 : 1;
         if (delays.length) r.late = (h.nodes.find(n => n.id === r.machine)?.delayMs ?? 0) - delays[delays.length >> 1];
