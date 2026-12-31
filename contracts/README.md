@@ -5,6 +5,7 @@ What one part gives another. These are first drafts, meant to be improved quickl
 | Contract | Owner | Used by |
 | --- | --- | --- |
 | [`planet-state.md`](planet-state.md): what the planet is at any spot and scale | Planets | Engine, platform |
+| [`climate-fields.md`](climate-fields.md): warmth, rain, wind, snow and one moment of weather, as files with units | Planets | Planets, engine |
 | [`ready-tiles.md`](ready-tiles.md): land and air worked out ahead by background VMs, draft | Planets and engine | Drawing VMs |
 | [`town-seat.md`](town-seat.md): how each town stands in its land: heights, foundations, streets, and what it does to the ground, draft | Planets | Engine, platform |
 | [`scene.md`](scene.md): cities, ships, moving things, lights | Engine | Platform |

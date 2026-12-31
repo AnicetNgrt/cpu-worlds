@@ -12,7 +12,8 @@ struct ClimateRules {
   double latent = 2.5e6, vapour = 461.5, melting = 3.34e5, freezing = 273.15;                      // of the liquid that rains: J/kg, J/kg/K, J/kg, K
   double grey_dry = 0.70, grey_wet = 700;    // heat the air holds back: optical depth per 10^4 kg/m2 of air, and more for each kg/kg of vapour. Form: Byrne and O'Gorman 2013. Set on the real Earth
   double sun_dry = 0.35, sun_wet = 25;       // sunlight the air takes, same units
-  double cloud_white = 0.245, cloud_grey = 0.3;  // light a full cover sends back, and heat a cloudy layer holds. Set on the real Earth
+  double cloud_white = 0.228, cloud_grey = 0.3;  // light a full cover sends back, and heat a cloudy layer holds. Set on the real Earth
+  double haze_white = 0, steam = 0;          // light that haze above the clouds sends back; kg/m2 of vapour that the air holds where no sea sets it
   double mixed_layer = 40;                   // m of sea that follow the seasons
   std::vector<double> known_sea = {};        // C, yearly warmth of the sea where it is known, at even steps of the squared sine of latitude. Empty: the sea finds its own
   double deep = 40;                          // W/m2 for each K away from it (Haney 1971): warmth that the currents of the deep sea bring, which this climate does not follow
@@ -22,7 +23,9 @@ struct ClimateRules {
 };
 inline ClimateRules climate_rules(const Facts& f) {
   ClimateRules r; r.gravity = f.gravity; r.day = f.day; r.tilt = f.tilt; r.year = f.year * 86400; r.sunlight = f.sunlight; r.pressure = f.pressure; r.gas = f.gas; r.heat = f.heat; r.grey_dry = f.grey_dry; r.grey_wet = f.grey_wet; r.sun_dry = f.sun_dry; r.sun_wet = f.sun_wet;
-  if (f.sea > 0) r.latent = f.liquid.latent, r.vapour = f.liquid.vapour, r.melting = f.liquid.melting, r.freezing = f.liquid.freezes;
+  { const double x = 0.75 * (1 - 0.65) * f.haze; r.haze_white = x / (1 + x); }  // two streams; droplets smaller than the light is long throw 0.65 of it onward
+  if (f.sea <= 0) r.steam = f.steam;
+  if (f.liquid.freezes > 0) r.latent = f.liquid.latent, r.vapour = f.liquid.vapour, r.melting = f.liquid.melting, r.freezing = f.liquid.freezes;
   if (f.sea_warmth[0] != 0) r.known_sea.assign(f.sea_warmth.begin(), f.sea_warmth.end());
   return r;
 }

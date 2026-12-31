@@ -44,7 +44,8 @@ struct Air {
     const double x = f.mu[j] * f.mu[j] * double(r.known_sea.size() - 1); const size_t k = std::min(r.known_sea.size() - 2, size_t(x)); return r.deep * (std::max(r.freezing - 1.8, r.freezing + r.known_sea[k] + (x - double(k)) * (r.known_sea[k + 1] - r.known_sea[k])) - sea_now);
   }
   double latitude(int j) const { return std::asin(f.mu[j]); }
-  double saturation(double t, double p) const { double e = 610.78 * quick_exp(r.latent / r.vapour * (1 / r.freezing - 1 / t)); return e >= p ? 1 : eps * e / (p - (1 - eps) * e); }
+  // Over water, brine and thin acid alike: what is dissolved moves the freezing point far more than the vapour
+  double saturation(double t, double p) const { double e = 610.78 * quick_exp(r.latent / r.vapour * (1 / 273.15 - 1 / t)); return e >= p ? 1 : eps * e / (p - (1 - eps) * e); }
 
   void begin() {
     double solar = r.sunlight / 4, mean = std::pow(solar * 0.7 / SIGMA, 0.25) + 33;
@@ -84,17 +85,17 @@ struct Air {
     }
     const bool sealand = land[c] < 0.5; const int B = L - 1;
 
-    // Clouds where the air is nearly full of water; they send light back and hold heat.
+    // Clouds where the air is nearly full of water; they send light back and hold heat, as far as there is water: 3% of the vapour of a layer, of which 1 g/m2 has an optical depth of 0.15. Cold air has thin clouds.
     double cloud[LAYERS], cover = 0, deck = 0;
-    for (int k = 0; k < L; k++) { double x = std::clamp((w[k] / sat[k] - 0.7) / 0.3, 0.0, 1.0); cloud[k] = x * x; if (f.mid[k] > 0.15) cover = std::max(cover, cloud[k]); }
+    for (int k = 0; k < L; k++) { double x = std::clamp((w[k] / sat[k] - 0.7) / 0.3, 0.0, 1.0); cloud[k] = x * x * (1 - quick_exp(-4.5 * w[k] * mass[k])); if (f.mid[k] > 0.15) cover = std::max(cover, cloud[k]); }
     if (sealand) {  // a lid of warm air over cooler water traps a low deck (Klein and Hartmann 1993)
       int k = B; while (k > 0 && f.mid[k] > 0.7) k--; const double x = (0.7 - f.mid[k]) / (f.mid[k + 1] - f.mid[k]), lid = (1 - x) * t[k] * exner[k] + x * t[k + 1] * exner[k + 1] - ts[c];
       deck = std::clamp(0.057 * lid - 0.557, 0.0, 0.9); cover = 1 - (1 - cover) * (1 - deck);
     }
     double white;  // share of light the ground sends back
     if (sealand) white = ice[c] > 0 ? 0.07 + 0.42 * std::min(1.0, ice[c] / 0.5) * (ts[c] > r.freezing - 0.5 ? 0.75 : 1) : 0.07;
-    else { double dry = 0.33 - 0.17 * std::min(1.0, soil[c] / (0.6 * BUCKET)), s = std::min(1.0, snow[c] / 30); white = dry + (0.65 - dry) * s; if (glacier[c] > 0) white = 0.75; }
-    double down = light * (1 - r.cloud_white * cover) * 0.97, absorbed = 0;
+    else { double dry = 0.33 - 0.17 * std::min(1.0, soil[c] / (0.6 * BUCKET)), s = std::min(1.0, snow[c] / 30); white = glacier[c] > 0 ? 0.55 + 0.2 * s : dry + (0.65 - dry) * s; }  // old ice where the wind takes all snow, fresh snow on ice, snow between plants and stones
+    double down = light * (1 - r.haze_white) * (1 - r.cloud_white * cover) * 0.97, absorbed = 0;
     {
       double x = down; for (int k = 0; k < L; k++) { double a = 1 - quick_exp(-(r.sun_dry + r.sun_wet * w[k]) * mass[k] / 1e4); t[k] += two * x * a / (mass[k] * r.heat); absorbed += x * a; x *= 1 - a; }
       down = x;
@@ -125,10 +126,10 @@ struct Air {
       ice[c] = std::min(ice[c], 5.0);
     } else {
       double cap = 8e6; change = dt * gain / (cap + dt * stiff); ts[c] += change;
-      if (ts[c] > r.freezing && (snow[c] > 0 || glacier[c] > 0)) { double melt = (ts[c] - r.freezing) * cap / r.melting; if (glacier[c] > 0) { ts[c] = r.freezing; } else { melt = std::min(melt, snow[c]); snow[c] -= melt; soil[c] += melt; ts[c] -= melt * r.melting / cap; } }
+      if (ts[c] > r.freezing && (snow[c] > 0 || glacier[c] > 0)) { double melt = (ts[c] - r.freezing) * cap / r.melting; if (glacier[c] > 0) { ts[c] = r.freezing; snow[c] = std::max(0.0, snow[c] - melt); } else { melt = std::min(melt, snow[c]); snow[c] -= melt; soil[c] += melt; ts[c] -= melt * r.melting / cap; } }
     }
     rise += trade * wetness * slope * change; warmth += trade * r.heat * change;
-    if (!sealand && glacier[c] <= 0) { double from = std::min(snow[c], std::max(0.0, dt * rise)); snow[c] -= from; soil[c] -= dt * rise - from; if (soil[c] < 0) { rise += soil[c] / dt; soil[c] = 0; } }
+    if (!sealand) { double from = std::min(snow[c], std::max(0.0, dt * rise)); snow[c] -= from; if (glacier[c] <= 0) { soil[c] -= dt * rise - from; if (soil[c] < 0) { rise += soil[c] / dt; soil[c] = 0; } } }
     t[B] += two * warmth / (mass[B] * r.heat); w[B] += two * rise / mass[B]; tally.rise += rise;
     const double push = trade;
     if (sealand) { double keep = dt / (30 * 86400.0); stress_e[c] += keep * (push * u[B] - stress_e[c]); stress_n[c] += keep * (push * v[B] - stress_n[c]); }
@@ -174,8 +175,9 @@ struct Air {
     for (int k = 0; k < L; k++) { double s = saturation(t[k], p[k]); if (w[k] > s) { double d = (w[k] - s) / (1 + r.latent * r.latent * s / (r.heat * r.vapour * t[k] * t[k])); w[k] -= d; t[k] += r.latent / r.heat * d; fall += d * mass[k]; } }
 
     fall /= two; tally.rain += fall; fallen[c] += dt * fall; const double near = t[B] * exner[B];
+    if (!sealand && near < r.freezing + 1) snow[c] = std::min(snow[c] + dt * fall, 2000.0);
     if (!sealand && glacier[c] <= 0) {
-      if (near < r.freezing + 1) snow[c] = std::min(snow[c] + dt * fall, 2000.0); else soil[c] += dt * fall;
+      if (near >= r.freezing + 1) soil[c] += dt * fall;
       double fill = soil[c] / BUCKET; out = fall * (near < r.freezing + 1 ? 0 : 1) * std::min(1.0, fill * fill * fill); soil[c] -= dt * out;  // patches of ground are full before the rest is
       if (soil[c] > BUCKET) { out += (soil[c] - BUCKET) / dt; soil[c] = BUCKET; }
     }
@@ -218,14 +220,14 @@ struct Air {
         qn[c] = value;
       }
     }
-    // Up and down, then one factor for the whole planet so that no water is made or lost.
+    // Up and down, then one factor for the whole planet so that no water is made or lost. Without a sea the air keeps its known stock: what the ground swallows, vents give back.
 #pragma omp parallel for schedule(static)
     for (int j = 0; j < nlat; j++) { double b0 = 0, b1 = 0;
       for (int i = 0; i < nlon; i++) { const size_t c = f.at(j, i); const double* x = &qn[c * L]; double flow[LAYERS + 1] = {0}, air = std::exp(f.lnp[c]) * f.weight[j];
         for (int k = 0; k + 1 < L; k++) { double s = f.rise[c * L + k] * dt; flow[k + 1] = s > 0 ? s * x[k] : s * x[k + 1]; }
         for (int k = 0; k < L; k++) { double div = ((k + 1 < L ? f.rise[c * L + k] : 0) - (k ? f.rise[c * L + k - 1] : 0)) * dt / f.thick[k], y = std::max(0.0, x[k] * (1 + div) - (flow[k + 1] - flow[k]) / f.thick[k]); b0 += q[c * L + k] * f.thick[k] * air; b1 += y * f.thick[k] * air; q[c * L + k] = y; } }
       before[j] = b0; after[j] = b1; }
-    double b0 = 0, b1 = 0; for (int j = 0; j < nlat; j++) { b0 += before[j]; b1 += after[j]; } const double keep = b1 > 0 ? b0 / b1 : 1;
+    double b0 = 0, b1 = 0; for (int j = 0; j < nlat; j++) { b0 += before[j]; b1 += after[j]; } if (r.steam > 0) { b0 = 0; for (int j = 0; j < nlat; j++) b0 += r.steam * r.gravity * nlon * f.weight[j]; } const double keep = b1 > 0 ? b0 / b1 : 1;
 #pragma omp parallel for schedule(static)
     for (size_t c = 0; c < cells * L; c++) q[c] *= keep;
   }

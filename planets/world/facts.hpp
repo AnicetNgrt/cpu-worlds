@@ -10,6 +10,7 @@ struct Facts {
   double pressure = 0, gas = 0, heat = 0;                    // Pa at the ground; J/kg/K, gas constant and heat capacity of the air
   double carbon = 0;                                         // ppm of carbon dioxide in the air; plants save water by it
   double grey_dry = 0, grey_wet = 0, sun_dry = 0, sun_wet = 0;  // heat and sunlight that the air holds back, see ClimateRules
+  double haze = 0, steam = 0;                                // optical thickness of the haze above the clouds; kg/m2 of vapour in the air of a world without a sea
   double sea = 0; Liquid liquid{};                           // m of liquid spread over the whole world; what it is
   std::array<double, 17> sea_warmth{};                       // C, yearly, at even steps of the squared sine of latitude, where it is known; all 0: not known
   bool plates = false, life = false, no_ground = false;      // does the crust move in plates; are there plants; is it gas all the way down

@@ -18,7 +18,7 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 | Steppe and grassland | 300 to 600 mm of rain | plants | o | o | G | G | G | o | grass ends at a sharp edge; trees pasted beside bare patches |
 | Savanna | warm, one dry season: grass and single trees | plants | o | o | o | o | o | o | clearings are the same speck again and again |
 | Rainforest | warm and wet all year: closed crowns, mist | plants, clouds | o | o | o | o | o | o | smoke puffs on the trees; grainy cloud film from 300 km |
-| Rock and stone desert | dry, wind takes the sand away: pavement, varnish | wind, stones | o | o | G | G | o | o | looks like grassland: none of 5 deserts nearer than 100 km was seen as one; same lumps, no valleys |
+| Rock and stone desert | dry, wind takes the sand away: pavement, varnish | wind, stones | o | o | G | G | o | o | looks like grassland: none of 5 deserts nearer than 100 km was seen as one; near the equator 4 K too warm in the climate; same lumps, no valleys |
 | Sand sea | sand from rivers, one or several winds | wind | o | o | G | G | n | n | one crescent repeated where no sand is; no single grains at 30 cm |
 | Salt flat and dry lake | basin without a way out, water dries up | rivers, materials | - | - | - | - | - | - | does not exist yet |
 | High mountains | folds and faults lifted, cut by water and ice | crust, rivers, ice | o | o | G | G | G | G | crumpled foil from 60 km |

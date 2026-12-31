@@ -1,18 +1,18 @@
 """One file of decks of live_weather as plain bytes, and what is in it.   decks.py <file.decks> [<out.u8>]
 The other way, bytes that were drawn finer or changed back into the block of clouds that the game reads:   decks.py <clouds.u8> <file.air> <out.air>, rain and snow are those of file.air where these clouds are.
 Out: 16 fields in the order of DECKS (simulate/clouds.hpp), each 6 faces of 1024 rows and columns. b/255 for cover, 40 b m for base and top of the low deck and 80 b m of the high one,
-(b/16)^2 for thickness and mm/h of rain, (b - 128)/2 m/s for winds, b/10 K for the lid. Where a cover is 0, base, top and thickness say nothing. Needs numpy and zstd."""
+(b/16)^2 for thickness and mm/h of rain, (b/64)^2 where the weather has less than 16 of both, as it says when it is read, (b - 128)/2 m/s for winds, b/10 K for the lid. Where a cover is 0, base, top and thickness say nothing. Needs numpy and zstd."""
 import struct, subprocess, sys
 import numpy as np
 DECKS = 'low_cover low_base low_top low_thick high_cover high_base high_top high_thick base_east base_north top_east top_north high_east high_north deck_rain deck_lid'.split()
 
 
 def read(path):
-    raw = subprocess.run(['zstd', '-dcq', path], capture_output=True, check=True).stdout; _, n, fields, _, second = struct.unpack('<IIIId', raw[:24]); at = 32; out = []
+    raw = subprocess.run(['zstd', '-dcq', path], capture_output=True, check=True).stdout; _, n, fields, steps, second = struct.unpack('<IIIId', raw[:24]); at = 32; out = []
     for f in range(fields):
         row = n // (1 if f < 4 else 2 if f < 8 else 4); v = np.cumsum(np.frombuffer(raw, np.uint8, 6 * row * row, at).reshape(-1, row), 1, dtype=np.uint8).reshape(6, row, row)
         at += v.size; out.append(v.repeat(n // row, 1).repeat(n // row, 2))
-    return second, np.stack(out)
+    return second, steps or 16, np.stack(out)
 
 
 def block(path, old, to):
@@ -39,9 +39,9 @@ def block(path, old, to):
 
 def main(path, to=None, out=None):
     if out: return block(path, to, out)
-    second, b = read(path); n = b.shape[-1]; x = np.tan(np.pi / 4 * ((np.arange(n) + .5) / n * 2 - 1)); size = np.broadcast_to((1 + x * x) * (1 + x[:, None] ** 2) / (1 + x * x + x[:, None] ** 2) ** 1.5, (6, n, n)); mean = lambda v: float((v * size).sum() / size.sum())
-    cover = [b[k] / np.float32(255) for k in (0, 4)]; print(f'second {second:.0f}: under cloud {mean(1 - (1 - cover[0]) * (1 - cover[1])):.3f}, rain {mean((b[14] / 16.) ** 2) * 8766:.0f} mm a year')
-    for name, c, k in (('low', cover[0], 3), ('high', cover[1], 7)): t = (b[k][c > .02] / 16.) ** 2; print(f'{name:5} cover {mean(c):.3f}, optical thickness of a tenth, a quarter, half, three quarters, nine tenths:', *np.percentile(t, (10, 25, 50, 75, 90)).round(1))
+    second, steps, b = read(path); n = b.shape[-1]; x = np.tan(np.pi / 4 * ((np.arange(n) + .5) / n * 2 - 1)); size = np.broadcast_to((1 + x * x) * (1 + x[:, None] ** 2) / (1 + x * x + x[:, None] ** 2) ** 1.5, (6, n, n)); mean = lambda v: float((v * size).sum() / size.sum())
+    cover = [b[k] / np.float32(255) for k in (0, 4)]; print(f'second {second:.0f}: under cloud {mean(1 - (1 - cover[0]) * (1 - cover[1])):.3f}, rain {mean((b[14] / steps) ** 2) * 8766:.0f} mm a year, thickness and rain are (b/{steps})^2')
+    for name, c, k in (('low', cover[0], 3), ('high', cover[1], 7)): t = (b[k][c > .02] / steps) ** 2; print(f'{name:5} cover {mean(c):.3f}, optical thickness of a tenth, a quarter, half, three quarters, nine tenths:', *np.percentile(t, (10, 25, 50, 75, 90)).round(1 if steps == 16 else 3))
     if to: b.tofile(to)
 
 

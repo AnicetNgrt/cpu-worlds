@@ -383,19 +383,24 @@ What follows for Pelagos: it turns 4.4 times faster than Earth and is 1.57 times
 
 Six numbers are not from first principles: how much heat and how much sunlight dry air and vapour hold back, how white clouds are, and how much heat they hold. They are set once on the real Earth, where the answer is known, and then used unchanged.
 
-**Checked on the real Earth** (real heights, 21 waves, mean of years 12 to 15, 20 km cells) against WorldClim 2.1 on land and NOAA (CPC and GPCP rain, NCEP winds) everywhere. [`check/climate.py`](../check/climate.py):
+**Checked on the real Earth** (real heights, 21 waves, mean of years 8 to 15 from rest, 20 km cells) against WorldClim 2.1 on land and NOAA (CPC and GPCP rain, NCEP winds) everywhere. [`check/climate.py`](../check/climate.py):
 
 | | Ours | Measured | Correlation |
 | --- | --- | --- | --- |
-| Warmth on land | 12.3 °C | 13.1 °C | 0.95 |
-| Half the swing over the year, land | 10.8 K | 9.7 K | 0.85 |
-| Rain on land | 694 mm/year | 795 mm/year | 0.61 (was 0.55 without low decks and warm layer) |
-| Rain everywhere | 930 mm/year | 983 mm/year | 0.42 (was 0.29) |
-| East wind over sea, January / July | | | 0.75 / 0.70 (was 0.47 / 0.59) |
+| Warmth on land | 12.8 °C | 13.1 °C | 0.96 |
+| Warmth everywhere | 14.3 °C | 14.2 °C | 0.94 |
+| Half the swing over the year, land | 11.4 K | 9.7 K | 0.88 |
+| Rain on land | 709 mm/year | 795 mm/year | 0.60 |
+| Rain everywhere | 949 mm/year | 983 mm/year | 0.46 |
+| East wind over sea, January / July | | | 0.75 / 0.72 |
 
-Rain and evaporation agree within 0.5%. The same input gives the same bits on 2 and on 5 threads (checked on the first version).
+- **Thin clouds.** A cloud sends light back and holds heat only as far as there is water in it: 3% of the vapour of its layer, 1 g/m² has an optical depth of 0.15. Without that a cold, dry world has a full bright cover of nothing, and Glacia froze to 150 K.
+- **Snow on ice.** Old ice where the wind takes the snow sends back 55% of the light, 75% under 30 kg/m² of snow.
+- **Vapour** follows the curve of water over every liquid: brine and thin acid freeze later, but give off nearly as much.
+- **A world without a sea** keeps a fixed stock of vapour (`steam` in [`worlds.def`](../worlds.def)): what the ground swallows, vents give back. Haze above the clouds sends light back by its optical thickness (`haze`).
+- One number is set on the Earth: a full cover sends back 22.8% of the light. With 21% the free Earth warms without end, with 24.5% it was 6 K too cold.
 
-Known faults: the poles are too cold, sea ice covers 13% of the globe instead of about 5%, and the planet still cooled by 0.3 K a year at the end of the check. Summer rain on land is the weakest part (0.33 in July: monsoons too weak). With 42 waves the rain belt at the equator splits in two and rain on land fits worse (0.38), so 21 waves is the default.
+Known faults: sea ice covers 13% of the globe instead of about 5%, and the law answers a change of light three times more strongly than the Earth. On Pelagos the sea is held at its known warmth, so that hardly shows there. Summer rain on land is the weakest part (0.32 in July: monsoons too weak). With 42 waves the rain belt at the equator splits in two and rain on land fits worse, so check the Earth with 21.
 
 ### In the live game
 

@@ -26,16 +26,17 @@ void game_air(cw::World& world, double second, const std::string& path) {
   }
   Head h; h.sequence = 0; h.seconds = second; FILE* o = popen(("zstd -q -f -19 -T0 -o " + path + ".part && mv " + path + ".part " + path).c_str(), "w"); if (!o || fwrite(&h, sizeof h, 1, o) != 1 || fwrite(out.data(), 1, out.size(), o) != out.size() || pclose(o)) throw std::runtime_error("cannot write " + path);
 }
-// The decks, one byte for each number: 32 bytes of head (DEC1, cells along a face, fields, 0, second as double, 0), then field after field in the order of cw::DECKS.
+// The decks, one byte for each number: 32 bytes of head (DEC1, cells along a face, fields, steps in the square root of thickness and rain, second as double, 0), then field after field in the order of cw::DECKS.
 // The low deck has every cell, the high one the first of every two each way, winds, rain and lid the first of every four. Each number is the difference to the one before it in its row.
 void decks(cw::World& world, double second, const std::string& path) {
-  struct { uint32_t magic = 0x31434544, across, fields, zero = 0; double second; uint64_t rest = 0; } h; static_assert(sizeof h == 32); const cw::Grid& g = world.grid; h.across = uint32_t(g.n); h.fields = uint32_t(cw::DECKS.size()); h.second = second;
+  struct { uint32_t magic = 0x31434544, across, fields, steps = 64; double second; uint64_t rest = 0; } h; static_assert(sizeof h == 32); const cw::Grid& g = world.grid; h.across = uint32_t(g.n); h.fields = uint32_t(cw::DECKS.size()); h.second = second;
+  for (const std::string& name : cw::DECKS) if (name.ends_with("thick") || name.ends_with("rain")) { const auto v = world.field(name); if (*std::max_element(v.begin(), v.end()) > 15.8f) h.steps = 16; }  // worlds with hardly any water need finer steps
   std::vector<uint8_t> out;
   for (size_t f = 0; f < cw::DECKS.size(); f++) { const std::string& name = cw::DECKS[f]; auto v = world.field(name); const auto ends = [&](const char* e) { return name.ends_with(e); };
     const int64_t apart = f < 4 ? 1 : f < 8 ? 2 : 4, row = g.n / apart; const size_t start = out.size(); out.resize(start + size_t(6 * row * row));
 #pragma omp parallel for schedule(static)
     for (int64_t j = 0; j < 6 * row; j++) { uint8_t last = 0; for (int64_t i = 0; i < row; i++) { const float x = v[size_t(g.index({int(j / row), i * apart, j % row * apart}))];  // share / 255, 40 m under and 80 m over 5 km, square root for thickness and rain, half a m/s round 128, a tenth of a kelvin
-      const uint8_t now = uint8_t(std::clamp(ends("cover") ? x * 255 : ends("thick") || ends("rain") ? 16 * std::sqrt(x) : ends("lid") ? x * 10 : ends("east") || ends("north") ? 128 + 2 * x : x / (name[0] == 'l' ? 40 : 80), 0.f, 255.f) + 0.5f); out[start + size_t(j * row + i)] = uint8_t(now - last); last = now; } } }
+      const uint8_t now = uint8_t(std::clamp(ends("cover") ? x * 255 : ends("thick") || ends("rain") ? float(h.steps) * std::sqrt(x) : ends("lid") ? x * 10 : ends("east") || ends("north") ? 128 + 2 * x : x / (name[0] == 'l' ? 40 : 80), 0.f, 255.f) + 0.5f); out[start + size_t(j * row + i)] = uint8_t(now - last); last = now; } } }
   FILE* o = popen(("zstd -q -f -9 -T0 -o " + path + ".part && mv " + path + ".part " + path).c_str(), "w"); if (!o || fwrite(&h, sizeof h, 1, o) != 1 || fwrite(out.data(), 1, out.size(), o) != out.size() || pclose(o)) throw std::runtime_error("cannot write " + path);
 }
 }  // namespace

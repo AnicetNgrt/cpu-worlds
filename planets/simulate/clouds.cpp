@@ -64,7 +64,7 @@ struct Sky {
 #pragma omp parallel for schedule(static)
     for (size_t b = 0; b < border.size(); b++) { const Copy& q = border[b]; float o[M] = {0}; for (int i = 0; i < 16; i++) { const float* s = &f[size_t(q.from[i])]; for (int k = 0; k < M; k++) o[k] += q.weight[i] * s[k]; } std::copy(o, o + M, &f[size_t(q.to)]); }
   }
-  float full(float t, float p) const { float e = 610.78f * quick_exp(float(c.latent / c.vapour) * (1 / float(c.freezing) - 1 / t)); return e >= p ? 1.f : float(eps) * e / (p - (1 - float(eps)) * e); }
+  float full(float t, float p) const { float e = 610.78f * quick_exp(float(c.latent / c.vapour) * (1 / 273.15f - 1 / t)); return e >= p ? 1.f : float(eps) * e / (p - (1 - float(eps)) * e); }
 
   Weather read(int number) const {
     std::ifstream in(weather_path(world, number), std::ios::binary); WeatherHead h; if (!in.read(reinterpret_cast<char*>(&h), sizeof h)) throw std::runtime_error("no weather " + weather_path(world, number));

@@ -3,6 +3,7 @@ CXX = g++
 FLAGS = -std=c++20 -O3 -march=x86-64-v4 -ffp-contract=off -fno-math-errno -fno-trapping-math -Wall -Wextra -fopenmp
 OUT ?= build
 STATE = $(wildcard state/*.hpp state/*.def) $(wildcard refine/*.hpp) materials/vector.hpp simulate/impacts.hpp
+WORLD = $(wildcard world/*.hpp) worlds.def $(STATE)
 .PHONY: sample check materials
 sample: $(OUT)/sample; mkdir -p $(OUT)/tiles && $< $(OUT)/tiles
 check: $(OUT)/tiles-check sample; $< $(OUT)/tiles
