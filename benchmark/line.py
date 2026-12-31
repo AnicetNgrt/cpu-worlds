@@ -63,7 +63,8 @@ SOON = 900  # So long after the last answer the VMs of a round that is done wait
 YOUNG = 9000  # A VM ends after 3 hours. One that is older than this is no longer kept for checks
 KEEP = 4  # versions whose pictures stay, 12 GB each
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
-SILENT = 60  # seconds without a word until a run counts as lost
+SILENT = 60  # seconds without a word until a run counts as lost,
+GONE = 540  # and until its VM is deleted. Boat's network loses single VMs that fly on: one was away for 6 minutes and came back, and a new VM needs 9 until its first result
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
 GIVE = 'restrict,command="cd {} && case \\"$SSH_ORIGINAL_COMMAND\\" in *[!0-9a-f-]*|-*|\\"\\") exit 1;; esac; cat \\"patches/$SSH_ORIGINAL_COMMAND\\" 2>/dev/null || cat \\"programs/$SSH_ORIGINAL_COMMAND\\"" '  # what the key of pass_key() opens. worker.py has the same for its folder
 BAD = 2  # a VM on which the program crashed in so many flights that went well elsewhere is broken
@@ -875,8 +876,8 @@ class Queue(http.server.BaseHTTPRequestHandler):
             if db.execute("select 1 from run where flight=? and language=? and n=? and vm=? and state='running'", tuple(r)[1:]).fetchone():
                 again(db, tuple(r)[1:4], 'its VM went silent', math.inf if r['language'] == 'check' else 2 * AGAIN)  # mostly the VM's fault, but a run may also end its VM
             alone(db, r['job'])
-        if Queue.since < now - 180:  # who says nothing for so long while others do is switched off or broken: `run` deletes it
-            db.execute('update vm set left=? where left is null and heard < ?', (now, now - 180))
+        if Queue.since < now - GONE:  # who says nothing for so long while others do is switched off or broken: `run` deletes it
+            db.execute('update vm set left=? where left is null and heard < ?', (now, now - GONE))
         if say.get('code') != (code := tools()['worker']):  # it fetches the worker.py of now and starts again with it
             return {'renew': code}
         if new and self.poor(db, say, now):
