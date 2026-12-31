@@ -154,8 +154,10 @@ def pairs(out, key, before, after, judges):
         r, g, b = ImageChops.difference(small(old[name]), small(new[name])).split()
         return sum(ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()[13:]) > .02 * 960 * 540      # the channel that changed most
     both = sorted(old.keys() & new.keys())
-    camera = lambda p: (p.parent / 'cameras' / f'{p.stem}.json').read_text()
-    moved = [name for name in both if camera(old[name]) != camera(new[name])]      # new land or weather gave the point another place or hour: no pair
+    def camera(p):
+        c = json.loads((p.parent / 'cameras' / f'{p.stem}.json').read_text())
+        return [n for v in c.values() for n in (v if isinstance(v, list) else [v])]
+    moved = [name for name in both if max(abs(a - b) for a, b in zip(camera(old[name]), camera(new[name]))) > 1e-7]      # new land or weather gave the point another place or hour: no pair. 10 cm is none
     if moved:
         print('left out, their place or hour moved:', *moved)
     both = [name for name in both if name not in moved]
