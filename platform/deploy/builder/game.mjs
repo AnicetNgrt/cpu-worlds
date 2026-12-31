@@ -11,6 +11,7 @@
 //   game.mjs start SLOT BANK...   the version this file belongs to, beside what runs. SLOT 0, 1 or 2, BANK an address that draws for it
 //   game.mjs add SLOT BANK...  more banks for the version that runs there. It must be the version this file belongs to
 //   game.mjs ready SLOT        waits until all its banks draw
+//   game.mjs through SLOT spare|front   the drawing VMs of a slot draw for the gateway on the spare VM, for tests that cost the players nothing, or for the front again. `turn` brings them back itself
 //   game.mjs places SLOT [NAME [SUN [PLACE...]]]  flies to ten places on it in Chrome, or to these: a picture of each and what it costs, in ~/cpuw/pictures
 //   game.mjs turn SLOT LINK [WHY]   moves the players over, LINK link or test. SLOT `back`: to the version before, wherever it is loaded. `live`: the old game
 //   game.mjs guard             for ever: memory and stolen time of all machines every minute. A worker that runs out of memory starts again,
@@ -81,7 +82,8 @@ async function keys() {
     writeFileSync(`${KEYS}/${m}/feeds.crt`, cat(KEYS + '/feeds.crt'));
     writeFileSync(`${KEYS}/${m}/helpers.json`, JSON.stringify({base: 99, from: 100, to: 500, authorities: ['keys/feeds.crt'], members}));
   }
-  await Promise.all(machines.map((a, i) => a && sync(`${KEYS}/m${i + 1}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600')));
+  // The spare gateway knows the same members as the front. Without that it refuses every VM that came later
+  await Promise.all([...machines.entries(), [0, book.spare]].map(([i, a]) => a && sync(`${KEYS}/m${i + 1}/`, a, THERE + '/keys', '--delete', '--chmod=D700,F600')));
   console.log(JSON.stringify({member: live.member, fingerprint: print(guest)}));
 }
 
@@ -266,6 +268,7 @@ async function start(slot, ...asked) {
   const banks = await fit(asked);
   const s = 100 * slot, at = `${THERE}/slot${slot}`;
   await Promise.all([build(), data(...[front, book.spare].filter(Boolean), ...banks)]);
+  if (read(slot)) await through(slot, 'front').catch(() => {}); // the version before may have been tested there
   await stop(slot);
   await Promise.all([gateway(slot, s, at), draw(slot, s, at, banks)]);
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({version: VERSION, banks}));
@@ -313,7 +316,7 @@ async function gatewayOn(a, slot, s, at) {
   await unit(a, `cpuw-gateway${slot}`, `WorkingDirectory=${FULL}/slot${slot}\nEnvironmentFile=${FULL}/slot${slot}/env\nExecStart=${NODE} server/main.mjs\nMemoryMax=16G`, a === front);
 }
 
-const url = slot => `http://${front}:${8101 + slot}/`, sleep = ms => new Promise(r => setTimeout(r, ms));
+const gate = slot => read(slot)?.through ?? front, url = slot => `http://${gate(slot)}:${8101 + slot}/`, sleep = ms => new Promise(r => setTimeout(r, ms));
 const health = async slot => (await fetch(url(slot) + 'health', {signal: AbortSignal.timeout(4000)})).json();
 const drawing = h => h.connected.filter(c => !c.syncing).length;
 
@@ -330,6 +333,30 @@ async function ready(slot, limit = 900) {
   console.log(JSON.stringify({ready: slot, seconds: (Date.now() - begun) / 1000}));
 }
 
+// ---- tests through the spare gateway
+// A test player and a real one on the same gateway VM disturb each other: once all lines to the drawing VMs went from 3 to 170 ms, and the player waited 3 s for a picture.
+// So for the tests the drawing VMs of a slot find the spare VM under the address of the front. They connect again and keep everything they have loaded. A restart of a VM ends it
+async function through(slot, where) {
+  const {banks, ...there} = read(slot), to = where === 'spare' ? book.spare : front, ports = [9443, 9445, 9450].map(p => p + 100 * slot), run = `/run/systemd/system/cpuw-gateway${slot}.service.d`;
+  if (!to || !['spare', 'front'].includes(where)) throw Error('through SLOT spare|front, and a spare gateway');
+  if (to !== front && await serving('link') === slot) throw Error('The players stay on the front');
+  if (gate(slot) === to) return;
+  const rule = a => `OUTPUT -d ${front} -p tcp -m multiport --dports ${ports} -m comment --comment cpuw-through${slot} -j DNAT --to-destination ${a}`;
+  const anew = `sudo ss -K 'dst ${front} and ( ${ports.map(p => 'dport = :' + p).join(' or ')} )' >/dev/null`;
+  if (to !== front) {
+    await on(to, `sudo mkdir -p ${run}; echo 'PERI_LISTEN="${to}"' > ${FULL}/slot${slot}/through; printf '[Service]\\nEnvironmentFile=${FULL}/slot${slot}/through\\n' | sudo tee ${run}/through.conf >/dev/null; sudo systemctl daemon-reload; sudo iptables -t nat -C ${rule(to)} 2>/dev/null || sudo iptables -t nat -I ${rule(to)}; sudo systemctl start cpuw-air cpuw-world cpuw-orbits; sudo systemctl restart cpuw-gateway${slot}`);
+    // From the disk it takes 40 s until it listens
+    for (const end = Date.now() + 90000; ; await sleep(500)) { if (await fetch(`http://${to}:${8101 + slot}/health`, {signal: AbortSignal.timeout(2000)}).then(r => r.ok, () => false)) break; if (Date.now() > end) throw Error('The spare gateway does not start'); }
+    await Promise.all(banks.map(a => on(a, `sudo iptables -t nat -C ${rule(to)} 2>/dev/null || sudo iptables -t nat -I ${rule(to)}; ${anew}; true`)));
+  } else {
+    await Promise.all(banks.map(a => on(a, `sudo iptables -t nat -D ${rule(there.through)} 2>/dev/null; ${anew}; true`)));
+    await on(there.through, `sudo systemctl stop cpuw-gateway${slot}; sudo iptables -t nat -D ${rule(there.through)} 2>/dev/null; sudo rm -rf ${run}; sudo systemctl daemon-reload; [ -n "$(ls -d /run/systemd/system/cpuw-gateway?.service.d 2>/dev/null)" ] || sudo systemctl stop cpuw-air cpuw-world cpuw-orbits; true`).catch(e => console.log('The spare gateway: ' + e.message));
+  }
+  delete there.through;
+  writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...there, banks, ...(to === front ? {} : {through: to})}));
+  await ready(slot, 120);
+}
+
 // ---- ten places, as a player sees them
 const PLACES = ['sledge-town', 'garden-town', 'moon-capital', 'ocean-capital', 'monolith-street', 'canyon-rim', 'gorge', 'pass-town', 'cloud-ring', 'rock-island'];
 // SUN, in seconds since 1970, says when the sun stands as it does in these pictures. A later moment than now. Light changes the cost, so two versions get the same SUN.
@@ -342,10 +369,10 @@ async function sunlit(slot, sun) {
   if (await serving('link') === slot) throw Error('The sun of the players stays as it is');
   const file = `${THERE}/slot${slot}/.daylight-v1.json`, offset = Math.round(sun - Date.now() / 1000), unit = 'cpuw-gateway' + slot;
   if (!(offset >= 0)) throw Error('The sun only goes forward');
-  await on(front, `sudo systemctl stop ${unit}`);
-  const day = JSON.parse(await on(front, 'cat ' + file));
-  await put(front, file, JSON.stringify({...day, revision: day.revision + 1, offset}), '600');
-  await on(front, `sudo systemctl start ${unit}`);
+  await on(gate(slot), `sudo systemctl stop ${unit}`);
+  const day = JSON.parse(await on(gate(slot), 'cat ' + file));
+  await put(gate(slot), file, JSON.stringify({...day, revision: day.revision + 1, offset}), '600');
+  await on(gate(slot), `sudo systemctl start ${unit}`);
   for (const end = Date.now() + 120000; Date.now() < end; await sleep(1000)) if (await health(slot).then(h => drawing(h) >= read(slot).banks.length, () => false)) return;
   throw Error('The drawing VMs did not come back to the gateway');
 }
@@ -353,7 +380,7 @@ async function sunlit(slot, sun) {
 let usual;
 async function spared(slot) {
   const at = await serving('link');
-  if (at === 'live' || at === slot) return null;
+  if (at === 'live' || at === slot || gate(slot) !== front) return null;
   const rate = async () => { const v = []; for (let i = 0; i < 15; i++, await sleep(1000)) for (const s of (await health(at).catch(() => ({streams: []}))).streams) if (s.client?.fps != null) v.push(s.client.fps); return v.length ? v.reduce((a, b) => a + b) / v.length : null; };
   const idle = +(await on(front, 'top -bn2 -d2 | grep "Cpu(s)" | tail -1')).match(/([\d.]+) id/)[1], now = await rate();
   if (idle < 50) return `the gateway's VM is ${100 - idle}% busy`;
@@ -397,6 +424,7 @@ async function turn(slot, link = 'link', why = 'a new version was put in', by_it
     slot = before && SLOTS.find(s => s !== at && read(s)?.version === before);
     if (slot === undefined || slot === null || drawing(await health(slot).catch(() => ({connected: []}))) < 5) throw Error(`The version before, ${before}, does not answer. The old game: turn live ${link}`);
   }
+  if (slot !== 'live') await through(slot, 'front');
   const version = slot === 'live' ? null : read(slot).version, lines = (await LINKS[link].read()).split('\n').map(l => l.trim()).filter(Boolean);
   const known = version === book.safe || turns(link).some(t => t.version === version), answer = f => { try { return json(f); } catch { return {}; } };
   if (link === 'link' && version && !known && answer(`${HOME}/checks/${version}.json`).passed !== true) throw Error(`${version} has not passed the benchmark's flights`);
@@ -483,5 +511,5 @@ async function guard() {
 
 if (process.argv[1] === import.meta.filename) {
   const [what, ...args] = process.argv.slice(2);
-  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
+  await (what in {keys, feeds, bank, drop, spare, swap, data, build, status, guard} ? {keys, feeds, bank, drop, spare, swap, data, build, status, guard}[what](...args) : {start, add, ready, through, places, turn, trial, players, stop: s => stop(s)}[what](['live', 'back'].includes(args[0]) ? args[0] : +args[0], ...args.slice(1)));
 }

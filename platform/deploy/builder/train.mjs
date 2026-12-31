@@ -1,5 +1,6 @@
 // The hourly train: the newest commit of main goes to all players when it has passed. The systemd timer cpuw-train starts it every hour, one at a time.
 //   train.mjs prepare       the version players have is loaded on the free VMs too and flown to ten places there, once. It lies there as the reserve until a new version needs the VMs
+// Everything but the move runs through the spare gateway: a test on the front costs the players pictures.
 //   train.mjs go [COMMIT]   the newest main, or COMMIT, to leave a bad one out. At its end it prepares the next one
 // All that needs no answer of the benchmark runs beside its flights: build, load, ten places, controls, the move. So players have a version a few minutes after its last flight.
 // Checks: all maps in place and one program everywhere (`start`, `ready`); the benchmark's flights (~/cpuw/checks) and the cycles they cost against the version players have; ten places
@@ -45,7 +46,9 @@ async function prepared() {
   if (read(free).version !== players) { await game(players, 1500, 'data', ...banks); await game(players, 900, 'start', free, ...banks); }
   await game(players, 900, 'ready', free);
   if (kept()) return;
+  await game(players, 200, 'through', free, 'spare');
   const sun = Math.round(Date.now() / 1000) + 10800, places = await measured(players, sun);
+  await game(players, 200, 'through', free, 'front');
   mkdirSync(`${HOME}/trains/${players}`, {recursive: true});
   writeFileSync(`${HOME}/trains/${players}/before.json`, JSON.stringify({banks, sun, places}));
   say('the version of the players is the reserve, and measured', {version: players, pictures_per_second: +mean(places).toFixed(2)});
@@ -91,6 +94,7 @@ async function tried(before) {
   await game(commit, 900, 'start', free, ...banks);
   await game(commit, 900, 'ready', free);
   say('loaded');
+  await game(commit, 200, 'through', free, 'spare');
   const after = await measured(commit, before.sun), same = Object.keys(after).filter(p => before.places[p] && Math.hypot(...after[p].pos.map((v, i) => v - before.places[p].pos[i])) < 5e-5); // a place may choose another spot
   if (same.length < 7) throw Error(`Only ${same.length} places can be compared`);
   const of = (m, key = 'pictures_per_second') => +same.reduce((a, p) => a + m[p][key], 0).toFixed(1), both = key => [of(before.places, key), of(after, key)];
@@ -103,11 +107,11 @@ async function tried(before) {
     if (slow(after) && slow(again)) throw Error(`Twice under ${100 * LEAST}% of the pictures per second of ${players}`);
     if (twice.length) throw Error(`Twice more than ${DEARER} times the cycles: ${twice.join(', ')}`);
   }
-  say('the test player moved', await moved());
   // A machine without load gives the same steps every time, a busy one may miss one: twice wrong is a no
-  let hands; for (let n = 0; n < 2 && hands?.wrong.length !== 0; n++) hands = JSON.parse((await run(400, 'node', import.meta.dirname + '/controls.mjs', `http://${front}:${8101 + free}/`)).split('\n').at(-1));
+  let hands; for (let n = 0; n < 2 && hands?.wrong.length !== 0; n++) hands = JSON.parse((await run(400, 'node', import.meta.dirname + '/controls.mjs', `http://${read(free).through}:${8101 + free}/`)).split('\n').at(-1));
   say('stood, walked, turned, climbed and rode', hands);
   if (hands.wrong.length) throw Error('The controls: ' + hands.wrong.join(', '));
+  say('the test player moved', await moved()); // the drawing VMs are at the front again from here on
   return {looked, before: of(before.places), after: of(after)};
 }
 async function go() {
