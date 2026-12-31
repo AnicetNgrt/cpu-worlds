@@ -19,16 +19,17 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 
 ## Planets
 
-**One topic, widened by the user on 31 December: every kind of land, on every world, by one set of laws, and towns that follow their land.** The work list with the state of each kind: [`KINDS.md`](../planets/KINDS.md). Points chosen by chance judge it, not chosen views.
-**The number:** of 200 random points over five worlds 13.5 look natural (7%), counted blind on the version of 23:00 UTC; judges recognised 30 of 30 photographs. Most common faults: clouds like smoke, drawn lines, smears, repeats. Next count: the 02:00 version.
-**For all players since 00:33 UTC:** the first land made in nature's order, 524 km wide, with Snow range and Long beach in the menu, and wind ripples on its sand.
-**On main for the next versions:** new coasts and islands for all of Pelagos; snow with ribs and patches and no square blocks; no white rim where sand ends; feet and picture agree at the border of old and new land; trees stop walkers; the haze no longer stops the drawing. 54 random views and 8 fixed ones drew without a crash.
-**Pelagos, targets in UTC:** all of it at 1.9 km through all laws at 04:00, at 960 m at 09:00, all land at 240 m in the evening, live continent by continent. Rivers run over the whole globe at 7.7 km in one go: 99% of the water reaches the sea. Two VMs give the same bytes.
-**Other worlds:** Vesper's lava flows, Aurelia's bands, Glacia's ice, Cinder's craters: first ones from 02:00, each when better at random points.
-**Size:** with a version only a coarse globe, all worlds under 2 GB. Finer land comes as tiles from a shared store, see [ready tiles](../contracts/ready-tiles.md).
-**Towns:** a check walks through all 51: everybody arrives, nobody falls through, 6 of 1,020 stretches are stuck. People, floors and walls of Rim city and Walk town, until now 50 to 120 m from their buildings, are made again from the land of today: 5 of 2,803 people are off their floor, before all. Next: streets, stairs and foundations that follow the land, first in these two, Tropic harbour town and Sledge town. Then nights on Vesper, Aurelia and Glacia, which are too bright.
-**Clouds:** a globe of weather in cells of 15 km for the view from space is made and goes to Engine; seen from near the large ones are still like clay. Not in the game yet.
-**Known faults:** far woods are grey smudges on snow; even stripes over whole snow slopes; valleys in straight legs on plateaus; far cliffs like wax; Lava bridge has no lava lake.
+**One topic: every kind of land, sky and water, on every world, by one set of laws, and towns that follow their land.** Work list with the state of each kind: [`KINDS.md`](../planets/KINDS.md). Points chosen by chance judge it, not chosen views.
+**The number:** of 840 random points over five worlds 12% look natural, counted blind on the version of 02:00 UTC, 31 December; all 100 photographs were recognised. Cinder 29, Aurelia 18, Pelagos 9, Glacia 7, Vesper 0%. Midnight's 7% were other and fewer points, so the difference proves nothing. From now on always the same points.
+**Where it fails:** whole planets and 3,000 km 0 of 194; land of Pelagos 0 of 87, its coasts 0 of 37. Clouds spoil most pictures alone (64), then craters (36).
+**Too smooth, not too grainy:** our pictures have half the contrast of photographs at 1 to 3 pixels. Real pixel noise covers 2%, in few places.
+**In the version of 02:00 UTC:** river banks and bars, only young lava glows on Vesper, no striped shallows, woods and snow repairs.
+**On main for the next one:** old coasts of Pelagos on one shoreline (at the Fjord the beach became too steep, being repaired), calmer snow, ripples on all old sand, no smoke over wet land, Rim city's people in its streets. 66 of 66 views drew without a crash.
+**Taken back:** Cinder's new moon. Fine from space, but today's ground won 14 of 18 blind pairs from 3 km down. It comes again when it wins.
+**River ends and shores are the first repair:** no raised banks, no dams into the sea, no combs of streams, on every coast by rule. Then deltas, estuaries, bars, tides.
+**In work, each by its own agent:** clouds from space in the game's own drawing, Aurelia's planet from afar, Glacia's broken shell, ground colours of all Pelagos, rock walls, woods, small ground cover, open sea, islands, dry lands, plumes, rings, nights, towns at the water.
+**World machine:** laws for crust, rivers, climate and plants run on pieces of the globe; rivers lose no water between pieces any more. All of Pelagos at 1.9 km first, then finer, as tiles from a shared store ([ready tiles](../contracts/ready-tiles.md)). With a version only a coarse globe, all worlds under 2 GB.
+**Towns:** a check walks through all 53 places: everybody arrives. In Rim city feet and picture still differ by over 0.3 m at 10% of the points.
 **Must not get worse:** the Fjord, Canyon rim as a whole, the lagoon at Palm island, pack ice near the ground, Dune field, Snow range from afar.
 
 ## Platform
