@@ -37,6 +37,25 @@ python3 check/why.py pelagos ~/data 4 - 10 20 why.html at=12,16,20
 python3 check/pairs.py make pelagos ~/data 4 - ~/data ~/tiles ~/pairs ~/key.json
 ```
 
+## Judge your own change
+
+The same places before and after, each version by an eye of its own that knows nothing. About 10 minutes on a VM with 16 cores that has the draw program.
+
+```sh
+real/get-photos.sh VM                                                         # in the private folder: photographs on your VM, ~/photos/judge and ~/photos/kinds
+points.py draw pelagos 12 ~/before --kind tundra --seed 7                      # with main
+points.py draw pelagos 12 ~/after  --kind tundra --seed 7 --program ~/new/draw # with yours, from your own checkout
+points.py blind ~/a ~/a.json 1 20 0 ~/photos/judge ~/before                    # 12 of ours and 8 photographs in ~/a/1
+points.py blind ~/b ~/b.json 1 20 0 ~/photos/judge ~/after
+points.py score ~/a.json a-answers.json > a-result.json                        # and the same for b
+```
+
+- Look at both sheets yourself first. If you see no difference at a glance, no judge is needed.
+- Two fresh agents, one for each folder. Each gets the text under the line in [`judge.md`](judge.md), the folder of numbered pictures and a file name for its answers. Nothing else: not what changed, not the other folder, not the key. Copy the pictures to a folder whose name says nothing.
+- Compare `near`. Two sets of 12 differ by chance by up to 10 on Pelagos, 20 on Cinder and Aurelia, 4 on Glacia and Vesper. Less than that is no result: draw more points.
+- If a judge calls more than one photograph in five computed, take another judge.
+- Kinds: `node points.mjs kinds`. They work on Pelagos; on the other worlds leave `--kind` out.
+
 How sure are the laws? Each of 39 places on Earth, judged by the ranges of all the others, is called broken in 58 of 1726 checks: 3.4% false alarms.
 
 The hardest test of refinement: forget all but the 600 m cells of a real place, let `refine()` grow the rest, and look at both.
