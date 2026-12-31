@@ -61,7 +61,8 @@ struct Weather {
             auto chart=nimbus::front(id,pos,h,seconds,pressure);
             // The broad pressure and ice bands describe the same moving
             // structure. Combine their variances on one material path.
-            F width=sqrtF(.321f*.321f+.064f*sq(a)+.028f*sq(b));
+            // Here and in every band below, from 175 km down to 2 km, contrast falls with the cube root of size, as in real clouds.
+            F width=1.82f*sqrtF(.321f*.321f+.064f*sq(a)+.028f*sq(b));
             transmission=defer?chart.through:nimbus::Stack::direct(chart.through,mu);
             return .69f*liquid+1.23f*chart.core*chart.shroud+width*chart.ridge-.67562f;
         }
@@ -132,7 +133,7 @@ struct Weather {
             }
             auto weather=crystals(p);
             F thermals=weather.advect(p,57.f);
-            density=density+.52f*thermals+.281f*weather.advect(p+V(thermals*.37f,0,thermals)*(1.f/148.f),148.f);
+            density=density+(id==4?.236f:.52f)*thermals+(id==4?.171f:.281f)*weather.advect(p+V(thermals*.37f,0,thermals)*(1.f/148.f),148.f);
             // The broad support starts below the visible condensation
             // threshold so a clear boundary gains samples before entry.
             closeCloud=cap*smooth(-.337f,.131f,density-.44f*(1-cap));
@@ -340,7 +341,7 @@ struct Weather {
                 left=right;
             }
             F width=interval*(2-blend);
-            if(curved)width=sqrtF(sq(width)+sq(t*pixel));
+            width=sqrtF(sq(width)+sq(met::wholePixel*t*pixel));
             met::Segment filter{width};
             const V pos=p+d*t;
             const F h=sat((len(pos)-R-inner)*hInv);
@@ -360,17 +361,17 @@ struct Weather {
                 visibilityFromSun=gas.light;
                 bounce=gas.indirect;
                 hot=hi(0,gas.heat-.50f);
-                F a=filter.weight(4.927f,.42f);
-                F b=filter.weight(14.973f,.268f);
+                F a=filter.weight(4.927f,frost?.507f:.42f);
+                F b=filter.weight(14.973f,frost?.344f:.268f);
                 field=stratus<true>(pos,h,gas.liquid,a,b,depth,sun);
             }
             if(any(local>0)){
                 if constexpr(frost){
-                    const F storm=filter.weight(26.55f,.52f,local);
+                    const F storm=filter.weight(26.55f,.236f,local);
                     const F fine=smooth(.014f,.002f,footprint);
-                    const F scale=filter.weight(59.78f,.281f,local*fine);
+                    const F scale=filter.weight(59.78f,.171f,local*fine);
                     const F edge=smooth(.001f,.00014f,footprint);
-                    const F fade=filter.weight(239.49f,.103f,edge);
+                    const F fade=filter.weight(239.49f,.108f,edge);
                     // Invert the missing-variance response at the point where
                     // the condensation smoothstep leaves zero. Each advected
                     // sample is a convex interpolation of values in [-1,1]
@@ -378,9 +379,9 @@ struct Weather {
                     // another 0.0005 margin at the smoothstep threshold.
                     const F limit=.213f-.305f*sqrtF(1+6.190f*filter.variance);
                     const F room=limit+.44f*(1-cap)-field-.0005f;
-                    const F tail=peak*(local*(.281f*scale*fine)+.103f*edge*fade);
+                    const F tail=peak*(local*(.171f*scale*fine)+.108f*edge*fade);
                     // Maximum remaining thermal field.
-                    if(!any((room<tail+peak*local*(.52f*storm))&active))continue;
+                    if(!any((room<tail+peak*local*(.236f*storm))&active))continue;
                     if(iceFlow){
                         F u=(t-mid)*(2.f/hi(.000001f,lenRay));
                         V dv=(slope+curve*u)*u;
@@ -389,16 +390,16 @@ struct Weather {
                         flow.separation=dot(flow.a-flow.b,flow.a-flow.b);
                     }
                     thermals=flow.advect(pos,57.f);
-                    F details=.52f*thermals*storm;
+                    F details=.236f*thermals*storm;
                     // Maximum remaining fine bands.
                     if(!any((room<tail+details*local)&active))continue;
                     if(any(active&(footprint<.014f))){
                         V fold(thermals*.37f,0,thermals);
-                        F secondary=.281f*flow.advect(pos+fold*(1.f/148.f),148.f);
+                        F secondary=.171f*flow.advect(pos+fold*(1.f/148.f),148.f);
                         details=details+(secondary*scale)*fine;
                     }
                     field=field+details*local;
-                    if(any(active&(footprint<.001f)))field=field+.103f*edge*flow.advect(pos,593.f)*fade;
+                    if(any(active&(footprint<.001f)))field=field+.108f*edge*flow.advect(pos,593.f)*fade;
                 }else{
                     // Keep the large formations anchored over the far horizon.
                     thermals=noise(q*57.f);
@@ -456,7 +457,7 @@ struct Weather {
                         // moving eddy. Its exposed face receives more direct
                         // light than the crystal curtain immediately behind.
                         F side=flow.advect(pos+light*.00541f,57.f);
-                        relief=hi(-.47f,lo(.47f,1.53f*(thermals-side)))*
+                        relief=hi(-.47f,lo(.47f,.69f*(thermals-side)))*
                             smooth(.014f,.001f,footprint)*local/(1.f+sq(filter.width*26.55f));
                     }
                     F exposed=transmit((.69f-.91f*relief)*conditional/(.37f+hi(0,sun)));

@@ -131,7 +131,7 @@ struct Veil {
             met::Condensate::Lighting incident;
             auto gas=met::Condensate::read(3,tau,meridian.sample(pos,t-mid),altitude,mu,&incident);
             F actual=smooth(.026f,.002f,t*pixel);
-            met::Segment filter{width};
+            met::Segment filter{sqrtF(sq(step)+sq(met::wholePixel*t*pixel))};
             V n=pos*(1.f/hi(.01f,r));
             V flow=wind.drift*(.498f+1.232f*h)+n*(wind.vertical+.538f+7.13f*jet);
             V a=pos-flow*motion.lifeA;
@@ -153,20 +153,21 @@ struct Veil {
             // interval. The atmosphere drives the large hydrated front.
             F column=.297f*wind.vapor+.348f*gas.heat-.174f+.094f*spill;
             F field=1.617f*gas.liquid-.604f+column+.17f*veil;
-            F kS=filter.weight(2.46f,.471f);
-            F kB=filter.weight(5.83f,.426f);
-            F kD=filter.weight(16.87f,.433f);
-            F k0=filter.weight(37.17f,.208f);
+            // Contrast falls with the cube root of size, as in real clouds, from 193 km down to 3 km.
+            F kS=filter.weight(2.46f,.559f);
+            F kB=filter.weight(5.83f,.421f);
+            F kD=filter.weight(16.87f,.291f);
+            F k0=filter.weight(37.17f,.226f);
             F k1=filter.weight(68.08f,.186f);
-            F k2=filter.weight(138.7f,.107f);
+            F k2=filter.weight(138.7f,.142f);
             // Invert the response at the first positive cloud coverage.
             // Every remaining band is bounded by its filtered amplitude.
             const F limit=.213f-.31001f*sqrtF(1+6.190f*filter.variance)-.0001f;
             const F offset=.473f*(1.f-cap);
-            const F tail=reachPair*(.208f*k0+.186f*k1+.107f*k2);
-            field=field+.471f*slow*kS;
-            field=field+.426f*body*kB;
-            F envelope=field+.433f*reachPair*kD;
+            const F tail=reachPair*(.226f*k0+.186f*k1+.142f*k2);
+            field=field+.559f*slow*kS;
+            field=field+.421f*body*kB;
+            F envelope=field+.291f*reachPair*kD;
             if(synoptic)envelope=.52f*envelope+front;
             if(!any(active&(envelope-offset+tail>limit)))return 0;
             V an=a*36.813f+motion.phaseA;
@@ -174,22 +175,22 @@ struct Veil {
             F detailA=noise(an);
             F detailB=noise(bn);
             F detail=motion.blendA*detailA+motion.blendB*detailB;
-            field=field+.433f*detail*kD;
+            field=field+.291f*detail*kD;
             if(synoptic)field=.52f*field+front;
             if(!any(active&(field-offset+tail>limit)))return 0;
             F ridge=.68f*detail+.32f*body;
             V cellular=V(ridge,body*.66f,-.89f*ridge);
             F knot=noise(an*(79.f/36.813f)+cellular)*motion.blendA+
                    noise(bn*(79.f/36.813f)+cellular)*motion.blendB;
-            field=field+.208f*knot*k0;
-            if(!any(active&(field-offset+reachPair*(.186f*k1+.107f*k2)>limit)))return 0;
+            field=field+.226f*knot*k0;
+            if(!any(active&(field-offset+reachPair*(.186f*k1+.142f*k2)>limit)))return 0;
             F churning=noise(an*3.813f+cellular)*motion.blendA+noise(bn*3.813f+cellular)*motion.blendB;
             field=field+.186f*churning*k1;
-            if(!any(active&(field-offset+reachPair*(.107f*k2)>limit)))return 0;
+            if(!any(active&(field-offset+reachPair*(.142f*k2)>limit)))return 0;
             V swirl(knot,detail,churning);
             F fine=noise(an*(307.f/36.813f)+swirl)*motion.blendA+
                    noise(bn*(307.f/36.813f)+swirl)*motion.blendB;
-            field=field+.107f*fine*k2;
+            field=field+.142f*fine*k2;
             F missing=0;
             F coord=filter.resolve(field-.473f*(1.f-cap),missing);
             F cloud=smooth(-.097f,.542f,coord)*cap;
@@ -200,7 +201,7 @@ struct Veil {
             F closer=smooth(.039f,.004f,width)*actual;
             F self=0;
             if(any(active&(cloud>0.f)&(closer>0.f)))self=noise(an+sun*.277f)*motion.blendA+noise(bn+sun*.277f)*motion.blendB;
-            F slope=sat(.5f+closer*(1.76f*(detail-self)+.217f*churning+.153f*fine));
+            F slope=sat(.5f+closer*(1.18f*kD*(detail-self)+.217f*k1*churning+.203f*k2*fine));
             F cond=cloud+(cap-cloud)*(.271f*missing);
             F shade=transmit((.318f+1.306f*(1-slope))*cond/(.316f+sat(mu)));
             incident.resolve(gas.light,gas.indirect);

@@ -5,6 +5,9 @@ namespace peri::met {
 // A smooth attenuation estimates the part of center-sampled value
 // noise correlated with the segment average. Account for the remaining
 // second moment before the nonlinear condensation and light responses.
+// Rays carry half a pixel. A cloud is averaged over the whole one: what is smaller counts as a share of cover,
+// through the variance that every filter hands on.
+inline constexpr float wholePixel=2.f;
 struct Segment {
     F width;
     F variance=0;
