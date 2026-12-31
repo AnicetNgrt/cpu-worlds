@@ -166,7 +166,7 @@ struct Roots{
     void restore(int lane,Stratum* layers)const{
         for(int k=0;k<10;k++)layers[k].gradient={dx[k][lane],dy[k][lane],dz[k][lane]};
         for(int k=10;k<octaves;k++)layers[k].gradient={};      // as Stratum::setup leaves them for a root: the shore sums the slopes of all bands
-        for(int k=6;k<(jointbed::landForms?octaves:14);k++)layers[k].origin=origin[k][lane];
+        for(int k=5;k<(jointbed::landForms?octaves:14);k++)layers[k].origin=origin[k][lane];      // 5: the shore asks how hard the rock is
         layers[11].originTint=base[0][lane];layers[12].originTint=base[1][lane];layers[8].originTint=base[2][lane];
     }
 };

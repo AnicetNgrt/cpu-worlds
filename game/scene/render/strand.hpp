@@ -5,7 +5,7 @@
 // foot of the dune as one continuous deposit when the grain is subpixel.
 inline V strand(const Intersection& hit,V d,V ng,V ground,F z,F width,
                 F slope,F diffuse,F terminator,F visibility,F shore,
-                Layer bed,Layer patch,Layer mound,Layer frond,Layer thread,Layer speck,Inclusions chips,seedbedLight::Patch* skin=nullptr,V crest=V(0)){
+                Layer bed,Layer patch,Layer mound,Layer frond,Layer thread,Layer speck,Inclusions chips,V behind,seedbedLight::Patch* skin=nullptr,V crest=V(0)){      // behind: the rock of the land
     const auto& s=hit.field;
     V n=hit.up,k=key();
     F exposure=smooth(-.21f,1.14f,z+.104f*bed.value+.037f*mound.value);
@@ -41,7 +41,7 @@ inline V strand(const Intersection& hit,V d,V ng,V ground,F z,F width,
     if(any(reefSand>0.f)){chips.tone=mix(chips.tone,hi(chips.tone,F(.86f)),reefSand);capillary=mix(capillary,mix(smooth(.40f,.08f,z+.06f*bed.value+.03f*patch.value),s.seaWet,s.washed),reefSand);}
     if(any(reefSand>0.f)){
         const auto& chalk=earth::ROCK[earth::CHALK].sand;const F rose=smooth(-.35f,.75f,bed.value+.5f*patch.value);
-        const V white=mix(V(sqrtF(F(chalk[0])),sqrtF(F(chalk[1])),sqrtF(F(chalk[2]))),landsheet::beachSand(),s.washed);
+        const V white=mix(V(sqrtF(F(chalk[0])),sqrtF(F(chalk[1])),sqrtF(F(chalk[2]))),landsheet::beachSand(behind,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed),s.washed);
         const V reef=white*mix(V(1.06f),V(1.07f,.955f,.955f),.28f*rose)*(.965f+.025f*bleach);grains=mix(grains,reef,.97f*reefSand);basalt=basalt*(1.f-.95f*reefSand);}
     grains=mix(grains,V(.968f,.928f,.791f),shells*(.477f+.41f*wrack)*(1.f-.85f*reefSand));
     V rock=mix(V(.074f,.068f,.081f),V(.429f,.483f,.497f),
@@ -59,7 +59,7 @@ inline V strand(const Intersection& hit,V d,V ng,V ground,F z,F width,
     V stain=littoral::energySea()?V(.764f,.811f,.863f):V(.582f,.654f,.733f);
     stain=mix(stain,V(.72f,.695f,.66f),reefSand);      // wet coral sand: darker and a little warmer, as earth::wetted
     grains=grains*mix(V(1),stain,capillary);
-    if(!newland::shelter.lands.empty()){const F iced=newland::iced(n);if(any(iced>0.f)){grains=newland::granitic(grains,iced);rock=newland::granitic(rock,.6f*iced);}}
+    if(!newland::shelter.lands.empty()){const F iced=newland::iced(n);if(any(iced>0.f)){grains=newland::granitic(grains,iced*(1.f-reefSand*s.washed));rock=newland::granitic(rock,.6f*iced);}}
     if((volcano::enabled()||(isles::on()&&isles::chart().anyCool))&&any(volcano::blackSand>0.f)){
         // Sand ground from lava: black glass with a few olive and shell grains, paler where the wash sorts it.
         const V dark=mix(V(.108f,.107f,.116f),V(.232f,.226f,.222f),bleach);

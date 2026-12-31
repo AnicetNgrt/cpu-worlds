@@ -277,7 +277,8 @@ inline F woodlandArea(F cover,const Intersection& hit,F h,F width=F(0.f)){
     // normals. Reduce cover on actual cliffs and across the wet channel.
     F rooted=smooth(1.228f,.709f,len(tangent));
     F wet=smooth(.15f,.0f,hit.field.riverWet);
-    const F local=occupiedCrown(cover,rooted*wet*smooth(7791.f,7810.f,h)*landplants::under(hit.up,h));
+    const F away=community::landward(hit.field.strand,h-7790.f,F(0.f),hit.field.coast);      // salt and wind of the sea
+    const F local=occupiedCrown(cover,rooted*wet*away*landplants::under(hit.up,h));
     if(!::peri::cover::active.projected())return local;
     // The first coarse mip already integrates the treeline, dry banks
     // and root acceptance. One height cannot veto an entire valley.
@@ -328,8 +329,8 @@ inline V plantMaterial(terrestrial::Column& c,V soil,V n,F h,F water,F support,c
     const F coast=planted?F(0.f):forestFloor::coastTurf(frame,hit,c,h,support),town=planted?F(0.f):forestFloor::townTurf(frame,hit,h);
     if(!planted){
         // None on the open sand of a beach.
-        const F above=h-7790.f,river=hit.field.riverCover,sandy=warmcoast::on()?mask(community::sandy(sq(biosphere::latitude(n)),above,river),(hit.field.islet<1.f)&(h>7776.f)):F(0.f);
-        const F turf_=community::turfed(sandy,any(sandy>0.f)?community::lump(frame.crust.xyz,hit.dp,support):F(0.f))*community::unsalted(above,river);
+        const F above=h-7790.f,river=hit.field.riverCover,sandy=warmcoast::on()?mask((1.f-hit.field.coast)*community::sandy(sq(biosphere::latitude(n)),above,river),(hit.field.islet<1.f)&(h>7776.f)):F(0.f);
+        const F turf_=community::turfed(sandy,any(sandy>0.f)?community::lump(frame.crust.xyz,hit.dp,support):F(0.f))*community::unsalted(above,river)*(1.f-hit.field.beachSand());
         const F under=turf_*community::underwood(hi(c.trees,c.guilds.tree()),biosphere::seasonal()?ecology::drought(c.guilds):c.dry)*limit;
         const F kept=hi(hi(hi(coast,town),community::bank(hit.field.riverCover,hit.field.margin)),under);
         if(dunes::enabled()&&frame.id==0)c.sward=c.sward*community::standing(dunes::barren(n)*(1.f-landplants::inside(n)),kept);
@@ -1250,7 +1251,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             }
             if(cutWall)growth=growth*(1.f-cutFace.share);
             if(any(bareSand+dryLand>0.f))growth=growth*(1.f-bareSand)*(1.f-.93f*dryLand);
-        if(const F buried=hi(bareSand,s.coral*s.washed);any(buried>0.f)){
+        if(const F buried=hi(bareSand,s.beachSand());any(buried>0.f)){
             // Unsorted clasts stop showing through when buried. Retain
             // the actual microfacet variance from the exposed material.
             const F exposedFraction=1.f-buried;
@@ -1258,7 +1259,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             pattern.slope=pattern.slope*exposedFraction;
             pattern.cavity=pattern.cavity*exposedFraction;
         }
-            if(!waterOnly&&id==0&&any((bareSand<1.f)&(pixelMeters<14.f))){const auto g=landcover::gravel(frame,s,column,n,hit.dp,sqrtF(pixelMeters*footprint),k,visibility);const F there=(1.f-bareSand)*(1.f-s.coral*s.washed);
+            if(!waterOnly&&id==0&&any((bareSand<1.f)&(pixelMeters<14.f))){const auto g=landcover::gravel(frame,s,column,n,hit.dp,sqrtF(pixelMeters*footprint),k,visibility);const F there=(1.f-bareSand)*(1.f-s.beachSand());
         const F mantle=there*(1.f-sat(column.rock)*(1.f-sat(column.frost)));
         {const F even=.30f*pattern.gain.x+.59f*pattern.gain.y+.11f*pattern.gain.z;pattern.gain=mix(pattern.gain,V(even,even,even),(.28f*mantle)*smooth(14.f,5.f,pixelMeters));}      // clouds of colour with no cause: only their light and dark stays
             pattern.gain=pattern.gain*mix(V(1.f),g.hue*g.light,there);pattern.slope=pattern.slope*mix(F(1.f),g.calm,mantle)-g.tilt*there;}      // the common bumps, round and of one size, make way for the grit
@@ -1267,7 +1268,7 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
             landlook::Surface land;
             if(!waterOnly&&id==0&&landsheet::on()){
                 land=landlook::at(frame,hit.dp,h-7790.f,n,ng,k,sqrtF(pixelMeters*footprint),F(0.f),s.snow,s.bank);
-                {const F rest=1.f-s.coral*s.washed;land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
+                {const F rest=1.f-s.beachSand();land.share=land.share*rest;land.shape=land.shape*rest;}      // the sand of a beach has its own colour, below
                 if(any(land.share>0.f)){
                     // Two colours stand for one ground: `albedo` with its plants, `exposed` as it lies under standing trees. Close by, both leave the grass its own colour, or cells with and without a tree would show as squares.
                     const F old=1.f-land.shape,grass=sat(column.grass),plants=sat(column.grass+column.trees),mine=mix(land.share*(1.f-plants),land.share*(1.f-column.crowns),land.shape);const V root=terrestrial::rootPower(land.bare.colour);
@@ -1303,8 +1304,17 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     const F left=1.f-bare;column.sward=column.sward*left;column.grass=column.grass*left;column.trees=column.trees*left;column.crowns=column.crowns*left;column.cover=column.cover*left;growth=growth*left;column.frost=column.frost*(1.f-bare);column.snow=column.snow*(1.f-bare);      // young ash and lava are warm and dark: snow does not stay
                 }
             }
-            if(any(s.washed>0.f)){      // a beach: the waves decide what lies there, not the soil and plants round it
-                const F open=s.coral*s.washed,rest=1.f-open;const V sand=landsheet::beachSand()*landsheet::soaked(s.seaWet);
+            if(!waterOnly&&any(s.strand<400.f)){      // behind the beach: blown sand with its grass, then shrubs bent by the wind, then the wood
+                const F grass=s.coast*community::duneGrass(s.strand),shrubs=s.coast*community::scrub(s.strand),wood=1.f-s.coast*(1.f-community::wood(s.strand)),tufts=.52f*grass+.10f*sat(column.dry)*shrubs;
+                const F green=hi(column.grass*(1.f-grass),lo(tufts+.72f*shrubs*(1.f-.5f*grass),1.f-column.frost)),blown=grass*(1.f-.55f*shrubs);
+                const V sand=landsheet::beachSand(column.bedrock,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed);
+                column.herb=mix(mix(column.herb,V(.33f,.36f,.21f),.75f*shrubs),V(.47f,.46f,.31f),blown);column.soil=mix(column.soil,sand,.85f*blown);
+                const F touched=hi(hi(grass,shrubs),1.f-wood);column.trees=column.trees*wood;column.crowns=column.crowns*wood;column.grass=mix(column.grass,lo(green,1.f-column.trees-column.frost),hi(hi(grass,shrubs),s.coast*smooth(8.f,0.f,s.strand)));column.sward=mix(column.sward,column.grass,grass);
+                column.rock=column.rock*(1.f-hi(grass,shrubs));column.cover=column.trees+column.grass;column.soilCover=hi(0.f,1.f-column.cover-column.frost-column.rock);
+                column.albedo=mix(column.albedo,terrestrial::reflectance(column),touched);exposed=mix(exposed,terrestrial::rootPower(terrestrial::floorPower(column)),touched);growth=growth*(1.f-.5f*grass);recruitment=recruitment*wood;
+            }
+            if(const F open=s.beachSand();any(open>0.f)){      // a beach: the waves decide what lies there, not the soil and plants round it
+                const F rest=1.f-open;const V sand=mix(V(.905f,.862f,.775f),landsheet::beachSand(column.bedrock,newland::shelter.lands.empty()?F(0.f):newland::iced(n),s.surveyed),s.washed)*landsheet::soaked(s.seaWet);
                 column.grass=column.grass*rest;column.trees=column.trees*rest;column.crowns=column.crowns*rest;column.sward=column.sward*rest;column.cover=column.cover*rest;column.rock=column.rock*rest;growth=growth*rest;recruitment=recruitment*rest;
                 column.soilCover=mix(column.soilCover,1.f-column.frost,open);column.soil=mix(column.soil,sand,open);column.albedo=mix(column.albedo,sand,open);exposed=mix(exposed,sand,open);
             }

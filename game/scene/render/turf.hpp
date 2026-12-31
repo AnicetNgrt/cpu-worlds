@@ -244,7 +244,8 @@ inline V surface(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F 
         }
     }
     if(isles::on())beach=sel(hit.field.islet>0.f,hit.field.coral*smooth(-.41f,-.163f,h-7790.f),beach);
-    if(landsheet::on())beach=sel(hit.field.washed>0.f,hi(hit.field.coral,beach*(1.f-hit.field.surveyed)),beach);      // also on the bars that a trough between two waves lays bare. Only a sheet knows where its sand ends
+    if(landsheet::on())beach=sel(hit.field.washed>0.f,hi(hit.field.coral,beach*(1.f-hit.field.surveyed)),beach);
+    beach=mix(beach,hit.field.coral,hit.field.coast);      // also on the bars that a trough between two waves lays bare. Only a sheet knows where its sand ends
     // The eroded reach extends into the sea. Use the same hand-off as
     // brook::shade so exposed alluvium retains the marine deposit until
     // the inland material actually occupies its projected area.
@@ -296,6 +297,7 @@ inline V surface(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F 
             const F low=community::sandy(sq(biosphere::latitude(hit.up)),above,river);
             if(any(low>0.f))turf=turf*hi(community::turfed(low,community::lump(f.crust.xyz,hit.dp,width)),lawn);
         }
+        turf=mix(turf,lawn,hit.field.coast);      // the law of the shore knows where its sand ends
         beach=beach*(1.f-mask(turf*hi(mix(mapped,smooth(0.f,.30f,column.sward),open),lawn),hit.field.islet<.0001f));
     }
     V below=ground;
@@ -305,7 +307,7 @@ inline V surface(const Frame& f,const Intersection& hit,V d,V ng,V ground,F h,F 
         if(any((width<.021f)&(beach>0.f)))
             chips=fragment(f,p,width,hit.up,0.f,1.f);
         below=strand(hit,d,ng,ground,level,width,slope,diffuse,terminator,visibility,beach,
-                     bed,patch,mound,frond,thread,speck,chips,skin?&sand:nullptr,crest);
+                     bed,patch,mound,frond,thread,speck,chips,column.bedrock,skin?&sand:nullptr,crest);
         opacity=opacity*(1.f-beach);
         if(!any(opacity>0.f)){
             if(skin)*skin=sand;

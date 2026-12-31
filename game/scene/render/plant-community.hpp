@@ -196,6 +196,16 @@ template<class T> inline T unsalted(T above,T river){
     const T bank=unit(river*1.6f);
     return bank+(1.f-bank)*ramp((above-1.6f)*.55f);
 }
+// Behind a beach (shoreline.hpp, inland: metres from its end up the land) plants stand by the salt that the wind carries: first grass that holds the blown sand of the
+// dunes, then low shrubs, then wood. The painted ground, the drawn trees and the seeds of the grass ask these three.
+template<class T> inline T duneGrass(T inland){return ramp((inland+4.f)*(1.f/12.f))*ramp((95.f-inland)*(1.f/50.f));}
+template<class T> inline T scrub(T inland){return ramp((inland-28.f)*(1.f/34.f))*ramp((210.f-inland)*(1.f/90.f));}
+template<class T> inline T wood(T inland){return ramp((inland-55.f)*(1.f/110.f));}
+// What the sea leaves of the trees at a place `above` metres over it, `lift` metres more on an island. The drawn trees and the server's ask this one.
+template<class T> inline T landward(T inland,T above,T lift,T coast){
+    const T safe=ramp((above-1.f+lift)*(1.f/19.f)),sheltered=wood(inland)*ramp((above-.5f)*.8f);
+    return safe+(sheltered-safe)*coast;
+}
 inline float lump(const double* p){
     return .64f*Grain(p[0]/6.7,p[1]/6.7,p[2]/6.7).here()+.36f*Grain(p[0]/1.9,p[1]/1.9,p[2]/1.9).here();
 }

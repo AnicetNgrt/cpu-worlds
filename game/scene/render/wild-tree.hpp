@@ -112,7 +112,7 @@ template<class Taken> inline bool grows(Tree& out,const Seed& q,Frame& site,Take
     if(acceptance>occupancy*ceiling)return false;
     const double elevation=out.elevation=site.scalarHeight*1.e6;
     const double lift=out.lift=ocean?17.*isle[0]:0.;
-    float habitat=smooth1(float((elevation-7791.+lift)/19.))*(known()+(1.f-known())*smooth1(float((10390.-elevation)/923.)));
+    float habitat=community::landward(site.strand,float(elevation-7790.),float(lift),site.coast)*(known()+(1.f-known())*smooth1(float((10390.-elevation)/923.)));
     const double probability=occupancy*habitat*rooted;
     if(!(probability>0.)||acceptance>probability*ceiling)return false;
     if(taken(elevation))return false;

@@ -3553,7 +3553,7 @@ struct Garden {
         ridge=step(ridge,site.up,-dot3(ridge,site.up));
         float cliff=smooth1((std::sqrt(dot3(ridge,ridge))-.38f)/.92f);
         const float high=landplants::alpine(dir,float(elevation));
-        float habitat=(1.f-.63f*cliff)*community::unsalted(float(elevation-7790.-site.riverCarved),float(site.riverCover))*
+        float habitat=(1.f-.63f*cliff)*(1.f-site.sanded)*community::unsalted(float(elevation-7790.-site.riverCarved),float(site.riverCover))*
             high*smooth1((.942f-std::abs(biosphere::latitude(site.up)))/.138f);
         const float drySeason=biosphere::seasonal()?float(ecology::drought(guilds)):climate::annual().drought(site.up);
         r.aridity=drySeason*waterStress(site,marsh);
@@ -3587,11 +3587,11 @@ struct Garden {
         const float river=float(site.riverCover);
         const bool warm=above<120.f&&warmcoast::on();
         const float damp=warm?community::damp(warmth*warmth,above,river):0.f;
-        const float sandy=warm&&!island?community::sandy(warmth*warmth,above,river):0.f;
+        const float sandy=warm&&!island?(1.f-site.coast)*community::sandy(warmth*warmth,above,river):0.f;
         const float beach=damp*smooth1((5.67f-above)*.5f),strand=island?beach:0.f;      // an island of the deep sea has its own beach
         const float green=sandy>0.f?community::turfed(sandy,community::lump(site.crust.xyz)):1.f;
-        const float salt=elevation>=7795.67?1.f:island?smooth1((above-.9f)*.55f)*smooth1((above-.16f)*.31f):
-            community::unsalted(above,river);
+        const float salt=island?smooth1((above-.9f)*.55f)*smooth1((above-.16f)*.31f):
+            community::unsalted(above,river)*(1.f-site.sanded);
         float fed=layer>=3&&salt>0.f?place*salt*
             community::fed(census*(1.f-.70f*strand),float(guilds.tree()),dry*(1.f-.25f*(island?0.f:damp))):0.f;
         // The turf closes. Straw stands between the green blades, it is not half of them.

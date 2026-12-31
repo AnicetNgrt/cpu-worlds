@@ -1938,7 +1938,8 @@ struct Tile {
                     double turn=b*((1.-t)*k0-t*k1+4.*b*(sweep+curve*(2.*t-1.)));
                     double h=elevation(n.x+t*dx+turn*ux,n.y+t*dy+turn*uy,n.z+t*dz+turn*uz);
                     if(h<=sea){
-                        double end=(l-1+std::clamp((last-sea)/std::max(.001,last-h),0.,1.))/4.;
+                        // Sand and hard capes carry the shoreline up to 200 m further out than this land alone would have it (shoreline.hpp). The river runs on over the beach as far, else it would end there.
+                        double end=std::min(1.,(l-1+std::clamp((last-sea)/std::max(.001,last-h),0.,1.))/4.+200./len);
                         outlet=std::max(outlet,1./std::max(.125,end-0.016));
                         break;
                     }

@@ -29,6 +29,12 @@ template<bool grad> inline void strand(const Spot& at,Detail& out){
 }
 // Beach sand is what rivers and cliffs bring: mostly quartz, with some shell. Square roots of reflectance, dry, and the part that is left when it is wet.
 inline V beachSand(){return V(.700f,.640f,.535f);}
+// Without a sheet the sand comes from the rock of the land behind. Half of it is what lasts longest, quartz; the rest is bits of that rock, a fifth lighter than its weathered face because they are small (materials/table.hpp, sand of 0.25 mm).
+// rock: square roots of reflectance, as the result. ice: share of country that ice has cut down to its granite. sheet: share of ground with a sheet, which has washed quartz.
+inline V beachSand(V rock,F ice,F sheet){
+    const V face=mix(rock*rock,V(.289f,.243f,.192f),ice),own=V(.188f,.164f,.130f)+face*.6f;
+    return mix(V(sqrtF(own.x),sqrtF(own.y),sqrtF(own.z)),beachSand(),sheet);
+}
 inline V soaked(F wet){return mix(V(1.f),V(.72f,.695f,.66f),wet);}
 // What lies in that sand: bits of shell, small dark stones, coarse grains. The wash leaves them where it ends, so they lie thickest along the wet edge. Factors for the square roots of reflectance; each piece has its own light and shadow.
 // A piece is drawn only while the ray is narrower than it. Three sizes of cell, one piece in a cell or none.
