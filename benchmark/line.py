@@ -1089,7 +1089,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         if mine not in groups:
             seconds = {t[0]: t[-1] for t in known_towns()}
             share = {t: sum(took.get(r['flight'].split('~')[0], 80) for r in v) / (there.get(t, 0) + 1) for t, v in groups.items()}
-            share = {t: s for t, s in share.items() if t not in there or s > sum(seconds[town] for town in t.split(',')) / 6}  # others are done with it before this VM is ready
+            share = {t: s for t, s in share.items() if t not in there or s > sum(seconds[town] for town in t.split(',') if town) / 6}  # others are done with it before this VM is ready
             mine = max(share, key=share.get, default=None)
             mine = next((t for t in ready.values() if share.get(t, 0) > 0.6 * share[mine]), mine) if share else None
         if mine in groups:
