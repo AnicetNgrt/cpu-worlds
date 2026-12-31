@@ -61,8 +61,8 @@ struct Weather {
             auto chart=nimbus::front(id,pos,h,seconds,pressure);
             // The broad pressure and ice bands describe the same moving
             // structure. Combine their variances on one material path.
-            // Here and in every band below, from 175 km down to 2 km, contrast falls with the cube root of size, as in real clouds.
-            F width=1.82f*sqrtF(.321f*.321f+.064f*sq(a)+.028f*sq(b));
+            // In every band below, from 40 km down to 2 km, contrast falls with the cube root of size, as in real clouds.
+            F width=sqrtF(.321f*.321f+.064f*sq(a)+.028f*sq(b));
             transmission=defer?chart.through:nimbus::Stack::direct(chart.through,mu);
             return .69f*liquid+1.23f*chart.core*chart.shroud+width*chart.ridge-.67562f;
         }
