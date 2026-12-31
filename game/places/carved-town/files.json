@@ -161,6 +161,7 @@
 "kit-pel/civ/worlds/engine/way.hpp": "places/lights/kit-jd/civ/worlds/engine/way.hpp",
 "kit-pel/civ/worlds/engine/wood.hpp": "places/ships/kit/civ/worlds/engine/wood.hpp",
 "kit-pel/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
+"src-pel/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "src-pel/carved-form.hpp": "places/carved-town/src-pel/carved-form.hpp",
 "src-pel/carved-rooms.hpp": "places/carved-town/src-pel/carved-rooms.hpp",
 "src-pel/carved-things.hpp": "places/carved-town/src-pel/carved-things.hpp",

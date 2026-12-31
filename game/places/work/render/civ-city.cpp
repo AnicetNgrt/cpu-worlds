@@ -1,3 +1,4 @@
+#include "civ-piece.hpp"
 #include "civ-farlazy.hpp"
 #include <malloc.h>
 #define PERI_CIV_PRIME_ROOM 1
@@ -1220,7 +1221,7 @@ if(!paved.stairs&&plate==h.what){const Solid& q=*h.what;const bool end=std::abs(
         if(glassT>0){const int how_=glassMirror();const double k=how_==0?glass::through(glassN.dot(d)):how_==3?0.:1-glassBoth(glassN.dot(d));s.colour=s.colour*k;form.glow=form.glow*k;}
         if(!own&&h.slit>0)s.colour=s.colour*(1-.78*double(h.slit));      // joints: a gap is not black, .78 measured at the gorge tower at noon
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:P{0,0,0});
-        if(!(out.bare[i]>0))out.bare[i]=own||!h.what?own?-0.f:0.f:-float(2*(h.what->h.x+h.what->h.y+h.what->h.z-std::min({h.what->h.x,h.what->h.y,h.what->h.z})-std::max({h.what->h.x,h.what->h.y,h.what->h.z})));      // see civ-city.hpp: people, vehicles, boats; how wide this piece is
+        if(!(out.bare[i]>0))out.bare[i]=own?-0.f:civ::piece::mark(h.what,cause.under,v.at.hollows.depth(p));      // see civ-city.hpp: people, vehicles, boats; what the weather asks of this piece
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
         if(hall)put(out.shift,v.at.outside(hall->at+hall->back({0,hall->tall/2,-hall->front-1})-p));

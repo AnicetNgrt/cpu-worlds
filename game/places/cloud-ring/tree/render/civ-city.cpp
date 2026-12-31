@@ -7,6 +7,7 @@
 //   PERI_CIV_PLACE   text written by eng.py from the plan's starter.json; must exist when PERI_CIV=1
 //   PERI_CIV_OPEN=n  rays for the visible share of the sky, usual 6     PERI_CIV_SUN=n  rays across the main sun's disc, usual 4
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
+#include "civ-piece.hpp"
 #include "civ-city.hpp"
 #include "civ-rays.hpp"
 #include "house_at.hpp"
@@ -1074,7 +1075,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
             if(pointing()&&v.kept&&h.what)form.glow=form.glow*bodyShare(std::max({h.what->h.x,h.what->h.y,h.what->h.z}),t,r.pixel[i]);}      // the body that gives the light
         if(glassT>0){const int how_=glassMirror();const double k=how_==0?glass::through(glassN.dot(d)):how_==3?0.:1-glassBoth(glassN.dot(d));s.colour=s.colour*k;form.glow=form.glow*k;}
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:P{0,0,0});
-        if(!(out.bare[i]>0))out.bare[i]=own||!h.what?own?-0.f:0.f:-float(2*(h.what->h.x+h.what->h.y+h.what->h.z-std::min({h.what->h.x,h.what->h.y,h.what->h.z})-std::max({h.what->h.x,h.what->h.y,h.what->h.z})));      // see civ-city.hpp: people, vehicles, boats; how wide this piece is
+        if(!(out.bare[i]>0))out.bare[i]=own?-0.f:civ::piece::mark(h.what,cause.under,v.at.hollows.depth(p));      // see civ-city.hpp: people, vehicles, boats; what the weather asks of this piece
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
         if(hall)put(out.shift,v.at.outside(hall->at+hall->back({0,hall->tall/2,-hall->front-1})-p));

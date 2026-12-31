@@ -120,6 +120,7 @@
 "kit/civ/worlds/engine/wood.hpp": "places/ships/kit/civ/worlds/engine/wood.hpp",
 "kit/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
 "tree/core.h": "scene/core.h",
+"tree/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "tree/render/carved.hpp": "places/raft-city/kit/civ/fleet/engine/carved.hpp",
 "tree/render/circuit.hpp": "places/ships/kit/civ/fleet/engine/circuit.hpp",
 "tree/render/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",

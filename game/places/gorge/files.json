@@ -146,6 +146,7 @@
 "city/kit/civ/worlds/engine/way.hpp": "places/lights/kit-jd/civ/worlds/engine/way.hpp",
 "city/kit/civ/worlds/engine/wood.hpp": "places/ships/kit/civ/worlds/engine/wood.hpp",
 "city/kit/civ/worlds/n2/script.hpp": "cable/src/civ-cable-script.hpp",
+"city/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "city/render/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",
 "city/render/civ-bedform.hpp": "scene/render/civ-bedform.hpp",
 "city/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",

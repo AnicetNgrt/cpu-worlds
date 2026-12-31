@@ -41,6 +41,8 @@ struct Hollows {
     std::vector<Hollow> all;
     bool empty()const{return all.empty();}
     const Hollow* at(civ::P p)const{for(const Hollow& q:all)if(q.holds(q.into(p),-q.front,0))return &q;return nullptr;}      // with the space before the mouth
+    // Metres from a point in a hall to the open air; an aisle whose own mouth lies in another hall counts from that one's mouth. 0 outside.
+    double depth(civ::P p)const{double far=0;for(const Hollow& q:all){const civ::P e=q.into(p);if(!q.holds(e,0,.1))continue;double more=0;for(const Hollow& o:all)if(&o!=&q&&o.holds(o.into(q.at),0,.1))more=std::max(more,o.into(q.at).z);far=std::max(far,e.z+more);}return far;}
     // First rock a ray meets inside our halls. land: the ray starts where the engine's land is cut away; otherwise it starts anywhere and may enter through a mouth.
     bool rock(civ::P o,civ::P d,double from,civ::Found& h,bool land=false)const{
         double t=from;const auto low=[&](const Hollow& q){return land?-q.front:0.;};const auto inside=[&](double s){for(const Hollow& q:all)if(q.holds(q.into(o+d*s),low(q),1e-7))return true;return false;};

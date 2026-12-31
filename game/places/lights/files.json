@@ -1,5 +1,6 @@
 {
 "core.h": "scene/core.h",
+"host-src/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "host-src/civ-ahead.hpp": "places/ships/tree/render/civ-ahead.hpp",
 "host-src/civ-bedform.hpp": "scene/render/civ-bedform.hpp",
 "host-src/civ-bedground.hpp": "scene/render/civ-bedground.hpp",

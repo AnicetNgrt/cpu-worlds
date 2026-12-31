@@ -106,6 +106,7 @@
 "sky/civ-sky.hpp": "places/ships/sky-1/civ-sky.hpp",
 "sky/civ-skybake.hpp": "places/ships/sky-1/civ-skybake.hpp",
 "tree/core.h": "scene/core.h",
+"tree/render/civ-piece.hpp": "scene/render/civ-piece.hpp",
 "tree/render/civ-ahead.hpp": "places/ice-city/tree/render/civ-ahead.hpp",
 "tree/render/civ-airtable.hpp": "places/cave-foundry/tree/render/civ-airtable.hpp",
 "tree/render/civ-bedground.hpp": "scene/render/civ-bedground.hpp",

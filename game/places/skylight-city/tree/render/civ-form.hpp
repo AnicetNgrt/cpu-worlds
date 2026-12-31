@@ -18,6 +18,7 @@ struct FormHit {
     P mirrored;                                                // smooth things: what they mirror of the hall under the first sun, colour x share of that sun (agent moon)
     double closed=0;                                           // 0..1: this point lies in a closed hall whose form works out all its light: no sky and no sunlit land from outside, no rays for them (agent moon)
     double rough=.8,metal=0;                                    // .04 is mirrored when looked at straight on (metal: its colour)
+    float piece=-0.f;                                           // for the weather, see civ-piece.hpp: -0 a body that moves or land that has its own dust, 0 a building, below 0 its piece
     bool pane=false;double paneT=0;P paneN{0,1,0};              // clear glass on the way to this hit: distance, true normal. Dim colour and glow behind it yourself.
                                                                // Its mirror image and sun glint are added outside. Glass with nothing behind it: not possible yet
     P lamp{0,0,0};                                             // light of lamps thrown back here; counts only while the lamps burn (added by agent moon)

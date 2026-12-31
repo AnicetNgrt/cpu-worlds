@@ -6,6 +6,7 @@
 //   PERI_CIV_PLACE   text written by eng.py from the plan's starter.json; must exist when PERI_CIV=1
 //   PERI_CIV_OPEN=n  rays for the visible share of the sky, usual 6     PERI_CIV_SUN=n  rays across the main sun's disc, usual 4
 //   PERI_CIV_PROBE=f appends where the engine's land was hit (metres from the planet's centre), to compare heights
+#include "civ-piece.hpp"
 #include "civ-city.hpp"
 #include "civ-points.hpp"
 #include "civ-rays.hpp"
@@ -1054,7 +1055,7 @@ unsigned trace(const View& v,const Rays& r_,int lanes,Hits& out){
         put(out.flat,v.at.outside(flat));put(out.normal,v.at.outside(n));put(out.colour,s.colour);put(out.glow,own?form.glow:seaGlow);
         out.t[i]=float(t);out.rough[i]=float(s.rough);out.metal[i]=float(s.metal);out.height[i]=float(p.y+v.at.zero);
         out.lift[i]=float(lift+(v.test&1?.5:0));                      // test 1: the land's own shadow asked for half a metre higher
-        if(!(lift>0)&&(own||h.what))out.lift[i]=own?-0.f:-float(2*(h.what->h.x+h.what->h.y+h.what->h.z-std::min({h.what->h.x,h.what->h.y,h.what->h.z})-std::max({h.what->h.x,h.what->h.y,h.what->h.z})));      // people, vehicles, boats; how wide this piece is: takeOld in places.cpp hands it on
+        if(!(lift>0))if(const float k=own?-0.f:civ::piece::mark(h.what,cause.under,v.at.hollows.depth(p));std::signbit(k))out.lift[i]=k;      // people, vehicles, boats; what the weather asks of this piece: takeOld in places.cpp hands it on
         if(coast::Coats::it().water.washes(v.eye.y+d.y*t)&&!(lift>0))out.lift[i]=-0.f;      // no snow settles where the sea washes the walls and posts
         if(hall)put(out.shift,v.at.outside(hall->at+hall->back({0,hall->tall/2,-hall->front-1})-p));
         if(pane){
