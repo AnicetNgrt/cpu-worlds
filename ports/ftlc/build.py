@@ -249,7 +249,8 @@ void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i]
 '''
         elif name == 'places.cpp':
             text = calls(text.replace('extern const CivCopy civCopies[]', 'extern CivCopy civCopies[]'))
-            text = adapt.replace_once(text, '\nbool middle(const View& v,', f'\nbool {inner()}::middle(const View& v,')
+            if '\nbool middle(const View& v,' in text:  # versions before a3e6be3b have none, and the round flies them too
+                text = adapt.replace_once(text, '\nbool middle(const View& v,', f'\nbool {inner()}::middle(const View& v,')
         return adapt.city(name, re.sub(r'\bEVP_', 'ftl_EVP_', text.replace('#include <openssl/evp.h>', f'#include "{HERE}/evp.hpp"')))
     put(f'{WORK}/controls', files, change)
     return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', [*c['flags'], SCREEN.format('controls')], c['source']) for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')]
