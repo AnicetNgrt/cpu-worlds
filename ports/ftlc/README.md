@@ -4,7 +4,7 @@ FTLC 0.5.7 from [rysana.com](https://rysana.com/ftlc/releases/0.5.7/ftlc-x64-lin
 
 The installer at https://ftlc.sh, read in full: it asks for the newest version, downloads that one file and a list of sums, compares, and puts it in `~/.ftlc/bin`. No sudo, no change to the shell's settings. It cannot be told a version, so `install.sh` here fetches the file itself. 0.4.28, used before, can still be downloaded.
 
-**Speed:** 1.09 to 1.21 times the cycles of the C++ that players get, on three flights; 1.42 on one along an aqueduct.
+**Speed:** 1.29 times the cycles of C++ in the middle of 62 flights, 1.33 times the instructions. One flight in ten is below 1.16, one in ten above 1.44: walls of Pass town, a waterfall, the volcano.
 
 **Limits and traps**
 
