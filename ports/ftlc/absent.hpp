@@ -1,5 +1,11 @@
 // FTLC links no ready-made libraries. These functions of theirs are named by the worker's network side, which the player does
 // not use: drawing a flight never gets here.
+#include <cstdio>
+#include <cstdlib>
+#include <openssl/ssl.h>
+extern "C" {
+#include <jpeglib.h>
+}
 #define ABSENT { std::fputs("a library that FTLC does not have was called\n", stderr); std::abort(); }
 extern "C" {
 int SSL_pending(const SSL*) ABSENT

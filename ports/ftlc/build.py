@@ -40,12 +40,12 @@ def player(name, text):
     if name == 'draw.cpp':
         text = text.replace('omp_set_num_threads(threads); omp_set_dynamic(0);', 'ftlc_work::configure(threads);').replace('omp_get_thread_num()', 'ftlc_work::active->rank')
         text = re.sub(r'(#pragma omp parallel num_threads\(threads\)\n)(.*?\n    \})\n    return !bad', r'\1{\n\2\n}\n    return !bad', text, flags=re.S)
-    elif name in ('main.cpp', 'coder.hpp', 'worker-landings-full.hpp'):
+    elif 'omp_' in text or name == 'worker-landings-full.hpp':
         text = re.sub(r'^\s*#pragma omp.*\n', '', text, flags=re.M)
-        text = re.sub(r'\bomp_get_(num_threads|num_procs|max_threads|thread_num)\(\)', '1', re.sub(r'\bomp_set_\w+\(\w+\);', '', text)).replace('#include <omp.h>', '')
-        text = text.replace('tcp_info way{};', 'struct {unsigned tcpi_rtt, tcpi_rttvar, tcpi_min_rtt, tcpi_total_retrans;} way{};').replace('TCP_INFO', '11')
+        text = re.sub(r'\bomp_get_(num_threads|num_procs|max_threads|thread_num)\(\)', '1', re.sub(r'\bomp_set_\w+\([^;]*\);', '', text)).replace('#include <omp.h>', '')
     elif name == 'memory-keeper.hpp':
         text = text.replace('process_vm_readv(', 'syscall(310,')
+    text = text.replace('tcp_info way{};', 'struct {unsigned tcpi_rtt, tcpi_rttvar, tcpi_min_rtt, tcpi_total_retrans;} way{};').replace('TCP_INFO', '11')
     if name == 'player.cpp':
         text = '#include "../ftlc_work.hpp"\n' + text + f'\n#include "{HERE}/absent.hpp"\nvoid ftl_table_ready();\nstatic const int ftl_started = (ftl_table_ready(), 0);\n'
     if name == 'flight-memory.hpp':  # only one form of each: the others lead to these or to a pair of their own
