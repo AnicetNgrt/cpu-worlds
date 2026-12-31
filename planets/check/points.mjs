@@ -16,7 +16,7 @@ const KINDS={
   steppe:f=>f.wet<.33,'temperate-forest':f=>f.warmth<17,rainforest:f=>f.warmth>21&&f.wet>.6,savanna:()=>true}
 if(world==='kinds'){console.log(Object.keys(KINDS).join('\n'));process.exit(0)}
 if(body<0||!(+count>0)||wanted&&(body||!KINDS[wanted])){console.error('node points.mjs WORLD N [SEED] [KIND]   see the top of this file');process.exit(1)}
-const seed=seedText?+seedText:Math.floor(Math.random()*1e9);let state=seed>>>0
+const seed=seedText?+seedText:Math.floor(Math.random()*1e9);let state
 const chance=()=>{state=state+0x6d2b79f5>>>0;let t=Math.imul(state^state>>>15,state|1);t^=t+Math.imul(t^t>>>7,t|61);return ((t^t>>>14)>>>0)/4294967296}
 const {position,directions,inverse}=await import(S+'/ephemeris.mjs'),{surfaceHeight}=body===1?{}:await import(S+'/surface.mjs'),{seasonSite,seasonAt}=body?{}:await import(S+'/season.mjs')
 const anywhere=()=>{const y=2*chance()-1,a=2*Math.PI*chance(),r=Math.sqrt(1-y*y);return [r*Math.cos(a),y,r*Math.sin(a)]}
@@ -63,6 +63,7 @@ function ring(name,k){      // over the sunlit or the dark side, never in the sh
 mkdirSync(folder,{recursive:true})
 console.log(`# ${world} seed ${seed}${wanted?' '+wanted:''}, made by planets/check/points.mjs`)
 for(let i=0;i<+count;i++){
+  state=Math.imul(seed+1,0x9e3779b1)+Math.imul(i+1,0x85ebca6b)>>>0      // each point has its own chance: when the land changes, the other points stay
   const k=i%8,turn=Math.floor(360*chance()),name=`${world}-${STEPS[k][0]}-${String(i+1).padStart(3,'0')}`
   if(body===1&&Math.floor(i/8)%5>2){ring(name.replace(STEPS[k][0],'ring-'+['20000km','3000km','300km','60km','10km','1km','100m','2m'][k]),k);continue}
   const want=['land','coast','land','sea'][Math.floor(i/8)%4],high=16.5+42*chance();let n,f=null,t,tries=0

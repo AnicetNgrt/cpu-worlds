@@ -12,5 +12,6 @@ For each picture answer:
 - `sure`: 1 (a guess) to 5 (certain).
 - `kind`: the one that fills most of the picture, from this list: ice cap, mountain glacier, tundra, needle forest, broad forest, grassland, savanna, rainforest, stone desert, sand sea, salt flat, high mountains, hills, canyon, badlands, river, delta, wetland, lake, beach, sea cliff, lagoon and reef, island, volcano, lava plain, lava lake, sulphur, open sea, sea ice, snow, clouds, ice plain with cracks, ice ridges, cratered highland, dark lava plains, crater, dust and boulders, gas bands, gas storm, inside gas clouds, rings from afar, ring pieces, whole planet, nothing to see.
 - `fault`: what gives it away, or would if anything did, in at most five plain words. Name the thing, for example "coast frays into small specks". For a picture you are sure is real: "".
+- `parts`: when `natural` is false, every part that would give the picture away even if all the rest were real; often it is only one. From this list: clouds, smoke, air and light, water, coast, lakes and rivers, shape of the land, ground, rocks, plants, snow, ice, cracks, craters, lava, gas bands, rings, another world in the sky. When `natural` is true: [].
 
 Do not look for other files, do not read file details, do not use tools to measure the pictures. Your eyes decide.

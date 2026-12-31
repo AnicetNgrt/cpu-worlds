@@ -4,7 +4,7 @@
   points.py draw WORLD N OUT [--seed S] [--kind KIND]   N points of a world (points.mjs chooses them), drawn, with a sheet. For a check before landing: 12 points of a kind, before and after, with the same seed
   points.py blind OUT KEY JUDGES PER_JUDGE SHARED PHOTOS DRAWN...   numbered pictures for judges who know nothing: folders OUT/1, OUT/2 ... with drawn pictures and photographs in random order.
                                                          SHARED pictures go to two judges, to see how far eyes agree. PHOTOS: a folder with WORLD-DISTANCE-*.jpg. KEY tells what each picture is
-  points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"001": {"natural": true, "sure": 3, "kind": "...", "fault": "five words"}, ...} (judge.md). Prints by world, distance and kind the share that looks natural, and how near the rest is
+  points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"001": {"natural": true, "sure": 3, "kind": "...", "fault": "five words", "parts": ["clouds"]}, ...} (judge.md). Prints by world, distance and kind the share that looks natural, how near the rest is, and which part alone spoils how many pictures
   points.py worst RESULT OUT.jpg [N]                     the worst pictures as one sheet, with what gives them away"""
 import argparse, collections, json, os, pathlib, random, subprocess, sys
 
@@ -108,6 +108,17 @@ def score(key, answers):
     for world in dict.fromkeys(v[0]['world'] for v in game):
         mine = [v for v in game if v[0]['world'] == world]
         say(f'{world}: {share(mine)}\n   by distance: {by(mine, "distance")}\n   by kind: {by(mine, "kind")}')
+        parts = [set().union(*(r.get('parts', []) for r in v)) for v in mine if not all(r['natural'] for r in v)]      # what any judge named
+        alone, spoils = (collections.Counter(p for s in parts if len(s) <= most for p in s) for most in (1, 99))
+        say('   repairs, pictures it spoils alone / among others:', ' | '.join(f'{p} {alone[p]} / {n - alone[p]}' for p, n in sorted(spoils.items(), key=lambda x: (-alone[x[0]], -x[1]))))
+        left, order = [s for s in parts if s], []      # the repair that frees most pictures, then the next one
+        while left:
+            best = max(sorted(set().union(*left)), key=lambda p: (sum(s == {p} for s in left), sum(p in s for s in left)), default=None)
+            if best is None: break
+            left = [s - {best} for s in left]
+            order.append(f'{best} +{sum(not s for s in left)}')
+            left = [s for s in left if s]
+        say('   in this order they free:', ', '.join(order))
     print(json.dumps(rows, indent=1))
 
 
