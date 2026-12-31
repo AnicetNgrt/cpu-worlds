@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """benchmark/test.py   tries the rules of the keeper and of the queue, without a VM. It takes seconds and ends with an error if one does not hold."""
-import collections, hashlib, importlib.util, os, sys, tempfile, time
+import ast, collections, hashlib, importlib.util, inspect, os, re, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ['CPUW_BENCH'] = HOME = tempfile.mkdtemp()
@@ -127,4 +127,10 @@ assert place([*good, ('old', 0.93, 'x'), ('here', 0.94, 'x'), ('better', 0.96, '
 place([*good[:17], ('bad', 0.5, 'x')])
 db.executemany('insert into vm(name, first, heard, cores, tested, host) values(?,?,?,?,?,?)', [(name, now - 60, now, cores, now, name) for name, cores in (('new', 0.6), ('new2', 0.99), ('new3', 0.99))])
 assert [queue.poor(db, db.execute('select * from vm where name=?', (n,)).fetchone(), now) for n in ('bad', 'new', 'new2')] == [False, True, False], 'who flies waits until new VMs have flown, a new one goes at once'
+
+# A worker throws away answers that it does not know, and tries again until it gives up
+with open(f'{HERE}/worker.py') as f:
+    knows = ast.literal_eval(re.search(r'^SAYS = ({.*?})', f.read(), re.M)[1])
+says = set(re.findall(r"return {'(\w+)'", inspect.getsource(line.Queue.hear)))
+assert {'test', 'wait', 'renew', 'go'} <= says <= knows, f'the queue says {says - knows}, which no worker understands'
 print('all rules hold')

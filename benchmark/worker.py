@@ -48,10 +48,13 @@ def ask(path, body=None, sense=lambda data: data):
             pause = min(pause * 2, 10)
 
 
+SAYS = {'go', 'wait', 'runs', 'renew', 'test'}  # each answer of the queue has one of these
+
+
 def say(path, video=b'', **what):
     def sense(data):  # something between here and the queue may answer in its place
         said = json.loads(data)
-        return said if isinstance(said, dict) and (path in ('/result', '/pass') or said.keys() & {'go', 'wait', 'runs', 'renew'}) else None
+        return said if isinstance(said, dict) and (path in ('/result', '/pass') or said.keys() & SAYS) else None
     return ask(path, json.dumps({'vm': VM, **what}).encode() + b'\n' + video, sense) or {'go': False}
 
 
