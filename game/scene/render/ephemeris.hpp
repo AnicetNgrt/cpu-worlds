@@ -35,9 +35,6 @@ template<class Camera> inline SolarFrame solarFrame(const Camera& c){
 inline thread_local SolarFrame solarFrameNow{};
 inline double solarTime(double raw){return solarFrameNow.date(raw);}
 inline double solarSpeed(){return solarFrameNow.rate;}
-// The one moment of the year at which snow, ice on lakes and sea and the plants of Pelagos stand, in seconds of the clock: a month and a half into a year that begins 79 days before the northern spring, so late winter in the north.
-// The maps of snow and of the land hold only this month (planets/live/snow_map.cpp), so whatever a season changes must ask for it here.
-inline constexpr double seasonStands=970301.;
 inline double solarOffset(){return solarFrameNow.offset;}
 constexpr double tau=6.283185307179586476925286766559;
 constexpr double au=149597870700., solarRadius=695700000.;

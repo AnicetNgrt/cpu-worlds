@@ -1,6 +1,7 @@
 #pragma once
 #include "land-river.hpp"
 #include "ephemeris.hpp"
+#include <atomic>
 // What grows where the land sheet knows the land: the shares of ground under each group of plants, from the layers of step 7 (planets/live/plants.cpp).
 // Trees, grass and the colour from far away all ask here, so they tell one story. Outside the sheet and round built places the planet's own plant map decides.
 namespace peri::landplants {
@@ -37,6 +38,7 @@ inline Cover cover(V n,F footprint=0.f){
     o.frost=sat(here(snow)*(1.f/.12f));o.rock=(1.f-open)*(here.has(loose)?smooth(.5f,.05f,here(loose)):F(.2f));return o;
 }
 // The day of the year, from -1 in midwinter to 1 in midsummer for the northern half, as the air feels it: it lags the sun by three weeks. The planet leans by 41 degrees.
+inline std::atomic<double> date{0.};      // of the newest picture. Threads that grow trees ahead have no clock of their own
 inline float yearly(double solar){
     using namespace ephemeris;
     static const double year=tau*std::sqrt(std::pow(sea.a*au,3.)/totalMu)/fast,weeks=year*(3./55.);      // seconds of the game's clock. A year is 55 weeks
@@ -54,7 +56,7 @@ struct Day {
 };
 inline Day day(V n,F footprint=0.f){
     using namespace landsheet;Day o;if(!on())return o;const Here here=at(n,footprint);o.inside=here.inside;if(!any(o.inside>0.f))return o;
-    const float air=yearly(ephemeris::seasonStands);const F north=n.x*float(ephemeris::polar.x)+n.y*float(ephemeris::polar.y)+n.z*float(ephemeris::polar.z);
+    const float air=yearly(date.load(std::memory_order_relaxed));const F north=n.x*float(ephemeris::polar.x)+n.y*float(ephemeris::polar.y)+n.z*float(ephemeris::polar.z);
     const F half=2.f*smooth(-.05f,.05f,north)-1.f,mean=here(warmth),swing=here(warmth_swing);
     o.green=hi(here(plant_health)*(.15f+.85f*smooth(277.f,289.f,mean-swing)),.5f*smooth(.6f,.9f,here(wetness))*smooth(270.f,276.f,mean-swing));o.white=sat(here(snow)*(1.f/.12f));
     o.leaves=F(1.f);      // the crowns of the game cannot drop a leaf yet, they only paint it brown, and a wood in winter then looks dead: broad trees stay evergreen until they can

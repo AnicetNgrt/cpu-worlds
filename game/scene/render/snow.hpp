@@ -1,11 +1,12 @@
 #pragma once
 // Where snow lies on Pelagos. Included inside peri::geo after terrestrial.hpp.
-// The climate says how much of a region is white in this season (snow-map.hpp). Here the ground says where: everything that keeps or melts snow is
+// The map says how cold a region is and how much of it stays white. Here the ground says where: everything that keeps or melts snow is
 // counted in degrees, and snow lies where degrees are left. Higher is colder; the sunny side, steep ground and bumps are warmer; hollows
 // are colder. No noise: the edge is as sharp as the pixel can show, and what a pixel cannot show softens it by its spread.
 // The degrees were measured on satellite pictures of the Alps, see planets/check/snow_degrees.py.
 namespace snow {
-using snowmap::LAPSE;
+constexpr float LAPSE=.00553f;       // degrees for a metre of height
+constexpr float LINE=3.8f;           // sets the line so that as much land is white as before this rule
 constexpr float SUN=3.f;             // from level to a wall that faces the noon sun, at 45 degrees of latitude
 constexpr float STEEP=2.7f;          // for a slope of 1, up to a slope of 2
 constexpr float FACE=2.8f;           // more on a whole mountain face steeper than 40 to 60 degrees: snow slides off it
@@ -35,18 +36,17 @@ inline landcover9::Grain tails(const Frame& f,V p,V far,float metres,int salt){ 
     out.value=out.value*1.1f;out.grad=out.grad*(1.1f/metres);return out;
 }
 // The wind of the planet's three belts: from the east below 30 degrees and over 60, from the west between; it blows round what is steep and faster high up. Length: 0 to 1.
-inline Vec axis(int id){return id==0?Vec{float(ephemeris::polar.x),float(ephemeris::polar.y),float(ephemeris::polar.z)}:Vec{0.f,1.f,0.f};}      // that the world turns round
-inline V wind(V n,V slope,F above,int id){
-    const V turns(axis(id));const F s=dot(n,turns),c=sqrtF(hi(1.e-6f,1.f-s*s)),two=2.f*s*c,six=sel(s<0.f,F(-1.f),F(1.f))*(3.f*two-4.f*two*two*two);      // sine of six times the latitude
-    const V east=cross(turns,n)*(1.f/c),pole=(turns-n*s)*(sel(s<0.f,F(-1.f),F(1.f))*(1.f/c)),blows=(pole*-.45f-east)*six;
+inline V wind(V n,V slope,F above){
+    const F s=n.y,c=sqrtF(hi(1.e-6f,1.f-s*s)),two=2.f*s*c,six=sel(s<0.f,F(-1.f),F(1.f))*(3.f*two-4.f*two*two*two);      // sine of six times the latitude
+    const V east=V(n.z,F(0.f),0.f-n.x)*(1.f/c),pole=(V(0.f,1.f,0.f)-n*s)*(sel(s<0.f,F(-1.f),F(1.f))*(1.f/c)),blows=(pole*-.45f-east)*six;
     const F steep=dot(slope,slope),strong=lo(1.f,.35f+.5f*sqrtF(absF(six))+above*(1.f/6000.f));
     const V round=blows-slope*(dot(blows,slope)*(1.f/(.09f+steep)));return round*(strong/sqrtF(dot(round,round)+1.e-4f));
 }
-// Degrees left before stones and hollows count. cold: of level ground at this height.
-inline F spare(const Ground& q,F cold){
+// Degrees left before stones and hollows count. share, celsius: the map's snow and yearly warmth; above: metres over the map's own height.
+inline F spare(const Ground& q,F share,F celsius,F above){
     const F s2=dot(q.slope,q.slope)+q.tilts,face=sqrtF(sq(q.face)+q.tilts*(q.pixel/(q.pixel+30.f)));
-    const V turns(axis(0));
-    return cold-2.f*SUN*dot(q.n,turns)*dot(q.slope,turns)/sqrtF(1.f+s2)-STEEP*lo(2.f,sqrtF(s2))-FACE*sat((face-.8f)*(1.f/.9f));
+    return 6.f*share-LINE+lo(0.f,-2.f-celsius)+hi(0.f,-12.f-celsius)+LAPSE*above
+        -2.f*SUN*q.n.y*q.slope.y/sqrtF(1.f+s2)-STEEP*lo(2.f,sqrtF(s2))-FACE*sat((face-.8f)*(1.f/.9f));
 }
 inline F cover(const Ground& q,F degrees){
     const F steep=sqrtF(dot(q.slope,q.slope)+q.tilts)+q.ribs;
@@ -58,7 +58,7 @@ inline F cover(const Ground& q,F degrees){
 }
 // The small shapes at p, for the edge of the snow.
 inline void shape(Ground& q,const Frame& f,V p,F above){
-    const F steep=len(q.slope),cut=smooth(.45f,.85f,steep);const V fall=q.slope*(-1.f/hi(steep,.05f)),blows=wind(q.n,q.slope,above,f.id),aside=cross(q.n,blows);F ribs(0.f),group(1.f);V at=p;int salt=430;
+    const F steep=len(q.slope),cut=smooth(.45f,.85f,steep);const V fall=q.slope*(-1.f/hi(steep,.05f)),blows=wind(q.n,q.slope,above),aside=cross(q.n,blows);F ribs(0.f),group(1.f);V at=p;int salt=430;
     for(const Shape& k:LANES){
         salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,q.pixel)*cut;if(!any(seen>0.f))continue;
         const F rib=tails(f,p,fall*(1.05f*k.metres),k.metres,salt).value;ribs=ribs+k.most*seen*group*rib;group=group*mix(F(.5f),smooth(-.25f,.4f,rib),seen);
@@ -73,7 +73,7 @@ inline void shape(Ground& q,const Frame& f,V p,F above){
 // The skin of the snow where it lies deep: what the light sees of drifts, sastrugi and flakes, as a slope.
 inline V skin(const Frame& f,V p,V n,V slope,F above,F pixel,F deep){
     V tilt(0.f);if(!any((deep>0.f)&(pixel<6.f)))return tilt;
-    const V blows=wind(n,slope,above,f.id),across=cross(n,blows);const F strong=len(blows);F crest(1.f);V at=p;int salt=440;
+    const V blows=wind(n,slope,above),across=cross(n,blows);const F strong=len(blows);F crest(1.f);V at=p;int salt=440;
     for(const Shape& k:SKIN){
         salt++;const F seen=smooth(.5f*k.metres,.25f*k.metres,pixel)*deep;if(!any(seen>0.f))continue;
         const auto g=tails(f,at,(k.metres>10.f?across:k.metres>1.f?blows:V(0.f))*(.75f*k.metres),k.metres,salt);at=at+across*(g.value*seen*(.15f*k.metres));
@@ -112,28 +112,27 @@ inline Mask lay(terrestrial::Column& c,const Frame& f,const Surface& s,V n,F h,V
     const V bed=s.bedGradient-n*dot(n,s.bedGradient),all=s.normal-n*dot(n,s.normal);
     Ground q{n,(bed+all)*.5f,len(bed)};
     q.tilts=s.slopeVariance;q.heights=s.heightVariance;q.pixel=pixel;q.rise=s.foldRise+1.18f*s.standing;
-    const F old=c.frost,cold=snowmap::degrees(n,h-7790.f),degrees=spare(q,cold);F white=c.white;
-    const F map=smooth(3000.f,12000.f,pixel);         // a pixel as wide as a cell of the map shows the share that the map gives at this height
-    const Mask land=h>7790.f;
+    F stay(0.f);const F old=c.frost,degrees=spare(q,old,c.temperature,h-7790.f-c.elevation);
+    const F map=smooth(3000.f,12000.f,pixel);         // a pixel as wide as a cell of the map shows what the map says
+    const Mask land=(h>7790.f)&(map<1.f);
     landsheet::Here here;if(landsheet::on())here=f.landSheet.at(p,pixel);
     if(!any(land&((degrees>-3.f)|(old>0.f)|(here.inside>0.f))))return 0;
-    if(any(land&(map<1.f)&(degrees>-4.f)&(degrees<8.f))){q.bend=BEND*curve(f,p,pixel)+s.hollow;shape(q,f,p,h-7790.f);}
-    white=sel(land,mix(cover(q,degrees),snowmap::white(cold),map),white);
-    if(any(here.inside>0.f))white=mix(white,sel(h>7790.f,s.snow,white),here.inside);      // the sheet says how deep it lies in the cell: a thin fall leaves gaps, and it slides off steep ground
-    c.white=white;c.frost=white*(1.f-c.trees);      // trees stand in the snow, grass lies under it
-    const F open=hi(0.f,1.f-c.frost-c.trees)/hi(.02f,1.f-old-c.trees),steep=smooth(.5f,1.f,len(q.slope));
-    c.grass=c.grass*open;c.sward=c.sward*open;c.rock=c.rock*open;c.cover=c.trees+c.grass;
+    if(any(land&(degrees>-4.f)&(degrees<8.f))){q.bend=BEND*curve(f,p,pixel)+s.hollow;shape(q,f,p,h-7790.f);}
+    c.frost=sel(land,mix(cover(q,degrees),old,map),old);
+    if(any(here.inside>0.f)){      // the sheet says how deep it lies in the cell: a thin fall leaves gaps, and it slides off steep ground
+        c.frost=mix(c.frost,mask(s.snow*(1.f-c.trees),h>7790.f),here.inside);c.white=mix(c.white,s.snow,here.inside);stay=here.inside;
+    }
+    const F wood=stay*c.trees,open=hi(0.f,1.f-c.frost-wood)/hi(.04f,1.f-old-wood),stems=mix(open,F(1.f),stay),steep=smooth(.5f,1.f,len(q.slope));
+    c.trees=c.trees*stems;c.grass=c.grass*open;c.sward=c.sward*open;c.crowns=lo(1.f,c.crowns*stems);c.rock=c.rock*open;c.cover=c.trees+c.grass;
     const F bare=hi(0.f,1.f-c.frost-c.cover-c.rock);      // where the map knew only snow there is rock on steep ground and soil on level ground
     const F fresh=hi(0.f,bare-c.soilCover*open);c.rock=c.rock+fresh*steep;c.soilCover=bare-fresh*steep;
     return land&(absF(c.frost-old)>0.f);
 }
 // The same snow at the root of one plant.
 inline float at(const Frame& f,Vec slope,Vec face,double metres){
-    const V n(f.up);
+    const V n(f.up);const auto c=terrestrial::sample<true>(n,climate::sample(n),ecology::region(n));
     Ground q{n,V(slope),len(V(face))};q.bend=BEND*curve(f,V(0.f),F(0.f));
     for(int k=0;k<3;k++)q.bend=q.bend-F(snowBand[k]*float(f.layers[k+6].origin-double(spectra[0][k+6].mean)));
-    const F lies=cover(q,spare(q,snowmap::degrees(n,F(float(metres)))));
-    if(!landsheet::on())return lies.v[0];
-    const auto here=landplants::at(n,F(0.f));return any(here.inside>0.f)?mix(lies,smooth(.04f,.40f,here(landsheet::snow)),here.inside).v[0]:lies.v[0];      // the sheet knows the depth: grass stands out of a thin fall
+    return cover(q,spare(q,c.frost,c.temperature,F(float(metres))-c.elevation)).v[0];
 }
 } // namespace snow

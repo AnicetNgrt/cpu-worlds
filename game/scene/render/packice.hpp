@@ -105,8 +105,7 @@ inline ThermalPack at(V n,F ridges,F lake,double clock,Limits* margin=nullptr){
     F rim=hi(0.f,lake);
     F fresh=smooth(0.f,1.f,rim);
 #if __has_include("season-field.hpp")
-    auto water=season::waterField(n,rim,ephemeris::seasonStands);
-    if(any(fresh>0.f)){water.freshC=-1.5f-.6f*snowmap::degrees(n,rim);water.lakeIce=smooth(.55f,-3.6f,water.freshC);}      // a lake freezes and thaws with the snow on the land round it
+    const auto water=season::waterField(n,rim,ephemeris::solarTime(clock));
     // At a mixed mouth both phases must clear their transition
     // before the entire footprint can support an open-water berth.
     if(margin){

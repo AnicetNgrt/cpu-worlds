@@ -356,7 +356,6 @@
  "PERI_SIM_SENSOR": "7",
  "PERI_SITES": "gorge,pass-town,garden-town,cloud-ring,moon-capital,ocean-capital,shipstreet,ark,sledge-town,harbour-ship,lava-bridge,hamlet,monostreet,town-15466,work-stair,town-15575,work-bridge,work-aqueduct,work-dam,town-la1,raft-city,hanging-mast,ice-city,rim-city,sulphur,pilgrim-ship,freight-giant,skylight-city,hanging-city,bowcity,walk-town,harbour-tropic,carved-town,gorge-carrier,breakers-wreck",
  "PERI_SKY_CACHE": "maps",
- "PERI_SNOW": "{game}/maps/7660180f450280ad-pelagos.snow",
  "PERI_SOLAR": "1",
  "PERI_SOLAR_APERTURE": "1",
  "PERI_SOLAR_LIMB": "1",

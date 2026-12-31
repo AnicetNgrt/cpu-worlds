@@ -2,6 +2,8 @@
 import {createRequire} from 'node:module'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
+import {worldSecond} from './clock.mjs'
+import {solarTime} from './daylight.mjs'
 let native=null
 if(process.env.PERI_ICE_SEA==='1')try{
   // The rule reads the same two maps as the picture. Without them it answers with ice kilometres high, so then: no ice, and a line in the log.
@@ -13,6 +15,6 @@ if(process.env.PERI_ICE_SEA==='1')try{
   if(!(t[6]>=0&&t[6]<2000))throw Error('a height of '+t[6]+' m on the equator')
 }catch(e){native=null;console.error('banquise: PERI_ICE_SEA left out, no ice to stand on: '+e.message)}
 export const iceOn=!!native
-const p=new Float64Array(8);p[5]=970301      // the season stands: ephemeris::seasonStands in render/ephemeris.hpp
+const p=new Float64Array(8),fixed=process.env.TEST_ICE_CLOCK?+process.env.TEST_ICE_CLOCK:null
 // metres of ice over the land (or over the water) at this direction; land: metres over the water
-export function seaIce(x,y,z,land){if(!native)return 0;const k=1e7/Math.sqrt(x*x+y*y+z*z);p[1]=x*k;p[2]=y*k;p[3]=z*k;p[4]=land;native.height(p);return p[6]}
+export function seaIce(x,y,z,land){if(!native)return 0;const k=1e7/Math.sqrt(x*x+y*y+z*z);p[1]=x*k;p[2]=y*k;p[3]=z*k;p[4]=land;p[5]=solarTime(fixed??worldSecond(performance.now()*.001));native.height(p);return p[6]}

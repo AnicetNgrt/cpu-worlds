@@ -57,7 +57,7 @@ struct Margin {
         F soilGain=1.f;
         const F support=bare*smooth(.41f,.097f,span);
         if(any((support>0.f)&(snow>0.f)&(snow<1.f))){
-            const auto pack=season::field(hit.up,height-7790.f,ephemeris::seasonStands);
+            const auto pack=season::field(hit.up,height-7790.f,ephemeris::solarTime());
             const F tip=hit.field.jointChip*smooth(.093f,.016f,span);
             const Margin edge(snow,support,tip,pack.snowMm,pack.airC,pack.moisture,wet);
             snow=edge.cover;

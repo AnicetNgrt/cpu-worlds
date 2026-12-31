@@ -182,38 +182,38 @@ struct Floe {F x=0,y=0,reach=0,base=0,share=0;      // the unbroken floe a ray i
     F left(F X,F Y)const{return reach-sqrtF(sq(X-x)+sq(Y-y));}};
 struct Start {float c=0,cx=0,cy=0,away=0,safe=0,plain=0,base=0,icy=0;
     F share(F X,F Y)const{return sat(F(c)+X*cx+Y*cy);}      // share of ice within 20 km of the eye
-    void init(const Field& f){const Map& m=f.m;const auto ice=[&](const D& u){return Map::lane(season::waterField(V(u.single()),F(0),ephemeris::seasonStands).seaIce);};c=Map::lane(f.iced(F(0),F(0),F(ice(m.n))));
+    void init(const Field& f,double clock){const Map& m=f.m;const auto ice=[&](const D& u){return Map::lane(season::waterField(V(u.single()),F(0),clock).seaIce);};c=Map::lane(f.iced(F(0),F(0),F(ice(m.n))));
         const D e=(std::abs(m.n.scalar(m.pole))<.9?m.n.cross(m.pole):m.n.cross(m.e1)).unit(),g=m.n.cross(e);float q[2][3];const D way[2]={e,g};
         for(int i=0;i<2;++i){F H,X,Y;m.at(V(way[i].single()),F(5000.f),H,X,Y);q[i][0]=Map::lane(X);q[i][1]=Map::lane(Y);q[i][2]=Map::lane(f.iced(X,Y,F(ice((m.n*m.l+way[i]*5000.).unit()))))-c;}
         const float det=q[0][0]*q[1][1]-q[1][0]*q[0][1];if(std::fabs(det)>1.f){cx=(q[0][2]*q[1][1]-q[1][2]*q[0][1])/det;cy=(q[0][0]*q[1][2]-q[1][0]*q[0][2])/det;}
         if(m.alt<400.){F w,k,a;(void)f.tall(F(0),F(0),F(c),F(.002f),w,k,&a);away=Map::lane(a);const Ice i=f.at(F(0),F(0),F(c),F(.002f),false,Field::Heights);safe=Map::lane(i.safe);plain=Map::lane(i.plain);base=Map::lane(i.base);icy=Map::lane(i.share);}}
 };
-struct View {bool active=false;std::vector<Field> maps;std::vector<Start> starts;
+struct View {bool active=false;std::vector<Field> maps;std::vector<Start> starts;double clock=0;
     IN_ROCKS explicit View(const Camera& c)
 #ifdef PART_ROCKS
-    {standing=false;if(!on()||c.nearBody!=0)return;for(double side:{1.,-1.}){Map m;m.init(D{c.nearEye[0],c.nearEye[1],c.nearEye[2]}*1.e6,double(world[0].radius)*1.e6+Datum,D{ephemeris::polar.x,ephemeris::polar.y,ephemeris::polar.z},side);if(m.valid&&m.alt>.05)maps.emplace_back(m);}for(const Field& f:maps){starts.emplace_back();starts.back().init(f);}active=!maps.empty();standing=active;tell(c);}
+    {standing=false;if(!on()||c.nearBody!=0)return;clock=ephemeris::solarTime(c.preciseTime());for(double side:{1.,-1.}){Map m;m.init(D{c.nearEye[0],c.nearEye[1],c.nearEye[2]}*1.e6,double(world[0].radius)*1.e6+Datum,D{ephemeris::polar.x,ephemeris::polar.y,ephemeris::polar.z},side);if(m.valid&&m.alt>.05)maps.emplace_back(m);}for(const Field& f:maps){starts.emplace_back();starts.back().init(f,clock);}active=!maps.empty();standing=active;tell(c);}
 #else
     ;
 #endif
     // PERI_ICE_TELL=1: the share of ice at every 100 km from each pole, on this date.
     void tell(const Camera& c)const{
-        if(const char* q=std::getenv("PERI_ICE_TELL");q&&*q=='3'){static std::atomic<double> eye{0};for(const Field& f:maps)if(f.m.z0>0&&eye.exchange(f.m.X0)!=f.m.X0){const Ice i=f.at(F(0),F(0),f.iced(F(0),F(0),season::waterField(V(f.m.n_),F(0),ephemeris::seasonStands).seaIce),F(.05f),true);std::fprintf(stderr,"ICEEDGE %.3f %.3f %.3f %.2f\n",f.m.n.x*1.e7,f.m.n.y*1.e7,f.m.n.z*1.e7,Map::lane(i.edge));}return;}
-        if(const char* q=std::getenv("PERI_ICE_TELL");q&&*q=='2'){static std::atomic<double> eye{0};for(const Field& f:maps)if(f.m.z0>0&&eye.exchange(f.m.X0)!=f.m.X0){F w,k;const F c0=f.iced(F(0),F(0),season::waterField(V(f.m.n_),F(0),ephemeris::seasonStands).seaIce);const float h=std::max(Map::lane(f.tall(F(0),F(0),c0,F(.05f),w,k)),Map::lane(f.at(F(0),F(0),c0,F(.02f),true,Field::Heights).high));std::fprintf(stderr,"ICEHIGH %.3f %.3f %.3f %.2f front %.0f\n",f.m.n.x*1.e7,f.m.n.y*1.e7,f.m.n.z*1.e7,h,Map::lane(f.front(F(0),F(0),F(1))));}return;}
-        if(!std::getenv("PERI_ICE_TELL"))return;static std::atomic<double> last{-1};if(last.exchange(ephemeris::seasonStands)==ephemeris::seasonStands)return;
-        for(const Field& f:maps){std::string t;for(int k=0;k<56;++k){const double q=2*std::asin(k*1.e5/2/f.m.R);const D u=f.m.pole*std::cos(q)+f.m.e1*std::sin(q);char b[16];std::snprintf(b,16," %.2f",Map::lane(season::waterField(V(u.single()),F(0),ephemeris::seasonStands).seaIce));t+=b;}
+        if(const char* q=std::getenv("PERI_ICE_TELL");q&&*q=='3'){static std::atomic<double> eye{0};for(const Field& f:maps)if(f.m.z0>0&&eye.exchange(f.m.X0)!=f.m.X0){const Ice i=f.at(F(0),F(0),f.iced(F(0),F(0),season::waterField(V(f.m.n_),F(0),clock).seaIce),F(.05f),true);std::fprintf(stderr,"ICEEDGE %.3f %.3f %.3f %.2f\n",f.m.n.x*1.e7,f.m.n.y*1.e7,f.m.n.z*1.e7,Map::lane(i.edge));}return;}
+        if(const char* q=std::getenv("PERI_ICE_TELL");q&&*q=='2'){static std::atomic<double> eye{0};for(const Field& f:maps)if(f.m.z0>0&&eye.exchange(f.m.X0)!=f.m.X0){F w,k;const F c0=f.iced(F(0),F(0),season::waterField(V(f.m.n_),F(0),clock).seaIce);const float h=std::max(Map::lane(f.tall(F(0),F(0),c0,F(.05f),w,k)),Map::lane(f.at(F(0),F(0),c0,F(.02f),true,Field::Heights).high));std::fprintf(stderr,"ICEHIGH %.3f %.3f %.3f %.2f front %.0f\n",f.m.n.x*1.e7,f.m.n.y*1.e7,f.m.n.z*1.e7,h,Map::lane(f.front(F(0),F(0),F(1))));}return;}
+        if(!std::getenv("PERI_ICE_TELL"))return;static std::atomic<double> last{-1};if(last.exchange(clock)==clock)return;
+        for(const Field& f:maps){std::string t;for(int k=0;k<56;++k){const double q=2*std::asin(k*1.e5/2/f.m.R);const D u=f.m.pole*std::cos(q)+f.m.e1*std::sin(q);char b[16];std::snprintf(b,16," %.2f",Map::lane(season::waterField(V(u.single()),F(0),clock).seaIce));t+=b;}
             const D axis{ephemeris::polar.x,ephemeris::polar.y,ephemeris::polar.z};std::fprintf(stderr,"ICESHARE clock %.0f year %.0f side %.0f :%s\n",double(c.time),season::year,axis.scalar(f.m.pole),t.c_str());
             if(f.m.shelf>0)for(int a=0;a<48;++a){const double g=a*6.283185307179586/48;double at=0;for(double q=2.e6;q>0;q-=4000)if(Map::lane(f.front(F(float(q*std::cos(g)-f.m.X0)),F(float(q*std::sin(g)-f.m.Y0)),F(1000.f)))>0){at=q;break;}const D u=f.m.e1*std::cos(g)+f.m.e2*std::sin(g);std::fprintf(stderr,"ICEFRONT side %.0f %.6f %.6f %.6f %.0f\n",axis.scalar(f.m.pole),u.x,u.y,u.z,at);}}
     }
 };
 // For walking and flying: what the ice adds to the land at a point, by the same field that is drawn. x, y, z in metres from the middle of the world, land in metres over
-// the water, solar as ephemeris::seasonStands. 0 where there is no ice, on other worlds and with the switch off. Gaps under .7 m count as ice.
+// the water, solar as ephemeris::solarTime. 0 where there is no ice, on other worlds and with the switch off. Gaps under .7 m count as ice.
 inline double height(int body,double x,double y,double z,double land,double solar){
     if(body!=0||!on())return 0;const D at{x,y,z},axis{ephemeris::polar.x,ephemeris::polar.y,ephemeris::polar.z};Map m;m.init(at,double(world[0].radius)*1.e6+Datum,axis,at.scalar(axis)<0?-1.:1.);
     if(!m.valid||std::hypot(m.X0,m.Y0)>1.02*m.edge)return 0;const Field f(m);const F c=f.iced(F(0),F(0),season::waterField(V(m.n_),F(0),solar).seaIce);Ice q=f.at(F(0),F(0),c,F(.02f),true,Field::Heights);if(Map::lane(q.cover)<.5f)q=f.at(F(0),F(0),c,F(.7f),true,Field::Heights);      // the ice as it is drawn at one's feet; over a crack, the ice round it
     const double high=Map::lane(q.high),cover=Map::lane(q.cover);if(cover<.35||high<=land||(land>2.6&&high<8))return 0;return high-std::max(land,0.);
 }
 inline F today(const View& v,const Field& f,V d,F t){const Map& m=f.m;      // share of ice the sea's temperature gives here
-    const V up=norm(V(m.n_)*float(m.l)+d*t);F h,x,y;m.at(d,t,h,x,y);return f.iced(x,y,season::waterField(up,F(0),ephemeris::seasonStands).seaIce);
+    const V up=norm(V(m.n_)*float(m.l)+d*t);F h,x,y;m.at(d,t,h,x,y);return f.iced(x,y,season::waterField(up,F(0),v.clock).seaIce);
 }
 template<class Eclipse> void draw(const Frame& f,const View& v,V d,F width,V& color,F& depth,const Eclipse* eclipse,float seconds)
 #ifdef PART_ROCKS
