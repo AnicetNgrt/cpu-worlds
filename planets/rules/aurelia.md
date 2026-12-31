@@ -11,9 +11,9 @@ A small gas planet with rings: a mini-Neptune in size, a Jupiter in weather. Num
 | Mean density | 1,000 kg/m³ | a core of rock and iron under several per cent of hydrogen and helium [1] |
 | Gravity | 4.47 m/s² | G · mass / radius² |
 | Escape speed | 12.0 km/s | it keeps its hydrogen, far from the sun |
-| Day | 9.97 hours, spin Ω = 1.75 × 10⁻⁴ /s | the live game. It would fly apart at 3.3 hours |
-| Flattening | about 7%, not drawn yet | Ω² R³ / GM = 0.110. Jupiter has 0.089 and is 6.5% flat |
-| Tilt | 26° | chosen: seasons, and ring shadows that move over the winter side |
+| Day | 10.97 hours, spin Ω = 1.59 × 10⁻⁴ /s | the live game. It would fly apart at 3.3 hours |
+| Flattening | about 6%, not drawn yet | Ω² R³ / GM = 0.091. Jupiter has 0.089 and is 6.5% flat |
+| Tilt | 42°, turning backwards | the live game: seasons, and ring shadows that move over the winter side |
 | Sunlight | 50 W/m² | chosen, as far out as Jupiter |
 | Inner heat | 5.5 W/m² | chosen, as Jupiter. With 34% of the light sent back, the planet glows at 125 K |
 | Air | 86% hydrogen, 13.6% helium, 0.50% water, 0.28% methane, 0.07% ammonia, 0.014% hydrogen sulphide, by number | the sun's mix with 6 times the heavy elements |

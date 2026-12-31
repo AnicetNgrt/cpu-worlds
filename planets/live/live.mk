@@ -29,7 +29,7 @@ $(OUT)/heights $(OUT)/added: $(OUT)/%: live/%.cpp live/squares.hpp $(wildcard $(
 $(OUT)/valley_check: live/valley_check.cpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 .PHONY: sheet
 sheet: $(OUT)/sheet $(OUT)/sheet_check
-$(OUT)/sheet $(OUT)/sheet_check: $(OUT)/%: live/%.cpp live/squares.hpp state/layers.def $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
+$(OUT)/sheet $(OUT)/sheet_check: $(OUT)/%: live/%.cpp live/layers.hpp live/squares.hpp state/layers.def $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 # Ready ground tiles for drawing
 .PHONY: ready
 ready: $(OUT)/ready
@@ -43,3 +43,7 @@ shore-square: $(OUT)/shore_square
 $(OUT)/shore_square: live/shore_square.cpp simulate/coast.cpp simulate/coast.hpp refine/shore.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/shore_square.cpp simulate/coast.cpp -o $@
 # Glaciers and snow of a square of new land
 $(OUT)/gulf-ice: live/gulf_ice.cpp live/frame.hpp live/squares.hpp simulate/ice.cpp simulate/ice.hpp simulate/river_rules.hpp refine/snow.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) live/gulf_ice.cpp simulate/ice.cpp -o $@
+# Land in squares as cause tiles on the cube grid
+.PHONY: causes
+causes: $(OUT)/causes
+$(OUT)/causes: live/causes.cpp live/layers.hpp live/squares.hpp live/frame.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@

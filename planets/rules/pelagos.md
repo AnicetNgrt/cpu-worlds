@@ -5,14 +5,14 @@ Rock, oceans, air and life. Numbers marked "chosen" are ours. Everything else fo
 | | Value | Why |
 | --- | --- | --- |
 | Radius | 10,000 km | chosen, from the previous game |
-| Mean density | 4,200 kg/m³ | chosen: rock with a small iron core |
-| Gravity | 11.7 m/s² | 4/3 · π · G · density · radius, 1.2 times Earth |
-| Mass | 1.76 × 10²⁵ kg | 2.9 Earths |
-| Day | 28 hours | chosen |
-| Tilt | 24° | chosen |
-| Year | 380 Earth days, nearly round orbit | chosen |
-| Sunlight at the planet | 1,340 W/m² | chosen, 1.5% less than Earth |
-| Air pressure at sea level | 1.2 × 10⁵ Pa, nitrogen and oxygen | chosen |
+| Mean density | 3,500 kg/m³ | from gravity and radius. Dry rock of this size would press itself denser, so much light matter is bound in it |
+| Gravity | 9.81 m/s² | the live game: players walk and jump as on Earth |
+| Mass | 1.47 × 10²⁵ kg | gravity · radius² / G, 2.5 Earths |
+| Day | 5.49 hours | the live game: it turns once while Cinder goes round it once |
+| Tilt | 41° | the live game |
+| Year | 386 Earth days, nearly round orbit around two suns | the live game |
+| Sunlight at the planet | 1,400 W/m² | chosen: the suns as drawn would give 1,850, and the ground would be 36 °C after 46 days and still warming |
+| Air pressure at sea level | 1.0 × 10⁵ Pa, nitrogen and oxygen | the live game |
 | Sea | about two thirds of the surface | chosen amount of water, 2.4 km spread evenly |
 | Age | 4.0 thousand million years | chosen |
 
@@ -24,7 +24,7 @@ Seen straight down with a 60° view, the picture is about 1.15 times as wide as 
 
 | Distance | Pixel | Level | What you see | What makes it |
 | --- | --- | --- | --- | --- |
-| 30,000 km | 18 km | 2 | The whole globe: oceans, continents, polar ice, bands of cloud | Plates; sunlight by latitude; three wind cells set by the 28-hour day |
+| 30,000 km | 18 km | 2 | The whole globe: oceans, continents, polar ice, bands of cloud | Plates; sunlight by latitude; wind cells set by the day of 5.49 hours |
 | 13,500 km | 8 km | 3 | Mountain belts along edges, dry belts near 25°, green tropics | Collisions; sinking dry air; rain where air rises |
 | 6,000 km | 3.6 km | 4 | Continents with shelves, ridges on the sea floor, cyclones | Crust floating by thickness; spreading; warm meets cold air |
 | 2,700 km | 1.6 km | 5 | One mountain belt, its dry side, great river basins | Rain shadow; rivers gathering water |
@@ -61,14 +61,14 @@ Code: [`simulate/crust.cpp`](../simulate/crust.cpp). `make crust`, then `build/c
 | Where plates break | The shell moves in the way that costs least: rubbing against the flow, c/2 · (flow − plate)², plus tearing, strength · slip. The cheapest cut is found, not drawn. The same rule makes the first plates, later rifts and trenches, and welds plates | plastic limit analysis, Strang 1983; Chambolle and Pock 2011 |
 | Strength | Sea floor 0.9 × 10¹³ N/m at 80 million years, growing with √age. Continents 0.4 to 1.4 × 10¹³, weak in their youngest belts. Less on the hot young planet | order of size from Earth; the exact numbers are chosen |
 | How plates turn | Each plate turns so that mantle drag, slab pull (5 × 10¹² N/m) and the push of collisions add up to nothing | Gable, O'Connell and Travis 1991; Forsyth and Uyeda 1975 |
-| New sea floor | Crust 5.9 km thick today: melting starts at a given pressure, so it goes as 1/gravity. The gap is shared along the line of motion, and each cell knows when the ridge passed it | Klein and Langmuir 1987 |
+| New sea floor | Crust 7.0 km thick today: melting starts at a given pressure, so it goes as 1/gravity. The gap is shared along the line of motion, and each cell knows when the ridge passed it | Klein and Langmuir 1987 |
 | Ridges and fracture zones | A break that runs aslant falls apart into straight pieces across the motion, joined by faults along it, once it strays 60 km | shortest spreading line |
 | Breaking continents | A continent stretches before it parts: its last 150 km thin to half, and as much again reaches out to sea. It sinks as it cools and becomes a shelf | McKenzie 1978 |
 | Depth of the sea floor | 350 m · √(age in million years) below the ridge, levelling off after 70. Gravity cancels out | Parsons and Sclater 1977 |
 | Who dives | The side that floats lower over some 300 km. A slab that already hangs keeps its side | |
 | Mud at a trench | The lowest kilometre goes down with the slab. A thicker pile is scraped off into a wedge at most 25 km thick; what finds no room goes down too | von Huene and Scholl 1991 |
 | Volcanic arcs | Water leaves the slab at a given pressure, 84 km deep here, 145 km behind the trench. 1.8 km³ of rock per km² of slab, twice that at the hot start. Melt from 40 km around gathers in the vent that is already hot, so an arc is a row of volcanoes that merge. Arcs stop at 40 km of crust, dense roots drop off | Jicha and Jagoutz 2015; Reymer and Schubert 1984 had half as much |
-| Collisions | Crust too light to dive piles up, 65% on the upper side, until it is as thick as rock can carry, 53 km: a plain 4.2 km above normal land, 5 km × 9.81 / 11.7. Then the plain widens. What finds no room slides under the other plate and stays, and the two plates jam | England and McKenzie 1982; Molnar and Lyon-Caen 1988 |
+| Collisions | Crust too light to dive piles up, 65% on the upper side, until it is as thick as rock can carry, 59 km: a plain 5 km above normal land, as on Earth, because gravity is the same. Then the plain widens. What finds no room slides under the other plate and stays, and the two plates jam | England and McKenzie 1982; Molnar and Lyon-Caen 1988 |
 | Hot spots | Where hot rock rises from the deep, lava breaks through the plate above, 0.1 km³ a year | Hawaii |
 | Floating | Every column floats: crust 2,830, sediment 2,400, mantle 3,300, water 1,030 kg/m³ | Airy |
 | Wear, coarsely | 0.06 mm a year for each km of height on low land, up to 13 times as much on high ground cut by steep valleys. Mud runs downhill, fills inland basins and then shelves up to 100 m below the sea, and the rest settles in the deep. What is worn off is laid down, to the last cube | Pinet and Souriau 1988 |
@@ -155,7 +155,7 @@ Code: [`simulate/coast.cpp`](../simulate/coast.cpp). It works on a flat piece of
 | What | Rule | Source |
 | --- | --- | --- |
 | Waves from wind | height = 0.0016 · √x · u²/g, period = 0.286 · x^⅓ · u/g, x = g · fetch / u². Never above 0.243 · u²/g and 8.13 · u/g | JONSWAP, Hasselmann 1973; Pierson and Moskowitz 1964 |
-| What gravity 11.7 does | the same wind makes full waves 16% lower and shorter in time than on Earth | the line above |
+| What gravity does | the same wind makes the same full waves as on Earth | the line above |
 | Bending and shoaling | energy × speed × group speed stays the same along a ray. Rays turn toward slower, shallower water. 32 directions | Longuet-Higgins 1957 |
 | Breaking | loss grows with height³ / depth³, waves stay below about 0.42 of the depth | Thornton and Guza 1983 |
 | Bed friction | 0.067 m²/s³ | JONSWAP |
@@ -250,7 +250,7 @@ Mapped biomes ignore farms, and so does the rule. Without `rain_swing`, the seas
 - **Shoots:** growth in a year = light × speed, in whole units. Light = exp(−0.5 × leaf layers above), from shade that widens downward. After Palubicki and others, "Self-organizing tree models" (2009). Each branch lives from its own leaves: Sprugel and others, "The theory and practice of branch autonomy" (1991).
 - **Height:** yearly growth falls in proportion to height and ends at the greatest height the site allows, because water has to be lifted.
 - **Thickness:** radius^p = sum of the radii^p it feeds, p = 2.2 to 2.3, including lost branches. Pipe model, Shinozaki and others (1964).
-- **Bending:** moment × length / (stiffness × π/4 × radius⁴), green wood of 9 GPa and 900 kg/m³, gravity 11.7 m/s². Divided by 2.5 (chosen), because new wood sets in the bent shape.
+- **Bending:** moment × length / (stiffness × π/4 × radius⁴), green wood of 9 GPa and 900 kg/m³, gravity 9.81 m/s². Divided by 2.5 (chosen), because new wood sets in the bent shape.
 - **Grass:** each tuft has a circle of influence; where two overlap, the larger takes most. Zone of influence model, Weiner and others (2001).
 - **Woods:** each tree holds a circle that grows with its height. Where circles overlap, the taller takes the light, weighted by how dark its crown is. Under its limit of light a tree most likely dies. Field of neighbourhood and zone of influence models: Berger and Hildenbrandt 2000, Weiner and others 2001. Light-loving birch comes first and spruce replaces it, without a rule that says so. Crown widths, life spans and limits of light in [`stands.def`](../plants/stands.def) are chosen from common forestry knowledge, not fitted.
 - **Seeds** come from mothers up to 30 m away, so two kinds of wood mix where they meet.
@@ -273,7 +273,7 @@ Code: [`simulate/ice.cpp`](../simulate/ice.cpp), for the whole planet or for one
 
 The surface is solved for the end of each step, never below the bed, so a step is half a year at 120 m. Rock may wear faster than the clock (`hurry`): ice settles in 1,000 years, valleys take 100,000.
 
-**The ice age of the Dune Gulf** ([`live/gulf_ice.cpp`](../live/gulf_ice.cpp)). Pelagos leans 24° instead of today's angle, so summers are cool. The climate program makes the air 9.5 K colder above 3,000 m; it was read one year after the change, while snow and sea ice still grew, and 3 K more stand for the rest of the way: 12.5 K in all. At the height of the last ice age the uplands and mountains of central Europe were 8 to 15 K colder (quoted in Becker and others 2016). The ice wears for 180,000 years, as in several ice ages one after the other, then the cold goes in three steps and today's ice is left. Cells are 128 m or finer: with 512 m only pits of one cell come.
+**The ice age of the Dune Gulf** ([`live/gulf_ice.cpp`](../live/gulf_ice.cpp)). Pelagos leans 24° instead of today's 41°, so summers are cool. The climate program makes the air 9.5 K colder above 3,000 m; it was read one year after the change, while snow and sea ice still grew, and 3 K more stand for the rest of the way: 12.5 K in all. At the height of the last ice age the uplands and mountains of central Europe were 8 to 15 K colder (quoted in Becker and others 2016). The ice wears for 180,000 years, as in several ice ages one after the other, then the cold goes in three steps and today's ice is left. Cells are 128 m or finer: with 512 m only pits of one cell come.
 
 Checked on real river-cut mountains without old ice (middle of Taiwan, 61 km, cells of 120 m), 9 K colder, 500,000 years of wear, then today's climate again, 44 s on 4 cores. [`check/valleys.py`](../check/valleys.py), same 400 lines across the valleys before and after:
 
@@ -329,7 +329,7 @@ Code: [`climate.cpp`](../simulate/climate.cpp) (columns of air, ground and sea),
 | Sea ice | Grows by the heat that leaks through it, whitens the sea | Semtner 1976 |
 | Rain on single mountains | Wet wind that climbs makes drops; they need about 1,000 s to form and 1,000 s to fall, so rain lands past the slope and the far side stays dry | Smith and Barstad 2004 |
 
-What follows for Pelagos: the turning at the ground is 1.17 times slower than on Earth and the planet 1.57 times larger, so storms are smaller against the globe. Gravity is higher, so dry air cools by 11.7 K for each km it rises, against 9.8 K on Earth.
+What follows for Pelagos: it turns 4.4 times faster than Earth and is 1.57 times larger, so storms are much smaller against the globe and the wind belts are narrow and many. Dry air cools by 9.8 K for each km it rises, as on Earth.
 
 Six numbers are not from first principles: how much heat and how much sunlight dry air and vapour hold back, how white clouds are, and how much heat they hold. They are set once on the real Earth, where the answer is known, and then used unchanged.
 

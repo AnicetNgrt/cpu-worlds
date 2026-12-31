@@ -7,14 +7,14 @@ A planet of lava. Numbers marked "chosen" are ours. Everything else follows from
 | | Value | Why |
 | --- | --- | --- |
 | Radius | 14,000 km | chosen, from the previous game |
-| Mean density | 4,600 kg/m³ | chosen: rock without an iron core, and about a quarter of its mass is water dissolved in deep magma. Pure rock of this size would be near 7,400 (Zeng 2016, 2017) |
-| Gravity | 18.0 m/s² | 4/3 · π · G · density · radius, 1.8 times Earth |
-| Mass | 5.3 × 10²⁵ kg | 8.9 Earths |
-| Day, tilt | 17 hours, 38° | chosen: the great impact left it spinning fast and leaning |
+| Mean density | 2,900 kg/m³ | from gravity and radius. Pure rock of this size would be near 7,400 (Zeng 2016, 2017), so more than half of its mass must be water and gas held in deep magma |
+| Gravity | 11.35 m/s² | the live game, 1.16 times Earth |
+| Mass | 3.3 × 10²⁵ kg | gravity · radius² / G, 5.6 Earths |
+| Day, tilt | 19.9 hours, 28° | the live game: the great impact left it leaning |
 | Sunlight | 900 W/m², 35% reflected by sulphur haze | chosen. Without air it would be 225 K |
 | Air | 2.5 × 10⁵ Pa: carbon dioxide, nitrogen, steam, 3% sulphur dioxide | chosen. Warms the ground by 95 K |
-| Mean warmth at the plains | 320 K, colder by up to 21 K for each km of height | dry limit = gravity / heat capacity. Summits above 2.5 km can hold frost where the ground is not warm |
-| Height over which air thins by e | 3.7 km | R · T / (molar mass · gravity) |
+| Mean warmth at the plains | 320 K, colder by up to 13 K for each km of height | dry limit = gravity / heat capacity. Summits above 3.5 km can hold frost where the ground is not warm |
+| Height over which air thins by e | 5.9 km | R · T / (molar mass · gravity) |
 | Moons | two, 300 km and 90 km wide | chosen: left over from the impact. Too small to heat the planet by tides |
 
 ## Why it is so hot
@@ -41,13 +41,13 @@ Like Io, through pipes of magma and not through moving plates (O'Reilly and Davi
 | Rule | Formula | On Vesper | Source |
 | --- | --- | --- | --- |
 | Greatest height | (rock − melt density) / melt density × depth of the source | 6.5 km for melt from 35 km | Eaton and Murata 1960 |
-| Sinking | an elastic plate on soft rock, bending length (4D / (density × gravity))^¼ | bending length 20 km. Shields wider than about 100 km sink until 12% of their pile stands out. A moat forms around them and fills with lava | Turcotte and Schubert |
-| Slope of a shield | equals the pressure lost along a dyke per metre: 12 · viscosity · speed / (width² · density · gravity). When the top is steeper than this, lava comes out on the flank | 0.05, or 3°, for dykes 0.7 m wide in cold rock. A third of that where older dykes keep the rock warm | Lister and Kerr 1991 |
+| Sinking | an elastic plate on soft rock, bending length (4D / (density × gravity))^¼ | bending length 22 km. Shields wider than about 110 km sink until 12% of their pile stands out. A moat forms around them and fills with lava | Turcotte and Schubert |
+| Slope of a shield | equals the pressure lost along a dyke per metre: 12 · viscosity · speed / (width² · density · gravity). When the top is steeper than this, lava comes out on the flank | 0.08, or 4.5°, for dykes 0.7 m wide in cold rock. A third of that where older dykes keep the rock warm | Lister and Kerr 1991 |
 | Where the next vent opens | where height + loss along the way + squeeze by older dykes is smallest. A dyke squeezes the rock beside it and pulls at the rock ahead, and it warms its way, so old ways are used again | rift zones, two or three on each volcano | crack stress: Westergaard 1939. Fiske and Jackson 1972 |
 | Size of an eruption | how much the magma store swells for each metre of pressure × (squeeze + strength) | 1.4 to 18 km³ (Laki 1783: 15). A store gives 0.02 km³ for each metre of magma pressure (chosen: large stores, because so much melt arrives) | Wadge 1981 |
 | Flow from the vent | falls as exp(−time / 10 days). A fissure closes to one vent within a day or two | 1,000 to 20,000 m³/s at the start | Wadge 1981; Bruce and Huppert 1990 |
 | Caldera | when low vents drain the store, its roof drops as a piston. Width is that of the hot, much intruded roof: depth × 1 to 2 | 3 to 8 km wide, filled again by later lava. Walls crumble to 45° | Geshi 2014 |
-| Cones | fountains throw spatter as far as speed² / gravity, and it rests at 33° | half as wide as on Earth. 0.2% of the lava (chosen) | Wilson and Head 1981 |
+| Cones | fountains throw spatter as far as speed² / gravity, and it rests at 33° | 0.86 times as wide as on Earth. 0.2% of the lava (chosen) | Wilson and Head 1981 |
 | Distance between volcanoes | each store gathers melt from about 45 km around it, so no other opens near it | 60 to 100 km | ten Brink 1991 |
 
 ## Lava
@@ -60,8 +60,8 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 | Reach of a lobe | 540 m × (m³/s)^0.47 | 14 km at 1,000 m³/s | Walker 1973 |
 | Tubes | below 800 m³/s (chosen) a channel grows a roof. Lava stays hot, and breaks out where height of the vent − height there − 0.012 × distance is largest | up to 80 km, where it has cooled by 100 K | Keszthelyi 1995 |
 | Lakes | a hollow fills level until it spills at its lowest edge | caldera floors are flat | |
-| Thickness at rest | strength / (density × gravity × slope) | at 6,000 Pa: 24 m on 0.3°, 7 m on 1°, 2.4 m on 3°, 1.2 m on 6°. All 1.8 times thinner than on Earth | Hulme 1974 |
-| Banks (levees) | width = strength / (2 · density · g · slope²) | 200 m on 1°, 23 m on 3°, 6 m on 6° | Hulme 1974 |
+| Thickness at rest | strength / (density × gravity × slope) | at 6,000 Pa: 37 m on 0.3°, 11 m on 1°, 3.7 m on 3°, 1.9 m on 6°. All 1.16 times thinner than on Earth | Hulme 1974 |
+| Banks (levees) | width = strength / (2 · density · g · slope²) | 320 m on 1°, 36 m on 3°, 9 m on 6° | Hulme 1974 |
 | Strength | grows by e for every 22 K of cooling, plus the strength of the crust × its share of the depth | 10 Pa at the vent, 10⁴ Pa at the front | Dragoni 1989; Griffiths 2000 |
 | Crust | thickness = 1.3 mm × √seconds: 8 cm after an hour, 0.4 m after a day, 2.1 m after a month | the crust carries the cooling: a covered flow travels far | Hon 1994 |
 | Rope or rubble | slow flow with whole skin stays smooth (pahoehoe). Fast or cool, stiff flow tears its skin into rubble (aa). The border is a line of strength against shear | both on one flow | Peterson and Tilling 1980 |
@@ -138,7 +138,7 @@ Tools in `planets/live/`. They fill files the game already reads, so the game's 
 ## How it is checked
 
 - `make lava-check` pours the same lava on slopes turned to six angles. It must run straight down (at most 2.8° off), equally far (within 2%, with cells of 125 m or 250 m), and no lava may get lost (under 0.01%).
-- Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). With cells of 250 m, directions of the fine texture against the grid are 0.90 to 1.15 of the mean, on the Galápagos 0.92 to 1.13. Roughness at 750 m is 4.8 m, on the Galápagos 8.2 m, where gravity is half as strong.
+- Against real shields shaded the same way at the same cell size: Mauna Loa, the Galápagos, Etna, Holuhraun and Skjaldbreiður (Copernicus elevation, 30 m). With cells of 250 m, directions of the fine texture against the grid are 0.90 to 1.15 of the mean, on the Galápagos 0.92 to 1.13. Roughness at 750 m is 4.8 m, on the Galápagos 8.2 m. Ours was made with gravity 18 and is to be measured again.
 - For the large scale: by eye against Venus and Io. Nothing measured yet.
 
 ## What is simulated now

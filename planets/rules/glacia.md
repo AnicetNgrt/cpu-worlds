@@ -10,16 +10,16 @@ An ocean under a moving shell of ice, with a few rock islands that stand in its 
 | Mean density | 3,600 kg/m³ | chosen: like Vesper, rock without an iron core, with much water locked in it. At 1,900 it would be nearly all water (Zeng 2016), its ocean over 100 km deep, and no rock could reach the light |
 | Gravity | 11.1 m/s² | 4/3 · π · G · density · radius |
 | Mass | 2.0 × 10²⁵ kg | 3.4 Earths |
-| Day, tilt | 19 hours, 31° | chosen |
-| Year | 981 Earth days, 290 million km from the star | chosen distance; year from Kepler |
-| Sunlight | 378 W/m² | 4 × 10²⁶ W over that sphere, 28% of Pelagos |
+| Day, tilt | 15.1 hours, 4° | the live game. Almost no seasons: the poles are the coldest places all year |
+| Year | 386 Earth days | the live game: the five worlds travel round the suns together, so that players can fly between them |
+| Sunlight | 378 W/m² | chosen, 27% of Pelagos: the warmth of each world is a given fact |
 | Reflected | 55% | snow and blue ice together |
 | Without air | 166 K | (378 × 0.45 / 4 / σ)^¼ |
 | Air | 3 × 10⁴ Pa, nitrogen with 3% carbon dioxide and some methane | chosen. Warms the ground by 26 K |
 | Mean warmth | 192 K. 204 K at the equator, 172 K at the poles, 10 K colder for each km up | dry air: gravity / heat capacity. Too little vapour to change it |
 | Density of the air | 0.54 kg/m³, 5 km for a factor e | |
 | Ocean | 9 km deep on average, 3% salt | chosen. Freezes at 262 K under the shell |
-| Moon | Rime, 4 × 10²³ kg, 3,100 km in radius, 54,100 km away | chosen. Its month is one day of Glacia: both always show each other the same side. 13 times as wide in the sky as our Moon |
+| Moon | Rime, 4 × 10²³ kg, 3,100 km in radius, 46,400 km away | chosen. Its month is one day of Glacia: both always show each other the same side. 15 times as wide in the sky as our Moon |
 | Its orbit | eccentricity 0.01, kept up by a small outer moon in step 1:2 | chosen, like Io, Europa and Ganymede |
 | Age | 4.0 thousand million years | chosen |
 
@@ -45,6 +45,8 @@ An ocean under a moving shell of ice, with a few rock islands that stand in its 
 | Refreezing | what the tropics lose at the top freezes on at the bottom | after a million years the ice at the surface is sea ice: clear, blue, with salt | same |
 
 ## Cracks
+
+The numbers of the tide below were worked out for a day of 19 hours. With 15.1 hours Rime stands nearer and the tide is 1.6 times stronger; the next run brings the new ones.
 
 Tension comes from three causes, and they work together: the thickening shell (steady, the same in all directions), the flow (steady, strongest where the ice fans out or passes an island) and the daily tide (55 m high, 70 kPa, turning through the day).
 

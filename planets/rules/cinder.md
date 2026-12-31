@@ -7,14 +7,14 @@ A moon of rock with no air and no water. Only impacts, old lava and gravity shap
 | | Value | Why |
 | --- | --- | --- |
 | Radius | 1,420 km | chosen, from the previous game |
-| Mean density | 3,300 kg/m³ | chosen: rock, core under 2% of the mass, as our Moon |
-| Gravity | 1.31 m/s² | 4/3 · π · G · density · radius; 0.81 of our Moon |
-| Mass | 3.96 × 10²² kg | density × volume |
-| Escape speed | 1.93 km/s | √(2 g R). Gas at 390 K leaves within a geological moment, so there is no air |
-| Day, noon to noon | 21 Earth days | chosen. It always shows Pelagos the same side |
-| Tilt | 2° | chosen. Deep polar craters never see the sun |
-| Sunlight | 1,340 W/m² | same distance from the sun as Pelagos |
-| Ground temperature | 385 K at noon, about 100 K before dawn | (sunlight × 0.88 / σ)^¼ at noon; dust holds almost no heat |
+| Mean density | 6,800 kg/m³ | from gravity and radius: mostly an iron core, under a thin shell of rock. An early impact threw the rest of the rock away, as on Mercury |
+| Gravity | 2.716 m/s² | the live game; 1.68 of our Moon |
+| Mass | 8.2 × 10²² kg | gravity · radius² / G |
+| Escape speed | 2.78 km/s | √(2 g R). That is under 5 times the speed of nitrogen at 390 K, so air is lost with time, and there is none |
+| Day, noon to noon | 5.49 hours | the live game. It always shows Pelagos the same side |
+| Tilt | 41° | the live game: the axis of Pelagos. The poles see the sun for half of every year, so no crater stays dark for ever |
+| Sunlight | 1,400 W/m² | same distance from the suns as Pelagos |
+| Ground temperature | 384 K at noon, near 150 K before dawn, because the night lasts under 3 hours | (sunlight × 0.88 / σ)^¼ at noon; dust holds almost no heat |
 | Crust | anorthosite, 2,750 kg/m³, 40 km | light crystals floated up in the first melted shell |
 | Mantle | peridotite, 3,350 kg/m³ | the rest of that melt |
 | Lava | basalt, 2,950 kg/m³ | mantle melted by radioactive heat, between 3.9 and 2.8 thousand million years ago |
@@ -32,23 +32,23 @@ Craters form evenly in `u`, so `u` is the clock of the whole simulation. u = 0.0
 
 ## Sizes
 
-The Neukum production function: log₁₀ N(>D) is a polynomial of degree 11 in log₁₀ D (km), valid from 10 m to 300 km. We continue it with its slope at both ends. Cinder has less gravity than our Moon, so the same rock makes a crater (1.62 / 1.31)^0.22 = 1.05 times wider (Holsapple 1993, gravity regime).
+The Neukum production function: log₁₀ N(>D) is a polynomial of degree 11 in log₁₀ D (km), valid from 10 m to 300 km. We continue it with its slope at both ends. Cinder has more gravity than our Moon, so the same rock makes a crater (1.62 / 2.716)^0.22 = 0.89 times as wide (Holsapple 1993, gravity regime).
 
 Chance chooses only when, where, how big, at which angle and how fast. `impact()` makes the list for any place and size range from the place alone, so every machine gets the same craters.
 
 ## Shape of a fresh crater
 
-With De = D × 1.31 / 1.62, the lunar size that behaves alike (collapse starts when weight beats strength, so sizes scale with 1/g). Kilometres.
+With De = D × 2.716 / 1.62, the lunar size that behaves alike (collapse starts when weight beats strength, so sizes scale with 1/g). Kilometres.
 
 | | Formula | Source |
 | --- | --- | --- |
-| Depth / width | 0.196, and 1.044 · De^−0.699 when that is less (from D = 13.5 km) | Pike 1977 |
+| Depth / width | 0.196, and 1.044 · De^−0.699 when that is less (from D = 6.5 km) | Pike 1977 |
 | Rim height / width | 0.036, and 0.236 · De^−0.601 when that is less | Pike 1977 |
 | Flat floor / width | 0.187 · De^0.249, at most 0.75 | Pike 1977 |
-| Central peak height | 0.032 · De^0.9, from D = 25 km | Hale and Grieve 1982 |
-| Peak ring width | 0.14 · De^1.21, from D = 250 km | Baker and others 2011 |
+| Central peak height | 0.032 · De^0.9, from D = 12 km | Hale and Grieve 1982 |
+| Peak ring width | 0.14 · De^1.21, from D = 120 km | Baker and others 2011 |
 | Blanket outside | rim height × (r/R)^−p. p is solved so that what was dug out equals what lies outside, about 3 to 4 | McGetchin 1973 gives 3 |
-| Terraces | from 14 km the wall slides down in 30 to 80 slices, each at its own place, width and height, with a level top. Over 200 km there are no slices but mountains of broken crust along the rim | seen on SLDEM2015: Aristarchus, Jackson, Petavius |
+| Terraces | from 7 km the wall slides down in 30 to 80 slices, each at its own place, width and height, with a level top. Over 100 km there are no slices but mountains of broken crust along the rim | seen on SLDEM2015: Aristarchus, Jackson, Petavius |
 | Outline | the rim breaks away in bites, which leaves corners | same |
 | Lumps and streaks | the blanket lands in clumps: round near the rim, long further out, a few jets reach 12 radii. Larger impacts break rock into relatively smaller pieces | Oberbeck 1975, Singer 2020 |
 
@@ -80,6 +80,8 @@ Smaller craters are made on demand, also oldest first. Each one wipes out the sm
 - Rock thrown from a crater over 16 km wide digs about 2,800 craters of its own, in clusters 1.7 to 7 radii away. The largest are 5% as wide as the first one (Singer and others 2020: 4 to 6%). 58,000 of them are over 4 km wide, from basins, and are part of the history.
 
 ## Checked against our Moon
+
+Measured on the map made with gravity 1.31. To be measured again on the next one.
 
 Middle slope between two points. Near: 6 highland and 6 lava places picked by chance, one tile of each level; the Moon from Rosenburg 2011. Far: 60 highland windows of the whole-moon map, and 48 far-side windows of SLDEM2015.
 
