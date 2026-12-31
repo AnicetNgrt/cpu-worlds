@@ -102,6 +102,11 @@ struct alignas(64) Block {Bytes rgb,jpg; Report stat{}; int remaining=0; unsigne
 // For validated region jobs in one command only. Distinct near-eye residuals,
 // time, ships, projection or geometry keep their own camera. Tile, reply and
 // encoder identity stay indexed by the original job. No cross-frame reuse.
+// A strip of a view with a direction that is no number takes minutes, for no edge is found in it. The gateway sends none, see sound() in zoom.mjs.
+static bool sound(const Camera& c){
+    for(const Vec& v:{c.pos,c.forward,c.right,c.up})if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z))return false;
+    return std::isfinite(c.tanHalf);
+}
 static inline void packCameras(vector<Camera>& views,vector<Tile>& tiles){
     if(views.size()<2||views.size()>4)return;
     unsigned map[4],n=0;
@@ -555,6 +560,7 @@ static void work(SSL* s,int cores,SSL_CTX* context,const addrinfo* remote){
         views.resize(q.cams);
         tiles.resize(q.tiles);
         if(!receive(s,views.data(),views.size()*sizeof(Camera))||!receive(s,tiles.data(),tiles.size()*sizeof(Tile)))return;
+        if(!std::all_of(views.begin(),views.end(),sound)){std::fputs("An order with a view that is no number, refused\n",stderr);return;}
         air87::begin(aiding?105u:q.quality);
         auto start=Clock::now();
         const auto initialCpu=stamped?cpuMicros():0;

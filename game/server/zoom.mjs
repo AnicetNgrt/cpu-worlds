@@ -359,6 +359,8 @@ export function shutter(p){
   const k=Math.max(0,1-Math.log2(p.zoom)),s=k*k*(3-2*k)
   return s>0?mul(p.shutter,s):[0,0,0]
 }
+// Is every number of this player's view a number? A worker finds no edge in any other view and draws a single strip of it for minutes.
+export const sound=p=>Number.isFinite(p.tanHalf)&&[p.pos,p.forward,p.up,p.right,p.gaze,p.gazeUp].every(v=>!v||v.every(Number.isFinite))
 // The camera for one picture. The pilot keeps the ship's own axes.
 export function axes(p){
   if(!enabled||!p.gaze)return p

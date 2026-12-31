@@ -23,7 +23,7 @@ import {dayControl,skyClock} from './daylight.mjs'
 import {WebSocketServer} from 'ws'
 import {bodies,spawn,tick,control,enableBinary,transferBodies,restoreIceContact,restoreFlights,stormDate} from './flight.mjs'
 import {handoff} from './handoff.mjs'
-import {axes,fields as zoomFields} from './zoom.mjs'
+import {axes,fields as zoomFields,sound} from './zoom.mjs'
 import {townSurvey} from './settlements.mjs'
 import {presence} from './occupancy.mjs'
 import * as visits from './visits.mjs'
@@ -523,6 +523,11 @@ function schedule(){
     layOut(pilot,cfg,workers)
     if(opening(pilot,time))continue
     if(!due(pilot,cfg,time))continue
+    if(!sound(pilot.p)){      // his last picture stays, and nobody else waits for a worker that draws it
+      if(!pilot.unsound)console.error('VIEW without numbers, not drawn. Mode',pilot.p.mode,'at',bodies[pilot.p.near]?.name,pilot.p.plan?'on a trip':'')
+      pilot.unsound=true;continue
+    }
+    pilot.unsound=false
     if(inflight>=cfg.depth&&!pilot.tiles)continue
     if(!servePilot(pilot,workers))continue
     if(!isAvailable(pilot,cfg,servingNodes(nodes))){blockedPilot(pilot);continue}
