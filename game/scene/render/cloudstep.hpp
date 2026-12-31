@@ -8,9 +8,16 @@ namespace peri::met {
 // Rays carry half a pixel. A cloud is averaged over the whole one: what is smaller counts as a share of cover,
 // through the variance that every filter hands on.
 inline constexpr float wholePixel=2.f;
+// Strength of light and shade on a cell of cloud. From far its sunlit and its shaded side share a few pixels and
+// cover each other; from near they are seen apart. footprint: half a pixel at the cloud, in 1000 km.
+inline F sides(F footprint,float far,float near){return mix(F(far),F(near),smooth(.0004f,.00005f,footprint));}
 struct Segment {
     F width;
     F variance=0;
+    // Width of the step from clear air to full cloud, as a share of .61. A field whose cells are weaker needs a
+    // narrower one, or its clouds become a veil without a body.
+    float edge=1;
+    inline F spread()const{return sqrtF(1+6.190f/(edge*edge)*variance);}
     inline F weight(float rate,float scale,F level=1){
         F x=sq(width*rate);
         F w=1/(1+x);
@@ -21,9 +28,9 @@ struct Segment {
         // Smoothstep is a scaled Beta(2,2) CDF with variance w^2/20.
         // Trilinear value noise with independent centered uniform corners
         // has variance (26/35)^3/3 after cubic interpolation.
-        F gain=1/sqrtF(1+6.190f*variance);
+        F gain=1/spread();
         missing=1-sq(gain);
-        return .213f+(coord-.213f)*gain;
+        return .213f+(coord-.213f)*(gain*(1/edge));
     }
 };
 // Near a volcanic or icy cloud, a packet normally shares all eight

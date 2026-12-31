@@ -57,13 +57,14 @@ struct Weather {
         if(id==4&&airflow::valid())return localAir.gust(4,norm(pos),seconds);
         return maritime::Footprint(offset,offset,1.f);
     }
-    template<bool defer=false> inline F stratus(V pos,F h,F liquid,F a,F b,F& transmission,F mu)const{
+    template<bool defer=false> inline F stratus(V pos,F h,F liquid,F a,F b,F& transmission,F mu,F footprint)const{
         if(id==4&&nimbus::synopticWind()){
             auto chart=nimbus::front(id,pos,h,seconds,pressure);
             // The broad pressure and ice bands describe the same moving
             // structure. Combine their variances on one material path.
-            // In every band below, from 40 km down to 2 km, contrast falls with the cube root of size, as in real clouds.
-            F width=sqrtF(.321f*.321f+.064f*sq(a)+.028f*sq(b));
+            // Here and in every band below, from 175 km down to 2 km, contrast falls with the cube root of size, as in real
+            // clouds. From 0.5 to 2 km a pixel these cells shrink to a few pixels and lose the raise.
+            F width=mix(F(1),F(1.82f),smooth(.001f,.00025f,footprint))*sqrtF(.321f*.321f+.064f*sq(a)+.028f*sq(b));
             transmission=defer?chart.through:nimbus::Stack::direct(chart.through,mu);
             return .69f*liquid+1.23f*chart.core*chart.shroud+width*chart.ridge-.67562f;
         }
@@ -123,7 +124,7 @@ struct Weather {
             F cap=smooth(0,.21f,h)*smooth(1,.61f,h);
             auto field=met::planet(id,tau,norm(p),altitude);
             F transmission=1;
-            F density=stratus(p,h,field.liquid,1,1,transmission,1);
+            F density=stratus(p,h,field.liquid,1,1,transmission,1,0);
             auto weather=crystals(p);
             F thermals=weather.advect(p,57.f);
             density=density+(id==4?.236f:.52f)*thermals+(id==4?.171f:.281f)*weather.advect(p+V(thermals*.37f,0,thermals)*(1.f/148.f),148.f);
@@ -336,6 +337,7 @@ struct Weather {
             F width=interval*(2-blend);
             width=sqrtF(sq(width)+sq(met::wholePixel*t*pixel));
             met::Segment filter{width};
+            if constexpr(frost)filter.edge=.5f;
             const V pos=p+d*t;
             const F h=sat((len(pos)-R-inner)*hInv);
             const F cap=smooth(0,.21f,h)*smooth(1,.61f,h);
@@ -356,7 +358,7 @@ struct Weather {
                 hot=hi(0,gas.heat-.50f);
                 F a=filter.weight(4.927f,frost?.507f:.42f);
                 F b=filter.weight(14.973f,frost?.344f:.268f);
-                field=stratus<true>(pos,h,gas.liquid,a,b,depth,sun);
+                field=stratus<true>(pos,h,gas.liquid,a,b,depth,sun,footprint);
             }
             if(any(local>0)){
                 if constexpr(frost){
@@ -370,7 +372,7 @@ struct Weather {
                     // sample is a convex interpolation of values in [-1,1]
                     // with normalization no larger than peak. Retain
                     // another 0.0005 margin at the smoothstep threshold.
-                    const F limit=.213f-.305f*sqrtF(1+6.190f*filter.variance);
+                    const F limit=.213f-.305f*filter.edge*filter.spread();
                     const F room=limit+.44f*(1-cap)-field-.0005f;
                     const F tail=peak*(local*(.171f*scale*fine)+.108f*edge*fade);
                     // Maximum remaining thermal field.
@@ -450,7 +452,7 @@ struct Weather {
                         // moving eddy. Its exposed face receives more direct
                         // light than the crystal curtain immediately behind.
                         F side=flow.advect(pos+light*.00541f,57.f);
-                        relief=hi(-.47f,lo(.47f,.69f*(thermals-side)))*
+                        relief=hi(-.47f,lo(.47f,met::sides(footprint,.69f,2.6f)*(thermals-side)))*
                             smooth(.014f,.001f,footprint)*local/(1.f+sq(filter.width*26.55f));
                     }
                     F exposed=transmit((.69f-.91f*relief)*conditional/(.37f+hi(0,sun)));
