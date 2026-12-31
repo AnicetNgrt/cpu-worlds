@@ -111,13 +111,13 @@ Basalt at 1,450 K, 2,700 kg/m³. Solid at 1,270 K.
 | --- | --- | --- |
 | Rises | each draws in the hot layer from twelve times its depth. The strongest lifts a swell of 3.6 km, the next ones fall off as rank^-0.75. Some have died and left a sunken middle in a ring | the numbers are chosen |
 | Rifts | over a strong rise the crust tears in three arms, which run on toward the next rise for thousands of km. Each is a bundle of faults; the deep side changes every 170 km, and where much lava came it is filled | Rosendahl 1987; the numbers are chosen |
-| Old blocks | the crust is broken into blocks of 800 to 5,000 km that never sink. Between two that press each other runs a belt of ridges, between two that part a bundle of cracks. In half of the land lava has buried the borders | Byrne 2021 |
+| Old blocks | the crust is broken into blocks of 800 to 5,000 km that never sink. Between two that press each other runs a belt of ridges, between two that part a bundle of cracks. In half of the land lava has buried the borders. A belt dies out before the corner where a third block begins | Byrne 2021 |
 | Ridges on the plains | long and low, each stretch with its own spacing, across the push of its block or round a rise | |
 | Plateaus | old light crust floats and stays high, pressed and torn in two directions, with steep edges | Hansen 1997 |
 | Tilted blocks | in pressed belts few blocks stand up along one fault, up to 9.5 km | Schenk and Bulmer 1998, on Io |
-| Volcanoes | on rises and along rifts. How many are wider than w falls as w^-1.8; none is taller than the melt can stand. A wide one lies in its own moat, and where a store ran empty the roof fell in | Eaton and Murata 1960; the power is chosen |
+| Volcanoes | on rises and along rifts. How many are wider than w falls as w^-1.8; none is taller than the melt can stand. A wide one lies in its own moat, and where a store ran empty the roof fell in. Neighbours are mostly of one kind: stiff domes with a level top, wide low sheets with long arms, plain shields, and old ones whose top fell in and whose foot is ragged | Eaton and Murata 1960; the power is chosen |
 
-Not right yet: some borders of blocks bend in sharp corners, small volcanoes look alike, and nothing here has been worn.
+Not right yet: the ground under a dome shows through its level top, many plains are empty for 1,000 km, and nothing here has been worn.
 
 ## From the stored cells down to 33 cm
 
