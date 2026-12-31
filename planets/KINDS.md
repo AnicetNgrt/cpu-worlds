@@ -88,7 +88,7 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 Points on each world chosen by chance, new ones each time, at 8 distances from space to the ground, by day. The share that looks natural among photographs, judged by eyes that know nothing of the game. Tool: [`check/points.py`](check/README.md); the question: [`check/judge.md`](check/judge.md).
 **Near** moves before the share does: 0 all surely computed, 50 nobody can tell, 100 all surely real.
 
-| World | 0724b21e, 00:12 UTC, 40 points | near | 076e861c, live from 02:00 UTC, 168 points | near | What spoils most pictures alone |
+| World | 0724b21e, 00:12 UTC, 40 points | near | 076e861c, live from 02:24 UTC, 168 points | near | What spoils most pictures alone |
 | --- | --- | --- | --- | --- | --- |
 | Pelagos | 1 | 8 | 15 (9%) | 12 | clouds 7, water 6, plants 3 |
 | Glacia | 0 | 2 | 11 (7%) | 8 | clouds 6, ice 2 |
@@ -99,6 +99,19 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | Photographs, mixed in | 30 of 30 | 100 | 100 of 100 | 100 | |
 
 **The rise is not proof of progress.** The points are different ones, and Cinder rose most although nothing of it changed. Only Vesper's rise is larger than chance in a place where the land changed. The next versions are counted on the same points.
+
+**What a change did** is told by pairs of the same place, old and new, shown blind to two judges (`points.py pairs`). Only pictures that changed count, and only when both judges agree.
+
+| Version | Changed of 40 | Better | Worse | Judges differ | In words |
+| --- | --- | --- | --- | --- | --- |
+| 00536ee8: Aurelia | 13 | 8 | 3 | 2 | better as a whole planet (4 of 4 from 20,000 km and farther), worse at 3,000 km (0 of 3): curls like smeared paint |
+| 00536ee8: Pelagos | 12 | 9 | 2 | 1 | fewer specks from 60 and 300 km, a clean beach; one closed forest is a uniform carpet |
+| 00536ee8: Glacia | 38, of which 19 judged | 5 | 8 | 6 | better from 2 m to 1 km (5 to 0), washed out from 10 km and farther (0 to 8) |
+| 00536ee8: Cinder, Vesper | 1, 0 | | | | |
+
+The yes/no count of the same 200 points went from 21.5 to 26.5, but 4 of these 5 come from pictures that did not change: judges are not equally strict each time.
+
+More of the count of 076e861c:
 - Whole planets, 3,000 km and farther: 0 of 194. Pelagos: sea 11 of 40; land 0 of 87 and coast 0 of 37, once 4 pictures of nothing but cloud and fog are left out (they passed).
 - 18 pictures show nothing but fog or dark; without them 90.5 of 822 pass (11%).
 - Two judges agree on 55 of 60 pictures. Not seen near yet: delta, wetland, sea cliff, young crater with rays, lava lake.

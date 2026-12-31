@@ -6,8 +6,11 @@
                                                          SHARED pictures go to two judges, to see how far eyes agree. PHOTOS: a folder with WORLD-DISTANCE-*.jpg. KEY tells what each picture is
   points.py score KEY ANSWERS... > result.json           ANSWERS: one JSON a judge, {"001": {"natural": true, "sure": 3, "kind": "...", "fault": "five words", "parts": ["clouds"]}, ...} (judge.md). Prints by world, distance and kind the share that looks natural, how near the rest is, and which part alone spoils how many pictures
   points.py compare BEFORE AFTER                         two results of the same points (same seed): which were no and are yes now, and the reverse
+  points.py pairs OUT KEY BEFORE AFTER                   the sharpest test of a change: two folders with drawn pictures of the same points. Those where more than 2% of the pixels changed become blind pairs, old and new one above the other,
+                                                         shuffled anew for two judges in OUT/1 and OUT/2. The rest did not change, whatever judges say of it
+  points.py prefer KEY ANSWERS...                        which version the judges of pairs took: one JSON a judge, {"01": {"better": "upper", "sure": 3, "why": "...", "upper_fault": "...", "lower_fault": "..."}, ...}
   points.py worst RESULT OUT.jpg [N]                     the worst pictures as one sheet, with what gives them away"""
-import argparse, collections, json, os, pathlib, random, subprocess, sys
+import argparse, collections, concurrent.futures, json, os, pathlib, random, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -143,6 +146,46 @@ def compare(before, after):
                 print(f'   {word}: {k}   before "{a[k][2][0]["fault"]}", after "{b[k][2][0]["fault"]}"')
 
 
+def pairs(out, key, before, after):
+    from PIL import Image, ImageChops
+    old, new = ({p.stem: p for p in pathlib.Path(d).rglob('*.png')} for d in (before, after))
+    small, chance, found = lambda p: Image.open(p).convert('RGB').resize((960, 540), Image.LANCZOS), random.SystemRandom(), {}
+    def differs(name):
+        r, g, b = ImageChops.difference(small(old[name]), small(new[name])).split()
+        return sum(ImageChops.lighter(ImageChops.lighter(r, g), b).histogram()[13:]) > .02 * 960 * 540      # the channel that changed most
+    both = sorted(old.keys() & new.keys())
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        changed = [name for name, yes in zip(both, pool.map(differs, both)) if yes]
+    for world, n in collections.Counter(x.split('-')[0] for x in both).items():
+        print(f'{world}: {sum(x.split("-")[0] == world for x in changed)} of {n} changed')
+    for judge in 1, 2:
+        chance.shuffle(changed)
+        folder = pathlib.Path(out, str(judge))
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, name in enumerate(changed, 1):
+            upper = chance.choice(['old', 'new'])
+            page = Image.new('RGB', (960, 1090), 'white')
+            page.paste(small((old if upper == 'old' else new)[name]), (0, 0))
+            page.paste(small((new if upper == 'old' else old)[name]), (0, 550))
+            page.save(folder / f'{i:02d}.jpg', quality=92)
+            found[f'{judge}/{i:02d}'] = {'point': name, 'new': 'upper' if upper == 'new' else 'lower'}
+    pathlib.Path(key).write_text(json.dumps(found, indent=1))
+
+
+def prefer(key, answers):
+    key, seen = json.loads(pathlib.Path(key).read_text()), collections.defaultdict(list)
+    for j, a in enumerate(answers, 1):
+        for n, r in json.loads(pathlib.Path(a).read_text()).items():
+            k = key[f'{j}/{int(n):02d}']
+            seen[k['point']].append((r['sure'] if r['better'] == k['new'] else -r['sure'], r['why'], r[k['new'] + '_fault']))
+    for world in dict.fromkeys(x.split('-')[0] for x in sorted(seen)):
+        mine = {k: v for k, v in seen.items() if k.split('-')[0] == world}
+        won, lost = (sum(all(s * x[0] > 0 for x in v) for v in mine.values()) for s in (1, -1))
+        print(f'{world}: of {len(mine)} changed pictures the new one is better in {won}, worse in {lost}, judges differ in {len(mine) - won - lost}')
+        for name, v in sorted(mine.items(), key=lambda x: sum(y[0] for y in x[1])):
+            print(f'   {name} {" ".join(f"{x[0]:+d}" for x in v)}   {v[0][1]}; the new one still: {" / ".join(x[2] for x in v)}')
+
+
 def worst(result, out, n):      # in turn from each world, and from each of its distances, those of which the judge was most sure
     piles = collections.defaultdict(lambda: collections.defaultdict(list))
     rows = {r['file']: r for r in json.loads(pathlib.Path(result).read_text()) if r['what'] == 'game' and not r['natural']}
@@ -165,6 +208,10 @@ if __name__ == '__main__':
     p.add_argument('key'); p.add_argument('answers', nargs='+')
     p = to.add_parser('compare')
     p.add_argument('before'); p.add_argument('after')
+    p = to.add_parser('pairs')
+    p.add_argument('out'); p.add_argument('key'); p.add_argument('before'); p.add_argument('after')
+    p = to.add_parser('prefer')
+    p.add_argument('key'); p.add_argument('answers', nargs='+')
     p = to.add_parser('worst')
     p.add_argument('result'); p.add_argument('out'); p.add_argument('n', type=int, nargs='?', default=20)
     a = a.parse_args()
@@ -172,4 +219,6 @@ if __name__ == '__main__':
     elif a.what == 'blind': blind(a.out, a.key, a.judges, a.each, a.shared, a.photos, a.drawn)
     elif a.what == 'score': score(a.key, a.answers)
     elif a.what == 'compare': compare(a.before, a.after)
+    elif a.what == 'pairs': pairs(a.out, a.key, a.before, a.after)
+    elif a.what == 'prefer': prefer(a.key, a.answers)
     else: worst(a.result, a.out, a.n)
