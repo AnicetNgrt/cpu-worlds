@@ -26,6 +26,8 @@ export function sand(body,x,y,z,land,lake=0,margin=1e6,cover=0){if(!dry)return 0
 export function dryness(x,y,z){place(0,x,y,z);native.dryness(p);return p[4]}
 // One seed of a tree where the wood is this open: height in metres, wet, footing, chance, what the height leaves of it, share and age of gaps, the stand. Valid until the next call
 export function rootGround(opening,x,y,z){place(0,x,y,z);p[0]=opening;native.roots(p);return p}
+// How well a wild tree grows here, 0 to 1. 0: a town or a volcano closes the ground. h: its height in metres, draw: the seed's own, 0 to 1
+export function treeRoom(x,y,z,h,draw){place(0,x,y,z);p[4]=h;p[5]=draw;native.closed(p);return p[6]?0:p[7]}
 // Does this point of Pelagos lie on land that was solved anew?
 export function solvedLand(x,y,z){if(!solved)return false;const r=rise(0,x,y,z);return r!==0||inside>0}
 

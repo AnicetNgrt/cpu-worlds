@@ -441,6 +441,10 @@ public:
         closed=true;
     }
     bool ready()const{return closed;}
+    // For who keeps the closed areas in a form of his own (land/closed-ground.hpp): everything but the outline that near() asks is let go.
+    void onlyOutline(){Growth g;g.towns=std::move(towns);*this=std::move(g);}
+    const std::unordered_map<uint64_t,std::vector<uint32_t>>& everyCell()const{return grid;}
+    static uint64_t cellOf(const D3& p){return key(lot(p.x),lot(p.y),lot(p.z));}
     bool empty()const{return towns.empty();}
     const std::vector<Floor>& everyFloor()const{return floors;}
     size_t bytes()const{size_t n=floors.size()*sizeof(Floor)+beds.size()*sizeof(Bed);for(auto& c:grid)n+=64+c.second.capacity()*4;return n;}
@@ -506,23 +510,23 @@ public:
     bool occupied(const double* dir,double radius,double wide,double tall,bool grass=false)const{      // grass: asked for the sward, which goes on over the places of trees on open land
         if(!near(dir,wide))return false;
         const D3 p=D3{dir[0],dir[1],dir[2]}*radius;
-        const auto c=grid.find(key(lot(p.x),lot(p.y),lot(p.z)));
+        const auto c=grid.find(cellOf(p));
         if(c==grid.end())return false;
         wide=std::min(wide,4.);
-        for(uint32_t i:c->second){
-            const Floor& f=floors[i];if(grass&&f.lawn)continue;
-            const D3 d=p-f.o;const double h=dot(d,f.n);
-            if(h<f.low-tall||h>f.high+.5)continue;
-            const double a=dot(d,f.u),b=dot(d,f.v);
-            if(f.radius>0){if(a*a+b*b<(f.radius+wide)*(f.radius+wide))return true;continue;}
-            bool in=true;
-            for(int e=0;e<f.count&&in;e++){
-                const double *s=f.side[e],*q=f.side[(e+1)%f.count],x=q[0]-s[0],y=q[1]-s[1],l=std::sqrt(x*x+y*y);
-                in=l<1e-6||(x*(b-s[1])-y*(a-s[0]))/l>-wide;
-            }
-            if(in)return true;
-        }
+        for(uint32_t i:c->second)if(!(grass&&floors[i].lawn)&&covers(floors[i],p,wide,tall))return true;
         return false;
+    }
+    static bool covers(const Floor& f,const D3& p,double wide,double tall){
+        const D3 d=p-f.o;const double h=dot(d,f.n);
+        if(h<f.low-tall||h>f.high+.5)return false;
+        const double a=dot(d,f.u),b=dot(d,f.v);
+        if(f.radius>0)return a*a+b*b<(f.radius+wide)*(f.radius+wide);
+        bool in=true;
+        for(int e=0;e<f.count&&in;e++){
+            const double *s=f.side[e],*q=f.side[(e+1)%f.count],x=q[0]-s[0],y=q[1]-s[1],l=std::sqrt(x*x+y*y);
+            in=l<1e-6||(x*(b-s[1])-y*(a-s[0]))/l>-wide;
+        }
+        return in;
     }
     // Metres from this point of the land up to the level earth of such a place, 0 where the land itself lies on top.
     double lifted(const double* dir,double radius)const{

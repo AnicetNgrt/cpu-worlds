@@ -1,5 +1,6 @@
 // Dispatcher, see civ-places.hpp. The table of copies is written by link-places.py.
 #include "civ-places.hpp"
+#include "civ-settings.hpp"
 #include "civ-city-v9.hpp"
 #include "civ-city-v10.hpp"
 #include "civ-dusk.hpp"
@@ -41,15 +42,13 @@ All& all(){
     static All* const a=[]{if(civCopyWide!=int((sizeof(CivCopy)-offsetof(CivCopy,prepare))/sizeof(void*))){std::fprintf(stderr,"PERI_CIV: places-table.cpp has %d functions per place, civ-places.cpp expects %d: link-places.py is of another version\n",civCopyWide,int((sizeof(CivCopy)-offsetof(CivCopy,prepare))/sizeof(void*)));std::exit(9);}auto* a=new All;a->ofCopy.assign(civCopyCount,-1);const char* file=::getenv("PERI_CIV_PLACES");
         if(!file||!*file){Place p;p.name="environment";p.copy=0;if(const char* b=::getenv("PERI_CIV_BODY"))p.body=std::atoi(b);if(p.body<0||p.body>4){std::fprintf(stderr,"PERI_CIV: no body %d\n",p.body);std::exit(9);}a->ofCopy[0]=0;a->place.push_back(p);return a;}
         a->listed=true;std::ifstream in(file);if(!in){a->bad=true;a->said+=std::string("cannot read ")+file+"\n";return a;}
-        std::string base=file;base=base.find('/')==std::string::npos?".":base.substr(0,base.rfind('/'));std::string word,line;
+        const std::string base=peri::civ::folderOf(file);std::string line;
         std::vector<Place> lights;while(std::getline(in,line)){
             {char n_[128]="",f_[512]="";int b_=0;double w_=0;if(std::sscanf(line.c_str(),"light %127s %511s %d %lf",n_,f_,&b_,&w_)>=3){Place p;p.from=w_;p.name=n_;p.light=f_[0]=='/'?std::string(f_):base+"/"+f_;p.body=b_;lights.push_back(std::move(p));continue;}}
-            char name[128]="",folder[512]="";if(std::sscanf(line.c_str(),"place %127s %511s",name,folder)!=2)continue;
-            Place p;p.name=name;p.folder=base+"/"+folder;for(int i=0;i<civCopyCount;++i)if(p.name==civCopies[i].name)p.copy=i;
+            Place p;if(!peri::civ::placeLine(line,base,p.name,p.folder))continue;
+            for(int i=0;i<civCopyCount;++i)if(p.name==civCopies[i].name)p.copy=i;
             if(p.copy<0||a->ofCopy[p.copy]>=0){a->bad=true;a->said+=p.name+": no program for it, or listed twice\n";continue;}
-            std::ifstream s(p.folder+"/settings.txt");if(!s){a->bad=true;a->said+=p.name+": no settings.txt\n";continue;}
-            while(std::getline(s,word)){while(!word.empty()&&(word.back()=='\r'||word.back()==' '))word.pop_back();const size_t e=word.find('=');if(word.empty()||word[0]=='#'||e==std::string::npos)continue;
-                std::string v=word.substr(e+1);for(size_t at=0;(at=v.find("@/",at))!=std::string::npos;at+=p.folder.size()+1)v.replace(at,1,p.folder);p.set[word.substr(0,e)]=v;}
+            if(!peri::civ::settingsOf(p.folder,p.set)){a->bad=true;a->said+=p.name+": no settings.txt\n";continue;}
             if(p.set.count("PERI_CIV_BODY"))p.body=std::atoi(p.set["PERI_CIV_BODY"].c_str());if(p.set.count("PERI_PLACE_HALF"))p.half=std::atof(p.set["PERI_PLACE_HALF"].c_str());
             a->ofCopy[p.copy]=int(a->place.size());a->place.push_back(p);
         }

@@ -1,8 +1,7 @@
-import {civClosed} from './civ-land.mjs'
 import {occupied,shoreCover,availableStem} from "./cover.mjs"
 import {life} from "./life-store.mjs"
 import {surfaceHeight,rooting,lithosphere} from "./surface.mjs"
-import {solvedLand,rootGround} from "./landforms.mjs"
+import {solvedLand,rootGround,treeRoom} from "./landforms.mjs"
 import {bareOf,sandyOf} from "./bare-ground.mjs"
 import {settle,growStem} from "./succession.mjs"
 import {clearedCoast} from "./habitat-coast.mjs"
@@ -171,13 +170,13 @@ function trunkField(eye,range,seed,time,live,track=null){
       const probability=presence*habitat*rooted
       if(!(probability>0)||acceptance>probability*ceiling)continue
       if(town&&reclaimed(town,unit,h))continue
-      if(civClosed&&civClosed(0,unit,h))continue
+      const own=k=>(mix(id^k)>>>8)/16777216,vigour=treeRoom(...unit,h,own(0x3a91c6d5))
+      if(!(vigour>0))continue
       if(sandyOf(unit,field,surfaceHeight))continue
       const base=unit.map(v=>v*(radius+h))
       const roll=dice(),age=dice()
       const {type:born,stature,stout,survival}=growStem(stand,latitude,h,roll,age)
       let type=born,pale=false
-      const own=k=>(mix(id^k)>>>8)/16777216
       // The bank sampler supplies a geodetic disturbance duty cycle
       // and the retained opening at this particular seed.
       let retained=survival
@@ -192,6 +191,7 @@ function trunkField(eye,range,seed,time,live,track=null){
       let height=(3.25+9.3*Math.sqrt(age))*(.769+.431*amount)*(.78+.46*dice())*stature
       let girth=height*(.01+.016*dice())*stout,bowed=0
       if(pale){const [a,b]=sizeOf(own);height*=a;girth*=b}
+      if(vigour<1){const small=.34+.66*vigour;height*=small;girth*=.3+.7*small}
       if(isle||warm&&h-7790<14){
         // Palms at the edge of the beach: their own height, slender stems, a lean down the beach.
         const draw=k=>(mix(id^k)>>>8)/16777216,rise=isle?isle.head:h-7790

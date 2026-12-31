@@ -323,24 +323,6 @@ export const civStand=ABOVE&&places.length?(p,bodies)=>{
   if(up>0){civStood.people++;civStood.most=Math.max(civStood.most,up*1e6);p.pos=[p.pos[0]+X*up,p.pos[1]+Y*up,p.pos[2]+Z*up]}
 }:null
 export const surfaceHeight=process.env.PERI_CIV_CLOCK==='1'?(...a)=>{const t=performance.now(),h=chosen(...a),k=performance.now()-t;civLandClock.sum+=k;civLandClock.calls++;if(k>civLandClock.longest)civLandClock.longest=k;return h}:chosen
-// May no wild tree have its root here? unit direction, height of the ground in metres over the radius. Same rule as Growth::occupied(.9, 12) in render/civ-ground.hpp,
-// so that the server knows no trunk that isn't drawn. null while the layer is off.
-const ROOT=.9,TALL=12
-export const civClosed=places.length?(id,[x,y,z],h)=>{
-  for(const p of places){
-    if(p.id!==id||p.lost||x*p.way[0]+y*p.way[1]+z*p.way[2]<p.close)continue
-    p.used=Date.now();if(!p.data)load(p);if(!p.data)continue
-    const {cut,first,list}=p.data,t=p.R+h,X=t*(p.e[0]*x+p.e[1]*y+p.e[2]*z)-p.eo,Y=t*(p.u[0]*x+p.u[1]*y+p.u[2]*z)-p.uo,Z=t*(p.n[0]*x+p.n[1]*y+p.n[2]*z)-p.no
-    const i=Math.floor((X-p.x0)/p.size),j=Math.floor((Z-p.z0)/p.size);if(!(i>=0&&j>=0&&i<p.nx&&j<p.nz))return false
-    for(let k=first[j*p.nx+i],end=first[j*p.nx+i+1];k<end;k++){
-      const c=list[k]*12,kind=cut[c+9];if(kind&1||Y<cut[c+10]-TALL||Y>cut[c+11]+.5)continue
-      const a=X-cut[c],b=Z-cut[c+1]
-      if(Math.abs(a*cut[c+2]+b*cut[c+3])<cut[c+4]+ROOT&&Math.abs(b*cut[c+2]-a*cut[c+3])<cut[c+5]+ROOT)return true
-    }
-    return false
-  }
-  return false
-}:null
 // Does something at this point, reaching e metres to all sides, touch a cave of a place (kind 1)? Unit direction, height in metres over the radius. There the wild ground is gone and its stones with it: the same measure as Cave::touches() in civ-opencut.hpp.
 // e = 0: is the point itself inside? low: how far under the floor still counts.
 export const civHall=(id,x,y,z,h,e=0,low=e)=>{
