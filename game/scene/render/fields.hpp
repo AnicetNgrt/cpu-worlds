@@ -3451,6 +3451,9 @@ std::conditional_t<shading,Surface,Bed> planetSurface(const Frame& frame,V p,F d
             // metres of sand. Keep contact depth and areal cover apart.
             const F footprintCover=sat(resolved)*sat((layer-bare)*5.f);
             desertSand=mix(sat(layer-bare),footprintCover,ease(sat((footprint-4.f)/32.f)));
+            // Dry sand slides off ground steeper than 34 degrees, its angle of rest: walls and ledges stay rock, however deep the wind piles sand on level ground beside them.
+            const F fall=len(bedGradient-surfaceAxis*dot(bedGradient,surfaceAxis)),holds=smooth(.84f,.58f,fall);
+            desertSand=desertSand*holds;sand=sand*holds;
         }
         // creeks of a desert are beds of gravel: what little flows into them seeps away
         if constexpr(shading)if(any(dried>0.f)){const F keep=1.f-dried;riverWet=riverWet*keep;riverCover=riverCover*keep;riverDepth=riverDepth*keep;submerged=submerged*keep;stream=stream*keep;plunge=plunge*keep;jet=jet*keep;}
