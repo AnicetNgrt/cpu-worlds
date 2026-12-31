@@ -43,6 +43,8 @@ void renderPrime(){
         // the observer enters its local sector. Build annual terrain
         // means alongside other immutable charts before accepting views.
         if(job==10&&(mode&1))(void)geo::climate::annual();
+        // Where towns cut into the rock: read from the places' files, for Gorge city 0.3 s that the first picture would wait for.
+        if(job==7&&(mode&1))(void)opencut::towns();
         if(job>=4&&job<=6&&(mode&2)&&!retirement::portsClosed()){
             (void)metropolis::City::get(job==4,job-4);
         }
