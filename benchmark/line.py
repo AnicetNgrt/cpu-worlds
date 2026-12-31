@@ -8,7 +8,8 @@ line.py ahead                  the maps of a version that is being built, so tha
 line.py check                  queues a version of the game to be flown once, ahead of all else, a trial only ahead of the round. JSON on stdin
 line.py checks                 what became of the last ones
 line.py want                   queues what is missing of a round, or starts one. JSON on stdin
-line.py worker                 worker.py beside this file is the one that VMs work with from now on
+line.py tried                  the code of this queue, and what became of the next one. See TRY
+line.py try [CODE]             the next line.py and worker.py lie in ~/bench/next: a few VMs work with them from now on. Without CODE no more
 line.py state [WANTED]         one line of JSON: runs waiting, running and done, VMs, seconds of work left. WANTED: how many VMs there should be now
 line.py library LANGUAGE NAME  the C library of the VM that built a program: that of the C++ program is the one that every VM must have
 line.py alarm WHY              what the page says is wrong ("" when it is over)
@@ -21,10 +22,11 @@ line.py report SECONDS         how well the last SECONDS went
 A run is one flight in one language on one VM. Its key names the C++ program, the language's own program and the
 flight. A run with an up-to-date key is never queued again, whatever else changes. All state is in one SQLite file.
 """
-import collections, contextlib, fcntl, hashlib, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import collections, contextlib, fcntl, hashlib, http.client, http.server, json, math, os, random, re, resource, shutil, sqlite3, statistics, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 HOME = os.environ.get('CPUW_BENCH', os.path.expanduser('~/bench'))
-PORT = 8970
+PORT = int(os.environ.get('CPUW_PORT', 8970))
+NEXT = 'CPUW_NEXT' in os.environ  # this is the next line.py, which a few VMs try, see TRY
 GAME = ['benchmark/build.py', 'benchmark/player.cpp', 'game/build.py', 'game/settings/worker.json', 'game/data.json', *(f'game/{d}' for d in ('core', 'scene', 'places', 'cable', 'traffic', 'worker'))]
 LANGUAGES = {  # what each program is made of; every one starts again when C++ changes
     'cpp': [*GAME, 'ports/cpp'],
@@ -74,6 +76,10 @@ KEEP = 4  # versions that were checked last whose pictures stay, beside others: 
 NEW = 600  # seconds in which a picture file is not deleted: the run that brought it may not be written down yet
 TRIAL = 80  # VMs at most that fly trials: checks of a commit that is not meant for players
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
+TRY = 5  # VMs at once that work with a new line.py and worker.py first. The new line.py runs beside the old one, which hands on to it what these VMs say. All others go on with the old ones
+TRIED = 900  # seconds that these have to bring
+GOOD_RUNS = 5, 4  # so many good runs, from so many VMs, one of which at least was new. Else the old ones stay
+NEWS = 120  # Only VMs that have flown nothing yet are taken in the first seconds: a fault in how a VM begins shows only there
 SILENT = 60  # seconds without a word until a run counts as lost,
 GONE = 180  # and until its VM is deleted
 KINDS = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png'}
@@ -106,6 +112,7 @@ def database():
         create table if not exists vm(name text primary key, first real, heard real, left real, started real, cpu text, host text, cores real, tested real, back int default 0, ahead text, checker int, step text, result real);
         create table if not exists unused(at real, flight text, language text, n int, key text, vm text, how text, numbers text);
         create table if not exists handed(job text, at real, flight text, language text, n int, vm text, ended real, how text);
+        create table if not exists tried(code text, vm text, at real, new int, primary key(code, vm));
         create index if not exists unused_key on unused(key);
         create index if not exists unused_vm on unused(vm, how, at);
         create index if not exists unused_of on unused(language, how, n);
@@ -752,11 +759,44 @@ def pass_key():
         return {'key': f.read(), 'public': g.read().strip()}
 
 
+def code_of(folder):
+    """What the VMs work with: the queue and their worker.py. benchmark/run has the same for a commit."""
+    all_ = hashlib.sha256()
+    for name in ('line.py', 'worker.py'):
+        with open(f'{folder}/{name}', 'rb') as f:
+            all_.update(f.read())
+    return all_.hexdigest()
+
+
+def checking(db):
+    return bool(db.execute("select 1 from run where language='check' and state in ('waiting', 'running') limit 1").fetchone())
+
+
+def tried(db):
+    """What became of the next line.py and worker.py. `passed` is None until it is known. The time counts only while there is work for them."""
+    now, next_, checks_ = time.time(), tools().get('next'), checking(db)
+    if next_ and next_['passed'] is None:
+        good = db.execute('select tried.vm, max(new) as new, count(*) as runs from tried join result on result.vm=tried.vm and result.at > tried.at where code=? group by 1', (next_['code'],)).fetchall()
+        failed = db.execute("select count(*) from tried join unused on unused.vm=tried.vm and unused.at > tried.at where code=? and how='failed'", (next_['code'],)).fetchone()[0]
+        runs, new = sum(r['runs'] for r in good), sum(r['new'] for r in good)
+        next_['why'] = f'{runs} good runs and {failed} failed ones of {len(good)} VMs, {new} of them new'
+        if checks_ or not db.execute("select 1 from run where state='waiting' limit 1").fetchone():
+            next_['at'] = now
+        elif runs >= GOOD_RUNS[0] and len(good) >= GOOD_RUNS[1] and new and runs >= 3 * failed:
+            next_['passed'] = True
+        elif now > next_['at'] + TRIED:
+            next_['passed'] = False
+        tools(next=next_)
+    return {'code': code_of(os.path.dirname(os.path.abspath(__file__))), 'next': next_, 'checks': checks_}
+
+
 class Queue(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     lock = threading.Lock()
     db = None
     passing, have, here = threading.Lock(), {}, ''  # have: {patch or program: {address of who has it: {VM that takes it from there now: since when}}}
+    worker = ''  # the sha256 of the worker.py beside this file. VMs with another one get it
+    beside = None  # the process of the next line.py while a few VMs try it
     packing = set()  # what packed() makes just now
     last = since = 0  # when a VM was last heard, and since when there was no pause of all of them: that is a fault of the queue or its link, and no VM is lost by it
 
@@ -796,7 +836,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         folder, _, name = path.strip('/').partition('/')
         if path == '/worker':
-            folder, name = 'programs', tools()['worker']
+            folder, name = 'programs', Queue.worker
         file = f'{HOME}/{folder}/{name}'
         if folder == 'data':  # a map, by its sha256
             with open(f'{HOME}/data.json') as f:
@@ -829,19 +869,57 @@ class Queue(http.server.BaseHTTPRequestHandler):
         head, _, video = body.partition(b'\n')
         say = json.loads(head)
         now = time.time()
+        next_ = tools().get('next')
+        if next_ and not NEXT and self.alone_with(lambda db: self.tries(db, next_, say, now)):
+            return self.hand_on(body)
         if self.path == '/pass':
             return self.answer(self.giver(say, now))
+        self.answer(self.alone_with(lambda db: self.hear(db, say, video, len(body), now)))
+
+    def alone_with(self, do):
         with Queue.lock:
             db = Queue.db = Queue.db or sqlite3.connect(f'{HOME}/queue.db', timeout=30, isolation_level=None, check_same_thread=False)
             db.row_factory = sqlite3.Row
             db.execute('begin immediate')
             try:
-                reply = self.hear(db, say, video, len(body), now)
+                made = do(db)
                 db.execute('commit')
+                return made
             except BaseException:
                 db.execute('rollback')
                 raise
-        self.answer(reply)
+
+    def tries(self, db, next_, say, now):
+        """Whether this VM works with the next line.py and worker.py. Never while a check flies: its answer may only come from code that is known to work."""
+        if next_['passed'] is False or checking(db):
+            return False
+        if db.execute('select 1 from tried where code=? and vm=?', (next_['code'], say['vm'])).fetchone():
+            return True
+        me = db.execute('select * from vm where name=?', (say['vm'],)).fetchone()
+        new = not me or me['result'] is None and me['tested'] is None
+        if self.path != '/next' or say.get('leaving') or me and (me['checker'] or me['back']) or next_['passed'] or not new and now < next_['at'] + NEWS:
+            return False
+        have, live, old = db.execute('select count(*), coalesce(sum(left is null and heard > ?1), 0), coalesce(sum(left is null and heard > ?1 and not new), 0) from tried left join vm on name=vm where code=?2', (now - SILENT, next_['code'])).fetchone()
+        if live >= TRY or not new and old >= TRY - 1 or have >= 3 * TRY:  # a place stays free for a new one, and code that breaks its VMs gets no more of them
+            return False
+        db.execute('insert into tried values(?,?,?,?)', (next_['code'], say['vm'], now, new))
+        db.execute('insert into vm(name, first, heard) values(?,?,?) on conflict(name) do update set heard=excluded.heard', (say['vm'], now, now))
+        return True
+
+    def hand_on(self, body):
+        there = http.client.HTTPConnection('127.0.0.1', PORT + 1, timeout=20)
+        try:
+            there.request('POST', self.path, body)
+            said = there.getresponse()
+            self.answer(said.read(), said.status)
+        except TimeoutError:  # it may hold the database, and then nobody else gets on
+            if Queue.beside:
+                Queue.beside.kill()
+            self.answer({'error': 'the next queue does not answer'}, 502)
+        except (OSError, http.client.HTTPException) as why:
+            self.answer({'error': f'the next queue: {why}'}, 502)
+        finally:
+            there.close()
 
     def packed(self, name):
         """Packs a map that a VM lacks and no list names a patch for. False if there is no such map."""
@@ -907,7 +985,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             db.execute("update vm set step='plug', left=? where name=?", (now, vm))
             return {'wait': 5}
         checker = self.checker(db, vm, now)
-        said = self.ahead(db, vm, checker, now) if say.get('code') == tools()['worker'] else {}  # an older worker.py may not know how to fetch it
+        said = self.ahead(db, vm, checker, now) if say.get('code') == Queue.worker else {}  # an older worker.py may not know how to fetch it
         if self.path == '/still':  # a run that was given up while its VM could not be heard goes on, unless another VM has it by now
             going = [run['language'] == 'check' or run['n'] >= BESIDE and run['program'] == tools()['round']['program'] or
                      db.execute("select 1 from (select how from handed where vm=? and flight=? and language=? and n=? order by at desc limit 1) where how is null or how='lost'", (vm, run['flight'], run['language'], run['n'])).fetchone() and self.mine(db, run, vm)  # its result can come before this question
@@ -929,7 +1007,7 @@ class Queue(http.server.BaseHTTPRequestHandler):
             alone(db, r['job'])
         if Queue.since < now - GONE:  # who says nothing for so long while others do is switched off or broken: `run` deletes it
             db.execute('update vm set left=? where left is null and heard < ?', (now, now - GONE))
-        if say.get('code') != (code := tools()['worker']):  # it fetches the worker.py of now and starts again with it
+        if say.get('code') != (code := Queue.worker):  # it fetches the worker.py of now and starts again with it
             return {'renew': code}
         (its, *lacks), wanted = say['like'], tools().get('library')
         if why := ', '.join([f'{its} instead of {wanted}'] * (wanted not in (None, its)) + lacks):
@@ -1271,9 +1349,11 @@ if __name__ == '__main__':
     if do == 'serve':
         random.seed()
         resource.setrlimit(resource.RLIMIT_NOFILE, (resource.getrlimit(resource.RLIMIT_NOFILE)[1],) * 2)  # 400 VMs fetch 32 maps at once each
-        db = database()
-        db.execute('update vm set heard=? where name in (select vm from handed where ended is null)', (time.time(),))  # nobody could be heard while this was off
+        db, here = database(), os.path.dirname(os.path.abspath(__file__))
+        if not NEXT:
+            db.execute('update vm set heard=? where name in (select vm from handed where ended is null)', (time.time(),))  # nobody could be heard while this was off
         db.close()
+        code, Queue.worker = code_of(here), put(f'{here}/worker.py', 'programs')
         Queue.here = subprocess.run("ip -6 -o addr show scope global | awk '{split($4,a,\"/\"); print a[1]; exit}'", shell=True, capture_output=True, text=True).stdout.strip()
         with open(os.path.expanduser('~/.ssh/authorized_keys'), 'r+') as f:
             if (public := pass_key()['public']) not in f.read():
@@ -1281,11 +1361,22 @@ if __name__ == '__main__':
         http.server.ThreadingHTTPServer.request_queue_size = 1024
         http.server.ThreadingHTTPServer.daemon_threads = True
         threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Queue).serve_forever, daemon=True).start()
-        threading.Thread(target=save, daemon=True).start()
-        born = os.stat(__file__).st_mtime
-        while os.stat(__file__).st_mtime == born:
+        if not NEXT:
+            threading.Thread(target=save, daemon=True).start()
+        of = ''
+        while code_of(here) == code:
+            next_ = not NEXT and tools().get('next') or {}
+            wants = next_.get('code', '') if next_.get('passed') is not False else ''
+            if Queue.beside and (wants != of or Queue.beside.poll() is not None):
+                Queue.beside.kill()
+                Queue.beside.wait()
+                Queue.beside = None
+            if wants and not Queue.beside:
+                Queue.beside, of = subprocess.Popen([sys.executable, '-u', f'{HOME}/next/benchmark/line.py', 'serve'], env={**os.environ, 'CPUW_PORT': str(PORT + 1), 'CPUW_NEXT': '1'}), wants
             time.sleep(1)
-        # A new version of this file has come. The service starts again with it.
+        # New code has come. The service starts again with it.
+        if Queue.beside:
+            Queue.beside.kill()
     elif do == 'want':
         want(json.load(sys.stdin))
         print(json.dumps(state(database())))
@@ -1301,8 +1392,10 @@ if __name__ == '__main__':
         print(json.dumps(make(*rest)))
     elif do == 'lacks':
         print('\n'.join(lacks(json.load(sys.stdin))))
-    elif do == 'worker':
-        print(json.dumps(tools(worker=put(f'{os.path.dirname(os.path.abspath(__file__))}/worker.py', 'programs'))))
+    elif do == 'tried':
+        print(json.dumps(tried(database())))
+    elif do == 'try':
+        print(json.dumps(tools(next={'code': rest[0], 'at': time.time(), 'passed': None, 'why': ''} if rest else None)))
     elif do == 'state':
         if rest:
             tools(wanted=int(rest[0]))

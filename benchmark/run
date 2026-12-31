@@ -10,7 +10,7 @@ CPUW_VMS sets the most VMs, 400 if not set. Without "keep" the VMs that are ther
 limit in any case.
 A trial of this file sets CPUW_TRIAL to a name. Its VMs have a label of their own, it never touches others, and it ends after an hour.
 """
-import base64, calendar, collections, contextlib, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
+import base64, calendar, collections, contextlib, hashlib, json, os, re, shlex, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRIVATE = os.environ.get('CPU_WORLDS_PRIVATE', os.path.expanduser('~/cpu-worlds-private'))
@@ -47,6 +47,14 @@ def boat(*args, **more):
 
 def git(*args, text=True):
     return subprocess.run(['git', '-C', TOP, *args], check=True, capture_output=True, text=text).stdout
+
+
+def own():
+    with open(os.path.abspath(__file__), 'rb') as f:
+        return f.read()
+
+
+OWN = own()  # this program as it runs
 
 
 def settings():
@@ -205,7 +213,7 @@ class Releases:
     """Checks the versions that Deployment asks about, and keeps the round on the version that players have. contracts/release.md is the agreement."""
 
     def __init__(self):
-        self.jobs, self.told, self.bad, self.checked, self.sent = {}, {}, {}, 0, None  # jobs: threads by name; bad: {what did not build: why}
+        self.jobs, self.told, self.bad, self.checked, self.sent, self.refused = {}, {}, {}, 0, None, None  # jobs: threads by name; bad: {what did not build: why}
         self.trying = False  # whether the check that is being prepared is a trial
         self.said, self.asking = 0, None  # when the log told last what a check waits for; the version whose check is being prepared
         self.had = []  # the last HAD versions that players had, the newest first
@@ -242,17 +250,36 @@ class Releases:
         if time.time() - self.checked < 20:
             return
         self.checked = time.time()
-        old = git('rev-parse', 'HEAD').strip()
         if git('status', '--porcelain'):
             raise RuntimeError(f'{TOP} has changes, "keep" needs a worktree of its own')
         git('checkout', '-q', '--detach', 'main')
-        if git('diff', '--name-only', old, 'HEAD', '--', 'benchmark/run'):
-            os.execv(sys.executable, [sys.executable, '-u', *sys.argv])
-        if self.sent != (tree := git('rev-parse', 'HEAD:benchmark').strip()):
-            send(private, private['BENCH_VM'], git('rev-parse', 'HEAD').strip(), ['benchmark'], 'bench/source')
-            line(private, 'worker')
+        commit, tree = git('rev-parse', 'HEAD').strip(), git('rev-parse', 'HEAD:benchmark').strip()
+        if self.sent != tree and self.proven(private, commit):
+            send(private, private['BENCH_VM'], commit, ['benchmark'], 'bench/source')
+            line(private, 'try')
             line(private, 'save', address(private['BENCH_CHECK_VM']))
             self.sent = tree
+            if own() != OWN:
+                os.execv(sys.executable, [sys.executable, '-u', *sys.argv])
+
+    def proven(self, private, commit):
+        """Whether all VMs may work with benchmark/ of this commit. If the queue or worker.py is new, a few try both first: see TRY in line.py. This program goes with them."""
+        code, has = hashlib.sha256(b''.join(git('show', f'{commit}:benchmark/{name}', text=False) for name in ('line.py', 'worker.py'))).hexdigest(), line(private, 'tried')
+        next_, name = has['next'] or {}, f'The queue and worker.py of {commit[:7]}'
+        if code == has['code']:
+            return True
+        if next_.get('code') != code:
+            line(private, 'try')
+            send(private, private['BENCH_VM'], commit, ['benchmark'], 'bench/next')
+            line(private, 'try', code)
+            print(f'{name} are new. A few VMs try them, the others go on with the old ones', flush=True)
+        elif next_['passed'] and not has['checks']:
+            print(f"{name} go to all VMs: {next_['why']}", flush=True)
+            return True
+        elif next_['passed'] is False and self.refused != code:
+            self.refused = code
+            print(f"{name} go to no other VM and the old ones stay: {next_['why']}", flush=True)
+        return False
 
     def turn(self):
         private = settings()

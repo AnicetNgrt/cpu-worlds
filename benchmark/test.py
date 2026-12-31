@@ -141,4 +141,74 @@ with open(f'{HERE}/worker.py') as f:
     knows = ast.literal_eval(re.search(r'^SAYS = ({.*?})', f.read(), re.M)[1])
 says = set(re.findall(r"return {'(\w+)'", inspect.getsource(line.Queue.hear)))
 assert {'test', 'wait', 'renew', 'go'} <= says <= knows, f'the queue says {says - knows}, which no worker understands'
+
+# New code goes to a few VMs first
+db.execute('delete from vm'), db.execute('delete from result'), db.execute('delete from unused'), db.execute("update run set state='done'")
+db.execute("insert or replace into run(flight, language, n, state) values('f', 'cpp', 0, 'waiting')")
+db.executemany('insert into vm(name, first, heard, cores, tested, host, result) values(?,?,?,?,?,?,?)', [(f'o{i}', now - 5000, now, 0.99, now, f'h{i}', now) for i in range(20)])
+queue.path = '/next'
+
+
+def begin(code='new', ago=0):
+    db.execute('delete from tried')
+    line.tools(next={'code': code, 'at': time.time() - ago, 'passed': None, 'why': ''})
+
+
+def goes(*vms):
+    return [vm for vm in vms if queue.tries(db, line.tools()['next'], {'vm': vm}, time.time())]
+
+
+def brings(vm, how='ok'):
+    if how == 'ok':
+        db.execute("insert into result(at, vm, flight, language, n) values(?,?,'f','cpp',?)", (time.time() + 1, vm, db.execute('select count(*) from result').fetchone()[0]))
+    else:
+        db.execute("insert into unused(at, vm, flight, language, n, how) values(?,?,'f','cpp',0,?)", (time.time() + 1, vm, how))
+    return line.tried(db)['next']['passed']
+
+
+olds, news = [f'o{i}' for i in range(20)], [f'fresh{i}' for i in range(20)]
+begin()
+assert goes(*olds) == [] and goes(*news[:2]) == news[:2], 'new VMs try it first'
+begin(ago=line.NEWS + 1)
+assert goes(*olds) == olds[:line.TRY - 1] == goes(*olds) and goes(*news) == news[:1], 'then others too, but only a few, these stay with it, and one place is kept for a new one'
+assert [brings(vm) for vm in [*olds[:4], *olds[:4]]] == [None] * 8, 'it is not known to work before a new VM flew with it'
+begin(ago=line.NEWS + 1)
+db.execute('delete from result')
+assert goes('fresh0', *olds) == ['fresh0', *olds[:4]] and [brings(vm) for vm in ('fresh0', *olds[:4])] == [None] * 4 + [True], 'good runs of enough VMs let it go to all'
+assert goes('fresh9') == [] and goes('fresh0') == ['fresh0'], 'nobody else is taken meanwhile'
+begin(ago=line.TRIED + 1)
+goes(*news[:5])
+assert brings('fresh0') is False and goes(*news[:5]) == [], 'without enough good runs in time the old one stays, also for those that tried'
+begin(ago=line.NEWS + 1)
+db.execute('delete from result')
+goes('fresh0', *olds)
+assert [brings(vm, 'failed') for vm in olds[:4]] and [brings(vm) for vm in ('fresh0', *olds[:4])] == [None] * 5, 'one that fails often does not pass'
+begin(ago=line.NEWS + 1)
+for i in range(9):
+    goes(*(f'dies{i}-{j}' for j in range(9)))
+    db.execute("update vm set heard=0 where name like 'dies%'")
+assert db.execute('select count(*) from tried').fetchone()[0] <= 4 * line.TRY, 'one that ends its VMs gets no more of them'
+begin(ago=line.NEWS + 1)
+db.execute("insert or replace into run(flight, language, n, state) values('f', 'check', 9, 'running')")
+assert goes(*olds) == [] and line.tried(db)['next']['at'] > time.time() - 9, 'nothing is tried while a check flies, and that time does not count'
+db.execute("delete from run where language='check'")
+
+# The keeper brings new code to all VMs only when it has passed
+did, has, files = [], {'code': '', 'next': None, 'checks': False}, {'line.py': b'a', 'worker.py': b'b'}
+CODE = sha('ab')
+run.update(git=lambda *a, **k: files[a[-1].rsplit('/', 1)[1]], line=lambda private, *a: did.append(' '.join(a)) or has if a[0] == 'try' else has, send=lambda *a: did.append(a[-1]))
+keeper = run['Releases']()
+
+
+def may(**now):
+    did.clear(), has.update(now)
+    return keeper.proven({'BENCH_VM': 'q'}, 'c'), did[:]
+
+
+assert may(code=CODE) == (True, []), 'the same queue needs no trial'
+assert may(code='old') == (False, ['try', 'bench/next', f'try {CODE}']), 'new code is tried beside the old one'
+assert may(next={'code': CODE, 'passed': None, 'why': ''}) == (False, []), 'it waits'
+assert may(next={'code': CODE, 'passed': True, 'why': ''}, checks=True) == (False, []), 'not while a check flies'
+assert may(next={'code': CODE, 'passed': True, 'why': ''}, checks=False) == (True, []), 'then all get it'
+assert may(next={'code': CODE, 'passed': False, 'why': ''}) == (False, []), 'or the old one stays'
 print('all rules hold')

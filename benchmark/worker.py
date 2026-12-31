@@ -569,7 +569,7 @@ while True:
             break
         time.sleep(job['wait'])
     elif job.get('renew'):  # the queue has another worker.py by now: this VM goes on with that one
-        code = ask('/worker', sense=whole(job['renew']))
+        code = ask(f"/programs/{job['renew']}", sense=whole(job['renew']))
         if code is None:
             why = gone
             break
