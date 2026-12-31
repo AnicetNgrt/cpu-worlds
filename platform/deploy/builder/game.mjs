@@ -344,6 +344,7 @@ async function through(slot, where) {
   const rule = a => `OUTPUT -d ${front} -p tcp -m multiport --dports ${ports} -m comment --comment cpuw-through${slot} -j DNAT --to-destination ${a}`;
   const anew = `sudo ss -K 'dst ${front} and ( ${ports.map(p => 'dport = :' + p).join(' or ')} )' >/dev/null`;
   if (to !== front) {
+    await put(to, `${THERE}/slot${slot}/.daylight-v1.json`, await on(front, `cat ${THERE}/slot${slot}/.daylight-v1.json`), '600'); // the same hour as for the players
     await on(to, `sudo mkdir -p ${run}; echo 'PERI_LISTEN="${to}"' > ${FULL}/slot${slot}/through; printf '[Service]\\nEnvironmentFile=${FULL}/slot${slot}/through\\n' | sudo tee ${run}/through.conf >/dev/null; sudo systemctl daemon-reload; sudo iptables -t nat -C ${rule(to)} 2>/dev/null || sudo iptables -t nat -I ${rule(to)}; sudo systemctl start cpuw-air cpuw-world cpuw-orbits; sudo systemctl restart cpuw-gateway${slot}`);
     // From the disk it takes 40 s until it listens
     for (const end = Date.now() + 90000; ; await sleep(500)) { if (await fetch(`http://${to}:${8101 + slot}/health`, {signal: AbortSignal.timeout(2000)}).then(r => r.ok, () => false)) break; if (Date.now() > end) throw Error('The spare gateway does not start'); }
