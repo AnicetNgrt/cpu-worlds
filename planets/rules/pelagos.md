@@ -173,12 +173,14 @@ Wind that bares a fifth of the high ground looks right on photographs of dry ran
 
 | Adds or takes | Degrees |
 | --- | --- |
-| The game's own share of snow for this date and place, and the true height | 5.5 a kilometre |
+| How cold the place is for snow in late winter of the north, from the months of the climate (map PERI_SNOW, [`live/snow_map.cpp`](../live/snow_map.cpp)), and the true height | 5.5 a kilometre |
 | Side facing the sun | up to −3 |
 | Steepness | −2.7 at 45°; nothing holds above 62° |
 | A whole mountain face steeper than 40° | up to −2.8 at 60° |
 | Hollow or bump of the mountains | by its bend, + or − |
 | Stones and clods | 1.3 m of snow for each degree: what is higher stands out |
+
+The map turns the climate's white share of a cell of 15 km into degrees, 1.2 for each factor e, and adds one degree for each 75 mm of water that lies in the snow. Where the climate has no snow, only height brings it, up to where the month's air is near freezing. Lakes freeze with the snow round them. One moment of the year stands for snow, ice and plants: `ephemeris::seasonStands`, one and a half months into a year that begins 79 days before the northern spring.
 
 The edge is only as soft as what the pixel cannot show. The numbers come from the same satellite pictures (`check/snow_degrees.py`), so this is a fit and not a prediction: 89 to 93% same cells and pattern 0.41 to 0.53, against 73 to 89% and 0.15 to 0.44 for the game's old noise. A fit on the Alps alone still reached 0.37 to 0.47 on the Eiger. Snow blown from windward to leeward changed the pictures by 0.1 to 0.4 degrees only, so it is left out.
 

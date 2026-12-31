@@ -109,7 +109,7 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
     c.dry=sat(.681f*ecology::drought(g)+.319f*smooth(.641f,.119f,c.moisture));
     F snowPack=smooth(3.83f,-4.25f,c.temperature);
     F deposit=hi(smooth(.74f,.91f,absF(latitude)),.26f+.74f*smooth(.122f,.473f,c.moisture));
-    c.frost=snowPack*deposit;
+    F lasting=snowPack*deposit;      // ice that no summer melts: nothing grows there
     // The full model archives the actual seasonal root and melt budgets.
     // Preserve local channel flooding and rock exposure below its support.
     if(const auto* table=biosphere::active.regime){
@@ -121,7 +121,7 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
         // local lapse-rate gate still resolves high isolated ridgelines.
         F alpine=biosphere::active.header->model==7704?
             smooth(-7.f,-17.f,c.temperature):smooth(-3.5f,-11.f,c.temperature);
-        c.frost=hi(alpine*deposit,ice*smooth(8.f,-2.f,c.temperature));
+        lasting=hi(alpine*deposit,ice*smooth(8.f,-2.f,c.temperature));
     }
     if(bed){
         // Rain is access to the local supply. Irrigation replaces only
@@ -129,12 +129,12 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
         F local=c.moisture*sat(bed->rain);
         c.moisture=local+(1.f-local)*sat(bed->water);
         c.dry=bed->dry;
-        c.frost=c.frost*sat(bed->rain);
+        lasting=lasting*sat(bed->rain);
     }
     const auto today=landplants::day(n);const F known=today.inside;      // here the pools are measured shares of ground
     if(any(known>0.f)){c.dry=mix(c.dry,hi(ecology::drought(g),1.f-today.green),known);today.dress(c);c.moisture=mix(c.moisture,reserve,known);}
-    F open=1.f-c.frost;const F wood=landplants::rooted(timber);
-    c.frost=mix(c.frost,today.white*(1.f-wood),known);      // trees stand in the snow, grass lies under it
+    const F wood=landplants::rooted(timber),open=1.f-lasting,cold=snowmap::degrees(n,b.elevation);
+    c.white=mix(snowmap::white(cold)*(bed?sat(bed->rain):F(1.f)),today.white,known);c.held=mix(c.white*smooth(2.f,7.f,cold),c.held,known);
     // The land available to woody roots is independent of the projected
     // area. Overhanging branches can shade an adjacent meadow.
     F habitat=smooth(1.f,20.f,b.elevation)*smooth(2600.f,1677.f,b.elevation)
@@ -143,6 +143,7 @@ Column sample(V n,const climate::Air& air,const ecology::Field& g,const province
     F occupied=habitat*(.013f+.845f*seed);
     F exposed=sat(.506f*young+.376f*smooth(1100.f,3040.f,b.elevation)-.283f*timber);
     c.trees=mix(open*sat(occupied*(1.f-.59f*exposed)),wood,known);
+    c.frost=c.white*(1.f-c.trees);      // trees stand in the snow, grass lies under it
     F floor=hi(0.f,1.f-c.frost-c.trees);
     // Structural rock is the inherited exposed core of a young
     // fold. Slope transport removes soil on the remaining ground.

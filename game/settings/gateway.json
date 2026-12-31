@@ -257,6 +257,7 @@
  "PERI_SIM_SENSOR": "7",
  "PERI_SITES_SOLID": "town-16158",
  "PERI_SITE_SWEEP": "1",
+ "PERI_SNOW": "{game}/maps/7660180f450280ad-pelagos.snow",
  "PERI_SOLAR": "1",
  "PERI_SOLAR_APERTURE": "1",
  "PERI_SOLAR_WING": "3",

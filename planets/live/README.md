@@ -37,6 +37,8 @@ A square must not touch a place: `heights pick` tells how far the next one is.
 
 `make gulf-ice` builds `gulf-ice`. It takes a folder of layers of a square with today's climate and, for the ice, the climate of the ice age (`ice_*`). Rules: [`pelagos.md`](../rules/pelagos.md), "Snow" and "Ice". The first lines of [`gulf_ice.cpp`](gulf_ice.cpp) say how to call it.
 
+**Snow of the whole planet.** `snow_map` makes the file `PERI_SNOW` from the climate's months of snow, for one moment of the year. Another moment needs `ephemeris::seasonStands` in the game to be the same.
+
 ## What the land is: the sheet
 
 `sheet` writes the file `PERI_LAND` from the plain layers of a region, `sheet_check` reads it back as the game does. The format and how to ask it: [`land-sheet.hpp`](../../game/scene/render/land-sheet.hpp). Layers and units: [`layers.def`](../state/layers.def).

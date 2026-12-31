@@ -5,6 +5,7 @@
 #include "simd.hpp"
 #include "sand-budget.hpp"
 #include "yearly-rain.hpp"
+#include "snow-map.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>

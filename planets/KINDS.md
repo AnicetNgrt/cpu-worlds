@@ -12,7 +12,7 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Ice cap | snow that never melts, ice flowing under its own weight | ice | o | o | o | o | o | o | snow lumps smooth and evenly dimpled at 2 m; edge in blobs on the sea |
 | Mountain glacier | snow above the melt line, valley shape | ice | - | - | - | - | - | - | does not exist yet |
-| Tundra | frozen ground, short summer: polygons, ponds, moss | ice, plants | o | o | o | o | o | o | orange dunes with ripples where moss should be; snow in flat patches with hard edges |
+| Tundra | frozen ground, short summer: polygons, ponds, moss | ice, plants | o | o | o | o | o | o | orange dunes with ripples where moss should be |
 | Northern forest | cold winter, enough rain: needle trees | plants | o | o | G | G | G | o | far woods are grey stains on snow |
 | Temperate forest | mild and wet: broad trees, leaves fall | plants | o | o | G | G | G | o | leaves stay on in winter; dark mass by day |
 | Steppe and grassland | 300 to 600 mm of rain | plants | o | o | G | G | G | o | grass ends at a sharp edge; trees pasted beside bare patches |
@@ -38,7 +38,7 @@ Set up on 31 December 2026 from what is on main. States not checked by the criti
 | Volcano and fresh lava | melt that cools as it flows | cliffs | o | o | o | o | o | o | not looked at yet |
 | Open sea | waves from wind over distance | coasts | o | o | o | n | n | n | foam as torn flecks, glint a straight column; best of Pelagos, 11 of 40 pass |
 | Sea ice | sea below -1.8 C: floes, ridges, leads | ice | o | o | o | o | o | o | edge in blobs |
-| Snow on all of these | height, sun, wind, slope | ice | o | o | G | G | G | G | blurred spots from 3 km |
+| Snow on all of these | months of the climate, height, sun, wind, slope | ice | n | n | n | n | n | n | cream instead of white from 60 km up; small rivers stay open and black in it |
 | Clouds | rising and turning air of the simulated weather | clouds, climate | o | o | o | o | o | o | crumbs of one size from space: the first fault in every picture of the globe |
 
 ## Glacia: ice over a deep sea, thin air

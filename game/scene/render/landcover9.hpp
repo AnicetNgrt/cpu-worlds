@@ -165,7 +165,7 @@ inline V apply(terrestrial::Column& c,V exposed,const Frame& f,const Surface& s,
     // cold by true height, not by the height of the coarse map
     F lapse=-.00553f*rel,T=c.temperature+lapse;
     F hold=1.f-step(S,F(.95f)+.20f*n1+.16f*n03+.12f*n01,loose+.44f);
-    F frost=sat(c.frost+(smooth(1.f,-6.f,T+2.2f*sunny+1.6f*n1+1.5f*n03+1.3f*n01)-smooth(1.f,-6.f,c.temperature))*(.45f+.55f*c.moisture))*hold;
+    F frost=c.frost*hold;      // snow.hpp lays it
     F alpine=smooth(4.f,-4.f,T);
     // rock: steep faces, and the share of the map as outcrops on crests
     F shed=F(.80f)+.28f*wet-.16f*alpine-.07f*n1-.06f*n03;

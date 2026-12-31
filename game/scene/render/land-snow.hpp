@@ -14,7 +14,7 @@ template<bool grad> inline Wave waves(const Spot& at,float knots,V flow,F often,
     const F left=sel(s<.5f,F(-1.f),F(0.f)),low=sel(t<.5f,F(-1.f),F(0.f));const I x=addi(toI(i+left),ivec(int(wide.whole[0][0])*int(knots))),y=addi(toI(j+low),ivec(int(wide.whole[1][0])*int(knots)));
     const F step=often*(float(active.list[0].cell)/knots),fu=dot(V(wide.e),flow)*step,fv=dot(V(wide.f),flow)*step;F co(0.f),si(0.f),all(1.e-3f),rate(1.e-3f);
     for(int n=0;n<4;n++){
-        const I h=hash(addi(addi(muli(addi(x,ivec(n&1)),0x2c1b3c6d),muli(addi(y,ivec(n>>1)),0x297a2d39)),ivec(salt*0x3d4d51cb)));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(1.f/256);};
+        const I h=hash(addi(addi(muli(addi(x,ivec(n&1)),0x2c1b3c6d),muli(addi(y,ivec(n>>1)),0x297a2d39)),ivec(int(uint32_t(salt)*0x3d4d51cbu))));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(1.f/256);};
         const F u=s-left-float(n&1)-.4f-.2f*part(0),v=t-low-float(n>>1)-.4f-.2f*part(1),lean=(part(3)-.5f)*.9f,own=part(2)*16.f,many=.7f+.6f*(own-floorF(own)),phase=((u*(fu-lean*fv)+v*(fv+lean*fu))*many+part(2))*6.2831853f,nigh=sq(hi(0.f,1.f-1.23f*(u*u+v*v)));
         co=co+nigh*sine(phase+1.5707963f);si=si+nigh*sine(phase);
         if constexpr(grad){all=all+nigh;rate=rate+nigh*many;}
@@ -29,7 +29,7 @@ template<bool grad> inline Wave lumps(const Spot& at,V from,float knots,int salt
     const Eye::Local& wide=at.eye.local[0];const V p=at.p+from;const F du=dot(V(wide.e),p)*(wide.inv[0]*knots)+wide.part[0][0]*knots,dv=dot(V(wide.f),p)*(wide.inv[0]*knots)+wide.part[1][0]*knots,i=floorF(du),j=floorF(dv),s=du-i,t=dv-j,a=ease(s),b=ease(t);
     const I x=addi(toI(i),ivec(int(wide.whole[0][0])*int(knots))),y=addi(toI(j),ivec(int(wide.whole[1][0])*int(knots)));F v[4],u[4],w[4];
     for(int n=0;n<4;n++){
-        const I h=hash(addi(addi(muli(addi(x,ivec(n&1)),0x2c1b3c6d),muli(addi(y,ivec(n>>1)),0x297a2d39)),ivec(salt*0x3d4d51cb)));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(2.f/255.f)-1.f;};
+        const I h=hash(addi(addi(muli(addi(x,ivec(n&1)),0x2c1b3c6d),muli(addi(y,ivec(n>>1)),0x297a2d39)),ivec(int(uint32_t(salt)*0x3d4d51cbu))));const auto part=[&](int k){return toF(_mm512_and_si512(shr(h,8*k),ivec(255)))*(2.f/255.f)-1.f;};
         u[n]=part(0)*1.4f;w[n]=part(1)*1.4f;v[n]=part(2)*.6f+u[n]*(s-float(n&1))+w[n]*(t-float(n>>1));
     }
     const F low=mix(v[0],v[1],a),high=mix(v[2],v[3],a);Wave out{mix(low,high,b),V(0.f)};
@@ -56,7 +56,9 @@ template<bool grad> inline Detail snowed(const Spot& at,Detail out){      // out
         F rib(0.f);if(any(seen*cut>0.f))rib=streaks<false>(at,at.fall*(.75f*f.length),f.knots,220+int(f.length)).value;
         wall=wall+f.most*cut*seen*rib;cut=cut*mix(F(.5f),smooth(-.25f,.4f,rib),seen);
     }
-    const F deep=hi(lo(lo(lies,F(4.f)),(1.25f-wall)*1.5f),-.8f);      // the steeper, the less can lie
+    F deep=hi(lo(lo(lies,F(4.f)),(1.25f-wall)*1.5f),-.8f);      // the steeper, the less can lie
+    // Dark ground that shows through warms its surroundings, and thin snow is loose and blows away first: hardly any place keeps a cover near BARE. So a blown crest is one bare strip with a ragged edge.
+    deep=mix(deep,lo(BARE+4.f*(deep-BARE),hi(deep,F(.3f))),smooth(100.f,24.f,cell)*smooth(.002f,.014f,lies));
     const F rocky=hi(smooth(.6f,.1f,at.here(Layer::loose)),smooth(.5f,.9f,at.steep)),some=smooth(.002f,.014f,lies);      // some: 0 where no snow lies, so that a ray sees the same whatever its neighbours see
     F top=deep,ground=h,blur(0.f);V lean(0.f),bare=out.slope;
     if(near){
