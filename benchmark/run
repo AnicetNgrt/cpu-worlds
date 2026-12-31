@@ -288,13 +288,16 @@ class Releases:
         said = boat('ssh', private['BUILDER_VM'], "cd ~/cpuw && mkdir -p checks && (tail -qn 9 turns-link.jsonl 2>/dev/null || true) && echo && cd checks && stat -c '%Y %n' * 2>/dev/null; grep -lxs trial *.ask | sed 's/^/trial /'; true")
         lines = said.splitlines()
         turns = [json.loads(l) for l in lines if l.startswith('{')]
+        checks = line(private, 'checks')
+        known = {c['commit']: c for c in checks}
+        for t in turns:  # a version that went to players on the check of another, because it draws with the same code, flies under the name of that one, with all that is built for it
+            if t.get('version') and t['version'] not in known and self.ours(t['version']):
+                t['version'] = next((c['commit'] for c in checks if c['passed'] and not c['trial'] and c['code'] == code(t['version'])), t['version'])
         minute = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 60))  # a version can be taken back within seconds
         live = next((t.get('version') for t in reversed(turns) if t['since'] < minute), None)
         self.had = list(dict.fromkeys(t['version'][:7] for t in reversed(turns) if t.get('version') and self.ours(t['version'])))[:HAD]
         files = dict(reversed(l.split(' ', 1)) for l in lines if l[:1].isdigit())
         trials = {l[6:-4] for l in lines if l.startswith('trial ')}  # checks for an agent, of commits that are not meant for players: they come last, and no language is built for them
-        checks = line(private, 'checks')
-        known = {c['commit']: c for c in checks}
         for file, at in sorted(files.items(), key=lambda f: (f[0].partition('.')[0] in trials, -int(f[1]))):  # the newest first
             commit, _, kind = file.partition('.')
             if kind == 'ask' and commit not in known and f'{commit}.json' not in files:

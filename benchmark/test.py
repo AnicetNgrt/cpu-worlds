@@ -19,6 +19,9 @@ LANGUAGES, MINE = ('blood', 'odin'), 'own1'  # MINE: the newest commit of each l
 order = {'r': 1, 'a': 2, 'b': 3}  # versions, the oldest first
 
 
+SAME = {'other': 'a'}  # a version whose drawing code is that of another
+
+
 def turn(what, does, joins, checks=(), asks='', built=None, building=None, open_=0, broken=(), rests=(), wrong='', flies=LANGUAGES, live='r', on='r'):
     """One turn of Releases. checks: [version, passed], the newest first."""
     did, joined = [], []
@@ -32,7 +35,7 @@ def turn(what, does, joins, checks=(), asks='', built=None, building=None, open_
             did.append(f'{rest[0]} rests')
         return checks if do == 'checks' else state
     run.update(line=line, settings=lambda: {'BUILDER_VM': 'b', 'BENCH_CHECK_VM': 'c', 'BENCH_VM': 'q', 'BENCH_BROKEN': wrong, **{f'BENCH_BUILD_VM_{l.upper()}': l for l in LANGUAGES}},
-               boat=lambda *a, **k: f'{{"version":"{live}","since":"2000"}}\n\n{asks}' if 'turns-link' in a[-1] else '', code=lambda c: c, port=lambda l: MINE, maps=lambda *a: [], stop=lambda vm, l, *a: did.append(f'stop {l}'),
+               boat=lambda *a, **k: f'{{"version":"{live}","since":"2000"}}\n\n{asks}' if 'turns-link' in a[-1] else '', code=lambda c: SAME.get(c, c), port=lambda l: MINE, maps=lambda *a: [], stop=lambda vm, l, *a: did.append(f'stop {l}'),
                git=lambda *a, **k: ''.join(f'ports/{l}/build.sh\n' for l in LANGUAGES) if a[0] == 'ls-files' else str(order.get(a[-1], 1)) if '--format=%ct' in a else 'x', print=lambda *a, **k: None, BUILT='')
     keeper = run['Releases']()
     keeper.main, keeper.answer, keeper.tell, keeper.ours, keeper.building = lambda p: None, lambda *a: None, lambda *a: None, lambda c: True, dict(building or {})
@@ -53,6 +56,8 @@ turn('it joins at once if its bytes are the same', ['odin r'], ['odin'], built={
 turn('a language that is wrong rests', ['odin rests'], [], wrong=f'odin={MINE}')
 turn('its next program joins at once', [], ['odin'], built={**old, 'odin r': ['own2', 'new']}, wrong=f'odin={MINE}', rests=['odin'], open_=9000)
 turn('a round has just begun: what is built joins, also from an older commit, and the newest is built', ['odin r'], ['blood', 'odin'], built=new, flies=(), open_=9000)
+turn('players have a version whose drawing code another one was checked with: the round goes to that one', ['round a a'], [], checks=[('a', True), ('r', True)], live='other')
+turn('and stays there', [], [], checks=[('a', True), ('r', True)], live='other', on='a', built={f'{l} a': [MINE, 'old'] for l in LANGUAGES})
 turn('no language is built for a version that is being checked', ['sheets a r'], [], checks=[('a', None), ('r', True)], asks='1 a.ask\n')
 turn('the versions that passed come next, the first of them first', ['blood a', 'odin a'], [], checks=[('b', True), ('a', True), ('r', True)])
 turn('then the last one', ['blood b', 'odin b'], [], checks=[('b', True), ('a', True), ('r', True)], built={**old, 'blood a': [MINE, 'x'], 'odin a': [MINE, 'x']})
