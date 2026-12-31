@@ -459,7 +459,8 @@ const LOW = 3000, STOLEN = 10, LATE = 20, ENOUGH = 12, WANT = 19, LOADING = 600;
 // to do. A player gets at most ENOUGH, so the rest stands ready, loaded with this version. What was found and done is in ~/cpuw/exchanges.jsonl
 // Standstills and late answers are short, so they are no hurry: for them alone a VM goes only 10 minutes after the last one, not while another joins, and late answers do not count
 // when most VMs give them in the same round, because then it is the gateway or its road
-const SHORT = ['stood still', 'late answers'];
+// Half of the good VMs stand still for 100 to 360 ms while they draw for somebody who flies over new ground, and for 1 to 30 ms at rest, so one that draws has another limit
+const SHORT = ['stood still', 'late answers'], DRAWS = 500; // ms
 const lately = new Map;
 let joining = false, went = 0;
 const say = what => { console.log(JSON.stringify(what)); appendFileSync(HOME + '/exchanges.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n'); };
@@ -475,7 +476,7 @@ function alarm(rows) {
 async function exchange(rows) {
   const slot = await serving('link'), list = HOME + '/waiting.json', waiting = existsSync(list) ? json(list).filter(a => machines.includes(a)) : [];
   if (slot === 'live' || slot === null) return;
-  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), all_late = rows.some(r => r.role === 'gateway' && r.late_vms > r.asked_vms / 2), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > STOOD && 'stood still', r.latest_ms > STOOD && !all_late && 'late answers', r.late > LATE && 'late'].filter(Boolean);
+  const mine = rows.filter(r => r.role === 'drawing' && r.slot === slot), all_late = rows.some(r => r.role === 'gateway' && r.late_vms > r.asked_vms / 2), faults = r => r.silent ? ['silent'] : [r.away && r.worker_s > LOADING && 'away', r.packets_lost > LOST && 'packets', r.way_ms > FAR && 'far', r.stolen > STOLEN && 'stolen', r.stood_ms > DRAWS && 'stood still', r.latest_ms > DRAWS && !all_late && 'late answers', r.late > LATE && 'late'].filter(Boolean);
   for (const a of lately.keys()) if (!mine.some(r => r.address === a)) lately.delete(a);
   for (const r of mine) lately.set(r.address, [...(lately.get(r.address) ?? []), faults(r)].slice(-3));
   const calm = !joining && Date.now() - went > 600000, bad = mine.find(r => { const v = lately.get(r.address); return v.length === 3 && v[0].some(f => (calm || !SHORT.includes(f)) && v.every(x => x.includes(f))); });
