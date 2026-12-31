@@ -127,6 +127,8 @@ Points on each world chosen by chance, new ones each time, at 8 distances from s
 | 00536ee8: Cinder, Vesper | 1, 0 | | | | |
 | 04:00 UTC, clouds d642bdd1 + a48fecf5: Glacia | 24 | 11 | 10 | 3 | 3,000 km 5 to 0 and 10 km 3 to 0, all judges sure; 300 km 0 to 4, its large clouds went away with the crumbs of the globe |
 | clouds d642bdd1: Vesper, not live | 14 | 5 | 8 | 1 | 3,000 km 2 to 0; 60 and 300 km 1 to 6: flat pink haze without light and shade |
+| clouds afb81f36 against those before d642bdd1: Glacia, judged by its maker's four judges | 37 | 28 | 5 | 4 | 10 km 8 to 0, 300 km 8 to 1, 3,000 km 5 to 0, 60 km 6 to 3, whole planet 1 to 1 |
+| the same strengths, coming in between 0.5 and 2 km a pixel: Vesper, not live | 24 new points | 0 | 0 | 24 | 92 of 96 votes at 300 km and the whole planet are "same". Dropped for good; Vesper needs real cloud bodies, not other strengths |
 | winter 2554d224 + 2476584e, beaches 61585f3a: Pelagos, 120 points | 47 | 19 | 24 | 4 | 2 m 6 to 0, the repaired beaches best of all; 3,000 km and globe 0 to 13: snow is read as flat cream land with hard edges. Winter was taken back, the beaches stay |
 | 04:00 UTC, e4be283d: Pelagos, 120 points | 11 of 117, 8 of them only in the haze | 2 | 1 | | beaches without dark pits, all judges; more dark steps of rock on the sand of a canyon wall (b80286ba) |
 
