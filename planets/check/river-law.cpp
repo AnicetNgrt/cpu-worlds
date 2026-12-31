@@ -46,6 +46,24 @@ int main() {
             previous=inland.width;
         }
     }
+    // A 160 m reach leaves a low bank for a submarine receiver.
+    // Deepening the sea cannot supply the energy to start a channel.
+    for(double offshore : {0.,.5,2.,20.,200.}) {
+        const double bank=.4,drop=bank+offshore,grade=incisionGrade(drop/160.,drop,bank);
+        assert(std::abs(grade-bank/160.)<1.e-14);
+        Basin beach,river=steep;
+        beach.route(1.,220.,grade);
+        river.route(1.,220.,grade);
+        assert(section(220.,0.,beach).open==1.);
+        assert(section(220.,0.,river).open==220.);
+    }
+    // A real fall still cuts its own channel, even at the shore.
+    Basin cliff;
+    cliff.route(1.,220.,incisionGrade(12./160.,12.,4.));
+    assert(cliff.channel==1.);
+    assert(incisionGrade(.01,1.,2.)==.01);
+    assert(incisionGrade(1.e-9,0.,0.)==1.e-9);
+    assert(incisionGrade(.01,1.,0.)==0.);
     // A vanishing gradient must not shrink the routed catchment.
     Basin tributary;
     for(int i=0;i<1000;i++) {

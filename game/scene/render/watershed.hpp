@@ -1590,7 +1590,7 @@ struct Drain {
             result.cut=std::max(0.,capacity-load)*.61;
             bool closed=n.receiver<0&&n.h>sea&&n.limit==sea;
             result.deposit=closed?load:std::max(0.,load-capacity)*.67;
-            tip.basin.route(n.rain,q,n.slope);
+            tip.basin.route(n.rain,q,law::incisionGrade(n.slope,n.drop,n.head-sea));
             result.amount={q,load+result.cut-result.deposit,tip.basin};
             result.parent=tip.parent;
             result.bank=tip.bank;

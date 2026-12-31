@@ -9,6 +9,12 @@ namespace law {
 // Power index in km, using a runoff-weighted area and the bed gradient.
 // The transition is a model parameter, not a second network at the shore.
 constexpr double CELL=.016384;
+// Relief below the sea helps choose a receiver but supplies no fall
+// to cut a new channel. Average the available head over the same reach.
+// The tie-breaking grade on a flat has zero drop and needs no division.
+inline double incisionGrade(double grade,double drop,double aboveSea){
+    return drop>aboveSea&&drop>0.?grade*std::max(0.,aboveSea)/drop:grade;
+}
 struct Basin {
     double rain=0.,channel=0.;
     void join(Basin b){
