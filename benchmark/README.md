@@ -18,8 +18,27 @@ Nobody hands anything in. `benchmark/run keep` does all of this by itself, see [
 | `worker.py` | Runs on every benchmark VM. Takes runs until none are left, then switches the VM off. It says every 5 seconds that it lives, also while it only reads its disk |
 | `build.py` | Links the game's own objects with `player.cpp` instead of the worker's network side |
 | `player.cpp` | Gets the renderer ready once, then flies flight after flight |
+| `flights/` | Makes the cameras of the flights, see [below](#how-the-flights-are-made) |
 
 The camera of each flight and 31 seconds of recorded weather, sea, trains and people lie on the queue's VM and in the VM image, not here.
+
+## How the flights are made
+
+`flights/record.mjs ROUTES.json OUT` flies routes with the game's own travel and controls and writes one camera for each picture, 24 a second. It only does what a player can do: press keys, move the mouse, turn the zoom, pick from the menu. It needs the gateway's data files and `land.node` of the same version, 4.4 GB for each `--jobs`, and a few seconds for each flight.
+
+| Routes | What |
+| --- | --- |
+| `flights/travel.json` | 25 flights that travel on purpose: trips between towns and worlds, dives from space, low passes, one by night, long looks through the binoculars and then the trip |
+| `flights/worlds.json` | Worlds from space, rings, coasts, open ground, and one flight of five minutes |
+| `flights/places.json` | 190 flights at one place. Each begins with the last seconds of an older recording there, `from.flight`, and goes on by a rule: round the place, towards it, then back and up until all of it is in view |
+
+Three more flights of five minutes are older recordings and have no route.
+
+- A route is `from` (a town, a height over one, a menu entry or a recording), `do` (steps with `keys`, `look`, `zoom`, `go`) and `sun`, the degrees over the horizon that the light may have. `title` is what the page shows.
+- The recorder names as a fault: under the ground or through a wall, standing still for more than 1.5 s, turning faster than 120 degrees a second, dark on arrival, steps that were not reached. A flight with a fault is not used.
+- **The recorded files are what counts.** The trip planner depends on its timing, so a second recording can differ a little. The files lie on the queue's VM.
+- **New land can lie over old flights.** `record.mjs --check FOLDER` names the flights that are under the land of now. Run it when `PERI_LAND` changes. On 31 December it found 11 of the 250 older ones.
+- Look at the pictures of a new flight before it goes in. No number says that a wall fills the view.
 
 ## What a language must bring
 

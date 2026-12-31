@@ -1,27 +1,32 @@
 // Makes the benchmark's flights: one struct Camera (game/scene/core.h) for each picture, 24 a second, from routes, with the gateway's own travel and controls.
 //   node benchmark/flights/record.mjs ROUTES.json OUT [id ...] [--jobs N] [--trace]      on a VM with the gateway's data files, see README.md
+//   node benchmark/flights/record.mjs --check FOLDER      which recorded flights lie less than 1.5 m over the land, or under it
+// Both take --game DIR: the folder `game` of another version, with its maps, encoder and .node files
 // Nothing here sets a camera while a flight is recorded: it presses keys, moves the mouse, turns the zoom and picks from the menu, as a player does.
 import {spawn as run} from 'node:child_process'
 import {createInterface} from 'node:readline'
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs'
+import {mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs'
 import {availableParallelism, freemem} from 'node:os'
+import {resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-const root = fileURLToPath(new URL('../../game', import.meta.url)), args = process.argv.slice(2), one = args[0] === '--one'
+const args = process.argv.slice(2), one = args[0] === '--one', check = args[0] === '--check'
 const option = (name, none) => { const i = args.indexOf(name); return i < 0 ? none : args.splice(i, 2)[1] }
+const root = resolve(option('--game', fileURLToPath(new URL('../../game', import.meta.url))))
 const jobs = +option('--jobs', Math.max(1, Math.min(availableParallelism(), Math.floor(freemem() / 4.4e9)))), trace = args.includes('--trace')
 const load = f => JSON.parse(readFileSync(f, 'utf8'))
 const [routesFile, out, ...only] = args.filter(a => !a.startsWith('--'))
 
 if (!one) {
-  mkdirSync(out, {recursive: true})
   const env = {...process.env, PERI_SITES: load(root + '/config.json').cities.join(','), PERI_CURVE_INLINE: '1', PERI_ZOOM: '1'}
   for (const [k, v] of Object.entries(load(root + '/settings/gateway.json'))) env[k] = String(v).replaceAll('{game}', root)
   env.PERI_CIV_RANGE = env.PERI_CIV_RANGE.split(':').map(km => Math.max(km, 150)).join(':') // the walls of the widest city end 50 km from its middle in the game; no flight may go through what lies farther out
   delete env.PERI_ORIGIN_MS // the hour is the route's, not the live game's
+  if (check) process.exit(await new Promise(done => run(process.execPath, [fileURLToPath(import.meta.url), '--one', '--check', routesFile, '--game', root], {env, stdio: 'inherit'}).on('close', done)))
+  mkdirSync(out, {recursive: true})
   const queue = load(routesFile).filter(r => !only.length || only.includes(r.id))
   let wrong = only.length ? only.length - queue.length : 0
   await Promise.all(Array.from({length: Math.min(jobs, queue.length)}, () => new Promise(done => { // each process loads the world once, about 10 s
-    const p = run(process.execPath, [fileURLToPath(import.meta.url), '--one', routesFile, out, ...trace ? ['--trace'] : []], {env, stdio: ['pipe', 'pipe', 'inherit']})
+    const p = run(process.execPath, [fileURLToPath(import.meta.url), '--one', routesFile, out, '--game', root, ...trace ? ['--trace'] : []], {env, stdio: ['pipe', 'pipe', 'inherit']})
     let now
     const next = () => { now = queue.shift(); now ? p.stdin.write(now.id + '\n') : p.stdin.end() }
     createInterface(p.stdout).on('line', l => { console.log(l); if (l.startsWith('{')) { if (JSON.parse(l).faults.length) wrong++; next() } })
@@ -33,11 +38,11 @@ if (!one) {
 
 console.log = (...a) => console.error(...a)
 const say = s => process.stdout.write(s + '\n')
-const F = await import('../../game/server/flight.mjs'), {find, sunny} = await import('../../game/server/sites.mjs')
-const {axes} = await import('../../game/server/zoom.mjs'), {cameras} = await import('../../game/server/pool.mjs')
-const {skyClock} = await import('../../game/server/daylight.mjs'), {cameraSpace} = await import('../../game/server/interplanetary.mjs')
-const {position, directions, domain} = await import('../../game/server/ephemeris.mjs'), rides = await import('../../game/server/aboard.mjs')
-const {civGap, civWay} = await import('../../game/server/civ-course.mjs')
+const F = await import(root + '/server/flight.mjs'), {find, sunny} = await import(root + '/server/sites.mjs')
+const {axes} = await import(root + '/server/zoom.mjs'), {cameras} = await import(root + '/server/pool.mjs')
+const {skyClock} = await import(root + '/server/daylight.mjs'), {cameraSpace} = await import(root + '/server/interplanetary.mjs')
+const {position, directions, domain} = await import(root + '/server/ephemeris.mjs'), rides = await import(root + '/server/aboard.mjs')
+const {civGap, civWay} = await import(root + '/server/civ-course.mjs')
 const STEEP = .2 // radians that the nose goes over the horizon in order to climb; the key for up does the rest
 const CAMERA = 736, LEAD = 8, RATE = 24, STEPS = 5, dt = 1 / (RATE * STEPS) // pictures before the first that counts, pictures a second, steps of the game for each: 120 a second as in server/main.mjs
 const add = (a, b, k = 1) => a.map((v, i) => v + b[i] * k), sub = (a, b) => add(a, b, -1), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], mul = (a, k) => a.map(v => v * k)
@@ -165,14 +170,20 @@ function begin(from) {
   step(); if (F.bodies[s.body].descent === 'ground') { const h = height(); p.pos = add(p.pos, n, (from.metres - h) * 1e-6) } // metres above the ground there
   step()
 }
+// What a recorded picture says: its world, its place, and its metres over the land, 1000 km where there is none
+const body = (b, k) => b.readInt32LE(k * CAMERA + 708)
+function place(b, k) {
+  const coarse = [0, 1, 2].map(i => b.readFloatLE(k * CAMERA + 16 + 4 * i)), w = body(b, k); if (w < 0) return coarse
+  const exact = add(F.bodies[w].pos, [0, 1, 2].map(i => b.readDoubleLE(k * CAMERA + 712 + 8 * i))) // the exact place beside its world, if that is what the camera has
+  return len(sub(exact, coarse)) < 1e-4 ? exact : coarse
+}
+function metres(b, k) {
+  const near = body(b, k), pos = place(b, k)
+  return near >= 0 && F.bodies[near].descent === 'ground' ? F.heightAt({near, pos, sector: domain(near)}, mul(sub(pos, F.bodies[near].pos), 1e6)) : 1e6
+}
 // Carries on where the last picture of a recorded flight stands, with its speed and its lens. Gives its pictures.
 function resume(file) {
-  const b = readFileSync(file), n = b.length / CAMERA, three = (o, k) => [0, 1, 2].map(i => b.readFloatLE(k * CAMERA + o + 4 * i))
-  const near = k => b.readInt32LE(k * CAMERA + 708), at = k => { // the exact place beside its world, if that is what the camera has
-    const coarse = three(16, k), w = near(k); if (w < 0) return coarse
-    const exact = add(F.bodies[w].pos, [0, 1, 2].map(i => b.readDoubleLE(k * CAMERA + 712 + 8 * i)))
-    return len(sub(exact, coarse)) < 1e-4 ? exact : coarse
-  }
+  const b = readFileSync(file), n = b.length / CAMERA, three = (o, k) => [0, 1, 2].map(i => b.readFloatLE(k * CAMERA + o + 4 * i)), near = k => body(b, k), at = k => place(b, k)
   const last = n - 1, w = near(last), pos = at(last), sector = w < 0 ? -16 - w : domain(w), forward = unit(three(28, last))
   p = F.spawn(1); held = {keys: '', zoom: 1}; turn = [0, 0]; time = b.readFloatLE(last * CAMERA + 8) + b.readFloatLE(last * CAMERA + 680) - dt; step()
   const zoom = Math.max(1, p.tanHalf / b.readFloatLE(last * CAMERA + 12)), right = unit(sub(three(40, last), mul(forward, dot(three(40, last), forward))))
@@ -180,18 +191,23 @@ function resume(file) {
     near: w >= 0 ? w : F.bodies.filter(o => o.id < 5 && domain(o.id) === sector).sort((x, y) => len(sub(pos, x.pos)) - len(sub(pos, y.pos)))[0]?.id ?? 0, velocity: near(last - 1) === w ? mul(sub(pos, at(last - 1)), RATE) : [0, 0, 0]})
   held.zoom = zoom
   if (b.readFloatLE(last * CAMERA + 688) === 42421) p.visitLight = [p.near, b.readFloatLE(last * CAMERA + 692)] // the hour that the game had moved for this visitor
+  if (Array.from({length: n}, (_, k) => k).some(k => metres(b, k) < 1.5)) { // the land was made anew since then: nothing stays of pictures that would lie under it, he flies there from 40 m over the new land
+    const up = unit(sub(p.pos, F.bodies[w].pos)), ahead = flat(p.forward, up), right = unit(cross(up, ahead))
+    Object.assign(p, {pos: add(p.pos, up, (40 - metres(b, last)) * 1e-6), forward: ahead, right, up: cross(ahead, right), velocity: [0, 0, 0], zoom: 1, zoomGoal: 1}); held.zoom = 1
+    return []
+  }
   return Array.from({length: n}, (_, k) => b.subarray(k * CAMERA, (k + 1) * CAMERA))
 }
 // What a player does next at a place where a recorded flight ends: he looks through his binoculars a moment longer, then goes round the place, towards it, and back and up until he sees all of it. On open
-// ground he flies on low, first to one side, then to the other. The id decides which.
-function onward(route) {
+// ground, and where nothing of the old pictures stays, he flies on low, first to one side, then to the other. The id decides which.
+function onward(route, old) {
   const side = hash(route.id) & 1 ? 1 : -1, across = side > 0 ? 'KeyD' : 'KeyA', zoom = p.zoom ?? 1
   const glass = look => zoom > 1.2 ? [{seconds: 1.5, zoom, look}] : []
-  if (route.place && range(route.place) < 2e5) { // a place in nature may stand elsewhere than when the flight was recorded
+  if (route.place && old && range(route.place) < 2e5) { // a place in nature may stand elsewhere than when the flight was recorded
     const look = pan => ({site: route.place, ...pan && {pan}})
-    const s = spot(route.place), rock = s.body === p.near && F.heightAt(p, mul(add(s.aim, unit(s.aim), 1e-5), 1e6)) < 0 // cut into the rock: it has one side only
-    if (rock) return [...glass(look()), {keys: ['KeyS', 'Space'], look: look([0, 0, 5 * side, 1])}]
-    return [...glass(look()), {seconds: 4, keys: [across], look: look()}, {seconds: 3, keys: ['KeyW'], look: look()}, {keys: ['KeyS', 'Space'], look: look([0, 0, 5 * side, 1])}]
+    const s = spot(route.place), over = at => F.heightAt(p, mul(at, 1e6)), up = unit(s.aim), rock = s.body === p.near && (over(add(s.aim, up, 1e-5)) < 0 || over(add(s.aim, flat(sub(s.aim, s.eye), up), 6e-5)) < -30) // cut into the rock, or a cliff stands 60 m behind: it has one side only
+    if (rock) return [...glass(look()), {keys: ['KeyS'], look: look([0, 0, 5 * side, 1])}] // straight back: from above he would only see the edge
+    return [...glass(look()), {seconds: 4, keys: [across], look: look()}, {seconds: 3, keys: ['KeyW'], look: look()}, {keys: ['KeyS', 'Space'], top: s.floats || s.body !== p.near ? Infinity : 500, look: look([0, 0, 5 * side, 1])}]
   }
   const h = clamp(height(), 15, 60)
   return [...glass({turn: 0, pitch: 0}), {seconds: 6, keys: ['KeyW'], height: h, look: {turn: 25 * side, pitch: -4}}, {keys: ['KeyW'], height: h * 2, look: {turn: -40 * side, pitch: -5}}]
@@ -207,7 +223,7 @@ async function record(route, tries = 0) {
     time = at - 45; begin(route.from); await settle(400); while (time < at - 1) step()
     if (best < 0) faults.push(`the sun is ${(-best).toFixed(0)} degrees off`)
   }
-  const parts = route.do ?? onward(route), start = time, last = parts.findLastIndex(s => s.go?.site), day = last >= 0 && (route.sun?.[1] ?? 65) > 0
+  const parts = route.do ?? onward(route, tape.length), start = time, last = parts.findLastIndex(s => s.go?.site), day = last >= 0 && (route.sun?.[1] ?? 65) > 0
   let k = -1, since = 0, lasts = 1, far = 0, aside = false, off = 0, lost = 0, slope = null, floor = 0, wall = null, begun = p.forward, still = 0, before = null, dark = false
   const next = () => {
     k++; since = 0; aside = false; off = lost = 0; slope = wall = null; begun = axes(p).forward
@@ -238,6 +254,7 @@ async function record(route, tries = 0) {
         if (lost && keys[0] === 'KeyA') keys[0] = 'KeyD'; else if (lost && keys[0] === 'KeyD') keys[0] = 'KeyA'
         if (since === 0) floor = Math.min(150, height() * .7)
         if (n === 0 && keys.length) { slope = s.height || !s.below ? climb(s.height ?? floor) : null; if (s.look?.site && !s.below && (!lost || since > lost + 1.5 / dt) && hidden(s.look.site)) slope = Math.max(slope, .5); wall = away(s.keep ?? 15) }
+        if (keys.includes('Space') && F.bodies[p.near].descent === 'ground' && height() > s.top) keys.splice(keys.indexOf('Space'), 1) // no higher, there may be clouds
         if (wall && !off) keys.splice(0, keys.length, ...wall)
         if (!off && slope > (keys.includes('KeyW') && s.height ? STEEP : 0) && !keys.includes('Space')) keys.push('Space') // sideways he keeps his height with the key for up, forwards first with the nose
         if (since === 0) lasts = Math.max(1, k + 1 < parts.length ? s.seconds : (pictures - i) / RATE)
@@ -272,6 +289,16 @@ async function record(route, tries = 0) {
   say(JSON.stringify({id: route.id, ...route.place && {away_m: Math.round(range(route.place))}, time: Math.round(start), events, low_m: +numbers.low.toFixed(1), closest_m: +numbers.closest.toFixed(1), fastest_kms: +(numbers.fastest / 1e3).toFixed(1), turning: Math.round(numbers.turning), faults: [...new Set(faults)].slice(0, 5)}))
 }
 await settle(3000) // doorsteps and walls are there and the trip planner is warm, as before the gateway's first player
+if (args.includes('--check')) {
+  let wrong = 0, low = 1e6
+  for (const id of readdirSync(routesFile)) {
+    const b = readFileSync(`${routesFile}/${id}`), all = Array.from({length: b.length / CAMERA}, (_, k) => metres(b, k)), under = all.filter(h => h < 1.5), least = Math.min(...all)
+    if (under.length) { wrong++; say(`${id}: ${under.length} pictures, the first is ${all.findIndex(h => h < 1.5) - LEAD}, the lowest ${least.toFixed(1)} m`) }
+    low = Math.min(low, least)
+  }
+  say(`${wrong} flights less than 1.5 m over the land, the lowest camera of all ${low.toFixed(1)} m`)
+  process.exit(wrong ? 1 : 0)
+}
 const routes = load(routesFile)
 for await (const id of createInterface(process.stdin)) await record(routes.find(r => r.id === id))
 process.exit(0)

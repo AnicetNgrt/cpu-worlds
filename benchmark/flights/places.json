@@ -25,7 +25,6 @@
 {"id": "breadth-cave-foundry", "title": "Furnaces in a lava tube", "from": {"flight": "../cut/breadth-cave-foundry"}, "place": "cave-foundry"},
 {"id": "breadth-cloud-mast", "title": "Widen the view over the hanging mast", "from": {"flight": "../cut/breadth-cloud-mast"}, "place": "cloud-mast"},
 {"id": "breadth-dune-field", "title": "Widen the view over the dune field", "from": {"flight": "../cut/breadth-dune-field"}, "place": "dune-field"},
-{"id": "breadth-elevator-ring", "title": "Night at the elevator ring", "from": {"flight": "../cut/breadth-elevator-ring"}, "place": "elevator-ring"},
 {"id": "breadth-garden-town", "title": "Town gardens", "from": {"flight": "../cut/breadth-garden-town"}, "place": "garden-town"},
 {"id": "breadth-gorge", "title": "Widen the view over the terraces above the falls", "from": {"flight": "../cut/breadth-gorge"}, "place": "gorge"},
 {"id": "breadth-hamlet", "title": "The stone vaults", "from": {"flight": "../cut/breadth-hamlet"}, "place": "hamlet"},
