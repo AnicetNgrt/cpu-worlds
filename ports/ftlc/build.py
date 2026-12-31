@@ -53,6 +53,12 @@ def player(name, text):
     return adapt.adapt(name, text)
 
 
+def inner():
+    """The inline namespace of the towns' header, whose name counts its versions."""
+    with open(f'{game.GAME}/scene/render/civ-city.hpp') as f:
+        return re.search(r'(?m)^inline namespace (\w+)', f.read()).group(1)
+
+
 def put(folder, files, change=lambda name, text: text):
     shutil.rmtree(folder, ignore_errors=True)
     for name, source in files.items():
@@ -60,7 +66,10 @@ def put(folder, files, change=lambda name, text: text):
         with open(f'{game.GAME}/{source}', 'rb') as f:
             data = f.read()
         if name.endswith(('.h', '.hpp', '.cpp', '.inc')):
-            data = change(os.path.basename(name), data.decode(errors='surrogateescape')).encode(errors='surrogateescape')
+            text = change(os.path.basename(name), data.decode(errors='surrogateescape'))
+            if os.path.basename(name) == 'civ-places.hpp':  # one of its functions has another form in the inline namespace, and FTLC calls it only if both stand there
+                text = re.sub(r'(?m)^(bool middle\(const View& v,.*?;)', rf'inline namespace {inner()} {{\1}}', text)
+            data = text.encode(errors='surrogateescape')
         with open(f'{folder}/{name}', 'wb') as f:
             f.write(data)
 
@@ -240,6 +249,7 @@ void ftl_table_ready(){for(int i=0;i<civCopyCount;++i)for(void** f=&civCopies[i]
 '''
         elif name == 'places.cpp':
             text = calls(text.replace('extern const CivCopy civCopies[]', 'extern CivCopy civCopies[]'))
+            text = adapt.replace_once(text, '\nbool middle(const View& v,', f'\nbool {inner()}::middle(const View& v,')
         return adapt.city(name, re.sub(r'\bEVP_', 'ftl_EVP_', text.replace('#include <openssl/evp.h>', f'#include "{HERE}/evp.hpp"')))
     put(f'{WORK}/controls', files, change)
     return [compile('controls-' + c['source'][:-4], f'{WORK}/controls', [*c['flags'], SCREEN.format('controls')], c['source']) for c in t['controls'] if c['source'] in ('places-table.cpp', 'places.cpp')]
