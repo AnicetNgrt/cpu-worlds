@@ -8,5 +8,6 @@ inline constexpr double BASE = -4600;  // the top of the gneiss, m under the foo
 // How a river feels each rock of rocks.def: shale gives way some 15 times as fast as quartzite.
 inline constexpr double HARD[] = {.5, .95, .8, .85, .4, .3, .5, .06, .7, .4, 1., .75, .85, .7, .15, .6, .8, .35, .1, .08, .1, .45, .1, .04};
 struct Bed { int rock; double thick; double hard() const { return HARD[rock]; } };
-inline Bed at(double height) { double foot = BASE; if (height < foot) return {STACK[0].rock, STACK[0].bed}; size_t k = 1; while (height >= foot + STACK[k].thick) foot += STACK[k++].thick; return {STACK[k].rock, STACK[k].bed}; }
+inline constexpr double OLD = BASE + 2600;  // below this the rock is older than the pile and stands on edge: the same at every depth, but another one some km on (field old_rock)
+inline Bed at(double height, int old = 0) { double foot = BASE; if (old && height < OLD) return {old, old == 3 || old == 2 ? 40. : 3.}; if (height < foot) return {STACK[0].rock, STACK[0].bed}; size_t k = 1; while (height >= foot + STACK[k].thick) foot += STACK[k++].thick; return {STACK[k].rock, STACK[k].bed}; }
 }  // namespace cw::beds

@@ -3,8 +3,9 @@
 world-check: $(OUT)/world_check; rm -rf $(OUT)/world-check && mkdir $(OUT)/world-check && $< $(OUT)/world-check
 $(OUT)/world_check: world/check.cpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
 .PHONY: world-machine
-world-machine: $(OUT)/window $(OUT)/cut $(OUT)/globe $(OUT)/tiles $(OUT)/law_rivers $(OUT)/law_coasts $(OUT)/law_plants $(OUT)/law_local_climate $(OUT)/laws
+world-machine: $(OUT)/window $(OUT)/cut $(OUT)/globe $(OUT)/tiles $(OUT)/law_bedrock $(OUT)/law_rivers $(OUT)/law_coasts $(OUT)/law_plants $(OUT)/law_local_climate $(OUT)/laws
 $(OUT)/window $(OUT)/cut $(OUT)/globe $(OUT)/tiles: $(OUT)/%: world/%.cpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+$(OUT)/law_bedrock: world/law_bedrock.cpp world/run_piece.hpp simulate/bedrock.cpp simulate/bedrock.hpp simulate/plates.hpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) world/law_bedrock.cpp simulate/bedrock.cpp -o $@
 $(OUT)/law_rivers: world/law_rivers.cpp world/run_piece.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) world/law_rivers.cpp simulate/rivers.cpp -o $@
 $(OUT)/law_coasts: world/law_coasts.cpp world/run_piece.hpp simulate/coasts.cpp simulate/coasts.hpp simulate/coast.cpp simulate/coast.hpp refine/shore.hpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) world/law_coasts.cpp simulate/coasts.cpp simulate/coast.cpp -o $@
 $(OUT)/law_local_climate: world/law_local_climate.cpp world/run_piece.hpp simulate/local_climate.cpp simulate/local_climate.hpp simulate/snow_year.hpp simulate/climate.hpp $(WORLD); mkdir -p $(OUT) && $(CXX) $(FLAGS) world/law_local_climate.cpp simulate/local_climate.cpp -o $@

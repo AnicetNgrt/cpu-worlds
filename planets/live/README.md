@@ -2,14 +2,9 @@
 
 These programs make the files that the live game reads. The files stay on VMs; `tools/data` carries one to the game.
 
-## The big shape and the rock of the whole planet
+## What the law of rock keeps of today's land
 
-`make build/live_bedrock` builds the first step of a world: mountains, rifts, sea floor and the beds of rock below, for every cell of the globe or a finer window of it. Rules: [`pelagos.md`](../rules/pelagos.md), "The live planet: big shape and rock".
-
-    build/live_bedrock PLACES DATA LEVEL [FACE X Y BITS FOLDER]
-
-- `PLACES` has a line `x y z metres` for each place whose ground must stay. The files of the live game are named by the `PERI_` variables of its settings.
-- It writes fields of `DATA/pelagos/LEVEL`. The rock at any height comes from the field `stack` and [`beds.hpp`](../state/beds.hpp).
+`make build/live_old_land`, then `build/live_old_land PLACES DATA`, once for a World: it writes plates, places, today's coast and how high the land lies into `DATA/pelagos`. `PLACES` comes from `places.py`; the files of the live game are named by the `PERI_` variables of its settings. After that [`simulate/bedrock.cpp`](../simulate/bedrock.cpp) needs nothing of the game. Rules: [`pelagos.md`](../rules/pelagos.md), "The live planet: big shape and rock".
 
 ## New land: squares
 
