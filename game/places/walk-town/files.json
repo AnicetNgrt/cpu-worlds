@@ -163,6 +163,8 @@
 "r/lanes.hpp": "places/ships/kit/civ/fleet/engine/lanes.hpp",
 "r/moon-field.hpp": "places/skylight-city/tree/render/moon-field.hpp",
 "r/moon-ground.hpp": "places/skylight-city/tree/render/moon-ground.hpp",
+"r/seat-street.hpp": "places/seat/seat-street.hpp",
+"r/seat.hpp": "places/seat/seat.hpp",
 "r/moon-hill.inc": "places/skylight-city/tree/render/moon-hill.inc",
 "r/moon-land.inc": "places/skylight-city/tree/render/moon-land.inc",
 "r/moon-quarters.inc": "places/skylight-city/tree/render/moon-quarters.inc",
