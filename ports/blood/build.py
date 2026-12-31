@@ -21,7 +21,7 @@ BLOOD = os.environ.get('BLOOD', '/opt/cpuw/blood/blood')
 STREAMS = os.path.expanduser(os.environ.get('CPUW_TRANSLATE', '~/cpuw-translate')) + '/units'
 OUT = os.path.expanduser(os.environ.get('CPUW_BLOOD', '~/cpuw-blood'))
 SIZE = 9000  # ops in a package: small enough for every core to have one all the time
-CC = ['clang-18', '-O3', '-ffp-contract=off', '-fPIC', '-Wno-override-module', '-mprefer-vector-width=512']
+CC = ['clang-18', '-O3', '-ffp-contract=off', '-fPIC', '-Wno-override-module']
 
 
 def run(command, cwd, **more):
@@ -45,6 +45,7 @@ class Unit:
             self.globals[g['base']][g['index']] = g['symbol']
 
         self.order = list(self.signatures.values())
+        self.ways = {n: (s['args'], s['rets'], s['export']) for n, s in self.signatures.items()} | {n: (s['args'], [s['ret']], True) for n, s in self.imports.items()}
 
     def packages(self):
         """(where in the stream, march) one after another. The lists follow the stream, so nothing has to be unpacked here."""
@@ -132,7 +133,7 @@ def machine(text, own, foreign):
                 line = re.sub(r'^define ((available_externally|hidden|internal) )*', 'define internal ', line)
         elif re.match(r'@\S+ = external hidden (unnamed_addr )?constant ', line):
             line = re.sub(r'external hidden (.*?constant) (\[.*?\]|\S+?)(, align \d+)?$', r'internal \1 \2 zeroinitializer', line).replace('i8 zeroinitializer', 'i8 0')
-        elif line.startswith('declare') and (m := re.search(r'@(blood_\w+)\(', line)):
+        elif line.startswith('declare') and (m := re.search(r'@(blood_\w+|pxa\d+)\(', line)):
             helped = service(m[1])
             if helped:
                 out.append(helped)
@@ -156,6 +157,8 @@ def machine(text, own, foreign):
                     out[j] = ''
     text = '\n'.join(out)
     text = re.sub(r'(?m)^(declare \w+ @(\w+)\([^)]*\)).*', lambda m: m[1] + ' nounwind willreturn memory(none)' if m[2] in emit.MATH else m[0], text)
+    # As clang writes them for C++: the rest of Blood's own are for stacks that grow. The wide copies need theirs, the flag in CC only reaches C.
+    text = re.sub(r' "(probe-stack|stack-probe-size|warn-stack-size)"="[^"]*"', '', text).replace('"frame-pointer"="non-leaf"', '"frame-pointer"="none" "prefer-vector-width"="512" "tune-cpu"="generic"')
     text += ''.join(f'\nattributes #9000{m[1]} = {{{m[2]} "target-cpu"="x86-64-v4" }}' for m in re.finditer(r'(?m)^attributes #(\d+) = \{(.*?)"target-cpu"="[^"]*".*\}$', text) if f' #9000{m[1]} ' in text)
     text += ''.join(f'\n{d}' for d in sorted(extra) if f'{d.split("(")[0]}(' not in text) + '\n'
     if '@llvm.assume(' in text and 'declare void @llvm.assume' not in text:
@@ -169,6 +172,88 @@ def machine(text, own, foreign):
         if f'@llvm.lifetime.{t}.p0(' in text and f'declare void @llvm.lifetime.{t}.p0' not in text:
             text += f'\ndeclare void @llvm.lifetime.{t}.p0(i64 immarg, ptr nocapture)\n'
     return text
+
+
+LLVM = {'f32': 'float', 'f64': 'double', 'i1': 'i8', 'p': 'i64'}
+
+
+def handed(text, ways, wide):
+    """How the game's functions hand things to each other. ways: of each function its arguments, what it gives back and whether C++ calls it.
+    - Blood hands an address on as a number. As a pointer LLVM can follow it: then a place on the stack that one function lends to another
+      is not taken for the memory behind every other address.
+    - Blood hands lanes on and back through memory. Here they go in registers, as in C++. Up to `wide` bits: all functions of a unit have registers of that size."""
+    out, begun, back, count = [], [], None, 0
+
+    def lanes_of(t):
+        m = re.fullmatch(r'v(\d+)([fip]\d*)', t)
+        if m and int(m[1]) * emit.BITS[m[2]] <= wide:
+            return f"<{m[1]} x {LLVM.get(m[2], m[2])}>", max(16, int(m[1]) * emit.BITS[m[2]] // 8)
+
+    for line in text.split('\n'):
+        if begun and not line.startswith('define'):
+            labelled = re.match(r'\w+:', line)
+            out += [line, *begun] if labelled else [*begun, line]
+            begun = []
+            continue
+        if back and line.strip() == 'ret void':
+            count += 1
+            out += [f'  %back{count}.v = load {back[0]}, ptr %__sret, align {back[1]}', f'  ret {back[0]} %back{count}.v']
+            continue
+        if line == '}':
+            back = None
+        m = PLACED.match(line)
+        if not m or not (way := ways.get(m[2])):
+            out.append(line)
+            continue
+        kinds, rets, exported = way
+        head, tail, after = m[1], m[4], []
+        args = SPLIT.split(m[3]) if m[3] else []
+        gives, room = len(rets) == 1 and not exported and lanes_of(rets[0]) or (None, 0)
+        first = len(args) - len(kinds)
+        if first not in (0, 1):
+            raise ValueError(f'{m[2]} has {len(args)} arguments, not {len(kinds)}: {line[:300]}')
+        if gives and first:
+            to = args.pop(0).split()[-1]
+            head = re.sub(r'\bvoid $', gives + ' ', head)
+            if line.startswith('define'):
+                back = gives, room
+                begun.append(f'  %__sret = alloca {gives}, align {room}')
+            elif not line.startswith('declare'):
+                count += 1
+                head = re.sub(r'^ +', f'  %got{count}.v = ', head)
+                after.append(f'  store {gives} %got{count}.v, ptr {to}, align 16')
+            first = 0
+        for i, t in enumerate(kinds, first):
+            name = args[i].split()[-1]
+            if name.endswith(')'):
+                raise ValueError(f'an argument in an unknown form: {line[:300]}')
+            if t == 'p' and args[i].startswith('i64'):
+                if line.startswith('define'):
+                    begun.append(f'  {name} = ptrtoint ptr {name}.p to i64')
+                    args[i] = f'ptr{args[i][3:]}.p'
+                elif line.startswith('declare'):
+                    args[i] = 'ptr' + args[i][3:]
+                else:
+                    count += 1
+                    out.append(f'  %to{count}.p = inttoptr i64 {name} to ptr')
+                    args[i] = f'ptr %to{count}.p'
+            elif not exported and lanes_of(t) and args[i].startswith('ptr'):
+                by, room = lanes_of(t)
+                if line.startswith('define'):
+                    begun += [f'  {name} = alloca {by}, align {room}', f'  store {by} {name}.v, ptr {name}, align {room}']
+                    args[i] = f'{by} {name}.v'
+                elif line.startswith('declare'):
+                    args[i] = by
+                else:
+                    count += 1
+                    out.append(f'  %to{count}.v = load {by}, ptr {name}, align 16')
+                    args[i] = f'{by} %to{count}.v'
+        out += [f"{head}@{m[2]}({', '.join(args)}){tail}", *after]
+    return '\n'.join(out)
+
+
+SPLIT = re.compile(r', (?![^{(]*[})])')
+PLACED = re.compile(r'((?:define|declare| +(?:%\S+ = )?(?:tail |musttail |notail )?call) [^@]*)@(px[efc]\d+)\((.*)\)((?: [^()]*(?:\([^()]*\))?[^()]*)?)$')
 
 
 def by_hand_first(line, name, part):
@@ -218,6 +303,11 @@ def service(name):
     if m := re.match(r'blood_thread_(\w+)$', name):  # a thread's own data lies at the same distance from the thread's address in every thread
         return (f'@{m[1]} = external hidden constant i32\ndefine internal i64 @{name}() alwaysinline nounwind {{\n  %t = call ptr @llvm.thread.pointer()\n'
                 f'  %f = load i32, ptr @{m[1]}\n  %d = sext i32 %f to i64\n  %a = getelementptr i8, ptr %t, i64 %d\n  %i = ptrtoint ptr %a to i64\n  ret i64 %i\n}}')
+    if m := re.match(r'pxa(\d+)$', name):  # the table of the unit's addresses. The bridge has a function for it, but its place is known
+        return f'@pxt{m[1]} = external hidden constant i8\ndefine internal i64 @{name}() alwaysinline nounwind {{ ret i64 ptrtoint (ptr @pxt{m[1]} to i64) }}'
+    if name == 'blood_move':  # LLVM then knows that two places in one struct are not the same memory. Of a sum of two numbers it does not
+        return ('define internal i64 @blood_move(i64 %p, i64 %n) alwaysinline nounwind {\n  %a = inttoptr i64 %p to ptr\n  %b = getelementptr i8, ptr %a, i64 %n\n'
+                '  %i = ptrtoint ptr %b to i64\n  ret i64 %i\n}')
     if name == 'blood_nothing':
         return 'define internal i64 @blood_nothing() alwaysinline nounwind { ret i64 0 }'
     if name == 'blood_never':  # C++ says that this place is not reached
@@ -276,7 +366,7 @@ def compile_one(unit, where, march, hand):
         # As one module, so that LLVM can put every function where it is called.
         run(['llvm-link-18', '-S', '-o', f'{d}/raw.ll', *(f'{d}/ir/{f}' for f in sorted(os.listdir(f'{d}/ir')) if re.fullmatch(r'\d+-shard_\d+\.ll', f))], d)
         with open(f'{d}/all.ll', 'w') as f:
-            f.write(machine(open(f'{d}/raw.ll').read(), own, foreign))
+            f.write(handed(machine(open(f'{d}/raw.ll').read(), own, foreign), u.ways, 512 if march == 'x86-64-v4' else 128))
         if keep:
             shutil.copy(f'{d}/raw.ll', f'{keep}/{name}')
             shutil.copy(f'{d}/all.ll', f'{keep}/{name}')
@@ -293,7 +383,7 @@ def ready():
     global VERSION
     for d in ('kept', 'work', 'units'):
         os.makedirs(f'{OUT}/{d}', exist_ok=True)
-    VERSION = ''.join(map(inspect.getsource, (machine, by_hand_first, same_bits, service, lanes))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
+    VERSION = ''.join(map(inspect.getsource, (machine, handed, by_hand_first, same_bits, service, lanes))) + run([BLOOD, '--version'], OUT, env={**os.environ, 'BLOOD_TOOLCHAIN': 'local'}).strip()
 
 
 def compile_units(names, jobs):

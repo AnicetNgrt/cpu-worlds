@@ -578,7 +578,9 @@ class Function:
                 at = (self.joined[0] + o['align'] - 1) // o['align'] * o['align']
                 self.joined = at + n, max(self.joined[1], o['align'])
                 return [f'let r{d} = r_room + {at}u64']
-            room = K.room(n, max(16, o['align']))
+            align = max(16, o['align'])
+            n = (n + align - 1) // align * align  # else the rest of the variable is filled with zeros at each call
+            room = K.room(n, align)
             return [f'let f{d} = Room{room} {{ b: [0; {n}] }}', f'let r{d} = Native.room{room}(mut f{d})']
         if d >= 0 and not self.uses[d] and self.pure(o):
             return []
@@ -683,7 +685,7 @@ class Function:
         elif k.startswith('reduce.'):
             x = self.reduce(k[7:], o, out, v)
         elif k == 'ptradd':
-            x = f'{a} + {b}'
+            x = f'{a} + {b}' if lanes(out) > 1 else f"Native.{K.extern('blood_move', ['p', 'i64'], 'p')}({a}, {b})"
         elif k == 'load':
             x = K.load(out, a, o['align'])
         elif k == 'store':

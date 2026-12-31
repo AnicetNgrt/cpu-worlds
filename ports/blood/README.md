@@ -29,6 +29,9 @@ Step 3 also changes what Blood cannot say:
 - What C++ calls unreachable is unreachable, not a check.
 - `sin` and its like only give back a number. So LLVM makes one `sincos` of the two for one angle, as in C++.
 - A function with `avx512` in the stream is compiled for that, also in the towns, which are for AVX2. Its lanes are then one register, not two.
+- Blood hands lanes from function to function through memory. `handed` makes them arguments and results in registers, as in C++.
+- Blood hands an address on as a number, and adds to it as to a number. Then LLVM must take every place on the stack whose address was lent to a function for the memory behind any other address. `handed` and `blood_move` make pointers of them.
+- Blood's functions keep a frame pointer and feel their way down the stack page by page. C++'s do not, so here they do not either.
 - A local variable whose address is taken stays in use until its function returns.
 - Gathers, permutes, masked loads, rounding of lanes and conversions are written lane by lane in `emit.py`, and [`lanes.py`](lanes.py) has the one instruction that each of them is. `ops.py --long` checks that both do the same.
 
