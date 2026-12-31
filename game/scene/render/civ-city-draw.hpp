@@ -289,6 +289,7 @@ inline Lit light(const foliage::Field& field,const civcity::Hits& h,V d,V up,V f
     }else if(metropolis::lampReady()){const metropolis::ShipLight own_;const peri::civ::LampLight::Front only_(receiver);if(any(receiver>0.f)||!peri::civ::LampLight::Front::now)out.all=out.all+metropolis::lampLight(d*t,n,view,rough).front*lampOn;}
     return out;
 }
+#include "civ-settled.hpp"
 #include "civ-bedlight.hpp"
 // All lamps that are on, traced directly: rays to those worth over 8 % of a point's light, the rest without shadow. For test pictures; the stored light replaces it.
 struct Lamps {
@@ -793,10 +794,10 @@ struct City {
         if(some){t.dots=t.view&&pointed(*t.view);t.away=civcity::faraway(c,m,w,geo::shadeworld::sourceRadius(0),geo::shadeworld::sourceRadius(1),t.view.get());if(t.dots||!t.away.empty())t.clearAir=mediumOf(c,c.nearBody);}
         else if(civcity::anyLights()){t.away=civcity::faraway(c,m,w,geo::shadeworld::sourceRadius(0),geo::shadeworld::sourceRadius(1),t.view.get());if(!t.away.empty())t.clearAir=mediumOf(c,c.nearBody);}
         if(telling()){if(!t.clearAir)t.clearAir=mediumOf(c,c.nearBody);for(int k=0;k<3;++k)t.eyeAt[k]=float(c.nearEye[k]*1e6);}
-        if(t.view)t.lamps=lampsOf(t.view,c,m,w);t.homeOf(c);
+        if(t.view){t.lamps=lampsOf(t.view,c,m,w);t.settled.set(*t.view);}t.homeOf(c);
         if(town&&!early)more=civcity::others(c,m,w,geo::shadeworld::sourceRadius(0),geo::shadeworld::sourceRadius(1),*t.view);
         for(auto& v:more){      // not at Aurelia: its things need the light of the clouds
-            City q;q.rooted=t.rooted;q.view=v;q.eclipse=&e;q.seconds=now;q.body=here=civcity::bodyOf(*v);q.shade=shadeOf(*v);q.skyOwn=domeOf(c,*v);q.dots=some&&pointed(*v);q.clearAir=t.clearAir?t.clearAir:q.dots?mediumOf(c,c.nearBody):nullptr;q.lamps=lampsOf(v,c,m,w);q.homeOf(c);
+            City q;q.rooted=t.rooted;q.view=v;q.eclipse=&e;q.seconds=now;q.body=here=civcity::bodyOf(*v);q.shade=shadeOf(*v);q.skyOwn=domeOf(c,*v);q.dots=some&&pointed(*v);q.clearAir=t.clearAir?t.clearAir:q.dots?mediumOf(c,c.nearBody):nullptr;q.lamps=lampsOf(v,c,m,w);q.settled.set(*v);q.homeOf(c);
             for(size_t i=t.away.size();i--;)if(civcity::numberOf(*t.away[i])==civcity::numberOf(*v))t.away.erase(t.away.begin()+std::ptrdiff_t(i));t.others.push_back(std::move(q));here=t.body;}
         for(const auto& v:t.away){float q[4];civcity::coneOf(c,*v,q);t.cones.push_back({q[0],q[1],q[2],q[3]});}      // after the last change of `away`
         return t;
@@ -966,6 +967,7 @@ struct City {
     // PERI_CIV_LANDSTEPS: the ground under a town seen from above 105 km, found with this many steps. See put-home.py.
     static float landFrom(){static const float n=[]{const char* q=std::getenv("PERI_CIV_LANDFROM");return q?std::max(7000.f,float(std::atof(q))):105000.f;}();return n;}      // see put-low.py
     static int landSteps(){static const int n=[]{const char* q=std::getenv("PERI_CIV_LANDSTEPS");return q?std::max(0,std::min(64,std::atoi(q))):0;}();return n;}
+    settled::Town settled;      // what the weather leaves on this town
     std::shared_ptr<const geo::Frame> homeGround;float homeShift[3]{},homeAbove=0;
     // Once for each town, each under its own lock.
     static std::shared_ptr<const geo::Frame> groundOf(int number,int body,const double (&m)[3],double far,const Camera& c){
@@ -1086,6 +1088,8 @@ struct City {
             cutHere=out(cutSecond,sunlight(),rimSecond,1);if(cutHere)out(contact,key(),rimMain,0);
             if(cutHere){const F ground=landHere();cutOpen.field.bed=sel(inCut>.5f,hi(cutOpen.field.bed,ground),cutOpen.field.bed);}      // the open sky is asked at the place itself, on top of the land that is gone
         }
+        std::optional<geo::terrestrial::Column> soilHere;if(home()==0&&(settled.on||bounceLight::on()))soilHere=geo::terrestrial::sample(contact.up);      // the land's own state at this spot
+        if(settled.on)settled::lie(h,settled,f,contact,d*t,t*width,point.delta+f.clearance-landHere(),soilHere?&*soilHere:nullptr,seen);
         const V face=take(h.flat);V toward=take(h.toward);
         F main=take(h.main),second=take(h.second),open=take(h.sky),landMain=1.f,landSecond=1.f,landOpen=1.f,upper=take(h.skySeen),lower=take(h.landSeen);const F free=upper;
         static thread_local foliage::Field field;lightAt(field,contact.up,take(h.height),seconds,eclipse,t*width);hallLight(field,hall.day);
@@ -1182,7 +1186,7 @@ struct City {
         }
         foliage::Field own;const foliage::Field* ownField=&field;
         if(bounceLight::on()&&home()==0){      // the light from below in the colour of the land or water that lies here
-            const auto c=geo::terrestrial::sample(contact.up);const V leaf=c.foliage*c.foliage,earth=mix(geo::terrestrial::floorPower(c),leaf,sat(c.crowns));
+            const auto& c=*soilHere;const V leaf=c.foliage*c.foliage,earth=mix(geo::terrestrial::floorPower(c),leaf,sat(c.crowns));
             const F wet=smooth(.16f,-.35f,landHere()+f.level-7790.f),u1=sat(dot(contact.up,field.sun)),u2=sat(dot(contact.up,field.amber));
             const V one=field.primary?field.keyLight:V(0),two=field.warm?field.red:V(0),top=foliage::positive(field.up);
             const V dry=foliage::saturate(earth)*(one*u1+two*u2+top),sea=bounceLight::water(one*u1,u1,top)+bounceLight::water(two*u2,u2,V(0));

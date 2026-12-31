@@ -293,6 +293,12 @@ inline Floor read(const Frame& frame,V dp,V n){
     return {mix(q.salt,c.salt,w),mix(q.ridge,c.ridge,w),mix(q.trough,c.trough,w),mix(q.snow,c.snow,w),mix(q.heat,c.heat,w),
             mix(q.activity,c.activity,w),mix(q.scour,c.scour,w),mix(q.strain,c.strain,w)};
 }
+// Share of dark iron-rich lava in the ground, before steep walls and young impacts change it.
+inline F mare(const Floor& bed){return sat(.24f*bed.basalt+.22f*bed.mare+.14f*bed.iron+.42f*smooth(.08f,.817f,.038f+.481f*bed.basalt+.326f*bed.mare+.273f*bed.iron-.169f*bed.age));}
+// Roots of reflectance: pale feldspar to dark lava; sun and small impacts darken and redden the oldest dust.
+inline V fines(F mare){return mix(V(.575f,.566f,.552f),V(.310f,.306f,.306f),mare);}
+inline V aged(const Floor& bed,F ejected){return mix(V(1.f),V(.900f,.882f,.862f),sat(bed.age*bed.soil)*(1.f-ejected));}
+inline V dust(const Floor& bed){const V c=fines(mare(bed))*aged(bed,F(0.f));return c*c;}      // linear, of level ground
 }
 IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
                F pixel,F visibility,F h,F slope,const Horizon* horizon,shadeworld::Lighting irradiance,F time,F companion=1)
@@ -368,15 +374,13 @@ IN_ROCKS V lunar(const Frame& frame,const Intersection& hit,V d,V ng,F rough,
     // around them, and light fresh rock where a young impact or a steep wall has shed the old dust.
     const auto bed=uplands::read(frame,hit.dp,n);
     const F steep=smooth(.35f,.8f,slope);
-    F mare=.24f*bed.basalt+.22f*bed.mare+.14f*bed.iron+.42f*smooth(.08f,.817f,.038f+.481f*bed.basalt+.326f*bed.mare+.273f*bed.iron-.169f*bed.age);
-    mare=sat(mare)*(1.f-.5f*steep);
+    const F mare=uplands::mare(bed)*(1.f-.5f*steep);
     F rays(0.f);
     if(any(older>0.f)){rays=excavation::fan(frame.up,n,width,F(0.f),F(0.f));rays=(sqrtF(rays)*.86f+.36f*rays)*older;}
     F ejected=1.f-(1.f-.5f*smooth(.021f,.569f,bed.fresh))*(1.f-.45f*sat(rays))*(1.f-.45f*sat(s.vein))*(1.f-.30f*steep)*(1.f-.25f*pits.fresh*wild);
     const F glass=sat(.5f*bed.glass+.2f*ejected);
-    V stone=mix(mix(V(.575f,.566f,.552f),V(.310f,.306f,.306f),mare),V(.860f,.855f,.845f),ejected);
-    // Sun and small impacts darken and redden the oldest dust.
-    stone=stone*mix(V(1.f),V(.900f,.882f,.862f),sat(bed.age*bed.soil)*(1.f-ejected));
+    V stone=mix(uplands::fines(mare),V(.860f,.855f,.845f),ejected);
+    stone=stone*uplands::aged(bed,ejected);
     // Hapke-style local particulate scattering. Bright, young material
     // exposes cleaner grains, older iron-rich mare suppresses the diffuse
     // return. Dustier particles hide short shadows near opposition. The

@@ -30,7 +30,7 @@ At most 60 lines. Each agent edits only its own section: what is live, the numbe
 **River ends and shores are the first repair:** no raised banks, no dams into the sea, no combs of streams, on every coast by rule. Then deltas, estuaries, bars, tides.
 **In work, each by its own agent:** clouds from space in the game's own drawing, Aurelia's clouds below 1,000 km (its simulated planet from afar is on main), Glacia's broken shell, ground colours of all Pelagos, rock walls, woods, small ground cover, open sea, islands, dry lands, plumes, rings, nights, towns at the water.
 **World machine:** laws for crust, rivers, climate and plants run on pieces of the globe; rivers lose no water between pieces any more. All of Pelagos at 1.9 km first, then finer, as tiles from a shared store ([ready tiles](../contracts/ready-tiles.md)). With a version only a coarse globe, all worlds under 2 GB.
-**Towns:** a check walks through all 53 places: everybody arrives. In Rim city feet and picture still differ by over 0.3 m at 10% of the points.
+**Towns:** a check walks through all 53 places: everybody arrives. In Rim city feet and picture still differ by over 0.3 m at 10% of the points. Snow, rime, ash, dust, moss and rain streaks now lie on every town on the ground, by the cold, wind, rain and soil of the land beside it.
 **Must not get worse:** the Fjord, Canyon rim as a whole, the lagoon at Palm island, pack ice near the ground, Dune field, Snow range from afar.
 
 ## Platform

@@ -638,8 +638,8 @@ int pick(Dice& d,bool ground,bool work){const double q=d.of(0,1);if(ground)retur
         case Track:{const double r=std::abs(std::abs((h.local-s.c).dot(s.u))-1.1);c=P{.40,.365,.31}*(1-.22*see(.8)*std::clamp(1-r/.45,0.,1.));rough=.95;relief=.22;break;}
         case Face:{const double y=e.y+3.2*n3(e.x,e.y*.4,e.z,60,141)+.7*n3(e.x,e.y,e.z,7,142),band=std::floor(y/2.6+1.4*rnd(int(std::floor(y/11)),3,143)),q=rnd(int(band),5,144);c=q<.16?P{.115,.10,.095}:q<.30?P{.33,.235,.15}:q<.42?P{.40,.37,.32}:P{.235,.215,.195}*(.85+.4*q);      // layers of old lava and rust-red ore, cut open
             if(steep<.75){const double hole=joint(u+.12*n3(e.x,e.y*.2,e.z,3,145),1.15,.05)*std::clamp(.5+1.6*n3(e.x,e.y,e.z,6,146),0.,1.),crack=joint(y,2.6,.03);c=c*(1-.45*hole)*(1-.35*crack);const double run=std::clamp(1.8*n3(e.x,e.y*.12,e.z,1.6,147)-.5,0.,1.)*see(1.);c=c*(1-.4*run)+P{.25,.225,.20}*(.4*run);}
-            else c=P{.27,.245,.215}*(1+.3*n3(e.x,0,e.z,3.1,148)*see(3));rough=.95;relief=.55;break;}
-        case Spoil:{static constexpr double q[4][3]={{.30,.27,.23},{.20,.185,.175},{.36,.30,.23},{.25,.21,.18}};const int k=int(rnd(int(std::floor(s.c.x/90)),int(std::floor(s.c.z/90)),76)*3.99);c=P{q[k][0],q[k][1],q[k][2]};rough=.97;relief=.6;break;}
+            else c=P{.27,.245,.215}*(1+.3*n3(e.x,0,e.z,3.1,148)*see(3));rough=.95;relief=.10;break;}
+        case Spoil:{static constexpr double q[4][3]={{.30,.27,.23},{.20,.185,.175},{.36,.30,.23},{.25,.21,.18}};const int k=int(rnd(int(std::floor(s.c.x/90)),int(std::floor(s.c.z/90)),76)*3.99);c=P{q[k][0],q[k][1],q[k][2]};rough=.97;relief=.14;break;}
         case Suit:c=P{.58,.56,.52}*(.8+.3*rnd(int(h.owner),2,77));rough=.8;relief=.05;break;
         case Cloth:c=enamel(key*3u+1)*(.7+.5*rnd(int(key),3,77));rough=.9;relief=.04;break;
         case Skin:{const double k=rnd(int(h.owner),4,77);c=P{.42,.26,.17}*(1-k)+P{.12,.07,.045}*k;rough=.6;break;}
