@@ -38,7 +38,7 @@ def stolen(vm):
 for i in $(seq $(nproc)); do timeout 60 sh -c 'while :; do :; done' & done; sleep 60; read -r b <<< "$(grep '^cpu ' /proc/stat)"
 echo "$a
 $b" | awk '{for (i = 2; i <= 9; i++) t[NR] += $i; s[NR] = $9} END {printf "%.1f\\n", 100 * (s[2] - s[1]) / (t[2] - t[1])}'; wait; cat /tmp/standstill''', limit=110).split()
-    return float(told[-3]), int(told[-2])
+    return float(told[-4]), int(told[-3])
 
 def model(vm):
     for _ in range(40):

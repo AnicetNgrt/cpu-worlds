@@ -277,9 +277,9 @@ async function lines(banks, from = front) {
   const told = await tell(from, `for a in ${banks.join(' ')}; do (echo $a $(ping -c 200 -i .05 -s 1200 -q $a | sed -nE 's/.* ([0-9.]+)% packet loss.*/\\1/p; s/^rtt [^=]*= [0-9.]*\\/([0-9.]*)\\/([0-9.]*).*/\\1 \\2/p')) & done; wait`, '', 40);
   return new Map(told.split('\n').map(l => l.split(' ')).map(([a, lost, ms, latest]) => [a, {packets_lost: +lost, way_ms: +(ms ?? 999), latest_ms: +(latest ?? 999)}]));
 }
-// Some hosts give a VM nothing for up to 0.3 s now and then. The mean of the stolen time hides it, so a clock on the VM looks (see game/standstill.py): the longest time in ms, and how many over 15
+// Some hosts give a VM nothing for up to 0.3 s now and then. The mean of the stolen time hides it, so a clock on the VM looks (see game/standstill.py): the longest time in ms, how many over 15, and the most MB read from the disk in a second
 const CLOCK = readFileSync(import.meta.dirname + '/../game/standstill.py', 'utf8');
-const stood = async (banks, seconds) => new Map((await Promise.all(banks.map(a => tell(a, `sudo chrt -f 1 python3 - ${seconds}`, CLOCK, seconds + 20).then(t => [a, {stood_ms: +t.split(' ')[0], stood_often: +t.split(' ')[1]}], () => null)))).filter(Boolean));
+const stood = async (banks, seconds) => new Map((await Promise.all(banks.map(a => tell(a, `sudo chrt -f 1 python3 - ${seconds}`, CLOCK, seconds + 20).then(t => [a, {stood_ms: +t.split(' ')[0], stood_often: +t.split(' ')[1], disk_mb_s: +t.split(' ')[2]}], () => null)))).filter(Boolean));
 async function fit(asked) {
   const library = cat(BUILT + '/library'), unlike = Object.fromEntries((await Promise.all(asked.map(async a => {
     const [its, ...lacks] = (await on(a, LIKE)).split('\n');
