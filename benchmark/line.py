@@ -60,7 +60,9 @@ CHECKERS = 125  # VMs that fly a check. Its 250 flights take about 22,000 second
 WARM = 25  # of these do nothing but checks and wait for the next one. The others do runs until a check is asked for
 STAY = 5400  # seconds after the last check was asked for that those wait
 SOON = 900  # So long after the last answer the VMs of a round that is done wait too, as many as fly a check: the next round or check comes
-YOUNG = 9000  # A VM ends after 3 hours. One that is older than this is no longer kept for checks
+LIFE = 10800  # seconds until Boat ends a VM, see new() in run
+LAST = 1200  # A VM with less time than this gets no new work and leaves: 99 of 100 jobs are done in it. A job that its VM's end breaks off is lost
+YOUNG = 9000  # One that is older than this is no longer kept for checks
 KEEP = 4  # versions whose pictures stay, 12 GB each
 CHECKS = 20  # checked versions that are remembered. Their runs have the language "check" and the version's number as n
 SILENT = 60  # seconds without a word until a run counts as lost,
@@ -891,6 +893,9 @@ class Queue(http.server.BaseHTTPRequestHandler):
             return {'renew': code}
         if new and self.poor(db, say, now):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
+            return {'go': False}
+        if db.execute('select 1 from vm where name=? and coalesce(started, first) < ?', (vm, now - LIFE + LAST)).fetchone():
+            db.execute('update vm set left=? where name=?', (now, vm))
             return {'go': False}
         if not checker and self.robbed(db, vm, now):
             db.execute('update vm set left=?, back=1 where name=?', (now, vm))
