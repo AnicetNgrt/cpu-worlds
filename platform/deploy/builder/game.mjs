@@ -341,16 +341,17 @@ async function through(slot, where, wait = true) {
   if (to !== front && await serving('link') === slot) throw Error('The players stay on the front');
   if (gate(slot) === to) return;
   const rule = a => `OUTPUT -d ${front} -p tcp -m multiport --dports ${ports} -m comment --comment cpuw-through${slot} -j DNAT --to-destination ${a}`;
+  const straight = `for n in $(sudo iptables -t nat -L OUTPUT --line-numbers -n | grep cpuw-through${slot} | cut -d' ' -f1 | sort -rn); do sudo iptables -t nat -D OUTPUT $n; done`; // by its name: the rule of an earlier version may have other ports
   const anew = `sudo ss -K 'dst ${front} and ( ${ports.map(p => 'dport = :' + p).join(' or ')} )' >/dev/null`;
   if (to !== front) {
     await put(to, `${THERE}/slot${slot}/.daylight-v1.json`, await on(front, `cat ${THERE}/slot${slot}/.daylight-v1.json`), '600'); // the same hour as for the players
-    await on(to, `sudo mkdir -p ${run}; echo 'PERI_LISTEN="${to}"' > ${FULL}/slot${slot}/through; printf '[Service]\\nEnvironmentFile=${FULL}/slot${slot}/through\\n' | sudo tee ${run}/through.conf >/dev/null; sudo systemctl daemon-reload; sudo iptables -t nat -C ${rule(to)} 2>/dev/null || sudo iptables -t nat -I ${rule(to)}; sudo systemctl start cpuw-air cpuw-world cpuw-orbits; sudo systemctl restart cpuw-gateway${slot}`);
+    await on(to, `sudo mkdir -p ${run}; echo 'PERI_LISTEN="${to}"' > ${FULL}/slot${slot}/through; printf '[Service]\\nEnvironmentFile=${FULL}/slot${slot}/through\\n' | sudo tee ${run}/through.conf >/dev/null; sudo systemctl daemon-reload; ${straight}; sudo iptables -t nat -I ${rule(to)}; sudo systemctl start cpuw-air cpuw-world cpuw-orbits; sudo systemctl restart cpuw-gateway${slot}`);
     // From the disk it takes 40 s until it listens
     for (const end = Date.now() + 90000; ; await sleep(500)) { if (await fetch(`http://${to}:${8101 + slot}/health`, {signal: AbortSignal.timeout(2000)}).then(r => r.ok, () => false)) break; if (Date.now() > end) throw Error('The spare gateway does not start'); }
-    await Promise.all(banks.map(a => on(a, `sudo iptables -t nat -C ${rule(to)} 2>/dev/null || sudo iptables -t nat -I ${rule(to)}; ${anew}; true`)));
+    await Promise.all(banks.map(a => on(a, `${straight}; sudo iptables -t nat -I ${rule(to)}; ${anew}; true`)));
   } else {
-    await Promise.all(banks.map(a => on(a, `sudo iptables -t nat -D ${rule(there.through)} 2>/dev/null; ${anew}; true`)));
-    await on(there.through, `sudo systemctl stop cpuw-gateway${slot}; sudo iptables -t nat -D ${rule(there.through)} 2>/dev/null; sudo rm -rf ${run}; sudo systemctl daemon-reload; [ -n "$(ls -d /run/systemd/system/cpuw-gateway?.service.d 2>/dev/null)" ] || sudo systemctl stop cpuw-air cpuw-world cpuw-orbits; true`).catch(e => console.log('The spare gateway: ' + e.message));
+    await Promise.all(banks.map(a => on(a, `${straight}; ${anew}; true`)));
+    await on(there.through, `sudo systemctl stop cpuw-gateway${slot}; ${straight}; sudo rm -rf ${run}; sudo systemctl daemon-reload; [ -n "$(ls -d /run/systemd/system/cpuw-gateway?.service.d 2>/dev/null)" ] || sudo systemctl stop cpuw-air cpuw-world cpuw-orbits; true`).catch(e => console.log('The spare gateway: ' + e.message));
   }
   delete there.through;
   writeFileSync(`${HOME}/slot${slot}.json`, JSON.stringify({...there, banks, ...(to === front ? {} : {through: to})}));
