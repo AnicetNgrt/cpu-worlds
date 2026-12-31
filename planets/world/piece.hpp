@@ -21,7 +21,15 @@ using Floats = std::vector<float>;
 enum Part : uint8_t { LOOK, MINE, STRIP, NOTHING };  // only to look at: another piece's ground, as the coarser level has it. Mine. Mine to work on, another piece's to keep. Round a corner of the cube: no such land
 
 // A field may be missing at a level; the finest coarser one is then read. How a name is read between cells: a kind (rock, plant) takes the nearest.
-inline bool is_kind(const std::string& name) { for (auto& l : LAYERS) if (name == l.name) return std::string(l.unit) == "id"; return name == "receiver" || name == "drains_to" || name == "piece"; }
+inline bool is_kind(const std::string& name) { for (auto& l : LAYERS) if (name == l.name) return std::string(l.unit) == "id"; return name == "receiver" || name == "drains_to" || name == "piece" || name == "cutting"; }
+
+// A field of a whole globe on wider cells: the mean of the cells inside; of a kind the most common one. The same level: a copy
+inline void shrink(const Grid& a, std::span<const float> in, const Grid& b, std::span<float> out, bool kind) {
+  const int64_t q = a.n / b.n;
+#pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < b.cells; i++) { const Cell c = b.cell(i); double sum = 0; std::map<float, int> many; for (int64_t v = 0; v < q; v++) for (int64_t u = 0; u < q; u++) { const float z = in[size_t(a.index({c.face, c.x * q + u, c.y * q + v}))]; if (kind) many[z]++; else sum += z; }
+    out[size_t(i)] = kind ? std::max_element(many.begin(), many.end(), [](auto& l, auto& r) { return l.second < r.second; })->first : float(sum / double(q * q)); }
+}
 
 class Piece {
  public:

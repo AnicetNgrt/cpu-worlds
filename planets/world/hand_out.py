@@ -1,7 +1,7 @@
 """Hands the pieces of one law to many VMs over ssh, and puts what comes back into the World on this one. A VM may die at any time: its piece goes to another.
-hand_out.py <data> <planet> <level> <law> <pieces> <hosts> [--key file] [--again N]
+hand_out.py <data> <planet> <level> <law> <pieces> <hosts> [--key file] [--again N] [--share N]
 pieces: lines of   number face x y bits [numbers that must be done before, with commas]   A single line with number - : the whole window is one piece.
-hosts: one address a line. --again N: every Nth piece runs on a second VM too, and both must give the same sums.
+hosts: one address a line, or `here`: this machine. --again N: every Nth piece runs on a second VM too, and both must give the same sums. --share N: N pieces at once on each VM, its cores divided among them.
 What is done is written down in <data>/<planet>/<level>/done, with the sum of the program and of what it read: started again, the queue goes on where it was."""
 import argparse, hashlib, json, pathlib, shlex, subprocess, sys, threading, time
 from laws import PIECE_LAWS
@@ -23,31 +23,39 @@ class Queue:
         self.pieces, self.state, self.tries, self.sums = {}, {}, {}, {}
         for i, line in enumerate(l for l in open(a.pieces) if l.strip()):
             w = line.split(); self.pieces[w[0]] = dict(window=w[1:5], after=w[5].split(',') if len(w) > 5 else [], twice=bool(a.again) and i % a.again == 0)
-        for n, p in self.pieces.items(): self.state[n] = 'waits'
-        self.fields = [f for f in self.law['reads'] + self.law['may_read'] if f in self.law['reads'] or self.has(f)] + ([] if '-' in self.pieces or self.law.get('squares') else ['piece'])
-        self.wide = self.law['goes_on'] and next((l for l in range(a.level - 1, -1, -1) if all((self.home.parent / str(l) / f'{f}.f32').exists() for f in self.law['goes_on'])), None)
+        for n in self.pieces: self.state[n] = 'waits'; self.pieces[n]['next'] = [m for m, q in self.pieces.items() if n in q['after']]
+        self.cut = self.law.get('cut', False)  # its pieces come from cut.cpp and know their neighbours
+        self.fields = [f for f in self.law['reads'] + self.law['may_read'] if f in self.law['reads'] or self.has(f)]
+        self.wide = self.law['goes_on'] and next((l for l in range(a.level - (not self.law.get('squares')), -1, -1) if all((self.home.parent / str(l) / f'{f}.f32').exists() for f in self.law['goes_on'])), None)
 
     def has(self, field): return any((self.home.parent / str(l) / f'{field}.f32').exists() for l in range(self.a.level + 1))
 
+    def sources(self, fields, level):
+        """A law in squares reads fields that it writes from what they were before it: <field>=<file>."""
+        return [f'{f}={f}@before' if self.law.get('squares') and (self.home.parent / str(level) / f'{f}@before.f32').exists() else f for f in fields]
     def own(self, n): return [] if n == '-' else ['middle'] if self.law.get('squares') else [n]  # how the programs know which cells belong to the piece
     def run(self, *command, **more): return subprocess.run([str(c) for c in command], check=True, capture_output=True, text=True, timeout=PATIENCE, **more).stdout
 
+    def at(self, host, command):
+        """Runs a command in the home folder of a machine; `here` is this one."""
+        return self.run('bash', '-c', 'cd; ' + command) if host == 'here' else self.run(*self.ssh, f'user@{host}', command)
+    def carry(self, host, *files): self.run('rsync', '-t', *([] if host == 'here' else ['--compress', '--compress-choice=zstd', '--compress-level=1', '-e', shlex.join(self.ssh)]), *files)
+    def send(self, host, files, folder): self.carry(host, *files, f'{pathlib.Path.home()}/{folder}/' if host == 'here' else f'user@{self.name(host)}:{folder}/')
+    def fetch(self, host, file, to): self.carry(host, f'{pathlib.Path.home()}/{file}' if host == 'here' else f'user@{self.name(host)}:{file}', to)
+    def name(self, host): return f'[{host}]' if ':' in host else host
     def work(self, host, n):
         """One piece on one host, up to its result on this machine. Gives the sums and the numbers of the run."""
         a, p = self.a, self.pieces[n]; name = f'{a.planet}-{a.level}-{a.law}-{n}'; there = f'moving/{name}'; here = self.tmp / f'{name}.{host[-6:].replace(":", "_")}'
         try:
-            files = [f'{here}.in']; self.run(BUILD / 'window', 'cut', a.data, a.planet, a.level, *p['window'], files[0], *([f'{n}:{",".join(p["after"])}'] if p['after'] else []), *self.fields)
-            if self.wide not in (None, []): face, x, y, bits = map(int, p['window']); up = a.level - self.wide; files.append(f'{here}.wide'); self.run(BUILD / 'window', 'cut', a.data, a.planet, self.wide, face, x >> up, y >> up, bits - up, files[1], *self.law['goes_on'])
+            files = [f'{here}.in']; self.run(BUILD / 'window', 'cut', a.data, a.planet, a.level, *p['window'], files[0], *([f'{n}:{",".join(p["after"])}:{",".join(p["next"])}'] if self.cut else []), *self.sources(self.fields, a.level))
+            if self.wide not in (None, []): face, x, y, bits = map(int, p['window']); up = a.level - self.wide; files.append(f'{here}.wide'); self.run(BUILD / 'window', 'cut', a.data, a.planet, self.wide, face, x >> up, y >> up, bits - up, files[1], *self.sources(self.law['goes_on'], self.wide))
             key = hashlib.sha256(''.join([self.program] + [sha(f) for f in files]).encode()).hexdigest()
             mark = self.done / f'{a.law}-{n}.json'
             if mark.exists() and (old := json.loads(mark.read_text()))['key'] == key: return None, old
-            to = f'user@[{host}]' if ':' in host else f'user@{host}'; rsh = shlex.join(self.ssh)
-            self.run(*self.ssh, to.replace('[', '').replace(']', ''), f'rm -rf {there}; mkdir -p {there} world-build')
-            self.run('rsync', '-t', '-e', rsh, BUILD / self.binary, BUILD / 'window', f'{to}:world-build/'); begun = time.time()
-            self.run('rsync', '--compress', '--compress-choice=zstd', '--compress-level=1', '-e', rsh, *files, f'{to}:{there}/')
-            window = ' '.join(p['window']); number = ' '.join(['', *self.own(n)])
-            said = self.run(*self.ssh, to.replace('[', '').replace(']', ''), f'set -e; cd {there}; B=~/world-build; for f in *.in *.wide; do if [ -e $f ]; then $B/window paste data $f; rm $f; fi; done; $B/{self.binary} data {a.planet} {a.level} {window}{number}; $B/window cut data {a.planet} {a.level} {window} out {" ".join(self.law["writes"])}; echo file $(sha256sum < out)')
-            self.run('rsync', '--compress', '--compress-choice=zstd', '--compress-level=1', '-e', rsh, f'{to}:{there}/out', f'{here}.out'); self.run(*self.ssh, to.replace('[', '').replace(']', ''), f'rm -rf {there}')
+            self.at(host, f'rm -rf {there}; mkdir -p {there} world-build'); self.send(host, [BUILD / self.binary, BUILD / 'window'], 'world-build'); begun = time.time(); self.send(host, files, there)
+            window = ' '.join(p['window']); number = ' '.join(['', *self.own(n)]); mine = f'mine:{self.own(n)[0]}' if self.own(n) else ''
+            said = self.at(host, f'set -e; cd {there}; B=~/world-build; for f in *.in *.wide; do if [ -e $f ]; then $B/window paste data $f; rm $f; fi; done; export OMP_NUM_THREADS=$(($(nproc) / {a.share})); $B/{self.binary} data {a.planet} {a.level} {window}{number}; $B/window cut data {a.planet} {a.level} {window} out {mine} {" ".join(self.law["writes"])}; echo file $(sha256sum < out)')
+            self.fetch(host, f'{there}/out', f'{here}.out'); self.at(host, f'rm -rf {there}')
             words = [l.split() for l in said.splitlines()]; sums = {w[1]: w[2] for w in words if w[0] == 'sum'}
             if [w[1] for w in words if w[0] == 'file'] != [sha(f'{here}.out')]: raise RuntimeError('the result was damaged on the way')
             return here, dict(key=key, sums=sums, said=said.splitlines()[-2], seconds=round(time.time() - begun))
@@ -95,11 +103,11 @@ class Queue:
                 time.sleep(3)
 
     def go(self):
-        self.hosts = [h.strip() for h in open(self.a.hosts) if h.strip()]; begun = time.time(); threads = [threading.Thread(target=self.worker, args=(h,)) for h in self.hosts]
+        self.hosts = [h.strip() for h in open(self.a.hosts) if h.strip()]; begun = time.time(); threads = [threading.Thread(target=self.worker, args=(h,)) for h in self.hosts for _ in range(self.a.share)]
         for t in threads: t.start()
         for t in threads: t.join()
         done = sum(s == 'done' for s in self.state.values()); print(f'{done} of {len(self.state)} pieces done on {len(self.hosts)} VMs in {time.time() - begun:.0f} s'); return done == len(self.state)
 
 if __name__ == '__main__':
-    q = argparse.ArgumentParser(); [q.add_argument(x, type=int if x == 'level' else str) for x in ('data', 'planet', 'level', 'law', 'pieces', 'hosts')]; q.add_argument('--key'); q.add_argument('--again', type=int, default=0)
+    q = argparse.ArgumentParser(); [q.add_argument(x, type=int if x == 'level' else str) for x in ('data', 'planet', 'level', 'law', 'pieces', 'hosts')]; q.add_argument('--key'); q.add_argument('--again', type=int, default=0); q.add_argument('--share', type=int, default=1)
     sys.exit(0 if Queue(q.parse_args()).go() else 1)

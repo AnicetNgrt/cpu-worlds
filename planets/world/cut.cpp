@@ -9,7 +9,7 @@
 #include <set>
 #include "piece.hpp"
 using namespace cw;
-constexpr int BITS = 12, STEP = 32, SHORE = 3;  // cells of a window: 2^BITS; its corner is a multiple of STEP fine cells; coarse cells of sea beyond the shore that a piece keeps
+constexpr int BITS = 12, STEP = 32, SHORE = 3, EDGE = 48;  // cells of a window: 2^BITS; its corner is a multiple of STEP fine cells; coarse cells of sea beyond the shore that a piece keeps; fine cells of its neighbours' land that a piece also works out, so that both cut the same slopes at their edge
 struct Box { int16_t x0 = 1, y0 = 0, x1 = 0, y1 = 0; bool none() const { return x0 > x1; } };  // coarse cells as one face counts them, also over its edges. none: cannot be laid on that face
 static Box both(Box a, Box b) { return a.none() || b.none() ? Box{} : Box{std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)}; }
 class Unfold {  // the place of a cell as another face counts it
@@ -34,7 +34,7 @@ int main(int argc, char** argv) try {
   const auto begun = std::chrono::steady_clock::now(); int planet = 0; while (planet < PLANETS && std::string(argv[2]) != NAME[planet]) planet++; if (planet == PLANETS) throw std::runtime_error("no such planet");
   const int fine = atoi(argv[4]), down = fine - atoi(argv[3]); if (down < 1 || down > 6) throw std::runtime_error("the fine level must be 1 to 6 finer");
   World w(argv[1], Planet(planet), atoi(argv[3])); const Grid& g = w.grid; if (!w.has("drains_to") || !w.has("ground")) throw std::runtime_error("no drains_to or ground at the coarse level");
-  const auto way = w.field("drains_to"), ground = w.field("ground"); auto piece = w.field("piece"); const Unfold unfold(g.n); const int64_t step = std::max(1, STEP >> down), window = (int64_t(1) << BITS) >> down, widest = window - 2 * SHORE - step;
+  const auto way = w.field("drains_to"), ground = w.field("ground"); auto piece = w.field("cutting"); const Unfold unfold(g.n); const int64_t step = std::max(1, STEP >> down), window = (int64_t(1) << BITS) >> down, margin = std::max<int64_t>(SHORE, (EDGE >> down) + 1), widest = window - 2 * margin - step;
   std::vector<int32_t> number(size_t(g.cells), -1); std::vector<int64_t> cell; for (int64_t i = 0; i < g.cells; i++) if (ground[size_t(i)] > 0) number[size_t(i)] = int32_t(cell.size()), cell.push_back(i);
   const size_t land = cell.size(); std::vector<int32_t> to(land, -1), left(land);  // the land cell it drains to; -1: the sea, or a hollow without a way out
   for (size_t k = 0; k < land; k++) { const int d = int(way[size_t(cell[k])]); if (d >= 0 && d < 8) to[k] = number[size_t(g.neighbour(cell[k], d))]; if (to[k] >= 0) left[size_t(to[k])]++; }
@@ -61,7 +61,7 @@ int main(int argc, char** argv) try {
     if (face < 0 || small >= widest) throw std::runtime_error("a catchment fits no window");
     const Box b = box[r][size_t(face)]; const auto corner = [&](int low, int high) { const int64_t c = (low + high + 1) / 2 - window / 2; return (c >= 0 ? c : c - step + 1) / step * step; };
     Made m{face, corner(b.x0, b.x1), corner(b.y0, b.y1), 0, {}}; const int id = int(made.size());
-    for (size_t q = a; q < roots.size(); q++) { const size_t s = size_t(roots[q]); if (joined[s] || (q != a && (feeds[s] || fed[s]))) continue; const Box c = box[s][size_t(face)]; if (c.none() || c.x0 < m.x + SHORE || c.y0 < m.y + SHORE || c.x1 >= m.x + window - SHORE || c.y1 >= m.y + window - SHORE) { if (q == a) throw std::runtime_error("a catchment lies outside its own window"); continue; } joined[s] = 1, owner[s] = id, m.area += area[s]; }
+    for (size_t q = a; q < roots.size(); q++) { const size_t s = size_t(roots[q]); if (joined[s] || (q != a && (feeds[s] || fed[s]))) continue; const Box c = box[s][size_t(face)]; if (c.none() || c.x0 < m.x + margin || c.y0 < m.y + margin || c.x1 >= m.x + window - margin || c.y1 >= m.y + window - margin) { if (q == a) throw std::runtime_error("a catchment lies outside its own window"); continue; } joined[s] = 1, owner[s] = id, m.area += area[s]; }
     made.push_back(m); }
   for (const int32_t r : roots) if (feeds[size_t(r)]) made[size_t(owner[size_t(top[size_t(to[size_t(r)])])])].before.insert(owner[size_t(r)]);
   // Upper pieces first, large ones first

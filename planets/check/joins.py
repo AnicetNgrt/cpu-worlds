@@ -1,0 +1,27 @@
+"""Do the pieces of a World fit together? joins.py <data>/<planet>/<level>
+Height: the step from one cell to the next across the edge of two pieces, beside the steps two cells further in on both sides. The same size means nobody sees the edge.
+Water: what runs from a cell of one piece to a cell of another, and how much of it the other one knew of. Lost water means a river that ends at an edge."""
+import json, pathlib, sys
+import numpy as np
+
+DX, DY = (1, 1, 0, -1, -1, -1, 0, 1), (0, 1, 1, 1, 0, -1, -1, -1)  # as Grid::DX and DY
+
+def main(folder):
+    folder = pathlib.Path(folder); n = 256 << int(folder.name)
+    get = lambda name: np.memmap(folder / f'{name}.f32', '<f4', 'r').reshape(6, n, n); piece = get('piece')
+    ground, flow, way = get('ground'), get('discharge'), get('drains_to'); edge, inside = [], []; sent = known = 0.0; worst = []
+    for f in range(6):
+        p = np.asarray(piece[f])
+        if not p.any(): continue
+        g = np.asarray(ground[f])
+        for axis in (0, 1):
+            low, high = (p[:-1], p[1:]) if axis == 0 else (p[:, :-1], p[:, 1:]); y, x = np.nonzero((low != high) & (low > 0) & (high > 0))
+            z = [g[(np.clip(y + i, 0, n - 1), x) if axis == 0 else (y, np.clip(x + i, 0, n - 1))] for i in range(-2, 4)]; land = np.min(z, axis=0) > 0
+            edge.append(np.abs(z[3] - z[2])[land]); inside.append((np.abs(z[1] - z[0]) + np.abs(z[5] - z[4]))[land] / 2)
+        q, d = np.asarray(flow[f]), np.asarray(way[f]); y, x = np.nonzero((q > 1) & (d < 8)); k = d[y, x].astype(int); v, u = y + np.array(DY)[k], x + np.array(DX)[k]; ok = (v >= 0) & (u >= 0) & (v < n) & (u < n); y, x, v, u = y[ok], x[ok], v[ok], u[ok]
+        a, b = p[y, x], p[v, u]; over = (a != b) & (a > 0) & (b > 0) & (g[v, u] > 0); qa, qb = q[y[over], x[over]], q[v[over], u[over]]
+        sent += float(qa.sum()); known += float(qa[qb >= 0.999 * qa].sum()); worst += [(float(l), int(a[over][i]), int(b[over][i]), f, int(x[over][i]), int(y[over][i])) for i, l in enumerate(np.where(qb >= 0.999 * qa, 0, qa)) if l > 0]
+    edge, inside = np.concatenate(edge), np.concatenate(inside); rank = lambda v: [round(float(np.percentile(v, k)), 1) for k in (50, 95, 99.9)]
+    print(json.dumps(dict(edge_cells=len(edge), step_at_edge=rank(edge), step_inside=rank(inside), crosses_m3s=round(sent), lost_m3s=round(sent - known), lost_most=sorted(worst, reverse=True)[:5])))
+
+if __name__ == '__main__': main(sys.argv[1])

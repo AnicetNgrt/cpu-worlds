@@ -50,11 +50,12 @@ def world(folder, face, x, y, side, out, layer=None):
     x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + side, n), min(y + side, n); step = max(1, side // MOST)
     def field(name): return np.asarray(np.memmap(folder / f'{name}.f32', '<f4', 'r', offset=4 * face * n * n, shape=(n, n))[y0:y1, x0:x1], float)
     def small(a): h, w = a.shape[0] // step, a.shape[1] // step; return a[:h * step, :w * step].reshape(h, step, w, step).mean((1, 3))
-    z = field('ground'); gy, gx = np.gradient(z, radius * np.pi / 2 / n); steep = np.sqrt(gx * gx + gy * gy + 1); light = small(np.clip((gx * .57 + gy * -.57 + .59) / steep, 0, 1)); high, sea = small(z), small(z <= 0)
+    z = field('ground'); gy, gx = np.gradient(z, radius * np.pi / 2 / n); steep = np.sqrt(gx * gx + gy * gy + 1); light = small(np.clip((gx * .57 + gy * -.57 + .59) / steep, 0, 1)); high, liquid = small(z), (folder / 'water.f32').exists(); sea = small((z <= 0) & liquid)
     if layer: v = small(field(layer)); least, most = np.percentile(v, (1, 99)); v = np.clip((v - least) / max(most - least, 1e-9), 0, 1); c = np.stack([v, v ** .7 * .9, .35 + .5 * (1 - v)], -1)
     else:
+        if not liquid: high = high - np.percentile(high, 5)  # a world without a sea is coloured from its own lowest land
         t = np.clip(high / 3500, 0, 1)[..., None]; low, middle, top = np.array([.30, .34, .20]), np.array([.46, .36, .24]), np.array([.80, .78, .76]); c = np.where(t < .4, low + (middle - low) * t / .4, middle + (top - middle) * (t - .4) / .6)
-        if (folder / 'water.f32').exists(): wet = small((field('water') > .5) & (z > 0))[..., None]; c = c * (1 - wet) + wet * np.array([.10, .25, .45])
+        if liquid: wet = small((field('water') > .5) & (z > 0))[..., None]; c = c * (1 - wet) + wet * np.array([.10, .25, .45])
     c = c * (light * 1.6)[..., None]; c = c * (1 - sea[..., None]) + sea[..., None] * np.array([.03, .08, .16]) * (1 + np.clip(high, -4000, 0) / 6000)[..., None]
     Image.fromarray(np.uint8(255 * np.clip(c, 0, 1) ** (1 / 1.6))[::-1]).save(out); print(f'{out}: {z.shape[1]} x {z.shape[0]} cells, one pixel is {step} cells, {z.min():.0f} to {z.max():.0f} m')
 

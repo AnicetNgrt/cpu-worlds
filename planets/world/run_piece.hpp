@@ -17,8 +17,8 @@ inline int run_piece(int argc, char** argv, void (*law)(Piece&, const Facts&)) t
   if (argc == 9 && std::string(argv[8]) == "middle") p.keep_middle();
   else if (argc == 9) { const Floats& own = p.in("piece"); const float me = float(atof(argv[8])); for (size_t i = 0; i < own.size(); i++) if (p.part[i] != NOTHING) p.part[i] = own[i] == me ? MINE : LOOK; }
   law(p, facts(Planet(planet)));
-  for (const auto& name : p.outputs()) { const Floats& f = p.in(name); uint64_t sum = 0; int64_t bad = 0; for (size_t i = 0; i < f.size(); i++) if (p.part[i] == MINE) sum = mix(sum ^ std::bit_cast<uint32_t>(f[i])) + 0x9e3779b97f4a7c15ull, bad += !std::isfinite(f[i]);
-    if (bad) throw std::runtime_error(name + ": " + std::to_string(bad) + " cells are not numbers. Nothing is written");
+  for (const auto& name : p.outputs()) { const Floats& f = p.in(name); uint64_t sum = 0; int64_t bad = 0, first = 0; for (size_t i = 0; i < f.size(); i++) if (p.part[i] == MINE) sum = mix(sum ^ std::bit_cast<uint32_t>(f[i])) + 0x9e3779b97f4a7c15ull, first = bad || std::isfinite(f[i]) ? first : int64_t(i), bad += !std::isfinite(f[i]);
+    if (bad) throw std::runtime_error(name + ": " + std::to_string(bad) + " cells are not numbers, the first at " + std::to_string(first % p.side) + ", " + std::to_string(first / p.side) + " of the window. Nothing is written");
     printf("sum %s %016llx\n", name.c_str(), (unsigned long long)sum); }
   p.keep(); struct rusage r; getrusage(RUSAGE_SELF, &r);
   return printf("%.0f s, %.0f CPU seconds, %.1f GB\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), double(r.ru_utime.tv_sec + r.ru_stime.tv_sec), double(r.ru_maxrss) / 1e6), 0;

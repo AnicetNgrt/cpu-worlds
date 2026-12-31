@@ -1,17 +1,16 @@
-"""Makes the land of a world: every law in nature's order, on this machine, or in pieces on many.
-run.py <data> <planet> <level> [--hosts file] [--key file] [--places file] [--until law]
+"""Makes the land of a world: every law in nature's order, on this machine, or in pieces on many (--hosts; without it one after the other here).
+run.py <data> <planet> <level> [--hosts file] [--key file] [--places file] [--rock folder] [--until law]
+--rock: a World that holds the crust's fields, made ahead.
 First the whole globe at 7.7 km (level 3), then at <level>. A law whose facts do not hold is skipped (worlds.def).
 A law runs again only when its program, its facts or what it reads has changed: sums of all of it are in <level>/laws/<law>.json, with its time and memory.
 A field that several laws change is kept once for each of them, <field>@<law>.f32; <field>.f32 points to the newest. So a law that runs again finds the land as it was before it.
 A law that is too heavy for <level> runs on wider cells, in <data>/wide-<level>. What it made is laid smoothly over the fine cells; of a field that it changed, only the change."""
 import argparse, hashlib, json, os, pathlib, resource, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
-from laws import squares
+from laws import MONTHS, PIECE_LAWS, WINDS, squares
 
 HERE = pathlib.Path(__file__).parent; BUILD = HERE.parent / 'build'; WIDE = 3  # the level of the climate and of all that is counted in months
-months = lambda *names: [f'{n}_{m}' for n in names for m in range(1, 13)]
-WINDS = months('wind_e', 'wind_n'); MONTHS = months('warmth', 'rain', 'wind_square', 'air_2500', 'air_5000') + WINDS
-RIVERS = ['ground', 'water', 'drains_to', 'flow_e', 'flow_n', 'catchment', 'wetness', 'loose', 'grain', 'roundness', 'sorting', 'sediment', 'discharge', 'river_height', 'shift_e', 'shift_n']
+ROCK = ['ground_before_rivers', 'hardness', 'uplift', 'rock', 'stack', 'buried', 'broken', 'bed_e', 'bed_n', 'bed_thickness', 'crack_direction', 'crack_spacing']
 YEARLY = ['warmth', 'warmth_swing', 'rain', 'sunlight', 'wind_e', 'wind_n', 'wind_turn', 'frozen_days']
 DRIFT = ['drift', 'drift_e', 'drift_n'] + [f'{n}_{k}' for n in ('drift', 'drift_e', 'drift_n') for k in range(1, 5)]
 
@@ -23,17 +22,20 @@ class Law:
         self.name, self.program, self.when, self.reads, self.writes, self.command, self.levels, self.widest, self.may_read, self.changes, self.pieces, self.squares = name, program, when, reads, writes, command, levels, widest, list(may_read), list(changes), pieces, squares
 
 LAWS = [  # nature's order. {d} data, {p} planet, {l} level, {b} programs
-    Law('given', 'given', 'plates', [], ['ground_start', 'free', 'rain', 'thirst', 'runoff', 'storm', 'hardness'], '{b}/given {d} {l} {places}'),
+    Law('crust', 'globe', 'plates', [], ROCK, '{b}/globe from {rock} {d} {p} {l} ' + ' '.join(ROCK)),
+    Law('given', 'given', 'plates', ['ground_before_rivers'], ['ground_start', 'free'], '{b}/given {d} {l} {places}'),
     Law('sea', 'globe', 'plates', ['ground_start'], ['ground', 'water', 'ice'], '{b}/globe sea {d} {p} {l}'),
     Law('impacts', 'cinder', 'scarred', [], ['ground', 'impacts', 'dust_age', 'surface_age', 'rock', 'loose', 'grain', 'sorting', 'roundness'], '{b}/cinder {d} {l}'),
     Law('shell', 'glacia', 'shell', [], ['ground', 'ice'], '{b}/glacia {d} {l}', levels=[WIDE]),
     Law('lava', 'vesper', 'erupts', [], ['ground', 'born', 'cause', 'hardness', 'heat', 'lava_e', 'lava_n', 'melt', 'rock', 'sulphur', 'surface_age'], '{b}/vesper {d} {l}', levels=[WIDE]),
-    Law('rivers', 'law_rivers', 'rains', ['ground_start', 'free', 'runoff', 'thirst', 'storm', 'hardness'], RIVERS, '{b}/law_rivers {d} {p} {l} -1 0 0 0', may_read=['buried', 'stack'], changes=['ground', 'water'], pieces=True),
     Law('climate', 'live_climate', 'rains', ['ground', 'water', 'ice'], YEARLY + MONTHS, '{b}/live_climate {d} {l}', levels=[WIDE]),
+    Law('local_climate', 'law_local_climate', 'rains', PIECE_LAWS['local_climate']['reads'] + PIECE_LAWS['local_climate']['goes_on'][1:], PIECE_LAWS['local_climate']['writes'], '', squares=True),
+    Law('runoff', 'globe', 'rains', ['rain', 'evaporation'], ['runoff', 'thirst', 'storm'], '{b}/globe runoff {d} {p} {l}'),
+    Law('rivers', 'law_rivers', 'rains', PIECE_LAWS['rivers']['reads'], PIECE_LAWS['rivers']['writes'], '{b}/law_rivers {d} {p} {l} -1 0 0 0', changes=['ground', 'water'], pieces=True),
     Law('ice', 'ice', 'rains', ['ground', 'loose', 'hardness', 'warmth', 'warmth_swing', 'rain'], ['ice', 'ice_flow_e', 'ice_flow_n', 'ice_slide', 'crevasse', 'crevasse_direction', 'ground'], '{b}/ice world {d} {l} 20000', widest=4, changes=['ground']),
     Law('wind', 'wind', 'blows', ['ground', 'water', 'loose', 'warmth', 'sunlight', 'rain', 'discharge', 'ice', 'grain', 'sorting', 'roundness'] + WINDS, ['sand', 'ground', 'loose', 'grain', 'sorting', 'roundness'] + DRIFT, '{b}/wind {d} {p} {l}', widest=4, changes=['ground', 'loose', 'grain', 'sorting', 'roundness']),
-    Law('coasts', 'law_coasts', 'rains', ['ground', 'wind_e', 'wind_n', 'wind_turn', 'hardness', 'discharge', 'catchment'], ['wave_height', 'wave_period', 'tide', 'shore', 'wash', 'beach', 'cliff'], '', squares=True),
-    Law('plants', 'plants', 'life', ['ground', 'warmth', 'warmth_swing', 'rain', 'sunlight', 'water', 'ice', 'loose', 'catchment'] + months('rain', 'warmth'), ['plant', 'cover', 'plant_height', 'plant_health', 'plant_age', 'soil', 'lichen', 'wetness', 'tree_cover'], '{b}/plants {d} {l}', widest=4, changes=['wetness']),
+    Law('coasts', 'law_coasts', 'rains', PIECE_LAWS['coasts']['reads'], PIECE_LAWS['coasts']['writes'], '', may_read=PIECE_LAWS['coasts']['may_read'], squares=True),
+    Law('plants', 'law_plants', 'life', PIECE_LAWS['plants']['reads'], PIECE_LAWS['plants']['writes'], '', may_read=PIECE_LAWS['plants']['may_read'], squares=True),
 ]
 
 def sha(path):
@@ -50,16 +52,19 @@ class World:
 
     def file(self, level, field): return self.root / str(level) / f'{field}.f32'
     def finest(self, level, field): return next((l for l in range(level, -1, -1) if self.file(l, field).exists()), None)
+    def newest(self, level, law, f):
+        """The file that the law reads: a law in squares goes on from its own copy."""
+        l = self.finest(level, f); old = self.file(l, f'{f}@before'); return old if law.squares and old.exists() else self.file(l, f)
     def sum(self, path):
         s = path.stat(); key = f'{s.st_ino} {s.st_size} {s.st_mtime_ns}'
         if key not in self.known: self.known[key] = sha(path)
         return self.known[key]
 
-    def point(self, level, law, fields):
+    def point(self, level, law, fields, name='{}'):
         """Lets each field point to its version of the last law before this one."""
         order = [q.name for q in LAWS]
         for f in fields:
-            link = self.file(level, f); link.unlink(missing_ok=True)
+            link = self.file(level, name.format(f)); link.unlink(missing_ok=True)
             if older := [n for n in order[:order.index(law.name)] if (link.parent / f'{f}@{n}.f32').exists()]: link.symlink_to(f'{f}@{older[-1]}.f32')
 
     def own(self, level, law):
@@ -71,14 +76,14 @@ class World:
 
     def commands(self, law, level, reads):
         """What has to run, and the files that are only needed until then."""
-        a, d, p = self.a, self.a.data, self.a.planet; globe = [BUILD / 'globe']; words = dict(p=p, b=BUILD, places=a.places)
-        folder = self.root / str(level); pieces = folder / f'pieces-{law.name}.txt'; hand_out = [sys.executable, HERE / 'hand_out.py', d, p, level, law.name, pieces, a.hosts] + (['--key', a.key] if a.key else [])
-        if (law.squares or (law.pieces and level > WIDE)) and not a.hosts: raise SystemExit(f'{law.name} at level {level} runs in pieces: --hosts is missing')
+        a, d, p = self.a, self.a.data, self.a.planet; globe = [BUILD / 'globe']; words = dict(p=p, b=BUILD, places=a.places, rock=a.rock)
+        folder = self.root / str(level); pieces = folder / f'pieces-{law.name}.txt'; hand_out = [sys.executable, HERE / 'hand_out.py', d, p, level, law.name, pieces, a.hosts or HERE / 'here.txt', '--share', 2] + (['--key', a.key] if a.key else [])
         if law.squares: pieces.write_text('\n'.join(squares(level)) + '\n'); return [hand_out], []
         if law.pieces and level > WIDE:
             parent = next(l for l in range(level - 1, -1, -1) if (self.root / str(l) / f'drains_to@{law.name}.f32').exists())
+            with open(self.file(level, 'piece'), 'wb') as f: f.truncate(24 * (256 << level) ** 2)  # no cell has an owner yet
             for f in law.writes: self.file(parent, f).unlink(missing_ok=True); self.file(parent, f).symlink_to(f'{f}@{law.name}.f32')  # it goes on from its own land
-            return [globe + ['finer', d, p, level, *(f for f in law.writes if f not in law.changes)], [BUILD / 'cut', d, p, parent, level, pieces], hand_out], []
+            return [globe + ['finer', d, p, level, *(f for f in law.writes if f not in law.changes and f != 'piece')], [BUILD / 'cut', d, p, parent, level, pieces], hand_out], []
         if level <= law.widest:  # the program reads only its own level
             far = [f for f in reads if self.finest(level, f) != level]
             return ([globe + ['finer', d, p, level, *far]] if far else []) + [law.command.format(d=d, l=level, **words).split()], [self.file(level, f) for f in far]
@@ -97,8 +102,10 @@ class World:
     def run(self, law, level):
         folder = self.root / str(level); (folder / 'laws').mkdir(parents=True, exist_ok=True); mark = folder / 'laws' / f'{law.name}.json'; self.point(level, law, set(law.reads + law.may_read + law.writes))
         reads = law.reads + [f for f in law.may_read if self.finest(level, f) is not None]
+        if law.squares:  # what it goes on from, as it was before this law, for the pieces to read while others write
+            on = set(PIECE_LAWS[law.name]['goes_on']) | set(law.reads) & set(law.writes); [self.point(l, law, on, '{}@before') for l in range(level + 1)]
         if lost := [f for f in reads if self.finest(level, f) is None]: print(f'{law.name:9} level {level}: left out, no law has made {", ".join(lost[:6])}{" …" if len(lost) > 6 else ""}', flush=True); return
-        with ThreadPoolExecutor(8) as pool: sums = dict(zip(reads, pool.map(lambda f: self.sum(self.file(self.finest(level, f), f)), reads)))
+        with ThreadPoolExecutor(8) as pool: sums = dict(zip(reads, pool.map(lambda f: self.sum(self.newest(level, law, f)), reads)))
         key = hashlib.sha256(json.dumps([sha(BUILD / law.program), self.line, law.command, min(level, law.widest), sums], sort_keys=True).encode()).hexdigest(); mine = [folder / f'{f}@{law.name}.f32' for f in law.writes]
         if mark.exists() and json.loads(mark.read_text())['key'] == key and all(f.exists() for f in mine):
             for f in law.writes: self.file(level, f).unlink(missing_ok=True); self.file(level, f).symlink_to(f'{f}@{law.name}.f32')
@@ -130,9 +137,10 @@ class World:
         said = subprocess.run([BUILD / 'laws', 'world', self.a.planet, self.a.data, str(level)], check=True, capture_output=True, text=True).stdout; (out / 'laws.json').write_text(said); laws = json.loads(said)
         spots = dict(highest=int(ground.argmax()), random=int(np.random.default_rng(level).choice(np.flatnonzero(ground[::97] > 0))) * 97) | (dict(river=int(np.memmap(river, '<f4', 'r').argmax())) if river.exists() else {}); jobs = [[check / 'globe.py', self.a.data, self.a.planet, level, 'ground', out / 'globe.png']]
         for name, i in spots.items(): jobs.append([check / 'map.py', folder, i // (n * n), *(max(0, min(n - 1024, c - 512)) for c in (i % n, i // n % n)), 1024, out / f'{name}.png'])
+        if (folder / 'piece.f32').exists() and level > WIDE: (out / 'joins.json').write_text(subprocess.run([sys.executable, check / 'joins.py', folder], check=True, capture_output=True, text=True).stdout)
         with ThreadPoolExecutor(4) as pool: list(pool.map(lambda j: subprocess.run([sys.executable, *map(str, j)], check=True, capture_output=True), jobs))
         bad = [k for k in ('not_a_number', 'river_loops', 'receivers_out_of_range') if laws.get(k)] + (['rivers_to_ends'] if abs(laws.get('rivers_to_ends', 1) / laws.get('rain_to_rivers', 1) - 1) > 0.01 and 'rivers_to_ends' in laws else [])
-        print(f'check     level {level}: ' + (f'WRONG: {", ".join(f"{k} {laws[k]}" for k in bad)}' if bad else 'numbers, rivers and water are right') + ('; ' + ', '.join(f'{k} {laws[k]:.3g}' for k in ('wet_share', 'land_draining_to_dry_ends', 'land_flowing_uphill') if k in laws)) + f'; pictures in {out}', flush=True)
+        print(f'check     level {level}: ' + (f'WRONG: {", ".join(f"{k} {laws[k]}" for k in bad)}' if bad else 'numbers, rivers and water are right') + ('; ' + ', '.join(f'{k} {laws[k]:.3g}' for k in ('wet_share', 'land_draining_to_dry_ends', 'land_flowing_uphill') if k in laws)) + (f'; joins {(out / "joins.json").read_text().strip()}' if (out / 'joins.json').exists() else '') + f'; pictures in {out}', flush=True)
 
     def go(self):
         for level in sorted({min(WIDE, self.a.level), self.a.level}):
@@ -142,5 +150,5 @@ class World:
             self.look(level)
 
 if __name__ == '__main__':
-    q = argparse.ArgumentParser(); q.add_argument('data'); q.add_argument('planet'); q.add_argument('level', type=int); [q.add_argument(x) for x in ('--hosts', '--key', '--places', '--until')]
+    q = argparse.ArgumentParser(); q.add_argument('data'); q.add_argument('planet'); q.add_argument('level', type=int); [q.add_argument(x) for x in ('--hosts', '--key', '--places', '--rock', '--until')]
     World(q.parse_args()).go()
