@@ -4,7 +4,7 @@ run.py <data> <planet> <level> [--hosts file] [--key file] [--places file] [--ke
 First the whole globe at 7.7 km (level 3), then at <level>. Finer than 1.9 km (level 5): then in pieces of river land, each with all its laws on one VM, which sends back tiles; they are joined in <level>/tiles. A law whose facts do not hold is skipped (worlds.def).
 A law runs again only when its program, its facts or what it reads has changed: sums of all of it are in <level>/laws/<law>.json, with its time and memory.
 A field that several laws change is kept once for each of them, <field>@<law>.f32; <field>.f32 points to the newest. So a law that runs again finds the land as it was before it.
-A law that is too heavy for <level> runs on wider cells, in <data>/wide-<level>. What it made is laid smoothly over the fine cells; of a field that it changed, only the change."""
+A law that is too heavy for <level> runs on wider cells, in <data>/wide-<level>. What it made is laid smoothly over the fine cells, if it is a layer of the tiles; of a field that it changed, only the change."""
 import argparse, hashlib, json, os, pathlib, resource, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from laws import MONTHS, PIECE_LAWS, WINDS, squares
@@ -36,6 +36,7 @@ LAWS = [  # nature's order. {d} data, {p} planet, {l} level, {b} programs
     Law('wind', 'wind', 'blows', ['ground', 'water', 'loose', 'warmth', 'sunlight', 'rain', 'discharge', 'ice', 'grain', 'sorting', 'roundness'] + WINDS, ['sand', 'ground', 'loose', 'grain', 'sorting', 'roundness'] + DRIFT, '{b}/wind {d} {p} {l}', widest=4, changes=['ground', 'loose', 'grain', 'sorting', 'roundness']),
     Law('coasts', 'law_coasts', 'rains', PIECE_LAWS['coasts']['reads'], PIECE_LAWS['coasts']['writes'], '', may_read=PIECE_LAWS['coasts']['may_read'], squares=True),
     Law('plants', 'law_plants', 'life', PIECE_LAWS['plants']['reads'], PIECE_LAWS['plants']['writes'], '', may_read=PIECE_LAWS['plants']['may_read'], squares=True),
+    Law('snow', 'law_snow', 'rains', PIECE_LAWS['snow']['reads'], PIECE_LAWS['snow']['writes'], '', may_read=PIECE_LAWS['snow']['may_read'], squares=True),
     Law('basin', 'law_rivers', 'rains', [f.split('=')[-1] for f in PIECE_LAWS['basin']['goes_on']], PIECE_LAWS['basin']['writes'], '', may_read=[f.split('=')[-1] for f in PIECE_LAWS['basin']['may_read'] + PIECE_LAWS['basin']['beside']], pieces=True, fine='only', files=PIECE_LAWS['basin']['files']),
 ]
 
@@ -50,6 +51,7 @@ class World:
         self.a = a; self.root = pathlib.Path(a.data) / a.planet; self.root.mkdir(parents=True, exist_ok=True); memory = self.root / 'sums.json'; self.known = json.loads(memory.read_text()) if memory.exists() else {}
         said = subprocess.run([BUILD / 'globe', 'facts', a.planet], check=True, capture_output=True, text=True).stdout; self.facts = {k: v == '1' for k, v in (l.split() for l in said.splitlines())}
         line = next(l for l in (HERE.parent / 'worlds.def').read_text().splitlines() if l.startswith(f'WORLD({a.planet.upper()},')); self.line = hashlib.sha256(line.encode()).hexdigest()
+        self.layers = {l.split(',')[1].strip() for l in (HERE.parent / 'state' / 'layers.def').read_text().splitlines() if l.startswith('LAYER(')}
 
     def file(self, level, field): return self.root / str(level) / f'{field}.f32'
     def finest(self, level, field): return next((l for l in range(level, -1, -1) if self.file(l, field).exists()), None)
@@ -61,6 +63,7 @@ class World:
         if key not in self.known: self.known[key] = sha(path)
         return self.known[key]
 
+    def made(self, law, level): return law.writes if level <= law.widest else [f for f in law.writes if f in self.layers]
     def point(self, level, law, fields, name='{}'):
         """Lets each field point to its version of the last law before this one."""
         order = [q.name for q in LAWS]
@@ -70,7 +73,7 @@ class World:
 
     def own(self, level, law):
         """Lets the fields that the law writes point to versions of its own."""
-        for f in law.writes:
+        for f in self.made(law, level):
             link = self.file(level, f); own = link.parent / f'{f}@{law.name}.f32'; own.unlink(missing_ok=True)
             if f in law.changes: subprocess.run(['cp', '--reflink=auto', '--sparse=always', link.resolve(), own], check=True)
             link.unlink(missing_ok=True); link.symlink_to(own.name)
@@ -97,28 +100,29 @@ class World:
             if self.finest(level, f) == at: (here / f'{f}.f32').symlink_to(self.file(at, f).resolve())
         steps = ([globe + ['coarser', wide, p, level, at, *fine]] if fine else []) + ([globe + ['finer', wide, p, at, *far]] if far else []) + [globe + ['copy', wide, p, at, f, f'{f}_before'] for f in law.changes]
         steps += [law.command.format(d=wide, l=at, **words).split()] + [globe + ['change', wide, p, at, level, f'{f}_before', f, f] for f in law.changes]
-        steps += [globe + ['finer', wide, p, level, *(f for f in law.writes if f not in law.changes)]]
+        steps += [globe + ['finer', wide, p, level, *(f for f in self.made(law, level) if f not in law.changes)]]
         return steps, list({here / f'{f}.f32' for f in reads + law.writes} | {here / f'{f}_before.f32' for f in law.changes})
 
     def run(self, law, level):
-        folder = self.root / str(level); (folder / 'laws').mkdir(parents=True, exist_ok=True); mark = folder / 'laws' / f'{law.name}.json'; self.point(level, law, set(law.reads + law.may_read + law.writes))
+        folder = self.root / str(level); (folder / 'laws').mkdir(parents=True, exist_ok=True); mark = folder / 'laws' / f'{law.name}.json'; self.point(level, law, {f for q in LAWS for f in q.writes} | set(law.reads + law.may_read))  # what only later laws made in an earlier run is not there
         reads = law.reads + [f for f in law.may_read if self.finest(level, f) is not None]
         if law.squares:  # what it goes on from, as it was before this law, for the pieces to read while others write
             on = set(PIECE_LAWS[law.name]['goes_on']) | set(law.reads) & set(law.writes); [self.point(l, law, on, '{}@before') for l in range(level + 1)]
         if lost := [f for f in reads if self.finest(level, f) is None]: print(f'{law.name:9} level {level}: left out, no law has made {", ".join(lost[:6])}{" …" if len(lost) > 6 else ""}', flush=True); return
         with ThreadPoolExecutor(8) as pool: sums = dict(zip(reads, pool.map(lambda f: self.sum(self.newest(level, law, f)), reads)))
         sums |= {f: self.sum(self.root / f) for f in law.files}
-        key = hashlib.sha256(json.dumps([sha(BUILD / law.program), self.line, law.command, min(level, law.widest), sums], sort_keys=True).encode()).hexdigest(); mine = [folder / f'{f}@{law.name}.f32' for f in law.writes]
+        key = hashlib.sha256(json.dumps([sha(BUILD / law.program), self.line, law.command, min(level, law.widest), sums], sort_keys=True).encode()).hexdigest(); writes = self.made(law, level); mine = [folder / f'{f}@{law.name}.f32' for f in writes]
         kept = law.name in self.a.keep.split(',')
         if mark.exists() and (kept or json.loads(mark.read_text())['key'] == key) and all(f.exists() for f in mine):
-            for f in law.writes: self.file(level, f).unlink(missing_ok=True); self.file(level, f).symlink_to(f'{f}@{law.name}.f32')
+            for f in writes: self.file(level, f).unlink(missing_ok=True); self.file(level, f).symlink_to(f'{f}@{law.name}.f32')
             print(f'{law.name:9} level {level}: {"kept" if kept else "as before"}', flush=True); return
-        mark.unlink(missing_ok=True); commands, passing = self.commands(law, level, reads); begun_as = folder / 'laws' / f'{law.name}.begun'
-        if (law.pieces or law.squares) and begun_as.exists() and begun_as.read_text() == key:  # stopped half way: the pieces that are done stay
-            for f in law.writes: self.file(level, f).unlink(missing_ok=True); self.file(level, f).symlink_to(f'{f}@{law.name}.f32')
+        mark.unlink(missing_ok=True); commands, passing = self.commands(law, level, reads); begun_as = folder / 'laws' / f'{law.name}.begun'; pieces = folder / f'pieces-{law.name}.txt'
+        if (law.pieces or law.squares) and pieces.exists() and begun_as.exists() and begun_as.read_text() == key:  # stopped half way: the pieces that are done stay
+            for f in writes: self.file(level, f).unlink(missing_ok=True); self.file(level, f).symlink_to(f'{f}@{law.name}.f32')
             commands = commands[-1:]
         else:
             for f in (folder / 'done').glob(f'{law.name}-*.json'): f.unlink()
+            if law.pieces: pieces.unlink(missing_ok=True)  # the program that cuts writes it anew
             self.own(level, law); begun_as.write_text(key)
         begun = time.time(); before = resource.getrusage(resource.RUSAGE_CHILDREN); parts = []
         with open(folder / 'laws' / f'{law.name}.txt', 'w') as out:
@@ -127,9 +131,9 @@ class World:
                 if subprocess.run([str(w) for w in c], stdout=out, stderr=subprocess.STDOUT).returncode: raise SystemExit(f'{law.name} failed, see {out.name}')
                 parts.append([pathlib.Path(str(c[0])).name, round(time.time() - start)])
         for f in passing: f.unlink(missing_ok=True)
-        after = resource.getrusage(resource.RUSAGE_CHILDREN); lost = [f for f, m in zip(law.writes, mine) if not m.exists()]
+        after = resource.getrusage(resource.RUSAGE_CHILDREN); lost = [f for f, m in zip(writes, mine) if not m.exists()]
         if lost: raise SystemExit(f'{law.name} did not write {", ".join(lost)}')
-        with ThreadPoolExecutor(8) as pool: made = dict(zip(law.writes, pool.map(self.sum, mine)))
+        with ThreadPoolExecutor(8) as pool: made = dict(zip(writes, pool.map(self.sum, mine)))
         note = dict(key=key, level=min(level, law.widest), reads=sums, writes=made, seconds=round(time.time() - begun), parts=parts, cpu_seconds=round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime), gigabytes=round(after.ru_maxrss / 1e6, 1), disk_gigabytes=round(sum(m.stat().st_blocks for m in mine) * 512 / 1e9, 1))
         mark.write_text(json.dumps(note, indent=1)); (self.root / 'sums.json').write_text(json.dumps(self.known)); print(f'{law.name:9} level {level}{f" on cells of level {law.widest}" if law.widest < level else ""}: {note["seconds"]} s, {note["cpu_seconds"]} CPU seconds, at most {note["gigabytes"]} GB, {note["disk_gigabytes"]} GB on disk', flush=True)
 
@@ -140,16 +144,19 @@ class World:
         said = subprocess.run([BUILD / 'laws', 'world', self.a.planet, self.a.data, str(level)], check=True, capture_output=True, text=True).stdout; (out / 'laws.json').write_text(said); laws = json.loads(said)
         spots = dict(highest=int(ground.argmax()), random=int(np.random.default_rng(level).choice(np.flatnonzero(ground[::97] > 0))) * 97) | (dict(river=int(np.memmap(river, '<f4', 'r').argmax())) if river.exists() else {}); jobs = [[check / 'globe.py', self.a.data, self.a.planet, level, 'ground', out / 'globe.png']]
         for name, i in spots.items(): jobs.append([check / 'map.py', folder, i // (n * n), *(max(0, min(n - 1024, c - 512)) for c in (i % n, i // n % n)), 1024, out / f'{name}.png'])
-        if (folder / 'piece.f32').exists() and level > WIDE: (out / 'joins.json').write_text(subprocess.run([sys.executable, check / 'joins.py', folder], check=True, capture_output=True, text=True).stdout)
+        fields = [f for f in sorted(self.layers | {f for q in LAWS for f in q.reads + q.may_read}) if (folder / f'{f}.f32').exists()]  # all that a tile shows or another law reads
+        if (folder / 'piece.f32').exists() and level > WIDE: (out / 'joins.json').write_text(subprocess.run([sys.executable, check / 'joins.py', folder, *(f for f in fields if f not in ('piece', 'drains_to', 'rock', 'plant', 'cause', 'cause2'))], check=True, capture_output=True, text=True).stdout)
         with ThreadPoolExecutor(4) as pool: list(pool.map(lambda j: subprocess.run([sys.executable, *map(str, j)], check=True, capture_output=True), jobs))
-        if (out / 'joins.json').exists(): laws['rivers_lost_at_joins'] = joins if (joins := json.loads((out / 'joins.json').read_text())['lost_share']) > 0.001 else 0
+        if (out / 'joins.json').exists(): laws['seams_between_pieces'] = ' and '.join(json.loads((out / 'joins.json').read_text())['seams']); laws['rivers_lost_at_joins'] = joins if (joins := json.loads((out / 'joins.json').read_text())['lost_share']) > 0.001 else 0
         if river.exists() and (folder / 'thirst.f32').exists():
             whole = json.loads(subprocess.run([BUILD / 'whole', self.a.data, self.a.planet, str(level)], check=True, capture_output=True, text=True).stdout); (out / 'whole.json').write_text(json.dumps(whole)); laws['rivers_lost'] = whole['rivers_lost']
-            laws['seam_between_faces'] = max([a for a, b in zip(whole['step_at_face'], whole['step_inside']) if a > 1.3 * b + 1], default=0)
+        cube = subprocess.run([sys.executable, check / 'cube.py', folder, *(f for f in ('ground', 'discharge', 'cover') if (folder / f'{f}.f32').exists())], capture_output=True, text=True); (out / 'cube.jsonl').write_text(cube.stdout); laws['cube_shows'] = ' and '.join(line['field'] for line in map(json.loads, cube.stdout.splitlines()) if line['seam'])
+        edges = subprocess.run([sys.executable, check / 'edges.py', folder, *fields], capture_output=True, text=True); (out / 'edges.jsonl').write_text(edges.stdout + edges.stderr[-500:]); laws['lines_at_cube_edges'] = ' and '.join(json.loads(l)['field'] for l in edges.stdout.splitlines()) or ('check failed' if edges.returncode else '')
         if self.facts['plates']:
             shores = subprocess.run([sys.executable, check / 'shores.py', folder, 'ground'], capture_output=True, text=True); (out / 'shores.json').write_text(shores.stdout); laws['shore_cells_in_combs'] = json.loads(shores.stdout)['fault'] if shores.returncode else 0
-        bad = [k for k in ('rivers_lost', 'shore_cells_in_combs', 'seam_between_faces', 'rivers_lost_at_joins', 'not_a_number', 'river_loops', 'receivers_out_of_range') if laws.get(k)] + (['rivers_to_ends'] if abs(laws.get('rivers_to_ends', 1) / laws.get('rain_to_rivers', 1) - 1) > 0.01 and 'rivers_to_ends' in laws else [])
+        bad = [k for k in ('rivers_lost', 'shore_cells_in_combs', 'cube_shows', 'lines_at_cube_edges', 'seams_between_pieces', 'rivers_lost_at_joins', 'not_a_number', 'river_loops', 'receivers_out_of_range') if laws.get(k)] + (['rivers_to_ends'] if abs(laws.get('rivers_to_ends', 1) / laws.get('rain_to_rivers', 1) - 1) > 0.01 and 'rivers_to_ends' in laws else [])
         print(f'check     level {level}: ' + (f'WRONG: {", ".join(f"{k} {laws[k]}" for k in bad)}' if bad else 'numbers, rivers and water are right') + ('; ' + ', '.join(f'{k} {laws[k]:.3g}' for k in ('wet_share', 'land_draining_to_dry_ends', 'land_flowing_uphill') if k in laws)) + (f'; joins {(out / "joins.json").read_text().strip()}' if (out / 'joins.json').exists() else '') + (f'; whole {(out / "whole.json").read_text()}' if (out / 'whole.json').exists() else '') + f'; pictures in {out}', flush=True)
+        if bad: raise SystemExit(f'level {level} is wrong, nothing finer is made from it')
 
     def join(self, level):
         """Puts the tiles of all pieces together, in <level>/tiles, with the sum of each in <level>/tiles.sums."""

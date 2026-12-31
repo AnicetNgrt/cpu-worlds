@@ -1,7 +1,6 @@
 // Is a globe whole? whole <data> <planet> <level>   One line of JSON. Needs a World that has rivers.
 // rivers_lost: rivers of 1 m3/s or more that end on dry land although their water does not sink or dry up there, or whose next cell carries less than nine tenths of them and is no lake: how many, their m3/s, the worst place (face, x, y).
 // river_mouths: rivers of 1 m3/s or more that reach the sea, and those that end in a lake or a dry basin.
-// step_at_face, step_inside: height from cell to cell in m, across the edges of the cube and beside them: half of all, 95 and 99.9 of 100. The same size means that nobody sees the edge.
 #include <cstdio>
 #include "../world/piece.hpp"
 using namespace cw;
@@ -21,9 +20,5 @@ int main(int argc, char** argv) try {
       lost++, gone += q, mine = std::max(mine, {q, i}); }
 #pragma omp critical
     worst = std::max(worst, mine); }
-  std::vector<float> edge, inside; const int64_t n = g.n;
-  for (int f = 0; f < 6; f++) for (int s = 0; s < 4; s++) for (int64_t a = 0; a < n; a++) { const auto at = [&](int64_t in) { const Cell c = wrap(n, s == 0 ? Cell{f, in, a} : s == 1 ? Cell{f, n - 1 - in, a} : s == 2 ? Cell{f, a, in} : Cell{f, a, n - 1 - in}); return ground[size_t(g.index(c))]; };
-      if (std::min({at(-3), at(-2), at(-1), at(0), at(1), at(2)}) > 0) edge.push_back(std::fabs(at(0) - at(-1))), inside.push_back((std::fabs(at(1) - at(2)) + std::fabs(at(-2) - at(-3))) / 2); }
-  const auto show = [](std::vector<float>& v) { std::ranges::sort(v); std::string r = "["; for (double p : {.5, .95, .999}) { char t[32]; snprintf(t, sizeof t, "%s%.1f", r.size() > 1 ? ", " : "", v.empty() ? 0.0 : double(v[size_t(p * double(v.size() - 1))])); r += t; } return r + "]"; };
-  const Cell c = g.cell(worst.second); printf("{\"rivers_lost\": %lld, \"lost_m3s\": %.0f, \"worst\": [%.0f, %d, %lld, %lld], \"river_mouths\": [%lld, %lld], \"to_sea_m3s\": %.0f, \"to_ends_m3s\": %.0f, \"step_at_face\": %s, \"step_inside\": %s}\n", (long long)lost, gone, double(worst.first), c.face, (long long)c.x, (long long)c.y, (long long)sea, (long long)ends, to_sea, to_ends, show(edge).c_str(), show(inside).c_str());
+  const Cell c = g.cell(worst.second); printf("{\"rivers_lost\": %lld, \"lost_m3s\": %.0f, \"worst\": [%.0f, %d, %lld, %lld], \"river_mouths\": [%lld, %lld], \"to_sea_m3s\": %.0f, \"to_ends_m3s\": %.0f}\n", (long long)lost, gone, double(worst.first), c.face, (long long)c.x, (long long)c.y, (long long)sea, (long long)ends, to_sea, to_ends);
 } catch (const std::exception& e) { return fprintf(stderr, "%s\n", e.what()), 1; }

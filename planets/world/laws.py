@@ -13,11 +13,12 @@ PIECE_LAWS = {
                    writes=['wave_height', 'wave_period', 'tide', 'shore', 'wash', 'beach', 'cliff']),
     'plants': dict(reads=['ground', 'rain', 'warmth'], may_read=['warmth_swing', 'sunlight', 'water', 'wetness', 'shore', 'wash', 'loose', 'grain', 'roundness', 'catchment', 'flow_e', 'flow_n', 'ice'], goes_on=[], squares=True,
                    writes=['plant', 'cover', 'tree_cover', 'plant_height', 'plant_health', 'plant_age', 'soil', 'lichen', 'needle_share', 'shrub_share']),
+    'snow': dict(reads=['ground', 'rain', 'warmth', 'warmth_swing', 'wind_e', 'wind_n', 'wind_turn'], may_read=['water', 'ice'], goes_on=[], squares=True, writes=['snow', 'snow_density', 'snow_age']),
 }
 
 # Finer than 1.9 km all laws of a piece run one after the other on one VM, and only its tiles come back.
 CAUSES = ['warmth', 'warmth_swing', 'rain', 'sunlight', 'wind_e', 'wind_n', 'wind_turn', 'frozen_days', 'evaporation', 'runs_off']  # what fine_climate lays on finer ground
-PIECE_LAWS['basin'] = dict(cut=True, steps=['bedrock', 'start', 'fine_climate', 'runoff', 'rivers', 'later', 'fine_climate', 'coasts', 'plants'],
+PIECE_LAWS['basin'] = dict(cut=True, steps=['bedrock', 'start', 'fine_climate', 'runoff', 'rivers', 'later', 'fine_climate', 'coasts', 'plants', 'snow'],
     files=PIECE_LAWS['bedrock']['files'],
     reads=[], may_read=['live_ground', 'held'],
     goes_on=['climate_ground=ground@start'] + [f'{f}={f}@rivers' for f in ('ground', 'loose', 'grain', 'sorting', 'roundness')] + ['shift_e', 'shift_n', 'river_height', 'drains_to', 'discharge', 'catchment', 'sediment'] + CAUSES,

@@ -62,8 +62,10 @@ void wind(World& w, const WindRules& r) {
 #pragma omp parallel for schedule(static)
   for (int64_t a = 0; a < A; a++) {
     int64_t i = cells[size_t(a)]; V3 d = g.middle(i), east = Grid::east(d), north = Grid::north(d); area[size_t(a)] = g.area(i);
+    const Cell at = g.cell(i); const auto corner = [&](int k) { return direction(at.face, 2.0 * double(at.x + (k % 4 == 0 || k % 4 == 1)) / double(g.n) - 1, 2.0 * double(at.y + (k % 4 == 1 || k % 4 == 2)) / double(g.n) - 1); };  // from the lower one on the side of x, round the cell
     for (int k = 0; k < 4; k++) {
-      int64_t j = g.neighbour(i, 2 * k); V3 way = g.middle(j) - d; double run = length(way), x = dot(way, east) / run, y = dot(way, north) / run, v = std::max(0.0, de[i] * x + dn[i] * y) / (run * g.radius);
+      const V3 one = corner(k), two = corner(k + 1), out = cross(two - one, unit(one + two));  // square to the wall between the two cells and as long as it: the same wall for both, also where the grid bends at the edge of a face, so sand that blows straight on piles up nowhere
+      int64_t j = g.neighbour(i, 2 * k); double run = length(g.middle(j) - d), v = std::max(0.0, dot(east * de[i] + north * dn[i], out)) * g.radius / area[size_t(a)];
       wall[size_t(4 * a + k)] = float(1 / (run * g.radius * WALL)); beyond[size_t(4 * a + k)] = place[size_t(j)]; if (int32_t p = place[size_t(j)]; p >= 0) for (int q = 0; q < 4; q++) if (g.neighbour(j, 2 * q) == i) from[size_t(4 * a + k)] = 4 * p + q;
       speed[size_t(4 * a + k)] = float(v);
     }
