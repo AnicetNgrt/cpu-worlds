@@ -28,9 +28,9 @@ struct Origin {
             if(a*a+b*b+c*c<3.e5*3.e5){reach[count]=float(q[3])+KEEP;to[count++]={float(a),float(b),float(c)};}
         }
     }
-    F free(V p)const{
+    F free(V p,float keep=KEEP,float fade=6000.f)const{      // rock that stands beside a town may come nearer to it than new hills
         F w(1.f);
-        for(int k=0;k<count;k++){V d=V(to[k])-p;w=w*smooth(reach[k],reach[k]+6000.f,sqrtF(dot(d,d)));}
+        for(int k=0;k<count;k++){const float r=reach[k]-KEEP+keep;V d=V(to[k])-p;w=w*smooth(r,r+fade,sqrtF(dot(d,d)));}
         return w;
     }
 };

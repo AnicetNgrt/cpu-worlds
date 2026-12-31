@@ -65,11 +65,11 @@ struct View {
         return sel(range>0.f,footprint*lo(4.f,1.f/sqrtF(hi(facing,1.e-3f))),footprint);
     }
 };
-template<bool shading=true> inline F cut(const Origin& o,V p,V guide,V n,F footprint,const View& view,F dry,F solved,V land,V& slope){   // dry: metres above the nearest standing water
+template<bool shading=true> inline F cut(const Origin& o,V p,V guide,V n,F footprint,const View& view,F dry,F solved,V land,V& slope,V* plain=nullptr){   // dry: metres above the nearest standing water
     V g=guide-n*dot(n,guide);
     F foot=sat((dry-3.f)*(1.f/87.f)),shore=ease(foot);
     F S=sqrtF(dot(g,g)+1.e-8f),steep=lo(S*1.6f,F(1.15f))*smooth(.06f,.34f,S)*o.free(p)*shore*(1.f-solved);
-    F h(0.f);slope=V(0.f);
+    F h(0.f);slope=V(0.f);if(plain)*plain=slope;
     if(!any(steep>0.f))return h;
     V run=g;const F pixel=view.pixel(footprint,p,g);
     for(int k=0;k<GULLIES;k++){
@@ -79,7 +79,7 @@ template<bool shading=true> inline F cut(const Origin& o,V p,V guide,V n,F footp
             side=side*(1.f/sqrtF(dot(side,side)+.0004f));
             // Once all finer channels are below resolution, no later
             // furrow reads this derivative. Keep the mean lifts in order.
-            if constexpr(!shading)if(k==GULLIES-1||!any(pixel<WIDTH[k+1]*NONE)){
+            if constexpr(!shading)if(!plain&&(k==GULLIES-1||!any(pixel<WIDTH[k+1]*NONE))){
                 Cut q=furrows<false>(o.xyz,p,side,WIDTH[k],70+k);
                 h=h+a*(q.value*seen+1.f);
                 continue;
@@ -89,6 +89,7 @@ template<bool shading=true> inline F cut(const Origin& o,V p,V guide,V n,F footp
             h=h+a*(q.value*seen+1.f);slope=slope+d;run=run+d*1.4f;
         }else h=h+a;
     }
+    if(plain)*plain=slope;
     // the fade towards the water has a slope of its own
     if constexpr(shading)slope=slope+land*(h*(6.f/87.f)*foot*(1.f-foot)/hi(shore,1.e-3f));
     return h;

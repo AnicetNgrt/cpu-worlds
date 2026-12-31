@@ -15,7 +15,7 @@ inline constexpr Def DEFS[] = {
 #undef LAYER
 };
 constexpr int number(std::string_view name) { for (const Def& d : DEFS) if (d.name == name) return d.number; return -1; }
-// bed_start (8) is left out until the rock faces are good: without it land-rock.hpp draws none. To work on them, put it back.
+// bed_start (8) is left out until its walls are judged: without it rock-walls.hpp draws none on this map. To work on them, put it back.
 inline constexpr int CARRIED[] = {1, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 25, 32, 33, 36, 40, 41, 42, 50, 51, 52, 53, 54, 58, 60, 61, 63, 65, 66, 67, 68, 69, 91, 93, 94, 95, 96, 97, 98};  // a layer comes in with the first line of the game that reads it
 inline const Def& def(int number) { return *std::find_if(std::begin(DEFS), std::end(DEFS), [&](const Def& d) { return d.number == number; }); }
 template <class T> std::vector<T> load(const std::string& path) {

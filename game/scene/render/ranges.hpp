@@ -22,6 +22,7 @@
 // shape from orbit to the foot. No camera, distance or time enters here.
 // Outside a range and without PERI_RANGES nothing changes at all.
 namespace peri::ranges {
+constexpr uint32_t ICED=2;      // land cut by ice
 struct Range {
     int body=-1,n=0,levels=0,start[14]{};
     double cell=0,quant=0,c[3]{},e[3]{},f[3]{},half=0,cosine=0;
@@ -75,6 +76,7 @@ struct Map {
             q.half=.5*q.n*q.cell;
             std::memcpy(&q.beds,r+26,4);q.kind=r[27];
             if(!(q.beds>=0.f&&q.beds<=1.f))throw std::runtime_error("PERI_RANGES bad beds");
+            if(q.body==0&&q.kind!=ICED)q.beds=0.f;      // the walls of all other land are the work of rock-walls.hpp
             list.push_back(q);
         }
     }
@@ -327,18 +329,6 @@ template<bool gradient> inline Weather skin(F U,F V0,F Z,F aperture,F area,float
     if(any(aperture<.16f))sample(-13.5f,39.f,-3.f,-2.5f,2.f,48.f,.27f,1.f-sediment);
     return out;
 }
-inline Vec skinA(){return {.8125f,-.5f,.296875f};}
-inline Vec skinB(){return {.21875f,.75f,.625f};}
-inline Phase originAt(double x,double y,double z){
-    const auto project=[&](Vec r){return x*r.x+y*r.y+z*r.z;};
-    return Phase::root(project(skinA()),project(skinB()),0.);
-}
-template<bool gradient> inline Weather exposed(const Phase& base,V p,F above,F aperture,F area){
-    if(!any((aperture<.24f)&(area>.00001f)))return {};
-    const F U=(base.u+float(base.iu&511))+dot(p,V(skinA()));
-    const F W=(base.v+float(base.iv&511))+dot(p,V(skinB()));
-    return skin<gradient>(U,W,above,aperture,area,.45f);
-}
 inline F strength(I id,int salt){
     return toF(shr(hash(addi(id,ivec(salt))),9))*(1.f/8388608.f);
 }
@@ -434,12 +424,41 @@ inline double contact(double x,double y,double z,double steep,int kind,int body)
 }
 }
 
+// Water cuts a wall into buttresses and the clefts between them, in four sizes. The solved land knows none of them, its cells are too wide.
+// Each point of the wall is read a little further down the slope, by as much as the rock there has gone. So a cleft runs upright from the foot to the edge, the edge keeps its height and only its line changes.
+constexpr int CLEFTS=4;constexpr float CLEFT[CLEFTS]={210.f,74.f,26.f,9.f},BACK[CLEFTS]={.17f,.16f,.16f,.11f};      // metres from buttress to buttress; how far a cleft reaches back for that width
+constexpr double BROAD=30.;      // metres: the slope over this width says how steep the wall is and where up is; it runs on unbroken over the edge
+struct Cleft {F back=0.f,du=0.f,dv=0.f;};      // metres that the rock stands back from the old wall, zero or less, and how that changes along u and v
+struct Cells {int u[CLEFTS],v[CLEFTS];float ru[CLEFTS],rv[CLEFTS];void init(double U,double V){for(int k=0;k<CLEFTS;k++){const double a=U/CLEFT[k],b=V/CLEFT[k];u[k]=int(std::floor(a));v[k]=int(std::floor(b));ru[k]=float(a-std::floor(a));rv[k]=float(b-std::floor(b));}}};
+inline bool cloven(const Range& q){return q.body==0&&q.kind!=ICED;}
+inline int broad(const Range& q){int l=0;while(l<q.levels-1&&q.cell*double(1<<l)<BROAD)l++;return l;}
+inline F uphill(F gu,F gv,F& eu,F& ev){const F g=sqrtF(gu*gu+gv*gv+1.e-8f);eu=gu*(1.f/g);ev=gv*(1.f/g);const F t=sat((g-.85f)*(1.f/.55f));return t*t*(3.f-2.f*t);}      // how much of a wall it is
+template<bool grad> inline Cleft cleft(const Cells& at,F du,F dv,F footprint){
+    Cleft out;
+    for(int k=0;k<CLEFTS;k++){
+        const float w=CLEFT[k],inv=1.f/w;const F s=sat((w*.30f-footprint)*(1.f/(w*.21f))),seen=s*s*(3.f-2.f*s);if(!any(seen>0.f)){out.back=out.back-w*(.38f*BACK[k]);continue;}
+        const F x=du*inv+at.ru[k],y=dv*inv+at.rv[k],i=floorF(x),j=floorF(y),a=x-i,b=y-j,p=a*a*(3.f-2.f*a),q=b*b*(3.f-2.f*b);const I I0=addi(toI(i),ivec(at.u[k])),J0=addi(toI(j),ivec(at.v[k]));
+        const auto corner=[&](int m,int n){return toF(shr(hash(addi(addi(muli(addi(I0,ivec(m)),0x1f123bb5),muli(addi(J0,ivec(n)),0x5a3b9c71)),ivec(k*0x3d4d51cb+911))),9))*(2.f/8388608.f)-1.f;};
+        const F c00=corner(0,0),c10=corner(1,0),c01=corner(0,1),c11=corner(1,1),low=c00+(c10-c00)*p,high=c01+(c11-c01)*p,n=(low+(high-low)*q)*2.2f,r=lo(F(1.f),sqrtF(n*n+.05f));
+        const F deep=seen*(w*BACK[k]);out.back=out.back+deep*(r*(2.f-r)-.62f)-w*(.38f*BACK[k]);      // a cleft is narrow, the buttress between two is broad; nothing stands out before the old wall
+        if constexpr(grad){const F t=deep*(2.f*(1.f-r))*(n*(1.f/r)*(2.2f*inv));out.du=out.du+t*((c10-c00)+((c11-c01)-(c10-c00))*q)*(6.f*a*(1.f-a));out.dv=out.dv+t*(high-low)*(6.f*b*(1.f-b));}
+    }
+    return out;
+}
+// The place on the solved land that stands at u, v (cells of the finest level).
+inline float shifted(const Range& q,double& u,double& v){      // returns how much of a wall stands there
+    if(!cloven(q))return 0.f;const int l=broad(q),n=q.n>>l;const double s=1./double(1<<l),U=(u+.5)*s-.5,V=(v+.5)*s-.5,i=std::floor(U),j=std::floor(V);if(i<1||j<1||i>n-3||j>n-3)return 0.f;
+    double a[4],b[4],da[4],db[4],gu=0,gv=0;weights(U-i,a);weights(V-j,b);for(int k=0;k<2;k++){const double t=k?V-j:U-i,w=1-t;double* d=k?db:da;d[0]=-.5*w*w;d[3]=.5*t*t;d[1]=1.5*t*t-2*t;d[2]=-d[0]-d[1]-d[3];}
+    const int16_t* p=q.data+q.start[l]+(size_t(j)-1)*n+size_t(i)-1;for(int m=0;m<4;m++)for(int k=0;k<4;k++){gu+=da[k]*b[m]*p[size_t(m)*n+k];gv+=a[k]*db[m]*p[size_t(m)*n+k];}
+    const double k0=q.quant*s/q.cell;F eu,ev;const F wall=uphill(F(float(gu*k0)),F(float(gv*k0)),eu,ev);if(!(wall.v[0]>0.f))return 0.f;
+    Cells at;at.init((u+.5)*q.cell-q.half,(v+.5)*q.cell-q.half);const F back=cleft<false>(at,F(0.f),F(0.f),F(0.f)).back*wall;u+=double((back*eu).v[0])/q.cell;v+=double((back*ev).v[0])/q.cell;return wall.v[0];
+}
 // The contact in double precision, on the finest level.
 IN_FRAME double height(const Range& q,double x,double y,double z,bool broken=true)
 #ifdef PART_FRAME
 {      // broken: with the blocks and cracks of its walls
     if(x*q.c[0]+y*q.c[1]+z*q.c[2]<=0)return 0.;
-    double u=(x*q.e[0]+y*q.e[1]+z*q.e[2]+q.half)/q.cell-.5,v=(x*q.f[0]+y*q.f[1]+z*q.f[2]+q.half)/q.cell-.5;
+    double u=(x*q.e[0]+y*q.e[1]+z*q.e[2]+q.half)/q.cell-.5,v=(x*q.f[0]+y*q.f[1]+z*q.f[2]+q.half)/q.cell-.5;if(broken)shifted(q,u,v);
     double i=std::floor(u),j=std::floor(v);
     if(i<1||j<1||i>q.n-3||j>q.n-3)return 0.;
     double a[4],b[4],s=0;
@@ -449,7 +468,7 @@ IN_FRAME double height(const Range& q,double x,double y,double z,bool broken=tru
     s*=q.quant;
     // A missing large-scale bedding coefficient describes the mapped
     // horizon. The exposed face still breaks up under wetting and load.
-    const bool section=broken&&q.body==0&&!(q.beds>0.f);
+    const bool section=broken&&q.body==0&&q.kind==ICED&&!(q.beds>0.f);
     if(!(q.beds>0.f)&&!section)return s;
     double da[4],db[4],gu=0,gv=0;
     for(int k=0;k<2;k++){double t=k?v-j:u-i,w=1-t,*d=k?db:da;d[0]=-.5*w*w;d[3]=.5*t*t;d[1]=1.5*t*t-2*t;d[2]=-d[0]-d[1]-d[3];}
@@ -476,6 +495,25 @@ IN_FRAME double height(const Range& q,double x,double y,double z,bool broken=tru
 #else
 ;
 #endif
+// The solved land without beds, joints and clefts: its slope, metres for a metre, and where it is steep half the height of its walls.
+template<class T,class W> struct Lie {W slope;T half;};
+inline F half(F wall,F g2){return (10.f+50.f*wall)*smooth(.25f,.80f,g2);}
+inline Lie<float,Vec> lie(int body,double x,double y,double z){
+    double s[3]{},high=0;
+    seek(body,x,y,z,0.,[&](const Range& q){
+        if(x*q.c[0]+y*q.c[1]+z*q.c[2]<=0)return false;
+        double u=(x*q.e[0]+y*q.e[1]+z*q.e[2]+q.half)/q.cell-.5,v=(x*q.f[0]+y*q.f[1]+z*q.f[2]+q.half)/q.cell-.5;const float steep=shifted(q,u,v);const double i=std::floor(u),j=std::floor(v);
+        if(i<1||j<1||i>q.n-3||j>q.n-3)return false;
+        double a[4],b[4],da[4],db[4],gu=0,gv=0;weights(u-i,a);weights(v-j,b);
+        for(int k=0;k<2;k++){const double t=k?v-j:u-i,w=1-t;double* d=k?db:da;d[0]=-.5*w*w;d[3]=.5*t*t;d[1]=1.5*t*t-2*t;d[2]=-d[0]-d[1]-d[3];}
+        const int16_t* p=q.data+(size_t(j)-1)*q.n+size_t(i)-1;
+        for(int m=0;m<4;m++)for(int k=0;k<4;k++){gu+=da[k]*b[m]*p[size_t(m)*q.n+k];gv+=a[k]*db[m]*p[size_t(m)*q.n+k];}
+        const double k0=q.quant/q.cell,g=std::hypot(gu,gv)*k0;for(int k=0;k<3;k++)s[k]+=(q.e[k]*gu+q.f[k]*gv)*k0;
+        high+=half(F(steep),F(float(g*g))).v[0];
+        return false;
+    });
+    return {{float(s[0]),float(s[1]),float(s[2])},float(high)};
+}
 inline double height(int body,double x,double y,double z){
     double s=0;
     seek(body,x,y,z,0.,[&](const Range& q){s+=height(q,x,y,z);return false;});
@@ -483,11 +521,11 @@ inline double height(int body,double x,double y,double z){
 }
 // How far inside the solved squares a point lies: 0 outside, 1 from 3 km inside the edge. Other rules of relief stay out there.
 constexpr double INNER=3000;
-constexpr uint32_t REFINED=3;      // land worked out anew by rivers and slopes, planets/live/squares.cpp
-inline double inside(int body,double x,double y,double z,bool refined=false){      // refined: only land of that kind
+constexpr int ANY=-1;constexpr uint32_t REFINED=3;      // land worked out anew by rivers and slopes, planets/live/squares.cpp
+inline double inside(int body,double x,double y,double z,int only=ANY){      // only: land of that kind
     double out=1;
     seek(body,x,y,z,0.,[&](const Range& q){
-        if((refined&&q.kind!=REFINED)||x*q.c[0]+y*q.c[1]+z*q.c[2]<=0.)return false;
+        if((only!=ANY&&int(q.kind)!=only)||x*q.c[0]+y*q.c[1]+z*q.c[2]<=0.)return false;
         const double u=x*q.e[0]+y*q.e[1]+z*q.e[2],v=x*q.f[0]+y*q.f[1]+z*q.f[2];
         const double t=std::min(1.,std::max(0.,(q.half-std::max(std::abs(u),std::abs(v)))/INNER));
         out*=1-t*t*(3-2*t);
@@ -517,7 +555,7 @@ inline bool covers(int body,double x,double y,double z,double reach,bool refined
 }
 // One eye (or one probe) and the packets of rays around it.
 struct Origin {
-    struct Local {scarp::Phase scarp{};const Range* q=nullptr;float bi[14],bj[14],fu[14],fv[14],inv[14];float reference=0,offset=0,reach2=0,ou=0,ov=0,bed[BEDS],fold[FOLDS],more[2],joint[JOINTS],slow[JOINTS],rung[JOINTS];int block[JOINTS],step[JOINTS];Vec e,f;};
+    struct Local {scarp::Phase scarp{};Cells cells{};int broad=0;const Range* q=nullptr;float bi[14],bj[14],fu[14],fv[14],inv[14];float reference=0,offset=0,reach2=0,ou=0,ov=0,bed[BEDS],fold[FOLDS],more[2],joint[JOINTS],slow[JOINTS],rung[JOINTS];int block[JOINTS],step[JOINTS];Vec e,f;};
     static constexpr int MOST=8;        // squares one eye works with: the nearest of the visible half of the planet
     Local near_[MOST];
     // Use all rows from the spatial directory if they cannot fit inline.
@@ -528,7 +566,7 @@ struct Origin {
         static const std::vector<Local> packed=[]{
             std::vector<Local> out(active.list.size());
             for(size_t i=0;i<out.size();++i){
-                Local& a=out[i];const Range& q=active.list[i];a.q=&q;
+                Local& a=out[i];const Range& q=active.list[i];a.q=&q;a.cells.init(0,0);a.broad=ranges::broad(q);
                 for(int l=0;l<q.levels;++l){
                     const double inv=1./(q.cell*double(1<<l)),b=q.half*inv-.5;
                     a.bi[l]=a.bj[l]=float(std::floor(b));
@@ -640,7 +678,7 @@ struct Origin {
                 a.block[k]=int(std::floor(t))&63;a.joint[k]=float(part(t));a.slow[k]=float(part((v*JC[k]-u*JS[k])*(1./SPAN[k]*SLOW)));
             }
             a.e={float(q.e[0]),float(q.e[1]),float(q.e[2])};a.f={float(q.f[0]),float(q.f[1]),float(q.f[2])};
-            a.ou=float(u);a.ov=float(v);
+            a.ou=float(u);a.ov=float(v);a.cells.init(u,v);a.broad=ranges::broad(q);
             const double away=std::max(std::abs(u),std::abs(v))-q.half;
             a.reach2=away>4*q.cell?float((away-2*q.cell)*(away-2*q.cell)):0.f;
         }
@@ -740,17 +778,18 @@ struct Origin {
     static I mull(I a,I b){return _mm512_mullo_epi32(a,b);}
 #endif
     // The same measure as inside() above, for the points of a packet.
-    F inside(V p,bool refined=false)const{
-        F out(1.f);
+    struct Cover {F any=0.f,iced=0.f,refined=0.f;};      // of any kind, of the kind that ice wore, of the kind that rivers worked out anew
+    Cover inside(V p)const{
+        F any_(1.f),iced(1.f),refined(1.f);
         each(p,[&](const Local& a,F du,F dv){
-            if(refined&&a.q->kind!=REFINED)return;
             F u=absF(F(a.ou)+du),v=absF(F(a.ov)+dv);
-            out=out*(1.f-ease(sat((F(float(a.q->half))-hi(u,v))*float(1/INNER))));
+            const F out=1.f-ease(sat((F(float(a.q->half))-hi(u,v))*float(1/INNER)));
+            any_=any_*out;if(a.q->kind==ICED)iced=iced*out;if(a.q->kind==REFINED)refined=refined*out;
         });
-        return 1.f-out;
+        return {1.f-any_,1.f-iced,1.f-refined};
     }
     // Change of height from the eye's foot to p, and its slope.
-    template<bool grad> void add(V p,F footprint,F& layer,V& slope,F* hidden=nullptr)const{
+    template<bool grad> void add(V p,F footprint,F& layer,V& slope,F* hidden=nullptr,Lie<F,V>* plain=nullptr)const{      // plain: as lie(), also where no slope is asked for
         if(nearby)layer=layer-F(float(rise));
         each(p,[&](const Local& a,F du,F dv){
             const Range& q=*a.q;
@@ -768,9 +807,11 @@ struct Origin {
             // has retired. Only the bed waves end at .6 * BED[0].
             const bool blocks=jointed&&q.kind==2&&q.beds>0.f;
             const bool beds=q.beds>0.f&&(blocks||any(footprint<BED[0]*.6f));
-            const bool skin=q.body==0&&!(q.beds>0.f)&&any(footprint<1.6f);
-            const bool normal=beds||skin;
+            const bool skin=q.body==0&&q.kind==ICED&&!(q.beds>0.f)&&any(footprint<1.6f);
+            const bool normal=beds||skin||plain;
             F twist[3]={0.f,0.f,0.f};F* const bend2=grad&&jointed&&q.kind==2?twist:nullptr;
+            Cleft cut;F eu(0.f),ev(0.f),wall(0.f);
+            if(cloven(q)&&any(footprint<CLEFT[0]*.30f)){F bu,bv;(void)level<true>(a,F(float(a.broad)),du,dv,bu,bv);wall=uphill(bu,bv,eu,ev);if(any(wall>0.f)){cut=cleft<grad>(a.cells,du,dv,footprint);eu=eu*wall;ev=ev*wall;du=du+eu*cut.back;dv=dv+ev*cut.back;}}
             F gu=0,gv=0,h=normal?level<true>(a,l,du,dv,gu,gv,bend2):level<grad>(a,l,du,dv,gu,gv);
             // The slip shifts a whole bed by up to 45 m. A threshold
             // applied to the blended slope can abruptly switch it on.
@@ -784,6 +825,10 @@ struct Origin {
                 h=h+(b-h)*part;
                 gu=gu+(hu-gu)*part;gv=gv+(hv-gv)*part;
             }
+            if(plain){
+                plain->slope=plain->slope+V(a.e)*gu+V(a.f)*gv;plain->half=plain->half+half(wall,gu*gu+gv*gv);
+            }
+            if constexpr(grad){const F along=gu*eu+gv*ev;gu=gu+along*cut.du;gv=gv+along*cut.dv;}
             if(beds){
                 F g=F(q.beds)*gate(gu*gu+gv*gv);
                 const F exposure=F(q.beds)*sheer(gu*gu+gv*gv);

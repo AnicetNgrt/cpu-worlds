@@ -157,7 +157,6 @@ inline void borrow(Intersection& hit,V& d){
 #include "snow.hpp"
 #include "canyon-strata.hpp"
 #include "cut-earth.hpp"
-#include "wall-beds.hpp"
 #include "ranges-trees.hpp"
 #include "alpine.hpp"
 #include "brook.hpp"
@@ -1135,41 +1134,13 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                     pattern.gain=gain;pattern.slope=pattern.slope-tilt;}
                 if(landcover::on()){const F ownKinds=volcano::enabled()&&frame.solved.count?soilKinds*volcano::wild(frame.solved,hit.dp,footprint):soilKinds;pattern.gain=mix(gainToday,pattern.gain,ownKinds);pattern.slope=mix(slopeToday,pattern.slope,ownKinds);}
                 if(!landcover::on()&&canyonstrata::on()){const F part=shareHere();if(any(part>0.f)){landcover9::Bed bedding;const bool bedded=canyonstrata::bed(frame,bedding);const auto o=landcover9::broken(frame,s,column,n,hit.dp,sqrtF(pixelMeters*footprint),k,part,canyonstrata::struck(frame,h,d,hit.t)-h,bedded?&bedding:nullptr);pattern.gain=mix(pattern.gain,landcover9::calm(pattern.gain,pixelMeters)*hi(o.light,mix(F(.90f),F(.66f),sat(visibility))),part);pattern.slope=pattern.slope-o.tilt*part;}}
-                if(canyonstrata::on()){
-                    V fall=s.bedGradient-n*dot(n,s.bedGradient);const F S=len(fall);F part=sat(column.rock)*smooth(.50f,.95f,S);
-                    if(any(part>.01f)){
-                        const F wide=sqrtF(pixelMeters*footprint),high=wide*lo(S+.05f,F(1.f));part=part*shareHere();
-                        if(any(part>.01f)){
-                            const V solid=hit.dp+n*(s.raw-frame.low+canyonstrata::struck(frame,h,d,hit.t)-h);
-                            // Joints stand upright: their planes hold the local vertical, whatever the place on the planet.
-                            double one[3]={.81,-.31,.50},two[3]={-.22,.85,.48};
-                            for(const auto& q:ranges::active.list){if(q.kind!=1||q.body!=frame.id)continue;const auto& x=frame.crust.xyz;if(x[0]*q.c[0]+x[1]*q.c[1]+x[2]*q.c[2]<=0)continue;for(int a=0;a<3;a++){one[a]=.88*q.e[a]+.47*q.f[a];two[a]=-.36*q.e[a]+.93*q.f[a];}break;}
-                            // No joint runs as straight as a ruler: the rock is read a little to the side, more over metres, less over hands.
-                            const V climb=fall*(1.f/hi(S,.05f)),across=cross(n,climb);      // n is the local vertical here: climb points up the slope, across runs level along the wall
-                            auto square=[&](const double (&q)[3]){return smooth(.80f,.94f,absF(dot(across,V(Vec{float(q[0]),float(q[1]),float(q[2])}))))*smooth(1.0f,2.0f,S);};
-                            const F onA=square(one),onB=square(two);
-                            const F along=canyonstrata::struck(frame,h,d,hit.t)-7790.f+canyonstrata::sway(frame,hit.dp,wide),jump=1.3f*landcover9::beds(along,6.3f,179,high)+.5f*landcover9::beds(along,1.9f,180,high);
-                            const bool split=any(onA+onB>0.f);const landcover9::Block none{F(0.f),F(0.f),F(0.f)};
-                            const F stray=!split?F(0.f):.30f*landcover9::field(frame,solid,6.1,111,wide)+.11f*landcover9::field(frame,solid,1.3,112,wide)+.04f*landcover9::field(frame,solid,.31,113,wide)+jump;
-                            const V rough=solid+V(Vec{float(one[0]+two[0]),float(one[1]+two[1]),float(one[2]+two[2])})*stray;
-                            const F agape=!split?F(0.f):.45f+1.1f*smooth(-.45f,.45f,landcover9::field(frame,solid,3.4,120,wide));const auto wideA=!any(onA>0.f)?none:landcover9::block(frame,rough,one,13.,97,wide,agape),wideB=!any(onB>0.f)?none:landcover9::block(frame,rough,two,19.,98,wide,agape),nearA=!any(onA>0.f)?none:landcover9::block(frame,rough,one,2.9,99,wide,agape),nearB=!any(onB>0.f)?none:landcover9::block(frame,rough,two,4.3,100,wide,agape);
-                            // An upright plane leaves an upright line only on a steep wall that it meets square on; elsewhere its line runs slanting across the slope and two sets cross like scratches. So each wall shows the one set that splits it.
-                            // Beds lie level; only from block to block they stand a little higher or lower.
-                            const F z=canyonstrata::struck(frame,h,d,hit.t)-7790.f+.16f*(onA*wideA.own+onB*wideB.own)+.05f*(onA*nearA.own+onB*nearB.own);
-                            // A ledge runs on for some tens of metres, then it has broken off or lies under dust.
-                            const F lastA=.30f+.85f*smooth(-.35f,.45f,landcover9::field(frame,solid,71.,114,wide)),lastB=.15f+1.05f*smooth(-.25f,.45f,landcover9::field(frame,solid,17.,115,wide));
-                            const F bedA=landcover9::beds(z,6.3f,93,high),bedB=landcover9::beds(z,1.9f,94,high);auto ledge=[&](const F& here,float metres,int salt){return here-landcover9::beds(z+.16f*metres,metres,salt,high);};
-                            const F big=ledge(bedA,6.3f,93)*(1.f+.45f*(onA*wideA.own+onB*wideB.own)),step=.20f*big*lastA;const auto shelves=wallbeds::ledges(frame,solid,z+canyonstrata::sway(frame,hit.dp,wide),wide,high);
-                            // A joint belongs to the strong bed it splits and ends at the soft one above and below.
-                            const F strong=smooth(-.25f,.20f,bedA),firm=smooth(-.10f,.35f,bedB),many=!split?F(0.f):smooth(-.20f,.45f,landcover9::field(frame,solid,41.,96,wide));
-                            const F depth=!split?F(0.f):.35f+.75f*smooth(-.40f,.40f,landcover9::field(frame,solid,8.3,116,wide)),massive=!split?F(0.f):smooth(-.35f,.45f,landcover9::beds(z+canyonstrata::sway(frame,hit.dp,wide),27.f,148,high)),few=1.35f-.95f*massive,gap=depth*hi(1.05f*strong*(.25f+.75f*massive)*hi(onA*wideA.gap,onB*wideB.gap),.60f*many*firm*few*hi(onA*nearA.gap,onB*nearB.gap));
-                            const V upwall=(climb+n*S)*(1.f/sqrtF(1.f+S*S));auto way=[&](const double (&q)[3]){return sel(dot(across,V(Vec{float(q[0]),float(q[1]),float(q[2])}))>0.f,F(1.f),F(-1.f));};
-                            const F flank=depth*(onA*way(one)*(strong*(.25f+.75f*massive)*wideA.flank+.7f*many*firm*few*nearA.flank)+onB*way(two)*(strong*(.25f+.75f*massive)*wideB.flank+.7f*many*firm*few*nearB.flank));
-                            pattern.slope=pattern.slope+upwall*(part*(.60f*big*lastA+shelves.tilt))-across*(part*.95f*lo(F(1.f),hi(F(-1.f),flank)));
-                            const F light=lo(F(1.40f),hi(F(.55f),1.f+part*step))*(1.f-.34f*part*gap)*mix(F(1.f),shelves.light,part);
-                            if(coupled)pattern.gain=pattern.gain*light;else background=background*light;
-                        }
-                    }
+                if(any(s.wall.wall+s.wall.talus>.01f)){
+                    // Bare rock, by the shape that rock-walls.hpp gave it: hard beds pale, soft ones dark, little light in cracks. Water that runs over the edge leaves dark streaks straight down: the point under a wall is the same from its top to its foot.
+                    const F wide=sqrtF(pixelMeters*footprint),stands=hi(s.wall.wall*sat(column.rock),s.wall.talus*sat(1.f-column.grass-column.frost));const auto at=[&](double metres,int salt){return landcover9::field(frame,hit.dp,metres,salt,wide);};
+                    const F streak=smooth(.05f,.60f,.55f*at(7.3,190)+.45f*at(2.1,191)+.35f*at(.6,192)+.25f*at(61.,193))*smooth(1.1f,2.2f,slope);
+                    const F light=(1.f+stands*(.24f*lo(F(1.f),hi(F(-1.f),s.wall.bed))-.24f*streak))*(1.f-.55f*stands*s.wall.pit);
+                    pattern.gain=mix(pattern.gain,gainToday,stands);pattern.slope=mix(pattern.slope,slopeToday*.35f,stands);      // the plates and crumbs of level ground do not lie on a wall
+                    if(coupled)pattern.gain=pattern.gain*light;else background=background*light;
                 }
                 if(relief){column.grass=archive->grass;column.sward=archive->sward;column.rock=archive->relief.rock;column.soilCover=archive->relief.soilCover;}
                 if(cutWall&&!relief){const F w=cutFace.share;pattern.gain=mix(pattern.gain,V(cutFace.light,cutFace.light,cutFace.light),w);pattern.slope=mix(pattern.slope,cutFace.tilt,w);pattern.cavity=pattern.cavity*(1.f-w);if(!coupled)background=mix(background,parent*cutFace.light,w);}
@@ -1448,27 +1419,6 @@ IN_GROUND V material(const Frame& frame,const Intersection& hit,V d,F pixel,F ti
                         fieldStone::lay(frame,hit,pixelMeters,footprint,h,coupled?hi(sea.wet,coat.damp):F(coat.damp),
                                         roomToRoot,resolved,contactNormal,column,snowHere,soil);
                     if(wetEdge()&&coupled)receiver=receiver*mix(V(1),V(.80f,.79f,.80f),smooth(.4f,1.f,sea.wet));      // soaked ground is less than half as bright as dry ground
-                    if(id==0&&!waterOnly&&canyonstrata::on()&&any((column.rock>.32f)&(resolved>0.f))){
-                        // roomToRoot already excludes worked town soil per ray.
-                        // A neighbouring ray may see paving in the same packet.
-                        const F wetRock=coupled?hi(sea.wet,coat.damp):F(coat.damp);
-                        F open=mask(shareHere()*sat(resolved)*sat(roomToRoot)*sat(shore)
-                             *smooth(.32f,.78f,column.rock)*smooth(.10f,.012f,wetRock)
-                             *sat(1.f-soil.slab-bareSand-seaRock-s.coral)
-                             *sat(1.f-snowHere-column.frost-column.trees-column.grass)
-                             *sat(1.f-s.riverWet-s.riverCover-s.jet-s.inundation),hit.cutDown<0.f);
-                        if(volcano::enabled())open=open*sat(1.f-volcano::openRock);
-                        if(any(open>0.f)){
-                            const auto face=canyonstrata::breaks(frame,hit,d,contactNormal,h,pixelMeters,sqrtF(pixelMeters*footprint),open);
-                            soil.rind=face.rind;
-                            // Both the exposed film and the column behind it
-                            // receive the same fractional change in power.
-                            const F power=1.f+face.pigment;
-                            pattern.gain=pattern.gain*sqrtF(power);
-                            soil.mineral=sel(face.rind>0.f,foliage::saturate(soil.mineral*power),soil.mineral);
-                            pattern.slope=pattern.slope-face.slope;
-                        }
-                    }
                     // The relief of bare steep rock turns the light in full, at every distance; the softening in seedbedLight is for soil and turf.
                     if(id==0&&!waterOnly&&!mine.any){
                         const F full=smooth(.60f,1.10f,slope)*smooth(.15f,.60f,column.rock)*(1.f-snowHere);
