@@ -87,7 +87,7 @@ Not known, fewer than 3 fitting photographs: woods, flat coasts, Vesper and Glac
 | Lava lakes and glowing cracks | melt that turns over | o | n | n | n | n | o | plates near the eye are smooth, without the wrinkles of a real skin |
 | Sulphur plains and frost | gas settles by temperature | n | o | o | o | o | o | camouflage of round blobs from 300 km |
 | Ash dunes | dense gas moves ash | - | - | - | - | - | - | does not exist yet |
-| Ash and gas clouds | plumes in heavy air | o | o | o | o | o | o | the same dark smoke ball again and again, floating |
+| Ash and gas clouds | plumes in heavy air | o | o | o | o | o | o | the dark side of a plume is flat, without billows; from a crater's foot the trail behind it is a brown veil |
 
 ## Aurelia: gas, with rings
 

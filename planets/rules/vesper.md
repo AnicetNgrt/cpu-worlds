@@ -182,6 +182,13 @@ Drawn from the live ground itself, no map: [`lakes.hpp`](../../game/scene/render
 - Crust forms where melt wells up on one side, drifts across as plates that grow colder and larger, and sinks at the other side. Gas breaks through there.
 - Lava streams end at a pit; no loose rock lies in one, and no small vent stands in one. Its own vent gives only thin gas.
 
+## Smoke over a mouth (Vesper and Pelagos)
+
+- Hot gas and ash rise, take in air and bend with the wind, until the air around is as light. There the ash spreads: radius³ = first radius³ + 3 λ N Q t² / 2π (Q what the column brings, N how firmly the air is layered, λ = 0.2).
+- From there it goes with the wind, for 12 times as long as it needed to rise. It is drawn in pieces; pieces twice as long take over once one has spread as wide as the wind carries it before the next.
+- Fine grains stay up, coarse ones sink out in a veil. Grains also clump: after time t, 1 / (1 + (t / 1.4 T)^1.5) of the ash is left, with T the time of the rise.
+- The melt lights the smoke from below. Light falls with the square of the distance, and the ash between takes yellow before red.
+
 ## How it is checked
 
 - `make lava-check` pours the same lava on slopes turned to six angles. It must run straight down (at most 2.8° off), equally far (within 2%, with cells of 125 m or 250 m), and no lava may get lost (under 0.01%).

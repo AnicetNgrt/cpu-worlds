@@ -20,11 +20,12 @@
         F pass;
         void clear(){hits.clear();pass=1;}
         void accept(Accumulator& group){
-            F tau=group.tau;
+            // What dims the view by less than a thirtieth is not worth its way through the weather. Sparks shine however thin they are.
+            F tau=sel(hi(group.sparks.x,hi(group.sparks.y,group.sparks.z))>0.f,group.tau,hi(0.f,group.tau-.030f));
             if(!any(tau>0.f))return;
             F tr=sq(transmit(.5f*tau));
             F alpha=1.f-tr;
-            F inverse=1.f/hi(.0000001f,tau);
+            F inverse=1.f/hi(.0000001f,group.tau);
             F center=group.range*inverse;
             F variance=hi(.0001f,group.moment*inverse-sq(center));
             V color=group.source*inverse+group.sparks*((.52f+.48f*tr)/hi(.000001f,alpha));

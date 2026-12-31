@@ -60,8 +60,8 @@
     };
     struct Irradiance {
         Shadow shadow;
-        Vec tint,beam,flash;
-        float gain=0,falloff=0;
+        Vec tint,beam,flash,melt;
+        float gain=0,falloff=0,ember=0,near=0,dim=0;      // the glow of the open melt on the smoke above it
         float shift,invBeam,invRadius,cosTilt,sinTilt;
         float daylight,shutter;
         void illuminant(D p,D light){

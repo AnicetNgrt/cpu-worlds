@@ -352,6 +352,8 @@ struct Eruptions {
                 group.sparks=group.sparks+V(v.tint)*weight*v.efficiency;
                 continue;
             }
+            weight=hi(0,weight-.007f);      // the rim of a thin veil, too faint to see
+            if(!any(weight>0.f))continue;
             const auto& ink=lighting[id];
             const V at=dp+d*(centerRay-t);
             V q=(at+axis*(dot(at,axis)*ink.shift))*ink.invRadius;
@@ -421,6 +423,12 @@ struct Eruptions {
             V thermal=V(v.tint)*(.54f+.649f*shade)*(.128f+1.36f*sat(.507f+.633f*churn+.161f*fine));
             if(volcano::enabled()){diffuse=diffuse*(.42f+.58f*transmit(.55f*mass));const F fold=.62f+.62f*smooth(-.42f,.50f,coarse+.35f*roll*smooth(.42f,.085f,cone));diffuse=diffuse*fold;daylight=daylight*(.70f+.46f*fold)*(1.f-.45f*transmit(1.6f*mass));}      // billows stand out from the folds between them
             V body=(diffuse+daylight)*(.961f+.35f*knit*churn+.194f*knit*fine)+thermal;
+            if(ink.ember>.004f){
+                // Colours are roots of light, so the glow falls with the distance, not with its square. The ash between takes the yellow first.
+                const V to=V(ink.melt)-at;const F r2=dot(to,to),r=sqrtF(r2),way=transmit(r*ink.dim);
+                const F facing=.40f+.60f*sat(.5f+.9f*dot(at,to)/hi(1.f,r)*ink.invRadius);
+                body=body+V(1.32f,.12f+.32f*way,.02f+.09f*way)*(ink.ember*facing*hi(.08f,.58f+1.15f*churn)*way/sqrtF(1.f+r2*ink.near));
+            }
             if(ink.gain>0){
                 V off=V(ink.flash)-at;
                 F pulse=ink.gain/(1.f+ink.falloff*dot(off,off));

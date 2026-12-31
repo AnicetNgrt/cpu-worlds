@@ -183,6 +183,9 @@
             D origin{view.nearEye[0]*1.e6,view.nearEye[1]*1.e6,view.nearEye[2]*1.e6};
             auto& light=lighting.back();
             if(body()==0)light.overSea(origin+base+a.center,sun);else light.illuminant(origin+base+a.center,sun);
+            // The melt in the mouth lights the smoke from below: as the distance grows, and through the ash between.
+            light.melt=(a.center*-1.).single();light.near=float(1./(2.5*jet.width*jet.width));light.dim=float(5./peak);
+            light.ember=.20f*importance*v.heat*v.activity*(1.f-.93f*daylight)*(v.level==8?.6f:1.f)*(v.steam>0.f?.5f:1.f);
             if(flash.power>0.&&v.steam<=0.f){
                 light.gain=float(flash.power*importance);
                 light.flash=(flash.center-a.center).single();
