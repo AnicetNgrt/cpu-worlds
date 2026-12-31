@@ -108,7 +108,8 @@ class World:
         folder = self.root / str(level); (folder / 'laws').mkdir(parents=True, exist_ok=True); mark = folder / 'laws' / f'{law.name}.json'; self.point(level, law, {f for q in LAWS for f in q.writes} | set(law.reads + law.may_read))  # what only later laws made in an earlier run is not there
         reads = law.reads + [f for f in law.may_read if self.finest(level, f) is not None]
         if law.squares:  # what it goes on from, as it was before this law, for the pieces to read while others write
-            on = set(PIECE_LAWS[law.name]['goes_on']) | set(law.reads) & set(law.writes); [self.point(l, law, on, '{}@before') for l in range(level + 1)]
+            on = set(PIECE_LAWS[law.name]['goes_on']) | set(law.reads) & set(law.writes); [f.unlink() for l in range(level + 1) for f in (self.root / str(l)).glob('*@before.f32')]  # those of an earlier law are too old
+            [self.point(l, law, on, '{}@before') for l in range(level + 1)]
         if lost := [f for f in reads if self.finest(level, f) is None]: print(f'{law.name:9} level {level}: left out, no law has made {", ".join(lost[:6])}{" …" if len(lost) > 6 else ""}', flush=True); return
         with ThreadPoolExecutor(8) as pool: sums = dict(zip(reads, pool.map(lambda f: self.sum(self.newest(level, law, f)), reads)))
         sums |= {f: self.sum(self.root / f) for f in law.files}
@@ -138,11 +139,19 @@ class World:
         note = dict(key=key, level=min(level, law.widest), reads=sums, writes=made, seconds=round(time.time() - begun), parts=parts, cpu_seconds=round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime), gigabytes=round(after.ru_maxrss / 1e6, 1), disk_gigabytes=round(sum(m.stat().st_blocks for m in mine) * 512 / 1e9, 1))
         mark.write_text(json.dumps(note, indent=1)); (self.root / 'sums.json').write_text(json.dumps(self.known)); print(f'{law.name:9} level {level}{f" on cells of level {law.widest}" if law.widest < level else ""}: {note["seconds"]} s, {note["cpu_seconds"]} CPU seconds, at most {note["gigabytes"]} GB, {note["disk_gigabytes"]} GB on disk', flush=True)
 
+    def old_reads(self, level):
+        """Every law must have read what the last law before it made: names those that did not."""
+        made, old = {}, []
+        for law in LAWS:
+            if not (mark := self.root / str(level) / 'laws' / f'{law.name}.json').exists(): continue
+            j = json.loads(mark.read_text()); old += [f'{law.name} an old {f}' for f, s in j.get('reads', {}).items() if made.get(f, s) != s]; made |= j.get('writes', {})
+        return ' and '.join(old)
+
     def look(self, level):
         """Checks the land and draws it: <level>/check/laws.json, the globe, and three maps of 1,024 cells: the highest place, the mouth of the largest river, and a place taken at random."""
         import numpy as np
         folder = self.root / str(level); out = folder / 'check'; out.mkdir(exist_ok=True); check = HERE.parent / 'check'; n = 256 << level; ground = np.memmap(folder / 'ground.f32', '<f4', 'r'); river = folder / 'discharge.f32'
-        said = subprocess.run([BUILD / 'laws', 'world', self.a.planet, self.a.data, str(level)], check=True, capture_output=True, text=True).stdout; (out / 'laws.json').write_text(said); laws = json.loads(said)
+        said = subprocess.run([BUILD / 'laws', 'world', self.a.planet, self.a.data, str(level)], check=True, capture_output=True, text=True).stdout; (out / 'laws.json').write_text(said); laws = json.loads(said) | dict(laws_read=self.old_reads(level))
         spots = dict(highest=int(ground.argmax()), random=int(np.random.default_rng(level).choice(np.flatnonzero(ground[::97] > 0))) * 97) | (dict(river=int(np.memmap(river, '<f4', 'r').argmax())) if river.exists() else {}); jobs = [[check / 'globe.py', self.a.data, self.a.planet, level, 'ground', out / 'globe.png']]
         for name, i in spots.items(): jobs.append([check / 'map.py', folder, i // (n * n), *(max(0, min(n - 1024, c - 512)) for c in (i % n, i // n % n)), 1024, out / f'{name}.png'])
         fields = [f for f in sorted(self.layers | {f for q in LAWS for f in q.reads + q.may_read}) if (folder / f'{f}.f32').exists()]  # all that a tile shows or another law reads
@@ -155,7 +164,7 @@ class World:
         edges = subprocess.run([sys.executable, check / 'edges.py', folder, *fields], capture_output=True, text=True); (out / 'edges.jsonl').write_text(edges.stdout + edges.stderr[-500:]); laws['lines_at_cube_edges'] = ' and '.join(json.loads(l)['field'] for l in edges.stdout.splitlines()) or ('check failed' if edges.returncode else '')
         if self.facts['plates']:
             shores = subprocess.run([sys.executable, check / 'shores.py', folder, 'ground'], capture_output=True, text=True); (out / 'shores.json').write_text(shores.stdout); laws['shore_cells_in_combs'] = json.loads(shores.stdout)['fault'] if shores.returncode else 0
-        bad = [k for k in ('rivers_lost', 'shore_cells_in_combs', 'cube_shows', 'lines_at_cube_edges', 'seams_between_pieces', 'rivers_lost_at_joins', 'not_a_number', 'river_loops', 'receivers_out_of_range') if laws.get(k)] + (['rivers_to_ends'] if abs(laws.get('rivers_to_ends', 1) / laws.get('rain_to_rivers', 1) - 1) > 0.01 and 'rivers_to_ends' in laws else [])
+        bad = [k for k in ('laws_read', 'rivers_lost', 'shore_cells_in_combs', 'cube_shows', 'lines_at_cube_edges', 'seams_between_pieces', 'rivers_lost_at_joins', 'not_a_number', 'river_loops', 'receivers_out_of_range') if laws.get(k)] + (['rivers_to_ends'] if abs(laws.get('rivers_to_ends', 1) / laws.get('rain_to_rivers', 1) - 1) > 0.01 and 'rivers_to_ends' in laws else [])
         print(f'check     level {level}: ' + (f'WRONG: {", ".join(f"{k} {laws[k]}" for k in bad)}' if bad else 'numbers, rivers and water are right') + ('; ' + ', '.join(f'{k} {laws[k]:.3g}' for k in ('wet_share', 'land_draining_to_dry_ends', 'land_flowing_uphill') if k in laws)) + (f'; joins {(out / "joins.json").read_text().strip()}' if (out / 'joins.json').exists() else '') + (f'; whole {(out / "whole.json").read_text()}' if (out / 'whole.json').exists() else '') + f'; pictures in {out}', flush=True)
         if bad: raise SystemExit(f'level {level} is wrong, nothing finer is made from it')
 
