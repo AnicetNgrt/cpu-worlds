@@ -96,6 +96,20 @@ def host(vm):
     return ':'.join(vm['ip'].split(':')[:4])
 
 
+PUBLISHED = {'at': 0, 'hosts': []}  # as read last. When the builder does not answer, an old list is better than none
+
+
+def published(private):
+    """The hosts that Deployment's program names as those of the game, each minute, see platform/deploy/builder/game.mjs."""
+    try:
+        PUBLISHED.update(json.loads(boat('ssh', private['BUILDER_VM'], 'cat ~/cpuw/hosts-away.json', timeout=30)))
+    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+        print(f'hosts-away.json: {str(e)[-200:]}', flush=True)
+    if PUBLISHED['at'] < time.time() - 300:
+        print('hosts-away.json is older than 5 minutes', flush=True)
+    return {':'.join(f'{int(part, 16):x}' for part in h.split(':')) for h in PUBLISHED['hosts']}  # Boat writes addresses without zeros in front
+
+
 def guarded(vms, private):
     """The hosts of the live game and of others who must not be disturbed. The benchmark never shares a host with them."""
     ids = {id for name in GAME for id in private[name].split()}
@@ -103,7 +117,7 @@ def guarded(vms, private):
     off = ids - {v['id'] for v in vms}
     if off:
         print(f'{len(off)} of the {len(ids)} VMs of the game are not on', flush=True)
-    return set(private.get('BENCH_AWAY_HOSTS', '').split()) | {host(v) for v in vms if v['ip'] and not v['labels'].get('job', '').startswith(('bench-worker', 'bench-trial'))
+    return published(private) | set(private.get('BENCH_AWAY_HOSTS', '').split()) | {host(v) for v in vms if v['ip'] and not v['labels'].get('job', '').startswith(('bench-worker', 'bench-trial'))
             and (v['id'] in ids or v['name'].startswith(names) or any(v['labels'].get(k) == x for k, x in labels))}
 
 
