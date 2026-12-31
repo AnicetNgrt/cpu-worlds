@@ -1,10 +1,10 @@
 // Does a version still fly as before? One test player stands, walks, turns, climbs, stops, rides in the cable car and gets out of it again.
 //   controls.mjs URL      one line of JSON: for each step the pictures per second, the longest gap and what the player did, and `wrong`: what does not fit
 // The page itself measures from the key to the first picture that contains it.
-import {browser} from './browser.mjs';
+import {TURN, browser} from './browser.mjs';
 import {on} from './remote.mjs';
 
-const url = process.argv[2], front = new URL(url).hostname, sleep = ms => new Promise(r => setTimeout(r, ms)), PLACE = 'garden-town', TURN = 1.45; // radians per second, as in game/server/flight.mjs
+const url = process.argv[2], front = new URL(url).hostname, sleep = ms => new Promise(r => setTimeout(r, ms)), PLACE = 'garden-town';
 const busy = async () => { const v = (await on(front, `grep '^cpu ' /proc/stat`)).split(/ +/).slice(1, 9).map(Number); return {all: v.reduce((a, b) => a + b), idle: v[3] + v[4]}; };
 const cores = +await on(front, 'nproc'), chrome = await browser(url), found = {}, wrong = [], round = (v, n = 2) => v == null ? null : +v.toFixed(n);
 const len = v => Math.hypot(...v), metres = (a, b) => 1e6 * len(a.pos.map((v, i) => v - b.pos[i])), angle = (a, b) => Math.acos(Math.min(1, a.forward.reduce((s, v, i) => s + v * b.forward[i], 0)));

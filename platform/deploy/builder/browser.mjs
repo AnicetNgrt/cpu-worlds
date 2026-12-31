@@ -7,6 +7,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (ms, what, p) => { let t; return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(Error(`${what}: nothing after ${ms / 1000} s`)), ms))]).finally(() => clearTimeout(t)); };
 const GAME = '(window.perihelion ?? frames[0]?.perihelion)'; // the game runs inside a frame that renews it
 
+export const TURN = 1.45; // radians per second while an arrow key is held, as in game/server/flight.mjs
 // SECURE: pages without https that may use the video decoder all the same, such as a gateway on the private network. Such a Chrome runs on the VM `tester` of ~/cpuw/machines.json,
 // near the gateway and with nothing else to do: this VM is 35 ms away and once stood still for 1.5 s, and that looked like a fault of the version
 export async function browser(secure) {

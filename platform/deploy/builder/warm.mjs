@@ -1,14 +1,14 @@
 // For ever, as the service cpuw-warm: keeps the drawing VMs warm. After 100 minutes without anybody they had read the towns from their disks again, and the next player got
 // 0.2 to 1.7 pictures per second and waited up to 10.7 s. So while nobody flies, a test player visits every place in the list of the page, on the version that LINK leads to and on
-// the version that `turn back` would lead to, one round after the other. It leaves within half a second after a real player came, on both, and comes back a minute after the last one left.
+// the version that `turn back` would lead to, one round after the other. It turns round once at each, because a VM mostly gets the same part of the picture. It leaves within half a second after a real player came, on both, and comes back a minute after the last one left.
 // It goes past the router straight to the gateway, so its name is always WARM: follow, guard, alarm and game.mjs do not count it. ~/cpuw/warm.jsonl tells what each round was like
 //   warm.mjs LINK       ~/cpuw/warm-off, a file with `live`, `back` or both, sends it away from there until the file is gone
 import {appendFileSync, readFileSync} from 'node:fs';
-import {browser} from './browser.mjs';
+import {TURN, browser} from './browser.mjs';
 import {HOME, WARM} from './remote.mjs';
 import {SLOTS, back, flying, health, read, serving, url} from './game.mjs';
 
-const LINK = process.argv[2] ?? 'link', REST = 60000, PAUSE = 120000, ASK = 250; // ms
+const LINK = process.argv[2] ?? 'link', REST = 60000, PAUSE = 120000, ASK = 250, ROUND = 2 * Math.PI / TURN * 1000; // ms
 const sleep = ms => new Promise(r => setTimeout(r, ms)), say = what => appendFileSync(HOME + '/warm.jsonl', JSON.stringify({at: new Date().toISOString().slice(0, 19) + 'Z', ...what}) + '\n');
 let live = null, busy = Date.now(); // the slot of the players, and when the last of them was seen
 const off = which => { try { return readFileSync(HOME + '/warm-off', 'utf8').includes(which); } catch { return false; } };
@@ -42,7 +42,7 @@ async function round(slot, which) {
     for (const place of list) {
       if (read(slot)?.version !== version || which === 'live' && live !== slot) break; // the players went to another version meanwhile
       const at = Date.now();
-      try { await player.visit(place, 1000); await player.pictures(await shown() + 3, 30); places++; }
+      try { await player.visit(place, 1000); await player.pictures(await shown() + 3, 30); await player.hold('ArrowRight', ROUND); await player.pictures(await shown() + 1, 30); places++; }
       catch (e) { if (gone) return; missed.push(place); if (missed.length > 3) throw e; }
       if (Date.now() - at > slowest[0]) slowest = [Date.now() - at, place];
     }
