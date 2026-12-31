@@ -10,7 +10,9 @@ parts.tsv has four columns: unit, C++ function (its mangled name), hash, and the
 "*" for a function that many places have: the part then counts in each unit where the hash is the same.
 
 The hash covers the function in the stream, everything it reaches in its unit, also through an address, what its tables start
-with, and which functions outside it calls. Numbers that the translation gives to names do not count. A build asks parts()."""
+with, and which functions outside it calls. Numbers that the translation gives to names do not count. New options
+of the compiler can make a part STALE too: then see what differs, and take the new hash if it is only the spelling. A build asks
+parts(), and lost() at its very end."""
 import hashlib, json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,6 +161,16 @@ def parts(language, units=None):
         else:
             print(f'{state}  {row[3]} by hand for {row[1]} in {u}: the translated function is used', file=sys.stderr, flush=True)
     return out
+
+
+def lost(language, units=None):
+    """The last line of a build, if parts by hand are not in it: whoever reads only the end of the log must see it."""
+    states = {}
+    for state, _, _, row in check(language, units):
+        states.setdefault(tuple(row), set()).add(state)
+    without = [row[3].split()[0] for row, found in states.items() if 'valid' not in found]
+    if without:
+        print(f'{language.capitalize()} flies without {len(without)} of {len(states)} hand-written parts: {", ".join(without)}', flush=True)
 
 
 def main(args):

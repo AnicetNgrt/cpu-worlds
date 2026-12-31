@@ -7,8 +7,9 @@ import collections, concurrent.futures as cf, glob, hashlib, json, os, shutil, s
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(HERE))
-sys.path[:0] = [f'{TOP}/game']
+sys.path[:0] = [f'{TOP}/game', f'{TOP}/ports/translate']
 import build as game
+from by_hand import lost
 
 RATTLE = next(p for p in (game.RATTLE, '/opt/cpuw/rattle') if os.path.exists(p))
 OUT = os.path.expanduser(os.environ.get('CPUW_RATTLE', '~/cpuw-rattle'))
@@ -138,6 +139,7 @@ def main():
         if os.path.getmtime(f) < began - 2 * 86400:  # no build used it for two days
             os.remove(f)
     said(f'linked: {out}/player')
+    lost('rattle', units)
 
 
 def link(out, rto, units, order):
