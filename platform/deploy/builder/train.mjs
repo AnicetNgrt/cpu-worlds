@@ -122,10 +122,13 @@ async function go() {
   const no = all.find(r => r.status === 'rejected');
   if (no) throw no.reason;
   const [cost, {looked, ...speed}] = all.map(r => r.value), said = `${HOME}/trains/${commit}/no`;
+  // Small losses pass every time and still add up: the cycles against the first version of ours that players had
+  const file = HOME + '/costs.json', costs = json(file), sum = cost?.against === players && costs[players] ? +(costs[players] * cost.total).toFixed(3) : undefined;
+  if (sum) writeFileSync(file, JSON.stringify({...costs, [commit]: sum}));
   if (cost?.against === players && cost.total > 1 / LEAST) throw Error(`A picture costs ${cost.total} times the cycles over ${cost.flights} flights`);
   while (Date.now() < looked) { if (existsSync(said)) throw Error(readFileSync(said, 'utf8').trim() || 'Someone said no'); await sleep(1000); }
   await game(commit, 60, 'turn', free, 'link', `train: ${came.length} changes`);
-  say('live', {...speed, came});
+  say('live', {...speed, cost: cost?.total, cost_since_the_first: sum, came});
 }
 if (!['prepare', 'go'].includes(what)) throw Error('prepare or go');
 let good = true;

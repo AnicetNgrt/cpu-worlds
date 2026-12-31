@@ -127,17 +127,20 @@ const DATA = HOME + '/../game-data', DATA_THERE = 'cpuw/data';
 const NETWORK = 50000; // KB/s for one file. With 120 MB/s from this VM the gateway and the commands from here got no answer for 30 s
 // Two copies at a time leave this VM: with one, a single VM with a bad way held up all others. A drawing VM that has just got its copy offers it to the next ones, on its address in the private network, until all have it.
 // All by plain HTTP: over ssh to a VM 35 ms away a copy came with 10 MB/s, this way with 60. FROM_HERE and THERE_TOO are the folders on this VM and on the others,
-// TAKE(address of an offer, to) copies, GOOD(to, waiting) checks a copy and says whether it is all that the others wait for
+// TAKE(address of an offer, to, how) copies, GOOD(to, waiting) checks a copy and says whether it is all that the others wait for
 const HUB = '10.88.0.1';
+// The way between two VMs can be bad while both are well: 630 MB once took 4.5 minutes. Under 8 MB/s for 10 s a copy ends and is asked from another VM, twice at most
+const BRISK = '--speed-limit 8000000 --speed-time 10';
 async function relay(waiting, fromHere, thereToo, take, good) {
   if (!waiting.length) return;
-  const offers = [], port = 8600 + process.pid % 400; // two copies may run at once
+  const tries = new Map, offers = [], port = 8600 + process.pid % 400; // two copies may run at once
   const here = spawn('python3', ['-m', 'http.server', port, '--bind', HUB, '-d', fromHere], {stdio: 'ignore'});
   await sleep(1000);
   const pass = async from => {
     const further = [];
     for (let to; (to = waiting.shift());) {
-      await take(`http://${from}:${port}`, to);
+      const n = tries.get(to) ?? 0;
+      try { await take(`http://${from}:${port}`, to, n < 2 ? BRISK : ''); } catch (e) { if (n === 2) throw e; tries.set(to, n + 1); waiting.push(to); await sleep(1000); continue; }
       if (!await good(to, waiting) || !waiting.length) continue;
       offers.push(to);
       await on(to, `(setsid timeout 3600 python3 -m http.server ${port} --bind ${to} -d ${thereToo} >/dev/null 2>&1 &); sleep 1`);
@@ -156,7 +159,7 @@ async function data(...only) {
     if (names.size) lacks.set(address, mine.filter(f => names.has(f[0])));
   }));
   const list = to => lacks.get(to).map(f => f[0] + '\n').join('');
-  await relay([...lacks.keys()], DATA, DATA_THERE, (from, to) => tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -I {} curl -sf --limit-rate ${NETWORK}k --create-dirs -o {} ${from}/{}`, list(to), 1800), async (to, waiting) => {
+  await relay([...lacks.keys()], DATA, DATA_THERE, (from, to, how) => tell(to, `cd ${DATA_THERE} && xargs -d '\\n' -I {} curl -sf ${how} --limit-rate ${NETWORK}k --create-dirs -o {} ${from}/{}`, list(to), 1800), async (to, waiting) => {
     await tell(to, `cd ${DATA_THERE}; bad=$(sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*//p'); [ -z "$bad" ] || { echo "$bad" | xargs -d '\\n' rm -f; echo "Not the same after the copy: $bad" >&2; exit 1; }`, lacks.get(to).map(f => `${f[2]}  ${f[0]}\n`).join(''));
     return waiting.every(a => lacks.get(a).every(f => lacks.get(to).includes(f)));
   });
@@ -287,7 +290,7 @@ async function draw(slot, s, at, banks) {
   }
   const sum = (await run(60, 'sha256sum', BUILT + '/worker')).slice(0, 64), same = async a => await on(a, `sha256sum ${at}/worker 2>/dev/null | cut -c1-64`) === sum;
   const lacks = (await Promise.all(banks.map(async a => await same(a) ? null : a))).filter(Boolean);
-  await relay(lacks, BUILT, at, (from, a) => tell(a, `mkdir -p ${at} && curl -sf -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300),
+  await relay(lacks, BUILT, at, (from, a, how) => tell(a, `mkdir -p ${at} && curl -sf ${how} -o ${at}/worker.new ${from}/worker && chmod 755 ${at}/worker.new && mv ${at}/worker.new ${at}/worker`, '', 300),
     async a => { if (!await same(a)) throw Error(`${a}: the program is not the same after the copy`); return true; });
   await Promise.all(banks.map(async a => {
     // A bank of our own has room for all places in memory. Otherwise they go to its disk, and its worker waits for that
