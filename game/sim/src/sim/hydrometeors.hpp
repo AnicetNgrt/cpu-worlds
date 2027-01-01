@@ -185,8 +185,10 @@ class Hydro {
         // g/(m^2 s) from each S3 mixing ratio in g/kg, air density
         // and effective lifting velocity in m/s. Apply the same
         // limit to all layers so a low deck cannot starve the anvil.
-        float baseFlux=.0047f+.079f*max(0.f,a.low.w)+.255f*sq(conv)+.84f*cyclone;
-        column.supply=dt*(1.078f*a.low.q*baseFlux+.59f*a.high.q*(.010f+.077f*max(0.f,a.high.w)));
+        // Budget the column from the water its winds actually bring in.
+        // A persistent pressure minimum can organize ascent but does not
+        // supply new water on its own. Flux uses g/kg times kg/m^2 of air.
+        float imported=0;
         // Each transfer uses the same normal velocity and arc length
         // on the two sides. The interpolation is in physical height.
         float slope=.5f*dt*face.inv/wind.planetRadius();
@@ -201,7 +203,18 @@ class Hydro {
                          +84.f*(environment[rim.next]-environment[i]),-20.f,20.f);
             column.lo[e]=slope*rim.arc*(rim.out.dot(a.low.wind+q.low.wind)+inflow);
             column.hi[e]=slope*rim.arc*(rim.out.dot(a.high.wind+q.high.wind)-compensation*inflow);
+            const float lo=column.lo[e],hi=column.hi[e];
+            imported-=lo*(lo>0.f?a.low.q:q.low.q)*2260.f+
+                      hi*(hi>0.f?a.high.q:q.high.q)*1880.f;
         }
+        // Bulk exchange with the underlying water or soil. An ascending
+        // cell can also condense part of the vapour already in its column.
+        const float deficit=max(0.f,a.low.q*(1.f/moisture-1.f));
+        const float transfer=.00126f*1.078f*(1.f+a.low.wind.length())*g.reservoir;
+        const float surface=transfer*deficit;
+        const float lifting=a.low.q*(.00085f+.014f*max(0.f,a.low.w)+.019f*sq(conv))+
+                            a.high.q*(.0011f+.0075f*max(0.f,a.high.w));
+        column.supply=dt*(surface+lifting)+.54f*max(0.f,imported);
     }
     void initialize(int i){
         const auto& g=wind.site(i);
@@ -326,8 +339,15 @@ class Hydro {
             // Drops and snow settle through the surrounding air. They
             // spend only a small fraction of their descent in a core.
             float ambient=bound(blend(mean.low.w,mean.high.w,z.weight)+eddy,-2.14f,4.31f);
-            float drift=blend(ambient,speed,.128f);
-            Water velocity{speed-.017f,speed-.291f,drift-terminal,drift-1.26f*z.adjust};
+            // Precipitation loads the updraft. Mixed, rimed aggregates
+            // fall more quickly than isolated flakes. A fixed terminal
+            // speed can otherwise trap an entire storm at one level.
+            const float mass=rainWater+snowWater;
+            const float loading=std::sqrt(2.f*9.80665f*min(480.f,z.dz)*.001f*mass/z.density);
+            const float riming=bound((q.cloud*z.inv+rainWater)*p.ice*1.9f);
+            const float snowSpeed=(.93f+1.23f*snowWater/(.16f+snowWater)+1.27f*riming)*z.adjust;
+            float drift=blend(ambient,speed,.128f)-min(3.6f,.63f*loading);
+            Water velocity{speed-.017f,speed-.291f,drift-terminal,drift-snowSpeed};
             Water travel=velocity*(ds*z.inv);
             sinking[k]=(travel*(-1.f)).limit(0.f,1.f);
             rising[k]=k+1<K?travel.limit(0.f,1.f):Water{};
