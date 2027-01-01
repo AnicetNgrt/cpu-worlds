@@ -1,6 +1,6 @@
 FAST = -ffast-math
 DRAWN = -std=c++20 -O2 -march=x86-64-v4 -fopenmp -w -DPERI_WEATHER -DPERI_NATIVE -I../game/scene -I../game/scene/render -I../game/scene/kit/civ/history/shared6 -I../game/scene/kit -I../game/scene/kit/extra  # with the game's own way of drawing
-.PHONY: aurelia rings gas_clouds heaps cloud_sheet globe_air globe_air_view skies sky_tile sky_view near_sky two_skies clouds air ring_blocks ring_view gas_deep eddies
+.PHONY: aurelia rings gas_clouds heaps cloud_sheet globe_air globe_air_view skies sky_tile sky_view near_sky two_skies cloud_prefix clouds air ring_blocks ring_view gas_deep eddies
 aurelia: $(OUT)/aurelia
 rings: $(OUT)/rings
 gas_clouds: $(OUT)/gas_clouds
@@ -37,3 +37,5 @@ near_sky: $(OUT)/near_sky
 $(OUT)/near_sky: simulate/near_sky.cpp simulate/near_sky.hpp simulate/sky_tile.hpp simulate/globe_weather.cpp simulate/globe_weather.hpp state/sphere.hpp simulate/cloud-globe-read.hpp simulate/cloud-globe.hpp; mkdir -p $(OUT) && $(CXX) $(DRAWN) -c simulate/globe_weather.cpp -o $(OUT)/globe_weather.o && $(CXX) $(FLAGS) $(FAST) simulate/near_sky.cpp $(OUT)/globe_weather.o -o $@
 two_skies: $(OUT)/two_skies
 $(OUT)/two_skies: check/two_skies.cpp $(wildcard simulate/cloud-globe*.hpp ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
+cloud_prefix: $(OUT)/cloud_prefix
+$(OUT)/cloud_prefix: check/cloud_prefix.cpp $(wildcard ../game/scene/render/near-sky*.hpp ../game/scene/render/radial.hpp ../game/scene/render/airbank.hpp ../game/scene/render/simd.hpp ../game/scene/render/daylight.hpp ../game/scene/core.h); mkdir -p $(OUT) && $(CXX) $(DRAWN) $< -o $@
