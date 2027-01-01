@@ -16,6 +16,7 @@
 #pragma once
 #include "join.hpp"
 #include "../worker/server/pieces.hpp"
+#include "../worker/core.h"
 #include <algorithm>
 #include <utility>
 #include <arpa/inet.h>
@@ -566,8 +567,51 @@ private:
     if (best > 0) fastest = best;
   }
 
+  // Workers build a chart of terrain along directions in the observer's tangent
+  // plane. For a zoomed detector, give each worker neighbouring directions.
+  // Leave the pieces themselves in screen order. Their cost histories stay
+  // at the same screen coordinates when the camera rolls or turns.
+  static std::vector<std::pair<double, size_t>> bearings(const Shot &s) {
+    static_assert(sizeof(Camera) == pieces::camera);
+    const auto &v = s.view;
+    if (v.state.size() < sizeof(Camera) || !v.h) return {};
+    Camera c;
+    std::memcpy(&c, v.state.data() + v.state.size() - sizeof(Camera), sizeof(Camera));
+    if (c.nearBody != 0 || c.w != v.w || c.h != v.h ||
+        !(c.tanHalf > 0 && 1024. * 2.52 * c.tanHalf < v.h)) return {};
+    const auto *e = c.nearEye;
+    const double r = std::hypot(e[0], e[1], e[2]);
+    if (!(r > 0 && r <= ::world[0].radius + .182)) return {};
+    const double x = e[0] / r, y = e[1] / r, z = e[2] / r;
+    const auto vertical = [&](Vec a) { return x * a.x + y * a.y + z * a.z; };
+    const Vec f = c.forward;
+    const double h = vertical(f);
+    const auto ahead = [&](Vec a) { return double(f.x) * a.x + double(f.y) * a.y + double(f.z) * a.z - h * vertical(a); };
+    const auto side = [&](Vec a) {
+      return (y * f.z - z * f.y) * a.x + (z * f.x - x * f.z) * a.y + (x * f.y - y * f.x) * a.z;
+    };
+    const double base = ahead(f), fx = ahead(c.right), fy = ahead(c.up), sx = side(c.right), sy = side(c.up);
+    const double scale = double(c.tanHalf) / v.h;
+    // A detector that straddles the vertical has no continuous forward arc.
+    // The projected dot product is affine, so its minimum is at a corner.
+    if (!(base > scale * (v.w * std::abs(fx) + v.h * std::abs(fy)))) return {};
+    std::vector<std::pair<double, size_t>> order;
+    order.reserve(s.pieces.size());
+    for (size_t i = 0; i < s.pieces.size(); ++i) {
+      const auto &p = s.pieces[i];
+      const double u = (2 * p.x + p.w - v.w) * scale, t = (v.h - 2 * p.y - p.h) * scale;
+      const double a = std::atan2(sx * u + sy * t, base + fx * u + fy * t);
+      if (!std::isfinite(a)) return {};
+      order.emplace_back(a, i);
+    }
+    std::sort(order.begin(), order.end());
+    return order;
+  }
+
   // Gives every VM its run. VMs stay in the order in which they came, so each finds itself about where it was in the picture before.
   void runs(Shot &s, const std::vector<double> &cost) {
+    const auto order = bearings(s);
+    const auto index = [&](size_t i) { return order.empty() ? i : order[i].second; };
     double all = 0, speeds = 0, at = 0, end = 0;
     for (double c : cost) all += c;
     for (const VM *v : vms) if (in(s, *v)) speeds += speed(*v);
@@ -577,9 +621,12 @@ private:
       if (!in(s, *v)) continue;
       some = v->id;
       end += all * speed(*v) / speeds;
-      for (; k < s.pieces.size() && at + .5 * cost[k] < end; k++) s.pieces[k].run = v->id, at += cost[k];
+      while (k < s.pieces.size() && at + .5 * cost[index(k)] < end) {
+        const size_t i = index(k++);
+        s.pieces[i].run = v->id, at += cost[i];
+      }
     }
-    for (; k < s.pieces.size(); k++) s.pieces[k].run = some;
+    for (; k < s.pieces.size(); k++) s.pieces[index(k)].run = some;
   }
 
   Piece *fresh(const VM &v, Shot &s) {

@@ -178,7 +178,7 @@ def steps():
     draw = [*HOST[:1], *WORLD, *HOST[1:], '-w', '-c', 'server/draw.cpp', '-o', 'out.o']
     s['draw'] = worker(), draw, lambda d: run(draw, d)
     deal = [*GNU, '-std=c++20', '-O2', '-march=x86-64-v4', '-Wall', '-Wextra', 'stream/deal.cpp', '-o', 'out.o', '-lx264', '-l:libjpeg.a', '-pthread']
-    s['deal'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server')}, deal, lambda d: run(deal, d)
+    s['deal'] = {**tree('stream', 'stream'), **tree('worker/server', 'worker/server'), 'worker/core.h': 'worker/core.h'}, deal, lambda d: run(deal, d)
     # The scene's own ground, so that players stand on what the picture shows. -I/usr/include/node: the headers of the system's Node.
     land = [*GNU, '-std=c++20', '-I/usr/include/node', '-I.', '-Irender', '-Ikit/civ/history/shared6', '-Ikit', '-march=x86-64-v4', '-DWITH_DUNES', '-DWITH_CRATERS', '-DPART_ALL',
             *EXACT, '-O1', '-fPIC', '-fvisibility=hidden', '-fvisibility-inlines-hidden', '-fno-gnu-unique', '-Wl,-Bsymbolic-functions', '-w',
