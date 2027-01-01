@@ -34,7 +34,13 @@ $(OUT)/cinder-map: live/cinder-map.cpp $(STATE) state/world.hpp; mkdir -p $(OUT)
 $(OUT)/live_lakes: live/lakes.cpp live/balance.hpp; mkdir -p $(OUT) && $(CXX) $(LIVE) $< -o $@
 $(OUT)/live_valleys: live/valleys.cpp live/balance.hpp $(GAME)/render/valley-file.hpp simulate/rivers.cpp simulate/rivers.hpp simulate/river_rules.hpp $(STATE); mkdir -p $(OUT) && $(CXX) $(LIVE) live/valleys.cpp simulate/rivers.cpp -o $@
 # New land in squares, see live/README.md
-.PHONY: squares
+.PHONY: squares cloud_ground mesoscale sky_mixing
+cloud_ground: $(OUT)/cloud_ground
+$(OUT)/cloud_ground: live/cloud_ground.cpp live/cloud_ground.hpp live/frame.hpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -O2 -ffp-contract=off $< -o $@
+mesoscale: $(OUT)/mesoscale
+$(OUT)/mesoscale: live/mesoscale.cpp live/cloud_ground.hpp live/cloud_analysis.hpp live/frame.hpp $(GAME)/../sim/src/sim/sphere-grid.hpp simulate/near_sky.hpp state/sphere.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) $< -o $@
+sky_mixing: $(OUT)/sky_mixing
+$(OUT)/sky_mixing: simulate/sky_mixing.cpp simulate/near_sky.hpp simulate/sky_tile.hpp; mkdir -p $(OUT) && $(CXX) -std=c++17 -O3 -ffp-contract=off -fopenmp -Wall -Wextra $< -o $@
 squares: $(OUT)/squares $(OUT)/heights $(OUT)/added
 $(OUT)/squares: live/squares.cpp live/squares.hpp refine/region.cpp refine/region.hpp; mkdir -p $(OUT) && $(CXX) $(FLAGS) live/squares.cpp refine/region.cpp -o $@
 $(OUT)/heights $(OUT)/added: $(OUT)/%: live/%.cpp live/squares.hpp $(wildcard $(GAME)/render/*.hpp); mkdir -p $(OUT) && $(CXX) $(LIVE) -DWITH_DUNES -DWITH_CRATERS -O2 -ffp-contract=off $< -o $@

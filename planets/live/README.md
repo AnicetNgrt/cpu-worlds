@@ -77,13 +77,24 @@ Every viewing distance, shadow and precipitation query reads `PERI_NEAR_SKY`. Th
 
 The source fields are procedural. The [skies solver](../simulate/skies.cpp) grows the eight kinds of moist air from the [specified atmospheric profiles](../rules/pelagos.md#skies). The [tile builder](../simulate/sky_tile.cpp) integrates rain, extinction and illumination at 25 sun positions. `cloud_globe.py IN OUT` packs the reference climate from `IN-<face>.air` and `IN-shapes.bin` for the offline [packer](../simulate/near_sky.cpp). The runtime has no second cloud map for distant views.
 
-To reproduce the published atlas from the archived simulation outputs on a build VM, use the same world second for the reference climate and the weather. The [release recipe](pelagos_sky.py) lists the eight tile names and their SHA-256 digests in packing order. It verifies all ten inputs and the final bytes before publishing the file. The weather input is the output of `decks.py FILE.decks weather-982988.u8`.
+The [regional forecast](mesoscale.cpp) moves vapour, liquid, rain and ice through 6,291,456 columns. It imports the winds, water, temperature and cold pools of the same saved [16-layer atmosphere](../../game/sim/src/sim/hydrometeors.hpp) at one instant. It combines them with boundary-layer winds and local terrain. Water exchanged through a face is counted once in each direction, including across cube edges. Precipitation, surface exchange and ventilation enter the global budget. A run stops on an invalid time step, unphysical mass or excessive water imbalance.
+
+The [mixing pass](../simulate/sky_mixing.cpp) transports the fine fluctuations by periodic shears, lifts the undersides of warm clouds and lets falling ice drift with height. It refits the ice coverage curve and integrates sunlight along 25 sets of rays. All these calculations run ahead of play. The stored field represents one seven-hour forecast. During a flight the live circulation and hydrometeor services keep advancing and the renderer uses their changing optical depths and the local drift of the volumes. Neither the regional forecast nor the solar solve runs per picture.
+
+To reproduce the reference atlas from archived simulation outputs on a build VM, use the same world second for the reference climate and the weather. The [packing recipe](pelagos_sky.py) lists the eight tile names and their SHA-256 digests in packing order. It verifies all ten inputs and the final bytes before publishing the file. The weather input is the output of `decks.py FILE.decks weather-982988.u8`.
 
 ```sh
 cd planets
 make near_sky two_skies
 python3 live/pelagos_sky.py sky weather-982988.u8 d2d4a4dcad6492dc-clouds-of-pelagos.globe d7800cf8b034332e-skies-of-pelagos.near
 PERI_NEAR_SKY=d7800cf8b034332e-skies-of-pelagos.near PERI_CLOUD_GLOBE=d2d4a4dcad6492dc-clouds-of-pelagos.globe build/two_skies 200
+```
+
+To produce the worker atlas, use the reference atlas, the archived atmospheric state and the game data of this release. The [forecast recipe](pelagos_fronts.py) checks each input and both passes by SHA-256 before it runs the ray tests. Use `--surface surface.bin` to repeat the run from the exact sampled terrain instead of rebuilding it.
+
+```sh
+make cloud_ground mesoscale sky_mixing cloud_prefix
+python3 live/pelagos_fronts.py d7800cf8b034332e-skies-of-pelagos.near weather-15776.bin skies-of-pelagos.near --data "$CPUW_DATA"
 ```
 
 For experiments with new simulations, run the underlying programs directly.
