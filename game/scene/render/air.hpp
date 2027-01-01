@@ -26,6 +26,8 @@ struct Bank {
     // avoiding a sample through the centre of every other screen column.
     // 1 / 1.75^2 is just under the combined budget 1/8^2 + 1/4^2 + 1/2^2.
     static constexpr float scale=2.f/1.75f;
+    float area=0;
+    float pixel=scale;  // account for the spacing of the shared angular grid
     Sheet<2,5,8> bottom;
     Fine column;
     Gas gas;CloseGas closeGas;Coarse coarse;Close close;Fine fine;
@@ -36,7 +38,25 @@ struct Bank {
         clouds=c;
         clouds.w=int(std::ceil((c.w*a+c.h*b)*scale))+1;
         clouds.h=int(std::ceil((c.h*a+c.w*b)*scale))+1;
-        clouds.tanHalf=(c.tanHalf/c.h)*(clouds.h/scale);
+        // Open the direction grid once for the camera. Its angular spacing
+        // changes smoothly with the near edge of a Pelagos cloud pixel.
+        const auto eye=camera_space::relative(c,0);
+        const float altitude=float(std::sqrt(eye.x*eye.x+eye.y*eye.y+eye.z*eye.z)-world[0].radius);
+        using Beam=nearsky::Projection;
+        const float cone=(2.f*c.tanHalf/c.h)*std::max(0.f,altitude-Beam::layerTop);
+        constexpr float pitch=nearsky::cell*1.e-6f/Beam::width;
+        constexpr float from=0.25f,to=1.5f,extra=0.2f;
+        const float opening=std::clamp(std::log(std::max(1.f,cone/(pitch*from)))/std::log(to/from),0.f,1.f);
+        const float stretch=1.f+extra*(opening*opening*(3.f-2.f*opening));
+        // Gradually move from the original ray footprint to area support.
+        // Narrower beams retain the original reconstruction.
+        const float handoff=std::clamp(2.f*cone/Beam::begin-1.f,0.f,1.f);
+        area=handoff*handoff*(3.f-2.f*handoff);
+        clouds.tanHalf=(c.tanHalf/c.h)*(clouds.h/scale)*stretch;
+        // A wide shared ray spans the full angular cell it represents.
+        // Keep the original narrow width at the near end of the fade.
+        const float support=2.f*stretch/scale;
+        pixel=scale/stretch*(1.f+(support-1.f)*area);
         clouds.right={r.x*a-u.x*b,r.y*a-u.y*b,r.z*a-u.z*b};
         clouds.up={r.x*b+u.x*a,r.y*b+u.y*a,r.z*b+u.z*a};
         column.open(clouds);bottom.open(clouds);
@@ -288,14 +308,14 @@ template<int clear,bool bent=false,class Sheet> static inline void gather(const 
     const F w=sel(lost>.01f,daylight::taken(-share*airbank::ln(hi(1.e-6f,1.f-lost)))/hi(1.e-6f,lost),share);
     for(int f=0;f<n;f++)out[f]=mix(low[f],high[f],w);
 }
-template<class Sheet,class March> static inline void ready(Sheet& sheet,const Camera& c,const typename Sheet::Corners& at,int need,Mask who,const March& march){
+template<bool lookAhead=false,class Sheet,class March> static inline void ready(Sheet& sheet,const Camera& c,const typename Sheet::Corners& at,int need,Mask who,const March& march){
     for(int y=at.y0;y<=at.y1;y++)for(int x=at.x0;x<=at.x1;x++){
         if(who!=0xffff){
             const int start=(y*sheet.nx+x)*Sheet::stride;Mask hit=0;
             for(int k=0;k<4;k++)hit|=_mm512_cmplt_epu32_mask(addi(at.at[k],ivec(-start)),ivec(Sheet::stride));
             if(!(hit&who))continue;
         }
-        sheet.want(c,x,y,need,[&](const airbank::Rays& r,F* rows,int a,int b){march(r,Sheet::step*.6f,rows,a,b);});
+        sheet.template want<lookAhead>(c,x,y,need,[&](const airbank::Rays& r,F* rows,int a,int b){march(r,Sheet::step*.6f,rows,a,b);});
     }
 }
 // Wide rays everywhere, close ones where neighbours differ, the closest where those still do. Joined without a step.
@@ -320,6 +340,59 @@ template<int clear,class Wide,class Close,class Fine,class March> static inline 
     if(!closer(close,sharp,&again))return F(0);
     const F most=smooth(.008f,.035f,again)*sharp;
     return closer(fine,most,&last)?mask(last,most>0.f):F(0);
+}
+// Reconstruct the angular integral over a 3 by 3 set of actual cloud rays.
+// The distance between those rays can be greater than a pixel. A bilinear
+// kernel changes its contrast with grid phase. A three-point kernel has
+// unit sum and the correct first moment at every fractional position.
+template<class Sheet,class March>
+static inline void cloudArea(Sheet& sheet,const Camera& c,const airbank::Spot& spot,F row,F share,F* out,float portion,int need,const March& march){
+    static_assert(airbank::side==4 && Sheet::fields==5);
+    struct Axis { I node[3]; F left,right; };
+    auto axis=[&](F position,int blocks){
+        const F x=position*(1.f/Sheet::step),center=floorF(x+.5f),u=x-center;
+        // Let the two outer weights sum to side. Their difference must
+        // equal u. Requiring all three squared weights to sum to 1/2
+        // gives the smaller root below, nonnegative on [-1/2,1/2].
+        const F side=(2.f-sqrtF(1.f-3.f*u*u))*(1.f/3.f);
+        const F mass=mix(absF(u),side,F(portion));
+        Axis result;
+        for(int i=0;i<3;i++)result.node[i]=airbank::inside(addi(toI(center),ivec(i-1)),blocks*airbank::side-1);
+        result.left=(mass-u)*.5f;result.right=(mass+u)*.5f;
+        return result;
+    };
+    const auto x=axis(spot.x,sheet.nx),y=axis(spot.y,sheet.ny);
+    const auto &xs=x.node,&ys=y.node;
+    const int firstX=_mm512_reduce_min_epi32(xs[0])>>2,lastX=_mm512_reduce_max_epi32(xs[2])>>2;
+    const int firstY=_mm512_reduce_min_epi32(ys[0])>>2,lastY=_mm512_reduce_max_epi32(ys[2])>>2;
+    for(int by=firstY;by<=lastY;by++)for(int bx=firstX;bx<=lastX;bx++)
+        sheet.want(c,bx,by,need,[&](const airbank::Rays& r,F* rows,int a,int b){march(r,Sheet::step*.6f,rows,a,b);});
+    I index[9];
+    for(int j=0;j<3;j++)for(int i=0;i<3;i++){
+        const I block=addi(muli(_mm512_srli_epi32(ys[j],2),sheet.nx),_mm512_srli_epi32(xs[i],2));
+        const I lane=addi(_mm512_slli_epi32(_mm512_and_si512(ys[j],ivec(3)),2),_mm512_and_si512(xs[i],ivec(3)));
+        index[j*3+i]=addi(muli(block,Sheet::stride),lane);
+    }
+    const auto blend=[](const Axis& a,F l,F middle,F r){
+        return middle+(l-middle)*a.left+(r-middle)*a.right;
+    };
+    const auto reduce=[&](I level,F* values){
+        for(int f=0;f<Sheet::fields;f++){
+            F lines[3];
+            for(int j=0;j<3;j++){
+                const auto read=[&](int i){return sheet.read(index[j*3+i],level,f);};
+                lines[j]=blend(x,read(0),read(1),read(2));
+            }
+            values[f]=blend(y,lines[0],lines[1],lines[2]);
+        }
+    };
+    const I one=toI(row),two=addi(one,ivec(1));
+    if(!any(share<1.f)){reduce(two,out);return;}
+    if(!any(share>0.f)){reduce(one,out);return;}
+    F low[Sheet::fields],high[Sheet::fields];reduce(one,low);reduce(two,high);
+    const F lost=sat(1.f-high[3]/hi(1.e-6f,low[3]));
+    const F w=sel(lost>.01f,daylight::taken(-share*airbank::ln(hi(1.e-6f,1.f-lost)))/hi(1.e-6f,lost),share);
+    for(int f=0;f<Sheet::fields;f++)out[f]=mix(low[f],high[f],w);
 }
 // All cloud between the eye and a depth, for 16 pixels. alone: how much of it comes from the pixel's own ray in any case.
 pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,const Camera& c,const airbank::Spot& spot,V d,F s,F alone)const{
@@ -355,7 +428,7 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
                 if(i)at[i]=hi(at[i],at[i-1]);
             }
         }else for(int i=0;i<=b;i++){at[i]=stand(reach,levels,shell,impact,first+i);if(i)at[i]=hi(at[i],at[i-1]);}
-        // Simulated clouds are read as fine as one pixel by every ray: a coarser reading is brighter under a low sun, and rays of two kinds would not meet.
+        // For simulated clouds use the common beam width at every depth.
         const F width=nearsky::there()?r.pixel:r.pixel*spacing;
         if(!a){cloudRows(air,r.d,width,at,rows,b);return;}
         // Rows through a have been published and may already be in use by other tiles.
@@ -368,15 +441,25 @@ pelagic::Flux Weather::cloudAt(airbank::Bank& bank,const pelagic::Medium& air,co
     else if(nearsky::there()){
         const auto sample=airbank::Spot(bank.clouds,d);
         const auto read=[&](auto& sheet,int first){
-            // The physical beam has its original pixel width. Only the
-            // direction grid is tilted and has a different spacing.
+            // The very same angular footprint feeds cloud optical depth,
+            // solar radiance and their shared support across all the rows.
             const auto fill=[&](airbank::Rays r,float spacing,F* rows,int a,int b){
-                r.pixel=r.pixel*bank.scale;
+                r.pixel=r.pixel*bank.pixel;
                 march(r,spacing,rows,a,b,first);
             };
-            const auto at=sheet.around(sample);
             const F low=row-float(first);
-            ready(sheet,bank.clouds,at,int(_mm512_reduce_max_ps(low.v))+1,0xffff,fill);
+            // Above the cloud shell the rows run from its roof to the
+            // ground. Adjacent mountain and valley pixels often request
+            // different final heights in the same block. Fill that block
+            // through its last row once. An extension would otherwise
+            // retrace every ray from the top of the atmosphere.
+            const int need=above()?sheet.count:int(_mm512_reduce_max_ps(low.v))+1;
+            if(bank.area>0.f && !behind_){
+                cloudArea(sheet,bank.clouds,sample,low,share,q,bank.area,need,fill);
+                return;
+            }
+            const auto at=sheet.around(sample);
+            ready<true>(sheet,bank.clouds,at,need,0xffff,fill);
             gather<3>(sheet,at,low,share,q,nullptr,behind_,&from);
         };
         // In orbit most requests end near the ground. Keep only the last

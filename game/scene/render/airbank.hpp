@@ -88,18 +88,22 @@ template<int step_,int fields_,int count_> struct Sheet {
     F* rows(int block)const{return reinterpret_cast<F*>(data+size_t(block)*stride);}
     // Finish the first `need` rows of a block. extend(rays, rows, from, to)
     // continues from what is there.
-    template<class Extend> inline void want(const Camera& c,int bx,int by,int need,const Extend& extend){
+    template<bool lookAhead=false,class Extend> inline void want(const Camera& c,int bx,int by,int need,const Extend& extend){
         const int block=by*nx+bx;
         unsigned now=state[block].load(std::memory_order_acquire);
         if((now>>8)==stamp&&int(now&255u)>=need)return;
-        grow(c,bx,by,need,extend);
+        grow<lookAhead>(c,bx,by,need,extend);
     }
-    template<class Extend> __attribute__((noinline)) void grow(const Camera& c,int bx,int by,int need,const Extend& extend){
+    template<bool lookAhead,class Extend> __attribute__((noinline)) void grow(const Camera& c,int bx,int by,int need,const Extend& extend){
         const int block=by*nx+bx;
         for(int spin=0;door[block].exchange(1,std::memory_order_acquire);)if(++spin<64)_mm_pause();else{spin=0;sched_yield();}
         const unsigned now=state[block].load(std::memory_order_relaxed);
         const int have=(now>>8)==stamp?int(now&255u):0;
         if(have<need){
+            // A neighbouring depth often needs one more interval. Reserve
+            // it only on a real miss, after taking the lock. A request
+            // already covered by that interval must reuse it as it stands.
+            if constexpr(lookAhead)need=std::min(count,need+1);
             extend(Rays(c,step,bx,by),rows(block),have,need);
             state[block].store(stamp<<8|unsigned(need),std::memory_order_release);
         }
