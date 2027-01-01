@@ -692,10 +692,9 @@ static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,
         const F deficit=1.f-mix(mix(h.corner[0],h.corner[1],u),mix(h.corner[2],h.corner[3],u),v);
         return sel(deficit>0.f,128.f*sq(deficit),24.f*deficit);
     }
-    const Mask detail=m&((off>0.f-widest)|(h.corner[0]<1.f)|(h.corner[1]<1.f)|(h.corner[2]<1.f)|(h.corner[3]<1.f));
-    const F simple=hi(F(-24.f),(1.f-mix(mix(h.corner[0],h.corner[1],u),mix(h.corner[2],h.corner[3],u),v))*24.f);
-    if(!detail)return simple;
-    m=detail;
+    // Coverage is evaluated at the cloud's own column. Even a saturated
+    // receiver deep inside a weather cell can be under a wide storm whose
+    // centre lies beyond its support. Keep the same columns across that edge.
     const F X=x*.25f-.5f,Y=y*.25f-.5f,fx=floorF(X),fy=floorF(Y),a=X-fx,b=Y-fy,most=pick(s.most,h.kind),size=pick(s.wide,h.kind)*(4.e6f/cell);const I N=pick(s.N,h.kind),wrap=addi(N,ivec(-1)),at=pick(s.columns,h.kind);F o[4];
     const Mask sheet=m&~(soft<widest);Border edge;if(sheet)edge=border(s,r,deck,k,sheet);
     for(int e=0;e<4;e++){
@@ -706,7 +705,7 @@ static inline F gone(const Sky& s,Round& r,int deck,int k,F x,F y,F u,F v,F off,
         if(part)c=sel(part,(1.f-daylight::transmission(0.f-w*ln(1.f-lo(.998f,lo(c,1.f)*most))))/most+hi(c-1.f,0.f)*sel(soft<widest,w,sat(4.f*w))-.2f*sat(1.f-w*10.f),c);
         o[e]=rankLoss(byte(q,16),c);
     }
-    return sel(detail,mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b)+mask(sat((off-pick(s.fade,h.kind)+.05f)*20.f)*150.f,soft<widest),simple);
+    return mix(mix(o[0],o[1],a),mix(o[2],o[3],a),b)+mask(sat((off-pick(s.fade,h.kind)+.05f)*20.f)*150.f,soft<widest);
 }
 // The cell of the weather under a place, and where in it: fetches its pieces.
 static inline void stand(const Sky& s,Round& r,V pos,Mask who,F& u,F& v){
